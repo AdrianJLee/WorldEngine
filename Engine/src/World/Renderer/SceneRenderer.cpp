@@ -2508,14 +2508,41 @@ namespace World
 							const glm::vec2 localCenter = TilemapGridUtils::GridToLocal(
 								static_cast<int>(x), static_cast<int>(y), activeGridType, { cellW, cellH }, width, height);
 							const glm::vec3 cellOffset(localCenter.x, localCenter.y, 0.0f);
-							const glm::mat4 cellWorldMatrix = baseMatrix
-								* glm::translate(glm::mat4(1.0f), cellOffset)
-								* glm::scale(glm::mat4(1.0f), glm::vec3(cellW, cellH, 1.0f));
+							glm::mat4 cellWorldMatrix;
+							glm::vec4 tileColor = tilemapComp.TintColor;
+
+							if (!texture)
+							{
+								const bool isSolid = tm->IsSolid(x, y);
+								if (isSolid)
+								{
+									tileColor = glm::vec4(0.24f, 0.30f, 0.42f, 1.0f) * tilemapComp.TintColor;
+									cellWorldMatrix = baseMatrix
+										* glm::translate(glm::mat4(1.0f), cellOffset)
+										* glm::scale(glm::mat4(1.0f), glm::vec3(cellW, cellH, 1.0f));
+								}
+								else
+								{
+									tileColor = ((x + y) % 2 == 0)
+										? glm::vec4(0.11f, 0.14f, 0.20f, 1.0f)
+										: glm::vec4(0.13f, 0.17f, 0.23f, 1.0f);
+									tileColor *= tilemapComp.TintColor;
+									cellWorldMatrix = baseMatrix
+										* glm::translate(glm::mat4(1.0f), cellOffset)
+										* glm::scale(glm::mat4(1.0f), glm::vec3(cellW * 0.95f, cellH * 0.95f, 1.0f));
+								}
+							}
+							else
+							{
+								cellWorldMatrix = baseMatrix
+									* glm::translate(glm::mat4(1.0f), cellOffset)
+									* glm::scale(glm::mat4(1.0f), glm::vec3(cellW, cellH, 1.0f));
+							}
 
 							Renderer2D::DrawQuadCore(
 								cellWorldMatrix,
 								texture,
-								tilemapComp.TintColor,
+								tileColor,
 								texCoords,
 								1.0f,
 								static_cast<uint32_t>(tmItem.entity),

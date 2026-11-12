@@ -1055,6 +1055,16 @@ function ecs:CreateLight2D(name, type, colorHex, intensity, radius, x, y) end
 ---@return Entity
 function ecs:CreateRawEntity() end
 
+---Find the first entity carrying TagComponent with the exact tag name, or nil if none found.
+---@param tag string Exact TagComponent string to search for.
+---@return Entity
+function ecs:FindByTag(tag) end
+
+---Find all entities carrying TagComponent with the exact tag name; returns an array of Entity handles.
+---@param tag string Exact TagComponent string to search for.
+---@return table
+function ecs:FindAllByTag(tag) end
+
 ---Queue an entity for destruction at the next safe point.
 ---@param entity userdata Entity to destroy; queued, committed at the next safe point.
 ---@return boolean

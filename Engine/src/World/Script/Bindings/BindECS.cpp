@@ -1503,6 +1503,64 @@ namespace World
 			return NewUserdataOf(bindings, "Entity", entity);
 		}
 
+		ScriptValue FindByTagImpl(const ScriptValue* args, std::size_t count)
+		{
+			NormalizeArgs(args, count);
+			if (count < 1)
+				throw std::logic_error("ecs:FindByTag expects (tag: string)");
+			Scene* scene = ScriptEngine::GetActiveScene();
+			if (!scene)
+				return ScriptValue::Nil();
+
+			std::string tag;
+			args[0].AsString(&tag);
+			if (tag.empty())
+				return ScriptValue::Nil();
+
+			NameId tagId = StringPool::Get().InternName(tag);
+			const auto& reg = static_cast<const Scene*>(scene)->GetRegistry();
+			for (auto ent : reg.view<TagComponent>())
+			{
+				if (reg.get<TagComponent>(ent).Tag == tagId)
+				{
+					Entity entity(scene, ent);
+					ScriptBindingContext& bindings = ScriptEngine::GetBindingContext();
+					return NewUserdataOf(bindings, "Entity", entity);
+				}
+			}
+			return ScriptValue::Nil();
+		}
+
+		ScriptValue FindAllByTagImpl(const ScriptValue* args, std::size_t count)
+		{
+			NormalizeArgs(args, count);
+			if (count < 1)
+				throw std::logic_error("ecs:FindAllByTag expects (tag: string)");
+			Scene* scene = ScriptEngine::GetActiveScene();
+			ScriptTableRef result = ScriptEngine::GetState().CreateTable();
+			if (!scene)
+				return result.ToValue();
+
+			std::string tag;
+			args[0].AsString(&tag);
+			if (tag.empty())
+				return result.ToValue();
+
+			NameId tagId = StringPool::Get().InternName(tag);
+			ScriptBindingContext& bindings = ScriptEngine::GetBindingContext();
+			const auto& reg = static_cast<const Scene*>(scene)->GetRegistry();
+			int arrIdx = 1;
+			for (auto ent : reg.view<TagComponent>())
+			{
+				if (reg.get<TagComponent>(ent).Tag == tagId)
+				{
+					Entity entity(scene, ent);
+					result.SetArrayElement(arrIdx++, NewUserdataOf(bindings, "Entity", entity));
+				}
+			}
+			return result.ToValue();
+		}
+
 		// -------------------------------------------------------------------------
 		// ecs:DestroyEntity(entity) 实现
 		// -------------------------------------------------------------------------
@@ -2228,6 +2286,9 @@ namespace World
 			{ "color", "string", ScriptServiceArgType::String, false, "Optional hex sprite color." },
 			{ "isSensor", "boolean", ScriptServiceArgType::Boolean, false, "True = trigger/sensor only without solid collision." },
 		};
+		static const ScriptServiceParam findByTagParams[] = {
+			{ "tag", "string", ScriptServiceArgType::String, true, "Exact TagComponent string to search for." },
+		};
 		static const ScriptServiceParam createTilemapParams[] = {
 			{ "name", "string", ScriptServiceArgType::String, false, "Entity tag name (default 'Tilemap')." },
 			{ "cellW", "number", ScriptServiceArgType::Number, false, "Cell width in world units (default 1.0)." },
@@ -2362,6 +2423,10 @@ namespace World
 				"Create a 2D lighting entity (Transform + PointLight2DComponent or GlobalLight2DComponent); returns Entity handle." },
 			{ "CreateRawEntity", &CreateRawEntityImpl, nullptr, 0, 0, "Entity",
 				"Create a lightweight anonymous entity (no Tag, no UUID) in the active scene and return its handle." },
+			{ "FindByTag", &FindByTagImpl, findByTagParams, 1, 1, "Entity",
+				"Find the first entity carrying TagComponent with the exact tag name, or nil if none found." },
+			{ "FindAllByTag", &FindAllByTagImpl, findByTagParams, 1, 1, "table",
+				"Find all entities carrying TagComponent with the exact tag name; returns an array of Entity handles." },
 			{ "DestroyEntity", &DestroyEntityImpl, destroyEntityParams, 1, 1, "boolean",
 				"Queue an entity for destruction at the next safe point." },
 			{ "EntityCount", &EntityCountImpl, nullptr, 0, 0, "number",
