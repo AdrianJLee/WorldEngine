@@ -1,5 +1,7 @@
 #include "wldpch.h"
 #include "World/Physics/PhysicsQuery.h"
+#include "World/Scene/Scene.h"
+#include "box2d/box2d.h"
 #include "World/Physics/PhysicsSettings.h"
 #include "World/Asset/ProjectManifest.h"
 #include "World/Core/StringPool.h"
@@ -242,7 +244,7 @@ namespace World::Physics
 		std::vector<ColliderInfo> CollectColliders(Scene& scene, uint32_t layerMask)
 		{
 			std::vector<ColliderInfo> colliders;
-			auto& reg = scene.GetRegistry();
+			const auto& reg = static_cast<const Scene&>(scene).GetRegistry();
 
 			for (auto entity : reg.view<BoxCollider3DComponent>())
 			{
@@ -434,7 +436,7 @@ namespace World::Physics
 		RaycastHit bestHit;
 		bestHit.Distance = maxDistance + 1.0f;
 
-		const auto& reg = scene.GetRegistry();
+		const auto& reg = static_cast<const Scene&>(scene).GetRegistry();
 		for (auto entity : reg.view<TransformComponent, TerrainComponent>())
 		{
 			uint32_t layer = GetEntityLayer(reg, entity);
@@ -530,7 +532,7 @@ namespace World::Physics
 		glm::vec3 normDir = direction / dirLen;
 		auto colliders = CollectColliders(scene, 0xFFFFFFFF);
 
-		const auto& reg = scene.GetRegistry();
+		const auto& reg = static_cast<const Scene&>(scene).GetRegistry();
 
 		TraceHit bestHit;
 		bestHit.Distance = maxDistance + 1.0f;
@@ -909,7 +911,7 @@ namespace World::Physics
 	PhysicsQuerySystem::MoveAndSlide2DResult PhysicsQuerySystem::MoveAndSlide2D(Scene& scene, entt::entity entity, const glm::vec2& velocity, float dt)
 	{
 		MoveAndSlide2DResult res;
-		auto& reg = scene.GetRegistry();
+		auto& reg = const_cast<entt::registry&>(static_cast<const Scene&>(scene).GetRegistry());
 		if (!reg.valid(entity))
 			return res;
 
@@ -1044,6 +1046,17 @@ namespace World::Physics
 
 		tc->Location.x = curPos.x;
 		tc->Location.y = curPos.y;
+		tc->SetDirty();
+		tc->RecalculateTransform();
+
+		const b2BodyId bodyId = scene.GetPhysicsBody2D(entity);
+		if (b2Body_IsValid(bodyId))
+		{
+			b2Body_SetTransform(bodyId, { curPos.x, curPos.y }, b2MakeRot(tc->GetEulerAngles().z));
+			b2Body_SetLinearVelocity(bodyId, { curVel.x, curVel.y });
+			b2Body_SetAwake(bodyId, true);
+		}
+
 		res.FinalPosition = curPos;
 		res.FinalVelocity = curVel;
 		return res;

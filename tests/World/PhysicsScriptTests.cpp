@@ -220,6 +220,20 @@ assert(math.abs(hit.Distance - 4.0) < 0.05, "Raycast distance mismatch")
 			assert(move.y > 0.5, string.format("Tangential slide failed! move.y=%.3f", move.y))
 		)", "MoveAndSlide2DInvariantTest");
 
+		// 8.1b. MoveAndSlide2D 在活动运行场景 (SceneState::Playing) 下的无异常测试:
+		// 严防非 const scene.GetRegistry() 触发 AssertStructuralWrite 异常。
+		scene.OnRuntimeStart();
+		RUN_OK(R"(
+			local p = ecs.FindByTag("Player")
+			assert(p ~= nil, "Player entity should be found by tag")
+			local move = Physics.MoveAndSlide2D(p, 5.0, 2.0, 0.016)
+			assert(type(move) == "table", "MoveAndSlide2D in active runtime must return table")
+			assert(type(move.x) == "number", "MoveAndSlide2D result x must be number")
+			local ray = Physics.Raycast2D(0.0, 0.0, 1.0, 0.0, 10.0)
+			assert(type(ray) == "table", "Raycast2D in active runtime must succeed")
+		)", "MoveAndSlide2DActiveRuntimeTest");
+		scene.OnRuntimeStop();
+
 		// 8.2. Tilemap 瓦片地图脚本服务测试 (ecs.CreateTilemap & Tilemap.*)
 		RUN_OK(R"(
 			local map = ecs.CreateTilemap("TestDungeonMap", 1.0, 1.0, 20, 10, "", true)

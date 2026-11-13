@@ -1461,6 +1461,16 @@ const ScriptServiceBinding* GameplayServiceBindings(std::size_t* count)
 				return InputUiScaleImpl(args, count);
 			}, nullptr, 0, 0, "number",
 				"Current WUI design scale factor (1.30 * dpi / 96)." },
+			{ "MouseButtonJustPressed", [](const ScriptValue* args, std::size_t count) -> ScriptValue
+			{
+				return InputMouseButtonImpl(args, count);
+			}, inputMouseButtonParam, 1, 1, "boolean",
+				"Whether a mouse button is pressed: 0 = left, 1 = right, 2 = middle." },
+			{ "IsMouseButtonPressed", [](const ScriptValue* args, std::size_t count) -> ScriptValue
+			{
+				return InputMouseButtonImpl(args, count);
+			}, inputMouseButtonParam, 1, 1, "boolean",
+				"Alias for MouseButton." },
 		};
 
 		// WP5:场景级只读时间服务(读数直接来自当前活动场景的 FrameTimeService)。

@@ -436,6 +436,16 @@ function Input:UiViewportSize() end
 ---@return number
 function Input:UiScale() end
 
+---Whether a mouse button is pressed: 0 = left, 1 = right, 2 = middle.
+---@param button integer Mouse button: 0 = left, 1 = right, 2 = middle.
+---@return boolean
+function Input:MouseButtonJustPressed(button) end
+
+---Alias for MouseButton.
+---@param button integer Mouse button: 0 = left, 1 = right, 2 = middle.
+---@return boolean
+function Input:IsMouseButtonPressed(button) end
+
 -- Global service table 'Level': read-only; there is no runtime constructor.
 ---Read-only level/flow service table; scene handles and host callbacks are not exposed.
 ---@class Level

@@ -189,10 +189,11 @@ namespace World
 
 		PostProcessComponent& GetOrCreatePostProcess(Scene& scene)
 		{
-			auto view = scene.GetRegistry().view<PostProcessComponent>();
+			const auto& reg = static_cast<const Scene&>(scene).GetRegistry();
+			auto view = reg.view<PostProcessComponent>();
 			for (auto entity : view)
 			{
-				return view.get<PostProcessComponent>(entity);
+				return const_cast<PostProcessComponent&>(view.get<PostProcessComponent>(entity));
 			}
 			Entity entity = Entity::CreateEntity(&scene, "PostProcessVolume");
 			return entity.AddComponent<PostProcessComponent>();

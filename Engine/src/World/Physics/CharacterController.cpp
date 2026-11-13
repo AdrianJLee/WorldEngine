@@ -14,7 +14,7 @@ namespace World
 		Physics::ShapeCastHit SweepCharacter(Scene& scene, entt::entity entity, const CharacterControllerComponent& kcc,
 		                                     const glm::vec3& startPos, const glm::vec3& dir, float distance)
 		{
-			auto& reg = scene.GetRegistry();
+			auto& reg = const_cast<entt::registry&>(static_cast<const Scene&>(scene).GetRegistry());
 			uint32_t savedKccLayer = kcc.CollisionLayer;
 			const_cast<CharacterControllerComponent&>(kcc).CollisionLayer = 0;
 
@@ -68,7 +68,8 @@ namespace World
 
 	void CharacterControllerSystem::Update(Scene& scene, float dt)
 	{
-		auto view = scene.GetRegistry().view<CharacterControllerComponent>();
+		auto& reg = const_cast<entt::registry&>(static_cast<const Scene&>(scene).GetRegistry());
+		auto view = reg.view<CharacterControllerComponent>();
 		for (auto entity : view)
 		{
 			auto& kcc = view.get<CharacterControllerComponent>(entity);
@@ -96,7 +97,7 @@ namespace World
 
 	glm::vec3 CharacterControllerSystem::MoveAndSlide(Scene& scene, entt::entity entity, const glm::vec3& displacement, float dt)
 	{
-		auto& reg = scene.GetRegistry();
+		auto& reg = const_cast<entt::registry&>(static_cast<const Scene&>(scene).GetRegistry());
 		auto* kcc = reg.try_get<CharacterControllerComponent>(entity);
 		auto* tr = reg.try_get<TransformComponent>(entity);
 		if (!kcc || !tr) return glm::vec3(0.0f);
