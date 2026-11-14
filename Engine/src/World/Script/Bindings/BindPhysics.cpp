@@ -24,6 +24,7 @@
 #include <cstdint>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace World
@@ -787,15 +788,239 @@ namespace World
 
 			Physics::PhysicsQuerySystem::MoveAndSlide2DResult r = Physics::PhysicsQuerySystem::MoveAndSlide2D(*scene, ent, glm::vec2(vx, vy), dt);
 
+			bool onFloor = false;
+			bool onCeiling = false;
+			bool onWall = false;
+			float normalX = 0.0f;
+			float normalY = 0.0f;
+			if (r.Collided)
+			{
+				if (vy < -0.001f && std::abs(r.FinalVelocity.y) < std::abs(vy) * 0.5f)
+				{
+					onFloor = true;
+					normalY = 1.0f;
+				}
+				else if (vy > 0.001f && std::abs(r.FinalVelocity.y) < std::abs(vy) * 0.5f)
+				{
+					onCeiling = true;
+					normalY = -1.0f;
+				}
+				if (std::abs(vx) > 0.001f && std::abs(r.FinalVelocity.x) < std::abs(vx) * 0.5f)
+				{
+					onWall = true;
+					normalX = (vx > 0.0f) ? -1.0f : 1.0f;
+				}
+			}
+
 			ScriptTableRef result = ScriptEngine::GetState().CreateTable();
 			result.SetField("x", ScriptValue::Number(static_cast<double>(r.FinalPosition.x)));
 			result.SetField("y", ScriptValue::Number(static_cast<double>(r.FinalPosition.y)));
 			result.SetField("vx", ScriptValue::Number(static_cast<double>(r.FinalVelocity.x)));
 			result.SetField("vy", ScriptValue::Number(static_cast<double>(r.FinalVelocity.y)));
 			result.SetField("collided", ScriptValue::Boolean(r.Collided));
+			result.SetField("onFloor", ScriptValue::Boolean(onFloor));
+			result.SetField("onWall", ScriptValue::Boolean(onWall));
+			result.SetField("onCeiling", ScriptValue::Boolean(onCeiling));
+			result.SetField("normalX", ScriptValue::Number(static_cast<double>(normalX)));
+			result.SetField("normalY", ScriptValue::Number(static_cast<double>(normalY)));
 			result.SetArrayElement(1, ScriptValue::Number(static_cast<double>(r.FinalPosition.x)));
 			result.SetArrayElement(2, ScriptValue::Number(static_cast<double>(r.FinalPosition.y)));
 			return result.ToValue();
+		}
+
+		struct Platformer2DRuntimeState
+		{
+			float VelocityY = 0.0f;
+			float CoyoteTimer = 0.0f;
+			float JumpBufferTimer = 0.0f;
+		};
+
+		std::unordered_map<uint32_t, Platformer2DRuntimeState>& GetPlatformer2DStates()
+		{
+			static std::unordered_map<uint32_t, Platformer2DRuntimeState> s_States;
+			return s_States;
+		}
+
+		ScriptValue PhysicsMovePlatformer2DImpl(const ScriptValue* args, std::size_t count)
+		{
+			NormalizeArgs(args, count);
+			const ScriptServiceMethod& method = PhysicsServiceBindings(nullptr)[0].Methods[21];
+			CheckArgumentCount("Physics", method, count, 3);
+			Scene* scene = ScriptEngine::GetActiveScene();
+			if (!scene)
+				throw std::logic_error("Physics.MovePlatformer2D requires an active scene");
+
+			entt::entity ent = RequireEntityId("Physics", method, args, count, 0);
+			const float inputX = static_cast<float>(RequireNumber("Physics", method, args, count, 1));
+			bool jumpPressed = false;
+			if (count >= 3 && args[2].IsBoolean())
+				args[2].AsBool(&jumpPressed);
+			const float moveSpeed = static_cast<float>(OptionalNumber("Physics", method, args, count, 3, 7.5));
+			const float jumpSpeed = static_cast<float>(OptionalNumber("Physics", method, args, count, 4, 12.0));
+			const float gravity = static_cast<float>(OptionalNumber("Physics", method, args, count, 5, 28.0));
+			const float dt = std::max(0.0001f, static_cast<float>(OptionalNumber("Physics", method, args, count, 6, 0.016)));
+
+			auto& state = GetPlatformer2DStates()[static_cast<uint32_t>(ent)];
+			state.CoyoteTimer = std::max(0.0f, state.CoyoteTimer - dt);
+			state.JumpBufferTimer = std::max(0.0f, state.JumpBufferTimer - dt);
+			if (jumpPressed)
+				state.JumpBufferTimer = 0.12f;
+
+			state.VelocityY = std::max(-38.0f, state.VelocityY - gravity * dt);
+
+			bool jumped = false;
+			if (state.JumpBufferTimer > 0.0f && state.CoyoteTimer > 0.0f)
+			{
+				state.VelocityY = jumpSpeed;
+				state.CoyoteTimer = 0.0f;
+				state.JumpBufferTimer = 0.0f;
+				jumped = true;
+			}
+
+			const float vx = inputX * moveSpeed;
+			const float preMoveVy = state.VelocityY;
+			Physics::PhysicsQuerySystem::MoveAndSlide2DResult r =
+				Physics::PhysicsQuerySystem::MoveAndSlide2D(*scene, ent, glm::vec2(vx, preMoveVy), dt);
+
+			bool onFloor = false;
+			bool onCeiling = false;
+			bool onWall = false;
+			if (r.Collided)
+			{
+				if (preMoveVy <= 0.0f && std::abs(r.FinalVelocity.y) < std::abs(preMoveVy) * 0.5f)
+				{
+					onFloor = true;
+					state.VelocityY = 0.0f;
+					state.CoyoteTimer = 0.12f;
+				}
+				else if (preMoveVy > 0.0f && std::abs(r.FinalVelocity.y) < std::abs(preMoveVy) * 0.5f)
+				{
+					onCeiling = true;
+					state.VelocityY = 0.0f;
+				}
+				if (std::abs(vx) > 0.001f && std::abs(r.FinalVelocity.x) < std::abs(vx) * 0.5f)
+				{
+					onWall = true;
+				}
+			}
+
+			ScriptTableRef result = ScriptEngine::GetState().CreateTable();
+			result.SetField("x", ScriptValue::Number(static_cast<double>(r.FinalPosition.x)));
+			result.SetField("y", ScriptValue::Number(static_cast<double>(r.FinalPosition.y)));
+			result.SetField("vx", ScriptValue::Number(static_cast<double>(r.FinalVelocity.x)));
+			result.SetField("vy", ScriptValue::Number(static_cast<double>(state.VelocityY)));
+			result.SetField("onFloor", ScriptValue::Boolean(onFloor));
+			result.SetField("onWall", ScriptValue::Boolean(onWall));
+			result.SetField("onCeiling", ScriptValue::Boolean(onCeiling));
+			result.SetField("jumped", ScriptValue::Boolean(jumped));
+			result.SetField("collided", ScriptValue::Boolean(r.Collided));
+			return result.ToValue();
+		}
+
+		ScriptValue PhysicsOverlapCircleByTagImpl(const ScriptValue* args, std::size_t count)
+		{
+			NormalizeArgs(args, count);
+			const ScriptServiceMethod& method = PhysicsServiceBindings(nullptr)[0].Methods[22];
+			CheckArgumentCount("Physics", method, count, 3);
+			Scene* scene = ScriptEngine::GetActiveScene();
+			if (!scene)
+				throw std::logic_error("Physics.OverlapCircleByTag requires an active scene");
+
+			const float cx = static_cast<float>(RequireNumber("Physics", method, args, count, 0));
+			const float cy = static_cast<float>(RequireNumber("Physics", method, args, count, 1));
+			const float radius = std::max(0.0f, static_cast<float>(RequireNumber("Physics", method, args, count, 2)));
+			std::string tagFilter;
+			if (count >= 4 && args[3].IsString())
+				args[3].AsString(&tagFilter);
+
+			const float radSq = radius * radius;
+			const auto& reg = static_cast<const Scene*>(scene)->GetRegistry();
+			ScriptBindingContext& context = ScriptEngine::GetBindingContext();
+			ScriptTableRef arr = ScriptEngine::GetState().CreateTable();
+			std::size_t idx = 1;
+
+			for (const entt::entity handle : reg.view<TransformComponent>())
+			{
+				if (!scene->IsVisibleToCurrentScriptUpdate(handle))
+					continue;
+				if (!tagFilter.empty())
+				{
+					const auto* tagComp = reg.try_get<TagComponent>(handle);
+					if (!tagComp) continue;
+					const std::string& name = StringPool::Get().NameOf(tagComp->Tag);
+					if (name != tagFilter && name.find(tagFilter) == std::string::npos)
+						continue;
+				}
+				const auto& tr = reg.get<TransformComponent>(handle);
+				const float dx = tr.Location.x - cx;
+				const float dy = tr.Location.y - cy;
+				if (dx * dx + dy * dy <= radSq)
+				{
+					ScriptValue entVal = context.NewUserdata("Entity");
+					Entity* target = nullptr;
+					if (context.Unwrap<Entity>("Entity", entVal, &target) && target)
+					{
+						new (target) Entity(scene, handle);
+						arr.SetArrayElement(idx++, entVal);
+					}
+				}
+			}
+			arr.SetField("Count", ScriptValue::Number(static_cast<double>(idx - 1)));
+			return arr.ToValue();
+		}
+
+		ScriptValue PhysicsOverlapSphereByTagImpl(const ScriptValue* args, std::size_t count)
+		{
+			NormalizeArgs(args, count);
+			const ScriptServiceMethod& method = PhysicsServiceBindings(nullptr)[0].Methods[23];
+			CheckArgumentCount("Physics", method, count, 4);
+			Scene* scene = ScriptEngine::GetActiveScene();
+			if (!scene)
+				throw std::logic_error("Physics.OverlapSphereByTag requires an active scene");
+
+			const float cx = static_cast<float>(RequireNumber("Physics", method, args, count, 0));
+			const float cy = static_cast<float>(RequireNumber("Physics", method, args, count, 1));
+			const float cz = static_cast<float>(RequireNumber("Physics", method, args, count, 2));
+			const float radius = std::max(0.0f, static_cast<float>(RequireNumber("Physics", method, args, count, 3)));
+			std::string tagFilter;
+			if (count >= 5 && args[4].IsString())
+				args[4].AsString(&tagFilter);
+
+			const float radSq = radius * radius;
+			const auto& reg = static_cast<const Scene*>(scene)->GetRegistry();
+			ScriptBindingContext& context = ScriptEngine::GetBindingContext();
+			ScriptTableRef arr = ScriptEngine::GetState().CreateTable();
+			std::size_t idx = 1;
+
+			for (const entt::entity handle : reg.view<TransformComponent>())
+			{
+				if (!scene->IsVisibleToCurrentScriptUpdate(handle))
+					continue;
+				if (!tagFilter.empty())
+				{
+					const auto* tagComp = reg.try_get<TagComponent>(handle);
+					if (!tagComp) continue;
+					const std::string& name = StringPool::Get().NameOf(tagComp->Tag);
+					if (name != tagFilter && name.find(tagFilter) == std::string::npos)
+						continue;
+				}
+				const auto& tr = reg.get<TransformComponent>(handle);
+				const float dx = tr.Location.x - cx;
+				const float dy = tr.Location.y - cy;
+				const float dz = tr.Location.z - cz;
+				if (dx * dx + dy * dy + dz * dz <= radSq)
+				{
+					ScriptValue entVal = context.NewUserdata("Entity");
+					Entity* target = nullptr;
+					if (context.Unwrap<Entity>("Entity", entVal, &target) && target)
+					{
+						new (target) Entity(scene, handle);
+						arr.SetArrayElement(idx++, entVal);
+					}
+				}
+			}
+			arr.SetField("Count", ScriptValue::Number(static_cast<double>(idx - 1)));
+			return arr.ToValue();
 		}
 
 		// ---- 参数与方法描述 ----
@@ -934,6 +1159,31 @@ namespace World
 			{ "dt", "number", ScriptServiceArgType::Number, true, "Delta time in seconds." },
 		};
 
+		static const ScriptServiceParam physicsMovePlatformer2DParams[] = {
+			{ "entity", "number|Entity", ScriptServiceArgType::Number, true, "Target 2D platformer character entity." },
+			{ "inputX", "number", ScriptServiceArgType::Number, true, "Horizontal input direction [-1, 1]." },
+			{ "jumpPressed", "boolean", ScriptServiceArgType::Boolean, true, "Whether the jump input was pressed." },
+			{ "moveSpeed", "number", ScriptServiceArgType::Number, false, "Horizontal move speed (default 7.5)." },
+			{ "jumpSpeed", "number", ScriptServiceArgType::Number, false, "Initial upward jump speed (default 12.0)." },
+			{ "gravity", "number", ScriptServiceArgType::Number, false, "Downward gravity acceleration (default 28.0)." },
+			{ "dt", "number", ScriptServiceArgType::Number, false, "Frame delta time in seconds (default 0.016)." },
+		};
+
+		static const ScriptServiceParam physicsOverlapCircleByTagParams[] = {
+			{ "centerX", "number", ScriptServiceArgType::Number, true, "Circle center X." },
+			{ "centerY", "number", ScriptServiceArgType::Number, true, "Circle center Y." },
+			{ "radius", "number", ScriptServiceArgType::Number, true, "Search radius in world units." },
+			{ "tag", "string", ScriptServiceArgType::String, false, "Optional tag name or substring filter." },
+		};
+
+		static const ScriptServiceParam physicsOverlapSphereByTagParams[] = {
+			{ "centerX", "number", ScriptServiceArgType::Number, true, "Sphere center X." },
+			{ "centerY", "number", ScriptServiceArgType::Number, true, "Sphere center Y." },
+			{ "centerZ", "number", ScriptServiceArgType::Number, true, "Sphere center Z." },
+			{ "radius", "number", ScriptServiceArgType::Number, true, "Search radius in world units." },
+			{ "tag", "string", ScriptServiceArgType::String, false, "Optional tag name or substring filter." },
+		};
+
 		static const ScriptServiceMethod physicsMethods[] = {
 			{ "Raycast", [](const ScriptValue* args, std::size_t count) -> ScriptValue
 			{
@@ -1059,7 +1309,25 @@ namespace World
 			{
 				return PhysicsMoveAndSlide2DImpl(args, count);
 			}, physicsMoveAndSlide2DParams, 4, 4, "table",
-				"Execute 2D kinematic move-and-slide projection with wall sliding and collision resolution. Returns { x, y, vx, vy, collided }." },
+				"Execute 2D kinematic move-and-slide projection with wall sliding and collision resolution. Returns { x, y, vx, vy, collided, onFloor, onWall, onCeiling, normalX, normalY }." },
+
+			{ "MovePlatformer2D", [](const ScriptValue* args, std::size_t count) -> ScriptValue
+			{
+				return PhysicsMovePlatformer2DImpl(args, count);
+			}, physicsMovePlatformer2DParams, 7, 7, "table",
+				"Full 2D platformer character controller with gravity, Coyote Time, Jump Buffer, and floor/wall detection. Returns { x, y, vx, vy, onFloor, onWall, onCeiling, jumped, collided }." },
+
+			{ "OverlapCircleByTag", [](const ScriptValue* args, std::size_t count) -> ScriptValue
+			{
+				return PhysicsOverlapCircleByTagImpl(args, count);
+			}, physicsOverlapCircleByTagParams, 4, 4, "table",
+				"Return an array of 2D Entity handles within radius of (centerX, centerY) matching the optional tag." },
+
+			{ "OverlapSphereByTag", [](const ScriptValue* args, std::size_t count) -> ScriptValue
+			{
+				return PhysicsOverlapSphereByTagImpl(args, count);
+			}, physicsOverlapSphereByTagParams, 5, 5, "table",
+				"Return an array of 3D Entity handles within radius of (centerX, centerY, centerZ) matching the optional tag." },
 		};
 
 		static const ScriptServiceBinding physicsServiceBindingsTable[] = {

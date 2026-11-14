@@ -136,6 +136,31 @@ namespace World
 			return static_cast<float>(number);
 		}
 
+		TransformComponent& RequireTransform(Entity& entity, const char* operation)
+		{
+			RequireEntity(entity, operation);
+			const entt::id_type transformId = entt::type_id<TransformComponent>().hash();
+			if (!entity.HasComponent(transformId))
+				throw std::logic_error(std::string("Entity:") + operation + " requires a TransformComponent");
+			return *static_cast<TransformComponent*>(entity.GetComponent(transformId));
+		}
+
+		void MarkTransformDirtyAndSync2D(Entity& entity, TransformComponent& tr)
+		{
+			tr.Flags |= (TransformFlags::DirtyLocal | TransformFlags::DirtyWorld);
+			if (Scene* scene = entity.GetScene())
+			{
+				if (scene->IsPhysics2DRunning())
+				{
+					const entt::entity handle = static_cast<entt::entity>(entity);
+					if (static_cast<const Scene*>(scene)->GetRegistry().all_of<RigidBody2DComponent>(handle))
+					{
+						scene->SyncPhysicsBodyFromTransform(handle);
+					}
+				}
+			}
+		}
+
 		ScriptValue Box2DVec2ToScript(const b2Vec2& value)
 		{
 			ScriptBindingContext& bindings = ScriptEngine::GetBindingContext();
@@ -179,7 +204,24 @@ namespace World
 			{ "ApplyForce", { { "force", "vec2", "Force vector in newtons, applied at the centre of mass for one step." } }, "", "Apply a force to this entity's dynamic 2D rigid body (also wakes it); raises when the entity has no live body or the 2D physics world is not running." },
 			{ "SyncPhysicsBody", {}, "", "Teleport this entity's 2D rigid body to the current Transform location/rotation (Z radian) and wake it; used for kinematic/static bodies; raises when the entity has no live body or the 2D physics world is not running." },
 			{ "DropThrough", { { "duration", "number", "Optional duration in seconds (default 0.35)." } }, "", "Enable one-way platform drop-through for this entity across one-way platforms in the scene." },
-			{ "DropThroughPlatform", { { "platformEntity", "Entity", "Platform entity to drop through." }, { "duration", "number", "Optional duration in seconds (default 0.35)." } }, "", "Enable one-way platform drop-through for this entity specifically on the specified platform." }
+			{ "DropThroughPlatform", { { "platformEntity", "Entity", "Platform entity to drop through." }, { "duration", "number", "Optional duration in seconds (default 0.35)." } }, "", "Enable one-way platform drop-through for this entity specifically on the specified platform." },
+			{ "GetPosition", {}, "vec3", "Return the entity's 3D world/local location as a vec3." },
+			{ "SetPosition", { { "x", "number", "X coordinate (or pass a vec3 as first argument)." }, { "y", "number", "Y coordinate." }, { "z", "number", "Optional Z coordinate (defaults to current Z)." } }, "", "Set the entity's 3D location immediately and sync any active 2D physics body." },
+			{ "GetPosition2D", {}, "vec2", "Return the entity's 2D XY location as a vec2." },
+			{ "SetPosition2D", { { "x", "number", "X coordinate (or pass a vec2 as first argument)." }, { "y", "number", "Y coordinate." } }, "", "Set the entity's 2D XY location immediately while preserving Z." },
+			{ "Translate", { { "dx", "number", "Delta X (or pass a vec3 as first argument)." }, { "dy", "number", "Delta Y." }, { "dz", "number", "Optional Delta Z (default 0)." } }, "", "Translate the entity's location by (dx, dy, dz)." },
+			{ "GetScale", {}, "vec3", "Return the entity's 3D scale as a vec3." },
+			{ "SetScale", { { "sx", "number", "Scale X (or uniform scale when sy/sz are omitted, or a vec3)." }, { "sy", "number", "Optional Scale Y." }, { "sz", "number", "Optional Scale Z." } }, "", "Set the entity's scale (supports uniform scalar, 2D (sx, sy), 3D (sx, sy, sz), or vec3)." },
+			{ "GetRotationEuler", {}, "vec3", "Return the entity's Euler angles in degrees (pitch, yaw, roll)." },
+			{ "SetRotationEuler", { { "pitchDeg", "number", "Pitch X in degrees (or pass a vec3)." }, { "yawDeg", "number", "Yaw Y in degrees." }, { "rollDeg", "number", "Roll Z in degrees." } }, "", "Set the entity's 3D rotation from Euler angles in degrees." },
+			{ "GetRotation2D", {}, "number", "Return the entity's 2D Z-axis rotation angle in degrees." },
+			{ "SetRotation2D", { { "angleDeg", "number", "Z-axis rotation angle in degrees." } }, "", "Set the entity's 2D Z-axis rotation angle in degrees." },
+			{ "LookAt", { { "targetX", "number", "Target X coordinate (or pass a vec3 or Entity)." }, { "targetY", "number", "Target Y coordinate." }, { "targetZ", "number", "Target Z coordinate." } }, "", "Rotate the 3D entity so its forward (-Z) axis points toward the target position or entity." },
+			{ "LookAt2D", { { "targetX", "number", "Target X coordinate (or pass a vec2 or Entity)." }, { "targetY", "number", "Target Y coordinate." } }, "", "Rotate the 2D entity around the Z axis so its +X axis points toward the target 2D position or entity." },
+			{ "GetForward", {}, "vec3", "Return the entity's normalized 3D forward (-Z) direction vector." },
+			{ "GetRight", {}, "vec3", "Return the entity's normalized 3D right (+X) direction vector." },
+			{ "GetUp", {}, "vec3", "Return the entity's normalized 3D up (+Y) direction vector." },
+			{ "DistanceTo", { { "other", "Entity", "Other Entity, vec3, or vec2 target." } }, "number", "Return the Euclidean distance between this entity and another Entity or position vector." }
 		};
 		type.BindFunc = [](ScriptBindingContext& bindings)
 		{
@@ -516,6 +558,300 @@ namespace World
 							throw std::logic_error("Entity:DropThroughPlatform scene is invalid");
 						scene->RegisterPlatformDropThrough(static_cast<entt::entity>(*platform), static_cast<entt::entity>(*entity), duration);
 						return ScriptValue::Nil();
+					} },
+				{ "GetPosition", [](const ScriptValue* args, std::size_t count) -> ScriptValue
+					{
+						ScriptBindingContext& context = ScriptEngine::GetBindingContext();
+						Entity* entity = Receiver(context, args, count, "GetPosition");
+						TransformComponent& tr = RequireTransform(*entity, "GetPosition");
+						return NewUserdataOf(context, "vec3", tr.Location);
+					} },
+				{ "SetPosition", [](const ScriptValue* args, std::size_t count) -> ScriptValue
+					{
+						ScriptBindingContext& context = ScriptEngine::GetBindingContext();
+						Entity* entity = Receiver(context, args, count, "SetPosition");
+						TransformComponent& tr = RequireTransform(*entity, "SetPosition");
+						glm::vec3* vec3Arg = nullptr;
+						glm::vec2* vec2Arg = nullptr;
+						if (count >= 2 && context.Unwrap<glm::vec3>("vec3", args[1], &vec3Arg) && vec3Arg)
+						{
+							tr.Location = *vec3Arg;
+						}
+						else if (count >= 2 && context.Unwrap<glm::vec2>("vec2", args[1], &vec2Arg) && vec2Arg)
+						{
+							tr.Location.x = vec2Arg->x;
+							tr.Location.y = vec2Arg->y;
+						}
+						else
+						{
+							const float x = RequireFiniteFloat(args, count, "SetPosition", 1);
+							const float y = RequireFiniteFloat(args, count, "SetPosition", 2);
+							const float z = (count >= 4 && !args[3].IsNil()) ? RequireFiniteFloat(args, count, "SetPosition", 3) : tr.Location.z;
+							tr.Location = glm::vec3(x, y, z);
+						}
+						MarkTransformDirtyAndSync2D(*entity, tr);
+						return ScriptValue::Nil();
+					} },
+				{ "GetPosition2D", [](const ScriptValue* args, std::size_t count) -> ScriptValue
+					{
+						ScriptBindingContext& context = ScriptEngine::GetBindingContext();
+						Entity* entity = Receiver(context, args, count, "GetPosition2D");
+						TransformComponent& tr = RequireTransform(*entity, "GetPosition2D");
+						return NewUserdataOf(context, "vec2", glm::vec2(tr.Location.x, tr.Location.y));
+					} },
+				{ "SetPosition2D", [](const ScriptValue* args, std::size_t count) -> ScriptValue
+					{
+						ScriptBindingContext& context = ScriptEngine::GetBindingContext();
+						Entity* entity = Receiver(context, args, count, "SetPosition2D");
+						TransformComponent& tr = RequireTransform(*entity, "SetPosition2D");
+						glm::vec2* vec2Arg = nullptr;
+						if (count >= 2 && context.Unwrap<glm::vec2>("vec2", args[1], &vec2Arg) && vec2Arg)
+						{
+							tr.Location.x = vec2Arg->x;
+							tr.Location.y = vec2Arg->y;
+						}
+						else
+						{
+							tr.Location.x = RequireFiniteFloat(args, count, "SetPosition2D", 1);
+							tr.Location.y = RequireFiniteFloat(args, count, "SetPosition2D", 2);
+						}
+						MarkTransformDirtyAndSync2D(*entity, tr);
+						return ScriptValue::Nil();
+					} },
+				{ "Translate", [](const ScriptValue* args, std::size_t count) -> ScriptValue
+					{
+						ScriptBindingContext& context = ScriptEngine::GetBindingContext();
+						Entity* entity = Receiver(context, args, count, "Translate");
+						TransformComponent& tr = RequireTransform(*entity, "Translate");
+						glm::vec3* vec3Arg = nullptr;
+						glm::vec2* vec2Arg = nullptr;
+						if (count >= 2 && context.Unwrap<glm::vec3>("vec3", args[1], &vec3Arg) && vec3Arg)
+						{
+							tr.Location += *vec3Arg;
+						}
+						else if (count >= 2 && context.Unwrap<glm::vec2>("vec2", args[1], &vec2Arg) && vec2Arg)
+						{
+							tr.Location.x += vec2Arg->x;
+							tr.Location.y += vec2Arg->y;
+						}
+						else
+						{
+							const float dx = RequireFiniteFloat(args, count, "Translate", 1);
+							const float dy = RequireFiniteFloat(args, count, "Translate", 2);
+							const float dz = (count >= 4 && !args[3].IsNil()) ? RequireFiniteFloat(args, count, "Translate", 3) : 0.0f;
+							tr.Location += glm::vec3(dx, dy, dz);
+						}
+						MarkTransformDirtyAndSync2D(*entity, tr);
+						return ScriptValue::Nil();
+					} },
+				{ "GetScale", [](const ScriptValue* args, std::size_t count) -> ScriptValue
+					{
+						ScriptBindingContext& context = ScriptEngine::GetBindingContext();
+						Entity* entity = Receiver(context, args, count, "GetScale");
+						TransformComponent& tr = RequireTransform(*entity, "GetScale");
+						return NewUserdataOf(context, "vec3", tr.Scale);
+					} },
+				{ "SetScale", [](const ScriptValue* args, std::size_t count) -> ScriptValue
+					{
+						ScriptBindingContext& context = ScriptEngine::GetBindingContext();
+						Entity* entity = Receiver(context, args, count, "SetScale");
+						TransformComponent& tr = RequireTransform(*entity, "SetScale");
+						glm::vec3* vec3Arg = nullptr;
+						glm::vec2* vec2Arg = nullptr;
+						if (count >= 2 && context.Unwrap<glm::vec3>("vec3", args[1], &vec3Arg) && vec3Arg)
+						{
+							tr.Scale = *vec3Arg;
+						}
+						else if (count >= 2 && context.Unwrap<glm::vec2>("vec2", args[1], &vec2Arg) && vec2Arg)
+						{
+							tr.Scale.x = vec2Arg->x;
+							tr.Scale.y = vec2Arg->y;
+						}
+						else
+						{
+							const float sx = RequireFiniteFloat(args, count, "SetScale", 1);
+							if (count < 3 || args[2].IsNil())
+							{
+								tr.Scale = glm::vec3(sx, sx, sx);
+							}
+							else
+							{
+								const float sy = RequireFiniteFloat(args, count, "SetScale", 2);
+								const float sz = (count >= 4 && !args[3].IsNil()) ? RequireFiniteFloat(args, count, "SetScale", 3) : tr.Scale.z;
+								tr.Scale = glm::vec3(sx, sy, sz);
+							}
+						}
+						tr.Flags |= (TransformFlags::DirtyLocal | TransformFlags::DirtyWorld);
+						return ScriptValue::Nil();
+					} },
+				{ "GetRotationEuler", [](const ScriptValue* args, std::size_t count) -> ScriptValue
+					{
+						ScriptBindingContext& context = ScriptEngine::GetBindingContext();
+						Entity* entity = Receiver(context, args, count, "GetRotationEuler");
+						TransformComponent& tr = RequireTransform(*entity, "GetRotationEuler");
+						return NewUserdataOf(context, "vec3", TransformSystem::ToEulerDegrees(tr.Rotation));
+					} },
+				{ "SetRotationEuler", [](const ScriptValue* args, std::size_t count) -> ScriptValue
+					{
+						ScriptBindingContext& context = ScriptEngine::GetBindingContext();
+						Entity* entity = Receiver(context, args, count, "SetRotationEuler");
+						TransformComponent& tr = RequireTransform(*entity, "SetRotationEuler");
+						glm::vec3* vec3Arg = nullptr;
+						if (count >= 2 && context.Unwrap<glm::vec3>("vec3", args[1], &vec3Arg) && vec3Arg)
+						{
+							TransformSystem::SetRotation(tr, *vec3Arg);
+						}
+						else
+						{
+							const float rx = RequireFiniteFloat(args, count, "SetRotationEuler", 1);
+							const float ry = RequireFiniteFloat(args, count, "SetRotationEuler", 2);
+							const float rz = RequireFiniteFloat(args, count, "SetRotationEuler", 3);
+							TransformSystem::SetRotation(tr, glm::vec3(rx, ry, rz));
+						}
+						MarkTransformDirtyAndSync2D(*entity, tr);
+						return ScriptValue::Nil();
+					} },
+				{ "GetRotation2D", [](const ScriptValue* args, std::size_t count) -> ScriptValue
+					{
+						ScriptBindingContext& context = ScriptEngine::GetBindingContext();
+						Entity* entity = Receiver(context, args, count, "GetRotation2D");
+						TransformComponent& tr = RequireTransform(*entity, "GetRotation2D");
+						return ScriptValue::Number(static_cast<double>(TransformSystem::ToEulerDegrees(tr.Rotation).z));
+					} },
+				{ "SetRotation2D", [](const ScriptValue* args, std::size_t count) -> ScriptValue
+					{
+						ScriptBindingContext& context = ScriptEngine::GetBindingContext();
+						Entity* entity = Receiver(context, args, count, "SetRotation2D");
+						TransformComponent& tr = RequireTransform(*entity, "SetRotation2D");
+						const float deg = RequireFiniteFloat(args, count, "SetRotation2D", 1);
+						glm::vec3 euler = TransformSystem::ToEulerDegrees(tr.Rotation);
+						euler.z = deg;
+						TransformSystem::SetRotation(tr, euler);
+						MarkTransformDirtyAndSync2D(*entity, tr);
+						return ScriptValue::Nil();
+					} },
+				{ "LookAt", [](const ScriptValue* args, std::size_t count) -> ScriptValue
+					{
+						ScriptBindingContext& context = ScriptEngine::GetBindingContext();
+						Entity* entity = Receiver(context, args, count, "LookAt");
+						TransformComponent& tr = RequireTransform(*entity, "LookAt");
+						glm::vec3 targetPos(0.0f);
+						Entity* targetEnt = nullptr;
+						glm::vec3* vec3Arg = nullptr;
+						if (count >= 2 && context.Unwrap<Entity>("Entity", args[1], &targetEnt) && targetEnt)
+						{
+							TransformComponent& targetTr = RequireTransform(*targetEnt, "LookAt");
+							targetPos = targetTr.Location;
+						}
+						else if (count >= 2 && context.Unwrap<glm::vec3>("vec3", args[1], &vec3Arg) && vec3Arg)
+						{
+							targetPos = *vec3Arg;
+						}
+						else
+						{
+							targetPos.x = RequireFiniteFloat(args, count, "LookAt", 1);
+							targetPos.y = RequireFiniteFloat(args, count, "LookAt", 2);
+							targetPos.z = RequireFiniteFloat(args, count, "LookAt", 3);
+						}
+						const glm::vec3 dir = targetPos - tr.Location;
+						const float lenSq = glm::dot(dir, dir);
+						if (lenSq > 1e-8f)
+						{
+							const glm::vec3 fwd = dir / std::sqrt(lenSq);
+							glm::vec3 up(0.0f, 1.0f, 0.0f);
+							if (std::abs(glm::dot(fwd, up)) > 0.999f)
+								up = glm::vec3(0.0f, 0.0f, 1.0f);
+							TransformSystem::SetRotation(tr, glm::quatLookAt(fwd, up));
+						}
+						return ScriptValue::Nil();
+					} },
+				{ "LookAt2D", [](const ScriptValue* args, std::size_t count) -> ScriptValue
+					{
+						ScriptBindingContext& context = ScriptEngine::GetBindingContext();
+						Entity* entity = Receiver(context, args, count, "LookAt2D");
+						TransformComponent& tr = RequireTransform(*entity, "LookAt2D");
+						glm::vec2 targetPos(0.0f);
+						Entity* targetEnt = nullptr;
+						glm::vec2* vec2Arg = nullptr;
+						glm::vec3* vec3Arg = nullptr;
+						if (count >= 2 && context.Unwrap<Entity>("Entity", args[1], &targetEnt) && targetEnt)
+						{
+							TransformComponent& targetTr = RequireTransform(*targetEnt, "LookAt2D");
+							targetPos = glm::vec2(targetTr.Location.x, targetTr.Location.y);
+						}
+						else if (count >= 2 && context.Unwrap<glm::vec2>("vec2", args[1], &vec2Arg) && vec2Arg)
+						{
+							targetPos = *vec2Arg;
+						}
+						else if (count >= 2 && context.Unwrap<glm::vec3>("vec3", args[1], &vec3Arg) && vec3Arg)
+						{
+							targetPos = glm::vec2(vec3Arg->x, vec3Arg->y);
+						}
+						else
+						{
+							targetPos.x = RequireFiniteFloat(args, count, "LookAt2D", 1);
+							targetPos.y = RequireFiniteFloat(args, count, "LookAt2D", 2);
+						}
+						const float dx = targetPos.x - tr.Location.x;
+						const float dy = targetPos.y - tr.Location.y;
+						if (dx * dx + dy * dy > 1e-8f)
+						{
+							const float angleDeg = glm::degrees(std::atan2(dy, dx));
+							glm::vec3 euler = TransformSystem::ToEulerDegrees(tr.Rotation);
+							euler.z = angleDeg;
+							TransformSystem::SetRotation(tr, euler);
+							MarkTransformDirtyAndSync2D(*entity, tr);
+						}
+						return ScriptValue::Nil();
+					} },
+				{ "GetForward", [](const ScriptValue* args, std::size_t count) -> ScriptValue
+					{
+						ScriptBindingContext& context = ScriptEngine::GetBindingContext();
+						Entity* entity = Receiver(context, args, count, "GetForward");
+						TransformComponent& tr = RequireTransform(*entity, "GetForward");
+						return NewUserdataOf(context, "vec3", glm::normalize(tr.Rotation * glm::vec3(0.0f, 0.0f, -1.0f)));
+					} },
+				{ "GetRight", [](const ScriptValue* args, std::size_t count) -> ScriptValue
+					{
+						ScriptBindingContext& context = ScriptEngine::GetBindingContext();
+						Entity* entity = Receiver(context, args, count, "GetRight");
+						TransformComponent& tr = RequireTransform(*entity, "GetRight");
+						return NewUserdataOf(context, "vec3", glm::normalize(tr.Rotation * glm::vec3(1.0f, 0.0f, 0.0f)));
+					} },
+				{ "GetUp", [](const ScriptValue* args, std::size_t count) -> ScriptValue
+					{
+						ScriptBindingContext& context = ScriptEngine::GetBindingContext();
+						Entity* entity = Receiver(context, args, count, "GetUp");
+						TransformComponent& tr = RequireTransform(*entity, "GetUp");
+						return NewUserdataOf(context, "vec3", glm::normalize(tr.Rotation * glm::vec3(0.0f, 1.0f, 0.0f)));
+					} },
+				{ "DistanceTo", [](const ScriptValue* args, std::size_t count) -> ScriptValue
+					{
+						ScriptBindingContext& context = ScriptEngine::GetBindingContext();
+						Entity* entity = Receiver(context, args, count, "DistanceTo");
+						TransformComponent& tr = RequireTransform(*entity, "DistanceTo");
+						glm::vec3 targetPos(0.0f);
+						Entity* targetEnt = nullptr;
+						glm::vec3* vec3Arg = nullptr;
+						glm::vec2* vec2Arg = nullptr;
+						if (count >= 2 && context.Unwrap<Entity>("Entity", args[1], &targetEnt) && targetEnt)
+						{
+							TransformComponent& targetTr = RequireTransform(*targetEnt, "DistanceTo");
+							targetPos = targetTr.Location;
+						}
+						else if (count >= 2 && context.Unwrap<glm::vec3>("vec3", args[1], &vec3Arg) && vec3Arg)
+						{
+							targetPos = *vec3Arg;
+						}
+						else if (count >= 2 && context.Unwrap<glm::vec2>("vec2", args[1], &vec2Arg) && vec2Arg)
+						{
+							targetPos = glm::vec3(vec2Arg->x, vec2Arg->y, tr.Location.z);
+						}
+						else
+						{
+							throw std::logic_error("Entity:DistanceTo expects an Entity, vec3, or vec2 argument");
+						}
+						return ScriptValue::Number(static_cast<double>(glm::distance(tr.Location, targetPos)));
 					} },
 			};
 

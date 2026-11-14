@@ -1339,6 +1339,235 @@ namespace World
 			return NewUserdataOf(bindings, "Entity", entity);
 		}
 
+		static uint8_t ParseWhiteboxShape(const std::string& shapeStr)
+		{
+			std::string lower = shapeStr;
+			for (char& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+			if (lower == "cylinder" || lower == "1") return 1;
+			if (lower == "sphere" || lower == "2") return 2;
+			if (lower == "stairs" || lower == "3") return 3;
+			if (lower == "wedge" || lower == "ramp" || lower == "4") return 4;
+			if (lower == "arch" || lower == "5") return 5;
+			return 0; // Box
+		}
+
+		ScriptValue CreateWhiteboxImpl(const ScriptValue* args, std::size_t count)
+		{
+			NormalizeArgs(args, count);
+			Scene* activeScene = ScriptEngine::GetActiveScene();
+			if (!activeScene)
+				throw std::logic_error("ecs:CreateWhitebox requires an active scene");
+
+			std::string name = "Whitebox";
+			if (count >= 1 && args[0].IsString()) args[0].AsString(&name);
+			std::string shapeStr = "Box";
+			if (count >= 2 && args[1].IsString()) args[1].AsString(&shapeStr);
+
+			float x = 0.0f, y = 0.0f, z = 0.0f;
+			float sx = 2.0f, sy = 2.0f, sz = 2.0f;
+			if (count >= 3 && args[2].IsNumber()) { double v; args[2].AsNumber(&v); x = static_cast<float>(v); }
+			if (count >= 4 && args[3].IsNumber()) { double v; args[3].AsNumber(&v); y = static_cast<float>(v); }
+			if (count >= 5 && args[4].IsNumber()) { double v; args[4].AsNumber(&v); z = static_cast<float>(v); }
+			if (count >= 6 && args[5].IsNumber()) { double v; args[5].AsNumber(&v); sx = static_cast<float>(v); }
+			if (count >= 7 && args[6].IsNumber()) { double v; args[6].AsNumber(&v); sy = static_cast<float>(v); }
+			if (count >= 8 && args[7].IsNumber()) { double v; args[7].AsNumber(&v); sz = static_cast<float>(v); }
+
+			glm::vec4 col { 0.72f, 0.75f, 0.80f, 1.0f };
+			if (count >= 9 && args[8].IsString())
+			{
+				std::string hex;
+				args[8].AsString(&hex);
+				col = ParseHexColor4(hex, col);
+			}
+			bool addCollider = true;
+			if (count >= 10 && args[9].IsBoolean())
+				args[9].AsBool(&addCollider);
+
+			auto createFn = [&]() -> Entity
+			{
+				Entity entity = Entity::CreateEntity(activeScene, name);
+				entity.AddComponent<TransformComponent>(glm::vec3{ x, y, z });
+				auto& wb = entity.AddComponent<WhiteboxComponent>();
+				wb.Shape = ParseWhiteboxShape(shapeStr);
+				wb.Dimensions = glm::vec3(std::max(0.1f, sx), std::max(0.1f, sy), std::max(0.1f, sz));
+				wb.GenerateCollision = addCollider ? 1 : 0;
+
+				auto& mr = entity.AddComponent<MeshRendererComponent>();
+				mr.Color = col;
+
+				if (addCollider)
+				{
+					auto& rb = entity.AddComponent<RigidBody3DComponent>();
+					rb.Type = RigidBody3DComponent::MotionType::Static;
+					auto& bc = entity.AddComponent<BoxCollider3DComponent>();
+					bc.HalfExtents = wb.Dimensions * 0.5f;
+				}
+				return entity;
+			};
+
+			Entity entity;
+			if (activeScene->IsActive() && activeScene->IsInsideScriptCallback())
+			{
+				Scene::ScriptWriteScope scope(*activeScene);
+				entity = createFn();
+			}
+			else
+			{
+				entity = createFn();
+			}
+
+			ScriptBindingContext& bindings = ScriptEngine::GetBindingContext();
+			return NewUserdataOf(bindings, "Entity", entity);
+		}
+
+		ScriptValue CreateSplineImpl(const ScriptValue* args, std::size_t count)
+		{
+			NormalizeArgs(args, count);
+			Scene* activeScene = ScriptEngine::GetActiveScene();
+			if (!activeScene)
+				throw std::logic_error("ecs:CreateSpline requires an active scene");
+
+			std::string name = "SplinePath";
+			if (count >= 1 && args[0].IsString()) args[0].AsString(&name);
+			bool closedLoop = false;
+			if (count >= 2 && args[1].IsBoolean()) args[1].AsBool(&closedLoop);
+			float roadWidth = 3.0f;
+			if (count >= 3 && args[2].IsNumber()) { double v; args[2].AsNumber(&v); roadWidth = static_cast<float>(v); }
+
+			auto createFn = [&]() -> Entity
+			{
+				Entity entity = Entity::CreateEntity(activeScene, name);
+				entity.AddComponent<TransformComponent>(glm::vec3{ 0.0f });
+				auto& sp = entity.AddComponent<SplineComponent>();
+				sp.ClosedLoop = closedLoop ? 1 : 0;
+				sp.RoadWidth = std::max(0.2f, roadWidth);
+				return entity;
+			};
+
+			Entity entity;
+			if (activeScene->IsActive() && activeScene->IsInsideScriptCallback())
+			{
+				Scene::ScriptWriteScope scope(*activeScene);
+				entity = createFn();
+			}
+			else
+			{
+				entity = createFn();
+			}
+
+			ScriptBindingContext& bindings = ScriptEngine::GetBindingContext();
+			return NewUserdataOf(bindings, "Entity", entity);
+		}
+
+		ScriptValue CreateCharacter2DImpl(const ScriptValue* args, std::size_t count)
+		{
+			NormalizeArgs(args, count);
+			Scene* activeScene = ScriptEngine::GetActiveScene();
+			if (!activeScene)
+				throw std::logic_error("ecs:CreateCharacter2D requires an active scene");
+
+			std::string name = "Player2D";
+			if (count >= 1 && args[0].IsString()) args[0].AsString(&name);
+			std::string texPath;
+			if (count >= 2 && args[1].IsString()) args[1].AsString(&texPath);
+			float x = 0.0f, y = 0.0f, w = 1.0f, h = 1.0f;
+			if (count >= 3 && args[2].IsNumber()) { double v; args[2].AsNumber(&v); x = static_cast<float>(v); }
+			if (count >= 4 && args[3].IsNumber()) { double v; args[3].AsNumber(&v); y = static_cast<float>(v); }
+			if (count >= 5 && args[4].IsNumber()) { double v; args[4].AsNumber(&v); w = static_cast<float>(v); }
+			if (count >= 6 && args[5].IsNumber()) { double v; args[5].AsNumber(&v); h = static_cast<float>(v); }
+
+			auto createFn = [&]() -> Entity
+			{
+				Entity entity = Entity::CreateEntity(activeScene, name);
+				entity.AddComponent<TransformComponent>(glm::vec3{ x, y, 0.0f }, glm::vec3{ 0.0f }, glm::vec3{ w, h, 1.0f });
+				auto& sp = entity.AddComponent<SpriteComponent>();
+				if (!texPath.empty()) sp.Texture = AssetRef::FromPath(texPath);
+				sp.OrderInLayer = 10;
+
+				auto& rb = entity.AddComponent<RigidBody2DComponent>();
+				rb.Type = RigidBody2DComponent::BodyType::Dynamic;
+				rb.FixedRotation = true;
+
+				auto& bc = entity.AddComponent<BoxCollider2DComponent>();
+				bc.Size = { 0.45f, 0.45f };
+
+				entity.AddComponent<HealthComponent>();
+				return entity;
+			};
+
+			Entity entity;
+			if (activeScene->IsActive() && activeScene->IsInsideScriptCallback())
+			{
+				Scene::ScriptWriteScope scope(*activeScene);
+				entity = createFn();
+			}
+			else
+			{
+				entity = createFn();
+			}
+
+			ScriptBindingContext& bindings = ScriptEngine::GetBindingContext();
+			return NewUserdataOf(bindings, "Entity", entity);
+		}
+
+		ScriptValue CreateCharacter3DImpl(const ScriptValue* args, std::size_t count)
+		{
+			NormalizeArgs(args, count);
+			Scene* activeScene = ScriptEngine::GetActiveScene();
+			if (!activeScene)
+				throw std::logic_error("ecs:CreateCharacter3D requires an active scene");
+
+			std::string name = "Player3D";
+			if (count >= 1 && args[0].IsString()) args[0].AsString(&name);
+			float x = 0.0f, y = 1.0f, z = 0.0f;
+			float radius = 0.4f, height = 1.8f;
+			if (count >= 2 && args[1].IsNumber()) { double v; args[1].AsNumber(&v); x = static_cast<float>(v); }
+			if (count >= 3 && args[2].IsNumber()) { double v; args[2].AsNumber(&v); y = static_cast<float>(v); }
+			if (count >= 4 && args[3].IsNumber()) { double v; args[3].AsNumber(&v); z = static_cast<float>(v); }
+			if (count >= 5 && args[4].IsNumber()) { double v; args[4].AsNumber(&v); radius = static_cast<float>(v); }
+			if (count >= 6 && args[5].IsNumber()) { double v; args[5].AsNumber(&v); height = static_cast<float>(v); }
+
+			glm::vec4 col { 0.25f, 0.65f, 0.95f, 1.0f };
+			if (count >= 7 && args[6].IsString())
+			{
+				std::string hex;
+				args[6].AsString(&hex);
+				col = ParseHexColor4(hex, col);
+			}
+
+			auto createFn = [&]() -> Entity
+			{
+				Entity entity = Entity::CreateEntity(activeScene, name);
+				entity.AddComponent<TransformComponent>(glm::vec3{ x, y, z });
+				auto& mr = entity.AddComponent<MeshRendererComponent>();
+				mr.Primitive = MeshRendererComponent::PrimitiveShape::Cube;
+				mr.Color = col;
+
+				entity.AddComponent<CharacterControllerComponent>();
+
+				auto& cc = entity.AddComponent<CapsuleCollider3DComponent>();
+				cc.Radius = std::max(0.1f, radius);
+				cc.HalfHeight = std::max(0.1f, (std::max(0.5f, height) - 2.0f * cc.Radius) * 0.5f);
+
+				entity.AddComponent<HealthComponent>();
+				return entity;
+			};
+
+			Entity entity;
+			if (activeScene->IsActive() && activeScene->IsInsideScriptCallback())
+			{
+				Scene::ScriptWriteScope scope(*activeScene);
+				entity = createFn();
+			}
+			else
+			{
+				entity = createFn();
+			}
+
+			ScriptBindingContext& bindings = ScriptEngine::GetBindingContext();
+			return NewUserdataOf(bindings, "Entity", entity);
+		}
+
 		static std::shared_ptr<Tilemap> GetTilemapFromEntityArg(const ScriptValue& val, TilemapComponent** outComp = nullptr)
 		{
 			Scene* scene = ScriptEngine::GetActiveScene();
@@ -2307,6 +2536,40 @@ namespace World
 			{ "x", "number", ScriptServiceArgType::Number, false, "World X position (default 0.0)." },
 			{ "y", "number", ScriptServiceArgType::Number, false, "World Y position (default 0.0)." },
 		};
+		static const ScriptServiceParam createWhiteboxParams[] = {
+			{ "name", "string", ScriptServiceArgType::String, false, "Entity tag name (default 'Whitebox')." },
+			{ "shape", "string", ScriptServiceArgType::String, false, "Shape ('Box', 'Cylinder', 'Sphere', 'Stairs', 'Wedge', 'Arch')." },
+			{ "x", "number", ScriptServiceArgType::Number, false, "World X (default 0)." },
+			{ "y", "number", ScriptServiceArgType::Number, false, "World Y (default 0)." },
+			{ "z", "number", ScriptServiceArgType::Number, false, "World Z (default 0)." },
+			{ "sx", "number", ScriptServiceArgType::Number, false, "Dimension X in meters (default 2)." },
+			{ "sy", "number", ScriptServiceArgType::Number, false, "Dimension Y in meters (default 2)." },
+			{ "sz", "number", ScriptServiceArgType::Number, false, "Dimension Z in meters (default 2)." },
+			{ "colorHex", "string", ScriptServiceArgType::String, false, "RGBA hex color (default '#B8BFCCTT')." },
+			{ "addCollider", "boolean", ScriptServiceArgType::Boolean, false, "Attach static 3D collider (default true)." },
+		};
+		static const ScriptServiceParam createSplineParams[] = {
+			{ "name", "string", ScriptServiceArgType::String, false, "Entity tag name (default 'SplinePath')." },
+			{ "closedLoop", "boolean", ScriptServiceArgType::Boolean, false, "Closed loop path (default false)." },
+			{ "roadWidth", "number", ScriptServiceArgType::Number, false, "Extruded road ribbon width in meters (default 3.0)." },
+		};
+		static const ScriptServiceParam createCharacter2DParams[] = {
+			{ "name", "string", ScriptServiceArgType::String, false, "Entity tag name (default 'Player2D')." },
+			{ "texturePath", "string", ScriptServiceArgType::String, false, "Sprite texture path." },
+			{ "x", "number", ScriptServiceArgType::Number, false, "World X (default 0)." },
+			{ "y", "number", ScriptServiceArgType::Number, false, "World Y (default 0)." },
+			{ "w", "number", ScriptServiceArgType::Number, false, "Width (default 1.0)." },
+			{ "h", "number", ScriptServiceArgType::Number, false, "Height (default 1.0)." },
+		};
+		static const ScriptServiceParam createCharacter3DParams[] = {
+			{ "name", "string", ScriptServiceArgType::String, false, "Entity tag name (default 'Player3D')." },
+			{ "x", "number", ScriptServiceArgType::Number, false, "World X (default 0)." },
+			{ "y", "number", ScriptServiceArgType::Number, false, "World Y (default 1.0)." },
+			{ "z", "number", ScriptServiceArgType::Number, false, "World Z (default 0)." },
+			{ "radius", "number", ScriptServiceArgType::Number, false, "Capsule radius (default 0.4)." },
+			{ "height", "number", ScriptServiceArgType::Number, false, "Capsule height (default 1.8)." },
+			{ "colorHex", "string", ScriptServiceArgType::String, false, "RGBA hex color." },
+		};
 		static const ScriptServiceParam tilemapSetTileParams[] = {
 			{ "entity", "number|Entity", ScriptServiceArgType::Number, true, "Tilemap entity ID or handle." },
 			{ "x", "number", ScriptServiceArgType::Number, true, "Grid column X." },
@@ -2421,6 +2684,14 @@ namespace World
 				"Create a 2D tilemap entity (Transform + TilemapComponent) with cached Tilemap grid in one step; returns Entity handle." },
 			{ "CreateLight2D", &CreateLight2DImpl, createLight2DParams, 7, 7, "Entity",
 				"Create a 2D lighting entity (Transform + PointLight2DComponent or GlobalLight2DComponent); returns Entity handle." },
+			{ "CreateWhitebox", &CreateWhiteboxImpl, createWhiteboxParams, 10, 10, "Entity",
+				"Create a 3D procedural whitebox brush ('Box', 'Cylinder', 'Sphere', 'Stairs', 'Wedge', 'Arch') with color and collider; returns Entity handle." },
+			{ "CreateSpline", &CreateSplineImpl, createSplineParams, 3, 3, "Entity",
+				"Create a 3D parametric spline entity (Transform + SplineComponent); returns Entity handle." },
+			{ "CreateCharacter2D", &CreateCharacter2DImpl, createCharacter2DParams, 6, 6, "Entity",
+				"Create a complete 2D character entity (Transform + Sprite + Dynamic RigidBody2D + BoxCollider2D + Health); returns Entity handle." },
+			{ "CreateCharacter3D", &CreateCharacter3DImpl, createCharacter3DParams, 7, 7, "Entity",
+				"Create a complete 3D character entity (Transform + Capsule Mesh + CharacterController + CapsuleCollider3D + Health); returns Entity handle." },
 			{ "CreateRawEntity", &CreateRawEntityImpl, nullptr, 0, 0, "Entity",
 				"Create a lightweight anonymous entity (no Tag, no UUID) in the active scene and return its handle." },
 			{ "FindByTag", &FindByTagImpl, findByTagParams, 1, 1, "Entity",

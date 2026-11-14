@@ -12,6 +12,7 @@
 #include "World/Gameplay/Framework/InputMap.h"
 #include "World/Gameplay/Framework/LevelService.h"
 #include "World/Gameplay/Framework/SaveService.h"
+#include "World/Gameplay/Framework/TimerSystem.h"
 #include "World/Script/Runtime/ScriptEngine.h"
 #include "World/Script/LuaType/LuaTypeHelpers.h"
 #include "World/Script/Vm/LuauVm.h"
@@ -541,6 +542,46 @@ namespace World
 			CheckArgumentCount("Time", GameplayServiceBindings(nullptr)[3].Methods[5], count, 0);
 			const Scene::FrameTimeService* time = ActiveTimeService();
 			return ScriptValue::Number(time ? static_cast<double>(time->TimeScale) : 0.0);
+		}
+
+		ScriptValue TimeSetTimeScaleImpl(const ScriptValue* args, std::size_t count)
+		{
+			NormalizeArgs(args, count);
+			const ScriptServiceMethod& method = GameplayServiceBindings(nullptr)[3].Methods[6];
+			CheckArgumentCount("Time", method, count, 1);
+			const ScriptValue& val = RequireArg("Time", method, args, count, 0);
+			double scale = 1.0;
+			if (!val.AsNumber(&scale) || !std::isfinite(scale))
+				throw std::logic_error("Time.SetTimeScale: scale must be a finite number");
+			if (Scene* scene = ScriptEngine::GetActiveScene())
+			{
+				Gameplay::TimerSystem::SetTimeScale(*scene, static_cast<float>(scale));
+				return ScriptValue::Boolean(true);
+			}
+			return ScriptValue::Boolean(false);
+		}
+
+		ScriptValue TimeHitStopImpl(const ScriptValue* args, std::size_t count)
+		{
+			NormalizeArgs(args, count);
+			const ScriptServiceMethod& method = GameplayServiceBindings(nullptr)[3].Methods[7];
+			CheckArgumentCount("Time", method, count, 1);
+			const ScriptValue& durVal = RequireArg("Time", method, args, count, 0);
+			double dur = 0.05;
+			if (!durVal.AsNumber(&dur) || !std::isfinite(dur))
+				throw std::logic_error("Time.HitStop: durationSeconds must be a finite number");
+			double slowScale = 0.05;
+			if (count >= 2 && !args[1].IsNil())
+			{
+				if (!args[1].AsNumber(&slowScale) || !std::isfinite(slowScale))
+					throw std::logic_error("Time.HitStop: slowScale must be a finite number");
+			}
+			if (Scene* scene = ScriptEngine::GetActiveScene())
+			{
+				Gameplay::TimerSystem::TriggerHitStop(*scene, static_cast<float>(dur), static_cast<float>(slowScale));
+				return ScriptValue::Boolean(true);
+			}
+			return ScriptValue::Boolean(false);
 		}
 
 		ScriptValue LevelRequestImpl(const ScriptValue* args, std::size_t count)
@@ -1475,6 +1516,13 @@ const ScriptServiceBinding* GameplayServiceBindings(std::size_t* count)
 				"Alias for MouseButton." },
 		};
 
+		static const ScriptServiceParam timeScaleParam[] = {
+			{ "scale", "number", ScriptServiceArgType::Number, true, "Time scale multiplier [0, 100]." },
+		};
+		static const ScriptServiceParam timeHitStopParams[] = {
+			{ "durationSeconds", "number", ScriptServiceArgType::Number, true, "Real-time freeze duration in seconds (e.g. 0.06)." },
+			{ "slowScale", "number", ScriptServiceArgType::Number, false, "Temporary time scale during hit-stop (default 0.05)." },
+		};
 		// WP5:场景级只读时间服务(读数直接来自当前活动场景的 FrameTimeService)。
 		static const ScriptServiceMethod timeMethods[] = {
 			{ "Elapsed", [](const ScriptValue* args, std::size_t count) -> ScriptValue
@@ -1507,6 +1555,16 @@ const ScriptServiceBinding* GameplayServiceBindings(std::size_t* count)
 				return TimeScaleImpl(args, count);
 			}, nullptr, 0, 0, "number",
 				"Current time scale applied to Delta; 1 = real time." },
+			{ "SetTimeScale", [](const ScriptValue* args, std::size_t count) -> ScriptValue
+			{
+				return TimeSetTimeScaleImpl(args, count);
+			}, timeScaleParam, 1, 1, "boolean",
+				"Set the active scene time scale multiplier (1.0 = normal, 0.0 = paused)." },
+			{ "HitStop", [](const ScriptValue* args, std::size_t count) -> ScriptValue
+			{
+				return TimeHitStopImpl(args, count);
+			}, timeHitStopParams, 2, 2, "boolean",
+				"Trigger a brief combat hit-stop / frame freeze for durationSeconds (unscaled real time) and automatically restore TimeScale." },
 		};
 
 		static const ScriptServiceParam levelRequest[] = {

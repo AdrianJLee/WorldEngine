@@ -2291,6 +2291,32 @@ namespace World
 					}
 				}
 
+				// Support direct spritesheet UV grid slicing via SubTextureName = "__grid:cols:rows:frame"
+				if (!texCoords && sprite.SubTextureName.IsValid())
+				{
+					const std::string& subName = StringPool::Get().NameOf(sprite.SubTextureName);
+					if (subName.rfind("__grid:", 0) == 0)
+					{
+						int cols = 1, rows = 1, frame = 0;
+						if (std::sscanf(subName.c_str() + 7, "%d:%d:%d", &cols, &rows, &frame) == 3 && cols > 0 && rows > 0)
+						{
+							const int total = cols * rows;
+							const int clampedFrame = ((frame % total) + total) % total;
+							const int col = clampedFrame % cols;
+							const int row = clampedFrame / cols;
+							const float u0 = static_cast<float>(col) / static_cast<float>(cols);
+							const float u1 = static_cast<float>(col + 1) / static_cast<float>(cols);
+							const float v0 = static_cast<float>(row) / static_cast<float>(rows);
+							const float v1 = static_cast<float>(row + 1) / static_cast<float>(rows);
+							resolvedCoords[0] = { u0, v1 };
+							resolvedCoords[1] = { u1, v1 };
+							resolvedCoords[2] = { u1, v0 };
+							resolvedCoords[3] = { u0, v0 };
+							texCoords = resolvedCoords;
+						}
+					}
+				}
+
 				// Handle FlipX and FlipY
 				if (sprite.FlipX || sprite.FlipY)
 				{

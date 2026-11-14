@@ -127,7 +127,7 @@ Mandatory loop:
 2. Use 'batch_execute' for high-throughput batch operations (creating entities and assigning multiple components in one roundtrip).
 3. Use 'manage_tools' to activate domain-specific tool groups (e.g. vfx, audio, navmesh, ui, profiling) as needed.
 4. Read MCP resources (worldengine://project/info, worldengine://schemas, worldengine://api/stubs) to inspect capabilities without consuming tool rounds.
-5. Author the level with real commands (scene.open, scene.create_entity, scene.add_component, scene.set). Persist with scene.save.
+5. Author the level with high-level one-shot commands (scene.spawn_whitebox, scene.spawn_sprite2d, scene.spawn_tilemap2d, scene.spawn_light) or fine-grained commands (scene.open, scene.create_entity, scene.add_component, scene.set). Persist with scene.save.
 6. Write Luau scripts through changeset.begin -> changeset.stage_write -> changeset.apply.
 7. Verify with playtest.run on the saved level.
 )raw") });

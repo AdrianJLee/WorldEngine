@@ -15,6 +15,7 @@
 #include "World/Scene/Hierarchy.h"
 #include "World/Renderer/TransformInterpolation.h"
 #include "World/Script/Runtime/ScriptEngine.h"
+#include "World/Script/Bindings/BindGameplay.h"
 #include "World/Renderer/AnimationSystem.h"
 #include "World/Animation/AnimGraphSystem.h"
 #include "World/Scene/Systems/AnimationPlayerSystem.h"
@@ -1253,6 +1254,7 @@ namespace World
 				m_FrameSystemTimings.push_back(std::move(entry));
 			}
 		}
+		TickGameplayScriptKits(*this, GetTime().DeltaSeconds);
 		m_FrameTimingsBegun = false;   // 本帧结束:下一帧重新开始收集
 		m_PhysicsEventsBegun = false;  // 本帧结束:下一帧的固定步重新清空物理事件
 	}

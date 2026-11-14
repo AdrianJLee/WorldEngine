@@ -21,6 +21,12 @@
 #include "World/Script/Bindings/BindServices.h"
 #include "World/Script/Bindings/BindAudio.h"
 #include "World/Script/Bindings/BindUI.h"
+#include "World/Script/Bindings/BindPhysics.h"
+#include "World/Script/Bindings/BindCamera.h"
+#include "World/Script/Bindings/BindGameplay.h"
+#include "World/Script/Bindings/BindStreaming.h"
+#include "World/Script/Bindings/BindParticle.h"
+#include "World/Script/Bindings/BindCurve.h"
 #include "World/Script/Runtime/ScriptEngine.h"
 #include "World/Script/Tooling/LuauFormatter.h"
 #include "World/Script/Tooling/LuauHighlighter.h"
@@ -253,6 +259,13 @@ namespace
 		const ScriptServiceBinding* audioTables = AudioServiceBindings(&audioCount);
 		for (std::size_t index = 0; index < audioCount; ++index)
 			serviceList.push_back(&audioTables[index]);
+		std::size_t physicsCount = 0; const ScriptServiceBinding* physicsTables = PhysicsServiceBindings(&physicsCount); for (std::size_t i = 0; i < physicsCount; ++i) serviceList.push_back(&physicsTables[i]);
+		std::size_t cameraCount = 0; const ScriptServiceBinding* cameraTables = CameraServiceBindings(&cameraCount); for (std::size_t i = 0; i < cameraCount; ++i) serviceList.push_back(&cameraTables[i]);
+		std::size_t gpCount = 0; const ScriptServiceBinding* gpTables = GameplayCoreServiceBindings(&gpCount); for (std::size_t i = 0; i < gpCount; ++i) serviceList.push_back(&gpTables[i]);
+		std::size_t strCount = 0; const ScriptServiceBinding* strTables = StreamingServiceBindings(&strCount); for (std::size_t i = 0; i < strCount; ++i) serviceList.push_back(&strTables[i]);
+		std::size_t particleCount = 0; const ScriptServiceBinding* particleTables = ParticleServiceBindings(&particleCount); for (std::size_t i = 0; i < particleCount; ++i) serviceList.push_back(&particleTables[i]);
+		std::size_t vfxCount = 0; const ScriptServiceBinding* vfxTables = VfxServiceBindings(&vfxCount); for (std::size_t i = 0; i < vfxCount; ++i) serviceList.push_back(&vfxTables[i]);
+		std::size_t curveCount = 0; const ScriptServiceBinding* curveTables = CurveServiceBindings(&curveCount); for (std::size_t i = 0; i < curveCount; ++i) serviceList.push_back(&curveTables[i]);
 		// W4:events/timers 与 Input/Level/Save 共用服务块链路(ScriptEngine::GenerateLuaStubs 同序)。
 		std::size_t eventCount = 0;
 		const ScriptServiceBinding* eventTables = ScriptEventBindings(&eventCount);

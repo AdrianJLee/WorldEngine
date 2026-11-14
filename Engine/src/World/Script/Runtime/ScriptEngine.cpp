@@ -1947,6 +1947,7 @@ namespace World
 				RecordScriptError("[Luau] '" + entry.first + "' ui.onDraw failed: unknown exception");
 			}
 		}
+		DrawScriptFloatingTextsAndTrails(scene, context);
 		return failures;
 	}
 

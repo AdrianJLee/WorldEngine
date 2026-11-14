@@ -9,6 +9,8 @@
 #include "World/Renderer/Texture/TextureLibrary.h"
 #include "World/Script/Runtime/ScriptEngine.h"
 #include "World/Script/Bindings/BindServices.h"
+#include "World/Script/Bindings/BindCamera.h"
+#include "World/Scene/Scene.h"
 #include "World/Script/Vm/LuauVm.h"
 #include "World/Script/Vm/ScriptRef.h"
 #include "World/Script/Vm/ScriptValue.h"
@@ -856,6 +858,159 @@ namespace World
 			return ScriptValue::Nil();
 		}
 
+		struct QueuedFloatingText
+		{
+			glm::vec3 WorldPos { 0.0f };
+			bool Is2D = false;
+			std::string Text;
+			Wui::WuiColor Color { 1.0f, 0.85f, 0.2f, 1.0f };
+			float FontSize = 18.0f;
+			float Elapsed = 0.0f;
+			float Duration = 1.0f;
+		};
+
+		struct QueuedTrail2D
+		{
+			std::vector<glm::vec2> WorldPoints;
+			float Width = 3.0f;
+			Wui::WuiColor Color { 0.35f, 0.85f, 1.0f, 0.9f };
+		};
+
+		std::vector<QueuedFloatingText>& GetQueuedFloatingTexts()
+		{
+			static std::vector<QueuedFloatingText> s_List;
+			return s_List;
+		}
+
+		std::vector<QueuedTrail2D>& GetQueuedTrails2D()
+		{
+			static std::vector<QueuedTrail2D> s_Trails;
+			return s_Trails;
+		}
+
+		ScriptValue UiFloatingTextImpl(const ScriptValue* args, std::size_t count)
+		{
+			NormalizeArgs(args, count);
+			if (count < 4)
+				throw std::logic_error("ui.floatingText expects (worldX, worldY, worldZ, text, colorHex?, duration?, fontSize?)");
+			double wx = 0.0, wy = 0.0, wz = 0.0;
+			args[0].AsNumber(&wx);
+			args[1].AsNumber(&wy);
+			args[2].AsNumber(&wz);
+			std::string text;
+			args[3].AsString(&text);
+
+			QueuedFloatingText item;
+			item.WorldPos = glm::vec3(static_cast<float>(wx), static_cast<float>(wy), static_cast<float>(wz));
+			item.Is2D = false;
+			item.Text = std::move(text);
+			if (count >= 5 && args[4].IsString())
+			{
+				std::string hex;
+				args[4].AsString(&hex);
+				TryParseHexColor(hex, item.Color);
+			}
+			if (count >= 6 && args[5].IsNumber())
+			{
+				double dur = 1.0;
+				args[5].AsNumber(&dur);
+				item.Duration = std::max(0.1f, static_cast<float>(dur));
+			}
+			if (count >= 7 && args[6].IsNumber())
+			{
+				double fs = 18.0;
+				args[6].AsNumber(&fs);
+				item.FontSize = std::clamp(static_cast<float>(fs), 8.0f, 72.0f);
+			}
+			GetQueuedFloatingTexts().push_back(std::move(item));
+			return ScriptValue::Boolean(true);
+		}
+
+		ScriptValue UiFloatingText2DImpl(const ScriptValue* args, std::size_t count)
+		{
+			NormalizeArgs(args, count);
+			if (count < 3)
+				throw std::logic_error("ui.floatingText2D expects (worldX, worldY, text, colorHex?, duration?, fontSize?)");
+			double wx = 0.0, wy = 0.0;
+			args[0].AsNumber(&wx);
+			args[1].AsNumber(&wy);
+			std::string text;
+			args[2].AsString(&text);
+
+			QueuedFloatingText item;
+			item.WorldPos = glm::vec3(static_cast<float>(wx), static_cast<float>(wy), 0.0f);
+			item.Is2D = true;
+			item.Text = std::move(text);
+			if (count >= 4 && args[3].IsString())
+			{
+				std::string hex;
+				args[3].AsString(&hex);
+				TryParseHexColor(hex, item.Color);
+			}
+			if (count >= 5 && args[4].IsNumber())
+			{
+				double dur = 1.0;
+				args[4].AsNumber(&dur);
+				item.Duration = std::max(0.1f, static_cast<float>(dur));
+			}
+			if (count >= 6 && args[5].IsNumber())
+			{
+				double fs = 18.0;
+				args[5].AsNumber(&fs);
+				item.FontSize = std::clamp(static_cast<float>(fs), 8.0f, 72.0f);
+			}
+			GetQueuedFloatingTexts().push_back(std::move(item));
+			return ScriptValue::Boolean(true);
+		}
+
+		ScriptValue UiTrail2DImpl(const ScriptValue* args, std::size_t count)
+		{
+			if (count >= 2 && args[0].IsTable() && args[1].IsTable())
+			{
+				++args;
+				--count;
+			}
+			if (count < 1 || !args[0].IsTable())
+				return ScriptValue::Boolean(false);
+			ScriptTableRef ptsTable;
+			if (!args[0].AsTable(&ptsTable) || !ptsTable.IsValid())
+				return ScriptValue::Boolean(false);
+
+			QueuedTrail2D trail;
+			if (count >= 2 && args[1].IsNumber())
+			{
+				double w = 3.0;
+				args[1].AsNumber(&w);
+				trail.Width = std::max(1.0f, static_cast<float>(w));
+			}
+			if (count >= 3 && args[2].IsString())
+			{
+				std::string hex;
+				args[2].AsString(&hex);
+				TryParseHexColor(hex, trail.Color);
+			}
+
+			const auto elements = ptsTable.GetArray();
+			for (const ScriptValue& elem : elements)
+			{
+				ScriptTableRef pt;
+				if (elem.AsTable(&pt) && pt.IsValid())
+				{
+					double px = 0.0, py = 0.0;
+					const auto ptArr = pt.GetArray();
+					if (!pt.GetField("x").AsNumber(&px) && ptArr.size() >= 1) ptArr[0].AsNumber(&px);
+					if (!pt.GetField("y").AsNumber(&py) && ptArr.size() >= 2) ptArr[1].AsNumber(&py);
+					trail.WorldPoints.emplace_back(static_cast<float>(px), static_cast<float>(py));
+				}
+			}
+			if (trail.WorldPoints.size() >= 2)
+			{
+				GetQueuedTrails2D().push_back(std::move(trail));
+				return ScriptValue::Boolean(true);
+			}
+			return ScriptValue::Boolean(false);
+		}
+
 		ScriptValue UiGetImpl(const ScriptValue* args, std::size_t count)
 		{
 			NormalizeArgs(args, count);
@@ -1068,6 +1223,82 @@ namespace World
 			stack.pop_back();
 	}
 
+	void DrawScriptFloatingTextsAndTrails(Scene& scene, Wui::WuiContext& context)
+	{
+		const float dt = std::max(0.001f, scene.GetTime().UnscaledDeltaSeconds > 0.0f ? scene.GetTime().UnscaledDeltaSeconds : 0.016f);
+		const float uiScale = Wui::UiScale() > 0.0f ? Wui::UiScale() : 1.0f;
+		auto& cmds = context.Commands();
+
+		// 1. Render and clear one-frame 2D world trails
+		auto& trails = GetQueuedTrails2D();
+		for (const QueuedTrail2D& tr : trails)
+		{
+			if (tr.WorldPoints.size() < 2) continue;
+			const std::size_t n = tr.WorldPoints.size();
+			for (std::size_t i = 0; i + 1 < n; ++i)
+			{
+				glm::vec2 p0(0.0f), p1(0.0f);
+				if (ProjectWorldToScreen(scene, glm::vec3(tr.WorldPoints[i], 0.0f), true, p0) &&
+				    ProjectWorldToScreen(scene, glm::vec3(tr.WorldPoints[i + 1], 0.0f), true, p1))
+				{
+					p0 /= uiScale;
+					p1 /= uiScale;
+					const float alphaFactor = static_cast<float>(i + 1) / static_cast<float>(n);
+					Wui::WuiColor segCol = tr.Color;
+					segCol.A *= alphaFactor;
+					const glm::vec2 delta = p1 - p0;
+					const float len = glm::length(delta);
+					if (len > 0.001f)
+					{
+						const float thick = tr.Width * (0.4f + 0.6f * alphaFactor);
+						const glm::vec2 normal { -delta.y / len * thick * 0.5f, delta.x / len * thick * 0.5f };
+						Wui::WuiDrawCommand cmd;
+						cmd.Kind = Wui::WuiDrawKind::Quad;
+						cmd.Color = segCol;
+						cmd.Vertices = { p0 + normal, p1 + normal, p1 - normal, p0 - normal };
+						cmds.push_back(std::move(cmd));
+					}
+				}
+			}
+		}
+		trails.clear();
+
+		// 2. Advance and render world-space floating texts
+		auto& texts = GetQueuedFloatingTexts();
+		for (std::size_t i = 0; i < texts.size(); )
+		{
+			QueuedFloatingText& ft = texts[i];
+			ft.Elapsed += dt;
+			if (ft.Elapsed >= ft.Duration)
+			{
+				texts.erase(texts.begin() + static_cast<std::ptrdiff_t>(i));
+				continue;
+			}
+			const float t = std::clamp(ft.Elapsed / std::max(0.01f, ft.Duration), 0.0f, 1.0f);
+			glm::vec2 screenPx(0.0f);
+			if (ProjectWorldToScreen(scene, ft.WorldPos, ft.Is2D, screenPx))
+			{
+				screenPx /= uiScale;
+				const float driftY = -36.0f * (1.0f - (1.0f - t) * (1.0f - t));
+				const float alpha = (t > 0.65f) ? std::clamp((1.0f - t) / 0.35f, 0.0f, 1.0f) : 1.0f;
+				Wui::WuiColor col = ft.Color;
+				col.A *= alpha;
+				const float textW = context.MeasureTextWidth(ft.Text, ft.FontSize, Wui::WuiFontFamily::Ui);
+				Wui::WuiDrawCommand textCmd {
+					Wui::WuiDrawKind::Text,
+					{ screenPx.x - textW * 0.5f, screenPx.y + driftY - ft.FontSize * 0.5f, 0.0f, 0.0f },
+					col, 0.0f, 1.0f, ft.Text, ft.FontSize, true
+				};
+				textCmd.TextShadowOffset = { 1.5f, 1.5f };
+				textCmd.TextShadowColor = { 0.0f, 0.0f, 0.0f, 0.75f * col.A };
+				textCmd.TextOutlineSize = 1.0f;
+				textCmd.TextOutlineColor = { 0.0f, 0.0f, 0.0f, 0.65f * col.A };
+				cmds.push_back(std::move(textCmd));
+			}
+			++i;
+		}
+	}
+
 	const ScriptServiceBinding* ScriptUiBindings(std::size_t* count)
 	{
 		// 描述表必须是 static:运行时注册、存根渲染与方法体的签名诊断共用同一份只读描述。
@@ -1216,6 +1447,29 @@ namespace World
 			{ "borderThickness", "number", ScriptServiceArgType::Number, false, "Border thickness (default 1)." },
 		};
 
+		static const ScriptServiceParam floatingTextParams[] = {
+			{ "worldX", "number", ScriptServiceArgType::Number, true, "3D World X coordinate." },
+			{ "worldY", "number", ScriptServiceArgType::Number, true, "3D World Y coordinate." },
+			{ "worldZ", "number", ScriptServiceArgType::Number, true, "3D World Z coordinate." },
+			{ "text", "string", ScriptServiceArgType::String, true, "Popup text string." },
+			{ "colorHex", "string", ScriptServiceArgType::String, false, "RGBA hex color (default '#FFD933FF')." },
+			{ "duration", "number", ScriptServiceArgType::Number, false, "Lifetime in seconds (default 1.0)." },
+			{ "fontSize", "number", ScriptServiceArgType::Number, false, "Font size in pixels (default 18)." },
+		};
+		static const ScriptServiceParam floatingText2DParams[] = {
+			{ "worldX", "number", ScriptServiceArgType::Number, true, "2D World X coordinate." },
+			{ "worldY", "number", ScriptServiceArgType::Number, true, "2D World Y coordinate." },
+			{ "text", "string", ScriptServiceArgType::String, true, "Popup text string." },
+			{ "colorHex", "string", ScriptServiceArgType::String, false, "RGBA hex color (default '#FFD933FF')." },
+			{ "duration", "number", ScriptServiceArgType::Number, false, "Lifetime in seconds (default 1.0)." },
+			{ "fontSize", "number", ScriptServiceArgType::Number, false, "Font size in pixels (default 18)." },
+		};
+		static const ScriptServiceParam trail2DParams[] = {
+			{ "pointsTable", "table", ScriptServiceArgType::Table, true, "Array of 2D world point tables {x, y}." },
+			{ "width", "number", ScriptServiceArgType::Number, false, "Trail width in pixels (default 3.0)." },
+			{ "colorHex", "string", ScriptServiceArgType::String, false, "Trail RGBA hex color." },
+		};
+
 		static const ScriptServiceMethod uiMethods[] = {
 			{ "panel", [](const ScriptValue* args, std::size_t count) -> ScriptValue
 			{
@@ -1328,6 +1582,21 @@ namespace World
 				return UiCircleImpl(args, count);
 			}, circleParams, 6, 6, "",
 				"Draw an antialiased filled/outlined circle; perfect for radar dots, gauges, aiming reticles." },
+			{ "floatingText", [](const ScriptValue* args, std::size_t count) -> ScriptValue
+			{
+				return UiFloatingTextImpl(args, count);
+			}, floatingTextParams, 7, 4, "boolean",
+				"Spawn a 3D world-space floating combat text popup that automatically projects to screen, drifts upward, and fades out." },
+			{ "floatingText2D", [](const ScriptValue* args, std::size_t count) -> ScriptValue
+			{
+				return UiFloatingText2DImpl(args, count);
+			}, floatingText2DParams, 6, 3, "boolean",
+				"Spawn a 2D world-space floating combat text popup that automatically projects to screen, drifts upward, and fades out." },
+			{ "trail2D", [](const ScriptValue* args, std::size_t count) -> ScriptValue
+			{
+				return UiTrail2DImpl(args, count);
+			}, trail2DParams, 3, 1, "boolean",
+				"Queue and render a 2D world-space glowing ribbon trail across an array of {x, y} world points." },
 		};
 		static const ScriptServiceBinding uiTables[] = {
 			{ "ui", "Immediate-mode script UI table and declarative .wui document control.",

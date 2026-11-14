@@ -32,6 +32,11 @@ function Entity:CreateChild() end
 ---Destroy this entity through scene cleanup; requests during callbacks are deferred and duplicates are ignored.
 function Entity:Destroy() end
 
+---Return the Euclidean distance between this entity and another Entity or position vector.
+---@param other Entity Other Entity, vec3, or vec2 target.
+---@return number
+function Entity:DistanceTo(other) end
+
 ---Enable one-way platform drop-through for this entity across one-way platforms in the scene.
 ---@param duration number Optional duration in seconds (default 0.35).
 function Entity:DropThrough(duration) end
@@ -64,6 +69,10 @@ function Entity:GetChildren() end
 ---@return userdata|nil
 function Entity:GetComponent(componentType) end
 
+---Return the entity's normalized 3D forward (-Z) direction vector.
+---@return vec3
+function Entity:GetForward() end
+
 ---Return this entity's runtime handle (including its generation), not a persistent UUID.
 ---@return integer
 function Entity:GetID() end
@@ -80,6 +89,34 @@ function Entity:GetName() end
 ---@return Entity|nil
 function Entity:GetParent() end
 
+---Return the entity's 3D world/local location as a vec3.
+---@return vec3
+function Entity:GetPosition() end
+
+---Return the entity's 2D XY location as a vec2.
+---@return vec2
+function Entity:GetPosition2D() end
+
+---Return the entity's normalized 3D right (+X) direction vector.
+---@return vec3
+function Entity:GetRight() end
+
+---Return the entity's 2D Z-axis rotation angle in degrees.
+---@return number
+function Entity:GetRotation2D() end
+
+---Return the entity's Euler angles in degrees (pitch, yaw, roll).
+---@return vec3
+function Entity:GetRotationEuler() end
+
+---Return the entity's 3D scale as a vec3.
+---@return vec3
+function Entity:GetScale() end
+
+---Return the entity's normalized 3D up (+Y) direction vector.
+---@return vec3
+function Entity:GetUp() end
+
 ---Check whether this entity has the component; invalid entities or non-component types raise an error.
 ---@param componentType string Registered component type name.
 ---@return boolean
@@ -93,6 +130,17 @@ function Entity:InstantiatePrefab(path) end
 ---Whether this handle and its scene still exist; safe to call on an expired entity.
 ---@return boolean
 function Entity:IsValid() end
+
+---Rotate the 3D entity so its forward (-Z) axis points toward the target position or entity.
+---@param targetX number Target X coordinate (or pass a vec3 or Entity).
+---@param targetY number Target Y coordinate.
+---@param targetZ number Target Z coordinate.
+function Entity:LookAt(targetX, targetY, targetZ) end
+
+---Rotate the 2D entity around the Z axis so its +X axis points toward the target 2D position or entity.
+---@param targetX number Target X coordinate (or pass a vec2 or Entity).
+---@param targetY number Target Y coordinate.
+function Entity:LookAt2D(targetX, targetY) end
 
 ---Remove the component through scene cleanup; requests during callbacks are deferred and duplicates are ignored.
 ---@param componentType string Registered component type name.
@@ -115,8 +163,41 @@ function Entity:SetName(name) end
 ---@return boolean
 function Entity:SetParent(parent) end
 
+---Set the entity's 3D location immediately and sync any active 2D physics body.
+---@param x number X coordinate (or pass a vec3 as first argument).
+---@param y number Y coordinate.
+---@param z number Optional Z coordinate (defaults to current Z).
+function Entity:SetPosition(x, y, z) end
+
+---Set the entity's 2D XY location immediately while preserving Z.
+---@param x number X coordinate (or pass a vec2 as first argument).
+---@param y number Y coordinate.
+function Entity:SetPosition2D(x, y) end
+
+---Set the entity's 2D Z-axis rotation angle in degrees.
+---@param angleDeg number Z-axis rotation angle in degrees.
+function Entity:SetRotation2D(angleDeg) end
+
+---Set the entity's 3D rotation from Euler angles in degrees.
+---@param pitchDeg number Pitch X in degrees (or pass a vec3).
+---@param yawDeg number Yaw Y in degrees.
+---@param rollDeg number Roll Z in degrees.
+function Entity:SetRotationEuler(pitchDeg, yawDeg, rollDeg) end
+
+---Set the entity's scale (supports uniform scalar, 2D (sx, sy), 3D (sx, sy, sz), or vec3).
+---@param sx number Scale X (or uniform scale when sy/sz are omitted, or a vec3).
+---@param sy number Optional Scale Y.
+---@param sz number Optional Scale Z.
+function Entity:SetScale(sx, sy, sz) end
+
 ---Teleport this entity's 2D rigid body to the current Transform location/rotation (Z radian) and wake it; used for kinematic/static bodies; raises when the entity has no live body or the 2D physics world is not running.
 function Entity:SyncPhysicsBody() end
+
+---Translate the entity's location by (dx, dy, dz).
+---@param dx number Delta X (or pass a vec3 as first argument).
+---@param dy number Delta Y.
+---@param dz number Optional Delta Z (default 0).
+function Entity:Translate(dx, dy, dz) end
 
 ---@class mat3
 ---@field [integer] vec3 Column access uses zero-based indices 0 through 2; other indices raise a Lua error.
@@ -584,6 +665,17 @@ function Time:FixedStepCount() end
 ---@return number
 function Time:TimeScale() end
 
+---Set the active scene time scale multiplier (1.0 = normal, 0.0 = paused).
+---@param scale number Time scale multiplier [0, 100].
+---@return boolean
+function Time:SetTimeScale(scale) end
+
+---Trigger a brief combat hit-stop / frame freeze for durationSeconds (unscaled real time) and automatically restore TimeScale.
+---@param durationSeconds number Real-time freeze duration in seconds (e.g. 0.06).
+---@param slowScale number? Temporary time scale during hit-stop (default 0.05).
+---@return boolean
+function Time:HitStop(durationSeconds, slowScale) end
+
 -- Global service table 'App': read-only; there is no runtime constructor.
 ---Application lifecycle service table; manages graceful shutdown and process lifecycle.
 ---@class App
@@ -894,6 +986,888 @@ function Music:TransitionTo(trackId, sync, fadeSeconds) end
 ---@param fadeSeconds number? Fade-out duration in seconds (default 1.0).
 function Music:Stop(fadeSeconds) end
 
+-- Global service table 'Physics': read-only; there is no runtime constructor.
+---Read-only physics service table for 2D/3D raycasts, sweeps, overlaps, and kinematic character control.
+---@class Physics
+Physics = {}
+
+---Perform a 3D raycast against scene colliders. Returns { Hit, Distance, Point, Normal, Entity }.
+---@param originX number Ray origin X in world units.
+---@param originY number Ray origin Y in world units.
+---@param originZ number Ray origin Z in world units.
+---@param dirX number Ray direction X.
+---@param dirY number Ray direction Y.
+---@param dirZ number Ray direction Z.
+---@param maxDist number? Maximum ray distance (default 1000.0).
+---@param mask number? Collision layer bitmask (default 0xFFFFFFFF).
+---@return table
+function Physics:Raycast(originX, originY, originZ, dirX, dirY, dirZ, maxDist, mask) end
+
+---Perform a 2D raycast in XY plane against scene colliders. Returns { Hit, Distance, Point, Normal, Entity }.
+---@param originX number Ray origin X in world units.
+---@param originY number Ray origin Y in world units.
+---@param dirX number Ray direction X.
+---@param dirY number Ray direction Y.
+---@param maxDist number? Maximum ray distance (default 1000.0).
+---@param mask number? Collision layer bitmask (default 0xFFFFFFFF).
+---@return table
+function Physics:Raycast2D(originX, originY, dirX, dirY, maxDist, mask) end
+
+---Perform a 3D sphere sweep cast against scene colliders. Returns { Hit, Distance, Point, Normal, Entity, PenetrationDepth }.
+---@param originX number Sphere origin X in world units.
+---@param originY number Sphere origin Y in world units.
+---@param originZ number Sphere origin Z in world units.
+---@param radius number Sphere radius in world units.
+---@param dirX number Cast direction X.
+---@param dirY number Cast direction Y.
+---@param dirZ number Cast direction Z.
+---@param maxDist number? Maximum cast distance (default 1000.0).
+---@param mask number? Collision layer bitmask (default 0xFFFFFFFF).
+---@return table
+function Physics:SphereCast(originX, originY, originZ, radius, dirX, dirY, dirZ, maxDist, mask) end
+
+---Query overlapping entities within a 3D sphere. Returns array of entity IDs with .Count.
+---@param centerX number Sphere center X in world units.
+---@param centerY number Sphere center Y in world units.
+---@param centerZ number Sphere center Z in world units.
+---@param radius number Sphere radius in world units.
+---@param mask number? Collision layer bitmask (default 0xFFFFFFFF).
+---@return table
+function Physics:OverlapSphere(centerX, centerY, centerZ, radius, mask) end
+
+---Query overlapping entities within a 2D circle in XY plane. Returns array of entity IDs with .Count.
+---@param centerX number Circle center X in world units.
+---@param centerY number Circle center Y in world units.
+---@param radius number Circle radius in world units.
+---@param mask number? Collision layer bitmask (default 0xFFFFFFFF).
+---@return table
+function Physics:OverlapCircle(centerX, centerY, radius, mask) end
+
+---Execute kinematic move-and-slide projection for character controller. Returns { x, y, z }.
+---@param entityId number Character controller entity ID or Entity object.
+---@param dispX number Desired displacement X.
+---@param dispY number Desired displacement Y.
+---@param dispZ number Desired displacement Z.
+---@param dt number Delta time in seconds.
+---@return table
+function Physics:MoveAndSlide(entityId, dispX, dispY, dispZ, dt) end
+
+---Check if character controller entity is grounded or within coyote time window.
+---@param entityId number Character controller entity ID or Entity object.
+---@return boolean
+function Physics:CanJump(entityId) end
+
+---Attempt jump with jump buffer and coyote time evaluation. Returns true if jump executed.
+---@param entityId number Character controller entity ID or Entity object.
+---@param jumpSpeed number Vertical jump speed.
+---@return boolean
+function Physics:TryJump(entityId, jumpSpeed) end
+
+---Get the 32-bit collision mask for a channel by name. Returns 0xFFFFFFFF if not found.
+---@param channelName string Collision channel name.
+---@return number
+function Physics:GetChannelMask(channelName) end
+
+---Set whether two collision channels collide.
+---@param channelA number First collision channel index (0..63).
+---@param channelB number Second collision channel index (0..63).
+---@param collide boolean Whether the two channels should collide.
+function Physics:SetChannelCollision(channelA, channelB, collide) end
+
+---Check whether two collision channels collide.
+---@param channelA number First collision channel index (0..63).
+---@param channelB number Second collision channel index (0..63).
+---@return boolean
+function Physics:GetChannelCollision(channelA, channelB) end
+
+---Get the display name of a collision channel index.
+---@param index number Collision channel index (0..63).
+---@return string
+function Physics:GetChannelName(index) end
+
+---Find the index (0..63) of a collision channel by name. Returns -1 if not found.
+---@param name string Collision channel name.
+---@return number
+function Physics:FindChannel(name) end
+
+---Get the collision response between two channels (0=Ignore, 1=Overlap, 2=Block).
+---@param channelA number First collision channel index (0..63).
+---@param channelB number Second collision channel index (0..63).
+---@return number
+function Physics:GetCollisionResponse(channelA, channelB) end
+
+---Set the collision response between two channels (0=Ignore, 1=Overlap, 2=Block) symmetrically.
+---@param channelA number First collision channel index (0..63).
+---@param channelB number Second collision channel index (0..63).
+---@param response number Collision response: 0 (Ignore), 1 (Overlap), 2 (Block).
+function Physics:SetCollisionResponse(channelA, channelB, response) end
+
+---Evaluate the arbitration interaction response between two channels min(A->B, B->A).
+---@param channelA number First collision channel index (0..63).
+---@param channelB number Second collision channel index (0..63).
+---@return number
+function Physics:EvaluateInteraction(channelA, channelB) end
+
+---Get profile information { Name, ObjectType, ObjectTypeName } or nil if not found.
+---@param name string Collision profile name.
+---@return table
+function Physics:GetProfile(name) end
+
+---Perform a 3D raycast trace against scene colliders evaluating trace channel response. Returns { Hit, Distance, Point, Normal, Entity, Response }.
+---@param originX number Ray origin X in world units.
+---@param originY number Ray origin Y in world units.
+---@param originZ number Ray origin Z in world units.
+---@param dirX number Ray direction X.
+---@param dirY number Ray direction Y.
+---@param dirZ number Ray direction Z.
+---@param traceChannel string Trace channel name (e.g. Visibility, Camera, WeaponBullet).
+---@param maxDist number? Maximum ray distance (default 1000.0).
+---@return table
+function Physics:RaycastTrace(originX, originY, originZ, dirX, dirY, dirZ, traceChannel, maxDist) end
+
+---Load a physical material asset (.wphysmat). Returns { Id, Friction, Restitution, FrictionCombine, RestitutionCombine } or nil.
+---@param path string Path to .wphysmat file.
+---@return table
+function Physics:LoadMaterial(path) end
+
+---Apply physical material (.wphysmat path or table) to entity's PhysicsMaterialComponent. Returns boolean success.
+---@param entity number Target entity ID.
+---@param material string|table Path to .wphysmat file or table { Friction, Restitution, ... }.
+---@return boolean
+function Physics:ApplyMaterial(entity, material) end
+
+---Execute 2D kinematic move-and-slide projection with wall sliding and collision resolution. Returns { x, y, vx, vy, collided, onFloor, onWall, onCeiling, normalX, normalY }.
+---@param entity number|Entity Target 2D entity ID or handle.
+---@param vx number Velocity X in units/sec.
+---@param vy number Velocity Y in units/sec.
+---@param dt number Delta time in seconds.
+---@return table
+function Physics:MoveAndSlide2D(entity, vx, vy, dt) end
+
+---Full 2D platformer character controller with gravity, Coyote Time, Jump Buffer, and floor/wall detection. Returns { x, y, vx, vy, onFloor, onWall, onCeiling, jumped, collided }.
+---@param entity number|Entity Target 2D platformer character entity.
+---@param inputX number Horizontal input direction [-1, 1].
+---@param jumpPressed boolean Whether the jump input was pressed.
+---@param moveSpeed number? Horizontal move speed (default 7.5).
+---@param jumpSpeed number? Initial upward jump speed (default 12.0).
+---@param gravity number? Downward gravity acceleration (default 28.0).
+---@param dt number? Frame delta time in seconds (default 0.016).
+---@return table
+function Physics:MovePlatformer2D(entity, inputX, jumpPressed, moveSpeed, jumpSpeed, gravity, dt) end
+
+---Return an array of 2D Entity handles within radius of (centerX, centerY) matching the optional tag.
+---@param centerX number Circle center X.
+---@param centerY number Circle center Y.
+---@param radius number Search radius in world units.
+---@param tag string? Optional tag name or substring filter.
+---@return table
+function Physics:OverlapCircleByTag(centerX, centerY, radius, tag) end
+
+---Return an array of 3D Entity handles within radius of (centerX, centerY, centerZ) matching the optional tag.
+---@param centerX number Sphere center X.
+---@param centerY number Sphere center Y.
+---@param centerZ number Sphere center Z.
+---@param radius number Search radius in world units.
+---@param tag string? Optional tag name or substring filter.
+---@return table
+function Physics:OverlapSphereByTag(centerX, centerY, centerZ, radius, tag) end
+
+-- Global service table 'Camera': read-only; there is no runtime constructor.
+---Read-only camera service table for virtual camera tracking, damping, deadzone, screen shake, and position queries.
+---@class Camera
+Camera = {}
+
+---Apply screen shake trauma to the active virtual camera.
+---@param trauma number Camera trauma value in range [0, 1].
+function Camera:Shake(trauma) end
+
+---Set follow target entity on the active virtual camera.
+---@param entityId number Target entity ID or Entity object to follow.
+function Camera:SetTarget(entityId) end
+
+---Set smooth damping factors on the active virtual camera.
+---@param dx number Smooth damping factor along X axis.
+---@param dy number Smooth damping factor along Y axis.
+---@param dz number Smooth damping factor along Z axis.
+function Camera:SetDamping(dx, dy, dz) end
+
+---Set screen-space deadzone half extents on the active virtual camera.
+---@param w number Normalized dead zone half-width [0, 1].
+---@param h number Normalized dead zone half-height [0, 1].
+function Camera:SetDeadZone(w, h) end
+
+---Get current primary camera world position as a { x, y, z } table.
+---@return table
+function Camera:GetPosition() end
+
+---Transform screen/viewport pixel coordinates into 2D world coordinates. Returns { x, y }.
+---@param screenX number X pixel coordinate on screen or viewport.
+---@param screenY number Y pixel coordinate on screen or viewport.
+---@return table
+function Camera:ScreenToWorld2D(screenX, screenY) end
+
+---Transform 2D world coordinates into screen/viewport pixel coordinates. Returns { x, y }.
+---@param worldX number X coordinate in 2D world units.
+---@param worldY number Y coordinate in 2D world units.
+---@return table
+function Camera:WorldToScreen2D(worldX, worldY) end
+
+---Get the current mouse pointer location projected onto the 2D world plane. Returns { x, y }.
+---@return table
+function Camera:GetMouseWorld2D() end
+
+---Set 2D camera world-space clamping rectangle [minX, minY, maxX, maxY].
+---@param minX number Minimum world X.
+---@param minY number Minimum world Y.
+---@param maxX number Maximum world X.
+---@param maxY number Maximum world Y.
+---@return boolean
+function Camera:SetBounds2D(minX, minY, maxX, maxY) end
+
+---Disable 2D camera world-space bounds clamping.
+---@return boolean
+function Camera:ClearBounds2D() end
+
+---Set the primary 2D camera orthographic zoom level.
+---@param zoom number Orthographic zoom size (> 0.05).
+---@return boolean
+function Camera:SetZoom2D(zoom) end
+
+---Get the primary 2D camera orthographic zoom level.
+---@return number
+function Camera:GetZoom2D() end
+
+---Smoothly follow a 2D target entity with automatic bounds clamping; returns { x, y }.
+---@param targetEntity Entity Target Entity or ID to follow.
+---@param smoothSpeed number? Follow smoothing speed (default 8.0).
+---@param dt number? Frame delta time (default 0.016).
+---@param offsetX number? Optional world X offset (default 0).
+---@param offsetY number? Optional world Y offset (default 0).
+---@return table
+function Camera:Follow2D(targetEntity, smoothSpeed, dt, offsetX, offsetY) end
+
+---Project 3D world coordinates onto screen pixels; returns { x, y, visible }.
+---@param worldX number World X.
+---@param worldY number World Y.
+---@param worldZ number World Z.
+---@return table
+function Camera:WorldToScreen3D(worldX, worldY, worldZ) end
+
+---Convert screen pixel coordinates into a 3D world ray { originX, originY, originZ, dirX, dirY, dirZ }.
+---@param screenX number X pixel coordinate on screen or viewport.
+---@param screenY number Y pixel coordinate on screen or viewport.
+---@return table
+function Camera:ScreenPointToRay(screenX, screenY) end
+
+---Return the 3D world ray under the current mouse cursor { originX, originY, originZ, dirX, dirY, dirZ }.
+---@return table
+function Camera:GetMouseRay3D() end
+
+---Cast a 3D ray from the mouse cursor against scene colliders and ground plane; returns { hit, x, y, z, normalX, normalY, normalZ, distance, entityId }.
+---@param maxDist number? Maximum ray distance (default 500.0).
+---@param mask number? Collision channel mask (default 0xFFFFFFFF).
+---@return table
+function Camera:GetMouseHit3D(maxDist, mask) end
+
+---Update a 3D third-person spring-arm orbit camera around targetEntity with raycast wall anti-clipping; returns { x, y, z, distance }.
+---@param targetEntity Entity Target Entity or ID to orbit.
+---@param yawDeg number Horizontal orbit yaw angle in degrees.
+---@param pitchDeg number Vertical orbit pitch angle in degrees [-85, 85].
+---@param distance number Spring-arm camera distance in meters.
+---@param heightOffset number? Pivot height offset above target (default 1.6).
+---@param dt number? Frame delta time (default 0.016).
+---@param checkCollision boolean? Enable spring-arm raycast wall anti-clipping (default true).
+---@return table
+function Camera:OrbitFollow3D(targetEntity, yawDeg, pitchDeg, distance, heightOffset, dt, checkCollision) end
+
+-- Global service table 'PostProcess': read-only; there is no runtime constructor.
+---Read-only post-process service table for fullscreen effects: flash-white, outline, dissolve, vignette, bloom, and chromatic aberration.
+---@class PostProcess
+PostProcess = {}
+
+---Trigger fullscreen white hit reaction flash.
+---@param intensity number? Flash intensity [0, 1] (default 1.0).
+---@param decay number? Decay speed per second (default 5.0).
+function PostProcess:FlashWhite(intensity, decay) end
+
+---Configure fullscreen outline silhouette width and RGBA color.
+---@param width number Outline width in pixels.
+---@param r number? Outline color Red component [0, 1] (default 1.0).
+---@param g number? Outline color Green component [0, 1] (default 1.0).
+---@param b number? Outline color Blue component [0, 1] (default 0.0).
+---@param a number? Outline color Alpha component [0, 1] (default 1.0).
+function PostProcess:SetOutline(width, r, g, b, a) end
+
+---Set dissolve effect transition cutoff progress.
+---@param progress number Dissolve cutoff progress [0, 1].
+function PostProcess:SetDissolve(progress) end
+
+---Set vignette darkening intensity.
+---@param intensity number Vignette border darkening intensity [0, 1].
+function PostProcess:SetVignette(intensity) end
+
+---Configure bloom glow intensity and luminance threshold.
+---@param intensity number Bloom glow intensity.
+---@param threshold number? Luminance extraction threshold (default 1.0).
+function PostProcess:SetBloom(intensity, threshold) end
+
+---Set radial chromatic aberration fringing intensity.
+---@param amount number Radial chromatic aberration fringing amount.
+function PostProcess:SetChromaticAberration(amount) end
+
+-- Global service table 'Health': read-only; there is no runtime constructor.
+---Generic gameplay health, damage mitigation, and healing service.
+---@class Health
+Health = {}
+
+---Query entity health status.
+---@param entityId number Target entity ID or Entity object.
+---@return table
+function Health:Get(entityId) end
+
+---Apply mitigated damage to target entity.
+---@param targetId number Target entity ID.
+---@param amount number Raw damage amount.
+---@param damageType number? Damage type (0=Physical, 1=Fire, 2=TrueDamage, 3=Custom).
+---@param flags number? Damage flags (1=IgnoreArmor, 2=IgnoreShield, 4=IgnoreInvulnerability).
+---@param tag string? Optional damage tag name (e.g. Damage.Fire).
+---@return number
+function Health:Damage(targetId, amount, damageType, flags, tag) end
+
+---Heal target entity up to MaxHealth.
+---@param targetId number Target entity ID.
+---@param amount number Healing amount.
+---@return number
+function Health:Heal(targetId, amount) end
+
+---Set damage mitigation formula mode (0=Hyperbolic, 1=Flat, 2=Percentage).
+---@param targetId number Target entity ID.
+---@param mode number Mitigation mode (0=Hyperbolic, 1=Flat, 2=Percentage).
+---@return boolean
+function Health:SetMitigationMode(targetId, mode) end
+
+-- Global service table 'SmartObject': read-only; there is no runtime constructor.
+---Smart Object interaction slot reservation and querying service.
+---@class SmartObject
+SmartObject = {}
+
+---Claim an available interaction slot.
+---@param smartObjectId number Smart object entity ID.
+---@param userId number User entity ID.
+---@return boolean
+function SmartObject:Claim(smartObjectId, userId) end
+
+---Begin using an interaction slot.
+---@param smartObjectId number Smart object entity ID.
+---@param userId number User entity ID.
+---@return boolean
+function SmartObject:Use(smartObjectId, userId) end
+
+---Release an interaction slot.
+---@param smartObjectId number Smart object entity ID.
+---@return boolean
+function SmartObject:Release(smartObjectId) end
+
+---Query interaction slot state (0=Available, 1=Claimed, 2=InUse, 3=Cooldown).
+---@param smartObjectId number Smart object entity ID.
+---@return number
+function SmartObject:GetState(smartObjectId) end
+
+---Get interaction slot world position.
+---@param smartObjectId number Smart object entity ID.
+---@return table
+function SmartObject:GetPosition(smartObjectId) end
+
+-- Global service table 'Tween': read-only; there is no runtime constructor.
+---Godot-grade ECS property tweening, squash-and-stretch punch scale, hit color flash, and declarative UI animation service.
+---@class Tween
+Tween = {}
+
+---Smoothly tween an entity's 3D position over duration.
+---@param entity Entity Target Entity or ID.
+---@param x number Target X coordinate.
+---@param y number Target Y coordinate.
+---@param z number Target Z coordinate.
+---@param duration number? Duration in seconds (default 0.25).
+---@param ease string? Easing curve ('linear', 'easeIn', 'easeOut', 'easeInOut', 'backOut', 'bounceOut').
+---@return number
+function Tween:Move(entity, x, y, z, duration, ease) end
+
+---Smoothly tween an entity's 2D XY position over duration.
+---@param entity Entity Target Entity or ID.
+---@param x number Target X coordinate.
+---@param y number Target Y coordinate.
+---@param duration number? Duration in seconds (default 0.25).
+---@param ease string? Easing curve ('linear', 'easeIn', 'easeOut', 'easeInOut', 'backOut', 'bounceOut').
+---@return number
+function Tween:Move2D(entity, x, y, duration, ease) end
+
+---Smoothly tween an entity's scale over duration.
+---@param entity Entity Target Entity or ID.
+---@param sx number Target scale X.
+---@param sy number? Target scale Y (defaults to sx).
+---@param sz number? Target scale Z (defaults to 1.0).
+---@param duration number? Duration in seconds (default 0.25).
+---@param ease string? Easing curve.
+---@return number
+function Tween:Scale(entity, sx, sy, sz, duration, ease) end
+
+---Apply an elastic squash-and-stretch scale punch that automatically returns to the original scale.
+---@param entity Entity Target Entity or ID.
+---@param punchX number Additive scale punch X (e.g. 0.25 for +25% squash/stretch).
+---@param punchY number? Additive scale punch Y (defaults to punchX).
+---@param punchZ number? Additive scale punch Z (default 0.0).
+---@param duration number? Duration in seconds (default 0.22).
+---@return number
+function Tween:PunchScale(entity, punchX, punchY, punchZ, duration) end
+
+---Smoothly tween an entity's Euler rotation in degrees.
+---@param entity Entity Target Entity or ID.
+---@param x number Target X coordinate.
+---@param y number Target Y coordinate.
+---@param z number Target Z coordinate.
+---@param duration number? Duration in seconds (default 0.25).
+---@param ease string? Easing curve ('linear', 'easeIn', 'easeOut', 'easeInOut', 'backOut', 'bounceOut').
+---@return number
+function Tween:RotateEuler(entity, x, y, z, duration, ease) end
+
+---Smoothly tween an entity's Sprite or MeshRenderer RGBA color.
+---@param entity Entity Target Entity or ID.
+---@param r number Target red [0, 1].
+---@param g number Target green [0, 1].
+---@param b number Target blue [0, 1].
+---@param a number? Target alpha [0, 1] (default 1.0).
+---@param duration number? Duration in seconds (default 0.25).
+---@param ease string? Easing curve.
+---@return number
+function Tween:Color(entity, r, g, b, a, duration, ease) end
+
+---Immediately flash an entity's Sprite or MeshRenderer color and smoothly fade back to its original color.
+---@param entity Entity Target Entity or ID.
+---@param r number Flash red [0, 1].
+---@param g number Flash green [0, 1].
+---@param b number Flash blue [0, 1].
+---@param a number? Flash alpha [0, 1] (default 1.0).
+---@param duration number? Fade-back duration in seconds (default 0.16).
+---@return number
+function Tween:FlashColor(entity, r, g, b, a, duration) end
+
+---Smoothly tween a declarative .wui node's numeric property (e.g. 'value', 'opacity').
+---@param nodeId string Declarative .wui node ID.
+---@param prop string Numeric property name (e.g. 'value', 'opacity', 'x', 'y').
+---@param targetValue number Target numeric property value.
+---@param duration number? Duration in seconds (default 0.25).
+---@param ease string? Easing curve.
+---@return number
+function Tween:Ui(nodeId, prop, targetValue, duration, ease) end
+
+---Cancel active tweens for an entity or tween ID.
+---@param entityOrTweenId Entity Entity handle or numeric tween ID to cancel.
+---@return boolean
+function Tween:Cancel(entityOrTweenId) end
+
+---Cancel all active tweens.
+function Tween:ClearAll() end
+
+---Manually advance active tweens and sprite grid animations by dt seconds.
+---@param dt number Delta time in seconds.
+function Tween:Step(dt) end
+
+-- Global service table 'Sprite': read-only; there is no runtime constructor.
+---2D Sprite tint, flip, spritesheet UV grid slicing, and flipbook animation service.
+---@class Sprite
+Sprite = {}
+
+---Set the RGBA tint color of a 2D Sprite entity.
+---@param entity Entity Target Sprite entity.
+---@param r number Red [0, 1].
+---@param g number Green [0, 1].
+---@param b number Blue [0, 1].
+---@param a number? Alpha [0, 1] (default 1.0).
+---@return boolean
+function Sprite:SetColor(entity, r, g, b, a) end
+
+---Set horizontal/vertical flip on a 2D Sprite entity.
+---@param entity Entity Target Sprite entity.
+---@param flipX boolean Flip horizontally.
+---@param flipY boolean? Optional flip vertically.
+---@return boolean
+function Sprite:SetFlip(entity, flipX, flipY) end
+
+---Slice a texture into a cols x rows grid and display the 0-based frameIndex without needing a .watlas file.
+---@param entity Entity Target Sprite entity.
+---@param cols number Number of columns in the spritesheet.
+---@param rows number Number of rows in the spritesheet.
+---@param frameIndex number 0-based frame index to display.
+---@return boolean
+function Sprite:SetSheetFrame(entity, cols, rows, frameIndex) end
+
+---Automatically animate a 2D Sprite across a cols x rows spritesheet frame range [startFrame..endFrame] at fps.
+---@param entity Entity Target Sprite entity.
+---@param cols number Spritesheet column count.
+---@param rows number Spritesheet row count.
+---@param startFrame number 0-based start frame index.
+---@param endFrame number 0-based inclusive end frame index.
+---@param fps number? Frames per second (default 12).
+---@param loop boolean? Loop playback (default true).
+---@return boolean
+function Sprite:PlayGrid(entity, cols, rows, startFrame, endFrame, fps, loop) end
+
+---Play a .wanim sprite animation asset on the entity.
+---@param entity Entity Target Sprite entity.
+---@param animPath string Path to .wanim asset.
+---@param speed number? Playback speed multiplier (default 1.0).
+---@param loop boolean? Loop playback (default true).
+---@return boolean
+function Sprite:Play(entity, animPath, speed, loop) end
+
+---Stop active spritesheet grid or .wanim playback on the entity.
+---@param entity Entity Target Sprite entity.
+---@return boolean
+function Sprite:Stop(entity) end
+
+---Set 2D Sprite OrderInLayer and optional SortingLayer.
+---@param entity Entity Target Sprite entity.
+---@param orderInLayer number Order within sorting layer.
+---@param sortingLayer number? Optional sorting layer index.
+---@return boolean
+function Sprite:SetSortingOrder(entity, orderInLayer, sortingLayer) end
+
+-- Global service table 'Nav': read-only; there is no runtime constructor.
+---3D NavMesh baking, A* + Funnel pathfinding, and agent movement service.
+---@class Nav
+Nav = {}
+
+---Bake 3D NavMesh from active scene geometry and return walkable polygon count.
+---@param voxelSize number? Voxel step size in meters (default 1.0).
+---@param agentRadius number? Navigation agent radius (default 0.5).
+---@param agentHeight number? Navigation agent height (default 2.0).
+---@return number
+function Nav:Bake(voxelSize, agentRadius, agentHeight) end
+
+---Compute a 3D A* + Funnel smoothed path and return an array of {x, y, z} waypoints.
+---@param startX number Start X.
+---@param startY number Start Y.
+---@param startZ number Start Z.
+---@param endX number Destination X.
+---@param endY number Destination Y.
+---@param endZ number Destination Z.
+---@return table
+function Nav:FindPath(startX, startY, startZ, endX, endY, endZ) end
+
+---Advance a 3D entity along the NavMesh path toward target and return {arrived, x, y, z, remainingDistance}.
+---@param entity Entity Agent Entity or ID.
+---@param targetX number Target X.
+---@param targetY number Target Y.
+---@param targetZ number Target Z.
+---@param speed number? Movement speed in m/s (default 4.5).
+---@param dt number? Frame delta time (default 0.016).
+---@param stoppingDist number? Arrival threshold distance (default 0.25).
+---@return table
+function Nav:MoveTo(entity, targetX, targetY, targetZ, speed, dt, stoppingDist) end
+
+---Project a 3D point onto the nearest walkable NavMesh surface and return {valid, x, y, z}.
+---@param x number Query X.
+---@param y number Query Y.
+---@param z number Query Z.
+---@param maxDist number? Max search radius (default 10.0).
+---@return table
+function Nav:SamplePosition(x, y, z, maxDist) end
+
+-- Global service table 'Spline': read-only; there is no runtime constructor.
+---3D parametric spline path authoring, arc-length sampling, and rail/patrol follower service.
+---@class Spline
+Spline = {}
+
+---Add a 3D control knot to a Spline entity.
+---@param splineEntity Entity Spline Entity or ID.
+---@param x number Local knot X.
+---@param y number Local knot Y.
+---@param z number Local knot Z.
+---@return boolean
+function Spline:AddPoint(splineEntity, x, y, z) end
+
+---Clear all custom control knots on a Spline entity.
+---@param splineEntity Entity Spline Entity or ID.
+---@return boolean
+function Spline:ClearPoints(splineEntity) end
+
+---Set whether the 3D spline forms a closed loop.
+---@param splineEntity Entity Spline Entity or ID.
+---@param closed boolean Whether the spline forms a closed loop.
+---@return boolean
+function Spline:SetClosed(splineEntity, closed) end
+
+---Return the total arc-length of the 3D spline in meters.
+---@param splineEntity Entity Spline Entity or ID.
+---@return number
+function Spline:GetLength(splineEntity) end
+
+---Sample world position and tangent at arc-length distance; returns {x, y, z, dirX, dirY, dirZ}.
+---@param splineEntity Entity Spline Entity or ID.
+---@param distance number Arc-length distance in meters along the spline.
+---@return table
+function Spline:SampleAtDistance(splineEntity, distance) end
+
+---Move an entity to arc-length distance along a 3D spline and optionally align its rotation; returns {x, y, z, dirX, dirY, dirZ}.
+---@param followerEntity Entity Entity to move along the spline.
+---@param splineEntity Entity Spline Entity or ID.
+---@param distance number Arc-length distance in meters along the spline.
+---@param alignRotation boolean? Align follower 3D rotation to spline tangent (default true).
+---@return table
+function Spline:MoveAlong(followerEntity, splineEntity, distance, alignRotation) end
+
+-- Global service table 'Streaming': read-only; there is no runtime constructor.
+---World spatial hash chunk streaming service.
+---@class Streaming
+Streaming = {}
+
+---Calculate 3D chunk coordinates from world coordinates.
+---@param x number World X coordinate.
+---@param y number World Y coordinate.
+---@param z number World Z coordinate.
+---@param chunkSize number? Chunk edge size (default 64).
+---@return table
+function Streaming:GetChunkCoord(x, y, z, chunkSize) end
+
+---Get total number of active streaming chunks.
+---@return number
+function Streaming:GetActiveChunkCount() end
+
+-- Global service table 'GlobalState': read-only; there is no runtime constructor.
+---Global game state persistence and transaction journal store.
+---@class GlobalState
+GlobalState = {}
+
+---Store a global persistent key-value entry.
+---@param key string Global state key.
+---@param value any Value to store (string, number, or boolean).
+function GlobalState:Set(key, value) end
+
+---Retrieve a global persistent value.
+---@param key string Global state key.
+---@param fallback any? Fallback value if key does not exist.
+---@return any
+function GlobalState:Get(key, fallback) end
+
+---Check if key exists in global store.
+---@param key string Global state key.
+---@return boolean
+function GlobalState:Has(key) end
+
+---Commit WAL transaction journal to disk snapshot.
+---@return boolean
+function GlobalState:Commit() end
+
+-- Global service table 'Particle': read-only; there is no runtime constructor.
+---Unified 2D and 3D particle simulation and playback service.
+---@class Particle
+Particle = {}
+
+---Emit particles from entity's VfxComponent.
+---@param entityId number Target entity ID or Entity object.
+---@param count number Number of particles to emit.
+---@return boolean
+function Particle:Emit(entityId, count) end
+
+---Start or resume particle emission.
+---@param entityId number Target entity ID or Entity object.
+---@return boolean
+function Particle:Play(entityId) end
+
+---Stop particle emission.
+---@param entityId number Target entity ID or Entity object.
+---@return boolean
+function Particle:Stop(entityId) end
+
+---Reset particle pool and restart emission.
+---@param entityId number Target entity ID or Entity object.
+---@return boolean
+function Particle:Restart(entityId) end
+
+---Get active simulated particle count.
+---@param entityId number Target entity ID or Entity object.
+---@return number
+function Particle:GetActiveCount(entityId) end
+
+---Lock or unlock particle motion to 2D XY plane.
+---@param entityId number Target entity ID or Entity object.
+---@param locked boolean Lock particle motion to XY plane.
+---@return boolean
+function Particle:SetLockToXY(entityId, locked) end
+
+---Set particle emission rate.
+---@param entityId number Target entity ID or Entity object.
+---@param rate number Emission rate in particles per second.
+---@return boolean
+function Particle:SetEmissionRate(entityId, rate) end
+
+---Set particle emission speed.
+---@param entityId number Target entity ID or Entity object.
+---@param speed number Initial particle speed.
+---@return boolean
+function Particle:SetSpeed(entityId, speed) end
+
+---Set particle lifetime in seconds.
+---@param entityId number Target entity ID or Entity object.
+---@param lifetime number Particle base lifetime in seconds.
+---@return boolean
+function Particle:SetLifetime(entityId, lifetime) end
+
+---Set deterministic PRNG seed for particle replay.
+---@param entityId number Target entity ID or Entity object.
+---@param seed number Deterministic PRNG seed for particle replay.
+---@return boolean
+function Particle:SetSeed(entityId, seed) end
+
+---Configure Sub-UV flipbook grid and frame rate.
+---@param entityId number Target entity ID or Entity object.
+---@param tilesX number Sub-UV horizontal grid columns.
+---@param tilesY number Sub-UV vertical grid rows.
+---@param frameRate number? Flipbook playback FPS (0 = map over particle lifetime).
+---@param randomStart boolean? Pick random initial frame per particle.
+---@return boolean
+function Particle:SetSubUV(entityId, tilesX, tilesY, frameRate, randomStart) end
+
+---Configure soft particle depth fade.
+---@param entityId number Target entity ID or Entity object.
+---@param enabled boolean Enable soft particle depth fade.
+---@param fadeDistance number? Depth fade transition distance.
+---@return boolean
+function Particle:SetSoftParticles(entityId, enabled, fadeDistance) end
+
+---Set HDR emissive multiplier for Bloom.
+---@param entityId number Target entity ID or Entity object.
+---@param boost number HDR emissive multiplier for Bloom.
+---@return boolean
+function Particle:SetEmissiveBoost(entityId, boost) end
+
+---Configure physics plane collision and bounce properties.
+---@param entityId number Target entity ID or Entity object.
+---@param mode number? Collision mode: 0=None, 1=Plane.
+---@param restitution number? Restitution bounce coefficient in [0, 1].
+---@param friction number? Surface friction coefficient in [0, 1].
+---@param killOnHit boolean? Kill particle on collision.
+---@return boolean
+function Particle:SetCollision(entityId, mode, restitution, friction, killOnHit) end
+
+---Get pending collision hits count.
+---@param entityId number Target entity ID or Entity object.
+---@return number
+function Particle:GetCollisionHitCount(entityId) end
+
+---Flush and return buffered collision hits count.
+---@param entityId number Target entity ID or Entity object.
+---@return number
+function Particle:FlushCollisionHits(entityId) end
+
+---Spawn an entity-less one-shot particle burst.
+---@param x number X world position.
+---@param y number Y world position.
+---@param z number Z world position.
+---@param count number? Number of burst particles.
+---@param speed number? Initial burst speed.
+---@param lifetime number? Particle lifetime.
+---@return boolean
+function Particle:SpawnOneShot(x, y, z, count, speed, lifetime) end
+
+---Register a secondary emitter triggered on birth, collision, or death.
+---@param entityId number Target entity ID or Entity object.
+---@param trigger number Trigger type: 0=OnBirth, 1=OnCollision, 2=OnDeath.
+---@param count number? Number of secondary particles to spawn.
+---@return boolean
+function Particle:AddSubEmitter(entityId, trigger, count) end
+
+-- Global service table 'VFX': read-only; there is no runtime constructor.
+---Industrial Visual Effects (VFX) authoring, asset compilation and playback service.
+---@class VFX
+VFX = {}
+
+---Create a new in-memory VFX asset.
+---@param name string Asset name identifier.
+---@return number
+function VFX:Create(name) end
+
+---Compile VFX definition directly from YAML text into memory.
+---@param yaml string YAML asset text to parse and compile.
+---@return number
+function VFX:CompileFromYaml(yaml) end
+
+---Serialize VFX asset definition to YAML string.
+---@param guid number Asset GUID.
+---@return string
+function VFX:ToYaml(guid) end
+
+---Load and register VFX asset from disk file.
+---@param path string Asset file path.
+---@return number
+function VFX:Load(path) end
+
+---Spawn and play multi-emitter VFX instance at world coordinates.
+---@param guid number Asset GUID.
+---@param x number World position X.
+---@param y number World position Y.
+---@param z number World position Z.
+---@return boolean
+function VFX:Spawn(guid, x, y, z) end
+
+---Add an emitter layer to a VFX asset.
+---@param guid number Asset GUID.
+---@param name string Emitter layer name.
+---@return number
+function VFX:AddEmitter(guid, name) end
+
+---Configure gravity, drag, vortex, and turbulence on an emitter layer.
+---@param guid number Asset GUID.
+---@param emitterIndex number Emitter layer index.
+---@param gravityX number? Gravity X acceleration.
+---@param gravityY number? Gravity Y acceleration.
+---@param gravityZ number? Gravity Z acceleration.
+---@param drag number? Linear drag damping.
+---@param vortex number? Vortex swirl strength.
+---@param turb number? Turbulence strength.
+---@return boolean
+function VFX:SetForces(guid, emitterIndex, gravityX, gravityY, gravityZ, drag, vortex, turb) end
+
+---Configure blend mode, facing mode, and emissive boost on an emitter layer.
+---@param guid number Asset GUID.
+---@param emitterIndex number Emitter layer index.
+---@param blendMode string Blend mode (AlphaBlend/Additive/Multiply/Opaque).
+---@param facingMode string? Facing mode (Billboard/StretchedVelocity/HorizontalQuad).
+---@param emissive number? HDR emissive boost multiplier.
+---@return boolean
+function VFX:SetMaterial(guid, emitterIndex, blendMode, facingMode, emissive) end
+
+---Add a timed burst event to an emitter layer.
+---@param guid number Asset GUID.
+---@param emitterIndex number Emitter layer index.
+---@param time number Burst trigger time in seconds.
+---@param count number Burst particle count.
+---@return boolean
+function VFX:AddBurst(guid, emitterIndex, time, count) end
+
+---Get emitter count in VFX asset.
+---@param guid number Asset GUID.
+---@return number
+function VFX:GetEmitterCount(guid) end
+
+-- Global service table 'Curve': read-only; there is no runtime constructor.
+---Industrial curve evaluation and easing preset service.
+---@class Curve
+Curve = {}
+
+---Evaluate a curve asset at specified time with automatic caching.
+---@param path string Logical or file path to .wcurve asset.
+---@param time number Evaluation time in seconds.
+---@return number
+function Curve:Evaluate(path, time) end
+
+---Fast evaluate a builtin curve preset at specified time.
+---@param presetName string Builtin preset ('Linear', 'EaseIn', 'EaseOut', 'EaseInOut', 'Bounce').
+---@param time number Evaluation time in seconds.
+---@return number
+function Curve:EvaluatePreset(presetName, time) end
+
 -- Global service table 'events': read-only; there is no runtime constructor.
 ---Read-only event table; subscriptions belong to the calling script instance.
 ---@class events
@@ -1060,6 +2034,48 @@ function ecs:CreateTilemap(name, cellW, cellH, cols, rows, atlasOrTexPath, gener
 ---@param y number? World Y position (default 0.0).
 ---@return Entity
 function ecs:CreateLight2D(name, type, colorHex, intensity, radius, x, y) end
+
+---Create a 3D procedural whitebox brush ('Box', 'Cylinder', 'Sphere', 'Stairs', 'Wedge', 'Arch') with color and collider; returns Entity handle.
+---@param name string? Entity tag name (default 'Whitebox').
+---@param shape string? Shape ('Box', 'Cylinder', 'Sphere', 'Stairs', 'Wedge', 'Arch').
+---@param x number? World X (default 0).
+---@param y number? World Y (default 0).
+---@param z number? World Z (default 0).
+---@param sx number? Dimension X in meters (default 2).
+---@param sy number? Dimension Y in meters (default 2).
+---@param sz number? Dimension Z in meters (default 2).
+---@param colorHex string? RGBA hex color (default '#B8BFCCTT').
+---@param addCollider boolean? Attach static 3D collider (default true).
+---@return Entity
+function ecs:CreateWhitebox(name, shape, x, y, z, sx, sy, sz, colorHex, addCollider) end
+
+---Create a 3D parametric spline entity (Transform + SplineComponent); returns Entity handle.
+---@param name string? Entity tag name (default 'SplinePath').
+---@param closedLoop boolean? Closed loop path (default false).
+---@param roadWidth number? Extruded road ribbon width in meters (default 3.0).
+---@return Entity
+function ecs:CreateSpline(name, closedLoop, roadWidth) end
+
+---Create a complete 2D character entity (Transform + Sprite + Dynamic RigidBody2D + BoxCollider2D + Health); returns Entity handle.
+---@param name string? Entity tag name (default 'Player2D').
+---@param texturePath string? Sprite texture path.
+---@param x number? World X (default 0).
+---@param y number? World Y (default 0).
+---@param w number? Width (default 1.0).
+---@param h number? Height (default 1.0).
+---@return Entity
+function ecs:CreateCharacter2D(name, texturePath, x, y, w, h) end
+
+---Create a complete 3D character entity (Transform + Capsule Mesh + CharacterController + CapsuleCollider3D + Health); returns Entity handle.
+---@param name string? Entity tag name (default 'Player3D').
+---@param x number? World X (default 0).
+---@param y number? World Y (default 1.0).
+---@param z number? World Z (default 0).
+---@param radius number? Capsule radius (default 0.4).
+---@param height number? Capsule height (default 1.8).
+---@param colorHex string? RGBA hex color.
+---@return Entity
+function ecs:CreateCharacter3D(name, x, y, z, radius, height, colorHex) end
 
 ---Create a lightweight anonymous entity (no Tag, no UUID) in the active scene and return its handle.
 ---@return Entity
@@ -1392,6 +2408,34 @@ function ui:badge(text, x, y, options) end
 ---@param borderColor string? Optional border outline color.
 ---@param borderThickness number? Border thickness (default 1).
 function ui:circle(cx, cy, radius, color, borderColor, borderThickness) end
+
+---Spawn a 3D world-space floating combat text popup that automatically projects to screen, drifts upward, and fades out.
+---@param worldX number 3D World X coordinate.
+---@param worldY number 3D World Y coordinate.
+---@param worldZ number 3D World Z coordinate.
+---@param text string Popup text string.
+---@param colorHex string? RGBA hex color (default '#FFD933FF').
+---@param duration number? Lifetime in seconds (default 1.0).
+---@param fontSize number? Font size in pixels (default 18).
+---@return boolean
+function ui:floatingText(worldX, worldY, worldZ, text, colorHex, duration, fontSize) end
+
+---Spawn a 2D world-space floating combat text popup that automatically projects to screen, drifts upward, and fades out.
+---@param worldX number 2D World X coordinate.
+---@param worldY number 2D World Y coordinate.
+---@param text string Popup text string.
+---@param colorHex string? RGBA hex color (default '#FFD933FF').
+---@param duration number? Lifetime in seconds (default 1.0).
+---@param fontSize number? Font size in pixels (default 18).
+---@return boolean
+function ui:floatingText2D(worldX, worldY, text, colorHex, duration, fontSize) end
+
+---Queue and render a 2D world-space glowing ribbon trail across an array of {x, y} world points.
+---@param pointsTable table Array of 2D world point tables {x, y}.
+---@param width number? Trail width in pixels (default 3.0).
+---@param colorHex string? Trail RGBA hex color.
+---@return boolean
+function ui:trail2D(pointsTable, width, colorHex) end
 
 -- Component fields are exposed through Entity:GetComponent("AmbientLightComponent"); there is no runtime global named AmbientLightComponent.
 ---@class AmbientLightComponent

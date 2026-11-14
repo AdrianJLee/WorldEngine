@@ -197,6 +197,39 @@ int main()
 		CHECK(!dispatch("changeset.stage_write", args, out));
 	}
 
+	// 8. Godot-style high-level scene.spawn_* commands + round-trip save & reload
+	{
+		std::string out;
+		CHECK(dispatch("scene.spawn_whitebox",
+			{ { "name", "ArenaRamp" }, { "shape", "Wedge" }, { "location", "4,1,-2" }, { "scale", "6,2,4" }, { "color", "#38BDF8FF" }, { "collider", "true" } }, out));
+		CHECK(dispatch("scene.spawn_sprite2d",
+			{ { "name", "RogueBoss" }, { "texture", "textures/enemy.png" }, { "location", "-3,5,0" }, { "scale", "2,2,1" }, { "sorting_order", "15" }, { "collider", "dynamic" } }, out));
+		CHECK(dispatch("scene.spawn_tilemap2d",
+			{ { "name", "DungeonGrid" }, { "width", "12" }, { "height", "8" }, { "cell_size", "1.0" }, { "fill_tile", "1" }, { "border_tile", "2" } }, out));
+		CHECK(dispatch("scene.spawn_light",
+			{ { "name", "Torch2D" }, { "type", "point2d" }, { "location", "2,3,0" }, { "color", "#F59E0BFF" }, { "intensity", "2.5" }, { "radius", "8.0" } }, out));
+
+		CHECK(dispatch("scene.save", {}, out));
+		CHECK(fs::exists(tempProj / "assets" / "tilemaps" / "DungeonGrid.wtilemap"));
+
+		SceneAuthoring::Get().Close();
+		std::string error;
+		CHECK(SceneAuthoring::Get().Open("AiAuthored", &error));
+
+		CHECK(dispatch("scene.get", { { "name", "ArenaRamp" } }, out));
+		CHECK(out.find("World::WhiteboxComponent") != std::string::npos);
+
+		CHECK(dispatch("scene.get", { { "name", "RogueBoss" } }, out));
+		CHECK(out.find("World::SpriteComponent") != std::string::npos);
+		CHECK(out.find("World::RigidBody2DComponent") != std::string::npos);
+
+		CHECK(dispatch("scene.get", { { "name", "DungeonGrid" } }, out));
+		CHECK(out.find("World::TilemapComponent") != std::string::npos);
+
+		CHECK(dispatch("scene.get", { { "name", "Torch2D" } }, out));
+		CHECK(out.find("World::PointLight2DComponent") != std::string::npos);
+	}
+
 	SceneAuthoring::Get().Close();
 	fs::remove_all(tempProj, ec);
 

@@ -1482,6 +1482,92 @@ int main()
 			World::Audio::AudioSystem::Get().Shutdown();
 		}
 
+		// =====================================================================
+		// 17. Godot-Inspired 2D/3D Dev Kits & Juice Framework End-to-End Verification
+		// =====================================================================
+		{
+			Scene scene(context);
+			ScriptEngine::SetActiveScene(&scene);
+
+			// 17.1 Entity Direct 2D/3D Transform & Orientation API
+			RunOk(
+				"local a = ecs.CreateCharacter3D('Hero3D', 0, 1, 0, 0.4, 1.8, '#38BDF8FF')\n"
+				"local b = ecs.CreateWhitebox('ArenaWall', 'Box', 10, 1, 0, 4, 2, 2, '#94A3B8FF', true)\n"
+				"assert(a ~= nil and b ~= nil)\n"
+				"a:SetPosition(2, 3, 4)\n"
+				"local pos = a:GetPosition()\n"
+				"assert(math.abs(pos.x - 2) < 0.001 and math.abs(pos.y - 3) < 0.001 and math.abs(pos.z - 4) < 0.001)\n"
+				"a:Translate(1, -2, -4)\n"
+				"assert(math.abs(a:GetPosition().x - 3) < 0.001 and math.abs(a:GetPosition().y - 1) < 0.001)\n"
+				"a:LookAt(b)\n"
+				"local fwd = a:GetForward()\n"
+				"assert(fwd.x > 0.95)\n"
+				"local dist = a:DistanceTo(b)\n"
+				"assert(math.abs(dist - 7.0) < 0.01)\n"
+				"a:SetScale(2.0)\n"
+				"assert(math.abs(a:GetScale().x - 2.0) < 0.001 and math.abs(a:GetScale().z - 2.0) < 0.001)\n",
+				"Test17EntityErgonomics", __LINE__);
+
+			// 17.2 Tween, Sprite Sheet Grid & Time.HitStop
+			RunOk(
+				"local p2d = ecs.CreateCharacter2D('Hero2D', '', 0, 0, 1, 1)\n"
+				"p2d:SetPosition2D(5, 10)\n"
+				"assert(math.abs(p2d:GetPosition2D().x - 5) < 0.001 and math.abs(p2d:GetPosition2D().y - 10) < 0.001)\n"
+				"Sprite.SetFlip(p2d, true, false)\n"
+				"Sprite.SetSheetFrame(p2d, 4, 2, 3)\n"
+				"Sprite.PlayGrid(p2d, 4, 2, 0, 3, 10, true)\n"
+				"Tween.Move2D(p2d, 15, 20, 0.2, 'linear')\n"
+				"Tween.PunchScale(p2d, 0.4, 0.4, 0, 0.2)\n"
+				"Tween.FlashColor(p2d, 1, 0, 0, 1, 0.2)\n"
+				"Tween.Step(0.1)\n"
+				"assert(p2d:GetPosition2D().x > 9.5 and p2d:GetPosition2D().x < 10.5)\n"
+				"assert(p2d:GetScale().x > 1.05)\n"
+				"Tween.Step(0.15)\n"
+				"assert(math.abs(p2d:GetPosition2D().x - 15) < 0.01)\n"
+				"assert(math.abs(p2d:GetScale().x - 1.0) < 0.01)\n"
+				"Time.HitStop(0.08, 0.05)\n"
+				"assert(Time.TimeScale() <= 0.06)\n"
+				"Time.SetTimeScale(1.0)\n"
+				"assert(math.abs(Time.TimeScale() - 1.0) < 0.001)\n",
+				"Test17TweenSpriteHitStop", __LINE__);
+
+			// 17.3 Spline, Nav, Camera 2D/3D & Physics Tag Queries
+			RunOk(
+				"local cam3d = ecs.CreateCamera('Cam3D', 0, 5, 12, 60, true)\n"
+				"local hero = ecs.FindByTag('Hero3D')\n"
+				"local orbit = Camera.OrbitFollow3D(hero, 45, 20, 8, 1.5, 0.1, true)\n"
+				"assert(orbit ~= nil and orbit.distance > 0)\n"
+				"local scr = Camera.WorldToScreen3D(3, 1, 0)\n"
+				"assert(scr ~= nil and type(scr.visible) == 'boolean')\n"
+				"local hit3d = Camera.GetMouseHit3D(200)\n"
+				"assert(hit3d ~= nil and type(hit3d.hit) == 'boolean')\n"
+				"local spPath = ecs.CreateSpline('PatrolSpline', false, 2.0)\n"
+				"Spline.AddPoint(spPath, 0, 0, 0)\n"
+				"Spline.AddPoint(spPath, 10, 0, 0)\n"
+				"assert(Spline.GetLength(spPath) >= 9.5)\n"
+				"local spSample = Spline.MoveAlong(hero, spPath, 5.0, true)\n"
+				"assert(spSample.x > 3.0 and spSample.x < 7.0)\n"
+				"local navStep = Nav.MoveTo(hero, 10, 0, 0, 10.0, 0.2, 0.2)\n"
+				"assert(navStep ~= nil and navStep.remainingDistance < 6.0)\n"
+				"local hits2d = Physics.OverlapCircleByTag(15, 20, 2.0, 'Hero2D')\n"
+				"assert(hits2d.Count >= 1)\n"
+				"local platRes = Physics.MovePlatformer2D(ecs.FindByTag('Hero2D'), 1.0, true, 8.0, 12.0, 25.0, 0.016)\n"
+				"assert(platRes ~= nil and type(platRes.onFloor) == 'boolean')\n"
+				"assert(ui.floatingText(0, 2, 0, '-25 CRIT!', '#FF4444FF', 0.8, 22) == true)\n"
+				"assert(ui.floatingText2D(5, 5, '+10 EXP', '#4ADE80FF', 0.8, 18) == true)\n"
+				"assert(ui.trail2D({{x=0,y=0}, {x=2,y=2}, {x=4,y=3}}, 4.0, '#38BDF8FF') == true)\n",
+				"Test17SplineNavCameraPhysics", __LINE__);
+
+			Wui::WuiContext ui;
+			Wui::WuiInputState input;
+			input.ViewportSize = glm::vec2 { 1280.0f, 720.0f };
+			ui.BeginFrame(input);
+			CHECK(ScriptEngine::DrawScriptUi(scene, ui) == 0);
+			CHECK(!ui.Commands().empty());
+
+			ScriptEngine::SetActiveScene(nullptr);
+		}
+
 		ScriptEngine::Shutdown();
 		std::puts("World.LuauEcs: all tests passed!");
 		return 0;

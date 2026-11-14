@@ -1,4 +1,4 @@
-﻿#include "wldpch.h"
+#include "wldpch.h"
 
 #include "World/Ai/SceneAuthoring.h"
 
@@ -7,6 +7,7 @@
 #include "World/Core/WorldContext.h"
 #include "World/Level/Authoring/LevelPackage.h"
 #include "World/Scene/Components.h"
+#include "World/Renderer/Tilemap.h"
 #include "World/Scene/Entity.h"
 #include "World/Scene/SceneSerializer.h"
 #include "World/Schema/Schema.h"
@@ -866,6 +867,241 @@ namespace World::Ai
 				self.GetScene()->FlushStructuralChanges();
 				self.MarkDirty();
 				result = summary;
+				return true;
+			});
+
+		auto parseHexColorVec4 = [](const std::string& hexIn, glm::vec4 fallback) -> glm::vec4
+		{
+			std::string hex = hexIn;
+			if (!hex.empty() && hex.front() == '#') hex.erase(0, 1);
+			if (hex.size() == 6 || hex.size() == 8)
+			{
+				try
+				{
+					unsigned long val = std::stoul(hex, nullptr, 16);
+					if (hex.size() == 6)
+						return { ((val >> 16) & 0xFF) / 255.0f, ((val >> 8) & 0xFF) / 255.0f, (val & 0xFF) / 255.0f, 1.0f };
+					return { ((val >> 24) & 0xFF) / 255.0f, ((val >> 16) & 0xFF) / 255.0f, ((val >> 8) & 0xFF) / 255.0f, (val & 0xFF) / 255.0f };
+				}
+				catch (...) {}
+			}
+			return fallback;
+		};
+
+		addWrite("scene.spawn_whitebox", "Create a 3D procedural whitebox entity (Box, Cylinder, Sphere, Stairs, Wedge, Arch) with color and static collider in one step.",
+			R"raw({"type":"object","properties":{"name":{"type":"string"},"shape":{"type":"string"},"location":{"type":"string"},"scale":{"type":"string"},"color":{"type":"string"},"collider":{"type":"string"}}})raw",
+			[parseHexColorVec4](const std::map<std::string, std::string>& args, std::string& result, std::string& error)
+			{
+				auto& self = SceneAuthoring::Get();
+				if (!self.IsOpen()) { error = "no active level; call scene.open first"; return false; }
+
+				std::string name = Arg(args, "name");
+				if (name.empty()) name = "Whitebox";
+				std::string shape = Arg(args, "shape");
+				for (char& c : shape) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+
+				glm::vec3 loc { 0.0f };
+				glm::vec3 dims { 2.0f, 2.0f, 2.0f };
+				if (!Arg(args, "location").empty() && !ParseVec3(Arg(args, "location"), loc)) { error = "location must be 'x,y,z'"; return false; }
+				if (!Arg(args, "scale").empty() && !ParseVec3(Arg(args, "scale"), dims)) { error = "scale must be 'x,y,z'"; return false; }
+
+				const glm::vec4 col = parseHexColorVec4(Arg(args, "color"), { 0.72f, 0.75f, 0.80f, 1.0f });
+				const std::string colArg = Arg(args, "collider");
+				const bool withCollider = (colArg != "false" && colArg != "0");
+
+				Scene* scene = self.GetScene();
+				Entity entity = scene->CreateEntityShell(name);
+				entity.AddComponent<TransformComponent>(loc);
+				auto& wb = entity.AddComponent<WhiteboxComponent>();
+				if (shape == "cylinder" || shape == "1") wb.Shape = 1;
+				else if (shape == "sphere" || shape == "2") wb.Shape = 2;
+				else if (shape == "stairs" || shape == "3") wb.Shape = 3;
+				else if (shape == "wedge" || shape == "ramp" || shape == "4") wb.Shape = 4;
+				else if (shape == "arch" || shape == "5") wb.Shape = 5;
+				else wb.Shape = 0;
+				wb.Dimensions = glm::max(dims, glm::vec3(0.1f));
+				wb.GenerateCollision = withCollider ? 1 : 0;
+
+				auto& mr = entity.AddComponent<MeshRendererComponent>();
+				mr.Color = col;
+
+				if (withCollider)
+				{
+					auto& rb = entity.AddComponent<RigidBody3DComponent>();
+					rb.Type = RigidBody3DComponent::MotionType::Static;
+					auto& bc = entity.AddComponent<BoxCollider3DComponent>();
+					bc.HalfExtents = wb.Dimensions * 0.5f;
+				}
+				self.MarkDirty();
+				result = EntitySummary(*scene, static_cast<entt::entity>(entity)).Dump();
+				return true;
+			});
+
+		addWrite("scene.spawn_sprite2d", "Create a 2D Sprite entity with texture, transform, tint color, sorting order, and optional Box2D collider in one step.",
+			R"raw({"type":"object","properties":{"name":{"type":"string"},"texture":{"type":"string"},"location":{"type":"string"},"scale":{"type":"string"},"color":{"type":"string"},"sorting_order":{"type":"string"},"collider":{"type":"string"}}})raw",
+			[parseHexColorVec4](const std::map<std::string, std::string>& args, std::string& result, std::string& error)
+			{
+				auto& self = SceneAuthoring::Get();
+				if (!self.IsOpen()) { error = "no active level; call scene.open first"; return false; }
+
+				std::string name = Arg(args, "name");
+				if (name.empty()) name = "Sprite2D";
+				const std::string tex = Arg(args, "texture");
+
+				glm::vec3 loc { 0.0f };
+				glm::vec3 scale { 1.0f, 1.0f, 1.0f };
+				if (!Arg(args, "location").empty() && !ParseVec3(Arg(args, "location"), loc)) { error = "location must be 'x,y,z'"; return false; }
+				if (!Arg(args, "scale").empty() && !ParseVec3(Arg(args, "scale"), scale)) { error = "scale must be 'x,y,z'"; return false; }
+
+				const glm::vec4 col = parseHexColorVec4(Arg(args, "color"), { 1.0f, 1.0f, 1.0f, 1.0f });
+				int32_t order = 0;
+				if (!Arg(args, "sorting_order").empty())
+				{
+					try { order = std::stoi(Arg(args, "sorting_order")); } catch (...) {}
+				}
+
+				Scene* scene = self.GetScene();
+				Entity entity = scene->CreateEntityShell(name);
+				entity.AddComponent<TransformComponent>(loc, glm::vec3(0.0f), scale);
+				auto& sp = entity.AddComponent<SpriteComponent>(col);
+				if (!tex.empty()) sp.Texture = AssetRef::FromPath(tex);
+				sp.OrderInLayer = order;
+
+				const std::string colliderMode = Arg(args, "collider");
+				if (colliderMode == "static" || colliderMode == "dynamic" || colliderMode == "sensor" || colliderMode == "box")
+				{
+					auto& rb = entity.AddComponent<RigidBody2DComponent>();
+					rb.Type = (colliderMode == "dynamic") ? RigidBody2DComponent::BodyType::Dynamic : RigidBody2DComponent::BodyType::Static;
+					rb.FixedRotation = true;
+					
+					auto& bc = entity.AddComponent<BoxCollider2DComponent>();
+					bc.Size = { 0.5f, 0.5f };
+					bc.IsSensor = (colliderMode == "sensor");
+				}
+				self.MarkDirty();
+				result = EntitySummary(*scene, static_cast<entt::entity>(entity)).Dump();
+				return true;
+			});
+
+		addWrite("scene.spawn_tilemap2d", "Create a 2D Tilemap entity and optional .wtilemap asset with floor fill and solid border walls in one step.",
+			R"raw({"type":"object","properties":{"name":{"type":"string"},"width":{"type":"string"},"height":{"type":"string"},"cell_size":{"type":"string"},"atlas":{"type":"string"},"fill_tile":{"type":"string"},"border_tile":{"type":"string"}}})raw",
+			[](const std::map<std::string, std::string>& args, std::string& result, std::string& error)
+			{
+				auto& self = SceneAuthoring::Get();
+				if (!self.IsOpen()) { error = "no active level; call scene.open first"; return false; }
+
+				std::string name = Arg(args, "name");
+				if (name.empty()) name = "LevelTilemap";
+				uint32_t w = 16, h = 16;
+				float cellSize = 1.0f;
+				if (!Arg(args, "width").empty()) { try { w = static_cast<uint32_t>(std::stoul(Arg(args, "width"))); } catch (...) {} }
+				if (!Arg(args, "height").empty()) { try { h = static_cast<uint32_t>(std::stoul(Arg(args, "height"))); } catch (...) {} }
+				if (!Arg(args, "cell_size").empty()) { try { cellSize = std::stof(Arg(args, "cell_size")); } catch (...) {} }
+				const std::string atlas = Arg(args, "atlas");
+
+				Scene* scene = self.GetScene();
+				Entity entity = scene->CreateEntityShell(name);
+				entity.AddComponent<TransformComponent>(glm::vec3(0.0f));
+				auto& tmc = entity.AddComponent<TilemapComponent>();
+				tmc.CellSize = glm::vec2(cellSize, cellSize);
+				tmc.GenerateCollision = true;
+
+				auto tm = std::make_shared<Tilemap>(name, std::max(1u, w), std::max(1u, h), atlas);
+				tm->SetCellSize(glm::vec2(cellSize, cellSize));
+				if (!Arg(args, "fill_tile").empty())
+				{
+					try
+					{
+						const uint16_t fillId = static_cast<uint16_t>(std::stoul(Arg(args, "fill_tile")));
+						if (fillId > 0) tm->FillRect(0, 0, w - 1, h - 1, fillId, false);
+					}
+					catch (...) {}
+				}
+				if (!Arg(args, "border_tile").empty())
+				{
+					try
+					{
+						const uint16_t borderId = static_cast<uint16_t>(std::stoul(Arg(args, "border_tile")));
+						if (borderId > 0 && w >= 2 && h >= 2)
+						{
+							tm->FillRect(0, 0, w - 1, 0, borderId, true);
+							tm->FillRect(0, h - 1, w - 1, h - 1, borderId, true);
+							tm->FillRect(0, 0, 0, h - 1, borderId, true);
+							tm->FillRect(w - 1, 0, w - 1, h - 1, borderId, true);
+						}
+					}
+					catch (...) {}
+				}
+				const std::string relPath = "tilemaps/" + name + ".wtilemap";
+				const fs::path fullPath = Paths::AssetRoot() / relPath;
+				std::error_code ec;
+				fs::create_directories(fullPath.parent_path(), ec);
+				tm->SaveToFile(fullPath.string());
+				Tilemap::RegisterInCache(relPath, tm);
+				tmc.Tilemap = AssetRef::FromPath(relPath);
+
+				self.MarkDirty();
+				result = EntitySummary(*scene, static_cast<entt::entity>(entity)).Dump();
+				return true;
+			});
+
+		addWrite("scene.spawn_light", "Create a 2D or 3D light entity ('directional', 'point', 'ambient', 'point2d', 'global2d') in one step.",
+			R"raw({"type":"object","properties":{"name":{"type":"string"},"type":{"type":"string"},"location":{"type":"string"},"color":{"type":"string"},"intensity":{"type":"string"},"radius":{"type":"string"}}})raw",
+			[parseHexColorVec4](const std::map<std::string, std::string>& args, std::string& result, std::string& error)
+			{
+				auto& self = SceneAuthoring::Get();
+				if (!self.IsOpen()) { error = "no active level; call scene.open first"; return false; }
+
+				std::string name = Arg(args, "name");
+				if (name.empty()) name = "Light";
+				std::string type = Arg(args, "type");
+				for (char& c : type) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+
+				glm::vec3 loc { 0.0f, 5.0f, 0.0f };
+				if (!Arg(args, "location").empty() && !ParseVec3(Arg(args, "location"), loc)) { error = "location must be 'x,y,z'"; return false; }
+				const glm::vec4 col = parseHexColorVec4(Arg(args, "color"), { 1.0f, 0.98f, 0.92f, 1.0f });
+				float intensity = 1.0f;
+				float radius = 10.0f;
+				if (!Arg(args, "intensity").empty()) { try { intensity = std::stof(Arg(args, "intensity")); } catch (...) {} }
+				if (!Arg(args, "radius").empty()) { try { radius = std::stof(Arg(args, "radius")); } catch (...) {} }
+
+				Scene* scene = self.GetScene();
+				Entity entity = scene->CreateEntityShell(name);
+				entity.AddComponent<TransformComponent>(loc);
+				if (type == "point2d")
+				{
+					auto& pl = entity.AddComponent<PointLight2DComponent>();
+					pl.Color = glm::vec3(col);
+					pl.Intensity = intensity;
+					pl.OuterRadius = radius;
+				}
+				else if (type == "global2d")
+				{
+					auto& gl = entity.AddComponent<GlobalLight2DComponent>();
+					gl.Color = glm::vec3(col);
+					gl.Intensity = intensity;
+				}
+				else if (type == "point")
+				{
+					auto& pl = entity.AddComponent<PointLightComponent>();
+					pl.Color = glm::vec3(col);
+					pl.Intensity = intensity;
+					pl.Range = radius;
+				}
+				else if (type == "ambient")
+				{
+					auto& al = entity.AddComponent<AmbientLightComponent>();
+					al.Color = glm::vec3(col);
+					al.Intensity = intensity;
+				}
+				else
+				{
+					auto& dl = entity.AddComponent<DirectionalLightComponent>();
+					dl.Color = glm::vec3(col);
+					dl.Intensity = intensity;
+				}
+				self.MarkDirty();
+				result = EntitySummary(*scene, static_cast<entt::entity>(entity)).Dump();
 				return true;
 			});
 	}
