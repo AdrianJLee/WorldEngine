@@ -142,6 +142,23 @@ namespace World::UI
 			ctx.Context.Commands().push_back(std::move(command));
 		}
 
+		void AddStyledRect(const UiNodePaintContext& ctx, const WuiRect& rect, const WuiColor& color,
+			float radius, float bevelStrength, float shadowSize = 0.0f,
+			glm::vec2 shadowOffset = { 0.0f, 0.0f },
+			const WuiColor& shadowColor = { 0.0f, 0.0f, 0.0f, 0.0f })
+		{
+			Wui::WuiDrawCommand command;
+			command.Kind = Wui::WuiDrawKind::Rect;
+			command.Rect = rect;
+			command.Color = color;
+			command.Rounding = radius;
+			command.BevelStrength = bevelStrength;
+			command.ShadowSize = shadowSize;
+			command.ShadowOffset = shadowOffset;
+			command.ShadowColor = shadowColor;
+			ctx.Context.Commands().push_back(std::move(command));
+		}
+
 		void AddRectOutline(const UiNodePaintContext& ctx, const WuiRect& rect, const WuiColor& color,
 			float radius, float thickness)
 		{
@@ -154,8 +171,26 @@ namespace World::UI
 			ctx.Context.Commands().push_back(std::move(command));
 		}
 
-		void AddText(const UiNodePaintContext& ctx, float x, float y, const std::string& text,
-			const WuiColor& color, float fontSize, bool bold)
+		void AddLineQuad(const UiNodePaintContext& ctx, glm::vec2 from, glm::vec2 to, float thickness, const WuiColor& color)
+		{
+			const glm::vec2 delta = to - from;
+			const float len = glm::length(delta);
+			if (len <= 0.001f)
+				return;
+			const glm::vec2 normal { -delta.y / len * thickness * 0.5f, delta.x / len * thickness * 0.5f };
+			Wui::WuiDrawCommand command;
+			command.Kind = Wui::WuiDrawKind::Quad;
+			command.Color = color;
+			command.Vertices = { from + normal, to + normal, to - normal, from - normal };
+			ctx.Context.Commands().push_back(std::move(command));
+		}
+
+		void AddStyledText(const UiNodePaintContext& ctx, float x, float y, const std::string& text,
+			const WuiColor& color, float fontSize, bool bold,
+			glm::vec2 shadowOffset = { 0.0f, 0.0f },
+			const WuiColor& shadowColor = { 0.0f, 0.0f, 0.0f, 0.0f },
+			float outlineSize = 0.0f,
+			const WuiColor& outlineColor = { 0.0f, 0.0f, 0.0f, 0.0f })
 		{
 			if (text.empty())
 				return;
@@ -167,7 +202,29 @@ namespace World::UI
 			command.FontSize = fontSize;
 			command.Bold = bold;
 			command.Family = Wui::WuiFontFamily::Ui;
+			command.TextShadowOffset = shadowOffset;
+			command.TextShadowColor = shadowColor;
+			command.TextOutlineSize = outlineSize;
+			command.TextOutlineColor = outlineColor;
 			ctx.Context.Commands().push_back(std::move(command));
+		}
+
+		void AddText(const UiNodePaintContext& ctx, float x, float y, const std::string& text,
+			const WuiColor& color, float fontSize, bool bold)
+		{
+			AddStyledText(ctx, x, y, text, color, fontSize, bold,
+				{ 1.0f * ctx.Scale, 1.0f * ctx.Scale },
+				{ 0.0f, 0.0f, 0.0f, 0.45f * color.A });
+		}
+
+		WuiColor TintColor(const WuiColor& c, float rgbScale, float rgbAdd = 0.0f)
+		{
+			return WuiColor {
+				std::clamp(c.R * rgbScale + rgbAdd, 0.0f, 1.0f),
+				std::clamp(c.G * rgbScale + rgbAdd, 0.0f, 1.0f),
+				std::clamp(c.B * rgbScale + rgbAdd, 0.0f, 1.0f),
+				c.A
+			};
 		}
 
 		// 稳定节点路径(如 "root.hp");与 `UiValidationIssue::Path` 同一 "父.子" 口径。
@@ -197,14 +254,29 @@ namespace World::UI
 		{
 			const Wui::WuiTheme& theme = ctx.Theme;
 			const float radius = ScaledProp(ctx, "radius", theme.Radius);
-			AddRect(ctx, ctx.Rect, TokenColor(ctx, "bg", theme.PanelBg), radius);
-			AddRectOutline(ctx, ctx.Rect, TokenColor(ctx, "border", theme.Border), radius, 1.0f);
+			const WuiColor bg = TokenColor(ctx, "bg", theme.PanelBg);
+			const WuiColor border = TokenColor(ctx, "border", theme.Border);
+			const float shadowSize = ScaledProp(ctx, "shadowSize", 8.0f);
+			const WuiColor shadowColor = TokenColor(ctx, "shadowColor", WuiColor { 0.0f, 0.0f, 0.0f, 0.45f });
+			const float bevel = std::clamp(TokenNumber(ctx, "bevel", 0.35f), 0.0f, 1.0f);
+
+			AddStyledRect(ctx, ctx.Rect, bg, radius, bevel,
+				shadowSize, { 0.0f, 3.0f * ctx.Scale }, shadowColor);
+			AddRectOutline(ctx, ctx.Rect, border, radius, 1.0f);
 
 			const std::string title = Localized(TokenText(ctx, "title"));
 			if (!title.empty())
 			{
-				AddText(ctx, ctx.Rect.X + theme.Pad * ctx.Scale, ctx.Rect.Y + 3.0f * ctx.Scale,
-					title, theme.Text, theme.FontSizeTitle * ctx.Scale, false);
+				const float titleFont = theme.FontSizeTitle * ctx.Scale;
+				AddText(ctx, ctx.Rect.X + theme.Pad * ctx.Scale, ctx.Rect.Y + 4.0f * ctx.Scale,
+					title, theme.Text, titleFont, true);
+				const float sepY = ctx.Rect.Y + titleFont + 8.0f * ctx.Scale;
+				if (ctx.Rect.H > titleFont + 14.0f * ctx.Scale && ctx.Rect.W > 16.0f * ctx.Scale)
+				{
+					AddRect(ctx, WuiRect { ctx.Rect.X + 1.0f * ctx.Scale, sepY,
+						ctx.Rect.W - 2.0f * ctx.Scale, 1.0f },
+						WuiColor { border.R, border.G, border.B, border.A * 0.65f }, 0.0f);
+				}
 			}
 			ctx.Label = title;
 		}
@@ -219,7 +291,7 @@ namespace World::UI
 			if (align == "center" || align == "Center" || align == "middle")
 				return ctx.Rect.X + std::max(0.0f, (ctx.Rect.W - width) * 0.5f);
 			if (align == "right" || align == "Right" || align == "end")
-				return ctx.Rect.X + std::max(0.0f, ctx.Rect.W - width);
+				return ctx.Rect.X + std::max(0.0f, (ctx.Rect.W - width));
 			return ctx.Rect.X;
 		}
 
@@ -232,13 +304,20 @@ namespace World::UI
 			const bool wrap = TokenBool(ctx, "wrap", false);
 			// 行距 = 倍数 × 字号(未设置 = 1.25;下限 1.0 防重叠)。
 			const float lineStep = font * std::max(1.0f, TokenNumber(ctx, "lineHeight", 1.25f));
+			const bool shadow = TokenBool(ctx, "shadow", true);
+			const WuiColor shadowColor = TokenColor(ctx, "shadowColor", WuiColor { 0.0f, 0.0f, 0.0f, 0.55f });
+			const float outlineSize = ScaledProp(ctx, "outlineSize", 0.0f);
+			const WuiColor outlineColor = TokenColor(ctx, "outlineColor", WuiColor { 0.0f, 0.0f, 0.0f, 0.85f });
+			const glm::vec2 shadowOff = shadow ? glm::vec2 { 1.0f * ctx.Scale, 1.0f * ctx.Scale } : glm::vec2 { 0.0f, 0.0f };
+			const WuiColor effShadowCol = shadow ? shadowColor : WuiColor { 0.0f, 0.0f, 0.0f, 0.0f };
 
 			// 单行且不折行:走**原来的**竖排口径(Rect.H - font 居中) —— 既有像素基线逐字节不变。
 			if (!wrap && text.find('\n') == std::string::npos && text.find('\r') == std::string::npos)
 			{
 				const float y = ctx.Rect.Y + std::max(0.0f, (ctx.Rect.H - font) * 0.5f);
 				const float width = ctx.Context.MeasureTextWidth(text, font, Wui::WuiFontFamily::Ui);
-				AddText(ctx, AlignedTextX(ctx, text, font, width), y, text, color, font, bold);
+				AddStyledText(ctx, AlignedTextX(ctx, text, font, width), y, text, color, font, bold,
+					shadowOff, effShadowCol, outlineSize, outlineColor);
 				ctx.Label = text;
 				ctx.Value = text;
 				return;
@@ -254,12 +333,11 @@ namespace World::UI
 				if (!line.empty())
 				{
 					const float width = ctx.Context.MeasureTextWidth(line, font, Wui::WuiFontFamily::Ui);
-					AddText(ctx, AlignedTextX(ctx, line, font, width), y, line, color, font, bold);
+					AddStyledText(ctx, AlignedTextX(ctx, line, font, width), y, line, color, font, bold,
+						shadowOff, effShadowCol, outlineSize, outlineColor);
 				}
 				y += lineStep;
 			}
-			// 无障碍文本保留**原文**(含 `\n`):读屏/脚本要能拿到完整内容,
-			// 不是"把换行吃掉"的那一版(实测读屏会把两行读成一行)。
 			ctx.Label = text;
 			ctx.Value = text;
 		}
@@ -268,24 +346,73 @@ namespace World::UI
 		{
 			const Wui::WuiTheme& theme = ctx.Theme;
 			const bool disabled = TokenBool(ctx, "disabled", false);
-			// 未给覆盖 = 主题令牌;`bg`/`bg.default` 是覆盖值(text 编码 #RRGGBB[AA])。
-			const WuiColor bg = disabled ? theme.ContentBg
-				: TokenColor(ctx, "bg", TokenColor(ctx, "bg.default", theme.ButtonBg));
-			const WuiColor border = TokenColor(ctx, "border",
-				TokenColor(ctx, "border.default", theme.Border));
-			const WuiColor textColor = disabled ? theme.TextDisabled
-				: TokenColor(ctx, "text", TokenColor(ctx, "text.default", theme.Text));
+			const bool hovered = !disabled && !ctx.Node.Id.empty() && ctx.Options.HoveredNodeId == ctx.Node.Id;
+			const bool pressed = !disabled && !ctx.Node.Id.empty() && ctx.Options.PressedNodeId == ctx.Node.Id;
+			const bool focused = !disabled && !ctx.Node.Id.empty() && ctx.Options.FocusedNodeId == ctx.Node.Id;
+
+			// 读取五态颜色槽(default / hover / pressed / focus / disabled)及全局通道覆盖。
+			const WuiColor bgDef = TokenColor(ctx, "bg.default", theme.ButtonBg);
+			const WuiColor bgHov = TokenColor(ctx, "bg.hover", theme.ButtonHover);
+			const WuiColor bgPrs = TokenColor(ctx, "bg.pressed", theme.ActiveBg);
+			const WuiColor bgFoc = TokenColor(ctx, "bg.focus", bgDef);
+			const WuiColor bgDis = TokenColor(ctx, "bg.disabled", theme.ContentBg);
+
+			const WuiColor bdDef = TokenColor(ctx, "border.default", theme.Border);
+			const WuiColor bdHov = TokenColor(ctx, "border.hover", theme.BorderStrong);
+			const WuiColor bdPrs = TokenColor(ctx, "border.pressed", theme.Accent);
+			const WuiColor bdFoc = TokenColor(ctx, "border.focus", theme.FocusRing);
+			const WuiColor bdDis = TokenColor(ctx, "border.disabled", WuiColor { theme.Border.R, theme.Border.G, theme.Border.B, 0.6f });
+
+			const WuiColor txDef = TokenColor(ctx, "text.default", theme.Text);
+			const WuiColor txHov = TokenColor(ctx, "text.hover", theme.TextBright);
+			const WuiColor txPrs = TokenColor(ctx, "text.pressed", theme.TextBright);
+			const WuiColor txFoc = TokenColor(ctx, "text.focus", txDef);
+			const WuiColor txDis = TokenColor(ctx, "text.disabled", theme.TextDisabled);
+
+			WuiColor stateBg = disabled ? bgDis : (pressed ? bgPrs : (hovered ? bgHov : (focused ? bgFoc : bgDef)));
+			WuiColor stateBd = disabled ? bdDis : (pressed ? bdPrs : (hovered ? bdHov : (focused ? bdFoc : bdDef)));
+			WuiColor stateTx = disabled ? txDis : (pressed ? txPrs : (hovered ? txHov : (focused ? txFoc : txDef)));
+
+			// 若设置了不带状态后缀的全局覆盖(bg / border / text),以此为基准并根据 hover/pressed 做微调。
+			std::string scratch;
+			if (!disabled && ResolvedProp(ctx, "bg", scratch) != nullptr)
+			{
+				const WuiColor baseBg = TokenColor(ctx, "bg", stateBg);
+				stateBg = pressed ? TintColor(baseBg, 0.84f) : (hovered ? TintColor(baseBg, 1.14f, 0.02f) : baseBg);
+			}
+			else
+			{
+				stateBg = disabled ? bgDis : TokenColor(ctx, "bg", stateBg);
+			}
+			stateBd = disabled ? bdDis : TokenColor(ctx, "border", stateBd);
+			stateTx = disabled ? txDis : TokenColor(ctx, "text", stateTx);
+
 			const float radius = ScaledProp(ctx, "radius", theme.Radius);
-			AddRect(ctx, ctx.Rect, bg, radius);
-			AddRectOutline(ctx, ctx.Rect, border, radius, 1.0f);
+			const float shadowSize = disabled ? 0.0f : ScaledProp(ctx, "shadowSize", 5.0f);
+			const float bevel = disabled ? 0.15f : std::clamp(TokenNumber(ctx, "bevel", 0.55f), 0.0f, 1.0f);
+			const float effShadow = pressed ? shadowSize * 0.35f : (hovered ? shadowSize * 1.15f : shadowSize);
+			const float effBevel = pressed ? bevel * 0.25f : (hovered ? std::min(1.0f, bevel * 1.15f) : bevel);
+			const float pressOffsetY = pressed ? 1.0f * ctx.Scale : 0.0f;
+
+			AddStyledRect(ctx, ctx.Rect, stateBg, radius, effBevel,
+				effShadow, { 0.0f, (pressed ? 1.0f : 2.0f) * ctx.Scale },
+				{ 0.0f, 0.0f, 0.0f, 0.38f });
+			AddRectOutline(ctx, ctx.Rect, stateBd, radius, hovered || focused ? 1.25f : 1.0f);
 
 			const std::string label = Localized(TokenText(ctx, "label"));
 			const float font = ScaledProp(ctx, "fontSize", 15.0f);
 			const float padding = ScaledProp(ctx, "padding", 8.0f);
 			const float width = ctx.Context.MeasureTextWidth(label, font, Wui::WuiFontFamily::Ui);
 			const float x = ctx.Rect.X + std::max(padding, (ctx.Rect.W - width) * 0.5f);
-			const float y = ctx.Rect.Y + std::max(0.0f, (ctx.Rect.H - font) * 0.5f);
-			AddText(ctx, x, y, label, textColor, font, TokenBool(ctx, "bold", false));
+			const float y = ctx.Rect.Y + std::max(0.0f, (ctx.Rect.H - font) * 0.5f) + pressOffsetY;
+			AddText(ctx, x, y, label, stateTx, font, TokenBool(ctx, "bold", false));
+
+			if (focused)
+			{
+				const Wui::WuiId fid = Wui::HashId(ctx.Node.Id.c_str());
+				ctx.Context.SetFocus(fid);
+				Wui::DrawFocusRing(ctx.Context, ctx.Rect, fid, theme, &bdFoc);
+			}
 
 			ctx.Label = label;
 			ctx.Value = disabled ? std::string("disabled") : std::string();
@@ -297,10 +424,6 @@ namespace World::UI
 		void PaintImage(UiNodePaintContext& ctx)
 		{
 			const Wui::WuiTheme& theme = ctx.Theme;
-			// M48:优先 `texture`(逻辑路径,经宿主装的解析钩子换成 `WuiTextureRegistry` 句柄)——
-			// 这是设计师/AI 能选的那一层;未写 / 解析不到(未装钩子、路径不存在)时回退既有的数值
-			// `textureId`(材质预览、模型预览、视口这些程序化调用方走这条,零改动)。两者都拿不到 ⇒
-			// handle = 0 = 空图槽位(画可见占位框,节点仍在,不是"静默画空气")。
 			uint64_t handle = 0;
 			const std::string texturePath = TokenText(ctx, "texture");
 			if (!texturePath.empty())
@@ -313,24 +436,29 @@ namespace World::UI
 			}
 
 			const float radius = ScaledProp(ctx, "radius", theme.Radius);
+			const float sliceLeft = ScaledProp(ctx, "sliceLeft", 0.0f);
+			const float sliceTop = ScaledProp(ctx, "sliceTop", 0.0f);
+			const float sliceRight = ScaledProp(ctx, "sliceRight", 0.0f);
+			const float sliceBottom = ScaledProp(ctx, "sliceBottom", 0.0f);
+
 			if (handle > 0)
 			{
 				Wui::WuiDrawCommand command;
 				command.Kind = Wui::WuiDrawKind::Image;
 				command.Rect = ctx.Rect;
 				command.Color = TokenColor(ctx, "tint", WuiColor { 1, 1, 1, 1 });
+				command.Rounding = radius;
 				command.Image = handle;
 				command.Uv = WuiRect { 0, 0, 1, 1 };
+				command.NineSlice = glm::vec4 { sliceLeft, sliceTop, sliceRight, sliceBottom };
 				ctx.Context.Commands().push_back(std::move(command));
 			}
 			else
 			{
-				AddRect(ctx, ctx.Rect, theme.ContentBg, radius);
+				AddStyledRect(ctx, ctx.Rect, theme.ContentBg, radius, 0.2f);
 				AddRectOutline(ctx, ctx.Rect, theme.Border, radius, 1.0f);
 			}
 			ctx.Label = Localized(TokenText(ctx, "label"));
-			// value 报**能看到的那个身份**:选了路径就报路径(设计师/AI 读到的是它自己填的),
-			// 否则报数值句柄;都没有 = 空串。
 			ctx.Value = !texturePath.empty() ? texturePath
 				: (handle > 0 ? std::to_string(static_cast<long long>(handle)) : std::string());
 		}
@@ -340,14 +468,29 @@ namespace World::UI
 			const Wui::WuiTheme& theme = ctx.Theme;
 			const bool disabled = TokenBool(ctx, "disabled", false);
 			const float value = std::clamp(TokenNumber(ctx, "value", 0.0f), 0.0f, 1.0f);
-			const float radius = ScaledProp(ctx, "radius", 3.0f);
-			AddRect(ctx, ctx.Rect, TokenColor(ctx, "trackColor", theme.ContentBg), radius);
+			const float radius = ScaledProp(ctx, "radius", 4.0f);
+			const WuiColor trackCol = TokenColor(ctx, "trackColor", theme.ContentBg);
+			const WuiColor borderCol = TokenColor(ctx, "border", theme.Border);
+			const float bevel = std::clamp(TokenNumber(ctx, "bevel", 0.65f), 0.0f, 1.0f);
+
+			AddStyledRect(ctx, ctx.Rect, trackCol, radius, 0.2f,
+				3.0f * ctx.Scale, { 0.0f, 1.5f * ctx.Scale }, { 0.0f, 0.0f, 0.0f, 0.35f });
 			if (value > 0.0f)
 			{
 				const WuiColor fill = disabled ? theme.TextDisabled
 					: TokenColor(ctx, "fillColor", theme.Accent);
-				AddRect(ctx, WuiRect { ctx.Rect.X, ctx.Rect.Y, ctx.Rect.W * value, ctx.Rect.H }, fill, radius);
+				const float fillW = ctx.Rect.W * value;
+				AddStyledRect(ctx, WuiRect { ctx.Rect.X, ctx.Rect.Y, fillW, ctx.Rect.H }, fill, radius, bevel);
+				// 能量条前沿亮边(Leading Edge Highlight):非满进度时在右边缘补一条柔和高光。
+				if (!disabled && value > 0.02f && value < 0.99f && fillW > 3.0f * ctx.Scale)
+				{
+					const float edgeW = std::min(2.0f * ctx.Scale, fillW);
+					AddRect(ctx, WuiRect { ctx.Rect.X + fillW - edgeW, ctx.Rect.Y + 1.0f,
+						edgeW, std::max(0.0f, ctx.Rect.H - 2.0f) },
+						WuiColor { 1.0f, 1.0f, 1.0f, 0.38f * fill.A }, radius * 0.5f);
+				}
 			}
+			AddRectOutline(ctx, ctx.Rect, borderCol, radius, 1.0f);
 
 			char buffer[32] = {};
 			std::snprintf(buffer, sizeof(buffer), "%.3f", value);
@@ -363,19 +506,44 @@ namespace World::UI
 			const Wui::WuiTheme& theme = ctx.Theme;
 			const bool disabled = TokenBool(ctx, "disabled", false);
 			const bool on = TokenBool(ctx, "value", false);
+			const bool hovered = !disabled && !ctx.Node.Id.empty() && ctx.Options.HoveredNodeId == ctx.Node.Id;
+			const bool focused = !disabled && !ctx.Node.Id.empty() && ctx.Options.FocusedNodeId == ctx.Node.Id;
+
+			// 胶囊形滑动开关(Pill Switch):高度 = box,宽度 = box * 1.85,圆形滑块左右平滑落位。
 			const float box = ScaledProp(ctx, "boxSize", 16.0f);
-			const float radius = 3.0f * ctx.Scale;
-			const WuiRect boxRect { ctx.Rect.X,
-				ctx.Rect.Y + std::max(0.0f, (ctx.Rect.H - box) * 0.5f), box, box };
-			const WuiColor boxFill = disabled ? theme.ContentBg : (on ? theme.Accent : theme.ButtonBg);
-			AddRect(ctx, boxRect, boxFill, radius);
-			AddRectOutline(ctx, boxRect, theme.Border, radius, 1.0f);
+			const float pillH = std::max(10.0f * ctx.Scale, box);
+			const float pillW = std::round(pillH * 1.85f);
+			const float pillRadius = pillH * 0.5f;
+			const WuiRect pillRect { ctx.Rect.X,
+				ctx.Rect.Y + std::max(0.0f, (ctx.Rect.H - pillH) * 0.5f), pillW, pillH };
+
+			WuiColor trackFill = disabled ? theme.ContentBg : (on ? theme.Accent : theme.ButtonBg);
+			if (hovered)
+				trackFill = TintColor(trackFill, 1.12f, 0.02f);
+			AddStyledRect(ctx, pillRect, trackFill, pillRadius, on ? 0.5f : 0.25f,
+				2.5f * ctx.Scale, { 0.0f, 1.0f * ctx.Scale }, { 0.0f, 0.0f, 0.0f, 0.30f });
+			AddRectOutline(ctx, pillRect, on && !disabled ? TintColor(theme.Accent, 1.15f) : theme.Border, pillRadius, 1.0f);
+
+			const float pad = std::max(2.0f * ctx.Scale, pillH * 0.14f);
+			const float knobD = std::max(4.0f, pillH - pad * 2.0f);
+			const float knobX = on ? (pillRect.X + pillW - knobD - pad) : (pillRect.X + pad);
+			const WuiRect knobRect { knobX, pillRect.Y + pad, knobD, knobD };
+			const WuiColor knobCol = disabled ? theme.TextDisabled : (on ? theme.TextBright : theme.Text);
+			AddStyledRect(ctx, knobRect, knobCol, knobD * 0.5f, 0.45f,
+				2.0f * ctx.Scale, { 0.0f, 1.0f * ctx.Scale }, { 0.0f, 0.0f, 0.0f, 0.35f });
 
 			const std::string label = Localized(TokenText(ctx, "label"));
 			const float font = ScaledProp(ctx, "fontSize", 15.0f);
 			const WuiColor color = disabled ? theme.TextDisabled : TokenColor(ctx, "color", theme.Text);
-			AddText(ctx, boxRect.X + box + 8.0f * ctx.Scale,
+			AddText(ctx, pillRect.X + pillW + 8.0f * ctx.Scale,
 				ctx.Rect.Y + std::max(0.0f, (ctx.Rect.H - font) * 0.5f), label, color, font, false);
+
+			if (focused)
+			{
+				const Wui::WuiId fid = Wui::HashId(ctx.Node.Id.c_str());
+				ctx.Context.SetFocus(fid);
+				Wui::DrawFocusRing(ctx.Context, pillRect, fid, theme);
+			}
 
 			ctx.Label = label;
 			ctx.Value = on ? std::string("on") : std::string("off");
@@ -389,6 +557,10 @@ namespace World::UI
 		{
 			const Wui::WuiTheme& theme = ctx.Theme;
 			const bool disabled = TokenBool(ctx, "disabled", false);
+			const bool hovered = !disabled && !ctx.Node.Id.empty() && ctx.Options.HoveredNodeId == ctx.Node.Id;
+			const bool dragging = !disabled && !ctx.Node.Id.empty() && ctx.Options.DraggingNodeId == ctx.Node.Id;
+			const bool focused = !disabled && !ctx.Node.Id.empty() && ctx.Options.FocusedNodeId == ctx.Node.Id;
+
 			const float minValue = TokenNumber(ctx, "min", 0.0f);
 			const float maxValue = TokenNumber(ctx, "max", 1.0f);
 			const float raw = TokenNumber(ctx, "value", 0.0f);
@@ -396,24 +568,30 @@ namespace World::UI
 			const float fraction = std::fabs(span) > 1.0e-6f
 				? std::clamp((raw - minValue) / span, 0.0f, 1.0f) : 0.0f;
 			const float radius = ScaledProp(ctx, "radius", 4.0f);
-			const float trackH = std::min(ctx.Rect.H, ScaledProp(ctx, "trackHeight", 4.0f));
-			const float knob = std::min(ctx.Rect.H, ScaledProp(ctx, "knobSize", 14.0f));
+			const float trackH = std::min(ctx.Rect.H, ScaledProp(ctx, "trackHeight", 5.0f));
+			const float baseKnob = std::min(ctx.Rect.H, ScaledProp(ctx, "knobSize", 14.0f));
+			const float knob = (hovered || dragging) ? std::min(ctx.Rect.H, baseKnob * 1.14f) : baseKnob;
 
 			const WuiRect track { ctx.Rect.X, ctx.Rect.Y + (ctx.Rect.H - trackH) * 0.5f, ctx.Rect.W, trackH };
-			AddRect(ctx, track, TokenColor(ctx, "trackColor", theme.ContentBg), radius);
+			const float trackRadius = std::max(radius, trackH * 0.5f);
+			AddStyledRect(ctx, track, TokenColor(ctx, "trackColor", theme.ContentBg), trackRadius, 0.2f);
+			AddRectOutline(ctx, track, theme.Border, trackRadius, 1.0f);
 			if (fraction > 0.0f)
 			{
-				AddRect(ctx, WuiRect { track.X, track.Y, track.W * fraction, track.H },
-					disabled ? theme.TextDisabled : TokenColor(ctx, "fillColor", theme.Accent), radius);
+				AddStyledRect(ctx, WuiRect { track.X, track.Y, track.W * fraction, track.H },
+					disabled ? theme.TextDisabled : TokenColor(ctx, "fillColor", theme.Accent), trackRadius, 0.55f);
 			}
-			const float knobX = ctx.Rect.X + std::max(0.0f, ctx.Rect.W * fraction - knob * 0.5f);
-			AddRect(ctx, WuiRect { knobX, ctx.Rect.Y + (ctx.Rect.H - knob) * 0.5f, knob, knob },
-				disabled ? theme.TextDisabled : TokenColor(ctx, "knobColor", theme.Text), knob * 0.5f);
+			const float knobX = ctx.Rect.X + std::clamp(ctx.Rect.W * fraction - knob * 0.5f, 0.0f, std::max(0.0f, ctx.Rect.W - knob));
+			const WuiRect knobRect { knobX, ctx.Rect.Y + (ctx.Rect.H - knob) * 0.5f, knob, knob };
+			const WuiColor knobFill = disabled ? theme.TextDisabled
+				: TokenColor(ctx, "knobColor", (hovered || dragging) ? theme.TextBright : theme.Text);
+			AddStyledRect(ctx, knobRect, knobFill, knob * 0.5f, 0.5f,
+				3.5f * ctx.Scale, { 0.0f, 1.5f * ctx.Scale }, { 0.0f, 0.0f, 0.0f, 0.42f });
+			AddRectOutline(ctx, knobRect, (hovered || dragging) ? theme.Accent : theme.BorderStrong, knob * 0.5f, 1.2f);
 
 			char buffer[32] = {};
 			std::snprintf(buffer, sizeof(buffer), "%.3f", raw);
 			const std::string label = Localized(TokenText(ctx, "label"));
-			// 矩形够高时补文字(标签左、当前值右);紧凑高度只走无障碍 Value,不糊在轨道上。
 			const float font = ScaledProp(ctx, "fontSize", 13.0f);
 			if (ctx.Rect.H >= font * 1.8f)
 			{
@@ -423,6 +601,14 @@ namespace World::UI
 				AddText(ctx, ctx.Rect.X + std::max(ctx.Rect.W - valueWidth, 0.0f), ctx.Rect.Y,
 					buffer, theme.Text, font, false);
 			}
+
+			if (focused)
+			{
+				const Wui::WuiId fid = Wui::HashId(ctx.Node.Id.c_str());
+				ctx.Context.SetFocus(fid);
+				Wui::DrawFocusRing(ctx.Context, ctx.Rect, fid, theme);
+			}
+
 			ctx.Label = label;
 			ctx.Value = buffer;
 			ctx.Disabled = disabled;
@@ -433,21 +619,30 @@ namespace World::UI
 		{
 			const Wui::WuiTheme& theme = ctx.Theme;
 			const bool disabled = TokenBool(ctx, "disabled", false);
-			// 组件登记属性名是 `checked`;`value` 作为兼容别名(与 Toggle 同一编码)。
 			const bool on = TokenBool(ctx, "checked", TokenBool(ctx, "value", false));
+			const bool hovered = !disabled && !ctx.Node.Id.empty() && ctx.Options.HoveredNodeId == ctx.Node.Id;
+			const bool focused = !disabled && !ctx.Node.Id.empty() && ctx.Options.FocusedNodeId == ctx.Node.Id;
+
 			const float box = ScaledProp(ctx, "boxSize", 16.0f);
-			const float radius = 3.0f * ctx.Scale;
+			const float radius = 3.5f * ctx.Scale;
 			const WuiRect boxRect { ctx.Rect.X,
 				ctx.Rect.Y + std::max(0.0f, (ctx.Rect.H - box) * 0.5f), box, box };
-			AddRect(ctx, boxRect, disabled ? theme.ContentBg : (on ? theme.Accent : theme.ButtonBg), radius);
-			AddRectOutline(ctx, boxRect, theme.Border, radius, 1.0f);
+			WuiColor fillCol = disabled ? theme.ContentBg : (on ? theme.Accent : theme.ButtonBg);
+			if (hovered)
+				fillCol = TintColor(fillCol, 1.12f, 0.02f);
+			AddStyledRect(ctx, boxRect, fillCol, radius, on ? 0.5f : 0.25f,
+				2.5f * ctx.Scale, { 0.0f, 1.0f * ctx.Scale }, { 0.0f, 0.0f, 0.0f, 0.30f });
+			AddRectOutline(ctx, boxRect, on && !disabled ? TintColor(theme.Accent, 1.15f) : theme.Border, radius, 1.0f);
 			if (on)
 			{
-				// 勾选:内缩方块(纯命令路径,不引入图标资源)。
-				const float inset = box * 0.28f;
-				const float inner = std::max(box - inset * 2.0f, 0.0f);
-				AddRect(ctx, WuiRect { boxRect.X + inset, boxRect.Y + inset, inner, inner },
-					theme.PanelBg, radius * 0.5f);
+				// 勾选:两段折线画真实对勾 `✓`(取代旧版的实心内缩方块)。
+				const WuiColor checkCol = disabled ? theme.TextDisabled : theme.TextBright;
+				const float stroke = std::max(1.6f * ctx.Scale, box * 0.12f);
+				const glm::vec2 p0 { boxRect.X + box * 0.22f, boxRect.Y + box * 0.52f };
+				const glm::vec2 p1 { boxRect.X + box * 0.43f, boxRect.Y + box * 0.74f };
+				const glm::vec2 p2 { boxRect.X + box * 0.79f, boxRect.Y + box * 0.27f };
+				AddLineQuad(ctx, p0, p1, stroke, checkCol);
+				AddLineQuad(ctx, p1, p2, stroke, checkCol);
 			}
 
 			const std::string label = Localized(TokenText(ctx, "label"));
@@ -455,6 +650,13 @@ namespace World::UI
 			const WuiColor color = disabled ? theme.TextDisabled : TokenColor(ctx, "color", theme.Text);
 			AddText(ctx, boxRect.X + box + 8.0f * ctx.Scale,
 				ctx.Rect.Y + std::max(0.0f, (ctx.Rect.H - font) * 0.5f), label, color, font, false);
+
+			if (focused)
+			{
+				const Wui::WuiId fid = Wui::HashId(ctx.Node.Id.c_str());
+				ctx.Context.SetFocus(fid);
+				Wui::DrawFocusRing(ctx.Context, boxRect, fid, theme);
+			}
 
 			ctx.Label = label;
 			ctx.Value = on ? std::string("true") : std::string("false");
@@ -466,12 +668,21 @@ namespace World::UI
 		{
 			const Wui::WuiTheme& theme = ctx.Theme;
 			const bool disabled = TokenBool(ctx, "disabled", false);
+			const bool editing = !disabled && !ctx.Node.Id.empty() && ctx.Options.EditingNodeId == ctx.Node.Id;
+			const bool focused = editing || (!disabled && !ctx.Node.Id.empty() && ctx.Options.FocusedNodeId == ctx.Node.Id);
+			const bool hovered = !disabled && !ctx.Node.Id.empty() && ctx.Options.HoveredNodeId == ctx.Node.Id;
+
 			const float radius = ScaledProp(ctx, "radius", theme.Radius);
-			AddRect(ctx, ctx.Rect, disabled ? theme.ContentBg : TokenColor(ctx, "bg", theme.ContentBg), radius);
-			AddRectOutline(ctx, ctx.Rect, TokenColor(ctx, "border", theme.Border), radius, 1.0f);
+			const WuiColor bgCol = disabled ? theme.ContentBg : TokenColor(ctx, "bg", theme.ContentBg);
+			const WuiColor borderCol = focused ? theme.FocusRing
+				: (hovered ? theme.BorderStrong : TokenColor(ctx, "border", theme.Border));
+
+			AddStyledRect(ctx, ctx.Rect, bgCol, radius, 0.25f,
+				3.0f * ctx.Scale, { 0.0f, 1.5f * ctx.Scale }, { 0.0f, 0.0f, 0.0f, 0.30f });
+			AddRectOutline(ctx, ctx.Rect, borderCol, radius, focused ? 1.5f : 1.0f);
 
 			const std::string label = Localized(TokenText(ctx, "label"));
-			const std::string value = TokenText(ctx, "value");
+			const std::string value = editing ? ctx.Options.EditingText : TokenText(ctx, "value");
 			const std::string placeholder = Localized(TokenText(ctx, "placeholder"));
 			const bool empty = value.empty();
 			const std::string shown = empty ? placeholder : value;
@@ -488,11 +699,20 @@ namespace World::UI
 				x += ctx.Context.MeasureTextWidth(label, font, Wui::WuiFontFamily::Ui) + 6.0f * ctx.Scale;
 			}
 			AddText(ctx, x, y, shown, color, font, false);
-			if (!empty)
+			if (!empty || editing)
 			{
-				const float caretX = x + ctx.Context.MeasureTextWidth(shown, font, Wui::WuiFontFamily::Ui) + 1.0f * ctx.Scale;
-				AddRect(ctx, WuiRect { caretX, ctx.Rect.Y + 4.0f * ctx.Scale, 1.0f * ctx.Scale,
-					std::max(ctx.Rect.H - 8.0f * ctx.Scale, 0.0f) }, theme.Text, 0.0f);
+				const float textW = empty ? 0.0f : ctx.Context.MeasureTextWidth(shown, font, Wui::WuiFontFamily::Ui);
+				const float caretX = x + textW + 1.0f * ctx.Scale;
+				AddRect(ctx, WuiRect { caretX, ctx.Rect.Y + 4.0f * ctx.Scale, 1.5f * ctx.Scale,
+					std::max(ctx.Rect.H - 8.0f * ctx.Scale, 0.0f) },
+					editing ? theme.Accent : theme.Text, 0.0f);
+			}
+
+			if (focused)
+			{
+				const Wui::WuiId fid = Wui::HashId(ctx.Node.Id.c_str());
+				ctx.Context.SetFocus(fid);
+				Wui::DrawFocusRing(ctx.Context, ctx.Rect, fid, theme);
 			}
 
 			ctx.Label = label;
@@ -1011,7 +1231,7 @@ namespace World::UI
 				access.Rect = paint.Rect;
 				access.Enabled = !paint.Disabled;
 				access.Interactive = type->Interactive && !paint.Disabled;
-				access.Focused = false;
+				access.Focused = !options.FocusedNodeId.empty() && node.Id == options.FocusedNodeId;
 				access.Role = type->Role;
 				access.States = paint.States;
 				access.Actions = type->Interactive ? std::string("click") : std::string();

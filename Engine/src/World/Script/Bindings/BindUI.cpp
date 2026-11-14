@@ -336,6 +336,12 @@ namespace World
 				TryParseHexColor(colorHex, textColor);
 			}
 			Wui::Label(CurrentUiContext(), position, text, textColor, fontSize);
+			if (!CurrentUiContext().Commands().empty() && CurrentUiContext().Commands().back().Kind == Wui::WuiDrawKind::Text)
+			{
+				auto& cmd = CurrentUiContext().Commands().back();
+				cmd.TextShadowOffset = { 1.0f, 1.0f };
+				cmd.TextShadowColor = { 0.0f, 0.0f, 0.0f, 0.50f * textColor.A };
+			}
 			return ScriptValue::Nil();
 		}
 
@@ -440,15 +446,23 @@ namespace World
 
 				const Wui::WuiColor currentBg = pressed ? pressCol : (hovered ? hoverCol : bgCol);
 				auto& cmds = ctx.Commands();
-				cmds.push_back({ Wui::WuiDrawKind::Rect, rect, currentBg, radius });
+				Wui::WuiDrawCommand bgCmd { Wui::WuiDrawKind::Rect, rect, currentBg, radius };
+				bgCmd.BevelStrength = pressed ? 0.20f : (hovered ? 0.65f : 0.55f);
+				bgCmd.ShadowSize = pressed ? 2.0f : (hovered ? 6.0f : 5.0f);
+				bgCmd.ShadowOffset = { 0.0f, pressed ? 1.0f : 2.0f };
+				bgCmd.ShadowColor = { 0.0f, 0.0f, 0.0f, 0.40f };
+				cmds.push_back(std::move(bgCmd));
 				if (borderThick > 0.0f)
 				{
 					cmds.push_back({ Wui::WuiDrawKind::RectOutline, rect, borderCol, radius, borderThick });
 				}
-				const float estimatedTextWidth = static_cast<float>(label.length()) * (fontSize * 0.55f);
-				const float textX = std::max(rect.X + 4.0f, rect.X + (rect.W - estimatedTextWidth) * 0.5f);
-				const float textY = rect.Y + (rect.H - fontSize) * 0.5f;
-				cmds.push_back({ Wui::WuiDrawKind::Text, { textX, textY, 0, 0 }, textCol, 0, 1.0f, label, fontSize, true });
+				const float measuredTextWidth = ctx.MeasureTextWidth(label, fontSize, Wui::WuiFontFamily::Ui);
+				const float textX = std::max(rect.X + 4.0f, rect.X + (rect.W - measuredTextWidth) * 0.5f);
+				const float textY = rect.Y + (rect.H - fontSize) * 0.5f + (pressed ? 1.0f : 0.0f);
+				Wui::WuiDrawCommand textCmd { Wui::WuiDrawKind::Text, { textX, textY, 0, 0 }, textCol, 0, 1.0f, label, fontSize, true };
+				textCmd.TextShadowOffset = { 1.0f, 1.0f };
+				textCmd.TextShadowColor = { 0.0f, 0.0f, 0.0f, 0.50f * textCol.A };
+				cmds.push_back(std::move(textCmd));
 				return ScriptValue::Boolean(clicked);
 			}
 
@@ -654,14 +668,30 @@ namespace World
 				args[6].AsString(&trackHex);
 				TryParseHexColor(trackHex, trackColor);
 			}
-			const float radius = static_cast<float>(OptionalNumber("ui", method, args, count, 7, 3.0));
+			const float radius = static_cast<float>(OptionalNumber("ui", method, args, count, 7, 4.0));
 			auto& cmds = CurrentUiContext().Commands();
-			cmds.push_back({ Wui::WuiDrawKind::Rect, rect, trackColor, radius });
+			Wui::WuiDrawCommand trackCmd { Wui::WuiDrawKind::Rect, rect, trackColor, radius };
+			trackCmd.BevelStrength = 0.25f;
+			trackCmd.ShadowSize = 3.5f;
+			trackCmd.ShadowOffset = { 0.0f, 1.5f };
+			trackCmd.ShadowColor = { 0.0f, 0.0f, 0.0f, 0.35f };
+			cmds.push_back(std::move(trackCmd));
 			if (progress > 0.001f)
 			{
-				const Wui::WuiRect fillRect { rect.X, rect.Y, rect.W * progress, rect.H };
-				cmds.push_back({ Wui::WuiDrawKind::Rect, fillRect, fillColor, radius });
+				const float fillW = rect.W * progress;
+				const Wui::WuiRect fillRect { rect.X, rect.Y, fillW, rect.H };
+				Wui::WuiDrawCommand fillCmd { Wui::WuiDrawKind::Rect, fillRect, fillColor, radius };
+				fillCmd.BevelStrength = 0.65f;
+				cmds.push_back(std::move(fillCmd));
+				if (progress > 0.02f && progress < 0.99f && fillW > 3.0f)
+				{
+					const float edgeW = std::min(2.0f, fillW);
+					cmds.push_back({ Wui::WuiDrawKind::Rect,
+						{ rect.X + fillW - edgeW, rect.Y + 1.0f, edgeW, std::max(0.0f, rect.H - 2.0f) },
+						{ 1.0f, 1.0f, 1.0f, 0.38f * fillColor.A }, radius * 0.5f });
+				}
 			}
+			cmds.push_back({ Wui::WuiDrawKind::RectOutline, rect, { 0.25f, 0.30f, 0.38f, 0.75f }, radius, 1.0f });
 			return ScriptValue::Nil();
 		}
 
@@ -763,14 +793,23 @@ namespace World
 				if (radVal.AsNumber(&n)) radius = static_cast<float>(n);
 			}
 
-			float textW = static_cast<float>(text.length()) * (fontSize * 0.55f);
+			float textW = CurrentUiContext().MeasureTextWidth(text, fontSize, Wui::WuiFontFamily::Ui);
 			float totalW = textW + padX * 2.0f;
 			float totalH = fontSize + padY * 2.0f;
 			Wui::WuiRect rect{ static_cast<float>(x), static_cast<float>(y), totalW, totalH };
 
 			auto& cmds = CurrentUiContext().Commands();
-			cmds.push_back({ Wui::WuiDrawKind::Rect, rect, bgCol, radius });
-			cmds.push_back({ Wui::WuiDrawKind::Text, { rect.X + padX, rect.Y + padY, 0, 0 }, textCol, 0, 1.0f, text, fontSize, true });
+			Wui::WuiDrawCommand bgCmd { Wui::WuiDrawKind::Rect, rect, bgCol, radius };
+			bgCmd.BevelStrength = 0.45f;
+			bgCmd.ShadowSize = 3.5f;
+			bgCmd.ShadowOffset = { 0.0f, 1.5f };
+			bgCmd.ShadowColor = { 0.0f, 0.0f, 0.0f, 0.35f };
+			cmds.push_back(std::move(bgCmd));
+			cmds.push_back({ Wui::WuiDrawKind::RectOutline, rect, { 1.0f, 1.0f, 1.0f, 0.14f }, radius, 1.0f });
+			Wui::WuiDrawCommand textCmd { Wui::WuiDrawKind::Text, { rect.X + padX, rect.Y + padY, 0, 0 }, textCol, 0, 1.0f, text, fontSize, true };
+			textCmd.TextShadowOffset = { 1.0f, 1.0f };
+			textCmd.TextShadowColor = { 0.0f, 0.0f, 0.0f, 0.45f * textCol.A };
+			cmds.push_back(std::move(textCmd));
 
 			ScriptTableRef res = ScriptEngine::GetState().CreateTable();
 			res.SetField("w", ScriptValue::Number(static_cast<double>(totalW)));

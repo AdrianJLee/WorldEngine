@@ -931,53 +931,79 @@ namespace World::Wui
 		}
 
 		DecodeUtf8(command.Text, tlsCodepoints, tlsOffsets);
-		float pen = command.Rect.X;
-		for (uint32_t cp : tlsCodepoints)
+
+		const auto emitGlyphPass = [&](float offsetX, float offsetY, const WuiColor& passColor, bool drawMissingBox)
 		{
-			FontFace* face = FaceForCodepoint(command.Family, command.Bold, cp);
-			const float advance = AdvanceOf(face, cp, pixelSize) / scale;
-			// '\t' 按 4 空格推进但无字形;'\r'/'\n' 不可见。
-			if (face && face->Info && cp != '\t' && cp != '\r' && cp != '\n')
+			float pen = command.Rect.X + offsetX;
+			const float passBaseline = baseline + offsetY;
+			for (uint32_t cp : tlsCodepoints)
 			{
-				// 该字面没有这个码点 ⇒ 画**可见的豆腐块**而不是空白:乱码/缺字必须能被一眼看见,
-				// 静默空白会让"字体缺字 / 数据坏字节 / 上游截碎字符"这三类问题都变成猜谜
-				// (实测:用户报"乱码",日志里一条线索都没有)。日志侧另有 FaceForCodepoint 的限流告警。
-				if (FindGlyphIndexFast(*face, cp) == 0)
+				FontFace* face = FaceForCodepoint(command.Family, command.Bold, cp);
+				const float advance = AdvanceOf(face, cp, pixelSize) / scale;
+				if (face && face->Info && cp != '\t' && cp != '\r' && cp != '\n')
 				{
-					const float boxW = std::max(2.0f, advance * scale * 0.82f);
-					const float boxH = std::max(2.0f, designSize * 0.62f);
-					const float boxY = baseline - boxH;
-					const float t = std::max(1.0f, designSize * 0.07f);
-					const float bx = std::round(pen * scale) / scale;
-					const float by = std::round(boxY * scale) / scale;
-					PushSolidQuad({ bx, by, boxW, t }, command.Color);
-					PushSolidQuad({ bx, by + boxH - t, boxW, t }, command.Color);
-					PushSolidQuad({ bx, by + t, t, boxH - 2 * t }, command.Color);
-					PushSolidQuad({ bx + boxW - t, by + t, t, boxH - 2 * t }, command.Color);
-					pen += advance;
-					continue;
+					if (FindGlyphIndexFast(*face, cp) == 0)
+					{
+						if (drawMissingBox)
+						{
+							const float boxW = std::max(2.0f, advance * scale * 0.82f);
+							const float boxH = std::max(2.0f, designSize * 0.62f);
+							const float boxY = passBaseline - boxH;
+							const float t = std::max(1.0f, designSize * 0.07f);
+							const float bx = std::round(pen * scale) / scale;
+							const float by = std::round(boxY * scale) / scale;
+							PushSolidQuad({ bx, by, boxW, t }, passColor);
+							PushSolidQuad({ bx, by + boxH - t, boxW, t }, passColor);
+							PushSolidQuad({ bx, by + t, t, boxH - 2 * t }, passColor);
+							PushSolidQuad({ bx + boxW - t, by + t, t, boxH - 2 * t }, passColor);
+						}
+						pen += advance;
+						continue;
+					}
+					Glyph& glyph = Bake(*face, cp, pixelSize);
+					const float sizeRatio = pixelSize / (glyph.PixelSize > 0.0f ? glyph.PixelSize : face->BaseSize);
+					const float snapPen = std::round(pen * scale) / scale;
+					const float snapBase = std::round(passBaseline * scale) / scale;
+					const float w = glyph.W * sizeRatio / scale;
+					const float h = glyph.H * sizeRatio / scale;
+					if (w > 0 && h > 0)
+					{
+						SetActiveTexture(face->AtlasTexture);
+						PushQuad({ snapPen + glyph.OffsetX * sizeRatio / scale, snapBase + glyph.OffsetY * sizeRatio / scale, w, h },
+							passColor,
+							{ glyph.X / face->AtlasW, glyph.Y / face->AtlasH, glyph.W / face->AtlasW, glyph.H / face->AtlasH });
+					}
 				}
-				Glyph& glyph = Bake(*face, cp, pixelSize);
-				// M53:按**精确** pixelSize 缩放绘制 —— 尺寸随缩放**连续**变化(不再一格一格跳)。
-				// 清晰度由桶的粒度保证:`Bake` 用 1/4 px 桶 ⇒ 这里的比例落在 ±0.5% 内,双线性重采样
-				// 到那个程度看不出来。上一版为"绝不重采样"改成按桶 1:1 画,反而让表观字号随桶跳变
-				// (用户报的"放大后字体大小还会变")—— 连续与清晰要一起解,不能只解一件。
-				const float sizeRatio = pixelSize / (glyph.PixelSize > 0.0f ? glyph.PixelSize : face->BaseSize);
-				// 落笔位置钉到**整数物理像素**(位图在分数位置采样也会软):只钉位置,不钉尺寸。
-				const float snapPen = std::round(pen * scale) / scale;
-				const float snapBase = std::round(baseline * scale) / scale;
-				const float w = glyph.W * sizeRatio / scale;
-				const float h = glyph.H * sizeRatio / scale;
-				if (w > 0 && h > 0)
-				{
-					SetActiveTexture(face->AtlasTexture);
-					PushQuad({ snapPen + glyph.OffsetX * sizeRatio / scale, snapBase + glyph.OffsetY * sizeRatio / scale, w, h },
-						command.Color,
-						{ glyph.X / face->AtlasW, glyph.Y / face->AtlasH, glyph.W / face->AtlasW, glyph.H / face->AtlasH });
-				}
+				pen += advance;
 			}
-			pen += advance;
+		};
+
+		// 1) 文字投影层(LabelSettings shadow_color + shadow_offset):在描边与主字形之前绘制。
+		if (command.TextShadowColor.A > 0.001f &&
+			(std::fabs(command.TextShadowOffset.x) > 0.01f || std::fabs(command.TextShadowOffset.y) > 0.01f))
+		{
+			WuiColor shadowCol = command.TextShadowColor;
+			shadowCol.A *= command.Color.A;
+			emitGlyphPass(command.TextShadowOffset.x, command.TextShadowOffset.y, shadowCol, false);
 		}
+
+		// 2) 文字外描边层(8 方向圆环采样):让 HUD 文字在亮色 3D 场景上保持锐利可读。
+		if (command.TextOutlineSize > 0.05f && command.TextOutlineColor.A > 0.001f)
+		{
+			const float r = std::min(command.TextOutlineSize, 6.0f);
+			const float d = r * 0.70710678f;
+			WuiColor outlineCol = command.TextOutlineColor;
+			outlineCol.A *= command.Color.A;
+			const glm::vec2 offsets[8] = {
+				{ -r, 0.0f }, { r, 0.0f }, { 0.0f, -r }, { 0.0f, r },
+				{ -d, -d },   { d, -d },   { -d, d },    { d, d }
+			};
+			for (const glm::vec2& off : offsets)
+				emitGlyphPass(off.x, off.y, outlineCol, false);
+		}
+
+		// 3) 主字形层(含缺字豆腐块诊断)。
+		emitGlyphPass(0.0f, 0.0f, command.Color, true);
 
 		// W9 代码编辑器 caret:按真实度量定位,0.5s 闪烁,1.5px 宽。
 		if (command.TextCaretByte >= 0)
@@ -999,17 +1025,224 @@ namespace World::Wui
 
 	void WuiRhiBackend::DrawRectCommand(const WuiDrawCommand& command, bool outline)
 	{
+		const WuiRect& r = command.Rect;
+		if (r.W <= 0.0f || r.H <= 0.0f || command.Color.A <= 0.0005f)
+			return;
+
+		// 24 点预计算圆角方向表(4 象限 × 6 采样点 = 24 点;偶数点可两两拼成 4 顶点 Quad,
+		// 与后端 4:6 顶点/索引比例严格对齐,运行时零 sin/cos 调用)。
+		static constexpr int kPointsPerCorner = 6;
+		static constexpr int kContourCount = 4 * kPointsPerCorner;
+		static const glm::vec2 kUnitDirs[kContourCount] = {
+			// 象限 0: 右下 (0 -> 90 deg)
+			{ 1.000000f, 0.000000f }, { 0.951057f, 0.309017f }, { 0.809017f, 0.587785f },
+			{ 0.587785f, 0.809017f }, { 0.309017f, 0.951057f }, { 0.000000f, 1.000000f },
+			// 象限 1: 左下 (90 -> 180 deg)
+			{ 0.000000f, 1.000000f }, { -0.309017f, 0.951057f }, { -0.587785f, 0.809017f },
+			{ -0.809017f, 0.587785f }, { -0.951057f, 0.309017f }, { -1.000000f, 0.000000f },
+			// 象限 2: 左上 (180 -> 270 deg)
+			{ -1.000000f, 0.000000f }, { -0.951057f, -0.309017f }, { -0.809017f, -0.587785f },
+			{ -0.587785f, -0.809017f }, { -0.309017f, -0.951057f }, { 0.000000f, -1.000000f },
+			// 象限 3: 右上 (270 -> 360 deg)
+			{ 0.000000f, -1.000000f }, { 0.309017f, -0.951057f }, { 0.587785f, -0.809017f },
+			{ 0.809017f, -0.587785f }, { 0.951057f, -0.309017f }, { 1.000000f, 0.000000f }
+		};
+
+		const auto buildContour = [&](const WuiRect& box, float rad, float expand, std::array<glm::vec2, kContourCount>& outPts)
+		{
+			const float maxR = 0.5f * std::min(std::max(0.0f, box.W), std::max(0.0f, box.H));
+			const float cr = std::clamp(rad, 0.0f, maxR);
+			const float effR = std::max(0.0f, cr + expand);
+			const glm::vec2 centers[4] = {
+				{ box.X + box.W - cr, box.Y + box.H - cr }, // 右下
+				{ box.X + cr,         box.Y + box.H - cr }, // 左下
+				{ box.X + cr,         box.Y + cr },         // 左上
+				{ box.X + box.W - cr, box.Y + cr }          // 右上
+			};
+			for (int q = 0; q < 4; ++q)
+			{
+				for (int s = 0; s < kPointsPerCorner; ++s)
+				{
+					const int idx = q * kPointsPerCorner + s;
+					outPts[static_cast<size_t>(idx)] = centers[q] + kUnitDirs[idx] * effR;
+				}
+			}
+		};
+
+		const auto emitColoredQuad = [&](
+			const glm::vec2& p0, const WuiColor& c0,
+			const glm::vec2& p1, const WuiColor& c1,
+			const glm::vec2& p2, const WuiColor& c2,
+			const glm::vec2& p3, const WuiColor& c3)
+		{
+			if (m_Vertices.size() + 4 > MaxQuads * 4)
+				Flush();
+			const uint32_t base = static_cast<uint32_t>(m_Vertices.size());
+			m_Vertices.push_back({ p0.x, p0.y, c0.R, c0.G, c0.B, c0.A, -1.0f, 0.0f });
+			m_Vertices.push_back({ p1.x, p1.y, c1.R, c1.G, c1.B, c1.A, -1.0f, 0.0f });
+			m_Vertices.push_back({ p2.x, p2.y, c2.R, c2.G, c2.B, c2.A, -1.0f, 0.0f });
+			m_Vertices.push_back({ p3.x, p3.y, c3.R, c3.G, c3.B, c3.A, -1.0f, 0.0f });
+			m_Indices.insert(m_Indices.end(), { base, base + 1, base + 2, base, base + 2, base + 3 });
+		};
+
+		const float maxRadius = 0.5f * std::min(r.W, r.H);
+		const float radius = std::clamp(command.Rounding, 0.0f, maxRadius);
+		const float bevel = std::clamp(command.BevelStrength, 0.0f, 1.0f);
+
+		// ---- 1) 柔和圆角外投影(Drop Shadow,仅填充矩形生效)----
+		if (!outline && command.ShadowSize > 0.1f && command.ShadowColor.A > 0.001f)
+		{
+			const WuiRect sr { r.X + command.ShadowOffset.x, r.Y + command.ShadowOffset.y, r.W, r.H };
+			const float spread = std::min(command.ShadowSize, 48.0f);
+			const WuiColor sc0 { command.ShadowColor.R, command.ShadowColor.G, command.ShadowColor.B,
+				command.ShadowColor.A * command.Color.A * 0.72f };
+			const WuiColor scMid { command.ShadowColor.R, command.ShadowColor.G, command.ShadowColor.B,
+				command.ShadowColor.A * command.Color.A * 0.26f };
+			const WuiColor scOuter { command.ShadowColor.R, command.ShadowColor.G, command.ShadowColor.B, 0.0f };
+
+			std::array<glm::vec2, kContourCount> ring0 {};
+			std::array<glm::vec2, kContourCount> ringMid {};
+			std::array<glm::vec2, kContourCount> ringOuter {};
+			buildContour(sr, radius, -0.5f, ring0);
+			buildContour(sr, radius, spread * 0.42f, ringMid);
+			buildContour(sr, radius, spread, ringOuter);
+
+			const glm::vec2 center { sr.X + sr.W * 0.5f, sr.Y + sr.H * 0.5f };
+			for (int k = 0; k < kContourCount / 2; ++k)
+			{
+				const size_t i0 = static_cast<size_t>(2 * k);
+				const size_t i1 = static_cast<size_t>(2 * k + 1);
+				const size_t i2 = static_cast<size_t>((2 * k + 2) % kContourCount);
+				emitColoredQuad(center, sc0, ring0[i0], sc0, ring0[i1], sc0, ring0[i2], sc0);
+			}
+			for (size_t i = 0; i < kContourCount; ++i)
+			{
+				const size_t next = (i + 1) % kContourCount;
+				emitColoredQuad(ring0[i], sc0, ringMid[i], scMid, ringMid[next], scMid, ring0[next], sc0);
+				emitColoredQuad(ringMid[i], scMid, ringOuter[i], scOuter, ringOuter[next], scOuter, ringMid[next], scMid);
+			}
+		}
+
+		// ---- 2) 矩形填充(!outline)----
 		if (!outline)
 		{
-			PushSolidQuad(command.Rect, command.Color);
+			const auto sampleBevelColor = [&](float y, float alphaScale) -> WuiColor
+			{
+				if (bevel <= 0.001f)
+					return WuiColor { command.Color.R, command.Color.G, command.Color.B, command.Color.A * alphaScale };
+				const float t = std::clamp((y - r.Y) / std::max(1.0f, r.H), 0.0f, 1.0f);
+				const float lift = (1.0f - t) * (0.075f * bevel);
+				const float shade = 1.0f - t * (0.095f * bevel);
+				return WuiColor {
+					std::clamp(command.Color.R * shade + lift, 0.0f, 1.0f),
+					std::clamp(command.Color.G * shade + lift, 0.0f, 1.0f),
+					std::clamp(command.Color.B * shade + lift, 0.0f, 1.0f),
+					command.Color.A * alphaScale
+				};
+			};
+
+			if (radius <= 0.35f)
+			{
+				if (bevel <= 0.001f)
+				{
+					PushSolidQuad(r, command.Color);
+				}
+				else
+				{
+					const WuiColor topCol = sampleBevelColor(r.Y, 1.0f);
+					const WuiColor botCol = sampleBevelColor(r.Y + r.H, 1.0f);
+					PushGradientQuad(r, { topCol, topCol, botCol, botCol });
+					if (r.W >= 6.0f && r.H >= 6.0f)
+					{
+						PushSolidQuad({ r.X + 1.0f, r.Y + 1.0f, r.W - 2.0f, 1.0f },
+							{ 1.0f, 1.0f, 1.0f, 0.11f * bevel * command.Color.A });
+					}
+				}
+				return;
+			}
+
+			// 圆角多边形 + 0.65px 抗锯齿外羽化边(AA Feather Ring)。
+			const float aa = 0.65f;
+			std::array<glm::vec2, kContourCount> innerPts {};
+			std::array<glm::vec2, kContourCount> outerPts {};
+			buildContour(r, radius, -aa * 0.45f, innerPts);
+			buildContour(r, radius, aa * 0.55f, outerPts);
+
+			const glm::vec2 center { r.X + r.W * 0.5f, r.Y + r.H * 0.5f };
+			const WuiColor centerCol = sampleBevelColor(center.y, 1.0f);
+			for (int k = 0; k < kContourCount / 2; ++k)
+			{
+				const size_t i0 = static_cast<size_t>(2 * k);
+				const size_t i1 = static_cast<size_t>(2 * k + 1);
+				const size_t i2 = static_cast<size_t>((2 * k + 2) % kContourCount);
+				emitColoredQuad(
+					center, centerCol,
+					innerPts[i0], sampleBevelColor(innerPts[i0].y, 1.0f),
+					innerPts[i1], sampleBevelColor(innerPts[i1].y, 1.0f),
+					innerPts[i2], sampleBevelColor(innerPts[i2].y, 1.0f));
+			}
+			for (size_t i = 0; i < kContourCount; ++i)
+			{
+				const size_t next = (i + 1) % kContourCount;
+				emitColoredQuad(
+					innerPts[i], sampleBevelColor(innerPts[i].y, 1.0f),
+					outerPts[i], sampleBevelColor(outerPts[i].y, 0.0f),
+					outerPts[next], sampleBevelColor(outerPts[next].y, 0.0f),
+					innerPts[next], sampleBevelColor(innerPts[next].y, 1.0f));
+			}
+
+			// 顶部内高光弧边(Top Inner Rim):赋予圆角按钮/卡片/进度条柔和的立体光泽感。
+			if (bevel > 0.01f && r.W >= 8.0f && r.H >= 8.0f)
+			{
+				const float rimAlpha = 0.12f * bevel * command.Color.A;
+				const float x0 = r.X + std::max(2.0f, radius * 0.7f);
+				const float x1 = r.X + r.W - std::max(2.0f, radius * 0.7f);
+				if (x1 > x0 + 2.0f)
+				{
+					PushSolidQuad({ x0, r.Y + 1.0f, x1 - x0, 1.0f }, { 1.0f, 1.0f, 1.0f, rimAlpha });
+				}
+			}
 			return;
 		}
-		const float t = command.Thickness > 0 ? command.Thickness : 1.0f;
-		const WuiRect& r = command.Rect;
-		PushSolidQuad({ r.X, r.Y, r.W, t }, command.Color);
-		PushSolidQuad({ r.X, r.Y + r.H - t, r.W, t }, command.Color);
-		PushSolidQuad({ r.X, r.Y + t, t, r.H - 2 * t }, command.Color);
-		PushSolidQuad({ r.X + r.W - t, r.Y + t, t, r.H - 2 * t }, command.Color);
+
+		// ---- 3) 矩形描边(outline)----
+		const float t = command.Thickness > 0.0f ? command.Thickness : 1.0f;
+		if (radius <= 0.35f)
+		{
+			PushSolidQuad({ r.X, r.Y, r.W, t }, command.Color);
+			PushSolidQuad({ r.X, r.Y + r.H - t, r.W, t }, command.Color);
+			PushSolidQuad({ r.X, r.Y + t, t, r.H - 2 * t }, command.Color);
+			PushSolidQuad({ r.X + r.W - t, r.Y + t, t, r.H - 2 * t }, command.Color);
+			return;
+		}
+
+		// 闭合抗锯齿圆角描边环(Outer AA + Solid Ring + Inner AA)。
+		const float aa = 0.55f;
+		const WuiColor solidCol = command.Color;
+		const WuiColor zeroCol { command.Color.R, command.Color.G, command.Color.B, 0.0f };
+		const WuiRect innerBox {
+			r.X + t, r.Y + t,
+			std::max(0.0f, r.W - 2.0f * t),
+			std::max(0.0f, r.H - 2.0f * t)
+		};
+		const float innerRadius = std::max(0.0f, radius - t);
+
+		std::array<glm::vec2, kContourCount> outAA {};
+		std::array<glm::vec2, kContourCount> outEdge {};
+		std::array<glm::vec2, kContourCount> inEdge {};
+		std::array<glm::vec2, kContourCount> inAA {};
+		buildContour(r, radius, aa * 0.5f, outAA);
+		buildContour(r, radius, -aa * 0.3f, outEdge);
+		buildContour(innerBox, innerRadius, aa * 0.3f, inEdge);
+		buildContour(innerBox, innerRadius, -aa * 0.5f, inAA);
+
+		for (size_t i = 0; i < kContourCount; ++i)
+		{
+			const size_t next = (i + 1) % kContourCount;
+			emitColoredQuad(outEdge[i], solidCol, outAA[i], zeroCol, outAA[next], zeroCol, outEdge[next], solidCol);
+			emitColoredQuad(inEdge[i], solidCol, outEdge[i], solidCol, outEdge[next], solidCol, inEdge[next], solidCol);
+			emitColoredQuad(inAA[i], zeroCol, inEdge[i], solidCol, inEdge[next], solidCol, inAA[next], zeroCol);
+		}
 	}
 
 	void WuiRhiBackend::DrawImageCommand(const WuiDrawCommand& command)
@@ -1027,6 +1260,63 @@ namespace World::Wui
 			return;
 		}
 		SetActiveTexture(texture);
+
+		// 9-Slice 九宫格贴图保角拉伸(NineSlice = {left, top, right, bottom})。
+		const glm::vec4& s = command.NineSlice;
+		if (s.x > 0.0f || s.y > 0.0f || s.z > 0.0f || s.w > 0.0f)
+		{
+			const WuiRect& r = command.Rect;
+			const WuiRect& uv = command.Uv;
+			const auto& ext = texture->GetDesc().Extent;
+			const float texW = static_cast<float>(std::max(1u, ext.Width));
+			const float texH = static_cast<float>(std::max(1u, ext.Height));
+
+			float left = std::max(0.0f, s.x);
+			float top = std::max(0.0f, s.y);
+			float right = std::max(0.0f, s.z);
+			float bottom = std::max(0.0f, s.w);
+			if (left + right > r.W && (left + right) > 0.0f)
+			{
+				const float scaleX = r.W / (left + right);
+				left *= scaleX;
+				right *= scaleX;
+			}
+			if (top + bottom > r.H && (top + bottom) > 0.0f)
+			{
+				const float scaleY = r.H / (top + bottom);
+				top *= scaleY;
+				bottom *= scaleY;
+			}
+
+			const float uLeft = std::clamp((s.x / texW) * uv.W, 0.0f, uv.W * 0.49f);
+			const float uRight = std::clamp((s.z / texW) * uv.W, 0.0f, uv.W * 0.49f);
+			const float vTop = std::clamp((s.y / texH) * uv.H, 0.0f, uv.H * 0.49f);
+			const float vBottom = std::clamp((s.w / texH) * uv.H, 0.0f, uv.H * 0.49f);
+
+			const float xs[4] = { r.X, r.X + left, r.X + r.W - right, r.X + r.W };
+			const float ys[4] = { r.Y, r.Y + top, r.Y + r.H - bottom, r.Y + r.H };
+			const float us[4] = { uv.X, uv.X + uLeft, uv.X + uv.W - uRight, uv.X + uv.W };
+			const float vs[4] = { uv.Y, uv.Y + vTop, uv.Y + uv.H - vBottom, uv.Y + uv.H };
+
+			for (int row = 0; row < 3; ++row)
+			{
+				const float cellH = ys[row + 1] - ys[row];
+				if (cellH <= 0.001f)
+					continue;
+				for (int col = 0; col < 3; ++col)
+				{
+					const float cellW = xs[col + 1] - xs[col];
+					if (cellW <= 0.001f)
+						continue;
+					PushQuad(
+						{ xs[col], ys[row], cellW, cellH },
+						command.Color,
+						{ us[col], vs[row], us[col + 1] - us[col], vs[row + 1] - vs[row] });
+				}
+			}
+			return;
+		}
+
 		PushQuad(command.Rect, command.Color, command.Uv);
 	}
 

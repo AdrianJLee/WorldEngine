@@ -84,6 +84,13 @@ namespace World::UI
 		// M26:运行态属性覆盖表(按节点 Id + 属性名);非空 ⇒ 绘制读取属性时优先取覆盖值。
 		// 表由宿主持有并每帧重建;本层只读(不改、不清)。
 		const UiPropertyOverrideTable* Overrides = nullptr;
+		// 运行态交互状态(由 UiHost 从 UiInputRouter 注入;默认空 = 无交互静态绘制)。
+		std::string HoveredNodeId;
+		std::string PressedNodeId;
+		std::string FocusedNodeId;
+		std::string DraggingNodeId;
+		std::string EditingNodeId;
+		std::string EditingText;
 	};
 
 	struct UiPaintError

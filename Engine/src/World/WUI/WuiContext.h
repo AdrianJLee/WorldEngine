@@ -112,6 +112,19 @@ namespace World::Wui
 		// Gradient 命令的四个角颜色(左上/右上/右下/左下)。
 		std::array<WuiColor, 4> Corners { WuiColor { 1, 1, 1, 1 }, WuiColor { 1, 1, 1, 1 },
 			WuiColor { 1, 1, 1, 1 }, WuiColor { 1, 1, 1, 1 } };
+		// ---- StyleBoxFlat / LabelSettings 细节扩展(默认关闭 = 零额外几何开销,保持既有聚合初始化兼容)----
+		float ShadowSize = 0.0f;
+		glm::vec2 ShadowOffset { 0.0f, 2.0f };
+		WuiColor ShadowColor { 0.0f, 0.0f, 0.0f, 0.0f };
+		// 表面上下微渐变立体光泽强度(0 = 纯色平涂;>0 = 顶部微提亮 + 底部微压暗 + 顶部内高光边)。
+		float BevelStrength = 0.0f;
+		// 文字投影与外描边(在 DrawText 内与主字形同命令绘制,不改变 Text 命令条数)。
+		glm::vec2 TextShadowOffset { 1.0f, 1.0f };
+		WuiColor TextShadowColor { 0.0f, 0.0f, 0.0f, 0.0f };
+		float TextOutlineSize = 0.0f;
+		WuiColor TextOutlineColor { 0.0f, 0.0f, 0.0f, 0.0f };
+		// Image 9-Slice 九宫格边距:X=Left, Y=Top, Z=Right, W=Bottom(设计单位;全 <=0 = 整图拉伸)。
+		glm::vec4 NineSlice { 0.0f, 0.0f, 0.0f, 0.0f };
 	};
 
 	// ---- 文本度量钩子 ----

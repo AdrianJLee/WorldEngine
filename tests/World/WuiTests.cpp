@@ -3598,7 +3598,7 @@ int main()
 				CHECK(content == 1 && labelIsText);          // Content = 文本(label)
 				// M30:Style 补齐后 = 字号/粗细/内边距/圆角(4)+ **全体状态**通道 bg/border/text(3)
 				//      + 5 态 × 3 通道颜色(15)= 22(旧值 18 是"只有分槽颜色、没有无状态通道"的表)。
-				CHECK(style == 22);
+				CHECK(style == 24);
 				CHECK(stateScopedColors == 15);              // 15 条颜色都按状态分槽
 				CHECK(layout == 1 && preferredOk);           // Layout = preferred size
 				CHECK(behavior == 1);                        // Behavior = disabled

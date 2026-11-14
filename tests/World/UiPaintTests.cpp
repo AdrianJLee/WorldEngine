@@ -506,6 +506,104 @@ namespace
 		CHECK(accessibility.Nodes().empty());
 		CHECK(result.Commands > 0);     // 控制通道关闭不影响绘制
 	}
+
+	void TestGodotGradeUiPolishDetails()
+	{
+		// 1) Panel: 柔和外投影 + 立体光泽
+		{
+			UiNode panel = MakeNode("card", "Panel");
+			panel.Anchor = PointAnchor(20.0f, 20.0f, 300.0f, 180.0f);
+			SetProp(panel, "shadowSize", "12");
+			SetProp(panel, "bevel", "0.5");
+			const UiScreen screen = BuildAndLayout(BaseDocument({ panel }));
+			Wui::WuiContext ctx;
+			BeginContext(ctx);
+			const UiPaintResult res = UiPainter::Paint(ctx, screen);
+			CHECK(res.Ok());
+			CHECK(!ctx.Commands().empty());
+			CHECK_NEAR(ctx.Commands()[0].ShadowSize, 12.0f * kScale, 0.01f);
+			CHECK_NEAR(ctx.Commands()[0].BevelStrength, 0.5f, 0.01f);
+		}
+
+		// 2) Button: Hover / Pressed(1px 下沉位移) / Focused(焦点发光环 + a11y Focused)
+		{
+			UiNode btn = MakeNode("play_btn", "Button");
+			btn.Anchor = PointAnchor(40.0f, 40.0f, 160.0f, 44.0f);
+			SetProp(btn, "label", "Start");
+			const UiScreen screen = BuildAndLayout(BaseDocument({ btn }));
+
+			Wui::WuiContext ctxNormal;
+			BeginContext(ctxNormal);
+			CHECK(UiPainter::Paint(ctxNormal, screen).Ok());
+
+			Wui::WuiContext ctxPressed;
+			BeginContext(ctxPressed);
+			UiPaintOptions pressOpts;
+			pressOpts.HoveredNodeId = "play_btn";
+			pressOpts.PressedNodeId = "play_btn";
+			pressOpts.FocusedNodeId = "play_btn";
+			CHECK(UiPainter::Paint(ctxPressed, screen, pressOpts).Ok());
+			CHECK(!ctxPressed.OverlayCommands().empty()); // 焦点发光环进了 overlay
+
+			float normalTextY = 0.0f;
+			float pressedTextY = 0.0f;
+			for (const auto& cmd : ctxNormal.Commands())
+				if (cmd.Kind == Wui::WuiDrawKind::Text) normalTextY = cmd.Rect.Y;
+			for (const auto& cmd : ctxPressed.Commands())
+				if (cmd.Kind == Wui::WuiDrawKind::Text) pressedTextY = cmd.Rect.Y;
+			CHECK_NEAR(pressedTextY - normalTextY, 1.0f * kScale, 0.01f);
+		}
+
+		// 3) Label: 文字阴影与外描边字段透传且不改变单行 Text 命令数
+		{
+			UiNode lbl = MakeNode("hud_score", "Label");
+			lbl.Anchor = PointAnchor(10.0f, 10.0f, 200.0f, 30.0f);
+			SetProp(lbl, "text", "SCORE 999");
+			SetProp(lbl, "shadow", "true");
+			SetProp(lbl, "outlineSize", "2");
+			const UiScreen screen = BuildAndLayout(BaseDocument({ lbl }));
+			Wui::WuiContext ctx;
+			BeginContext(ctx);
+			CHECK(UiPainter::Paint(ctx, screen).Ok());
+			CHECK(ctx.Commands().size() == 1);
+			CHECK(ctx.Commands()[0].TextShadowColor.A > 0.1f);
+			CHECK_NEAR(ctx.Commands()[0].TextOutlineSize, 2.0f * kScale, 0.01f);
+		}
+
+		// 4) Checkbox: 勾选时用两段折线 Quad 画真实对勾 `✓`
+		{
+			UiNode cb = MakeNode("cb", "Checkbox");
+			cb.Anchor = PointAnchor(10.0f, 10.0f, 160.0f, 28.0f);
+			SetProp(cb, "checked", "true");
+			SetProp(cb, "label", "VSync");
+			const UiScreen screen = BuildAndLayout(BaseDocument({ cb }));
+			Wui::WuiContext ctx;
+			BeginContext(ctx);
+			CHECK(UiPainter::Paint(ctx, screen).Ok());
+			int quadCount = 0;
+			for (const auto& cmd : ctx.Commands())
+				if (cmd.Kind == Wui::WuiDrawKind::Quad) ++quadCount;
+			CHECK(quadCount == 2);
+		}
+
+		// 5) Image: 9-Slice 九宫格参数透传
+		{
+			UiNode img = MakeNode("frame", "Image");
+			img.Anchor = PointAnchor(0.0f, 0.0f, 200.0f, 100.0f);
+			SetProp(img, "textureId", "1");
+			SetProp(img, "sliceLeft", "12");
+			SetProp(img, "sliceTop", "8");
+			SetProp(img, "sliceRight", "12");
+			SetProp(img, "sliceBottom", "8");
+			const UiScreen screen = BuildAndLayout(BaseDocument({ img }));
+			Wui::WuiContext ctx;
+			BeginContext(ctx);
+			CHECK(UiPainter::Paint(ctx, screen).Ok());
+			CHECK(ctx.Commands().size() == 1);
+			CHECK_NEAR(ctx.Commands()[0].NineSlice.x, 12.0f * kScale, 0.01f);
+			CHECK_NEAR(ctx.Commands()[0].NineSlice.y, 8.0f * kScale, 0.01f);
+		}
+	}
 }
 
 int main()
@@ -518,6 +616,7 @@ int main()
 		TestAccessibilityNodesRegistered();
 		TestAccessibilityOffRegistersNothing();
 		TestMultilineTextLayoutAndPaint();
+		TestGodotGradeUiPolishDetails();
 	}
 	catch (const std::exception& e)
 	{

@@ -370,6 +370,17 @@ namespace World
 		options.RegisterAccessibility = true;
 		// M26:绑定求值结果 ⇒ 绘制期覆盖(空表 = 无覆盖,行为与引入绑定前一致)。
 		options.Overrides = &m_Overrides;
+		options.HoveredNodeId = m_Router.LastFrame().HitId;
+		if (input.MouseDown[0] && !options.HoveredNodeId.empty())
+			options.PressedNodeId = options.HoveredNodeId;
+		options.FocusedNodeId = m_Router.FocusedId();
+		if (m_Router.IsDragging())
+			options.DraggingNodeId = m_Router.DraggingId();
+		if (m_Router.IsEditing())
+		{
+			options.EditingNodeId = m_Router.EditingNodeId();
+			options.EditingText = m_Router.EditingText();
+		}
 
 		// M39:页面栈非空 ⇒ 按层序绘制各页(Page 底→顶 < Modal < Overlay < Debug),并给每页填
 		// `UiPaintOptions::Page`/`Layer`(无障碍按页/层归属);**没有页面时落到下面的单屏路径**,
