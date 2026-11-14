@@ -827,7 +827,7 @@ void EditorLayer::SetSceneState(SceneState state){
 			{
 				auto& window = Application::Get().GetWindow();
 				window.Focus();
-				// 引擎级 Play 指针策略（对齐 UE/Unity 的 PIE）：进入 Play 立即捕获并隐藏，
+				// Engine Play mode cursor strategy: capture and hide cursor upon entering Play mode,
 				// 不依赖项目脚本；退出时无条件还原。这样"没写光标策略"的项目也不会
 				// 出现"点 Play 鼠标还看得见 / 动一下才消失"。
 				if (state == SceneState::Play)

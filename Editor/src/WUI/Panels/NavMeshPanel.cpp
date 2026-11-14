@@ -567,7 +567,7 @@ namespace World
 
 		// 2. 半透明全涂色填充
 		Wui::Checkbox(ctx, Wui::HashId("navmesh.vis.fill"), { col1X, innerY, checkW, 22.0f }, "半透明填充", FillPolygons, theme);
-		Wui::Tooltip(ctx, { col1X, innerY, checkW, 22.0f }, "以 UE5/Unity 风格半透明色彩涂色铺满可行走表面，配合近细远大自适应网格");
+		Wui::Tooltip(ctx, { col1X, innerY, checkW, 22.0f }, "Renders translucent surface fills over walkable surfaces with adaptive distance LOD grids");
 
 		if (!narrow)
 		{

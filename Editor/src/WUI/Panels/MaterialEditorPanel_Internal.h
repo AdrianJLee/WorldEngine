@@ -269,7 +269,7 @@ std::string GroupLabel(const GroupDesc& group);
 			{ "base", "base", "material.prop.base", "Base Color", "material.prop.base.doc",
 				"Base colour in sRGB; albedo when no albedo texture is set. Default: white.", 0, 1 },
 			// 贴图槽放在它所属的物理组里(基础外观 = 基础色 + 它的贴图),而不是单独塞进"采样":
-			// 一来这是 Unreal 一类编辑器的分组口径,二来**首屏**就能看到贴图槽
+			// Clean grouping ensures primary texture slots are visible without scrolling
 			// (verify-ai-control.py 与用户习惯都不希望"先滚一屏才能换贴图")。
 			{ "base", "albedo", "material.prop.albedo", "Albedo Texture", "material.prop.albedo.doc",
 				"Base colour texture; decoded from sRGB to linear by the hardware. Pick a texture asset "

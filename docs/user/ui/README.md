@@ -46,7 +46,7 @@ Nodes:
 | `Design` | 设计分辨率 + 缩放策略(`ConstantPixelSize` / `MatchWidthOrHeight` / `Expand` / `Shrink`)+ DPI 口径 |
 | `SafeArea` | 刘海/圆角/电视过扫描;根节点相对**内容矩形**(已扣安全区)布局;子节点可 `RelativeToSafeArea: true` |
 | `Nodes[].Id` | **稳定 Id**。热重载、绑定、`ui.invoke`、`Path` 都按它定位 —— 改名等于换身份 |
-| `Anchor` | Unity RectTransform 口径:`Min==Max` = 点锚定(`Size` 即尺寸,`Offset` 是枢轴相对锚点);`Min!=Max` = 拉伸(`Size` 是尺寸增量)。四边贴边靠拉伸 + `Size: [0,0]` |
+| `Anchor` | 矩形锚定口径:`Min==Max` = 点锚定(`Size` 即尺寸,`Offset` 是枢轴相对锚点);`Min!=Max` = 拉伸(`Size` 是尺寸增量)。四边贴边靠拉伸 + `Size: [0,0]` |
 | `Layout.Kind` | 容器行为只看它:`Absolute` / `Column` / `Row` / `Grid` / `Flex`(与 `Children` 顺序配合) |
 | `Props` | 控件属性(每种控件有登记表;`text`/`label`/`bg`/`fontSize`/`padding`/…)。**属性名拼错会报未知属性** |
 | `Bind` | 数据源 → 属性,单向只读:`const:` / `ecs:<实体|组件>/<组件>/<字段>` / `script:<路径>.<字段>` / `service:<名字>` |

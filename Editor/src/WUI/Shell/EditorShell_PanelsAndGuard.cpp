@@ -468,24 +468,24 @@ bool EditorShell::SaveProjectRenderSettings(const Asset::RenderingSettings& sett
 		std::filesystem::path manifestPath;
 		if (!Asset::ProjectManifest::Locate(std::filesystem::current_path(), &manifestPath))
 		{
-			if (message) *message = "找不到 project.we.yaml(工作目录下没有清单)";
+			if (message) *message = "project.we.yaml not found (no manifest in working directory)";
 			return false;
 		}
 		Asset::ProjectManifest manifest;
 		std::string error;
 		if (!Asset::ProjectManifest::Load(manifestPath, &manifest, &error))
 		{
-			if (message) *message = "清单读取失败: " + error;
+			if (message) *message = "Failed to read manifest: " + error;
 			return false;
 		}
 		manifest.Rendering = settings;
 		if (!Asset::ProjectManifest::Save(manifestPath, manifest, &error))
 		{
-			if (message) *message = "清单写入失败: " + error;
+			if (message) *message = "Failed to write manifest: " + error;
 			return false;
 		}
 		if (message)
-			*message = "已保存渲染设置到 " + manifestPath.filename().string();
+			*message = "Saved rendering settings to " + manifestPath.filename().string();
 		return true;
 	}
 
@@ -495,24 +495,24 @@ bool EditorShell::SaveProjectPhysicsSettings(const Asset::PhysicsSettingsData& s
 		std::filesystem::path manifestPath;
 		if (!Asset::ProjectManifest::Locate(std::filesystem::current_path(), &manifestPath))
 		{
-			if (message) *message = "找不到 project.we.yaml(工作目录下没有清单)";
+			if (message) *message = "project.we.yaml not found (no manifest in working directory)";
 			return false;
 		}
 		Asset::ProjectManifest manifest;
 		std::string error;
 		if (!Asset::ProjectManifest::Load(manifestPath, &manifest, &error))
 		{
-			if (message) *message = "清单读取失败: " + error;
+			if (message) *message = "Failed to read manifest: " + error;
 			return false;
 		}
 		manifest.Physics = settings;
 		if (!Asset::ProjectManifest::Save(manifestPath, manifest, &error))
 		{
-			if (message) *message = "清单写入失败: " + error;
+			if (message) *message = "Failed to write manifest: " + error;
 			return false;
 		}
 		if (message)
-			*message = "已保存物理设置到 " + manifestPath.filename().string();
+			*message = "Saved physics settings to " + manifestPath.filename().string();
 		return true;
 	}
 
@@ -521,20 +521,20 @@ bool EditorShell::SaveProjectStreamingSettings(const Asset::StreamingSettings& s
 		std::filesystem::path manifestPath;
 		if (!Asset::ProjectManifest::Locate(std::filesystem::current_path(), &manifestPath))
 		{
-			if (message) *message = "找不到 project.we.yaml(工作目录下没有清单)";
+			if (message) *message = "project.we.yaml not found (no manifest in working directory)";
 			return false;
 		}
 		Asset::ProjectManifest manifest;
 		std::string error;
 		if (!Asset::ProjectManifest::Load(manifestPath, &manifest, &error))
 		{
-			if (message) *message = "清单读取失败: " + error;
+			if (message) *message = "Failed to read manifest: " + error;
 			return false;
 		}
 		manifest.Streaming = settings;
 		if (!Asset::ProjectManifest::Save(manifestPath, manifest, &error))
 		{
-			if (message) *message = "清单写入失败: " + error;
+			if (message) *message = "Failed to write manifest: " + error;
 			return false;
 		}
 		if (message)
@@ -549,20 +549,20 @@ bool EditorShell::SaveProjectImportDefaults(const Asset::ModelImportSettings& se
 		std::filesystem::path manifestPath;
 		if (!Asset::ProjectManifest::Locate(std::filesystem::current_path(), &manifestPath))
 		{
-			if (message) *message = "找不到 project.we.yaml(工作目录下没有清单)";
+			if (message) *message = "project.we.yaml not found (no manifest in working directory)";
 			return false;
 		}
 		Asset::ProjectManifest manifest;
 		std::string error;
 		if (!Asset::ProjectManifest::Load(manifestPath, &manifest, &error))
 		{
-			if (message) *message = "清单读取失败: " + error;
+			if (message) *message = "Failed to read manifest: " + error;
 			return false;
 		}
 		manifest.ImportDefaults = settings;
 		if (!Asset::ProjectManifest::Save(manifestPath, manifest, &error))
 		{
-			if (message) *message = "清单写入失败: " + error;
+			if (message) *message = "Failed to write manifest: " + error;
 			return false;
 		}
 		Asset::ModelImportSettings::SetProjectDefaults(settings);
@@ -578,14 +578,14 @@ bool EditorShell::SaveProjectStartupSettings(const std::string& renderer, const 
 		std::filesystem::path manifestPath;
 		if (!Asset::ProjectManifest::Locate(std::filesystem::current_path(), &manifestPath))
 		{
-			if (message) *message = "找不到 project.we.yaml(工作目录下没有清单)";
+			if (message) *message = "project.we.yaml not found (no manifest in working directory)";
 			return false;
 		}
 		Asset::ProjectManifest manifest;
 		std::string error;
 		if (!Asset::ProjectManifest::Load(manifestPath, &manifest, &error))
 		{
-			if (message) *message = "清单读取失败: " + error;
+			if (message) *message = "Failed to read manifest: " + error;
 			return false;
 		}
 		if (!renderer.empty())
@@ -595,7 +595,7 @@ bool EditorShell::SaveProjectStartupSettings(const std::string& renderer, const 
 			manifest.ContentRoot = contentRoot;
 		if (!Asset::ProjectManifest::Save(manifestPath, manifest, &error))
 		{
-			if (message) *message = "清单写入失败: " + error;
+			if (message) *message = "Failed to write manifest: " + error;
 			return false;
 		}
 		if (message)
@@ -640,20 +640,20 @@ bool EditorShell::SaveProjectPackages(const std::vector<std::string>& packages, 
 		std::filesystem::path manifestPath;
 		if (!Asset::ProjectManifest::Locate(std::filesystem::current_path(), &manifestPath))
 		{
-			if (message) *message = "找不到 project.we.yaml(工作目录下没有清单)";
+			if (message) *message = "project.we.yaml not found (no manifest in working directory)";
 			return false;
 		}
 		Asset::ProjectManifest manifest;
 		std::string error;
 		if (!Asset::ProjectManifest::Load(manifestPath, &manifest, &error))
 		{
-			if (message) *message = "清单读取失败: " + error;
+			if (message) *message = "Failed to read manifest: " + error;
 			return false;
 		}
 		manifest.Packages = packages;
 		if (!Asset::ProjectManifest::Save(manifestPath, manifest, &error))
 		{
-			if (message) *message = "清单写入失败: " + error;
+			if (message) *message = "Failed to write manifest: " + error;
 			return false;
 		}
 		if (message)
@@ -885,6 +885,8 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 				{
 					const bool opening = m_OpenMenu != menuFile;
 					m_OpenMenu = opening ? menuFile : 0;
+					m_MenuScrollY = 0.0f;
+					m_ActiveMenuSubmenu.clear();
 					if (opening)
 					{
 						m_Ctx->CloseAllPopups();
@@ -902,6 +904,8 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 				{
 					const bool opening = m_OpenMenu != menuEdit;
 					m_OpenMenu = opening ? menuEdit : 0;
+					m_MenuScrollY = 0.0f;
+					m_ActiveMenuSubmenu.clear();
 					if (opening)
 					{
 						m_Ctx->CloseAllPopups();
@@ -919,6 +923,8 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 				{
 					const bool opening = m_OpenMenu != menuWindow;
 					m_OpenMenu = opening ? menuWindow : 0;
+					m_MenuScrollY = 0.0f;
+					m_ActiveMenuSubmenu.clear();
 					if (opening)
 					{
 						m_Ctx->CloseAllPopups();
@@ -937,6 +943,8 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 				{
 					const bool opening = m_OpenMenu != menuAudio;
 					m_OpenMenu = opening ? menuAudio : 0;
+					m_MenuScrollY = 0.0f;
+					m_ActiveMenuSubmenu.clear();
 					if (opening)
 					{
 						m_Ctx->CloseAllPopups();
@@ -954,6 +962,8 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 				{
 					const bool opening = m_OpenMenu != menuTools;
 					m_OpenMenu = opening ? menuTools : 0;
+					m_MenuScrollY = 0.0f;
+					m_ActiveMenuSubmenu.clear();
 					if (opening)
 					{
 						m_Ctx->CloseAllPopups();
@@ -972,6 +982,8 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 				{
 					const bool opening = m_OpenMenu != menuRun;
 					m_OpenMenu = opening ? menuRun : 0;
+					m_MenuScrollY = 0.0f;
+					m_ActiveMenuSubmenu.clear();
 					if (opening)
 					{
 						m_Ctx->CloseAllPopups();
@@ -1010,48 +1022,57 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 				std::vector<Wui::WuiDrawCommand>& menuOverlay = ctx.Commands();
 				const size_t menuCommandMark = menuOverlay.size();
 
-				// 检测是否包含二级子菜单
-				bool hasAnySubmenu = false;
-				for (const auto& e : entries)
-				{
-					if (!e.SubEntries.empty())
-					{
-						hasAnySubmenu = true;
-						break;
-					}
-				}
-
-				// 尺寸排版：包含二级菜单时单列规整排布，杜绝垂直溢出
-				constexpr size_t kMaxRowsPerCol = 18;
-				const size_t colCount = (!hasAnySubmenu && entries.size() > kMaxRowsPerCol) ? 2 : 1;
-				const size_t rowCount = (colCount == 1) ? entries.size() : ((entries.size() + 1) / 2);
+				// Single column layout with scrolling support: clean vertical layout, never split into two columns
 				const float colWidth = 270.0f;
-				const float totalW = static_cast<float>(colCount) * colWidth + 8.0f;
-				const float totalH = static_cast<float>(rowCount * 22 + 8);
+				const float totalW = colWidth + 8.0f;
+				const float contentH = static_cast<float>(entries.size() * 22 + 8);
 
 				float panelX = m_MenuHeaderRect.X;
 				float panelY = m_MenuHeaderRect.Y + m_MenuHeaderRect.H + 2.0f;
 				const glm::vec2 vSize = ctx.ViewportSize();
 				if (panelX + totalW > vSize.x - 8.0f)
 					panelX = std::max(4.0f, vSize.x - totalW - 8.0f);
-				if (panelY + totalH > vSize.y - 8.0f)
-					panelY = std::max(4.0f, vSize.y - totalH - 8.0f);
+				if (panelY > vSize.y - 120.0f)
+					panelY = std::max(4.0f, vSize.y - 120.0f);
+
+				const float maxAvailableH = std::max(120.0f, vSize.y - panelY - 8.0f);
+				const bool needsScroll = (contentH > maxAvailableH);
+				const float totalH = needsScroll ? maxAvailableH : contentH;
 
 				const Wui::WuiRect panel { panelX, panelY, totalW, totalH };
 				DrawPanelSurface(ctx, panel, m_Theme);
 				ctx.RegisterOverlayRect(panel);
 
+				const glm::vec2 mousePos = ctx.Input().MousePos;
+				if (needsScroll && ctx.HitTestRaw(panel, mousePos))
+				{
+					m_MenuScrollY -= ctx.Input().Wheel * 40.0f;
+					const float maxScroll = std::max(0.0f, contentH - totalH);
+					m_MenuScrollY = std::max(0.0f, std::min(m_MenuScrollY, maxScroll));
+				}
+				else if (!needsScroll)
+				{
+					m_MenuScrollY = 0.0f;
+				}
+
 				Wui::WuiRect activeSubmenuParentRow {};
 				const std::vector<MenuEntry>* activeSubEntries = nullptr;
 				std::string activeSubmenuKey;
-				const glm::vec2 mousePos = ctx.Input().MousePos;
+
+				if (needsScroll)
+				{
+					const Wui::WuiRect clipRect { panel.X + 2.0f, panel.Y + 2.0f, panel.W - 4.0f, panel.H - 4.0f };
+					ctx.Commands().push_back({ Wui::WuiDrawKind::ClipPush, clipRect, m_Theme.PanelBg });
+					ctx.PushClipRect(clipRect);
+				}
 
 				for (size_t i = 0; i < entries.size(); ++i)
 				{
-					const size_t c = (colCount == 1) ? 0 : (i / rowCount);
-					const size_t r = (colCount == 1) ? i : (i % rowCount);
-					const Wui::WuiRect item { panel.X + 4.0f + static_cast<float>(c) * colWidth,
-						panel.Y + 4.0f + static_cast<float>(r) * 22.0f, colWidth - 8.0f, 22.0f };
+					const float itemY = panel.Y + 4.0f + static_cast<float>(i) * 22.0f - m_MenuScrollY;
+					if (itemY + 22.0f < panel.Y - 10.0f || itemY > panel.Y + panel.H + 10.0f)
+						continue;
+
+					const Wui::WuiRect item { panel.X + 4.0f, itemY, colWidth - 8.0f, 22.0f };
 
 					if (entries[i].Header)
 					{
@@ -1071,17 +1092,20 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 
 					if (hasSub)
 					{
-						const Wui::WuiId catItemId = Wui::HashId((menuIdName + ".cat." + entryKey).c_str());
+						const Wui::WuiId catItemId = entries[i].ExplicitId != 0
+							? entries[i].ExplicitId
+							: Wui::HashId((menuIdName + ".cat." + entryKey).c_str());
 						const bool isCurrentActive = (m_ActiveMenuSubmenu == entryKey);
 
-						// 使用 MenuItem 标准交互：悬停高亮、按压消费与焦点管理，阻止穿透到下层视口
-						const bool clicked = MenuItem(ctx, catItemId, item, entries[i].Label, true, m_Theme);
-						const bool hovered = ctx.IsHovered(item);
-
+						// CRITICAL BUGFIX: Draw active background BEFORE MenuItem so text is drawn ON TOP of it!
 						if (isCurrentActive)
 						{
 							Wui::PanelBackground(ctx, item, m_Theme.ButtonHover, 2.0f);
 						}
+
+						const bool clicked = MenuItem(ctx, catItemId, item, entries[i].Label, true, m_Theme);
+						const bool hovered = ctx.IsHovered(item);
+
 						if (clicked || hovered)
 						{
 							m_ActiveMenuSubmenu = entryKey;
@@ -1093,7 +1117,7 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 							activeSubmenuKey = entryKey;
 						}
 
-						// 右侧绘制二级展开箭头
+						// Right side submenu expand arrow
 						const float arrowW = ctx.MeasureTextWidth("▶", 11.0f);
 						Label(ctx, { item.X + item.W - arrowW - 6.0f, item.Y + 4.0f }, "▶",
 							(hovered || isCurrentActive) ? m_Theme.Accent : m_Theme.TextMuted, 11.0f);
@@ -1116,6 +1140,7 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 						ctx.RecordOp("menu", "item", entries[i].Label, menuIdName);
 						ctx.CloseAllPopups();
 						m_OpenMenu = 0;
+						m_MenuScrollY = 0.0f;
 						m_ActiveMenuSubmenu.clear();
 					}
 
@@ -1136,20 +1161,36 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 					}
 				}
 
-				// 渲染二级子菜单 (Submenu Floating Surface)
+				if (needsScroll)
+				{
+					ctx.Commands().push_back({ Wui::WuiDrawKind::ClipPop });
+					ctx.PopClipRect();
+				}
+
+				// Submenu Floating Surface
 				Wui::WuiRect subPanel {};
 				if (activeSubEntries && !activeSubEntries->empty())
 				{
 					const float subW = 285.0f;
-					const float subH = static_cast<float>(activeSubEntries->size() * 22 + 8);
+					const float subContentH = static_cast<float>(activeSubEntries->size() * 22 + 8);
 					float subX = panel.X + panel.W - 2.0f;
 					if (subX + subW > vSize.x - 8.0f)
 						subX = std::max(4.0f, panel.X - subW + 2.0f);
-					float subY = std::max(4.0f, std::min(activeSubmenuParentRow.Y - 2.0f, vSize.y - subH - 8.0f));
+					float subY = std::max(4.0f, std::min(activeSubmenuParentRow.Y - 2.0f, vSize.y - subContentH - 8.0f));
+					const float maxSubH = std::max(100.0f, vSize.y - subY - 8.0f);
+					const bool subNeedsScroll = (subContentH > maxSubH);
+					const float subH = subNeedsScroll ? maxSubH : subContentH;
 					subPanel = { subX, subY, subW, subH };
 
 					DrawPanelSurface(ctx, subPanel, m_Theme);
 					ctx.RegisterOverlayRect(subPanel);
+
+					if (subNeedsScroll)
+					{
+						const Wui::WuiRect subClip { subPanel.X + 2.0f, subPanel.Y + 2.0f, subPanel.W - 4.0f, subPanel.H - 4.0f };
+						ctx.Commands().push_back({ Wui::WuiDrawKind::ClipPush, subClip, m_Theme.PanelBg });
+						ctx.PushClipRect(subClip);
+					}
 
 					for (size_t sIdx = 0; sIdx < activeSubEntries->size(); ++sIdx)
 					{
@@ -1179,6 +1220,7 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 							ctx.RecordOp("menu", "subitem", subItem.Label, menuIdName);
 							ctx.CloseAllPopups();
 							m_OpenMenu = 0;
+							m_MenuScrollY = 0.0f;
 							m_ActiveMenuSubmenu.clear();
 						}
 
@@ -1198,9 +1240,15 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 							Wui::WuiAccessibility::Get().Register(node);
 						}
 					}
+
+					if (subNeedsScroll)
+					{
+						ctx.Commands().push_back({ Wui::WuiDrawKind::ClipPop });
+						ctx.PopClipRect();
+					}
 				}
 
-				// 点击检测：鼠标在二级菜单内时不触发外部关闭
+				// Click outside detection: mouse within submenu does not trigger outside close
 				const bool inSubmenu = (subPanel.W > 0.0f && ctx.HitTestRaw(subPanel, mousePos));
 				if (!inSubmenu)
 				{
@@ -1210,12 +1258,14 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 				if (m_OpenMenu == menuId && !ctx.IsPopupOpen(menuId))
 				{
 					m_OpenMenu = 0;
+					m_MenuScrollY = 0.0f;
 					m_ActiveMenuSubmenu.clear();
 				}
 				if (ctx.IsKeyPressed(KeyCodes::Escape))
 				{
 					ctx.ClosePopup(menuId);
 					m_OpenMenu = 0;
+					m_MenuScrollY = 0.0f;
 					m_ActiveMenuSubmenu.clear();
 				}
 
@@ -1230,11 +1280,25 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 		};
 
 		std::vector<MenuEntry> fileEntries;
-		fileEntries.push_back({ Wui::Tr("menu.file.new", "New"), false, [this] { m_Editor.GetCommandHistory().Clear(); m_Editor.NewScene(); } });
-		fileEntries.push_back({ Wui::Tr("menu.file.open", "Open"), false, [this] { m_Editor.GetCommandHistory().Clear(); m_Editor.OpenScene(); } });
-		fileEntries.push_back({ Wui::Tr("menu.file.save", "Save"), false, [this] { m_Editor.SaveScene(); } });
-		// PROJ-2/T1:File ▸ Open Project…(选目录 → 校验 project.we.yaml → 重启到该项目)。
-		// 原生对话框推迟到下一帧开头(见 OnRender 的 m_OpenProjectBrowsePending 分支)。
+
+		// 1. Scene Operations
+		fileEntries.push_back({ Wui::Tr("menu.file.new", "New Scene"), false, [this] { m_Editor.GetCommandHistory().Clear(); m_Editor.NewScene(); }, false, "", Wui::HashId("menu.file.new") });
+		fileEntries.push_back({ Wui::Tr("menu.file.open", "Open Scene"), false, [this] { m_Editor.GetCommandHistory().Clear(); m_Editor.OpenScene(); }, false, "", Wui::HashId("menu.file.open") });
+		fileEntries.push_back({ Wui::Tr("menu.file.save", "Save Scene"), false, [this] { m_Editor.SaveScene(); }, false, "", Wui::HashId("menu.file.save") });
+
+		fileEntries.push_back({ "---", false, {}, true });
+
+		// 2. Project Operations
+		fileEntries.push_back({ Wui::Tr("menu.file.new_project", "New Project…"), false,
+			[this]
+			{
+				if (m_Ctx)
+					OpenNewProjectModal(*m_Ctx);
+			}, false,
+			Wui::Tr("menu.file.new_project.tooltip",
+				"Create a standard project skeleton at any location: project name + location -> manifest, content root, and a minimal runnable scene."),
+			Wui::HashId("menu.file.new_project") });
+
 		fileEntries.push_back({ Wui::Tr("menu.file.open_project", "Open Project…"), false,
 			[this]
 			{
@@ -1242,174 +1306,152 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 					RequestOpenProjectBrowse(*m_Ctx);
 			}, false,
 			Wui::Tr("menu.file.open_project.tooltip",
-				"Open a project from any folder: pick the project root (the folder that contains "
-				"project.we.yaml), validate the manifest, then the editor restarts into it."),
+				"Open a project from any folder: pick the project root (folder containing project.we.yaml) and restart into it."),
 			Wui::HashId("menu.file.open_project") });
-		// PROJ-1/T1:任意位置新建**标准**项目(干净骨架,不含示例)。稳定 id
-		// menu.file.new_project:AI 通道/自动化按 id 点它,不依赖标签语言。
-		fileEntries.push_back({ Wui::Tr("menu.file.new_project", "New Project…"), false,
-				[this]
-				{
-					if (m_Ctx)
-						OpenNewProjectModal(*m_Ctx);
-				}, false,
-				Wui::Tr("menu.file.new_project.tooltip",
-					"Create a standard project skeleton (no samples) at any location: project name + "
-					"location → manifest, content root and a minimal runnable scene (camera + directional "
-					"light, can be turned off); then open it in Explorer, restart the editor into it, or "
-					"launch it."),
-				Wui::HashId("menu.file.new_project") });
-		// PLUG-AUTH-1:File ▸ New Plugin…(引擎插件 / 项目插件;6 类模板;同一个脚手架)。
-		// 稳定 id menu.file.new_plugin:AI 通道/自动化按 id 点它,不依赖标签语言。
-		fileEntries.push_back({ Wui::Tr("menu.file.new_plugin", "New Plugin…"), false,
-				[this]
-				{
-					if (m_Ctx)
-						OpenNewPluginModal(*m_Ctx);
-				}, false,
-				Wui::Tr("menu.file.new_plugin.tooltip",
-					"Create a plugin package (manifest + source + CMake) from one of the built-in "
-					"templates: engine plugins land in <engine>/plugins, project plugins in "
-					"<project>/plugins. The manifest is validated by the plugin loader before the "
-					"files land."),
-				Wui::HashId("menu.file.new_plugin") });
-		// PROJ-2/T1:Recent Projects 分区(最多 10 条;失效项灰显,仍带完整路径与原因提示)。
-		// 只在有记录时出现;列表在弹出后节流刷新(见 RefreshRecentProjectsIfStale)。
-		if (ctx.IsPopupOpen(menuFile))
+
+		// Recent Projects Submenu
 		{
 			RefreshRecentProjectsIfStale();
+			std::vector<MenuEntry> recentSubs;
 			const size_t recentCount = std::min<size_t>(m_RecentProjects.size(), 10);
-			if (recentCount > 0)
+			if (recentCount == 0)
 			{
-				MenuEntry header;
-				header.Label = Wui::Tr("menu.file.recent", "Recent Projects");
-				header.Checked = false;
-				header.Header = true;
-				fileEntries.push_back(std::move(header));
+				recentSubs.push_back({ Wui::Tr("menu.file.recent.none", "(No Recent Projects)"), false, {}, false, "", Wui::HashId("menu.file.recent.none"), false });
 			}
-			for (size_t i = 0; i < recentCount; ++i)
+			else
 			{
-				const Editor::RecentProjectEntry& entry = m_RecentProjects[i];
-				MenuEntry item;
-				item.Label = entry.Name.empty() ? entry.Path : entry.Name;
-				item.Checked = false;
-				item.Enabled = entry.Valid;
-				const std::string path = entry.Path;
-				item.Action = [this, path] { m_Editor.RelaunchWithProject(std::filesystem::u8path(path)); };
-				item.Tooltip = entry.Valid ? path : path + " — " + entry.InvalidReason;
-				item.ExplicitId = Wui::HashId(("menu.file.recent." + std::to_string(i)).c_str());
-				fileEntries.push_back(std::move(item));
+				for (size_t i = 0; i < recentCount; ++i)
+				{
+					const Editor::RecentProjectEntry& entry = m_RecentProjects[i];
+					MenuEntry item;
+					item.Label = entry.Name.empty() ? entry.Path : entry.Name;
+					item.Checked = false;
+					item.Enabled = entry.Valid;
+					const std::string path = entry.Path;
+					item.Action = [this, path] { m_Editor.RelaunchWithProject(std::filesystem::u8path(path)); };
+					item.Tooltip = entry.Valid ? path : path + " — " + entry.InvalidReason;
+					item.ExplicitId = Wui::HashId(("menu.file.recent." + std::to_string(i)).c_str());
+					recentSubs.push_back(std::move(item));
+				}
+				recentSubs.push_back({ "---", false, {}, true });
+				recentSubs.push_back({ Wui::Tr("menu.file.recent.clear", "Clear Recent Projects List"), false,
+					[this]
+					{
+						for (const auto& r : m_RecentProjects)
+						{
+							Editor::ProjectLauncher::RemoveRecent(std::filesystem::u8path(r.Path));
+						}
+						m_RecentProjects.clear();
+						PushNotice(Wui::Tr("notice.project.recent_cleared", "Recent projects list cleared"));
+					}, false, "", Wui::HashId("menu.file.recent.clear") });
 			}
+			fileEntries.push_back({ Wui::Tr("menu.file.recent", "Recent Projects"), false, {}, false, "", Wui::HashId("menu.file.recent"), true, std::move(recentSubs) });
 		}
-		fileEntries.push_back({ Wui::Tr("menu.file.import", "Import glTF..."), false,
-			[this] { m_Editor.ImportModelDialog(); } });
-		// PECS-T8/T11:组件/系统/空 共用同一个「新建 C++ …」向导(id 与既有自动化口径保持不变)。
-		fileEntries.push_back({ Wui::Tr("menu.file.new_cpp_script", "New C++ …"), false,
-				[this]
-				{
-					if (m_Ctx)
-						OpenNewCppScriptModal(*m_Ctx);
-				}, false,
-				Wui::Tr("menu.file.new_cpp_script.tooltip",
-					"Create a pure-ECS C++ component (data-only struct, src/Components/), a system "
-					"(logic, src/Systems/; automatically registered in <project>/src/GameProject.cpp) or a "
-					"blank header (src/<Name>.h) and open it in Visual Studio. Build the project, then use "
-					"File ▶ Build & Reload C++ Module to load it."),
+
+		fileEntries.push_back({ Wui::Tr("menu.file.new_plugin", "New Plugin…"), false,
+			[this]
+			{
+				if (m_Ctx)
+					OpenNewPluginModal(*m_Ctx);
+			}, false,
+			Wui::Tr("menu.file.new_plugin.tooltip",
+				"Create a plugin package (manifest + source + CMake) from built-in templates."),
+			Wui::HashId("menu.file.new_plugin") });
+
+		fileEntries.push_back({ "---", false, {}, true });
+
+		// 3. Scripting & Build Submenu
+		{
+			std::vector<MenuEntry> scriptSubs;
+			scriptSubs.push_back({ Wui::Tr("menu.file.new_cpp_script", "New C++ …"), false,
+				[this] { if (m_Ctx) OpenNewCppScriptModal(*m_Ctx); }, false,
+				Wui::Tr("menu.file.new_cpp_script.tooltip", "Create a pure-ECS C++ component, system or header file."),
 				Wui::HashId("menu.file.new_cpp_script") });
-		// PECS-T9/T11:Lua 创建向导 —— 一个入口 + 类型下拉(系统 / 脚本库 / 空;与「新建 C++ …」同构)。
-		fileEntries.push_back({ Wui::Tr("menu.file.new_lua", "New Lua …"), false,
-				[this]
-				{
-					if (m_Ctx)
-						OpenNewLuaSystemModal(*m_Ctx);
-				}, false,
-				Wui::Tr("menu.file.new_lua.tooltip",
-					"Create a Luau script and open it in the built-in script editor. Kind: system "
-					"(<content>/scripts/systems/ — the only folder auto-loaded on Play), library "
-					"(<content>/scripts/lib/) or blank (<content>/scripts/). No build step needed."),
+
+			scriptSubs.push_back({ Wui::Tr("menu.file.new_lua", "New Lua …"), false,
+				[this] { if (m_Ctx) OpenNewLuaSystemModal(*m_Ctx); }, false,
+				Wui::Tr("menu.file.new_lua.tooltip", "Create a Luau script (system, library, or blank)."),
 				Wui::HashId("menu.file.new_lua") });
-		// CPPSRC-1(用户 2026-09-29「c++脚本要像 asset 资产一样在编辑器里展示」):
-		// 项目 C++ 的唯一展示面 = 内容浏览器的 `Project C++` 根 —— 这一项不再打开 Scripts 面板
-		// 的列表段,而是把内容浏览器切到源码根(同一套网格/列表/类型列/搜索)。
-		fileEntries.push_back({ Wui::Tr("menu.file.project_sources", "Project Sources…"), false,
-				[this]
-				{
-					if (!m_Ctx)
-						return;
-					FocusContentBrowserProjectSources();
-				}, false,
-				Wui::Tr("menu.file.project_sources.tooltip",
-					"Show this project's C++ sources (<project>/src) in the Content Browser — same grid or "
-					"list, type column and search as assets; double-click a file to open it in Visual Studio."),
+
+			scriptSubs.push_back({ Wui::Tr("menu.file.project_sources", "Project Sources…"), false,
+				[this] { if (m_Ctx) FocusContentBrowserProjectSources(); }, false,
+				Wui::Tr("menu.file.project_sources.tooltip", "Browse project C++ source files in Content Browser."),
 				Wui::HashId("menu.file.project_sources") });
-		// PROJ-11/T1 + PROJ-12/T2:已存在的项目(向导旧版本建出来的)同步
-		// CMakeLists.txt / build.cmd / CMakePresets.json(旧版备份 .bak 后升级)、
-		// 两个 exe 启动器、.we/engine-root.txt、.vs/launch.vs.json
-		// (PROJ-15/T1:锚定项目自己的 ProjectRun,.vs/ProjectSettings.json 设成当前启动项;
-		// 根级旧版 launch.vs.json 清掉)与 .gitignore。
-		// 不碰 src 与 assets。
-		fileEntries.push_back({ Wui::Tr("menu.file.generate_build_entry",
-				"Generate Build Entry Points (CMake + build.cmd)"), false,
+
+			scriptSubs.push_back({ "---", false, {}, true });
+
+			scriptSubs.push_back({ Wui::Tr("menu.file.generate_build_entry", "Generate Build Entry Points (CMake + build.cmd)"), false,
 				[this]
 				{
-					if (!m_Ctx)
-						return;
+					if (!m_Ctx) return;
 					const std::filesystem::path projectRoot = CurrentProjectRoot();
 					if (projectRoot.empty())
 					{
-						PushNotice(Wui::Tr("notice.build_entry.no_project",
-							"No project is open — open or create one first, then generate its build entry points."));
+						PushNotice(Wui::Tr("notice.build_entry.no_project", "No project is open — open or create one first."));
 						return;
 					}
 					m_BuildEntryResult = Editor::ProjectScaffolder::EnsureBuildEntryPoints(projectRoot);
 					m_BuildEntryOpen = true;
-					m_Ctx->RecordOp("project", "build-entry", projectRoot.filename().u8string(),
-						m_BuildEntryResult.Ok ? "ok" : "failed");
+					m_Ctx->RecordOp("project", "build-entry", projectRoot.filename().u8string(), m_BuildEntryResult.Ok ? "ok" : "failed");
 				}, false,
-				Wui::Tr("menu.file.generate_build_entry.tooltip",
-					"For the current project: sync CMakeLists.txt / build.cmd / CMakePresets.json from the "
-					"engine template (an older version is backed up as <name>.bak-<timestamp> and existing "
-					"backups are never overwritten; legacy root .cmd launchers move into .we/ as "
-					"legacy-*.bak, or stay in place when there is no replacement launcher exe), refresh "
-					"<project>-Edit.exe / <project>-Play.exe, write .we/engine-root.txt (plus a .cmd fallback "
-					"in .we/ only when a launcher exe is missing) and .vs/launch.vs.json (one Visual Studio "
-					"CMake launch item anchoring the project's own ProjectRun target, which opens the editor "
-					"by default; .vs/ProjectSettings.json gets CurrentProjectSetting pointed at it while the "
-					"keys Visual Studio already wrote are kept; a leftover root-level launch.vs.json from "
-					"the older generator is removed), "
-					"then top up .gitignore. Never touches src/ or assets/."),
+				Wui::Tr("menu.file.generate_build_entry.tooltip", "Sync build entry points, launchers, and Visual Studio launch configs."),
 				Wui::HashId("menu.file.generate_build_entry") });
-		// HOTR-P3-T7:一步完成"卸载 + 构建 + 加载" —— 与 AI `module.build_reload` 是同一条
-		// EditorLayer::BuildAndReloadCppModule 入口(用户在编辑器内不再需要切到 VS/CMake 构建)。
-		// 2026-10-01 用户口径:旧的"分步 Reload C++ Module"菜单项已移除(AI 侧仍保留
-		// `module.unload`/`module.reload` 两段式给自动化用)。
-		fileEntries.push_back({ Wui::Tr("menu.file.build_reload_cpp_module", "Build & Reload C++ Module (Game.dll)"),
-				false,
+
+			scriptSubs.push_back({ Wui::Tr("menu.file.build_reload_cpp_module", "Build & Reload C++ Module (Game.dll)"), false,
 				[this] { m_Editor.BuildAndReloadCppModule(); }, false,
-				Wui::Tr("menu.file.build_reload_cpp_module.tooltip",
-					"Unload Game.dll, run this project's own build.cmd in the background, then load the "
-					"new build (a build failure keeps the module unloaded and shows the build output in "
-					"the log). One build at a time."),
+				Wui::Tr("menu.file.build_reload_cpp_module.tooltip", "Unload Game.dll, build in background, then reload."),
 				Wui::HashId("menu.file.build_reload_cpp_module") });
-		fileEntries.push_back({ Wui::Tr("menu.file.project_settings", "Project Settings"), false, [this]
-				{
-					// P4-UX11:项目设置只有一处入口 = 独立窗口的 Settings 面板(渲染/物理/启动与内容)。
-					// 旧的"只有渲染后端一项"的模态框已删除,避免两套界面互相打架。
-					if (m_Ctx)
-						TogglePanel(*m_Ctx, "settings");
-				} });
-		fileEntries.push_back({ Wui::Tr("menu.file.editor_settings", "Editor Preferences"), false, [this]
-				{
-					if (m_Ctx)
-						TogglePanel(*m_Ctx, "prefs");
-				} });
-		fileEntries.push_back({ Wui::Tr("menu.file.lua_stubs", "Generate Lua API Stubs"), false,
-			[this] { m_Editor.GenerateLuaStubsAction(); } });
-		fileEntries.push_back({ Wui::Tr("menu.file.cooking", "Cooking"), false,
-			[this] { m_Editor.StartCookingAction(); } });
-		fileEntries.push_back({ Wui::Tr("menu.file.export_ops", "Export Operation Log"), false,
-			[this] { m_Editor.ExportOperationLog(); } });
-		fileEntries.push_back({ Wui::Tr("menu.file.exit", "Exit"), false, [this] { m_Editor.CloseAction(); } });
+
+			scriptSubs.push_back({ Wui::Tr("menu.file.lua_stubs", "Generate Lua API Stubs"), false,
+				[this] { m_Editor.GenerateLuaStubsAction(); }, false,
+				Wui::Tr("menu.file.lua_stubs.tooltip", "Generate Luau API stubs for code completion."),
+				Wui::HashId("menu.file.lua_stubs") });
+
+			fileEntries.push_back({ Wui::Tr("menu.file.cat.scripting", "Scripting & Build"), false, {}, false, "", Wui::HashId("menu.file.cat.scripting"), true, std::move(scriptSubs) });
+		}
+
+		// 4. Assets & Packaging Submenu
+		{
+			std::vector<MenuEntry> assetSubs;
+			assetSubs.push_back({ Wui::Tr("menu.file.import", "Import glTF..."), false,
+				[this] { m_Editor.ImportModelDialog(); }, false,
+				Wui::Tr("menu.file.import.tooltip", "Import glTF 2D/3D model assets into the project."),
+				Wui::HashId("menu.file.import") });
+
+			assetSubs.push_back({ Wui::Tr("menu.file.cooking", "Cooking & Packaging"), false,
+				[this] { m_Editor.StartCookingAction(); }, false,
+				Wui::Tr("menu.file.cooking.tooltip", "Cook project assets and package standalone distribution bundle."),
+				Wui::HashId("menu.file.cooking") });
+
+			assetSubs.push_back({ Wui::Tr("menu.file.export_ops", "Export Operation Log"), false,
+				[this] { m_Editor.ExportOperationLog(); }, false,
+				Wui::Tr("menu.file.export_ops.tooltip", "Export user operation history log to file."),
+				Wui::HashId("menu.file.export_ops") });
+
+			fileEntries.push_back({ Wui::Tr("menu.file.cat.assets", "Assets & Packaging"), false, {}, false, "", Wui::HashId("menu.file.cat.assets"), true, std::move(assetSubs) });
+		}
+
+		fileEntries.push_back({ "---", false, {}, true });
+
+		// 5. Settings
+		fileEntries.push_back({ Wui::Tr("menu.file.project_settings", "Project Settings"), false,
+			[this] { if (m_Ctx) TogglePanel(*m_Ctx, "settings"); }, false,
+			Wui::Tr("menu.file.project_settings.tooltip", "Open Project Settings panel."),
+			Wui::HashId("menu.file.project_settings") });
+
+		fileEntries.push_back({ Wui::Tr("menu.file.editor_settings", "Editor Preferences"), false,
+			[this] { if (m_Ctx) TogglePanel(*m_Ctx, "prefs"); }, false,
+			Wui::Tr("menu.file.editor_settings.tooltip", "Open Editor Preferences panel."),
+			Wui::HashId("menu.file.editor_settings") });
+
+		fileEntries.push_back({ "---", false, {}, true });
+
+		// 6. Exit
+		fileEntries.push_back({ Wui::Tr("menu.file.exit", "Exit"), false,
+			[this] { m_Editor.CloseAction(); }, false,
+			Wui::Tr("menu.file.exit.tooltip", "Exit WorldEngine Editor."),
+			Wui::HashId("menu.file.exit") });
+
 		drawMenu(menuFile, "menu.file", fileEntries);
 
 		std::vector<MenuEntry> editEntries;
@@ -1562,9 +1604,9 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 				if (!OpenNewMaterialWizard(false, &message))
 					Notify(message.empty() ? std::string("could not open the new-material wizard") : message);
 			}, false,
-			Wui::Tr("menu.window.new_material.tooltip", "新建材质向导 (New Material Wizard)") });
+			Wui::Tr("menu.window.new_material.tooltip", "Open New Material Wizard.") });
 
-		// 5. 音频系统工坊 (Audio Studio)
+		// 5. Audio Studio
 		const std::vector<std::string> kAudioPanels = {
 			"sound_event_editor"
 		};
@@ -1573,7 +1615,7 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 			if (std::find(m_Panels.begin(), m_Panels.end(), pid) != m_Panels.end())
 				audioSubs.push_back(makePanelEntry(pid));
 
-		// 6. 性能剖析与系统 (Profiling & System)
+		// 6. Profiling & System
 		const std::vector<std::string> kSystemPanels = {
 			"profiler", "memory", "systems", "save"
 		};
@@ -1582,7 +1624,7 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 			if (std::find(m_Panels.begin(), m_Panels.end(), pid) != m_Panels.end())
 				systemSubs.push_back(makePanelEntry(pid));
 
-		// 7. 配置、插件与工具 (Settings & Tools)
+		// 7. Settings & Tools
 		const std::vector<std::string> kToolPanels = {
 			"settings", "prefs", "plugins", "gallery"
 		};
@@ -1590,26 +1632,26 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 		for (const auto& pid : kToolPanels)
 			if (std::find(m_Panels.begin(), m_Panels.end(), pid) != m_Panels.end())
 				toolSubs.push_back(makePanelEntry(pid));
-		toolSubs.push_back({ Wui::Tr("menu.window.asset_picker", "资产选择器 (Asset Picker)…"), false,
+		toolSubs.push_back({ Wui::Tr("menu.window.asset_picker", "Asset Picker…"), false,
 			[this] { OpenAssetPicker("Asset Picker", AssetCategory::Unknown, [this](const std::string& path) { OpenAsset(path); }); }, false,
-			Wui::Tr("menu.window.asset_picker.tooltip", "打开资产选择器: 浏览、搜索并检视工程中的所有资产与实时缩略图") });
+			Wui::Tr("menu.window.asset_picker.tooltip", "Open the Asset Picker to browse and search project assets.") });
 
-		// 8. 视口工作模式 (Workflow Modes)
+		// 8. Workflow Modes
 		std::vector<MenuEntry> modeSubs;
-		modeSubs.push_back({ Wui::Tr("menu.window.mode_select", "选择与通用变换 [Shift+1]"),
+		modeSubs.push_back({ Wui::Tr("menu.window.mode_select", "Select & Transform [Shift+1]"),
 			GetEditorToolMode() == EditorToolMode::Select,
 			[this] { SetEditorToolMode(EditorToolMode::Select); } });
-		modeSubs.push_back({ Wui::Tr("menu.window.mode_landscape", "3D 地貌雕刻与混绘 [Shift+2]"),
+		modeSubs.push_back({ Wui::Tr("menu.window.mode_landscape", "Landscape Sculpt & Paint [Shift+2]"),
 			GetEditorToolMode() == EditorToolMode::Landscape,
 			[this] { SetEditorToolMode(EditorToolMode::Landscape); } });
-		modeSubs.push_back({ Wui::Tr("menu.window.mode_foliage", "3D 植被散布模式 [Shift+3]"),
+		modeSubs.push_back({ Wui::Tr("menu.window.mode_foliage", "Foliage Scatter Mode [Shift+3]"),
 			GetEditorToolMode() == EditorToolMode::Foliage,
 			[this] { SetEditorToolMode(EditorToolMode::Foliage); } });
-		modeSubs.push_back({ Wui::Tr("menu.window.mode_painter", "3D 物理画笔模式 [Shift+4]"),
+		modeSubs.push_back({ Wui::Tr("menu.window.mode_painter", "Physics Painter Mode [Shift+4]"),
 			GetEditorToolMode() == EditorToolMode::PhysicsPainter,
 			[this] { SetEditorToolMode(EditorToolMode::PhysicsPainter); } });
 
-		// 9. 扩展与动态面板 (Other Panels)
+		// 9. Other Panels
 		std::vector<MenuEntry> otherSubs;
 		for (const std::string& panel : m_Panels)
 		{
@@ -1619,21 +1661,21 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 			}
 		}
 
-		// 组装 Window 顶级二级菜单
-		windowEntries.push_back({ Wui::Tr("menu.window.cat.general", "工作区通用视图 (General Views)"), false, {}, false, "", 0, true, std::move(generalSubs) });
-		windowEntries.push_back({ Wui::Tr("menu.window.cat.world", "世界与关卡构建 (World Building)"), false, {}, false, "", 0, true, std::move(worldSubs) });
-		windowEntries.push_back({ Wui::Tr("menu.window.cat.logic", "动画与交互逻辑 (Animation & Logic)"), false, {}, false, "", 0, true, std::move(logicSubs) });
-		windowEntries.push_back({ Wui::Tr("menu.window.cat.render", "渲染与图形设计 (Rendering & VFX)"), false, {}, false, "", 0, true, std::move(renderSubs) });
-		if (!audioSubs.empty()) windowEntries.push_back({ Wui::Tr("menu.window.cat.audio", "音频系统工坊 (Audio Studio)"), false, {}, false, "", 0, true, std::move(audioSubs) });
-		windowEntries.push_back({ Wui::Tr("menu.window.cat.system", "性能剖析与系统 (Profiling & System)"), false, {}, false, "", 0, true, std::move(systemSubs) });
-		windowEntries.push_back({ Wui::Tr("menu.window.cat.tools", "配置、插件与工具 (Settings & Tools)"), false, {}, false, "", 0, true, std::move(toolSubs) });
-		windowEntries.push_back({ Wui::Tr("menu.window.cat.modes", "视口工作模式 (Workflow Modes)"), false, {}, false, "", 0, true, std::move(modeSubs) });
+		// Assemble Window top-level menu
+		windowEntries.push_back({ Wui::Tr("menu.window.cat.general", "General Views"), false, {}, false, "", 0, true, std::move(generalSubs) });
+		windowEntries.push_back({ Wui::Tr("menu.window.cat.world", "World Building"), false, {}, false, "", 0, true, std::move(worldSubs) });
+		windowEntries.push_back({ Wui::Tr("menu.window.cat.logic", "Animation & Logic"), false, {}, false, "", 0, true, std::move(logicSubs) });
+		windowEntries.push_back({ Wui::Tr("menu.window.cat.render", "Rendering & VFX"), false, {}, false, "", 0, true, std::move(renderSubs) });
+		if (!audioSubs.empty()) windowEntries.push_back({ Wui::Tr("menu.window.cat.audio", "Audio Studio"), false, {}, false, "", 0, true, std::move(audioSubs) });
+		windowEntries.push_back({ Wui::Tr("menu.window.cat.system", "Profiling & System"), false, {}, false, "", 0, true, std::move(systemSubs) });
+		windowEntries.push_back({ Wui::Tr("menu.window.cat.tools", "Settings & Tools"), false, {}, false, "", 0, true, std::move(toolSubs) });
+		windowEntries.push_back({ Wui::Tr("menu.window.cat.modes", "Workflow Modes"), false, {}, false, "", 0, true, std::move(modeSubs) });
 		if (!otherSubs.empty())
 		{
-			windowEntries.push_back({ Wui::Tr("menu.window.cat.other", "其他与扩展面板 (Other Panels)"), false, {}, false, "", 0, true, std::move(otherSubs) });
+			windowEntries.push_back({ Wui::Tr("menu.window.cat.other", "Other Panels"), false, {}, false, "", 0, true, std::move(otherSubs) });
 		}
 		windowEntries.push_back({ "---", false, {}, true });
-		windowEntries.push_back({ Wui::Tr("menu.window.reset_layout", "重置默认停靠布局 (Reset Layout)"), false, [this, &ctx] { ResetLayout(ctx); } });
+		windowEntries.push_back({ Wui::Tr("menu.window.reset_layout", "Reset Layout"), false, [this, &ctx] { ResetLayout(ctx); } });
 
 		drawMenu(menuWindow, "menu.window", windowEntries);
 
@@ -1643,30 +1685,30 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 		auto* masterBus = audioSys.GetMixerGraph().FindBus(Audio::kBusMaster);
 		const bool isMuted = masterBus ? masterBus->IsMute() : false;
 
-		audioEntries.push_back({ isMuted ? Wui::Tr("menu.audio.unmute", "取消主音量静音 (Unmute Master)") : Wui::Tr("menu.audio.mute", "主音量静音 (Mute Master)"),
+		audioEntries.push_back({ isMuted ? Wui::Tr("menu.audio.unmute", "Unmute Master") : Wui::Tr("menu.audio.mute", "Mute Master"),
 			isMuted,
 			[&audioSys] {
 				auto* mb = audioSys.GetMixerGraph().FindBus(Audio::kBusMaster);
 				if (mb) audioSys.GetMixerGraph().SetBusMute(Audio::kBusMaster, !mb->IsMute());
 			}, false,
-			Wui::Tr("menu.audio.mute.tooltip", "切换主音频总线静音状态") });
+			Wui::Tr("menu.audio.mute.tooltip", "Toggle master audio bus mute state.") });
 
-		audioEntries.push_back({ Wui::Tr("menu.audio.sound_event_editor", "声效事件编辑器 (Sound Event Editor)"), false,
+		audioEntries.push_back({ Wui::Tr("menu.audio.sound_event_editor", "Sound Event Editor"), false,
 			[this] { OpenSoundEventEditor(); }, false,
-			Wui::Tr("menu.audio.sound_event_editor.tooltip", "打开声效事件编辑器检视并配置声音资产 (.wsound)") });
+			Wui::Tr("menu.audio.sound_event_editor.tooltip", "Open the Sound Event Editor to inspect and configure sound assets (.wsound).") });
 
 		audioEntries.push_back({ "---", false, {}, true });
 
-		audioEntries.push_back({ Wui::Tr("menu.audio.stop_all", "停止全部声音 (Stop All Audio)"), false,
+		audioEntries.push_back({ Wui::Tr("menu.audio.stop_all", "Stop All Audio"), false,
 			[] { Audio::AudioSystem::Get().StopAll(0.05f); }, false,
-			Wui::Tr("menu.audio.stop_all.tooltip", "立即停止所有播放中与试听中的声音") });
-				drawMenu(menuAudio, "menu.audio", audioEntries);
+			Wui::Tr("menu.audio.stop_all.tooltip", "Immediately stop all playing and previewing audio.") });
+		drawMenu(menuAudio, "menu.audio", audioEntries);
 
 		std::vector<MenuEntry> toolsEntries;
 		toolsEntries.push_back({
-			Wui::Tr("menu.tools.setup_ai_clients", "配置 AI 助手客户端 (Configure AI MCP Clients)..."),
+			Wui::Tr("menu.tools.setup_ai_clients", "Configure AI MCP Clients (Cursor, Claude, Codex)..."),
 			false,
-			[] {
+			[this] {
 #if defined(_WIN32)
 				namespace fs = std::filesystem;
 				fs::path repoRoot = World::Paths::EngineContentRoot().parent_path().parent_path();
@@ -1679,8 +1721,7 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 				if (fs::exists(script, ec))
 				{
 					const std::string proj = World::Paths::ProjectDir().string();
-					std::string cmd = "powershell.exe -ExecutionPolicy Bypass -NoProfile -WindowStyle Hidden -File \"" +
-						script.string() + "\" -ProjectDir \"" + proj + "\"";
+					std::string cmd = "powershell.exe -ExecutionPolicy Bypass -NoProfile -WindowStyle Hidden -File \"" + script.string() + "\" -ProjectDir \"" + proj + "\"";
 					STARTUPINFOA si {}; si.cb = sizeof(si); si.dwFlags = STARTF_USESHOWWINDOW; si.wShowWindow = SW_HIDE;
 					PROCESS_INFORMATION pi {};
 					std::vector<char> mut(cmd.begin(), cmd.end()); mut.push_back('\0');
@@ -1688,19 +1729,30 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 					{
 						CloseHandle(pi.hThread);
 						CloseHandle(pi.hProcess);
+						PushNotice(Wui::Tr("notice.tools.mcp_configured",
+							"AI MCP clients configured (Cursor, Claude Desktop, Codex, Windsurf, Cline). Restart your AI client to connect."));
 					}
+					else
+					{
+						PushNotice(Wui::Tr("notice.tools.mcp_failed", "Failed to launch MCP configuration script."));
+					}
+				}
+				else
+				{
+					PushNotice(Wui::Tr("notice.tools.mcp_script_missing", "Cannot locate setup-mcp.ps1 script."));
 				}
 #endif
 			},
 			false,
-			Wui::Tr("menu.tools.setup_ai_clients.tooltip", "自动为 Cursor、Claude Desktop、Codex、Windsurf 写入 WorldEngine MCP 服务配置"),
+			Wui::Tr("menu.tools.setup_ai_clients.tooltip",
+				"Auto-configures MCP server settings for external AI clients (Cursor, Claude Desktop, Codex, Windsurf) to connect to WorldEngine."),
 			Wui::HashId("menu.tools.setup_ai_clients")
 		});
 		drawMenu(menuTools, "menu.tools", toolsEntries);
 
 		// P4-U8a:菜单栏不再有 View 菜单 —— "看"的开关**全部搬进视口自己的悬浮 `视图 ▼`**
-		// (用户 2026-09-21:「视图菜单栏的功能能否放到 view 里」;Unity 的 Scene 视图工具条/
-		// Unreal 的 Show 菜单就是这个位置)。实现见 ViewportPanel::OnRender。
+		// Viewport display controls are located directly inside the viewport chrome toolbar.
+		// Implementation is located in ViewportPanel::OnRender.
 	}
 
 

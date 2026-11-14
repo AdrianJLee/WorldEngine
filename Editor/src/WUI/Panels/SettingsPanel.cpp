@@ -1788,7 +1788,7 @@ namespace World
 		//   Project(渲染/物理/启动/发行包) | Import Defaults(project.we.yaml 的 imports:) |
 		//   World(关卡 manifest:物理调试 + 场景重力)。
 		// 为什么合成页签而不是三个面板:它们共享同一份"项目上下文",拆成三个面板会让
-		// Window 菜单里出现三个名字相近的入口;页签是 Unity/Blender 的同类做法。
+		// Unified categorized tabs keep related settings organized cleanly.
 		const float tabHeight = 28.0f;
 		{
 			const std::vector<std::string> tabs {

@@ -6,7 +6,7 @@
 // 抽取路径需要完整渲染器才能驱动。把它提出来让 `render-extract` 与测试共用同一份实现,
 // 避免"测试验的是一份、产品跑的是另一份"。
 //
-// 口径(Unity `Rigidbody.interpolation` / Bevy `TransformInterpolation` 同一):
+// Transform interpolation between physics simulation states for smooth presentation:
 //   * 只插值**表现层**变换,不动权威模拟数据;
 //   * 位置线性、旋转球面(slerp)、缩放取 `current`(物理步不改缩放);
 //   * alpha ∈ [0,1]:0 = 上一固定步,1 = 当前位姿。

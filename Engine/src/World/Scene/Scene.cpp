@@ -2202,7 +2202,7 @@ namespace World
 		return m_RenderExtract ? *m_RenderExtract : kEmpty;
 	}
 
-	// P6:物理插值的**层级**合成。语义(与 Unity Rigidbody.interpolation / Bevy
+	// P6:物理插值的**层级**合成。Hierarchical composition of physics transform interpolation
 	// TransformInterpolation 同口径):
 	//   1) 每个实体的渲染局部变换 = 有插值状态 ? 在"上一固定步的局部"与"当前局部"之间插值
 	//      : 当前局部(未受物理驱动的实体本就不变);

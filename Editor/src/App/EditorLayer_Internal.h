@@ -93,7 +93,7 @@ bool LoadGameModuleForEditor(WorldContext& context, std::string* error);
 		//
 		// 口径:鼠标拖过整个视口高度 ≈ 平移 kPanUnitsPerViewportHeight 个视口高度对应的世界
 		// 距离(目标平面处的视锥高度 = 2 × 距离 × tan(FOV/2))。1.0 = 目标平面上的内容与
-		// 光标 1:1 跟随(Blender/Unreal 一类编辑器的中键抓取手感)。
+		// Viewport pan cursor tracking with 1:1 delta response.
 		//
 		// 旧口径(2026-09-21 前)把像素位移**直接当世界单位**(1.0 世界单位/物理像素,与视口
 		// 尺寸、相机距离、FOV 全部无关)。实测默认布局(1280×720 窗口、ui_scale 1.3、三栏

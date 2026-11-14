@@ -85,7 +85,7 @@ namespace World::Gameplay
 		double FixedStepSeconds() const { return m_FixedStepSeconds; }
 		uint32_t LastFixedSteps() const { return m_LastFixedSteps; }
 		// P6:本帧"余量 / 固定步" = 固定步长插值系数(0..1)。表现层用它在上一个固定步位姿与
-		// 本帧位姿之间插值,**只影响渲染,不动权威模拟数据**(Unity Rigidbody.interpolation 同一口径)。
+		// 本帧位姿之间插值,**affects presentation interpolation only, without modifying authoritative simulation data**。
 		float LastFixedStepAlpha() const { return m_LastFixedStepAlpha; }
 		uint64_t FrameNumber() const { return m_FrameNumber; }
 

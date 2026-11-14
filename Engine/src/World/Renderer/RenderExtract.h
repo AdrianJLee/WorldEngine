@@ -8,7 +8,7 @@ namespace World
 	// ---- 渲染抽取的宿主接口(工业口径:Extract 阶段)----
 	//
 	// Bevy 把渲染拆成 `Extract`(主世界 → 渲染世界,相机无关地收集"本帧要画什么")与
-	// `Prepare`/`Queue`(按视图剔除、排序、下发);Unreal 对应 FScene 的 gather。
+	// `Prepare`/`Queue`(按视图剔除、排序、下发); scene render extract and gather.
 	// 本引擎同构:
 	//   * **Extract** = 逐实体遍历组件、产出绘制列表与灯光 —— 相机无关,所以能进帧管线
 	//     (作为 `render-extract` 帧系统,PreRender 阶段,排在 `animation-system` 之后);

@@ -5446,7 +5446,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		float fieldY = cardRect.Y + headerH + 4.0f;
 
 		// =============================================================
-		// 对齐虚幻 Niagara 与 Unity VFX 工业标准:
+		// Industry standard VFX particle system architecture:
 		// 贴图与材质完全采用下拉框 (Combo) 选取，配有 [◎] 快速定位与 [X] 清除按钮
 		// =============================================================
 		if (mod.Id == "mod.render.sprite" && mod.Enabled && m_SelectedEmitterIndex < m_Asset.Emitters.size())

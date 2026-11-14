@@ -80,7 +80,7 @@ namespace World::UI
 			break;
 		case UiScaleMode::ScaleWithScreenSize:
 		{
-			// 对数插值(Unity MatchWidthOrHeight 口径):Match=0 → 纯宽度比,Match=1 → 纯高度比。
+			// Logarithmic interpolation: Match=0 -> width ratio, Match=1 -> height ratio.
 			const float match = std::clamp(design.Match, 0.0f, 1.0f);
 			const float logW = std::log2(std::max(ratioW, 1e-6f));
 			const float logH = std::log2(std::max(ratioH, 1e-6f));
@@ -93,7 +93,7 @@ namespace World::UI
 		viewport.PhysicalOrigin = glm::vec2 { 0.0f, 0.0f };
 
 		Wui::WuiRect content { 0.0f, 0.0f, design.Resolution.x, design.Resolution.y };
-		// 自适应长宽比 (Unity CanvasScaler MatchWidthOrHeight 口径):
+		// Adaptive aspect ratio scaler (MatchWidthOrHeight):
 		// 当物理面长宽比不等于 16:9 时，将画布的设计尺寸按物理面与缩放系数重解，
 		// 保证右上角锚点 (Min.x=1.0) 严格钉在当前屏幕/面板的最右侧，避免画面右侧超出或裁切。
 		if (surface.PhysicalSize.x > 0.0f && surface.PhysicalSize.y > 0.0f &&
@@ -132,8 +132,8 @@ namespace World::UI
 
 		Wui::WuiRect rect;
 
-		// 点锚定(Min == Max):Offset 是"枢轴相对锚点"的位置(Unity anchoredPosition 口径);
-		// 拉伸(Min != Max):Offset 是最小角相对锚框的偏移(Unity offsetMin 口径)。
+		// Point anchor (Min == Max): Offset is pivot relative to anchor position;
+		// Stretch anchor (Min != Max): Offset is min corner relative to anchor bounds.
 		if (anchor.Min.x == anchor.Max.x)
 		{
 			rect.W = std::max(anchor.Size.x, 0.0f);

@@ -165,5 +165,21 @@
   "panel.model.anim.key_all_tip": "在当前时间轴位置为所有骨骼记录关键帧 (快捷键 Shift+K)",
   "panel.model.anim.key_bone_btn": "记录关键帧 (K)",
   "panel.model.clips.open_graph": "在动画图中打开",
-  "panel.model.clips.open_graph_tip": "切换至动画图编辑器"
+  "panel.model.clips.open_graph_tip": "切换至动画图编辑器",
+  "panel.model.badge.reimport": "需要重新导入",
+  "panel.model.clips.empty_desc": "此模型未包含骨骼动画序列。点击“新建剪辑”以创建。",
+  "panel.model.clips.empty_title": "无动画剪辑",
+  "panel.model.clips.export_clip": "导出 .wclip",
+  "panel.model.clips.save_clip": "保存 .wclip",
+  "panel.model.instance.compact": "放置到场景",
+  "panel.model.lod.actions": "操作与资产生成",
+  "panel.model.lod.config_section": "LOD 生成设置与距离阶梯",
+  "panel.model.lod.metrics": "基础模型几何体统计",
+  "panel.model.lod.preview_section": "交互式 3D 视口预览级别",
+  "panel.model.materials.empty_desc": "此模型的几何体中未定义材质槽。",
+  "panel.model.materials.empty_title": "无材质槽",
+  "panel.model.overlay.mesh": "网格",
+  "panel.model.skeleton.empty_desc": "此模型没有变换节点或骨骼层级结构。",
+  "panel.model.skeleton.empty_title": "无骨骼节点",
+  "panel.model.tab.clip_editor": "剪辑编辑器 (.wclip)"
 }

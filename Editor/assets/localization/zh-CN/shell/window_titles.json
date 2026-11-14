@@ -24,7 +24,8 @@
     "panel.physics_material_editor",
     "panel.curve_editor",
     "panel.animgraph",
-    "panel.audio_profiler"
+    "panel.audio_profiler",
+    "panel.navmesh"
   ],
   "panel.hierarchy": "层级",
   "panel.properties": "属性",

@@ -201,7 +201,7 @@ assert(math.abs(hit.Distance - 4.0) < 0.05, "Raycast distance mismatch")
 			assert(type(disp.z) == "number", "MoveAndSlide result z must be number")
 		)", "MoveAndSlideScriptTest");
 
-		// 8.1. MoveAndSlide2D 角色物理滑动碰撞不变量测试 (对标 Godot move_and_slide)
+		// 8.1. MoveAndSlide2D kinematic character sliding movement invariant verification
 		RUN_OK(R"(
 			-- 静态墙壁放在 x=5.0 处, 宽度 1.0 (左表面在 x=4.5)
 			local wall = ecs.CreateBox2D("Wall", 5.0, 0.0, 1.0, 10.0, false)

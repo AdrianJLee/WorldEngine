@@ -144,7 +144,7 @@ void PropertiesPanel::DrawAddComponentPicker(Wui::WuiContext& ctx, Entity entity
 		if (!Wui::BeginModalFrame(ctx, frameDesc, &frame, &escapePressed, theme))
 			return;
 		// 列表占满模态正文区(固定高度 + 内部滚动):右侧滚动条因此有稳定的轨道,
-		// 内容多少都不会让窗口/分栏跳来跳去(与 Unity 的 Add Component 同一形态)。
+		// Stable layout prevents component picker window resizing abruptly during filtering.
 		const float listTop = frame.Y + 82.0f;
 		const float listBottom = frame.Y + frame.H - Wui::ModalFooterHeight - 18.0f;
 		const float listHeight = std::max(60.0f, listBottom - listTop);

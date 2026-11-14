@@ -73,7 +73,7 @@ Inspect engine capabilities and schemas without spending tool-call turns:
 - Self-locating relative path resolution.
 - Automatically connects to running `Editor.exe` (port 8089) or launches `--headless` host inside a Windows Job Object (`KILL_ON_JOB_CLOSE`) to ensure zero orphaned background processes.
 
-### 5. Godot-Inspired High-Level 2D/3D Scene Authoring (`scene.spawn_*`)
+### 5. High-Level 2D/3D Scene Authoring (`scene.spawn_*`)
 Eliminates multi-turn LLM component assembly by providing instant scaffolding tools for common 2D and 3D game elements in a single tool call:
 - `scene.spawn_whitebox`: Rapidly generate 3D blockout geometry (`cube`, `sphere`, `cylinder`, `capsule`, `plane`) complete with Transform, MeshRenderer, Material color, and Jolt Collider.
 - `scene.spawn_sprite2d`: Instantly instantiate 2D sprites with Transform, SpriteComponent, texture asset path, sorting order, and Box2D colliders.

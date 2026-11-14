@@ -273,7 +273,7 @@ namespace World::Wui
 	// "一行属性长什么样、怎么被点" 收进库,面板只负责:① 决定行数据 ② 把字段控件画进返回的
 	// FieldRect ③ 按返回值改自己的状态。
 	//
-	// 共同口径(参考 Unity Inspector / Unreal Details / Godot Inspector / Blender Properties;
+	// Standard property inspector layout standards:
 	// 与 worldengine-editor-ui 的令牌和 4px 栅格一致):
 	//  · 行高 = kPropertyRowHeight(24,4px 栅格);行尾动作列固定 24 宽、与行同高,位置不随行状态变化
 	//    (改前/改后行矩形逐像素相同 —— 与 ResetDefaultButton 的"固定占位"同一约定);

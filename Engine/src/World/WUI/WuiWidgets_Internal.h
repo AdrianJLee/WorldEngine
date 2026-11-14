@@ -258,7 +258,7 @@ bool ResetDefaultButton(WuiContext& ctx, WuiId id, const WuiRect& rect, bool mod
 		constexpr float kPropertyLabelTextX = 8.0f;
 		constexpr float kPropertyFieldGutter = 4.0f;
 		// VEC-H4:嵌套结构的每层缩进(4px 栅格 × 3)。只挪标签文字与树导线,不动行/值列几何 ——
-		// 同一面板里所有行的值列仍然竖向对齐(Unity Inspector / Unreal Details 的层级语法)。
+		// All property value columns remain vertically aligned in the panel hierarchy.
 		constexpr float kPropertyIndentStep = 12.0f;
 		// "值不可用/多值不同"的占位文本在值列里的水平内边距(与字段控件的文字起点一致)。
 		constexpr float kPropertyPlaceholderPadX = 8.0f;
@@ -408,7 +408,7 @@ WuiRect TableCell(const WuiRect& table, const std::vector<float>& columns, size_
 		constexpr float kColorChannelLabelWidth = 14.0f;
 		constexpr float kColorChannelValueWidth = 40.0f;
 
-		// 预设调色板:第一行 = 灰阶/基础色,第二行 = 常用鲜艳色(与 Unity/Blender 的
+		// Preset color palette: row 1 = greyscale/neutral, row 2 = vibrant colors
 		// 快速取色同一档位);值就是 sRGB 的 0..1。
 		const glm::vec3 kColorPresets[kColorPresetColumns * kColorPresetRows] = {
 			{ 0.00f, 0.00f, 0.00f }, { 1.00f, 1.00f, 1.00f }, { 0.50f, 0.50f, 0.50f }, { 0.25f, 0.25f, 0.25f },

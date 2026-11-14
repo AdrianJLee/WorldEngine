@@ -1,0 +1,16 @@
+{
+  "$format": "wld-localization/1",
+  "$layer": "editor",
+  "$language": "zh-CN",
+  "$owns": [
+    "memory."
+  ],
+  "memory.allocations": "分配次数",
+  "memory.curveLegend": "图例: 绿色 = 堆内存, 橙色 = 显存",
+  "memory.heap": "堆内存",
+  "memory.peak": "峰值",
+  "memory.section.gpu": "显存 (按拥有者划分)",
+  "memory.section.pools": "内存池 (按分配器划分)",
+  "memory.section.tags": "堆内存 (按子系统划分)",
+  "memory.vram": "常驻显存"
+}

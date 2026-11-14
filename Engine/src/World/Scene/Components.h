@@ -1786,7 +1786,7 @@ namespace World
 		// Distance:允许的距离区间;< 0 = 用启动时两锚点之间的实际距离。
 		float MinDistance = -1.0f;
 		float MaxDistance = -1.0f;
-		// 关节连接的两体之间是否仍然允许碰撞(默认否,与 Unity / Box2D 默认一致)。
+		// Whether collision between connected rigid bodies is permitted (defaults to false).
 		bool EnableCollision = false;
 		// WP3:the 2D b2JointId lives in the Scene-internal table; the component keeps only schema fields.
 

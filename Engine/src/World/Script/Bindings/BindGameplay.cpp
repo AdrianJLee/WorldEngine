@@ -1439,7 +1439,7 @@ namespace World
 		static const ScriptServiceBinding gameplayBindingsTable[] = {
 			{ "Health", "Generic gameplay health, damage mitigation, and healing service.", healthMethods, sizeof(healthMethods) / sizeof(healthMethods[0]) },
 			{ "SmartObject", "Smart Object interaction slot reservation and querying service.", soMethods, sizeof(soMethods) / sizeof(soMethods[0]) },
-			{ "Tween", "Godot-grade ECS property tweening, squash-and-stretch punch scale, hit color flash, and declarative UI animation service.", tweenMethods, sizeof(tweenMethods) / sizeof(tweenMethods[0]) },
+			{ "Tween", "WorldEngine ECS property tweening, squash-and-stretch punch scale, hit color flash, and declarative UI animation service.", tweenMethods, sizeof(tweenMethods) / sizeof(tweenMethods[0]) },
 			{ "Sprite", "2D Sprite tint, flip, spritesheet UV grid slicing, and flipbook animation service.", spriteMethods, sizeof(spriteMethods) / sizeof(spriteMethods[0]) },
 			{ "Nav", "3D NavMesh baking, A* + Funnel pathfinding, and agent movement service.", navMethods, sizeof(navMethods) / sizeof(navMethods[0]) },
 			{ "Spline", "3D parametric spline path authoring, arc-length sampling, and rail/patrol follower service.", splineMethods, sizeof(splineMethods) / sizeof(splineMethods[0]) }

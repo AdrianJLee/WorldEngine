@@ -57,5 +57,10 @@
   "notice.project.runtime_launched": "已启动项目运行时:{path}",
   "notice.build_entry.no_project": "还没有打开项目 —— 先在启动器里打开或新建一个项目,再生成它的构建入口。",
   "notice.build_entry.copied": "构建指引已复制到剪贴板。",
-  "notice.build_entry.explorer_failed": "打不开项目目录:{path}"
+  "notice.build_entry.explorer_failed": "打不开项目目录:{path}",
+  "notice.tools.mcp_configured": "已完成 AI 助手 MCP 配置 (Cursor、Claude Desktop、Codex、Windsurf、Cline)。请重启对应客户端以连接引擎。",
+  "notice.tools.mcp_failed": "启动 MCP 配置脚本失败",
+  "notice.tools.mcp_script_missing": "未找到 setup-mcp.ps1 脚本",
+  "notice.project.recent_cleared": "已清空最近项目列表",
+  "status.assets.loading": "正在加载资产"
 }

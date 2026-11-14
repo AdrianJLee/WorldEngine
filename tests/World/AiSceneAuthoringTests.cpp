@@ -197,7 +197,7 @@ int main()
 		CHECK(!dispatch("changeset.stage_write", args, out));
 	}
 
-	// 8. Godot-style high-level scene.spawn_* commands + round-trip save & reload
+	// 8. High-level scene.spawn_* authoring commands + round-trip save & reload
 	{
 		std::string out;
 		CHECK(dispatch("scene.spawn_whitebox",

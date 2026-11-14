@@ -581,50 +581,50 @@ namespace World
 		const World::ViewportViewpoint currentVp = m_Host.GetViewportViewpoint();
 		const bool isOrtho = (currentProj == World::ViewportProjection::Orthographic);
 		const bool camera3D = !isOrtho;
-		const char* projName = isOrtho ? "正交" : "透视";
-		const char* vpShort = "自由";
+		std::string vpShort = Wui::Tr("viewport.vp.free", "Free");
 		switch (currentVp)
 		{
-		case World::ViewportViewpoint::Free:   vpShort = "自由"; break;
-		case World::ViewportViewpoint::Top:    vpShort = "Top"; break;
-		case World::ViewportViewpoint::Bottom: vpShort = "Bottom"; break;
-		case World::ViewportViewpoint::Front:  vpShort = "Front"; break;
-		case World::ViewportViewpoint::Back:   vpShort = "Back"; break;
-		case World::ViewportViewpoint::Right:  vpShort = "Right"; break;
-		case World::ViewportViewpoint::Left:   vpShort = "Left"; break;
+		case World::ViewportViewpoint::Free:   vpShort = Wui::Tr("viewport.vp.free", "Free"); break;
+		case World::ViewportViewpoint::Top:    vpShort = Wui::Tr("viewport.vp.top", "Top"); break;
+		case World::ViewportViewpoint::Bottom: vpShort = Wui::Tr("viewport.vp.bottom", "Bottom"); break;
+		case World::ViewportViewpoint::Front:  vpShort = Wui::Tr("viewport.vp.front", "Front"); break;
+		case World::ViewportViewpoint::Back:   vpShort = Wui::Tr("viewport.vp.back", "Back"); break;
+		case World::ViewportViewpoint::Right:  vpShort = Wui::Tr("viewport.vp.right", "Right"); break;
+		case World::ViewportViewpoint::Left:   vpShort = Wui::Tr("viewport.vp.left", "Left"); break;
 		}
-		const std::string cameraText = std::string(projName) + " · " + vpShort;
-		const std::string viewLabel = std::string(projName) + " · " + vpShort + " ▼";
+		const std::string projStr = isOrtho ? Wui::Tr("viewport.view.proj_ortho", "Ortho") : Wui::Tr("viewport.view.proj_persp", "Perspective");
+		const std::string cameraText = projStr + " · " + vpShort;
+		const std::string viewLabel = projStr + " · " + vpShort + " ▼";
 		const float viewButtonW = std::max(78.0f, ctx.MeasureTextWidth(viewLabel, 12.0f) + 14.0f);
 
-		// 显示菜单按钮规格 (纯辅助显示与图元专席)
-		const std::string showLabel = Wui::Tr("viewport.show.button", "显示") + " ▼";
+		// Viewport show overlays toolbar menu
+		const std::string showLabel = Wui::Tr("viewport.show.button", "Show") + " ▼";
 		const float showBtnW = std::max(56.0f, ctx.MeasureTextWidth(showLabel, 12.0f) + 16.0f);
 
-		// 视口工作模式折叠下拉规格 (选择 / 地貌 / 植被)
+		// Viewport workflow mode dropdown
 		const EditorToolMode currentToolMode = m_Host.GetEditorToolMode();
-		std::string modeShort = Wui::Tr("viewport.mode.select_short", "选择");
+		std::string modeShort = Wui::Tr("viewport.mode.select_short", "Select");
 		if (currentToolMode == EditorToolMode::Landscape)
-			modeShort = Wui::Tr("viewport.mode.landscape_short", "地貌");
+			modeShort = Wui::Tr("viewport.mode.landscape_short", "Landscape");
 		else if (currentToolMode == EditorToolMode::Foliage)
-			modeShort = Wui::Tr("viewport.mode.foliage_short", "植被");
+			modeShort = Wui::Tr("viewport.mode.foliage_short", "Foliage");
 		else if (currentToolMode == EditorToolMode::PhysicsPainter)
-			modeShort = Wui::Tr("viewport.mode.painter_short", "画笔");
-		const std::string modeLabel = (sceneRect.W >= 760.0f) ? (Wui::Tr("viewport.mode.dropdown", "模式") + ": " + modeShort + " ▼") : (modeShort + " ▼");
+			modeShort = Wui::Tr("viewport.mode.painter_short", "Paint");
+		const std::string modeLabel = (sceneRect.W >= 760.0f) ? (Wui::Tr("viewport.mode.dropdown", "Mode") + ": " + modeShort + " ▼") : (modeShort + " ▼");
 		const float modeBtnW = std::max(54.0f, ctx.MeasureTextWidth(modeLabel, 12.0f) + 16.0f);
 
-		// Gizmo 变换工具折叠下拉规格 (Q: 选 / W: 移 / E: 转 / R: 缩 / T: 2D矩形)
+		// Transform Gizmo mode dropdown
 		const Wui::GizmoOperation activeGizmo = m_Host.GetGizmoOperation();
-		std::string gizmoShort = Wui::Tr("viewport.gizmo.q_short", "选择 (Q)");
+		std::string gizmoShort = Wui::Tr("viewport.gizmo.q_short", "Select (Q)");
 		switch (activeGizmo)
 		{
-		case Wui::GizmoOperation::None:      gizmoShort = Wui::Tr("viewport.gizmo.q_short", "选择 (Q)"); break;
-		case Wui::GizmoOperation::Translate: gizmoShort = Wui::Tr("viewport.gizmo.w_short", "平移 (W)"); break;
-		case Wui::GizmoOperation::Rotate:    gizmoShort = Wui::Tr("viewport.gizmo.e_short", "旋转 (E)"); break;
-		case Wui::GizmoOperation::Scale:     gizmoShort = Wui::Tr("viewport.gizmo.r_short", "缩放 (R)"); break;
-		case Wui::GizmoOperation::Rect:      gizmoShort = Wui::Tr("viewport.gizmo.t_short", "矩形 (T)"); break;
+		case Wui::GizmoOperation::None:      gizmoShort = Wui::Tr("viewport.gizmo.q_short", "Select (Q)"); break;
+		case Wui::GizmoOperation::Translate: gizmoShort = Wui::Tr("viewport.gizmo.w_short", "Translate (W)"); break;
+		case Wui::GizmoOperation::Rotate:    gizmoShort = Wui::Tr("viewport.gizmo.e_short", "Rotate (E)"); break;
+		case Wui::GizmoOperation::Scale:     gizmoShort = Wui::Tr("viewport.gizmo.r_short", "Scale (R)"); break;
+		case Wui::GizmoOperation::Rect:      gizmoShort = Wui::Tr("viewport.gizmo.t_short", "Rect (T)"); break;
 		}
-		const std::string gizmoLabel = (sceneRect.W >= 760.0f) ? (Wui::Tr("viewport.gizmo.dropdown", "工具") + ": " + gizmoShort + " ▼") : (gizmoShort + " ▼");
+		const std::string gizmoLabel = (sceneRect.W >= 760.0f) ? (Wui::Tr("viewport.gizmo.dropdown", "Tool") + ": " + gizmoShort + " ▼") : (gizmoShort + " ▼");
 		const float gizmoBtnW = std::max(64.0f, ctx.MeasureTextWidth(gizmoLabel, 12.0f) + 16.0f);
 
 		// 左岛全宽计算
@@ -678,7 +678,7 @@ namespace World
 
 			float leftCursor = viewButton.X + viewButton.W + 3.0f;
 
-			// 显示菜单按钮 (Show: 纯辅助显示与图元专席，对标 UE5 / Unity)
+			// 显示菜单按钮 (Show: 纯辅助显示与图元专席，standard viewport overlays)
 			if (leftCursor + showBtnW <= leftIslandRect.X + leftIslandRect.W - 4.0f)
 			{
 				showButton = { leftCursor, leftBtnY, showBtnW, kBtnH };
@@ -1323,7 +1323,7 @@ namespace World
 						s_ShowNavMesh, Wui::Tr("viewport.overlays.navmesh.tooltip", "开启/关闭 3D 导航网格叠加层 (快捷键 P)"),
 						[] { SetNavMeshVisible(!s_ShowNavMesh); });
 					subItem("viewport.view.navmesh_fill", Wui::Tr("viewport.view.navmesh_fill", "半透明全涂色填充"),
-						NavMeshPanel::FillPolygons, "UE5 风格半透明色彩涂色铺满可行走表面，配合宏观大区域与近处自适应网格",
+						NavMeshPanel::FillPolygons, "Renders translucent surface fills over walkable surfaces with macro and adaptive grids",
 						[] { NavMeshPanel::FillPolygons = !NavMeshPanel::FillPolygons; });
 					subItem("viewport.view.navmesh_obstacles", Wui::Tr("viewport.view.navmesh_obstacles", "动态障碍物盒体"),
 						NavMeshPanel::ShowObstacles, "在视口中绘制动态障碍物的橙色 3D 盒体包围线框",
@@ -5873,7 +5873,7 @@ namespace World
 
 		// 视口状态卡片延后至 3D 导航网格图层之后绘制，确保 2D UI 永远位于 3D 调试线框之上
 
-		// ⑥ 飞行漫游实时速度浮动胶囊 (对标 UE5 Camera Speed Floating Badge, 居中高亮醒目呈现)
+		// ⑥ Fly-through camera speed floating badge centered in viewport
 		if (m_Host.IsFlyNavigating() || m_Host.GetFlySpeedTimer() > 0.0f)
 		{
 			const float speedScale = m_Host.GetFlySpeedScale();
@@ -6179,7 +6179,7 @@ namespace World
 
 	bool ViewportPanel::OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt)
 	{
-		// P: 切换 3D 导航网格 (NavMesh) 视口显示 (对标 Unreal Engine 5 行业标准快捷键)
+		// P: 切换 3D 导航网格 (NavMesh) 视口显示 (industry standard shortcut)
 		if (!ctrl && !shift && !alt && keyCode == KeyCodes::P)
 		{
 			SetNavMeshVisible(!s_ShowNavMesh);

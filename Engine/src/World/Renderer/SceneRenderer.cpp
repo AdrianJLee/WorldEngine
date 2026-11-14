@@ -4076,7 +4076,7 @@ namespace World
 
 		const uint32_t polyCount = static_cast<uint32_t>(navMesh->GetPolygonCount());
 
-		// 1. 3D 导航多边形半透明填充面与边界/内轮廓线 (GPU 硬件深度测试通道，对标 UE5)
+		// 1. 3D 导航多边形半透明填充面与边界/内轮廓线 (GPU hardware depth test channel)
 		if (m_Options.ShowNavPolygons)
 		{
 			for (uint32_t p = 0; p < polyCount; ++p)

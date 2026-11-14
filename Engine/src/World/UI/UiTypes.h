@@ -28,7 +28,7 @@ namespace World::UI
 	enum class UiScaleMode : uint8_t
 	{
 		ConstantPixelSize = 0,   // 策略缩放 = 1(分辨率变化不改 UI 像素尺寸)
-		ScaleWithScreenSize,     // 按 Match 在宽/高比例间插值(Unity MatchWidthOrHeight 口径)
+		ScaleWithScreenSize,     // Interpolates between width and height aspect ratios by Match parameter
 		Expand,                  // max(physW/designW, physH/designH):内容至少铺满
 		Shrink,                  // min(...):内容完整可见(可能留边)
 	};
@@ -53,14 +53,14 @@ namespace World::UI
 		float Right = 0.0f;
 	};
 
-	// ---- 锚点(Unity RectTransform offsetMin/offsetMax 口径,可无歧义测试)----
+	// ---- RectTransform Anchor & Offset Specification ----
 	//
 	//   点锚定(Min == Max):rect.size = Size;rect.min = anchorPoint + Offset - Pivot*Size
 	//   拉伸(Min != Max):rect.min = parent.min + Min*parentSize + Offset;
 	//                     rect.size = (Max-Min)*parentSize + Size
 	//
 	// 因此:Min==Max + Size + Pivot 给出"相对某个角/中心定位的固定尺寸";
-	// Min=[0,0]/Max=[1,1] + Size=0 给出铺满;Pivot 只在点锚定时参与求解(与 Unity 一致)。
+	// Min=[0,0]/Max=[1,1] + Size=0 provides stretch fill; Pivot resolves when point anchored.
 	struct UiAnchor
 	{
 		glm::vec2 Min { 0.0f, 0.0f };

@@ -1,0 +1,30 @@
+{
+  "$format": "wld-localization/1",
+  "$layer": "editor",
+  "$language": "zh-CN",
+  "$owns": [
+    "profiler."
+  ],
+  "profiler.allocations": "分配次数",
+  "profiler.capture": "捕获",
+  "profiler.captureSaved": "已捕获",
+  "profiler.capturing": "正在捕获",
+  "profiler.culled": "已剔除",
+  "profiler.draws": "绘制调用 (Draws)",
+  "profiler.frame": "帧",
+  "profiler.frames": "帧",
+  "profiler.heap": "堆内存",
+  "profiler.idle": "空闲",
+  "profiler.jankFrames": "卡顿帧",
+  "profiler.lastFrames": "近期分位统计",
+  "profiler.lights": "光源数",
+  "profiler.noHotspots": "无活跃帧系统",
+  "profiler.notMeasured": "未测量",
+  "profiler.peak": "峰值",
+  "profiler.pools": "内存池",
+  "profiler.shadow": "阴影",
+  "profiler.thresholdPending": "基准线未就绪",
+  "profiler.triangles": "三角形面数",
+  "profiler.visible": "可见",
+  "profiler.vram": "显存"
+}

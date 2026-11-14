@@ -1379,7 +1379,7 @@ function SmartObject:GetState(smartObjectId) end
 function SmartObject:GetPosition(smartObjectId) end
 
 -- Global service table 'Tween': read-only; there is no runtime constructor.
----Godot-grade ECS property tweening, squash-and-stretch punch scale, hit color flash, and declarative UI animation service.
+---WorldEngine ECS property tweening, squash-and-stretch punch scale, hit color flash, and declarative UI animation service.
 ---@class Tween
 Tween = {}
 

@@ -81,7 +81,7 @@ namespace World::Physics
 			bool Collided { false };
 		};
 
-		// 2D 角色物理滑动控制器 (对标 Godot move_and_slide)
+		// 2D 角色物理滑动控制器 (kinematic move_and_slide controller)
 		static MoveAndSlide2DResult MoveAndSlide2D(Scene& scene, entt::entity entity, const glm::vec2& velocity, float dt);
 	};
 }

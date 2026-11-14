@@ -1595,7 +1595,7 @@ void EditorLayer::OnEvent(Event& event){
 				{
 					if (altPressed && e.GetMouseButton() == 0)
 					{
-						// 行业标准快捷键(Unity/UE/Maya): Alt + 鼠标左键进入 Orbit 轨道环绕
+						// Industry standard shortcut: Alt + Left Mouse Button for Orbit rotation
 						m_Viewport3DDragging = Viewport3DDrag::Orbit;
 					}
 					else if (altPressed && e.GetMouseButton() == 2)

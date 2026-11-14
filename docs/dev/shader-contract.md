@@ -130,7 +130,7 @@ GL 口径:描述符绑定单元 = `binding`(**忽略 set**),所以 UBO 单元占
 
 **法线贴图的格式约定(M4-TEX P2/P2b,2026-09-25)**:材质法线槽(`u_NormalTexture`,set 2 binding 2)
 可以是 RGBA8 源图,也可以是烘焙产物 `.wtexc` 里的 **BC5(RGTC2)**。BC5 只存 **`R=X` / `G=Y`**,
-两条消费路径都按 `z = sqrt(saturate(1 - x² - y²))` 重建 Z(与 UE / Unity 的切线空间法线约定一致):
+两条消费路径都按 `z = sqrt(saturate(1 - x² - y²))` 重建 Z(遵循切线空间法线标准约定):
 
 - **引擎标准着色器**(没有发布表面管线的材质,v1 材质与未接包装层的 v2 材质):
   `Renderer3D_Solid.slang` 的 `u_Flags.y` 分支在采样后看 **`u_Flags.w`** —— 打包点 =

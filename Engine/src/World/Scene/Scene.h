@@ -284,7 +284,7 @@ namespace Animation
 
 		// ---- PURE-ECS:帧内一次的三个"逐实体遍历"步骤 ----
 		//
-		// 工业口径(Bevy 的 PostUpdate/PreRender/Extract 分组、Unity DOTS 的
+		// Standard simulation & presentation phase grouping (PostUpdate, PreRender, RenderExtract)
 		// TransformSystemGroup/AnimationGroup 同一思路):世界矩阵传播、骨骼动画采样、
 		// 渲染抽取都是**每帧一次**的逐实体遍历。
 		//

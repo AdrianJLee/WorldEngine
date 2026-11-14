@@ -1483,7 +1483,7 @@ int main()
 		}
 
 		// =====================================================================
-		// 17. Godot-Inspired 2D/3D Dev Kits & Juice Framework End-to-End Verification
+		// 17. WorldEngine 2D/3D Dev Kits & Expression Framework End-to-End Verification
 		// =====================================================================
 		{
 			Scene scene(context);

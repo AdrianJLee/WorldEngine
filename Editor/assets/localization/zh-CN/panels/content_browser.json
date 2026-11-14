@@ -178,5 +178,19 @@
   "panel.content_browser.root.project_plugins.tooltip": "项目插件(<项目根>/plugins):与资产同一套网格/列表、类型列与搜索;只读 —— 双击 C++ 文件或 plugin.we.yaml 用 Visual Studio 打开。",
   "panel.content_browser.plugins.root_unavailable": "先打开一个带 plugins/ 目录的项目 —— 项目插件在 <项目根>/plugins。",
   "panel.content_browser.toolbar.new_locked": "新建…",
-  "panel.content_browser.type.plugin_manifest": "插件清单"
+  "panel.content_browser.type.plugin_manifest": "插件清单",
+  "asset.file.animation_clip": "动画剪辑 (.wclip)",
+  "asset.file.animgraph": "动画图 (.wanimgraph)",
+  "asset.file.curve": "曲线 (.wcurve)",
+  "asset.file.physics_material": "物理材质 (.wphysmat)",
+  "asset.file.rule_tile": "规则瓦片 (.wruletile)",
+  "asset.file.skeleton": "骨骼骨架 (.wskeleton)",
+  "asset.file.tilemap": "瓦片地图 (.wtilemap)",
+  "panel.content_browser.animgraph_unavailable": "当前编辑器会话不可用动画图",
+  "panel.content_browser.item.create_anim_from_atlas": "基于该图集创建序列帧动画",
+  "panel.content_browser.item.create_atlas_from_tex": "基于该贴图创建 2D 图集",
+  "panel.content_browser.item.create_tilemap_from_atlas": "基于该图集创建 2D 瓦片地图",
+  "panel.content_browser.item.open_tilemap_editor": "打开 2D 瓦片地图编辑器",
+  "panel.content_browser.root.engine_content": "引擎内容库",
+  "panel.content_browser.ui_designer_unavailable": "当前编辑器会话不可用 UI 设计器"
 }

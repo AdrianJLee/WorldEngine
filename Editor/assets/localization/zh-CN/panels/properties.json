@@ -110,5 +110,7 @@
   "panel.properties.no_entity_glyph": "•",
   "panel.properties.no_entity_hint": "在层级或视口里选中一个实体,这里会显示它的属性",
   "panel.properties.level_layers": "关卡数据层",
-  "panel.properties.level_always": "常驻可见(不属于任何层)"
+  "panel.properties.level_always": "常驻可见(不属于任何层)",
+  "panel.properties.browse_asset": "打开资产选择器浏览并选择",
+  "panel.properties.pick_asset": "点击选择资产"
 }

@@ -30,7 +30,7 @@ Never issue multiple back-and-forth roundtrips to create and configure an entity
 }
 ```
 
-## 3. Godot-Inspired High-Level Scene Spawning (`scene.spawn_*`)
+## 3. High-Level Scene Spawning (`scene.spawn_*`)
 To streamline level creation and eliminate 3~5 granular tool roundtrips per entity, utilize the high-level spawning commands:
 - **`scene.spawn_whitebox`**: Creates an instant 3D whitebox mesh entity with Transform, MeshRenderer, Material, and Jolt Collider.
   - Parameters: `name`, `shape` (`cube`|`sphere`|`cylinder`|`capsule`|`plane`), `location` (`x,y,z`), `scale` (`sx,sy,sz`), `color` (hex string), `collider` (`true`|`false`).
@@ -68,7 +68,7 @@ Read capabilities directly without executing tool calls:
 - `worldengine://api/stubs`: Complete `WorldEngineAPI.luau` stubs for script synthesis.
 - `worldengine://tool-groups`: Catalog of active and available tool groups.
 
-## 6. Godot-Inspired 2D/3D Scripting & Expression Guidelines
+## 6. 2D/3D Scripting & Expression Guidelines
 When synthesizing Luau gameplay scripts, prioritize the ergonomic high-frequency services over low-level ECS queries:
 1. **Direct Entity Transforms**:
    - Positions: `entity:GetPosition()`, `entity:SetPosition(x, y, z)`, `entity:GetPosition2D()`, `entity:SetPosition2D(x, y)`, `entity:Translate(dx, dy, dz)`
