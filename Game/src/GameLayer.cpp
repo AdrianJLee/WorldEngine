@@ -1,4 +1,5 @@
 #include "GameLayer.h"
+#include "World/Core/Application.h"
 #include "World/Asset/ProjectManifest.h"
 #include "World/Gameplay/Runtime/GameApp.h"
 #include "World/Renderer/SceneRenderer.h"
@@ -49,10 +50,23 @@ namespace World
 
 		LoadLevel();
 
+		if (Application::HasInstance())
+		{
+			auto& window = Application::Get().GetWindow();
+			window.Focus();
+			window.SetCursorVisible(false);
+			window.SetCursorLocked(true);
+		}
 	}
 	void GameLayer::OnDetach()
 	{
 		WLD_TRACE_FUNCTION();
+		if (Application::HasInstance())
+		{
+			auto& window = Application::Get().GetWindow();
+			window.SetCursorLocked(false);
+			window.SetCursorVisible(true);
+		}
 		m_Host.StopRuntime();
 		m_Host.Shutdown();
 		m_SceneRenderer->Shutdown();

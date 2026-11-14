@@ -392,7 +392,9 @@ namespace World
 				return ScriptValue::Boolean(false);
 			if (!Application::HasInstance())
 				return ScriptValue::Boolean(false);
-			Application::Get().GetWindow().SetCursorLocked(locked);
+			auto& window = Application::Get().GetWindow();
+			window.SetCursorLocked(locked);
+			window.SetCursorVisible(!locked);
 			return ScriptValue::Boolean(true);
 		}
 

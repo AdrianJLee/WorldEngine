@@ -201,6 +201,16 @@ namespace World
 		// GameHost 内部:清单中存在同一场景的关卡时走 LevelService(加载状态机/进度),否则退回路径加载。
 		m_Host.LoadLevel(scenePath, true);
 
+		// Play 指针策略：对齐编辑器 Play (F5) 默认行为，进入游戏时默认捕获并隐藏光标；
+		// 若项目需要在开始时显示鼠标（如主菜单、UI 点击类游戏），可由游戏脚本/系统显式调用 Input:SetCursorLocked(false)
+		if (Application::HasInstance())
+		{
+			auto& window = Application::Get().GetWindow();
+			window.Focus();
+			window.SetCursorVisible(false);
+			window.SetCursorLocked(true);
+		}
+
 		World::Agent::WeAgentCore::Get().SetProjectRoot(World::Paths::ProjectDir().string());
 		if (GetRuntimeAiControlPort() > 0)
 		{
@@ -210,6 +220,12 @@ namespace World
 	void RuntimeLayer::OnDetach()
 	{
 		WLD_TRACE_FUNCTION();
+		if (Application::HasInstance())
+		{
+			auto& window = Application::Get().GetWindow();
+			window.SetCursorLocked(false);
+			window.SetCursorVisible(true);
+		}
 		StopAiControlServer();
 		// 顺序与改造前一致:先停运行时并释放场景,再关闭渲染器。
 		m_Host.StopRuntime();

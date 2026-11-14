@@ -9,6 +9,7 @@
 #include "World/Renderer/SceneRenderer.h"
 #include "World/Level/Authoring/LevelPackage.h"
 #include "World/Level/Cooking/LevelCooker.h"
+#include "World/Core/Window.h"
 
 #include <cassert>
 #include <cstdio>
@@ -179,6 +180,68 @@ Entities:
 
 		EngineEnvironment::SetHostMode(EngineHostMode::Editor);
 	}
+
+	void TestCursorPolicyContract()
+	{
+		std::cout << "[Test] 6. Cursor Policy Contract..." << std::endl;
+
+		class DummyWindow : public Window
+		{
+		public:
+			DummyWindow() : m_Locked(false), m_Visible(true) {}
+			void OnUpdate() override {}
+			uint32_t GetWidth() const override { return 1280; }
+			uint32_t GetHeight() const override { return 720; }
+			void SetEventCallback(const EventCallbackFn& callback) override { (void)callback; }
+			void SetVsync(bool enabled) override { (void)enabled; }
+			bool IsVsync() const override { return true; }
+			void* GetNativeWindow() const override { return nullptr; }
+			void MakeCurrent() override {}
+			void SwapBuffers() override {}
+			void SetPosition(int, int) override {}
+			void GetPosition(int* x, int* y) const override { if (x) *x = 0; if (y) *y = 0; }
+			void SetSize(uint32_t, uint32_t) override {}
+			bool ShouldClose() const override { return false; }
+			void SetShouldClose(bool) override {}
+			void Focus() override {}
+			void SetVisible(bool) override {}
+			void BeginSystemDrag() override {}
+			void SetFrameless(bool) override {}
+			bool IsFrameless() const override { return false; }
+			void Minimize() override {}
+			void MaximizeOrRestore() override {}
+			bool IsMaximized() const override { return false; }
+
+			void SetCursorLocked(bool locked) override
+			{
+				m_Locked = locked;
+				m_Visible = !locked;
+			}
+			bool IsCursorLocked() const override { return m_Locked; }
+			void SetCursorVisible(bool visible) override { m_Visible = visible; }
+			bool IsCursorVisible() const override { return m_Visible; }
+		private:
+			bool m_Locked;
+			bool m_Visible;
+		};
+
+		DummyWindow win;
+		CHECK(!win.IsCursorLocked());
+		CHECK(win.IsCursorVisible());
+
+		win.SetCursorLocked(true);
+		CHECK(win.IsCursorLocked());
+		CHECK(!win.IsCursorVisible());
+
+		win.SetCursorLocked(false);
+		CHECK(!win.IsCursorLocked());
+		CHECK(win.IsCursorVisible());
+
+		win.SetCursorVisible(false);
+		CHECK(!win.IsCursorVisible());
+		win.SetCursorVisible(true);
+		CHECK(win.IsCursorVisible());
+	}
 }
 
 int main(int argc, char** argv)
@@ -192,6 +255,7 @@ int main(int argc, char** argv)
 		TestSceneRendererOptionsDefaults();
 		TestLevelCookerEditorOnlyStripping();
 		TestSceneSerializerEditorOnlyDefense();
+		TestCursorPolicyContract();
 
 		std::cout << "[SUCCESS] All RuntimeBoundaryTests passed successfully!" << std::endl;
 		return 0;
