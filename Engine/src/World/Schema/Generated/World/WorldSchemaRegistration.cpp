@@ -16892,7 +16892,7 @@ struct GeneratedAccess<World::BiomePCGComponent>
             nullptr,
             nullptr,
             "PCGRule",
-            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "PCG 规则图定义资产路径 (*.wpcggraph)。", false, "", {  }, "", std::nullopt },
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Path to PCG rule graph asset (*.wpcggraph).", false, "", {  }, "", std::nullopt },
             Value(),
             CollectionKind::None,
             Kind::None,
@@ -16917,7 +16917,7 @@ struct GeneratedAccess<World::BiomePCGComponent>
             nullptr,
             nullptr,
             nullptr,
-            FieldMetadata{ "", "", std::optional<float>(1.000000f), std::optional<float>(2000.000000f), false, false, "空间生成区域的作用半径 (米)。", false, "", {  }, "", std::nullopt },
+            FieldMetadata{ "", "", std::optional<float>(1.000000f), std::optional<float>(2000.000000f), false, false, "Radius of procedural generation bounds (m).", false, "", {  }, "", std::nullopt },
             Value(50.0f),
         };
         return schema;
@@ -16935,7 +16935,7 @@ struct GeneratedAccess<World::BiomePCGComponent>
             nullptr,
             nullptr,
             nullptr,
-            FieldMetadata{ "", "", std::optional<float>(1.000000f), std::optional<float>(1000.000000f), false, false, "空间生成区域的垂直半高 (米)。", false, "", {  }, "", std::nullopt },
+            FieldMetadata{ "", "", std::optional<float>(1.000000f), std::optional<float>(1000.000000f), false, false, "Vertical half-height of procedural generation bounds (m).", false, "", {  }, "", std::nullopt },
             Value(40.0f),
         };
         return schema;
@@ -16953,7 +16953,7 @@ struct GeneratedAccess<World::BiomePCGComponent>
             nullptr,
             nullptr,
             nullptr,
-            FieldMetadata{ "", "", std::optional<float>(0.050000f), std::optional<float>(10.000000f), false, false, "空间采样的全局密度倍数。", false, "", {  }, "", std::nullopt },
+            FieldMetadata{ "", "", std::optional<float>(0.050000f), std::optional<float>(10.000000f), false, false, "Global density multiplier for procedural sampling.", false, "", {  }, "", std::nullopt },
             Value(1.0f),
         };
         return schema;
@@ -16971,7 +16971,7 @@ struct GeneratedAccess<World::BiomePCGComponent>
             nullptr,
             nullptr,
             nullptr,
-            FieldMetadata{ "", "", std::optional<float>(0.000000f), std::optional<float>(100.000000f), false, false, "生成区域边缘或道路通道的安全清空留白宽度 (米)。", false, "", {  }, "", std::nullopt },
+            FieldMetadata{ "", "", std::optional<float>(0.000000f), std::optional<float>(100.000000f), false, false, "Clearance margin around corridors and borders (m).", false, "", {  }, "", std::nullopt },
             Value(0.0f),
         };
         return schema;
@@ -16989,7 +16989,7 @@ struct GeneratedAccess<World::BiomePCGComponent>
             nullptr,
             nullptr,
             nullptr,
-            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "空间程序化伪随机独立种子。", false, "", {  }, "", std::nullopt },
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Independent pseudo-random generation seed.", false, "", {  }, "", std::nullopt },
             Value(1337),
         };
         return schema;
@@ -17007,7 +17007,7 @@ struct GeneratedAccess<World::BiomePCGComponent>
             nullptr,
             nullptr,
             nullptr,
-            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "是否在 Play 运行时自动执行生成。", false, "", {  }, "", std::nullopt },
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Whether to automatically generate at runtime play.", false, "", {  }, "", std::nullopt },
             Value(1),
         };
         return schema;
@@ -17025,7 +17025,7 @@ struct GeneratedAccess<World::BiomePCGComponent>
             nullptr,
             nullptr,
             nullptr,
-            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "是否沿场景内的样条道路自动挖填地表。", false, "", {  }, "", std::nullopt },
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Whether to adaptively deform terrain along splines.", false, "", {  }, "", std::nullopt },
             Value(0),
         };
         return schema;
@@ -17043,7 +17043,7 @@ struct GeneratedAccess<World::BiomePCGComponent>
             nullptr,
             nullptr,
             nullptr,
-            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "编辑态参数拖拽时是否实时刷新视口点云预览。", false, "", {  }, "", std::nullopt },
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Whether to preview generated points in viewport.", false, "", {  }, "", std::nullopt },
             Value(1),
         };
         return schema;
@@ -17074,7 +17074,7 @@ struct GeneratedAccess<World::BiomePCGComponent>
             },
             &StorageBindingOf(),
             "PCG",
-            "纯净通用空间程序化内容生成组件，负责定义生成空间体积包围、随机种子、密度与规则图资产引用。",
+            "Spatial procedural content generation component defining generation volume, seed, density, and rule graph asset.",
             false,
             false,
         };
