@@ -29,32 +29,32 @@ namespace World
 		m_Terrain = std::make_shared<TerrainData>(width, height, cellSize, 1.0f);
 		if (m_Terrain)
 		{
-			m_Terrain->GetLayer(0).Name = "Grass (草地)";
+			m_Terrain->GetLayer(0).Name = "Grass";
 			m_Terrain->GetLayer(0).AlbedoTexture = AssetRef { StringPool::Get().InternPath("textures/terrain/grass_albedo.png"), AssetId{} };
 			m_Terrain->GetLayer(0).NormalTexture = AssetRef { StringPool::Get().InternPath("textures/terrain/grass_normal.png"), AssetId{} };
 			m_Terrain->GetLayer(0).Roughness = 0.8f;
 			m_Terrain->GetLayer(0).Tiling = glm::vec2(10.0f, 10.0f);
 
-			m_Terrain->GetLayer(1).Name = "Dirt (泥土)";
+			m_Terrain->GetLayer(1).Name = "Dirt";
 			m_Terrain->GetLayer(1).AlbedoTexture = AssetRef { StringPool::Get().InternPath("textures/terrain/dirt_albedo.png"), AssetId{} };
 			m_Terrain->GetLayer(1).NormalTexture = AssetRef { StringPool::Get().InternPath("textures/terrain/dirt_normal.png"), AssetId{} };
 			m_Terrain->GetLayer(1).Roughness = 0.9f;
 			m_Terrain->GetLayer(1).Tiling = glm::vec2(10.0f, 10.0f);
 
-			m_Terrain->GetLayer(2).Name = "Rock (岩石)";
+			m_Terrain->GetLayer(2).Name = "Rock";
 			m_Terrain->GetLayer(2).AlbedoTexture = AssetRef { StringPool::Get().InternPath("textures/terrain/rock_albedo.png"), AssetId{} };
 			m_Terrain->GetLayer(2).NormalTexture = AssetRef { StringPool::Get().InternPath("textures/terrain/rock_normal.png"), AssetId{} };
 			m_Terrain->GetLayer(2).Roughness = 0.6f;
 			m_Terrain->GetLayer(2).Tiling = glm::vec2(5.0f, 5.0f);
 
-			m_Terrain->GetLayer(3).Name = "Sand (沙地)";
+			m_Terrain->GetLayer(3).Name = "Sand";
 			m_Terrain->GetLayer(3).AlbedoTexture = AssetRef { StringPool::Get().InternPath("textures/terrain/sand_albedo.png"), AssetId{} };
 			m_Terrain->GetLayer(3).NormalTexture = AssetRef { StringPool::Get().InternPath("textures/terrain/sand_normal.png"), AssetId{} };
 			m_Terrain->GetLayer(3).Roughness = 0.9f;
 			m_Terrain->GetLayer(3).Tiling = glm::vec2(10.0f, 10.0f);
 		}
 		m_Dirty = false;
-		m_StatusFeedback = "已初始化 " + std::to_string(width) + "x" + std::to_string(height) + " 商业级地貌底座。";
+		m_StatusFeedback = "已初始化 " + std::to_string(width) + "x" + std::to_string(height) + " landscape base.";
 	}
 
 	bool TerrainPanel::LoadTerrain(const std::string& path)

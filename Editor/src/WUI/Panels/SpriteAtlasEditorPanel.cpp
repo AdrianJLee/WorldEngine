@@ -26,7 +26,7 @@ namespace World
 	{
 		std::replace(m_LogicalPath.begin(), m_LogicalPath.end(), '\\', '/');
 		m_PanelId = "atlas:" + m_LogicalPath;
-		m_PanelTitle = "图集: " + std::filesystem::path(m_LogicalPath).filename().string();
+		m_PanelTitle = "Atlas: " + std::filesystem::path(m_LogicalPath).filename().string();
 		Reload();
 	}
 
@@ -84,7 +84,7 @@ namespace World
 		m_Atlas = TextureAtlas::LoadFromFile(phys.string());
 		if (!m_Atlas)
 		{
-			m_StatusFeedback = "无法载入图集: " + m_LogicalPath;
+			m_StatusFeedback = "无法载入Atlas: " + m_LogicalPath;
 			if (message) *message = m_StatusFeedback;
 			return false;
 		}
@@ -95,7 +95,7 @@ namespace World
 		m_SelectedIndex = m_Atlas->GetSubTextureCount() > 0 ? 0 : -1;
 		SyncFromSelected();
 		m_Dirty = false;
-		m_StatusFeedback = "就绪: 已载入 " + std::to_string(m_Atlas->GetSubTextureCount()) + " 个子精灵";
+		m_StatusFeedback = "Ready: Loaded " + std::to_string(m_Atlas->GetSubTextureCount()) + " sub-sprites";
 		if (message) *message = m_StatusFeedback;
 		return true;
 	}
@@ -105,7 +105,7 @@ namespace World
 		CommitToSelected();
 		if (!m_Atlas)
 		{
-			m_StatusFeedback = "无可用图集数据保存";
+			m_StatusFeedback = "No atlas data available to save";
 			if (message) *message = m_StatusFeedback;
 			return false;
 		}
@@ -117,7 +117,7 @@ namespace World
 		const auto phys = ResolvePhysicalPath();
 		if (!m_Atlas->SaveToFile(phys.string()))
 		{
-			m_StatusFeedback = "保存失败: " + phys.string();
+			m_StatusFeedback = "Save failed: " + phys.string();
 			if (message) *message = m_StatusFeedback;
 			return false;
 		}
@@ -223,7 +223,7 @@ namespace World
 
 		SyncFromSelected();
 		m_Dirty = true;
-		m_StatusFeedback = "已删除子精灵: " + delName;
+		m_StatusFeedback = "Deleted sub-sprite: " + delName;
 		return true;
 	}
 
@@ -254,7 +254,7 @@ namespace World
 		m_SelectedIndex = m_Atlas->GetSubTextureCount() > 0 ? 0 : -1;
 		SyncFromSelected();
 		m_Dirty = true;
-		m_StatusFeedback = "自动网格切分完成: 共切分出 " + std::to_string(count) + " 个子精灵";
+		m_StatusFeedback = "自动网格切分完成: 共切分出 " + std::to_string(count) + " sub-sprites";
 	}
 
 	void SpriteAtlasEditorPanel::AutoAlphaSlice(float alphaThreshold)
@@ -414,7 +414,7 @@ namespace World
 		m_SelectedIndex = m_Atlas->GetSubTextureCount() > 0 ? 0 : -1;
 		SyncFromSelected();
 		m_Dirty = true;
-		m_StatusFeedback = "Alpha 自动切分完成: 成功识别并切分 " + std::to_string(count) + " 个子精灵";
+		m_StatusFeedback = "Alpha 自动切分完成: 成功识别并切分 " + std::to_string(count) + " sub-sprites";
 	}
 
 	void SpriteAtlasEditorPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host)

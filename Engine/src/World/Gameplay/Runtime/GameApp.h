@@ -17,7 +17,7 @@
 
 namespace World::Gameplay
 {
-	// 每帧阶段的耗时读数(可观测,进统计面板/日志)。
+	// Phase timing stats per frame (for profiling panels and telemetry).
 	struct FramePhaseTiming
 	{
 		std::string Name;
@@ -28,9 +28,9 @@ namespace World::Gameplay
 	{
 		std::string ProjectId;
 		std::filesystem::path ContentRoot;
-		std::string StartLevel;                 // W1 未接关卡清单前等价于"启动场景路径"
-		uint32_t FixedStepHz = 60;              // 固定步长频率
-		uint32_t MaxFixedStepsPerFrame = 4;     // 防死亡螺旋的上限
+		std::string StartLevel;                 // Path to starting level / scene
+		uint32_t FixedStepHz = 60;              // Fixed update frequency in Hz
+		uint32_t MaxFixedStepsPerFrame = 4;     // Maximum fixed sub-steps per frame (prevents spiral of death)
 		bool RunFixedWhenPaused = false;
 	};
 
@@ -54,11 +54,11 @@ namespace World::Gameplay
 
 		GameFlow& Flow() { return m_Flow; }
 		const GameFlow& Flow() const { return m_Flow; }
-		// W2:关卡服务(清单/加载状态机/场景栈)由会话持有,宿主只负责注入 SceneLoader。
+		// Level service owned by the session; host injects SceneLoader.
 		LevelService& Levels() { return m_Levels; }
 		const LevelService& Levels() const { return m_Levels; }
-		// W5:系统注册表(阶段/顺序/并行标记/耗时)。Tick 会按阶段顺序派发它。
-		// W7:输入服务(动作/轴/帧快照)。宿主负责喂原始状态,玩法只读动作与轴。
+		// System registry (phases, dependencies, parallelism, and telemetry profiling).
+		// Input service (actions, axes, and frame snapshots).
 		InputService& Input() { return m_Input; }
 		const InputService& Input() const { return m_Input; }
 		SystemRegistry& Systems() { return m_Systems; }
@@ -81,7 +81,7 @@ namespace World::Gameplay
 
 		// 阶段回调:未设置时该阶段为空转。fixed 可能在一帧内被调用 0..MaxFixedStepsPerFrame 次。
 		void SetPhaseCallbacks(PhaseCallback fixedUpdate, PhaseCallback update, PhaseCallback lateUpdate);
-		// 固定步长阶段每次调用的步长(秒),供物理/确定性逻辑使用。
+		// Fixed delta time in seconds, used by physics and deterministic gameplay simulation.
 		double FixedStepSeconds() const { return m_FixedStepSeconds; }
 		uint32_t LastFixedSteps() const { return m_LastFixedSteps; }
 		// P6:本帧"余量 / 固定步" = 固定步长插值系数(0..1)。表现层用它在上一个固定步位姿与

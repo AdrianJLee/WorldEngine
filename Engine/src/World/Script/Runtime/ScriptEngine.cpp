@@ -56,7 +56,7 @@ namespace World
 		// W7-3:登记的内容上下文(宿主/U3 注入)。null = 回退 Application::HasInstance()。
 		// 只保存指针、不拥有;Shutdown() 清空,宿主不需要反登记。
 		WorldContext* s_ContentContext = nullptr;
-		// Pure ECS: 全局活动场景指针（不拥有；ShutdownInternal 清空）
+		// Active scene pointer (non-owning; cleared in ShutdownInternal).
 		Scene* s_ActiveScene = nullptr;
 
 		// Pure ECS: 系统脚本归属表 —— 一个系统脚本文件注册了哪些具名系统。
@@ -73,7 +73,7 @@ namespace World
 		// ecs:AddSystem 用它把系统名归属到发起它的那份系统脚本。
 		std::string s_LoadingSystemScript;
 		std::vector<std::string> s_ScriptErrors;
-		// 系统脚本目录的轮询监听(懒建立;ShutdownInternal 释放)。
+		// File watcher for system scripts directory.
 		std::unique_ptr<ScriptFileWatch> s_SystemWatch;
 
 		// -------------------------------------------------------------------------
@@ -88,7 +88,7 @@ namespace World
 			uint64_t Fingerprint = 0;
 		};
 		std::unordered_map<std::string, ScriptLibCacheEntry> s_ScriptLibCache;
-		// 正在加载中的库逻辑路径(按加载顺序;报循环错误时给出加载栈)。
+		// Stack of libraries currently being loaded for circular dependency detection.
 		std::vector<std::string> s_ScriptLibLoading;
 
 		// -------------------------------------------------------------------------
@@ -142,7 +142,7 @@ namespace World
 		// 与 SystemScriptPrefix() 对 <内容根>/scripts/lib 的输出同源)。
 		constexpr const char* kScriptLibPrefix = "scripts/lib/";
 
-		// 大小写不敏感的前缀比较(与仓库其它逻辑路径判定同口径)。
+		// Case-insensitive prefix comparison.
 		bool HasPrefixIgnoreCase(const std::string& text, const char* prefix)
 		{
 			std::size_t length = 0;

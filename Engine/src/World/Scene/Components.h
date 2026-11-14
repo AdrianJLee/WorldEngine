@@ -236,7 +236,7 @@ namespace World
 		NameId Tag;
 
 		TagComponent() = default;
-		// 便捷构造:边界字符串 → 驻留名字(调用方显式给字符串时才付驻留成本)。
+		// Convenience constructor: interns string into NameId.
 		explicit TagComponent(const std::string& tag) : Tag(StringPool::Get().InternName(tag)) {}
 
 		WE_SCHEMA_BODY(World, TagComponent, Component)
@@ -266,7 +266,7 @@ namespace World
 			TransformSystem::SetTransform(*this, location, rotation, scale);
 		}
 
-		// 变换解算与设置统一委托给 TransformSystem (轻量置脏)
+		// Transform evaluation is delegated to TransformSystem with dirty tracking.
 		void SetLocation(const glm::vec3& location) { TransformSystem::SetLocation(*this, location); }
 		void SetRotation(const glm::vec3& rotationEuler) { TransformSystem::SetRotation(*this, rotationEuler); }
 		void SetRotation(const glm::quat& rotation) { TransformSystem::SetRotation(*this, rotation); }
@@ -283,13 +283,13 @@ namespace World
 		void SetTransform(const glm::mat4& transform) { TransformSystem::SetTransform(*this, transform); }
 		void RecalculateTransform() { TransformSystem::Recalculate(*this); }
 
-		// 局部变换矩阵与欧拉角便捷访问
+		// Local transform matrix and Euler angles convenience accessors.
 		glm::mat4 GetLocalMatrix() const { return TransformSystem::Compose(Location, Rotation, Scale); }
 		glm::mat4 GetTransform() const { return GetLocalMatrix(); }
 		operator glm::mat4() const { return GetLocalMatrix(); }
 		glm::vec3 GetEulerAngles() const { return TransformSystem::ToEulerRadians(Rotation); }
 
-		// 脏标记管理
+		// Dirty flag management.
 		bool IsDirty() const { return (Flags & (TransformFlags::DirtyLocal | TransformFlags::DirtyWorld)) != 0; }
 		void SetDirty() { Flags |= (TransformFlags::DirtyLocal | TransformFlags::DirtyWorld); }
 		void ClearDirty() { Flags &= ~(TransformFlags::DirtyLocal | TransformFlags::DirtyWorld); }
@@ -309,7 +309,7 @@ namespace World
 	static_assert(sizeof(TransformComponent) == 48, "TransformComponent must be 48 bytes");
 	static_assert(std::is_trivially_copyable_v<TransformComponent>, "TransformComponent must be trivially copyable");
 
-	// Pure ECS: 速度组件 (用于 MovementSystem 驱动实体线速度与角速度位移)
+	// VelocityComponent for MovementSystem to drive linear and angular displacements.
 	struct VelocityComponent
 	{
 		glm::vec3 Linear { 0.0f, 0.0f, 0.0f };
@@ -329,9 +329,8 @@ namespace World
 		WE_SCHEMA_END
 	};
 
-	// 2D 精灵:纹理引用也是**驻留 PathId**(不是 Ref<Texture2D>)——运行态对象不进组件,
-	// 解析由 TextureLibrary(键 = PathId,进程内驻留)在渲染时 O(1) 完成。
-	// 支持单图、图集切片子精灵(.watlas)、自定义锚点 Pivot、X/Y 翻转、排序图层与 Y-Sort 深度。
+	// 2D Sprite: Texture reference is an interned PathId resolved by TextureLibrary.
+	// Supports textures, atlas slices (.watlas), pivot points, flips, sorting layers, and Y-sort.
 	struct SpriteComponent
 	{
 		glm::vec4 Color { 1.0f, 1.0f, 1.0f, 1.0f };
@@ -2300,14 +2299,14 @@ namespace World
 	// -----------------------------------------------------------------------
 	struct TwoBoneIkComponent
 	{
-		uint64_t OwnerUuid { 0 };                 // 8B  (offset 0)  被驱动实体
-		uint64_t TargetUuid { 0 };                // 8B  (offset 8)  可选目标实体
-		NameId RootBone;                          // 4B  (offset 16) 链根（大腿/上臂）
-		NameId MidBone;                           // 4B  (offset 20) 中间关节（膝/肘）
-		NameId EndBone;                           // 4B  (offset 24) 末端（脚/手）
-		glm::vec3 TargetPosition { 0.0f };        // 12B (offset 28) 世界坐标目标
+		uint64_t OwnerUuid { 0 };                 // 8B  (offset 0)  Owner entity UUID
+		uint64_t TargetUuid { 0 };                // 8B  (offset 8)  Optional target entity UUID
+		NameId RootBone;                          // 4B  (offset 16) Root bone (thigh/upper arm)
+		NameId MidBone;                           // 4B  (offset 20) Mid bone (knee/elbow)
+		NameId EndBone;                           // 4B  (offset 24) End bone (foot/hand)
+		glm::vec3 TargetPosition { 0.0f };        // 12B (offset 28) Target position in world space
 		float Weight { 1.0f };                    // 4B  (offset 40)
-		float PoleAngleDeg { 0.0f };              // 4B  (offset 44) 膝/肘朝向微调
+		float PoleAngleDeg { 0.0f };              // 4B  (offset 44) Pole vector angle in degrees
 		uint8_t Enabled { 1 };                    // 1B  (offset 48)
 		uint8_t _Padding[7] { 0 };                // 7B  (offset 49)
 
@@ -2347,13 +2346,13 @@ namespace World
 	static_assert(offsetof(TwoBoneIkComponent, PoleAngleDeg) == 44, "PoleAngleDeg offset mismatch");
 	static_assert(offsetof(TwoBoneIkComponent, Enabled) == 48, "Enabled offset mismatch");
 
-	// 脚步 IK 示例：通用求解器之上的"地形驱动"示例组件。
+	// Foot IK: terrain adaptation driver component above the generic IK solver.
 	// 它不包含任何求解数学 —— 只是把左右脚的落地目标算出来，再各发一条 TwoBoneIk 请求。
 	struct FootIkComponent
 	{
 		float Weight { 1.0f };                    // 4B  (offset 0)
-		float FootOffset { 0.0f };                // 4B  (offset 4)  脚踝离地微调（m）
-		float MaxPelvisDrop { 0.35f };            // 4B  (offset 8)  示例：骨盆最大下沉（m）
+		float FootOffset { 0.0f };                // 4B  (offset 4)  Foot offset above ground (m)
+		float MaxPelvisDrop { 0.35f };            // 4B  (offset 8)  Maximum pelvis drop (m)
 		uint8_t Enabled { 1 };                    // 1B  (offset 12)
 		uint8_t _Padding[3] { 0 };                // 3B  (offset 13)
 
@@ -2392,15 +2391,15 @@ namespace World
 		uint8_t ReachedDestination { 0 };                 // 1B  (offset 41)
 		uint8_t AutoRepath { 1 };                         // 1B  (offset 42)
 		uint8_t Crouching { 0 };                          // 1B  (offset 43: 0=Standing, 1=Crouching)
-		uint8_t PathColorR { 0 };                         // 1B  (offset 44: 自定义路径颜色 R，0 = 默认预设)
-		uint8_t PathColorG { 0 };                         // 1B  (offset 45: 自定义路径颜色 G)
-		uint8_t PathColorB { 0 };                         // 1B  (offset 46: 自定义路径颜色 B)
-		uint8_t PathColorA { 0 };                         // 1B  (offset 47: 自定义路径颜色 A，0 = 使用默认预设)
-		uint8_t AgentColorR { 0 };                        // 1B  (offset 48: 自定义代理圆柱标记颜色 R，0 = 默认预设)
-		uint8_t AgentColorG { 0 };                        // 1B  (offset 49: 自定义代理圆柱标记颜色 G)
-		uint8_t AgentColorB { 0 };                        // 1B  (offset 50: 自定义代理圆柱标记颜色 B)
-		uint8_t AgentColorA { 0 };                        // 1B  (offset 51: 自定义代理圆柱标记颜色 A，0 = 使用默认预设)
-		uint8_t _Padding[4] { 0 };                        // 4B  (offset 52: 保持 8 字节对齐与 C1 尺寸契约 <= 64B)
+		uint8_t PathColorR { 0 };                         // 1B  (offset 44: Custom path color R, 0 = default)
+		uint8_t PathColorG { 0 };                         // 1B  (offset 45: Custom path color G)
+		uint8_t PathColorB { 0 };                         // 1B  (offset 46: Custom path color B)
+		uint8_t PathColorA { 0 };                         // 1B  (offset 47: Custom path color A, 0 = default)
+		uint8_t AgentColorR { 0 };                        // 1B  (offset 48: Custom agent color R, 0 = default)
+		uint8_t AgentColorG { 0 };                        // 1B  (offset 49: Custom agent color G)
+		uint8_t AgentColorB { 0 };                        // 1B  (offset 50: Custom agent color B)
+		uint8_t AgentColorA { 0 };                        // 1B  (offset 51: Custom agent color A, 0 = default)
+		uint8_t _Padding[4] { 0 };                        // 4B  (offset 52: 8-byte alignment, C1 size <= 64B)
 
 		NavMeshAgentComponent() = default;
 
@@ -3137,40 +3136,40 @@ namespace World
 
 	struct BiomePCGComponent
 	{
-		AssetRef RuleAsset;                               // 16B: 关联的 PCG 规则图资产路径 (.wpcggraph)
-		float BoundsRadius { 50.0f };                     // 4B: 空间生成范围作用半径 (m)
-		float BoundsHeight { 40.0f };                     // 4B: 空间垂直高度半高 (m)
-		float DensityMultiplier { 1.0f };                 // 4B: 空间采样密度倍数 (0.05..10.0)
-		float ClearanceMargin { 0.0f };                   // 4B: 边缘与走廊安全留白宽度 (m)
-		uint32_t Seed { 1337 };                           // 4B: 伪随机独立种子
-		uint8_t GenerateOnPlay { 1 };                     // 1B: 运行时是否自动执行生成
-		uint8_t AutoDeformTerrain { 0 };                  // 1B: 是否联动样条道路自动挖填放坡
-		uint8_t LivePreview { 1 };                        // 1B: 编辑态参数变动是否即时反馈视口点云
-		uint8_t _Padding[9] { 0 };                        // 9B: 对齐填充至 48 字节
+		AssetRef RuleAsset;                               // 16B: Associated PCG rule graph asset path (.wpcggraph)
+		float BoundsRadius { 50.0f };                     // 4B: Spatial generation radius (m)
+		float BoundsHeight { 40.0f };                     // 4B: Spatial vertical half-height (m)
+		float DensityMultiplier { 1.0f };                 // 4B: Spatial density multiplier (0.05..10.0)
+		float ClearanceMargin { 0.0f };                   // 4B: Corridor and border clearance margin (m)
+		uint32_t Seed { 1337 };                           // 4B: Pseudo-random generation seed
+		uint8_t GenerateOnPlay { 1 };                     // 1B: Whether to automatically generate at play
+		uint8_t AutoDeformTerrain { 0 };                  // 1B: Whether to deform terrain along splines
+		uint8_t LivePreview { 1 };                        // 1B: Viewport point cloud live preview
+		uint8_t _Padding[9] { 0 };                        // 9B: Padding aligned to 48 bytes
 
 		BiomePCGComponent() = default;
 
 		WE_SCHEMA_BODY(World, BiomePCGComponent, Component)
 			WE_SCHEMA_META(Category("PCG"),
-				Doc("纯净通用空间程序化内容生成组件，负责定义生成空间体积包围、随机种子、密度与规则图资产引用。"))
+				Doc("Spatial procedural content generation component defining generation volume, seed, density, and rule graph asset."))
 			WE_FIELD(RuleAsset, Asset, Of("PCGRule"),
-				Doc("PCG 规则图定义资产路径 (*.wpcggraph)。"));
+				Doc("Path to PCG rule graph asset (*.wpcggraph)."));
 			WE_FIELD(BoundsRadius, Float, Range(1.0f, 2000.0f), Default(50.0f),
-				Doc("空间生成区域的作用半径 (米)。"));
+				Doc("Radius of procedural generation bounds (m)."));
 			WE_FIELD(BoundsHeight, Float, Range(1.0f, 1000.0f), Default(40.0f),
-				Doc("空间生成区域的垂直半高 (米)。"));
+				Doc("Vertical half-height of procedural generation bounds (m)."));
 			WE_FIELD(DensityMultiplier, Float, Range(0.05f, 10.0f), Default(1.0f),
-				Doc("空间采样的全局密度倍数。"));
+				Doc("Global density multiplier for procedural sampling."));
 			WE_FIELD(ClearanceMargin, Float, Range(0.0f, 100.0f), Default(0.0f),
-				Doc("生成区域边缘或道路通道的安全清空留白宽度 (米)。"));
+				Doc("Clearance margin around corridors and borders (m)."));
 			WE_FIELD(Seed, UInt32, Default(1337),
-				Doc("空间程序化伪随机独立种子。"));
+				Doc("Independent pseudo-random generation seed."));
 			WE_FIELD(GenerateOnPlay, UInt8, Default(1),
-				Doc("是否在 Play 运行时自动执行生成。"));
+				Doc("Whether to automatically generate at runtime play."));
 			WE_FIELD(AutoDeformTerrain, UInt8, Default(0),
-				Doc("是否沿场景内的样条道路自动挖填地表。"));
+				Doc("Whether to adaptively deform terrain along splines."));
 			WE_FIELD(LivePreview, UInt8, Default(1),
-				Doc("编辑态参数拖拽时是否实时刷新视口点云预览。"));
+				Doc("Whether to preview generated points in viewport."));
 		WE_SCHEMA_END
 	};
 	static_assert(sizeof(BiomePCGComponent) == 48, "BiomePCGComponent must be exactly 48 bytes");
@@ -3212,10 +3211,10 @@ namespace World
 		BehaviorStatus Status { BehaviorStatus::Inactive }; // 1B (offset 36)
 		uint8_t Enabled { 1 };                            // 1B  (offset 37)
 		uint8_t StateMachineState { 0 };                  // 1B  (offset 38)
-		uint8_t ActiveDepth { 0 };                        // 1B  (offset 39: 活跃执行栈深度 0..8)
-		uint16_t ActivePath[8] { 0 };                     // 16B (offset 40..55: 活跃执行节点栈路径)
-		uint32_t BlackboardAssetId { 0 };                 // 4B  (offset 56..59: 关联的黑板资产 ID)
-		uint8_t AbortRequested { 0 };                     // 1B  (offset 60: 响应式打断请求标志)
+		uint8_t ActiveDepth { 0 };                        // 1B  (offset 39: active execution stack depth 0..8)
+		uint16_t ActivePath[8] { 0 };                     // 16B (offset 40..55: active execution node path)
+		uint32_t BlackboardAssetId { 0 };                 // 4B  (offset 56..59: associated blackboard asset id)
+		uint8_t AbortRequested { 0 };                     // 1B  (offset 60: reactive abort request flag)
 		uint8_t _Reserved[3] { 0 };                       // 3B  (offset 61..63)
 
 		uint16_t GetPath(uint8_t depth) const { return (depth < 8) ? ActivePath[depth] : 0; }
@@ -3369,8 +3368,8 @@ namespace World
 	// 且在纯运行时 (Runtime / Packaged) 加载场景时自动防御过滤。
 	struct EditorOnlyComponent
 	{
-		uint8_t IncludeChildren { 1 };       // 1B (offset 0): 1 = 包含该实体的所有子实体一并作为 EditorOnly
-		uint8_t Reserved[3] { 0, 0, 0 };     // 3B (offset 1..3): 对齐到 4 字节
+		uint8_t IncludeChildren { 1 };       // 1B (offset 0): 1 = include all child entities as EditorOnly
+		uint8_t Reserved[3] { 0, 0, 0 };     // 3B (offset 1..3): alignment padding to 4 bytes
 
 		EditorOnlyComponent() = default;
 

@@ -153,7 +153,7 @@ void ParticleEditorPanel::Undo()
 			m_UndoExtendedStack.pop_back();
 		}
 		m_Dirty = true;
-		m_StatusFeedback = "已撤销 (Undo)";
+		m_StatusFeedback = "Undo successful";
 		EnsurePerEmitterState();
 		SyncSimulationFromAsset();
 	}
@@ -172,7 +172,7 @@ void ParticleEditorPanel::Redo()
 			m_RedoExtendedStack.pop_back();
 		}
 		m_Dirty = true;
-		m_StatusFeedback = "已重做 (Redo)";
+		m_StatusFeedback = "Redo successful";
 		EnsurePerEmitterState();
 		SyncSimulationFromAsset();
 	}
@@ -219,7 +219,7 @@ void ParticleEditorPanel::NewAsset()
 		m_LoadedPath.clear();
 		m_Dirty = false;
 		m_SelectedEmitterIndex = 0;
-		m_StatusFeedback = "已新建特效资产";
+		m_StatusFeedback = "New VFX asset created";
 		m_IsPlaying = true;
 		EnsurePerEmitterState();
 		SyncSimulationFromAsset();
@@ -473,7 +473,7 @@ void ParticleEditorPanel::NewAsset()
 		m_Asset.Emitters.push_back(em);
 		m_SelectedEmitterIndex = m_Asset.Emitters.size() - 1;
 		m_Dirty = true;
-		m_StatusFeedback = "已从模块化模板新建发射器: " + em.Name;
+		m_StatusFeedback = "Created emitter from template: " + em.Name;
 		EnsurePerEmitterState();
 		SyncSimulationFromAsset();
 	}
@@ -506,7 +506,7 @@ void ParticleEditorPanel::NewAsset()
 
 		m_SelectedEmitterIndex = newIdx;
 		m_Dirty = true;
-		m_StatusFeedback = "已克隆发射器: " + clone.Name;
+		m_StatusFeedback = "Cloned emitter: " + clone.Name;
 		SyncSimulationFromAsset();
 	}
 
@@ -515,7 +515,7 @@ void ParticleEditorPanel::NewAsset()
 	{
 		if (m_Asset.Emitters.size() <= 1)
 		{
-			m_StatusFeedback = "无法删除: 粒子系统至少保留一个发射器图层";
+			m_StatusFeedback = "Cannot delete: particle system must retain at least one emitter layer";
 			return;
 		}
 		if (m_SelectedEmitterIndex >= m_Asset.Emitters.size()) return;
@@ -544,7 +544,7 @@ void ParticleEditorPanel::NewAsset()
 
 
 		m_Dirty = true;
-		m_StatusFeedback = "已删除发射器: " + delName;
+		m_StatusFeedback = "Deleted emitter: " + delName;
 		SyncSimulationFromAsset();
 	}
 
@@ -572,7 +572,7 @@ void ParticleEditorPanel::NewAsset()
 
 		m_SelectedEmitterIndex = prev;
 		m_Dirty = true;
-		m_StatusFeedback = "已上移发射器层级";
+		m_StatusFeedback = "Moved emitter layer up";
 		SyncSimulationFromAsset();
 	}
 
@@ -600,7 +600,7 @@ void ParticleEditorPanel::NewAsset()
 
 		m_SelectedEmitterIndex = next;
 		m_Dirty = true;
-		m_StatusFeedback = "已下移发射器层级";
+		m_StatusFeedback = "Moved emitter layer down";
 		SyncSimulationFromAsset();
 	}
 
@@ -970,11 +970,11 @@ void ParticleEditorPanel::NewAsset()
 
 			EnsurePerEmitterState();
 			SyncSimulationFromAsset();
-			m_StatusFeedback = "成功加载: " + normalized;
+			m_StatusFeedback = "Loaded successfully: " + normalized;
 		}
 		else
 		{
-			m_StatusFeedback = "加载失败: " + normalized;
+			m_StatusFeedback = "Load failed: " + normalized;
 		}
 	}
 
@@ -983,7 +983,7 @@ void ParticleEditorPanel::NewAsset()
 	{
 		if (m_LoadedPath.empty())
 		{
-			m_StatusFeedback = "请先指定保存路径";
+			m_StatusFeedback = "Please specify a save path first";
 			return;
 		}
 
@@ -1002,12 +1002,12 @@ void ParticleEditorPanel::NewAsset()
 		if (ParticleAssetSerializer::Serialize(m_Asset, fullPath.generic_string()))
 		{
 			m_Dirty = false;
-			m_StatusFeedback = "保存成功: " + m_LoadedPath;
+			m_StatusFeedback = "Saved successfully: " + m_LoadedPath;
 			RefreshAvailableAssets();
 		}
 		else
 		{
-			m_StatusFeedback = "保存失败: " + m_LoadedPath;
+			m_StatusFeedback = "Save failed: " + m_LoadedPath;
 		}
 	}
 
@@ -1020,13 +1020,13 @@ void ParticleEditorPanel::NewAsset()
 			PushUndoSnapshot();
 			m_Asset = std::move(parsed);
 			m_Dirty = true;
-			m_StatusFeedback = "[成功] YAML 代码已成功编译应用到视口";
+			m_StatusFeedback = "[Success] YAML code compiled and applied to viewport";
 			EnsurePerEmitterState();
 			SyncSimulationFromAsset();
 		}
 		else
 		{
-			m_StatusFeedback = "[错误] YAML 代码格式错误，请检查语法";
+			m_StatusFeedback = "[Error] YAML syntax error, please verify formatting";
 		}
 	}
 
@@ -1034,7 +1034,7 @@ void ParticleEditorPanel::NewAsset()
 	void ParticleEditorPanel::SyncCodeFromAsset()
 	{
 		m_CodeBuffer = ParticleAssetSerializer::SerializeToString(m_Asset);
-		m_StatusFeedback = "已从视口同步最新 YAML 声明代码";
+		m_StatusFeedback = "Synchronized latest YAML code from viewport";
 	}
 
 
@@ -1215,13 +1215,13 @@ void ParticleEditorPanel::NewAsset()
 		(void)host;
 		Wui::BarSurface(ctx, barRect, theme.PanelHeader, theme.Border);
 
-		Wui::Label(ctx, { barRect.X + 10.0f, barRect.Y + 9.0f }, "视觉特效系统 (WorldVFX Studio 2.0)", theme.Accent, 12.5f);
+		Wui::Label(ctx, { barRect.X + 10.0f, barRect.Y + 9.0f }, "WorldVFX Studio 2.0", theme.Accent, 12.5f);
 
 		float tbX = barRect.X + 225.0f;
 
 		const Wui::WuiRect newBtn { tbX, barRect.Y + 6.0f, 44.0f, 24.0f };
-		Wui::Tooltip(ctx, newBtn, "新建纯净默认特效资产 (New VFX Asset)");
-		if (Wui::Button(ctx, Wui::HashId("vfx.bar.new"), newBtn, "新建", theme))
+		Wui::Tooltip(ctx, newBtn, "New VFX Asset");
+		if (Wui::Button(ctx, Wui::HashId("vfx.bar.new"), newBtn, "New", theme))
 		{
 			PushUndoSnapshot();
 			NewAsset();
@@ -1336,14 +1336,14 @@ void ParticleEditorPanel::NewAsset()
 		Wui::SearchField(ctx, Wui::HashId("vfx.outliner.search"), searchRect, m_FilterText, "过滤发射器... Q", theme);
 
 
-		// 顶部功能工具栏: [+ 新建] [克隆] [删除] [^] [v] (24px)
+		// 顶部功能工具栏: [+ New] [克隆] [删除] [^] [v] (24px)
 		float toolY = outlinerRect.Y + 58.0f;
 		float tx = outlinerRect.X + 6.0f;
 
 
 		const Wui::WuiRect newEmBtn { tx, toolY, 56.0f, 22.0f };
-		Wui::Tooltip(ctx, newEmBtn, "从模板新建特效发射器图层 (喷泉/火焰/火花/浓烟/光束/拖尾/碎屑/空)");
-		if (Wui::Button(ctx, Wui::HashId("vfx.out.new"), newEmBtn, "+ 新建", theme))
+		Wui::Tooltip(ctx, newEmBtn, "从模板New特效发射器图层 (喷泉/火焰/火花/浓烟/光束/拖尾/碎屑/空)");
+		if (Wui::Button(ctx, Wui::HashId("vfx.out.new"), newEmBtn, "+ New", theme))
 		{
 			m_NewEmitterMenuOpen = !m_NewEmitterMenuOpen;
 		}
@@ -1388,7 +1388,7 @@ void ParticleEditorPanel::NewAsset()
 		}
 
 
-		// 模板弹出菜单 ([+ 新建] 下拉抽屉)
+		// 模板弹出菜单 ([+ New] 下拉抽屉)
 		float listY = toolY + 26.0f;
 		if (m_NewEmitterMenuOpen)
 		{
@@ -1726,7 +1726,7 @@ void ParticleEditorPanel::NewAsset()
 		float my = menuRect.Y + 6.0f;
 
 		const Wui::WuiRect newModItem { menuRect.X + 4.0f, my, menuRect.W - 8.0f, 22.0f };
-		if (Wui::Button(ctx, Wui::HashId("vfx.bar.mod.new"), newModItem, "+ 新建项目代码模块 (Scratch Pad)", theme))
+		if (Wui::Button(ctx, Wui::HashId("vfx.bar.mod.new"), newModItem, "+ New项目代码模块 (Scratch Pad)", theme))
 		{
 			m_CustomModuleMenuOpen = false;
 			OpenCustomModuleEditor("新自定义动力学块 (Custom Slang)");
@@ -1748,7 +1748,7 @@ void ParticleEditorPanel::NewAsset()
 
 		if (m_ProjectCustomModules.empty())
 		{
-			Wui::Label(ctx, { menuRect.X + 12.0f, my + 3.0f }, "(暂无项目模块，点击上方新建)", theme.TextMuted, 9.5f);
+			Wui::Label(ctx, { menuRect.X + 12.0f, my + 3.0f }, "(暂无项目模块，点击上方New)", theme.TextMuted, 9.5f);
 		}
 		else
 		{
@@ -3543,7 +3543,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 
 		float lty = leftRect.Y + 34.0f;
 		const Wui::WuiRect newModBtn { leftRect.X + 6.0f, lty, 98.0f, 22.0f };
-		if (Wui::Button(ctx, Wui::HashId("vfx.sc.l_new"), newModBtn, "+ 新建模版", theme))
+		if (Wui::Button(ctx, Wui::HashId("vfx.sc.l_new"), newModBtn, "+ New模版", theme))
 		{
 			LoadCustomModuleTemplate(0);
 		}

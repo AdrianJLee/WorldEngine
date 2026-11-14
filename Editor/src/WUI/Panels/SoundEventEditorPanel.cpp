@@ -232,14 +232,14 @@ namespace World
 			std::stringstream ss;
 			ss << in.rdbuf();
 			m_Event.DeserializeYaml(ss.str());
-			m_StatusFeedback = "已载入声音事件: " + m_LoadedPath;
+			m_StatusFeedback = "Loaded sound event: " + m_LoadedPath;
 			m_StatusIsError = false;
 		}
 		else
 		{
 			std::string stem = p.stem().string();
 			m_Event = Audio::SoundEvent(stem.empty() ? "New_SoundEvent" : stem, Audio::kBusSfx);
-			m_StatusFeedback = "新建声音事件: " + m_LoadedPath;
+			m_StatusFeedback = "New sound event: " + m_LoadedPath;
 			m_StatusIsError = false;
 		}
 
@@ -383,14 +383,14 @@ namespace World
 		{
 			out << m_Event.SerializeYaml();
 			Audio::AudioSystem::Get().RegisterSoundEvent(m_Event);
-			m_StatusFeedback = "✓ 已成功保存声效资产: " + outPath.generic_string();
+			m_StatusFeedback = "Saved sound asset: " + outPath.generic_string();
 			m_StatusIsError = false;
 			m_Dirty = false;
 			SyncCodeFromEvent();
 		}
 		else
 		{
-			m_StatusFeedback = "保存失败: 无法写入文件 " + outPath.generic_string();
+			m_StatusFeedback = "Save failed: unable to write file " + outPath.generic_string();
 			m_StatusIsError = true;
 		}
 	}
@@ -436,9 +436,9 @@ namespace World
 			}
 			Audio::AudioSystem::Get().RegisterSoundEvent(m_Event);
 			EnsureBuffersForEvent();
-			m_CodeStatusFeedback = "✓ YAML 语法验证通过，运行态已热更生效";
+			m_CodeStatusFeedback = "YAML validated; runtime hot-reloaded";
 			m_CodeStatusIsError = false;
-			m_StatusFeedback = "✓ 代码已同步到事件运行态";
+			m_StatusFeedback = "Code synchronized to runtime";
 			m_StatusIsError = false;
 			m_Dirty = true;
 		}

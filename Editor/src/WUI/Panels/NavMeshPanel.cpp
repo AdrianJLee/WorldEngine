@@ -186,16 +186,16 @@ namespace World
 					activeScene->SaveNavMesh();
 					host.MarkDocumentDirty();
 
-					// 尊重用户的视口显示设置：严禁在后台自动重烘或异步轮询完成时强制篡改用户的导航网格显示开关
+					// 尊重用户的Viewport Display设置：严禁在后台自动重烘或异步轮询完成时强制篡改用户的导航网格显示开关
 					char msgBuf[256];
 					if (newNav->GetPolygonCount() > 0)
 					{
-						std::snprintf(msgBuf, sizeof(msgBuf), "[OK] 3D 导航网格后台烘焙成功！耗时: %.2fs，多边形: %zu，顶点: %zu",
+						std::snprintf(msgBuf, sizeof(msgBuf), "[OK] 3D NavMesh baked successfully (%.2fs, %zu polys, %zu verts)",
 							elapsed, newNav->GetPolygonCount(), newNav->GetVertexCount());
 					}
 					else
 					{
-						std::snprintf(msgBuf, sizeof(msgBuf), "烘焙完成 (%.2fs) 但多边形为 0: 场景未找到符合坡度要求的静态几何体", elapsed);
+						std::snprintf(msgBuf, sizeof(msgBuf), "Bake completed (%.2fs) with 0 polygons: no walkable static geometry found", elapsed);
 					}
 					m_StatusFeedback = msgBuf;
 					host.Notify(m_StatusFeedback);
@@ -249,7 +249,7 @@ namespace World
 					m_AsyncBake.Future = NavMesh::BakeSceneAsync(*activeScene, settings);
 					m_AsyncBake.StartTime = std::chrono::high_resolution_clock::now();
 					m_AsyncBake.IsRunning = true;
-					m_StatusFeedback = "[后台自动重烘] 检测到场景静态几何变化，正在后台异步重烘...";
+					m_StatusFeedback = "[Auto Rebake] Static geometry changed; rebaking in background...";
 				}
 			}
 		}
@@ -259,7 +259,7 @@ namespace World
 
 		RenderMetricsCard(ctx, startX, curY, contentW, theme, navMesh.get());
 
-		const std::vector<std::string> tabs = { "烘焙配置", "视口显示", "空间探针" };
+		const std::vector<std::string> tabs = { "Bake Settings", "Viewport Display", "Spatial Probes" };
 		const int prevTab = m_ActiveTabIdx;
 		Wui::TabBar(ctx, Wui::HashId("navmesh.tabs"), { startX, curY, contentW, 28.0f }, tabs, m_ActiveTabIdx, theme);
 		if (m_ActiveTabIdx != prevTab)
@@ -319,17 +319,17 @@ namespace World
 		Wui::WuiColor badgeColor = theme.Success;
 		if (m_AsyncBake.IsRunning)
 		{
-			badgeText = "[后台烘焙中...] 独立线程构建 3D 体素 (60+ FPS)";
+			badgeText = "[Baking...] Building 3D voxels on worker thread";
 			badgeColor = theme.Warning;
 		}
 		else if (m_PendingAutoBake)
 		{
-			badgeText = "[变动防抖中...] 等待几何操作完成 (0.5s)";
+			badgeText = "[Debouncing...] Waiting for geometry operations to settle";
 			badgeColor = theme.Accent;
 		}
 		else if (hasPolys)
 		{
-			badgeText = AutoDynamicBake ? "[Ready] 3D 导航就绪 (后台实时自动重烘已开启)" : "[Ready] 导航网格已就绪 (Baked)";
+			badgeText = AutoDynamicBake ? "[Ready] 3D NavMesh ready (auto-rebake enabled)" : "[Ready] NavMesh ready (Baked)";
 			badgeColor = theme.Success;
 		}
 		else

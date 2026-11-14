@@ -26,11 +26,11 @@
 #include <thread>
 namespace World
 {
-	// P2 W5b:脚本热重载只按引用操作组件(完整定义在 Scene/Components.h)。
+	// Script hot reload operates on components by reference (defined in Scene/Components.h).
 	// PLUG-T3:插件管理器(定义在 World/Plugins/PluginManager.h;这里只前置声明 ——
 	// 析构在 .cpp 定义,unique_ptr 的删除器能看到完整类型)。
 	namespace Plugins { class PluginManager; }
-	// PLUG-T6:两段式热重载的结果面(定义在 World/Plugins/PluginReload.h)。
+	// Two-phase plugin hot reload result contract (defined in World/Plugins/PluginReload.h).
 	namespace Plugins { struct PluginReloadResult; }
 
 	// PROJ-3/T1:`Editor.exe` 纯启动器模式(无参数 / `--launcher`,且没有 `--project`)——
@@ -87,7 +87,7 @@ namespace World
 		void ClosePrefab();
 		bool IsEditingPrefab() const { return !m_PrefabEditLogical.empty(); }
 		const std::string& PrefabEditLogical() const { return m_PrefabEditLogical; }
-		// 实例化到当前场景(世界原点);成功时选中实例根并标脏。
+		// Instantiates prefab into current scene at origin; selects root and marks dirty on success.
 		bool InstantiatePrefabAsset(const std::string& logicalPath, std::string* message = nullptr);
 		// ---- P4-U13d:把选中实体的子树导出成 .wprefab 资产(创建/覆盖二合一)----
 		// 逻辑路径相对内容根;缺 .wprefab 自动补;overwrite=false 且目标已存在 = false + 可读原因
@@ -124,7 +124,7 @@ namespace World
 		void GenerateLuaStubsAction();
 		void CloseAction();
 		void DuplicateSelectedEntity();
-		// 请求切换渲染后端;在下一帧 OnUpdate 开头(渲染前)安全重建 GPU 资源。
+		// Requests RHI backend switch; rebuilds GPU resources safely at start of next frame.
 		void ApplyRendererChange(const std::string& name);
 		// PROJ-1/T1:打开另一个项目 = 重启编辑器进程到该项目根(不做同进程热切换)。
 		// 复用渲染后端重启那套 CreateProcessW + 环境块 + ShellExecuteW 兜底;子进程拿到
@@ -580,20 +580,20 @@ namespace World
 		Rhi::Handle<Rhi::Texture> m_IconSimulate, m_IconSimulateStop;
 		Rhi::Handle<Rhi::Texture> m_IconSimulatePause, m_IconSimulateContinue;
 
-		bool m_ShowCookingProgress = false;    // 是否显示打包弹窗
-		std::atomic<bool> m_CookingFinished = false; // 打包是否完成
+		bool m_ShowCookingProgress = false;    // Whether cooking progress modal is visible
+		std::atomic<bool> m_CookingFinished = false; // Cooking completion flag
 		std::thread m_CookingThread;
 		// Published by m_CookingFinished; the UI reads these only after completion.
 		bool m_CookingSucceeded = false;
 		std::string m_CookingError;
 
-		// 未保存确认与错误提示
+		// Unsaved changes confirmation and error notices
 		std::function<void()> m_PendingAction;
 		bool m_ShowUnsavedModal = false;
 		bool m_ShowErrorModal = false;
 		std::string m_ErrorText;
 
-		// Gizmo 拖动前后快照，仅用于标脏（不做撤销）。
+		// Gizmo drag snapshot used for marking document dirty.
 		bool m_GizmoDragging = false;
 		TransformComponent m_GizmoDragBefore;
 
@@ -613,7 +613,7 @@ namespace World
 		bool m_LauncherMode = false;
 		// `[launcher] closed; exiting` 只写一次(退出按钮与窗口关闭事件可能同时到达)。
 		bool m_LauncherExitLogged = false;
-		// 启动器可见性(OnAttach 决策;DismissProjectLauncher 关掉)。
+		// Launcher modal visibility (dismissed via DismissProjectLauncher).
 		bool m_ShowProjectLauncher = false;
 		// "自动打开上次项目一次":OnAttach 定,第一帧 OnUpdate 执行 RelaunchWithProject
 		// (重启后的进程带 --project ⇒ 不会再触发,天然不循环)。
@@ -621,7 +621,7 @@ namespace World
 		std::filesystem::path m_PendingAutoOpenProject;
 		// AI 控制通道(默认关闭;EditorApp 解析 --ai-control=<port> 后开启)。
 		std::unique_ptr<Editor::AiControlServer> m_AiServer;
-		// 命令分发:在主线程帧内执行,结果/错误以文本返回给控制通道。
+		// Command dispatch: executes on main thread, returning text output or error.
 		bool ExecuteAiCommand(const std::string& cmd, const std::map<std::string, std::string>& args,
 			std::string& result, std::string& error);
 		void EnsureAiCommandsRegistered();

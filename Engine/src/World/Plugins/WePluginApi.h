@@ -1,7 +1,7 @@
 #pragma once
 
 // ============================================================================
-// WorldEngine 插件 ABI(v1)—— 公共接口的唯一事实源。
+// WorldEngine Plugin ABI (v1) - Single source of truth for plugin interfaces.
 //
 // 纪律(与 World/Modules/WeModule.h 同一套,但**版本号独立**):
 //   * 只含 C 类型与函数指针:不跨边界传 STL / 原始 C++ 对象;
@@ -52,13 +52,13 @@ namespace World
 
 namespace World::Plugins
 {
-	// 插件 ABI 版本(独立于 Game 模块的 WE_MODULE_ABI_VERSION)。
+	// Plugin ABI version (independent from WE_MODULE_ABI_VERSION).
 	constexpr uint32_t WE_PLUGIN_ABI_VERSION = 1;
 
-	// 导出入口符号名(清单 `entry:` 可覆盖;默认即此名)。
+	// Export entry symbol name (default query function).
 	constexpr const char* WE_PLUGIN_QUERY_SYMBOL = "WePluginQuery";
 
-	// 宿主日志等级(WeHostApi::Log 的 level 取值)。
+	// Host log severity level (WeHostApi::Log).
 	enum WePluginLogLevel : int
 	{
 		WePluginLogInfo = 0,
@@ -97,12 +97,12 @@ namespace World::Plugins
 		uint32_t StructSize = sizeof(WeAssetTypeDesc);
 		uint32_t AbiVersion = WE_PLUGIN_ABI_VERSION;
 
-		const char* Id = nullptr;         // 稳定 id(必需;空 = 拒绝注册)
-		const char* Label = nullptr;      // 内联显示名(可空 = Id)
-		const char* Term = nullptr;       // 术语/别名(可空 = Label)
-		const char* Extension = nullptr;  // 默认扩展名(".whello";可空 = 无)
-		uint64_t Icon = 0;                // 图标纹理 id(0 = 无图标)
-		int32_t SortOrder = 100;          // 菜单排序(与 AssetTypeDesc::SortOrder 同口径)
+		const char* Id = nullptr;         // Stable identifier (required)
+		const char* Label = nullptr;      // Display label (optional; defaults to Id)
+		const char* Term = nullptr;       // Term/alias (optional; defaults to Label)
+		const char* Extension = nullptr;  // File extension (e.g. ".wasset"; optional)
+		uint64_t Icon = 0;                // Icon texture ID (0 = none)
+		int32_t SortOrder = 100;          // Menu sorting order
 		int32_t IsFolder = 0;             // 非 0 = 文件夹语义
 		WeAssetTypeCreateFn Create = nullptr;  // 可空 = 只声明类型、不能"新建"
 		void* UserData = nullptr;         // 只回传给 Create
@@ -438,18 +438,18 @@ namespace World::Plugins
 		bool (*UnregisterScriptFunction)(void* userData, const char* name) = nullptr;
 	};
 
-	// 插件描述 + 生命周期回调 + 导出表。
+	// Plugin description, lifecycle callbacks, and exports table.
 	struct WePlugin
 	{
 		uint32_t StructSize = sizeof(WePlugin);
 		uint32_t AbiVersion = WE_PLUGIN_ABI_VERSION;
 
-		// 身份(必须与清单 `id` 一致;宿主以清单为准,不一致 = 拒绝加载)。
+		// Plugin identity (must match manifest id).
 		const char* Id = nullptr;
 		const char* Name = nullptr;
-		const char* Version = nullptr;          // "1.0.0"(semver,仅诊断/依赖用)
-		const char* Publisher = nullptr;        // 预留(不强制)
-		const char* MinEngineVersion = nullptr; // 预留(与清单 `engine:` 比对)
+		const char* Version = nullptr;          // "1.0.0" (semver for diagnostics/dependencies)
+		const char* Publisher = nullptr;        // Publisher (reserved)
+		const char* MinEngineVersion = nullptr; // Minimum required engine version
 
 		// 能力 id 列表(null 结尾的字符串数组;与清单 `provides:` 比对,缺声明 = 警告)。
 		const char* const* Provides = nullptr;

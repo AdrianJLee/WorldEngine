@@ -55,21 +55,19 @@ namespace World
 	class PrefabPanel;
 	namespace Plugins { class PluginManager; }
 
-	// 编辑器外壳:停靠布局、菜单栏、模态与面板注册表。业务面板已组件化到
-	// Panels/ 目录,外壳只负责驱动它们渲染并通过 PanelHost / ViewportHost 供给能力。
+	// Editor shell: docking layout, menu bar, modals, and panel registry.
+	// Functional panels reside in Panels/; the shell drives rendering and host capabilities.
 	class EditorShell : public ViewportHost
 	{
 	public:
-		// PROJ-3/T1:launcherMode = 纯启动器模式 —— 窗口只画一页"项目启动器":
-		// 不读/不写停靠布局存档(local/wui-layout.json),不恢复上次的独立窗口,
-		// 也不画菜单栏 / 挂靠栏 / 停靠区 / 状态栏(渲染分支见 OnRender)。
+		// Launcher mode: renders project launcher page without docking layout or menus.
 		explicit EditorShell(EditorLayer& editor, bool launcherMode = false);
 		~EditorShell();
 		void OnRender(Wui::WuiContext& ctx);
-		// 退出前释放独立窗口(释放其呈现目标/OS 窗口,必须在 RHI 设备销毁前调用)。
+		// Releases floating windows before shutdown; must be called before RHI destruction.
 		void ReleaseIndependentWindows();
 		// ---- AI 控制通道(与 Window 菜单 / 内容浏览器同一条开关路径)----
-		// 打开/关闭面板(独立窗口复用已隐藏窗口;材质面板按需创建实例)。
+		// Opens or closes a panel; reuses hidden windows where applicable.
 		bool AiTogglePanel(const std::string& panel);
 		// P3-1②:脚本化的"分离 / 挂回"(只对声明为独立窗口形态的面板有意义)。
 		// 内部复用既有 OpenIndependentPanel / AttachIndependentWindowToSlot 一对路径:
@@ -77,22 +75,22 @@ namespace World
 		// 已处于目标状态时幂等,可读结果写进 message(供脚本直接断言)。
 		bool AiDetachPanel(const std::string& panel, std::string* message);
 		bool AiAttachPanel(const std::string& panel, std::string* message);
-		// 抓一张独立窗口的合成画面(下一帧写盘)。
+		// Captures a composited floating window frame.
 		bool AiRequestFloatCapture(const std::string& panel, const std::string& path);
-		// 抓一张材质面板的预览纹理(下一帧写盘;RHI 读回,双后端有效)。
+		// Captures preview texture buffer from material panel.
 		bool AiRequestPreviewCapture(const std::string& panel, const std::string& path);
-		// 调整独立窗口尺寸(等价于用户拖动窗口边框)。
+		// Resizes an independent window.
 		bool AiResizeWindow(const std::string& panel, float width, float height);
-		// 面板/窗口/材质面板状态(JSON 文本,供 state.dump)。
+		// Returns panel and window state JSON dump.
 		std::string AiDescribeState() const;
-		// 当前停靠布局(JSON 文本,供 ui.layout.get)。
+		// Returns current docking layout JSON text.
 		std::string AiLayoutJson() const { return m_Layout.Serialize(); }
 		// U26:窗口几何(物理像素客户区原点 + 尺寸),按**无障碍 window 键**寻址 ——
 		// 跨窗口脚本要把 a11y 矩形(设计单位)换算成屏幕物理像素,必须先知道目标窗口
 		// 客户区的屏幕原点;让脚本自己 EnumWindows 猜窗口角色(主窗口/浮窗/GLFW 消息窗/
 		// 驱动的 pbuffer 窗口)在实测里错过一次,这里由引擎直接给出权威答案(供 ui.windows)。
 		std::string AiWindowRectsJson() const;
-		// 渲染后端切换后重建全部可见独立窗口(位置/尺寸/面板归属保留)。
+		// Rebuilds all visible floating windows after RHI backend switch.
 		void RecreateIndependentWindows();
 		Wui::WuiRect ViewportRect() const { return m_ViewportRect; }
 
@@ -107,7 +105,7 @@ namespace World
 		CommandHistory& GetCommandHistory() override;
 		SelectionFilter& GetSelectionFilter() override;
 		void PushCommand(std::unique_ptr<IEditorCommand> cmd) override;
-		// 面板排队"打开这个文档",在帧边界真正执行(见 EditorShell::OpenScene 的说明)。
+		// Enqueues document open request to be executed at frame boundary.
 		std::filesystem::path m_PendingOpenDocument;
 		Wui::WuiTheme& Theme() override { return m_Theme; }
 
@@ -125,13 +123,13 @@ namespace World
 		uint64_t GetIconId(int index) const override;
 		uint32_t TextureEpoch() const override;
 		uint64_t GetSceneTextureId() const override;
-		// 相机可视化:预览小窗(PiP)的纹理/开关/标签。
+		// Camera visualization: PiP preview texture and toggles.
 		uint64_t GetCameraPreviewTextureId() const override;
 		bool IsCameraPreviewEnabled() const override;
 		void ToggleCameraPreview() override;
 		std::string CameraPreviewLabel() const override;
 		// ---- 独立窗口(与停靠面板不同的组件)----
-		// 计数/索引均按"窗口"而不是"面板":一个窗口可承载多个面板(标签栏)。
+		// Counts and indexing are tracked per window (each window may host multiple tabbed panels).
 		size_t IndependentWindowCount() const override;
 		std::string IndependentWindowPanel(size_t index) const override;
 		std::string IndependentWindowLabel(size_t index) const override;
@@ -168,7 +166,7 @@ namespace World
 		bool RevealAsset(const std::string& path);
 		void EnsureTilemapPanelFromId(const std::string& panelId);
 		TilemapEditorPanel* FindTilemapPanel(const std::string& logicalPath);
-		// 动态材质面板(每个材质一个 "material:<path>" 面板):从布局存档恢复时按 id 建实例。
+		// Dynamic material panels (material:<path>) instantiated on restore.
 		void EnsureMaterialPanelFromId(const std::string& panelId);
 		// P1b D5:动态模型预览面板("model:<逻辑路径>")从布局存档恢复时按 id 建实例。
 		void EnsureModelPanelFromId(const std::string& panelId);
@@ -196,8 +194,8 @@ namespace World
 		bool PluginRestartPending(const std::string& id) const;
 		// 本次启动加载该插件失败的可读原因(空 = 没有失败记录;面板/`plugin.info` 与拒绝诊断并列)。
 		std::string PluginLoadError(const std::string& id) const;
-		// 启用/禁用**引擎插件**(写 `local/plugins.json`,下次启动生效)。
-		// 项目插件(随项目加载)返回 false + 可读理由;找不到 id 同样 false + 理由。
+		// Enables or disables an engine plugin (persisted in local/plugins.json).
+		// Project plugins load per-project; returns false if id is not found.
 		bool SetPluginEnabled(const std::string& id, bool enabled, std::string* message = nullptr);
 		// ---- PLUG-T3b:插件贡献的编辑器命令 / 面板 ----
 		// 编辑器侧的插件扩展宿主(命令注册表 + 面板注册表;由 EditorLayer 在插件加载前
@@ -753,23 +751,22 @@ namespace World
 		// 预览若跟停靠区一起画就会被它挡住(用户看不到"会落到哪")。
 		Wui::WuiRect m_DropPreviewRect;
 		bool m_DropPreviewActive = false;
-		// 标签 × 的关闭请求:渲染遍历期间不能动停靠树(关闭组内最后一个标签会让该组
-		// 塌缩,调用方持有的 children 引用随即失效)——统一在遍历结束后执行。
+		// Tab close requests: executed after traversal to prevent invalidating tree node references.
 		std::vector<Wui::PanelId> m_PendingPanelCloses;
 		// W9-2 修复:面板渲染中途请求打开脚本编辑器(内容浏览器双击/Scripts 按钮)——
 		// 建新窗口(新 Vulkan 交换链)+附加标签不能在帧内做,统一推迟到下一帧开头。
 		std::vector<std::string> m_PendingScriptOpen;
-		// 已附加到主窗口的独立窗口(标签切换关系):"" = 主界面。
+		// Attached floating window tracking ("" = main view).
 		std::vector<std::string> m_AttachedPanels;
 		std::string m_ActiveWindowTag;
 		// W9-2:上一帧结束时的"WUI 有文本焦点"快照(见 TextFocusLatched)。
 		bool m_TextFocusLatched = false;
-		// 附加标签的拖动状态:按下 / 正在拖 / 按下位置。
+		// Attached tab drag state: pressed, dragging, and start position.
 		std::string m_AttachTagPress;
 		std::string m_AttachTagDrag;
 		glm::vec2 m_AttachTagPressPos { 0, 0 };
-		int m_AttachCooldownFrames = 0; // 挂靠后短暂抑制"拖出",避免同一次拖拽再次浮出
-		std::string m_TabDragPanel;     // 本次拖拽真正起手于哪个标签页(tab 按下)
+		int m_AttachCooldownFrames = 0; // Cooldown to prevent accidental detach after attaching
+		std::string m_TabDragPanel;     // Tab panel identifier where drag started
 		// P4-UX9:拖动独立窗口 = 预置位置 + 系统移动循环(SC_MOVE) + 落点判定,见实现注释。
 		void PerformIndependentWindowDrag(const std::string& panel);
 		// ---- P4-UX10:启动恢复上次开着的独立窗口 ----
@@ -813,15 +810,15 @@ namespace World
 		std::unordered_map<std::string, Wui::WuiRect> m_LastFloatScreenRects;
 
 		// 面板拖拽/浮动状态。
-		std::string m_DragPanel;            // 本帧拖拽中的面板(来自 payload "panel:")
-		glm::vec2 m_LastDragPos { 0, 0 };   // 拖拽结束位置(浮动窗口落点)
-		std::string m_MovingFloat;          // 正在移动的浮动面板
+		std::string m_DragPanel;            // Panel currently being dragged
+		glm::vec2 m_LastDragPos { 0, 0 };   // Last drag position (drop target location)
+		std::string m_MovingFloat;          // Floating panel currently being moved
 		glm::vec2 m_FloatGrabOffset { 0, 0 };
-		std::string m_FloatResize;          // 正在缩放的浮动面板
+		std::string m_FloatResize;          // Floating panel currently being resized
 		glm::vec2 m_FloatResizeStart { 0, 0 };
 		Wui::WuiRect m_FloatResizeRect;
 		std::string m_FloatChangeBefore;    // 浮动移动/缩放前的布局快照(操作日志)
-		std::string m_BringFloatFront;      // 本帧请求置顶的浮动面板(下一帧生效)
+		std::string m_BringFloatFront;      // Floating panel requested to be brought to front
 		std::vector<std::unique_ptr<FloatWindowHost>> m_FloatHosts;
 
 		// ---- P3-1①:面板拖拽状态归零(唯一出口)----
@@ -839,7 +836,7 @@ namespace World
 		// 停靠形态 = docked / floating(主窗口内临时浮动)/ hidden。
 		const char* PanelStateLabel(const std::string& panel) const;
 
-		// 菜单栏(保留模式树)。
+		// Menu bar widget tree.
 		std::shared_ptr<Wui::WuiBox> m_MenuBar;
 		std::shared_ptr<Wui::WuiButton> m_FileButton;
 		std::shared_ptr<Wui::WuiButton> m_EditButton;
@@ -868,11 +865,11 @@ namespace World
 			bool HasChildren = false;
 		};
 		bool m_ImportModalOpen = false;
-		std::filesystem::path m_ImportTreeRoot;   // 当前内容根(World::Paths::AssetRoot()),打开模态时写入
-		std::filesystem::path m_ImportSourcePath; // 已选好的源文件(来自 File ▸ Import glTF...)
-		std::filesystem::path m_ImportDestDir;    // 选中目录(默认 = 打开时的内容浏览器当前文件夹)
-		std::string m_ImportStatus;               // 状态行附加文本(成功/失败的可读信息)
-		std::set<std::filesystem::path> m_ImportTreeOpen; // 模态自己的树展开集合
+		std::filesystem::path m_ImportTreeRoot;   // Current asset content root
+		std::filesystem::path m_ImportSourcePath; // Selected source file path for import
+		std::filesystem::path m_ImportDestDir;    // Destination directory in project assets
+		std::string m_ImportStatus;               // Status message text
+		std::set<std::filesystem::path> m_ImportTreeOpen; // Directory tree expansion state
 		std::vector<ImportTreeRow> m_ImportTree;
 		float m_ImportTreeScroll = 0.0f;
 	};

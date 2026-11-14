@@ -499,7 +499,7 @@ namespace World
 			}
 		}
 		// P4-U11:源与设置的解析**必须先于**"加载失败就返回"—— 旧版本(v4 及更早)资产读不出来时
-		// 面板仍然要能显示导入源并提供"重新导入"(否则用户的老资产没有任何恢复入口)。
+		// 面板仍然要能显示导入源并提供"Reimport"(否则用户的老资产没有任何恢复入口)。
 		ResolveSource();
 		RefreshSyncState();
 		if (!m_Mesh)
@@ -611,7 +611,7 @@ namespace World
 		{
 			m_SyncDetail = Wui::Tr("panel.model.sync.source_missing",
 				"Source file not found (same name .gltf/.glb in the same folder)");
-			return;   // 没有源 = 无法重导,但也谈不上"过时"
+			return;   // 没有源 = 无法重导,但也谈不上"Outdated"
 		}
 		const AssetFingerprint fingerprint = FingerprintAsset(m_SourceLogical, nullptr);
 		if (fingerprint.FromContent && fingerprint.Value != m_Data.Meta.SourceFingerprint)
@@ -632,7 +632,7 @@ namespace World
 		}
 		if (m_SettingsDirty)
 		{
-			// 面板里改了设置但还没重新导入:顶部提示 + 重导按钮标星(P4-U11 起设置只随重导落地)。
+			// 面板里改了设置但还没Reimport:顶部提示 + 重导按钮标星(P4-U11 起设置只随重导落地)。
 			m_NeedsReimport = true;
 			m_SyncDetail = Wui::Tr("panel.model.sync.settings_edited", "Import settings edited — reimport to apply");
 			return;
@@ -949,7 +949,7 @@ namespace World
 		if (!activeMesh && !(m_DataValid && !m_Data.Nodes.empty()))
 			return 0;
 		// 必须在取命令缓冲**之前**创建资源:命令缓冲是 EnsureGpuResources 建的,
-		// 先判断 !command 会永远早退(实测:模型预览一直显示"预览不可用")。
+		// 先判断 !command 会永远早退(实测:模型预览一直显示"Preview unavailable")。
 		EnsureGpuResources();
 		// P4-UX16b:本帧槽位专属的命令缓冲(见头文件:单缓冲会在上一帧还没跑完时重录)。
 		Rhi::Handle<Rhi::CommandBuffer>& command =
@@ -988,7 +988,7 @@ namespace World
 		Renderer3D::BeginScene(viewProjection, command);
 		// set0(相机 + 灯光 + 阴影贴图)必须登记给 Renderer3D:它在**管线绑定之后**才真正
 		// 执行 vkCmdBindDescriptorSets(见 Renderer3D::BindPipelineForCurrentPass 的说明);
-		// 只在命令缓冲上直绑(set 索引 0)在 Vulkan 下会被丢,表现为"预览什么都没有"。
+		// 只在命令缓冲上直绑(set 索引 0)在 Vulkan 下会被丢,表现为"No preview available"。
 		Renderer3D::SetGlobalDescriptorSet(m_PreviewCameraSet);
 		Renderer3D::BindPipelineForCurrentPass();
 
@@ -1057,7 +1057,7 @@ namespace World
 							(slot >= 0 && static_cast<size_t>(slot) < materialSlots.size())
 								? materialSlots[static_cast<size_t>(slot)] : std::string("(unknown)");
 						WLD_CORE_WARN("[model] preview skips transparent skinned submesh in '{0}' (材质 '{1}'):"
-							"蒙皮管线暂不支持透明材质", m_LogicalPath, materialPath);
+							"Skinned mesh pipeline does not support transparent materials", m_LogicalPath, materialPath);
 					}
 					++drawIndex;
 					return;

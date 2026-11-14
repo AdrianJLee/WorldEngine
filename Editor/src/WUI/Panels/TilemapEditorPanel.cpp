@@ -25,7 +25,7 @@ namespace World
 	{
 		std::replace(m_LogicalPath.begin(), m_LogicalPath.end(), '\\', '/');
 		m_PanelId = "tilemap:" + m_LogicalPath;
-		m_PanelTitle = "瓦片地图: " + std::filesystem::path(m_LogicalPath).filename().string();
+		m_PanelTitle = "Tilemap: " + std::filesystem::path(m_LogicalPath).filename().string();
 		Reload();
 	}
 
@@ -102,7 +102,7 @@ namespace World
 		m_Tilemap = Tilemap::LoadFromFile(phys.string());
 		if (!m_Tilemap)
 		{
-			m_StatusFeedback = "无法载入瓦片地图: " + m_LogicalPath;
+			m_StatusFeedback = "无法载入Tilemap: " + m_LogicalPath;
 			if (message) *message = m_StatusFeedback;
 			return false;
 		}
@@ -126,8 +126,8 @@ namespace World
 		}
 		m_HasRectStart = false;
 		m_Dirty = false;
-		m_StatusFeedback = "就绪: 已载入 " + std::to_string(m_Tilemap->GetWidth()) + "x"
-			+ std::to_string(m_Tilemap->GetHeight()) + " 瓦片地图";
+		m_StatusFeedback = "Ready: Loaded " + std::to_string(m_Tilemap->GetWidth()) + "x"
+			+ std::to_string(m_Tilemap->GetHeight()) + " tilemap";
 		if (message) *message = m_StatusFeedback;
 		return true;
 	}
@@ -136,7 +136,7 @@ namespace World
 	{
 		if (!m_Tilemap)
 		{
-			m_StatusFeedback = "无可用瓦片地图数据保存";
+			m_StatusFeedback = "No tilemap data available to save";
 			if (message) *message = m_StatusFeedback;
 			return false;
 		}
@@ -154,14 +154,14 @@ namespace World
 		const auto phys = ResolvePhysicalPath();
 		if (!m_Tilemap->SaveToFile(phys.string()))
 		{
-			m_StatusFeedback = "保存失败: " + phys.string();
+			m_StatusFeedback = "Save failed: " + phys.string();
 			if (message) *message = m_StatusFeedback;
 			return false;
 		}
 
 		Tilemap::ClearCache();
 		m_Dirty = false;
-		m_StatusFeedback = "瓦片地图已保存: " + m_LogicalPath;
+		m_StatusFeedback = "Tilemap saved: " + m_LogicalPath;
 		if (message) *message = m_StatusFeedback;
 		return true;
 	}
@@ -247,7 +247,7 @@ namespace World
 		auto rt = RuleTile::LoadFromFile(phys.string());
 		if (!rt)
 		{
-			m_StatusFeedback = "无法载入规则瓦片资产: " + normalized;
+			m_StatusFeedback = "Failed to load rule tile asset: " + normalized;
 			if (message) *message = m_StatusFeedback;
 			return false;
 		}
@@ -296,7 +296,7 @@ namespace World
 			m_Dirty = true;
 		}
 
-		m_StatusFeedback = "已绑定规则瓦片资产: " + std::filesystem::path(normalized).filename().string();
+		m_StatusFeedback = "Bound rule tile asset: " + std::filesystem::path(normalized).filename().string();
 		if (message) *message = m_StatusFeedback;
 		return true;
 	}
@@ -339,7 +339,7 @@ namespace World
 		m_Tilemap->Clear();
 		m_HasRectStart = false;
 		m_Dirty = true;
-		m_StatusFeedback = "已清空全部瓦片与碰撞层";
+		m_StatusFeedback = "Cleared all tiles and collision layers";
 	}
 
 	void TilemapEditorPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host)
@@ -359,7 +359,7 @@ namespace World
 		// 1. Top Bar: Header, logical path, Save button, and Instantiate in Scene button
 		const Wui::WuiRect topBar { rect.X + 8.0f, curY, rect.W - 16.0f, 32.0f };
 		Wui::BarSurface(ctx, topBar, theme.PanelHeader, theme.Border);
-		Wui::Label(ctx, { topBar.X + 10.0f, topBar.Y + 7.0f }, "2D 瓦片地图工作台 (Tilemap & Palette Workstation)", theme.Accent, 13.5f);
+		Wui::Label(ctx, { topBar.X + 10.0f, topBar.Y + 7.0f }, "2D tilemap工作台 (Tilemap & Palette Workstation)", theme.Accent, 13.5f);
 
 		std::string pathText = "资产: " + m_LogicalPath;
 		Wui::Label(ctx, { topBar.X + 350.0f, topBar.Y + 8.0f }, pathText, theme.TextMuted, 11.0f);

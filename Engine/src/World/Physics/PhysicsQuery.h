@@ -35,42 +35,42 @@ namespace World::Physics
 	class WLD_API PhysicsQuerySystem
 	{
 	public:
-		// 根据通道名获取碰撞掩码 (若未找到则返回 0xFFFFFFFF)
+		// Returns collision mask by channel name (defaults to 0xFFFFFFFF if not found).
 		static uint32_t GetChannelMask(std::string_view channelName);
 
-		// 射线检测: 从 origin 出发沿 direction 探测最大 maxDistance
+		// Raycast query from origin along direction up to maxDistance.
 		static RaycastHit Raycast(Scene& scene, const glm::vec3& origin, const glm::vec3& direction,
 		                          float maxDistance = 1000.0f, uint32_t layerMask = 0xFFFFFFFF);
 
-		// 按通道进行射线检测
+		// Raycast query filtered by collision channel.
 		static RaycastHit RaycastChannel(Scene& scene, const glm::vec3& origin, const glm::vec3& direction,
 		                                 std::string_view channelName, float maxDistance = 1000.0f);
 
-		// 按 Trace 追踪通道进行三态射线检测 (若阻挡则返回最近 Hit, 穿透/忽略则继续穿过)
+		// Trace query by Trace channel (returns closest blocking hit, skips overlaps/ignores).
 		static TraceHit RaycastTrace(Scene& scene, const glm::vec3& origin, const glm::vec3& direction,
 		                             std::string_view traceChannel, float maxDistance = 1000.0f);
 
-		// 2D 射线检测别名: 强制在 XY 平面 (忽略 Z 轴)
+		// 2D Raycast alias restricted to XY plane (Z axis ignored).
 		static RaycastHit Raycast2D(Scene& scene, const glm::vec2& origin, const glm::vec2& direction,
 		                            float maxDistance = 1000.0f, uint32_t layerMask = 0xFFFFFFFF);
 
-		// 球体 / 圆形扫掠
+		// Sphere and circle sweep query.
 		static ShapeCastHit SphereCast(Scene& scene, const glm::vec3& origin, float radius,
 		                               const glm::vec3& direction, float maxDistance = 1000.0f, uint32_t layerMask = 0xFFFFFFFF);
 
-		// 胶囊体扫掠 (3D 胶囊 / 2D 胶囊)
+		// Capsule sweep query (3D and 2D capsules).
 		static ShapeCastHit CapsuleCast(Scene& scene, const glm::vec3& origin, float radius, float halfHeight,
 		                                const glm::vec3& direction, float maxDistance = 1000.0f, uint32_t layerMask = 0xFFFFFFFF);
 
-		// 轴对齐盒体扫掠
+		// Box sweep query.
 		static ShapeCastHit BoxCast(Scene& scene, const glm::vec3& origin, const glm::vec3& halfExtents,
 		                            const glm::vec3& direction, float maxDistance = 1000.0f, uint32_t layerMask = 0xFFFFFFFF);
 
-		// 区域重叠检测: 球体 / 圆形
+		// Overlap query: sphere and circle.
 		static std::vector<entt::entity> OverlapSphere(Scene& scene, const glm::vec3& center, float radius,
 		                                               uint32_t layerMask = 0xFFFFFFFF);
 
-		// 区域重叠检测: 盒体
+		// Overlap query: box.
 		static std::vector<entt::entity> OverlapBox(Scene& scene, const glm::vec3& center, const glm::vec3& halfExtents,
 		                                            uint32_t layerMask = 0xFFFFFFFF);
 
@@ -81,7 +81,7 @@ namespace World::Physics
 			bool Collided { false };
 		};
 
-		// 2D 角色物理滑动控制器 (kinematic move_and_slide controller)
+		// 2D kinematic character sliding controller (move_and_slide).
 		static MoveAndSlide2DResult MoveAndSlide2D(Scene& scene, entt::entity entity, const glm::vec2& velocity, float dt);
 	};
 }

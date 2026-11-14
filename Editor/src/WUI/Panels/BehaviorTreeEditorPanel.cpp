@@ -149,12 +149,12 @@ namespace World
 	{
 		switch (kind)
 		{
-		case BTNodeKind::Selector: return "Selector (选择器)";
-		case BTNodeKind::Sequence: return "Sequence (顺序器)";
-		case BTNodeKind::Condition: return "Condition (条件谓词)";
-		case BTNodeKind::Action: return "Action (动作节点)";
-		case BTNodeKind::Decorator: return "Decorator (装饰器)";
-		case BTNodeKind::Parallel: return "Parallel (并行器)";
+		case BTNodeKind::Selector: return "Selector";
+		case BTNodeKind::Sequence: return "Sequence";
+		case BTNodeKind::Condition: return "Condition";
+		case BTNodeKind::Action: return "Action";
+		case BTNodeKind::Decorator: return "Decorator";
+		case BTNodeKind::Parallel: return "Parallel";
 		default: return "Unknown";
 		}
 	}
@@ -204,11 +204,11 @@ namespace World
 		m_Dirty = false;
 
 		// 纯净极简的初始根节点
-		m_Nodes.push_back({ 1, 0, BTNodeKind::Selector, "Root Selector", "行为树根选择器", "", "", 0.0f, "" });
+		m_Nodes.push_back({ 1, 0, BTNodeKind::Selector, "Root Selector", "Root Selector", "", "", 0.0f, "" });
 
 		m_NextNodeId = 2;
 		m_SelectedNodeId = 1;
-		m_StatusFeedback = "已初始化空白行为树 (Clean Behavior Tree Ready)";
+		m_StatusFeedback = "Clean Behavior Tree initialized";
 	}
 
 	std::filesystem::path BehaviorTreeEditorPanel::ResolvePhysicalPath(const std::string& logicalPath) const
@@ -315,7 +315,7 @@ namespace World
 			m_LogicalPath = "assets/ai/new_blackboard.wbb";
 			m_AssetName = "new_blackboard";
 			m_Dirty = true;
-			m_StatusFeedback = "新建独立黑板资产 (New Blackboard Asset Created)";
+			m_StatusFeedback = "New Blackboard Asset created";
 			return;
 		}
 		if (m_Mode == EditorMode::EQSQuery)
@@ -325,7 +325,7 @@ namespace World
 			m_EQSAsset = EQS::EQSAsset();
 			m_EQSAsset.Name = "new_eqs_query";
 			m_Dirty = true;
-			m_StatusFeedback = "新建独立 EQS 空间决策资产 (New EQS Asset Created)";
+			m_StatusFeedback = "New EQS Asset created";
 			return;
 		}
 
@@ -337,7 +337,7 @@ namespace World
 		m_LogicalPath = "assets/ai/new_behavior_tree.wbt";
 		m_AssetName = "new_behavior_tree";
 		m_Dirty = true;
-		m_StatusFeedback = "新建空白行为树资产 (New Empty Behavior Tree Created)";
+		m_StatusFeedback = "New empty Behavior Tree created";
 	}
 
 	bool BehaviorTreeEditorPanel::LoadAsset(const std::string& logicalPath)
@@ -361,12 +361,12 @@ namespace World
 				m_EQSAsset.GeneratorDesc.Radius = 20.0f;
 				m_EQSAsset.GeneratorDesc.Spacing = 2.0f;
 				m_Dirty = true;
-				m_StatusFeedback = "新建独立 EQS 空间决策资产: " + normalized;
+				m_StatusFeedback = "New EQS Asset: " + normalized;
 			}
 			else
 			{
 				m_Dirty = false;
-				m_StatusFeedback = "已载入独立 EQS 资产 (.weqs): " + m_LogicalPath;
+				m_StatusFeedback = "Loaded EQS Asset (.weqs): " + m_LogicalPath;
 			}
 
 			g_EQSPreviewState.PipelineTests.clear();
@@ -422,7 +422,7 @@ namespace World
 					{ "Value", "Float", "0.0" }
 				};
 				m_Dirty = true;
-				m_StatusFeedback = "新建独立黑板资产: " + normalized;
+				m_StatusFeedback = "New Blackboard Asset: " + normalized;
 				return true;
 			}
 
@@ -455,7 +455,7 @@ namespace World
 			}
 
 			m_Dirty = false;
-			m_StatusFeedback = "已载入独立黑板资产 (.wbb): " + m_LogicalPath;
+			m_StatusFeedback = "Loaded Blackboard Asset (.wbb): " + m_LogicalPath;
 			return true;
 		}
 
@@ -470,7 +470,7 @@ namespace World
 			m_LogicalPath = normalized;
 			m_AssetName = physical.stem().string();
 			m_Dirty = true;
-			m_StatusFeedback = "资产未就绪或无法读取: " + normalized + " (已切换为默认模板)";
+			m_StatusFeedback = "Asset not ready or unreadable: " + normalized + " (Switched to default template)";
 			return true;
 		}
 
@@ -525,7 +525,7 @@ namespace World
 		}
 
 		m_Dirty = false;
-		m_StatusFeedback = "已载入行为树资产 (.wbt): " + m_LogicalPath;
+		m_StatusFeedback = "Loaded Behavior Tree (.wbt): " + m_LogicalPath;
 
 		m_NextNodeId = 1;
 		for (const auto& node : m_Nodes)
@@ -559,11 +559,11 @@ namespace World
 			std::string error;
 			if (!m_BlackboardAsset.SaveToFile(physical.string(), &error))
 			{
-				m_StatusFeedback = "保存黑板资产失败: " + error;
+				m_StatusFeedback = "Failed to save blackboard asset: " + error;
 				return false;
 			}
 			m_Dirty = false;
-			m_StatusFeedback = "黑板资产保存成功 (.wbb): " + m_LogicalPath;
+			m_StatusFeedback = "Blackboard asset saved successfully (.wbb): " + m_LogicalPath;
 			return true;
 		}
 		if (m_Mode == EditorMode::EQSQuery)

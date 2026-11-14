@@ -27,7 +27,7 @@ namespace World
 	void PCGEditorPanel::RefreshAssetCaches()
 	{
 		m_CachedMeshOptions.clear();
-		m_CachedMeshOptions.push_back("(无模型 / None)");
+		m_CachedMeshOptions.push_back("(No Model)");
 		auto addMesh = [this](const std::string& p) {
 			if (p.empty()) return;
 			for (const auto& ex : m_CachedMeshOptions) { if (ex == p) return; }
@@ -45,7 +45,7 @@ namespace World
 		addMesh("engine/models/debris_shard.wmodel");
 
 		m_CachedMaterialOptions.clear();
-		m_CachedMaterialOptions.push_back("(默认材质 / Default Material)");
+		m_CachedMaterialOptions.push_back("(Default Material)");
 		auto addMat = [this](const std::string& p) {
 			if (p.empty()) return;
 			for (const auto& ex : m_CachedMaterialOptions) { if (ex == p) return; }
@@ -56,7 +56,7 @@ namespace World
 		addMat("engine/materials/particles/particle_additive.wmat");
 
 		m_CachedRuleGraphOptions.clear();
-		m_CachedRuleGraphOptions.push_back("(纯净空白规则图 / Blank Graph)");
+		m_CachedRuleGraphOptions.push_back("(Blank Graph)");
 		m_CachedRuleGraphOptions.push_back("assets/pcg/custom_rules.wpcggraph");
 		auto addGraph = [this](const std::string& p) {
 			if (p.empty()) return;
@@ -65,7 +65,7 @@ namespace World
 		};
 
 		m_CachedScriptOptions.clear();
-		m_CachedScriptOptions.push_back("(无脚本算子 / None)");
+		m_CachedScriptOptions.push_back("(No Script Operator)");
 		m_CachedScriptOptions.push_back("assets/scripts/pcg/custom_filter.luau");
 		auto addScript = [this](const std::string& p) {
 			if (p.empty()) return;
@@ -119,11 +119,11 @@ namespace World
 			std::string err;
 			if (PCGBiomeGenerator::GetMutableRuleGraph().LoadFromFile(physical.string(), &err))
 			{
-				m_StatusFeedback = "已成功载入 PCG 规则图资产: " + logicalOrPhysicalPath;
+				m_StatusFeedback = "Loaded PCG rule graph asset: " + logicalOrPhysicalPath;
 			}
 			else
 			{
-				m_StatusFeedback = "载入 PCG 规则图失败: " + err;
+				m_StatusFeedback = "Failed to load PCG rule graph: " + err;
 			}
 		}
 	}

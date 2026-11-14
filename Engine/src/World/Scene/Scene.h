@@ -46,10 +46,10 @@ namespace Animation
 	class Physics3DWorld;
 	class NavMesh;
 	namespace Gameplay { class SystemRegistry; }
-	namespace Gameplay { class SaveService; }   // P2a W8:存档服务需要只读遍历 registry
+	namespace Gameplay { class SaveService; }   // Save service needs read-only registry access
 	enum class SceneState { Stopped, Starting, Running, Stopping };
 
-	// 零内存开销的挂起销毁标签组件:替代过去的 std::unordered_set<entt::entity>
+	// Zero-memory tag component marking pending entity destruction
 	struct PendingDestroyTag {};
 
 	struct PlatformDropThroughRecord
@@ -86,12 +86,12 @@ namespace Animation
 		Scene(const Scene&) = delete;
 		Scene& operator=(const Scene&) = delete;
 
-		// 场景世代槽位检测:取代原 std::weak_ptr 原子控制块,实现 16 字节平凡拷贝 Entity 句柄
+		// Generation slot checking for 16-byte trivially copyable Entity handles
 		static bool IsSceneAlive(const Scene* scene, uint16_t slot, uint16_t generation) noexcept;
 		uint16_t GetSceneSlot() const noexcept { return m_SceneSlot; }
 		uint16_t GetSceneGeneration() const noexcept { return m_SceneGeneration; }
 
-		// M2: 轻量匿名实体与批量创建通道
+		// Lightweight anonymous entity and batch creation channels
 		Entity CreateRawEntity();
 		void CreateEntities(std::size_t count, std::vector<Entity>& out);
 
@@ -100,13 +100,13 @@ namespace Animation
 		// 未设置 = 跟随项目/引擎默认(所以重力用 NaN 表达"不覆盖")。
 		struct WorldSettings
 		{
-			// 场景级重力(Y 轴,单位 m/s²)。NaN = 跟随 project.we.yaml 的 physics.gravity。
+			// Scene-level gravity (Y axis, m/s²). NaN = inherit from project.we.yaml physics.gravity.
 			float Gravity = std::numeric_limits<float>::quiet_NaN();
-			// 视口里画物理碰撞体/接触点调试线段(过去只能 `WLD_PHYSICS_DEBUG=1`)。
+			// Viewport debug visualization for physics colliders and contact points.
 			bool PhysicsDebug = false;
 
 			bool HasGravityOverride() const { return std::isfinite(Gravity); }
-			// 是否有任何非默认值(决定要不要在关卡 manifest 里写 `World:` 块)。
+			// Returns true if any setting differs from defaults.
 			bool IsDefault() const { return !HasGravityOverride() && !PhysicsDebug; }
 		};
 		WorldSettings& GetWorldSettings() { return m_WorldSettings; }
@@ -116,7 +116,7 @@ namespace Animation
 		// `LevelEntityComponent::DataLayerMask & Active` 剔除;默认全层可见。
 		uint32_t GetActiveDataLayers() const { return m_ActiveDataLayers; }
 		void SetActiveDataLayers(uint32_t mask) { m_ActiveDataLayers = mask; }
-		// 实体是否属于当前激活的数据层(无 LevelEntityComponent / 掩码为 0 = 常驻可见)。
+		// Returns whether entity belongs to currently active data layers.
 		bool IsEntityInActiveDataLayers(entt::entity entity) const;
 
 		// ---- P4-U13b:Prefab 实例注册表(随场景存档) ----
@@ -129,7 +129,7 @@ namespace Animation
 		const std::vector<Gameplay::PrefabInstanceRecord>& PrefabInstances() const;
 		Gameplay::PrefabInstanceRecord* FindPrefabInstance(entt::entity root);
 		const Gameplay::PrefabInstanceRecord* FindPrefabInstance(entt::entity root) const;
-		// 同一 root 已存在 → 更新 Path 并返回既有记录(不重复插入)。
+		// If root exists, updates Path and returns existing record without duplicate insertion.
 		Gameplay::PrefabInstanceRecord& AddPrefabInstance(const std::string& prefabPath, entt::entity root);
 		bool RemovePrefabInstance(entt::entity root);
 
@@ -141,7 +141,7 @@ namespace Animation
 		// 句柄;等该批实体全部导入后由 SceneSerializer::FinalizeEntityImport 统一解析。
 		void AddPendingPrefabInstance(Gameplay::PendingPrefabInstanceRecord record);
 
-		// NavMesh 场景级托管与关卡自动加载/持久化
+		// NavMesh scene-level management, loading, and persistence.
 		const std::shared_ptr<NavMesh>& GetNavMesh() const { return m_NavMesh; }
 		void SetNavMesh(std::shared_ptr<NavMesh> navMesh) { m_NavMesh = std::move(navMesh); }
 		std::shared_ptr<NavMesh> GetOrCreateNavMesh();
@@ -156,8 +156,8 @@ namespace Animation
 		void OnUpdateRuntime(Timestep ts);
 		void OnUpdateSimulation(Timestep ts, const EditorCamera& camera);
 
-		// ---- B3 帧系统管线 ----
-		// 每个系统显式声明是否"并行安全"(只读写自己独占的数据,不触碰注册表结构):
+		// ---- Frame System Pipeline ----
+		// Each system explicitly declares whether it is parallel-safe.
 		// 并行安全系统先由 JobSystem 并发执行并汇合,独占系统再在主线程按注册顺序串行执行,
 		// 因此顺序与结果与纯串行实现一致。物理(Box2D)与脚本默认独占。
 		struct FrameSystem
@@ -610,7 +610,7 @@ namespace Animation
 		bool m_FrameTimingsBegun = false;
 		// P5:本帧是否已有固定步跑过 —— 决定物理事件在[本帧第一个固定步]清空,还是由可变阶段入口清空。
 		bool m_PhysicsEventsBegun = false;
-		// P6:渲染插值开关(默认关)与宿主推来的插值系数。
+		// Render interpolation toggle and host interpolation factor.
 		bool m_PhysicsInterpolationEnabled = false;
 		float m_FixedStepAlpha = 0.0f;
 		// 抽取缓冲与它的生产者。缓冲用 unique_ptr:FrameExtract 的完整定义在
@@ -692,9 +692,9 @@ namespace Animation
 		// P5:2D 传感器重叠的"仍然在重叠"集合(Box2D 不把传感器重叠当接触,b2Body_GetContactData
 		// 拿不到,所以 Persist 由场景自己维护)。键 = PackEntityPair(有序实体对);OnPhysics2DStop 清空。
 		std::set<std::uint64_t> m_SensorOverlaps2D;
-		// Phase 16: 单向平台向下穿透记录
+		// One-way platform one-sided fallthrough tracking records
 		std::vector<PlatformDropThroughRecord> m_PlatformDropThroughs;
-		// 上次反序列化时未能识别的组件节点（按实体 UUID 保存原始 YAML 片段），供保存时回写，避免缺插件静默丢数据。
+		// Unrecognized component nodes saved as raw YAML by entity UUID to prevent data loss.
 		std::unordered_map<UUID, std::string> m_UnknownComponentNodes;
 		// P4-U13b:prefab 实例注册表(随 `.wd` 的 Prefabs: 块读写)。
 		std::vector<Gameplay::PrefabInstanceRecord> m_PrefabInstances;
@@ -702,14 +702,14 @@ namespace Animation
 		std::vector<Gameplay::PendingPrefabInstanceRecord> m_PendingPrefabRecords;
 		// P4-U4:场景级设置(.wd 头部的 World: 块)。
 		WorldSettings m_WorldSettings;
-		// 默认 0xFFFFFFFF = 全层可见(没有 LevelEntityComponent 的旧场景行为逐字节不变)。
+		// Defaults to 0xFFFFFFFF (all data layers visible).
 		uint32_t m_ActiveDataLayers { 0xFFFFFFFFu };
 
-		// Pure ECS M3.6: 响应式组件观察者注册表
+		// Reactive component observer registry
 		uint64_t m_NextObserverId = 0;
 		std::vector<ComponentObserverEntry> m_ComponentObservers;
 
-		// ECS 拓扑扩展: 生命周期系统与变更检测
+		// Lifecycle systems and change detection
 		std::vector<LifecycleSystem> m_StartupSystems;
 		std::vector<LifecycleSystem> m_TeardownSystems;
 		uint64_t m_WorldTick = 0;

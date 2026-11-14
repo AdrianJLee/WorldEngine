@@ -62,7 +62,7 @@ namespace World
 
 	inline glm::mat4 InterpolateRigidTransform(const glm::mat4& previous, const glm::mat4& current, float alpha)
 	{
-		// 先夹取:alpha 来自累加器余量,理论上已归一,但纯函数不该依赖调用方。
+		// Clamp alpha parameter to [0, 1].
 		if (alpha <= 0.0f) return previous;
 		if (alpha >= 1.0f) return current;
 

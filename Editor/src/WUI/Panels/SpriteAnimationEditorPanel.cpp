@@ -23,7 +23,7 @@ namespace World
 	{
 		std::replace(m_LogicalPath.begin(), m_LogicalPath.end(), '\\', '/');
 		m_PanelId = "anim:" + m_LogicalPath;
-		m_PanelTitle = "动画: " + std::filesystem::path(m_LogicalPath).filename().string();
+		m_PanelTitle = "Animation: " + std::filesystem::path(m_LogicalPath).filename().string();
 		Reload();
 	}
 
@@ -94,7 +94,7 @@ namespace World
 		m_Animation = SpriteAnimation::LoadFromFile(phys.string());
 		if (!m_Animation)
 		{
-			m_StatusFeedback = "无法载入动画资产: " + m_LogicalPath;
+			m_StatusFeedback = "Failed to load animation asset: " + m_LogicalPath;
 			if (message) *message = m_StatusFeedback;
 			return false;
 		}
@@ -108,7 +108,7 @@ namespace World
 		m_IsPlaying = false;
 		SyncFromSelectedFrame();
 		m_Dirty = false;
-		m_StatusFeedback = "就绪: 已载入 " + std::to_string(m_Animation->GetFrameCount()) + " 帧";
+		m_StatusFeedback = "就绪: 已载入 " + std::to_string(m_Animation->GetFrameCount()) + " frames";
 		if (message) *message = m_StatusFeedback;
 		return true;
 	}
@@ -118,7 +118,7 @@ namespace World
 		CommitToSelectedFrame();
 		if (!m_Animation)
 		{
-			m_StatusFeedback = "无可用动画数据保存";
+			m_StatusFeedback = "No animation data available to save";
 			if (message) *message = m_StatusFeedback;
 			return false;
 		}
@@ -130,7 +130,7 @@ namespace World
 		const auto phys = ResolvePhysicalPath();
 		if (!m_Animation->SaveToFile(phys.string()))
 		{
-			m_StatusFeedback = "保存失败: " + phys.string();
+			m_StatusFeedback = "Save failed: " + phys.string();
 			if (message) *message = m_StatusFeedback;
 			return false;
 		}
@@ -261,7 +261,7 @@ namespace World
 
 		SyncFromSelectedFrame();
 		m_Dirty = true;
-		m_StatusFeedback = "已删除帧 #" + std::to_string(index);
+		m_StatusFeedback = "Deleted frame #" + std::to_string(index);
 		return true;
 	}
 
@@ -390,7 +390,7 @@ namespace World
 
 		// Reset
 		const Wui::WuiRect btnReset { cX, ctrlBar.Y + 5.0f, 68.0f, 24.0f };
-		Wui::Tooltip(ctx, btnReset, "停止并重置动画时间指针至第 0 帧 (anim.btn.reset)");
+		Wui::Tooltip(ctx, btnReset, "停止并重置动画时间指针至第 0 frames (anim.btn.reset)");
 		if (Wui::Button(ctx, Wui::HashId("anim.btn.reset"), btnReset, "■ 重置", theme))
 		{
 			Reset();
@@ -454,7 +454,7 @@ namespace World
 			ss << "● 播放中 | ";
 		else
 			ss << "❚❚ 暂停 | ";
-		ss << std::fixed << std::setprecision(2) << "进度: " << m_PlayheadTime << "s | 帧 "
+		ss << std::fixed << std::setprecision(2) << "进度: " << m_PlayheadTime << "s | frames "
 		   << m_ActiveSampledFrame << "/" << (m_Animation ? m_Animation->GetFrameCount() : 0);
 		Wui::Label(ctx, { cX, ctrlBar.Y + 9.0f }, ss.str(), m_IsPlaying ? theme.Accent : theme.TextMuted, 11.5f);
 
@@ -513,7 +513,7 @@ namespace World
 		size_t fCount = m_Animation ? m_Animation->GetFrameCount() : 0;
 		float totalDur = m_Animation ? m_Animation->GetTotalDuration() : 0.0f;
 		std::ostringstream durInfo;
-		durInfo << "总时长: " << std::fixed << std::setprecision(3) << totalDur << "s · 共 " << fCount << " 帧";
+		durInfo << "总时长: " << std::fixed << std::setprecision(3) << totalDur << "s · 共 " << fCount << " frames";
 		Wui::Label(ctx, { leftCol.X + 10.0f, alY }, durInfo.str(), theme.TextMuted, 11.0f);
 		alY += 20.0f;
 

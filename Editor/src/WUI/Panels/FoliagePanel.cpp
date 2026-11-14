@@ -37,7 +37,7 @@ namespace World
 			}
 
 			FoliageType grass;
-			grass.Name = "翠绿草丛 (Wild Grass)";
+			grass.Name = "Wild Grass";
 			grass.MeshAsset.Path = StringPool::Get().InternPath("models/foliage/grass_cluster.wmodel");
 			grass.MaterialAsset.Path = StringPool::Get().InternPath("textures/foliage/grass_tuft.png");
 			grass.Density = 3.0f;
@@ -54,7 +54,7 @@ namespace World
 			m_Foliage->AddType(grass);
 
 			FoliageType flower;
-			flower.Name = "雏菊野花 (Wild Flowers)";
+			flower.Name = "Wild Flowers";
 			flower.MeshAsset.Path = StringPool::Get().InternPath("models/foliage/grass_cluster.wmodel");
 			flower.MaterialAsset.Path = StringPool::Get().InternPath("textures/foliage/wild_flower.png");
 			flower.Density = 1.0f;
@@ -71,7 +71,7 @@ namespace World
 			m_Foliage->AddType(flower);
 
 			FoliageType shrub;
-			shrub.Name = "矮生灌木 (Forest Shrub)";
+			shrub.Name = "Forest Shrub";
 			shrub.MeshAsset.Path = StringPool::Get().InternPath("models/foliage/bush_cluster.wmodel");
 			shrub.MaterialAsset.Path = StringPool::Get().InternPath("textures/foliage/bush_leaves.png");
 			shrub.Density = 0.6f;
@@ -88,7 +88,7 @@ namespace World
 			m_Foliage->AddType(shrub);
 
 			FoliageType rock;
-			rock.Name = "地表碎石 (Scatter Rocks)";
+			rock.Name = "Scatter Rocks";
 			rock.MeshAsset.Path = StringPool::Get().InternPath("models/foliage/grass_cluster.wmodel");
 			rock.MeshAsset.Path = StringPool::Get().InternPath("models/foliage/scatter_pebble.wmodel");
 			rock.MaterialAsset.Path = StringPool::Get().InternPath("textures/terrain/rock_albedo.png");
@@ -107,7 +107,7 @@ namespace World
 		}
 		m_ActiveTypeIdx = 0;
 		m_CachedTypeIdx = -1;
-		m_StatusFeedback = "植被生态调色板已就绪，预置 4 种自然植被与地貌规则。";
+		m_StatusFeedback = "Foliage palette ready with 4 natural vegetation types.";
 	}
 
 	bool FoliagePanel::LoadFoliageAsset(const std::string& path)
@@ -127,10 +127,10 @@ namespace World
 					t.MaterialAsset.Path = StringPool::Get().InternPath(ti == 1 ? "textures/foliage/wild_flower.png" : (ti == 3 ? "textures/terrain/rock_albedo.png" : "textures/foliage/grass_tuft.png"));
 			}
 			m_CachedTypeIdx = -1;
-			m_StatusFeedback = "已载入植被资产: " + path + " (实例总数: " + std::to_string(m_Foliage->GetTotalInstanceCount()) + ")";
+			m_StatusFeedback = "Loaded foliage asset: " + path + " (Instances: " + std::to_string(m_Foliage->GetTotalInstanceCount()) + ")";
 			return true;
 		}
-		m_StatusFeedback = "载入植被资产失败: " + path;
+		m_StatusFeedback = "Failed to load foliage asset: " + path;
 		return false;
 	}
 
@@ -142,7 +142,7 @@ namespace World
 		if (m_Foliage->SaveToFile(path))
 		{
 			m_LoadedPath = path;
-			m_StatusFeedback = "成功保存植被资产: " + path + " (实例总数: " + std::to_string(m_Foliage->GetTotalInstanceCount()) + ")";
+			m_StatusFeedback = "Saved foliage asset: " + path + " (Instances: " + std::to_string(m_Foliage->GetTotalInstanceCount()) + ")";
 			return true;
 		}
 		m_StatusFeedback = "保存植被资产失败: " + path;
@@ -854,7 +854,7 @@ namespace World
 					if (m_ActiveTypeIdx >= static_cast<int>(m_Foliage->GetTypeCount()))
 						m_ActiveTypeIdx = static_cast<int>(m_Foliage->GetTypeCount()) - 1;
 					m_CachedTypeIdx = -1;
-					m_StatusFeedback = "已删除植物类型: " + delName;
+					m_StatusFeedback = "Deleted foliage type: " + delName;
 					host.MarkDocumentDirty();
 					break;
 				}

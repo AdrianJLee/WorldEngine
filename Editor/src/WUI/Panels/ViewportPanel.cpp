@@ -283,7 +283,7 @@ namespace World
 			return "Front";
 		}
 
-		// Liang-Barsky 严格二维线段裁剪: 确保裁剪后线段严格保持原始斜率与方向, 绝不因轴向暴力 clamp 产生几何畸变
+		// Liang-Barsky 2D segment clipping: preserves exact slope and orientation without geometric distortion
 		static bool ClipLineSegment2D(glm::vec2& p0, glm::vec2& p1, float minX, float maxX, float minY, float maxY)
 		{
 			float t0 = 0.0f, t1 = 1.0f;
@@ -324,7 +324,7 @@ namespace World
 			return false;
 		}
 
-		// 投影 + 近平面裁剪 + 线段四边形:相机视锥等覆盖层线段共用。
+		// Projection, near-plane clipping, and line quad generation for overlay segments.
 		void PushProjectedSegment(Wui::WuiContext& ctx, const glm::mat4& viewProjection,
 			const Wui::WuiRect& viewport, const glm::vec4& clipA, const glm::vec4& clipB,
 			const Wui::WuiColor& color, float thickness,
@@ -357,7 +357,7 @@ namespace World
 			if (std::isnan(from.x) || std::isnan(from.y) || std::isnan(to.x) || std::isnan(to.y))
 				return;
 
-			// 使用 Liang-Barsky 严格保持几何斜率地裁剪至视口矩形
+			// Clips line segment to viewport bounds using Liang-Barsky algorithm
 			const float pad = 4.0f;
 			if (!ClipLineSegment2D(from, to, viewport.X - pad, viewport.X + viewport.W + pad,
 				viewport.Y - pad, viewport.Y + viewport.H + pad))
@@ -376,7 +376,7 @@ namespace World
 			Wui::LineSegment(ctx, from, to, color, thickness);
 		}
 
-		// 相机预览小窗位置:场景图左下角,宽取视口的 28%,16:9。
+		// Camera PiP preview position (bottom-left corner, 28% width, 16:9 aspect ratio).
 		Wui::WuiRect CameraPreviewRect(const Wui::WuiRect& sceneRect)
 		{
 			const float width = std::max(160.0f, sceneRect.W * 0.28f);
@@ -388,7 +388,7 @@ namespace World
 		// 只读节点(status):AI 能读到,ui.invoke 不会去点它(与脚本面板同一约定)。
 		// ---- P4-U6:范围可视化辅助(光源范围 / 碰撞体轮廓共用) ----
 
-		// 世界变换:优先 WorldTransformComponent(带父级链),否则退回本地矩阵。
+		// World transform: prefers WorldTransformComponent; falls back to local matrix.
 		glm::mat4 WorldMatrixOf(const entt::registry& registry, entt::entity handle)
 		{
 			if (const auto* world = registry.try_get<WorldTransformComponent>(handle))
@@ -438,10 +438,10 @@ namespace World
 
 		// P4-U8a:视口"悬浮层"布局 —— 运行控制 / 视图菜单 / 状态徽标全部**浮在画面上**,
 		// 不占布局(否则场景图被挤扁,用户 2026-09-21:「play 三个按钮使视口变形了」)。
-		constexpr float kChromePad = 8.0f;     // 悬浮层与画面边缘的距离
-		constexpr float kIslandH = 30.0f;      // 悬浮岛屿底板高度
-		constexpr float kBtnH = 22.0f;         // 悬浮岛内按钮与控件高度
-		constexpr float kPillH = 36.0f;        // 居中药丸(运行控制)的高度
+		constexpr float kChromePad = 8.0f;     // Floating chrome margin to viewport edges
+		constexpr float kIslandH = 30.0f;      // Floating chrome island bar height
+		constexpr float kBtnH = 22.0f;         // Button and widget height inside floating islands
+		constexpr float kPillH = 36.0f;        // Center pill button height (play controls)
 		// 运行控制按钮的稳定无障碍 id:脚本按 id 点,不靠坐标(与菜单/其它按钮同一条口径)。
 		const char* const kViewportToolIds[3] = {
 			"viewport.tool.play", "viewport.tool.simulate", "viewport.tool.pause" };
@@ -474,7 +474,7 @@ namespace World
 			m_Root->Direction = Wui::WuiDirection::Column;
 			m_SceneImage = std::make_shared<Wui::WuiImage>();
 			m_SceneImage->Uv = { 0, 1, 1, -1 };
-			// 场景图**占满整块面板**:视口尺寸 = 面板尺寸,渲染目标不再被任何工具条挤掉一块。
+			// Viewport scene texture fills panel area; floating controls do not reduce render resolution.
 			m_Root->Add(m_SceneImage, { 0, 1e30f, 0, 1e30f, 1 });
 
 			// 悬浮的运行控制(居中药丸):独立的小布局树,按**绝对矩形**摆放(见 OnRender),
@@ -548,10 +548,10 @@ namespace World
 		// 悬浮控件自己照常命中,而**它下面的视口拾取/gizmo 不会同时吃到这一下点击**。
 		ctx.PushOverlay();
 
-				// ② 自适应视口顶栏布局 (3阶弹性自适应):
-		// 1) 宽屏 (W >= 880px): 单行豪华布局 [左岛] --- [中岛运行控制药丸] --- [右岛]
-		// 2) 中屏 (650px <= W < 880px): 顶行放两端岛屿 [左岛] --- [右岛]，运行药丸优雅浮动于第二行居中展示
-		// 3) 窄屏 (W < 650px): 顶行独享 [左岛]；第二行容纳 [运行药丸] 与 [右岛四大功能块]，全要素100%可见防挤压防遮挡
+				// Adaptive top-bar toolbar layout (3-tier responsive):
+		// 1) Wide (W >= 880px): Single row [Left Island] --- [Center Play Controls] --- [Right Island]
+		// 2) Medium (650px <= W < 880px): Top row [Left Island] --- [Right Island]; play controls on row 2
+		// 3) Narrow (W < 650px): Multi-row layout to prevent clipping
 		const bool isWideViewport = (sceneRect.W >= 880.0f);
 		const bool isNarrowViewport = (sceneRect.W < 650.0f);
 
@@ -575,8 +575,7 @@ namespace World
 		const float pillLeftBound = isWideViewport ? (pillRect.X - 10.0f) : (sceneRect.X + sceneRect.W);
 		const float pillRightBound = isWideViewport ? (pillRect.X + pillRect.W + 10.0f) : (sceneRect.X);
 
-		// ② 左岛 (Left Island - 四大折叠归纳标准工具组):
-		// [相机/方位下拉] + [辅助显示下拉] + [分割线] + [模式切换下拉] + [分割线] + [变换工具下拉]
+		// Left Island: View dropdown + Show dropdown + Mode dropdown + Transform Gizmo dropdown
 		const World::ViewportProjection currentProj = m_Host.GetViewportProjection();
 		const World::ViewportViewpoint currentVp = m_Host.GetViewportViewpoint();
 		const bool isOrtho = (currentProj == World::ViewportProjection::Orthographic);
@@ -627,7 +626,7 @@ namespace World
 		const std::string gizmoLabel = (sceneRect.W >= 760.0f) ? (Wui::Tr("viewport.gizmo.dropdown", "Tool") + ": " + gizmoShort + " ▼") : (gizmoShort + " ▼");
 		const float gizmoBtnW = std::max(64.0f, ctx.MeasureTextWidth(gizmoLabel, 12.0f) + 16.0f);
 
-		// 左岛全宽计算
+		// Left island total width calculation
 		Wui::WuiRect viewButton { sceneRect.X + kChromePad, sceneRect.Y + kChromePad + 4.0f, 0.0f, 0.0f };
 		Wui::WuiRect showButton { sceneRect.X + kChromePad, sceneRect.Y + kChromePad + 4.0f, 0.0f, 0.0f };
 		Wui::WuiRect modeButton { sceneRect.X + kChromePad, sceneRect.Y + kChromePad + 4.0f, 0.0f, 0.0f };
@@ -678,7 +677,7 @@ namespace World
 
 			float leftCursor = viewButton.X + viewButton.W + 3.0f;
 
-			// 显示菜单按钮 (Show: 纯辅助显示与图元专席，standard viewport overlays)
+			// Show overlays dropdown menu
 			if (leftCursor + showBtnW <= leftIslandRect.X + leftIslandRect.W - 4.0f)
 			{
 				showButton = { leftCursor, leftBtnY, showBtnW, kBtnH };
@@ -718,7 +717,7 @@ namespace World
 				leftCursor += 8.0f + 3.0f;
 			}
 
-			// 模式切换折叠下拉按钮 (模式: 选择 / 地貌 / 植被)
+			// Mode dropdown button (Select / Landscape / Foliage / Paint)
 			if (leftCursor + modeBtnW <= leftIslandRect.X + leftIslandRect.W - 4.0f)
 			{
 				modeButton = { leftCursor, leftBtnY, modeBtnW, kBtnH };
@@ -756,7 +755,7 @@ namespace World
 				leftCursor += 8.0f + 3.0f;
 			}
 
-			// 变换工具折叠下拉按钮 (工具: 移动 (W) 等)
+			// Transform tool dropdown button (Translate / Rotate / Scale / Rect)
 			if (leftCursor + gizmoBtnW <= leftIslandRect.X + leftIslandRect.W - 4.0f)
 			{
 				gizmoButton = { leftCursor, leftBtnY, gizmoBtnW, kBtnH };
@@ -787,7 +786,7 @@ namespace World
 			}
 		}
 
-		// ② 右岛 (Right Island - 四大归纳标准功能块):
+		// Right Island: Filter, Data Layers, Snapping/Alignment, and Mode Badge
 		// [块1: 过滤] + [分割线] + [块2: 图层] + [分割线] + [块3: 吸附与对齐] + [分割线] + [块4: 运行状态]
 		SelectionFilter& selFilter = m_Host.GetSelectionFilter();
 		size_t selectableLayersCount = 0;
@@ -887,7 +886,7 @@ namespace World
 		const float rightBtnY = rightIslandRect.Y + 4.0f;
 		const float rightLimit = rightIslandRect.X + rightIslandRect.W - 4.0f;
 
-		// 块1: 实体选择过滤器下拉 (Selection Filter)
+		// Block 1: Selection Filter dropdown
 		Wui::WuiRect filterBtnRect {};
 		if (!play && rightCursor + filterBtnW <= rightLimit)
 		{
@@ -922,7 +921,7 @@ namespace World
 			}
 		}
 
-		// 块2: 关卡数据层下拉 (Data Layers)
+		// Block 2: Level Data Layers dropdown
 		Wui::WuiRect layersBtnRect {};
 		if (!play && rightCursor + layersBtnW <= rightLimit)
 		{
@@ -956,7 +955,7 @@ namespace World
 			}
 		}
 
-		// 块3: 吸附与对齐归纳下拉 (Snapping & Reference Alignment)
+		// Block 3: Snapping & Reference Alignment dropdown
 		Wui::WuiRect snapBtnRect {};
 		if (!play && rightCursor + snapBtnW <= rightLimit)
 		{
@@ -995,7 +994,7 @@ namespace World
 			}
 		}
 
-		// 块4: 运行状态徽章 (viewport.mode)
+		// Block 4: Viewport state badge
 		if (!play && rightCursor + modeWidth <= rightIslandRect.X + rightIslandRect.W + 2.0f)
 		{
 			const Wui::WuiRect modeRect { rightCursor, rightBtnY, modeWidth, kBtnH };
@@ -1006,7 +1005,7 @@ namespace World
 			ctx.RegisterOverlayRect(modeRect);
 		}
 
-		// ③ 纯相机视角弹层 (View Popup: 仅相机投影、方位、旋转锁定与视角复位，零冗余)
+		// View Popup: Camera projection, viewpoints, rotation lock, and view reset
 		const Wui::WuiId viewPopup = Wui::HashId("viewport.view.popup");
 		if (ctx.IsPopupOpen(viewPopup))
 		{
@@ -1126,7 +1125,7 @@ namespace World
 			}
 		}
 
-		// ④ 纯辅助显示与图元专属弹层 (Show Popup: 基准网格、辅助图元、3D导航三大二级子菜单)
+		// Show Popup: Overlays, grid, and debug primitives
 		const Wui::WuiId showPopup = Wui::HashId("viewport.show.popup");
 		if (ctx.IsPopupOpen(showPopup))
 		{
@@ -1355,7 +1354,7 @@ namespace World
 			}
 		}
 
-		// ⑤ 视口工作模式弹层 (Mode Popup: 选择 / 地貌 / 植被)
+		// Mode Popup: Workflow modes
 		const Wui::WuiId modePopup = Wui::HashId("viewport.mode.popup");
 		if (ctx.IsPopupOpen(modePopup))
 		{
@@ -1424,7 +1423,7 @@ namespace World
 				ctx.ClosePopup(modePopup);
 		}
 
-		// ⑥ 变换工具弹层 (Gizmo Popup: Q 选 / W 移 / E 转 / R 缩 / T 矩形)
+		// Gizmo Popup: Transform gizmos (Q/W/E/R/T)
 		const Wui::WuiId gizmoPopup = Wui::HashId("viewport.gizmo.popup");
 		if (ctx.IsPopupOpen(gizmoPopup))
 		{
@@ -1472,7 +1471,7 @@ namespace World
 				ctx.ClosePopup(gizmoPopup);
 		}
 
-		// ⑦ 空间吸附与参考对齐弹层 (Snap Popup: 合并 Grid, Part, Snap, CSM, Lock)
+		// Snap Popup: Snapping, grids, and reference alignment
 		const Wui::WuiId snapPopup = Wui::HashId("viewport.snap.popup");
 		if (ctx.IsPopupOpen(snapPopup))
 		{
@@ -5412,7 +5411,7 @@ namespace World
 							}
 						}
 					}
-					// 空间八叉树包围盒线框 (Octree Bounds)
+					// Octree Bounds wireframes
 					if (s_ShowOctreeBounds && overlayScene)
 					{
 						std::vector<std::pair<glm::vec3, glm::vec3>> debugBoxes;
@@ -5470,7 +5469,7 @@ namespace World
 		const glm::vec3 camPos = levelCam.Position;
 		// 复用前面已获取的 currentVp, currentProj, isOrtho
 
-		// ==================== 轨道一：场景地面参考网格 (Reference Grid) ====================
+		// ==================== Ground Reference Grid ====================
 		// 1. Free 自由漫游、Top 顶视、Bottom 底视下：地面位于 XZ 平面，由 SceneRenderer 原生 GPU 深度通道渲染，保证 100% 铺满视口、绝无半截黑屏截断；
 		// 2. 纯立面视角 (Front/Back/Right/Left) 下：视线正对立面，由 WUI 在 XY 或 ZY 竖直平面绘制铺满视口的参考坐标图纸。
 		const bool showGrid = m_Host.IsReferenceGridEnabled();
@@ -5584,7 +5583,7 @@ namespace World
 		char hudLine1[160] = {};
 		char hudLine2[160] = {};
 
-		// ==================== 轨道二：世界分区系统 (World Partition / Streaming Grid) ====================
+		// ==================== World Partition & Streaming Grid ====================
 		int32_t activeChunkX = 0;
 		int32_t activeChunkY = 0;
 		int32_t activeChunkZ = 0;
@@ -5599,7 +5598,7 @@ namespace World
 			activeChunkY = static_cast<int32_t>(std::floor(camPos.y / chunkSize));
 			activeChunkZ = static_cast<int32_t>(std::floor(camPos.z / chunkSize));
 
-			// 统计当前关卡在各 Chunk 的实体分布热度
+			// Calculate entity distribution density across chunks
 			const Ref<Scene> activeScene = m_Host.GetActiveScene();
 			if (activeScene)
 			{
@@ -5636,7 +5635,7 @@ namespace World
 				const int32_t gridRadius = std::clamp(static_cast<int32_t>(std::ceil((viewSpan * 1.5f) / chunkSize)), 4, 16);
 				const Wui::WuiColor chunkBorderColor { theme.Border.R, theme.Border.G, theme.Border.B, 0.35f * proximityWeight };
 
-				// 1. 全局大世界空间分区棋盘 (支持 XZ / XY / ZY / Isometric / Full3D)
+				// 1. Global world partition grid (XZ / XY / ZY / Isometric / Full3D)
 				for (int32_t da = -gridRadius; da <= gridRadius; ++da)
 				{
 					for (int32_t db = -gridRadius; db <= gridRadius; ++db)
@@ -5901,7 +5900,7 @@ namespace World
 			ctx.RegisterOverlayRect(badgeRect);
 		}
 
-		// ---- 相机预览小窗(PiP):直接显示"场景相机看到的东西" ----
+		// ---- Camera Picture-in-Picture Preview ----
 		//
 		// 物理调试线框(P1b D6)也画在这一段之前:P4-U4 起开关有两处来源 ——
 		// 场景头 `World.physics_debug`(设置面板可改、随场景保存)或环境变量
@@ -5961,7 +5960,7 @@ namespace World
 		};
 		static std::unordered_map<uint32_t, CachedAgentPath> s_AgentPathCache;
 
-// ---- 3D 导航网格 (NavMesh & AI Navigation) 视口可视化 ----
+// ---- 3D NavMesh & AI Navigation Visualization ----
 		// 3D 几何要素（多边形半透明填充面、边界轮廓线、代理圆柱体、路径折线、障碍盒）已全面移交 SceneRenderer
 		// 并在原生 GPU 渲染流中进行硬件像素级深度测试 (DepthTest = true, DepthWrite = false)；
 		// ViewportPanel 仅在屏幕空间保留 2D 文本标牌气泡。
@@ -6014,7 +6013,7 @@ namespace World
 			}
 		}
 
-		// ⑤ 视口状态信息卡片下沉至右下角 (避免遮挡顶部工具栏与 3D AxisGizmo 坐标系)
+		// Viewport status card positioned at bottom-right corner
 		const bool hasHudData = (!play && (hudLine1[0] != '\0' || entityCount > 0 || !m_Host.GetLevelDataLayers().empty()));
 		if (hasHudData)
 		{
@@ -6050,7 +6049,7 @@ namespace World
 			ctx.RegisterOverlayRect(hudRect);
 		}
 
-		// ⑥ LOD 与空间八叉树性能遥测 HUD (LOD & Octree HUD)
+		// LOD and Octree telemetry HUD
 		const Ref<Scene> hudScene = m_Host.GetActiveScene();
 		if (!play && s_ShowLODHud && hudScene && m_Host.HasRenderedScene())
 		{

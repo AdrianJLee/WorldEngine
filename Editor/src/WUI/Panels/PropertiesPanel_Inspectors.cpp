@@ -107,23 +107,23 @@ static uint32_t s_LODGenEntityId = 0;
 		const float contentW = rect.W - pad * 2.0f;
 		float curY = rect.Y + 4.0f;
 
-		// 1) 醒目大按钮: 进入地貌编辑模式
+		
 		const Wui::WuiRect editBtnRect { startX, curY, contentW, 28.0f };
 		auto editTheme = theme;
 		editTheme.ButtonBg = theme.ActiveBg;
 		editTheme.Border = theme.Accent;
 		if (Wui::Button(ctx, Wui::HashId("inspect.terrain.edit_mode"), editBtnRect,
-			"[Edit] 进入地貌编辑模式 (Edit Landscape)", editTheme))
+			"[Edit] Edit Landscape", editTheme))
 		{
 			host.SetEditorToolMode(EditorToolMode::Landscape);
 			host.ActivatePanel("terrain_editor");
 		}
 		curY += 32.0f;
 
-		// 2) 视口聚焦地貌按钮
+		
 		const Wui::WuiRect focusBtnRect { startX, curY, contentW, 24.0f };
 		if (Wui::Button(ctx, Wui::HashId("inspect.terrain.focus"), focusBtnRect,
-			"[Focus] 视口聚焦地貌 (Focus In Viewport)", theme))
+			"[Focus] Focus In Viewport", theme))
 		{
 			host.SetSelectedEntity(entity);
 			host.FocusIndependentWindow("view");
@@ -131,11 +131,11 @@ static uint32_t s_LODGenEntityId = 0;
 		curY += 28.0f;
 
 		// 3) 地貌规格与分块统计
-		Wui::Label(ctx, { startX, curY + 2.0f }, "地貌规格与分块统计", theme.Accent, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 2.0f }, "Landscape Specs & Chunk Statistics", theme.Accent, theme.FontSizeSmall);
 		curY += 20.0f;
 
-		// 分块分辨率
-		Wui::Label(ctx, { startX, curY + 2.0f }, "分块分辨率:", theme.Text, theme.FontSizeSmall);
+		// Chunk resolution
+		Wui::Label(ctx, { startX, curY + 2.0f }, "Chunk Resolution:", theme.Text, theme.FontSizeSmall);
 		int64_t chunkRes = static_cast<int64_t>(comp->ChunkResolution);
 		if (Wui::DragInt(ctx, Wui::HashId("inspect.terrain.chunk_res"),
 			{ startX + 110.0f, curY, contentW - 110.0f, 22.0f }, chunkRes, 16, 256, theme))
@@ -146,8 +146,8 @@ static uint32_t s_LODGenEntityId = 0;
 		}
 		curY += 26.0f;
 
-		// 单元格格距
-		Wui::Label(ctx, { startX, curY + 2.0f }, "格距 (CellSize m):", theme.Text, theme.FontSizeSmall);
+		// Cell size
+		Wui::Label(ctx, { startX, curY + 2.0f }, "Cell Size (m):", theme.Text, theme.FontSizeSmall);
 		if (Wui::DragFloat(ctx, Wui::HashId("inspect.terrain.cell_size"),
 			{ startX + 110.0f, curY, contentW - 110.0f, 22.0f }, comp->CellSize, 0.1f, 0.1f, 50.0f, theme))
 		{
@@ -156,8 +156,8 @@ static uint32_t s_LODGenEntityId = 0;
 		}
 		curY += 26.0f;
 
-		// 高度倍率
-		Wui::Label(ctx, { startX, curY + 2.0f }, "高度倍率 (Scale):", theme.Text, theme.FontSizeSmall);
+		// Height scale
+		Wui::Label(ctx, { startX, curY + 2.0f }, "Height Scale:", theme.Text, theme.FontSizeSmall);
 		if (Wui::DragFloat(ctx, Wui::HashId("inspect.terrain.height_scale"),
 			{ startX + 110.0f, curY, contentW - 110.0f, 22.0f }, comp->HeightScale, 0.5f, 0.1f, 500.0f, theme))
 		{
@@ -166,8 +166,8 @@ static uint32_t s_LODGenEntityId = 0;
 		}
 		curY += 26.0f;
 
-		// 材质图层总数
-		Wui::Label(ctx, { startX, curY + 2.0f }, "材质图层总数:", theme.Text, theme.FontSizeSmall);
+		// Material layers count
+		Wui::Label(ctx, { startX, curY + 2.0f }, "Material Layers:", theme.Text, theme.FontSizeSmall);
 		int64_t layerCount = static_cast<int64_t>(comp->LayerCount);
 		if (Wui::DragInt(ctx, Wui::HashId("inspect.terrain.layer_count"),
 			{ startX + 110.0f, curY, contentW - 110.0f, 22.0f }, layerCount, 1, 4, theme))
@@ -178,8 +178,8 @@ static uint32_t s_LODGenEntityId = 0;
 		}
 		curY += 26.0f;
 
-		// CDLOD 距离比
-		Wui::Label(ctx, { startX, curY + 2.0f }, "CDLOD 距离比:", theme.Text, theme.FontSizeSmall);
+		// CDLOD distance ratio
+		Wui::Label(ctx, { startX, curY + 2.0f }, "CDLOD Distance Ratio:", theme.Text, theme.FontSizeSmall);
 		if (Wui::DragFloat(ctx, Wui::HashId("inspect.terrain.lod_ratio"),
 			{ startX + 110.0f, curY, contentW - 110.0f, 22.0f }, comp->LodDistanceRatio, 0.1f, 0.5f, 10.0f, theme))
 		{
@@ -188,10 +188,10 @@ static uint32_t s_LODGenEntityId = 0;
 		}
 		curY += 26.0f;
 
-		// 投射阴影
+		// Cast shadow
 		bool castShadow = (comp->CastShadow != 0);
 		if (Wui::Checkbox(ctx, Wui::HashId("inspect.terrain.cast_shadow"),
-			{ startX, curY, contentW, 22.0f }, "投射阴影 (Cast Shadow)", castShadow, theme))
+			{ startX, curY, contentW, 22.0f }, "Cast Shadow", castShadow, theme))
 		{
 			comp->CastShadow = castShadow ? 1 : 0;
 			if (changedFields) changedFields->push_back("CastShadow");
@@ -199,10 +199,10 @@ static uint32_t s_LODGenEntityId = 0;
 		}
 		curY += 24.0f;
 
-		// 接收阴影
+		// Receive shadow
 		bool recvShadow = (comp->ReceiveShadow != 0);
 		if (Wui::Checkbox(ctx, Wui::HashId("inspect.terrain.recv_shadow"),
-			{ startX, curY, contentW, 22.0f }, "接收阴影 (Receive Shadow)", recvShadow, theme))
+			{ startX, curY, contentW, 22.0f }, "Receive Shadow", recvShadow, theme))
 		{
 			comp->ReceiveShadow = recvShadow ? 1 : 0;
 			if (changedFields) changedFields->push_back("ReceiveShadow");
@@ -210,11 +210,11 @@ static uint32_t s_LODGenEntityId = 0;
 		}
 		curY += 26.0f;
 
-		// 关联资产
-		std::string assetPath = "(未绑定)";
+		// Associated asset
+		std::string assetPath = "(Unbound)";
 		if (comp->TerrainAsset.HasPath())
 			assetPath = StringPool::Get().PathOf(comp->TerrainAsset.Path);
-		Wui::Label(ctx, { startX, curY }, "关联资产: " + assetPath, theme.TextMuted, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY }, "Associated Asset: " + assetPath, theme.TextMuted, theme.FontSizeSmall);
 		curY += 22.0f;
 
 		return curY - rect.Y;
@@ -237,14 +237,14 @@ static uint32_t s_LODGenEntityId = 0;
 		// =========================================================================
 		// 1. 代理体型与运动属性 (Authoring Properties - 实体组件数据)
 		// =========================================================================
-		Wui::Label(ctx, { startX, curY + 2.0f }, "[配置] 代理体型与运动属性 (Agent Properties)", theme.Accent, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 2.0f }, "[Config] Agent Properties", theme.Accent, theme.FontSizeSmall);
 		curY += 22.0f;
 
 		const float paramLabelW = 120.0f;
 		const float paramFieldW = contentW - paramLabelW;
 
-		// 移动速度 Speed
-		Wui::Label(ctx, { startX, curY + 2.0f }, "移动速度 (m/s):", theme.Text, theme.FontSizeSmall);
+		// Movement speed
+		Wui::Label(ctx, { startX, curY + 2.0f }, "Move Speed (m/s):", theme.Text, theme.FontSizeSmall);
 		if (Wui::DragFloat(ctx, Wui::HashId("inspect.nav_agent.speed"),
 			{ startX + paramLabelW, curY, paramFieldW, 22.0f }, agent->Speed, 0.1f, 0.1f, 50.0f, theme))
 		{
@@ -253,8 +253,8 @@ static uint32_t s_LODGenEntityId = 0;
 		}
 		curY += 26.0f;
 
-		// 加速度 Acceleration
-		Wui::Label(ctx, { startX, curY + 2.0f }, "加速度 (m/s2):", theme.Text, theme.FontSizeSmall);
+		// Acceleration
+		Wui::Label(ctx, { startX, curY + 2.0f }, "Acceleration (m/s²):", theme.Text, theme.FontSizeSmall);
 		if (Wui::DragFloat(ctx, Wui::HashId("inspect.nav_agent.accel"),
 			{ startX + paramLabelW, curY, paramFieldW, 22.0f }, agent->Acceleration, 0.2f, 0.5f, 100.0f, theme))
 		{
@@ -263,8 +263,8 @@ static uint32_t s_LODGenEntityId = 0;
 		}
 		curY += 26.0f;
 
-		// 到达判定距离 StoppingDistance
-		Wui::Label(ctx, { startX, curY + 2.0f }, "停止距离 (m):", theme.Text, theme.FontSizeSmall);
+		// Stopping distance
+		Wui::Label(ctx, { startX, curY + 2.0f }, "Stopping Distance (m):", theme.Text, theme.FontSizeSmall);
 		if (Wui::DragFloat(ctx, Wui::HashId("inspect.nav_agent.stop_dist"),
 			{ startX + paramLabelW, curY, paramFieldW, 22.0f }, agent->StoppingDistance, 0.05f, 0.01f, 10.0f, theme))
 		{
@@ -273,8 +273,8 @@ static uint32_t s_LODGenEntityId = 0;
 		}
 		curY += 26.0f;
 
-		// 代理半径 AgentRadius
-		Wui::Label(ctx, { startX, curY + 2.0f }, "代理半径 (Radius m):", theme.Text, theme.FontSizeSmall);
+		// Agent radius
+		Wui::Label(ctx, { startX, curY + 2.0f }, "Agent Radius (m):", theme.Text, theme.FontSizeSmall);
 		if (Wui::DragFloat(ctx, Wui::HashId("inspect.nav_agent.radius"),
 			{ startX + paramLabelW, curY, paramFieldW, 22.0f }, agent->AgentRadius, 0.05f, 0.1f, 5.0f, theme))
 		{
@@ -283,8 +283,8 @@ static uint32_t s_LODGenEntityId = 0;
 		}
 		curY += 26.0f;
 
-		// 站立高度 AgentHeight
-		Wui::Label(ctx, { startX, curY + 2.0f }, "站立高度 (Height m):", theme.Text, theme.FontSizeSmall);
+		// Standing height
+		Wui::Label(ctx, { startX, curY + 2.0f }, "Standing Height (m):", theme.Text, theme.FontSizeSmall);
 		if (Wui::DragFloat(ctx, Wui::HashId("inspect.nav_agent.height"),
 			{ startX + paramLabelW, curY, paramFieldW, 22.0f }, agent->AgentHeight, 0.05f, 0.1f, 10.0f, theme))
 		{
@@ -293,8 +293,8 @@ static uint32_t s_LODGenEntityId = 0;
 		}
 		curY += 26.0f;
 
-		// 蹲伏高度 CrouchHeight
-		Wui::Label(ctx, { startX, curY + 2.0f }, "蹲伏高度 (Crouch m):", theme.Text, theme.FontSizeSmall);
+		// Crouch height
+		Wui::Label(ctx, { startX, curY + 2.0f }, "Crouch Height (m):", theme.Text, theme.FontSizeSmall);
 		if (Wui::DragFloat(ctx, Wui::HashId("inspect.nav_agent.crouch_height"),
 			{ startX + paramLabelW, curY, paramFieldW, 22.0f }, agent->CrouchHeight, 0.05f, 0.1f, 10.0f, theme))
 		{
@@ -303,8 +303,8 @@ static uint32_t s_LODGenEntityId = 0;
 		}
 		curY += 26.0f;
 
-		// 区域掩码 AreaMask
-		Wui::Label(ctx, { startX, curY + 2.0f }, "区域掩码 (AreaMask):", theme.Text, theme.FontSizeSmall);
+		// Area mask
+		Wui::Label(ctx, { startX, curY + 2.0f }, "Area Mask:", theme.Text, theme.FontSizeSmall);
 		int64_t maskVal = static_cast<int64_t>(agent->AreaMask);
 		if (Wui::DragInt(ctx, Wui::HashId("inspect.nav_agent.area_mask"),
 			{ startX + paramLabelW, curY, paramFieldW, 22.0f }, maskVal, 0, 0xFFFFFFFF, theme))
@@ -318,7 +318,7 @@ static uint32_t s_LODGenEntityId = 0;
 		// 自动重规划 AutoRepath
 		bool autoRepath = (agent->AutoRepath != 0);
 		if (Wui::Checkbox(ctx, Wui::HashId("inspect.nav_agent.auto_repath"),
-			{ startX, curY, contentW, 22.0f }, "目标变动或遇阻时自动重规划 (Auto Repath)", autoRepath, theme))
+			{ startX, curY, contentW, 22.0f }, "Auto Repath", autoRepath, theme))
 		{
 			agent->AutoRepath = autoRepath ? 1 : 0;
 			if (changedFields) changedFields->push_back("AutoRepath");
@@ -336,20 +336,20 @@ static uint32_t s_LODGenEntityId = 0;
 		Wui::HighlightOutline(ctx, dbgRect, theme.Border, theme.Radius, 1.0f);
 
 		float dbgY = curY + dbgCardPad;
-		Wui::Label(ctx, { startX + 8.0f, dbgY + 2.0f }, "[调试] 运行时寻路调试与模拟 (Runtime Debug)", theme.Warning, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX + 8.0f, dbgY + 2.0f }, "[Debug] Runtime Debug", theme.Warning, theme.FontSizeSmall);
 		dbgY += 22.0f;
 
 		// 状态指示徽标
-		const char* statusDesc = "[Idle] 空闲 / 待命 (Idle)";
+		const char* statusDesc = "[Idle] Idle";
 		Wui::WuiColor statusColor = theme.TextMuted;
 		if (agent->ReachedDestination)
 		{
-			statusDesc = "[Arrived] 已到达目标位置 (Reached Destination)";
+			statusDesc = "[Arrived] Reached Destination";
 			statusColor = theme.Success;
 		}
 		else if (agent->HasPath)
 		{
-			statusDesc = "[Navigating] 正在寻路导航 (Navigating)";
+			statusDesc = "[Navigating] Navigating";
 			statusColor = theme.Info;
 		}
 		Wui::Label(ctx, { startX + 8.0f, dbgY + 2.0f }, statusDesc, statusColor, theme.FontSizeBody);
@@ -358,8 +358,8 @@ static uint32_t s_LODGenEntityId = 0;
 		// 蹲伏姿态测试切换开关
 		bool isCrouching = (agent->Crouching != 0);
 		char crouchLabel[64];
-		std::snprintf(crouchLabel, sizeof(crouchLabel), "测试姿态: %s (有效身高: %.2fm)",
-			isCrouching ? "蹲伏中 [Crouching]" : "站立中 [Standing]",
+		std::snprintf(crouchLabel, sizeof(crouchLabel), "Pose: %s (Height: %.2fm)",
+			isCrouching ? "Crouching" : "Standing",
 			agent->GetEffectiveHeight());
 		if (Wui::Checkbox(ctx, Wui::HashId("inspect.nav_agent.dbg_crouch"),
 			{ startX + 8.0f, dbgY, contentW - 16.0f, 20.0f }, crouchLabel, isCrouching, theme))
@@ -369,7 +369,7 @@ static uint32_t s_LODGenEntityId = 0;
 			host.MarkDocumentDirty();
 		}
 		Wui::Tooltip(ctx, { startX + 8.0f, dbgY, contentW - 16.0f, 20.0f },
-			"运行时测试切换蹲伏姿态：蹲伏时使用 CrouchHeight，站立时使用 AgentHeight，观察低矮通道通行能力");
+			"Toggle crouch/stand pose for navigation testing");
 		dbgY += 24.0f;
 
 		// 目标坐标 Destination (X, Y, Z)
@@ -403,14 +403,14 @@ static uint32_t s_LODGenEntityId = 0;
 
 		// 设为视口相机目标点
 		const Wui::WuiRect pickBtnRect { startX + 8.0f, dbgY, contentW - 16.0f, 22.0f };
-		if (Wui::Button(ctx, Wui::HashId("inspect.nav_agent.btn_cam_dest"), pickBtnRect, "[Focus] 设为当前视口相机焦点 (Set to Viewport Focus)", theme))
+		if (Wui::Button(ctx, Wui::HashId("inspect.nav_agent.btn_cam_dest"), pickBtnRect, "[Focus] Set to Viewport Focus", theme))
 		{
 			const auto cam = host.GetGizmoCamera();
 			agent->Destination = cam.Position + cam.Forward * cam.Distance;
 			if (changedFields) changedFields->push_back("Destination");
 			host.MarkDocumentDirty();
 		}
-		Wui::Tooltip(ctx, pickBtnRect, "直接提取视口 3D 相机的观察焦点作为寻路代理的新目标点");
+		Wui::Tooltip(ctx, pickBtnRect, "Use viewport camera focus as navigation target");
 		dbgY += 26.0f;
 
 		// 代理标记与路径折线自定义色彩 (两个独立调色板 ColorField)
@@ -418,7 +418,7 @@ static uint32_t s_LODGenEntityId = 0;
 		const float resetBtnW = 78.0f;
 
 		// ① 路径折线颜色 (Path Line Color)
-		Wui::Label(ctx, { startX + 8.0f, dbgY + 2.0f }, "路径折线颜色 (Path Line Color):", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX + 8.0f, dbgY + 2.0f }, "Path Line Color:", theme.Text, theme.FontSizeSmall);
 		dbgY += 20.0f;
 
 		const Wui::WuiRect pathClrRect { startX + 8.0f, dbgY, clrFieldW, 20.0f };
@@ -432,20 +432,20 @@ static uint32_t s_LODGenEntityId = 0;
 			if (changedFields) changedFields->push_back("PathColor");
 			host.MarkDocumentDirty();
 		}
-		Wui::Tooltip(ctx, pathClrRect, "点击打开 2D 调色板面板，自由调节本代理在视口中的平滑路径走廊折线颜色");
+		Wui::Tooltip(ctx, pathClrRect, "Open color picker to customize path corridor line color");
 
 		const Wui::WuiRect resetPathClrBtn { startX + 8.0f + clrFieldW + 6.0f, dbgY, resetBtnW, 20.0f };
-		if (Wui::Button(ctx, Wui::HashId("inspect.nav_agent.btn_reset_path_clr"), resetPathClrBtn, "重置默认", theme))
+		if (Wui::Button(ctx, Wui::HashId("inspect.nav_agent.btn_reset_path_clr"), resetPathClrBtn, "Reset Defaults", theme))
 		{
 			agent->ClearCustomColor();
 			if (changedFields) changedFields->push_back("PathColor");
 			host.MarkDocumentDirty();
 		}
-		Wui::Tooltip(ctx, resetPathClrBtn, "清除本代理的路径折线自定义颜色，恢复使用金黄色默认预设");
+		Wui::Tooltip(ctx, resetPathClrBtn, "Reset path line color to default");
 		dbgY += 26.0f;
 
 		// ② 代理标记颜色 (Agent Marker Color)
-		Wui::Label(ctx, { startX + 8.0f, dbgY + 2.0f }, "代理标记颜色 (Agent Marker Color):", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX + 8.0f, dbgY + 2.0f }, "Agent Marker Color:", theme.Text, theme.FontSizeSmall);
 		dbgY += 20.0f;
 
 		const Wui::WuiRect agentClrRect { startX + 8.0f, dbgY, clrFieldW, 20.0f };
@@ -459,16 +459,16 @@ static uint32_t s_LODGenEntityId = 0;
 			if (changedFields) changedFields->push_back("AgentColor");
 			host.MarkDocumentDirty();
 		}
-		Wui::Tooltip(ctx, agentClrRect, "点击打开 2D 调色板面板，自由调节本代理在视口中的 3D 圆柱体线框标记颜色");
+		Wui::Tooltip(ctx, agentClrRect, "Open color picker to customize agent cylinder marker color");
 
 		const Wui::WuiRect resetAgentClrBtn { startX + 8.0f + clrFieldW + 6.0f, dbgY, resetBtnW, 20.0f };
-		if (Wui::Button(ctx, Wui::HashId("inspect.nav_agent.btn_reset_agent_clr"), resetAgentClrBtn, "重置默认", theme))
+		if (Wui::Button(ctx, Wui::HashId("inspect.nav_agent.btn_reset_agent_clr"), resetAgentClrBtn, "Reset Defaults", theme))
 		{
 			agent->ClearCustomAgentColor();
 			if (changedFields) changedFields->push_back("AgentColor");
 			host.MarkDocumentDirty();
 		}
-		Wui::Tooltip(ctx, resetAgentClrBtn, "清除本代理的标记自定义颜色，恢复使用姿态自适应默认预设 (站立蓝绿/下蹲灰蓝)");
+		Wui::Tooltip(ctx, resetAgentClrBtn, "Reset agent marker color to default");
 		dbgY += 26.0f;
 
 				curY += dbgCardH + 8.0f;
@@ -490,16 +490,16 @@ static uint32_t s_LODGenEntityId = 0;
 		float curY = rect.Y + 4.0f;
 
 		// 1. 雕刻状态指示
-		Wui::Label(ctx, { startX, curY + 2.0f }, "动态雕刻状态 (Carving Status):", theme.Accent, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 2.0f }, "Carving Status:", theme.Accent, theme.FontSizeSmall);
 		curY += 20.0f;
 
 		if (obs->CarveNavMesh)
 		{
-			Wui::Label(ctx, { startX + 4.0f, curY + 2.0f }, "[Active] 动态雕刻生效中 (Carving Active - 实时打洞)", theme.Warning, theme.FontSizeBody);
+			Wui::Label(ctx, { startX + 4.0f, curY + 2.0f }, "[Active] Carving Active - 实时打洞", theme.Warning, theme.FontSizeBody);
 		}
 		else
 		{
-			Wui::Label(ctx, { startX + 4.0f, curY + 2.0f }, "[Disabled] 雕刻已关闭 (Pass-Through - 允许穿越)", theme.TextMuted, theme.FontSizeBody);
+			Wui::Label(ctx, { startX + 4.0f, curY + 2.0f }, "[Disabled] Pass-Through", theme.TextMuted, theme.FontSizeBody);
 		}
 		curY += 24.0f;
 
@@ -544,7 +544,7 @@ static uint32_t s_LODGenEntityId = 0;
 		const float presetBtnH = 24.0f;
 
 		if (Wui::Button(ctx, Wui::HashId("inspect.nav_obstacle.preset_roadblock"),
-			{ startX, curY, presetBtnW, presetBtnH }, "路障 (2x1x0.5m)", theme))
+			{ startX, curY, presetBtnW, presetBtnH }, "2x1x0.5m", theme))
 		{
 			obs->Extents = glm::vec3(2.0f, 1.0f, 0.5f);
 			if (changedFields) changedFields->push_back("Extents");
@@ -553,7 +553,7 @@ static uint32_t s_LODGenEntityId = 0;
 		Wui::Tooltip(ctx, { startX, curY, presetBtnW, presetBtnH }, "应用典型峡谷/路口阻挡铁门或路障半尺寸 (2.0m, 1.0m, 0.5m)");
 
 		if (Wui::Button(ctx, Wui::HashId("inspect.nav_obstacle.preset_crate"),
-			{ startX + presetBtnW + presetBtnGap, curY, presetBtnW, presetBtnH }, "木箱 (0.8m)", theme))
+			{ startX + presetBtnW + presetBtnGap, curY, presetBtnW, presetBtnH }, "0.8m", theme))
 		{
 			obs->Extents = glm::vec3(0.8f, 0.8f, 0.8f);
 			if (changedFields) changedFields->push_back("Extents");
@@ -562,7 +562,7 @@ static uint32_t s_LODGenEntityId = 0;
 		Wui::Tooltip(ctx, { startX + presetBtnW + presetBtnGap, curY, presetBtnW, presetBtnH }, "应用方形木箱/物资箱半尺寸 (0.8m, 0.8m, 0.8m)");
 
 		if (Wui::Button(ctx, Wui::HashId("inspect.nav_obstacle.preset_boulder"),
-			{ startX + (presetBtnW + presetBtnGap) * 2.0f, curY, presetBtnW, presetBtnH }, "巨石 (1.5m)", theme))
+			{ startX + (presetBtnW + presetBtnGap) * 2.0f, curY, presetBtnW, presetBtnH }, "1.5m", theme))
 		{
 			obs->Extents = glm::vec3(1.5f, 1.5f, 1.5f);
 			if (changedFields) changedFields->push_back("Extents");
@@ -575,7 +575,7 @@ static uint32_t s_LODGenEntityId = 0;
 		// 4. 动态打洞开关
 		bool carve = (obs->CarveNavMesh != 0);
 		if (Wui::Checkbox(ctx, Wui::HashId("inspect.nav_obstacle.carve_chk"),
-			{ startX, curY, contentW, 22.0f }, "在导航网格中实时雕刻打洞 (Carve NavMesh)", carve, theme))
+			{ startX, curY, contentW, 22.0f }, "Carve NavMesh", carve, theme))
 		{
 			obs->CarveNavMesh = carve ? 1 : 0;
 			if (changedFields) changedFields->push_back("CarveNavMesh");
@@ -651,7 +651,7 @@ static uint32_t s_LODGenEntityId = 0;
 				}
 				else
 				{
-					s_LODGenNotification = "生成失败: " + res.Error;
+					s_LODGenNotification = "Generation failed: " + res.Error;
 					s_LODGenEntityId = s_AsyncInspectEntityId;
 					host.Notify(s_LODGenNotification);
 				}
@@ -673,21 +673,21 @@ static uint32_t s_LODGenEntityId = 0;
 		const float distance = glm::length(cameraPos - entPos);
 
 		const uint8_t activeLOD = lod->CurrentLOD;
-		std::string badgeText = "[LOD 0 (Base 原模)]";
+		std::string badgeText = "[LOD 0 (Base)]";
 		Wui::WuiColor badgeCol { 0.20f, 0.90f, 0.20f, 1.0f };
 		Wui::WuiColor bgCol { 0.05f, 0.22f, 0.08f, 0.90f };
 
 		if (activeLOD == 255)
 		{
-			badgeText = "[CULLED 视距剔除]";
+			badgeText = "[CULLED View Distance]";
 			badgeCol = Wui::WuiColor{ 0.95f, 0.20f, 0.20f, 1.0f };
 			bgCol = Wui::WuiColor{ 0.25f, 0.05f, 0.05f, 0.90f };
 		}
 		else if (activeLOD >= 1 && activeLOD <= 7)
 		{
 			static const char* s_LodNames[8] = {
-				"[LOD 0 (Base)]", "[LOD 1 (高精)]", "[LOD 2 (中模)]", "[LOD 3 (过渡)]",
-				"[LOD 4 (简模)]", "[LOD 5 (极简)]", "[LOD 6 (剪影)]", "[LOD 7 (微模)]"
+				"[LOD 0 (Base)]", "[LOD 1 (High)]", "[LOD 2 (中模)]", "[LOD 3 (过渡)]",
+				"[LOD 4 (Low)]", "[LOD 5 (Very Low)]", "[LOD 6 (Silhouette)]", "[LOD 7 (Micro)]"
 			};
 			badgeText = s_LodNames[activeLOD];
 			const glm::vec4 col = MeshLODManager::Get().GetLODColor(activeLOD);
@@ -832,15 +832,15 @@ static uint32_t s_LODGenEntityId = 0;
 		// 2. 强制预览档位下拉框 (Force LOD Preview)
 		// =========================================================================
 		const std::vector<std::string> forceOptions = {
-			"Auto (自动距离评估)",
-			"Force LOD 0 (原模)",
-			"Force LOD 1 (高精)",
-			"Force LOD 2 (中模)",
-			"Force LOD 3 (过渡)",
-			"Force LOD 4 (简模)",
-			"Force LOD 5 (极简)",
-			"Force LOD 6 (剪影)",
-			"Force LOD 7 (微模)"
+			"Auto ",
+			"Force LOD 0 ",
+			"Force LOD 1 ",
+			"Force LOD 2 ",
+			"Force LOD 3 ",
+			"Force LOD 4 ",
+			"Force LOD 5 ",
+			"Force LOD 6 ",
+			"Force LOD 7 "
 		};
 		const int8_t curForced = (lod->ForcedLOD >= 0) ? lod->ForcedLOD : MeshLODManager::Get().GetForcedLOD();
 		int selectedForce = (curForced >= 0 && curForced <= 7) ? (curForced + 1) : 0;
@@ -888,7 +888,7 @@ static uint32_t s_LODGenEntityId = 0;
 		// 平滑淡入淡出过渡开关
 		bool crossFade = (lod->EnableCrossFade != 0);
 		if (Wui::Checkbox(ctx, Wui::HashId("inspect.lod.cross_fade"),
-			{ startX, curY, contentW, 22.0f }, "平滑淡入淡出过渡 (Cross Fade)", crossFade, theme))
+			{ startX, curY, contentW, 22.0f }, "Cross Fade", crossFade, theme))
 		{
 			lod->EnableCrossFade = crossFade ? 1 : 0;
 			if (changedFields) changedFields->push_back("EnableCrossFade");
@@ -899,7 +899,7 @@ static uint32_t s_LODGenEntityId = 0;
 		// =========================================================================
 		// 4. 资产槽位与零配置自动继承 (Zero-Config LOD Binding)
 		// =========================================================================
-		std::string lod0MeshName = "(无网格)";
+		std::string lod0MeshName = "(No Mesh)";
 		std::string sourceMeshPath;
 		if (entity.HasComponent<MeshRendererComponent>())
 		{
@@ -913,9 +913,9 @@ static uint32_t s_LODGenEntityId = 0;
 			{
 				switch (mr.Primitive)
 				{
-				case MeshRendererComponent::PrimitiveShape::Cube: lod0MeshName = "Cube (内置立方体)"; break;
-				case MeshRendererComponent::PrimitiveShape::Sphere: lod0MeshName = "Sphere (内置球体)"; break;
-				case MeshRendererComponent::PrimitiveShape::Plane: lod0MeshName = "Plane (内置平面)"; break;
+				case MeshRendererComponent::PrimitiveShape::Cube: lod0MeshName = "Cube "; break;
+				case MeshRendererComponent::PrimitiveShape::Sphere: lod0MeshName = "Sphere "; break;
+				case MeshRendererComponent::PrimitiveShape::Plane: lod0MeshName = "Plane "; break;
 				}
 			}
 		}
@@ -1237,7 +1237,7 @@ static uint32_t s_LODGenEntityId = 0;
 		const float chkHalfW = (contentW - 6.0f) * 0.5f;
 		bool affectTerrain = comp->AffectTerrain != 0;
 		if (Wui::Checkbox(ctx, Wui::HashId("inspect.decal.chk_terrain"),
-			{ startX, curY, chkHalfW, 22.0f }, "影响地形 (Terrain)", affectTerrain, theme))
+			{ startX, curY, chkHalfW, 22.0f }, "Terrain", affectTerrain, theme))
 		{
 			comp->AffectTerrain = affectTerrain ? 1 : 0;
 			if (changedFields) changedFields->push_back("AffectTerrain");
@@ -1247,7 +1247,7 @@ static uint32_t s_LODGenEntityId = 0;
 
 		bool affectMeshes = comp->AffectMeshes != 0;
 		if (Wui::Checkbox(ctx, Wui::HashId("inspect.decal.chk_meshes"),
-			{ startX + chkHalfW + 6.0f, curY, chkHalfW, 22.0f }, "影响网格 (Meshes)", affectMeshes, theme))
+			{ startX + chkHalfW + 6.0f, curY, chkHalfW, 22.0f }, "Meshes", affectMeshes, theme))
 		{
 			comp->AffectMeshes = affectMeshes ? 1 : 0;
 			if (changedFields) changedFields->push_back("AffectMeshes");
@@ -1324,7 +1324,7 @@ static uint32_t s_LODGenEntityId = 0;
 
 				const Wui::WuiRect syncBtnRect { startX, curY, contentW, 22.0f };
 				if (Wui::Button(ctx, Wui::HashId("inspect.convex.sync_asset"), syncBtnRect,
-					"Sync Parameters from Asset (从模型资产同步参数)", theme))
+					"Sync Parameters from Asset ", theme))
 				{
 					// 用户主动点击同步时，重新读取一次磁盘最新模型资产状态
 					Asset::WModelData mdata;
@@ -1404,7 +1404,7 @@ static uint32_t s_LODGenEntityId = 0;
 					host.MarkDocumentDirty();
 				});
 		}
-		Wui::Tooltip(ctx, pickBtnRect, "挑选用于凸包多面体分解的网格资产 (.wmodel / .gltf)");
+		Wui::Tooltip(ctx, pickBtnRect, ".wmodel / .gltf");
 
 		if (Wui::Button(ctx, Wui::HashId("inspect.convex.mesh_clear"), clearBtnRect, "x", theme))
 		{
@@ -1458,7 +1458,7 @@ static uint32_t s_LODGenEntityId = 0;
 		// 5. 触发器属性 (IsTrigger)
 		bool isTrigger = comp->IsTrigger != 0;
 		if (Wui::Checkbox(ctx, Wui::HashId("inspect.convex.is_trigger"),
-			{ startX, curY, contentW, 22.0f }, "作为触发体积 (Is Trigger Volume)", isTrigger, theme))
+			{ startX, curY, contentW, 22.0f }, "Is Trigger Volume", isTrigger, theme))
 		{
 			comp->IsTrigger = isTrigger ? 1 : 0;
 			if (changedFields) changedFields->push_back("IsTrigger");
@@ -1470,7 +1470,7 @@ static uint32_t s_LODGenEntityId = 0;
 		// 快捷规格预设
 		const float pBtnGap = 4.0f;
 		const float pBtnW = (contentW - pBtnGap * 2.0f) / 3.0f;
-		if (Wui::Button(ctx, Wui::HashId("inspect.convex.preset_single"), { startX, curY, pBtnW, 22.0f }, "单凸包极值 (1 Hull)", theme))
+		if (Wui::Button(ctx, Wui::HashId("inspect.convex.preset_single"), { startX, curY, pBtnW, 22.0f }, "1 Hull", theme))
 		{
 			comp->HullCount = 1;
 			comp->ConcavityThreshold = 0.05f;
@@ -1478,7 +1478,7 @@ static uint32_t s_LODGenEntityId = 0;
 			if (changedFields) { changedFields->push_back("HullCount"); changedFields->push_back("ConcavityThreshold"); }
 			host.MarkDocumentDirty();
 		}
-		if (Wui::Button(ctx, Wui::HashId("inspect.convex.preset_standard"), { startX + (pBtnW + pBtnGap), curY, pBtnW, 22.0f }, "标准复合 (4 Hulls)", theme))
+		if (Wui::Button(ctx, Wui::HashId("inspect.convex.preset_standard"), { startX + (pBtnW + pBtnGap), curY, pBtnW, 22.0f }, "4 Hulls", theme))
 		{
 			comp->HullCount = 4;
 			comp->ConcavityThreshold = 0.03f;
@@ -1486,7 +1486,7 @@ static uint32_t s_LODGenEntityId = 0;
 			if (changedFields) { changedFields->push_back("HullCount"); changedFields->push_back("ConcavityThreshold"); }
 			host.MarkDocumentDirty();
 		}
-		if (Wui::Button(ctx, Wui::HashId("inspect.convex.preset_precise"), { startX + (pBtnW + pBtnGap) * 2.0f, curY, pBtnW, 22.0f }, "高精切分 (8 Hulls)", theme))
+		if (Wui::Button(ctx, Wui::HashId("inspect.convex.preset_precise"), { startX + (pBtnW + pBtnGap) * 2.0f, curY, pBtnW, 22.0f }, "8 Hulls", theme))
 		{
 			comp->HullCount = 8;
 			comp->ConcavityThreshold = 0.01f;
@@ -1519,11 +1519,11 @@ static uint32_t s_LODGenEntityId = 0;
 		curY += 20.0f;
 
 		const std::vector<std::string> shapeOptions = {
-			"Box (立方体 / 盒体)",
-			"Cylinder (圆柱体)",
-			"Stairs (楼梯 / 台阶)",
-			"Wedge (斜坡 / 楔体)",
-			"Arch (拱门 / 弧形廊道)"
+			"Box ",
+			"Cylinder ",
+			"Stairs ",
+			"Wedge ",
+			"Arch "
 		};
 		int currentShapeIdx = static_cast<int>(comp->Shape);
 		if (currentShapeIdx < 0 || currentShapeIdx >= static_cast<int>(shapeOptions.size()))
@@ -1637,7 +1637,7 @@ static uint32_t s_LODGenEntityId = 0;
 		// 4. 碰撞体生成开关 GenerateCollision
 		bool genCol = comp->GenerateCollision != 0;
 		const Wui::WuiRect colRect { startX, curY, contentW, 22.0f };
-		if (Wui::Checkbox(ctx, Wui::HashId("inspect.whitebox.gencol"), colRect, "自动生成物理碰撞体 (Generate Collision)", genCol, theme))
+		if (Wui::Checkbox(ctx, Wui::HashId("inspect.whitebox.gencol"), colRect, "Generate Collision", genCol, theme))
 		{
 			comp->GenerateCollision = genCol ? 1 : 0;
 			if (changedFields) changedFields->push_back("GenerateCollision");
@@ -1648,7 +1648,7 @@ static uint32_t s_LODGenEntityId = 0;
 
 		// 5. 烘焙按钮 Bake to Mesh
 		const Wui::WuiRect bakeBtnRect { startX, curY, contentW, 26.0f };
-		if (Wui::Button(ctx, Wui::HashId("inspect.whitebox.bake_btn"), bakeBtnRect, "Bake to Static Mesh (烘焙为静态网格)", theme))
+		if (Wui::Button(ctx, Wui::HashId("inspect.whitebox.bake_btn"), bakeBtnRect, "Bake to Static Mesh ", theme))
 		{
 			WhiteboxMesh mesh;
 			switch (comp->GetShapeType())
@@ -1740,7 +1740,7 @@ static uint32_t s_LODGenEntityId = 0;
 		const float contentW = rect.W - pad * 2.0f;
 		float curY = rect.Y + 4.0f;
 
-		Wui::Label(ctx, { startX, curY + 2.0f }, "3D 样条线道路参数 (Spline Road Settings):", theme.Accent, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 2.0f }, "Spline Road Settings:", theme.Accent, theme.FontSizeSmall);
 		curY += 20.0f;
 
 		// 1. 路面宽度 RoadWidth
@@ -1774,7 +1774,7 @@ static uint32_t s_LODGenEntityId = 0;
 		// 3. 闭合环路 ClosedLoop & 自动挤出 ExtrudeRoad & 碰撞体 GenerateCollision
 		bool closed = comp->ClosedLoop != 0;
 		const Wui::WuiRect closedRect { startX, curY, contentW, 22.0f };
-		if (Wui::Checkbox(ctx, Wui::HashId("inspect.spline.closed"), closedRect, "闭合首尾环路 (Closed Loop)", closed, theme))
+		if (Wui::Checkbox(ctx, Wui::HashId("inspect.spline.closed"), closedRect, "Closed Loop", closed, theme))
 		{
 			comp->ClosedLoop = closed ? 1 : 0;
 			if (changedFields) changedFields->push_back("ClosedLoop");
@@ -1785,7 +1785,7 @@ static uint32_t s_LODGenEntityId = 0;
 
 		bool extrude = comp->ExtrudeRoad != 0;
 		const Wui::WuiRect extrudeRect { startX, curY, contentW, 22.0f };
-		if (Wui::Checkbox(ctx, Wui::HashId("inspect.spline.extrude"), extrudeRect, "自动挤出道路带状网格 (Extrude Road)", extrude, theme))
+		if (Wui::Checkbox(ctx, Wui::HashId("inspect.spline.extrude"), extrudeRect, "Extrude Road", extrude, theme))
 		{
 			comp->ExtrudeRoad = extrude ? 1 : 0;
 			if (changedFields) changedFields->push_back("ExtrudeRoad");
@@ -1796,7 +1796,7 @@ static uint32_t s_LODGenEntityId = 0;
 
 		bool genCol = comp->GenerateCollision != 0;
 		const Wui::WuiRect colRect { startX, curY, contentW, 22.0f };
-		if (Wui::Checkbox(ctx, Wui::HashId("inspect.spline.gencol"), colRect, "生成路面物理碰撞体 (Generate Collision)", genCol, theme))
+		if (Wui::Checkbox(ctx, Wui::HashId("inspect.spline.gencol"), colRect, "Generate Collision", genCol, theme))
 		{
 			comp->GenerateCollision = genCol ? 1 : 0;
 			if (changedFields) changedFields->push_back("GenerateCollision");
@@ -1868,7 +1868,7 @@ static uint32_t s_LODGenEntityId = 0;
 
 		// 「+ 添加控制点」按钮
 		const Wui::WuiRect addKnotBtn { knotsBoxRect.X + 4.0f, innerY + 2.0f, knotsBoxRect.W - 8.0f, 22.0f };
-		if (Wui::Button(ctx, Wui::HashId("inspect.spline.add_knot"), addKnotBtn, "+ 添加控制点 (Add Knot)", theme))
+		if (Wui::Button(ctx, Wui::HashId("inspect.spline.add_knot"), addKnotBtn, "Add Knot", theme))
 		{
 			glm::vec3 newPos { 0.0f };
 			if (!knots.empty())
@@ -1895,7 +1895,7 @@ static uint32_t s_LODGenEntityId = 0;
 
 		// 5. 一键生成与烘焙道路网格按钮
 		const Wui::WuiRect bakeRoadBtn { startX, curY, contentW, 26.0f };
-		if (Wui::Button(ctx, Wui::HashId("inspect.spline.bake_road"), bakeRoadBtn, "Bake Road to Static Mesh (烘焙道路网格)", theme))
+		if (Wui::Button(ctx, Wui::HashId("inspect.spline.bake_road"), bakeRoadBtn, "Bake Road to Static Mesh ", theme))
 		{
 			if (knots.size() >= 2)
 			{
@@ -2048,7 +2048,7 @@ static uint32_t s_LODGenEntityId = 0;
 		// Wave Coupling to Atmospheric Wind
 		bool coupleWind = comp->WaveCouplingWind != 0;
 		if (Wui::Checkbox(ctx, Wui::HashId("inspect.water.chk_couple_wind"),
-			{ startX, curY, contentW, 20.0f }, "风浪动态耦合 (Couple Wave Heading to Atmospheric Wind)", coupleWind, theme))
+			{ startX, curY, contentW, 20.0f }, "Couple Wave Heading to Atmospheric Wind", coupleWind, theme))
 		{
 			comp->WaveCouplingWind = coupleWind ? 1 : 0;
 			if (changedFields) changedFields->push_back("WaveCouplingWind");
@@ -2142,7 +2142,7 @@ static uint32_t s_LODGenEntityId = 0;
 		// Enable Foam & Caustics
 		bool foam = comp->EnableFoam != 0;
 		if (Wui::Checkbox(ctx, Wui::HashId("inspect.water.chk_foam"),
-			{ startX, curY, contentW, 20.0f }, "启用波尖碎浪与海岸泡沫 (Wave Crest Foam)", foam, theme))
+			{ startX, curY, contentW, 20.0f }, "Wave Crest Foam", foam, theme))
 		{
 			comp->EnableFoam = foam ? 1 : 0;
 			if (changedFields) changedFields->push_back("EnableFoam");
@@ -2152,7 +2152,7 @@ static uint32_t s_LODGenEntityId = 0;
 
 		bool caustics = comp->EnableCaustics != 0;
 		if (Wui::Checkbox(ctx, Wui::HashId("inspect.water.chk_caustics"),
-			{ startX, curY, contentW, 20.0f }, "启用浅水动态焦散投射 (Caustics Projection)", caustics, theme))
+			{ startX, curY, contentW, 20.0f }, "Caustics Projection", caustics, theme))
 		{
 			comp->EnableCaustics = caustics ? 1 : 0;
 			if (changedFields) changedFields->push_back("EnableCaustics");
@@ -2166,7 +2166,7 @@ static uint32_t s_LODGenEntityId = 0;
 
 		bool buoyancy = comp->EnableBuoyancy != 0;
 		if (Wui::Checkbox(ctx, Wui::HashId("inspect.water.chk_buoyancy"),
-			{ startX, curY, contentW, 20.0f }, "启用阿基米德物理浮力解算 (Enable Physics Buoyancy)", buoyancy, theme))
+			{ startX, curY, contentW, 20.0f }, "Enable Physics Buoyancy", buoyancy, theme))
 		{
 			comp->EnableBuoyancy = buoyancy ? 1 : 0;
 			if (changedFields) changedFields->push_back("EnableBuoyancy");
@@ -2215,7 +2215,7 @@ static uint32_t s_LODGenEntityId = 0;
 		char teleLine2[96];
 		std::snprintf(teleLine2, sizeof(teleLine2), "介质密度: %.0f kg/m³ | 浮力状态: %s",
 			comp->FluidDensity,
-			comp->EnableBuoyancy ? "Active (实时物理力矩)" : "Disabled (未启用)");
+			comp->EnableBuoyancy ? "Active " : "Disabled ");
 
 		Wui::Label(ctx, { cardRect.X + 8.0f, cardRect.Y + 6.0f }, teleLine1, theme.Accent, 11.5f);
 		Wui::Label(ctx, { cardRect.X + 8.0f, cardRect.Y + 28.0f }, teleLine2,
@@ -2249,9 +2249,9 @@ static uint32_t s_LODGenEntityId = 0;
 		// 时辰显示
 		int hour = static_cast<int>(comp->TimeOfDay);
 		int minute = static_cast<int>((comp->TimeOfDay - static_cast<float>(hour)) * 60.0f);
-		const char* periodStr = (hour >= 5 && hour < 8) ? "Sunrise (金色破晓)" :
-			((hour >= 8 && hour < 17) ? "Daytime (正午骄阳)" :
-			((hour >= 17 && hour < 20) ? "Sunset (瑰红落日)" : "Night (静谧银月)"));
+		const char* periodStr = (hour >= 5 && hour < 8) ? "Sunrise " :
+			((hour >= 8 && hour < 17) ? "Daytime " :
+			((hour >= 17 && hour < 20) ? "Sunset " : "Night "));
 
 		char todClock[64];
 		std::snprintf(todClock, sizeof(todClock), "%02d:%02d  %s", hour, minute, periodStr);
@@ -2266,7 +2266,7 @@ static uint32_t s_LODGenEntityId = 0;
 		curY += 20.0f;
 
 		// Time of Day Slider
-		Wui::Label(ctx, { startX, curY + 3.0f }, "24h 连续时辰 (Time of Day):", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 3.0f }, "Time of Day (24h):", theme.Text, theme.FontSizeSmall);
 		float tod = comp->TimeOfDay;
 		if (Wui::DragFloat(ctx, Wui::HashId("inspect.weather.time_of_day"),
 			{ startX + fieldLabelW, curY, fieldControlW, 22.0f }, tod, 0.05f, 0.0f, 24.0f, theme))
@@ -2281,7 +2281,7 @@ static uint32_t s_LODGenEntityId = 0;
 		// Auto Day/Night Cycle
 		bool autoCycle = comp->AutoCycleTime != 0;
 		if (Wui::Checkbox(ctx, Wui::HashId("inspect.weather.chk_auto_cycle"),
-			{ startX, curY, 180.0f, 20.0f }, "自动推进昼夜循环 (Auto Cycle)", autoCycle, theme))
+			{ startX, curY, 180.0f, 20.0f }, "Auto Cycle", autoCycle, theme))
 		{
 			comp->AutoCycleTime = autoCycle ? 1 : 0;
 			if (changedFields) changedFields->push_back("AutoCycleTime");
@@ -2386,11 +2386,11 @@ static uint32_t s_LODGenEntityId = 0;
 			host.MarkDocumentDirty();
 		}
 
-		const char* beaufortDesc = (comp->WindSpeed < 0.3f) ? "0级 无风 (Calm)" :
-			((comp->WindSpeed < 3.4f) ? "2级 轻风 (Light Breeze)" :
-			((comp->WindSpeed < 7.9f) ? "4级 和风 (Moderate Breeze)" :
-			((comp->WindSpeed < 13.8f) ? "6级 强风 (Strong Breeze)" :
-			((comp->WindSpeed < 20.7f) ? "8级 大风 (Gale)" : "10级 暴风 (Violent Storm)"))));
+		const char* beaufortDesc = (comp->WindSpeed < 0.3f) ? "Calm" :
+			((comp->WindSpeed < 3.4f) ? "Light Breeze" :
+			((comp->WindSpeed < 7.9f) ? "Moderate Breeze" :
+			((comp->WindSpeed < 13.8f) ? "Strong Breeze" :
+			((comp->WindSpeed < 20.7f) ? "Gale" : "Violent Storm"))));
 		curY += 24.0f;
 		Wui::Label(ctx, { startX + fieldLabelW, curY }, beaufortDesc, theme.Info, 11.5f);
 		curY += 20.0f;
@@ -2426,7 +2426,7 @@ static uint32_t s_LODGenEntityId = 0;
 		// 6. 体积云与积水特性开关
 		bool volCloud = comp->EnableVolumetricCloud != 0;
 		if (Wui::Checkbox(ctx, Wui::HashId("inspect.weather.chk_vol_cloud"),
-			{ startX, curY, contentW, 20.0f }, "启用体积云光线追踪渲染 (Volumetric Clouds)", volCloud, theme))
+			{ startX, curY, contentW, 20.0f }, "Volumetric Clouds", volCloud, theme))
 		{
 			comp->EnableVolumetricCloud = volCloud ? 1 : 0;
 			if (changedFields) changedFields->push_back("EnableVolumetricCloud");
@@ -2436,7 +2436,7 @@ static uint32_t s_LODGenEntityId = 0;
 
 		bool puddles = comp->EnablePuddles != 0;
 		if (Wui::Checkbox(ctx, Wui::HashId("inspect.weather.chk_puddles"),
-			{ startX, curY, contentW, 20.0f }, "启用地面材质积水与潮湿反光联动 (Puddles Reflection)", puddles, theme))
+			{ startX, curY, contentW, 20.0f }, "Puddles Reflection", puddles, theme))
 		{
 			comp->EnablePuddles = puddles ? 1 : 0;
 			if (changedFields) changedFields->push_back("EnablePuddles");
@@ -2481,7 +2481,7 @@ static uint32_t s_LODGenEntityId = 0;
 		// 2. 启用开关
 		bool enabled = comp->Enabled != 0;
 		if (Wui::Checkbox(ctx, Wui::HashId("inspect.weathervol.enabled"),
-			{ startX, curY, contentW, 20.0f }, "启用局部生物群系天气 (Enable Volume)", enabled, theme))
+			{ startX, curY, contentW, 20.0f }, "Enable Volume", enabled, theme))
 		{
 			comp->Enabled = enabled ? 1 : 0;
 			if (changedFields) changedFields->push_back("Enabled");
@@ -2490,7 +2490,7 @@ static uint32_t s_LODGenEntityId = 0;
 		curY += 24.0f;
 
 		// 3. 目标天气预设 (Target Weather)
-		const char* weatherNames[] = { "Clear (晴朗)", "Overcast (多云)", "Rain (阴雨)", "Storm (暴风雨)", "Snow (降雪)", "Custom" };
+		const char* weatherNames[] = { "Clear ", "Overcast ", "Rain ", "Storm ", "Snow ", "Custom" };
 		int weatherIdx = std::clamp(static_cast<int>(comp->TargetWeather), 0, 5);
 		Wui::Label(ctx, { startX, curY + 3.0f }, "目标生物群系天气:", theme.Text, theme.FontSizeSmall);
 		if (Wui::Button(ctx, Wui::HashId("inspect.weathervol.target_btn"),
@@ -2601,7 +2601,7 @@ static uint32_t s_LODGenEntityId = 0;
 
 		bool showClusters = (comp->ShowClusters != 0);
 		if (Wui::Checkbox(ctx, Wui::HashId("inspect.meshlet.show_clusters"),
-			{ startX, curY, contentW, 22.0f }, "真彩微型簇 (Cluster Pseudocolors)", showClusters, theme))
+			{ startX, curY, contentW, 22.0f }, "Cluster Pseudocolors", showClusters, theme))
 		{
 			comp->ShowClusters = showClusters ? 1 : 0;
 			if (changedFields) changedFields->push_back("ShowClusters");
@@ -2611,7 +2611,7 @@ static uint32_t s_LODGenEntityId = 0;
 
 		bool showCones = (comp->ShowNormalCones != 0);
 		if (Wui::Checkbox(ctx, Wui::HashId("inspect.meshlet.show_cones"),
-			{ startX, curY, contentW, 22.0f }, "法向背面剔除锥 (Normal Cones)", showCones, theme))
+			{ startX, curY, contentW, 22.0f }, "Normal Cones", showCones, theme))
 		{
 			comp->ShowNormalCones = showCones ? 1 : 0;
 			if (changedFields) changedFields->push_back("ShowNormalCones");
@@ -2756,7 +2756,7 @@ static uint32_t s_LODGenEntityId = 0;
 		}
 
 		// 新建图资产按钮
-		if (Wui::Button(ctx, Wui::HashId("inspect.pcg.btn_new_asset"), { startX + contentW - 85.0f, curY, 85.0f, 22.0f }, "+ 新建资产", theme))
+		if (Wui::Button(ctx, Wui::HashId("inspect.pcg.btn_new_asset"), { startX + contentW - 85.0f, curY, 85.0f, 22.0f }, "+ New Asset", theme))
 		{
 			const std::string newPath = "assets/pcg/custom_rules.wpcggraph";
 			std::filesystem::path fullPath = Paths::ProjectDir() / newPath;
@@ -2854,7 +2854,7 @@ static uint32_t s_LODGenEntityId = 0;
 
 		bool autoDeform = comp->AutoDeformTerrain != 0;
 		if (Wui::Checkbox(ctx, Wui::HashId("inspect.pcg.autodeform"),
-			{ startX, curY, contentW, 20.0f }, "样条道路自动挖填平整 (Auto Deform Along Splines)", autoDeform, theme))
+			{ startX, curY, contentW, 20.0f }, "Auto Deform Along Splines", autoDeform, theme))
 		{
 			comp->AutoDeformTerrain = autoDeform ? 1 : 0;
 			if (changedFields) changedFields->push_back("AutoDeformTerrain");
@@ -3023,7 +3023,7 @@ void LoadEQSPreset(uint8_t mode, EQSPreviewState& state)
 			state.WallProximityWeight = 0.5f;
 			state.OptimalDistance = 8.0f;
 			state.ElevationWeight = 0.3f;
-			state.PipelineTests.push_back({ 1, 1, 1, 1.5f, 0.0f, "Trace LOS (直瞄枪线)" });
+			state.PipelineTests.push_back({ 1, 1, 1, 1.5f, 0.0f, "Trace LOS " });
 			state.PipelineTests.push_back({ 2, 1, 2, 2.0f, 90.0f, "Dot Angle (90°侧翼角)" });
 			state.PipelineTests.push_back({ 0, 1, 2, 0.8f, 8.0f, "Distance (8m理想交战距)" });
 		}
@@ -3034,8 +3034,8 @@ void LoadEQSPreset(uint8_t mode, EQSPreviewState& state)
 			state.WallProximityWeight = 0.2f;
 			state.OptimalDistance = 25.0f;
 			state.ElevationWeight = 0.2f;
-			state.PipelineTests.push_back({ 1, 1, 0, 2.0f, 1.0f, "Trace LOS (视线遮蔽)" });
-			state.PipelineTests.push_back({ 0, 1, 1, 1.5f, 0.0f, "Distance (反比拉开撤退)" });
+			state.PipelineTests.push_back({ 1, 1, 0, 2.0f, 1.0f, "Trace LOS " });
+			state.PipelineTests.push_back({ 0, 1, 1, 1.5f, 0.0f, "Distance " });
 		}
 		else if (mode == 3) // Sniper
 		{
@@ -3044,10 +3044,10 @@ void LoadEQSPreset(uint8_t mode, EQSPreviewState& state)
 			state.WallProximityWeight = 0.8f;
 			state.OptimalDistance = 25.0f;
 			state.ElevationWeight = 2.0f;
-			state.PipelineTests.push_back({ 4, 1, 0, 2.0f, 5.0f, "Height (制高点优势)" });
-			state.PipelineTests.push_back({ 1, 1, 1, 2.0f, 0.0f, "Trace LOS (开阔直瞄枪线)" });
+			state.PipelineTests.push_back({ 4, 1, 0, 2.0f, 5.0f, "Height " });
+			state.PipelineTests.push_back({ 1, 1, 1, 2.0f, 0.0f, "Trace LOS " });
 			state.PipelineTests.push_back({ 0, 1, 0, 1.2f, 25.0f, "Distance (25m狙击安全交战距)" });
-			state.PipelineTests.push_back({ 3, 0, 2, 0.8f, 0.85f, "Wall Proximity (依托掩体)" });
+			state.PipelineTests.push_back({ 3, 0, 2, 0.8f, 0.85f, "Wall Proximity " });
 		}
 		else // 0: Cover
 		{
@@ -3056,11 +3056,11 @@ void LoadEQSPreset(uint8_t mode, EQSPreviewState& state)
 			state.WallProximityWeight = 1.2f;
 			state.OptimalDistance = 8.0f;
 			state.ElevationWeight = 0.3f;
-			state.PipelineTests.push_back({ 5, 3, 0, 1.0f, 0.0f, "Overlap Filter (硬防穿模)" });
-			state.PipelineTests.push_back({ 1, 1, 0, 1.8f, 1.0f, "Trace LOS (视线完全遮蔽)" });
+			state.PipelineTests.push_back({ 5, 3, 0, 1.0f, 0.0f, "Overlap Filter " });
+			state.PipelineTests.push_back({ 1, 1, 0, 1.8f, 1.0f, "Trace LOS " });
 			state.PipelineTests.push_back({ 3, 0, 2, 1.2f, 0.85f, "Wall Proximity (0.85m贴墙度)" });
-			state.PipelineTests.push_back({ 0, 0, 1, 0.7f, 0.0f, "Distance (就近掩体)" });
-			state.PipelineTests.push_back({ 4, 1, 0, 0.3f, 0.0f, "Height (制高点优势)" });
+			state.PipelineTests.push_back({ 0, 0, 1, 0.7f, 0.0f, "Distance " });
+			state.PipelineTests.push_back({ 4, 1, 0, 0.3f, 0.0f, "Height " });
 		}
 	}
 
@@ -3377,7 +3377,7 @@ void LoadEQSPreset(uint8_t mode, EQSPreviewState& state)
 
 		bool leaveTracks = comp->LeaveTracks != 0;
 		if (Wui::Checkbox(ctx, Wui::HashId("inspect.foliage.tracks"),
-			{ startX, curY, contentW, 20.0f }, "保留地表履带与压痕轨迹 (Leave Tracks)", leaveTracks, theme))
+			{ startX, curY, contentW, 20.0f }, "Leave Tracks", leaveTracks, theme))
 		{
 			comp->LeaveTracks = leaveTracks ? 1 : 0;
 			if (changedFields) changedFields->push_back("LeaveTracks");
@@ -3387,7 +3387,7 @@ void LoadEQSPreset(uint8_t mode, EQSPreviewState& state)
 
 		// 3. 交互按钮：施加测试推挤冲量
 		if (Wui::Button(ctx, Wui::HashId("inspect.foliage.btn_impulse"),
-			{ startX, curY, contentW, 24.0f }, "施加测试推挤冲量 (Simulate Push Impulse)", theme))
+			{ startX, curY, contentW, 24.0f }, "Simulate Push Impulse", theme))
 		{
 			const glm::vec3 entPos = entity.HasComponent<TransformComponent>()
 				? entity.GetComponent<TransformComponent>().Location : glm::vec3(0.0f);
@@ -3412,7 +3412,7 @@ void LoadEQSPreset(uint8_t mode, EQSPreviewState& state)
 
 		// 按钮 B: 向场景视口植被注入物理受力风场
 		if (Wui::Button(ctx, Wui::HashId("inspect.foliage.btn_inject_wind"),
-			{ startX, curY, contentW, 24.0f }, "* 向视口植被注入物理冲击 (Inject Impulse to Foliage)", theme))
+			{ startX, curY, contentW, 24.0f }, "Inject Impulse to Foliage", theme))
 		{
 			const glm::vec3 entPos = entity.HasComponent<TransformComponent>()
 				? entity.GetComponent<TransformComponent>().Location : glm::vec3(0.0f);
@@ -4164,7 +4164,7 @@ float PropertiesPanel::DrawAudioSourceInspector(Wui::WuiContext& ctx, const Wui:
 		}
 	}
 
-	std::string soundDisplay = hasSound ? soundEventId : "(未指定声音)";
+	std::string soundDisplay = hasSound ? soundEventId : "(No Sound Assigned)";
 	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, "绑定声音: " + soundDisplay, hasSound ? theme.Accent : theme.TextMuted, 11.5f);
 	y += 22.0f;
 
@@ -4197,7 +4197,7 @@ float PropertiesPanel::DrawAudioSourceInspector(Wui::WuiContext& ctx, const Wui:
 	}
 
 	const Wui::WuiRect btnEdit { rect.X + 184.0f, y, 96.0f, 24.0f };
-	Wui::Tooltip(ctx, btnEdit, "在声效事件编辑器中打开并编辑此声音事件资产 (.wsound)");
+	Wui::Tooltip(ctx, btnEdit, ".wsound");
 	if (Wui::Button(ctx, Wui::HashId("prop.audiosrc.edit"), btnEdit, "✎ 编辑事件", theme))
 	{
 		if (hasSound)
@@ -4271,14 +4271,14 @@ float PropertiesPanel::DrawSpriteInspector(Wui::WuiContext& ctx, const Wui::WuiR
 	const Wui::WuiRect btnFlipX { rect.X + 12.0f, y, 110.0f, btnH };
 	const Wui::WuiRect btnFlipY { rect.X + 128.0f, y, 110.0f, btnH };
 
-	std::string flipXText = sprite->FlipX ? "[OK] 水平翻转 (X)" : "水平翻转 (X)";
+	std::string flipXText = sprite->FlipX ? "[OK] X" : "X";
 	if (Wui::Button(ctx, Wui::HashId("prop.sprite.flip_x"), btnFlipX, flipXText, theme))
 	{
 		sprite->FlipX = !sprite->FlipX;
 		if (changedFields) changedFields->push_back("FlipX");
 	}
 
-	std::string flipYText = sprite->FlipY ? "[OK] 垂直翻转 (Y)" : "垂直翻转 (Y)";
+	std::string flipYText = sprite->FlipY ? "[OK] Y" : "Y";
 	if (Wui::Button(ctx, Wui::HashId("prop.sprite.flip_y"), btnFlipY, flipYText, theme))
 	{
 		sprite->FlipY = !sprite->FlipY;
@@ -4295,22 +4295,22 @@ float PropertiesPanel::DrawSpriteInspector(Wui::WuiContext& ctx, const Wui::WuiR
 	const Wui::WuiRect btnLyrEnt { rect.X + 164.0f, y, 70.0f, btnH };
 	const Wui::WuiRect btnLyrFg  { rect.X + 240.0f, y, 70.0f, btnH };
 
-	if (Wui::Button(ctx, Wui::HashId("prop.sprite.lyr_bg"), btnLyrBg, "背景 (-10)", theme))
+	if (Wui::Button(ctx, Wui::HashId("prop.sprite.lyr_bg"), btnLyrBg, "-10", theme))
 	{
 		sprite->SortingLayer = -10;
 		if (changedFields) changedFields->push_back("SortingLayer");
 	}
-	if (Wui::Button(ctx, Wui::HashId("prop.sprite.lyr_def"), btnLyrDef, "默认 (0)", theme))
+	if (Wui::Button(ctx, Wui::HashId("prop.sprite.lyr_def"), btnLyrDef, "0", theme))
 	{
 		sprite->SortingLayer = 0;
 		if (changedFields) changedFields->push_back("SortingLayer");
 	}
-	if (Wui::Button(ctx, Wui::HashId("prop.sprite.lyr_ent"), btnLyrEnt, "实体 (5)", theme))
+	if (Wui::Button(ctx, Wui::HashId("prop.sprite.lyr_ent"), btnLyrEnt, "5", theme))
 	{
 		sprite->SortingLayer = 5;
 		if (changedFields) changedFields->push_back("SortingLayer");
 	}
-	if (Wui::Button(ctx, Wui::HashId("prop.sprite.lyr_fg"), btnLyrFg, "前景 (20)", theme))
+	if (Wui::Button(ctx, Wui::HashId("prop.sprite.lyr_fg"), btnLyrFg, "20", theme))
 	{
 		sprite->SortingLayer = 20;
 		if (changedFields) changedFields->push_back("SortingLayer");
@@ -4388,14 +4388,14 @@ float PropertiesPanel::DrawCapsuleCollider2DInspector(Wui::WuiContext& ctx, cons
 	const Wui::WuiRect btnVert { rect.X + 12.0f, y, btnW, btnH };
 	const Wui::WuiRect btnHoriz{ rect.X + 118.0f, y, btnW, btnH };
 
-	std::string vertText = cap->Direction == 0 ? "[OK] 垂直 (Vertical)" : "垂直 (Vertical)";
+	std::string vertText = cap->Direction == 0 ? "[OK] Vertical" : "Vertical";
 	if (Wui::Button(ctx, Wui::HashId("prop.cap2d.vert"), btnVert, vertText, theme))
 	{
 		cap->Direction = 0;
 		if (changedFields) changedFields->push_back("Direction");
 	}
 
-	std::string horizText = cap->Direction == 1 ? "[OK] 水平 (Horizontal)" : "水平 (Horizontal)";
+	std::string horizText = cap->Direction == 1 ? "[OK] Horizontal" : "Horizontal";
 	if (Wui::Button(ctx, Wui::HashId("prop.cap2d.horiz"), btnHoriz, horizText, theme))
 	{
 		cap->Direction = 1;
@@ -4405,8 +4405,8 @@ float PropertiesPanel::DrawCapsuleCollider2DInspector(Wui::WuiContext& ctx, cons
 
 	const bool editingCollider = m_Host.IsEditingCollider();
 	const Wui::WuiRect btnEditCol { rect.X + 12.0f, y, std::min(220.0f, rect.W - 24.0f), 24.0f };
-	std::string editColText = editingCollider ? "✓ 退出碰撞体编辑 (Done)" : "[编辑] 视口编辑碰撞体 (Edit Collider)";
-	Wui::Tooltip(ctx, btnEditCol, "在场景视口中直接拖动控制手柄交互式编辑碰撞体尺寸与偏移 (prop.cap2d.edit)");
+	std::string editColText = editingCollider ? "✓ 退出碰撞体编辑 (Done)" : "[编辑] Edit Collider";
+	Wui::Tooltip(ctx, btnEditCol, "prop.cap2d.edit");
 	if (Wui::Button(ctx, Wui::HashId("prop.cap2d.edit"), btnEditCol, editColText, theme))
 	{
 		m_Host.SetEditingCollider(!editingCollider);
@@ -4426,8 +4426,8 @@ float PropertiesPanel::DrawBoxCollider2DInspector(Wui::WuiContext& ctx, const Wu
 
 	const bool editingCollider = m_Host.IsEditingCollider();
 	const Wui::WuiRect btnEditCol { rect.X + 12.0f, y, std::min(220.0f, rect.W - 24.0f), 24.0f };
-	std::string editColText = editingCollider ? "✓ 退出碰撞体编辑 (Done)" : "[编辑] 视口编辑碰撞体 (Edit Collider)";
-	Wui::Tooltip(ctx, btnEditCol, "在场景视口中直接拖动控制手柄交互式编辑碰撞体尺寸与偏移 (prop.box2d.edit)");
+	std::string editColText = editingCollider ? "✓ 退出碰撞体编辑 (Done)" : "[编辑] Edit Collider";
+	Wui::Tooltip(ctx, btnEditCol, "prop.box2d.edit");
 	if (Wui::Button(ctx, Wui::HashId("prop.box2d.edit"), btnEditCol, editColText, theme))
 	{
 		m_Host.SetEditingCollider(!editingCollider);
@@ -4447,8 +4447,8 @@ float PropertiesPanel::DrawCircleCollider2DInspector(Wui::WuiContext& ctx, const
 
 	const bool editingCollider = m_Host.IsEditingCollider();
 	const Wui::WuiRect btnEditCol { rect.X + 12.0f, y, std::min(220.0f, rect.W - 24.0f), 24.0f };
-	std::string editColText = editingCollider ? "✓ 退出碰撞体编辑 (Done)" : "[编辑] 视口编辑碰撞体 (Edit Collider)";
-	Wui::Tooltip(ctx, btnEditCol, "在场景视口中直接拖动控制手柄交互式编辑碰撞体尺寸与偏移 (prop.circle2d.edit)");
+	std::string editColText = editingCollider ? "✓ 退出碰撞体编辑 (Done)" : "[编辑] Edit Collider";
+	Wui::Tooltip(ctx, btnEditCol, "prop.circle2d.edit");
 	if (Wui::Button(ctx, Wui::HashId("prop.circle2d.edit"), btnEditCol, editColText, theme))
 	{
 		m_Host.SetEditingCollider(!editingCollider);
@@ -4666,7 +4666,7 @@ float PropertiesPanel::DrawTilemapInspector(Wui::WuiContext& ctx, const Wui::Wui
 	const std::string tmPath = tmComp->Tilemap.HasPath() ? StringPool::Get().PathOf(tmComp->Tilemap.Path) : "";
 
 	const Wui::WuiRect btnOpen { rect.X + 12.0f, y, std::min(220.0f, rect.W - 24.0f), 24.0f };
-	Wui::Tooltip(ctx, btnOpen, tmPath.empty() ? "请先绑定 .wtilemap 瓦片地图资产" : ("在瓦片地图工作台中打开: " + tmPath + " (prop.tilemap.open)"));
+	Wui::Tooltip(ctx, btnOpen, tmPath.empty() ? "请先绑定 .wtilemap 瓦片地图资产" : ("在瓦片地图工作台中打开: " + tmPath + "prop.tilemap.open"));
 	if (Wui::Button(ctx, Wui::HashId("prop.tilemap.open"), btnOpen, "[地图] 打开瓦片地图编辑器", theme))
 	{
 		if (!tmPath.empty())
@@ -4756,10 +4756,10 @@ float PropertiesPanel::DrawParallaxLayerInspector(Wui::WuiContext& ctx, const Wu
 	const float btnH = 22.0f;
 	struct PlxPreset { const char* id; const char* label; float fx; float fy; };
 	const PlxPreset presets[4] = {
-		{ "prop.plx.sky", "天空 (0.0)", 0.0f, 0.0f },
-		{ "prop.plx.far", "远景 (0.2)", 0.2f, 0.1f },
-		{ "prop.plx.mid", "中景 (0.5)", 0.5f, 0.3f },
-		{ "prop.plx.fg",  "近景 (1.2)", 1.2f, 1.0f }
+		{ "prop.plx.sky", "0.0", 0.0f, 0.0f },
+		{ "prop.plx.far", "0.2", 0.2f, 0.1f },
+		{ "prop.plx.mid", "0.5", 0.5f, 0.3f },
+		{ "prop.plx.fg",  "1.2", 1.2f, 1.0f }
 	};
 	for (int i = 0; i < 4; ++i)
 	{
@@ -4833,8 +4833,8 @@ float PropertiesPanel::DrawPolygonCollider2DInspector(Wui::WuiContext& ctx, cons
 
 	const bool editingCollider = m_Host.IsEditingCollider();
 	const Wui::WuiRect btnEditCol { rect.X + 12.0f, y, std::min(220.0f, rect.W - 24.0f), 24.0f };
-	std::string editColText = editingCollider ? "✓ 退出碰撞体编辑 (Done)" : "[编辑] 视口编辑多边形 (Edit Polygon)";
-	Wui::Tooltip(ctx, btnEditCol, "在场景视口中直接拖动控制手柄交互式编辑多边形顶点 (prop.poly2d.edit)");
+	std::string editColText = editingCollider ? "✓ 退出碰撞体编辑 (Done)" : "[编辑] Edit Polygon";
+	Wui::Tooltip(ctx, btnEditCol, "prop.poly2d.edit");
 	if (Wui::Button(ctx, Wui::HashId("prop.poly2d.edit"), btnEditCol, editColText, theme))
 	{
 		m_Host.SetEditingCollider(!editingCollider);
@@ -4893,8 +4893,8 @@ float PropertiesPanel::DrawChainCollider2DInspector(Wui::WuiContext& ctx, const 
 
 	const bool editingCollider = m_Host.IsEditingCollider();
 	const Wui::WuiRect btnEditCol { rect.X + 12.0f, y, std::min(220.0f, rect.W - 24.0f), 24.0f };
-	std::string editColText = editingCollider ? "✓ 退出碰撞体编辑 (Done)" : "[编辑] 视口编辑折线链 (Edit Chain)";
-	Wui::Tooltip(ctx, btnEditCol, "在场景视口中直接拖动控制手柄交互式编辑折线链顶点 (prop.chain2d.edit)");
+	std::string editColText = editingCollider ? "✓ 退出碰撞体编辑 (Done)" : "[编辑] Edit Chain";
+	Wui::Tooltip(ctx, btnEditCol, "prop.chain2d.edit");
 	if (Wui::Button(ctx, Wui::HashId("prop.chain2d.edit"), btnEditCol, editColText, theme))
 	{
 		m_Host.SetEditingCollider(!editingCollider);
@@ -4924,8 +4924,8 @@ float PropertiesPanel::DrawCompositeCollider2DInspector(Wui::WuiContext& ctx, co
 	const Wui::WuiRect btnPoly  { rect.X + 12.0f, y, btnW, btnH };
 	const Wui::WuiRect btnChain { rect.X + 138.0f, y, btnW, btnH };
 
-	const std::string polyText = (comp->GeometryType == 0) ? "● 多边形 (Polygons)" : "  多边形 (Polygons)";
-	const std::string chainText = (comp->GeometryType == 1) ? "● 轮廓链 (OutlineChain)" : "  轮廓链 (OutlineChain)";
+	const std::string polyText = (comp->GeometryType == 0) ? "● 多边形 (Polygons)" : "Polygons";
+	const std::string chainText = (comp->GeometryType == 1) ? "● 轮廓链 (OutlineChain)" : "OutlineChain";
 
 	Wui::Tooltip(ctx, btnPoly, "合并为多边形实体并集 (Box2D 多边形碰撞体)");
 	if (Wui::Button(ctx, Wui::HashId("prop.comp2d.geom_poly"), btnPoly, polyText, theme))
@@ -5059,7 +5059,7 @@ float PropertiesPanel::DrawPointLight2DInspector(Wui::WuiContext& ctx, const Wui
 	auto* light = static_cast<World::PointLight2DComponent*>(instance);
 	if (!light) return height;
 
-	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, "2D 点光源快捷预设 (Light Presets):", theme.TextMuted, 11.5f);
+	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, "Light Presets:", theme.TextMuted, 11.5f);
 	y += 20.0f;
 
 	const float btnW = 84.0f;
@@ -5342,7 +5342,7 @@ float PropertiesPanel::DrawDistanceJoint2DInspector(Wui::WuiContext& ctx, const 
 	const Wui::WuiRect btnRope   { rect.X + 12.0f + (btnW + gap) * 2.0f, y, btnW, btnH };
 
 	Wui::Tooltip(ctx, btnRigid, "刚性硬杆: 刚性连接，无弹性 (EnableSpring=false, Hertz=0.0)");
-	if (Wui::Button(ctx, Wui::HashId("prop.dist2d.preset_rigid"), btnRigid, "钢制硬杆 (Rigid)", theme))
+	if (Wui::Button(ctx, Wui::HashId("prop.dist2d.preset_rigid"), btnRigid, "Rigid", theme))
 	{
 		joint->EnableSpring = false;
 		joint->Hertz = 0.0f;
@@ -5355,7 +5355,7 @@ float PropertiesPanel::DrawDistanceJoint2DInspector(Wui::WuiContext& ctx, const 
 	}
 
 	Wui::Tooltip(ctx, btnSpring, "弹性弹簧: 5Hz 频率弹性阻尼连接 (EnableSpring=true, Hertz=5.0, DampingRatio=0.7)");
-	if (Wui::Button(ctx, Wui::HashId("prop.dist2d.preset_spring"), btnSpring, "弹性弹簧 (Spring 5Hz)", theme))
+	if (Wui::Button(ctx, Wui::HashId("prop.dist2d.preset_spring"), btnSpring, "Spring 5Hz", theme))
 	{
 		joint->EnableSpring = true;
 		joint->Hertz = 5.0f;
@@ -5370,7 +5370,7 @@ float PropertiesPanel::DrawDistanceJoint2DInspector(Wui::WuiContext& ctx, const 
 	}
 
 	Wui::Tooltip(ctx, btnRope, "柔性绳索: 允许在 0~3m 范围内活动 (EnableLimit=true, MinDistance=0.0, MaxDistance=3.0)");
-	if (Wui::Button(ctx, Wui::HashId("prop.dist2d.preset_rope"), btnRope, "柔性绳索 (Limit)", theme))
+	if (Wui::Button(ctx, Wui::HashId("prop.dist2d.preset_rope"), btnRope, "Limit", theme))
 	{
 		joint->EnableLimit = true;
 		joint->MinDistance = 0.0f;
@@ -5555,7 +5555,7 @@ float PropertiesPanel::DrawWheelJoint2DInspector(Wui::WuiContext& ctx, const Wui
 	const Wui::WuiRect btnMotor   { rect.X + 12.0f + (btnW + gap) * 2.0f, y, btnW, btnH };
 
 	Wui::Tooltip(ctx, btnOffroad, "越野车长行程悬挂 (Hertz=4.0, DampingRatio=0.7, LowerTranslation=-0.3, UpperTranslation=0.3)");
-	if (Wui::Button(ctx, Wui::HashId("prop.wheel2d.preset_offroad"), btnOffroad, "越野车悬挂 (4Hz)", theme))
+	if (Wui::Button(ctx, Wui::HashId("prop.wheel2d.preset_offroad"), btnOffroad, "4Hz", theme))
 	{
 		joint->Hertz = 4.0f;
 		joint->DampingRatio = 0.7f;
@@ -5574,7 +5574,7 @@ float PropertiesPanel::DrawWheelJoint2DInspector(Wui::WuiContext& ctx, const Wui
 	}
 
 	Wui::Tooltip(ctx, btnSport, "硬派跑车短行程硬悬挂 (Hertz=8.0, DampingRatio=0.85, LowerTranslation=-0.1, UpperTranslation=0.1)");
-	if (Wui::Button(ctx, Wui::HashId("prop.wheel2d.preset_sport"), btnSport, "硬派跑车 (8Hz)", theme))
+	if (Wui::Button(ctx, Wui::HashId("prop.wheel2d.preset_sport"), btnSport, "8Hz", theme))
 	{
 		joint->Hertz = 8.0f;
 		joint->DampingRatio = 0.85f;
@@ -5635,7 +5635,7 @@ float PropertiesPanel::DrawAreaEffector2DInspector(Wui::WuiContext& ctx, const W
 	const Wui::WuiRect btnCrosswind { rect.X + 12.0f + btnW + gap, y, btnW, btnH };
 
 	Wui::Tooltip(ctx, btnUpdraft, "上升气流: 垂直向上吹拂升力 (ForceDirection={0, 1}, ForceMagnitude=18.0, ForceMode=0 [方向风场])");
-	if (Wui::Button(ctx, Wui::HashId("prop.area2d.preset_updraft"), btnUpdraft, "上升气流 (Updraft)", theme))
+	if (Wui::Button(ctx, Wui::HashId("prop.area2d.preset_updraft"), btnUpdraft, "Updraft", theme))
 	{
 		effector->ForceDirection = { 0.0f, 1.0f };
 		effector->ForceMagnitude = 18.0f;
@@ -5650,7 +5650,7 @@ float PropertiesPanel::DrawAreaEffector2DInspector(Wui::WuiContext& ctx, const W
 	}
 
 	Wui::Tooltip(ctx, btnCrosswind, "横向强风: 水平向右吹拂 (ForceDirection={1, 0}, ForceMagnitude=15.0, ForceMode=0 [方向风场])");
-	if (Wui::Button(ctx, Wui::HashId("prop.area2d.preset_crosswind"), btnCrosswind, "横向强风 (Crosswind)", theme))
+	if (Wui::Button(ctx, Wui::HashId("prop.area2d.preset_crosswind"), btnCrosswind, "Crosswind", theme))
 	{
 		effector->ForceDirection = { 1.0f, 0.0f };
 		effector->ForceMagnitude = 15.0f;
@@ -5669,7 +5669,7 @@ float PropertiesPanel::DrawAreaEffector2DInspector(Wui::WuiContext& ctx, const W
 	const Wui::WuiRect btnRepulsor  { rect.X + 12.0f + btnW + gap, y, btnW, btnH };
 
 	Wui::Tooltip(ctx, btnAttractor, "引力黑洞: 向区域中心聚集吸引 (ForceMode=1 [点引力], ForceMagnitude=25.0)");
-	if (Wui::Button(ctx, Wui::HashId("prop.area2d.preset_attractor"), btnAttractor, "引力黑洞 (Attractor)", theme))
+	if (Wui::Button(ctx, Wui::HashId("prop.area2d.preset_attractor"), btnAttractor, "Attractor", theme))
 	{
 		effector->ForceMode = 1;
 		effector->ForceMagnitude = 25.0f;
@@ -5682,7 +5682,7 @@ float PropertiesPanel::DrawAreaEffector2DInspector(Wui::WuiContext& ctx, const W
 	}
 
 	Wui::Tooltip(ctx, btnRepulsor, "冲击排斥: 向外围爆发排斥 (ForceMode=2 [点斥力], ForceMagnitude=30.0)");
-	if (Wui::Button(ctx, Wui::HashId("prop.area2d.preset_repulsor"), btnRepulsor, "冲击排斥 (Repulsor)", theme))
+	if (Wui::Button(ctx, Wui::HashId("prop.area2d.preset_repulsor"), btnRepulsor, "Repulsor", theme))
 	{
 		effector->ForceMode = 2;
 		effector->ForceMagnitude = 30.0f;
@@ -5796,7 +5796,7 @@ float PropertiesPanel::DrawSurfaceEffector2DInspector(Wui::WuiContext& ctx, cons
 	const Wui::WuiRect btnReverse { rect.X + 12.0f + (btnW + gap) * 2.0f, y, btnW, btnH };
 
 	Wui::Tooltip(ctx, btnNormal, "常规传送带: 3.0m/s 标准传送 (Speed=3.0, ForceScale=1.0)");
-	if (Wui::Button(ctx, Wui::HashId("prop.surf2d.preset_normal"), btnNormal, "常规传送带 (3m/s)", theme))
+	if (Wui::Button(ctx, Wui::HashId("prop.surf2d.preset_normal"), btnNormal, "3m/s", theme))
 	{
 		effector->Speed = 3.0f;
 		effector->ForceScale = 1.0f;
@@ -5809,7 +5809,7 @@ float PropertiesPanel::DrawSurfaceEffector2DInspector(Wui::WuiContext& ctx, cons
 	}
 
 	Wui::Tooltip(ctx, btnFast, "高速加速带: 8.0m/s 快速推进强力驱动 (Speed=8.0, ForceScale=2.0)");
-	if (Wui::Button(ctx, Wui::HashId("prop.surf2d.preset_fast"), btnFast, "高速加速带 (8m/s)", theme))
+	if (Wui::Button(ctx, Wui::HashId("prop.surf2d.preset_fast"), btnFast, "8m/s", theme))
 	{
 		effector->Speed = 8.0f;
 		effector->ForceScale = 2.0f;
@@ -5822,7 +5822,7 @@ float PropertiesPanel::DrawSurfaceEffector2DInspector(Wui::WuiContext& ctx, cons
 	}
 
 	Wui::Tooltip(ctx, btnReverse, "反向传送带: -3.0m/s 逆向传输 (Speed=-3.0, ForceScale=1.0)");
-	if (Wui::Button(ctx, Wui::HashId("prop.surf2d.preset_reverse"), btnReverse, "反向传送带 (-3m/s)", theme))
+	if (Wui::Button(ctx, Wui::HashId("prop.surf2d.preset_reverse"), btnReverse, "-3m/s", theme))
 	{
 		effector->Speed = -3.0f;
 		effector->ForceScale = 1.0f;
@@ -5928,13 +5928,13 @@ float PropertiesPanel::DrawBehaviorTreeInspector(Wui::WuiContext& ctx, const Wui
 	// =========================================================================
 	// 1. 行为树资产槽位与绑定 (Behavior Tree Asset Slot)
 	// =========================================================================
-	Wui::Label(ctx, { startX, curY + 2.0f }, "[资产与绑定] 行为树资产槽位 (Behavior Tree Asset)", theme.Accent, theme.FontSizeSmall);
+	Wui::Label(ctx, { startX, curY + 2.0f }, "[资产与绑定] Behavior Tree Asset", theme.Accent, theme.FontSizeSmall);
 	curY += 22.0f;
 
 	// 启用开关 Enabled
 	bool enabled = (bt->Enabled != 0);
 	if (Wui::Checkbox(ctx, Wui::HashId("inspect.bt.enabled"),
-		{ startX, curY, contentW, 22.0f }, "启用行为控制器 (Enabled)", enabled, theme))
+		{ startX, curY, contentW, 22.0f }, "Enabled", enabled, theme))
 	{
 		bt->Enabled = enabled ? 1 : 0;
 		if (changedFields) changedFields->push_back("Enabled");
@@ -6110,7 +6110,7 @@ curY += 30.0f;
 	Wui::WuiTheme openTheme = theme;
 	openTheme.ButtonBg = Wui::WuiColor { 0.18f, 0.32f, 0.65f, 0.95f };
 	openTheme.Border = Wui::WuiColor { 0.35f, 0.65f, 0.95f, 1.0f };
-	if (Wui::Button(ctx, Wui::HashId("inspect.bt.btn_open_editor"), openBtnRect, "在专属编辑器中打开 (Open in BT Editor)", openTheme))
+	if (Wui::Button(ctx, Wui::HashId("inspect.bt.btn_open_editor"), openBtnRect, "Open in BT Editor", openTheme))
 	{
 		std::string targetPath = currentPath;
 		if (targetPath.find(".wbt") == std::string::npos && !btAssets.empty())
@@ -6128,7 +6128,7 @@ curY += 30.0f;
 	const float halfBtnW = (contentW - 6.0f) * 0.5f;
 	Wui::WuiTheme abortTheme = theme;
 	abortTheme.ButtonBg = Wui::WuiColor { 0.55f, 0.20f, 0.15f, 0.90f };
-	if (Wui::Button(ctx, Wui::HashId("inspect.bt.btn_abort_test"), { startX, curY, halfBtnW, 24.0f }, "触发打断 (Abort)", abortTheme))
+	if (Wui::Button(ctx, Wui::HashId("inspect.bt.btn_abort_test"), { startX, curY, halfBtnW, 24.0f }, "Abort", abortTheme))
 	{
 		bt->AbortRequested = 1;
 		m_Host.Notify("已向 AI 实体下发响应式打断信号 (AbortRequested = 1)");
@@ -6137,14 +6137,14 @@ curY += 30.0f;
 
 	Wui::WuiTheme resetTheme = theme;
 	resetTheme.ButtonBg = Wui::WuiColor { 0.25f, 0.35f, 0.45f, 0.90f };
-	if (Wui::Button(ctx, Wui::HashId("inspect.bt.btn_reset_test"), { startX + halfBtnW + 6.0f, curY, halfBtnW, 24.0f }, "重置状态 (Reset)", resetTheme))
+	if (Wui::Button(ctx, Wui::HashId("inspect.bt.btn_reset_test"), { startX + halfBtnW + 6.0f, curY, halfBtnW, 24.0f }, "Reset", resetTheme))
 	{
 		bt->ClearPath();
 		bt->Status = BehaviorStatus::Inactive;
 		bt->ExecutionTimer = 0.0f;
 		m_Host.Notify("已重置 AI 实体行为树执行栈与状态");
 	}
-	Wui::Tooltip(ctx, { startX + halfBtnW + 6.0f, curY, halfBtnW, 24.0f }, "清空当前执行栈路径并将状态重置为休眠待机 (Inactive)");
+	Wui::Tooltip(ctx, { startX + halfBtnW + 6.0f, curY, halfBtnW, 24.0f }, "Inactive");
 	curY += 32.0f;
 
 	// =========================================================================
@@ -6159,25 +6159,25 @@ curY += 30.0f;
 	Wui::Label(ctx, { startX + 8.0f, cardY }, "[运行期监控] AI 状态与活跃节点 (Runtime Monitor)", theme.Warning, theme.FontSizeSmall);
 	cardY += 22.0f;
 
-	const char* statusText = "[Inactive] 行为树休眠待机 (Inactive)";
+	const char* statusText = "[Inactive] Inactive";
 	Wui::WuiColor statusColor = theme.TextMuted;
 	switch (bt->Status)
 	{
 	case BehaviorStatus::Running:
-		statusText = "[Running] 行为树正在运行推进 (Running)";
+		statusText = "[Running] Running";
 		statusColor = theme.Warning;
 		break;
 	case BehaviorStatus::Success:
-		statusText = "[Success] 行为执行成功完成 (Success)";
+		statusText = "[Success] Success";
 		statusColor = theme.Success;
 		break;
 	case BehaviorStatus::Failure:
-		statusText = "[Failure] 行为执行失败终止 (Failure)";
+		statusText = "[Failure] Failure";
 		statusColor = theme.Danger;
 		break;
 	case BehaviorStatus::Inactive:
 	default:
-		statusText = "[Inactive] 行为树休眠待机 (Inactive)";
+		statusText = "[Inactive] Inactive";
 		statusColor = theme.TextMuted;
 		break;
 	}
@@ -6193,12 +6193,12 @@ curY += 30.0f;
 	cardY += 24.0f;
 
 	const char* fsmNames[] = {
-		"0 - Patrolling (日常巡逻状态)",
+		"0 - Patrolling ",
 		"1 - SeekingSmartObject (急救求援：寻找并前往医疗站)",
-		"2 - Interacting (正在使用智能对象交互充能)",
+		"2 - Interacting ",
 		"3 - CoolingDown (交互完毕：冷却与状态回退)"
 	};
-	const char* fsmDesc = (bt->StateMachineState < 4) ? fsmNames[bt->StateMachineState] : "未知状态 (Unknown)";
+	const char* fsmDesc = (bt->StateMachineState < 4) ? fsmNames[bt->StateMachineState] : "Unknown";
 	std::string fsmText = "状态机 FSM: " + std::string(fsmDesc);
 	Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, fsmText.c_str(), theme.Accent, theme.FontSizeSmall);
 	cardY += 24.0f;
@@ -6232,13 +6232,13 @@ float PropertiesPanel::DrawSmartObjectInspector(Wui::WuiContext& ctx, const Wui:
 	// =========================================================================
 	// 1. 配置与对齐参数 (Authoring & Alignment Properties)
 	// =========================================================================
-	Wui::Label(ctx, { startX, curY + 2.0f }, "[配置] 智能对象参数 (Smart Object Properties)", theme.Accent, theme.FontSizeSmall);
+	Wui::Label(ctx, { startX, curY + 2.0f }, "[配置] Smart Object Properties", theme.Accent, theme.FontSizeSmall);
 	curY += 22.0f;
 
 	// 启用开关 Enabled
 	bool enabled = so->Enabled;
 	if (Wui::Checkbox(ctx, Wui::HashId("inspect.so.enabled"),
-		{ startX, curY, contentW, 22.0f }, "启用智能对象 (Enabled)", enabled, theme))
+		{ startX, curY, contentW, 22.0f }, "Enabled", enabled, theme))
 	{
 		so->Enabled = enabled;
 		if (changedFields) changedFields->push_back("Enabled");
@@ -6326,28 +6326,28 @@ float PropertiesPanel::DrawSmartObjectInspector(Wui::WuiContext& ctx, const Wui:
 	Wui::HighlightOutline(ctx, cardRect, theme.Border, theme.Radius, 1.0f);
 	float cardY = curY + 8.0f;
 
-	Wui::Label(ctx, { startX + 8.0f, cardY }, "[运行时] 插槽实时状态与占用者 (Slot State)", theme.Warning, theme.FontSizeSmall);
+	Wui::Label(ctx, { startX + 8.0f, cardY }, "[运行时] Slot State", theme.Warning, theme.FontSizeSmall);
 	cardY += 22.0f;
 
 	// 插槽状态实时徽章 (0=Available [绿], 1=Claimed [黄], 2=InUse [蓝], 3=Cooldown [橙])
-	const char* slotStateText = "[Available] 空闲可用 (0)";
+	const char* slotStateText = "[Available] 0";
 	Wui::WuiColor slotStateColor { 0.2f, 0.85f, 0.35f, 1.0f }; // Green
 	switch (so->SlotState)
 	{
 	case SmartObjectSlotState::Available:
-		slotStateText = "[Available] 空闲可用 (0=可预约/可交互)";
+		slotStateText = "[Available] 0=可预约/可交互";
 		slotStateColor = Wui::WuiColor { 0.2f, 0.85f, 0.35f, 1.0f }; // Green
 		break;
 	case SmartObjectSlotState::Claimed:
-		slotStateText = "[Claimed] 已被预约锁定 (1=前往中)";
+		slotStateText = "[Claimed] 1=前往中";
 		slotStateColor = Wui::WuiColor { 0.95f, 0.85f, 0.2f, 1.0f }; // Yellow
 		break;
 	case SmartObjectSlotState::InUse:
-		slotStateText = "[InUse] 正在交互使用中 (2=占用)";
+		slotStateText = "[InUse] 2=占用";
 		slotStateColor = Wui::WuiColor { 0.25f, 0.65f, 0.95f, 1.0f }; // Blue
 		break;
 	case SmartObjectSlotState::Cooldown:
-		slotStateText = "[Cooldown] 冷却倒计时中 (3=等待可用)";
+		slotStateText = "[Cooldown] 3=等待可用";
 		slotStateColor = Wui::WuiColor { 0.95f, 0.55f, 0.15f, 1.0f }; // Orange
 		break;
 	}
@@ -6414,7 +6414,7 @@ float PropertiesPanel::DrawSmartObjectInspector(Wui::WuiContext& ctx, const Wui:
 			changedFields->push_back("SlotState");
 			changedFields->push_back("ClaimedByEntity");
 		}
-		m_Host.Notify("已模拟占用插槽 (Claimed)");
+		m_Host.Notify("Claimed");
 		m_Host.MarkDocumentDirty();
 	}
 	Wui::Tooltip(ctx, claimBtnRect, "一键将插槽标记为 Claimed 预约占用状态以测试防抢占仲裁逻辑");

@@ -4,7 +4,7 @@
 
 namespace World::Wui
 {
-	// P4-UX1:主题模式。默认暗色;浅色与"跟随系统"已可用(系统判定在 WuiTheme.cpp)。
+	// Theme mode: dark (default), light, or system.
 	enum class WuiThemeMode : uint8_t
 	{
 		Dark = 0,
@@ -12,16 +12,14 @@ namespace World::Wui
 		System = 2,
 	};
 
-	// 设计令牌(P4-UX1)。控件只读这里,不再自带魔法数字。
-	// 结构保持向后兼容:旧字段(PanelBg/PanelHeader/Border/Text/TextMuted/ButtonBg/
-	// ButtonHover/Accent)继续有效,新增字段带默认值。
+	// Design tokens: theme colors, metrics, and typography constants.
 	struct WuiTheme
 	{
-		// ---- 颜色:中性色阶 ----
-		WuiColor WindowBg { 0.059f, 0.067f, 0.082f, 1.0f };      // #0F1115 面板之间的空隙
+		// ---- Colors: Neutral ----
+		WuiColor WindowBg { 0.059f, 0.067f, 0.082f, 1.0f };      // #0F1115 Window gaps
 		WuiColor PanelBg { 0.078f, 0.090f, 0.110f, 1.0f };       // #14171C
 		WuiColor PanelHeader { 0.102f, 0.118f, 0.141f, 1.0f };   // #1A1E24
-		WuiColor ContentBg { 0.063f, 0.075f, 0.094f, 1.0f };     // #101318 列表/输入框
+		WuiColor ContentBg { 0.063f, 0.075f, 0.094f, 1.0f };     // #101318 Lists and input boxes
 		WuiColor HoverBg { 0.133f, 0.153f, 0.184f, 1.0f };       // #22272F
 		WuiColor ActiveBg { 0.165f, 0.188f, 0.220f, 1.0f };      // #2A3038
 		WuiColor Border { 0.169f, 0.192f, 0.220f, 1.0f };        // #2B3138
@@ -29,32 +27,32 @@ namespace World::Wui
 		WuiColor Text { 0.843f, 0.863f, 0.890f, 1.0f };          // #D7DCE3
 		WuiColor TextMuted { 0.545f, 0.584f, 0.639f, 1.0f };     // #8B95A3
 		WuiColor TextDisabled { 0.353f, 0.384f, 0.427f, 1.0f };  // #5A626D
-		// ---- 颜色:语义 ----
+		// ---- Colors: Semantic ----
 		WuiColor Accent { 0.298f, 0.553f, 1.0f, 1.0f };          // #4C8DFF
 		WuiColor Success { 0.247f, 0.725f, 0.314f, 1.0f };       // #3FB950
 		WuiColor Warning { 0.824f, 0.600f, 0.133f, 1.0f };       // #D29922
 		WuiColor Danger { 0.973f, 0.318f, 0.286f, 1.0f };        // #F85149
 		WuiColor Selection { 0.298f, 0.553f, 1.0f, 0.22f };      // Accent @22%
 		WuiColor FocusRing { 0.298f, 0.553f, 1.0f, 1.0f };
-		WuiColor TextBright { 1.0f, 1.0f, 1.0f, 1.0f };          // #FFFFFF 纯白强调/徽标文本
-		WuiColor Info { 0.22f, 0.74f, 0.97f, 1.0f };             // #38BDF8 天空蓝通知与提示
-		WuiColor AxisX { 0.92f, 0.32f, 0.32f, 1.0f };            // #EB5252 X轴红色标识
-		WuiColor AxisY { 0.31f, 0.75f, 0.42f, 1.0f };            // #4FBF6B Y轴绿色标识
-		WuiColor AxisZ { 0.25f, 0.53f, 0.97f, 1.0f };            // #4087F7 Z轴蓝色标识
-		WuiColor ModalBackdrop { 0.0f, 0.0f, 0.0f, 0.65f };      // 模态弹窗深色半透遮罩
-		WuiColor CardBg { 0.102f, 0.118f, 0.145f, 1.0f };        // #1A1E25 卡片与轻微凸起层
-		WuiColor TrackBg { 0.141f, 0.161f, 0.196f, 1.0f };       // #242932 滑轨与凹陷底槽
-		WuiColor Transparent { 0.0f, 0.0f, 0.0f, 0.0f };         // 全透明占位
-		// ---- 兼容字段(旧调用点仍在使用) ----
+		WuiColor TextBright { 1.0f, 1.0f, 1.0f, 1.0f };          // #FFFFFF Bright text highlight
+		WuiColor Info { 0.22f, 0.74f, 0.97f, 1.0f };             // #38BDF8 Info and notifications
+		WuiColor AxisX { 0.92f, 0.32f, 0.32f, 1.0f };            // #EB5252 X-axis indicator (red)
+		WuiColor AxisY { 0.31f, 0.75f, 0.42f, 1.0f };            // #4FBF6B Y-axis indicator (green)
+		WuiColor AxisZ { 0.25f, 0.53f, 0.97f, 1.0f };            // #4087F7 Z-axis indicator (blue)
+		WuiColor ModalBackdrop { 0.0f, 0.0f, 0.0f, 0.65f };      // Modal window darkened backdrop
+		WuiColor CardBg { 0.102f, 0.118f, 0.145f, 1.0f };        // #1A1E25 Card surfaces
+		WuiColor TrackBg { 0.141f, 0.161f, 0.196f, 1.0f };       // #242932 Slider tracks and grooves
+		WuiColor Transparent { 0.0f, 0.0f, 0.0f, 0.0f };         // Transparent placeholder
+		// ---- Legacy / Compatibility Fields ----
 		WuiColor ButtonBg { 0.133f, 0.153f, 0.184f, 1.0f };
 		WuiColor ButtonHover { 0.165f, 0.188f, 0.220f, 1.0f };
-		// ---- 排版与尺寸 ----
+		// ---- Typography & Layout Metrics ----
 		float FontSizeCaption = 11.0f;
 		float FontSizeSmall = 12.0f;
 		float FontSizeBody = 14.0f;
 		float FontSizeTitle = 15.0f;
 		float FontSizeHeading = 18.0f;
-		float RowHeight = 26.0f;        // 常规密度行高(紧凑 22 / 舒适 30)
+		float RowHeight = 26.0f;        // Default row height (compact 22 / comfortable 30)
 		float ControlHeight = 24.0f;
 		float Pad = 8.0f;
 		float PadSmall = 4.0f;
@@ -63,13 +61,13 @@ namespace World::Wui
 		float AnimPanelMs = 180.0f;
 	};
 
-	// 当前主题与模式。`WLD_UI_THEME=dark|light|system` 覆盖默认(暗色)。
+	// Active theme and mode. WLD_UI_THEME=dark|light|system overrides default (dark).
 	WLD_API const WuiTheme& CurrentTheme();
-	// 解析模式 → 主题(system 会查询操作系统设置)。
+	// Resolves theme mode to active WuiTheme.
 	WLD_API WuiTheme ResolveTheme(WuiThemeMode mode);
 	WLD_API void SetThemeMode(WuiThemeMode mode);
 	WLD_API WuiThemeMode GetThemeMode();
-	// 模式每变一次 +1;宿主(EditorShell/独立窗口)据此刷新自己缓存的主题副本。
+	// Incremented whenever theme changes; hosts check this to refresh cached themes.
 	WLD_API uint32_t ThemeGeneration();
 	WLD_API bool IsDarkTheme();
 
@@ -565,20 +563,20 @@ namespace World::Wui
 		const std::string& displayText = std::string(), bool showAssetIcons = false);
 	WLD_API bool TreeNode(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string& label, bool leaf, const WuiTheme& theme);
 
-	// 菜单与弹窗
+	// Menu and popup widgets
 	WLD_API bool BeginMenuBar(WuiContext& ctx, const WuiRect& rect, const WuiTheme& theme);
 	WLD_API void EndMenuBar(WuiContext& ctx);
 	WLD_API bool BeginMenu(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string& label, const WuiTheme& theme);
 	WLD_API void EndMenu(WuiContext& ctx, WuiId id, const WuiRect& panel, const WuiTheme& theme);
-	// 弹出面板背景(在条目之前调用,避免背景盖住文字)。
+	// Draws popup panel background surface (called before items to avoid covering text).
 	WLD_API void DrawPanelSurface(WuiContext& ctx, const WuiRect& rect, const WuiTheme& theme);
 	WLD_API bool MenuItem(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string& label, bool enabled, const WuiTheme& theme);
-	// checked:在标签前绘制勾选标记。
+	// checked: renders a checkmark indicator before the label.
 	WLD_API bool MenuItem(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string& label, bool checked, bool enabled, const WuiTheme& theme);
 	WLD_API bool BeginModal(WuiContext& ctx, WuiId id, const std::string& title, const glm::vec2& size, WuiRect* panel, const WuiTheme& theme);
 	WLD_API void EndModal(WuiContext& ctx, WuiId id);
 
-	// 滚动区:Begin 后子项按 -scrollY 偏移绘制,End 恢复裁剪。
+	// Scroll area: child items are offset by -scrollY; EndScrollArea restores clipping.
 	// P1c-E4:id != 0 时滚动区进焦点表(Tab 可达)并登记 kind="scroll-area" 节点(value="scroll=<y>/<max>",
 	// focused 跟随焦点;滚动区自己不是点击目标 → interactive=false,滚轮走 ui.wheel、键盘走下面的键)。
 	// 焦点在它上面时 ↑/↓ = ±40px、PageUp/PageDown = ±一屏(0.9×H)、Space = +一屏、Home/End = 两端。
@@ -684,7 +682,7 @@ namespace World::Wui
 	WLD_API bool EmptyState(WuiContext& ctx, const WuiRect& rect, const std::string& glyph, const std::string& title,
 		const std::string& hint, const std::string& actionLabel, WuiId actionId, const WuiTheme& theme);
 
-	// 标准窗口控制(最小化/最大化或还原/关闭),绘制在 bar 右侧;返回被点击的按钮。
+	// Standard window controls (minimize, maximize/restore, close); returns clicked button.
 	enum class WindowControl : uint8_t
 	{
 		None = 0,
