@@ -1,8 +1,9 @@
+// Parses restricted WE_SCHEMA_BODY / WE_ENUM_SCHEMA annotation blocks and emits a module
+// registration translation unit:
+//   - GeneratedAccess<T> / GeneratedEnum<E> explicit specializations (typed per-field accessors)
+// Generated output is deterministic and committed to the repository; builds do not require this tool.
 // WorldEngine schema-compiler
-// 解析受限的 WE_SCHEMA_BODY / WE_ENUM_SCHEMA 注解块,生成模块注册 TU:
-//   - GeneratedAccess<T> / GeneratedEnum<E> 显式特化(类型化 per-field 访问器)
 //   - Register<Module>SchemaModule / Unregister<Module>SchemaModule
-// 生成物确定性、提交进仓库,构建机不依赖本工具。
 
 #include <cstdint>
 #include <filesystem>
@@ -44,8 +45,6 @@ namespace
 		return text;
 	}
 
-	// WE_SCHEMA_META 的文本会被原样写进生成物的 C++ 字符串字面量:拒绝转义/引号/控制字符,
-	// 保证生成物总是合法 C++(不做转义处理,保持生成器行为可预测)。
 	void ValidateMetaText(const std::string& file, const SourcePos& pos, const std::string& attr, const std::string& value)
 	{
 		for (const char c : value)
@@ -159,7 +158,7 @@ namespace
 
 		std::string ReadString()
 		{
-			Take(); // 起始引号
+			Take();
 			std::string out = "\"";
 			while (!AtEnd())
 			{
@@ -211,7 +210,7 @@ namespace
 	struct Attr
 	{
 		std::string Name;
-		std::vector<std::vector<Token>> Args; // 顶层逗号分隔的参数组
+		std::vector<std::vector<Token>> Args;
 		SourcePos Pos;
 	};
 
@@ -228,12 +227,9 @@ namespace
 		std::string Module;
 		std::string Type;
 		std::string Category;
-		// WE_SCHEMA_META(Category(...), Doc(...)):类型级描述元数据(可只写其一;空 = 未填)。
 		std::string MetaCategory;
 		std::string MetaDoc;
-		// WE_SCHEMA_META(..., Core()):核心组件(编辑器不允许移除)。
 		bool MetaCore = false;
-		// WE_SCHEMA_META(..., NotInPrefab()):关卡/世界层专有,预制体不得携带。
 		bool MetaNotInPrefab = false;
 		bool HasMeta = false;
 		SourcePos MetaPos;
@@ -332,8 +328,6 @@ namespace
 			return decl;
 		}
 
-		// 类型级描述元数据:WE_SCHEMA_META(Category("Rendering/Light"), Doc("一句话说明"), Core())
-		// 接受 Category / Doc(单个字符串字面量)与 Core(无参),每个最多一次,顺序任意。
 		void ParseStructMeta(StructDecl& decl)
 		{
 			const SourcePos pos = Next().Pos; // WE_SCHEMA_META
@@ -389,15 +383,12 @@ namespace
 			if (!AtEnd() && PeekIs(Token::Type::Punct, ";"))
 				Next();
 
-			// 分类是分层路径:派生本地化键 schema.category.<路径,把 / 换成 .>,所以禁止空段。
 			if (!decl.MetaCategory.empty()
 				&& (decl.MetaCategory.front() == '/' || decl.MetaCategory.back() == '/'
 					|| decl.MetaCategory.find("//") != std::string::npos))
 				Fail(m_File, decl.MetaPos, "WE_SCHEMA_META Category must be a slash-separated path without empty segments (e.g. \"Rendering/Light\")");
 		}
 
-		// 属性词法:WE_FIELD 的 Attr(...) 与 WE_SCHEMA_META 的 Category(...)/Doc(...) 共用。
-		// 调用前逗号已消费,当前 token 是属性名。
 		Attr ParseAttr()
 		{
 			Attr attr;
@@ -547,11 +538,6 @@ namespace
 		return types.at(kind);
 	}
 
-	// CPPT-6-FIX2:类型零值必须是**这个 kind 自己那一支** variant 备选(与编辑器的
-	// DefaultPropertyValue / ComponentPropertyModel::ValueMatchesKind 同一份口径)。
-	// 旧实现把 Float 写成 `Value(0.0)`(double)、整数族写成 `Value(0)`(int):非 Script 类别
-	// (Struct/Component 的字段)的声明默认值因此类型不符 —— 嵌套 struct 的 Float 子字段在检视器里
-	// 判"值与声明类型不符",只画 `—` 且不可编辑(Stats.Health 实测)。
 	std::string DefaultValue(const std::string& kind)
 	{
 		if (kind == "Bool") return "Value(false)";
@@ -579,8 +565,6 @@ namespace
 		if (kind == "Quat") return "Value(glm::quat(1.0f, 0.0f, 0.0f, 0.0f))";
 		if (kind == "Mat3") return "Value(glm::mat3(1.0f))";
 		if (kind == "Mat4") return "Value(glm::mat4(1.0f))";
-		// Enum/Object/Asset 有各自的默认值分支(见 EmitStruct 里的 def 组装),不经过这里;
-		// 其余 kind 在解析期已被 StructKinds() 白名单拒绝 —— 返回未设值而不是 0,避免静默造出错误变体。
 		return "Value()";
 	}
 
@@ -633,32 +617,22 @@ namespace
 		std::optional<float> Max;
 		bool ReadOnly = false;
 		bool Transient = false;
-		// Entity32:UInt64 字段在 C++ 侧是 entt::entity(32 位句柄)。
-		// 生成的访问器做 uint32<->entity 打包,NULL 用 entt::null 表示;默认值也是 entt::null。
 		bool Entity32 = false;
 		std::optional<uint64_t> Id;
 		std::optional<std::string> DefaultExpr;
 		std::optional<std::string> Of;
-		// Of(...) 的实参是不是字符串字面量(Asset 的资产类型名写法:`Of("Material")`)。
-		// 容器元素类型解析要靠它区分"资产类型字符串"与"命名 struct/enum"。
 		bool OfIsString = false;
-		// ---- P4-U9:编辑期字段语义(见 Schema.h 的 FieldMetadata) ----
-		std::string Doc;                        // 一句话说明(空 = 未填)
-		bool IsColor = false;                   // Color() → Vec3/Vec4 用取色器
-		std::string AssetType;                  // Asset("Material") → 字符串字段是资产路径
-		std::vector<std::string> Choices;       // Choices("cube","plane") → 字符串字段固定集合
-		// ---- CPPT-2:计量单位与拖拽步长(编辑期提示;进 FieldMetadata 尾部) ----
-		std::string Unit;                       // Unit("m") → 行后缀
-		std::optional<float> Step;              // Step(0.1) → 数值拖拽步长
-		// ---- CPPT-6:容器形状(WE_FIELD(Name, Array|Map, Of(...))) ----
-		// 元素类型在 ElementTypeOf 里解析:叶子 kind / 已注册的命名 struct / 命名 enum /
-		// 资产类型字符串(Of("Material"))。Map 键固定 std::string。
+		std::string Doc;
+		bool IsColor = false;
+		std::string AssetType;
+		std::vector<std::string> Choices;
+		std::string Unit;
+		std::optional<float> Step;
 	};
 
 	FieldOptions ParseOptions(const FieldDecl& field, const std::string& file)
 	{
 		FieldOptions options;
-		// 无参属性既接受 `ReadOnly` 也接受 `ReadOnly()`(后者语法上是一个空分组)。
 		const auto noArgs = [](const Attr& attr)
 		{
 			return attr.Args.empty() || (attr.Args.size() == 1 && attr.Args[0].empty());
@@ -705,7 +679,6 @@ namespace
 			{
 				if (attr.Args.size() != 1 || attr.Args[0].empty())
 					Fail(file, attr.Pos, "attribute 'Default' needs a single expression");
-				// 紧凑拼接:表达式里会出现 "entt::null" 这类带 :: 的限定名,插空格会拼出非法 C++。
 				options.DefaultExpr = JoinCompact(attr.Args[0]);
 			}
 			else if (attr.Name == "Of")
@@ -788,7 +761,6 @@ namespace
 		return colon == std::string::npos ? qualified : qualified.substr(colon + 2);
 	}
 
-	// 依据 manifest 的限定名解析 Of(短名) 的 C++ 限定名。P0 约束:引用目标与本模块同模块。
 	struct QualifiedIndex
 	{
 		std::map<std::string, std::string> Structs;
@@ -817,18 +789,12 @@ namespace
 		}
 	};
 
-	// CPPT-6:容器元素类型。Of(x) 的 x 可以是:
-	//   · 叶子 kind 名(Bool / Int32 / Float / Vec3 / … / String);
-	//   · 已注册的命名 struct(→ Object,走 GetElementNested 递归读写);
-	//   · 已注册的命名 enum(→ Enum,整数读写 + GetEnum 判有符号);
-	//   · 资产类型字符串(Of("Material") 或等价的 Of(Asset("Material")) → Asset)。
-	// 更深的匿名嵌套(Of(Array(...)))不支持 —— 用命名 struct 再套容器表达。
 	struct ElementType
 	{
-		std::string Kind;       // 叶 kind 名,或 Object / Enum / Asset
-		std::string Struct;     // Kind==Object:限定名(如 Game::StatEntry)
-		std::string Enum;       // Kind==Enum:枚举短名
-		std::string AssetType;  // Kind==Asset:资产类型名
+		std::string Kind;
+		std::string Struct;
+		std::string Enum;
+		std::string AssetType;
 	};
 
 	ElementType ResolveElementType(const FieldDecl& field, const FieldOptions& options, const StructDecl& decl,
@@ -884,7 +850,6 @@ namespace
 		return element;
 	}
 
-	// FieldMetadata 的生成文本(普通字段与容器字段共用一份,避免两处漂移)。
 	void EmitFieldMetadata(std::ostringstream& out, const FieldOptions& options)
 	{
 		out << "            FieldMetadata{ \"" << options.DisplayName << "\", \"" << options.Group << "\", "
@@ -897,10 +862,6 @@ namespace
 		out << " }, \"" << options.Unit << "\", " << OptionalText(options.Step) << " },\n";
 	}
 
-	// CPPT-6:容器字段的 Get/Set(整个容器 <-> ValueList / ValueMap)。
-	// Set 对"未设(monostate)/类型不符"的元素回落到类型零值 —— 场景里 `~` 的行、手改坏值
-	// 都不会在 Play 应用时抛 bad_variant_access。元素是命名 struct 时用 Read/WriteStructValue
-	// 递归(值 = 字段名 → Value 的 ValueMap)。
 	void EmitContainerAccessors(std::ostringstream& out, const FieldDecl& field, const std::string& qualified,
 		const FieldOptions& options, const StructDecl& decl, const QualifiedIndex& index,
 		const std::map<std::string, EnumDecl>& enumsByName)
@@ -916,7 +877,7 @@ namespace
 		std::string unpackBody;
 		if (element.Kind == "Object")
 		{
-			const std::string& nested = element.Struct;   // 已由 ResolveElementType 解析成限定名
+			const std::string& nested = element.Struct;
 			packParameter = "const " + nested + "&";
 			packBody = "return ReadStructValue(WeSchemaOf_" + ShortName(nested) + "(), &item);";
 			unpackReturn = nested;
@@ -977,8 +938,6 @@ namespace
 				<< ShortName(element.Struct) << "();\n    }\n";
 	}
 
-	// CPPT-6:容器字段的 FieldSchema(Collection/ElementKind/KeyKind/ElementTypeName/GetElementNested)。
-	// K 恒为 Object(与脚本属性模型一致):容器不是叶子,元素/键类型在形状描述里。
 	void EmitContainerFieldSchema(std::ostringstream& out, const FieldDecl& field, const FieldOptions& options,
 		const StructDecl& decl, const QualifiedIndex& index, const std::map<std::string, EnumDecl>& enumsByName)
 	{
@@ -1009,8 +968,6 @@ namespace
 		out << "            Kind::" << element.Kind << ",\n";
 		out << "            " << (field.Kind == "Map" ? "Kind::String" : "Kind::None") << ",\n";
 		if (element.Kind == "Object")
-			// 元素类型名与 TypeSchema::Id.Name 同形(Module::Type)—— ComponentPropertyModel 用它
-			// 填 PropertyNode::TypeName,与 GetElementNested() 的 Id.Name 保持一致。
 			out << "            \"" << decl.Module << "::" << ShortName(element.Struct) << "\",\n";
 		else if (element.Kind == "Enum")
 			out << "            \"" << element.Enum << "\",\n";
@@ -1062,8 +1019,6 @@ namespace
 			}
 			else if (field.Kind == "Text")
 			{
-				// 有界文本:边界字符串 ↔ InlineString<N>(TextOps)。与 Name 同形,但**允许 Default(...)**
-				// (Text 是真正的文本内容,给一个初值是有意义的;Name 是标识符,默认值没意义)。
 				out << "    static Value Get_" << field.Name << "(const void* instance)\n";
 				out << "    {\n        const " << qualified << "* self = static_cast<const " << qualified << "*>(instance);\n";
 				out << "        return Value(TextOps<std::remove_reference_t<decltype(self->" << field.Name << ")>>::GetText(self->" << field.Name << "));\n    }\n";
@@ -1073,7 +1028,6 @@ namespace
 			}
 			else if (field.Kind == "Name")
 			{
-				// 名字字段:边界字符串 ↔ 驻留 NameId(NameOps)。与 Asset 同形,名字不是身份 ⇒ 无身份通道。
 				out << "    static Value Get_" << field.Name << "(const void* instance)\n";
 				out << "    {\n        const " << qualified << "* self = static_cast<const " << qualified << "*>(instance);\n";
 				out << "        return Value(NameOps<std::remove_reference_t<decltype(self->" << field.Name << ")>>::GetName(self->" << field.Name << "));\n    }\n";
@@ -1089,7 +1043,6 @@ namespace
 				out << "    static void Set_" << field.Name << "(void* instance, const Value& value)\n";
 				out << "    {\n        " << qualified << "* self = static_cast<" << qualified << "*>(instance);\n";
 				out << "        AssetOps<std::remove_reference_t<decltype(self->" << field.Name << ")>>::SetPath(self->" << field.Name << ", std::get<std::string>(value));\n    }\n";
-				// 资产稳定身份通道(追加在尾部):序列化器据此把 AssetId 与路径一起持久化。
 				out << "    static uint64_t GetAssetIdentity_" << field.Name << "(const void* instance)\n";
 				out << "    {\n        const " << qualified << "* self = static_cast<const " << qualified << "*>(instance);\n";
 				out << "        return AssetOps<std::remove_reference_t<decltype(self->" << field.Name << ")>>::GetIdentity(self->" << field.Name << ");\n    }\n";
@@ -1196,8 +1149,6 @@ namespace
 			}
 			else if (field.Kind == "Text")
 			{
-				// 显式包 std::string:裸 `Value("x")` 在 variant 里会被解析成 bool(指针→bool 是
-				// 标准转换,优先于到 std::string 的用户定义转换)—— 那是静默错误。
 				def = options.DefaultExpr.has_value()
 					? "Value(std::string(" + options.DefaultExpr.value() + "))"
 					: "Value(std::string())";
@@ -1218,7 +1169,6 @@ namespace
 					def = options.DefaultExpr.has_value() ? "Value(" + options.DefaultExpr.value() + ")" : DefaultValue(field.Kind);
 			}
 			out << "            " << def << ",\n";
-			// 容器尾部槽位:加上追加在 FieldSchema 尾部的两个身份函数指针(仅资产叶字段非空)。
 			if (field.Kind == "Asset")
 			{
 				out << "            CollectionKind::None,\n";
@@ -1251,8 +1201,6 @@ namespace
 			out << "            &StorageBindingOf(),\n";
 		else
 			out << "            nullptr,\n";
-		// 类型级描述元数据(TypeSchema::CategoryPath / TypeSchema::Doc;空字符串 = 未填)。
-		// 见 Schema.h 里 TypeSchema 末尾的字段说明:位置固定在最后(CategoryPath/Doc/Core)。
 		out << "            \"" << decl.MetaCategory << "\",\n";
 		out << "            \"" << decl.MetaDoc << "\",\n";
 		out << "            " << (decl.MetaCore ? "true" : "false") << ",\n";
@@ -1308,13 +1256,11 @@ namespace
 		out << "// Generated by WorldEngine schema-compiler. Do not edit.\n";
 		out << "#include \"World/Schema/Schema.h\"\n";
 		out << "#include \"World/Schema/SchemaRegistry.h\"\n";
-		// MakeComponentStorage 的声明在这里;缺了它生成物自己编不过。
 		out << "#include \"World/Schema/ComponentSchemaBridge.h\"\n";
 		for (const std::string& include : regIncludes)
 			out << "#include \"" << include << "\"\n";
 		out << "\nnamespace World::Schema\n{\n";
 
-		// 前置声明自由函数:访问器之间可按任意顺序互引(嵌套 Object/Enum)。
 		for (const auto& [kind, qualified] : manifestEntries)
 		{
 			if (kind == "struct")
@@ -1336,7 +1282,6 @@ namespace
 				EmitEnumAccessor(out, enumsByName.at(ShortName(qualified)), qualified);
 		}
 
-		// 特化全部完整后,自由函数再映射到特化成员(不依赖声明顺序)。
 		for (const auto& [kind, qualified] : manifestEntries)
 		{
 			if (kind == "struct")
@@ -1546,7 +1491,6 @@ int main(int argc, char** argv)
 			{
 				if (!names.insert(field.Name).second)
 					Fail(decl.File, field.Pos, "duplicate field '" + field.Name + "'");
-				// CPPT-6:Array/Map 是**形状**(不是 Kind);元素类型在 ElementTypeOf 里解析。
 				const bool containerShape = field.Kind == "Array" || field.Kind == "Map";
 				if (!containerShape && !StructKinds().count(field.Kind))
 					Fail(decl.File, field.Pos, "unknown field kind '" + field.Kind + "'");
@@ -1569,9 +1513,6 @@ int main(int argc, char** argv)
 						Fail(decl.File, field.Pos, "Color() is not supported on container fields ('" + field.Name + "')");
 					if (!options.Choices.empty())
 						Fail(decl.File, field.Pos, "Choices(...) is not supported on container fields ('" + field.Name + "')");
-					// Name / Text 没有容器通道(它们在元素位置会落到 CppType 泛型支路,
-					// 生成出编译不过的代码)。真正要拦的是 **element.Kind** —— 之前这里检查的是
-					// field.Kind,而该分支里 field.Kind 恒为 Array/Map ⇒ 那是一段死校验。
 					if (element.Kind == "Name" || element.Kind == "Text")
 						Fail(decl.File, field.Pos, "field '" + field.Name + "': Of(" + element.Kind +
 							") is not supported as a container element/key (no container field uses it; "

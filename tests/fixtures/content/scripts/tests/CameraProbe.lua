@@ -3,7 +3,6 @@
 -- same schema-driven field proxy as the component root; every access re-checks the
 -- entity/component/type chain. Modes are selected by the C++ harness through the
 -- TEST_CameraProbeMode global (shared VM), phases through TEST_LuaPhase.
--- 字段名与 schema 一致(CameraSettings 的成员带 m_ 前缀,与 PropertiesPanel/存根同名)。
 ---@class CameraProbe : WorldScript
 local CameraProbe = {}
 
@@ -23,10 +22,8 @@ function CameraProbe:OnCreate()
     assert(camera.m_OrthographicZoom == 1.0)
     assert(camera.m_OrthographicNearClip == -1.0)
     assert(camera.m_OrthographicFarClip == 1.0)
-    -- enum 字段按既有约定可写数值
     camera.m_ProjectionType = 0
     assert(camera.m_ProjectionType == 0)
-    -- 枚举名写入路径（与数值写同一套转换）
     camera.m_ProjectionType = "Orthographic"
     assert(camera.m_ProjectionType == 1)
     TEST_ReportCameraProbe("create-ok")

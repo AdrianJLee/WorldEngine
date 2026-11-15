@@ -1,10 +1,7 @@
-// {{PluginName}} — Lua 库插件(Lua Library Plugin 模板,{{PluginScope}} 形态)。
+// {{PluginName}} - Lua library plugin (Lua Library Plugin template, {{PluginScope}} scope).
 //
-// 真实注册:经 WeHostApi::RegisterScriptFunction 注册一个全局 Luau 函数
-// `<命名空间>.ping(name?)` —— 命名空间 = 插件 id 的最后一段(非法字符替换为 '_',
-// 数字开头加 "plugin_" 前缀),脚本里写 `<命名空间>.ping("world")`。
-// Unregister 与注册成对注销(幂等);只依赖公共 ABI 头(World/Plugins/WePluginApi.h),
-// 不链接 World。
+// Registers a global Luau function through WeHostApi::RegisterScriptFunction and removes it in
+// Unregister. Depends only on the public plugin ABI.
 #include "World/Plugins/WePluginApi.h"
 
 #include <cstddef>
@@ -21,13 +18,11 @@ namespace
 {
 	using namespace World::Plugins;
 
-	// 必须与 plugin.we.yaml 的 id 一致(宿主以清单为准;不一致 = 拒绝加载)。
 	constexpr const char* kPluginId = "{{PluginId}}";
 	constexpr const char* kPluginName = "{{PluginName}}";
 
-	// Unregister 没有 host 参数 —— 注册期自己记住宿主表(值拷贝 = 一组函数指针)。
 	WeHostApi g_Host;
-	std::string g_FunctionName;   // "<命名空间>.ping"
+	std::string g_FunctionName;
 
 	void Log(const char* message, int level = WePluginLogInfo)
 	{
@@ -37,7 +32,6 @@ namespace
 
 	bool HostApiIsCompatible(const WeHostApi& host)
 	{
-		// 判据 = 宿主表覆盖到**最后一个**追加字段(offsetof + sizeof);旧宿主在这里干净拒绝。
 		return host.StructSize >= offsetof(WeHostApi, UnregisterScriptFunction)
 				+ sizeof(host.UnregisterScriptFunction)
 			&& host.AbiVersion == WE_PLUGIN_ABI_VERSION
@@ -52,7 +46,6 @@ namespace
 			|| (c >= '0' && c <= '9') || c == '_';
 	}
 
-	// 插件 id 的最后一段 → 合法 Lua 标识符(反域名里的 '-' 等字符替换为 '_')。
 	std::string LuaNamespace()
 	{
 		std::string text = kPluginId;
@@ -66,7 +59,6 @@ namespace
 		return text;
 	}
 
-	// 注册的脚本函数:可选参数 name(string),返回问候语(string)。
 	void Ping(void* userData, const WeScriptCallApi* call)
 	{
 		if (!call || !call->PushString) return;
@@ -83,7 +75,6 @@ namespace
 	{
 		if (!HostApiIsCompatible(host))
 		{
-			// 宿主表还没覆盖脚本函数注册面(旧引擎)→ 干净拒绝,不按旧布局解释。
 			if (host.Log && host.UserData)
 				host.Log(host.UserData, WePluginLogError,
 					"host script function surface missing; plugin rejected");
@@ -111,13 +102,12 @@ namespace
 	void Unregister(World::WorldContext&)
 	{
 		if (!g_FunctionName.empty() && g_Host.UnregisterScriptFunction && g_Host.UserData)
-			g_Host.UnregisterScriptFunction(g_Host.UserData, g_FunctionName.c_str());   // 幂等
+			g_Host.UnregisterScriptFunction(g_Host.UserData, g_FunctionName.c_str());
 		g_FunctionName.clear();
 		Log("lua library unregistered");
 	}
 }
 
-// 入口:宿主 ABI 不等值 = 干净拒绝(不按旧布局解释)。
 WE_PLUGIN_EXPORT const WePlugin* WePluginQuery(uint32_t hostAbiVersion)
 {
 	if (hostAbiVersion != WE_PLUGIN_ABI_VERSION)

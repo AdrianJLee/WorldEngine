@@ -26,7 +26,6 @@ function Physics2DProbe:OnUpdate(dt)
     elseif mode == "force" then
         if TEST_Physics2DPhase == 4 then
             entity:SetLinearVelocity(vec2.new(0.0, 0.0))
-            -- 10 N 向上 + 重力 / 1 kg：恰好抵消加速度，落回 0 m/s。
             entity:ApplyForce(vec2.new(0.0, 10.0))
         end
     elseif mode == "impulse" then
@@ -40,7 +39,6 @@ function Physics2DProbe:OnUpdate(dt)
         entity:SyncPhysicsBody()
     elseif mode == "add_body" then
         if TEST_Physics2DPhase == 1 then
-            -- 先加组件并把类型置为 Dynamic,再加碰撞体:shape 直接建在动态刚体上(质量一次成型)。
             entity:AddComponent("RigidBody2DComponent")
             local body = entity:GetComponent("RigidBody2DComponent")
             assert(body ~= nil)

@@ -4,7 +4,7 @@ Entity:
     ID:
       m_UUID: 900000000000000010
   World::TagComponent:
-    Tag: "Landscape (3D 地貌)"
+    Tag: "Landscape (3D Terrain)"
   World::TransformComponent:
     Location: [-128, -2, -128]
     Rotation: [0, 0, 0]

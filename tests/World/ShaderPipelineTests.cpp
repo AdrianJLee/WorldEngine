@@ -905,6 +905,8 @@ int main()
 			const SurfaceCompileResult showcaseVulkan = MaterialSurfaceCompiler::CompileSurfaceWithParams(
 				showcaseSource, showcaseTable, "shaders/examples/ShowcaseMaterial.slang",
 				SurfaceShaderBackend::VulkanSpirV, { shadersRoot });
+			if (!showcaseVulkan.Success)
+				std::printf("World.ShaderPipeline: showcase compile error: %s\n", showcaseVulkan.RawToolOutput.c_str());
 			CHECK(showcaseVulkan.Success);
 			CHECK(showcaseVulkan.Artifact.Backend == "vulkan-spirv");
 			CHECK(showcaseVulkan.Artifact.VertexStages.size() == 3);

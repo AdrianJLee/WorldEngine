@@ -1,11 +1,11 @@
-# src/Systems/ — 怎么加第一个系统
+# src/Systems/ - Adding Your First System
 
-这个目录放项目的 C++ 逻辑(纯 ECS 的 System)。Luau 逻辑放在
-`assets/scripts/systems/*.luau`,不放这里。
+This folder holds project C++ logic (Pure-ECS systems). Luau logic belongs in
+`assets/scripts/systems/*.luau`, not here.
 
-## 五步
+## Five steps
 
-1. 写一个系统(`src/Systems/MySystem.h`):
+1. Write a system (`src/Systems/MySystem.h`):
 
 ```cpp
 #pragma once
@@ -41,20 +41,23 @@ namespace World::Game
 }
 ```
 
-2. 在 `src/GameProject.cpp` 顶部 `#include "Systems/MySystem.h"`,再在 `AttachProjectSystems` 里挂上:
+2. In `src/GameProject.cpp`, include `"Systems/MySystem.h"` and register it in
+   `AttachProjectSystems`:
 
 ```cpp
 void AttachProjectSystems(Scene& scene) { scene.RegisterSystem<MySystem>(); }
 ```
 
-3. 在 `DetachProjectSystems` 里摘掉(**字符串与 `Name()` 逐字相同**):
+3. Remove it in `DetachProjectSystems` (the name must match `Name()` exactly):
 
 ```cpp
 void DetachProjectSystems(Scene& scene) { scene.UnregisterSystem<MySystem>(); }
 ```
 
-4. 在项目根构建:`build.cmd`
-5. 回到编辑器执行 `文件 ▸ 重载 C++ 模块`,然后 Play —— 系统在运行时挂上,停止时摘掉。
+4. Build from the project root: `build.cmd`
+5. In the editor, use File > Reload C++ Modules, then Play. The system attaches at runtime start
+   and detaches when runtime stops.
 
-完整可跑的例子(两个系统 + 逐行注释)见示例项目模板的 `src/Systems/ExampleSystems.h`;
-引擎侧的参考实现是 `Engine/src/World/Scene/MovementSystem.{h,cpp}`。
+For a complete runnable example (two systems with line-by-line comments), see
+`templates/project-example/src/Systems/ExampleSystems.h`. The engine-side reference implementation
+is `Engine/src/World/Scene/MovementSystem.{h,cpp}`.

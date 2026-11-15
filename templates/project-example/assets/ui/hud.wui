@@ -1,10 +1,5 @@
-# 游戏 UI 示例(GameUI M4):Runtime 的 `.wui` 驱动入口。
 #
-# Runtime 侧解析优先级:环境变量 `WLD_UI_DOC` → 内容根 `assets/ui/*.wui`(字典序第一个)。
-# 本文件要能被 `UiDocumentIO::Parse` 通过(FormatVersion 单一版本、节点 Type 必须已注册)。
 #
-# 显示文本:示例用直写字面量,便于零依赖直接看到画面;真实项目按
-# `contract.ui-document-format` 写 `@key` 走 localization-catalog 三层回退。
 FormatVersion: 1
 Screen: HUD
 Design:
@@ -18,12 +13,11 @@ Nodes:
   - Id: root
     Type: Panel
     Props:
-      title: 游戏 HUD（.wui 文档）
+      title: Game HUD (.wui document)
       bg: "#1E232BEE"
       border: "#3C4450FF"
       radius: 6
     Anchor:
-      # 右上角锚定:避开左上角示例 HUD(默认已隐藏，可通过 F3 或 --hud 呼出)。
       Min: [1, 0]
       Max: [1, 0]
       Pivot: [1, 0]
@@ -33,7 +27,7 @@ Nodes:
       - Id: hp_label
         Type: Label
         Props:
-          text: 生命值
+          text: Health
           fontSize: 16
         Anchor:
           Min: [0, 0]
@@ -58,7 +52,7 @@ Nodes:
       - Id: hint
         Type: Label
         Props:
-          text: 用 .wui 编写 —— 修改后自动热重载
+          text: Written in .wui - edits hot-reload automatically
           fontSize: 13
           color: "#9AA4B2FF"
         Anchor:
@@ -70,7 +64,7 @@ Nodes:
       - Id: close
         Type: Button
         Props:
-          label: 关闭
+          label: Close
         On:
           Click: ui.close
         Anchor:

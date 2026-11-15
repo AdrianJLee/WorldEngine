@@ -8,7 +8,6 @@ end
 
 ---@param dt number
 function ServicesProbe:OnUpdate(dt)
-    -- 边沿读数:测试宿主按帧读取,按住跨帧时 Pressed 必须在第二帧变 false。
     PRESSED = Input.Pressed("Jump")
     DOWN = Input.Down("Jump")
     RELEASED = Input.Released("Jump")
@@ -20,7 +19,6 @@ function ServicesProbe:OnUpdate(dt)
             Input.Down("Ghost"), Input.Axis("Ghost"), Input.Down("Jump", 7), Input.Axis("Move", 7))
     end
     if axis ~= 0 then
-        -- Axis 驱动移动:写 TransformComponent.Location,并把新 z 回调给测试宿主。
         local entity = self.entity
         local transform = entity:GetComponent("TransformComponent")
         local location = transform.Location

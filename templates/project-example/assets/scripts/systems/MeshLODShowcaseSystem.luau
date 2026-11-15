@@ -1,34 +1,17 @@
 -- =============================================================================
--- Mesh LOD 工业级综合展示关卡系统 (MeshLODShowcaseSystem.luau)
 -- =============================================================================
--- 本系统演示 WorldEngine 核心 LOD 与空间八叉树技术:
---   1. 零配置约定式自动解析 (Zero-Config Auto LOD Resolution):
---      - 实体挂载 MeshLODComponent，即使槽位留空，渲染管线自动根据基准网格
---        匹配并加载 <stem>_LOD1.wmodel 与 <stem>_LOD2.wmodel
---   2. 多类别真实资产减面展示:
---      - 展区 A: 植被自然 (Scatter Pebble & Bush Cluster)
---      - 展区 B: 角色模型 (Character Mannequin)
---      - 展区 C: 硬表面机械与岩体 (D5 Fixture & Debris Shard)
---      - 展区 D: 标准几何图元 (Sphere & Cube)
---      - 展区 E: 远距剔除分界线 (Culling Boundary Marker)
---   3. 交互控制:
---      - [1 ~ 5] 键: 瞬间传送至五大展区最佳观察机位
---      - [Space] 键: 开启 / 暂停全展馆沿 Z 轴自动推拉平滑巡航
---      - [W / S] 键: 手动微调推进 / 拉远相机
 -- =============================================================================
 
 local initialized = false
 local cameraEntity = nil
 local cameraTr = nil
 
--- 相机自动巡航控制
 local autoPatrol = false
 local patrolTime = 0.0
 local patrolSpeed = 0.35
 local patrolMinZ = -50.0
 local patrolMaxZ = 28.0
 
--- 按键防抖
 local lastSpace = false
 local lastKey1 = false
 local lastKey2 = false
@@ -38,7 +21,6 @@ local lastKey5 = false
 local logTimer = 0.0
 
 ecs:AddSystem("MeshLODShowcaseSystem", "Update", function(dt: number)
-    -- 关卡作用域守卫
     if not cameraEntity then
         local q = ecs:Query({ "TagComponent", "TransformComponent" })
         q:Each(function(e, tag, tr)
@@ -55,88 +37,80 @@ ecs:AddSystem("MeshLODShowcaseSystem", "Update", function(dt: number)
         if not initialized then
             initialized = true
             print("[LOD-SHOWCASE] ════════════════════════════════════════════════════════════════")
-            print("[LOD-SHOWCASE] 欢迎进入 Mesh LOD 工业级综合展览馆 (MeshLODShowcase)")
-            print("[LOD-SHOWCASE] 核心架构验证: 零配置自动解析 (Zero-Config Auto LOD Resolution)")
-            print("[LOD-SHOWCASE]   场景内所有实体 MeshLODComponent 槽位均为空白，")
-            print("[LOD-SHOWCASE]   引擎渲染管线 100% 自动解析并绑定同名 _LOD1 / _LOD2 模型资产！")
-            print("[LOD-SHOWCASE] 展区导航与快捷传送:")
-            print("[LOD-SHOWCASE]   [1 键] -> 传送至 展区 A (自然植被: 卵石岩体 & 灌木簇群, Z=26)")
-            print("[LOD-SHOWCASE]   [2 键] -> 传送至 展区 B (角色模型: 人体模特 Mannequin, Z=10)")
-            print("[LOD-SHOWCASE]   [3 键] -> 传送至 展区 C (机械碎石: D5机械治具 & 岩石破片, Z=-8)")
-            print("[LOD-SHOWCASE]   [4 键] -> 传送至 展区 D (基础图元: 标准球体 & 立方体, Z=-26)")
-            print("[LOD-SHOWCASE]   [5 键] -> 传送至 展区 E (剔除边界: 远距剔除警戒线, Z=-46)")
-            print("[LOD-SHOWCASE]   [Space]  -> 开启 / 暂停全场自动平滑推拉巡航 (走完所有 LOD 梯度)")
-            print("[LOD-SHOWCASE]   [W / S]  -> 手动拉近 / 拉远相机")
-            print("[LOD-SHOWCASE] 视口调试开关 (编辑器 Viewport -> Show 菜单):")
-            print("[LOD-SHOWCASE]   - Octree Bounds: 显示八叉树 3D 空间分区线框")
-            print("[LOD-SHOWCASE]   - LOD Coloration: 绿(LOD0) / 黄(LOD1) / 橙(LOD2) / 红(Culled)")
-            print("[LOD-SHOWCASE]   - LOD & Octree HUD: 视口右下角实时性能统计药丸")
+            print("[LOD-SHOWCASE] Welcome to the Mesh LOD Showcase")
+            print("[LOD-SHOWCASE] Core feature: zero-config auto LOD resolution")
+            print("[LOD-SHOWCASE]   All MeshLODComponent slots in the scene are intentionally empty;")
+            print("[LOD-SHOWCASE]   the renderer resolves and binds matching _LOD1 / _LOD2 assets automatically!")
+            print("[LOD-SHOWCASE] Pavilion navigation:")
+            print("[LOD-SHOWCASE]   [1] -> Pavilion A (foliage: pebbles and bush clusters, Z=26)")
+            print("[LOD-SHOWCASE]   [2] -> Pavilion B (character: mannequin, Z=10)")
+            print("[LOD-SHOWCASE]   [3] -> Pavilion C (hard surface: D5 fixture and debris shard, Z=-8)")
+            print("[LOD-SHOWCASE]   [4] -> Pavilion D (primitives: sphere and cube, Z=-26)")
+            print("[LOD-SHOWCASE]   [5] -> Pavilion E (cull boundary, Z=-46)")
+            print("[LOD-SHOWCASE]   [Space] -> toggle automatic LOD fly-through")
+            print("[LOD-SHOWCASE]   [W / S] -> manual camera zoom")
+            print("[LOD-SHOWCASE] Viewport debug modes (Viewport > Show):")
+            print("[LOD-SHOWCASE]   - Octree Bounds: octree 3D AABB wireframes")
+            print("[LOD-SHOWCASE]   - LOD Coloration: green (LOD0) / yellow (LOD1) / orange (LOD2) / red (culled)")
+            print("[LOD-SHOWCASE]   - LOD & Octree HUD: live performance card in the viewport")
             print("[LOD-SHOWCASE] ════════════════════════════════════════════════════════════════")
         end
     end
 
     logTimer = logTimer + dt
 
-    -- 快捷键传送
     if Input.IsKeyPressed and cameraTr then
-        -- 1 键 -> 展区 A (Z = 26)
         local k1 = Input.IsKeyPressed(49) or Input.IsKeyPressed("1")
         if k1 and not lastKey1 then
             autoPatrol = false
             cameraTr.Location = vec3.new(0.0, 3.5, 26.0)
-            print("[LOD-SHOWCASE] >>> 已传送至 [展区 A - 自然植被展台 (卵石岩体 & 灌木丛)]")
+            print("[LOD-SHOWCASE] >>> Teleported to [Pavilion A - Foliage (pebbles and bushes)]")
         end
         lastKey1 = k1
 
-        -- 2 键 -> 展区 B (Z = 10)
         local k2 = Input.IsKeyPressed(50) or Input.IsKeyPressed("2")
         if k2 and not lastKey2 then
             autoPatrol = false
             cameraTr.Location = vec3.new(0.0, 3.0, 10.0)
-            print("[LOD-SHOWCASE] >>> 已传送至 [展区 B - 角色模型展台 (人体模特 Mannequin)]")
+            print("[LOD-SHOWCASE] >>> Teleported to [Pavilion B - Character (mannequin)]")
         end
         lastKey2 = k2
 
-        -- 3 键 -> 展区 C (Z = -8)
         local k3 = Input.IsKeyPressed(51) or Input.IsKeyPressed("3")
         if k3 and not lastKey3 then
             autoPatrol = false
             cameraTr.Location = vec3.new(0.0, 3.2, -8.0)
-            print("[LOD-SHOWCASE] >>> 已传送至 [展区 C - 机械与破片展台 (D5治具 & 岩体破片)]")
+            print("[LOD-SHOWCASE] >>> Teleported to [Pavilion C - Hard Surface (D5 fixture and debris)]")
         end
         lastKey3 = k3
 
-        -- 4 键 -> 展区 D (Z = -26)
         local k4 = Input.IsKeyPressed(52) or Input.IsKeyPressed("4")
         if k4 and not lastKey4 then
             autoPatrol = false
             cameraTr.Location = vec3.new(0.0, 3.2, -26.0)
-            print("[LOD-SHOWCASE] >>> 已传送至 [展区 D - 基础几何图元展台 (标准球体 & 立方体)]")
+            print("[LOD-SHOWCASE] >>> Teleported to [Pavilion D - Primitives (sphere and cube)]")
         end
         lastKey4 = k4
 
-        -- 5 键 -> 展区 E (Z = -46)
         local k5 = Input.IsKeyPressed(53) or Input.IsKeyPressed("5")
         if k5 and not lastKey5 then
             autoPatrol = false
             cameraTr.Location = vec3.new(0.0, 3.0, -46.0)
-            print("[LOD-SHOWCASE] >>> 已传送至 [展区 E - 远距剔除警戒边界 (Cull Boundary)]")
+            print("[LOD-SHOWCASE] >>> Teleported to [Pavilion E - Cull Boundary]")
         end
         lastKey5 = k5
     end
 
-    -- 空格键切换自动巡航
     local spaceDown = false
     if Input.IsKeyPressed then
         spaceDown = Input.IsKeyPressed(32) or Input.IsKeyPressed("Space")
     end
     if spaceDown and not lastSpace then
         autoPatrol = not autoPatrol
-        print(string.format("[LOD-SHOWCASE] >>> 全场自动巡航: %s", autoPatrol and "开启 (平滑推拉)" or "暂停"))
+        print(string.format("[LOD-SHOWCASE] >>> Automatic fly-through: %s", autoPatrol and "on (smooth dolly)" or "paused"))
     end
     lastSpace = spaceDown
 
-    -- W / S 手动微调
     local manualZ = 0.0
     if Input.IsKeyPressed then
         if Input.IsKeyPressed(87) or Input.IsKeyPressed("W") or Input.IsKeyPressed("Up") then
@@ -147,7 +121,6 @@ ecs:AddSystem("MeshLODShowcaseSystem", "Update", function(dt: number)
         end
     end
 
-    -- 驱动相机
     if cameraTr then
         local loc = cameraTr.Location
         if autoPatrol then
@@ -161,39 +134,38 @@ ecs:AddSystem("MeshLODShowcaseSystem", "Update", function(dt: number)
         end
     end
 
-    -- 周期性状态播报
     if logTimer >= 3.0 then
         logTimer = 0.0
         if cameraTr then
             local camZ = cameraTr.Location.z
-            local zoneName = "展区 A (植被自然)"
+            local zoneName = "Pavilion A (Foliage)"
             local focalZ = 18.0
             if camZ < -42.0 then
-                zoneName = "展区 E (剔除边界)"
+                zoneName = "Pavilion E (Cull Boundary)"
                 focalZ = -55.0
             elseif camZ < -24.0 then
-                zoneName = "展区 D (标准图元)"
+                zoneName = "Pavilion D (Primitives)"
                 focalZ = -34.0
             elseif camZ < -6.0 then
-                zoneName = "展区 C (机械碎石)"
+                zoneName = "Pavilion C (Hard Surface)"
                 focalZ = -16.0
             elseif camZ < 10.0 then
-                zoneName = "展区 B (角色模型)"
+                zoneName = "Pavilion B (Character)"
                 focalZ = 2.0
             end
 
             local dist = math.abs(camZ - focalZ)
-            local currentStage = "LOD 0 (原模 100%)"
+            local currentStage = "LOD 0 (100%)"
             if dist > 65.0 then
-                currentStage = "Culled (距离剔除)"
+                currentStage = "Culled"
             elseif dist > 35.0 then
-                currentStage = "LOD 2 (25% 远模)"
+                currentStage = "LOD 2 (25%)"
             elseif dist > 15.0 then
-                currentStage = "LOD 1 (50% 中模)"
+                currentStage = "LOD 1 (50%)"
             end
 
-            print(string.format("[LOD-HUD] 相机 Z=%.1f | 当前聚焦: %s | 距离展台=%.1fm | 当前所处档位: %s | 自动巡航: %s",
-                camZ, zoneName, dist, currentStage, autoPatrol and "开" or "关"))
+            print(string.format("[LOD-HUD] Camera Z=%.1f | Focus: %s | Distance=%.1fm | Stage: %s | Auto: %s",
+                camZ, zoneName, dist, currentStage, autoPatrol and "on" or "off"))
         end
     end
 end)

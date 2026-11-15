@@ -1,18 +1,9 @@
 -- =============================================================================
--- M3 智能交互对象 (Smart Objects) 与通用行为树 (BT) & 有限状态机 (FSM) 演示系统
 -- =============================================================================
--- 本系统遵循 WorldEngine 工业级 Pure-ECS 架构规范:
---   1. 决策状态与黑板数据 100% 存储于实体的 BehaviorTreeComponent 中:
 --      - StateMachineState: 0 = Patrolling, 1 = SeekingSmartObject, 2 = Interacting, 3 = CoolingDown
---      - BlackboardTargetPos: 交互目标插槽世界坐标 (vec3)
---      - ExecutionTimer: 交互使用耗时计时器 (秒)
---      - TargetEntity: 目标 SmartObject 实体句柄
---   2. 彻底消灭闭包 Mock 树与模块级全局实体变量，所有实体数据通过 ecs:Query 驱动
---   3. 移动与交互逻辑直接读写 TransformComponent, HealthComponent 与 SmartObjectComponent
 -- =============================================================================
 
 -- -----------------------------------------------------------------------------
--- 1. 状态与配置常量
 -- -----------------------------------------------------------------------------
 local FsmState = {
     Patrolling = 0,
@@ -22,13 +13,12 @@ local FsmState = {
 }
 
 local FsmStateNames = {
-    [0] = "Patrolling (巡逻)",
-    [1] = "SeekingSmartObject (寻路前往医疗站)",
-    [2] = "Interacting (治疗充能中)",
-    [3] = "CoolingDown (冷却就绪)",
+    [0] = "Patrolling",
+    [1] = "Seeking Smart Object (medical station)",
+    [2] = "Interacting (healing)",
+    [3] = "Cooling Down",
 }
 
--- 演示常量 (只读参数配置)
 local PATROL_SPEED = 2.0
 local PATROL_LEFT_LIMIT = -3.0
 local PATROL_RIGHT_LIMIT = 3.0
@@ -38,14 +28,12 @@ local ARRIVAL_DISTANCE = 0.4
 local LOW_HEALTH_THRESHOLD = 60.0
 local HEAL_AMOUNT = 60.0
 
--- 键盘交互与诊断定时器 (纯宿主事件/日志消抖，无实体 AI 业务状态)
 local lastHKey = false
 local lastRKey = false
 local logTimer = 0.0
 local printedStartup = false
 
 -- -----------------------------------------------------------------------------
--- 2. Pure-ECS 帧逻辑系统注册
 -- -----------------------------------------------------------------------------
 ecs:AddSystem("SmartObjectBehaviorDemoSystem", "Update", function(dt: number)
     local agentQuery = ecs:Query({ "BehaviorTreeComponent", "TransformComponent" })
@@ -56,15 +44,14 @@ ecs:AddSystem("SmartObjectBehaviorDemoSystem", "Update", function(dt: number)
     if not printedStartup then
         printedStartup = true
         print("[M3-AI-DEMO] ════════════════════════════════════════════════════════════════")
-        print("[M3-AI-DEMO] 智能交互对象 (Smart Object) 与通用行为树 (BT) & 有限状态机 (FSM) 演示启动")
-        print("[M3-AI-DEMO] 架构规范: 100% Pure ECS, 状态存入 BehaviorTreeComponent, 无全局闭包变量")
-        print("[M3-AI-DEMO] 交互控制说明:")
-        print("[M3-AI-DEMO]   [H 键] -> 对 AI Agent 施加 50 点伤害，触发低血量紧急避险行为分支")
-        print("[M3-AI-DEMO]   [R 键] -> 重置 AI Agent 生命值为 100 满血")
+        print("[M3-AI-DEMO] Smart Object + Behavior Tree + FSM demo started")
+        print("[M3-AI-DEMO] Architecture: 100% Pure ECS; state lives in BehaviorTreeComponent, no global closures")
+        print("[M3-AI-DEMO] Controls:")
+        print("[M3-AI-DEMO]   [H] -> Deal 50 damage to the AI agent and trigger the low-health emergency branch")
+        print("[M3-AI-DEMO]   [R] -> Restore the AI agent to 100 health")
         print("[M3-AI-DEMO] ════════════════════════════════════════════════════════════════")
     end
 
-    -- 键盘交互响应 (检测 H 键扣血 / R 键重置)
     local hDown = false
     local rDown = false
     if Input and Input.IsKeyPressed then
@@ -77,7 +64,7 @@ ecs:AddSystem("SmartObjectBehaviorDemoSystem", "Update", function(dt: number)
             local agentId = e:GetID()
             local dealt = Health.Damage(agentId, 50.0, 0)
             local info = Health.Get(agentId)
-            print(string.format("[M3-AI-DEMO] >>> [用户按下 H 键] 施加 %.1f 点伤害! Agent [ID: %d] 当前剩余生命值: %.1f",
+            print(string.format("[M3-AI-DEMO] >>> [H] dealt %.1f damage! Agent [ID: %d] health: %.1f",
                 dealt, agentId, info and info.CurrentHealth or 0.0))
         end)
     end
@@ -88,13 +75,12 @@ ecs:AddSystem("SmartObjectBehaviorDemoSystem", "Update", function(dt: number)
             local agentId = e:GetID()
             Health.Heal(agentId, 100.0)
             local info = Health.Get(agentId)
-            print(string.format("[M3-AI-DEMO] >>> [用户按下 R 键] Agent [ID: %d] 生命值已重置满血: %.1f",
+            print(string.format("[M3-AI-DEMO] >>> [R] Agent [ID: %d] health restored: %.1f",
                 agentId, info and info.CurrentHealth or 100.0))
         end)
     end
     lastRKey = rDown
 
-    -- 驱动带 BehaviorTreeComponent 的实体状态机推进
     agentQuery:Each(function(e, bt, tr)
         if bt.Enabled == 0 then
             return
@@ -107,7 +93,6 @@ ecs:AddSystem("SmartObjectBehaviorDemoSystem", "Update", function(dt: number)
         local state = bt.StateMachineState
 
         if state == FsmState.Patrolling then
-            -- 分支 A: 检查低血量紧急避险条件
             if currentHealth < LOW_HEALTH_THRESHOLD then
                 local bestSoId = nil
                 local bestDistSq = 999999.0
@@ -142,14 +127,13 @@ ecs:AddSystem("SmartObjectBehaviorDemoSystem", "Update", function(dt: number)
                         bt.StateMachineState = FsmState.SeekingSmartObject
                         bt.ExecutionTimer = 0.0
                         bt.Status = 1 -- Running
-                        print(string.format("[AI-BT] >> 决策命中: 低血量紧急避险! 成功预约医疗站 [ID: %d], 槽位目标=(%.2f, %.2f, %.2f)",
+                        print(string.format("[AI-BT] >> Decision: low-health emergency! Reserved medical station [ID: %d], slot=(%.2f, %.2f, %.2f)",
                             bestSoId, bestSlotPos.x, bestSlotPos.y, bestSlotPos.z))
                         return
                     end
                 end
             end
 
-            -- 分支 B: 常规往复巡逻
             bt.StateMachineState = FsmState.Patrolling
             bt.TargetEntity = 0
             local dir = bt.BlackboardValue
@@ -189,13 +173,12 @@ ecs:AddSystem("SmartObjectBehaviorDemoSystem", "Update", function(dt: number)
                 tr.Location = vec3.new(loc.x + (dx / dist) * step, loc.y, loc.z + (dz / dist) * step)
                 bt.Status = 1 -- Running
             else
-                -- 到达插槽位置，开始使用智能对象
                 local used = SmartObject.Use(bt.TargetEntity, agentId)
                 if used or SmartObject.GetState(bt.TargetEntity) == 2 then
                     bt.StateMachineState = FsmState.Interacting
                     bt.ExecutionTimer = 0.0
                     bt.Status = 1 -- Running
-                    print("[AI-BT] >> 到达插槽! 进入使用状态 [InUse], 开始充能治疗...")
+                    print("[AI-BT] >> Reached slot! Entering InUse and starting healing...")
                 else
                     bt.StateMachineState = FsmState.Patrolling
                     bt.TargetEntity = 0
@@ -209,7 +192,6 @@ ecs:AddSystem("SmartObjectBehaviorDemoSystem", "Update", function(dt: number)
             if bt.ExecutionTimer < INTERACT_DURATION then
                 bt.Status = 1 -- Running
             else
-                -- 交互完成，生命值充能并释放智能对象
                 Health.Heal(agentId, HEAL_AMOUNT)
                 if bt.TargetEntity ~= 0 then
                     SmartObject.Release(bt.TargetEntity)
@@ -220,7 +202,7 @@ ecs:AddSystem("SmartObjectBehaviorDemoSystem", "Update", function(dt: number)
                 if updatedInfo then
                     curHp = updatedInfo.CurrentHealth
                 end
-                print(string.format("[AI-BT] >> 充能完毕! 生命值恢复至 %.1f, 智能对象进入冷却 (Cooldown), NPC 恢复巡逻", curHp))
+                print(string.format("[AI-BT] >> Healing complete! Health restored to %.1f; smart object on cooldown; NPC resumes patrol", curHp))
 
                 bt.TargetEntity = 0
                 bt.ExecutionTimer = 0.0
@@ -229,7 +211,6 @@ ecs:AddSystem("SmartObjectBehaviorDemoSystem", "Update", function(dt: number)
             end
 
         elseif state == FsmState.CoolingDown then
-            -- 退出冷却状态，恢复常规巡逻
             bt.StateMachineState = FsmState.Patrolling
             bt.ExecutionTimer = 0.0
             bt.TargetEntity = 0
@@ -237,7 +218,6 @@ ecs:AddSystem("SmartObjectBehaviorDemoSystem", "Update", function(dt: number)
         end
     end)
 
-    -- 周期性状态 HUD 输出 (每 2.5 秒打印一次现场决策快照)
     logTimer = logTimer + dt
     if logTimer >= 2.5 then
         logTimer = 0.0
@@ -247,10 +227,10 @@ ecs:AddSystem("SmartObjectBehaviorDemoSystem", "Update", function(dt: number)
         soQuery:Each(function(soEntity, soComp, tagComp)
             if tagComp.Tag == "Smart Health Station"  then
                 local s = SmartObject.GetState(soEntity:GetID())
-                if s == 0 then soStateStr = "Available (空闲就绪)"
-                elseif s == 1 then soStateStr = "Claimed (预约锁定)"
-                elseif s == 2 then soStateStr = "InUse (正在使用)"
-                elseif s == 3 then soStateStr = "Cooldown (冷却中)"
+                if s == 0 then soStateStr = "Available"
+                elseif s == 1 then soStateStr = "Claimed"
+                elseif s == 2 then soStateStr = "InUse"
+                elseif s == 3 then soStateStr = "Cooldown"
                 end
             end
         end)
@@ -263,14 +243,13 @@ ecs:AddSystem("SmartObjectBehaviorDemoSystem", "Update", function(dt: number)
                 hpStr = string.format("%.0f/%.0f", info.CurrentHealth, info.MaxHealth)
             end
             local stateStr = FsmStateNames[bt.StateMachineState] or string.format("Unknown(%d)", bt.StateMachineState)
-            print(string.format("[AI-HUD] NPC [ID: %d] 状态: [%s] | 生命值: [%s] | 医疗站状态: [%s]",
+            print(string.format("[AI-HUD] NPC [ID: %d] state: [%s] | health: [%s] | medical station: [%s]",
                 agentId, stateStr, hpStr, soStateStr))
         end)
     end
 end)
 
 ecs:AddTeardownSystem("SmartObjectBehaviorDemoTeardown", function()
-    -- Pure ECS 架构: 状态由场景 ECS 组件持有，无需重置闭包变量
     lastHKey = false
     lastRKey = false
     logTimer = 0.0

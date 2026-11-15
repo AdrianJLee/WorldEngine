@@ -25,7 +25,6 @@ function EventProbe:OnCreate()
     end)
     self.handleThrow = events:on("probe:throw", function()
         report("throwing", tag)
-        -- 默认抛错;宿主可用 THROWING_TAG 只让指定实例抛错,验证"其它订阅者继续"。
         if THROWING_TAG == nil or THROWING_TAG == tag then
             error("probe handler exploded")
         end
@@ -66,7 +65,6 @@ function EventProbe:OnUpdate(dt)
     if EMIT_PAYLOAD == true and self.emitted ~= true then
         self.emitted = true
         events:emit("probe:payload", 7, true, "hello", self.entity)
-        -- 队列式 emit 的证据:handler 在本帧末看到这个标记为 true(同步投递时会是 nil)。
         MARKER_SET = true
         EMIT_PAYLOAD = nil
     end

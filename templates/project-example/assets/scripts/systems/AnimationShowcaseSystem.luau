@@ -1,25 +1,7 @@
 -- =============================================================================
 -- WorldEngine — Animation Showcase System (Milestone 4)
 -- =============================================================================
--- 用户可操作的 AnimGraph 内容示例:
---   WASD / 左摇杆 LX 移动, Shift 奔跑, Space 跳跃,
---   F 瞄准(上半身层), R 切换 Root Motion, Tab 切换跟随/自由视角,
---   G 切换手部 IK, 鼠标 / 方向键 旋转第三人称轨道镜头,
---   滚轮缩放, C 切换角色朝向模式, Esc/M 释放或重新捕获指针.
 --
--- 设计口径:
---   * 脚本只写 CharacterControllerComponent.Velocity / Grounded;
---     Speed / Direction / IsFalling 由 AnimGraphSystem 从 Velocity 推导.
---     脚本绝不写 AnimGraphComponent.CurrentStateHash.
---   * 角色朝向通过 Transform.Rotation 写入 quat.fromEuler(0, yaw, 0).
---     移动相对镜头: W = 镜头前方, D = 屏幕右侧; Direction 由 AnimGraphSystem
---     按角色局部速度推导(面向 +Z = 0°, 角色右侧 = +90°), 脚本不自行取反.
---   * 角色朝向有三种模式: 跟随镜头 / 朝向移动方向 / 固定朝向(+Z).
---     轨道镜头绕角色旋转; 位置指数平滑, 旋转直接跟手.
---   * 地面高度优先取 Physics.Raycast(地形以后补上碰撞即自动生效);
---     否则按 animation_showcase.wterrain 的生成公式解析求值(与
---     Engine/generators/mannequin/generate_showcase_terrain.py 逐项一致).
---   * 找不到本关实体时静默退出,不打扰其它场景; 组件缺失只提示一次.
 -- =============================================================================
 
 local CHARACTER_TAG = "Mannequin Character"
@@ -54,35 +36,30 @@ local CAMERA_MAX_DISTANCE = 7.0
 local CAMERA_INITIAL_PITCH_DEG = 12.0
 local CAMERA_MIN_PITCH_DEG = -60.0
 local CAMERA_MAX_PITCH_DEG = 70.0
-local CAMERA_TARGET_HEIGHT = 1.55 -- 角色脚底到镜头观察点(胸口附近)
+local CAMERA_TARGET_HEIGHT = 1.55
 local CAMERA_FOLLOW_RATE = 6.0    -- 1/s (dispatch: k ~= 6)
-local CAMERA_DISTANCE_RATE = 10.0 -- 1/s, 滚轮距离平滑
-local CAMERA_MOUSE_SENSITIVITY = 0.12 -- 度/像素
-local CAMERA_KEY_YAW_RATE = 100.0     -- 度/秒
-local CAMERA_KEY_PITCH_RATE = 70.0    -- 度/秒
-local CAMERA_BUTTON_YAW_STEP = 15.0   -- 度/次
-local CAMERA_SCROLL_STEP = 0.45       -- m/滚轮刻度
+local CAMERA_DISTANCE_RATE = 10.0
+local CAMERA_MOUSE_SENSITIVITY = 0.12
+local CAMERA_KEY_YAW_RATE = 100.0
+local CAMERA_KEY_PITCH_RATE = 70.0
+local CAMERA_BUTTON_YAW_STEP = 15.0
+local CAMERA_SCROLL_STEP = 0.45
 local CAMERA_MIN_CLEARANCE = 0.8
-local CHARACTER_TURN_RATE = 12.0      -- 1/s, 角色朝向最短角插值
+local CHARACTER_TURN_RATE = 12.0
 local MAX_STEP_UP = 0.45        -- m, higher than StepOffset blocks the move
 local WORLD_MIN_X = -22.0       -- keep the character on the 48 m showcase slab/terrain
 local WORLD_MAX_X = 38.0
 local WORLD_MIN_Z = -22.0
 local WORLD_MAX_Z = 38.0
 
--- 手部 IK 示例目标: 角色右前方的一条小 8 字轨迹.
--- 基准点与 910000000000000014.entity 的初始位置一致(角色在原点、朝向 +Z 时).
 local HAND_MOTION_RATE = 1.2          -- rad/s
-local HAND_BASE_RIGHT = 0.55          -- m, 角色右侧(-X)偏移
-local HAND_BASE_FORWARD = 0.45        -- m, 角色前方(+Z)偏移
-local HAND_BASE_HEIGHT = 1.25         -- m, 相对角色脚底
-local HAND_SWAY_LATERAL = 0.07        -- m, 左右摆动幅度
-local HAND_SWAY_FORWARD = 0.16        -- m, 前后摆动幅度
-local HAND_SWAY_HEIGHT = 0.10         -- m, 0..10 cm 小起伏
+local HAND_BASE_RIGHT = 0.55
+local HAND_BASE_FORWARD = 0.45
+local HAND_BASE_HEIGHT = 1.25
+local HAND_SWAY_LATERAL = 0.07
+local HAND_SWAY_FORWARD = 0.16
+local HAND_SWAY_HEIGHT = 0.10
 
--- animation_showcase.wterrain 的解析镜像(与 generate_showcase_terrain.py 同公式):
---   地形实体位于 (-24,0,-24), 65x65 网格 / cell 1 m / heightScale 1.
---   本地 X 30..44 smoothstep 升到 2.35 m, 44..64 微起伏, 叠加 ripple 与 basin.
 local TERRAIN_ORIGIN_X = -24.0
 local TERRAIN_ORIGIN_Z = -24.0
 
@@ -108,9 +85,9 @@ local ORIENTATION_FOLLOW_CAMERA = 1
 local ORIENTATION_MOVE_DIRECTION = 2
 local ORIENTATION_FIXED = 3
 local ORIENTATION_LABELS = {
-    "跟随镜头",
-    "朝向移动",
-    "固定朝向",
+    "Follow Camera",
+    "Face Movement",
+    "Fixed Facing",
 }
 
 local character = nil
@@ -134,8 +111,8 @@ local warnedHandIk = false
 local speed = 0.0
 local dirX = 0.0
 local dirZ = 1.0
-local charYaw = 0.0             -- 弧度, 角色绕 Y 的朝向
-local charRotationApplied = nil -- 最近一次真正写入 Transform.Rotation 的 yaw
+local charYaw = 0.0
+local charRotationApplied = nil
 local verticalVelocity = 0.0
 local grounded = true
 local aim = false
@@ -145,11 +122,11 @@ local footIkEnabled = false
 local handIkEnabled = true
 local handPhase = 0.0
 local followCamera = true
-local camYaw = 0.0              -- 弧度, 镜头观察方向(角色前方 = 镜头前方)
-local camPitch = math.rad(CAMERA_INITIAL_PITCH_DEG) -- 弧度, 正值 = 镜头升高俯视
+local camYaw = 0.0
+local camPitch = math.rad(CAMERA_INITIAL_PITCH_DEG)
 local cameraDistance = CAMERA_DEFAULT_DISTANCE
 local cameraDistanceTarget = CAMERA_DEFAULT_DISTANCE
-local camX = 0.0               -- 平滑后的实际相机位置
+local camX = 0.0
 local camY = 0.0
 local camZ = 0.0
 local cameraSnapPending = true
@@ -160,13 +137,12 @@ local previousRootMotionHeld = false
 local previousHandIkHeld = false
 local previousCameraHeld = false
 local previousOrientationHeld = false
-local lastEvent = "就绪"
+local lastEvent = "Ready"
 local lastEventTimer = 0.0
 local warnedQuat = false
 local warnedMouseDelta = false
 
--- 屏幕控制条(鼠标可玩):与键盘输入等价,同时给自动化一个可点击的用户入口。
-local demoMove = 0          -- 0 = 停止, 1 = 前进, -1 = 后退
+local demoMove = 0
 local demoRun = false
 local demoJump = false
 local demoAimToggle = false
@@ -179,18 +155,11 @@ local demoCameraRight = false
 local demoCameraReset = false
 local demoTeleport = nil       -- "slope" | "origin"
 
--- 光标策略（对齐主流第三人称游戏）：
---   * 进入 Play 立即捕获并隐藏指针，鼠标直接控镜头；
---   * Esc / M 释放指针并显示，便于点击 HUD 或编辑器按钮；
---   * 再次按 Esc / M 重新捕获；捕获后鼠标直接控镜头，不需要按住任何鼠标键。
--- 捕获态下用原始鼠标增量，指针不会撞到窗口边缘，也不会离开游戏窗口。
 local cursorLocked = false
 local cursorHidden = false
--- 编辑器 Play 会在启动脚本之前就捕获并隐藏指针（引擎级 PIE 策略）。
--- 此时 Esc 的释放/重捕获由编辑器负责，脚本只跟随状态，避免同一次按键被处理两遍。
 local engineOwnsPointer = false
 local previousCursorToggleHeld = false
-local suppressLookFrame = false -- 捕获/释放那一帧的指针跳变不能算进镜头
+local suppressLookFrame = false
 
 local function setCursorLocked(locked)
     if cursorLocked == locked then
@@ -288,7 +257,6 @@ local function mouseDelta()
         local dx = value.x
         local dy = value.y
         if type(dx) == "number" and type(dy) == "number" then
-            -- 防止窗口重建/指针跳变把镜头甩飞。
             return math.max(-200.0, math.min(200.0, dx)), math.max(-200.0, math.min(200.0, dy))
         end
     end
@@ -400,31 +368,30 @@ end
 local function stateLabel()
     if not grounded then
         if verticalVelocity > 0.05 then
-            return "跳跃"
+            return "Jump"
         elseif verticalVelocity < -6.0 then
-            return "快速下落"
+            return "Fast Fall"
         end
-        return "下落"
+        return "Falling"
     end
     if speed <= 0.12 then
-        return "待机"
+        return "Idle"
     end
-    -- 平移标签按角色自身左右判断: 先把世界方向转回角色局部坐标。
     local cosYaw = math.cos(charYaw)
     local sinYaw = math.sin(charYaw)
     local localX = dirX * cosYaw - dirZ * sinYaw
     local localZ = dirX * sinYaw + dirZ * cosYaw
-    local localRight = -localX -- Direction 语义: 面向 +Z 时角色右侧 = +90° = 局部 -X
+    local localRight = -localX
     if math.abs(localRight) > math.abs(localZ) then
-        return localRight > 0.0 and "右平移" or "左平移"
+        return localRight > 0.0 and "Strafe Right" or "Strafe Left"
     end
     if localZ < -0.3 then
-        return "后退"
+        return "Backward"
     end
     if speed > (WALK_SPEED + 0.25) then
-        return "奔跑"
+        return "Sprint"
     end
-    return "行走"
+    return "Walk"
 end
 
 local function localDirectionAngleDeg()
@@ -445,7 +412,7 @@ local function orientationLabel()
 end
 
 local function cameraModeLabel()
-    return followCamera and "跟随" or "自由（锁定）"
+    return followCamera and "Follow" or "Free (locked)"
 end
 
 local function bind()
@@ -457,8 +424,6 @@ local function bind()
     local foundHandTarget = nil
     local foundHandIk = nil
 
-    -- 一条查询同时拿到角色所需的四个组件:query 直接给字段代理,
-    -- 既避免 GetComponent 的短名歧义,也保证"命中的实体真的挂齐了组件"。
     local characterQuery = ecs:Query({ "TagComponent", "TransformComponent", "AnimGraphComponent", "CharacterControllerComponent" })
     characterQuery:Each(function(entity, tag, transform, anim, controller)
         if tag.Tag == CHARACTER_TAG then
@@ -479,7 +444,6 @@ local function bind()
         end
     end)
 
-    -- 相机允许不挂动画组件:只缺相机时再补一条轻量查询。
     if foundCamera == nil then
         local cameraQuery = ecs:Query({ "TagComponent", "TransformComponent" })
         cameraQuery:Each(function(entity, tag, transform)
@@ -497,8 +461,6 @@ local function bind()
         end)
     end
 
-    -- 手部 IK 示例: 目标只取 Transform, 代理实体只读取 TwoBoneIkComponent。
-    -- 两条查询都按 Tag 过滤, 因而不会和其它场景中的 IK 链混淆。
     local handTargetQuery = ecs:Query({ "TagComponent", "TransformComponent" })
     handTargetQuery:Each(function(entity, tag)
         if tag.Tag == RIGHT_HAND_TARGET_TAG then
@@ -565,26 +527,22 @@ local function bind()
     if not startupPrinted then
         startupPrinted = true
         print("[ANIM-SHOWCASE] ============================================================")
-        print("[ANIM-SHOWCASE] 动画图示例已就绪 —— 第三人称镜头 + 朝向体系 + 脚部 IK")
-        print("[ANIM-SHOWCASE]   WASD / 左摇杆 : 移动        Shift : 奔跑")
-        print("[ANIM-SHOWCASE]   Space         : 跳跃        F     : 上半身瞄准层")
-        print("[ANIM-SHOWCASE]   R             : 根运动      Tab   : 跟随 / 自由镜头")
-        print("[ANIM-SHOWCASE]   鼠标移动/方向键: 旋转镜头（上推 = 抬头）  滚轮 : 缩放")
-        print("[ANIM-SHOWCASE]   C             : 朝向模式（跟随镜头 / 朝向移动 / 固定）")
-        print("[ANIM-SHOWCASE]   G             : 手部 IK 开 / 关（右手跟随青色目标）")
-        print("[ANIM-SHOWCASE]   Esc / M       : 释放 / 重新捕获指针（释放后可点 HUD 按钮）")
-        print("[ANIM-SHOWCASE] 指针归属: " .. (engineOwnsPointer and "编辑器 Play(引擎持有)" or "脚本持有"))
-        print("[ANIM-SHOWCASE]   提示：坡面朝世界 +X 升高（从起点按 A 即可上坡(向左)或转向推 W）。")
+        print("[ANIM-SHOWCASE] Animation graph showcase ready - third-person camera + facing modes + foot IK")
+        print("[ANIM-SHOWCASE]   WASD / left stick : Move        Shift : Sprint")
+        print("[ANIM-SHOWCASE]   Space         : Jump        F     : Upper-body aim layer")
+        print("[ANIM-SHOWCASE]   R             : Root Motion  Tab   : Follow / Free camera")
+        print("[ANIM-SHOWCASE]   Mouse / arrow keys: Orbit camera (push up = look up)  Wheel : Zoom")
+        print("[ANIM-SHOWCASE]   C             : Facing mode (follow camera / face movement / fixed)")
+        print("[ANIM-SHOWCASE]   G             : Hand IK on/off (right hand follows the cyan target)")
+        print("[ANIM-SHOWCASE]   Esc / M       : Release / recapture pointer (click HUD after release)")
+        print("[ANIM-SHOWCASE] Pointer owner: " .. (engineOwnsPointer and "Editor Play (engine-owned)" or "script-owned"))
+        print("[ANIM-SHOWCASE]   Tip: the slope rises toward +X; from the start press A to go uphill (left) or turn and press W.")
         print("[ANIM-SHOWCASE] ============================================================")
     end
     return true
 end
--- Play 会克隆场景(实体句柄全部改变):在运行态启动点重新绑定,停止时解绑。
--- 代理是查询对象内的享元:进入 Play/换场景后必须重新查询,不能在旧场景上继续用。
 local function unbind(skipCursorRelease)
     bound = false
-    -- 停止 Play / 切场景时务必把系统光标还回去，否则编辑器里鼠标会一直消失。
-    -- 编辑器自己持有指针时由它的退出路径还原，脚本不越权。
     if not skipCursorRelease and not engineOwnsPointer then
         releaseCursor()
     end
@@ -600,8 +558,6 @@ local function unbind(skipCursorRelease)
 end
 
 ecs:AddStartupSystem("AnimationShowcaseStartup", function()
-    -- 必须在 unbind 之前判定归属：编辑器 Play 会先捕获指针，若先 release 再判断，
-    -- 脚本会误以为"编辑器没接管"，从而和编辑器各管一半（Esc 会被切换两次）。
     local engineAlreadyCaptured = engineCursorLocked() == true
     unbind(engineAlreadyCaptured)
     foreignScene = false
@@ -624,7 +580,6 @@ ecs:AddStartupSystem("AnimationShowcaseStartup", function()
     handPhase = 0.0
     previousHandIkHeld = false
     demoHandIkToggle = false
-    -- 编辑器 Play 已在脚本启动前捕获指针；Runtime（无编辑器）由脚本自己捕获。
     engineOwnsPointer = engineAlreadyCaptured
     if engineOwnsPointer then
         cursorLocked = true
@@ -655,7 +610,6 @@ ecs:AddSystem("AnimationShowcaseSystem", "Update", function(dt)
         end
     end
 
-    -- 代理是查询对象内的享元(跨实体复用):每帧重新查询一次,保证代理指向当前场景的角色。
     local refresh = ecs:Query({ "TagComponent", "TransformComponent", "AnimGraphComponent", "CharacterControllerComponent" })
     local matchedCharacters = 0
     refresh:Each(function(entity, tag, transform, anim, controller)
@@ -672,7 +626,6 @@ ecs:AddSystem("AnimationShowcaseSystem", "Update", function(dt)
         return
     end
 
-    -- 脚步 IK 现在由角色实体上的 FootIkComponent 驱动; HUD 读取它的实时开关。
     local footFound = false
     local footQuery = ecs:Query({ "TagComponent", "FootIkComponent" })
     footQuery:Each(function(entity, tag, foot)
@@ -697,7 +650,6 @@ ecs:AddSystem("AnimationShowcaseSystem", "Update", function(dt)
     local y = oldY
     local z = oldZ
 
-    -- 一键坡面示范:把角色放到缓坡上,用于直接观察 Foot IK 的双脚贴合。
     if demoTeleport ~= nil then
         x = demoTeleport == "slope" and 18.0 or 0.0
         z = demoTeleport == "slope" and -3.0 or 0.0
@@ -726,7 +678,6 @@ ecs:AddSystem("AnimationShowcaseSystem", "Update", function(dt)
         inputLength = 1.0
     end
 
-    -- 屏幕按钮:按住状态由回调翻转,这里叠加到同一套输入语义上。
     if demoMove ~= 0 then
         inputX = 0.0
         inputZ = demoMove
@@ -742,7 +693,6 @@ ecs:AddSystem("AnimationShowcaseSystem", "Update", function(dt)
     if keyDown("Right", KEY_RIGHT) then
         yawDeltaDeg = yawDeltaDeg - CAMERA_KEY_YAW_RATE * dt
     end
-    -- camPitch 为正 = 镜头升高俯视。所以"抬头"= 减小 pitch、"低头"= 增大 pitch。
     if keyDown("Up", KEY_UP) then
         pitchDeltaDeg = pitchDeltaDeg - CAMERA_KEY_PITCH_RATE * dt
     end
@@ -750,32 +700,27 @@ ecs:AddSystem("AnimationShowcaseSystem", "Update", function(dt)
         pitchDeltaDeg = pitchDeltaDeg + CAMERA_KEY_PITCH_RATE * dt
     end
 
-    -- 指针状态每帧与引擎对齐：编辑器 Play / Stop / 切窗口都会改它。
     local engineLocked = engineCursorLocked()
     if engineLocked ~= nil then
         cursorLocked = engineLocked
     end
-    -- 编辑器持有指针时，Esc 的切换由编辑器处理（脚本再处理一次会立刻切回去）。
     if not engineOwnsPointer then
         local cursorToggleHeld = keyDown("Escape", KEY_ESCAPE) or keyDown("M", KEY_M)
         if cursorToggleHeld and not previousCursorToggleHeld then
             if cursorLocked then
                 releaseCursor()
-                lastEvent = "指针已释放（Esc / M 重新捕获，可点击 HUD）"
+                lastEvent = "Pointer released (Esc / M to recapture; HUD clickable)"
             else
                 captureCursor()
-                lastEvent = "指针已捕获（Esc / M 释放）"
+                lastEvent = "Pointer captured (Esc / M to release)"
             end
             lastEventTimer = 1.8
         end
         previousCursorToggleHeld = cursorToggleHeld
     end
 
-    -- 捕获态下鼠标直接转镜头（不需要按住任何键）；捕获/释放那一帧的指针跳变要丢弃。
     if cursorLocked and not suppressLookFrame then
         local dx, dy = mouseDelta()
-        -- 屏幕右移 = 镜头向右转(camYaw 减小)。
-        -- dy 向下为正：鼠标上推(dy<0)应抬头 ⇒ pitch 减小（旧实现用了 -dy，上下是反的）。
         yawDeltaDeg = yawDeltaDeg - dx * CAMERA_MOUSE_SENSITIVITY
         pitchDeltaDeg = pitchDeltaDeg + dy * CAMERA_MOUSE_SENSITIVITY
     end
@@ -807,13 +752,10 @@ ecs:AddSystem("AnimationShowcaseSystem", "Update", function(dt)
         cameraDistance = CAMERA_DEFAULT_DISTANCE
         followCamera = true
         cameraSnapPending = true
-        lastEvent = "控制条：镜头复位"
+        lastEvent = "Control bar: Reset camera"
         lastEventTimer = 1.5
     end
 
-    -- 相机观察前向 = (sin yaw, 0, cos yaw); 屏幕右 = cross(forward, up)
-    -- 本工程相机局部前向为 -Z, 所以右向是 (-cos yaw, 0, sin yaw), 与 Direction 的
-    -- “面向 +Z 时角色右侧 = -X”一致。
     local forwardX = math.sin(camYaw)
     local forwardZ = math.cos(camYaw)
     local rightX = -math.cos(camYaw)
@@ -858,13 +800,13 @@ ecs:AddSystem("AnimationShowcaseSystem", "Update", function(dt)
     if jumpPressed and grounded then
         verticalVelocity = JUMP_SPEED
         grounded = false
-        lastEvent = "跳跃"
+        lastEvent = "Jump"
         lastEventTimer = 1.4
     end
 
     local rmbDown = false
     if type(Input.MouseButton) == "function" then
-        local ok, down = pcall(Input.MouseButton, 1) -- 1 = 右键
+        local ok, down = pcall(Input.MouseButton, 1)
         if ok and down == true then
             rmbDown = true
         end
@@ -879,7 +821,7 @@ ecs:AddSystem("AnimationShowcaseSystem", "Update", function(dt)
     end
     if aimPressed then
         aim = not aim
-        lastEvent = aim and "瞄准层 开 (F)" or "瞄准层 关 (F)"
+        lastEvent = aim and "Aim layer on (F)" or "Aim layer off (F)"
         lastEventTimer = 2.0
         print("[ANIM-SHOWCASE] Upper-body aim layer " .. (aim and "ON" or "OFF") .. " (F).")
     end
@@ -888,7 +830,7 @@ ecs:AddSystem("AnimationShowcaseSystem", "Update", function(dt)
     if currentEffectiveAim ~= effectiveAim then
         effectiveAim = currentEffectiveAim
         if rmbDown and not aim then
-            lastEvent = "鼠标右键瞄准"
+            lastEvent = "RMB aim"
             lastEventTimer = 1.0
         end
         if charAnim ~= nil then
@@ -909,7 +851,7 @@ ecs:AddSystem("AnimationShowcaseSystem", "Update", function(dt)
         if charAnim ~= nil then
             charAnim.EnableRootMotion = rootMotion and 1 or 0
         end
-        lastEvent = rootMotion and "根运动：动画" or "根运动：脚本"
+        lastEvent = rootMotion and "Root motion: animation" or "Root motion: script"
         lastEventTimer = 2.0
         if rootMotion then
             print("[ANIM-SHOWCASE] Root Motion ON: translation now comes from the clip; if the clip has no root displacement the character stays put (expected).")
@@ -927,7 +869,7 @@ ecs:AddSystem("AnimationShowcaseSystem", "Update", function(dt)
     end
     if cameraPressed then
         followCamera = not followCamera
-        lastEvent = followCamera and "镜头：跟随" or "镜头：自由（锁定）"
+        lastEvent = followCamera and "Camera: follow" or "Camera: free (locked)"
         lastEventTimer = 2.0
         print("[ANIM-SHOWCASE] Camera " .. (followCamera and "follow" or "free (locked)") .. " (Tab).")
     end
@@ -941,12 +883,11 @@ ecs:AddSystem("AnimationShowcaseSystem", "Update", function(dt)
     end
     if orientationPressed then
         orientationMode = orientationMode % #ORIENTATION_LABELS + 1
-        lastEvent = "朝向：" .. orientationLabel()
+        lastEvent = "Facing: " .. orientationLabel()
         lastEventTimer = 2.0
         print("[ANIM-SHOWCASE] Orientation mode: " .. orientationLabel() .. " (C).")
     end
 
-    -- G / 控制条: 只切换右手链的 TwoBoneIkComponent.Enabled, 不碰动画状态机。
     local handIkHeld = keyDown("G", KEY_G)
     local handIkPressed = handIkHeld and not previousHandIkHeld
     previousHandIkHeld = handIkHeld
@@ -965,11 +906,11 @@ ecs:AddSystem("AnimationShowcaseSystem", "Update", function(dt)
             end
         end)
         if handToggleApplied then
-            lastEvent = handIkEnabled and "手部 IK：开" or "手部 IK：关"
+            lastEvent = handIkEnabled and "Hand IK: on" or "Hand IK: off"
             lastEventTimer = 2.0
             print("[ANIM-SHOWCASE] Hand IK " .. (handIkEnabled and "ON" or "OFF") .. " (G).")
         else
-            lastEvent = "未找到手部 IK 实体"
+            lastEvent = "Hand IK entity not found"
             lastEventTimer = 2.0
             if not warnedHandIk then
                 warnedHandIk = true
@@ -980,7 +921,6 @@ ecs:AddSystem("AnimationShowcaseSystem", "Update", function(dt)
     end
 
     -- ---- 3. Horizontal motion ----------------------------------------------
-    -- Root Motion 模式下不叠加脚本位移,否则会与 AnimGraphSystem 的根位移双倍移动.
     if not rootMotion then
         local stepX = dirX * speed * dt
         local stepZ = dirZ * speed * dt
@@ -992,7 +932,6 @@ ecs:AddSystem("AnimationShowcaseSystem", "Update", function(dt)
             if Physics and type(Physics.Raycast) == "function" and moveLen > 0.0001 then
                 local ok, hit = pcall(Physics.Raycast, x, y + 0.8, z, dirX, 0.0, dirZ, moveLen + 0.35, 4294967295)
                 if ok and hit and hit.Hit and (characterId == nil or hit.Entity ~= characterId) then
-                    -- 仅当撞到陡峭立面(如柱子侧面/高台阶)时才阻挡；地形坡面/地面法线偏向上(y >= 0.6)是可行走坡面，不应阻挡前进
                     local ny = hit.Normal and (hit.Normal.y or (hit.normal and hit.normal.y)) or 0.0
                     if ny < 0.6 then
                         blocked = true
@@ -1001,9 +940,8 @@ ecs:AddSystem("AnimationShowcaseSystem", "Update", function(dt)
             end
             local aheadGround = groundHeightAt(nextX, nextZ)
             if blocked then
-                -- 遇障碍物阻挡(如立柱/台阶侧面): 保持在原位
             elseif grounded and (aheadGround - y) > MAX_STEP_UP then
-                lastEvent = "台阶过高"
+                lastEvent = "Step too high"
                 lastEventTimer = 0.9
             else
                 x = nextX
@@ -1034,7 +972,7 @@ ecs:AddSystem("AnimationShowcaseSystem", "Update", function(dt)
         y = groundY
         verticalVelocity = 0.0
         grounded = true
-        lastEvent = "落地"
+        lastEvent = "Landed"
         lastEventTimer = 1.0
     end
 
@@ -1069,8 +1007,6 @@ ecs:AddSystem("AnimationShowcaseSystem", "Update", function(dt)
     end
 
     -- ---- 4.6 Hand IK target motion -----------------------------------------
-    -- 目标跟随角色的右前方(而不是世界固定点), 因此转身/移动后右手仍追得到。
-    -- 水平面是 1:2 频率的 8 字, 垂直做 0..10 cm 的小起伏; 各轴幅度均 <= 0.25 m。
     handPhase = handPhase + dt * HAND_MOTION_RATE
     if handPhase > math.pi * 2.0 then
         handPhase = handPhase - math.pi * 2.0
@@ -1125,9 +1061,6 @@ ecs:AddSystem("AnimationShowcaseSystem", "Update", function(dt)
             camY = cameraGround + CAMERA_MIN_CLEARANCE
         end
 
-        -- 相机 Transform 也在查询回调里写:代理是查询对象内的享元,不能在回调外长期持有。
-        -- 本工程相机局部前向 = -Z: 观察 yaw 需要 +180°;camPitch 为正表示镜头升高俯视,
-        -- 因此欧拉 X 取 -camPitch(与场景原机位 [-12°, 180°] 一致)。
         local cameraQuery = ecs:Query({ "TagComponent", "TransformComponent" })
         cameraQuery:Each(function(entity, tag, transform)
             if tag.Tag == CAMERA_TAG then
@@ -1140,7 +1073,7 @@ ecs:AddSystem("AnimationShowcaseSystem", "Update", function(dt)
     if lastEventTimer > 0.0 then
         lastEventTimer = math.max(0.0, lastEventTimer - dt)
         if lastEventTimer == 0.0 then
-            lastEvent = "就绪"
+            lastEvent = "Ready"
         end
     end
 end)
@@ -1150,101 +1083,100 @@ ui.onDraw(function()
         return
     end
 
-    ui.panel(24, 24, 436, 560, "动画图与轻量播放器示例 (Animation Showcase)")
-    ui.text(40, 58, "动画状态   " .. stateLabel() .. (effectiveAim and "  [上半身瞄准叠层]" or ""), 16)
-    ui.text(40, 82, string.format("混合空间   Speed: %.2f m/s (0..4.5)   Direction: %d° (-180..180°)", speed, math.floor(localDirectionAngleDeg() + 0.5)), 12)
-    ui.text(40, 102, "相位同步   [已开启] 归一化步态相位对齐 (消除滑步)", 12)
-    ui.text(40, 122, "简单播放   [示范实体: 910000000000000016] AnimationPlayerComponent", 12)
-    ui.text(40, 142, "瞄准姿态   " .. (effectiveAim and "开 (鼠标右键/F 触发 Spine1 递归遮罩)" or "关"), 13)
-    ui.text(40, 162, "根运动     " .. (rootMotion and "动画根位移 (循环回绕补偿与位移剥离)" or "脚本输入驱动"), 13)
-    ui.text(40, 182, string.format("第三人称镜头   %s  偏航 %d°  俯仰 %d°  距离 %.1f m",
+    ui.panel(24, 24, 436, 560, "Animation Graph and AnimationPlayer Showcase")
+    ui.text(40, 58, "Animation state   " .. stateLabel() .. (effectiveAim and "  [upper-body Aimoverlay]" or ""), 16)
+    ui.text(40, 82, string.format("Blend space   Speed: %.2f m/s (0..4.5)   Direction: %d° (-180..180°)", speed, math.floor(localDirectionAngleDeg() + 0.5)), 12)
+    ui.text(40, 102, "Phase sync   [On] normalized gait phase alignment (no foot sliding)", 12)
+    ui.text(40, 122, "Simple playback   [demo entity: 910000000000000016] AnimationPlayerComponent", 12)
+    ui.text(40, 142, "Aim pose   " .. (effectiveAim and "on (RMB/F triggers Spine1 recursive mask)" or "off"), 13)
+    ui.text(40, 162, "Root motion     " .. (rootMotion and "animation root displacement (loop wrap and stripping)" or "script input driven"), 13)
+    ui.text(40, 182, string.format("Third-person camera   %s  Yaw %d deg  Pitch %d deg  Distance %.1f m",
         cameraModeLabel(), math.floor(wrapDegrees(math.deg(camYaw)) + 0.5),
         math.floor(math.deg(camPitch) + 0.5), cameraDistance), 12)
-    ui.text(40, 202, "角色朝向模式   " .. orientationLabel(), 13)
-    ui.text(40, 222, string.format("IK 求解状态    脚部地面贴合[%s]   右手两骨IK[%s]",
-        footIkEnabled and "开" or "关", handIkEnabled and "开" or "关"), 13)
-    ui.text(40, 244, "控制提示: WASD 移动   Shift 奔跑   鼠标右键 / F 瞄准   Space 跳跃", 12)
-    ui.text(40, 264, "快捷键:   鼠标/方向键 旋转视角   滚轮 缩放   G 手部IK   R 根运动   C 朝向", 11)
-    ui.text(40, 284, "最近操作: " .. lastEvent, 12)
+    ui.text(40, 202, "Facing mode   " .. orientationLabel(), 13)
+    ui.text(40, 222, string.format("IK solve     Foot ground contact[%s]   Right-hand two-bone IK[%s]",
+        footIkEnabled and "on" or "off", handIkEnabled and "on" or "off"), 13)
+    ui.text(40, 244, "Controls: WASD move   Shift sprint   RMB / F aim   Space jump", 12)
+    ui.text(40, 264, "Shortcuts: mouse/arrows orbit   wheel zoom   G hand IK   R root motion   C facing", 11)
+    ui.text(40, 284, "Last action: " .. lastEvent, 12)
 
-    -- 鼠标可玩控制条(与键盘完全等价;也用于自动化点击验证)。
-    if ui.button("demo_walk", 40, 280, 104, 26, (demoMove == 1 and not demoRun) and "行走（开）" or "行走") then
+    if ui.button("demo_walk", 40, 280, 104, 26, (demoMove == 1 and not demoRun) and "Walk (on)" or "Walk") then
         demoMove = (demoMove == 1) and 0 or 1
-        lastEvent = demoMove == 1 and "控制条：行走" or "控制条：停止"
+        lastEvent = demoMove == 1 and "Control bar: Walk" or "Control bar: Stop"
         lastEventTimer = 1.4
     end
-    if ui.button("demo_run", 152, 280, 104, 26, demoRun and "奔跑（开）" or "奔跑") then
+    if ui.button("demo_run", 152, 280, 104, 26, demoRun and "Sprint (on)" or "Sprint") then
         demoRun = not demoRun
         if demoRun then demoMove = 1 end
-        lastEvent = demoRun and "控制条：奔跑" or "控制条：恢复行走速度"
+        lastEvent = demoRun and "Control bar: Sprint" or "Control bar: Restore walk speed"
         lastEventTimer = 1.4
     end
-    if ui.button("demo_stop", 264, 280, 104, 26, "停止") then
+    if ui.button("demo_stop", 264, 280, 104, 26, "Stop") then
         demoMove = 0
         demoRun = false
-        lastEvent = "控制条：停止"
+        lastEvent = "Control bar: Stop"
         lastEventTimer = 1.0
     end
-    if ui.button("demo_jump", 40, 314, 120, 26, "跳跃") then
+    if ui.button("demo_jump", 40, 314, 120, 26, "Jump") then
         demoJump = true
-        lastEvent = "控制条：跳跃"
+        lastEvent = "Control bar: Jump"
         lastEventTimer = 1.0
     end
-    if ui.button("demo_aim", 168, 314, 120, 26, effectiveAim and "瞄准（开）" or "瞄准") then
+    if ui.button("demo_aim", 168, 314, 120, 26, effectiveAim and "Aim (on)" or "Aim") then
         demoAimToggle = true
-        lastEvent = "控制条：瞄准"
+        lastEvent = "Control bar: Aim"
         lastEventTimer = 1.0
     end
-    if ui.button("demo_root", 40, 348, 156, 26, rootMotion and "根运动（开）" or "根运动") then
+    if ui.button("demo_root", 40, 348, 156, 26, rootMotion and "Root Motion (on)" or "Root Motion") then
         demoRootToggle = true
-        lastEvent = "控制条：根运动"
+        lastEvent = "Control bar: Root motion"
         lastEventTimer = 1.0
     end
-    if ui.button("demo_camera", 204, 348, 156, 26, followCamera and "镜头 [跟随]" or "镜头 [自由]") then
+    if ui.button("demo_camera", 204, 348, 156, 26, followCamera and "Camera [Follow]" or "Camera [Free]") then
         demoCameraToggle = true
-        lastEvent = "控制条：镜头跟随/自由"
+        lastEvent = "Control bar: Camera follow/free"
         lastEventTimer = 1.0
     end
-    if ui.button("demo_slope", 40, 382, 156, 26, "坡面演示（脚部 IK）") then
+    if ui.button("demo_slope", 40, 382, 156, 26, "Slope Demo (Foot IK)") then
         demoTeleport = "slope"
         demoMove = 0
         demoRun = false
-        lastEvent = "控制条：坡面脚部 IK 演示"
+        lastEvent = "Control bar: Slope foot IK demo"
         lastEventTimer = 2.0
     end
-    if ui.button("demo_reset", 204, 382, 156, 26, "重置位置") then
+    if ui.button("demo_reset", 204, 382, 156, 26, "Reset Position") then
         demoTeleport = "origin"
         demoMove = 0
         demoRun = false
-        lastEvent = "控制条：重置到起点"
+        lastEvent = "Control bar: Reset to start"
         lastEventTimer = 2.0
     end
-    if ui.button("demo_cam_left", 40, 416, 104, 26, "镜头左转") then
+    if ui.button("demo_cam_left", 40, 416, 104, 26, "Camera Left") then
         demoCameraLeft = true
-        lastEvent = "控制条：镜头左转"
+        lastEvent = "Control bar: Camera left"
         lastEventTimer = 1.0
     end
-    if ui.button("demo_cam_right", 152, 416, 104, 26, "镜头右转") then
+    if ui.button("demo_cam_right", 152, 416, 104, 26, "Camera Right") then
         demoCameraRight = true
-        lastEvent = "控制条：镜头右转"
+        lastEvent = "Control bar: Camera right"
         lastEventTimer = 1.0
     end
-    if ui.button("demo_orientation", 264, 416, 104, 26, "朝向模式") then
+    if ui.button("demo_orientation", 264, 416, 104, 26, "Facing Mode") then
         demoOrientationToggle = true
-        lastEvent = "控制条：切换朝向模式"
+        lastEvent = "Control bar: Cycle facing mode"
         lastEventTimer = 1.0
     end
-    if ui.button("demo_cam_reset", 40, 450, 156, 26, "镜头复位") then
+    if ui.button("demo_cam_reset", 40, 450, 156, 26, "Reset Camera") then
         demoCameraReset = true
-        lastEvent = "控制条：镜头复位"
+        lastEvent = "Control bar: Reset camera"
         lastEventTimer = 1.0
     end
-    if ui.button("demo_hand_ik", 40, 484, 320, 26, handIkEnabled and "手部 IK（开）" or "手部 IK（关）") then
+    if ui.button("demo_hand_ik", 40, 484, 320, 26, handIkEnabled and "Hand IK (on)" or "Hand IK (off)") then
         demoHandIkToggle = true
-        lastEvent = "控制条：手部 IK"
+        lastEvent = "Control bar: Hand IK"
         lastEventTimer = 1.0
     end
-    ui.text(40, 512, "点击按钮，或使用上方键盘快捷键（G 切换手部 IK）。", 11)
+    ui.text(40, 512, "Click a button, or use the keyboard shortcuts above (G toggles hand IK).", 11)
 end)
 
 

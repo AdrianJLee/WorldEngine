@@ -1,14 +1,5 @@
 -- =============================================================================
--- Milestone M5 综合成果实机展示系统 (M5 Showcase System)
 -- =============================================================================
--- 演示 M5 交付的核心系统与通用工具集成:
---   1. Particle Core (通用粒子系统):
---      - 2D/3D 粒子池模拟、几何发射器 (Point / Cone)、生命周期颜色与大小衰减
---      - Luau Particle.* 服务接口: Emit / Play / Stop / SetEmissionRate / SetLockToXY
---   2. Bezier Curve Easing (贝塞尔曲线与缓动求值):
---      - 三次贝塞尔分析求值，驱动实体弹跳与形变弹性动画
---   3. Selection Filter & Undo/Redo Tooling (选择过滤器与撤销历史):
---      - 视口图层归属与选择遮罩
 -- =============================================================================
 
 local initialized = false
@@ -21,11 +12,9 @@ local sparkEmitterId = nil
 local bouncerEntity = nil
 local bouncerId = nil
 
--- 贝塞尔求值参数
 local curveTime = 0.0
 local curveDuration = 1.6
 
--- 按键防抖
 local lastSpaceKey = false
 local lastKey1 = false
 local lastKey2 = false
@@ -35,7 +24,6 @@ local is2DLocked = false
 local currentRate = 80.0
 local logTimer = 0.0
 
--- 三次贝塞尔 Bounce 缓动算法 (同 CubicBezierCurve::Bounce())
 local function EvaluateBounceEase(t: number): number
     t = math.clamp(t, 0.0, 1.0)
     if t < (1.0 / 2.75) then
@@ -53,7 +41,6 @@ local function EvaluateBounceEase(t: number): number
 end
 
 ecs:AddSystem("M5ShowcaseSystem", "Update", function(dt: number)
-    -- 若尚未绑定展示实体，扫描当前场景
     if not fireEmitterEntity and not sparkEmitterEntity and not bouncerEntity then
         local q = ecs:Query({ "TagComponent", "TransformComponent" })
         q:Each(function(e, tag, tr)
@@ -69,7 +56,6 @@ ecs:AddSystem("M5ShowcaseSystem", "Update", function(dt: number)
             end
         end)
 
-        -- 若当前场景非 M5Showcase（无相关实体），静默早退
         if not fireEmitterEntity and not sparkEmitterEntity and not bouncerEntity then
             return
         end
@@ -77,16 +63,16 @@ ecs:AddSystem("M5ShowcaseSystem", "Update", function(dt: number)
         if not initialized then
             initialized = true
             print("[M5-SHOWCASE] ════════════════════════════════════════════════════════════════")
-            print("[M5-SHOWCASE] Milestone M5 粒子系统与编辑器通用工具套件实机演示启动")
-            if fireEmitterId then print(string.format("[M5-SHOWCASE] 发现火焰粒子发射器 [ID: %d]", fireEmitterId)) end
-            if sparkEmitterId then print(string.format("[M5-SHOWCASE] 发现火花喷泉发射器 [ID: %d]", sparkEmitterId)) end
-            if bouncerId then print(string.format("[M5-SHOWCASE] 发现曲线动画弹跳体 [ID: %d]", bouncerId)) end
-            print("[M5-SHOWCASE] 交互控制说明:")
-            print("[M5-SHOWCASE]   [Space 空格] -> 瞬发粒子爆炸喷射 (Burst 80 颗粒子)")
-            print("[M5-SHOWCASE]   [1 键]       -> 加快粒子发射速率 (+30/s)")
-            print("[M5-SHOWCASE]   [2 键]       -> 降低粒子发射速率 (-30/s)")
-            print("[M5-SHOWCASE]   [3 键]       -> 切换 2D XY平面锁定 / 3D 自由空间模拟")
-            print("[M5-SHOWCASE]   [菜单栏 Window] -> 可打开 Curve Editor (曲线编辑器) 与 Selection Filter (选择过滤器)")
+            print("[M5-SHOWCASE] Milestone M5 particle system and editor toolkit demo started")
+            if fireEmitterId then print(string.format("[M5-SHOWCASE] Found flame emitter [ID: %d]", fireEmitterId)) end
+            if sparkEmitterId then print(string.format("[M5-SHOWCASE] Found spark fountain emitter [ID: %d]", sparkEmitterId)) end
+            if bouncerId then print(string.format("[M5-SHOWCASE] Found curve-animated bouncer [ID: %d]", bouncerId)) end
+            print("[M5-SHOWCASE] Controls:")
+            print("[M5-SHOWCASE]   [Space] -> burst 80 particles")
+            print("[M5-SHOWCASE]   [1] -> increase emission rate (+30/s)")
+            print("[M5-SHOWCASE]   [2] -> decrease emission rate (-30/s)")
+            print("[M5-SHOWCASE]   [3] -> toggle 2D XY lock / 3D free-space simulation")
+            print("[M5-SHOWCASE]   [Window menu] -> open Curve Editor and Selection Filter")
             print("[M5-SHOWCASE] ════════════════════════════════════════════════════════════════")
         end
     end
@@ -97,7 +83,6 @@ ecs:AddSystem("M5ShowcaseSystem", "Update", function(dt: number)
         curveTime = curveTime - curveDuration
     end
 
-    -- 2. 交互键盘响应
     local spaceDown = false
     if Input.IsKeyPressed then
         spaceDown = Input.IsKeyPressed(32) or Input.IsKeyPressed("Space")
@@ -105,7 +90,7 @@ ecs:AddSystem("M5ShowcaseSystem", "Update", function(dt: number)
     if spaceDown and not lastSpaceKey then
         if sparkEmitterId then
             Particle.Emit(sparkEmitterId, 80)
-            print("[M5-SHOWCASE] >>> [用户按下空格] 触发火花发射器 Burst 瞬发喷射 80 颗粒子!")
+            print("[M5-SHOWCASE] >>> [Space] spark emitter burst 80 particles!")
         end
     end
     lastSpaceKey = spaceDown
@@ -118,7 +103,7 @@ ecs:AddSystem("M5ShowcaseSystem", "Update", function(dt: number)
         currentRate = math.min(currentRate + 30.0, 500.0)
         if fireEmitterId then
             Particle.SetEmissionRate(fireEmitterId, currentRate)
-            print(string.format("[M5-SHOWCASE] >>> [用户按下 1 键] 火焰发射速率提升至: %.1f 颗/秒", currentRate))
+            print(string.format("[M5-SHOWCASE] >>> [1] flame emission rate: %.1f particles/s", currentRate))
         end
     end
     lastKey1 = key1Down
@@ -131,7 +116,7 @@ ecs:AddSystem("M5ShowcaseSystem", "Update", function(dt: number)
         currentRate = math.max(currentRate - 30.0, 10.0)
         if fireEmitterId then
             Particle.SetEmissionRate(fireEmitterId, currentRate)
-            print(string.format("[M5-SHOWCASE] >>> [用户按下 2 键] 火焰发射速率降低至: %.1f 颗/秒", currentRate))
+            print(string.format("[M5-SHOWCASE] >>> [2] flame emission rate: %.1f particles/s", currentRate))
         end
     end
     lastKey2 = key2Down
@@ -148,12 +133,11 @@ ecs:AddSystem("M5ShowcaseSystem", "Update", function(dt: number)
         if sparkEmitterId then
             Particle.SetLockToXY(sparkEmitterId, is2DLocked)
         end
-        print(string.format("[M5-SHOWCASE] >>> [用户按下 3 键] 粒子空间锁定模式切换为: %s",
-            is2DLocked and "2D (XY 平面锁定, Z=0)" or "3D (全自由空间)"))
+        print(string.format("[M5-SHOWCASE] >>> [3] particle space mode: %s",
+            is2DLocked and "2D (XY plane locked, Z=0)" or "3D (free space)"))
     end
     lastKey3 = key3Down
 
-    -- 3. 驱动贝塞尔曲线动画 (Cubic Bezier Easing)
     if bouncerEntity then
         local tr = bouncerEntity:GetComponent("TransformComponent")
         if tr then
@@ -163,7 +147,6 @@ ecs:AddSystem("M5ShowcaseSystem", "Update", function(dt: number)
             loc.y = 0.5 + bounceVal * 2.5
             tr.Location = loc
 
-            -- 触底弹性挤压 (Squash & Stretch)
             local sc = tr.Scale
             if bounceVal < 0.1 then
                 sc.x = 1.3
@@ -178,14 +161,13 @@ ecs:AddSystem("M5ShowcaseSystem", "Update", function(dt: number)
         end
     end
 
-    -- 4. 周期性现场状态快照
     if logTimer >= 2.5 then
         logTimer = 0.0
         local fireCount = fireEmitterId and Particle.GetActiveCount(fireEmitterId) or 0
         local sparkCount = sparkEmitterId and Particle.GetActiveCount(sparkEmitterId) or 0
-        print(string.format("[M5-HUD] 活粒子总数: %d (火焰: %d, 火花: %d) | 发射速率: %.0f/s | 空间模式: %s",
+        print(string.format("[M5-HUD] live particles: %d (flame: %d, sparks: %d) | rate: %.0f/s | space: %s",
             fireCount + sparkCount, fireCount, sparkCount, currentRate,
-            is2DLocked and "2D 平面" or "3D 空间"))
+            is2DLocked and "2D plane" or "3D space"))
     end
 end)
 
