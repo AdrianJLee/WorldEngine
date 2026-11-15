@@ -39,9 +39,9 @@ namespace World::Profiling
 	};
 
 	static_assert(std::is_trivially_copyable_v<TraceEvent>,
-		"TraceEvent 必须可平凡拷贝:导出走 memcpy,且不得在热路径持有堆资源");
+		"TraceEvent : memcpy,");
 	static_assert(sizeof(TraceEvent) == 40,
-		"TraceEvent 尺寸变化会放大内存与带宽(每百万事件 8B = 8MB);变更需同步更新 schema 文档");
+		"TraceEvent ; schema");
 
 	struct TraceMeta
 	{

@@ -145,7 +145,7 @@ bool EditorShell::AiOpenNewProjectWizard(const std::string& preselectTemplateId,
 }
 
 void EditorShell::RunNewProjectBrowse(Wui::WuiContext& ctx){
-		const std::string folder = FileDialogs::SelectFolder("选择项目位置");
+		const std::string folder = FileDialogs::SelectFolder("Select Project Location");
 		if (folder.empty())
 			return;
 		m_NewProjectLocation = folder;

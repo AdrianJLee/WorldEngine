@@ -11,7 +11,7 @@ namespace World::Gameplay
 	{
 		constexpr std::size_t kStateCount = 7;
 		static_assert(static_cast<std::size_t>(FlowState::Shutdown) + 1 == kStateCount,
-			"FlowState 新增状态时必须同步 GameFlow::m_States 数组长度");
+			"FlowState GameFlow::m_States");
 
 		constexpr std::size_t Index(FlowState state) { return static_cast<std::size_t>(state); }
 	}

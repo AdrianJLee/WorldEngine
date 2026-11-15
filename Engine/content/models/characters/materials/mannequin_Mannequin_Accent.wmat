@@ -1,4 +1,4 @@
-# WorldEngine 材质资产。颜色为 sRGB 空间取值。
+# WorldEngine material asset. Colors are in sRGB space.
 FormatVersion: 3
 AssetId: 0x915082F7C00616A7
 Name: "Mannequin Accent"

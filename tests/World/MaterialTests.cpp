@@ -693,7 +693,7 @@ int main()
 				CHECK(!instance->IsDirty());
 
 				const std::string text = readText("m3_writechild.wmat");
-				CHECK(text.rfind("# WorldEngine 材质资产", 0) == 0);   // v3 也保留文件头注释
+				CHECK(text.rfind("# WorldEngine material asset", 0) == 0);   // v3 also keeps the header comment
 				CHECK(text.find("FormatVersion: 3\n") != std::string::npos);
 				CHECK(text.find("\nParent: material_m3_tmp/m3_writeparent.wmat\n") != std::string::npos);
 				CHECK(text.find("\nName: \"WriteChild\"\n") != std::string::npos);
@@ -736,7 +736,7 @@ int main()
 				legacy.BlendMode = MaterialBlendMode::Transparent;
 				legacy.DoubleSided = true;
 				const std::string legacyText = MaterialIO::Serialize(legacy, kWmatId);
-				CHECK(legacyText.rfind("# WorldEngine 材质资产", 0) == 0);
+				CHECK(legacyText.rfind("# WorldEngine material asset", 0) == 0);
 				CHECK(legacyText.find(WmatHeader() + "") != std::string::npos);
 				CHECK(legacyText.find("Parent:") == std::string::npos);
 				CHECK(legacyText.find("BaseColor: [0.2, 0.4, 0.6, 1]\n") != std::string::npos);
@@ -762,7 +762,7 @@ int main()
 				CHECK(library.Save(loaded, relative("m3_legacy.wmat"), &error));
 				CHECK(error.empty());
 				const std::string resaved = readText("m3_legacy.wmat");
-				CHECK(resaved.rfind("# WorldEngine 材质资产", 0) == 0);
+				CHECK(resaved.rfind("# WorldEngine material asset", 0) == 0);
 				CHECK(resaved.find("FormatVersion: 3\n") != std::string::npos);
 				CHECK(resaved.find("AssetId: " + FormatAssetId(kWmatId) + "\n") != std::string::npos);
 				CHECK(resaved == legacyText);
@@ -785,7 +785,7 @@ int main()
 				CHECK(orphan->GetDesc().Metallic == 0.4f);
 				CHECK(orphan->GetDesc().Roughness == MaterialIO::DefaultMaterialDesc().Roughness);
 				CHECK(orphan->GetDesc().BaseColor == MaterialIO::DefaultMaterialDesc().BaseColor);
-				CHECK(library.GetLoadWarning(relative("m3_orphan.wmat")).find("父级") != std::string::npos);
+				CHECK(library.GetLoadWarning(relative("m3_orphan.wmat")).find("Parent") != std::string::npos);
 
 				writeText("m3_broken_parent.wmat", "this is not a material\n");
 				writeText("m3_broken_child.wmat",
@@ -803,12 +803,12 @@ int main()
 				writeText("m3_cycle_a.wmat", WmatHeader() + "Parent: material_m3_tmp/m3_cycle_b.wmat\n");
 				writeText("m3_cycle_b.wmat", WmatHeader() + "Parent: material_m3_tmp/m3_cycle_a.wmat\n");
 				CHECK(library.Load(relative("m3_cycle_a.wmat"), &error) == nullptr);
-				CHECK(error.find("循环") != std::string::npos);
+				CHECK(error.find("cycle") != std::string::npos);
 				CHECK(error.find("m3_cycle_a.wmat") != std::string::npos);
 				CHECK(error.find("m3_cycle_b.wmat") != std::string::npos);
 				writeText("m3_selfcycle.wmat", WmatHeader() + "Parent: material_m3_tmp/m3_selfcycle.wmat\n");
 				CHECK(library.Load(relative("m3_selfcycle.wmat"), &error) == nullptr);
-				CHECK(error.find("循环") != std::string::npos);
+				CHECK(error.find("cycle") != std::string::npos);
 				CHECK(error.find("m3_selfcycle.wmat") != std::string::npos);
 
 				const auto writeChain = [&writeText](int level)
@@ -827,7 +827,7 @@ int main()
 				CHECK(deepOk->GetDesc().Metallic == 0.5f);
 				library.Shutdown();
 				CHECK(library.Load(relative("m3_depth_9.wmat"), &error) == nullptr);
-				CHECK(error.find("超过") != std::string::npos);
+				CHECK(error.find("exceeds") != std::string::npos);
 				CHECK(error.find("m3_depth_9.wmat") != std::string::npos);
 				library.Shutdown();
 			}
@@ -961,7 +961,7 @@ int main()
 					"//! param Color Base = 0.8,0.2,0.1\n"
 					"//! param Int Steps = 3 [0,8] unit(\"steps\")\n"
 					"//! param Bool Glow = true group(\"Emissive\")\n"
-					"//! param Texture2D Albedo = \"textures/icon.png\" label(\"Albedo\") doc(\"Albedo map (RGBA); 空 = 白色\")\n"
+					"//! param Texture2D Albedo = \"textures/icon.png\" label(\"Albedo\") doc(\"Albedo map (RGBA); empty = white\")\n"
 					"//! param Texture2D NoMap = \"\"\n"
 					"Surface Evaluate(MaterialInputs input)\n"
 					"{\n"
@@ -989,7 +989,7 @@ int main()
 				CHECK(table[5].Min == 0.0f && table[5].Max == 8.0f && table[5].Unit == "steps");
 				CHECK(table[6].Type == ParamType::Bool && table[6].Default == "true");
 				CHECK(table[7].Type == ParamType::Texture2D && table[7].Default == "textures/icon.png");
-				CHECK(table[7].Doc == "Albedo map (RGBA); 空 = 白色");
+				CHECK(table[7].Doc == "Albedo map (RGBA); empty = white");
 				CHECK(table[8].Type == ParamType::Texture2D && table[8].Default.empty());
 
 				for (const MaterialParamDecl& decl : table)
@@ -1032,26 +1032,26 @@ int main()
 				};
 
 				const std::string unknownType = expectError("//! param Float3 Tint = 1\n",
-					"未知参数类型", "1:11:");
+					"Unknown parameter type", "1:11:");
 				CHECK(unknownType.find("Float3") != std::string::npos);
-				expectError("//! param floats Tint = 1\n", "未知参数类型", "1:11:");
-				expectError("//! colour Float Tint = 1\n", "未知注解指令", "1:5:");
-				expectError("//! = 1\n", "缺少注解指令", "1:5:");
-				expectError("//! param Float Tint\n", "缺少默认值", "1:");
-				expectError("//! param Float Tint = [0,1]\n", "缺少默认值", "1:22:");
+				expectError("//! param floats Tint = 1\n", "Unknown parameter type", "1:11:");
+				expectError("//! colour Float Tint = 1\n", "Unknown annotation directive", "1:5:");
+				expectError("//! = 1\n", "Missing annotation directive", "1:5:");
+				expectError("//! param Float Tint\n", "Missing default value", "1:");
+				expectError("//! param Float Tint = [0,1]\n", "Missing default value", "1:22:");
 				expectError("//! param Float Tint = 1\n//! param Vec3 Tint = 1, 1, 1\n",
-					"重复的参数名", "2:16:");
-				expectError("//! param Float Tint = 1 colour(\"x\")\n", "无法识别的注解内容", "1:");
-				expectError("//! param Float Tint = 1 [0,1] [0,2]\n", "重复", "1:");
-				expectError("//! param Float Tint = 1 unit(px)\n", "需要双引号字符串", "1:");
-				expectError("//! param Vec3 Tint = 1, 1, 1 [0,1]\n", "只适用于 Float/Int", "1:");
-				expectError("//! param Float Tint = 1 [1,0]\n", "大于上界", "1:");
-				expectError("//! param Float Tint = 2 [0,1]\n", "超出范围", "1:");
-				expectError("//! param Float 2Tint = 1\n", "缺少参数名", "1:17:");
-				expectError("//! param Float u_Speed = 1\n", "保留名", "1:17:");
-				expectError("//! param Float input = 1\n", "保留名", "1:17:");
-				expectError("//! param Vec3 Tint = 1, 1\n", "不合法", "1:");
-				expectError("//! param Bool Glow = yes\n", "不合法", "1:");
+					"duplicate parameter name", "2:16:");
+				expectError("//! param Float Tint = 1 colour(\"x\")\n", "Unrecognized annotation content", "1:");
+				expectError("//! param Float Tint = 1 [0,1] [0,2]\n", "Duplicate", "1:");
+				expectError("//! param Float Tint = 1 unit(px)\n", "requires a quoted string", "1:");
+				expectError("//! param Vec3 Tint = 1, 1, 1 [0,1]\n", "only valid for Float/Int", "1:");
+				expectError("//! param Float Tint = 1 [1,0]\n", "exceeds upper bound", "1:");
+				expectError("//! param Float Tint = 2 [0,1]\n", "out of range", "1:");
+				expectError("//! param Float 2Tint = 1\n", "Missing parameter name", "1:17:");
+				expectError("//! param Float u_Speed = 1\n", "reserved", "1:17:");
+				expectError("//! param Float input = 1\n", "reserved", "1:17:");
+				expectError("//! param Vec3 Tint = 1, 1\n", "invalid", "1:");
+				expectError("//! param Bool Glow = yes\n", "invalid", "1:");
 			}
 
 			{
@@ -1091,12 +1091,12 @@ int main()
 			{
 				const std::string source =
 					"//! param Float Roughness = 0.4 [0,1] unit(\"m\") group(\"Surface\") "
-						"label(\"Roughness\") doc(\"表面粗糙度:0 = 镜面。\")\n"
-					"//! param Vec2 Tiling = 1, 2 doc(\"UV 密度\") unit(\"tiles\")\n"          // 字段顺序任意
-					"//! param Bool Glow = true // 行尾注释:说明不一定要写进 doc()\n"
-					"//! param Texture2D Albedo = \"textures//icon.png\" doc(\"路径里的 // 原样保留\")\n"
-					"//! param Int Steps = 3 [0,8] doc(\"clamp(x, 0, 1) 里的 ) 不需要转义\")\n"
-					"//! param Float Escaped = 0.5 doc(\"带引号 \\\" 与反斜杠 \\\\ 的说明\")\n";
+						"label(\"Roughness\") doc(\"Surface roughness: 0 = mirror.\")\n"
+					"//! param Vec2 Tiling = 1, 2 doc(\"UV Density\") unit(\"tiles\")\n"          // fields may appear in any order
+					"//! param Bool Glow = true // trailing comment: descriptions do not have to be inside doc()\n"
+					"//! param Texture2D Albedo = \"textures//icon.png\" doc(\"the // in the path is preserved verbatim\")\n"
+					"//! param Int Steps = 3 [0,8] doc(\"the ) in clamp(x, 0, 1) does not need escaping\")\n"
+					"//! param Float Escaped = 0.5 doc(\"Text with a quote \\\" and a backslash \\\\\")\n";
 				std::vector<MaterialParamDecl> table;
 				std::string error = "sentinel";
 				if (!ParseMaterialParams(source, &table, &error))
@@ -1104,20 +1104,20 @@ int main()
 				CHECK(ParseMaterialParams(source, &table, &error));
 				CHECK(error.empty());
 				CHECK(table.size() == 6);
-				CHECK(table[0].Doc == "表面粗糙度:0 = 镜面。");
+				CHECK(table[0].Doc == "Surface roughness: 0 = mirror.");
 				CHECK(table[0].Unit == "m" && table[0].Group == "Surface"
 					&& table[0].Label == "Roughness");
 				CHECK(table[1].Type == ParamType::Vec2 && table[1].Default == "1, 2");
-				CHECK(table[1].Doc == "UV 密度" && table[1].Unit == "tiles");
+				CHECK(table[1].Doc == "UV Density" && table[1].Unit == "tiles");
 				CHECK(table[2].Default == "true" && table[2].Doc.empty());
 				CHECK(table[3].Default == "textures//icon.png");
-				CHECK(table[3].Doc == "路径里的 // 原样保留");
-				CHECK(table[4].Doc == "clamp(x, 0, 1) 里的 ) 不需要转义");
-				CHECK(table[5].Doc == "带引号 \" 与反斜杠 \\ 的说明");
+				CHECK(table[3].Doc == "the // in the path is preserved verbatim");
+				CHECK(table[4].Doc == "the ) in clamp(x, 0, 1) does not need escaping");
+				CHECK(table[5].Doc == "Text with a quote \" and a backslash \\");
 
 				const std::string canonical =
 					"//! param Float Roughness = 0.4 [0.02,1] unit(\"m\") group(\"Surface\") "
-						"label(\"Roughness\") doc(\"表面粗糙度:0 = 镜面。\")\n";
+						"label(\"Roughness\") doc(\"Surface roughness: 0 = mirror.\")\n";
 				std::vector<MaterialParamDecl> canonicalTable;
 				CHECK(ParseMaterialParams(canonical, &canonicalTable, &error));
 				CHECK(canonicalTable.size() == 1);
@@ -1207,12 +1207,12 @@ int main()
 					CHECK(bad.empty());
 					CHECK(badError.find(reasonHint) != std::string::npos);
 				};
-				expectDocError("//! param Float X = 1 doc(Tint)\n", "需要双引号字符串");
-				expectDocError("//! param Float X = 1 doc(\"没有收尾\n", "引号没有闭合");
-				expectDocError("//! param Float X = 1 doc(\"x\"\n", "缺少右括号");
-				expectDocError("//! param Float X = 1 doc(\"a\") doc(\"b\")\n", "字段 doc(...) 重复");
-				expectDocError("//! param Float X = 1 docs(\"x\")\n", "无法识别的注解内容");
-				expectDocError("//! // 只有注释\n", "缺少注解指令");
+				expectDocError("//! param Float X = 1 doc(Tint)\n", "requires a quoted string");
+				expectDocError("//! param Float X = 1 doc(\"unterminated\n", "unclosed quote");
+				expectDocError("//! param Float X = 1 doc(\"x\"\n", "missing closing");
+				expectDocError("//! param Float X = 1 doc(\"a\") doc(\"b\")\n", "Field doc(...) is duplicated");
+				expectDocError("//! param Float X = 1 docs(\"x\")\n", "Unrecognized annotation content");
+				expectDocError("//! // only a comment\n", "Missing annotation directive");
 			}
 
 			{
@@ -1392,7 +1392,7 @@ int main()
 				std::string undeclaredWarning;
 				Ref<Material> undeclared = library.Load(relative("mat_undeclared.wmat"), &undeclaredWarning);
 				CHECK(undeclared != nullptr);
-				CHECK(undeclaredWarning.find("没有声明") != std::string::npos);
+				CHECK(undeclaredWarning.find("not declared") != std::string::npos);
 				CHECK(undeclaredWarning.find("Nope") != std::string::npos);
 				CHECK(undeclared->ParamWarnings().size() == 1);
 				CHECK(library.GetLoadWarning(relative("mat_undeclared.wmat")).find("Nope")
@@ -1408,7 +1408,7 @@ int main()
 				std::string badValueWarning;
 				Ref<Material> badValue = library.Load(relative("mat_badvalue.wmat"), &badValueWarning);
 				CHECK(badValue != nullptr);
-				CHECK(badValueWarning.find("不符") != std::string::npos);
+				CHECK(badValueWarning.find("does not match") != std::string::npos);
 				CHECK(badValue->ResolvedParamValue("Roughness") == "0.5, 0.5");
 				CHECK(library.Save(badValue, relative("mat_badvalue.wmat"), &error));
 				CHECK(readText("mat_badvalue.wmat").find("Roughness: \"0.5, 0.5\"") != std::string::npos);
@@ -1421,7 +1421,7 @@ int main()
 				std::string missingWarning;
 				Ref<Material> missing = library.Load(relative("mat_missing_shader.wmat"), &missingWarning);
 				CHECK(missing != nullptr);
-				CHECK(missingWarning.find("读不到") != std::string::npos);
+				CHECK(missingWarning.find("could not be read") != std::string::npos);
 				CHECK(missing->Params().empty());
 				CHECK(missing->ResolvedParamValue("Roughness") == "0.3");
 
@@ -1432,7 +1432,7 @@ int main()
 				std::string brokenWarning;
 				Ref<Material> broken = library.Load(relative("mat_broken_shader.wmat"), &brokenWarning);
 				CHECK(broken != nullptr);
-				CHECK(brokenWarning.find("注解参数表解析失败") != std::string::npos);
+				CHECK(brokenWarning.find("annotation parameter table parse failed") != std::string::npos);
 				CHECK(brokenWarning.find("1:11:") != std::string::npos);
 
 				writeText("mat_hlslext_shader.wmat",
@@ -1446,7 +1446,7 @@ int main()
 				CHECK(hslExt->HasShaderOverride());
 				CHECK(hslExt->ShaderPath() == relative("hlslext_glass.hlsl"));
 				CHECK(hslExt->Params().empty());
-				CHECK(hslExt->ShaderWarning().find("读不到") != std::string::npos);
+				CHECK(hslExt->ShaderWarning().find("could not be read") != std::string::npos);
 				CHECK(hslExt->ShaderWarning().find(".hlsl") != std::string::npos);
 				CHECK(hslExt->ShaderWarning().find("legacy") == std::string::npos);
 				CHECK(hslExt->ShaderWarning().find("migrate") == std::string::npos);

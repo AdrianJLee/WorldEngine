@@ -1199,7 +1199,7 @@ namespace
 			version3[7] = 0;
 			const std::string error = parseFailure(version3);
 			CHECK(Contains(error, "version 3"));
-			CHECK(Contains(error, "重新导入"));
+			CHECK(Contains(error, "re-import"));
 		}
 		{
 			std::vector<uint8_t> badLayout = bytes;

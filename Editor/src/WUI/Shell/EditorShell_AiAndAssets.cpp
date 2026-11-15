@@ -790,109 +790,109 @@ void EditorShell::OpenAsset(const std::string& rawPath)
 	if (ext == ".wlevel")
 	{
 		OpenScene(physPath.empty() ? p : physPath);
-		Notify("已载入关卡: " + logical);
+		Notify("Loaded level: " + logical);
 	}
 	else if (ext == ".wmat" || ext == ".slang")
 	{
 		OpenMaterialEditor(logical);
-		Notify("已在材质编辑器中打开: " + logical);
+		Notify("Opened in the Material Editor: " + logical);
 	}
 	else if (ext == ".watlas")
 	{
 		OpenAtlasEditor(logical);
-		Notify("已在图集编辑器中打开: " + logical);
+		Notify("Opened in the Atlas Editor: " + logical);
 	}
 	else if (ext == ".wbt" || ext == ".wbehaviortree")
 	{
 		OpenBehaviorTreeEditor(logical);
-		Notify("已在行为树编辑器中打开: " + logical);
+		Notify("Opened in the Behavior Tree Editor: " + logical);
 	}
 	else if (ext == ".wbb" || ext == ".wblackboard")
 	{
 		OpenBehaviorTreeEditor(logical);
-		Notify("已在黑板数据编辑器中打开: " + logical);
+		Notify("Opened in the Blackboard Editor: " + logical);
 	}
 	else if (ext == ".wanimgraph")
 	{
 		OpenAnimGraph(logical);
-		Notify("已在动画图编辑器中打开: " + logical);
+		Notify("Opened in the Animation Graph Editor: " + logical);
 	}
 	else if (ext == ".wanim")
 	{
 		OpenAnimationEditor(logical);
-		Notify("已在序列帧动画编辑器中打开: " + logical);
+		Notify("Opened in the Sprite Animation Editor: " + logical);
 	}
 	else if (ext == ".wtilemap")
 	{
 		OpenTilemapEditor(logical);
-		Notify("已在瓦片地图编辑器中打开: " + logical);
+		Notify("Opened in the Tilemap Editor: " + logical);
 	}
 	else if (ext == ".wruletile")
 	{
 		OpenRuleTileEditor(logical);
-		Notify("已在规则瓦片工作台中打开: " + logical);
+		Notify("Opened in the Rule Tile Workbench: " + logical);
 	}
 	else if (ext == ".wphysmat")
 	{
 		OpenPhysicsMaterialEditor(logical);
-		Notify("已在物理材质编辑器中打开: " + logical);
+		Notify("Opened in the Physics Material Editor: " + logical);
 	}
 	else if (ext == ".wcurve")
 	{
 		OpenCurveEditor(logical);
-		Notify("已在贝塞尔曲线编辑器中打开: " + logical);
+		Notify("Opened in the Bezier Curve Editor: " + logical);
 	}
 	else if (ext == ".wvfx" || ext == ".wparticle")
 	{
 		OpenParticleEditor(logical);
-		Notify("已在粒子系统编辑器中打开: " + logical);
+		Notify("Opened in the Particle System Editor: " + logical);
 	}
 	else if (ext == ".lua" || ext == ".luau")
 	{
 		OpenScriptEditor(logical);
-		Notify("已在脚本编辑器中打开: " + logical);
+		Notify("Opened in the Script Editor: " + logical);
 	}
 	else if (ext == ".wmodel" || ext == ".obj" || ext == ".gltf" || ext == ".glb" || ext == ".wskeleton" || ext == ".wclip")
 	{
 		OpenModelPreview(logical);
 		if (ext == ".wskeleton")
-			Notify("已打开 3D 骨架资产预览: " + logical);
+			Notify("Opened 3D skeleton preview: " + logical);
 		else if (ext == ".wclip")
-			Notify("已打开 3D 动画片段预览: " + logical);
+			Notify("Opened 3D animation clip preview: " + logical);
 		else
-			Notify("已打开 3D 模型资产预览: " + logical);
+			Notify("Opened 3D model preview: " + logical);
 	}
 	else if (ext == ".wprefab")
 	{
 		OpenPrefabWindow(logical);
-		Notify("已打开预制体资产窗口: " + logical);
+		Notify("Opened prefab asset window: " + logical);
 	}
 	else if (ext == ".wsound")
 	{
 		OpenSoundEventEditor(logical);
-		Notify("已在声效事件编辑器中打开: " + logical);
+		Notify("Opened in the Sound Event Editor: " + logical);
 	}
 	else if (ext == ".waudio" || ext == ".wav" || ext == ".ogg" || ext == ".mp3")
 	{
 		std::string playPath = physPath.empty() ? path : physPath.generic_string();
 		Audio::AudioSystem::Get().PostEvent2D(playPath, 1.0f, 1.0f, false);
-		Notify("已播放试听: " + logical);
+		Notify("Previewing: " + logical);
 	}
 	else if (ext == ".wui")
 	{
 		UiDesignerPanel::RequestOpenPath(logical);
 		AiActivatePanel("ui_designer", nullptr);
-		Notify("已在 UI 设计器中打开: " + logical);
+		Notify("UI :" + logical);
 	}
 	else if (ext == ".wtex" || ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".tga" || ext == ".bmp")
 	{
 		Editor::TextureSettingsRequests::Get().Request(logical, Editor::TextureSettingsRequests::Kind::Open);
 		AiActivatePanel("texture_settings", nullptr);
-		Notify("已在纹理面板中打开: " + logical);
+		Notify("Opened in the Texture Panel: " + logical);
 	}
 	else
 	{
-		Notify("已选中资产: " + logical);
+		Notify("Selected asset: " + logical);
 	}
 }
 
@@ -1093,22 +1093,22 @@ void EditorShell::RenderImportDestinationModal(Wui::WuiContext& ctx){
 		const auto logicalText = [this](const std::filesystem::path& dir)
 		{
 			const std::string relative = dir.lexically_relative(m_ImportTreeRoot).generic_string();
-			return (relative.empty() || relative == ".") ? std::string("(内容根)") : relative;
+			return (relative.empty() || relative == ".") ? std::string("(Content Root)") : relative;
 		};
 
 		Wui::WuiRect panel;
 		bool escapePressed = false;
 		Wui::ModalFrameDesc frameDesc;
 		frameDesc.Id = modalId;
-		frameDesc.Title = "选择导入位置";
+		frameDesc.Title = "Select Import Destination";
 		frameDesc.Size = { 560.0f, 440.0f };
 		if (!Wui::BeginModalFrame(ctx, frameDesc, &panel, &escapePressed, m_Theme))
 			return;
 
 		const float pad = 16.0f;
 		Wui::Label(ctx, { panel.X + pad, panel.Y + 40.0f },
-			"源文件: " + m_ImportSourcePath.filename().string()
-				+ " · 导入到: " + logicalText(m_ImportDestDir),
+			"Source file: " + m_ImportSourcePath.filename().string()
+				+ " - import to: " + logicalText(m_ImportDestDir),
 			m_Theme.TextMuted, 13.0f);
 
 		const float statusH = 20.0f;
@@ -1186,7 +1186,7 @@ void EditorShell::RenderImportDestinationModal(Wui::WuiContext& ctx){
 		}
 
 		bool closeRequested = false;
-		const Wui::ModalResult footerResult = Wui::ModalFooter(ctx, panel, "导入到此文件夹", "取消",
+		const Wui::ModalResult footerResult = Wui::ModalFooter(ctx, panel, "Import into This Folder", "Cancel",
 			Wui::HashId("import.dest.ok"), Wui::HashId("import.dest.cancel"), true, m_Theme);
 		if (footerResult == Wui::ModalResult::Confirm)
 		{
@@ -1198,7 +1198,7 @@ void EditorShell::RenderImportDestinationModal(Wui::WuiContext& ctx){
 			std::string logicalModel;
 			if (m_Editor.ImportModelFile(m_ImportSourcePath.string(), &message, &logicalModel, destination))
 			{
-				m_ImportStatus = message.empty() ? ("已导入到 " + logicalText(m_ImportDestDir)) : message;
+				m_ImportStatus = message.empty() ? ("Imported to " + logicalText(m_ImportDestDir)) : message;
 				ctx.RecordOp("import", "dest-ok", m_ImportSourcePath.filename().string(), m_ImportStatus);
 				WLD_CORE_INFO("[import] {0}", m_ImportStatus);
 				const auto browserFound = m_PanelRegistry.find("content_browser");
@@ -1211,7 +1211,7 @@ void EditorShell::RenderImportDestinationModal(Wui::WuiContext& ctx){
 			}
 			else
 			{
-				m_ImportStatus = message.empty() ? std::string("导入失败(宿主未给出原因)") : message;
+				m_ImportStatus = message.empty() ? std::string("Import failed (no reason provided by the host)") : message;
 				ctx.RecordOp("import", "dest-failed", m_ImportSourcePath.filename().string(), m_ImportStatus);
 				WLD_CORE_WARN("[import] Failed to import '{0}': {1}", m_ImportSourcePath.string(), m_ImportStatus);
 			}
@@ -1224,7 +1224,7 @@ void EditorShell::RenderImportDestinationModal(Wui::WuiContext& ctx){
 		if (escapePressed)
 			closeRequested = true;
 
-		const std::string statusText = "选中: " + logicalText(m_ImportDestDir)
+		const std::string statusText = "Selected: " + logicalText(m_ImportDestDir)
 			+ (m_ImportStatus.empty() ? std::string() : (" · " + m_ImportStatus));
 		{
 			Wui::WuiAccessNode statusNode;

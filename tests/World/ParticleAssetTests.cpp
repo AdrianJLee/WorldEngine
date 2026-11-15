@@ -234,7 +234,7 @@ static void TestParticleAssetNewDynamicsAndBursts()
 
 static void TestParticleAssetShowcasePresets3D()
 {
-	std::cout << "Building and Verifying Commercial 3D VFX Showcase Presets with Pure Niagara Modular Stacks...\n";
+	std::cout << "Building and Verifying Commercial 3D VFX Showcase Presets with Pure VFX Modular Stacks...\n";
 
 	// =========================================================================
 	// OrbitalMagicShield3D
@@ -1823,7 +1823,7 @@ static void TestProjectGlobalCustomModuleRoundtrip()
 
 static void TestNiagaraMultiChannelParametersAndCurves()
 {
-	std::cout << "Testing Niagara Multi-Channel Parameter Splitting and Multi-Curve Evaluation...\n";
+	std::cout << "Testing VFX Multi-Channel Parameter Splitting and Multi-Curve Evaluation...\n";
 
 	{
 		VfxModuleParam vecParam;

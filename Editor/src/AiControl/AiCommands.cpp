@@ -859,7 +859,7 @@ namespace World
 			{
 				if (error)
 					*error = "no independent window is open for '" + windowKey
-						+ "' (打开为独立窗口后才能注入;附加到主窗口时用 window=main)";
+						+ "' ";
 				return nullptr;
 			}
 			const std::wstring hint = ToLowerWide(Utf8ToWide(
@@ -878,7 +878,7 @@ namespace World
 				*error = matched.empty()
 					? ("no independent window matches '" + windowKey + "'; open windows:")
 					: ("cannot tell which independent window '" + windowKey
-						+ "' is: pass title=<窗标题片段>; open windows:");
+						+ "' is: pass title=<>; open windows:");
 				for (const ProcessWindow& candidate : candidates)
 					*error += " [" + WideToUtf8(candidate.Title) + "]";
 			}
@@ -1193,8 +1193,8 @@ namespace World
 			{
 				message = node->Visible
 					? ("ui node is not interactive/enabled: " + node->Kind + " '" + node->Label + "'")
-					: ("ui node is off-screen (中心点不在窗口客户区内,窗口太小): " + node->Kind
-						+ " '" + node->Label + "' — 先 ui.resize 放大窗口");
+					: ("ui node is off-screen : " + node->Kind
+						+ " '" + node->Label + "' — ui.resize");
 				return nullptr;
 			}
 			return node;
@@ -2521,7 +2521,7 @@ namespace World
 			Plugins::PluginManager* plugins = m_Shell.GetPluginManager();
 			if (!plugins)
 			{
-				error = "需要先打开项目";
+				error = "Open a project first";
 				return false;
 			}
 			const auto appendEntry = [this, plugins](std::ostringstream& out,
@@ -2663,7 +2663,7 @@ namespace World
 			Plugins::PluginManager* plugins = m_Shell.GetPluginManager();
 			if (!plugins)
 			{
-				error = "需要先打开项目";
+				error = "Open a project first";
 				return false;
 			}
 			if (cmd == "plugin.unload")
@@ -2729,7 +2729,7 @@ namespace World
 			Plugins::PluginManager* plugins = m_Shell.GetPluginManager();
 			if (!plugins)
 			{
-				error = "需要先打开项目";
+				error = "Open a project first";
 				return false;
 			}
 			const std::vector<Plugins::PluginEditorCommand> commands = plugins->EditorCommands();
@@ -2761,7 +2761,7 @@ namespace World
 			Plugins::PluginManager* plugins = m_Shell.GetPluginManager();
 			if (!plugins)
 			{
-				error = "需要先打开项目";
+				error = "Open a project first";
 				return false;
 			}
 			std::string message;

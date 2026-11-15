@@ -742,7 +742,7 @@ namespace World
 			// itself throws on the read-only editor path during Play/Simulate.
 			if (scene->IsActive())
 			{
-				SetStatus(AGTr("status.runtime_add_blocked", "运行时不能给实体添加组件，请先停止播放"), true);
+				SetStatus(AGTr("status.runtime_add_blocked", "Cannot add components while running; stop playback first"), true);
 				return false;
 			}
 			component = &entity.AddOrReplaceComponent<AnimGraphComponent>();
@@ -1968,9 +1968,9 @@ namespace World
 		const Wui::WuiRect stateTab { tabBar.X, tabBar.Y, tabW, kRowH };
 		const Wui::WuiRect layerTab { stateTab.X + tabW + theme.PadSmall, tabBar.Y, tabW, kRowH };
 		const std::string stateTabLabel = (m_CenterTab == 0 ? "● " : "")
-			+ AGTr("center.tab.state", "状态");
+			+ AGTr("center.tab.state", "State");
 		const std::string layerTabLabel = (m_CenterTab == 1 ? "● " : "")
-			+ AGTr("center.tab.layer", "层");
+			+ AGTr("center.tab.layer", "Layer");
 		if (Wui::ActionButton(ctx, Wui::HashId("animgraph.center.tab.state"), stateTab, stateTabLabel,
 			theme, true, AGTr("center.tab.state.tooltip", "State properties / blend space / transitions."), false))
 			m_CenterTab = 0;
@@ -1983,7 +1983,7 @@ namespace World
 			const Wui::WuiRect liveTab { layerTab.X + tabW + theme.PadSmall, tabBar.Y,
 				std::max(1.0f, tabBar.X + tabBar.W - (layerTab.X + tabW + theme.PadSmall)), kRowH };
 			const std::string liveTabLabel = (m_CenterTab == 2 ? "● " : "")
-				+ AGTr("center.tab.live", "预览");
+				+ AGTr("center.tab.live", "Preview");
 			if (Wui::ActionButton(ctx, Wui::HashId("animgraph.center.tab.live"), liveTab, liveTabLabel,
 				theme, true, AGTr("center.tab.live.tooltip", "Live preview: parameters, runtime state and simulation."), false))
 				m_CenterTab = 2;
@@ -2318,7 +2318,7 @@ namespace World
 			if (Wui::ActionButton(ctx, Wui::HashId("animgraph.state.clip.browse"), browseRect, "...", theme, true,
 				AGTr("state.clip_browse_tip", "Browse animation clip asset in project..."), false))
 			{
-				host.OpenAssetPicker("选择动画片段资产 (Animation Clip)", AssetCategory::Unknown,
+				host.OpenAssetPicker("(Animation Clip)", AssetCategory::Unknown,
 					[this, stateName](const std::string& picked)
 					{
 						const AnimState* cur = m_Graph.FindState(stateName);
@@ -2337,15 +2337,15 @@ namespace World
 				std::string metaLine;
 				if (state->ClipName.find(".wclip") != std::string::npos)
 				{
-					metaLine = "动画片段资产 · " + state->ClipName;
+					metaLine = "Animation Clip Asset - " + state->ClipName;
 				}
 				else
 				{
 					const ModelClipInfo selectedClip = FindModelClip(m_Model, state->ClipName);
 					metaLine = selectedClip.Clip != nullptr
-						? AGFmt("state.clip.selected_meta", "模型内嵌片段 · {frames} 帧 / {seconds}s",
+						? AGFmt("state.clip.selected_meta", "· {frames} / {seconds}s",
 							{ { "frames", std::to_string(selectedClip.Frames) }, { "seconds", FormatFloat(selectedClip.Duration, 2) } })
-						: ("片段：" + state->ClipName);
+						: ("Clip: " + state->ClipName);
 				}
 				Wui::Label(ctx, { controlX, y }, Wui::EllipsizeMiddleToWidth(ctx, metaLine, controlW, theme.FontSizeCaption),
 					theme.TextMuted, theme.FontSizeCaption);
@@ -2621,7 +2621,7 @@ namespace World
 
 			bool openedThisFrame = false;
 			const std::string editLabel = editW >= 80.0f
-				? AGTr("transitions.edit", "▶ 编辑条件") : AGTr("transitions.edit.compact", "▶");
+				? AGTr("transitions.edit", "▶ Edit Conditions") : AGTr("transitions.edit.compact", "▶");
 			if (Wui::ActionButton(ctx, Wui::HashId(("animgraph.transition.edit." + std::to_string(i)).c_str()),
 				editRect, editLabel, theme, true,
 				AGTr("transitions.edit.tooltip", "Open this transition's condition editor."), false))
@@ -2967,7 +2967,7 @@ namespace World
 				AGTr("layer.clip.browse_tooltip", "Browse animation clip asset in project..."), false))
 			{
 				const std::string layerName = m_SelectedLayer;
-				host.OpenAssetPicker("选择分层动画片段资产 (Animation Clip)", AssetCategory::Unknown,
+				host.OpenAssetPicker("(Animation Clip)", AssetCategory::Unknown,
 					[this, layerName](const std::string& picked)
 					{
 						PushUndo();
@@ -2989,9 +2989,9 @@ namespace World
 		{
 			const ModelClipInfo selectedClip = FindModelClip(m_Model, layer->ClipName);
 			const std::string metaLine = selectedClip.Clip != nullptr
-				? AGFmt("layer.clip.selected_meta", "模型片段 · {frames} 帧 / {seconds}s",
+				? AGFmt("layer.clip.selected_meta", "· {frames} / {seconds}s",
 					{ { "frames", std::to_string(selectedClip.Frames) }, { "seconds", FormatFloat(selectedClip.Duration, 2) } })
-				: AGTr("layer.clip.no_model", "选择带模型的角色后显示片段帧数与时长。");
+				: AGTr("layer.clip.no_model", "Select a character with a model to show clip frame count and duration.");
 			Wui::Label(ctx, { controlX, y }, Wui::EllipsizeMiddleToWidth(ctx, metaLine, controlW, theme.FontSizeCaption),
 				theme.TextMuted, theme.FontSizeCaption);
 			Wui::Tooltip(ctx, { controlX, y, controlW, 14.0f }, metaLine);
@@ -2999,7 +2999,7 @@ namespace World
 		y += 16.0f;
 
 		const std::string aimExplain = AGTr("layer.aim_explain",
-			"Aim = 模型里的一条动画片段（瞄准姿态），层把它叠加到基础状态上。");
+			"Aim = ,.");
 		Wui::Label(ctx, { controlX, y }, Wui::EllipsizeMiddleToWidth(ctx, aimExplain, controlW, theme.FontSizeCaption),
 			theme.TextMuted, theme.FontSizeCaption);
 		Wui::Tooltip(ctx, { controlX, y, controlW, 14.0f }, aimExplain);
@@ -3047,14 +3047,14 @@ namespace World
 				}
 			}
 			Wui::Tooltip(ctx, { controlX, y, weightComboW, kRowH },
-				AGTr("layer.weight.tooltip", "权重 = 驱动本层强度的 float 参数名（0=关闭，1=全叠加），不是数值本身。"));
+				AGTr("layer.weight.tooltip", "= float ,."));
 
 			const Wui::WuiRect badge { controlX + weightComboW + theme.PadSmall, y + 2.0f, badgeW, kRowH - 4.0f };
 			Wui::Badge(ctx, badge, "float", WithAlpha(theme.Accent, 0.22f), theme.Accent, theme, theme.FontSizeCaption);
 			const Wui::WuiRect create { badge.X + badge.W + theme.PadSmall, y, createW, kRowH };
 			if (Wui::ActionButton(ctx, Wui::HashId("animgraph.layer.weight.create"), create,
-				compactWeightRow ? std::string("+") : AGTr("layer.weight.create", "＋ 新建参数"), theme, true,
-				AGTr("layer.weight.create.tooltip", "创建一个默认值为 0 的 float 参数，并把它设为当前层的权重参数。"), false))
+				compactWeightRow ? std::string("+") : AGTr("layer.weight.create", "+ New Parameter"), theme, true,
+				AGTr("layer.weight.create.tooltip", "0 float ,."), false))
 			{
 				m_NewParameterRowVisible = !m_NewParameterRowVisible;
 				m_NewParameterBuffer.clear();
@@ -3066,11 +3066,11 @@ namespace World
 			if (!weightDefined && !layer->WeightParameter.empty())
 			{
 				const std::string warning = weightDefinition != definitions.end()
-					? AGTr("layer.weight.not_float", "（不是 float 参数；权重只接受 float）")
-					: AGTr("layer.weight.missing", "（未定义参数，运行时按 0 处理）");
+					? AGTr("layer.weight.not_float", "(not a float parameter; weights accept float only)")
+					: AGTr("layer.weight.missing", "(undefined parameter; treated as 0 at runtime)");
 				Wui::Label(ctx, { controlX, y }, warning, theme.Warning, theme.FontSizeCaption);
 				Wui::Tooltip(ctx, { controlX, y, controlW, 14.0f }, AGTr("layer.weight.missing.tooltip",
-					"权重必须是 float 参数；未定义或 bool 参数在运行时按 0 处理，这一层不会产生叠加效果。"));
+					"float ; bool 0 ,."));
 				y += 16.0f;
 			}
 
@@ -3088,11 +3088,11 @@ namespace World
 				const Wui::WuiRect confirm { field.X + field.W + theme.PadSmall, y, confirmW, kRowH };
 				const Wui::WuiRect cancel { confirm.X + confirm.W + theme.PadSmall, y, cancelW, kRowH };
 				const bool createPressed = Wui::ActionButton(ctx, Wui::HashId("animgraph.layer.weight.new_confirm"),
-					confirm, AGTr("layer.weight.new_confirm", "创建"), theme, true,
-					AGTr("layer.weight.new_confirm.tooltip", "创建这个 float 参数（默认值 0）。"), false);
+					confirm, AGTr("layer.weight.new_confirm", "Create"), theme, true,
+					AGTr("layer.weight.new_confirm.tooltip", "float ."), false);
 				const bool cancelPressed = Wui::ActionButton(ctx, Wui::HashId("animgraph.layer.weight.new_cancel"),
-					cancel, AGTr("layer.weight.new_cancel", "取消"), theme, true,
-					AGTr("layer.weight.new_cancel.tooltip", "关闭新建参数输入行。"), true);
+					cancel, AGTr("layer.weight.new_cancel", "Cancel"), theme, true,
+					AGTr("layer.weight.new_cancel.tooltip", "Close the new-parameter row."), true);
 				if (submitted || createPressed)
 				{
 					const size_t first = m_NewParameterBuffer.find_first_not_of(" \t");
@@ -3101,11 +3101,11 @@ namespace World
 						: m_NewParameterBuffer.substr(first, last - first + 1);
 					if (name.empty())
 					{
-						SetStatus(AGTr("layer.weight.new_empty", "参数名不能为空"), true);
+						SetStatus(AGTr("layer.weight.new_empty", "Parameter name cannot be empty"), true);
 					}
 					else if (m_Graph.GetParameterDefinitions().find(name) != m_Graph.GetParameterDefinitions().end())
 					{
-						SetStatus(AGFmt("layer.weight.new_exists", "参数“{name}”已存在", { { "name", name } }), true);
+						SetStatus(AGFmt("layer.weight.new_exists", "“{name}”", { { "name", name } }), true);
 					}
 					else
 					{
@@ -3125,7 +3125,7 @@ namespace World
 						m_ParamsInitialized = false;
 						m_SimGraphReady = false;
 						MarkDirty();
-						SetStatus(AGFmt("layer.weight.new_created", "已创建 float 参数“{name}”（默认值 0）",
+						SetStatus(AGFmt("layer.weight.new_created", "float “{name}”",
 							{ { "name", name } }), false);
 						m_NewParameterRowVisible = false;
 						m_NewParameterBuffer.clear();
@@ -3250,20 +3250,20 @@ namespace World
 		const Wui::WuiRect collapseButton { expandButton.X + expandButton.W + buttonGap, y,
 			std::max(16.0f, controlX + controlW - (expandButton.X + expandButton.W + buttonGap)), kRowH };
 		if (Wui::ActionButton(ctx, Wui::HashId("animgraph.layer.mask.clear"), clearButton,
-			AGTr("layer.mask.clear", "清空遮罩"), theme, true,
-			AGTr("layer.mask.clear.tooltip", "清空遮罩；所有骨骼都不再参与这层叠加。"), true))
+			AGTr("layer.mask.clear", "Clear Mask"), theme, true,
+			AGTr("layer.mask.clear.tooltip", "Clear the mask; no bones participate in this layer."), true))
 		{
 			setMask({});
 		}
 		if (Wui::ActionButton(ctx, Wui::HashId("animgraph.layer.mask.expand_all"), expandButton,
-			AGTr("layer.mask.expand_all", "全部展开"), theme, !maskBones.empty(),
-			AGTr("layer.mask.expand_all.tooltip", "展开所有骨骼分支。"), false))
+			AGTr("layer.mask.expand_all", "Expand All"), theme, !maskBones.empty(),
+			AGTr("layer.mask.expand_all.tooltip", "Expand all bone branches."), false))
 		{
 			m_MaskCollapsed.clear();
 		}
 		if (Wui::ActionButton(ctx, Wui::HashId("animgraph.layer.mask.collapse_all"), collapseButton,
-			AGTr("layer.mask.collapse_all", "全部折叠"), theme, !maskBones.empty(),
-			AGTr("layer.mask.collapse_all.tooltip", "折叠所有有子骨骼的分支。"), false))
+			AGTr("layer.mask.collapse_all", "Collapse All"), theme, !maskBones.empty(),
+			AGTr("layer.mask.collapse_all.tooltip", "Collapse all branches with child bones."), false))
 		{
 			for (const MaskBone& bone : maskBones)
 				if (!bone.Children.empty())
@@ -3459,8 +3459,8 @@ namespace World
 			return;
 		const Wui::WuiRect advancedHeader { area.X + theme.Pad, y, area.W - theme.Pad * 2.0f, kRowH };
 		Wui::CollapsibleHeader(ctx, Wui::HashId("animgraph.layer.mask.advanced"), advancedHeader,
-			AGTr("layer.mask.advanced", "高级：文本"), m_LayerMaskAdvancedOpen, theme, std::string(), std::string(),
-			AGTr("layer.mask.advanced.tooltip", "以 'Bone 0.0..1.0' 逗号分隔的文本编辑遮罩，与上方骨骼行双向同步。"),
+			AGTr("layer.mask.advanced", "Advanced: Text"), m_LayerMaskAdvancedOpen, theme, std::string(), std::string(),
+			AGTr("layer.mask.advanced.tooltip", "'Bone 0.0..1.0' ,."),
 			theme.FontSizeSmall);
 		y += kRowH + 2.0f;
 		if (m_LayerMaskAdvancedOpen)
@@ -3518,7 +3518,7 @@ namespace World
 
 		const Wui::WuiRect simulateRect { helpRect.X - 86.0f, area.Y + 2.0f, 78.0f, kRowH };
 		if (Wui::Checkbox(ctx, Wui::HashId("animgraph.live.simulate"), simulateRect,
-			AGTr("live.simulate", "模拟"), m_Simulate, theme))
+			AGTr("live.simulate", "Simulate"), m_Simulate, theme))
 		{
 			if (m_Simulate)
 			{

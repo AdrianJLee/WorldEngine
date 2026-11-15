@@ -157,7 +157,7 @@ std::vector<std::filesystem::path> SurfaceIncludeRoots(const std::filesystem::pa
 			{ "advanced", "Advanced", 5 },
 		};
 		constexpr int kGroupCount = static_cast<int>(sizeof(kGroups) / sizeof(kGroups[0]));
-		static_assert(kGroupCount == 6, "m_SectionOpen 的容量与材质参数分组数必须一致");
+		static_assert(kGroupCount == 6, "m_SectionOpen");
 const GroupDesc* FindGroup(const std::string& key);
 
 std::string GroupLabel(const GroupDesc& group);

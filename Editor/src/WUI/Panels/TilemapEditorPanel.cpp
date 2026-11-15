@@ -102,7 +102,7 @@ namespace World
 		m_Tilemap = Tilemap::LoadFromFile(phys.string());
 		if (!m_Tilemap)
 		{
-			m_StatusFeedback = "无法载入Tilemap: " + m_LogicalPath;
+			m_StatusFeedback = "Tilemap:" + m_LogicalPath;
 			if (message) *message = m_StatusFeedback;
 			return false;
 		}
@@ -351,15 +351,15 @@ namespace World
 		// 1. Top Bar: Header, logical path, Save button, and Instantiate in Scene button
 		const Wui::WuiRect topBar { rect.X + 8.0f, curY, rect.W - 16.0f, 32.0f };
 		Wui::BarSurface(ctx, topBar, theme.PanelHeader, theme.Border);
-		Wui::Label(ctx, { topBar.X + 10.0f, topBar.Y + 7.0f }, "2D tilemap工作台 (Tilemap & Palette Workstation)", theme.Accent, 13.5f);
+		Wui::Label(ctx, { topBar.X + 10.0f, topBar.Y + 7.0f }, "2D tilemap (Tilemap & Palette Workstation)", theme.Accent, 13.5f);
 
-		std::string pathText = "资产: " + m_LogicalPath;
+		std::string pathText = "Asset: " + m_LogicalPath;
 		Wui::Label(ctx, { topBar.X + 350.0f, topBar.Y + 8.0f }, pathText, theme.TextMuted, 11.0f);
 
 		const float btnTopW = 126.0f;
 		const Wui::WuiRect btnInst { topBar.X + topBar.W - 240.0f, topBar.Y + 4.0f, btnTopW, 24.0f };
-		Wui::Tooltip(ctx, btnInst, "将当前瓦片地图作为带碰撞实体的 Tilemap 放入当前场景中 (tilemap.btn.instantiate)");
-		if (Wui::Button(ctx, Wui::HashId("tilemap.btn.instantiate"), btnInst, "🏗 放入当前场景", theme))
+		Wui::Tooltip(ctx, btnInst, "Tilemap (tilemap.btn.instantiate)");
+		if (Wui::Button(ctx, Wui::HashId("tilemap.btn.instantiate"), btnInst, "🏗 Place in Current Scene", theme))
 		{
 			if (m_Dirty)
 				Save();
@@ -380,17 +380,17 @@ namespace World
 
 				host.SetSelectedEntity(ent);
 				host.MarkDocumentDirty();
-				m_StatusFeedback = "已在当前场景创建瓦片地图实体 '" + entName + "' 并附加静态刚体";
+				m_StatusFeedback = "Created tilemap entity in the current scene '" + entName + "' with a static rigid body";
 			}
 			else
 			{
-				m_StatusFeedback = "当前无活动场景，无法放入实体";
+				m_StatusFeedback = "No active scene; cannot place the entity";
 			}
 		}
 
 		const Wui::WuiRect btnSave { topBar.X + topBar.W - 110.0f, topBar.Y + 4.0f, 102.0f, 24.0f };
-		Wui::Tooltip(ctx, btnSave, "保存瓦片地图配置与数据到 .wtilemap 文件并刷新缓存 (tilemap.btn.save)");
-		if (Wui::Button(ctx, Wui::HashId("tilemap.btn.save"), btnSave, m_Dirty ? "💾 保存地图 *" : "💾 保存地图", theme))
+		Wui::Tooltip(ctx, btnSave, ".wtilemap (tilemap.btn.save)");
+		if (Wui::Button(ctx, Wui::HashId("tilemap.btn.save"), btnSave, m_Dirty ? "💾 Save Map *" : "💾 Save Map", theme))
 		{
 			Save();
 		}
@@ -406,8 +406,8 @@ namespace World
 		// Brush
 		const bool isBrush = (m_ActiveTool == TilePaintTool::Brush);
 		const Wui::WuiRect btnBrush { tX, toolBar.Y + 5.0f, 68.0f, 24.0f };
-		Wui::Tooltip(ctx, btnBrush, "笔刷涂刷工具 (点击/拖拽涂刷选中瓦片) (tilemap.tool.brush)");
-		if (Wui::Button(ctx, Wui::HashId("tilemap.tool.brush"), btnBrush, isBrush ? "✔ 笔刷" : "🖌 笔刷", theme))
+		Wui::Tooltip(ctx, btnBrush, "(tilemap.tool.brush)");
+		if (Wui::Button(ctx, Wui::HashId("tilemap.tool.brush"), btnBrush, isBrush ? "✔ Brush" : "🖌 Brush", theme))
 		{
 			m_ActiveTool = TilePaintTool::Brush;
 			m_HasRectStart = false;
@@ -417,8 +417,8 @@ namespace World
 		// Eraser
 		const bool isEraser = (m_ActiveTool == TilePaintTool::Eraser);
 		const Wui::WuiRect btnEraser { tX, toolBar.Y + 5.0f, 76.0f, 24.0f };
-		Wui::Tooltip(ctx, btnEraser, "橡皮擦工具 (点击/拖拽清除瓦片与碰撞) (tilemap.tool.eraser)");
-		if (Wui::Button(ctx, Wui::HashId("tilemap.tool.eraser"), btnEraser, isEraser ? "✔ 橡皮擦" : "🧹 橡皮擦", theme))
+		Wui::Tooltip(ctx, btnEraser, "(tilemap.tool.eraser)");
+		if (Wui::Button(ctx, Wui::HashId("tilemap.tool.eraser"), btnEraser, isEraser ? "✔ Eraser" : "🧹 Eraser", theme))
 		{
 			m_ActiveTool = TilePaintTool::Eraser;
 			m_HasRectStart = false;
@@ -428,8 +428,8 @@ namespace World
 		// Flood Fill
 		const bool isFlood = (m_ActiveTool == TilePaintTool::FloodFill);
 		const Wui::WuiRect btnFlood { tX, toolBar.Y + 5.0f, 76.0f, 24.0f };
-		Wui::Tooltip(ctx, btnFlood, "油漆桶泛洪填充工具 (4-邻域 BFS 填充连通区域) (tilemap.tool.flood)");
-		if (Wui::Button(ctx, Wui::HashId("tilemap.tool.flood"), btnFlood, isFlood ? "✔ 油漆桶" : "🪣 油漆桶", theme))
+		Wui::Tooltip(ctx, btnFlood, "(tilemap.tool.flood)");
+		if (Wui::Button(ctx, Wui::HashId("tilemap.tool.flood"), btnFlood, isFlood ? "✔ Fill" : "🪣 Fill", theme))
 		{
 			m_ActiveTool = TilePaintTool::FloodFill;
 			m_HasRectStart = false;
@@ -439,8 +439,8 @@ namespace World
 		// Rect Fill
 		const bool isRect = (m_ActiveTool == TilePaintTool::RectFill);
 		const Wui::WuiRect btnRect { tX, toolBar.Y + 5.0f, 88.0f, 24.0f };
-		Wui::Tooltip(ctx, btnRect, "矩形填充工具 (点击两次选择对角区域进行填充) (tilemap.tool.rect)");
-		if (Wui::Button(ctx, Wui::HashId("tilemap.tool.rect"), btnRect, isRect ? "✔ 矩形填充" : "⬜ 矩形填充", theme))
+		Wui::Tooltip(ctx, btnRect, "(tilemap.tool.rect)");
+		if (Wui::Button(ctx, Wui::HashId("tilemap.tool.rect"), btnRect, isRect ? "✔ Rectangle Fill" : "⬜ Rectangle Fill", theme))
 		{
 			m_ActiveTool = TilePaintTool::RectFill;
 			m_HasRectStart = false;
@@ -450,8 +450,8 @@ namespace World
 		// Collision Toggle Tool
 		const bool isCol = (m_ActiveTool == TilePaintTool::CollisionToggle);
 		const Wui::WuiRect btnCol { tX, toolBar.Y + 5.0f, 88.0f, 24.0f };
-		Wui::Tooltip(ctx, btnCol, "碰撞涂刷工具 (点击切换单元格碰撞实体状态) (tilemap.tool.collision)");
-		if (Wui::Button(ctx, Wui::HashId("tilemap.tool.collision"), btnCol, isCol ? "✔ 碰撞涂刷" : "🧱 碰撞涂刷", theme))
+		Wui::Tooltip(ctx, btnCol, "(tilemap.tool.collision)");
+		if (Wui::Button(ctx, Wui::HashId("tilemap.tool.collision"), btnCol, isCol ? "✔ Collision Paint" : "🧱 Collision Paint", theme))
 		{
 			m_ActiveTool = TilePaintTool::CollisionToggle;
 			m_HasRectStart = false;
@@ -460,8 +460,8 @@ namespace World
 
 		// Paint Solid Checkbox
 		const Wui::WuiRect btnSolidToggle { tX, toolBar.Y + 5.0f, 130.0f, 24.0f };
-		Wui::Tooltip(ctx, btnSolidToggle, "落笔涂刷/填充时是否同步标记为碰撞体 (tilemap.btn.paint_solid)");
-		std::string solidStr = m_PaintSolid ? "✔ 落笔附带碰撞: 开" : "落笔附带碰撞: 关";
+		Wui::Tooltip(ctx, btnSolidToggle, "Enable painting collision on tiles.");
+		std::string solidStr = m_PaintSolid ? "✔ Paint Collision: On" : "Paint Collision: Off";
 		if (Wui::Button(ctx, Wui::HashId("tilemap.btn.paint_solid"), btnSolidToggle, solidStr, theme))
 		{
 			m_PaintSolid = !m_PaintSolid;
@@ -470,8 +470,8 @@ namespace World
 
 		// Show Collision Outline Checkbox
 		const Wui::WuiRect btnShowCol { tX, toolBar.Y + 5.0f, 120.0f, 24.0f };
-		Wui::Tooltip(ctx, btnShowCol, "显示/隐藏碰撞体与合并矩形线框 (tilemap.btn.show_collision)");
-		std::string showColStr = m_ShowCollisionOverlay ? "👁 碰撞框显示: 开" : "👁 碰撞框显示: 关";
+		Wui::Tooltip(ctx, btnShowCol, "Show or hide collision outlines in the tilemap canvas.");
+		std::string showColStr = m_ShowCollisionOverlay ? "👁 Show Colliders: On" : "👁 Show Colliders: Off";
 		if (Wui::Button(ctx, Wui::HashId("tilemap.btn.show_collision"), btnShowCol, showColStr, theme))
 		{
 			m_ShowCollisionOverlay = !m_ShowCollisionOverlay;
@@ -480,8 +480,8 @@ namespace World
 
 		// Auto-Tile Toggle
 		const Wui::WuiRect btnAutoTile { tX, toolBar.Y + 5.0f, 126.0f, 24.0f };
-		Wui::Tooltip(ctx, btnAutoTile, "开启/关闭 8邻域自动拼接笔刷: 涂抹时根据周围邻居自动替换为九宫格对应边缘/转角瓦片 (tilemap.btn.auto_tile)");
-		std::string autoStr = m_AutoTileMode ? "✔ 自动拼接: 开" : "⚡ 自动拼接: 关";
+		Wui::Tooltip(ctx, btnAutoTile, "/ 8: / (tilemap.btn.auto_tile)");
+		std::string autoStr = m_AutoTileMode ? "✔ Auto-tiling: On" : "⚡ Auto-tiling: Off";
 		auto autoBtnTheme = theme;
 		if (m_AutoTileMode)
 		{
@@ -497,20 +497,20 @@ namespace World
 
 		// Apply Auto-Tile All
 		const Wui::WuiRect btnApplyAll { tX, toolBar.Y + 5.0f, 134.0f, 24.0f };
-		Wui::Tooltip(ctx, btnApplyAll, "按左侧『自动拼接九宫格规则』对全图所有已绘瓦片重新计算边缘与转角 (tilemap.btn.apply_all)");
-		if (Wui::Button(ctx, Wui::HashId("tilemap.btn.apply_all"), btnApplyAll, "⚡ 全图自动拼接", theme))
+		Wui::Tooltip(ctx, btnApplyAll, """ (tilemap.btn.apply_all)");
+		if (Wui::Button(ctx, Wui::HashId("tilemap.btn.apply_all"), btnApplyAll, "⚡ Auto-tile Whole Map", theme))
 		{
 			RebuildRuleTileFromSlots();
 			m_Tilemap->ApplyRuleTile(*m_ActiveRuleTile);
 			m_Dirty = true;
-			m_StatusFeedback = "已按九宫格规则完成全图自动拼接";
+			m_StatusFeedback = "Auto-tiled the entire map using the 3x3 rule set";
 		}
 		tX += 140.0f;
 
 		// Clear Grid
 		const Wui::WuiRect btnClear { tX, toolBar.Y + 5.0f, 68.0f, 24.0f };
-		Wui::Tooltip(ctx, btnClear, "清空整个网格的全部瓦片与碰撞 (tilemap.btn.clear)");
-		if (Wui::Button(ctx, Wui::HashId("tilemap.btn.clear"), btnClear, "🗑 清空", theme))
+		Wui::Tooltip(ctx, btnClear, "(tilemap.btn.clear)");
+		if (Wui::Button(ctx, Wui::HashId("tilemap.btn.clear"), btnClear, "🗑 Clear", theme))
 		{
 			ClearAll();
 		}
@@ -526,22 +526,22 @@ namespace World
 		Wui::PanelBackground(ctx, leftCol, theme.ContentBg, 4.0f);
 
 		float lY = leftCol.Y + 8.0f;
-		Wui::Label(ctx, { leftCol.X + 10.0f, lY }, "地图与图集配置 (Map & Atlas Setup)", theme.Text, 12.0f);
+		Wui::Label(ctx, { leftCol.X + 10.0f, lY }, "(Map & Atlas Setup)", theme.Text, 12.0f);
 		lY += 22.0f;
 
 		// Grid Topology Dropdown
-		Wui::Label(ctx, { leftCol.X + 10.0f, lY + 3.0f }, "网格拓扑:", theme.TextMuted, 11.0f);
+		Wui::Label(ctx, { leftCol.X + 10.0f, lY + 3.0f }, "Grid topology:", theme.TextMuted, 11.0f);
 		const Wui::WuiRect topoRect { leftCol.X + 68.0f, lY, leftCol.W - 76.0f, 22.0f };
-		Wui::Tooltip(ctx, topoRect, "切换正交 (Orthogonal)、等轴测 2.5D (Isometric) 或六边形蜂窝网格 (tilemap.field.topology)");
+		Wui::Tooltip(ctx, topoRect, "(Orthogonal), 2.5D (Isometric) (tilemap.field.topology)");
 		const std::vector<std::string> topoOptions = {
-			"正交直角 (Orthogonal)",
-			"等轴测 2.5D (Isometric)",
-			"尖顶六边形 (Hex Pointy)",
-			"平顶六边形 (Hex Flat)"
+			"(Orthogonal)",
+			"2.5D (Isometric)",
+			"(Hex Pointy)",
+			"(Hex Flat)"
 		};
 		int currentTopo = m_Tilemap ? static_cast<int>(m_Tilemap->GetGridType()) : 0;
 		const int beforeTopo = currentTopo;
-		if (Wui::Combo(ctx, Wui::HashId("tilemap.field.topology"), topoRect, "拓扑", topoOptions, currentTopo, theme)
+		if (Wui::Combo(ctx, Wui::HashId("tilemap.field.topology"), topoRect, "Topology", topoOptions, currentTopo, theme)
 			&& currentTopo != beforeTopo)
 		{
 			if (m_Tilemap)
@@ -553,10 +553,10 @@ namespace World
 		lY += 26.0f;
 
 		// Atlas path SearchableCombo + Open Atlas button
-		Wui::Label(ctx, { leftCol.X + 10.0f, lY + 3.0f }, "图集资产:", theme.TextMuted, 11.0f);
+		Wui::Label(ctx, { leftCol.X + 10.0f, lY + 3.0f }, "Tile Atlas:", theme.TextMuted, 11.0f);
 		const float openBtnW = 68.0f;
 		const Wui::WuiRect atlasFieldRect { leftCol.X + 68.0f, lY, leftCol.W - 76.0f - openBtnW - 4.0f, 22.0f };
-		Wui::Tooltip(ctx, atlasFieldRect, "从工程资产中选择关联 2D 图集 (.watlas)，无需手动输入路径 (tilemap.field.atlas_path)");
+		Wui::Tooltip(ctx, atlasFieldRect, "2D (.watlas), (tilemap.field.atlas_path)");
 
 		const auto& atlasPaths = Editor::AssetCatalog::PathsForName("SpriteAtlas");
 		std::vector<std::string> atlasOptions;
@@ -583,8 +583,8 @@ namespace World
 		}
 
 		const Wui::WuiRect btnOpenAtlas { atlasFieldRect.X + atlasFieldRect.W + 4.0f, lY, openBtnW, 22.0f };
-		Wui::Tooltip(ctx, btnOpenAtlas, "在 2D 图集编辑器中打开当前关联图集 (tilemap.btn.open_atlas)");
-		if (Wui::Button(ctx, Wui::HashId("tilemap.btn.open_atlas"), btnOpenAtlas, "打开图集", theme))
+		Wui::Tooltip(ctx, btnOpenAtlas, "2D (tilemap.btn.open_atlas)");
+		if (Wui::Button(ctx, Wui::HashId("tilemap.btn.open_atlas"), btnOpenAtlas, "Open Atlas", theme))
 		{
 			if (!m_EditAtlasPath.empty())
 				host.OpenAtlasEditor(m_EditAtlasPath);
@@ -592,12 +592,12 @@ namespace World
 		lY += 26.0f;
 
 		// Grid Width & Height
-		Wui::Label(ctx, { leftCol.X + 10.0f, lY + 3.0f }, "网格宽高:", theme.TextMuted, 11.0f);
+		Wui::Label(ctx, { leftCol.X + 10.0f, lY + 3.0f }, "Grid width/height:", theme.TextMuted, 11.0f);
 		const float halfFieldW = (leftCol.W - 82.0f) * 0.5f;
 		const Wui::WuiRect gwRect { leftCol.X + 68.0f, lY, halfFieldW, 22.0f };
 		const Wui::WuiRect ghRect { leftCol.X + 72.0f + halfFieldW, lY, halfFieldW, 22.0f };
-		Wui::Tooltip(ctx, gwRect, "瓦片地图列数 Width (1..128) (tilemap.field.grid_w)");
-		Wui::Tooltip(ctx, ghRect, "瓦片地图行数 Height (1..128) (tilemap.field.grid_h)");
+		Wui::Tooltip(ctx, gwRect, "Width (1..128) (tilemap.field.grid_w)");
+		Wui::Tooltip(ctx, ghRect, "Height (1..128) (tilemap.field.grid_h)");
 		int64_t oldGW = m_EditGridW;
 		int64_t oldGH = m_EditGridH;
 		if (Wui::DragInt(ctx, Wui::HashId("tilemap.field.grid_w"), gwRect, m_EditGridW, 1, 128, theme) ||
@@ -614,11 +614,11 @@ namespace World
 		lY += 26.0f;
 
 		// Cell Size W & H
-		Wui::Label(ctx, { leftCol.X + 10.0f, lY + 3.0f }, "单格尺寸:", theme.TextMuted, 11.0f);
+		Wui::Label(ctx, { leftCol.X + 10.0f, lY + 3.0f }, "Cell size:", theme.TextMuted, 11.0f);
 		const Wui::WuiRect cwRect { leftCol.X + 68.0f, lY, halfFieldW, 22.0f };
 		const Wui::WuiRect chRect { leftCol.X + 72.0f + halfFieldW, lY, halfFieldW, 22.0f };
-		Wui::Tooltip(ctx, cwRect, "单格世界宽度 (m) (tilemap.field.cell_w)");
-		Wui::Tooltip(ctx, chRect, "单格世界高度 (m) (tilemap.field.cell_h)");
+		Wui::Tooltip(ctx, cwRect, "(m) (tilemap.field.cell_w)");
+		Wui::Tooltip(ctx, chRect, "(m) (tilemap.field.cell_h)");
 		float oldCW = m_EditCellW;
 		float oldCH = m_EditCellH;
 		if (Wui::DragFloat(ctx, Wui::HashId("tilemap.field.cell_w"), cwRect, m_EditCellW, 0.05f, 0.05f, 64.0f, theme) ||
@@ -632,15 +632,15 @@ namespace World
 		}
 		lY += 28.0f;
 
-		Wui::Label(ctx, { leftCol.X + 10.0f, lY + 3.0f }, "规则资产:", theme.TextMuted, 11.0f);
+		Wui::Label(ctx, { leftCol.X + 10.0f, lY + 3.0f }, "Rule Asset:", theme.TextMuted, 11.0f);
 		const float openRtBtnW = 60.0f;
 		const float clearRtBtnW = 22.0f;
 		const Wui::WuiRect rtComboRect { leftCol.X + 66.0f, lY, leftCol.W - 74.0f - openRtBtnW - clearRtBtnW - 6.0f, 22.0f };
-		Wui::Tooltip(ctx, rtComboRect, "下拉选择项目中绑定的 .wruletile 规则瓦片资产；选择后自动执行拓扑匹配 (tilemap.field.ruletile_combo)");
+		Wui::Tooltip(ctx, rtComboRect, ".wruletile ; (tilemap.field.ruletile_combo)");
 
 		const auto& rtPaths = Editor::AssetCatalog::PathsForName("RuleTile");
 		std::vector<std::string> rtOptions;
-		rtOptions.push_back("(none - 使用内存九宫格)");
+		rtOptions.push_back("(none - use in-memory 3x3 rules)");
 		for (const auto& p : rtPaths)
 			rtOptions.push_back(p);
 		int rtSelected = 0;
@@ -667,7 +667,7 @@ namespace World
 				m_ActiveRuleTile.reset();
 				if (m_Tilemap) m_Tilemap->SetRuleTilePath("");
 				m_Dirty = true;
-				m_StatusFeedback = "已恢复为内存自定九宫格模式";
+				m_StatusFeedback = "Restored in-memory 3x3 rule mode";
 			}
 			else
 			{
@@ -677,42 +677,42 @@ namespace World
 		}
 
 		const Wui::WuiRect btnOpenRt { rtComboRect.X + rtComboRect.W + 3.0f, lY, openRtBtnW, 22.0f };
-		Wui::Tooltip(ctx, btnOpenRt, "在专属工作台中打开当前规则瓦片资产 (tilemap.btn.open_ruletile)");
-		if (Wui::Button(ctx, Wui::HashId("tilemap.btn.open_ruletile"), btnOpenRt, "打开规则", theme))
+		Wui::Tooltip(ctx, btnOpenRt, "(tilemap.btn.open_ruletile)");
+		if (Wui::Button(ctx, Wui::HashId("tilemap.btn.open_ruletile"), btnOpenRt, "Open Rules", theme))
 		{
 			if (!m_ActiveRuleTilePath.empty())
 				host.OpenRuleTileEditor(m_ActiveRuleTilePath);
 		}
 
 		const Wui::WuiRect btnClearRt { btnOpenRt.X + btnOpenRt.W + 3.0f, lY, clearRtBtnW, 22.0f };
-		Wui::Tooltip(ctx, btnClearRt, "清除规则瓦片资产绑定，恢复为内存九宫格");
+		Wui::Tooltip(ctx, btnClearRt, "Clear the rule tile asset binding and restore in-memory 3x3 rules");
 		if (Wui::Button(ctx, Wui::HashId("tilemap.btn.clear_ruletile"), btnClearRt, "✕", theme))
 		{
 			m_ActiveRuleTilePath.clear();
 			m_ActiveRuleTile.reset();
 			if (m_Tilemap) m_Tilemap->SetRuleTilePath("");
 			m_Dirty = true;
-			m_StatusFeedback = "已恢复为内存自定九宫格模式";
+			m_StatusFeedback = "Restored in-memory 3x3 rule mode";
 		}
 		lY += 26.0f;
 
-		Wui::Label(ctx, { leftCol.X + 10.0f, lY }, "⚡ 自动拼接九宫格规则 (点选下方瓦片后点击方位绑定):", theme.Accent, 11.0f);
+		Wui::Label(ctx, { leftCol.X + 10.0f, lY }, "⚡ Auto-tile 3x3 rules (select a tile below, then click a direction to bind):", theme.Accent, 11.0f);
 		lY += 18.0f;
-		Wui::Label(ctx, { leftCol.X + 10.0f, lY }, "逻辑: 检测上下左右是否有相邻瓦片，无邻居侧自动切换为边缘/转角切片", theme.TextMuted, 10.0f);
+		Wui::Label(ctx, { leftCol.X + 10.0f, lY }, "Logic: check neighbors up/down/left/right and switch to edge/corner tiles where no neighbor exists", theme.TextMuted, 10.0f);
 		lY += 16.0f;
 
 		{
 			struct RuleSlotSpec { int slotIdx; const char* id; const char* name; const char* ruleTip; };
 			const RuleSlotSpec gridSlots[9] = {
-				{ 0, "tilemap.rule.nw", "↖左上", "【左上外角】规则: 上方空 + 左方空 + 右/下方有瓦片。点击将当前选中瓦片绑定到左上角。" },
-				{ 1, "tilemap.rule.n",  "↑上边", "【上边缘】规则: 上方空 + 左/右/下方有瓦片。点击将当前选中瓦片绑定到上边缘。" },
-				{ 2, "tilemap.rule.ne", "↗右上", "【右上外角】规则: 上方空 + 右方空 + 左/下方有瓦片。点击将当前选中瓦片绑定到右上角。" },
-				{ 3, "tilemap.rule.w",  "←左边", "【左边缘】规则: 左方空 + 上/下/右方有瓦片。点击将当前选中瓦片绑定到左边缘。" },
-				{ 4, "tilemap.rule.c",  "■中心", "【中心实心】规则: 上/下/左/右四周均有瓦片包围。点击将当前选中瓦片绑定到中心块。" },
-				{ 5, "tilemap.rule.e",  "→右边", "【右边缘】规则: 右方空 + 上/下/左方有瓦片。点击将当前选中瓦片绑定到右边缘。" },
-				{ 6, "tilemap.rule.sw", "↙左下", "【左下外角】规则: 下方空 + 左方空 + 右/上方有瓦片。点击将当前选中瓦片绑定到左下角。" },
-				{ 7, "tilemap.rule.s",  "↓下边", "【下边缘】规则: 下方空 + 左/右/上方有瓦片。点击将当前选中瓦片绑定到下边缘。" },
-				{ 8, "tilemap.rule.se", "↘右下", "【右下外角】规则: 下方空 + 右方空 + 左/上方有瓦片。点击将当前选中瓦片绑定到右下角。" }
+				{ 0, "tilemap.rule.nw", "↖ Top-Left", "[Top-Left Outer Corner] Top empty + left empty + right/bottom tiles. Click to bind the selected tile to the top-left corner." },
+				{ 1, "tilemap.rule.n",  "↑ Top Edge", "[Top Edge] Top empty + left/right/bottom tiles. Click to bind the selected tile to the top edge." },
+				{ 2, "tilemap.rule.ne", "↗ Top-Right", "[Top-Right Outer Corner] Top empty + right empty + left/bottom tiles. Click to bind the selected tile to the top-right corner." },
+				{ 3, "tilemap.rule.w",  "← Left Edge", "[Left Edge] Left empty + top/bottom/right tiles. Click to bind the selected tile to the left edge." },
+				{ 4, "tilemap.rule.c",  "■ Center", "[Center Solid] Surrounded on all four sides. Click to bind the selected tile to the center." },
+				{ 5, "tilemap.rule.e",  "→ Right Edge", "[Right Edge] Right empty + top/bottom/left tiles. Click to bind the selected tile to the right edge." },
+				{ 6, "tilemap.rule.sw", "↙ Bottom-Left", "[Bottom-Left Outer Corner] Bottom empty + left empty + right/top tiles. Click to bind the selected tile to the bottom-left corner." },
+				{ 7, "tilemap.rule.s",  "↓ Bottom Edge", "[Bottom Edge] Bottom empty + left/right/top tiles. Click to bind the selected tile to the bottom edge." },
+				{ 8, "tilemap.rule.se", "↘ Bottom-Right", "[Bottom-Right Outer Corner] Bottom empty + right empty + left/top tiles. Click to bind the selected tile to the bottom-right corner." }
 			};
 
 			const float matX = leftCol.X + 8.0f;
@@ -741,7 +741,7 @@ namespace World
 							m_Tilemap->ApplyRuleTile(*m_ActiveRuleTile);
 							m_Dirty = true;
 						}
-						m_StatusFeedback = std::string("已将规则槽 [") + spec.name + "] 绑定为瓦片 #" + std::to_string(m_SelectedTileId);
+						m_StatusFeedback = std::string("Bound rule slot [") + spec.name + "] to tile #" + std::to_string(m_SelectedTileId);
 					}
 					if (m_UiTextureId != 0 && m_Atlas && boundTile >= 1 && boundTile <= m_Atlas->GetSubTextureCount()
 						&& m_Atlas->GetWidth() > 0 && m_Atlas->GetHeight() > 0)
@@ -768,24 +768,24 @@ namespace World
 			const Wui::WuiRect innerRect { matX + (cellW3 + 4.0f), lY, cellW3, cellH3 };
 			const Wui::WuiRect seqRect   { matX + 2.0f * (cellW3 + 4.0f), lY, cellW3, cellH3 };
 
-			Wui::Tooltip(ctx, isoRect, "【孤立单格】规则: 上下左右四周均无相邻瓦片时使用此瓦片。点击绑定当前选中瓦片。");
-			if (Wui::Button(ctx, Wui::HashId("tilemap.rule.iso"), isoRect, "●孤立 #" + std::to_string(m_RuleSlotTiles[9]), theme))
+			Wui::Tooltip(ctx, isoRect, "[Isolated Tile] Used when there are no neighbors on any side. Click to bind the selected tile.");
+			if (Wui::Button(ctx, Wui::HashId("tilemap.rule.iso"), isoRect, "● Isolated #" + std::to_string(m_RuleSlotTiles[9]), theme))
 			{
 				m_RuleSlotTiles[9] = static_cast<uint16_t>(std::max(1, m_SelectedTileId));
 				RebuildRuleTileFromSlots();
 				if (m_Tilemap) { m_Tilemap->ApplyRuleTile(*m_ActiveRuleTile); m_Dirty = true; }
 			}
 
-			Wui::Tooltip(ctx, innerRect, "【内转角】规则: 上下左右全有瓦片，但对角线存在缺口时使用此瓦片。点击绑定当前选中瓦片。");
-			if (Wui::Button(ctx, Wui::HashId("tilemap.rule.inner"), innerRect, "✚内角 #" + std::to_string(m_RuleSlotTiles[10]), theme))
+			Wui::Tooltip(ctx, innerRect, "[Inner Corner] Used when all four sides have tiles but a diagonal is missing. Click to bind the selected tile.");
+			if (Wui::Button(ctx, Wui::HashId("tilemap.rule.inner"), innerRect, "✚ Inner Corner #" + std::to_string(m_RuleSlotTiles[10]), theme))
 			{
 				m_RuleSlotTiles[10] = static_cast<uint16_t>(std::max(1, m_SelectedTileId));
 				RebuildRuleTileFromSlots();
 				if (m_Tilemap) { m_Tilemap->ApplyRuleTile(*m_ActiveRuleTile); m_Dirty = true; }
 			}
 
-			Wui::Tooltip(ctx, seqRect, "从当前选中瓦片开始，按顺序自动填充九宫格全部槽位并刷新地图 (tilemap.rule.seq)");
-			if (Wui::Button(ctx, Wui::HashId("tilemap.rule.seq"), seqRect, "↻ 顺次分配", theme))
+			Wui::Tooltip(ctx, seqRect, ", (tilemap.rule.seq)");
+			if (Wui::Button(ctx, Wui::HashId("tilemap.rule.seq"), seqRect, "↻ Assign Sequentially", theme))
 			{
 				const uint16_t base = static_cast<uint16_t>(std::max(1, m_SelectedTileId));
 				const uint16_t maxT = (m_Atlas && m_Atlas->GetSubTextureCount() > 0)
@@ -804,13 +804,13 @@ namespace World
 				m_RuleSlotTiles[9]  = wrapT(base + 15);
 				RebuildRuleTileFromSlots();
 				if (m_Tilemap) { m_Tilemap->ApplyRuleTile(*m_ActiveRuleTile); m_Dirty = true; }
-				m_StatusFeedback = "已从瓦片 #" + std::to_string(base) + " 起顺次分配九宫格拼接规则";
+				m_StatusFeedback = "Assigned 3x3 rules sequentially starting at tile #" + std::to_string(base) + "";
 			}
 			lY += cellH3 + 8.0f;
 		}
 
 		// Visual Tile Palette Header
-		Wui::Label(ctx, { leftCol.X + 10.0f, lY }, "瓦片调色板 (Visual Tile Palette)", theme.Accent, 11.5f);
+		Wui::Label(ctx, { leftCol.X + 10.0f, lY }, "(Visual Tile Palette)", theme.Accent, 11.5f);
 		lY += 20.0f;
 
 		const float palH = std::max(40.0f, leftCol.H - (lY - leftCol.Y) - 6.0f);
@@ -872,52 +872,52 @@ namespace World
 		}
 		else
 		{
-			Wui::Label(ctx, { palRect.X + 16.0f, palRect.Y + 16.0f }, "未关联有效图集或图集内无子切片", theme.TextMuted, 11.5f);
+			Wui::Label(ctx, { palRect.X + 16.0f, palRect.Y + 16.0f }, "No valid atlas linked, or the atlas has no sub-slices", theme.TextMuted, 11.5f);
 		}
 
 		// 4. Right Column: Interactive 2D Tile Grid Canvas + Viewport Zoom/Pan + Status Bar
 		const Wui::WuiRect rightCol { rightX, curY, rightW, contentH };
 		Wui::PanelBackground(ctx, rightCol, theme.ContentBg, 4.0f);
 
-		std::string toolTitle = "笔刷 (Brush)";
-		if (m_ActiveTool == TilePaintTool::Eraser) toolTitle = "橡皮擦 (Eraser)";
-		else if (m_ActiveTool == TilePaintTool::FloodFill) toolTitle = "油漆桶 (Flood Fill)";
-		else if (m_ActiveTool == TilePaintTool::RectFill) toolTitle = "矩形填充 (Rect Fill)";
-		else if (m_ActiveTool == TilePaintTool::CollisionToggle) toolTitle = "碰撞涂刷 (Collision)";
+		std::string toolTitle = "(Brush)";
+		if (m_ActiveTool == TilePaintTool::Eraser) toolTitle = "(Eraser)";
+		else if (m_ActiveTool == TilePaintTool::FloodFill) toolTitle = "(Flood Fill)";
+		else if (m_ActiveTool == TilePaintTool::RectFill) toolTitle = "(Rect Fill)";
+		else if (m_ActiveTool == TilePaintTool::CollisionToggle) toolTitle = "(Collision)";
 
 		// 4.1 Canvas Viewport Toolbar (Tool Status on left, Zoom Controls on right)
 		const Wui::WuiRect canvasBar { rightCol.X + 8.0f, rightCol.Y + 6.0f, rightCol.W - 16.0f, 26.0f };
 		Wui::PanelBackground(ctx, canvasBar, theme.PanelHeader, 3.0f);
 
-		std::string toolInfo = "2D 网格画布 · 当前工具: " + toolTitle + " | 选瓦片 #" + std::to_string(m_SelectedTileId);
+		std::string toolInfo = "2D Grid Canvas - Current tool: " + toolTitle + " | Selected tile #" + std::to_string(m_SelectedTileId);
 		Wui::Label(ctx, { canvasBar.X + 8.0f, canvasBar.Y + 5.0f }, toolInfo, theme.Accent, 11.5f);
 
 		// Zoom Control Buttons on the right (compact footprint to prevent canvas clipping)
 		const float zoomCtrlW = 210.0f;
 		float zX = std::max(canvasBar.X + 160.0f, canvasBar.X + canvasBar.W - zoomCtrlW);
-		const std::string zoomPercentStr = "缩放: " + std::to_string(static_cast<int>(std::round(m_Zoom * 100.0f))) + "%";
+		const std::string zoomPercentStr = "Zoom: " + std::to_string(static_cast<int>(std::round(m_Zoom * 100.0f))) + "%";
 		Wui::Label(ctx, { zX, canvasBar.Y + 6.0f }, zoomPercentStr, theme.Text, 11.0f);
 		zX += 64.0f;
 
 		const Wui::WuiRect btnZoomIn { zX, canvasBar.Y + 2.0f, 32.0f, 22.0f };
-		Wui::Tooltip(ctx, btnZoomIn, "放大网格画布 (也可使用鼠标滚轮向前滚动) (tilemap.btn.zoom_in)");
-		if (Wui::Button(ctx, Wui::HashId("tilemap.btn.zoom_in"), btnZoomIn, "＋", theme))
+		Wui::Tooltip(ctx, btnZoomIn, "(tilemap.btn.zoom_in)");
+		if (Wui::Button(ctx, Wui::HashId("tilemap.btn.zoom_in"), btnZoomIn, "+", theme))
 		{
 			SetZoom(m_Zoom * 1.25f);
 		}
 		zX += 36.0f;
 
 		const Wui::WuiRect btnZoomOut { zX, canvasBar.Y + 2.0f, 32.0f, 22.0f };
-		Wui::Tooltip(ctx, btnZoomOut, "缩小网格画布 (也可使用鼠标滚轮向后滚动) (tilemap.btn.zoom_out)");
-		if (Wui::Button(ctx, Wui::HashId("tilemap.btn.zoom_out"), btnZoomOut, "－", theme))
+		Wui::Tooltip(ctx, btnZoomOut, "(tilemap.btn.zoom_out)");
+		if (Wui::Button(ctx, Wui::HashId("tilemap.btn.zoom_out"), btnZoomOut, "-", theme))
 		{
 			SetZoom(m_Zoom * 0.8f);
 		}
 		zX += 36.0f;
 
 		const Wui::WuiRect btnFit { zX, canvasBar.Y + 2.0f, 44.0f, 22.0f };
-		Wui::Tooltip(ctx, btnFit, "重置缩放并居中自适应网格画布 (tilemap.btn.zoom_fit)");
-		if (Wui::Button(ctx, Wui::HashId("tilemap.btn.zoom_fit"), btnFit, "⟲ 适应", theme))
+		Wui::Tooltip(ctx, btnFit, "(tilemap.btn.zoom_fit)");
+		if (Wui::Button(ctx, Wui::HashId("tilemap.btn.zoom_fit"), btnFit, "⟲ Fit", theme))
 		{
 			ResetView();
 		}
@@ -925,7 +925,7 @@ namespace World
 
 		// [1:1]
 		const Wui::WuiRect btn11 { zX, canvasBar.Y + 2.0f, 26.0f, 22.0f };
-		Wui::Tooltip(ctx, btn11, "恢复 100% 原始大小 (tilemap.btn.zoom_100)");
+		Wui::Tooltip(ctx, btn11, "100% (tilemap.btn.zoom_100)");
 		if (Wui::Button(ctx, Wui::HashId("tilemap.btn.zoom_100"), btn11, "1:1", theme))
 		{
 			m_Zoom = 1.0f;
@@ -1241,7 +1241,7 @@ namespace World
 							m_HasRectStart = true;
 							m_RectStartX = gx;
 							m_RectStartY = gy;
-							m_StatusFeedback = "矩形起点: (" + std::to_string(gx) + ", " + std::to_string(gy) + ")，请点击终点完成填充";
+							m_StatusFeedback = "Rectangle start: (" + std::to_string(gx) + ", " + std::to_string(gy) + "), click the end point to fill";
 						}
 						else
 						{
@@ -1252,7 +1252,7 @@ namespace World
 								m_Tilemap->ApplyRuleTile(*m_ActiveRuleTile);
 							}
 							m_HasRectStart = false;
-							m_StatusFeedback = "已完成矩形区域填充";
+							m_StatusFeedback = "Rectangle fill complete";
 						}
 					}
 					else if (m_ActiveTool == TilePaintTool::CollisionToggle && clicked)
@@ -1272,11 +1272,11 @@ namespace World
 		const size_t mergedCount = mergedRects.size();
 
 		std::ostringstream statusLine;
-		statusLine << "已绘制瓦片: " << paintedCount
-				   << " | 独立碰撞格: " << solidCount
-				   << " -> 合并后 Box2D 碰撞盒: " << mergedCount << " 个"
-				   << " | 缩放: " << static_cast<int>(std::round(m_Zoom * 100.0f)) << "%"
-				   << " | 提示: 鼠标滚轮缩放画布，按住右键/中键拖拽平移";
+		statusLine << "Painted tiles: " << paintedCount
+				   << " | Standalone collision cells: " << solidCount
+				   << "-> Box2D :" << mergedCount << " cells"
+				   << " | Zoom: " << static_cast<int>(std::round(m_Zoom * 100.0f)) << "%"
+				   << " | Tip: mouse wheel zooms; hold right/middle mouse to pan";
 		if (!m_StatusFeedback.empty())
 			statusLine << "  |  " << m_StatusFeedback;
 

@@ -126,7 +126,7 @@ void PropertiesPanel::DrawInstanceBar(Wui::WuiContext& ctx, PanelHost& host, con
 				"This entity belongs to a prefab instance: edits are tracked as overrides"), false);
 
 		const Wui::WuiRect badge { rect.X + pad, rect.Y + pad + 2.0f, 16.0f, 16.0f };
-		Wui::Badge(ctx, badge, Wui::Tr("panel.properties.prefab.badge", "预"), theme.Accent,
+		Wui::Badge(ctx, badge, Wui::Tr("panel.properties.prefab.badge", "PF"), theme.Accent,
 			theme.TextBright, theme, 11.0f, true, badge.H * 0.5f);
 		const float nameX = badge.X + badge.W + 6.0f;
 		Wui::Label(ctx, { nameX, rect.Y + pad + 3.0f }, fileName, theme.Text, 13.0f);

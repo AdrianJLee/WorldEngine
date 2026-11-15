@@ -93,7 +93,7 @@ namespace World
 			if (logicalPath.empty())
 			{
 				if (error)
-					*error = "AnimGraphComponent 未指定 AnimGraphAsset";
+					*error = "AnimGraphComponent AnimGraphAsset";
 				return false;
 			}
 
@@ -142,7 +142,7 @@ namespace World
 			}
 
 			if (error)
-				*error = "找不到动画图资产 '" + logicalPath + "'";
+				*error = "Animation graph asset not found '" + logicalPath + "'";
 			return false;
 		}
 
@@ -354,7 +354,7 @@ namespace World
 			if (!skinned.Mesh.HasPath())
 			{
 				instance.Palette.clear();
-				instance.Error = "SkinnedMeshRendererComponent 缺少 Mesh";
+				instance.Error = "SkinnedMeshRendererComponent Mesh";
 				continue;
 			}
 			std::string meshError;
@@ -363,7 +363,7 @@ namespace World
 			if (!modelPtr)
 			{
 				instance.Palette.clear();
-				instance.Error = "模型不可用: " + meshError;
+				instance.Error = "Model unavailable: " + meshError;
 				continue;
 			}
 			const Asset::WModelData& model = *modelPtr;
@@ -372,7 +372,7 @@ namespace World
 			if (skinIndex < 0 || static_cast<size_t>(skinIndex) >= model.Skins.size())
 			{
 				instance.Palette.clear();
-				instance.Error = "网格不是蒙皮网格";
+				instance.Error = "Mesh is not a skinned mesh";
 				continue;
 			}
 
@@ -381,7 +381,7 @@ namespace World
 			if (!instance.Graph.EvaluatePose(model, pose))
 			{
 				instance.Palette.clear();
-				instance.Error = "姿态采样失败";
+				instance.Error = "Pose sampling failed";
 				continue;
 			}
 
@@ -412,7 +412,7 @@ namespace World
 			{
 				instance.Palette.clear();
 				AnimationSystem::SetPalette(entity, {});
-				instance.Error = "调色板构建失败";
+				instance.Error = "Palette build failed";
 				continue;
 			}
 

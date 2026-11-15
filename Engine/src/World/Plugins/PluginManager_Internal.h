@@ -215,7 +215,7 @@ uint32_t ComponentFieldKindSize(uint32_t kind);
 		template <typename T>
 		bool ReadPodValue(const uint8_t* address, World::Schema::Value* out)
 		{
-			static_assert(std::is_trivially_copyable<T>::value, "组件字段必须是可平凡复制的 POD");
+			static_assert(std::is_trivially_copyable<T>::value, "POD");
 			T value {};
 			std::memcpy(&value, address, sizeof(T));
 			*out = World::Schema::Value(value);
@@ -225,7 +225,7 @@ uint32_t ComponentFieldKindSize(uint32_t kind);
 		template <typename T>
 		bool WritePodValue(uint8_t* address, const World::Schema::Value& value)
 		{
-			static_assert(std::is_trivially_copyable<T>::value, "组件字段必须是可平凡复制的 POD");
+			static_assert(std::is_trivially_copyable<T>::value, "POD");
 			const T* typed = std::get_if<T>(&value);
 			if (!typed)
 				return false;

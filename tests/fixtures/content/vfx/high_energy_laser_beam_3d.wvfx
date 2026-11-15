@@ -60,12 +60,12 @@ Emitters:
     UseCustomShaderOverride: false
     Modules:
       - Id: mod.emitter.spawn_rate
-        Name: 持续发射 (Spawn Rate)
-        Description: 控制每秒持续发射的粒子数量与最大粒子容量 (火焰/浓烟/喷泉/火花流)
+        Name: Spawn Rate
+        Description: Controls continuous particle emission per second and maximum capacity (fire/smoke/fountain/sparks)
         Stage: Emitter
         Enabled: true
         IsCustom: false
-        SlangSource: "\n    // [Module: SpawnRate]\n    // 由系统发射调度器根据 SpawnRate 与 dt 累积并生成新图元\n"
+        SlangSource: "\n    // [Module: SpawnRate]\n"
         Parameters:
           - Name: SpawnRate
             Type: 0
@@ -95,7 +95,7 @@ Emitters:
             Min: 0
             Max: 20000
             Step: 1
-            Tooltip: 每秒持续发射粒子数 (/s)
+            Tooltip: Particles emitted per second (/s)
             IsExposed: true
             ExposedName: EmissionRate
           - Name: MaxParticles
@@ -126,12 +126,12 @@ Emitters:
             Min: 1
             Max: 100000
             Step: 10
-            Tooltip: 最大粒子容量 (Max Particles)
+            Tooltip: (Max Particles)
             IsExposed: true
             ExposedName: MaxParticles
       - Id: mod.spawn.init_particle
-        Name: 粒子初始化 (Initialize Particle)
-        Description: 设定图元诞生时的基准生命周期、初始尺寸与渐变颜色
+        Name: Initialize Particle
+        Description: Set the base lifetime, initial size, and color gradient at spawn
         Stage: Spawn
         Enabled: true
         IsCustom: false
@@ -165,7 +165,7 @@ Emitters:
             Min: 0.00999999978
             Max: 99999
             Step: 0.100000001
-            Tooltip: 粒子存活基准寿命 (秒)
+            Tooltip: Base particle lifetime (s)
             IsExposed: true
             ExposedName: Lifetime
           - Name: SizeStart
@@ -196,7 +196,7 @@ Emitters:
             Min: 0.00999999978
             Max: 20
             Step: 0.0500000007
-            Tooltip: 诞生初始尺寸
+            Tooltip: Initial size at spawn
             IsExposed: true
             ExposedName: SizeStart
           - Name: SizeEnd
@@ -227,7 +227,7 @@ Emitters:
             Min: 0.00999999978
             Max: 20
             Step: 0.0500000007
-            Tooltip: 消亡终末尺寸
+            Tooltip: Final size at death
             IsExposed: true
             ExposedName: SizeEnd
           - Name: ColorStart
@@ -258,7 +258,7 @@ Emitters:
             Min: 0
             Max: 1
             Step: 0.0500000007
-            Tooltip: 初始 RGBA 颜色
+            Tooltip: RGBA
             IsExposed: false
             ExposedName: ""
           - Name: ColorEnd
@@ -289,16 +289,16 @@ Emitters:
             Min: 0
             Max: 1
             Step: 0.0500000007
-            Tooltip: 消亡 RGBA 颜色
+            Tooltip: RGBA
             IsExposed: false
             ExposedName: ""
       - Id: mod.spawn.beam
-        Name: 等离子电弧光束 (Plasma Lightning Beam)
-        Description: 在起点与终点间沿轴线连续生成贯通等离子光束与高压折线电弧 (激光束/特斯拉电弧)
+        Name: Plasma Lightning Beam
+        Description: Generate a continuous plasma beam and high-voltage arcing between two points (laser/Tesla arc)
         Stage: Spawn
         Enabled: true
         IsCustom: false
-        SlangSource: "\n    // [Module: BeamSpawn] 贯通等离子光束与高压折线电弧\n    float t = Hash1D(particleId * 17u + 5u);\n    float3 beamDir = u_BeamEnd - u_BeamStart;\n    float beamLen = length(beamDir);\n    float3 beamNorm = (beamLen > 1e-4f) ? (beamDir / beamLen) : float3(0, 0, 1);\n    float3 upRef = (abs(beamNorm.y) > 0.9f) ? float3(1, 0, 0) : float3(0, 1, 0);\n    float3 perpU = normalize(cross(beamNorm, upRef));\n    float3 perpV = cross(beamNorm, perpU);\n\n    float envelope = sin(t * 3.14159265f);\n    float seedX = Hash1D(particleId * 31u + 7u) * 6.28318f;\n    float seedY = Hash1D(particleId * 47u + 13u) * 6.28318f;\n    float jx = sin(t * u_JitterFreq + seedX);\n    float jy = cos(t * u_JitterFreq * 1.37f + seedY);\n\n    p.Position = lerp(u_BeamStart, u_BeamEnd, t) + (perpU * jx + perpV * jy) * (u_JitterStrength * envelope);\n    p.Velocity = beamNorm * 15.0f;\n"
+        SlangSource: "\n    float t = Hash1D(particleId * 17u + 5u);\n    float3 beamDir = u_BeamEnd - u_BeamStart;\n    float beamLen = length(beamDir);\n    float3 beamNorm = (beamLen > 1e-4f) ? (beamDir / beamLen) : float3(0, 0, 1);\n    float3 upRef = (abs(beamNorm.y) > 0.9f) ? float3(1, 0, 0) : float3(0, 1, 0);\n    float3 perpU = normalize(cross(beamNorm, upRef));\n    float3 perpV = cross(beamNorm, perpU);\n\n    float envelope = sin(t * 3.14159265f);\n    float seedX = Hash1D(particleId * 31u + 7u) * 6.28318f;\n    float seedY = Hash1D(particleId * 47u + 13u) * 6.28318f;\n    float jx = sin(t * u_JitterFreq + seedX);\n    float jy = cos(t * u_JitterFreq * 1.37f + seedY);\n\n    p.Position = lerp(u_BeamStart, u_BeamEnd, t) + (perpU * jx + perpV * jy) * (u_JitterStrength * envelope);\n    p.Velocity = beamNorm * 15.0f;\n"
         Parameters:
           - Name: BeamStart
             Type: 2
@@ -328,7 +328,7 @@ Emitters:
             Min: -50
             Max: 50
             Step: 0.100000001
-            Tooltip: 光束发射起点 (Start)
+            Tooltip: (Start)
             IsExposed: false
             ExposedName: ""
           - Name: BeamEnd
@@ -359,7 +359,7 @@ Emitters:
             Min: -50
             Max: 50
             Step: 0.100000001
-            Tooltip: 光束击中终点 (Target)
+            Tooltip: (Target)
             IsExposed: false
             ExposedName: ""
           - Name: JitterStrength
@@ -390,7 +390,7 @@ Emitters:
             Min: 0
             Max: 5
             Step: 0.0500000007
-            Tooltip: 闪电电弧曲折抖动幅度 (m)
+            Tooltip: Arc jitter amplitude (m)
             IsExposed: false
             ExposedName: ""
           - Name: JitterFreq
@@ -421,12 +421,12 @@ Emitters:
             Min: 1
             Max: 100
             Step: 1
-            Tooltip: 电弧折线频率
+            Tooltip: Arc polyline frequency
             IsExposed: false
             ExposedName: ""
       - Id: mod.update.color_over_life
-        Name: 色彩淡入淡出 (Color Over Life)
-        Description: 基于粒子存活进度进行色彩与透明度渐变过渡
+        Name: Color Over Life
+        Description: Gradient color and opacity over particle lifetime
         Stage: Update
         Enabled: true
         IsCustom: false
@@ -460,7 +460,7 @@ Emitters:
             Min: 0
             Max: 1
             Step: 0.00999999978
-            Tooltip: 初始出生颜色 (RGBA)
+            Tooltip: (RGBA)
             IsExposed: false
             ExposedName: ""
           - Name: ColorEnd
@@ -491,16 +491,16 @@ Emitters:
             Min: 0
             Max: 1
             Step: 0.00999999978
-            Tooltip: 终止消亡颜色 (RGBA)
+            Tooltip: (RGBA)
             IsExposed: false
             ExposedName: ""
       - Id: mod.update.solve_velocity
-        Name: "物理积分与生命周期 (Solve Velocity & Life)"
-        Description: 欧拉物理速度积分更新位置，递减生命周期并计算归一化时间
+        Name: "Solve Velocity & Life"
+        Description: Integrate velocity with Euler steps, decrement lifetime, and compute normalized age
         Stage: Update
         Enabled: true
         IsCustom: false
-        SlangSource: "\n    // [Module: SolveVelocity] 物理欧拉积分与消亡\n    p.Position += p.Velocity * dt;\n    p.Life -= dt;\n    if (u_SpeedDamping > 0.001f)\n        p.Velocity *= max(0.0f, 1.0f - u_SpeedDamping * dt);\n"
+        SlangSource: "\n    p.Position += p.Velocity * dt;\n    p.Life -= dt;\n    if (u_SpeedDamping > 0.001f)\n        p.Velocity *= max(0.0f, 1.0f - u_SpeedDamping * dt);\n"
         Parameters:
           - Name: SpeedDamping
             Type: 0
@@ -530,16 +530,16 @@ Emitters:
             Min: 0
             Max: 5
             Step: 0.0500000007
-            Tooltip: 物理速度阻尼
+            Tooltip: Velocity damping
             IsExposed: false
             ExposedName: ""
       - Id: mod.render.sprite
-        Name: 精灵渲染器 (Sprite Renderer)
-        Description: 配置图元混合模式 (加法/半透)、自发光强度与面片朝向 (相机对齐/水平地面)
+        Name: Sprite Renderer
+        Description: Configure blend mode (additive/alpha), emissive intensity, and billboard orientation (camera/ground)
         Stage: Render
         Enabled: true
         IsCustom: false
-        SlangSource: "\n    // [Module: SpriteRenderer]\n    // 驱动 GPU 混合模式与几何着色器面片顶点朝向生成\n"
+        SlangSource: "\n    // [Module: SpriteRenderer]\n"
         Parameters:
           - Name: BlendMode
             Type: 0
@@ -569,7 +569,7 @@ Emitters:
             Min: 0
             Max: 1
             Step: 1
-            Tooltip: 混合模式 (0=半透 AlphaBlend, 1=加法 Additive)
+            Tooltip: Blend mode (0 = AlphaBlend, 1 = Additive)
             IsExposed: false
             ExposedName: ""
           - Name: FacingMode
@@ -600,7 +600,7 @@ Emitters:
             Min: 0
             Max: 1
             Step: 1
-            Tooltip: 面片朝向 (0=Billboard相机对齐, 1=Horizontal地面水平)
+            Tooltip: Billboard orientation (0 = camera-aligned, 1 = horizontal)
             IsExposed: false
             ExposedName: ""
           - Name: EmissiveBoost
@@ -631,7 +631,7 @@ Emitters:
             Min: 0.100000001
             Max: 20
             Step: 0.100000001
-            Tooltip: HDR 自发光倍率 (促发辉光 Bloom)
+            Tooltip: HDR
             IsExposed: true
             ExposedName: EmissiveBoost
   - Name: PlasmaConduitVortex
@@ -685,12 +685,12 @@ Emitters:
     UseCustomShaderOverride: false
     Modules:
       - Id: mod.emitter.spawn_rate
-        Name: 持续发射 (Spawn Rate)
-        Description: 控制每秒持续发射的粒子数量与最大粒子容量 (火焰/浓烟/喷泉/火花流)
+        Name: Spawn Rate
+        Description: Controls continuous particle emission per second and maximum capacity (fire/smoke/fountain/sparks)
         Stage: Emitter
         Enabled: true
         IsCustom: false
-        SlangSource: "\n    // [Module: SpawnRate]\n    // 由系统发射调度器根据 SpawnRate 与 dt 累积并生成新图元\n"
+        SlangSource: "\n    // [Module: SpawnRate]\n"
         Parameters:
           - Name: SpawnRate
             Type: 0
@@ -720,7 +720,7 @@ Emitters:
             Min: 0
             Max: 20000
             Step: 1
-            Tooltip: 每秒持续发射粒子数 (/s)
+            Tooltip: Particles emitted per second (/s)
             IsExposed: true
             ExposedName: EmissionRate
           - Name: MaxParticles
@@ -751,12 +751,12 @@ Emitters:
             Min: 1
             Max: 100000
             Step: 10
-            Tooltip: 最大粒子容量 (Max Particles)
+            Tooltip: (Max Particles)
             IsExposed: true
             ExposedName: MaxParticles
       - Id: mod.spawn.init_particle
-        Name: 粒子初始化 (Initialize Particle)
-        Description: 设定图元诞生时的基准生命周期、初始尺寸与渐变颜色
+        Name: Initialize Particle
+        Description: Set the base lifetime, initial size, and color gradient at spawn
         Stage: Spawn
         Enabled: true
         IsCustom: false
@@ -790,7 +790,7 @@ Emitters:
             Min: 0.00999999978
             Max: 99999
             Step: 0.100000001
-            Tooltip: 粒子存活基准寿命 (秒)
+            Tooltip: Base particle lifetime (s)
             IsExposed: true
             ExposedName: Lifetime
           - Name: SizeStart
@@ -821,7 +821,7 @@ Emitters:
             Min: 0.00999999978
             Max: 20
             Step: 0.0500000007
-            Tooltip: 诞生初始尺寸
+            Tooltip: Initial size at spawn
             IsExposed: true
             ExposedName: SizeStart
           - Name: SizeEnd
@@ -852,7 +852,7 @@ Emitters:
             Min: 0.00999999978
             Max: 20
             Step: 0.0500000007
-            Tooltip: 消亡终末尺寸
+            Tooltip: Final size at death
             IsExposed: true
             ExposedName: SizeEnd
           - Name: ColorStart
@@ -883,7 +883,7 @@ Emitters:
             Min: 0
             Max: 1
             Step: 0.0500000007
-            Tooltip: 初始 RGBA 颜色
+            Tooltip: RGBA
             IsExposed: false
             ExposedName: ""
           - Name: ColorEnd
@@ -914,16 +914,16 @@ Emitters:
             Min: 0
             Max: 1
             Step: 0.0500000007
-            Tooltip: 消亡 RGBA 颜色
+            Tooltip: RGBA
             IsExposed: false
             ExposedName: ""
       - Id: mod.spawn.beam
-        Name: 等离子电弧光束 (Plasma Lightning Beam)
-        Description: 在起点与终点间沿轴线连续生成贯通等离子光束与高压折线电弧 (激光束/特斯拉电弧)
+        Name: Plasma Lightning Beam
+        Description: Generate a continuous plasma beam and high-voltage arcing between two points (laser/Tesla arc)
         Stage: Spawn
         Enabled: true
         IsCustom: false
-        SlangSource: "\n    // [Module: BeamSpawn] 贯通等离子光束与高压折线电弧\n    float t = Hash1D(particleId * 17u + 5u);\n    float3 beamDir = u_BeamEnd - u_BeamStart;\n    float beamLen = length(beamDir);\n    float3 beamNorm = (beamLen > 1e-4f) ? (beamDir / beamLen) : float3(0, 0, 1);\n    float3 upRef = (abs(beamNorm.y) > 0.9f) ? float3(1, 0, 0) : float3(0, 1, 0);\n    float3 perpU = normalize(cross(beamNorm, upRef));\n    float3 perpV = cross(beamNorm, perpU);\n\n    float envelope = sin(t * 3.14159265f);\n    float seedX = Hash1D(particleId * 31u + 7u) * 6.28318f;\n    float seedY = Hash1D(particleId * 47u + 13u) * 6.28318f;\n    float jx = sin(t * u_JitterFreq + seedX);\n    float jy = cos(t * u_JitterFreq * 1.37f + seedY);\n\n    p.Position = lerp(u_BeamStart, u_BeamEnd, t) + (perpU * jx + perpV * jy) * (u_JitterStrength * envelope);\n    p.Velocity = beamNorm * 15.0f;\n"
+        SlangSource: "\n    float t = Hash1D(particleId * 17u + 5u);\n    float3 beamDir = u_BeamEnd - u_BeamStart;\n    float beamLen = length(beamDir);\n    float3 beamNorm = (beamLen > 1e-4f) ? (beamDir / beamLen) : float3(0, 0, 1);\n    float3 upRef = (abs(beamNorm.y) > 0.9f) ? float3(1, 0, 0) : float3(0, 1, 0);\n    float3 perpU = normalize(cross(beamNorm, upRef));\n    float3 perpV = cross(beamNorm, perpU);\n\n    float envelope = sin(t * 3.14159265f);\n    float seedX = Hash1D(particleId * 31u + 7u) * 6.28318f;\n    float seedY = Hash1D(particleId * 47u + 13u) * 6.28318f;\n    float jx = sin(t * u_JitterFreq + seedX);\n    float jy = cos(t * u_JitterFreq * 1.37f + seedY);\n\n    p.Position = lerp(u_BeamStart, u_BeamEnd, t) + (perpU * jx + perpV * jy) * (u_JitterStrength * envelope);\n    p.Velocity = beamNorm * 15.0f;\n"
         Parameters:
           - Name: BeamStart
             Type: 2
@@ -953,7 +953,7 @@ Emitters:
             Min: -50
             Max: 50
             Step: 0.100000001
-            Tooltip: 光束发射起点 (Start)
+            Tooltip: (Start)
             IsExposed: false
             ExposedName: ""
           - Name: BeamEnd
@@ -984,7 +984,7 @@ Emitters:
             Min: -50
             Max: 50
             Step: 0.100000001
-            Tooltip: 光束击中终点 (Target)
+            Tooltip: (Target)
             IsExposed: false
             ExposedName: ""
           - Name: JitterStrength
@@ -1015,7 +1015,7 @@ Emitters:
             Min: 0
             Max: 5
             Step: 0.0500000007
-            Tooltip: 闪电电弧曲折抖动幅度 (m)
+            Tooltip: Arc jitter amplitude (m)
             IsExposed: false
             ExposedName: ""
           - Name: JitterFreq
@@ -1046,12 +1046,12 @@ Emitters:
             Min: 1
             Max: 100
             Step: 1
-            Tooltip: 电弧折线频率
+            Tooltip: Arc polyline frequency
             IsExposed: false
             ExposedName: ""
       - Id: mod.update.color_over_life
-        Name: 色彩淡入淡出 (Color Over Life)
-        Description: 基于粒子存活进度进行色彩与透明度渐变过渡
+        Name: Color Over Life
+        Description: Gradient color and opacity over particle lifetime
         Stage: Update
         Enabled: true
         IsCustom: false
@@ -1085,7 +1085,7 @@ Emitters:
             Min: 0
             Max: 1
             Step: 0.00999999978
-            Tooltip: 初始出生颜色 (RGBA)
+            Tooltip: (RGBA)
             IsExposed: false
             ExposedName: ""
           - Name: ColorEnd
@@ -1116,16 +1116,16 @@ Emitters:
             Min: 0
             Max: 1
             Step: 0.00999999978
-            Tooltip: 终止消亡颜色 (RGBA)
+            Tooltip: (RGBA)
             IsExposed: false
             ExposedName: ""
       - Id: mod.update.solve_velocity
-        Name: "物理积分与生命周期 (Solve Velocity & Life)"
-        Description: 欧拉物理速度积分更新位置，递减生命周期并计算归一化时间
+        Name: "Solve Velocity & Life"
+        Description: Integrate velocity with Euler steps, decrement lifetime, and compute normalized age
         Stage: Update
         Enabled: true
         IsCustom: false
-        SlangSource: "\n    // [Module: SolveVelocity] 物理欧拉积分与消亡\n    p.Position += p.Velocity * dt;\n    p.Life -= dt;\n    if (u_SpeedDamping > 0.001f)\n        p.Velocity *= max(0.0f, 1.0f - u_SpeedDamping * dt);\n"
+        SlangSource: "\n    p.Position += p.Velocity * dt;\n    p.Life -= dt;\n    if (u_SpeedDamping > 0.001f)\n        p.Velocity *= max(0.0f, 1.0f - u_SpeedDamping * dt);\n"
         Parameters:
           - Name: SpeedDamping
             Type: 0
@@ -1155,16 +1155,16 @@ Emitters:
             Min: 0
             Max: 5
             Step: 0.0500000007
-            Tooltip: 物理速度阻尼
+            Tooltip: Velocity damping
             IsExposed: false
             ExposedName: ""
       - Id: mod.render.sprite
-        Name: 精灵渲染器 (Sprite Renderer)
-        Description: 配置图元混合模式 (加法/半透)、自发光强度与面片朝向 (相机对齐/水平地面)
+        Name: Sprite Renderer
+        Description: Configure blend mode (additive/alpha), emissive intensity, and billboard orientation (camera/ground)
         Stage: Render
         Enabled: true
         IsCustom: false
-        SlangSource: "\n    // [Module: SpriteRenderer]\n    // 驱动 GPU 混合模式与几何着色器面片顶点朝向生成\n"
+        SlangSource: "\n    // [Module: SpriteRenderer]\n"
         Parameters:
           - Name: BlendMode
             Type: 0
@@ -1194,7 +1194,7 @@ Emitters:
             Min: 0
             Max: 1
             Step: 1
-            Tooltip: 混合模式 (0=半透 AlphaBlend, 1=加法 Additive)
+            Tooltip: Blend mode (0 = AlphaBlend, 1 = Additive)
             IsExposed: false
             ExposedName: ""
           - Name: FacingMode
@@ -1225,7 +1225,7 @@ Emitters:
             Min: 0
             Max: 1
             Step: 1
-            Tooltip: 面片朝向 (0=Billboard相机对齐, 1=Horizontal地面水平)
+            Tooltip: Billboard orientation (0 = camera-aligned, 1 = horizontal)
             IsExposed: false
             ExposedName: ""
           - Name: EmissiveBoost
@@ -1256,7 +1256,7 @@ Emitters:
             Min: 0.100000001
             Max: 20
             Step: 0.100000001
-            Tooltip: HDR 自发光倍率 (促发辉光 Bloom)
+            Tooltip: HDR
             IsExposed: true
             ExposedName: EmissiveBoost
   - Name: ResonatorShockRings
@@ -1310,12 +1310,12 @@ Emitters:
     UseCustomShaderOverride: false
     Modules:
       - Id: mod.emitter.spawn_rate
-        Name: 持续发射 (Spawn Rate)
-        Description: 控制每秒持续发射的粒子数量与最大粒子容量 (火焰/浓烟/喷泉/火花流)
+        Name: Spawn Rate
+        Description: Controls continuous particle emission per second and maximum capacity (fire/smoke/fountain/sparks)
         Stage: Emitter
         Enabled: true
         IsCustom: false
-        SlangSource: "\n    // [Module: SpawnRate]\n    // 由系统发射调度器根据 SpawnRate 与 dt 累积并生成新图元\n"
+        SlangSource: "\n    // [Module: SpawnRate]\n"
         Parameters:
           - Name: SpawnRate
             Type: 0
@@ -1345,7 +1345,7 @@ Emitters:
             Min: 0
             Max: 20000
             Step: 1
-            Tooltip: 每秒持续发射粒子数 (/s)
+            Tooltip: Particles emitted per second (/s)
             IsExposed: true
             ExposedName: EmissionRate
           - Name: MaxParticles
@@ -1376,12 +1376,12 @@ Emitters:
             Min: 1
             Max: 100000
             Step: 10
-            Tooltip: 最大粒子容量 (Max Particles)
+            Tooltip: (Max Particles)
             IsExposed: true
             ExposedName: MaxParticles
       - Id: mod.spawn.init_particle
-        Name: 粒子初始化 (Initialize Particle)
-        Description: 设定图元诞生时的基准生命周期、初始尺寸与渐变颜色
+        Name: Initialize Particle
+        Description: Set the base lifetime, initial size, and color gradient at spawn
         Stage: Spawn
         Enabled: true
         IsCustom: false
@@ -1415,7 +1415,7 @@ Emitters:
             Min: 0.00999999978
             Max: 99999
             Step: 0.100000001
-            Tooltip: 粒子存活基准寿命 (秒)
+            Tooltip: Base particle lifetime (s)
             IsExposed: true
             ExposedName: Lifetime
           - Name: SizeStart
@@ -1446,7 +1446,7 @@ Emitters:
             Min: 0.00999999978
             Max: 20
             Step: 0.0500000007
-            Tooltip: 诞生初始尺寸
+            Tooltip: Initial size at spawn
             IsExposed: true
             ExposedName: SizeStart
           - Name: SizeEnd
@@ -1477,7 +1477,7 @@ Emitters:
             Min: 0.00999999978
             Max: 20
             Step: 0.0500000007
-            Tooltip: 消亡终末尺寸
+            Tooltip: Final size at death
             IsExposed: true
             ExposedName: SizeEnd
           - Name: ColorStart
@@ -1508,7 +1508,7 @@ Emitters:
             Min: 0
             Max: 1
             Step: 0.0500000007
-            Tooltip: 初始 RGBA 颜色
+            Tooltip: RGBA
             IsExposed: false
             ExposedName: ""
           - Name: ColorEnd
@@ -1539,16 +1539,16 @@ Emitters:
             Min: 0
             Max: 1
             Step: 0.0500000007
-            Tooltip: 消亡 RGBA 颜色
+            Tooltip: RGBA
             IsExposed: false
             ExposedName: ""
       - Id: mod.spawn.beam
-        Name: 等离子电弧光束 (Plasma Lightning Beam)
-        Description: 在起点与终点间沿轴线连续生成贯通等离子光束与高压折线电弧 (激光束/特斯拉电弧)
+        Name: Plasma Lightning Beam
+        Description: Generate a continuous plasma beam and high-voltage arcing between two points (laser/Tesla arc)
         Stage: Spawn
         Enabled: true
         IsCustom: false
-        SlangSource: "\n    // [Module: BeamSpawn] 贯通等离子光束与高压折线电弧\n    float t = Hash1D(particleId * 17u + 5u);\n    float3 beamDir = u_BeamEnd - u_BeamStart;\n    float beamLen = length(beamDir);\n    float3 beamNorm = (beamLen > 1e-4f) ? (beamDir / beamLen) : float3(0, 0, 1);\n    float3 upRef = (abs(beamNorm.y) > 0.9f) ? float3(1, 0, 0) : float3(0, 1, 0);\n    float3 perpU = normalize(cross(beamNorm, upRef));\n    float3 perpV = cross(beamNorm, perpU);\n\n    float envelope = sin(t * 3.14159265f);\n    float seedX = Hash1D(particleId * 31u + 7u) * 6.28318f;\n    float seedY = Hash1D(particleId * 47u + 13u) * 6.28318f;\n    float jx = sin(t * u_JitterFreq + seedX);\n    float jy = cos(t * u_JitterFreq * 1.37f + seedY);\n\n    p.Position = lerp(u_BeamStart, u_BeamEnd, t) + (perpU * jx + perpV * jy) * (u_JitterStrength * envelope);\n    p.Velocity = beamNorm * 15.0f;\n"
+        SlangSource: "\n    float t = Hash1D(particleId * 17u + 5u);\n    float3 beamDir = u_BeamEnd - u_BeamStart;\n    float beamLen = length(beamDir);\n    float3 beamNorm = (beamLen > 1e-4f) ? (beamDir / beamLen) : float3(0, 0, 1);\n    float3 upRef = (abs(beamNorm.y) > 0.9f) ? float3(1, 0, 0) : float3(0, 1, 0);\n    float3 perpU = normalize(cross(beamNorm, upRef));\n    float3 perpV = cross(beamNorm, perpU);\n\n    float envelope = sin(t * 3.14159265f);\n    float seedX = Hash1D(particleId * 31u + 7u) * 6.28318f;\n    float seedY = Hash1D(particleId * 47u + 13u) * 6.28318f;\n    float jx = sin(t * u_JitterFreq + seedX);\n    float jy = cos(t * u_JitterFreq * 1.37f + seedY);\n\n    p.Position = lerp(u_BeamStart, u_BeamEnd, t) + (perpU * jx + perpV * jy) * (u_JitterStrength * envelope);\n    p.Velocity = beamNorm * 15.0f;\n"
         Parameters:
           - Name: BeamStart
             Type: 2
@@ -1578,7 +1578,7 @@ Emitters:
             Min: -50
             Max: 50
             Step: 0.100000001
-            Tooltip: 光束发射起点 (Start)
+            Tooltip: (Start)
             IsExposed: false
             ExposedName: ""
           - Name: BeamEnd
@@ -1609,7 +1609,7 @@ Emitters:
             Min: -50
             Max: 50
             Step: 0.100000001
-            Tooltip: 光束击中终点 (Target)
+            Tooltip: (Target)
             IsExposed: false
             ExposedName: ""
           - Name: JitterStrength
@@ -1640,7 +1640,7 @@ Emitters:
             Min: 0
             Max: 5
             Step: 0.0500000007
-            Tooltip: 闪电电弧曲折抖动幅度 (m)
+            Tooltip: Arc jitter amplitude (m)
             IsExposed: false
             ExposedName: ""
           - Name: JitterFreq
@@ -1671,12 +1671,12 @@ Emitters:
             Min: 1
             Max: 100
             Step: 1
-            Tooltip: 电弧折线频率
+            Tooltip: Arc polyline frequency
             IsExposed: false
             ExposedName: ""
       - Id: mod.update.scale_over_life
-        Name: 尺寸随寿命缩放 (Scale Over Life)
-        Description: 基于归一化存活进度 (0~1) 控制粒子尺寸膨胀扩散或缩小消亡
+        Name: Scale Over Life
+        Description: Scale particle size over normalized lifetime (0-1) to expand or shrink
         Stage: Update
         Enabled: true
         IsCustom: false
@@ -1710,7 +1710,7 @@ Emitters:
             Min: 0
             Max: 20
             Step: 0.0500000007
-            Tooltip: 初始尺寸乘子
+            Tooltip: Initial size multiplier
             IsExposed: false
             ExposedName: ""
           - Name: EndScale
@@ -1741,12 +1741,12 @@ Emitters:
             Min: 0
             Max: 20
             Step: 0.0500000007
-            Tooltip: 消亡前终止尺寸乘子
+            Tooltip: Final size multiplier
             IsExposed: false
             ExposedName: ""
       - Id: mod.update.color_over_life
-        Name: 色彩淡入淡出 (Color Over Life)
-        Description: 基于粒子存活进度进行色彩与透明度渐变过渡
+        Name: Color Over Life
+        Description: Gradient color and opacity over particle lifetime
         Stage: Update
         Enabled: true
         IsCustom: false
@@ -1780,7 +1780,7 @@ Emitters:
             Min: 0
             Max: 1
             Step: 0.00999999978
-            Tooltip: 初始出生颜色 (RGBA)
+            Tooltip: (RGBA)
             IsExposed: false
             ExposedName: ""
           - Name: ColorEnd
@@ -1811,16 +1811,16 @@ Emitters:
             Min: 0
             Max: 1
             Step: 0.00999999978
-            Tooltip: 终止消亡颜色 (RGBA)
+            Tooltip: (RGBA)
             IsExposed: false
             ExposedName: ""
       - Id: mod.update.solve_velocity
-        Name: "物理积分与生命周期 (Solve Velocity & Life)"
-        Description: 欧拉物理速度积分更新位置，递减生命周期并计算归一化时间
+        Name: "Solve Velocity & Life"
+        Description: Integrate velocity with Euler steps, decrement lifetime, and compute normalized age
         Stage: Update
         Enabled: true
         IsCustom: false
-        SlangSource: "\n    // [Module: SolveVelocity] 物理欧拉积分与消亡\n    p.Position += p.Velocity * dt;\n    p.Life -= dt;\n    if (u_SpeedDamping > 0.001f)\n        p.Velocity *= max(0.0f, 1.0f - u_SpeedDamping * dt);\n"
+        SlangSource: "\n    p.Position += p.Velocity * dt;\n    p.Life -= dt;\n    if (u_SpeedDamping > 0.001f)\n        p.Velocity *= max(0.0f, 1.0f - u_SpeedDamping * dt);\n"
         Parameters:
           - Name: SpeedDamping
             Type: 0
@@ -1850,16 +1850,16 @@ Emitters:
             Min: 0
             Max: 5
             Step: 0.0500000007
-            Tooltip: 物理速度阻尼
+            Tooltip: Velocity damping
             IsExposed: false
             ExposedName: ""
       - Id: mod.render.sprite
-        Name: 精灵渲染器 (Sprite Renderer)
-        Description: 配置图元混合模式 (加法/半透)、自发光强度与面片朝向 (相机对齐/水平地面)
+        Name: Sprite Renderer
+        Description: Configure blend mode (additive/alpha), emissive intensity, and billboard orientation (camera/ground)
         Stage: Render
         Enabled: true
         IsCustom: false
-        SlangSource: "\n    // [Module: SpriteRenderer]\n    // 驱动 GPU 混合模式与几何着色器面片顶点朝向生成\n"
+        SlangSource: "\n    // [Module: SpriteRenderer]\n"
         Parameters:
           - Name: BlendMode
             Type: 0
@@ -1889,7 +1889,7 @@ Emitters:
             Min: 0
             Max: 1
             Step: 1
-            Tooltip: 混合模式 (0=半透 AlphaBlend, 1=加法 Additive)
+            Tooltip: Blend mode (0 = AlphaBlend, 1 = Additive)
             IsExposed: false
             ExposedName: ""
           - Name: FacingMode
@@ -1920,7 +1920,7 @@ Emitters:
             Min: 0
             Max: 1
             Step: 1
-            Tooltip: 面片朝向 (0=Billboard相机对齐, 1=Horizontal地面水平)
+            Tooltip: Billboard orientation (0 = camera-aligned, 1 = horizontal)
             IsExposed: false
             ExposedName: ""
           - Name: EmissiveBoost
@@ -1951,7 +1951,7 @@ Emitters:
             Min: 0.100000001
             Max: 20
             Step: 0.100000001
-            Tooltip: HDR 自发光倍率 (促发辉光 Bloom)
+            Tooltip: HDR
             IsExposed: true
             ExposedName: EmissiveBoost
   - Name: MegaCannonMuzzleFlare
@@ -2008,12 +2008,12 @@ Emitters:
     UseCustomShaderOverride: false
     Modules:
       - Id: mod.emitter.spawn_burst
-        Name: 瞬态爆发/单体 (Spawn Burst)
-        Description: 在指定时间瞬间爆发生成固定数量图元 (Count=1 用于法阵/护盾/光环，零发射流开销)
+        Name: Spawn Burst
+        Description: Burst a fixed number of particles at a specific time (Count=1 for sigils/shields/rings with no emission overhead)
         Stage: Emitter
         Enabled: true
         IsCustom: false
-        SlangSource: "\n    // [Module: SpawnBurst]\n    // 在指定时间瞬间生成指定数量的粒子或单体网格图元\n"
+        SlangSource: "\n    // [Module: SpawnBurst]\n"
         Parameters:
           - Name: SpawnCount
             Type: 0
@@ -2043,7 +2043,7 @@ Emitters:
             Min: 1
             Max: 10000
             Step: 1
-            Tooltip: 瞬时生成图元数量 (1 为单体法阵/护盾)
+            Tooltip: Burst particle count (1 for a single sigil/shield)
             IsExposed: true
             ExposedName: BurstCount
           - Name: SpawnTime
@@ -2074,7 +2074,7 @@ Emitters:
             Min: 0
             Max: 99999
             Step: 0.100000001
-            Tooltip: 爆发触发时间 (秒)
+            Tooltip: Burst trigger time (s)
             IsExposed: false
             ExposedName: ""
           - Name: MaxParticles
@@ -2105,12 +2105,12 @@ Emitters:
             Min: 1
             Max: 100000
             Step: 10
-            Tooltip: 最大粒子容量 (Max Particles)
+            Tooltip: (Max Particles)
             IsExposed: true
             ExposedName: MaxParticles
       - Id: mod.spawn.init_particle
-        Name: 粒子初始化 (Initialize Particle)
-        Description: 设定图元诞生时的基准生命周期、初始尺寸与渐变颜色
+        Name: Initialize Particle
+        Description: Set the base lifetime, initial size, and color gradient at spawn
         Stage: Spawn
         Enabled: true
         IsCustom: false
@@ -2144,7 +2144,7 @@ Emitters:
             Min: 0.00999999978
             Max: 99999
             Step: 0.100000001
-            Tooltip: 粒子存活基准寿命 (秒)
+            Tooltip: Base particle lifetime (s)
             IsExposed: true
             ExposedName: Lifetime
           - Name: SizeStart
@@ -2175,7 +2175,7 @@ Emitters:
             Min: 0.00999999978
             Max: 20
             Step: 0.0500000007
-            Tooltip: 诞生初始尺寸
+            Tooltip: Initial size at spawn
             IsExposed: true
             ExposedName: SizeStart
           - Name: SizeEnd
@@ -2206,7 +2206,7 @@ Emitters:
             Min: 0.00999999978
             Max: 20
             Step: 0.0500000007
-            Tooltip: 消亡终末尺寸
+            Tooltip: Final size at death
             IsExposed: true
             ExposedName: SizeEnd
           - Name: ColorStart
@@ -2237,7 +2237,7 @@ Emitters:
             Min: 0
             Max: 1
             Step: 0.0500000007
-            Tooltip: 初始 RGBA 颜色
+            Tooltip: RGBA
             IsExposed: false
             ExposedName: ""
           - Name: ColorEnd
@@ -2268,12 +2268,12 @@ Emitters:
             Min: 0
             Max: 1
             Step: 0.0500000007
-            Tooltip: 消亡 RGBA 颜色
+            Tooltip: RGBA
             IsExposed: false
             ExposedName: ""
       - Id: mod.spawn.point
-        Name: 单点发射 (Point Spawn)
-        Description: 从单一原点向指定方向发射粒子
+        Name: Point Spawn
+        Description: Emit particles from a single origin in a specified direction
         Stage: Spawn
         Enabled: true
         IsCustom: false
@@ -2307,12 +2307,12 @@ Emitters:
             Min: 0
             Max: 50
             Step: 0.200000003
-            Tooltip: 发射速度
+            Tooltip: Emission speed
             IsExposed: false
             ExposedName: ""
       - Id: mod.update.color_over_life
-        Name: 色彩淡入淡出 (Color Over Life)
-        Description: 基于粒子存活进度进行色彩与透明度渐变过渡
+        Name: Color Over Life
+        Description: Gradient color and opacity over particle lifetime
         Stage: Update
         Enabled: true
         IsCustom: false
@@ -2346,7 +2346,7 @@ Emitters:
             Min: 0
             Max: 1
             Step: 0.00999999978
-            Tooltip: 初始出生颜色 (RGBA)
+            Tooltip: (RGBA)
             IsExposed: false
             ExposedName: ""
           - Name: ColorEnd
@@ -2377,16 +2377,16 @@ Emitters:
             Min: 0
             Max: 1
             Step: 0.00999999978
-            Tooltip: 终止消亡颜色 (RGBA)
+            Tooltip: (RGBA)
             IsExposed: false
             ExposedName: ""
       - Id: mod.update.solve_velocity
-        Name: "物理积分与生命周期 (Solve Velocity & Life)"
-        Description: 欧拉物理速度积分更新位置，递减生命周期并计算归一化时间
+        Name: "Solve Velocity & Life"
+        Description: Integrate velocity with Euler steps, decrement lifetime, and compute normalized age
         Stage: Update
         Enabled: true
         IsCustom: false
-        SlangSource: "\n    // [Module: SolveVelocity] 物理欧拉积分与消亡\n    p.Position += p.Velocity * dt;\n    p.Life -= dt;\n    if (u_SpeedDamping > 0.001f)\n        p.Velocity *= max(0.0f, 1.0f - u_SpeedDamping * dt);\n"
+        SlangSource: "\n    p.Position += p.Velocity * dt;\n    p.Life -= dt;\n    if (u_SpeedDamping > 0.001f)\n        p.Velocity *= max(0.0f, 1.0f - u_SpeedDamping * dt);\n"
         Parameters:
           - Name: SpeedDamping
             Type: 0
@@ -2416,16 +2416,16 @@ Emitters:
             Min: 0
             Max: 5
             Step: 0.0500000007
-            Tooltip: 物理速度阻尼
+            Tooltip: Velocity damping
             IsExposed: false
             ExposedName: ""
       - Id: mod.render.sprite
-        Name: 精灵渲染器 (Sprite Renderer)
-        Description: 配置图元混合模式 (加法/半透)、自发光强度与面片朝向 (相机对齐/水平地面)
+        Name: Sprite Renderer
+        Description: Configure blend mode (additive/alpha), emissive intensity, and billboard orientation (camera/ground)
         Stage: Render
         Enabled: true
         IsCustom: false
-        SlangSource: "\n    // [Module: SpriteRenderer]\n    // 驱动 GPU 混合模式与几何着色器面片顶点朝向生成\n"
+        SlangSource: "\n    // [Module: SpriteRenderer]\n"
         Parameters:
           - Name: BlendMode
             Type: 0
@@ -2455,7 +2455,7 @@ Emitters:
             Min: 0
             Max: 1
             Step: 1
-            Tooltip: 混合模式 (0=半透 AlphaBlend, 1=加法 Additive)
+            Tooltip: Blend mode (0 = AlphaBlend, 1 = Additive)
             IsExposed: false
             ExposedName: ""
           - Name: FacingMode
@@ -2486,7 +2486,7 @@ Emitters:
             Min: 0
             Max: 1
             Step: 1
-            Tooltip: 面片朝向 (0=Billboard相机对齐, 1=Horizontal地面水平)
+            Tooltip: Billboard orientation (0 = camera-aligned, 1 = horizontal)
             IsExposed: false
             ExposedName: ""
           - Name: EmissiveBoost
@@ -2517,7 +2517,7 @@ Emitters:
             Min: 0.100000001
             Max: 20
             Step: 0.100000001
-            Tooltip: HDR 自发光倍率 (促发辉光 Bloom)
+            Tooltip: HDR
             IsExposed: true
             ExposedName: EmissiveBoost
   - Name: MuzzlePlasmaDischarge
@@ -2571,12 +2571,12 @@ Emitters:
     UseCustomShaderOverride: false
     Modules:
       - Id: mod.emitter.spawn_rate
-        Name: 持续发射 (Spawn Rate)
-        Description: 控制每秒持续发射的粒子数量与最大粒子容量 (火焰/浓烟/喷泉/火花流)
+        Name: Spawn Rate
+        Description: Controls continuous particle emission per second and maximum capacity (fire/smoke/fountain/sparks)
         Stage: Emitter
         Enabled: true
         IsCustom: false
-        SlangSource: "\n    // [Module: SpawnRate]\n    // 由系统发射调度器根据 SpawnRate 与 dt 累积并生成新图元\n"
+        SlangSource: "\n    // [Module: SpawnRate]\n"
         Parameters:
           - Name: SpawnRate
             Type: 0
@@ -2606,7 +2606,7 @@ Emitters:
             Min: 0
             Max: 20000
             Step: 1
-            Tooltip: 每秒持续发射粒子数 (/s)
+            Tooltip: Particles emitted per second (/s)
             IsExposed: true
             ExposedName: EmissionRate
           - Name: MaxParticles
@@ -2637,12 +2637,12 @@ Emitters:
             Min: 1
             Max: 100000
             Step: 10
-            Tooltip: 最大粒子容量 (Max Particles)
+            Tooltip: (Max Particles)
             IsExposed: true
             ExposedName: MaxParticles
       - Id: mod.spawn.init_particle
-        Name: 粒子初始化 (Initialize Particle)
-        Description: 设定图元诞生时的基准生命周期、初始尺寸与渐变颜色
+        Name: Initialize Particle
+        Description: Set the base lifetime, initial size, and color gradient at spawn
         Stage: Spawn
         Enabled: true
         IsCustom: false
@@ -2676,7 +2676,7 @@ Emitters:
             Min: 0.00999999978
             Max: 99999
             Step: 0.100000001
-            Tooltip: 粒子存活基准寿命 (秒)
+            Tooltip: Base particle lifetime (s)
             IsExposed: true
             ExposedName: Lifetime
           - Name: SizeStart
@@ -2707,7 +2707,7 @@ Emitters:
             Min: 0.00999999978
             Max: 20
             Step: 0.0500000007
-            Tooltip: 诞生初始尺寸
+            Tooltip: Initial size at spawn
             IsExposed: true
             ExposedName: SizeStart
           - Name: SizeEnd
@@ -2738,7 +2738,7 @@ Emitters:
             Min: 0.00999999978
             Max: 20
             Step: 0.0500000007
-            Tooltip: 消亡终末尺寸
+            Tooltip: Final size at death
             IsExposed: true
             ExposedName: SizeEnd
           - Name: ColorStart
@@ -2769,7 +2769,7 @@ Emitters:
             Min: 0
             Max: 1
             Step: 0.0500000007
-            Tooltip: 初始 RGBA 颜色
+            Tooltip: RGBA
             IsExposed: false
             ExposedName: ""
           - Name: ColorEnd
@@ -2800,16 +2800,16 @@ Emitters:
             Min: 0
             Max: 1
             Step: 0.0500000007
-            Tooltip: 消亡 RGBA 颜色
+            Tooltip: RGBA
             IsExposed: false
             ExposedName: ""
       - Id: mod.spawn.cone
-        Name: 圆锥发射 (Cone Spawn)
-        Description: 按圆锥顶角与底面半径空间分布发射粒子并赋予初始初速度
+        Name: Cone Spawn
+        Description: Emit particles within a cone defined by apex angle and base radius, with an initial velocity
         Stage: Spawn
         Enabled: true
         IsCustom: false
-        SlangSource: "\n    // [Module: ConeSpawn] 圆锥发射空间分布算法\n    float angleRad = radians(u_ConeAngle);\n    float u = Hash1D(particleId * 3 + 1);\n    float v = Hash1D(particleId * 3 + 2);\n    float phi = 6.2831853f * u;\n    float sinTheta = sin(angleRad) * sqrt(v);\n    float cosTheta = sqrt(max(0.0f, 1.0f - sinTheta * sinTheta));\n    float3 localDir = float3(sinTheta * cos(phi), cosTheta, sinTheta * sin(phi));\n    \n    float diskR = u_ConeRadius * sqrt(Hash1D(particleId * 3 + 0));\n    float diskPhi = 6.2831853f * Hash1D(particleId * 3 + 7);\n    p.Position = float3(diskR * cos(diskPhi), 0.0f, diskR * sin(diskPhi));\n    \n    float speed = u_InitialSpeed + (Hash1D(particleId * 7 + 3) * 2.0f - 1.0f) * u_SpeedVariance;\n    p.Velocity = localDir * speed;\n"
+        SlangSource: "\n    float angleRad = radians(u_ConeAngle);\n    float u = Hash1D(particleId * 3 + 1);\n    float v = Hash1D(particleId * 3 + 2);\n    float phi = 6.2831853f * u;\n    float sinTheta = sin(angleRad) * sqrt(v);\n    float cosTheta = sqrt(max(0.0f, 1.0f - sinTheta * sinTheta));\n    float3 localDir = float3(sinTheta * cos(phi), cosTheta, sinTheta * sin(phi));\n    \n    float diskR = u_ConeRadius * sqrt(Hash1D(particleId * 3 + 0));\n    float diskPhi = 6.2831853f * Hash1D(particleId * 3 + 7);\n    p.Position = float3(diskR * cos(diskPhi), 0.0f, diskR * sin(diskPhi));\n    \n    float speed = u_InitialSpeed + (Hash1D(particleId * 7 + 3) * 2.0f - 1.0f) * u_SpeedVariance;\n    p.Velocity = localDir * speed;\n"
         Parameters:
           - Name: ConeAngle
             Type: 0
@@ -2839,7 +2839,7 @@ Emitters:
             Min: 0
             Max: 90
             Step: 1
-            Tooltip: 圆锥半角 (度)
+            Tooltip: Cone half-angle (deg)
             IsExposed: false
             ExposedName: ""
           - Name: ConeRadius
@@ -2870,7 +2870,7 @@ Emitters:
             Min: 0
             Max: 10
             Step: 0.0500000007
-            Tooltip: 底部圆盘半径 (米)
+            Tooltip: Base disc radius (m)
             IsExposed: false
             ExposedName: ""
           - Name: InitialSpeed
@@ -2901,7 +2901,7 @@ Emitters:
             Min: 0
             Max: 50
             Step: 0.200000003
-            Tooltip: 发射初始基准速率 (m/s)
+            Tooltip: Base emission speed (m/s)
             IsExposed: false
             ExposedName: ""
           - Name: SpeedVariance
@@ -2932,12 +2932,12 @@ Emitters:
             Min: 0
             Max: 20
             Step: 0.100000001
-            Tooltip: 发射速度随机扰动范围
+            Tooltip: Emission speed randomization
             IsExposed: false
             ExposedName: ""
       - Id: mod.update.gravity
-        Name: 重力场 (Gravity Force)
-        Description: 对粒子施加恒定三维重力加速度向量
+        Name: Gravity Force
+        Description: Apply a constant 3D gravity acceleration vector to particles
         Stage: Update
         Enabled: true
         IsCustom: false
@@ -2971,12 +2971,12 @@ Emitters:
             Min: -50
             Max: 50
             Step: 0.200000003
-            Tooltip: 三维重力向量 [Gx, Gy, Gz]
+            Tooltip: "[Gx, Gy, Gz]"
             IsExposed: false
             ExposedName: ""
       - Id: mod.update.drag
-        Name: 空气阻力 (Air Drag)
-        Description: 模拟流体介质空气阻尼，阻碍粒子高速运动
+        Name: Air Drag
+        Description: Simulate air drag in a fluid medium, resisting high-speed motion
         Stage: Update
         Enabled: true
         IsCustom: false
@@ -3010,12 +3010,12 @@ Emitters:
             Min: 0
             Max: 10
             Step: 0.0500000007
-            Tooltip: 空气阻尼系数
+            Tooltip: Air drag coefficient
             IsExposed: false
             ExposedName: ""
       - Id: mod.update.scale_over_life
-        Name: 尺寸随寿命缩放 (Scale Over Life)
-        Description: 基于归一化存活进度 (0~1) 控制粒子尺寸膨胀扩散或缩小消亡
+        Name: Scale Over Life
+        Description: Scale particle size over normalized lifetime (0-1) to expand or shrink
         Stage: Update
         Enabled: true
         IsCustom: false
@@ -3049,7 +3049,7 @@ Emitters:
             Min: 0
             Max: 20
             Step: 0.0500000007
-            Tooltip: 初始尺寸乘子
+            Tooltip: Initial size multiplier
             IsExposed: false
             ExposedName: ""
           - Name: EndScale
@@ -3080,12 +3080,12 @@ Emitters:
             Min: 0
             Max: 20
             Step: 0.0500000007
-            Tooltip: 消亡前终止尺寸乘子
+            Tooltip: Final size multiplier
             IsExposed: false
             ExposedName: ""
       - Id: mod.update.color_over_life
-        Name: 色彩淡入淡出 (Color Over Life)
-        Description: 基于粒子存活进度进行色彩与透明度渐变过渡
+        Name: Color Over Life
+        Description: Gradient color and opacity over particle lifetime
         Stage: Update
         Enabled: true
         IsCustom: false
@@ -3119,7 +3119,7 @@ Emitters:
             Min: 0
             Max: 1
             Step: 0.00999999978
-            Tooltip: 初始出生颜色 (RGBA)
+            Tooltip: (RGBA)
             IsExposed: false
             ExposedName: ""
           - Name: ColorEnd
@@ -3150,16 +3150,16 @@ Emitters:
             Min: 0
             Max: 1
             Step: 0.00999999978
-            Tooltip: 终止消亡颜色 (RGBA)
+            Tooltip: (RGBA)
             IsExposed: false
             ExposedName: ""
       - Id: mod.update.solve_velocity
-        Name: "物理积分与生命周期 (Solve Velocity & Life)"
-        Description: 欧拉物理速度积分更新位置，递减生命周期并计算归一化时间
+        Name: "Solve Velocity & Life"
+        Description: Integrate velocity with Euler steps, decrement lifetime, and compute normalized age
         Stage: Update
         Enabled: true
         IsCustom: false
-        SlangSource: "\n    // [Module: SolveVelocity] 物理欧拉积分与消亡\n    p.Position += p.Velocity * dt;\n    p.Life -= dt;\n    if (u_SpeedDamping > 0.001f)\n        p.Velocity *= max(0.0f, 1.0f - u_SpeedDamping * dt);\n"
+        SlangSource: "\n    p.Position += p.Velocity * dt;\n    p.Life -= dt;\n    if (u_SpeedDamping > 0.001f)\n        p.Velocity *= max(0.0f, 1.0f - u_SpeedDamping * dt);\n"
         Parameters:
           - Name: SpeedDamping
             Type: 0
@@ -3189,16 +3189,16 @@ Emitters:
             Min: 0
             Max: 5
             Step: 0.0500000007
-            Tooltip: 物理速度阻尼
+            Tooltip: Velocity damping
             IsExposed: false
             ExposedName: ""
       - Id: mod.render.sprite
-        Name: 精灵渲染器 (Sprite Renderer)
-        Description: 配置图元混合模式 (加法/半透)、自发光强度与面片朝向 (相机对齐/水平地面)
+        Name: Sprite Renderer
+        Description: Configure blend mode (additive/alpha), emissive intensity, and billboard orientation (camera/ground)
         Stage: Render
         Enabled: true
         IsCustom: false
-        SlangSource: "\n    // [Module: SpriteRenderer]\n    // 驱动 GPU 混合模式与几何着色器面片顶点朝向生成\n"
+        SlangSource: "\n    // [Module: SpriteRenderer]\n"
         Parameters:
           - Name: BlendMode
             Type: 0
@@ -3228,7 +3228,7 @@ Emitters:
             Min: 0
             Max: 1
             Step: 1
-            Tooltip: 混合模式 (0=半透 AlphaBlend, 1=加法 Additive)
+            Tooltip: Blend mode (0 = AlphaBlend, 1 = Additive)
             IsExposed: false
             ExposedName: ""
           - Name: FacingMode
@@ -3259,7 +3259,7 @@ Emitters:
             Min: 0
             Max: 1
             Step: 1
-            Tooltip: 面片朝向 (0=Billboard相机对齐, 1=Horizontal地面水平)
+            Tooltip: Billboard orientation (0 = camera-aligned, 1 = horizontal)
             IsExposed: false
             ExposedName: ""
           - Name: EmissiveBoost
@@ -3290,7 +3290,7 @@ Emitters:
             Min: 0.100000001
             Max: 20
             Step: 0.100000001
-            Tooltip: HDR 自发光倍率 (促发辉光 Bloom)
+            Tooltip: HDR
             IsExposed: true
             ExposedName: EmissiveBoost
   - Name: TargetThermalExplosion
@@ -3344,12 +3344,12 @@ Emitters:
     UseCustomShaderOverride: false
     Modules:
       - Id: mod.emitter.spawn_rate
-        Name: 持续发射 (Spawn Rate)
-        Description: 控制每秒持续发射的粒子数量与最大粒子容量 (火焰/浓烟/喷泉/火花流)
+        Name: Spawn Rate
+        Description: Controls continuous particle emission per second and maximum capacity (fire/smoke/fountain/sparks)
         Stage: Emitter
         Enabled: true
         IsCustom: false
-        SlangSource: "\n    // [Module: SpawnRate]\n    // 由系统发射调度器根据 SpawnRate 与 dt 累积并生成新图元\n"
+        SlangSource: "\n    // [Module: SpawnRate]\n"
         Parameters:
           - Name: SpawnRate
             Type: 0
@@ -3379,7 +3379,7 @@ Emitters:
             Min: 0
             Max: 20000
             Step: 1
-            Tooltip: 每秒持续发射粒子数 (/s)
+            Tooltip: Particles emitted per second (/s)
             IsExposed: true
             ExposedName: EmissionRate
           - Name: MaxParticles
@@ -3410,12 +3410,12 @@ Emitters:
             Min: 1
             Max: 100000
             Step: 10
-            Tooltip: 最大粒子容量 (Max Particles)
+            Tooltip: (Max Particles)
             IsExposed: true
             ExposedName: MaxParticles
       - Id: mod.spawn.init_particle
-        Name: 粒子初始化 (Initialize Particle)
-        Description: 设定图元诞生时的基准生命周期、初始尺寸与渐变颜色
+        Name: Initialize Particle
+        Description: Set the base lifetime, initial size, and color gradient at spawn
         Stage: Spawn
         Enabled: true
         IsCustom: false
@@ -3449,7 +3449,7 @@ Emitters:
             Min: 0.00999999978
             Max: 99999
             Step: 0.100000001
-            Tooltip: 粒子存活基准寿命 (秒)
+            Tooltip: Base particle lifetime (s)
             IsExposed: true
             ExposedName: Lifetime
           - Name: SizeStart
@@ -3480,7 +3480,7 @@ Emitters:
             Min: 0.00999999978
             Max: 20
             Step: 0.0500000007
-            Tooltip: 诞生初始尺寸
+            Tooltip: Initial size at spawn
             IsExposed: true
             ExposedName: SizeStart
           - Name: SizeEnd
@@ -3511,7 +3511,7 @@ Emitters:
             Min: 0.00999999978
             Max: 20
             Step: 0.0500000007
-            Tooltip: 消亡终末尺寸
+            Tooltip: Final size at death
             IsExposed: true
             ExposedName: SizeEnd
           - Name: ColorStart
@@ -3542,7 +3542,7 @@ Emitters:
             Min: 0
             Max: 1
             Step: 0.0500000007
-            Tooltip: 初始 RGBA 颜色
+            Tooltip: RGBA
             IsExposed: false
             ExposedName: ""
           - Name: ColorEnd
@@ -3573,16 +3573,16 @@ Emitters:
             Min: 0
             Max: 1
             Step: 0.0500000007
-            Tooltip: 消亡 RGBA 颜色
+            Tooltip: RGBA
             IsExposed: false
             ExposedName: ""
       - Id: mod.spawn.beam
-        Name: 等离子电弧光束 (Plasma Lightning Beam)
-        Description: 在起点与终点间沿轴线连续生成贯通等离子光束与高压折线电弧 (激光束/特斯拉电弧)
+        Name: Plasma Lightning Beam
+        Description: Generate a continuous plasma beam and high-voltage arcing between two points (laser/Tesla arc)
         Stage: Spawn
         Enabled: true
         IsCustom: false
-        SlangSource: "\n    // [Module: BeamSpawn] 贯通等离子光束与高压折线电弧\n    float t = Hash1D(particleId * 17u + 5u);\n    float3 beamDir = u_BeamEnd - u_BeamStart;\n    float beamLen = length(beamDir);\n    float3 beamNorm = (beamLen > 1e-4f) ? (beamDir / beamLen) : float3(0, 0, 1);\n    float3 upRef = (abs(beamNorm.y) > 0.9f) ? float3(1, 0, 0) : float3(0, 1, 0);\n    float3 perpU = normalize(cross(beamNorm, upRef));\n    float3 perpV = cross(beamNorm, perpU);\n\n    float envelope = sin(t * 3.14159265f);\n    float seedX = Hash1D(particleId * 31u + 7u) * 6.28318f;\n    float seedY = Hash1D(particleId * 47u + 13u) * 6.28318f;\n    float jx = sin(t * u_JitterFreq + seedX);\n    float jy = cos(t * u_JitterFreq * 1.37f + seedY);\n\n    p.Position = lerp(u_BeamStart, u_BeamEnd, t) + (perpU * jx + perpV * jy) * (u_JitterStrength * envelope);\n    p.Velocity = beamNorm * 15.0f;\n"
+        SlangSource: "\n    float t = Hash1D(particleId * 17u + 5u);\n    float3 beamDir = u_BeamEnd - u_BeamStart;\n    float beamLen = length(beamDir);\n    float3 beamNorm = (beamLen > 1e-4f) ? (beamDir / beamLen) : float3(0, 0, 1);\n    float3 upRef = (abs(beamNorm.y) > 0.9f) ? float3(1, 0, 0) : float3(0, 1, 0);\n    float3 perpU = normalize(cross(beamNorm, upRef));\n    float3 perpV = cross(beamNorm, perpU);\n\n    float envelope = sin(t * 3.14159265f);\n    float seedX = Hash1D(particleId * 31u + 7u) * 6.28318f;\n    float seedY = Hash1D(particleId * 47u + 13u) * 6.28318f;\n    float jx = sin(t * u_JitterFreq + seedX);\n    float jy = cos(t * u_JitterFreq * 1.37f + seedY);\n\n    p.Position = lerp(u_BeamStart, u_BeamEnd, t) + (perpU * jx + perpV * jy) * (u_JitterStrength * envelope);\n    p.Velocity = beamNorm * 15.0f;\n"
         Parameters:
           - Name: BeamStart
             Type: 2
@@ -3612,7 +3612,7 @@ Emitters:
             Min: -50
             Max: 50
             Step: 0.100000001
-            Tooltip: 光束发射起点 (Start)
+            Tooltip: (Start)
             IsExposed: false
             ExposedName: ""
           - Name: BeamEnd
@@ -3643,7 +3643,7 @@ Emitters:
             Min: -50
             Max: 50
             Step: 0.100000001
-            Tooltip: 光束击中终点 (Target)
+            Tooltip: (Target)
             IsExposed: false
             ExposedName: ""
           - Name: JitterStrength
@@ -3674,7 +3674,7 @@ Emitters:
             Min: 0
             Max: 5
             Step: 0.0500000007
-            Tooltip: 闪电电弧曲折抖动幅度 (m)
+            Tooltip: Arc jitter amplitude (m)
             IsExposed: false
             ExposedName: ""
           - Name: JitterFreq
@@ -3705,12 +3705,12 @@ Emitters:
             Min: 1
             Max: 100
             Step: 1
-            Tooltip: 电弧折线频率
+            Tooltip: Arc polyline frequency
             IsExposed: false
             ExposedName: ""
       - Id: mod.update.scale_over_life
-        Name: 尺寸随寿命缩放 (Scale Over Life)
-        Description: 基于归一化存活进度 (0~1) 控制粒子尺寸膨胀扩散或缩小消亡
+        Name: Scale Over Life
+        Description: Scale particle size over normalized lifetime (0-1) to expand or shrink
         Stage: Update
         Enabled: true
         IsCustom: false
@@ -3744,7 +3744,7 @@ Emitters:
             Min: 0
             Max: 20
             Step: 0.0500000007
-            Tooltip: 初始尺寸乘子
+            Tooltip: Initial size multiplier
             IsExposed: false
             ExposedName: ""
           - Name: EndScale
@@ -3775,12 +3775,12 @@ Emitters:
             Min: 0
             Max: 20
             Step: 0.0500000007
-            Tooltip: 消亡前终止尺寸乘子
+            Tooltip: Final size multiplier
             IsExposed: false
             ExposedName: ""
       - Id: mod.update.color_over_life
-        Name: 色彩淡入淡出 (Color Over Life)
-        Description: 基于粒子存活进度进行色彩与透明度渐变过渡
+        Name: Color Over Life
+        Description: Gradient color and opacity over particle lifetime
         Stage: Update
         Enabled: true
         IsCustom: false
@@ -3814,7 +3814,7 @@ Emitters:
             Min: 0
             Max: 1
             Step: 0.00999999978
-            Tooltip: 初始出生颜色 (RGBA)
+            Tooltip: (RGBA)
             IsExposed: false
             ExposedName: ""
           - Name: ColorEnd
@@ -3845,16 +3845,16 @@ Emitters:
             Min: 0
             Max: 1
             Step: 0.00999999978
-            Tooltip: 终止消亡颜色 (RGBA)
+            Tooltip: (RGBA)
             IsExposed: false
             ExposedName: ""
       - Id: mod.update.solve_velocity
-        Name: "物理积分与生命周期 (Solve Velocity & Life)"
-        Description: 欧拉物理速度积分更新位置，递减生命周期并计算归一化时间
+        Name: "Solve Velocity & Life"
+        Description: Integrate velocity with Euler steps, decrement lifetime, and compute normalized age
         Stage: Update
         Enabled: true
         IsCustom: false
-        SlangSource: "\n    // [Module: SolveVelocity] 物理欧拉积分与消亡\n    p.Position += p.Velocity * dt;\n    p.Life -= dt;\n    if (u_SpeedDamping > 0.001f)\n        p.Velocity *= max(0.0f, 1.0f - u_SpeedDamping * dt);\n"
+        SlangSource: "\n    p.Position += p.Velocity * dt;\n    p.Life -= dt;\n    if (u_SpeedDamping > 0.001f)\n        p.Velocity *= max(0.0f, 1.0f - u_SpeedDamping * dt);\n"
         Parameters:
           - Name: SpeedDamping
             Type: 0
@@ -3884,16 +3884,16 @@ Emitters:
             Min: 0
             Max: 5
             Step: 0.0500000007
-            Tooltip: 物理速度阻尼
+            Tooltip: Velocity damping
             IsExposed: false
             ExposedName: ""
       - Id: mod.render.sprite
-        Name: 精灵渲染器 (Sprite Renderer)
-        Description: 配置图元混合模式 (加法/半透)、自发光强度与面片朝向 (相机对齐/水平地面)
+        Name: Sprite Renderer
+        Description: Configure blend mode (additive/alpha), emissive intensity, and billboard orientation (camera/ground)
         Stage: Render
         Enabled: true
         IsCustom: false
-        SlangSource: "\n    // [Module: SpriteRenderer]\n    // 驱动 GPU 混合模式与几何着色器面片顶点朝向生成\n"
+        SlangSource: "\n    // [Module: SpriteRenderer]\n"
         Parameters:
           - Name: BlendMode
             Type: 0
@@ -3923,7 +3923,7 @@ Emitters:
             Min: 0
             Max: 1
             Step: 1
-            Tooltip: 混合模式 (0=半透 AlphaBlend, 1=加法 Additive)
+            Tooltip: Blend mode (0 = AlphaBlend, 1 = Additive)
             IsExposed: false
             ExposedName: ""
           - Name: FacingMode
@@ -3954,7 +3954,7 @@ Emitters:
             Min: 0
             Max: 1
             Step: 1
-            Tooltip: 面片朝向 (0=Billboard相机对齐, 1=Horizontal地面水平)
+            Tooltip: Billboard orientation (0 = camera-aligned, 1 = horizontal)
             IsExposed: false
             ExposedName: ""
           - Name: EmissiveBoost
@@ -3985,7 +3985,7 @@ Emitters:
             Min: 0.100000001
             Max: 20
             Step: 0.100000001
-            Tooltip: HDR 自发光倍率 (促发辉光 Bloom)
+            Tooltip: HDR
             IsExposed: true
             ExposedName: EmissiveBoost
   - Name: TargetHypervelocitySparks
@@ -4039,12 +4039,12 @@ Emitters:
     UseCustomShaderOverride: false
     Modules:
       - Id: mod.emitter.spawn_rate
-        Name: 持续发射 (Spawn Rate)
-        Description: 控制每秒持续发射的粒子数量与最大粒子容量 (火焰/浓烟/喷泉/火花流)
+        Name: Spawn Rate
+        Description: Controls continuous particle emission per second and maximum capacity (fire/smoke/fountain/sparks)
         Stage: Emitter
         Enabled: true
         IsCustom: false
-        SlangSource: "\n    // [Module: SpawnRate]\n    // 由系统发射调度器根据 SpawnRate 与 dt 累积并生成新图元\n"
+        SlangSource: "\n    // [Module: SpawnRate]\n"
         Parameters:
           - Name: SpawnRate
             Type: 0
@@ -4074,7 +4074,7 @@ Emitters:
             Min: 0
             Max: 20000
             Step: 1
-            Tooltip: 每秒持续发射粒子数 (/s)
+            Tooltip: Particles emitted per second (/s)
             IsExposed: true
             ExposedName: EmissionRate
           - Name: MaxParticles
@@ -4105,12 +4105,12 @@ Emitters:
             Min: 1
             Max: 100000
             Step: 10
-            Tooltip: 最大粒子容量 (Max Particles)
+            Tooltip: (Max Particles)
             IsExposed: true
             ExposedName: MaxParticles
       - Id: mod.spawn.init_particle
-        Name: 粒子初始化 (Initialize Particle)
-        Description: 设定图元诞生时的基准生命周期、初始尺寸与渐变颜色
+        Name: Initialize Particle
+        Description: Set the base lifetime, initial size, and color gradient at spawn
         Stage: Spawn
         Enabled: true
         IsCustom: false
@@ -4144,7 +4144,7 @@ Emitters:
             Min: 0.00999999978
             Max: 99999
             Step: 0.100000001
-            Tooltip: 粒子存活基准寿命 (秒)
+            Tooltip: Base particle lifetime (s)
             IsExposed: true
             ExposedName: Lifetime
           - Name: SizeStart
@@ -4175,7 +4175,7 @@ Emitters:
             Min: 0.00999999978
             Max: 20
             Step: 0.0500000007
-            Tooltip: 诞生初始尺寸
+            Tooltip: Initial size at spawn
             IsExposed: true
             ExposedName: SizeStart
           - Name: SizeEnd
@@ -4206,7 +4206,7 @@ Emitters:
             Min: 0.00999999978
             Max: 20
             Step: 0.0500000007
-            Tooltip: 消亡终末尺寸
+            Tooltip: Final size at death
             IsExposed: true
             ExposedName: SizeEnd
           - Name: ColorStart
@@ -4237,7 +4237,7 @@ Emitters:
             Min: 0
             Max: 1
             Step: 0.0500000007
-            Tooltip: 初始 RGBA 颜色
+            Tooltip: RGBA
             IsExposed: false
             ExposedName: ""
           - Name: ColorEnd
@@ -4268,16 +4268,16 @@ Emitters:
             Min: 0
             Max: 1
             Step: 0.0500000007
-            Tooltip: 消亡 RGBA 颜色
+            Tooltip: RGBA
             IsExposed: false
             ExposedName: ""
       - Id: mod.spawn.beam
-        Name: 等离子电弧光束 (Plasma Lightning Beam)
-        Description: 在起点与终点间沿轴线连续生成贯通等离子光束与高压折线电弧 (激光束/特斯拉电弧)
+        Name: Plasma Lightning Beam
+        Description: Generate a continuous plasma beam and high-voltage arcing between two points (laser/Tesla arc)
         Stage: Spawn
         Enabled: true
         IsCustom: false
-        SlangSource: "\n    // [Module: BeamSpawn] 贯通等离子光束与高压折线电弧\n    float t = Hash1D(particleId * 17u + 5u);\n    float3 beamDir = u_BeamEnd - u_BeamStart;\n    float beamLen = length(beamDir);\n    float3 beamNorm = (beamLen > 1e-4f) ? (beamDir / beamLen) : float3(0, 0, 1);\n    float3 upRef = (abs(beamNorm.y) > 0.9f) ? float3(1, 0, 0) : float3(0, 1, 0);\n    float3 perpU = normalize(cross(beamNorm, upRef));\n    float3 perpV = cross(beamNorm, perpU);\n\n    float envelope = sin(t * 3.14159265f);\n    float seedX = Hash1D(particleId * 31u + 7u) * 6.28318f;\n    float seedY = Hash1D(particleId * 47u + 13u) * 6.28318f;\n    float jx = sin(t * u_JitterFreq + seedX);\n    float jy = cos(t * u_JitterFreq * 1.37f + seedY);\n\n    p.Position = lerp(u_BeamStart, u_BeamEnd, t) + (perpU * jx + perpV * jy) * (u_JitterStrength * envelope);\n    p.Velocity = beamNorm * 15.0f;\n"
+        SlangSource: "\n    float t = Hash1D(particleId * 17u + 5u);\n    float3 beamDir = u_BeamEnd - u_BeamStart;\n    float beamLen = length(beamDir);\n    float3 beamNorm = (beamLen > 1e-4f) ? (beamDir / beamLen) : float3(0, 0, 1);\n    float3 upRef = (abs(beamNorm.y) > 0.9f) ? float3(1, 0, 0) : float3(0, 1, 0);\n    float3 perpU = normalize(cross(beamNorm, upRef));\n    float3 perpV = cross(beamNorm, perpU);\n\n    float envelope = sin(t * 3.14159265f);\n    float seedX = Hash1D(particleId * 31u + 7u) * 6.28318f;\n    float seedY = Hash1D(particleId * 47u + 13u) * 6.28318f;\n    float jx = sin(t * u_JitterFreq + seedX);\n    float jy = cos(t * u_JitterFreq * 1.37f + seedY);\n\n    p.Position = lerp(u_BeamStart, u_BeamEnd, t) + (perpU * jx + perpV * jy) * (u_JitterStrength * envelope);\n    p.Velocity = beamNorm * 15.0f;\n"
         Parameters:
           - Name: BeamStart
             Type: 2
@@ -4307,7 +4307,7 @@ Emitters:
             Min: -50
             Max: 50
             Step: 0.100000001
-            Tooltip: 光束发射起点 (Start)
+            Tooltip: (Start)
             IsExposed: false
             ExposedName: ""
           - Name: BeamEnd
@@ -4338,7 +4338,7 @@ Emitters:
             Min: -50
             Max: 50
             Step: 0.100000001
-            Tooltip: 光束击中终点 (Target)
+            Tooltip: (Target)
             IsExposed: false
             ExposedName: ""
           - Name: JitterStrength
@@ -4369,7 +4369,7 @@ Emitters:
             Min: 0
             Max: 5
             Step: 0.0500000007
-            Tooltip: 闪电电弧曲折抖动幅度 (m)
+            Tooltip: Arc jitter amplitude (m)
             IsExposed: false
             ExposedName: ""
           - Name: JitterFreq
@@ -4400,12 +4400,12 @@ Emitters:
             Min: 1
             Max: 100
             Step: 1
-            Tooltip: 电弧折线频率
+            Tooltip: Arc polyline frequency
             IsExposed: false
             ExposedName: ""
       - Id: mod.update.gravity
-        Name: 重力场 (Gravity Force)
-        Description: 对粒子施加恒定三维重力加速度向量
+        Name: Gravity Force
+        Description: Apply a constant 3D gravity acceleration vector to particles
         Stage: Update
         Enabled: true
         IsCustom: false
@@ -4439,12 +4439,12 @@ Emitters:
             Min: -50
             Max: 50
             Step: 0.200000003
-            Tooltip: 三维重力向量 [Gx, Gy, Gz]
+            Tooltip: "[Gx, Gy, Gz]"
             IsExposed: false
             ExposedName: ""
       - Id: mod.update.drag
-        Name: 空气阻力 (Air Drag)
-        Description: 模拟流体介质空气阻尼，阻碍粒子高速运动
+        Name: Air Drag
+        Description: Simulate air drag in a fluid medium, resisting high-speed motion
         Stage: Update
         Enabled: true
         IsCustom: false
@@ -4478,12 +4478,12 @@ Emitters:
             Min: 0
             Max: 10
             Step: 0.0500000007
-            Tooltip: 空气阻尼系数
+            Tooltip: Air drag coefficient
             IsExposed: false
             ExposedName: ""
       - Id: mod.update.scale_over_life
-        Name: 尺寸随寿命缩放 (Scale Over Life)
-        Description: 基于归一化存活进度 (0~1) 控制粒子尺寸膨胀扩散或缩小消亡
+        Name: Scale Over Life
+        Description: Scale particle size over normalized lifetime (0-1) to expand or shrink
         Stage: Update
         Enabled: true
         IsCustom: false
@@ -4517,7 +4517,7 @@ Emitters:
             Min: 0
             Max: 20
             Step: 0.0500000007
-            Tooltip: 初始尺寸乘子
+            Tooltip: Initial size multiplier
             IsExposed: false
             ExposedName: ""
           - Name: EndScale
@@ -4548,12 +4548,12 @@ Emitters:
             Min: 0
             Max: 20
             Step: 0.0500000007
-            Tooltip: 消亡前终止尺寸乘子
+            Tooltip: Final size multiplier
             IsExposed: false
             ExposedName: ""
       - Id: mod.update.color_over_life
-        Name: 色彩淡入淡出 (Color Over Life)
-        Description: 基于粒子存活进度进行色彩与透明度渐变过渡
+        Name: Color Over Life
+        Description: Gradient color and opacity over particle lifetime
         Stage: Update
         Enabled: true
         IsCustom: false
@@ -4587,7 +4587,7 @@ Emitters:
             Min: 0
             Max: 1
             Step: 0.00999999978
-            Tooltip: 初始出生颜色 (RGBA)
+            Tooltip: (RGBA)
             IsExposed: false
             ExposedName: ""
           - Name: ColorEnd
@@ -4618,16 +4618,16 @@ Emitters:
             Min: 0
             Max: 1
             Step: 0.00999999978
-            Tooltip: 终止消亡颜色 (RGBA)
+            Tooltip: (RGBA)
             IsExposed: false
             ExposedName: ""
       - Id: mod.update.solve_velocity
-        Name: "物理积分与生命周期 (Solve Velocity & Life)"
-        Description: 欧拉物理速度积分更新位置，递减生命周期并计算归一化时间
+        Name: "Solve Velocity & Life"
+        Description: Integrate velocity with Euler steps, decrement lifetime, and compute normalized age
         Stage: Update
         Enabled: true
         IsCustom: false
-        SlangSource: "\n    // [Module: SolveVelocity] 物理欧拉积分与消亡\n    p.Position += p.Velocity * dt;\n    p.Life -= dt;\n    if (u_SpeedDamping > 0.001f)\n        p.Velocity *= max(0.0f, 1.0f - u_SpeedDamping * dt);\n"
+        SlangSource: "\n    p.Position += p.Velocity * dt;\n    p.Life -= dt;\n    if (u_SpeedDamping > 0.001f)\n        p.Velocity *= max(0.0f, 1.0f - u_SpeedDamping * dt);\n"
         Parameters:
           - Name: SpeedDamping
             Type: 0
@@ -4657,16 +4657,16 @@ Emitters:
             Min: 0
             Max: 5
             Step: 0.0500000007
-            Tooltip: 物理速度阻尼
+            Tooltip: Velocity damping
             IsExposed: false
             ExposedName: ""
       - Id: mod.render.sprite
-        Name: 精灵渲染器 (Sprite Renderer)
-        Description: 配置图元混合模式 (加法/半透)、自发光强度与面片朝向 (相机对齐/水平地面)
+        Name: Sprite Renderer
+        Description: Configure blend mode (additive/alpha), emissive intensity, and billboard orientation (camera/ground)
         Stage: Render
         Enabled: true
         IsCustom: false
-        SlangSource: "\n    // [Module: SpriteRenderer]\n    // 驱动 GPU 混合模式与几何着色器面片顶点朝向生成\n"
+        SlangSource: "\n    // [Module: SpriteRenderer]\n"
         Parameters:
           - Name: BlendMode
             Type: 0
@@ -4696,7 +4696,7 @@ Emitters:
             Min: 0
             Max: 1
             Step: 1
-            Tooltip: 混合模式 (0=半透 AlphaBlend, 1=加法 Additive)
+            Tooltip: Blend mode (0 = AlphaBlend, 1 = Additive)
             IsExposed: false
             ExposedName: ""
           - Name: FacingMode
@@ -4727,7 +4727,7 @@ Emitters:
             Min: 0
             Max: 1
             Step: 1
-            Tooltip: 面片朝向 (0=Billboard相机对齐, 1=Horizontal地面水平)
+            Tooltip: Billboard orientation (0 = camera-aligned, 1 = horizontal)
             IsExposed: false
             ExposedName: ""
           - Name: EmissiveBoost
@@ -4758,7 +4758,7 @@ Emitters:
             Min: 0.100000001
             Max: 20
             Step: 0.100000001
-            Tooltip: HDR 自发光倍率 (促发辉光 Bloom)
+            Tooltip: HDR
             IsExposed: true
             ExposedName: EmissiveBoost
   - Name: TargetIonPlume
@@ -4812,12 +4812,12 @@ Emitters:
     UseCustomShaderOverride: false
     Modules:
       - Id: mod.emitter.spawn_rate
-        Name: 持续发射 (Spawn Rate)
-        Description: 控制每秒持续发射的粒子数量与最大粒子容量 (火焰/浓烟/喷泉/火花流)
+        Name: Spawn Rate
+        Description: Controls continuous particle emission per second and maximum capacity (fire/smoke/fountain/sparks)
         Stage: Emitter
         Enabled: true
         IsCustom: false
-        SlangSource: "\n    // [Module: SpawnRate]\n    // 由系统发射调度器根据 SpawnRate 与 dt 累积并生成新图元\n"
+        SlangSource: "\n    // [Module: SpawnRate]\n"
         Parameters:
           - Name: SpawnRate
             Type: 0
@@ -4847,7 +4847,7 @@ Emitters:
             Min: 0
             Max: 20000
             Step: 1
-            Tooltip: 每秒持续发射粒子数 (/s)
+            Tooltip: Particles emitted per second (/s)
             IsExposed: true
             ExposedName: EmissionRate
           - Name: MaxParticles
@@ -4878,12 +4878,12 @@ Emitters:
             Min: 1
             Max: 100000
             Step: 10
-            Tooltip: 最大粒子容量 (Max Particles)
+            Tooltip: (Max Particles)
             IsExposed: true
             ExposedName: MaxParticles
       - Id: mod.spawn.init_particle
-        Name: 粒子初始化 (Initialize Particle)
-        Description: 设定图元诞生时的基准生命周期、初始尺寸与渐变颜色
+        Name: Initialize Particle
+        Description: Set the base lifetime, initial size, and color gradient at spawn
         Stage: Spawn
         Enabled: true
         IsCustom: false
@@ -4917,7 +4917,7 @@ Emitters:
             Min: 0.00999999978
             Max: 99999
             Step: 0.100000001
-            Tooltip: 粒子存活基准寿命 (秒)
+            Tooltip: Base particle lifetime (s)
             IsExposed: true
             ExposedName: Lifetime
           - Name: SizeStart
@@ -4948,7 +4948,7 @@ Emitters:
             Min: 0.00999999978
             Max: 20
             Step: 0.0500000007
-            Tooltip: 诞生初始尺寸
+            Tooltip: Initial size at spawn
             IsExposed: true
             ExposedName: SizeStart
           - Name: SizeEnd
@@ -4979,7 +4979,7 @@ Emitters:
             Min: 0.00999999978
             Max: 20
             Step: 0.0500000007
-            Tooltip: 消亡终末尺寸
+            Tooltip: Final size at death
             IsExposed: true
             ExposedName: SizeEnd
           - Name: ColorStart
@@ -5010,7 +5010,7 @@ Emitters:
             Min: 0
             Max: 1
             Step: 0.0500000007
-            Tooltip: 初始 RGBA 颜色
+            Tooltip: RGBA
             IsExposed: false
             ExposedName: ""
           - Name: ColorEnd
@@ -5041,16 +5041,16 @@ Emitters:
             Min: 0
             Max: 1
             Step: 0.0500000007
-            Tooltip: 消亡 RGBA 颜色
+            Tooltip: RGBA
             IsExposed: false
             ExposedName: ""
       - Id: mod.spawn.beam
-        Name: 等离子电弧光束 (Plasma Lightning Beam)
-        Description: 在起点与终点间沿轴线连续生成贯通等离子光束与高压折线电弧 (激光束/特斯拉电弧)
+        Name: Plasma Lightning Beam
+        Description: Generate a continuous plasma beam and high-voltage arcing between two points (laser/Tesla arc)
         Stage: Spawn
         Enabled: true
         IsCustom: false
-        SlangSource: "\n    // [Module: BeamSpawn] 贯通等离子光束与高压折线电弧\n    float t = Hash1D(particleId * 17u + 5u);\n    float3 beamDir = u_BeamEnd - u_BeamStart;\n    float beamLen = length(beamDir);\n    float3 beamNorm = (beamLen > 1e-4f) ? (beamDir / beamLen) : float3(0, 0, 1);\n    float3 upRef = (abs(beamNorm.y) > 0.9f) ? float3(1, 0, 0) : float3(0, 1, 0);\n    float3 perpU = normalize(cross(beamNorm, upRef));\n    float3 perpV = cross(beamNorm, perpU);\n\n    float envelope = sin(t * 3.14159265f);\n    float seedX = Hash1D(particleId * 31u + 7u) * 6.28318f;\n    float seedY = Hash1D(particleId * 47u + 13u) * 6.28318f;\n    float jx = sin(t * u_JitterFreq + seedX);\n    float jy = cos(t * u_JitterFreq * 1.37f + seedY);\n\n    p.Position = lerp(u_BeamStart, u_BeamEnd, t) + (perpU * jx + perpV * jy) * (u_JitterStrength * envelope);\n    p.Velocity = beamNorm * 15.0f;\n"
+        SlangSource: "\n    float t = Hash1D(particleId * 17u + 5u);\n    float3 beamDir = u_BeamEnd - u_BeamStart;\n    float beamLen = length(beamDir);\n    float3 beamNorm = (beamLen > 1e-4f) ? (beamDir / beamLen) : float3(0, 0, 1);\n    float3 upRef = (abs(beamNorm.y) > 0.9f) ? float3(1, 0, 0) : float3(0, 1, 0);\n    float3 perpU = normalize(cross(beamNorm, upRef));\n    float3 perpV = cross(beamNorm, perpU);\n\n    float envelope = sin(t * 3.14159265f);\n    float seedX = Hash1D(particleId * 31u + 7u) * 6.28318f;\n    float seedY = Hash1D(particleId * 47u + 13u) * 6.28318f;\n    float jx = sin(t * u_JitterFreq + seedX);\n    float jy = cos(t * u_JitterFreq * 1.37f + seedY);\n\n    p.Position = lerp(u_BeamStart, u_BeamEnd, t) + (perpU * jx + perpV * jy) * (u_JitterStrength * envelope);\n    p.Velocity = beamNorm * 15.0f;\n"
         Parameters:
           - Name: BeamStart
             Type: 2
@@ -5080,7 +5080,7 @@ Emitters:
             Min: -50
             Max: 50
             Step: 0.100000001
-            Tooltip: 光束发射起点 (Start)
+            Tooltip: (Start)
             IsExposed: false
             ExposedName: ""
           - Name: BeamEnd
@@ -5111,7 +5111,7 @@ Emitters:
             Min: -50
             Max: 50
             Step: 0.100000001
-            Tooltip: 光束击中终点 (Target)
+            Tooltip: (Target)
             IsExposed: false
             ExposedName: ""
           - Name: JitterStrength
@@ -5142,7 +5142,7 @@ Emitters:
             Min: 0
             Max: 5
             Step: 0.0500000007
-            Tooltip: 闪电电弧曲折抖动幅度 (m)
+            Tooltip: Arc jitter amplitude (m)
             IsExposed: false
             ExposedName: ""
           - Name: JitterFreq
@@ -5173,12 +5173,12 @@ Emitters:
             Min: 1
             Max: 100
             Step: 1
-            Tooltip: 电弧折线频率
+            Tooltip: Arc polyline frequency
             IsExposed: false
             ExposedName: ""
       - Id: mod.update.gravity
-        Name: 重力场 (Gravity Force)
-        Description: 对粒子施加恒定三维重力加速度向量
+        Name: Gravity Force
+        Description: Apply a constant 3D gravity acceleration vector to particles
         Stage: Update
         Enabled: true
         IsCustom: false
@@ -5212,12 +5212,12 @@ Emitters:
             Min: -50
             Max: 50
             Step: 0.200000003
-            Tooltip: 三维重力向量 [Gx, Gy, Gz]
+            Tooltip: "[Gx, Gy, Gz]"
             IsExposed: false
             ExposedName: ""
       - Id: mod.update.drag
-        Name: 空气阻力 (Air Drag)
-        Description: 模拟流体介质空气阻尼，阻碍粒子高速运动
+        Name: Air Drag
+        Description: Simulate air drag in a fluid medium, resisting high-speed motion
         Stage: Update
         Enabled: true
         IsCustom: false
@@ -5251,12 +5251,12 @@ Emitters:
             Min: 0
             Max: 10
             Step: 0.0500000007
-            Tooltip: 空气阻尼系数
+            Tooltip: Air drag coefficient
             IsExposed: false
             ExposedName: ""
       - Id: mod.update.rotation_over_life
-        Name: 平面旋转与角速度 (Rotation Over Life)
-        Description: 控制粒子初始旋转朝向与随寿命演进的持续角速度 (rad/s)
+        Name: Rotation Over Life
+        Description: Angular velocity over lifetime (rad/s).
         Stage: Update
         Enabled: true
         IsCustom: false
@@ -5290,7 +5290,7 @@ Emitters:
             Min: -30
             Max: 30
             Step: 0.100000001
-            Tooltip: 自转角速度 (rad/s)
+            Tooltip: (rad/s)
             IsExposed: false
             ExposedName: ""
           - Name: InitialRotation
@@ -5321,12 +5321,12 @@ Emitters:
             Min: -3.14159012
             Max: 3.14159012
             Step: 0.0500000007
-            Tooltip: 初始旋转角度 (rad)
+            Tooltip: (rad)
             IsExposed: false
             ExposedName: ""
       - Id: mod.update.scale_over_life
-        Name: 尺寸随寿命缩放 (Scale Over Life)
-        Description: 基于归一化存活进度 (0~1) 控制粒子尺寸膨胀扩散或缩小消亡
+        Name: Scale Over Life
+        Description: Scale particle size over normalized lifetime (0-1) to expand or shrink
         Stage: Update
         Enabled: true
         IsCustom: false
@@ -5360,7 +5360,7 @@ Emitters:
             Min: 0
             Max: 20
             Step: 0.0500000007
-            Tooltip: 初始尺寸乘子
+            Tooltip: Initial size multiplier
             IsExposed: false
             ExposedName: ""
           - Name: EndScale
@@ -5391,12 +5391,12 @@ Emitters:
             Min: 0
             Max: 20
             Step: 0.0500000007
-            Tooltip: 消亡前终止尺寸乘子
+            Tooltip: Final size multiplier
             IsExposed: false
             ExposedName: ""
       - Id: mod.update.color_over_life
-        Name: 色彩淡入淡出 (Color Over Life)
-        Description: 基于粒子存活进度进行色彩与透明度渐变过渡
+        Name: Color Over Life
+        Description: Gradient color and opacity over particle lifetime
         Stage: Update
         Enabled: true
         IsCustom: false
@@ -5430,7 +5430,7 @@ Emitters:
             Min: 0
             Max: 1
             Step: 0.00999999978
-            Tooltip: 初始出生颜色 (RGBA)
+            Tooltip: (RGBA)
             IsExposed: false
             ExposedName: ""
           - Name: ColorEnd
@@ -5461,16 +5461,16 @@ Emitters:
             Min: 0
             Max: 1
             Step: 0.00999999978
-            Tooltip: 终止消亡颜色 (RGBA)
+            Tooltip: (RGBA)
             IsExposed: false
             ExposedName: ""
       - Id: mod.update.solve_velocity
-        Name: "物理积分与生命周期 (Solve Velocity & Life)"
-        Description: 欧拉物理速度积分更新位置，递减生命周期并计算归一化时间
+        Name: "Solve Velocity & Life"
+        Description: Integrate velocity with Euler steps, decrement lifetime, and compute normalized age
         Stage: Update
         Enabled: true
         IsCustom: false
-        SlangSource: "\n    // [Module: SolveVelocity] 物理欧拉积分与消亡\n    p.Position += p.Velocity * dt;\n    p.Life -= dt;\n    if (u_SpeedDamping > 0.001f)\n        p.Velocity *= max(0.0f, 1.0f - u_SpeedDamping * dt);\n"
+        SlangSource: "\n    p.Position += p.Velocity * dt;\n    p.Life -= dt;\n    if (u_SpeedDamping > 0.001f)\n        p.Velocity *= max(0.0f, 1.0f - u_SpeedDamping * dt);\n"
         Parameters:
           - Name: SpeedDamping
             Type: 0
@@ -5500,16 +5500,16 @@ Emitters:
             Min: 0
             Max: 5
             Step: 0.0500000007
-            Tooltip: 物理速度阻尼
+            Tooltip: Velocity damping
             IsExposed: false
             ExposedName: ""
       - Id: mod.render.sprite
-        Name: 精灵渲染器 (Sprite Renderer)
-        Description: 配置图元混合模式 (加法/半透)、自发光强度与面片朝向 (相机对齐/水平地面)
+        Name: Sprite Renderer
+        Description: Configure blend mode (additive/alpha), emissive intensity, and billboard orientation (camera/ground)
         Stage: Render
         Enabled: true
         IsCustom: false
-        SlangSource: "\n    // [Module: SpriteRenderer]\n    // 驱动 GPU 混合模式与几何着色器面片顶点朝向生成\n"
+        SlangSource: "\n    // [Module: SpriteRenderer]\n"
         Parameters:
           - Name: BlendMode
             Type: 0
@@ -5539,7 +5539,7 @@ Emitters:
             Min: 0
             Max: 1
             Step: 1
-            Tooltip: 混合模式 (0=半透 AlphaBlend, 1=加法 Additive)
+            Tooltip: Blend mode (0 = AlphaBlend, 1 = Additive)
             IsExposed: false
             ExposedName: ""
           - Name: FacingMode
@@ -5570,7 +5570,7 @@ Emitters:
             Min: 0
             Max: 1
             Step: 1
-            Tooltip: 面片朝向 (0=Billboard相机对齐, 1=Horizontal地面水平)
+            Tooltip: Billboard orientation (0 = camera-aligned, 1 = horizontal)
             IsExposed: false
             ExposedName: ""
           - Name: EmissiveBoost
@@ -5601,6 +5601,6 @@ Emitters:
             Min: 0.100000001
             Max: 20
             Step: 0.100000001
-            Tooltip: HDR 自发光倍率 (促发辉光 Bloom)
+            Tooltip: HDR
             IsExposed: true
             ExposedName: EmissiveBoost

@@ -63,7 +63,7 @@ namespace World
 	FoliageData::FoliageData()
 	{
 		FoliageType defaultGrass;
-		defaultGrass.Name = "0: 翠绿草丛 (Wild Grass)";
+		defaultGrass.Name = "0: (Wild Grass)";
 		defaultGrass.MeshAsset.Path = StringPool::Get().InternPath("models/foliage/grass_cluster.wmodel");
 		defaultGrass.MaterialAsset.Path = StringPool::Get().InternPath("textures/foliage/grass_tuft.png");
 		defaultGrass.Density = 2.0f;

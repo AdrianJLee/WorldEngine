@@ -457,19 +457,19 @@ void EditorLayer::RestoreSceneReopenSnapshot(){
 bool EditorLayer::InstantiateModelFile(const std::string& logicalPath, std::string* message){
 		if (m_SceneState != SceneState::Edit || !m_ActiveScene)
 		{
-			if (message) *message = "模型只能在编辑态实例化(Play/Simulate 下请先退出)";
+			if (message) *message = "Models can only be instantiated in edit mode (exit Play/Simulate first)";
 			return false;
 		}
 		std::string error;
 		const std::size_t created = Gameplay::InstantiateModel(logicalPath, *m_ActiveScene, entt::null, &error);
 		if (created == 0)
 		{
-			if (message) *message = error.empty() ? ("模型里没有可实例化的节点: " + logicalPath) : error;
+			if (message) *message = error.empty() ? ("The model has no instantiable nodes: " + logicalPath) : error;
 			return false;
 		}
 		m_Document.MarkDirty();
 		if (message)
-			*message = "已实例化 " + std::to_string(created) + " 个实体: " + logicalPath;
+			*message = "Instantiated " + std::to_string(created) + " entities: " + logicalPath;
 		WLD_CORE_INFO("[model] instantiated '{0}': {1} entities", logicalPath, created);
 		return true;
 	}
@@ -478,7 +478,7 @@ bool EditorLayer::InstantiateModelFile(const std::string& logicalPath, std::stri
 bool EditorLayer::ImportModelFile(const std::string& sourcePath, std::string* message, std::string* outLogicalModel, const std::string& destinationLogicalDir){
 		if (sourcePath.empty())
 		{
-			if (message) *message = "导入失败: 空路径";
+			if (message) *message = "Import failed: empty path";
 			return false;
 		}
 		const std::filesystem::path source = std::filesystem::absolute(sourcePath);
@@ -487,7 +487,7 @@ bool EditorLayer::ImportModelFile(const std::string& sourcePath, std::string* me
 		if (!World::Asset::ImportFile(source, World::Paths::AssetRoot(), &imported, &error,
 			destinationLogicalDir))
 		{
-			const std::string failure = "glTF 导入失败: " + (error.empty() ? std::string("未知错误") : error);
+			const std::string failure = "glTF :" + (error.empty() ? std::string("Unknown error") : error);
 			if (message) *message = failure;
 			ShowError(failure);
 			return false;
@@ -505,11 +505,11 @@ bool EditorLayer::ImportModelFile(const std::string& sourcePath, std::string* me
 
 		if (outLogicalModel)
 			*outLogicalModel = logicalModel;
-		std::string text = "已导入 " + logicalModel + " (mesh " + std::to_string(imported.MeshCount)
+		std::string text = "Imported " + logicalModel + " (mesh " + std::to_string(imported.MeshCount)
 			+ " / submesh " + std::to_string(imported.SubmeshCount)
-			+ " / 节点 " + std::to_string(imported.NodeCount)
-			+ " / 材质 " + std::to_string(imported.MaterialPaths.size())
-			+ ");已打开模型预览(要放进场景在预览里点'放进当前场景')";
+			+ " / nodes " + std::to_string(imported.NodeCount)
+			+ " / materials " + std::to_string(imported.MaterialPaths.size())
+			+ "); opened model preview (click 'Place in Current Scene' in the preview to add it)";
 		if (message) *message = text;
 		AnimationSystem::ClearCache();
 		if (m_ActiveScene)

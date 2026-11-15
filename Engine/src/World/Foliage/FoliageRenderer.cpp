@@ -742,7 +742,7 @@ namespace World
 		{
 			const FoliageType& curType = (b.TypeIndex < data.GetTypeCount()) ? data.GetType(b.TypeIndex) : data.GetType(0);
 			const std::string mPath = curType.MeshAsset.Path.IsValid() ? std::string(StringPool::Get().PathOf(curType.MeshAsset.Path)) : "";
-			const bool isRock = (b.TypeIndex == 3 || mPath.find("scatter_pebble") != std::string::npos || curType.Name.find("碎石") != std::string::npos || curType.Name.find("Rock") != std::string::npos);
+			const bool isRock = (b.TypeIndex == 3 || mPath.find("scatter_pebble") != std::string::npos || curType.Name.find("Gravel") != std::string::npos || curType.Name.find("Rock") != std::string::npos);
 			if (isRock)
 			{
 				for (auto& inst : b.Instances)
@@ -790,8 +790,8 @@ namespace World
 		{
 			const FoliageType& curType = (drawInfo.TypeIndex < data.GetTypeCount()) ? data.GetType(drawInfo.TypeIndex) : data.GetType(0);
 			const std::string mPath = curType.MeshAsset.Path.IsValid() ? std::string(StringPool::Get().PathOf(curType.MeshAsset.Path)) : "";
-			const bool isRock = (drawInfo.TypeIndex == 3 || mPath.find("scatter_pebble") != std::string::npos || curType.Name.find("碎石") != std::string::npos || curType.Name.find("Rock") != std::string::npos);
-			const bool isBush = (drawInfo.TypeIndex == 2 || mPath.find("bush_cluster") != std::string::npos || curType.Name.find("灌木") != std::string::npos || curType.Name.find("Shrub") != std::string::npos);
+			const bool isRock = (drawInfo.TypeIndex == 3 || mPath.find("scatter_pebble") != std::string::npos || curType.Name.find("Gravel") != std::string::npos || curType.Name.find("Rock") != std::string::npos);
+			const bool isBush = (drawInfo.TypeIndex == 2 || mPath.find("bush_cluster") != std::string::npos || curType.Name.find("Shrub") != std::string::npos || curType.Name.find("Shrub") != std::string::npos);
 
 			Rhi::Handle<Rhi::Texture> currentTex = nullptr;
 			if (drawInfo.TypeIndex < data.GetTypeCount() && data.GetType(drawInfo.TypeIndex).MaterialAsset.Path.IsValid())

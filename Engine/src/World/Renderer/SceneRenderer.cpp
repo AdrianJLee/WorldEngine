@@ -575,7 +575,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: color / entity ID / depth {0}x MSAA, re
 					if (!mesh)
 					{
 						const std::string& meshPath = StringPool::Get().PathOf(meshComponent.Mesh.Path);
-						WarnOnce(meshPath, "网格加载失败 '" + meshPath + "': " + meshError + "(回退到 Primitive)");
+						WarnOnce(meshPath, "Mesh load failed '" + meshPath + "': " + meshError + "(falling back to Primitive)");
 					}
 				}
 				if (!mesh)
@@ -599,7 +599,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: color / entity ID / depth {0}x MSAA, re
 					if (!overrideMaterial)
 					{
 						const std::string& materialPath = StringPool::Get().PathOf(meshComponent.Material.Path);
-						WarnOnce(materialPath, "材质加载失败 '" + materialPath + "': " + error + "(回退到 Color/材质槽)");
+						WarnOnce(materialPath, "Material load failed '" + materialPath + "': " + error + "(falling back to Color/material slot)");
 					}
 				}
 				const glm::mat4* modelMatrix = nullptr;
@@ -653,7 +653,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: color / entity ID / depth {0}x MSAA, re
 								const AssetRef slotAsset { StringPool::Get().InternPath(slots[slot]), AssetId() };
 								material = ResolveMaterialAsset(slotAsset, &slotError);
 								if (!material)
-									WarnOnce(slots[slot], "材质槽加载失败 '" + slots[slot] + "': " + slotError);
+									WarnOnce(slots[slot], "Material slot load failed '" + slots[slot] + "': " + slotError);
 							}
 						}
 						makeDraw(submeshIndex, material);
@@ -678,8 +678,8 @@ WLD_CORE_INFO("[msaa] Scene render pass: color / entity ID / depth {0}x MSAA, re
 				if (!skinned.Mesh.HasPath() && !skinned.Mesh.Identity.IsValid())
 				{
 					WarnOnce("skinned-path:" + std::to_string(static_cast<uint32_t>(entity)),
-						"蒙皮网格缺少 Mesh(实体 " + std::to_string(static_cast<uint32_t>(entity))
-							+ "):跳过该实体的绘制");
+						"Mesh(" + std::to_string(static_cast<uint32_t>(entity))
+							+ "): skipping draw for this entity");
 					continue;
 				}
 				std::string meshError;
@@ -687,7 +687,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: color / entity ID / depth {0}x MSAA, re
 				if (!mesh)
 				{
 					const std::string& meshPath = StringPool::Get().PathOf(skinned.Mesh.Path);
-					WarnOnce(meshPath, "网格加载失败 '" + meshPath + "': " + meshError);
+					WarnOnce(meshPath, "Mesh load failed '" + meshPath + "': " + meshError);
 					continue;
 				}
 				Ref<Material> overrideMaterial;
@@ -698,7 +698,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: color / entity ID / depth {0}x MSAA, re
 					if (!overrideMaterial)
 					{
 						const std::string& materialPath = StringPool::Get().PathOf(skinned.Material.Path);
-						WarnOnce(materialPath, "材质加载失败 '" + materialPath + "': " + error + "(回退到 Color/材质槽)");
+						WarnOnce(materialPath, "Material load failed '" + materialPath + "': " + error + "(falling back to Color/material slot)");
 					}
 				}
 				const glm::mat4* modelMatrix = nullptr;
@@ -759,7 +759,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: color / entity ID / depth {0}x MSAA, re
 								const AssetRef slotAsset { StringPool::Get().InternPath(slots[slot]), AssetId() };
 								material = ResolveMaterialAsset(slotAsset, &slotError);
 								if (!material)
-									WarnOnce(slots[slot], "材质槽加载失败 '" + slots[slot] + "': " + slotError);
+									WarnOnce(slots[slot], "Material slot load failed '" + slots[slot] + "': " + slotError);
 							}
 						}
 						makeSkinnedDraw(submeshIndex, material);
@@ -1642,8 +1642,8 @@ WLD_CORE_INFO("[msaa] Scene render pass: color / entity ID / depth {0}x MSAA, re
 							{
 								const std::string meshName = draw.MeshAsset->GetDesc().DebugName;
 								WarnOnce("skinned-draw:" + meshName, draw.Transparent
-									? ("透明材质的蒙皮网格本阶段不支持(跳过 '" + meshName + "')")
-									: ("蒙皮提交被拒绝(调色板/对象槽位/每帧配额;跳过 '" + meshName + "')"));
+									? ("Transparent skinned meshes are not supported in this pass (skipping '" + meshName + "')")
+									: ("Skinning submission rejected (palette/object slot/per-frame quota; skipping '" + meshName + "')"));
 								continue;
 							}
 						}

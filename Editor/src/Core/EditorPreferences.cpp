@@ -517,7 +517,7 @@ namespace World::Editor
 
 		addEnum("editor.general.language", "General", SettingApply::Immediate, "Language",
 			"Language\nSwitches the language used by the editor UI and panel text.\nDefault: English. Applies immediately.",
-			{ SettingOption { "en", "English" }, SettingOption { "zh-CN", "简体中文" } },
+			{ SettingOption { "en", "English" }, SettingOption { "zh-CN", "Simplified Chinese" } },
 			[&prefs] { return prefs.Data().Language; },
 			[&prefs](const std::string& value, std::string*) { prefs.SetLanguage(value); return true; },
 			[&prefs] { return prefs.Data().Language == "en"; },
@@ -590,8 +590,8 @@ namespace World::Editor
 			[&prefs] { prefs.SetStartupAutoOpenLastProject(true); return true; });
 
 		addEnum("editor.workflow.restore_windows", "Workflow", SettingApply::Restart, "Restore Open Windows",
-			"启动时如何处理上次开着的独立窗口\n默认:询问(启动时问一次,可勾\"记住我的选择\")。\n"
-			"恢复为顶栏标签 = 不弹窗口、不抢焦点;按上次形态 = 浮窗仍在但不会抢焦点。\n重启编辑器后生效",
+			"How to restore floating windows from the previous session at startup\nDefault: Ask (once at startup, with \"Remember my choice\").\n"
+			"Restore as tab = no floating window and no focus stealing; Restore last state = the floating window remains but does not steal focus.\nTakes effect after restarting the editor.",
 			{ SettingOption { "ask", "Ask Every Time" },
 				SettingOption { "tabs", "Restore as Top-Bar Tabs" },
 				SettingOption { "layout", "Restore Previous Layout" },

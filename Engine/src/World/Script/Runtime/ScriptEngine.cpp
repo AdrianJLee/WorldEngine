@@ -2075,7 +2075,7 @@ namespace World
 			if (vfs->Resolve(normalized, stat, statError) && stat.source == Vfs::Source::Package)
 			{
 				if (error)
-					*error = "包内不可编辑(脚本来自包): " + normalized;
+					*error = "Read-only in package (script provided by the package): " + normalized;
 				return false;
 			}
 		}

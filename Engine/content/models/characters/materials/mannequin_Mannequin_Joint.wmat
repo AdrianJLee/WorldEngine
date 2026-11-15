@@ -1,4 +1,4 @@
-# WorldEngine 材质资产。颜色为 sRGB 空间取值。
+# WorldEngine material asset. Colors are in sRGB space.
 FormatVersion: 3
 AssetId: 0x745BA0AA7B91F13D
 Name: "Mannequin Joint"

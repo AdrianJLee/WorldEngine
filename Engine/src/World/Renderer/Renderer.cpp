@@ -335,7 +335,7 @@ namespace World
 		if (m_Device && !DeviceLost(m_Device))
 			m_Device->WaitIdle();
 		else if (m_Device)
-			WarnDeviceLostSkipOnce("Renderer::Shutdown 的整设备等待(WaitIdle)");
+			WarnDeviceLostSkipOnce("Renderer::Shutdown (WaitIdle)");
 		for (uint32_t i = 0; i < kFramesInFlight; ++i)
 		{
 			s_FrameFences[i] = nullptr;
@@ -488,7 +488,7 @@ namespace World
 		{
 			if (DeviceLost(m_Device))
 			{
-				WarnDeviceLostSkipOnce("Renderer::BeginFrame 的帧栅栏等待");
+				WarnDeviceLostSkipOnce("Renderer::BeginFrame");
 				s_FrameFenceSubmitted[slot] = false;
 			}
 			else
@@ -544,7 +544,7 @@ namespace World
 			return;
 		if (DeviceLost(m_Device))
 		{
-			WarnDeviceLostSkipOnce("Renderer::WaitForGpu 的整设备等待(WaitIdle)");
+			WarnDeviceLostSkipOnce("Renderer::WaitForGpu (WaitIdle)");
 			return;
 		}
 		m_Device->WaitIdle();

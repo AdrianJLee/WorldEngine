@@ -632,7 +632,7 @@ namespace World
 			const float leftBtnY = leftIslandRect.Y + 4.0f;
 			viewButton = { leftIslandRect.X + 4.0f, leftBtnY, viewButtonW, kBtnH };
 			const std::string viewHint = Wui::Tr("viewport.view.hint",
-				"相机视图设置: 投影方式(透视/正交)、方位、旋转锁定与视角复位。");
+				"Camera view settings: projection (perspective/orthographic), orientation, rotation lock, and view reset.");
 			Wui::Tooltip(ctx, viewButton, viewHint);
 			auto viewBtnTheme = theme;
 			if (ctx.IsPopupOpen(Wui::HashId("viewport.view.popup")))
@@ -666,7 +666,7 @@ namespace World
 			{
 				showButton = { leftCursor, leftBtnY, showBtnW, kBtnH };
 				const std::string showHint = Wui::Tr("viewport.show.hint",
-					"辅助显示与图元选项: 基准网格、空间分区、碰撞体、音源、CSM 阴影、3D 导航网格。");
+					": ,,,,CSM ,3D .");
 				Wui::Tooltip(ctx, showButton, showHint);
 				auto showBtnTheme = theme;
 				if (ctx.IsPopupOpen(Wui::HashId("viewport.show.popup")))
@@ -711,7 +711,7 @@ namespace World
 					modeTheme.Border = theme.Accent;
 				}
 				Wui::Tooltip(ctx, modeButton, Wui::Tr("viewport.mode.hint",
-					"视口工作模式切换 (选择与通用变换 [Shift+1] / 地貌雕刻 [Shift+2] / 植被散布 [Shift+3])"));
+					"Viewport mode (Select & Transform [Shift+1] / Terrain Sculpt [Shift+2] / Foliage Scatter [Shift+3])"));
 				if (Wui::Button(ctx, Wui::HashId("viewport.mode.dropdown_btn"), modeButton, modeLabel, modeTheme))
 				{
 					if (ctx.IsPopupOpen(Wui::HashId("viewport.mode.popup")))
@@ -748,7 +748,7 @@ namespace World
 					gTheme.Border = theme.Accent;
 				}
 				Wui::Tooltip(ctx, gizmoButton, Wui::Tr("viewport.gizmo.hint",
-					"变换工具切换 (选择 [Q] / 平移 [W] / 旋转 [E] / 缩放 [R] / 2D矩形 [T])"));
+					"Transform tools (Select [Q] / Move [W] / Rotate [E] / Scale [R] / 2D Rect [T])"));
 				if (Wui::Button(ctx, Wui::HashId("viewport.gizmo.dropdown_btn"), gizmoButton, gizmoLabel, gTheme))
 				{
 					if (ctx.IsPopupOpen(Wui::HashId("viewport.gizmo.popup")))
@@ -787,7 +787,7 @@ namespace World
 
 		char filterBtnLabel[64] = {};
 		std::snprintf(filterBtnLabel, sizeof(filterBtnLabel), "%s: %zu/%zu ▼",
-			Wui::Tr("viewport.filter.dropdown", "过滤").c_str(), selectableLayersCount, kTotalFilterLayers);
+			Wui::Tr("viewport.filter.dropdown", "Filter").c_str(), selectableLayersCount, kTotalFilterLayers);
 		const float filterBtnW = std::max(68.0f, ctx.MeasureTextWidth(filterBtnLabel, 12.0f) + 16.0f);
 
 		const std::vector<Level::DataLayerDefinition>& dataLayers = m_Host.GetLevelDataLayers();
@@ -806,16 +806,16 @@ namespace World
 		if (hasDataLayers)
 		{
 			std::snprintf(layersLabel, sizeof(layersLabel), "%s: %zu/%zu ▼",
-				Wui::Tr("viewport.layers.dropdown", "图层").c_str(), activeCount, dataLayers.size());
+				Wui::Tr("viewport.layers.dropdown", "Layers").c_str(), activeCount, dataLayers.size());
 		}
 		else
 		{
 			std::snprintf(layersLabel, sizeof(layersLabel), "%s ▼",
-				Wui::Tr("viewport.layers.dropdown", "图层").c_str());
+				Wui::Tr("viewport.layers.dropdown", "Layers").c_str());
 		}
 		const float layersBtnW = std::max(56.0f, ctx.MeasureTextWidth(layersLabel, 12.0f) + 16.0f);
 
-		const std::string snapLabel = (sceneRect.W >= 760.0f) ? (Wui::Tr("viewport.snap.dropdown", "吸附与对齐") + " ▼") : (Wui::Tr("viewport.snap.short", "吸附") + " ▼");
+		const std::string snapLabel = (sceneRect.W >= 760.0f) ? (Wui::Tr("viewport.snap.dropdown", "Snapping & Alignment") + " ▼") : (Wui::Tr("viewport.snap.short", "Snap") + " ▼");
 		const float snapBtnW = std::max(56.0f, ctx.MeasureTextWidth(snapLabel, 12.0f) + 16.0f);
 
 		const char* const modeKey = simulate ? (paused ? "paused" : "simulate")
@@ -868,7 +868,7 @@ namespace World
 		{
 			filterBtnRect = { rightCursor, rightBtnY, filterBtnW, kBtnH };
 			Wui::Tooltip(ctx, filterBtnRect, Wui::Tr("viewport.filter.hint",
-				"选择过滤器: 控制视口内哪些图层的实体可以被鼠标点选。点击展开配置。"));
+				"Selection filter: controls which entity layers can be picked in the viewport. Click to expand."));
 			auto filterTheme = theme;
 			if (selectableLayersCount < kTotalFilterLayers || lockedLayersCount > 0)
 			{
@@ -902,7 +902,7 @@ namespace World
 		if (!play && rightCursor + layersBtnW <= rightLimit)
 		{
 			layersBtnRect = { rightCursor, rightBtnY, layersBtnW, kBtnH };
-			Wui::Tooltip(ctx, layersBtnRect, Wui::Tr("viewport.layers.hint", "管理关卡数据层流送与可见性。"));
+			Wui::Tooltip(ctx, layersBtnRect, Wui::Tr("viewport.layers.hint", "Manage level data-layer streaming and visibility."));
 			auto layersTheme = theme;
 			if (ctx.IsPopupOpen(Wui::HashId("viewport.layers.popup")))
 			{
@@ -937,7 +937,7 @@ namespace World
 		{
 			snapBtnRect = { rightCursor, rightBtnY, snapBtnW, kBtnH };
 			Wui::Tooltip(ctx, snapBtnRect, Wui::Tr("viewport.snap.hint",
-				"空间吸附与参考对齐设置: 包含地面网格、世界分区网格、2D像素吸附、CSM级联调试与旋转锁定。"));
+				": ,,2D,CSM."));
 			auto snapTheme = theme;
 			const bool isSnapActive = m_Host.IsPixelSnapEnabled() || m_ShowWorldPartition ||
 				m_Host.Is2DMode() || World::Renderer3D::IsCascadeDebugVisualization() ||
@@ -997,12 +997,12 @@ namespace World
 				const Wui::WuiRect comboRect { parentPanel.X + 8.0f, rowY, parentPanel.W - 16.0f, comboH };
 				rowY += comboH + 6.0f;
 				const std::vector<std::string> projOptions = {
-					Wui::Tr("viewport.view.proj_persp", "透视 (Perspective)"),
-					Wui::Tr("viewport.view.proj_ortho", "正交 (Orthographic)")
+					Wui::Tr("viewport.view.proj_persp", "(Perspective)"),
+					Wui::Tr("viewport.view.proj_ortho", "(Orthographic)")
 				};
 				int selectedProj = (currentProj == World::ViewportProjection::Orthographic) ? 1 : 0;
 				if (Wui::Combo(ctx, Wui::HashId("viewport.combo.proj"), comboRect,
-					Wui::Tr("viewport.view.proj_label", "投影"), projOptions, selectedProj, theme))
+					Wui::Tr("viewport.view.proj_label", "Projection"), projOptions, selectedProj, theme))
 				{
 					m_Host.SetViewportProjection(selectedProj == 1 ? World::ViewportProjection::Orthographic : World::ViewportProjection::Perspective);
 				}
@@ -1013,13 +1013,13 @@ namespace World
 				const Wui::WuiRect comboRect { parentPanel.X + 8.0f, rowY, parentPanel.W - 16.0f, comboH };
 				rowY += comboH + 8.0f;
 				const std::vector<std::string> vpOptions = {
-					Wui::Tr("viewport.vp.free", "自由视角 (Free Orbit)"),
-					Wui::Tr("viewport.vp.top", "顶视图 Top (XZ [俯视])"),
-					Wui::Tr("viewport.vp.front", "前视图 Front (XY [立面])"),
-					Wui::Tr("viewport.vp.right", "右视图 Right (ZY [侧面])"),
-					Wui::Tr("viewport.vp.bottom", "底视图 Bottom (XZ [仰视])"),
-					Wui::Tr("viewport.vp.back", "后视图 Back (XY [背面])"),
-					Wui::Tr("viewport.vp.left", "左视图 Left (ZY [侧面])")
+					Wui::Tr("viewport.vp.free", "(Free Orbit)"),
+					Wui::Tr("viewport.vp.top", "Top"),
+					Wui::Tr("viewport.vp.front", "Front"),
+					Wui::Tr("viewport.vp.right", "Right"),
+					Wui::Tr("viewport.vp.bottom", "Bottom"),
+					Wui::Tr("viewport.vp.back", "Back"),
+					Wui::Tr("viewport.vp.left", "Left")
 				};
 				int selectedVp = 0;
 				switch (currentVp)
@@ -1033,7 +1033,7 @@ namespace World
 				case World::ViewportViewpoint::Left:   selectedVp = 6; break;
 				}
 				if (Wui::Combo(ctx, Wui::HashId("viewport.combo.vp"), comboRect,
-					Wui::Tr("viewport.view.vp_label", "方位"), vpOptions, selectedVp, theme))
+					Wui::Tr("viewport.view.vp_label", "Orientation"), vpOptions, selectedVp, theme))
 				{
 					World::ViewportViewpoint newVp = World::ViewportViewpoint::Free;
 					switch (selectedVp)
@@ -1056,10 +1056,10 @@ namespace World
 				rowY += rowH + 4.0f;
 				const bool locked = m_Host.Is2DMode();
 				const std::string lockTip = Wui::Tr("viewport.view.lock_rotation.tooltip",
-					"锁定鼠标旋转视角 (右键拖拽改为平移画布); 左上角『方位』下拉菜单仍可正常切换方向。");
+					"Lock mouse rotation (right-drag pans instead); the Orientation menu at the top-left still changes the view.");
 				Wui::Tooltip(ctx, lockRow, lockTip);
 				if (Wui::MenuItem(ctx, Wui::HashId("viewport.view.lock_rotation"), lockRow,
-					Wui::Tr("viewport.view.lock_rotation", "锁定鼠标旋转 (Lock Rotation)"), locked, true, theme))
+					Wui::Tr("viewport.view.lock_rotation", "(Lock Rotation)"), locked, true, theme))
 				{
 					m_Host.Set2DMode(!locked);
 				}
@@ -1072,9 +1072,9 @@ namespace World
 			{
 				const Wui::WuiRect resetRow { parentPanel.X + 4.0f, rowY, parentPanel.W - 8.0f, rowH };
 				rowY += rowH;
-				Wui::Tooltip(ctx, resetRow, Wui::Tr("viewport.view.reset.tooltip", "复位视角到选中目标或世界中心"));
+				Wui::Tooltip(ctx, resetRow, Wui::Tr("viewport.view.reset.tooltip", "Reset the view to the selection or world origin"));
 				if (Wui::MenuItem(ctx, Wui::HashId("viewport.view.reset"), resetRow,
-					Wui::Tr("viewport.view.reset", "复位视角到原点"), false, true, theme))
+					Wui::Tr("viewport.view.reset", "Reset view to Origin"), false, true, theme))
 				{
 					m_Host.ResetViewportCamera();
 					ctx.ClosePopup(viewPopup);
@@ -1109,7 +1109,7 @@ namespace World
 			float rowY = parentPanel.Y + 6.0f;
 
 			Wui::Label(ctx, { parentPanel.X + 8.0f, rowY + 3.0f },
-				Wui::Tr("viewport.view.group.overlays", "辅助显示与图元"), theme.TextMuted, 11.5f);
+				Wui::Tr("viewport.view.group.overlays", "Helpers & Gizmos"), theme.TextMuted, 11.5f);
 			rowY += rowH;
 
 			Wui::WuiRect activeSubmenuRow {};
@@ -1138,10 +1138,10 @@ namespace World
 				}
 			};
 
-			catRow("viewport.show.cat.grids", Wui::Tr("viewport.menu.grids", "空间基准与网格"), "grids");
-			catRow("viewport.show.cat.gizmos", Wui::Tr("viewport.menu.gizmos", "辅助图元与范围"), "gizmos");
-			catRow("viewport.show.cat.lod", Wui::Tr("viewport.menu.lod_octree", "网格 LOD 与 Meshlet 簇"), "lod");
-			catRow("viewport.show.cat.navmesh", Wui::Tr("viewport.menu.navigation", "3D 导航与寻路"), "navmesh");
+			catRow("viewport.show.cat.grids", Wui::Tr("viewport.menu.grids", "Spatial Reference & Grid"), "grids");
+			catRow("viewport.show.cat.gizmos", Wui::Tr("viewport.menu.gizmos", "Helper Gizmos & Ranges"), "gizmos");
+			catRow("viewport.show.cat.lod", Wui::Tr("viewport.menu.lod_octree", "LOD Meshlet"), "lod");
+			catRow("viewport.show.cat.navmesh", Wui::Tr("viewport.menu.navigation", "3D Navigation & Pathfinding"), "navmesh");
 
 			Wui::PanelBackground(ctx, { parentPanel.X + 8.0f, rowY, parentPanel.W - 16.0f, 1.0f }, theme.Border, 0.0f);
 			rowY += 6.0f;
@@ -1154,17 +1154,17 @@ namespace World
 					action();
 				ctx.RegisterOverlayRect(row);
 			};
-			quickItem("viewport.show.quick.grid", Wui::Tr("viewport.view.reference_grid", "地面参考网格 (Ground Grid)"),
+			quickItem("viewport.show.quick.grid", Wui::Tr("viewport.view.reference_grid", "(Ground Grid)"),
 				m_Host.IsReferenceGridEnabled(), [this] { m_Host.SetReferenceGridEnabled(!m_Host.IsReferenceGridEnabled()); });
-			quickItem("viewport.show.quick.navmesh", Wui::Tr("viewport.view.navmesh", "3D 导航网格 (NavMesh) [P]"),
+			quickItem("viewport.show.quick.navmesh", Wui::Tr("viewport.view.navmesh", "3D (NavMesh) [P]"),
 				s_ShowNavMesh, [] { SetNavMeshVisible(!s_ShowNavMesh); });
-			quickItem("viewport.show.quick.octree", Wui::Tr("viewport.view.octree_bounds", "空间八叉树包围盒 (Octree)"),
+			quickItem("viewport.show.quick.octree", Wui::Tr("viewport.view.octree_bounds", "(Octree)"),
 				s_ShowOctreeBounds, [] { s_ShowOctreeBounds = !s_ShowOctreeBounds; });
-			quickItem("viewport.show.quick.lod_color", Wui::Tr("viewport.view.lod_coloration", "LOD 阶梯染色 (LOD Color)"),
+			quickItem("viewport.show.quick.lod_color", Wui::Tr("viewport.view.lod_coloration", "LOD (LOD Color)"),
 				MeshLODManager::Get().IsLODColorationEnabled(), [] {
 					MeshLODManager::Get().SetLODColorationEnabled(!MeshLODManager::Get().IsLODColorationEnabled());
 				});
-			quickItem("viewport.show.quick.meshlet_clusters", Wui::Tr("viewport.view.meshlet_clusters", "Meshlet 集群视图 (Meshlet Clusters)"),
+			quickItem("viewport.show.quick.meshlet_clusters", Wui::Tr("viewport.view.meshlet_clusters", "Meshlet (Meshlet Clusters)"),
 				IsMeshletClustersVisible(), [] { SetMeshletClustersVisible(!IsMeshletClustersVisible()); });
 
 			Wui::WuiRect subPanel {};
@@ -1220,89 +1220,89 @@ namespace World
 
 				if (m_ActiveViewSubmenu == "grids")
 				{
-					subItem("viewport.view.reference_grid", Wui::Tr("viewport.view.reference_grid", "地面参考网格 (1m/10m)"),
-						m_Host.IsReferenceGridEnabled(), Wui::Tr("viewport.grid.hint", "开关地面参考基准网格 (1m/10m)。"),
+					subItem("viewport.view.reference_grid", Wui::Tr("viewport.view.reference_grid", "Ground Reference Grid (1m/10m)"),
+						m_Host.IsReferenceGridEnabled(), Wui::Tr("viewport.grid.hint", "Toggle the ground reference grid (1m/10m)."),
 						[this] { m_Host.SetReferenceGridEnabled(!m_Host.IsReferenceGridEnabled()); });
-					subItem("viewport.view.world_partition", Wui::Tr("viewport.view.world_partition", "世界分区流送网格"),
-						m_ShowWorldPartition, Wui::Tr("viewport.partition.hint", "开关大世界空间分区与流送区块辅助网格。"),
+					subItem("viewport.view.world_partition", Wui::Tr("viewport.view.world_partition", "World Partition Streaming Grid"),
+						m_ShowWorldPartition, Wui::Tr("viewport.partition.hint", "Toggle the world partition and streaming chunk helper grid."),
 						[this] { m_ShowWorldPartition = !m_ShowWorldPartition; });
-					subItem("viewport.view.pixel_snap", Wui::Tr("viewport.snap.pixel_snap", "2D 像素网格吸附"),
-						m_Host.IsPixelSnapEnabled(), Wui::Tr("viewport.snap.hint", "按 1/PPU 步长吸附坐标，杜绝亚像素插值撕裂与接缝抖动。"),
+					subItem("viewport.view.pixel_snap", Wui::Tr("viewport.snap.pixel_snap", "2D Pixel Grid Snapping"),
+						m_Host.IsPixelSnapEnabled(), Wui::Tr("viewport.snap.hint", "1/PPU ,."),
 						[this] { m_Host.SetPixelSnapEnabled(!m_Host.IsPixelSnapEnabled()); });
 				}
 				else if (m_ActiveViewSubmenu == "gizmos")
 				{
-					subItem("viewport.view.camera_preview", Wui::Tr("viewport.view.camera_preview", "相机视锥与画中画"),
-						m_Host.IsCameraPreviewEnabled(), Wui::Tr("viewport.view.camera_preview.tooltip", "在视口角落显示场景活动主相机的 PiP 实时预览画面。"),
+					subItem("viewport.view.camera_preview", Wui::Tr("viewport.view.camera_preview", "Camera Frustum & Picture-in-Picture"),
+						m_Host.IsCameraPreviewEnabled(), Wui::Tr("viewport.view.camera_preview.tooltip", "PiP ."),
 						[this] { m_Host.ToggleCameraPreview(); });
 
 					const bool rangesAll = Editor::EditorPreferences::Get().Data().ViewportLightRangesAll;
-					subItem("viewport.view.light_ranges", Wui::Tr("viewport.view.light_ranges", "光源范围: 全部"),
-						rangesAll, Wui::Tr("viewport.overlays.light_ranges.tooltip", "画光源范围: 点光 = Range 球; 平行光 = Direction 箭头。关 = 仅选中实体。"),
+					subItem("viewport.view.light_ranges", Wui::Tr("viewport.view.light_ranges", "Light ranges: All"),
+						rangesAll, Wui::Tr("viewport.overlays.light_ranges.tooltip", ": = Range ; = Direction . = ."),
 						[] {
 							Editor::EditorPreferences& prefs = Editor::EditorPreferences::Get();
 							prefs.SetViewportLightRangesAll(!prefs.Data().ViewportLightRangesAll);
 						});
 
 					const bool collidersEnabled = Editor::EditorPreferences::Get().Data().ViewportColliderOutlinesEnabled;
-					subItem("viewport.view.collider_outlines_enabled", Wui::Tr("viewport.view.collider_outlines_enabled", "碰撞体轮廓显示 (Show Colliders)"),
-						collidersEnabled, Wui::Tr("viewport.overlays.collider_outlines_enabled.tooltip", "视口中是否绘制物理碰撞体线框。关闭后哪怕选中实体也彻底隐藏。"),
+					subItem("viewport.view.collider_outlines_enabled", Wui::Tr("viewport.view.collider_outlines_enabled", "(Show Colliders)"),
+						collidersEnabled, Wui::Tr("viewport.overlays.collider_outlines_enabled.tooltip", "Draw physics collider wireframes in the viewport. When off, even selected entities hide them."),
 						[] {
 							Editor::EditorPreferences& prefs = Editor::EditorPreferences::Get();
 							prefs.SetViewportColliderOutlinesEnabled(!prefs.Data().ViewportColliderOutlinesEnabled);
 						});
 
 					const bool collidersAll = Editor::EditorPreferences::Get().Data().ViewportColliderOutlinesAll;
-					subItem("viewport.view.collider_outlines", Wui::Tr("viewport.view.collider_outlines", "碰撞体轮廓: 全部 (All Colliders)"),
-						collidersAll, Wui::Tr("viewport.overlays.collider_outlines.tooltip", "编辑期画碰撞体形状 (2D 矩形/圆、3D 盒/球/胶囊)。关 = 仅选中实体。"),
+					subItem("viewport.view.collider_outlines", Wui::Tr("viewport.view.collider_outlines", ": (All Colliders)"),
+						collidersAll, Wui::Tr("viewport.overlays.collider_outlines.tooltip", "Draw collider shapes in edit mode (2D rect/circle, 3D box/sphere/capsule). Off = selected only."),
 						[] {
 							Editor::EditorPreferences& prefs = Editor::EditorPreferences::Get();
 							prefs.SetViewportColliderOutlinesAll(!prefs.Data().ViewportColliderOutlinesAll);
 						});
 
-					subItem("viewport.view.audio_gizmos", Wui::Tr("viewport.view.audio_gizmos", "音频衰减球: 全部"),
-						s_ShowAllAudioGizmos, Wui::Tr("viewport.overlays.audio_gizmos.tooltip", "画 3D 音频衰减球与声学混响空间线框。关 = 仅选中实体。"),
+					subItem("viewport.view.audio_gizmos", Wui::Tr("viewport.view.audio_gizmos", "Audio attenuation spheres: All"),
+						s_ShowAllAudioGizmos, Wui::Tr("viewport.overlays.audio_gizmos.tooltip", "Draw 3D audio attenuation spheres and acoustic reverb volumes. Off = selected only."),
 						[] { s_ShowAllAudioGizmos = !s_ShowAllAudioGizmos; });
 
 					const bool csmOn = World::Renderer3D::IsCascadeDebugVisualization();
-					subItem("viewport.view.csm_debug", Wui::Tr("viewport.csm.short", "CSM 阴影级联染色"),
-						csmOn, Wui::Tr("viewport.csm.hint", "CSM 4级级联阴影色彩调试 (红/绿/蓝/黄)"),
+					subItem("viewport.view.csm_debug", Wui::Tr("viewport.csm.short", "CSM"),
+						csmOn, Wui::Tr("viewport.csm.hint", "CSM 4"),
 						[csmOn] { World::Renderer3D::SetCascadeDebugVisualization(!csmOn); });
 				}
 				else if (m_ActiveViewSubmenu == "lod")
 				{
-					subItem("viewport.view.octree_bounds", Wui::Tr("viewport.view.octree_bounds", "空间八叉树包围盒 (Octree Bounds)"),
-						s_ShowOctreeBounds, "视口绘制当前场景 SceneOctree 的所有节点 AABB 线框",
+					subItem("viewport.view.octree_bounds", Wui::Tr("viewport.view.octree_bounds", "(Octree Bounds)"),
+						s_ShowOctreeBounds, "SceneOctree AABB",
 						[] { s_ShowOctreeBounds = !s_ShowOctreeBounds; });
-					subItem("viewport.view.lod_coloration", Wui::Tr("viewport.view.lod_coloration", "LOD 阶梯染色 (LOD Coloration)"),
-						MeshLODManager::Get().IsLODColorationEnabled(), "全场景 LOD 物体实时按绿/黄/橙/红着色",
+					subItem("viewport.view.lod_coloration", Wui::Tr("viewport.view.lod_coloration", "LOD (LOD Coloration)"),
+						MeshLODManager::Get().IsLODColorationEnabled(), "LOD ///",
 						[] { MeshLODManager::Get().SetLODColorationEnabled(!MeshLODManager::Get().IsLODColorationEnabled()); });
-					subItem("viewport.view.meshlet_clusters", Wui::Tr("viewport.view.meshlet_clusters", "Meshlet 集群视图 (Meshlet Clusters)"),
-						IsMeshletClustersVisible(), "按 ≤64 顶点/126 三角形划分网格微型簇，使用独立色彩可视化 GPU-Driven Meshlet 结构",
+					subItem("viewport.view.meshlet_clusters", Wui::Tr("viewport.view.meshlet_clusters", "Meshlet (Meshlet Clusters)"),
+						IsMeshletClustersVisible(), "≤64 /126 , GPU-Driven Meshlet",
 						[] { SetMeshletClustersVisible(!IsMeshletClustersVisible()); });
-					subItem("viewport.view.lod_hud", Wui::Tr("viewport.view.lod_hud", "LOD & 八叉树遥测浮层 (LOD & Octree HUD)"),
-						s_ShowLODHud, "视口浮动小药丸面板，显示当前 Octree 节点数/元素数与 LOD 档位分布",
+					subItem("viewport.view.lod_hud", Wui::Tr("viewport.view.lod_hud", "LOD & (LOD & Octree HUD)"),
+						s_ShowLODHud, ", Octree / LOD",
 						[] { s_ShowLODHud = !s_ShowLODHud; });
 				}
 				else if (m_ActiveViewSubmenu == "navmesh")
 				{
-					subItem("viewport.view.navmesh", Wui::Tr("viewport.view.navmesh", "3D 导航网格 (NavMesh) [P]"),
-						s_ShowNavMesh, Wui::Tr("viewport.overlays.navmesh.tooltip", "开启/关闭 3D 导航网格叠加层 (快捷键 P)"),
+					subItem("viewport.view.navmesh", Wui::Tr("viewport.view.navmesh", "3D (NavMesh) [P]"),
+						s_ShowNavMesh, Wui::Tr("viewport.overlays.navmesh.tooltip", "Toggle the 3D NavMesh overlay (shortcut P)"),
 						[] { SetNavMeshVisible(!s_ShowNavMesh); });
-					subItem("viewport.view.navmesh_fill", Wui::Tr("viewport.view.navmesh_fill", "半透明全涂色填充"),
+					subItem("viewport.view.navmesh_fill", Wui::Tr("viewport.view.navmesh_fill", "Translucent filled overlay"),
 						NavMeshPanel::FillPolygons, "Renders translucent surface fills over walkable surfaces with macro and adaptive grids",
 						[] { NavMeshPanel::FillPolygons = !NavMeshPanel::FillPolygons; });
-					subItem("viewport.view.navmesh_obstacles", Wui::Tr("viewport.view.navmesh_obstacles", "动态障碍物盒体"),
-						NavMeshPanel::ShowObstacles, "在视口中绘制动态障碍物的橙色 3D 盒体包围线框",
+					subItem("viewport.view.navmesh_obstacles", Wui::Tr("viewport.view.navmesh_obstacles", "Dynamic obstacle boxes"),
+						NavMeshPanel::ShowObstacles, "Draw orange 3D bounding boxes for dynamic obstacles",
 						[] { NavMeshPanel::ShowObstacles = !NavMeshPanel::ShowObstacles; });
-					subItem("viewport.view.navmesh_area_costs", Wui::Tr("viewport.view.navmesh_area_costs", "区域代价色彩"),
-						NavMeshPanel::ShowAreaCosts, "按区域着色: 普通(绿)、道路(亮绿)、泥潭(蓝紫)、阻挡(红)",
+					subItem("viewport.view.navmesh_area_costs", Wui::Tr("viewport.view.navmesh_area_costs", "Area cost colors"),
+						NavMeshPanel::ShowAreaCosts, "Color by area: normal (green), road (bright green), mud (blue-violet), blocked (red)",
 						[] { NavMeshPanel::ShowAreaCosts = !NavMeshPanel::ShowAreaCosts; });
-					subItem("viewport.view.navmesh_links", Wui::Tr("viewport.view.navmesh_links", "跳跃点弧线指示"),
-						NavMeshPanel::ShowOffMeshLinks, "在视口中绘制洋红色抛物线跳跃弧线与箭头指示",
+					subItem("viewport.view.navmesh_links", Wui::Tr("viewport.view.navmesh_links", "Off-mesh link arcs"),
+						NavMeshPanel::ShowOffMeshLinks, "Draw magenta parabolic jump arcs with arrow indicators",
 						[] { NavMeshPanel::ShowOffMeshLinks = !NavMeshPanel::ShowOffMeshLinks; });
-					subItem("viewport.view.navmesh_paths", Wui::Tr("viewport.view.navmesh_paths", "寻路路径折线"),
-						NavMeshPanel::ShowPaths, "在视口中绘制金黄色平滑折线走廊与航点圆环",
+					subItem("viewport.view.navmesh_paths", Wui::Tr("viewport.view.navmesh_paths", "Navigation path polylines"),
+						NavMeshPanel::ShowPaths, "Draw golden smooth path corridors and waypoint rings",
 						[] { NavMeshPanel::ShowPaths = !NavMeshPanel::ShowPaths; });
 				}
 			}
@@ -1337,7 +1337,7 @@ namespace World
 			float rowY = panel.Y + 6.0f;
 
 			Wui::Label(ctx, { panel.X + 8.0f, rowY + 3.0f },
-				Wui::Tr("viewport.mode.title", "视口工作模式 (Workflow Modes)"), theme.TextMuted, 11.5f);
+				Wui::Tr("viewport.mode.title", "(Workflow Modes)"), theme.TextMuted, 11.5f);
 			rowY += 20.0f;
 			Wui::PanelBackground(ctx, { panel.X + 6.0f, rowY, panel.W - 12.0f, 1.0f }, theme.Border, 0.0f);
 			rowY += 4.0f;
@@ -1355,33 +1355,33 @@ namespace World
 				ctx.RegisterOverlayRect(row);
 			};
 
-			modeItem("viewport.mode.select", Wui::Tr("viewport.mode.select_name", "选择与通用变换") + " [Shift+1]",
-				currentToolMode == EditorToolMode::Select, "选择与通用变换模式 (Select & Transform) [快捷键 Shift+1]",
+			modeItem("viewport.mode.select", Wui::Tr("viewport.mode.select_name", "Select & Transform") + " [Shift+1]",
+				currentToolMode == EditorToolMode::Select, "(Select & Transform)",
 				[this] { m_Host.SetEditorToolMode(EditorToolMode::Select); });
 
-			modeItem("viewport.mode.landscape", Wui::Tr("viewport.mode.landscape_name", "3D 地貌雕刻与混绘") + " [Shift+2]",
-				currentToolMode == EditorToolMode::Landscape, "3D 地貌雕刻与混绘模式 (Landscape Sculpt & Paint) [快捷键 Shift+2]",
+			modeItem("viewport.mode.landscape", Wui::Tr("viewport.mode.landscape_name", "3D Terrain Sculpt & Paint") + " [Shift+2]",
+				currentToolMode == EditorToolMode::Landscape, "3D (Landscape Sculpt & Paint)",
 				[this] {
 					m_Host.SetEditorToolMode(EditorToolMode::Landscape);
 					m_Host.ActivatePanel("terrain_editor");
 				});
 
-			modeItem("viewport.mode.foliage", Wui::Tr("viewport.mode.foliage_name", "3D 植被散布模式") + " [Shift+3]",
-				currentToolMode == EditorToolMode::Foliage, "3D 植被散布模式 (Foliage Scatter) [快捷键 Shift+3]",
+			modeItem("viewport.mode.foliage", Wui::Tr("viewport.mode.foliage_name", "3D Foliage Scatter Mode") + " [Shift+3]",
+				currentToolMode == EditorToolMode::Foliage, "3D (Foliage Scatter)",
 				[this] {
 					m_Host.SetEditorToolMode(EditorToolMode::Foliage);
 					m_Host.ActivatePanel("foliage_editor");
 				});
 
-			modeItem("viewport.mode.painter", Wui::Tr("viewport.mode.painter_name", "3D 物理画笔模式") + " [Shift+4]",
-				currentToolMode == EditorToolMode::PhysicsPainter, "3D 物理画笔与地表散布模式 (Physics Painter) [快捷键 Shift+4]",
+			modeItem("viewport.mode.painter", Wui::Tr("viewport.mode.painter_name", "3D Physics Brush Mode") + " [Shift+4]",
+				currentToolMode == EditorToolMode::PhysicsPainter, "3D (Physics Painter)",
 				[this] {
 					m_Host.SetEditorToolMode(EditorToolMode::PhysicsPainter);
 					m_Host.ActivatePanel("physicspainter");
 				});
 
-			modeItem("viewport.mode.pcg", Wui::Tr("viewport.mode.pcg_name", "PCG 生态生成器工作台"),
-				false, "打开 PCG 生态生成器工作台 (PCG Graph Workbench)",
+			modeItem("viewport.mode.pcg", Wui::Tr("viewport.mode.pcg_name", "PCG"),
+				false, "PCG (PCG Graph Workbench)",
 				[this] {
 					m_Host.OpenPcgEditor();
 				});
@@ -1405,7 +1405,7 @@ namespace World
 			float rowY = panel.Y + 6.0f;
 
 			Wui::Label(ctx, { panel.X + 8.0f, rowY + 3.0f },
-				Wui::Tr("viewport.gizmo.title", "变换工具 (Transform Tools)"), theme.TextMuted, 11.5f);
+				Wui::Tr("viewport.gizmo.title", "(Transform Tools)"), theme.TextMuted, 11.5f);
 			rowY += 20.0f;
 			Wui::PanelBackground(ctx, { panel.X + 6.0f, rowY, panel.W - 12.0f, 1.0f }, theme.Border, 0.0f);
 			rowY += 4.0f;
@@ -1423,16 +1423,16 @@ namespace World
 				ctx.RegisterOverlayRect(row);
 			};
 
-			gizmoItem("viewport.btn.gizmo_q", Wui::Tr("viewport.gizmo.none", "选择模式 (None) [Q]"),
-				Wui::GizmoOperation::None, "选择模式 (None) [快捷键 Q]");
-			gizmoItem("viewport.btn.gizmo_w", Wui::Tr("viewport.gizmo.translate", "平移工具 (Move) [W]"),
-				Wui::GizmoOperation::Translate, "平移工具 (Move) [快捷键 W]");
-			gizmoItem("viewport.btn.gizmo_e", Wui::Tr("viewport.gizmo.rotate", "旋转工具 (Rotate) [E]"),
-				Wui::GizmoOperation::Rotate, "旋转工具 (Rotate) [快捷键 E]");
-			gizmoItem("viewport.btn.gizmo_r", Wui::Tr("viewport.gizmo.scale", "缩放工具 (Scale) [R]"),
-				Wui::GizmoOperation::Scale, "缩放工具 (Scale) [快捷键 R]");
-			gizmoItem("viewport.btn.gizmo_t", Wui::Tr("viewport.gizmo.rect", "2D 矩形手柄 (Rect) [T]"),
-				Wui::GizmoOperation::Rect, "2D 矩形变换手柄 (Rect Transform) [快捷键 T]");
+			gizmoItem("viewport.btn.gizmo_q", Wui::Tr("viewport.gizmo.none", "(None) [Q]"),
+				Wui::GizmoOperation::None, "(None)");
+			gizmoItem("viewport.btn.gizmo_w", Wui::Tr("viewport.gizmo.translate", "(Move) [W]"),
+				Wui::GizmoOperation::Translate, "(Move)");
+			gizmoItem("viewport.btn.gizmo_e", Wui::Tr("viewport.gizmo.rotate", "(Rotate) [E]"),
+				Wui::GizmoOperation::Rotate, "(Rotate)");
+			gizmoItem("viewport.btn.gizmo_r", Wui::Tr("viewport.gizmo.scale", "(Scale) [R]"),
+				Wui::GizmoOperation::Scale, "(Scale)");
+			gizmoItem("viewport.btn.gizmo_t", Wui::Tr("viewport.gizmo.rect", "2D (Rect) [T]"),
+				Wui::GizmoOperation::Rect, "2D (Rect Transform)");
 
 			ctx.ClosePopupsOnOutsideClick({ gizmoPopup }, panel);
 			if (ctx.IsKeyPressed(KeyCodes::Escape))
@@ -1456,7 +1456,7 @@ namespace World
 			float rowY = panel.Y + 6.0f;
 
 			Wui::Label(ctx, { panel.X + 8.0f, rowY + 3.0f },
-				Wui::Tr("viewport.snap.title", "空间吸附与参考对齐"), theme.TextMuted, 11.5f);
+				Wui::Tr("viewport.snap.title", "Spatial Snapping & Alignment"), theme.TextMuted, 11.5f);
 			rowY += 20.0f;
 			Wui::PanelBackground(ctx, { panel.X + 6.0f, rowY, panel.W - 12.0f, 1.0f }, theme.Border, 0.0f);
 			rowY += 4.0f;
@@ -1471,30 +1471,30 @@ namespace World
 				ctx.RegisterOverlayRect(row);
 			};
 
-			snapItem("viewport.stream_grid", Wui::Tr("viewport.snap.ground_grid", "地面参考网格 (1m/10m)"),
-				m_Host.IsReferenceGridEnabled(), Wui::Tr("viewport.grid.hint", "开关地面参考基准网格 (1m/10m)。"),
+			snapItem("viewport.stream_grid", Wui::Tr("viewport.snap.ground_grid", "Ground Reference Grid (1m/10m)"),
+				m_Host.IsReferenceGridEnabled(), Wui::Tr("viewport.grid.hint", "Toggle the ground reference grid (1m/10m)."),
 				[this] { m_Host.SetReferenceGridEnabled(!m_Host.IsReferenceGridEnabled()); });
 
-			snapItem("viewport.partition_grid", Wui::Tr("viewport.snap.partition", "世界分区流送网格"),
-				m_ShowWorldPartition, Wui::Tr("viewport.partition.hint", "开关大世界空间分区与流送区块辅助网格。"),
+			snapItem("viewport.partition_grid", Wui::Tr("viewport.snap.partition", "World Partition Streaming Grid"),
+				m_ShowWorldPartition, Wui::Tr("viewport.partition.hint", "Toggle the world partition and streaming chunk helper grid."),
 				[this] { m_ShowWorldPartition = !m_ShowWorldPartition; });
 
-			snapItem("viewport.btn.toggle_snap", Wui::Tr("viewport.snap.pixel_snap", "2D 像素网格吸附"),
-				m_Host.IsPixelSnapEnabled(), Wui::Tr("viewport.snap.hint", "2D 像素网格吸附开关 (按 1/PPU 步长吸附坐标，杜绝亚像素插值撕裂与接缝抖动)"),
+			snapItem("viewport.btn.toggle_snap", Wui::Tr("viewport.snap.pixel_snap", "2D Pixel Grid Snapping"),
+				m_Host.IsPixelSnapEnabled(), Wui::Tr("viewport.snap.hint", "2D pixel-grid snapping (snaps coordinates to 1/PPU steps to avoid subpixel seams)"),
 				[this] { m_Host.SetPixelSnapEnabled(!m_Host.IsPixelSnapEnabled()); });
 
 			const bool csmOn = World::Renderer3D::IsCascadeDebugVisualization();
-			snapItem("viewport.csm_debug", Wui::Tr("viewport.snap.csm_debug", "CSM 阴影级联调试染色"),
-				csmOn, Wui::Tr("viewport.csm.hint", "CSM 4级级联阴影色彩调试: 红(C0)、绿(C1)、蓝(C2)、黄(C3)。"),
+			snapItem("viewport.csm_debug", Wui::Tr("viewport.snap.csm_debug", "CSM"),
+				csmOn, Wui::Tr("viewport.csm.hint", "CSM 4: (C0),(C1),(C2),(C3)."),
 				[csmOn] { World::Renderer3D::SetCascadeDebugVisualization(!csmOn); });
 
-			snapItem("viewport.meshlet_clusters", Wui::Tr("viewport.snap.meshlet_clusters", "Meshlet 簇化调试 (Meshlets)"),
-				IsMeshletClustersVisible(), Wui::Tr("viewport.meshlet.hint", "按 ≤64 顶点/126 三角形划分微型簇，在几何体表面进行真彩簇染色检视。"),
+			snapItem("viewport.meshlet_clusters", Wui::Tr("viewport.snap.meshlet_clusters", "Meshlet (Meshlets)"),
+				IsMeshletClustersVisible(), Wui::Tr("viewport.meshlet.hint", "Split into micro-clusters of <=64 vertices/126 triangles and inspect per-cluster true-color shading."),
 				[] { SetMeshletClustersVisible(!IsMeshletClustersVisible()); });
 
 			const bool is2D = m_Host.Is2DMode();
-			snapItem("viewport.btn.toggle_2d", Wui::Tr("viewport.snap.lock_rotation", "锁定鼠标旋转"),
-				is2D, Wui::Tr("viewport.2d.hint", "锁定鼠标旋转视角 (锁定后禁止鼠标旋转、右键拖拽变为平移；左上角方位菜单仍可正常切换方向)"),
+			snapItem("viewport.btn.toggle_2d", Wui::Tr("viewport.snap.lock_rotation", "Lock Mouse Rotation"),
+				is2D, Wui::Tr("viewport.2d.hint", "Lock mouse rotation (right-drag pans; the Orientation menu still changes the view)"),
 				[this, is2D] { m_Host.Set2DMode(!is2D); });
 
 			ctx.ClosePopupsOnOutsideClick({ snapPopup }, panel);
@@ -1517,14 +1517,14 @@ namespace World
 			ctx.RegisterOverlayRect(panel);
 
 			float rowY = panel.Y + 6.0f;
-			Wui::Label(ctx, { panel.X + 8.0f, rowY + 3.0f }, Wui::Tr("viewport.layers.title", "关卡数据层 (Data Layers)"), theme.TextMuted, 12.0f);
+			Wui::Label(ctx, { panel.X + 8.0f, rowY + 3.0f }, Wui::Tr("viewport.layers.title", "(Data Layers)"), theme.TextMuted, 12.0f);
 			rowY += 20.0f;
 			Wui::PanelBackground(ctx, { panel.X + 6.0f, rowY, panel.W - 12.0f, 1.0f }, theme.Border, 0.0f);
 			rowY += 4.0f;
 
 			if (dataLayers.empty())
 			{
-				Wui::Label(ctx, { panel.X + 12.0f, rowY + 3.0f }, Wui::Tr("viewport.layers.empty", "当前关卡未定义数据层"), theme.TextDisabled, 11.5f);
+				Wui::Label(ctx, { panel.X + 12.0f, rowY + 3.0f }, Wui::Tr("viewport.layers.empty", "This level has no data layers"), theme.TextDisabled, 11.5f);
 			}
 			else
 			{
@@ -1554,13 +1554,13 @@ namespace World
 				const float btnHalfW = (panel.W - 16.0f) * 0.5f;
 				const Wui::WuiRect allBtn { panel.X + 6.0f, rowY, btnHalfW, 20.0f };
 				const Wui::WuiRect baseBtn { panel.X + 10.0f + btnHalfW, rowY, btnHalfW, 20.0f };
-				if (Wui::Button(ctx, Wui::HashId("viewport.layers.all"), allBtn, "全部显示", theme))
+				if (Wui::Button(ctx, Wui::HashId("viewport.layers.all"), allBtn, "Show All", theme))
 				{
 					uint32_t allMask = 0;
 					for (const auto& l : dataLayers) allMask |= l.LayerMask;
 					m_Host.SetActiveDataLayers(allMask);
 				}
-				if (Wui::Button(ctx, Wui::HashId("viewport.layers.base_only"), baseBtn, "仅Base", theme))
+				if (Wui::Button(ctx, Wui::HashId("viewport.layers.base_only"), baseBtn, "Base", theme))
 				{
 					m_Host.SetActiveDataLayers(1u);
 				}
@@ -1588,29 +1588,29 @@ namespace World
 
 			float rowY = panel.Y + 6.0f;
 			Wui::Label(ctx, { panel.X + 8.0f, rowY + 2.0f },
-				Wui::Tr("viewport.filter.title", "选择过滤器 (Selection Filter)"), theme.TextMuted, 12.0f);
+				Wui::Tr("viewport.filter.title", "(Selection Filter)"), theme.TextMuted, 12.0f);
 			rowY += 22.0f;
 
 			const float presetBtnW = (panel.W - 16.0f - 9.0f) / 4.0f;
 			float pBtnX = panel.X + 8.0f;
-			if (Wui::Button(ctx, Wui::HashId("viewport.filter.preset_all"), { pBtnX, rowY, presetBtnW, 22.0f }, "全选", theme))
+			if (Wui::Button(ctx, Wui::HashId("viewport.filter.preset_all"), { pBtnX, rowY, presetBtnW, 22.0f }, "Select All", theme))
 			{
 				curFilter.Reset();
 			}
 			pBtnX += presetBtnW + 3.0f;
-			if (Wui::Button(ctx, Wui::HashId("viewport.filter.preset_actors"), { pBtnX, rowY, presetBtnW, 22.0f }, "仅角色", theme))
+			if (Wui::Button(ctx, Wui::HashId("viewport.filter.preset_actors"), { pBtnX, rowY, presetBtnW, 22.0f }, "Characters Only", theme))
 			{
 				for (uint32_t mask : allFilterLayers)
 					curFilter.SetLayerSelectable(mask, mask == Layer_Actor);
 			}
 			pBtnX += presetBtnW + 3.0f;
-			if (Wui::Button(ctx, Wui::HashId("viewport.filter.preset_lock_bg"), { pBtnX, rowY, presetBtnW, 22.0f }, "锁BG", theme))
+			if (Wui::Button(ctx, Wui::HashId("viewport.filter.preset_lock_bg"), { pBtnX, rowY, presetBtnW, 22.0f }, "BG", theme))
 			{
 				curFilter.SetLayerLocked(Layer_Background, true);
 				curFilter.SetLayerLocked(Layer_Decor, true);
 			}
 			pBtnX += presetBtnW + 3.0f;
-			if (Wui::Button(ctx, Wui::HashId("viewport.filter.preset_reset"), { pBtnX, rowY, presetBtnW, 22.0f }, "重置", theme))
+			if (Wui::Button(ctx, Wui::HashId("viewport.filter.preset_reset"), { pBtnX, rowY, presetBtnW, 22.0f }, "Reset", theme))
 			{
 				curFilter.Reset();
 			}
@@ -1619,9 +1619,9 @@ namespace World
 			Wui::PanelBackground(ctx, { panel.X + 6.0f, rowY, panel.W - 12.0f, 1.0f }, theme.Border, 0.0f);
 			rowY += 4.0f;
 
-			Wui::Label(ctx, { panel.X + 12.0f, rowY + 2.0f }, "图层", theme.TextMuted, 11.0f);
-			Wui::Label(ctx, { panel.X + 144.0f, rowY + 2.0f }, "可选", theme.TextMuted, 11.0f);
-			Wui::Label(ctx, { panel.X + 204.0f, rowY + 2.0f }, "锁定", theme.TextMuted, 11.0f);
+			Wui::Label(ctx, { panel.X + 12.0f, rowY + 2.0f }, "Layers", theme.TextMuted, 11.0f);
+			Wui::Label(ctx, { panel.X + 144.0f, rowY + 2.0f }, "Optional", theme.TextMuted, 11.0f);
+			Wui::Label(ctx, { panel.X + 204.0f, rowY + 2.0f }, "Lock", theme.TextMuted, 11.0f);
 			rowY += 18.0f;
 
 			struct LayerDef {
@@ -1630,13 +1630,13 @@ namespace World
 				const char* Tip;
 			};
 			const LayerDef layerDefs[] = {
-				{ "Actor (角色/逻辑)",     Layer_Actor,      "动态刚体、角色控制器、玩家与怪物" },
-				{ "Light (光源)",          Layer_Light,      "方向光、点光源、2D 多边形光" },
-				{ "Trigger (触发器)",      Layer_Trigger,    "碰撞传感器 (IsSensor)、区域触发盒" },
-				{ "Collider (碰撞体)",     Layer_Collider,   "静态碰撞盒、刚体外壳" },
-				{ "Decor (地块/装饰)",     Layer_Decor,      "Tilemap 瓦片地图、静态装饰物" },
-				{ "Background (背景/视差)", Layer_Background, "2D 视差层、远景贴图、天空盒" },
-				{ "UI (画布/HUD)",         Layer_UI,         "世界空间 UI、HUD 元素" }
+				{ "Actor ",     Layer_Actor,      "Dynamic bodies, character controllers, players, and monsters" },
+				{ "Light ",          Layer_Light,      "Directional, point, and 2D polygon lights" },
+				{ "Trigger ",      Layer_Trigger,    "(IsSensor)," },
+				{ "Collider ",     Layer_Collider,   "Static collision boxes and rigid-body shells" },
+				{ "Decor ",     Layer_Decor,      "Tilemap ," },
+				{ "Background ", Layer_Background, "2D parallax layers, distant backgrounds, and skyboxes" },
+				{ "UI ",         Layer_UI,         "UI,HUD" }
 			};
 
 			Wui::WuiId baseId = Wui::HashId("viewport.filter.layer_items");
@@ -1650,7 +1650,7 @@ namespace World
 				bool selectable = curFilter.IsLayerSelectable(item.Mask);
 				const bool prevSelectable = selectable;
 				Wui::WuiRect selRect { panel.X + 140.0f, rowY + 1.0f, 50.0f, 20.0f };
-				if (Wui::Checkbox(ctx, baseId++, selRect, "选", selectable, theme))
+				if (Wui::Checkbox(ctx, baseId++, selRect, "Sel", selectable, theme))
 				{
 					if (selectable != prevSelectable)
 						curFilter.SetLayerSelectable(item.Mask, selectable);
@@ -1659,7 +1659,7 @@ namespace World
 				bool locked = curFilter.IsLayerLocked(item.Mask);
 				const bool prevLocked = locked;
 				Wui::WuiRect lockRect { panel.X + 200.0f, rowY + 1.0f, 50.0f, 20.0f };
-				if (Wui::Checkbox(ctx, baseId++, lockRect, "锁", locked, theme))
+				if (Wui::Checkbox(ctx, baseId++, lockRect, "Lock", locked, theme))
 				{
 					if (locked != prevLocked)
 						curFilter.SetLayerLocked(item.Mask, locked);
@@ -2311,7 +2311,7 @@ namespace World
 								case TerrainSculptMode::Hole: modeName = "Hole"; break;
 								default: break;
 								}
-								std::snprintf(hudText, sizeof(hudText), "Sculpt: %s | R: %.1fm | S: %d%% | Shift: 反向",
+								std::snprintf(hudText, sizeof(hudText), "Sculpt: %s | R: %.1fm | S: %d%% | Shift:",
 									modeName, R, strPct);
 							}
 							else if (toolTab == TerrainToolTab::Paint)
@@ -2320,7 +2320,7 @@ namespace World
 								const std::string layerName = (terrain && layerIdx < 4) ? terrain->GetLayer(layerIdx).Name : ("Layer " + std::to_string(layerIdx));
 								if (shiftPressed)
 								{
-									std::snprintf(hudText, sizeof(hudText), "Paint: [Smooth 平滑] | R: %.1fm | S: %d%%",
+									std::snprintf(hudText, sizeof(hudText), "Paint:  | R: %.1fm | S: %d%%",
 										R, strPct);
 								}
 								else
@@ -2553,26 +2553,26 @@ namespace World
 						char hudText[160] = {};
 						if (interactMode)
 						{
-							std::snprintf(hudText, sizeof(hudText), "Foliage: [受力推挤 Interact] 拖拽测试倒伏 | 半径: %.1fm | 强度: %.1f",
+							std::snprintf(hudText, sizeof(hudText), "Foliage: | : %.1fm |",
 								R, foliagePanel->GetInteractStrength());
 						}
 						else if (eraseMode)
 						{
 							const bool eraseAll = (foliagePanel->GetEraseTarget() == FoliageEraseTarget::AllSpecies) || ctx.Input().Alt;
-							std::snprintf(hudText, sizeof(hudText), "Foliage: [擦除 Erase] %s | R: %.1fm | Shift: 擦除",
-								eraseAll ? "全部物种" : "选中物种", R);
+							std::snprintf(hudText, sizeof(hudText), "Foliage: %s | R: %.1fm | Shift:",
+								eraseAll ? "All Species" : "Selected Species", R);
 						}
 						else if (multiSpecies)
 						{
-							std::snprintf(hudText, sizeof(hudText), "Foliage: [混刷 Multi (%zu种)] | R: %.1fm | D: %.1f | Shift: 擦除",
+							std::snprintf(hudText, sizeof(hudText), "Foliage: %zu species | R: %.1fm | D: %.1f | Shift:",
 								activeTypes.size(), R, foliagePanel->GetBrushDensity());
 						}
 						else
 						{
 							const size_t typeIdx = !activeTypes.empty() ? activeTypes[0] : foliagePanel->GetActiveTypeIndex();
 							std::string typeName = (typeIdx < foliageData->GetTypeCount())
-								? foliageData->GetType(typeIdx).Name : "物种";
-							std::snprintf(hudText, sizeof(hudText), "Foliage: [散布 Paint] %s | R: %.1fm | D: %.1f | Shift: 擦除",
+								? foliageData->GetType(typeIdx).Name : "Species";
+							std::snprintf(hudText, sizeof(hudText), "Foliage: %s | R: %.1fm | D: %.1f | Shift:",
 								typeName.c_str(), R, foliagePanel->GetBrushDensity());
 						}
 
@@ -2757,7 +2757,7 @@ namespace World
 					PushProjectedSegment(ctx, gizmoCamera.ViewProjection, sceneRect, cZ0, cZ1, ringColor, 1.8f);
 
 					char hudText[160] = {};
-					std::snprintf(hudText, sizeof(hudText), "Physics Painter: [物理画笔] R: %.1fm | D: %d/笔 | [ / ] 调半径",
+					std::snprintf(hudText, sizeof(hudText), "Physics Painter: R: %.1fm | [ /",
 						R, PhysicsPainterPanel::GetBrushDensity());
 					const float hudW = ctx.MeasureTextWidth(hudText, 12.0f);
 					const Wui::WuiRect hudRect { sceneRect.X + (sceneRect.W - hudW) * 0.5f - 8.0f, sceneRect.Y + sceneRect.H - 32.0f, hudW + 16.0f, 22.0f };
@@ -4446,7 +4446,7 @@ namespace World
 								badgePos.y >= sceneRect.Y && badgePos.y <= sceneRect.Y + sceneRect.H)
 							{
 								char badgeText[128];
-								std::snprintf(badgeText, sizeof(badgeText), "Meshlets: %zu 簇 (≤64V/126T)", meshlets.size());
+								std::snprintf(badgeText, sizeof(badgeText), "Meshlets: %zu (≤64V/126T)", meshlets.size());
 								const float fontSz = 11.5f;
 								const float textW = ctx.MeasureTextWidth(badgeText, fontSz);
 								const Wui::WuiRect badgeRect { badgePos.x - textW * 0.5f - 8.0f, badgePos.y - 20.0f, textW + 16.0f, 20.0f };
@@ -5223,7 +5223,7 @@ namespace World
 								}
 
 								char hudBuf[128];
-								std::snprintf(hudBuf, sizeof(hudBuf), "Physics Painter: R: %.1fm | 密度: %d | [点击视口散布]",
+								std::snprintf(hudBuf, sizeof(hudBuf), "Physics Painter: R: %.1fm |",
 									pRadius, PhysicsPainterPanel::GetBrushDensity());
 								const Wui::WuiRect hudRect { sceneRect.X + 16.0f, sceneRect.Y + sceneRect.H - 42.0f, 320.0f, 26.0f };
 								Wui::PanelBackground(ctx, hudRect, Wui::WuiColor { 0.12f, 0.14f, 0.18f, 0.92f }, 4.0f);
@@ -5689,7 +5689,7 @@ namespace World
 			const float speedScale = m_Host.GetFlySpeedScale();
 			const float curSpeed = 12.0f * speedScale;
 			char speedText[64] = {};
-			std::snprintf(speedText, sizeof(speedText), "飞行速度: %.1f m/s  (%.1fx)", curSpeed, speedScale);
+			std::snprintf(speedText, sizeof(speedText), ": %.1f m/s (%.1fx)", curSpeed, speedScale);
 
 			const float badgeTextW = ctx.MeasureTextWidth(speedText, 13.0f);
 			const float badgeW = badgeTextW + 36.0f;
@@ -5859,16 +5859,16 @@ namespace World
 			const size_t octreeElements = hudScene->GetOctree().GetTotalElementCount();
 
 			char line1[96];
-			std::snprintf(line1, sizeof(line1), "八叉树: %zu 节点 | %zu 元素", octreeNodes, octreeElements);
+			std::snprintf(line1, sizeof(line1), ": %zu | %zu", octreeNodes, octreeElements);
 
 			char line2[128];
 			if (IsMeshletClustersVisible())
 			{
-				std::snprintf(line2, sizeof(line2), "Meshlets: GPU 集群真彩染色激活 (≤64V/126T) | 剔除: %u", lodStats.CulledCount);
+				std::snprintf(line2, sizeof(line2), "Meshlets: GPU (≤64V/126T) |", lodStats.CulledCount);
 			}
 			else
 			{
-				std::snprintf(line2, sizeof(line2), "LOD 分布: LOD0: %u | LOD1: %u | LOD2: %u | 剔除: %u",
+				std::snprintf(line2, sizeof(line2), "LOD : LOD0: %u | LOD1: %u | LOD2: %u |",
 					lodStats.LOD0Count, lodStats.LOD1Count, lodStats.LOD2Count, lodStats.CulledCount);
 			}
 
@@ -5907,7 +5907,7 @@ namespace World
 			const uint64_t previewTexture = m_Host.GetCameraPreviewTextureId();
 			Wui::PanelBackground(ctx, previewRect, theme.WindowBg, 3.0f);
 			Label(ctx, { previewRect.X + 6.0f, previewRect.Y + 3.0f },
-				"相机: " + previewLabel, theme.Text, 12.0f);
+				"Camera: " + previewLabel, theme.Text, 12.0f);
 			Image(ctx, { previewRect.X + 1.0f, previewRect.Y + 18.0f, previewRect.W - 2.0f, previewRect.H - 19.0f },
 				previewTexture, { 0, 1, 1, -1 }, theme);
 			Wui::HighlightOutline(ctx, previewRect, theme.Border, 3.0f, 1.0f);
@@ -5918,11 +5918,11 @@ namespace World
 		{
 			Wui::PanelBackground(ctx, bannerRect, theme.Warning, 3.0f);
 			RegisterReadonlyNode(Wui::HashId("scene.external.changed"), "status", "scene external change",
-				"场景文件已在磁盘上被外部修改(未自动替换)", bannerRect);
+				"The scene file was modified externally on disk (not auto-reloaded)", bannerRect);
 			Label(ctx, { bannerRect.X + 10.0f, bannerRect.Y + 6.0f },
-				"场景已在磁盘上改动", theme.TextBright, 12.0f);
+				"The scene has changed on disk", theme.TextBright, 12.0f);
 			if (Button(ctx, Wui::HashId("scene.external.reopen"),
-				{ bannerRect.X + bannerRect.W - 104.0f, bannerRect.Y + 3.0f, 96.0f, 20.0f }, "重新打开", theme))
+				{ bannerRect.X + bannerRect.W - 104.0f, bannerRect.Y + 3.0f, 96.0f, 20.0f }, "Reopen", theme))
 				m_Host.ReopenExternalScene();
 			Wui::HighlightOutline(ctx, bannerRect, theme.Border, 3.0f, 1.0f);
 		}

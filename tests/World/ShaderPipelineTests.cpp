@@ -666,7 +666,7 @@ int main()
 			CHECK(World::ValidateParamsWithReflection(unusedSource, unusedTable, &warnings, &error));
 			CHECK(warnings.size() == 1);
 			CHECK(warnings[0].find("Unused") != std::string::npos);
-			CHECK(warnings[0].find("声明未用") != std::string::npos);
+			CHECK(warnings[0].find("unused") != std::string::npos);
 			std::printf("World.ShaderPipeline: M4-S2 unused warning: %s\n", warnings[0].c_str());
 
 			const std::string handWritten =
@@ -684,7 +684,7 @@ int main()
 			warnings.clear();
 			CHECK(!World::ValidateParamsWithReflection(handWritten, noTable, &warnings, &error));
 			CHECK(error.find("Speed") != std::string::npos);
-			CHECK(error.find("没有声明") != std::string::npos);
+			CHECK(error.find("no annotation declaration") != std::string::npos);
 
 			const std::string conflict = "//! param Float Speed = 1\n" + handWritten;
 			std::vector<MaterialParamDecl> conflictTable;
@@ -735,7 +735,7 @@ int main()
 			for (const World::SurfaceDiagnostic& diagnostic : badAnnotation.Diagnostics)
 			{
 				if (diagnostic.InUserSource && diagnostic.UserLine == 1 && diagnostic.UserColumn == 11
-					&& diagnostic.Message.find("未知参数类型") != std::string::npos)
+					&& diagnostic.Message.find("Unknown parameter type") != std::string::npos)
 				{
 					foundAnnotationDiagnostic = true;
 				}
@@ -883,7 +883,7 @@ int main()
 			CHECK(noIncludeWithRoots.CacheHit);
 			CHECK(noIncludeWithRoots.Artifact.CacheKey == noIncludePlain.Artifact.CacheKey);
 			CHECK(noIncludeWithRoots.Artifact.Bytecode == noIncludePlain.Artifact.Bytecode);
-			std::printf("World.ShaderPipeline: MAT-FN1b no-include key=%s (roots 不影响)\n",
+			std::printf("World.ShaderPipeline: MAT-FN1b no-include key=%s (roots do not affect)\n",
 				noIncludePlain.Artifact.CacheKey.c_str());
 
 			const std::filesystem::path shadersRoot =

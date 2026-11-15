@@ -172,9 +172,9 @@ int main()
 			std::string error;
 			CHECK(World::Asset::ProjectManifest::Save(freshPath, manifest, &error));
 			const std::string fresh = ReadText(freshPath);
-			CHECK(fresh.find("# WorldEngine 项目清单") != std::string::npos);
-			CHECK(fresh.find("# 渲染:") != std::string::npos);
-			CHECK(fresh.find("# 物理:") != std::string::npos);
+			CHECK(fresh.find("# WorldEngine project manifest") != std::string::npos);
+			CHECK(fresh.find("# renderer:") != std::string::npos);
+			CHECK(fresh.find("# physics:") != std::string::npos);
 		}
 		{
 			const std::filesystem::path mergedPath = root / "merged" / "project.we.yaml";
@@ -186,7 +186,7 @@ int main()
 			manifest.ImportDefaults.GenerateNormals = false;
 			CHECK(World::Asset::ProjectManifest::Save(mergedPath, manifest, &error));
 			const std::string merged = ReadText(mergedPath);
-			CHECK(merged.find("# 资产导入默认值") != std::string::npos);
+			CHECK(merged.find("# Import defaults:") != std::string::npos);
 			CHECK(merged.find("model.generate_normals: false") != std::string::npos);
 			CHECK(merged.find("# 项目清单(注释必须活下来)") != std::string::npos);
 			CHECK(merged.find("custom_key: keep-me") != std::string::npos);

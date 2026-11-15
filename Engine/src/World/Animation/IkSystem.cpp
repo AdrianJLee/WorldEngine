@@ -176,7 +176,7 @@ namespace World
 				WarnOnce("ik-chain:" + model.Nodes[static_cast<size_t>(root)].Name
 						+ "/" + model.Nodes[static_cast<size_t>(mid)].Name
 						+ "/" + model.Nodes[static_cast<size_t>(end)].Name,
-					"IK 需要 Root→Mid→End 直接父子链，已跳过该链");
+					"IK Root→Mid→End ,");
 				return false;
 			}
 
@@ -402,7 +402,7 @@ namespace World
 				if (root < 0 || mid < 0 || end < 0)
 				{
 					WarnOnce("ik-bones:" + std::to_string(component.OwnerUuid),
-						"TwoBoneIkComponent 的 Root/Mid/End 骨骼名在模型中不存在，已跳过该链");
+						"TwoBoneIkComponent Root/Mid/End ,");
 					continue;
 				}
 
@@ -414,7 +414,7 @@ namespace World
 						worldTarget = glm::vec3(EntityWorldMatrix(registry, target)[3]);
 					else
 						WarnOnce("ik-target:" + std::to_string(component.TargetUuid),
-							"TwoBoneIkComponent 的 TargetUuid 在场景中不存在，回退到 TargetPosition");
+							"TwoBoneIkComponent TargetUuid , TargetPosition");
 				}
 				if (!IsFinite(worldTarget))
 					continue;

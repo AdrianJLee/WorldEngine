@@ -61,7 +61,7 @@ namespace World
 			}
 		}
 		if (!mesh && error && error->empty())
-			*error = path.IsValid() ? "网格加载失败 '" + StringPool::Get().PathOf(path) + "'" : "path is empty";
+			*error = path.IsValid() ? "Mesh load failed '" + StringPool::Get().PathOf(path) + "'" : "path is empty";
 		return mesh;
 	}
 
@@ -84,7 +84,7 @@ namespace World
 			}
 		}
 		if (!texture && error && error->empty())
-			*error = path.IsValid() ? "纹理不可用 '" + StringPool::Get().PathOf(path) + "'" : "path is empty";
+			*error = path.IsValid() ? "Texture unavailable '" + StringPool::Get().PathOf(path) + "'" : "path is empty";
 		return texture;
 	}
 
@@ -107,7 +107,7 @@ namespace World
 			}
 		}
 		if (!material && error && error->empty())
-			*error = path.IsValid() ? "材质加载失败 '" + StringPool::Get().PathOf(path) + "'" : "path is empty";
+			*error = path.IsValid() ? "Material load failed '" + StringPool::Get().PathOf(path) + "'" : "path is empty";
 		return material;
 	}
 

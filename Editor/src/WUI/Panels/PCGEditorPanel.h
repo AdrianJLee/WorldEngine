@@ -26,7 +26,7 @@ namespace World
 		~PCGEditorPanel() override = default;
 
 		const char* Id() const override { return "pcg_editor"; }
-		const char* Title() const override { return "PCG 生态生成器工作台 (PCG Graph Workbench)"; }
+		const char* Title() const override { return "PCG (PCG Graph Workbench)"; }
 
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
 

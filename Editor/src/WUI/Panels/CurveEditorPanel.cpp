@@ -80,8 +80,8 @@ namespace World
 	}
 
 	CurveEditorPanel::CurveEditorPanel()
-		: m_TangentModeComboOptions({ "Aligned (平滑对齐)", "Free (自由切线)", "Clamped (极值平直)", "Broken (独立折线)" })
-		, m_ExtrapComboOptions({ "Clamp (边界保持)", "Cycle (循环)", "PingPong (往返)", "Linear (延伸)" })
+		: m_TangentModeComboOptions({ "Aligned ", "Free ", "Clamped ", "Broken " })
+		, m_ExtrapComboOptions({ "Clamp ", "Cycle ", "PingPong ", "Linear " })
 	{
 		m_Curve = CubicBezierCurve::EaseInOut();
 		UpdateTitle();
@@ -1065,25 +1065,25 @@ namespace World
 
 			if (m_ContextMenuOnKeyframe && hasSelectedKf)
 			{
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("ctx.flat"), nextItem(), "Tangent: Flat (水平)", theme))
+				if (Wui::ContextMenuItem(ctx, Wui::HashId("ctx.flat"), nextItem(), "Tangent: Flat ", theme))
 				{
 					SetSelectedTangentFlat();
 					host.MarkDocumentDirty();
 					ctx.CloseAllPopups();
 				}
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("ctx.linear"), nextItem(), "Tangent: Linear (直线)", theme))
+				if (Wui::ContextMenuItem(ctx, Wui::HashId("ctx.linear"), nextItem(), "Tangent: Linear ", theme))
 				{
 					SetSelectedTangentLinear();
 					host.MarkDocumentDirty();
 					ctx.CloseAllPopups();
 				}
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("ctx.smooth"), nextItem(), "Tangent: Smooth (平滑)", theme))
+				if (Wui::ContextMenuItem(ctx, Wui::HashId("ctx.smooth"), nextItem(), "Tangent: Smooth ", theme))
 				{
 					SetSelectedTangentSmooth();
 					host.MarkDocumentDirty();
 					ctx.CloseAllPopups();
 				}
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("ctx.step"), nextItem(), "Tangent: Step (阶梯)", theme))
+				if (Wui::ContextMenuItem(ctx, Wui::HashId("ctx.step"), nextItem(), "Tangent: Step ", theme))
 				{
 					SetSelectedTangentStep();
 					host.MarkDocumentDirty();
@@ -1093,7 +1093,7 @@ namespace World
 				Wui::ContextMenuSeparator(ctx, nextItem(), theme);
 
 				auto& kf = m_Curve.GetKeyframeMut(m_SelectedKeyframeIndex);
-				if (Wui::ContextMenuToggleItem(ctx, Wui::HashId("ctx.mode_aligned"), nextItem(), "Mode: Aligned (对齐)", kf.Mode == TangentMode::Aligned, theme))
+				if (Wui::ContextMenuToggleItem(ctx, Wui::HashId("ctx.mode_aligned"), nextItem(), "Mode: Aligned ", kf.Mode == TangentMode::Aligned, theme))
 				{
 					kf.Mode = TangentMode::Aligned;
 					kf.InTangent = kf.OutTangent;
@@ -1103,7 +1103,7 @@ namespace World
 					host.MarkDocumentDirty();
 					ctx.CloseAllPopups();
 				}
-				if (Wui::ContextMenuToggleItem(ctx, Wui::HashId("ctx.mode_broken"), nextItem(), "Mode: Broken (折线)", kf.Mode == TangentMode::Broken, theme))
+				if (Wui::ContextMenuToggleItem(ctx, Wui::HashId("ctx.mode_broken"), nextItem(), "Mode: Broken ", kf.Mode == TangentMode::Broken, theme))
 				{
 					kf.Mode = TangentMode::Broken;
 					m_IsDirty = true;
@@ -1114,7 +1114,7 @@ namespace World
 
 				Wui::ContextMenuSeparator(ctx, nextItem(), theme);
 
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("ctx.del"), nextItem(), "Delete Keyframe (删除)", theme))
+				if (Wui::ContextMenuItem(ctx, Wui::HashId("ctx.del"), nextItem(), "Delete Keyframe ", theme))
 				{
 					m_Curve.RemoveKeyframe(m_SelectedKeyframeIndex);
 					m_Curve.PrecomputeLut(256);
@@ -1151,7 +1151,7 @@ namespace World
 
 				Wui::ContextMenuSeparator(ctx, nextItem(), theme);
 
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("ctx.frame_all"), nextItem(), "Frame All (全景居中 - F)", theme))
+				if (Wui::ContextMenuItem(ctx, Wui::HashId("ctx.frame_all"), nextItem(), "Frame All ", theme))
 				{
 					FrameAll();
 					ctx.CloseAllPopups();
@@ -1159,7 +1159,7 @@ namespace World
 
 				Wui::ContextMenuSeparator(ctx, nextItem(), theme);
 
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("ctx.preset_linear"), nextItem(), "Preset: Linear (线性)", theme))
+				if (Wui::ContextMenuItem(ctx, Wui::HashId("ctx.preset_linear"), nextItem(), "Preset: Linear ", theme))
 				{
 					m_Curve = CubicBezierCurve::Linear();
 					m_SelectedKeyframeIndex = 0;
@@ -1169,7 +1169,7 @@ namespace World
 					host.MarkDocumentDirty();
 					ctx.CloseAllPopups();
 				}
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("ctx.preset_ease_in"), nextItem(), "Preset: Ease In (缓入)", theme))
+				if (Wui::ContextMenuItem(ctx, Wui::HashId("ctx.preset_ease_in"), nextItem(), "Preset: Ease In ", theme))
 				{
 					m_Curve = CubicBezierCurve::EaseIn();
 					m_SelectedKeyframeIndex = 0;
@@ -1179,7 +1179,7 @@ namespace World
 					host.MarkDocumentDirty();
 					ctx.CloseAllPopups();
 				}
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("ctx.preset_ease_out"), nextItem(), "Preset: Ease Out (缓出)", theme))
+				if (Wui::ContextMenuItem(ctx, Wui::HashId("ctx.preset_ease_out"), nextItem(), "Preset: Ease Out ", theme))
 				{
 					m_Curve = CubicBezierCurve::EaseOut();
 					m_SelectedKeyframeIndex = 0;
@@ -1189,7 +1189,7 @@ namespace World
 					host.MarkDocumentDirty();
 					ctx.CloseAllPopups();
 				}
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("ctx.preset_ease_in_out"), nextItem(), "Preset: Ease In-Out (缓入缓出)", theme))
+				if (Wui::ContextMenuItem(ctx, Wui::HashId("ctx.preset_ease_in_out"), nextItem(), "Preset: Ease In-Out ", theme))
 				{
 					m_Curve = CubicBezierCurve::EaseInOut();
 					m_SelectedKeyframeIndex = 0;
@@ -1199,7 +1199,7 @@ namespace World
 					host.MarkDocumentDirty();
 					ctx.CloseAllPopups();
 				}
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("ctx.preset_bounce"), nextItem(), "Preset: Bounce (弹跳)", theme))
+				if (Wui::ContextMenuItem(ctx, Wui::HashId("ctx.preset_bounce"), nextItem(), "Preset: Bounce ", theme))
 				{
 					m_Curve = CubicBezierCurve::Bounce();
 					m_SelectedKeyframeIndex = 0;

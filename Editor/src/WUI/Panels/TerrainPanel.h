@@ -26,7 +26,7 @@ namespace World
 		~TerrainPanel() override = default;
 
 		const char* Id() const override { return "terrain_editor"; }
-		const char* Title() const override { return "3D 地貌与地形 (Terrain & Landscape)"; }
+		const char* Title() const override { return "3D (Terrain & Landscape)"; }
 
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
 		bool OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt) override;

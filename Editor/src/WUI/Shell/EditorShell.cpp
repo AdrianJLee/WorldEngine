@@ -934,7 +934,7 @@ bool EditorShell::RevealPathInContentBrowserPanel(ContentBrowserPanel::RootScope
 				{ { "path", absolutePath.u8string() } }));
 		}
 		AiActivatePanel(panel, nullptr);
-		Notify("已在内容浏览器中定位: " + absolutePath.filename().string());
+		Notify("Revealed in Content Browser: " + absolutePath.filename().string());
 		return true;
 	}
 
@@ -1320,9 +1320,9 @@ std::string EditorShell::PanelTitle(const std::string& id) const{
 			{ "curve_editor",    { "panel.curve_editor", "Curve Editor" } },
 			{ "animgraph",       { "panel.animgraph", "Animation Graph" } },
 			{ "behaviortree",    { "panel.behaviortree", "Behavior Tree" } },
-			{ "terrain_editor",  { "panel.terrain_editor", "地貌" } },
-			{ "foliage_editor",  { "panel.foliage_editor", "植被" } },
-			{ "pcg_editor",      { "panel.pcg_editor", "PCG 生态" } },
+			{ "terrain_editor",  { "panel.terrain_editor", "Terrain" } },
+			{ "foliage_editor",  { "panel.foliage_editor", "Foliage" } },
+			{ "pcg_editor",      { "panel.pcg_editor", "PCG" } },
 		};
 		(void)kTitles;
 		if (IsPluginPanelId(id) && m_PluginEditorHost)
@@ -1334,11 +1334,11 @@ std::string EditorShell::PanelTitle(const std::string& id) const{
 		if (it == m_PanelRegistry.end())
 		{
 			if (id.rfind(kAtlasPanelPrefix, 0) == 0)
-				return "图集: " + std::filesystem::path(id.substr(std::strlen(kAtlasPanelPrefix))).filename().string();
+				return "Atlas: " + std::filesystem::path(id.substr(std::strlen(kAtlasPanelPrefix))).filename().string();
 			if (id.rfind(kAnimPanelPrefix, 0) == 0)
-				return "动画: " + std::filesystem::path(id.substr(std::strlen(kAnimPanelPrefix))).filename().string();
+				return "Animation: " + std::filesystem::path(id.substr(std::strlen(kAnimPanelPrefix))).filename().string();
 			if (id.rfind(kTilemapPanelPrefix, 0) == 0)
-				return "瓦片地图: " + std::filesystem::path(id.substr(std::strlen(kTilemapPanelPrefix))).filename().string();
+				return "Tilemap: " + std::filesystem::path(id.substr(std::strlen(kTilemapPanelPrefix))).filename().string();
 			return id;
 		}
 		std::string title = it->second->Title();

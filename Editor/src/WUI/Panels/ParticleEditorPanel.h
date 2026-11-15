@@ -111,7 +111,7 @@ namespace World
 		~ParticleEditorPanel() override;
 
 		const char* Id() const override { return "particle_editor"; }
-		const char* Title() const override { return "视觉特效系统 (WorldVFX Studio 2.0)"; }
+		const char* Title() const override { return "(WorldVFX Studio 2.0)"; }
 
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
 		void RequestPreviewCapture(const std::string& path) { m_PendingPreviewCapture = path; }

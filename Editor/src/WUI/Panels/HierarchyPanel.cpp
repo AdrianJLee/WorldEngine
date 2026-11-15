@@ -280,7 +280,7 @@ namespace World
 			if (prefabRoles[i] == 1)
 			{
 				const Wui::WuiRect badge { slotX, rowRect.Y + 2.0f, 16.0f, 16.0f };
-				Wui::Badge(ctx, badge, Wui::Tr("panel.hierarchy.prefab.badge", "预"), theme.Accent,
+				Wui::Badge(ctx, badge, Wui::Tr("panel.hierarchy.prefab.badge", "PF"), theme.Accent,
 					theme.TextBright, theme, 11.0f, true, badge.H * 0.5f);
 				RegisterAccessNode(Wui::HashId(("hierarchy.prefab.badge." + std::to_string(handle)).c_str()),
 					"prefab-badge", badge,
@@ -549,7 +549,7 @@ namespace World
 				}
 				const bool isEditorOnly = m_Context.HasComponent<EditorOnlyComponent>();
 				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.toggle_editor_only"),
-					nextItem(), isEditorOnly ? "Unmark Editor-Only (取消仅编辑器)" : "Mark as Editor-Only (设为仅编辑器实体)", theme))
+					nextItem(), isEditorOnly ? "Unmark Editor-Only " : "Mark as Editor-Only ", theme))
 				{
 					if (isEditorOnly)
 						m_Context.RemoveComponent<EditorOnlyComponent>();
@@ -588,7 +588,7 @@ namespace World
 					ctx.CloseAllPopups();
 				}
 				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createterrain_ent"),
-					nextItem(), "Create 3D Landscape (3D 地貌)", theme))
+					nextItem(), "Create 3D Landscape ", theme))
 				{
 					Entity created;
 					if (scene->DeferStructuralChange([&created](Scene& s)
@@ -609,7 +609,7 @@ namespace World
 					ctx.CloseAllPopups();
 				}
 				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createdecal_ent"),
-					nextItem(), "Create Decal Projector (贴花)", theme))
+					nextItem(), "Create Decal Projector ", theme))
 				{
 					const auto gizmoCam = host.GetGizmoCamera();
 					const float dist = (gizmoCam.Distance > 0.1f && gizmoCam.Distance < 50.0f) ? gizmoCam.Distance * 0.5f : 3.0f;
@@ -635,7 +635,7 @@ namespace World
 					ctx.CloseAllPopups();
 				}
 				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createconvex_ent"),
-					nextItem(), "Create Convex Collider 3D (凸包)", theme))
+					nextItem(), "Create Convex Collider 3D ", theme))
 				{
 					const auto gizmoCam = host.GetGizmoCamera();
 					const float dist = (gizmoCam.Distance > 0.1f && gizmoCam.Distance < 50.0f) ? gizmoCam.Distance * 0.5f : 3.0f;
@@ -723,19 +723,19 @@ namespace World
 					}
 					ctx.CloseAllPopups();
 				};
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createwb_cube_ent"), nextItem(), "Create Whitebox > Cube (白盒立方体)", theme))
+				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createwb_cube_ent"), nextItem(), "Create Whitebox > Cube ", theme))
 					createWhiteboxEnt(WhiteboxComponent::ShapeType::Box, "Whitebox Cube", glm::vec3(2.0f));
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createwb_cyl_ent"), nextItem(), "Create Whitebox > Cylinder (白盒圆柱)", theme))
+				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createwb_cyl_ent"), nextItem(), "Create Whitebox > Cylinder ", theme))
 					createWhiteboxEnt(WhiteboxComponent::ShapeType::Cylinder, "Whitebox Cylinder", glm::vec3(2.0f), 8, 16);
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createwb_sph_ent"), nextItem(), "Create Whitebox > Sphere (白盒球体)", theme))
+				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createwb_sph_ent"), nextItem(), "Create Whitebox > Sphere ", theme))
 					createWhiteboxEnt(WhiteboxComponent::ShapeType::Arch, "Whitebox Sphere", glm::vec3(2.0f), 8, 16);
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createwb_stairs_ent"), nextItem(), "Create Whitebox > Stairs (白盒台阶)", theme))
+				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createwb_stairs_ent"), nextItem(), "Create Whitebox > Stairs ", theme))
 					createWhiteboxEnt(WhiteboxComponent::ShapeType::Stairs, "Whitebox Stairs", glm::vec3(2.0f, 2.0f, 3.0f), 8);
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createwb_wedge_ent"), nextItem(), "Create Whitebox > Wedge (白盒斜坡)", theme))
+				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createwb_wedge_ent"), nextItem(), "Create Whitebox > Wedge ", theme))
 					createWhiteboxEnt(WhiteboxComponent::ShapeType::Wedge, "Whitebox Wedge", glm::vec3(2.0f, 2.0f, 4.0f));
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createspline_ent"), nextItem(), "Create 3D Spline Road (3D 样条道路)", theme))
+				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createspline_ent"), nextItem(), "Create 3D Spline Road ", theme))
 					createSplineRoadEnt();
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createwater_ent"), nextItem(), "Create Environment > Ocean Water Surface (物理水体表面)", theme))
+				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createwater_ent"), nextItem(), "Create Environment > Ocean Water Surface ", theme))
 				{
 					Entity created;
 					if (scene->DeferStructuralChange([&created](Scene& s)
@@ -759,7 +759,7 @@ namespace World
 					}
 					ctx.CloseAllPopups();
 				}
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createweather_ent"), nextItem(), "Create Environment > Weather Controller (动态天气控制中枢)", theme))
+				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createweather_ent"), nextItem(), "Create Environment > Weather Controller ", theme))
 				{
 					Entity created;
 					if (scene->DeferStructuralChange([&created](Scene& s)
@@ -777,7 +777,7 @@ namespace World
 					}
 					ctx.CloseAllPopups();
 				}
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createweathervol_ent"), nextItem(), "Create Environment > Weather Volume (局部生物群系天气体积)", theme))
+				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createweathervol_ent"), nextItem(), "Create Environment > Weather Volume ", theme))
 				{
 					Entity created;
 					if (scene->DeferStructuralChange([&created](Scene& s)
@@ -797,7 +797,7 @@ namespace World
 					}
 					ctx.CloseAllPopups();
 				}
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createpcg_ent"), nextItem(), "Create PCG Biome Entity (生态程序化生成器)", theme))
+				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createpcg_ent"), nextItem(), "Create PCG Biome Entity ", theme))
 				{
 					const auto gizmoCam = host.GetGizmoCamera();
 					const float dist = (gizmoCam.Distance > 0.1f && gizmoCam.Distance < 50.0f) ? gizmoCam.Distance * 0.5f : 3.0f;
@@ -827,7 +827,7 @@ namespace World
 					ctx.CloseAllPopups();
 				}
 
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.create_ai_agent"), nextItem(), "Create AI Agent (行为树智能体: BT + NavMesh)", theme))
+				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.create_ai_agent"), nextItem(), "Create AI Agent ", theme))
 				{
 					const auto gizmoCam = host.GetGizmoCamera();
 					const float dist = (gizmoCam.Distance > 0.1f && gizmoCam.Distance < 50.0f) ? gizmoCam.Distance * 0.5f : 3.0f;
@@ -853,7 +853,7 @@ namespace World
 					}
 					ctx.CloseAllPopups();
 				}
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createfoliage_ent"), nextItem(), "Create Foliage Interaction Entity (植被动态推挤实体)", theme))
+				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createfoliage_ent"), nextItem(), "Create Foliage Interaction Entity ", theme))
 				{
 					const auto gizmoCam = host.GetGizmoCamera();
 					const float dist = (gizmoCam.Distance > 0.1f && gizmoCam.Distance < 50.0f) ? gizmoCam.Distance * 0.5f : 3.0f;
@@ -1034,7 +1034,7 @@ namespace World
 				}
 				ctx.CloseAllPopups();
 			}
-			if (MenuItem(ctx, Wui::HashId("hierarchy.createterrain"), nextBlankItem(), "Create 3D Landscape (3D 地貌)", true, theme))
+			if (MenuItem(ctx, Wui::HashId("hierarchy.createterrain"), nextBlankItem(), "Create 3D Landscape ", true, theme))
 			{
 				Entity created;
 				if (scene->DeferStructuralChange([&created](Scene& s)
@@ -1054,7 +1054,7 @@ namespace World
 				}
 				ctx.CloseAllPopups();
 			}
-			if (MenuItem(ctx, Wui::HashId("hierarchy.createdecal"), nextBlankItem(), "Create Decal Projector (贴花)", true, theme))
+			if (MenuItem(ctx, Wui::HashId("hierarchy.createdecal"), nextBlankItem(), "Create Decal Projector ", true, theme))
 			{
 				Entity created;
 				if (scene->DeferStructuralChange([&created, spawnPos](Scene& s)
@@ -1076,7 +1076,7 @@ namespace World
 				}
 				ctx.CloseAllPopups();
 			}
-			if (MenuItem(ctx, Wui::HashId("hierarchy.createconvex"), nextBlankItem(), "Create Convex Collider 3D (凸包)", true, theme))
+			if (MenuItem(ctx, Wui::HashId("hierarchy.createconvex"), nextBlankItem(), "Create Convex Collider 3D ", true, theme))
 			{
 				Entity created;
 				if (scene->DeferStructuralChange([&created, spawnPos](Scene& s)
@@ -1155,19 +1155,19 @@ namespace World
 				}
 				ctx.CloseAllPopups();
 			};
-			if (MenuItem(ctx, Wui::HashId("hierarchy.createwb_cube"), nextBlankItem(), "Create Whitebox > Cube (白盒立方体)", true, theme))
+			if (MenuItem(ctx, Wui::HashId("hierarchy.createwb_cube"), nextBlankItem(), "Create Whitebox > Cube ", true, theme))
 				createWhiteboxBlank(WhiteboxComponent::ShapeType::Box, "Whitebox Cube", glm::vec3(2.0f));
-			if (MenuItem(ctx, Wui::HashId("hierarchy.createwb_cyl"), nextBlankItem(), "Create Whitebox > Cylinder (白盒圆柱)", true, theme))
+			if (MenuItem(ctx, Wui::HashId("hierarchy.createwb_cyl"), nextBlankItem(), "Create Whitebox > Cylinder ", true, theme))
 				createWhiteboxBlank(WhiteboxComponent::ShapeType::Cylinder, "Whitebox Cylinder", glm::vec3(2.0f), 8, 16);
-			if (MenuItem(ctx, Wui::HashId("hierarchy.createwb_sph"), nextBlankItem(), "Create Whitebox > Sphere (白盒球体)", true, theme))
+			if (MenuItem(ctx, Wui::HashId("hierarchy.createwb_sph"), nextBlankItem(), "Create Whitebox > Sphere ", true, theme))
 				createWhiteboxBlank(WhiteboxComponent::ShapeType::Arch, "Whitebox Sphere", glm::vec3(2.0f), 8, 16);
-			if (MenuItem(ctx, Wui::HashId("hierarchy.createwb_stairs"), nextBlankItem(), "Create Whitebox > Stairs (白盒台阶)", true, theme))
+			if (MenuItem(ctx, Wui::HashId("hierarchy.createwb_stairs"), nextBlankItem(), "Create Whitebox > Stairs ", true, theme))
 				createWhiteboxBlank(WhiteboxComponent::ShapeType::Stairs, "Whitebox Stairs", glm::vec3(2.0f, 2.0f, 3.0f), 8);
-			if (MenuItem(ctx, Wui::HashId("hierarchy.createwb_wedge"), nextBlankItem(), "Create Whitebox > Wedge (白盒斜坡)", true, theme))
+			if (MenuItem(ctx, Wui::HashId("hierarchy.createwb_wedge"), nextBlankItem(), "Create Whitebox > Wedge ", true, theme))
 				createWhiteboxBlank(WhiteboxComponent::ShapeType::Wedge, "Whitebox Wedge", glm::vec3(2.0f, 2.0f, 4.0f));
-			if (MenuItem(ctx, Wui::HashId("hierarchy.createspline"), nextBlankItem(), "Create 3D Spline Road (3D 样条道路)", true, theme))
+			if (MenuItem(ctx, Wui::HashId("hierarchy.createspline"), nextBlankItem(), "Create 3D Spline Road ", true, theme))
 				createSplineRoadBlank();
-			if (MenuItem(ctx, Wui::HashId("hierarchy.createwater"), nextBlankItem(), "Create Environment > Ocean Water Surface (物理水体表面)", true, theme))
+			if (MenuItem(ctx, Wui::HashId("hierarchy.createwater"), nextBlankItem(), "Create Environment > Ocean Water Surface ", true, theme))
 			{
 				Entity created;
 				if (scene->DeferStructuralChange([&created](Scene& s)
@@ -1191,7 +1191,7 @@ namespace World
 				}
 				ctx.CloseAllPopups();
 			}
-			if (MenuItem(ctx, Wui::HashId("hierarchy.createweather"), nextBlankItem(), "Create Environment > Weather Controller (动态天气控制中枢)", true, theme))
+			if (MenuItem(ctx, Wui::HashId("hierarchy.createweather"), nextBlankItem(), "Create Environment > Weather Controller ", true, theme))
 			{
 				Entity created;
 				if (scene->DeferStructuralChange([&created](Scene& s)
@@ -1209,7 +1209,7 @@ namespace World
 				}
 				ctx.CloseAllPopups();
 			}
-			if (MenuItem(ctx, Wui::HashId("hierarchy.createweathervol"), nextBlankItem(), "Create Environment > Weather Volume (局部生物群系天气体积)", true, theme))
+			if (MenuItem(ctx, Wui::HashId("hierarchy.createweathervol"), nextBlankItem(), "Create Environment > Weather Volume ", true, theme))
 			{
 				Entity created;
 				if (scene->DeferStructuralChange([&created](Scene& s)
@@ -1229,7 +1229,7 @@ namespace World
 				}
 				ctx.CloseAllPopups();
 			}
-			if (MenuItem(ctx, Wui::HashId("hierarchy.createpcg"), nextBlankItem(), "Create PCG Biome Entity (生态程序化生成器)", true, theme))
+			if (MenuItem(ctx, Wui::HashId("hierarchy.createpcg"), nextBlankItem(), "Create PCG Biome Entity ", true, theme))
 			{
 				const auto gizmoCam = host.GetGizmoCamera();
 				const float dist = (gizmoCam.Distance > 0.1f && gizmoCam.Distance < 50.0f) ? gizmoCam.Distance * 0.5f : 3.0f;
@@ -1259,7 +1259,7 @@ namespace World
 				ctx.CloseAllPopups();
 			}
 
-			if (MenuItem(ctx, Wui::HashId("hierarchy.create_ai_agent_blank"), nextBlankItem(), "Create AI Agent (行为树智能体: BT + NavMesh)", true, theme))
+			if (MenuItem(ctx, Wui::HashId("hierarchy.create_ai_agent_blank"), nextBlankItem(), "Create AI Agent ", true, theme))
 			{
 				const auto gizmoCam = host.GetGizmoCamera();
 				const float dist = (gizmoCam.Distance > 0.1f && gizmoCam.Distance < 50.0f) ? gizmoCam.Distance * 0.5f : 3.0f;
@@ -1285,7 +1285,7 @@ namespace World
 				}
 				ctx.CloseAllPopups();
 			}
-			if (MenuItem(ctx, Wui::HashId("hierarchy.createfoliage"), nextBlankItem(), "Create Foliage Interaction Entity (植被动态推挤实体)", true, theme))
+			if (MenuItem(ctx, Wui::HashId("hierarchy.createfoliage"), nextBlankItem(), "Create Foliage Interaction Entity ", true, theme))
 			{
 				const auto gizmoCam = host.GetGizmoCamera();
 				const float dist = (gizmoCam.Distance > 0.1f && gizmoCam.Distance < 50.0f) ? gizmoCam.Distance * 0.5f : 3.0f;

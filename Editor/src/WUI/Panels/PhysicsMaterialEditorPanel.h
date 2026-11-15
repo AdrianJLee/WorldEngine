@@ -11,7 +11,7 @@ namespace World
 	{
 	public:
 		const char* Id() const override { return "physics_material_editor"; }
-		const char* Title() const override { return "物理材质编辑器 (Physics Material Editor)"; }
+		const char* Title() const override { return "(Physics Material Editor)"; }
 
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
 		bool OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt) override;

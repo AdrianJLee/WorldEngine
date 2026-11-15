@@ -16,8 +16,8 @@ namespace World
 		const Wui::WuiRect area { rect.X + 6, rect.Y + 6, rect.W - 12, rect.H - 12 };
 		Wui::PanelBackground(ctx, area, fill, 4.0f);
 		Wui::HighlightOutline(ctx, area, border, 4.0f, 2.0f);
-		Wui::Label(ctx, { area.X + 10, area.Y + 8 }, "挂靠槽位(Attach Slot)", theme.Text, 14.0f);
-		Wui::Label(ctx, { area.X + 10, area.Y + 28 }, "把独立窗口拖到此处松手即可挂靠回主窗口。", theme.TextMuted, 13.0f);
+		Wui::Label(ctx, { area.X + 10, area.Y + 8 }, "(Attach Slot)", theme.Text, 14.0f);
+		Wui::Label(ctx, { area.X + 10, area.Y + 28 }, "Drag a floating window here and release to re-dock it to the main window.", theme.TextMuted, 13.0f);
 
 		float y = area.Y + 52.0f;
 		const size_t count = host.IndependentWindowCount();
@@ -29,6 +29,6 @@ namespace World
 			y += 26.0f;
 		}
 		if (count == 0)
-			Wui::Label(ctx, { area.X + 10, y }, "(当前没有独立窗口)", theme.TextMuted, 13.0f);
+			Wui::Label(ctx, { area.X + 10, y }, "(No floating windows)", theme.TextMuted, 13.0f);
 	}
 }

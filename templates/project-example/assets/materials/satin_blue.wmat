@@ -1,4 +1,4 @@
-# WorldEngine 材质资产(D3)。颜色为 sRGB 空间取值。
+# WorldEngine material asset (D3). Colors are in sRGB space.
 FormatVersion: 3
 AssetId: 0x48A8E2582675064F
 Name: "Satin Blue"

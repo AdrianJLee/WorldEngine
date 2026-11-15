@@ -70,25 +70,25 @@ std::string RunPhaseNote(int phase, const std::string& kind){
 			switch (phase)
 			{
 			case kRunApproach:
-				return "鼠标移到目标中心(悬停,不按键)";
+				return "Move the mouse to the target center (hover, no buttons)";
 			case kRunClickSend:
-				return "脚本化点击 QueueClick(与 ui.invoke 同一条队列:press 帧 + release 帧)";
+				return "QueueClick";
 			case kRunPressHold:
 				return kind == "click"
-					? "按住段:保持 MouseDown(真实「按住」的同一状态),给探针的 pressed 像素证据留窗口"
-					: std::string("按下并保持(首帧为按下沿;") + kind + " 的证据窗口)";
+					? ": MouseDown, pressed"
+					: std::string("Press and hold (first frame is the press edge;") + kind + " evidence window)";
 			case kRunRelease:
-				return "抬起(抬起沿;clickCompleted 在这一帧核对)";
+				return "Release (release edge; clickCompleted is verified this frame)";
 			case kRunLeave:
-				return "鼠标移出目标(默认外观,探针的 default 抓帧窗口)";
+				return "Move the mouse out of the target (default appearance; default probe capture window)";
 			case kRunFocusScan:
-				return "Tab 找焦点(WuiScriptedInput::QueueKey,与 ui.key 同一条注入路径)";
-			case kRunKeyEnter: return "Enter(焦点在目标上;首帧为按键沿)";
-			case kRunKeySpace: return "Space(同上;验证与 click 等价)";
-			case kRunDragMove: return "按住 + 位移";
-			case kRunTypeText: return "逐帧注入文本码点(与真实键入同一条 TextInput)";
-			case kRunScroll: return "逐帧注入滚轮";
-			case kRunSettle: return "收尾(不注入,等 a11y/状态稳定)";
+				return "Tab";
+			case kRunKeyEnter: return "Enter";
+			case kRunKeySpace: return "Space";
+			case kRunDragMove: return "Hold + move";
+			case kRunTypeText: return "Inject text code points per frame (same TextInput path as real typing)";
+			case kRunScroll: return "Inject wheel events per frame";
+			case kRunSettle: return "Settle (no input; wait for a11y/state to stabilize)";
 			default: return std::string();
 			}
 		}
@@ -1049,7 +1049,7 @@ void WidgetGalleryPanel::DrawActions(Wui::WuiContext& ctx, const WbLayout& layou
 		if (Wui::ButtonEx(ctx, Wui::HashId(kModeEditButtonId), { modeX, modeY, 62.0f, 24.0f },
 			Wui::Tr("workbench.mode.edit", "Edit"), theme, true, !m_PlayMode,
 			Wui::Tr("workbench.mode.edit_tip",
-				"Edit mode: forced states + property overrides (the frozen baseline口径)")))
+				"Edit mode: forced states + property overrides ")))
 		{
 			SetPlayMode(ctx, false);
 		}
@@ -1697,7 +1697,7 @@ std::vector<std::pair<std::string, std::string>> WidgetGalleryPanel::AppliedProp
 		if (m_LongText)
 		{
 			const std::string stress = "Long text stress: " + std::string(160, 'W')
-				+ " / 长文本压力测试(检查溢出、裁剪与换行)";
+				+ " / long-text stress test (overflow, clipping, wrapping)";
 			for (const Wui::WuiComponentProperty& prop : desc.Properties)
 			{
 				if (prop.Type != Wui::WuiComponentProperty::Kind::Text)

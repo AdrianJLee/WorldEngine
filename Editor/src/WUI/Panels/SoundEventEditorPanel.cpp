@@ -444,7 +444,7 @@ namespace World
 		}
 		else
 		{
-			m_CodeStatusFeedback = "✕ YAML 解析失败，请检查语法结构与缩进";
+			m_CodeStatusFeedback = "✕ YAML ,";
 			m_CodeStatusIsError = true;
 		}
 	}
@@ -453,7 +453,7 @@ namespace World
 	{
 		std::string yaml = m_Event.SerializeYaml();
 		m_CodeBuffer.SetText(yaml);
-		m_CodeStatusFeedback = "已同步最新事件参数至 YAML 声明";
+		m_CodeStatusFeedback = "YAML";
 		m_CodeStatusIsError = false;
 	}
 
@@ -488,7 +488,7 @@ namespace World
 		{
 			m_CurrentAuditionVoice = audio.PostEvent2D(m_Event.GetId());
 		}
-		m_StatusFeedback = "正在试听事件回放: " + m_Event.GetId();
+		m_StatusFeedback = "Previewing event: " + m_Event.GetId();
 		m_StatusIsError = false;
 	}
 
@@ -500,7 +500,7 @@ namespace World
 			audio.StopVoice(m_CurrentAuditionVoice, 0.05f);
 			m_CurrentAuditionVoice = Audio::kInvalidVoiceHandle;
 		}
-		m_StatusFeedback = "试听已停止。";
+		m_StatusFeedback = "Preview stopped.";
 		m_StatusIsError = false;
 	}
 
@@ -571,7 +571,7 @@ namespace World
 		}
 		else
 		{
-			Wui::Label(ctx, { statusRect.X + 10.0f, statusRect.Y + 6.0f }, "就绪。支持在属性检视与 YAML 源码模式之间无缝切换。",
+			Wui::Label(ctx, { statusRect.X + 10.0f, statusRect.Y + 6.0f }, ". YAML .",
 				theme.TextMuted, 11.0f);
 		}
 	}
@@ -582,10 +582,10 @@ namespace World
 		Wui::BarSurface(ctx, barRect, theme.PanelHeader, theme.Border);
 
 		float cx = barRect.X + 12.0f;
-		Wui::Label(ctx, { cx, barRect.Y + 11.0f }, "♫ 声效事件工作台", theme.Accent, 14.0f);
+		Wui::Label(ctx, { cx, barRect.Y + 11.0f }, "♫ Sound Event Workbench", theme.Accent, 14.0f);
 		cx += 140.0f;
 
-		std::string displayPath = m_LoadedPath.empty() ? "(未选择事件)" : m_LoadedPath;
+		std::string displayPath = m_LoadedPath.empty() ? "(No event selected)" : m_LoadedPath;
 		if (m_Dirty) displayPath += " *";
 		Wui::Label(ctx, { cx, barRect.Y + 12.0f }, displayPath, m_Dirty ? theme.Warning : theme.TextMuted, 11.5f);
 
@@ -593,8 +593,8 @@ namespace World
 
 		rx -= 94.0f;
 		const Wui::WuiRect btnExp { rx, barRect.Y + 7.0f, 90.0f, 26.0f };
-		Wui::Tooltip(ctx, btnExp, "在 Windows 资源管理器中打开此文件目录并高亮定位");
-		if (Wui::Button(ctx, Wui::HashId("se.top.explorer"), btnExp, "定位文件夹", theme))
+		Wui::Tooltip(ctx, btnExp, "Windows");
+		if (Wui::Button(ctx, Wui::HashId("se.top.explorer"), btnExp, "Locate Folder", theme))
 		{
 			std::filesystem::path actual = m_LoadedPath;
 			if (!actual.is_absolute()) actual = Paths::AssetRoot() / actual;
@@ -603,31 +603,31 @@ namespace World
 
 		rx -= 94.0f;
 		const Wui::WuiRect btnSave { rx, barRect.Y + 7.0f, 90.0f, 26.0f };
-		Wui::Tooltip(ctx, btnSave, "保存修改到物理磁盘并同步运行态 (Ctrl+S)");
-		if (Wui::Button(ctx, Wui::HashId("se.top.save"), btnSave, m_Dirty ? "保存资产 *" : "保存资产", theme))
+		Wui::Tooltip(ctx, btnSave, "(Ctrl+S)");
+		if (Wui::Button(ctx, Wui::HashId("se.top.save"), btnSave, m_Dirty ? "Save Asset *" : "Save Asset", theme))
 		{
 			SaveEvent();
 		}
 
 		rx -= 74.0f;
 		const Wui::WuiRect btnStop { rx, barRect.Y + 7.0f, 70.0f, 26.0f };
-		Wui::Tooltip(ctx, btnStop, "停止正在试听回放的声音");
-		if (Wui::Button(ctx, Wui::HashId("se.top.stop"), btnStop, "■ 停止", theme))
+		Wui::Tooltip(ctx, btnStop, "Stop the previewing sound");
+		if (Wui::Button(ctx, Wui::HashId("se.top.stop"), btnStop, "■ Stop", theme))
 		{
 			StopAudition();
 		}
 
 		rx -= 126.0f;
 		const Wui::WuiRect btnPlay { rx, barRect.Y + 7.0f, 122.0f, 26.0f };
-		Wui::Tooltip(ctx, btnPlay, "按当前参数评估音量、音高与空间定位并触发回放试听");
-		if (Wui::Button(ctx, Wui::HashId("se.top.play"), btnPlay, "▶ 试听随机回放", theme))
+		Wui::Tooltip(ctx, btnPlay, "Evaluate volume, pitch, and spatialization from the current parameters and preview");
+		if (Wui::Button(ctx, Wui::HashId("se.top.play"), btnPlay, "▶ Preview Random Playback", theme))
 		{
 			PlayAudition();
 		}
 
 		rx -= 220.0f;
 		const Wui::WuiRect segMode { rx, barRect.Y + 7.0f, 212.0f, 26.0f };
-		const std::vector<std::string> viewModes = { "属性检视 (Visual)", "YAML 源码 (Code)" };
+		const std::vector<std::string> viewModes = { "(Visual)", "YAML (Code)" };
 		int oldMode = m_SelectedViewModeIndex;
 		if (Wui::Segmented(ctx, Wui::HashId("se.top.mode_seg"), segMode, viewModes, m_SelectedViewModeIndex, theme))
 		{
@@ -655,7 +655,7 @@ namespace World
 		const float padX = 8.0f;
 		const float w = rect.W - padX * 2.0f;
 
-		std::string headerText = "声音事件 (" + std::to_string(m_AvailableSoundFiles.size()) + ")";
+		std::string headerText = "Sound Event (" + std::to_string(m_AvailableSoundFiles.size()) + ")";
 		Wui::Label(ctx, { rect.X + padX + 2.0f, curY + 2.0f }, headerText, theme.Accent, 12.0f);
 		curY += 24.0f;
 
@@ -707,18 +707,18 @@ namespace World
 
 		const float botY = rect.Y + rect.H - 32.0f;
 		const Wui::WuiRect btnNew { rect.X + padX, botY, w - 42.0f, 24.0f };
-		Wui::Tooltip(ctx, btnNew, "在 assets/audio/events/ 中新建一个声效事件定义");
-		if (Wui::Button(ctx, Wui::HashId("se.side.new"), btnNew, "＋ 新建声效事件", theme))
+		Wui::Tooltip(ctx, btnNew, "assets/audio/events/");
+		if (Wui::Button(ctx, Wui::HashId("se.side.new"), btnNew, "+ New Sound Event", theme))
 		{
 			NewEvent();
 		}
 
 		const Wui::WuiRect btnRef { rect.X + rect.W - padX - 38.0f, botY, 38.0f, 24.0f };
-		Wui::Tooltip(ctx, btnRef, "重新扫描工程目录下的所有声音资产");
+		Wui::Tooltip(ctx, btnRef, "Rescan all sound assets in the project");
 		if (Wui::Button(ctx, Wui::HashId("se.side.refresh"), btnRef, "↺", theme))
 		{
 			RefreshAvailableFiles();
-			m_StatusFeedback = "已刷新工程声效资产列表。";
+			m_StatusFeedback = "Refreshed the project sound asset list.";
 		}
 	}
 
@@ -735,10 +735,10 @@ namespace World
 		Wui::BarSurface(ctx, c1Rect, theme.ContentBg, theme.Border);
 
 		float c1Y = c1Rect.Y + 8.0f;
-		Wui::Label(ctx, { c1Rect.X + 12.0f, c1Y }, "基础属性与音频总线路由 (General & Bus Routing)", theme.Accent, 12.5f);
+		Wui::Label(ctx, { c1Rect.X + 12.0f, c1Y }, "(General & Bus Routing)", theme.Accent, 12.5f);
 		c1Y += 24.0f;
 
-		Wui::Label(ctx, { c1Rect.X + 14.0f, c1Y + 3.0f }, "事件 ID:", theme.TextMuted, 11.5f);
+		Wui::Label(ctx, { c1Rect.X + 14.0f, c1Y + 3.0f }, "ID:", theme.TextMuted, 11.5f);
 		const Wui::WuiRect idFieldRect { c1Rect.X + 80.0f, c1Y, 220.0f, 22.0f };
 		if (Wui::TextField(ctx, Wui::HashId("se.prop.id"), idFieldRect, m_EventIdBuffer, theme))
 		{
@@ -746,7 +746,7 @@ namespace World
 		}
 		c1Y += 28.0f;
 
-		Wui::Label(ctx, { c1Rect.X + 14.0f, c1Y + 3.0f }, "输出总线:", theme.TextMuted, 11.5f);
+		Wui::Label(ctx, { c1Rect.X + 14.0f, c1Y + 3.0f }, "Output Bus:", theme.TextMuted, 11.5f);
 		const std::vector<std::string> busOptions = { "Master", "Music", "SFX", "Voice", "UI", "Ambience" };
 		const Wui::WuiRect busSegRect { c1Rect.X + 80.0f, c1Y, std::min(480.0f, cardW - 100.0f), 24.0f };
 		if (Wui::Segmented(ctx, Wui::HashId("se.prop.bus"), busSegRect, busOptions, m_SelectedBusIndex, theme))
@@ -756,7 +756,7 @@ namespace World
 		c1Y += 30.0f;
 
 		char vBuf[64];
-		std::snprintf(vBuf, sizeof(vBuf), "音量范围 [%.2f ~ %.2f]:", m_MinVolume, m_MaxVolume);
+		std::snprintf(vBuf, sizeof(vBuf), "Volume range [%.2f ~ %.2f]:", m_MinVolume, m_MaxVolume);
 		Wui::Label(ctx, { c1Rect.X + 14.0f, c1Y + 2.0f }, vBuf, theme.TextMuted, 11.0f);
 		const float halfSliderW = std::min(180.0f, (cardW - 250.0f) * 0.5f);
 		const Wui::WuiRect vMinR { c1Rect.X + 170.0f, c1Y, halfSliderW, 18.0f };
@@ -766,7 +766,7 @@ namespace World
 		c1Y += 26.0f;
 
 		char pBuf[64];
-		std::snprintf(pBuf, sizeof(pBuf), "音高微调 [%.1fst ~ %.1fst]:", m_MinPitchSemi, m_MaxPitchSemi);
+		std::snprintf(pBuf, sizeof(pBuf), "[%.1fst ~ %.1fst]:", m_MinPitchSemi, m_MaxPitchSemi);
 		Wui::Label(ctx, { c1Rect.X + 14.0f, c1Y + 2.0f }, pBuf, theme.TextMuted, 11.0f);
 		const Wui::WuiRect pMinR { c1Rect.X + 170.0f, c1Y, halfSliderW, 18.0f };
 		Wui::SliderFloat(ctx, Wui::HashId("se.prop.pmin"), pMinR, m_MinPitchSemi, -12.0f, 12.0f, theme);
@@ -780,25 +780,25 @@ namespace World
 		Wui::BarSurface(ctx, c2Rect, theme.ContentBg, theme.Border);
 
 		float c2Y = c2Rect.Y + 8.0f;
-		Wui::Label(ctx, { c2Rect.X + 12.0f, c2Y }, "并发限制与声音抢占 (Concurrency & Steal Policy)", theme.Accent, 12.5f);
+		Wui::Label(ctx, { c2Rect.X + 12.0f, c2Y }, "(Concurrency & Steal Policy)", theme.Accent, 12.5f);
 		c2Y += 24.0f;
 
 		char instStr[32], cdStr[32];
-		std::snprintf(instStr, sizeof(instStr), "最大发声数: %d", m_MaxInstances);
+		std::snprintf(instStr, sizeof(instStr), "Max voices: %d", m_MaxInstances);
 		Wui::Label(ctx, { c2Rect.X + 14.0f, c2Y + 2.0f }, instStr, theme.TextMuted, 11.0f);
 		float fInst = static_cast<float>(m_MaxInstances);
 		const Wui::WuiRect sInst { c2Rect.X + 110.0f, c2Y, 120.0f, 18.0f };
 		Wui::SliderFloat(ctx, Wui::HashId("se.prop.maxinst"), sInst, fInst, 1.0f, 32.0f, theme);
 		m_MaxInstances = static_cast<int>(fInst);
 
-		std::snprintf(cdStr, sizeof(cdStr), "冷却时间: %.2fs", m_CooldownSeconds);
+		std::snprintf(cdStr, sizeof(cdStr), ": %.2fs", m_CooldownSeconds);
 		Wui::Label(ctx, { c2Rect.X + 250.0f, c2Y + 2.0f }, cdStr, theme.TextMuted, 11.0f);
 		const Wui::WuiRect sCd { c2Rect.X + 340.0f, c2Y, 120.0f, 18.0f };
 		Wui::SliderFloat(ctx, Wui::HashId("se.prop.cd"), sCd, m_CooldownSeconds, 0.0f, 1.0f, theme);
 		c2Y += 26.0f;
 
-		Wui::Label(ctx, { c2Rect.X + 14.0f, c2Y + 3.0f }, "抢占策略:", theme.TextMuted, 11.0f);
-		const std::vector<std::string> stealOptions = { "抢占最老 (Steal Oldest)", "抢占最弱 (Steal Quiet)", "拒绝触发 (Reject)" };
+		Wui::Label(ctx, { c2Rect.X + 14.0f, c2Y + 3.0f }, "Voice stealing:", theme.TextMuted, 11.0f);
+		const std::vector<std::string> stealOptions = { "(Steal Oldest)", "(Steal Quiet)", "(Reject)" };
 		const Wui::WuiRect stealSegRect { c2Rect.X + 110.0f, c2Y, std::min(450.0f, cardW - 130.0f), 24.0f };
 		Wui::Segmented(ctx, Wui::HashId("se.prop.steal"), stealSegRect, stealOptions, m_StealPolicyIndex, theme);
 
@@ -809,28 +809,28 @@ namespace World
 		Wui::BarSurface(ctx, c3Rect, theme.ContentBg, theme.Border);
 
 		float c3Y = c3Rect.Y + 8.0f;
-		Wui::Label(ctx, { c3Rect.X + 12.0f, c3Y }, "空间化与距离衰减 (3D Spatialization & Attenuation)", theme.Accent, 12.5f);
+		Wui::Label(ctx, { c3Rect.X + 12.0f, c3Y }, "(3D Spatialization & Attenuation)", theme.Accent, 12.5f);
 		c3Y += 24.0f;
 
-		Wui::Label(ctx, { c3Rect.X + 14.0f, c3Y + 3.0f }, "空间模式:", theme.TextMuted, 11.0f);
-		const std::vector<std::string> spatialOptions = { "2D 声像平移 (2D Pan)", "3D 物理空间定位 (3D Spatial)", "居中立体声 (Center 2D)" };
+		Wui::Label(ctx, { c3Rect.X + 14.0f, c3Y + 3.0f }, "Spatial mode:", theme.TextMuted, 11.0f);
+		const std::vector<std::string> spatialOptions = { "2D (2D Pan)", "3D (3D Spatial)", "(Center 2D)" };
 		const Wui::WuiRect spatSegRect { c3Rect.X + 80.0f, c3Y, std::min(480.0f, cardW - 100.0f), 24.0f };
 		Wui::Segmented(ctx, Wui::HashId("se.prop.spatial"), spatSegRect, spatialOptions, m_SpatialModeIndex, theme);
 		c3Y += 28.0f;
 
-		Wui::Label(ctx, { c3Rect.X + 14.0f, c3Y + 3.0f }, "衰减曲线:", theme.TextMuted, 11.0f);
-		const std::vector<std::string> attenOptions = { "平方反比 (Inverse Square)", "线性衰减 (Linear)", "对数衰减 (Logarithmic)" };
+		Wui::Label(ctx, { c3Rect.X + 14.0f, c3Y + 3.0f }, "Attenuation curve:", theme.TextMuted, 11.0f);
+		const std::vector<std::string> attenOptions = { "(Inverse Square)", "(Linear)", "(Logarithmic)" };
 		const Wui::WuiRect attenSegRect { c3Rect.X + 80.0f, c3Y, std::min(480.0f, cardW - 100.0f), 24.0f };
 		Wui::Segmented(ctx, Wui::HashId("se.prop.atten"), attenSegRect, attenOptions, m_AttenuationModelIndex, theme);
 		c3Y += 28.0f;
 
 		char dMinStr[32], dMaxStr[32];
-		std::snprintf(dMinStr, sizeof(dMinStr), "近距: %.1fm", m_MinDist);
+		std::snprintf(dMinStr, sizeof(dMinStr), ": %.1fm", m_MinDist);
 		Wui::Label(ctx, { c3Rect.X + 14.0f, c3Y + 2.0f }, dMinStr, theme.TextMuted, 10.5f);
 		const Wui::WuiRect rMinD { c3Rect.X + 80.0f, c3Y, 130.0f, 18.0f };
 		Wui::SliderFloat(ctx, Wui::HashId("se.prop.mind"), rMinD, m_MinDist, 0.1f, 15.0f, theme);
 
-		std::snprintf(dMaxStr, sizeof(dMaxStr), "远距: %.1fm", m_MaxDist);
+		std::snprintf(dMaxStr, sizeof(dMaxStr), ": %.1fm", m_MaxDist);
 		Wui::Label(ctx, { c3Rect.X + 230.0f, c3Y + 2.0f }, dMaxStr, theme.TextMuted, 10.5f);
 		const Wui::WuiRect rMaxD { c3Rect.X + 300.0f, c3Y, 150.0f, 18.0f };
 		Wui::SliderFloat(ctx, Wui::HashId("se.prop.maxd"), rMaxD, m_MaxDist, 1.0f, 100.0f, theme);
@@ -842,11 +842,11 @@ namespace World
 		Wui::BarSurface(ctx, c4Rect, theme.ContentBg, theme.Border);
 
 		float c4Y = c4Rect.Y + 8.0f;
-		Wui::Label(ctx, { c4Rect.X + 12.0f, c4Y }, "动态容器逻辑架构与切片 (Container Architecture & Slices)", { 0.35f, 0.75f, 0.95f, 1.0f }, 12.5f);
+		Wui::Label(ctx, { c4Rect.X + 12.0f, c4Y }, "(Container Architecture & Slices)", { 0.35f, 0.75f, 0.95f, 1.0f }, 12.5f);
 		c4Y += 24.0f;
 
-		Wui::Label(ctx, { c4Rect.X + 14.0f, c4Y + 3.0f }, "容器模式:", theme.TextMuted, 11.0f);
-		const std::vector<std::string> containerTypes = { "Single (单曲)", "Random (随机)", "Sequence (顺序)", "Switch (分支)", "Blend (混合)", "Layer (分层)" };
+		Wui::Label(ctx, { c4Rect.X + 14.0f, c4Y + 3.0f }, "Container mode:", theme.TextMuted, 11.0f);
+		const std::vector<std::string> containerTypes = { "Single ", "Random ", "Sequence ", "Switch ", "Blend ", "Layer " };
 		const Wui::WuiRect cTypeSeg { c4Rect.X + 80.0f, c4Y, std::min(600.0f, cardW - 100.0f), 24.0f };
 		if (Wui::Segmented(ctx, Wui::HashId("se.prop.cnt_type"), cTypeSeg, containerTypes, m_SelectedContainerType, theme))
 		{
@@ -864,7 +864,7 @@ namespace World
 			if (m_SelectedContainerType == 1)
 			{
 				const Wui::WuiRect chkShuffle { c4Rect.X + 14.0f, c4Y, 140.0f, 20.0f };
-				Wui::Checkbox(ctx, Wui::HashId("se.prop.shuffle"), chkShuffle, "随机不重复 (Shuffle)", m_ShuffleNoRepeat, theme);
+				Wui::Checkbox(ctx, Wui::HashId("se.prop.shuffle"), chkShuffle, "(Shuffle)", m_ShuffleNoRepeat, theme);
 				root->shuffleNoRepeat = m_ShuffleNoRepeat;
 				c4Y += 24.0f;
 			}
@@ -886,17 +886,17 @@ namespace World
 
 				float pct = (vars[vi].weight / totalWeight) * 100.0f;
 				char wStr[32];
-				std::snprintf(wStr, sizeof(wStr), "权重 %.1f (%.0f%%)", vars[vi].weight, pct);
+				std::snprintf(wStr, sizeof(wStr), "Weight %.1f (%.0f%%)", vars[vi].weight, pct);
 				Wui::Label(ctx, { rowRect.X + rowRect.W - 310.0f, rowRect.Y + 5.0f }, wStr, theme.TextMuted, 10.5f);
 
 				const Wui::WuiRect wSlider { rowRect.X + rowRect.W - 220.0f, rowRect.Y + 4.0f, 75.0f, 18.0f };
 				Wui::SliderFloat(ctx, Wui::HashId(("se.v.w." + std::to_string(vi)).c_str()), wSlider, vars[vi].weight, 0.1f, 5.0f, theme);
 
 				const Wui::WuiRect btnPick { rowRect.X + rowRect.W - 138.0f, rowRect.Y + 3.0f, 32.0f, 20.0f };
-				Wui::Tooltip(ctx, btnPick, "在工程资产库中选择音频切片替换此项");
+				Wui::Tooltip(ctx, btnPick, "Select an audio slice from the project assets to replace this entry");
 				if (Wui::Button(ctx, Wui::HashId(("se.v.pick." + std::to_string(vi)).c_str()), btnPick, "...", theme))
 				{
-					host.OpenAssetPicker("选择音频切片资产 (WAV / OGG / MP3 / WAUDIO)", AssetCategory::Unknown, [this, vi](const std::string& picked) {
+					host.OpenAssetPicker("(WAV / OGG / MP3 / WAUDIO)", AssetCategory::Unknown, [this, vi](const std::string& picked) {
 						if (m_Event.GetRootContainer() && vi < m_Event.GetRootContainer()->variations.size())
 						{
 							m_Event.GetRootContainer()->variations[vi].soundAssetPath = picked;
@@ -906,13 +906,13 @@ namespace World
 				}
 
 				const Wui::WuiRect btnPreview { rowRect.X + rowRect.W - 100.0f, rowRect.Y + 3.0f, 50.0f, 20.0f };
-				if (Wui::Button(ctx, Wui::HashId(("se.v.play." + std::to_string(vi)).c_str()), btnPreview, "▶ 试听", theme))
+				if (Wui::Button(ctx, Wui::HashId(("se.v.play." + std::to_string(vi)).c_str()), btnPreview, "▶ Preview", theme))
 				{
 					StopAudition();
 					auto buf = EnsureSliceBuffer(vars[vi].soundAssetPath, vi);
 					m_CurrentAuditionVoice = Audio::AudioSystem::Get().GetVoicePool().AllocateVoice(
 						buf, static_cast<Audio::BusId>(m_SelectedBusIndex), 1.0f, 1.0f, false);
-					m_StatusFeedback = "单切片试听: " + vars[vi].soundAssetPath;
+					m_StatusFeedback = "Slice preview: " + vars[vi].soundAssetPath;
 				}
 
 				const Wui::WuiRect btnDelete { rowRect.X + rowRect.W - 44.0f, rowRect.Y + 3.0f, 38.0f, 20.0f };
@@ -937,7 +937,7 @@ namespace World
 				Wui::SearchableCombo(ctx, Wui::HashId("se.add.combo"), comboField, "", m_AvailableSliceAssets, m_SelectedSliceAssetIndex, theme);
 
 				const Wui::WuiRect btnAdd { c4Rect.X + cardW - 246.0f, c4Y + 2.0f, 120.0f, 24.0f };
-				if (Wui::Button(ctx, Wui::HashId("se.btn.add"), btnAdd, "＋ 添加所选切片", theme))
+				if (Wui::Button(ctx, Wui::HashId("se.btn.add"), btnAdd, "+ Add Selected Slice", theme))
 				{
 					if (m_SelectedSliceAssetIndex >= 0 && m_SelectedSliceAssetIndex < static_cast<int>(m_AvailableSliceAssets.size()))
 					{
@@ -947,9 +947,9 @@ namespace World
 				}
 
 				const Wui::WuiRect btnBrowse { c4Rect.X + cardW - 118.0f, c4Y + 2.0f, 106.0f, 24.0f };
-				if (Wui::Button(ctx, Wui::HashId("se.btn.browse"), btnBrowse, "浏览资产库...", theme))
+				if (Wui::Button(ctx, Wui::HashId("se.btn.browse"), btnBrowse, "Browse assets...", theme))
 				{
-					host.OpenAssetPicker("选择音频切片资产", AssetCategory::Unknown, [this](const std::string& picked) {
+					host.OpenAssetPicker("Select an audio slice asset", AssetCategory::Unknown, [this](const std::string& picked) {
 						if (m_Event.GetRootContainer())
 						{
 							m_Event.GetRootContainer()->variations.push_back({ picked, 1.0f });
@@ -961,7 +961,7 @@ namespace World
 		}
 		else if (m_SelectedContainerType == 3)
 		{
-			Wui::Label(ctx, { c4Rect.X + 14.0f, c4Y + 3.0f }, "切换参数名 (Switch Param):", theme.TextMuted, 11.5f);
+			Wui::Label(ctx, { c4Rect.X + 14.0f, c4Y + 3.0f }, "(Switch Param):", theme.TextMuted, 11.5f);
 			const Wui::WuiRect paramField { c4Rect.X + 190.0f, c4Y, 200.0f, 22.0f };
 			Wui::TextField(ctx, Wui::HashId("se.switch.param"), paramField, root->switchParamName, theme);
 			c4Y += 28.0f;
@@ -975,16 +975,16 @@ namespace World
 				const Wui::WuiRect rowRect { c4Rect.X + 12.0f, c4Y, c4Rect.W - 24.0f, 26.0f };
 				Wui::PanelBackground(ctx, rowRect, theme.PanelBg, 3.0f);
 
-				Wui::Label(ctx, { rowRect.X + 8.0f, rowRect.Y + 5.0f }, "分支 [" + bName + "]:", theme.Accent, 11.5f);
+				Wui::Label(ctx, { rowRect.X + 8.0f, rowRect.Y + 5.0f }, "Branch [" + bName + "]:", theme.Accent, 11.5f);
 
-				std::string p = (bNode && !bNode->variations.empty()) ? bNode->variations[0].soundAssetPath : "(未指定声音)";
+				std::string p = (bNode && !bNode->variations.empty()) ? bNode->variations[0].soundAssetPath : "(No sound assigned)";
 				Wui::Label(ctx, { rowRect.X + 160.0f, rowRect.Y + 5.0f }, p, theme.Text, 11.0f);
 
 				const Wui::WuiRect btnPick { rowRect.X + rowRect.W - 138.0f, rowRect.Y + 3.0f, 32.0f, 20.0f };
 				if (Wui::Button(ctx, Wui::HashId(("se.sw.pick." + std::to_string(bIdx)).c_str()), btnPick, "...", theme))
 				{
 					std::string capturedName = bName;
-					host.OpenAssetPicker("选择分支音频资产", AssetCategory::Unknown, [this, capturedName](const std::string& picked) {
+					host.OpenAssetPicker("Select branch audio asset", AssetCategory::Unknown, [this, capturedName](const std::string& picked) {
 						if (m_Event.GetRootContainer() && m_Event.GetRootContainer()->switchBranches.count(capturedName))
 						{
 							auto node = m_Event.GetRootContainer()->switchBranches[capturedName];
@@ -999,9 +999,9 @@ namespace World
 				}
 
 				const Wui::WuiRect btnPreview { rowRect.X + rowRect.W - 100.0f, rowRect.Y + 3.0f, 50.0f, 20.0f };
-				if (Wui::Button(ctx, Wui::HashId(("se.sw.play." + std::to_string(bIdx)).c_str()), btnPreview, "▶ 试听", theme))
+				if (Wui::Button(ctx, Wui::HashId(("se.sw.play." + std::to_string(bIdx)).c_str()), btnPreview, "▶ Preview", theme))
 				{
-					if (!p.empty() && p != "(未指定声音)")
+					if (!p.empty() && p != "(No sound assigned)")
 					{
 						StopAudition();
 						auto buf = EnsureSliceBuffer(p, bIdx);
@@ -1028,7 +1028,7 @@ namespace World
 
 			if (c4Y + 28.0f <= c4Rect.Y + c4Rect.H)
 			{
-				Wui::Label(ctx, { c4Rect.X + 14.0f, c4Y + 3.0f }, "新分支名:", theme.TextMuted, 11.0f);
+				Wui::Label(ctx, { c4Rect.X + 14.0f, c4Y + 3.0f }, "New branch name:", theme.TextMuted, 11.0f);
 				const Wui::WuiRect branchField { c4Rect.X + 75.0f, c4Y + 2.0f, 110.0f, 22.0f };
 				Wui::TextField(ctx, Wui::HashId("se.sw.new_name"), branchField, m_NewBranchName, theme);
 
@@ -1036,7 +1036,7 @@ namespace World
 				Wui::SearchableCombo(ctx, Wui::HashId("se.sw.new_combo"), comboField, "", m_AvailableSliceAssets, m_SelectedSliceAssetIndex, theme);
 
 				const Wui::WuiRect btnAdd { c4Rect.X + cardW - 140.0f, c4Y + 2.0f, 128.0f, 22.0f };
-				if (Wui::Button(ctx, Wui::HashId("se.sw.btn_add"), btnAdd, "＋ 添加参数分支", theme))
+				if (Wui::Button(ctx, Wui::HashId("se.sw.btn_add"), btnAdd, "+ Add Parameter Branch", theme))
 				{
 					if (!m_NewBranchName.empty() && m_SelectedSliceAssetIndex < static_cast<int>(m_AvailableSliceAssets.size()))
 					{
@@ -1051,7 +1051,7 @@ namespace World
 		}
 		else if (m_SelectedContainerType == 4)
 		{
-			Wui::Label(ctx, { c4Rect.X + 14.0f, c4Y + 3.0f }, "混合参数名 (Blend Param):", theme.TextMuted, 11.5f);
+			Wui::Label(ctx, { c4Rect.X + 14.0f, c4Y + 3.0f }, "(Blend Param):", theme.TextMuted, 11.5f);
 			const Wui::WuiRect paramField { c4Rect.X + 190.0f, c4Y, 200.0f, 22.0f };
 			Wui::TextField(ctx, Wui::HashId("se.blend.param"), paramField, root->blendParamName, theme);
 			c4Y += 28.0f;
@@ -1065,17 +1065,17 @@ namespace World
 				Wui::PanelBackground(ctx, rowRect, theme.PanelBg, 3.0f);
 
 				char thStr[32];
-				std::snprintf(thStr, sizeof(thStr), "阈值: %.1f", root->blendPoints[pi].first);
+				std::snprintf(thStr, sizeof(thStr), "Threshold: %.1f", root->blendPoints[pi].first);
 				Wui::Label(ctx, { rowRect.X + 8.0f, rowRect.Y + 5.0f }, thStr, theme.Accent, 11.5f);
 
 				auto subNode = root->blendPoints[pi].second;
-				std::string p = (subNode && !subNode->variations.empty()) ? subNode->variations[0].soundAssetPath : "(未指定声音)";
+				std::string p = (subNode && !subNode->variations.empty()) ? subNode->variations[0].soundAssetPath : "(No sound assigned)";
 				Wui::Label(ctx, { rowRect.X + 140.0f, rowRect.Y + 5.0f }, p, theme.Text, 11.0f);
 
 				const Wui::WuiRect btnPick { rowRect.X + rowRect.W - 138.0f, rowRect.Y + 3.0f, 32.0f, 20.0f };
 				if (Wui::Button(ctx, Wui::HashId(("se.bl.pick." + std::to_string(pi)).c_str()), btnPick, "...", theme))
 				{
-					host.OpenAssetPicker("选择混合点音频", AssetCategory::Unknown, [this, pi](const std::string& picked) {
+					host.OpenAssetPicker("Select blend-point audio", AssetCategory::Unknown, [this, pi](const std::string& picked) {
 						if (m_Event.GetRootContainer() && pi < m_Event.GetRootContainer()->blendPoints.size())
 						{
 							auto node = m_Event.GetRootContainer()->blendPoints[pi].second;
@@ -1090,9 +1090,9 @@ namespace World
 				}
 
 				const Wui::WuiRect btnPreview { rowRect.X + rowRect.W - 100.0f, rowRect.Y + 3.0f, 50.0f, 20.0f };
-				if (Wui::Button(ctx, Wui::HashId(("se.bl.play." + std::to_string(pi)).c_str()), btnPreview, "▶ 试听", theme))
+				if (Wui::Button(ctx, Wui::HashId(("se.bl.play." + std::to_string(pi)).c_str()), btnPreview, "▶ Preview", theme))
 				{
-					if (!p.empty() && p != "(未指定声音)")
+					if (!p.empty() && p != "(No sound assigned)")
 					{
 						StopAudition();
 						auto buf = EnsureSliceBuffer(p, pi);
@@ -1119,7 +1119,7 @@ namespace World
 			if (c4Y + 28.0f <= c4Rect.Y + c4Rect.H)
 			{
 				char thEditStr[32];
-				std::snprintf(thEditStr, sizeof(thEditStr), "阈值: %.1f", m_NewBlendThreshold);
+				std::snprintf(thEditStr, sizeof(thEditStr), "Threshold: %.1f", m_NewBlendThreshold);
 				Wui::Label(ctx, { c4Rect.X + 14.0f, c4Y + 3.0f }, thEditStr, theme.TextMuted, 10.5f);
 				const Wui::WuiRect sTh { c4Rect.X + 85.0f, c4Y + 2.0f, 110.0f, 18.0f };
 				Wui::SliderFloat(ctx, Wui::HashId("se.bl.new_th"), sTh, m_NewBlendThreshold, 0.0f, 8000.0f, theme);
@@ -1128,7 +1128,7 @@ namespace World
 				Wui::SearchableCombo(ctx, Wui::HashId("se.bl.new_combo"), comboField, "", m_AvailableSliceAssets, m_SelectedSliceAssetIndex, theme);
 
 				const Wui::WuiRect btnAdd { c4Rect.X + cardW - 138.0f, c4Y + 2.0f, 126.0f, 22.0f };
-				if (Wui::Button(ctx, Wui::HashId("se.bl.btn_add"), btnAdd, "＋ 添加混合点", theme))
+				if (Wui::Button(ctx, Wui::HashId("se.bl.btn_add"), btnAdd, "+ Add Blend Point", theme))
 				{
 					if (m_SelectedSliceAssetIndex < static_cast<int>(m_AvailableSliceAssets.size()))
 					{
@@ -1144,7 +1144,7 @@ namespace World
 		}
 		else if (m_SelectedContainerType == 5)
 		{
-			Wui::Label(ctx, { c4Rect.X + 14.0f, c4Y }, "并行多层音轨 (Simultaneous Layers - 每次触发同时播放所有子层):", theme.TextMuted, 11.5f);
+			Wui::Label(ctx, { c4Rect.X + 14.0f, c4Y }, "Simultaneous Layers - play all child layers on each trigger:", theme.TextMuted, 11.5f);
 			c4Y += 24.0f;
 
 			int removeLayerIdx = -1;
@@ -1156,15 +1156,15 @@ namespace World
 				Wui::PanelBackground(ctx, rowRect, theme.PanelBg, 3.0f);
 
 				char lNum[32];
-				std::snprintf(lNum, sizeof(lNum), "分层 #%d", static_cast<int>(li + 1));
+				std::snprintf(lNum, sizeof(lNum), "Layer #%d", static_cast<int>(li + 1));
 				Wui::Label(ctx, { rowRect.X + 8.0f, rowRect.Y + 5.0f }, lNum, theme.Accent, 11.5f);
 
 				auto subNode = root->layerChildren[li].second;
-				std::string p = (subNode && !subNode->variations.empty()) ? subNode->variations[0].soundAssetPath : "(未指定声音)";
+				std::string p = (subNode && !subNode->variations.empty()) ? subNode->variations[0].soundAssetPath : "(No sound assigned)";
 				Wui::Label(ctx, { rowRect.X + 90.0f, rowRect.Y + 5.0f }, p, theme.Text, 11.0f);
 
 				char volStr[32];
-				std::snprintf(volStr, sizeof(volStr), "音量: %.2f", root->layerChildren[li].first);
+				std::snprintf(volStr, sizeof(volStr), "Volume: %.2f", root->layerChildren[li].first);
 				Wui::Label(ctx, { rowRect.X + rowRect.W - 270.0f, rowRect.Y + 5.0f }, volStr, theme.TextMuted, 10.5f);
 
 				const Wui::WuiRect sVol { rowRect.X + rowRect.W - 200.0f, rowRect.Y + 4.0f, 58.0f, 18.0f };
@@ -1173,7 +1173,7 @@ namespace World
 				const Wui::WuiRect btnPick { rowRect.X + rowRect.W - 138.0f, rowRect.Y + 3.0f, 32.0f, 20.0f };
 				if (Wui::Button(ctx, Wui::HashId(("se.lay.pick." + std::to_string(li)).c_str()), btnPick, "...", theme))
 				{
-					host.OpenAssetPicker("选择音轨切片", AssetCategory::Unknown, [this, li](const std::string& picked) {
+					host.OpenAssetPicker("Select track slice", AssetCategory::Unknown, [this, li](const std::string& picked) {
 						if (m_Event.GetRootContainer() && li < m_Event.GetRootContainer()->layerChildren.size())
 						{
 							auto node = m_Event.GetRootContainer()->layerChildren[li].second;
@@ -1188,9 +1188,9 @@ namespace World
 				}
 
 				const Wui::WuiRect btnPreview { rowRect.X + rowRect.W - 100.0f, rowRect.Y + 3.0f, 50.0f, 20.0f };
-				if (Wui::Button(ctx, Wui::HashId(("se.lay.play." + std::to_string(li)).c_str()), btnPreview, "▶ 试听", theme))
+				if (Wui::Button(ctx, Wui::HashId(("se.lay.play." + std::to_string(li)).c_str()), btnPreview, "▶ Preview", theme))
 				{
-					if (!p.empty() && p != "(未指定声音)")
+					if (!p.empty() && p != "(No sound assigned)")
 					{
 						StopAudition();
 						auto buf = EnsureSliceBuffer(p, li);
@@ -1220,7 +1220,7 @@ namespace World
 				Wui::SearchableCombo(ctx, Wui::HashId("se.lay.new_combo"), comboField, "", m_AvailableSliceAssets, m_SelectedSliceAssetIndex, theme);
 
 				const Wui::WuiRect btnAdd { c4Rect.X + cardW - 176.0f, c4Y + 2.0f, 164.0f, 22.0f };
-				if (Wui::Button(ctx, Wui::HashId("se.lay.btn_add"), btnAdd, "＋ 添加并行层音轨", theme))
+				if (Wui::Button(ctx, Wui::HashId("se.lay.btn_add"), btnAdd, "+ Add Parallel Layer", theme))
 				{
 					if (m_SelectedSliceAssetIndex < static_cast<int>(m_AvailableSliceAssets.size()))
 					{
@@ -1244,16 +1244,16 @@ namespace World
 
 		float cx = subBar.X + 8.0f;
 		const Wui::WuiRect btnApply { cx, subBar.Y + 5.0f, 170.0f, 24.0f };
-		Wui::Tooltip(ctx, btnApply, "解析当前代码声明并热更新至声音引擎 (Ctrl+Enter)");
-		if (Wui::Button(ctx, Wui::HashId("se.code.apply"), btnApply, "✓ 应用修改 (Ctrl+Enter)", theme))
+		Wui::Tooltip(ctx, btnApply, "(Ctrl+Enter)");
+		if (Wui::Button(ctx, Wui::HashId("se.code.apply"), btnApply, "✓ (Ctrl+Enter)", theme))
 		{
 			ApplyCodeToEvent();
 		}
 		cx += 176.0f;
 
 		const Wui::WuiRect btnRevert { cx, subBar.Y + 5.0f, 140.0f, 24.0f };
-		Wui::Tooltip(ctx, btnRevert, "丢弃未应用的文本修改，重新从事件属性生成 YAML");
-		if (Wui::Button(ctx, Wui::HashId("se.code.revert"), btnRevert, "↺ 从检视重新生成", theme))
+		Wui::Tooltip(ctx, btnRevert, ", YAML");
+		if (Wui::Button(ctx, Wui::HashId("se.code.revert"), btnRevert, "↺ Regenerate from Inspector", theme))
 		{
 			SyncCodeFromEvent();
 		}
@@ -1266,7 +1266,7 @@ namespace World
 		}
 		else
 		{
-			Wui::Label(ctx, { cx, subBar.Y + 9.0f }, "提示: 可直接手写/粘贴完整声音事件 YAML 代码，满足任意复杂自定义需求",
+			Wui::Label(ctx, { cx, subBar.Y + 9.0f }, ": / YAML ,",
 				theme.TextMuted, 10.5f);
 		}
 

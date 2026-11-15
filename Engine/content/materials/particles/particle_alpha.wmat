@@ -1,4 +1,4 @@
-# WorldEngine 粒子专用透明渐变材质
+# WorldEngine particle alpha blend material.
 FormatVersion: 3
 AssetId: 0x0A2B3C4D5E6F7002
 Name: "Particle AlphaBlend"

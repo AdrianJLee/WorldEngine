@@ -20,7 +20,7 @@ namespace World
 		~PhysicsPainterPanel() override = default;
 
 		const char* Id() const override { return "physicspainter"; }
-		const char* Title() const override { return "物理画笔 (Physics Painter & Scatter)"; }
+		const char* Title() const override { return "(Physics Painter & Scatter)"; }
 
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
 

@@ -85,7 +85,7 @@ bool EditorLayer::InstantiatePrefabAsset(const std::string& logicalPath, std::st
 		if (m_SceneState != SceneState::Edit)
 		{
 			if (message)
-				*message = "预制体只能在编辑态实例化(Play/Simulate 下请先退出)";
+				*message = "Prefabs can only be instantiated in edit mode (exit Play/Simulate first)";
 			return false;
 		}
 		const std::filesystem::path absolute = World::Paths::AssetRoot() / logicalPath;
@@ -100,7 +100,7 @@ bool EditorLayer::InstantiatePrefabAsset(const std::string& logicalPath, std::st
 		m_SelectedEntity = result.Root;
 		MarkDocumentDirty();
 		if (message)
-			*message = "已实例化 " + std::to_string(result.EntityCount) + " 个实体: " + logicalPath;
+			*message = "Instantiated " + std::to_string(result.EntityCount) + " entities: " + logicalPath;
 		return true;
 	}
 
@@ -153,12 +153,12 @@ bool EditorLayer::CreatePrefabFromSelection(Entity root, const std::string& logi
 		if (message) message->clear();
 		if (m_SceneState != SceneState::Edit)
 		{
-			if (message) *message = "预制体只能在编辑态创建(Play/Simulate 下请先退出)";
+			if (message) *message = "Prefabs can only be created in edit mode (exit Play/Simulate first)";
 			return false;
 		}
 		if (!m_ActiveScene || !root.IsValid() || root.GetScene() != m_ActiveScene.get())
 		{
-			if (message) *message = "没有可导出的实体(先在层级面板里选中一个实体)";
+			if (message) *message = "No entity to export (select an entity in the Hierarchy first)";
 			return false;
 		}
 
@@ -168,7 +168,7 @@ bool EditorLayer::CreatePrefabFromSelection(Entity root, const std::string& logi
 			logical.erase(logical.begin());
 		if (logical.empty())
 		{
-			if (message) *message = "缺少目标路径(如 prefabs/MyCube.wprefab)";
+			if (message) *message = "Missing target path (e.g. prefabs/MyCube.wprefab)";
 			return false;
 		}
 		auto lowered = [](std::string text)
@@ -190,7 +190,7 @@ bool EditorLayer::CreatePrefabFromSelection(Entity root, const std::string& logi
 				slash == std::string::npos ? std::string::npos : slash - start);
 			if (part.empty() || part == "." || part == "..")
 			{
-				if (message) *message = "非法路径: " + logicalPath + "(不许空目录段 / \"..\")";
+				if (message) *message = "Invalid path: " + logicalPath + "(empty segments and \"..\" are not allowed)";
 				return false;
 			}
 			if (slash == std::string::npos)
@@ -201,7 +201,7 @@ bool EditorLayer::CreatePrefabFromSelection(Entity root, const std::string& logi
 		{
 			if (ch == ':' || ch == '*' || ch == '?' || ch == '"' || ch == '<' || ch == '>' || ch == '|')
 			{
-				if (message) *message = "非法路径: 不能包含 : * ? \" < > | — " + logicalPath;
+				if (message) *message = "Invalid path: cannot contain : * ? \" < > | - " + logicalPath;
 				return false;
 			}
 		}
@@ -211,7 +211,7 @@ bool EditorLayer::CreatePrefabFromSelection(Entity root, const std::string& logi
 		const bool exists = std::filesystem::exists(absolute, existsError);
 		if (exists && !overwrite)
 		{
-			if (message) *message = "目标已存在: " + logical + "(未覆盖;需要覆盖请显式确认)";
+			if (message) *message = "Target already exists: " + logical + "(not overwritten; confirm explicitly to overwrite)";
 			return false;
 		}
 		if (!absolute.parent_path().empty())
@@ -220,7 +220,7 @@ bool EditorLayer::CreatePrefabFromSelection(Entity root, const std::string& logi
 			std::filesystem::create_directories(absolute.parent_path(), dirError);
 			if (!std::filesystem::is_directory(absolute.parent_path()))
 			{
-				if (message) *message = "目录创建失败: " + absolute.parent_path().generic_string()
+				if (message) *message = "Failed to create directory: " + absolute.parent_path().generic_string()
 					+ (dirError ? (" (" + dirError.message() + ")") : std::string());
 				return false;
 			}
@@ -229,7 +229,7 @@ bool EditorLayer::CreatePrefabFromSelection(Entity root, const std::string& logi
 		std::string saveError;
 		if (!Gameplay::SaveFromScene(*m_ActiveScene, root, absolute, &saveError))
 		{
-			if (message) *message = saveError.empty() ? ("写盘失败: " + logical) : saveError;
+			if (message) *message = saveError.empty() ? ("Write failed: " + logical) : saveError;
 			WLD_CORE_WARN("[prefab] create failed: {0} ({1})", logical, saveError);
 			return false;
 		}
@@ -250,7 +250,7 @@ bool EditorLayer::CreatePrefabFromSelection(Entity root, const std::string& logi
 			result->Overwrote = exists;
 		}
 		if (message)
-			*message = "已创建 " + logical + " (" + std::to_string(entityCount) + " entities)";
+			*message = "Created " + logical + " (" + std::to_string(entityCount) + " entities)";
 		return true;
 	}
 
@@ -261,12 +261,12 @@ bool EditorLayer::AssignMaterialToEntity(Entity entity, const std::string& logic
 			message->clear();
 		if (m_SceneState != SceneState::Edit)
 		{
-			if (message) *message = "材质只能在编辑态赋值(Play/Simulate 下场景只读)";
+			if (message) *message = "Materials can only be assigned in edit mode (scene is read-only during Play/Simulate)";
 			return false;
 		}
 		if (!m_ActiveScene || !entity.IsValid() || entity.GetScene() != m_ActiveScene.get())
 		{
-			if (message) *message = "没有选中实体(先在层级面板里选中一个实体)";
+			if (message) *message = "No entity selected (select an entity in the Hierarchy first)";
 			return false;
 		}
 		const entt::entity handle = static_cast<entt::entity>(entity);
@@ -274,7 +274,7 @@ bool EditorLayer::AssignMaterialToEntity(Entity entity, const std::string& logic
 		auto* mesh = registry.try_get<MeshRendererComponent>(handle);
 		if (!mesh)
 		{
-			if (message) *message = "选中实体没有 MeshRenderer(材质只能赋给会渲染的实体)";
+			if (message) *message = "MeshRenderer";
 			return false;
 		}
 		const std::string normalized = MaterialLibrary::NormalizePath(logicalPath);
@@ -290,7 +290,7 @@ bool EditorLayer::AssignMaterialToEntity(Entity entity, const std::string& logic
 		if (outPreviousPath)
 			*outPreviousPath = previous;
 		if (message)
-			*message = (changed ? "已把 " : "已是 ")
+			*message = (changed ? "Assigned " : "Already ")
 				+ (normalized.empty() ? std::string("(none)") : normalized) + " → " + name;
 		return true;
 	}
@@ -334,23 +334,23 @@ bool EditorLayer::PrefabInstanceInfo(Entity entity, std::string* sourcePath, siz
 bool EditorLayer::PrefabInstanceRevert(Entity root, std::string* message){
 		if (m_SceneState != SceneState::Edit)
 		{
-			if (message) *message = "Play/Simulate 运行中:实例动作只读";
+			if (message) *message = "Play/Simulate :";
 			return false;
 		}
 		Gameplay::PrefabInstanceRecord* record = m_ActiveScene && root.IsValid()
 			? m_ActiveScene->FindPrefabInstance(static_cast<entt::entity>(root)) : nullptr;
 		if (!record)
 		{
-			if (message) *message = "该实体不是 prefab 实例";
+			if (message) *message = "prefab";
 			return false;
 		}
 		if (!Gameplay::RevertInstance(*record, *m_ActiveScene))
 		{
-			if (message) *message = "回滚失败:来源资产读不到或结构已不匹配";
+			if (message) *message = "Rollback failed: source asset unreadable or structure no longer matches";
 			return false;
 		}
 		MarkDocumentDirty();
-		if (message) *message = "已回滚到资产";
+		if (message) *message = "Rolled back to the asset";
 		return true;
 	}
 
@@ -358,31 +358,31 @@ bool EditorLayer::PrefabInstanceRevert(Entity root, std::string* message){
 bool EditorLayer::PrefabInstanceApply(Entity root, std::string* message){
 		if (m_SceneState != SceneState::Edit)
 		{
-			if (message) *message = "Play/Simulate 运行中:实例动作只读";
+			if (message) *message = "Play/Simulate :";
 			return false;
 		}
 		Gameplay::PrefabInstanceRecord* record = m_ActiveScene && root.IsValid()
 			? m_ActiveScene->FindPrefabInstance(static_cast<entt::entity>(root)) : nullptr;
 		if (!record)
 		{
-			if (message) *message = "该实体不是 prefab 实例";
+			if (message) *message = "prefab";
 			return false;
 		}
 		if (record->PrefabPath.empty())
 		{
-			if (message) *message = "来源资产路径为空,无法写回";
+			if (message) *message = "Source asset path is empty; cannot write back";
 			return false;
 		}
 		const std::string sourcePath = record->PrefabPath;
 		std::string error;
 		if (!Gameplay::SaveFromScene(*m_ActiveScene, root, sourcePath, &error))
 		{
-			if (message) *message = "写回资产失败: " + error;
+			if (message) *message = "Failed to write back asset: " + error;
 			return false;
 		}
 		Gameplay::ClearOverrides(*record);
 		MarkDocumentDirty();
-		if (message) *message = "已写回资产: " + sourcePath;
+		if (message) *message = "Wrote back asset: " + sourcePath;
 		return true;
 	}
 
@@ -390,7 +390,7 @@ bool EditorLayer::PrefabInstanceApply(Entity root, std::string* message){
 bool EditorLayer::PrefabInstanceUnpack(Entity root, std::string* message){
 		if (m_SceneState != SceneState::Edit)
 		{
-			if (message) *message = "Play/Simulate 运行中:实例动作只读";
+			if (message) *message = "Play/Simulate :";
 			return false;
 		}
 		const entt::entity handle = root.IsValid()
@@ -399,18 +399,18 @@ bool EditorLayer::PrefabInstanceUnpack(Entity root, std::string* message){
 			? m_ActiveScene->FindPrefabInstance(handle) : nullptr;
 		if (!record)
 		{
-			if (message) *message = "该实体不是 prefab 实例";
+			if (message) *message = "prefab";
 			return false;
 		}
 		const std::string source = record->PrefabPath;
 		if (!Gameplay::UnpackInstance(*record))
 		{
-			if (message) *message = "断开链接失败";
+			if (message) *message = "Failed to unlink";
 			return false;
 		}
 		m_ActiveScene->RemovePrefabInstance(handle);
 		MarkDocumentDirty();
-		if (message) *message = "已断开链接: " + source;
+		if (message) *message = "Unlinked: " + source;
 		return true;
 	}
 

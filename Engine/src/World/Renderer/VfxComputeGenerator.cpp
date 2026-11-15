@@ -157,7 +157,7 @@ float3 CurlNoise3D(float3 p)
 		ss << "\n";
 
 		ss << "// ------------------------------------------------------------------------------\n";
-		ss << "// 阶段 A: 粒子生成计算内核 (Particle Spawn Compute Stage)\n";
+		ss << "// A: (Particle Spawn Compute Stage)\n";
 		ss << "// ------------------------------------------------------------------------------\n";
 		ss << "[numthreads(256, 1, 1)]\n";
 		ss << "void CS_Spawn(uint3 dispatchThreadId : SV_DispatchThreadID)\n";
@@ -175,7 +175,7 @@ float3 CurlNoise3D(float3 p)
 		{
 			if (mod.Stage == VfxModuleStage::Spawn && mod.Enabled && !mod.SlangSource.empty())
 			{
-				ss << "    // ---- 模块: " << mod.Name << " ----\n";
+				ss << "    // ---- Module: " << mod.Name << " ----\n";
 				ss << mod.SlangSource << "\n";
 			}
 		}
@@ -184,7 +184,7 @@ float3 CurlNoise3D(float3 p)
 		ss << "}\n\n";
 
 		ss << "// ------------------------------------------------------------------------------\n";
-		ss << "// 阶段 B: 粒子物理动力学模拟内核 (Particle Update Simulation Stage)\n";
+		ss << "// B: (Particle Update Simulation Stage)\n";
 		ss << "// ------------------------------------------------------------------------------\n";
 		ss << "[numthreads(256, 1, 1)]\n";
 		ss << "void CS_Update(uint3 dispatchThreadId : SV_DispatchThreadID)\n";
@@ -198,7 +198,7 @@ float3 CurlNoise3D(float3 p)
 		{
 			if (mod.Stage == VfxModuleStage::Update && mod.Enabled && !mod.SlangSource.empty())
 			{
-				ss << "    // ---- 模块: " << mod.Name << " ----\n";
+				ss << "    // ---- Module: " << mod.Name << " ----\n";
 				ss << mod.SlangSource << "\n";
 			}
 		}

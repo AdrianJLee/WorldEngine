@@ -324,22 +324,22 @@ namespace World
 		};
 
 		constexpr AnnotationBaseType kAnnotationCommonBaseTypes[] = {
-			{ "number", "数值(Luau 的 number)" },
-			{ "string", "字符串" },
-			{ "boolean", "布尔值(true / false)" },
-			{ "integer", "整数(64 位整数值)" },
-			{ "table", "表(可用 { [K]: V } 细化)" },
-			{ "any", "任意类型(不检查成员)" },
+			{ "number", "number (Luau number)" },
+			{ "string", "string" },
+			{ "boolean", "(true / false)" },
+			{ "integer", "integer (64-bit value)" },
+			{ "table", "table (refine with { [K]: V })" },
+			{ "any", "any (members are not checked)" },
 		};
 
 		constexpr AnnotationBaseType kAnnotationOtherBaseTypes[] = {
-			{ "buffer", "二进制缓冲区" },
-			{ "function", "函数(可用 fun(...): ... 细化签名)" },
-			{ "never", "永不返回(如 error 的返回类型)" },
-			{ "nil", "空值" },
-			{ "thread", "协程线程" },
-			{ "unknown", "未知类型(使用前需要收窄)" },
-			{ "vector", "向量(如 vec3.new 的返回)" },
+			{ "buffer", "buffer" },
+			{ "function", "( fun(...): ... )" },
+			{ "never", "never (e.g. the return type of error)" },
+			{ "nil", "nil" },
+			{ "thread", "thread" },
+			{ "unknown", "unknown (narrow before use)" },
+			{ "vector", "vector (e.g. return of vec3.new)" },
 		};
 
 		struct AnnotationEngineType
@@ -349,14 +349,14 @@ namespace World
 		};
 
 		constexpr AnnotationEngineType kAnnotationEngineTypes[] = {
-			{ "vec2", "引擎向量类型(Lua 侧是 userdata;vec2.new 构造,含 x/y 坐标)" },
-			{ "vec3", "引擎向量类型(Lua 侧是 userdata;vec3.new 构造,含 x/y/z 坐标)" },
-			{ "vec4", "引擎向量类型(Lua 侧是 userdata;vec4.new 构造,含 x/y/z/w 坐标)" },
-			{ "mat3", "引擎矩阵类型(Lua 侧是 userdata;mat3.new 构造)" },
-			{ "mat4", "引擎矩阵类型(Lua 侧是 userdata;mat4.new 构造)" },
-			{ "quat", "引擎四元数类型(Lua 侧是 userdata;quat.fromEuler / quat.fromAxisAngle 构造)" },
-			{ "Entity", "实体句柄(Lua 侧是 userdata;Entity 方法表的接收者)" },
-			{ "WorldScript", "脚本实例(注解形态的类;回调里的 self 就是它)" },
+			{ "vec2", "Engine vector type (userdata in Lua; constructed by vec2.new, has x/y)" },
+			{ "vec3", "Engine vector type (userdata in Lua; constructed by vec3.new, has x/y/z)" },
+			{ "vec4", "Engine vector type (userdata in Lua; constructed by vec4.new, has x/y/z/w)" },
+			{ "mat3", "Engine matrix type (userdata in Lua; constructed by mat3.new)" },
+			{ "mat4", "Engine matrix type (userdata in Lua; constructed by mat4.new)" },
+			{ "quat", "Engine quaternion type (userdata in Lua; constructed by quat.fromEuler / quat.fromAxisAngle)" },
+			{ "Entity", "Entity handle (userdata in Lua; receiver of the Entity method table)" },
+			{ "WorldScript", "Script instance (annotated class; callback self refers to it)" },
 		};
 
 // ----------------------------------------------------------------------------
@@ -533,14 +533,14 @@ namespace World
 
 		struct TagSpec { const char* Name; const char* Doc; };
 		static const TagSpec kAnnotationTags[] = {
-			{ "class", "声明一个类(---@class Name[: Base])。" },
-			{ "field", "给当前类声明字段(---@field name[?] type 说明)。" },
-			{ "param", "说明函数参数(---@param name type 说明)。" },
-			{ "return", "说明返回值类型(---@return type)。" },
-			{ "type", "给变量/局部量标注类型(---@type Type)。" },
-			{ "overload", "补充一个函数重载签名(---@overload fun(...))。" },
-			{ "meta", "把文件标记为仅供类型检查的存根(---@meta)。" },
-			{ "diagnostic", "调整本文件的诊断开关(---@diagnostic disable: ...)。" },
+			{ "class", "(---@class Name[: Base])." },
+			{ "field", "Declare a field on the current class (---@field name[?] type description)." },
+			{ "param", "Describe a function parameter (---@param name type description)." },
+			{ "return", "(---@return type)." },
+			{ "type", "/(---@type Type)." },
+			{ "overload", "(---@overload fun(...))." },
+			{ "meta", "(---@meta)." },
+			{ "diagnostic", "(---@diagnostic disable: ...)." },
 		};
 		m_Tags.clear();
 		for (const TagSpec& spec : kAnnotationTags)

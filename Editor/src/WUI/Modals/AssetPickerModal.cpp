@@ -74,18 +74,18 @@ namespace World
 
 	AssetPickerModal::AssetPickerModal()
 		: m_CategoryNames({
-			"全部 (All)",
-			"贴图 (Texture)",
-			"材质 (Material)",
-			"网格 (Mesh)",
-			"预制体 (Prefab)",
-			"脚本 (Script)",
-			"音频 (Audio)",
-			"关卡 (Level)",
-			"曲线 (Curve)",
-			"着色器 (Shader)",
-			"界面 (UI)",
-			"特效 (VFX)"
+			"(All)",
+			"(Texture)",
+			"(Material)",
+			"(Mesh)",
+			"(Prefab)",
+			"(Script)",
+			"(Audio)",
+			"(Level)",
+			"(Curve)",
+			"(Shader)",
+			"(UI)",
+			"(VFX)"
 		})
 	{
 		PopulateProjectAssets();
@@ -265,7 +265,7 @@ namespace World
 		}
 		curY += 32.0f;
 
-		Wui::Label(ctx, { modalRect.X + 16.0f, curY + 4.0f }, "搜索:", theme.TextMuted, theme.FontSizeBody);
+		Wui::Label(ctx, { modalRect.X + 16.0f, curY + 4.0f }, "Search:", theme.TextMuted, theme.FontSizeBody);
 		const float catComboW = 160.0f;
 		const float viewToggleW = 86.0f;
 		const float searchW = modalRect.W - 32.0f - 52.0f - catComboW - viewToggleW - 16.0f;
@@ -274,17 +274,17 @@ namespace World
 		Wui::TextField(ctx, baseId++, searchRect, m_SearchQuery, theme);
 
 		const Wui::WuiRect catComboRect { searchRect.X + searchRect.W + 8.0f, curY, catComboW, 24.0f };
-		Wui::Combo(ctx, baseId++, catComboRect, "分类", m_CategoryNames, m_SelectedCategoryIndex, theme);
+		Wui::Combo(ctx, baseId++, catComboRect, "Categories", m_CategoryNames, m_SelectedCategoryIndex, theme);
 
 		const Wui::WuiRect viewToggleRect { catComboRect.X + catComboRect.W + 8.0f, curY, viewToggleW, 24.0f };
-		if (Wui::Button(ctx, baseId++, viewToggleRect, (m_ViewMode == 0 ? "网格视图" : "列表视图"), theme))
+		if (Wui::Button(ctx, baseId++, viewToggleRect, (m_ViewMode == 0 ? "Grid View" : "List View"), theme))
 		{
 			m_ViewMode = 1 - m_ViewMode;
 		}
 		curY += 28.0f;
 
 		const char* shortLabels[] = {
-			"全部", "贴图", "材质", "网格", "预制体", "脚本", "音频", "关卡", "曲线", "着色器", "界面", "特效"
+			"All", "Texture", "Material", "Mesh", "Prefab", "Script", "Audio", "Level", "Curve", "Shader", "UI", "VFX"
 		};
 		const float btnPad = 4.0f;
 		const float totalW = modalRect.W - 32.0f;
@@ -320,7 +320,7 @@ namespace World
 		if (visibleAssets.empty())
 		{
 			Wui::Label(ctx, { listRect.X + listRect.W * 0.5f - 110.0f, listRect.Y + listRect.H * 0.5f - 10.0f },
-				"没有找到匹配的资产 (No assets found)", theme.TextMuted, 13.0f);
+				"(No assets found)", theme.TextMuted, 13.0f);
 		}
 		else if (m_ViewMode == 0)
 		{
@@ -448,21 +448,21 @@ namespace World
 		const float footerY = modalRect.Y + modalRect.H - 38.0f;
 		Wui::LineSegment(ctx, { modalRect.X + 12.0f, footerY - 4.0f }, { modalRect.X + modalRect.W - 12.0f, footerY - 4.0f }, theme.Border, 1.0f);
 
-		std::string statusText = m_SelectedItem.empty() ? "请在上方点选或双击资产 (Click or double-click to select an asset)" : ("已选择: " + m_SelectedItem);
+		std::string statusText = m_SelectedItem.empty() ? "(Click or double-click to select an asset)" : ("Selected: " + m_SelectedItem);
 		if (statusText.size() > 56)
-			statusText = "已选择: ..." + statusText.substr(statusText.size() - 50);
+			statusText = "Selected: ..." + statusText.substr(statusText.size() - 50);
 		Wui::Label(ctx, { modalRect.X + 16.0f, footerY + 5.0f }, statusText, m_SelectedItem.empty() ? theme.TextMuted : theme.Text, theme.FontSizeSmall);
 
 		const float btnRevealW = 76.0f;
 		const Wui::WuiRect revealRect { modalRect.X + modalRect.W - 270.0f, footerY, btnRevealW, 26.0f };
 		if (!m_SelectedItem.empty())
 		{
-			Wui::Tooltip(ctx, revealRect, "在内容浏览器或文件资源管理器中定位当前选中资产所在目录");
-			if (Wui::Button(ctx, baseId++, revealRect, "定位文件", theme))
+			Wui::Tooltip(ctx, revealRect, "Reveal the selected asset folder in the Content Browser or File Explorer");
+			if (Wui::Button(ctx, baseId++, revealRect, "Locate File", theme))
 			{
 				if (host.RevealAssetInContentBrowser(m_SelectedItem))
 				{
-					host.Notify("已在内容浏览器中定位: " + m_SelectedItem);
+					host.Notify("Revealed in Content Browser: " + m_SelectedItem);
 				}
 				else
 				{
@@ -476,13 +476,13 @@ namespace World
 						full = World::Paths::ProjectDir() / m_SelectedItem;
 					std::string cmd = "start "" explorer.exe /select,"" + full.string() + """;
 					system(cmd.c_str());
-					host.Notify("已在文件资源管理器中定位: " + m_SelectedItem);
+					host.Notify("Revealed in File Explorer: " + m_SelectedItem);
 				}
 			}
 		}
 
 		const Wui::WuiRect cancelRect { modalRect.X + modalRect.W - 186.0f, footerY, 72.0f, 26.0f };
-		if (Wui::Button(ctx, baseId++, cancelRect, "取消", theme))
+		if (Wui::Button(ctx, baseId++, cancelRect, "Cancel", theme))
 		{
 			Close();
 			ctx.PopOverlay();
@@ -497,7 +497,7 @@ namespace World
 			selectTheme.ButtonBg = theme.ActiveBg;
 			selectTheme.Border = theme.Accent;
 		}
-		const std::string selectBtnLabel = m_OnSelect ? "确认选择" : "打开资产";
+		const std::string selectBtnLabel = m_OnSelect ? "Confirm Selection" : "Open Asset";
 		if (Wui::Button(ctx, baseId++, selectRect, selectBtnLabel, selectTheme))
 		{
 			if (!m_SelectedItem.empty())

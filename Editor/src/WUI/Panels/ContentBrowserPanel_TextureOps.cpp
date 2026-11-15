@@ -630,8 +630,8 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			const Wui::WuiRect engineRow { treeRect.X, treeRect.Y + kRootRowH, treeRect.W, kRootRowH };
 			const Wui::WuiRect sourcesRow { treeRect.X, treeRect.Y + kRootRowH * 2.0f, treeRect.W, kRootRowH };
 			const Wui::WuiRect pluginsRow { treeRect.X, treeRect.Y + kRootRowH * 3.0f, treeRect.W, kRootRowH };
-			const std::string contentLabel = Wui::Tr("panel.content_browser.root.content", "项目内容 (Content)");
-			const std::string engineLabel = Wui::Tr("panel.content_browser.root.engine_content", "引擎内容库 (Engine)");
+			const std::string contentLabel = Wui::Tr("panel.content_browser.root.content", "(Content)");
+			const std::string engineLabel = Wui::Tr("panel.content_browser.root.engine_content", "(Engine)");
 			const std::string sourcesLabel = Wui::Tr("panel.content_browser.root.project_sources", "Project C++");
 			const std::string pluginsLabel = Wui::Tr("panel.content_browser.root.project_plugins", "Project Plugins");
 			const std::string contentTooltip = Wui::Tr("panel.content_browser.root.content.tooltip",
@@ -694,7 +694,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 					contentTooltip, m_Model.ContentRoot, true))
 				SwitchRoot(BrowserRootScope::Content);
 			if (rootRow(engineRow, BrowserRootScope::EngineContent, "browser.root.engine-content", engineLabel,
-					"引擎全局内容库: 包含工业级粒子特效 (.wvfx)、材质 (.wmat)、粒子贴图与3D模型，所有项目均可直接复用", EngineContentRoot(), engineAvailable))
+					": (.wvfx), (.wmat),3D,", EngineContentRoot(), engineAvailable))
 				SwitchRoot(BrowserRootScope::EngineContent);
 			if (rootRow(sourcesRow, BrowserRootScope::ProjectSources, "browser.root.project-sources",
 					sourcesLabel, sourcesTooltip, ProjectSourceRoot(), sourcesAvailable))
@@ -1384,7 +1384,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			}
 			else if (textureAssetFile)
 			{
-				items.push_back({ Wui::Tr("panel.content_browser.item.create_atlas_from_tex", "基于该贴图创建 2D 图集 (Create Sprite Atlas)"),
+				items.push_back({ Wui::Tr("panel.content_browser.item.create_atlas_from_tex", "2D (Create Sprite Atlas)"),
 					[this]
 					{
 						const std::filesystem::path contentRoot = m_Model.Root;
@@ -1419,7 +1419,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			else
 			{
 				items = {
-					{ contextExtension == ".wphysmat" ? std::string("Edit Physics Material (编辑物理材质)") : (contextOpensInVs ? openInVsLabel : std::string("Open")),
+					{ contextExtension == ".wphysmat" ? std::string("Edit Physics Material ") : (contextOpensInVs ? openInVsLabel : std::string("Open")),
 						[this] { OpenItem(m_Model.ContextMenuPath); }, true, std::string(),
 						contextOpensInVs ? std::string("open-vs") : std::string() },
 					{ "Cut", [this] { Cut(); } },
@@ -1451,7 +1451,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 				if (contextExtension == ".watlas")
 				{
 					items.insert(items.begin(), BrowserItem {
-						Wui::Tr("panel.content_browser.item.create_tilemap_from_atlas", "基于该图集创建 2D 瓦片地图 (Create Tilemap)"),
+						Wui::Tr("panel.content_browser.item.create_tilemap_from_atlas", "2D (Create Tilemap)"),
 						[this]
 						{
 							const std::filesystem::path contentRoot = m_Model.Root;
@@ -1474,7 +1474,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 							m_Host.OpenTilemapEditor(ec ? target.generic_string() : relTarget.generic_string());
 						} });
 					items.insert(items.begin(), BrowserItem {
-						Wui::Tr("panel.content_browser.item.create_anim_from_atlas", "基于该图集创建序列帧动画 (Create Animation)"),
+						Wui::Tr("panel.content_browser.item.create_anim_from_atlas", "(Create Animation)"),
 						[this]
 						{
 							const std::filesystem::path contentRoot = m_Model.Root;
@@ -1506,7 +1506,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 				if (contextExtension == ".wtilemap")
 				{
 					items.insert(items.begin(), BrowserItem {
-						Wui::Tr("panel.content_browser.item.open_tilemap_editor", "打开 2D 瓦片地图编辑器 (Open Tilemap Editor)"),
+						Wui::Tr("panel.content_browser.item.open_tilemap_editor", "2D (Open Tilemap Editor)"),
 						[this]
 						{
 							const std::filesystem::path contentRoot = m_Model.Root;

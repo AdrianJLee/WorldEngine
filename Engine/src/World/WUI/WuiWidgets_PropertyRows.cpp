@@ -831,7 +831,7 @@ bool Combo(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string& la
 			const WuiColor iconCol = locHover ? theme.Accent : theme.TextMuted;
 			ctx.Commands().push_back({ WuiDrawKind::RectOutline, { lcx - lr, lcy - lr, lr * 2.0f, lr * 2.0f }, iconCol, lr, 1.2f });
 			LineSegment(ctx, { lcx + 2.2f, lcy + 2.2f }, { locateRect.X + 13.5f, locateRect.Y + 13.5f }, iconCol, 1.4f);
-			Tooltip(ctx, locateRect, "在内容浏览器中定位资产文件 (Locate in Content Browser)");
+			Tooltip(ctx, locateRect, "(Locate in Content Browser)");
 			if (ctx.IsClicked(locateRect))
 			{
 				LocateAssetWithHook(current);
@@ -910,7 +910,7 @@ bool Combo(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string& la
 					const WuiColor iconCol = locHov ? theme.Accent : theme.TextMuted;
 					ctx.Commands().push_back({ WuiDrawKind::RectOutline, { lcx - lr, lcy - lr, lr * 2.0f, lr * 2.0f }, iconCol, lr, 1.0f });
 					LineSegment(ctx, { lcx + 2.0f, lcy + 2.0f }, { locRect.X + 12.0f, locRect.Y + 12.0f }, iconCol, 1.2f);
-					Tooltip(ctx, locRect, "在内容浏览器中定位资产文件 (Locate in Content Browser)");
+					Tooltip(ctx, locRect, "(Locate in Content Browser)");
 					if (ctx.IsClicked(locRect))
 					{
 						LocateAssetWithHook(options[i]);
@@ -1000,7 +1000,7 @@ bool SearchableCombo(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::
 				const WuiColor iconCol = locHover ? theme.Accent : theme.TextMuted;
 				ctx.Commands().push_back({ WuiDrawKind::RectOutline, { lcx - lr, lcy - lr, lr * 2.0f, lr * 2.0f }, iconCol, lr, 1.2f });
 				LineSegment(ctx, { lcx + 2.2f, lcy + 2.2f }, { locateRect.X + 13.5f, locateRect.Y + 13.5f }, iconCol, 1.4f);
-				Tooltip(ctx, locateRect, "在内容浏览器中定位资产文件 (Locate in Content Browser)");
+				Tooltip(ctx, locateRect, "(Locate in Content Browser)");
 				if (ctx.IsClicked(locateRect))
 				{
 					LocateAssetWithHook(current);
@@ -1137,7 +1137,7 @@ bool SearchableCombo(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::
 				const WuiColor iconCol = locHov ? theme.Accent : theme.TextMuted;
 				ctx.Commands().push_back({ WuiDrawKind::RectOutline, { lcx - lr, lcy - lr, lr * 2.0f, lr * 2.0f }, iconCol, lr, 1.0f });
 				LineSegment(ctx, { lcx + 2.0f, lcy + 2.0f }, { locRect.X + 12.0f, locRect.Y + 12.0f }, iconCol, 1.2f);
-				Tooltip(ctx, locRect, "在内容浏览器中定位资产文件 (Locate in Content Browser)");
+				Tooltip(ctx, locRect, "(Locate in Content Browser)");
 				if (ctx.IsClicked(locRect))
 				{
 					LocateAssetWithHook(options[optionIndex]);
@@ -1170,11 +1170,11 @@ bool SearchableCombo(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::
 		if (visible < matches.size() && !changed)
 			ctx.Commands().push_back({ WuiDrawKind::Text,
 				{ panel.X + 6.0f, panel.Y + panel.H - 16.0f, 0, 0 }, theme.TextMuted, 0, 1.0f,
-				"显示前 " + std::to_string(visible) + " / " + std::to_string(matches.size()) + " 项(继续输入以缩小范围)",
+				"Showing first " + std::to_string(visible) + " / " + std::to_string(matches.size()) + " items (keep typing to narrow)",
 				12.0f, false });
 		if (matches.empty())
 			ctx.Commands().push_back({ WuiDrawKind::Text, { panel.X + 6.0f, panel.Y + 34.0f, 0, 0 },
-				theme.TextMuted, 0, 1.0f, "(无匹配项)", 13.0f, false });
+				theme.TextMuted, 0, 1.0f, "(no matches)", 13.0f, false });
 
 		ctx.ClosePopupsOnOutsideClick({ id }, panel);
 		if (ctx.IsKeyPressed(KeyCodes::Escape))

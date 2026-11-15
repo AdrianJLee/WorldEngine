@@ -712,37 +712,34 @@ namespace World::Asset
 			std::vector<TextLine> Replacement;
 		};
 
-		//
 		std::vector<std::string> BlockComments(std::string_view blockKey)
 		{
 			if (blockKey == "rendering")
 				return {
-					"渲染:剔除/阴影/灯光上限/分辨率倍率/MSAA/合批等;括号里是生效时机。",
-					"由「项目设置 ▶ 项目」页读写;手改本文件同样生效。",
+					"Rendering settings: MSAA, shadows, and anisotropy.",
+					"Read/written by Project Settings > Project; manual edits also take effect.",
 				};
 		if (blockKey == "physics")
 			return {
-					"物理:固定步长(Hz)与重力(m/s²)。",
-					"单个场景可以在自己的 .wd 头部 World: 块里覆盖重力。",
-					"multithreaded:true = Jolt 接引擎 JobSystem 多线程(要吞吐,不再保证逐位可复现);默认 false。",
+					"Physics settings: fixed_step_hz (Hz) and gravity (m/s^2).",
+					"multithreaded: true uses the Jolt JobSystem; false runs single-threaded.",
 				};
 			if (blockKey == "imports")
 				return {
-					"资产导入默认值(当前是模型导入):<类型>.<字段> 扁平 key。",
-					"只在源文件**还没有产物**时生效 —— 已有资产 meta 里的逐源设置永远优先,不会改动已有资产。",
-					"由「项目设置 ▶ 导入默认值」页读写。",
+					"Import defaults: keys follow model.<field>.",
+					"Model import metadata and defaults.",
+					"Read/written by Project Settings > Import Defaults.",
 				};
 			if (blockKey == "streaming")
 				return {
-					"Level 2.0 流送:视距(米)、卸载视距(米,须大于视距,两者之间是滞后缓冲带)、",
-					"主线程每帧实例化时间片(毫秒)、以及是否在后台线程真异步读块。",
-					"缺省 = 引擎默认(256/320m、2ms、异步开);由「项目设置 ▶ 关卡流送」页读写。",
+					"Level streaming: chunk size, load radius, and async reads.",
+					"Main-thread per-frame instantiation time slice (ms) and whether chunks are read asynchronously on background threads.",
+					"Default = engine defaults (256/320m, 2ms, async on); read/written by Project Settings > Level Streaming.",
 				};
 			if (blockKey == "plugins")
 				return {
-					"插件打包:enabled = 显式启用的插件(引擎插件需要在这里出现才随包);",
-					"shipped = cook 写入发行清单的随包插件(依赖拓扑序);tolerate_missing = 引用缺件的唯一例外(降级为 ERROR + 摘要计数)。",
-					"由 cook 读写;手改本文件同样生效。",
+					"Project plugins: enabled, shipped (cook), tolerate_missing.",
+					"Controls which plugins load and cook for this project.",
 				};
 			return {};
 		}
@@ -1201,9 +1198,10 @@ namespace World::Asset
 				return WriteTextFile(path, MergeManifestText(existing, copy), error);
 
 			YAML::Emitter out;
-			out << YAML::Comment("WorldEngine 项目清单(project.we.yaml)。");
-			out << YAML::Comment("content_root = 内容根(相对本文件);start_scene = 启动场景(相对内容根);");
-			out << YAML::Comment("renderer = opengl | vulkan。以下各区块也可由编辑器设置面板读写。");
+			out << YAML::Comment("WorldEngine project manifest (project.we.yaml).");
+			out << YAML::Comment("content_root: <directory>; start_scene: <level>.");
+			out << YAML::Comment("renderer: opengl | vulkan.");
+			out << YAML::Comment("physics: fixed_step_hz and related settings.");
 			out << YAML::BeginMap;
 			out << YAML::Key << "id" << YAML::Value << copy.Id;
 			out << YAML::Key << "version" << YAML::Value << copy.Version;

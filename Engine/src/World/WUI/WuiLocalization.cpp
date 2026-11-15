@@ -206,7 +206,7 @@ namespace World::Wui
 			std::ifstream stream(path, std::ios::binary);
 			if (!stream)
 			{
-				error = "文件打不开";
+				error = "Cannot open file";
 				return false;
 			}
 			std::ostringstream buffer;
@@ -215,7 +215,7 @@ namespace World::Wui
 			if (!root || root->type != JsonValue::Type::Object)
 			{
 				if (error.empty())
-					error = "根节点不是 JSON 对象";
+					error = "JSON";
 				return false;
 			}
 			out = *root;
@@ -241,7 +241,7 @@ namespace World::Wui
 					out += ", ";
 				out += candidate;
 			}
-			return out.empty() ? std::string("(无:未指定语言,只用内联英文兜底)") : out;
+			return out.empty() ? std::string("(none: no language specified; using inline English fallback)") : out;
 		}
 
 		struct LocalizationInputFile
@@ -291,7 +291,7 @@ namespace World::Wui
 					files.emplace_back(RelativeKey(entry.path(), inputs.Directory), entry.path());
 			if (ec)
 			{
-				inputs.Warning = "本地化层目录读取失败: " + inputs.Directory.string() + "(" + ec.message() + ")";
+				inputs.Warning = "Localization layer directory read failed: " + inputs.Directory.string() + "(" + ec.message() + ")";
 				inputs.Files.clear();
 				return inputs;
 			}
@@ -405,7 +405,7 @@ namespace World::Wui
 				const LayerInputs inputs = CollectLayerInputs(*layer, state.Language);
 				if (inputs.Directory.empty())
 				{
-					WLD_CORE_WARN("本地化层目录缺失: {0}(层 {1},语言 {2};候选 {3};回退内联默认文案)",
+					WLD_CORE_WARN("Localization layer directory missing: {0} (layer {1}, language {2}; candidates {3}; using inline defaults)",
 						(layer->Directory / state.Language).string(), layer->Name, state.Language,
 						JoinCandidates(LanguageCandidates(state.Language)));
 					continue;
@@ -413,7 +413,7 @@ namespace World::Wui
 				if (!inputs.Warning.empty())
 					WLD_CORE_WARN("{0}", inputs.Warning);
 				if (inputs.Artifact)
-					WLD_CORE_WARN("本地化编译产物优先: {0}(层 {1};跳过域文件扫描)",
+					WLD_CORE_WARN("Using compiled localization artifact: {0} (layer {1}; skipping domain file scan)",
 						inputs.Files.front().Path.string(), layer->Name);
 
 				std::unordered_map<std::string, LocalizationEntry> layerCatalog;
@@ -429,7 +429,7 @@ namespace World::Wui
 			state.Stamp = CurrentStamp(state);
 			state.Missing.clear();
 			++state.Generation;
-			WLD_CORE_INFO("本地化目录已加载: {0} 个层/{1} 条(语言 {2};层内重复 {3};输入文件 {4})",
+			WLD_CORE_INFO("Localization directories loaded: {0} layers/{1} entries (language {2}; duplicates {3}; input files {4})",
 				ordered.size(), state.Catalog.size(), state.Language, state.Conflicts.size(), state.Stamp.size());
 		}
 
@@ -442,7 +442,7 @@ namespace World::Wui
 				return;
 			if (state.Layers.empty())
 			{
-				WLD_CORE_WARN("本地化未注册任何层(语言 {0};回退内联默认文案)", state.Language);
+				WLD_CORE_WARN("No localization layers registered (language {0}; using inline defaults)", state.Language);
 				return;
 			}
 			LoadAllLayers(state);
@@ -531,7 +531,7 @@ namespace World::Wui
 			{
 				static constexpr std::size_t kWarnLimit = 32;
 				if (state.Missing.size() <= kWarnLimit)
-					WLD_CORE_WARN("本地化缺键: '{0}'(语言 {1};回退为内联兜底文案)", key, state.Language);
+					WLD_CORE_WARN("Missing localization key: '{0}' (language {1}; using inline fallback)", key, state.Language);
 				else if (state.Missing.size() == kWarnLimit + 1)
 					WLD_CORE_WARN("Missing localization keys reached {0}, suppressing further warnings (use MissingLocalizationKeys for full list)",
 						kWarnLimit);

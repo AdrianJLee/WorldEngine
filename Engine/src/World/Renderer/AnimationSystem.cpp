@@ -69,7 +69,7 @@ namespace World
 				if (animation.Name == requested)
 					return &animation;
 			WarnOnce("anim-clip:" + key + ":" + requested,
-				"骨骼动画 clip 未找到 '" + requested + "'(" + key + "):按绑定姿态渲染");
+				"clip '" + requested + "'(" + key + "): rendering with the bind pose");
 			return nullptr;
 		}
 
@@ -114,8 +114,8 @@ namespace World
 			if (!component.Mesh.HasPath())
 			{
 				WarnOnce("anim-path:" + std::to_string(static_cast<uint32_t>(entity)),
-					"SkinnedMeshRendererComponent 缺少 Mesh(实体 " + std::to_string(static_cast<uint32_t>(entity))
-						+ "):跳过骨骼动画");
+					"SkinnedMeshRendererComponent Mesh(" + std::to_string(static_cast<uint32_t>(entity))
+						+ "): skipping skeletal animation");
 				continue;
 			}
 
@@ -129,8 +129,8 @@ namespace World
 			if (!modelPtr)
 			{
 				FailedModels().insert(key);
-				WarnOnce(StringPool::Get().PathOf(key), "骨骼动画模型不可用 '" + StringPool::Get().PathOf(key)
-					+ "': " + loadError + "(跳过该实体的骨骼动画)");
+				WarnOnce(StringPool::Get().PathOf(key), "Skeletal animation model unavailable '" + StringPool::Get().PathOf(key)
+					+ "': " + loadError + " (skipping skeletal animation for this entity)");
 				continue;
 			}
 			const Asset::WModelData& model = *modelPtr;

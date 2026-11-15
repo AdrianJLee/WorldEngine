@@ -1020,7 +1020,7 @@ namespace World
 				{
 					m_SkinnedSubmitWarned = true;
 					WLD_CORE_WARN("[model] preview skinned submit failed for '{0}' submesh {1} "
-						"(layout={2} joints={3});该 submesh 未绘制",
+						"(layout={2} joints={3}); submesh",
 						m_LogicalPath, submeshIndex, activeMesh->GetVertexLayoutId(), palette.size());
 				}
 				++drawIndex;
@@ -1371,7 +1371,7 @@ namespace World
 			x += comboMeshW + 4.0f;
 			if (Wui::Button(ctx, Wui::HashId("model.preview.mesh.browse"), { x, y, 26.0f, 22.0f }, "...", theme))
 			{
-				host.OpenAssetPicker("选择预览网格模型 (Model)", AssetCategory::Unknown, [this](const std::string& picked) {
+				host.OpenAssetPicker("(Model)", AssetCategory::Unknown, [this](const std::string& picked) {
 					m_PreviewMeshPath = picked;
 					Reload();
 				});
@@ -1985,7 +1985,7 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 				const int maxLOD = std::clamp(static_cast<int>(m_LODConfigs.size()), 1, 8);
 				m_PreviewLODIndex = (m_PreviewLODIndex + 1) % (maxLOD + 1);
 			}
-			Wui::Tooltip(ctx, lodPillRect, "切换视口当前渲染的 LOD 档位 (Base -> LOD 1 -> ...)");
+			Wui::Tooltip(ctx, lodPillRect, "LOD (Base -> LOD 1 -> ...)");
 			bx += lodBtnW + gap;
 
 			const Wui::WuiRect frameRect { bx, by, frameBtnW, btnH };
@@ -2400,17 +2400,17 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 							m_GeneratedLODs[i].Level, m_GeneratedLODs[i].TriangleCount, m_GeneratedLODs[i].ActualRatio * 100.0f);
 						summary += b;
 					}
-					m_LODStatusMessage = "自动生成完成: " + summary;
+					m_LODStatusMessage = "Auto-generation complete: " + summary;
 					m_LODStatusIsError = false;
 					m_Status = m_LODStatusMessage;
 					m_StatusIsError = false;
 					if (!m_GeneratedLODs.empty())
 						m_PreviewLODIndex = 1;
-					host.Notify("LOD 自动减面完成，已在视口切换至 LOD1 预览");
+					host.Notify("LOD , LOD1");
 				}
 				else
 				{
-					m_LODStatusMessage = "自动生成失败: " + res.Error;
+					m_LODStatusMessage = "Auto-generation failed: " + res.Error;
 					m_LODStatusIsError = true;
 					m_Status = m_LODStatusMessage;
 					m_StatusIsError = true;
@@ -2427,7 +2427,7 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 				m_AsyncSaveRunning = false;
 				if (res.Success)
 				{
-					std::string msg = "已成功保存 LOD 资产: ";
+					std::string msg = "LOD :";
 					for (size_t i = 0; i < res.SavedPaths.size(); ++i)
 					{
 						if (i > 0) msg += ", ";
@@ -2442,7 +2442,7 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 				}
 				else
 				{
-					m_LODStatusMessage = "保存 LOD 资产失败: " + res.Error;
+					m_LODStatusMessage = "LOD :" + res.Error;
 					m_LODStatusIsError = true;
 					m_Status = m_LODStatusMessage;
 					m_StatusIsError = true;
@@ -2475,7 +2475,7 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			const auto now = std::chrono::high_resolution_clock::now();
 			const double elapsed = std::chrono::duration<double>(now - m_AsyncGenStartTime).count();
 			char b[128];
-			std::snprintf(b, sizeof(b), "[后台减面中...] 正在基于 QEM 算法异步生成各级网格 (%.1fs，UI 60+ FPS)", elapsed);
+			std::snprintf(b, sizeof(b), "QEM (%.1fs,UI 60+ FPS)", elapsed);
 			Wui::Label(ctx, { bannerRect.X + 8.0f, bannerRect.Y + 5.0f }, b, theme.Accent, theme.FontSizeSmall);
 			y += 32.0f;
 		}
@@ -2487,7 +2487,7 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			const auto now = std::chrono::high_resolution_clock::now();
 			const double elapsed = std::chrono::duration<double>(now - m_AsyncSaveStartTime).count();
 			char b[128];
-			std::snprintf(b, sizeof(b), "[后台保存中...] 正在异步写出全部 LOD 资产文件 (%.1fs，UI 60+ FPS)", elapsed);
+			std::snprintf(b, sizeof(b), "LOD (%.1fs,UI 60+ FPS)", elapsed);
 			Wui::Label(ctx, { bannerRect.X + 8.0f, bannerRect.Y + 5.0f }, b, theme.Accent, theme.FontSizeSmall);
 			y += 32.0f;
 		}
@@ -2542,7 +2542,7 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			Wui::Tr("panel.model.lod.preview_section", "Interactive 3D Viewport Preview Level"), theme.Accent, theme);
 		y += 24.0f;
 
-		Wui::Label(ctx, { x, y + 4.0f }, "视口实时渲染档位 (Preview LOD):", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { x, y + 4.0f }, "(Preview LOD):", theme.Text, theme.FontSizeSmall);
 		y += 22.0f;
 
 		const int totalPreviewCount = 1 + static_cast<int>(m_LODConfigs.size());
@@ -2576,7 +2576,7 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 				if (i <= 8 && m_LODMeshes[i])
 					label += " [" + FormatNumber(m_LODMeshes[i]->GetIndexCount() / 3) + "t]";
 				else
-					label += " (未生成)";
+					label += " ";
 			}
 
 			if (Wui::Button(ctx, Wui::HashId(("model.lod.preview_sel." + std::to_string(i)).c_str()),
@@ -2588,19 +2588,19 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			if (selected)
 				Wui::HighlightOutline(ctx, bRect, theme.Accent, 3.0f, 1.5f);
 
-			Wui::Tooltip(ctx, bRect, i == 0 ? "切换回高精度原始网格" : ("在视口 3D 渲染中实时预览 LOD " + std::to_string(i) + " 减面网格与拓扑结构"));
+			Wui::Tooltip(ctx, bRect, i == 0 ? "Switch back to the high-precision source mesh" : ("3D LOD" + std::to_string(i) + " decimated mesh and topology"));
 		}
 
 		const int totalRows = (totalPreviewCount + cols - 1) / cols;
 		y += (lodBtnH + 6.0f) * totalRows + 10.0f;
 
 		Wui::SectionHeader(ctx, { x, y, width, 18.0f },
-			"LOD 档位层级与预设配置 (LOD Level Count & Presets)", theme.Accent, theme);
+			"LOD (LOD Level Count & Presets)", theme.Accent, theme);
 		y += 24.0f;
 
-		std::string countLabel = "当前配置生成档位数: " + std::to_string(m_LODConfigs.size()) +
-			" 档 (LOD 1 ~ LOD " + std::to_string(m_LODConfigs.size()) + "，含 Base 共 " +
-			std::to_string(m_LODConfigs.size() + 1) + " 档，上限 8 档)";
+		std::string countLabel = "Configured LOD levels: " + std::to_string(m_LODConfigs.size()) +
+			"(LOD 1 ~ LOD" + std::to_string(m_LODConfigs.size()) + ", Base" +
+			std::to_string(m_LODConfigs.size() + 1) + " levels, max 8)";
 		Wui::Label(ctx, { x, y + 2.0f }, countLabel, theme.Text, theme.FontSizeSmall);
 		y += 22.0f;
 
@@ -2612,7 +2612,7 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 		const bool canAdd = (m_LODConfigs.size() < 8);
 		auto addTheme = theme;
 		if (!canAdd) addTheme.ButtonBg = Alpha(theme.ButtonBg, 0.4f);
-		if (Wui::Button(ctx, Wui::HashId("model.lod.add_level"), addRect, "[+ 添加档位]", addTheme))
+		if (Wui::Button(ctx, Wui::HashId("model.lod.add_level"), addRect, "[+ Add Level]", addTheme))
 		{
 			if (canAdd)
 			{
@@ -2623,13 +2623,13 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 				m_LODConfigs.push_back({ newRatio, newDist });
 			}
 		}
-		Wui::Tooltip(ctx, addRect, canAdd ? "在末尾追加一级减面档位（上限 8 档）" : "已达到最大 8 档上限");
+		Wui::Tooltip(ctx, addRect, canAdd ? "Append a decimation level (max 8)" : "Maximum of 8 levels reached");
 
 		const Wui::WuiRect removeRect { x + countBtnW + gapSmall, y, countBtnW, rowBtnH };
 		const bool canRemove = (m_LODConfigs.size() > 1);
 		auto remTheme = theme;
 		if (!canRemove) remTheme.ButtonBg = Alpha(theme.ButtonBg, 0.4f);
-		if (Wui::Button(ctx, Wui::HashId("model.lod.remove_level"), removeRect, "[-] 移除末尾档位", remTheme))
+		if (Wui::Button(ctx, Wui::HashId("model.lod.remove_level"), removeRect, "[-] Remove Last Level", remTheme))
 		{
 			if (canRemove)
 			{
@@ -2641,38 +2641,38 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 					m_PreviewLODIndex = static_cast<int>(m_LODConfigs.size());
 			}
 		}
-		Wui::Tooltip(ctx, removeRect, canRemove ? "移除最后一级减面档位（下限 1 档）" : "至少保留 1 档");
+		Wui::Tooltip(ctx, removeRect, canRemove ? "Remove the last decimation level (minimum 1)" : "At least 1 level is required");
 
 		y += rowBtnH + 8.0f;
 
-		Wui::Label(ctx, { x, y + 2.0f }, "常用预设模板 (Presets):", theme.TextMuted, theme.FontSizeCaption);
+		Wui::Label(ctx, { x, y + 2.0f }, "(Presets):", theme.TextMuted, theme.FontSizeCaption);
 		y += 18.0f;
 
 		const float pBtnW = std::max(70.0f, (width - gapSmall * 3.0f) * 0.25f);
 		const Wui::WuiRect p3Rect { x, y, pBtnW, rowBtnH };
-		if (Wui::Button(ctx, Wui::HashId("model.lod.preset_3"), p3Rect, "[常用 3 档]", theme))
+		if (Wui::Button(ctx, Wui::HashId("model.lod.preset_3"), p3Rect, "[Common 3 Levels]", theme))
 		{
 			m_LODConfigs = { { 0.50f, 25.0f }, { 0.25f, 60.0f } };
 			for (int k = 3; k <= 8; ++k) m_LODMeshes[k].reset();
 			if (m_PreviewLODIndex > 2) m_PreviewLODIndex = 2;
-			m_LODStatusMessage = "已应用常用 3 档预设 (LOD1: 50%, LOD2: 25%)";
+			m_LODStatusMessage = "3 (LOD1: 50%, LOD2: 25%)";
 			m_LODStatusIsError = false;
 		}
-		Wui::Tooltip(ctx, p3Rect, "应用常用 3 档配置：Base (100%), LOD1 (50% 25m), LOD2 (25% 60m)");
+		Wui::Tooltip(ctx, p3Rect, "3 :Base (100%), LOD1 (50% 25m), LOD2 (25% 60m)");
 
 		const Wui::WuiRect p4Rect { x + (pBtnW + gapSmall), y, pBtnW, rowBtnH };
-		if (Wui::Button(ctx, Wui::HashId("model.lod.preset_4"), p4Rect, "[精细 4 档]", theme))
+		if (Wui::Button(ctx, Wui::HashId("model.lod.preset_4"), p4Rect, "[Detailed 4 Levels]", theme))
 		{
 			m_LODConfigs = { { 0.60f, 20.0f }, { 0.35f, 45.0f }, { 0.15f, 80.0f } };
 			for (int k = 4; k <= 8; ++k) m_LODMeshes[k].reset();
 			if (m_PreviewLODIndex > 3) m_PreviewLODIndex = 3;
-			m_LODStatusMessage = "已应用精细 4 档预设 (60% / 35% / 15%)";
+			m_LODStatusMessage = "Applied the detailed 4-level preset (60% / 35% / 15%)";
 			m_LODStatusIsError = false;
 		}
-		Wui::Tooltip(ctx, p4Rect, "应用精细 4 档配置：Base, LOD1 (60% 20m), LOD2 (35% 45m), LOD3 (15% 80m)");
+		Wui::Tooltip(ctx, p4Rect, "4 :Base, LOD1 (60% 20m), LOD2 (35% 45m), LOD3 (15% 80m)");
 
 		const Wui::WuiRect p6Rect { x + (pBtnW + gapSmall) * 2.0f, y, pBtnW, rowBtnH };
-		if (Wui::Button(ctx, Wui::HashId("model.lod.preset_6"), p6Rect, "[次时代 6 档]", theme))
+		if (Wui::Button(ctx, Wui::HashId("model.lod.preset_6"), p6Rect, "[Next-Gen 6 Levels]", theme))
 		{
 			m_LODConfigs = {
 				{ 0.75f, 15.0f },
@@ -2683,13 +2683,13 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			};
 			for (int k = 6; k <= 8; ++k) m_LODMeshes[k].reset();
 			if (m_PreviewLODIndex > 5) m_PreviewLODIndex = 5;
-			m_LODStatusMessage = "已应用次时代 6 档预设 (75% / 50% / 30% / 15% / 5%)";
+			m_LODStatusMessage = "Applied the next-gen 6-level preset (75% / 50% / 30% / 15% / 5%)";
 			m_LODStatusIsError = false;
 		}
-		Wui::Tooltip(ctx, p6Rect, "应用次时代 6 档配置：Base 到 LOD5 五级递减梯次");
+		Wui::Tooltip(ctx, p6Rect, "6 :Base LOD5");
 
 		const Wui::WuiRect p8Rect { x + (pBtnW + gapSmall) * 3.0f, y, pBtnW, rowBtnH };
-		if (Wui::Button(ctx, Wui::HashId("model.lod.preset_8"), p8Rect, "[全量 8 档 (Full)]", theme))
+		if (Wui::Button(ctx, Wui::HashId("model.lod.preset_8"), p8Rect, "[Full 8 Levels]", theme))
 		{
 			m_LODConfigs = {
 				{ 0.75f, 15.0f },
@@ -2701,10 +2701,10 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 				{ 0.04f, 180.0f },
 				{ 0.02f, 220.0f }
 			};
-			m_LODStatusMessage = "已应用全量 8 级 LOD 极限梯度预设 (Base + LOD1~LOD8 共 9 档)";
+			m_LODStatusMessage = "8 LOD";
 			m_LODStatusIsError = false;
 		}
-		Wui::Tooltip(ctx, p8Rect, "应用全量 8 级 LOD 梯次配置：覆盖 Base 到 LOD8 完整 8 级动态自动减面与视距阶梯");
+		Wui::Tooltip(ctx, p8Rect, "8 LOD : Base LOD8 8");
 
 		y += rowBtnH + 16.0f;
 
@@ -2734,19 +2734,19 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 				const uint32_t baseTri = m_Mesh->GetIndexCount() / 3;
 				const float pct = (baseTri > 0) ? (static_cast<float>(tri) / static_cast<float>(baseTri) * 100.0f) : 0.0f;
 				char statBuf[128];
-				std::snprintf(statBuf, sizeof(statBuf), "实际生成: %s tris (%.1f%%)", FormatNumber(tri).c_str(), pct);
+				std::snprintf(statBuf, sizeof(statBuf), ": %s tris (%.1f%%)", FormatNumber(tri).c_str(), pct);
 				const float statW = ctx.MeasureTextWidth(statBuf, theme.FontSizeSmall);
 				Wui::Label(ctx, { cRect.X + cRect.W - statW - 10.0f, cRect.Y + 7.0f }, statBuf, theme.Success, theme.FontSizeSmall);
 			}
 			else
 			{
-				const char* notGen = "未生成";
+				const char* notGen = "Not generated";
 				const float statW = ctx.MeasureTextWidth(notGen, theme.FontSizeSmall);
 				Wui::Label(ctx, { cRect.X + cRect.W - statW - 10.0f, cRect.Y + 7.0f }, notGen, theme.TextDisabled, theme.FontSizeSmall);
 			}
 
 			const float innerY1 = cRect.Y + 24.0f;
-			Wui::Label(ctx, { cRect.X + 10.0f, innerY1 + 2.0f }, "保留比例 (Ratio):", theme.Text, theme.FontSizeSmall);
+			Wui::Label(ctx, { cRect.X + 10.0f, innerY1 + 2.0f }, "(Ratio):", theme.Text, theme.FontSizeSmall);
 			Wui::SliderFloat(ctx, Wui::HashId(("model.lod.ratio." + std::to_string(lvl)).c_str()),
 				{ cRect.X + paramLabelW, innerY1, paramFieldW, 18.0f }, item.Ratio, 0.05f, 0.95f, theme);
 			char ratioStr[32];
@@ -2754,7 +2754,7 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			Wui::Label(ctx, { cRect.X + paramLabelW + paramFieldW + 8.0f, innerY1 + 2.0f }, ratioStr, theme.Accent, theme.FontSizeSmall);
 
 			const float innerY2 = cRect.Y + 44.0f;
-			Wui::Label(ctx, { cRect.X + 10.0f, innerY2 + 2.0f }, "推荐视距 (m):", theme.Text, theme.FontSizeSmall);
+			Wui::Label(ctx, { cRect.X + 10.0f, innerY2 + 2.0f }, "Recommended view distance (m):", theme.Text, theme.FontSizeSmall);
 			Wui::DragFloat(ctx, Wui::HashId(("model.lod.dist." + std::to_string(lvl)).c_str()),
 				{ cRect.X + paramLabelW, innerY2, paramFieldW, 18.0f }, item.Distance, 0.5f, 1.0f, 2000.0f, theme);
 
@@ -2762,10 +2762,10 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 		}
 
 		if (Wui::Checkbox(ctx, Wui::HashId("model.lod.preserve_borders"),
-			{ x, y, width, 22.0f }, "保护几何外轮廓边界与接缝 (Preserve Borders)", m_LODPreserveBorders, theme))
+			{ x, y, width, 22.0f }, "(Preserve Borders)", m_LODPreserveBorders, theme))
 		{
 		}
-		Wui::Tooltip(ctx, { x, y, width, 22.0f }, "对仅被单一三角形引用的开边界施加高代价惩罚，防止网格孔洞变形或边界穿透");
+		Wui::Tooltip(ctx, { x, y, width, 22.0f }, "Penalize open boundaries referenced by a single triangle to prevent hole deformation or boundary tearing");
 		y += 30.0f;
 
 		Wui::SectionHeader(ctx, { x, y, width, 18.0f },
@@ -2780,13 +2780,13 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 		genTheme.ButtonBg = theme.ActiveBg;
 		genTheme.Border = theme.Accent;
 
-		std::string genBtnText = "[Auto-Generate LODs] 自动生成 " + std::to_string(m_LODConfigs.size()) + " 档 LOD";
+		std::string genBtnText = "[Auto-Generate LODs]" + std::to_string(m_LODConfigs.size()) + "LOD";
 		if (m_AsyncGenRunning)
 		{
 			const auto now = std::chrono::high_resolution_clock::now();
 			const double elapsed = std::chrono::duration<double>(now - m_AsyncGenStartTime).count();
 			char buf[64];
-			std::snprintf(buf, sizeof(buf), "[生成中...] (%.1fs)", elapsed);
+			std::snprintf(buf, sizeof(buf), " (%.1fs)", elapsed);
 			genBtnText = buf;
 			genTheme.ButtonBg = Alpha(theme.ActiveBg, 0.5f);
 		}
@@ -2797,7 +2797,7 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			{
 				if (!m_DataValid || m_Data.Vertices.empty())
 				{
-					m_LODStatusMessage = "错误: 当前模型数据未就绪或未包含有效顶点";
+					m_LODStatusMessage = "Error: model data is not ready or contains no valid vertices";
 					m_LODStatusIsError = true;
 					host.Notify(m_LODStatusMessage);
 				}
@@ -2836,23 +2836,23 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 						}
 						return result;
 					});
-					m_LODStatusMessage = "后台异步工作线程正在计算 QEM 减面拓扑 (UI 保持 60+ FPS)...";
+					m_LODStatusMessage = "QEM ...";
 					m_LODStatusIsError = false;
-					host.Notify("已启动全部 LOD 档位后台异步生成任务...");
+					host.Notify("LOD ...");
 				}
 			}
 		}
-		Wui::Tooltip(ctx, genBtnRect, "在后台工作线程基于 QEM 算法执行 1~8 档减面，UI 保持 60+ FPS 流畅");
+		Wui::Tooltip(ctx, genBtnRect, "QEM 1~8 ,UI 60+ FPS");
 
 		const Wui::WuiRect saveBtnRect { x + actionBtnW + 8.0f, y, actionBtnW, actionBtnH };
-		std::string saveBtnText = "[Save LOD Files] 保存 " + std::to_string(m_LODConfigs.size()) + " 档 LOD 资产";
+		std::string saveBtnText = "[Save LOD Files]" + std::to_string(m_LODConfigs.size()) + "LOD";
 		auto saveTheme = theme;
 		if (m_AsyncSaveRunning)
 		{
 			const auto now = std::chrono::high_resolution_clock::now();
 			const double elapsed = std::chrono::duration<double>(now - m_AsyncSaveStartTime).count();
 			char buf[64];
-			std::snprintf(buf, sizeof(buf), "[保存中...] (%.1fs)", elapsed);
+			std::snprintf(buf, sizeof(buf), " (%.1fs)", elapsed);
 			saveBtnText = buf;
 			saveTheme.ButtonBg = Alpha(theme.ButtonBg, 0.5f);
 		}
@@ -2887,12 +2887,12 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 					}
 					return result;
 				});
-				m_LODStatusMessage = "正在后台异步写出全部 LOD 资产到磁盘...";
+				m_LODStatusMessage = "LOD ...";
 				m_LODStatusIsError = false;
-				host.Notify("已启动全部 LOD 资产后台异步写盘任务...");
+				host.Notify("LOD ...");
 			}
 		}
-		Wui::Tooltip(ctx, saveBtnRect, "在模型同目录下异步写出全部 <ModelStem>_LOD1.wmodel 到 <ModelStem>_LODN.wmodel 资产文件");
+		Wui::Tooltip(ctx, saveBtnRect, "<ModelStem>_LOD1.wmodel <ModelStem>_LODN.wmodel");
 		y += actionBtnH + 16.0f;
 
 		if (!m_GeneratedLODs.empty())
@@ -2906,7 +2906,7 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 				const Wui::WuiRect rowRect { x, y, width, rowH };
 				Wui::PanelBackground(ctx, rowRect, theme.CardBg, 3.0f);
 				char rowText[256];
-				std::snprintf(rowText, sizeof(rowText), "  LOD %u:  %u 三角面 (%.1f%%)  ->  %s",
+				std::snprintf(rowText, sizeof(rowText), "LOD %u: %u (%.1f%%) -> %s",
 					gen.Level, gen.TriangleCount, gen.ActualRatio * 100.0f, gen.RelativePath.c_str());
 				Wui::Label(ctx, { rowRect.X + 4.0f, rowRect.Y + 3.0f }, rowText, theme.Text, theme.FontSizeSmall);
 				y += rowH + 4.0f;
@@ -2947,7 +2947,7 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 		}
 
 		Wui::SectionHeader(ctx, { x, y, width, 18.0f },
-			"碰撞指标统计 (Collision Statistics)", theme.Accent, theme);
+			"(Collision Statistics)", theme.Accent, theme);
 		y += 24.0f;
 
 		const float colGap = 8.0f;
@@ -2979,7 +2979,7 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 		y += cardH + 16.0f;
 
 		Wui::SectionHeader(ctx, { x, y, width, 18.0f },
-			"碰撞类型 (Collision Type)", theme.Accent, theme);
+			"(Collision Type)", theme.Accent, theme);
 		y += 24.0f;
 
 		const float segGap = 4.0f;
@@ -3003,13 +3003,13 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 				Wui::HighlightOutline(ctx, btnR, theme.Border, 4.0f, 1.0f);
 			Wui::Tooltip(ctx, btnR, tip);
 		};
-		drawTypeSegment(0, "None", "None: 不为模型配置物理碰撞", x);
-		drawTypeSegment(1, "Auto Convex 复合凸包", "Auto Convex: 基于 3D 快速凸包与主轴二分切分凹面复合凸包", x + segBtnW + segGap);
-		drawTypeSegment(2, "Bounding Box 包围盒", "Bounding Box: 生成轴对齐包围盒 (AABB) 简易凸包", x + (segBtnW + segGap) * 2.0f);
+		drawTypeSegment(0, "None", "None:", x);
+		drawTypeSegment(1, "Auto Convex", "Auto Convex: 3D", x + segBtnW + segGap);
+		drawTypeSegment(2, "Bounding Box", "Bounding Box: (AABB)", x + (segBtnW + segGap) * 2.0f);
 		y += 32.0f;
 
 		Wui::SectionHeader(ctx, { x, y, width, 18.0f },
-			"碰撞通道与预设 (Channels & Presets - 项目设置动态对齐)", theme.Accent, theme);
+			"Collision Channels & Presets (aligned with Project Settings)", theme.Accent, theme);
 		y += 24.0f;
 
 		const auto& channelConfig = World::PhysicsSettings::GetChannels();
@@ -3073,7 +3073,7 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			}
 		}
 		Wui::Tooltip(ctx, { x + labelW, y, fieldW, 24.0f },
-			"选择模型资产所属的物理碰撞通道类别 (对应 Project Settings ▶ Collision 的 Object Channels)");
+			"Select the physics collision channel category for this model (Project Settings > Collision > Object Channels)");
 		y += 28.0f;
 
 		std::vector<std::string> profileNames;
@@ -3107,7 +3107,7 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			}
 		}
 		Wui::Tooltip(ctx, { x + labelW, y, fieldW, 24.0f },
-			"选择模型资产的物理通道响应预设 (与 Project Settings 注册的 Profiles 动态保持一致)");
+			"Select the physics channel response preset (kept in sync with Project Settings profiles)");
 		y += 28.0f;
 
 		const World::Asset::CollisionProfile* selectedProf = World::PhysicsSettings::FindProfile(m_SelectedCollisionProfile);
@@ -3125,7 +3125,7 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			m_SelectedCollisionProfile.c_str());
 		Wui::Label(ctx, { descRect.X + 8.0f, descRect.Y + 6.0f }, line1Buf, theme.Accent, theme.FontSizeSmall);
 
-		std::string matrixPreview = "项目设置矩阵交互: ";
+		std::string matrixPreview = "Project settings matrix interaction: ";
 		int shownTags = 0;
 		for (size_t c = 0; c < objectChannelIndices.size() && shownTags < 6; ++c)
 		{
@@ -3144,21 +3144,21 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 
 		std::string ruleSummary;
 		if (m_SelectedCollisionProfile == "BlockAll")
-			ruleSummary = "硬阻挡所有物理碰撞通道与视线射线检测 (BlockAll)";
+			ruleSummary = "(BlockAll)";
 		else if (m_SelectedCollisionProfile == "OverlapAll")
-			ruleSummary = "仅触发重叠感知事件，不产生物理反弹推挤 (OverlapAll)";
+			ruleSummary = ", (OverlapAll)";
 		else if (m_SelectedCollisionProfile == "NoCollision")
-			ruleSummary = "完全穿透忽略，无碰撞无重叠事件 (NoCollision)";
+			ruleSummary = ", (NoCollision)";
 		else if (m_SelectedCollisionProfile == "Pawn")
-			ruleSummary = "角色预设: 阻挡世界与实体，重叠触发区与植被，忽略相机";
+			ruleSummary = "Character preset: block world and entities, overlap triggers and foliage, ignore camera";
 		else if (m_SelectedCollisionProfile == "Glass")
-			ruleSummary = "玻璃预设: 阻挡实体，穿透相机视线与 Visibility 探测";
+			ruleSummary = ": , Visibility";
 		else if (m_SelectedCollisionProfile == "InvisibleWall")
-			ruleSummary = "空气墙预设: 仅硬阻挡 Pawn 与 Vehicle，穿透其他通道";
+			ruleSummary = ": Pawn Vehicle,";
 		else if (m_SelectedCollisionProfile == "TriggerOnly")
-			ruleSummary = "仅触发区: 仅与 Pawn/Vehicle 重叠触发，忽略其他通道";
+			ruleSummary = ": Pawn/Vehicle ,";
 		else
-			ruleSummary = "依据项目设置碰撞矩阵针对各物体通道执行专属物理响应";
+			ruleSummary = "Apply per-channel physics responses from the Project Settings collision matrix";
 
 		Wui::Label(ctx, { descRect.X + 8.0f, descRect.Y + 46.0f }, ruleSummary, theme.TextMuted, theme.FontSizeCaption);
 		y += descCardH + 10.0f;
@@ -3166,13 +3166,13 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 		if (m_DataValid && !m_Data.Skins.empty())
 		{
 			Wui::SectionHeader(ctx, { x, y, width, 18.0f },
-				"骨骼姿态与碰撞联动 (Skinned Pose & Joint Follow)", theme.Accent, theme);
+				"(Skinned Pose & Joint Follow)", theme.Accent, theme);
 			y += 24.0f;
 
 			const Wui::WuiRect restRect { x, y, width, 22.0f };
 			Wui::Checkbox(ctx, Wui::HashId("model.col.rest_pose_chk"), restRect,
-				"Rest Pose / 默认绑定姿态 (T-Pose 像素级对齐)", m_PreviewRestPose, theme);
-			Wui::Tooltip(ctx, restRect, "开启后网格与骨骼强制以标准的 T-Pose 绑定姿态呈现，复合凸包碰撞体与网格完全对齐。关闭后视口播放骨骼动画，复合凸包四肢将随骨骼关节动态联动跟随。");
+				"Rest Pose /", m_PreviewRestPose, theme);
+			Wui::Tooltip(ctx, restRect, "T-Pose ,.,.");
 			y += 28.0f;
 
 			const float skinCardH = 44.0f;
@@ -3180,15 +3180,15 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			Wui::PanelBackground(ctx, skinCard, Alpha(theme.Accent, 0.12f), 4.0f);
 			Wui::HighlightOutline(ctx, skinCard, Alpha(theme.Accent, 0.30f), 4.0f, 1.0f);
 			Wui::Label(ctx, { skinCard.X + 8.0f, skinCard.Y + 5.0f },
-				"ℹ️ 骨骼模型物理碰撞机制说明:", theme.Accent, theme.FontSizeSmall);
+				"ℹ️ Skeletal mesh collision notes:", theme.Accent, theme.FontSizeSmall);
 			Wui::Label(ctx, { skinCard.X + 8.0f, skinCard.Y + 22.0f },
-				"复合凸包为静态绑定姿态刚性外壳; 角色运行时形变受击框与物理驱动请使用胶囊体或骨骼物理资产(Ragdoll)",
+				"; (Ragdoll)",
 				theme.TextMuted, theme.FontSizeCaption);
 			y += skinCardH + 10.0f;
 		}
 
 		Wui::SectionHeader(ctx, { x, y, width, 18.0f },
-			"分解参数调节 (Decomposition Settings)", theme.Accent, theme);
+			"(Decomposition Settings)", theme.Accent, theme);
 		y += 24.0f;
 
 		const float capsGap = 4.0f;
@@ -3215,10 +3215,10 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 				Wui::HighlightOutline(ctx, cBtnR, theme.Border, 12.0f, 1.0f);
 			Wui::Tooltip(ctx, cBtnR, tip);
 		};
-		drawCapsulePreset("Low (1)", 1, 0.05f, 32, x, "Low: 1 个极值凸包 (QuickHull)，适合简单几何体或轻量阻挡");
-		drawCapsulePreset("Medium (4)", 4, 0.05f, 32, x + (capsW + capsGap), "Medium: 4 个复合凸包 (0.05m)，适合常规道具与障碍物");
-		drawCapsulePreset("High (8)", 8, 0.02f, 48, x + (capsW + capsGap) * 2.0f, "High: 8 个复合凸包 (0.02m)，适合中等凹体、拱门或复杂建筑");
-		drawCapsulePreset("Ultra (16)", 16, 0.01f, 64, x + (capsW + capsGap) * 3.0f, "Ultra: 16 个复合凸包 (0.01m)，适合复杂凹形载具与机械");
+		drawCapsulePreset("Low (1)", 1, 0.05f, 32, x, "Low: 1 (QuickHull),");
+		drawCapsulePreset("Medium (4)", 4, 0.05f, 32, x + (capsW + capsGap), "Medium: 4 (0.05m),");
+		drawCapsulePreset("High (8)", 8, 0.02f, 48, x + (capsW + capsGap) * 2.0f, "High: 8 (0.02m),,");
+		drawCapsulePreset("Ultra (16)", 16, 0.01f, 64, x + (capsW + capsGap) * 3.0f, "Ultra: 16 (0.01m),");
 		y += 30.0f;
 
 		const float paramLabelW = 160.0f;
@@ -3231,7 +3231,7 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 		{
 			m_BakeHullCount = static_cast<uint32_t>(std::clamp(hc, int64_t(1), int64_t(16)));
 		}
-		Wui::Tooltip(ctx, { x + paramLabelW, y, paramFieldW, 22.0f }, "复合凸包数量上限。1 为标准单极值凸包 (QuickHull)；≥2 时启用凹面自动切分");
+		Wui::Tooltip(ctx, { x + paramLabelW, y, paramFieldW, 22.0f }, ".1 (QuickHull);≥2");
 		y += 26.0f;
 
 		Wui::Label(ctx, { x, y + 2.0f }, "Concavity Threshold (m):", theme.Text, theme.FontSizeSmall);
@@ -3245,7 +3245,7 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			m_BakeConcavityThreshold = std::clamp(m_BakeConcavityThreshold, 0.005f, 0.5f);
 		}
 		Wui::Tooltip(ctx, { x + paramLabelW, y, paramFieldW, 22.0f },
-			"凹面切分容差阈值 (0.005m ~ 0.500m，默认 0.050m)。数值越小切分越严格精细，数值越大合并更积极");
+			"Concavity tolerance (0.005m ~ 0.500m, default 0.050m). Smaller values split more finely; larger values merge more aggressively");
 		y += 26.0f;
 
 		// Max Vertices / Hull
@@ -3255,11 +3255,11 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 		{
 			m_BakeMaxVerticesPerHull = static_cast<uint32_t>(std::clamp(mv, int64_t(8), int64_t(128)));
 		}
-		Wui::Tooltip(ctx, { x + paramLabelW, y, paramFieldW, 22.0f }, "每个子凸包最大允许顶点数 (8 ~ 128，推荐 32)。防止物理 Jolt 碰撞矩阵顶点爆炸");
+		Wui::Tooltip(ctx, { x + paramLabelW, y, paramFieldW, 22.0f }, ". Jolt");
 		y += 32.0f;
 
 		Wui::SectionHeader(ctx, { x, y, width, 18.0f },
-			"视口显示 (Viewport Display)", theme.Accent, theme);
+			"(Viewport Display)", theme.Accent, theme);
 		y += 24.0f;
 
 		const float dotSize = 8.0f;
@@ -3272,11 +3272,11 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 		const Wui::WuiRect chkRect { x + 16.0f, y, width - 16.0f, 22.0f };
 		Wui::Checkbox(ctx, Wui::HashId("model.col.wire_check"), chkRect,
 			"Show Convex Wireframe", m_ShowCollisionWireframe, theme);
-		Wui::Tooltip(ctx, chkRect, "勾选后将在 3D 视口中以高亮亮绿色实时线框绘制已生成的凸包");
+		Wui::Tooltip(ctx, chkRect, "Draw generated convex hulls as bright green wireframes in the 3D viewport");
 		y += 32.0f;
 
 		Wui::SectionHeader(ctx, { x, y, width, 18.0f },
-			"操作动作条 (Actions)", theme.Accent, theme);
+			"(Actions)", theme.Accent, theme);
 		y += 24.0f;
 
 		const Wui::WuiRect genBtnRect { x, y, width, 28.0f };
@@ -3286,7 +3286,7 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 		genTheme.Border = theme.Accent;
 		genTheme.Text = theme.TextBright;
 		if (Wui::Button(ctx, Wui::HashId("model.col.act_generate"), genBtnRect,
-			"Generate Convex Hulls (生成复合凸包)", genTheme))
+			"Generate Convex Hulls ", genTheme))
 		{
 			std::vector<glm::vec3> positions;
 			std::vector<uint32_t> indices;
@@ -3362,7 +3362,7 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 
 			if (positions.empty())
 			{
-				m_CollisionStatusMessage = "错误: 当前模型未加载有效顶点数据";
+				m_CollisionStatusMessage = "Error: no valid vertex data loaded for this model";
 				m_CollisionStatusIsError = true;
 			}
 			else if (m_SelectedCollisionType == 0) // None
@@ -3370,7 +3370,7 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 				m_CollisionHulls.clear();
 				RebuildCollisionEdgeCache();
 				m_CollisionBakeTimeMs = 0.0;
-				m_CollisionStatusMessage = "碰撞类型设为 None，已清空凸包。";
+				m_CollisionStatusMessage = "None,.";
 				m_CollisionStatusIsError = false;
 			}
 			else if (m_SelectedCollisionType == 2) // Bounding Box
@@ -3410,7 +3410,7 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 				auto t1 = std::chrono::high_resolution_clock::now();
 				m_CollisionBakeTimeMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
 				char buf[128];
-				std::snprintf(buf, sizeof(buf), "成功生成 AABB 包围盒凸包 (耗时 %.2f ms)", m_CollisionBakeTimeMs);
+				std::snprintf(buf, sizeof(buf), "AABB", m_CollisionBakeTimeMs);
 				m_CollisionStatusMessage = buf;
 				m_CollisionStatusIsError = false;
 			}
@@ -3423,13 +3423,13 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 				m_CollisionBakeTimeMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
 
 				char buf[128];
-				std::snprintf(buf, sizeof(buf), "成功生成 %zu 个复合凸包 (耗时 %.2f ms, 顶点上限=%u)",
+				std::snprintf(buf, sizeof(buf), "%zu",
 					m_CollisionHulls.size(), m_CollisionBakeTimeMs, m_BakeMaxVerticesPerHull);
 				m_CollisionStatusMessage = buf;
 				m_CollisionStatusIsError = false;
 			}
 		}
-		Wui::Tooltip(ctx, genBtnRect, "基于当前参数实时计算多凸包几何体并在视口高亮预览");
+		Wui::Tooltip(ctx, genBtnRect, "Compute multi-hull geometry from the current parameters and preview it in the viewport");
 		y += 34.0f;
 
 		const float actGap = 8.0f;
@@ -3443,7 +3443,7 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 		saveTheme.Border = theme.Success;
 		saveTheme.Text = theme.TextBright;
 		if (Wui::Button(ctx, Wui::HashId("model.col.act_save"), saveBtnRect,
-			"Save to .wmodel (保存到资产)", saveTheme))
+			"Save to .wmodel ", saveTheme))
 		{
 			if constexpr (HasCollisionMember<Asset::WModelData>::value)
 			{
@@ -3459,7 +3459,7 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			if (Asset::WModelIO::WriteFile(m_LogicalPath, m_Data, &saveErr))
 			{
 				char buf[256];
-				std::snprintf(buf, sizeof(buf), "已将 %zu 个凸包碰撞体成功保存至 %s (预设: %s)",
+				std::snprintf(buf, sizeof(buf), "%zu %s",
 					m_CollisionHulls.size(), m_LogicalPath.c_str(), m_SelectedCollisionProfile.c_str());
 				m_CollisionStatusMessage = buf;
 				m_CollisionStatusIsError = false;
@@ -3467,11 +3467,11 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			}
 			else
 			{
-				m_CollisionStatusMessage = "保存 .wmodel 失败: " + saveErr;
+				m_CollisionStatusMessage = ".wmodel :" + saveErr;
 				m_CollisionStatusIsError = true;
 			}
 		}
-		Wui::Tooltip(ctx, saveBtnRect, "将当前凸包几何数据与物理预设持久化写入 .wmodel。关卡实体将 0 开销直通！");
+		Wui::Tooltip(ctx, saveBtnRect, ".wmodel. 0 !");
 
 		const Wui::WuiRect resetBtnRect { x + saveBtnW + actGap, y, resetBtnW, 28.0f };
 		auto resetTheme = theme;
@@ -3479,7 +3479,7 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 		resetTheme.Border = theme.Border;
 		resetTheme.Text = theme.TextMuted;
 		if (Wui::Button(ctx, Wui::HashId("model.col.act_reset"), resetBtnRect,
-			"Reset (重置)", resetTheme))
+			"Reset ", resetTheme))
 		{
 			m_CollisionHulls.clear();
 			RebuildCollisionEdgeCache();
@@ -3489,10 +3489,10 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 				m_Data.Collision.CollisionType = 0;
 				m_Data.Collision.ConvexHulls.clear();
 			}
-			m_CollisionStatusMessage = "已重置清空碰撞数据。";
+			m_CollisionStatusMessage = "Collision data cleared.";
 			m_CollisionStatusIsError = false;
 		}
-		Wui::Tooltip(ctx, resetBtnRect, "清除当前碰撞凸包数据并重置碰撞类型为 None");
+		Wui::Tooltip(ctx, resetBtnRect, "None");
 		y += 36.0f;
 
 		y += 16.0f;

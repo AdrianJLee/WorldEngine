@@ -54,7 +54,7 @@ namespace World
 		std::vector<std::string> m_SceneOptions;
 		std::vector<std::string> m_Packages;
 		std::string m_StartupContentRootBuffer;
-		std::string m_Status = "渲染设置来自 project.we.yaml 的 `rendering` 区块";
+		std::string m_Status = "project.we.yaml `rendering`";
 		bool m_StatusIsError = false;
 		bool m_PendingSave = false;
 		double m_LastChangeSeconds = 0.0;

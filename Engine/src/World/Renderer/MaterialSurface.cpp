@@ -677,7 +677,7 @@ namespace World
 			text += "\n// ---- M4-S2 material parameters (generated from //! param annotations) ----\n";
 			if (!members.empty())
 			{
-				text += "// 参数值由编辑器/运行时按反射出的偏移写入;这里只声明参数块。\n";
+				text += "// Parameter values are written by the editor/runtime using reflected offsets; this only declares the cbuffer.\n";
 				text += "[[vk::binding(";
 				text += std::to_string(ParamCbufferBinding());
 				text += ", ";
@@ -690,7 +690,7 @@ namespace World
 			}
 			if (!textures.empty())
 			{
-				text += "// 贴图参数(采样器与贴图同名 + Sampler 后缀):\n";
+				text += "// Texture parameters (sampler shares the texture name with a Sampler suffix):\n";
 				text += textures;
 			}
 			return text;

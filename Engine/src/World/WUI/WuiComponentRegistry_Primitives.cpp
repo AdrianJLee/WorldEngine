@@ -46,7 +46,7 @@ void ShowLabel(const WuiComponentDraw& draw){
 			const WuiId id = BeginShowcase(draw, "label", "Label", slot.Rect);
 			(void)id;
 			auto label = std::make_shared<WuiLabel>();
-			label->Text = MaybeLongText(draw, LocalizedText(draw, "text", "Player Name", "玩家名称"));
+			label->Text = MaybeLongText(draw, LocalizedText(draw, "text", "Player Name", "Player Name"));
 			label->FontSize = DrivenFloat(ctx, "showcase.label.fontSize", draw, "fontSize", 15.0f, 8.0f, 32.0f) * slot.Scale;
 			label->Bold = BoolProperty(draw, "bold", false);
 			label->Color = theme.Text;
@@ -78,7 +78,7 @@ void ShowBadge(const WuiComponentDraw& draw){
 			const float fontSize = DrivenFloat(ctx, "showcase.badge.fontSize", draw, "fontSize",
 				theme.FontSizeCaption, 8.0f, 20.0f) * slot.Scale;
 			const bool bold = BoolProperty(draw, "bold", true);
-			const std::string text = MaybeLongText(draw, LocalizedText(draw, "text", "Material Shader", "着色器"));
+			const std::string text = MaybeLongText(draw, LocalizedText(draw, "text", "Material Shader", "Shader"));
 			const glm::vec4 fill = DrivenColor(ctx, "showcase.badge.fill", draw, "fill",
 				glm::vec4 { theme.ActiveBg.R, theme.ActiveBg.G, theme.ActiveBg.B, theme.ActiveBg.A });
 			const glm::vec4 textColor = DrivenColor(ctx, "showcase.badge.textColor", draw, "textColor",
@@ -93,7 +93,7 @@ void ShowBadge(const WuiComponentDraw& draw){
 				std::max(0.0f, slot.Rect.X + slot.Rect.W - accentX));
 			if (accentWidth > 8.0f)
 				Badge(ctx, { accentX, slot.Rect.Y, accentWidth, slot.Rect.H },
-					LocalizedText(draw, "accentText", "Prefab", "预制体"),
+					LocalizedText(draw, "accentText", "Prefab", "Prefab"),
 					theme.Accent, theme.TextBright, theme, fontSize, bold, corner);
 		}
 
@@ -125,10 +125,10 @@ void ShowBox(const WuiComponentDraw& draw){
 				: WuiDirection::Column;
 			box->Gap = DrivenFloat(ctx, "showcase.box.gap", draw, "gap", 6.0f, 0.0f, 24.0f) * slot.Scale;
 			box->AlignCross = WuiAlign::Stretch;
-			box->Add(RetainedLabel(LocalizedText(draw, "first", "Header row", "标题行"), 15.0f * slot.Scale, theme.Text));
-			box->Add(RetainedLabel(MaybeLongText(draw, LocalizedText(draw, "second", "Body text", "正文")),
+			box->Add(RetainedLabel(LocalizedText(draw, "first", "Header row", "Header Row"), 15.0f * slot.Scale, theme.Text));
+			box->Add(RetainedLabel(MaybeLongText(draw, LocalizedText(draw, "second", "Body text", "Body")),
 				14.0f * slot.Scale, theme.TextMuted));
-			box->Add(RetainedLabel(LocalizedText(draw, "third", "Footer row", "页脚行"), 13.0f * slot.Scale, theme.TextMuted));
+			box->Add(RetainedLabel(LocalizedText(draw, "third", "Footer row", "Footer Row"), 13.0f * slot.Scale, theme.TextMuted));
 			PaintRetained(draw, box, slot.Rect);
 		}
 
@@ -142,12 +142,12 @@ void ShowSpacer(const WuiComponentDraw& draw){
 			auto row = std::make_shared<WuiBox>();
 			row->Direction = WuiDirection::Row;
 			row->AlignCross = WuiAlign::Center;
-			row->Add(RetainedLabel(LocalizedText(draw, "left", "Left", "左"), 15.0f * slot.Scale, theme.Text));
+			row->Add(RetainedLabel(LocalizedText(draw, "left", "Left", "Left"), 15.0f * slot.Scale, theme.Text));
 			auto spacer = std::make_shared<WuiSpacer>();
 			spacer->Width = DrivenFloat(ctx, "showcase.spacer.width", draw, "width", 48.0f, 0.0f, 240.0f) * slot.Scale;
 			spacer->Height = 1.0f;
 			row->Add(spacer);
-			row->Add(RetainedLabel(LocalizedText(draw, "right", "Right", "右"), 15.0f * slot.Scale, theme.Text));
+			row->Add(RetainedLabel(LocalizedText(draw, "right", "Right", "Right"), 15.0f * slot.Scale, theme.Text));
 			PaintRetained(draw, row, slot.Rect);
 		}
 
@@ -161,7 +161,7 @@ void ShowListRow(const WuiComponentDraw& draw){
 			auto column = std::make_shared<WuiBox>();
 			column->Direction = WuiDirection::Column;
 			column->Gap = 2.0f * slot.Scale;
-			column->Add(RetainedLabel(LocalizedText(draw, "root", "Assets", "资源"), 13.0f * slot.Scale, theme.TextMuted));
+			column->Add(RetainedLabel(LocalizedText(draw, "root", "Assets", "Asset"), 13.0f * slot.Scale, theme.TextMuted));
 
 			auto row = std::make_shared<WuiListRow>();
 			row->SetId(id);
@@ -175,7 +175,7 @@ void ShowListRow(const WuiComponentDraw& draw){
 			row->OnClick = [&selectedState]() { selectedState = !selectedState; };
 			column->Add(row);
 
-			column->Add(RetainedLabel(LocalizedText(draw, "sibling", "Scenes", "场景"), 13.0f * slot.Scale, theme.TextMuted));
+			column->Add(RetainedLabel(LocalizedText(draw, "sibling", "Scenes", "Scene"), 13.0f * slot.Scale, theme.TextMuted));
 			PseudoState pseudo(draw, id, slot.Rect);
 			PaintRetained(draw, column, slot.Rect);
 		}
@@ -227,11 +227,11 @@ void ShowCollapsibleHeader(const WuiComponentDraw& draw){
 			bool open = forcedOpen.value_or(draw.State == "collapsed" ? false : openState);
 			PseudoState pseudo(draw, id, slot.Rect);
 			CollapsibleHeader(ctx, id, slot.Rect,
-				LocalizedText(draw, "title", "Shader Parameters", "着色器参数"), open, theme,
+				LocalizedText(draw, "title", "Shader Parameters", "Shader Parameters"), open, theme,
 				LocalizedText(draw, "term", "", ""),
-				LocalizedText(draw, "trailing", "12 items", "12 项"),
+				LocalizedText(draw, "trailing", "12 items", "12 items"),
 				LocalizedText(draw, "tooltip", "Parameters declared by the shader this material references.",
-					"材质的着色器声明的参数。"),
+					"Parameters declared by the material shader."),
 				14.0f * slot.Scale);
 			if (!overridden)
 				openState = open;
@@ -247,8 +247,8 @@ void ShowButtonEx(const WuiComponentDraw& draw){
 			const bool primary = draw.State == "primary" || BoolProperty(draw, "primary", false);
 			PseudoState pseudo(draw, id, slot.Rect, true);
 			ButtonEx(ctx, id, slot.Rect,
-				MaybeLongText(draw, LocalizedText(draw, "label", "Assign", "指定")), theme, enabled, primary,
-				LocalizedText(draw, "reason", "Select a material instance first", "先选择一个材质实例"));
+				MaybeLongText(draw, LocalizedText(draw, "label", "Assign", "Specify")), theme, enabled, primary,
+				LocalizedText(draw, "reason", "Select a material instance first", "Select a material instance first"));
 		}
 
 
@@ -267,10 +267,10 @@ void ShowPropertyRow(const WuiComponentDraw& draw){
 			PseudoState pseudo(draw, id, slot.Rect);
 			float& value = DrivenFloat(ctx, "showcase.propertyrow.value", draw, "value", 5.0f, 0.0f, 20.0f);
 			PropertyRowDesc desc;
-			desc.Label = LocalizedText(draw, "label", "Move Speed", "移动速度");
+			desc.Label = LocalizedText(draw, "label", "Move Speed", "Move Speed");
 			desc.Term = LocalizedText(draw, "term", "", "Move Speed");
 			desc.Tooltip = LocalizedText(draw, "tooltip", "Movement speed in units per second (default 5).",
-				"每秒移动单位数(默认 5)。");
+				"Movement units per second (default 5).");
 			desc.A11yLabel = desc.Label;
 			desc.A11yValue = FloatText3(value);
 			const bool mixed = StateIs(draw, { "mixed" }) || BoolProperty(draw, "mixed", false);
@@ -281,16 +281,16 @@ void ShowPropertyRow(const WuiComponentDraw& draw){
 				desc.A11yValue = "mixed";
 				desc.Tooltip = LocalizedText(draw, "mixedTooltip",
 					"Multiple selected objects have different values here; editing writes one value to all of them",
-					"选中的多个对象在这里的值不同;一旦编辑会统一写成同一个值");
+					"Selected objects have different values here; editing writes the same value to all");
 			}
 			desc.Enabled = !StateIs(draw, { "disabled" }) && !BoolProperty(draw, "disabled", false);
 			desc.Modified = StateIs(draw, { "modified" }) || BoolProperty(draw, "modified", false);
 			desc.ShowReset = BoolProperty(draw, "reset", true);
 			desc.ResetEnabled = desc.ShowReset && desc.Enabled;
 			desc.ResetId = ShellId("property-row.reset");
-			desc.ResetLabel = LocalizedText(draw, "resetLabel", "Reset", "恢复默认值");
+			desc.ResetLabel = LocalizedText(draw, "resetLabel", "Reset", "Restore Default");
 			desc.ResetTooltip = LocalizedText(draw, "resetTooltip", "Restore the default value (5)",
-				"恢复到默认值(5)");
+				"Restore the default value (5)");
 			const PropertyRowResult row = PropertyRow(ctx, id, slot.Rect, desc, theme);
 			if (!mixed)
 				DragFloat(ctx, ShellId("property-row.field"), row.FieldRect, value, 0.01f, -1.0f, -1.0f, theme);
@@ -308,11 +308,11 @@ void ShowPropertyGroupHeader(const WuiComponentDraw& draw){
 			bool open = forcedOpen.value_or(StateIs(draw, { "collapsed" }) ? false : openState);
 			PseudoState pseudo(draw, id, slot.Rect);
 			PropertyGroupHeaderDesc desc;
-			desc.Label = LocalizedText(draw, "label", "Scores", "分数表");
+			desc.Label = LocalizedText(draw, "label", "Scores", "Score Table");
 			desc.Term = LocalizedText(draw, "term", "", "Scores");
 			desc.Tooltip = LocalizedText(draw, "tooltip", "Per-level score entries (default 1.5, 2.5, 3.5).",
-				"逐关分数(默认 1.5、2.5、3.5)。");
-			desc.Trailing = LocalizedText(draw, "trailing", "3 items", "3 项");
+				"Per-level scores (defaults 1.5, 2.5, 3.5).");
+			desc.Trailing = LocalizedText(draw, "trailing", "3 items", "3 items");
 			desc.A11yLabel = desc.Label;
 			desc.Open = open;
 			desc.Enabled = !StateIs(draw, { "disabled" }) && !BoolProperty(draw, "disabled", false);
@@ -320,9 +320,9 @@ void ShowPropertyGroupHeader(const WuiComponentDraw& draw){
 			desc.ShowReset = BoolProperty(draw, "reset", true) || StateIs(draw, { "modified" });
 			desc.ResetEnabled = desc.ShowReset && desc.Enabled;
 			desc.ResetId = ShellId("property-group-header.reset");
-			desc.ResetLabel = LocalizedText(draw, "resetLabel", "Reset", "恢复默认值");
+			desc.ResetLabel = LocalizedText(draw, "resetLabel", "Reset", "Restore Default");
 			desc.ResetTooltip = LocalizedText(draw, "resetTooltip",
-				"Restore the whole collection (asks for confirmation)", "恢复整个集合(会先弹确认)");
+				"Restore the whole collection (asks for confirmation)", "Restore the entire collection (asks for confirmation first)");
 			const PropertyGroupHeaderResult header = PropertyGroupHeader(ctx, id, slot.Rect, desc, theme);
 			if (header.Toggled)
 				open = !open;
@@ -341,27 +341,27 @@ void ShowCollectionRow(const WuiComponentDraw& draw){
 			CollectionRowDesc desc;
 			desc.Label = TextProperty(draw, "label", "1");
 			desc.Tooltip = LocalizedText(draw, "tooltip", "Element 1 of Scores (default 1.5).",
-				"分数表第 1 个元素(默认 1.5)。");
+				"First element of the score table (default 1.5).");
 			desc.A11yLabel = desc.Label;
 			desc.A11yValue = FloatText3(value);
 			desc.Enabled = !StateIs(draw, { "disabled" }) && !BoolProperty(draw, "disabled", false);
 			desc.ShowReset = BoolProperty(draw, "reset", true);
 			desc.ResetEnabled = desc.ShowReset && desc.Enabled;
 			desc.ResetId = ShellId("collection-row.reset");
-			desc.ResetLabel = LocalizedText(draw, "resetLabel", "Reset", "恢复默认值");
+			desc.ResetLabel = LocalizedText(draw, "resetLabel", "Reset", "Restore Default");
 			desc.ResetTooltip = LocalizedText(draw, "resetTooltip",
-				"Restore this element to the script default", "把该元素恢复到脚本默认值");
+				"Restore this element to the script default", "Restore this element to the script default");
 			desc.ShowRemove = BoolProperty(draw, "remove", true);
 			desc.RemoveEnabled = desc.ShowRemove && desc.Enabled;
 			desc.RemoveId = ShellId("collection-row.remove");
 			desc.RemoveTooltip = LocalizedText(draw, "removeTooltip",
 				"Remove this element from the collection (the scene stores the list)",
-				"从集合中移除此元素(场景将保存此列表)");
+				"Remove this element from the collection (the scene will save the list)");
 			desc.ShowAdd = StateIs(draw, { "add" }) || BoolProperty(draw, "add", false);
 			desc.AddEnabled = desc.ShowAdd && desc.Enabled;
 			desc.AddId = ShellId("collection-row.add");
 			desc.AddTooltip = LocalizedText(draw, "addTooltip", "Append one element to the list",
-				"向列表末尾追加一个元素");
+				"Append an element to the list");
 			const CollectionRowResult row = CollectionRow(ctx, id, slot.Rect, desc, theme);
 			DragFloat(ctx, ShellId("collection-row.field"), row.FieldRect, value, 0.01f, -1.0f, -1.0f, theme);
 		}
@@ -376,7 +376,7 @@ void ShowCollectionActionButton(const WuiComponentDraw& draw){
 			const bool enabled = !StateIs(draw, { "disabled" }) && !BoolProperty(draw, "disabled", false);
 			CollectionActionButton(ctx, id, slot.Rect, TextProperty(draw, "glyph", "-"),
 				LocalizedText(draw, "tooltip", "Remove this element from the collection",
-					"从集合中移除此元素"),
+					"Remove this element from the collection"),
 				enabled, theme, BoolProperty(draw, "danger", true));
 		}
 

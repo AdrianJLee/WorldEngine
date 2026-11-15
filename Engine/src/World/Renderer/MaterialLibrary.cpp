@@ -123,7 +123,7 @@ namespace World
 			if (!MaterialIO::ReadFileText(shaderPath, source))
 			{
 				warnings.push_back("shader '" + shaderPath
-					+ "' 读不到:参数默认值不可用(.wmat 里写的覆盖值保留)");
+					+ "' could not be read: parameter defaults unavailable (overrides in the .wmat are kept)");
 			}
 			else
 			{
@@ -131,7 +131,7 @@ namespace World
 				if (!ParseMaterialParams(source, &result.Decls, &parseError))
 				{
 					result.Decls.clear();
-					warnings.push_back("shader '" + shaderPath + "' 的注解参数表解析失败: " + parseError);
+					warnings.push_back("shader '" + shaderPath + "' annotation parameter table parse failed: " + parseError);
 				}
 			}
 			for (size_t index = 0; index < warnings.size(); ++index)
@@ -186,7 +186,7 @@ namespace World
 		const std::string key = NormalizePath(rawKey);
 		if (key.empty())
 		{
-			result.Error = "路径为空";
+			result.Error = "Path is empty";
 			return result;
 		}
 		const auto cached = m_Cache.find(key);
@@ -204,7 +204,7 @@ namespace World
 			for (auto it = onStack; it != m_ResolvingStack.end(); ++it)
 				chain.append(*it).append(" -> ");
 			chain.append(key);
-			result.Error = "材质父级循环引用: " + chain;
+			result.Error = "Material parent cycle detected: " + chain;
 			result.ChainError = true;
 			return result;
 		}
@@ -214,7 +214,7 @@ namespace World
 			for (const std::string& entry : m_ResolvingStack)
 				chain.append(entry).append(" -> ");
 			chain.append(key);
-			result.Error = "材质父级链超过 " + std::to_string(kMaxParentDepth) + " 级: " + chain;
+			result.Error = "Material parent chain exceeds " + std::to_string(kMaxParentDepth) + " levels: " + chain;
 			result.ChainError = true;
 			return result;
 		}
@@ -222,7 +222,7 @@ namespace World
 		std::string text;
 		if (!MaterialIO::ReadFileText(key, text))
 		{
-			result.Error = "找不到材质文件 " + key;
+			result.Error = "Material file not found " + key;
 			return result;
 		}
 
@@ -280,8 +280,8 @@ namespace World
 		{
 			if (!warning.empty())
 				warning.append("; ");
-			warning.append("父级 '").append(document.ParentPath).append("' 不可用: ")
-				.append(parentError).append("; 已退化为引擎内置默认");
+			warning.append("Parent '").append(document.ParentPath).append("' is unavailable: ")
+				.append(parentError).append("; falling back to the engine default");
 			WLD_CORE_WARN("[material] '{0}': parent '{1}' unavailable ({2}), falling back to engine default",
 				key, document.ParentPath, parentError);
 		}
@@ -509,9 +509,9 @@ namespace World
 			}
 			else
 			{
-				warning = "父级 '";
-				warning.append(key).append("' 不可用: ").append(parentResult.Error)
-					.append("; 已退化为引擎内置默认");
+				warning = "Parent '";
+				warning.append(key).append("' is unavailable: ").append(parentResult.Error)
+					.append("; falling back to the engine default");
 				WLD_CORE_WARN("[material] Parent of new instance '{0}' unavailable ({1}), falling back to engine default",
 					key, parentResult.Error);
 			}
@@ -539,13 +539,13 @@ namespace World
 	{
 		if (!material)
 		{
-			if (error) *error = "材质为空";
+			if (error) *error = "Material is empty";
 			return false;
 		}
 		std::string key = NormalizePath(path.empty() ? material->GetPath() : path);
 		if (key.empty())
 		{
-			if (error) *error = "保存路径为空(新建材质需要另存为)";
+			if (error) *error = "Save path is empty (use Save As for a new material)";
 			return false;
 		}
 		if (key.size() < 5 || key.substr(key.size() - 5) != ".wmat")
@@ -577,7 +577,7 @@ namespace World
 			|| !MaterialIO::EquivalentForSave(
 				MaterialIO::MergeDocument(verifyDocument, parentDesc), material->GetDesc()))
 		{
-			if (error) *error = "写入校验失败: " + verifyError;
+			if (error) *error = "Write validation failed: " + verifyError;
 			return false;
 		}
 

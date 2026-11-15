@@ -490,7 +490,7 @@ bool EditorShell::SaveProjectStreamingSettings(const Asset::StreamingSettings& s
 			return false;
 		}
 		if (message)
-			*message = "已保存流送与空间分区设置到 " + manifestPath.filename().string();
+			*message = "Saved streaming and spatial partition settings to " + manifestPath.filename().string();
 		return true;
 	}
 
@@ -517,7 +517,7 @@ bool EditorShell::SaveProjectImportDefaults(const Asset::ModelImportSettings& se
 		}
 		Asset::ModelImportSettings::SetProjectDefaults(settings);
 		if (message)
-			*message = "已保存导入默认值到 " + manifestPath.filename().string();
+			*message = "Saved import defaults to " + manifestPath.filename().string();
 		return true;
 	}
 
@@ -547,7 +547,7 @@ bool EditorShell::SaveProjectStartupSettings(const std::string& renderer, const 
 			return false;
 		}
 		if (message)
-			*message = "已保存启动项到 " + manifestPath.filename().string();
+			*message = "Saved startup item to " + manifestPath.filename().string();
 		return true;
 	}
 
@@ -603,7 +603,7 @@ bool EditorShell::SaveProjectPackages(const std::vector<std::string>& packages, 
 			return false;
 		}
 		if (message)
-			*message = "已保存发行包列表(" + std::to_string(packages.size()) + " 项)";
+			*message = "Saved distribution package list (" + std::to_string(packages.size()) + " items)";
 		return true;
 	}
 
@@ -1459,7 +1459,7 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 			categorizedPanels.insert(panelId);
 			const bool visible = m_Layout.Contains(panelId) || m_Layout.IsFloating(panelId) ||
 				std::find(m_AttachedPanels.begin(), m_AttachedPanels.end(), panelId) != m_AttachedPanels.end();
-			std::string tip = customTip.empty() ? ("打开/关闭 " + PanelTitle(panelId)) : customTip;
+			std::string tip = customTip.empty() ? ("Open/Close " + PanelTitle(panelId)) : customTip;
 			return { PanelTitle(panelId), visible, [this, panelId, &ctx] { TogglePanel(ctx, panelId); }, false, tip };
 		};
 

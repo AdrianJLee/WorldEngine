@@ -59,18 +59,18 @@ void PackSurfaceParamBytes(const Ref<Material>& material, const MaterialParamLay
 				const MaterialParamDecl* decl = FindParamDecl(table, field.Name);
 				if (!decl)
 				{
-					skipped.push_back(field.Name + "(缺注解声明)");
+					skipped.push_back(field.Name + "(missing annotation)");
 					continue;
 				}
 				if (!IsReflectedTypeCompatible(decl->Type, field.ReflectedType)
 					|| ParamTypeByteSize(decl->Type) != field.Size)
 				{
-					skipped.push_back(field.Name + "(注解类型与布局不符)");
+					skipped.push_back(field.Name + "(annotation type does not match layout)");
 					continue;
 				}
 				if (field.Offset + field.Size > layout.CbufferSize)
 				{
-					skipped.push_back(field.Name + "(字段越界)");
+					skipped.push_back(field.Name + "(field out of bounds)");
 					continue;
 				}
 				packable.Fields.push_back(field);
@@ -128,7 +128,7 @@ SurfaceDrawState PrepareSurfaceDraw(State& state, const Ref<Material>& material,
 			if (!FetchSurfacePipeline(key, variant, &pipeline))
 			{
 				WarnSurfaceFallbackOnce(key, variant,
-					"该变体的顶点阶段没有建出管线(改材质着色器源时请保留 VSMain/VSMainInstanced/VSMainSkinned)");
+					"The vertex stage for this variant did not build a pipeline (keep VSMain/VSMainInstanced/VSMainSkinned when editing the material shader source)");
 				return draw;
 			}
 

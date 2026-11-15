@@ -108,7 +108,7 @@ namespace World
 		m_IsPlaying = false;
 		SyncFromSelectedFrame();
 		m_Dirty = false;
-		m_StatusFeedback = "就绪: 已载入 " + std::to_string(m_Animation->GetFrameCount()) + " frames";
+		m_StatusFeedback = "Ready: loaded " + std::to_string(m_Animation->GetFrameCount()) + " frames";
 		if (message) *message = m_StatusFeedback;
 		return true;
 	}
@@ -137,7 +137,7 @@ namespace World
 
 		SpriteAnimation::ClearCache();
 		m_Dirty = false;
-		m_StatusFeedback = "动画已保存: " + m_LogicalPath;
+		m_StatusFeedback = "Animation saved: " + m_LogicalPath;
 		if (message) *message = m_StatusFeedback;
 		return true;
 	}
@@ -233,7 +233,7 @@ namespace World
 		m_ActiveSampledFrame = static_cast<uint32_t>(m_SelectedFrameIndex);
 		SyncFromSelectedFrame();
 		m_Dirty = true;
-		m_StatusFeedback = "已添加帧: " + subTexture;
+		m_StatusFeedback = "Added frame: " + subTexture;
 	}
 
 	bool SpriteAnimationEditorPanel::DeleteFrame(size_t index)
@@ -270,7 +270,7 @@ namespace World
 		EnsureAnimationAtlasLoaded();
 		if (!m_Atlas || m_Atlas->GetSubTextureCount() == 0)
 		{
-			m_StatusFeedback = "未关联有效图集或图集内无子切片";
+			m_StatusFeedback = "No valid atlas linked, or the atlas has no sub-slices";
 			return;
 		}
 		if (!m_Animation)
@@ -286,7 +286,7 @@ namespace World
 		m_ActiveSampledFrame = 0;
 		SyncFromSelectedFrame();
 		m_Dirty = true;
-		m_StatusFeedback = "已一键导入图集全部 " + std::to_string(m_Animation->GetFrameCount()) + " 个切片为序列帧";
+		m_StatusFeedback = "Imported all " + std::to_string(m_Animation->GetFrameCount()) + " atlas slices as frames";
 	}
 
 	void SpriteAnimationEditorPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host)
@@ -327,14 +327,14 @@ namespace World
 		// 1. Top Bar: Header, Playback Transport Controls, Save button
 		const Wui::WuiRect topBar { rect.X + 8.0f, curY, rect.W - 16.0f, 32.0f };
 		Wui::BarSurface(ctx, topBar, theme.PanelHeader, theme.Border);
-		Wui::Label(ctx, { topBar.X + 10.0f, topBar.Y + 7.0f }, "2D 序列帧动画编辑器 (Sprite Animation Workstation)", theme.Accent, 13.5f);
+		Wui::Label(ctx, { topBar.X + 10.0f, topBar.Y + 7.0f }, "2D (Sprite Animation Workstation)", theme.Accent, 13.5f);
 
-		std::string pathText = "资产: " + m_LogicalPath;
+		std::string pathText = "Asset: " + m_LogicalPath;
 		Wui::Label(ctx, { topBar.X + 340.0f, topBar.Y + 8.0f }, pathText, theme.TextMuted, 11.0f);
 
 		const Wui::WuiRect btnInst { topBar.X + topBar.W - 246.0f, topBar.Y + 4.0f, 128.0f, 24.0f };
-		Wui::Tooltip(ctx, btnInst, "在当前活动场景创建挂载 SpriteComponent 与 SpriteAnimatorComponent 的动画实体 (anim.btn.instantiate)");
-		if (Wui::Button(ctx, Wui::HashId("anim.btn.instantiate"), btnInst, "🏗 放入当前场景", theme))
+		Wui::Tooltip(ctx, btnInst, "SpriteComponent SpriteAnimatorComponent (anim.btn.instantiate)");
+		if (Wui::Button(ctx, Wui::HashId("anim.btn.instantiate"), btnInst, "🏗 Place in Current Scene", theme))
 		{
 			if (m_Dirty)
 				Save();
@@ -356,17 +356,17 @@ namespace World
 				sac.Playing = true;
 				host.SetSelectedEntity(ent);
 				host.MarkDocumentDirty();
-				m_StatusFeedback = "已在当前场景创建动画实体 '" + entName + "'";
+				m_StatusFeedback = "Created animation entity in the current scene '" + entName + "'";
 			}
 			else
 			{
-				m_StatusFeedback = "当前无活动场景，无法放入实体";
+				m_StatusFeedback = "No active scene; cannot place the entity";
 			}
 		}
 
 		const Wui::WuiRect btnSave { topBar.X + topBar.W - 110.0f, topBar.Y + 4.0f, 102.0f, 24.0f };
-		Wui::Tooltip(ctx, btnSave, "保存动画配置到 .wanim 文件并刷新缓存 (anim.btn.save)");
-		if (Wui::Button(ctx, Wui::HashId("anim.btn.save"), btnSave, m_Dirty ? "💾 保存动画 *" : "💾 保存动画", theme))
+		Wui::Tooltip(ctx, btnSave, ".wanim (anim.btn.save)");
+		if (Wui::Button(ctx, Wui::HashId("anim.btn.save"), btnSave, m_Dirty ? "💾 Save Animation *" : "💾 Save Animation", theme))
 		{
 			Save();
 		}
@@ -381,8 +381,8 @@ namespace World
 
 		// Play / Pause
 		const Wui::WuiRect btnPlay { cX, ctrlBar.Y + 5.0f, 76.0f, 24.0f };
-		Wui::Tooltip(ctx, btnPlay, "播放或暂停序列帧动画 (anim.btn.play)");
-		if (Wui::Button(ctx, Wui::HashId("anim.btn.play"), btnPlay, m_IsPlaying ? "❚❚ 暂停" : "▶ 播放", theme))
+		Wui::Tooltip(ctx, btnPlay, "(anim.btn.play)");
+		if (Wui::Button(ctx, Wui::HashId("anim.btn.play"), btnPlay, m_IsPlaying ? "❚❚ Pause" : "▶ Play", theme))
 		{
 			m_IsPlaying = !m_IsPlaying;
 		}
@@ -390,8 +390,8 @@ namespace World
 
 		// Reset
 		const Wui::WuiRect btnReset { cX, ctrlBar.Y + 5.0f, 68.0f, 24.0f };
-		Wui::Tooltip(ctx, btnReset, "停止并重置动画时间指针至第 0 frames (anim.btn.reset)");
-		if (Wui::Button(ctx, Wui::HashId("anim.btn.reset"), btnReset, "■ 重置", theme))
+		Wui::Tooltip(ctx, btnReset, "0 frames (anim.btn.reset)");
+		if (Wui::Button(ctx, Wui::HashId("anim.btn.reset"), btnReset, "■ Reset", theme))
 		{
 			Reset();
 		}
@@ -399,16 +399,16 @@ namespace World
 
 		// Prev / Next
 		const Wui::WuiRect btnPrev { cX, ctrlBar.Y + 5.0f, 72.0f, 24.0f };
-		Wui::Tooltip(ctx, btnPrev, "单步后退至上一帧 (anim.btn.prev_frame)");
-		if (Wui::Button(ctx, Wui::HashId("anim.btn.prev_frame"), btnPrev, "◀ 上一帧", theme))
+		Wui::Tooltip(ctx, btnPrev, "(anim.btn.prev_frame)");
+		if (Wui::Button(ctx, Wui::HashId("anim.btn.prev_frame"), btnPrev, "◀ Previous Frame", theme))
 		{
 			PrevFrame();
 		}
 		cX += 78.0f;
 
 		const Wui::WuiRect btnNext { cX, ctrlBar.Y + 5.0f, 72.0f, 24.0f };
-		Wui::Tooltip(ctx, btnNext, "单步前进至下一帧 (anim.btn.next_frame)");
-		if (Wui::Button(ctx, Wui::HashId("anim.btn.next_frame"), btnNext, "▶ 下一帧", theme))
+		Wui::Tooltip(ctx, btnNext, "(anim.btn.next_frame)");
+		if (Wui::Button(ctx, Wui::HashId("anim.btn.next_frame"), btnNext, "▶ Next Frame", theme))
 		{
 			NextFrame();
 		}
@@ -418,7 +418,7 @@ namespace World
 		Wui::Label(ctx, { cX, ctrlBar.Y + 9.0f }, "FPS:", theme.TextMuted, 11.5f);
 		cX += 34.0f;
 		const Wui::WuiRect fpsRect { cX, ctrlBar.Y + 5.0f, 54.0f, 24.0f };
-		Wui::Tooltip(ctx, fpsRect, "动画帧率 FPS (anim.field.fps)");
+		Wui::Tooltip(ctx, fpsRect, "FPS (anim.field.fps)");
 		float oldFps = m_FrameRate;
 		if (Wui::DragFloat(ctx, Wui::HashId("anim.field.fps"), fpsRect, m_FrameRate, 0.5f, 1.0f, 60.0f, theme))
 		{
@@ -432,12 +432,12 @@ namespace World
 		cX += 62.0f;
 
 		// Loop Mode button
-		std::string loopStr = "循环 (Loop)";
-		if (m_LoopMode == AnimationLoopMode::Once) loopStr = "单次 (Once)";
-		else if (m_LoopMode == AnimationLoopMode::PingPong) loopStr = "往返 (PingPong)";
+		std::string loopStr = "(Loop)";
+		if (m_LoopMode == AnimationLoopMode::Once) loopStr = "(Once)";
+		else if (m_LoopMode == AnimationLoopMode::PingPong) loopStr = "(PingPong)";
 
 		const Wui::WuiRect btnLoop { cX, ctrlBar.Y + 5.0f, 100.0f, 24.0f };
-		Wui::Tooltip(ctx, btnLoop, "切换循环模式: Loop / Once / PingPong (anim.btn.loop_mode)");
+		Wui::Tooltip(ctx, btnLoop, ": Loop / Once / PingPong (anim.btn.loop_mode)");
 		if (Wui::Button(ctx, Wui::HashId("anim.btn.loop_mode"), btnLoop, loopStr, theme))
 		{
 			if (m_LoopMode == AnimationLoopMode::Loop) m_LoopMode = AnimationLoopMode::Once;
@@ -451,10 +451,10 @@ namespace World
 		// Playback Status String
 		std::ostringstream ss;
 		if (m_IsPlaying)
-			ss << "● 播放中 | ";
+			ss << "● Playing | ";
 		else
-			ss << "❚❚ 暂停 | ";
-		ss << std::fixed << std::setprecision(2) << "进度: " << m_PlayheadTime << "s | frames "
+			ss << "❚❚ Paused | ";
+		ss << std::fixed << std::setprecision(2) << "Progress: " << m_PlayheadTime << "s | frames "
 		   << m_ActiveSampledFrame << "/" << (m_Animation ? m_Animation->GetFrameCount() : 0);
 		Wui::Label(ctx, { cX, ctrlBar.Y + 9.0f }, ss.str(), m_IsPlaying ? theme.Accent : theme.TextMuted, 11.5f);
 
@@ -469,13 +469,13 @@ namespace World
 		Wui::PanelBackground(ctx, leftCol, theme.ContentBg, 4.0f);
 
 		float alY = leftCol.Y + 8.0f;
-		Wui::Label(ctx, { leftCol.X + 10.0f, alY }, "关联图集设置 (Atlas Binding)", theme.Text, 12.0f);
+		Wui::Label(ctx, { leftCol.X + 10.0f, alY }, "(Atlas Binding)", theme.Text, 12.0f);
 		alY += 22.0f;
 
 		// Atlas path dropdown
-		Wui::Label(ctx, { leftCol.X + 10.0f, alY + 3.0f }, "关联图集:", theme.TextMuted, 11.0f);
+		Wui::Label(ctx, { leftCol.X + 10.0f, alY + 3.0f }, "Linked atlas:", theme.TextMuted, 11.0f);
 		const Wui::WuiRect atlasRect { leftCol.X + 70.0f, alY, leftCol.W - 78.0f, 22.0f };
-		Wui::Tooltip(ctx, atlasRect, "从工程资产中选择关联 2D 图集 (.watlas)，无需手动输入路径 (anim.field.atlas_path)");
+		Wui::Tooltip(ctx, atlasRect, "2D (.watlas), (anim.field.atlas_path)");
 		const auto& atlasPaths = Editor::AssetCatalog::PathsForName("SpriteAtlas");
 		std::vector<std::string> atlasOptions;
 		atlasOptions.push_back("(none)");
@@ -502,8 +502,8 @@ namespace World
 
 		// One-click import all slices from atlas button
 		const Wui::WuiRect btnImportAll { leftCol.X + 6.0f, alY, leftCol.W - 12.0f, 22.0f };
-		Wui::Tooltip(ctx, btnImportAll, "一键将关联图集内的全部子切片导入为动画序列帧 (anim.btn.import_all)");
-		if (Wui::Button(ctx, Wui::HashId("anim.btn.import_all"), btnImportAll, "📥 一键导入图集全部切片为帧", theme))
+		Wui::Tooltip(ctx, btnImportAll, "(anim.btn.import_all)");
+		if (Wui::Button(ctx, Wui::HashId("anim.btn.import_all"), btnImportAll, "📥 Import All Atlas Slices as Frames", theme))
 		{
 			ImportAllAtlasSlices();
 		}
@@ -513,7 +513,7 @@ namespace World
 		size_t fCount = m_Animation ? m_Animation->GetFrameCount() : 0;
 		float totalDur = m_Animation ? m_Animation->GetTotalDuration() : 0.0f;
 		std::ostringstream durInfo;
-		durInfo << "总时长: " << std::fixed << std::setprecision(3) << totalDur << "s · 共 " << fCount << " frames";
+		durInfo << "Total duration: " << std::fixed << std::setprecision(3) << totalDur << "s - " << fCount << " frames";
 		Wui::Label(ctx, { leftCol.X + 10.0f, alY }, durInfo.str(), theme.TextMuted, 11.0f);
 		alY += 20.0f;
 
@@ -521,8 +521,8 @@ namespace World
 		const float fBtnHalfW = (leftCol.W - 20.0f) * 0.5f;
 
 		const Wui::WuiRect btnAddF { leftCol.X + 6.0f, alY, fBtnHalfW, 22.0f };
-		Wui::Tooltip(ctx, btnAddF, "在末尾追加新序列帧 (anim.btn.add_frame)");
-		if (Wui::Button(ctx, Wui::HashId("anim.btn.add_frame"), btnAddF, "＋ 添加帧", theme))
+		Wui::Tooltip(ctx, btnAddF, "(anim.btn.add_frame)");
+		if (Wui::Button(ctx, Wui::HashId("anim.btn.add_frame"), btnAddF, "+ Add Frame", theme))
 		{
 			std::string defSub = m_EditFrameSub.empty() ? ("frame_" + std::to_string(fCount)) : m_EditFrameSub;
 			float dur = m_FrameRate > 0.0f ? (1.0f / m_FrameRate) : 0.0833f;
@@ -530,8 +530,8 @@ namespace World
 		}
 
 		const Wui::WuiRect btnDelF { leftCol.X + 10.0f + fBtnHalfW, alY, fBtnHalfW, 22.0f };
-		Wui::Tooltip(ctx, btnDelF, "删除当前选中的序列帧 (anim.btn.del_frame)");
-		if (Wui::Button(ctx, Wui::HashId("anim.btn.del_frame"), btnDelF, "✖ 删除帧", theme))
+		Wui::Tooltip(ctx, btnDelF, "(anim.btn.del_frame)");
+		if (Wui::Button(ctx, Wui::HashId("anim.btn.del_frame"), btnDelF, "✖ Delete Frame", theme))
 		{
 			if (m_SelectedFrameIndex >= 0)
 				DeleteFrame(static_cast<size_t>(m_SelectedFrameIndex));
@@ -585,13 +585,13 @@ namespace World
 		const Wui::WuiRect canvasBox { rightX, curY, rightW, canvasH };
 		Wui::PanelBackground(ctx, canvasBox, theme.ContentBg, 4.0f);
 
-		std::string frameInfo = "(无帧)";
+		std::string frameInfo = "(no frames)";
 		if (m_Animation && m_ActiveSampledFrame < m_Animation->GetFrameCount())
 		{
 			const auto* f = m_Animation->GetFrame(m_ActiveSampledFrame);
 			if (f) frameInfo = "#" + std::to_string(m_ActiveSampledFrame) + " " + f->NameString;
 		}
-		std::string canvasTitle = "动画走带画布 (Live Flipbook Playback) · " + frameInfo;
+		std::string canvasTitle = "(Live Flipbook Playback) ·" + frameInfo;
 		Wui::Label(ctx, { canvasBox.X + 12.0f, canvasBox.Y + 8.0f }, canvasTitle, m_IsPlaying ? theme.Accent : theme.Text, 12.0f);
 
 		const Wui::WuiRect innerCanvas { canvasBox.X + 8.0f, canvasBox.Y + 28.0f, canvasBox.W - 16.0f, canvasBox.H - 36.0f };
@@ -642,10 +642,10 @@ namespace World
 
 				// HUD Badge
 				std::ostringstream hudStr;
-				hudStr << (m_IsPlaying ? "● 播放中 · " : "❚❚ 暂停 · ") << f->NameString << " (" << static_cast<int>(sliceW)
-					   << "x" << static_cast<int>(sliceH) << " px) · 时长: " << std::fixed << std::setprecision(3) << f->Duration << "s";
+				hudStr << (m_IsPlaying ? "● Playing - " : "❚❚ Paused - ") << f->NameString << " (" << static_cast<int>(sliceW)
+					   << "x" << static_cast<int>(sliceH) << "px) · :" << std::fixed << std::setprecision(3) << f->Duration << "s";
 				if (!f->EventTag.empty())
-					hudStr << " · 事件: [" << f->EventTag << "]";
+					hudStr << " - events: [" << f->EventTag << "]";
 				Wui::Label(ctx, { innerCanvas.X + 8.0f, innerCanvas.Y + innerCanvas.H - 16.0f }, hudStr.str(), theme.TextMuted, 10.0f);
 			}
 		}
@@ -658,7 +658,7 @@ namespace World
 			const Wui::WuiRect inspBox { rightX, inspY, rightW, inspH };
 			Wui::PanelBackground(ctx, inspBox, theme.ContentBg, 4.0f);
 
-			Wui::Label(ctx, { inspBox.X + 12.0f, inspBox.Y + 8.0f }, "当前帧参数 (Frame Inspector)", theme.Text, 12.5f);
+			Wui::Label(ctx, { inspBox.X + 12.0f, inspBox.Y + 8.0f }, "(Frame Inspector)", theme.Text, 12.5f);
 
 			float fieldY = inspBox.Y + 28.0f;
 			if (m_SelectedFrameIndex >= 0 && m_Animation &&
@@ -667,7 +667,7 @@ namespace World
 				bool fieldsChanged = false;
 
 				// SubTexture Name input
-				Wui::Label(ctx, { inspBox.X + 12.0f, fieldY + 3.0f }, "子图名称 (SubTexture):", theme.TextMuted, 11.5f);
+				Wui::Label(ctx, { inspBox.X + 12.0f, fieldY + 3.0f }, "(SubTexture):", theme.TextMuted, 11.5f);
 				const Wui::WuiRect subRect { inspBox.X + 140.0f, fieldY, std::min(240.0f, inspBox.W - 160.0f), 22.0f };
 				std::string oldSub = m_EditFrameSub;
 				if (Wui::TextField(ctx, Wui::HashId("anim.field.sub"), subRect, m_EditFrameSub, theme) || m_EditFrameSub != oldSub)
@@ -679,7 +679,7 @@ namespace World
 				// Quick SubTexture selector buttons from bound atlas
 				if (m_Atlas && m_Atlas->GetSubTextureCount() > 0)
 				{
-					Wui::Label(ctx, { inspBox.X + 12.0f, fieldY + 2.0f }, "图集切片快速点选:", theme.TextMuted, 10.5f);
+					Wui::Label(ctx, { inspBox.X + 12.0f, fieldY + 2.0f }, "Quick atlas slice picker:", theme.TextMuted, 10.5f);
 					float chipX = inspBox.X + 140.0f;
 					const auto& allSubs = m_Atlas->GetAllSubTextures();
 					for (size_t si = 0; si < std::min<size_t>(6, allSubs.size()); ++si)
@@ -699,7 +699,7 @@ namespace World
 				}
 
 				// Duration (s) input
-				Wui::Label(ctx, { inspBox.X + 12.0f, fieldY + 3.0f }, "帧持续时长 (Duration s):", theme.TextMuted, 11.5f);
+				Wui::Label(ctx, { inspBox.X + 12.0f, fieldY + 3.0f }, "(Duration s):", theme.TextMuted, 11.5f);
 				const Wui::WuiRect durRect { inspBox.X + 140.0f, fieldY, 90.0f, 22.0f };
 				if (Wui::DragFloat(ctx, Wui::HashId("anim.field.dur"), durRect, m_EditFrameDuration, 0.01f, 0.01f, 10.0f, theme))
 				{
@@ -708,7 +708,7 @@ namespace World
 				fieldY += 26.0f;
 
 				// Event Tag input
-				Wui::Label(ctx, { inspBox.X + 12.0f, fieldY + 3.0f }, "关键帧打点 (Event Tag):", theme.TextMuted, 11.5f);
+				Wui::Label(ctx, { inspBox.X + 12.0f, fieldY + 3.0f }, "(Event Tag):", theme.TextMuted, 11.5f);
 				const Wui::WuiRect evtRect { inspBox.X + 140.0f, fieldY, std::min(240.0f, inspBox.W - 160.0f), 22.0f };
 				std::string oldEvt = m_EditFrameEvent;
 				if (Wui::TextField(ctx, Wui::HashId("anim.field.evt"), evtRect, m_EditFrameEvent, theme) || m_EditFrameEvent != oldEvt)
@@ -724,7 +724,7 @@ namespace World
 			}
 			else
 			{
-				Wui::Label(ctx, { inspBox.X + 24.0f, fieldY + 16.0f }, "请在左侧帧列表中选择一个序列帧进行编辑", theme.TextMuted, 12.0f);
+				Wui::Label(ctx, { inspBox.X + 24.0f, fieldY + 16.0f }, "Select a frame in the list on the left to edit it", theme.TextMuted, 12.0f);
 			}
 
 			// Status Feedback Bar

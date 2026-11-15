@@ -21,7 +21,7 @@ namespace World
 		~NavMeshPanel() override = default;
 
 		const char* Id() const override { return "navmesh"; }
-		const char* Title() const override { return "3D 导航网格 (NavMesh & AI Navigation)"; }
+		const char* Title() const override { return "3D (NavMesh & AI Navigation)"; }
 
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
 		bool OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt) override;

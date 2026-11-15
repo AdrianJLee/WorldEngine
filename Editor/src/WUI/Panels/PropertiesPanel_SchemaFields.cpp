@@ -641,7 +641,7 @@ float PropertiesPanel::DrawSchemaFields(Wui::WuiContext& ctx, Wui::WuiId base, c
 								Wui::HighlightOutline(ctx, thumbRect, theme.Border, 3.0f, 1.0f);
 								Wui::Label(ctx, { thumbRect.X + thumbSize * 0.5f - 4.0f, thumbRect.Y + (thumbSize - 14.0f) * 0.5f }, "+", theme.TextDisabled, 12.0f);
 							}
-							Wui::Tooltip(ctx, thumbRect, current.empty() ? Wui::Tr("panel.properties.pick_asset", "点击选择资产") : (current + " (点击浏览)"));
+							Wui::Tooltip(ctx, thumbRect, current.empty() ? Wui::Tr("panel.properties.pick_asset", "Click to select an asset") : (current + " "));
 							if (ctx.IsClicked(thumbRect))
 							{
 								m_Host.OpenAssetPicker("Select " + assetType, cat, [instance, field, this, typeName](const std::string& picked) {
@@ -661,7 +661,7 @@ float PropertiesPanel::DrawSchemaFields(Wui::WuiContext& ctx, Wui::WuiId base, c
 							fieldChanged = true;
 						}
 
-						Wui::Tooltip(ctx, pickBtnRect, Wui::Tr("panel.properties.browse_asset", "打开资产选择器浏览并选择"));
+						Wui::Tooltip(ctx, pickBtnRect, Wui::Tr("panel.properties.browse_asset", "Open the asset picker to browse and select"));
 						if (Wui::Button(ctx, fid ^ 0xABCD, pickBtnRect, "...", theme))
 						{
 							m_Host.OpenAssetPicker("Select " + assetType, cat, [instance, field, this, typeName](const std::string& picked) {

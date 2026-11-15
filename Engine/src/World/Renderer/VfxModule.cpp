@@ -58,16 +58,16 @@ namespace World
 	{
 		VfxModule m;
 		m.Id = "mod.spawn.cone";
-		m.Name = "圆锥发射 (Cone Spawn)";
-		m.Description = "按圆锥顶角与底面半径空间分布发射粒子并赋予初始初速度";
+		m.Name = "Cone Spawn";
+		m.Description = "Emit particles within a cone defined by apex angle and base radius, with an initial velocity";
 		m.Stage = VfxModuleStage::Spawn;
 		m.Enabled = true;
 
 		m.Parameters = {
-			{ "ConeAngle", VfxParamType::Float, 30.0f, {}, 0, false, 0.0f, 90.0f, 1.0f, "圆锥半角 (度)" },
-			{ "ConeRadius", VfxParamType::Float, 0.5f, {}, 0, false, 0.0f, 10.0f, 0.05f, "底部圆盘半径 (米)" },
-			{ "InitialSpeed", VfxParamType::Float, 5.0f, {}, 0, false, 0.0f, 50.0f, 0.2f, "发射初始基准速率 (m/s)" },
-			{ "SpeedVariance", VfxParamType::Float, 1.0f, {}, 0, false, 0.0f, 20.0f, 0.1f, "发射速度随机扰动范围" }
+			{ "ConeAngle", VfxParamType::Float, 30.0f, {}, 0, false, 0.0f, 90.0f, 1.0f, "Cone half-angle (deg)" },
+			{ "ConeRadius", VfxParamType::Float, 0.5f, {}, 0, false, 0.0f, 10.0f, 0.05f, "Base disc radius (m)" },
+			{ "InitialSpeed", VfxParamType::Float, 5.0f, {}, 0, false, 0.0f, 50.0f, 0.2f, "Base emission speed (m/s)" },
+			{ "SpeedVariance", VfxParamType::Float, 1.0f, {}, 0, false, 0.0f, 20.0f, 0.1f, "Emission speed randomization" }
 		};
 
 		m.SlangSource = R"(
@@ -93,14 +93,14 @@ namespace World
 	{
 		VfxModule m;
 		m.Id = "mod.spawn.sphere";
-		m.Name = "球体发射 (Sphere Spawn)";
-		m.Description = "在 3D 球体表面或体积内均匀随机生成粒子并向外辐射扩散";
+		m.Name = "Sphere Spawn";
+		m.Description = "Spawn particles uniformly on or inside a 3D sphere and radiate outward";
 		m.Stage = VfxModuleStage::Spawn;
 		m.Enabled = true;
 
 		m.Parameters = {
-			{ "SphereRadius", VfxParamType::Float, 1.0f, {}, 0, false, 0.05f, 20.0f, 0.1f, "球体生成半径" },
-			{ "OutwardSpeed", VfxParamType::Float, 4.0f, {}, 0, false, 0.0f, 50.0f, 0.2f, "沿径向向外喷射速度" }
+			{ "SphereRadius", VfxParamType::Float, 1.0f, {}, 0, false, 0.05f, 20.0f, 0.1f, "Sphere spawn radius" },
+			{ "OutwardSpeed", VfxParamType::Float, 4.0f, {}, 0, false, 0.0f, 50.0f, 0.2f, "Radial outward speed" }
 		};
 
 		m.SlangSource = R"(
@@ -118,14 +118,14 @@ namespace World
 	{
 		VfxModule m;
 		m.Id = "mod.spawn.box";
-		m.Name = "立方盒发射 (Box Spawn)";
-		m.Description = "在三维包围盒体积内随机生成粒子分布";
+		m.Name = "Box Spawn";
+		m.Description = "Spawn particles randomly inside a 3D bounding box";
 		m.Stage = VfxModuleStage::Spawn;
 		m.Enabled = true;
 
 		m.Parameters = {
-			{ "BoxExtents", VfxParamType::Vec3, 0.0f, glm::vec4(1.0f, 1.0f, 1.0f, 0.0f), 0, false, 0.05f, 20.0f, 0.1f, "包围盒半尺寸 [X, Y, Z]" },
-			{ "Speed", VfxParamType::Float, 2.0f, {}, 0, false, 0.0f, 30.0f, 0.1f, "向上漂移速度" }
+			{ "BoxExtents", VfxParamType::Vec3, 0.0f, glm::vec4(1.0f, 1.0f, 1.0f, 0.0f), 0, false, 0.05f, 20.0f, 0.1f, "Box half extents [X, Y, Z]" },
+			{ "Speed", VfxParamType::Float, 2.0f, {}, 0, false, 0.0f, 30.0f, 0.1f, "Upward drift speed" }
 		};
 
 		m.SlangSource = R"(
@@ -144,13 +144,13 @@ namespace World
 	{
 		VfxModule m;
 		m.Id = "mod.spawn.point";
-		m.Name = "单点发射 (Point Spawn)";
-		m.Description = "从单一原点向指定方向发射粒子";
+		m.Name = "Point Spawn";
+		m.Description = "Emit particles from a single origin in a specified direction";
 		m.Stage = VfxModuleStage::Spawn;
 		m.Enabled = true;
 
 		m.Parameters = {
-			{ "Speed", VfxParamType::Float, 5.0f, {}, 0, false, 0.0f, 50.0f, 0.2f, "发射速度" }
+			{ "Speed", VfxParamType::Float, 5.0f, {}, 0, false, 0.0f, 50.0f, 0.2f, "Emission speed" }
 		};
 
 		m.SlangSource = R"(
@@ -165,13 +165,13 @@ namespace World
 	{
 		VfxModule m;
 		m.Id = "mod.update.gravity";
-		m.Name = "重力场 (Gravity Force)";
-		m.Description = "对粒子施加恒定三维重力加速度向量";
+		m.Name = "Gravity Force";
+		m.Description = "Apply a constant 3D gravity acceleration vector to particles";
 		m.Stage = VfxModuleStage::Update;
 		m.Enabled = true;
 
 		m.Parameters = {
-			{ "Gravity", VfxParamType::Vec3, 0.0f, glm::vec4(0.0f, -9.8f, 0.0f, 0.0f), 0, false, -50.0f, 50.0f, 0.2f, "三维重力向量 [Gx, Gy, Gz]" }
+			{ "Gravity", VfxParamType::Vec3, 0.0f, glm::vec4(0.0f, -9.8f, 0.0f, 0.0f), 0, false, -50.0f, 50.0f, 0.2f, "[Gx, Gy, Gz]" }
 		};
 
 		m.SlangSource = R"(
@@ -185,13 +185,13 @@ namespace World
 	{
 		VfxModule m;
 		m.Id = "mod.update.drag";
-		m.Name = "空气阻力 (Air Drag)";
-		m.Description = "模拟流体介质空气阻尼，阻碍粒子高速运动";
+		m.Name = "Air Drag";
+		m.Description = "Simulate air drag in a fluid medium, resisting high-speed motion";
 		m.Stage = VfxModuleStage::Update;
 		m.Enabled = true;
 
 		m.Parameters = {
-			{ "LinearDrag", VfxParamType::Float, 0.5f, {}, 0, false, 0.0f, 10.0f, 0.05f, "空气阻尼系数" }
+			{ "LinearDrag", VfxParamType::Float, 0.5f, {}, 0, false, 0.0f, 10.0f, 0.05f, "Air drag coefficient" }
 		};
 
 		m.SlangSource = R"(
@@ -205,14 +205,14 @@ namespace World
 	{
 		VfxModule m;
 		m.Id = "mod.update.curl_noise";
-		m.Name = "3D 旋度噪声场 (Curl Noise Turbulence)";
-		m.Description = "基于无散度 3D 旋度噪声向量场驱动真实的流体涡流混沌运动";
+		m.Name = "Curl Noise Turbulence";
+		m.Description = "Drive realistic fluid turbulence using a divergence-free 3D curl-noise field";
 		m.Stage = VfxModuleStage::Update;
 		m.Enabled = true;
 
 		m.Parameters = {
-			{ "NoiseStrength", VfxParamType::Float, 3.0f, {}, 0, false, 0.0f, 30.0f, 0.2f, "噪声场作用力强度", true, "TurbulenceStrength" },
-			{ "NoiseFrequency", VfxParamType::Float, 0.8f, {}, 0, false, 0.05f, 10.0f, 0.05f, "空间采样频率 (波长缩放)" }
+			{ "NoiseStrength", VfxParamType::Float, 3.0f, {}, 0, false, 0.0f, 30.0f, 0.2f, "Noise force strength", true, "TurbulenceStrength" },
+			{ "NoiseFrequency", VfxParamType::Float, 0.8f, {}, 0, false, 0.05f, 10.0f, 0.05f, "Spatial sampling frequency (wavelength scale)" }
 		};
 
 		m.SlangSource = R"(
@@ -226,15 +226,15 @@ namespace World
 	{
 		VfxModule m;
 		m.Id = "mod.update.attractor";
-		m.Name = "点引力/黑洞吸引子 (Point Attractor)";
-		m.Description = "向指定 3D 空间点施加平方反比万有引力吸引（或排斥）力场";
+		m.Name = "Point Attractor";
+		m.Description = "Apply an inverse-square gravity attraction (or repulsion) field around a 3D point";
 		m.Stage = VfxModuleStage::Update;
 		m.Enabled = true;
 
 		m.Parameters = {
-			{ "AttractorCenter", VfxParamType::Vec3, 0.0f, glm::vec4(0.0f, 1.0f, 0.0f, 0.0f), 0, false, -50.0f, 50.0f, 0.1f, "引力中心 3D 坐标", true, "AttractorPos" },
-			{ "AttractorStrength", VfxParamType::Float, 12.0f, {}, 0, false, -50.0f, 100.0f, 0.5f, "引力强度 (正为吸引，负为排斥)", true, "AttractorMass" },
-			{ "MinDistance", VfxParamType::Float, 0.2f, {}, 0, false, 0.01f, 5.0f, 0.05f, "奇点安全最小距离 (防除零除以过小值)" }
+			{ "AttractorCenter", VfxParamType::Vec3, 0.0f, glm::vec4(0.0f, 1.0f, 0.0f, 0.0f), 0, false, -50.0f, 50.0f, 0.1f, "Gravity center (3D)", true, "AttractorPos" },
+			{ "AttractorStrength", VfxParamType::Float, 12.0f, {}, 0, false, -50.0f, 100.0f, 0.5f, "Gravity strength (positive attracts, negative repels)", true, "AttractorMass" },
+			{ "MinDistance", VfxParamType::Float, 0.2f, {}, 0, false, 0.01f, 5.0f, 0.05f, "Singularity minimum distance (prevents division by near-zero)" }
 		};
 
 		m.SlangSource = R"(
@@ -250,14 +250,14 @@ namespace World
 	{
 		VfxModule m;
 		m.Id = "mod.update.vortex";
-		m.Name = "轴向旋转涡流 (Vortex Field)";
-		m.Description = "围绕指定三维轴线驱动粒子做切向飞旋龙卷运动";
+		m.Name = "Vortex Field";
+		m.Description = "Drive particles in a tangential tornado motion around a 3D axis";
 		m.Stage = VfxModuleStage::Update;
 		m.Enabled = true;
 
 		m.Parameters = {
-			{ "VortexAxis", VfxParamType::Vec3, 0.0f, glm::vec4(0.0f, 1.0f, 0.0f, 0.0f), 0, false, -1.0f, 1.0f, 0.05f, "涡流旋转轴向量" },
-			{ "VortexStrength", VfxParamType::Float, 4.0f, {}, 0, false, -30.0f, 30.0f, 0.2f, "旋转切向角速度强度" }
+			{ "VortexAxis", VfxParamType::Vec3, 0.0f, glm::vec4(0.0f, 1.0f, 0.0f, 0.0f), 0, false, -1.0f, 1.0f, 0.05f, "Vortex rotation axis" },
+			{ "VortexStrength", VfxParamType::Float, 4.0f, {}, 0, false, -30.0f, 30.0f, 0.2f, "Tangential angular velocity" }
 		};
 
 		m.SlangSource = R"(
@@ -272,13 +272,13 @@ namespace World
 	{
 		VfxModule m;
 		m.Id = "mod.update.solve_velocity";
-		m.Name = "物理积分与生命周期 (Solve Velocity & Life)";
-		m.Description = "欧拉物理速度积分更新位置，递减生命周期并计算归一化时间";
+		m.Name = "Solve Velocity & Life";
+		m.Description = "Integrate velocity with Euler steps, decrement lifetime, and compute normalized age";
 		m.Stage = VfxModuleStage::Update;
 		m.Enabled = true;
 
 		m.Parameters = {
-			{ "SpeedDamping", VfxParamType::Float, 0.0f, {}, 0, false, 0.0f, 5.0f, 0.05f, "物理速度阻尼" }
+			{ "SpeedDamping", VfxParamType::Float, 0.0f, {}, 0, false, 0.0f, 5.0f, 0.05f, "Velocity damping" }
 		};
 
 		m.SlangSource = R"(
@@ -294,14 +294,14 @@ namespace World
 	{
 		VfxModule m;
 		m.Id = "mod.custom." + std::to_string(rand() % 100000);
-		m.Name = customName.empty() ? "自定义 Slang 动力学 (Custom Slang)" : customName;
-		m.Description = "用户编写的原生 Slang 计算代码块，可任意编写数学公式、场与非线性动力学";
+		m.Name = customName.empty() ? "Custom Slang" : customName;
+		m.Description = "User-authored Slang compute module for custom particle behavior.";
 		m.Stage = VfxModuleStage::Update;
 		m.Enabled = true;
 		m.IsCustom = true;
 
 		m.Parameters = {
-			{ "CustomGain", VfxParamType::Float, 2.0f, {}, 0, false, 0.0f, 20.0f, 0.1f, "自定义增益因子", true, "CustomGain" }
+			{ "CustomGain", VfxParamType::Float, 2.0f, {}, 0, false, 0.0f, 20.0f, 0.1f, "Custom gain factor", true, "CustomGain" }
 		};
 
 		m.SlangSource = R"(
@@ -320,13 +320,13 @@ namespace World
 	{
 		VfxModule m;
 		m.Id = "mod.emitter.spawn_rate";
-		m.Name = "持续发射 (Spawn Rate)";
-		m.Description = "控制每秒持续发射的粒子数量与最大粒子容量 (火焰/浓烟/喷泉/火花流)";
+		m.Name = "Spawn Rate";
+		m.Description = "Controls continuous particle emission per second and maximum capacity (fire/smoke/fountain/sparks)";
 		m.Stage = VfxModuleStage::Emitter;
 		m.Enabled = true;
 		m.Parameters = {
-			{ "SpawnRate", VfxParamType::Float, rate, {}, 0, false, 0.0f, 20000.0f, 1.0f, "每秒持续发射粒子数 (/s)", true, "EmissionRate" },
-			{ "MaxParticles", VfxParamType::Float, static_cast<float>(maxParticles), {}, 0, false, 1.0f, 100000.0f, 10.0f, "最大粒子容量 (Max Particles)", true, "MaxParticles" }
+			{ "SpawnRate", VfxParamType::Float, rate, {}, 0, false, 0.0f, 20000.0f, 1.0f, "Particles emitted per second (/s)", true, "EmissionRate" },
+			{ "MaxParticles", VfxParamType::Float, static_cast<float>(maxParticles), {}, 0, false, 1.0f, 100000.0f, 10.0f, "(Max Particles)", true, "MaxParticles" }
 		};
 		m.SlangSource = R"(
     // [Module: SpawnRate]
@@ -338,14 +338,14 @@ namespace World
 	{
 		VfxModule m;
 		m.Id = "mod.emitter.spawn_burst";
-		m.Name = "瞬态爆发/单体 (Spawn Burst)";
-		m.Description = "在指定时间瞬间爆发生成固定数量图元 (Count=1 用于法阵/护盾/光环，零发射流开销)";
+		m.Name = "Spawn Burst";
+		m.Description = "Burst a fixed number of particles at a specific time (Count=1 for sigils/shields/rings with no emission overhead)";
 		m.Stage = VfxModuleStage::Emitter;
 		m.Enabled = true;
 		m.Parameters = {
-			{ "SpawnCount", VfxParamType::Float, static_cast<float>(count), {}, 0, false, 1.0f, 10000.0f, 1.0f, "瞬时生成图元数量 (1 为单体法阵/护盾)", true, "BurstCount" },
-			{ "SpawnTime", VfxParamType::Float, time, {}, 0, false, 0.0f, 99999.0f, 0.1f, "爆发触发时间 (秒)" },
-			{ "MaxParticles", VfxParamType::Float, static_cast<float>(maxParticles), {}, 0, false, 1.0f, 100000.0f, 10.0f, "最大粒子容量 (Max Particles)", true, "MaxParticles" }
+			{ "SpawnCount", VfxParamType::Float, static_cast<float>(count), {}, 0, false, 1.0f, 10000.0f, 1.0f, "Burst particle count (1 for a single sigil/shield)", true, "BurstCount" },
+			{ "SpawnTime", VfxParamType::Float, time, {}, 0, false, 0.0f, 99999.0f, 0.1f, "Burst trigger time (s)" },
+			{ "MaxParticles", VfxParamType::Float, static_cast<float>(maxParticles), {}, 0, false, 1.0f, 100000.0f, 10.0f, "(Max Particles)", true, "MaxParticles" }
 		};
 		m.SlangSource = R"(
     // [Module: SpawnBurst]
@@ -357,16 +357,16 @@ namespace World
 	{
 		VfxModule m;
 		m.Id = "mod.spawn.init_particle";
-		m.Name = "粒子初始化 (Initialize Particle)";
-		m.Description = "设定图元诞生时的基准生命周期、初始尺寸与渐变颜色";
+		m.Name = "Initialize Particle";
+		m.Description = "Set the base lifetime, initial size, and color gradient at spawn";
 		m.Stage = VfxModuleStage::Spawn;
 		m.Enabled = true;
 		m.Parameters = {
-			{ "Lifetime", VfxParamType::Float, lifetime, {}, 0, false, 0.01f, 99999.0f, 0.1f, "粒子存活基准寿命 (秒)", true, "Lifetime" },
-			{ "SizeStart", VfxParamType::Float, sizeStart, {}, 0, false, 0.01f, 20.0f, 0.05f, "诞生初始尺寸", true, "SizeStart" },
-			{ "SizeEnd", VfxParamType::Float, sizeEnd, {}, 0, false, 0.01f, 20.0f, 0.05f, "消亡终末尺寸", true, "SizeEnd" },
-			{ "ColorStart", VfxParamType::Vec4, 0.0f, glm::vec4(1.0f, 0.8f, 0.3f, 1.0f), 0, false, 0.0f, 1.0f, 0.05f, "初始 RGBA 颜色" },
-			{ "ColorEnd", VfxParamType::Vec4, 0.0f, glm::vec4(1.0f, 0.2f, 0.0f, 0.0f), 0, false, 0.0f, 1.0f, 0.05f, "消亡 RGBA 颜色" }
+			{ "Lifetime", VfxParamType::Float, lifetime, {}, 0, false, 0.01f, 99999.0f, 0.1f, "Base particle lifetime (s)", true, "Lifetime" },
+			{ "SizeStart", VfxParamType::Float, sizeStart, {}, 0, false, 0.01f, 20.0f, 0.05f, "Initial size at spawn", true, "SizeStart" },
+			{ "SizeEnd", VfxParamType::Float, sizeEnd, {}, 0, false, 0.01f, 20.0f, 0.05f, "Final size at death", true, "SizeEnd" },
+			{ "ColorStart", VfxParamType::Vec4, 0.0f, glm::vec4(1.0f, 0.8f, 0.3f, 1.0f), 0, false, 0.0f, 1.0f, 0.05f, "RGBA" },
+			{ "ColorEnd", VfxParamType::Vec4, 0.0f, glm::vec4(1.0f, 0.2f, 0.0f, 0.0f), 0, false, 0.0f, 1.0f, 0.05f, "RGBA" }
 		};
 		m.SlangSource = R"(
     // [Module: InitializeParticle]
@@ -382,13 +382,13 @@ namespace World
 	{
 		VfxModule m;
 		m.Id = "mod.update.rotation_over_life";
-		m.Name = "平面旋转与角速度 (Rotation Over Life)";
-		m.Description = "控制粒子初始旋转朝向与随寿命演进的持续角速度 (rad/s)";
+		m.Name = "Rotation Over Life";
+		m.Description = "Angular velocity over lifetime (rad/s).";
 		m.Stage = VfxModuleStage::Update;
 		m.Enabled = true;
 		m.Parameters = {
-			{ "RotationSpeed", VfxParamType::Float, rotSpeed, {}, 0, false, -30.0f, 30.0f, 0.1f, "自转角速度 (rad/s)" },
-			{ "InitialRotation", VfxParamType::Float, initRot, {}, 0, false, -3.14159f, 3.14159f, 0.05f, "初始旋转角度 (rad)" }
+			{ "RotationSpeed", VfxParamType::Float, rotSpeed, {}, 0, false, -30.0f, 30.0f, 0.1f, "(rad/s)" },
+			{ "InitialRotation", VfxParamType::Float, initRot, {}, 0, false, -3.14159f, 3.14159f, 0.05f, "(rad)" }
 		};
 		m.SlangSource = R"(
     // [Module: Rotation Over Life]
@@ -401,14 +401,14 @@ namespace World
 	{
 		VfxModule m;
 		m.Id = "mod.update.vortex_tornado";
-		m.Name = "龙卷风涡流与热浮力 (Vortex Tornado)";
-		m.Description = "模拟真实龙卷风动力学：切向旋转、高度锥形扩张与向上强热升浮力";
+		m.Name = "Vortex Tornado";
+		m.Description = "Simulate tornado dynamics: tangential rotation, conical expansion, and strong upward thermal lift";
 		m.Stage = VfxModuleStage::Update;
 		m.Enabled = true;
 		m.Parameters = {
-			{ "VortexStrength", VfxParamType::Float, vortexStrength, {}, 0, false, -50.0f, 50.0f, 0.5f, "切向旋转角速度强度" },
-			{ "UpwardBuoyancy", VfxParamType::Float, upwardBuoyancy, {}, 0, false, 0.0f, 30.0f, 0.2f, "向上垂直热升浮力加速度" },
-			{ "ConeExpansion", VfxParamType::Float, coneExpansion, {}, 0, false, 0.0f, 5.0f, 0.05f, "随高度锥形扩张系数 (dr/dy)" }
+			{ "VortexStrength", VfxParamType::Float, vortexStrength, {}, 0, false, -50.0f, 50.0f, 0.5f, "Tangential angular velocity" },
+			{ "UpwardBuoyancy", VfxParamType::Float, upwardBuoyancy, {}, 0, false, 0.0f, 30.0f, 0.2f, "Upward thermal lift acceleration" },
+			{ "ConeExpansion", VfxParamType::Float, coneExpansion, {}, 0, false, 0.0f, 5.0f, 0.05f, "(dr/dy)" }
 		};
 		m.SlangSource = R"(
     // [Module: Vortex Tornado]
@@ -428,14 +428,14 @@ namespace World
 	{
 		VfxModule m;
 		m.Id = "mod.update.shockwave_expansion";
-		m.Name = "冲击波扩散衰减 (Shockwave Expansion)";
-		m.Description = "模拟地表冲击波光环从原点快速径向扩张扩散，并伴随缓出透明度衰减";
+		m.Name = "Shockwave Expansion";
+		m.Description = "Simulate a ground shockwave ring expanding radially with ease-out opacity decay";
 		m.Stage = VfxModuleStage::Update;
 		m.Enabled = true;
 		m.Parameters = {
-			{ "ExpansionSpeed", VfxParamType::Float, expansionSpeed, {}, 0, false, 0.1f, 30.0f, 0.2f, "冲击波尺寸扩张速率 (m/s)" },
-			{ "MaxRadius", VfxParamType::Float, maxRadius, {}, 0, false, 0.5f, 50.0f, 0.5f, "最大扩散外圈尺寸" },
-			{ "DissipationRate", VfxParamType::Float, dissipationRate, {}, 0, false, 0.0f, 10.0f, 0.1f, "透明度衰减消散速率" }
+			{ "ExpansionSpeed", VfxParamType::Float, expansionSpeed, {}, 0, false, 0.1f, 30.0f, 0.2f, "Shockwave expansion rate (m/s)" },
+			{ "MaxRadius", VfxParamType::Float, maxRadius, {}, 0, false, 0.5f, 50.0f, 0.5f, "Maximum outer ring size" },
+			{ "DissipationRate", VfxParamType::Float, dissipationRate, {}, 0, false, 0.0f, 10.0f, 0.1f, "Opacity decay rate" }
 		};
 		m.SlangSource = R"(
     // [Module: Shockwave Expansion]
@@ -450,15 +450,15 @@ namespace World
 	{
 		VfxModule m;
 		m.Id = "mod.render.flipbook";
-		m.Name = "序列帧动画驱动 (SubUV Flipbook)";
-		m.Description = "按时间或存活进度步进 UV 帧切片序号 (支持 4x4 火焰、烟雾爆破)";
+		m.Name = "SubUV Flipbook";
+		m.Description = "Flipbook UV animation over lifetime.";
 		m.Stage = VfxModuleStage::Render;
 		m.Enabled = true;
 		m.Parameters = {
-			{ "TilesX", VfxParamType::Float, static_cast<float>(tilesX), {}, 0, false, 1.0f, 16.0f, 1.0f, "横向切片列数" },
-			{ "TilesY", VfxParamType::Float, static_cast<float>(tilesY), {}, 0, false, 1.0f, 16.0f, 1.0f, "纵向切片行数" },
-			{ "FPS", VfxParamType::Float, fps, {}, 0, false, 1.0f, 60.0f, 1.0f, "帧率播放速度" },
-			{ "AnimationMode", VfxParamType::Float, loop ? 0.0f : 1.0f, {}, 0, false, 0.0f, 1.0f, 1.0f, "动画模式 (0=FPS循环, 1=随寿命单次归一化)" }
+			{ "TilesX", VfxParamType::Float, static_cast<float>(tilesX), {}, 0, false, 1.0f, 16.0f, 1.0f, "Sheet columns" },
+			{ "TilesY", VfxParamType::Float, static_cast<float>(tilesY), {}, 0, false, 1.0f, 16.0f, 1.0f, "Sheet rows" },
+			{ "FPS", VfxParamType::Float, fps, {}, 0, false, 1.0f, 60.0f, 1.0f, "Frame playback rate" },
+			{ "AnimationMode", VfxParamType::Float, loop ? 0.0f : 1.0f, {}, 0, false, 0.0f, 1.0f, 1.0f, "Animation mode (0 = looping FPS, 1 = normalized lifetime one-shot)" }
 		};
 		m.SlangSource = R"(
     // [Module: Flipbook]
@@ -470,14 +470,14 @@ namespace World
 	{
 		VfxModule m;
 		m.Id = "mod.render.sprite";
-		m.Name = "精灵渲染器 (Sprite Renderer)";
-		m.Description = "配置图元混合模式 (加法/半透)、自发光强度与面片朝向 (相机对齐/水平地面)";
+		m.Name = "Sprite Renderer";
+		m.Description = "Configure blend mode (additive/alpha), emissive intensity, and billboard orientation (camera/ground)";
 		m.Stage = VfxModuleStage::Render;
 		m.Enabled = true;
 		m.Parameters = {
-			{ "BlendMode", VfxParamType::Float, additive ? 1.0f : 0.0f, {}, 0, false, 0.0f, 1.0f, 1.0f, "混合模式 (0=半透 AlphaBlend, 1=加法 Additive)" },
-			{ "FacingMode", VfxParamType::Float, horizontal ? 1.0f : 0.0f, {}, 0, false, 0.0f, 1.0f, 1.0f, "面片朝向 (0=Billboard相机对齐, 1=Horizontal地面水平)" },
-			{ "EmissiveBoost", VfxParamType::Float, emissive, {}, 0, false, 0.1f, 20.0f, 0.1f, "HDR 自发光倍率 (促发辉光 Bloom)", true, "EmissiveBoost" }
+			{ "BlendMode", VfxParamType::Float, additive ? 1.0f : 0.0f, {}, 0, false, 0.0f, 1.0f, 1.0f, "Blend mode (0 = AlphaBlend, 1 = Additive)" },
+			{ "FacingMode", VfxParamType::Float, horizontal ? 1.0f : 0.0f, {}, 0, false, 0.0f, 1.0f, 1.0f, "Billboard orientation (0 = camera-aligned, 1 = horizontal)" },
+			{ "EmissiveBoost", VfxParamType::Float, emissive, {}, 0, false, 0.1f, 20.0f, 0.1f, "HDR", true, "EmissiveBoost" }
 		};
 		m.SlangSource = R"(
     // [Module: SpriteRenderer]
@@ -489,13 +489,13 @@ namespace World
 	{
 		VfxModule m;
 		m.Id = "mod.spawn.ring";
-		m.Name = "圆环发射 (Ring Spawn)";
-		m.Description = "在 3D 水平圆环边缘几何分布生成粒子 (法阵/护盾/光环/冰霜新星)";
+		m.Name = "Ring Spawn";
+		m.Description = "Spawn particles along a horizontal 3D ring (sigil/shield/ring/frost nova)";
 		m.Stage = VfxModuleStage::Spawn;
 		m.Enabled = true;
 		m.Parameters = {
-			{ "RingRadius", VfxParamType::Float, radius, {}, 0, false, 0.1f, 20.0f, 0.1f, "圆环生成半径 (m)" },
-			{ "InitialSpeed", VfxParamType::Float, initialSpeed, {}, 0, false, 0.0f, 50.0f, 0.2f, "垂直发射速率 (m/s)" }
+			{ "RingRadius", VfxParamType::Float, radius, {}, 0, false, 0.1f, 20.0f, 0.1f, "Ring spawn radius (m)" },
+			{ "InitialSpeed", VfxParamType::Float, initialSpeed, {}, 0, false, 0.0f, 50.0f, 0.2f, "Vertical emission speed (m/s)" }
 		};
 		m.SlangSource = R"(
     float u = Hash1D(particleId * 11u + 3u);
@@ -511,15 +511,15 @@ namespace World
 	{
 		VfxModule m;
 		m.Id = "mod.spawn.beam";
-		m.Name = "等离子电弧光束 (Plasma Lightning Beam)";
-		m.Description = "在起点与终点间沿轴线连续生成贯通等离子光束与高压折线电弧 (激光束/特斯拉电弧)";
+		m.Name = "Plasma Lightning Beam";
+		m.Description = "Generate a continuous plasma beam and high-voltage arcing between two points (laser/Tesla arc)";
 		m.Stage = VfxModuleStage::Spawn;
 		m.Enabled = true;
 		m.Parameters = {
-			{ "BeamStart", VfxParamType::Vec3, 0.0f, glm::vec4(start, 0.0f), 0, false, -50.0f, 50.0f, 0.1f, "光束发射起点 (Start)" },
-			{ "BeamEnd", VfxParamType::Vec3, 0.0f, glm::vec4(end, 0.0f), 0, false, -50.0f, 50.0f, 0.1f, "光束击中终点 (Target)" },
-			{ "JitterStrength", VfxParamType::Float, jitterStrength, {}, 0, false, 0.0f, 5.0f, 0.05f, "闪电电弧曲折抖动幅度 (m)" },
-			{ "JitterFreq", VfxParamType::Float, jitterFreq, {}, 0, false, 1.0f, 100.0f, 1.0f, "电弧折线频率" }
+			{ "BeamStart", VfxParamType::Vec3, 0.0f, glm::vec4(start, 0.0f), 0, false, -50.0f, 50.0f, 0.1f, "(Start)" },
+			{ "BeamEnd", VfxParamType::Vec3, 0.0f, glm::vec4(end, 0.0f), 0, false, -50.0f, 50.0f, 0.1f, "(Target)" },
+			{ "JitterStrength", VfxParamType::Float, jitterStrength, {}, 0, false, 0.0f, 5.0f, 0.05f, "Arc jitter amplitude (m)" },
+			{ "JitterFreq", VfxParamType::Float, jitterFreq, {}, 0, false, 1.0f, 100.0f, 1.0f, "Arc polyline frequency" }
 		};
 		m.SlangSource = R"(
     float t = Hash1D(particleId * 17u + 5u);
@@ -546,13 +546,13 @@ namespace World
 	{
 		VfxModule m;
 		m.Id = "mod.update.scale_over_life";
-		m.Name = "尺寸随寿命缩放 (Scale Over Life)";
-		m.Description = "基于归一化存活进度 (0~1) 控制粒子尺寸膨胀扩散或缩小消亡";
+		m.Name = "Scale Over Life";
+		m.Description = "Scale particle size over normalized lifetime (0-1) to expand or shrink";
 		m.Stage = VfxModuleStage::Update;
 		m.Enabled = true;
 		m.Parameters = {
-			{ "StartScale", VfxParamType::Float, startScale, {}, 0, false, 0.0f, 20.0f, 0.05f, "初始尺寸乘子" },
-			{ "EndScale", VfxParamType::Float, endScale, {}, 0, false, 0.0f, 20.0f, 0.05f, "消亡前终止尺寸乘子" }
+			{ "StartScale", VfxParamType::Float, startScale, {}, 0, false, 0.0f, 20.0f, 0.05f, "Initial size multiplier" },
+			{ "EndScale", VfxParamType::Float, endScale, {}, 0, false, 0.0f, 20.0f, 0.05f, "Final size multiplier" }
 		};
 		m.SlangSource = R"(
     // [Module: Scale Over Life]
@@ -566,13 +566,13 @@ namespace World
 	{
 		VfxModule m;
 		m.Id = "mod.update.color_over_life";
-		m.Name = "色彩淡入淡出 (Color Over Life)";
-		m.Description = "基于粒子存活进度进行色彩与透明度渐变过渡";
+		m.Name = "Color Over Life";
+		m.Description = "Gradient color and opacity over particle lifetime";
 		m.Stage = VfxModuleStage::Update;
 		m.Enabled = true;
 		m.Parameters = {
-			{ "ColorStart", VfxParamType::Vec4, 1.0f, colorStart, 0, false, 0.0f, 1.0f, 0.01f, "初始出生颜色 (RGBA)" },
-			{ "ColorEnd", VfxParamType::Vec4, 1.0f, colorEnd, 0, false, 0.0f, 1.0f, 0.01f, "终止消亡颜色 (RGBA)" }
+			{ "ColorStart", VfxParamType::Vec4, 1.0f, colorStart, 0, false, 0.0f, 1.0f, 0.01f, "(RGBA)" },
+			{ "ColorEnd", VfxParamType::Vec4, 1.0f, colorEnd, 0, false, 0.0f, 1.0f, 0.01f, "(RGBA)" }
 		};
 		m.SlangSource = R"(
     // [Module: Color Over Life]
@@ -586,14 +586,14 @@ namespace World
 	{
 		VfxModule m;
 		m.Id = "mod.update.orbit";
-		m.Name = "中心轴轨道公转 (Orbit Around Center)";
-		m.Description = "围绕指定空间中心点与旋转轴进行稳定圆周轨道旋转运动 (护盾/光环/符文)";
+		m.Name = "Orbit Around Center";
+		m.Description = "Orbit steadily around a center point and axis (shield/ring/rune)";
 		m.Stage = VfxModuleStage::Update;
 		m.Enabled = true;
 		m.Parameters = {
-			{ "OrbitSpeed", VfxParamType::Float, speed, {}, 0, false, -30.0f, 30.0f, 0.2f, "轨道公转切向角速率" },
-			{ "OrbitAxis", VfxParamType::Vec3, 1.0f, glm::vec4(axis, 0.0f), 0, false, -1.0f, 1.0f, 0.1f, "公转旋转主轴" },
-			{ "OrbitCenter", VfxParamType::Vec3, 1.0f, glm::vec4(center, 0.0f), 0, false, -50.0f, 50.0f, 0.5f, "空间轨道几何中心点" }
+			{ "OrbitSpeed", VfxParamType::Float, speed, {}, 0, false, -30.0f, 30.0f, 0.2f, "Orbital tangential angular rate" },
+			{ "OrbitAxis", VfxParamType::Vec3, 1.0f, glm::vec4(axis, 0.0f), 0, false, -1.0f, 1.0f, 0.1f, "Orbital rotation axis" },
+			{ "OrbitCenter", VfxParamType::Vec3, 1.0f, glm::vec4(center, 0.0f), 0, false, -50.0f, 50.0f, 0.5f, "Orbital geometric center" }
 		};
 		m.SlangSource = R"(
     // [Module: Orbit Around Center]
@@ -612,13 +612,13 @@ namespace World
 	{
 		VfxModule m;
 		m.Id = "mod.update.jitter";
-		m.Name = "高频抖动电弧 (Jitter / Electric Arc)";
-		m.Description = "高频空间位移扰动，模拟雷电折线、电弧颤动与能量颤抖";
+		m.Name = "Jitter / Electric Arc";
+		m.Description = "High-frequency spatial jitter for lightning arcs and energy flicker";
 		m.Stage = VfxModuleStage::Update;
 		m.Enabled = true;
 		m.Parameters = {
-			{ "JitterStrength", VfxParamType::Float, jitterStrength, {}, 0, false, 0.0f, 10.0f, 0.1f, "抖动偏移幅度" },
-			{ "JitterSpeed", VfxParamType::Float, jitterSpeed, {}, 0, false, 1.0f, 100.0f, 1.0f, "抖动高频振荡速率" }
+			{ "JitterStrength", VfxParamType::Float, jitterStrength, {}, 0, false, 0.0f, 10.0f, 0.1f, "Jitter amplitude" },
+			{ "JitterSpeed", VfxParamType::Float, jitterSpeed, {}, 0, false, 1.0f, 100.0f, 1.0f, "Jitter frequency" }
 		};
 		m.SlangSource = R"(
     // [Module: Jitter / Electric Arc]
@@ -654,7 +654,7 @@ namespace World
 			CreateFlipbookModule(),
 			CreateSolveVelocityModule(),
 			CreateSpriteRendererModule(),
-			CreateCustomSlangModule("自定义模拟代码块 (Custom Slang Block)")
+			CreateCustomSlangModule("(Custom Slang Block)")
 		};
 	}
 

@@ -361,7 +361,7 @@ namespace World::Asset::WModelIO
 			{
 				error = "unsupported .wmodel version " + std::to_string(version)
 					+ " (this build reads version " + std::to_string(kFormatVersion)
-					+ "); please re-import the source asset (请重新导入)";
+					+ "); please re-import the source asset ";
 				return false;
 			}
 
@@ -984,7 +984,7 @@ namespace World::Asset::WModelIO
 			{
 				error = "unsupported .wmodel version " + std::to_string(version)
 					+ " (this build reads version " + std::to_string(kFormatVersion)
-					+ "); please re-import the source asset (请重新导入)";
+					+ "); please re-import the source asset ";
 				return false;
 			}
 			for (int index = 0; index < 3 + 8; ++index)

@@ -167,7 +167,7 @@ namespace
 		fs::path resolved = "unchanged";
 		std::string message;
 		CHECK(!ResolveScriptDiskPath(logical, resolved, &message));
-		CHECK(message.find("包内不可编辑") != std::string::npos);
+		CHECK(message.find("Read-only in package") != std::string::npos);
 		CHECK(resolved == fs::path("unchanged"));
 
 		context.Vfs().Unmount(mountId);

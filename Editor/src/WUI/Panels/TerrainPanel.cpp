@@ -54,7 +54,7 @@ namespace World
 			m_Terrain->GetLayer(3).Tiling = glm::vec2(10.0f, 10.0f);
 		}
 		m_Dirty = false;
-		m_StatusFeedback = "已初始化 " + std::to_string(width) + "x" + std::to_string(height) + " landscape base.";
+		m_StatusFeedback = "Initialized " + std::to_string(width) + "x" + std::to_string(height) + " landscape base.";
 	}
 
 	bool TerrainPanel::LoadTerrain(const std::string& path)
@@ -66,10 +66,10 @@ namespace World
 		{
 			m_LoadedPath = path;
 			m_Dirty = false;
-			m_StatusFeedback = "成功载入地貌资产: " + path;
+			m_StatusFeedback = "Loaded terrain asset: " + path;
 			return true;
 		}
-		m_StatusFeedback = "载入地貌失败: " + path;
+		m_StatusFeedback = "Failed to load terrain: " + path;
 		return false;
 	}
 
@@ -82,10 +82,10 @@ namespace World
 		{
 			m_LoadedPath = path;
 			m_Dirty = false;
-			m_StatusFeedback = "成功保存地貌资产: " + path;
+			m_StatusFeedback = "Saved terrain asset: " + path;
 			return true;
 		}
-		m_StatusFeedback = "保存地貌失败: " + path;
+		m_StatusFeedback = "Failed to save terrain: " + path;
 		return false;
 	}
 
@@ -168,7 +168,7 @@ namespace World
 		if (m_BoundEntity.HasComponent<TagComponent>())
 			entityTag = StringPool::Get().NameOf(m_BoundEntity.GetComponent<TagComponent>().Tag);
 		char tagBuf[128] = {};
-		std::snprintf(tagBuf, sizeof(tagBuf), "绑定实体: [%s]  规格: %ux%u (%.0fm x %.0fm)",
+		std::snprintf(tagBuf, sizeof(tagBuf), ": [%s] : %ux%u (%.0fm x %.0fm)",
 			entityTag.c_str(), m_Terrain->GetWidth(), m_Terrain->GetHeight(),
 			m_Terrain->GetWorldWidth(), m_Terrain->GetWorldHeight());
 		Wui::Label(ctx, { startX, curY }, tagBuf, theme.TextMuted, theme.FontSizeSmall);
@@ -177,12 +177,12 @@ namespace World
 		if (host.IsReadOnlyMode())
 		{
 			Wui::Label(ctx, { startX, curY + 2.0f },
-				"Play / Simulate 进行中：地貌雕刻已锁定（停止后继续编辑）",
+				"Play / Simulate :",
 				theme.Warning, theme.FontSizeBody);
 			return;
 		}
 
-		const std::vector<std::string> tabs = { "雕刻", "混绘", "管理" };
+		const std::vector<std::string> tabs = { "Sculpt", "Paint", "Manage" };
 		if (Wui::TabBar(ctx, Wui::HashId("terrain.tabs"), { startX, curY, contentW, 28.0f }, tabs, m_ActiveTabIdx, theme))
 		{
 			m_ActiveTab = static_cast<TerrainToolTab>(m_ActiveTabIdx);
@@ -213,16 +213,16 @@ namespace World
 	{
 		const float pad = theme.PadSmall;
 
-		Wui::Label(ctx, { startX, currentY + 2.0f }, "✦ 快速创建 3D 地貌 (Create Landscape)", theme.Accent, theme.FontSizeBody);
+		Wui::Label(ctx, { startX, currentY + 2.0f }, "✦ 3D (Create Landscape)", theme.Accent, theme.FontSizeBody);
 		currentY += 26.0f;
 
-		Wui::Label(ctx, { startX, currentY }, "当前场景尚未添加地貌。请选择关卡规格以一键生成：", theme.TextMuted, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, currentY }, "The scene has no terrain. Choose a level size to create one:", theme.TextMuted, theme.FontSizeSmall);
 		currentY += 22.0f;
 
 		const struct PresetSpec { int64_t res; const char* label; } presets[3] = {
-			{ 127, "127x127\n小型局部" },
-			{ 255, "255x255\n标准关卡(推荐)" },
-			{ 511, "511x511\n宏大开放世界" }
+			{ 127, "127x127\nSmall Area" },
+			{ 255, "255x255\nStandard Level (Recommended)" },
+			{ 511, "511x511\nLarge Open World" }
 		};
 		const float presetW = (contentWidth - 2.0f * pad) / 3.0f;
 		const float presetH = 34.0f;
@@ -246,7 +246,7 @@ namespace World
 		auto createTheme = theme;
 		createTheme.ButtonBg = theme.ActiveBg;
 		createTheme.Border = theme.Accent;
-		if (Wui::Button(ctx, Wui::HashId("terrain.wizard.create"), createBtnRect, "✦ 创建地貌实体并开始编辑 (Create Landscape)", createTheme))
+		if (Wui::Button(ctx, Wui::HashId("terrain.wizard.create"), createBtnRect, "✦ (Create Landscape)", createTheme))
 		{
 			Ref<Scene> scene = host.GetActiveScene();
 			if (scene)
@@ -275,7 +275,7 @@ namespace World
 						std::filesystem::create_directories(World::Paths::AssetRoot() / "terrains", ec);
 						SaveTerrain((World::Paths::AssetRoot() / "terrains/default.wterrain").generic_string());
 					}
-					m_StatusFeedback = "已成功创建 3D 地貌实体。";
+					m_StatusFeedback = "Created the 3D terrain entity.";
 				}
 			}
 		}
@@ -286,14 +286,14 @@ namespace World
 	{
 		const float rowH = theme.RowHeight;
 
-		Wui::Label(ctx, { startX, currentY + 4.0f }, "雕刻工具 (Sculpt Tools)", theme.Accent, theme.FontSizeBody);
+		Wui::Label(ctx, { startX, currentY + 4.0f }, "(Sculpt Tools)", theme.Accent, theme.FontSizeBody);
 		currentY += rowH;
 
 		const struct ModeCard { TerrainSculptMode mode; const char* label; const char* tip; } sculptModes[4] = {
-			{ TerrainSculptMode::Raise,   "✦ 抬升/下凹", "抬升地貌高程 [按住 Shift 自动反转为下凹]" },
-			{ TerrainSculptMode::Smooth,  "〰 柔和平滑", "平滑陡峭落差与粗糙尖角，使山脊自然过渡" },
-			{ TerrainSculptMode::Flatten, "▬ 平台平整", "将地貌高程推至设定的基准高度水平面" },
-			{ TerrainSculptMode::Erode,   "≈ 自然侵蚀", "模拟雨水冲刷侵蚀沟壑与风化地貌" }
+			{ TerrainSculptMode::Raise,   "✦ Raise/Lower", "Raise terrain height [hold Shift to invert]" },
+			{ TerrainSculptMode::Smooth,  "~ Smooth", "Smooth steep drops and sharp peaks for natural ridges" },
+			{ TerrainSculptMode::Flatten, "▬ Flatten", "Flatten terrain to the specified base height" },
+			{ TerrainSculptMode::Erode,   "≈ Erosion", "Simulate rain erosion gullies and weathering" }
 		};
 		const float colW = (contentWidth - theme.PadSmall) * 0.5f;
 		const float cardH = 26.0f;
@@ -321,27 +321,27 @@ namespace World
 		}
 		currentY += 2.0f * (cardH + 4.0f) + 8.0f;
 
-		Wui::Label(ctx, { startX, currentY + 3.0f }, "半径 (m):", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, currentY + 3.0f }, "Radius (m):", theme.Text, theme.FontSizeSmall);
 		Wui::DragFloat(ctx, Wui::HashId("terrain.brush.radius"), { startX + 70.0f, currentY, contentWidth - 70.0f, 22.0f }, m_BrushRadius, 0.5f, 0.5f, 150.0f, theme);
 		currentY += 28.0f;
 
-		Wui::Label(ctx, { startX, currentY + 3.0f }, "强度 (%):", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, currentY + 3.0f }, "Strength (%):", theme.Text, theme.FontSizeSmall);
 		Wui::DragFloat(ctx, Wui::HashId("terrain.brush.strength"), { startX + 70.0f, currentY, contentWidth - 70.0f, 22.0f }, m_BrushStrength, 0.01f, 0.01f, 1.0f, theme);
 		currentY += 28.0f;
 
-		Wui::Label(ctx, { startX, currentY + 3.0f }, "衰减 (%):", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, currentY + 3.0f }, "Falloff (%):", theme.Text, theme.FontSizeSmall);
 		Wui::DragFloat(ctx, Wui::HashId("terrain.brush.falloff_factor"), { startX + 70.0f, currentY, contentWidth - 70.0f, 22.0f }, m_BrushFalloffFactor, 0.02f, 0.0f, 1.0f, theme);
 		currentY += 28.0f;
 
 		if (m_SculptMode == TerrainSculptMode::Flatten)
 		{
-			Wui::Label(ctx, { startX, currentY + 3.0f }, "目标高度 (Target Y m):", theme.Text, theme.FontSizeSmall);
+			Wui::Label(ctx, { startX, currentY + 3.0f }, "(Target Y m):", theme.Text, theme.FontSizeSmall);
 			Wui::DragFloat(ctx, Wui::HashId("terrain.target.height"), { startX + 130.0f, currentY, contentWidth - 130.0f, 22.0f }, m_TargetHeight, 0.5f, -100.0f, 1000.0f, theme);
 			currentY += 28.0f;
 		}
 
 		currentY += 4.0f;
-		Wui::Label(ctx, { startX, currentY }, "操作指南: 视口左键拖拽雕刻 | Shift 反转 | [ / ] 调半径 | Shift+[ / ] 调强度", theme.TextMuted, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, currentY }, "Shift | [ / Shift+[ /", theme.TextMuted, theme.FontSizeSmall);
 		currentY += 22.0f;
 	}
 
@@ -349,18 +349,18 @@ namespace World
 	{
 		const float rowH = theme.RowHeight;
 
-		Wui::Label(ctx, { startX, currentY + 4.0f }, "材质图层混绘 (Surface Material Splatmap)", theme.Accent, theme.FontSizeBody);
+		Wui::Label(ctx, { startX, currentY + 4.0f }, "(Surface Material Splatmap)", theme.Accent, theme.FontSizeBody);
 		currentY += rowH;
 
 		const float halfBtnW = (contentWidth - theme.PadSmall) * 0.5f;
 		const float btnH = 22.0f;
-		if (Wui::Button(ctx, Wui::HashId("terrain.layer.add"), { startX, currentY, halfBtnW, btnH }, "+ 添加图层", theme))
+		if (Wui::Button(ctx, Wui::HashId("terrain.layer.add"), { startX, currentY, halfBtnW, btnH }, "+ Add Layer", theme))
 		{
 			if (m_Terrain)
 			{
 				TerrainLayer newLayer;
 				const uint32_t newIdx = m_Terrain->GetLayerCount();
-				newLayer.Name = "图层 " + std::to_string(newIdx);
+				newLayer.Name = "Layer " + std::to_string(newIdx);
 				newLayer.Roughness = 0.85f;
 				newLayer.Tiling = glm::vec2(16.0f, 16.0f);
 				newLayer.AlbedoTexture.Path = StringPool::Get().InternPath("textures/terrain/grass_albedo.png");
@@ -368,13 +368,13 @@ namespace World
 				m_Terrain->AddLayer(newLayer);
 				m_ActivePaintLayer = newIdx;
 				m_CachedPaintLayer = -1;
-				m_StatusFeedback = "已新增地貌材质图层: " + newLayer.Name;
+				m_StatusFeedback = "Added terrain material layer: " + newLayer.Name;
 				host.MarkDocumentDirty();
 			}
 		}
-		Wui::Tooltip(ctx, { startX, currentY, halfBtnW, btnH }, "在地貌中新增一个材质图层，支持配置独立的纹理与平铺参数");
+		Wui::Tooltip(ctx, { startX, currentY, halfBtnW, btnH }, "Add a terrain material layer with independent texture and tiling parameters");
 
-		if (Wui::Button(ctx, Wui::HashId("terrain.layer.remove"), { startX + halfBtnW + theme.PadSmall, currentY, halfBtnW, btnH }, "- 移除图层", theme))
+		if (Wui::Button(ctx, Wui::HashId("terrain.layer.remove"), { startX + halfBtnW + theme.PadSmall, currentY, halfBtnW, btnH }, "- Remove Layer", theme))
 		{
 			if (m_Terrain && m_Terrain->GetLayerCount() > 1)
 			{
@@ -383,11 +383,11 @@ namespace World
 				if (m_ActivePaintLayer >= m_Terrain->GetLayerCount())
 					m_ActivePaintLayer = m_Terrain->GetLayerCount() - 1;
 				m_CachedPaintLayer = -1;
-				m_StatusFeedback = "已移除图层 " + std::to_string(toRemove);
+				m_StatusFeedback = "Removed layer " + std::to_string(toRemove);
 				host.MarkDocumentDirty();
 			}
 		}
-		Wui::Tooltip(ctx, { startX + halfBtnW + theme.PadSmall, currentY, halfBtnW, btnH }, "移除当前选中的材质图层 (至少保留 1 个图层)");
+		Wui::Tooltip(ctx, { startX + halfBtnW + theme.PadSmall, currentY, halfBtnW, btnH }, "Remove the selected material layer (at least 1 layer is required)");
 		currentY += btnH + 6.0f;
 
 		const uint32_t layerCount = m_Terrain ? m_Terrain->GetLayerCount() : 4;
@@ -429,7 +429,7 @@ namespace World
 		const int totalGridRows = static_cast<int>((layerCount + 1) / 2);
 		currentY += static_cast<float>(totalGridRows) * (itemH + 3.0f) + 4.0f;
 
-		Wui::Label(ctx, { startX, currentY + 3.0f }, "图层预设:", theme.TextMuted, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, currentY + 3.0f }, "Layer preset:", theme.TextMuted, theme.FontSizeSmall);
 		const float presetFieldW = contentWidth - 65.0f;
 		const Wui::WuiRect presetRect { startX + 65.0f, currentY, presetFieldW, 22.0f };
 
@@ -442,14 +442,14 @@ namespace World
 			glm::vec2 Tiling;
 		};
 		static const TerrainPresetItem kTerrainPresets[] = {
-			{ "套用材质模板库 (Select Preset)...", "", "", "", 0.0f, { 10.0f, 10.0f } },
-			{ "Alpine Grass (高山草甸) [16x16, 0.85]", "Alpine Grass", "textures/terrain/grass_albedo.png", "textures/terrain/grass_normal.png", 0.85f, { 16.0f, 16.0f } },
-			{ "Forest Dirt (林地黑土) [14x14, 0.90]", "Forest Dirt", "textures/terrain/dirt_albedo.png", "textures/terrain/dirt_normal.png", 0.90f, { 14.0f, 14.0f } },
-			{ "Mountain Rock (花岗岩壁) [10x10, 0.65]", "Mountain Rock", "textures/terrain/rock_albedo.png", "textures/terrain/rock_normal.png", 0.65f, { 10.0f, 10.0f } },
-			{ "Riverbed Sand (河滩细沙) [18x18, 0.92]", "Riverbed Sand", "textures/terrain/sand_albedo.png", "textures/terrain/sand_normal.png", 0.92f, { 18.0f, 18.0f } },
-			{ "Snow Field (积雪冰原) [12x12, 0.50]", "Snow Field", "textures/terrain/grass_albedo.png", "textures/terrain/grass_normal.png", 0.50f, { 12.0f, 12.0f } },
-			{ "Wetland Mud (泥泞湿地) [15x15, 0.95]", "Wetland Mud", "textures/terrain/dirt_albedo.png", "textures/terrain/dirt_normal.png", 0.95f, { 15.0f, 15.0f } },
-			{ "Gravel Pebble (碎石砾岩) [12x12, 0.70]", "Gravel Pebble", "textures/terrain/rock_albedo.png", "textures/terrain/rock_normal.png", 0.70f, { 12.0f, 12.0f } }
+			{ "(Select Preset)...", "", "", "", 0.0f, { 10.0f, 10.0f } },
+			{ "Alpine Grass  [16x16, 0.85]", "Alpine Grass", "textures/terrain/grass_albedo.png", "textures/terrain/grass_normal.png", 0.85f, { 16.0f, 16.0f } },
+			{ "Forest Dirt  [14x14, 0.90]", "Forest Dirt", "textures/terrain/dirt_albedo.png", "textures/terrain/dirt_normal.png", 0.90f, { 14.0f, 14.0f } },
+			{ "Mountain Rock  [10x10, 0.65]", "Mountain Rock", "textures/terrain/rock_albedo.png", "textures/terrain/rock_normal.png", 0.65f, { 10.0f, 10.0f } },
+			{ "Riverbed Sand  [18x18, 0.92]", "Riverbed Sand", "textures/terrain/sand_albedo.png", "textures/terrain/sand_normal.png", 0.92f, { 18.0f, 18.0f } },
+			{ "Snow Field  [12x12, 0.50]", "Snow Field", "textures/terrain/grass_albedo.png", "textures/terrain/grass_normal.png", 0.50f, { 12.0f, 12.0f } },
+			{ "Wetland Mud  [15x15, 0.95]", "Wetland Mud", "textures/terrain/dirt_albedo.png", "textures/terrain/dirt_normal.png", 0.95f, { 15.0f, 15.0f } },
+			{ "Gravel Pebble  [12x12, 0.70]", "Gravel Pebble", "textures/terrain/rock_albedo.png", "textures/terrain/rock_normal.png", 0.70f, { 12.0f, 12.0f } }
 		};
 		std::vector<std::string> presetLabels;
 		for (const auto& p : kTerrainPresets)
@@ -468,7 +468,7 @@ namespace World
 				layer.Roughness = p.Roughness;
 				layer.Tiling = p.Tiling;
 				m_CachedPaintLayer = -1;
-				m_StatusFeedback = "已将图层 " + std::to_string(m_ActivePaintLayer) + " 套用预设: " + p.Name;
+				m_StatusFeedback = "Applied preset to layer " + std::to_string(m_ActivePaintLayer) + " preset: " + p.Name;
 				host.MarkDocumentDirty();
 			}
 		}
@@ -485,10 +485,10 @@ namespace World
 				m_CachedPaintLayer = static_cast<int>(m_ActivePaintLayer);
 			}
 
-			Wui::Label(ctx, { startX, currentY + 4.0f }, "图层材质检视器 (Layer Inspector)", theme.Accent, theme.FontSizeSmall);
+			Wui::Label(ctx, { startX, currentY + 4.0f }, "(Layer Inspector)", theme.Accent, theme.FontSizeSmall);
 			currentY += 24.0f;
 
-			Wui::Label(ctx, { startX, currentY + 4.0f }, "名称:", theme.TextMuted, theme.FontSizeSmall);
+			Wui::Label(ctx, { startX, currentY + 4.0f }, "Name:", theme.TextMuted, theme.FontSizeSmall);
 			if (Wui::TextField(ctx, Wui::HashId("terrain.layer.name"), { startX + 55.0f, currentY, contentWidth - 55.0f, 22.0f }, m_EditLayerName, theme))
 			{
 				layer.Name = m_EditLayerName;
@@ -513,10 +513,10 @@ namespace World
 				Wui::HighlightOutline(ctx, albThumbRect, theme.Border, 3.0f, 1.0f);
 				Wui::Label(ctx, { albThumbRect.X + thumbSize * 0.5f - 4.0f, albThumbRect.Y + (thumbSize - 14.0f) * 0.5f }, "+", theme.TextDisabled, 12.0f);
 			}
-			Wui::Tooltip(ctx, albThumbRect, m_EditLayerAlbedo.empty() || m_EditLayerAlbedo == "(none)" ? "选择 Albedo 贴图" : (m_EditLayerAlbedo + " (点击浏览)"));
+			Wui::Tooltip(ctx, albThumbRect, m_EditLayerAlbedo.empty() || m_EditLayerAlbedo == "(none)" ? "Albedo" : (m_EditLayerAlbedo + " "));
 			if (ctx.IsClicked(albThumbRect))
 			{
-				host.OpenAssetPicker("选择地貌 Albedo 贴图", AssetCategory::Texture, [this, &layer, &host](const std::string& picked) {
+				host.OpenAssetPicker("Albedo", AssetCategory::Texture, [this, &layer, &host](const std::string& picked) {
 					const auto& texPaths = Editor::AssetCatalog::PathsFor(EditorAssetKind::TextureSource);
 					layer.AlbedoTexture.Path = picked.empty() ? PathId() : StringPool::Get().InternPath(picked);
 					m_EditLayerAlbedo = picked;
@@ -531,7 +531,7 @@ namespace World
 							m_EditLayerNormal = pairedNorm;
 						}
 					}
-					m_StatusFeedback = "已选择地貌 Albedo: " + picked;
+					m_StatusFeedback = "Albedo:" + picked;
 					host.MarkDocumentDirty();
 				});
 			}
@@ -576,7 +576,7 @@ namespace World
 						m_EditLayerNormal = pairedNorm;
 					}
 				}
-				m_StatusFeedback = "已选择地貌 Albedo: " + picked;
+				m_StatusFeedback = "Albedo:" + picked;
 				host.MarkDocumentDirty();
 			}
 			currentY += 26.0f;
@@ -596,13 +596,13 @@ namespace World
 				Wui::HighlightOutline(ctx, normThumbRect, theme.Border, 3.0f, 1.0f);
 				Wui::Label(ctx, { normThumbRect.X + thumbSize * 0.5f - 4.0f, normThumbRect.Y + (thumbSize - 14.0f) * 0.5f }, "+", theme.TextDisabled, 12.0f);
 			}
-			Wui::Tooltip(ctx, normThumbRect, m_EditLayerNormal.empty() || m_EditLayerNormal == "(none)" ? "选择 Normal 贴图" : (m_EditLayerNormal + " (点击浏览)"));
+			Wui::Tooltip(ctx, normThumbRect, m_EditLayerNormal.empty() || m_EditLayerNormal == "(none)" ? "Normal" : (m_EditLayerNormal + " "));
 			if (ctx.IsClicked(normThumbRect))
 			{
-				host.OpenAssetPicker("选择地貌 Normal 贴图", AssetCategory::Texture, [this, &layer, &host](const std::string& picked) {
+				host.OpenAssetPicker("Normal", AssetCategory::Texture, [this, &layer, &host](const std::string& picked) {
 					layer.NormalTexture.Path = picked.empty() ? PathId() : StringPool::Get().InternPath(picked);
 					m_EditLayerNormal = picked;
-					m_StatusFeedback = "已选择地貌 Normal: " + picked;
+					m_StatusFeedback = "Normal:" + picked;
 				host.MarkDocumentDirty();
 				});
 			}
@@ -635,13 +635,13 @@ namespace World
 				const std::string picked = (curNormIdx <= 0) ? "" : normOptions[curNormIdx];
 				layer.NormalTexture.Path = picked.empty() ? PathId() : StringPool::Get().InternPath(picked);
 				m_EditLayerNormal = picked;
-				m_StatusFeedback = "已选择地貌 Normal: " + picked;
+				m_StatusFeedback = "Normal:" + picked;
 				host.MarkDocumentDirty();
 			}
 			currentY += 26.0f;
 
 			const float halfW = (contentWidth - 65.0f - theme.PadSmall) * 0.5f;
-			Wui::Label(ctx, { startX, currentY + 4.0f }, "粗糙/平铺:", theme.TextMuted, theme.FontSizeSmall);
+			Wui::Label(ctx, { startX, currentY + 4.0f }, "Roughness / Tiling:", theme.TextMuted, theme.FontSizeSmall);
 			if (Wui::DragFloat(ctx, Wui::HashId("terrain.layer.roughness"), { startX + 65.0f, currentY, halfW, 22.0f }, layer.Roughness, 0.05f, 0.0f, 1.0f, theme))
 			{
 				host.MarkDocumentDirty();
@@ -654,7 +654,7 @@ namespace World
 			currentY += 28.0f;
 
 			const float actBtnW = (contentWidth - 65.0f - theme.PadSmall) * 0.5f;
-			if (Wui::Button(ctx, Wui::HashId("terrain.layer.fill_all"), { startX + 65.0f, currentY, actBtnW, 22.0f }, "全图填充此层", theme))
+			if (Wui::Button(ctx, Wui::HashId("terrain.layer.fill_all"), { startX + 65.0f, currentY, actBtnW, 22.0f }, "Fill the Entire Map with This Layer", theme))
 			{
 				if (m_Terrain)
 				{
@@ -673,35 +673,35 @@ namespace World
 							m_Terrain->SetSplatWeights(x, z, wVec);
 						}
 					}
-					m_StatusFeedback = "已将当前图层 [" + layer.Name + "] 满铺全图。";
+					m_StatusFeedback = "Filled the current layer [" + layer.Name + "] across the entire map.";
 					host.MarkDocumentDirty();
 				}
 			}
-			Wui::Tooltip(ctx, { startX + 65.0f, currentY, actBtnW, 22.0f }, "将当前选中的材质图层权重设为 100% 满铺整个地貌表面");
+			Wui::Tooltip(ctx, { startX + 65.0f, currentY, actBtnW, 22.0f }, "Set the selected material layer to 100% across the whole terrain");
 
-			if (Wui::Button(ctx, Wui::HashId("terrain.layer.reset_def"), { startX + 65.0f + actBtnW + theme.PadSmall, currentY, actBtnW, 22.0f }, "重置默认参数", theme))
+			if (Wui::Button(ctx, Wui::HashId("terrain.layer.reset_def"), { startX + 65.0f + actBtnW + theme.PadSmall, currentY, actBtnW, 22.0f }, "Reset Defaults", theme))
 			{
 				layer.Roughness = (m_ActivePaintLayer == 2 ? 0.65f : 0.85f);
 				layer.Tiling = (m_ActivePaintLayer == 2 ? glm::vec2(10.0f) : glm::vec2(16.0f));
-				m_StatusFeedback = "已恢复图层默认平铺与粗糙度参数。";
+				m_StatusFeedback = "Restored the layer default tiling and roughness.";
 				host.MarkDocumentDirty();
 			}
 			currentY += 28.0f;
 		}
 
-		Wui::Label(ctx, { startX, currentY + 3.0f }, "半径 (m):", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, currentY + 3.0f }, "Radius (m):", theme.Text, theme.FontSizeSmall);
 		Wui::DragFloat(ctx, Wui::HashId("terrain.paint.radius"), { startX + 70.0f, currentY, contentWidth - 70.0f, 22.0f }, m_BrushRadius, 0.5f, 0.5f, 150.0f, theme);
 		currentY += 28.0f;
 
-		Wui::Label(ctx, { startX, currentY + 3.0f }, "强度 (%):", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, currentY + 3.0f }, "Strength (%):", theme.Text, theme.FontSizeSmall);
 		Wui::DragFloat(ctx, Wui::HashId("terrain.paint.strength"), { startX + 70.0f, currentY, contentWidth - 70.0f, 22.0f }, m_BrushStrength, 0.01f, 0.01f, 1.0f, theme);
 		currentY += 28.0f;
 
-		Wui::Label(ctx, { startX, currentY + 3.0f }, "衰减 (%):", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, currentY + 3.0f }, "Falloff (%):", theme.Text, theme.FontSizeSmall);
 		Wui::DragFloat(ctx, Wui::HashId("terrain.paint.falloff_factor"), { startX + 70.0f, currentY, contentWidth - 70.0f, 22.0f }, m_BrushFalloffFactor, 0.02f, 0.0f, 1.0f, theme);
 		currentY += 32.0f;
 
-		Wui::Label(ctx, { startX, currentY }, "混绘技巧: 视口左键拖拽涂抹材质 | 按住 Shift 拖拽平滑擦除图层权重", theme.TextMuted, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, currentY }, "Shift", theme.TextMuted, theme.FontSizeSmall);
 		currentY += 20.0f;
 	}
 
@@ -710,7 +710,7 @@ namespace World
 		const float rowH = theme.RowHeight;
 		const float halfW = (contentWidth - theme.PadSmall) * 0.5f;
 
-		Wui::Label(ctx, { startX, currentY + 4.0f }, "地貌管理与统计 (Landscape Management)", theme.Accent, theme.FontSizeBody);
+		Wui::Label(ctx, { startX, currentY + 4.0f }, "(Landscape Management)", theme.Accent, theme.FontSizeBody);
 		currentY += rowH;
 
 		if (m_Terrain)
@@ -722,7 +722,7 @@ namespace World
 			const float wh = m_Terrain->GetWorldHeight();
 			const uint32_t cx = m_Terrain->GetChunkCountX(64);
 			const uint32_t cz = m_Terrain->GetChunkCountZ(64);
-			std::snprintf(statsBuf, sizeof(statsBuf), "网格: %u x %u (%.0fm x %.0fm) | 分块: %u x %u (%u 块)",
+			std::snprintf(statsBuf, sizeof(statsBuf), ": %u x %u (%.0fm x %.0fm) |",
 				w, h, ww, wh, cx, cz, cx * cz);
 			Wui::Label(ctx, { startX, currentY }, statsBuf, theme.Text, theme.FontSizeSmall);
 			currentY += 24.0f;
@@ -731,14 +731,14 @@ namespace World
 		if (m_BoundEntity.IsValid() && m_BoundEntity.HasComponent<TerrainComponent>())
 		{
 			auto& comp = m_BoundEntity.GetComponent<TerrainComponent>();
-			Wui::Label(ctx, { startX, currentY + 3.0f }, "CDLOD 距离比:", theme.Text, theme.FontSizeSmall);
+			Wui::Label(ctx, { startX, currentY + 3.0f }, "CDLOD :", theme.Text, theme.FontSizeSmall);
 			if (Wui::DragFloat(ctx, Wui::HashId("terrain.settings.lod_ratio"), { startX + 130.0f, currentY, contentWidth - 130.0f, 22.0f }, comp.LodDistanceRatio, 0.1f, 0.5f, 10.0f, theme))
 			{
 				host.MarkDocumentDirty();
 			}
 			currentY += 28.0f;
 
-			Wui::Label(ctx, { startX, currentY + 3.0f }, "高度倍率 (Scale):", theme.Text, theme.FontSizeSmall);
+			Wui::Label(ctx, { startX, currentY + 3.0f }, "(Scale):", theme.Text, theme.FontSizeSmall);
 			if (Wui::DragFloat(ctx, Wui::HashId("terrain.settings.hscale"), { startX + 130.0f, currentY, contentWidth - 130.0f, 22.0f }, comp.HeightScale, 0.5f, 0.1f, 500.0f, theme))
 			{
 				if (m_Terrain) m_Terrain->SetHeightScale(comp.HeightScale);
@@ -747,7 +747,7 @@ namespace World
 			currentY += 32.0f;
 		}
 
-		if (Wui::Button(ctx, Wui::HashId("terrain.gen.mountains"), { startX, currentY, halfW, 28.0f }, "✦ 生成起伏山峦", theme))
+		if (Wui::Button(ctx, Wui::HashId("terrain.gen.mountains"), { startX, currentY, halfW, 28.0f }, "✦ Generate Mountains", theme))
 		{
 			if (m_Terrain)
 			{
@@ -764,11 +764,11 @@ namespace World
 					}
 				}
 				m_Terrain->MarkDirty(0.0f, 0.0f, m_Terrain->GetWorldWidth(), m_Terrain->GetWorldHeight());
-				m_StatusFeedback = "已程序化生成自然山峦地貌。";
+				m_StatusFeedback = "Generated procedural mountain terrain.";
 			}
 		}
 
-		if (Wui::Button(ctx, Wui::HashId("terrain.reset.flat"), { startX + halfW + theme.PadSmall, currentY, halfW, 28.0f }, "↺ 重置为平坦", theme))
+		if (Wui::Button(ctx, Wui::HashId("terrain.reset.flat"), { startX + halfW + theme.PadSmall, currentY, halfW, 28.0f }, "↺ Reset to Flat", theme))
 		{
 			if (m_Terrain)
 			{
@@ -782,12 +782,12 @@ namespace World
 					}
 				}
 				m_Terrain->MarkDirty(0.0f, 0.0f, m_Terrain->GetWorldWidth(), m_Terrain->GetWorldHeight());
-				m_StatusFeedback = "已重置为平坦地形。";
+				m_StatusFeedback = "Reset to flat terrain.";
 			}
 		}
 		currentY += 34.0f;
 
-		if (Wui::Button(ctx, Wui::HashId("terrain.save.asset"), { startX, currentY, contentWidth, 28.0f }, "保存到 default.wterrain 资产", theme))
+		if (Wui::Button(ctx, Wui::HashId("terrain.save.asset"), { startX, currentY, contentWidth, 28.0f }, "default.wterrain", theme))
 		{
 			{
 				std::error_code ec;

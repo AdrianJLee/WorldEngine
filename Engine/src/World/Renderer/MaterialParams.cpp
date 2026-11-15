@@ -299,17 +299,17 @@ namespace World
 				const size_t keywordColumn = m_Pos + 1;
 				const std::string keyword = ReadIdentifier();
 				if (keyword.empty())
-					return Fail(keywordColumn, "缺少注解指令(应为 'param')");
+					return Fail(keywordColumn, "Missing annotation directive (expected 'param')");
 				if (keyword != "param")
-					return Fail(keywordColumn, "未知注解指令 '" + keyword + "'(只支持 'param')");
+					return Fail(keywordColumn, "Unknown annotation directive '" + keyword + "' (expected 'param')");
 
 				SkipSpaces();
 				const size_t typeColumn = m_Pos + 1;
 				const std::string typeName = ReadIdentifier();
 				if (!ParseParamTypeName(typeName, &m_Decl.Type))
 				{
-					return Fail(typeColumn, "未知参数类型 '" + typeName
-						+ "'(可用:Float/Vec2/Vec3/Vec4/Color/Int/Bool/Texture2D)");
+					return Fail(typeColumn, "Unknown parameter type '" + typeName
+						+ "' (valid: Float/Vec2/Vec3/Vec4/Color/Int/Bool/Texture2D)");
 				}
 
 				SkipSpaces();
@@ -317,19 +317,19 @@ namespace World
 				m_Decl.Name = ReadIdentifier();
 				m_NameColumn = nameColumn;
 				if (m_Decl.Name.empty())
-					return Fail(nameColumn, "缺少参数名");
+					return Fail(nameColumn, "Missing parameter name");
 				if (!IsUsableParamName(m_Decl.Name))
 				{
 					if (!IsValidIdentifier(m_Decl.Name))
-						return Fail(nameColumn, "参数名 '" + m_Decl.Name + "' 不是合法的 HLSL 标识符");
-					return Fail(nameColumn, "参数名 '" + m_Decl.Name
-						+ "' 与引擎模板/uniform 保留名冲突(u_ 前缀与模板标识符不可用)");
+						return Fail(nameColumn, "Parameter name '" + m_Decl.Name + "' is not a valid HLSL identifier");
+					return Fail(nameColumn, "Parameter name '" + m_Decl.Name
+						+ "' conflicts with a reserved engine template/uniform name (u_ prefix and template identifiers are reserved)");
 				}
 
 				SkipSpaces();
 				const size_t equalColumn = m_Pos + 1;
 				if (m_Pos >= m_Text.size() || m_Text[m_Pos] != '=')
-					return Fail(equalColumn, "缺少默认值(需要 '= <默认值>')");
+					return Fail(equalColumn, "Missing default value (requires '= <default>')");
 				++m_Pos;
 				SkipSpaces();
 				const size_t defaultColumn = m_Pos + 1;
@@ -337,19 +337,19 @@ namespace World
 				std::string defaultText = Trim(m_Text.substr(m_Pos, defaultEnd - m_Pos));
 				m_Pos = defaultEnd;
 				if (defaultText.empty())
-					return Fail(equalColumn, "缺少默认值(需要 '= <默认值>')");
+					return Fail(equalColumn, "Missing default value (requires '= <default>')");
 				if (defaultText.front() == '"')
 				{
 					std::string unquoted;
 					if (!Unquote(defaultText, &unquoted))
-						return Fail(defaultColumn, "默认值的引号没有闭合");
+						return Fail(defaultColumn, "Unclosed quote in default value");
 					defaultText = unquoted;
 				}
 
 				std::string normalized;
 				std::string reason;
 				if (!NormalizeParamValue(m_Decl.Type, defaultText, &normalized, &reason))
-					return Fail(defaultColumn, "默认值 '" + defaultText + "' 不合法:" + reason);
+					return Fail(defaultColumn, "Default value '" + defaultText + "' is invalid:" + reason);
 				m_Decl.Default = normalized;
 
 				if (!ParseOptions())
@@ -469,20 +469,20 @@ namespace World
 					{
 						const size_t close = m_Text.find(']', m_Pos);
 						if (close == std::string::npos)
-							return Fail(optionColumn, "范围缺少 ']'");
+							return Fail(optionColumn, "Range missing ']'");
 						const std::string body = m_Text.substr(m_Pos + 1, close - m_Pos - 1);
 						m_Pos = close + 1;
 						if (m_HasRange)
-							return Fail(optionColumn, "范围 [min,max] 重复");
+							return Fail(optionColumn, "Duplicate [min,max] range");
 						if (m_Decl.Type != ParamType::Float && m_Decl.Type != ParamType::Int)
-							return Fail(optionColumn, "范围 [min,max] 只适用于 Float/Int");
+							return Fail(optionColumn, "Range [min,max] only valid for Float/Int");
 						const std::vector<std::string> parts = SplitCommaList(body);
 						double min = 0.0;
 						double max = 0.0;
 						if (parts.size() != 2 || !ParseNumber(parts[0], &min) || !ParseNumber(parts[1], &max))
-							return Fail(optionColumn, "范围需要 '[min,max]' 两个数字");
+							return Fail(optionColumn, "Range requires '[min,max]' with two numbers");
 						if (min > max)
-							return Fail(optionColumn, "范围下界 " + parts[0] + " 大于上界 " + parts[1]);
+							return Fail(optionColumn, "Range lower bound " + parts[0] + " exceeds upper bound " + parts[1]);
 						m_Decl.Min = static_cast<float>(min);
 						m_Decl.Max = static_cast<float>(max);
 						m_HasRange = true;
@@ -494,24 +494,24 @@ namespace World
 					else if (m_Text.compare(m_Pos, 6, "group(") == 0) field = "group";
 					else if (m_Text.compare(m_Pos, 6, "label(") == 0) field = "label";
 					else if (m_Text.compare(m_Pos, 4, "doc(") == 0) field = "doc";
-					else return Fail(optionColumn, "无法识别的注解内容 '" + Trim(m_Text.substr(m_Pos)) + "'");
+					else return Fail(optionColumn, "Unrecognized annotation content '" + Trim(m_Text.substr(m_Pos)) + "'");
 
 					m_Pos += field.size() + 1;
 					const size_t valueColumn = m_Pos + 1;
 					if (m_Pos >= m_Text.size() || m_Text[m_Pos] != '"')
-						return Fail(valueColumn, field + " 需要双引号字符串");
+						return Fail(valueColumn, field + " requires a quoted string");
 					const size_t close = FindStringEnd();
 					if (close == std::string::npos)
-						return Fail(valueColumn, field + " 的引号没有闭合");
+						return Fail(valueColumn, field + " has an unclosed quote");
 					std::string value;
 					if (!Unquote(m_Text.substr(m_Pos, close - m_Pos + 1), &value))
-						return Fail(valueColumn, field + " 的字符串不合法");
+						return Fail(valueColumn, field + " has an invalid string");
 					m_Pos = close + 1;
 					if (m_Pos >= m_Text.size() || m_Text[m_Pos] != ')')
-						return Fail(m_Pos + 1, field + " 缺少右括号 ')'");
+						return Fail(m_Pos + 1, field + " is missing closing ')'");
 					++m_Pos;
 					if (m_SeenFields.count(field) != 0)
-						return Fail(optionColumn, "字段 " + field + "(...) 重复");
+						return Fail(optionColumn, "Field " + field + "(...) is duplicated");
 					m_SeenFields.insert(field);
 					if (field == "unit") m_Decl.Unit = value;
 					else if (field == "group") m_Decl.Group = value;
@@ -532,7 +532,7 @@ namespace World
 						return true;
 					if (value < m_Decl.Min || value > m_Decl.Max)
 					{
-						return Fail(defaultColumn, "默认值 " + FormatFloat(value) + " 超出范围 ["
+						return Fail(defaultColumn, "Default value " + FormatFloat(value) + " is out of range ["
 							+ FormatFloat(m_Decl.Min) + ", " + FormatFloat(m_Decl.Max) + "]");
 					}
 				}
@@ -543,7 +543,7 @@ namespace World
 						return true;
 					if (static_cast<float>(value) < m_Decl.Min || static_cast<float>(value) > m_Decl.Max)
 					{
-						return Fail(defaultColumn, "默认值 " + std::to_string(value) + " 超出范围 ["
+						return Fail(defaultColumn, "Default value " + std::to_string(value) + " is out of range ["
 							+ FormatFloat(m_Decl.Min) + ", " + FormatFloat(m_Decl.Max) + "]");
 					}
 				}
@@ -595,7 +595,7 @@ namespace World
 			{
 				if (!ParseValue(out, 0))
 				{
-					if (error) *error = m_Error.empty() ? "反射 JSON 解析失败" : m_Error;
+					if (error) *error = m_Error.empty() ? "Reflection JSON parse failed" : m_Error;
 					return false;
 				}
 				SkipWhitespace();
@@ -617,7 +617,7 @@ namespace World
 
 			bool Fail(const char* reason)
 			{
-				m_Error = std::string("反射 JSON 解析失败(") + reason + ",偏移 "
+				m_Error = std::string("Reflection JSON parse failed (") + reason + ", offset "
 					+ std::to_string(m_Pos) + ")";
 				return false;
 			}
@@ -625,10 +625,10 @@ namespace World
 			bool ParseValue(JsonValue* out, int depth)
 			{
 				if (depth > 64)
-					return Fail("嵌套过深");
+					return Fail("nesting too deep");
 				SkipWhitespace();
 				if (m_Pos >= m_Text.size())
-					return Fail("意外结束");
+					return Fail("unexpected end");
 				const char ch = m_Text[m_Pos];
 				if (ch == '{')
 					return ParseObject(out, depth);
@@ -645,7 +645,7 @@ namespace World
 					const char* literal = value ? "true" : "false";
 					const size_t length = value ? 4u : 5u;
 					if (m_Text.compare(m_Pos, length, literal) != 0)
-						return Fail("布尔字面量");
+						return Fail("invalid boolean literal");
 					m_Pos += length;
 					out->ValueKind = JsonValue::Kind::Bool;
 					out->Boolean = value;
@@ -654,7 +654,7 @@ namespace World
 				if (ch == 'n')
 				{
 					if (m_Text.compare(m_Pos, 4, "null") != 0)
-						return Fail("null 字面量");
+						return Fail("null");
 					m_Pos += 4;
 					out->ValueKind = JsonValue::Kind::Null;
 					return true;
@@ -676,13 +676,13 @@ namespace World
 				{
 					SkipWhitespace();
 					if (m_Pos >= m_Text.size() || m_Text[m_Pos] != '"')
-						return Fail("对象的键");
+						return Fail("invalid object key");
 					std::string key;
 					if (!ParseString(&key))
 						return false;
 					SkipWhitespace();
 					if (m_Pos >= m_Text.size() || m_Text[m_Pos] != ':')
-						return Fail("对象的冒号");
+						return Fail("expected ':' in object");
 					++m_Pos;
 					JsonValue value;
 					if (!ParseValue(&value, depth + 1))
@@ -699,7 +699,7 @@ namespace World
 						++m_Pos;
 						return true;
 					}
-					return Fail("对象的分隔符");
+					return Fail("expected ',' or '}' in object");
 				}
 			}
 
@@ -730,7 +730,7 @@ namespace World
 						++m_Pos;
 						return true;
 					}
-					return Fail("数组的分隔符");
+					return Fail("expected ',' or ']' in array");
 				}
 			}
 
@@ -749,7 +749,7 @@ namespace World
 						continue;
 					}
 					if (m_Pos >= m_Text.size())
-						return Fail("转义序列");
+						return Fail("invalid escape sequence");
 					const char escape = m_Text[m_Pos++];
 					switch (escape)
 					{
@@ -764,7 +764,7 @@ namespace World
 						case 'u':
 						{
 							if (m_Pos + 4 > m_Text.size())
-								return Fail("\\u 转义");
+								return Fail("invalid \\u escape");
 							uint32_t code = 0;
 							for (int index = 0; index < 4; ++index)
 							{
@@ -773,7 +773,7 @@ namespace World
 								if (digit >= '0' && digit <= '9') code |= static_cast<uint32_t>(digit - '0');
 								else if (digit >= 'a' && digit <= 'f') code |= static_cast<uint32_t>(digit - 'a' + 10);
 								else if (digit >= 'A' && digit <= 'F') code |= static_cast<uint32_t>(digit - 'A' + 10);
-								else return Fail("\\u 十六进制");
+								else return Fail("invalid \\u hex digits");
 							}
 							m_Pos += 4;
 							if (code < 0x80)
@@ -792,10 +792,10 @@ namespace World
 							break;
 						}
 						default:
-							return Fail("未知转义");
+							return Fail("unknown escape");
 					}
 				}
-				return Fail("字符串没有结束引号");
+				return Fail("unterminated string");
 			}
 
 			bool ParseNumber(JsonValue* out)
@@ -811,12 +811,12 @@ namespace World
 					++m_Pos;
 				}
 				if (begin == m_Pos)
-					return Fail("数字");
+					return Fail("invalid number");
 				const std::string text = m_Text.substr(begin, m_Pos - begin);
 				char* end = nullptr;
 				const double value = std::strtod(text.c_str(), &end);
 				if (end == nullptr || *end != '\0')
-					return Fail("数字格式");
+					return Fail("invalid number format");
 				out->ValueKind = JsonValue::Kind::Number;
 				out->Number = value;
 				return true;
@@ -893,18 +893,18 @@ namespace World
 		{
 			if (!out)
 			{
-				if (error) *error = "SPIR-V 使用情况输出为空";
+				if (error) *error = "SPIR-V usage output is empty";
 				return false;
 			}
 			if (spirv.size() < 20 || (spirv.size() % 4) != 0)
 			{
-				if (error) *error = "SPIR-V 二进制长度不合法";
+				if (error) *error = "invalid SPIR-V binary length";
 				return false;
 			}
 			const uint32_t* words = reinterpret_cast<const uint32_t*>(spirv.data());
 			if (words[0] != 0x07230203u)
 			{
-				if (error) *error = "SPIR-V 魔数不匹配";
+				if (error) *error = "SPIR-V magic mismatch";
 				return false;
 			}
 			const size_t wordCount = spirv.size() / 4;
@@ -916,7 +916,7 @@ namespace World
 				const uint32_t length = instruction >> 16;
 				if (length == 0 || index + length > wordCount)
 				{
-					if (error) *error = "SPIR-V 指令长度越界";
+					if (error) *error = "SPIR-V instruction length out of bounds";
 					return false;
 				}
 				const uint32_t* operands = words + index + 1;
@@ -1079,7 +1079,7 @@ namespace World
 			{
 				if (path.size() < 2 || path.back() != '"')
 				{
-					if (error) *error = "贴图路径的引号没有闭合";
+					if (error) *error = "unclosed quote in texture path";
 					return false;
 				}
 				path = path.substr(1, path.size() - 2);
@@ -1088,7 +1088,7 @@ namespace World
 			{
 				if (ch == '\n' || ch == '\r' || ch == '\t')
 				{
-					if (error) *error = "贴图路径不能包含换行/制表符";
+					if (error) *error = "texture path cannot contain newlines or tabs";
 					return false;
 				}
 			}
@@ -1100,7 +1100,7 @@ namespace World
 			bool value = false;
 			if (!ParseBoolText(trimmed, &value))
 			{
-				if (error) *error = "'" + trimmed + "' 不是 Bool(true/false)";
+				if (error) *error = "'" + trimmed + "' is not Bool(true/false)";
 				return false;
 			}
 			if (normalized) *normalized = value ? "true" : "false";
@@ -1111,7 +1111,7 @@ namespace World
 			int value = 0;
 			if (!ParseParamInt(trimmed, &value))
 			{
-				if (error) *error = "'" + trimmed + "' 不是整数";
+				if (error) *error = "'" + trimmed + "' is not an integer";
 				return false;
 			}
 			if (normalized) *normalized = std::to_string(value);
@@ -1122,7 +1122,7 @@ namespace World
 			float value = 0.0f;
 			if (!ParseParamFloat(trimmed, &value))
 			{
-				if (error) *error = "'" + trimmed + "' 不是数字";
+				if (error) *error = "'" + trimmed + "' is not a number";
 				return false;
 			}
 			if (normalized) *normalized = FormatFloat(value);
@@ -1135,8 +1135,8 @@ namespace World
 		{
 			if (error)
 			{
-				*error = "'" + trimmed + "' 不是 " + std::to_string(count) + " 个数字"
-					+ (type == ParamType::Color ? "(Color 允许 3 或 4 个)" : "");
+				*error = "'" + trimmed + "' is not " + std::to_string(count) + " numbers"
+					+ (type == ParamType::Color ? "(Color allows 3 or 4)" : "");
 			}
 			return false;
 		}
@@ -1232,7 +1232,7 @@ namespace World
 	{
 		if (!out)
 		{
-			if (error) *error = "输出表为空";
+			if (error) *error = "output table is empty";
 			return false;
 		}
 		out->clear();
@@ -1272,8 +1272,8 @@ namespace World
 				if (error)
 				{
 					*error = MakeError(lineNumber, annotation.NameColumn(),
-						"重复的参数名 '" + decl.Name + "'(第 " + std::to_string(previous->second)
-							+ " 行已经声明)");
+						"duplicate parameter name '" + decl.Name + "' (line " + std::to_string(previous->second)
+							+ " already declared)");
 				}
 				return false;
 			}
@@ -1290,7 +1290,7 @@ namespace World
 	{
 		if (!out)
 		{
-			if (error) *error = "输出布局为空";
+			if (error) *error = "output layout is empty";
 			return false;
 		}
 		*out = MaterialParamLayout {};
@@ -1303,7 +1303,7 @@ namespace World
 		const JsonValue* parameters = root.Find("parameters");
 		if (!parameters || parameters->ValueKind != JsonValue::Kind::Array)
 		{
-			if (error) *error = "反射 JSON 里没有 parameters[](不是 Slang 的 -reflection-json?)";
+			if (error) *error = "JSON parameters";
 			return false;
 		}
 
@@ -1342,7 +1342,7 @@ namespace World
 			if (!fields || fields->ValueKind != JsonValue::Kind::Array)
 			{
 				if (error)
-					*error = "参数块 " + std::string(ParamCbufferName()) + " 在反射 JSON 里没有成员表";
+					*error = "Parameter cbuffer " + std::string(ParamCbufferName()) + " missing from reflection JSON";
 				return false;
 			}
 
@@ -1457,7 +1457,7 @@ namespace World
 	{
 		if (!out)
 		{
-			if (error) *error = "输出布局为空";
+			if (error) *error = "output layout is empty";
 			return false;
 		}
 		const SurfaceCompileResult compiled = MaterialSurfaceCompiler::CompileSurfaceWithParams(
@@ -1471,22 +1471,22 @@ namespace World
 					messages.push_back(diagnostic.Message);
 			}
 			if (messages.empty())
-				messages.push_back("Slang 编译失败但没有诊断输出");
-			if (error) *error = "参数表编译失败: " + Join(messages);
+				messages.push_back("Slang");
+			if (error) *error = "Parameter table compilation failed: " + Join(messages);
 			return false;
 		}
 		const std::string reflectionPath = MaterialSurfaceCompiler::ReflectionPath(compiled.Artifact);
 		if (reflectionPath.empty())
 		{
 			if (error)
-				*error = "参数表编译产物缺少 Slang 反射 JSON(-reflection-json 输出),无法反射;"
-					"请重新编译该着色器";
+				*error = "Slang JSON,;"
+					"please recompile the shader";
 			return false;
 		}
 		std::string reflectionJson;
 		if (!ReadTextFile(fs::path(reflectionPath), reflectionJson))
 		{
-			if (error) *error = "读不到反射用的 Slang JSON: " + reflectionPath;
+			if (error) *error = "Slang JSON:" + reflectionPath;
 			return false;
 		}
 		MaterialParamLayout layout;
@@ -1518,14 +1518,14 @@ namespace World
 				if (error)
 				{
 					*error = IsValidIdentifier(decl.Name)
-						? "参数名 '" + decl.Name + "' 与引擎模板/uniform 保留名冲突"
-						: "参数名 '" + decl.Name + "' 不是合法的 HLSL 标识符";
+						? "Parameter name '" + decl.Name + "' /uniform"
+						: "Parameter name '" + decl.Name + "' HLSL";
 				}
 				return false;
 			}
 			if (!names.insert(decl.Name).second)
 			{
-				if (error) *error = "重复的参数名 '" + decl.Name + "'";
+				if (error) *error = "duplicate parameter name '" + decl.Name + "'";
 				return false;
 			}
 			std::string normalized;
@@ -1535,7 +1535,7 @@ namespace World
 				if (!NormalizeParamValue(decl.Type, decl.Default, &normalized, &reason))
 				{
 					if (error)
-						*error = "参数 '" + decl.Name + "' 的默认值 '" + decl.Default + "' 不合法:" + reason;
+						*error = "Parameter '" + decl.Name + "' default value '" + decl.Default + "' is invalid:" + reason;
 					return false;
 				}
 			}
@@ -1555,9 +1555,9 @@ namespace World
 			{
 				if (error)
 				{
-					*error = "参数 '" + field.Name + "' 在参数块 " + ParamCbufferName()
-						+ " 里被声明/使用,但注解里没有声明(请补 '//! param <类型> "
-						+ field.Name + " = <默认值>' 或删掉该成员)";
+					*error = "Parameter '" + field.Name + "' in parameter buffer " + ParamCbufferName()
+						+ " is declared but has no annotation declaration (add '//! param ... "
+						+ field.Name + " = <default>' or remove the member)";
 				}
 				return false;
 			}
@@ -1565,8 +1565,8 @@ namespace World
 			{
 				if (error)
 				{
-					*error = "参数 '" + field.Name + "' 注解声明为 " + ParamTypeName(decl->Type)
-						+ ",反射到的是 " + field.ReflectedType;
+					*error = "Parameter '" + field.Name + "' is annotated as " + ParamTypeName(decl->Type)
+						+ ", but reflects as " + field.ReflectedType;
 				}
 				return false;
 			}
@@ -1574,8 +1574,8 @@ namespace World
 			{
 				if (warnings)
 				{
-					warnings->push_back("参数 '" + field.Name
-						+ "' 声明了但着色器没有读它(声明未用;编辑器会显示该参数,运行期不参与着色)");
+					warnings->push_back("Parameter '" + field.Name
+						+ "' is declared but never read by the shader (unused; shown in the editor, ignored at runtime)");
 				}
 			}
 		}
@@ -1589,8 +1589,8 @@ namespace World
 			{
 				if (error)
 				{
-					*error = "贴图参数 '" + decl.Name + "' 超出上限:参数块最多 "
-						+ std::to_string(kMaxMaterialTextureSlots) + " 张贴图(t"
+					*error = "Texture parameter '" + decl.Name + "' exceeds the limit: at most "
+						+ std::to_string(kMaxMaterialTextureSlots) + " textures (t"
 						+ std::to_string(ParamTextureBaseBinding()) + "..t"
 						+ std::to_string(ParamTextureBaseBinding() + kMaxMaterialTextureSlots - 1) + ")";
 				}
@@ -1606,8 +1606,8 @@ namespace World
 			{
 				if (warnings)
 				{
-					warnings->push_back("贴图参数 '" + decl.Name
-						+ "' 声明了但着色器没有采样它(声明未用)");
+					warnings->push_back("Texture parameter '" + decl.Name
+						+ "' is declared but never sampled (unused)");
 				}
 				continue;
 			}
@@ -1615,9 +1615,9 @@ namespace World
 			{
 				if (error)
 				{
-					*error = "贴图参数 '" + decl.Name + "' 的绑定是 set " + std::to_string(slot->Binding)
-						+ ", 期望 set " + std::to_string(expectedBinding)
-						+ "(参数块按注解顺序分配 space2 的 t4、t5…)";
+					*error = "Texture parameter '" + decl.Name + "' is bound to set " + std::to_string(slot->Binding)
+						+ ", expected set " + std::to_string(expectedBinding)
+						+ " (cbuffer allocates space2 slots t4, t5... in annotation order)";
 				}
 				return false;
 			}
@@ -1629,9 +1629,9 @@ namespace World
 			{
 				if (error)
 				{
-					*error = "贴图 '" + slot.Name + "' 绑在 set " + std::to_string(slot.Set)
+					*error = "Texture '" + slot.Name + "' set" + std::to_string(slot.Set)
 						+ " binding " + std::to_string(slot.Binding)
-						+ ",但注解里没有声明为 Texture2D";
+						+ ", Texture2D";
 				}
 				return false;
 			}
@@ -1676,22 +1676,22 @@ namespace World
 		const std::vector<MaterialParamOverride>& overrides, const std::string& shaderPath)
 	{
 		std::vector<std::string> warnings;
-		const std::string shaderName = shaderPath.empty() ? std::string("<未指定 shader>") : shaderPath;
+		const std::string shaderName = shaderPath.empty() ? std::string("< shader>") : shaderPath;
 		for (const MaterialParamOverride& entry : overrides)
 		{
 			const MaterialParamDecl* decl = FindParamDecl(table, entry.Name);
 			if (!decl)
 			{
-				warnings.push_back("参数 '" + entry.Name + "' 在 shader '" + shaderName
-					+ "' 里没有声明(值保留在文件里,运行期忽略)");
+				warnings.push_back("Parameter '" + entry.Name + "' shader '" + shaderName
+					+ "' is not declared (value kept in the file, ignored at runtime)");
 				continue;
 			}
 			std::string normalized;
 			std::string reason;
 			if (!NormalizeParamValue(decl->Type, entry.Value, &normalized, &reason))
 			{
-				warnings.push_back("参数 '" + entry.Name + "' 的值 '" + entry.Value + "' 与声明的 "
-					+ ParamTypeName(decl->Type) + " 不符(" + reason + ");运行期用 shader 默认 '"
+				warnings.push_back("Parameter '" + entry.Name + "' value '" + entry.Value + "' does not match declared "
+					+ ParamTypeName(decl->Type) + " mismatch (" + reason + "); shader '"
 					+ decl->Default + "'");
 			}
 		}
@@ -1730,7 +1730,7 @@ namespace World
 	{
 		if (!out)
 		{
-			if (error) *error = "输出缓冲为空";
+			if (error) *error = "output buffer is empty";
 			return false;
 		}
 		if (error) error->clear();
@@ -1741,7 +1741,7 @@ namespace World
 			const MaterialParamDecl* decl = FindParamDecl(table, field.Name);
 			if (!decl)
 			{
-				if (error) *error = "参数块里的 '" + field.Name + "' 没有注解声明,无法打包";
+				if (error) *error = "Parameter cbuffer member '" + field.Name + "' has no annotation declaration and cannot be packed";
 				return false;
 			}
 			const MaterialParamOverride* override = nullptr;
@@ -1760,8 +1760,8 @@ namespace World
 			{
 				if (error)
 				{
-					*error = "参数 '" + field.Name + "' 的值 '" + text + "' 与 " + ParamTypeName(decl->Type)
-						+ " 不符: " + reason;
+					*error = "Parameter '" + field.Name + "' value '" + text + "' does not match " + ParamTypeName(decl->Type)
+						+ " mismatch: " + reason;
 				}
 				return false;
 			}
@@ -1769,9 +1769,9 @@ namespace World
 			{
 				if (error)
 				{
-					*error = "参数 '" + field.Name + "' 的偏移 " + std::to_string(field.Offset)
-						+ " + 大小 " + std::to_string(field.Size) + " 超出参数块 "
-						+ std::to_string(out->size()) + " 字节";
+					*error = "Parameter '" + field.Name + "' offset " + std::to_string(field.Offset)
+						+ " + size " + std::to_string(field.Size) + " exceeds parameter buffer "
+						+ std::to_string(out->size()) + " bytes";
 				}
 				return false;
 			}
@@ -1797,7 +1797,7 @@ namespace World
 				const int count = ComponentCount(decl->Type);
 				if (!ParseParamFloatComponents(normalized, decl->Type, components, count))
 				{
-					if (error) *error = "参数 '" + field.Name + "' 的向量分量解析失败";
+					if (error) *error = "Parameter '" + field.Name + "' vector component parse failed";
 					return false;
 				}
 				for (int index = 0; index < count; ++index)

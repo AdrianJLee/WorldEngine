@@ -33,7 +33,7 @@ namespace World
 		~FoliagePanel() override = default;
 
 		const char* Id() const override { return "foliage_editor"; }
-		const char* Title() const override { return "3D 植被与散布 (Foliage & Scatter)"; }
+		const char* Title() const override { return "3D (Foliage & Scatter)"; }
 
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
 		bool OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt) override;

@@ -42,7 +42,7 @@ namespace World
 				if (!Wui::LocalizationFilesChanged())
 					return;
 				Wui::ReloadLocalization();
-				WLD_CORE_INFO("[i18n] 语言包已变化,热重载完成(语言 {0};generation {1})",
+				WLD_CORE_INFO("[i18n] Language pack changed; hot reload complete (language {0}; generation {1})",
 					language, Wui::LocalizationGeneration());
 			}
 

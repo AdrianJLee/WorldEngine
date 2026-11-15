@@ -43,7 +43,7 @@ namespace World
 	{
 		std::replace(m_LogicalPath.begin(), m_LogicalPath.end(), '\\', '/');
 		m_PanelId = "ruletile:" + m_LogicalPath;
-		m_PanelTitle = "规则瓦片: " + std::filesystem::path(m_LogicalPath).filename().string();
+		m_PanelTitle = "Rule Tile: " + std::filesystem::path(m_LogicalPath).filename().string();
 		InitSandbox();
 		Reload();
 	}
@@ -125,14 +125,14 @@ namespace World
 		{
 			m_RuleTile = std::make_shared<RuleTile>("CustomRuleTile", "assets/textures/characters/dungeon_atlas.watlas", 1);
 			m_RuleTile->AddRule(RuleTileRule {});
-			m_StatusFeedback = "无法读取规则文件，已创建默认规则模板: " + m_LogicalPath;
+			m_StatusFeedback = "Could not read the rule file; created a default rule template: " + m_LogicalPath;
 			if (message) *message = m_StatusFeedback;
 			return false;
 		}
 
 		EnsureAtlasLoaded();
 		m_Dirty = false;
-		m_StatusFeedback = "就绪: 已载入规则瓦片 " + m_RuleTile->GetName() + " (含 " + std::to_string(m_RuleTile->GetRules().size()) + " 条规则)";
+		m_StatusFeedback = "Ready: loaded rule tile " + m_RuleTile->GetName() + " (contains " + std::to_string(m_RuleTile->GetRules().size()) + " rules)";
 		if (message) *message = m_StatusFeedback;
 		return true;
 	}
@@ -141,7 +141,7 @@ namespace World
 	{
 		if (!m_RuleTile)
 		{
-			m_StatusFeedback = "无可用规则瓦片数据保存";
+			m_StatusFeedback = "No rule tile data to save";
 			if (message) *message = m_StatusFeedback;
 			return false;
 		}
@@ -149,13 +149,13 @@ namespace World
 		const auto phys = ResolvePhysicalPath();
 		if (!m_RuleTile->SaveToFile(phys.string()))
 		{
-			m_StatusFeedback = "规则瓦片保存失败: " + phys.string();
+			m_StatusFeedback = "Failed to save rule tile: " + phys.string();
 			if (message) *message = m_StatusFeedback;
 			return false;
 		}
 
 		m_Dirty = false;
-		m_StatusFeedback = "规则瓦片已保存: " + m_LogicalPath;
+		m_StatusFeedback = "Rule tile saved: " + m_LogicalPath;
 		if (message) *message = m_StatusFeedback;
 		return true;
 	}
@@ -170,7 +170,7 @@ namespace World
 			Reload();
 			if (!m_RuleTile)
 			{
-				Wui::Label(ctx, { rect.X + 16.0f, rect.Y + 16.0f }, "无法载入规则瓦片资产", theme.Danger, 14.0f);
+				Wui::Label(ctx, { rect.X + 16.0f, rect.Y + 16.0f }, "Could not load the rule tile asset", theme.Danger, 14.0f);
 				return;
 			}
 		}
@@ -186,18 +186,18 @@ namespace World
 		const float btnY = rect.Y + 6.0f;
 		const float btnH = 24.0f;
 
-		Wui::Label(ctx, { curX, btnY + 4.0f }, "规则瓦片工作台", theme.Text, theme.FontSizeBody);
+		Wui::Label(ctx, { curX, btnY + 4.0f }, "Rule Tile Workbench", theme.Text, theme.FontSizeBody);
 		curX += 110.0f;
 
 		std::string atlasName = m_RuleTile->GetAtlasPath();
-		if (atlasName.empty()) atlasName = "(未绑定图集)";
+		if (atlasName.empty()) atlasName = "(no atlas bound)";
 		else atlasName = std::filesystem::path(atlasName).filename().string();
 
-		Wui::Label(ctx, { curX, btnY + 4.0f }, "图集: " + atlasName, theme.TextMuted, 12.0f);
-		curX += ctx.MeasureTextWidth("图集: " + atlasName, 12.0f) + 8.0f;
+		Wui::Label(ctx, { curX, btnY + 4.0f }, "Atlas: " + atlasName, theme.TextMuted, 12.0f);
+		curX += ctx.MeasureTextWidth("Atlas: " + atlasName, 12.0f) + 8.0f;
 
 		const Wui::WuiRect btnPickAtlas { curX, btnY, 26.0f, btnH };
-		Wui::Tooltip(ctx, btnPickAtlas, "选择绑定的 .watlas 精灵图集");
+		Wui::Tooltip(ctx, btnPickAtlas, ".watlas");
 		if (Wui::Button(ctx, baseId++, btnPickAtlas, "...", theme))
 		{
 			host.OpenAssetPicker("Select Sprite Atlas", AssetCategory::Texture, [this](const std::string& path) {
@@ -211,13 +211,13 @@ namespace World
 		}
 		curX += 34.0f;
 
-		std::string defLabel = "默认切片: #" + std::to_string(m_RuleTile->GetDefaultTileId());
+		std::string defLabel = "Default slice: #" + std::to_string(m_RuleTile->GetDefaultTileId());
 		Wui::Label(ctx, { curX, btnY + 4.0f }, defLabel, theme.TextMuted, 12.0f);
 		curX += ctx.MeasureTextWidth(defLabel, 12.0f) + 6.0f;
 
 		const Wui::WuiRect btnSetDef { curX, btnY, 78.0f, btnH };
-		Wui::Tooltip(ctx, btnSetDef, "将当前右侧选中的切片设为默认切片");
-		if (Wui::Button(ctx, baseId++, btnSetDef, "设为当前", theme))
+		Wui::Tooltip(ctx, btnSetDef, "Set the slice selected on the right as the default");
+		if (Wui::Button(ctx, baseId++, btnSetDef, "Set as Current", theme))
 		{
 			m_RuleTile->SetDefaultTileId(static_cast<uint16_t>(m_SelectedTileId));
 			m_Dirty = true;
@@ -225,17 +225,17 @@ namespace World
 		curX += 86.0f;
 
 		const Wui::WuiRect btnTmpl { curX, btnY, 150.0f, btnH };
-		Wui::Tooltip(ctx, btnTmpl, "一键自动填充 47 瓦片全套拓扑连接规则 (以当前选定切片为基准)");
-		if (Wui::Button(ctx, baseId++, btnTmpl, "⚡ 生成 47 瓦片标准规则", theme))
+		Wui::Tooltip(ctx, btnTmpl, "Auto-fill the full 47-tile topology rule set based on the selected slice");
+		if (Wui::Button(ctx, baseId++, btnTmpl, "⚡ Generate 47-Tile Standard Rules", theme))
 		{
 			*m_RuleTile = RuleTile::CreateStandard47Template(m_RuleTile->GetName(), m_RuleTile->GetAtlasPath(), static_cast<uint16_t>(m_SelectedTileId));
 			m_Dirty = true;
-			m_StatusFeedback = "已生成标准 47 瓦片自动拼接规则模板";
+			m_StatusFeedback = "Generated the standard 47-tile auto-tiling rule template";
 		}
 		curX += 158.0f;
 
 		const Wui::WuiRect btnAddRule { curX, btnY, 82.0f, btnH };
-		if (Wui::Button(ctx, baseId++, btnAddRule, "+ 添加规则", theme))
+		if (Wui::Button(ctx, baseId++, btnAddRule, "+ Add Rule", theme))
 		{
 			RuleTileRule newRule {};
 			newRule.OutputTileId = static_cast<uint16_t>(m_SelectedTileId);
@@ -247,7 +247,7 @@ namespace World
 		const Wui::WuiRect btnSave { rect.X + rect.W - 84.0f, btnY, 72.0f, btnH };
 		auto saveTheme = theme;
 		if (m_Dirty) { saveTheme.ButtonBg = theme.ActiveBg; saveTheme.Border = theme.Accent; }
-		if (Wui::Button(ctx, baseId++, btnSave, "💾 保存", saveTheme))
+		if (Wui::Button(ctx, baseId++, btnSave, "💾 Save", saveTheme))
 		{
 			Save();
 		}
@@ -265,7 +265,7 @@ namespace World
 		const float totalRulesH = static_cast<float>(rules.size()) * (cardH + 8.0f) + 16.0f;
 
 		Wui::Label(ctx, { leftCol.X + 4.0f, leftCol.Y + 2.0f },
-			"规则列表 (共 " + std::to_string(rules.size()) + " 条，由上至下优先匹配):", theme.TextMuted, 12.0f);
+			"Rule list (" + std::to_string(rules.size()) + " rules, matched top to bottom):", theme.TextMuted, 12.0f);
 
 		const Wui::WuiRect rulesScrollRect { leftCol.X, leftCol.Y + 22.0f, leftCol.W, leftCol.H - 22.0f };
 		Wui::BeginScrollArea(ctx, rulesScrollRect, totalRulesH, m_RulesScroll, theme);
@@ -360,10 +360,10 @@ namespace World
 			}
 
 			const float infoX = mX + 3.0f * (cellSize + cellGap) + 14.0f;
-			Wui::Label(ctx, { infoX, card.Y + 8.0f }, "规则 #" + std::to_string(rIdx + 1) + ": 输出切片 #" + std::to_string(rule.OutputTileId), theme.Text, 12.0f);
+			Wui::Label(ctx, { infoX, card.Y + 8.0f }, "Rule #" + std::to_string(rIdx + 1) + ": output slice #" + std::to_string(rule.OutputTileId), theme.Text, 12.0f);
 
 			const Wui::WuiRect btnBindTile { infoX, card.Y + 30.0f, 110.0f, 22.0f };
-			if (Wui::Button(ctx, baseId++, btnBindTile, "赋当前选中切片", theme))
+			if (Wui::Button(ctx, baseId++, btnBindTile, "Assign Current Slice", theme))
 			{
 				rule.OutputTileId = static_cast<uint16_t>(m_SelectedTileId);
 				m_SelectedRuleIndex = static_cast<int>(rIdx);
@@ -384,7 +384,7 @@ namespace World
 			{
 				ruleToMoveDown = static_cast<int>(rIdx);
 			}
-			if (Wui::Button(ctx, baseId++, btnDel, "删除", theme))
+			if (Wui::Button(ctx, baseId++, btnDel, "Delete", theme))
 			{
 				ruleToDelete = static_cast<int>(rIdx);
 			}
@@ -422,7 +422,7 @@ namespace World
 		const Wui::WuiRect sandboxRect { rightCol.X, rightCol.Y + splitH + 8.0f, rightCol.W, rightCol.H - splitH - 8.0f };
 
 		Wui::Label(ctx, { paletteRect.X + 4.0f, paletteRect.Y + 2.0f },
-			"图集切片盘 (当前选中 #" + std::to_string(m_SelectedTileId) + "):", theme.TextMuted, 12.0f);
+			"Atlas slice palette (selected #" + std::to_string(m_SelectedTileId) + "):", theme.TextMuted, 12.0f);
 
 		const size_t tileCount = m_Atlas ? m_Atlas->GetSubTextureCount() : 0;
 		const float pGridPad = 4.0f;
@@ -467,7 +467,7 @@ namespace World
 					m_SelectedTileId = tId;
 				}
 
-				Wui::Tooltip(ctx, tRect, "切片 #" + std::to_string(tId));
+				Wui::Tooltip(ctx, tRect, "Slice #" + std::to_string(tId));
 			}
 			palY += pTileSize + pGridPad;
 		}
@@ -475,10 +475,10 @@ namespace World
 		Wui::EndScrollArea(ctx);
 
 		Wui::LineSegment(ctx, { sandboxRect.X, sandboxRect.Y - 4.0f }, { sandboxRect.X + sandboxRect.W, sandboxRect.Y - 4.0f }, theme.Border, 1.0f);
-		Wui::Label(ctx, { sandboxRect.X + 4.0f, sandboxRect.Y + 2.0f }, "自动拼接实时测试沙盒 (左键涂抹 / 右键清除):", theme.TextMuted, 12.0f);
+		Wui::Label(ctx, { sandboxRect.X + 4.0f, sandboxRect.Y + 2.0f }, "Auto-tiling live sandbox (left-click paint / right-click erase):", theme.TextMuted, 12.0f);
 
 		const Wui::WuiRect btnClearSand { sandboxRect.X + sandboxRect.W - 80.0f, sandboxRect.Y, 74.0f, 20.0f };
-		if (Wui::Button(ctx, baseId++, btnClearSand, "重置沙盒", theme))
+		if (Wui::Button(ctx, baseId++, btnClearSand, "Reset Sandbox", theme))
 		{
 			InitSandbox();
 		}

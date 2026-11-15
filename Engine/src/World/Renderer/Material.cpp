@@ -44,9 +44,9 @@ namespace World
 				if (!warning->empty())
 					warning->append("; ");
 				warning->append(name);
-				warning->append(" 超出范围 [")
+				warning->append(" is out of range [")
 					.append(std::to_string(min)).append(", ").append(std::to_string(max))
-					.append("],已夹紧为 ").append(std::to_string(clamped));
+					.append("], clamped to ").append(std::to_string(clamped));
 			}
 			value = clamped;
 		}
@@ -60,7 +60,7 @@ namespace World
 				if (warning)
 				{
 					if (!warning->empty()) warning->append("; ");
-					warning->append(field).append(" 需要 4 个数字,已用默认值");
+					warning->append(field).append(" requires 4 numbers; using the default");
 				}
 				return fallback;
 			}
@@ -73,7 +73,7 @@ namespace World
 					if (warning)
 					{
 						if (!warning->empty()) warning->append("; ");
-						warning->append(field).append(" 含非数字项,已用默认值");
+						warning->append(field).append(": contains non-numeric entries; using the default");
 					}
 					return fallback;
 				}
@@ -90,7 +90,7 @@ namespace World
 				if (warning)
 				{
 					if (!warning->empty()) warning->append("; ");
-					warning->append(field).append(" 需要 3 个数字,已用默认值");
+					warning->append(field).append(" requires 3 numbers; using the default");
 				}
 				return fallback;
 			}
@@ -103,7 +103,7 @@ namespace World
 					if (warning)
 					{
 						if (!warning->empty()) warning->append("; ");
-						warning->append(field).append(" 含非数字项,已用默认值");
+						warning->append(field).append(": contains non-numeric entries; using the default");
 					}
 					return fallback;
 				}
@@ -523,13 +523,13 @@ namespace World
 			}
 			catch (const YAML::Exception& exception)
 			{
-				result.Error = std::string("YAML 解析失败: ") + exception.what();
+				result.Error = std::string("YAML parse failed: ") + exception.what();
 				if (error) *error = result.Error;
 				return result;
 			}
 			if (!root || !root.IsMap())
 			{
-				result.Error = "材质文件为空或不是映射结构";
+				result.Error = "Material file is empty or is not a mapping";
 				if (error) *error = result.Error;
 				return result;
 			}
@@ -542,15 +542,15 @@ namespace World
 			}
 			catch (const YAML::Exception&)
 			{
-				result.Error = "FormatVersion 不是整数";
+				result.Error = "FormatVersion is not an integer";
 				if (error) *error = result.Error;
 				return result;
 			}
 			if (version != kFormatVersion)
 			{
-				result.Error = "不支持的材质格式版本 " + std::to_string(version)
-					+ "(本引擎只支持 " + std::to_string(kFormatVersion)
-					+ ";旧版本不再兼容,请重新导入或重建该材质)";
+				result.Error = "Unsupported material format version " + std::to_string(version)
+					+ "(this engine supports only " + std::to_string(kFormatVersion)
+					+ "; older versions are no longer compatible. Re-import or rebuild the material.)";
 				if (error) *error = result.Error;
 				return result;
 			}
@@ -565,13 +565,13 @@ namespace World
 				}
 				if (!root["AssetId"])
 				{
-					result.Error = "材质缺少 AssetId(资产稳定身份);请重新导入或在编辑器中重新保存该材质";
+					result.Error = "Material is missing AssetId (stable asset identity); re-import or re-save it in the editor";
 					if (error) *error = result.Error;
 					return result;
 				}
 				if (!ParseAssetId(root["AssetId"].as<std::string>(), &out.Identity))
 				{
-					result.Error = "AssetId 不是合法的十六进制身份: " + root["AssetId"].as<std::string>();
+					result.Error = "AssetId is not a valid hexadecimal identity: " + root["AssetId"].as<std::string>();
 					if (error) *error = result.Error;
 					return result;
 				}
@@ -585,7 +585,7 @@ namespace World
 					const YAML::Node params = root["Params"];
 					if (!params.IsMap())
 					{
-						result.Error = "Params 需要映射结构(参数名: 值)";
+						result.Error = "Params must be a mapping (parameter name: value)";
 						if (error) *error = result.Error;
 						return result;
 					}
@@ -595,7 +595,7 @@ namespace World
 						override.Name = entry.first.as<std::string>();
 						if (override.Name.empty())
 						{
-							result.Error = "Params 里有空参数名";
+							result.Error = "Params contains an empty parameter name";
 							if (error) *error = result.Error;
 							return result;
 						}
@@ -603,14 +603,14 @@ namespace World
 						{
 							if (existing.Name == override.Name)
 							{
-								result.Error = "Params 里参数 '" + override.Name + "' 重复";
+								result.Error = "Params parameter '" + override.Name + "' is duplicated";
 								if (error) *error = result.Error;
 								return result;
 							}
 						}
 						if (!ReadParamValueText(entry.second, &override.Value))
 						{
-							result.Error = "参数 '" + override.Name + "' 的值需要标量或序列(不支持嵌套结构)";
+							result.Error = "Parameter '" + override.Name + "' value must be a scalar or sequence (nested structures are not supported)";
 							if (error) *error = result.Error;
 							return result;
 						}
@@ -660,7 +660,7 @@ namespace World
 					else
 					{
 						if (!warning.empty()) warning.append("; ");
-						warning.append("BlendMode '").append(mode).append("' 未知,已用 Opaque");
+						warning.append("BlendMode '").append(mode).append("' is unknown; using Opaque");
 						out.Values.BlendMode = MaterialBlendMode::Opaque;
 					}
 					out.Overridden.Set(MaterialField::BlendMode);
@@ -673,7 +673,7 @@ namespace World
 			}
 			catch (const YAML::Exception& exception)
 			{
-				result.Error = std::string("字段类型错误: ") + exception.what();
+				result.Error = std::string("Field type error: ") + exception.what();
 				if (error) *error = result.Error;
 				return result;
 			}
@@ -729,7 +729,7 @@ namespace World
 			{
 				if (!result.Error.empty()) result.Error.append("; ");
 				result.Error.append("Parent '").append(document.ParentPath)
-					.append("' 未解析(纯文本解析只按引擎默认合并;要继承请用 MaterialLibrary::Load)");
+					.append("' was not parsed (plain-text parsing merges engine defaults only; use MaterialLibrary::Load for inheritance)");
 			}
 			if (error) *error = result.Error;
 			return result;
@@ -741,7 +741,7 @@ namespace World
 			WLD_CORE_ASSERT(document.Identity.IsValid(),
 				"MaterialIO::SerializeDocument requires an assigned AssetId");
 			std::ostringstream out;
-			out << "# WorldEngine 材质资产。颜色为 sRGB 空间取值。\n";
+			out << "# WorldEngine material asset. Colors are in sRGB space.\n";
 			out << "FormatVersion: " << kMaterialFormatVersion << "\n";
 			out << "AssetId: " << FormatAssetId(document.Identity) << "\n";
 			if (!document.ParentPath.empty())
@@ -866,7 +866,7 @@ namespace World
 		{
 			if (path.empty())
 			{
-				if (error) *error = "路径为空";
+				if (error) *error = "Path is empty";
 				return false;
 			}
 			std::error_code ec;
@@ -877,7 +877,7 @@ namespace World
 				std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
 				if (!file)
 				{
-					if (error) *error = "无法写入 " + temporary.string();
+					if (error) *error = "Cannot write " + temporary.string();
 					return false;
 				}
 				file << text;
@@ -891,7 +891,7 @@ namespace World
 			}
 			if (ec)
 			{
-				if (error) *error = "无法替换 " + target.string() + ": " + ec.message();
+				if (error) *error = "Cannot replace " + target.string() + ": " + ec.message();
 				return false;
 			}
 			return true;

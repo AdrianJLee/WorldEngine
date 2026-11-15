@@ -21,7 +21,7 @@ namespace World
 	{
 	public:
 		const char* Id() const override { return "sound_event_editor"; }
-		const char* Title() const override { return "声效事件工作台 (Sound Event Studio)"; }
+		const char* Title() const override { return "(Sound Event Studio)"; }
 
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
 		bool OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt) override;

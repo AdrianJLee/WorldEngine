@@ -568,8 +568,8 @@ std::string WidgetGalleryPanel::InteractionEvidenceJson() const{
 		out << "  \"steps\": \"" << JsonEscape(m_Run.Steps) << "\",\n";
 		out << "  \"note\": \"" << JsonEscape(m_Run.Note) << "\",\n";
 		out << "  \"mode\": \"play\",\n";
-		out << "  \"route\": \"WuiInputState(draw.RouteRealInput=true;与 WuiScriptedInput/ui.invoke "
-			"同一输入结构,不做测试专用分支)\",\n";
+		out << "\"route\": \"WuiInputState(draw.RouteRealInput=true; WuiScriptedInput/ui.invoke"
+			"same input structure, no test-only branch)\",\n";
 		out << "  \"run\": \"" << JsonEscape(m_Run.Id) << "\",\n";
 		out << "  \"window\": \"" << JsonEscape(m_Run.WindowKey) << "\",\n";
 		out << "  \"frames\": [" << m_Run.StartFrame << ", " << m_Run.EndFrame << "],\n";
@@ -628,8 +628,8 @@ std::string WidgetGalleryPanel::InteractionEvidenceJson() const{
 		out << "    \"clickCompleted\": " << (m_Run.ClickCompleted ? "true" : "false") << ",\n";
 		out << "    \"clickCompletedWitness\": \"WuiContext::IsClickCompleted(0, targetRect)\",\n";
 		out << "    \"releaseFrame\": " << m_Run.ReleaseFrame << ",\n";
-		out << "    \"limitation\": \"showcase 丢弃 Button 的返回值(Engine 侧 ShowButton 未接);"
-			"字面返回值需要 Engine 改动,超出本单边界 —— 这里记的是同帧判据求值 + 引擎的点击完成口径\"\n";
+		out << "\"limitation\": \"showcase Button ;"
+			"Engine , —— + \"\n";
 		out << "  },\n";
 		out << "  \"keyboard\": {\"focusReached\": " << (m_Run.FocusReached ? "true" : "false")
 			<< ", \"match\": \"" << JsonEscape(m_Run.FocusMatch) << "\", \"tabs\": " << m_Run.TabsQueued

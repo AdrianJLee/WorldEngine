@@ -926,7 +926,7 @@ namespace World
 				if (!transition.Condition)
 				{
 					WarnOnce("animgraph-condition:" + expression,
-						"AnimGraph 条件解析失败（转换永不触发）: '" + expression + "' — " + error);
+						"AnimGraph : '" + expression + "' — " + error);
 				}
 			}
 		}
@@ -1300,7 +1300,7 @@ namespace World
 			}
 			else
 			{
-				WarnOnce("animgraph-clip:" + *clipName, "AnimGraph 找不到动画片段 '" + *clipName + "'（按绑定姿态混合）");
+				WarnOnce("animgraph-clip:" + *clipName, "AnimGraph '" + *clipName + "'");
 				continue;
 			}
 
@@ -1515,7 +1515,7 @@ namespace World
 		if (!stream.is_open())
 		{
 			if (error)
-				*error = "无法写入 '" + path + "'";
+				*error = "Cannot write '" + path + "'";
 			return false;
 		}
 
@@ -1607,7 +1607,7 @@ namespace World
 		if (!stream.good())
 		{
 			if (error)
-				*error = "写入 '" + path + "' 失败";
+				*error = "Write '" + path + "' failed";
 			return false;
 		}
 		if (error)
@@ -1626,7 +1626,7 @@ namespace World
 		if (!stream.is_open())
 		{
 			if (error)
-				*error = "无法读取 '" + path + "'";
+				*error = "Cannot read '" + path + "'";
 			return false;
 		}
 		std::string text((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
@@ -1661,7 +1661,7 @@ namespace World
 				if (currentStateName.empty())
 				{
 					if (error)
-						*error = "第 " + std::to_string(lineNumber) + " 行: state 缺少名称";
+						*error = "Line " + std::to_string(lineNumber) + ": state";
 					return false;
 				}
 				m_States[currentStateName] = AnimState{};
@@ -1684,7 +1684,7 @@ namespace World
 			if (colon == std::string::npos)
 			{
 				WarnOnce("animgraph-unknown-line:" + line,
-					"AnimGraph 第 " + std::to_string(lineNumber) + " 行无法识别，已忽略: " + line);
+					"AnimGraph" + std::to_string(lineNumber) + " is unrecognized and was ignored: " + line);
 				continue;
 			}
 			const std::string key = Trim(std::string_view(line).substr(0, colon));
@@ -1698,7 +1698,7 @@ namespace World
 					if (!KindFromString(value, kind))
 					{
 						if (error)
-							*error = "第 " + std::to_string(lineNumber) + " 行: 未知 kind '" + value + "'";
+							*error = "Line " + std::to_string(lineNumber) + ": kind '" + value + "'";
 						return false;
 					}
 					currentState->Kind = kind;
@@ -1709,7 +1709,7 @@ namespace World
 				{
 					bool loop = true;
 					if (!ParseBool(value, loop))
-						WarnOnce("animgraph-bad-loop:" + value, "AnimGraph loop 值无效: " + value);
+						WarnOnce("animgraph-bad-loop:" + value, "AnimGraph loop :" + value);
 					else
 						currentState->Loop = loop;
 				}
@@ -1719,7 +1719,7 @@ namespace World
 					if (ParseFloat(value, speed))
 						currentState->Speed = speed;
 					else
-						WarnOnce("animgraph-bad-speed:" + value, "AnimGraph speed 值无效: " + value);
+						WarnOnce("animgraph-bad-speed:" + value, "AnimGraph speed :" + value);
 				}
 				else if (key == "x")
 					currentState->ParameterX = value;
@@ -1734,7 +1734,7 @@ namespace World
 						if (ParseFloat(tokens[0], sampleValue))
 							currentState->Blend1D.AddSample(sampleValue, tokens[1]);
 						else
-							WarnOnce("animgraph-bad-sample:" + value, "AnimGraph 1D sample 无效: " + value);
+							WarnOnce("animgraph-bad-sample:" + value, "AnimGraph 1D sample :" + value);
 						currentState->Kind = AnimStateKind::BlendSpace1D;
 					}
 					else if (tokens.size() == 3)
@@ -1744,12 +1744,12 @@ namespace World
 						if (ParseFloat(tokens[0], x) && ParseFloat(tokens[1], y))
 							currentState->Blend2D.AddSample(glm::vec2(x, y), tokens[2]);
 						else
-							WarnOnce("animgraph-bad-sample:" + value, "AnimGraph 2D sample 无效: " + value);
+							WarnOnce("animgraph-bad-sample:" + value, "AnimGraph 2D sample :" + value);
 						currentState->Kind = AnimStateKind::BlendSpace2D;
 					}
 					else
 					{
-						WarnOnce("animgraph-bad-sample:" + value, "AnimGraph sample 字段数错误: " + value);
+						WarnOnce("animgraph-bad-sample:" + value, "AnimGraph sample :" + value);
 					}
 				}
 				else if (key == "transition")
@@ -1759,7 +1759,7 @@ namespace World
 						? std::string::npos : value.find_first_of(" \t", firstSpace + 1);
 					if (firstSpace == std::string::npos)
 					{
-						WarnOnce("animgraph-bad-transition:" + value, "AnimGraph transition 缺少时长: " + value);
+						WarnOnce("animgraph-bad-transition:" + value, "AnimGraph transition :" + value);
 					}
 					else
 					{
@@ -1778,7 +1778,7 @@ namespace World
 				}
 				else
 				{
-					WarnOnce("animgraph-unknown-state-key:" + key, "AnimGraph 未知 state 键 '" + key + "'，已忽略");
+					WarnOnce("animgraph-unknown-state-key:" + key, "AnimGraph state '" + key + "' was ignored");
 				}
 				continue;
 			}
@@ -1806,7 +1806,7 @@ namespace World
 						{
 							if (!ParseFloat(tokens[1], bone.Weight))
 							{
-								WarnOnce("animgraph-bad-mask:" + entry, "AnimGraph mask 权重无效: " + entry);
+								WarnOnce("animgraph-bad-mask:" + entry, "AnimGraph mask :" + entry);
 								continue;
 							}
 						}
@@ -1815,7 +1815,7 @@ namespace World
 				}
 				else
 				{
-					WarnOnce("animgraph-unknown-layer-key:" + key, "AnimGraph 未知 layer 键 '" + key + "'，已忽略");
+					WarnOnce("animgraph-unknown-layer-key:" + key, "AnimGraph layer '" + key + "' was ignored");
 				}
 				continue;
 			}
@@ -1827,7 +1827,7 @@ namespace World
 			if (!ParseFloat(value, version) || (std::fabs(version - 1.0f) >= 1e-6f && std::fabs(version - 2.0f) >= 1e-6f))
 			{
 				if (error)
-					*error = "不支持的 AnimGraph 版本: " + value;
+					*error = "AnimGraph :" + value;
 				return false;
 			}
 			m_Version = static_cast<uint32_t>(std::round(version));
@@ -1849,7 +1849,7 @@ namespace World
 				const std::vector<std::string> tokens = SplitWhitespace(value);
 				if (tokens.size() < 2)
 				{
-					WarnOnce("animgraph-bad-parameter:" + value, "AnimGraph parameter 无效: " + value);
+					WarnOnce("animgraph-bad-parameter:" + value, "AnimGraph parameter :" + value);
 					continue;
 				}
 
@@ -1860,7 +1860,7 @@ namespace World
 					float defaultValue = 0.0f;
 					if (!ParseFloat(tokens[1], defaultValue))
 					{
-						WarnOnce("animgraph-bad-parameter:" + value, "AnimGraph parameter 无效: " + value);
+						WarnOnce("animgraph-bad-parameter:" + value, "AnimGraph parameter :" + value);
 						continue;
 					}
 					AnimParameterDefinition definition;
@@ -1883,7 +1883,7 @@ namespace World
 					if (!hasExplicitType)
 					{
 						WarnOnce("animgraph-parameter-type:" + value,
-							"AnimGraph parameter 类型无效，按 float 处理: " + value);
+							"AnimGraph parameter , float :" + value);
 					}
 				}
 
@@ -1895,7 +1895,7 @@ namespace World
 					else
 					{
 						WarnOnce("animgraph-parameter-default:" + value,
-							"AnimGraph parameter 默认值无效，按 0 处理: " + value);
+							"AnimGraph parameter , 0 :" + value);
 					}
 				}
 				if (tokens.size() > 3)
@@ -1905,7 +1905,7 @@ namespace World
 					else
 					{
 						WarnOnce("animgraph-parameter-min:" + value,
-							"AnimGraph parameter 最小值无效，按 0 处理: " + value);
+							"AnimGraph parameter , 0 :" + value);
 					}
 				}
 				if (tokens.size() > 4)
@@ -1915,7 +1915,7 @@ namespace World
 					else
 					{
 						WarnOnce("animgraph-parameter-max:" + value,
-							"AnimGraph parameter 最大值无效，按 1 处理: " + value);
+							"AnimGraph parameter , 1 :" + value);
 					}
 				}
 				if (tokens.size() > 5)
@@ -1933,14 +1933,14 @@ namespace World
 			}
 			else
 			{
-				WarnOnce("animgraph-unknown-header-key:" + key, "AnimGraph 未知头部键 '" + key + "'，已忽略");
+				WarnOnce("animgraph-unknown-header-key:" + key, "AnimGraph '" + key + "' was ignored");
 			}
 		}
 
 		if (!versionSeen)
 		{
 			if (error)
-				*error = "AnimGraph 缺少 version 字段";
+				*error = "AnimGraph version";
 			return false;
 		}
 

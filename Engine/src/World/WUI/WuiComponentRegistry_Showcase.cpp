@@ -64,7 +64,7 @@ void ShowButton(const WuiComponentDraw& draw){
 			const WuiId id = BeginShowcase(draw, "button", "Button", slot.Rect);
 			PseudoState pseudo(draw, id, slot.Rect, true);
 			const WuiButtonStyle style = ButtonStyle(draw);
-			Button(ctx, id, slot.Rect, MaybeLongText(draw, LocalizedText(draw, "label", "Apply", "应用")), themed, &style);
+			Button(ctx, id, slot.Rect, MaybeLongText(draw, LocalizedText(draw, "label", "Apply", "Apply")), themed, &style);
 		}
 
 
@@ -75,7 +75,7 @@ void ShowIconButton(const WuiComponentDraw& draw){
 			const WuiId id = BeginShowcase(draw, "button.icon", "Icon Button", slot.Rect);
 			PseudoState pseudo(draw, id, slot.Rect);
 			ToolbarIconButton(ctx, id, slot.Rect, 0, WuiRect { 0.0f, 0.0f, 1.0f, 1.0f },
-				MaybeLongText(draw, LocalizedText(draw, "label", "Save", "保存")), themed, !DisabledFor(draw));
+				MaybeLongText(draw, LocalizedText(draw, "label", "Save", "Save")), themed, !DisabledFor(draw));
 		}
 
 
@@ -87,8 +87,8 @@ void ShowResetDefaultButton(const WuiComponentDraw& draw){
 			PseudoState pseudo(draw, id, slot.Rect, true);
 			const bool modified = StateIs(draw, { "modified" }) || BoolProperty(draw, "modified", true);
 			ResetDefaultButton(ctx, id, slot.Rect, !DisabledFor(draw) && modified, themed,
-				LocalizedText(draw, "label", "Reset", "重置"),
-				LocalizedText(draw, "tooltip", "Restore the default value", "恢复默认值"));
+				LocalizedText(draw, "label", "Reset", "Reset"),
+				LocalizedText(draw, "tooltip", "Restore the default value", "Restore Default"));
 		}
 
 
@@ -99,10 +99,10 @@ void ShowOpenInEditorButton(const WuiComponentDraw& draw){
 			const WuiId id = BeginShowcase(draw, "button.open-in-editor", "Open In Editor", slot.Rect);
 			PseudoState pseudo(draw, id, slot.Rect);
 			OpenInEditorButton(ctx, id, slot.Rect, themed, !DisabledFor(draw),
-				LocalizedText(draw, "label", "Open in Editor", "在编辑器里打开"),
+				LocalizedText(draw, "label", "Open in Editor", "Open in Editor"),
 				MaybeLongText(draw, LocalizedText(draw, "tooltip",
 					"Open this script asset in the built-in script editor",
-					"在内置脚本编辑器里打开这个脚本资产")));
+					"Open this script asset in the built-in script editor")));
 		}
 
 
@@ -119,7 +119,7 @@ void ShowToggle(const WuiComponentDraw& draw){
 				value = false;
 			else if (const std::optional<bool> forced = BoolOverride(draw, "value"))
 				value = *forced;
-			Toggle(ctx, id, slot.Rect, MaybeLongText(draw, LocalizedText(draw, "label", "Enabled", "启用")), themed);
+			Toggle(ctx, id, slot.Rect, MaybeLongText(draw, LocalizedText(draw, "label", "Enabled", "Enable")), themed);
 		}
 
 
@@ -151,7 +151,7 @@ void ShowCheckbox(const WuiComponentDraw& draw){
 				value = false;
 			else if (const std::optional<bool> forced = BoolOverride(draw, "checked"))
 				value = *forced;
-			Checkbox(ctx, id, slot.Rect, MaybeLongText(draw, LocalizedText(draw, "label", "Enabled", "启用")), value, themed);
+			Checkbox(ctx, id, slot.Rect, MaybeLongText(draw, LocalizedText(draw, "label", "Enabled", "Enable")), value, themed);
 		}
 
 
@@ -163,7 +163,7 @@ void ShowCheckboxMixed(const WuiComponentDraw& draw){
 			PseudoState pseudo(draw, id, slot.Rect);
 			bool& value = BoolState(ctx, "showcase.checkbox-mixed.value", true);
 			const bool mixed = !StateIs(draw, { "checked", "unchecked" }) && BoolProperty(draw, "mixed", true);
-			CheckboxMixed(ctx, id, slot.Rect, MaybeLongText(draw, LocalizedText(draw, "label", "Select all", "全选")),
+			CheckboxMixed(ctx, id, slot.Rect, MaybeLongText(draw, LocalizedText(draw, "label", "Select all", "Select All")),
 				value, mixed, themed);
 		}
 
@@ -250,10 +250,10 @@ void ShowTextField(const WuiComponentDraw& draw){
 			const WuiId id = BeginShowcase(draw, "textfield", "Text Field", slot.Rect);
 			PseudoState pseudo(draw, id, slot.Rect);
 			TextFieldA11y a11y;
-			a11y.Label = LocalizedText(draw, "label", "Name", "名称");
-			a11y.Placeholder = LocalizedText(draw, "placeholder", "Enter a name", "输入名称");
+			a11y.Label = LocalizedText(draw, "label", "Name", "Name");
+			a11y.Placeholder = LocalizedText(draw, "placeholder", "Enter a name", "Enter a name");
 			std::string& buffer = DrivenText(ctx, "showcase.textfield.value", draw, "value",
-				LocalizedText(draw, "text", "Player", "玩家"));
+				LocalizedText(draw, "text", "Player", "Player"));
 			if (draw.State == "long-text")
 			{
 				std::string longText = MaybeLongText(draw, buffer);
@@ -273,12 +273,12 @@ void ShowTextFieldError(const WuiComponentDraw& draw){
 			const WuiId id = BeginShowcase(draw, "textfield.error", "Text Field (Error)", slot.Rect);
 			PseudoState pseudo(draw, id, slot.Rect);
 			TextFieldA11y a11y;
-			a11y.Label = LocalizedText(draw, "label", "Mass", "质量");
-			a11y.Placeholder = LocalizedText(draw, "placeholder", "Positive number", "正数");
+			a11y.Label = LocalizedText(draw, "label", "Mass", "Mass");
+			a11y.Placeholder = LocalizedText(draw, "placeholder", "Positive number", "Positive number");
 			std::string& buffer = DrivenText(ctx, "showcase.textfield-error.value", draw, "value", "0.0");
 			const std::string error = draw.State == "valid"
 				? std::string()
-				: LocalizedText(draw, "error", "Must be greater than zero", "必须大于零");
+				: LocalizedText(draw, "error", "Must be greater than zero", "Must be greater than zero");
 			TextFieldEx(ctx, id, slot.Rect, buffer, themed, error, &a11y);
 		}
 
@@ -302,9 +302,9 @@ void ShowComboImpl(const WuiComponentDraw& draw, const char* componentId, const 
 					ctx.ClosePopup(id);
 			}
 			if (searchable)
-				SearchableCombo(ctx, id, slot.Rect, LocalizedText(draw, "label", "Material", "材质"), options, selected, themed);
+				SearchableCombo(ctx, id, slot.Rect, LocalizedText(draw, "label", "Material", "Material"), options, selected, themed);
 			else
-				Combo(ctx, id, slot.Rect, LocalizedText(draw, "label", "Quality", "画质"), options, selected, themed);
+				Combo(ctx, id, slot.Rect, LocalizedText(draw, "label", "Quality", "Quality"), options, selected, themed);
 			selectedState = selected;
 		}
 
@@ -368,7 +368,7 @@ void ShowTexturePicker(const WuiComponentDraw& draw){
 				value = "C:/external/textures/Icon.png";
 
 			WuiTexturePickerOptions options;
-			options.Label = LocalizedText(draw, "label", "Albedo", "反照率");
+			options.Label = LocalizedText(draw, "label", "Albedo", "Albedo");
 			options.IdPrefix = "showcase.wui.texture-picker";
 			options.ImportSourceName = TextProperty(draw, "ImportSourceName", "Icon.png");
 			options.Entries = {
@@ -471,7 +471,7 @@ void ShowSearchField(const WuiComponentDraw& draw){
 			PseudoState pseudo(draw, id, slot.Rect);
 			std::string& buffer = DrivenText(ctx, "showcase.searchfield.value", draw, "value", std::string());
 			SearchField(ctx, id, slot.Rect, buffer,
-				LocalizedText(draw, "placeholder", "Search assets", "搜索资源"), themed);
+				LocalizedText(draw, "placeholder", "Search assets", "Search assets"), themed);
 		}
 
 
@@ -486,9 +486,9 @@ void ShowSplitter(const WuiComponentDraw& draw){
 			PanelBackground(ctx, { slot.Rect.X, slot.Rect.Y, split, slot.Rect.H }, theme.PanelBg, 3.0f);
 			PanelBackground(ctx, { slot.Rect.X + split, slot.Rect.Y, std::max(0.0f, slot.Rect.W - split), slot.Rect.H },
 				theme.ContentBg, 3.0f);
-			Label(ctx, { slot.Rect.X + 8.0f, slot.Rect.Y + 6.0f }, LocalizedText(draw, "left", "Left", "左栏"),
+			Label(ctx, { slot.Rect.X + 8.0f, slot.Rect.Y + 6.0f }, LocalizedText(draw, "left", "Left", "Left Column"),
 				theme.Text, theme.FontSizeSmall);
-			Label(ctx, { slot.Rect.X + split + 8.0f, slot.Rect.Y + 6.0f }, LocalizedText(draw, "right", "Right", "右栏"),
+			Label(ctx, { slot.Rect.X + split + 8.0f, slot.Rect.Y + 6.0f }, LocalizedText(draw, "right", "Right", "Right Column"),
 				theme.TextMuted, theme.FontSizeSmall);
 			Splitter(ctx, id, { slot.Rect.X + split - 3.0f, slot.Rect.Y, 6.0f, slot.Rect.H }, true, split,
 				24.0f, std::max(24.0f, slot.Rect.W - 24.0f), theme);
@@ -522,7 +522,7 @@ void ShowTreeNode(const WuiComponentDraw& draw){
 				open = true;
 			else if (StateIs(draw, { "closed", "collapsed" }))
 				open = false;
-			TreeNode(ctx, id, slot.Rect, LocalizedText(draw, "label", "Materials", "材质"), leaf, themed);
+			TreeNode(ctx, id, slot.Rect, LocalizedText(draw, "label", "Materials", "Material"), leaf, themed);
 		}
 
 
@@ -535,11 +535,11 @@ void ShowTreeView(const WuiComponentDraw& draw){
 			int64_t& cursorState = DrivenInt(ctx, "showcase.treeview.cursor", draw, "cursor", 1, 0, 3);
 			bool& rootOpen = BoolState(ctx, "showcase.treeview.open", true);
 			std::vector<TreeViewItem> items;
-			items.push_back({ ShellId("treeview.item.0"), LocalizedText(draw, "label", "Assets", "资源"),
+			items.push_back({ ShellId("treeview.item.0"), LocalizedText(draw, "label", "Assets", "Asset"),
 				0, true, rootOpen, cursorState == 0, false });
 			items.push_back({ ShellId("treeview.item.1"), "Textures", 1, false, false, cursorState == 1, false });
 			items.push_back({ ShellId("treeview.item.2"), "Materials", 1, false, false, cursorState == 2, false });
-			items.push_back({ ShellId("treeview.item.3"), LocalizedText(draw, "disabled", "Locked", "已锁定"),
+			items.push_back({ ShellId("treeview.item.3"), LocalizedText(draw, "disabled", "Locked", "Locked"),
 				1, false, false, cursorState == 3, true });
 			float& scroll = DrivenFloat(ctx, "showcase.treeview.scroll", draw, "scroll", 0.0f, 0.0f, 200.0f);
 			const TreeViewResult tree = TreeView(ctx, slot.Rect, items,
@@ -561,7 +561,7 @@ void ShowListView(const WuiComponentDraw& draw){
 			std::vector<ListViewItem> items;
 			ListViewItem assets;
 			assets.Id = ShellId("listview.item.0");
-			assets.Label = LocalizedText(draw, "label", "Textures", "贴图");
+			assets.Label = LocalizedText(draw, "label", "Textures", "Texture");
 			assets.SubLabel = "12";
 			assets.Selected = activeState == 0;
 			items.push_back(assets);
@@ -573,7 +573,7 @@ void ShowListView(const WuiComponentDraw& draw){
 			items.push_back(materials);
 			ListViewItem locked = assets;
 			locked.Id = ShellId("listview.item.2");
-			locked.Label = LocalizedText(draw, "disabled", "Locked", "已锁定");
+			locked.Label = LocalizedText(draw, "disabled", "Locked", "Locked");
 			locked.SubLabel.clear();
 			locked.Selected = activeState == 2;
 			locked.Disabled = true;
@@ -602,7 +602,7 @@ void ShowGridView(const WuiComponentDraw& draw){
 			{
 				GridViewItem item;
 				item.Id = HashId((std::string("showcase.gridview.item.") + std::to_string(i)).c_str());
-				item.Label = LocalizedText(draw, "label", "Icon", "图标") + std::to_string(i + 1);
+				item.Label = LocalizedText(draw, "label", "Icon", "Icon") + std::to_string(i + 1);
 				item.Selected = activeState == i;
 				item.Disabled = disabled || (rowCount > 1 && i == rowCount - 1);
 				items.push_back(std::move(item));
@@ -674,7 +674,7 @@ void ShowScrollArea(const WuiComponentDraw& draw){
 						continue;
 					HoverRow(ctx, row, ctx.IsHovered(row), i == 2, theme, 3.0f);
 					Label(ctx, { row.X + 8.0f, row.Y + 4.0f },
-						LocalizedText(draw, "rowPrefix", "Row ", "第 ") + std::to_string(i + 1),
+						LocalizedText(draw, "rowPrefix", "Row ", "No. ") + std::to_string(i + 1),
 						theme.Text, theme.FontSizeSmall);
 				}
 				EndScrollArea(ctx);
@@ -691,19 +691,19 @@ void ShowModal(const WuiComponentDraw& draw){
 			ctx.SetModal(id);
 			WuiRect frame {};
 			const glm::vec2 size { slot.Rect.W, slot.Rect.H };
-			if (BeginModal(ctx, id, LocalizedText(draw, "title", "Delete entity?", "删除实体?"), size, &frame, theme))
+			if (BeginModal(ctx, id, LocalizedText(draw, "title", "Delete entity?", "Delete Entity?"), size, &frame, theme))
 			{
 				Label(ctx, { frame.X + 14.0f, frame.Y + 46.0f },
-					LocalizedText(draw, "message", "This action cannot be undone.", "此操作不可撤销。"),
+					LocalizedText(draw, "message", "This action cannot be undone.", "This cannot be undone."),
 					theme.TextMuted, theme.FontSizeSmall);
 				const float buttonWidth = std::min(96.0f, frame.W * 0.4f);
 				const float buttonY = frame.Y + frame.H - theme.ControlHeight - 12.0f;
 				Button(ctx, ShellId("modal.confirm"),
 					{ frame.X + frame.W - theme.Pad - buttonWidth, buttonY, buttonWidth, theme.ControlHeight },
-					LocalizedText(draw, "confirm", "Confirm", "确认"), theme);
+					LocalizedText(draw, "confirm", "Confirm", "Confirm"), theme);
 				Button(ctx, ShellId("modal.cancel"),
 					{ frame.X + frame.W - theme.Pad * 2.0f - buttonWidth * 2.0f, buttonY, buttonWidth, theme.ControlHeight },
-					LocalizedText(draw, "cancel", "Cancel", "取消"), theme);
+					LocalizedText(draw, "cancel", "Cancel", "Cancel"), theme);
 				EndModal(ctx, id);
 			}
 			ctx.SetModal(previousModal);
@@ -716,7 +716,7 @@ void ShowSectionHeader(const WuiComponentDraw& draw){
 			const Slot slot = Canvas(draw, *draw.Theme, 220.0f);
 			const WuiId id = BeginShowcase(draw, "sectionheader", "Section Header", slot.Rect);
 			(void)id;
-			SectionHeader(ctx, slot.Rect, MaybeLongText(draw, LocalizedText(draw, "title", "Transform", "变换")),
+			SectionHeader(ctx, slot.Rect, MaybeLongText(draw, LocalizedText(draw, "title", "Transform", "Transform")),
 				themed.Text, themed, 15.0f * slot.Scale);
 		}
 
@@ -730,9 +730,9 @@ void ShowTooltip(const WuiComponentDraw& draw){
 			const WuiInputState saved = ctx.Input();
 			ctx.Input().MousePos = { slot.Rect.X + slot.Rect.W * 0.5f, slot.Rect.Y + slot.Rect.H * 0.5f };
 			Label(ctx, { slot.Rect.X + 6.0f, slot.Rect.Y + 4.0f },
-				LocalizedText(draw, "label", "Hover me", "悬停我"), theme.Text, theme.FontSizeSmall);
+				LocalizedText(draw, "label", "Hover me", "Hover Me"), theme.Text, theme.FontSizeSmall);
 			Tooltip(ctx, slot.Rect, LocalizedText(draw, "tooltip",
-				"Adds a new entity to the current scene.", "向当前场景添加一个新实体。"));
+				"Adds a new entity to the current scene.", "Add a new entity to the current scene."));
 			DrawTooltip(ctx, theme);
 			ctx.Input() = saved;
 		}
@@ -761,15 +761,15 @@ void ShowContextMenu(const WuiComponentDraw& draw){
 				const float itemHeight = 22.0f;
 				float y = panel.Y + 4.0f;
 				ContextMenuItem(ctx, ShellId("contextmenu.copy"), { panel.X + 4.0f, y, panel.W - 8.0f, itemHeight },
-					LocalizedText(draw, "copy", "Copy", "复制"), theme);
+					LocalizedText(draw, "copy", "Copy", "Copy"), theme);
 				y += itemHeight;
 				ContextMenuToggleItem(ctx, ShellId("contextmenu.visible"), { panel.X + 4.0f, y, panel.W - 8.0f, itemHeight },
-					LocalizedText(draw, "visible", "Visible", "可见"), true, theme);
+					LocalizedText(draw, "visible", "Visible", "Visible"), true, theme);
 				y += itemHeight;
 				ContextMenuSeparator(ctx, { panel.X + 4.0f, y, panel.W - 8.0f, itemHeight * 0.5f }, theme);
 				y += itemHeight * 0.5f;
 				ContextMenuItem(ctx, ShellId("contextmenu.delete"), { panel.X + 4.0f, y, panel.W - 8.0f, itemHeight },
-					LocalizedText(draw, "delete", "Delete", "删除"), theme, !DisabledFor(draw));
+					LocalizedText(draw, "delete", "Delete", "Delete"), theme, !DisabledFor(draw));
 				EndContextMenu(ctx, id, panel, theme);
 			}
 		}
@@ -784,9 +784,9 @@ void ShowEmptyState(const WuiComponentDraw& draw){
 			const bool bare = draw.State == "empty";
 			EmptyState(ctx, rect,
 				bare ? std::string() : std::string("*"),
-				LocalizedText(draw, "title", "No assets yet", "还没有资源"),
-				LocalizedText(draw, "hint", "Import a texture or a model to get started.", "导入贴图或模型开始使用。"),
-				bare ? std::string() : LocalizedText(draw, "action", "Import", "导入"),
+				LocalizedText(draw, "title", "No assets yet", "No assets yet"),
+				LocalizedText(draw, "hint", "Import a texture or a model to get started.", "Import a texture or model to get started."),
+				bare ? std::string() : LocalizedText(draw, "action", "Import", "Import"),
 				ShellId("empty.state.action"), theme);
 		}
 

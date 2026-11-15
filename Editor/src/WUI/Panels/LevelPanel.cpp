@@ -271,7 +271,7 @@ namespace World
 					pendingId = m_Levels[selectedIdx].Id;
 				}
 			}
-			Wui::Tooltip(ctx, comboRect, "下拉快速切换打开关卡 (Quick switch level dropdown)");
+			Wui::Tooltip(ctx, comboRect, "(Quick switch level dropdown)");
 			y += 26.0f;
 		}
 

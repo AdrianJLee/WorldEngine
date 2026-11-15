@@ -626,7 +626,7 @@ namespace World::Editor
 				const std::string defaultPackage =
 					(manifest.Id.empty() ? std::string("content") : manifest.Id) + ".wpak";
 				manifest.Packages.push_back(defaultPackage);
-				WLD_CORE_INFO("[cook] 清单未声明 packages;默认使用 '{0}'", defaultPackage);
+				WLD_CORE_INFO("[cook] packages; '{0}'", defaultPackage);
 			}
 
 			if (!options.StartSceneOverride.empty())

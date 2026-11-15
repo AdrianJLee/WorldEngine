@@ -114,28 +114,28 @@ namespace World
 		static const Asset::PhysicsSettingsData physicsDefaults;
 
 		addBool("culling", "Rendering", "Frustum Culling",
-			"视锥剔除\n不在相机视野内的物体不提交绘制。\n默认:开。立即生效。",
+			"Frustum culling\nObjects outside the camera view are not submitted for drawing.\nDefault: on. Takes effect immediately.",
 			[this] { return BoolText(m_Edit.Culling); },
 			[this](const std::string& value, std::string*) { m_Edit.Culling = value == "true"; return true; },
 			[this] { return m_Edit.Culling == renderDefaults.Culling; },
 			[this] { m_Edit.Culling = renderDefaults.Culling; return true; });
 
 		addBool("shadows", "Rendering", "Directional Shadows",
-			"平行光阴影\n主方向光渲染一张阴影贴图。\n默认:开。立即生效。",
+			"Directional shadows\nThe primary directional light renders a shadow map.\nDefault: on. Takes effect immediately.",
 			[this] { return BoolText(m_Edit.Shadows); },
 			[this](const std::string& value, std::string*) { m_Edit.Shadows = value == "true"; return true; },
 			[this] { return m_Edit.Shadows == renderDefaults.Shadows; },
 			[this] { m_Edit.Shadows = renderDefaults.Shadows; return true; });
 
 		addBool("vsync", "Rendering", "Vertical Sync",
-			"垂直同步\n等待显示器刷新再呈现(防撕裂;会把帧率压到刷新率)。\n默认:开。立即生效(会重建交换链)。",
+			"V-Sync\nWait for display refresh before presenting (prevents tearing; caps FPS to the refresh rate).\nDefault: on. Takes effect immediately (rebuilds the swapchain).",
 			[this] { return BoolText(m_Edit.Vsync); },
 			[this](const std::string& value, std::string*) { m_Edit.Vsync = value == "true"; return true; },
 			[this] { return m_Edit.Vsync == renderDefaults.Vsync; },
 			[this] { m_Edit.Vsync = renderDefaults.Vsync; return true; });
 
 		addEnum("shadow_map", "Rendering", SettingApply::Restart, "Shadow Map Size",
-			"阴影贴图尺寸\n平行光阴影贴图的分辨率(512-4096,2 的幂)。\n下次启动生效。",
+			"Shadow map size\nDirectional shadow map resolution (512-4096, power of two).\nTakes effect on the next launch.",
 			{ SettingOption { "512", "512" }, SettingOption { "1024", "1024" },
 				SettingOption { "2048", "2048" }, SettingOption { "4096", "4096" } },
 			[this] { return std::to_string(m_Edit.ShadowMapSize); },
@@ -144,7 +144,7 @@ namespace World
 			[this] { m_Edit.ShadowMapSize = renderDefaults.ShadowMapSize; return true; });
 
 		addNumber("max_directional", "Rendering", SettingType::Int, SettingApply::Immediate, "Max Directional Lights",
-			"平行光上限\n一帧打包多少盏平行光(1-2,与点光共享 8 盏的预算)。\n立即生效。",
+			"Directional light limit\nHow many directional lights are packed per frame (1-2, sharing an 8-light budget with point lights).\nTakes effect immediately.",
 			"", 1.0, static_cast<double>(Renderer3D::MaxDirectionalLightCapacity), 1.0,
 			[this] { return std::to_string(m_Edit.MaxDirectionalLights); },
 			[this](const std::string& value, std::string*) { m_Edit.MaxDirectionalLights = static_cast<uint32_t>(std::atoi(value.c_str())); return true; },
@@ -152,7 +152,7 @@ namespace World
 			[this] { m_Edit.MaxDirectionalLights = renderDefaults.MaxDirectionalLights; return true; });
 
 		addNumber("max_point", "Rendering", SettingType::Int, SettingApply::Immediate, "Max Point Lights",
-			"点光上限\n一帧打包多少盏点光(0-7,与平行光共享 8 盏的预算)。\n立即生效。",
+			"Point light limit\nHow many point lights are packed per frame (0-7, sharing an 8-light budget with directional lights).\nTakes effect immediately.",
 			"", 0.0, static_cast<double>(Renderer3D::MaxPointLightCapacity), 1.0,
 			[this] { return std::to_string(m_Edit.MaxPointLights); },
 			[this](const std::string& value, std::string*) { m_Edit.MaxPointLights = static_cast<uint32_t>(std::atoi(value.c_str())); return true; },
@@ -160,7 +160,7 @@ namespace World
 			[this] { m_Edit.MaxPointLights = renderDefaults.MaxPointLights; return true; });
 
 		addNumber("anisotropy", "Rendering", SettingType::Int, SettingApply::Immediate, "Texture Anisotropy",
-			"纹理各向异性\n场景贴图的最大各向异性(1-16,夹到设备上限,1 = 关闭)。\n立即生效。",
+			"Texture anisotropy\nMaximum anisotropy for scene textures (1-16, clamped to the device limit; 1 = off).\nTakes effect immediately.",
 			"", 1.0, 16.0, 1.0,
 			[this] { return std::to_string(m_Edit.Anisotropy); },
 			[this](const std::string& value, std::string*) { m_Edit.Anisotropy = static_cast<uint32_t>(std::atoi(value.c_str())); return true; },
@@ -168,7 +168,7 @@ namespace World
 			[this] { m_Edit.Anisotropy = renderDefaults.Anisotropy; return true; });
 
 		addNumber("render_scale", "Rendering", SettingType::Float, SettingApply::Immediate, "Render Scale",
-			"渲染分辨率倍率\n只缩放场景渲染目标(0.25-2.0),窗口与 UI 不变。\n立即生效。",
+			"\n(0.25-2.0), UI .\n.",
 			"x", 0.25, 2.0, 0.05,
 			[this] { return FormatFloat(m_Edit.RenderScale); },
 			[this](const std::string& value, std::string*) { m_Edit.RenderScale = static_cast<float>(std::atof(value.c_str())); return true; },
@@ -176,7 +176,7 @@ namespace World
 			[this] { m_Edit.RenderScale = renderDefaults.RenderScale; return true; });
 
 		addEnum("msaa", "Rendering", SettingApply::Restart, "MSAA (restart)",
-			"多重采样\n场景通道的采样数(1/2/4/8)。管线与预览通道在启动时创建,需要重启。",
+			"MSAA\nSample count for the scene pass (1/2/4/8). Pipelines and preview targets are created at startup; a restart is required.",
 			{ SettingOption { "1", "1" }, SettingOption { "2", "2" },
 				SettingOption { "4", "4" }, SettingOption { "8", "8" } },
 			[this] { return std::to_string(m_Edit.Msaa); },
@@ -185,39 +185,39 @@ namespace World
 			[this] { m_Edit.Msaa = renderDefaults.Msaa; return true; });
 
 		addBool("instancing", "Rendering", "GPU Instancing",
-			"GPU 实例合批\n同网格 + 同材质的物体合批绘制(重复道具收益最大)。\n默认:开。立即生效;关掉可做 A/B 对照。",
+			"GPU \n + .\n:.; A/B .",
 			[this] { return BoolText(m_Edit.Instancing); },
 			[this](const std::string& value, std::string*) { m_Edit.Instancing = value == "true"; return true; },
 			[this] { return m_Edit.Instancing == renderDefaults.Instancing; },
 			[this] { m_Edit.Instancing = renderDefaults.Instancing; return true; });
 
 		addBool("gpu_timing", "Rendering", "GPU Timing",
-			"GPU 计时\n用时间戳查询统计场景通道耗时,Stats 面板与 AI 通道可读 gpuMs。\n默认:关(读回有一点代价)。立即生效。",
+			"GPU \n,Stats AI gpuMs.\n:..",
 			[this] { return BoolText(m_Edit.GpuTiming); },
 			[this](const std::string& value, std::string*) { m_Edit.GpuTiming = value == "true"; return true; },
 			[this] { return m_Edit.GpuTiming == renderDefaults.GpuTiming; },
 			[this] { m_Edit.GpuTiming = renderDefaults.GpuTiming; return true; });
 
 		addNumber("physics.fixed_step", "Physics", SettingType::Int, SettingApply::NextPlay, "Fixed Timestep",
-			"固定步长\n物理更新频率 Hz(1-240)。下次 Play / Runtime 启动生效。\n默认:60。", "Hz", 1.0, 240.0, 1.0,
+			"\n Hz(1-240). Play / Runtime .\n:60.", "Hz", 1.0, 240.0, 1.0,
 			[this] { return std::to_string(m_Physics.FixedStepHz); },
 			[this](const std::string& value, std::string*) { m_Physics.FixedStepHz = static_cast<uint32_t>(std::atoi(value.c_str())); return true; },
 			[this] { return m_Physics.FixedStepHz == physicsDefaults.FixedStepHz; },
 			[this] { m_Physics.FixedStepHz = physicsDefaults.FixedStepHz; return true; });
 
 		addNumber("physics.gravity", "Physics", SettingType::Float, SettingApply::NextPlay, "Gravity",
-			"重力\nY 轴加速度(m/s²)。下次 Play / Runtime 启动生效。\n默认:-9.81。", "", -50.0, 50.0, 0.1,
+			"\nY (m/s²). Play / Runtime .\n:-9.81.", "", -50.0, 50.0, 0.1,
 			[this] { return FormatFloat(m_Physics.Gravity); },
 			[this](const std::string& value, std::string*) { m_Physics.Gravity = static_cast<float>(std::atof(value.c_str())); return true; },
 			[this] { return m_Physics.Gravity == physicsDefaults.Gravity; },
 			[this] { m_Physics.Gravity = physicsDefaults.Gravity; return true; });
 
 		addEnum("streaming.cell_size", "Streaming", SettingApply::Immediate, "Default Cell Size",
-			"默认分块尺寸\n大世界关卡空间分区的默认分块边长(米)。\n"
-			"高密主城/室内建议 16m/32m;开阔大世界建议 64m/128m;超大平原建议 256m。",
-			{ SettingOption { "16", "16m (高密主城/室内)" }, SettingOption { "32", "32m (紧凑城镇)" },
-				SettingOption { "64", "64m (默认标准)" }, SettingOption { "128", "128m (开阔原野)" },
-				SettingOption { "256", "256m (超大平原/海域)" } },
+			"Default chunk size\nDefault world-partition chunk edge length in meters.\n"
+			"Dense city/interior: 16m/32m; open world: 64m/128m; huge plains: 256m.",
+			{ SettingOption { "16", "16m " }, SettingOption { "32", "32m " },
+				SettingOption { "64", "64m " }, SettingOption { "128", "128m " },
+				SettingOption { "256", "256m " } },
 			[this] { return std::to_string(m_Streaming.CellSize); },
 			[this](const std::string& value, std::string*)
 			{
@@ -231,14 +231,14 @@ namespace World
 			[this] { m_Streaming.CellSize = 64; m_StreamingChanged = true; return true; });
 
 		addEnum("streaming.plane", "Streaming", SettingApply::Immediate, "Grid Plane",
-			"分块基准切面\n大世界空间网格的切面基准(3D XZ / 2D XY / 2D ZY / 2.5D 等轴测 / 纯 3D 立体)。\n"
-			"3D大世界选水平 XZ;2D横版选垂直 XY;侧面选垂直 ZY;暗黑/哈迪斯选等轴测;太空/天坑选纯 3D。",
+			"Partition plane\nReference plane for the world spatial grid (3D XZ / 2D XY / 2D ZY / 2.5D isometric / full 3D).\n"
+			"3D XZ;2D XY; ZY;/;/ 3D.",
 			{
-				SettingOption { "HorizontalXZ", "3D 水平 XZ (大世界 [默认])" },
-				SettingOption { "VerticalXY", "2D 正面立面 XY (横版卷轴)" },
-				SettingOption { "VerticalZY", "2D 侧面立面 ZY (纵向剖面)" },
-				SettingOption { "Isometric", "2.5D 等轴测 (45°斜向菱形)" },
-				SettingOption { "Full3D", "纯 3D 立体切块 (立方体体素)" }
+				SettingOption { "HorizontalXZ", "3D XZ" },
+				SettingOption { "VerticalXY", "2D XY" },
+				SettingOption { "VerticalZY", "2D ZY" },
+				SettingOption { "Isometric", "2.5D Isometric (45-degree diamond)" },
+				SettingOption { "Full3D", "Full 3D Volumetric (cube voxels)" }
 			},
 			[this] { return m_Streaming.Plane; },
 			[this](const std::string& value, std::string*)
@@ -253,7 +253,7 @@ namespace World
 			[this] { m_Streaming.Plane = "HorizontalXZ"; m_StreamingChanged = true; return true; });
 
 		addNumber("streaming.view_distance", "Streaming", SettingType::Float, SettingApply::Immediate,
-			"Loading Radius (m)", "流送加载半径\n以玩家/相机为中心动态加载 Chunk 的视野距离(米)。",
+			"Loading Radius (m)", "\n/ Chunk .",
 			"m", 32.0, 1000.0, 16.0,
 			[this] { return FormatFloat(m_Streaming.ViewDistance); },
 			[this](const std::string& value, std::string*)
@@ -270,8 +270,8 @@ namespace World
 			[this] { m_Streaming.ViewDistance = 256.0f; m_StreamingChanged = true; return true; });
 
 		addEnum("project.renderer", "Startup", SettingApply::Restart, "Renderer",
-			"渲染后端\n编辑器与 Runtime 启动时使用的 RHI 后端(OpenGL / Vulkan)。\n"
-			"运行中热切换会串资源,因此需要重启编辑器;改完面板会给「立即重启」入口。",
+			"\n Runtime RHI (OpenGL / Vulkan).\n"
+			"Hot-switching at runtime can leak resources, so the editor must restart; the panel offers a Restart Now action.",
 			{ SettingOption { "opengl", "OpenGL" }, SettingOption { "vulkan", "Vulkan" } },
 			[this] { return m_Startup.Renderer; },
 			[this](const std::string& value, std::string*)
@@ -294,7 +294,7 @@ namespace World
 		{
 			SettingDescriptor startScene = describe("project.start_scene", "Startup", SettingType::Enum,
 				SettingApply::NextPlay, "Start Scene",
-				"启动场景\n打包后的 Runtime 启动时加载的场景(路径相对内容根)。\n下次启动 Runtime / 打包时生效。");
+				"\n Runtime .\n Runtime /");
 			startScene.Searchable = true;
 			startScene.Options = std::move(sceneOptions);
 			startScene.Read = [this] { return m_Startup.StartScene; };
@@ -314,7 +314,7 @@ namespace World
 		{
 			SettingDescriptor descriptor = describe("project.content_root", "Startup", SettingType::Path,
 				SettingApply::Restart, "Content Root",
-				"内容根\n存放项目资产的目录(相对 project.we.yaml)。\n挂载点在启动时建立,改完需要重启编辑器。");
+				"Content Root\nDirectory containing project assets (relative to project.we.yaml).\nMount points are created at startup; a restart is required after changes.");
 			descriptor.Read = [this] { return m_Startup.ContentRoot; };
 			descriptor.Write = [this](const std::string& value, std::string*)
 			{
@@ -383,7 +383,7 @@ namespace World
 		};
 
 		registerRow(describe("import.model.scale", SettingType::Float, SettingApply::Immediate,
-				"Model Scale", "模型缩放\n导入期把源放大/缩小后烘进几何与节点(不是运行时缩放)。\n默认:1.0。下次导入生效。",
+				"Model Scale", "Model scale\nScales the source during import and bakes it into geometry and nodes (not a runtime scale).\nDefault: 1.0. Applies on the next import.",
 				"x", 0.001, 1000.0, 0.1),
 			[this] { return std::to_string(m_Import.Scale); },
 			[this](const std::string& value, std::string* error)
@@ -405,7 +405,7 @@ namespace World
 		{
 			SettingDescriptor descriptor = describe("import.model.up_axis", SettingType::Enum,
 				SettingApply::Immediate, "Source Up Axis",
-				"源上轴\nY = 已经是引擎坐标;Z = 导入期绕 X 轴 -90° 烘焙(Blender/多数 DCC 的默认)。\n默认:Y。",
+				"\nY = ;Z = X -90° .\n:Y.",
 				"", 0.0, 0.0, 0.0);
 			descriptor.Options = {
 				{ "y", "Y (engine)" },
@@ -426,25 +426,25 @@ namespace World
 		struct BoolRow { const char* Id; const char* Label; const char* Tooltip; bool Asset::ModelImportSettings::* Field; };
 		static const BoolRow boolRows[] = {
 			{ "import.model.export_materials", "Export Materials",
-				"导出材质\n导入时为本模型产出/复用 .wmat。关掉=材质槽留空。\n默认:开。",
+				"\n/ .wmat.=.\n:.",
 				&Asset::ModelImportSettings::ExportMaterials },
 			{ "import.model.export_textures", "Export Textures",
-				"导出贴图\n把 glTF 内嵌/引用的贴图落到内容目录。关掉=材质贴图路径留空。\n默认:开。",
+				"\n glTF /.=.\n:.",
 				&Asset::ModelImportSettings::ExportTextures },
 			{ "import.model.import_animations", "Import Animations",
-				"导入动画\n读取 glTF animations 并烘成固定采样率的关键帧。\n默认:开。",
+				"\n glTF animations .\n:.",
 				&Asset::ModelImportSettings::ImportAnimations },
 			{ "import.model.import_skins", "Import Skins",
-				"导入骨架\n关掉时蒙皮网格按静态处理(骨架/蒙皮数据不落盘)。\n默认:开。",
+				"Import Skeleton\nWhen off, skinned meshes are treated as static (skeleton/skin data is not written).\nDefault: on.",
 				&Asset::ModelImportSettings::ImportSkins },
 			{ "import.model.generate_normals", "Generate Normals",
-				"补法线\n源缺法线时按面法线补齐;关掉则缺法线直接报错。\n默认:开。",
+				"Generate Normals\nFill missing normals from face normals; when off, missing normals cause an error.\nDefault: on.",
 				&Asset::ModelImportSettings::GenerateNormals },
 			{ "import.model.reuse_materials", "Reuse Materials",
-				"复用材质\n导入前算内容哈希,目标目录已有同内容材质就复用它的路径(否则每个模型一份副本)。\n默认:开。",
+				"Reuse Materials\nHash content before import and reuse an existing material path when identical content exists (otherwise each model gets a copy).\nDefault: on.",
 				&Asset::ModelImportSettings::ReuseMaterials },
 			{ "import.model.reuse_textures", "Reuse Textures",
-				"复用贴图\n同材质复用的口径:同内容贴图复用同一份文件。\n默认:开。",
+				"Reuse Textures\nSame policy as materials: identical texture content reuses the same file.\nDefault: on.",
 				&Asset::ModelImportSettings::ReuseTextures },
 		};
 		for (const BoolRow& row : boolRows)
@@ -464,7 +464,7 @@ namespace World
 
 		registerRow(describe("import.model.animation_sample_rate", SettingType::Float,
 				SettingApply::Immediate, "Animation Sample Rate",
-				"动画采样率\n导入期把 glTF 关键帧烘成等间隔关键帧(运行时不再解析插值器)。\n范围 1–120 Hz,默认 30。",
+				"\n glTF .\n 1–120 Hz, 30.",
 				"Hz", 1.0, 120.0, 1.0),
 			[this] { return std::to_string(m_Import.AnimationSampleRate); },
 			[this](const std::string& value, std::string* error)
@@ -486,7 +486,7 @@ namespace World
 		{
 			SettingDescriptor descriptor = describe("import.model.shared_material_folder", SettingType::Text,
 				SettingApply::Immediate, "Shared Material Folder",
-				"共享材质目录\n复用查找的额外范围(相对内容根,如 materials/shared)。\n空 = 只在本次导入的目的地目录里找。",
+				"Shared Material Directory\nAdditional lookup scope for reuse (relative to the content root, e.g. materials/shared).\nEmpty = search only the import destination.",
 				"", 0.0, 0.0, 0.0);
 			registerRow(std::move(descriptor),
 				[this] { return m_Import.SharedMaterialFolder; },
@@ -531,8 +531,8 @@ namespace World
 			descriptor.Scope = SettingScope::World;
 			descriptor.Apply = SettingApply::Immediate;
 			descriptor.Label = "Physics Debug Draw";
-			descriptor.Tooltip = "物理调试线框\n在视口里画出碰撞体/接触点的世界空间线段\n"
-				"(等价于环境变量 WLD_PHYSICS_DEBUG=1,但按场景保存)。\n默认:关。进入 Play/Simulate 后可见。";
+			descriptor.Tooltip = "Physics debug wireframes\nDraw collider/contact world-space lines in the viewport\n"
+				".\n:. Play/Simulate .";
 			descriptor.Read = [worldOf]()
 			{
 				const Scene* scene = worldOf();
@@ -581,8 +581,8 @@ namespace World
 			descriptor.Scope = SettingScope::World;
 			descriptor.Apply = SettingApply::NextPlay;
 			descriptor.Label = "Scene Gravity";
-			descriptor.Tooltip = "场景重力\n跟随项目 = 用 project.we.yaml 的 physics.gravity;\n"
-				"自定义 = 只覆盖当前场景(存在关卡 manifest 里)。\n默认:跟随项目。进入 Play 时生效。";
+			descriptor.Tooltip = "\n = project.we.yaml physics.gravity;\n"
+				"= .\n:. Play .";
 			descriptor.Options = {
 				{ "project", "Follow project" },
 				{ "custom", "Custom" },
@@ -628,8 +628,8 @@ namespace World
 			descriptor.Scope = SettingScope::World;
 			descriptor.Apply = SettingApply::NextPlay;
 			descriptor.Label = "Scene Gravity Value";
-			descriptor.Tooltip = "场景重力值\nY 轴加速度(m/s²);只在上面的模式 = 自定义时生效。\n"
-				"默认:跟随项目。进入 Play 时生效。";
+			descriptor.Tooltip = "\nY (m/s²); = .\n"
+				":. Play .";
 			descriptor.Unit = "m/s²";
 			descriptor.Min = -100.0;
 			descriptor.Max = 100.0;
@@ -1111,8 +1111,8 @@ namespace World
 					m_StatusIsError = false;
 				}
 				Wui::Tooltip(ctx, typeRect, isTraceSlot
-					? ("Channel #" + std::to_string(chIdx) + " Type: Trace (空间射线/追踪检测). Click to switch to Object.")
-					: ("Channel #" + std::to_string(chIdx) + " Type: Object (实体碰撞体/刚体形状). Click to switch to Trace."));
+					? ("Channel #" + std::to_string(chIdx) + " Type: Trace . Click to switch to Object.")
+					: ("Channel #" + std::to_string(chIdx) + " Type: Object . Click to switch to Trace."));
 
 				const bool canClear = isActive && chIdx > 0;
 				const float fieldX = listViewport.X + 64.0f;
@@ -1283,19 +1283,19 @@ namespace World
 						nextResp = Asset::CollisionResponse::Block;
 
 					std::string cellLabel = "[-]";
-					std::string tipKind = "Ignore (完全穿透忽略)";
+					std::string tipKind = "Ignore ";
 					Wui::WuiColor textColor = theme.TextDisabled;
 
 					if (current == Asset::CollisionResponse::Block)
 					{
 						cellLabel = "[B]";
-						tipKind = "Block (物理硬阻挡)";
+						tipKind = "Block ";
 						textColor = theme.Success;
 					}
 					else if (current == Asset::CollisionResponse::Overlap)
 					{
 						cellLabel = "[O]";
-						tipKind = "Overlap (穿透触发事件)";
+						tipKind = "Overlap ";
 						textColor = theme.Warning;
 					}
 
@@ -1630,7 +1630,7 @@ namespace World
 					m_StatusIsError = false;
 				}
 				Wui::Tooltip(ctx, { btnBaseX, rowY + 2.0f, 56.0f, 22.0f },
-					"Block (物理硬阻挡) — Profile '" + profile.Name + "' ↔ Channel '" + chName + "'");
+					"Block  — Profile '" + profile.Name + "' ↔ Channel '" + chName + "'");
 
 				const Wui::WuiId overlapId = Wui::HashId(("settings.profile.resp.o." + std::to_string(m_SelectedProfile) + "." + std::to_string(ch)).c_str());
 				Wui::WuiButtonStyle overlapStyle;
@@ -1652,7 +1652,7 @@ namespace World
 					m_StatusIsError = false;
 				}
 				Wui::Tooltip(ctx, { btnBaseX + 60.0f, rowY + 2.0f, 68.0f, 22.0f },
-					"Overlap (穿透触发事件) — Profile '" + profile.Name + "' ↔ Channel '" + chName + "'");
+					"Overlap  — Profile '" + profile.Name + "' ↔ Channel '" + chName + "'");
 
 				const Wui::WuiId ignoreId = Wui::HashId(("settings.profile.resp.i." + std::to_string(m_SelectedProfile) + "." + std::to_string(ch)).c_str());
 				Wui::WuiButtonStyle ignoreStyle;
@@ -1674,7 +1674,7 @@ namespace World
 					m_StatusIsError = false;
 				}
 				Wui::Tooltip(ctx, { btnBaseX + 132.0f, rowY + 2.0f, 56.0f, 22.0f },
-					"Ignore (完全穿透忽略) — Profile '" + profile.Name + "' ↔ Channel '" + chName + "'");
+					"Ignore  — Profile '" + profile.Name + "' ↔ Channel '" + chName + "'");
 			}
 
 			Wui::EndScrollArea(ctx);
@@ -1897,7 +1897,7 @@ namespace World
 		{
 			char buffer[256] = {};
 			std::snprintf(buffer, sizeof(buffer),
-				"生效中:剔除=%s 阴影=%s vsync=%s 合批=%s 贴图=%u 光=%u+%u",
+				":=%s =%s vsync=%s =%s =%u =%u+%u",
 				RenderSettings::CullingEnabled() ? "on" : "off",
 				RenderSettings::ShadowsEnabled() ? "on" : "off",
 				Renderer::IsVsyncEnabled() ? "on" : "off",
@@ -1907,7 +1907,7 @@ namespace World
 			Wui::Label(ctx, { rect.X + pad, y }, buffer, theme.TextMuted, 12.0f);
 			y += 18.0f;
 			char physicsText[160] = {};
-			std::snprintf(physicsText, sizeof(physicsText), "生效中物理:步长=%u Hz 重力=%.2f 各向异性=%u",
+			std::snprintf(physicsText, sizeof(physicsText), ":=%u Hz =%.2f =%u",
 				PhysicsSettings::Get().FixedStepHz, PhysicsSettings::Get().Gravity,
 				RenderSettings::Get().Anisotropy);
 			Wui::Label(ctx, { rect.X + pad, y }, physicsText, theme.TextMuted, 12.0f);

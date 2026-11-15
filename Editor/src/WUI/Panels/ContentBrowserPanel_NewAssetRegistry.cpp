@@ -57,7 +57,7 @@ void ContentBrowserPanel::RegisterDefaultAssetTypes(){
 				}
 				return true;
 			});
-		add("vfx", "Particle VFX (粒子特效)", ".wvfx", 27, false,
+		add("vfx", "Particle VFX ", ".wvfx", 27, false,
 			[this](const std::filesystem::path& dir, std::string* error)
 			{
 				ParticleAsset asset;
@@ -84,7 +84,7 @@ void ContentBrowserPanel::RegisterDefaultAssetTypes(){
 				SelectCreated(target, "new-vfx");
 				return true;
 			});
-		add("physics_material", "Physics Material (物理材质)", ".wphysmat", 28, false,
+		add("physics_material", "Physics Material ", ".wphysmat", 28, false,
 			[this](const std::filesystem::path& dir, std::string* error)
 			{
 				PhysicsMaterial mat;
@@ -103,7 +103,7 @@ void ContentBrowserPanel::RegisterDefaultAssetTypes(){
 				SelectCreated(target, "new-physics-material");
 				return true;
 			});
-		add("pcggraph", "PCG Graph (PCG 规则图)", ".wpcggraph", 35, false,
+		add("pcggraph", "PCG Graph ", ".wpcggraph", 35, false,
 			[this](const std::filesystem::path& dir, std::string* error)
 			{
 				const std::filesystem::path target = MakeUniqueAssetPath(dir, "new_pcg_rules", ".wpcggraph");
@@ -123,7 +123,7 @@ void ContentBrowserPanel::RegisterDefaultAssetTypes(){
 				return true;
 			});
 
-		add("curve", "Curve (曲线资产)", ".wcurve", 29, false,
+		add("curve", "Curve ", ".wcurve", 29, false,
 			[this](const std::filesystem::path& dir, std::string* error)
 			{
 				const std::filesystem::path target = MakeUniqueAssetPath(dir, "curve", ".wcurve");
@@ -137,7 +137,7 @@ void ContentBrowserPanel::RegisterDefaultAssetTypes(){
 				SelectCreated(target, "new-curve");
 				return true;
 			});
-		add("animgraph", "Animation Graph (动画图)", ".wanimgraph", 30, false,
+		add("animgraph", "Animation Graph ", ".wanimgraph", 30, false,
 			[this](const std::filesystem::path& dir, std::string* error)
 			{
 				const std::filesystem::path target = MakeUniqueAssetPath(dir, "animation_graph", ".wanimgraph");
@@ -200,7 +200,7 @@ void ContentBrowserPanel::RegisterDefaultAssetTypes(){
 				SelectCreated(target, "new-animgraph");
 				return true;
 			});
-		add("animation_clip", "Animation Clip (动画片段)", ".wclip", 31, false,
+		add("animation_clip", "Animation Clip ", ".wclip", 31, false,
 			[this](const std::filesystem::path& dir, std::string* error)
 			{
 				const std::filesystem::path target = MakeUniqueAssetPath(dir, "new_clip", ".wclip");
@@ -236,7 +236,7 @@ void ContentBrowserPanel::RegisterDefaultAssetTypes(){
 				m_Host.OpenModelPreview(target.string());
 				return true;
 			});
-		add("skeleton", "Skeleton (骨架资产)", ".wskeleton", 32, false,
+		add("skeleton", "Skeleton ", ".wskeleton", 32, false,
 			[this](const std::filesystem::path& dir, std::string* error)
 			{
 				const std::filesystem::path target = MakeUniqueAssetPath(dir, "new_skeleton", ".wskeleton");
@@ -338,7 +338,7 @@ void ContentBrowserPanel::RegisterDefaultAssetTypes(){
 				return true;
 			});
 
-		add("behaviortree", "Behavior Tree (行为树)", ".wbt", 35, false,
+		add("behaviortree", "Behavior Tree ", ".wbt", 35, false,
 			[this](const std::filesystem::path& dir, std::string* error)
 			{
 				const std::filesystem::path target = MakeUniqueAssetPath(dir, "new_behavior_tree", ".wbt");
@@ -358,7 +358,7 @@ void ContentBrowserPanel::RegisterDefaultAssetTypes(){
 				SelectCreated(target, "new-behaviortree");
 				return true;
 			});
-		add("blackboard", "Blackboard (AI 黑板)", ".wbb", 36, false,
+		add("blackboard", "Blackboard ", ".wbb", 36, false,
 			[this](const std::filesystem::path& dir, std::string* error)
 			{
 				const std::filesystem::path target = MakeUniqueAssetPath(dir, "new_blackboard", ".wbb");
@@ -377,7 +377,7 @@ void ContentBrowserPanel::RegisterDefaultAssetTypes(){
 				SelectCreated(target, "new-blackboard");
 				return true;
 			});
-		add("eqsquery", "EQS Query (AI 空间查询)", ".weqs", 37, false,
+		add("eqsquery", "EQS Query ", ".weqs", 37, false,
 			[this](const std::filesystem::path& dir, std::string* error)
 			{
 				const std::filesystem::path target = MakeUniqueAssetPath(dir, "new_eqs_query", ".weqs");
@@ -439,9 +439,9 @@ void ContentBrowserPanel::RegisterDefaultAssetTypes(){
 					return false;
 				}
 				out << "// WorldEngine Audio Shader: " << target.stem().string() << "\n"
-					<< "param float Frequency = 440.0 [20.0, 2000.0], \"基础振荡频率 (Hz)\";\n"
-					<< "param float Decay = 2.5 [0.1, 10.0], \"声音指数衰减率\";\n"
-					<< "param float Overdrive = 1.5 [1.0, 8.0], \"饱和失真度\";\n\n"
+					<< "param float Frequency = 440.0 [20.0, 2000.0], \" (Hz)\";\n"
+					<< "param float Decay = 2.5 [0.1, 10.0], \"\";\n"
+					<< "param float Overdrive = 1.5 [1.0, 8.0], \"\";\n\n"
 					<< "float osc = poly_saw(Frequency, t);\n"
 					<< "float shaped = wavefold(osc * Overdrive, 0.85);\n"
 					<< "float env = exp(-Decay * t);\n"
@@ -483,7 +483,7 @@ void ContentBrowserPanel::RegisterDefaultAssetTypes(){
 				return true;
 			});
 
-		add("sprite_atlas", "2D Sprite Atlas (图集)", ".watlas", 38, false,
+		add("sprite_atlas", "2D Sprite Atlas ", ".watlas", 38, false,
 			[this](const std::filesystem::path& dir, std::string* error)
 			{
 				TextureAtlas atlas("assets/textures/Icon.wtex", 256, 256);
@@ -507,7 +507,7 @@ void ContentBrowserPanel::RegisterDefaultAssetTypes(){
 				return true;
 			});
 
-		add("sprite_animation", "2D Sprite Animation (序列帧动画)", ".wanim", 40, false,
+		add("sprite_animation", "2D Sprite Animation ", ".wanim", 40, false,
 			[this](const std::filesystem::path& dir, std::string* error)
 			{
 				SpriteAnimation anim("new_animation", 12.0f, AnimationLoopMode::Loop);
@@ -532,7 +532,7 @@ void ContentBrowserPanel::RegisterDefaultAssetTypes(){
 				return true;
 			});
 
-		add("tilemap", "2D Tilemap (瓦片地图)", ".wtilemap", 42, false,
+		add("tilemap", "2D Tilemap ", ".wtilemap", 42, false,
 			[this](const std::filesystem::path& dir, std::string* error)
 			{
 				Tilemap tm("new_tilemap", 12, 8, "assets/textures/characters/dungeon_atlas.watlas");
@@ -559,7 +559,7 @@ void ContentBrowserPanel::RegisterDefaultAssetTypes(){
 				return true;
 			});
 
-		add("ruletile", "2D Rule Tile (规则瓦片)", ".wruletile", 43, false,
+		add("ruletile", "2D Rule Tile ", ".wruletile", 43, false,
 			[this](const std::filesystem::path& dir, std::string* error)
 			{
 				RuleTile rt = RuleTile::CreateStandard47Template("new_ruletile", "assets/textures/characters/dungeon_atlas.watlas", 1);
@@ -743,14 +743,14 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 	};
 
 	static const std::vector<NewAssetCategory> s_NewAssetCategories = {
-		{ "material", "材质与着色 (Material & Shader)  ▶", { "material", "shader" } },
-		{ "vfx", "视觉特效 (Visual Effects)  ▶", { "vfx" } },
-		{ "2d", "2D 精灵系统 (2D Sprites & Tiles)  ▶", { "sprite_atlas", "sprite_animation", "tilemap", "ruletile" } },
-		{ "audio", "音频系统 (Audio System)  ▶", { "sound_event" } },
-		{ "physics", "物理与数学 (Physics & Math)  ▶", { "physics_material", "curve" } },
-				{ "ai", "AI 与行为树 (AI & Behavior Tree)  ▶", { "behaviortree", "blackboard", "eqsquery" } },
-		{ "script", "脚本与代码 (Scripts & Logic)  ▶", { "script", "behaviortree" } },
-		{ "ui", "用户界面 (User Interface)  ▶", { "ui" } }
+		{ "material", "(Material & Shader) ▶", { "material", "shader" } },
+		{ "vfx", "(Visual Effects) ▶", { "vfx" } },
+		{ "2d", "2D (2D Sprites & Tiles) ▶", { "sprite_atlas", "sprite_animation", "tilemap", "ruletile" } },
+		{ "audio", "(Audio System) ▶", { "sound_event" } },
+		{ "physics", "(Physics & Math) ▶", { "physics_material", "curve" } },
+				{ "ai", "AI (AI & Behavior Tree) ▶", { "behaviortree", "blackboard", "eqsquery" } },
+		{ "script", "(Scripts & Logic) ▶", { "script", "behaviortree" } },
+		{ "ui", "(User Interface) ▶", { "ui" } }
 	};
 
 	Wui::WuiRect ContentBrowserPanel::RenderNewAssetSubmenu(Wui::WuiContext& ctx, const char* idPrefix,
@@ -882,7 +882,7 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 			const Wui::WuiRect row { panel.X + 4.0f, curY, panel.W - 8.0f, itemH };
 			if (row.Y + row.H > panel.Y && row.Y < panel.Y + panel.H)
 			{
-				const std::string label = "新建文件夹 (Folder)";
+				const std::string label = "(Folder)";
 				const Wui::WuiId fId = Wui::HashId((std::string(idPrefix) + "folder").c_str());
 				if (Wui::MenuItem(ctx, fId, row, label, true, theme))
 				{

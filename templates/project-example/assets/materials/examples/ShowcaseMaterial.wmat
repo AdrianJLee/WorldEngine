@@ -1,5 +1,5 @@
-# MaterialShader 实例(.wmat)= 材质实例:只写"覆盖值",其余继承 .slang 里的注解默认值。
-# 语义(M3):本文件覆盖 > 父级覆盖 > shader 默认;改参数不重编译,改 .slang 代码才重编。
+# MaterialShader instance (.wmat) = material instance: only overrides are written; the rest inherit annotation defaults from the .slang source.
+# Precedence (M3): this file overrides > parent overrides > shader defaults; editing parameters does not recompile, editing .slang does.
 FormatVersion: 3
 AssetId: 0x30FCDF7639E52C17
 Shader: shaders/examples/ShowcaseMaterial.slang
