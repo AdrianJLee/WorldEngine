@@ -129,7 +129,7 @@ WuiButtonResolvedStyle ResolveButtonStyle(const WuiButtonStyle* style, bool disa
 bool Button(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string& label, const WuiTheme& theme, const WuiButtonStyle* style){
 		const std::string localizedLabel = LocalizeLiteral(label);
 		const bool focused = ctx.Focus() == id;
-		RegisterAccessNode(id, "button", rect, localizedLabel, std::string(), true, true, focused);
+		RegisterAccessNode(id, "button", rect, label, std::string(), true, true, focused);
 		ctx.RegisterFocusable(id, rect);
 		const bool hovered = ctx.IsHovered(rect);
 		const bool pressed = ctx.Input().MouseDown[0] && hovered;
@@ -179,6 +179,7 @@ bool ButtonEx(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string&
 			node.Label = localizedLabel;
 			node.Value = LocalizeLiteral(tooltip);
 			node.Tooltip = LocalizeLiteral(tooltip);
+			node.Localized = true;
 			node.Rect = rect;
 			node.Enabled = enabled;
 			node.Interactive = true;
@@ -212,7 +213,7 @@ bool Toggle(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string& l
 			&& (ctx.WasKeyPressed(KeyCodes::Enter) || ctx.WasKeyPressed(KeyCodes::Space));
 		if (ctx.IsClicked(rect) || keyActivated)
 			value = !value;
-		RegisterAccessNode(id, "toggle", rect, localizedLabel, value ? "on" : "off", true, true, focused);
+		RegisterAccessNode(id, "toggle", rect, label, value ? "on" : "off", true, true, focused);
 		ctx.RegisterFocusable(id, rect);
 
 		const WuiRect box { rect.X, rect.Y + (rect.H - 16.0f) * 0.5f, 16.0f, 16.0f };
@@ -236,7 +237,7 @@ bool TabBar(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::vector<st
 		bool groupFocused = ctx.Focus() == id;
 		for (size_t i = 0; i < tabs.size() && !groupFocused; ++i)
 			groupFocused = ctx.Focus() == DerivedChildId(id, ".tab.", i);
-		RegisterAccessNode(id, "tab-bar", rect, std::string(), LocalizeLiteral(tabs[static_cast<size_t>(active)]), true, true,
+		RegisterAccessNode(id, "tab-bar", rect, std::string(), tabs[static_cast<size_t>(active)], true, true,
 			groupFocused);
 		ctx.Commands().push_back({ WuiDrawKind::Rect, { rect.X, rect.Y + rect.H - 1.0f, rect.W, 1.0f }, theme.Border, 0.0f });
 		for (size_t i = 0; i < tabs.size(); ++i)
@@ -246,7 +247,7 @@ bool TabBar(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::vector<st
 			const bool isActive = static_cast<int>(i) == active;
 			const bool hovered = ctx.IsHovered(tab);
 			const std::string localizedTab = LocalizeLiteral(tabs[i]);
-			RegisterAccessNode(tabId, "tab", tab, localizedTab, isActive ? "true" : "false", true, true,
+			RegisterAccessNode(tabId, "tab", tab, tabs[i], isActive ? "true" : "false", true, true,
 				ctx.Focus() == tabId);
 			ctx.RegisterFocusable(tabId, tab);
 			if (isActive)
@@ -292,7 +293,7 @@ bool Segmented(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::vector
 		bool groupFocused = ctx.Focus() == id;
 		for (size_t i = 0; i < options.size() && !groupFocused; ++i)
 			groupFocused = ctx.Focus() == DerivedChildId(id, ".segment.", i);
-		RegisterAccessNode(id, "segmented", rect, std::string(), LocalizeLiteral(options[static_cast<size_t>(selected)]),
+		RegisterAccessNode(id, "segmented", rect, std::string(), options[static_cast<size_t>(selected)],
 			true, true, groupFocused);
 		ctx.Commands().push_back({ WuiDrawKind::Rect, rect, theme.ButtonBg, theme.Radius });
 		ctx.Commands().push_back({ WuiDrawKind::RectOutline, rect, theme.Border, theme.Radius, 1.0f });
@@ -304,7 +305,7 @@ bool Segmented(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::vector
 			const bool isSelected = static_cast<int>(i) == selected;
 			const bool hovered = ctx.IsHovered(option);
 			const std::string localizedOption = LocalizeLiteral(options[i]);
-			RegisterAccessNode(optionId, "segmented-option", option, localizedOption, isSelected ? "true" : "false",
+			RegisterAccessNode(optionId, "segmented-option", option, options[i], isSelected ? "true" : "false",
 				true, true, ctx.Focus() == optionId);
 			ctx.RegisterFocusable(optionId, option);
 			const WuiRect inner { option.X + 1.0f, option.Y + 1.0f,
@@ -351,7 +352,7 @@ bool Checkbox(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string&
 			changed = true;
 		}
 		RegisterAccessNode(id, "checkbox", rect,
-			localizedTerm.empty() ? localizedLabel : (localizedLabel + " (" + localizedTerm + ")"), value ? "true" : "false", true, true, focused);
+			localizedTerm.empty() ? localizedLabel : (localizedLabel + " (" + localizedTerm + ")"), value ? "true" : "false", true, true, focused, std::string(), true);
 		ctx.RegisterFocusable(id, rect);
 		const WuiRect box { rect.X, rect.Y + (rect.H - 16.0f) * 0.5f, 16.0f, 16.0f };
 		ctx.Commands().push_back({ WuiDrawKind::Rect, box, value ? theme.Accent : theme.ButtonBg, 3.0f });
@@ -390,7 +391,7 @@ bool CheckboxMixed(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::st
 			value = true;
 			changed = true;
 		}
-		RegisterAccessNode(id, "checkbox", rect, localizedLabel,
+		RegisterAccessNode(id, "checkbox", rect, label,
 			mixed ? "mixed" : (value ? "true" : "false"), true, true, focused);
 		ctx.RegisterFocusable(id, rect);
 		const WuiRect box { rect.X, rect.Y + (rect.H - 16.0f) * 0.5f, 16.0f, 16.0f };

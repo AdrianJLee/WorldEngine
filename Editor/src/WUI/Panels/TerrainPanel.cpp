@@ -5,6 +5,7 @@
 #include "WUI/Common/AssetThumbnailRenderer.h"
 #include "World/WUI/Widgets/WuiChrome.h"
 #include "World/WUI/WuiWidgets.h"
+#include "World/WUI/WuiLocalization.h"
 #include "World/Core/Log.h"
 #include "World/Core/KeyCodes.h"
 #include "World/Core/StringPool.h"
@@ -54,7 +55,9 @@ namespace World
 			m_Terrain->GetLayer(3).Tiling = glm::vec2(10.0f, 10.0f);
 		}
 		m_Dirty = false;
-		m_StatusFeedback = "Initialized " + std::to_string(width) + "x" + std::to_string(height) + " landscape base.";
+		m_StatusFeedback = Wui::TrFormat("panel.terrain.initialized",
+			"Initialized {width}x{height} landscape base.",
+			{ { "width", std::to_string(width) }, { "height", std::to_string(height) } });
 	}
 
 	bool TerrainPanel::LoadTerrain(const std::string& path)

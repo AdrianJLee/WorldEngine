@@ -516,7 +516,12 @@ namespace World::Wui
 				if (last == ' ' || last == ':' || last == '(' || last == '[' || last == '-')
 					state.LiteralPrefixes.emplace_back(english, translated);
 				const char first = english.front();
-				if (first == ' ' || first == '(' || first == '[')
+				// Shortcut suffixes must stay exact-match only: appending a full
+				// translated sentence to another label would duplicate wording.
+				const bool shortcut = english.find("Ctrl+") != std::string::npos
+					|| english.find("Alt+") != std::string::npos
+					|| english.find("Shift+") != std::string::npos;
+				if (!shortcut && (first == ' ' || first == '(' || first == '['))
 					state.LiteralSuffixes.emplace_back(english, translated);
 			}
 			const auto longerFirst = [](const auto& a, const auto& b) { return a.first.size() > b.first.size(); };

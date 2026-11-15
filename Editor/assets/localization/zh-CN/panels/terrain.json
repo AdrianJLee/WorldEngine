@@ -1,0 +1,9 @@
+{
+  "$format": "wld-localization/1",
+  "$layer": "editor",
+  "$language": "zh-CN",
+  "$owns": [
+    "panel.terrain.initialized"
+  ],
+  "panel.terrain.initialized": "已初始化 {width}x{height} 地貌基底。"
+}

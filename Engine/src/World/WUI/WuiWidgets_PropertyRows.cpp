@@ -772,7 +772,7 @@ bool Combo(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string& la
 		const bool focused = ctx.Focus() == id;
 		const std::string current = (selected >= 0 && selected < static_cast<int>(options.size()))
 			? options[selected] : std::string();
-		RegisterAccessNode(id, "combo", rect, LocalizeLiteral(label), LocalizeLiteral(current), true, true, focused);
+		RegisterAccessNode(id, "combo", rect, label, current, true, true, focused);
 		ctx.RegisterFocusable(id, rect);
 		const bool hovered = ctx.IsHovered(rect);
 		ctx.Commands().push_back({ WuiDrawKind::Rect, rect, hovered ? theme.ButtonHover : theme.ButtonBg, 3.0f });
@@ -865,7 +865,7 @@ bool Combo(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string& la
 				const WuiRect item { panel.X + 4.0f, panel.Y + 4.0f + itemH * static_cast<float>(i), panel.W - 8.0f, itemH };
 				const std::string localizedOption = LocalizeLiteral(options[i]);
 				RegisterAccessNode(ComboOptionId(id, i), "combo-option", item,
-					localizedOption, (selected >= 0 && i == static_cast<size_t>(selected)) ? "true" : "false");
+					options[i], (selected >= 0 && i == static_cast<size_t>(selected)) ? "true" : "false");
 				if (ctx.IsHovered(item))
 				{
 					ctx.Commands().push_back({ WuiDrawKind::Rect, item, theme.ButtonHover, 2.0f });
@@ -936,7 +936,7 @@ bool SearchableCombo(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::
 		const bool focused = ctx.Focus() == id;
 		const std::string current = (selected >= 0 && selected < static_cast<int>(options.size()))
 			? options[selected] : std::string();
-		RegisterAccessNode(id, "search-combo", rect, LocalizeLiteral(label), LocalizeLiteral(current), true, true, focused);
+		RegisterAccessNode(id, "search-combo", rect, label, current, true, true, focused);
 		ctx.RegisterFocusable(id, rect);
 		const WuiId filterId = id ^ 0x5A17u;
 		const WuiId editId = id ^ 0x5A19u;
@@ -1083,10 +1083,10 @@ bool SearchableCombo(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::
 			const WuiRect item { listRect.X, listRect.Y + rowH * static_cast<float>(row), listRect.W, rowH };
 			const std::string localizedOption = LocalizeLiteral(options[optionIndex]);
 			RegisterAccessNode(ComboOptionId(id, static_cast<size_t>(optionIndex)), "combo-option", item,
-				localizedOption, (selected == optionIndex) ? "true" : "false");
+				options[optionIndex], (selected == optionIndex) ? "true" : "false");
 			const std::string itemKey = "combo-item:" + std::to_string(id) + ":" + std::to_string(optionIndex);
 			RegisterAccessNode(HashId(itemKey.c_str()),
-				"combo-item", item, localizedOption, std::string());
+				"combo-item", item, options[optionIndex], std::string());
 			ctx.Commands().push_back({ WuiDrawKind::ClipPush, listRect });
 			if (ctx.IsHovered(item))
 			{
@@ -1198,7 +1198,7 @@ bool TreeNode(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string&
 			&& (ctx.WasKeyPressed(KeyCodes::Enter) || ctx.WasKeyPressed(KeyCodes::Space));
 		if (ctx.IsClicked(rect) || keyToggle)
 			open = !leaf && !open;
-		RegisterAccessNode(id, "tree-node", rect, localizedLabel, open ? "open" : "closed", true, !leaf, focused);
+		RegisterAccessNode(id, "tree-node", rect, label, open ? "open" : "closed", true, !leaf, focused);
 		if (!leaf)
 			ctx.RegisterFocusable(id, rect);
 		const std::string marker = leaf ? "  " : (open ? "- " : "+ ");
@@ -1250,7 +1250,7 @@ void EndMenu(WuiContext& ctx, WuiId id, const WuiRect& panel, const WuiTheme& th
 bool MenuItem(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string& label, bool enabled, const WuiTheme& theme){
 		const std::string localizedLabel = LocalizeLiteral(label);
 		const bool focused = ctx.Focus() == id;
-		RegisterAccessNode(id, "menu-item", rect, localizedLabel, std::string(), enabled, true, focused);
+		RegisterAccessNode(id, "menu-item", rect, label, std::string(), enabled, true, focused);
 		if (enabled)
 			ctx.RegisterFocusable(id, rect);
 		if (ctx.IsHovered(rect) && enabled)
@@ -1267,7 +1267,7 @@ bool MenuItem(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string&
 bool MenuItem(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string& label, bool checked, bool enabled, const WuiTheme& theme){
 		const std::string localizedLabel = LocalizeLiteral(label);
 		const bool focused = ctx.Focus() == id;
-		RegisterAccessNode(id, "menu-item", rect, localizedLabel, checked ? "checked" : "unchecked", enabled, true, focused);
+		RegisterAccessNode(id, "menu-item", rect, label, checked ? "checked" : "unchecked", enabled, true, focused);
 		if (enabled)
 			ctx.RegisterFocusable(id, rect);
 		if (ctx.IsHovered(rect) && enabled)

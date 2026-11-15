@@ -108,7 +108,7 @@ function(wld_game_schema_run)
     else()
         # 注意:这里必须是**一个**字符串(两行之间是真换行),不能写成两个参数 ——
         # CMake 的 set() 多参数会构成列表,换行之间会插一个 ';'(曾经把账本写成 "…\n;…")。
-        set(_manifest_text "# Game 模块类型账本(双向清单):每行 \"struct <限定名>\" 或 \"enum <限定名>\",# 之后是注释。\n# 首次构建时由 Game/cmake/game-schema-build.cmake 从源码声明派生;此后由构建期同步与编辑器维护。\n")
+        set(_manifest_text "# Game module type ledger (bidirectional): one \"struct <qualified>\" or \"enum <qualified>\" per line; text after # is a comment.\n# Derived from source declarations by Game/cmake/game-schema-build.cmake on first configure; maintained by build sync and the editor afterwards.\n")
     endif()
 
     # 逐行扫描:注释/空行先攒着,遇到条目行就把它和攒下的注释合成一段。

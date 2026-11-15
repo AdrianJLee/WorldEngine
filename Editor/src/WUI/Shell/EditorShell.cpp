@@ -1323,6 +1323,11 @@ std::string EditorShell::PanelTitle(const std::string& id) const{
 			{ "terrain_editor",  { "panel.terrain_editor", "Terrain" } },
 			{ "foliage_editor",  { "panel.foliage_editor", "Foliage" } },
 			{ "pcg_editor",      { "panel.pcg_editor", "PCG" } },
+			{ "navmesh",         { "panel.navmesh", "3D Navigation" } },
+			{ "physicspainter",  { "panel.physicspainter", "Physics Painter" } },
+			{ "particle_editor", { "panel.particle_editor", "Particle Editor" } },
+			{ "ui_designer",     { "panel.ui_designer", "UI Designer" } },
+			{ "profiler",        { "panel.profiler", "Profiler" } },
 		};
 		(void)kTitles;
 		if (IsPluginPanelId(id) && m_PluginEditorHost)
@@ -1334,11 +1339,14 @@ std::string EditorShell::PanelTitle(const std::string& id) const{
 		if (it == m_PanelRegistry.end())
 		{
 			if (id.rfind(kAtlasPanelPrefix, 0) == 0)
-				return "Atlas: " + std::filesystem::path(id.substr(std::strlen(kAtlasPanelPrefix))).filename().string();
+				return std::string(Wui::Tr("panel.atlas_prefix", "Atlas: "))
+					+ std::filesystem::path(id.substr(std::strlen(kAtlasPanelPrefix))).filename().string();
 			if (id.rfind(kAnimPanelPrefix, 0) == 0)
-				return "Animation: " + std::filesystem::path(id.substr(std::strlen(kAnimPanelPrefix))).filename().string();
+				return std::string(Wui::Tr("panel.animation_prefix", "Animation: "))
+					+ std::filesystem::path(id.substr(std::strlen(kAnimPanelPrefix))).filename().string();
 			if (id.rfind(kTilemapPanelPrefix, 0) == 0)
-				return "Tilemap: " + std::filesystem::path(id.substr(std::strlen(kTilemapPanelPrefix))).filename().string();
+				return std::string(Wui::Tr("panel.tilemap_prefix", "Tilemap: "))
+					+ std::filesystem::path(id.substr(std::strlen(kTilemapPanelPrefix))).filename().string();
 			return id;
 		}
 		std::string title = it->second->Title();

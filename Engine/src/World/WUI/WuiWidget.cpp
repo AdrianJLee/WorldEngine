@@ -509,6 +509,7 @@ namespace World::Wui
 			node.Kind = "button";
 			node.Label = LocalizeLiteral(Label);
 			node.Tooltip = LocalizeLiteral(Tooltip);
+			node.Localized = true;
 			node.Rect = m_Rect;
 			node.Enabled = !Dim;
 			node.Interactive = !Dim;

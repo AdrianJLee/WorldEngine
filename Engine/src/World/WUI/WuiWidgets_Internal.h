@@ -16,7 +16,7 @@ namespace WuiWidgetsDetail {}
 using namespace WuiWidgetsDetail;
 	namespace WuiWidgetsDetail
 	{
-void RegisterAccessNode(WuiId id, const char* kind, const WuiRect& rect, const std::string& label, const std::string& value, bool enabled = true, bool interactive = true, bool focused = false, const std::string& tooltip = std::string());
+void RegisterAccessNode(WuiId id, const char* kind, const WuiRect& rect, const std::string& label, const std::string& value, bool enabled = true, bool interactive = true, bool focused = false, const std::string& tooltip = std::string(), bool localized = false);
 
 std::string FloatToText(float value);
 

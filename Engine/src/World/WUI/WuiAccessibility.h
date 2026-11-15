@@ -23,6 +23,7 @@ namespace World::Wui
 		bool Focused = false;
 		bool Interactive = true;
 		bool Visible = true;
+		bool Localized = false;
 
 
 		std::string Role;

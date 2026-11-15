@@ -85,9 +85,13 @@ namespace World::Wui
 		if (!m_Enabled || node.Id == 0)
 			return;
 		WuiAccessNode entry = node;
-		entry.Label = LocalizeLiteral(entry.Label);
-		entry.Value = LocalizeLiteral(entry.Value);
-		entry.Tooltip = LocalizeLiteral(entry.Tooltip);
+		if (!entry.Localized)
+		{
+			entry.Label = LocalizeLiteral(entry.Label);
+			entry.Value = LocalizeLiteral(entry.Value);
+			entry.Tooltip = LocalizeLiteral(entry.Tooltip);
+			entry.Localized = true;
+		}
 		if (m_ClientSize.x > 0.0f && m_ClientSize.y > 0.0f)
 		{
 			const float centerX = entry.Rect.X + entry.Rect.W * 0.5f;

@@ -909,6 +909,14 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 			m_MenuBar->Add(m_RunButton, { 64, 64, 0, 22, 0 });
 		}
 
+		// Refresh labels every frame so a live language switch updates the menu bar.
+		m_FileButton->Label = Wui::Tr("menu.file", "File");
+		m_EditButton->Label = Wui::Tr("menu.edit", "Edit");
+		m_WindowButton->Label = Wui::Tr("menu.window", "Window");
+		m_AudioButton->Label = Wui::Tr("menu.audio", "Audio");
+		m_ToolsButton->Label = Wui::Tr("menu.tools", "Tools");
+		m_RunButton->Label = Wui::Tr("menu.run", "Run");
+
 		Wui::PanelBackground(ctx, { 0, 26, viewport.x, 26 }, m_Theme.PanelHeader);
 		Wui::WuiAccessibility::Get().SetPanel("shell");
 		Wui::LayoutWidgetTree(m_MenuBar, { 8, 28, viewport.x - 16, 22 });
@@ -1363,15 +1371,14 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 		const bool canUndo = cmdHistory.CanUndo();
 		const bool canRedo = cmdHistory.CanRedo();
 
-		std::string undoLabel = "Undo";
-		if (canUndo && !cmdHistory.GetUndoName().empty())
-			undoLabel += " " + std::string(cmdHistory.GetUndoName());
-		undoLabel += " (Ctrl+Z)";
-
-		std::string redoLabel = "Redo";
-		if (canRedo && !cmdHistory.GetRedoName().empty())
-			redoLabel += " " + std::string(cmdHistory.GetRedoName());
-		redoLabel += " (Ctrl+Y)";
+		const std::string undoneName = Wui::LocalizeLiteral(cmdHistory.GetUndoName());
+		const std::string redoneName = Wui::LocalizeLiteral(cmdHistory.GetRedoName());
+		const std::string undoLabel = canUndo && !undoneName.empty()
+			? Wui::TrFormat("menu.edit.undo_format", "Undo {name} (Ctrl+Z)", { { "name", undoneName } })
+			: std::string(Wui::Tr("menu.edit.undo", "Undo")) + " (Ctrl+Z)";
+		const std::string redoLabel = canRedo && !redoneName.empty()
+			? Wui::TrFormat("menu.edit.redo_format", "Redo {name} (Ctrl+Y)", { { "name", redoneName } })
+			: std::string(Wui::Tr("menu.edit.redo", "Redo")) + " (Ctrl+Y)";
 
 		editEntries.push_back({
 			undoLabel, false,
@@ -1459,7 +1466,9 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 			categorizedPanels.insert(panelId);
 			const bool visible = m_Layout.Contains(panelId) || m_Layout.IsFloating(panelId) ||
 				std::find(m_AttachedPanels.begin(), m_AttachedPanels.end(), panelId) != m_AttachedPanels.end();
-			std::string tip = customTip.empty() ? ("Open/Close " + PanelTitle(panelId)) : customTip;
+			const std::string tip = customTip.empty()
+				? Wui::TrFormat("menu.window.panel.tooltip", "Open/Close {panel}", { { "panel", PanelTitle(panelId) } })
+				: customTip;
 			return { PanelTitle(panelId), visible, [this, panelId, &ctx] { TogglePanel(ctx, panelId); }, false, tip };
 		};
 
@@ -1498,7 +1507,9 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 			[this] {
 				std::string message;
 				if (!OpenNewMaterialWizard(false, &message))
-					Notify(message.empty() ? std::string("could not open the new-material wizard") : message);
+					Notify(message.empty()
+						? std::string(Wui::Tr("notice.new_material.open_failed", "Could not open the New Material wizard."))
+						: message);
 			}, false,
 			Wui::Tr("menu.window.new_material.tooltip", "Open New Material Wizard.") });
 
@@ -1529,7 +1540,7 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 			if (std::find(m_Panels.begin(), m_Panels.end(), pid) != m_Panels.end())
 				toolSubs.push_back(makePanelEntry(pid));
 		toolSubs.push_back({ Wui::Tr("menu.window.asset_picker", "Asset Picker…"), false,
-			[this] { OpenAssetPicker("Asset Picker", AssetCategory::Unknown, [this](const std::string& path) { OpenAsset(path); }); }, false,
+			[this] { OpenAssetPicker(Wui::Tr("menu.window.asset_picker.title", "Asset Picker"), AssetCategory::Unknown, [this](const std::string& path) { OpenAsset(path); }); }, false,
 			Wui::Tr("menu.window.asset_picker.tooltip", "Open the Asset Picker to browse and search project assets.") });
 
 		// 8. Workflow Modes
@@ -1602,7 +1613,7 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 
 		std::vector<MenuEntry> toolsEntries;
 		toolsEntries.push_back({
-			Wui::Tr("menu.tools.setup_ai_clients", "Configure AI MCP Clients (Cursor, Claude, Codex)..."),
+			Wui::Tr("menu.tools.setup_ai_clients", "Configure AI MCP Clients…"),
 			false,
 			[this] {
 #if defined(_WIN32)
