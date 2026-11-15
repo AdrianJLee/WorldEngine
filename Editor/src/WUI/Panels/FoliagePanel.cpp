@@ -1072,7 +1072,7 @@ namespace World
 		curY += 20.0f;
 		Wui::Label(ctx, { startX + 8.0f, curY }, "• Shift", theme.TextMuted, theme.FontSizeSmall);
 		curY += 18.0f;
-		Wui::Label(ctx, { startX + 8.0f, curY }, "• Shift + Alt", theme.TextMuted, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX + 8.0f, curY }, "Shift + Alt", theme.TextMuted, theme.FontSizeSmall);
 		curY += 28.0f;
 
 		if (Wui::Button(ctx, Wui::HashId("foliage.erase.btn_clear_active"), { startX, curY, halfW, 28.0f }, "Clear Selected Species", theme))

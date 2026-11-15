@@ -55,6 +55,8 @@ namespace World::Wui
 			std::unordered_map<std::string, std::string> Sources;
 			std::vector<std::string> Conflicts;
 			std::unordered_set<std::string> Missing;
+			std::unordered_map<std::string, std::string> Literals;
+			uint32_t LiteralsGeneration = 0;
 			std::vector<LocalizationFileStamp> Stamp;
 			uint32_t LanguageListGeneration = 0;
 			size_t LanguageListLayerCount = 0;
@@ -454,8 +456,53 @@ namespace World::Wui
 			state.Catalog.clear();
 			state.Sources.clear();
 			state.Conflicts.clear();
+			state.Literals.clear();
+			state.LiteralsGeneration = 0;
 			state.Stamp.clear();
 			++state.Generation;
+		}
+
+		void EnsureLiteralsLoaded(LocalizationState& state)
+		{
+			if (state.LiteralsGeneration == state.Generation)
+				return;
+			state.Literals.clear();
+
+			std::vector<const LocalizationLayer*> ordered;
+			ordered.reserve(state.Layers.size());
+			for (const LocalizationLayer& layer : state.Layers)
+				ordered.push_back(&layer);
+			std::sort(ordered.begin(), ordered.end(), [](const LocalizationLayer* a, const LocalizationLayer* b)
+			{
+				if (a->Priority != b->Priority)
+					return a->Priority < b->Priority;
+				return a->Order < b->Order;
+			});
+
+			for (const LocalizationLayer* layer : ordered)
+			{
+				for (const std::string& candidate : LanguageCandidates(state.Language))
+				{
+					const std::filesystem::path path = layer->Directory / "literals" / (candidate + ".json");
+					std::error_code exists;
+					if (!std::filesystem::is_regular_file(path, exists))
+						continue;
+					JsonValue root;
+					std::string error;
+					if (!ReadJsonObject(path, root, error))
+					{
+						WLD_CORE_WARN("Literal localization read failed ({0}): {1}", path.string(), error);
+						continue;
+					}
+					for (const auto& [english, value] : root.Object)
+					{
+						if (value.type != JsonValue::Type::String)
+							continue;
+						state.Literals[english] = value.AsString();
+					}
+				}
+			}
+			state.LiteralsGeneration = state.Generation;
 		}
 
 		std::string FormatPlaceholders(std::string_view text,
@@ -538,6 +585,30 @@ namespace World::Wui
 			}
 		}
 		return std::string(fallback);
+	}
+
+	std::string LocalizeLiteral(std::string_view text)
+	{
+		LocalizationState& state = State();
+		if (text.empty() || state.Language.empty() || IsEnglishLike(state.Language))
+			return std::string(text);
+
+		EnsureLiteralsLoaded(state);
+		if (state.Literals.empty())
+			return std::string(text);
+
+		const std::string raw(text);
+		if (const auto exact = state.Literals.find(raw); exact != state.Literals.end())
+			return exact->second;
+
+		const size_t first = raw.find_first_not_of(" \t\r\n");
+		const size_t last = raw.find_last_not_of(" \t\r\n");
+		if (first == std::string::npos)
+			return raw;
+		const std::string trimmed = raw.substr(first, last - first + 1);
+		if (const auto hit = state.Literals.find(trimmed); hit != state.Literals.end())
+			return hit->second;
+		return raw;
 	}
 
 	LocalizedLabel TrLabel(std::string_view key, std::string_view englishTerm)

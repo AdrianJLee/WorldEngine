@@ -14,6 +14,7 @@ namespace World::Wui
 	//
 	//
 	WLD_API std::string Tr(std::string_view key, std::string_view fallback);
+	WLD_API std::string LocalizeLiteral(std::string_view text);
 
 	struct LocalizedLabel
 	{

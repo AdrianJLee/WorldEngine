@@ -486,7 +486,7 @@ namespace World
 		// Texture path dropdown
 		Wui::Label(ctx, { leftCol.X + 10.0f, lY + 3.0f }, "Source texture:", theme.TextMuted, 11.0f);
 		const Wui::WuiRect texRect { leftCol.X + 70.0f, lY, leftCol.W - 78.0f, 22.0f };
-		Wui::Tooltip(ctx, texRect, ", (atlas.field.tex_path)");
+		Wui::Tooltip(ctx, texRect, "Source texture (atlas.field.tex_path)");
 		const auto& texSrcs = Editor::AssetCatalog::PathsFor(EditorAssetKind::TextureSource);
 		const auto& texAssets = Editor::AssetCatalog::PathsFor(EditorAssetKind::TextureAsset);
 		std::vector<std::string> texOptions;

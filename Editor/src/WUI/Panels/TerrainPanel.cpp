@@ -341,7 +341,7 @@ namespace World
 		}
 
 		currentY += 4.0f;
-		Wui::Label(ctx, { startX, currentY }, "Shift | [ / Shift+[ /", theme.TextMuted, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, currentY }, "Shift + [ / Shift + [", theme.TextMuted, theme.FontSizeSmall);
 		currentY += 22.0f;
 	}
 

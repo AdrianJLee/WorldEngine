@@ -1241,7 +1241,7 @@ void ParticleEditorPanel::NewAsset()
 		// -------------------------------------------------------------------------
 		const float modMenuBtnW = 152.0f;
 		const Wui::WuiRect modMenuBtn { tbX, barRect.Y + 6.0f, modMenuBtnW, 24.0f };
-		Wui::Tooltip(ctx, modMenuBtn, ", Slang (Scratch Pad)");
+		Wui::Tooltip(ctx, modMenuBtn, "Slang scratch pad");
 		if (Wui::Button(ctx, Wui::HashId("vfx.bar.mod_menu"), modMenuBtn, "(Scratch Pad) ▼", theme))
 		{
 			m_CustomModuleMenuOpen = !m_CustomModuleMenuOpen;
@@ -2531,17 +2531,17 @@ void ParticleEditorPanel::NewAsset()
 		vx += viewBtnW + 3.0f;
 
 		const Wui::WuiRect btnTop { vx, vy, viewBtnW, 22.0f };
-		Wui::Tooltip(ctx, btnTop, ": XZ (Top View)");
+		Wui::Tooltip(ctx, btnTop, "XZ (Top View)");
 		if (Wui::Button(ctx, Wui::HashId("vfx.view.top"), btnTop, "Top", theme)) { m_OrbitYaw = 0.0f; m_OrbitPitch = 1.45f; }
 		vx += viewBtnW + 3.0f;
 
 		const Wui::WuiRect btnFront { vx, vy, viewBtnW, 22.0f };
-		Wui::Tooltip(ctx, btnFront, ": XY (Front View)");
+		Wui::Tooltip(ctx, btnFront, "XY (Front View)");
 		if (Wui::Button(ctx, Wui::HashId("vfx.view.front"), btnFront, "Front", theme)) { m_OrbitYaw = 0.0f; m_OrbitPitch = 0.0f; }
 		vx += viewBtnW + 3.0f;
 
 		const Wui::WuiRect btnSide { vx, vy, viewBtnW, 22.0f };
-		Wui::Tooltip(ctx, btnSide, ": ZY (Side View)");
+		Wui::Tooltip(ctx, btnSide, "ZY (Side View)");
 		if (Wui::Button(ctx, Wui::HashId("vfx.view.side"), btnSide, "Side", theme)) { m_OrbitYaw = 1.5708f; m_OrbitPitch = 0.0f; }
 		vx += viewBtnW + 4.0f;
 
@@ -3781,11 +3781,11 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		{
 			const Wui::WuiRect okRect { diagBox.X + 6.0f, diagHead.Y + 26.0f, diagBox.W - 12.0f, diagBox.H - 32.0f };
 			Wui::BarSurface(ctx, okRect, theme.CardBg, theme.Success);
-			Wui::Label(ctx, { okRect.X + 8.0f, okRect.Y + 6.0f }, "Slang SPIR-V 1.3 ,!", theme.Success, 10.0f);
+			Wui::Label(ctx, { okRect.X + 8.0f, okRect.Y + 6.0f }, "Slang SPIR-V 1.3 compiler", theme.Success, 10.0f);
 		}
 		else
 		{
-			Wui::Label(ctx, { diagBox.X + 12.0f, diagHead.Y + 34.0f }, ",,, Ctrl+Enter .", theme.TextMuted, 9.5f);
+			Wui::Label(ctx, { diagBox.X + 12.0f, diagHead.Y + 34.0f }, "Press Ctrl+Enter to compile", theme.TextMuted, 9.5f);
 		}
 
 		// -------------------------------------------------------------------------
@@ -5703,7 +5703,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 
 						if (param.Mode == VfxParamMode::Constant)
 						{
-							Wui::Tooltip(ctx, cValRect, param.Tooltip.empty() ? (param.Name + ": click to open the color picker (wheel/HEX/alpha)") : param.Tooltip);
+		Wui::Tooltip(ctx, cValRect, param.Tooltip.empty() ? (param.Name + " - click to open the color picker (wheel/HEX/alpha)") : param.Tooltip);
 							if (Wui::ColorField(ctx, Wui::HashId((std::string("vfx.cf_") + std::to_string(modIdx * 100 + pIdx)).c_str()), cValRect, param.VecVal, theme))
 							{
 								m_Dirty = true;
@@ -6200,7 +6200,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		}
 		cx += 128.0f;
 
-		Wui::Label(ctx, { cx, codeToolbar.Y + 10.0f }, ": (Data Manifest),", theme.TextMuted, 10.0f);
+		Wui::Label(ctx, { cx, codeToolbar.Y + 10.0f }, "Data Manifest", theme.TextMuted, 10.0f);
 
 		const Wui::WuiRect codeBox { rect.X, rect.Y + 40.0f, rect.W, rect.H - 40.0f };
 		Wui::BarSurface(ctx, codeBox, theme.ContentBg, theme.Border);

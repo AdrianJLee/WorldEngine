@@ -10,7 +10,7 @@
     "text": "已保存到 slot {slot}"
   },
   "panel.save.status.save_failed": "保存失败: ",
-  "panel.save.status.empty_slot": "slot ",
+  "panel.save.status.empty_slot": "槽位 ",
   "panel.save.status.empty_slot_suffix": " 为空",
   "panel.save.status.loaded": "已读取 slot ",
   "panel.save.status.loaded_stats": ": 更新 ",

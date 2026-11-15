@@ -456,7 +456,7 @@ namespace World
 			const double elapsed = std::chrono::duration<double>(now - m_AsyncBake.StartTime).count();
 			std::snprintf(btnBuf, sizeof(btnBuf), "... (%.1fs)", elapsed);
 			Wui::Button(ctx, Wui::HashId("navmesh.btn.baking"), { startX + 8.0f, innerY, btnW, btnH }, btnBuf, theme);
-			Wui::Tooltip(ctx, { startX + 8.0f, innerY, btnW, btnH }, ",UI 60+ FPS ,");
+			Wui::Tooltip(ctx, { startX + 8.0f, innerY, btnW, btnH }, "UI performance target: 60+ FPS");
 		}
 		else
 		{
@@ -654,7 +654,7 @@ namespace World
 			innerY += 20.0f;
 		}
 
-		Wui::Label(ctx, { startX + 8.0f, innerY }, "2. (LoS Raycast Probe)", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX + 8.0f, innerY }, "2. LoS raycast probe", theme.Text, theme.FontSizeSmall);
 		innerY += 20.0f;
 
 		Wui::Label(ctx, { startX + 8.0f, innerY + 2.0f }, "Eye (A):", theme.TextMuted, theme.FontSizeSmall);
@@ -706,7 +706,7 @@ namespace World
 			innerY += 20.0f;
 		}
 
-		Wui::Label(ctx, { startX + 8.0f, innerY }, "3. (Random Wander Sampling)", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX + 8.0f, innerY }, "3. Random wander sampling", theme.Text, theme.FontSizeSmall);
 		innerY += 20.0f;
 
 		Wui::Label(ctx, { startX + 8.0f, innerY + 2.0f }, "Center (C):", theme.TextMuted, theme.FontSizeSmall);

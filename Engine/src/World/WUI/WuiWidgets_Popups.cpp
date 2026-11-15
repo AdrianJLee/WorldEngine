@@ -1,4 +1,5 @@
 #include "WuiWidgets_Internal.h"
+#include "World/WUI/WuiLocalization.h"
 
 namespace World::Wui
 {
@@ -37,7 +38,7 @@ void FlushDeferredPopupDraws(WuiContext& ctx){
 void Tooltip(WuiContext& ctx, const WuiRect& hoverRect, const std::string& text){
 		if (text.empty() || !ctx.IsHovered(hoverRect))
 			return;
-		ctx.SetTooltip(text);
+		ctx.SetTooltip(LocalizeLiteral(text));
 	}
 
 
@@ -126,8 +127,9 @@ WuiButtonResolvedStyle ResolveButtonStyle(const WuiButtonStyle* style, bool disa
 
 
 bool Button(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string& label, const WuiTheme& theme, const WuiButtonStyle* style){
+		const std::string localizedLabel = LocalizeLiteral(label);
 		const bool focused = ctx.Focus() == id;
-		RegisterAccessNode(id, "button", rect, label, std::string(), true, true, focused);
+		RegisterAccessNode(id, "button", rect, localizedLabel, std::string(), true, true, focused);
 		ctx.RegisterFocusable(id, rect);
 		const bool hovered = ctx.IsHovered(rect);
 		const bool pressed = ctx.Input().MouseDown[0] && hovered;
@@ -140,13 +142,14 @@ bool Button(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string& l
 		ctx.Commands().push_back({ WuiDrawKind::RectOutline, rect, resolved.Border, 3.0f, 1.0f });
 		ctx.Commands().push_back({ WuiDrawKind::Text,
 			{ rect.X + resolved.PaddingX, rect.Y + (rect.H - resolved.FontSize) * 0.5f, 0, 0 },
-			resolved.Text, 0, 1.0f, label, resolved.FontSize, resolved.Bold });
+			resolved.Text, 0, 1.0f, localizedLabel, resolved.FontSize, resolved.Bold });
 		DrawFocusRing(ctx, rect, id, theme, resolved.FocusRingCovered ? &resolved.FocusRing : nullptr);
 		return (hovered && ctx.Input().MouseClicked[0]) || keyActivated;
 	}
 
 
 bool ButtonEx(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string& label, const WuiTheme& theme, bool enabled, bool primary, const std::string& tooltip, ButtonTone tone){
+		const std::string localizedLabel = LocalizeLiteral(label);
 		const bool hovered = ctx.IsHovered(rect);
 		const bool focused = ctx.Focus() == id;
 		const bool flat = (tone != ButtonTone::Default) && !primary;
@@ -165,7 +168,7 @@ bool ButtonEx(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string&
 			: (tone == ButtonTone::Muted ? (hovered ? theme.Text : theme.TextMuted) : theme.Text);
 		const WuiColor textColor = !enabled ? theme.TextDisabled : (primary ? theme.WindowBg : toneText);
 		ctx.Commands().push_back({ WuiDrawKind::Text,
-			{ rect.X + 8.0f, rect.Y + (rect.H - 15.0f) * 0.5f, 0, 0 }, textColor, 0, 1.0f, label, 15.0f, false });
+			{ rect.X + 8.0f, rect.Y + (rect.H - 15.0f) * 0.5f, 0, 0 }, textColor, 0, 1.0f, localizedLabel, 15.0f, false });
 		if (id != 0)
 		{
 			WuiAccessNode node;
@@ -173,9 +176,9 @@ bool ButtonEx(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string&
 			node.Window = WuiAccessibility::Get().CurrentWindow();
 			node.Panel = WuiAccessibility::Get().CurrentPanel();
 			node.Kind = "button";
-			node.Label = label;
-			node.Value = tooltip;
-			node.Tooltip = tooltip;
+			node.Label = localizedLabel;
+			node.Value = LocalizeLiteral(tooltip);
+			node.Tooltip = LocalizeLiteral(tooltip);
 			node.Rect = rect;
 			node.Enabled = enabled;
 			node.Interactive = true;

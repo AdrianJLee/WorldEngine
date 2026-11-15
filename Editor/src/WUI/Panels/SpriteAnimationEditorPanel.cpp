@@ -437,7 +437,7 @@ namespace World
 		else if (m_LoopMode == AnimationLoopMode::PingPong) loopStr = "(PingPong)";
 
 		const Wui::WuiRect btnLoop { cX, ctrlBar.Y + 5.0f, 100.0f, 24.0f };
-		Wui::Tooltip(ctx, btnLoop, ": Loop / Once / PingPong (anim.btn.loop_mode)");
+		Wui::Tooltip(ctx, btnLoop, "Loop mode: Loop / Once / PingPong (anim.btn.loop_mode)");
 		if (Wui::Button(ctx, Wui::HashId("anim.btn.loop_mode"), btnLoop, loopStr, theme))
 		{
 			if (m_LoopMode == AnimationLoopMode::Loop) m_LoopMode = AnimationLoopMode::Once;

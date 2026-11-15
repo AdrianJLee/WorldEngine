@@ -9,7 +9,7 @@
   "panel.model.status.load_failed_hint": " —— 点『重新导入』从源重建这个资产",
   "panel.model.status.loaded": "已加载 ",
   "panel.model.status.stats_nodes": " | 节点 ",
-  "panel.model.status.stats_meshes": " / mesh ",
+  "panel.model.status.stats_meshes": " / 网格 ",
   "panel.model.status.stats_vertices": " / 顶点 ",
   "panel.model.status.stats_indices": " / 索引 ",
   "panel.model.sync.meta_unreadable": "无法读取 .wmodel 元信息",

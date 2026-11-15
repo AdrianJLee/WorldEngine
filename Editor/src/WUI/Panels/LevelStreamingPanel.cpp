@@ -71,6 +71,6 @@ namespace World
 		y += 20.0f;
 		Wui::Label(ctx, { area.X + 10.0f, y }, "AI LOD: (Tier 1~3 Active)", theme.TextMuted, 13.0f);
 		y += 20.0f;
-		Wui::Label(ctx, { area.X + 10.0f, y }, ": (Guard Enabled)", theme.TextMuted, 13.0f);
+		Wui::Label(ctx, { area.X + 10.0f, y }, "Guard Enabled", theme.TextMuted, 13.0f);
 	}
 }

@@ -53,7 +53,7 @@
   "viewport.grid.short": "Grid",
   "viewport.partition.short": "Part",
   "viewport.2d.short": "Lock",
-  "viewport.snap.short": "Snap",
+  "viewport.snap.short": "吸附",
   "viewport.show.button": "显示",
   "viewport.show.hint": "辅助显示与图元选项: 基准网格、空间分区、碰撞体、音源、CSM 阴影、3D 导航网格。",
   "viewport.menu.grids": "空间基准与网格",

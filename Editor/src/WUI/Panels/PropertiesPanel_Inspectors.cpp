@@ -2581,7 +2581,7 @@ static uint32_t s_LODGenEntityId = 0;
 		{
 			host.OpenPcgEditorForEntity(entity, comp->RuleAsset.HasPath() ? StringPool::Get().PathOf(comp->RuleAsset.Path) : "");
 		}
-		Wui::Tooltip(ctx, openBtnRect, ",, PCG");
+		Wui::Tooltip(ctx, openBtnRect, "Open PCG graph");
 		curY += 32.0f;
 
 		Wui::Label(ctx, { startX, curY + 2.0f }, "PCG (.wpcggraph):", theme.Accent, theme.FontSizeSmall);
@@ -4397,7 +4397,7 @@ float PropertiesPanel::DrawFreeformLight2DInspector(Wui::WuiContext& ctx, const 
 	const Wui::WuiRect btnCone      { rect.X + 114.0f, y, btnW, btnH };
 	const Wui::WuiRect btnDiamond   { rect.X + 216.0f, y, btnW, btnH };
 
-	Wui::Tooltip(ctx, btnTrapezoid, ": -1,-0.7;1,-0.7;0.6,0.8;-0.6,0.8 (prop.freeform.preset_trapezoid)");
+		Wui::Tooltip(ctx, btnTrapezoid, "Trapezoid preset: -1,-0.7;1,-0.7;0.6,0.8;-0.6,0.8 (prop.freeform.preset_trapezoid)");
 	if (Wui::Button(ctx, Wui::HashId("prop.freeform.preset_trapezoid"), btnTrapezoid, "[Size] Trapezoid Light Area", theme))
 	{
 		light->Points = StringPool::Get().InternName("-1,-0.7;1,-0.7;0.6,0.8;-0.6,0.8");
@@ -4405,7 +4405,7 @@ float PropertiesPanel::DrawFreeformLight2DInspector(Wui::WuiContext& ctx, const 
 		if (changedFields) changedFields->push_back("Points");
 	}
 
-	Wui::Tooltip(ctx, btnCone, ": 0,-1;1.2,1;-1.2,1 (prop.freeform.preset_cone)");
+		Wui::Tooltip(ctx, btnCone, "Cone preset: 0,-1;1.2,1;-1.2,1 (prop.freeform.preset_cone)");
 	if (Wui::Button(ctx, Wui::HashId("prop.freeform.preset_cone"), btnCone, "[Size] Spot Light Cone", theme))
 	{
 		light->Points = StringPool::Get().InternName("0,-1;1.2,1;-1.2,1");
@@ -4413,7 +4413,7 @@ float PropertiesPanel::DrawFreeformLight2DInspector(Wui::WuiContext& ctx, const 
 		if (changedFields) changedFields->push_back("Points");
 	}
 
-	Wui::Tooltip(ctx, btnDiamond, ": 0,-1;1,0;0,1;-1,0 (prop.freeform.preset_diamond)");
+		Wui::Tooltip(ctx, btnDiamond, "Diamond preset: 0,-1;1,0;0,1;-1,0 (prop.freeform.preset_diamond)");
 	if (Wui::Button(ctx, Wui::HashId("prop.freeform.preset_diamond"), btnDiamond, "[Size] Diamond Skylight", theme))
 	{
 		light->Points = StringPool::Get().InternName("0,-1;1,0;0,1;-1,0");
@@ -4842,7 +4842,7 @@ float PropertiesPanel::DrawCompositeCollider2DInspector(Wui::WuiContext& ctx, co
 	else
 	{
 		Wui::Label(ctx, { cardRect.X + 10.0f, cardRect.Y + 6.0f }, "[Note] No sub-colliders aggregated yet", theme.Warning, 11.5f);
-		Wui::Label(ctx, { cardRect.X + 10.0f, cardRect.Y + 24.0f }, ": Box/Polygon", theme.TextMuted, 10.5f);
+		Wui::Label(ctx, { cardRect.X + 10.0f, cardRect.Y + 24.0f }, "Shape: Box/Polygon", theme.TextMuted, 10.5f);
 	}
 	y += cardH + 8.0f;
 
@@ -5180,7 +5180,7 @@ float PropertiesPanel::DrawDistanceJoint2DInspector(Wui::WuiContext& ctx, const 
 	const Wui::WuiRect btnSpring { rect.X + 12.0f + btnW + gap, y, btnW, btnH };
 	const Wui::WuiRect btnRope   { rect.X + 12.0f + (btnW + gap) * 2.0f, y, btnW, btnH };
 
-	Wui::Tooltip(ctx, btnRigid, ": , (EnableSpring=false, Hertz=0.0)");
+	Wui::Tooltip(ctx, btnRigid, "Rigid: no spring (EnableSpring=false, Hertz=0.0)");
 	if (Wui::Button(ctx, Wui::HashId("prop.dist2d.preset_rigid"), btnRigid, "Rigid", theme))
 	{
 		joint->EnableSpring = false;
@@ -5193,7 +5193,7 @@ float PropertiesPanel::DrawDistanceJoint2DInspector(Wui::WuiContext& ctx, const 
 		}
 	}
 
-	Wui::Tooltip(ctx, btnSpring, ": 5Hz (EnableSpring=true, Hertz=5.0, DampingRatio=0.7)");
+	Wui::Tooltip(ctx, btnSpring, "Spring: 5 Hz (EnableSpring=true, Hertz=5.0, DampingRatio=0.7)");
 	if (Wui::Button(ctx, Wui::HashId("prop.dist2d.preset_spring"), btnSpring, "Spring 5Hz", theme))
 	{
 		joint->EnableSpring = true;
@@ -5208,7 +5208,7 @@ float PropertiesPanel::DrawDistanceJoint2DInspector(Wui::WuiContext& ctx, const 
 		}
 	}
 
-	Wui::Tooltip(ctx, btnRope, ": 0~3m (EnableLimit=true, MinDistance=0.0, MaxDistance=3.0)");
+	Wui::Tooltip(ctx, btnRope, "Rope: 0-3 m (EnableLimit=true, MinDistance=0.0, MaxDistance=3.0)");
 	if (Wui::Button(ctx, Wui::HashId("prop.dist2d.preset_rope"), btnRope, "Limit", theme))
 	{
 		joint->EnableLimit = true;
@@ -5249,7 +5249,7 @@ float PropertiesPanel::DrawRevoluteJoint2DInspector(Wui::WuiContext& ctx, const 
 	const Wui::WuiRect btnPend   { rect.X + 12.0f + btnW + gap, y, btnW, btnH };
 	const Wui::WuiRect btnMotor  { rect.X + 12.0f + (btnW + gap) * 2.0f, y, btnW, btnH };
 
-	Wui::Tooltip(ctx, btnFree, ": 360° (EnableLimit=false, EnableMotor=false)");
+	Wui::Tooltip(ctx, btnFree, "Free: 360 degrees (EnableLimit=false, EnableMotor=false)");
 	if (Wui::Button(ctx, Wui::HashId("prop.revolute2d.preset_free"), btnFree, "Free Hinge 360°", theme))
 	{
 		joint->EnableLimit = false;
@@ -5262,7 +5262,7 @@ float PropertiesPanel::DrawRevoluteJoint2DInspector(Wui::WuiContext& ctx, const 
 		}
 	}
 
-	Wui::Tooltip(ctx, btnPend, ": -45°~+45° (EnableLimit=true, LowerAngle=-45.0, UpperAngle=45.0)");
+	Wui::Tooltip(ctx, btnPend, "Pendulum: -45 to +45 degrees (EnableLimit=true, LowerAngle=-45.0, UpperAngle=45.0)");
 	if (Wui::Button(ctx, Wui::HashId("prop.revolute2d.preset_pendulum"), btnPend, "Pendulum ±45°", theme))
 	{
 		joint->EnableLimit = true;
@@ -5277,7 +5277,7 @@ float PropertiesPanel::DrawRevoluteJoint2DInspector(Wui::WuiContext& ctx, const 
 		}
 	}
 
-	Wui::Tooltip(ctx, btnMotor, ": 180°/s (EnableMotor=true, MotorSpeed=180.0, MaxMotorTorque=25.0)");
+	Wui::Tooltip(ctx, btnMotor, "Motor: 180 deg/s (EnableMotor=true, MotorSpeed=180.0, MaxMotorTorque=25.0)");
 	if (Wui::Button(ctx, Wui::HashId("prop.revolute2d.preset_motor"), btnMotor, "Rotating Motor (180°/s)", theme))
 	{
 		joint->EnableMotor = true;
@@ -5318,7 +5318,7 @@ float PropertiesPanel::DrawPrismaticJoint2DInspector(Wui::WuiContext& ctx, const
 	const Wui::WuiRect btnLiftY  { rect.X + 12.0f + btnW + gap, y, btnW, btnH };
 	const Wui::WuiRect btnMotor  { rect.X + 12.0f + (btnW + gap) * 2.0f, y, btnW, btnH };
 
-	Wui::Tooltip(ctx, btnRailX, ": X ±2.0m (Axis={1, 0}, LowerTranslation=-2.0, UpperTranslation=2.0, EnableLimit=true)");
+	Wui::Tooltip(ctx, btnRailX, "Rail X: +/-2.0 m (Axis={1, 0}, LowerTranslation=-2.0, UpperTranslation=2.0, EnableLimit=true)");
 	if (Wui::Button(ctx, Wui::HashId("prop.prismatic2d.preset_rail_x"), btnRailX, "Horizontal Rail X", theme))
 	{
 		joint->Axis = { 1.0f, 0.0f };
@@ -5335,7 +5335,7 @@ float PropertiesPanel::DrawPrismaticJoint2DInspector(Wui::WuiContext& ctx, const
 		}
 	}
 
-	Wui::Tooltip(ctx, btnLiftY, ": Y -1.5m~3.0m (Axis={0, 1}, LowerTranslation=-1.5, UpperTranslation=3.0, EnableLimit=true)");
+	Wui::Tooltip(ctx, btnLiftY, "Lift Y: -1.5 to 3.0 m (Axis={0, 1}, LowerTranslation=-1.5, UpperTranslation=3.0, EnableLimit=true)");
 	if (Wui::Button(ctx, Wui::HashId("prop.prismatic2d.preset_lift_y"), btnLiftY, "Vertical Lift Y", theme))
 	{
 		joint->Axis = { 0.0f, 1.0f };
@@ -5352,7 +5352,7 @@ float PropertiesPanel::DrawPrismaticJoint2DInspector(Wui::WuiContext& ctx, const
 		}
 	}
 
-	Wui::Tooltip(ctx, btnMotor, ": 2m/s (EnableMotor=true, MotorSpeed=2.0, MaxMotorForce=100.0)");
+	Wui::Tooltip(ctx, btnMotor, "Motor: 2 m/s (EnableMotor=true, MotorSpeed=2.0, MaxMotorForce=100.0)");
 	if (Wui::Button(ctx, Wui::HashId("prop.prismatic2d.preset_motor"), btnMotor, "Reciprocating Motor", theme))
 	{
 		joint->EnableMotor = true;
@@ -5431,7 +5431,7 @@ float PropertiesPanel::DrawWheelJoint2DInspector(Wui::WuiContext& ctx, const Wui
 		}
 	}
 
-	Wui::Tooltip(ctx, btnMotor, ": 720°/s (EnableMotor=true, MotorSpeed=720.0, MaxMotorTorque=30.0)");
+	Wui::Tooltip(ctx, btnMotor, "Motor: 720 deg/s (EnableMotor=true, MotorSpeed=720.0, MaxMotorTorque=30.0)");
 	if (Wui::Button(ctx, Wui::HashId("prop.wheel2d.preset_motor"), btnMotor, "Wheel Motor", theme))
 	{
 		joint->EnableMotor = true;
@@ -5560,7 +5560,7 @@ float PropertiesPanel::DrawBuoyancyEffector2DInspector(Wui::WuiContext& ctx, con
 	const Wui::WuiRect btnRiver { rect.X + 12.0f + btnW + gap, y, btnW, btnH };
 	const Wui::WuiRect btnMud   { rect.X + 12.0f + (btnW + gap) * 2.0f, y, btnW, btnH };
 
-	Wui::Tooltip(ctx, btnWater, ": (Density=2.0, LinearDrag=2.5, AngularDrag=1.5, FlowVelocity={0, 0})");
+	Wui::Tooltip(ctx, btnWater, "Water (Density=2.0, LinearDrag=2.5, AngularDrag=1.5, FlowVelocity={0, 0})");
 	if (Wui::Button(ctx, Wui::HashId("prop.buoy2d.preset_water"), btnWater, "Still Deep Pool", theme))
 	{
 		effector->Density = 2.0f;
@@ -5577,7 +5577,7 @@ float PropertiesPanel::DrawBuoyancyEffector2DInspector(Wui::WuiContext& ctx, con
 		}
 	}
 
-	Wui::Tooltip(ctx, btnRiver, ": X (Density=1.8, LinearDrag=2.0, FlowVelocity={4.0, 0})");
+	Wui::Tooltip(ctx, btnRiver, "River X (Density=1.8, LinearDrag=2.0, FlowVelocity={4.0, 0})");
 	if (Wui::Button(ctx, Wui::HashId("prop.buoy2d.preset_river"), btnRiver, "Rapid River (Right)", theme))
 	{
 		effector->Density = 1.8f;
@@ -5592,7 +5592,7 @@ float PropertiesPanel::DrawBuoyancyEffector2DInspector(Wui::WuiContext& ctx, con
 		}
 	}
 
-	Wui::Tooltip(ctx, btnMud, ": (Density=3.0, LinearDrag=6.0, AngularDrag=4.0)");
+	Wui::Tooltip(ctx, btnMud, "Mud (Density=3.0, LinearDrag=6.0, AngularDrag=4.0)");
 	if (Wui::Button(ctx, Wui::HashId("prop.buoy2d.preset_mud"), btnMud, "High-Viscosity Mud", theme))
 	{
 		effector->Density = 3.0f;
@@ -5634,7 +5634,7 @@ float PropertiesPanel::DrawSurfaceEffector2DInspector(Wui::WuiContext& ctx, cons
 	const Wui::WuiRect btnFast    { rect.X + 12.0f + btnW + gap, y, btnW, btnH };
 	const Wui::WuiRect btnReverse { rect.X + 12.0f + (btnW + gap) * 2.0f, y, btnW, btnH };
 
-	Wui::Tooltip(ctx, btnNormal, ": 3.0m/s (Speed=3.0, ForceScale=1.0)");
+	Wui::Tooltip(ctx, btnNormal, "Conveyor: 3.0 m/s (Speed=3.0, ForceScale=1.0)");
 	if (Wui::Button(ctx, Wui::HashId("prop.surf2d.preset_normal"), btnNormal, "3m/s", theme))
 	{
 		effector->Speed = 3.0f;
@@ -5647,7 +5647,7 @@ float PropertiesPanel::DrawSurfaceEffector2DInspector(Wui::WuiContext& ctx, cons
 		}
 	}
 
-	Wui::Tooltip(ctx, btnFast, ": 8.0m/s (Speed=8.0, ForceScale=2.0)");
+	Wui::Tooltip(ctx, btnFast, "Conveyor: 8.0 m/s (Speed=8.0, ForceScale=2.0)");
 	if (Wui::Button(ctx, Wui::HashId("prop.surf2d.preset_fast"), btnFast, "8m/s", theme))
 	{
 		effector->Speed = 8.0f;
@@ -5660,7 +5660,7 @@ float PropertiesPanel::DrawSurfaceEffector2DInspector(Wui::WuiContext& ctx, cons
 		}
 	}
 
-	Wui::Tooltip(ctx, btnReverse, ": -3.0m/s (Speed=-3.0, ForceScale=1.0)");
+	Wui::Tooltip(ctx, btnReverse, "Conveyor: -3.0 m/s (Speed=-3.0, ForceScale=1.0)");
 	if (Wui::Button(ctx, Wui::HashId("prop.surf2d.preset_reverse"), btnReverse, "-3m/s", theme))
 	{
 		effector->Speed = -3.0f;
@@ -5690,7 +5690,7 @@ float PropertiesPanel::DrawVfxInspector(Wui::WuiContext& ctx, const Wui::WuiRect
 	if (comp)
 	{
 		const Wui::WuiRect openBtnRect { rect.X + 8.0f, y, 220.0f, 24.0f };
-		Wui::Tooltip(ctx, openBtnRect, "WorldVFX ,,3D");
+		Wui::Tooltip(ctx, openBtnRect, "WorldVFX 3D");
 		if (Wui::Button(ctx, Wui::HashId("vfx.comp.open_studio"), openBtnRect, "VFX", theme))
 		{
 			const std::string logical = comp->Effect.HasPath() ? StringPool::Get().PathOf(comp->Effect.Path) : "";
@@ -5962,7 +5962,7 @@ curY += 30.0f;
 		bt->AbortRequested = 1;
 		m_Host.Notify("AI (AbortRequested = 1)");
 	}
-	Wui::Tooltip(ctx, { startX, curY, halfBtnW, 24.0f }, ", Decorator");
+	Wui::Tooltip(ctx, { startX, curY, halfBtnW, 24.0f }, "Decorator");
 
 	Wui::WuiTheme resetTheme = theme;
 	resetTheme.ButtonBg = Wui::WuiColor { 0.25f, 0.35f, 0.45f, 0.90f };
@@ -6218,7 +6218,7 @@ float PropertiesPanel::DrawSmartObjectInspector(Wui::WuiContext& ctx, const Wui:
 		m_Host.Notify("Available");
 		m_Host.MarkDocumentDirty();
 	}
-	Wui::Tooltip(ctx, releaseBtnRect, ", Available");
+	Wui::Tooltip(ctx, releaseBtnRect, "Available");
 
 	const Wui::WuiRect claimBtnRect { startX + 8.0f + btnW + 8.0f, cardY, btnW, 24.0f };
 	if (Wui::Button(ctx, Wui::HashId("inspect.so.btn_force_claim"), claimBtnRect, "[Occupied] Toggle occupancy test", theme))

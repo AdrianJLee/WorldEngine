@@ -1470,7 +1470,7 @@ namespace World
 					m_StatusFeedback = "Opened in the Script Editor: " + node->StringParam;
 				}
 				cardY += 26.0f;
-				Wui::Label(ctx, { startX + labelW, cardY }, ": Luau Evaluate(ctx)", theme.TextMuted, theme.FontSizeSmall);
+				Wui::Label(ctx, { startX + labelW, cardY }, "Tip: write the boolean predicate in Luau Evaluate(ctx)", theme.TextMuted, theme.FontSizeSmall);
 			}
 			else if (node->ConditionType == "Custom")
 			{
@@ -1795,7 +1795,7 @@ namespace World
 						}
 					}
 					cardY += 28.0f;
-					Wui::Label(ctx, { startX + labelW, cardY }, ": .weqs , AI", theme.TextMuted, theme.FontSizeSmall);
+					Wui::Label(ctx, { startX + labelW, cardY }, "Tip: .weqs assets are read at runtime and can be shared across AI behavior trees", theme.TextMuted, theme.FontSizeSmall);
 					cardY += 24.0f;
 				}
 				else
@@ -1806,7 +1806,7 @@ namespace World
 					}
 
 					Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, "(Tests):", theme.Accent, theme.FontSizeSmall);
-					Wui::Label(ctx, { startX + labelW, cardY + 2.0f }, ",(Filter)(Score)", theme.TextMuted, theme.FontSizeSmall);
+					Wui::Label(ctx, { startX + labelW, cardY + 2.0f }, "Ordered pipeline: hard Filter first, then weighted Score", theme.TextMuted, theme.FontSizeSmall);
 					cardY += 24.0f;
 
 					int toDeleteTest = -1;
@@ -2023,7 +2023,7 @@ namespace World
 					m_StatusFeedback = "Opened in the Script Editor: " + node->StringParam;
 				}
 				cardY += 26.0f;
-				Wui::Label(ctx, { startX + labelW, cardY }, ": Luau OnEnter/OnTick(ctx,dt)/OnExit", theme.TextMuted, theme.FontSizeSmall);
+				Wui::Label(ctx, { startX + labelW, cardY }, "Tip: implement behavior in Luau OnEnter/OnTick(ctx, dt)/OnExit", theme.TextMuted, theme.FontSizeSmall);
 			}
 			else if (node->ActionType == "SeekSmartObject")
 			{
@@ -2233,7 +2233,7 @@ namespace World
 				m_Dirty = true;
 			}
 			cardY += 26.0f;
-			Wui::Label(ctx, { startX + labelW, cardY }, ": LowerPriority /", theme.Warning, theme.FontSizeSmall);
+			Wui::Label(ctx, { startX + labelW, cardY }, "Tip: LowerPriority aborts and preempts lower-priority roam/patrol branches when a higher-priority condition is met", theme.Warning, theme.FontSizeSmall);
 
 			curY += cardH + 12.0f;
 		}
@@ -2261,7 +2261,7 @@ namespace World
 				m_Dirty = true;
 			}
 			cardY += 26.0f;
-			Wui::Label(ctx, { startX + labelW, cardY }, ": Tick ,", theme.TextMuted, theme.FontSizeSmall);
+			Wui::Label(ctx, { startX + labelW, cardY }, "Tip: the parallel node ticks all children; use it to move while observing or attack while playing voice", theme.TextMuted, theme.FontSizeSmall);
 
 			curY += cardH + 12.0f;
 		}
@@ -2947,7 +2947,7 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 			{
 				m_Dirty = true;
 			}
-			Wui::Tooltip(ctx, { leftStartX + labelW, ry, leftW - labelW, 22.0f }, ": [Min, Max]");
+			Wui::Tooltip(ctx, { leftStartX + labelW, ry, leftW - labelW, 22.0f }, "Range: [Min, Max]");
 		}
 
 		// =========================================================================

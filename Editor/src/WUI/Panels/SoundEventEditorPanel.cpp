@@ -1252,7 +1252,7 @@ namespace World
 		cx += 176.0f;
 
 		const Wui::WuiRect btnRevert { cx, subBar.Y + 5.0f, 140.0f, 24.0f };
-		Wui::Tooltip(ctx, btnRevert, ", YAML");
+		Wui::Tooltip(ctx, btnRevert, "Revert from YAML");
 		if (Wui::Button(ctx, Wui::HashId("se.code.revert"), btnRevert, "↺ Regenerate from Inspector", theme))
 		{
 			SyncCodeFromEvent();
@@ -1266,7 +1266,7 @@ namespace World
 		}
 		else
 		{
-			Wui::Label(ctx, { cx, subBar.Y + 9.0f }, ": / YAML ,",
+			Wui::Label(ctx, { cx, subBar.Y + 9.0f }, "YAML status",
 				theme.TextMuted, 10.5f);
 		}
 

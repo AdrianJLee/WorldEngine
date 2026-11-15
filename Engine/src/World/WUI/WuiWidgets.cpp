@@ -1,5 +1,6 @@
 #include "WuiWidgets_Internal.h"
 #include "World/Core/Utf8.h"
+#include "World/WUI/WuiLocalization.h"
 
 namespace World::Wui
 {
@@ -16,9 +17,9 @@ void RegisterAccessNode(WuiId id, const char* kind, const WuiRect& rect, const s
 			node.Window = WuiAccessibility::Get().CurrentWindow();
 			node.Panel = WuiAccessibility::Get().CurrentPanel();
 			node.Kind = kind;
-			node.Label = label;
-			node.Value = value;
-			node.Tooltip = tooltip;
+			node.Label = LocalizeLiteral(label);
+			node.Value = LocalizeLiteral(value);
+			node.Tooltip = LocalizeLiteral(tooltip);
 			node.Rect = rect;
 			node.Enabled = enabled;
 			node.Interactive = interactive;
@@ -137,7 +138,8 @@ void Panel(WuiContext& ctx, const WuiRect& rect, const std::string& title, const
 
 
 void Label(WuiContext& ctx, const glm::vec2& pos, const std::string& text, const WuiColor& color, float fontSize){
-		ctx.Commands().push_back({ WuiDrawKind::Text, { pos.x, pos.y, 0, 0 }, color, 0, 1.0f, text, fontSize, false });
+		ctx.Commands().push_back({ WuiDrawKind::Text, { pos.x, pos.y, 0, 0 }, color, 0, 1.0f,
+			LocalizeLiteral(text), fontSize, false });
 	}
 
 

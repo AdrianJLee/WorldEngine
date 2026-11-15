@@ -242,6 +242,8 @@ namespace
 		std::filesystem::remove_all(root, ec);
 		WriteTextFile(root / "layer" / "zh-CN" / "ui.json",
 			"{ \"ui.panel.title\": \"panel-title\", \"ui.generic\": \"generic\" }");
+		WriteTextFile(root / "layer" / "literals" / "zh-CN.json",
+			"{ \"Brush radius (m):\": \"\u7b14\u5237\u534a\u5f84\uff08\u7c73\uff09\uff1a\" }");
 
 		World::Wui::ClearLocalizationLayers();
 		World::Wui::RegisterLocalizationLayer("probe", root / "layer", 0);
@@ -253,9 +255,13 @@ namespace
 		CHECK(World::Wui::HasLocalizationKey("ui.generic"));
 		CHECK(!World::Wui::HasLocalizationKey("ui.no.such.key"));
 		CHECK(World::Wui::Tr("ui.no.such.key", "fallback") == "fallback");
+		CHECK(World::Wui::LocalizeLiteral("Brush radius (m):") == "\u7b14\u5237\u534a\u5f84\uff08\u7c73\uff09\uff1a");
+		CHECK(World::Wui::LocalizeLiteral("  Brush radius (m):  ") == "\u7b14\u5237\u534a\u5f84\uff08\u7c73\uff09\uff1a");
+		CHECK(World::Wui::LocalizeLiteral("Unknown literal") == "Unknown literal");
 
 		World::Wui::SetLanguage("en");
 		World::Wui::ReloadLocalization();
+		CHECK(World::Wui::LocalizeLiteral("Brush radius (m):") == "Brush radius (m):");
 		CHECK(!World::Wui::HasLocalizationKey("ui.panel.title"));
 		CHECK(!World::Wui::HasLocalizationKey("ui.no.such.key"));
 		CHECK(World::Wui::Tr("ui.no.such.key", "inline") == "inline");

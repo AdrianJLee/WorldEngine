@@ -956,7 +956,7 @@ namespace World
 		Wui::HighlightOutline(ctx, infoCard, Wui::WuiColor { 0.35f, 0.50f, 0.70f, 0.60f }, 4.0f, 1.0f);
 
 		Wui::Label(ctx, { startX + 12.0f, curY + 10.0f }, "For highly custom needs (biome competition, fluid erosion, Fibonacci spirals, etc.):", theme.Text, theme.FontSizeSmall);
-		Wui::Label(ctx, { startX + 12.0f, curY + 32.0f }, "PCGAttributeSet , Luau .", theme.TextMuted, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX + 12.0f, curY + 32.0f }, "PCG attribute set and Luau script.", theme.TextMuted, theme.FontSizeSmall);
 		curY += 74.0f;
 
 		Wui::Label(ctx, { startX, curY + 2.0f }, "(.luau):", theme.TextMuted, theme.FontSizeSmall);

@@ -480,7 +480,7 @@ namespace World
 
 		// Auto-Tile Toggle
 		const Wui::WuiRect btnAutoTile { tX, toolBar.Y + 5.0f, 126.0f, 24.0f };
-		Wui::Tooltip(ctx, btnAutoTile, "/ 8: / (tilemap.btn.auto_tile)");
+		Wui::Tooltip(ctx, btnAutoTile, "Enable 8-neighbor auto-tiling: painted tiles switch to the matching edge or corner tile (tilemap.btn.auto_tile)");
 		std::string autoStr = m_AutoTileMode ? "✔ Auto-tiling: On" : "⚡ Auto-tiling: Off";
 		auto autoBtnTheme = theme;
 		if (m_AutoTileMode)
@@ -784,7 +784,7 @@ namespace World
 				if (m_Tilemap) { m_Tilemap->ApplyRuleTile(*m_ActiveRuleTile); m_Dirty = true; }
 			}
 
-			Wui::Tooltip(ctx, seqRect, ", (tilemap.rule.seq)");
+			Wui::Tooltip(ctx, seqRect, "Assign the selected tiles to the rule slots in sequence (tilemap.rule.seq)");
 			if (Wui::Button(ctx, Wui::HashId("tilemap.rule.seq"), seqRect, "↻ Assign Sequentially", theme))
 			{
 				const uint16_t base = static_cast<uint16_t>(std::max(1, m_SelectedTileId));
