@@ -1,13 +1,4 @@
-// PLUG-T4 负例/边角:第二个脚本库插件。
 //
-// 覆盖:
-//   * 与 test.scriptlib **共享命名空间** hello(注册 hello.two),外加独立命名空间 zeta.mul ——
-//     单测据此断言存根顺序是 (插件 id, 函数名) 而不是装载顺序(本插件目录名排在前,先加载);
-//   * 导出 `scripttwo.unregister`:尝试注销**别的插件**拥有的 hello.ping —— 宿主必须拒绝
-//     (归属保护,false + 警告),本插件自身不受影响;
-//   * Unregister **故意违约**(不注销自己注册的函数):单测据此断言卸载/析构的兜底回收
-//     会把 hello.two / zeta.mul 强删 + 记 WARN,且之后可以干净重载。
-// 只依赖公共 ABI 头(不链接 World)。
 #include "PluginTestSupport.h"
 
 #include <cstdint>
@@ -41,7 +32,6 @@ namespace
 		call->PushNumber(call->UserData, left * right);
 	}
 
-	// 导出入口:尝试注销别的插件拥有的函数 —— 期望被宿主拒绝(返回 true = 拒绝到位)。
 	bool UnregisterForeign()
 	{
 		const WeHostApi& host = WeTestPlugin::Host();
@@ -88,7 +78,6 @@ namespace
 
 	void Unregister(World::WorldContext&)
 	{
-		// 违约:故意不注销 hello.two / zeta.mul —— 钉卸载/析构的兜底回收路径。
 		WeTestPlugin::Log("scripttwo-leaves-its-functions-registered (contract violation test)");
 	}
 

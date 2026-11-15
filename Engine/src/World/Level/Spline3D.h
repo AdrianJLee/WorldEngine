@@ -41,14 +41,11 @@ namespace World
 
 		void UpdateTangents();
 
-		// 参数采样 (t ∈ [0, 1])
 		void SamplePoint(float t, glm::vec3& outPos, glm::vec3& outTangent) const;
 
-		// 弧长累加与等距采样
 		float GetTotalLength() const;
 		void SampleAtDistance(float distance, glm::vec3& outPos, glm::vec3& outTangent) const;
 
-		// 沿样条线放样生成路面双侧多边形带 (Road Ribbon Mesh)
 		void GenerateRoadMesh(
 			float roadWidth,
 			float stepDistance,

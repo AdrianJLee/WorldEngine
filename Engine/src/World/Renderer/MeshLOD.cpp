@@ -91,16 +91,13 @@ namespace World
 	{
 		comp.CurrentDistance = distance;
 
-		// 1. 实体级强制档位锁定优先，其次为全局强制档位
 		if (comp.ForcedLOD >= 0)
 			return static_cast<uint8_t>(std::clamp<int>(comp.ForcedLOD, 0, 7));
 		if (m_ForcedLOD >= 0)
 			return static_cast<uint8_t>(std::clamp<int>(m_ForcedLOD, 0, 7));
 
-		// 2. 结合实例偏置与全局缩放
 		const float globalScale = m_GlobalDistanceScale > 0.0f ? m_GlobalDistanceScale : 1.0f;
 		const float bias = comp.LODBias > 0.0f ? comp.LODBias : 1.0f;
-		// bias 越大代表物体更重要、更晚降级 (相当于有效距离被除以 bias)
 		const float effectiveDist = (distance * globalScale) / bias;
 
 		float h = comp.Hysteresis;
@@ -144,17 +141,17 @@ namespace World
 	{
 		switch (lod)
 		{
-		case 0: return glm::vec4(0.2f, 0.9f, 0.2f, 1.0f);   // 鲜绿: LOD0 原模
-		case 1: return glm::vec4(0.95f, 0.85f, 0.1f, 1.0f); // 金黄: LOD1
-		case 2: return glm::vec4(0.95f, 0.45f, 0.1f, 1.0f); // 橙色: LOD2
-		case 3: return glm::vec4(0.2f, 0.6f, 1.0f, 1.0f);   // 天蓝: LOD3
-		case 4: return glm::vec4(0.3f, 0.35f, 0.95f, 1.0f); // 深蓝: LOD4
-		case 5: return glm::vec4(0.7f, 0.2f, 0.9f, 1.0f);   // 浅紫: LOD5
-		case 6: return glm::vec4(0.5f, 0.1f, 0.7f, 1.0f);   // 深紫: LOD6
-		case 7: return glm::vec4(0.4f, 0.2f, 0.1f, 1.0f);   // 棕褐: LOD7
+		case 0: return glm::vec4(0.2f, 0.9f, 0.2f, 1.0f);
+		case 1: return glm::vec4(0.95f, 0.85f, 0.1f, 1.0f);
+		case 2: return glm::vec4(0.95f, 0.45f, 0.1f, 1.0f);
+		case 3: return glm::vec4(0.2f, 0.6f, 1.0f, 1.0f);
+		case 4: return glm::vec4(0.3f, 0.35f, 0.95f, 1.0f);
+		case 5: return glm::vec4(0.7f, 0.2f, 0.9f, 1.0f);
+		case 6: return glm::vec4(0.5f, 0.1f, 0.7f, 1.0f);
+		case 7: return glm::vec4(0.4f, 0.2f, 0.1f, 1.0f);
 		case MeshLODEvaluator::kCulled:
 		default:
-			return glm::vec4(0.8f, 0.15f, 0.15f, 1.0f);     // 绯红: 视距剔除
+			return glm::vec4(0.8f, 0.15f, 0.15f, 1.0f);
 		}
 	}
 }

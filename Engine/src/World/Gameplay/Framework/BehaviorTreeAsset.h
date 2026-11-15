@@ -23,12 +23,12 @@ namespace World::Gameplay
 	struct BehaviorTreeNodeDesc
 	{
 		uint32_t Id = 0;
-		uint32_t ParentId = 0; // 0 表示根节点
+		uint32_t ParentId = 0;
 		BehaviorTreeNodeKind Kind = BehaviorTreeNodeKind::Selector;
 		std::string Title;
 		std::string Description;
-		std::string ConditionType; // 如 "HealthBelow", "HasTarget", "BlackboardCondition"
-		std::string ActionType;    // 如 "SeekSmartObject", "UseSmartObject", "Patrol", "Wait", "MoveToTarget"
+		std::string ConditionType;
+		std::string ActionType;
 		float FloatParam = 0.0f;
 		std::string StringParam;
 		FlowAbortMode AbortMode = FlowAbortMode::None;

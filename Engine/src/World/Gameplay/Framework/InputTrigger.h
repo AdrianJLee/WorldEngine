@@ -7,13 +7,13 @@ namespace World::Gameplay
 {
 	enum class TriggerType : uint8_t
 	{
-		Pressed = 0, // 单帧按下触发
-		Released,    // 单帧释放触发
-		Hold,        // 达到持续时间后触发
-		Tap,         // 短促按下并在限定时间内释放时触发
-		DoubleTap,   // 双击触发
-		Pulse,       // 持续按下期间按固定频率脉冲触发
-		Chord        // 伴随组合动作处于激活态时才允许触发
+		Pressed = 0,
+		Released,
+		Hold,
+		Tap,
+		DoubleTap,
+		Pulse,
+		Chord
 	};
 
 	struct TriggerState
@@ -38,9 +38,9 @@ namespace World::Gameplay
 	{
 		TriggerType Type = TriggerType::Pressed;
 		float ActuationThreshold = 0.5f;
-		float Duration = 0.5f;        // Hold 阈值或 Tap 最大时长
-		float Interval = 0.3f;        // DoubleTap 间隔或 Pulse 周期
-		NameId ChordAction;           // Chord 所依赖的辅助动作
+		float Duration = 0.5f;
+		float Interval = 0.3f;
+		NameId ChordAction;
 
 		TriggerPhase Evaluate(bool isActuated, float dt, TriggerState& state, bool chordActive = true) const;
 

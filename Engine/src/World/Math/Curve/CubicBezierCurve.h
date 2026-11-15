@@ -18,10 +18,10 @@ namespace World
 
 	enum class CurveExtrapolation : uint8_t
 	{
-		Clamp = 0,    // 保持边界首末值
-		Cycle = 1,    // 周期循环 (t 自动取模)
-		PingPong = 2, // 往返反弹
-		Linear = 3    // 按端点切线斜率线性向外延伸
+		Clamp = 0,
+		Cycle = 1,
+		PingPong = 2,
+		Linear = 3
 	};
 
 	struct Keyframe

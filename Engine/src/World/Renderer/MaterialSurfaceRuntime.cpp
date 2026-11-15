@@ -18,8 +18,6 @@ namespace World
 {
 	namespace
 	{
-		// 一个键的**已发布快照**:版本号 + 四个变体管线 + 参数布局。
-		// 发布是原子的:要么整份换新,要么保留上一份(见 Install)。
 		struct SurfacePipelineEntry
 		{
 			size_t Version = 0;
@@ -73,11 +71,6 @@ namespace World
 			return stage != nullptr && !stage->Bytecode.empty();
 		}
 
-		// ---- Slang-T4a:表面产物必须与**当前设备后端**一致 ----
-		// 同一份材质着色器源有两个目标(Vulkan profile → SPIR-V 1.3;GL profile → SPIR-V 1.0),
-		// 裁剪空间/深度约定不同,混用会在驱动层失败或画出错误结果。这里给出"本设备需要的
-		// 目标名"(与 MaterialSurfaceCompiler::BackendName 同一套字符串),由 Install 校验;
-		// 不匹配 = 可读错误,不在运行时偷偷换成另一份产物。
 		const char* ArtifactBackendForCurrentDevice()
 		{
 			return Renderer::GetAPI() == RendererAPI::API::Vulkan ? "vulkan-spirv" : "opengl-spirv";
@@ -92,10 +85,6 @@ namespace World
 			return magic == 0x07230203u;
 		}
 
-		// GL(ARB_gl_spirv)只接受 SPIR-V 1.0,且不接受分离采样器形态(OpTypeSampler):
-		// T1 实测这种模块交给 glShaderBinary 后 NVIDIA 驱动会在第一次采样时崩
-		// (nvoglv64+0x75abcb,14/14 同一签名)。命中任一条 = 这份产物不能用于 GL,
-		// 给可读原因而不是把坏模块丢给驱动。
 		bool SpirvModuleFitsGlSpirv(const std::vector<uint8_t>& bytes, std::string* reason)
 		{
 			if (!SpirvLooksValid(bytes))
@@ -117,7 +106,6 @@ namespace World
 				}
 				return false;
 			}
-			// 头部 5 个字;之后每条指令 = (wordCount << 16) | opcode,OpTypeSampler = 26。
 			const size_t words = bytes.size() / 4;
 			for (size_t offset = 5; offset < words;)
 			{
@@ -138,16 +126,7 @@ namespace World
 			return true;
 		}
 
-		// Slang-T3:从编译产物的反射 JSON(`-reflection-json`,与 artifact 同键)+ artifact 自带的
-		// SPIR-V 反射参数布局("成员真的被读"看 SPIR-V 里的 OpAccessChain)。
-		// 反射是纯函数,不再调用编译器;JSON 缺失 = 该 artifact 不能用于运行时上传。
 		//
-		// Slang-T6a:反射 JSON 有两处来源,顺序固定 ——
-		//  1) 开发形态:编译器写的仓内文件(`MaterialSurfaceCompiler::ReflectionPath`,
-		//     与 artifact 的内容键同目录);
-		//  2) 打包形态:包内烘好的 `<键>.PSMain[.gl].reflection.json`(命名见
-		//     MaterialLibrary::SurfaceReflectionLogicalPath;读取走 VFS,与 .wmat/材质着色器同一口径)。
-		// 打包运行时没有编译器,所以第 2 条是它的唯一来源。
 		bool ReflectArtifactLayout(const std::string& key, const SurfaceArtifact& artifact,
 			MaterialParamLayout* out, std::string* error)
 		{
@@ -167,7 +146,6 @@ namespace World
 			std::string cookedLogical;
 			if (reflectionJson.empty() && !key.empty() && key.find('#') == std::string::npos)
 			{
-				// 与产物同一套命名:GL 目标(SPIR-V 1.0)是 `.gl.` 中缀。
 				cookedLogical = MaterialLibrary::SurfaceReflectionLogicalPath(key,
 					artifact.Backend == "opengl-spirv");
 				if (!MaterialIO::ReadFileText(cookedLogical, reflectionJson))
@@ -188,7 +166,6 @@ namespace World
 			return ReflectParamLayoutFromReflectionJson(reflectionJson, artifact.Bytecode, out, error);
 		}
 
-		// 一个变体的完整管线(顶点入口 + 像素入口都来自 artifact)。
 		Rhi::Handle<Rhi::Pipeline> CreateVariantPipeline(const SurfacePipelineEnvironment& environment,
 			const SurfaceArtifact& artifact, SurfacePipelineVariant variant)
 		{
@@ -218,8 +195,6 @@ namespace World
 			Rhi::PipelineDesc desc;
 			desc.Shader = shader;
 			desc.RenderPass = environment.RenderPass;
-			// set 0 = 相机/灯光/阴影(与引擎管线同一份),set 1 = 对象 + 骨骼 + 参数块,
-			// set 2 = 表面材质(贴图)。表面模板的 cbuffer 声明与这份布局逐条对应。
 			desc.DescriptorSetLayouts = {
 				environment.GlobalLayout,
 				environment.ObjectLayout,
@@ -236,8 +211,6 @@ namespace World
 			desc.DepthStencil.DepthCompare = Rhi::CompareOp::LessOrEqual;
 			if (variant == SurfacePipelineVariant::Transparent)
 			{
-				// 与引擎透明管线同款:颜色附件混合 + 不写深度;entity-id 附件必须关混合,
-				// 否则视口拾取读到的 id 会被 alpha 混坏。
 				Rhi::BlendAttachmentState blend;
 				blend.BlendEnable = true;
 				blend.SrcColor = Rhi::BlendFactor::SrcAlpha;
@@ -322,9 +295,6 @@ namespace World
 			result.Error = "no RHI device";
 			return result;
 		}
-		// Slang-T4a:装配哪个后端的管线由**当前设备后端**决定 —— artifact 必须就是该目标的
-		// 产物(两个目标的裁剪空间/深度约定不同,SPIR-V 版本与采样器形态也不同)。
-		// 不匹配时给可读原因,不静默换用另一份产物。
 		const std::string deviceBackend = Renderer::GetBackendName();
 		const std::string expectedBackend = ArtifactBackendForCurrentDevice();
 		if (artifact.Backend != expectedBackend)
@@ -337,8 +307,6 @@ namespace World
 		}
 		if (expectedBackend == "opengl-spirv")
 		{
-			// GL 的 SPIR-V 摄入前提(GL 4.6 core + GL_ARB_gl_spirv)与模块形态都要先验证:
-			// 否则 OpenGLPipeline 只会在 glShaderBinary/glSpecializeShader 处失败。
 			if (!device->GetCapabilities().SpirVShaderModules)
 			{
 				result.Error = "GL_SPIRV capability missing (need GL 4.6 core + GL_ARB_gl_spirv and a "
@@ -391,7 +359,6 @@ namespace World
 			return result;
 		}
 
-		// ---- 先把本次需要的东西全部建好(不动已发布状态) ----
 		SurfacePipelineEntry next;
 		next.Params = params;
 		try
@@ -399,8 +366,6 @@ namespace World
 			for (size_t index = 0; index < kSurfacePipelineVariantCount; ++index)
 			{
 				const SurfacePipelineVariant variant = static_cast<SurfacePipelineVariant>(index);
-				// 变体没在 artifact 里 / 建不出来 → 该变体留空,渲染侧回退引擎管线
-				// (D6:不静默降级成错误的管线状态,失败有可读原因)。
 				const Rhi::Handle<Rhi::Pipeline> pipeline = CreateVariantPipeline(environment, artifact,
 					variant);
 				if (pipeline)
@@ -410,7 +375,6 @@ namespace World
 				}
 				else if (variant == SurfacePipelineVariant::Solid)
 				{
-					// Solid 是表面材质的最低要求:建不出来 = 整次安装失败(保留上一份)。
 					result.Success = false;
 					result.Pipelines = 0;
 					result.Error = "failed to create the solid surface pipeline for key '" + key + "'";
@@ -423,10 +387,9 @@ namespace World
 			result.Success = false;
 			result.Pipelines = 0;
 			result.Error = std::string("surface pipeline creation threw: ") + error.what();
-			return result;   // next 里的半成品句柄在这里析构(从未被任何命令引用)
+			return result;
 		}
 
-		// ---- 原子发布:整份换新;旧管线按 QueueRelease 延迟释放 ----
 		{
 			std::lock_guard<std::mutex> lock(s_Mutex);
 			const auto existing = s_Entries.find(key);
@@ -438,7 +401,7 @@ namespace World
 				{
 					if (!pipeline)
 						continue;
-					Renderer::QueueRelease([pipeline]() { /* 句柄在这里释放 */ });
+					Renderer::QueueRelease([pipeline]() { /* Handle is released here. */ });
 				}
 			}
 			s_Entries[key] = std::move(next);
@@ -460,7 +423,7 @@ namespace World
 		{
 			if (!pipeline)
 				continue;
-			Renderer::QueueRelease([pipeline]() { /* 句柄在这里释放 */ });
+			Renderer::QueueRelease([pipeline]() { /* Handle is released here. */ });
 		}
 		return true;
 	}
@@ -493,10 +456,6 @@ namespace World
 
 	void MaterialSurfaceRuntime::Shutdown()
 	{
-		// 关闭设备**之前**由 Renderer3D::Shutdown 调用:此时已 WaitIdle,直接放句柄
-		// (队列里的延迟释放反而会让句柄活过设备销毁,见 RHI 句柄的生命周期口径)。
-		// 建管线环境不在这里清(它属于 Renderer3D;重复 Install 的调用方不该把环境清掉),
-		// 由 Renderer3D::Shutdown 显式 ClearSurfacePipelineEnvironment。
 		std::lock_guard<std::mutex> lock(s_Mutex);
 		s_Entries.clear();
 	}

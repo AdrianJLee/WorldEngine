@@ -42,8 +42,6 @@ namespace World::Rhi::OpenGL
 		WLD_CORE_ASSERT(glGetString(GL_VERSION) != nullptr, "OpenGL context is not current");
 
 		const auto version = ParseVersion(reinterpret_cast<const char*>(glGetString(GL_VERSION)));
-		// 引擎的 OpenGL 标准 = 4.6 core(显式请求见 WindowsWindow;这里做硬校验,
-		// 免得在低版本上下文里跑到一半才炸)。GL 的 SPIR-V 摄入(GL_ARB_gl_spirv)也要求 4.6。
 		WLD_CORE_ASSERT(version.first > 4 || (version.first == 4 && version.second >= 6),
 			"WorldEngine requires an OpenGL 4.6 core context (got "
 			+ std::to_string(version.first) + "." + std::to_string(version.second) + ")");
@@ -53,15 +51,11 @@ namespace World::Rhi::OpenGL
 		m_Capabilities.ApiMinor = version.second;
 		m_Capabilities.Compute = true;
 		m_Capabilities.DrawIndirect = true;
-		// 已落地"延迟命令列表 + 渲染线程回放":录制期不触碰 GL 状态机 → 可多线程录制。
 		m_Capabilities.ParallelRecording = true;
 		m_Capabilities.MaxFramesInFlight = 1;
 		m_Capabilities.MultiDrawIndirect = true;
 		m_Capabilities.TimestampQueries = true;
 		m_Capabilities.TextureCompressionBC = true;
-		// P4-2:各向异性来自 GL_EXT_texture_filter_anisotropic(GL 4.6 核心不含该特性,
-		// 有的实现只暴露 ARB 变体)。扩展不在时查询上限会产生 GL_INVALID_ENUM,
-		// 所以先枚举扩展串再取 GL_MAX_TEXTURE_MAX_ANISOTROPY;取不到就按 1 上报。
 		m_Capabilities.AnisotropicFiltering = false;
 		m_Capabilities.MaxSamplerAnisotropy = 1.0f;
 		{
@@ -85,9 +79,6 @@ namespace World::Rhi::OpenGL
 					m_Capabilities.MaxSamplerAnisotropy = maxAnisotropy;
 				}
 			}
-			// 4.6 core 的 SPIR-V 摄入能力(GL_ARB_gl_spirv):Slang 重构后 GL 的着色器入口。
-			// Slang-T6b 起这是 GL 的**唯一**着色器摄入方式(没有 GLSL 文本兜底):扩展串
-			// 缺失时这里告警,随后每个管线的阶段装配都会留 ERROR(提示切 Vulkan 后端)。
 			bool spirvModules = false;
 			for (GLint index = 0; index < extensionCount && !spirvModules; ++index)
 			{
@@ -108,7 +99,6 @@ namespace World::Rhi::OpenGL
 		m_Capabilities.MaxColorAttachments = static_cast<uint32_t>(value);
 		glGetIntegerv(GL_MAX_SAMPLES, &value);
 		m_Capabilities.MaxSampleCount = value >= 8 ? 8u : static_cast<uint32_t>(value);
-		// P4-4a:GL 只有 GL_MAX_SAMPLES 一个查询 —— 整数颜色附件(实体 id 通道)与颜色同上限。
 		m_Capabilities.MaxIntegerSampleCount = m_Capabilities.MaxSampleCount;
 		glGetIntegerv(GL_MAX_TEXTURE_SIZE, &value);
 		m_Capabilities.MaxTextureSize = static_cast<uint32_t>(value);
@@ -123,7 +113,6 @@ namespace World::Rhi::OpenGL
 		m_Limits.NonCoherentAtomSize = 1;
 		m_Limits.TimestampPeriod = 1.0f;
 
-		// 非 GL 功能位保持默认 false,前端按能力表降级。
 		WLD_CORE_INFO("OpenGL device created: {0} ({1}.{2})", m_Capabilities.RendererName,
 			m_Capabilities.ApiMajor, m_Capabilities.ApiMinor);
 	}

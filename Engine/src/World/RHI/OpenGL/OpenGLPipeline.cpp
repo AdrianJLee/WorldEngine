@@ -9,11 +9,6 @@ namespace World::Rhi::OpenGL
 {
 	namespace
 	{
-		// GL_SPIRV 摄入(GL_ARB_gl_spirv / GL 4.6 core):把 Slang 产出的 SPIR-V 模块
-		// 交给 glShaderBinary,再用 glSpecializeShader 选定入口。
-		//  - 入口名固定 "main":Slang 不带 -fvk-use-entrypoint-name 时写入的就是 "main",
-		//    GL 的链接入口也是 "main"(ARB_gl_spirv 的 SpecializeShader 语义);
-		//  - 失败(格式/校验不通过)返回 0 —— Slang-T6b 起没有 GLSL 文本兜底,调用方留 ERROR。
 		GLuint CompileSpirVModule(GLenum type, const std::vector<uint8_t>& spirv,
 			const std::string& debugName, GLuint program)
 		{
@@ -110,8 +105,6 @@ namespace World::Rhi::OpenGL
 			if (!type)
 				continue;
 
-			// GL 的唯一摄入路径 = SPIR-V(GL 4.6 core + GL_ARB_gl_spirv)。
-			// 没有 GLSL 文本兜底:能力缺失或模块不合法都在这里明确报错,不静默降级。
 			GLuint stage = 0;
 			if (!SupportsSpirVShaderModules())
 			{
@@ -153,7 +146,6 @@ namespace World::Rhi::OpenGL
 		for (GLuint stage : stages)
 			glDeleteShader(stage);
 
-		// VAO:绑定格式与属性启用状态;顶点缓冲在绘制时由命令缓冲绑定。
 		glCreateVertexArrays(1, &m_VertexArray);
 		for (const auto& attribute : desc.VertexAttributes)
 		{
@@ -184,7 +176,6 @@ namespace World::Rhi::OpenGL
 		glUseProgram(m_Program);
 		glBindVertexArray(m_VertexArray);
 
-		// 深度/模板
 		if (m_Desc.DepthStencil.DepthTest) glEnable(GL_DEPTH_TEST);
 		else glDisable(GL_DEPTH_TEST);
 		glDepthMask(m_Desc.DepthStencil.DepthWrite ? GL_TRUE : GL_FALSE);
@@ -206,7 +197,6 @@ namespace World::Rhi::OpenGL
 		else
 			glDisable(GL_STENCIL_TEST);
 
-		// 光栅化
 		if (m_Desc.Cull == CullMode::None)
 			glDisable(GL_CULL_FACE);
 		else
@@ -234,7 +224,6 @@ namespace World::Rhi::OpenGL
 		else glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
 		glSampleMaski(0, m_Desc.SampleMask);
 
-		// 混合(逐附件)
 		if (m_Desc.Blends.empty())
 		{
 			glDisablei(GL_BLEND, 0);

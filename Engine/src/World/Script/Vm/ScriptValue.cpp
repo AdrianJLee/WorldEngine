@@ -61,8 +61,6 @@ namespace World
 
 		ScriptRefPayload::~ScriptRefPayload()
 		{
-			// VM 关闭后 registry 已经不在了(Shutdown 会先把令牌里的 State 清空):
-			// 这里必须只释放 C++ 侧内存,否则就是 use-after-free。
 			if (Ref > 0 && Vm && Vm->State)
 				lua_unref(Vm->State, Ref);
 		}
@@ -75,13 +73,12 @@ namespace World
 			if (!IsReferenceType(valueType))
 				return nullptr;
 
-			// 拿不到令牌说明这不是本引擎建的 VM:宁可不建引用,也不要存一个无法判活的状态。
 			std::shared_ptr<LuauVmState> vm = VmStateFromLuaState(state);
 			if (!vm || !vm->State)
 				return nullptr;
 
 			const int ref = lua_ref(state, index);
-			if (ref <= 0)   // LUA_REFNIL:值不可引用(nil)
+			if (ref <= 0)
 				return nullptr;
 			return std::make_shared<const ScriptRefPayload>(std::move(vm), ref, valueType);
 		}
@@ -150,9 +147,6 @@ namespace World
 
 		namespace
 		{
-			// 受保护调用的 message handler。
-			// 本 Luau 版本的 luaL_traceback **不带** "stack traceback:" 标题(与 PUC Lua 不同),
-			// 这里自己补一段,让错误文本契约对上层稳定:
 			//   "<chunk>:<line>: <message>\nstack traceback:\n<frame>\n..."
 			int TracebackErrorHandler(lua_State* state)
 			{
@@ -161,7 +155,6 @@ namespace World
 					lua_settop(state, 1);
 				else
 				{
-					// 非字符串错误对象(表/自定义值)不做 tostring:__tostring 可能在错误处理里再抛一次。
 					lua_settop(state, 0);
 					lua_pushliteral(state, "(error object is not a string)");
 				}
@@ -190,12 +183,9 @@ namespace World
 				return false;
 			}
 
-			// 标准 msgh 布局:把 handler 插到"函数 + 参数"下面(errfunc 位置就是函数位置)。
 			lua_pushcfunction(state, &TracebackErrorHandler, "World.TracebackErrorHandler");
 			lua_insert(state, functionIndex);
 
-			// W6:整条宿主→Lua 的受保护调用套一层预算作用域(策略 = 该 VM 的默认策略)。
-			// 这是全引擎唯一的 lua_pcall,所有入口都经过这里;嵌套调用继承外层计数、不重置。
 			Sandbox::Scope budget(state, Sandbox::GetDefaultPolicy(state));
 
 			const int status = lua_pcall(state, nargs, nresults, functionIndex);
@@ -208,7 +198,7 @@ namespace World
 				return false;
 			}
 
-			lua_remove(state, functionIndex);   // 去掉 handler,结果留在原函数位置
+			lua_remove(state, functionIndex);
 			return true;
 		}
 	}

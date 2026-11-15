@@ -64,7 +64,6 @@ int main()
 		return ok;
 	};
 
-	// 1. 真实建关:磁盘上必须出现 .wlevel 与 starter entities
 	{
 		std::string out;
 		CHECK(dispatch("scene.create_level", { { "path", "AiAuthored" }, { "id", "AiAuthored" } }, out));
@@ -76,7 +75,6 @@ int main()
 		CHECK(json->Find("entity_count")->AsNumber() > 0);
 	}
 
-	// 2. 创建实体 + 加组件 + 写字段
 	std::string heroHandle;
 	{
 		std::string out;
@@ -111,7 +109,6 @@ int main()
 		CHECK(location->Array[2].AsNumber() == 3.0);
 	}
 
-	// 3. 落盘:实体文件必须真实包含 Hero 与 42
 	{
 		std::string out;
 		CHECK(dispatch("scene.save", {}, out));
@@ -132,7 +129,6 @@ int main()
 		CHECK(foundHeroFile);
 	}
 
-	// 4. 二次独立加载:关闭会话后重新 Open,逐字段一致
 	{
 		SceneAuthoring::Get().Close();
 		std::string error;
@@ -151,7 +147,6 @@ int main()
 		CHECK(location->Array[1].AsNumber() == 2.0);
 	}
 
-	// 5. 删除 + 再次落盘/加载:实体必须真的消失
 	{
 		std::string out;
 		CHECK(dispatch("scene.delete_entity", { { "name", "Hero" } }, out));
@@ -163,7 +158,6 @@ int main()
 		CHECK(out.find("\"name\":\"Hero\"") == std::string::npos);
 	}
 
-	// 6. changeset.stage_write:真实落盘 + diff + 原子回滚
 	{
 		auto& tracker = ChangesetTracker::Get();
 		const std::string csId = tracker.BeginChangeset(tempProj.string(), "gameplay_programmer", "round-trip script");
@@ -186,7 +180,6 @@ int main()
 		CHECK(!fs::exists(tempProj / scriptPath));
 	}
 
-	// 7. 路径逃逸必须被拒绝
 	{
 		auto& tracker = ChangesetTracker::Get();
 		const std::string csId = tracker.BeginChangeset(tempProj.string(), "gameplay_programmer", "escape attempt");

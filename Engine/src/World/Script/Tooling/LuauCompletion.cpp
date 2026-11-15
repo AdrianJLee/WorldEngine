@@ -24,7 +24,6 @@ namespace World
 
 		bool IsBlank(char c)
 		{
-			// '\n' 也算空白:整段源码的"是否为空"判定要能穿过换行(逐行扫描前每行已被切走)。
 			return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\v';
 		}
 
@@ -44,7 +43,6 @@ namespace World
 			return text.size() >= prefix.size() && text.compare(0, prefix.size(), prefix) == 0;
 		}
 
-		// 以单词开头且后面确实是分隔(空白/EOF/'('),避免把 "localx" 当成 "local"。
 		bool StartsWithWord(std::string_view text, std::string_view word)
 		{
 			if (!StartsWith(text, word))
@@ -125,8 +123,6 @@ namespace World
 			return result;
 		}
 
-		// 显示顺序:Field→Method→Global→Class→Keyword(Class 是"可当接收者的名字"档,
-		// 紧跟在 Global 后面,关键字固定在最后)。
 		int KindRank(LuauCompletionItem::KindType kind)
 		{
 			using Kind = LuauCompletionItem::KindType;
@@ -141,7 +137,6 @@ namespace World
 			return 5;
 		}
 
-		// Luau 关键字与字面量(含 Luau 追加的 continue/export/type/typeof)。
 		constexpr std::string_view kKeywords[] = {
 			"and", "break", "continue", "do", "else", "elseif", "end", "export", "false",
 			"for", "function", "if", "in", "local", "nil", "not", "or", "repeat", "return",
@@ -154,8 +149,6 @@ namespace World
 			const char* Doc;
 		};
 
-		// 沙箱内置:LuauVm.cpp 的 kAllowedLibraries 里的库名 + base 库里没有被
-		// kForbiddenGlobals 移除的函数(os/debug/require/rawget/... 一律不给补全)。
 		constexpr BuiltinName kBuiltinLibraries[] = {
 			{ "bit32", "Luau sandbox library" },
 			{ "coroutine", "Luau sandbox library" },
@@ -190,7 +183,6 @@ namespace World
 			std::string_view Desc;
 		};
 
-		// `fun(self: X, dt: number)` → {"dt"}(跳过 self/.../空名;支持嵌套括号里的逗号)。
 		std::vector<std::string> ExtractFunParams(std::string_view type)
 		{
 			std::vector<std::string> params;
@@ -236,8 +228,6 @@ namespace World
 			return params;
 		}
 
-		// `---@field <name> <type> <desc>`:name 允许可选后缀 '?';type 形如 fun(self: X)
-		// 时按平衡括号取整(里面的空格不能把类型截成两段),其余取下一个空白词。
 		FieldSpec ParseFieldSpec(std::string_view rest)
 		{
 			FieldSpec spec;
@@ -276,28 +266,20 @@ namespace World
 			return spec;
 		}
 
-		// ---- V9:注解的**类型位**(用户反馈:「注释中填类型时没有提示」)----
+// ----------------------------------------------------------------------------
 		//
-		// 认这四种位(其余位置不是类型位,不要给人塞类型候选):
-		//   `---@type <前缀>`            —— 标签后第 1 个 token
-		//   `---@field <名字> <前缀>`     —— 第 2 个 token
-		//   `---@param <名字> <前缀>`     —— 第 2 个 token
-		//   `---@class <名字> : <前缀>`   —— 继承位(冒号之后的那个 token;`X:` 连写也算)
-		// linePrefix = 光标前的整行片段;outPrefix = 正在输入的标识符前缀(可为空)。
 		bool IsAnnotationTypePosition(std::string_view linePrefix, std::string_view* outPrefix)
 		{
 			const std::size_t at = linePrefix.rfind("---@");
 			if (at == std::string_view::npos)
 				return false;
 			const std::string_view body = linePrefix.substr(at + 4);
-			// 光标前的 partial token:标识符前缀(空 = 刚打完空格,准备输入类型)。
 			std::size_t tokenStart = body.size();
 			while (tokenStart > 0 && IsIdentPart(body[tokenStart - 1]))
 				--tokenStart;
 			if (tokenStart < body.size() && !IsIdentStart(body[tokenStart]))
-				return false;   // 光标前既不是标识符也不是空白/行首
+				return false;
 			const std::string_view partial = body.substr(tokenStart);
-			// 之前的部分按空白切 token(注解语法里 token 之间只有空白)。
 			std::vector<std::string_view> tokens;
 			{
 				const std::string_view head = body.substr(0, tokenStart);
@@ -318,7 +300,6 @@ namespace World
 			const std::string_view tag = tokens.front();
 			if (tag == "class")
 			{
-				// 继承位 = 最后一个 token 以 ':' 结尾(`---@class X : ` 或 `---@class X: `)。
 				const std::string_view last = tokens.back();
 				if (tokens.size() >= 2 && !last.empty() && last.back() == ':')
 				{
@@ -331,19 +312,17 @@ namespace World
 			if (tag != "type" && tag != "field" && tag != "param")
 				return false;
 			if (tokens.size() != expectedTokens)
-				return false;   // 说明文本(第 3 个 token 起)/ 别的 tag 位置不给类型候选
+				return false;
 			*outPrefix = partial;
 			return true;
 		}
 
-		// V9:注解类型位的"基础类型"档(固定顺序)。
 		struct AnnotationBaseType
 		{
 			const char* Name;
 			const char* Doc;
 		};
 
-		// D1(2026-09-26):常用基础类型排在候选最前(首屏预算约 10-12 行)。
 		constexpr AnnotationBaseType kAnnotationCommonBaseTypes[] = {
 			{ "number", "数值(Luau 的 number)" },
 			{ "string", "字符串" },
@@ -353,7 +332,6 @@ namespace World
 			{ "any", "任意类型(不检查成员)" },
 		};
 
-		// 其余 Luau 基础类型:顺序保持修复前不变;只是挪到引擎类型之后(打前缀仍能命中)。
 		constexpr AnnotationBaseType kAnnotationOtherBaseTypes[] = {
 			{ "buffer", "二进制缓冲区" },
 			{ "function", "函数(可用 fun(...): ... 细化签名)" },
@@ -364,10 +342,6 @@ namespace World
 			{ "vector", "向量(如 vec3.new 的返回)" },
 		};
 
-		// D1:引擎类型档 —— 顺序即方案 D1 的固定顺序;**是否出现由索引里是否真有同名
-		// `---@class`(存根或当前文件)决定**,不凭名字硬造候选。Doc 优先取存根注释块;
-		// 存根(`LuaStubGenerator`)对 vec2/vec3/vec4/mat3/mat4/Entity 没有散文说明,这里给
-		// 一句话兜底(存根将来补了说明就以存根为准,不另抄第二份)。
 		struct AnnotationEngineType
 		{
 			const char* Name;
@@ -385,7 +359,7 @@ namespace World
 			{ "WorldScript", "脚本实例(注解形态的类;回调里的 self 就是它)" },
 		};
 
-		// ---- D3(2026-09-27):文件内局部变量/表字段的类型推断用的文本工具 ----
+// ----------------------------------------------------------------------------
 
 		std::size_t SkipBlanksAt(std::string_view text, std::size_t pos)
 		{
@@ -394,8 +368,6 @@ namespace World
 			return pos;
 		}
 
-		// 注释与字符串**内容**替换成空格(引号与换行保留):推断只看代码结构,
-		// 不被注释里的 `local x = 1`、字符串里的 `{ a = 1 }` 干扰。
 		std::string MaskCommentsAndStrings(std::string_view text)
 		{
 			std::string masked(text);
@@ -405,7 +377,6 @@ namespace World
 				const char character = masked[index];
 				if (character == '-' && index + 1 < masked.size() && masked[index + 1] == '-')
 				{
-					// 长注释 --[[ … ]] / --[=[ … ]=](简写:-- 后紧跟 '[' 就算)。
 					std::size_t level = 0;
 					std::size_t content = index + 2;
 					bool longComment = false;
@@ -473,7 +444,6 @@ namespace World
 			return masked;
 		}
 
-		// 一个表达式/值的结尾(顶层 ',' / ';' / 换行 / 收尾括号)。用于跳过已经推断过的值。
 		std::size_t SkipValueExpression(std::string_view masked, std::size_t pos)
 		{
 			int depth = 0;
@@ -516,8 +486,6 @@ namespace World
 			return found == std::string_view::npos ? masked.size() : found + 1;
 		}
 
-		// E2(2026-09-27 用户口径「局部变量从函数返回值/成员表达式赋值也要有类型提示」):
-		// `---@return` 可能是联合(`userdata|nil`)——取第一个不是 nil 的备选;全是 nil/空 → 空。
 		std::string FirstReturnType(std::string_view type)
 		{
 			std::size_t start = 0;
@@ -556,14 +524,13 @@ namespace World
 		{
 			if (error)
 				*error = "stub source is empty";
-			return false;   // 失败不改动索引:调用方可以继续用旧的符号表
+			return false;
 		}
 
 		m_Items.clear();
 		m_ItemByName.clear();
 		m_StubClasses.clear();
 
-		// `---@` 标签候选(只在注解上下文出现,不混进普通代码补全)。
 		struct TagSpec { const char* Name; const char* Doc; };
 		static const TagSpec kAnnotationTags[] = {
 			{ "class", "声明一个类(---@class Name[: Base])。" },
@@ -591,7 +558,7 @@ namespace World
 			LuauCompletionItem::KindType kind)
 		{
 			if (m_ItemByName.find(std::string(name)) != m_ItemByName.end())
-				return;   // 存根自己声明过的名字不重复加
+				return;
 			LuauCompletionItem item;
 			item.Name.assign(name);
 			item.Doc.assign(doc);
@@ -634,7 +601,7 @@ namespace World
 		bool docTaken = false;
 		std::string blockDoc;
 		std::string blockReturn;
-		std::vector<std::string> blockParams;   // W9.8:---@param 顺序(去 self)
+		std::vector<std::string> blockParams;
 		std::vector<std::string> blockParamTypes;
 		std::size_t currentClass = kNone;
 
@@ -673,7 +640,6 @@ namespace World
 			if (found != m_ItemByName.end())
 			{
 				LuauCompletionItem& existing = m_Items[found->second];
-				// `---@class X` + `X = {}`(同名):升级成运行时全局项,文档/类型保留先到的。
 				if (existing.Kind == LuauCompletionItem::KindType::Class
 					&& kind == LuauCompletionItem::KindType::Global)
 				{
@@ -702,7 +668,7 @@ namespace World
 			ClassInfo& info = m_StubClasses[classIndex];
 			for (const LuauCompletionItem& member : info.Members)
 				if (member.Name == name)
-					return;   // 同名成员保留首个
+					return;
 			LuauCompletionItem item;
 			item.Name.assign(name);
 			item.Type.assign(type);
@@ -771,7 +737,6 @@ namespace World
 					}
 					else if (tag == "param")
 					{
-						// W9.8:参数名进补全项,接受时插 `name(p1, p2)` 并选中第一个参数。
 						const std::string_view name = FirstWord(rest);
 						const std::string_view afterName = Trim(rest.substr(name.size()));
 						std::string_view type = FirstWord(afterName);
@@ -783,7 +748,6 @@ namespace World
 							blockParamTypes.emplace_back(type);
 						}
 					}
-					// @overload/@operator/@meta 与未知 tag:忽略,不打断注释块
 				}
 				else
 				{
@@ -849,10 +813,8 @@ namespace World
 		bool inCommentBlock = false;
 		bool docTaken = false;
 		std::string blockDoc;
-		// E2:文件内函数的 `---@return`(与存根同一口径)—— `local y = someCall()` 用它推返回值类型。
 		std::string blockReturn;
 		std::size_t currentClass = kNone;
-		// V9:文件符号每次都整份替换,注解字段表跟着一起重建(SetFileSource 的语义)。
 		m_AnnotationFields.clear();
 
 		auto resetBlock = [&]()
@@ -965,9 +927,6 @@ namespace World
 						const FieldSpec spec = ParseFieldSpec(rest);
 						if (!spec.Name.empty() && IsIdentStart(spec.Name.front()))
 						{
-							// V9:注解字段**总是**记一份(悬停 / 裸名解析用)——脚本不一定先写
-							// `---@class`(用户实测:只有 `---@field` 时鼠标停在字段名上没有任何提示)。
-							// 与类成员是两回事:类作用域内再额外进成员表(给 `self.` 列表用)。
 							bool known = false;
 							for (const LuauCompletionItem& existing : m_AnnotationFields)
 								if (existing.Name == spec.Name)
@@ -1054,7 +1013,6 @@ namespace World
 					}
 					else
 					{
-						// `---@return T` 写在函数头上时,Type = T(调用表达式推断);没写仍是 function。
 						addFileItem(owner, blockReturn.empty() ? std::string_view("function") : blockReturn,
 							blockDoc, LuauCompletionItem::KindType::Global);
 					}
@@ -1086,31 +1044,23 @@ namespace World
 	{
 		m_FileItems.clear();
 		m_FileClasses.clear();
-		// V9b:注解字段表也随"换一份文件"清空 —— 空文本走的是下面的提前返回分支,
-		// 不能只依赖 ParseFileText 里的清表(否则上一份文件的 `---@field` 会残留成幽灵提示)。
 		m_AnnotationFields.clear();
-		m_Inferred.clear();   // D3:推断表同样整份重建
+		m_Inferred.clear();
 		if (!Trim(fileText).empty())
 		{
 			ParseFileText(fileText);
-			// D3:局部变量/表字段的类型推断(与注解解析分开一趟:表构造可能跨行)。
 			ParseInferredLocals(fileText);
 		}
 	}
 
-	// VEC-H1:文件内符号的只读快照(高亮区分"数据字段/局部"与全局服务表用)。
-	// 只读 —— 不改任何索引状态;高亮侧不内置第二份名单,名单只从这里流出去。
 	void LuauCompletionIndex::CollectFileSymbols(std::vector<std::string>& outLocals,
 		std::vector<std::string>& outFields) const
 	{
 		outLocals.clear();
 		outFields.clear();
-		// 局部/文件符号:`local x` / `function x` / `X = {}`(Kind=Global)。
-		// `---@class X` 只有类型名、没有运行时值(Kind=Class)→ 不进"局部"档。
 		for (const LuauCompletionItem& item : m_FileItems)
 			if (item.Kind == LuauCompletionItem::KindType::Global)
 				outLocals.push_back(item.Name);
-		// 数据字段:`---@field` 注解字段 + 推断表里的字段(表构造键 / 字段赋值 / 子表递归)。
 		for (const LuauCompletionItem& field : m_AnnotationFields)
 			outFields.push_back(field.Name);
 		std::function<void(const std::vector<InferredSymbol>&)> collectFields;
@@ -1147,8 +1097,6 @@ namespace World
 		for (const ClassInfo& info : m_FileClasses)
 			if (info.Name == name)
 				return &info;
-		// 大小写不敏感兜底:脚本里常见的 `entity:GetComponent(...)`(小写局部名)仍能给出
-		// Entity 的成员;精确匹配永远优先。
 		for (const ClassInfo& info : m_StubClasses)
 			if (EqualsIgnoreCase(info.Name, name))
 				return &info;
@@ -1167,7 +1115,7 @@ namespace World
 		{
 			++depth;
 			if (std::find(visited.begin(), visited.end(), info->Name) != visited.end())
-				break;   // 基类环:已访问过就停
+				break;
 			visited.push_back(info->Name);
 			for (const LuauCompletionItem& member : info->Members)
 				out.push_back(&member);
@@ -1177,8 +1125,6 @@ namespace World
 		}
 	}
 
-	// E2:精确大小写的类查找(存根 + 当前文件)。表达式推断不享受 ResolveClass 的不敏感兜底 ——
-	// `level.Primary()` 里的 `level` 不能因为存根有 `Level` 服务就被当成类。
 	const LuauCompletionIndex::ClassInfo* LuauCompletionIndex::FindClassExact(std::string_view name) const
 	{
 		if (name.empty())
@@ -1224,8 +1170,6 @@ namespace World
 	{
 		out.clear();
 
-		// 注解上下文:`---@` 之后到光标之间没有空白 → 只给注解标签(用户实测:"注释的 @
-		// 后面的关键字没有智能提示")。标签名不带 '@',接受后光标停在标签后。
 		{
 			const std::size_t at = linePrefix.rfind("---@");
 			if (at != std::string_view::npos)
@@ -1249,8 +1193,6 @@ namespace World
 			}
 		}
 
-		// V9:注解的**类型位**(`---@type ` / `---@field <名字> ` / `---@param <名字> ` /
-		// `---@class X : `)给 Luau 基础类型 + 已声明的类型/类名(用户反馈:「注释中填类型时没有提示」)。
 		{
 			std::string_view typePrefix;
 			if (IsAnnotationTypePosition(linePrefix, &typePrefix))
@@ -1271,10 +1213,9 @@ namespace World
 		bool dedupe = false;
 		if (separator != '\0' && !receiver.empty())
 		{
-			dedupe = true;   // 基类链/file 类可能有同名成员;成员量小,去重成本可忽略
+			dedupe = true;
 			if (receiver == "self")
 			{
-				// self. = 文件类(含基类链)+ WorldScript 的成员并集
 				dedupe = true;
 				if (!m_FileClasses.empty())
 					CollectClassMembers(&m_FileClasses.front(), pool);
@@ -1287,18 +1228,15 @@ namespace World
 			}
 			else
 			{
-				// 未知接收者:回退全局 + 文件符号(不给关键字,降低噪声)
 				CollectGlobals(pool, false);
 			}
 		}
 		else
 		{
-			dedupe = !m_FileItems.empty();   // 全局项自身按名字唯一,只有文件符号会撞名
+			dedupe = !m_FileItems.empty();
 			CollectGlobals(pool, true);
 		}
 
-		// 去重(名字大小写不敏感,先到先得)只在可能有重名来源时做;
-		// 其余情况直接用指针池,避免每次按键把整表(含长 Doc)复制一遍。
 		const std::vector<const LuauCompletionItem*>* candidates = &pool;
 		std::vector<const LuauCompletionItem*> unique;
 		if (dedupe)
@@ -1306,9 +1244,6 @@ namespace World
 			unique.reserve(pool.size());
 			std::unordered_map<std::string, std::size_t> indexByName;
 			indexByName.reserve(pool.size() * 2);
-			// 同名成员取"信息更全"的一条:文件类里裸写的 `function PlayerScript:OnDestroy()`
-			// 没有类型/文档,不能盖掉 WorldScript 注解里带 `fun(self)` 与说明的同名条目
-			// (用户实测:列表里 OnDestroy 没有类型也没有注释)。
 			const auto infoScore = [](const LuauCompletionItem& item)
 			{
 				return (item.Doc.empty() ? 0 : 2) + (item.Type.empty() ? 0 : 1);
@@ -1361,15 +1296,8 @@ namespace World
 			out.push_back(*matched[i]);
 	}
 
-	// ---- D3(2026-09-27 用户口径:悬浮提示要能给出局部变量/表字段的类型) ----
+// ----------------------------------------------------------------------------
 	//
-	// 纯文本层,不引入 VM:`SetFileSource` 时按整份源码扫一遍
-	//   * `local x = <字面量 | 表构造 | X.new(...)>` → x 的类型(表构造连字段一起记);
-	//   * `x = <…>`(x 是已登记的局部)→ 刷新类型(作用域内赋值);
-	//   * `t.a.b = <…>`(t 是推断出来的局部表)→ 递归补字段(中间层按 table 自动补);
-	//   * `X = { … }`(全局表构造)→ 也登记(未注解字段的悬停/链式解析)。
-	// 同名后写覆盖先写(悬停只拿得到"词之前的整行片段",没有行号,只能按最后一次已知回答);
-	// 推不出来就不登记 —— 悬停保持现状(不弹空框)。
 	const LuauCompletionIndex::InferredSymbol* LuauCompletionIndex::FindInferred(
 		std::string_view name) const
 	{
@@ -1402,15 +1330,11 @@ namespace World
 		return nullptr;
 	}
 
-	// E3②/E4:裸名/接收者链的根解析 —— 当前文件推断表里**任意**结构化表的字段(精确大小写)。
-	// 例:`local FX = { ExtraInfo = { note = … } }` 之后悬停裸名 `note`(在表构造字面量里)
-	// 或 `ExtraInfo.note` 的链根 `ExtraInfo`。先深后浅、后写优先(与 FindInferred 同一条口径)。
 	const LuauCompletionIndex::InferredSymbol* LuauCompletionIndex::FindInferredFieldAnywhere(
 		std::string_view name) const
 	{
 		if (name.empty())
 			return nullptr;
-		// 先一层(直接字段),再两层(嵌套字段);每一层都按"后写优先"。
 		for (auto root = m_Inferred.rbegin(); root != m_Inferred.rend(); ++root)
 			if (const InferredSymbol* field = FindInferredField(&*root, name))
 				if (!field->Type.empty())
@@ -1430,9 +1354,7 @@ namespace World
 		if (masked.empty())
 			return;
 
-		// 表构造里的字段(递归):`{ x = 1.5, stats = { hp = 10 } }`。
 		std::function<void(std::size_t, int, std::vector<InferredSymbol>&)> parseFields;
-		// 表达式 → 类型名(推不出来 = 空串);fields 非空时收表构造里的字段。
 		std::function<std::string(std::size_t, int, std::vector<InferredSymbol>*)> inferType;
 
 		parseFields = [&](std::size_t brace, int depth, std::vector<InferredSymbol>& out)
@@ -1449,7 +1371,6 @@ namespace World
 					break;
 				if (!IsIdentStart(masked[pos]))
 				{
-					// [expr] = value / 位置值:跳过(畸形输入兜底:一定要前进)
 					const std::size_t before = pos;
 					pos = SkipValueExpression(masked, pos);
 					if (pos == before)
@@ -1464,7 +1385,6 @@ namespace World
 				if (after >= masked.size() || masked[after] != '=' ||
 					(after + 1 < masked.size() && masked[after + 1] == '='))
 				{
-					// 位置值:跳过(畸形输入兜底:一定要前进)
 					const std::size_t before = pos;
 					pos = SkipValueExpression(masked, pos);
 					if (pos == before)
@@ -1507,13 +1427,13 @@ namespace World
 			if (first == '"' || first == '\'')
 				return "string";
 			if (first == '[' && pos + 1 < masked.size() && masked[pos + 1] == '[')
-				return "string";   // 长字符串 [[…]]
+				return "string";
 			if (first >= '0' && first <= '9')
 			{
 				std::size_t probe = pos;
 				while (probe < masked.size() && (IsIdentPart(masked[probe]) || masked[probe] == '.'))
 					++probe;
-				return "number";   // 十进制/浮点/十六进制字面量
+				return "number";
 			}
 			if ((first == '-' || first == '+') && pos + 1 < masked.size())
 			{
@@ -1539,7 +1459,6 @@ namespace World
 				return "nil";
 			if (name == "function")
 				return "function";
-			// `X.new(...)`:类型名 = X(只认索引里真有的 `---@class`,不凭名字硬造)。
 			const std::size_t after = SkipBlanksAt(masked, end);
 			if (after < masked.size() && masked[after] == '.' && ResolveClass(name))
 			{
@@ -1551,19 +1470,13 @@ namespace World
 					return name;
 			}
 
-			// ---- E2(2026-09-27 用户口径):成员表达式 / 函数调用结果 ----
-			// `a.b` / `self.ExtraInfo.note` / `recv:Method(...)` / `recv.Method(...)` / `f(...)`。
-			// 根 = 本文件推断出的表或局部 / `self`(文件类)/ 已声明类名;每段按**精确大小写**取成员,
-			// 段的类型就是该成员的类型(`---@field` 或方法上的 `---@return`)。推不出来 → 空(不猜)。
+// ----------------------------------------------------------------------------
 			{
 				const LuauCompletionIndex& lookup =
-					*static_cast<const LuauCompletionIndex*>(this);   // 走 const 查询重载
-				const InferredSymbol* tableSymbol = nullptr;   // 当前值是推断表时指向它(可查字段)
-				std::string type;                              // 当前值的类型名
+					*static_cast<const LuauCompletionIndex*>(this);
+				const InferredSymbol* tableSymbol = nullptr;
+				std::string type;
 				bool resolved = false;
-				// 文件里的 `local function f` / `function f` 带 `---@return` 注解时,Type 就是返回类型
-				// (`function` 只是"不知道签名"的旧兜底)——这种情况要能支撑 `local y = f()`。
-				// 顺序:推断表(带字段,链式解析要用)→ 文件函数/符号的注解类型 → 推断出的局部类型。
 				const InferredSymbol* root = lookup.FindInferred(name);
 				if (root && root->Type == "table")
 				{
@@ -1647,10 +1560,8 @@ namespace World
 					}
 					cursor = memberEnd;
 				}
-				// 表达式本身就是表(`local y = FX.ExtraInfo`)→ 字段表一起带走(链式悬停继续可用)。
 				if (resolved && type == "table" && fields && tableSymbol)
 					*fields = tableSymbol->Fields;
-				// 调用:表达式后面紧跟 '(' → 结果 = 被调成员的返回类型(联合取第一个非 nil)。
 				if (resolved)
 				{
 					const std::size_t callPos = SkipBlanksAt(masked, cursor);
@@ -1663,7 +1574,6 @@ namespace World
 			return std::string();
 		};
 
-		// 表字段的写入(同名字段覆盖)。
 		const auto setField = [](InferredSymbol& container, const std::string& name,
 			const std::string& type, std::vector<InferredSymbol> fields)
 		{
@@ -1701,8 +1611,6 @@ namespace World
 			symbol.Name = std::move(name);
 			symbol.Type = std::move(type);
 			symbol.Fields = std::move(fields);
-			// D3:同名文件符号(ParseFileText 登记的 `local x` / `X = {}`)顺手补上类型 ——
-			// Query/补全列表的 Type 列同样受益(首次登记的类型保留,不来回覆盖)。
 			for (LuauCompletionItem& item : m_FileItems)
 			{
 				if (item.Name == symbol.Name)
@@ -1747,8 +1655,6 @@ namespace World
 			std::size_t after = SkipBlanksAt(masked, nameEnd);
 			if (functionDecl)
 			{
-				// `local function f(...)` / `function f(...)`:类型就是 function。
-				// `function X:Method(...)` / `function X.Method(...)`:方法,不登记 X。
 				if (isLocal || after >= masked.size() ||
 					(masked[after] != ':' && masked[after] != '.'))
 					appendSymbol(name, "function", {});
@@ -1757,7 +1663,7 @@ namespace World
 			}
 			if (after < masked.size() && (masked[after] == ',' || masked[after] == '('))
 			{
-				index = NextLineStart(masked, index);   // 多名字列表 / 调用语句:不猜
+				index = NextLineStart(masked, index);
 				continue;
 			}
 			const bool assignment = after < masked.size() && masked[after] == '=' &&
@@ -1772,7 +1678,6 @@ namespace World
 				}
 				else if (auto existing = FindInferred(name); existing != m_Inferred.end())
 				{
-					// 作用域内赋值:`local a = 1` 之后 `a = 2.5` —— 推得出来就刷新。
 					if (!type.empty())
 					{
 						existing->Type = type;
@@ -1785,7 +1690,6 @@ namespace World
 			}
 			if (!isLocal && after < masked.size() && masked[after] == '{')
 			{
-				// 全局表构造 `X = { … }`:登记未注解字段(供链式悬停用;不做补全)。
 				std::vector<InferredSymbol> fields;
 				const std::string type = inferType(after, 0, &fields);
 				if (!type.empty())
@@ -1795,7 +1699,6 @@ namespace World
 			}
 			if (!isLocal && after < masked.size() && masked[after] == '.')
 			{
-				// 字段赋值 `t.stats.hp = <值>`:根必须是推断出来的局部/全局表。
 				std::vector<std::string> chain { name };
 				std::size_t chainEnd = after;
 				while (chainEnd < masked.size() && masked[chainEnd] == '.')
@@ -1832,7 +1735,6 @@ namespace World
 			}
 			if (isLocal)
 			{
-				// `local a`(没有初值):登记空类型;后续 `a = 2.5` 能补上(推不出来就不弹)。
 				appendSymbol(name, std::string(), {});
 			}
 			index = NextLineStart(masked, index);
@@ -1844,12 +1746,8 @@ namespace World
 	{
 		if (word.empty())
 			return false;
-		// 直接复用 Query 的上下文/合并/排序:同名成员已经按"信息更全"合并过,
-		// 这里只挑出与 word 同名的那一条。
 		std::vector<LuauCompletionItem> items;
 		Query(linePrefix, 0, items);
-		// D3:名字命中但没有类型/文档的项(文件内符号的默认形态)先留作兜底 ——
-		// 下面的类型推断能给同一个名字补上类型时优先用它;补不上再原样返回(旧行为)。
 		LuauCompletionItem untyped;
 		auto enrichMethodType = [](LuauCompletionItem& item)
 		{
@@ -1892,14 +1790,6 @@ namespace World
 				}
 			return false;
 		};
-		// VEC-F1(2026-09-27 用户口径「Level 也要修复」):"本文件推断"与"名字命中"的先后按
-		// **接收者是不是类系统认识的名字**决定(ParseContext 的 receiver 只取分隔符前紧邻的一段,
-		// `a.b.` 的接收者是 `b`):
-		//   * 认识(self 有文件类 / 存根或文件里声明过的类)→ 类成员(`---@field`/方法,带 Doc)
-		//     先于本文件推断:`self.Speed` / `vec3.new` 的注解说明保持原样;
-		//   * 不认识(`self.InferredStats.` 的 `InferredStats` 只是表构造字段)或没有接收者
-		//     (裸 `Level`)→ 名字命中推迟到本文件推断之后(下面的 D3/E3② 块),否则存根里同名的
-		//     `---@class Level` 服务表会把文件内 `Level` 字段的提示抢走(E1 只修了大小写不同的 `level`)。
 		std::string contextReceiver;
 		std::string contextPrefix;
 		char contextSeparator = '\0';
@@ -1909,16 +1799,7 @@ namespace World
 				|| ResolveClass(contextReceiver) != nullptr);
 		if (receiverIsKnownClass && matchExactName())
 			return true;
-		// VEC-E1(E4):大小写不敏感的"名字兜底"**不再紧跟在精确匹配后面** —— 它要排在"本文件
-		// 自己的推断结果"之后(见下面的 D3/E3② 块)。修复前悬停 `ExtraInfo = { level = 1 }` 里的
-		// `level` 会先命中存根里仅大小写不同的 `Level` 全局服务(tooltip 变成 Level 服务的说明,
-		// 用户:「很奇怪,不知道从哪读的」)。
-		// V9:当前文件注解里声明的字段(`---@field Speed number 移动速度`)。
 		//
-		// 为什么需要这一步:①悬停在**注解行里的字段名**上时,光标前缀是 `---@field `,Query 给的是
-		// 类型候选,拿不到这个字段自己;②脚本没写 `---@class`(只有 `---@field`)时,字段不在
-		// 任何类成员里,`self.Speed` / 裸 `Speed` 也解析不到。这里按"当前文件注解"兜底:
-		// 接收者成员/全局已经解析到的仍然优先(它们信息更全、上下文更准)。
 		for (const LuauCompletionItem& item : m_AnnotationFields)
 			if (item.Name == word)
 			{
@@ -1931,13 +1812,7 @@ namespace World
 				out = item;
 				return true;
 			}
-		// V9b:注解行上的**类型名** hover —— word 命中内置类型 / 已声明类型名时给它的说明。
 		//
-		// 为什么需要:内核传的 linePrefix 是"词之前的整行片段",悬停**字段名**时前缀是 `---@field `(名字位,
-		// 本来拿不到类型候选),字段名解析成功后紧跟着 hover 类型名(`number`)也要有解释;
-		// 另外 `---@field Speed number` 这种行无论光标落在哪一段,类型名都该能讲清是什么。
-		// 只在**行前缀出现 `---@`** 时启用:代码里的同名标识符不能被当成类型讲解。
-		// 类型表复用 CollectTypeCandidates(基础类型 + 已声明类型/类名),不另抄第二份。
 		if (linePrefix.rfind("---@") != std::string_view::npos)
 		{
 			std::vector<LuauCompletionItem> types;
@@ -1955,14 +1830,6 @@ namespace World
 					return true;
 				}
 		}
-		// D3 / E3②(2026-09-27 用户口径:悬浮也要能推出局部变量/表字段的类型;推断结果要参与
-		// **接收者链**解析):
-		//   * 接收者链 `t.x` / `t.stats.hp` / `self.ExtraInfo.note` / `ExtraInfo.note` —— 悬停字段名时
-		//     linePrefix 以 '.' 结尾,从右往左解析标识符链;根按 推断表 → `self`(文件类)→
-		//     本文件任意结构化表的字段(如 `ExtraInfo`,它只是 `local X = {...}` 的子字段)解析;
-		//   * 裸名 —— `local a = 1` 之后悬停 `a`,或悬停表构造字面量里的字段名(`note` / `level`);
-		//   * **优先于**大小写不敏感的全局兜底(E4 的串台修复)。
-		// 全部推不出来 → 保持现状(不弹空框)。
 		{
 			const auto trimmed = [](std::string_view value)
 			{
@@ -2002,10 +1869,6 @@ namespace World
 				if (valid && !chain.empty())
 				{
 					const InferredSymbol* symbol = FindInferred(chain.front());
-					// `self.ExtraInfo.note`:self = 文件类的值(推出来的类表,退化成类名)。
-					// VEC-F1:文件里可能有多个 `---@class`(子结构体声明在脚本类**之前**,如
-					// FeatureShowcase.lua 的 FeatureShowcaseStats)——`self` 要绑**带同名推断表**的
-					// 脚本类;`front()` 不一定是它(三层链因此曾解析不出来)。
 					if (!symbol && chain.front() == "self" && !m_FileClasses.empty())
 					{
 						for (const ClassInfo& info : m_FileClasses)
@@ -2020,7 +1883,6 @@ namespace World
 						if (!symbol)
 							symbol = FindInferred(m_FileClasses.front().Name);
 					}
-					// `ExtraInfo.note`:ExtraInfo 只是 `local X = { ExtraInfo = {...} }` 的子字段。
 					if (!symbol)
 						symbol = FindInferredFieldAnywhere(chain.front());
 					for (std::size_t step = 1; symbol && step < chain.size(); ++step)
@@ -2049,7 +1911,6 @@ namespace World
 					return true;
 				}
 			}
-			// 裸名命中"本文件某个表构造里的字段"(悬停字面量里的 `note` / `level`)。
 			if (const InferredSymbol* field = FindInferredFieldAnywhere(word))
 			{
 				out.Name.assign(word);
@@ -2058,11 +1919,8 @@ namespace World
 				return true;
 			}
 		}
-		// VEC-F1:接收者未知/没有接收者时,精确的名字命中被推迟到这里 —— 本文件推断没答上
-		// 再走存根/全局/文件符号(已知类接收者在上面已经查过)。
 		if (!receiverIsKnownClass && matchExactName())
 			return true;
-		// 大小写不敏感的名字兜底(VEC-E1:排在推断之后 —— 只在"本文件没有任何自己的解释"时才生效)。
 		for (const LuauCompletionItem& item : items)
 			if (EqualsIgnoreCase(item.Name, word))
 			{
@@ -2075,7 +1933,6 @@ namespace World
 				if (untyped.Name.empty())
 					untyped = item;
 			}
-		// 名字命中但类型/文档都推不出来 → 维持旧行为(返回那条空项,不弹新框)。
 		if (!untyped.Name.empty())
 		{
 			out = untyped;
@@ -2085,12 +1942,6 @@ namespace World
 		return false;
 	}
 
-	// V9:注解类型位的候选 = 常用基础类型 → 引擎类型(vec2/vec3/vec4/mat3/mat4/Entity/WorldScript)
-	// → 其余基础类型 → 索引里其余已声明的类型/类名(存根 + 当前文件,按字典序)。
-	// D1(2026-09-26):原来的 13 条基础类型固定排在最前,把引擎类型挤出首屏 —— 实测存根 36 个类时
-	// vec2/vec3/vec4 在 49 个候选里排第 46/47/48 位(WorldScript 第 49 位);现在前 13 条 =
-	// 常用基础(6)+ 引擎类型(7),冷门基础类型仍可打前缀命中(不删任何候选)。
-	// 前缀按大小写不敏感前缀过滤(类型名短,不做子串兜底)。
 	void LuauCompletionIndex::CollectTypeCandidates(std::string_view prefix,
 		std::vector<LuauCompletionItem>& out) const
 	{
@@ -2109,8 +1960,6 @@ namespace World
 		for (const AnnotationBaseType& base : kAnnotationCommonBaseTypes)
 			appendBase(base);
 
-		// 引擎类型档:名单与顺序来自 D1;只有索引里真的声明了这个 `---@class`(存根或当前文件)
-		// 才出现 —— 不凭名字硬造候选。Doc 优先取存根注释块,存根没写说明时用兜底一句话。
 		const auto findClass = [this](std::string_view name) -> const ClassInfo*
 		{
 			for (const ClassInfo& info : m_StubClasses)
@@ -2147,9 +1996,6 @@ namespace World
 		for (const AnnotationBaseType& base : kAnnotationOtherBaseTypes)
 			appendBase(base);
 
-		// 其余已声明的类型/类名:名字去重(大小写不敏感;基础/引擎档已占的名字不重复出现);
-		// 说明优先取同名符号项里已有的 Doc
-		// (存根的 `---@class` 前注释块进的就是它)。
 		std::vector<LuauCompletionItem> named;
 		const auto addClass = [&](std::string_view name)
 		{
@@ -2160,7 +2006,7 @@ namespace World
 					return;
 			for (const LuauCompletionItem& existing : out)
 				if (EqualsIgnoreCase(existing.Name, name))
-					return;   // 基础类型 / 引擎类型档优先(同名类不再进"其余类名")
+					return;
 			LuauCompletionItem item;
 			item.Name.assign(name);
 			item.Kind = LuauCompletionItem::KindType::Class;
@@ -2177,7 +2023,6 @@ namespace World
 		for (const ClassInfo& info : m_FileClasses)
 			addClass(info.Name);
 
-		// 基础类型之后按字典序(与索引里其它排序同口径:先大小写不敏感,再逐字节)。
 		std::sort(named.begin(), named.end(),
 			[](const LuauCompletionItem& left, const LuauCompletionItem& right)
 			{
@@ -2198,7 +2043,6 @@ namespace World
 		separator = '\0';
 		prefix.clear();
 
-		// 1) prefix = 光标前紧邻的标识符片段(光标前是空白/运算符则为空)。
 		const std::size_t cursor = linePrefix.size();
 		std::size_t identifierStart = cursor;
 		while (identifierStart > 0 && IsIdentPart(linePrefix[identifierStart - 1]))
@@ -2206,7 +2050,6 @@ namespace World
 		if (identifierStart < cursor && IsIdentStart(linePrefix[identifierStart]))
 			prefix.assign(linePrefix.substr(identifierStart, cursor - identifierStart));
 
-		// 2) 跳过标识符与前导空白,找 '.'/':'。
 		std::size_t beforeSeparator = identifierStart;
 		while (beforeSeparator > 0 && IsBlank(linePrefix[beforeSeparator - 1]))
 			--beforeSeparator;
@@ -2216,7 +2059,6 @@ namespace World
 		if (found != '.' && found != ':')
 			return;
 
-		// 3) receiver = 分隔符前紧邻的标识符(链式 a.b. 取最后一段 b)。
 		std::size_t receiverEnd = beforeSeparator - 1;
 		while (receiverEnd > 0 && IsBlank(linePrefix[receiverEnd - 1]))
 			--receiverEnd;

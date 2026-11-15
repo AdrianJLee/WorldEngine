@@ -21,7 +21,6 @@ namespace
 	}
 #define CHECK(expression) Check(static_cast<bool>(expression), #expression, __LINE__)
 
-	// 通用任务负载:累加数值并计数(可安全内联存放)。
 	struct AccumulateJob
 	{
 		std::atomic<int>* Executed = nullptr;
@@ -45,7 +44,6 @@ int main()
 		CHECK(World::JobSystem::IsRunning());
 		CHECK(World::JobSystem::WorkerCount() >= 1);
 
-		// 1. 基本提交/等待:任务全部执行且结果正确
 		{
 			constexpr int kJobs = 4096;
 			World::JobCounter counter;
@@ -66,7 +64,6 @@ int main()
 			CHECK(sum.load() == expected);
 		}
 
-		// 2. ParallelFor:分批并行 + 结果正确
 		{
 			constexpr uint32_t kCount = 1u << 20;
 			std::atomic<long long> sum { 0 };
@@ -78,7 +75,6 @@ int main()
 			CHECK(sum.load() == expected);
 		}
 
-		// 3. 嵌套依赖:任务内部再提交并等待(job 内部 Wait 不应死锁)
 		{
 			World::JobCounter outerCounter;
 			World::JobCounter innerCounter;
@@ -117,11 +113,10 @@ int main()
 			CHECK(innerSum.load() == 64 * 65 / 2);
 		}
 
-		// 4. 取消:已取消计数器上的任务被跳过,Wait 仍然返回(不会死锁)
 		{
 			constexpr int kJobs = 4096;
 			World::JobCounter counter;
-			counter.Cancel();   // 提交前即取消:所有任务都必须被跳过(确定性)
+			counter.Cancel();
 			std::atomic<int> executed { 0 };
 			std::atomic<long long> sum { 0 };
 			for (int i = 1; i <= kJobs; ++i)
@@ -139,7 +134,6 @@ int main()
 			CHECK(sum.load() == 0);
 		}
 
-		// 5. 压力:大量小任务 + 混合优先级(顺便覆盖溢出队列)
 		{
 			constexpr int kJobs = 200000;
 			World::JobCounter counter;
@@ -161,7 +155,6 @@ int main()
 			CHECK(sum.load() == kJobs);
 		}
 
-		// 6. 统计信息可用
 		{
 			const World::JobSystem::Stats stats = World::JobSystem::GetStats();
 			CHECK(stats.Executed > 0);
@@ -169,8 +162,6 @@ int main()
 			CHECK(!World::JobSystem::DescribeStats().empty());
 		}
 
-		// B3 并行几何预处理:顶点变换是纯函数,并行结果必须与串行逐字节一致。
-		// 这里同时给出加速比读数(不作为断言,避免机器负载导致抖动)。
 		{
 			constexpr uint32_t kQuads = 20000;
 			std::vector<glm::mat4> transforms(kQuads);
@@ -202,7 +193,6 @@ int main()
 		World::JobSystem::Shutdown();
 		CHECK(!World::JobSystem::IsRunning());
 
-		// 7. 关闭后提交:同步执行(不能丢任务)
 		{
 			std::atomic<int> executed { 0 };
 			std::atomic<long long> sum { 0 };

@@ -8,8 +8,6 @@ namespace World
 using namespace ContentBrowserPanelDetail;
 
 
-	// ---- CPPSRC-1/PLUG-T3:多根(内容根 ⇄ 项目 C++ 源码根 ⇄ 项目插件根)----
-
 std::string ContentBrowserPanel::ScopeKey(BrowserRootScope scope){
 		switch (scope)
 		{
@@ -78,7 +76,6 @@ bool ContentBrowserPanel::ProjectSourcesAvailable() const{
 		const std::filesystem::path root = ProjectSourceRoot();
 		const double now = std::chrono::duration<double>(
 			std::chrono::steady_clock::now().time_since_epoch()).count();
-		// 项目根变了(重新打开项目)立刻重算,不吃 0.5s 缓存的亏;否则 0.5s 节流。
 		if (root == m_SourceRootChecked && m_SourceRootCheckedAt >= 0.0
 			&& now - m_SourceRootCheckedAt < 0.5)
 			return m_SourceRootAvailable;
@@ -123,7 +120,6 @@ void ContentBrowserPanel::ApplyRootState(BrowserRootScope scope){
 		RootState& state = m_RootStates[index];
 		if (!m_RootStatesReady[index])
 		{
-			// 第一次进这个根:从干净状态起步(位置 = 根本身),不继承另一个根的浏览位置。
 			m_Model.Current = m_Model.Root;
 			m_Model.TreeOpen.clear();
 			m_Model.TreeOpen.insert(m_Model.Root);
@@ -150,7 +146,7 @@ void ContentBrowserPanel::ApplyRootState(BrowserRootScope scope){
 		m_Model.TreeScroll = state.TreeScroll;
 		m_Model.ContentScroll = state.ContentScroll;
 		m_Model.DirTree = state.DirTree;
-		m_Model.DirTreeDirty = true;   // 树按新根重建(路径是绝对的,但深度/子项缓存可能过期)
+		m_Model.DirTreeDirty = true;
 		m_Model.TreeStamp = {};
 		m_Model.LastTreeCheck = {};
 		m_Model.ListingPath = state.ListingPath;
@@ -166,26 +162,24 @@ void ContentBrowserPanel::ApplyRootState(BrowserRootScope scope){
 
 
 bool ContentBrowserPanel::SwitchRoot(RootScope scope){
-		// 各根的路径每次切换都按运行期重新解析(用户可能刚换了项目)。
 		m_Model.ContentRoot = World::Paths::AssetRoot();
 		m_Model.SourceRoot = ProjectSourceRoot();
 		m_Model.PluginsRoot = ProjectPluginsRoot();
 		m_Model.EngineContentRoot = World::Paths::EngineContentRoot();
 		if (scope == BrowserRootScope::ProjectSources && !ProjectSourcesAvailable())
-			return false;   // 没项目 / 没有 <项目根>/src:调用方给可读提示,状态一律不动
+			return false;
 		if (scope == BrowserRootScope::ProjectPlugins && !ProjectPluginsAvailable())
-			return false;   // 没项目 / 没有 <项目根>/plugins:同上(与项目 C++ 根同口径)
+			return false;
 		if (scope == BrowserRootScope::EngineContent && !EngineContentAvailable())
 			return false;
 		const std::filesystem::path desiredRoot = RootPathFor(scope);
 		if (desiredRoot.empty())
 			return false;
 		if (scope == m_Model.Scope && m_Model.Root == desiredRoot && !m_Model.Current.empty())
-			return true;    // 幂等
+			return true;
 		CaptureRootState(m_Model.Scope);
 		m_Model.Scope = scope;
 		m_Model.Root = desiredRoot;
-		// 瞬态:切根不带走另一个根的右键菜单/重命名/删除确认/剪贴板/新建文件夹输入。
 		m_Model.ContextMenuPath.clear();
 		m_Model.ContextMenuPos = {};
 		m_Model.BlankMenuPos = {};
@@ -199,7 +193,6 @@ bool ContentBrowserPanel::SwitchRoot(RootScope scope){
 		m_Model.Clipboard.clear();
 		m_Model.ClipboardCut = false;
 		m_Model.PendingDropDest.clear();
-		// PLUG-T3:切根顺手收起"新建"子菜单(它属于上一个根;切根后不应再把上一个根的清单画出来)。
 		m_NewMenuOwner = 0;
 		m_TreeMenuPath.clear();
 		ApplyRootState(scope);
@@ -334,9 +327,6 @@ void ContentBrowserPanel::OpenItem(const std::filesystem::path& path){
 			Navigate(path);
 			return;
 		}
-		// CPPSRC-1:项目层 C++ 源码(.h/.cpp)双击 ⇒ **外部 Visual Studio** —— 与 Scripts 面板的
-		// "Open in VS" 同一条 PanelHost 路径(EditorShell::OpenScriptEditorNow 按扩展名分流;
-		// 内置脚本编辑器只服务 Lua/Luau)。路径按**绝对路径**给,不参与内容根相对逻辑路径换算。
 		{
 			const EditorAssetKind kind = DescribeAssetType(path, false).Kind;
 			if (kind == EditorAssetKind::CppHeader || kind == EditorAssetKind::CppSource)
@@ -347,8 +337,6 @@ void ContentBrowserPanel::OpenItem(const std::filesystem::path& path){
 						path.generic_string());
 				return;
 			}
-			// PLUG-T3:项目插件根下的文件同样"像 C++ 代码一样"打开 —— 插件清单
-			// (`plugin.we.yaml`)不进内置脚本编辑器,直接走 Visual Studio(同一实例复用路径)。
 			if (m_Model.Scope == BrowserRootScope::ProjectPlugins && IsPluginManifestPath(path))
 			{
 				if (auto* shell = dynamic_cast<EditorShell*>(&m_Host))
@@ -359,16 +347,10 @@ void ContentBrowserPanel::OpenItem(const std::filesystem::path& path){
 				return;
 			}
 		}
-		// Level 2.0:关卡入口是 `.wlevel`(可双击打开的那一个文件),内容在 `levels/<Id>/`。
 		if (LowerExtension(path) == ".wlevel")
 			m_Host.OpenScene(path);
 		else if (LowerExtension(path) == ".wui")
 		{
-			// M7a(GameUI):`.wui` 双击 → 打开 `ui_designer` 设计器面板并载入该文档。
-			// 面板是**单实例**(按 id 静态注册),别的面板拿不到它的实例指针;这里走窄通道:
-			// ①先让外壳打开/前置 `ui_designer`(与 Window 菜单 / AI `ui.open` 同一条路径);
-			// ②成功后再把逻辑路径排进面板的"按路径打开"待办,面板渲染时取走并 LoadFrom ——
-			// 不在这里另写一套载入逻辑(避免两处解析口径漂移)。
 			const std::filesystem::path contentRoot = m_Model.Root;
 			std::error_code ec;
 			const std::filesystem::path relative = std::filesystem::relative(path, contentRoot, ec);
@@ -405,15 +387,10 @@ void ContentBrowserPanel::OpenItem(const std::filesystem::path& path){
 		}
 		else if (LowerExtension(path) == ".wtex")
 		{
-			// M4-TEX P4:纹理**资产**双击 → 打开 Texture Settings(编辑设置 + source:,
-			// Apply 保存 `.wtex` 并就地重烘 `<源图>.wtexc`)。源图行不承担设置入口。
 			OpenTextureSettingsFor(path, false);
 		}
 		else if (IsTextureSourcePath(path))
 		{
-			// M4-TEX P5(用户 2026-09-25:「对于原始图片格式,双击自动创建」):双击源图 = **导入** ——
-			// 缺同主名 `.wtex` 就先写一份最小资产(默认字段,不写 `source:`;缺省就是同目录同主名),
-			// 然后打开 Texture Settings。已有资产 = 直接打开(不覆盖用户的设置)。
 			std::string logical;
 			if (!LogicalPathFor(path, &logical))
 			{
@@ -434,7 +411,7 @@ void ContentBrowserPanel::OpenItem(const std::filesystem::path& path){
 				else
 				{
 					InvalidateContents();
-					m_TextureBadges.erase(path);   // 徽标立刻重算("默认设置" → "有资产")
+					m_TextureBadges.erase(path);
 					if (created)
 					{
 						WLD_CORE_INFO("[texture] double-click created texture asset: {0}", assetLogical);
@@ -450,8 +427,6 @@ void ContentBrowserPanel::OpenItem(const std::filesystem::path& path){
 		}
 		else if (path.extension() == ".wmat")
 		{
-			// D3:材质资产双击 → 材质编辑器(独立窗口)载入。
-			// 面板/渲染侧都按"相对内容根"的路径引用,这里转成同一约定。
 			const std::filesystem::path contentRoot = m_Model.Root;
 			std::error_code ec;
 			const std::filesystem::path relative = std::filesystem::relative(path, contentRoot, ec);
@@ -459,8 +434,6 @@ void ContentBrowserPanel::OpenItem(const std::filesystem::path& path){
 		}
 		else if (LowerExtension(path) == ".slang")
 		{
-			// Slang-B1:`.slang`(Material Shader)双击 → **同一个材质编辑器的代码形态**
-			// (左预览 / 中代码 / 右参数);面板按扩展名决定形态,宿主入口与 .wmat 相同。
 			const std::filesystem::path contentRoot = m_Model.Root;
 			std::error_code ec;
 			const std::filesystem::path relative = std::filesystem::relative(path, contentRoot, ec);
@@ -468,8 +441,6 @@ void ContentBrowserPanel::OpenItem(const std::filesystem::path& path){
 		}
 		else if (path.extension() == ".lua" || path.extension() == ".luau")
 		{
-			// W9-2:脚本双击 → 内置脚本编辑器(与双击材质同一条路:逻辑路径相对内容根,
-			// 默认附加到主窗口;解析失败时面板自身显示只读 + 错误文本)。
 			const std::filesystem::path contentRoot = m_Model.Root;
 			std::error_code ec;
 			const std::filesystem::path relative = std::filesystem::relative(path, contentRoot, ec);
@@ -477,8 +448,6 @@ void ContentBrowserPanel::OpenItem(const std::filesystem::path& path){
 		}
 		else if (path.extension() == ".wmodel" || path.extension() == ".wskeleton" || path.extension() == ".wclip" || LowerExtension(path) == ".wskeleton" || LowerExtension(path) == ".wclip")
 		{
-			// P1b D5:模型双击 → **打开只读预览**(不改场景);要放进场景在预览里点按钮。
-			// 用户反馈"多次打开会多次叠加":打开动作不应有场景副作用。
 			const std::filesystem::path contentRoot = m_Model.Root;
 			std::error_code ec;
 			const std::filesystem::path relative = std::filesystem::relative(path, contentRoot, ec);
@@ -488,9 +457,6 @@ void ContentBrowserPanel::OpenItem(const std::filesystem::path& path){
 		}
 		else if (path.extension() == ".wprefab")
 		{
-			// P4-U13c:双击 = 打开 prefab **资产窗口**(看/管理:实体树 + 组件摘要 + 引用资产 +
-			// 场景实例),与 .wmodel 预览窗口同款、默认附加到主窗口。
-			// 真正要改资产走窗口里的 `Edit Prefab`(文档会话,那里才有 3D 视口与 gizmo)。
 			const std::filesystem::path contentRoot = m_Model.Root;
 			std::error_code ec;
 			const std::filesystem::path relative = std::filesystem::relative(path, contentRoot, ec);
@@ -500,7 +466,6 @@ void ContentBrowserPanel::OpenItem(const std::filesystem::path& path){
 		}
 		else if (path.extension() == ".watlas")
 		{
-			// M3: 2D 图集资产双击 → 打开图集编辑器
 			const std::filesystem::path contentRoot = m_Model.Root;
 			std::error_code ec;
 			const std::filesystem::path relative = std::filesystem::relative(path, contentRoot, ec);
@@ -510,7 +475,6 @@ void ContentBrowserPanel::OpenItem(const std::filesystem::path& path){
 		}
 		else if (path.extension() == ".wanim")
 		{
-			// M3: 2D 序列帧动画资产双击 → 打开动画编辑器
 			const std::filesystem::path contentRoot = m_Model.Root;
 			std::error_code ec;
 			const std::filesystem::path relative = std::filesystem::relative(path, contentRoot, ec);
@@ -520,7 +484,6 @@ void ContentBrowserPanel::OpenItem(const std::filesystem::path& path){
 		}
 		else if (path.extension() == ".wtilemap")
 		{
-			// P4: 2D 瓦片地图资产双击 → 打开瓦片地图编辑器
 			const std::filesystem::path contentRoot = m_Model.Root;
 			std::error_code ec;
 			const std::filesystem::path relative = std::filesystem::relative(path, contentRoot, ec);
@@ -530,7 +493,6 @@ void ContentBrowserPanel::OpenItem(const std::filesystem::path& path){
 		}
 		else if (LowerExtension(path) == ".wruletile")
 		{
-			// 规则瓦片资产双击 → 打开专属规则瓦片工作台
 			const std::filesystem::path contentRoot = m_Model.Root;
 			std::error_code ec;
 			const std::filesystem::path relative = std::filesystem::relative(path, contentRoot, ec);
@@ -540,7 +502,6 @@ void ContentBrowserPanel::OpenItem(const std::filesystem::path& path){
 		}
 		else if (LowerExtension(path) == ".wphysmat")
 		{
-			// M1: 物理材质资产双击 → 打开物理材质编辑器
 			const std::filesystem::path contentRoot = m_Model.Root;
 			std::error_code ec;
 			const std::filesystem::path relative = std::filesystem::relative(path, contentRoot, ec);
@@ -550,14 +511,10 @@ void ContentBrowserPanel::OpenItem(const std::filesystem::path& path){
 		}
 		else if (LowerExtension(path) == ".wanimgraph")
 		{
-			// M4:动画图双击 → 打开 Anim Graph 面板并载入该资产。
-			// 面板是单实例:先排"按路径打开"待办,再让外壳打开/前置面板(与 .wui 同一套窄通道),
-			// 不在这里另写一份载入逻辑。
 			const std::filesystem::path contentRoot = m_Model.Root;
 			std::error_code ec;
 			const std::filesystem::path relative = std::filesystem::relative(path, contentRoot, ec);
 			std::string logical = ec ? path.generic_string() : relative.generic_string();
-			// 引擎内容库里的路径要带 "engine/" 前缀,面板按同一口径解析(项目内容根则不带)。
 			if (m_Model.Scope == BrowserRootScope::EngineContent && logical.rfind("engine/", 0) != 0)
 				logical = "engine/" + logical;
 			auto* shell = dynamic_cast<EditorShell*>(&m_Host);
@@ -575,7 +532,6 @@ void ContentBrowserPanel::OpenItem(const std::filesystem::path& path){
 		}
 		else if (LowerExtension(path) == ".wcurve")
 		{
-			// 曲线资产双击 → 打开曲线编辑器
 			const std::filesystem::path contentRoot = m_Model.Root;
 			std::error_code ec;
 			const std::filesystem::path relative = std::filesystem::relative(path, contentRoot, ec);
@@ -596,7 +552,6 @@ void ContentBrowserPanel::OpenItem(const std::filesystem::path& path){
 			|| LowerExtension(path) == ".wbb" || LowerExtension(path) == ".wblackboard"
 			|| LowerExtension(path) == ".weqs" || LowerExtension(path) == ".weqsquery")
 		{
-			// 行为树专属工作台 (.wbt) 双击
 			const std::filesystem::path contentRoot = m_Model.Root;
 			std::error_code ec;
 			const std::filesystem::path relative = std::filesystem::relative(path, contentRoot, ec);
@@ -611,7 +566,6 @@ void ContentBrowserPanel::OpenItem(const std::filesystem::path& path){
 		}
 		else if (LowerExtension(path) == ".wvfx" || LowerExtension(path) == ".wparticle")
 		{
-			// 粒子特效资产双击 → 打开粒子系统编辑器
 			const std::filesystem::path contentRoot = m_Model.Root;
 			std::error_code ec;
 			const std::filesystem::path relative = std::filesystem::relative(path, contentRoot, ec);
@@ -621,12 +575,8 @@ void ContentBrowserPanel::OpenItem(const std::filesystem::path& path){
 		}
 		else if (path.extension() == ".gltf" || path.extension() == ".glb")
 		{
-			// P1b D5:glTF 双击 → 导入(.wmodel/.wmat/贴图)并**打开模型预览**(不实例化)。
-			// 导入后立刻刷新列表,新产出的 .wmodel/.wmat 马上可见。
 			std::string message;
 			std::string logicalModel;
-			// D10:导入到**当前文件夹**(用户 Q1=方案 A:导入物落在当前目录里,
-			// 材质/贴图在它的 materials//textures/ 子目录)。
 			std::error_code destError;
 			const std::filesystem::path destRelative =
 				std::filesystem::relative(m_Model.Current, m_Model.Root, destError);
@@ -641,8 +591,6 @@ void ContentBrowserPanel::OpenItem(const std::filesystem::path& path){
 					UpdateSearch();
 				if (!logicalModel.empty())
 				{
-					// P4-U10:导入完成后**选中产物**(.wmodel)—— 让用户一眼看到"真正可引用的是它",
-					// 而不是继续盯着 .gltf 源文件。
 					SelectCreated(m_Model.Root / logicalModel, "import-model");
 					m_Host.OpenModelPreview(logicalModel);
 				}
@@ -694,7 +642,6 @@ void ContentBrowserPanel::PasteInto(const std::filesystem::path& destination){
 
 
 void ContentBrowserPanel::DeleteSelection(){
-		// 先快照目标:父目录删除时已覆盖其子项,跳过冗余 remove_all。
 		const std::vector<std::filesystem::path> targets(m_Model.Selected.begin(), m_Model.Selected.end());
 		const size_t count = targets.size();
 		bool removedCurrent = false;
@@ -712,7 +659,6 @@ void ContentBrowserPanel::DeleteSelection(){
 				WLD_CORE_WARN("Content browser delete failed for '{0}': {1}", path.string(), ec.message());
 		}
 
-		// 清理指向已删除路径的模型状态,避免残留导航、展开与拖放目标。
 		const auto referenced = [&](const std::filesystem::path& entry)
 		{
 			return std::any_of(targets.begin(), targets.end(),

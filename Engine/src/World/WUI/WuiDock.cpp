@@ -147,7 +147,6 @@ namespace World::Wui
 
 		if (path.size() <= 1)
 		{
-			// 目标是根 tab 组:包一层 split。
 			DockNode split;
 			split.Type = DockNode::Type::Split;
 			split.Direction = direction;
@@ -224,7 +223,6 @@ namespace World::Wui
 		dock.Type = DockNode::Type::Tabs;
 		dock.Panels.push_back(panel);
 
-		// 根为空(所有面板已关闭)时,直接作为整个区域。
 		if (Root.IsTabs() && Root.Panels.empty())
 		{
 			Root = std::move(dock);
@@ -315,7 +313,6 @@ namespace World::Wui
 	{
 		if (IsFloating(panel))
 		{
-			// 已在浮动:只更新位置。
 			FindFloat(panel)->Rect = rect;
 			return true;
 		}
@@ -325,7 +322,6 @@ namespace World::Wui
 		DockFloat floating;
 		floating.Panel = panel;
 		floating.Rect = rect;
-		// 先摘除停靠;RemoveTab 负责 tab 组塌缩。
 		if (!RemoveTab(panel))
 			return false;
 		Floating.push_back(std::move(floating));
@@ -348,7 +344,6 @@ namespace World::Wui
 			Floating.erase(it);
 		if (AddTab(panel, target, zone))
 			return true;
-		// 挂载失败(例如目标是自身):恢复浮动记录。
 		Floating.push_back(saved);
 		return false;
 	}
@@ -534,7 +529,6 @@ namespace World::Wui
 				JsonValue item;
 				item.type = JsonValue::Type::Object;
 				item.Object.push_back({ "panel", JsonValue::MakeString(entry.Panel) });
-				// 只在挂靠时写字段,老存档/浮窗保持干净(缺字段 = 浮窗)。
 				if (entry.Attached)
 					item.Object.push_back({ "attached", JsonValue::MakeBool(true) });
 				JsonValue rect;
@@ -637,7 +631,6 @@ namespace World::Wui
 		DockLayout layout;
 		if (!DeserializeNode(*root, &layout.Root, error))
 			return false;
-		// v2:还原浮动窗口;与停靠树重复的面板以停靠树为准(忽略浮动记录)。
 		if (const JsonValue* floating = parsed->Find("floating"))
 		{
 			if (floating->type != JsonValue::Type::Array)
@@ -668,14 +661,12 @@ namespace World::Wui
 							window.Rect = defaults.Rect;
 					}
 				}
-				// P4-UX10:缺字段 = 浮窗(与老存档兼容)。
 				if (const JsonValue* attached = entry.Find("attached"))
 					if (attached->type == JsonValue::Type::Bool)
 						window.Attached = attached->Bool;
 				layout.Floating.push_back(std::move(window));
 			}
 		}
-		// v2 扩展:跨会话的独立窗口位置记忆(缺失时留空)。
 		if (const JsonValue* memory = parsed->Find("float_memory"))
 		{
 			if (memory->type != JsonValue::Type::Array)

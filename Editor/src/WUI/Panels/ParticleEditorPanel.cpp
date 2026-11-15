@@ -660,7 +660,6 @@ void ParticleEditorPanel::NewAsset()
 		std::error_code ec;
 		std::unordered_set<std::string> seen;
 
-		// 1. 项目资产 (Project Assets)
 		std::filesystem::path assetRoot = World::Paths::AssetRoot();
 		if (std::filesystem::exists(assetRoot, ec))
 		{
@@ -678,7 +677,6 @@ void ParticleEditorPanel::NewAsset()
 			}
 		}
 
-		// 2. 引擎全局内容库 (Engine Content)
 		std::filesystem::path engineRoot = World::Paths::EngineContentRoot();
 		if (!engineRoot.empty() && std::filesystem::exists(engineRoot, ec))
 		{
@@ -771,9 +769,6 @@ void ParticleEditorPanel::NewAsset()
 			}
 
 
-			// 发射器参数与模块堆栈已由 ConfigurePoolFromEmitter 纯正驱动，绝不使用硬编码渐变/曲线二次覆盖
-
-
 			pool->ClearBursts();
 			for (const auto& b : em.Bursts)
 			{
@@ -864,7 +859,6 @@ void ParticleEditorPanel::NewAsset()
 			comp.EmitterDuration = em.EmitterDuration;
 			comp.Duration = m_TimelineDuration;
 
-			// 若设置了发射激活时长 (EmitterDuration > 0)，超出该区间时平滑停止发射新粒子，让存活粒子自然衰亡
 			if (em.EmitterDuration > 0.0f && m_SimTime > em.EmitterDuration)
 			{
 				comp.EmissionRate = 0.0f;
@@ -873,7 +867,6 @@ void ParticleEditorPanel::NewAsset()
 			pool->SetMaterialSettings(em.Material);
 
 
-			// 点引力场物理推演更新 (Point Attractor Force Simulation)
 			if (i < m_EmitterExtended.size())
 			{
 				const auto& ext = m_EmitterExtended[i];
@@ -950,7 +943,6 @@ void ParticleEditorPanel::NewAsset()
 			m_SimTime = 0.0f;
 			m_IsPlaying = true;
 
-			// 彻底清空面板级临时状态，杜绝跨特效污染与错位残留
 			m_EmitterSolo.clear();
 			m_EmitterMute.clear();
 			m_EmitterLocked.clear();
@@ -1094,7 +1086,6 @@ void ParticleEditorPanel::NewAsset()
 		}
 
 
-		// 平滑相机聚焦过渡
 		m_CameraFocus = glm::mix(m_CameraFocus, m_TargetCameraFocus, 0.10f);
 
 
@@ -1104,7 +1095,6 @@ void ParticleEditorPanel::NewAsset()
 
 
 		// =========================================================================
-		// 1. 顶部操作工具条 (Top Bar)
 		// =========================================================================
 		const Wui::WuiRect topBarRect { rect.X + padX, curY, contentW, 36.0f };
 		RenderTopBar(ctx, topBarRect, theme, host);
@@ -1115,7 +1105,6 @@ void ParticleEditorPanel::NewAsset()
 
 
 		// =========================================================================
-		// 2. 主工作区模式分流 (Visual vs Code)
 		// =========================================================================
 		if (m_ViewMode == ParticleEditorViewMode::SlangShader)
 		{
@@ -1135,12 +1124,10 @@ void ParticleEditorPanel::NewAsset()
 		else
 		{
 			// =========================================================================
-			// 3. 现代四分区专业工作区布局 (4-Panel Professional Workspace)
 			// =========================================================================
 			EnsurePerEmitterState();
 
 
-			// 限制分区尺寸在合理区间内 (大纲拓宽至 270px 消除截字)
 			m_OutlinerWidth = std::clamp(m_OutlinerWidth, 200.0f, 450.0f);
 			m_InspectorWidth = std::clamp(m_InspectorWidth, 260.0f, 520.0f);
 			m_TimelineHeight = std::clamp(m_TimelineHeight, 50.0f, 160.0f);
@@ -1169,7 +1156,6 @@ void ParticleEditorPanel::NewAsset()
 			const float timelineH = m_TimelineHeight;
 
 
-			// 四大分区矩形定义
 			const Wui::WuiRect outlinerRect { leftX, curY, leftW, availH };
 			const Wui::WuiRect leftSplitterRect { leftSplitterX, curY, splitterThickness, availH };
 
@@ -1183,14 +1169,12 @@ void ParticleEditorPanel::NewAsset()
 			const Wui::WuiRect inspectorRect { rightX, curY, rightW, availH };
 
 
-			// 分别渲染各大专业分区
 			RenderOutliner(ctx, outlinerRect, theme);
 			RenderViewport(ctx, vpRect, theme, host);
 			RenderTimeline(ctx, timelineRect, theme, host);
 			RenderInspector(ctx, inspectorRect, theme, host);
 
 
-			// 交互式 Draggable Splitters (可拖动调节分区大小)
 			Wui::Splitter(ctx, Wui::HashId("vfx.split.outliner"), leftSplitterRect, true,
 				m_OutlinerWidth, 200.0f, 450.0f, theme);
 
@@ -1204,7 +1188,6 @@ void ParticleEditorPanel::NewAsset()
 		}
 
 
-		// 右键上下文菜单与下拉菜单 (最顶层绘制，绝不被任何视口或分区遮挡)
 		RenderContextMenu(ctx, theme);
 		RenderCustomModuleMenu(ctx, theme);
 	}
@@ -1236,7 +1219,6 @@ void ParticleEditorPanel::NewAsset()
 		}
 		tbX += 50.0f;
 
-		// 撤销 / 重做按钮组
 		const bool canUndo = CanUndo();
 		const Wui::WuiRect undoBtn { tbX, barRect.Y + 6.0f, 48.0f, 24.0f };
 		Wui::Tooltip(ctx, undoBtn, canUndo ? "撤销上一步操作 (Ctrl+Z)" : "撤销栈为空");
@@ -1256,7 +1238,6 @@ void ParticleEditorPanel::NewAsset()
 		tbX += 56.0f;
 
 		// -------------------------------------------------------------------------
-		// 项目全局代码自定义模块菜单栏入口 (VFX Editor Menu Bar - Custom Slang Modules)
 		// -------------------------------------------------------------------------
 		const float modMenuBtnW = 152.0f;
 		const Wui::WuiRect modMenuBtn { tbX, barRect.Y + 6.0f, modMenuBtnW, 24.0f };
@@ -1273,7 +1254,6 @@ void ParticleEditorPanel::NewAsset()
 		tbX += modMenuBtnW + 8.0f;
 
 		// -------------------------------------------------------------------------
-		// 工作区视图模式自由切换 (纯净二合一: 视口堆栈 vs 代码模块编写器)
 		// -------------------------------------------------------------------------
 		const float visualBtnW = 106.0f;
 		const Wui::WuiRect visualModeBtn { tbX, barRect.Y + 6.0f, visualBtnW, 24.0f };
@@ -1303,7 +1283,6 @@ void ParticleEditorPanel::NewAsset()
 		}
 		tbX += scratchBtnW + 16.0f;
 
-		// 资产名称与状态反馈
 		if (!m_StatusFeedback.empty())
 		{
 			Wui::WuiColor fbColor = (m_StatusFeedback.find("成功") != std::string::npos || m_StatusFeedback.find("已") != std::string::npos)
@@ -1323,7 +1302,6 @@ void ParticleEditorPanel::NewAsset()
 		Wui::BarSurface(ctx, outlinerRect, theme.PanelBg, theme.Border);
 
 
-		// 顶部大纲标题栏 (28px)
 		const Wui::WuiRect headRect { outlinerRect.X, outlinerRect.Y, outlinerRect.W, 28.0f };
 		Wui::BarSurface(ctx, headRect, theme.PanelHeader, theme.Border);
 		Wui::Label(ctx, { headRect.X + 8.0f, headRect.Y + 7.0f }, "发射器大纲 (Outliner)", theme.Accent, 11.5f);
@@ -1331,12 +1309,10 @@ void ParticleEditorPanel::NewAsset()
 		Wui::Label(ctx, { headRect.X + outlinerRect.W - 38.0f, headRect.Y + 7.0f }, cntStr, theme.TextMuted, 10.5f);
 
 
-		// 搜索过滤栏 (22px)
 		const Wui::WuiRect searchRect { outlinerRect.X + 6.0f, outlinerRect.Y + 32.0f, outlinerRect.W - 12.0f, 22.0f };
 		Wui::SearchField(ctx, Wui::HashId("vfx.outliner.search"), searchRect, m_FilterText, "过滤发射器... Q", theme);
 
 
-		// 顶部功能工具栏: [+ New] [克隆] [删除] [^] [v] (24px)
 		float toolY = outlinerRect.Y + 58.0f;
 		float tx = outlinerRect.X + 6.0f;
 
@@ -1388,7 +1364,6 @@ void ParticleEditorPanel::NewAsset()
 		}
 
 
-		// 模板弹出菜单 ([+ New] 下拉抽屉)
 		float listY = toolY + 26.0f;
 		if (m_NewEmitterMenuOpen)
 		{
@@ -1431,7 +1406,6 @@ void ParticleEditorPanel::NewAsset()
 		}
 
 
-		// 根系统节点条目 (Root System Node)
 		const bool isSysSelected = (m_SelectedEmitterIndex >= m_Asset.Emitters.size());
 		const Wui::WuiRect sysRow { outlinerRect.X + 4.0f, listY, outlinerRect.W - 8.0f, 24.0f };
 		if (isSysSelected)
@@ -1460,13 +1434,11 @@ void ParticleEditorPanel::NewAsset()
 		listY += 26.0f;
 
 
-		// 大纲发射器列表容器
 		const float bottomPad = 10.0f;
 		float listH = std::max(60.0f, outlinerRect.H - (listY - outlinerRect.Y) - bottomPad);
 		const Wui::WuiRect listRect { outlinerRect.X + 4.0f, listY, outlinerRect.W - 8.0f, listH };
 
 
-		// 发射器列表项循环渲染
 		float rowY = listRect.Y;
 		for (size_t i = 0; i < m_Asset.Emitters.size() && rowY + 28.0f <= listRect.Y + listRect.H; ++i)
 		{
@@ -1496,8 +1468,7 @@ void ParticleEditorPanel::NewAsset()
 			}
 
 
-			// 发射器类型彩色徽标 (Type Icon)
-			Wui::WuiColor iconCol { 1.0f, 0.55f, 0.15f, 1.0f }; // 默认火苗橙 (Sprite)
+			Wui::WuiColor iconCol { 1.0f, 0.55f, 0.15f, 1.0f };
 			std::string iconStr = "[S]";
 			if (i < m_EmitterExtended.size())
 			{
@@ -1508,7 +1479,6 @@ void ParticleEditorPanel::NewAsset()
 			Wui::Label(ctx, { rowRect.X + 4.0f, rowRect.Y + 5.0f }, iconStr, iconCol, 11.5f);
 
 
-			// 激活使能勾选 (Checkbox)
 			const Wui::WuiRect chkRect { rowRect.X + 16.0f, rowRect.Y + 4.0f, 18.0f, 18.0f };
 			bool en = em.Enabled;
 			if (Wui::Checkbox(ctx, Wui::HashId(("vfx.out.chk." + std::to_string(i)).c_str()), chkRect, "", en, theme))
@@ -1519,7 +1489,6 @@ void ParticleEditorPanel::NewAsset()
 			}
 
 
-			// 发射器名称与就地双击重命名 (Inline Rename)
 			const float opsW = 68.0f;
 			const float nameW = std::max(40.0f, rowRect.W - 36.0f - opsW);
 			const Wui::WuiRect nameRect { rowRect.X + 36.0f, rowRect.Y, nameW, 26.0f };
@@ -1563,7 +1532,6 @@ void ParticleEditorPanel::NewAsset()
 				}
 
 
-				// 宽裕名称显示，彻底消除截字
 				std::string dName = em.Name;
 				if (dName.size() > 18) dName = dName.substr(0, 16) + "..";
 				Wui::Label(ctx, { nameRect.X + 2.0f, nameRect.Y + 6.0f }, dName, isSelected ? theme.Text : theme.TextMuted, 10.5f);
@@ -1571,11 +1539,9 @@ void ParticleEditorPanel::NewAsset()
 			}
 
 
-			// 单行快捷操作: [S] 独奏, [M] 静音, [L] 锁定
 			float bx = rowRect.X + rowRect.W - 64.0f;
 
 
-			// 独奏 [S] (高亮亮黄)
 			const Wui::WuiRect sRect { bx, rowRect.Y + 3.0f, 19.0f, 20.0f };
 			const bool isSolo = (m_EmitterSolo.size() > i && m_EmitterSolo[i]);
 			Wui::Tooltip(ctx, sRect, "独奏该发射器 (Solo) - 仅模拟与显示此图层");
@@ -1590,7 +1556,6 @@ void ParticleEditorPanel::NewAsset()
 			bx += 21.0f;
 
 
-			// 静音 [M] (变红醒目)
 			const Wui::WuiRect mRect { bx, rowRect.Y + 3.0f, 19.0f, 20.0f };
 			const bool isMute = (m_EmitterMute.size() > i && m_EmitterMute[i]);
 			Wui::Tooltip(ctx, mRect, "静音该发射器 (Mute) - 隐藏并暂停此图层推演");
@@ -1605,7 +1570,6 @@ void ParticleEditorPanel::NewAsset()
 			bx += 21.0f;
 
 
-			// 锁定 [L] (橙色防误触)
 			const Wui::WuiRect lRect { bx, rowRect.Y + 3.0f, 19.0f, 20.0f };
 			const bool isLock = (m_EmitterLocked.size() > i && m_EmitterLocked[i]);
 			Wui::Tooltip(ctx, lRect, "锁定该发射器 (Lock) - 禁止在检视器与视口误触编辑");
@@ -1619,7 +1583,6 @@ void ParticleEditorPanel::NewAsset()
 			}
 
 
-			// 右键弹出上下文菜单
 			if (ctx.IsHovered(rowRect) && ctx.Input().MouseClicked[1])
 			{
 				m_SelectedEmitterIndex = i;
@@ -1632,7 +1595,6 @@ void ParticleEditorPanel::NewAsset()
 			rowY += 28.0f;
 
 
-			// 选中行可展开显示内部模块概览 (Spawn & Burst, Shape, Forces, Renderers)
 			if (isSelected && i < m_EmitterExtended.size())
 			{
 				const Wui::WuiRect modRow { listRect.X + 16.0f, rowY, listRect.W - 20.0f, 18.0f };
@@ -1767,7 +1729,6 @@ void ParticleEditorPanel::NewAsset()
 			}
 		}
 
-		// 点击菜单外部以及触发按钮外部时关闭
 		const Wui::WuiRect triggerBtnRect { m_CustomModuleMenuPos.x, m_CustomModuleMenuPos.y - 30.0f, 160.0f, 28.0f };
 		if (ctx.Input().MouseClicked[0] && !ctx.IsHovered(menuRect) && !ctx.IsHovered(triggerBtnRect))
 		{
@@ -1777,7 +1738,6 @@ void ParticleEditorPanel::NewAsset()
 
 
 	// =========================================================================
-	// 3D 空间朝向罗盘立方体/万向节 (Orientation Gimbal - 解决“无方向”)
 	// =========================================================================
 
 
@@ -1788,12 +1748,10 @@ void ParticleEditorPanel::NewAsset()
 		const float gimbalRadius = 24.0f;
 
 
-		// 万向节半透明底盘
 		const Wui::WuiRect discRect { gimbalCenter.x - gimbalRadius - 6.0f, gimbalCenter.y - gimbalRadius - 6.0f, (gimbalRadius + 6.0f) * 2.0f, (gimbalRadius + 6.0f) * 2.0f };
 		Wui::BarSurface(ctx, discRect, theme.CardBg, theme.Border);
 
 
-		// 提取相机旋转矩阵
 		const glm::mat3 viewRot = glm::mat3(viewMat);
 
 
@@ -1819,7 +1777,6 @@ void ParticleEditorPanel::NewAsset()
 		}
 
 
-		// 从远到近绘制三个轴向 (Depth Sort)
 		int order[3] = { 0, 1, 2 };
 		std::sort(order, order + 3, [&](int a, int b) { return axes[a].CamVec.z < axes[b].CamVec.z; });
 
@@ -1830,11 +1787,9 @@ void ParticleEditorPanel::NewAsset()
 			const auto& ax = axes[a];
 
 
-			// 绘制指向端点的彩色轴线
 			Wui::LineSegment(ctx, gimbalCenter, ax.ScreenEnd, ax.Color, 2.0f);
 
 
-			// 轴端点圆形吸附按钮 (Radius 7px)
 			const Wui::WuiRect handleRect { ax.ScreenEnd.x - 7.0f, ax.ScreenEnd.y - 7.0f, 14.0f, 14.0f };
 			const bool isHover = ctx.IsHovered(handleRect);
 			Wui::BarSurface(ctx, handleRect, isHover ? theme.TextBright : ax.Color, ax.Color);
@@ -1852,7 +1807,6 @@ void ParticleEditorPanel::NewAsset()
 		}
 
 
-		// 罗盘中心点击吸附至 Iso 3D 轴侧透视
 		const Wui::WuiRect centerRect { gimbalCenter.x - 4.0f, gimbalCenter.y - 4.0f, 8.0f, 8.0f };
 		if (ctx.IsHovered(centerRect) && ctx.Input().MouseClicked[0])
 		{
@@ -1865,7 +1819,6 @@ void ParticleEditorPanel::NewAsset()
 
 
 	// =========================================================================
-	// 视口相机快捷操作: 复位与聚焦
 	// =========================================================================
 
 	void ParticleEditorPanel::ResetCamera()
@@ -1938,7 +1891,6 @@ void ParticleEditorPanel::NewAsset()
 	}
 
 	// =========================================================================
-	// 复合特效 3D 视口渲染与交互重塑 (工业级自由轨道/平移/缩放与 Gizmo 直接操纵)
 	// =========================================================================
 
 	void ParticleEditorPanel::RenderViewport(Wui::WuiContext& ctx, const Wui::WuiRect& vpRect, const Wui::WuiTheme& theme, PanelHost& host)
@@ -1946,7 +1898,6 @@ void ParticleEditorPanel::NewAsset()
 		(void)host;
 		Wui::BarSurface(ctx, vpRect, theme.WindowBg, theme.Border);
 
-		// 1. 视口浮层 UI 几何区域预先计算 (防止点击 UI 时穿透触发相机拖拽)
 		const float islandW = 478.0f;
 		float vx = vpRect.X + vpRect.W - 85.0f - islandW;
 		const float vy = vpRect.Y + 8.0f;
@@ -1965,7 +1916,6 @@ void ParticleEditorPanel::NewAsset()
 		const glm::vec2 mousePos = ctx.Input().MousePos;
 		const bool isMouseOverViewportUI = isVpHovered && (vIsland.Contains(mousePos) || gimbalRect.Contains(mousePos) || hudRect.Contains(mousePos) || hintBarRect.Contains(mousePos));
 
-		// 2. 轨道相机世界基与投影矩阵 (与 ViewChrome 统一规范)
 		glm::vec3 camRight(1.0f, 0.0f, 0.0f);
 		glm::vec3 camUp(0.0f, 1.0f, 0.0f);
 		glm::vec3 camForward(0.0f, 0.0f, -1.0f);
@@ -1993,11 +1943,9 @@ void ParticleEditorPanel::NewAsset()
 			glm::vec4 a = vpMat * glm::vec4(worldA, 1.0f);
 			glm::vec4 b = vpMat * glm::vec4(worldB, 1.0f);
 
-			// 两端都在相机近平面后方 -> 整段剔除
 			if (a.w < kMinW && b.w < kMinW)
 				return;
 
-			// 遵循 perspective-line-clipping-w-overflow 知识契约：在齐次裁剪空间对近平面进行线段裁剪
 			if (a.w < kMinW)
 			{
 				const float t = (kMinW - a.w) / (b.w - a.w);
@@ -2024,7 +1972,6 @@ void ParticleEditorPanel::NewAsset()
 			if (std::isnan(s0.x) || std::isnan(s0.y) || std::isnan(s1.x) || std::isnan(s1.y))
 				return;
 
-			// 视口矩形 2D 几何裁剪
 			if (ClipLineSegment2D(s0, s1, vpRect.X, vpRect.X + vpRect.W, vpRect.Y, vpRect.Y + vpRect.H))
 			{
 				Wui::LineSegment(ctx, s0, s1, col, thickness);
@@ -2046,7 +1993,6 @@ void ParticleEditorPanel::NewAsset()
 			}
 		};
 
-		// 3. 发射器 3D 空间形态操纵手柄 (Direct Manipulation Gizmos) 收集与命中判定
 		struct GizmoHandleItem
 		{
 			int Id;
@@ -2149,9 +2095,8 @@ void ParticleEditorPanel::NewAsset()
 			}
 		}
 
-		// 4. 手柄悬停检测与左键直接操纵状态机
 		int hoveredHandleId = -1;
-		float closestDistSq = 144.0f; // 12px 命中判定半径
+		float closestDistSq = 144.0f;
 		if (!m_IsOrbiting && !m_IsPanning && isVpHovered && !isMouseOverViewportUI)
 		{
 			for (const auto& h : handles)
@@ -2271,7 +2216,6 @@ void ParticleEditorPanel::NewAsset()
 			}
 		}
 
-		// 5. 行业标准相机导航 (右键/Alt+左键=旋转; 中键/Shift+右键=平移; 滚轮=缩放; F=聚焦)
 		if (isVpHovered && !isMouseOverViewportUI && ctx.Input().Wheel != 0.0f)
 		{
 			const float zoomStep = std::max(0.08f, m_CameraDistance * 0.12f);
@@ -2348,7 +2292,6 @@ void ParticleEditorPanel::NewAsset()
 
 		// =========================================================================
 		// =========================================================================
-		// 6. 3D 原点坐标指示 (地面参考网格已由 GPU SceneRenderer 原生渲染)
 		// =========================================================================
 		const Wui::WuiColor axisXCol { 0.95f, 0.22f, 0.22f, 0.95f };
 		const Wui::WuiColor axisYCol { 0.22f, 0.90f, 0.32f, 0.95f };
@@ -2358,7 +2301,6 @@ void ParticleEditorPanel::NewAsset()
 		drawProjectedSegment(glm::vec3(0.0f), glm::vec3(0.0f, 1.2f, 0.0f), axisYCol, 2.0f);
 		drawProjectedSegment(glm::vec3(0.0f), glm::vec3(0.0f, 0.0f, 1.2f), axisZCol, 2.0f);
 		
-		// 7. 真实粒子群推演与深度排序绘制 (消灭虚影与黑边)
 		// =========================================================================
 		struct ParticleDrawItem
 		{
@@ -2395,7 +2337,6 @@ void ParticleEditorPanel::NewAsset()
 			}
 		}
 
-		// 3. GPU 原生 3D SceneRenderer 渲染视口画面 (True Hardware Scene Rendering)
 		EnsurePreviewResources();
 		if (m_PreviewRenderer && m_PreviewScene)
 		{
@@ -2439,7 +2380,6 @@ void ParticleEditorPanel::NewAsset()
 			}
 		}
 
-		// 热力图分析模式调试覆盖层
 		if (m_HeatmapMode)
 		{
 			for (const auto& item : drawItems)
@@ -2455,7 +2395,6 @@ void ParticleEditorPanel::NewAsset()
 			}
 		}
 
-		// 粒子系统 AABB 包围盒线框
 		if (m_BoundsMode && totalActiveParticles > 0)
 		{
 			const Wui::WuiColor boundsCol { 0.2f, 0.9f, 0.85f, 0.8f };
@@ -2476,7 +2415,6 @@ void ParticleEditorPanel::NewAsset()
 		}
 
 		// =========================================================================
-		// 8. 3D 发射器空间形态线框与 Gizmo 手柄渲染 (Cone / Sphere / Box 直接操纵)
 		// =========================================================================
 		const Wui::WuiColor gizmoWireCol { 0.95f, 0.85f, 0.20f, 0.85f };
 		if (m_SelectedEmitterIndex < m_Asset.Emitters.size())
@@ -2581,7 +2519,6 @@ void ParticleEditorPanel::NewAsset()
 		}
 
 		// =========================================================================
-		// 9. 视口 3D 朝向万向节与悬浮工具岛
 		// =========================================================================
 		RenderOrientationGimbal(ctx, vpRect, view, theme);
 
@@ -2647,7 +2584,6 @@ void ParticleEditorPanel::NewAsset()
 			ResetCamera();
 		}
 
-		// 视口左上角状态 HUD 卡片
 		const size_t estDrawCalls = std::max<size_t>(1, activeEmitterCount);
 		std::string overdrawAlert;
 		Wui::WuiColor overdrawCol;
@@ -2678,7 +2614,6 @@ void ParticleEditorPanel::NewAsset()
 		Wui::Label(ctx, { hudRect.X + 8.0f, hudRect.Y + 54.0f },
 			"Overdraw 警报: " + overdrawAlert, overdrawCol, 10.5f);
 
-		// 10. 视口底部快捷操作指引条
 		Wui::BarSurface(ctx, hintBarRect, theme.CardBg, theme.Border);
 		Wui::Label(ctx, { hintBarRect.X + 8.0f, hintBarRect.Y + 3.0f },
 			"[右键] 旋转  |  [中键/Shift+右键] 平移  |  [滚轮] 缩放  |  [左键] 操纵手柄  |  [F] 聚焦选中",
@@ -2694,7 +2629,6 @@ void ParticleEditorPanel::NewAsset()
 		auto& em = m_Asset.Emitters[m_SelectedEmitterIndex];
 
 		// -------------------------------------------------------------
-		// 1. 左侧曲线通道树 (Left Curve Channels Tree - Niagara Style)
 		// -------------------------------------------------------------
 		const float treeW = 165.0f;
 		const Wui::WuiRect treeRect { canvasRect.X, canvasRect.Y, treeW, canvasRect.H };
@@ -2734,7 +2668,6 @@ void ParticleEditorPanel::NewAsset()
 				Wui::BarSurface(ctx, chRow, theme.HoverBg, theme.Border);
 			}
 
-			// 色标圆点与标签
 			Wui::Label(ctx, { chRow.X + 6.0f, chRow.Y + 4.0f }, "●", ch.Color, 10.0f);
 			Wui::Label(ctx, { chRow.X + 20.0f, chRow.Y + 4.0f }, ch.Label, isCur ? theme.Text : (hasMod ? theme.Text : theme.TextMuted), 9.5f);
 
@@ -2747,7 +2680,6 @@ void ParticleEditorPanel::NewAsset()
 		}
 
 		// -------------------------------------------------------------
-		// 2. 右侧曲线图表与预设工具栏 (Right Graph Canvas & Toolbar)
 		// -------------------------------------------------------------
 		const float graphX = treeRect.X + treeW + 4.0f;
 		const float graphW = canvasRect.W - treeW - 8.0f;
@@ -2815,7 +2747,6 @@ void ParticleEditorPanel::NewAsset()
 			}
 		}
 
-		// 自动平滑切线
 		const Wui::WuiRect smoothBtn { toolbarRect.X + toolbarRect.W - 86.0f, toolbarRect.Y + 3.0f, 80.0f, 20.0f };
 		Wui::Tooltip(ctx, smoothBtn, "根据相邻点自动平滑所有关键帧切线斜率 (Auto Tangents)");
 		if (Wui::Button(ctx, Wui::HashId("vfx.c.smooth"), smoothBtn, "自动平滑", theme))
@@ -2827,13 +2758,11 @@ void ParticleEditorPanel::NewAsset()
 			SyncSimulationFromAsset();
 		}
 
-		// 3. 曲线交互绘制主画布 (Plot Area)
 		const float plotTop = canvasRect.Y + 28.0f;
 		const float plotH = canvasRect.H - 34.0f;
 		const Wui::WuiRect plotRect { graphX + 35.0f, plotTop + 4.0f, graphW - 45.0f, plotH - 18.0f };
 		Wui::BarSurface(ctx, plotRect, theme.WindowBg, theme.Border);
 
-		// 绘制纵横标准标尺网格线 (横轴 Time 0.0~1.0s, 纵轴 Value 0.0~1.0)
 		const Wui::WuiColor gridLineCol { theme.Border.R, theme.Border.G, theme.Border.B, 0.45f };
 
 		for (int step = 0; step <= 4; ++step)
@@ -2863,7 +2792,6 @@ void ParticleEditorPanel::NewAsset()
 			return std::clamp(1.0f - (sy - plotRect.Y) / plotRect.H, 0.0f, 1.0f);
 		};
 
-		// 绘制平滑连续贝塞尔曲线 (Continuous Bezier Curve Spline)
 		const int samples = 40;
 		glm::vec2 prevPt { timeToScreenX(0.0f), valToScreenY(activeCurve->Evaluate(0.0f)) };
 		for (int s = 1; s <= samples; ++s)
@@ -2875,7 +2803,6 @@ void ParticleEditorPanel::NewAsset()
 			prevPt = curPt;
 		}
 
-		// 关键帧节点与切线手柄交互渲染 (Keyframe Nodes & Tangent Handles)
 		const glm::vec2 mousePos = ctx.Input().MousePos;
 		const bool inPlot = ctx.IsHovered(plotRect);
 
@@ -2895,24 +2822,20 @@ void ParticleEditorPanel::NewAsset()
 			inHandleScreenPos = selectedKfScreenPt + glm::vec2(-std::cos(inAngle), std::sin(inAngle)) * handleArmPixels;
 			outHandleScreenPos = selectedKfScreenPt + glm::vec2(std::cos(outAngle), -std::sin(outAngle)) * handleArmPixels;
 
-			// 绘制切线臂 (入切线蓝，出切线橙)
 			Wui::LineSegment(ctx, selectedKfScreenPt, inHandleScreenPos, theme.Info, 1.5f);
 			Wui::LineSegment(ctx, selectedKfScreenPt, outHandleScreenPos, theme.Warning, 1.5f);
 
-			// 入切线端点手柄
 			const Wui::WuiRect inHRect { inHandleScreenPos.x - 4.0f, inHandleScreenPos.y - 4.0f, 8.0f, 8.0f };
 			m_HoveredInHandle = ctx.IsHovered(inHRect);
 			Wui::BarSurface(ctx, inHRect, m_HoveredInHandle ? theme.TextBright : theme.Info, theme.Border);
 			Wui::Tooltip(ctx, inHRect, "入切线斜率手柄 (拖拽以调节)");
 
-			// 出切线端点手柄
 			const Wui::WuiRect outHRect { outHandleScreenPos.x - 4.0f, outHandleScreenPos.y - 4.0f, 8.0f, 8.0f };
 			m_HoveredOutHandle = ctx.IsHovered(outHRect);
 			Wui::BarSurface(ctx, outHRect, m_HoveredOutHandle ? theme.TextBright : theme.Warning, theme.Border);
 			Wui::Tooltip(ctx, outHRect, "出切线斜率手柄 (拖拽以调节)");
 		}
 
-		// 绘制各关键帧控制点 (菱形 Diamond)
 		m_HoveredKeyframeIndex = -1;
 		for (size_t k = 0; k < activeCurve->KeyframeCount(); ++k)
 		{
@@ -2935,7 +2858,6 @@ void ParticleEditorPanel::NewAsset()
 			}
 		}
 
-		// 鼠标交互判定: 拖拽关键帧 / 拖拽切线手柄 / 空白双击加点 / 右键删点
 		if (inPlot && ctx.Input().MouseClicked[0])
 		{
 			bool hit = false;
@@ -3041,7 +2963,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		Wui::BarSurface(ctx, timelineRect, theme.CardBg, theme.Border);
 
 
-		// 第 1 行: 走带控制器 (Transport Bar)
 		float tx = timelineRect.X + 8.0f;
 		const float ty = timelineRect.Y + 4.0f;
 
@@ -3084,7 +3005,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		tx += 56.0f;
 
 
-		// 模拟时间数显与可交互生命周期总时长调节
 		std::string timeStr = std::to_string(m_SimTime).substr(0, 4) + "s / " + std::to_string(m_TimelineDuration).substr(0, 3) + "s";
 		Wui::Label(ctx, { tx, ty + 4.0f }, timeStr, theme.Text, 10.5f);
 		tx += 80.0f;
@@ -3112,7 +3032,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		tx += 54.0f;
 
 
-		// 倍速快捷切换按钮: 0.1, 0.25, 0.5, 1x, 2x, 4x
 		const float speeds[] = { 0.1f, 0.25f, 0.5f, 1.0f, 2.0f, 4.0f };
 		const char* speedLabels[] = { "0.1", "0.25", "0.5", "1x", "2x", "4x" };
 		for (size_t s = 0; s < 6; ++s)
@@ -3135,13 +3054,11 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		}
 
 
-		// 嵌入式曲线模式说明徽标
 		const float curveHintW = 150.0f;
 		const Wui::WuiRect curveHintRect { timelineRect.X + timelineRect.W - curveHintW - 8.0f, ty, curveHintW, 22.0f };
 		Wui::Label(ctx, { curveHintRect.X + 4.0f, curveHintRect.Y + 4.0f }, "[曲线已内嵌至属性卡片]", theme.TextMuted, 9.5f);
 
 
-		// 第 2 行: 时间轴多轨道显示 (Multi-Track Timeline)
 		float trackTopY = timelineRect.Y + 30.0f;
 		const float trackAreaH = timelineRect.H - 34.0f;
 		const Wui::WuiRect trackAreaRect { timelineRect.X + 8.0f, trackTopY, timelineRect.W - 16.0f, trackAreaH };
@@ -3157,7 +3074,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		const float normTime = std::clamp(m_SimTime / m_TimelineDuration, 0.0f, 1.0f);
 
 
-		// 轨道 0: Master System Track
 		float laneY = trackAreaRect.Y + 18.0f;
 		const float laneH = 14.0f;
 		const Wui::WuiRect masterLane { trackAreaRect.X + 4.0f, laneY, trackAreaRect.W - 8.0f, laneH };
@@ -3170,7 +3086,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 				Wui::WuiColor { theme.Accent.R, theme.Accent.G, theme.Accent.B, 0.35f }, theme.Accent);
 		}
 
-		// 轨道 1: Selected Emitter Track (发射激活期 + 粒子衰亡期多级可视化)
 		if (m_SelectedEmitterIndex < m_Asset.Emitters.size())
 		{
 			const auto& selEm = m_Asset.Emitters[m_SelectedEmitterIndex];
@@ -3182,7 +3097,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			const Wui::WuiRect emBar { emLane.X + 66.0f, emLane.Y + 1.0f, emLane.W - 68.0f, emLaneH - 2.0f };
 			Wui::BarSurface(ctx, emBar, theme.ContentBg, theme.Border);
 
-			// 发射激活期 (Spawn Window: 实色高亮条)
 			float spawnDur = (selEm.EmitterDuration > 0.0f) ? std::min(selEm.EmitterDuration, m_TimelineDuration) : m_TimelineDuration;
 			float spawnRatio = std::clamp(spawnDur / m_TimelineDuration, 0.0f, 1.0f);
 			if (spawnRatio > 0.0f)
@@ -3192,7 +3106,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 				Wui::Tooltip(ctx, spawnBarRect, "发射激活窗口: 0.0s - " + std::to_string(spawnDur).substr(0, 3) + "s (在此区间内持续生成粒子)");
 			}
 
-			// 粒子寿命衰亡期 (Decay Tail: 半透明条)
 			float tailEnd = std::min(m_TimelineDuration, spawnDur + selEm.Lifetime);
 			float tailStartRatio = spawnRatio;
 			float tailEndRatio = std::clamp(tailEnd / m_TimelineDuration, 0.0f, 1.0f);
@@ -3206,13 +3119,11 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		}
 
 
-		// 播放指针 (Playhead needle)
 		const float needleX = rulerRect.X + rulerRect.W * normTime;
 		Wui::LineSegment(ctx, { needleX, trackAreaRect.Y }, { needleX, trackAreaRect.Y + trackAreaRect.H },
 			theme.Warning, 2.0f);
 
 
-		// 时间轴 Scrubbing 交互判定 (支持跨边界平滑拖拽且不破坏 Solo / Mute)
 		if (ctx.IsHovered(trackAreaRect) && ctx.Input().MouseClicked[0])
 		{
 			m_IsScrubbing = true;
@@ -3232,24 +3143,20 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		}
 
 
-
 	}
 
 
 	// =========================================================================
-	// 模块化特征堆栈与高自由度检视器 (Point 2 - 7大工业级模块全覆盖)
 	// =========================================================================
 
 
 		// =========================================================================
-	// 项目全局自定义 Slang 模块与设计器实现 (Niagara Scratch Pad Studio)
 	// =========================================================================
 
 	std::vector<std::pair<std::string, VfxModule>> ParticleEditorPanel::GetBuiltinModuleTemplates()
 	{
 		std::vector<std::pair<std::string, VfxModule>> list;
 
-		// 范例 1: 正弦波动力学 (Sine Wave Motion)
 		{
 			VfxModule m;
 			m.Id = "mod.custom.sine_wave";
@@ -3277,7 +3184,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			list.push_back({ m.Name, m });
 		}
 
-		// 范例 2: 3D 旋转涡流场 (Vortex Swirl Field)
 		{
 			VfxModule m;
 			m.Id = "mod.custom.vortex_swirl";
@@ -3305,7 +3211,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			list.push_back({ m.Name, m });
 		}
 
-		// 范例 3: 李萨如 3D 空间轨迹 (Lissajous Motion)
 		{
 			VfxModule m;
 			m.Id = "mod.custom.lissajous";
@@ -3332,7 +3237,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			list.push_back({ m.Name, m });
 		}
 
-		// 范例 4: 圆环发射分布 (Spawn Ring Distribution)
 		{
 			VfxModule m;
 			m.Id = "mod.custom.spawn_ring";
@@ -3357,7 +3261,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			list.push_back({ m.Name, m });
 		}
 
-		// 范例 5: 3D 旋度流体湍流 (Curl Noise Turbulence)
 		{
 			VfxModule m;
 			m.Id = "mod.custom.curl_turbulence";
@@ -3379,7 +3282,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			list.push_back({ m.Name, m });
 		}
 
-		// 范例 6: 空间点引力黑洞 (Point Attractor)
 		{
 			VfxModule m;
 			m.Id = "mod.custom.attractor";
@@ -3523,7 +3425,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			doCompile();
 		}
 
-		// 三栏工业级专业布局: 左侧模块库(240px) | 中间代码编辑器(Flex) | 右侧属性参数(310px)
 		const float leftW = 240.0f;
 		const float rightW = 310.0f;
 		const float splitW = 4.0f;
@@ -3534,7 +3435,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		const Wui::WuiRect rightRect { workRect.X + leftW + splitW + centerW + splitW, workRect.Y, rightW, workRect.H };
 
 		// -------------------------------------------------------------------------
-		// 1. 左侧栏: 模块库与范例模板 (Library & Templates)
 		// -------------------------------------------------------------------------
 		Wui::BarSurface(ctx, leftRect, theme.PanelBg, theme.Border);
 		const Wui::WuiRect lHead { leftRect.X, leftRect.Y, leftRect.W, 28.0f };
@@ -3624,7 +3524,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		Wui::EndScrollArea(ctx);
 
 		// -------------------------------------------------------------------------
-		// 2. 中间核心工作区: Slang 源码专业编辑器 (The Code Editor In The Center)
 		// -------------------------------------------------------------------------
 		Wui::BarSurface(ctx, centerRect, theme.PanelBg, theme.Border);
 
@@ -3798,7 +3697,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			}
 		};
 
-		// 悬停提示
 		options.Hover = [this](std::string_view linePrefix, std::string_view word, World::LuauCompletionItem& out)
 		{
 			(void)linePrefix;
@@ -3891,7 +3789,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		}
 
 		// -------------------------------------------------------------------------
-		// 3. 右侧栏: 模块属性与动态参数检视器 (Inspector & Parameters)
 		// -------------------------------------------------------------------------
 		Wui::BarSurface(ctx, rightRect, theme.PanelBg, theme.Border);
 
@@ -4020,7 +3917,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 
 	void ParticleEditorPanel::UpdateLiveSimulationSettings()
 	{
-		// 从模块参数向发射器底层物理缓存做双向同步 (SpawnRate / MaxParticles / Lifetime)
 		for (size_t i = 0; i < m_Asset.Emitters.size(); ++i)
 		{
 			auto& em = m_Asset.Emitters[i];
@@ -4042,7 +3938,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 				em.ColorEnd = initMod->GetVec4("ColorEnd", em.ColorEnd);
 			}
 
-			// 内嵌曲线同步到推演缓存
 			if (const auto* scaleMod = em.FindModule("mod.update.scale_over_life"))
 			{
 				for (const auto& p : scaleMod->Parameters)
@@ -4077,7 +3972,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			}
 		}
 
-		// 1. 同步预览内存资产与发射器激活状态 (Solo / Mute)
 		ParticleAsset previewAsset = m_Asset;
 		for (size_t i = 0; i < previewAsset.Emitters.size(); ++i)
 		{
@@ -4085,7 +3979,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		}
 		ParticleAssetRegistry::Get().RegisterAssetFromMemory("__vfx_editor_preview__.wvfx", previewAsset);
 
-		// 2. 动态就地刷新各个活体池材质与动力学配置，绝不清空存活粒子与重置推演时间
 		for (size_t i = 0; i < m_Asset.Emitters.size() && i < m_LivePools.size(); ++i)
 		{
 			const auto& em = m_Asset.Emitters[i];
@@ -4102,7 +3995,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			pool->SetVortex(em.VortexStrength, em.VortexAxis);
 			pool->SetTurbulence(em.TurbulenceStrength, em.TurbulenceFrequency);
 
-			// 实时同步颜色与物理曲线至粒子池
 			for (const auto& mod : em.Modules)
 			{
 				if (!mod.Enabled) continue;
@@ -4157,11 +4049,9 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		Wui::BeginScrollArea(ctx, scrollAreaRect, totalContentH, m_InspectorScrollY, theme, Wui::HashId("vfx.sys.inspector.scroll"));
 		float cy = scrollAreaRect.Y - m_InspectorScrollY;
 
-		// 1. 系统基础配置
 		Wui::Label(ctx, { inspectorRect.X + 12.0f, cy + 4.0f }, "系统基础属性 (System Settings)", theme.Accent, 11.0f);
 		cy += 24.0f;
 
-		// 系统名称
 		Wui::Label(ctx, { inspectorRect.X + 12.0f, cy + 3.0f }, "系统名称:", theme.TextMuted, 10.0f);
 		const Wui::WuiRect nameBox { inspectorRect.X + 110.0f, cy, inspectorRect.W - 130.0f, 20.0f };
 		std::string sysName = m_Asset.Name;
@@ -4172,7 +4062,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		}
 		cy += 24.0f;
 
-		// 系统总周期 (Duration)
 		Wui::Label(ctx, { inspectorRect.X + 12.0f, cy + 3.0f }, "总周期时长 (秒):", theme.TextMuted, 10.0f);
 		const Wui::WuiRect durBox { inspectorRect.X + 110.0f, cy, inspectorRect.W - 130.0f, 20.0f };
 		if (Wui::DragFloat(ctx, Wui::HashId("vfx.sys.dur"), durBox, m_TimelineDuration, 0.2f, 0.1f, 3600.0f, theme))
@@ -4182,7 +4071,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		}
 		cy += 24.0f;
 
-		// 循环播放
 		Wui::Label(ctx, { inspectorRect.X + 12.0f, cy + 3.0f }, "循环播放:", theme.TextMuted, 10.0f);
 		const Wui::WuiRect loopBox { inspectorRect.X + 110.0f, cy, 20.0f, 20.0f };
 		bool loop = m_Asset.Looping;
@@ -4195,7 +4083,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		}
 		cy += 24.0f;
 
-		// 预热时间
 		Wui::Label(ctx, { inspectorRect.X + 12.0f, cy + 3.0f }, "预热时间 (秒):", theme.TextMuted, 10.0f);
 		const Wui::WuiRect warmBox { inspectorRect.X + 110.0f, cy, inspectorRect.W - 130.0f, 20.0f };
 		if (Wui::DragFloat(ctx, Wui::HashId("vfx.sys.warmup"), warmBox, m_Asset.WarmupTime, 0.1f, 0.0f, 60.0f, theme))
@@ -4204,7 +4091,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		}
 		cy += 24.0f;
 
-		// LOD 剔除距离
 		Wui::Label(ctx, { inspectorRect.X + 12.0f, cy + 3.0f }, "剔除距离 (m):", theme.TextMuted, 10.0f);
 		const Wui::WuiRect cullBox { inspectorRect.X + 110.0f, cy, inspectorRect.W - 130.0f, 20.0f };
 		if (Wui::DragFloat(ctx, Wui::HashId("vfx.sys.cull"), cullBox, m_Asset.CullDistance, 1.0f, 0.0f, 1000.0f, theme))
@@ -4213,7 +4099,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		}
 		cy += 24.0f;
 
-		// 离屏暂停
 		Wui::Label(ctx, { inspectorRect.X + 12.0f, cy + 3.0f }, "离屏暂停推演:", theme.TextMuted, 10.0f);
 		const Wui::WuiRect pauseBox { inspectorRect.X + 110.0f, cy, 20.0f, 20.0f };
 		bool pauseOff = m_Asset.PauseWhenOffscreen;
@@ -4224,7 +4109,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		}
 		cy += 30.0f;
 
-		// 2. 发射器图层概况
 		Wui::Label(ctx, { inspectorRect.X + 12.0f, cy + 4.0f }, "包含发射器图层 (" + std::to_string(m_Asset.Emitters.size()) + ")", theme.Accent, 11.0f);
 		cy += 24.0f;
 		for (size_t eIdx = 0; eIdx < m_Asset.Emitters.size(); ++eIdx)
@@ -4248,7 +4132,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		(void)host;
 		Wui::BarSurface(ctx, inspectorRect, theme.PanelBg, theme.Border);
 
-		// 检视器顶部标题栏
 		const Wui::WuiRect headRect { inspectorRect.X, inspectorRect.Y, inspectorRect.W, 28.0f };
 		Wui::BarSurface(ctx, headRect, theme.PanelHeader, theme.Border);
 		Wui::Label(ctx, { headRect.X + 8.0f, headRect.Y + 7.0f }, "Niagara 发射器堆栈 (Emitter Stack Details)", theme.Accent, 11.5f);
@@ -4265,7 +4148,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 
 		float curY = inspectorRect.Y + 32.0f;
 
-		// 锁定提示条 (若图层被加锁锁定防误触)
 		if (isLocked)
 		{
 			const Wui::WuiRect lockBanner { inspectorRect.X + 6.0f, curY, inspectorRect.W - 12.0f, 22.0f };
@@ -4274,13 +4156,11 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			curY += 26.0f;
 		}
 
-		// 检视器滚动区域
 		const float scrollAreaH = inspectorRect.H - (curY - inspectorRect.Y) - 4.0f;
 		const Wui::WuiRect scrollAreaRect { inspectorRect.X, curY, inspectorRect.W, scrollAreaH };
 
-		// 动态统计展开卡片真实高度总和 (4 阶段堆栈 + 卡片)
 		float totalCardsHeight = 90.0f;
-		totalCardsHeight += 4 * 38.0f; // 4 个阶段标头及边距
+		totalCardsHeight += 4 * 38.0f;
 		if (m_AddModuleStageTarget >= 0)
 		{
 			totalCardsHeight += 280.0f;
@@ -4295,12 +4175,10 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		float cy = scrollAreaRect.Y - m_InspectorScrollY;
 
 		// -------------------------------------------------------------
-		// 1. 发射器概览与生命周期 (Emitter Summary & Lifecycle)
 		// -------------------------------------------------------------
 		Wui::Label(ctx, { inspectorRect.X + 12.0f, cy + 4.0f }, "发射器概览 (Emitter Summary)", theme.Accent, 11.0f);
 		cy += 22.0f;
 
-		// 发射激活状态
 		const Wui::WuiRect activeToggleRect { inspectorRect.X + 12.0f, cy, 70.0f, 20.0f };
 		if (Wui::Checkbox(ctx, Wui::HashId("vfx.em.enabled"), activeToggleRect, "激活", em.Enabled, theme))
 		{
@@ -4308,7 +4186,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			UpdateLiveSimulationSettings();
 		}
 
-		// 发射激活持续时间 (0.0s 表示跟随系统总时长)
 		Wui::Label(ctx, { inspectorRect.X + 88.0f, cy + 3.0f }, "发射时长:", theme.TextMuted, 10.0f);
 		const Wui::WuiRect durRect { inspectorRect.X + 145.0f, cy, inspectorRect.W - 165.0f, 20.0f };
 		Wui::Tooltip(ctx, durRect, "发射器在周期内的发射激活时间 (0.0s 表示跟随系统全局周期持续发射)");
@@ -4319,13 +4196,11 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		}
 		cy += 24.0f;
 
-		// 紧凑徽标信息条 (Summary Chip)
 		std::string capInfo = "容量: " + std::to_string(em.MaxParticles) + " | 速率: " + std::to_string(static_cast<int>(em.EmissionRate)) + "/s | 寿命: " + std::to_string(em.Lifetime).substr(0, 3) + "s | 模块数: " + std::to_string(em.Modules.size());
 		Wui::Label(ctx, { inspectorRect.X + 12.0f, cy + 2.0f }, capInfo, theme.TextMuted, 9.5f);
 		cy += 24.0f;
 
 		// -------------------------------------------------------------
-		// 2. Niagara 4 阶段模块堆栈 (4-Stage Modular Emitter Stack)
 		// -------------------------------------------------------------
 		struct StageSectionDef {
 			VfxModuleStage Stage;
@@ -4349,11 +4224,9 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			const Wui::WuiRect stageHeadRect { inspectorRect.X + 8.0f, cy, inspectorRect.W - 16.0f, 26.0f };
 			Wui::BarSurface(ctx, stageHeadRect, theme.PanelHeader, sd.Color);
 
-			// 阶段彩色徽标 + 阶段名称
 			Wui::Label(ctx, { stageHeadRect.X + 8.0f, stageHeadRect.Y + 5.0f }, sd.Tag, sd.Color, 10.5f);
 			Wui::Label(ctx, { stageHeadRect.X + 128.0f, stageHeadRect.Y + 5.0f }, sd.Title, theme.Text, 10.0f);
 
-			// 阶段添加模块按钮 [+]
 			const Wui::WuiRect addBtn { stageHeadRect.X + stageHeadRect.W - 68.0f, stageHeadRect.Y + 3.0f, 62.0f, 20.0f };
 			Wui::Tooltip(ctx, addBtn, "为此阶段添加专属 Slang 动力学或渲染模块");
 			if (Wui::Button(ctx, Wui::HashId(("vfx.stg.add_" + std::to_string(s)).c_str()), addBtn, "+ 添加", theme))
@@ -4363,7 +4236,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			}
 			cy += 30.0f;
 
-			// 阶段专属添加模块菜单
 			if (m_AddModuleStageTarget == static_cast<int>(s))
 			{
 				float menuH = 70.0f;
@@ -4433,7 +4305,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 				cy += menuH + 8.0f;
 			}
 
-			// 渲染该阶段下的所有模块卡片
 			size_t modCountInStage = 0;
 			for (size_t mIdx = 0; mIdx < em.Modules.size(); ++mIdx)
 			{
@@ -4456,14 +4327,12 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		cy += 20.0f;
 		Wui::EndScrollArea(ctx);
 
-		// 独立滚动条
 		const float scrollbarW = 6.0f;
 		const Wui::WuiRect scrollbarRect { inspectorRect.X + inspectorRect.W - scrollbarW - 2.0f, curY, scrollbarW, scrollAreaH };
 		Wui::ScrollBar(ctx, Wui::HashId("vfx.insp.scrollbar"), scrollbarRect, totalCardsHeight, scrollAreaH, m_InspectorScrollY, theme, false);
 	}
 
 	// =========================================================================
-	// 纯 Slang 模块化着色器堆栈与热重载实现 (Slang Modular Pipeline)
 	// =========================================================================
 
 	void ParticleEditorPanel::AddModuleToSelectedEmitter(const VfxModule& module)
@@ -4578,7 +4447,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		const bool isThisCurveActive = (m_InlineCurveModIdx == static_cast<int>(modIdx) && m_InlineCurveParamIdx == fullParamId);
 		const bool hasSelKf = (isThisCurveActive && m_InlineCurveKfIdx >= 0 && m_InlineCurveKfIdx < static_cast<int>(curve.KeyframeCount()));
 
-		// 极简单行顶栏
 		const float rowH = 18.0f;
 		float curToolbarY = areaRect.Y + 2.0f;
 		float hx = areaRect.X + 4.0f;
@@ -4652,7 +4520,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			Wui::Label(ctx, { hx, curToolbarY + 3.0f }, kfReadout, theme.Accent, 9.0f);
 		}
 
-		// 右侧 [+] [-]
 		float rx = areaRect.X + areaRect.W - 48.0f;
 		const Wui::WuiRect addKfBtn { rx, curToolbarY, 20.0f, 18.0f };
 		Wui::Tooltip(ctx, addKfBtn, "添加关键帧 (双击画布空白处也可加点)");
@@ -4691,7 +4558,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			}
 		}
 
-		// 画布区
 		const float plotY = curToolbarY + rowH + 2.0f;
 		const float plotH = areaRect.H - (plotY - areaRect.Y) - 3.0f;
 		const Wui::WuiRect plotRect { areaRect.X + 20.0f, plotY, areaRect.W - 26.0f, plotH };
@@ -4915,12 +4781,10 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		const bool isThisCurveActive = (m_InlineCurveModIdx == static_cast<int>(modIdx) && m_InlineCurveParamIdx == fullParamId);
 		const bool hasSelKf = (isThisCurveActive && m_InlineCurveKfIdx >= 0 && m_InlineCurveKfIdx < static_cast<int>(curCurve.KeyframeCount()));
 
-		// 极简单行顶栏
 		const float rowH = 18.0f;
 		float curToolbarY = areaRect.Y + 2.0f;
 		float hx = areaRect.X + 4.0f;
 
-		// 通道 Chips: [X] [Y] [Z] 或 [R] [G] [B] [A] + [全]
 		for (int c = 0; c < curveCount; ++c)
 		{
 			const float btnW = 24.0f;
@@ -4947,7 +4811,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			hx += btnW + 2.0f;
 		}
 
-		// [全]
 		const float allBtnW = 24.0f;
 		const Wui::WuiRect allBtn { hx, curToolbarY, allBtnW, 18.0f };
 		if (activeChannel == -1)
@@ -4962,7 +4825,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		}
 		hx += allBtnW + 8.0f;
 
-		// 极简切线模式: [平] [滑] [线] [断]
 		const struct TangentModeBtn {
 			TangentMode mode;
 			const char* label;
@@ -5032,7 +4894,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			Wui::Label(ctx, { hx, curToolbarY + 3.0f }, kfReadout, channelColors[curTarget], 9.0f);
 		}
 
-		// 右侧 [+] [-]
 		float rx = areaRect.X + areaRect.W - 48.0f;
 		const Wui::WuiRect addKfBtn { rx, curToolbarY, 20.0f, 18.0f };
 		Wui::Tooltip(ctx, addKfBtn, "在当前通道添加关键帧 (双击画布空白处也可加点)");
@@ -5071,7 +4932,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			}
 		}
 
-		// 画布区
 		const float plotY = curToolbarY + rowH + 2.0f;
 		const float plotH = areaRect.H - (plotY - areaRect.Y) - 3.0f;
 		const Wui::WuiRect plotRect { areaRect.X + 20.0f, plotY, areaRect.W - 26.0f, plotH };
@@ -5290,7 +5150,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		{
 			if (mod.Id == "mod.render.sprite")
 			{
-				// 6 行专属控件: 材质, 贴图, 混合模式, 面片朝向, 自发光倍率, SubUV X/Y
 				cardH += 6 * 24.0f + 6.0f; // 150.0f
 			}
 			else
@@ -5362,11 +5221,9 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		const std::string modKey = mod.Id + "_" + std::to_string(modIdx);
 		const bool isSourceExpanded = m_ModuleSourceExpanded[modKey];
 
-		// 1. 头部标题行
 		float hx = cardRect.X + 6.0f;
 		const float hy = cardRect.Y + 3.0f;
 
-		// 启用复选框
 		const Wui::WuiRect enCheck { hx, hy + 2.0f, 16.0f, 16.0f };
 		if (Wui::Checkbox(ctx, Wui::HashId((std::string("vfx.mod.en_") + std::to_string(modIdx)).c_str()), enCheck, "", mod.Enabled, theme))
 		{
@@ -5376,7 +5233,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		}
 		hx += 20.0f;
 
-		// 阶段徽章 (Emitter:深蓝, Spawn:青色, Update:橙色, Render:紫色)
 		Wui::WuiColor badgeCol { 0.9f, 0.55f, 0.2f, 1.0f };
 		const char* badgeText = "[Update]";
 		if (mod.Stage == VfxModuleStage::Emitter)
@@ -5397,15 +5253,12 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		Wui::Label(ctx, { hx, hy + 3.0f }, badgeText, badgeCol, 9.5f);
 		hx += 52.0f;
 
-		// 模块名称行与悬浮提示
 		const Wui::WuiRect modTitleRect { hx, hy, cardRect.W - 190.0f, 22.0f };
 		Wui::Tooltip(ctx, modTitleRect, mod.Description.empty() ? mod.Name : mod.Description);
 		Wui::Label(ctx, { hx, hy + 3.0f }, mod.Name, mod.Enabled ? theme.Text : theme.TextMuted, 10.5f);
 
-		// 右侧操作工具栏 (上移, 下移, 源码, 删除)
 		float rx = cardRect.X + cardRect.W - 22.0f;
 
-		// 删除按钮
 		const Wui::WuiRect delBtn { rx, hy, 18.0f, 20.0f };
 		Wui::Tooltip(ctx, delBtn, "从堆栈中移除此模块");
 		if (Wui::Button(ctx, Wui::HashId((std::string("vfx.mod.del_") + std::to_string(modIdx)).c_str()), delBtn, "X", theme))
@@ -5415,7 +5268,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		}
 		rx -= 22.0f;
 
-		// 源码展开按钮
 		const Wui::WuiRect srcBtn { rx - 20.0f, hy, 38.0f, 20.0f };
 		Wui::Tooltip(ctx, srcBtn, isSourceExpanded ? "折叠此模块的 Slang 计算源码" : "就地展开编辑此模块的 Slang 计算源码");
 		if (Wui::Button(ctx, Wui::HashId((std::string("vfx.mod.src_") + std::to_string(modIdx)).c_str()), srcBtn, isSourceExpanded ? "收起" : "源码", theme))
@@ -5424,7 +5276,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		}
 		rx -= 44.0f;
 
-		// 【需求 1: 下移按钮使用标准符号 ↓】
 		const Wui::WuiRect dnBtn { rx, hy, 20.0f, 20.0f };
 		Wui::Tooltip(ctx, dnBtn, "下移执行顺序 (在当前阶段向后执行)");
 		if (Wui::Button(ctx, Wui::HashId((std::string("vfx.mod.dn_") + std::to_string(modIdx)).c_str()), dnBtn, "↓", theme))
@@ -5434,7 +5285,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		}
 		rx -= 22.0f;
 
-		// 【需求 1: 上移按钮使用标准符号 ↑】
 		const Wui::WuiRect upBtn { rx, hy, 20.0f, 20.0f };
 		Wui::Tooltip(ctx, upBtn, "上移执行顺序 (在当前阶段优先执行)");
 		if (Wui::Button(ctx, Wui::HashId((std::string("vfx.mod.up_") + std::to_string(modIdx)).c_str()), upBtn, "↑", theme))
@@ -5447,7 +5297,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 
 		// =============================================================
 		// Industry standard VFX particle system architecture:
-		// 贴图与材质完全采用下拉框 (Combo) 选取，配有 [◎] 快速定位与 [X] 清除按钮
 		// =============================================================
 		if (mod.Id == "mod.render.sprite" && mod.Enabled && m_SelectedEmitterIndex < m_Asset.Emitters.size())
 		{
@@ -5458,7 +5307,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			const float clrBtnW = 18.0f;
 			const float comboW = ctrlW - locBtnW - clrBtnW - 8.0f;
 
-			// 1. 材质下拉选择器 (Material Dropdown Combo)
 			Wui::Label(ctx, { cardRect.X + 10.0f, fieldY + 3.0f }, "粒子材质 (Material):", theme.TextMuted, 10.0f);
 			const Wui::WuiRect matComboRect { cardRect.X + 110.0f, fieldY, comboW, 20.0f };
 
@@ -5524,7 +5372,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 				}
 			}
 
-			// 材质快速定位按钮 [◎]
 			const Wui::WuiRect locMatBtn { matComboRect.X + matComboRect.W + 4.0f, fieldY, locBtnW, 20.0f };
 			Wui::Tooltip(ctx, locMatBtn, em.Material.MaterialPath.empty() ? "暂无关联材质可定位" : ("在内容浏览器中快速定位此材质: " + em.Material.MaterialPath));
 			if (Wui::Button(ctx, Wui::HashId((std::string("vfx.rend.loc_mat_") + std::to_string(modIdx)).c_str()), locMatBtn, "◎", theme))
@@ -5535,7 +5382,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 				}
 			}
 
-			// 材质清空按钮 [X]
 			const Wui::WuiRect clrMatBtn { locMatBtn.X + locBtnW + 4.0f, fieldY, clrBtnW, 20.0f };
 			Wui::Tooltip(ctx, clrMatBtn, "清空材质 (恢复默认通用管线)");
 			if (!isLocked && Wui::Button(ctx, Wui::HashId((std::string("vfx.rend.clr_mat_") + std::to_string(modIdx)).c_str()), clrMatBtn, "X", theme))
@@ -5547,7 +5393,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			}
 			fieldY += 24.0f;
 
-			// 2. 贴图下拉选择器 (Texture Dropdown Combo)
 			Wui::Label(ctx, { cardRect.X + 10.0f, fieldY + 3.0f }, "粒子贴图 (Texture):", theme.TextMuted, 10.0f);
 			const Wui::WuiRect texComboRect { cardRect.X + 110.0f, fieldY, comboW, 20.0f };
 
@@ -5641,7 +5486,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 				}
 			}
 
-			// 贴图快速定位按钮 [◎]
 			const Wui::WuiRect locTexBtn { texComboRect.X + texComboRect.W + 4.0f, fieldY, locBtnW, 20.0f };
 			Wui::Tooltip(ctx, locTexBtn, em.Material.TexturePath.empty() ? "暂无关联贴图可定位" : ("在内容浏览器中快速定位此贴图: " + em.Material.TexturePath));
 			if (Wui::Button(ctx, Wui::HashId((std::string("vfx.rend.loc_tex_") + std::to_string(modIdx)).c_str()), locTexBtn, "◎", theme))
@@ -5652,7 +5496,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 				}
 			}
 
-			// 贴图清空按钮 [X]
 			const Wui::WuiRect clrTexBtn { locTexBtn.X + locBtnW + 4.0f, fieldY, clrBtnW, 20.0f };
 			Wui::Tooltip(ctx, clrTexBtn, "清除贴图 (恢复默认白图)");
 			if (!isLocked && Wui::Button(ctx, Wui::HashId((std::string("vfx.rend.clr_tex_") + std::to_string(modIdx)).c_str()), clrTexBtn, "X", theme))
@@ -5664,7 +5507,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			}
 			fieldY += 24.0f;
 
-			// 4. 混合模式 (Blend Mode)
 			Wui::Label(ctx, { cardRect.X + 10.0f, fieldY + 3.0f }, "混合模式 (Blend):", theme.TextMuted, 10.0f);
 			static const std::vector<std::string> s_RendBlendOpts = {
 				"半透 (AlphaBlend)",
@@ -5689,7 +5531,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			}
 			fieldY += 24.0f;
 
-			// 5. 面片朝向 (Facing Mode)
 			Wui::Label(ctx, { cardRect.X + 10.0f, fieldY + 3.0f }, "面片朝向 (Facing):", theme.TextMuted, 10.0f);
 			static const std::vector<std::string> s_RendFacingOpts = {
 				"相机对齐 (Billboard)",
@@ -5715,7 +5556,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			}
 			fieldY += 24.0f;
 
-			// 6. HDR 自发光倍率 (Emissive Boost)
 			Wui::Label(ctx, { cardRect.X + 10.0f, fieldY + 3.0f }, "自发光倍率 (HDR):", theme.TextMuted, 10.0f);
 			const Wui::WuiRect emissiveRect { cardRect.X + 110.0f, fieldY, comboW, 20.0f };
 			Wui::Tooltip(ctx, emissiveRect, "HDR 自发光倍率 (促发 Bloom 辉光泛光)");
@@ -5727,7 +5567,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			}
 			fieldY += 24.0f;
 
-			// 7. SubUV 序列切片 (SubUV Flipbook Grid)
 			Wui::Label(ctx, { cardRect.X + 10.0f, fieldY + 3.0f }, "SubUV 序列切片:", theme.TextMuted, 10.0f);
 			const float subUvHalfW = (comboW - 6.0f) * 0.5f;
 			float fTilesX = static_cast<float>(em.Material.SubUVTilesX);
@@ -5750,7 +5589,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			}
 			fieldY += 24.0f;
 		}
-		// 2. 参数调节列表 (带悬浮提示、通用调色板与下拉枚举，排除 SpriteRenderer 避免重复渲染)
 		else if (mod.Enabled)
 		{
 			for (size_t pIdx = 0; pIdx < mod.Parameters.size(); ++pIdx)
@@ -5758,7 +5596,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 				auto& param = mod.Parameters[pIdx];
 				const float rowH = 24.0f;
 
-				// 【树状折叠/展开指示符与变量名称 (整体/拆解放到变量名左侧，对齐 UE Niagara 树状层级)】
 				bool isMultiComponent = (param.Type == VfxParamType::Vec3) || (param.Type == VfxParamType::Vec4 && param.Name.find("Color") != std::string::npos);
 				if (isMultiComponent)
 				{
@@ -5794,7 +5631,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 					Wui::Label(ctx, { cardRect.X + 28.0f, fieldY + 3.0f }, param.Name + ":", theme.TextMuted, 10.0f);
 				}
 
-				// 暴露开关符号按钮 [●] 与 [○]
 				const Wui::WuiRect expBtn { cardRect.X + cardRect.W - 28.0f, fieldY, 22.0f, 20.0f };
 				Wui::Tooltip(ctx, expBtn, param.IsExposed ? "已暴露为系统外部公开参数 (可在外部 Inspector / 脚本驱动)" : "点击将此参数暴露给系统 (公开展现并在外部 Inspector 中可调)");
 				const char* expLabel = param.IsExposed ? "●" : "○";
@@ -5815,7 +5651,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 					SyncSlangShaderFromModules();
 				}
 
-				// 参数输入控件区域
 				const float valW = cardRect.W - 150.0f;
 				const Wui::WuiRect valRect { cardRect.X + 110.0f, fieldY, valW, 20.0f };
 
@@ -5930,7 +5765,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 					}
 					else
 					{
-						// 树状拆解展开: 4 个通道数值 (R / G / B / A)
 						fieldY += 24.0f;
 						static const char* s_ColorTreeLabels[4] = { "  ├─ R 红:", "  ├─ G 绿:", "  ├─ B 蓝:", "  └─ A 透:" };
 						static const char* s_ColorIds[4] = { "r", "g", "b", "a" };
@@ -6158,7 +5992,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 					}
 					else
 					{
-						// 树状拆解展开: 3 个轴向数值 (X / Y / Z)
 						fieldY += 24.0f;
 						static const char* s_AxisTreeLabels[3] = { "  ├─ X 轴:", "  ├─ Y 轴:", "  └─ Z 轴:" };
 						static const char* s_AxisIds[3] = { "x", "y", "z" };
@@ -6231,7 +6064,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			}
 		}
 
-		// 3. 就地展开的 Slang 源码编辑器
 		if (isSourceExpanded)
 		{
 			const Wui::WuiRect srcBox { cardRect.X + 8.0f, fieldY, cardRect.W - 16.0f, 120.0f };
@@ -6265,7 +6097,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		Wui::Label(ctx, { cx, toolbar.Y + 10.0f }, "统一 Slang 计算着色器 (Unified Slang Compute Shader)", theme.Accent, 11.5f);
 		cx += 360.0f;
 
-		// 编译并即时热重载按钮
 		const Wui::WuiRect applyBtn { cx, toolbar.Y + 6.0f, 160.0f, 24.0f };
 		Wui::Tooltip(ctx, applyBtn, "即时编译 Slang 源码并在 GPU 视口与实体上热重载生效 (Ctrl+Enter)");
 		if (Wui::Button(ctx, Wui::HashId("vfx.slang.apply"), applyBtn, "[运行] 编译并热重载 (Ctrl+Enter)", theme))
@@ -6274,7 +6105,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		}
 		cx += 166.0f;
 
-		// 从模块重新生成
 		const Wui::WuiRect syncBtn { cx, toolbar.Y + 6.0f, 120.0f, 24.0f };
 		Wui::Tooltip(ctx, syncBtn, "丢弃手写覆盖，从当前模块堆栈重新生成统一着色器");
 		if (Wui::Button(ctx, Wui::HashId("vfx.slang.sync"), syncBtn, "[循环] 从模块堆栈生成", theme))
@@ -6283,7 +6113,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		}
 		cx += 128.0f;
 
-		// 编译状态与诊断显示
 		if (!m_SlangCompileError.empty())
 		{
 			Wui::Label(ctx, { cx, toolbar.Y + 10.0f }, "[编译错误] " + m_SlangCompileError.substr(0, 60), theme.Danger, 10.0f);
@@ -6293,7 +6122,6 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			Wui::Label(ctx, { cx, toolbar.Y + 10.0f }, "[就绪] Slang 模块化计算着色器已热重载生效 (SPIR-V 1.3)", theme.Success, 10.0f);
 		}
 
-		// 源码文本查看编辑框
 		const Wui::WuiRect codeBox { rect.X, rect.Y + 40.0f, rect.W, rect.H - 40.0f };
 		Wui::BarSurface(ctx, codeBox, theme.ContentBg, theme.Border);
 

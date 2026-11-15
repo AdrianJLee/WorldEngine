@@ -1,5 +1,3 @@
-// P2a W10-1(D3):最小 C++ IBehavior 示例 —— 固定步长下让实体沿 Y 轴上下浮动。
-// 这份文件同时是"行为接口怎么用"的活文档:C++ 与 Luau 行为实现同一组生命周期(P2a §3.5)。
 #include "World/Core/WorldContext.h"
 #include "World/Gameplay/Framework/Behavior.h"
 #include "World/Scene/Components.h"
@@ -20,7 +18,6 @@ namespace
 	}
 #define CHECK(expression) Check(static_cast<bool>(expression), #expression, __LINE__)
 
-	// 示例行为:固定步长(权威模拟)里按正弦上下浮动,幅度 0.5、频率 2 rad/s。
 	class FloatExampleBehavior final : public World::Gameplay::IBehavior
 	{
 	public:
@@ -29,7 +26,6 @@ namespace
 
 		const World::Gameplay::BehaviorDesc& GetDesc() const override
 		{
-			// StableId 用于存档/热重载定位:不要用 C++ 类型名,便于重命名与迁移。
 			static const World::Gameplay::BehaviorDesc desc {
 				"game", "example.float", 1
 			};
@@ -92,17 +88,14 @@ int main()
 		CHECK(behavior.CreateCount == 1);
 		CHECK(std::fabs(registry.get<TransformComponent>(handle).Location.y) < 1e-6f);
 
-		// 固定步长推进:60 Hz 下走满 1 秒(60 步)。
 		const Timestep step(1.0 / 60.0);
 		for (int i = 0; i < 60; ++i)
 			behavior.OnFixedUpdate(entity, step);
 
 		CHECK(std::fabs(behavior.Time() - 1.0f) < 1e-5f);
-		// 确定性:同一组输入步数 → 同一结果(sin(2.0) * 0.5)。
 		CHECK(std::fabs(registry.get<TransformComponent>(handle).Location.y
 			- std::sin(FloatExampleBehavior::AngularSpeed * 1.0f) * FloatExampleBehavior::Amplitude) < 1e-5f);
 
-		// 量级检查:中途确实离开过原点(不是"看起来在动但没动")。
 		behavior.OnCreate(entity);
 		float peak = 0.0f;
 		for (int i = 0; i < 30; ++i)

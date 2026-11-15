@@ -82,7 +82,6 @@ namespace World::Gameplay
 					return glm::vec3(0.0f);
 				if (length > UpperThreshold)
 					return glm::normalize(result) * UpperThreshold;
-				// 重映射防止死区边缘阶跃
 				const float mapped = (length - LowerThreshold) / (UpperThreshold - LowerThreshold);
 				return glm::normalize(result) * mapped;
 			}

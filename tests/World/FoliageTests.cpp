@@ -47,7 +47,6 @@ static void TestFoliagePaintingWithoutTerrain()
 	assert(foliage.GetTotalInstanceCount() == count);
 	assert(!foliage.GetChunks().empty());
 
-	// 验证所有生成的实例位置落在半径范围内
 	for (const auto& chunk : foliage.GetChunks())
 	{
 		for (const auto& inst : chunk.Instances)
@@ -65,7 +64,6 @@ static void TestFoliagePaintingWithoutTerrain()
 static void TestFoliagePaintingWithTerrainAndFilters()
 {
 	TerrainData terrain(64, 64, 2.0f, 1.0f);
-	// 制造一个斜坡：Z 从 0 到 63，高度从 0 到 100
 	for (uint32_t z = 0; z < 64; ++z)
 	{
 		for (uint32_t x = 0; x < 64; ++x)
@@ -73,12 +71,11 @@ static void TestFoliagePaintingWithTerrainAndFilters()
 			terrain.SetHeight(x, z, static_cast<float>(z) * 1.5f);
 		}
 	}
-	// 在 (32, 32) 挖一个地洞
 	terrain.PaintHole(32.0f * 2.0f, 32.0f * 2.0f, 5.0f, true);
 
 	FoliageData foliage;
 	FoliageType grass = foliage.GetType(0);
-	grass.SlopeLimit = glm::vec2(0.0f, 60.0f); // 允许斜坡
+	grass.SlopeLimit = glm::vec2(0.0f, 60.0f);
 	grass.AlignToNormal = true;
 	foliage.GetType(0) = grass;
 
@@ -91,11 +88,9 @@ static void TestFoliagePaintingWithTerrainAndFilters()
 		for (const auto& inst : chunk.Instances)
 		{
 			glm::vec3 pos(inst.Transform[3]);
-			// 必须贴合地形高度
 			float expectedHeight = terrain.SampleHeight(pos.x, pos.z);
 			assert(std::abs(pos.y - expectedHeight) < 0.1f);
 
-			// 不能生成在地洞中
 			uint32_t gx = static_cast<uint32_t>(pos.x / terrain.GetCellSize());
 			uint32_t gz = static_cast<uint32_t>(pos.z / terrain.GetCellSize());
 			assert(!terrain.IsHole(gx, gz));
@@ -112,12 +107,10 @@ static void TestFoliageErasing()
 	uint32_t spawned = foliage.PaintFoliage(center, 15.0f, 5.0f, 0, nullptr);
 	assert(spawned > 0);
 
-	// 在圆心擦除 10m
 	uint32_t erased = foliage.EraseFoliage(center, 10.0f, 0);
 	assert(erased > 0);
 	assert(foliage.GetTotalInstanceCount() == spawned - erased);
 
-	// 确认圆心 10m 内再无实例
 	for (const auto& chunk : foliage.GetChunks())
 	{
 		for (const auto& inst : chunk.Instances)
@@ -134,9 +127,8 @@ static void TestFoliageErasing()
 static void TestFoliageCullingAndCollection()
 {
 	FoliageData foliage;
-	// 在不同位置散布
-	foliage.PaintFoliage(glm::vec3(0.0f, 0.0f, 0.0f), 10.0f, 2.0f, 0, nullptr);   // 近处
-	foliage.PaintFoliage(glm::vec3(0.0f, 0.0f, 300.0f), 10.0f, 2.0f, 0, nullptr); // 超远 (300m)
+	foliage.PaintFoliage(glm::vec3(0.0f, 0.0f, 0.0f), 10.0f, 2.0f, 0, nullptr);
+	foliage.PaintFoliage(glm::vec3(0.0f, 0.0f, 300.0f), 10.0f, 2.0f, 0, nullptr);
 
 	std::vector<FoliageInstanceData> visible;
 	glm::vec3 cameraPos(0.0f, 0.0f, 0.0f);
@@ -199,19 +191,15 @@ static void TestFoliageMultiSpeciesPainting()
 	const float radius = 20.0f;
 	const float density = 4.0f;
 
-	// 空物种列表返回 0
 	assert(foliage.PaintFoliageMulti(center, radius, density, {}) == 0);
 
-	// 未激活物种列表返回 0
 	assert(foliage.PaintFoliageMulti(center, radius, density, { 2 }) == 0);
 
-	// 单物种
 	uint32_t spawnedSingle = foliage.PaintFoliageMulti(center, radius, density, { 0 });
 	assert(spawnedSingle > 0);
 	assert(foliage.GetInstanceCountByType(0) == spawnedSingle);
 	assert(foliage.GetInstanceCountByType(1) == 0);
 
-	// 多物种混刷
 	foliage.Clear();
 	uint32_t spawnedMulti = foliage.PaintFoliageMulti(center, radius, density, { 0, 1 });
 	assert(spawnedMulti > 0);
@@ -221,7 +209,6 @@ static void TestFoliageMultiSpeciesPainting()
 	assert(c1 > 0);
 	assert(c0 + c1 == foliage.GetTotalInstanceCount());
 
-	// 混入非激活物种不产生其实例
 	foliage.Clear();
 	uint32_t spawnedWithInactive = foliage.PaintFoliageMulti(center, radius, density, { 0, 1, 2 });
 	assert(spawnedWithInactive > 0);
@@ -233,7 +220,6 @@ static void TestFoliageMultiSpeciesPainting()
 static void TestFoliageLayerMaskFiltering()
 {
 	TerrainData terrain(32, 32, 2.0f, 1.0f);
-	// 左半边 Grass (Layer 0), 右半边 Rock (Layer 2)
 	for (uint32_t z = 0; z < 32; ++z)
 	{
 		for (uint32_t x = 0; x < 32; ++x)
@@ -263,7 +249,6 @@ static void TestFoliageLayerMaskFiltering()
 	const glm::vec3 center(32.0f, 0.0f, 32.0f);
 	const float radius = 30.0f;
 
-	// 草地物种只应生成在 Layer 0 (Grass)
 	uint32_t grassSpawned = foliage.PaintFoliage(center, radius, 2.0f, 0, &terrain);
 	assert(grassSpawned > 0);
 	for (const auto& chunk : foliage.GetChunks())
@@ -281,7 +266,6 @@ static void TestFoliageLayerMaskFiltering()
 		}
 	}
 
-	// 岩石地物种只应生成在 Layer 2 (Rock)
 	uint32_t rockSpawned = foliage.PaintFoliage(center, radius, 2.0f, rockIdx, &terrain);
 	assert(rockSpawned > 0);
 	for (const auto& chunk : foliage.GetChunks())
@@ -299,7 +283,6 @@ static void TestFoliageLayerMaskFiltering()
 		}
 	}
 
-	// 沙地物种因地形无沙地权重，生成实例数为 0
 	uint32_t sandSpawned = foliage.PaintFoliage(center, radius, 2.0f, sandIdx, &terrain);
 	assert(sandSpawned == 0);
 
@@ -313,7 +296,6 @@ static void TestFoliageRealignToTerrain()
 	foliage.PaintFoliage(glm::vec3(32.0f, 0.0f, 32.0f), 20.0f, 2.0f, 0, &terrain);
 	assert(foliage.GetTotalInstanceCount() > 0);
 
-	// 修改地貌高程
 	for (uint32_t z = 0; z < 32; ++z)
 	{
 		for (uint32_t x = 0; x < 32; ++x)
@@ -322,7 +304,6 @@ static void TestFoliageRealignToTerrain()
 		}
 	}
 
-	// 执行重新贴地
 	foliage.RealignToTerrain(&terrain);
 
 	for (const auto& chunk : foliage.GetChunks())
@@ -371,7 +352,6 @@ static void TestFoliageGetInstanceCountByType()
 
 static void TestFoliageSerializationVersionCompatibility()
 {
-	// 验证 v1 格式向前兼容
 	const std::string v1Path = "tests_foliage_v1_compat.wfoliage";
 	{
 		std::ofstream out(v1Path, std::ios::binary);
@@ -419,7 +399,6 @@ static void TestFoliageSerializationVersionCompatibility()
 	assert(v1Loaded.GetType(0).LayerMask == 0xFFFFFFFF);
 	std::filesystem::remove(v1Path);
 
-	// 验证 v2 新字段往返保存加载
 	const std::string v2Path = "tests_foliage_v2_roundtrip.wfoliage";
 	FoliageData v2Orig;
 	v2Orig.GetType(0).PaintingActive = false;

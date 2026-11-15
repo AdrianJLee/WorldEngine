@@ -15,9 +15,8 @@ namespace World
 {
 	namespace
 	{
-		// ================= 版式度量(整个面板共用一套,不做"每块各自试数字") =================
-		constexpr float kRowH = 24.0f;        // 数据行高
-		constexpr float kCtrlH = 20.0f;       // 行内控件**统一**高度(胶囊与按钮同高 ⇒ 不会再错位)
+		constexpr float kRowH = 24.0f;
+		constexpr float kCtrlH = 20.0f;
 		constexpr float kGap = 4.0f;
 		constexpr float kSectionGap = 14.0f;
 		constexpr float kPad = 10.0f;
@@ -25,21 +24,15 @@ namespace World
 		constexpr float kToolbarH = 32.0f;
 		constexpr float kFooterH = 24.0f;
 		constexpr float kHeadH = 20.0f;
-		// **同级**之间的间隙:必须大于级内行距(kGap),同级与跨级才分得开(见 LevelStyle)。
 		constexpr float kMappingSiblingGap = 7.0f;
 		constexpr float kCaptionH = 15.0f;
 		constexpr float kCardH = 26.0f;
 		constexpr float kEmptyH = 52.0f;
 		constexpr float kMinSectionW = 80.0f;
 
-		// 行内控件的垂直中心:所有控件都按"行中心"摆 —— 错位从数学上就不可能发生。
 		float RowCtrlY(float rowY) { return rowY + (kRowH - kCtrlH) * 0.5f; }
-		// 窄列降级时的第 n 行(0 起)。
 		float LineY(float rowY, int line) { return rowY + static_cast<float>(line) * (kRowH + kGap); }
 
-		// 按钮宽度**按实测文字算**:ButtonEx 用 15px 字体、左右各 8px 内边距。
-		// (教训 2026-10-09:按经验拍宽度时 "+Mouse" 需要 ~66px 只给了 58、"Del" 需要 ~40 只给了 26,
-		//  文字溢出边框 —— 用户看到的"删除按钮错位"就是这么来的。宽度跟着文字走,换语言也不会崩。)
 		float ButtonW(const Wui::WuiContext& ctx, const std::string& label)
 		{
 			return ctx.MeasureTextWidth(label, 15.0f) + 18.0f;
@@ -47,7 +40,6 @@ namespace World
 
 		std::string Tr(const char* key, const char* fallback) { return Wui::Tr(key, fallback); }
 
-		// 状态行:文案走本地化,**名字原样拼在后面**(名字是用户数据,不翻译)。
 		std::string WithName(const std::string& text, const std::string& name)
 		{
 			return name.empty() ? text : (text + " '" + name + "'");
@@ -141,9 +133,6 @@ namespace World
 			return Gameplay::InputGlyphs::GetGlyphText(binding.Device, binding.Code);
 		}
 
-		// ---------------- 三段布局:左 Actions / 中 Axes / 右 Contexts ----------------
-		// 每段**自带**"标题 + 添加框 + 自己的滚动区":滚轮只影响鼠标所在的那一段,
-		// 添加框永远停在段顶。窗口不够宽时依次降级 3 列 → 2 列 → 1 列(每段仍然自带滚动区)。
 		struct SectionLayouts
 		{
 			Wui::WuiRect Actions;
@@ -151,9 +140,6 @@ namespace World
 			Wui::WuiRect Contexts;
 		};
 
-		// 一列(窄窗)时**按内容多少**分配高度:7 条动作与 1 条轴各占 1/3 是浪费 ——
-		// 动作被切得只剩两行,轴那一格却空着。先按内容比例分,再把不足最小高度的段抬起来
-		// (缺口按其余段的富余量等比例扣),保证每段都还有能用的列表高度。
 		SectionLayouts StackedSectionLayouts(const Wui::WuiRect& body, float wantedActions,
 			float wantedAxes, float wantedContexts)
 		{
@@ -201,7 +187,6 @@ namespace World
 			const float gap = kSectionGap;
 			if (body.W >= 900.0f)
 			{
-				// 三列:上下文最需要横向空间(它要装下映射 + 触发器两层嵌套)。
 				const float avail = body.W - gap * 2.0f;
 				const float wActions = std::max(260.0f, avail * 0.31f);
 				const float wAxes = std::max(230.0f, avail * 0.25f);
@@ -212,7 +197,6 @@ namespace World
 			}
 			else if (body.W >= 620.0f)
 			{
-				// 两列:左列上 Actions / 下 Axes,右列 Contexts 独占。
 				const float wLeft = std::floor((body.W - gap) * 0.47f);
 				const float hTop = std::floor((body.H - gap) * 0.5f);
 				out.Actions = { body.X, body.Y, wLeft, hTop };
@@ -221,25 +205,18 @@ namespace World
 			}
 			else
 			{
-				// 一列(独立滚动区保持不变 —— 段语义不随窗口宽度改变)。
 				out = StackedSectionLayouts(body, wantedActions, wantedAxes, wantedContexts);
 			}
 			return out;
 		}
 
-		// ================= 三级视觉语言:上下文 → 映射 → 触发器 =================
-		// 用户口径「层级、同级之间区分不明显」的根因:三级只有**一条细竖线**的区别,
-		// 而同级之间(两个映射、两个触发器)连一条分界线都没有。
-		// 修法是让每一级同时具备三样东西,并把"同级间隙"做成比上下级行距**更大**:
-		//   ① 缩进步长(越内越窄)     ② 盒子底色(越深越靠内)     ③ 左侧导轨色(一级最亮)
-		//   ④ 同级间隙 SiblingGap > 级内行距 ⇒ 视觉分组天然成立("靠近的是一伙的")
 		struct LevelStyle
 		{
-			float Indent;          // 相对上一级的缩进步长
-			Wui::WuiColor Box;     // 盒子底色(越深越靠内)
-			Wui::WuiColor Rail;    // 左侧导轨色
+			float Indent;
+			Wui::WuiColor Box;
+			Wui::WuiColor Rail;
 			float RailWidth;
-			float SiblingGap;      // **同级**之间的间隙(必须大于级内行距)
+			float SiblingGap;
 			float Radius;
 		};
 
@@ -252,7 +229,6 @@ namespace World
 		LevelStyle TriggerLevel(const Wui::WuiTheme& theme)
 		{ return { kIndent, theme.WindowBg, theme.Border, 2.0f, kGap, 3.0f }; }
 
-		// 一级的盒子 + 左侧导轨(+ 悬停描边)。必须在**该级所有控件之前**画,控件才压在盒子上。
 		void LevelSurface(Wui::WuiContext& ctx, const Wui::WuiTheme& theme, const Wui::WuiRect& box,
 			const LevelStyle& style, bool hoverLift)
 		{
@@ -265,30 +241,26 @@ namespace World
 				style.Rail, style.RailWidth * 0.5f);
 		}
 
-		// 一个映射**块**的高度 = 映射行 + 同级间隙 + 它挂的触发器 + "+ Trigger" 行。
-		// 盒子高度、卡片高度、滚动内容高度三处都从这里取(各算一遍迟早错开)。
 		float MappingBlockHeight(const Gameplay::ActionBindingConfig& mapping, float sectionWidth)
 		{
 			const float mappingH = (sectionWidth < 470.0f) ? (kRowH * 2.0f + kGap) : kRowH;
 			const float triggerH = (sectionWidth < 480.0f) ? (kRowH * 2.0f + kGap) : kRowH;
 			float height = mappingH + kMappingSiblingGap;
 			height += (triggerH + kGap) * static_cast<float>(mapping.Triggers.size());
-			height += kRowH + kGap;                          // "+ Trigger" 行
+			height += kRowH + kGap;
 			return height;
 		}
 
-		// 一条上下文的**卡片高度**:同一份事实源。
 		float ContextCardHeight(const Gameplay::InputMappingContext& context, float sectionWidth)
 		{
 			const float headH = (sectionWidth < 560.0f) ? (kRowH * 2.0f + kGap) : kRowH;
 			float height = 6.0f + headH + kGap;
 			for (const Gameplay::ActionBindingConfig& mapping : context.GetMappings())
 				height += MappingBlockHeight(mapping, sectionWidth);
-			height += kRowH + kGap;                          // "+ Mapping" 行
+			height += kRowH + kGap;
 			return height + 6.0f;
 		}
 
-		// 段内三条固定带(标题 / 添加框 / 列标题)+ 剩下的滚动列表。
 		struct SectionBands
 		{
 			Wui::WuiRect Head;
@@ -311,7 +283,6 @@ namespace World
 			return bands;
 		}
 
-		// 段标题:强调竖条 + 标题 + 右端计数胶囊;区块说明走**悬停提示**(不占版面)。
 		void SectionHeadBlock(Wui::WuiContext& ctx, const Wui::WuiTheme& theme, const Wui::WuiRect& head,
 			const std::string& title, std::size_t count, const std::string& hint)
 		{
@@ -338,7 +309,6 @@ namespace World
 					Wui::Label(ctx, { caption.X, row.Y + 1.0f }, caption.Text, theme.TextMuted, 10.5f);
 		}
 
-		// 数据行底:悬停高亮 / 斑马纹(必须在行内控件**之前**画,控件才压在底色上)。
 		void RowSurface(Wui::WuiContext& ctx, const Wui::WuiTheme& theme, const Wui::WuiRect& row, bool striped)
 		{
 			if (ctx.IsHovered(row))
@@ -347,13 +317,11 @@ namespace World
 				Wui::PanelBackground(ctx, row, theme.ContentBg, 3.0f);
 		}
 
-		// "新增"卡片:输入框 + 按钮放一块底色里 —— 与数据行区分开(一眼看出"这里是入口")。
 		void AddCardSurface(Wui::WuiContext& ctx, const Wui::WuiTheme& theme, const Wui::WuiRect& rect)
 		{
 			Wui::PanelBackground(ctx, rect, theme.ContentBg, 4.0f);
 		}
 
-		// 键位/设备胶囊:宽度按**实测**文本算(中文、手柄符号、缩写宽度差得远,按字符数估一定歪)。
 		float ChipWidth(const Wui::WuiContext& ctx, const std::string& glyph)
 		{
 			return std::max(26.0f, ctx.MeasureTextWidth(glyph, 11.0f) + 14.0f);
@@ -366,7 +334,6 @@ namespace World
 				11.0f, false, 3.0f);
 		}
 
-		// 一条绑定 = 胶囊 + 行内 ×(Muted 色调:它是最次要的操作,不该和"已有键位"一样抢眼)。
 		float BindingChip(Wui::WuiContext& ctx, const Wui::WuiTheme& theme, const std::string& removeId,
 			float x, float rowY, const std::string& glyph, bool& removed)
 		{
@@ -384,7 +351,6 @@ namespace World
 		}
 	}
 
-	// ================= 装载 / 保存 =================
 
 	void InputMapPanel::EnsureLoaded()
 	{
@@ -415,8 +381,6 @@ namespace World
 			return;
 		}
 
-		// 文件不存在/解析失败:B7 —— **不要**擅自写一份默认映射进用户的工程。
-		// 空模型 + 明确提示,让用户用各段顶部的"添加"自己建。
 		m_Status = Tr("panel.input_map.status.no_map",
 			"no input map at assets/input.weinput (use the Add boxes at the top of each section)");
 	}
@@ -448,7 +412,6 @@ namespace World
 		Save();
 	}
 
-	// ================= 各段列表高度(必须与 Render*Section 的推进逐行一致) =================
 
 	float InputMapPanel::ActionsListHeight(float sectionWidth) const
 	{
@@ -476,7 +439,6 @@ namespace World
 		return height;
 	}
 
-	// ================= 段 1:动作(左) =================
 
 	void InputMapPanel::RenderActionsSection(Wui::WuiContext& ctx, const Wui::WuiTheme& theme,
 		const Wui::WuiRect& rect)
@@ -506,7 +468,6 @@ namespace World
 			m_Map.Actions().size(), Tr("panel.input_map.actions.hint",
 				"An action is a named intent (Jump, Fire). Bind it to keys, mouse or gamepad here."));
 
-		// 添加框:固定在段顶(滚轮只滚下面的列表)。
 		const auto createAction = [this]
 		{
 			if (m_NewActionName.empty())
@@ -540,7 +501,6 @@ namespace World
 				createAction();
 		}
 
-		// 窄列(堆叠)时名称与胶囊不在同一行,列标题只留首列与末列 —— 两行文字会叠在一起。
 		CaptionRow(ctx, theme, bands.Captions, {
 			{ left, Tr("panel.input_map.col.action", "ACTION") },
 			{ stacked ? 0.0f : (left + nameW + kPad),
@@ -567,7 +527,6 @@ namespace World
 			const float rowH = stacked ? (kRowH * 3.0f + kGap * 2.0f) : kRowH;
 			RowSurface(ctx, theme, { bands.List.X, y - 2.0f, bands.List.W, rowH + 4.0f }, (index % 2) == 1);
 
-			// 名称列 = 改键入口。宽度按实测文字收缩:占满整列会变成"一表全是框"。
 			const float nameWidth = std::min(nameW, ButtonW(ctx, action.Name));
 			if (Wui::ButtonEx(ctx, Wui::HashId((idBase + ".rebind").c_str()),
 				{ left, RowCtrlY(y), nameWidth, kCtrlH }, action.Name, theme, true, rebinding,
@@ -601,7 +560,7 @@ namespace World
 			for (std::size_t bindingIndex = 0; bindingIndex < action.Bindings.size(); ++bindingIndex)
 			{
 				if (bx + 34.0f > chipsLimit)
-					break;                                   // 放不下就不画,不让胶囊压到操作列
+					break;
 				bx += BindingChip(ctx, theme,
 					idBase + ".binding." + std::to_string(bindingIndex) + ".remove", bx, chipsY,
 					BindingLabel(action.Bindings[bindingIndex]), removed);
@@ -615,7 +574,7 @@ namespace World
 			{
 				MarkDirtyAndSave(WithName(Tr("panel.input_map.status.removed_binding", "Removed a binding from"),
 					action.Name));
-				continue;                                    // 容器已变,本帧不再用该引用
+				continue;
 			}
 			if (action.Bindings.empty() && !rebinding && !appending)
 			{
@@ -624,7 +583,6 @@ namespace World
 					theme.PanelHeader, theme.TextDisabled);
 			}
 
-			// 行尾动作列:固定顺序、固定宽度 —— 一眼看出能加什么。色调 Action = 与已有键位区分。
 			const float opsX = stacked ? (right - opsTotal) : (delX - kGap - opsTotal);
 			if (Wui::ButtonEx(ctx, Wui::HashId((idBase + ".addkey").c_str()),
 				{ opsX, RowCtrlY(opsY), keyW, kCtrlH }, keyLabel, theme, true, appending,
@@ -674,7 +632,6 @@ namespace World
 		Wui::EndScrollArea(ctx);
 	}
 
-	// ================= 段 2:轴(中) =================
 
 	void InputMapPanel::RenderAxesSection(Wui::WuiContext& ctx, const Wui::WuiTheme& theme,
 		const Wui::WuiRect& rect)
@@ -700,7 +657,6 @@ namespace World
 			Tr("panel.input_map.axes.hint",
 				"An axis is a 1D value (MoveX) built from two actions or one gamepad stick."));
 
-		// 添加框:固定在段顶。
 		const auto createAxis = [this]
 		{
 			if (m_NewAxisName.empty())
@@ -762,8 +718,6 @@ namespace World
 
 			Wui::Label(ctx, { left, RowCtrlY(y) + 4.0f }, axis.Name, theme.Text, 12.5f);
 
-			// 字段位置:宽列四个字段一排;窄列**一行一个字段**并给行内短标签 ——
-			// 字段宽度优先:挤成半宽会把 "MoveRight" 中间省略成 "M...t",那是读不出来的。
 			const float stackLabelW = 58.0f;
 			const float stackFieldX = left + stackLabelW;
 			const float stackFieldW = std::max(60.0f, right - stackFieldX);
@@ -852,7 +806,6 @@ namespace World
 		Wui::EndScrollArea(ctx);
 	}
 
-	// ================= 段 3:上下文(右) =================
 
 	void InputMapPanel::RenderContextsSection(Wui::WuiContext& ctx, const Wui::WuiTheme& theme,
 		const Wui::WuiRect& rect)
@@ -883,7 +836,6 @@ namespace World
 			m_Map.Contexts().size(), Tr("panel.input_map.contexts.hint",
 				"A context is a layer of bindings; 'default' ones are pushed automatically on load."));
 
-		// 添加框:固定在段顶(默认 consume=false / default=true —— 基础上下文最常见的形态)。
 		{
 			AddCardSurface(ctx, theme, bands.Add);
 			const float fieldW = std::max(56.0f, bands.Add.W - addW - kGap - 12.0f);
@@ -929,13 +881,11 @@ namespace World
 			const float mappingH = mappingStacked ? (kRowH * 2.0f + kGap) : kRowH;
 			const float triggerH = triggerStacked ? (kRowH * 2.0f + kGap) : kRowH;
 
-			// 一条上下文 = 一张卡片(卡片高度与列表高度共用同一个事实源)。
 			const float cardHeight = ContextCardHeight(context, bands.List.W);
 			const Wui::WuiRect card { bands.List.X, y - 4.0f, bands.List.W, cardHeight };
 			LevelSurface(ctx, theme, card, contextLevel, false);
 			y += 6.0f;
 
-			// ---- 上下文头:名字 / 优先级 / 独占输入 / 默认启用 / 删除 ----
 			const float headY = y;
 			Wui::Label(ctx, { left, RowCtrlY(headY) + 4.0f }, context.GetName(), theme.Text, 13.0f);
 			const float prioX = left + mappingNameW + kPad;
@@ -988,9 +938,6 @@ namespace World
 			if (changed)
 				MarkDirtyAndSave(WithName(Tr("panel.input_map.status.updated_context", "Updated context"),
 					context.GetName()));
-			// 一级标题右侧挂"有几个映射":层级不只靠缩进,也把这一层的规模写在脸上。
-			// 放在头部控件**之后**算位置:头部中间是 priority/consume/default,右侧是删除 ——
-			// 空位不够时宁可不画,也不让胶囊压到勾选框或删除按钮上。
 			if (!headStacked)
 			{
 				const std::string count = std::to_string(context.GetMappings().size()) + " "
@@ -1004,7 +951,6 @@ namespace World
 			}
 			y += headH + kGap;
 
-			// ---- 映射(缩进一层)----
 			std::vector<Gameplay::ActionBindingConfig>& mappings = context.Mappings();
 			bool mappingRemoved = false;
 			for (std::size_t mappingIndex = 0; mappingIndex < mappings.size(); ++mappingIndex)
@@ -1013,7 +959,6 @@ namespace World
 				const std::string mappingIdBase = idBase + ".mapping." + std::to_string(mappingIndex);
 				const float indent = left + kIndent;
 				const float line2 = LineY(y, 1);
-				// 二级(映射)自己一个盒子:同级之间因此有明确边界(靠"靠近的是一伙的"分组)。
 				const float blockH = MappingBlockHeight(mapping, bands.List.W);
 				const float boxLeft = left + kIndent - 9.0f;
 				const float boxRight = delX - kGap;
@@ -1039,7 +984,6 @@ namespace World
 						Tr("panel.input_map.status.retargeted_mapping", "Retargeted a mapping in"),
 						context.GetName()));
 				}
-				// 这条映射绑了什么 / 挂了几个触发器:两个胶囊一眼看完(胶囊=已有值,按钮=操作)。
 				const std::string bindingLabel = BindingLabel(mapping.Binding);
 				const std::string triggerCount = std::to_string(mapping.Triggers.size()) + " "
 					+ Tr("panel.input_map.trigger.count", "trigger(s)");
@@ -1077,7 +1021,6 @@ namespace World
 				}
 				y += mappingH + mappingLevel.SiblingGap;
 
-				// ---- 触发器(再缩进一层)----
 				bool triggerRemoved = false;
 				for (std::size_t triggerIndex = 0; triggerIndex < mapping.Triggers.size(); ++triggerIndex)
 				{
@@ -1085,7 +1028,6 @@ namespace World
 					const std::string triggerIdBase = mappingIdBase + ".trigger." + std::to_string(triggerIndex);
 					const float triggerIndent = indent + kIndent;
 					bool triggerChanged = false;
-					// 三级(触发器)再内缩一层、底色更深 —— 与父级(映射)一眼分得开。
 					const float triggerBoxLeft = boxLeft + kIndent;
 					LevelSurface(ctx, theme,
 						{ triggerBoxLeft, y - 3.0f, std::max(20.0f, boxRight - triggerBoxLeft),
@@ -1102,7 +1044,6 @@ namespace World
 						trigger.Type = TriggerTypeFromIndex(typeIndex);
 						triggerChanged = true;
 					}
-					// 只显示该类型真正消费的参数;标签在字段**左侧**固定槽位(写右边会被下一个字段压掉)。
 					float paramX = triggerStacked ? triggerIndent : (triggerIndent + 118.0f);
 					const float paramY = triggerStacked ? LineY(y, 1) : y;
 					const auto showParam = [&](const char* suffix, const std::string& label, float& value)
@@ -1153,10 +1094,10 @@ namespace World
 					--mappingIndex;
 					continue;
 				}
-				y += kRowH + kGap;                            // "+ Trigger" 行(按钮画在映射行上)
+				y += kRowH + kGap;
 			}
 			if (mappingRemoved)
-				continue;                                    // 上下文容器已变
+				continue;
 
 			if (Wui::ButtonEx(ctx, Wui::HashId((idBase + ".addmapping").c_str()),
 				{ left + kIndent, RowCtrlY(y), mappingW, kCtrlH }, addMapping, theme,
@@ -1174,16 +1115,11 @@ namespace World
 			}
 			y += kRowH + kGap;
 			y += 6.0f;
-			// 正常路径必须推进下标:上面两条 `continue`(删除上下文 / 删除映射)刻意**跳过**自增
-			// (容器已变,同一位置已换成下一个元素);这里若忘了自增,本循环会永远停在同一个上下文上,
-			// 每帧空转 100% CPU —— 表现就是"一打开输入映射面板就白屏卡死"。与 actions / axes
-			// 两个同级循环同一形态(`++index;`),不要漏。
 			++index;
 		}
 		Wui::EndScrollArea(ctx);
 	}
 
-	// ================= 页面 =================
 
 	void InputMapPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host)
 	{
@@ -1192,7 +1128,6 @@ namespace World
 
 		Wui::PanelBackground(ctx, rect, theme.PanelBg, 0.0f);
 
-		// ---- 工具条(固定):当前文件 + 保存。放在滚动区**外面**,内容滚到哪儿都看得见。----
 		const Wui::WuiRect toolbar { rect.X, rect.Y, rect.W, kToolbarH };
 		Wui::PanelBackground(ctx, toolbar, theme.PanelHeader, 0.0f);
 		const std::string saveLabel = Tr("panel.input_map.save", "Save Input Map");
@@ -1217,7 +1152,6 @@ namespace World
 			}
 		}
 
-		// ---- 状态行(固定页脚)----
 		const Wui::WuiRect footer { rect.X, rect.Y + rect.H - kFooterH, rect.W, kFooterH };
 		Wui::PanelBackground(ctx, footer, theme.PanelHeader, 0.0f);
 		{
@@ -1230,10 +1164,8 @@ namespace World
 				theme.FontSizeSmall);
 		}
 
-		// ---- 三段并排(左 / 中 / 右)----
 		const Wui::WuiRect body { rect.X, rect.Y + kToolbarH + 6.0f, rect.W,
 			std::max(60.0f, rect.H - kToolbarH - kFooterH - 10.0f) };
-		// 一列时按各段内容高度分配(此时段宽 = body.W,与下面的高度计算同一口径)。
 		float wantedActions = 0.0f;
 		float wantedAxes = 0.0f;
 		float wantedContexts = 0.0f;
@@ -1249,12 +1181,6 @@ namespace World
 		RenderAxesSection(ctx, theme, layout.Axes);
 		RenderContextsSection(ctx, theme, layout.Contexts);
 
-		// ---------------- 按键捕获 ----------------
-		// 捕获读**本帧真实按下的键**(`WuiInputState::KeyPressed`,引擎 KeyCodes = GLFW 空间;
-		// 与编辑器文本/快捷键同一份数据),不用候选表 —— 任意键都能录,键码空间天然正确。
-		// 用 KeyPressed(本帧沿)而不是按住状态:一次按下只录一个键,长按不会反复覆盖。
-		// M39 的教训:此前那份硬编码候选表把 VK 码混进了 GLFW 码空间,其中 25 项恒不匹配、
-		// 其余常用键压根不在表内 —— 表现就是"很多键位录不上"。
 		if (!m_RebindingAction.empty() || !m_AppendKeyAction.empty())
 		{
 			const bool replacing = !m_RebindingAction.empty();

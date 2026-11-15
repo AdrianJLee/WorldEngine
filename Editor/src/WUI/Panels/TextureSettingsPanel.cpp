@@ -35,7 +35,6 @@ bool ReadFileBytes(const std::filesystem::path& path, std::vector<uint8_t>& out,
 		}
 
 
-		// 与 TextureCompiler 的写盘口径一致:临时文件 + 原子替换(失败则先删再换一次)。
 bool WriteFileBytesAtomic(const std::filesystem::path& path, const std::vector<uint8_t>& bytes, std::string& error){
 			std::error_code directoryError;
 			if (!path.parent_path().empty())
@@ -77,7 +76,6 @@ bool WriteTextFileAtomic(const std::filesystem::path& path, const std::string& t
 		}
 
 
-		// 面板自己的宽度裁剪(与其它面板同口径:超宽补 '…')。
 std::string EllipsizeToWidth(const Wui::WuiContext& ctx, std::string_view text, float maxWidth, float fontSize){
 			if (maxWidth <= 0.0f || text.empty())
 				return std::string();
@@ -103,9 +101,6 @@ std::string UpperAscii(std::string text){
 		}
 
 
-		// 在资源管理器中定位一个文件(与内容浏览器 OpenInExplorer 同一口径:/select 选中该项,
-		// 而不是打开文件)。项目里没有共享 helper(ContentBrowserPanel 的那份是私有成员),
-		// 这里保留同一套 6 行调用,行为逐字一致。
 void RevealPathInExplorer(const std::filesystem::path& path){
 			if (path.empty())
 				return;
@@ -146,7 +141,6 @@ bool TextureSettingsRequests::Take(std::string& outLogicalPath, Kind& outKind){
 		}
 
 
-		// `.wtex` 资产的逻辑路径规范化:传进来的可能是源图(按同主名换算成资产)。空 = 不是纹理路径。
 std::string AssetLogicalForTexturePath(const std::string& logicalPath){
 			if (IsTextureAssetPath(logicalPath))
 				return logicalPath;
@@ -156,7 +150,6 @@ std::string AssetLogicalForTexturePath(const std::string& logicalPath){
 		}
 
 
-		// `source:` 文本 → 逻辑路径(与烘焙器同一口径:内容根相对、不许绝对路径 / '..'、扩展名受支持)。
 bool ResolveDeclaredSource(const std::string& declaredText, std::string& outLogical, std::string& outError){
 			outLogical.clear();
 			outError.clear();
@@ -180,9 +173,6 @@ bool ResolveDeclaredSource(const std::string& declaredText, std::string& outLogi
 		}
 
 
-		// M4-TEX P9:`.wtex` 一律按**资产文件**读(`LoadTextureAssetFile` 自动区分容器 / 旧式)。
-		// 旧口径(整份文件当 YAML 解析)会把容器里的二进制 payload 当 YAML 读 → 报错 →
-		// 校验区误报 "no source image"(实测 `textures/quadrants.wtex`)。
 TextureAssetDocument LoadTextureAssetDocument(const std::filesystem::path& contentRoot, const std::string& logicalPath){
 			TextureAssetDocument document;
 			const std::string assetLogical = AssetLogicalForTexturePath(logicalPath);
@@ -196,7 +186,7 @@ TextureAssetDocument LoadTextureAssetDocument(const std::filesystem::path& conte
 			std::error_code existsError;
 			document.Exists = std::filesystem::is_regular_file(assetFile, existsError);
 			if (!document.Exists)
-				return document;   // 缺 `.wtex` = 全默认(与内核 LoadTextureImportSettings 同一口径)
+				return document;
 			TextureAssetFile file;
 			std::string error;
 			if (!LoadTextureAssetFile(assetFile, file, error))
@@ -220,7 +210,6 @@ bool ResolveTextureSource(const std::filesystem::path& contentRoot, const std::s
 				out.Error = "no texture path";
 				return false;
 			}
-			// ① 传进来的就是源图(内容浏览器里的 png/jpg/…):它自己就是字节来源。
 			if (!IsTextureAssetPath(logicalPath))
 			{
 				if (!TextureCompiler::IsTextureSourceExtension(LowerExtension(logicalPath)))
@@ -232,7 +221,6 @@ bool ResolveTextureSource(const std::filesystem::path& contentRoot, const std::s
 				out.ImportSourceLogical = logicalPath;
 				return true;
 			}
-			// ② `.wtex`:容器以**内嵌 payload** 为准 —— 外部源图只是导入源(可缺、可删)。
 			const TextureAssetDocument assetLogicalDoc = LoadTextureAssetDocument(contentRoot, logicalPath);
 			out.AssetExists = assetLogicalDoc.Exists;
 			out.Container = assetLogicalDoc.Container;
@@ -241,7 +229,6 @@ bool ResolveTextureSource(const std::filesystem::path& contentRoot, const std::s
 				out.Error = assetLogicalDoc.Error;
 				return false;
 			}
-			// 盘上的外部导入源(可选):显式 `source:` 优先,否则同目录同主名图片。
 			if (!settings.Source.empty())
 			{
 				std::string declared;
@@ -278,10 +265,9 @@ bool ResolveTextureSource(const std::filesystem::path& contentRoot, const std::s
 			if (assetLogicalDoc.Container)
 			{
 				out.Embedded = true;
-				out.BytesLogical = logicalPath;   // 字节在资产自身里(烘焙/预览读 payload)
+				out.BytesLogical = logicalPath;
 				return true;
 			}
-			// ③ 旧式设置文件(没有 `---payload`):字节必须来自外部源图,否则才是真的 missing-source。
 			if (out.ImportSourceLogical.empty())
 			{
 				out.Error = "no source image (old-style settings file: re-import it as a single file)";
@@ -292,7 +278,6 @@ bool ResolveTextureSource(const std::filesystem::path& contentRoot, const std::s
 		}
 
 
-		// 兼容入口:调用方只关心"字节从哪来"时给逻辑路径(容器 = 资产自身)。
 bool ResolveTextureSourceLogical(const std::filesystem::path& contentRoot, const std::string& logicalPath, const TextureImportSettings& settings, std::string& outSourceLogical, std::string& outError){
 			TextureSourceResolution resolution;
 			if (!ResolveTextureSource(contentRoot, logicalPath, settings, resolution))
@@ -311,7 +296,7 @@ bool ValidateTextureSourceText(const std::filesystem::path& contentRoot, const s
 			outError.clear();
 			const std::string trimmed = TrimAscii(text);
 			if (trimmed.empty())
-				return true;   // 缺省 = 同目录同主名图片
+				return true;
 			const std::filesystem::path declared(trimmed);
 			bool escapes = declared.is_absolute() || declared.has_root_name();
 			for (const std::filesystem::path& part : declared)
@@ -359,8 +344,6 @@ TextureArtifactStatus InspectTextureArtifact(const std::filesystem::path& conten
 			}
 
 			TextureImportSettings settings;
-			// M4-TEX P9:`.wtex` 一律按资产文件读(容器 = 内嵌 payload;旧式 = 设置 + 外部源图)。
-			// 旧口径把容器整份文件当 YAML 解析,会读失败 → 面板/浏览器误报 "no source image"。
 			TextureAssetDocument document;
 			bool container = false;
 			if (IsTextureAssetPath(sourceLogical))
@@ -376,8 +359,6 @@ TextureArtifactStatus InspectTextureArtifact(const std::filesystem::path& conten
 			}
 			else
 			{
-				// 源图引用:同主名 `.wtex` 在场 = 这张图归资产管 → 按**资产**判定(容器 = 内嵌字节);
-				// 不在场 = 按图本身 + 默认设置判定(与内核"缺 sidecar = 默认设置"同一口径)。
 				const std::string siblingAsset = TextureAssetPathForSource(sourceLogical);
 				std::error_code siblingError;
 				if (std::filesystem::is_regular_file(contentRoot / siblingAsset, siblingError))
@@ -408,7 +389,6 @@ TextureArtifactStatus InspectTextureArtifact(const std::filesystem::path& conten
 			}
 			status.Header = header;
 
-			// 源字节口径与烘焙器一致:容器 = 内嵌 payload;源图/旧式 = 文件本身。
 			std::vector<uint8_t> sourceBytes;
 			if (container)
 				sourceBytes = document.Payload;
@@ -459,8 +439,6 @@ bool CreateTextureAssetForSource(const std::filesystem::path& contentRoot, const
 				outError = "texture asset already exists: " + assetLogical;
 				return false;
 			}
-			// M4-TEX P9:导入 = 写**单文件容器**(YAML 头默认设置 + 该图片的原始字节)。
-			// 旧口径(只有 `usage: color` 的设置文件 + `source:`)已废弃:一张纹理 = 一个文件。
 			std::vector<uint8_t> payload;
 			std::string readError;
 			if (!ReadFileBytes(sourceFile, payload, readError) || payload.empty())
@@ -514,18 +492,14 @@ bool EnsureTextureAssetForSource(const std::filesystem::path& contentRoot, const
 
 }
 
-	// ---- 面板核心实现 ----
 
 TextureSettingsPanel::TextureSettingsPanel(){
 		m_ContentRoot = World::Paths::AssetRoot();
-		// 需要真编码的预览烘培在**工作线程**里跑(与 MaterialEditorPanel 的着色器编译线程同一套
-		// 请求/结果/停止口径):UI 帧只做派发与上传,BC7 4K 也不会卡住编辑器。
 		m_BakeThread = std::thread([this] { PreviewBakeWorkerLoop(); });
 	}
 
 
 TextureSettingsPanel::~TextureSettingsPanel(){
-		// 先收工作线程(它只写自己的结果槽,析构前必须确认它已退出)。
 		{
 			std::lock_guard<std::mutex> lock(m_BakeMutex);
 			m_BakeThreadStop = true;
@@ -568,7 +542,6 @@ void TextureSettingsPanel::RequestOpenAsset(const std::string& logicalPath, bool
 		EnsureContentRoot();
 		std::string normalized = logicalPath;
 		std::replace(normalized.begin(), normalized.end(), '\\', '/');
-		// 源图(或任何非 `.wtex`)→ 资产路径(源图换扩展名),与内核同一条换算。
 		if (!IsTextureAssetPath(normalized))
 		{
 			const std::string extension = LowerExtension(normalized);
@@ -585,7 +558,6 @@ void TextureSettingsPanel::RequestOpenAsset(const std::string& logicalPath, bool
 		m_AssetLogical = normalized;
 		if (!sameAsset)
 		{
-			// 换资产 = 丢弃未保存的编辑并重读(与材质面板换文档同口径:入口已经确认过)。
 			m_Loaded = false;
 			m_Dirty = false;
 			m_AssetStampValid = false;
@@ -640,8 +612,6 @@ void TextureSettingsPanel::ReloadFromDisk(bool keepStatus){
 		const std::filesystem::path assetFile = AssetAbsolutePath();
 		std::error_code existsError;
 		m_AssetFileExists = !assetFile.empty() && std::filesystem::is_regular_file(assetFile, existsError);
-		// M4-TEX P9:`.wtex` 一律按**资产文件**读(容器 / 旧式自动区分;旧口径会把内嵌 payload
-		// 当 YAML 解析而报错 —— 那正是校验区误报 "no source image" 的来源)。
 		const Editor::TextureAssetDocument document =
 			Editor::LoadTextureAssetDocument(m_ContentRoot, m_AssetLogical);
 		if (!document.Valid)
@@ -685,7 +655,6 @@ void TextureSettingsPanel::ReloadFromDisk(bool keepStatus){
 
 		Editor::TextureSourceResolution resolution;
 		m_LoadDiskArtifactRequested = true;
-		// 盘上读出来的设置 = 新的预览版本(外部改写 `.wtex` 之后,产物预览要重新判定)。
 		TouchPreviewRevision();
 		if (!Editor::ResolveTextureSource(m_ContentRoot, m_AssetLogical, m_Settings, resolution))
 		{
@@ -719,8 +688,6 @@ void TextureSettingsPanel::ReloadFromDisk(bool keepStatus){
 void TextureSettingsPanel::RefreshArtifactState(bool force){
 		if (m_SourceLogical.empty())
 			return;
-		// 指纹:(源图 / `.wtex` / `.wtexc`) 的 mtime + 内存设置 hash。三项都没动 = 复用上一次判定
-		// (判定要读源字节算 sha256;源图可到 4K,不能每帧算)。
 		const std::filesystem::path sourceFile = m_ContentRoot / m_SourceLogical;
 		const std::filesystem::path assetFile =
 			m_ContentRoot / TextureAssetPathForSource(m_SourceLogical);
@@ -731,7 +698,6 @@ void TextureSettingsPanel::RefreshArtifactState(bool force){
 		const std::filesystem::file_time_type assetStamp = assetExists
 			? std::filesystem::last_write_time(assetFile, stampError)
 			: std::filesystem::file_time_type {};
-		// 产物指纹:契约名优先,缺失时看旧命名 —— 两个都算"产物在场/变了"。
 		std::filesystem::path artifactStampPath = ArtifactPathForSource(sourceFile);
 		if (!std::filesystem::is_regular_file(artifactStampPath, stampError))
 			artifactStampPath = LegacyArtifactPathForSource(sourceFile);
@@ -750,7 +716,6 @@ void TextureSettingsPanel::RefreshArtifactState(bool force){
 		m_ArtifactSourceStamp = sourceStamp;
 		m_ArtifactAssetStamp = assetStamp;
 		m_ArtifactArtifactStamp = artifactStamp;
-		// 面板有未落盘的编辑时,用**内存设置**判定"需重烘"(改一个字段立刻显示待烘)。
 		m_Artifact = Editor::InspectTextureArtifact(m_ContentRoot, m_SourceLogical,
 			m_Dirty ? &m_Settings : nullptr);
 	}
@@ -758,7 +723,7 @@ void TextureSettingsPanel::RefreshArtifactState(bool force){
 
 void TextureSettingsPanel::TouchPreviewRevision(){
 		++m_PreviewRevision;
-		m_BakeDueSeconds = 0.0;   // 下一帧按新的时间戳重排防抖
+		m_BakeDueSeconds = 0.0;
 		m_DraftDirty = true;
 	}
 
@@ -776,7 +741,6 @@ bool TextureSettingsPanel::CurrentSourceBytes(std::vector<uint8_t>& outBytes, st
 		outBytes.clear();
 		outAbsoluteSource.clear();
 		outEmbedded = false;
-		// M4-TEX P9:容器以**内嵌 payload**为准(源图只是导入源,可缺、可删)。
 		if (m_Container && !m_Payload.empty())
 		{
 			outBytes = m_Payload;
@@ -791,8 +755,6 @@ bool TextureSettingsPanel::CurrentSourceBytes(std::vector<uint8_t>& outBytes, st
 
 
 void TextureSettingsPanel::RefreshPreviewSource(){
-		// 字节来源(唯一口径):容器 = 内嵌 payload(版本 = `.wtex` 自己的 mtime);
-		// 旧式 = 外部源图(版本 = 源图 mtime)。
 		const bool embedded = m_Container && !m_Payload.empty();
 		const std::filesystem::path bytesFile = embedded
 			? m_ContentRoot / m_AssetLogical
@@ -838,7 +800,6 @@ void TextureSettingsPanel::RefreshPreviewSource(){
 				m_SourceLogical, embedded ? " (embedded payload)" : "", m_SourceWidth, m_SourceHeight,
 				m_PreviewSourceWidth, m_PreviewSourceHeight);
 		}
-		// 源变了 = 旧产物/旧草稿都不再代表这份源:版本 +1,草稿重建,防抖重烘重新排队。
 		TouchPreviewRevision();
 	}
 
@@ -867,7 +828,6 @@ void TextureSettingsPanel::PublishPreviewSlot(PreviewSlot& target, const Preview
 		}
 		else
 		{
-			// 注册表整表清空(设备重建)或还没有槽位:重新登记一个新 id。
 			next.Id = registry.Register(next.Texture);
 		}
 		if (target.Texture)
@@ -913,7 +873,6 @@ void TextureSettingsPanel::EnsureDraftPreview(){
 			ReleasePreviewSlot(m_Draft);
 			return;
 		}
-		// 目标尺寸 = 产物的尺寸(max_size 生效),再按 kDraftPreviewMaxEdge 收敛(即时路径必须便宜)。
 		uint32_t width = m_SourceWidth > 0 ? m_SourceWidth : m_PreviewSourceWidth;
 		uint32_t height = m_SourceHeight > 0 ? m_SourceHeight : m_PreviewSourceHeight;
 		bool capped = false;
@@ -1042,8 +1001,6 @@ bool TextureSettingsPanel::UploadArtifactPreview(const std::vector<uint8_t>& byt
 		incoming.Height = header.Height;
 		incoming.FormatName = TextureBlockFormatName(header.Format);
 		incoming.MipCount = mipLevels;
-		// 产物在烘焙期按设置定死朝向:FlipY=false 时数据第 0 行 = 图像顶部,
-		// FlipY=true 时第 0 行 = 图像底部(显示要按 v 反向取样)。
 		incoming.VerticalFlip = m_Settings.FlipY;
 		incoming.FromArtifact = true;
 		incoming.Channel = static_cast<int>(PreviewChannel::Rgb);
@@ -1107,12 +1064,10 @@ void TextureSettingsPanel::PreviewBakeWorkerLoop(){
 				request = m_BakeRequest;
 				m_BakeRequestPending = false;
 			}
-			// 工作线程只跑纯 CPU 的烘焙(内核自带编码器初始化与缓存),不碰 UI / 渲染 / 面板状态。
 			PreviewBakeResult result;
 			result.Serial = request.Serial;
 			const double started = WallClockSeconds();
 			TextureArtifactHeader header;
-			// 容器:按内嵌字节烘(与 cook 同一口径);旧式:按外部源图文件烘。
 			result.Success = !request.Bytes.empty()
 				? TextureCompiler::BakeBytes(request.Bytes, request.Settings, result.Bytes, header,
 					result.Error)
@@ -1132,12 +1087,10 @@ void TextureSettingsPanel::PreviewBakeWorkerLoop(){
 
 void TextureSettingsPanel::PumpPreviewBake(){
 		const double now = WallClockSeconds();
-		// 本帧有没有可烘的字节(容器 = 内嵌 payload;旧式 = 外部源图)。
 		std::vector<uint8_t> sourceBytes;
 		std::string absoluteSource;
 		bool embedded = false;
 		const bool hasSourceBytes = CurrentSourceBytes(sourceBytes, absoluteSource, embedded);
-		// 0) 宿主/设备重建(GL 上下文或 RHI 设备):旧句柄全部作废,草稿与产物都重建。
 		Wui::WuiTextureRegistry& registry = Wui::WuiTextureRegistry::Get();
 		if (m_PreviewGeneration != registry.Generation() || m_PreviewEpoch != m_HostTextureEpoch)
 		{
@@ -1147,7 +1100,6 @@ void TextureSettingsPanel::PumpPreviewBake(){
 			m_BakedRevision = 0;
 			m_LoadDiskArtifactRequested = true;
 		}
-		// 1) 打开 / 磁盘重载之后:盘上**新鲜**的产物直接当预览(不必白等一次防抖)。
 		if (m_LoadDiskArtifactRequested)
 		{
 			m_LoadDiskArtifactRequested = false;
@@ -1158,7 +1110,6 @@ void TextureSettingsPanel::PumpPreviewBake(){
 				m_PreviewDetail.clear();
 			}
 		}
-		// 2) 取回工作线程结果(只有仍对应当前设置版本的才采纳)。
 		{
 			std::lock_guard<std::mutex> lock(m_BakeMutex);
 			if (m_BakeResultReady)
@@ -1198,7 +1149,6 @@ void TextureSettingsPanel::PumpPreviewBake(){
 				}
 			}
 		}
-		// 3) 版本没跟上 → 重新起防抖;防抖到点且线程空闲 → 派发。
 		if (m_BakedRevision != m_PreviewRevision && m_BakeDueSeconds == 0.0 && !m_BakeInFlight)
 			m_BakeDueSeconds = now + kPreviewBakeDebounceSeconds;
 		if (m_BakeDueSeconds != 0.0 && now >= m_BakeDueSeconds && !m_BakeInFlight)
@@ -1227,8 +1177,6 @@ void TextureSettingsPanel::PumpPreviewBake(){
 
 
 void TextureSettingsPanel::SelectShownPreview(){
-		// 合成视图优先显示**当前设置**烘出来的产物(压缩效果可见);产物没跟上(刚改设置/烘失败/
-		// 设备重建)或看单通道时,回落到 CPU 草稿 —— 任何时刻都有一张可看的图(不会变黑)。
 		const bool artifactCurrent = m_ArtifactPreview.Valid
 			&& m_ArtifactPreview.Revision == m_PreviewRevision
 			&& m_ArtifactPreview.SourceLogical == m_SourceLogical
@@ -1302,7 +1250,6 @@ std::string TextureSettingsPanel::ArtifactSummary() const{
 
 
 float TextureSettingsPanel::FieldRowHeight(const Wui::WuiTheme& theme) const{
-		// 窄列口径:标签行 + 控件行(标签行里文本垂直居中)。
 		return theme.ControlHeight + theme.ControlHeight + theme.PadSmall;
 	}
 
@@ -1328,7 +1275,6 @@ void TextureSettingsPanel::SyncWithDisk(const Wui::WuiContext& ctx){
 		{
 			if (m_Dirty && changed)
 			{
-				// 有未保存编辑:绝不静默覆盖用户输入,只提示(与材质/着色器面板同一口径)。
 				m_DiskChanged = true;
 			}
 			else
@@ -1359,8 +1305,6 @@ void TextureSettingsPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& re
 			return;
 		}
 
-		// 每帧管线:源像素(解码一次;容器 = 内嵌 payload)→ 磁盘产物状态 → 预览重烘(防抖/工作线程)
-		// → 草稿 → 选一张画。
 		RefreshPreviewSource();
 		RefreshArtifactState();
 		PumpPreviewBake();
@@ -1382,13 +1326,11 @@ void TextureSettingsPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& re
 		float y = rect.Y + theme.Pad;
 		DrawHeader(ctx, theme, host, rect, y);
 
-		// 底部动作条固定(不随内容滚动):脚本/用户任何滚动位置都能点到 Apply。
 		const float actionsHeight = theme.ControlHeight + theme.Pad * 2.0f;
 		const Wui::WuiRect actionsRect { rect.X, rect.Y + rect.H - actionsHeight, rect.W, actionsHeight };
 		const Wui::WuiRect bodyRect { rect.X, y, rect.W,
 			std::max(0.0f, actionsRect.Y - y - theme.PadSmall) };
 
-		// 左主区 = 预览(≥ 60% 宽);右窄列 = 属性(240–280,整块 < 30%)。窄面板上下堆叠。
 		if (bodyRect.W < 620.0f)
 		{
 			const float previewH = std::min(std::max(150.0f, std::floor(bodyRect.H * 0.5f)), bodyRect.H);
@@ -1424,7 +1366,6 @@ void TextureSettingsPanel::DrawHeader(Wui::WuiContext& ctx, const Wui::WuiTheme&
 		const float x = rect.X + theme.Pad;
 		const float width = std::max(0.0f, rect.W - theme.Pad * 2.0f);
 
-		// 状态徽标(右侧):"已烘焙"/"需重烘"/"还没有产物" —— 同时登记 a11y 节点(ui.tree 证据)。
 		std::string badgeText;
 		std::string badgeValue;
 		Wui::WuiColor badgeFill = theme.ActiveBg;
@@ -1503,7 +1444,6 @@ void TextureSettingsPanel::DrawPreviewArea(Wui::WuiContext& ctx, const Wui::WuiT
 		const Wui::WuiRect imageRect { rect.X, rect.Y + toolbarH + theme.PadSmall, rect.W, imageH };
 		const Wui::WuiRect statusRect { rect.X, imageRect.Y + imageRect.H + theme.PadSmall, rect.W, statusH };
 
-		// 通道开关(左):RGB / R / G / B / A —— Segmented 自带组节点 + 每格节点(脚本可点)。
 		const float channelW = std::clamp(rect.W * 0.4f, 140.0f, 260.0f);
 		const Wui::WuiRect channelRect { toolbarRect.X, toolbarRect.Y, channelW, toolbarH };
 		const std::vector<std::string> options { "RGB", "R", "G", "B", "A" };
@@ -1521,7 +1461,6 @@ void TextureSettingsPanel::DrawPreviewArea(Wui::WuiContext& ctx, const Wui::WuiT
 			"Preview channels: RGB = composite (shows the baked artifact, compression visible); "
 			"R/G/B/A = one channel as grayscale."));
 
-		// 缩放:FIT / 1:1 + 读数(右侧)。
 		const PreviewZoomRange zoomRange = PreviewZoomFor(imageRect, m_Shown.Valid ? m_Shown.Width : 0,
 			m_Shown.Valid ? m_Shown.Height : 0);
 		m_ZoomFactor = std::clamp(m_ZoomFactor, zoomRange.MinFactor, zoomRange.MaxFactor);
@@ -1546,7 +1485,6 @@ void TextureSettingsPanel::DrawPreviewArea(Wui::WuiContext& ctx, const Wui::WuiT
 				Wui::Tr("panel.texture.preview.one_to_one.tooltip",
 					"One texture pixel per screen pixel (clamped to this preview's zoom range).")))
 		{
-			// 1:1 = 一个纹素一个屏幕像素(小图会缩到 1:1,大图会放大到 1:1;范围见 PreviewZoomFor)。
 			m_ZoomFactor = std::clamp(zoomRange.Fit > 0.0f ? 1.0f / zoomRange.Fit : 1.0f,
 				zoomRange.MinFactor, zoomRange.MaxFactor);
 			m_CenterU = 0.5f;
@@ -1624,7 +1562,6 @@ void TextureSettingsPanel::DrawPreviewImage(Wui::WuiContext& ctx, const Wui::Wui
 
 		const glm::vec2 mouse = ctx.Input().MousePos;
 		const bool hovered = ctx.IsHovered(rect);
-		// 滚轮 = 以光标为锚点缩放(方向与真实鼠标一致:向上滚 = 放大)。
 		if (hovered && ctx.Input().Wheel != 0.0f)
 		{
 			const float fx = std::clamp((mouse.x - rect.X) / std::max(1.0f, rect.W), 0.0f, 1.0f);
@@ -1642,7 +1579,6 @@ void TextureSettingsPanel::DrawPreviewImage(Wui::WuiContext& ctx, const Wui::Wui
 			if (m_Ctx)
 				m_Ctx->RecordOp("texture", "preview-wheel", m_AssetLogical, "wheel");
 		}
-		// 双击 = fit。
 		if (hovered && ctx.IsDoubleClicked(rect))
 		{
 			m_ZoomFactor = 1.0f;
@@ -1651,7 +1587,6 @@ void TextureSettingsPanel::DrawPreviewImage(Wui::WuiContext& ctx, const Wui::Wui
 			if (m_Ctx)
 				m_Ctx->RecordOp("texture", "preview-zoom", m_AssetLogical, "fit (double-click)");
 		}
-		// 拖拽 = 平移(内容跟手:向右拖 = 看图像左边)。
 		if (hovered && ctx.Input().MouseClicked[0])
 		{
 			m_PanActive = true;
@@ -1672,7 +1607,6 @@ void TextureSettingsPanel::DrawPreviewImage(Wui::WuiContext& ctx, const Wui::Wui
 		}
 		m_ZoomAbsolute = zoom;
 
-		// 画:可见区(归一化)映射到居中矩形 —— uv 裁剪就是缩放/平移,不需要裁剪命令。
 		const float u0 = m_CenterU - visibleW * 0.5f;
 		const float v0 = m_CenterV - visibleH * 0.5f;
 		const float textureV0 = m_Shown.VerticalFlip ? 1.0f - v0 : v0;
@@ -1687,7 +1621,6 @@ void TextureSettingsPanel::DrawPreviewImage(Wui::WuiContext& ctx, const Wui::Wui
 		Wui::Tooltip(ctx, rect, Wui::Tr("panel.texture.preview.image.tooltip",
 			"Wheel = zoom at the cursor, drag = pan, double-click = fit."));
 
-		// 无障碍:这张图 + 显示口径(通道 / 来源 / 格式 / 尺寸 / 缩放)—— AI 通道的主证据节点。
 		{
 			Wui::WuiAccessNode node;
 			node.Id = Wui::HashId("texture.preview.image");
@@ -1782,7 +1715,6 @@ void TextureSettingsPanel::DrawPropertiesColumn(Wui::WuiContext& ctx, const Wui:
 float TextureSettingsPanel::DrawSourceRow(Wui::WuiContext& ctx, const Wui::WuiTheme& theme, const Wui::WuiRect& rect, float y){
 		const float x = rect.X;
 		const float width = rect.W;
-		// 标签行:左标签 + 右"在资源管理器中显示"(按钮宽度随列宽收窄,窄列也能点)。
 		const float buttonW = std::clamp(width * 0.5f, 96.0f, 150.0f);
 		const Wui::WuiRect labelRect { x, y, std::max(0.0f, width - buttonW - theme.PadSmall),
 			theme.ControlHeight };
@@ -1811,7 +1743,6 @@ float TextureSettingsPanel::DrawSourceRow(Wui::WuiContext& ctx, const Wui::WuiTh
 		}
 		y += theme.ControlHeight + theme.PadSmall;
 
-		// 路径输入框:非法 / 不存在 → 行内错误(TextFieldEx 自己画在框下方),**不落盘**。
 		Wui::TextFieldA11y a11y;
 		a11y.Label = Wui::Tr("panel.texture.source", "Import source");
 		a11y.Placeholder = Wui::Tr("panel.texture.source.placeholder",
@@ -1844,8 +1775,6 @@ float TextureSettingsPanel::DrawSourceRow(Wui::WuiContext& ctx, const Wui::WuiTh
 			}
 		}
 
-		// 字节来源 / 资产形态(M4-TEX P9):容器 = 内嵌源字节(源图只是可选的导入源);
-		// 旧式 = 必须有一个外部源图,否则给"可重新导入"的提示。同一句话进 a11y 节点给脚本读。
 		std::string form;
 		std::string formCode;
 		if (m_Container)
@@ -1901,8 +1830,6 @@ float TextureSettingsPanel::DrawSourceRow(Wui::WuiContext& ctx, const Wui::WuiTh
 			Wui::WuiAccessibility::Get().Register(node);
 		}
 		{
-			// 预览/烘焙真正读的那个字节来源(容器 = 资产自身;旧式 = 外部源图)——
-			// "在资源管理器中显示"指向的也是它(P9:容器指向 `.wtex` 自己)。
 			Wui::WuiAccessNode node;
 			node.Id = Wui::HashId("texture.source.bytes");
 			node.Window = Wui::WuiAccessibility::Get().CurrentWindow();
@@ -1923,8 +1850,6 @@ float TextureSettingsPanel::DrawSourceRow(Wui::WuiContext& ctx, const Wui::WuiTh
 		return y;
 	}
 
-
-	// ---- 字段绘制与面板操作 ----
 
 float TextureSettingsPanel::DrawFields(Wui::WuiContext& ctx, const Wui::WuiTheme& theme, const Wui::WuiRect& rect, float y){
 		const float rowH = FieldRowHeight(theme);
@@ -1997,7 +1922,6 @@ float TextureSettingsPanel::DrawFields(Wui::WuiContext& ctx, const Wui::WuiTheme
 			y += rowH;
 		}
 
-		// ---- sRGB(三态:自动(usage)/ 是 / 否)----
 		{
 			const std::vector<std::string> options {
 				Wui::Tr("panel.texture.option.auto", "Auto (usage)"),
@@ -2025,7 +1949,6 @@ float TextureSettingsPanel::DrawFields(Wui::WuiContext& ctx, const Wui::WuiTheme
 			y += rowH;
 		}
 
-		// ---- mipmaps(三态)----
 		{
 			const std::vector<std::string> options {
 				Wui::Tr("panel.texture.option.auto", "Auto (usage)"),

@@ -100,7 +100,6 @@ namespace World
 			return true;
 		}
 
-		// 已知字段表:未知字段报错(拼错字段名不能静默变成"默认行为")。
 		const std::unordered_map<std::string, bool>& KnownFields()
 		{
 			static const std::unordered_map<std::string, bool> fields = {
@@ -150,7 +149,7 @@ namespace World
 		out = TextureImportSettings {};
 		error.clear();
 		if (text.find_first_not_of(" \t\r\n") == std::string::npos)
-			return true;   // 空文件 = 全默认
+			return true;
 
 		YAML::Node root;
 		try
@@ -183,13 +182,11 @@ namespace World
 			const YAML::Node& value = entry.second;
 			if (!value.IsScalar())
 			{
-				// 结构性错误要在"字段类型转换抛异常"之前拦下来:坏 .wtex 不能崩 cook。
 				error = key + ": expected a scalar value";
 				return false;
 			}
 			if (key == "assetid")
 			{
-				// 资产稳定身份(见 Core/AssetId.h)。非法文本 = 报错,不静默当成"未分配"。
 				if (!ParseAssetId(value.as<std::string>(), &out.Identity))
 				{
 					error = "assetid: expects a hex identity like 0x0123456789ABCDEF";
@@ -359,8 +356,6 @@ namespace World
 
 	uint64_t TextureImportSettings::Hash() const
 	{
-		// FNV1a64 over 生效值的规范化文本(显式但与默认等效的字段不改变键)。
-		// 注意:Source **不进**键 —— 源图的字节 hash 才是缓存键的一部分(改指向另一张图 ⇒ 源 sha 变)。
 		std::string canonical;
 		canonical += TextureUsageName(Usage);
 		canonical += EffectiveSrgb() ? "|srgb" : "|linear";
@@ -394,8 +389,6 @@ namespace World
 
 	std::string TextureAssetPathForSource(const std::string& sourcePath)
 	{
-		// 只换最后一段的扩展名(textures/Icon.png → textures/Icon.wtex);
-		// 没有扩展名的源(少见)直接加后缀,调用方按内容根解析。
 		const size_t slash = sourcePath.find_last_of('/');
 		const size_t dot = sourcePath.find_last_of('.');
 		if (dot == std::string::npos || (slash != std::string::npos && dot < slash))
@@ -410,7 +403,7 @@ namespace World
 		error.clear();
 		std::error_code existsError;
 		if (!std::filesystem::exists(sidecarPath, existsError))
-			return true;   // 没有 sidecar = 默认设置
+			return true;
 
 		std::ifstream input(sidecarPath, std::ios::binary);
 		if (!input.is_open())
@@ -467,7 +460,6 @@ namespace World
 
 	namespace
 	{
-		// 头/payload 分界:`---payload` 必须**独占一行**(允许行尾 \r)。
 		size_t FindPayloadMarker(const std::string& text, size_t* payloadStart)
 		{
 			const std::string marker = kTextureAssetPayloadMarker;
@@ -525,7 +517,6 @@ namespace World
 		}
 		if (markerAt == std::string::npos)
 		{
-			// legacy:纯设置文件 + `source:` 指向外部源图。
 			out.LegacySource = out.Settings.Source;
 			return true;
 		}
@@ -537,7 +528,6 @@ namespace World
 		std::string& error)
 	{
 		error.clear();
-		// 资产稳定身份:没有就分配一次并写回调用方 —— 单调且不可重复分配。
 		if (!asset.Settings.Identity.IsValid())
 			asset.Settings.Identity = GenerateAssetId();
 		if (asset.Payload.empty())
@@ -558,7 +548,7 @@ namespace World
 				return false;
 			}
 			TextureImportSettings settings = asset.Settings;
-			settings.Source.clear();   // 源图已内嵌,不再写 `source:`
+			settings.Source.clear();
 			output << settings.Serialize();
 			output << kTextureAssetPayloadMarker << "\n";
 			output.write(reinterpret_cast<const char*>(asset.Payload.data()),

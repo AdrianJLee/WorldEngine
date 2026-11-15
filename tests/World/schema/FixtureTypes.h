@@ -70,7 +70,6 @@ namespace World::TestSchema
 		WE_SCHEMA_END
 	};
 
-	// CPPT-6:容器(Array/Map)夹具 —— 元素类型覆盖叶子、命名 struct 与 enum。
 	struct StatEntry
 	{
 		float Health = 5.0f;
@@ -90,8 +89,6 @@ namespace World::TestSchema
 		std::map<std::string, StatEntry> Lookup;
 		std::vector<TestEnum> Modes;
 
-		// CPPT-6:声明成 Component(仅测试夹具)才能走 SceneSerializer 的真实组件读写路径
-		// (Struct 只覆盖 schema/YAML 层,没有 Storage 绑定,进不了场景)。
 		WE_SCHEMA_BODY(TestKit, ContainerFixture, Component)
 			WE_FIELD(Scores, Array, Of(Float));
 			WE_FIELD(Costs, Map, Of(Float));
@@ -101,10 +98,6 @@ namespace World::TestSchema
 		WE_SCHEMA_END
 	};
 
-	// CPPT-6-FIX2:schema-compiler 的 DefaultValue 回归夹具 —— 每个 kind 一条**没有显式 Default(...)**
-	// 的字段(Struct 类别 → 生成物写类型零值)。生成物的默认值必须是该 kind 对应的**那一支** variant
-	// 备选(旧实现给 Float 写 double、给整数族写 int):否则嵌套 struct 的子字段在检视器里被判
-	// "值与声明类型不符",只画 `—` 且不可编辑(Stats.Health 实测)。
 	struct DefaultKindFixture
 	{
 		bool BoolValue = false;
@@ -131,7 +124,6 @@ namespace World::TestSchema
 		glm::mat3 Mat3Value { 1.0f };
 		glm::mat4 Mat4Value { 1.0f };
 		std::string StringValue;
-		// Text = 有界内联文本:无堆、平凡可拷贝(对比上面 StringValue 的 std::string)。
 		World::InlineString<20> TextValue;
 
 		WE_SCHEMA_BODY(TestKit, DefaultKindFixture, Struct)
@@ -166,10 +158,6 @@ namespace World::TestSchema
 
 namespace World
 {
-	// 数据布局门禁豁免(标准 docs/dev/performance-and-data-layout.md §4.6)。
-	// `TestSchema::ContainerFixture` **故意**持有容器:它存在的唯一目的就是验证 schema 的
-	// Array/Map 读写与 SceneSerializer 的组件序列化路径,因此天然非平凡、体积也超 64B。
-	// 豁免只在测试夹具上生效(本头文件仅被 tests/ 包含),不进产品二进制。
 	template <>
 	struct ComponentLayoutExempt<TestSchema::ContainerFixture> : std::true_type {};
 }

@@ -50,14 +50,12 @@ int main()
 	auto& core = WeAgentCore::Get();
 	core.ResetAll();
 
-	// 1. 验证默认策略为内置最小策略，初始阶段为 Concept
 	{
 		CHECK(core.GetPolicy() != nullptr);
 		CHECK(core.GetPolicy()->GetPolicyName() == "MinimalFallbackPolicy");
 		CHECK(core.GetCurrentStage() == WorkflowStage::Concept);
 	}
 
-	// 2. 验证会话生命周期 (开启、绑定角色与任务、查询、列出、关闭)
 	{
 		const std::string token = core.OpenSession("programmer", "TASK-101");
 		CHECK(!token.empty());
@@ -78,7 +76,6 @@ int main()
 		CHECK(core.ListSessions().empty());
 	}
 
-	// 3. 验证阶段状态机推进与门禁检查
 	const fs::path tempProj = fs::current_path() / "build" / "tmp_test_agent_core";
 	std::error_code ec;
 	fs::remove_all(tempProj, ec);
@@ -91,32 +88,26 @@ int main()
 	{
 		const std::string token = core.OpenSession("producer", "MAIN-FLOW", tempProj.string());
 
-		// 3.1 当前阶段为 Concept，自证通过，推进至 Feasibility
 		std::string err;
 		CHECK(core.AdvanceStage(token, err));
 		CHECK(core.GetCurrentStage() == WorkflowStage::Feasibility);
 
-		// 3.2 推进至 Prototype
 		CHECK(core.AdvanceStage(token, err));
 		CHECK(core.GetCurrentStage() == WorkflowStage::Prototype);
 
-		// 3.3 受控回退至 Concept
 		CHECK(core.RollbackToStage(token, WorkflowStage::Concept, err));
 		CHECK(core.GetCurrentStage() == WorkflowStage::Concept);
 
-		// 3.4 非法回退 (回退至同阶段或后续阶段) 必须失败
 		CHECK(!core.RollbackToStage(token, WorkflowStage::Concept, err));
 		CHECK(!core.RollbackToStage(token, WorkflowStage::Beta, err));
 	}
 
-	// 4. 验证自定义策略注入与门禁阻断
 	{
 		core.SetPolicy(std::make_shared<MockBlockingPolicy>());
 		CHECK(core.GetPolicy()->GetPolicyName() == "MockBlockingPolicy");
 
 		const std::string token = core.OpenSession("producer");
 		std::string err;
-		// 必须被 MockBlockingPolicy 强行阻断
 		CHECK(!core.AdvanceStage(token, err));
 		CHECK(err.find("blocker(s) present") != std::string::npos);
 		CHECK(core.GetCurrentStage() == WorkflowStage::Concept);
@@ -125,7 +116,6 @@ int main()
 		CHECK(core.GetPolicy()->GetPolicyName() == "MinimalFallbackPolicy");
 	}
 
-	// 5. 验证引擎需求缺口上报 (engine.request_change)
 	{
 		EngineChangeRequest req;
 		req.title = "Audio SPSC Queue Overflow";
@@ -148,7 +138,6 @@ int main()
 		CHECK(list[0].blocking == true);
 	}
 
-	// 6. 验证 CommandRegistry 注册与统一派发
 	{
 		auto& reg = CommandRegistry::Get();
 		CHECK(reg.HasCommand("session.open"));

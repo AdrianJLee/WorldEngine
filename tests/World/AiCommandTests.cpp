@@ -24,7 +24,6 @@ int main()
 	auto& registry = CommandRegistry::Get();
 	registry.ResetAll();
 
-	// 1. 验证内置命令 ai.capabilities 默认存在
 	{
 		CHECK(registry.HasCommand("ai.capabilities"));
 		const auto* desc = registry.GetDescriptor("ai.capabilities");
@@ -35,7 +34,6 @@ int main()
 		CHECK(desc->owner == "engine");
 	}
 
-	// 2. 验证执行 ai.capabilities 返回合法 JSON
 	{
 		std::string result;
 		std::string error;
@@ -54,7 +52,6 @@ int main()
 		CHECK(!caps->Array.empty());
 	}
 
-	// 3. 注册自定义命令并验证查找与派发
 	{
 		CommandDescriptor dummy;
 		dummy.name = "test.ping";
@@ -81,12 +78,10 @@ int main()
 		CHECK(result == "pong:hello_world");
 		CHECK(error.empty());
 
-		// 验证未定义命令派发报错
 		CHECK(!registry.Dispatch("unknown.cmd", args, result, error));
 		CHECK(!error.empty());
 	}
 
-	// 4. 验证 ExportCapabilities 的范围与效果过滤
 	{
 		CommandDescriptor writeCmd;
 		writeCmd.name = "test.write";
@@ -97,7 +92,6 @@ int main()
 		writeCmd.handler = [](const auto&, auto&, auto&) { return true; };
 		CHECK(registry.RegisterCommand(writeCmd));
 
-		// 过滤 scope = runtime
 		std::string resRuntime = registry.ExportCapabilities("runtime", "");
 		auto jsonRuntime = JsonValue::Parse(resRuntime, nullptr);
 		CHECK(jsonRuntime.has_value());
@@ -113,9 +107,8 @@ int main()
 			if (nameVal && nameVal->AsString() == "test.ping") foundTestPing = true;
 		}
 		CHECK(foundTestWrite);
-		CHECK(!foundTestPing); // test.ping 是 EditorOnly，不应出现
+		CHECK(!foundTestPing);
 
-		// 过滤 effect = write
 		std::string resWrite = registry.ExportCapabilities("", "write");
 		auto jsonWrite = JsonValue::Parse(resWrite, nullptr);
 		CHECK(jsonWrite.has_value());
@@ -128,15 +121,14 @@ int main()
 		}
 	}
 
-	// 5. 验证注销命令与清理插件命令
 	{
 		CHECK(registry.UnregisterCommand("test.write"));
 		CHECK(!registry.HasCommand("test.write"));
 
 		CHECK(registry.HasCommand("test.ping"));
-		registry.ClearUserCommands(); // test.ping 是 plugin:test，应被清理
+		registry.ClearUserCommands();
 		CHECK(!registry.HasCommand("test.ping"));
-		CHECK(registry.HasCommand("ai.capabilities")); // engine 内置保留
+		CHECK(registry.HasCommand("ai.capabilities"));
 	}
 
 	std::printf("WorldAiCommandTests PASSED.\n");

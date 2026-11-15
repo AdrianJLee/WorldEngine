@@ -24,7 +24,6 @@ namespace World::Gameplay
 		{
 			if (entry.Id != subscription.Id)
 				continue;
-			// 派发中不能立即 erase(迭代器失效):标记删除,派发结束后统一清理。
 			entry.Removed = true;
 			if (!m_Dispatching)
 				m_Entries.erase(std::remove_if(m_Entries.begin(), m_Entries.end(),
@@ -44,15 +43,12 @@ namespace World::Gameplay
 
 		m_Emitted++;
 		const DispatchGuard guard(*this);
-		// 按订阅顺序派发;派发期间新增的订阅不会收到本条事件(与常见引擎一致)。
 		const size_t count = m_Entries.size();
 		for (size_t i = 0; i < count && i < m_Entries.size(); ++i)
 		{
 			Entry& entry = m_Entries[i];
 			if (entry.Removed || entry.TypeId != typeId || !entry.Callback)
 				continue;
-			// 拷贝 handler:回调里 SubscribeRaw 会让 m_Entries 重新分配,
-			// 正在执行的 std::function 不能被移动/析构。
 			const Handler callback = entry.Callback;
 			InvokeHandlerGuarded(callback, value);
 		}
@@ -77,7 +73,6 @@ namespace World::Gameplay
 		if (m_Pending.empty())
 			return 0;
 
-		// 取出本批再派发:派发过程中新入队的事件留到下一批(避免同帧无限增长)。
 		std::vector<EventValue> batch;
 		batch.swap(m_Pending);
 
@@ -178,17 +173,13 @@ namespace World::Gameplay
 	{
 		if (fixedStepSeconds <= 0.0)
 			return 0;
-		// 浮点边界容差:0.5s @60Hz 的 30 次减法会留下 ~1e-16 的正残差,
-		// 严格 <=0 会让触发整体延后一整步(实测 31 步)。容差远小于一个固定步。
 		constexpr double kFireTolerance = 1e-9;
-		// 回调内再调 Advance 属于宿主用法错误:直接忽略,避免嵌套推进破坏步进语义。
 		if (m_Advancing)
 		{
 			if (Log::GetCoreLogger())
 				WLD_CORE_WARN("[TimerService] Advance ignored: callbacks must not advance timers recursively");
 			return 0;
 		}
-		// 即使内部出现非回调异常(极少见的分配失败),也要复位重入标志。
 		struct AdvanceGuard
 		{
 			bool& Flag;
@@ -199,7 +190,6 @@ namespace World::Gameplay
 		} advanceGuard(m_Advancing);
 
 		uint32_t fired = 0;
-		// 阶段 1:只推进计时并收集本步到期条目(不回调用户代码,可以安全地按引用遍历)。
 		std::vector<uint64_t> due;
 		due.reserve(m_Entries.size());
 		for (Entry& entry : m_Entries)
@@ -207,7 +197,6 @@ namespace World::Gameplay
 			if (entry.Cancelled)
 				continue;
 			entry.Remaining -= fixedStepSeconds;
-			// 单次 Advance 内最多触发一次(步长小于间隔时行为稳定;间隔为 0 时每步触发一次)。
 			if (!entry.Callback)
 				continue;
 			if (entry.Interval > 0.0 && entry.Remaining > kFireTolerance)
@@ -215,8 +204,6 @@ namespace World::Gameplay
 			due.push_back(entry.Id);
 		}
 
-		// 阶段 2:逐条目触发。回调里 After/Every/Cancel/Clear 会改 m_Entries,
-		// 所以每次触发前按 Id 重新查找,绝不持有跨回调的 Entry&。
 		const auto findEntry = [this](uint64_t id) -> Entry*
 		{
 			for (Entry& entry : m_Entries)
@@ -229,7 +216,6 @@ namespace World::Gameplay
 			Entry* entry = findEntry(id);
 			if (!entry || entry->Cancelled || !entry->Callback)
 				continue;
-			// 拷贝回调:回调内 Clear/覆盖条目也不会让正在调用的对象失效。
 			const Callback callback = entry->Callback;
 			++m_Fired;
 			++fired;
@@ -252,7 +238,6 @@ namespace World::Gameplay
 					WLD_CORE_ERROR("[TimerService] timer callback threw an unknown exception");
 			}
 
-			// 回调可能已经 Clear()/Cancel() 掉自己或整张表:按 Id 重新解析。
 			entry = findEntry(id);
 			if (!entry || entry->Cancelled)
 				continue;
@@ -267,7 +252,7 @@ namespace World::Gameplay
 			}
 			entry->Remaining += entry->Interval;
 			if (entry->Remaining <= -entry->Interval)
-				entry->Remaining = entry->Interval;   // 防止长时间挂起后一次性补跑
+				entry->Remaining = entry->Interval;
 		}
 
 		m_Entries.erase(std::remove_if(m_Entries.begin(), m_Entries.end(),

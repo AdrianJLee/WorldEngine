@@ -15,9 +15,6 @@ namespace World::UI
 			return empty;
 		}
 
-		// 内置转场:
-		//   None = 硬切换(出场立即不可见、入场全亮);
-		//   Fade = 交叉淡入淡出(进度由调用方按时间驱动)。
 		void NoneTransition(float, UiTransitionSample& out)
 		{
 			out.FromAlpha = 0.0f;
@@ -59,7 +56,6 @@ namespace World::UI
 				callback(page);
 		}
 
-		// 页面必须有屏幕;Name 缺失时取 `UiDocument::Screen`。
 		bool FillPageName(UiPage& page)
 		{
 			if (page.Screen == nullptr)
@@ -92,7 +88,6 @@ namespace World::UI
 		return page;
 	}
 
-	// ---- 页面栈(Page 层)----
 
 	bool UiNavigator::Push(UiPage page)
 	{
@@ -159,7 +154,7 @@ namespace World::UI
 		std::vector<UiPage>& pages = m_Layers[static_cast<std::size_t>(UiLayer::Page)];
 		pages.push_back(std::move(page));
 		InvokeCallback(m_Callbacks.OnEnter, pages.back());
-		BeginTransition(std::string());   // Reset = 硬切换,不做转场
+		BeginTransition(std::string());
 		return true;
 	}
 
@@ -184,14 +179,12 @@ namespace World::UI
 		return m_Layers[static_cast<std::size_t>(UiLayer::Page)];
 	}
 
-	// ---- 模态(独立层)----
 
 	bool UiNavigator::PushModal(UiPage page)
 	{
 		if (!FillPageName(page))
 			return false;
 		{
-			// 转场"出场页" = 压入前的最高层顶页(页面或旧模态)。
 			const UiLayer top = TopLayer();
 			const std::vector<UiPage>& topPages = LayerPages(top);
 			BeginTransition(topPages.empty() ? std::string() : topPages.back().Name);
@@ -230,12 +223,11 @@ namespace World::UI
 		return m_Layers[static_cast<std::size_t>(UiLayer::Modal)];
 	}
 
-	// ---- 覆盖层 / 调试层 ----
 
 	bool UiNavigator::PushLayer(UiLayer layer, UiPage page)
 	{
 		if (layer != UiLayer::Overlay && layer != UiLayer::Debug)
-			return false;   // Page/Modal 有专用入口(生命周期语义不同)
+			return false;
 		if (!FillPageName(page))
 			return false;
 		{
@@ -271,7 +263,6 @@ namespace World::UI
 		return m_Layers[index];
 	}
 
-	// ---- 层序 + 返回键 ----
 
 	std::vector<UiDrawItem> UiNavigator::Layers() const
 	{
@@ -315,7 +306,6 @@ namespace World::UI
 		return nullptr;
 	}
 
-	// ---- 转场 ----
 
 	bool UiNavigator::RegisterTransition(std::string_view name, UiTransitionFn fn)
 	{
@@ -380,7 +370,7 @@ namespace World::UI
 	{
 		UiTransitionSample sample;
 		if (!m_TransitionActive)
-			return sample;   // 稳态:出场不可见、入场全亮
+			return sample;
 		const UiTransitionFn fn = FindTransition(m_TransitionName);
 		if (fn == nullptr)
 			return sample;
@@ -393,7 +383,6 @@ namespace World::UI
 		return m_TransitionFromName;
 	}
 
-	// ---- 生命周期回调 ----
 
 	void UiNavigator::SetPageCallbacks(UiPageCallbacks callbacks)
 	{
@@ -405,14 +394,12 @@ namespace World::UI
 		return m_Callbacks;
 	}
 
-	// ---- 内部 ----
 
 	void UiNavigator::BeginTransition(std::string fromName)
 	{
 		m_TransitionFromName = std::move(fromName);
 		m_TransitionProgress = 0.0f;
 		const UiTransitionFn fn = FindTransition(m_TransitionName);
-		// None 是硬切换:不进入活动态(即使注册表被换成自定义 "None" 也按同一口径)。
 		m_TransitionActive = fn != nullptr && fn != &NoneTransition && !m_TransitionFromName.empty();
 	}
 

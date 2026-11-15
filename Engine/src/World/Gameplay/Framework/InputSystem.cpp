@@ -11,7 +11,6 @@ namespace World::Gameplay
 	{
 		using SceneSnapshot = Scene::InputSnapshot;
 
-		// 每个场景的"上一可变帧"边沿与鼠标状态(引擎主线程使用)。
 		struct SceneInputState
 		{
 			std::unordered_map<std::string, bool> Pressed;
@@ -61,9 +60,6 @@ namespace World::Gameplay
 	{
 		SceneInputState& state = Ensure(scene);
 		const Gameplay::InputSnapshot& source = service.GetSnapshot();
-		// 最终快照层再 Gate 一次：原始增量过滤之后，下面的"坐标差"回退仍可能把
-		// 窗口失焦时的指针跳变当成鼠标移动（实测切到别的程序动鼠标，镜头会跟着转）。
-		// 无窗口夹具（单测/headless）保持可采样。
 		const bool windowAcceptsMouse = !Application::HasInstance()
 			|| Application::Get().GetWindow().IsForegroundApp();
 
@@ -75,14 +71,11 @@ namespace World::Gameplay
 		snapshot.ButtonsById = source.DownById;
 		snapshot.AxesById = source.AxesById;
 		snapshot.MousePosition = mousePosition;
-		// 鼠标按键位掩码来自原始设备状态(高层 InputSnapshot 只含动作/轴)。
 		if (windowAcceptsMouse)
 		{
 			if (const Gameplay::RawInputState* raw = service.GetRawState())
 				snapshot.MouseButtons = raw->MouseButtons;
 		}
-		// 鼠标视角优先用**原始设备增量**：指针锁定/隐藏时窗口坐标可能不再变化，
-		// 只靠位置差会让镜头在锁定时突然停住。没有原始增量时退回位置差。
 		glm::vec2 pointerDelta(0.0f);
 		bool haveDelta = false;
 		if (windowAcceptsMouse)

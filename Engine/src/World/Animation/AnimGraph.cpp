@@ -915,7 +915,6 @@ namespace World
 				const std::string expression = Trim(transition.ConditionExpression);
 				if (expression.empty())
 				{
-					// 空条件在编辑器中表示“始终触发”，必须有可调用谓词才能参与状态切换。
 					if (!transition.Condition)
 						transition.Condition = AlwaysTrueTransitionCondition;
 					continue;
@@ -1106,7 +1105,6 @@ namespace World
 		m_StateTime += deltaSeconds * itState->second.Speed;
 		m_LoopWrappedThisFrame = false;
 
-		// 检测循环回绕并获取根运动总周期位移
 		const AnimState& curState = itState->second;
 		if (curState.Kind == AnimStateKind::SingleClip)
 		{
@@ -1149,7 +1147,6 @@ namespace World
 				m_InTransition = true;
 				m_TransitionTargetState = transition.TargetState;
 				m_TransitionDuration = std::max(transition.Duration, 0.001f);
-				// 起始过渡的这一帧也算进度(否则面板在触发帧显示 0%，与实际混合姿态不一致)。
 				m_TransitionElapsed = deltaSeconds;
 				m_TransitionTargetTime = deltaSeconds * targetSpeed;
 				m_TransitionProgress = std::clamp(m_TransitionElapsed / m_TransitionDuration, 0.0f, 1.0f);
@@ -1195,8 +1192,6 @@ namespace World
 		if (weights.empty())
 			return;
 
-		// 混合空间归一化步态相位同步（Phase Matching）：
-		// 计算加权平均时长 T_avg，统一相位采样，杜绝滑步与不同频步态撕裂
 		float weightedDuration = 0.0f;
 		float activeWeightSum = 0.0f;
 		for (const auto& entry : weights)
@@ -1363,7 +1358,6 @@ namespace World
 
 		for (const AnimLayer& layer : m_Layers)
 		{
-			// 未声明权重参数 = 常开（常量 1）；声明了参数则由参数（AnimGraphSystem 可驱动）控制。
 			const float weight = layer.WeightParameter.empty()
 				? 1.0f
 				: std::clamp(GetFloat(layer.WeightParameter, 0.0f), 0.0f, 1.0f);
@@ -1380,7 +1374,6 @@ namespace World
 					mask[static_cast<size_t>(index)] = std::clamp(entry.Weight, 0.0f, 1.0f);
 					if (layer.RecursiveMask)
 					{
-						// 树形递归遮罩：沿骨骼树向下递归赋权（除非后代节点有显式单独声明）
 						std::vector<size_t> stack;
 						stack.push_back(static_cast<size_t>(index));
 						while (!stack.empty())
@@ -1423,7 +1416,6 @@ namespace World
 			{
 				glm::vec3 delta = currentPos - m_LastRootPos;
 
-				// 循环回绕补偿 (Loop Wrap Compensation)：消除循环交接瞬间后退瞬移
 				if (m_LoopWrappedThisFrame && glm::length(m_TotalCycleDisplacement) > 1e-4f)
 				{
 					delta += m_TotalCycleDisplacement;
@@ -1434,7 +1426,6 @@ namespace World
 					delta += m_TotalCycleDisplacement;
 				}
 
-				// 严格根据 RootMotionMode 剔除轴向，杜绝 Jump/Fall 等名称潜规则硬编码！
 				if (m_RootMotionMode == RootMotionMode::Planar)
 				{
 					delta.y = 0.0f;
@@ -1450,7 +1441,6 @@ namespace World
 			outPose.RootRotationDelta = SafeNormalize(currentRot * glm::conjugate(m_LastRootRot));
 			}
 
-			// 姿态位移剥离 (Pose Stripping)：从骨骼局部姿态剥离已由根运动接管的位移分量，杜绝双重位移！
 			if (m_RootMotionMode == RootMotionMode::Planar)
 			{
 				outPose.Joints[static_cast<size_t>(rootIndex)].Translation.x = 0.0f;
@@ -1512,7 +1502,6 @@ namespace World
 	}
 
 	// =========================================================================
-	// .wanimgraph v1 读写
 	// =========================================================================
 
 	bool AnimGraph::SaveToFile(const std::string& path) const

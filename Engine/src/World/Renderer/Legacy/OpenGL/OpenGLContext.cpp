@@ -19,7 +19,7 @@ namespace World
 		// Make the OpenGL context current
 		glfwMakeContextCurrent(m_WindowHandle);
 		if (!m_InitializeLoader)
-			return; // 共享上下文的附加窗口:GLAD 指针由主窗口加载
+			return;
 		int status = gladLoadGLLoader((GLADloadproc)glfwGetProcAddress);
 		WLD_CORE_ASSERT(status, "Failed to initialize GLAD!");
 

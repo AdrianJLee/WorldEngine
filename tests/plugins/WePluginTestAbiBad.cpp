@@ -1,4 +1,3 @@
-// PLUG-T1 负例:插件自报的 AbiVersion 与宿主不等值(StructSize 正确)→ 必须被干净拒绝。
 #include "PluginTestSupport.h"
 
 using namespace World::Plugins;

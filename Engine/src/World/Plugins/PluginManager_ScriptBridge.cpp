@@ -6,8 +6,6 @@ namespace World::Plugins
 using namespace PluginManagerDetail;
 
 
-	// ---- T4:脚本函数库桥 ----------------------------------------------------------------
-
 bool PluginManager::BridgeRegisterScriptFunction(void* userData, const WeScriptFunctionDesc* desc){
 		auto* box = static_cast<HostApiBox*>(userData);
 		if (!box || !box->Manager)
@@ -42,7 +40,6 @@ bool PluginManager::BridgeUnregisterScriptFunction(void* userData, const char* n
 bool PluginManager::RegisterAssetType(Record& record, const WeAssetTypeDesc& desc){
 		const std::string& pluginId = record.Entry.Manifest.Id;
 
-		// 前缀校验:宿主要读 v1 全字段 ⇒ 声明的大小必须覆盖它;ABI 等值门同 WePlugin。
 		if (desc.StructSize < sizeof(WeAssetTypeDesc) || desc.AbiVersion != WE_PLUGIN_ABI_VERSION)
 		{
 			Log(WePluginLogWarn, pluginId + ": asset type registration rejected (struct/abi mismatch size="
@@ -59,7 +56,6 @@ bool PluginManager::RegisterAssetType(Record& record, const WeAssetTypeDesc& des
 		World::AssetTypeRegistry& registry = World::AssetTypeRegistry::Get();
 		if (registry.Find(id))
 		{
-			// 重复 id = 不覆盖(注册方必须处理返回值);可能是别的所有者,也可能是本插件第二次。
 			Log(WePluginLogWarn, pluginId + ": asset type '" + id
 				+ "' is already registered; registration ignored");
 			return false;
@@ -90,7 +86,7 @@ bool PluginManager::RegisterAssetType(Record& record, const WeAssetTypeDesc& des
 				}
 				catch (...)
 				{
-					ok = false;   // 契约违约(回调不得抛):当成"新建失败",不把异常带进编辑器
+					ok = false;
 				}
 				errorBuffer[sizeof(errorBuffer) - 1] = '\0';
 				if (!ok && error)
@@ -120,7 +116,6 @@ bool PluginManager::UnregisterAssetType(Record& record, const char* rawId){
 			record.RegisteredAssetTypes.end(), id);
 		if (tracked == record.RegisteredAssetTypes.end())
 		{
-			// 幂等口径:本插件没注册过 → true 且不报错;但别人的类型必须拒绝(不能顺手删掉)。
 			if (World::AssetTypeRegistry::Get().Find(id))
 			{
 				Log(WePluginLogWarn, pluginId + ": asset type '" + id
@@ -208,7 +203,7 @@ bool PluginManager::UnregisterAssetImporter(Record& record, const char* rawId){
 					}
 				}
 			}
-			return true;   // 幂等:没注册过 → true,不报错
+			return true;
 		}
 
 		record.RegisteredImporters.erase(tracked);
@@ -292,7 +287,6 @@ std::vector<std::shared_ptr<World::Asset::IAssetImporter>> PluginManager::Plugin
 bool PluginManager::RegisterComponent(Record& record, World::Schema::SchemaRegistry* registry, const WeComponentDesc& desc){
 		const std::string& pluginId = record.Entry.Manifest.Id;
 
-		// 前缀校验:宿主要读 v1 全字段 ⇒ 声明的大小必须覆盖它;ABI 等值门同 WePlugin。
 		if (desc.StructSize < sizeof(WeComponentDesc) || desc.AbiVersion != WE_PLUGIN_ABI_VERSION)
 		{
 			Log(WePluginLogWarn, pluginId + ": component registration rejected (struct/abi mismatch size="
@@ -307,8 +301,6 @@ bool PluginManager::RegisterComponent(Record& record, World::Schema::SchemaRegis
 		}
 		if (desc.ComponentId != 0)
 		{
-			// 组件存储 id 由**宿主**分配(T2c 起:声明了 Size 的组件由宿主合成 entt blob
-			// 存储并选保留段 id)。插件自报 id 会与宿主分配冲突,所以干净拒绝。
 			Log(WePluginLogWarn, pluginId + ": component '" + id + "' registration rejected (ComponentId="
 				+ std::to_string(desc.ComponentId)
 				+ "; no storage bridge is owned by plugins - the host assigns component storage ids,"
@@ -345,10 +337,6 @@ bool PluginManager::RegisterComponent(Record& record, World::Schema::SchemaRegis
 			return false;
 		}
 
-		// ---- T2c:存储桥声明(Size / Alignment)校验 --------------------------------
-		// Size == 0 = 保持 T2b 的 schema-only 行为(两字段都必须为 0);Size > 0 = 宿主为它
-		// 合成一个固定尺寸 blob 存储,组件能挂到场景实体上(Add/Remove/Copy/序列化/属性面板
-		// 全走既有 schema 通路)。
 		const uint32_t declaredSize = desc.Size;
 		const uint32_t declaredAlignment = desc.Alignment;
 		if (declaredSize == 0 && declaredAlignment != 0)
@@ -386,13 +374,9 @@ bool PluginManager::RegisterComponent(Record& record, World::Schema::SchemaRegis
 
 		World::Schema::TypeSchema schema;
 		schema.Id = World::Schema::TypeId(id);
-		// PLUG-CLEAN-1:显示名按约定键 `plugin.<pluginId>.<typeId>` 本地化(见
-		// ResolveComponentDisplayName;缺条目 = 插件声明的 DisplayName,行为不变)。
 		schema.DisplayName = ResolveComponentDisplayName(pluginId, id,
 			desc.DisplayName && desc.DisplayName[0] ? desc.DisplayName : "");
 		schema.Category = World::Schema::TypeCategory::Component;
-		// T2c:Size = 插件声明的结构总大小(0 = T2b 的 schema-only);Storage 在下面按声明
-		// 合成本次注册专属的 blob 存储绑定(只在注册进注册表**之前**填,保证指针稳定)。
 		schema.Size = declaredSize;
 		schema.Storage = nullptr;
 
@@ -434,7 +418,6 @@ bool PluginManager::RegisterComponent(Record& record, World::Schema::SchemaRegis
 					+ " does not match its kind (expected " + std::to_string(canonicalSize) + ")";
 				break;
 			}
-			// T2c:声明了结构大小时,每个字段必须落在结构内 —— 否则 blob 存储会越界。
 			if (declaredSize > 0 && (field.Offset > declaredSize
 				|| canonicalSize > declaredSize - field.Offset))
 			{
@@ -473,8 +456,6 @@ bool PluginManager::RegisterComponent(Record& record, World::Schema::SchemaRegis
 			return false;
 		}
 
-		// 存储绑定:在册槽位 + blob 类型(档位由声明大小决定)。绑定先建好再注册 ——
-		// 注册表里的 TypeSchema 拷贝持有它的地址,而 Schema.Storage 必须指向稳定地址。
 		RegisteredComponent entry;
 		entry.Id = id;
 		entry.Schema = std::move(schema);
@@ -508,7 +489,6 @@ bool PluginManager::RegisterComponent(Record& record, World::Schema::SchemaRegis
 			entry.DeclaredSize = declaredSize;
 		}
 
-		// 事务化:注册表校验失败不提交任何条目;失败时释放本次分配的槽位(不半注册)。
 		const World::Schema::SchemaRegistry::Status status = registry->RegisterModule(
 			PluginSchemaModule(pluginId), std::vector<World::Schema::TypeSchema> { entry.Schema });
 		if (status != World::Schema::SchemaRegistry::Status::Ok)
@@ -548,7 +528,6 @@ bool PluginManager::UnregisterComponent(Record& record, World::Schema::SchemaReg
 			[&id](const RegisteredComponent& item) { return item.Id == id; });
 		if (tracked == record.RegisteredComponents.end())
 		{
-			// 幂等口径:本插件没注册过 → true 且不报错;但别人的类型必须拒绝(不能顺手删掉)。
 			if (registry && registry->Find(id))
 			{
 				Log(WePluginLogWarn, pluginId + ": component '" + id
@@ -564,9 +543,6 @@ bool PluginManager::UnregisterComponent(Record& record, World::Schema::SchemaReg
 			return false;
 		}
 
-		// ---- T6:活实例门(与 Unload / UnloadForReload 对称)----------------------------
-		// 注销类型会让 blob 实例变成"没有 schema 的孤儿"(序列化直接丢数据),所以有实例时
-		// 干净拒绝:先移除组件/销毁场景,再注销。schema-only 组件(没有存储)不受影响。
 		if (tracked->Storage)
 		{
 			const std::size_t instances = World::Scene::CountLiveComponentInstances(
@@ -581,8 +557,6 @@ bool PluginManager::UnregisterComponent(Record& record, World::Schema::SchemaReg
 			}
 		}
 
-		// SchemaRegistry 只有模块级注销 ⇒ 把该插件的其余类型按原顺序重新注册回同一模块。
-		// 先从账本取拷贝(UnregisterModule 会销毁注册表里的原条目),再整体注销 + 重注册。
 		std::vector<World::Schema::TypeSchema> remaining;
 		remaining.reserve(record.RegisteredComponents.size() - 1);
 		for (const RegisteredComponent& item : record.RegisteredComponents)
@@ -596,8 +570,6 @@ bool PluginManager::UnregisterComponent(Record& record, World::Schema::SchemaReg
 				PluginSchemaModule(pluginId), remaining);
 			if (status != World::Schema::SchemaRegistry::Status::Ok)
 			{
-				// 其余类型此前都通过过校验,这里理论不可达;真发生 = 整个模块被丢弃并记 ERROR,
-				// 账本与槽位保持"模块为空"的一致状态(不留悬空访问器,也不留脏账)。
 				Log(WePluginLogError, pluginId + ": re-registering the remaining component types failed ("
 					+ World::Schema::SchemaRegistry::StatusName(status)
 					+ "); the plugin's component module was dropped");

@@ -127,20 +127,17 @@ namespace World::Physics2D
 			return result;
 
 		std::vector<glm::vec2> pts = inPoints;
-		// 确保逆时针 (CCW) 绕序
 		if (ComputePolygonSignedArea(pts) < 0.0f)
 		{
 			std::reverse(pts.begin(), pts.end());
 		}
 
-		// 若为简单凸多边形且顶点数 <= 8 (Box2D v3 b2Polygon 单个形状最大上限)，直接返回
 		if (pts.size() <= 8 && IsPolygonConvex(pts))
 		{
 			result.push_back(std::move(pts));
 			return result;
 		}
 
-		// 否则使用耳切法 (Ear Clipping) 剖分为 N-2 个三角形 (每三角形 3 顶点 <= 8)
 		std::vector<int> indices(pts.size());
 		for (size_t i = 0; i < pts.size(); ++i)
 			indices[i] = static_cast<int>(i);
@@ -161,11 +158,9 @@ namespace World::Physics2D
 				const glm::vec2& b = pts[currIdx];
 				const glm::vec2& c = pts[nextIdx];
 
-				// 凸角检测 (逆时针下叉积 > 0)
 				if (Cross2D(a, b, c) <= 1e-6f)
 					continue;
 
-				// 检测其余顶点是否落在此三角形内部
 				bool isEar = true;
 				for (size_t j = 0; j < n; ++j)
 				{
@@ -189,7 +184,6 @@ namespace World::Physics2D
 
 			if (!earFound)
 			{
-				// 非简单多边形或存在自交退化: 采用三角形扇 (Triangle Fan) 兜底分解
 				break;
 			}
 			++attempts;
@@ -201,7 +195,6 @@ namespace World::Physics2D
 		}
 		else if (indices.size() > 3)
 		{
-			// 兜底三角扇
 			for (size_t i = 1; i + 1 < indices.size(); ++i)
 			{
 				result.push_back({ pts[indices[0]], pts[indices[i]], pts[indices[i + 1]] });
@@ -215,28 +208,23 @@ namespace World::Physics2D
 		const glm::vec2& normalFromPlatformToOther, const glm::vec2& relVelocity)
 	{
 		const float platformAngle = entityRotZ + glm::radians(rotOffsetDeg);
-		// 平台局部正上方对应的世界法线向量
 		const glm::vec2 platformNormal { -std::sin(platformAngle), std::cos(platformAngle) };
 
-		// 允许碰撞的表面角度范围 (弧度)
 		const float halfArcRad = glm::radians(std::max(10.0f, std::min(360.0f, surfaceArcDeg)) * 0.5f);
 		const float cosThreshold = std::cos(halfArcRad);
 
-		// 碰撞法线与平台正上方夹角判定
 		const float normDot = glm::dot(normalFromPlatformToOther, platformNormal);
 		if (normDot < cosThreshold)
 		{
-			return false; // 处于单向表面有效弧度之外 (例如从下方或侧边经过)
+			return false;
 		}
 
-		// 相对速度检测: 若对方物体正在沿着平台法线正向移动 (自下向上穿透跳起)，允许其继续穿过
 		const float velDot = glm::dot(relVelocity, platformNormal);
 		if (velDot > 0.05f)
 		{
-			return false; // 向上跳起中，穿透不阻挡
+			return false;
 		}
 
-		// 从上方下落接触，进行坚固实体阻挡
 		return true;
 	}
 }

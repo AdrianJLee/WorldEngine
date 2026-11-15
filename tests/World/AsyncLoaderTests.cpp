@@ -1,13 +1,4 @@
-// T5c(2026-10-04):异步加载器 —— 工作线程解析 + 主线程提交的两阶段。
 //
-// 验收口径:
-//   1. 异步路径产出的 Mesh 与**同步** LoadWModel 逐字节相同(共用 BuildFromWModel,一致性是结构性的);
-//   2. RequestMesh 幂等:第二次不重排任务,状态稳定;
-//   3. Pending → PumpCompletions → Mesh 缓存命中;提交后异步层不再记账;
-//   4. 内联回退(WLD_NO_PARALLEL / JobSystem 未运行)结果与异步路径逐字节相同;
-//   5. 坏文件 ⇒ Failed + 可读原因,且不会"逐帧重试";
-//   6. Cancel 后工作线程的结果被丢弃(不复活条目),PumpCompletions 不得把它塞进缓存;
-//   7. ScenePrefetch:走查组件登记请求,幂等计数正确。
 #include "World/Asset/AsyncLoader.h"
 #include "World/Asset/ScenePrefetch.h"
 #include "World/Asset/WModelIO.h"
@@ -38,7 +29,6 @@ namespace
 	}
 #define CHECK(expression) Check(static_cast<bool>(expression), #expression, __LINE__)
 
-	// 与 ModelIOTests 同形的极小模型(3 顶点 1 三角形),确定性字节。
 	World::Asset::WModelData MakeTinyModel()
 	{
 		World::Asset::WModelData model;
@@ -72,7 +62,6 @@ namespace
 		CHECK(error.empty());
 	}
 
-	// 逐字节比较两个 Mesh 的 CPU 侧内容(顶点/索引/包围盒/子网格/节点/材质槽)。
 	bool SameMeshBytes(const World::Mesh& a, const World::Mesh& b)
 	{
 		const World::MeshDesc& da = a.GetDesc();
@@ -95,14 +84,12 @@ namespace
 		return a.GetMaterialSlots() == b.GetMaterialSlots();
 	}
 
-	// ---- 1/3/4. 异步 == 同步(逐字节),且提交后缓存命中 ----
 	void AsyncMatchesSync(const std::filesystem::path& root)
 	{
 		const std::filesystem::path file = root / "models" / "tiny.wmodel";
 		WriteModel(file);
 		const std::string logical = file.string();
 
-		// 同步基准(先清缓存,避免相互污染)。
 		World::Mesh::ClearWModelCache();
 		std::string syncError;
 		Ref<World::Mesh> syncMesh = World::Mesh::LoadWModel(logical, &syncError);
@@ -112,18 +99,15 @@ namespace
 
 		AsyncLoader loader;
 		const PathId path = StringPool::Get().InternPath(logical);
-		// 第一次:登记(内联或异步,取决于 JobSystem 是否在跑)。
 		const AsyncLoader::Status first = loader.RequestMesh(path);
 		CHECK(first.State == AsyncLoader::Phase::Pending || first.State == AsyncLoader::Phase::Ready);
 
-		// 幂等:第二次请求不该改变状态(仍是在飞或已就绪)。
 		const AsyncLoader::Status second = loader.RequestMesh(path);
 		CHECK(second.State == first.State);
 
 		const std::size_t committed = loader.PumpCompletions();
 		CHECK(committed <= 1u);
 
-		// 提交之后:异步层记账清空,权威状态在 Mesh 的缓存里。
 		CHECK(loader.PendingCount() == 0u);
 		CHECK(loader.ReadyCount() == 0u);
 
@@ -134,7 +118,6 @@ namespace
 		World::Mesh::ClearWModelCache();
 	}
 
-	// ---- 5. 坏文件 ⇒ Failed + 原因,不重排 ----
 	void BrokenFileFailsOnce(const std::filesystem::path& root)
 	{
 		const std::filesystem::path file = root / "models" / "broken.wmodel";
@@ -152,14 +135,11 @@ namespace
 		CHECK(status.State == AsyncLoader::Phase::Failed);
 		CHECK(!status.Error.empty());
 		CHECK(loader.FailedCount() == 1u);
-		// 失败不重试:再请求仍是 Failed(不会重新排任务)。
 		CHECK(loader.RequestMesh(path).State == AsyncLoader::Phase::Failed);
 
-		// 空路径直接拒绝,不记账。
 		CHECK(loader.RequestMesh(PathId()).State == AsyncLoader::Phase::Failed);
 	}
 
-	// ---- 6. Cancel 丢弃在飞结果 ----
 	void CancelDropsInFlight(const std::filesystem::path& root)
 	{
 		const std::filesystem::path file = root / "models" / "cancel.wmodel";
@@ -171,17 +151,13 @@ namespace
 		loader.RequestMesh(path);
 		loader.Cancel(path);
 		CHECK(loader.Query(path).State == AsyncLoader::Phase::None);
-		// 即使工作线程已经算完,提交点也不得把它塞进缓存。
 		loader.PumpCompletions();
 		CHECK(loader.PendingCount() == 0u);
-		// EvictWModel 返回"该键是否存在" ⇒ 用它探测缓存里确实**没有**被塞进来的条目。
 		CHECK(!World::Mesh::EvictWModel(path));
-		// 而同步路径仍然可用(取消的是"这次异步加载",不是这个资产)。
 		CHECK(World::Mesh::LoadWModel(path, nullptr) != nullptr);
 		World::Mesh::ClearWModelCache();
 	}
 
-	// ---- 7. 场景预取 ----
 	void ScenePrefetchCounts(const std::filesystem::path& root)
 	{
 		const std::filesystem::path file = root / "models" / "scene_probe.wmodel";
@@ -193,10 +169,8 @@ namespace
 		World::MeshRendererComponent renderer;
 		renderer.Mesh.Path = StringPool::Get().InternPath(file.string());
 		scene->GetRegistry().emplace<World::MeshRendererComponent>(a, renderer);
-		// 第二个实体引用同一路径:预取应计为"已知",不重复请求。
 		const entt::entity b = scene->GetRegistry().create();
 		scene->GetRegistry().emplace<World::MeshRendererComponent>(b, renderer);
-		// 一个空的渲染组件:没有路径 ⇒ 不请求。
 		const entt::entity c = scene->GetRegistry().create();
 		scene->GetRegistry().emplace<World::MeshRendererComponent>(c, World::MeshRendererComponent {});
 

@@ -2,7 +2,6 @@
 
 namespace World
 {
-	// 定义帧缓冲纹理格式
 	enum class FramebufferTextureFormat
 	{
 		None = 0,
@@ -17,7 +16,6 @@ namespace World
 		Depth = Depth24Stencil8,
 	};
 
-	// 定义帧缓冲纹理规范
 	struct FramebufferTextureSpecification
 	{
 		FramebufferTextureSpecification(FramebufferTextureFormat format)
@@ -29,7 +27,6 @@ namespace World
 		// TODO: Filtering/wrap
 	};
 
-	// 定义帧缓冲附件规范，允许用户指定多个附件（例如多个颜色附件和一个深度附件）
 	struct FramebufferAttachmentSpecification
 	{
 		FramebufferAttachmentSpecification() = default;
@@ -40,7 +37,6 @@ namespace World
 		std::vector<FramebufferTextureSpecification> Attachments;
 	};
 
-	// 定义帧缓冲规范，包含帧缓冲的尺寸、附件规格等信息
 	struct FramebufferSpecification
 	{
 		uint32_t Width, Height;
@@ -54,7 +50,6 @@ namespace World
 		bool SwapChainTarget = false;
 	};
 
-	// 将渲染的内容渲染到一个纹理对象上，可以用于后续的屏幕空间效果或者作为一个离屏渲染目标
 	class Framebuffer
 	{
 	public:

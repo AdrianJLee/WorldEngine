@@ -32,20 +32,12 @@
 
 namespace World
 {
-namespace TextureSettingsPanelDetail {}   // 前置声明:下面的 using 必须先见到这个名字
-using namespace TextureSettingsPanelDetail;   // 等价于拆分前的文件内匿名命名空间可见性
+namespace TextureSettingsPanelDetail {}
+using namespace TextureSettingsPanelDetail;
 	namespace TextureSettingsPanelDetail
 	{
-		// 源图扩展名(与 TextureCompiler::BakeDirectory 的候选顺序一致)。
 		const char* const kSourceCandidates[] = { ".png", ".jpg", ".jpeg", ".tga", ".bmp" };
 
-		// M4-TEX P5 预览口径:
-		//   * 源图**解码一次**;长边超过 kPreviewSourceMaxEdge 时当场落一次(之后每次改设置都从这份
-		//     像素重采样,不再回磁盘/解码器);
-		//   * 草稿纹理再压到 kDraftPreviewMaxEdge(即时路径必须便宜;状态行标注 "capped",
-		//     真产物烘完就换成全分辨率的产物纹理);
-		//   * 需要真编码的改动(compression / mips / usage / 尺寸…)走 kPreviewBakeDebounceSeconds 防抖,
-		//     在**工作线程**里跑 `TextureCompiler::BakeFile`。
 		constexpr uint32_t kPreviewSourceMaxEdge = 2048;
 		constexpr uint32_t kDraftPreviewMaxEdge = 1024;
 		constexpr double kPreviewBakeDebounceSeconds = 0.35;
@@ -66,8 +58,6 @@ std::string UpperAscii(std::string text);
 
 void RevealPathInExplorer(const std::filesystem::path& path);
 
-
-		// ---- 预览图像处理:与 TextureCompiler 的缩放口径一致(线性空间平均),压缩交给 GPU ----
 
 		inline uint8_t ToLinearByte(uint8_t value)
 		{
@@ -101,12 +91,9 @@ std::filesystem::path ArtifactPathForSource(const std::filesystem::path& sourceF
 std::filesystem::path LegacyArtifactPathForSource(const std::filesystem::path& sourceFile);
 
 
-		// 预览缩放的统一口径:`Factor` 是"相对 fit"的倍率(跨草稿/产物换尺寸时取景不跳)。
-		// 绝对范围 = [min(fit, 1), max(fit, 32)] —— 小图能退到 1:1(而不是被拉满到 fit),
-		// 大图不会比 fit 更小(fit 本来就把整张装进预览)。
 		struct PreviewZoomRange
 		{
-			float Fit = 1.0f;     // fit 的绝对倍率(屏幕像素 / 纹素)
+			float Fit = 1.0f;
 			float MinFactor = 1.0f;
 			float MaxFactor = 1.0f;
 		};
@@ -114,7 +101,6 @@ PreviewZoomRange PreviewZoomFor(const Wui::WuiRect& rect, uint32_t width, uint32
 
 	}
 
-	// ---- 资产与请求 ----
 
 	namespace Editor
 	{

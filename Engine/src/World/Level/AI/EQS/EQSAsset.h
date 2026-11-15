@@ -62,7 +62,6 @@ namespace World::EQS
 
 		std::shared_ptr<EQSQuery> BuildQuery(uint32_t targetHint = 0) const;
 
-		// 静态缓存与加载接口
 		static std::shared_ptr<EQSAsset> GetOrLoad(const std::string& logicalOrPhysicalPath);
 		static void ClearCache();
 

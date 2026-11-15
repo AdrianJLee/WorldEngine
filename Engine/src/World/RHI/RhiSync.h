@@ -14,7 +14,7 @@ namespace World::Rhi
 	{
 	public:
 		virtual ~Fence() = default;
-		virtual void Wait(uint64_t timeoutNs = UINT64_MAX) = 0;   // UINT64_MAX = 无限
+		virtual void Wait(uint64_t timeoutNs = UINT64_MAX) = 0;
 		virtual bool IsSignaled() const = 0;
 		virtual void Reset() = 0;
 	};
@@ -23,7 +23,6 @@ namespace World::Rhi
 	{
 	public:
 		virtual ~Semaphore() = default;
-		// 时间线信号量:Wait/Signal 使用数值;二值信号量忽略数值。
 		virtual void Signal(uint64_t value = 0) = 0;
 		virtual void Wait(uint64_t value = 0) = 0;
 		virtual bool IsTimeline() const = 0;

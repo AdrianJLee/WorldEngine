@@ -1,8 +1,4 @@
-// PLUG-T2a 正例:宿主注册面 —— 资产类型(含"新建"回调 + userData 回传)、
-// 导入器(Matches / SettingsFingerprint / Import 走 C ABI + sink)、重复注册与幂等注销。
 //
-// 证据口径:插件侧只经 host.Log 回传结果(单测用 World::Log::RecentLines 取回),
-// 宿主注册表/导入面由单测直接读。
 #include "PluginTestSupport.h"
 
 #include <cstdint>
@@ -15,7 +11,7 @@ using namespace World::Plugins;
 
 namespace
 {
-	char kMarker[] = "created-by-test.hostapi";   // Create 的 userData:内容写进产物 → 证明原样回传
+	char kMarker[] = "created-by-test.hostapi";
 
 	constexpr const char* kAssetTypeId = "test.hostapi.type";
 	constexpr const char* kImporterId = "test.hostapi.importer";
@@ -102,7 +98,7 @@ namespace
 			WeTestPlugin::Log("host registration surface missing; rejected", WePluginLogError);
 			return false;
 		}
-		WeTestPlugin::Host() = host;   // WeTestPlugin::Log 走这张表回传插件侧证据
+		WeTestPlugin::Host() = host;
 
 		WeAssetTypeDesc type;
 		type.Id = kAssetTypeId;

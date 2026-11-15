@@ -18,7 +18,6 @@ namespace World
 {
 	namespace
 	{
-		// 标准顶点结构:与 MakeStandardLayout 的 offset/stride 保持一致。
 		struct StandardVertex
 		{
 			glm::vec3 Position;
@@ -26,15 +25,10 @@ namespace World
 			glm::vec2 TexCoord;
 		};
 		static_assert(sizeof(StandardVertex) == 32, "StandardVertex must stay 32 bytes (stride contract)");
-		// 数据布局门禁 C(标准 docs/dev/performance-and-data-layout.md §4.3 硬规则 1):逐字段偏移。
-		// 顶点属性用 offset/stride 绑定:成员顺序变了而总大小不变(constexpr 断言会放过)时,
-		// 只有逐字段偏移能拦下 —— 表现是法线/UV 读成别的字段,画面静默出错。
 		static_assert(offsetof(StandardVertex, Position) == 0, "StandardVertex.Position at 0");
 		static_assert(offsetof(StandardVertex, Normal) == 12, "StandardVertex.Normal at 12");
 		static_assert(offsetof(StandardVertex, TexCoord) == 24, "StandardVertex.TexCoord at 24");
 
-		// D5c-3b 布局 2 顶点:标准 32B + joints/weights 32B = 64B。
-		// 与 WModelIO::WModelVertex + WModelIO::WModelSkinVertex 逐字段对应(memcpy 逐块拷贝)。
 		struct SkinnedVertex
 		{
 			glm::vec3 Position;
@@ -49,8 +43,6 @@ namespace World
 		static_assert(offsetof(SkinnedVertex, Normal) == 12, "SkinnedVertex.Normal at 12");
 		static_assert(offsetof(SkinnedVertex, TexCoord) == 24, "SkinnedVertex.TexCoord at 24");
 		static_assert(offsetof(SkinnedVertex, Weights) == 48, "SkinnedVertex.Weights at 48");
-		// joints+weights 块大小用本地布局表达(不再引用 Asset 侧类型:Mesh.cpp 只依赖自己的
-		// 顶点布局,避免跨模块头文件/PCH 的可见性问题——实测引用 Asset::WModelIO::WModelSkinVertex 编译不过)。
 		static_assert(sizeof(SkinnedVertex) - offsetof(SkinnedVertex, Joints) == 32,
 			"skin vertex block (joints+weights) must be 32 bytes");
 
@@ -67,9 +59,6 @@ namespace World
 			}
 		}
 
-		// .wmodel 进程内缓存(键 = 驻留路径 id:同一路径的所有写法归一后同键,免去每帧字符串归一化+哈希)。不导出:生命周期与进程一致,
-		// Renderer3D 的 GPU 缓冲缓存按 Mesh 指针做键,因此 MeshGpu 里持有 Owner Ref,
-		// 保证"缓存被清空后新 Mesh 复用同一地址"不会命中旧 GPU 资源。
 		std::unordered_map<PathId, Ref<Mesh>>& WModelCache()
 		{
 			static std::unordered_map<PathId, Ref<Mesh>> cache;
@@ -83,7 +72,6 @@ namespace World
 			if (declared.Binding == binding)
 				return declared.Stride;
 
-		// 没有显式声明时按属性推导:取"该绑定内最大 offset + 该属性大小"。
 		uint32_t stride = 0;
 		for (const Rhi::VertexAttribute& attribute : Attributes)
 		{
@@ -163,15 +151,11 @@ namespace World
 
 	Ref<Mesh> Mesh::BuildFromWModel(Asset::WModelData data, const std::string& debugPath, std::string* error)
 	{
-		// **纯 CPU**:无 IO、无缓存、无 RHI。同步 LoadWModel 与异步工作线程共用这一份,
-		// 所以"异步结果 == 同步结果"是结构性的而不是靠约定去对。
 		if (data.Vertices.empty() || data.Indices.empty())
 		{
 			if (error) *error = ".wmodel has no geometry";
 			return nullptr;
 		}
-		// 包围盒健全性:格式里存了 min/max,坏值(反向/NaN)会让阴影正交矩阵与后续剔除失真,
-		// 属于"坏文件硬报错"的一部分。
 		const auto finite = [](const glm::vec3& value)
 		{
 			return std::isfinite(value.x) && std::isfinite(value.y) && std::isfinite(value.z);
@@ -190,8 +174,6 @@ namespace World
 		desc.VertexLayoutId = data.VertexLayoutId;
 		if (data.VertexLayoutId == kVertexLayoutSkinned)
 		{
-			// 布局 2:解析器已保证 SkinVertices 与 Vertices 一一对应(长度不齐时 Parse 就报错),
-			// 这里再挡一次,避免手工构造的 WModelData 越界读。
 			if (data.SkinVertices.size() != data.Vertices.size())
 			{
 				if (error) *error = "skinned .wmodel has mismatched joints/weights count";
@@ -199,8 +181,6 @@ namespace World
 			}
 			desc.Layout = MakeSkinnedLayout();
 			desc.VertexData.resize(data.Vertices.size() * sizeof(SkinnedVertex));
-			// 逐顶点拼接(标准 32B + skin 32B):WModelVertex 与 StandardVertex,
-			// WModelSkinVertex 与 SkinnedVertex 的后半段逐字段一致,整块 memcpy 即可。
 			for (size_t vertex = 0; vertex < data.Vertices.size(); ++vertex)
 			{
 				auto* target = reinterpret_cast<SkinnedVertex*>(
@@ -212,13 +192,10 @@ namespace World
 		}
 		else
 		{
-			// 布局 1 逐字节不变:同一份 MakeStandardLayout + StandardVertex 直拷。
 			desc.Layout = MakeStandardLayout();
 			desc.VertexData.resize(data.Vertices.size() * sizeof(StandardVertex));
 			std::memcpy(desc.VertexData.data(), data.Vertices.data(), desc.VertexData.size());
 		}
-		// 蒙皮模型要连源数据一起保留(见 GetSkinSourceData):索引只能复制;
-		// 非蒙皮仍走 move,不为静态模型多付一次索引拷贝。
 		const bool keepSource = data.VertexLayoutId == kVertexLayoutSkinned;
 		if (keepSource)
 			desc.Indices = data.Indices;
@@ -247,10 +224,6 @@ namespace World
 			nodes.push_back({ source.Parent, source.MeshIndex, source.Translation, source.Rotation,
 				source.Scale, source.Name });
 
-		// 文件里的包围盒即资产契约(导入器按几何算出);Create 已按顶点重算一遍,
-		// 这里用文件值覆盖,保持 .wmodel 的"存什么读什么"语义。
-		// 先把还要用的值取出来:一旦 data 被移进 skinSource,`std::move(data.MaterialSlots)`
-		// 与 `data.Bounds` 就会读到 moved-from 的对象(而且构造参数的求值顺序未定义)。
 		const MeshBounds bounds { data.Bounds.Min, data.Bounds.Max };
 		std::vector<std::string> materialSlots = std::move(data.MaterialSlots);
 		Ref<const Asset::WModelData> skinSource;
@@ -269,7 +242,7 @@ namespace World
 			return false;
 		auto& cache = WModelCache();
 		if (cache.find(path) != cache.end())
-			return false;   // 缓存优先:已有条目时不覆盖(可能与更早的强引用不一致)
+			return false;
 		cache.emplace(path, std::move(mesh));
 		return true;
 	}
@@ -325,7 +298,6 @@ namespace World
 			return cached->second;
 		}
 
-		// 缓存未命中才是冷路径:物化成逻辑路径去读盘;读成功后会以同一个 PathId 入缓存。
 		return LoadWModel(StringPool::Get().PathOf(path), error);
 	}
 	bool Mesh::EvictWModel(PathId path)
@@ -337,8 +309,6 @@ namespace World
 
 		Ref<Mesh> victim = std::move(found->second);
 		cache.erase(found);
-		// GPU 侧 MeshGpu 持有 Owner 强引用 ⇒ 不清 GPU 条目的话缓冲永远释放不掉。
-		// PurgeMeshGpu 内部走 Renderer::QueueRelease,避免释放仍在飞命令缓冲引用的句柄。
 		Renderer3D::PurgeMeshGpu(victim.get());
 		return true;
 	}
@@ -372,7 +342,6 @@ namespace World
 	Ref<Mesh> Mesh::CreateUnitCube(float size)
 	{
 		const float h = size * 0.5f;
-		// 每个面 4 个独立顶点(法线/UV 不共享),与大多数引擎的默认立方体一致。
 		struct Face
 		{
 			glm::vec3 Normal;
@@ -405,10 +374,6 @@ namespace World
 		for (uint32_t face = 0; face < 6; ++face)
 		{
 			const uint32_t base = face * 4;
-			// 约定(与 UnitPlane 一致):顶点按面对外法线逆时针排列,即
-			// (v1-v0)×(v2-v0) 指向**外**法线方向。之前这里是 {0,2,1, 2,0,3},
-			// 叉积指向内法线 —— cube 与 plane 绕序相反,任何单一 FrontFace 约定
-			// 都必然让其中一个"里外反了"(实测:立方体看到内壁)。
 			desc.Indices.insert(desc.Indices.end(),
 				{ base + 0, base + 1, base + 2, base + 0, base + 2, base + 3 });
 		}
@@ -433,8 +398,6 @@ namespace World
 
 	Ref<Mesh> Mesh::CreateUnitSphere(float size, uint32_t segments, uint32_t rings)
 	{
-		// D3:材质预览的标准球。角度约定与 Mesh::CreateUnitCube/Plane 一致(外法线朝外、
-		// 绕序从外侧看逆时针),这样 3D 管线用同一套 FrontFace/剔除设置即可。
 		segments = std::max(3u, segments);
 		rings = std::max(2u, rings);
 		const float radius = size * 0.5f;
@@ -452,7 +415,7 @@ namespace World
 		for (uint32_t row = 0; row < vertexRows; ++row)
 		{
 			const float v = static_cast<float>(row) / static_cast<float>(rings);
-			const float phi = v * kPi;                  // 0(北极) → π(南极)
+			const float phi = v * kPi;
 			const float sinPhi = std::sin(phi);
 			const float cosPhi = std::cos(phi);
 			for (uint32_t column = 0; column < vertexColumns; ++column)
@@ -476,7 +439,6 @@ namespace World
 				const uint32_t b = a + 1;
 				const uint32_t c = a + vertexColumns;
 				const uint32_t d = c + 1;
-				// 从外侧看逆时针(与 cube/plane 的约定一致)。
 				desc.Indices.insert(desc.Indices.end(), { a, c, b, b, c, d });
 			}
 		}

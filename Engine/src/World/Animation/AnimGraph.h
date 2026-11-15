@@ -52,7 +52,6 @@ namespace World
 	class WLD_API TwoBoneIK
 	{
 	public:
-		// 解析解算器 (余弦定理): 根据目标位置与极向量求解大腿与小腿旋转
 		static bool Solve(
 			const glm::vec3& rootPos,
 			const glm::vec3& midPos,
@@ -66,7 +65,6 @@ namespace World
 	class WLD_API FootIK
 	{
 	public:
-		// 联动地貌高度场采样双足自适应高度与骨盆下沉量
 		static void SolveTerrainPlacement(
 			const TerrainData& terrain,
 			const glm::vec3& characterPos,
@@ -93,7 +91,6 @@ namespace World
 		size_t GetSampleCount() const { return m_Samples.size(); }
 		const std::vector<BlendSample1D>& GetSamples() const { return m_Samples; }
 
-		// 计算指定参数下的混合对与权重（端点夹取；单样本 → 自身权重 1）
 		void Evaluate(float param, size_t& outIdx0, size_t& outIdx1, float& outFactor) const;
 
 	private:
@@ -121,11 +118,8 @@ namespace World
 		size_t GetSampleCount() const { return m_Samples.size(); }
 		const std::vector<BlendSample2D>& GetSamples() const { return m_Samples; }
 
-		// Delaunay 三角剖分结果（样本下标三元组）；样本变更后惰性重建。编辑器用它画连线。
 		const std::vector<BlendTriangle2D>& GetTriangles() const;
 
-		// 重心坐标混合：命中三角形 3 个样本的 (index, weight)，权重和为 1；
-		// 凸包外投影到最近边/点；退化（<3 点或共线）走 1D/最近点；永不输出 NaN。
 		void Evaluate(const glm::vec2& param, std::vector<std::pair<size_t, float>>& outWeights) const;
 
 	private:
@@ -161,9 +155,9 @@ namespace World
 	struct WLD_API AnimTransition
 	{
 		std::string TargetState;
-		float Duration { 0.2f }; // 跨状态平滑混合时间 (秒)
-		std::string ConditionExpression;                    // 资产来源
-		std::function<bool(const std::unordered_map<std::string, float>&)> Condition; // 代码来源，优先于表达式
+		float Duration { 0.2f };
+		std::string ConditionExpression;
+		std::function<bool(const std::unordered_map<std::string, float>&)> Condition;
 	};
 
 	struct WLD_API AnimState
@@ -190,25 +184,19 @@ namespace World
 		void AddState(const AnimState& state);
 		void SetInitialState(const std::string& stateName);
 
-		// 设置控制参数 (如 "Speed", "Direction", "IsFalling")
 		void SetFloat(const std::string& name, float value);
 		float GetFloat(const std::string& name, float fallback = 0.0f) const;
 		void SetBool(const std::string& name, bool value);
 		bool GetBool(const std::string& name, bool fallback = false) const;
 		const std::unordered_map<std::string, float>& GetParameters() const { return m_Parameters; }
 
-		// 推进时间并进行状态切换与跨状态姿态融合
 		void Update(float deltaSeconds);
 
-		// 采样当前融合后的姿态（含 blend spaces + layers），不依赖 skin。
-		// outPose.Joints 长度 = model.Nodes.size()；RootMotionDelta/RootRotationDelta 为本帧增量。
 		bool EvaluatePose(const Asset::WModelData& model, AnimPose& outPose);
 
-		// 旧接口：EvaluatePose + BuildPalette（不含场景 Foot IK —— 那属于 AnimGraphSystem）。
 		bool EvaluatePalette(const Asset::WModelData& model, uint32_t skinIndex,
 			std::vector<glm::mat4>& outPalette, glm::vec3& outRootMotionDelta);
 
-		// 给定姿态直接求 skin 调色板（运行时在 Foot IK 之后调用）。
 		bool BuildPalette(const Asset::WModelData& model, uint32_t skinIndex,
 			const AnimPose& pose, std::vector<glm::mat4>& outPalette) const;
 
@@ -218,7 +206,6 @@ namespace World
 		const std::string& GetTransitionTargetState() const { return m_TransitionTargetState; }
 		bool IsInTransition() const { return m_InTransition; }
 
-		// ---- 资产管理 ----
 		void Clear();
 		const std::map<std::string, AnimState>& GetStates() const { return m_States; }
 		const AnimState* FindState(const std::string& name) const;
@@ -243,9 +230,6 @@ namespace World
 		uint32_t GetVersion() const { return m_Version; }
 		void SetVersion(uint32_t v) { m_Version = v; }
 
-		// 资产默认参数（构造实例时灌入 m_Parameters）
-		// 图级参数定义（编辑器可增删）：参数名是脚本/条件里的标识符，保持英文；
-		// UI 只本地化说明与类型标签。Bool 在运行时仍是 0/1 float，便于条件解析器复用。
 		enum class AnimParameterType : uint8_t
 		{
 			Float = 0,
@@ -262,13 +246,9 @@ namespace World
 			std::string Unit;
 		};
 
-		// 资产默认参数（构造实例时灌入 m_Parameters）
 		void SetParameterDefault(const std::string& name, float value);
 		const std::map<std::string, float>& GetParameterDefaults() const { return m_ParameterDefaults; }
 
-		// ---- 参数定义表（编辑器与运行时共用同一份事实源）----
-		// 与 SetParameterDefault 的区别：这里同时声明类型/范围/单位，供编辑器生成控件；
-		// SetParameterDefault 只改默认值，已存在时保留类型与范围。
 		void SetParameterDefinition(const AnimParameterDefinition& definition);
 		bool RemoveParameterDefinition(const std::string& name);
 		const AnimParameterDefinition* FindParameterDefinition(const std::string& name) const;
@@ -279,7 +259,6 @@ namespace World
 		AnimParameterType GetParameterType(const std::string& name,
 			AnimParameterType fallback = AnimParameterType::Float) const;
 
-		// 持久化
 		bool SaveToFile(const std::string& path) const;
 		bool LoadFromFile(const std::string& path);
 		bool SaveToFile(const std::string& path, std::string* error) const;
@@ -313,11 +292,9 @@ namespace World
 		std::string m_SkeletonPath;
 		RootMotionMode m_RootMotionMode { RootMotionMode::Planar };
 
-		// 循环回绕补偿与位移缓存
 		glm::vec3 m_TotalCycleDisplacement { 0.0f };
 		bool m_LoopWrappedThisFrame { false };
 
-		// 根运动按“上一帧绝对根 TRS”求增量；EvaluatePose 每帧更新。
 		glm::vec3 m_LastRootPos { 0.0f };
 		glm::quat m_LastRootRot { 1.0f, 0.0f, 0.0f, 0.0f };
 		bool m_HaveRootSample { false };

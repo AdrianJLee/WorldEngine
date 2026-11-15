@@ -5,7 +5,6 @@ namespace World::Vfs
 {
 	namespace
 	{
-		// 逐组件比较:resolved 必须以 root 为前缀(严格目录树内,防符号链接逃逸)。
 		bool IsUnderRoot(const std::filesystem::path& resolved, const std::filesystem::path& root)
 		{
 			auto a = resolved.begin();

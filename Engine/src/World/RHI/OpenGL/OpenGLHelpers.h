@@ -6,7 +6,6 @@
 
 namespace World::Rhi::OpenGL
 {
-	// 合同 → GL 常量映射。返回 0 表示该格式/枚举 GL 后端不支持。
 	GLenum ToGLInternalFormat(Format format);
 	GLenum ToGLDataFormat(Format format);
 	GLenum ToGLDataType(Format format);

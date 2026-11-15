@@ -62,9 +62,9 @@ namespace World::Level
 
 	enum class StreamingLodTier : uint8_t
 	{
-		Near = 0, // 高精实体与动力学碰撞体
-		Mid = 1,  // 静态网格与静态碰撞体
-		Far = 2   // 远景 HLOD 与地表高度场
+		Near = 0,
+		Mid = 1,
+		Far = 2
 	};
 
 	struct ChunkStreamingEvaluation

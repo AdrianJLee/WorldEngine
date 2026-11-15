@@ -8,7 +8,6 @@ using namespace EditorShellDetail;
 
 namespace EditorShellDetail
 {
-		// 名称 → 文件名:去掉用户可能顺手输入的 `.h` 后缀与首尾空白(与内容浏览器同名口径)。
 std::string CppScriptBaseName(const std::string& text){
 			std::string name = text;
 			while (!name.empty() && (name.front() == ' ' || name.front() == '\t'))
@@ -21,7 +20,6 @@ std::string CppScriptBaseName(const std::string& text){
 		}
 
 
-		// 合法 C++ 标识符:[A-Za-z_][A-Za-z0-9_]*。
 bool IsValidCppIdentifier(const std::string& name){
 			if (name.empty())
 				return false;
@@ -41,9 +39,6 @@ bool IsValidCppIdentifier(const std::string& name){
 		}
 
 
-		// PECS-T11:下拉的**显示名**走本地化(中文界面画「组件 / 系统 / 空」),无障碍 value 仍是
-		// 上面的英文术语 —— 画完 Combo 后按同一 id 再登记一次覆盖回术语(后写覆盖,与内容浏览器
-		// 菜单项同一手法),脚本/探针的断言口径不变。
 const char* CppScriptKindTerm(int kind){
 			switch (kind)
 			{
@@ -64,8 +59,6 @@ const char* CppScriptKindLabelKey(int kind){
 		}
 
 
-		// 相对**项目根**的落点:回显 / 行内错误 / 操作日志统一走这一份口径。
-		//   组件 → src/Components/<Name>.h;系统 → src/Systems/<Name>.h;空 → src/<Name>.h。
 std::string CppScriptRelativePath(int kind, const std::string& name){
 			switch (kind)
 			{
@@ -76,7 +69,6 @@ std::string CppScriptRelativePath(int kind, const std::string& name){
 		}
 
 
-		// 操作日志里的目录口径(默认类型的值与既有 `new-cpp-ask` 逐字相同)。
 std::string CppScriptRelativeDir(int kind){
 			switch (kind)
 			{
@@ -89,7 +81,6 @@ std::string CppScriptRelativeDir(int kind){
 
 		// ---- PECS-T9:File ▸ New Lua System… ----
 
-		// 系统名 → 文件名:剥掉 `.luau` / `.lua` 后缀与首尾空白(与 CppScriptBaseName 同口径)。
 std::string LuaSystemBaseName(const std::string& text){
 			std::string name = text;
 			while (!name.empty() && (name.front() == ' ' || name.front() == '\t'))
@@ -109,8 +100,6 @@ std::string LuaSystemBaseName(const std::string& text){
 		}
 
 
-		// 资产文件名合法性(Windows 口径,与内容浏览器的资产命名同一套):非空、不是 '.'/'..'、
-		// 不含 `\ / : * ? " < > |`、不以点或空格结尾。空串由调用方先给"不能为空"。
 bool IsValidLuaScriptFileName(const std::string& name){
 			if (name.empty() || name == "." || name == "..")
 				return false;
@@ -125,8 +114,6 @@ bool IsValidLuaScriptFileName(const std::string& name){
 		}
 
 
-		// 模板缺失时的内置骨架 = 磁盘模板的系统脚本形态,签名用**规范顺序**
-		// `ecs:AddSystem(名字, 函数, 阶段)`(旧顺序仍兼容,但新生成的骨架不该示范旧写法)。
 std::string NewLuaSystemTemplateSource(){
 			std::string source;
 			source += "-- 新建系统脚本模板。\n";
@@ -150,7 +137,6 @@ std::string NewLuaSystemTemplateSource(){
 		}
 
 
-		// 与 C++ 向导同一条口径:下拉显示本地化名字,a11y value 保持英文术语(画完覆盖登记)。
 const char* LuaScriptKindTerm(int kind){
 			switch (kind)
 			{
@@ -191,9 +177,6 @@ std::string LuaScriptRelativeDir(int kind){
 		}
 
 
-		// 「脚本库」的内置骨架:`local M = {}` … `return M`。
-		// 注释刻意不写死 `require`:当前 Luau 沙箱里 `require` 是 nil(Engine/src/World/Script/Vm/LuauVm.cpp
-		// 的 kForbiddenGlobals),库文件的加载通道不在本轮编辑器改动范围内 —— 见任务报告"未决项"。
 std::string NewLuaLibraryTemplateSource(){
 			std::string source;
 			source += "-- Lua 脚本库(scripts/lib/):不会自动加载 —— 只有 scripts/systems/ 下的脚本会在 Play 时被装载。\n";
@@ -204,7 +187,6 @@ std::string NewLuaLibraryTemplateSource(){
 		}
 
 
-		// 「空」的内置骨架:只有一段说明注释,说清"只有 scripts/systems/ 下的会被自动加载"。
 std::string NewLuaEmptyTemplateSource(){
 			std::string source;
 			source += "-- Lua 脚本:放在 <内容根>/scripts/ 下不会自动加载 ——\n";
@@ -214,11 +196,6 @@ std::string NewLuaEmptyTemplateSource(){
 		}
 
 
-		// 模板正文:头注释(组件 = 纯数据 / 逻辑写在 src/Systems/ / 构建后重载 C++ 模块)+ 标量
-		// (Default/Range/Unit/Step/Doc)+ 枚举 + 命名 struct(Object, Of(...))+
-		// Array/Map 容器 + `WE_SCHEMA_BODY(Game, <Name>, Component)`。
-		// 每个类型名都带组件名前缀(`<Name>Mode` / `<Name>Data`):文件名唯一由校验保证,
-		// 生成注册单元同时包含多个组件头时也不会重定义。
 std::string NewCppScriptTemplateSource(const std::string& name){
 			std::string source;
 			source += "#pragma once\n";
@@ -296,12 +273,7 @@ std::string NewCppScriptTemplateSource(const std::string& name){
 		}
 
 
-		// ---- PECS-T11(任务 B):同名查重(纯文本探测,不引 clang)----
 		//
-		// 目标:建 `Foo` 时,`<项目根>/src/**` 里若已有 `class Foo` / `struct Foo`,或
-		// `GameProject.cpp` 里已登记名为 `Foo` 的系统,不等编译器报错,当场给可读的行内原因。
-		// 判据刻意保守(**宁可漏报,不误报**):只有"行内 `class`/`struct` 之前全是空白"才算声明形态 —
-		// 注释(`// struct Foo`)、`WE_SCHEMA_BODY(…, Struct)` 这类文本不会命中;注释里的同名允许漏报。
 
 std::string LowerFileExtension(const std::filesystem::path& path){
 			std::string extension = path.extension().string();
@@ -311,7 +283,6 @@ std::string LowerFileExtension(const std::filesystem::path& path){
 		}
 
 
-		// 行首(仅允许空白)的 `class <Name>` / `struct <Name>` → 返回声明的类型名;否则空串。
 std::string DeclaredTypeInLine(const std::string& line){
 			size_t start = 0;
 			while (start < line.size() && (line[start] == ' ' || line[start] == '\t'))
@@ -340,7 +311,6 @@ std::string DeclaredTypeInLine(const std::string& line){
 		}
 
 
-		// `<项目根>/src/**`(限 .h/.hpp/.cpp;跳过 Generated/ 与隐藏目录)里所有声明形态的类型名。
 std::vector<std::string> CollectProjectDeclaredTypes(const std::filesystem::path& sourceRoot){
 			std::vector<std::string> names;
 			std::error_code walkError;
@@ -351,7 +321,6 @@ std::vector<std::string> CollectProjectDeclaredTypes(const std::filesystem::path
 			{
 				if (walkError)
 				{
-					// 单个条目失败(权限/竞态删除)跳过,不打断整个扫描(与 ScriptsPanel 同口径)。
 					walkError.clear();
 					continue;
 				}
@@ -359,7 +328,6 @@ std::vector<std::string> CollectProjectDeclaredTypes(const std::filesystem::path
 				std::error_code entryError;
 				if (entry.is_directory(entryError) && !entryError)
 				{
-					// src/Generated/** 是构建生成物(schema 注册单元 + 类型账本),不代表用户写的类型。
 					const std::string directory = entry.path().filename().string();
 					if (directory == "Generated" || (!directory.empty() && directory.front() == '.'))
 						iterator.disable_recursion_pending();
@@ -387,8 +355,6 @@ std::vector<std::string> CollectProjectDeclaredTypes(const std::filesystem::path
 		}
 
 
-		// `GameProject.cpp` 里是否已登记名为 <Name> 的系统(与 GameProjectSource 写出的两行同口径)。
-		// 必须忽略注释行,避免骨架/模板里的示例注释 (如 // scene.RegisterSystem<MySystem>();) 误拦截新系统创建。
 bool TextRegistersSystem(const std::string& text, const std::string& name){
 			size_t pos = 0;
 			while (pos < text.size())
@@ -428,13 +394,6 @@ std::string NewCppEmptyTemplateSource(const std::string& name){
 }
 
 std::filesystem::path EditorShell::NewCppScriptTargetPath() const{
-		// PROJ-8/T1 + PECS-T8/T11:落点在**当前项目层**(项目根取运行期 World::Paths::ProjectDir(),
-		// 与进程 CWD 无关)。引擎里的 `Game/src` 只剩模块骨架,用户的 C++ 组件/系统源码属于项目:
-		//   * 组件 → `<项目根>/src/Components/<Name>.h`(项目 CMake 的 schema 发现 glob 恰好是
-		//     `<项目根>/src/Components/*.h`,随项目构建进 Game.dll);
-		//   * 系统 → `<项目根>/src/Systems/<Name>.h`(header-only,由 GameProject.cpp include);
-		//   * 空   → `<项目根>/src/<Name>.h`(空白头文件;不参与 schema 发现、不自动登记)。
-		// 没有当前项目时 CurrentProjectRoot() 为空 → 调用方先给可读提示,不会走到写盘。
 		switch (m_NewCppScriptKind)
 		{
 			case kCppScriptKindSystem:
@@ -454,8 +413,6 @@ bool EditorShell::NewCppScriptIsSystem() const{
 	}
 
 
-	// PECS-T11(任务 B):"同名类型 / 已登记系统"探测的 0.5s 节流缓存 —— 缓存的是两份**磁盘事实**
-	// (与名字无关):`<项目根>/src/**` 的 class/struct 名 + `GameProject.cpp` 正文。每帧调用无负担。
 void EditorShell::RefreshCppNameProbe() const{
 		const std::filesystem::path root = CurrentProjectRoot();
 		const double now = ShellNowSeconds();
@@ -485,8 +442,6 @@ void EditorShell::RefreshCppNameProbe() const{
 
 
 std::string EditorShell::NewCppScriptNameError() const{
-		// 没有当前项目(启动器 / 未打开项目):先给"先打开/新建项目"这条可读原因,
-		// 不再去拼一个相对路径(那会按 CWD 误判"已存在")。
 		if (CurrentProjectRoot().empty())
 			return Wui::Tr("modal.newscript.no_project",
 				"No project is open — open or create a project in the launcher first.");
@@ -500,12 +455,10 @@ std::string EditorShell::NewCppScriptNameError() const{
 		std::error_code existsError;
 		if (std::filesystem::exists(NewCppScriptTargetPath(), existsError))
 		{
-			// 落点回显 = 相对**项目根**(与项目源码视图的行标签同一口径)。
 			const std::string relative = CppScriptRelativePath(m_NewCppScriptKind, name);
 			return Wui::TrFormat("modal.newscript.name.exists",
 				"A file with this name already exists: {path}", { { "path", relative } });
 		}
-		// ---- PECS-T11(任务 B):同名"登记 / 类型"查重(纯文本探测;只在这种明显的形态上命中)----
 		RefreshCppNameProbe();
 		if (NewCppScriptIsSystem() && TextRegistersSystem(m_CppProbeGameProject, name))
 			return Wui::TrFormat("modal.newscript.name.system_exists",
@@ -523,8 +476,6 @@ std::string EditorShell::NewCppScriptNameError() const{
 
 
 void EditorShell::OpenNewCppScriptModal(Wui::WuiContext& ctx){
-		// PROJ-8/T1:没有当前项目时不打开一个写不了盘的模态 —— 给一条可读提示,并把这次
-		// 意图记进操作日志(与真实菜单动作同口径,方便自动化断言"点过但被拦下")。
 		if (CurrentProjectRoot().empty())
 		{
 			const std::string notice = Wui::Tr("notice.newscript.no_project",
@@ -537,7 +488,6 @@ void EditorShell::OpenNewCppScriptModal(Wui::WuiContext& ctx){
 		}
 		m_NewCppScriptOpen = true;
 		m_NewCppScriptOpenedFrame = static_cast<uint32_t>(ctx.Frame());
-		// PECS-T8:每次打开都回到默认类型 = 组件(既有自动化"点开向导 → 输名字 → Create"行为不变)。
 		m_NewCppScriptKind = kCppScriptKindComponent;
 		m_NewCppScriptName = "MyComponent";
 		m_NewCppScriptFailure.clear();
@@ -550,13 +500,11 @@ void EditorShell::OpenNewCppScriptModal(Wui::WuiContext& ctx){
 
 bool EditorShell::CreateNewCppScript(Wui::WuiContext& ctx){
 		const bool isSystem = NewCppScriptIsSystem();
-		// PECS-T11:「空」只写空白头文件 —— 不进类型账本、不登记 GameProject.cpp。
 		const bool isEmpty = m_NewCppScriptKind == kCppScriptKindEmpty;
 		const std::string name = CppScriptBaseName(m_NewCppScriptName);
 		const std::string nameError = NewCppScriptNameError();
 		if (!nameError.empty())
 		{
-			// 模态里已经画过行内错误;这条分支只是拒绝"绕过按钮的第二次调用"。
 			m_NewCppScriptFailure = nameError;
 			m_NewCppScriptFailureFor = NewCppScriptTargetPath().string();
 			return false;
@@ -577,7 +525,6 @@ bool EditorShell::CreateNewCppScript(Wui::WuiContext& ctx){
 		}
 		else
 		{
-			// 临时文件 + 同目录改名(与脚本编辑器保存/新建着色器同一套写法);失败不留半成品。
 			const std::filesystem::path temporary = parent / (target.filename().string() + ".tmp-write");
 			std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
 			if (!out.is_open())
@@ -613,20 +560,10 @@ bool EditorShell::CreateNewCppScript(Wui::WuiContext& ctx){
 			return false;
 		}
 
-		// manifest 是**双向类型账本**(schema-compiler 拒绝"已声明但未登记"的新类型):
-		// 创建入口把模板声明的三个类型(组件 / <Name>Data / <Name>Mode)全部登记,
-		// 用户重建 Game 时生成器即可直接通过。手写新组件的作者仍需自己补这些行
-		// (见 docs/user/scripting/README.md)。
 		//
-		// PROJ-8/T1:账本位置口径不变(组件源码的 `../Generated/Game.manifest`),组件落到项目层后
-		// 它自动变成 `<项目根>/src/Generated/Game.manifest`(与 T2 的子项目构建故事一致)。
-		// 新增一条**存在性守卫**:账本还不存在(项目从未构建过)时**不新建** —— 凭空写一份
-		// 只有三条目的账本会把项目的构建输入改坏;由项目首次构建产出账本,之后再创建组件即可登记。
 		const std::filesystem::path manifest =
 			target.parent_path().parent_path() / "Generated" / "Game.manifest";
 		std::error_code manifestFileError;
-		// PECS-T8/T11:系统头文件与「空」头文件都不声明 schema 类型 ⇒ 不碰类型账本
-		// (登记不存在的类型会让重建 Game 被拒)。
 		if (isSystem)
 		{
 			WLD_CORE_INFO("[new-cpp-script] system '{0}' declares no schema types; type ledger untouched",
@@ -656,7 +593,6 @@ bool EditorShell::CreateNewCppScript(Wui::WuiContext& ctx){
 					manifestText.push_back('\n');
 				}
 			}
-			// 模板声明的**每个**类型都要登记(struct/enum 双向账本);漏一个重建 Game 就会被拒。
 			const std::vector<std::string> entries = {
 				"struct World::" + name,
 				"struct World::" + name + "Data",
@@ -696,19 +632,12 @@ bool EditorShell::CreateNewCppScript(Wui::WuiContext& ctx){
 			}
 		}
 
-		// 落点/提示口径 = 相对**项目根**(项目源码视图的同一口径)。
 		const std::string relative = CppScriptRelativePath(m_NewCppScriptKind, name);
-		// 操作日志:与内容浏览器的新建资产(browser.new-shader)同一条口径。
 		ctx.RecordOp("script", "new-cpp", name, relative);
 		WLD_CORE_INFO("[new-cpp-script] created '{0}'", target.string());
-		// CPPT-7/PROJ-8:C++ 源码一律外部 Visual Studio —— 走既有的"帧边界延迟打开"安全路径
-		// (与内容浏览器双击脚本相同的安全点;EditorShell::OpenScriptEditorNow 按扩展名分流),
-		// 内置脚本编辑器只服务 Lua/Luau。
 		OpenScriptEditor(target.generic_string());
 		if (isEmpty)
 		{
-			// PECS-T11:「空」不在 schema 发现目录、也没登记 —— 提示里必须说清楚"它现在不会生效",
-			// 否则用户会以为建完就能进属性面板。
 			PushNotice(Wui::TrFormat("notice.newscript.created.empty",
 				"Created {path} — a blank header: it is not part of schema discovery and it is not "
 				"registered in GameProject.cpp. Move it under src/Components/ (component) or "
@@ -718,7 +647,6 @@ bool EditorShell::CreateNewCppScript(Wui::WuiContext& ctx){
 		}
 		if (!isSystem)
 		{
-			// 状态栏提示:编辑器不内置编译器 —— 显式告诉用户"用 VS 构建这个项目,再重载 C++ 模块"。
 			PushNotice(Wui::TrFormat("notice.newscript.created",
 				"Created {path} — build this project with Visual Studio (output under {project}/build), "
 				"then use File ▶ Build & Reload C++ Module.",
@@ -726,8 +654,6 @@ bool EditorShell::CreateNewCppScript(Wui::WuiContext& ctx){
 			return true;
 		}
 
-		// PECS-T8:系统类型额外把 include + 成对的两行登记进 <项目根>/src/GameProject.cpp。
-		// 三种结果都要如实告诉用户 —— 尤其"头文件已落盘但没登记"绝不能静默(那正是本任务要消除的坑)。
 		const Editor::GameProjectSystemRegistration registration =
 			Editor::RegisterProjectSystem(CurrentProjectRoot(), name);
 		if (!registration.Ok)
@@ -771,7 +697,6 @@ void EditorShell::DrawNewCppScriptModal(Wui::WuiContext& ctx){
 		frameDesc.Size = { 560.0f, 286.0f };
 		if (!Wui::BeginModalFrame(ctx, frameDesc, &frame, &escapePressed, m_Theme))
 		{
-			// 模态被别的路径接管/收口:同步清掉宿主状态,避免状态与真实模态脱节。
 			m_NewCppScriptOpen = false;
 			return;
 		}
@@ -786,9 +711,6 @@ void EditorShell::DrawNewCppScriptModal(Wui::WuiContext& ctx){
 		const Wui::WuiId kindId = Wui::HashId("script.new.kind");
 		const bool justOpened = ctx.Frame() == m_NewCppScriptOpenedFrame;
 
-		// ---- 类型:组件(默认)/ 系统 / 空 —— 同一个向导三个落点(PECS-T8 + T11 任务 A)----
-		// 下拉**显示**本地化名字(中文「组件 / 系统 / 空」);Combo 把当前选项串原样登记成 a11y value,
-		// 所以画完再按同一 id 覆盖登记回英文术语(Component/System/Empty) —— 自动化口径不变。
 		float cursorY = frame.Y + 46.0f;
 		const std::string kindLabel = Wui::Tr("modal.newscript.kind", "Kind");
 		Wui::Label(ctx, { labelX, cursorY + 5.0f }, kindLabel, m_Theme.TextMuted, 13.0f);
@@ -801,7 +723,6 @@ void EditorShell::DrawNewCppScriptModal(Wui::WuiContext& ctx){
 		const Wui::WuiRect kindRect { fieldX, cursorY, fieldW + suffixW, 24.0f };
 		if (Wui::Combo(ctx, kindId, kindRect, kindLabel, kindOptions, kindIndex, m_Theme))
 			m_NewCppScriptKind = kindIndex;
-		// 无障碍 value 覆盖回英文术语(与下拉显示名解耦;同一 id 后写覆盖)。
 		{
 			Wui::WuiAccessNode node;
 			node.Id = kindId;
@@ -820,11 +741,9 @@ void EditorShell::DrawNewCppScriptModal(Wui::WuiContext& ctx){
 		const bool isSystem = NewCppScriptIsSystem();
 		const bool isEmpty = m_NewCppScriptKind == kCppScriptKindEmpty;
 
-		// ---- 名称(标识符校验 + 重名拒绝都走同一条行内错误)----
 		const std::string nameLabel = Wui::Tr("modal.newscript.name", "Name");
 		Wui::Label(ctx, { labelX, cursorY + 5.0f }, nameLabel, m_Theme.TextMuted, 13.0f);
 		const Wui::WuiRect nameRect { fieldX, cursorY, fieldW, 24.0f };
-		// 写盘失败原因只对"同一个落点"有效:名字一改就作废(与新建着色器向导同口径)。
 		if (!m_NewCppScriptFailure.empty() && m_NewCppScriptFailureFor != NewCppScriptTargetPath().string())
 		{
 			m_NewCppScriptFailure.clear();
@@ -839,16 +758,12 @@ void EditorShell::DrawNewCppScriptModal(Wui::WuiContext& ctx){
 			: (isEmpty
 				? Wui::Tr("modal.newscript.name.placeholder.empty", "File name (valid C++ identifier)")
 				: Wui::Tr("modal.newscript.name.placeholder", "Component name (valid C++ identifier)"));
-		// Enter 提交判定必须在**控件绘制前**取焦点:TextFieldCore 在回车那一帧会 `SetFocus(0)`
-		// (提交即交出焦点),画完再读 ctx.Focus() 已经不是本字段(实测:回车点了不建文件)。
 		const bool nameFocused = ctx.Focus() == nameId;
-		// TextFieldEx:错误就地画在输入框下方(描边 Danger),同时把 error 追加进无障碍节点 value。
 		const bool submitted = Wui::TextFieldEx(ctx, nameId, nameRect, m_NewCppScriptName, m_Theme,
 			inlineError, &nameA11y);
 		Wui::Label(ctx, { nameRect.X + nameRect.W + 8.0f, cursorY + 6.0f }, ".h", m_Theme.TextMuted, 13.0f);
 		cursorY += 46.0f;
 
-		// ---- 实时落点回显(相对当前项目根;绝对路径进节点 Tooltip)----
 		const std::string relative =
 			CppScriptRelativePath(m_NewCppScriptKind, CppScriptBaseName(m_NewCppScriptName));
 		const std::string targetLabel = Wui::Tr("modal.newscript.target", "Will create");
@@ -871,7 +786,6 @@ void EditorShell::DrawNewCppScriptModal(Wui::WuiContext& ctx){
 		}
 		cursorY += 24.0f;
 
-		// ---- 生效步骤提示(用 VS 构建项目 → 重载 C++ 模块;编辑器不内置编译器)----
 		Wui::Label(ctx, { labelX, cursorY + 2.0f },
 			isSystem
 				? Wui::Tr("modal.newscript.hint.system",
@@ -887,7 +801,6 @@ void EditorShell::DrawNewCppScriptModal(Wui::WuiContext& ctx){
 						"then File ▶ Build & Reload C++ Module.")),
 			m_Theme.TextMuted, 12.0f);
 
-		// ---- 底部按钮(名称不合法/重名时创建按钮禁用并带原因)----
 		const bool canCreate = nameError.empty();
 		const Wui::ModalResult footerResult = Wui::ModalFooter(ctx, frame,
 			Wui::Tr("modal.newscript.ok", "Create"),
@@ -916,22 +829,11 @@ void EditorShell::DrawNewCppScriptModal(Wui::WuiContext& ctx){
 			ctx.ClearModal();
 		}
 		Wui::EndModalFrame(ctx);
-		// 创建成功:操作日志/提示/打开编辑器都在 CreateNewCppScript 里完成(单一出口)。
 		(void)created;
 	}
 
 
-	// ---- PECS-T9/T11:File ▸ New Lua …(一个 Lua 向导 + 类型下拉;与 C++ 向导同构)----
-	// 三类落点(都相对**内容根**):
-	//   * 系统   → `scripts/systems/<Name>.luau` —— 唯一会被 Play 自动装载的目录;
-	//     模板优先磁盘上的 `scripts/templates/WorldScript.lua`(与 Scripts 面板/内容浏览器
-	//     同一份),缺失时用内置骨架(规范签名 `ecs:AddSystem(名字, 函数, 阶段)`);
-	//   * 脚本库 → `scripts/lib/<Name>.luau` —— 不自动加载,内置骨架 `local M = {} … return M`;
-	//   * 空     → `scripts/<Name>.luau`   —— 不自动加载,内置骨架只有注释。
 std::filesystem::path EditorShell::NewLuaSystemTargetPath() const{
-		// PECS-T9/T11:内容根取运行期 World::Paths::AssetRoot(),与进程 CWD 无关。
-		// 只有 scripts/systems/ 下的脚本会被 Play 自动装载 —— "脚本库 / 空"两类因此**不生效**
-		// 到自动加载(这正是向导要在提示里说清楚的事)。
 		return World::Paths::AssetRoot()
 			/ std::filesystem::path(LuaScriptRelativePath(m_NewLuaSystemKind,
 				LuaSystemBaseName(m_NewLuaSystemName)));
@@ -939,8 +841,6 @@ std::filesystem::path EditorShell::NewLuaSystemTargetPath() const{
 
 
 std::string EditorShell::NewLuaSystemNameError() const{
-		// 没有当前项目 / 没有内容根时先给"先打开或新建项目"这条可读原因,不再去拼一个相对路径
-		// (那会按 CWD 误判"已存在")。
 		if (CurrentProjectRoot().empty())
 			return Wui::Tr("modal.newlua.no_project",
 				"No project is open — open or create a project in the launcher first.");
@@ -965,8 +865,6 @@ std::string EditorShell::NewLuaSystemNameError() const{
 
 
 void EditorShell::OpenNewLuaSystemModal(Wui::WuiContext& ctx){
-		// 没有当前项目时不打开一个写不了盘的模态 —— 给一条可读提示,并把这次意图记进操作日志
-		// (与 T8 的「新建 C++ …」向导同口径,方便自动化断言"点过但被拦下")。
 		if (CurrentProjectRoot().empty() || World::Paths::AssetRoot().empty())
 		{
 			PushNotice(Wui::Tr("notice.newlua.no_project",
@@ -978,7 +876,6 @@ void EditorShell::OpenNewLuaSystemModal(Wui::WuiContext& ctx){
 		}
 		m_NewLuaSystemOpen = true;
 		m_NewLuaSystemOpenedFrame = static_cast<uint32_t>(ctx.Frame());
-		// PECS-T11:每次打开都回到默认类型 = 系统(T9 的行为不变)。
 		m_NewLuaSystemKind = kLuaScriptKindSystem;
 		m_NewLuaSystemName = "MySystem";
 		m_NewLuaSystemFailure.clear();
@@ -995,7 +892,6 @@ bool EditorShell::CreateNewLuaSystem(Wui::WuiContext& ctx){
 		const std::string nameError = NewLuaSystemNameError();
 		if (!nameError.empty())
 		{
-			// 模态里已经画过行内错误;这条分支只是拒绝"绕过按钮的第二次调用"。
 			m_NewLuaSystemFailure = nameError;
 			m_NewLuaSystemFailureFor = NewLuaSystemTargetPath().string();
 			return false;
@@ -1016,8 +912,6 @@ bool EditorShell::CreateNewLuaSystem(Wui::WuiContext& ctx){
 		}
 		else
 		{
-			// 模板优先:只有**系统**类用磁盘模板 `<内容根>/scripts/templates/WorldScript.lua`
-			// 逐字节复制(与 Scripts 面板同一份);库 / 空用各自的内置骨架。失败不留半成品。
 			const std::filesystem::path templatePath =
 				World::Paths::AssetRoot() / "scripts" / "templates" / "WorldScript.lua";
 			std::error_code templateError;
@@ -1076,11 +970,9 @@ bool EditorShell::CreateNewLuaSystem(Wui::WuiContext& ctx){
 			return false;
 		}
 
-		// 落点/提示口径 = 相对**内容根**(脚本编辑器的逻辑路径同一口径)。
 		const std::string relative = LuaScriptRelativePath(kind, name);
 		ctx.RecordOp("script", "new-lua", name, relative);
 		WLD_CORE_INFO("[new-lua-system] created '{0}'", target.string());
-		// 如果面板此前已在注册表中(例如启动时从布局恢复、但当时磁盘文件尚不存在),刷新从磁盘载入
 		const std::string panelId = std::string(kScriptPanelPrefix) + relative;
 		const auto foundPanel = m_PanelRegistry.find(panelId);
 		if (foundPanel != m_PanelRegistry.end() && foundPanel->second)
@@ -1090,7 +982,6 @@ bool EditorShell::CreateNewLuaSystem(Wui::WuiContext& ctx){
 				scriptPanel->LoadFromDisk();
 			}
 		}
-		// 脚本编辑器接受**相对内容根的逻辑路径**(内置编辑器服务 Lua/Luau;与内容浏览器双击同一路径)。
 		OpenScriptEditor(relative);
 		if (kind == kLuaScriptKindLibrary)
 		{
@@ -1131,7 +1022,6 @@ void EditorShell::DrawNewLuaSystemModal(Wui::WuiContext& ctx){
 		frameDesc.Size = { 560.0f, 272.0f };
 		if (!Wui::BeginModalFrame(ctx, frameDesc, &frame, &escapePressed, m_Theme))
 		{
-			// 模态被别的路径接管/收口:同步清掉宿主状态,避免状态与真实模态脱节。
 			m_NewLuaSystemOpen = false;
 			return;
 		}
@@ -1146,7 +1036,6 @@ void EditorShell::DrawNewLuaSystemModal(Wui::WuiContext& ctx){
 		const Wui::WuiId kindId = Wui::HashId("lua.new.kind");
 		const bool justOpened = ctx.Frame() == m_NewLuaSystemOpenedFrame;
 
-		// ---- 类型:系统(默认)/ 脚本库 / 空 —— 与 C++ 向导同构(显示本地化,a11y value 英文术语)----
 		float cursorY = frame.Y + 46.0f;
 		const std::string kindLabel = Wui::Tr("modal.newlua.kind", "Kind");
 		Wui::Label(ctx, { labelX, cursorY + 5.0f }, kindLabel, m_Theme.TextMuted, 13.0f);
@@ -1176,11 +1065,9 @@ void EditorShell::DrawNewLuaSystemModal(Wui::WuiContext& ctx){
 		cursorY += 34.0f;
 		const int kind = m_NewLuaSystemKind;
 
-		// ---- 名称(空/非法文件名/重名都走同一条行内错误)----
 		const std::string nameLabel = Wui::Tr("modal.newlua.name", "Name");
 		Wui::Label(ctx, { labelX, cursorY + 5.0f }, nameLabel, m_Theme.TextMuted, 13.0f);
 		const Wui::WuiRect nameRect { fieldX, cursorY, fieldW, 24.0f };
-		// 写盘失败原因只对"同一个落点"有效:名字一改就作废(与 T8 向导同口径)。
 		if (!m_NewLuaSystemFailure.empty() && m_NewLuaSystemFailureFor != NewLuaSystemTargetPath().string())
 		{
 			m_NewLuaSystemFailure.clear();
@@ -1195,14 +1082,12 @@ void EditorShell::DrawNewLuaSystemModal(Wui::WuiContext& ctx){
 			: (kind == kLuaScriptKindEmpty
 				? Wui::Tr("modal.newlua.name.placeholder.empty", "File name (used as the file name)")
 				: Wui::Tr("modal.newlua.name.placeholder", "System name (used as the file name)"));
-		// Enter 提交判定必须在**控件绘制前**取焦点(与 T8 向导同一条实测纪律)。
 		const bool nameFocused = ctx.Focus() == nameId;
 		const bool submitted = Wui::TextFieldEx(ctx, nameId, nameRect, m_NewLuaSystemName, m_Theme,
 			inlineError, &nameA11y);
 		Wui::Label(ctx, { nameRect.X + nameRect.W + 8.0f, cursorY + 6.0f }, ".luau", m_Theme.TextMuted, 13.0f);
 		cursorY += 46.0f;
 
-		// ---- 实时落点回显(相对内容根;绝对路径进节点 Tooltip)----
 		const std::string relative =
 			LuaScriptRelativePath(kind, LuaSystemBaseName(m_NewLuaSystemName));
 		const std::string targetLabel = Wui::Tr("modal.newlua.target", "Will create");
@@ -1225,7 +1110,6 @@ void EditorShell::DrawNewLuaSystemModal(Wui::WuiContext& ctx){
 		}
 		cursorY += 24.0f;
 
-		// ---- 生效步骤提示(脚本系统不走编译;Play 时自动加载)----
 		Wui::Label(ctx, { labelX, cursorY + 2.0f },
 			kind == kLuaScriptKindLibrary
 				? Wui::Tr("modal.newlua.hint.library",
@@ -1239,7 +1123,6 @@ void EditorShell::DrawNewLuaSystemModal(Wui::WuiContext& ctx){
 						"no build step needed.")),
 			m_Theme.TextMuted, 12.0f);
 
-		// ---- 底部按钮(名称非法/重名时创建按钮禁用并带原因)----
 		const bool canCreate = nameError.empty();
 		const Wui::ModalResult footerResult = Wui::ModalFooter(ctx, frame,
 			Wui::Tr("modal.newlua.ok", "Create"),
@@ -1268,7 +1151,6 @@ void EditorShell::DrawNewLuaSystemModal(Wui::WuiContext& ctx){
 			ctx.ClearModal();
 		}
 		Wui::EndModalFrame(ctx);
-		// 创建成功:操作日志/提示/打开编辑器都在 CreateNewLuaSystem 里完成(单一出口)。
 		(void)created;
 	}
 

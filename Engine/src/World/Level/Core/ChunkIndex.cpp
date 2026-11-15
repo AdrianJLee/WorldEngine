@@ -61,7 +61,7 @@ namespace World::Level
 
 			if (entry.File.empty())
 			{
-				WLD_CORE_WARN("ChunkIndex: 跳过没有 File 的条目(Id={0})", entry.ChunkID);
+				WLD_CORE_WARN("ChunkIndex: Skipping entry without File (Id={0})", entry.ChunkID);
 				continue;
 			}
 			parsed.m_Entries.push_back(std::move(entry));

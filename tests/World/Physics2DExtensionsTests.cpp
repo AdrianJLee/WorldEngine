@@ -15,7 +15,6 @@ using namespace World;
 
 static void TestPolygonDecomposition()
 {
-	// 1. 凸多边形检测
 	{
 		std::vector<glm::vec2> quad = {
 			{ -1.0f, -1.0f },
@@ -29,7 +28,6 @@ static void TestPolygonDecomposition()
 		assert(decomp[0].size() == 4);
 	}
 
-	// 2. 凹多边形检测与耳切法分解 (L 形多边形 6 个顶点)
 	{
 		std::vector<glm::vec2> lShape = {
 			{ 0.0f, 0.0f },
@@ -41,11 +39,11 @@ static void TestPolygonDecomposition()
 		};
 		assert(!Physics2D::IsPolygonConvex(lShape));
 		auto decomp = Physics2D::DecomposeOrTriangulatePolygon(lShape);
-		assert(decomp.size() == 4); // N - 2 = 6 - 2 = 4 个三角形
+		assert(decomp.size() == 4);
 		for (const auto& tri : decomp)
 		{
 			assert(tri.size() == 3);
-			assert(Physics2D::ComputePolygonSignedArea(tri) > 0.0f); // 逆时针
+			assert(Physics2D::ComputePolygonSignedArea(tri) > 0.0f);
 		}
 	}
 
@@ -57,12 +55,10 @@ static void TestPolygonAndChainPhysicsSimulation()
 	WorldContext context;
 	Scene scene(context);
 
-	// 1. 创建地表链条碰撞体 (ChainCollider2DComponent)
 	Entity groundEntity = scene.CreateEntityShell("GroundChain");
 	auto& groundTransform = groundEntity.AddComponent<TransformComponent>();
 	groundTransform.Location = { 0.0f, 0.0f, 0.0f };
 	auto& groundChain = groundEntity.AddComponent<ChainCollider2DComponent>();
-	// 凹地水槽轮廓: 左高 (-5, 2) -> 下坡 (-2, 0) -> 平底 (2, 0) -> 右高 (5, 2)
 	groundChain.SetPoints({
 		{ -5.0f, 2.0f },
 		{ -2.0f, 0.0f },
@@ -70,7 +66,6 @@ static void TestPolygonAndChainPhysicsSimulation()
 		{  5.0f, 2.0f }
 	});
 
-	// 2. 创建动态多边形刚体 (PolygonCollider2DComponent)
 	Entity boxEntity = scene.CreateEntityShell("DynamicPoly");
 	auto& boxTransform = boxEntity.AddComponent<TransformComponent>();
 	boxTransform.Location = { 0.0f, 4.0f, 0.0f };
@@ -83,11 +78,9 @@ static void TestPolygonAndChainPhysicsSimulation()
 		{  0.0f,  0.5f }
 	});
 
-	// 启动物理世界并模拟若干帧
 	scene.OnRuntimeStart();
 	assert(scene.IsPhysics2DRunning());
 
-	// 下落前 Y 坐标为 4.0
 	assert(boxTransform.Location.y == 4.0f);
 
 	for (int i = 0; i < 60; ++i)
@@ -95,7 +88,6 @@ static void TestPolygonAndChainPhysicsSimulation()
 		scene.OnFixedUpdate(Timestep(0.016f));
 	}
 
-	// 落地后停留在地表链条凹地内 (落点 Y 稳定在 -0.6 ~ 0.5 之间，绝不掉出虚空)
 	assert(boxTransform.Location.y > -1.0f && boxTransform.Location.y < 2.0f);
 
 	scene.OnRuntimeStop();
@@ -108,44 +100,39 @@ static void TestPlatformEffectorOneWay()
 {
 	WorldContext context;
 
-	// 1. 测试从下方向上跳跃穿透 (RelativeVelocity.y > 0)
 	{
 		const float surfaceArc = 180.0f;
 		const float rotOffset = 0.0f;
 		const float rotZ = 0.0f;
-		const glm::vec2 normFromPlatformToOther { 0.0f, 1.0f }; // 位于上方
-		const glm::vec2 velMovingUp { 0.0f, 5.0f };            // 向上跳动
+		const glm::vec2 normFromPlatformToOther { 0.0f, 1.0f };
+		const glm::vec2 velMovingUp { 0.0f, 5.0f };
 		bool collide = Physics2D::EvaluatePlatformEffector(surfaceArc, rotOffset, rotZ, normFromPlatformToOther, velMovingUp);
-		assert(!collide); // 向上跳动时穿透通过
+		assert(!collide);
 	}
 
-	// 2. 测试从上方下落接触 (RelativeVelocity.y <= 0)
 	{
 		const float surfaceArc = 180.0f;
 		const float rotOffset = 0.0f;
 		const float rotZ = 0.0f;
-		const glm::vec2 normFromPlatformToOther { 0.0f, 1.0f }; // 位于上方
-		const glm::vec2 velFallingDown { 0.0f, -2.0f };         // 向下掉落
+		const glm::vec2 normFromPlatformToOther { 0.0f, 1.0f };
+		const glm::vec2 velFallingDown { 0.0f, -2.0f };
 		bool collide = Physics2D::EvaluatePlatformEffector(surfaceArc, rotOffset, rotZ, normFromPlatformToOther, velFallingDown);
-		assert(collide); // 坚固碰撞阻挡
+		assert(collide);
 	}
 
-	// 3. 测试从正下方接触 (法线夹角超过半球 180° 范围)
 	{
 		const float surfaceArc = 180.0f;
 		const float rotOffset = 0.0f;
 		const float rotZ = 0.0f;
-		const glm::vec2 normFromBottom { 0.0f, -1.0f }; // 位于平台下方
+		const glm::vec2 normFromBottom { 0.0f, -1.0f };
 		const glm::vec2 velFallingDown { 0.0f, -2.0f };
 		bool collide = Physics2D::EvaluatePlatformEffector(surfaceArc, rotOffset, rotZ, normFromBottom, velFallingDown);
-		assert(!collide); // 下方不产生碰撞
+		assert(!collide);
 	}
 
-	// 4. 实机物理世界测试: 角色从平台下方跃起穿透
 	{
 		Scene scene(context);
 
-		// 平台在 Y = 2.0
 		Entity platform = scene.CreateEntityShell("Platform");
 		auto& platT = platform.AddComponent<TransformComponent>();
 		platT.Location = { 0.0f, 2.0f, 0.0f };
@@ -155,7 +142,6 @@ static void TestPlatformEffectorOneWay()
 		effector.OneWay = true;
 		effector.SurfaceArc = 180.0f;
 
-		// 角色从 Y = 0.0 向上发射
 		Entity jumper = scene.CreateEntityShell("Jumper");
 		auto& jumperT = jumper.AddComponent<TransformComponent>();
 		jumperT.Location = { 0.0f, 0.0f, 0.0f };
@@ -169,12 +155,11 @@ static void TestPlatformEffectorOneWay()
 		assert(b2Body_IsValid(jumperBody));
 		b2Body_SetLinearVelocity(jumperBody, { 0.0f, 15.0f });
 
-		// 模拟 15 步 (约 0.24s)，角色向上穿过 Y = 2.0 平台到达 Y > 2.0
 		for (int i = 0; i < 15; ++i)
 		{
 			scene.OnFixedUpdate(Timestep(0.016f));
 		}
-		assert(jumperT.Location.y > 2.0f); // 成功穿透平台到达上方
+		assert(jumperT.Location.y > 2.0f);
 
 		scene.OnRuntimeStop();
 	}
@@ -184,19 +169,16 @@ static void TestPlatformEffectorOneWay()
 
 static void TestJoints2DComponentPODAndDefaults()
 {
-	// 1. 验证 2D 物理关节组件尺寸契约 (48B / 48B / 56B / 64B)
 	static_assert(sizeof(DistanceJoint2DComponent) == 40, "DistanceJoint2DComponent size mismatch");
 	static_assert(sizeof(RevoluteJoint2DComponent) == 40, "RevoluteJoint2DComponent size mismatch");
 	static_assert(sizeof(PrismaticJoint2DComponent) == 48, "PrismaticJoint2DComponent size mismatch");
 	static_assert(sizeof(WheelJoint2DComponent) == 56, "WheelJoint2DComponent size mismatch");
 
-	// 2. 验证平凡可复制 (POD / Component layout contract)
 	static_assert(std::is_trivially_copyable_v<DistanceJoint2DComponent>, "DistanceJoint2DComponent must be trivially copyable");
 	static_assert(std::is_trivially_copyable_v<RevoluteJoint2DComponent>, "RevoluteJoint2DComponent must be trivially copyable");
 	static_assert(std::is_trivially_copyable_v<PrismaticJoint2DComponent>, "PrismaticJoint2DComponent must be trivially copyable");
 	static_assert(std::is_trivially_copyable_v<WheelJoint2DComponent>, "WheelJoint2DComponent must be trivially copyable");
 
-	// 3. 验证默认字段初值
 	{
 		DistanceJoint2DComponent dist;
 		assert(dist.ConnectedEntity == entt::null);
@@ -265,7 +247,6 @@ static void TestRevoluteJoint2DPendulumSimulation()
 	WorldContext context;
 	Scene scene(context);
 
-	// 1. 创建静态锚点实体 (Anchor Pin)
 	Entity anchor = scene.CreateEntityShell("AnchorPin");
 	auto& anchorT = anchor.AddComponent<TransformComponent>();
 	anchorT.Location = { 0.0f, 5.0f, 0.0f };
@@ -274,7 +255,6 @@ static void TestRevoluteJoint2DPendulumSimulation()
 	auto& anchorBox = anchor.AddComponent<BoxCollider2DComponent>();
 	anchorBox.Size = { 0.5f, 0.5f };
 
-	// 2. 创建动态摆球实体 (Pendulum Bob)，横向偏离放置在 (2.0, 5.0, 0.0) 以在重力作用下发生摆动
 	Entity bob = scene.CreateEntityShell("PendulumBob");
 	auto& bobT = bob.AddComponent<TransformComponent>();
 	bobT.Location = { 2.0f, 5.0f, 0.0f };
@@ -284,17 +264,12 @@ static void TestRevoluteJoint2DPendulumSimulation()
 	bobBox.Size = { 0.5f, 0.5f };
 	bobBox.Density = 1.0f;
 
-	// 挂载 RevoluteJoint2DComponent
-	// 锚点在世界空间中位于 (0.0, 5.0)
-	// 对于 anchor (0, 5): 局部锚点为 (0, 0)
-	// 对于 bob (2, 5): 局部锚点为 (-2, 0)
 	auto& revJoint = bob.AddComponent<RevoluteJoint2DComponent>();
 	revJoint.ConnectedEntity = static_cast<entt::entity>(anchor);
 	revJoint.AnchorSelf = { -2.0f, 0.0f };
 	revJoint.AnchorOther = { 0.0f, 0.0f };
 	revJoint.EnableCollision = false;
 
-	// 启动物理世界
 	scene.OnRuntimeStart();
 	assert(scene.IsPhysics2DRunning());
 
@@ -304,22 +279,18 @@ static void TestRevoluteJoint2DPendulumSimulation()
 	const float initialDist = glm::distance(glm::vec2(bobT.Location), glm::vec2(anchorT.Location));
 	assert(std::abs(initialDist - 2.0f) < 0.01f);
 
-	// 步进物理模拟若干帧 (使用 scene.OnUpdatePhysics2D(0.016f))
 	const float initialBobX = bobT.Location.x;
 	for (int i = 0; i < 60; ++i)
 	{
 		scene.OnFixedUpdate(Timestep(0.016f));
 
-		// 钟摆摆动过程中，与锚点在世界空间中的距离始终稳定维持在 2.0m 附近
 		float curDist = glm::distance(glm::vec2(bobT.Location), glm::vec2(anchorT.Location));
 		assert(std::abs(curDist - 2.0f) < 0.08f);
 	}
 
-	// 60 帧后，在重力作用下拉动下坠，Y 坐标发生明显降低 (从 5.0 下落)，X 坐标发生移动
 	assert(bobT.Location.y < 4.95f);
 	assert(bobT.Location.x != initialBobX);
 
-	// 验证 scene.OnRuntimeStop() 时 2D 关节安全销毁无泄漏
 	scene.OnRuntimeStop();
 	assert(!scene.IsPhysics2DRunning());
 	assert(!b2Joint_IsValid(scene.GetPhysicsJoint2D(bob)));
@@ -331,7 +302,6 @@ static void TestDistanceJoint2DSimulation()
 {
 	WorldContext context;
 
-	// 1. 刚性杆距离约束测试 (Rigid Rod Distance Constraint)
 	{
 		Scene scene(context);
 
@@ -356,7 +326,6 @@ static void TestDistanceJoint2DSimulation()
 		distJoint.ConnectedEntity = static_cast<entt::entity>(anchor);
 		distJoint.AnchorSelf = { 0.0f, 0.0f };
 		distJoint.AnchorOther = { 0.0f, 0.0f };
-		// 默认刚性杆 (Hertz = 0, EnableSpring = false)
 
 		scene.OnRuntimeStart();
 		assert(scene.IsPhysics2DRunning());
@@ -364,7 +333,6 @@ static void TestDistanceJoint2DSimulation()
 		b2JointId jointId = scene.GetPhysicsJoint2D(weight);
 		assert(b2Joint_IsValid(jointId));
 
-		// 步进 60 步，在重力作用下，刚性杆将 weight 保持在距离 anchor 约 2.0m 处 (不会自由落体掉穿)
 		for (int i = 0; i < 60; ++i)
 		{
 			scene.OnFixedUpdate(Timestep(0.016f));
@@ -379,7 +347,6 @@ static void TestDistanceJoint2DSimulation()
 		assert(!b2Joint_IsValid(scene.GetPhysicsJoint2D(weight)));
 	}
 
-	// 2. 弹簧阻尼弹性约束测试 (Spring-Damper Distance Constraint)
 	{
 		Scene scene(context);
 
@@ -413,7 +380,6 @@ static void TestDistanceJoint2DSimulation()
 		b2JointId jointId = scene.GetPhysicsJoint2D(bob);
 		assert(b2Joint_IsValid(jointId));
 
-		// 步进模拟若干步，弹簧在重力拉扯下伸长但被弹簧恢复力约束
 		for (int i = 0; i < 40; ++i)
 		{
 			scene.OnFixedUpdate(Timestep(0.016f));
@@ -550,7 +516,6 @@ static void TestAreaEffector2DWindSimulation()
 	WorldContext context;
 	Scene scene(context);
 
-	// 1. 创建上升气流传感器区域 (AreaEffector2DComponent)
 	Entity windArea = scene.CreateEntityShell("WindArea");
 	auto& windT = windArea.AddComponent<TransformComponent>();
 	windT.Location = { 0.0f, 0.0f, 0.0f };
@@ -565,7 +530,6 @@ static void TestAreaEffector2DWindSimulation()
 	area.ForceMode = 0; // Directional
 	area.LinearDrag = 0.5f;
 
-	// 2. 创建置于气流中的动态刚体 (初始 Y = 0.0)
 	Entity floater = scene.CreateEntityShell("Floater");
 	auto& floaterT = floater.AddComponent<TransformComponent>();
 	floaterT.Location = { 0.0f, 0.0f, 0.0f };
@@ -578,7 +542,6 @@ static void TestAreaEffector2DWindSimulation()
 	scene.OnRuntimeStart();
 	assert(scene.IsPhysics2DRunning());
 
-	// 模拟 40 步 (约 0.64s)，物体在风力作用下克服重力向上升起 (Location.y 显著增加)
 	for (int i = 0; i < 40; ++i)
 	{
 		scene.OnFixedUpdate(Timestep(0.016f));
@@ -597,8 +560,6 @@ static void TestBuoyancyEffector2DFloatingSimulation()
 	WorldContext context;
 	Scene scene(context);
 
-	// 1. 创建水体传感器区域 (BuoyancyEffector2DComponent)
-	// 中心位于 Y = -2.0, 尺寸 10x2 (Y 范围 -4.0 ~ 0.0), 水面高度 local +2.0 => world Y = 0.0
 	Entity water = scene.CreateEntityShell("WaterPool");
 	auto& waterT = water.AddComponent<TransformComponent>();
 	waterT.Location = { 0.0f, -2.0f, 0.0f };
@@ -612,7 +573,6 @@ static void TestBuoyancyEffector2DFloatingSimulation()
 	buoy.SurfaceLevel = 2.0f;
 	buoy.LinearDrag = 3.0f;
 
-	// 2. 创建从水面上方落下的动态刚体 (初始 Y = 1.0)
 	Entity boat = scene.CreateEntityShell("Boat");
 	auto& boatT = boat.AddComponent<TransformComponent>();
 	boatT.Location = { 0.0f, 1.0f, 0.0f };
@@ -625,13 +585,11 @@ static void TestBuoyancyEffector2DFloatingSimulation()
 	scene.OnRuntimeStart();
 	assert(scene.IsPhysics2DRunning());
 
-	// 模拟 60 步 (约 0.96s)，下落刚体浸入水体后受浮力阻止继续无限下坠并浮起
 	for (int i = 0; i < 60; ++i)
 	{
 		scene.OnFixedUpdate(Timestep(0.016f));
 	}
 
-	// 浸入水体后受浮力支撑, 维持在水面附近 (Y > -1.5 且 < 0.5), 不会深坠虚空
 	assert(boatT.Location.y > -1.5f && boatT.Location.y < 0.5f);
 
 	scene.OnRuntimeStop();
@@ -645,7 +603,6 @@ static void TestSurfaceEffector2DConveyorSimulation()
 	WorldContext context;
 	Scene scene(context);
 
-	// 1. 创建传送带地面实体 (SurfaceEffector2DComponent)
 	Entity conveyor = scene.CreateEntityShell("Conveyor");
 	auto& convT = conveyor.AddComponent<TransformComponent>();
 	convT.Location = { 0.0f, 0.0f, 0.0f };
@@ -659,7 +616,6 @@ static void TestSurfaceEffector2DConveyorSimulation()
 	surf.Speed = 5.0f;
 	surf.ForceScale = 1.0f;
 
-	// 2. 创建下落接触传送带的物体 (初始位置 Y = 1.2)
 	Entity cargo = scene.CreateEntityShell("Cargo");
 	auto& cargoT = cargo.AddComponent<TransformComponent>();
 	cargoT.Location = { 0.0f, 1.2f, 0.0f };
@@ -673,7 +629,6 @@ static void TestSurfaceEffector2DConveyorSimulation()
 	scene.OnRuntimeStart();
 	assert(scene.IsPhysics2DRunning());
 
-	// 模拟 40 步 (约 0.64s)，物体落在传送带上后在切线速度作用下横向移动 (LinearVelocity.x > 0 且 Location.x > 0)
 	for (int i = 0; i < 40; ++i)
 	{
 		scene.OnFixedUpdate(Timestep(0.016f));
@@ -696,7 +651,6 @@ static void TestPlatformDropThrough()
 	WorldContext context;
 	Scene scene(context);
 
-	// 1. 创建单向平台实体 (PlatformEffector2DComponent)
 	Entity platform = scene.CreateEntityShell("OneWayPlatform");
 	auto& platT = platform.AddComponent<TransformComponent>();
 	platT.Location = { 0.0f, 2.0f, 0.0f };
@@ -708,7 +662,6 @@ static void TestPlatformDropThrough()
 	effector.OneWay = true;
 	effector.SurfaceArc = 180.0f;
 
-	// 2. 创建角色实体 (处于平台上方 Y = 2.35)
 	Entity character = scene.CreateEntityShell("Player");
 	auto& charT = character.AddComponent<TransformComponent>();
 	charT.Location = { 0.0f, 2.35f, 0.0f };
@@ -718,32 +671,26 @@ static void TestPlatformDropThrough()
 	charBox.Size = { 0.3f, 0.3f };
 	charBox.Density = 1.0f;
 
-	// 3. 测试初始状态下未穿透
 	assert(!scene.IsPlatformDropThroughActive(platform, character));
 
-	// 4. 注册下落穿透 0.5s
 	scene.RegisterPlatformDropThrough(platform, character, 0.5f);
 	assert(scene.IsPlatformDropThroughActive(platform, character));
 
-	// 5. 启动运行时物理模拟
 	scene.OnRuntimeStart();
 	assert(scene.IsPhysics2DRunning());
 
-	// 模拟 10 步 (约 0.16s < 0.5s)，穿透记录依然有效
 	for (int i = 0; i < 10; ++i)
 	{
 		scene.OnFixedUpdate(Timestep(0.016f));
 	}
 	assert(scene.IsPlatformDropThroughActive(platform, character));
 
-	// 继续模拟直到累计超过 0.6s (> 0.5s)，穿透记录自动超时过期
 	for (int i = 0; i < 30; ++i)
 	{
 		scene.OnFixedUpdate(Timestep(0.016f));
 	}
 	assert(!scene.IsPlatformDropThroughActive(platform, character));
 
-	// 角色受重力下落已成功穿透平台 (当前 Y 坐标 < 2.0，落入平台下方)
 	assert(charT.Location.y < 2.0f);
 
 	scene.OnRuntimeStop();
@@ -757,7 +704,6 @@ static void TestCompositeCollider2D()
 	WorldContext context;
 	Scene scene(context);
 
-	// 1. 创建复合碰撞体父实体
 	Entity parent = scene.CreateEntityShell("CompositeParent");
 	auto& parentT = parent.AddComponent<TransformComponent>();
 	parentT.Location = { 0.0f, 5.0f, 0.0f };
@@ -769,7 +715,6 @@ static void TestCompositeCollider2D()
 	comp.Restitution = 0.3f;
 	comp.IsSensor = false;
 
-	// 2. 创建子实体 1: 带有 BoxCollider2DComponent
 	Entity childBox = scene.CreateEntityShell("ChildBox");
 	auto& c1T = childBox.AddComponent<TransformComponent>();
 	c1T.Location = { 1.5f, 0.0f, 0.0f };
@@ -779,7 +724,6 @@ static void TestCompositeCollider2D()
 	c1Box.Size = { 0.5f, 0.5f };
 	Hierarchy::SetParent(scene.GetRegistry(), childBox, parent);
 
-	// 3. 创建子实体 2: 带有 CircleCollider2DComponent
 	Entity childCircle = scene.CreateEntityShell("ChildCircle");
 	auto& c2T = childCircle.AddComponent<TransformComponent>();
 	c2T.Location = { -1.5f, 0.0f, 0.0f };
@@ -787,7 +731,6 @@ static void TestCompositeCollider2D()
 	c2Circle.Radius = 0.5f;
 	Hierarchy::SetParent(scene.GetRegistry(), childCircle, parent);
 
-	// 4. 创建子实体 3: 带有 PolygonCollider2DComponent
 	Entity childPoly = scene.CreateEntityShell("ChildPoly");
 	auto& c3T = childPoly.AddComponent<TransformComponent>();
 	c3T.Location = { 0.0f, 1.0f, 0.0f };
@@ -799,24 +742,19 @@ static void TestCompositeCollider2D()
 	});
 	Hierarchy::SetParent(scene.GetRegistry(), childPoly, parent);
 
-	// 5. 启动运行时物理世界
 	scene.OnRuntimeStart();
 	assert(scene.IsPhysics2DRunning());
 
-	// 父实体拥有唯一的刚体
 	b2BodyId parentBody = scene.GetPhysicsBody2D(parent);
 	assert(b2Body_IsValid(parentBody));
 
-	// 被复合的子实体不应生成独立刚体
 	assert(!b2Body_IsValid(scene.GetPhysicsBody2D(childBox)));
 	assert(!b2Body_IsValid(scene.GetPhysicsBody2D(childCircle)));
 	assert(!b2Body_IsValid(scene.GetPhysicsBody2D(childPoly)));
 
-	// 父实体刚体聚合了子实体的 3 个碰撞形状 (Box + Circle + Polygon)
 	const int shapeCount = b2Body_GetShapeCount(parentBody);
 	assert(shapeCount == 3);
 
-	// 验证所有形状继承了 CompositeCollider2DComponent 的物理材质属性
 	b2ShapeId shapes[4];
 	const int fetched = b2Body_GetShapes(parentBody, shapes, 4);
 	assert(fetched == 3);
@@ -827,7 +765,6 @@ static void TestCompositeCollider2D()
 		assert(std::fabs(b2Shape_GetRestitution(shapes[i]) - comp.Restitution) < 1e-4f);
 	}
 
-	// 模拟 10 步，验证复合刚体在重力下正常物理步进
 	for (int i = 0; i < 10; ++i)
 	{
 		scene.OnFixedUpdate(Timestep(0.016f));

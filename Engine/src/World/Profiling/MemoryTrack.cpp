@@ -13,39 +13,29 @@
 #include <mutex>
 
 #if defined(WLD_PLATFORM_WINDOWS)
-#include <intrin.h> // _ReturnAddress:调用点采样(非 SIMD,不受门禁 E 管辖)
+#include <intrin.h>
 #endif
 #include <thread>
 #include <vector>
 
 #if defined(WLD_PLATFORM_WINDOWS)
-#include <intrin.h> // _mm_pause:自旋锁退避提示
+#include <intrin.h>
 #endif
 
 namespace World::Profiling
 {
 	namespace
 	{
-		// 指针表的槽位:开放寻址 + 线性探测。尺寸 24 字节。
 		struct Slot
 		{
-			uintptr_t Key = 0;      // 0 = 空
+			uintptr_t Key = 0;
 			uint64_t Size = 0;
-			void* Origin = nullptr; // 采样到的调用点;nullptr = 未采样
+			void* Origin = nullptr;
 			uint32_t Tag = 0;
-			uint32_t SiteIndex = 0xFFFFFFFFu; // 站点聚合表下标(0xFFFFFFFF = 无)
+			uint32_t SiteIndex = 0xFFFFFFFFu;
 		};
 
-		// 分片自旋锁:分配路径并发度高,单锁会成为瓶颈。64 片足够分散。
 		constexpr uint32_t kShardCount = 64;
-		// 临界区只覆盖“写/清一个哈希槽”(纳秒级),自旋 + 退让足够。
-		// 刻意不用平台 intrinsic(如 _mm_pause):那会触发 SIMD 门禁 E
-		// (手写 intrinsics 只允许出现在 Math/Simd,性能标准 §6.5.2 S1),
-		// 为一个槽位锁申请 SIMD 豁免不成比例;退让用标准库即可。
-		// 临界区只覆盖“写/清一个哈希槽”(纳秒级),自旋 + 退让足够。
-		// 刻意不用平台 intrinsic(如 _mm_pause):那会触发 SIMD 门禁 E
-		// (手写 intrinsics 只允许出现在 Math/Simd,性能标准 §6.5.2 S1),
-		// 为一个槽位锁申请 SIMD 豁免不成比例;退让用标准库即可。
 		class SpinLock
 		{
 		public:
@@ -66,7 +56,6 @@ namespace World::Profiling
 			std::atomic_flag m_Flag = ATOMIC_FLAG_INIT;
 		};
 
-		// 标签槽:名字用原子指针(写一次),统计用原子计数。
 		struct TagSlot
 		{
 			std::atomic<const char*> Name { nullptr };
@@ -95,7 +84,7 @@ namespace World::Profiling
 	{
 	public:
 		bool Enabled = false;
-		uint32_t Capacity = 0;              // 2 的幂
+		uint32_t Capacity = 0;
 		uint32_t Mask = 0;
 		Slot* Slots = nullptr;
 		SpinLock Shards[kShardCount];
@@ -105,7 +94,6 @@ namespace World::Profiling
 
 		AllocatorSlot Allocators[MemoryTrack::kMaxAllocators];
 		std::atomic<uint32_t> AllocatorCount { 0 };
-		// 分配器列表的写者(构造/析构)与读者(Tick)竞争:用一把小锁串行化槽位分配。
 		std::mutex AllocatorMutex;
 
 		GpuSlot Gpu[MemoryTrack::kMaxGpuOwners];
@@ -117,9 +105,8 @@ namespace World::Profiling
 		std::atomic<uint64_t> TotalAllocs { 0 };
 		std::atomic<uint64_t> UnknownFrees { 0 };
 		std::atomic<uint64_t> GpuTotal { 0 };
-		std::atomic<uint64_t> InsertFailures { 0 }; // 表满:归因漏记(可见,不静默)
+		std::atomic<uint64_t> InsertFailures { 0 };
 
-		// ---- 站点(Site)表:调用点 → 次数/字节。低基数(实际几百个),线性探测足够。 ----
 		static constexpr uint32_t kMaxSites = 4096;
 		struct SiteSlot
 		{
@@ -130,10 +117,9 @@ namespace World::Profiling
 		};
 		SiteSlot Sites[kMaxSites];
 		std::atomic<uint32_t> SiteCount { 0 };
-		std::atomic<uint32_t> SiteSampling { 0 };      // 0 = 关闭
+		std::atomic<uint32_t> SiteSampling { 0 };
 		std::atomic<uint64_t> SiteSampleCounter { 0 };
 
-		// 帧趋势:环形。
 		uint64_t TrendLive[MemoryTrack::kMaxTrendFrames] = {};
 		uint64_t TrendGpu[MemoryTrack::kMaxTrendFrames] = {};
 		uint32_t TrendWrite = 0;
@@ -156,11 +142,8 @@ namespace World::Profiling
 			return state;
 		}
 
-		// 站点下标哨兵("这次分配没被采样到")。
 		constexpr uint32_t kNoSite = 0xFFFFFFFFu;
 
-		// 采样式取返回地址。**不做整栈回溯**:成本可控且足够定位到分配点;
-		// 需要完整调用链时用外部 profiler(那是明确的非目标,见方案 §1.2)。
 		void* AddressOfCaller() noexcept
 		{
 #if defined(WLD_PLATFORM_WINDOWS)
@@ -170,12 +153,9 @@ namespace World::Profiling
 #endif
 		}
 
-		// 递归保护:簿记本身若触发分配会无限递归(new 里再 new)。
-		// 注意用 `int` 而非 bool:hook 可能嵌套(例如 malloc 内部)。
 		thread_local int t_TrackDepth = 0;
 		thread_local uint32_t t_TagStack[64] = {};
 		thread_local uint32_t t_TagDepth = 0;
-		// 上次用过的标签:避免热路径每次线性扫描 256 个槽。
 		thread_local const char* t_LastTagName = nullptr;
 		thread_local uint32_t t_LastTagId = 0;
 
@@ -188,7 +168,6 @@ namespace World::Profiling
 
 		uint32_t ShardFor(uintptr_t key) noexcept
 		{
-			// 指针通常按 16 对齐 ⇒ 低位全是 0,必须混一下再取模。
 			uint64_t mixed = static_cast<uint64_t>(key) >> 4;
 			mixed ^= mixed >> 33;
 			mixed *= 0xff51afd7ed558ccdull;
@@ -218,7 +197,6 @@ namespace World::Profiling
 	}
 
 	// ---------------------------------------------------------------------------
-	// 生命周期
 	// ---------------------------------------------------------------------------
 
 	void MemoryTrack::Init()
@@ -227,8 +205,7 @@ namespace World::Profiling
 		if (state.Enabled)
 			return;
 
-		// 表在 Init 时一次性分配:之后 RecordAllocate 路径上不允许再分配(见 R2)。
-		uint32_t slots = 1u << 19; // 524288 槽 × 24B ≈ 12 MiB
+		uint32_t slots = 1u << 19;
 		if (const char* env = std::getenv("WLD_MEMORY_TRACK_SLOTS"))
 		{
 			const long parsed = std::strtol(env, nullptr, 10);
@@ -245,8 +222,6 @@ namespace World::Profiling
 			return;
 		}
 		std::memset(state.Slots, 0, sizeof(Slot) * slots);
-		// 调用点采样率(WLD_MEMORY_SITES=N ⇒ 1/N 采样;默认 64)。
-		// 采样代价 = 一次 _ReturnAddress + 一次原子加,热路径上不做任何分配。
 		{
 			uint32_t rate = 64;
 			if (const char* env = std::getenv("WLD_MEMORY_SITES"))
@@ -266,7 +241,6 @@ namespace World::Profiling
 		MemoryTrackState& state = State();
 		if (!state.Enabled)
 			return;
-		// 报告未释放的分配(在表被释放**之前**:这正是旧实现搞错顺序的地方)。
 		{
 			char buffer[256];
 			const uint64_t live = state.HeapLive.load(std::memory_order_relaxed);
@@ -298,7 +272,6 @@ namespace World::Profiling
 	}
 
 	// ---------------------------------------------------------------------------
-	// 标签
 	// ---------------------------------------------------------------------------
 
 	uint32_t MemoryTrack::AcquireTag(const char* name) noexcept
@@ -313,8 +286,6 @@ namespace World::Profiling
 		for (uint32_t i = 0; i < count; ++i)
 		{
 			const char* existingName = state.Tags[i].Name.load(std::memory_order_relaxed);
-			// 先比指针(热路径常见:同一字面量),**必须**回退到内容比较 ——
-			// 同名标签来自不同翻译单元时字面量指针不同,只比指针会把同一逻辑标签拆成两条。
 			if (existingName == name || (existingName && std::strcmp(existingName, name) == 0))
 			{
 				t_LastTagName = name;
@@ -323,7 +294,6 @@ namespace World::Profiling
 			}
 		}
 
-		// 新标签:只在首次出现时走这条路径(不在热路径上)。
 		const uint32_t slotIndex = count;
 		if (slotIndex >= kMaxTags)
 			return 0;
@@ -361,7 +331,6 @@ namespace World::Profiling
 	}
 
 	// ---------------------------------------------------------------------------
-	// 全局堆记录
 	// ---------------------------------------------------------------------------
 
 	bool MemoryTrack::ShouldSampleSite() noexcept
@@ -378,14 +347,11 @@ namespace World::Profiling
 	void MemoryTrack::RecordAllocate(void* ptr, size_t size, void* origin) noexcept
 	{
 		MemoryTrackState& state = State();
-		// Suppressed:符号化等诊断自身的分配不计入归因(否则观察者污染被观察对象)。
 		if (!state.Enabled || !ptr || SymbolResolver::Suppressed())
 			return;
 
 		const uint32_t tagId = (t_TagDepth > 0) ? t_TagStack[t_TagDepth - 1] : 0;
 
-		// 调用点采样:1/N。origin 由 hook 传入(见头文件说明)。
-		// 未被采样的分配不建表项 —— 采样本身就省掉了建表与后续聚合的代价。
 		const uint32_t rate = state.SiteSampling.load(std::memory_order_relaxed);
 		if (rate == 0 || (state.SiteSampleCounter.fetch_add(1, std::memory_order_relaxed) % rate) != 0)
 			origin = nullptr;
@@ -424,8 +390,6 @@ namespace World::Profiling
 		uint32_t siteIndex = kNoSite;
 		if (!Get().EraseRecord(ptr, &size, &tagId, &siteIndex))
 		{
-			// 表里没有:该分配不是在装了 hook 的模块里做的,或表曾经满过。
-			// **不能**猜大小;只计数,让"归因偏大"这件事本身可见。
 			state.UnknownFrees.fetch_add(1, std::memory_order_relaxed);
 			return;
 		}
@@ -475,8 +439,6 @@ namespace World::Profiling
 			}
 			if (slot.Key == key)
 			{
-				// 同一地址重复出现 ⇒ 上一轮记录没被释放(可能的泄漏/双重分配)。
-				// 覆盖并计数,不放大内存占用。
 				slot.Size = size;
 				slot.Tag = tagId;
 				lock.Unlock();
@@ -511,15 +473,11 @@ namespace World::Profiling
 				*sizeOut = slot.Size;
 				*tagOut = slot.Tag;
 
-				// 线性探测下的删除:把后续"本该更靠前"的元素回移填洞。
-				// 为什么不用墓碑:墓碑会让表随时间退化(每次探测都穿过它们),
-				// 而这个表是长期运行的诊断设施,退化会直接变成帧时间抖动。
 				size_t hole = index;
 				size_t scan = (hole + 1) & state.Mask;
 				while (state.Slots[scan].Key != 0)
 				{
 					const size_t home = ProbeStart(state.Slots[scan].Key, state.Capacity);
-					// home 是否落在循环区间 (hole, scan] 内?落在外面的可以回移。
 					const bool movable = (hole <= scan)
 						? (home > hole && home <= scan)
 						: (home > hole || home <= scan);
@@ -541,7 +499,6 @@ namespace World::Profiling
 		return false;
 	}
 	// ---------------------------------------------------------------------------
-	// 分配器(池)级
 	// ---------------------------------------------------------------------------
 
 	uint32_t MemoryTrack::AcquireSite(void* origin) noexcept
@@ -587,8 +544,6 @@ namespace World::Profiling
 		{
 			if (state.Allocators[i].Ptr.load(std::memory_order_relaxed) != allocator)
 				continue;
-			// **快照峰值后清零**,而不是移动表尾覆盖:分配器析构时其它线程可能正在 Tick,
-			// 覆盖会让"正在读的那个槽"指向已销毁对象。
 			state.Allocators[i].PeakBytes.store(0, std::memory_order_relaxed);
 			state.Allocators[i].Ptr.store(nullptr, std::memory_order_release);
 			return;
@@ -596,7 +551,6 @@ namespace World::Profiling
 	}
 
 	// ---------------------------------------------------------------------------
-	// GPU 驻留
 	// ---------------------------------------------------------------------------
 
 	namespace
@@ -609,7 +563,6 @@ namespace World::Profiling
 			for (uint32_t i = 0; i < count; ++i)
 			{
 				const char* existingOwner = state.Gpu[i].Name.load(std::memory_order_relaxed);
-				// 同标签:指针快路径 + 内容回退(不同 TU 的字面量指针不同)。
 				if (existingOwner == owner || (existingOwner && std::strcmp(existingOwner, owner) == 0))
 					return &state.Gpu[i];
 			}
@@ -641,7 +594,6 @@ namespace World::Profiling
 			return;
 		if (GpuSlot* slot = FindOrCreateGpuSlot(state, owner))
 		{
-			// 夹到 0:释放多于登记说明簿记错了,不能出现负值(会污染总量)。
 			const uint64_t current = slot->Bytes.load(std::memory_order_relaxed);
 			slot->Bytes.store(current >= bytes ? current - bytes : 0, std::memory_order_relaxed);
 			const uint64_t count = slot->LiveCount.load(std::memory_order_relaxed);
@@ -653,7 +605,6 @@ namespace World::Profiling
 	}
 
 	// ---------------------------------------------------------------------------
-	// 每帧驱动
 	// ---------------------------------------------------------------------------
 
 	void MemoryTrack::Tick()
@@ -662,7 +613,6 @@ namespace World::Profiling
 		if (!state.Enabled)
 			return;
 
-		// 池级峰值:每帧采样 ⇒ 面板不开也有真实峰值(旧实现的缺陷 A)。
 		{
 			std::lock_guard<std::mutex> guard(state.AllocatorMutex);
 			const uint32_t count = state.AllocatorCount.load(std::memory_order_relaxed);
@@ -678,7 +628,6 @@ namespace World::Profiling
 			}
 		}
 
-		// 标签峰值。
 		const uint32_t tagCount = state.TagCount.load(std::memory_order_acquire);
 		for (uint32_t i = 0; i < tagCount; ++i)
 		{
@@ -688,7 +637,6 @@ namespace World::Profiling
 				state.Tags[i].PeakBytes.store(live, std::memory_order_relaxed);
 		}
 
-		// 总量峰值 + 帧趋势。
 		const uint64_t live = state.HeapLive.load(std::memory_order_relaxed);
 		const uint64_t peak = state.HeapPeak.load(std::memory_order_relaxed);
 		if (live > peak)
@@ -702,7 +650,6 @@ namespace World::Profiling
 	}
 
 	// ---------------------------------------------------------------------------
-	// 查询
 	// ---------------------------------------------------------------------------
 
 	size_t MemoryTrack::CollectAllocators(AllocatorStat* out, size_t capacity)
@@ -769,9 +716,6 @@ namespace World::Profiling
 	{
 		MemoryTrackState& state = State();
 		size_t written = 0;
-		// 单趟扫表。这里刻意**不**逐分片加锁:泄漏枚举是采集结束后的诊断快照,
-		// 逐分片加锁会把复杂度变成 O(分片数 × 容量)(64 × 524288 = 3300 万次比较)。
-		// 代价是快照可能与并发写入轻微不一致 —— 诊断场景可接受,且不会崩(键是原子读)。
 		for (uint32_t index = 0; index < state.Capacity && written < capacity; ++index)
 		{
 			const Slot& slot = state.Slots[index];
@@ -799,7 +743,6 @@ namespace World::Profiling
 			stat.LiveCount = state.Sites[i].LiveCount.load(std::memory_order_relaxed);
 			stat.TotalAllocs = state.Sites[i].TotalAllocs.load(std::memory_order_relaxed);
 		}
-		// 按活跃字节降序:容量不足时丢掉的是"更不重要"的站点。
 		std::sort(out, out + written, [](const SiteStat& a, const SiteStat& b)
 			{
 				if (a.LiveBytes != b.LiveBytes)
@@ -819,7 +762,6 @@ namespace World::Profiling
 		if (!path || path[0] == 0)
 			return 0;
 
-		// 符号化会产生分配 ⇒ 抑制自身,避免污染被观察对象(这是我们在修的老毛病)。
 		SymbolResolver::SuppressionScope suppress;
 
 		std::ofstream stream(path, std::ios::trunc);
@@ -845,7 +787,6 @@ namespace World::Profiling
 		stream << buffer;
 		++lines;
 
-		// Top 站点(按活跃字节)—— 回答"哪一行在分配"。
 		std::vector<SiteStat> sites(static_cast<size_t>(State().SiteCount.load(std::memory_order_relaxed)) + 1);
 		const size_t siteCount = CollectSites(sites.data(), sites.size());
 		stream << "\n# top live call sites (1/" << sampling << " sampled)\n";
@@ -859,7 +800,6 @@ namespace World::Profiling
 			++lines;
 		}
 
-		// 活跃分配的大小直方图:快速判断"是很多小分配,还是少数大块"。
 		std::vector<LeakEntry> all(65536);
 		const size_t leakCount = CollectLeaks(all.data(), all.size());
 		{
@@ -888,7 +828,6 @@ namespace World::Profiling
 			}
 		}
 
-		// Top 活跃分配(按字节)+ 其采样调用点。
 		std::sort(all.begin(), all.begin() + static_cast<std::ptrdiff_t>(leakCount),
 			[](const LeakEntry& a, const LeakEntry& b) { return a.Size > b.Size; });
 		stream << "\n# top live allocations by size\n";
@@ -914,15 +853,8 @@ namespace World::Profiling
 	{
 		MemoryTrackState& state = State();
 		const size_t count = std::min<size_t>(state.TrendCount, capacity);
-		// 返回**最近** count 个样本(最旧在前、最新在后)。
 		//
-		// 修(2026-10-06):原实现从 `TrendWrite` 起取 count 个 —— 环形写满后
-		// `TrendWrite` 指向**最旧**槽,于是返回的是**最旧**的 count 个样本。
-		// 消费者(内存面板)请求 600 帧而环形有 3600 帧 ⇒ 面板前 10 秒正常,
-		// 之后永久冻结在第 0..599 帧上 —— 表现为"曲线有时候不动了"。
 		//
-		// `TrendWrite` 在未写满时 == 已写入数,写满后 == 最旧槽;两种情况统一为
-		// "从 (write - count) 开始"。
 		const size_t start = (state.TrendWrite + kMaxTrendFrames - count) % kMaxTrendFrames;
 		for (size_t i = 0; i < count; ++i)
 		{

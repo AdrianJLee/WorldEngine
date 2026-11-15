@@ -16,7 +16,7 @@ namespace World::Platform
 		struct WindowImeData
 		{
 			HIMC SavedHimc = nullptr;
-			bool Enabled = true; // Windows OS 默认新建 HWND 为启用输入法
+			bool Enabled = true;
 		};
 
 		static std::unordered_map<HWND, WindowImeData> s_WindowStates;
@@ -86,7 +86,6 @@ namespace World::Platform
 
 		if (!enabled)
 		{
-			// 若当前已经记录为禁用，且系统未意外重新关联上下文，则直接返回（保持零开销）
 			if (!data.Enabled)
 			{
 				HIMC current = ImmGetContext(hwnd);
@@ -98,7 +97,6 @@ namespace World::Platform
 			}
 			else
 			{
-				// 1. 取消正在进行的任何输入法组合
 				HIMC current = ImmGetContext(hwnd);
 				if (current)
 				{
@@ -108,7 +106,6 @@ namespace World::Platform
 				}
 			}
 
-			// 2. 操作系统级彻底脱钩输入法上下文 (ImmAssociateContext nullptr: 系统视其为无输入法原生游戏窗口)
 			HIMC oldHimc = ImmAssociateContext(hwnd, nullptr);
 			if (oldHimc)
 			{
@@ -120,7 +117,6 @@ namespace World::Platform
 		{
 			if (data.Enabled)
 			{
-				// 已处于启用状态，确保打开状态为 TRUE
 				HIMC current = ImmGetContext(hwnd);
 				if (current)
 				{
@@ -130,7 +126,6 @@ namespace World::Platform
 				return;
 			}
 
-			// 恢复输入法关联
 			if (data.SavedHimc)
 			{
 				ImmAssociateContext(hwnd, data.SavedHimc);

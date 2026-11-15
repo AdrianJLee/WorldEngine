@@ -88,7 +88,6 @@ namespace World
 	}
 
 	// -------------------------------------------------------------------------
-	// PCGRuleGraphDesc: 纯净空白设计 (零写死预设)
 	// -------------------------------------------------------------------------
 	PCGRuleGraphDesc PCGRuleGraphDesc::CreateBlank()
 	{
@@ -96,7 +95,7 @@ namespace World
 		desc.SampleSpacing = 2.5f;
 		desc.JitterFactor = 0.85f;
 		desc.IsCustom = true;
-		desc.Layers.clear(); // 纯净 0 个图层
+		desc.Layers.clear();
 		return desc;
 	}
 
@@ -507,12 +506,10 @@ namespace World
 			resolvedGraph = GetActiveRuleGraph();
 		}
 
-		// 根据全局密度倍数计算采样步长
 		const float densityMult = std::clamp(comp.DensityMultiplier, 0.05f, 10.0f);
 		const float baseSpacing = std::max(0.5f, resolvedGraph.SampleSpacing);
 		const float spacing = std::max(0.2f, baseSpacing / std::sqrt(densityMult));
 
-		// 样条避让通道计算
 		struct RoadSegment2D { glm::vec2 p0; glm::vec2 p1; };
 		std::vector<RoadSegment2D> roadSegments;
 		const float totalClearWidth = roadClearWidth + comp.ClearanceMargin;
@@ -571,7 +568,6 @@ namespace World
 		{
 			for (uint32_t x = 0; x < stepsX; ++x)
 			{
-				// 伪随机空间抖动
 				float hash1 = std::sin(static_cast<float>(x) * 12.9898f + static_cast<float>(z) * 78.233f + static_cast<float>(comp.Seed)) * 43758.5453f;
 				hash1 = hash1 - std::floor(hash1);
 				float hash2 = std::sin(static_cast<float>(x) * 39.346f + static_cast<float>(z) * 11.135f + static_cast<float>(comp.Seed)) * 43758.5453f;
@@ -587,14 +583,12 @@ namespace World
 				const glm::vec3 localNormal = terrain.SampleNormal(lx, lz);
 				const float slopeDeg = std::acos(std::clamp(localNormal.y, 0.0f, 1.0f)) * (180.0f / kPi);
 
-				// 分形噪声密度
 				const float n1 = std::sin(lx * 0.035f + static_cast<float>(comp.Seed)) * std::cos(lz * 0.035f);
 				const float n2 = std::sin(lx * 0.085f + static_cast<float>(comp.Seed * 3)) * std::cos(lz * 0.085f) * 0.4f;
 				const float densityVal = std::clamp(0.5f + 0.5f * (n1 + n2) / 1.4f, 0.0f, 1.0f);
 
 				glm::vec3 worldPos = glm::vec3(terrainWorld * glm::vec4(lx, elev, lz, 1.0f));
 
-				// 样条避让检测
 				if (!roadSegments.empty())
 				{
 					bool inRoad = false;
@@ -618,9 +612,8 @@ namespace World
 						continue;
 				}
 
-				// 图层匹配评估
 				uint32_t chosenLayerIdx = 0;
-				glm::vec4 pointColor = glm::vec4(0.95f, 0.85f, 0.35f, 0.90f); // 默认纯净金黄点
+				glm::vec4 pointColor = glm::vec4(0.95f, 0.85f, 0.35f, 0.90f);
 				std::string assignedMesh;
 				std::string assignedMat;
 				float randScale = 0.85f + 0.4f * hash2;
@@ -645,7 +638,6 @@ namespace World
 						}
 					}
 
-					// 若配置了图层但该点没有任何图层匹配，则不生成
 					if (bestIdx < 0)
 						continue;
 
@@ -653,7 +645,6 @@ namespace World
 					const auto& winLayer = resolvedGraph.Layers[bestIdx];
 					pointColor = winLayer.ColorTag;
 
-					// 物种资产轮盘挑选 (纯数据驱动，完全遵循用户配置的 Entries)
 					if (!winLayer.Entries.empty())
 					{
 						float totalWeight = 0.0f;
@@ -853,7 +844,6 @@ namespace World
 				foliageData.Clear();
 		}
 
-		// 确保点云与规则图中引用的自定义 Mesh 资产在 FoliageData 中登记为专属 FoliageType
 		std::unordered_map<std::string, size_t> meshToTypeIndex;
 		for (size_t ti = 0; ti < foliageData.GetTypeCount(); ++ti)
 		{

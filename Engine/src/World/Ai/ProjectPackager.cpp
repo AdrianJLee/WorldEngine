@@ -92,7 +92,6 @@ namespace World::Ai
 		fs::create_directories(outDir / "assets", ec);
 		fs::create_directories(outDir / "cooked", ec);
 
-		// 1. 资产烘焙与打包
 		Asset::ProjectManifest manifest;
 		std::string loadErr;
 		if (Asset::ProjectManifest::Load(manifestPath, &manifest, &loadErr))
@@ -106,7 +105,6 @@ namespace World::Ai
 			result.warnings.push_back("Failed to load project manifest: " + loadErr);
 		}
 
-		// 复制源资产目录(若存在)
 		const fs::path srcAssets = rootPath / "assets";
 		if (fs::exists(srcAssets))
 		{
@@ -121,7 +119,6 @@ namespace World::Ai
 			}
 		}
 
-		// 2. 复制二进制 Runtime 与动态库
 		std::vector<fs::path> runtimeCandidates = {
 			fs::current_path() / "build" / "x64-Debug" / "Runtime" / "Debug" / "Runtime.exe",
 			fs::current_path() / "build" / "x64-Debug" / "bin" / "Debug" / "Runtime.exe",
@@ -144,7 +141,6 @@ namespace World::Ai
 			fs::copy_file(foundRuntime, destExe, fs::copy_options::overwrite_existing, ec);
 			result.executablePath = destExe.string();
 
-			// 复制同目录下的 WorldRuntime.dll
 			const fs::path dllSrc = foundRuntime.parent_path() / "WorldRuntime.dll";
 			if (fs::exists(dllSrc))
 			{
@@ -156,7 +152,6 @@ namespace World::Ai
 			result.warnings.push_back("Runtime executable not found in active build tree; package created in data-only mode.");
 		}
 
-		// 3. 统计产物数量与字节
 		result.artifactsCount = 0;
 		result.totalSizeBytes = 0;
 		for (const auto& entry : fs::recursive_directory_iterator(outDir, ec))

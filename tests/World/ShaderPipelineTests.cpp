@@ -59,18 +59,12 @@ namespace
 		stream << text;
 	}
 
-	// Slang-T5:工具目录只有一个入口 —— 构建期 `WLD_SLANG_DIR` 决定的
-	// `ShaderCompiler::SlangcPath()`。测试里**不再**自带一份 env/vendor/同级目录扫描:
-	// "去哪儿找工具"由配置决定一次,测试只问引擎要结论(与内核/烘焙同一条路径)。
 	bool HasSlangc()
 	{
 		return !World::ShaderCompiler::SlangcPath().empty();
 	}
 
-	// ---- 产物形态判据(与引擎的 SpirvIsGlIngestable 同一套逐字节口径)----
 	//
-	// ARB_gl_spirv 只接受 SPIR-V 1.0,且不接受分离采样器 OpTypeSampler
-	// (T1 实测:这种模块交给 glShaderBinary 后 NVIDIA 驱动在第一次采样时崩,14/14)。
 	std::vector<uint8_t> ReadFileBytes(const std::filesystem::path& path)
 	{
 		std::ifstream stream(path, std::ios::binary | std::ios::ate);
@@ -147,16 +141,11 @@ int main()
 	World::Log::Init();
 	try
 	{
-		// 1. 产物命名规则(打包与运行时共用)
 		{
 			CHECK(World::ShaderCompiler::ArtifactLogicalPath("assets/shaders/Foo.slang", "VSMain", true) ==
 				"shaders/Foo.VSMain.spv");
-			// Slang-T6b:GL 目标的产物也是 SPIR-V(`.gl.` 中缀),没有 GLSL 文本产物了。
 			CHECK(World::ShaderCompiler::ArtifactLogicalPath("assets/shaders/Foo.slang", "VSMain", false) ==
 				"shaders/Foo.VSMain.gl.spv");
-			// Slang-T6a:表面材质产物的命名**只有一处实现**(EditorCooker 写、运行时读):
-			//   shaders/surface/<内容根相对路径去扩展名>.<入口>[.gl].spv | .PSMain[.gl].reflection.json
-			// (`.gl.` 中缀 = GL 4.6 + ARB_gl_spirv 的 SPIR-V 1.0 目标;两者都是 SPIR-V。)
 			CHECK(World::MaterialLibrary::SurfaceArtifactBasePath("shaders/Glass.slang") ==
 				"shaders/surface/shaders/Glass");
 			CHECK(World::MaterialLibrary::SurfaceArtifactLogicalPath("shaders/Glass.slang", "PSMain", false) ==
@@ -167,15 +156,11 @@ int main()
 				"shaders/surface/shaders/Glass.PSMain.reflection.json");
 			CHECK(World::MaterialLibrary::SurfaceReflectionLogicalPath("fx/sub/Glass.slang", true) ==
 				"shaders/surface/fx/sub/Glass.PSMain.gl.reflection.json");
-			// 只去掉**最后一段**扩展名(目录里的点、文件名里的多点都不动)。
 			CHECK(World::MaterialLibrary::SurfaceArtifactBasePath("fx/v1.2/Glass.surface.slang") ==
 				"shaders/surface/fx/v1.2/Glass.surface");
 		}
 
-		// 2. 解析器优先:有烘焙产物时不触发工具调用(发行形态路径)
 		{
-			// Slang-T6b:GL 目标也必须是在**活设备**上才解析(capability 门),所以这段决议
-			// 路径按 Vulkan 目标跑(`.spv` 与设备无关);GL 目标由打包探针在真后端上覆盖。
 			const World::RendererAPI::API previousApi = World::Renderer::GetAPI();
 			World::RendererAPI::SetAPI(World::RendererAPI::API::Vulkan);
 			World::ShaderCompiler::ClearArtifactResolver();
@@ -197,8 +182,6 @@ int main()
 			World::RendererAPI::SetAPI(previousApi);
 		}
 
-		// 工具缺 = 失败。2026-09-30 起 CLI 子集随仓库分发(vendor/tools/slang/bin),
-		// "跳过烘焙检查然后报 all checks passed" 会让 CI 在没有任何着色器证据时变绿。
 		if (!HasSlangc())
 		{
 			std::fprintf(stderr,
@@ -208,7 +191,6 @@ int main()
 			return 1;
 		}
 
-		// 3. M4-S1:表面函数契约 + 引擎包装模板 + 编译/缓存/失败回退
 		TempDir temp;
 		const std::filesystem::path sourceDir = temp.path / "assets" / "shaders";
 		const std::filesystem::path cookedDir = temp.path / "cooked";
@@ -240,7 +222,6 @@ int main()
 				"}\n"
 				"// m4s1 undeclared " + runTag + "\n";
 
-			// ① 最小合法表面函数 → 编译成功 + artifact 非空 + 重复编译逐字节一致。
 			MaterialSurfaceCompiler::ResetCounters();
 			const World::SurfaceCompileResult minimalFirst =
 				MaterialSurfaceCompiler::CompileSurface(minimalSource, "m4s1-minimal");
@@ -254,7 +235,6 @@ int main()
 			CHECK(minimalFirst.Artifact.Bytecode[3] == 0x07);
 			CHECK(minimalFirst.Artifact.EntryPoint == "PSMain");
 			CHECK(minimalFirst.Artifact.Backend == "vulkan-spirv");
-			// Slang-T3:Vulkan 目标由 slangc 出 SPIR-V(1.3);GL 目标必须是 1.0(asserted 下面)。
 			{
 				uint32_t spirvVersion = 0;
 				CHECK(minimalFirst.Artifact.Bytecode.size() >= 8);
@@ -262,7 +242,6 @@ int main()
 				CHECK(spirvVersion >= 0x00010000u);
 			}
 
-			// ② 同一源第二次编译 → 缓存命中、不重编。
 			const size_t toolRunsAfterMinimal = MaterialSurfaceCompiler::ToolInvocationCount();
 			const size_t hitsAfterMinimal = MaterialSurfaceCompiler::CacheHitCount();
 			const World::SurfaceCompileResult minimalSecond =
@@ -273,7 +252,6 @@ int main()
 			CHECK(MaterialSurfaceCompiler::CacheHitCount() == hitsAfterMinimal + 1);
 			CHECK(minimalSecond.Artifact.Bytecode == minimalFirst.Artifact.Bytecode);
 
-			// ①b 删掉缓存文件强制走一次真实编译(slangc),再验证工具输出逐字节确定。
 			const std::filesystem::path cachedSpv =
 				std::filesystem::path(WLD_INTERMEDIATE_DIR) / "SurfaceShaderCache" /
 				minimalFirst.Artifact.CacheKey / "surface.spv";
@@ -285,10 +263,7 @@ int main()
 			CHECK(!minimalRecompiled.CacheHit);
 			CHECK(minimalRecompiled.Artifact.Bytecode == minimalFirst.Artifact.Bytecode);
 
-			// ①c M4-S3(D5):顶点阶段齐全(模板自带的三个入口)+ **按模板键缓存** ——
-			// 改用户代码时只有 PSMain 真的跑编译器(稳态下每次编辑一次),VS 全部命中缓存。
 			CHECK(minimalFirst.Artifact.VertexStages.size() == 3);
-			// SurfaceVertexStage 没有 operator==(公开头冻结):按入口名 + 字节逐条比较。
 			const auto sameVertexStages = [](const std::vector<World::SurfaceVertexStage>& left,
 				const std::vector<World::SurfaceVertexStage>& right)
 			{
@@ -309,13 +284,11 @@ int main()
 			const World::SurfaceVertexStage* vsSkinned =
 				minimalFirst.Artifact.FindVertexStage("VSMainSkinned");
 			CHECK(vsMain != nullptr && vsInstanced != nullptr && vsSkinned != nullptr);
-			CHECK(minimalFirst.Artifact.FindVertexStage("PSMain") == nullptr);   // 顶点阶段里没有 PS 入口
+			CHECK(minimalFirst.Artifact.FindVertexStage("PSMain") == nullptr);
 			CHECK(vsMain->Bytecode.size() >= 4 && vsMain->Bytecode[0] == 0x03 && vsMain->Bytecode[3] == 0x07);
-			// 删掉 PS 缓存后重编:VS 仍从模板键缓存读回,逐字节一致。
 			CHECK(sameVertexStages(minimalRecompiled.Artifact.VertexStages, minimalFirst.Artifact.VertexStages));
 			{
 				const std::string vsCachePermutation = "m4s3-vs-cache-" + runTag;
-				// 语义改动(不是注释):PS 字节必须真的不同,否则"VS 命中缓存"就没有说服力。
 				std::string editedSource = minimalSource;
 				const size_t roughnessAt = editedSource.find("0.5f");
 				CHECK(roughnessAt != std::string::npos);
@@ -325,12 +298,10 @@ int main()
 					MaterialSurfaceCompiler::CompileSurface(minimalSource, vsCachePermutation);
 				CHECK(vsCacheFirst.Success);
 				const size_t toolsAfterFirstVsCache = MaterialSurfaceCompiler::ToolInvocationCount();
-				// 新排列键:1 次 PS + 3 次 VS(首次建立模板键缓存)。
 				CHECK(toolsAfterFirstVsCache == toolsBeforeVsCache + 4);
 				const World::SurfaceCompileResult vsCacheSecond =
 					MaterialSurfaceCompiler::CompileSurface(editedSource, vsCachePermutation);
 				CHECK(vsCacheSecond.Success);
-				// 同一排列键、换了用户源:只有 PS 重编一次(VS 不含用户源 → 命中)。
 				CHECK(MaterialSurfaceCompiler::ToolInvocationCount() == toolsAfterFirstVsCache + 1);
 				CHECK(sameVertexStages(vsCacheSecond.Artifact.VertexStages, vsCacheFirst.Artifact.VertexStages));
 				CHECK(vsCacheSecond.Artifact.Bytecode != vsCacheFirst.Artifact.Bytecode);
@@ -340,7 +311,6 @@ int main()
 					MaterialSurfaceCompiler::ToolInvocationCount() - toolsAfterFirstVsCache);
 			}
 
-			// ③ 语法错误 → 失败、错误消息含用户源行号(实测字符串打印在下面)。
 			const World::SurfaceCompileResult syntaxFailure =
 				MaterialSurfaceCompiler::CompileSurface(syntaxErrorSource, "m4s1-syntax");
 			CHECK(!syntaxFailure.Success);
@@ -353,7 +323,6 @@ int main()
 			CHECK(syntaxMappedToUserLine4);
 			CHECK(syntaxFailure.RawToolOutput.find("error") != std::string::npos);
 
-			// ④ 引用未声明标识符 → 失败 + 可读诊断。
 			const World::SurfaceCompileResult undeclaredFailure =
 				MaterialSurfaceCompiler::CompileSurface(undeclaredSource, "m4s1-undeclared");
 			CHECK(!undeclaredFailure.Success);
@@ -366,7 +335,6 @@ int main()
 			}
 			CHECK(undeclaredMappedToUserLine4);
 
-			// ⑤ 引擎模板自带默认表面函数(空源)→ 编译成功,证明模板本身可编译。
 			CHECK(MaterialSurfaceCompiler::DefaultSurfaceFunctionSource().find("MakeDefaultSurface")
 				!= std::string::npos);
 			const World::SurfaceCompileResult defaultSurfaceCached =
@@ -382,7 +350,6 @@ int main()
 			CHECK(!defaultSurface.CacheHit);
 			CHECK(!defaultSurface.Artifact.Bytecode.empty());
 
-			// ⑥ 源改动一个字符 → 缓存键变化、未命中。
 			const World::SurfaceCompileResult keyBaseline =
 				MaterialSurfaceCompiler::CompileSurface(minimalSource, "m4s1-key");
 			CHECK(keyBaseline.Success);
@@ -399,7 +366,6 @@ int main()
 			CHECK(changedKey.Artifact.CacheKey != keyBaseline.Artifact.CacheKey);
 			CHECK(MaterialSurfaceCompiler::CacheMissCount() == missesBeforeChangedSource + 1);
 
-			// 失败回退语义:编译器不静默返回旧 artifact,调用方用 LastGood() 自己保留旧管线。
 			const std::string lastGoodPermutation = "m4s1-lastgood";
 			const World::SurfaceCompileResult goodForFallback =
 				MaterialSurfaceCompiler::CompileSurface(minimalSource, lastGoodPermutation);
@@ -413,12 +379,8 @@ int main()
 				SurfaceShaderBackend::VulkanSpirV, lastGood));
 			CHECK(lastGood.Bytecode == goodForFallback.Artifact.Bytecode);
 
-			// Slang-T3:GL 目标也由 slangc 编成 SPIR-V(`<stage>_5_0+spirv_1_0`),产物**必须**是
-			// SPIR-V 1.0(ARB_gl_spirv 的硬要求);GL 侧的运行时接入归 M4-S4,本层只保证产物对。
 			{
 				const size_t toolRunsBeforeOpenGL = MaterialSurfaceCompiler::ToolInvocationCount();
-				// 排列键带本次运行的唯一 tag:否则第二次跑同一个测试时 GL 顶点阶段会命中上一轮的
-				// 模板键缓存,工具调用次数就不再是 4(计数断言必须与缓存状态无关)。
 				const std::string openGlPermutation = "m4s1-opengl-" + runTag;
 				const World::SurfaceCompileResult openGlTarget =
 					MaterialSurfaceCompiler::CompileSurface(minimalSource, openGlPermutation,
@@ -432,13 +394,11 @@ int main()
 					&& openGlTarget.Artifact.Bytecode[2] == 0x23 && openGlTarget.Artifact.Bytecode[3] == 0x07);
 				uint32_t glVersion = 0;
 				std::memcpy(&glVersion, openGlTarget.Artifact.Bytecode.data() + 4, sizeof(glVersion));
-				CHECK(glVersion == 0x00010000u);   // ARB_gl_spirv:只接受 SPIR-V 1.0
+				CHECK(glVersion == 0x00010000u);
 				CHECK(openGlTarget.Artifact.VertexStages.size() == 3);
-				// 目标不同 → 产物与缓存键都不同(Vulkan 那份是 SPIR-V 1.3)。
 				CHECK(openGlTarget.Artifact.CacheKey != minimalFirst.Artifact.CacheKey);
 				CHECK(openGlTarget.Artifact.Bytecode != minimalFirst.Artifact.Bytecode);
 				CHECK(MaterialSurfaceCompiler::ToolInvocationCount() == toolRunsBeforeOpenGL + 4);
-				// 同源同目标第二次 → 命中缓存,不再调用工具。
 				const World::SurfaceCompileResult openGlCached =
 					MaterialSurfaceCompiler::CompileSurface(minimalSource, openGlPermutation,
 						SurfaceShaderBackend::OpenGLSpirV);
@@ -476,13 +436,7 @@ int main()
 				undeclaredUserLine, undeclaredUserColumn);
 		}
 
-		// 4. 烘焙(双目标 SPIR-V)→ 内容寻址缓存 → 打包 → 包内读回 → 运行时解析器命中
 		//
-		// Slang-T5/T6a 的产物契约:运行时真的会请求的每个入口烘**两份 SPIR-V** ——
-		//   shaders/<stem>.<Entry>.spv      Vulkan 目标;
-		//   shaders/<stem>.<Entry>.gl.spv   GL 4.6 + ARB_gl_spirv 目标(SPIR-V 1.0 + 组合采样器)。
-		// Slang-T6b:全程只有 SPIR-V 产物(GLSL 文本路径已删除)。
-		// 每次运行内容不同 → 指纹不同,保证真的走一次 slangc;第二次同一内容必须命中缓存。
 		WriteText(sourceDir / "Probe.slang",
 			std::string(kProbeShader) + "\n// build " + temp.path.filename().string() + "\n");
 
@@ -503,8 +457,6 @@ int main()
 			CHECK(std::filesystem::is_regular_file(shaderOut / name, sizeEc));
 			CHECK(std::filesystem::file_size(shaderOut / name, sizeEc) > 0);
 		}
-		// Slang-T6b:烘焙产物里**没有** GLSL 文本(旧的 SPIR-V→GLSL 转译兜底已删除)——
-		// 两个后端的产物都是 SPIR-V;这一条是"GLSL 路径归零"的可复跑判据。
 		{
 			std::error_code globEc;
 			size_t glslCount = 0;
@@ -517,9 +469,6 @@ int main()
 			CHECK(glslCount == 0);
 		}
 
-		// GL 目标必须是 GL 4.6 能摄入的形态(逐字节判据,不是"文件存在就算过"):
-		// SPIR-V 1.0(ARB_gl_spirv 的硬要求)+ 不含 OpTypeSampler(驱动会崩的分离采样器形态)。
-		// Vulkan 目标则必须是**另一份**产物(不是同一份复制)。
 		const std::vector<uint8_t> glVertexFirst = ReadFileBytes(shaderOut / "Probe.VSMain.gl.spv");
 		{
 			const std::vector<uint8_t> glPixel = ReadFileBytes(shaderOut / "Probe.PSMain.gl.spv");
@@ -536,7 +485,6 @@ int main()
 			CHECK(vulkanVertex != glVertexFirst);
 		}
 
-		// 同一内容再次烘焙:命中缓存,工具调用次数不增长,产物逐字节不变。
 		const World::ShaderCompiler::BakeResult again =
 			World::ShaderCompiler::BakeDistributionTargets(sourceDir, cookedDir);
 		CHECK(again.Artifacts == 4 && again.Failed == 0);
@@ -544,8 +492,6 @@ int main()
 		CHECK(World::ShaderCompiler::CacheHitCount() >= 2);
 		CHECK(ReadFileBytes(shaderOut / "Probe.VSMain.gl.spv") == glVertexFirst);
 
-		// 4b. Slang-B1sk:烘焙扫描只认 `.slang` —— 同一份内容换成 `.hlsl` 扩展名必须
-		//     **被忽略**(0 源 / 0 产物 / 0 失败),`.hlsl` 不再是可烘焙的源。
 		{
 			const std::filesystem::path legacySourceDir = temp.path / "hlsl-ext-src" / "shaders";
 			const std::filesystem::path legacyCookedDir = temp.path / "hlsl-ext-cooked";
@@ -562,7 +508,6 @@ int main()
 			std::printf("World.ShaderPipeline: Slang-B1sk .hlsl ignored by the .slang-only bake scan\n");
 		}
 
-		// 打包为 wpak(与 Editor cook 的产物目录一致)并从包内读回。
 		const std::filesystem::path pakPath = temp.path / "content.wpak";
 		std::error_code pakEc;
 		CHECK(World::Vfs::PackageProvider::BuildFromDirectory(cookedDir, pakPath, pakEc));
@@ -577,9 +522,6 @@ int main()
 		CHECK(provider->Open("shaders/Probe.VSMain.gl.spv", expectedGl, pakEc));
 		CHECK(!expectedGl.empty());
 
-		// Runtime 侧:注册 VFS 解析器后,着色器不再走源码树编译(发行形态 = 只读产物)。
-		// 这一段显式按 Vulkan 目标跑:`.spv` 与设备无关,不需要真设备;
-		// GL 目标的摄入要走活设备的 GL_ARB_gl_spirv,由打包探针在真后端上覆盖。
 		const World::RendererAPI::API previousApi = World::Renderer::GetAPI();
 		World::RendererAPI::SetAPI(World::RendererAPI::API::Vulkan);
 		World::ShaderCompiler::ResetCounters();
@@ -597,7 +539,6 @@ int main()
 		World::ShaderCompiler::ClearArtifactResolver();
 		World::RendererAPI::SetAPI(previousApi);
 
-		// 3b. M4-S2:注解参数表 → 参数块编译 → Slang 反射校验(三态)+ 字段偏移表 + 打包
 		{
 			using World::MaterialParamDecl;
 			using World::MaterialParamLayout;
@@ -624,7 +565,6 @@ int main()
 			CHECK(World::ParseMaterialParams(annotated, &table, &error));
 			CHECK(table.size() == 4);
 
-			// ⑥ 与 M4-S1 编译管线串起来:注解生成的参数块真的能编译通过。
 			const World::SurfaceCompileResult compiled =
 				MaterialSurfaceCompiler::CompileSurface(annotated, "m4s2-annotated");
 			CHECK(compiled.Success);
@@ -632,9 +572,6 @@ int main()
 			CHECK(compiled.Artifact.EntryPoint == "PSMain");
 			const std::string wrapper = MaterialSurfaceCompiler::WrapSurfaceSource(annotated,
 				World::SurfaceShaderBackend::VulkanSpirV);
-			// M4-S3(D1):参数块从 space1 b2 挪到 b4(GL 的 UBO 单元 = binding,单元 2 是灯光);
-			// Slang-T3:cbuffer / 贴图都改用显式 `[[vk::binding]]`,贴图是**组合采样器** Sampler2D
-			// (ARB_gl_spirv 不接受分离的 OpTypeSampler;同时喂 Vulkan 的 COMBINED_IMAGE_SAMPLER)。
 			CHECK(wrapper.find("[[vk::binding(4, 1)]] cbuffer MaterialParams") != std::string::npos);
 			CHECK(wrapper.find("float Roughness;") != std::string::npos);
 			CHECK(wrapper.find("float4 Tint;") != std::string::npos);
@@ -643,11 +580,9 @@ int main()
 			CHECK(wrapper.find("Texture2D Albedo") == std::string::npos);
 			CHECK(wrapper.find("SamplerState AlbedoSampler") == std::string::npos);
 
-			// 反射布局:名称/类型/偏移/大小来自 Slang 的反射 JSON(引擎不手写参数结构体)。
 			MaterialParamLayout layout;
 			CHECK(World::BuildParamLayout(annotated, table, &layout, &error));
 			std::printf("World.ShaderPipeline: M4-S2 layout\n%s", World::FormatParamLayout(layout).c_str());
-			// M4-S3(D1):参数块 = set 1 / binding 4(反射结果与生成器同一份约定)。
 			CHECK(layout.CbufferSet == 1 && layout.CbufferBinding == 4);
 			CHECK(layout.Fields.size() == 3);
 			CHECK(layout.Fields[0].Name == "Roughness" && layout.Fields[0].Type == ParamType::Float);
@@ -664,9 +599,6 @@ int main()
 			CHECK(layout.Textures[0].Set == 2 && layout.Textures[0].Binding == 4);
 			CHECK(layout.UsedMembers.size() == 3);
 
-			// Slang-T6a:反射 JSON 是**运行时上传**的事实源(打包形态没有编译器,靠的就是这份
-			// 与产物同键的 JSON)。直接按 artifact 的 JSON + SPIR-V 反射出的布局必须与上面
-			// BuildParamLayout 的结果**逐字段相等** —— 名称/类型/偏移/大小/绑定一个都不许放宽。
 			{
 				const std::string reflectionPath =
 					World::MaterialSurfaceCompiler::ReflectionPath(compiled.Artifact);
@@ -690,8 +622,6 @@ int main()
 				for (size_t index = 0; index < reflected.Fields.size(); ++index)
 				{
 					CHECK(reflected.Fields[index].Name == layout.Fields[index].Name);
-					// 反射(SPIR-V 侧)类型逐字节相等;注解类型 (Color/Vec4、Bool/uint) 是
-					// **语义覆盖**,用引擎自己的等价判据断言,不看名字猜。
 					CHECK(reflected.Fields[index].ReflectedType == layout.Fields[index].ReflectedType);
 					CHECK(World::IsReflectedTypeCompatible(layout.Fields[index].Type,
 						reflected.Fields[index].ReflectedType));
@@ -709,7 +639,6 @@ int main()
 				CHECK(reflected.UsedMembers == layout.UsedMembers);
 			}
 
-			// 打包:覆盖优先,缺项用注解默认;偏移直接用反射结果。
 			std::vector<MaterialParamOverride> overrides;
 			overrides.push_back(MaterialParamOverride { "Roughness", "0.75" });
 			std::vector<uint8_t> bytes;
@@ -726,12 +655,10 @@ int main()
 			std::memcpy(&packedGlow, bytes.data() + layout.Fields[2].Offset, sizeof(packedGlow));
 			CHECK(packedGlow == 1u);
 
-			// ③-1 合规:声明 / 类型 / 绑定一致,而且成员真的被读 → true 且无警告。
 			std::vector<std::string> warnings;
 			CHECK(World::ValidateParamsWithReflection(annotated, table, &warnings, &error));
 			CHECK(warnings.empty());
 
-			// ③-2 声明未用 → 仍是 true,但给可读警告(编辑器照样显示该参数)。
 			const std::string unusedSource = "//! param Float Unused = 0.25\n" + annotated;
 			std::vector<MaterialParamDecl> unusedTable;
 			CHECK(World::ParseMaterialParams(unusedSource, &unusedTable, &error));
@@ -742,7 +669,6 @@ int main()
 			CHECK(warnings[0].find("声明未用") != std::string::npos);
 			std::printf("World.ShaderPipeline: M4-S2 unused warning: %s\n", warnings[0].c_str());
 
-			// ③-3 用了未声明:没有注解,用户**手写**参数块 → 反射到没声明的成员 → error。
 			const std::string handWritten =
 				"cbuffer MaterialParams : register(b4, space1)\n"
 				"{\n"
@@ -760,7 +686,6 @@ int main()
 			CHECK(error.find("Speed") != std::string::npos);
 			CHECK(error.find("没有声明") != std::string::npos);
 
-			// 注解 + 手写块撞同一个寄存器 → 结构化编译错误(不崩、不静默)。
 			const std::string conflict = "//! param Float Speed = 1\n" + handWritten;
 			std::vector<MaterialParamDecl> conflictTable;
 			CHECK(World::ParseMaterialParams(conflict, &conflictTable, &error));
@@ -768,8 +693,6 @@ int main()
 			CHECK(!World::ValidateParamsWithReflection(conflict, conflictTable, &warnings, &error));
 			CHECK(!error.empty());
 
-			// M4-S3:贴图参数上限 = 8(t4..t11 的固定槽位)。第 9 张必须结构化失败,
-			// 而且**不调用编译器**(表自检在编译之前),不能静默丢参数。
 			{
 				std::string tooManyTextures;
 				for (int index = 0; index < 9; ++index)
@@ -798,7 +721,6 @@ int main()
 					capped.Diagnostics.empty() ? "<none>" : capped.Diagnostics.front().Message.c_str());
 			}
 
-			// 注解坏 → 结构化诊断(用户源行列号),并且不调用编译器。
 			const size_t toolsBefore = MaterialSurfaceCompiler::ToolInvocationCount();
 			const World::SurfaceCompileResult badAnnotation = MaterialSurfaceCompiler::CompileSurface(
 				"//! param Float3 Tint = 1\n"
@@ -821,7 +743,6 @@ int main()
 			CHECK(foundAnnotationDiagnostic);
 		}
 
-		// 3c. MAT-FN1b:材质函数(库文件)的 include 搜索路径 + 依赖哈希进缓存键
 		{
 			using World::MaterialParamDecl;
 			using World::MaterialParamLayout;
@@ -830,8 +751,6 @@ int main()
 			using World::SurfaceShaderBackend;
 
 			const std::string runTag = temp.path.filename().string();
-			// 夹具 = 临时内容根 <temp>/assets/shaders/lib/** 下的**纯函数库**(无入口、无注解、无绑定);
-			// 材质侧 `#include "lib/pattern_lib.slang"` 后直接调用。根用**绝对路径**(调用方给,引擎不猜)。
 			const std::filesystem::path includeRoot = temp.path / "assets" / "shaders";
 			const std::filesystem::path libraryPath = includeRoot / "lib" / "pattern_lib.slang";
 			const std::filesystem::path nestedLibraryPath = includeRoot / "lib" / "sub" / "tint_lib.slang";
@@ -864,7 +783,6 @@ int main()
 				"    return surface;\n"
 				"}\n";
 
-			// ① 搜索根是承重的:不带根 → slangc 找不到库文件(结构化失败);带根 → 编译成功。
 			const SurfaceCompileResult withoutRoots = MaterialSurfaceCompiler::CompileSurface(
 				libraryUser, "matfn1b-without-roots");
 			CHECK(!withoutRoots.Success);
@@ -877,8 +795,6 @@ int main()
 			CHECK(withRoots.Artifact.VertexStages.size() == 3);
 			CHECK(withRoots.Artifact.CacheKey.size() == 16);
 
-			// ①b import 与 #include 同规则(Slang 的模块名 → 文件约定 `a.b` → `a/b.slang`,-I 同样生效):
-			//     带根编译成功;改被 import 的模块 → 键变化(依赖哈希同样覆盖 import)。
 			const std::filesystem::path importedLibraryPath = includeRoot / "lib" / "import_lib.slang";
 			const std::string importedLibrarySource =
 				"// 材质函数库(被 import 引用;模块文件导出的符号要 public)\n"
@@ -910,7 +826,6 @@ int main()
 			std::printf("World.ShaderPipeline: MAT-FN1b import keys before=%s after=%s\n",
 				importFirst.Artifact.CacheKey.c_str(), importSecond.Artifact.CacheKey.c_str());
 
-			// ② 改库(材质源一字不动)→ 依赖哈希进键 → 键变化 + 真的重编译。
 			std::string editedNested = nestedLibrarySource;
 			const size_t amountTextAt = editedNested.find("saturate(amount)");
 			CHECK(amountTextAt != std::string::npos);
@@ -925,12 +840,10 @@ int main()
 			CHECK(!withEditedLibrary.CacheHit);
 			CHECK(withEditedLibrary.Artifact.CacheKey != withRoots.Artifact.CacheKey);
 			CHECK(MaterialSurfaceCompiler::CacheMissCount() == missesBeforeLibraryEdit + 1);
-			// 库里改的是真代码(不是注释)→ 产物字节也必须跟着变,不是"换了键还是旧产物"。
 			CHECK(withEditedLibrary.Artifact.Bytecode != withRoots.Artifact.Bytecode);
 			std::printf("World.ShaderPipeline: MAT-FN1b library keys base=%s edited=%s\n",
 				withRoots.Artifact.CacheKey.c_str(), withEditedLibrary.Artifact.CacheKey.c_str());
 
-			// ③ 嵌套库被删 → 结构化诊断带文件名(依赖扫描不短路,让 slangc 报错;不崩)。
 			std::error_code removeLibraryEc;
 			CHECK(std::filesystem::remove(nestedLibraryPath, removeLibraryEc));
 			const SurfaceCompileResult missingLibrary = MaterialSurfaceCompiler::CompileSurface(
@@ -949,10 +862,8 @@ int main()
 			CHECK(hasErrorDiagnostic);
 			std::printf("World.ShaderPipeline: MAT-FN1b missing library raw=%.200s\n",
 				missingLibrary.RawToolOutput.c_str());
-			// 恢复夹具:后面的检查继续用这份库(③ 的失败键目录留着,不清理)。
 			WriteText(nestedLibraryPath, editedNested);
 
-			// ④ 源里没有 include/import → 传不传根,键与产物字节都必须一致(默认空 ⇒ 逐字节不变)。
 			const std::string noIncludeSource = "Surface Evaluate(MaterialInputs input)\n"
 				"{\n"
 				"    Surface surface = MakeDefaultSurface();\n"
@@ -969,15 +880,12 @@ int main()
 				noIncludeSource, "matfn1b-no-include", SurfaceShaderBackend::VulkanSpirV,
 				{ includeRoot, temp.path });
 			CHECK(noIncludeWithRoots.Success);
-			CHECK(noIncludeWithRoots.CacheHit);   // 同一个键 → 命中,没有多编译一次
+			CHECK(noIncludeWithRoots.CacheHit);
 			CHECK(noIncludeWithRoots.Artifact.CacheKey == noIncludePlain.Artifact.CacheKey);
 			CHECK(noIncludeWithRoots.Artifact.Bytecode == noIncludePlain.Artifact.Bytecode);
 			std::printf("World.ShaderPipeline: MAT-FN1b no-include key=%s (roots 不影响)\n",
 				noIncludePlain.Artifact.CacheKey.c_str());
 
-			// ⑤ 真实示例(不是手工 slangc):ShowcaseMaterial.slang 的 `#include "lib/pattern.slang"`
-			// 走**引擎路径**在两个后端都编过。
-			// PROJ-7/T3:示例着色器从仓库测试夹具读(WLD_TEST_ASSETPATH),不再依赖默认项目。
 			const std::filesystem::path shadersRoot =
 				std::filesystem::path(WLD_TEST_ASSETPATH) / "shaders";
 			const std::filesystem::path showcasePath = shadersRoot / "examples"
@@ -1010,11 +918,10 @@ int main()
 			uint32_t showcaseGlVersion = 0;
 			std::memcpy(&showcaseGlVersion, showcaseOpenGl.Artifact.Bytecode.data() + 4,
 				sizeof(showcaseGlVersion));
-			CHECK(showcaseGlVersion == 0x00010000u);   // GL 目标:SPIR-V 1.0(ARB_gl_spirv)
+			CHECK(showcaseGlVersion == 0x00010000u);
 			std::printf("World.ShaderPipeline: MAT-FN1b showcase keys vulkan=%s gl=%s\n",
 				showcaseVulkan.Artifact.CacheKey.c_str(), showcaseOpenGl.Artifact.CacheKey.c_str());
 
-			// ⑥ BuildParamLayout 同样接受 include 根并向下透传(同一个源:带根能反射,不带根失败)。
 			const std::string libraryUserWithParam = "//! param Float PatternScale = 8 [1, 64]\n"
 				"// 材质侧:include 材质函数库后直接调用\n"
 				"#include \"lib/pattern_lib.slang\"\n"
@@ -1042,8 +949,6 @@ int main()
 			std::printf("World.ShaderPipeline: MAT-FN1b BuildParamLayout with roots ok "
 				"(fields=%zu size=%u)\n", libraryLayout.Fields.size(), libraryLayout.CbufferSize);
 
-			// ⑦ 真实库文件的重烘演示(**不碰仓库资产**):把 shaders/lib 复制到临时目录,改副本里
-			//    pattern.slang 一个常量 → 同一个真实材质的键变化 + 真重编译 + 产物字节跟着变。
 			const std::filesystem::path copiedShaders = temp.path / "shaders-snapshot";
 			const std::filesystem::path realLibraryPath = shadersRoot / "lib" / "pattern.slang";
 			CHECK(std::filesystem::is_regular_file(realLibraryPath));
@@ -1057,7 +962,7 @@ int main()
 			}
 			CHECK(!copiedLibrarySource.empty());
 			const std::filesystem::path copiedLibrary = copiedShaders / "lib" / "pattern.slang";
-			WriteText(copiedLibrary, copiedLibrarySource);   // 建父目录并落盘副本
+			WriteText(copiedLibrary, copiedLibrarySource);
 			CHECK(std::filesystem::is_regular_file(copiedLibrary));
 			const SurfaceCompileResult realLibraryBefore = MaterialSurfaceCompiler::CompileSurfaceWithParams(
 				showcaseSource, showcaseTable, "matfn1b-real-library",

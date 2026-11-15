@@ -54,7 +54,6 @@ namespace World
 			int EntityID = -1;
 		};
 
-		// Renderer2D 管线的渲染通道(与 SceneRenderer 目标结构相同)。
 		Rhi::Handle<Rhi::RenderPass> s_RenderPass;
 
 		Rhi::Handle<Rhi::Shader> CreateRendererShader(const char* hlsl, const char* debugName)
@@ -66,7 +65,6 @@ namespace World
 			return Renderer::GetDevice()->CreateShader(desc);
 		}
 
-		// HOTR-P1-T3:热重载用的非断言版本(失败 = 空句柄 + 可读原因;空 stage 不进 CreateShader)。
 		Rhi::Handle<Rhi::Shader> TryCreateRendererShader(const char* hlsl, const char* debugName,
 			std::string* error)
 		{
@@ -102,20 +100,10 @@ namespace World
 			desc.RenderPass = s_RenderPass;
 			desc.Topology = topology;
 			desc.LineWidth = lineWidth;
-			// P4-4b:管线采样数跟随 rendering.msaa —— 必须与该管线实际绘制的渲染通道
-			// (SceneRenderer 的场景通道)逐项一致,否则 Vulkan 的
-			// VUID-VkGraphicsPipelineCreateInfo-subpass-00757(rasterizationSamples 必须
-			// 等于子通道采样数)会在建管线/绘制时失败。GL 后端不看这个字段(由 FBO 驱动)。
 			desc.Samples = static_cast<Rhi::SampleCount>(RenderSettings::Msaa());
 			desc.VertexBindings.push_back({ 0, stride, false });
 			desc.VertexAttributes = attributes;
-			// 2D 批次不做背面剔除:quad/circle 都是单面精灵,负缩放(镜像精灵)会翻转绕序,
-			// 而且 Vulkan 的屏幕绕序与 GL 相反 —— 用默认的 Front=CCW + Cull=Back 会让
-			// **整块 2D 内容在 Vulkan 下被剔除**(2026-09-16 W10-3 双后端基线在 2DTest 发现:
-			// GL 三个实体、Vulkan 一个都没有)。
 			desc.Cull = Rhi::CullMode::None;
-			// 2D 精灵按 CPU 排序(SortingLayer/OrderInLayer/DepthKey)透明混合绘制:
-			// 深度测试开启(可被 3D 前景遮挡),关闭深度写入避免 2D 同平面 Z-fighting 与相互深度剔除产生撕裂
 			desc.DepthStencil.DepthTest = true;
 			desc.DepthStencil.DepthWrite = depthWrite;
 			if (additive)
@@ -138,9 +126,6 @@ namespace World
 			return desc;
 		}
 
-		// HOTR-P1-T3:批次顶点布局/拓扑/线宽的**唯一事实源** —— Init(建管线 + 建缓冲)与
-		// ReloadShaders(只重建管线)共用,保证重建出的管线与启动期逐项一致。
-		// 着色器路径同样只有这一处(Init / Reload 用同名源)。
 		constexpr const char* kQuadShaderPath = "assets/shaders/Renderer2D_Quad.slang";
 		constexpr const char* kCircleShaderPath = "assets/shaders/Renderer2D_Circle.slang";
 		constexpr const char* kLineShaderPath = "assets/shaders/Renderer2D_Line.slang";
@@ -216,7 +201,6 @@ namespace World
 			Rhi::Handle<Rhi::DescriptorSet> TextureDescriptorSet;
 			Rhi::Handle<Rhi::DescriptorSetLayout> TextureLayout;
 			std::array<Rhi::Handle<Rhi::Texture>, MaxTextureSlots> Textures;
-			// 已绑定的 GPU 纹理句柄(用于去重:同一张贴图在本帧只占一个槽位)。
 			std::array<Rhi::Handle<Rhi::Texture>, MaxTextureSlots> SourceTextures;
 			uint32_t TextureSlotIndex = 1;
 			std::array<Rhi::Handle<Rhi::Buffer>, Renderer::FramesInFlight> Light2DBuffers;
@@ -306,13 +290,8 @@ namespace World
 	{
 		WLD_TRACE_FUNCTION();
 
-		// P4-4b:渲染通道结构与渲染器管线的采样数都来自 rendering.msaa。Renderer2D::Init
-		// 是 Renderer::Init 里最早的渲染器初始化(Renderer3D::Init 的清单装载在它之后),
-		// 这里先按工作目录装载一次,保证 2D 管线与随后创建的 3D 管线/场景通道拿到同一个
-		// 生效采样数(否则 msaa>1 时 2D 管线在场景通道里绘制会被判为不兼容)。
 		RenderSettings::LoadFromProject(std::filesystem::current_path());
 
-		// 纹理描述符(binding 1 = 贴图槽;binding 4 = 2D 光照 UBO)。
 		Rhi::DescriptorSetLayoutDesc textureLayout;
 		textureLayout.Bindings.push_back({ 1, Rhi::DescriptorType::CombinedImageSampler,
 			Rhi::ShaderStageFlag(Rhi::ShaderStage::Fragment), MaxTextureSlots });
@@ -345,11 +324,6 @@ namespace World
 		samplerDesc.AddressW = Rhi::SamplerAddressMode::ClampToEdge;
 		s_Data.Sampler = Renderer::GetDevice()->CreateSampler(samplerDesc);
 
-		// Renderer2D 管线渲染进 SceneRenderer 目标;创建结构相同的渲染通道,
-		// Vulkan 只要求管线与帧缓冲使用的 pass 兼容,无需同一实例。
-		// P4-4b:结构必须跟随 rendering.msaa,与 SceneRenderer 的场景通道逐项一致
-		// (msaa==1 时就是原来的三附录;>1 时是"3 个多采样附件 + 2 个单采样 resolve 目标"。
-		// Vulkan 的渲染通道兼容性比较颜色/深度/resolve 引用的格式与采样数,少一项都不兼容)。
 		const Rhi::SampleCount sceneSamples = static_cast<Rhi::SampleCount>(RenderSettings::Msaa());
 		const bool multisampled = sceneSamples != Rhi::SampleCount::Count1;
 		Rhi::RenderPassDesc passDesc;
@@ -383,8 +357,6 @@ namespace World
 		subpass.DepthStencilAttachment = { 2, Rhi::AttachmentLayout::DepthStencilAttachment };
 		if (multisampled)
 		{
-			// 3 = 单采样颜色 resolve / 4 = 单采样实体 id resolve;本通道只用于建管线,
-			// 不挂帧缓冲,但 resolve 引用必须与场景通道相同才能保持兼容。
 			Rhi::RenderPassAttachment colorResolve;
 			colorResolve.Format = Rhi::Format::R8G8B8A8_UNORM;
 			colorResolve.Samples = Rhi::SampleCount::Count1;
@@ -406,7 +378,6 @@ namespace World
 		passDesc.Subpasses = { subpass };
 		s_RenderPass = Renderer::GetDevice()->CreateRenderPass(passDesc);
 
-		// 白色纹理(槽 0)。
 		Rhi::TextureDesc whiteDesc;
 		whiteDesc.Type = Rhi::TextureType::Texture2D;
 		whiteDesc.Format = Rhi::Format::R8G8B8A8_UNORM;
@@ -434,11 +405,6 @@ namespace World
 			s_Data.TextureLayout, MaxLines * 2, false, /*depthWrite=*/false);
 	}
 
-	// HOTR-P1-T3:引擎内建 shader 热重载 —— **只**重建 shader + 管线:render pass / 纹理描述符
-	// 布局与描述符集 / 采样器 / 白纹理 / 顶点索引缓冲 / CPU 顶点数组全部保留。
-	// 任一 stage 编不出字节码或任一条管线建不出来 → 整个 owner 放弃(旧句柄一个都不动),
-	// 返回 0 并把可读原因写进 error。成功时返回重建的管线数,旧管线走 QueueRelease 延迟释放
-	// (Vulkan 在飞命令缓冲仍引用旧 VkPipeline)。
 	uint32_t Renderer2D::ReloadShaders(std::string* error)
 	{
 		WLD_TRACE_FUNCTION();
@@ -448,7 +414,6 @@ namespace World
 			return 0;
 		}
 
-		// 1) 三个 shader 先编出来(非断言入口;空 stage 视为失败)。
 		std::string reason;
 		const Rhi::Handle<Rhi::Shader> quadShader =
 			TryCreateRendererShader(kQuadShaderPath, "Renderer2D-Quad", &reason);
@@ -462,7 +427,6 @@ namespace World
 			return 0;
 		}
 
-		// 2) 三条新管线全部建好;任一条失败 = 整体失败,既有句柄不动。
 		const BatchSpec& quadSpec = QuadBatchSpec();
 		const BatchSpec& circleSpec = CircleBatchSpec();
 		const BatchSpec& lineSpec = LineBatchSpec();
@@ -487,7 +451,6 @@ namespace World
 			return 0;
 		}
 
-		// 3) 提交:替换 + 旧管线延迟释放。
 		const Rhi::Handle<Rhi::Pipeline> oldQuad = s_Data.Quads.Pipeline;
 		const Rhi::Handle<Rhi::Pipeline> oldQuadAdd = s_Data.QuadsAdditive.Pipeline;
 		const Rhi::Handle<Rhi::Pipeline> oldNavmesh = s_Data.NavMeshQuads.Pipeline;
@@ -585,7 +548,6 @@ namespace World
 		if (!s_CurrentCommandBuffer)
 			return;
 
-		// 纹理描述符与 2D 光照 UBO 更新。
 		std::vector<Rhi::DescriptorWrite> writes;
 		writes.reserve(s_Data.TextureSlotIndex + 1);
 		for (uint32_t i = 0; i < s_Data.TextureSlotIndex; ++i)
@@ -618,12 +580,8 @@ namespace World
 				return;
 			const uint64_t size = static_cast<uint64_t>(
 				reinterpret_cast<uint8_t*>(batch.Ptr) - reinterpret_cast<uint8_t*>(batch.Base));
-			// 映射写:批次上传发生在 render pass 内,Vulkan 不允许在那里录制
-			// vkCmdUpdateBuffer/vkCmdCopyBuffer;缓冲按帧槽位环形化,上一轮 GPU 引用已由帧栅栏保证结束。
 			batch.VertexBuffer->SetData(batch.Base, size, 0);
 			s_CurrentCommandBuffer->BindPipeline(batch.Pipeline);
-			// set 1 必须在绑定本管线之后立即绑定:同帧若先提交了 3D 对象(其 set 1 是对象 UBO 布局),
-			// 提前绑定的纹理集与当前管线布局不兼容(VUID-vkCmdBindDescriptorSets-pDescriptorSets-00358)。
 			s_CurrentCommandBuffer->BindDescriptorSet(s_Data.TextureDescriptorSet, 1);
 			s_CurrentCommandBuffer->BindVertexBuffer(0, batch.VertexBuffer);
 			s_CurrentCommandBuffer->BindIndexBuffer(batch.IndexBuffer);
@@ -648,13 +606,7 @@ namespace World
 		DrawQuadPositions(transformedPositions, texture, color, texCoords, tilingFactor, entityID, normalTexture, sortingLayer, additive);
 	}
 
-	// 只做"每实体独立"的顶点变换:可在工作线程调用(只读 s_Data.VertexPositions)。
 	//
-	// 2D 的三处顶点变换(quad / circle / rect)**只有这一份实现**(标准 §6.5.1 P0/P1):
-	// 之前 circle 与 rect 各写了一遍 glm 循环,和这里的批量核重复。
-	// 统一是**纯重构**而非优化:批量核与 `glm::mat4 * glm::vec4` **逐位相同**
-	// (由 `World.Simd` 钉住:2000 随机矩阵 × 4 角 × 3 分量,bit-differences=0),
-	// 所以像素不可能变化。名字里的 `_SIMD_x4` 是历史命名:非 x86-64 目标下它就是标量回退。
 	void Renderer2D::ComputeQuadPositions(const glm::mat4& transform, glm::vec3 outPositions[4])
 	{
 		Math::MultiplyMat4ByVec4_SIMD_x4(transform, s_Data.VertexPositions, outPositions);
@@ -662,10 +614,8 @@ namespace World
 
 	void Renderer2D::ComputeCirclePositions(const glm::mat4& transform, glm::vec3 outPositions[4])
 	{
-		// 与 quad 同一次顶点变换(圆的四个包围盒角),走同一份实现。
 		ComputeQuadPositions(transform, outPositions);
 	}
-	// 批次状态机部分(纹理槽/批缓冲指针):必须在主线程按原顺序执行。
 	void Renderer2D::DrawQuadPositions(const glm::vec3 positions[4], const Rhi::Handle<Rhi::Texture>& texture,
 		const glm::vec4& color, const glm::vec2* texCoords, float tilingFactor, int entityID,
 		const Rhi::Handle<Rhi::Texture>& normalTexture, int32_t sortingLayer, bool additive)
@@ -798,7 +748,7 @@ namespace World
 	{
 		WLD_TRACE_FUNCTION();
 		glm::vec3 vertices[4];
-		ComputeQuadPositions(transform, vertices);   // 与 quad/circle 同一份顶点变换
+		ComputeQuadPositions(transform, vertices);
 		for (uint32_t i = 0; i < 4; i++)
 			vertices[i].z = 0.0f;
 		DrawLineCore(vertices[0], vertices[1], color, entityID);

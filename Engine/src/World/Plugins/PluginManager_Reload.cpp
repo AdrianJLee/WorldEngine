@@ -6,12 +6,9 @@ namespace World::Plugins
 using namespace PluginManagerDetail;
 
 
-	// ---- HOTR-P3-T8:插件"一键重载"的请求队列 / 定位 / 构建进度 --------------------
-
 void PluginManager::RequestReloadWithBuild(const std::string& id){
 		if (id.empty())
 			return;
-		// 与 RequestReload 同一个请求队列:登记顺序 + 按 id 去重由它统一保证。
 		RequestReload(id);
 		if (std::find(m_ReloadBuildRequests.begin(), m_ReloadBuildRequests.end(), id)
 			== m_ReloadBuildRequests.end())
@@ -46,8 +43,6 @@ std::string PluginManager::PluginBuildTarget(const std::string& id) const{
 		const Record* record = FindRecord(id);
 		if (!record)
 			return std::string();
-		// 模板约定 = "WePlugin_" + 插件目录名(templates/plugin-*/CMakeLists.txt 的
-		// add_library(WePlugin_{{PluginDir}} ...);目录名不可得 = 空串)。
 		const std::string directoryName = record->Entry.Manifest.Root.filename().string();
 		if (directoryName.empty())
 			return std::string();
@@ -59,7 +54,7 @@ void PluginManager::BeginPluginBuild(const std::string& id){
 		for (auto& [otherId, other] : m_PluginBuilds)
 		{
 			if (otherId != id)
-				other.Running = false;   // 防御:构建器同一时刻只跑一个,旧的 Running 不残留
+				other.Running = false;
 		}
 		PluginBuildProgress& progress = m_PluginBuilds[id];
 		progress.Running = true;
@@ -91,7 +86,6 @@ bool PluginManager::PluginBuildRunning() const{
 
 
 void PluginManager::ValidateDependencies(){
-		// 缺依赖 + 被拒绝依赖的级联拒绝(不静默、不半可用);迭代到不动点。
 		bool changed = true;
 		while (changed)
 		{
@@ -119,7 +113,6 @@ void PluginManager::ValidateDependencies(){
 			}
 		}
 
-		// 拓扑排序(Kahn;平局按发现顺序取最小索引 = 确定性)。
 		m_LoadSequence.clear();
 		const size_t count = m_Records.size();
 		std::vector<int> inDegree(count, 0);
@@ -160,7 +153,6 @@ void PluginManager::ValidateDependencies(){
 			}
 		}
 
-		// 排不出的节点 = 环内或依赖环 → 全部干净拒绝(带可读链路)。
 		std::vector<size_t> leftovers;
 		for (size_t index = 0; index < count; ++index)
 			if (!consumed[index] && m_Records[index].Entry.State == PluginState::Discovered)
@@ -241,7 +233,6 @@ PluginManager::Status PluginManager::LoadRecord(size_t index, WorldContext& cont
 			return Status::Rejected;
 		}
 
-		// 依赖必须先加载成功(缺依赖/依赖环在发现期已拒绝;这里覆盖"单插件加载顺序不对")。
 		for (const std::string& dependency : entry.Manifest.Depends)
 		{
 			const Record* provider = FindRecord(dependency);
@@ -254,8 +245,6 @@ PluginManager::Status PluginManager::LoadRecord(size_t index, WorldContext& cont
 			}
 		}
 
-		// 加载前快照:本函数只在**全部校验 + Register 成功**后才写 record;任何失败路径都让
-		// 局部 library 句柄析构释放 DLL,record 保持调用前状态(零半注册)。
 		const std::filesystem::path libraryPath = entry.Manifest.LibraryPath;
 		if (!std::filesystem::is_regular_file(libraryPath))
 		{
@@ -264,12 +253,6 @@ PluginManager::Status PluginManager::LoadRecord(size_t index, WorldContext& cont
 		}
 
 		auto library = std::make_unique<World::DynamicLibrary>();
-		// PLUG-CLEAN-1:插件产物可能被外部重编/损坏(热重载第二段就按设计加载坏 DLL 走回滚),
-		// 而 `LoadLibraryA` 遇到坏镜像会走 Windows 的 hard-error 路径:进程默认错误模式里
-		// 没有 `SEM_FAILCRITICALERRORS` / `SEM_NOOPENFILEERRORBOX` 时,加载会**阻塞在
-		// 系统错误框**上(实测:ctest 子进程默认错误模式 = 0 ⇒ World.Plugins 卡死超时;
-		// PowerShell 子进程 = 0x8001 ⇒ 立即返回 193)。"加载失败 = 干净拒绝"是插件契约,
-		// 所以只在这一次加载窗口内压制系统错误框,随后恢复进程原错误模式。
 		const UINT previousErrorMode = ::SetErrorMode(
 			SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX);
 		const bool loaded = library->Load(libraryPath.string());
@@ -281,8 +264,6 @@ PluginManager::Status PluginManager::LoadRecord(size_t index, WorldContext& cont
 			return Status::LoadFailed;
 		}
 
-		// 等值门(风格同 ModuleManager::ModuleContractError,但版本号独立):
-		// 入口符号 → WePluginQuery(hostAbi) → StructSize → AbiVersion → Register → id。
 		const auto query = reinterpret_cast<WePluginQueryFn>(library->GetSymbol(entry.Manifest.Entry.c_str()));
 		if (!query)
 		{
@@ -296,13 +277,7 @@ PluginManager::Status PluginManager::LoadRecord(size_t index, WorldContext& cont
 				+ " (WePluginQuery returned null)";
 			return Status::Rejected;
 		}
-		// StructSize 口径(与 WePluginApi.h 的"字段只增不改号"一致,2026-09-30 主 agent 裁决):
-		//   * 宿主只读自己已知的 v1 前缀 ⇒ **覆盖该前缀即可接受**;
-		//     插件用更新的头编译(尾部追加字段、abi 不变)时 StructSize 更大 = 合法;
-		//   * 小于最小前缀 = 老到无法安全读取 ⇒ 干净拒绝(不按新布局解释)。
-		// 注意:将来宿主结构扩大后,新增字段的读取必须用
-		// `entry.PluginStructSize >= 该字段结束偏移` 逐项把关,而不是收紧这里的门槛。
-		constexpr uint32_t kMinPluginStructSize = sizeof(WePlugin);   // T1:宿主读全部 v1 字段
+		constexpr uint32_t kMinPluginStructSize = sizeof(WePlugin);
 		if (plugin->StructSize < kMinPluginStructSize)
 		{
 			if (error) *error = "plugin struct too small (plugin=" + std::to_string(plugin->StructSize)
@@ -311,7 +286,6 @@ PluginManager::Status PluginManager::LoadRecord(size_t index, WorldContext& cont
 		}
 		entry.PluginStructSize = plugin->StructSize;
 		entry.PluginAbi = plugin->AbiVersion;
-		// 导出表名(面板/plugin.info 展示用;在契约校验之前就记下来,失败条目也能诊断)。
 		entry.ExportNames.clear();
 		for (uint32_t i = 0; i < plugin->ExportCount && plugin->Exports; ++i)
 			if (plugin->Exports[i].Name && plugin->Exports[i].Name[0])
@@ -335,7 +309,6 @@ PluginManager::Status PluginManager::LoadRecord(size_t index, WorldContext& cont
 			return Status::Rejected;
 		}
 
-		// 声明比对是**警告**不是拒绝(WePluginApi.h:缺声明 = 警告)。
 		std::set<std::string> declared;
 		if (plugin->ProvidesCount > 0 && !plugin->Provides)
 			Log(WePluginLogWarn, "warning id=" + pluginId + " provides count > 0 but the table is null");
@@ -354,10 +327,7 @@ PluginManager::Status PluginManager::LoadRecord(size_t index, WorldContext& cont
 		auto host = std::make_unique<HostApiBox>();
 		host->PluginId = pluginId;
 		host->Manager = this;
-		// T2b:组件 schema 注册到本次加载的 WorldContext 的注册表(插件经 WeHostApi 回调时
-		// 只拿得到本盒子,所以归属在这里记住)。
 		host->Schemas = &context.Schemas();
-		// T6:单类型注销的活实例门按本次加载的 WorldContext 过滤(与 Unload 同口径)。
 		host->Context = &context;
 		host->Api = m_HostApi;
 		host->Api.UserData = host.get();
@@ -380,15 +350,12 @@ PluginManager::Status PluginManager::LoadRecord(size_t index, WorldContext& cont
 
 		if (!registerFailure.empty())
 		{
-			// 契约违约(回调不该抛):best-effort Unregister 回滚可能留下的半注册状态。
-			// m_ActiveBox 保持有效 ⇒ 回滚里的 host.UnregisterAssetType/… 仍能按归属注销。
 			if (plugin->Unregister)
 			{
 				try { plugin->Unregister(context); }
 				catch (...) {}
 			}
 			m_ActiveBox = nullptr;
-			// T2b:record.Host 此刻还没建立,注册表句柄从本次调用的 context 取。
 			ReclaimPluginRegistrations(record, &context.Schemas());
 			if (error) *error = registerFailure;
 			return Status::Rejected;
@@ -397,8 +364,6 @@ PluginManager::Status PluginManager::LoadRecord(size_t index, WorldContext& cont
 
 		if (!registered)
 		{
-			// 契约:Register 返回 false = 插件自己已清干净,宿主不调用 Unregister(防二次释放);
-			// 兜底仍回收它留下的注册项(违约插件也不留悬空回调)。
 			ReclaimPluginRegistrations(record, &context.Schemas());
 			if (error) *error = "plugin registration failed (Register returned false)";
 			return Status::Rejected;
@@ -413,7 +378,6 @@ PluginManager::Status PluginManager::LoadRecord(size_t index, WorldContext& cont
 		entry.Diagnostic.clear();
 		Log(WePluginLogInfo, "loaded id=" + entry.Manifest.Id + " scope="
 			+ PluginScopeName(entry.Manifest.Scope) + " order=" + std::to_string(entry.Order));
-		// PLUG-T5:声明(contributes)与实际注册的一致性 —— 不一致会让 cook 的引用索引漏报/误报。
 		WarnContributionDrift(record);
 		return Status::Ok;
 	}
@@ -434,8 +398,6 @@ PluginManager::Status PluginManager::LoadAll(WorldContext& context, std::string*
 			Reject(record, reason);
 		}
 
-		// 汇总:发现期拒绝(清单/重复 id/缺依赖/环)与加载期拒绝都算"本批有失败",
-		// 逐条诊断在条目里(Find()/Entries())。
 		size_t rejected = 0;
 		std::string firstError;
 		for (const Record& record : m_Records)
@@ -464,10 +426,9 @@ PluginManager::Status PluginManager::Load(const std::string& id, WorldContext& c
 	}
 
 
-	// PLUG-T5:发行形态加载(见 PluginManager.h 的契约说明)。
 PluginManager::Status PluginManager::LoadPackaged(const std::filesystem::path& libraryDir, const std::vector<std::string>& orderedIds, WorldContext& context, std::string* error){
 		if (orderedIds.empty())
-			return Status::Ok;   // 发行清单没带插件 = 零插件、零开销(与"缺根 = 0 个插件"同口径)
+			return Status::Ok;
 		if (LoadedCount() > 0 || !m_Records.empty())
 		{
 			Log(WePluginLogError, "packaged load refused: the manager is not empty (call UnloadAll first)");
@@ -479,8 +440,6 @@ PluginManager::Status PluginManager::LoadPackaged(const std::filesystem::path& l
 		m_LoadSequence.clear();
 		m_NextOrder = 0;
 
-		// 1. 平铺目录扫描:每个 DLL 只做"读 id"的探针(LoadLibrary + WePluginQuery),
-		//    不做 Register —— 真正的加载统一走 LoadRecord(同一套契约校验与回滚)。
 		std::map<std::string, std::filesystem::path> libraryById;
 		std::error_code ec;
 		if (std::filesystem::is_directory(libraryDir, ec))
@@ -543,7 +502,6 @@ PluginManager::Status PluginManager::LoadPackaged(const std::filesystem::path& l
 				+ " (the release manifest lists " + std::to_string(orderedIds.size()) + " plugin(s))");
 		}
 
-		// 2. 按发行清单的顺序(= cook 写下的依赖拓扑序)逐条加载;单条失败不阻断其余。
 		std::string firstError;
 		size_t failed = 0;
 		for (const std::string& id : orderedIds)
@@ -563,7 +521,7 @@ PluginManager::Status PluginManager::LoadPackaged(const std::filesystem::path& l
 			Record record;
 			record.Entry.Manifest.Id = id;
 			record.Entry.Manifest.Name = id;
-			record.Entry.Manifest.Scope = PluginScope::Engine;   // 打包形态没有"项目/引擎"之分
+			record.Entry.Manifest.Scope = PluginScope::Engine;
 			record.Entry.Manifest.LibraryPath = found->second;
 			record.Entry.Manifest.ManifestPath = found->second;
 			m_Records.push_back(std::move(record));
@@ -581,7 +539,6 @@ PluginManager::Status PluginManager::LoadPackaged(const std::filesystem::path& l
 				firstError = "plugin '" + id + "': " + reason;
 		}
 
-		// 3. 目录里多余的 DLL(清单没列)⇒ 警告后忽略(不静默)。
 		for (const auto& entry : libraryById)
 		{
 			if (std::find(orderedIds.begin(), orderedIds.end(), entry.first) != orderedIds.end())
@@ -609,7 +566,6 @@ PluginManager::Status PluginManager::UnloadRecord(Record& record, WorldContext& 
 
 		if (enforceDependents)
 		{
-			// 被其它已加载插件依赖时拒绝(不静默级联卸载):先卸载依赖者。
 			std::string dependents;
 			for (const Record& other : m_Records)
 			{
@@ -629,17 +585,13 @@ PluginManager::Status PluginManager::UnloadRecord(Record& record, WorldContext& 
 			}
 		}
 
-		// ---- T2c:活实例门(卸载前置检查)-------------------------------------------
-		// 插件的 blob 组件还有实例挂在活场景实体上(同一 WorldContext)⇒ **干净拒绝**:
-		// 注销 schema 会把那些实例变成"没有 schema 的孤儿"(序列化会直接丢数据)。
-		// 先移除组件 / 销毁场景,再重试 Unload。
 		{
 			std::string liveReport;
 			std::size_t liveTotal = 0;
 			for (const RegisteredComponent& item : record.RegisteredComponents)
 			{
 				if (!item.Schema.Storage)
-					continue;   // schema-only 组件没有实例可挂
+					continue;
 				const std::size_t instances = World::Scene::CountLiveComponentInstances(
 					item.Schema.Storage->ComponentId, &context);
 				if (instances == 0)
@@ -659,9 +611,7 @@ PluginManager::Status PluginManager::UnloadRecord(Record& record, WorldContext& 
 			}
 		}
 
-		// Unregister 恰好一次(契约);之后才释放 DLL。HostApiBox 在 Unregister 期间保持有效。
 		std::string failure;
-		// T2b:插件可能在 Unregister 里注销自己注册的组件类型 —— 先刷新注册表归属。
 		if (record.Host)
 		{
 			record.Host->Schemas = &context.Schemas();
@@ -687,8 +637,6 @@ PluginManager::Status PluginManager::UnloadRecord(Record& record, WorldContext& 
 			failure = "plugin has no Unregister entry (contract violation)";
 		}
 
-		// T2/T2b 兜底:Unregister 之后,插件没自己注销的资产类型/导入器/组件类型在这里回收
-		// (仍在注册表里的回调指向本 DLL,必须在释放 DLL 之前移除)。
 		ReclaimPluginRegistrations(record, &context.Schemas());
 
 		record.Plugin = nullptr;
@@ -720,7 +668,6 @@ PluginManager::Status PluginManager::Unload(const std::string& id, WorldContext&
 
 
 void PluginManager::UnloadAll(WorldContext& context){
-		// 逆序卸载(与 ModuleManager::UnloadAll 同口径):依赖者先走,无需逐个查依赖。
 		std::vector<std::string> order = LoadOrder();
 		for (auto it = order.rbegin(); it != order.rend(); ++it)
 		{
@@ -732,8 +679,6 @@ void PluginManager::UnloadAll(WorldContext& context){
 			else if (status != Status::Ok)
 				Log(WePluginLogError, "unload failed id=" + *it + " reason=" + reason);
 		}
-		// T6:UnloadAll 是"收工"路径 —— 还有没写回的实例快照 = 数据丢失(记 ERROR 后清掉,
-		// 避免把过期快照带进下一次会话)。
 		for (const auto& [id, pending] : m_PendingReloads)
 			Log(WePluginLogError, "unload-all dropped pending reload state for plugin '" + id + "' ("
 				+ std::to_string(pending.InstancesSnapshotted) + " snapshotted instance(s) lost)");

@@ -22,7 +22,6 @@ namespace
 	}
 #define CHECK(expression) Check(static_cast<bool>(expression), #expression, __LINE__)
 
-	// 与 EditorLayer::ProcessPendingRendererChange 相同的重建顺序。
 	void SwitchBackend(const char* name)
 	{
 		WLD_CORE_INFO("[hotswap] shutdown before switch to {0}", name);
@@ -42,7 +41,6 @@ int main()
 		std::unique_ptr<World::Window> window(World::Window::Create(props));
 		window->SetVisible(false);
 
-		// 独立窗口 + 每窗口呈现目标:后端切换后宿主持有的 PresentTarget* 必须仍然有效。
 		std::unique_ptr<World::Window> auxWindow(World::Window::CreateAuxiliary(
 			World::WindowProps("RendererHotswapAux", 320, 200), window.get()));
 		auxWindow->SetVisible(false);
@@ -61,7 +59,6 @@ int main()
 		World::Wui::WuiRhiBackend wuiBackend;
 		World::Wui::WuiInputState wuiInput;
 
-		// 往返切换 ≥3 次:GL → VK → GL ...
 		for (int iteration = 0; iteration < 3; ++iteration)
 		{
 			SwitchBackend("opengl");
@@ -70,7 +67,6 @@ int main()
 			sceneRenderer.Init();
 			sceneRenderer.OnResize(320, 180);
 			WLD_CORE_INFO("[hotswap] it{0}: window update (opengl)", iteration + 1);
-			// 主窗口 + 独立窗口各呈现一帧(切换后 PresentTarget* 仍须可用)。
 			Renderer::BeginFramePresent(Renderer::MainPresentTarget());
 			Renderer::EndFramePresent(Renderer::MainPresentTarget());
 			WLD_CORE_INFO("[hotswap] it{0}: aux present (opengl)", iteration + 1);

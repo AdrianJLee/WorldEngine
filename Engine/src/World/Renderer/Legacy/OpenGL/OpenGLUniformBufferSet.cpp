@@ -8,7 +8,6 @@ namespace World
 	{
 		for (uint32_t i = 0; i < m_FramesInFlight; i++)
 		{
-			// 为每一帧创建一个物理上的 UniformBuffer
 			m_UniformBuffers[i] = UniformBuffer::Create(size, binding);
 		}
 	}

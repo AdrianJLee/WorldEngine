@@ -11,7 +11,6 @@
 
 namespace World::Gameplay
 {
-	// 原始输入设备分类
 	enum class InputDevice : uint8_t
 	{
 		Key = 0,
@@ -23,7 +22,7 @@ namespace World::Gameplay
 	struct DeviceId
 	{
 		InputDevice Device = InputDevice::Key;
-		uint8_t Index = 0; // 0..3 为手柄或触控槽位
+		uint8_t Index = 0;
 
 		constexpr bool operator==(const DeviceId& other) const
 		{
@@ -35,16 +34,14 @@ namespace World::Gameplay
 		}
 	};
 
-	// 动作值类型 (Button / 1D / 2D / 3D)
 	enum class InputActionValueType : uint8_t
 	{
-		Button = 0, // 布尔动作 (跳跃, 开火)
-		Axis1D,     // 浮点标量 (油门, 刹车)
-		Axis2D,     // 二维向量 (移动 WASD, 视角摇杆)
-		Axis3D      // 三维向量 (空间 6DOF)
+		Button = 0,
+		Axis1D,
+		Axis2D,
+		Axis3D
 	};
 
-	// 动作触发生命周期
 	enum class TriggerPhase : uint8_t
 	{
 		None = 0,
@@ -55,7 +52,6 @@ namespace World::Gameplay
 		Canceled
 	};
 
-	// 动作运行时状态 (POD, 零堆内存)
 	struct ActionState
 	{
 		glm::vec3 Value{ 0.0f };
@@ -67,15 +63,13 @@ namespace World::Gameplay
 		bool Released = false;
 	};
 
-	// 原始按键绑定
 	struct InputBinding
 	{
 		InputDevice Device = InputDevice::Key;
 		int Code = 0;
-		uint8_t DeviceIndex = 0; // 手柄/设备槽位 (0..3)
+		uint8_t DeviceIndex = 0;
 	};
 
-	// 动作定义 (包含驻留 NameId)
 	struct InputAction
 	{
 		NameId Id;
@@ -84,7 +78,6 @@ namespace World::Gameplay
 		std::vector<InputBinding> Bindings;
 	};
 
-	// 轴定义 (包含动作对或物理手柄轴)
 	struct InputAxis
 	{
 		NameId Id;
@@ -93,30 +86,24 @@ namespace World::Gameplay
 		NameId NegativeActionId;
 		std::string PositiveAction;
 		std::string NegativeAction;
-		std::string GamepadAxis; // 如 "LX", "LY", "RX", "RY", "LT", "RT"
+		std::string GamepadAxis;
 		float DeadZone = 0.15f;
 	};
 
-	// 定长、零堆、紧凑的原始物理设备状态 (双缓冲)
 	struct RawInputState
 	{
-		// 键盘 512 键位图 (64 * 8)
 		uint64_t Keys[8] = { 0 };
 
-		// 鼠标 16 按钮位图
 		uint16_t MouseButtons = 0;
 
-		// 4 个手柄槽位: 16 按钮位图 + 6 模拟轴
 		uint16_t GamepadButtons[4] = { 0 };
 		float GamepadAxes[4][6] = { {0.0f} };
 		bool GamepadConnected[4] = { false };
 
-		// 鼠标指针与滚轮
 		glm::vec2 MousePosition{ 0.0f };
 		glm::vec2 MouseDelta{ 0.0f };
 		glm::vec2 ScrollDelta{ 0.0f };
 
-		// 键盘操作
 		void SetKey(int code, bool down)
 		{
 			if (code >= 0 && code < 512)
@@ -141,7 +128,6 @@ namespace World::Gameplay
 			return false;
 		}
 
-		// 鼠标按键操作
 		void SetMouseButton(int button, bool down)
 		{
 			if (button >= 0 && button < 16)
@@ -164,7 +150,6 @@ namespace World::Gameplay
 			return false;
 		}
 
-		// 手柄按键与轴操作
 		void SetGamepadButton(uint8_t slot, int button, bool down)
 		{
 			if (slot < 4 && button >= 0 && button < 16)

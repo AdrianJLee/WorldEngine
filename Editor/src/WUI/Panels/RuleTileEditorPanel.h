@@ -43,7 +43,6 @@ namespace World
 		bool m_Dirty { false };
 		std::string m_StatusFeedback;
 
-		// 8x8 交互式测试沙盒
 		uint8_t m_Sandbox[8 * 8] { 0 };
 		void InitSandbox();
 	};

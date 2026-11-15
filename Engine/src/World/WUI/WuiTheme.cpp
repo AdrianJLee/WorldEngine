@@ -14,15 +14,12 @@
 
 namespace World::Wui
 {
-	// 提前声明:State() 的惰性初始化要用它(定义在本文件末尾,公开 API)。
 	WuiTheme ResolveTheme(WuiThemeMode mode);
 
 	namespace
 	{
 		WuiTheme MakeDarkTheme()
 		{
-			// 令牌表见 skill `worldengine-editor-ui` 的 references/design-tokens.md;
-			// 结构体默认值就是暗色,这里显式返回一份,便于以后集中调参。
 			return WuiTheme {};
 		}
 
@@ -63,7 +60,6 @@ namespace World::Wui
 		bool SystemPrefersLightTheme()
 		{
 #if defined(_WIN32)
-			// Windows 10/11 个性化设置:AppsUseLightTheme = 1 → 浅色。
 			DWORD value = 0;
 			DWORD size = sizeof(value);
 			const LSTATUS status = RegGetValueW(HKEY_CURRENT_USER,
@@ -72,7 +68,7 @@ namespace World::Wui
 			if (status == ERROR_SUCCESS)
 				return value != 0;
 #endif
-			return false;   // 未知平台/读取失败:按暗色(引擎默认)处理。
+			return false;
 		}
 
 		const char* EnvString(const char* name)
@@ -89,7 +85,6 @@ namespace World::Wui
 					return WuiThemeMode::Light;
 				if (std::strcmp(mode, "system") == 0)
 					return WuiThemeMode::System;
-				// 其余(dark / 未知)都按暗色。
 			}
 			return WuiThemeMode::Dark;
 		}
@@ -101,10 +96,8 @@ namespace World::Wui
 				const float parsed = static_cast<float>(std::atof(text));
 				if (parsed >= 0.5f && parsed <= 2.0f)
 					return parsed;
-				WLD_CORE_WARN("WLD_UI_SCALE 忽略(期望 0.5..2.0,收到 '{0}')", text);
+				WLD_CORE_WARN("WLD_UI_SCALE ignored (expected 0.5..2.0, got '{0}')", text);
 			}
-			// 默认随显示 DPI 走(96 DPI → 1.30):用户反馈"全屏后 UI 还是有点小"。
-			// 这是**内容缩放**(布局 + 控件 + 文字一起),不是只放大文字。
 			float dpi = 96.0f;
 #if defined(_WIN32)
 			const UINT systemDpi = GetDpiForSystem();
@@ -178,7 +171,6 @@ namespace World::Wui
 
 	bool IsDarkTheme()
 	{
-		// 亮度判定:L 型相对亮度足够区分两套主题,避免再存一个布尔。
 		const WuiColor& window = CurrentTheme().WindowBg;
 		const float luminance = 0.2126f * window.R + 0.7152f * window.G + 0.0722f * window.B;
 		return luminance < 0.5f;

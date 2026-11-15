@@ -14,9 +14,9 @@ namespace World
 {
 	enum class VfxEmissionMode : uint8_t
 	{
-		Continuous = 0, // 持续发射 (Continuous Rate: 火焰/浓烟/火花/喷泉)
-		Burst = 1,      // 单次/循环瞬时爆发 (Instant Burst: 冲击波/闪光)
-		Single = 2      // 单体常驻/非粒子 (Single Mesh/Decal/Shield: 法阵/护盾/光环网格，零持续粒子发射)
+		Continuous = 0,
+		Burst = 1,
+		Single = 2
 	};
 
 	struct WLD_API ParticleEmitterLayer
@@ -26,15 +26,15 @@ namespace World
 		float Lifetime = 2.0f;
 		float EmissionRate = 50.0f;
 		VfxEmissionMode EmissionMode = VfxEmissionMode::Continuous;
-		uint32_t SingleCount = 1; // 单体常驻或瞬时爆发时的数量 (默认 1)
+		uint32_t SingleCount = 1;
 		ParticleEmitterType EmitterType = ParticleEmitterType::Point;
 		bool Enabled = true;
 		ParticleRenderMode FacingMode = ParticleRenderMode::Billboard;
 		bool LockToXY = false;
 		std::string MeshPath;
 
-		float EmitterDuration = 0.0f; // 发射器激活持续时间 (秒，0.0f 表示跟随系统全局周期)
-		bool EmitterLooping = true;   // 发射器自身循环模式
+		float EmitterDuration = 0.0f;
+		bool EmitterLooping = true;
 
 		ParticleMaterialSettings Material;
 		ParticleCollisionSettings Collision;
@@ -55,7 +55,6 @@ namespace World
 		std::vector<ParticleBurst> Bursts;
 		std::vector<SubEmitterConfig> SubEmitters;
 
-		// 工业级 Slang 模块化着色器堆栈与自定义代码 (Slang Modular Pipeline)
 		std::vector<VfxModule> Modules;
 		std::string CustomSlangShaderOverride;
 		bool UseCustomShaderOverride = false;
@@ -101,7 +100,6 @@ namespace World
 		static bool DeserializeFromString(const std::string& yamlString, ParticleAsset& outAsset);
 	};
 
-	// 解析 VFX 资产在磁盘上的绝对路径(优先项目内容根，次之引擎全局内容库 Engine/content/vfx/)
 	WLD_API std::filesystem::path ResolveVfxDiskPath(const std::string& path);
 
 	class WLD_API ParticleAssetRegistry

@@ -28,7 +28,6 @@ namespace World
 	{
 		constexpr float kPi = 3.14159265358979323846f;
 
-		// 2D 叉积 (在 XZ 平面上判断左右)
 		float TriArea2D(const glm::vec3& a, const glm::vec3& b, const glm::vec3& c)
 		{
 			const float abx = b.x - a.x;
@@ -112,7 +111,6 @@ namespace World
 
 	void NavMesh::BuildAdjacency(float stepHeight)
 	{
-		// Phase 1: 精确顶点索引共享匹配 (高效 64 位整数哈希映射，彻底杜绝 std::map RB-Tree 节点分配瓶颈)
 		struct EdgeKeyHash {
 			size_t operator()(uint64_t k) const noexcept {
 				k ^= k >> 33;
@@ -142,7 +140,6 @@ namespace World
 				auto it = edgeMap.find(key);
 				if (it != edgeMap.end())
 				{
-					// 发现相邻多边形
 					const uint32_t otherP = it->second.first;
 					const uint32_t otherE = it->second.second;
 					poly.Neighbors[e] = static_cast<int32_t>(otherP);
@@ -155,7 +152,6 @@ namespace World
 			}
 		}
 
-		// Phase 2: 台阶/楼梯跨越拓扑邻接连接 (高度落差 <= stepHeight 且水平投影重合)
 		if (stepHeight > 0.0f)
 		{
 			struct OpenEdge
@@ -185,7 +181,6 @@ namespace World
 				}
 			}
 
-			// 空间网格分桶 (桶尺寸 1.0m)
 			const float bucketSize = 1.0f;
 			auto hashCell = [](int x, int z) -> uint64_t {
 				return (static_cast<uint64_t>(static_cast<uint32_t>(x)) << 32) | static_cast<uint32_t>(z);
@@ -226,7 +221,6 @@ namespace World
 							if (m_Polygons[edgeB.PolyIdx].Neighbors[edgeB.EdgeIdx] != -1)
 								continue;
 
-							// 判定水平方向重合与垂直高度差
 							float d01 = glm::distance(glm::vec2(edgeA.P0.x, edgeA.P0.z), glm::vec2(edgeB.P1.x, edgeB.P1.z));
 							float d10 = glm::distance(glm::vec2(edgeA.P1.x, edgeA.P1.z), glm::vec2(edgeB.P0.x, edgeB.P0.z));
 							float vDiff0 = std::abs(edgeA.P0.y - edgeB.P1.y);
@@ -353,7 +347,6 @@ namespace World
 			if (!filter.CanTraverse(poly.AreaType, poly.Clearance))
 				continue;
 
-			// 快速中心距离粗筛：多边形半径通常小于 4.0m，超出当前最优距离 + 半径裕量则直接跳过
 			const glm::vec3 toPt = point - poly.Center;
 			const float centerDist2 = glm::dot(toPt, toPt);
 			if (centerDist2 > bestDist2 + 16.0f)
@@ -363,11 +356,9 @@ namespace World
 			if (vertCount < 3)
 				continue;
 
-			// 点到多边形平面的正交投影
 			const float distToPlane = glm::dot(toPt, poly.Normal);
 			const glm::vec3 projected = point - poly.Normal * distToPlane;
 
-			// 零堆内存分配的凸多边形内部检测 (直接按索引访问 m_Vertices)
 			bool inside = true;
 			bool positive = false;
 			bool negative = false;
@@ -395,7 +386,6 @@ namespace World
 			}
 			else
 			{
-				// 多边形各边最近点求取 (直接从 m_Vertices 读取，杜绝 vector 拷贝)
 				for (size_t i = 0; i < vertCount; ++i)
 				{
 					const glm::vec3& a = m_Vertices[poly.VertexIndices[i]];
@@ -427,7 +417,6 @@ namespace World
 		const auto& pA = m_Polygons[polyA];
 		const auto& pB = m_Polygons[polyB];
 
-		// 1. 检查拓扑共享顶点
 		size_t sharedCount = 0;
 		for (uint32_t va : pA.VertexIndices)
 		{
@@ -442,7 +431,6 @@ namespace World
 			}
 		}
 
-		// 2. 检查台阶连续边界 (水平贴合，垂直落差 <= 0.65m)
 		sharedCount = 0;
 		for (uint32_t va : pA.VertexIndices)
 		{
@@ -485,7 +473,6 @@ namespace World
 			return true;
 		}
 
-		// 预解析跨网格跳跃 (Off-Mesh Links) 的拓扑连接与代价映射
 		struct ResolvedLink
 		{
 			uint32_t FromPoly = 0;
@@ -516,7 +503,6 @@ namespace World
 			}
 		}
 
-		// 3D A* 走廊搜索 (标准欧氏距离启发式 + 区域代价与跳跃代价加权)
 		struct AStarNode
 		{
 			uint32_t PolyIdx;
@@ -531,7 +517,6 @@ namespace World
 		cameFrom.reserve(256);
 
 		gScore[polyStart] = 0.0f;
-		// 启发式恢复标准欧氏距离：1.0f 权重保证目标牵引力
 		openSet.push({ polyStart, glm::distance(m_Polygons[polyStart].Center, navEnd) });
 
 		bool reached = false;
@@ -558,7 +543,6 @@ namespace World
 				if (!filter.CanTraverse(nbrPoly.AreaType, nbrPoly.Clearance))
 					continue;
 
-				// 检查是否为跨网格跳跃边
 				const ResolvedLink* pLink = nullptr;
 				for (const auto& rl : resolvedLinks)
 				{
@@ -569,7 +553,6 @@ namespace World
 					}
 				}
 
-				// 移动代价计算：若是跳跃边，将跳跃基础惩罚与 link.Cost 权重真实累加，避免平地直行误跳
 				float edgeCost = 0.0f;
 				if (pLink)
 				{
@@ -598,7 +581,6 @@ namespace World
 		if (!reached)
 			return false;
 
-		// 重构多边形走廊序列
 		std::vector<uint32_t> corridor;
 		uint32_t trace = polyEnd;
 		while (trace != polyStart)
@@ -613,7 +595,6 @@ namespace World
 			WLD_CORE_WARN("  [{0}] poly={1} center=({2:.2f},{3:.2f},{4:.2f})", ci, corridor[ci], cp.Center.x, cp.Center.y, cp.Center.z);
 		}
 
-		// 走廊跨跳跃点折返多边形剪枝：消除跳跃后紧接着折回跳跃前相邻区域的无效多边形
 		if (corridor.size() >= 3)
 		{
 			for (size_t i = 0; i + 2 < corridor.size();)
@@ -635,7 +616,6 @@ namespace World
 			}
 		}
 
-		// 提取过境线门径 (Portals) 并处理跨网格跳跃 (Off-Mesh Links)
 		struct PathSegment
 		{
 			glm::vec3 SegStart;
@@ -654,7 +634,6 @@ namespace World
 			const auto& pA = m_Polygons[corridor[i]];
 			const auto& pB = m_Polygons[corridor[i + 1]];
 
-			// 寻找公共边端点
 			std::vector<glm::vec3> sharedVerts;
 			for (uint32_t va : pA.VertexIndices)
 			{
@@ -667,7 +646,6 @@ namespace World
 				}
 			}
 
-			// 若顶点索引不同，检查是否为台阶边界 (水平贴合，垂直落差 <= StepHeight)
 			if (sharedVerts.size() < 2)
 			{
 				sharedVerts.clear();
@@ -697,7 +675,6 @@ namespace World
 			}
 			else
 			{
-				// 跨网格跳跃链接 (Off-Mesh Link) 检查
 				bool matched = false;
 				glm::vec3 jumpS = pA.Center;
 				glm::vec3 jumpE = pB.Center;
@@ -727,7 +704,6 @@ namespace World
 				}
 				else
 				{
-					// 未焊合/T-Junction 等拓扑相邻但未提取出共享顶点的普通连续网格，生成虚拟门径平滑穿过，绝不插入跳跃点
 					glm::vec3 midPt = (pA.Center + pB.Center) * 0.5f;
 					glm::vec3 dir = pB.Center - pA.Center;
 					glm::vec3 perp(0.0f);
@@ -772,7 +748,6 @@ namespace World
 			}
 		}
 
-		// Funnel 跨跳跃点折返保护：消除跳跃后锐角折回跳跃前区域的无效三角形
 		if (outPath.size() >= 4)
 		{
 			bool pruned = false;
@@ -852,7 +827,6 @@ namespace World
 			const glm::vec3& left = portals[i].Left;
 			const glm::vec3& right = portals[i].Right;
 
-			// 收紧右边界
 			if (TriArea2D(portalApex, portalRight, right) <= 0.0f)
 			{
 				if (portalApex == portalRight || TriArea2D(portalApex, portalLeft, right) > 0.0f)
@@ -875,7 +849,6 @@ namespace World
 				}
 			}
 
-			// 收紧左边界
 			if (TriArea2D(portalApex, portalLeft, left) >= 0.0f)
 			{
 				if (portalApex == portalLeft || TriArea2D(portalApex, portalRight, left) < 0.0f)
@@ -914,7 +887,6 @@ namespace World
 		const uint32_t numStepsX = std::max(1u, static_cast<uint32_t>(worldW / stepSize));
 		const uint32_t numStepsZ = std::max(1u, static_cast<uint32_t>(worldH / stepSize));
 
-		// 采样规则网格顶点
 		std::vector<std::vector<uint32_t>> grid(numStepsZ + 1, std::vector<uint32_t>(numStepsX + 1, 0));
 		for (uint32_t z = 0; z <= numStepsZ; ++z)
 		{
@@ -927,7 +899,6 @@ namespace World
 			}
 		}
 
-		// 构建四边形/三角形多边形
 		for (uint32_t z = 0; z < numStepsZ; ++z)
 		{
 			for (uint32_t x = 0; x < numStepsX; ++x)
@@ -943,7 +914,7 @@ namespace World
 				const glm::vec3 normal = terrain.SampleNormal(wx, wz);
 				const float slope = std::acos(std::clamp(normal.y, 0.0f, 1.0f)) * (180.0f / kPi);
 				if (slope > maxSlopeDeg)
-					continue; // 超过可攀爬最大坡度，剔除
+					continue;
 
 				const uint32_t v0 = grid[z][x];
 				const uint32_t v1 = grid[z][x + 1];
@@ -956,7 +927,6 @@ namespace World
 
 		BuildAdjacency(stepSize);
 
-		// 应用 Area Modifiers 与 Off-Mesh Links
 		for (auto& poly : m_Polygons)
 		{
 			for (const auto& mod : m_AreaModifiers)
@@ -1003,7 +973,6 @@ namespace World
 		if (triangles.empty())
 			return;
 
-		// 1. 坡度过滤 (法线 cos(theta) >= cos(MaxClimbSlopeDeg))
 		const float minCosSlope = std::cos(glm::radians(std::clamp(settings.MaxClimbSlopeDeg, 0.0f, 89.0f)));
 		std::vector<NavMeshTriangle> walkableTriangles;
 		walkableTriangles.reserve(triangles.size());
@@ -1026,7 +995,6 @@ namespace World
 		if (walkableTriangles.empty())
 			return;
 
-		// 2. 包围盒计算
 		glm::vec3 bMin = walkableTriangles[0].A;
 		glm::vec3 bMax = walkableTriangles[0].A;
 		for (const auto& tri : walkableTriangles)
@@ -1044,9 +1012,7 @@ namespace World
 		if (bMin.x >= bMax.x || bMin.z >= bMax.z)
 			return;
 
-		// 3. 3D 体素网格光栅化与离散采样
 		const float rawVoxelSize = (settings.VoxelSize >= 0.1f) ? settings.VoxelSize : 1.0f;
-		// 工业级体素分辨率自适应保护 (Tile limits: maximum grid resolution 192x192 with adaptive voxel sizing for large worlds)
 		constexpr uint32_t kMaxGridRes = 128u;
 		const float maxDim = std::max(bMax.x - bMin.x, bMax.z - bMin.z);
 		const float voxelSize = std::max(rawVoxelSize, maxDim / static_cast<float>(kMaxGridRes));
@@ -1084,7 +1050,6 @@ namespace World
 					const float cz = bMin.z + (static_cast<float>(gz) + 0.5f) * voxelSize;
 					const glm::vec3 pt(cx, 0.0f, cz);
 
-					// 2D XZ 三角形相交与包围测试
 					const float s1 = TriArea2D(pt, tri.A, tri.B);
 					const float s2 = TriArea2D(pt, tri.B, tri.C);
 					const float s3 = TriArea2D(pt, tri.C, tri.A);
@@ -1121,7 +1086,6 @@ namespace World
 			}
 		}
 
-		// 补齐微小三角面顶点所在的单元格
 		for (const auto& tri : walkableTriangles)
 		{
 			const glm::vec3 pts[3] = { tri.A, tri.B, tri.C };
@@ -1140,9 +1104,8 @@ namespace World
 			}
 		}
 
-		// 4. 生成 3D 凸多边形 (Quad) 并焊合共面共享顶点 (64 位空间哈希，消除 std::tuple map 分配)
 		auto quantCoord = [](float v) -> int64_t {
-			return static_cast<int64_t>(std::round(v * 100.0f)); // 1cm 精度 (工业标准足以焊合多边形)
+			return static_cast<int64_t>(std::round(v * 100.0f));
 		};
 		struct VertCoord {
 			int64_t X, Y, Z;
@@ -1174,7 +1137,6 @@ namespace World
 			return idx;
 		};
 
-		// 先将多层 Span 按高度升序整理，并预计算每个 Span 的四角共点焊合高度与 AreaModifier 属性
 		struct GridSpanPoly
 		{
 			float Height = 0.0f;
@@ -1191,8 +1153,6 @@ namespace World
 		const float maxSlopeClimb = voxelSize * std::tan(glm::radians(std::clamp(settings.MaxClimbSlopeDeg, 0.0f, 80.0f)));
 		const float maxNeighborHeightDiff = settings.StepHeight + maxSlopeClimb + 0.08f;
 
-		// 3.5 工业级代理半径边缘腐蚀与悬崖窄肋清理 (对标 Recast rcErodeWalkableArea):
-		// 当地形格总数较大时，剔除陡崖立面上不足代理通行宽度的单格窄条/锯齿凸起以及悬崖中段孤立碎块
 		if (numX >= 16 && numZ >= 16)
 		{
 			auto hasConnectedSpan = [&](int nx, int nz, float h) -> bool {
@@ -1216,7 +1176,6 @@ namespace World
 						auto& spList = nextSpans[gz * numX + gx];
 						if (spList.empty()) continue;
 						spList.erase(std::remove_if(spList.begin(), spList.end(), [&](const Span& sp) {
-							// 仅对地面/山坡采样点做窄肋清理，保留高架桥等水平人造构件 (Normal.y > 0.995)
 							if (sp.Normal.y > 0.985f && sp.Height > 1.8f)
 								return false;
 							const bool hasW = hasConnectedSpan(gx - 1, gz, sp.Height);
@@ -1224,7 +1183,6 @@ namespace World
 							const bool hasS = hasConnectedSpan(gx, gz - 1, sp.Height);
 							const bool hasN = hasConnectedSpan(gx, gz + 1, sp.Height);
 							const int count = (hasW ? 1 : 0) + (hasE ? 1 : 0) + (hasS ? 1 : 0) + (hasN ? 1 : 0);
-							// 若单格在东西向或南北向完全悬空 (如 54° 陡崖上的 1 格宽横肋条)，或四邻不足 2 个，予以腐蚀剔除
 							if (count <= 1)
 								return true;
 							if (sp.Normal.y < 0.95f && (!(hasW || hasE) || !(hasS || hasN)))
@@ -1327,9 +1285,6 @@ namespace World
 			}
 		}
 
-		// 5. 自适应共面贪心网格合并 (Coplanar Greedy Quad Merging):
-		// 复杂弯曲地形 (高差偏离双线性平面 > 3.5cm) 保持 1x1 高精度细网格紧贴地貌；
-		// 平坦或均匀斜坡区域自动合并为最大 6x6 的大四边形，将多边形数量降低 75%~90%，大幅提升 Debug 渲染帧率！
 		constexpr uint32_t kMaxMergeSpan = 6u;
 		constexpr float kCoplanarEps = 0.035f;
 
@@ -1363,7 +1318,6 @@ namespace World
 			const float y11 = s11->CornerY[2];
 			const float y01 = s01->CornerY[3];
 
-			// 检验矩形内部所有单元格的四角是否全部共面 (误差 <= kCoplanarEps)
 			for (uint32_t dz = 0; dz < hCells; ++dz)
 			{
 				float prevH = baseSpan.Height;
@@ -1467,7 +1421,6 @@ namespace World
 			}
 		}
 
-		// 6. 建立合并后多边形的四边主邻接 (Neighbors[0..3]) 与扩展多邻接 (Neighbors[4..])
 		auto linkPolysOnEdge = [&](uint32_t pA, int edgeA, uint32_t pB, int edgeB) {
 			if (pA == pB || pA >= m_Polygons.size() || pB >= m_Polygons.size())
 				return;
@@ -1531,7 +1484,6 @@ namespace World
 			}
 		}
 
-		// 6. 应用区域代价修饰区 (Area Modifiers)
 		for (auto& poly : m_Polygons)
 		{
 			for (const auto& mod : m_AreaModifiers)
@@ -1552,7 +1504,6 @@ namespace World
 			}
 		}
 
-		// 7. 注入跨网格跳跃链接 (Off-Mesh Links)
 		for (const auto& link : m_OffMeshLinks)
 		{
 			glm::vec3 navS, navE;
@@ -1589,7 +1540,6 @@ namespace World
 
 		const auto& registry = scene.GetRegistry();
 
-		// 1. WhiteboxComponent 原型几何体
 		if (settings.IncludeWhitebox)
 		{
 			for (auto entity : registry.view<WhiteboxComponent>())
@@ -1634,7 +1584,6 @@ namespace World
 			}
 		}
 
-		// 2. BoxCollider3DComponent 碰撞盒体 (排除动态障碍物与动态代理，避免动态 Carving 物体被当作静态固体烘进地面)
 		if (settings.IncludeColliders)
 		{
 			for (auto entity : registry.view<BoxCollider3DComponent>())
@@ -1667,8 +1616,8 @@ namespace World
 				static const uint32_t boxIndices[36] = {
 					4, 5, 6,  4, 6, 7, // +Z
 					1, 0, 3,  1, 3, 2, // -Z
-					3, 7, 6,  3, 6, 2, // +Y (顶面 - CCW 正法线向上)
-					0, 1, 5,  0, 5, 4, // -Y (底面)
+					3, 7, 6,  3, 6, 2,
+					0, 1, 5,  0, 5, 4,
 					5, 1, 2,  5, 2, 6, // +X
 					0, 4, 7,  0, 7, 3  // -X
 				};
@@ -1679,7 +1628,6 @@ namespace World
 			}
 		}
 
-		// 3. MeshCollider3DComponent 与静态网格 MeshRendererComponent
 		if (settings.IncludeColliders || settings.IncludeMeshes)
 		{
 			for (auto entity : registry.view<MeshCollider3DComponent>())
@@ -1767,7 +1715,6 @@ namespace World
 			}
 		}
 
-		// 4. TerrainComponent 高度场地貌 (工业级自适应采样步长 Nav LOD)
 		if (settings.IncludeTerrain)
 		{
 			for (auto entity : registry.view<TerrainComponent>())
@@ -1786,8 +1733,6 @@ namespace World
 					const uint32_t h = terrainData->GetHeight();
 					const float cs = terrainData->GetCellSize();
 
-					// 工业级自适应地貌步长：当 VoxelSize > cs 时按 NavMesh 体素分辨率对齐步长提取，
-					// 三角形数量减少 4x~64x，彻底根治大世界地貌烘焙卡死
 					const uint32_t step = (w <= 128 && h <= 128)
 						? 1u
 						: std::clamp(static_cast<uint32_t>(std::round(std::max(settings.VoxelSize, cs) / std::max(0.1f, cs))), 1u, 8u);
@@ -1819,7 +1764,6 @@ namespace World
 							const glm::vec3 wp01 = glm::vec3(worldMat * glm::vec4(p01, 1.0f));
 
 
-							// 整格双三角面 3D 法线一致性过滤：仅当同一地形格的两个剖分三角形均满足最大爬坡角时才整格纳入，既消除对角线半格锯齿，又完整保留 30°~45° 连续斜坡
 							const glm::vec3 n1 = glm::cross(wp11 - wp00, wp10 - wp00);
 							const glm::vec3 n2 = glm::cross(wp01 - wp00, wp11 - wp00);
 							const float l1 = glm::length(n1);
@@ -1893,7 +1837,6 @@ namespace World
 			link.BiDirectional = (linkComp.BiDirectional != 0);
 			links.push_back(link);
 		}
-		// 关键修复：场景无实体跳跃点时才从现有 NavMesh 继承资产级跳跃点，杜绝每次重烘重复翻倍累加
 		if (links.empty())
 		{
 			if (auto curNav = scene.GetNavMesh())
@@ -1916,7 +1859,6 @@ namespace World
 			mod.ClearanceHeight = areaComp.ClearanceHeight;
 			areaMods.push_back(mod);
 		}
-		// 关键修复：场景无实体代价区时才从现有 NavMesh 继承资产级代价区
 		if (areaMods.empty())
 		{
 			if (auto curNav = scene.GetNavMesh())
@@ -2208,7 +2150,6 @@ namespace World
 				? static_cast<float>(sumCenterY / static_cast<double>(polyIndices.size()))
 				: 0.0f;
 
-			// 4 个角点高程自适应贴合（四角寻找最近多边形顶点高程，贴合地貌起伏与斜坡，消除悬空与切入）
 			float cornerY[4] = { avgY, avgY, avgY, avgY };
 			float cornerDistSq[4] = { 1e9f, 1e9f, 1e9f, 1e9f };
 			const glm::vec2 cornerXZ[4] = {
@@ -2243,10 +2184,8 @@ namespace World
 			macroTile.Corners[2] = glm::vec3(maxX, cornerY[2], maxZ);
 			macroTile.Corners[3] = glm::vec3(minX, cornerY[3], maxZ);
 
-			// 区域中心点
 			macroTile.Center = glm::vec3(minX + tileSize * 0.5f, avgY, minZ + tileSize * 0.5f);
 
-			// 优势区域类型 (DominantAreaType)
 			uint8_t dominantArea = 0;
 			uint32_t maxCount = 0;
 			uint8_t maxSpecialArea = 0;
@@ -2264,7 +2203,6 @@ namespace World
 					maxSpecialArea = area;
 				}
 			}
-			// 若有特征区域（道路/沼泽/危险区）占比显著（>= 6 个多边形或 >= 15%），宏观瓦片优先呈现该特征色彩
 			if (maxSpecialCount >= 6 || (maxSpecialCount * 6 >= polyIndices.size() && maxSpecialCount > 0))
 			{
 				dominantArea = maxSpecialArea;
@@ -2301,7 +2239,6 @@ namespace World
 			stream.write(reinterpret_cast<const char*>(poly.Neighbors.data()), nbrCount * sizeof(int32_t));
 		}
 
-		// v3 扩展区块：保存 AreaType、Cost、OffMeshLinks 与 AreaModifiers (支持 OBB 定向包围盒)
 		const uint32_t extMagic = 0x4E415633; // "NAV3"
 		stream.write(reinterpret_cast<const char*>(&extMagic), sizeof(extMagic));
 
@@ -2381,7 +2318,6 @@ namespace World
 			}
 		}
 
-		// 尝试读取 v2 / v3 扩展元数据 (NAV2: 40B 无旋转兼容读取, NAV3: 56B 含 OBB Rotation)
 		uint32_t extMagic = 0;
 		if (stream.read(reinterpret_cast<char*>(&extMagic), sizeof(extMagic)) &&
 		    (extMagic == 0x4E415632 || extMagic == 0x4E415633))
@@ -2398,7 +2334,6 @@ namespace World
 				m_OffMeshLinks.resize(linkCount);
 				stream.read(reinterpret_cast<char*>(m_OffMeshLinks.data()), linkCount * sizeof(NavMeshOffMeshLink));
 
-				// 建立跳跃点起始与目标多边形的相邻连接，使得 A* 能够跨越跳跃点进行导航寻路
 				for (const auto& link : m_OffMeshLinks)
 				{
 					glm::vec3 sPt, ePt;
@@ -2484,10 +2419,8 @@ namespace World
 		if (dt <= 0.0f || navMesh.GetPolygonCount() == 0)
 			return;
 
-		// 非结构写操作（仅修改组件数据）：走 const Scene 访问注册表，避免命中运行期结构写保护断言
 		auto& registry = const_cast<entt::registry&>(std::as_const(scene).GetRegistry());
 
-		// 运行期动态代价修饰区与限高同步（支持运行时移动限高实体即刻改变通行净空）
 		std::vector<NavMeshAreaModifier> liveAreaModifiers;
 		for (auto entity : registry.view<TransformComponent, NavMeshAreaModifierComponent>())
 		{
@@ -2506,10 +2439,8 @@ namespace World
 			const_cast<NavMesh&>(navMesh).ReapplyAreaModifiers(liveAreaModifiers);
 		}
 
-		// 消除上一帧残留的动态阻挡标记并按当前障碍物雕刻
 		const_cast<NavMesh&>(navMesh).ClearObstacles();
 
-		// 遍历所有带 NavMeshObstacleComponent 且 CarveNavMesh == 1 的实体，调用 ApplyObstacle
 		for (auto entity : registry.view<TransformComponent, NavMeshObstacleComponent>())
 		{
 			const auto& [xform, obs] = registry.get<TransformComponent, NavMeshObstacleComponent>(entity);
@@ -2520,12 +2451,10 @@ namespace World
 			}
 		}
 
-		// 遍历所有带 NavMeshAgentComponent 的实体
 		for (auto entity : registry.view<TransformComponent, NavMeshAgentComponent>())
 		{
 			auto& [xform, agent] = registry.get<TransformComponent, NavMeshAgentComponent>(entity);
 
-			// 计算到 agent.Destination 的水平/三维距离
 			const float distToDest = glm::distance(xform.Location, agent.Destination);
 			if (distToDest <= agent.StoppingDistance)
 			{
@@ -2534,7 +2463,6 @@ namespace World
 				continue;
 			}
 
-			// 若未到达，调用 navMesh.FindPath (传入当前代理体型高度与掩码)
 			NavQueryFilter filter;
 			filter.AgentHeight = agent.GetEffectiveHeight();
 			filter.AgentRadius = agent.AgentRadius;
@@ -2546,17 +2474,14 @@ namespace World
 				agent.HasPath = 1;
 				agent.ReachedDestination = 0;
 
-				// 计算向下一个航点 path[1] 的方向
 				const glm::vec3 dir = path[1] - xform.Location;
 				const float distDir = glm::length(dir);
 
 				if (distDir > 1e-4f)
 				{
-					// 计算平面移动距离
 					const float moveDist = std::min(distDir, agent.Speed * dt);
 					xform.Location += (dir / distDir) * moveDist;
 
-					// 平滑偏航角插值旋转
 					if (dir.x * dir.x + dir.z * dir.z > 1e-4f)
 					{
 						const float targetYaw = std::atan2(dir.x, dir.z);
@@ -2564,7 +2489,6 @@ namespace World
 						xform.Rotation = glm::slerp(xform.Rotation, targetRot, std::min(1.0f, 10.0f * dt));
 					}
 
-					// 地貌/网格自适应贴地 (Grounding Clamp)
 					glm::vec3 navPt { 0.0f };
 					uint32_t polyIdx = 0;
 					if (navMesh.SamplePosition(xform.Location, 4.0f, navPt, polyIdx))

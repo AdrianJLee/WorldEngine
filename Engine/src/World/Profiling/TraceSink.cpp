@@ -7,8 +7,6 @@ namespace World::Profiling
 {
 	namespace
 	{
-		// 内置后端:Chrome Trace Event JSON(Perfetto / chrome://tracing 直接可看)。
-		// 它是**默认**且始终存在 —— 即使外部 sink 注册失败,也总有可用的落地格式。
 		class ChromeTraceSink final : public ITraceSink
 		{
 		public:
@@ -30,8 +28,6 @@ namespace World::Profiling
 
 	void SetTraceSink(ITraceSink* sink)
 	{
-		// 只换指针,不接管生命周期:外部 sink 由注册方保证在本进程存活期有效
-		// (通常是静态对象)。这样避免 Telemetry 成为所有者而在关停顺序上打架。
 		g_Active.store(sink, std::memory_order_release);
 	}
 

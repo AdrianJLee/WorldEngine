@@ -14,8 +14,6 @@ namespace World::Rhi::OpenGL
 {
 	namespace
 	{
-		// ---- GL 渲染诊断(无障碍化的一部分:agent 看不到屏幕,只能靠数据判断"画没画进去") ----
-		// 诊断开关只读一次(逐 draw 调 getenv 会拖慢回放)。
 		bool TraceDraws()
 		{
 			static const bool enabled = std::getenv("WLD_GL_TRACE_DRAW") != nullptr;
@@ -28,8 +26,6 @@ namespace World::Rhi::OpenGL
 			return (dir && *dir) ? dir : nullptr;
 		}
 
-		// 把"刚结束的渲染通道"的颜色附件直接写 PPM(不经过 RHI 纹理读回),用于区分
-		// "通道根本没画进去"和"纹理读回读错了对象"。只抓 ≤512² 的离屏目标,每个 FBO 最多 2 张。
 		void DumpCurrentFramebuffer(const char* dir, const char* passName)
 		{
 			GLint fbo = 0;
@@ -40,8 +36,6 @@ namespace World::Rhi::OpenGL
 			const int height = viewport[3];
 			if (fbo <= 0 || width <= 0 || height <= 0 || width > 1024 || height > 1024)
 				return;
-			// P4-4a:多采样 FBO 不能用 glReadPixels 直接读(一律 GL_INVALID_OPERATION)。
-			// MSAA 通道的读回走 resolve 后的单采样目标,这里直接跳过,避免诊断开关被 MSAA 打成一片 GL 错误。
 			GLint sampleCount = 0;
 			glGetIntegerv(GL_SAMPLES, &sampleCount);
 			if (sampleCount > 0)
@@ -61,8 +55,6 @@ namespace World::Rhi::OpenGL
 				GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &depthType);
 			WLD_CORE_INFO("[gl-dump] pass='{0}' fbo={1} depthAttachment=name:{2} type:0x{3}",
 				passName ? passName : "?", fbo, depthAttached, depthType);
-			// 深度范围:min < 清值(1.0) 说明**有片元真的过了深度测试**,
-			// 可用来区分"几何根本没光栅化"与"光栅化了但颜色没写进去"。
 			std::vector<float> depth(static_cast<size_t>(width) * height);
 			glReadPixels(0, 0, width, height, GL_DEPTH_COMPONENT, GL_FLOAT, depth.data());
 			float depthMin = 1.0f;
@@ -121,16 +113,9 @@ namespace World::Rhi::OpenGL
 			}
 		}
 
-		// P4-4a:多采样 → 单采样的一次 blit。GL 的 MSAA resolve 就是这条路径:
-		// 源 FBO 是多采样(GL_SAMPLES > 0)、目标 FBO 是单采样时,glBlitFramebuffer 会做 resolve
-		// (采样数不同是合法的,只有"两个都是多采样且采样数不同"才报错)。
-		// 用 DSA 命名版本:不读也不改当前绑定的 FBO/read buffer 状态,可与通道回放交错执行。
 		void BlitResolveTexture(const OpenGLTexture& src, const OpenGLTexture& dst,
 			uint32_t srcMip, uint32_t dstMip)
 		{
-			// MSAA resolve 分支比普通 blit 更严(OpenGL 4.6 §18.3.1):两侧内部格式必须一致,
-			// 且源/目的矩形必须同界 —— 尺寸不一致时驱动直接 INVALID_OPERATION。这里先给出告警,
-			// 免得只在"画面黑/没解析"时才被发现。
 			if (src.GetDesc().Samples != SampleCount::Count1 &&
 				dst.GetDesc().Samples == SampleCount::Count1 &&
 				(src.GetDesc().Format != dst.GetDesc().Format ||
@@ -162,10 +147,6 @@ namespace World::Rhi::OpenGL
 			glDeleteFramebuffers(1, &drawFbo);
 		}
 
-		// P4-4a:渲染通道末的附件 resolve。语义与 Vulkan 后端的 pResolveAttachments 对齐:
-		// SubpassDesc::ResolveAttachments 与同 subpass 的 ColorAttachments **按下标一一对应**
-		// (第 k 项是第 k 个颜色附件的 resolve 目标),值是**渲染通道级**附件索引;
-		// UINT32_MAX 表示该颜色附件不 resolve。GL 只支持单子通道,因此统一在通道末做一次。
 		void ResolvePassAttachments(const RenderPass& pass, const Framebuffer& framebuffer)
 		{
 			const RenderPassDesc& passDesc = pass.GetDesc();
@@ -185,8 +166,6 @@ namespace World::Rhi::OpenGL
 					const auto dst = std::dynamic_pointer_cast<OpenGLTexture>(attachments[resolveIndex]);
 					if (!src || !dst || src.get() == dst.get())
 						continue;
-					// 合同检查(与 Vulkan 的 pResolveAttachments 约束一致:多采样颜色 + 单采样目标)。
-					// GL 本身允许 单采样→单采样 的 blit,因此这里只告警不拦截,便于定位配置错误。
 					if (src->GetDesc().Samples == SampleCount::Count1 ||
 						dst->GetDesc().Samples != SampleCount::Count1)
 						WLD_CORE_WARN("[gl-resolve] pass '{0}' color#{1}->resolve#{2}: expected a multisampled color "
@@ -207,7 +186,6 @@ namespace World::Rhi::OpenGL
 		return command;
 	}
 
-	// ---- 录制:只写数据,不触碰 GL 状态机(可在任意线程执行) ----
 
 	void OpenGLCommandBuffer::Begin()
 	{
@@ -241,7 +219,6 @@ namespace World::Rhi::OpenGL
 
 	void OpenGLCommandBuffer::NextSubpass()
 	{
-		// GL 后端单子通道执行;多子通道依赖与输入附件未降级。
 	}
 
 	void OpenGLCommandBuffer::EndRenderPass()
@@ -460,7 +437,6 @@ namespace World::Rhi::OpenGL
 		command.Count1 = count;
 	}
 
-	// ---- 回放:渲染线程执行,顺序与旧"立即模式"实现逐一对应 ----
 
 	void OpenGLCommandBuffer::Replay()
 	{
@@ -468,7 +444,6 @@ namespace World::Rhi::OpenGL
 		IndexType indexType = IndexType::UInt32;
 		uint64_t indexBufferOffset = 0;
 		const char* currentPassName = nullptr;
-		// P4-4a:通道末 resolve 需要"当前通道 + 当前 framebuffer"的附件表。
 		Handle<RenderPass> currentPass;
 		Handle<Framebuffer> currentFramebuffer;
 
@@ -488,7 +463,6 @@ namespace World::Rhi::OpenGL
 					const auto glFramebuffer = std::dynamic_pointer_cast<OpenGLFramebuffer>(command.Framebuffer_);
 					const GLuint fbo = glFramebuffer ? glFramebuffer->GetID() : 0;
 					glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-					// P4-4a:end-of-pass resolve 的输入。只有声明了 ResolveAttachments 的通道才会用到。
 					currentPass = command.Pass;
 					currentFramebuffer = command.Framebuffer_;
 					if (!command.Pass)
@@ -513,10 +487,6 @@ namespace World::Rhi::OpenGL
 						const auto& attachment = desc.Attachments[attachmentIndex];
 						if (attachment.Load != LoadOp::Clear)
 							continue;
-						// 关键:glClearBuffer* 受**写入掩码**影响 —— 上一个绑定管线的 colorMask/depthMask
-						// 会静默吞掉这次 clear(实测:透明管线留下 depthMask=FALSE 后,下一个通道的
-						// 深度清零被跳过 → 深度全是 0 → LEQUAL 拒绝所有片元 → 画面只剩清屏色)。
-						// 清除前显式打开写掩码,后续管线绑定会重新设置自己的状态。
 						glColorMaski(static_cast<GLuint>(i), GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 						ClearColor color {};
 						if (attachmentIndex < clearCount)
@@ -532,7 +502,6 @@ namespace World::Rhi::OpenGL
 						const auto& attachment = desc.Attachments[subpass.DepthStencilAttachment.Index];
 						if (attachment.Load == LoadOp::Clear)
 						{
-							// 同上:深度/模板清零同样受 depthMask / stencilMask 影响。
 							glDepthMask(GL_TRUE);
 							glStencilMask(0xFF);
 							ClearDepthStencil ds {};
@@ -542,15 +511,12 @@ namespace World::Rhi::OpenGL
 							if (TraceDraws())
 								WLD_CORE_INFO("[gl-clear] fbo={0} depthIndex={1} clearCount={2} depth={3} stencil={4}",
 									fbo, subpass.DepthStencilAttachment.Index, clearCount, ds.Depth, ds.Stencil);
-							// 用 DSA 版本按 FBO 直接清除(不依赖当前绑定的 draw framebuffer 状态)。
 							glClearNamedFramebufferfi(fbo, GL_DEPTH_STENCIL, 0, ds.Depth, static_cast<GLint>(ds.Stencil));
 						}
 					}
 					break;
 				}
 				case GLCommandKind::EndRenderPass:
-					// P4-4a:通道末一次性 resolve(多采样附件 → 单采样目标)。
-					// 单采样通道(ResolveAttachments 为空)逐字节等价于改动前:一次 blit 都不发。
 					if (currentPass && currentFramebuffer)
 						ResolvePassAttachments(*currentPass, *currentFramebuffer);
 					currentPass = nullptr;
@@ -626,23 +592,15 @@ namespace World::Rhi::OpenGL
 					const void* offset = reinterpret_cast<const void*>(static_cast<uintptr_t>(indexBufferOffset) +
 						static_cast<uintptr_t>(command.Count2) *
 						(indexType == IndexType::UInt16 ? sizeof(uint16_t) : sizeof(uint32_t)));
-					// WLD_GL_TRACE_DRAW=1:记录一次绘制的 program/VAO/FBO/视口/裁剪与关键状态。
-					// "命令录了、没报错、画面却是清屏色"时,只有这些数据能区分
-					// "几何被剔除/深度拒绝/颜色写被关/画到了别的目标"。
 					GLint traceFbo = 0;
 					GLint traceViewport[4] = { 0, 0, 0, 0 };
 					if (TraceDraws())
 					{
 						glGetIntegerv(GL_FRAMEBUFFER_BINDING, &traceFbo);
 						glGetIntegerv(GL_VIEWPORT, traceViewport);
-						// 只记录离屏目标(场景目标 / 预览目标 / 独立窗口后端目标),
-						// 窗口默认帧缓冲(fbo=0)的 UI 绘制会瞬间打满条数上限。
-						// 大网格(预览球 6912 索引)单独计数,避免被 UI 绘制挤掉。
 						static int tracedOther = 0;
 						static std::unordered_map<GLint, int> tracedMeshPerFbo;
 						const bool bigMesh = command.Count0 >= 4096;
-						// 大网格(预览球)按 FBO 分别限流:每个离屏目标都能留下前 10 次绘制,
-						// 否则第一个面板的逐帧绘制会把条数吃光,看不到第二个面板。
 						const bool log = traceFbo != 0
 							&& (bigMesh ? tracedMeshPerFbo[traceFbo] < 10 : tracedOther < 120);
 						if (log)
@@ -793,8 +751,6 @@ namespace World::Rhi::OpenGL
 					const auto dstGl = std::dynamic_pointer_cast<OpenGLTexture>(command.TextureB);
 					if (!srcGl || !dstGl)
 						break;
-					// 与通道末 resolve 共用同一条 blit(见 BlitResolveTexture);
-					// layer 参数暂不支持 —— 多采样附件的 resolve 目标一律是 layer 0。
 					BlitResolveTexture(*srcGl, *dstGl, command.Count0, command.Count1);
 					break;
 				}
@@ -810,9 +766,6 @@ namespace World::Rhi::OpenGL
 					const auto glPool = std::dynamic_pointer_cast<OpenGLQueryPool>(command.QueryPool_);
 					if (!glPool)
 						break;
-					// D8b:时间戳查询**不能**用 glBeginQuery 重置 —— GL_TIMESTAMP 不是
-					// glBeginQuery 的合法 target,强行 begin/end 会让查询对象绑定到错误的
-					// target,之后的 glQueryCounter 直接失效。时间戳每次写入都是覆盖,无需重置。
 					if (glPool->GetType() == QueryType::Timestamp)
 						break;
 					const uint32_t end = command.Count1 == 0 ? glPool->GetCount()
@@ -857,13 +810,6 @@ namespace World::Rhi::OpenGL
 						: std::min(glPool->GetCount(), command.Count0 + command.Count1);
 					if (end <= command.Count0)
 						break;
-					// D8b(2026-10-06):异步读回,**绝不**用 GL_QUERY_RESULT 阻塞等待 GPU。
-					// 回放到这一步时本帧的 GPU 命令通常还没跑完,旧实现在这里用
-					// glGetQueryObjectui64v(GL_QUERY_RESULT) 强制 CPU 等 GPU(帧末同步卡顿)。
-					// 现在先用 GL_QUERY_RESULT_AVAILABLE 探测(该调用不阻塞);只要区间内任一
-					// 查询还不可用就**整段跳过**:dst 保持原值(上一次成功写入的完整一对时间戳),
-					// 由上层下一帧重发本命令再试。成功时一次性写入整段,读侧永远看不到
-					// "半新半旧"的脏值。
 					bool available = true;
 					for (uint32_t i = command.Count0; i < end; ++i)
 					{

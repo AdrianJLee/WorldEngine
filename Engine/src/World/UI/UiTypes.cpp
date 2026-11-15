@@ -21,7 +21,6 @@ namespace World::UI
 		}
 	}
 
-	// ---- 缩放策略 ----
 
 	const char* UiScaleModeName(UiScaleMode mode)
 	{
@@ -94,8 +93,6 @@ namespace World::UI
 
 		Wui::WuiRect content { 0.0f, 0.0f, design.Resolution.x, design.Resolution.y };
 		// Adaptive aspect ratio scaler (MatchWidthOrHeight):
-		// 当物理面长宽比不等于 16:9 时，将画布的设计尺寸按物理面与缩放系数重解，
-		// 保证右上角锚点 (Min.x=1.0) 严格钉在当前屏幕/面板的最右侧，避免画面右侧超出或裁切。
 		if (surface.PhysicalSize.x > 0.0f && surface.PhysicalSize.y > 0.0f &&
 			design.ScaleMode != UiScaleMode::ConstantPixelSize)
 		{
@@ -123,7 +120,6 @@ namespace World::UI
 		return designRect.Contains(viewport.PhysicalToDesign(physicalPoint));
 	}
 
-	// ---- 锚点 ----
 
 	Wui::WuiRect ResolveAnchor(const UiAnchor& anchor, const Wui::WuiRect& parent)
 	{
@@ -159,7 +155,6 @@ namespace World::UI
 		return rect;
 	}
 
-	// ---- 布局容器 ----
 
 	const char* UiLayoutKindName(UiLayoutKind kind)
 	{
@@ -200,8 +195,6 @@ namespace World::UI
 	Wui::WuiRect SolveChildSlot(const UiLayoutSpec& spec, const Wui::WuiRect& parent,
 		std::size_t index, std::size_t count)
 	{
-		// Absolute / Overlay / Flex:子节点相对整个(已扣 padding 的)父矩形自己求解锚点;
-		// Flex 由调用方喂 Wui::SolveFlex 分配主轴尺寸。
 		const Wui::WuiRect inner = ApplyPadding(spec, parent);
 		if (spec.Kind == UiLayoutKind::Absolute || spec.Kind == UiLayoutKind::Overlay ||
 			spec.Kind == UiLayoutKind::Flex || count == 0)
@@ -235,7 +228,6 @@ namespace World::UI
 			cellW, cellH };
 	}
 
-	// ---- 稳定 Id ----
 
 	std::string MakeStableId(std::string_view parentPath, std::string_view type, std::size_t index)
 	{
@@ -283,11 +275,9 @@ namespace World::UI
 			spec.Padding[2] == 0.0f && spec.Padding[3] == 0.0f;
 	}
 
-	// ---- 滚动(M10)----
 
 	bool IsUiPropertyTruthy(std::string_view value)
 	{
-		// 与 `UiInputRouter`/`UiPainter` 的 BoolProp 同一真值集合;空串 = 属性缺席。
 		return value == "1" || value == "true" || value == "True" || value == "yes" || value == "on";
 	}
 
@@ -302,14 +292,12 @@ namespace World::UI
 
 	float ClampUiScrollOffset(float offset, float contentSize, float containerSize)
 	{
-		// NaN/负值一律归零(不产生反向滚动)。
 		if (!(offset > 0.0f))
 			return 0.0f;
 		const float maxOffset = std::max(contentSize - containerSize, 0.0f);
 		return std::min(offset, maxOffset);
 	}
 
-	// ---- 主题令牌与样式继承(M14;仅追加)----
 
 	std::string FormatUiTokenChain(const std::vector<std::string>& chain)
 	{
@@ -343,7 +331,6 @@ namespace World::UI
 
 		if (!IsUiTokenRef(value))
 		{
-			// 字面值原样返回:没有令牌引用的旧文档逐字节行为不变。
 			result.Value.assign(value);
 			result.Ok = true;
 			return result;
@@ -364,7 +351,6 @@ namespace World::UI
 			}
 			if (std::find(chain.begin(), chain.end(), std::string(id)) != chain.end())
 			{
-				// 环:把闭环完整打印出来(如 $a -> $b -> $a)。
 				chain.emplace_back(id);
 				result.Chain = FormatUiTokenChain(chain);
 				result.Error = "token cycle: " + result.Chain;

@@ -78,8 +78,6 @@ namespace World
 			return "…" + path.substr(path.size() - 51);
 		}
 
-		// P4-U11:按像素宽度裁剪文本(尾部省略号)。WUI 内部的同名工具是文件局部实现,
-		// 面板侧自己留一份 —— 材质槽/节点树的名字可能很长,不裁会画到邻居列上。
 		std::string EllipsizeToWidthLocal(Wui::WuiContext& ctx, const std::string& text,
 			float maxWidth, float fontSize)
 		{
@@ -92,7 +90,6 @@ namespace World
 			float width = 0.0f;
 			for (size_t index = 0; index < text.size();)
 			{
-				// UTF-8 逐码点推进(不切开多字节字符)。
 				size_t length = 1;
 				const unsigned char lead = static_cast<unsigned char>(text[index]);
 				if (lead >= 0xF0) length = 4;
@@ -121,8 +118,6 @@ namespace World
 
 	ModelPreviewPanel::ModelPreviewPanel(std::string logicalPath)
 	{
-		// 预览资源属于当前设备:设备释放(后端切换/关闭)前必须把句柄放掉,
-		// 否则会在设备之后析构(独立窗口崩溃那次的同类问题;实测漏掉会 0xC0000005)。
 		Renderer::RegisterDeviceReleaseHook(this, [this] { ReleaseGpuResources(); });
 		m_LogicalPath = std::move(logicalPath);
 		std::replace(m_LogicalPath.begin(), m_LogicalPath.end(), '\\', '/');
@@ -224,7 +219,6 @@ namespace World
 				if (submeshIndex >= submeshes.size())
 					break;
 				const MeshBounds& submeshBounds = submeshes[submeshIndex].Bounds;
-				// 8 角点变换求 AABB(旋转下比"中心 + 半径"更紧,取景不会忽远忽近)。
 				for (int corner = 0; corner < 8; ++corner)
 				{
 					const glm::vec3 point {
@@ -254,7 +248,6 @@ namespace World
 
 	void ModelPreviewPanel::Reload()
 	{
-		// D5c-4b:重导/重载后清进程级动画模型缓存(含失败标记与 warn 去重),与 Mesh::ClearWModelCache 同款口径。
 		AnimationSystem::ClearCache();
 		m_AnimTime = 0.0f;
 		m_AnimClockValid = false;
@@ -498,8 +491,6 @@ namespace World
 				RebuildCollisionEdgeCache();
 			}
 		}
-		// P4-U11:源与设置的解析**必须先于**"加载失败就返回"—— 旧版本(v4 及更早)资产读不出来时
-		// 面板仍然要能显示导入源并提供"Reimport"(否则用户的老资产没有任何恢复入口)。
 		ResolveSource();
 		RefreshSyncState();
 		if (!m_Mesh)
@@ -514,7 +505,6 @@ namespace World
 			WLD_CORE_WARN("[model] preview load failed '{0}': {1}", m_LogicalPath, error);
 			return;
 		}
-		// 逐材质槽加载材质(失败保持 null,绘制退化为常量色;不阻塞预览)。
 		m_SlotMaterials.resize(m_Mesh->GetMaterialSlots().size());
 		for (size_t index = 0; index < m_Mesh->GetMaterialSlots().size(); ++index)
 		{
@@ -522,8 +512,6 @@ namespace World
 			if (!slotPath.empty())
 				m_SlotMaterials[index] = MaterialLibrary::Get().Load(slotPath);
 		}
-		// 相机按**世界空间**包围盒取景:节点树会把局部几何搬到别处(实测夹具 Grandchild 在
-		// (1,2,3) 附近),只按局部包围盒取景会把模型放到画面外 → 预览只剩清屏色。
 		const MeshBounds bounds = ComputeWorldBounds();
 		m_Focus = bounds.GetCenter();
 		const float radius = std::max(0.25f, glm::length(bounds.GetExtents()));
@@ -554,7 +542,6 @@ namespace World
 		m_SourceLogical.clear();
 		m_SourceExists = false;
 		m_SettingsLoaded = false;
-		// 首选:`.wmodel` meta 里记录的源逻辑路径(导入产物自报家门,不靠猜)。
 		if (m_DataValid && !m_Data.Meta.SourcePath.empty())
 		{
 			const AssetFingerprint fingerprint = FingerprintAsset(m_Data.Meta.SourcePath, nullptr);
@@ -564,7 +551,6 @@ namespace World
 				m_SourceExists = true;
 			}
 		}
-		// 兜底:旧产物没有 SourcePath 时按"同目录同名 .gltf/.glb"探测。
 		std::filesystem::path modelPath(m_LogicalPath);
 		for (const char* extension : { ".gltf", ".glb" })
 		{
@@ -584,8 +570,6 @@ namespace World
 		}
 		if (m_SourceExists)
 		{
-			// P4-U11:设置来自**资产本身**(.wmodel 的 meta,用户在这里改过的就是它);
-			// 资产还没写进设置时退回项目默认(project.we.yaml 的 imports:)/ 引擎默认。
 			std::string settingsWarning;
 			m_Settings = Asset::ModelImportSettings::ResolveForImport(
 				(World::Paths::AssetRoot() / m_LogicalPath).string(),
@@ -611,7 +595,7 @@ namespace World
 		{
 			m_SyncDetail = Wui::Tr("panel.model.sync.source_missing",
 				"Source file not found (same name .gltf/.glb in the same folder)");
-			return;   // 没有源 = 无法重导,但也谈不上"Outdated"
+			return;
 		}
 		const AssetFingerprint fingerprint = FingerprintAsset(m_SourceLogical, nullptr);
 		if (fingerprint.FromContent && fingerprint.Value != m_Data.Meta.SourceFingerprint)
@@ -632,7 +616,6 @@ namespace World
 		}
 		if (m_SettingsDirty)
 		{
-			// 面板里改了设置但还没Reimport:顶部提示 + 重导按钮标星(P4-U11 起设置只随重导落地)。
 			m_NeedsReimport = true;
 			m_SyncDetail = Wui::Tr("panel.model.sync.settings_edited", "Import settings edited — reimport to apply");
 			return;
@@ -659,8 +642,6 @@ namespace World
 		const std::filesystem::path source = World::Paths::AssetRoot() / m_SourceLogical;
 		Asset::GltfImportResult imported;
 		std::string error;
-		// P4-U11:用**面板当前的设置**导入(用户在设置区改完直接应用);设置随 .wmodel 存盘,
-		// 不再写 .wimport 旁路文件。
 		if (!Asset::GltfImporter::ImportFileWithSettings(source.string(),
 			World::Paths::AssetRoot().string(), m_Settings, &imported, &error))
 		{
@@ -671,14 +652,12 @@ namespace World
 			m_StatusIsError = true;
 			return false;
 		}
-		// .wmodel 缓存会让旧网格继续被场景引用 —— 重导后清缓存,重新读盘。
 		Mesh::ClearWModelCache();
 		m_SettingsDirty = false;
 		Reload();
 		const std::string text = Wui::Tr("panel.model.reimport.done", "Reimported ") + m_LogicalPath
 			+ "(mesh " + std::to_string(imported.MeshCount)
 			+ " / submesh " + std::to_string(imported.SubmeshCount)
-			// WLD-L10N-S3:节点数走占位符(`{count}`),语言包可以调整语序。
 			+ Wui::TrFormat("panel.model.stats.nodes", " / nodes {count}",
 				{ { "count", std::to_string(imported.NodeCount) } })
 			+ Wui::Tr("panel.model.stats.materials", " / materials ")
@@ -720,9 +699,6 @@ namespace World
 		ReleaseGpuResources();
 		m_GpuDevice = device.get();
 
-		// P4-4b:rendering.msaa>1 时预览通道升级为与场景通道**完全相同**的五附件结构
-		// (颜色 / 实体 id / 深度多采样 + 颜色 / 实体 id resolve 到各自的单采样纹理);
-		// WUI 采样与 WLD_PREVIEW_TEX_CAPTURE 读的仍是单采样 m_PreviewColor,语义不变。
 		const Rhi::SampleCount previewSamples = static_cast<Rhi::SampleCount>(RenderSettings::Msaa());
 		const bool multisampled = previewSamples != Rhi::SampleCount::Count1;
 
@@ -732,8 +708,6 @@ namespace World
 		color.Samples = previewSamples;
 		color.Load = Rhi::LoadOp::Clear;
 		color.Store = Rhi::StoreOp::Store;
-		// P4-vulkan: Clear/DontCare 操作的附件 InitialLayout 必须为 Undefined，
-		// 避免帧间附件转为 ShaderReadOnly 后进入下一帧引发 VUID-vkCmdDraw-None-09600 布局校验错误。
 		color.InitialLayout = Rhi::AttachmentLayout::Undefined;
 		color.FinalLayout = Rhi::AttachmentLayout::ShaderReadOnly;
 		color.Clear.Color = { 0.12f, 0.13f, 0.15f, 1.0f };
@@ -767,12 +741,10 @@ namespace World
 		subpass.DepthStencilAttachment = { 2, Rhi::AttachmentLayout::DepthStencilAttachment };
 		if (multisampled)
 		{
-			// 3 = 单采样颜色 resolve(即 m_PreviewColor,离场隐式转 ShaderReadOnly 供 WUI 采样),
-			// 4 = 单采样实体 id resolve;与场景通道 / Renderer2D / Renderer3D 兼容通道同结构。
 			Rhi::RenderPassAttachment colorResolve;
 			colorResolve.Format = Rhi::Format::R8G8B8A8_UNORM;
 			colorResolve.Samples = Rhi::SampleCount::Count1;
-			colorResolve.Load = Rhi::LoadOp::DontCare;   // resolve 会整体覆盖
+			colorResolve.Load = Rhi::LoadOp::DontCare;
 			colorResolve.Store = Rhi::StoreOp::Store;
 			colorResolve.InitialLayout = Rhi::AttachmentLayout::Undefined;
 			colorResolve.FinalLayout = Rhi::AttachmentLayout::ShaderReadOnly;
@@ -815,7 +787,6 @@ namespace World
 		depthDesc.DebugName = "Model.PreviewDepth";
 		if (multisampled)
 		{
-			// 多采样附件(只做绘制附件,内容由通道末的 resolve 写进上面的单采样纹理)。
 			Rhi::TextureDesc msaaColorDesc = colorDesc;
 			msaaColorDesc.Samples = previewSamples;
 			msaaColorDesc.Usage = Rhi::TextureUsageColorAttachment;
@@ -833,14 +804,12 @@ namespace World
 		}
 		else
 		{
-			// msaa==1:单采样深度就是附件(与旧代码逐字节一致)。
 			m_PreviewDepth = device->CreateTexture(depthDesc);
 		}
 
 		Rhi::FramebufferDesc framebufferDesc;
 		framebufferDesc.RenderPass = m_PreviewPass;
 		framebufferDesc.Extent = { m_PreviewWidth, m_PreviewHeight };
-		// 顺序必须与渲染通道附件表 1:1(Vulkan 要求 framebuffer 附件数/顺序与通道一致)。
 		if (multisampled)
 			framebufferDesc.Attachments = { m_PreviewColorMsaa, m_PreviewEntityMsaa, m_PreviewDepthMsaa,
 				m_PreviewColor, m_PreviewEntityId };
@@ -849,7 +818,6 @@ namespace World
 		framebufferDesc.DebugName = "Model.PreviewFramebuffer";
 		m_PreviewFramebuffer = device->CreateFramebuffer(framebufferDesc);
 
-		// P4-UX16b:每条帧槽位一条(与材质预览同因同修,见头文件说明)。
 		for (uint32_t slot = 0; slot < Renderer::FramesInFlight; ++slot)
 			m_PreviewCommands[slot] = device->CreateCommandBuffer("Model.Preview#" + std::to_string(slot));
 
@@ -862,8 +830,6 @@ namespace World
 		m_PreviewCameraSet = device->CreateDescriptorSet(Renderer::GetGlobalDescriptorSetLayout());
 		if (m_PreviewCameraSet)
 		{
-			// 与材质预览同款:相机(binding 0)+ 灯光(binding 2)+ 阴影贴图(binding 3)
-			// 必须在**同一次 Update**里写完(GL 的 Update 是整体替换语义)。
 			std::vector<Rhi::DescriptorWrite> writes;
 			Rhi::DescriptorWrite camera;
 			camera.Binding = 0;
@@ -895,7 +861,6 @@ namespace World
 		++m_UiTextureGeneration;
 	}
 
-	// D5c-4b:资产里是否有绑定到有效 skin 的 mesh。
 	bool ModelPreviewPanel::HasSkinnedMesh() const
 	{
 		if (!m_DataValid || m_Data.Skins.empty())
@@ -908,14 +873,12 @@ namespace World
 		return false;
 	}
 
-	// D5c-4b:预览只播第 0 条 clip(控件/状态行/滑杆同一来源)。
 	float ModelPreviewPanel::AnimationClipDuration() const
 	{
 		const Asset::WModelAnimation* clip = ActiveClip();
 		return clip ? clip->Duration : 0.0f;
 	}
 
-	// P4-U11:当前预览的动画条;下标越界(资产重导后条数变少)回退第 0 条。
 	const Asset::WModelAnimation* ModelPreviewPanel::ActiveClip() const
 	{
 		if (!m_DataValid || m_Data.Animations.empty())
@@ -925,7 +888,6 @@ namespace World
 		return &m_Data.Animations[index];
 	}
 
-	// P4-U11:取景 = 回到包围盒中心 + 按半径给一个合适的距离(与 Reload 的初始取景同一条公式)。
 	void ModelPreviewPanel::FramePreview()
 	{
 		if (!m_Mesh)
@@ -948,10 +910,7 @@ namespace World
 
 		if (!activeMesh && !(m_DataValid && !m_Data.Nodes.empty()))
 			return 0;
-		// 必须在取命令缓冲**之前**创建资源:命令缓冲是 EnsureGpuResources 建的,
-		// 先判断 !command 会永远早退(实测:模型预览一直显示"Preview unavailable")。
 		EnsureGpuResources();
-		// P4-UX16b:本帧槽位专属的命令缓冲(见头文件:单缓冲会在上一帧还没跑完时重录)。
 		Rhi::Handle<Rhi::CommandBuffer>& command =
 			m_PreviewCommands[Renderer::FrameSlot() % Renderer::FramesInFlight];
 		if (!m_PreviewFramebuffer || !m_PreviewCameraSet || !command)
@@ -986,14 +945,9 @@ namespace World
 		command->SetScissor({ 0, 0, m_PreviewWidth, m_PreviewHeight });
 		command->BindDescriptorSet(m_PreviewCameraSet, 0);
 		Renderer3D::BeginScene(viewProjection, command);
-		// set0(相机 + 灯光 + 阴影贴图)必须登记给 Renderer3D:它在**管线绑定之后**才真正
-		// 执行 vkCmdBindDescriptorSets(见 Renderer3D::BindPipelineForCurrentPass 的说明);
-		// 只在命令缓冲上直绑(set 索引 0)在 Vulkan 下会被丢,表现为"No preview available"。
 		Renderer3D::SetGlobalDescriptorSet(m_PreviewCameraSet);
 		Renderer3D::BindPipelineForCurrentPass();
 
-		// 按节点树逐 submesh 绘制:节点变换 × (该 mesh 的 submesh 范围),材质按 submesh 槽位。
-		// 槽位用面板身份固定的保留区,避免与主场景/其它预览争用对象 UBO(会逐帧闪)。
 		const uint32_t slotBase = activeMesh ? Renderer3D::ReserveSlotBase(
 			static_cast<uint32_t>(Wui::HashId(m_PanelId.c_str()) ^ 0x5F17u),
 			static_cast<uint32_t>(std::max<size_t>(1, activeMesh->GetSubmeshes().size()))) : 0;
@@ -1004,8 +958,6 @@ namespace World
 		const std::vector<MeshRange>& meshes = activeMesh->GetMeshes();
 		const std::vector<MeshSubmesh>& submeshes = activeMesh->GetSubmeshes();
 
-		// D5c-4b:布局 2(蒙皮)的 mesh 一律走蒙皮提交 —— 静态管线按 32B stride 读 64B 顶点会画乱几何。
-		// 调色板按当前 m_AnimTime 算(暂停/未播放时就是当前时间的姿态),按 mesh 下标缓存一份。
 		const bool skinnedLayout = activeMesh->GetVertexLayoutId() == Mesh::kVertexLayoutSkinned;
 		std::vector<std::vector<glm::mat4>> skinPalettes;
 		if (skinnedLayout && m_DataValid)
@@ -1047,7 +999,6 @@ namespace World
 				const std::vector<glm::mat4>& palette = hasPalette
 					? skinPalettes[static_cast<size_t>(meshIndex)] : s_PreviewIdentityPalette;
 
-				// 蒙皮管线本阶段只支持不透明材质:透明 submesh 跳过(引擎只拒绝不 warn,面板一次性 warn)。
 				if (material && material->GetDesc().BlendMode == MaterialBlendMode::Transparent)
 				{
 					if (!m_TransparentSkipWarned)
@@ -1056,7 +1007,7 @@ namespace World
 						const std::string materialPath =
 							(slot >= 0 && static_cast<size_t>(slot) < materialSlots.size())
 								? materialSlots[static_cast<size_t>(slot)] : std::string("(unknown)");
-						WLD_CORE_WARN("[model] preview skips transparent skinned submesh in '{0}' (材质 '{1}'):"
+						WLD_CORE_WARN("[model] preview skips transparent skinned submesh in '{0}' (material '{1}'):"
 							"Skinned mesh pipeline does not support transparent materials", m_LogicalPath, materialPath);
 					}
 					++drawIndex;
@@ -1081,7 +1032,6 @@ namespace World
 
 		if (nodes.empty())
 		{
-			// 没有节点树(理论上 v1 格式总有):退化为整体绘制。
 			if (!activeMesh->HasSubmeshes())
 			{
 				const bool skinned = skinnedLayout && !skinPalettes.empty() && !skinPalettes[0].empty();
@@ -1102,9 +1052,8 @@ namespace World
 				}
 				else if (!m_SkinnedSubmitWarned)
 				{
-					// 布局 2 但没有可用调色板(容器数据不完整):静态管线按 32B stride 读 64B 顶点会画乱,宁可跳过。
 					m_SkinnedSubmitWarned = true;
-					WLD_CORE_WARN("[model] preview skips skinned whole-mesh '{0}':调色板不可用(layout={1})",
+					WLD_CORE_WARN("[model] preview skips skinned whole-mesh '{0}': Palette unavailable (layout={1})",
 						m_LogicalPath, activeMesh->GetVertexLayoutId());
 				}
 			}
@@ -1117,7 +1066,6 @@ namespace World
 		}
 		else
 		{
-			// 世界矩阵:自顶向下(节点按父在前的顺序存储;父矩阵缓存一次)。
 			std::vector<glm::mat4> world(nodes.size(), glm::mat4(1.0f));
 			for (size_t index = 0; index < nodes.size(); ++index)
 			{
@@ -1194,8 +1142,6 @@ namespace World
 
 	void ModelPreviewPanel::CapturePreviewTextureSequence()
 	{
-		// 与材质预览同款的无障碍抓图:WLD_PREVIEW_TEX_CAPTURE=<目录> + WLD_SCREEN_CAPTURE_START/_EVERY/_COUNT
-		// 写出 preview-model_<名字>-<n>.ppm(Vulkan 下唯一能"看到"预览内容的路径)。
 		const char* dir = std::getenv("WLD_PREVIEW_TEX_CAPTURE");
 		if (!dir || !*dir)
 			return;
@@ -1220,7 +1166,6 @@ namespace World
 		const Wui::WuiTheme& theme = host.Theme();
 		Wui::PanelBackground(ctx, rect, theme.PanelBg);
 
-		// 轻量轮询"需要重导"状态 (1s 节流)
 		const double now = std::chrono::duration<double>(
 			std::chrono::steady_clock::now().time_since_epoch()).count();
 		if (m_SettingsLoaded || m_SourceExists)
@@ -1232,7 +1177,6 @@ namespace World
 			}
 		}
 
-		// 动画播放推进 (面板独立时钟, 首帧 0, clamp [0, 0.25])
 		const bool showAnimControls = m_DataValid && (HasSkinnedMesh() || !m_Data.Animations.empty());
 		float animDelta = 0.0f;
 		if (m_AnimClockValid)
@@ -1256,12 +1200,10 @@ namespace World
 		if (width < 140.0f || rect.H < 80.0f)
 			return;
 
-		// ① 顶部资产主工具栏 (36px 高度)
 		const float topBarH = 36.0f;
 		const Wui::WuiRect topBarRect { rect.X, rect.Y, rect.W, topBarH };
 		DrawTopToolbar(ctx, topBarRect, host, theme);
 
-		// ② 主体区域: 宽窗口两列 (左视口/右选项卡), 窄窗口单列
 		const float bodyTop = rect.Y + topBarH + 6.0f;
 		const float bodyBottom = rect.Y + rect.H - 8.0f;
 		const float bodyH = std::max(0.0f, bodyBottom - bodyTop);
@@ -1298,7 +1240,6 @@ namespace World
 			infoH = std::max(60.0f, bodyBottom - infoTop);
 		}
 
-		// 视口区域
 		const Wui::WuiRect previewRect { x, bodyTop, previewW, previewH };
 		UpdatePreviewTargetSize(previewRect);
 		const uint64_t textureId = RenderPreview();
@@ -1341,7 +1282,6 @@ namespace World
 			if (hovered)
 				ctx.SetCursor(m_Orbiting ? Wui::WuiCursor::Hand : Wui::WuiCursor::Arrow);
 
-			// 悬浮工具栏、网格与指示器
 			DrawViewportOverlay(ctx, previewRect, theme);
 		}
 		else
@@ -1352,14 +1292,12 @@ namespace World
 				theme.TextMuted, theme.FontSizeSmall);
 		}
 
-		// 视口下方: 动画时间轴控制器 (有蒙皮动画时展示)
 		if (showAnimControls)
 		{
 			const float animY = bodyTop + previewH + 6.0f;
 			DrawTransportBar(ctx, x, animY, previewW, theme);
 		}
 
-		// ③ 选项卡信息区 (Overview / Materials / Skeleton / Settings / Clips)
 		if (infoH >= 40.0f && infoW >= 120.0f)
 		{
 			const Wui::WuiRect infoRect { infoX, infoTop, infoW, infoH };
@@ -1375,7 +1313,6 @@ namespace World
 		float x = bar.X + pad;
 		const float y = bar.Y + (bar.H - 24.0f) * 0.5f;
 
-		// ① 资产类型徽标
 		const std::string ext = LowerExtension(std::filesystem::path(m_LogicalPath));
 		const char* badgeText = (ext == ".wskeleton") ? "SKEL" : ((ext == ".wclip") ? "CLIP" : "MODEL");
 		const float badgeW = (ext == ".wclip") ? 38.0f : ((ext == ".wskeleton") ? 42.0f : 46.0f);
@@ -1383,7 +1320,6 @@ namespace World
 			theme, theme.FontSizeCaption, true, 4.0f);
 		x += badgeW + 8.0f;
 
-		// ② 来源状态徽标 (In Sync / Reimport Needed / No Source)
 		std::string syncBadgeText;
 		Wui::WuiColor syncBadgeFill;
 		Wui::WuiColor syncBadgeTextCol;
@@ -1410,7 +1346,6 @@ namespace World
 			theme, theme.FontSizeCaption, true, 4.0f);
 		x += syncBadgeW + 10.0f;
 
-		// Preview Mesh 下拉选取 (仅 Skeleton 与 Clip 显示)
 		if (ext == ".wclip" || ext == ".wskeleton")
 		{
 			const std::vector<std::string>& modelAssets = Editor::AssetCatalog::PathsFor(EditorAssetKind::Model);
@@ -1444,7 +1379,6 @@ namespace World
 			x += 32.0f;
 		}
 
-		// 右侧动作按钮组 (自适应紧凑模式)
 		const float btnH = 24.0f;
 		const float gap = 6.0f;
 		const bool compact = bar.W < 780.0f;
@@ -1454,7 +1388,6 @@ namespace World
 		const float resetW = compact ? 56.0f : 74.0f;
 		const float actionsTotalW = instanceW + reimportW + frameW + resetW + gap * 3.0f;
 
-		// 中间资产路径显示
 		const float pathBudget = std::max(60.0f, bar.W - (x - bar.X) - actionsTotalW - 16.0f);
 		const std::string pathText = ShortenPath(m_LogicalPath);
 		Wui::LabelWithTerm(ctx, { x, y + 4.0f }, pathText, std::string(), theme.Text, theme.FontSizeBody,
@@ -1465,7 +1398,6 @@ namespace World
 			fullPathTip += "\n" + Wui::Tr("panel.model.source_line", "Source: ") + m_SourceLogical;
 		Wui::Tooltip(ctx, { x, y, pathBudget, 24.0f }, fullPathTip);
 
-		// 右对齐按钮组
 		float ax = bar.X + bar.W - pad - actionsTotalW;
 
 		// Place in Scene
@@ -1480,7 +1412,6 @@ namespace World
 		}
 		ax += instanceW + gap;
 
-		// Reimport (带脏标提示)
 		const bool dirty = m_NeedsReimport || m_SettingsDirty;
 		const std::string reimportLabel = dirty
 			? Wui::Tr("panel.model.reimport_dirty", "Reimport *")
@@ -1515,7 +1446,6 @@ namespace World
 		Wui::Tooltip(ctx, { ax, y, resetW, btnH }, Wui::Tr("panel.model.reset_view_tooltip",
 			"Reset view orbit angles and distance to default."));
 
-		// 注册 status a11y 节点保持无障碍测试向后兼容
 		std::string statusText;
 		if (m_NeedsReimport)
 			statusText = "Reimport needed: " + (m_SyncDetail.empty() ? "asset is stale" : m_SyncDetail);
@@ -1780,7 +1710,6 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 		const Wui::WuiColor wireCol { 0.20f, 0.95f, 0.35f, 0.90f };
 		const Wui::WuiColor pointCol { 0.90f, 1.0f, 0.40f, 1.0f };
 
-		// 非 RestPose 动画播放状态下动态获取骨骼调色板，驱动凸包线段随身体动画运动
 		const bool isSkinned = m_Mesh && (m_Mesh->GetVertexLayoutId() == Mesh::kVertexLayoutSkinned);
 		std::vector<glm::mat4> currentJointPalette;
 		if (isSkinned && !m_PreviewRestPose && m_DataValid && !m_Data.Skins.empty())
@@ -1857,7 +1786,6 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 		std::vector<ScreenJoint> sc;
 		bool clickingOverlayUi = false;
 
-		// 3D 骨骼层级线框与关节点可视化 (m_ShowBones)
 		if (m_ShowBones && m_DataValid && !m_Data.Nodes.empty())
 		{
 			sc.resize(m_Data.Nodes.size());
@@ -1935,7 +1863,6 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			for (size_t i = 0; i < nodeCount; ++i)
 				resolve(i);
 
-			// 绘制骨骼连线与关节点
 			for (size_t i = 0; i < nodeCount; ++i)
 			{
 				const glm::vec3 pos = glm::vec3(nodeWorld[i][3]);
@@ -1984,7 +1911,6 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			}
 		}
 
-		// 可折叠视口悬浮工具栏 ("把功能折叠起来")
 		const float btnH = 22.0f;
 		const float gap = 4.0f;
 
@@ -2019,7 +1945,6 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			float bx = pill.X + gap;
 			const float by = pill.Y + 3.0f;
 
-			// Display Modes 下拉菜单
 			const Wui::WuiRect dispRect { bx, by, dispBtnW, btnH };
 			if (m_DisplayModesOpen)
 				Wui::PanelBackground(ctx, dispRect, Alpha(theme.Accent, 0.28f), 3.0f);
@@ -2032,7 +1957,6 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			Wui::Tooltip(ctx, dispRect, "Toggle viewport visual elements and display modes");
 			bx += dispBtnW + gap;
 
-			// Camera 视角下拉菜单
 			const Wui::WuiRect camRect { bx, by, camBtnW, btnH };
 			if (m_CameraMenuOpen)
 				Wui::PanelBackground(ctx, camRect, Alpha(theme.Accent, 0.28f), 3.0f);
@@ -2045,7 +1969,6 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			Wui::Tooltip(ctx, camRect, "Select camera perspective or view angles");
 			bx += camBtnW + gap;
 
-			// LOD 实时渲染档位快捷切换
 			std::string lodPillText = "Base (LOD 0)";
 			if (m_PreviewLODIndex >= 1 && m_PreviewLODIndex <= 8)
 				lodPillText = "LOD " + std::to_string(m_PreviewLODIndex);
@@ -2065,14 +1988,12 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			Wui::Tooltip(ctx, lodPillRect, "切换视口当前渲染的 LOD 档位 (Base -> LOD 1 -> ...)");
 			bx += lodBtnW + gap;
 
-			// Frame 按钮
 			const Wui::WuiRect frameRect { bx, by, frameBtnW, btnH };
 			if (Wui::Button(ctx, Wui::HashId("model.overlay.frame"), frameRect, "Frame", theme))
 				FramePreview();
 			Wui::Tooltip(ctx, frameRect, Wui::Tr("panel.model.overlay.frame", "Frame camera to model bounds (F)."));
 			bx += frameBtnW + gap;
 
-			// 折叠按钮 [<]
 			const Wui::WuiRect colRect { bx, by, colBtnW, btnH };
 			if (Wui::Button(ctx, Wui::HashId("model.overlay.collapse"), colRect, "<", theme))
 			{
@@ -2082,7 +2003,6 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			}
 			Wui::Tooltip(ctx, colRect, "Collapse viewport controls toolbar");
 
-			// Display Modes 弹窗
 			if (m_DisplayModesOpen)
 			{
 				const float popW = 160.0f;
@@ -2111,7 +2031,6 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 					m_DisplayModesOpen = false;
 			}
 
-			// Camera 菜单弹窗
 			if (m_CameraMenuOpen)
 			{
 				const float popW = 140.0f;
@@ -2155,7 +2074,6 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			}
 		}
 
-		// 视口左下角统计信息徽标 (分辨率 + 顶点数)
 		std::string statsPill = std::to_string(m_PreviewWidth) + "x" + std::to_string(m_PreviewHeight);
 		if (m_Mesh)
 			statsPill += "  " + FormatNumber(m_Mesh->GetVertexCount()) + " v";
@@ -2165,7 +2083,6 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 		Wui::PanelBackground(ctx, infoBadge, Alpha(theme.PanelBg, 0.75f), 3.0f);
 		Wui::Label(ctx, { infoBadge.X + 6.0f, infoBadge.Y + 3.0f }, statsPill, theme.TextDisabled, theme.FontSizeCaption);
 
-		// 视口右下角实时 LOD 统计信息徽标 (档位 + 三角面数 + 顶点数)
 		Ref<Mesh> activeMeshForStats = m_Mesh;
 		std::string activeLODName = "Base (LOD 0)";
 		if (m_PreviewLODIndex >= 1 && m_PreviewLODIndex <= 8 && m_LODMeshes[m_PreviewLODIndex])
@@ -2197,7 +2114,6 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			Wui::Label(ctx, { lodBadgeRect.X + 7.0f, lodBadgeRect.Y + 3.0f }, lodBadgeText, badgeBorder, theme.FontSizeCaption);
 		}
 
-		// 视口右下角坐标系指示器
 		if (m_ShowGizmo)
 		{
 			glm::vec3 axisRight { 1.0f, 0.0f, 0.0f };
@@ -2211,7 +2127,6 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			if (ctx.IsHovered(axisRect)) clickingOverlayUi = true;
 		}
 
-		// 3D 视口关节点击选中 (Viewport Click to Select)
 		if (m_ShowBones && m_DataValid && !sc.empty() && ctx.Input().MouseClicked[0]
 			&& ctx.IsHovered(previewRect) && !clickingOverlayUi)
 		{
@@ -2260,7 +2175,6 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 		const float trackPad = 8.0f;
 		const Wui::WuiRect trackRect { x + trackPad, curY, width - trackPad * 2.0f, trackH };
 
-		// 擦洗交互
 		const bool trackHovered = ctx.IsHovered(trackRect);
 		if (trackHovered && ctx.Input().MouseClicked[0])
 			m_Scrubbing = true;
@@ -2276,14 +2190,12 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 		if (trackHovered || m_Scrubbing)
 			ctx.SetCursor(Wui::WuiCursor::Hand);
 
-		// 轨道背景与填充
 		Wui::PanelBackground(ctx, trackRect, theme.TrackBg, 3.0f);
 		const float progressFrac = duration > 0.0f ? std::clamp(m_AnimTime / duration, 0.0f, 1.0f) : 0.0f;
 		const float fillW = trackRect.W * progressFrac;
 		if (fillW > 0.0f)
 			Wui::PanelBackground(ctx, { trackRect.X, trackRect.Y, fillW, trackH }, Alpha(theme.Accent, 0.35f), 3.0f);
 
-		// 刻度线 (0%, 25%, 50%, 75%, 100%)
 		for (int i = 0; i <= 4; ++i)
 		{
 			const float tx = trackRect.X + trackRect.W * (static_cast<float>(i) * 0.25f);
@@ -2291,12 +2203,10 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 				Alpha(theme.BorderStrong, 0.5f), 1.0f);
 		}
 
-		// 播放头指针
 		const float headX = trackRect.X + fillW;
 		Wui::LineSegment(ctx, { headX, trackRect.Y - 1.0f }, { headX, trackRect.Y + trackH + 1.0f }, theme.Accent, 2.0f);
 		Wui::PanelBackground(ctx, { headX - 3.0f, trackRect.Y - 2.0f, 6.0f, 5.0f }, theme.TextBright, 1.0f);
 
-		// 注册 a11y slider 契约
 		{
 			Wui::WuiAccessNode timeNode;
 			timeNode.Id = Wui::HashId("model.anim.time");
@@ -2314,18 +2224,15 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 
 		curY += trackH + 8.0f;
 
-		// 下方走带控制组: 首帧 / 上一帧 / 播放暂停 / 下一帧 / 尾帧 / 循环 / 时间双显 / 速度 / 片段下拉
 		float bx = x + trackPad;
 		const float btnH = 22.0f;
 		const float miniW = 28.0f;
 
-		// |< 首帧
 		if (Wui::Button(ctx, Wui::HashId("model.anim.first"), { bx, curY, miniW, btnH }, "|<", theme))
 			m_AnimTime = 0.0f;
 		Wui::Tooltip(ctx, { bx, curY, miniW, btnH }, "First Frame (t = 0)");
 		bx += miniW + 4.0f;
 
-		// < 上一帧
 		if (Wui::Button(ctx, Wui::HashId("model.anim.prev"), { bx, curY, miniW, btnH }, "<", theme))
 			m_AnimTime = std::max(0.0f, m_AnimTime - 1.0f / 30.0f);
 		Wui::Tooltip(ctx, { bx, curY, miniW, btnH }, "Previous Frame (step 1/30s)");
@@ -2342,26 +2249,22 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			m_AnimPlaying = !m_AnimPlaying;
 		bx += playW + 4.0f;
 
-		// > 下一帧
 		if (Wui::Button(ctx, Wui::HashId("model.anim.next"), { bx, curY, miniW, btnH }, ">", theme))
 			m_AnimTime = std::min(duration, m_AnimTime + 1.0f / 30.0f);
 		Wui::Tooltip(ctx, { bx, curY, miniW, btnH }, "Next Frame (step 1/30s)");
 		bx += miniW + 4.0f;
 
-		// >| 尾帧
 		if (Wui::Button(ctx, Wui::HashId("model.anim.last"), { bx, curY, miniW, btnH }, ">|", theme))
 			m_AnimTime = duration;
 		Wui::Tooltip(ctx, { bx, curY, miniW, btnH }, "Last Frame");
 		bx += miniW + 6.0f;
 
-		// Loop 循环
 		bool loop = m_AnimLoop;
 		if (Wui::Checkbox(ctx, Wui::HashId("model.anim.loop"), { bx, curY + 2.0f, 52.0f, 18.0f },
 			Wui::Tr("panel.model.anim.loop", "Loop"), loop, theme))
 			m_AnimLoop = loop;
 		bx += 56.0f + 8.0f;
 
-		// 时间 / 帧数双模态显示
 		const int curFrame = static_cast<int>(std::round(m_AnimTime * 30.0f));
 		const int totalFrames = static_cast<int>(std::round(duration * 30.0f));
 		char timeStr[128];
@@ -2382,7 +2285,6 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			m_TimelineShowFrames = !m_TimelineShowFrames;
 		bx += timeTextW + 16.0f;
 
-		// 打关键帧按钮组: [Key Bone (K)] [Key All (Shift+K)]
 		const float keySelW = 90.0f;
 		const float keyAllW = 105.0f;
 		const bool canKeySel = m_SelectedNode >= 0 && static_cast<size_t>(m_SelectedNode) < m_Data.Nodes.size();
@@ -2406,7 +2308,6 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 		Wui::Tooltip(ctx, keyAllRect, Wui::Tr("panel.model.anim.key_all_tip", "Record keyframe for all skeleton nodes at current time (Shift+K)"));
 		bx += keyAllW + 12.0f;
 
-		// 播放速度调节 (右侧)
 		const float speedW = 72.0f;
 		const float speedX = x + width - trackPad - speedW;
 		if (speedX > bx)
@@ -2459,7 +2360,6 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 
 		m_TabContentHeight[m_ActiveTab] = actualH;
 
-		// 显式绘制滚动条
 		if (actualH > contentH + 1.0f)
 		{
 			const float barW = 6.0f;
@@ -2567,7 +2467,6 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			return 24.0f;
 		}
 
-		// 异步进行中反馈横幅
 		if (m_AsyncGenRunning)
 		{
 			const Wui::WuiRect bannerRect { x, y, width, 26.0f };
@@ -2607,7 +2506,6 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			y += 32.0f;
 		}
 
-		// 1. 基准模型几何状态 (Geometry Statistics)
 		Wui::SectionHeader(ctx, { x, y, width, 18.0f },
 			Wui::Tr("panel.model.lod.metrics", "Base Model Geometry Statistics"), theme.Accent, theme);
 		y += 24.0f;
@@ -2640,7 +2538,6 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 
 		y += cardH + 14.0f;
 
-		// 2. 视口 3D 预览档位切换 (Preview LOD Mode)
 		Wui::SectionHeader(ctx, { x, y, width, 18.0f },
 			Wui::Tr("panel.model.lod.preview_section", "Interactive 3D Viewport Preview Level"), theme.Accent, theme);
 		y += 24.0f;
@@ -2697,7 +2594,6 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 		const int totalRows = (totalPreviewCount + cols - 1) / cols;
 		y += (lodBtnH + 6.0f) * totalRows + 10.0f;
 
-		// 3. 档位数量控制条与快捷预设模板 (Level Count & Presets)
 		Wui::SectionHeader(ctx, { x, y, width, 18.0f },
 			"LOD 档位层级与预设配置 (LOD Level Count & Presets)", theme.Accent, theme);
 		y += 24.0f;
@@ -2708,12 +2604,10 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 		Wui::Label(ctx, { x, y + 2.0f }, countLabel, theme.Text, theme.FontSizeSmall);
 		y += 22.0f;
 
-		// 第一行: 增减档位按钮
 		const float rowBtnH = 24.0f;
 		const float gapSmall = 6.0f;
 		const float countBtnW = std::max(100.0f, (width - gapSmall) * 0.5f);
 
-		// [+ 添加档位]
 		const Wui::WuiRect addRect { x, y, countBtnW, rowBtnH };
 		const bool canAdd = (m_LODConfigs.size() < 8);
 		auto addTheme = theme;
@@ -2731,7 +2625,6 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 		}
 		Wui::Tooltip(ctx, addRect, canAdd ? "在末尾追加一级减面档位（上限 8 档）" : "已达到最大 8 档上限");
 
-		// [-] 移除末尾档位
 		const Wui::WuiRect removeRect { x + countBtnW + gapSmall, y, countBtnW, rowBtnH };
 		const bool canRemove = (m_LODConfigs.size() > 1);
 		auto remTheme = theme;
@@ -2752,7 +2645,6 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 
 		y += rowBtnH + 8.0f;
 
-		// 第二行: 常用预设模板按钮组
 		Wui::Label(ctx, { x, y + 2.0f }, "常用预设模板 (Presets):", theme.TextMuted, theme.FontSizeCaption);
 		y += 18.0f;
 
@@ -2816,7 +2708,6 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 
 		y += rowBtnH + 16.0f;
 
-		// 4. 逐档渲染参数微调卡片 (Per-Level Settings & Ladders)
 		Wui::SectionHeader(ctx, { x, y, width, 18.0f },
 			Wui::Tr("panel.model.lod.config_section", "LOD Generation Settings & Distance Ladders"), theme.Accent, theme);
 		y += 24.0f;
@@ -2834,7 +2725,6 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			Wui::PanelBackground(ctx, cRect, theme.CardBg, 4.0f);
 			Wui::HighlightOutline(ctx, cRect, Alpha(theme.Border, 0.75f), 4.0f, 1.0f);
 
-			// 卡片头部: 左侧标题，右侧面数统计
 			std::string cardTitle = "LOD " + std::to_string(lvl);
 			Wui::Label(ctx, { cRect.X + 8.0f, cRect.Y + 6.0f }, cardTitle, theme.Accent, theme.FontSizeBody);
 
@@ -2855,7 +2745,6 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 				Wui::Label(ctx, { cRect.X + cRect.W - statW - 10.0f, cRect.Y + 7.0f }, notGen, theme.TextDisabled, theme.FontSizeSmall);
 			}
 
-			// 滑块: 保留比例
 			const float innerY1 = cRect.Y + 24.0f;
 			Wui::Label(ctx, { cRect.X + 10.0f, innerY1 + 2.0f }, "保留比例 (Ratio):", theme.Text, theme.FontSizeSmall);
 			Wui::SliderFloat(ctx, Wui::HashId(("model.lod.ratio." + std::to_string(lvl)).c_str()),
@@ -2864,7 +2753,6 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			std::snprintf(ratioStr, sizeof(ratioStr), "%.0f%%", item.Ratio * 100.0f);
 			Wui::Label(ctx, { cRect.X + paramLabelW + paramFieldW + 8.0f, innerY1 + 2.0f }, ratioStr, theme.Accent, theme.FontSizeSmall);
 
-			// 视距微调
 			const float innerY2 = cRect.Y + 44.0f;
 			Wui::Label(ctx, { cRect.X + 10.0f, innerY2 + 2.0f }, "推荐视距 (m):", theme.Text, theme.FontSizeSmall);
 			Wui::DragFloat(ctx, Wui::HashId(("model.lod.dist." + std::to_string(lvl)).c_str()),
@@ -2873,7 +2761,6 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			y += cardHeight + 8.0f;
 		}
 
-		// 边界保护开关 (Preserve Borders)
 		if (Wui::Checkbox(ctx, Wui::HashId("model.lod.preserve_borders"),
 			{ x, y, width, 22.0f }, "保护几何外轮廓边界与接缝 (Preserve Borders)", m_LODPreserveBorders, theme))
 		{
@@ -2881,7 +2768,6 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 		Wui::Tooltip(ctx, { x, y, width, 22.0f }, "对仅被单一三角形引用的开边界施加高代价惩罚，防止网格孔洞变形或边界穿透");
 		y += 30.0f;
 
-		// 5. 一键自动生成与存盘操作 (Action Buttons)
 		Wui::SectionHeader(ctx, { x, y, width, 18.0f },
 			Wui::Tr("panel.model.lod.actions", "Actions & Asset Generation"), theme.Accent, theme);
 		y += 24.0f;
@@ -2889,7 +2775,6 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 		const float actionBtnW = std::max(140.0f, (width - 8.0f) * 0.5f);
 		const float actionBtnH = 28.0f;
 
-		// [Auto-Generate LODs / 自动生成多级 LOD]
 		const Wui::WuiRect genBtnRect { x, y, actionBtnW, actionBtnH };
 		auto genTheme = theme;
 		genTheme.ButtonBg = theme.ActiveBg;
@@ -2959,7 +2844,6 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 		}
 		Wui::Tooltip(ctx, genBtnRect, "在后台工作线程基于 QEM 算法执行 1~8 档减面，UI 保持 60+ FPS 流畅");
 
-		// [Save LOD Files / 保存 LOD 资产]
 		const Wui::WuiRect saveBtnRect { x + actionBtnW + 8.0f, y, actionBtnW, actionBtnH };
 		std::string saveBtnText = "[Save LOD Files] 保存 " + std::to_string(m_LODConfigs.size()) + " 档 LOD 资产";
 		auto saveTheme = theme;
@@ -3011,7 +2895,6 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 		Wui::Tooltip(ctx, saveBtnRect, "在模型同目录下异步写出全部 <ModelStem>_LOD1.wmodel 到 <ModelStem>_LODN.wmodel 资产文件");
 		y += actionBtnH + 16.0f;
 
-		// 6. 详细层级指标清单
 		if (!m_GeneratedLODs.empty())
 		{
 			Wui::SectionHeader(ctx, { x, y, width, 18.0f }, "Generated LOD Details", theme.Accent, theme);
@@ -3048,7 +2931,6 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			return 24.0f;
 		}
 
-		// 反馈横幅 (Status / Error Banner)
 		if (!m_CollisionStatusMessage.empty())
 		{
 			const Wui::WuiRect bannerRect { x, y, width, 26.0f };
@@ -3064,7 +2946,6 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			y += 32.0f;
 		}
 
-		// 1. 物理碰撞指标统计卡片 (4-Card Metric Dashboard)
 		Wui::SectionHeader(ctx, { x, y, width, 18.0f },
 			"碰撞指标统计 (Collision Statistics)", theme.Accent, theme);
 		y += 24.0f;
@@ -3097,7 +2978,6 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 
 		y += cardH + 16.0f;
 
-		// 2. 碰撞类型 (Collision Type) - 紧凑规范分段单选控件，对齐 4px 栅格
 		Wui::SectionHeader(ctx, { x, y, width, 18.0f },
 			"碰撞类型 (Collision Type)", theme.Accent, theme);
 		y += 24.0f;
@@ -3128,7 +3008,6 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 		drawTypeSegment(2, "Bounding Box 包围盒", "Bounding Box: 生成轴对齐包围盒 (AABB) 简易凸包", x + (segBtnW + segGap) * 2.0f);
 		y += 32.0f;
 
-		// 3. 物理碰撞通道与预设 (Collision Channels & Presets - 100% 动态对齐项目设置)
 		Wui::SectionHeader(ctx, { x, y, width, 18.0f },
 			"碰撞通道与预设 (Channels & Presets - 项目设置动态对齐)", theme.Accent, theme);
 		y += 24.0f;
@@ -3138,7 +3017,6 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			? World::Asset::CollisionChannelConfig::Default().Profiles
 			: channelConfig.Profiles;
 
-		// 收集项目设置中所有激活的 Object Channels (0..47)
 		std::vector<std::string> objectChannelLabels;
 		std::vector<uint8_t> objectChannelIndices;
 		for (uint8_t ch = 0; ch < World::Asset::CollisionChannelConfig::kTraceChannelStart; ++ch)
@@ -3166,7 +3044,6 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			}
 		}
 
-		// 3a. 物体通道选择器 (Object Channel)
 		const float labelW = 96.0f;
 		const float fieldW = width - labelW;
 		Wui::Label(ctx, { x, y + 3.0f }, "Object Channel:", theme.Text, theme.FontSizeSmall);
@@ -3199,7 +3076,6 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			"选择模型资产所属的物理碰撞通道类别 (对应 Project Settings ▶ Collision 的 Object Channels)");
 		y += 28.0f;
 
-		// 3b. 碰撞预设选择器 (Collision Profile)
 		std::vector<std::string> profileNames;
 		profileNames.reserve(registeredProfiles.size() + 1);
 		for (const auto& p : registeredProfiles)
@@ -3234,7 +3110,6 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			"选择模型资产的物理通道响应预设 (与 Project Settings 注册的 Profiles 动态保持一致)");
 		y += 28.0f;
 
-		// 3c. 契约一致性展示: 物体通道与项目设置 64 碰撞矩阵交互规则卡片
 		const World::Asset::CollisionProfile* selectedProf = World::PhysicsSettings::FindProfile(m_SelectedCollisionProfile);
 
 		const float descCardH = 68.0f;
@@ -3250,7 +3125,6 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			m_SelectedCollisionProfile.c_str());
 		Wui::Label(ctx, { descRect.X + 8.0f, descRect.Y + 6.0f }, line1Buf, theme.Accent, theme.FontSizeSmall);
 
-		// 矩阵交互规则摘要 (对标图四)
 		std::string matrixPreview = "项目设置矩阵交互: ";
 		int shownTags = 0;
 		for (size_t c = 0; c < objectChannelIndices.size() && shownTags < 6; ++c)
@@ -3289,7 +3163,6 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 		Wui::Label(ctx, { descRect.X + 8.0f, descRect.Y + 46.0f }, ruleSummary, theme.TextMuted, theme.FontSizeCaption);
 		y += descCardH + 10.0f;
 
-		// 3.5 骨骼蒙皮姿态控制 (若资产包含骨骼动画，支持 T-Pose 与动画姿态动态跟随切换)
 		if (m_DataValid && !m_Data.Skins.empty())
 		{
 			Wui::SectionHeader(ctx, { x, y, width, 18.0f },
@@ -3314,12 +3187,10 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			y += skinCardH + 10.0f;
 		}
 
-		// 4. 分解参数调节 (Decomposition Settings) - 双列排版 + 4 极简预设胶囊按钮
 		Wui::SectionHeader(ctx, { x, y, width, 18.0f },
 			"分解参数调节 (Decomposition Settings)", theme.Accent, theme);
 		y += 24.0f;
 
-		// 极简预设胶囊按钮 (Low 1 凸包, Medium 4 凸包, High 8 凸包, Ultra 16 凸包)
 		const float capsGap = 4.0f;
 		const float capsW = (width - capsGap * 3.0f) * 0.25f;
 		auto drawCapsulePreset = [&](const char* tag, uint32_t hulls, float concav, uint32_t verts, float bx, const char* tip)
@@ -3350,7 +3221,6 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 		drawCapsulePreset("Ultra (16)", 16, 0.01f, 64, x + (capsW + capsGap) * 3.0f, "Ultra: 16 个复合凸包 (0.01m)，适合复杂凹形载具与机械");
 		y += 30.0f;
 
-		// 标准双列数值表单
 		const float paramLabelW = 160.0f;
 		const float paramFieldW = std::max(100.0f, width - paramLabelW);
 
@@ -3364,7 +3234,6 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 		Wui::Tooltip(ctx, { x + paramLabelW, y, paramFieldW, 22.0f }, "复合凸包数量上限。1 为标准单极值凸包 (QuickHull)；≥2 时启用凹面自动切分");
 		y += 26.0f;
 
-		// Concavity Threshold (带单位 m)
 		Wui::Label(ctx, { x, y + 2.0f }, "Concavity Threshold (m):", theme.Text, theme.FontSizeSmall);
 		Wui::WuiNumberStyle concavStyle;
 		concavStyle.Unit = " m";
@@ -3389,7 +3258,6 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 		Wui::Tooltip(ctx, { x + paramLabelW, y, paramFieldW, 22.0f }, "每个子凸包最大允许顶点数 (8 ~ 128，推荐 32)。防止物理 Jolt 碰撞矩阵顶点爆炸");
 		y += 32.0f;
 
-		// 5. 视口线框显示 (Viewport Display) - 独立小巧控制项 + 绿色圆点标示
 		Wui::SectionHeader(ctx, { x, y, width, 18.0f },
 			"视口显示 (Viewport Display)", theme.Accent, theme);
 		y += 24.0f;
@@ -3407,12 +3275,10 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 		Wui::Tooltip(ctx, chkRect, "勾选后将在 3D 视口中以高亮亮绿色实时线框绘制已生成的凸包");
 		y += 32.0f;
 
-		// 6. 操作动作条 (Actions)
 		Wui::SectionHeader(ctx, { x, y, width, 18.0f },
 			"操作动作条 (Actions)", theme.Accent, theme);
 		y += 24.0f;
 
-		// 「Generate Convex Hulls」 (主按钮，Accent 色，点击即生成)
 		const Wui::WuiRect genBtnRect { x, y, width, 28.0f };
 		auto genTheme = theme;
 		genTheme.ButtonBg = Alpha(theme.Accent, 0.32f);
@@ -3430,7 +3296,6 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 				const bool isSkinned = !m_Data.Skins.empty();
 				if (!m_Data.Nodes.empty() && !isSkinned)
 				{
-					// 静态网格节点树层级装配：自顶向下计算各节点在模型根空间下的全局变换矩阵
 					std::vector<glm::mat4> nodeWorld(m_Data.Nodes.size(), glm::mat4(1.0f));
 					for (size_t i = 0; i < m_Data.Nodes.size(); ++i)
 					{
@@ -3571,7 +3436,6 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 		const float saveBtnW = (width - actGap) * 0.70f;
 		const float resetBtnW = width - actGap - saveBtnW;
 
-		// 「Save to .wmodel」 (存盘按钮，Success 绿色，保存到资产)
 		const Wui::WuiRect saveBtnRect { x, y, saveBtnW, 28.0f };
 		auto saveTheme = theme;
 		saveTheme.ButtonBg = Wui::WuiColor{ 0.10f, 0.35f, 0.18f, 0.95f };
@@ -3609,7 +3473,6 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 		}
 		Wui::Tooltip(ctx, saveBtnRect, "将当前凸包几何数据与物理预设持久化写入 .wmodel。关卡实体将 0 开销直通！");
 
-		// 「Reset」 (辅助灰度按钮)
 		const Wui::WuiRect resetBtnRect { x + saveBtnW + actGap, y, resetBtnW, 28.0f };
 		auto resetTheme = theme;
 		resetTheme.ButtonBg = theme.CardBg;
@@ -3650,7 +3513,6 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			return 24.0f;
 		}
 
-		// 4 宫格几何指标卡片 (Nodes, Submeshes, Vertices, Indices/Tris)
 		Wui::SectionHeader(ctx, { x, y, width, 18.0f },
 			Wui::Tr("panel.model.overview.metrics", "Geometry Statistics"), theme.Accent, theme);
 		y += 24.0f;
@@ -3674,7 +3536,6 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 		drawStatCard(x + (colW + colGap) * 3.0f, "Triangles", FormatNumber(m_Mesh->GetIndexCount() / 3));
 		y += cardH + 14.0f;
 
-		// AABB 包围盒卡片
 		Wui::SectionHeader(ctx, { x, y, width, 18.0f },
 			Wui::Tr("panel.model.overview.bounds", "Bounding Box & Dimensions"), theme.Accent, theme);
 		y += 24.0f;
@@ -3703,7 +3564,6 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 
 		y += bboxCard.H + 14.0f;
 
-		// 源文件详情与骨骼管线卡片
 		Wui::SectionHeader(ctx, { x, y, width, 18.0f },
 			Wui::Tr("panel.model.overview.source", "Source & Rig Details"), theme.Accent, theme);
 		y += 24.0f;
@@ -4347,7 +4207,6 @@ void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, float x, float& 
 			return 200.0f;
 		}
 
-		// 搜索过滤栏与输入焦点独占
 		const float searchH = 22.0f;
 		const float clearW = 22.0f;
 		const Wui::WuiRect searchRect { x, y, width - clearW - 4.0f, searchH };
@@ -4364,7 +4223,6 @@ void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, float x, float& 
 
 		y += searchH + 10.0f;
 
-		// 统计标头
 		std::vector<MeshNode> tempNodes;
 		const std::vector<MeshNode>& nodes = (m_Mesh && !m_Mesh->GetNodes().empty())
 			? m_Mesh->GetNodes()
@@ -4397,7 +4255,6 @@ void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, float x, float& 
 		Wui::SectionHeader(ctx, { x, y, width, 18.0f }, headerText, theme.Accent, theme);
 		y += 24.0f;
 
-		// 构建父子拓扑映射
 		std::vector<std::vector<size_t>> children(nodes.size());
 		std::vector<size_t> roots;
 		for (size_t i = 0; i < nodes.size(); ++i)
@@ -4456,11 +4313,9 @@ void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, float x, float& 
 				m_SelectedNodeScale = node.Scale;
 			}
 
-			// 缩进树形线条与指示
 			const float indent = static_cast<float>(depth) * 14.0f;
 			float nodeX = x + indent;
 
-			// 折叠/展开切换按钮 [v] / [>]
 			if (hasChildren)
 			{
 				const Wui::WuiRect foldRect { nodeX, y + 2.0f, 16.0f, 18.0f };
@@ -4476,7 +4331,6 @@ void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, float x, float& 
 			}
 			nodeX += 18.0f;
 
-			// 节点类型指示 (Joint vs Mesh vs Group)
 			bool isJoint = false;
 			if (m_DataValid && !m_Data.Skins.empty())
 			{
@@ -4490,11 +4344,9 @@ void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, float x, float& 
 			Wui::WuiColor tagCol = isJoint ? theme.Accent : (node.MeshIndex >= 0 ? theme.Success : theme.TextDisabled);
 			Wui::Label(ctx, { nodeX, y + 4.0f }, tag, tagCol, theme.FontSizeCaption);
 
-			// 节点名称
 			const std::string nameText = node.Name.empty() ? ("node_" + std::to_string(index)) : node.Name;
 			Wui::Label(ctx, { nodeX + 22.0f, y + 3.0f }, nameText, isSelected ? theme.TextBright : theme.Text, theme.FontSizeSmall);
 
-			// 悬停提示节点变换信息
 			if (ctx.IsHovered(rowRect))
 			{
 				char transformTip[256];
@@ -4508,7 +4360,6 @@ void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, float x, float& 
 
 			y += rowH;
 
-			// 递归子节点展开
 			if (hasChildren && (!isCollapsed || !filterLower.empty()))
 			{
 				for (size_t childIdx : children[index])
@@ -4525,7 +4376,6 @@ void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, float x, float& 
 				drawNodeBranch(i, 0);
 		}
 
-		// 选中节点属性检视器 (稳定停靠在骨骼树下方，不引起上方树形抖动)
 		if (m_SelectedNode >= 0 && static_cast<size_t>(m_SelectedNode) < m_Data.Nodes.size())
 		{
 			y += 12.0f;
@@ -4554,7 +4404,6 @@ void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, float x, float& 
 			return (y - rect.Y) + 24.0f;
 		}
 
-		// 设置存储来源横幅
 		Wui::Label(ctx, { x, y }, m_SettingsFromAsset
 			? Wui::Tr("panel.model.import_settings.from_asset", "Source: Stored inside this .wmodel (Asset self-describing)")
 			: Wui::Tr("panel.model.import_settings.from_project_defaults",
@@ -4570,7 +4419,6 @@ void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, float x, float& 
 			y += 18.0f;
 		}
 
-		// 1. Geometry 分组
 		Wui::Label(ctx, { x, y }, "Geometry", theme.Accent, theme.FontSizeSmall);
 		y += 18.0f;
 
@@ -4608,7 +4456,6 @@ void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, float x, float& 
 		}
 		y += 24.0f;
 
-		// 2. Materials & Textures 分组
 		Wui::Label(ctx, { x, y }, "Materials & Textures", theme.Accent, theme.FontSizeSmall);
 		y += 18.0f;
 
@@ -4629,7 +4476,6 @@ void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, float x, float& 
 		}
 		y += 24.0f;
 
-		// 3. Rig & Animation 分组
 		Wui::Label(ctx, { x, y }, "Rig & Animation", theme.Accent, theme.FontSizeSmall);
 		y += 18.0f;
 
@@ -4650,7 +4496,6 @@ void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, float x, float& 
 		}
 		y += 30.0f;
 
-		// 操作按钮组: 还原默认值 + 应用并重导
 		const float btnW = 120.0f;
 		if (Wui::Button(ctx, Wui::HashId("model.import.reset_defaults"), { x, y, btnW, 24.0f },
 			"Reset Defaults", theme))
@@ -4682,7 +4527,6 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 		const std::string currentExt = LowerExtension(std::filesystem::path(m_LogicalPath));
 		const bool isWClip = (currentExt == ".wclip");
 
-		// 1. 顶部标题栏与模式自适应动作按钮 (绝不重叠、绝不产生重复按钮)
 		if (isWClip)
 		{
 			Wui::SectionHeader(ctx, { x, y, 160.0f, 22.0f },
@@ -4716,7 +4560,6 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 				theme.Accent, theme);
 			y += 26.0f;
 
-			// 模型动画专用动作工具栏行 (避免与标题挤在同一行)
 			float bx = x;
 			const float saveAllW = 96.0f;
 			const float exportW = 90.0f;
@@ -4784,7 +4627,6 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 			y += 28.0f;
 		}
 
-		// 新建片段内联表单
 		if (m_NewClipOpen)
 		{
 			const float formH = 40.0f;
@@ -4825,12 +4667,10 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 			return y + 200.0f - rect.Y;
 		}
 
-		// 2. 当前选中片段属性与动画编辑核心套件
 		if (m_AnimClipIndex >= 0 && static_cast<size_t>(m_AnimClipIndex) < m_Data.Animations.size())
 		{
 			Asset::WModelAnimation& anim = m_Data.Animations[static_cast<size_t>(m_AnimClipIndex)];
 
-			// ---- 片段属性卡片 ----
 			const float propCardH = 74.0f;
 			const Wui::WuiRect propCard { x, y, width, propCardH };
 			Wui::PanelBackground(ctx, propCard, theme.CardBg, 4.0f);
@@ -4865,7 +4705,6 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 
 			y += propCardH + 10.0f;
 
-			// ---- 3. 骨骼姿态微调与关键帧录制 (Bone Pose Inspector) ----
 			const float poseCardH = 176.0f;
 			const Wui::WuiRect poseCard { x, y, width, poseCardH };
 			Wui::PanelBackground(ctx, poseCard, theme.CardBg, 4.0f);
@@ -4874,7 +4713,6 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 			float cy = y + 8.0f;
 			Wui::Label(ctx, { x + 8.0f, cy }, "Bone Pose & Keyframes", theme.Accent, theme.FontSizeSmall);
 
-			// 骨骼选择下拉列表
 			std::vector<std::string> boneNames;
 			boneNames.reserve(m_Data.Nodes.size());
 			int boneComboIdx = 0;
@@ -4942,7 +4780,6 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 				Wui::DragFloat(ctx, Wui::HashId("model.cpose.sz"), { x + labelW + (compW + 4.0f) * 2.0f, cy, compW, 20.0f }, snode.Scale.z, 0.01f, 0.001f, 100.0f, theme);
 				cy += 26.0f;
 
-				// 关键帧操作按钮
 				const float kbtnW = (width - 24.0f) / 3.0f;
 				if (Wui::Button(ctx, Wui::HashId("model.cpose.key_bone"), { x + 8.0f, cy, kbtnW, 22.0f }, "Key Bone (K)", theme))
 				{
@@ -4979,7 +4816,6 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 			}
 			y += poseCardH + 10.0f;
 
-			// ---- 4. 关键帧通道列表 (Animated Channels) ----
 			Wui::SectionHeader(ctx, { x, y, width, 20.0f },
 				"Animated Channels (" + std::to_string(anim.Channels.size()) + ")", theme.Accent, theme);
 			y += 24.0f;
@@ -5018,7 +4854,6 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 			}
 		}
 
-		// 5. 其他片段切换列表 (多片段模型下展示)
 		if (m_Data.Animations.size() > 1)
 		{
 			y += 10.0f;

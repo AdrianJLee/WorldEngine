@@ -1,12 +1,5 @@
-// World.UiTheme — GameUI(M14)主题令牌与样式继承(headless)。
 //
-// 覆盖(派工单验收):
-//   ① `$tokenId` 解析:Tokens 优先于 Styles / 多级引用 / 环检测 / 未定义 = 可读错误 + 按"未设置"处理;
-//   ② 令牌值参与绘制:命令颜色 = 令牌解析后的颜色,不是 `$primary` 字符串;
-//   ③ 无障碍:节点 Label/Value 是解析后的文本,`$` 不出现;
-//   ④ 旧文档(无 `Tokens`)行为与基线等价(序列化不含 Tokens 键、无令牌错误)。
 //
-// 说明:本文件不构建、不渲染;只断言"命令进了 WuiContext、节点进了无障碍树、错误可读"。
 
 #include "World/UI/UiDocument.h"
 #include "World/UI/UiNodeRegistry.h"
@@ -33,7 +26,6 @@ namespace
 	using namespace World;
 	using namespace World::UI;
 
-	// ---- 断言脚手架(与 tests/World/UiPaintTests.cpp 同形)----
 
 	void Check(bool condition, const char* expression, int line)
 	{
@@ -80,7 +72,6 @@ namespace
 	constexpr float kDesignH = 1080.0f;
 	constexpr float kPhysicalW = 1280.0f;
 	constexpr float kPhysicalH = 720.0f;
-	// 设计 1920x1080 → 物理 1280x720:宽高比相同 ⇒ 任何 Match 下 Scale 都是 2/3。
 	constexpr float kScale = 2.0f / 3.0f;
 
 	UiAnchor FullStretch()
@@ -140,7 +131,6 @@ namespace
 		return screen;
 	}
 
-	// 每帧开头宿主会 `BeginFrame`(命令清零 + 输入快照);绘制前必须已经这样开帧。
 	void BeginContext(Wui::WuiContext& ctx)
 	{
 		Wui::WuiInputState input;
@@ -161,7 +151,6 @@ namespace
 		return TokenDef(std::move(id), "value", std::move(value));
 	}
 
-	// 单值令牌表查询器(`UiTokenFinder` 只在调用语句内有效:闭包持有 map 的副本)。
 	UiTokenFinder SingleValueFinder(const std::map<std::string, std::string>& values)
 	{
 		return [values](std::string_view id, std::string_view) -> const std::string*
@@ -171,7 +160,6 @@ namespace
 		};
 	}
 
-	// 命令流查询(注意 `WuiContext::Commands()` 无 const 重载)。
 	Wui::WuiDrawCommand* FindCommand(Wui::WuiContext& ctx, Wui::WuiDrawKind kind)
 	{
 		for (Wui::WuiDrawCommand& command : ctx.Commands())
@@ -202,7 +190,6 @@ namespace
 		return false;
 	}
 
-	// ---- 用例 ----
 
 	void TestTokenReferenceSyntax()
 	{
@@ -235,27 +222,23 @@ namespace
 		};
 		const UiTokenFinder find = SingleValueFinder(table);
 
-		// 非令牌值 = 原样(旧文档行为不变)。
 		const UiTokenResult literal = ResolveUiTokenValue("#AABBCC", "bg", find);
 		CHECK(literal.Ok);
 		CHECK(!literal.WasToken);
 		CHECK(literal.Value == "#AABBCC");
 		CHECK(literal.Error.empty());
 
-		// 单级引用。
 		const UiTokenResult one = ResolveUiTokenValue("$primary", "bg", find);
 		CHECK(one.Ok);
 		CHECK(one.WasToken);
 		CHECK(one.Value == "#FF0000FF");
 		CHECK(one.Chain == "$primary");
 
-		// 多级引用。
 		const UiTokenResult many = ResolveUiTokenValue("$a", "color", find);
 		CHECK(many.Ok);
 		CHECK(many.Value == "#123456FF");
 		CHECK(many.Chain == "$a -> $b -> $c");
 
-		// 未定义 = 可读错误 + 空值(调用方按"未设置"处理)。
 		const UiTokenResult missing = ResolveUiTokenValue("$missing", "bg", find);
 		CHECK(!missing.Ok);
 		CHECK(missing.Value.empty());
@@ -276,7 +259,6 @@ namespace
 		CHECK(!selfCycle.Ok);
 		CHECK(selfCycle.Error == "token cycle: $a -> $a");
 
-		// 深度防御:超长链报错,不无限循环。
 		std::map<std::string, std::string> deep;
 		for (int i = 0; i < 40; ++i)
 			deep["t" + std::to_string(i)] = "$t" + std::to_string(i + 1);
@@ -296,17 +278,13 @@ namespace
 		doc.Styles.push_back(SingleValueToken("primary", "#00FF00FF"));
 		doc.Styles.push_back(SingleValueToken("legacy", "#0000FFFF"));
 
-		// 属性名精确命中(样式继承):同一个令牌在不同属性上给不同值。
 		const std::string* bg = FindUiToken(doc, "surface", "bg");
 		const std::string* border = FindUiToken(doc, "surface", "border");
 		CHECK(bg != nullptr && *bg == "#111111FF");
 		CHECK(border != nullptr && *border == "#222222FF");
-		// 多属性令牌没有该属性名 = 未定义(不跨属性猜)。
 		CHECK(FindUiToken(doc, "surface", "radius") == nullptr);
-		// Tokens 优先于 Styles(同名 primary)。
 		const std::string* primary = FindUiToken(doc, "primary", "bg");
 		CHECK(primary != nullptr && *primary == "#FF0000FF");
-		// Styles 作为兼容回退仍可解析(旧的局部令牌写法)。
 		const std::string* legacy = FindUiToken(doc, "legacy", "bg");
 		CHECK(legacy != nullptr && *legacy == "#0000FFFF");
 		CHECK(FindUiToken(doc, "nope", "bg") == nullptr);
@@ -333,7 +311,6 @@ namespace
 		doc.Tokens.push_back(std::move(surface));
 		doc.Tokens.push_back(SingleValueToken("accent", "#00FF00FF"));
 		doc.Tokens.push_back(SingleValueToken("playText", "Play"));
-		// 同名局部令牌:必须被 Tokens 覆盖(证明"Tokens 优先")。
 		UiStyleDef localSurface;
 		localSurface.Id = "surface";
 		localSurface.Props.push_back(UiProp { "bg", "#FF0000FF" });
@@ -365,22 +342,18 @@ namespace
 		CHECK(result.DrawnNodes == 2);
 		CHECK(result.AccessNodes == 2);
 
-		// Panel:命令 0 = bg 填充,命令 1 = border 描边(都是令牌解析后的颜色,
-		// 且证明"同名属性精确命中"而不是字符串 `$surface`)。
 		const Wui::WuiColor bg = ParsedColor("#204060FF");
 		const Wui::WuiColor border = ParsedColor("#808890FF");
 		const Wui::WuiColor accent = ParsedColor("#00FF00FF");
 		CHECK(ctx.Commands().size() >= 2);
 		CHECK(ColorEq(ctx.Commands()[0].Color, bg));
 		CHECK(ColorEq(ctx.Commands()[1].Color, border));
-		// Button 的底 = $accent;文本 = $playText 解析后的字面值。
 		CHECK(AnyCommandColorEquals(ctx, accent));
 		Wui::WuiDrawCommand* text = FindCommand(ctx, Wui::WuiDrawKind::Text);
 		CHECK(text != nullptr);
 		CHECK(text->Text == "Play");
 		CHECK(!AnyCommandTextContains(ctx, "$"));
 
-		// 无障碍读到的是解析后的文本,`$` 不泄漏给 AI/读屏。
 		const Wui::WuiAccessNode* playNode = accessibility.Find(Wui::HashId("play"));
 		const Wui::WuiAccessNode* rootNode = accessibility.Find(Wui::HashId("root"));
 		CHECK(playNode != nullptr);
@@ -406,9 +379,8 @@ namespace
 		BeginContext(ctx);
 		const UiPaintResult result = UiPainter::Paint(ctx, screen);
 
-		// 可读错误(不是静默);节点照画,两个属性都回退到默认值(按"未设置"处理)。
 		CHECK(!result.Ok());
-		CHECK(result.DrawnNodes == 1);      // 未解析的令牌不跳过节点
+		CHECK(result.DrawnNodes == 1);
 		CHECK(result.Errors.size() == 2);
 		CHECK(result.Errors[0].Path == "title");
 		CHECK(result.Errors[0].Type == "Label");
@@ -422,8 +394,8 @@ namespace
 		Wui::WuiDrawCommand* text = FindCommand(ctx, Wui::WuiDrawKind::Text);
 		CHECK(text != nullptr);
 		CHECK(text->Text == "Health");
-		CHECK(ColorEq(text->Color, Wui::CurrentTheme().Text));   // 回退到主题默认,不是黑/0
-		CHECK_NEAR(text->FontSize, 15.0f * kScale, 0.01f);       // 回退到字号默认,不是 0
+		CHECK(ColorEq(text->Color, Wui::CurrentTheme().Text));
+		CHECK_NEAR(text->FontSize, 15.0f * kScale, 0.01f);
 	}
 
 	void TestCycleIsReportedAtPaintAndByValidation()
@@ -438,7 +410,6 @@ namespace
 		SetProp(title, "color", "$a");
 		doc.Nodes.push_back(std::move(title));
 
-		// 令牌环不影响加载/构建(M14 是兼容追加;环在解析期给可读错误并"不崩")。
 		const UiScreen screen = BuildAndLayout(doc);
 
 		Wui::WuiContext ctx;
@@ -455,7 +426,6 @@ namespace
 		CHECK(text != nullptr);
 		CHECK(ColorEq(text->Color, Wui::CurrentTheme().Text));
 
-		// 结构校验也独立报出环(不依赖绘制)。
 		std::vector<UiValidationIssue> issues;
 		CHECK(!ValidateUiTokens(doc, &issues));
 		CHECK(!issues.empty());
@@ -469,7 +439,6 @@ namespace
 		SetProp(title, "text", "Health");
 		const UiDocument doc = BaseDocument({ std::move(title) });
 
-		// 追加键:空令牌表不写盘(旧文档序列化逐字节不变)。
 		const std::string text = UiDocumentIO::Serialize(doc);
 		CHECK(text.find("Tokens") == std::string::npos);
 
@@ -483,7 +452,7 @@ namespace
 		Wui::WuiContext ctx;
 		BeginContext(ctx);
 		const UiPaintResult result = UiPainter::Paint(ctx, screen);
-		CHECK(result.Ok());                 // 没有令牌引用 ⇒ 没有令牌错误
+		CHECK(result.Ok());
 		CHECK(result.Errors.empty());
 		CHECK(result.Warnings.empty());
 		CHECK(result.DrawnNodes == 1);
@@ -528,14 +497,12 @@ Nodes:
 		CHECK(doc.Tokens.size() == 2);
 		CHECK(doc.Styles.size() == 1);
 
-		// Tokens 优先:同名 `primary` 在 Styles 里是 bg=#FFFFFFFF,但解析走 Tokens 的多级链。
 		const UiTokenResult resolved = ResolveUiToken(doc, "bg", "$primary");
 		CHECK(resolved.Ok);
 		CHECK(resolved.Value == "#112233FF");
 		CHECK(resolved.Chain == "$primary -> $base");
 		CHECK(ValidateUiTokens(doc, nullptr));
 
-		// 令牌值参与绘制:命令颜色 = 解析后的颜色。
 		const UiScreen screen = BuildAndLayout(doc);
 		Wui::WuiContext ctx;
 		BeginContext(ctx);
@@ -544,7 +511,6 @@ Nodes:
 		CHECK(!ctx.Commands().empty());
 		CHECK(ColorEq(ctx.Commands()[0].Color, ParsedColor("#112233FF")));
 
-		// round-trip:序列化含 Tokens,再解析回来行为等价。
 		const std::string text = UiDocumentIO::Serialize(doc);
 		CHECK(text.find("Tokens") != std::string::npos);
 		UiDocument reparsed;
@@ -564,7 +530,7 @@ Nodes:
 
 		doc.ApplyTokenOverrides({ { "primary", "#00FF00FF" }, { "accent", "#0000FFFF" } });
 
-		CHECK(doc.Tokens.size() == 2);   // 命中 = 改写;未命中 = 追加
+		CHECK(doc.Tokens.size() == 2);
 		const std::string* primaryBg = FindUiToken(doc, "primary", "bg");
 		const std::string* primaryBorder = FindUiToken(doc, "primary", "border");
 		const std::string* accent = FindUiToken(doc, "accent", "bg");

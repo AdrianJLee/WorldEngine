@@ -14,19 +14,17 @@ namespace World::Wui
 	{
 		WuiId Id = 0;
 		std::string Name;
-		uint32_t Key = 0; // 引擎 KeyCodes;0 = 无快捷键
+		uint32_t Key = 0;
 		bool Ctrl = false;
 		bool Shift = false;
 		std::function<void()> Action;
 	};
 
-	// 菜单动作与快捷键的统一入口。
 	class WLD_API WuiCommandRegistry
 	{
 	public:
 		void Register(WuiCommand command);
 		void Execute(WuiId id);
-		// 匹配快捷键;命中则执行并返回 true。
 		bool HandleKey(uint32_t key, bool ctrl, bool shift);
 		const WuiCommand* Find(WuiId id) const;
 		std::vector<WuiCommand> All() const;

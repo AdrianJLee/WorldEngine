@@ -145,7 +145,6 @@ namespace World::Gameplay
 					board->RegisterKey("Tag", BlackboardKeyType::Int32, static_cast<int32_t>(bt.BlackboardTag));
 			}
 
-			// 获取或创建实体专属的 BehaviorTreeRunner 实例（彻底隔离多实体运行期状态与观察者绑定）
 			std::shared_ptr<BehaviorTreeRunner> runner;
 			{
 				std::lock_guard<std::mutex> lock(s_TreeRegistryMutex);
@@ -194,7 +193,6 @@ namespace World::Gameplay
 			BehaviorContext ctx{ scene, entity, bt, *board, dt, 0 };
 			runner->Tick(ctx);
 
-			// 将黑板标准状态反向镜像回组件缓存
 			if (bt.BlackboardValue != prevVal)
 				board->Set("Value", bt.BlackboardValue);
 			else if (board->HasKey("Value"))

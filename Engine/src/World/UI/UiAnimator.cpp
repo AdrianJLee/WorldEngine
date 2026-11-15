@@ -15,7 +15,6 @@ namespace World::UI
 			return std::clamp(t, 0.0f, 1.0f);
 		}
 
-		// smoothstep:两端一阶导为 0 的平滑进出。
 		float EaseInOutCurve(float t)
 		{
 			const float x = std::clamp(t, 0.0f, 1.0f);
@@ -50,7 +49,6 @@ namespace World::UI
 				*error = std::move(message);
 		}
 
-		// 覆盖值文本:2 位小数、去尾零/尾点(同属性文本协议;见 UiPainter 的数值读取)。
 		std::string FormatAnimValue(float value)
 		{
 			char buffer[32] = {};
@@ -93,14 +91,13 @@ namespace World::UI
 		return nullptr;
 	}
 
-	// ---- 节点 ----
 
 	bool UiAnimator::RegisterNode(std::string_view nodeId)
 	{
 		if (nodeId.empty())
 			return false;
 		if (FindNode(nodeId) != nullptr)
-			return true;   // 幂等
+			return true;
 		Node node;
 		node.Id = std::string(nodeId);
 		m_Nodes.push_back(std::move(node));
@@ -152,7 +149,6 @@ namespace World::UI
 		return nullptr;
 	}
 
-	// ---- 补间 ----
 
 	bool UiAnimator::Tween(std::string_view nodeId, std::string_view property,
 		float from, float to, float duration, std::string_view curve, std::string* error)
@@ -193,7 +189,6 @@ namespace World::UI
 		return true;
 	}
 
-	// ---- 状态机 ----
 
 	bool UiAnimator::DefineState(std::string_view nodeId, std::string_view state, std::string_view property,
 		float target, float duration, std::string_view curve, std::string* error)
@@ -229,7 +224,7 @@ namespace World::UI
 				target0.Duration = duration;
 				target0.Curve = fn;
 				target0.CurveName = std::string(curve);
-				return true;   // 覆盖
+				return true;
 			}
 		}
 
@@ -269,7 +264,7 @@ namespace World::UI
 				node->Tracks.push_back(Track {});
 				track = &node->Tracks.back();
 				track->Property = target.Property;
-				track->Value = target.Target;   // 无当前值 ⇒ 以目标为起点(不伪造运动)
+				track->Value = target.Target;
 			}
 			track->From = track->Value;
 			track->To = target.Target;
@@ -290,11 +285,10 @@ namespace World::UI
 		return node != nullptr ? std::string_view(node->State) : std::string_view();
 	}
 
-	// ---- 推进 ----
 
 	void UiAnimator::Update(float dtSeconds)
 	{
-		const float dt = dtSeconds > 0.0f ? dtSeconds : 0.0f;   // 负 dt 不回退
+		const float dt = dtSeconds > 0.0f ? dtSeconds : 0.0f;
 		for (Node& node : m_Nodes)
 		{
 			for (Track& track : node.Tracks)
@@ -323,7 +317,6 @@ namespace World::UI
 		}
 	}
 
-	// ---- 查询 ----
 
 	bool UiAnimator::Current(std::string_view nodeId, std::string_view property, float& out, std::string* error) const
 	{

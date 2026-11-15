@@ -227,11 +227,11 @@ namespace World
 		auto overlapTest = std::make_shared<EQSTest_Overlap>();
 
 		auto traceTest = std::make_shared<EQSTest_Trace>();
-		traceTest->InvertOcclusion = true; // 直瞄开火线
+		traceTest->InvertOcclusion = true;
 		traceTest->Weight = std::abs(weights.OcclusionWeight);
 
 		auto dotTest = std::make_shared<EQSTest_Dot>();
-		dotTest->PeakAtPerpendicular = true; // 90° 侧翼夹角
+		dotTest->PeakAtPerpendicular = true;
 		dotTest->Weight = weights.AngleWeight;
 
 		auto distTest = std::make_shared<EQSTest_Distance>();
@@ -469,7 +469,6 @@ namespace World
 			return false;
 		};
 
-		// 1. 若提供了显式威胁实体提示 (ThreatEntityHint)
 		if (threatEntityHint != 0)
 		{
 			auto view = reg.view<TransformComponent>();
@@ -487,7 +486,6 @@ namespace World
 			}
 		}
 
-		// 2. 若未匹配到，检查查询者自身的 BehaviorTreeComponent::TargetEntity
 		entt::entity querierEnt = static_cast<entt::entity>(querierEntityRaw);
 		if (reg.valid(querierEnt) && reg.all_of<BehaviorTreeComponent>(querierEnt))
 		{
@@ -510,7 +508,6 @@ namespace World
 			}
 		}
 
-		// 3. 自动在场景中检索带有 TagComponent 且名称包含 Threat / Sniper / Enemy / Hostile 的实体
 		float closestDistSq = 1e18f;
 		entt::entity bestThreatEnt = entt::null;
 		glm::vec3 bestThreatPos(0.0f);
@@ -550,7 +547,6 @@ namespace World
 			return true;
 		}
 
-		// 4. 保底回退：querierPos + (-15, 0, 0)
 		outThreatPos = querierPos + glm::vec3(-15.0f, 0.0f, 0.0f);
 		return false;
 	}
@@ -607,7 +603,6 @@ namespace World
 			outObstacles.push_back(CoverBox::FromOBB(tc.Location, halfExtents, tc.Rotation));
 		}
 
-		// 4. SphereCollider3DComponent (圆球立柱/圆形掩体)
 		auto sphereView = reg.view<TransformComponent, SphereCollider3DComponent>();
 		for (auto entity : sphereView)
 		{
@@ -624,7 +619,6 @@ namespace World
 			outObstacles.push_back(CoverBox::FromOBB(center, halfExtents, tc.Rotation));
 		}
 
-		// 5. CapsuleCollider3DComponent (胶囊体掩体/石柱)
 		auto capView = reg.view<TransformComponent, CapsuleCollider3DComponent>();
 		for (auto entity : capView)
 		{

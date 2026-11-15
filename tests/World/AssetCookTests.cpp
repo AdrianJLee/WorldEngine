@@ -107,9 +107,6 @@ namespace
 		return bytes.size() > 28 && std::memcmp(bytes.data(), "WSL1", 4) == 0;
 	}
 
-	// Slang-B1w:v1→v2 重烘 A/B 用的最小导入器(原样复制;版本号可控)。
-	// 机制与 MaterialShader 导入器同类:复合指纹 = 内容 ⊕ 名字 ⊕ 版本 ⊕ 设置,
-	// 所以"只有版本变了"也必须重烘。
 	class VersionedCopyImporter final : public IAssetImporter
 	{
 	public:
@@ -142,9 +139,6 @@ namespace
 		uint32_t m_Version = 1;
 	};
 
-	// Slang-B1sk:通用的"导入成功但带提示"路径必须继续被验证 ——
-	// 材质着色器不再发提示(`.hlsl` 支持已废除),这个最小导入器替它守住
-	// ImportResult::Warnings → 条目/摘要/cook.db 的转发。
 	class WarningCopyImporter final : public IAssetImporter
 	{
 	public:
@@ -181,7 +175,6 @@ int main()
 	{
 		TempDir temp;
 
-		// 1. 清单往返与非法值拒绝
 		{
 			std::string error;
 			ProjectManifest manifest;
@@ -216,7 +209,6 @@ int main()
 			CHECK(located == manifestPath);
 		}
 
-		// 2. 增量烘焙:未变跳过、变化重处理、数据库跨实例持久化
 		{
 			const std::filesystem::path content = temp.path / "content";
 			WriteBytes(content / "scenes" / "a.wd", "scene-v1");
@@ -248,12 +240,10 @@ int main()
 			CHECK(summary.Changed == 1 && summary.Skipped == 1);
 			CHECK(ReadText(outputDir / "cooked" / "scenes" / "a.wd") == "scene-v2");
 
-			// 新实例从数据库恢复:全部跳过。
 			CookPipeline second(DefaultImporters());
 			results = second.Cook(manifest, manifestPath, outputDir, false, &summary);
 			CHECK(summary.Changed == 0 && summary.Skipped == 2);
 
-			// 3. pipeline 产物打包 → PackageProvider 读回一致
 			const std::filesystem::path pakPath = temp.path / "out.wpak";
 			std::error_code pakEc;
 			CHECK(World::Vfs::PackageProvider::BuildFromDirectory(outputDir / "cooked", pakPath, pakEc));
@@ -265,17 +255,11 @@ int main()
 			CHECK(std::string(bytes.begin(), bytes.end()) == "scene-v2");
 		}
 
-		// 4. W7-2:Script 导入器 v2(.lua + .luau)→ WSL1 容器;可 Unpack / LoadChunk;增量稳定。
 		{
 			const std::vector<std::shared_ptr<IAssetImporter>> importers = DefaultImporters();
-			// D5b-1:Model 导入器(.gltf/.glb)注册在 Script 之后、PassThrough 之前。
-			// M4-S2/Slang-B1:MaterialShader 导入器(唯一扩展名 `.slang`)
-			// 注册在 Model 之后、PassThrough 之前。
 			CHECK(importers.size() == 5);
 			CHECK(importers[0]->Name() == "Scene" && importers[0]->Version() == 1);
 			CHECK(importers[2]->Name() == "Model" && importers[2]->Version() == 1);
-			// Slang-B1sk:升 v3 —— `.hlsl` 不再是材质着色器资产类型,
-			// cook 复合指纹含导入器版本 → 旧 cook.db 整体重烘。
 			CHECK(importers[3]->Name() == "MaterialShader" && importers[3]->Version() == 3);
 			CHECK(importers[4]->Name() == "PassThrough");
 			const std::shared_ptr<IAssetImporter> script = FindImporter(importers, "Script");
@@ -285,7 +269,7 @@ int main()
 			CHECK(script->Matches("scripts/Typed.luau"));
 			CHECK(!script->Matches("scenes/a.wd"));
 			CHECK(!script->Matches("textures/x.png"));
-			CHECK(!importers[0]->Matches("scripts/Typed.luau"));   // Scene 不吞脚本扩展名
+			CHECK(!importers[0]->Matches("scripts/Typed.luau"));
 
 			const std::filesystem::path content = temp.path / "script-content";
 			const std::string luaSource = "local W7 = 41\nreturn W7 + 1\n";
@@ -316,12 +300,11 @@ int main()
 			const std::vector<uint8_t> luauBytes = ReadBytes(luauArtifact);
 			CHECK(StartsWithWsl1(luaBytes));
 			CHECK(StartsWithWsl1(luauBytes));
-			CHECK(luaBytes.size() != luaSource.size());   // 包内不再是源码副本
+			CHECK(luaBytes.size() != luaSource.size());
 			CHECK(luauBytes.size() != luauSource.size());
 			std::printf("[W7-2] (4) containers: Test.lua %zu bytes (source %zu), Typed.luau %zu bytes (source %zu)\n",
 				luaBytes.size(), luaSource.size(), luauBytes.size(), luauSource.size());
 
-			// Unpack 取出 payload,并经统一入口 LoadChunk 实际装载执行。
 			std::vector<uint8_t> payload;
 			CHECK(ScriptArtifact::Unpack("scripts/Test.lua", luaBytes.data(), luaBytes.size(), payload, &error));
 			CHECK(!payload.empty());
@@ -340,7 +323,6 @@ int main()
 			CHECK(value == 42.0);
 			vm.Shutdown();
 
-			// 增量:未变化 → skip(指纹稳定);改源码 → 只有它 changed。
 			pipeline.Cook(manifest, manifestPath, outputDir, false, &summary);
 			CHECK(summary.Changed == 0 && summary.Skipped == 2 && summary.Failed == 0);
 			pipeline.Cook(manifest, manifestPath, outputDir, false, &summary);
@@ -355,8 +337,6 @@ int main()
 			std::printf("[W7-2] (4) incremental: 2 changed -> 2 skipped -> 1 changed/1 skipped\n");
 		}
 
-		// 5. W7-2:坏脚本 → Import 失败(ec = invalid_argument、Data 空、诊断带路径与 compile error),
-		//    同一条门禁在 cook 上表现为 Failed 且不落产物。
 		{
 			const std::filesystem::path badSource = temp.path / "bad-content" / "scripts" / "Broken.lua";
 			WriteBytes(badSource, "local x = \n");
@@ -370,7 +350,7 @@ int main()
 			const ImportResult imported = script->Import(request, importEc);
 			CHECK(!imported.Ok);
 			CHECK(imported.Data.empty());
-			CHECK(imported.Fingerprint == 0);   // 导入器不写 Fingerprint(复合指纹归 CookPipeline)
+			CHECK(imported.Fingerprint == 0);
 			CHECK(Contains(imported.Error, "compile error"));
 			CHECK(Contains(imported.Error, "scripts/Broken.lua"));
 			CHECK(importEc == std::make_error_code(std::errc::invalid_argument));
@@ -398,15 +378,12 @@ int main()
 			std::printf("[W7-2] (5) cook gate: 1/1 failed, no artifact written\n");
 		}
 
-		// 5b. M4-S2/Slang-B1:材质着色器(MaterialShader)是一等资产 —— 原样复制;
-		//     cook 指纹 = 源内容哈希 ⊕ 导入器名/版本,改代码/注解或升版就重烘,没改则跳过。
-		//     唯一扩展名 = `.slang`;`.hlsl` 不再是材质着色器资产类型(见 5c)。
 		{
 			const std::shared_ptr<IAssetImporter> shader = FindImporter(DefaultImporters(), "MaterialShader");
 			CHECK(shader != nullptr);
 			CHECK(shader->Version() == 3);
-			CHECK(shader->Matches("shaders/Glow.slang"));   // 规范扩展名(向导/迁移写出的那一种)
-			CHECK(!shader->Matches("shaders/Glow.hlsl"));   // Slang-B1sk:`.hlsl` 不是材质着色器资产类型
+			CHECK(shader->Matches("shaders/Glow.slang"));
+			CHECK(!shader->Matches("shaders/Glow.hlsl"));
 			CHECK(!shader->Matches("materials/glass.wmat"));
 			CHECK(!shader->Matches("scenes/a.wd"));
 			CHECK(!shader->Matches("textures/x.png"));
@@ -438,9 +415,8 @@ int main()
 			pipeline.Cook(manifest, manifestPath, outputDir, false, &summary);
 			CHECK(summary.Total == 1 && summary.Changed == 1 && summary.Failed == 0);
 			const std::filesystem::path artifact = outputDir / "cooked" / "shaders" / "Glow.slang";
-			CHECK(ReadText(artifact) == firstSource);   // 原样复制(注解也在产物里)
+			CHECK(ReadText(artifact) == firstSource);
 
-			// 未改 → skip;改注解/代码 → 重烘(指纹 = 源内容哈希)。
 			pipeline.Cook(manifest, manifestPath, outputDir, false, &summary);
 			CHECK(summary.Changed == 0 && summary.Skipped == 1 && summary.Failed == 0);
 			const std::string secondSource =
@@ -458,9 +434,6 @@ int main()
 			std::printf("[Slang-B1] (5b) .slang cook: 1 changed -> 1 skipped -> 1 changed (content hash)\n");
 		}
 
-		// 5c. Slang-B1sk:`.hlsl` **不再是**材质着色器资产类型 —— 既不命中 MaterialShader
-		//     导入器,也没有任何提示/迁移入口;它按未知扩展名走 PassThrough(内容原样
-		//     复制),cook 摘要里不再出现导入警告。新写路径只有 `.slang`(见 5b)。
 		{
 			const std::vector<std::shared_ptr<IAssetImporter>> importers = DefaultImporters();
 			const std::shared_ptr<IAssetImporter> shader = FindImporter(importers, "MaterialShader");
@@ -489,8 +462,8 @@ int main()
 			const ImportResult imported = passThrough->Import(request, legacyEc);
 			CHECK(imported.Ok);
 			CHECK(!legacyEc);
-			CHECK(imported.Data.size() == legacyText.size());   // 原样复制,不改写内容
-			CHECK(imported.Warnings.empty());                   // 不再有提示
+			CHECK(imported.Data.size() == legacyText.size());
+			CHECK(imported.Warnings.empty());
 
 			std::string error;
 			ProjectManifest legacyManifest;
@@ -507,16 +480,13 @@ int main()
 			const std::vector<CookEntryResult> legacyResults =
 				legacyPipeline.Cook(legacyManifest, legacyManifestPath, legacyOutputDir, false, &legacySummary);
 			CHECK(legacySummary.Total == 1 && legacySummary.Changed == 1 && legacySummary.Failed == 0);
-			// Slang-B1sk:没有提示 → 条目/摘要的警告计数都是 0
-			// (通用的 ImportResult::Warnings 转发机制本身保留,见 5f)。
 			CHECK(legacySummary.Warnings == 0 && legacySummary.WarningMessages == 0);
 			CHECK(legacyResults.size() == 1 && legacyResults[0].Path == "shaders/Legacy.hlsl");
 			CHECK(legacyResults[0].Warnings.empty());
 			const std::filesystem::path legacyArtifact =
 				legacyOutputDir / "cooked" / "shaders" / "Legacy.hlsl";
-			CHECK(ReadText(legacyArtifact) == legacyText);   // 逻辑路径与字节都不变
+			CHECK(ReadText(legacyArtifact) == legacyText);
 
-			// 未变化 → skip,警告计数仍为 0。
 			CookSummary legacySkipSummary;
 			const std::vector<CookEntryResult> legacySkipResults = legacyPipeline.Cook(
 				legacyManifest, legacyManifestPath, legacyOutputDir, false, &legacySkipSummary);
@@ -527,10 +497,6 @@ int main()
 				"0 import warnings\n");
 		}
 
-		// 5d. Slang-B1w:同一份资产 `.hlsl` → `.slang` 改名 —— 新逻辑路径必须**重烘**
-		//     (不是命中旧产物),旧路径条目从 cook.db 里消失。
-		//     Slang-B1sk 后 `.hlsl` 走 PassThrough(未知扩展名),改名后换成 MaterialShader:
-		//     这条同时也证明"未知扩展名 → 资产类型"的改名照样按新路径重烘。
 		{
 			const std::filesystem::path content = temp.path / "rename-content";
 			const std::filesystem::path oldSource = content / "shaders" / "Renamed.hlsl";
@@ -560,7 +526,6 @@ int main()
 			CHECK(ReadText(outputDir / "cooked" / "shaders" / "Renamed.hlsl") == shaderText);
 			CHECK(Contains(ReadText(outputDir / "cook.db.json"), "shaders/Renamed.hlsl"));
 
-			// 未改名:skip(对照 —— 数据库确实生效)。
 			pipeline.Cook(manifest, manifestPath, outputDir, false, &summary);
 			CHECK(summary.Changed == 0 && summary.Skipped == 1 && summary.Failed == 0);
 
@@ -577,8 +542,6 @@ int main()
 				"1 changed after (unknown type -> MaterialShader)\n");
 		}
 
-		// 5e. Slang-B1w:v1→v2 重烘 A/B —— 同一份资产、同一逻辑路径,只有导入器版本不同:
-		//     旧指纹(v1)在 cook.db 里必须失效(重烘),而不是命中旧产物。
 		{
 			const std::filesystem::path content = temp.path / "version-content";
 			WriteBytes(content / "assets" / "thing.vsrc", "version-payload");
@@ -599,11 +562,9 @@ int main()
 			CHECK(summary.Total == 1 && summary.Changed == 1 && summary.Failed == 0);
 			const std::string v1Database = ReadText(outputDir / "cook.db.json");
 
-			// 同版本再跑:skip(对照,证明数据库条目本身有效)。
 			v1Pipeline.Cook(manifest, manifestPath, outputDir, false, &summary);
 			CHECK(summary.Changed == 0 && summary.Skipped == 1 && summary.Failed == 0);
 
-			// 只升版本(1 → 2):同一路径必须重烘,指纹前进。
 			CookPipeline v2Pipeline({ std::make_shared<VersionedCopyImporter>(2) });
 			v2Pipeline.Cook(manifest, manifestPath, outputDir, false, &summary);
 			CHECK(summary.Changed == 1 && summary.Skipped == 0 && summary.Failed == 0);
@@ -612,8 +573,6 @@ int main()
 			std::printf("[Slang-B1w] (5e) importer v1 -> v2: 1 skipped at v1, 1 changed at v2 (rebaked)\n");
 		}
 
-		// 5f. Slang-B1sk:通用的 ImportResult::Warnings 转发链路(条目 → 摘要 → cook.db)
-		//     保留 —— 提示由导入器自己决定要不要发,不再和 `.hlsl` 绑定。
 		{
 			const std::filesystem::path content = temp.path / "warning-content";
 			WriteBytes(content / "assets" / "thing.vwarn", "warning-payload");
@@ -637,7 +596,6 @@ int main()
 			CHECK(results.size() == 1 && results[0].Warnings.size() == 1);
 			CHECK(Contains(results[0].Warnings[0], "test import warning"));
 
-			// 跳过轮:提示随 cook.db 持久化,摘要照样报得出来。
 			CookSummary skipSummary;
 			const std::vector<CookEntryResult> skipResults =
 				pipeline.Cook(manifest, manifestPath, outputDir, false, &skipSummary);

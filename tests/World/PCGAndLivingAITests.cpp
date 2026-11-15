@@ -59,12 +59,9 @@ static void TestSplineTerrainDeformation()
 
 static void TestEQSCoverSystem()
 {
-	// 威胁者位于原点 (0, 0, 0)
 	const glm::vec3 threatPos(0.0f, 0.0f, 0.0f);
-	// 询问者位于 (20, 0, 0)
 	const glm::vec3 querierPos(20.0f, 0.0f, 0.0f);
 
-	// 在两者之间放置一堵高墙障碍物 (X: 8~12, Y: 0~4, Z: -5~5)
 	std::vector<CoverBox> obstacles = {
 		{ { 8.0f, 0.0f, -5.0f }, { 12.0f, 4.0f, 5.0f } }
 	};
@@ -74,8 +71,7 @@ static void TestEQSCoverSystem()
 	bool found = EQSCoverSystem::FindBestCover(querierPos, threatPos, 15.0f, 1.0f, obstacles, bestCover, bestScore);
 
 	assert(found);
-	assert(bestScore > 2.0f); // 视线完全遮蔽 (> 2.0)
-	// 优质掩体应该位于墙壁后方 (X > 12.0)
+	assert(bestScore > 2.0f);
 	assert(bestCover.x >= 12.0f);
 
 	std::cout << "[PASS] TestEQSCoverSystem (Best Cover: "
@@ -110,22 +106,20 @@ static void TestEQSMultiModes()
 static void TestFoliageInteractionPhysics()
 {
 	const glm::vec3 foliagePos(10.0f, 0.0f, 10.0f);
-	const glm::vec3 pusherPos(10.5f, 0.0f, 10.0f); // 距离 0.5m
+	const glm::vec3 pusherPos(10.5f, 0.0f, 10.0f);
 	const glm::vec3 pusherVel(2.0f, 0.0f, 0.0f);
 
 	glm::vec3 displacement;
 	FoliageInteractionSystem::ComputePushDisplacement(foliagePos, pusherPos, pusherVel, 1.5f, 1.0f, displacement);
 
-	// 应该产生远离推挤者的位移向量
 	assert(glm::length(displacement) > 0.0f);
 
-	// 模拟弹性阻尼回弹
 	glm::vec3 disp = displacement;
 	for (int i = 0; i < 10; ++i)
 	{
 		FoliageInteractionSystem::UpdateSpringRecovery(disp, 5.0f, 0.1f);
 	}
-	assert(glm::length(disp) < glm::length(displacement) * 0.1f); // 显著回弹复位
+	assert(glm::length(disp) < glm::length(displacement) * 0.1f);
 
 	std::cout << "[PASS] TestFoliageInteractionPhysics\n";
 }
@@ -216,7 +210,6 @@ static void TestPureRuleLayerCoverage()
 static void TestSlopeSplineGrading()
 {
 	TerrainData terrain(64, 64, 1.0f, 1.0f);
-	// 制作一个斜坡地形 (沿 X 轴从 5m 升高到 35m)
 	for (uint32_t z = 0; z < 64; ++z)
 		for (uint32_t x = 0; x < 64; ++x)
 			terrain.SetHeight(x, z, 5.0f + static_cast<float>(x) * 0.5f);
@@ -225,21 +218,16 @@ static void TestSlopeSplineGrading()
 	spline.AddPoint(glm::vec3(10.0f, 10.0f, 32.0f));
 	spline.AddPoint(glm::vec3(50.0f, 30.0f, 32.0f));
 
-	// 沿样条线连续横截面平整放坡: roadWidth=6m, cutDepth=0m, slopeTransition=4m
 	PCGBiomeGenerator::DeformTerrainAlongSpline(terrain, spline, 6.0f, 0.0f, 4.0f);
 
-	// 在 x=30m 处 (中间截面):
-	// 中心点 z=32, 左侧 z=30 (距中心 2m, 在路基 halfWidth=3m 范围内), 右侧 z=34 (距中心 2m)
 	const float hCenter = terrain.GetHeight(30, 32);
 	const float hLeft = terrain.GetHeight(30, 30);
 	const float hRight = terrain.GetHeight(30, 34);
 
-	// 断言横截面平整度极高: 左右两侧与中心高度差 < 0.1m
 	assert(std::abs(hLeft - hCenter) < 0.1f);
 	assert(std::abs(hRight - hCenter) < 0.1f);
 	assert(std::abs(hCenter - 20.0f) < 0.1f);
 
-	// 断言纵向平滑过渡 (x=20 到 x=40 连续爬坡)
 	const float hBefore = terrain.GetHeight(20, 32);
 	const float hAfter = terrain.GetHeight(40, 32);
 	assert(hBefore < hCenter && hCenter < hAfter);
@@ -254,8 +242,6 @@ static void TestOBBCoverWallProximity()
 	const glm::vec3 threatPos(0.0f, 0.0f, 0.0f);
 	const glm::vec3 querierPos(20.0f, 0.0f, 0.0f);
 
-	// 构造旋转 25 度的 OBB 掩体沙袋
-	// 中心位于 (10, 1, 0), 半长宽 (1.5, 1.0, 4.0), 绕 Y 轴旋转 25 度
 	CoverBox obb = CoverBox::FromOBB(glm::vec3(10.0f, 1.0f, 0.0f), glm::vec3(1.5f, 1.0f, 4.0f), glm::vec3(0.0f, 25.0f, 0.0f));
 	assert(obb.IsOriented);
 
@@ -270,12 +256,9 @@ static void TestOBBCoverWallProximity()
 
 	assert(found);
 	assert(bestScore > 2.0f);
-	// 验证最佳掩体点不穿入 OBB 内部
 	assert(!obb.ContainsPoint(bestCover, 0.0f));
-	// 验证最佳掩体紧贴在掩体背弹面 (距离掩体墙面 < 2.0m)
 	const float wallDist = obb.DistanceToSurfaceXZ(bestCover);
 	assert(wallDist < 2.0f);
-	// 验证在掩体后方 (X > 10.0)
 	assert(bestCover.x > 10.0f);
 
 	std::cout << "[PASS] TestOBBCoverWallProximity (Best Pos: "
@@ -301,25 +284,20 @@ static void TestStatefulFoliageInteractionField()
 
 	assert(FoliageInteractionSystem::GetActiveCellCount() > 0);
 
-	// 采样靠近推挤者处的位移
 	const glm::vec3 foliagePos(10.5f, 0.0f, 10.0f);
 	const glm::vec3 disp = FoliageInteractionSystem::SampleFieldDisplacement(foliagePos);
 	assert(glm::length(disp) > 0.1f);
 
-	// 验证 ApplyPivotBendTransform 保长支点弯曲
 	const glm::mat4 baseTransform = glm::translate(glm::mat4(1.0f), foliagePos);
 	const glm::mat4 bentTransform = FoliageInteractionSystem::ApplyPivotBendTransform(baseTransform, disp, 0.35f);
 
-	// 根部坐标 Transform[3] 保持不变
 	const glm::vec3 newRoot = glm::vec3(bentTransform[3]);
 	assert(glm::distance(newRoot, foliagePos) < 1e-4f);
 
-	// 顶部发生外倾偏移 (+X 方向)
 	const glm::vec4 topLocal(0.0f, 1.0f, 0.0f, 1.0f);
 	const glm::vec3 topWorld = glm::vec3(bentTransform * topLocal);
 	assert(topWorld.x > foliagePos.x);
 
-	// 模拟交互源离开，连续多帧模拟衰减
 	FoliageInteractionSystem::BeginFrame(0.1f);
 	for (int i = 0; i < 40; ++i)
 	{
@@ -337,14 +315,12 @@ static void TestPCGPreservesHandPaintedFoliage()
 	FoliageData foliage;
 	assert(foliage.GetTypeCount() > 0);
 
-	// 1. 先用 foliage.PaintFoliage 手绘若干颗植物（断言 GetHandPaintedInstanceCount() > 0）
 	uint32_t painted = foliage.PaintFoliage(glm::vec3(0.0f, 0.0f, 0.0f), 10.0f, 1.0f, 0);
 	assert(painted > 0);
 	size_t handPaintedCountBefore = foliage.GetHandPaintedInstanceCount();
 	assert(handPaintedCountBefore > 0);
 	assert(foliage.GetPCGInstanceCount() == 0);
 
-	// 2. 再调用 PCGBiomeGenerator::PopulateFoliageFromBiomePoints 烘焙 20+ 个 PCG 点
 	std::vector<PCGSpawnPoint> pts;
 	for (int i = 0; i < 25; ++i)
 	{
@@ -358,12 +334,10 @@ static void TestPCGPreservesHandPaintedFoliage()
 
 	uint32_t pcgSpawned = PCGBiomeGenerator::PopulateFoliageFromBiomePoints(pts, foliage, 1.0f, true);
 	assert(pcgSpawned == 25);
-	// 断言手绘实例数 GetHandPaintedInstanceCount() 100% 完好无损
 	assert(foliage.GetHandPaintedInstanceCount() == handPaintedCountBefore);
 	assert(foliage.GetPCGInstanceCount() == 25);
 	assert(foliage.GetTotalInstanceCount() == handPaintedCountBefore + 25);
 
-	// 3. 断言 ClearPCGInstances() 仅清除 PCG 实例而不删手绘实例！
 	uint32_t cleared = foliage.ClearPCGInstances();
 	assert(cleared == 25);
 	assert(foliage.GetPCGInstanceCount() == 0);
@@ -378,12 +352,10 @@ static void TestEQSAndBehaviorTreeSynergy()
 	WorldContext context;
 	Scene scene(context);
 
-	// 创建一个 "Threat Sniper" 实体
 	Entity threat = Entity::CreateEntity(&scene, "Threat Sniper");
 	auto& threatTr = threat.AddComponent<TransformComponent>();
 	threatTr.Location = glm::vec3(0.0f, 0.0f, 0.0f);
 
-	// 创建一个旋转 OBB 掩体墙实体 (位于 10, 0, 0)
 	Entity wall = Entity::CreateEntity(&scene, "Cover Wall");
 	auto& wallTr = wall.AddComponent<TransformComponent>();
 	wallTr.Location = glm::vec3(10.0f, 0.0f, 0.0f);
@@ -391,15 +363,13 @@ static void TestEQSAndBehaviorTreeSynergy()
 	auto& col = wall.AddComponent<BoxCollider3DComponent>();
 	col.HalfExtents = glm::vec3(1.5f, 2.0f, 4.0f);
 
-	// 创建 AI 实体 (挂载 TransformComponent + BehaviorTreeComponent)
 	Entity ai = Entity::CreateEntity(&scene, "AI Agent");
 	auto& aiTr = ai.AddComponent<TransformComponent>();
 	aiTr.Location = glm::vec3(20.0f, 0.0f, 0.0f);
 	auto& bt = ai.AddComponent<BehaviorTreeComponent>();
 	bt.Enabled = 1;
-	bt.TargetEntity = static_cast<uint32_t>((entt::entity)threat); // 指向威胁源
+	bt.TargetEntity = static_cast<uint32_t>((entt::entity)threat);
 
-	// 验证 EQSCoverSystem::ResolveSceneThreatPosition 自动锁定威胁源
 	glm::vec3 resolvedThreatPos(0.0f);
 	uint32_t resolvedThreatRaw = 0;
 	bool resolved = EQSCoverSystem::ResolveSceneThreatPosition(
@@ -408,7 +378,6 @@ static void TestEQSAndBehaviorTreeSynergy()
 	assert(glm::distance(resolvedThreatPos, threatTr.Location) < 0.001f);
 	assert(resolvedThreatRaw == static_cast<uint32_t>((entt::entity)threat));
 
-	// 执行掩体评估查询 (纯函数/EnvQueryManager查询，无需实体挂载 EQSComponent)
 	std::vector<CoverBox> obstacles;
 	EQSCoverSystem::GatherSceneObstacles(scene, static_cast<uint32_t>((entt::entity)ai), resolvedThreatRaw, obstacles);
 	glm::vec3 bestPos(0.0f);
@@ -422,7 +391,6 @@ static void TestEQSAndBehaviorTreeSynergy()
 	bt.BlackboardValue = bestScore;
 	bt.BlackboardTag = 88;
 
-	// 验证 BlackboardTargetPos 精准落在掩体后方而非被威胁源坐标覆盖！
 	assert(bt.BlackboardTag == 88);
 	assert(bt.BlackboardTargetPos.x > 10.0f);
 	assert(glm::distance(bt.BlackboardTargetPos, threatTr.Location) > 5.0f);
@@ -436,7 +404,6 @@ static void TestEQSFrameworkExtensibility()
 {
 	using namespace World::EQS;
 
-	// 1. 自定义生成器：在 X 轴上生成等距候选点 (CustomLineGenerator)
 	class CustomLineGenerator : public IEQSGenerator
 	{
 	public:
@@ -454,7 +421,6 @@ static void TestEQSFrameworkExtensibility()
 		}
 	};
 
-	// 2. 自定义测试项：偏好靠近 X = 8.0 的位置 (CustomTargetXTest)
 	class CustomTargetXTest : public IEQSTest
 	{
 	public:
@@ -477,14 +443,12 @@ static void TestEQSFrameworkExtensibility()
 		}
 	};
 
-	// 3. 注册到全局工厂单例中，证明工厂扩展性
 	EQSGeneratorRegistry::Get().RegisterGenerator<CustomLineGenerator>("CustomLine");
 	EQSTestRegistry::Get().RegisterTest<CustomTargetXTest>("CustomTargetX");
 
 	assert(EQSGeneratorRegistry::Get().Find("CustomLine") != nullptr);
 	assert(EQSTestRegistry::Get().Find("CustomTargetX") != nullptr);
 
-	// 4. 使用 Builder 装配通用 EQSQuery
 	auto customGen = EQSGeneratorRegistry::Get().Find("CustomLine");
 	auto customTest = std::dynamic_pointer_cast<CustomTargetXTest>(EQSTestRegistry::Get().Find("CustomTargetX"));
 	assert(customTest != nullptr);
@@ -514,7 +478,6 @@ static void TestEQSFrameworkExtensibility()
 		<< result.BestPosition.x << ", " << result.BestPosition.y << ", " << result.BestPosition.z
 		<< ", Score: " << result.BestScore << ")\n";
 }
-
 
 
 static void TestUniversalPCGPointDataAndAttributes()
@@ -775,7 +738,6 @@ static void TestPCGCustomMeshEntryAndBakeClosedLoop()
 	layer.Entries.push_back(entry);
 	graph.Layers.push_back(layer);
 
-	// 1. 验证 YAML 资产往返持久化一致性
 	std::string yamlStr = graph.ToYamlString();
 	PCGRuleGraphDesc reloaded;
 	assert(reloaded.FromYamlString(yamlStr));
@@ -784,7 +746,6 @@ static void TestPCGCustomMeshEntryAndBakeClosedLoop()
 	assert(StringPool::Get().PathOf(reloaded.Layers[0].Entries[0].MeshAsset.Path) == "models/nature/nordic_pine.wmodel");
 	assert(reloaded.Layers[0].Entries[0].ScaleRange.x == 1.5f);
 
-	// 2. 验证点流生成携带 MeshPath 与 Scale
 	TerrainData terrain(32, 32, 2.0f, 15.0f);
 	BiomePCGComponent comp;
 	comp.BoundsRadius = 30.0f;
@@ -797,7 +758,6 @@ static void TestPCGCustomMeshEntryAndBakeClosedLoop()
 		assert(p.Scale >= 1.49f && p.Scale <= 2.51f);
 	}
 
-	// 3. 验证端到端物化烘焙：FoliageData 自动注册对应类型并写入实例
 	FoliageData folData;
 	PCGBiomeGenerator::GetMutableRuleGraph() = graph;
 	uint32_t spawned = PCGBiomeGenerator::PopulateFoliageFromBiomePoints(pts, folData, 1.0f, false);
@@ -818,7 +778,6 @@ static void TestPCGCustomMeshEntryAndBakeClosedLoop()
 	}
 	assert(typeFound);
 
-	// 验证所有实例所绑定的类型 ID 严格对应该注册类型
 	for (const auto& chunk : folData.GetChunks())
 	{
 		for (const auto& inst : chunk.Instances)

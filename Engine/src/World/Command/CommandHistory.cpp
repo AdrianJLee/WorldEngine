@@ -54,7 +54,6 @@ namespace World
 
 	void CompoundCommand::Undo()
 	{
-		// 批处理撤销按严格逆序执行
 		for (auto it = m_Commands.rbegin(); it != m_Commands.rend(); ++it)
 		{
 			if (*it)
@@ -66,7 +65,6 @@ namespace World
 
 	void CompoundCommand::Redo()
 	{
-		// 批处理重做按正序执行
 		for (auto& cmd : m_Commands)
 		{
 			if (cmd)

@@ -263,7 +263,6 @@ else if (type == "UseSmartObject")
 					glm::vec3 diff = slotPos - tr.Location;
 					float distSq = diff.x * diff.x + diff.z * diff.z;
 
-					// 距离大于 0.4m 时向插槽移动（走 NavMesh 优先，无则平滑趋近）
 					if (distSq > 0.16f)
 					{
 						ctx.Component.StateMachineState = 1; // Seek
@@ -286,7 +285,6 @@ else if (type == "UseSmartObject")
 						return NodeStatus::Running;
 					}
 
-					// 到达插槽位置，开始使用
 					if (ctx.Component.StateMachineState != 2)
 					{
 						bool used = SmartObjectSystem::UseSlot(ctx.CurrentScene, targetSo, (entt::entity)ctx.Self);
@@ -310,7 +308,6 @@ else if (type == "UseSmartObject")
 						return NodeStatus::Running;
 					}
 
-					// 使用完成: 治疗回血，释放插槽
 					float healAmount = param > 0.0f ? param : 60.0f;
 					DamageSystem::Heal(health, healAmount);
 					SmartObjectSystem::ReleaseSlot(ctx.CurrentScene, targetSo);
@@ -334,7 +331,6 @@ else if (type == "UseSmartObject")
 					auto& tr = ctx.Self.GetComponent<TransformComponent>();
 					float radius = param > 0.0f ? param : 10.0f;
 
-					// 工业级马达集成：优先使用 NavMeshAgentComponent 驱动寻路漫游
 					if (ctx.Self.HasComponent<NavMeshAgentComponent>())
 					{
 						auto& agent = ctx.Self.GetComponent<NavMeshAgentComponent>();
@@ -342,7 +338,7 @@ else if (type == "UseSmartObject")
 						{
 							agent.ReachedDestination = 0;
 							agent.HasPath = 0;
-							return NodeStatus::Success; // 到达单段巡逻点，放行后续序列动作（如短暂观察停顿）
+							return NodeStatus::Success;
 						}
 						if (agent.HasPath == 0)
 						{
@@ -354,7 +350,6 @@ else if (type == "UseSmartObject")
 							}
 							else
 							{
-								// 平面随机点
 								float angle = static_cast<float>(rand() % 360) * 0.0174533f;
 								nextPatrolPos = tr.Location + glm::vec3(std::cos(angle) * radius * 0.5f, 0.0f, std::sin(angle) * radius * 0.5f);
 							}
@@ -367,7 +362,6 @@ else if (type == "UseSmartObject")
 						return NodeStatus::Running;
 					}
 
-					// 基础线性摆动兜底（仅在无 NavMeshAgentComponent 时）
 					float dir = (ctx.Component.BlackboardTag == 1) ? -1.0f : 1.0f;
 					float speed = param > 0.0f ? param : 2.0f;
 					float dt = ctx.Dt > 0.0f ? ctx.Dt : 0.016f;
@@ -401,7 +395,6 @@ else if (type == "UseSmartObject")
 
 					ctx.Component.StateMachineState = 1; // Moving
 
-					// 工业级标准：委托给 NavMeshAgentComponent 处理 A* 寻路与避障
 					if (ctx.Self.HasComponent<NavMeshAgentComponent>())
 					{
 						auto& agent = ctx.Self.GetComponent<NavMeshAgentComponent>();
@@ -416,7 +409,6 @@ else if (type == "UseSmartObject")
 						return NodeStatus::Running;
 					}
 
-					// 若实体未挂载 NavMeshAgent，执行平滑趋近并到达判定
 					glm::vec3 diff = targetPos - tr.Location;
 					float dist = glm::length(diff);
 					float speed = param > 0.0f ? param : 3.0f;
@@ -444,13 +436,11 @@ else if (type == "UseSmartObject")
 						if (!ctx.Self.HasComponent<TransformComponent>())
 							return NodeStatus::Failure;
 
-						// 若已在异步等待中，保持挂起
 						if (ctx.Board.Get<bool>("EQSQueryPending", false))
 						{
 							return NodeStatus::Running;
 						}
 
-						// 若异步任务已完成，评估成败
 						if (ctx.Board.HasKey("EQSQueryCompleted") && ctx.Board.Get<bool>("EQSQueryCompleted", false))
 						{
 							ctx.Board.Set("EQSQueryCompleted", false);
@@ -466,7 +456,6 @@ else if (type == "UseSmartObject")
 							return NodeStatus::Failure;
 						}
 
-						// 发起新的异步潜伏 EQS 查询
 						auto& tr = ctx.Self.GetComponent<TransformComponent>();
 						uint32_t querierRaw = static_cast<uint32_t>((entt::entity)ctx.Self);
 						uint32_t threatHint = 0;
@@ -611,13 +600,11 @@ else if (type == "UseSmartObject")
 						if (!ctx.Self.HasComponent<TransformComponent>())
 							return NodeStatus::Failure;
 
-						// 阶段 1: 等待异步 EQS 计算
 						if (ctx.Board.Get<bool>("EQSQueryPending", false))
 						{
 							return NodeStatus::Running;
 						}
 
-						// 阶段 2: 检查是否已有计算好的掩体点
 						if (!ctx.Board.HasKey("CoverPos") && !ctx.Board.Get<bool>("EQSQueryCompleted", false))
 						{
 							auto& tr = ctx.Self.GetComponent<TransformComponent>();
@@ -627,7 +614,6 @@ else if (type == "UseSmartObject")
 							float spacing = 1.5f;
 							EQSQueryMode queryMode = (modeStr == "Flank") ? EQSQueryMode::Flank
 								: ((modeStr == "Retreat") ? EQSQueryMode::Retreat : EQSQueryMode::Cover);
-
 
 
 							glm::vec3 threatPos(0.0f);
@@ -702,7 +688,6 @@ else if (type == "UseSmartObject")
 							}
 						}
 
-						// 阶段 3: 移动至战术点位
 						glm::vec3 coverPos = ctx.Board.Get<glm::vec3>("CoverPos", ctx.Component.BlackboardTargetPos);
 						if (ctx.Self.HasComponent<NavMeshAgentComponent>())
 						{

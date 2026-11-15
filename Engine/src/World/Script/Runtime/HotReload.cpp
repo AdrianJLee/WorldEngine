@@ -17,7 +17,6 @@ namespace World
 {
 	namespace
 	{
-		// FNV-1a64(与 schema-compiler / 现有哈希同一族算法,输入换成文件内容)。
 		constexpr uint64_t kFnvOffsetBasis = 0xcbf29ce484222325ull;
 		constexpr uint64_t kFnvPrime = 0x100000001b3ull;
 
@@ -33,7 +32,6 @@ namespace World
 			return hash;
 		}
 
-		// 逻辑路径的磁盘回退位置:当前项目内容根/assets,与 ScriptEngine 的既有回退路径一致。
 		std::filesystem::path DiskPathFor(const std::string& logicalPath)
 		{
 			return World::Paths::AssetRoot() / logicalPath;
@@ -50,9 +48,6 @@ namespace World
 			return true;
 		}
 
-		// W8 脚手架固定内容:与夹具期望样本 tests/fixtures/content/scaffold-expected/{vscode-settings,luau-lsp-config}.json
-		// 逐字节一致(World.LuauStubSchema 的漂移门禁只盯存根,这两份由 World.ScriptWorkflow 对照)。
-		// luau-lsp 的路径相对工作区根(项目目录,清单与 .vscode/ 同级):存根在 assets/scripts/intermediate/ 下。
 		constexpr const char* kEditorVsCodeSettings =
 			"{\n"
 			"  \"luau-lsp.types.definitionFiles\": [\n"
@@ -79,7 +74,7 @@ namespace World
 		{
 			std::error_code existsError;
 			if (std::filesystem::exists(path, existsError))
-				return true;   // 已存在(无论内容)= 用户文件:create-if-missing 绝不覆盖
+				return true;
 			std::error_code directoryError;
 			if (!path.parent_path().empty())
 				std::filesystem::create_directories(path.parent_path(), directoryError);
@@ -120,7 +115,6 @@ namespace World
 			return false;
 		}
 
-		// 1) VFS 优先:开发目录 provider 每次 Read 都走 provider,改盘立即可见。
 		if (Application::HasInstance())
 		{
 			std::error_code ec;
@@ -133,7 +127,6 @@ namespace World
 			}
 		}
 
-		// 2) 磁盘回退(与 ScriptEngine::ReadScriptBytes 同一位置)。
 		std::string diskSource;
 		if (!ReadDiskFile(DiskPathFor(logicalPath), diskSource))
 		{
@@ -154,8 +147,6 @@ namespace World
 		return true;
 	}
 
-	// W8:ResolveScriptDiskPath 的实现放在 Scene/ScriptEngine.cpp —— 它要复用 ReadScriptBytes
-	// 的"内容上下文优先"VFS 选择顺序,而登记的内容上下文是 ScriptEngine.cpp 的文件内静态。
 
 	bool EnsureScriptEditorScaffold(const std::filesystem::path& contentRoot, std::string* error)
 	{
@@ -181,7 +172,6 @@ namespace World
 			return result;
 		}
 
-		// 内容哈希优先(容器字节/源码字节都走同一份字节):同内容重写(只动 mtime)不产生变化。
 		std::vector<uint8_t> bytes;
 		std::string readError;
 		if (ResolveScriptSourceBytes(logicalPath, bytes, &readError))
@@ -193,7 +183,6 @@ namespace World
 			return result;
 		}
 
-		// 内容读不到 → mtime+size 兜底(只有磁盘回退路径能提供 mtime)。
 		std::error_code ec;
 		const std::filesystem::path diskPath = DiskPathFor(logicalPath);
 		const uintmax_t size = std::filesystem::file_size(diskPath, ec);

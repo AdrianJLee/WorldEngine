@@ -107,7 +107,6 @@ namespace World::Gameplay
 			return defaultVal;
 		}
 
-		// 数组操作辅助与诊断接口
 		bool IsArrayKey(uint32_t keyId) const;
 		bool IsArrayKey(const std::string& name) const;
 		size_t GetArraySize(uint32_t keyId) const;
@@ -128,7 +127,6 @@ namespace World::Gameplay
 			return SetValue(keyId, BlackboardValue(vec));
 		}
 
-		// 观察者机制供 Decorator Observer Aborts 即时打断
 		uint32_t AddObserver(uint32_t keyId, BlackboardObserverFn callback);
 		void RemoveObserver(uint32_t keyId, uint32_t observerId);
 		void ClearObservers();
@@ -177,7 +175,6 @@ namespace World::Gameplay
 		std::vector<BlackboardKeyDesc> m_KeyDescs;
 	};
 
-	// 全局黑板注册表：为实体提供统一生命周期的运行时黑板总线
 	class WLD_API BlackboardRegistry
 	{
 	public:

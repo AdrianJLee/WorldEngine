@@ -28,7 +28,6 @@ int main()
 
 	auto& registry = CommandRegistry::Get();
 
-	// 1. 验证 M1 命令在注册表中均已注册且可被查找
 	{
 		CHECK(registry.HasCommand("project.validate"));
 		CHECK(registry.HasCommand("asset.validate"));
@@ -40,7 +39,6 @@ int main()
 		CHECK(registry.HasCommand("asset.import"));
 	}
 
-	// 2. 验证 schema.list 与 schema.describe
 	{
 		std::string result;
 		std::string error;
@@ -70,7 +68,6 @@ int main()
 		CHECK(!fields->Array.empty());
 	}
 
-	// 3. 验证 api.luau_stubs
 	{
 		std::string result;
 		std::string error;
@@ -79,7 +76,6 @@ int main()
 		CHECK(result.find("class") != std::string::npos || result.find("declare") != std::string::npos);
 	}
 
-	// 4. 验证 asset.validate 针对不存在文件报错
 	{
 		std::string result;
 		std::string error;
@@ -95,14 +91,12 @@ int main()
 		CHECK(codeVal && codeVal->AsString() == "ERR_ASSET_NOT_FOUND");
 	}
 
-	// 5. 验证 project.validate 构造坏项目逐类报错 (夹具测试)
 	{
 		const fs::path tempProj = fs::current_path() / "build" / "tmp_test_project_validate";
 		std::error_code ec;
 		fs::remove_all(tempProj, ec);
 		fs::create_directories(tempProj / "assets" / "scripts", ec);
 
-		// 5.1 尚无 project.we.yaml，断言报错 ERR_PROJECT_MANIFEST_MISSING
 		auto r1 = SelfValidation::ValidateProject(tempProj.string());
 		CHECK(!r1.valid);
 		bool foundMissingManifest = false;
@@ -113,13 +107,11 @@ int main()
 		}
 		CHECK(foundMissingManifest);
 
-		// 5.2 补充合法 project.we.yaml
 		{
 			std::ofstream f(tempProj / "project.we.yaml");
 			f << "name: TestProject\nversion: 1.0.0\n";
 		}
 
-		// 注入一个带语法错误的 Luau 脚本
 		{
 			std::ofstream s(tempProj / "assets" / "scripts" / "broken.luau");
 			s << "function invalid_syntax(\n  -- missing closing parenthesis\nend\n";
@@ -135,7 +127,6 @@ int main()
 		}
 		CHECK(foundSyntaxError);
 
-		// 5.3 修正脚本语法
 		{
 			std::ofstream s(tempProj / "assets" / "scripts" / "broken.luau");
 			s << "function valid_syntax()\n  return 42\nend\n";

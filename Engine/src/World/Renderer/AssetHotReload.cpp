@@ -19,8 +19,6 @@ namespace World
 {
 	namespace
 	{
-		// FNV-1a64:与 Script/HotReload 同族算法(字典序无关的稳定内容哈希)。
-		// 刻意不 include Script/HotReload.h:工具层、资产层都依赖它,保持通用。
 		constexpr uint64_t kFnvOffsetBasis = 0xcbf29ce484222325ull;
 		constexpr uint64_t kFnvPrime = 0x100000001b3ull;
 
@@ -36,15 +34,11 @@ namespace World
 			return hash;
 		}
 
-		// 逻辑路径的磁盘位置:内容根 = 当前项目根/assets,与材质路径书写约定一致。
 		std::filesystem::path DiskPathFor(const std::string& logicalPath)
 		{
 			return World::Paths::AssetRoot() / logicalPath;
 		}
 
-		// M3:.wmat 是材质实例(覆盖字段 + Parent),指纹必须含**解析后的父级链**,
-		// 否则"父级改了、子材质没变"会漏检。深度上限与父级链一致(8 级);
-		// 环由 MaterialLibrary::Load 拒绝,这里只防指纹递归本身失控。
 		constexpr int kMaxMaterialParentDepth = 8;
 
 		AssetFingerprint FingerprintAssetInternal(const std::string& logicalPath, std::string* error, int depth);
@@ -54,7 +48,6 @@ namespace World
 			return logicalPath.size() >= 5 && logicalPath.compare(logicalPath.size() - 5, 5, ".wmat") == 0;
 		}
 
-		// FNV-1a 风格混合:把父级指纹并入子级(顺序敏感、稳定、与字节哈希同族)。
 		void MixFingerprint(uint64_t& value, uint64_t other)
 		{
 			value ^= other;
@@ -70,7 +63,6 @@ namespace World
 			return false;
 		}
 
-		// 1) VFS 优先:开发目录 provider 每次 Read 都走 provider,改盘立即可见。
 		if (Application::HasInstance())
 		{
 			std::error_code vfsError;
@@ -83,7 +75,6 @@ namespace World
 			}
 		}
 
-		// 2) 磁盘回退(未挂载 VFS 的 headless / 开发环境)。
 		std::ifstream file(DiskPathFor(logicalPath), std::ios::binary);
 		if (!file.is_open())
 		{
@@ -109,7 +100,6 @@ namespace World
 				return result;
 			}
 
-			// 内容哈希优先:同内容重写(只动 mtime)不算变化。
 			std::vector<uint8_t> bytes;
 			std::string readError;
 			if (ReadAssetBytes(logicalPath, bytes, &readError))
@@ -118,7 +108,6 @@ namespace World
 				result.FromContent = true;
 				result.Exists = true;
 
-				// M3:材质实例指纹 = 本文件内容 ⊕ 解析后父级链的指纹(父改 → 子失效)。
 				if (IsMaterialPath(logicalPath) && depth < kMaxMaterialParentDepth)
 				{
 					const std::string text(bytes.begin(), bytes.end());
@@ -130,9 +119,6 @@ namespace World
 						MixFingerprint(result.Value, parent.Value);
 						MixFingerprint(result.Value, parent.Exists ? 0x9e3779b97f4a7c15ull : 0ull);
 					}
-					// M4-S3:本文件写的 `Shader:` 引用的材质着色器(`.slang`)
-					// 内容也进指纹 —— 改代码 → 引用它的材质指纹变化(缓存/热重载口径与父级链同款)。
-					// 继承来的 shader 由父级那一层的指纹负责(递归里已经混进去)。
 					if (document.HasShader && !document.Values.ShaderPath.empty())
 					{
 						const AssetFingerprint shader =
@@ -145,7 +131,6 @@ namespace World
 				return result;
 			}
 
-			// 内容读不到 → size|mtime 兜底(只有磁盘能提供;包内读取失败时自然退化成不存在)。
 			std::error_code ec;
 			const std::filesystem::path diskPath = DiskPathFor(logicalPath);
 			const uintmax_t size = std::filesystem::file_size(diskPath, ec);
@@ -227,7 +212,6 @@ namespace World
 			const AssetFingerprint current = FingerprintAsset(path);
 			if (current.Exists == entry.Stable.Exists && current.Value == entry.Stable.Value)
 			{
-				// 内容没变,或改了又改回已确认内容 → 撤销未决变化。
 				entry.HasPending = false;
 				entry.Elapsed = 0.0;
 				continue;
@@ -235,7 +219,6 @@ namespace World
 			if (!entry.HasPending || current.Value != entry.Pending.Value
 				|| current.Exists != entry.Pending.Exists)
 			{
-				// 观察到一份新的未决内容:重启 debounce 窗口(连续写归并成一次)。
 				entry.Pending = current;
 				entry.HasPending = true;
 				entry.Elapsed = 0.0;

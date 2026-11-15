@@ -64,7 +64,6 @@ namespace World
 			if (ignoreEntity != entt::null && occ.Owner == ignoreEntity)
 				continue;
 
-			// 宽相粗筛：射线与世界 AABB 求交
 			if (!RayHitsAABB(orig, normDir, maxDist, occ.WorldMin, occ.WorldMax))
 			{
 				const bool targetInsideWorld = (targetPt.x >= occ.WorldMin.x && targetPt.x <= occ.WorldMax.x &&
@@ -74,7 +73,6 @@ namespace World
 					continue;
 			}
 
-			// 窄相精测：变换至局部空间进行精准 OBB 判定
 			if (occ.HasInvMatrix)
 			{
 				const glm::vec3 localOrig   = glm::vec3(occ.InvWorldMatrix * glm::vec4(orig, 1.0f));
@@ -126,10 +124,8 @@ namespace World
 			return xf.GetLocalMatrix();
 		};
 
-		// 1. 3D 网格模型 (MeshRendererComponent)
 		for (auto [h, xf, mr] : registry.view<TransformComponent, MeshRendererComponent>().each())
 		{
-			// 白盒物体与样条网格具备专属几何生成逻辑与独立尺寸，必须交由专用循环提取真实包围盒
 			if (registry.any_of<WhiteboxComponent, SplineComponent>(h))
 				continue;
 			if (mr.Primitive == MeshRendererComponent::PrimitiveShape::Plane && !mr.Mesh.HasPath() && !mr.Mesh.Identity.IsValid())
@@ -158,7 +154,6 @@ namespace World
 			glm::vec3 worldMin, worldMax;
 			TransformAabb(world, localMin, localMax, worldMin, worldMax);
 			const glm::vec3 ext = (worldMax - worldMin) * 0.5f;
-			// 仅跳过贴地大跨度水平地面薄板(如纯平地砖/地面基座，Y<=0.25m且双轴大跨度)，不可误杀空中的高架桥、连廊、楼梯与挑空平台
 			if (worldMax.y <= 0.25f && ext.y <= 0.25f && ext.x >= 4.0f && ext.z >= 4.0f)
 				continue;
 			if (ext.x < 0.10f && ext.y < 0.10f && ext.z < 0.10f)
@@ -180,7 +175,6 @@ namespace World
 			visited.insert(h);
 		}
 
-		// 2. 动画骨骼模型 (SkinnedMeshRendererComponent)
 		for (auto [h, xf, smr] : registry.view<TransformComponent, SkinnedMeshRendererComponent>().each())
 		{
 			if (visited.count(h))
@@ -209,7 +203,6 @@ namespace World
 			glm::vec3 worldMin, worldMax;
 			TransformAabb(world, localMin, localMax, worldMin, worldMax);
 			const glm::vec3 ext = (worldMax - worldMin) * 0.5f;
-			// 仅跳过贴地大跨度水平地面薄板(如纯平地砖/地面基座，Y<=0.25m且双轴大跨度)，不可误杀空中的高架桥、连廊、楼梯与挑空平台
 			if (worldMax.y <= 0.25f && ext.y <= 0.25f && ext.x >= 4.0f && ext.z >= 4.0f)
 				continue;
 			if (ext.x < 0.10f && ext.y < 0.10f && ext.z < 0.10f)
@@ -231,7 +224,6 @@ namespace World
 			visited.insert(h);
 		}
 
-		// 3. 2D 图像与精灵 (SpriteComponent)
 		for (auto [h, xf, spr] : registry.view<TransformComponent, SpriteComponent>().each())
 		{
 			if (visited.count(h))
@@ -268,7 +260,6 @@ namespace World
 			visited.insert(h);
 		}
 
-		// 4. 瓦片地图 (TilemapComponent)
 		for (auto [h, xf, tmComp] : registry.view<TransformComponent, TilemapComponent>().each())
 		{
 			if (visited.count(h))
@@ -308,7 +299,6 @@ namespace World
 			visited.insert(h);
 		}
 
-		// 5. 白盒几何体原型 (WhiteboxComponent)
 		for (auto [h, xf, wb] : registry.view<TransformComponent, WhiteboxComponent>().each())
 		{
 			if (visited.count(h))
@@ -321,7 +311,6 @@ namespace World
 			glm::vec3 worldMin, worldMax;
 			TransformAabb(world, localMin, localMax, worldMin, worldMax);
 			const glm::vec3 ext = (worldMax - worldMin) * 0.5f;
-			// 仅跳过贴地大跨度水平地面薄板(如纯平地砖/地面基座，Y<=0.25m且双轴大跨度)，不可误杀空中的高架桥、连廊、楼梯与挑空平台
 			if (worldMax.y <= 0.25f && ext.y <= 0.25f && ext.x >= 4.0f && ext.z >= 4.0f)
 				continue;
 			if (ext.x < 0.10f && ext.y < 0.10f && ext.z < 0.10f)
@@ -343,7 +332,6 @@ namespace World
 			visited.insert(h);
 		}
 
-		// 6. 3D 盒体碰撞体 (BoxCollider3DComponent)
 		for (auto [h, xf, box] : registry.view<TransformComponent, BoxCollider3DComponent>().each())
 		{
 			if (visited.count(h))
@@ -356,7 +344,6 @@ namespace World
 			glm::vec3 worldMin, worldMax;
 			TransformAabb(world, localMin, localMax, worldMin, worldMax);
 			const glm::vec3 ext = (worldMax - worldMin) * 0.5f;
-			// 仅跳过贴地大跨度水平地面薄板(如纯平地砖/地面基座，Y<=0.25m且双轴大跨度)，不可误杀空中的高架桥、连廊、楼梯与挑空平台
 			if (worldMax.y <= 0.25f && ext.y <= 0.25f && ext.x >= 4.0f && ext.z >= 4.0f)
 				continue;
 			if (ext.x < 0.10f && ext.y < 0.10f && ext.z < 0.10f)
@@ -378,7 +365,6 @@ namespace World
 			visited.insert(h);
 		}
 
-		// 7. 3D 球体碰撞体 (SphereCollider3DComponent)
 		for (auto [h, xf, sphere] : registry.view<TransformComponent, SphereCollider3DComponent>().each())
 		{
 			if (visited.count(h))
@@ -407,7 +393,6 @@ namespace World
 			visited.insert(h);
 		}
 
-		// 8. 3D 胶囊体碰撞体 (CapsuleCollider3DComponent)
 		for (auto [h, xf, cap] : registry.view<TransformComponent, CapsuleCollider3DComponent>().each())
 		{
 			if (visited.count(h))
@@ -436,7 +421,6 @@ namespace World
 			visited.insert(h);
 		}
 
-		// 9. 动态导航障碍体 (NavMeshObstacleComponent)
 		for (auto [h, xf, obs] : registry.view<TransformComponent, NavMeshObstacleComponent>().each())
 		{
 			if (visited.count(h))
@@ -449,7 +433,6 @@ namespace World
 			glm::vec3 worldMin, worldMax;
 			TransformAabb(world, localMin, localMax, worldMin, worldMax);
 			const glm::vec3 ext = (worldMax - worldMin) * 0.5f;
-			// 仅跳过贴地大跨度水平地面薄板(如纯平地砖/地面基座，Y<=0.25m且双轴大跨度)，不可误杀空中的高架桥、连廊、楼梯与挑空平台
 			if (worldMax.y <= 0.25f && ext.y <= 0.25f && ext.x >= 4.0f && ext.z >= 4.0f)
 				continue;
 			if (ext.x < 0.10f && ext.y < 0.10f && ext.z < 0.10f)

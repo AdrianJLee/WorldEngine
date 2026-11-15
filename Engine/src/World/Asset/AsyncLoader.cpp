@@ -9,8 +9,6 @@ namespace World
 {
 	namespace
 	{
-		// A+B 段(读盘 + 解析 + 纯 CPU 构造):工作线程与内联回退走的**同一份**。
-		// 禁止在这里碰 RHI / Mesh 的进程内缓存 / ECS。
 		Ref<Mesh> LoadMeshNow(const std::string& logicalPath, std::string* error)
 		{
 			std::vector<uint8_t> bytes;
@@ -24,7 +22,6 @@ namespace World
 			return Mesh::BuildFromWModel(std::move(data), logicalPath, error);
 		}
 
-		// 工作项负载:只带"我是谁 + 加载哪个路径"。
 		struct MeshJob
 		{
 			AsyncLoader* Self = nullptr;
@@ -35,8 +32,6 @@ namespace World
 
 	AsyncLoader::~AsyncLoader()
 	{
-		// 工作项持有 this ⇒ 必须先取消并等它归零,否则工作线程会写已释放对象。
-		// (在飞任务无法中断,但它们会跑完并在这里被等到。)
 		m_InFlight.Cancel();
 		if (JobSystem::IsRunning())
 			JobSystem::Wait(&m_InFlight);
@@ -59,7 +54,6 @@ namespace World
 		if (startedNew) *startedNew = true;
 
 		const std::string logical = StringPool::Get().PathOf(path);
-		// 并行被禁 / JobSystem 未运行 ⇒ 内联算完:结果与异步路径逐字节相同(共用 LoadMeshNow)。
 		const bool runAsync = JobSystem::IsRunning() && JobSystem::ParallelAllowed();
 		if (!runAsync)
 		{
@@ -71,7 +65,6 @@ namespace World
 
 		JobDecl job;
 		job.Emplace(MeshJob { this, path, logical });
-		// 后台加载:低优先级,不与渲染/物理抢核。
 		job.Priority = JobPriority::Low;
 		job.Counter = &m_InFlight;
 		job.Entry = [](void* data)
@@ -91,14 +84,14 @@ namespace World
 		std::lock_guard<std::mutex> lock(m_Mutex);
 		const auto found = m_Entries.find(path);
 		if (found == m_Entries.end() || found->second.State != Phase::Pending)
-			return;   // Cancel 已经撤销过:结果直接丢弃,不复活条目
+			return;
 
 		Entry& entry = found->second;
 		if (mesh)
 		{
 			entry.State = Phase::Ready;
 			entry.Prepared = std::move(mesh);
-			m_ReadyQueue.push_back(path);   // 稳定顺序(提交确定性)
+			m_ReadyQueue.push_back(path);
 		}
 		else
 		{
@@ -125,7 +118,6 @@ namespace World
 				if (found == m_Entries.end() || found->second.State != Phase::Ready)
 					continue;
 				mesh = std::move(found->second.Prepared);
-				// 提交即交棒:此后权威状态在 Mesh 的进程内缓存里,异步层不再记账。
 				m_Entries.erase(found);
 			}
 			if (Mesh::AdoptWModel(path, std::move(mesh)))
@@ -139,7 +131,6 @@ namespace World
 		if (!path.IsValid())
 			return;
 		std::lock_guard<std::mutex> lock(m_Mutex);
-		// 在飞的工作项无法中断;删掉条目后它的 Publish 会因为找不到条目而丢弃结果。
 		m_Entries.erase(path);
 		m_ReadyQueue.erase(
 			std::remove(m_ReadyQueue.begin(), m_ReadyQueue.end(), path), m_ReadyQueue.end());
@@ -209,7 +200,7 @@ namespace World
 			}
 			lines.push_back(std::move(line));
 		}
-		std::sort(lines.begin(), lines.end());   // 稳定输出(诊断/测试可比较)
+		std::sort(lines.begin(), lines.end());
 		return lines;
 	}
 

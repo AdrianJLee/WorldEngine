@@ -41,7 +41,6 @@ static void TestCSMCascadeMatrices()
 	{
 		assert(cascades[i].SplitDistance > 0.0f);
 		assert(cascades[i].FrustumSphere.w > 0.0f);
-		// 矩阵对角线元素必须非零
 		assert(cascades[i].ViewProjection[0][0] != 0.0f);
 		assert(cascades[i].ViewProjection[1][1] != 0.0f);
 		assert(cascades[i].ViewProjection[2][2] != 0.0f);
@@ -70,14 +69,12 @@ static void TestLightRigSpotLightPackaging()
 	assert(rig.TotalLights == 3);
 	assert(rig.ShadowCaster);
 
-	// 验证 UBO 打包
 	assert(rig.Uniforms.LightCounts.x == 1);
 	assert(rig.Uniforms.LightCounts.y == 1);
 	assert(rig.Uniforms.LightCounts.w == 1);
 
-	// 聚光灯应该在 slot 2
 	const auto& spotGpu = rig.Uniforms.Lights[2];
-	assert(spotGpu.PositionType.w == 2.0f); // 2 = 聚光灯
+	assert(spotGpu.PositionType.w == 2.0f);
 	assert(spotGpu.DirectionRange.w == 25.0f); // Range
 	assert(std::abs(spotGpu.SpotAngles.x - std::cos(glm::radians(30.0f))) < 1e-4f);
 	assert(std::abs(spotGpu.SpotAngles.y - std::cos(glm::radians(45.0f))) < 1e-4f);

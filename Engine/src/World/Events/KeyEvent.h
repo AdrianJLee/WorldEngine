@@ -62,7 +62,6 @@ namespace World
 		EVENT_CLASS_TYPE(KeyReleased)
 	};
 
-	//处理字符输入
 	class KeyTypedEvent : public KeyEvent
 	{
 	public:

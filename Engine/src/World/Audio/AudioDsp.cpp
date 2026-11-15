@@ -500,12 +500,12 @@ namespace World::Audio
 		case U'.': case U',': case U'!': case U'?':
 		case U';': case U':': case U'-': case U'—':
 		case U'"': case U'\'':
-		case 0x3002: // '。'
-		case 0xFF0C: // '，'
-		case 0xFF01: // '！'
-		case 0xFF1F: // '？'
-		case 0xFF1B: // '；'
-		case 0xFF1A: // '：'
+		case 0x3002:
+		case 0xFF0C:
+		case 0xFF01:
+		case 0xFF1F:
+		case 0xFF1B:
+		case 0xFF1A:
 		case 0x2026: // '…'
 			return true;
 		default:

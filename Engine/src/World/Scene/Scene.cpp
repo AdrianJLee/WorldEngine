@@ -49,10 +49,10 @@ namespace World
 {
 	namespace
 	{
-		// ---- PLUG-T2c:活场景表 ----------------------------------------------------
-		// Scene 构造/析构维护 (WorldContext, registry) 指针;插件卸载前的活实例查询用它
-		// 枚举"进程内所有活场景"(可按 WorldContext 过滤)。表本身加锁;注册表内容的读写
-		// 仍由场景 owner 线程负责 —— 查询走宿主主线程的卸载路径(与场景同线程)。
+		// Process-wide registry of live scenes. Each Scene registers itself on construction and
+		// unregisters on destruction; plugin unload uses this to enumerate live scenes (optionally
+		// filtered by WorldContext). The table is locked, while registry reads and writes remain
+		// confined to the scene owner thread.
 		struct LiveSceneEntry
 		{
 			Scene* Owner = nullptr;
@@ -133,9 +133,8 @@ namespace World
 
 		thread_local bool s_InsideFramePipeline = false;
 
-
-
-		// 脚本属性按名字找 schema 字段(大小写敏感;不含嵌套/非叶类型)。
+		// Resolve a script-exposed property to its schema field by case-sensitive name.
+		// Nested and non-leaf fields are not resolvable here.
 		const Schema::FieldSchema* FindSchemaField(const Schema::TypeSchema& type, const std::string& name)
 		{
 			for (const Schema::FieldSchema& field : type.Fields)
@@ -194,8 +193,9 @@ namespace World
 			return false;
 		}
 
-		// W3f:刚体创建的唯一实现(世界启动与运行时 AddComponent 共用)。
-		// 形状/质量折算与 OnPhysics2DStart 的既有口径一致:位置/旋转取 Transform,尺寸乘 Scale。
+		// Single implementation for creating a 2D rigid body, shared by world start and runtime
+		// AddComponent. Position and rotation come from TransformComponent; shape dimensions are
+		// scaled by TransformComponent::Scale.
 		bool BuildRuntimeBody(b2WorldId worldId, entt::registry& registry,
 			std::unordered_map<entt::entity, b2BodyId>& bodies,
 			std::unordered_map<entt::entity, uint64_t>& filters, entt::entity entity)
@@ -235,12 +235,9 @@ namespace World
 			bodyDef.position = { transform->Location.x, transform->Location.y };
 			bodyDef.rotation = b2MakeRot(transform->GetEulerAngles().z);
 			bodyDef.motionLocks.angularZ = rb->FixedRotation;
-			bodyDef.isBullet = rb->Ccd;   // P7:CCD(高速小物体不隧穿)
+			bodyDef.isBullet = rb->Ccd;
 			const b2BodyId body = b2CreateBody(worldId, &bodyDef);
 			bodies[entity] = body;
-			// P5:每个 shape 统一挂 (a) 碰撞过滤(Box2D b2Filter 口径,取自刚体的 Layer/Mask)、
-			// (b) 传感器开关、(c) 事件开关 —— Box2D 的 enableContactEvents / enableSensorEvents
-			// **默认是 false**,不显式打开就永远收不到任何事件;(d) 实体句柄(供事件反查)。
 			const auto PrepareShape = [&](b2ShapeDef& shapeDef, bool isSensor)
 			{
 				shapeDef.filter.categoryBits = rb->Layer;
@@ -573,16 +570,14 @@ namespace World
 					}
 				}
 			}
-			// P5:记下建体时用的 (Layer,Mask) —— 运行时改组件后据此检测变化并 b2Shape_SetFilter。
 			filters[entity] = (static_cast<uint64_t>(rb->Layer) << 32) | static_cast<uint64_t>(rb->Mask);
 			return true;
 		}
 
-		// ---- P7:Box2D 关节(Fixed=Weld / Distance / Hinge=Revolute) ----
-		//
-		// 局部锚点用 b2JointDef::localFrameA/B(b2Transform 的 p 即局部连接点,旋转留单位),
-		// Box2D 自己按刚体当前位姿换算 —— 与 3D 侧"局部→世界"的算法语义一致。
-		// 两个实体都必须已经有活刚体;任一缺失 ⇒ 返回 false 交给调用方报可读错误。
+		// Box2D v3 joints: Fixed (weld), Distance, and Hinge (revolute). Local anchors are expressed
+		// through b2JointDef::localFrameA/B; Box2D converts them using each body's current pose,
+		// matching the 3D local-to-world convention. Both entities must already own a live body;
+		// otherwise return b2_nullJointId.
 		b2JointId BuildRuntimeJoint(b2WorldId worldId, entt::registry& registry,
 			const std::unordered_map<entt::entity, b2BodyId>& bodies, entt::entity owner)
 		{
@@ -624,8 +619,6 @@ namespace World
 						def.minLength = joint->MinDistance;
 						def.maxLength = joint->MaxDistance;
 					}
-					// length 由 Box2D 按 localFrameA/B 的初始世界距离推导(默认 1.0 是占位);
-					// 这里显式留 < 0 时交给 Box2D 的默认行为不可靠,所以按两刚体当前位姿算一次。
 					const b2Vec2 worldA = b2Body_GetWorldPoint(ownerBodyId, { joint->AnchorSelf.x, joint->AnchorSelf.y });
 					const b2Vec2 worldB = b2Body_GetWorldPoint(otherBodyId, { joint->AnchorOther.x, joint->AnchorOther.y });
 					def.length = b2Distance(worldA, worldB);
@@ -648,15 +641,8 @@ namespace World
 			return created;
 		}
 
-		// ---- P5:把 Box2D 的事实翻译成 ECS 事件 ----
 		//
-		// Box2D 原生只给 begin/end(b2World_GetContactEvents / b2World_GetSensorEvents),
-		// **没有 persist** —— 这里用"每步枚举当前接触、减去本步 begin"补齐,让 2D/3D 对外是
-		// 同一套 Begin/Persist/End 语义。
 		//
-		// 只做翻译,不做策略:事件顺序由 Box2D 的数组顺序 + registry 遍历顺序决定,
-		// 同一固定步输入下**确定**(可复现)。事件里的实体句柄来自 shape 的 userData,
-		// shape 已销毁(End 事件里可能出现)则跳过 —— 不做悬垂反查。
 		uint64_t PackEntityPair(entt::entity a, entt::entity b)
 		{
 			const uint32_t x = entt::to_integral(a);
@@ -713,6 +699,11 @@ namespace World
 			AppendContactGeometry(manifold, event, 0, 0);
 		}
 
+		// Translate Box2D contact and sensor facts into the engine's unified Begin/Persist/End
+		// event stream. Box2D natively reports begin/end only, so Persist is derived by enumerating
+		// current contacts and subtracting this step's Begin entries. Event order is deterministic:
+		// Box2D array order followed by registry iteration order. Stale shape handles are skipped
+		// rather than dereferenced.
 		void HarvestPhysics2DEvents(b2WorldId world, entt::registry& registry,
 			const std::unordered_map<entt::entity, b2BodyId>& bodies,
 			std::vector<Physics::ContactEvent>& outContacts, std::vector<Physics::TriggerEvent>& outTriggers,
@@ -727,7 +718,6 @@ namespace World
 			for (int index = 0; index < contactEvents.beginCount; ++index)
 			{
 				const b2ContactBeginTouchEvent& source = contactEvents.beginEvents[index];
-				// 传感器接触由 sensor 事件通道负责,避免同一事实报两遍。
 				if (b2Shape_IsSensor(source.shapeIdA) || b2Shape_IsSensor(source.shapeIdB)) continue;
 				const entt::entity entityA = ResolveShapeEntity(source.shapeIdA);
 				const entt::entity entityB = ResolveShapeEntity(source.shapeIdB);
@@ -782,7 +772,7 @@ namespace World
 				Physics::ContactEvent event;
 				event.EntityA = entityA;
 				event.EntityB = entityB;
-				event.Phase = Physics::ContactPhase::End;   // 流形此时已不可靠 ⇒ 几何量保持为零
+				event.Phase = Physics::ContactPhase::End;
 				event.PointCount = 0;
 				outContacts.push_back(event);
 			}
@@ -800,7 +790,7 @@ namespace World
 				event.Phase = Physics::ContactPhase::Begin;
 				const uint64_t beginKey = PackEntityPair(sensor, visitor);
 				beganTriggers.insert(beginKey);
-				sensorOverlaps.insert(beginKey);   // Persist 的事实源:仍在重叠的配对
+				sensorOverlaps.insert(beginKey);
 				outTriggers.push_back(event);
 			}
 			for (int index = 0; index < sensorEvents.endCount; ++index)
@@ -817,11 +807,9 @@ namespace World
 				outTriggers.push_back(event);
 			}
 
-			// Persist(传感器):Box2D **不把传感器重叠算作接触** —— b2Body_GetContactData 枚举不到,
-			// 所以这里用场景自己维护的"仍在重叠"集合补齐。顺序取有序集合 ⇒ 同一固定步输入下确定。
 			for (const uint64_t key : sensorOverlaps)
 			{
-				if (beganTriggers.count(key)) continue;   // 本步刚 Begin 的,不重复报 Persist
+				if (beganTriggers.count(key)) continue;
 				const entt::entity sensor = static_cast<entt::entity>(key >> 32);
 				const entt::entity visitor = static_cast<entt::entity>(key & 0xFFFFFFFFu);
 				Physics::TriggerEvent event;
@@ -831,7 +819,6 @@ namespace World
 				outTriggers.push_back(event);
 			}
 
-			// Persist:本步仍在接触、但不是本步 Begin 的配对。两个刚体都会枚举到同一条接触 ⇒ 去重。
 			std::unordered_set<uint64_t> persistedContacts;
 			for (const entt::entity entity : registry.view<RigidBody2DComponent>())
 			{
@@ -849,7 +836,7 @@ namespace World
 					if (entityA == entt::null || entityB == entt::null) continue;
 					const bool sensorA = b2Shape_IsValid(data.shapeIdA) && b2Shape_IsSensor(data.shapeIdA);
 					const bool sensorB = b2Shape_IsValid(data.shapeIdB) && b2Shape_IsSensor(data.shapeIdB);
-					if (sensorA || sensorB) continue;   // 传感器重叠不在这里(见上面 sensorOverlaps 通道)
+					if (sensorA || sensorB) continue;
 					const uint64_t key = PackEntityPair(entityA, entityB);
 					if (beganContacts.count(key) || !persistedContacts.insert(key).second) continue;
 					Physics::ContactEvent event;
@@ -874,8 +861,6 @@ namespace World
 
 	Scene::~Scene()
 	{
-		// sink 是跨帧装在场景上的(见 Renderer/RenderExtract.h):场景先死时必须通知宿主
-		// 忘掉它,否则渲染器里那个 Scene* 会悬垂。
 		if (m_RenderExtractSink)
 		{
 			m_RenderExtractSink->OnExtractSceneDestroyed(*this);
@@ -990,14 +975,12 @@ namespace World
 			m_FrameSystems = std::make_unique<Gameplay::SystemRegistry>();
 		Gameplay::SystemDesc desc;
 		desc.Name = system.Name;
-		// PURE-ECS:阶段与顺序依赖来自注册方(默认 Update/无依赖),不再硬编码。
 		desc.Phase = system.Phase;
 		desc.ParallelSafe = system.ParallelSafe;
 		desc.After = system.After;
 		desc.Interval = system.Interval;
 		desc.Condition = system.Condition;
 		desc.Owner = system.Owner;
-		// WP4:声明式读写集透传给调度器(相位内冲突判定)。
 		desc.Reads = std::move(system.Reads);
 		desc.Writes = std::move(system.Writes);
 		desc.AccessDeclared = system.AccessDeclared;
@@ -1073,7 +1056,6 @@ namespace World
 					&& std::string_view(itemType.name()) == std::string_view(type.name()));
 		};
 
-		// 检查 Startup
 		const auto sFound = std::find_if(m_StartupSystems.begin(), m_StartupSystems.end(),
 			[&isMatching](const LifecycleSystem& item) { return isMatching(item.TypeIndex); });
 		if (sFound != m_StartupSystems.end())
@@ -1082,7 +1064,6 @@ namespace World
 			return true;
 		}
 
-		// 检查 Teardown
 		const auto tFound = std::find_if(m_TeardownSystems.begin(), m_TeardownSystems.end(),
 			[&isMatching](const LifecycleSystem& item) { return isMatching(item.TypeIndex); });
 		if (tFound != m_TeardownSystems.end())
@@ -1205,21 +1186,16 @@ namespace World
 		}
 	}
 
-	// W5-3:帧系统调度统一走 Gameplay::SystemRegistry
-	// (阶段/同阶段依赖/并行安全并行派发/逐系统耗时),Scene 只保留面向宿主的薄封装。
 	void Scene::RunFrameSystems(Timestep ts)
 	{
 		AssertOwnerThread();
 		AdvanceWorldTick();
-		// WP5:可变帧时间推进(TimeScale 只缩放 DeltaSeconds,不改固定步长;暂停时宿主不调本函数)。
 		Gameplay::TimerSystem::BeginVariableFrame(*this, ts);
-		// 一帧的耗时表:谁先跑谁清(固定阶段先于可变阶段,见 OnFixedUpdate)。帧末复位。
 		if (!m_FrameTimingsBegun)
 		{
 			m_FrameSystemTimings.clear();
 			m_FrameTimingsBegun = true;
 		}
-		// P5:本帧一个固定步都没跑 ⇒ 本帧不可能有新物理事件,把上一帧的清掉(读到的永远是"本帧的")。
 		if (!m_PhysicsEventsBegun)
 			ClearPhysicsEvents();
 		if (!m_FrameSystems)
@@ -1235,9 +1211,6 @@ namespace World
 			~PipelineScopeGuard() { s_InsideFramePipeline = false; }
 		} guard;
 
-		// PURE-ECS(工业口径):可变阶段 = Update → Late → PreRender,每帧一次。
-		// **Fixed 阶段不在这里** —— 它在 RunFixedFrameSystems 里按固定 dt 跑 0..N 次。
-		// 同阶段内的顺序依赖由 SystemRegistry 的 After 拓扑排序负责。
 		for (int phase = static_cast<int>(Gameplay::SystemPhase::Update);
 			phase <= static_cast<int>(Gameplay::SystemPhase::PreRender); ++phase)
 		{
@@ -1255,31 +1228,25 @@ namespace World
 			}
 		}
 		TickGameplayScriptKits(*this, GetTime().DeltaSeconds);
-		m_FrameTimingsBegun = false;   // 本帧结束:下一帧重新开始收集
-		m_PhysicsEventsBegun = false;  // 本帧结束:下一帧的固定步重新清空物理事件
+		m_FrameTimingsBegun = false;
+		m_PhysicsEventsBegun = false;
 	}
 
-	// ---- P6:固定步长 → 渲染插值(仅表现层) ----
 	void Scene::SetFixedStepAlpha(float alpha)
 	{
 		m_FixedStepAlpha = std::clamp(alpha, 0.0f, 1.0f);
 	}
 
+	// Capture the authoritative local TRS of every interpolated entity at the end of a fixed step.
+	// Only existing state is updated here; state creation happens outside the frame pipeline
+	// (OnRuntimeStart or EnsurePhysicsBody).
 	void Scene::RecordPhysicsInterpolationState()
 	{
 		if (!m_PhysicsInterpolationEnabled) return;
 
-		// 只**更新**已有状态,不做结构写 —— 本函数在固定步阶段(帧管线内)被调用,
-		// 而运行态的结构写是受保护的。状态的创建放在两处非帧内的点:
-		//   * OnRuntimeStart(所有物理实体);
-		//   * EnsurePhysicsBody(运行时 AddComponent 补建刚体的提交点,新实体当帧补上)。
 		for (const entt::entity entity : m_Registry.view<PhysicsInterpolationState>())
 		{
 			auto& state = m_Registry.get<PhysicsInterpolationState>(entity);
-			// P6:记**局部**变换(权威分量);世界矩阵由渲染侧用插值后的局部变换做层级合成。
-			// 这样父子的相对关系在插值后仍然成立(旧实现插值世界矩阵 ⇒ 子相对父每步跳一次)。
-			// O2(2026-10-05):直接拷权威 TRS,不再 Compose 成矩阵存 —— 消费者要的就是 TRS,
-			// 存矩阵等于"合成了又拆开"(见 PhysicsInterpolationState 说明与标准 §6.3)。
 			if (const auto* transform = m_Registry.try_get<TransformComponent>(entity))
 			{
 				state.PreviousLocation = transform->Location;
@@ -1290,8 +1257,6 @@ namespace World
 		}
 	}
 
-	// ---- P5:物理事实 → ECS 事件队列 ----
-	// 产出在固定步长阶段(物理系统),消费在可变阶段(任意系统)。见 Scene.h 的契约说明。
 	void Scene::EnqueueContactEvent(const Physics::ContactEvent& event)
 	{
 		m_ContactEvents.push_back(event);
@@ -1308,14 +1273,11 @@ namespace World
 		m_TriggerEvents.clear();
 	}
 
-	// ---- 固定步长阶段(工业口径)----
-	// 物理与移动在 `PreFixed` / `Fixed` 推进:它们必须跑固定 dt 才可复现 ——
-	// 同一段真实时间、不管帧率是多少,结果一致(GameApp 的累加器负责"跑几步")。
+	// Fixed-step stage. Physics and movement advance here with a fixed dt so results are
+	// reproducible regardless of frame rate; GameApp's accumulator decides how many steps run.
 	void Scene::RunFixedFrameSystems(Timestep fixedDt)
 	{
 		AssertOwnerThread();
-		// WP5:固定步时间服务由 PreFixed 阶段的 `timer-system` 推进;它被禁用/未注册时这里兜底,
-		// 保证 GetTime() 不依赖某个可选系统的开关状态(默认路径仍是单写者,不重复计数)。
 		if (!m_FrameSystems || !m_FrameSystems->IsEnabled(Gameplay::TimerSystem::kSystemName))
 			Gameplay::TimerSystem::AdvanceFixedStep(*this, fixedDt);
 		if (!m_FrameTimingsBegun)
@@ -1323,7 +1285,6 @@ namespace World
 			m_FrameSystemTimings.clear();
 			m_FrameTimingsBegun = true;
 		}
-		// P5:本帧的第一个固定步 ⇒ 物理事件从这里开始累积(一帧 0..N 步只清一次)。
 		if (!m_PhysicsEventsBegun)
 		{
 			ClearPhysicsEvents();
@@ -1359,15 +1320,11 @@ namespace World
 	void Scene::OnFixedUpdate(Timestep fixedDt)
 	{
 		AssertOwnerThread();
-		// 与 OnUpdateRuntime 对称:**不做运行态守卫** —— 宿主已经按"运行时才调"接线,
-		// 而两个物理系统自身有空世界保护(OnUpdatePhysics2D/3D 各自早退),
-		// 无守卫让 headless 测试能直接按固定步驱动(与 OnUpdateRuntime 同一用法)。
 		EnsureDefaultFrameSystems();
 		RunFixedFrameSystems(fixedDt);
 	}
 	const char* Scene::GetFrameSystemStatsDescription(const Scene& scene)
 	{
-		// 静态缓冲:仅供日志/调试打印,不做线程安全承诺。
 		static std::string description;
 		description.clear();
 		for (const FrameSystemTiming& timing : scene.m_FrameSystemTimings)
@@ -1394,7 +1351,6 @@ namespace World
 		scene.AssertOwnerThread();
 		if (scene.m_State == SceneState::Stopping || scene.m_StopRequested)
 			throw std::logic_error("Script structural writes are forbidden while the scene is stopping");
-		// 只放行生命周期回调内的白名单写;回调外仍需走既有的结构提交点。
 		if (scene.m_CallbackDepth == 0 && !scene.m_Committing)
 			throw std::logic_error("Script structural writes are only allowed inside lifecycle callbacks or structural commits");
 		++scene.m_ScriptWriteDepth;
@@ -1406,10 +1362,6 @@ namespace World
 			--m_Scene->m_ScriptWriteDepth;
 	}
 
-	// W4:事件/计时器回调的派发作用域。与生命周期回调的 InvokeCallback 同源地抬升
-	// m_CallbackDepth 并设置"当前脚本来源",同时打开白名单结构写窗口(m_ScriptWriteDepth),
-	// 使 CreateEntityShell / AddComponent / SetParent 在事件/计时器回调里当帧生效。
-	// owner(句柄含场景令牌 + generation)不可用时 IsValid()==false,调用方不得执行回调体。
 	Scene::ScriptCallbackScope::ScriptCallbackScope(Scene& scene, Entity owner, entt::id_type component,
 		uint64_t generation)
 		: m_Scene(&scene)
@@ -1446,7 +1398,6 @@ namespace World
 		AssertOwnerThread();
 		if (m_State == SceneState::Stopping || m_StopRequested)
 			throw std::logic_error("Cannot create an entity shell while the scene is stopping");
-		// 回调深度是本契约唯一放行的检查;活动场景在回调外仍只接受提交点写入。
 		if (m_CallbackDepth == 0 && IsActive() && !m_Committing)
 			throw std::logic_error("An active scene accepts structural writes only while committing a command or inside a script callback");
 		const entt::entity handle = m_Registry.create();
@@ -1473,8 +1424,6 @@ namespace World
 	entt::registry& Scene::GetRegistry() { AssertStructuralWrite(); return m_Registry; }
 	const entt::registry& Scene::GetRegistry() const { AssertOwnerThread(); return m_Registry; }
 
-	// P4-U13b:Prefab 实例注册表的访问器。它们只碰 std::vector 成员,不写 entt 注册表结构,
-	// 所以只做线程归属检查(与 GetWorldSettings 同类);结构写保护仍由 GetRegistry 承担。
 	std::vector<Gameplay::PrefabInstanceRecord>& Scene::PrefabInstances()
 	{
 		AssertOwnerThread();
@@ -1611,8 +1560,6 @@ namespace World
 
 	bool Scene::CanApplyModuleReload() const
 	{
-		// 与 FlushStructuralChanges 的守卫同源:回调内/结构提交点内禁止改脚本实例,
-		// 停止流程中也不允许(即将销毁全部实例)。
 		return m_CallbackDepth == 0 && !m_Committing && m_ScriptWriteDepth == 0 && !m_StopRequested
 			&& m_State != SceneState::Stopping;
 	}
@@ -1669,18 +1616,16 @@ namespace World
 	}
 
 
-
 	void Scene::DestroyPhysicsJoint(entt::entity entity)
 	{
 		if (!m_Registry.try_get<JointComponent>(entity)) return;
 		const auto it = m_PhysicsJoints2D.find(entity);
 		if (it == m_PhysicsJoints2D.end()) return;
 		const b2JointId jointId = it->second;
-		m_PhysicsJoints2D.erase(it);   // 先断引用再销毁(重入/失败都不留悬垂)
+		m_PhysicsJoints2D.erase(it);
 		if (b2Joint_IsValid(jointId)) b2DestroyJoint(jointId, true);
 	}
 
-	// 反向清理:某实体被删时,其它实体指向它的关节也要拆掉(否则 Box2D 里会留下悬垂 pair)。
 	void Scene::DestroyJointsReferencing(entt::entity entity)
 	{
 		for (const entt::entity owner : m_Registry.view<JointComponent>())
@@ -1881,14 +1826,11 @@ namespace World
 		if (!m_Registry.valid(entity)) return;
 		auto* joint = m_Registry.try_get<JointComponent>(entity);
 		if (!joint) return;
-		// 已经建好(重复调用):与旧 BuildRuntimeJoint 的早退守卫同义。
 		if (b2Joint_IsValid(FindJoint2D(m_PhysicsJoints2D, entity))) return;
 
 		const bool has3D = m_Registry.all_of<RigidBody3DComponent>(entity);
 		if (m_Physics3D && has3D)
 		{
-			// 3D:交给 Jolt 约束。两端都必须已有活刚体,否则 Physics3DWorld::CreateJoint 会抛
-			// 可读错误 —— 这里先自己判一次,把"还没就绪"和"配置错误"分开(前者静默跳过)。
 			const entt::entity other = joint->Connected;
 			if (!m_Registry.valid(other) || other == entity) return;
 			if (!m_Registry.all_of<RigidBody3DComponent>(other)) return;
@@ -1904,7 +1846,6 @@ namespace World
 			return;
 		}
 		const b2JointId created = BuildRuntimeJoint(m_PhysicsWorldId, m_Registry, m_PhysicsBodies2D, entity);
-		// 目标还没就绪(对方没有活刚体/组件还没挂全):留空,下一次 Start 或补挂时再建。
 		if (b2Joint_IsValid(created)) m_PhysicsJoints2D[entity] = created;
 		else m_PhysicsJoints2D.erase(entity);
 	}
@@ -1915,10 +1856,6 @@ namespace World
 		const auto it = m_PhysicsBodies2D.find(entity);
 		if (it == m_PhysicsBodies2D.end()) return;
 		const b2BodyId bodyId = it->second;
-		// P5:销毁"接触/重叠中"的刚体时,存活方必须收到配对的 End。
-		// 实测(tests/World/PhysicsEventsTests.cpp 的 destroy-while-touching):Box2D 在
-		// b2DestroyBody 时**不发** end 事件(3D 的 Jolt 会发)—— 所以这里在销毁前主动补发,
-		// 否则按 Begin/Persist 维护集合的订阅者会留下悬挂条目。
 		if (b2Body_IsValid(bodyId))
 		{
 			const int capacity = b2Body_GetContactCapacity(bodyId);
@@ -1953,19 +1890,16 @@ namespace World
 				}
 			}
 		}
-		// 先把引用摘掉,再销毁 Box2D 刚体(失败/重入都不会留下悬垂句柄)。
 		m_PhysicsBodies2D.erase(it);
 		m_PhysicsFilter2D.erase(entity);
 		if (b2Body_IsValid(bodyId)) b2DestroyBody(bodyId);
 	}
 
-	// ---- W3f:2D 物理运行时 API ----
 	bool Scene::IsPhysics2DRunning() const
 	{
 		return b2World_IsValid(m_PhysicsWorldId);
 	}
 
-	// 组件 id 走 schema 的 StorageBinding(entt 类型 hash 已隐式注册,取不到不代表"没有该组件")。
 	bool Scene::TryGetPhysicsBody(entt::entity entity, b2BodyId* bodyId, std::string* error)
 	{
 		auto Fail = [&](const std::string& message)
@@ -2046,18 +1980,14 @@ namespace World
 		if (!m_Registry.valid(entity)) return;
 		auto* rigidBody = m_Registry.try_get<RigidBody2DComponent>(entity);
 		if (!rigidBody) return;
-		// P6:运行时补建刚体 ⇒ 同步补插值状态(本方法是结构提交点,允许结构写)。
 		if (m_PhysicsInterpolationEnabled && !m_Registry.all_of<PhysicsInterpolationState>(entity))
 			m_Registry.emplace<PhysicsInterpolationState>(entity);
 		if (!b2World_IsValid(m_PhysicsWorldId))
 		{
-			// 世界未启动:AddComponent 只落组件配置;下一次 OnRuntimeStart 会照配置建刚体。
 			m_PhysicsBodies2D.erase(entity);
 			return;
 		}
 		if (BuildRuntimeBody(m_PhysicsWorldId, m_Registry, m_PhysicsBodies2D, m_PhysicsFilter2D, entity)) return;
-		// 已存在的刚体:组件是唯一事实源,类型在脚本侧改过后同步给 Box2D
-		// (含 shape 的质量/惯量重算)。Transform 保持 Box2D 的权威状态,不在这里回推。
 		const b2BodyId bodyId = FindBody2D(m_PhysicsBodies2D, entity);
 		if (!b2Body_IsValid(bodyId)) return;
 		b2BodyType box2dType = b2_staticBody;
@@ -2072,14 +2002,10 @@ namespace World
 
 		SyncBodyFilter2D(entity);
 
-		// 3D 侧同口径:运行时改 Layer/Mask 需要重映射 ObjectLayer。
 		if (m_Physics3D)
 			m_Physics3D->RefreshBodyFilter(entity);
 	}
 
-	// P5:运行时改 Layer/Mask ⇒ 逐 shape 重设 filter。旧实现只在建体时写一次 ⇒ 之后改组件
-	// **静默不生效**。这里按"组件值 vs 建体时记录"的整数比较做幂等同步;任何写入路径
-	// (脚本/属性面板/读档/复制)都因此生效。
 	void Scene::SyncBodyFilter2D(entt::entity entity)
 	{
 		const auto* rigidBody = m_Registry.try_get<RigidBody2DComponent>(entity);
@@ -2152,7 +2078,6 @@ namespace World
 		}
 	}
 
-	// ---- PURE-ECS:帧内一次的三个步骤(见 Scene.h 的说明)----
 	void Scene::BeginFrame()
 	{
 		AssertOwnerThread();
@@ -2177,7 +2102,6 @@ namespace World
 		if (m_AnimationDone)
 			return;
 		m_AnimationDone = true;
-		// 互斥管线：AnimGraphSystem 驱动带 AnimGraphComponent 的实体；AnimationPlayerSystem 驱动简单播放器实体
 		AnimGraphSystem::Update(*this, dt.GetSeconds());
 		AnimationPlayerSystem::Update(*this, dt.GetSeconds());
 	}
@@ -2197,19 +2121,10 @@ namespace World
 
 	const FrameExtract& Scene::RenderExtract() const
 	{
-		// const 重载不惰性创建(不可能返回可写引用);没有缓冲时返回一个空壳。
 		static const FrameExtract kEmpty;
 		return m_RenderExtract ? *m_RenderExtract : kEmpty;
 	}
 
-	// P6:物理插值的**层级**合成。Hierarchical composition of physics transform interpolation
-	// TransformInterpolation 同口径):
-	//   1) 每个实体的渲染局部变换 = 有插值状态 ? 在"上一固定步的局部"与"当前局部"之间插值
-	//      : 当前局部(未受物理驱动的实体本就不变);
-	//   2) 渲染世界矩阵 = 父渲染世界 * 渲染局部(按 InheritTransform)。
-	// 关键:插值作用在**局部**变换上,所以父子的相对关系在插值后仍然成立 ——
-	// 旧实现插值世界矩阵,子实体用权威世界矩阵,子相对父每固定步跳一次(可见抖动)。
-	// 只有"自身被插值"或"祖先被插值"的实体才需要槽位;其余实体的权威矩阵就是渲染矩阵。
 	void Scene::EnsureInterpolatedWorldTransforms(float alpha)
 	{
 		AssertOwnerThread();
@@ -2225,7 +2140,6 @@ namespace World
 
 		extract.InterpolatedModels.reserve(m_Registry.view<PhysicsInterpolationState>().size() + 8);
 
-		// 前序遍历(与 Hierarchy::UpdateWorldTransforms 同序):保证父的渲染世界矩阵先算好。
 		struct Frame { entt::entity Entity; glm::mat4 ParentWorld; bool ParentInterpolated; };
 		std::vector<Frame> stack;
 		for (const entt::entity entity : m_Registry.view<TransformComponent>())
@@ -2256,7 +2170,6 @@ namespace World
 			const bool inherit = !hierarchy || hierarchy->InheritTransform;
 			const glm::mat4 renderWorld = inherit ? frame.ParentWorld * renderLocal : renderLocal;
 
-			// 该实体的渲染矩阵是否与权威世界矩阵不同(需要给 draw 一个替代矩阵)。
 			const bool differs = interpolateSelf || (inherit && frame.ParentInterpolated);
 			if (differs)
 			{
@@ -2277,7 +2190,7 @@ namespace World
 			return;
 		m_RenderExtractDone = true;
 		if (!m_RenderExtractSink)
-			return;   // 无渲染宿主(纯逻辑测试/工具):抽取不是必需的
+			return;
 		RenderExtract().Clear();
 		m_RenderExtractSink->ExtractScene(*this, deltaSeconds);
 		BuildOctree();
@@ -2477,7 +2390,6 @@ namespace World
 				emComp.EmitterDuration = em.EmitterDuration;
 				emComp.Duration = asset->Duration;
 
-				// 【模块化动力学驱动】真正读取 em.Modules 堆栈并驱动全局粒子池！
 				float customDamping = 0.0f;
 				glm::vec3 attractorCenter(0.0f);
 				float attractorStrength = 0.0f;
@@ -2490,7 +2402,6 @@ namespace World
 				{
 					if (!mod.Enabled) continue;
 
-					// 0. 发射与生成控制模块 (Emitter Stage)
 					if (mod.Id == "mod.emitter.spawn_rate")
 					{
 						emComp.EmissionRate = mod.GetFloat("SpawnRate", 50.0f) * vfx.Intensity;
@@ -2504,7 +2415,6 @@ namespace World
 						}
 					}
 
-					// 1. 粒子初始化与几何分布模块 (Spawn Stage)
 					else if (mod.Id == "mod.spawn.init_particle")
 					{
 						emComp.Lifetime = mod.GetFloat("Lifetime", 2.0f);
@@ -2662,7 +2572,6 @@ namespace World
 						const auto* pC = mod.FindParam("OrbitCenter");
 						if (pC) orbitCenter = glm::vec3(pC->VecVal);
 					}
-					// 3. 渲染器设置模块 (Render Stage)
 					else if (mod.Id == "mod.render.sprite")
 					{
 						int bMode = static_cast<int>(mod.GetFloat("BlendMode", 1.0f));
@@ -2754,7 +2663,6 @@ namespace World
 					}
 				}
 
-				// 点引力黑洞向心加速度计算
 				if (std::abs(attractorStrength) > 1e-4f)
 				{
 					float simDt = dt * vfx.PlaybackSpeed;
@@ -2768,7 +2676,6 @@ namespace World
 					}
 				}
 
-				// 速度阻尼
 				if (customDamping > 0.001f)
 				{
 					float simDt = dt * vfx.PlaybackSpeed;
@@ -2794,7 +2701,6 @@ namespace World
 					}
 				}
 
-				// 单体常驻或瞬态爆发初始化 (当池内无活跃粒子时自动生成)
 				if (em.EmissionMode == VfxEmissionMode::Single && pool.ActiveCount() == 0)
 				{
 					pool.Emit(em.SingleCount > 0 ? em.SingleCount : 1, emComp, pos, rot);
@@ -2914,13 +2820,7 @@ namespace World
 	{
 		if (!m_FrameSystemDefinitions.empty())
 			return;
-		// WP5:PreFixed 阶段此前是空的。固定步时间服务(步长/计数)由这个内置系统推进,
-		// Owner 显式标 Builtin,便于 SystemsPanel/自动化断言系统归属。
 		RegisterFrameSystem(Gameplay::TimerSystem::MakePreFixedSystem(*this));
-		// PURE-ECS(工业口径):**物理与移动跑固定步长**(`Fixed` 阶段)。
-		// 此前它们注册在默认的 `Update` 阶段、拿的是可变帧时间 ⇒ 同一段真实时间在不同帧率下
-		// 结果不同(物理不可复现)。引擎的累加器(GameApp 的 m_Accumulator / MaxFixedStepsPerFrame)
-		// 已经负责"一帧跑几步",这里只是把系统挪到它该在的阶段。
 		RegisterFrameSystem({ "physics-2d", false, [this](Timestep ts) { OnUpdatePhysics2D(ts); },
 			Gameplay::SystemPhase::Fixed, {} });
 		RegisterFrameSystem({ "physics-3d", false, [this](Timestep ts) { OnUpdatePhysics3D(ts); },
@@ -2943,8 +2843,6 @@ namespace World
 			if (m_NavMesh && m_NavMesh->GetPolygonCount() > 0)
 				NavMeshSystem::Update(*this, ts.GetSeconds(), *m_NavMesh);
 		}, Gameplay::SystemPhase::Fixed, { "physics-3d" } });
-		// 可变阶段(每帧一次):世界矩阵传播/相机/动画/抽取 —— 表现层,看到的是本帧
-		// **最后一次**物理步之后的位姿(GameApp 的顺序是 Fixed(0..N) → Update → Late → PreRender)。
 		RegisterFrameSystem({ "transform-system", false, [this](Timestep ts) { (void)ts; TransformSystem::UpdateWorldTransforms(m_Registry); } });
 		RegisterFrameSystem({ "eqs-tactical-system", false,
 			[this](Timestep ts) {
@@ -2958,18 +2856,12 @@ namespace World
 			Gameplay::SystemPhase::Late, { "virtual-camera-system" } });
 		RegisterFrameSystem({ "post-process-system", false, [this](Timestep ts) { PostProcessPipeline::Update(*this, ts.GetSeconds()); },
 			Gameplay::SystemPhase::PreRender, {} });
-		// PURE-ECS:骨骼动画采样进 `PreRender` 阶段 —— 它必须排在 transform-system 之后、
-		// 渲染之前;进管线后它出现在 Systems Pipeline 里,用户系统也能用 `after` 排序它。
-		// 幂等:编辑态不跑帧系统,由 SceneRenderer 兜底跑同一个 EnsureAnimationAdvanced。
 		RegisterFrameSystem({ "sprite-animation-system", false,
 			[this](Timestep ts) { ClearAnimationEvents(); SpriteAnimationSystem::Update(m_Registry, ts, this); },
 			Gameplay::SystemPhase::PreRender, {} });
 		RegisterFrameSystem({ "animation-system", false,
 			[this](Timestep ts) { EnsureAnimationAdvanced(ts); },
 			Gameplay::SystemPhase::PreRender, {} });
-		// PURE-ECS:渲染抽取也进管线(PreRender,**排在 animation-system 之后** ——
-		// 蒙皮绘制要拿本帧的调色板)。相机无关,所以这里做;剔除/阴影矩阵/pass 留在提交侧。
-		// 编辑态不跑帧系统 ⇒ SceneRenderer::SubmitScene 里兜底跑同一个 EnsureRenderExtract。
 		RegisterFrameSystem({ "foliage-interaction-system", false,
 			[this](Timestep ts) {
 				const float dt = std::clamp(ts.GetSeconds(), 1.0f / 120.0f, 1.0f / 30.0f);
@@ -3020,8 +2912,6 @@ namespace World
 	{
 		AssertOwnerThread();
 		if (IsActive()) return;
-		// P1b D6:2D/3D 物理同实体互斥 —— 在创建任何物理世界之前校验;失败时场景保持 Stopped
-		// 并抛出可读错误(编辑器 Play 捕获后回 Edit,日志里能看到原因)。
 		std::string physicsError;
 		if (!Physics3DWorld::ValidateScene(*this, &physicsError))
 		{
@@ -3030,9 +2920,6 @@ namespace World
 		}
 		OnPhysics2DStart();
 		OnPhysics3DStart();
-		// P7:两个物理世界都就绪后再建关节 —— 关节要求两端都已有活刚体,而 3D 分支依赖
-		// m_Physics3D 已存在(放在 OnPhysics2DStart 里会让 3D 关节永远建不出来)。
-		// 顺序按 registry 遍历 ⇒ 同一存档输入下确定。
 		for (const auto entity : m_Registry.view<JointComponent>())
 		{
 			EnsurePhysicsJoint(entity);
@@ -3045,7 +2932,6 @@ namespace World
 			EnsurePhysicsJoint2D(entity);
 		for (const auto entity : m_Registry.view<WheelJoint2DComponent>())
 			EnsurePhysicsJoint2D(entity);
-		// P6:为物理实体预建插值状态(结构写只允许在非运行态 / 提交点做;这里 m_State 还是 Stopped)。
 		if (m_PhysicsInterpolationEnabled)
 		{
 			for (const auto entity : m_Registry.view<RigidBody2DComponent>())
@@ -3055,9 +2941,6 @@ namespace World
 				if (!m_Registry.all_of<PhysicsInterpolationState>(entity))
 					m_Registry.emplace<PhysicsInterpolationState>(entity);
 		}
-		// PECS(相机):进入 Running 之前为所有相机预建帧数据视图(结构写只允许在非运行态/提交点做)。
-		// 视图书里 Valid=false ⇒ 第 5 条隐患(FixedAspectRatio 相机读档后按默认投影渲染)在
-		// 本帧第一次 EnsureView 无条件重算时被修掉。
 		for (const auto entity : m_Registry.view<CameraComponent>())
 			EnsureCameraView(entity);
 		EnsureDefaultFrameSystems();
@@ -3066,8 +2949,6 @@ namespace World
 		{
 			ScriptEngine::LoadSystemScripts(*this);
 		}
-		// PURE-ECS:模块登记的场景系统(项目层 C++ 系统)在引擎内建帧系统之后挂上;
-		// 与 Lua 系统脚本同一时机、同一个 SystemRegistry。契约见 WorldContext.h。
 		m_Context->RunSceneAttachHooks(*this);
 		m_State = SceneState::Running;
 		RunStartupSystems();
@@ -3077,13 +2958,10 @@ namespace World
 	void Scene::OnSimulationStop() { StopScene(); }
 
 
-
 	void Scene::StopScene()
 	{
 		AssertOwnerThread();
 		if (m_State == SceneState::Stopping) return;
-		// PURE-ECS:模块登记的场景系统先撤销(与 RunSceneAttachHooks 对称);只在真的从
-		// 运行态停下来时跑,重复 StopScene 不重复 Detach。
 		if (m_State == SceneState::Running)
 		{
 			RunTeardownSystems();
@@ -3092,7 +2970,6 @@ namespace World
 		m_State = SceneState::Stopping;
 		m_StopRequested = false;
 		m_Changes.clear();
-		// Pure ECS:场景停止时撤销系统脚本注册的帧系统,下一次启动重新装载。
 		if (ScriptEngine::IsInitialized())
 			ScriptEngine::UnloadSystemScripts(*this);
 		OnPhysics2DStop();
@@ -3118,8 +2995,6 @@ namespace World
 		AssertOwnerThread();
 		m_ViewportWidth = width;
 		m_ViewportHeight = height;
-		// PECS(相机):编辑态下相机帧数据视图可能还没建,这里按"结构写只允许在非运行态"
-		// 的既有口径懒创建;运行态的视图已在 OnRuntimeStart 预建。
 		if (!IsActive())
 			for (const auto entity : m_Registry.view<CameraComponent>())
 				EnsureCameraView(entity);
@@ -3137,7 +3012,6 @@ namespace World
 	const Camera& Scene::GetCameraView(entt::entity entity)
 	{
 		AssertOwnerThread();
-		// 编辑态(非运行态)允许懒创建;运行态的结构写受保护,视图由提交点预建。
 		if (!IsActive())
 			EnsureCameraView(entity);
 		return CameraSystem::EnsureView(m_Registry, entity, m_ViewportWidth, m_ViewportHeight);
@@ -3146,8 +3020,6 @@ namespace World
 	Entity Scene::GetPrimaryCameraEntity()
 	{
 		AssertOwnerThread();
-		// 场景语义:跳过 pending 销毁/移除的实体继续找下一台 Primary(CameraSystem 的纯 registry
-		// 版本没有这层语义,所以这里保留自己的循环 —— 多 Primary 且首台 pending 时行为不同)。
 		for (const auto entity : m_Registry.view<CameraComponent, TransformComponent>())
 			if (!IsPendingDestroy(entity) && !IsPendingRemoval(entity, entt::type_id<CameraComponent>().hash()) &&
 				m_Registry.get<CameraComponent>(entity).Primary) return Entity(this, entity);
@@ -3158,7 +3030,7 @@ namespace World
 	{
 		const auto* level = m_Registry.try_get<LevelEntityComponent>(entity);
 		if (!level || level->DataLayerMask == 0)
-			return true;   // 没有归属标注 = 常驻可见(旧内容不因此消失)
+			return true;
 		return (level->DataLayerMask & m_ActiveDataLayers) != 0;
 	}
 
@@ -3168,7 +3040,6 @@ namespace World
 		if (!entity.IsValid() || entity.GetScene() != this || IsPendingDestroy(entity)) return;
 		if (IsActive() && (entity.HasComponent<RigidBody2DComponent>() || entity.HasComponent<BoxCollider2DComponent>() || entity.HasComponent<CircleCollider2DComponent>()))
 			throw std::logic_error("Duplicating physics components requires a stopped scene");
-		// 实体名走池:NameId → 池内文本(复制出来的实体用同一个驻留名字,不重新驻留)。
 		const std::string name = entity.HasComponent<TagComponent>()
 			? StringPool::Get().NameOf(entity.GetComponent<TagComponent>().Tag) : std::string("Empty Entity");
 		Entity copy = Entity::CreateEntity(this, name);
@@ -3202,8 +3073,6 @@ namespace World
 			if (!schema || !schema->Storage || !schema->Storage->CopyAll) continue;
 			schema->Storage->CopyAll(static_cast<void*>(&newScene->m_Registry), static_cast<void*>(&other->m_Registry), static_cast<const void*>(&entityMap));
 		}
-		// P4-U13b:prefab 实例注册表跟着场景一起克隆(编辑器 Play 的活动场景就是这份副本),
-		// 句柄按 UUID 映射重定向——不复制的话 Play 期间层级/属性面板会看不到实例与覆盖。
 		newScene->m_PrefabInstances.clear();
 		for (const Gameplay::PrefabInstanceRecord& source : other->m_PrefabInstances)
 		{
@@ -3230,7 +3099,6 @@ namespace World
 		newScene->m_ScenePath = other->m_ScenePath;
 	}
 
-			// P7: Box2D v3 单向平台效应器 (PlatformEffector2D) 预解算碰撞门禁
 		static bool OnPhysics2DPreSolve(b2ShapeId shapeIdA, b2ShapeId shapeIdB, b2Vec2 point, b2Vec2 normal, void* context)
 		{
 			(void)point;
@@ -3308,12 +3176,13 @@ namespace World
 		}
 	}
 
+	// Advance the 2D physics world by one fixed step. Interpolation history is captured first,
+	// then body filters are synchronized, the world steps, and Box2D facts are harvested into the
+	// pending event queues.
 	void Scene::OnUpdatePhysics2D(Timestep ts)
 	{
 		if (!b2World_IsValid(m_PhysicsWorldId)) return;
-		// P6:步进前先记下"上一固定步"的渲染矩阵(插值起点)。
 		RecordPhysicsInterpolationState();
-		// P5:步进前同步 Layer/Mask(字段可被脚本/面板/读档改,任何写入路径都要生效)。
 		for (const auto entity : m_Registry.view<RigidBody2DComponent>())
 			SyncBodyFilter2D(entity);
 		const float dt = ts.GetSeconds();
@@ -3326,8 +3195,6 @@ namespace World
 				++it;
 		}
 		b2World_Step(m_PhysicsWorldId, ts.GetSeconds(), 4);
-		// P5:步进结束后立刻把 Box2D 的 begin/end/persist 翻译进场景事件队列
-		// (队列在"本帧第一个固定步"清空,由 RunFixedFrameSystems 负责)。
 		HarvestPhysics2DEvents(m_PhysicsWorldId, m_Registry, m_PhysicsBodies2D, m_ContactEvents, m_TriggerEvents, m_SensorOverlaps2D);
 		// Phase 11: Apply 2D Area & Buoyancy Effectors across active sensor overlaps
 		for (const uint64_t pair : m_SensorOverlaps2D)
@@ -3453,13 +3320,12 @@ namespace World
 		m_PhysicsJoints2D.clear();
 		if (b2World_IsValid(m_PhysicsWorldId)) b2DestroyWorld(m_PhysicsWorldId);
 		m_PhysicsWorldId = b2_nullWorldId;
-		m_SensorOverlaps2D.clear();   // 世界没了,重叠状态不能跨运行存活
+		m_SensorOverlaps2D.clear();
 		m_PlatformDropThroughs.clear();
 		m_PhysicsBodies2D.clear();
 		m_PhysicsFilter2D.clear();
 	}
 
-	// ---- P1b D6:3D 物理(Jolt) ----
 	bool Scene::SyncPhysics3DTransform(entt::entity entity, const glm::vec3& location, const glm::quat& rotation)
 	{
 		AssertOwnerThread();
@@ -3467,8 +3333,6 @@ namespace World
 		if (IsPendingDestroy(entity) || IsPendingRemoval(entity, entt::type_id<RigidBody3DComponent>().hash())) return false;
 		auto* transform = m_Registry.try_get<TransformComponent>(entity);
 		if (!transform) return false;
-		// 位姿变化才写:位置用绝对容差、旋转用四元数点积(避免浮点噪声导致每帧重算 Transform 矩阵、
-		// 打断层级/标脏)。
 		const bool locationChanged = glm::distance(transform->Location, location) > 1e-4f;
 		const bool rotationChanged = std::fabs(glm::dot(transform->Rotation, rotation)) < 1.0f - 1e-4f;
 		if (!locationChanged && !rotationChanged) return false;
@@ -3482,8 +3346,6 @@ namespace World
 	{
 		if (m_Physics3D) return;
 		auto world = std::make_unique<Physics3DWorld>();
-		// P5:物理步进里的回调只做"翻译进事件队列"这一件事 —— 事件在固定步长阶段产出、
-		// 由可变阶段的系统读取。队列操作本身不回调用户代码,所以不会把异常带进物理步进。
 		world->SetContactCallback([this](const Physics::ContactEvent& event) { EnqueueContactEvent(event); });
 		world->SetTriggerCallback([this](const Physics::TriggerEvent& event) { EnqueueTriggerEvent(event); });
 		world->Start(*this);
@@ -3493,9 +3355,7 @@ namespace World
 	void Scene::OnUpdatePhysics3D(Timestep ts)
 	{
 		if (!m_Physics3D) return;
-		// P6:步进前先记下"上一固定步"的渲染矩阵(插值起点)。
 		RecordPhysicsInterpolationState();
-		// P5:步进前同步 Layer/Mask(与 2D 同口径:改层立即生效,内部有整数比较做早退)。
 		for (const auto entity : m_Registry.view<RigidBody3DComponent>())
 			m_Physics3D->RefreshBodyFilter(entity);
 		m_Physics3D->Step(ts.GetSeconds());
@@ -3530,7 +3390,6 @@ namespace World
 	void Scene::NotifyComponentAdded(Entity entity, entt::id_type componentId)
 	{
 		AssertOwnerThread();
-		// PECS(相机):相机组件提交后同步补建帧数据视图(与 2D 刚体 EnsurePhysicsBody 同一提交点口径)。
 		if (componentId == entt::type_id<CameraComponent>().hash())
 			EnsureCameraView(static_cast<entt::entity>(entity));
 		std::vector<std::function<void(Entity)>> callbacks;
@@ -3627,6 +3486,5 @@ namespace World
 		return GetOrCreateNavMesh()->LoadFromFile(path);
 	}
 }
-
 
 

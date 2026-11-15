@@ -13,7 +13,6 @@ namespace World::Wui
 
 	WuiTextureRegistry::WuiTextureRegistry()
 	{
-		// 设备切换/销毁时先丢掉旧句柄,面板持有的 id 在切回后重新注册。
 		Renderer::RegisterDeviceReleaseHook(this, [this] { Clear(); });
 	}
 
@@ -44,7 +43,7 @@ namespace World::Wui
 		if (it == m_Textures.end())
 			return;
 		if (texture && it->second.Texture.get() == texture.get())
-			return;   // 同一对象重复 Update:内容没变,不制造每帧失效
+			return;
 		if (it->second.Texture)
 			m_TextureIds.erase(it->second.Texture.get());
 		it->second.Texture = texture;
@@ -60,8 +59,6 @@ namespace World::Wui
 		const auto it = m_Textures.find(id);
 		if (it == m_Textures.end())
 			return nullptr;
-		// 所有纹理在登记时就已经是 GPU 句柄(唯一驻留在 TextureLibrary);
-		// 这里不再有"GL 纹理 → RHI 桥接"这一步(那一步在 Vulkan 下要读回整张图)。
 		return it->second.Texture;
 	}
 

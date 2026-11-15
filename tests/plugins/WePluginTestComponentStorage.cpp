@@ -1,12 +1,4 @@
-// PLUG-T2c 正例:带 entt 存储桥的组件注册(WeComponentDesc::Size / Alignment)。
 //
-// 覆盖(插件侧证据全部经 host.Log 回传,由 World.Plugins 单测取回):
-//   * 带 Size/Alignment 的两个组件注册成功(宿主合成 blob 存储,能挂到场景实体上);
-//   * 坏声明被干净拒绝:Size 超宿主最大档 / Alignment 不是 2 的幂 / Alignment 超宿主上限 /
-//     Size 不覆盖字段 / Size=0 但 Alignment!=0(不半注册);
-//   * 导出 `storage.unregister`:单测按需注销**单个**类型,观察"注销一个类型后同模块其余
-//     类型仍在";
-//   * Unregister 里按契约再注销一次 = 幂等。
 #include "PluginComponentFixture.h"
 #include "PluginTestSupport.h"
 
@@ -25,8 +17,6 @@ namespace
 	const char* const kTierChoices[] = { "light", "heavy" };
 	constexpr const char* kLegacyId = "test.storage.Legacy";
 
-	// 字段布局:Offset/Size 由 offsetof/sizeof 给出(fixture 头与单测共用同一份布局);
-	// 结构总大小/对齐由 WeComponentDesc::Size / Alignment 声明(T2c)。
 	const WeComponentFieldDesc* HealthFields()
 	{
 		static const WeComponentFieldDesc fields[] =
@@ -61,11 +51,8 @@ namespace
 		return fields;
 	}
 
-	// 坏声明必须被宿主干净拒绝(单测按宿主诊断断言;插件侧只看返回值,避免日志刷屏 ——
-	// World.Plugins 的"最近日志"缓冲只有 400 行,断言依赖它)。
 	bool RegisterBadDescriptors(const WeHostApi& host)
 	{
-		// ① 声明大小超过宿主最大档(2048)。
 		WeComponentDesc tooBig;
 		tooBig.Id = "test.storage.TooBig";
 		tooBig.Size = 4096;
@@ -74,7 +61,6 @@ namespace
 		tooBig.FieldCount = 1;
 		const bool tooBigOk = host.RegisterComponent(host.UserData, &tooBig);
 
-		// ② 对齐不是 2 的幂(24)。
 		WeComponentDesc badAlignment;
 		badAlignment.Id = "test.storage.BadAlignment";
 		badAlignment.Size = 48;
@@ -83,7 +69,6 @@ namespace
 		badAlignment.FieldCount = 1;
 		const bool badAlignmentOk = host.RegisterComponent(host.UserData, &badAlignment);
 
-		// ③ 对齐超过宿主 blob 上限(16)。
 		WeComponentDesc hugeAlignment;
 		hugeAlignment.Id = "test.storage.HugeAlignment";
 		hugeAlignment.Size = 64;
@@ -92,7 +77,6 @@ namespace
 		hugeAlignment.FieldCount = 1;
 		const bool hugeAlignmentOk = host.RegisterComponent(host.UserData, &hugeAlignment);
 
-		// ④ 声明大小不覆盖字段(HealthFixture 的 Offset/Tier 都超出 8 字节)。
 		WeComponentDesc shortSize;
 		shortSize.Id = "test.storage.ShortSize";
 		shortSize.Size = 8;
@@ -101,7 +85,6 @@ namespace
 		shortSize.FieldCount = 5;
 		const bool shortSizeOk = host.RegisterComponent(host.UserData, &shortSize);
 
-		// ⑤ Size=0 但声明了对齐 = 语义矛盾(0 表示 schema-only,不该有存储语义)。
 		WeComponentDesc alignmentWithoutSize;
 		alignmentWithoutSize.Id = "test.storage.AlignmentWithoutSize";
 		alignmentWithoutSize.Alignment = 4;
@@ -113,7 +96,6 @@ namespace
 			&& !alignmentWithoutSizeOk;
 	}
 
-	// 导出给单测:按 id 注销单个组件类型(宿主表在加载期间一直有效 —— 单测在 Unload 前调用)。
 	bool UnregisterComponentById(const char* id)
 	{
 		const WeHostApi& host = WeTestPlugin::Host();
@@ -125,7 +107,6 @@ namespace
 		return ok;
 	}
 
-	// 正例组件注册(Register 与导出回调共用同一份声明)。
 	bool RegisterHealth(const WeHostApi& host)
 	{
 		WeComponentDesc health;
@@ -141,7 +122,6 @@ namespace
 		return ok;
 	}
 
-	// 导出给单测:重新注册 Health(观察槽位/存储 id 复用;宿主表在加载期间一直有效)。
 	bool RegisterHealthAgain()
 	{
 		const WeHostApi& host = WeTestPlugin::Host();
@@ -167,7 +147,7 @@ namespace
 			WeTestPlugin::Log("host component surface missing; rejected", WePluginLogError);
 			return false;
 		}
-		WeTestPlugin::Host() = host;   // WeTestPlugin::Log 与导出回调都走这张表
+		WeTestPlugin::Host() = host;
 
 		if (!RegisterBadDescriptors(host))
 		{
@@ -188,7 +168,6 @@ namespace
 		WeTestPlugin::Log(shieldOk ? "storage-shield-registered" : "storage-shield-register-failed",
 			shieldOk ? WePluginLogInfo : WePluginLogError);
 
-		// 旧式 schema-only 组件(Size/Alignment 都是 0)= T2b 行为,必须与存储桥共存且不退化。
 		WeComponentDesc legacy;
 		legacy.Id = kLegacyId;
 		legacy.DisplayName = "Plugin Legacy Schema";
@@ -214,7 +193,6 @@ namespace
 			WeTestPlugin::Log("storage unregister surface missing", WePluginLogError);
 			return;
 		}
-		// 可能已被导出回调注销(单测的"只注销一个"路径)⇒ 幂等,仍然返回 true。
 		const bool healthFirst = host.UnregisterComponent(host.UserData, kHealthId);
 		const bool healthSecond = host.UnregisterComponent(host.UserData, kHealthId);
 		const bool shieldFirst = host.UnregisterComponent(host.UserData, kShieldId);

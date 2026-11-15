@@ -1,13 +1,4 @@
-// P4-U4(2026-09-21):两个"设置作用域"的 headless 回归。
 //
-//   1. Asset Import Defaults:`project.we.yaml` 的 `imports:`(= ModelImportSettings)
-//      - 解析 / 文本合并保存(注释与未受管 key 不动、默认值不往清单里塞块);
-//      - `ModelImportSettings::ResolveForImport` 的优先级:资产 meta > 项目默认 > 引擎默认;
-//      - `LoadProjectDefaults(manifestPath)`:读到清单就生效,清单缺失/坏掉回到引擎默认。
-//   2. World / Scene Settings:`.wd` 头部的 `World:` 块(= Scene::WorldSettings)
-//      - 默认值不写块(旧文件形态不变);
-//      - 写了 physics_gravity / physics_debug → 往返读回一致;
-//      - 非法值(非有限重力)不吞:落到"未覆盖",并保留另一项。
 #include "wldpch.h"
 #include "World/Asset/ModelImportSettings.h"
 #include "World/Asset/ProjectManifest.h"
@@ -49,7 +40,6 @@ namespace
 		stream << text;
 	}
 
-	// 一份"带注释、带未受管 key"的清单:合并保存后这些必须原样还在。
 	const char* kManifestText =
 		"# 项目清单(注释必须活下来)\n"
 		"id: u4-test\n"
@@ -75,7 +65,6 @@ int main()
 		std::filesystem::create_directories(root, ignored);
 		CHECK(std::filesystem::is_directory(root));
 
-		// ---- 1. 清单:默认不写 imports:,非默认写进去且能读回 ----
 		const std::filesystem::path manifestPath = root / "project.we.yaml";
 		WriteText(manifestPath, kManifestText);
 		{
@@ -83,11 +72,9 @@ int main()
 			std::string error;
 			CHECK(World::Asset::ProjectManifest::Load(manifestPath, &manifest, &error));
 			CHECK(error.empty());
-			// 缺 `imports:` = 引擎默认。
 			CHECK(World::Asset::ModelImportSettings::Hash(manifest.ImportDefaults)
 				== World::Asset::ModelImportSettings::Hash(World::Asset::ModelImportSettings::Default()));
 
-			// 只改一个导入默认值 → 合并保存:注释 / 行尾注释 / 未受管 key 必须原样。
 			manifest.ImportDefaults.UpAxis = 1;
 			manifest.ImportDefaults.Scale = 2.5f;
 			CHECK(World::Asset::ProjectManifest::Save(manifestPath, manifest, &error));
@@ -99,7 +86,6 @@ int main()
 			CHECK(saved.find("model.up_axis: \"Z\"") != std::string::npos);
 		}
 		{
-			// 读回:字段值与刚才写的一致。
 			World::Asset::ProjectManifest manifest;
 			std::string error;
 			CHECK(World::Asset::ProjectManifest::Load(manifestPath, &manifest, &error));
@@ -109,7 +95,6 @@ int main()
 			CHECK(std::fabs(manifest.ImportDefaults.AnimationSampleRate - 30.0f) < 1e-4f);
 		}
 		{
-			// 非法 up_axis 必须在加载期拒绝(不静默改成 Y)。
 			const std::filesystem::path badPath = root / "bad-axis.yaml";
 			WriteText(badPath, std::string(kManifestText) + "imports:\n  model.up_axis: \"X\"\n");
 			World::Asset::ProjectManifest manifest;
@@ -118,7 +103,6 @@ int main()
 			CHECK(error.find("up_axis") != std::string::npos);
 		}
 		{
-			// 非法 sample rate 同样拒绝(0 会让导入期按 0 步长烘动画)。
 			const std::filesystem::path badRate = root / "bad-rate.yaml";
 			WriteText(badRate, std::string(kManifestText) + "imports:\n  model.animation_sample_rate: 0\n");
 			World::Asset::ProjectManifest manifest;
@@ -127,14 +111,11 @@ int main()
 			CHECK(error.find("animation_sample_rate") != std::string::npos);
 		}
 
-		// ---- 2. 导入设置的优先级(资产 meta > 项目默认 > 引擎默认)----
 		{
-			// 清单存在 → 进程级默认生效。
 			CHECK(World::Asset::ModelImportSettings::LoadProjectDefaults(manifestPath.string()));
 			CHECK(World::Asset::ModelImportSettings::ProjectDefaults().UpAxis == 1);
 			CHECK(std::fabs(World::Asset::ModelImportSettings::ProjectDefaults().Scale - 2.5f) < 1e-4f);
 
-			// 还没有产物 → 用项目默认。
 			const std::filesystem::path source = root / "models" / "NoArtifact.gltf";
 			std::filesystem::create_directories(source.parent_path(), ignored);
 			WriteText(source, "{}");
@@ -146,8 +127,6 @@ int main()
 			CHECK(std::fabs(loaded.Scale - 2.5f) < 1e-4f);
 		}
 		{
-			// P4-U11:逐源设置的**唯一解析入口** —— 已有 .wmodel 的 meta 设置优先于项目默认,
-			// 并且靠 meta.SourcePath 认产物(不信文件名)。
 			const std::filesystem::path models = root / "models";
 			std::filesystem::create_directories(models);
 			const std::filesystem::path source = models / "WithAsset.gltf";
@@ -169,9 +148,8 @@ int main()
 			const World::Asset::ModelImportSettings resolved = World::Asset::ModelImportSettings::ResolveForImport(
 				found, nullptr, &fromAsset);
 			CHECK(fromAsset);
-			CHECK(std::fabs(resolved.Scale - 7.0f) < 1e-4f);   // 资产 > 项目默认(2.5)
+			CHECK(std::fabs(resolved.Scale - 7.0f) < 1e-4f);
 			CHECK(resolved.UpAxis == 1);
-			// 没有产物 → 项目默认(清单里 scale=2.5 / upAxis=Z)。
 			bool fallbackFromAsset = true;
 			const World::Asset::ModelImportSettings fallback = World::Asset::ModelImportSettings::ResolveForImport(
 				std::string(), nullptr, &fallbackFromAsset);
@@ -180,15 +158,12 @@ int main()
 			CHECK(fallback.UpAxis == 1);
 		}
 		{
-			// 清单缺失 → 回到引擎默认(不能让上一个项目的默认值泄漏)。
 			CHECK(!World::Asset::ModelImportSettings::LoadProjectDefaults((root / "nope.yaml").string()));
 			CHECK(World::Asset::ModelImportSettings::Hash(World::Asset::ModelImportSettings::ProjectDefaults())
 				== World::Asset::ModelImportSettings::Hash(World::Asset::ModelImportSettings::Default()));
 		}
 
-		// ---- 2b. 注释模板:引擎生成的清单必须自带说明(用户:「注释说明你可以想个办法存起来」)----
 		{
-			// 全量序列化(文件不存在):头部说明 + 每个区块的说明都要写出来。
 			const std::filesystem::path freshPath = root / "fresh" / "project.we.yaml";
 			std::filesystem::create_directories(freshPath.parent_path(), ignored);
 			World::Asset::ProjectManifest manifest;
@@ -202,29 +177,25 @@ int main()
 			CHECK(fresh.find("# 物理:") != std::string::npos);
 		}
 		{
-			// 文本合并路径:原文件**没有** imports: 且导入默认值非默认 → 补块时必须带上该块的说明。
 			const std::filesystem::path mergedPath = root / "merged" / "project.we.yaml";
 			std::filesystem::create_directories(mergedPath.parent_path(), ignored);
 			WriteText(mergedPath, kManifestText);
 			World::Asset::ProjectManifest manifest;
 			std::string error;
 			CHECK(World::Asset::ProjectManifest::Load(mergedPath, &manifest, &error));
-			manifest.ImportDefaults.GenerateNormals = false;   // 非默认 → 触发补块
+			manifest.ImportDefaults.GenerateNormals = false;
 			CHECK(World::Asset::ProjectManifest::Save(mergedPath, manifest, &error));
 			const std::string merged = ReadText(mergedPath);
 			CHECK(merged.find("# 资产导入默认值") != std::string::npos);
 			CHECK(merged.find("model.generate_normals: false") != std::string::npos);
-			// 用户原有的注释与未受管 key 仍然原样。
 			CHECK(merged.find("# 项目清单(注释必须活下来)") != std::string::npos);
 			CHECK(merged.find("custom_key: keep-me") != std::string::npos);
 		}
 
-		// ---- 3. .wd 头部的 World 块 ----
 		World::WorldContext context;
 		const std::filesystem::path scenePath = root / "WorldSettings.wd";
 		{
 			auto scene = CreateRef<Scene>(context);
-			// 默认:不写 World 块。
 			{
 				SceneSerializer serializer(scene);
 				CHECK(serializer.Serialize(scenePath.string()));
@@ -232,7 +203,6 @@ int main()
 			const std::string text = ReadText(scenePath);
 			CHECK(text.find("World:") == std::string::npos);
 
-			// 非默认:physics_debug + 重力覆盖都写进去。
 			scene->GetWorldSettings().PhysicsDebug = true;
 			scene->GetWorldSettings().Gravity = -3.5f;
 			SceneSerializer serializer(scene);
@@ -253,7 +223,6 @@ int main()
 			CHECK(!settings.IsDefault());
 		}
 		{
-			// 非法重力:落到"未覆盖",但 physics_debug 仍生效(不因为一个坏字段丢整块)。
 			const std::filesystem::path badScene = root / "BadWorld.wd";
 			const std::string text =
 				"FormatVersion: 2\n"
@@ -270,7 +239,6 @@ int main()
 			CHECK(loaded->GetWorldSettings().PhysicsDebug);
 		}
 		{
-			// 旧场景(没有 World 块)读进来 = 全默认。
 			const std::filesystem::path legacy = root / "Legacy.wd";
 			WriteText(legacy, "FormatVersion: 2\nScene: Untitled\nEntities: []\n");
 			auto loaded = CreateRef<Scene>(context);

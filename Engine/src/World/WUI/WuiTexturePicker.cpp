@@ -17,8 +17,6 @@ namespace World::Wui
 {
 	namespace
 	{
-		// 槽内布局:定位按钮恒定占 26 + 6 间隙(与编辑器侧既有的 26px 定位槽同口径);
-		// 徽标条最多吃掉槽宽的 45%,放不下去的徽标**不画**(状态与完整 token 表仍在 a11y 上)。
 		constexpr float kRevealWidth = 26.0f;
 		constexpr float kSlotGap = 6.0f;
 		constexpr float kBadgePadding = 10.0f;
@@ -26,8 +24,6 @@ namespace World::Wui
 		constexpr float kMinComboWidth = 64.0f;
 		constexpr size_t kMaxBadges = 3;
 
-		// 徽标 token 表:token(调用方/资产侧给的机器串)→ 本地化文案 + 语义色。
-		// 未知 token 按原样以中性色显示 —— 组件不猜、也不静默丢掉调用方的标记。
 		enum class BadgeTone : uint8_t { Accent = 0, Success, Warning, Danger, Muted };
 
 		struct BadgeSpec
@@ -67,7 +63,6 @@ namespace World::Wui
 			return out;
 		}
 
-		// 逗号/竖线/分号/空白分隔的 token 表(空 token 忽略;大小写不敏感)。
 		std::vector<std::string> SplitTokens(const std::string& text)
 		{
 			std::vector<std::string> tokens;
@@ -139,9 +134,6 @@ namespace World::Wui
 			return false;
 		}
 
-		// 只读 / 不可挑选:把**这一次调用**的输入边沿掐掉 —— 控件仍走自己的绘制路径
-		// (外观、命令流、a11y 节点都在),但打不开弹层、点不动、键盘也不激活。
-		// 与登记表里的 PseudoState 同一套做法(改 ctx.Input() 再还原)。
 		class ScopedInputMute
 		{
 		public:
@@ -171,8 +163,6 @@ namespace World::Wui
 			WuiInputState m_Saved;
 		};
 
-		// 只读外观:沿用组件库"用主题禁用令牌表达禁用"的口径(DisableTheme 同款,
-		// 不叠半透明遮罩、不改几何)。
 		WuiTheme ReadOnlyTheme(const WuiTheme& theme)
 		{
 			WuiTheme out = theme;
@@ -188,7 +178,6 @@ namespace World::Wui
 			return out;
 		}
 
-		// 当前值的显示名:Value(资产把导入源名写进括号里)。
 		std::string DisplayValue(const std::string& value, const std::string& importSourceName)
 		{
 			if (value.empty() || importSourceName.empty())
@@ -221,7 +210,6 @@ namespace World::Wui
 		if (value.empty())
 			return WuiTexturePickerState::Empty;
 		const std::vector<std::string> tokens = SplitTokens(badges);
-		// 顺序 = 严重度:资产缺 > 源图缺 > 需重烘 > 未烘焙 > 旧式 > 单文件 > 正常。
 		if (HasToken(tokens, "missing") || HasToken(tokens, "unreadable"))
 			return WuiTexturePickerState::Missing;
 		if (HasToken(tokens, "missing-source") || HasToken(tokens, "no-source"))
@@ -242,7 +230,7 @@ namespace World::Wui
 		const std::string normalized = TrimmedLower(token);
 		const BadgeSpec* spec = FindBadgeSpec(normalized);
 		if (spec == nullptr)
-			return token;   // 未知标记:原样显示(中性色),不静默吞掉
+			return token;
 		return Tr(spec->Key, spec->English);
 	}
 
@@ -254,7 +242,6 @@ namespace World::Wui
 		const std::string label = options.Label.empty()
 			? Tr("wui.texture-picker.label", "Texture") : options.Label;
 
-		// ---- 当前值与候选清单 ----
 		const std::string noneLabel = options.NoneLabel.empty()
 			? Tr("wui.texture-picker.none", "(none)") : options.NoneLabel;
 		std::vector<std::string> optionLabels;
@@ -263,15 +250,11 @@ namespace World::Wui
 			optionLabels.push_back(noneLabel);
 		for (const WuiTexturePickerEntry& entry : options.Entries)
 		{
-			// 显示名 = 完整逻辑路径(资产条目把导入源名写在括号里)——搜索/读屏/回显读的都是它;
-			// 越界只由 SearchableCombo 在**绘制期**中间省略(WUI-P7 口径:不许提前截断)
 			optionLabels.push_back(entry.Label.empty() ? entry.Value : entry.Label);
 			optionEntries.push_back(&entry);
 		}
 		const size_t firstEntryIndex = options.AllowClear ? 1u : 0u;
 
-		// 值不在候选清单里(绝对路径 / 内容根外 / 刚被删):补一条兜底条目,否则下拉会回显 "(无)"
-		// 而引用其实还在 —— 那是误导(既有面板同一条口径)。
 		int fallbackIndex = -1;
 		if (!value.empty())
 		{
@@ -291,8 +274,6 @@ namespace World::Wui
 			}
 		}
 
-		// 徽标 token:只认调用方给当前值的那些(options.Badges)—— 组件不替调用方决定
-		// "当前值该显示什么徽标"(候选条目的 Badges 是给调用方转发用的,见头文件)。
 		std::string badgeTokens = options.Badges;
 		const WuiTexturePickerState state = options.State != WuiTexturePickerState::Auto
 			? options.State
@@ -301,7 +282,6 @@ namespace World::Wui
 			if (const char* token = DefaultTokenForState(state))
 				badgeTokens = token;
 
-		// ---- 槽内布局:列表 | 徽标条 | 定位按钮 ----
 		const float badgeFontSize = std::min(16.0f, std::max(8.0f, options.BadgeFontSize));
 		const float badgeFillAlpha = std::min(1.0f, std::max(0.0f, options.BadgeFillAlpha));
 		const float badgeHeight = std::max(14.0f, badgeFontSize + 5.0f);
@@ -309,7 +289,6 @@ namespace World::Wui
 		struct Chip { std::string Text; float Width = 0.0f; const BadgeSpec* Spec = nullptr; };
 		std::vector<Chip> chips;
 		float chipsWidth = 0.0f;
-		// 徽标条预算:给列表留至少 64px,放不下的徽标不画(a11y 上仍有完整 token 表)。
 		const float boxReserve = options.AllowReveal ? kRevealWidth + kSlotGap : 0.0f;
 		const float badgeBudget = std::max(0.0f, rect.W - boxReserve - kMinComboWidth - kSlotGap);
 		for (const std::string& token : tokens)
@@ -324,7 +303,7 @@ namespace World::Wui
 			chip.Width = ctx.MeasureTextWidth(chip.Text, badgeFontSize) + kBadgePadding;
 			const float needed = chipsWidth + (chips.empty() ? 0.0f : kBadgeGap) + chip.Width;
 			if (needed > badgeBudget)
-				break;   // 放不下的徽标不画(a11y 上仍有完整状态与提示)
+				break;
 			chipsWidth = needed;
 			chips.push_back(std::move(chip));
 		}
@@ -334,9 +313,6 @@ namespace World::Wui
 		const float comboWidth = std::max(24.0f, rect.W - revealReserve - badgeReserve);
 		const WuiRect comboRect { rect.X, rect.Y, std::min(rect.W, comboWidth), rect.H };
 
-		// ---- 选中下标:每帧由 Value 重算(候选清单/外部值变了立刻对齐,不缓存陈旧下标)----
-		// SearchableCombo 只在**确认选择**那一帧写这个下标,而那一帧 value 也会被本件同步更新,
-		// 所以"每帧重算"与"用户在弹层里的临时高亮"不冲突。
 		int& selected = ctx.Persist<int>(id ^ 0x5A1Du, 0);
 		{
 			int index = -1;
@@ -350,18 +326,15 @@ namespace World::Wui
 						break;
 					}
 			if (index < 0 && !value.empty())
-				index = fallbackIndex;   // 兜底条目 = 当前值;没有兜底条目 = 无选中项
+				index = fallbackIndex;
 			selected = index;
 		}
 
-		// 只读:把上一次可能开着的弹层收掉(否则会出现"只读但列表还开着")。
 		if (options.ReadOnly && ctx.IsPopupOpen(id))
 			ctx.ClosePopup(id);
 
 		const WuiTheme& fieldTheme = options.ReadOnly ? ReadOnlyTheme(theme) : theme;
 		bool changed = false;
-		// 不可挑选(只读 / AllowPick=false):只掐这一次调用的输入边沿 —— 绘制路径与命令流不变,
-		// 但弹层打不开、点不动、键盘不激活。只读态另有禁用色 + 节点 enabled=false。
 		std::unique_ptr<ScopedInputMute> mute;
 		if (!pickable)
 			mute = std::make_unique<ScopedInputMute>(ctx);
@@ -375,7 +348,7 @@ namespace World::Wui
 					&& selected - static_cast<int>(firstEntryIndex) < static_cast<int>(optionEntries.size()))
 					next = optionEntries[static_cast<size_t>(selected - static_cast<int>(firstEntryIndex))]->Value;
 				else if (selected == fallbackIndex)
-					next = value;   // 兜底条目 = 当前值,不算变化
+					next = value;
 				if (next != value)
 				{
 					value = next;
@@ -385,8 +358,6 @@ namespace World::Wui
 		}
 		mute.reset();
 
-		// 不可挑选 / 只读:覆盖控件自己登记的那条节点(同 id 后登记者胜)——
-		// "点得动"这件事必须与用户看到的一致(只读不许被脚本点开)。
 		if ((!pickable || options.ReadOnly) && WuiAccessibility::Get().Enabled())
 		{
 			WuiAccessNode node;
@@ -408,7 +379,6 @@ namespace World::Wui
 			WuiAccessibility::Get().Register(node);
 		}
 
-		// ---- 徽标条 ----
 		float chipCursor = comboRect.X + comboRect.W + (chips.empty() ? 0.0f : kSlotGap);
 		for (const Chip& chip : chips)
 		{
@@ -421,7 +391,6 @@ namespace World::Wui
 			chipCursor += chip.Width + kBadgeGap;
 		}
 
-		// ---- 定位按钮(在资源管理器中显示)----
 		if (options.AllowReveal)
 		{
 			const WuiRect revealRect { rect.X + rect.W - kRevealWidth, rect.Y, kRevealWidth, rect.H };
@@ -441,7 +410,6 @@ namespace World::Wui
 				*options.RevealRequested = true;
 		}
 
-		// ---- 状态节点(稳定 id;状态值按 token,探针不读中英文文案)----
 		if (WuiAccessibility::Get().Enabled() && !options.IdPrefix.empty())
 		{
 			const std::string stateKey = options.IdPrefix + ".state";
@@ -467,14 +435,11 @@ namespace World::Wui
 			WuiAccessibility::Get().Register(node);
 		}
 
-		// ---- 拖放 ----
-		// 跨窗口:调用方把 AssetDropBridge 取到的一次投放转成逻辑路径走 DroppedValue(交接语义)。
 		if (interactive && !options.DroppedValue.empty() && options.DroppedValue != value)
 		{
 			value = options.DroppedValue;
 			changed = true;
 		}
-		// 同窗口:核心 WUI 自己的拖拽通道(内容浏览器 → 本槽位落在同一个窗口时)。
 		if (interactive)
 		{
 			ctx.DropTarget(comboRect, "file:");

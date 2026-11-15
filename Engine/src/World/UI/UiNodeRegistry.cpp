@@ -8,9 +8,6 @@ namespace World::UI
 {
 	namespace
 	{
-		// `.wui` Type 名的匹配口径:规范名 / 别名 / 组件 id / 组件结构体名 四选一。
-		// 目的:文档可以写 "Button"(规范名)、"button"(组件 id)或 "WuiButton"(结构体名),
-		// 三者指向同一件登记项 —— 但**不新增第五种命名**。
 		bool MatchesName(const UiNodeTypeDesc& type, std::string_view name)
 		{
 			if (std::string_view(type.Type) == name || std::string_view(type.ComponentId) == name)
@@ -42,9 +39,6 @@ namespace World::UI
 
 	void UiNodeRegistry::EnsureBuiltins()
 	{
-		// 与 WuiComponentRegistry 同口径:首次使用时一次性登记。
-		// 注意:RegisterBuiltinUiNodeTypes 内部只调 RegisterType(不再回头调 EnsureBuiltins),
-		// 所以不存在 std::call_once 重入死锁。
 		std::call_once(BuiltinsOnce(), RegisterBuiltinUiNodeTypes);
 	}
 
@@ -69,8 +63,6 @@ namespace World::UI
 		if (desc.Paint == nullptr)
 			return fail("UI node type '" + desc.Type + "' must provide a Paint entry point");
 
-		// 不做 EnsureBuiltins:内置类型由 Find/All 在首次查询时经 std::call_once 登记,
-		// 从 RegisterType 里回调会与 call_once 重入。同 Type 重复登记 = 幂等覆盖(后登记者胜)。
 		std::vector<UiNodeTypeDesc>& types = Types();
 		for (UiNodeTypeDesc& existing : types)
 		{

@@ -1,11 +1,4 @@
-// P7:关节/约束(Fixed / Distance / Hinge)+ CCD 的端到端回归(2D Box2D / 3D Jolt 两侧)。
 //
-// 覆盖:
-//   ① 2D/3D Fixed:两体焊死后相对位姿保持(而不是各自独立落体)
-//   ② 2D/3D Distance:两体距离被约束在 [Min,Max] 内
-//   ③ 2D/3D Hinge:被吊住绕轴摆动,而不是自由落体
-//   ④ EnableCollision=false:关节连接的两体之间**不产生**接触事件(与 P5 事件面交叉验证)
-//   ⑤ CCD:2D 高速体不隧穿(对照组 Ccd=false 会穿过去);Ccd 标志确实落到后端
 #include "wldpch.h"
 #include "World/Core/WorldContext.h"
 #include "World/Physics/Physics3D.h"
@@ -112,16 +105,13 @@ namespace
 		return glm::vec3(position.x, position.y, 0.0f);
 	}
 
-	// ① 2D Fixed:焊死后相对位姿保持(两个动态体一起落,间距不变)。
 	void FixedJoint2DKeepsRelativePose()
 	{
 		Ref<Scene> scene = CreateTestScene();
 		Entity anchor = AddBox2D(*scene, "Anchor", { 0.0f, 5.0f, 0.0f }, RigidBody2DComponent::BodyType::Dynamic, { 0.25f, 0.25f });
 		Entity rider = AddBox2D(*scene, "Rider", { 1.0f, 5.0f, 0.0f }, RigidBody2DComponent::BodyType::Dynamic, { 0.25f, 0.25f });
-		// 焊接语义:把两个锚点焊在一起(两个锚点都取各自原点 ⇒ 两体中心重合)。
 		AddJoint(*scene, anchor, rider, JointComponent::JointKind::Fixed);
 		scene->OnRuntimeStart();
-		// 判别性:给 anchor 一个侧向速度 —— 没焊住的话 rider 不会被带走。
 		const b2BodyId anchorBody = scene->GetPhysicsBody2D(anchor);
 		b2Body_SetLinearVelocity(anchorBody, { 4.0f, 0.0f });
 		b2Body_SetAwake(anchorBody, true);
@@ -133,13 +123,12 @@ namespace
 		std::printf("[info] 2D fixed: anchor=(%.4f, %.4f) rider=(%.4f, %.4f) separation=%.4f rider.vx=%.4f\n",
 			anchorPosition.x, anchorPosition.y, riderPosition.x, riderPosition.y,
 			glm::length(riderPosition - anchorPosition), riderVelocity.x);
-		CHECK(anchorPosition.x > 0.5f);                   // anchor 被侧向速度带走了
-		CHECK(riderVelocity.x > 1.0f);                    // rider 被焊住 ⇒ 跟着动(判别性核心)
-		CHECK(glm::length(riderPosition - anchorPosition) < 0.1f);   // 两锚点焊在一起
+		CHECK(anchorPosition.x > 0.5f);
+		CHECK(riderVelocity.x > 1.0f);
+		CHECK(glm::length(riderPosition - anchorPosition) < 0.1f);
 		scene->OnRuntimeStop();
 	}
 
-	// ② 2D Distance:距离被夹在 [Min,Max] 内。
 	void DistanceJoint2DKeepsRange()
 	{
 		Ref<Scene> scene = CreateTestScene();
@@ -157,14 +146,12 @@ namespace
 			maxSeen = std::max(maxSeen, distance);
 		}
 		std::printf("[info] 2D distance: minSeen=%.4f maxSeen=%.4f (limits 1.5..2.5)\n", minSeen, maxSeen);
-		// Box2D 的距离关节是软约束:允许小幅越界,但必须被夹在合理带宽内(而不是自由落体到无穷远)。
 		CHECK(minSeen > 1.0f);
 		CHECK(maxSeen < 3.0f);
-		CHECK(BodyPosition(*scene, bob).y > 1.0f);   // 没有被重力拉走
+		CHECK(BodyPosition(*scene, bob).y > 1.0f);
 		scene->OnRuntimeStop();
 	}
 
-	// ③ 2D Hinge:绕轴吊住(不是自由落体)。
 	void HingeJoint2DHoldsBob()
 	{
 		Ref<Scene> scene = CreateTestScene();
@@ -176,13 +163,12 @@ namespace
 
 		const glm::vec3 armPosition = BodyPosition(*scene, arm);
 		std::printf("[info] 2D hinge: arm=(%.4f, %.4f)\n", armPosition.x, armPosition.y);
-		CHECK(armPosition.y > 3.0f);                          // 被吊住,没有落到地面以下
+		CHECK(armPosition.y > 3.0f);
 		CHECK(armPosition.y < 5.5f);
-		CHECK(std::fabs(armPosition.x) < 1.5f);               // 绕锚点摆,没有飞走
+		CHECK(std::fabs(armPosition.x) < 1.5f);
 		scene->OnRuntimeStop();
 	}
 
-	// ④ EnableCollision=false:关节两体之间不产生接触事件(P5 事件面的交叉验证)。
 	void JointDisablesCollisionBetweenBodies2D()
 	{
 		Ref<Scene> scene = CreateTestScene();
@@ -210,7 +196,6 @@ namespace
 		Entity rider = AddBox3D(*scene, "Rider", { 1.0f, 5.0f, 0.0f }, RigidBody3DComponent::MotionType::Dynamic, { 0.25f, 0.25f, 0.25f });
 		AddJoint(*scene, anchor, rider, JointComponent::JointKind::Fixed);
 		scene->OnRuntimeStart();
-		// 判别性:侧向速度 —— 焊接失效时 rider 只会跟着重力落,不会被带走。
 		StepFixed(*scene, 45);
 
 		const glm::vec3 anchorPosition = BodyPosition(*scene, anchor);
@@ -218,9 +203,9 @@ namespace
 		std::printf("[info] 3D fixed: anchor=(%.4f, %.4f) rider=(%.4f, %.4f) separation=%.4f\n",
 			anchorPosition.x, anchorPosition.y, riderPosition.x, riderPosition.y,
 			glm::length(riderPosition - anchorPosition));
-		CHECK(anchorPosition.y < 4.5f);                                  // 真的在动(不是 Static 空转)
-		CHECK(glm::length(riderPosition - anchorPosition) < 0.1f);       // 两锚点焊在一起(1.0 ⇒ 0)
-		CHECK(std::fabs(anchorPosition.x - riderPosition.x) < 0.1f);     // 中心对齐(焊接直接证据)
+		CHECK(anchorPosition.y < 4.5f);
+		CHECK(glm::length(riderPosition - anchorPosition) < 0.1f);
+		CHECK(std::fabs(anchorPosition.x - riderPosition.x) < 0.1f);
 		scene->OnRuntimeStop();
 	}
 
@@ -266,12 +251,7 @@ namespace
 		scene->OnRuntimeStop();
 	}
 
-	// ⑤ CCD(2D):两件事分开验 ——
-	//   (a) `Ccd` 真的落到 Box2D 的 isBullet(两档都断言,防止只写不读);
-	//   (b) CCD 的**行为收益**:按 Box2D v3 文档,isBullet 的连续检测针对
 	//       "dynamic and kinematic bodies"(third_party/box2d/include/box2d/types.h:223-237),
-	//       所以对照组必须是"高速弹体 打 **动态** 薄板" —— 打静态墙在 v3 里即使非 bullet 也会
-	//       被 speculative contact 拦下(旧用例就是撞在这上面,得到"两档同值"的假阴性)。
 
 	void CcdFlagReachesBox2D()
 
@@ -307,24 +287,19 @@ namespace
 
 	}
 
-	// ⑤b CCD 行为收益(2D):高速弹体打**动态**薄板 —— v3 的 bullet 连续检测针对
-	// dynamic/kinematic 目标,这个场景才能体现差异。如实记录实测值(不预设结论)。
 	void CcdStopsDynamicVehicle2D()
 	{
-		// 返回弹体最终 x(1s 后)。x 大 = 几乎不受阻(穿过去);x 小 = 撞上并失速。
 		const auto run = [](bool ccd) -> float
 		{
 			Ref<Scene> scene = CreateTestScene();
-			// 薄板:动态、可被撞飞(不是静态墙)。
 			Entity plate = AddBox2D(*scene, "Plate", { 0.0f, 0.0f, 0.0f },
 				RigidBody2DComponent::BodyType::Dynamic, { 0.02f, 1.0f });
-			// 弹体:高速、小尺寸。
 			Entity bullet = AddBox2D(*scene, "Bullet", { -8.0f, 0.0f, 0.0f },
 				RigidBody2DComponent::BodyType::Dynamic, { 0.05f, 0.05f }, ccd);
 			scene->OnRuntimeStart();
 			b2BodyId bulletBody = scene->GetPhysicsBody2D(bullet);
 			b2Body_SetLinearVelocity(bulletBody, { 400.0f, 0.0f });
-			StepFixed(*scene, 60);   // 1s:足够穿过 x=0
+			StepFixed(*scene, 60);
 			const b2Vec2 position = b2Body_GetPosition(bulletBody);
 			scene->OnRuntimeStop();
 			return position.x;
@@ -333,16 +308,12 @@ namespace
 		const float withoutCcd = run(false);
 		std::printf("[info] 2D ccd vs dynamic plate (1s @400m/s): withCcd x=%.4f | withoutCcd x=%.4f\n",
 			static_cast<double>(withCcd), static_cast<double>(withoutCcd));
-		// 实测口径(2026-10-04):withCcd≈35.8(撞上并失速)、withoutCcd≈392(几乎不受阻 ⇒ 穿过去了)
-		// ⇒ 关掉 CCD 的弹体穿过动态薄板;开 CCD 的被拦下。这才是 isBullet 的行为收益。
-		CHECK(withoutCcd > 300.0f);          // 无 CCD:1s 内几乎无阻碍(穿过去)
-		CHECK(withCcd < 100.0f);             // 有 CCD:明显失速(被拦下)
-		CHECK(withCcd < withoutCcd * 0.5f);  // 两档必须可判别
+		CHECK(withoutCcd > 300.0f);
+		CHECK(withCcd < 100.0f);
+		CHECK(withCcd < withoutCcd * 0.5f);
 	}
 
 
-
-	// ⑤ CCD(3D):`Ccd` ⇒ Jolt EMotionQuality::LinearCast(直接读回),且低速模拟逐位不回归。
 	void CcdFlag3DDoesNotChangeLowSpeedSimulation()
 	{
 		const auto run = [](bool ccd) -> float
@@ -351,7 +322,6 @@ namespace
 			AddBox3D(*scene, "Ground", { 0.0f, 0.0f, 0.0f }, RigidBody3DComponent::MotionType::Static, { 5.0f, 0.5f, 5.0f });
 			Entity box = AddBox3D(*scene, "Box", { 0.0f, 3.0f, 0.0f }, RigidBody3DComponent::MotionType::Dynamic, { 0.5f, 0.5f, 0.5f }, ccd);
 			scene->OnRuntimeStart();
-			// `Ccd` 必须真的落到 Jolt 的运动质量档位上(读回而不是只看组件字段)。
 			if (ccd)
 				CHECK(scene->GetPhysics3DWorld()->GetBodyMotionQualityIsLinearCast(box));
 			StepFixed(*scene, 120);

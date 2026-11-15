@@ -24,12 +24,9 @@ namespace World::Editor
 	{
 		namespace fs = std::filesystem;
 
-		// 模板库 = <checkout>/templates/plugin-<id>/(与 project-<id> 并列)。
 		constexpr const char* kTemplateManifestName = "template.json";
 		constexpr const char* kTemplateDirectoryPrefix = "plugin-";
 		constexpr const char* kManifestFileName = "plugin.we.yaml";
-		// 模板里必须存在的条目(目录条目用尾部 '/' 表示)。坏模板也列出来,
-		// 选中时给可读的行内错误 —— 但绝不生成一个缺文件、编不过的插件包。
 		constexpr const char* kRequiredTemplateEntries[] = {
 			"plugin.we.yaml",
 			"README.md",
@@ -61,7 +58,6 @@ namespace World::Editor
 			return index == text.size() && other[index] == '\0';
 		}
 
-		// Windows 保留设备名:这些名字(或其带扩展名的形式)不能作为目录名。
 		bool IsReservedDeviceName(const std::string& name)
 		{
 			std::string stem = name;
@@ -78,8 +74,6 @@ namespace World::Editor
 			return false;
 		}
 
-		// 模板 id 直接拼进目录名(plugin-<id>)与向导的无障碍 id(plugin.new.template.<id>):
-		// 只接受一段安全 ASCII 名字 —— 路径分隔符 / ".." / 空段一律拒绝(不做路径拼接)。
 		bool IsValidTemplateId(const std::string& id)
 		{
 			if (id.empty() || id == "." || id == "..")
@@ -108,8 +102,6 @@ namespace World::Editor
 				? Plugins::PluginScope::Project : Plugins::PluginScope::Engine;
 		}
 
-		// 读一个模板目录(template.json → PluginTemplateInfo):成功 = true(*info 填好);
-		// 失败 = false,且 *error 是可读(已本地化)的原因。
 		bool ReadTemplateInfo(const fs::path& directory, const std::string& id,
 			PluginScaffolder::PluginTemplateInfo* info, std::string* error)
 		{
@@ -153,7 +145,6 @@ namespace World::Editor
 			const std::optional<Wui::JsonValue> root = Wui::JsonValue::Parse(text, &parseError);
 			if (!root || root->type != Wui::JsonValue::Type::Object)
 				return invalid(parseError.empty() ? std::string("not a JSON object") : parseError);
-			// 目录名是 id 的事实源(目录唯一);template.json 里写了 id 就必须与它一致。
 			if (const Wui::JsonValue* declaredId = root->Find("id"))
 			{
 				const std::string value = declaredId->AsString();
@@ -180,7 +171,6 @@ namespace World::Editor
 			if (const Wui::JsonValue* order = root->Find("order"))
 				if (order->type == Wui::JsonValue::Type::Number)
 					info->Order = static_cast<int>(order->Number);
-			// scopes: 缺省 = engine + project 都允许;写了就按写的来(未知 scope 忽略)。
 			if (const Wui::JsonValue* scopes = root->Find("scopes"))
 			{
 				if (scopes->type == Wui::JsonValue::Type::Array)
@@ -200,7 +190,6 @@ namespace World::Editor
 			return true;
 		}
 
-		// 模板缺必需文件 = 坏模板(可读原因里给出第一个缺失路径)。
 		bool RequiredEntriesPresent(const fs::path& directory, std::string* missingPath)
 		{
 			for (const char* entry : kRequiredTemplateEntries)
@@ -245,10 +234,6 @@ namespace World::Editor
 			}
 		}
 
-		// 逐文件复制模板树 + 4 个占位符的**字面替换**(不做 YAML 重写):
-		// {{PluginId}} / {{PluginName}} / {{PluginDir}} / {{PluginScope}}。
-		// 文件用 trunc 写法,但因为整棵树落在刚创建的空临时目录里,
-		// 目标已存在 = 前面 create_directories 就失败(不覆盖任何既有文件)。
 		bool CopyTemplateTree(const fs::path& source, const fs::path& destination,
 			const std::vector<std::pair<std::string, std::string>>& replacements,
 			std::vector<std::string>* files, std::string* error)
@@ -287,8 +272,6 @@ namespace World::Editor
 							+ entry.path().u8string();
 					return false;
 				}
-				// template.json 只是模板元数据(列出模板/占位符契约用),不复制进插件包 ——
-				// 生成物只有"清单 + 源码 + CMake + README"这几件用户该看到的东西。
 				const bool isTemplateManifest = relative == fs::path(kTemplateManifestName);
 				std::error_code typeError;
 				if (!isTemplateManifest && entry.is_directory(typeError))
@@ -356,8 +339,6 @@ namespace World::Editor
 			return true;
 		}
 
-		// 已有插件里是否已用同一个 id(位置即 scope:先按引擎解析,清单写了
-		// `scope: project` 时再按项目解析一次 —— 不猜 id,只信清单)。
 		bool FindExistingPluginId(const fs::path& manifestPath, std::string* outId)
 		{
 			Plugins::PluginManifest manifest;
@@ -382,8 +363,6 @@ namespace World::Editor
 
 	fs::path PluginScaffolder::TemplateRoot()
 	{
-		// 与项目模板同一条口径(单一定义在 ProjectScaffolder):
-		// <checkout>/templates(WLD_REPO_ROOT 锚定,与进程 CWD 无关)。
 		return ProjectScaffolder::TemplateRoot();
 	}
 
@@ -401,7 +380,7 @@ namespace World::Editor
 		const fs::path root = TemplateRoot();
 		fs::directory_iterator iterator(root, ec);
 		if (ec)
-			return templates;   // 模板根不存在/读不了 = 空库(ValidateTemplate 给可读原因)
+			return templates;
 		const fs::directory_iterator end;
 		while (iterator != end)
 		{
@@ -466,8 +445,6 @@ namespace World::Editor
 		if (name.size() > 64)
 			return Wui::Tr("modal.newplugin.error.name.too_long",
 				"Name is too long (64 characters maximum)");
-		// 目录名同时是 CMake 目标名(WePlugin_<目录名>)与产物名(<目录名>.dll):
-		// 只接受 ASCII 字母/数字/'-'/'_',从源头保证生成的 CMakeLists.txt 可配置。
 		for (const char character : name)
 		{
 			const unsigned char c = static_cast<unsigned char>(character);
@@ -490,7 +467,6 @@ namespace World::Editor
 		if (id.size() > 128)
 			return Wui::Tr("modal.newplugin.error.id.too_long",
 				"Plugin ID is too long (128 characters maximum)");
-		// 反域名形态:至少两段(a.b);小写字母/数字/'-';每段以字母或数字开头结尾。
 		size_t segments = 0;
 		size_t segmentStart = 0;
 		for (size_t index = 0; index <= id.size(); ++index)
@@ -559,7 +535,7 @@ namespace World::Editor
 
 		fs::directory_iterator iterator(pluginsRoot, ec);
 		if (ec)
-			return {};   // 插件根不存在 = 没有冲突(Scaffold 会创建它)
+			return {};
 		const fs::directory_iterator end;
 		while (iterator != end)
 		{
@@ -638,7 +614,6 @@ namespace World::Editor
 		const std::string templateError = ValidateTemplate(request.TemplateId, request.Target);
 		if (!templateError.empty())
 			return fail(templateError);
-		// ValidateTarget 内含名称/ID 校验(Scaffold 的第二道守卫,防止绕过按钮的调用)。
 		const std::string targetError = ValidateTarget(pluginsRoot, name, pluginId);
 		if (!targetError.empty())
 			return fail(targetError);
@@ -650,7 +625,6 @@ namespace World::Editor
 				+ " (" + ec.message() + ")"));
 		const fs::path target = (rootAbsolute / fs::u8path(name)).lexically_normal();
 
-		// 临时目录与目标同父目录(同卷 → 改名是"整体切换",不会留下半成品)。
 		fs::path temporary;
 		for (int attempt = 0; attempt < 16; ++attempt)
 		{
@@ -697,8 +671,6 @@ namespace World::Editor
 			return fail(WriteFailedText(copyError));
 		}
 
-		// 发现期自校验:生成的 plugin.we.yaml 必须能被 PluginManifest::Load 接受
-		// (否则"文件落盘了但插件永远被发现期拒绝"是更坏的失败 —— 宁可回滚)。
 		Plugins::PluginManifest manifest;
 		std::string manifestError;
 		if (!Plugins::PluginManifest::Load(temporary / kManifestFileName,

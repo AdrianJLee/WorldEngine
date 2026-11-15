@@ -2,7 +2,6 @@
 
 #include "World/Core/Export.h"
 
-// WUI Core:纯逻辑(布局/样式/命中/焦点),不依赖任何渲染后端。
 
 #include <cstdint>
 #include <optional>
@@ -60,21 +59,17 @@ namespace World::Wui
 		IBeam,
 		ResizeEW,
 		ResizeNS,
-		ResizeNWSE,   // 左上/右下角(无边框窗口边缘缩放)
-		ResizeNESW,   // 右上/左下角
+		ResizeNWSE,
+		ResizeNESW,
 		Hand,
 	};
 
-	// 文本绘制/度量用的字体族:Ui = Inter(+Noto 回落;缺失时回退 Montserrat),
-	// Monospace = JetBrains Mono(+Noto 回落)。
-	// 后端按 family 选面;缺字形的码点回落 Noto(逐码点选面,中英混排不会用错宽度)。
 	enum class WuiFontFamily : uint8_t
 	{
 		Ui,
 		Monospace,
 	};
 
-	// ---- 样式与级联 ----
 	struct WuiStyle
 	{
 		std::optional<WuiColor> TextColor;
@@ -87,13 +82,12 @@ namespace World::Wui
 		std::optional<float> BorderWidth;
 		std::optional<float> Rounding;
 
-		// other 覆盖本对象已设置的属性。
 		WuiStyle Overlay(const WuiStyle& other) const;
 	};
 
 	struct WuiStyleRule
 	{
-		std::string Selector; // "Panel" 或 ".class"
+		std::string Selector;
 		WuiStyle Props;
 	};
 
@@ -101,7 +95,6 @@ namespace World::Wui
 	{
 	public:
 		void AddRule(const std::string& selector, const WuiStyle& props);
-		// 按注册顺序叠加匹配规则,后注册覆盖先注册;parent 作为基础再叠加。
 		WuiStyle Resolve(const WuiStyle& parent, const std::string& type, const std::vector<std::string>& classes) const;
 
 	private:
@@ -109,7 +102,6 @@ namespace World::Wui
 		std::vector<WuiStyleRule> m_Rules;
 	};
 
-	// ---- 约束与 Flex 布局 ----
 	struct WuiConstraints
 	{
 		float MinW = 0, MinH = 0;
@@ -140,9 +132,7 @@ namespace World::Wui
 
 	WLD_API WuiFlexResult SolveFlex(const WuiFlexLayout& layout, const std::vector<WuiFlexItem>& items, const WuiConstraints& container);
 
-	// ---- 命中与焦点 ----
 	WLD_API bool HitTest(const WuiRect& rect, glm::vec2 point);
 
-	// 按树序找下一个可聚焦 id(线性遍历,无环);无下一项返回 nullopt。
 	WLD_API std::optional<WuiId> NextFocus(const std::vector<WuiId>& order, WuiId current, bool backwards);
 }

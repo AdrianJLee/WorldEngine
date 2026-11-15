@@ -26,8 +26,8 @@ namespace World::Ai
 		int frames = 60;
 		float fixedDeltaTime = 1.0f / 60.0f;
 		std::vector<PlaytestInputEvent> inputs;
-		std::vector<std::string> asserts; // 断言列表 (如 "entity_count > 0", "entity:Player exists", "component:TransformComponent exists", "luau:...")
-		std::vector<std::string> captures; // 帧截图或快照输出路径
+		std::vector<std::string> asserts;
+		std::vector<std::string> captures;
 	};
 
 	struct WLD_API PlaytestResult

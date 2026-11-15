@@ -13,8 +13,6 @@ namespace World::Level
 		return contentRoot / LevelPackage::ScenesDirName / (id + LevelPackage::EntryExtension);
 	}
 
-	// 成对校验:入口文件里的 Id 必须等于文件名 stem,且内容目录必须存在。
-	// 失败原因写进 *reason(便于日志与编辑器报错)。
 	static bool ValidatePairing(const std::filesystem::path& entryPath, const std::string& id,
 		std::filesystem::path* outContentDir, std::string* reason)
 	{
@@ -62,7 +60,7 @@ namespace World::Level
 			std::string loadError;
 			if (!package.Load(entry.path(), &loadError))
 			{
-				WLD_CORE_WARN("LevelCatalog: 跳过 '{0}': {1}", entry.path().u8string(), loadError);
+				WLD_CORE_WARN("LevelCatalog: Skipping '{0}': {1}", entry.path().u8string(), loadError);
 				continue;
 			}
 
@@ -71,7 +69,7 @@ namespace World::Level
 			info.EntryPath = entry.path();
 			if (!ValidatePairing(entry.path(), info.Id, &info.ContentDir, &loadError))
 			{
-				WLD_CORE_WARN("LevelCatalog: 跳过 '{0}': {1}", entry.path().u8string(), loadError);
+				WLD_CORE_WARN("LevelCatalog: Skipping '{0}': {1}", entry.path().u8string(), loadError);
 				continue;
 			}
 

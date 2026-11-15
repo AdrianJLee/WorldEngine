@@ -16,9 +16,6 @@ namespace World
 {
 	namespace
 	{
-		// 单次面板绘制的宿主状态:通过 WeEditorUiApi.UserData 传给每个 C 回调,
-		// 栈上存活、只在本帧 draw 调用期间有效。
-		// 支持垂直滚动(s_PanelScrollY / s_PanelContentH)与裁剪保护,容纳长列表/任务/对话面板。
 		struct PluginPanelDrawState
 		{
 			PluginEditorHost* Host = nullptr;
@@ -32,8 +29,6 @@ namespace World
 			float ScrollY = 0.0f;
 			float Cursor = 0.0f;
 			bool Broken = false;
-			// 无 id 的 Label 自动编号(`plugin.panel.<插件>.<面板>.#<n>`),让每个文本行都有
-			// 稳定可寻址的 a11y 节点(探针/读屏都能看到插件面板里的文本)。
 			uint32_t TextIndex = 0;
 		};
 
@@ -54,14 +49,12 @@ namespace World
 			return (state && state->Host && state->Ctx) ? state : nullptr;
 		}
 
-		// 面板内的控件 a11y id = 面板命名空间 + 插件自己的短 id(宿主负责隔离)。
 		Wui::WuiId ControlId(const PluginPanelDrawState& state, const char* id, const char* fallback)
 		{
 			const char* suffix = (id && id[0]) ? id : fallback;
 			return Wui::HashId((state.Panel.DisplayId + "." + (suffix ? suffix : "")).c_str());
 		}
 
-		// 单值控件的宽度:按真实文本度量(带上下限),不依赖固定像素猜测。
 		float LabelWidth(PluginPanelDrawState& state, const char* text)
 		{
 			const std::string label = text ? text : "";
@@ -97,7 +90,6 @@ namespace World
 			Wui::WuiAccessibility::Get().Register(node);
 		}
 
-		// ---- 小组件表实现(宿主侧;每个函数都从 uiContext 找回本次 Draw 的状态)----
 
 		void UiLabel(void* uiContext, const char* text)
 		{
@@ -177,7 +169,6 @@ namespace World
 			std::string error;
 			if (state->Manager->InvokeEditorCommand(commandId, &error))
 				return true;
-			// 失败不静默:面板里给一行可见提示(插件自己也可以据此回显)。
 			if (!OutOfRoom(*state))
 			{
 				Wui::Label(*state->Ctx, { state->Rect.X + kPluginPanelPad, state->Cursor },
@@ -270,7 +261,6 @@ namespace World
 	bool PluginEditorHost::RegisterEditorCommand(const std::string& pluginId,
 		const Plugins::WeEditorCommandDesc& desc, Plugins::WeEditorCommandCallback callback, void* userData)
 	{
-		// E2 口径:启动器形态没有编辑器命令面(项目相关能力整体缺席)。
 		if (m_Shell.IsLauncherMode())
 			return false;
 		const std::string rawId = desc.Id ? desc.Id : "";
@@ -290,7 +280,6 @@ namespace World
 
 	bool PluginEditorHost::UnregisterEditorCommand(const std::string& pluginId, const std::string& id)
 	{
-		// 幂等:没注册过也返回 true(卸载兜底路径会重复调用)。
 		m_Commands.erase("plugin.command." + pluginId + "." + id);
 		return true;
 	}
@@ -313,8 +302,6 @@ namespace World
 		panel.Render = render;
 		panel.UserData = userData;
 		m_Panels.emplace(displayId, std::move(panel));
-		// 面板实例/布局在**插件加载全部结束之后**再补建(见 EditorShell::EnsurePluginPanelsFromRegistry),
-		// 这样注册中途失败不会留下半个布局。
 		return true;
 	}
 
@@ -322,7 +309,6 @@ namespace World
 	{
 		const std::string displayId = "plugin.panel." + pluginId + "." + id;
 		m_Panels.erase(displayId);
-		// 已经打开的窗口由 EditorShell 在帧末兜底关闭(它每帧核对注册表;这里不直接动 UI)。
 		return true;
 	}
 

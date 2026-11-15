@@ -17,7 +17,7 @@ namespace World::Level
 		std::unique_ptr<StaticEntityRecord[]> Records;
 		size_t RecordCount{ 0 };
 		std::vector<Entity> SpawnedEntities;
-		std::vector<std::string> DocumentYaml;   // 每个静态实体一份组件文档(可为空 = v1 老块)
+		std::vector<std::string> DocumentYaml;
 		Scene* ActiveScene{ nullptr };
 	};
 
@@ -111,7 +111,6 @@ namespace World::Level
 			return true;
 		};
 
-		// 记录表
 		m_Impl->RecordCount = m_Impl->Header.StaticEntityCount;
 		m_Impl->Records.reset();
 		if (m_Impl->RecordCount > 0)
@@ -124,7 +123,6 @@ namespace World::Level
 			std::memcpy(m_Impl->Records.get(), recordBytes.data(), recordBytes.size());
 		}
 
-		// 实体文档段(v2;v1 无此段 ⇒ 退化为"名字 + Transform")
 		m_Impl->DocumentYaml.assign(m_Impl->RecordCount, std::string());
 		if (m_Impl->Header.DocumentSize > 0 && m_Impl->RecordCount > 0)
 		{
@@ -171,7 +169,6 @@ namespace World::Level
 		m_Impl->SpawnedEntities.clear();
 		m_Impl->SpawnedEntities.reserve(m_Impl->RecordCount);
 
-		// 差分区:已摧毁的实体本轮不生成(记录表与文档表按记录序号一一对应)。
 		std::vector<uint8_t> skip(m_Impl->RecordCount, 0);
 		for (size_t i = 0; i < m_Impl->RecordCount; ++i)
 			if (deltaState && deltaState->IsDestroyed(m_Impl->Records[i].EntityUUID))
@@ -187,14 +184,12 @@ namespace World::Level
 
 		if (hasDocuments)
 		{
-			// 带组件载荷:走与编辑器/关卡包**同一条**实体级读路径(全部组件)。
 			SceneSerializer::AppendEntityDocuments(targetScene, m_Impl->DocumentYaml, &skip,
 				&m_Impl->SpawnedEntities, nullptr);
 			SceneSerializer::FinalizeEntityImport(targetScene);
 		}
 		else
 		{
-			// v1 老块没有载荷:退化为"名字 + Transform"(不静默假装完整 —— 见 HasComponentPayload)。
 			for (size_t i = 0; i < m_Impl->RecordCount; ++i)
 			{
 				const auto& rec = m_Impl->Records[i];

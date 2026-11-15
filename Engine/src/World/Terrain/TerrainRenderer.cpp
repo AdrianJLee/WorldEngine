@@ -39,7 +39,6 @@ namespace World
 			Rhi::Handle<Rhi::Texture> DefaultTextures[4];
 			Rhi::Handle<Rhi::Texture> DefaultNormalTextures[4];
 
-			// 帧槽位 UniformBuffer 与描述符集
 			Rhi::Handle<Rhi::Buffer> UniformBuffers[Renderer::FramesInFlight];
 			Rhi::Handle<Rhi::DescriptorSet> ObjectDescriptorSets[Renderer::FramesInFlight];
 			Rhi::Handle<Rhi::DescriptorSet> MaterialDescriptorSets[Renderer::FramesInFlight];
@@ -136,7 +135,6 @@ namespace World
 		else if (!s_State.MainRenderPass)
 			s_State.MainRenderPass = CreateCompatibleMainRenderPass();
 
-		// 1. 创建描述符集布局
 		if (!s_State.ObjectLayout)
 		{
 			Rhi::DescriptorSetLayoutDesc objDesc;
@@ -163,7 +161,6 @@ namespace World
 			s_State.MaterialLayout = device->CreateDescriptorSetLayout(matDesc);
 		}
 
-		// 2. 创建材质采样器 (Repeat + Linear)
 		if (!s_State.Sampler)
 		{
 			Rhi::SamplerDesc samplerDesc;
@@ -176,7 +173,6 @@ namespace World
 			s_State.Sampler = device->CreateSampler(samplerDesc);
 		}
 
-		// 3. 创建 4 层工业级 128x128 程序化微噪波纹理 (草地、泥土、岩石、沙地)
 		constexpr uint32_t kNoiseTexDim = 128;
 		std::vector<uint8_t> noiseBuffer(kNoiseTexDim * kNoiseTexDim * 4);
 
@@ -196,26 +192,26 @@ namespace World
 						const float variation = (n1 + n2 + n3) * 22.0f;
 
 						uint8_t r = 0, g = 0, b = 0;
-						if (i == 0) // 草地
+						if (i == 0)
 						{
 							r = static_cast<uint8_t>(std::clamp(55.0f + variation * 0.8f, 0.0f, 255.0f));
 							g = static_cast<uint8_t>(std::clamp(135.0f + variation * 1.2f, 0.0f, 255.0f));
 							b = static_cast<uint8_t>(std::clamp(42.0f + variation * 0.5f, 0.0f, 255.0f));
 						}
-						else if (i == 1) // 泥土
+						else if (i == 1)
 						{
 							r = static_cast<uint8_t>(std::clamp(88.0f + variation * 1.0f, 0.0f, 255.0f));
 							g = static_cast<uint8_t>(std::clamp(62.0f + variation * 0.8f, 0.0f, 255.0f));
 							b = static_cast<uint8_t>(std::clamp(46.0f + variation * 0.6f, 0.0f, 255.0f));
 						}
-						else if (i == 2) // 岩石
+						else if (i == 2)
 						{
 							const float strata = std::sin(fx * 0.4f + fy * 0.8f) * 25.0f;
 							r = static_cast<uint8_t>(std::clamp(115.0f + variation + strata, 0.0f, 255.0f));
 							g = static_cast<uint8_t>(std::clamp(120.0f + variation + strata, 0.0f, 255.0f));
 							b = static_cast<uint8_t>(std::clamp(125.0f + variation + strata, 0.0f, 255.0f));
 						}
-						else // 沙地
+						else
 						{
 							const float ripple = std::sin(fx * 0.3f + fy * 0.1f) * 15.0f;
 							r = static_cast<uint8_t>(std::clamp(215.0f + variation * 0.6f + ripple, 0.0f, 255.0f));
@@ -242,7 +238,6 @@ namespace World
 					s_State.DefaultTextures[i]->SetData(noiseBuffer.data(), noiseBuffer.size());
 			}
 		
-		// 3b. 默认平坦法线贴图 (128, 128, 255)
 		std::vector<uint8_t> defaultFlatNormal(16 * 16 * 4);
 		for (size_t px = 0; px < 16 * 16; ++px)
 		{
@@ -267,7 +262,6 @@ namespace World
 			}
 		}}
 
-		// 4. 创建帧槽位 UniformBuffer 与描述符集
 		for (uint32_t slot = 0; slot < Renderer::FramesInFlight; ++slot)
 		{
 			if (!s_State.UniformBuffers[slot])
@@ -324,7 +318,6 @@ namespace World
 			}
 		}
 
-		// 5. 创建管线
 		EnsurePipeline(s_State.MainRenderPass);
 		s_State.Initialized = true;
 	}
@@ -374,7 +367,6 @@ namespace World
 
 		s_State.MainRenderPass = renderPass;
 
-		// 顶点输入布局
 		Rhi::VertexBinding binding;
 		binding.Binding = 0;
 		binding.Stride = sizeof(TerrainVertex);
@@ -412,7 +404,6 @@ namespace World
 
 		const std::vector<Rhi::VertexAttribute> attributes = { attrPos, attrNorm, attrUV, attrSplat, attrHole };
 
-		// 主渲染管线
 		{
 			Rhi::ShaderDesc shaderDesc;
 			shaderDesc.DebugName = "Terrain-MainShader";
@@ -444,7 +435,6 @@ namespace World
 			}
 		}
 
-		// 阴影渲染管线
 		auto shadowPass = Renderer3D::GetShadowRenderPass();
 		if (shadowPass)
 		{
@@ -619,7 +609,6 @@ namespace World
 
 		const uint32_t slot = static_cast<uint32_t>(Renderer::FrameSlot());
 
-		// 1. 上传 TerrainUniforms
 		TerrainUniforms uniforms;
 		uniforms.Model = settings.Transform;
 		for (uint32_t i = 0; i < 4; ++i)
@@ -637,7 +626,6 @@ namespace World
 		if (s_State.UniformBuffers[slot])
 			s_State.UniformBuffers[slot]->SetData(&uniforms, sizeof(uniforms));
 
-		// 2. 更新材质描述符集 (检查 Layer 纹理)
 		if (s_State.MaterialDescriptorSets[slot])
 		{
 			std::vector<Rhi::DescriptorWrite> writes;
@@ -705,7 +693,6 @@ namespace World
 s_State.MaterialDescriptorSets[slot]->Update(writes);
 		}
 
-		// 3. 绑定管线与描述符集
 		cmd->BindPipeline(s_State.Pipeline);
 
 		auto globalSet = s_State.CurrentGlobalSet;
@@ -718,7 +705,6 @@ s_State.MaterialDescriptorSets[slot]->Update(writes);
 		if (s_State.MaterialDescriptorSets[slot])
 			cmd->BindDescriptorSet(s_State.MaterialDescriptorSets[slot], 2);
 
-		// 4. Chunk CDLOD 分块生成与提交
 		if (s_State.LastDataPtr != &data || data.IsDirty())
 		{
 			ClearCache();
@@ -741,7 +727,6 @@ s_State.MaterialDescriptorSets[slot]->Update(writes);
 		{
 			for (uint32_t cx = 0; cx < numChunksX; ++cx)
 			{
-				// 计算 Chunk 世界空间中心
 				const float minX = static_cast<float>(cx * (chunkResolution - 1)) * data.GetCellSize();
 				const float minZ = static_cast<float>(cz * (chunkResolution - 1)) * data.GetCellSize();
 				const glm::vec3 localCenter(minX + worldChunkSizeX * 0.5f, 0.0f, minZ + worldChunkSizeZ * 0.5f);
@@ -749,7 +734,6 @@ s_State.MaterialDescriptorSets[slot]->Update(writes);
 
 				const float distanceToCam = glm::distance(worldCenter, cameraPosition);
 
-				// 动态 CDLOD 计算
 				uint32_t targetLod = 0;
 				if (distanceToCam > lodBaseDist * 4.0f)
 					targetLod = 3;
@@ -782,7 +766,6 @@ s_State.MaterialDescriptorSets[slot]->Update(writes);
 					chunkMesh.Lod = targetLod;
 					chunkMesh.IndexCount = static_cast<uint32_t>(chunkData.Indices.size());
 
-					// 顶点缓冲
 					Rhi::BufferDesc vbDesc;
 					vbDesc.Size = chunkData.Vertices.size() * sizeof(TerrainVertex);
 					vbDesc.Usage = Rhi::BufferUsageVertex;
@@ -791,7 +774,6 @@ s_State.MaterialDescriptorSets[slot]->Update(writes);
 					vbDesc.DebugName = "Terrain.ChunkVB." + std::to_string(cx) + "_" + std::to_string(cz);
 					chunkMesh.VertexBuffer = device->CreateBuffer(vbDesc);
 
-					// 索引缓冲
 					Rhi::BufferDesc ibDesc;
 					ibDesc.Size = chunkData.Indices.size() * sizeof(uint32_t);
 					ibDesc.Usage = Rhi::BufferUsageIndex;
@@ -826,7 +808,6 @@ s_State.MaterialDescriptorSets[slot]->Update(writes);
 
 		const uint32_t slot = static_cast<uint32_t>(Renderer::FrameSlot());
 
-		// 1. 上传 TerrainUniforms
 		TerrainUniforms uniforms;
 		uniforms.Model = settings.Transform;
 		uniforms.SlopeParams = glm::vec4(settings.SlopeThreshold, settings.SlopeBlendRange, 2.0f, settings.HoleCutoutEnabled ? 1.0f : 0.0f);

@@ -10,7 +10,6 @@
 
 using namespace World;
 
-// 生成 24 顶点、12 三角形的立方体网格
 static void CreateCubeMesh(std::vector<WModelVertex>& outVerts, std::vector<uint32_t>& outIndices)
 {
 	outVerts.clear();
@@ -66,7 +65,6 @@ static void CreateCubeMesh(std::vector<WModelVertex>& outVerts, std::vector<uint
 	assert(outIndices.size() == 36);
 }
 
-// 生成细分 UV 球体网格
 static void CreateSphereMesh(uint32_t rings, uint32_t sectors,
                              std::vector<WModelVertex>& outVerts,
                              std::vector<uint32_t>& outIndices)
@@ -134,13 +132,11 @@ static void TestCubeSimplification()
 	assert(result.SimplifiedTriangles <= 12 && result.SimplifiedTriangles > 0);
 	assert(result.Indices.size() == result.SimplifiedTriangles * 3);
 
-	// 验证所有索引在合法顶点区间内
 	for (uint32_t idx : result.Indices)
 	{
 		assert(idx < result.Vertices.size() && "Index out of vertex buffer bounds");
 	}
 
-	// 验证无未引用悬空顶点
 	std::vector<bool> referenced(result.Vertices.size(), false);
 	for (uint32_t idx : result.Indices)
 	{
@@ -165,7 +161,6 @@ static void TestSphereSimplification()
 	uint32_t origTriangles = static_cast<uint32_t>(indices.size() / 3);
 	assert(origTriangles >= 400);
 
-	// 1. 50% 减面测试
 	{
 		SimplificationOptions options;
 		options.TargetRatio = 0.5f;
@@ -178,14 +173,12 @@ static void TestSphereSimplification()
 		assert(result50.SimplifiedTriangles < origTriangles);
 		assert(result50.ActualRatio <= 0.65f && result50.ActualRatio >= 0.35f);
 
-		// 验证索引范围与闭合性
 		for (uint32_t idx : result50.Indices)
 		{
 			assert(idx < result50.Vertices.size());
 		}
 	}
 
-	// 2. 25% 减面测试
 	{
 		SimplificationOptions options;
 		options.TargetRatio = 0.25f;
@@ -209,7 +202,6 @@ static void TestSphereSimplification()
 
 static void TestDegenerateAndEdgeCases()
 {
-	// 1. 空输入测试
 	{
 		SimplificationOptions options;
 		SimplificationResult result;
@@ -218,7 +210,6 @@ static void TestDegenerateAndEdgeCases()
 		assert(!ok && "Empty input should fail gracefully");
 	}
 
-	// 2. 只有 1 个三角形的极小网格测试
 	{
 		std::vector<WModelVertex> triVerts = {
 			{ {0, 0, 0}, {0, 1, 0}, {0, 0} },
@@ -237,14 +228,13 @@ static void TestDegenerateAndEdgeCases()
 		assert(result.SimplifiedTriangles == 1 && "Single triangle cannot be reduced further");
 	}
 
-	// 3. 包含退化面（共线/重复顶点）网格测试
 	{
 		std::vector<WModelVertex> degenVerts = {
 			{ {0, 0, 0}, {0, 1, 0}, {0, 0} },
 			{ {1, 0, 0}, {0, 1, 0}, {1, 0} },
 			{ {2, 0, 0}, {0, 1, 0}, {2, 0} }
 		};
-		std::vector<uint32_t> degenIndices = { 0, 1, 2 }; // 三点共线退化面
+		std::vector<uint32_t> degenIndices = { 0, 1, 2 };
 
 		SimplificationOptions options;
 		SimplificationResult result;
@@ -260,7 +250,6 @@ static void TestDegenerateAndEdgeCases()
 
 static void TestMeshLODGenerator()
 {
-	// 构建带 2 个 Submesh 的 WModelData
 	Asset::WModelData model;
 	model.Meta.Valid = true;
 	model.MaterialSlots = { "materials/matA.wmat", "materials/matB.wmat" };
@@ -283,7 +272,6 @@ static void TestMeshLODGenerator()
 	sub0.Bounds.Max = { 1, 1, 1 };
 	model.Submeshes.push_back(sub0);
 
-	// Submesh 1 (平移到 x = 5)
 	uint32_t baseB = static_cast<uint32_t>(model.Vertices.size());
 	for (auto& v : cubeB)
 	{
@@ -317,7 +305,6 @@ static void TestMeshLODGenerator()
 	assert(ok && "MeshLODGenerator::GenerateLODs failed");
 	assert(outLODs.size() == 2);
 
-	// 验证 LOD1
 	assert(outLODs[0].Level == 1);
 	assert(outLODs[0].ModelData.Submeshes.size() == 2);
 	assert(outLODs[0].ModelData.Submeshes[0].MaterialSlot == 0);
@@ -325,14 +312,12 @@ static void TestMeshLODGenerator()
 	assert(outLODs[0].ModelData.MaterialSlots.size() == 2);
 	assert(outLODs[0].TriangleCount <= 24);
 
-	// 验证 LOD2
 	assert(outLODs[1].Level == 2);
 	assert(outLODs[1].ModelData.Submeshes.size() == 2);
 	assert(outLODs[1].ModelData.Submeshes[0].MaterialSlot == 0);
 	assert(outLODs[1].ModelData.Submeshes[1].MaterialSlot == 1);
 	assert(outLODs[1].TriangleCount <= outLODs[0].TriangleCount);
 
-	// 磁盘写出与读回验证
 	std::string tempPath = "build/temp_test_model.wmodel";
 	std::filesystem::create_directories("build");
 	bool writeOk = Asset::WModelIO::WriteFile(tempPath, model, &err);
@@ -416,7 +401,6 @@ static void TestGenerateEngineShowcaseLODs()
 {
 	std::filesystem::create_directories("Engine/content/models/primitives");
 
-	// 1. 生成并持久化标准基础图元资产 (Cube, Sphere, Plane)
 	{
 		std::vector<WModelVertex> cubeVerts;
 		std::vector<uint32_t> cubeIdx;
@@ -489,8 +473,5 @@ int main()
 	std::cout << "All MeshSimplifier tests passed successfully!\n";
 	return 0;
 }
-
-
-
 
 

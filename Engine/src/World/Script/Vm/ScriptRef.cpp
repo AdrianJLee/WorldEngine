@@ -16,8 +16,6 @@ namespace World
 			return reference.Payload();
 		}
 
-		// 写操作前的只读检查:Luau 的 lua_setfield/rawset 在只读表上会直接抛 Lua 错误
-		// (C++ 侧就是 longjmp),布尔返回值的 API 不能把这当成"失败"。见 T1 报告的限制说明。
 		bool IsTableReadonly(lua_State* state, int tableIndex)
 		{
 			return lua_getreadonly(state, tableIndex) != 0;
@@ -155,8 +153,6 @@ namespace World
 			return 0;
 		}
 
-		// 先取表长(border)当上界,再按 1,2,3... 走到第一个 nil:
-		// 这样既保证"整数值连续"的语义,也不会被 t[1e9]=1 这种稀疏表拖住。
 		const int border = lua_objlen(state, -1);
 		std::size_t count = 0;
 		for (int index = 1; index <= border; ++index)
@@ -188,7 +184,6 @@ namespace World
 		}
 
 		const int border = lua_objlen(state, -1);
-		// 预留上限 4096:表长可能是病态的大值,不应该因为 reserve 直接抛 bad_alloc。
 		const std::size_t reserve = border > 0 ? static_cast<std::size_t>(border) : 0;
 		values.reserve(reserve < 4096 ? reserve : 4096);
 		for (int index = 1; index <= border; ++index)
@@ -381,7 +376,6 @@ namespace World
 			}
 		}
 
-		// ProtectedCall 内部会插入 message handler 并移除它;成功时结果落在 functionIndex 起。
 		if (!LuauDetail::ProtectedCall(state, static_cast<int>(argCount), LUA_MULTRET, error))
 		{
 			lua_settop(state, base);

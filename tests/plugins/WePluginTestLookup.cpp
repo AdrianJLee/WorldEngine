@@ -1,5 +1,3 @@
-// PLUG-T2a:插件间 LookupExport —— 本插件依赖 test.alpha(其 Exports 有 alpha.ping v1),
-// 在 Register 里经 WeHostApi::LookupExport 查命中/版本不足/名字不存在/插件不存在四种情况。
 #include "PluginTestSupport.h"
 
 #include <cstdint>
@@ -15,7 +13,7 @@ namespace
 			WeTestPlugin::Log("host registration surface missing; rejected", WePluginLogError);
 			return false;
 		}
-		WeTestPlugin::Host() = host;   // WeTestPlugin::Log 走这张表回传插件侧证据
+		WeTestPlugin::Host() = host;
 
 		void* hit = host.LookupExport(host.UserData, "test.alpha", "alpha.ping", 1);
 		void* tooNew = host.LookupExport(host.UserData, "test.alpha", "alpha.ping", 2);

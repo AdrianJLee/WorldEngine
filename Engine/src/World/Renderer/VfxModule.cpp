@@ -52,7 +52,6 @@ namespace World
 	}
 
 	// =========================================================================
-	// 内建标准 Slang 模块库实现 (All Native Slang Code Blocks)
 	// =========================================================================
 
 	VfxModule VfxModuleLibrary::CreateConeSpawnModule()
@@ -72,7 +71,6 @@ namespace World
 		};
 
 		m.SlangSource = R"(
-    // [Module: ConeSpawn] 圆锥发射空间分布算法
     float angleRad = radians(u_ConeAngle);
     float u = Hash1D(particleId * 3 + 1);
     float v = Hash1D(particleId * 3 + 2);
@@ -106,7 +104,6 @@ namespace World
 		};
 
 		m.SlangSource = R"(
-    // [Module: SphereSpawn] 球面随机分布
     float z = 1.0f - 2.0f * Hash1D(particleId * 4 + 1);
     float r = sqrt(max(0.0f, 1.0f - z * z));
     float phi = 6.2831853f * Hash1D(particleId * 4 + 2);
@@ -219,7 +216,6 @@ namespace World
 		};
 
 		m.SlangSource = R"(
-    // [Module: CurlNoiseTurbulence] 3D 无散度流体涡流场
     float3 curl = CurlNoise3D(p.Position * u_NoiseFrequency);
     p.Velocity += curl * (u_NoiseStrength * dt);
 )";
@@ -242,7 +238,6 @@ namespace World
 		};
 
 		m.SlangSource = R"(
-    // [Module: PointAttractor] 平方反比中心引力场
     float3 toCenter = u_AttractorCenter.xyz - p.Position;
     float distSq = max(dot(toCenter, toCenter), u_MinDistance * u_MinDistance);
     float3 pullDir = normalize(toCenter);
@@ -266,7 +261,6 @@ namespace World
 		};
 
 		m.SlangSource = R"(
-    // [Module: VortexField] 轴向切向旋转
     float3 normAxis = normalize(u_VortexAxis.xyz);
     float3 tangential = cross(normAxis, p.Position);
     p.Velocity += tangential * (u_VortexStrength * dt);
@@ -288,7 +282,6 @@ namespace World
 		};
 
 		m.SlangSource = R"(
-    // [Module: SolveVelocity] 物理欧拉积分与消亡
     p.Position += p.Velocity * dt;
     p.Life -= dt;
     if (u_SpeedDamping > 0.001f)
@@ -313,8 +306,6 @@ namespace World
 
 		m.SlangSource = R"(
     // [Custom Slang Code Block]
-    // 可用变量: p.Position, p.Velocity, p.Color, p.Life, p.MaxLife, p.Size, dt
-    // 示例: 李萨如 3D 轨迹 / 周期性波动
     float wave = sin(p.Position.y * 3.0f + p.Life * 4.0f);
     p.Velocity.x += wave * (u_CustomGain * dt);
     p.Velocity.z += cos(p.Position.y * 3.0f + p.Life * 4.0f) * (u_CustomGain * dt);
@@ -323,7 +314,6 @@ namespace World
 	}
 
 		// =========================================================================
-	// 标准一等公民模块 (First-Class Niagara Modules)
 	// =========================================================================
 
 	VfxModule VfxModuleLibrary::CreateSpawnRateModule(float rate, uint32_t maxParticles)
@@ -340,7 +330,6 @@ namespace World
 		};
 		m.SlangSource = R"(
     // [Module: SpawnRate]
-    // 由系统发射调度器根据 SpawnRate 与 dt 累积并生成新图元
 )";
 		return m;
 	}
@@ -360,7 +349,6 @@ namespace World
 		};
 		m.SlangSource = R"(
     // [Module: SpawnBurst]
-    // 在指定时间瞬间生成指定数量的粒子或单体网格图元
 )";
 		return m;
 	}
@@ -474,7 +462,6 @@ namespace World
 		};
 		m.SlangSource = R"(
     // [Module: Flipbook]
-    // 由 CPU 与 GPU 渲染器根据 TilesX/TilesY 驱动 SubUVFrameIndex
 )";
 		return m;
 	}
@@ -494,7 +481,6 @@ namespace World
 		};
 		m.SlangSource = R"(
     // [Module: SpriteRenderer]
-    // 驱动 GPU 混合模式与几何着色器面片顶点朝向生成
 )";
 		return m;
 	}
@@ -512,7 +498,6 @@ namespace World
 			{ "InitialSpeed", VfxParamType::Float, initialSpeed, {}, 0, false, 0.0f, 50.0f, 0.2f, "垂直发射速率 (m/s)" }
 		};
 		m.SlangSource = R"(
-    // [Module: RingSpawn] 水平圆环边缘几何分布
     float u = Hash1D(particleId * 11u + 3u);
     float phi = 6.2831853f * u;
     p.Position = float3(cos(phi) * u_RingRadius, 0.0f, sin(phi) * u_RingRadius);
@@ -537,7 +522,6 @@ namespace World
 			{ "JitterFreq", VfxParamType::Float, jitterFreq, {}, 0, false, 1.0f, 100.0f, 1.0f, "电弧折线频率" }
 		};
 		m.SlangSource = R"(
-    // [Module: BeamSpawn] 贯通等离子光束与高压折线电弧
     float t = Hash1D(particleId * 17u + 5u);
     float3 beamDir = u_BeamEnd - u_BeamStart;
     float beamLen = length(beamDir);
@@ -693,7 +677,6 @@ namespace World
 	}
 
 	// =========================================================================
-	// 模块序列化与持久化实现 (YAML Serialization & Deserialization)
 	// =========================================================================
 
 	std::string VfxModule::SerializeToYaml() const
@@ -842,7 +825,6 @@ namespace World
 	}
 
 	// =========================================================================
-	// 项目全局自定义模块持久化与库管理实现 (Project-Global Custom Slang Modules)
 	// =========================================================================
 
 	std::filesystem::path VfxModuleLibrary::GetProjectModulesDirectory()
@@ -893,10 +875,8 @@ namespace World
 			}
 		};
 
-		// 优先扫描当前项目资产目录: assets/vfx/modules/
 		scanDir(GetProjectModulesDirectory());
 
-		// 其次扫描引擎内容库目录: Engine/content/vfx/modules/
 		scanDir(Paths::EngineContentRoot() / "vfx" / "modules");
 
 		return result;

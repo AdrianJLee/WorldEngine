@@ -4,8 +4,6 @@
 
 namespace World
 {
-	// 独立窗口栏:集中管理脱离停靠的独立 OS 窗口(聚焦 / 收回停靠 / 关闭)。
-	// 独立窗口与停靠面板是两套组件,本面板充当二者之间的切换入口。
 	class WindowsPanel final : public EditorPanel
 	{
 	public:

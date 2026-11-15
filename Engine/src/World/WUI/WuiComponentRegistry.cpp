@@ -8,7 +8,6 @@ using namespace WuiComponentRegistryDetail;
 namespace WuiComponentRegistryDetail
 {
 
-		// ---- 属性覆盖解析 ----
 
 float ClampFloat(float value, float low, float high){
 			return value < low ? low : (value > high ? high : value);
@@ -47,7 +46,7 @@ std::optional<bool> BoolOverride(const WuiComponentDraw& draw, const char* name)
 				return true;
 			if (lower == "false" || lower == "0" || lower == "off" || lower == "no" || lower == "unchecked")
 				return false;
-			return std::nullopt;   // 认不出的写法 = 没给
+			return std::nullopt;
 		}
 
 
@@ -91,13 +90,11 @@ bool IsChinese(const WuiComponentDraw& draw){
 		}
 
 
-		// 文案:属性覆盖 > Locale 默认(英文 / 简体中文)。
 std::string LocalizedText(const WuiComponentDraw& draw, const char* name, const char* english, const char* chinese){
 			return TextProperty(draw, name, IsChinese(draw) ? std::string(chinese) : std::string(english));
 		}
 
 
-		// 逗号/竖线/分号分隔的选项表(工作台"属性 → 下拉选项")。少于两项时不采用覆盖值。
 std::vector<std::string> OptionList(const WuiComponentDraw& draw, const char* name, std::initializer_list<const char*> defaults){
 			std::vector<std::string> fallback(defaults.begin(), defaults.end());
 			const std::string* text = FindProperty(draw, name);
@@ -134,7 +131,6 @@ int HexDigit(char ch){
 		}
 
 
-		// "#RRGGBB" / "#RRGGBBAA"(可省 '#',大小写不限);失败返回 false 并保持原值。
 bool ParseHexColor(const std::string& text, glm::vec4& out){
 			std::string digits;
 			for (char ch : text)
@@ -167,7 +163,6 @@ bool& BoolState(WuiContext& ctx, const char* slot, bool initial){
 		}
 
 
-		// 数值槽:属性文本变化时重设(工作台改一次属性立刻生效);非法文本忽略。
 float& DrivenFloat(WuiContext& ctx, const char* slot, const WuiComponentDraw& draw, const char* name, float initial, float min, float max){
 			FloatSlot& state = ctx.Persist<FloatSlot>(HashId(slot), FloatSlot {});
 			if (!state.Initialized)
@@ -260,8 +255,6 @@ glm::vec4& DrivenColor(WuiContext& ctx, const char* slot, const WuiComponentDraw
 		}
 
 
-		// ---- 状态词 ----
-
 bool StateIs(const WuiComponentDraw& draw, std::initializer_list<const char*> states){
 			for (const char* state : states)
 				if (draw.State == state)
@@ -270,8 +263,6 @@ bool StateIs(const WuiComponentDraw& draw, std::initializer_list<const char*> st
 		}
 
 
-		// 画布槽:宽度/高度按 UiScale 缩放、按 Density 压高度(默认行高 = theme.ControlHeight),
-		// 在 draw.Rect 内左对齐、垂直居中;绝不越出 draw.Rect。
 Slot Canvas(const WuiComponentDraw& draw, const WuiTheme& theme, float preferredWidth, float preferredHeight ){
 			Slot slot;
 			slot.Scale = ClampFloat(draw.UiScale, 0.5f, 3.0f);
@@ -291,8 +282,6 @@ WuiId ShellId(const char* componentId){
 		}
 
 
-		// 组件外壳锚点:控件自己不登记 a11y 时,探针/工作台仍有稳定 id 可用。
-		// 控件自己登记同 id 节点时后登记覆盖本节点(kind 变成控件自己的 role)。
 WuiId BeginShowcase(const WuiComponentDraw& draw, const char* componentId, const char* displayName, const WuiRect& rect){
 			const WuiId id = ShellId(componentId);
 			if (WuiAccessibility::Get().Enabled())
@@ -312,8 +301,6 @@ WuiId BeginShowcase(const WuiComponentDraw& draw, const char* componentId, const
 		}
 
 
-		// 禁用态:控件没有 enabled 参数时,用主题里的禁用令牌表达(TextDisabled/ContentBg),
-		// 仍是控件自己的绘制路径(不再叠一层半透明遮罩这种假外观)。
 WuiTheme DisabledTheme(const WuiTheme& theme){
 			WuiTheme out = theme;
 			out.Text = theme.TextDisabled;
@@ -339,7 +326,6 @@ WuiTheme ThemedFor(const WuiComponentDraw& draw, const WuiTheme& theme, const ch
 		}
 
 
-		// 长文本压力:LongTextState 时把默认文案换成明显超宽的一串,用于观察裁剪/溢出行为。
 std::string MaybeLongText(const WuiComponentDraw& draw, const std::string& text){
 			if (draw.State != "long-text")
 				return text;
@@ -347,7 +333,6 @@ std::string MaybeLongText(const WuiComponentDraw& draw, const std::string& text)
 		}
 
 
-		// "x,y,z" 形式的向量覆盖值;非法文本忽略。
 glm::vec3& DrivenVec3(WuiContext& ctx, const char* slot, const WuiComponentDraw& draw, const char* name, const glm::vec3& initial){
 			Vec3Slot& state = ctx.Persist<Vec3Slot>(HashId(slot), Vec3Slot {});
 			if (!state.Initialized)
@@ -446,7 +431,7 @@ void EnsureSorted(RegistryStore& store){
 						return left.Category < right.Category;
 					if (left.DisplayName != right.DisplayName)
 						return left.DisplayName < right.DisplayName;
-					return left.Id < right.Id;   // 同分类同名时的确定性 tie-break
+					return left.Id < right.Id;
 				});
 			store.Index.clear();
 			for (size_t i = 0; i < store.Items.size(); ++i)
@@ -484,14 +469,13 @@ void WuiComponentRegistry::Register(WuiComponentDesc desc){
 		RegistryStore& store = Store();
 		if (desc.Id.empty())
 		{
-			WLD_CORE_WARN("[wui] component registry: 拒绝空 id 的登记项(DisplayName='{0}')", desc.DisplayName);
+			WLD_CORE_WARN("[wui] Component registry: Rejected registration with empty id (DisplayName='{0}')", desc.DisplayName);
 			return;
 		}
 		const auto found = store.Index.find(desc.Id);
 		if (found != store.Index.end())
 		{
-			// 幂等:同 id 覆盖 + 一条可读告警(后登记者胜,注册顺序不参与语义)。
-			WLD_CORE_WARN("[wui] component registry: 组件 id '{0}' 重复登记,覆盖旧条目('{1}')",
+			WLD_CORE_WARN("[wui] Component registry: Component id '{0}' already registered, overriding previous ('{1}')",
 				desc.Id, store.Items[found->second].DisplayName);
 			store.Items[found->second] = std::move(desc);
 			store.Sorted = false;
@@ -509,8 +493,6 @@ size_t WuiComponentRegistry::Count(){
 	}
 
 
-	// ---- 属性覆盖的值编码协议(WUI-P1.5;声明与口径见 WuiComponentRegistry.h)----
-
 bool ParseComponentColor(const std::string& text, WuiColor& out){
 		glm::vec4 parsed {};
 		if (!ParseHexColor(text, parsed))
@@ -521,8 +503,6 @@ bool ParseComponentColor(const std::string& text, WuiColor& out){
 
 
 bool ParseComponentSize(const std::string& text, float& width, float& height){
-		// "<宽>x<高>":分隔符接受 'x' / 'X' / '*',两侧允许空格;两个数都必须是有限数,
-		// 且除了空白不允许有别的残留字符("128x24x2"、"12px" 一律判非法)。
 		size_t begin = 0;
 		size_t end = text.size();
 		while (begin < end && (text[begin] == ' ' || text[begin] == '\t'))
@@ -561,7 +541,6 @@ bool ParseComponentSize(const std::string& text, float& width, float& height){
 
 namespace WuiComponentRegistryDetail
 {
-		// 0..1 通道 → 两位大写 hex(自动夹取,面板回显用)。
 std::string FormatColorChannel(float value){
 			const float clamped = ClampFloat(value, 0.0f, 1.0f);
 			const int quantized = static_cast<int>(clamped * 255.0f + 0.5f);
@@ -573,7 +552,6 @@ std::string FormatColorChannel(float value){
 		}
 
 
-		// 设计单位 → 最多两位小数、去尾零、去尾点("128.00" → "128")。
 std::string FormatDimension(float value){
 			char buffer[32] = {};
 			std::snprintf(buffer, sizeof(buffer), "%.2f", static_cast<double>(value));
@@ -602,14 +580,12 @@ std::string FormatComponentSize(float width, float height){
 
 namespace
 {
-		// M41:首选尺寸的唯一解析实现(约定见 WuiComponentRegistry.h 的声明注释)。
 
 bool IsDecimalDigit(char ch){
 			return ch >= '0' && ch <= '9';
 		}
 
 
-		// 位数封顶,避免超长数字串的整型溢出;设计单位远不会到这个量级。
 constexpr unsigned long long kMaxPreferredDimension = 1000000ULL;
 
 
@@ -637,7 +613,6 @@ bool ParsePreferredComponentSize(std::string_view sizeNotes, glm::vec2& out){
 				++i;
 				continue;
 			}
-			// 小数尾段不是"N":如 "12.5x3" 不解析成 (5,3),继续往后找完整整数。
 			if (i > 0 && sizeNotes[i - 1] == '.')
 			{
 				++i;
@@ -652,7 +627,7 @@ bool ParsePreferredComponentSize(std::string_view sizeNotes, glm::vec2& out){
 			while (cursor < size && (sizeNotes[cursor] == ' ' || sizeNotes[cursor] == '\t'))
 				++cursor;
 			if (cursor >= size || sizeNotes[cursor] != 'x')
-				continue;   // i = widthEnd,继续扫后面可能的尺寸
+				continue;
 			++cursor;
 			while (cursor < size && (sizeNotes[cursor] == ' ' || sizeNotes[cursor] == '\t'))
 				++cursor;
@@ -679,7 +654,6 @@ bool PreferredComponentSize(std::string_view componentId, glm::vec2& out){
 
 namespace WuiComponentRegistryDetail
 {
-		// ---- 登记表构造小工具 ----
 
 Property PropBool(const char* name){
 			Property property;
@@ -711,8 +685,6 @@ Property PropInt(const char* name, float min, float max, float step){
 		}
 
 
-		// M54b:枚举属性 —— 属性面板渲染成**下拉**(`Wui::Combo`),值是 `Options` 里的原文。
-		// 选项文本不本地化(与状态选择器同一口径:值要与 `.wui`/文档对得上),说明走 `Doc`。
 Property PropEnum(const char* name, std::vector<std::string> options){
 			Property property;
 			property.Name = name;
@@ -722,7 +694,6 @@ Property PropEnum(const char* name, std::vector<std::string> options){
 		}
 
 
-		// M50:标记"内部字段"(属性面板不列)。与 Grouped/UnitOf 同一族的登记期小工具。
 Property HiddenInEditor(Property property){
 			property.EditorHidden = true;
 			return property;
@@ -738,15 +709,8 @@ Property PropText(const char* name, const char* sample){
 		}
 
 
-		// ---- 登记现有控件(P0-2) ----
-		// Status:P1a 起**全部为 Draft**。Approved 只能由 P1 的"像素基线 + 探针 + 批准提交号"证据产生
-		// (工作台的 Approve 记录在 build/**/approved.json,不直接改登记表);Deprecated 留给将来退役的件。
-
 void RegisterBuiltins(){
 			// ---- Buttons ----
-			// WUI-P1.5:Button 样板 —— 属性按 UE 式三块 + Behavior 分组;5 态颜色是**真实生效**的
-			// 覆盖值(名字 "<通道>.<状态>",StateScoped=true),`preferred` 决定画布槽位,
-			// 字号/粗细/内边距改的是真实绘制参数;全部未覆盖 = 旧硬编码/主题令牌(像素基线不动)。
 			WuiComponentRegistry::Register(Desc(
 				"button", "WuiButton", "Button", "Buttons", WuiComponentStatus::Draft,
 				"Engine/src/World/WUI/WuiWidgets.cpp",
@@ -758,7 +722,6 @@ void RegisterBuiltins(){
 					// Content
 					Grouped(PropText("label", "Apply"), WuiComponentPropertyGroup::Content,
 						"按钮上的文字(文本归 Content;字号/颜色归 Style)。"),
-					// Style:排版 + 内边距
 					Grouped(UnitOf(NumberDefault(PropFloat("fontSize", 6.0f, 48.0f, 1.0f), 15.0f), "px"),
 						WuiComponentPropertyGroup::Style, "文字字号(设计单位;未覆盖 = 15)。"),
 					Grouped(PropBool("bold"), WuiComponentPropertyGroup::Style,
@@ -771,8 +734,6 @@ void RegisterBuiltins(){
 						WuiComponentPropertyGroup::Style, "Button drop shadow size in design units (unset = 5; 0 = off)."),
 					Grouped(NumberDefault(PropFloat("bevel", 0.0f, 1.0f, 0.05f), 0.55f),
 						WuiComponentPropertyGroup::Style, "Button surface bevel & top inner rim highlight strength (0..1, unset = 0.55)."),
-					// Style:5 态 × 3 通道颜色(#RRGGBB / #RRGGBBAA;未覆盖 = 主题令牌)
-					// 不带状态后缀的通道值 = **全体状态**的覆盖(绘制先读它,再回退 per-state 槽)。
 					PropColor("bg", "#22272F", false,
 						"Fill for every state; overrides the per-state 'bg.<state>' slots."),
 					PropColor("bg.default", "#22272F", true, "Normal 态填充(未覆盖 = 主题 ButtonBg)。"),
@@ -825,8 +786,6 @@ void RegisterBuiltins(){
 				{ PropText("label", "Save"), PropBool("disabled") },
 				&ShowIconButton));
 
-			// VEC-H6:脚本引用行的"在编辑器里打开"图标按钮(纯矢量 glyph `</>`;按钮文字进悬停提示)。
-			// 用户口径:「Lua 脚本组件中的"在编辑器里打开"能不能换成一个图标,然后把文字放到悬浮提示里。」
 			WuiComponentRegistry::Register(Desc(
 				"button.open-in-editor", "OpenInEditorButton", "Open In Editor", "Buttons",
 				WuiComponentStatus::Draft,
@@ -856,8 +815,6 @@ void RegisterBuiltins(){
 						"Enter/Space 等价于一次点击(启用态才进焦点表)"),
 				}));
 
-			// VEC-H7:复位 `↺` 从"常态只剩一条灰线"改成一眼可见的可点控件 —— 四态 + 20×20 底板 +
-			// 完整 a11y(与行内 `-`/`+` 同一套外观与节点契约)。
 			WuiComponentRegistry::Register(Desc(
 				"button.reset-default", "ResetDefaultButton", "Reset Default", "Buttons", WuiComponentStatus::Draft,
 				"Engine/src/World/WUI/WuiWidgets.cpp",
@@ -956,8 +913,6 @@ void RegisterBuiltins(){
 				{ PropText("label", "Select all"), PropBool("mixed"), PropBool("disabled") },
 				&ShowCheckboxMixed));
 
-			// WP6:保留模式形态(`Wui::WuiCheckbox` 挂在 WuiBox 树上,`Value` 指向外部 bool),
-			// 与立即模式 `checkbox` 同一套绘制 —— 面板(如 Systems Pipeline 的逐系统开关)用它。
 			WuiComponentRegistry::Register(Desc(
 				"checkbox.persistent", "WuiCheckbox", "Checkbox (Persistent)", "Inputs", WuiComponentStatus::Draft,
 				"Engine/src/World/WUI/WuiWidget.h",
@@ -1103,9 +1058,6 @@ void RegisterBuiltins(){
 				{ PropText("options", "Low,Medium,High,Ultra"), PropInt("selected", 0, 3, 1) },
 				&ShowSearchableCombo));
 
-			// M4-TEX-P10:纹理引用的**唯一实现**(概念归属表 tools/agents/wui-concept-owners.json 的
-			// owner)。面板的材质槽位 / `.slang` 参数行 / Texture Settings 都不许再自建 —— 一律走本件。
-			// 属性按 P1.5 三块 + Behavior;状态词与 a11y value 都是稳定 token(探针不读中英文文案)。
 			WuiComponentRegistry::Register(Desc(
 				"wui.texture-picker", "WuiTexturePicker", "Texture Picker", "Inputs",
 				WuiComponentStatus::Draft,
@@ -1267,7 +1219,6 @@ void RegisterBuiltins(){
 						"Accessibility label for the list container."),
 					Grouped(PropText("rowPrefix", "Row "), WuiComponentPropertyGroup::Content,
 						"Prefix for generated row labels in list mode."),
-					// Layout:行/网格几何(网格专属属性见下面 Grid 段)
 					Grouped(PropInt("rowCount", 0.0f, 1000.0f, 1.0f), WuiComponentPropertyGroup::Layout,
 						"Number of virtualized rows (0 = nothing drawn)."),
 					Grouped(UnitOf(NumberDefault(PropFloat("rowHeight", 12.0f, 64.0f, 1.0f), 24.0f), "px"),
@@ -1283,8 +1234,6 @@ void RegisterBuiltins(){
 					PropColor("bg", "#101318", false, "Container background fill (unset = theme.ContentBg)."),
 					PropColor("rowColor", "#171B21", false, "Even-row color in list mode (unset = theme.PanelBg)."),
 					PropColor("rowColorAlt", "#1C2027", false, "Alternate-row color in list mode (unset = theme.ContentBg)."),
-					// Grid 段:`.wui` 的 Grid 类型与 List 共用本组件 id(见 UiPainter 的映射注与
-					// UiScrollTests 的 ComponentId 断言),网格专属属性一并声明,两个类型的设计器都看得到。
 					Grouped(NumberDefault(PropInt("columns", 1.0f, 64.0f, 1.0f), 4.0f),
 						WuiComponentPropertyGroup::Layout, "Grid: column count (unset = 4)."),
 					Grouped(UnitOf(NumberDefault(PropFloat("cellW", 8.0f, 512.0f, 1.0f), 0.0f), "px"),
@@ -1304,10 +1253,6 @@ void RegisterBuiltins(){
 				},
 				&ShowListView));
 
-			// M30:GridView 是 WuiChrome.h 里声明的真实控件(图标网格,cellW/cellH 自动换行),
-			// 之前只被 `.wui` 的 Grid 类型**间接**覆盖(Grid 映射 listview);这里给它一条自己的
-			// 登记项 —— 工作台能单独展示它,属性表也只列网格属性。`.wui` Grid 的 ComponentId 仍是
-			// `listview`(UiScrollTests 钉住该映射),两个入口共用同一批属性名。
 			WuiComponentRegistry::Register(Desc(
 				"gridview", "GridView", "Grid View", "Containers", WuiComponentStatus::Draft,
 				"Engine/src/World/WUI/Widgets/WuiChrome.cpp",
@@ -1496,7 +1441,6 @@ void RegisterBuiltins(){
 					PropColor("color", "#D7DCE3", false, "Text color (unset = theme.Text)."),
 					Grouped(PropBool("bold"), WuiComponentPropertyGroup::Style,
 						"Draw the text in a bold weight (unset = regular)."),
-					// M54b:多行文本 —— 显式 `\n` **总是**换行;这三项控制"再按宽折行"与排版。
 					Grouped(PropEnum("align", { "left", "center", "right" }), WuiComponentPropertyGroup::Style,
 						"Horizontal text alignment inside the node (unset = left)."),
 					Grouped(PropBool("wrap"), WuiComponentPropertyGroup::Style,
@@ -1523,16 +1467,9 @@ void RegisterBuiltins(){
 				{
 					Grouped(PropText("label", "Icon"), WuiComponentPropertyGroup::Content,
 						"Accessibility label for the image (the image itself draws no text)."),
-					// M50:宿主**数值句柄** —— 程序化调用方(材质预览/模型预览/视口)用,设计师不碰;
-					// 设计师选的是下面的 `texture` 逻辑路径。EditorHidden ⇒ 属性面板不列它。
 					Grouped(HiddenInEditor(PropInt("textureId", 0.0f, 100000.0f, 1.0f)),
 						WuiComponentPropertyGroup::Content,
 						"Host texture id from WuiTextureRegistry (internal; use `texture` instead)."),
-					// M48:`texture` = **逻辑路径**(用户与设计器看的那一层);`textureId` = 宿主句柄
-					// (程序化调用方/引擎内部用)。绘制优先 `texture`(经宿主装的解析钩子换成句柄),
-					// 解析不到再回退 `textureId`;两者都没有 = 空图占位框。
-					// 为什么两个都要:`texture` 让设计师/AI 能选图,`textureId` 保住既有程序化调用方
-					// (材质预览、模型预览、视口)的零改动路径。
 					Grouped(PropText("texture", ""), WuiComponentPropertyGroup::Content,
 						"Texture logical path (e.g. 'textures/Icon.wtex'); the host resolves it to a texture. "
 						"Takes priority over textureId; unset or unresolvable = empty image placeholder."),
@@ -1611,9 +1548,6 @@ void RegisterBuiltins(){
 				},
 				&ShowProgress));
 
-			// M21:WuiPlot 是 ProfilerPanel(帧时间曲线)/ReadoutPanels(内存趋势)用的保留模式控件。
-			// 它与 WuiProgress 走同一条真实绘制路径(建树 → LayoutWidgetTree → WuiPaintContext::Paint);
-			// 样本数组归调用方持有(WuiPlot 只读指针、不拷贝),showcase 自己就是那个调用方。
 			WuiComponentRegistry::Register(Desc(
 				"plot", "WuiPlot", "Plot", "Chrome", WuiComponentStatus::Draft,
 				"Engine/src/World/WUI/Widgets/WuiPlot.cpp",
@@ -1634,7 +1568,6 @@ void RegisterBuiltins(){
 				},
 				&ShowPlot));
 
-			// ---- P1c-LIB2 渐变填充 / 可折叠分区标题 / 禁用+理由按钮 / 有状态滚动条 + P1c-LIB3 线段原语 ----
 			WuiComponentRegistry::Register(Desc(
 				"gradient", "GradientFill", "Gradient Fill", "Chrome", WuiComponentStatus::Draft,
 				"Engine/src/World/WUI/WuiWidgets.cpp",
@@ -1666,7 +1599,6 @@ void RegisterBuiltins(){
 				{ PropText("title", "Shader Parameters"), PropText("trailing", "12 items"), PropBool("open") },
 				&ShowCollapsibleHeader));
 
-			// ---- VEC-H2:属性面板的行语义(属性行 / 折叠分组头 / 集合行 / 集合动作按钮)----
 			WuiComponentRegistry::Register(Desc(
 				"property-row", "PropertyRow", "Property Row", "Properties", WuiComponentStatus::Draft,
 				"Engine/src/World/WUI/WuiWidgets.cpp",

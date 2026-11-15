@@ -50,7 +50,6 @@ namespace World
 
 		PartitionCell3D WorldToCell(const glm::dvec3& pos) const;
 
-		// 根据观察者 64 位双精度世界位置计算需要动态装载与卸载的 3D 分区切片
 		void UpdateViewer(
 			const glm::dvec3& viewerPos,
 			std::vector<PartitionCell3D>& outCellsToLoad,

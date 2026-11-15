@@ -1,19 +1,5 @@
-// P2 W7-1:脚本字节码容器(WSL1)与 LuauVm::LoadChunk 统一装载入口的 headless 回归。
 //
-// 覆盖派工单 w7_1_script_artifact 的 U2 清单:
-//   ① Pack → Unpack → luau_load 执行;LoadChunk(源码) 与 LoadChunk(容器) 行为一致;
-//      同一源重复 Pack 字节完全相同(确定性);
-//   ② 头布局逐字段独立复算(magic/版本/flags/reserved/字节码版本/指纹/两个 CRC);
-//   ③ 坏 magic → 不进容器分支(按源码编译),容器分支绝不接手;
-//   ④ 截断(4/20/27 字节与 payload 尾部)各自的失败短语;
-//   ⑤ containerVersion=2 / luauBytecodeVersion=15 → 固定短语;
-//   ⑥ 只改 payload 一字节 → payload checksum mismatch;
-//   ⑦ 只改头里的字节码版本字节 → header checksum mismatch;
-//   ⑧ 同步改 payload 版本字节 + 两个 CRC → luau_load 自己报 bytecode version mismatch;
-//   ⑨ 非容器源码兼容:仍按源码编译,错误带 chunk 名与行号;
-//   ⑩ Pack 失败(语法错误)→ false + 带编译器文本(含行号),不写容器。
 //
-// 头偏移(little-endian,共 28 字节,其后紧跟 payload):
 //   0 magic "WSL1" | 4 containerVersion | 6 flags | 8 reserved | 10 luauBytecodeVersion
 //   12 sourceFnv1a64 | 20 payloadCrc32 | 24 headerCrc32 | 28 payload
 
@@ -92,7 +78,6 @@ namespace
 		return value;
 	}
 
-	// 测试侧独立实现(与 ScriptArtifact.cpp 不同代码路径):FNV-1a64 / CRC 都自己算一遍。
 	uint64_t Fnv1a64(std::string_view text)
 	{
 		uint64_t hash = 0xcbf29ce484222325ull;
@@ -127,7 +112,6 @@ W7Counter = (W7Counter or 0) + 1
 return W7Counter * 10
 )LUA";
 
-	// 在指定 environment 里装载容器并执行,返回 "结果值 + 环境计数"。
 	bool RunContainerInEnvironment(World::LuauVm& vm, const std::vector<uint8_t>& container,
 		const World::ScriptTableRef& environment, double* result, double* counter, std::string* error)
 	{
@@ -158,7 +142,6 @@ int main()
 
 		const std::string demoSource = kDemoSource;
 
-		// ① Pack:成功 + 头布局逐字段复算。
 		std::vector<uint8_t> container;
 		error.clear();
 		CHECK(ScriptArtifact::Pack("scripts/tests/ArtifactDemo.lua", demoSource, container, &error));
@@ -166,7 +149,7 @@ int main()
 		CHECK(container.size() > kHeaderSize);
 		CHECK(std::memcmp(container.data(), "WSL1", 4) == 0);
 		CHECK(ReadU16(container, kContainerVersionOffset) == 1);
-		CHECK(ReadU16(container, kFlagsOffset) == 0x1);            // bit0 = 带源指纹
+		CHECK(ReadU16(container, kFlagsOffset) == 0x1);
 		CHECK(ReadU16(container, kReservedOffset) == 0);
 		const uint16_t headerBytecodeVersion = ReadU16(container, kBytecodeVersionOffset);
 		const uint16_t payloadBytecodeVersion = container[kPayloadOffset];
@@ -185,19 +168,17 @@ int main()
 			static_cast<unsigned>(headerBytecodeVersion),
 			static_cast<unsigned long long>(ReadU64(container, kSourceFingerprintOffset)));
 
-		// ① 确定性:同一源重复 Pack 字节完全相同(第 3 份用来跑后续破坏性用例前的基线)。
 		{
 			std::vector<uint8_t> again;
 			std::vector<uint8_t> third;
 			CHECK(ScriptArtifact::Pack("scripts/tests/ArtifactDemo.lua", demoSource, again, &error));
 			CHECK(ScriptArtifact::Pack("scripts/other/Path.lua", demoSource, third, &error));
 			CHECK(again == container);
-			CHECK(third == container);   // 逻辑路径只进错误前缀,不进容器
+			CHECK(third == container);
 			std::printf("[W7-1] (1) deterministic: two extra Pack() calls byte-identical (%zu bytes each)\n",
 				container.size());
 		}
 
-		// ① Unpack 取出的 payload 就是头后的原样字节,且能经 LoadChunk(容器) 执行。
 		std::vector<uint8_t> unpackedPayload;
 		error.clear();
 		CHECK(ScriptArtifact::Unpack("scripts/tests/ArtifactDemo.lua", container.data(), container.size(),
@@ -205,8 +186,6 @@ int main()
 		CHECK(unpackedPayload.size() == container.size() - kHeaderSize);
 		CHECK(std::memcmp(unpackedPayload.data(), container.data() + kPayloadOffset, unpackedPayload.size()) == 0);
 
-		// ① LoadChunk(源码) 与 LoadChunk(容器) 行为一致:两个独立 environment 各跑两轮,
-		//    返回值与环境计数都逐轮相同。
 		{
 			World::ScriptTableRef sourceEnv = vm.CreateEnvironment();
 			World::ScriptTableRef containerEnv = vm.CreateEnvironment();
@@ -235,7 +214,6 @@ int main()
 			std::printf("[W7-1] (1) source/container equivalence: 2 rounds, both returned 10/20 with env counter 1/2\n");
 		}
 
-		// ③ 坏 magic:不是容器 → 走源码编译(错误里带 chunk 名;不出现任何 "script container" 短语)。
 		{
 			std::vector<uint8_t> badMagic = container;
 			badMagic[0] = 'X';
@@ -256,7 +234,6 @@ int main()
 				unpackError.c_str(), error.substr(0, error.find('\n')).c_str());
 		}
 
-		// ④ 截断:4 / 20 / 27(头内)< 28 → 固定短语;payload 尾部截断 → 校验和短语。
 		{
 			for (size_t truncatedSize : { size_t(4), size_t(20), size_t(27) })
 			{
@@ -268,7 +245,6 @@ int main()
 				CHECK(payload.empty());
 				CHECK(Contains(truncatedError, "script container is truncated"));
 
-				// 容器头命中后的失败必须硬失败:LoadChunk 不得回退源码编译。
 				error.clear();
 				World::ScriptFunctionRef function =
 					vm.LoadChunk(truncated, "=artifact-truncated", World::ScriptTableRef(), &error);
@@ -277,8 +253,6 @@ int main()
 				std::printf("[W7-1] (4) truncated to %zu bytes: '%s'\n", truncatedSize, error.c_str());
 			}
 
-			// payload 尾部截断:头里没有 payload 长度字段,唯一的完整性证据是 CRC32,
-			// 因此报 payload checksum mismatch(见 W7-1 报告的"未决问题")。
 			std::vector<uint8_t> cutTail(container.begin(), container.end() - 1);
 			std::string cutError;
 			std::vector<uint8_t> payload;
@@ -291,7 +265,6 @@ int main()
 			std::printf("[W7-1] (4) payload tail cut: '%s'\n", error.c_str());
 		}
 
-		// ⑤ containerVersion=2 / luauBytecodeVersion=15:版本类检查先于校验和,报固定短语。
 		{
 			std::vector<uint8_t> wrongContainerVersion = container;
 			WriteU16(wrongContainerVersion, kContainerVersionOffset, 2);
@@ -317,7 +290,6 @@ int main()
 			std::printf("[W7-1] (5) luauBytecodeVersion=15: '%s'\n", error.c_str());
 		}
 
-		// ⑥ 只改 payload 一字节(不动 CRC)→ payload checksum mismatch。
 		{
 			std::vector<uint8_t> corrupt = container;
 			corrupt.back() ^= 0x5A;
@@ -332,7 +304,6 @@ int main()
 			std::printf("[W7-1] (6) one payload byte flipped: '%s'\n", error.c_str());
 		}
 
-		// ⑦ 只改头里的字节码版本字节(值仍在 [3,14],不动 headerCrc)→ header checksum mismatch。
 		{
 			std::vector<uint8_t> corrupt = container;
 			WriteU16(corrupt, kBytecodeVersionOffset, static_cast<uint16_t>(headerBytecodeVersion - 1));
@@ -349,7 +320,6 @@ int main()
 				static_cast<unsigned>(headerBytecodeVersion - 1), error.c_str());
 		}
 
-		// ⑧ 同步改 payload 版本字节 + 两个 CRC → 容器校验全部通过,由 luau_load 自己报版本不匹配。
 		{
 			std::vector<uint8_t> forged = container;
 			forged[kPayloadOffset] = 15;
@@ -366,7 +336,6 @@ int main()
 			std::printf("[W7-1] (8) payload version byte 15 with consistent CRCs reaches luau_load: '%s'\n", error.c_str());
 		}
 
-		// ⑨ 非容器源码兼容:仍按源码编译,错误带 chunk 名与行号(第 3 行)。
 		{
 			const char* brokenSource = "local value = 1\nlocal other = 2\nreturn value +";
 			std::vector<uint8_t> bytes(brokenSource, brokenSource + std::strlen(brokenSource));
@@ -391,9 +360,8 @@ int main()
 			std::printf("[W7-1] (9) non-container source executed through LoadChunk(bytes): return 7\n");
 		}
 
-		// ⑩ Pack 失败:语法错误 → false + 编译器文本(带行号),且不写容器。
 		{
-			std::vector<uint8_t> out(8, 0xEE);   // 预填垃圾:失败必须把它清空
+			std::vector<uint8_t> out(8, 0xEE);
 			std::string packError;
 			CHECK(!ScriptArtifact::Pack("scripts/tests/Broken.lua", "local value = 1\nlocal bad = \n",
 				out, &packError));
@@ -403,7 +371,6 @@ int main()
 			CHECK(Contains(packError, "Expected"));
 		}
 
-		// 附加(契约边角):unknown flag bit 忽略;reserved 非 0 硬失败。
 		{
 			std::vector<uint8_t> flags = container;
 			WriteU16(flags, kFlagsOffset, static_cast<uint16_t>(0x1u | 0x8000u));

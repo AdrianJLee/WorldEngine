@@ -1,11 +1,4 @@
-// PLUG-T2b 正例:组件 schema 注册(WeHostApi::RegisterComponent / UnregisterComponent)。
 //
-// 覆盖(插件侧证据全部经 host.Log 回传,由 World.Plugins 单测取回):
-//   * 两个组件类型注册成功(多字段布局 + 单字段),同类型重复注册被拒(不覆盖);
-//   * 坏描述被干净拒绝:不支持的 Kind / Size 与 Kind 不符 / ComponentId != 0(无存储桥);
-//   * 导出 `component.unregister`(单测经 LookupExport 调用)—— 按需注销**单个**类型,
-//     让单测观察到"注销一个类型后同模块其余类型仍在"这条路径;
-//   * Unregister 里按契约再注销一次 = 幂等(与导出路径不冲突)。
 #include "PluginComponentFixture.h"
 #include "PluginTestSupport.h"
 
@@ -23,7 +16,6 @@ namespace
 
 	const char* const kTierChoices[] = { "light", "heavy" };
 
-	// 字段布局:Offset/Size 由 offsetof/sizeof 直接给出(fixture 头与单测共用同一份布局)。
 	const WeComponentFieldDesc* HealthFields()
 	{
 		static const WeComponentFieldDesc fields[] =
@@ -49,7 +41,6 @@ namespace
 
 	bool RegisterBadDescriptors(const WeHostApi& host)
 	{
-		// ① 不支持的 Kind(String)—— 干净拒绝(不半注册)。
 		const WeComponentFieldDesc unsupported[] =
 		{
 			{ sizeof(WeComponentFieldDesc), WE_PLUGIN_ABI_VERSION, "Label", WeComponentKindString,
@@ -63,7 +54,6 @@ namespace
 		WeTestPlugin::Log(unsupportedOk ? "unsupported-kind-accepted" : "unsupported-kind-rejected",
 			unsupportedOk ? WePluginLogError : WePluginLogInfo);
 
-		// ② Size 与 Kind 不符(Float 声明 8 字节)—— 干净拒绝。
 		const WeComponentFieldDesc sizeMismatch[] =
 		{
 			{ sizeof(WeComponentFieldDesc), WE_PLUGIN_ABI_VERSION, "Health", WeComponentKindFloat,
@@ -77,7 +67,6 @@ namespace
 		WeTestPlugin::Log(sizeOk ? "size-mismatch-accepted" : "size-mismatch-rejected",
 			sizeOk ? WePluginLogError : WePluginLogInfo);
 
-		// ③ ComponentId != 0 = 要求存储桥(T2b 没有)—— 干净拒绝。
 		WeComponentDesc storageDesc;
 		storageDesc.Id = "test.component.Storage";
 		storageDesc.ComponentId = 0x1234;
@@ -101,7 +90,6 @@ namespace
 		return fields;
 	}
 
-	// 导出给单测:按 id 注销单个组件类型(宿主表在加载期间一直有效 —— 单测在 Unload 前调用)。
 	bool UnregisterComponentById(const char* id)
 	{
 		const WeHostApi& host = WeTestPlugin::Host();
@@ -126,7 +114,7 @@ namespace
 			WeTestPlugin::Log("host component surface missing; rejected", WePluginLogError);
 			return false;
 		}
-		WeTestPlugin::Host() = host;   // WeTestPlugin::Log 与导出回调都走这张表
+		WeTestPlugin::Host() = host;
 
 		if (!RegisterBadDescriptors(host))
 		{
@@ -169,7 +157,6 @@ namespace
 			WeTestPlugin::Log("component unregister surface missing", WePluginLogError);
 			return;
 		}
-		// 可能已被导出回调注销(单测的"只注销一个"路径)⇒ 幂等,仍然返回 true。
 		const bool healthFirst = host.UnregisterComponent(host.UserData, kHealthId);
 		const bool healthSecond = host.UnregisterComponent(host.UserData, kHealthId);
 		const bool shieldFirst = host.UnregisterComponent(host.UserData, kShieldId);

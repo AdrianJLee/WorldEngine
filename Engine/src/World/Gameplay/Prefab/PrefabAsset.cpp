@@ -14,7 +14,6 @@ namespace World::Gameplay
 {
 	namespace
 	{
-		// prefab 文件里"没有父节点"的实体就是实例根(导出时只会有一个)。
 		entt::entity FindPrefabRoot(const Scene& scene)
 		{
 			const entt::registry& registry = scene.GetRegistry();
@@ -37,7 +36,6 @@ namespace World::Gameplay
 			return false;
 		}
 
-		// 临时场景承载子树:实例化内核会重新生成 UUID,满足序列化器"实体必须有 UUID"的约定。
 		const Ref<Scene> staging = CreateRef<Scene>(source.GetContext());
 		const PrefabInstanceResult staged = Instantiate(source, root, *staging, entt::null);
 		if (!staged.IsValid())
@@ -46,7 +44,6 @@ namespace World::Gameplay
 			return false;
 		}
 
-		// 保持源实体 UUID:模板内部实体的 UUID 必须作为稳定的 PrefabLocalId 固化入资产文件,不能每次保存都重新生成。
 		std::vector<entt::entity> sourceOrder;
 		FlattenInstanceSubtree(source.GetRegistry(), static_cast<entt::entity>(root), sourceOrder);
 		std::vector<entt::entity> stagingOrder;
@@ -58,9 +55,6 @@ namespace World::Gameplay
 				staging->GetRegistry().emplace_or_replace<UUIDComponent>(stagingOrder[i], srcUuid->ID);
 		}
 
-		// 契约(而非巧合):预制体**不携带世界设置**。抽取虽然走新建暂存场景、
-		// 其 WorldSettings 恰为默认,但那是副产品;这里显式清空,免得将来换成
-		// "从现有场景另存"时把重力覆盖等世界级设置带进 .wprefab。
 		staging->GetWorldSettings() = Scene::WorldSettings {};
 
 		SceneSerializer serializer(staging);
@@ -79,8 +73,6 @@ namespace World::Gameplay
 		Scene& destination, entt::entity parent)
 	{
 		PrefabInstanceResult result;
-		// 不做 std::filesystem::exists 预检:内容根下的相对路径(如 "prefabs/X.wprefab")
-		// 由引擎的 VFS/磁盘解析链路处理,这里只以反序列化结果为准。
 		const Ref<Scene> staging = CreateRef<Scene>(destination.GetContext());
 		SceneSerializer serializer(staging);
 		if (!serializer.Deserialize(path.string()))
@@ -112,8 +104,6 @@ namespace World::Gameplay
 		if (entityUuids.empty())
 			return result;
 
-		// 与 Instantiate 内部同一份先序口径:下标 i 的实体拿 entityUuids[i]。
-		// 长度不足 ⇒ 多出来的实体保持新生成的 UUID(告警而不是失败:结构漂移的实例仍应能打开)。
 		std::vector<entt::entity> subtree;
 		FlattenInstanceSubtree(destination.GetRegistry(), static_cast<entt::entity>(result.Root), subtree);
 		const size_t count = std::min(subtree.size(), entityUuids.size());
@@ -223,14 +213,5 @@ namespace World::Gameplay
 		return result;
 	}
 }
-
-
-
-
-
-
-
-
-
 
 

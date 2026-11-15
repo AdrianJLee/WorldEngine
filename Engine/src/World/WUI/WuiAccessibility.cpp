@@ -74,8 +74,6 @@ namespace World::Wui
 
 	void WuiAccessibility::ClearPanel(const std::string& windowKey, const std::string& panelId)
 	{
-		// M9:按窗口 + 面板精确清(不改 `ClearWindow` 的既有语义)。"面板"就是登记时
-		// `WuiAccessNode::Panel`(UiPainter 用 options.PanelId / 当前面板 / 页面名填写)。
 		m_Nodes.erase(std::remove_if(m_Nodes.begin(), m_Nodes.end(),
 			[&](const WuiAccessNode& node)
 			{ return node.Window == windowKey && node.Panel == panelId; }), m_Nodes.end());
@@ -88,7 +86,6 @@ namespace World::Wui
 		WuiAccessNode entry = node;
 		if (m_ClientSize.x > 0.0f && m_ClientSize.y > 0.0f)
 		{
-			// 中心点必须在客户区内:注入的点击永远落在用户能看到的位置。
 			const float centerX = entry.Rect.X + entry.Rect.W * 0.5f;
 			const float centerY = entry.Rect.Y + entry.Rect.H * 0.5f;
 			entry.Visible = centerX >= 0.0f && centerY >= 0.0f
@@ -96,8 +93,6 @@ namespace World::Wui
 		}
 		if (!entry.Visible)
 			entry.Interactive = false;
-		// 同一控件在同一帧内可能被登记两次(例如菜单同时作为弹出项绘制),
-		// 以最后一次为准,避免 ui.invoke 命中陈旧矩形。
 		auto existing = std::find_if(m_Nodes.begin(), m_Nodes.end(),
 			[&](const WuiAccessNode& candidate)
 			{ return candidate.Id == entry.Id && candidate.Window == entry.Window; });
@@ -117,7 +112,6 @@ namespace World::Wui
 
 	const WuiAccessNode* WuiAccessibility::FindByLabel(const std::string& label, const std::string& kind) const
 	{
-		// 允许 "kind:label" 形式,便于脚本无歧义地指定(例如 "button:Save")。
 		std::string wantedKind = kind;
 		std::string wantedLabel = label;
 		if (wantedKind.empty())
@@ -167,8 +161,6 @@ namespace World::Wui
 				<< ",\"visible\":" << (node.Visible ? "true" : "false")
 				<< ",\"interactive\":" << (node.Interactive ? "true" : "false")
 				<< ",\"tooltip\":\"" << EscapeJson(node.Tooltip) << "\""
-				// M2/M7:语义角色与稳定路径(既有键序不动,只在末尾追加新键,
-				// 老消费者按名取键不受影响;`ui.tree` 据此可以让 AI 按 role/path 定位)。
 				<< ",\"role\":\"" << EscapeJson(node.Role) << "\""
 				<< ",\"states\":\"" << EscapeJson(node.States) << "\""
 				<< ",\"actions\":\"" << EscapeJson(node.Actions) << "\""

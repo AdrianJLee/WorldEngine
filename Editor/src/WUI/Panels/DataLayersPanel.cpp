@@ -10,19 +10,9 @@
 
 namespace World
 {
-	// 数据层编辑区(只对**当前打开的关卡**)。
 	//
-	// 布局(每层一块,行高 22):
-	//   [名字 TextField(回车提交)] [Del]
-	//   [掩码 N]  [x 默认激活]
-	// 底部是"添加层"行;掩码自动取**下一个空闲位**(引擎侧 NextFreeLayerMask),不用手填数字。
 	//
-	// 三条守卫(都在下面按理由给用户看,不是静默忽略):
-	//   ① 有实体仍归属该层 ⇒ 拒绝删除(否则那些实体会静默变成"残留在无效位上"的不可见内容);
-	//   ② 至少保留一层(关卡的实体需要可归属的层);
-	//   ③ 32 个层位用尽 ⇒ "添加层"拒绝并说明。
 	//
-	// 行级动作与 Levels 面板同一条纪律:**先记账、循环后执行**(循环里改容器 = 引用悬垂)。
 	void DataLayersPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host)
 	{
 		const Wui::WuiTheme& theme = host.Theme();
@@ -35,7 +25,6 @@ namespace World
 		std::vector<Level::DataLayerDefinition> hostLayers;
 		const bool hasLevel = host.GetEditableDataLayers(&hostLayers);
 
-		// 草稿失效条件:换关卡 / 尚未初始化 / 刚提交过。
 		const std::filesystem::path entry = host.GetOpenDocumentPath().empty()
 			? std::filesystem::path()
 			: std::filesystem::path(host.GetOpenDocumentPath());
@@ -58,7 +47,6 @@ namespace World
 			return;
 		}
 
-		// 在编辑谁的层:入口文件名 = 关卡 Id(与 Levels 面板列表里的 Id 同源)。
 		Label(ctx, { rect.X + 10.0f, y },
 			Wui::TrFormat("panel.data_layers.level", "Level: {id}",
 				{ { "id", entry.stem().string() } }),
@@ -70,13 +58,11 @@ namespace World
 			theme.TextMuted, 11.0f);
 		y += 18.0f;
 
-		// 行级动作先记账、循环后执行(循环里改容器 = 引用悬垂)。
 		enum class LayerAction { None, Rename, ToggleDefault, Delete, Add };
 		LayerAction pending = LayerAction::None;
 		uint32_t pendingMask = 0;
 		std::string pendingName;
 
-		// 统计当前打开关卡各数据层的实体引用数
 		std::unordered_map<uint32_t, size_t> layerEntityCounts;
 		if (const Ref<Scene> scene = host.GetActiveScene())
 		{
@@ -106,7 +92,7 @@ namespace World
 			if (Wui::TextField(ctx, Wui::HashId(("level.layer.name." + std::to_string(layer.LayerMask)).c_str()),
 				nameRect, layer.Name, theme, nullptr, &nameA11y))
 			{
-				pending = LayerAction::Rename;      // TextField 返回"回车提交"
+				pending = LayerAction::Rename;
 				pendingMask = layer.LayerMask;
 				pendingName = layer.Name;
 			}
@@ -137,7 +123,6 @@ namespace World
 				pendingName = defaultActive ? "1" : "0";
 			}
 
-			// 一键指派当前选中实体到此数据层
 			Entity selected = host.GetSelectedEntity();
 			const bool canAssign = selected.IsValid() && selected.GetScene() == host.GetActiveScene().get();
 			const Wui::WuiRect assignRect { rect.X + rect.W - 58.0f, secondY, 50.0f, 20.0f };
@@ -166,7 +151,6 @@ namespace World
 			y = secondY + 24.0f;
 		}
 
-		// ---- 添加层 ----
 		const Wui::WuiRect addNameRect { rect.X + 8.0f, y, rect.W - 16.0f - 56.0f, 22.0f };
 		{
 			Wui::TextFieldA11y addA11y;
@@ -197,7 +181,6 @@ namespace World
 		}
 		y += 26.0f;
 
-		// ---- 执行(此刻不再持有 m_Draft 的引用)----
 		if (pending != LayerAction::None)
 		{
 			m_Error.clear();
@@ -222,8 +205,6 @@ namespace World
 						"A level must keep at least one data layer.");
 					break;
 				}
-				// 守卫:仍被实体使用的层不能删(见本函数注释 ①)。查的是**当前打开的场景**,
-				// 与保存后渲染用的那份实体集合同源。
 				if (const Ref<Scene> scene = host.GetActiveScene())
 				{
 					const entt::registry& registry = std::as_const(*scene).GetRegistry();
@@ -287,7 +268,6 @@ namespace World
 			if (error) *error = message;
 			return false;
 		}
-		// 提交成功 ⇒ 草稿失效:下一帧从宿主重读(归一化后的结果才是盘上的事实)。
 		m_DraftValid = false;
 		if (error) *error = message;
 		return true;

@@ -78,12 +78,9 @@ namespace World::Wui
 		for (size_t i = 0; i < count; ++i)
 		{
 			float extra = (remaining > 0 && totalGrow > 0) ? remaining * (items[i].Grow / totalGrow) : 0.0f;
-			// MaxMain 是"内容首选尺寸";Grow 分配的自由空间可以超出首选尺寸,仅 MinMain 作下限。
 			main[i] = std::max(items[i].MinMain, desired[i] + extra);
 		}
 
-		// 交叉轴:有界时以容器交叉尺寸为参考(Center/Stretch 相对容器);
-		// 无界时取子项内容交叉尺寸。
 		const float boundedCross = row ? container.MaxH : container.MaxW;
 		float crossSize;
 		if (boundedCross > 1e29f)
@@ -97,9 +94,6 @@ namespace World::Wui
 			crossSize = std::max(row ? container.MinH : container.MinW, boundedCross);
 		}
 
-		// 主轴对齐(P4-U8a):此前 SolveFlex 只按 cursor 从左往右摆,AlignMain 完全不生效
-		// (只有交叉轴对齐实现过)—— 结果是"设了 Center 的容器内容仍然贴左"。这里补上:
-		// 容器有界时先算自由空间,再整体平移;无界(测量阶段)时自由空间为 0,测量结果不变。
 		float mainOffset = 0.0f;
 		if (boundedMain <= 1e29f)
 		{

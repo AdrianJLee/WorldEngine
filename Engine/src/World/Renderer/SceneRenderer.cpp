@@ -100,11 +100,9 @@ namespace World
 	}
 	namespace
 	{
-		// 并行阈值:低于此规模时串行更快(调度/缓存开销 > 收益)。实测口径见
-		// docs 的 job-system 契约;两个阈值都只影响"是否并行",不影响结果。
-		constexpr size_t kParallelCullThreshold = 256;     // 逐 draw 视锥判定
-		constexpr size_t kParallelBoundsThreshold = 512;   // 阴影包围盒归约
-		constexpr size_t kCullTile = 16;                   // 视锥剔除:16 对象/tile = 4 个 SSE 批(B 轴 SIMD)
+		constexpr size_t kParallelCullThreshold = 256;
+		constexpr size_t kParallelBoundsThreshold = 512;
+		constexpr size_t kCullTile = 16;
 	}
 
 	uint32_t SceneRenderer::FrameSlot() const
@@ -112,7 +110,7 @@ namespace World
 		return static_cast<uint32_t>(Renderer::FrameSlot());
 	}
 
-	// ---- P1b D8b:GPU 时间戳 ----
+// ----------------------------------------------------------------------------
 
 	void SceneRenderer::InitGpuTiming()
 	{
@@ -122,15 +120,13 @@ namespace World
 		const Rhi::Handle<Rhi::Device>& device = Renderer::GetDevice();
 		if (!device)
 		{
-			// 设备不可用 → 明确退回关闭并告警,不是静默返回 0 让上层误以为"GPU 不耗时"。
-			WLD_CORE_WARN("rendering.gpu_timing 已开启,但当前渲染设备不可用;GPU 耗时保持 0");
+WLD_CORE_WARN("rendering.gpu_timing enabled but render device unavailable; GPU duration remains 0");
 			m_GpuTiming = false;
 			return;
 		}
 		if (!device->GetCapabilities().TimestampQueries)
 		{
-			// 设备不支持时间戳 → 明确退回关闭(同样是显式告警,不是静默)。
-			WLD_CORE_WARN("rendering.gpu_timing 已开启,但当前设备不支持时间戳查询;GPU 耗时保持 0");
+WLD_CORE_WARN("rendering.gpu_timing enabled but device does not support timestamp queries; GPU duration remains 0");
 			m_GpuTiming = false;
 			return;
 		}
@@ -141,8 +137,6 @@ namespace World
 			bufferDesc.Size = sizeof(uint64_t) * 2;
 			bufferDesc.Usage = Rhi::BufferUsageTransferDst;
 			bufferDesc.Memory = Rhi::MemoryHint::HostVisible;
-			// 初值清零:异步读回下缓冲可能在被首次成功写入前就被读取,初值必须是"无效对"
-			// (stamps[1] <= stamps[0]),ReadGpuTiming 才会退回上一次有效值而不是未初始化内存。
 			const uint64_t zeroStamps[2] = { 0, 0 };
 			bufferDesc.InitialData = zeroStamps;
 			bufferDesc.DebugName = "SceneRenderer.GpuTimestamps";
@@ -165,9 +159,6 @@ namespace World
 			return;
 		m_CommandBuffers[slot]->WriteTimestamp(m_TimestampPools[slot], 1);
 		m_TimestampPending[slot] = true;
-		// D8b(2026-10-06):异步读回。此处不等待 GPU;对"尚未成功读回"的每个槽位在本帧重发一次
-		// CopyQueryResults,后端只在结果可用时才拷贝(不可用则跳过,下一帧再试),因此本段永不
-		// 阻塞主线程。成功写入的读回缓冲在该槽位复用时由 ReadGpuTiming 取走。
 		for (uint32_t pending = 0; pending < kFramesInFlight; ++pending)
 			if (m_TimestampPending[pending] && m_TimestampPools[pending] && m_TimestampBuffers[pending])
 				m_CommandBuffers[slot]->CopyQueryResults(m_TimestampPools[pending],
@@ -176,8 +167,6 @@ namespace World
 
 	double SceneRenderer::ReadGpuTiming(uint32_t slot)
 	{
-		// 缓冲初值清零、拷贝失败时保持上一次的完整一对时间戳 ⇒ 这里读到的要么是本轮有效值,
-		// 要么是上一轮有效值;不会是"半写/未初始化"的脏值(见 EndGpuTiming 注释)。
 		if (!m_GpuTiming || !m_TimestampPending[slot] || !m_TimestampBuffers[slot])
 			return m_LastGpuMilliseconds;
 		uint64_t stamps[2] = {};
@@ -196,7 +185,6 @@ namespace World
 
 	namespace
 	{
-		// 旧 Framebuffer 接口适配器:编辑器显示/拾取仍走 GL id,迁到 RHI 后移除。
 		class RhiFramebufferAdapter final : public Framebuffer
 		{
 		public:
@@ -240,15 +228,12 @@ namespace World
 		if (m_Device)
 			Shutdown();
 		m_Device = Renderer::GetDevice();
-		// D8b:GPU 时间戳池/读回缓冲(rendering.gpu_timing;设备不支持时自降级为关闭)。
 		InitGpuTiming();
 		for (uint32_t slot = 0; slot < kFramesInFlight; ++slot)
 		{
 			m_CommandBuffers[slot] = m_Device->CreateCommandBuffer("SceneRenderer");
 		}
 
-		// P4-4b:MSAA 生效采样数(启动期参数;设备上限已在 RenderSettings::Msaa 里折算)。
-		// msaa==1 时下面的一切与旧代码逐字节一致:三附件全 Count1、ResolveAttachments 为空。
 		m_Samples = RenderSettings::Msaa();
 		const Rhi::SampleCount sceneSamples = static_cast<Rhi::SampleCount>(m_Samples);
 		const bool multisampled = m_Samples > 1;
@@ -259,9 +244,6 @@ namespace World
 		color.Samples = sceneSamples;
 		color.Load = Rhi::LoadOp::Clear;
 		color.Store = Rhi::StoreOp::Store;
-		// 三个附件都是"每帧 Clear、内容不保留":初始布局声明为 Undefined,让渲染通道
-		// 自己完成 隐式转换(如果声明成 ColorAttachment 而实际还在 Undefined,
-		// 渲染通道会跳过转换 → 附件被以 Undefined 布局使用,验证层报 vkCmdDraw-None-09600)。
 		color.InitialLayout = Rhi::AttachmentLayout::Undefined;
 		color.FinalLayout = Rhi::AttachmentLayout::ColorAttachment;
 		color.Clear.Color = { 0.1f, 0.1f, 0.1f, 1.0f };
@@ -295,19 +277,10 @@ namespace World
 		subpass.DepthStencilAttachment = { 2, Rhi::AttachmentLayout::DepthStencilAttachment };
 		if (multisampled)
 		{
-			// P4-4b:五附件结构(与 Renderer2D/3D 的兼容通道、两个预览面板逐项一致,
-			// 这是 Vulkan 复用同一批管线的前提):
-			//   0 = 多采样颜色(R8G8B8A8_UNORM)   1 = 多采样实体 id(R32_SINT)
-			//   2 = 多采样深度(D24_UNORM_S8_UINT,不 resolve)
-			//   3 = 单采样颜色 resolve 目标(= 现有 m_ColorTexture)
-			//   4 = 单采样实体 id resolve 目标(= 现有 m_EntityTexture)
-			// resolve 目标必须出现在 FramebufferDesc::Attachments 的**同一附件下标**上。
-			// 布局声明与旧的单采样颜色/实体附件一致(Initial Undefined = 每帧整体重写,
-			// Final ColorAttachment = 帧末那条 ColorAttachment→ShaderReadOnly 屏障的前态)。
 			Rhi::RenderPassAttachment colorResolve;
 			colorResolve.Format = Rhi::Format::R8G8B8A8_UNORM;
 			colorResolve.Samples = Rhi::SampleCount::Count1;
-			colorResolve.Load = Rhi::LoadOp::DontCare;   // resolve 会整体覆盖
+			colorResolve.Load = Rhi::LoadOp::DontCare;
 			colorResolve.Store = Rhi::StoreOp::Store;
 			colorResolve.InitialLayout = Rhi::AttachmentLayout::Undefined;
 			colorResolve.FinalLayout = Rhi::AttachmentLayout::ColorAttachment;
@@ -322,7 +295,7 @@ namespace World
 			passDesc.Attachments.push_back(entityResolve);   // 4
 			subpass.ResolveAttachments = { 3, 4 };
 			passDesc.DebugName = "SceneRenderer.ScenePass";
-			WLD_CORE_INFO("[msaa] 场景渲染通道:颜色 / 实体 id / 深度 {0}x 多采样,resolve 到单采样颜色 / 实体 id 目标",
+WLD_CORE_INFO("[msaa] Scene render pass: color / entity ID / depth {0}x MSAA, resolving to single-sample color / entity ID targets",
 				m_Samples);
 		}
 		passDesc.Subpasses = { subpass };
@@ -332,7 +305,6 @@ namespace World
 		cameraDesc.Size = sizeof(glm::mat4);
 		cameraDesc.Usage = Rhi::BufferUsageUniform;
 		cameraDesc.Memory = Rhi::MemoryHint::HostVisible;
-		// D4:灯光 UBO(std140,496 字节:阴影矩阵 + 阴影参数 + 环境光 + 数量 + 8 盏灯)。
 		Rhi::BufferDesc lightDesc;
 		lightDesc.Size = sizeof(LightUniforms);
 		lightDesc.Usage = Rhi::BufferUsageUniform;
@@ -344,8 +316,6 @@ namespace World
 			m_LightBuffers[slot] = m_Device->CreateBuffer(lightDesc);
 			m_GlobalDescriptorSets[slot] = m_Device->CreateDescriptorSet(
 				Renderer::GetGlobalDescriptorSetLayout());
-			// set0 的全部 binding 必须**一次**写完:GL 后端的描述符集 Update 是"整体替换"
-			// 语义(binding 2 = 灯光 UBO、binding 3 = 阴影贴图,见 Renderer::GetGlobalDescriptorSetLayout)。
 			std::vector<Rhi::DescriptorWrite> writes;
 			Rhi::DescriptorWrite cameraWrite;
 			cameraWrite.Binding = 0;
@@ -359,15 +329,12 @@ namespace World
 
 		m_FramebufferView = CreateRef<RhiFramebufferAdapter>();
 		static_cast<RhiFramebufferAdapter*>(m_FramebufferView.get())->Owner = this;
-		// P4-3:目标尺寸 = 请求尺寸 × rendering.render_scale。默认 1.0 时第一次换算
-		// 得到的就是原来的 1280×720(同尺寸、同一条创建路径)。
 		ApplyRenderScale();
 	}
 
 	void SceneRenderer::Shutdown()
 	{
 		WLD_TRACE_FUNCTION();
-		// 抽取 sink 是跨帧装在场景上的:渲染器先死时把它摘掉,避免场景留着悬垂指针。
 		if (m_ExtractSinkScene)
 		{
 			m_ExtractSinkScene->SetRenderExtractSink(nullptr);
@@ -397,7 +364,6 @@ namespace World
 		m_ColorTexture = nullptr;
 		m_EntityTexture = nullptr;
 		m_DepthTexture = nullptr;
-		// P4-4b:多采样附件(msaa>1 时才有)同样在设备销毁前放掉。
 		m_ColorMsaaTexture = nullptr;
 		m_EntityMsaaTexture = nullptr;
 		m_DepthMsaaTexture = nullptr;
@@ -408,7 +374,6 @@ namespace World
 			m_CameraBuffers[slot] = nullptr;
 			m_LightBuffers[slot] = nullptr;
 			m_GlobalDescriptorSets[slot] = nullptr;
-			// D8b:时间戳查询池/读回缓冲必须在设备销毁前释放(同 D4 阴影资源的口径)。
 			m_TimestampPools[slot] = nullptr;
 			m_TimestampBuffers[slot] = nullptr;
 			m_TimestampPending[slot] = false;
@@ -421,9 +386,6 @@ namespace World
 
 	namespace
 	{
-		// P4-3:请求尺寸 → 渲染目标尺寸(宽高都乘倍率,四舍五入,最少 1 像素)。
-		// 取整口径固定为 std::lround(0.5 远离零),再 clamp 到 ≥1 —— 倍率 0.25 时
-		// 再小的请求尺寸也不会变成 0(0 尺寸纹理/帧缓冲非法)。
 		uint32_t ScaleRenderExtent(uint32_t extent, float scale)
 		{
 			const long scaled = std::lround(static_cast<double>(extent) * static_cast<double>(scale));
@@ -433,16 +395,12 @@ namespace World
 
 	void SceneRenderer::ApplyRenderScale()
 	{
-		// 设备未就绪(Init 之前 / Shutdown 之后)不碰目标;Init 末尾会自己调一次。
 		if (!m_Device)
 			return;
-		// 夹取:清单加载期已拒绝越界值(ProjectManifest::ValidateManifest);这里再夹一次,
-		// 避免"直接 RenderSettings::Set 出 0/负数"把目标算成 0 尺寸。
 		const float scale = std::clamp(RenderSettings::RenderScale(),
 			Asset::RenderingSettings::MinRenderScale, Asset::RenderingSettings::MaxRenderScale);
 		const uint32_t width = ScaleRenderExtent(m_RequestedWidth, scale);
 		const uint32_t height = ScaleRenderExtent(m_RequestedHeight, scale);
-		// 无变化(默认倍率 1.0 的常见路径):不创建也不释放任何资源,与旧代码同一条路径。
 		if (m_Framebuffer && m_AppliedRenderScale == scale && width == m_Width && height == m_Height)
 			return;
 		m_AppliedRenderScale = scale;
@@ -453,7 +411,6 @@ namespace World
 	{
 		m_Width = std::max(1u, width);
 		m_Height = std::max(1u, height);
-		// 旧目标可能仍被在飞的帧引用:交给延迟释放队列,在栅栏通过后回收。
 		if (m_Framebuffer || m_ColorTexture || m_EntityTexture || m_DepthTexture ||
 			m_ColorMsaaTexture || m_EntityMsaaTexture || m_DepthMsaaTexture)
 		{
@@ -494,12 +451,9 @@ namespace World
 		framebufferDesc.Extent = { m_Width, m_Height };
 		if (m_Samples > 1)
 		{
-			// P4-4b:三类附件按生效采样数创建(resolve 目标仍是上面两张单采样纹理)。
-			// 顺序必须与渲染通道附件表一致:0 颜色 / 1 实体 id / 2 深度 / 3 颜色 resolve / 4 实体 id resolve。
 			const Rhi::SampleCount sceneSamples = static_cast<Rhi::SampleCount>(m_Samples);
 			Rhi::TextureDesc msaaColorDesc = colorDesc;
 			msaaColorDesc.Samples = sceneSamples;
-			// 多采样颜色只做绘制附件(内容由 resolve 写入 m_ColorTexture,WUI/抓图不采样它)。
 			msaaColorDesc.Usage = Rhi::TextureUsageColorAttachment;
 			msaaColorDesc.DebugName = "SceneRenderer.ColorMSAA";
 			m_ColorMsaaTexture = m_Device->CreateTexture(msaaColorDesc);
@@ -531,14 +485,9 @@ namespace World
 
 	void SceneRenderer::BeginScene(Scene* scene, const SceneRendererOptions& options)
 	{
-		// P4-3:帧起点重查 rendering.render_scale —— 编辑器面板改倍率后不重启、不缩放
-		// 视口也能生效(BeginScene 在任何目标使用之前、上一帧提交之后运行)。倍率与尺寸
-		// 都没变时 ApplyRenderScale 直接返回,不产生任何资源操作。
 		ApplyRenderScale();
 		m_ActiveScene = scene;
 		m_Options = options;
-		// L2 资产驻留层:惰性登记到世界资源表(渲染域在消费点登记自己的世界级服务),
-		// 然后推进帧号 —— Resolve*/CollectGarbage 的记账都以这一帧号为准。
 		m_AssetRegistry = nullptr;
 		if (m_ActiveScene)
 		{
@@ -546,29 +495,19 @@ namespace World
 			if (!context.Resources().Has<AssetRegistry>())
 				context.Resources().Emplace<AssetRegistry>();
 			m_AssetRegistry = &context.Resources().Get<AssetRegistry>();
-			// 目录服务(可选):把世界上下文交给驻留层,让"路径失效 → 按身份找回"可用。
 			m_AssetRegistry->BindContext(&context);
-			// T5c 主线程提交点:把工作线程算完的 CPU 侧网格交给 Mesh 的进程内缓存。
-			// 必须在**命令缓冲录制之前**(本函数即该位置)—— 之后本帧的 Resolve 就能命中。
 			if (AsyncLoader* loader = context.Resources().TryGet<AsyncLoader>())
 			{
 				const std::size_t committed = loader->PumpCompletions();
 				(void)committed;
 			}
-			// 纹理异步解码的提交点(同一位置:命令缓冲录制之前)。纹理驻留是进程级的,
-			// 不随世界上下文走,但提交时机必须同样在主线程的这一段。
 			TextureLibrary::Get().PumpCompletions();
-			// 资产目录(L1):首次进入该世界会话时建立(共享入口保证只有一处知道内容根)。
 			AssetCatalog& catalog = EnsureAssetCatalog(context);
 			(void)catalog;
 			const uint64_t frame = m_AssetRegistry->BeginFrame();
-			// 帧边界回收(低频):超期未用的资产在这里真正让出 GPU 资源。
 			if (frame % (AssetRegistry::kResidentIdleFrames / 2) == 1)
 				m_AssetRegistry->CollectGarbage();
 		}
-		// PURE-ECS:把抽取宿主装到场景上。**跨帧保持**(EndScene 不摘)—— 下一帧的
-		// `render-extract` 帧系统要在渲染之前就抽好;每帧摘掉会让它在 Play 里永远空转。
-		// 换场景时先把旧的摘掉;场景析构会回调 OnExtractSceneDestroyed;Shutdown 兜底。
 		if (m_ExtractSinkScene && m_ExtractSinkScene != scene)
 			m_ExtractSinkScene->SetRenderExtractSink(nullptr);
 		if (m_ActiveScene)
@@ -599,22 +538,15 @@ namespace World
 		RecordSubmit(camera, cameraTransform, entity);
 	}
 
-	// ---- PURE-ECS:Extract 阶段(相机无关的收集)----
-	// 契约见 Renderer/RenderExtract.h:`render-extract` 帧系统(PreRender,排在 animation-system
-	// 之后)在 Play/Simulate 调用它;编辑态不跑帧系统,由 SubmitScene 兜底调同一份(幂等)。
+// ----------------------------------------------------------------------------
 	void SceneRenderer::ExtractScene(Scene& scene, float deltaSeconds)
 	{
-		// 形参留给以后需要帧上下文的收集(LOD / 时间相关筛选);当前收集只看组件 ——
-		// 动画已由 animation-system 按同一步长推进过。
 		(void)deltaSeconds;
 		FrameExtract& extract = scene.RenderExtract();
-		// P6:插值缓冲由 Scene::EnsureInterpolatedWorldTransforms 一次算好(层级合成),
-		// draw.Model 指向它的元素 ⇒ 抽取期间不能再往里追加(会重分配,让已取指针失效)。
 		const bool interpolatePhysics = scene.IsPhysicsInterpolationEnabled();
 		const float interpolationAlpha = scene.FixedStepAlpha();
 		if (interpolatePhysics)
 			scene.EnsureInterpolatedWorldTransforms(interpolationAlpha);
-		// 开启插值时把 draw.Model 换成插值后的矩阵(指针稳定:见上面的 reserve);关闭时原样返回。
 		const auto resolveRenderMatrix = [&](entt::entity entity, const glm::mat4* authoritative) -> const glm::mat4*
 		{
 			if (!interpolatePhysics) return authoritative;
@@ -622,26 +554,19 @@ namespace World
 			if (found == extract.InterpolatedIndex.end()) return authoritative;
 			return &extract.InterpolatedModels[found->second];
 		};
-		// ---- 3D 网格收集(D2c/D3) ----
-		// 收集前移到阴影通道之前:方向光阴影的正交矩阵要覆盖本帧所有网格实体的世界包围盒。
-		// 有 Material 时走材质(贴图/粗糙度/透明),否则沿用 Color 常量色(旧行为)。
+// ----------------------------------------------------------------------------
 		{
 			auto meshView = scene.m_Registry.view<TransformComponent, MeshRendererComponent>();
 			for (auto entity : meshView)
 			{
-				// D5c-4a:同时挂 SkinnedMeshRendererComponent 的实体交给下面的蒙皮收集块,
-				// 这里跳过以免同一个实体画两遍(只挂 MeshRendererComponent 的实体逐字节不变)。
 				if (scene.m_Registry.all_of<SkinnedMeshRendererComponent>(entity) ||
 					scene.m_Registry.all_of<WhiteboxComponent>(entity) ||
 					scene.m_Registry.all_of<SplineComponent>(entity))
 					continue;
-				// Level 2.0 数据层:不在当前激活层的实体不参与本帧收集(昼夜/战损切换的真实剔除点)。
 				if (!scene.IsEntityInActiveDataLayers(entity))
 					continue;
 				const auto& [transform, meshComponent] =
 					meshView.get<TransformComponent, MeshRendererComponent>(entity);
-				// D5:Mesh 指向 .wmodel 时优先加载(进程内缓存);坏文件/读不到时回退到
-				// 内置 primitive 并只警告一次,不阻断整帧渲染。PathId 直达缓存键,热路径不物化字符串。
 				Ref<Mesh> mesh;
 				if (meshComponent.Mesh.HasPath() || meshComponent.Mesh.Identity.IsValid())
 				{
@@ -655,7 +580,6 @@ namespace World
 				}
 				if (!mesh)
 				{
-					// D3:支持 sphere 原语(材质预览用;编辑器中也可直接摆球)。
 					const bool plane = meshComponent.Primitive == MeshRendererComponent::PrimitiveShape::Plane;
 					const bool sphere = meshComponent.Primitive == MeshRendererComponent::PrimitiveShape::Sphere;
 					Ref<Mesh>& primitive = plane ? m_DebugPlane : (sphere ? m_DebugSphere : m_DebugCube);
@@ -667,8 +591,6 @@ namespace World
 				if (!mesh)
 					continue;
 
-				// 实体级材质:非空 = **覆盖**该网格全部 submesh 的材质槽。
-				// 加载失败(路径写错/文件坏)时回退到 Color/材质槽路径,不阻断整帧渲染。
 				Ref<Material> overrideMaterial;
 				if (meshComponent.Material.HasPath() || meshComponent.Material.Identity.IsValid())
 				{
@@ -680,8 +602,6 @@ namespace World
 						WarnOnce(materialPath, "材质加载失败 '" + materialPath + "': " + error + "(回退到 Color/材质槽)");
 					}
 				}
-				// 层级实体用求解后的世界矩阵:直接提交本地矩阵会让子实体不跟随父实体
-				// (实测"移动父项子项不动")。世界矩阵由本轮统一求解(见上方 UpdateWorldTransforms)。
 				const glm::mat4* modelMatrix = nullptr;
 				if (scene.m_Registry.all_of<WorldTransformComponent>(entity))
 					modelMatrix = &scene.m_Registry.get<WorldTransformComponent>(entity).Matrix;
@@ -701,7 +621,6 @@ namespace World
 					draw.Color = meshComponent.Color;
 					draw.Transparent = material
 						&& material->GetDesc().BlendMode == MaterialBlendMode::Transparent;
-					// D8a:世界 AABB(逐子网格用子网格局部盒;整网格用整体盒)。
 					const MeshBounds& localBounds = (submeshIndex != UINT32_MAX
 						&& submeshIndex < mesh->GetSubmeshes().size())
 						? mesh->GetSubmeshes()[submeshIndex].Bounds
@@ -713,7 +632,6 @@ namespace World
 
 				if (mesh->HasSubmeshes() && !mesh->GetMeshes().empty())
 				{
-					// MeshIndex 越界(资产被替换/手填)回退到 mesh 0,不让实体整帧消失。
 					uint32_t meshIndex = 0;
 					if (meshComponent.MeshIndex > 0
 						&& static_cast<size_t>(meshComponent.MeshIndex) < mesh->GetMeshes().size())
@@ -748,9 +666,7 @@ namespace World
 			}
 		}
 
-		// ---- D5c-4a:蒙皮网格收集(SkinnedMeshRendererComponent) ----
-		// 与静态路径同一套网格/材质/层级矩阵口径,只是多了"该实体本帧的调色板"并标记 Skinned。
-		// 组件没有 Color 字段:常量色路径用白色(等价于 Renderer3D::Submit 的默认基色)。
+// ----------------------------------------------------------------------------
 		{
 			auto skinnedView = scene.m_Registry.view<TransformComponent, SkinnedMeshRendererComponent>();
 			for (auto entity : skinnedView)
@@ -774,7 +690,6 @@ namespace World
 					WarnOnce(meshPath, "网格加载失败 '" + meshPath + "': " + meshError);
 					continue;
 				}
-				// 实体级材质:非空 = 覆盖该网格全部 submesh 的材质槽(与静态路径同语义)。
 				Ref<Material> overrideMaterial;
 				if (skinned.Material.HasPath() || skinned.Material.Identity.IsValid())
 				{
@@ -786,7 +701,6 @@ namespace World
 						WarnOnce(materialPath, "材质加载失败 '" + materialPath + "': " + error + "(回退到 Color/材质槽)");
 					}
 				}
-				// 层级实体用求解后的世界矩阵(与静态路径同一约定)。
 				const glm::mat4* modelMatrix = nullptr;
 				if (scene.m_Registry.all_of<WorldTransformComponent>(entity))
 					modelMatrix = &scene.m_Registry.get<WorldTransformComponent>(entity).Matrix;
@@ -824,7 +738,6 @@ namespace World
 
 				if (mesh->HasSubmeshes() && !mesh->GetMeshes().empty())
 				{
-					// MeshIndex 越界回退到 mesh 0(与静态路径同一规则)。
 					uint32_t meshIndex = 0;
 					if (skinned.MeshIndex > 0
 						&& static_cast<size_t>(skinned.MeshIndex) < mesh->GetMeshes().size())
@@ -859,7 +772,7 @@ namespace World
 			}
 		}
 
-		// ---- 3D 白盒原型几何体收集 (WhiteboxComponent) ----
+// ----------------------------------------------------------------------------
 		{
 			auto whiteboxView = scene.m_Registry.view<TransformComponent, WhiteboxComponent>();
 			for (auto entity : whiteboxView)
@@ -916,7 +829,7 @@ namespace World
 			}
 		}
 
-		// ---- 3D 样条线道路带状网格收集 (SplineComponent) ----
+// ----------------------------------------------------------------------------
 		{
 			auto splineView = scene.m_Registry.view<TransformComponent, SplineComponent>();
 			for (auto entity : splineView)
@@ -974,7 +887,7 @@ namespace World
 			}
 		}
 
-		// ---- 3D 物理水面网格收集 (WaterBodyComponent) ----
+// ----------------------------------------------------------------------------
 		{
 			auto waterView = scene.m_Registry.view<TransformComponent, WaterBodyComponent>();
 			for (auto entity : waterView)
@@ -1062,7 +975,7 @@ namespace World
 			}
 		}
 
-		// ---- D4:灯光收集(registry 遍历顺序 = 截断顺序)+ 方向光阴影矩阵 + 灯光 UBO ----
+// ----------------------------------------------------------------------------
 		LightRig lightRig;
 		{
 			std::vector<DirectionalLightData> directionalLights;
@@ -1079,7 +992,6 @@ namespace World
 				if (!scene.IsEntityInActiveDataLayers(entity))
 					continue;
 				const auto& light = scene.m_Registry.get<PointLightComponent>(entity);
-				// 点光位置取实体世界位置(有层级时用求解后的世界矩阵,与网格同一约定)。
 				glm::vec3 position { 0.0f };
 				if (const auto* world = scene.m_Registry.try_get<WorldTransformComponent>(entity))
 					position = glm::vec3(world->Matrix[3]);
@@ -1091,13 +1003,11 @@ namespace World
 			bool hasAmbient = false;
 			for (auto entity : scene.m_Registry.view<AmbientLightComponent>())
 			{
-				// 场景级:多盏时第一盏生效(与上限截断同一"registry 顺序"语义)。
 				const auto& light = scene.m_Registry.get<AmbientLightComponent>(entity);
 				ambientLight = { light.Color, light.Intensity };
 				hasAmbient = true;
 				break;
 			}
-			// 天气大气与生物群系光照联动
 			bool hasWeather = false;
 			WeatherAtmosphereParams weatherParams;
 			if (!scene.m_Registry.view<WeatherSystemComponent>().empty())
@@ -1113,7 +1023,6 @@ namespace World
 				const glm::vec3 activeLightColor = glm::mix(weatherParams.MoonLightColor, weatherParams.SunLightColor, dayWeight);
 				float activeLightIntensity = glm::mix(weatherParams.MoonLightIntensity, weatherParams.SunLightIntensity, dayWeight);
 
-				// 采样相机/焦点位置动态流云投影衰减 (Cloud Shadows)
 				glm::vec3 camPos(0.0f);
 				for (auto camEnt : scene.m_Registry.view<CameraComponent, TransformComponent>())
 				{
@@ -1164,46 +1073,27 @@ namespace World
 		if (!m_ActiveScene)
 			return;
 
-		// D8a:场景提交总耗时(统计阈值起点,与 Renderer 的帧时间口径不同:
-		// 这里只量"收集 → 剔除 → 阴影 → 主通道 → 命令缓冲提交"这一段 CPU 时间)。
-		// 同一个区间同时开一个遥测作用域 ⇒ trace 里的 "Scene.Submit" 与 SceneStatistics
-		// 的 SceneMilliseconds 是**同一段**,不必在两个数字之间做对账。
 		WLD_TRACE_SCOPE("Scene.Submit");
-		// 归因标签:这段里产生的堆分配算在 "Renderer" 名下(零开销,见 ProfilingMacros)。
 		WLD_MEM_TAG("Renderer");
 		const auto sceneStart = std::chrono::steady_clock::now();
 		glm::mat4 viewProjection = camera.GetProjectionMatrix() * glm::inverse(cameraTransform);
-		// 编辑/运行期都会改 Transform:每帧先重算层级世界矩阵,子实体才会跟随父实体
-		// (此前只有序列化/Prefab 路径求解,见 Hierarchy.h)。
-		// PURE-ECS:改成**帧内幂等** —— Play 时 `transform-system` 已经算过,这里是 no-op;
-		// 编辑态不跑帧系统 ⇒ 由这里兜底(此前两处各跑一遍,Play 时每帧整棵树白传播一次)。
 		m_ActiveScene->EnsureWorldTransforms();
-		// D5c-4a:先推进骨骼动画(写回 Time + 采样 → 节点世界矩阵 → 调色板),再收集绘制 ——
-		// 蒙皮提交拿的是本帧的调色板。步长来自宿主 SetDeltaSeconds(默认 0 = 不推进)。
-		// 同样幂等:Play 时 `animation-system`(PreRender 阶段)已经推进过。
 		m_ActiveScene->EnsureAnimationAdvanced(Timestep(m_DeltaSeconds));
-		// 后端适配:场景渲染到**离屏纹理**(WUI 用固定 UV 贴到视口),
-		// 因此 Vulkan 只补深度范围、**不翻 Y**(翻了会在视口里上下颠倒,实测)。
 		viewProjection = AdaptViewProjectionForOffscreen(viewProjection, Renderer::GetBackendName() == "vulkan");
 		const uint32_t slot = FrameSlot();
-		// D8b:该槽位 3 帧后被复用,上一轮提交的 GPU 工作已完成(帧栅栏)→ 读回上一轮时间戳。
 		const double gpuMilliseconds = ReadGpuTiming(slot);
 		m_CameraBuffers[slot]->SetData(&viewProjection, sizeof(glm::mat4));
 
-		// PURE-ECS:本帧要画什么来自 Extract 阶段(相机无关)。Play/Simulate 由 `render-extract`
-		// 帧系统填好;编辑态不跑帧系统,这里的 Ensure 兜底(同一份实现、幂等)。
 		m_ActiveScene->EnsureRenderExtract(m_DeltaSeconds);
 		FrameExtract& extract = m_ActiveScene->RenderExtract();
 		std::vector<FrameMeshDraw>& draws = extract.Draws;
 
-		// 重置 MeshLODManager 统计并获取相机位置
 		MeshLODManager::Get().ResetStats();
 		const glm::vec3 cameraPos = glm::vec3(cameraTransform[3]);
 
 		const auto& reg = static_cast<const Scene&>(*m_ActiveScene).GetRegistry();
 		std::unordered_set<uint32_t> culledEntities;
 
-		// 对带有 MeshLODComponent 的实体计算相机距离，评估 LOD 并记录结果
 		auto lodView = reg.view<MeshLODComponent>();
 		for (auto entity : lodView)
 		{
@@ -1228,7 +1118,6 @@ namespace World
 			}
 		}
 
-		// 对 draws 应用 LOD 网格切换与着色
 		for (auto& draw : draws)
 		{
 			if (draw.Entity == entt::null || !reg.valid(draw.Entity))
@@ -1241,14 +1130,12 @@ namespace World
 					Ref<Mesh> lodMesh;
 					std::string err;
 
-					// 1. 优先检查组件上的特殊替代体覆盖 (CustomMeshOverride)
 					if (lodComp->CustomMeshOverride.HasPath())
 					{
 						lodMesh = ResolveMeshAsset(lodComp->CustomMeshOverride, &err);
 					}
 					else
 					{
-						// 2. 约定式自动解析 (Zero-Config Auto LOD Resolution: 槽位为空或 currentLOD >= 3)
 						std::string basePath;
 						if (const auto* mr = reg.try_get<MeshRendererComponent>(draw.Entity))
 						{
@@ -1326,7 +1213,7 @@ namespace World
 			}
 		}
 
-		// ---- D8a:相机视锥剔除与八叉树加速 ----
+// ----------------------------------------------------------------------------
 		const bool cullingEnabled = RenderSettings::CullingEnabled();
 		std::vector<uint32_t> visibleDraws;
 		visibleDraws.reserve(draws.size());
@@ -1346,7 +1233,6 @@ namespace World
 			}
 			else
 			{
-				// 八叉树视锥剔除查询加速
 				if (m_ActiveScene->GetOctree().GetTotalElementCount() > 0)
 				{
 					std::vector<uint32_t> octreeVisibleEntities;
@@ -1407,7 +1293,6 @@ namespace World
 					}
 				}
 
-				// 按原索引顺序串行压缩 ⇒ visibleDraws 的顺序与旧实现逐元素相同(绘制顺序/像素不变)。
 				for (uint32_t index = 0; index < drawCount; ++index)
 					if (visibleMask[index] != 0u)
 						visibleDraws.push_back(index);
@@ -1420,8 +1305,6 @@ namespace World
 
 		LightRig lightRig = extract.Lights;
 
-		// D8a2:项目清单 `rendering.shadows=false` → 整条阴影通道关掉(投影者不提交、
-		// 主通道不采样)。WLD_NO_SHADOWS=1 同样强制关闭(自动化)。
 		const bool csmDebugActive = Renderer3D::IsCascadeDebugVisualization() || (std::getenv("WLD_CSM_DEBUG") != nullptr && std::strcmp(std::getenv("WLD_CSM_DEBUG"), "0") != 0);
 		if (!RenderSettings::ShadowsEnabled() && !csmDebugActive && lightRig.ShadowCaster)
 		{
@@ -1429,11 +1312,9 @@ namespace World
 			lightRig.Uniforms.ShadowParams.x = 0.0f;
 		}
 
-		// 4 级 CSM 级联正交投影与切片深度计算
 		glm::mat4 cascadeVP[4] = { glm::mat4(1.0f), glm::mat4(1.0f), glm::mat4(1.0f), glm::mat4(1.0f) };
 		if (lightRig.ShadowCaster && !draws.empty())
 		{
-			// 从主相机提取参数
 			const glm::mat4& proj = camera.GetProjectionMatrix();
 			float fovY = glm::radians(60.0f);
 			float aspect = 16.0f / 9.0f;
@@ -1471,17 +1352,10 @@ namespace World
 
 		m_LightBuffers[slot]->SetData(&lightRig.Uniforms, sizeof(lightRig.Uniforms));
 
-		// D8a:场景提交前后的 Renderer3D 计数器快照(单调累计)→ 差值即本帧增量。
 		const Renderer3D::Statistics statsBeforeScene = Renderer3D::GetStats();
 		m_CommandBuffers[slot]->Begin();
-		// D8b(2026-10-06):起始时间戳提前到**阴影通道之前**,这样阴影通道与 3D/2D 主通道
-		// 都被量到。仍写在渲染通道之外(vkCmdWriteTimestamp 不能落在 render pass 内);
-		// 阴影关闭时只覆盖主通道,与旧的"仅主通道"口径一致。
 		BeginGpuTiming(slot);
 
-		// D4:方向光阴影通道(本帧 3D 主通道**之前**,同一命令缓冲):
-		// 4 级 CSM 级联正交投影渲染至 2×2 Atlas 深度贴图。
-		// CPU 侧 steady_clock 计时进 Stats/日志("光照数量上限与耗时可见"验收条款)。
 		double shadowPassMilliseconds = 0.0;
 		if (lightRig.Uniforms.ShadowParams.x > 0.5f)
 		{
@@ -1491,8 +1365,6 @@ namespace World
 			shadowClears[1].DepthStencil.Depth = 1.0f;
 			m_CommandBuffers[slot]->BeginRenderPass(Renderer3D::GetShadowRenderPass(),
 				Renderer3D::GetShadowFramebuffer(), shadowClears);
-			// set0(相机 + 灯光 UBO):binding 2 提供 u_ShadowViewProjections;
-			// 阴影管线不用 set2(材质),调用方只绑 0/1。
 			m_CommandBuffers[slot]->BindDescriptorSet(m_GlobalDescriptorSets[slot], 0);
 
 			Renderer3D::BeginShadowPass(m_CommandBuffers[slot]);
@@ -1535,14 +1407,12 @@ namespace World
 				}
 				shadowCasters += static_cast<uint32_t>(shadowDraws.size());
 
-				// D8b-2:投影者按 (mesh, submesh) 分桶,桶内 ≥4 个实例才合批(阴影不看材质)。
 				std::map<std::pair<const Mesh*, uint32_t>, std::vector<uint32_t>> shadowBuckets;
 				if (RenderSettings::Get().Instancing)
 				{
 					for (const uint32_t drawIndex : shadowDraws)
 					{
 						const FrameMeshDraw& draw = draws[drawIndex];
-						// D5c-4a:蒙皮投影者不参与实例化合批(调色板逐物体,per-instance 通道里没有它)。
 						if (draw.Skinned)
 							continue;
 						shadowBuckets[{ draw.MeshAsset.get(), draw.SubmeshIndex }].push_back(drawIndex);
@@ -1551,7 +1421,6 @@ namespace World
 				for (const uint32_t drawIndex : shadowDraws)
 				{
 					const FrameMeshDraw& draw = draws[drawIndex];
-					// D5c-4a:蒙皮投影者走蒙皮入口。无论是否挂载动画系统，布局 2 (64B) 绝不能进入 32B 静态阴影管线
 					const bool isSkinnedMeshShadow = draw.MeshAsset && (draw.MeshAsset->GetVertexLayoutId() == Mesh::kVertexLayoutSkinned);
 					if (draw.Skinned || isSkinnedMeshShadow)
 					{
@@ -1563,8 +1432,7 @@ namespace World
 					}
 					const auto found = shadowBuckets.find({ draw.MeshAsset.get(), draw.SubmeshIndex });
 					if (found != shadowBuckets.end() && found->second.size() >= 4)
-						continue;   // 交给下面的实例化提交
-					// D5:逐 submesh 提交(每条独立对象槽位),多材质模型的投影才完整。
+						continue;
 					if (draw.SubmeshIndex == UINT32_MAX)
 						Renderer3D::SubmitShadow(draw.MeshAsset, *draw.Model);
 					else
@@ -1583,7 +1451,6 @@ namespace World
 					if (Renderer3D::SubmitShadowInstanced(shadowMesh, key.second, shadowTransforms.data(),
 						static_cast<uint32_t>(indices.size())) != 0)
 						continue;
-					// 回退:逐物体补交这一桶(与上面同一条路径)。
 					for (const uint32_t drawIndex : indices)
 					{
 						const FrameMeshDraw& draw = draws[drawIndex];
@@ -1650,12 +1517,9 @@ namespace World
 
 		m_CommandBuffers[slot]->BeginRenderPass(m_RenderPass, m_Framebuffer, clears);
 		m_CommandBuffers[slot]->SetViewport({ 0, 0, static_cast<float>(m_Width), static_cast<float>(m_Height) });
-		// 管线把视口/裁剪都设为动态状态,绑定后必须先设置再绘制
-		// (VUID-vkCmdDrawIndexed-None-07832:动态裁剪未设置时状态未定义)。
 		m_CommandBuffers[slot]->SetScissor({ 0, 0, m_Width, m_Height });
 		m_CommandBuffers[slot]->BindDescriptorSet(m_GlobalDescriptorSets[slot], 0);
 
-		// 全动态全天候天球天体通道 (Celestial Atmosphere Pass: 太阳、月球、星空与动态云层)
 		if (m_ActiveScene)
 		{
 			for (auto entity : m_ActiveScene->m_Registry.view<WeatherSystemComponent>())
@@ -1668,8 +1532,6 @@ namespace World
 		}
 
 
-		// 开发钩子:WLD_DEBUG_CUBE=1 时在同一渲染通道里提交一个 3D 立方体,
-		// 作为 3D 通道(Pipeline/深度/网格缓冲)在双后端下的冒烟基线(D2b)。
 		if (std::getenv("WLD_DEBUG_CUBE"))
 		{
 			if (!m_DebugCube)
@@ -1677,7 +1539,6 @@ namespace World
 			if (m_DebugCube)
 			{
 				Renderer3D::BeginScene(viewProjection, m_CommandBuffers[slot]);
-				// 放在画面右上方,避免与 2D 精灵基线区域重叠(便于像素校验)。
 				const glm::mat4 model = glm::translate(glm::mat4(1.0f), glm::vec3(0.78f, 0.62f, 0.0f))
 					* glm::rotate(glm::mat4(1.0f), glm::radians(35.0f), glm::vec3(0.0f, 1.0f, 0.0f))
 					* glm::rotate(glm::mat4(1.0f), glm::radians(22.0f), glm::vec3(1.0f, 0.0f, 0.0f))
@@ -1687,17 +1548,11 @@ namespace World
 			}
 		}
 
-		// 3D 网格通道(D2c/D3):MeshRendererComponent 实体用 Transform 作模型矩阵;
-		// 提交顺序:D3 材质排序要求"先不透明、后透明",否则透明面会遮挡其后的不透明物体。
-		// 收集阶段已在阴影通道之前完成(见上方的 `draws`)。
 		{
 			if (!draws.empty())
 			{
 
 				Renderer3D::BeginScene(viewProjection, m_CommandBuffers[slot]);
-				// D8b-2:不透明 draw 按"同网格 + 同 submesh + 同材质 + 同色"分桶,
-				// 桶内 ≥4 个实例才用实例化合批(一次 DrawIndexed 画完整桶);不够 4 个的
-				// 继续逐物体提交(状态切换更少)。透明物体一律走原路径(排序语义优先)。
 				struct BatchKey
 				{
 					const Mesh* MeshPtr = nullptr;
@@ -1718,7 +1573,6 @@ namespace World
 					for (const uint32_t drawIndex : visibleDraws)
 					{
 						const FrameMeshDraw& draw = draws[drawIndex];
-						// D5c-4a:蒙皮 draw 不进实例化桶(调色板逐物体,合批没有 per-instance 通道)。
 						if (draw.Transparent || draw.Skinned)
 							continue;
 						buckets[{ draw.MeshAsset.get(), draw.SubmeshIndex, draw.MaterialAsset.get(),
@@ -1731,8 +1585,6 @@ namespace World
 						draw.MaterialAsset.get(), draw.Color });
 					return found != buckets.end() && found->second.size() >= kMinBatchInstances;
 				};
-				// 稳定分组:不透明按原顺序;**透明按"到相机距离从远到近"**(D8 收尾 ——
-				// 不排序时后画的近物体会被先画的远物体混合盖掉,画面随视角抖)。
 				std::vector<uint32_t> transparentOrder;
 				{
 					const glm::vec3 cameraPosition = glm::vec3(cameraTransform[3]);
@@ -1749,7 +1601,7 @@ namespace World
 					std::stable_sort(sorted.begin(), sorted.end(),
 						[](const std::pair<float, uint32_t>& left, const std::pair<float, uint32_t>& right)
 						{
-							return left.first > right.first;   // 远的先画
+							return left.first > right.first;
 						});
 					transparentOrder.reserve(sorted.size());
 					for (const auto& [distance, drawIndex] : sorted)
@@ -1760,16 +1612,11 @@ namespace World
 					for (const uint32_t drawIndex : (transparentPass ? transparentOrder : visibleDraws))
 					{
 						const FrameMeshDraw& draw = draws[drawIndex];
-						// D8b-2:属于合批桶的不透明 draw 交给下面的实例化提交(避免重复画)。
 						if (!draw.Transparent && batchEligible(draw))
 							continue;
 						if (draw.Transparent != transparentPass)
 							continue;
-						// D7-1c:把实体 id 一起提交,写进 entity-id 附件供视口点选读回。
 						const int32_t entityId = static_cast<int32_t>(static_cast<uint32_t>(draw.Entity));
-						// D5c-4a:蒙皮实体走蒙皮管线(透明材质本阶段被 SubmitSkinned 拒绝)。
-						// 防御性安全隔离: 凡是布局 2 (SkinnedVertex, stride 64B) 的网格，不论是否配置动画调色板，
-						// 绝对不可进入 32B 静态管线(否则奇数顶点读骨骼权重导致大面积撕裂爆碎)！
 						const bool isSkinnedMeshMain = draw.MeshAsset && (draw.MeshAsset->GetVertexLayoutId() == Mesh::kVertexLayoutSkinned);
 						if (draw.Skinned || isSkinnedMeshMain)
 						{
@@ -1815,7 +1662,6 @@ namespace World
 								*draw.Model, entityId);
 					}
 				}
-				// ② 合批桶整桶提交;失败(实例缓冲/对象槽位满)整桶回退逐物体,绝不丢物体。
 				std::vector<glm::mat4> batchTransforms;
 				std::vector<glm::vec4> batchColors;
 				std::vector<int32_t> batchEntityIds;
@@ -1873,10 +1719,6 @@ namespace World
 
 		if (m_Options.ShowSelectionOutline && selectedEntity)
 		{
-			// 2D 精灵:描边就画在精灵本身的四边形上(与物体重合)。
-			// 3D 网格实体**不在这里画**:用实体 Transform 画出来的是一个 2D 方块 ——
-			// 在 3D 视口里既不是物体轮廓、位置也不对(用户 2026-09-16 反馈)。
-			// 3D 的选中框改由编辑器 UI 按"投影包围盒"画在场景图之上(D7-1c)。
 			if (selectedEntity.HasComponent<SpriteComponent>() &&
 				!selectedEntity.HasComponent<MeshRendererComponent>())
 			{
@@ -1947,7 +1789,6 @@ namespace World
 		RenderDecals(camera, cameraTransform);
 		RenderParticles(camera, cameraTransform);
 
-		// 全动态降水视效通道 (Precipitation Pass: 遵循触发明确要求，实装雨雪物理视效)
 		if (m_ActiveScene && !m_ActiveScene->m_Registry.view<WeatherSystemComponent>().empty())
 		{
 			const glm::vec3 camPos = glm::vec3(cameraTransform[3]);
@@ -2001,12 +1842,7 @@ namespace World
 
 		Renderer2D::EndScene();
 		m_CommandBuffers[slot]->EndRenderPass();
-		// D8b:结束时间戳写在渲染通道之外(vkCmdWriteTimestamp 不能在 render pass 内)。
-		// 起点已提前到阴影通道之前 ⇒ 阴影开启时这一段量的是"阴影 + 3D/2D 主通道"的 GPU
-		// 时间;阴影关闭时只覆盖主通道(口径见 SceneStatistics::GpuMilliseconds 注释)。
 		EndGpuTiming(slot);
-		// 场景颜色附件在命令缓冲内转为可采样布局:提交方无需再 WaitIdle 做外部转换,
-		// 同一队列上后续提交(UI)按顺序即可安全采样。
 		{
 			Rhi::ResourceBarrier barrier;
 			barrier.Texture = m_ColorTexture;
@@ -2017,7 +1853,6 @@ namespace World
 		m_CommandBuffers[slot]->End();
 		Renderer::SubmitScene(m_CommandBuffers[slot], m_ColorTexture);
 
-		// D8a:场景统计(编辑器 Stats 面板 / AI `stats.scene` / 压力场景脚本读取)。
 		{
 			Renderer3D::SceneStatistics stats;
 			stats.Objects = static_cast<uint32_t>(draws.size());
@@ -2038,9 +1873,6 @@ namespace World
 				std::chrono::steady_clock::now() - sceneStart).count();
 			Renderer3D::ReportSceneStatistics(stats);
 
-			// 渲染规模进 trace:此前这些数字只在编辑器 Stats 面板上,捕获文件里看不到,
-			// 于是"渲染慢是因为画得太多还是因为剔除没生效"无法事后分析。
-			// 与 SceneStatistics 同源(不是另算一份),键名与数据字典一致。
 			WLD_TRACE_COUNTER("Renderer.DrawCalls", static_cast<int64_t>(stats.DrawCalls));
 			WLD_TRACE_COUNTER("Renderer.Triangles", static_cast<int64_t>(stats.Triangles));
 			WLD_TRACE_COUNTER("Renderer.Submitted", static_cast<int64_t>(stats.Submitted));
@@ -2049,18 +1881,12 @@ namespace World
 			WLD_TRACE_COUNTER("Renderer.DroppedObjects", static_cast<int64_t>(stats.DroppedObjects));
 			WLD_TRACE_COUNTER("Renderer.InstancedBatches", static_cast<int64_t>(stats.InstancedBatches));
 			WLD_TRACE_COUNTER("Renderer.Lights", static_cast<int64_t>(statsNow.Lights));
-			// 把 `Scene.Submit`(0.29ms/帧那种黑盒)拆开:主通道 = Submit − 阴影 − 剔除。
-			// 阴影/GPU 数字本来就有,只是过去只进 Renderer3D 统计、不进 trace。
 			WLD_TRACE_COUNTER("Renderer.ShadowMs", static_cast<int64_t>(statsNow.ShadowPassMilliseconds * 1000.0));
 			WLD_TRACE_COUNTER("Renderer.GpuUs", static_cast<int64_t>(stats.GpuMilliseconds * 1000.0));
 			WLD_TRACE_COUNTER("Renderer.SceneUs", static_cast<int64_t>(stats.SceneMilliseconds * 1000.0));
 		}
 	}
 
-	// P6:2D 精灵/圆形的渲染矩阵解析 —— 与 3D 路径同口径地吃物理插值。
-	// 插值开启时,`Scene::EnsureInterpolatedWorldTransforms` 已把"自身或祖先被插值"的实体的
-	// 渲染世界矩阵算进 FrameExtract;这里优先取它,否则回退权威 WorldTransformComponent
-	// (缺失时用 localMatrix —— 与旧 spriteMatrixOf 的兜底一致)。
 	const glm::mat4* SceneRenderer::ResolveSpriteRenderMatrix(const Scene& scene, entt::entity entity,
 		const glm::mat4& localMatrix)
 	{
@@ -2091,8 +1917,6 @@ namespace World
 
 	Rhi::Handle<Rhi::Texture> SceneRenderer::ResolveTextureAsset(const AssetRef& asset)
 	{
-		// 精灵贴图与 3D 材质贴图现在共用**同一个** GPU 驻留(TextureLibrary):
-		// 同一张贴图只解码一次、只占一份显存(收口前是 GL/RHI 两份,且 Vulkan 下每帧读回)。
 		if (m_AssetRegistry)
 			return m_AssetRegistry->ResolveTexture(asset);
 		return TextureLibrary::Get().Get(asset.Path, /*srgb*/ true);
@@ -2196,15 +2020,8 @@ namespace World
 
 	void SceneRenderer::RenderGeometry(const Camera& camera, const glm::mat4& cameraTransform)
 	{
-		// B3:每实体的顶点变换(纯数学,不触碰批次状态机)按阈值并行;
-		// 批次写入仍按原顺序在主线程执行,绘制顺序与像素结果与串行版本一致。
 		constexpr size_t kParallelPrepThreshold = 64;
-		// 2D 精灵也要走层级世界矩阵:子实体跟随父实体。旧实现直接用子实体的**局部**矩阵,
-		// 表现为"移动父项、子项不动"(用户 2026-09-16 反馈,3D 网格路径早已用世界矩阵)。
 		//
-		// P6:2D 与 3D 必须同口径地吃物理插值 —— 插值开启时优先用
-		// Scene::EnsureInterpolatedWorldTransforms 算好的**渲染**世界矩阵(层级合成后的),
-		// 否则 2D 物理驱动的精灵在非 60Hz 刷新下会阶梯抖动(3D 网格路径早已修好)。
 		const auto spriteMatrixOf = [this](entt::entity entity,
 			const TransformComponent& transform) -> glm::mat4
 		{
@@ -2346,7 +2163,6 @@ namespace World
 				// Handle Pivot offset in local quad coordinates
 				glm::mat4 spriteMatrix = spriteMatrixOf(item.entity, transform);
 
-				// 视差多景深层位移计算 (Parallax Background Scrolling)
 				if (const auto* parallax = m_ActiveScene->m_Registry.try_get<ParallaxLayerComponent>(item.entity))
 				{
 					const glm::vec3 camPos = glm::vec3(cameraTransform[3]);
@@ -3050,7 +2866,6 @@ namespace World
 
 		auto& partSys = GetGlobalParticleSystem();
 
-		// 3D 相机对齐基准基底 (Billboard Basis)
 		const glm::vec3 camRight = glm::normalize(glm::vec3(cameraTransform[0]));
 		const glm::vec3 camUp = glm::normalize(glm::vec3(cameraTransform[1]));
 		const glm::vec3 camForward = -glm::normalize(glm::vec3(cameraTransform[2]));
@@ -3154,7 +2969,6 @@ namespace World
 							* glm::scale(glm::mat4(1.0f), glm::vec3(p.Size.x, p.Size.y, 1.0f));
 					}
 
-					// 传入 -60000 保证粒子保持自发光纯色，不被场景 2D 环境光衰减污染
 					if (particleTex || useSubUV)
 					{
 						const glm::vec4 uvRect = World::ComputeSubUVRect(
@@ -3189,7 +3003,6 @@ namespace World
 		WLD_TRACE_FUNCTION();
 		const glm::vec3 camPos = glm::vec3(cameraTransform[3]);
 
-		// 降水局部环绕盒：以相机为中心 [24m x 16m x 24m]
 		const float boxExtentXZ = 24.0f;
 		const float boxExtentY = 16.0f;
 
@@ -3283,9 +3096,6 @@ namespace World
 
 	void SceneRenderer::OnResize(uint32_t width, uint32_t height)
 	{
-		// P4-3:宿主传进来的是**请求/显示尺寸**(编辑器视口/运行时窗口)。渲染目标按
-		// rendering.render_scale 换算;窗口尺寸、WUI/UI 与视口在屏幕上的占位都不受影响
-		// —— 视口照旧把这张纹理拉伸显示(与显示任意尺寸目标同一条路径)。
 		m_RequestedWidth = std::max(1u, width);
 		m_RequestedHeight = std::max(1u, height);
 		ApplyRenderScale();
@@ -3293,22 +3103,11 @@ namespace World
 
 	void SceneRenderer::CaptureFrame(const std::filesystem::path& path) const
 	{
-		// 走后端无关的 RHI 读回:GL 的延迟命令列表与 Vulkan 的呈现路径下,
-		// 旧的 glReadPixels 版本分别只能抓到清屏色与全黑。
 		Renderer::CaptureTexture(path, m_ColorTexture, m_Width, m_Height);
-		// 诊断/验证(D7-1c):WLD_CAPTURE_ENTITY=<路径> 时把 entity-id 附件一起读回。
-		// 附件是 R32_SINT:0xFFFFFFFF(-1)读成白色 = 该像素没有实体,其它值就是实体句柄。
 		if (const char* entityPath = std::getenv("WLD_CAPTURE_ENTITY"))
 			Renderer::CaptureTexture(entityPath, m_EntityTexture, m_Width, m_Height);
 	}
 
-	// D7-1c:视口点选的后端无关读回。entity-id 附件是 R32_SINT 颜色附件,一帧结束停在
-	// ColorAttachment(见 Init() 里 RenderPassAttachment::FinalLayout)。这里复用截图那条
-	// RHI 通路(CopyTextureToBuffer + Map):整张附件拷到 host-visible buffer 后取目标像素。
-	// 旧实现走 Framebuffer::ReadPixel(glReadPixels),Vulkan 下读不到东西。
-	// 点击是低频操作,因此接受一次 WaitIdle + 全附件拷贝的代价。
-	// 整张 entity-id 附件的读回(显示朝向:第 0 行 = 画面顶部,见 ReadEntityIdAt 的说明)。
-	// 自动化自检用它扫描可见实体,再逐点走 ReadEntityIdAt 验证拾取路径。
 	bool SceneRenderer::ReadEntityIdBuffer(std::vector<int32_t>& outIds)
 	{
 		if (!m_Device || !m_EntityTexture || m_Width == 0 || m_Height == 0)
@@ -3325,13 +3124,11 @@ namespace World
 			WLD_CORE_ERROR("[pick] failed to create readback buffer");
 			return false;
 		}
-		// 与截图同样复用队列:每次点选都建队列会泄漏后端对象。
 		static Rhi::Handle<Rhi::CommandQueue> s_PickQueue;
 		if (!s_PickQueue)
 			s_PickQueue = m_Device->CreateQueue("Pick");
 		if (!s_PickQueue)
 			return false;
-		// 先等干净:保证读到的是点击前最后一次提交的附件内容。
 		m_Device->WaitIdle();
 
 		s_PickQueue->ExecuteImmediate([&](Rhi::CommandBuffer& cmd)
@@ -3355,11 +3152,6 @@ namespace World
 			WLD_CORE_ERROR("[pick] readback buffer is not mappable on this backend");
 			return false;
 		}
-		// 行序:必须和**显示**一致。场景纹理由 WUI 以 UV {0,1,1,-1} 贴到视口(上下翻转,
-		// 见 ViewportPanel 的 m_SceneImage->Uv),因此视口局部坐标 y 对应的是附件里的
-		// 第 (Height-1-y) 行 —— 两个后端都是这个约定(实测 GL/Vulkan 附件逐像素一致)。
-		// 不翻行的话可点区域就是画面上物体的**上下镜像**(用户 2026-09-16 反馈:
-		// "点方块任意位置应该选中,而且方形区域位置不对")。
 		outIds.resize(static_cast<size_t>(m_Width) * m_Height);
 		for (uint32_t row = 0; row < m_Height; ++row)
 		{
@@ -3403,8 +3195,6 @@ namespace World
 			? (2.0f / std::max(1e-5f, std::abs(camera.GetProjectionMatrix()[1][1])))
 			: 0.0f;
 
-		// 正交立面视图 (Front/Back 看 XY 平面，或 Right/Left 看 ZY 平面): 自适应绘制对应立面网格
-		// (Top/Bottom 俯仰视看 XZ 平面，自然落入下方通用 XZ 地面网格)
 		if (isOrtho && (std::abs(camForward.z) > 0.85f || std::abs(camForward.x) > 0.85f))
 		{
 			const bool isXY = std::abs(camForward.z) > 0.85f;
@@ -3420,7 +3210,6 @@ namespace World
 				return isXY ? glm::vec3(h, v, 0.0f) : glm::vec3(0.0f, v, h);
 			};
 
-			// 10m 主网格
 			const glm::vec4 majorCol { 0.45f, 0.55f, 0.65f, 0.35f };
 			for (float h = startH; h <= endH + 0.01f; h += 10.0f)
 			{
@@ -3433,7 +3222,6 @@ namespace World
 				Renderer2D::DrawLineCore(pt(startH, v), pt(endH, v), majorCol);
 			}
 
-			// 1m 次网格 (近距离平滑浮现)
 			if (orthoHeight < 80.0f)
 			{
 				const float alpha = std::clamp(1.0f - (orthoHeight - 25.0f) / 55.0f, 0.0f, 1.0f) * 0.18f;
@@ -3454,36 +3242,29 @@ namespace World
 				}
 			}
 
-			// 横轴基准线 (XY下为X轴红线, ZY下为Z轴蓝线) 与 纵轴基准线 (Y轴绿线)
 			const glm::vec4 hAxisCol = isXY ? glm::vec4(0.78f, 0.32f, 0.32f, 0.70f) : glm::vec4(0.32f, 0.52f, 0.85f, 0.70f);
 			Renderer2D::DrawLineCore(pt(startH, 0.0f), pt(endH, 0.0f), hAxisCol);
 			Renderer2D::DrawLineCore(pt(0.0f, startV), pt(0.0f, endV), { 0.32f, 0.78f, 0.38f, 0.70f });
 			return;
 		}
 
-		// 1. 动态自适应视场覆盖: 随视距/高度自适应扩展，保证正交与透视拉远时绝不半截截断
 		const float camHeight = std::abs(camPos.y);
 		const float groundDist = std::max(camHeight, std::sqrt(camPos.x * camPos.x + camPos.z * camPos.z));
 		const float dynamicRadius = std::clamp(800.0f + groundDist * 5.0f, 1000.0f, 4000.0f);
 
-		// 2. 视线前推重心: 确保平视或俯视时，视线前方地平线深处完全被地网铺满
 		const glm::vec2 horizForward = glm::length(glm::vec2(camForward.x, camForward.z)) > 1e-4f
 			? glm::normalize(glm::vec2(camForward.x, camForward.z))
 			: glm::vec2(0.0f, -1.0f);
 		const float forwardBias = dynamicRadius * 0.40f;
 		const glm::vec2 gridCenter = glm::vec2(camPos.x, camPos.z) + horizForward * forwardBias;
 
-		// 3. 真实物理距离驱动的 LOD 门禁因子:
-		// - 距离地面 <= 60m 时，1m 细网格在相机与焦点周围自然浮现，近距离观察特效细节精致生动
 		const float camDistToGround = std::max(camHeight, groundDist);
 		const float minorLodWeight = std::clamp(1.0f - (camDistToGround - 15.0f) / 35.0f, 0.0f, 1.0f);
 
-		// - 中景 10m 网格随极远视距平滑过渡
 		const float majorLodWeight = (camDistToGround > 600.0f)
 			? std::clamp(1.0f - (camDistToGround - 600.0f) / 400.0f, 0.0f, 1.0f)
 			: 1.0f;
 
-		// 检查场景是否存在 3D 地貌实体：若存在，地网在起伏地貌区域由地貌本身充当基准，裁剪地表穿插以消灭破面虚线
 		bool hasTerrain = false;
 		glm::vec2 terrainMin(0.0f), terrainMax(0.0f);
 		if (m_ActiveScene)
@@ -3536,7 +3317,7 @@ namespace World
 		constexpr float kMajorStep = 10.0f;
 		constexpr float kMinorStep = 1.0f;
 
-		// ------------------ LOD 2: 宏观大网格 (覆盖至地平线 1500m~3500m 极深远视域) ------------------
+// ----------------------------------------------------------------------------
 		{
 			const float startX = std::floor((gridCenter.x - dynamicRadius) / macroStep) * macroStep;
 			const float endX = std::ceil((gridCenter.x + dynamicRadius) / macroStep) * macroStep;
@@ -3551,7 +3332,7 @@ namespace World
 				if (alpha <= 0.01f) continue;
 				const bool isZAxis = (std::abs(x) < 0.01f);
 				const glm::vec4 color = isZAxis
-					? glm::vec4(0.38f, 0.48f, 0.70f, 0.65f) // Z 轴微弱暗蓝
+					? glm::vec4(0.38f, 0.48f, 0.70f, 0.65f)
 					: glm::vec4(0.50f, 0.58f, 0.68f, alpha);
 				drawGridLineX(x, startZ, endZ, color);
 			}
@@ -3563,13 +3344,13 @@ namespace World
 				if (alpha <= 0.01f) continue;
 				const bool isXAxis = (std::abs(z) < 0.01f);
 				const glm::vec4 color = isXAxis
-					? glm::vec4(0.68f, 0.38f, 0.38f, 0.65f) // X 轴微弱暗红
+					? glm::vec4(0.68f, 0.38f, 0.38f, 0.65f)
 					: glm::vec4(0.50f, 0.58f, 0.68f, alpha);
 				drawGridLineZ(z, startX, endX, color);
 			}
 		}
 
-		// ------------------ LOD 1: 中景 10m 主网格 (以视线前推重心扩展至 800m+ 范围，完全铺满视面上半部) ------------------
+// ----------------------------------------------------------------------------
 		if (majorLodWeight > 0.01f)
 		{
 			const float midRadius = std::min(dynamicRadius * 0.85f, 900.0f);
@@ -3580,7 +3361,7 @@ namespace World
 
 			for (float x = startX; x <= endX + 0.01f; x += kMajorStep)
 			{
-				if (std::fmod(std::abs(x), macroStep) < 0.01f) continue; // 避免与大线重叠
+				if (std::fmod(std::abs(x), macroStep) < 0.01f) continue;
 				const float dist = std::abs(x - gridCenter.x);
 				const float normDist = dist / midRadius;
 				const float alpha = std::clamp(1.0f - normDist * normDist, 0.0f, 1.0f) * 0.26f * majorLodWeight;
@@ -3606,7 +3387,7 @@ namespace World
 			}
 		}
 
-		// ------------------ LOD 0: 近景 1m 细网格 (在观察焦点与相机近处精致平滑呈现) ------------------
+// ----------------------------------------------------------------------------
 		if (minorLodWeight > 0.01f)
 		{
 			constexpr float kMinorRadius = 60.0f;
@@ -3757,19 +3538,15 @@ namespace World
 			if (decal.FadeFactor <= 0.001f)
 				continue;
 
-			// 计算层级世界矩阵
 			const glm::mat4 localMat = transform.GetLocalMatrix();
 			const glm::mat4* worldMatPtr = ResolveSpriteRenderMatrix(*m_ActiveScene, entity, localMat);
 			const glm::mat4 worldMat = worldMatPtr ? *worldMatPtr : localMat;
 
-			// 贴花投影局部盒体按 Extents 缩放
 			const glm::mat4 decalModel = glm::scale(worldMat, glm::max(glm::vec3(0.01f), decal.Extents));
 			const glm::mat4 invDecalModel = glm::inverse(decalModel);
 
-			// 贴花投射方向 (局部 -Y 轴朝向世界空间投影)
 			const glm::vec3 decalDir = glm::normalize(glm::vec3(decalModel * glm::vec4(0.0f, -1.0f, 0.0f, 0.0f)));
 
-			// 获取贴花纹理 (无资产时自动优雅回退为内置高对比度贴花纹理)
 			Rhi::Handle<Rhi::Texture> texture;
 			if (decal.DecalMaterial.HasPath())
 				texture = ResolveTextureAsset(decal.DecalMaterial);
@@ -3778,13 +3555,11 @@ namespace World
 			if (!texture)
 				continue;
 
-			// 1. 投射到地形/地面表面 (AffectTerrain)
 			if (decal.AffectTerrain)
 			{
 				glm::vec3 groundPoint(decalModel[3].x, 0.0f, decalModel[3].z);
 				glm::vec3 groundNormal(0.0f, 1.0f, 0.0f);
 
-				// 若场景中存在地形，采样地形实际高度
 				if constexpr (Detail::IsCompleteType<TerrainComponent>::value)
 				{
 				auto terrainView = m_ActiveScene->m_Registry.view<TransformComponent, TerrainComponent>();
@@ -3821,7 +3596,6 @@ namespace World
 				}
 			}
 
-			// 2. 投射到静态网格表面 (AffectMeshes)
 			if (decal.AffectMeshes)
 			{
 				auto meshView = m_ActiveScene->m_Registry.view<TransformComponent, MeshRendererComponent>();
@@ -3833,7 +3607,6 @@ namespace World
 					const auto& [mTransform, mMesh] = meshView.get<TransformComponent, MeshRendererComponent>(mEntity);
 					const glm::vec3 meshPos = mTransform.Location;
 
-					// 检查网格与贴花局部空间的包围盒相交性
 					const glm::vec4 localMeshPos4 = invDecalModel * glm::vec4(meshPos, 1.0f);
 					const glm::vec3 localMeshPos = glm::vec3(localMeshPos4);
 					if (std::abs(localMeshPos.x) > 1.2f || std::abs(localMeshPos.y) > 1.2f || std::abs(localMeshPos.z) > 1.2f)
@@ -3918,7 +3691,6 @@ namespace World
 			if (scene.m_Registry.all_of<TransformComponent>(h))
 				knots.push_back(scene.m_Registry.get<TransformComponent>(h).Location);
 		}
-		// 若暂无显式子节点控制点，自动提供 4 局部平滑控制点，确保样条线道路实体开箱即见、真实可见
 		if (knots.size() < 2)
 		{
 			knots.push_back({ -15.0f, 0.05f, -6.0f });
@@ -4076,7 +3848,6 @@ namespace World
 
 		const uint32_t polyCount = static_cast<uint32_t>(navMesh->GetPolygonCount());
 
-		// 1. 3D 导航多边形半透明填充面与边界/内轮廓线 (GPU hardware depth test channel)
 		if (m_Options.ShowNavPolygons)
 		{
 			for (uint32_t p = 0; p < polyCount; ++p)
@@ -4109,7 +3880,6 @@ namespace World
 					else if (poly.AreaType == 5) { polyColor = { 0.15f, 0.85f, 0.95f, 0.90f }; fillColor = { 0.15f, 0.85f, 0.95f, 0.40f }; }
 				}
 
-				// 0.06m 地表法线偏置，彻底避免与地表发生 Z-Fighting，且能被地上障碍物精准遮挡
 				constexpr float kHeightOffset = 0.06f;
 				std::vector<glm::vec3> verts(vertCount);
 				for (size_t i = 0; i < vertCount; ++i)
@@ -4117,7 +3887,6 @@ namespace World
 					verts[i] = navMesh->GetVertex(poly.VertexIndices[i]) + glm::vec3(0.0f, kHeightOffset, 0.0f);
 				}
 
-				// A. 填充多边形半透明表面 (Hardware Depth-Tested via Renderer2D::DrawNavMeshQuadPositions)
 				if (m_Options.FillNavPolygons)
 				{
 					if (vertCount == 3)
@@ -4140,7 +3909,6 @@ namespace World
 					}
 				}
 
-				// B. 绘制多边形边界轮廓线与共享内边 (Hardware Depth-Tested via Renderer2D::DrawLineCore)
 				for (size_t i = 0; i < vertCount; ++i)
 				{
 					const int32_t nbr = (i < poly.Neighbors.size()) ? poly.Neighbors[i] : -1;
@@ -4159,7 +3927,6 @@ namespace World
 			}
 		}
 
-		// 2. 动态导航障碍物 (NavMeshObstacleComponent) 3D 立体线框盒
 		if (m_Options.ShowNavObstacles)
 		{
 			const glm::vec4 obsColor(1.0f, 0.55f, 0.15f, 0.85f);
@@ -4197,7 +3964,6 @@ namespace World
 			}
 		}
 
-		// 3. 寻路代理 (NavMeshAgentComponent) 圆柱体、目标点与路径折线
 		if (m_Options.ShowNavPaths)
 		{
 			for (auto [handle, agent] : m_ActiveScene->m_Registry.view<NavMeshAgentComponent>().each())
@@ -4229,13 +3995,11 @@ namespace World
 					prevTop = currTop;
 				}
 
-				// 目标点地面旗帜
 				const glm::vec4 destColor(1.0f, 0.85f, 0.2f, 0.90f);
 				Renderer2D::DrawLineCore(agent.Destination, agent.Destination + glm::vec3(0.0f, 1.2f, 0.0f), destColor);
 				Renderer2D::DrawLineCore(agent.Destination + glm::vec3(0.0f, 1.2f, 0.0f), agent.Destination + glm::vec3(0.35f, 1.0f, 0.0f), destColor);
 				Renderer2D::DrawLineCore(agent.Destination + glm::vec3(0.35f, 1.0f, 0.0f), agent.Destination + glm::vec3(0.0f, 0.8f, 0.0f), destColor);
 
-				// 寻路路径折线
 				std::vector<glm::vec3> path;
 				NavQueryFilter filter;
 				filter.AgentHeight = agent.GetEffectiveHeight();
@@ -4253,7 +4017,6 @@ namespace World
 			}
 		}
 
-		// 4. 区域代价修饰区 (NavMeshAreaModifierComponent) 立体线框盒
 		if (m_Options.ShowNavAreaCosts)
 		{
 			for (auto [handle, areaComp] : m_ActiveScene->m_Registry.view<NavMeshAreaModifierComponent>().each())
@@ -4295,7 +4058,6 @@ namespace World
 			}
 		}
 
-		// 5. 跨网格跳跃点 (NavMeshOffMeshLinkComponent) 抛物线弧线
 		if (m_Options.ShowNavOffMeshLinks)
 		{
 			const glm::vec4 linkColor(0.25f, 0.90f, 0.95f, 0.85f);

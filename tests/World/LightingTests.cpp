@@ -1,13 +1,4 @@
-// P1b D4:光照系统 headless 回归。
 //
-// 覆盖:
-//   1. 无灯光组件时环境光默认 0.25(既有场景不会突然全黑);
-//   2. 上限截断:方向光 ≤1、点光 ≤7、合计 ≤8,超出的进 DroppedLights 且按顺序保留前几盏;
-//   3. 方向归一化(含零向量回退 -Y);
-//   4. 灯光 UBO 的 std140 布局字节数/偏移(与 Renderer3D_Solid.slang 的 cbuffer 对应);
-//   5. 阴影开关:没有 CastShadow 时不启用;ApplyShadowCaster 写入矩阵并启用标志;
-//   6. 组件 schema 往返(registry 的 Get/Set + 场景存档 SceneSerializer 写/读,
-//      与编辑器/运行时同一条 .wd 路径)。
 #include "wldpch.h"
 #include "World/Core/WorldContext.h"
 #include "World/Renderer/Renderer3D.h"
@@ -54,15 +45,11 @@ namespace
 		return std::fabs(left - right) < 1e-5f;
 	}
 
-	// 1.D4 前置:3D 渲染器的每帧对象上限仍可查询(打包/截断逻辑依赖它)。
 	void ObjectsPerFrameLimitIsStable()
 	{
 		CHECK(Renderer3D::GetObjectsPerFrameLimit() > 0u);
 	}
 
-	// 2.无任何灯光组件(也没有 AmbientLightComponent)时:环境光 0.25 灰 + 强度 1,
-	//   并注入一盏与 D4 之前占位实现**逐位一致**的默认主光(观感不回退);
-	//   默认主光不投影,阴影通道保持禁用。
 	void DefaultAmbientWithoutLights()
 	{
 		const LightRig rig = Renderer3D::BuildLightRig({}, {}, nullptr, /*glDepthConvention*/ false);
@@ -70,14 +57,14 @@ namespace
 		CHECK(NearlyEqual(rig.Uniforms.Ambient.g, 0.25f));
 		CHECK(NearlyEqual(rig.Uniforms.Ambient.b, 0.25f));
 		CHECK(NearlyEqual(rig.Uniforms.Ambient.a, 1.0f));
-		CHECK(rig.Uniforms.LightCounts.x == 1u);   // 默认主光
+		CHECK(rig.Uniforms.LightCounts.x == 1u);
 		CHECK(rig.Uniforms.LightCounts.y == 0u);
-		CHECK(rig.Uniforms.ShadowParams.x == 0.0f);   // 默认不跑阴影通道
+		CHECK(rig.Uniforms.ShadowParams.x == 0.0f);
 		CHECK(rig.TotalLights == 1u);
 		CHECK(rig.DroppedLights == 0u);
 		CHECK(!rig.ShadowCaster);
 		const LightUniforms::Light& key = rig.Uniforms.Lights[0];
-		CHECK(NearlyEqual(key.PositionType.w, 1.0f));   // 方向光
+		CHECK(NearlyEqual(key.PositionType.w, 1.0f));
 		CHECK(NearlyEqual(key.ColorIntensity.r, 1.0f) && NearlyEqual(key.ColorIntensity.a, 1.0f));
 		const glm::vec3 keyDirection { key.DirectionRange.x, key.DirectionRange.y, key.DirectionRange.z };
 		CHECK(NearlyEqual(glm::length(keyDirection), 1.0f));
@@ -85,7 +72,6 @@ namespace
 		CHECK(NearlyEqual(keyDirection.x, expected.x) && NearlyEqual(keyDirection.y, expected.y)
 			&& NearlyEqual(keyDirection.z, expected.z));
 
-		// 场景里一旦有方向光(哪怕强度 0),默认主光让位:方向就是组件给的方向。
 		DirectionalLightData explicitLight;
 		explicitLight.Color = { 0.5f, 0.5f, 0.5f };
 		explicitLight.Intensity = 0.0f;
@@ -95,7 +81,6 @@ namespace
 		CHECK(NearlyEqual(replaced.Uniforms.Lights[0].DirectionRange.y, -1.0f));
 		CHECK(NearlyEqual(replaced.Uniforms.Lights[0].ColorIntensity.a, 0.0f));
 
-		// 有 AmbientLightComponent 时逐字段采用组件值(环境色与强度分开携带)。
 		AmbientLightData ambient;
 		ambient.Color = { 0.2f, 0.4f, 0.6f };
 		ambient.Intensity = 0.5f;
@@ -106,14 +91,13 @@ namespace
 		CHECK(NearlyEqual(withAmbient.Uniforms.Ambient.a, 0.5f));
 	}
 
-	// 3.上限:方向光 1 盏、点光 7 盏、合计 8;超出部分按 registry 遍历顺序截断。
 	void LightLimitsTruncateInOrder()
 	{
 		std::vector<DirectionalLightData> directional(3);
 		for (size_t index = 0; index < directional.size(); ++index)
 		{
 			directional[index].Color = { static_cast<float>(index), 0.0f, 0.0f };
-			directional[index].CastShadow = (index == 2);   // 第 3 盏带 CastShadow,但会被截断
+			directional[index].CastShadow = (index == 2);
 		}
 		std::vector<PointLightData> points(9);
 		for (size_t index = 0; index < points.size(); ++index)
@@ -128,21 +112,18 @@ namespace
 		CHECK(rig.TotalLights == Renderer3D::MaxLights);
 		CHECK(rig.TotalLights == 8u);
 		CHECK(rig.DroppedLights == 4u);   // (3 - 1) + (9 - 7)
-		// 保留的是前 1 盏方向光与前 7 盏点光(registry 顺序 = 收集顺序,不重排)。
 		CHECK(NearlyEqual(rig.Uniforms.Lights[0].ColorIntensity.r, 0.0f));
-		CHECK(rig.Uniforms.Lights[0].PositionType.w == 1.0f);   // 方向光
+		CHECK(rig.Uniforms.Lights[0].PositionType.w == 1.0f);
 		for (uint32_t index = 0; index < 7; ++index)
 		{
 			const LightUniforms::Light& light = rig.Uniforms.Lights[1 + index];
-			CHECK(light.PositionType.w == 0.0f);                // 点光
+			CHECK(light.PositionType.w == 0.0f);
 			CHECK(NearlyEqual(light.PositionType.x, static_cast<float>(index)));
 			CHECK(NearlyEqual(light.DirectionRange.x, 10.0f + static_cast<float>(index)));
 		}
-		// 被截断的第 3 盏方向光(CastShadow)不能把阴影打开。
 		CHECK(!rig.ShadowCaster);
 	}
 
-	// 4.方向光方向做归一化;零向量回退 (0,-1,0),避免 NaN 光照。
 	void DirectionalDirectionIsNormalized()
 	{
 		std::vector<DirectionalLightData> directional(2);
@@ -150,7 +131,7 @@ namespace
 		directional[1].Direction = { 3.0f, -4.0f, 0.0f };
 
 		const LightRig rig = Renderer3D::BuildLightRig(directional, {}, nullptr, false);
-		CHECK(rig.Uniforms.LightCounts.x == 1u);   // 只有第一盏进入 UBO
+		CHECK(rig.Uniforms.LightCounts.x == 1u);
 		const glm::vec3 direction = glm::vec3(rig.Uniforms.Lights[0].DirectionRange);
 		CHECK(NearlyEqual(glm::length(direction), 1.0f));
 		CHECK(NearlyEqual(direction.y, -1.0f));
@@ -164,7 +145,6 @@ namespace
 		CHECK(NearlyEqual(fallback.z, 0.0f));
 		CHECK(NearlyEqual(glm::length(fallback), 1.0f));
 
-		// 非轴方向也归一化(3,-4,0) → (0.6,-0.8,0)。
 		std::vector<DirectionalLightData> diagonal(1);
 		diagonal[0].Direction = { 3.0f, -4.0f, 0.0f };
 		const glm::vec3 normalized = glm::vec3(
@@ -173,8 +153,6 @@ namespace
 		CHECK(NearlyEqual(normalized.y, -0.8f));
 	}
 
-	// 5.std140 布局:与 Renderer3D_Solid.slang 的 cbuffer LightUniforms 逐字段对应,
-	//   总大小 496(64 + 16 + 16 + 16 + 8*48)。
 	void LightUniformsLayoutMatchesShader()
 	{
 		CHECK(sizeof(LightUniforms::Light) == 64u);
@@ -186,7 +164,6 @@ namespace
 		CHECK(offsetof(LightUniforms, LightCounts) == 304u);
 		CHECK(offsetof(LightUniforms, Lights) == 320u);
 
-		// 默认值:阴影参数是关闭 + 2048² + PCF 半径 1,预览/无阴影场景直接可用。
 		const LightUniforms defaults;
 		CHECK(defaults.ShadowParams.x == 0.0f);
 		CHECK(defaults.ShadowParams.z == static_cast<float>(Renderer3D::DefaultShadowMapSize));
@@ -194,14 +171,13 @@ namespace
 		CHECK(Renderer3D::MaxLights == 8u);
 	}
 
-	// 6.阴影开关:只有保留下来的主方向光 CastShadow = true 才启用;启用后写入正交矩阵。
 	void ShadowCasterEnablesShadowMatrix()
 	{
 		std::vector<DirectionalLightData> directional(1);
 		directional[0].CastShadow = true;
 		LightRig rig = Renderer3D::BuildLightRig(directional, {}, nullptr, false);
 		CHECK(rig.ShadowCaster);
-		CHECK(rig.Uniforms.ShadowParams.x == 0.0f);   // 只有 ApplyShadowCaster 才打开
+		CHECK(rig.Uniforms.ShadowParams.x == 0.0f);
 
 		const glm::mat4 lightViewProjection = glm::mat4(2.0f);
 		Renderer3D::ApplyShadowCaster(rig, lightViewProjection);
@@ -209,7 +185,6 @@ namespace
 		CHECK(rig.Uniforms.ShadowViewProjections[0] == lightViewProjection);
 	}
 
-	// 7.组件 schema 往返:registry 查找 + Get/Set + SchemaWriter(YAML)写/读。
 	void ComponentSchemaRoundTrip()
 	{
 		WorldContext& context = TestContext();
@@ -219,7 +194,6 @@ namespace
 		CHECK(directional != nullptr);
 		CHECK(point != nullptr);
 		CHECK(ambient != nullptr);
-		// 编辑器"Add Component"枚举 TypeCategory::Component,三个组件必须都在。
 		CHECK(directional->Category == Schema::TypeCategory::Component);
 		CHECK(point->Category == Schema::TypeCategory::Component);
 		CHECK(ambient->Category == Schema::TypeCategory::Component);
@@ -247,7 +221,6 @@ namespace
 		CHECK(NearlyEqual(light.Direction.z, 0.25f));
 		light.Color = { 0.1f, 0.2f, 0.3f };
 
-		// 场景存档往返:与编辑器/运行时同一条 SceneSerializer(内部走 SchemaWriter/Reader)。
 		const std::filesystem::path root = std::filesystem::temp_directory_path() / "we-lighting-tests";
 		std::filesystem::remove_all(root);
 		std::filesystem::create_directories(root);

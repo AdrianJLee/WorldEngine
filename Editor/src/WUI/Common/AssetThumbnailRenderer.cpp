@@ -12,13 +12,11 @@
 #include "World/Math/Curve/CubicBezierCurve.h"
 
 
-
 #include <cmath>
 
 #include <fstream>
 
 #include <filesystem>
-
 
 
 namespace World::Editor
@@ -91,7 +89,6 @@ namespace World::Editor
 			return hash;
 
 		}
-
 
 
 		struct MatProps
@@ -270,25 +267,17 @@ namespace World::Editor
 
 		{
 
-			// 背景底色 (深冷色)
 
 			Wui::PanelBackground(ctx, rect, { 0.08f, 0.11f, 0.16f, 1.0f }, 3.0f);
-
 
 
 			const float cy = rect.Y + rect.H * 0.5f;
 
 
-
-			// 中心基准线
-
 			Wui::LineSegment(ctx, { rect.X + 6.0f, cy }, { rect.X + rect.W - 6.0f, cy },
 
 				{ 0.25f, 0.35f, 0.45f, 0.35f }, 1.0f);
 
-
-
-			// 16 根波形柱 (基于路径哈希确定性生成)
 
 			const uint32_t hash = HashString(logicalPath);
 
@@ -299,19 +288,17 @@ namespace World::Editor
 			const float stepX = availW / static_cast<float>(kBarCount);
 
 
-
 			for (int i = 0; i < kBarCount; ++i)
 
 			{
 
 				float normH = (std::sin(static_cast<float>(i) * 1.35f + static_cast<float>(hash % 29)) * 0.5f + 0.5f);
 
-				normH = normH * normH * 0.8f + 0.15f; // 强调动态范围
+				normH = normH * normH * 0.8f + 0.15f;
 
 				const float barH = std::max(3.0f, normH * (rect.H * 0.65f));
 
 				const float barX = rect.X + 8.0f + static_cast<float>(i) * stepX + stepX * 0.5f;
-
 
 
 				Wui::LineSegment(ctx, { barX, cy - barH * 0.5f }, { barX, cy + barH * 0.5f },
@@ -321,13 +308,11 @@ namespace World::Editor
 			}
 
 
-
 			Wui::Badge(ctx, { rect.X + rect.W - 34.0f, rect.Y + 2.0f, 32.0f, 13.0f },
 
 				"WAV", { 0.95f, 0.55f, 0.20f, 1.0f }, { 1.0f, 1.0f, 1.0f, 1.0f }, theme, 9.0f);
 
 		}
-
 
 
 		void DrawCurveGraph(Wui::WuiContext& ctx, const Wui::WuiRect& rect,
@@ -338,9 +323,6 @@ namespace World::Editor
 
 			Wui::PanelBackground(ctx, rect, { 0.08f, 0.12f, 0.15f, 1.0f }, 3.0f);
 
-
-
-			// 内部网格线
 
 			const float midX = rect.X + rect.W * 0.5f;
 
@@ -355,9 +337,6 @@ namespace World::Editor
 				{ 0.20f, 0.28f, 0.35f, 0.30f }, 1.0f);
 
 
-
-			// 加载或采样曲线
-
 			CubicBezierCurve curve;
 
 			std::filesystem::path fullPath = ResolveAssetDiskPath(logicalPath);
@@ -371,7 +350,6 @@ namespace World::Editor
 			}
 
 
-
 			constexpr int kSteps = 16;
 
 			const float padX = 8.0f;
@@ -381,7 +359,6 @@ namespace World::Editor
 			const float plotW = rect.W - padX * 2.0f;
 
 			const float plotH = rect.H - padY * 2.0f;
-
 
 
 			auto mapPoint = [&](float t, float val) -> glm::vec2
@@ -395,7 +372,6 @@ namespace World::Editor
 				return { px, py };
 
 			};
-
 
 
 			glm::vec2 prev = mapPoint(0.0f, curve.Evaluate(0.0f));
@@ -415,9 +391,6 @@ namespace World::Editor
 			}
 
 
-
-			// 起止控制点
-
 			glm::vec2 p0 = mapPoint(0.0f, curve.Evaluate(0.0f));
 
 			glm::vec2 p1 = mapPoint(1.0f, curve.Evaluate(1.0f));
@@ -427,13 +400,11 @@ namespace World::Editor
 			Wui::PanelBackground(ctx, { p1.x - 2.5f, p1.y - 2.5f, 5.0f, 5.0f }, { 1.0f, 1.0f, 1.0f, 1.0f }, 2.5f);
 
 
-
 			Wui::Badge(ctx, { rect.X + rect.W - 36.0f, rect.Y + 2.0f, 34.0f, 13.0f },
 
 				"CURV", { 0.20f, 0.80f, 0.75f, 1.0f }, { 1.0f, 1.0f, 1.0f, 1.0f }, theme, 9.0f);
 
 		}
-
 
 
 		void DrawPrefabBlueprint(Wui::WuiContext& ctx, const Wui::WuiRect& rect,
@@ -445,7 +416,6 @@ namespace World::Editor
 			Wui::PanelBackground(ctx, rect, { 0.12f, 0.09f, 0.18f, 1.0f }, 3.0f);
 
 
-
 			const float cx = rect.X + rect.W * 0.5f;
 
 			const float cy = rect.Y + rect.H * 0.5f + 2.0f;
@@ -454,9 +424,6 @@ namespace World::Editor
 
 			const Wui::WuiColor wireCol { 0.80f, 0.45f, 0.90f, 0.85f };
 
-
-
-			// 等轴测 3D 棱晶盒
 
 			glm::vec2 top { cx, cy - s };
 
@@ -473,7 +440,6 @@ namespace World::Editor
 			glm::vec2 bottom { cx, cy + s * 1.4f };
 
 
-
 			Wui::LineSegment(ctx, top, right, wireCol, 1.5f);
 
 			Wui::LineSegment(ctx, right, center, wireCol, 1.5f);
@@ -483,7 +449,6 @@ namespace World::Editor
 			Wui::LineSegment(ctx, left, top, wireCol, 1.5f);
 
 
-
 			Wui::LineSegment(ctx, left, bLeft, wireCol, 1.5f);
 
 			Wui::LineSegment(ctx, center, bottom, wireCol, 1.5f);
@@ -491,19 +456,14 @@ namespace World::Editor
 			Wui::LineSegment(ctx, right, bRight, wireCol, 1.5f);
 
 
-
 			Wui::LineSegment(ctx, bLeft, bottom, wireCol, 1.5f);
 
 			Wui::LineSegment(ctx, bottom, bRight, wireCol, 1.5f);
 
 
-
-			// 中心菱形标记
-
 			Wui::PanelBackground(ctx, { center.x - 2.5f, center.y - 2.5f, 5.0f, 5.0f },
 
 				{ 1.0f, 1.0f, 1.0f, 0.95f }, 1.5f);
-
 
 
 			Wui::Badge(ctx, { rect.X + rect.W - 36.0f, rect.Y + 2.0f, 34.0f, 13.0f },
@@ -511,7 +471,6 @@ namespace World::Editor
 				"PREFAB", { 0.75f, 0.40f, 0.85f, 1.0f }, { 1.0f, 1.0f, 1.0f, 1.0f }, theme, 9.0f);
 
 		}
-
 
 
 		struct CachedMeshWireframe
@@ -544,7 +503,6 @@ namespace World::Editor
 				const std::filesystem::path fullPath = ResolveAssetDiskPath(logicalPath);
 				Asset::WModelBounds bounds;
 				std::string err;
-				// P4-perf: 缩略图线框仅需模型的真实包围盒，严禁在主渲染线程全量反序列化整个几十兆的 .wmodel 二进制大文件
 				cached.Loaded = Asset::WModelIO::ReadHeaderAndBounds(fullPath.string(), bounds, nullptr, &err);
 				if (cached.Loaded)
 				{
@@ -630,11 +588,9 @@ namespace World::Editor
 			Wui::PanelBackground(ctx, rect, { 0.12f, 0.13f, 0.16f, 1.0f }, 3.0f);
 
 
-
 			const char* label = "FILE";
 
 			Wui::WuiColor col { 0.6f, 0.6f, 0.6f, 1.0f };
-
 
 
 			switch (category)
@@ -680,9 +636,6 @@ namespace World::Editor
 			}
 
 
-
-			// 中心色块卡片
-
 			const float bw = 50.0f;
 
 			const float bh = 22.0f;
@@ -696,15 +649,12 @@ namespace World::Editor
 	}
 
 
-
 	void AssetThumbnailRenderer::DrawThumbnail(Wui::WuiContext& ctx, const Wui::WuiRect& rect,
 		const std::string& logicalPath, AssetCategory category, const Wui::WuiTheme& theme)
 	{
 		if (category == AssetCategory::Unknown)
 			category = AssetThumbnailCache::DetectCategory(logicalPath);
 
-		// 0. 优先检测是否存在显式预览图/伴随预览图/GPU已就绪预览纹理
-		// (对于有预览图的, 缩略图应该是真实预览图)
 		uint64_t previewTexId = AssetThumbnailCache::Get().GetOrCreateTextureId(logicalPath);
 		if (previewTexId != 0)
 		{
@@ -730,7 +680,6 @@ namespace World::Editor
 			return;
 		}
 
-		// 1. 纹理类资产 (Texture / Atlas) -> 优先使用 GPU 纹理直接呈现真实画面
 
 		if (category == AssetCategory::Texture)
 
@@ -738,9 +687,6 @@ namespace World::Editor
 
 			std::string targetTexture = logicalPath;
 
-
-
-			// 如果是图集 .watlas，尝试解析其底层的贴图路径
 
 			if (logicalPath.size() > 7 && logicalPath.rfind(".watlas") == logicalPath.size() - 7)
 
@@ -787,26 +733,18 @@ namespace World::Editor
 			}
 
 
-
 			uint64_t texId = AssetThumbnailCache::Get().GetOrCreateTextureId(targetTexture);
 
 			if (texId != 0)
 
 			{
 
-				// 背景棋盘保护底
 
 				Wui::PanelBackground(ctx, rect, { 0.12f, 0.14f, 0.18f, 1.0f }, 3.0f);
 
 
-
-				// 绘制真实图像
-
 				Wui::Image(ctx, rect, texId, { 0.0f, 0.0f, 1.0f, 1.0f }, theme);
 
-
-
-				// 1px 细微边界保护
 
 				Wui::HighlightOutline(ctx, rect, { 1.0f, 1.0f, 1.0f, 0.15f }, 3.0f, 1.0f);
 
@@ -816,9 +754,6 @@ namespace World::Editor
 
 		}
 
-
-
-		// 2. 材质类资产 -> 3D 材质球预览
 
 		if (category == AssetCategory::Material)
 
@@ -831,9 +766,6 @@ namespace World::Editor
 		}
 
 
-
-		// 3. 音频类资产 -> 动态波形图预览
-
 		if (category == AssetCategory::Audio)
 
 		{
@@ -844,9 +776,6 @@ namespace World::Editor
 
 		}
 
-
-
-		// 4. 曲线类资产 -> 动态贝塞尔曲线图预览
 
 		if (category == AssetCategory::Curve)
 
@@ -859,9 +788,6 @@ namespace World::Editor
 		}
 
 
-
-		// 5. 预制体类资产 -> 蓝图实体线框预览
-
 		if (category == AssetCategory::Prefab)
 
 		{
@@ -873,9 +799,6 @@ namespace World::Editor
 		}
 
 
-
-		// 6. 3D 模型类资产 -> 3D 网格几何线框预览
-
 		if (category == AssetCategory::Mesh)
 
 		{
@@ -886,9 +809,6 @@ namespace World::Editor
 
 		}
 
-
-
-		// 7. 其余资产 -> 结构化卡片与徽标
 
 		DrawGenericThumbnail(ctx, rect, logicalPath, category, theme);
 

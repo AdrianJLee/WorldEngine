@@ -21,7 +21,6 @@ namespace World::UI
 			destination[count] = '\0';
 		}
 
-		// 去掉首尾 ASCII 空白(`.wui` 里可能写成 " ui.close ")。
 		std::string TrimAscii(const std::string& text)
 		{
 			const std::size_t first = text.find_first_not_of(" \t\r\n");
@@ -43,9 +42,6 @@ namespace World::UI
 		UiCommandDispatchResult result;
 		for (const UiInputCommand& command : queue.Commands())
 		{
-			// ① 每条命令都进总线(UI → 逻辑的出口必须无损;含内置导航命令 —— 项目也能观察到它)。
-			// M38:`Value` 原样带过去(滑条 Change/Commit 的数值、文本域 Commit 的文本);
-			// 订阅者拿不到值曾是 M13 的遗漏。
 			UiCommandEvent event;
 			CopyTruncated(event.NodeId, command.NodeId);
 			CopyTruncated(event.Event, command.Event);
@@ -54,7 +50,6 @@ namespace World::UI
 			events.EmitDeferred(event);
 			++result.Dispatched;
 
-			// ② 内置导航:只做"关模态 / 出栈",不发明玩法语义。宿主没给 navigator ⇒ 只发事件。
 			if (navigator == nullptr)
 				continue;
 			const std::string commandText = TrimAscii(command.Command);

@@ -1,20 +1,5 @@
-// World.UiPropertyCoverage — GameUI(M30)控件属性覆盖度门禁 + 本地化查询(headless)。
 //
-// 契约:
-//   ① 每个内置 `.wui` 类型的**绘制函数真正读取的属性名**都必须在该类型的组件登记项里有声明
-//      (登记表是设计器属性面板的唯一事实源;漏声明 = 面板看不到、也编不了)。期望表由
-//      Engine/src/World/UI/UiPainter.cpp 的 Token*/ScaledProp 调用实测得到,硬编码在这里当
-//      契约 —— 绘制加了属性,必须同步改登记表与这张表两处。
-//   ② 声明属性的 Kind 与文本编码一致:Color 的默认值能被 ParseComponentColor 解析、
-//      Size2 能被 ParseComponentSize 解析、Bool/数值的默认文本可解析。
-//   ③ 按状态分槽的属性(名字形如 bg./border./text.)必须标 StateScoped=true;
-//      StateScoped=true 的属性名必须带 '.'(契约:形如 bg.hover)。
-//   ④ List 与 Grid 共用组件 id `listview`(由 tests/World/UiScrollTests.cpp 的 ComponentId
-//      断言钉住),网格专属属性(cellColor/cellH/cellW/columns/gap)一并声明在同一张表里。
-//   ⑤ 本地化查询:HasLocalizationKey 在英文族(内联默认)与 zh-CN 目录里都返回 true、
-//      对未登记的键返回 false;LocalizationLanguages 排序稳定、去重并排除非语言目录。
 //
-// 说明:本文件不构建、不渲染;只读组件登记表与本地化状态。
 
 #include "World/UI/UiNodeRegistry.h"
 #include "World/WUI/WuiComponentRegistry.h"
@@ -53,7 +38,6 @@ namespace
 
 	using Kind = WuiComponentProperty::Kind;
 
-	// 绘制函数真正读取的属性 —— 契约表(见文件头 ①)。
 	struct ExpectedProp
 	{
 		const char* Name;
@@ -114,7 +98,6 @@ namespace
 					{ "disabled", Kind::Bool }, { "fontSize", Kind::Float }, { "label", Kind::Text },
 					{ "padding", Kind::Float }, { "placeholder", Kind::Text }, { "radius", Kind::Float },
 					{ "value", Kind::Text } } },
-			// List / Grid 共用 id `listview`(见文件头 ④):网格专属属性也在这张表里。
 			{ "List", "listview",
 				{ { "bg", Kind::Color }, { "disabled", Kind::Bool }, { "fontSize", Kind::Float },
 					{ "label", Kind::Text }, { "padding", Kind::Float }, { "radius", Kind::Float },
@@ -156,7 +139,6 @@ namespace
 		return *end == '\0';
 	}
 
-	// ① + ④:绘制读的属性必须在登记表里;Kind 也必须对得上。
 	void TestPainterPropertiesAreDeclared()
 	{
 		for (const ExpectedType& expected : ExpectedTable())
@@ -187,7 +169,6 @@ namespace
 		}
 	}
 
-	// ②:声明属性的默认文本编码必须与 Kind 一致。
 	void TestDeclaredKindsMatchEncoding()
 	{
 		for (const WuiComponentDesc& desc : WuiComponentRegistry::All())
@@ -223,7 +204,6 @@ namespace
 		}
 	}
 
-	// ③:StateScoped 契约。
 	void TestStateScopedContract()
 	{
 		const auto isStateChannel = [](const std::string& name)
@@ -254,7 +234,6 @@ namespace
 		stream << text;
 	}
 
-	// ⑤:本地化查询 API。
 	void TestLocalizationQueries()
 	{
 		const std::filesystem::path root =
@@ -267,7 +246,6 @@ namespace
 		World::Wui::ClearLocalizationLayers();
 		World::Wui::RegisterLocalizationLayer("probe", root / "layer", 0);
 
-		// zh-CN:目录里有的键 = 有译文;乱写的键 = 没有(与 Tr 的 fallback 口径一致)。
 		World::Wui::SetLanguage("zh-CN");
 		World::Wui::ReloadLocalization();
 		CHECK(World::Wui::Tr("ui.panel.title", "fallback") == "panel-title");
@@ -276,27 +254,21 @@ namespace
 		CHECK(!World::Wui::HasLocalizationKey("ui.no.such.key"));
 		CHECK(World::Wui::Tr("ui.no.such.key", "fallback") == "fallback");
 
-		// 英文族 = 源码内联默认:该键的当前语言文本就是内联英文源文,恒有值。
 		World::Wui::SetLanguage("en");
 		World::Wui::ReloadLocalization();
-		// M33:英文族现在也读目录 ⇒ 探针里没有 en 目录时**诚实报 false**
-		// (旧契约"英文族恒 true"会让 `.wui` 的 `@key` 在 en 下静默显示裸键名)。
 		CHECK(!World::Wui::HasLocalizationKey("ui.panel.title"));
 		CHECK(!World::Wui::HasLocalizationKey("ui.no.such.key"));
 		CHECK(World::Wui::Tr("ui.no.such.key", "inline") == "inline");
-		// 补一个 en 目录:同一批键在 en 下必须被找到(这就是修好的那条路径)。
 		WriteTextFile(root / "layer" / "en" / "ui.json", "{ \"ui.panel.title\": \"Panel\" }");
 		World::Wui::ReloadLocalization();
 		CHECK(World::Wui::HasLocalizationKey("ui.panel.title"));
 		CHECK(World::Wui::Tr("ui.panel.title", "fallback") == "Panel");
-		CHECK(!World::Wui::HasLocalizationKey("ui.generic"));   // en 目录里没有它就仍然是缺键
+		CHECK(!World::Wui::HasLocalizationKey("ui.generic"));
 
-		// 语言码:各层目录下的语言子目录(排序稳定、去重;排除 glossary 这类非语言目录)。
 		WriteTextFile(root / "layer" / "zh" / "ui.json", "{ \"ui.generic\": \"generic\" }");
 		WriteTextFile(root / "layer" / "glossary" / "terms.json", "{ \"ui.generic\": \"x\" }");
 		World::Wui::ReloadLocalization();
 		const std::vector<std::string> languages = World::Wui::LocalizationLanguages();
-		// 上面为了验"英文族也读目录"补了 en 目录 ⇒ 语言清单是三者(排序稳定:en < zh < zh-CN)。
 		CHECK(languages == std::vector<std::string>({ "en", "zh", "zh-CN" }));
 
 		World::Wui::ClearLocalizationLayers();

@@ -23,10 +23,7 @@ namespace World
 {
 	namespace
 	{
-		// 源扩展名(与 GltfImporter::Matches / 面板 ResolveSource 的候选顺序一致)。
 		const char* const kSourceCandidates[] = { ".gltf", ".glb" };
-		// "该 `.wmodel` 没有可监听的源"这一负结果的最长缓存时间(秒):超过就重读 meta/兜底探测,
-		// 这样"源文件被重新放回来"不必等 `.wmodel` 自己变化也能恢复监听。
 		constexpr double kNegativeSourceRetrySeconds = 30.0;
 
 		double WallClockSeconds()
@@ -48,14 +45,12 @@ namespace World
 			return LowerExtension(path) == ".wmodel";
 		}
 
-		// 逻辑路径归一化:反斜杠 → 正斜杠;拒绝空/绝对/".."(内容根逃逸)。
 		std::string NormalizeLogical(const std::string& logical)
 		{
 			std::string text = logical;
 			std::replace(text.begin(), text.end(), '\\', '/');
 			if (text.empty())
 				return std::string();
-			// 绝对路径 / 根相对路径 / 盘符:一律拒绝(内容根内只认相对逻辑路径)。
 			if (text.front() == '/')
 				return std::string();
 			if (text.size() >= 2 && text[1] == ':')
@@ -66,8 +61,6 @@ namespace World
 			for (const std::filesystem::path& part : path)
 				if (part == "..")
 					return std::string();
-			// lexically_normal:把 "models/./x.gltf" 这类写法归一到同一条键
-			// (按路径键存活的状态机不会被两种写法拆成两份)。
 			return path.lexically_normal().generic_string();
 		}
 
@@ -97,8 +90,6 @@ namespace World
 			return true;
 		}
 
-		// 同目录原子替换:临时文件与目标同卷,MoveFileEx(REPLACE_EXISTING) 是原子的
-		// (与脚本编辑器/材质保存同一口径)。
 		bool ReplaceFileAtomically(const std::filesystem::path& temporary,
 			const std::filesystem::path& target, std::string& error)
 		{
@@ -121,9 +112,6 @@ namespace World
 #endif
 		}
 
-		// 该 `.wmodel` 的导入源逻辑路径(与面板 ResolveSource 同一来源):
-		//   ① meta.SourcePath(导入产物自报家门);② 旧产物按"同目录同名 .gltf/.glb"兜底。
-		// 只有在源文件当前真实存在时才返回(源不存在 = 不监听)。
 		std::string ResolveWatchedSource(const std::filesystem::path& contentRoot,
 			const std::string& assetLogical)
 		{
@@ -169,7 +157,6 @@ namespace World
 			const std::filesystem::path contentRoot = Paths::AssetRoot();
 			if (contentRoot.empty())
 				return;
-			// 内容根变了(换项目/挂载点重建):清掉全部基线与未决,马上重扫。
 			if (contentRoot != m_ContentRoot)
 			{
 				m_ContentRoot = contentRoot;
@@ -185,7 +172,6 @@ namespace World
 			{
 				m_RescanTimer = kRescanSeconds;
 				Rescan();
-				// 集合变化时才打一行(避免每 2s 刷屏)。
 				if (m_Models.size() != m_ReportedModelCount || m_Sources.size() != m_ReportedSourceCount)
 				{
 					m_ReportedModelCount = m_Models.size();
@@ -201,13 +187,12 @@ namespace World
 				std::unordered_map<std::string, Fingerprint>::iterator found =
 					m_Fingerprints.find(source.generic_string());
 				if (found == m_Fingerprints.end())
-					continue;   // 不变量上到不了(重扫时会建);防御性跳过
+					continue;
 				UpdateFingerprint(source, found->second, deltaSeconds, stableChanges);
 			}
 			for (const std::filesystem::path& source : stableChanges)
 				EnqueueForSource(source);
 
-			// 被面板门跳过、等面板关闭后重试的资产(节流,避免每帧访问壳状态)。
 			m_DeferredTimer -= deltaSeconds;
 			if (!m_Deferred.empty() && m_DeferredTimer <= 0.0)
 			{
@@ -263,10 +248,8 @@ namespace World
 				if (!FileStamp(absolute, size, mtime))
 					continue;
 
-				// stat 没变就不再读 meta(ReadMeta 会把整份 .wmodel 读进内存)。
 				ModelStamp stamp;
 				const auto cached = m_ModelStamps.find(assetLogical);
-				// "没有源"的负结果只缓存 kNegativeSourceRetrySeconds;到期就重探一次。
 				const bool negativeCached = cached != m_ModelStamps.end() && cached->second.Valid
 					&& cached->second.SourceLogical.empty()
 					&& WallClockSeconds() < cached->second.RetryProbeAt;
@@ -287,7 +270,7 @@ namespace World
 				}
 				stamps.emplace(assetLogical, stamp);
 				if (stamp.SourceLogical.empty())
-					continue;   // 从未导入 / 没有源 / 源不存在:忽略该源(T9 冲突门①)
+					continue;
 
 				const std::filesystem::path sourceAbsolute = m_ContentRoot / stamp.SourceLogical;
 				models.push_back(WatchModel { assetLogical, stamp.SourceLogical, sourceAbsolute });
@@ -298,7 +281,6 @@ namespace World
 			m_Models.swap(models);
 			m_Sources.swap(sources);
 			m_ModelStamps.swap(stamps);
-			// 不再被监听的源:清指纹(下次重新登记 = 建立新基线,不报告变化)。
 			for (auto entry = m_Fingerprints.begin(); entry != m_Fingerprints.end(); )
 			{
 				const bool stillWatched = std::any_of(m_Sources.begin(), m_Sources.end(),
@@ -312,7 +294,6 @@ namespace World
 				if (m_Fingerprints.find(key) == m_Fingerprints.end())
 					m_Fingerprints.emplace(key, Fingerprint {});
 			}
-			// 资产消失/换了源:未决重试跟着清掉。
 			for (auto entry = m_Deferred.begin(); entry != m_Deferred.end(); )
 			{
 				const bool stillWatched = std::any_of(m_Models.begin(), m_Models.end(),
@@ -327,7 +308,7 @@ namespace World
 			std::error_code statError;
 			if (!std::filesystem::is_regular_file(sourceAbsolute, statError))
 			{
-				state = Fingerprint {};   // 文件消失:没有可导入的源;重新出现时按新基线处理
+				state = Fingerprint {};
 				return;
 			}
 			const std::uintmax_t size = std::filesystem::file_size(sourceAbsolute, statError);
@@ -338,8 +319,6 @@ namespace World
 			if (statError)
 				return;
 
-			// ① 建立基线(首次登记,或刚被重新发现):记 stat + 内容哈希,**不**报告变化
-			//    —— 与 AssetFileWatch::Watch 的"首次登记不产生变化"同一语义。
 			if (!state.StampValid)
 			{
 				state.StampValid = true;
@@ -355,21 +334,17 @@ namespace World
 				}
 				return;
 			}
-			// ② stat 没变、也没有未决变化 → 内容没变(便宜路径,不读盘)。
 			if (!state.Pending && size == state.Size && mtime == state.Mtime)
 				return;
-			// ③ 未决窗口内 stat 也没变 → 只推进稳定计时(不重复读盘)。
 			if (state.Pending && size == state.PendingSize && mtime == state.PendingMtime)
 			{
 				state.PendingSeconds += deltaSeconds;
 			}
 			else
 			{
-				// stat 变了:算内容哈希(**内容哈希优先**:同内容重写只动 mtime 不算变化)。
 				std::vector<uint8_t> bytes;
 				if (!ReadFileBytes(sourceAbsolute, bytes))
 				{
-					// 读不到(写者还没写完/权限):撤销未决,保持上次基线,下一帧再试。
 					state.Pending = false;
 					state.PendingSeconds = 0.0;
 					return;
@@ -384,7 +359,7 @@ namespace World
 					return;
 				}
 				if (!state.Pending || state.PendingHash != hash)
-					state.PendingSeconds = 0.0;   // 内容又变了 → 稳定窗口重启
+					state.PendingSeconds = 0.0;
 				state.Pending = true;
 				state.PendingHash = hash;
 				state.PendingSize = size;
@@ -395,7 +370,6 @@ namespace World
 				return;
 			if (state.PendingSeconds < kStableSeconds)
 				return;
-			// ④ 稳定满窗口:接受为新基线并上报(重导入一次)。
 			state.Hash = state.PendingHash;
 			state.HashKnown = true;
 			state.Size = state.PendingSize;
@@ -409,7 +383,6 @@ namespace World
 
 		void ModelImportWatch::EnqueueForSource(const std::filesystem::path& sourceAbsolute)
 		{
-			// 一个源可以产出多个 `.wmodel`(导入到不同目的地):逐个重导入。
 			std::vector<std::string> targets;
 			for (const WatchModel& model : m_Models)
 			{
@@ -439,8 +412,6 @@ namespace World
 
 		bool ModelImportWatch::EnqueueReimport(const WatchModel& model, bool announceDeferral)
 		{
-			// 冲突门:面板正打开该资产 → 跳过(脏状态在面板私有状态里拿不到 ⇒ 打开即跳过),
-			// 只登记未决、不丢:面板关闭后由 RetryDeferred 重试。
 			if (m_SkipProbe && m_SkipProbe(model.AssetLogical))
 			{
 				if (std::find(m_Deferred.begin(), m_Deferred.end(), model.AssetLogical) == m_Deferred.end())
@@ -472,15 +443,12 @@ namespace World
 			request.BaselineSize = baselineSize;
 			request.BaselineMtime = baselineMtime;
 			request.BaselineValid = true;
-			// 设置的事实源 = 资产自身的 meta(与面板 Reimport 同一条解析入口);读不出来
-			// 退回项目默认,原因记进警告(不失败)。
 			request.Settings = Asset::ModelImportSettings::ResolveForImport(assetAbsolute.string(),
 				&request.SettingsWarning, nullptr);
 			if (!request.SettingsWarning.empty())
 				WLD_CORE_WARN("[asset-hot-reload] model import settings for '{0}': {1}",
 					model.AssetLogical, request.SettingsWarning);
 
-			// 同一资产单飞:后来者覆盖未取走的请求。
 			bool superseded = false;
 			bool startedWorker = false;
 			{
@@ -522,8 +490,6 @@ namespace World
 			deferred.swap(m_Deferred);
 			for (const std::string& assetLogical : deferred)
 			{
-				// 面板还没关 → EnqueueReimport 会重新登记;门已开 → 正常入队;
-				// 资产/源没了 → 直接丢弃(重扫也会清掉未决)。重试不再重复打"deferred"日志。
 				(void)EnqueueReimport(assetLogical, false);
 			}
 		}
@@ -554,7 +520,6 @@ namespace World
 				}
 			}
 
-			// 提交(原子替换 + 清缓存 + 日志)只在主线程帧边界做,与面板 Reimport 同一收尾。
 			for (ReimportOutcome& outcome : ready)
 			{
 				if (!outcome.Success || outcome.Staged.empty())
@@ -564,7 +529,6 @@ namespace World
 					DropStagedFiles(outcome.Staged);
 					continue;
 				}
-				// 内容根换过(换项目/关项目):这份产物已过期,丢弃。
 				if (outcome.ContentRoot != Paths::AssetRoot())
 				{
 					WLD_CORE_INFO("[asset-hot-reload] model watch: dropped reimport for '{0}' "
@@ -572,7 +536,6 @@ namespace World
 					DropStagedFiles(outcome.Staged);
 					continue;
 				}
-				// 提交前再走一次冲突门:导入期间面板被打开 → 顺延到面板关闭之后。
 				if (m_SkipProbe && m_SkipProbe(outcome.AssetLogical))
 				{
 					if (std::find(m_Deferred.begin(), m_Deferred.end(), outcome.AssetLogical) == m_Deferred.end())
@@ -583,8 +546,6 @@ namespace World
 					DropStagedFiles(outcome.Staged);
 					continue;
 				}
-				// 基线核对:入队之后别人(面板 Reimport 等)已经改过这份资产 → 本产物过期,
-				// 丢弃而不是覆盖(冲突门"只跳过、不覆盖")。
 				std::uintmax_t currentSize = 0;
 				std::filesystem::file_time_type currentMtime {};
 				const bool stillMatches = outcome.BaselineValid
@@ -606,8 +567,6 @@ namespace World
 						outcome.Staged[index].Target, commitError))
 						continue;
 					committed = false;
-					// 未替换的临时文件(含失败项)清掉;已替换的前几个保留(模型最后落盘,
-					// 因此 `.wmodel` 仍保持旧内容 —— 与其他落盘路径同一残余风险口径)。
 					std::vector<StagedFile> remaining(outcome.Staged.begin()
 						+ static_cast<std::ptrdiff_t>(index), outcome.Staged.end());
 					DropStagedFiles(remaining);
@@ -619,7 +578,6 @@ namespace World
 						outcome.SourceLogical, commitError);
 					continue;
 				}
-				// 与面板 Reimport 同一条收尾:清进程级网格/动画缓存,下一步读盘拿到新几何。
 				Mesh::ClearWModelCache();
 				AnimationSystem::ClearCache();
 				m_Deferred.erase(std::remove(m_Deferred.begin(), m_Deferred.end(), outcome.AssetLogical),
@@ -638,7 +596,6 @@ namespace World
 				m_Shutdown = true;
 			}
 			m_Cv.notify_all();
-			// 等在飞的导入结束(工作线程只跑纯 CPU 导入 + 写临时文件,不碰 GPU/引擎缓存)。
 			if (m_Worker.joinable())
 				m_Worker.join();
 			std::lock_guard<std::mutex> lock(m_Mutex);
@@ -666,7 +623,6 @@ namespace World
 						return;
 					if (m_PendingOrder.empty())
 					{
-						// 不变量上到不了(每次入队都压 Order);真出现就丢掉孤儿请求,避免空转。
 						m_Pending.clear();
 						continue;
 					}
@@ -674,7 +630,7 @@ namespace World
 					m_PendingOrder.pop_front();
 					const auto found = m_Pending.find(frontKey);
 					if (found == m_Pending.end())
-						continue;   // 防御性跳过,避免空转
+						continue;
 					request = std::move(found->second);
 					m_Pending.erase(found);
 				}
@@ -690,8 +646,6 @@ namespace World
 				const double started = WallClockSeconds();
 				try
 				{
-					// 与 cook / 编辑器导入同一条内核(CPU-only):设置/身份照 ImportFileImpl 填,
-					// 目的地 = 该 `.wmodel` 现所在目录(刷新资产本身,不新开一份)。
 					Asset::GltfImportMetadata metadata;
 					metadata.ImporterVersion = 1;
 					metadata.SettingsHash = Asset::ModelImportSettings::Hash(request.Settings);
@@ -787,7 +741,6 @@ namespace World
 							std::filesystem::remove(file.Temporary, error);
 						return;
 					}
-					// 后来者胜:导入期间同资产又被入队 → 这份产物已经过期,直接丢。
 					if (m_Pending.find(request.AssetLogical) != m_Pending.end())
 						dropped = true;
 					else
@@ -801,13 +754,12 @@ namespace World
 						}
 						else
 						{
-							// 覆盖尚未被 Pump 消费的旧产物:先清掉它已写好的临时文件(防泄漏)。
 							for (const StagedFile& file : ready->second.Staged)
 							{
 								std::error_code cleanupError;
 								std::filesystem::remove(file.Temporary, cleanupError);
 							}
-							ready->second = std::move(outcome);   // 覆盖尚未被 Pump 消费的旧产物
+							ready->second = std::move(outcome);
 						}
 					}
 				}

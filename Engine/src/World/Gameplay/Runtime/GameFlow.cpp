@@ -9,7 +9,6 @@ namespace World::Gameplay
 {
 	namespace
 	{
-		// GameFlow.h 里 m_States 的长度必须与枚举项数一致。
 		constexpr std::size_t kStateCount = 7;
 		static_assert(static_cast<std::size_t>(FlowState::Shutdown) + 1 == kStateCount,
 			"FlowState 新增状态时必须同步 GameFlow::m_States 数组长度");
@@ -38,7 +37,6 @@ namespace World::Gameplay
 			return;
 
 		StateEntry& entry = m_States[Index(state)];
-		// 同一状态重复注册是覆盖,不叠加:编辑器重新绑定回调时不会触发双重回调。
 		entry.OnEnter = std::move(onEnter);
 		entry.OnExit = std::move(onExit);
 	}
@@ -58,7 +56,6 @@ namespace World::Gameplay
 		m_HasPending = false;
 		m_History.clear();
 
-		// 初始状态只触发 onEnter(没有"上一个状态"的退出语义),也不产生迁移历史。
 		if (m_States[Index(initial)].OnEnter)
 			m_States[Index(initial)].OnEnter(initial);
 		WLD_CORE_INFO("GameFlow started in state {0}", FlowStateName(initial));
@@ -66,7 +63,6 @@ namespace World::Gameplay
 
 	void GameFlow::Request(FlowState next)
 	{
-		// 排队而非立即切换:保证切换只发生在 GameApp::Tick 的安全点。
 		m_Pending = next;
 		m_HasPending = true;
 	}

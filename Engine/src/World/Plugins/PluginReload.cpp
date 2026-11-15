@@ -17,7 +17,6 @@ namespace World::Plugins
 {
 	namespace
 	{
-		// 回滚副本命名:与 Modules/GameModuleReload 同一思路(同目录、按插件 ABI 只留最近一份)。
 		std::filesystem::path RollbackPathFor(const std::filesystem::path& libraryPath)
 		{
 			const std::string name = libraryPath.stem().string() + ".rollback-"
@@ -32,7 +31,6 @@ namespace World::Plugins
 			return buffer;
 		}
 
-		// 诊断上限:逐条诊断会按"实体×字段"放大,超限后只留计数(见 result.InstancesSkipped)。
 		constexpr std::size_t kMaxReloadDiagnostics = 16;
 
 		void PushDiagnostic(PluginReloadResult& result, const std::string& text)
@@ -41,7 +39,6 @@ namespace World::Plugins
 				result.Diagnostics.push_back(text);
 		}
 
-		// 目标场景里某个组件 id 的实例数(不触发结构写;场景可能处于 Play)。
 		std::size_t CountInstancesInScene(const Scene& scene, uint32_t componentId)
 		{
 			const entt::registry& registry = scene.GetRegistry();
@@ -49,7 +46,6 @@ namespace World::Plugins
 			return storage ? storage->size() : 0;
 		}
 
-		// 快照的字段匹配:优先字段 id(名字的 FNV-1a),回退字段名;都没有 = nullptr。
 		const World::Schema::FieldSchema* FindRestoreField(const World::Schema::TypeSchema& schema,
 			uint64_t fieldId, const std::string& name)
 		{
@@ -65,7 +61,6 @@ namespace World::Plugins
 		}
 	}
 
-	// ---- T6:泄漏审计面 ---------------------------------------------------------------
 
 	PluginLedgerCounts PluginManager::LedgerCounts(const std::string& id) const
 	{
@@ -122,13 +117,11 @@ namespace World::Plugins
 			? record->LoadedLibraryPath.string() : std::string();
 	}
 
-	// ---- PLUG-CLEAN-1:面板"重新加载"请求(帧边界执行;契约见 PluginManager.h) --------
 
 	void PluginManager::RequestReload(const std::string& id)
 	{
 		if (id.empty())
 			return;
-		// 去重:同一帧/连续点击只登记一次(执行顺序 = 登记顺序,确定性)。
 		if (std::find(m_ReloadRequests.begin(), m_ReloadRequests.end(), id) == m_ReloadRequests.end())
 			m_ReloadRequests.push_back(id);
 	}
@@ -145,7 +138,6 @@ namespace World::Plugins
 		m_PendingReloads.erase(id);
 	}
 
-	// ---- T6:第二段的清单重读 / 指定路径加载 ------------------------------------------
 
 	bool PluginManager::RefreshManifest(Record& record, std::string* error)
 	{
@@ -159,7 +151,6 @@ namespace World::Plugins
 			return false;
 		}
 
-		// 事务化:解析成功且 id 不变才替换条目清单(失败时条目保持原样,回滚副本仍可用)。
 		PluginManifest parsed;
 		std::string parseError;
 		if (!PluginManifest::Load(manifestPath, current.Scope, &parsed, &parseError))
@@ -177,7 +168,6 @@ namespace World::Plugins
 			return false;
 		}
 
-		// 产物定位与 Discover 同一规则:包自带 bin/ 优先,其次调用方给的开发构建根。
 		if (!std::filesystem::is_regular_file(parsed.LibraryPath, ec))
 		{
 			for (const std::filesystem::path& devRoot : m_DevBinaryRoots)
@@ -193,7 +183,6 @@ namespace World::Plugins
 		}
 
 		record.Entry.Manifest = std::move(parsed);
-		// 被拒绝的条目(坏 DLL / 坏清单)重新拿到清单后允许再试一次(Reload 是显式重试入口)。
 		if (record.Entry.State == PluginState::Rejected)
 		{
 			record.Entry.State = PluginState::Discovered;
@@ -211,8 +200,6 @@ namespace World::Plugins
 			if (error) *error = "plugin not found: " + id;
 			return Status::NotFound;
 		}
-		// 临时把目标路径换成调用方给的产物(回滚副本),加载完成后恢复"重编目标" ——
-		// Manifest.LibraryPath 语义保持 = 下一次 reload 尝试的那份文件。
 		const std::filesystem::path target = record->Entry.Manifest.LibraryPath;
 		record->Entry.Manifest.LibraryPath = libraryPath;
 		const Status status = Load(id, context, error);
@@ -220,14 +207,12 @@ namespace World::Plugins
 		return status;
 	}
 
-	// ---- T6:第一段(快照 + 移除 + 卸载) ------------------------------------------------
 
 	PluginManager::Status PluginManager::SnapshotAndDrainInstances(Record& record,
 		WorldContext& context, Scene* scene, PendingReload& pending, PluginReloadResult& result)
 	{
 		const std::string id = record.Entry.Manifest.Id;
 
-		// 目标场景之外的活实例:不偷偷改写别的场景(与 Unload 的 T2c 门同口径)。
 		if (scene)
 		{
 			std::size_t outside = 0;
@@ -262,7 +247,6 @@ namespace World::Plugins
 				continue;
 
 			const uint32_t componentId = item.Schema.Storage->ComponentId;
-			// 只读快照(走 const 注册表;Play 下也不触发结构写断言)。
 			const entt::registry& registry = static_cast<const Scene&>(*scene).GetRegistry();
 			const auto* storage = registry.storage(componentId);
 			if (!storage || storage->size() == 0)
@@ -297,7 +281,6 @@ namespace World::Plugins
 				pending.Instances.push_back(std::move(shot));
 			}
 
-			// 结构写(走 Scene::GetRegistry 的 owner 线程 + 结构写门禁;Play = 抛异常 ⇒ 干净拒绝)。
 			entt::registry& writable = scene->GetRegistry();
 			for (const entt::entity handle : handles)
 				RemovePluginComponentInstance(writable, componentId, handle);
@@ -332,7 +315,6 @@ namespace World::Plugins
 			out.Message = "not at a script reload safe point (inside a callback, structural commit or stop); try again at the frame boundary";
 			return Status::NotSafePoint;
 		}
-		// 依赖门:在动场景之前先查,避免"先移除实例再发现不能卸载"。
 		{
 			std::string dependents;
 			for (const Record& other : m_Records)
@@ -364,7 +346,6 @@ namespace World::Plugins
 		}
 		out.LibraryPath = targetPath.string();
 
-		// 1) 卸载前的回滚副本(当前加载的那份;失败只记诊断,不阻断重载)。
 		const std::filesystem::path rollbackPath = RollbackPathFor(loadedPath);
 		if (rollbackPath != loadedPath)
 		{
@@ -378,11 +359,9 @@ namespace World::Plugins
 		}
 		else
 		{
-			// 当前加载的就是上一次的回滚副本(损坏构建后回滚过):原样保留。
 			out.RollbackPath = rollbackPath.string();
 		}
 
-		// 2) 快照 + 从目标场景移除(见函数头;其它场景的实例门在上一步已经查过)。
 		PendingReload pending;
 		pending.TargetPath = targetPath;
 		pending.RollbackPath = rollbackPath;
@@ -390,7 +369,6 @@ namespace World::Plugins
 		if (snapshot != Status::Ok)
 			return snapshot;
 
-		// 3) 卸载(释放 DLL 文件锁)。失败 = 把刚移除的实例写回(旧 schema 仍在)。
 		std::string error;
 		const Status status = UnloadRecord(*record, context, &error, true);
 		if (status != Status::Ok)
@@ -421,7 +399,6 @@ namespace World::Plugins
 		return Status::Ok;
 	}
 
-	// ---- T6:第二段(载入新 DLL + 写回快照 / 回滚) --------------------------------------
 
 	void PluginManager::RestoreInstances(const Record& record, WorldContext& context, Scene* scene,
 		const PendingReload& pending, PluginReloadResult& result)
@@ -480,8 +457,6 @@ namespace World::Plugins
 						+ " no longer exists; value not restored");
 					continue;
 				}
-				// 插件组件只支持定长 POD:Value 的 variant 下标与 Kind 一一对应(WePluginApi 保证),
-				// 类型变了 = 不写(避免把 float 塞进 int 之类的静默错值)。
 				if (fieldShot.Value.index() != static_cast<std::size_t>(field->K))
 				{
 					++result.InstancesSkipped;
@@ -523,7 +498,6 @@ namespace World::Plugins
 		const auto pendingIt = m_PendingReloads.find(id);
 		const bool hasPending = pendingIt != m_PendingReloads.end();
 
-		// 1) 重读清单(拾取版本/声明变化);失败 = 走回滚分支(旧清单与旧 DLL 仍在)。
 		std::string manifestError;
 		const bool manifestOk = RefreshManifest(*record, &manifestError);
 		if (!manifestOk)
@@ -537,7 +511,6 @@ namespace World::Plugins
 			record->Entry.Manifest.LibraryPath = targetPath;
 		out.LibraryPath = record->Entry.Manifest.LibraryPath.string();
 
-		// 2) 载入新 DLL(清单坏了就当成加载失败,交给回滚分支)。
 		std::string error;
 		Status status = Status::Rejected;
 		if (manifestOk)
@@ -573,7 +546,6 @@ namespace World::Plugins
 			return status;
 		}
 
-		// 3) 回滚到卸载前拷贝的旧 DLL,并用旧 schema 写回快照。
 		const std::filesystem::path rollbackPath = pendingIt->second.RollbackPath;
 		std::error_code ec;
 		if (rollbackPath.empty() || !std::filesystem::is_regular_file(rollbackPath, ec))

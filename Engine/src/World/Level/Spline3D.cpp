@@ -281,7 +281,6 @@ namespace World
 
 			const glm::vec3 normal = glm::normalize(glm::cross(tangent, right));
 
-			// 左侧与右侧顶点
 			outVerts.push_back(pos - right * halfW);
 			outVerts.push_back(pos + right * halfW);
 

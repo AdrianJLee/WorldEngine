@@ -410,7 +410,6 @@ namespace World::Gameplay
 
 		const BlackboardValue& actual = *valPtr;
 
-		// 1. 数组类型特殊判定 (IsSet 非空 / IsNotSet 为空 / 元素个数与阈值对比)
 		size_t arrSize = 0;
 		if (TryGetArraySize(actual, arrSize))
 		{
@@ -429,7 +428,6 @@ namespace World::Gameplay
 			return (Op == ConditionOperator::Equal) ? (actual == TargetValue) : (actual != TargetValue);
 		}
 
-		// 2. 标量类型存在性判定 (IsSet / IsNotSet)
 		if (Op == ConditionOperator::IsSet)
 		{
 			if (std::holds_alternative<bool>(actual)) return std::get<bool>(actual);
@@ -451,7 +449,6 @@ namespace World::Gameplay
 			return false;
 		}
 
-		// 跨数值类型的通用宽松对比 (bool / int32 / uint32 / float / double)
 		float numActual = 0.0f;
 		float numTarget = 0.0f;
 		const bool isNumActual = TryGetNumeric(actual, numActual);
@@ -518,7 +515,6 @@ namespace World::Gameplay
 			Init(ctx);
 		}
 
-		// 响应式打断处理：若黑板观察者触发了打断请求，立刻中止当前运行路径并重置执行栈
 		if (ctx.Component.AbortRequested != 0)
 		{
 			ctx.Component.AbortRequested = 0;

@@ -16,7 +16,7 @@ namespace World::EQS
 		bool Success { false };
 		glm::vec3 BestPosition { 0.0f };
 		float BestScore { -1.0f };
-		std::vector<EQSCandidateItem> Items; // 包含单项得分明细与淘汰标记
+		std::vector<EQSCandidateItem> Items;
 	};
 
 	class WLD_API EQSQuery
@@ -28,7 +28,6 @@ namespace World::EQS
 
 		bool Execute(const EQSQueryContext& ctx, EQSQueryResult& outResult);
 
-		// Builder 链式装配器
 		class WLD_API Builder
 		{
 		public:

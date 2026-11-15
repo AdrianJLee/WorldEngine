@@ -11,7 +11,6 @@ namespace World::Wui
 {
 	namespace
 	{
-		// 与 WuiWidgets.cpp 的登记口径一致:窗口/面板取当前上下文,矩形是窗口客户区坐标。
 		void RegisterAccessNode(WuiId id, const std::string& kind, const WuiRect& rect,
 			const std::string& label, const std::string& value, bool enabled, bool interactive)
 		{
@@ -39,8 +38,6 @@ namespace World::Wui
 
 	void EndModalInputBlock(WuiContext& ctx)
 	{
-		// 此时模态要画的控件都已到绘制阶段,清空遮挡区即可让它们正常命中
-		// (与迁移前宿主在 DrawModals 之前 ClearHoverBlockers 的效果一致)。
 		ctx.ClearHoverBlockers();
 	}
 
@@ -56,15 +53,11 @@ namespace World::Wui
 			desc.Size.x, desc.Size.y };
 		if (frameRect)
 			*frameRect = frame;
-		// P4-U7:模态外框登记为覆盖层矩形(下一帧只挡非覆盖层控件;模态期间本该如此)。
 		ctx.RegisterOverlayRect(frame);
 
-		// 遮罩 + 面板:与 Wui::BeginModal 相同的配色/圆角/图层(overlay 通道)。
 		ctx.Commands().push_back({ WuiDrawKind::Rect, { 0, 0, viewport.x, viewport.y }, { 0, 0, 0, 0.5f }, 0.0f });
 		ctx.Commands().push_back({ WuiDrawKind::Rect, frame, theme.PanelBg, 5.0f });
 
-		// 标题栏:统一高度 + 垂直居中标题(BeginModal 时代是裸文字,这里补上标题条)。
-		// 标题条先画、外框描边后画,保证边框完整压在标题条之上。
 		const float titleHeight = std::max(20.0f, desc.TitleHeight);
 		const WuiRect titleBar { frame.X, frame.Y, frame.W, titleHeight };
 		constexpr float titleFont = 16.0f;
@@ -73,7 +66,6 @@ namespace World::Wui
 		ctx.Commands().push_back({ WuiDrawKind::Text,
 			{ frame.X + 14.0f, frame.Y + std::max(2.0f, (titleHeight - titleFont) * 0.5f), 0, 0 },
 			theme.Text, 0.0f, 1.0f, desc.Title, titleFont, true });
-		// 无障碍:标题节点 id = 模态自身的 WuiId(即 HashId("modal.<名字>")),kind=text 只读。
 		RegisterAccessNode(desc.Id, "text", titleBar, desc.Title, desc.Title, true, false);
 
 		if (escapePressed && ctx.IsKeyPressed(KeyCodes::Escape))
@@ -91,7 +83,6 @@ namespace World::Wui
 	{
 		constexpr float gap = 8.0f;
 		constexpr float minFlexWidth = 48.0f;
-		// 单按钮/两按钮在宽框里不拉满整框(与 ModalFooter 的按钮宽度上限一致)。
 		constexpr float maxFlexWidth = 240.0f;
 		if (buttons == nullptr || count == 0)
 			return -1;
@@ -122,7 +113,6 @@ namespace World::Wui
 		float rowWidth = totalGap;
 		for (const float width : widths)
 			rowWidth += width;
-		// 极窄框(按钮总宽超过可用宽度)时整体等比压缩,保证按钮都留在框内。
 		if (rowWidth > available)
 		{
 			const float scale = std::max(0.2f, (available - totalGap) / std::max(1.0f, rowWidth - totalGap));
@@ -133,8 +123,6 @@ namespace World::Wui
 				rowWidth += width;
 			}
 		}
-		// 全是弹性按钮时整行居中(等分到满宽时居中 == 贴左内边距);带固定宽度(ModalFooter)
-		// 时保持原来的左对齐口径,已有模态的按钮位置不变。
 		float x = fixedTotal > 0.0f ? frameRect.X + ModalFooterPadding
 			: frameRect.X + (frameRect.W - rowWidth) * 0.5f;
 		const float y = frameRect.Y + frameRect.H - ModalFooterPadding - ModalFooterHeight;
@@ -150,7 +138,6 @@ namespace World::Wui
 			}
 			else
 			{
-				// 禁用态:弱化绘制 + 登记 enabled=false / interactive=false(ui.invoke 不会点到它)。
 				RegisterAccessNode(buttons[i].Id, "button", rect, buttons[i].Label, std::string(), false, false);
 				ctx.Commands().push_back({ WuiDrawKind::Rect, rect, theme.ButtonBg, 3.0f });
 				ctx.Commands().push_back({ WuiDrawKind::RectOutline, rect, theme.Border, 3.0f, 1.0f });
@@ -160,7 +147,6 @@ namespace World::Wui
 			}
 			x += widths[i] + gap;
 		}
-		// 所有按钮每帧都绘制/登记:某个按钮被点时不能让其它按钮消失一帧。
 		return clicked;
 	}
 
@@ -169,7 +155,6 @@ namespace World::Wui
 		const WuiTheme& theme)
 	{
 		constexpr float fontSize = 15.0f;
-		// 原有宽度口径(按文字宽度定,有下限/上限)原样保留,交给通用按钮条的固定宽度字段。
 		const float confirmW = std::min(200.0f, std::max(110.0f, ctx.MeasureTextWidth(confirmLabel, fontSize) + 30.0f));
 		const float cancelW = std::min(160.0f, std::max(90.0f, ctx.MeasureTextWidth(cancelLabel, fontSize) + 30.0f));
 		const ModalButtonDesc buttons[2] = {

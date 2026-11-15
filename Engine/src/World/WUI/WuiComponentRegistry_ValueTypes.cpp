@@ -8,7 +8,6 @@ using namespace WuiComponentRegistryDetail;
 namespace WuiComponentRegistryDetail
 {
 
-		// ---- WUI-P1.5 加值:分组 / 单位 / 类型化默认 / Color / Size2 / 交互契约 ----
 
 Property Grouped(Property property, WuiComponentPropertyGroup group, const char* doc){
 			property.Group = group;
@@ -29,7 +28,6 @@ Property NumberDefault(Property property, float value){
 		}
 
 
-		// 颜色属性:DefaultText 与 DefaultColor 都写(旧文本行编辑器只认前者,新面板用后者)。
 Property PropColor(const char* name, const char* defaultText, bool stateScoped, const char* doc){
 			Property property;
 			property.Name = name;
@@ -45,7 +43,6 @@ Property PropColor(const char* name, const char* defaultText, bool stateScoped, 
 		}
 
 
-		// 尺寸属性(宽×高,设计单位)。
 Property PropSize2(const char* name, float width, float height, const char* doc){
 			Property property;
 			property.Name = name;
@@ -117,7 +114,6 @@ std::vector<std::string> A11yIds(std::initializer_list<const char*> ids){
 		}
 
 
-		// 外壳锚点 id(HashId("showcase." + 登记 id));控件自身登记同 id 节点时以控件为准。
 std::vector<std::string> ShellIds(const char* componentId){
 			std::vector<std::string> ids;
 			ids.push_back(std::string("showcase.") + componentId);
@@ -125,8 +121,6 @@ std::vector<std::string> ShellIds(const char* componentId){
 		}
 
 
-		// typeName 见文件头约定 5):面板侧控件入口名(保留模式类名,或立即模式控件入口名)。
-		// interactions(P1.5)= 交互契约;不传 = 空表(静态件/尚未声明的件),既有登记条目一个都不用改。
 WuiComponentDesc Desc(const char* id, const char* typeName, const char* displayName, const char* category, WuiComponentStatus status, const char* sourceFile, const char* a11yNotes, const char* sizeNotes, std::vector<std::string> extraA11yIds, std::vector<State> states, std::vector<Property> properties, void (*showcase)(const WuiComponentDraw&), std::vector<Interaction> interactions ){
 			WuiComponentDesc desc;
 			desc.Id = id;

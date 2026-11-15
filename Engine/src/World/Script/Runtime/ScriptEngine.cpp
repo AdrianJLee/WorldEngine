@@ -53,34 +53,23 @@ namespace World
 	{
 		std::unique_ptr<LuauVm> s_Vm;
 		std::unique_ptr<ScriptBindingContext> s_Bindings;
-		// W7-3:登记的内容上下文(宿主/U3 注入)。null = 回退 Application::HasInstance()。
-		// 只保存指针、不拥有;Shutdown() 清空,宿主不需要反登记。
 		WorldContext* s_ContentContext = nullptr;
 		// Active scene pointer (non-owning; cleared in ShutdownInternal).
 		Scene* s_ActiveScene = nullptr;
 
-		// Pure ECS: 系统脚本归属表 —— 一个系统脚本文件注册了哪些具名系统。
-		// 热重载时按这份表精确撤销该系统脚本注册的系统,再整份重跑。
 		struct SystemScriptRecord
 		{
 			std::string LogicalPath;
 			std::vector<std::string> SystemNames;
-			// M55:该脚本用 `ui.onDraw` 注册的 UI 回调(整份重跑时先清后重注册,见 ReloadSystemScript)。
 			std::vector<ScriptFunctionRef> UiDraws;
 		};
 		std::vector<SystemScriptRecord> s_SystemScripts;
-		// 当前正在执行的系统脚本逻辑路径(空 = 不在加载系统脚本)。
-		// ecs:AddSystem 用它把系统名归属到发起它的那份系统脚本。
 		std::string s_LoadingSystemScript;
 		std::vector<std::string> s_ScriptErrors;
 		// File watcher for system scripts directory.
 		std::unique_ptr<ScriptFileWatch> s_SystemWatch;
 
 		// -------------------------------------------------------------------------
-		// T13:受限库加载通道(ecs:RequireLib)—— 模块缓存 + 路径解析。
-		// 缓存项带库源文本的内容指纹:同一路径只执行一次(模块语义),内容变化后
-		// 下一次 RequireLib 重新执行(与系统脚本热重载同一套 FNV-1a64 口径);
-		// 失败不入缓存;命中"正在加载"集合 ⇒ 循环依赖,报可读错误而不是递归。
 		// -------------------------------------------------------------------------
 		struct ScriptLibCacheEntry
 		{
@@ -92,9 +81,6 @@ namespace World
 		std::vector<std::string> s_ScriptLibLoading;
 
 		// -------------------------------------------------------------------------
-		// M38:UI 绑定只读值查询(`script:<path>.<field>`)—— 模块返回表缓存。
-		// 键 = 逻辑路径;内容指纹不一致 = 重新 load + 执行(与 s_ScriptLibCache 同一口径)。
-		// 只存"模块 return 的表",字段每次从缓存表重读 ⇒ 脚本运行期对表的改动可见。
 		// -------------------------------------------------------------------------
 		struct ScriptValueModuleCacheEntry
 		{
@@ -103,9 +89,6 @@ namespace World
 		};
 		std::unordered_map<std::string, ScriptValueModuleCacheEntry> s_ScriptValueModuleCache;
 
-		// 脚本标量 → 属性文本协议(与 `UiBindingSources.cpp` 的 FloatToText 逐字节同口径:
-		// 整数数值不带小数点,其余用**经典 locale** 的默认精度,与进程 locale 无关)。
-		// 表/函数/userdata/nil 不可转文本 ⇒ false(调用方报可读错误)。
 		bool ScriptValueToText(const ScriptValue& value, std::string& out)
 		{
 			if (value.IsString())
@@ -138,8 +121,6 @@ namespace World
 			return false;
 		}
 
-		// 库的固定子树(逻辑路径口径:相对内容根、POSIX 分隔、无尾 '/';
-		// 与 SystemScriptPrefix() 对 <内容根>/scripts/lib 的输出同源)。
 		constexpr const char* kScriptLibPrefix = "scripts/lib/";
 
 		// Case-insensitive prefix comparison.
@@ -170,12 +151,6 @@ namespace World
 			return text.size() >= length && text.compare(text.size() - length, length, suffix) == 0;
 		}
 
-		// M38:`script:` 绑定的**逻辑路径**口径 —— 与 ecs 脚本同一约定:
-		//   * 已带 `.luau` / `.lua` ⇒ 只用给定路径(视作完整相对路径);
-		//   * 不带扩展名 ⇒ 先试 `.luau`、再试 `.lua`(与 `BuildScriptLibCandidates` / 脚本组件
-		//     的扩展名回退顺序逐字一致);
-		//   * 带其它扩展名 ⇒ 只用给定路径(不叠后缀):命中 = 用户明示的文件,不命中就报可读错误。
-		// 解析结果同时用作**模块缓存键** ⇒ `scripts/ui/hud` 与 `scripts/ui/hud.luau` 命中同一份表。
 		void BuildScriptValueCandidates(const std::string& scriptPath, std::vector<std::string>& candidates)
 		{
 			candidates.clear();
@@ -202,10 +177,6 @@ namespace World
 			return joined;
 		}
 
-		// 库名 → 候选逻辑路径(相对 scripts/lib/,带扩展名;.luau 优先、.lua 回退)。
-		// 名字非法(空 / 反斜杠 / 逃逸 / 绝对路径 / 盘符 / 非 .luau|.lua 扩展名)⇒ false + 可读 error。
-		// 逃逸防护复用 Vfs::Normalize(与 ResolveScriptDiskPath 同一条守卫),不另造一套;
-		// 规范化后再做一次"落在 scripts/lib/ 之下"的大小写不敏感前缀比较(双保险)。
 		bool BuildScriptLibCandidates(const std::string& name, std::vector<std::string>& candidates,
 			std::string* error)
 		{
@@ -215,8 +186,6 @@ namespace World
 				if (error) *error = "ecs:RequireLib: library name must be a non-empty string";
 				return false;
 			}
-			// 反斜杠一律拒绝:Vfs::Normalize 会把 '\' 折叠成 '/',那是"悄悄接受";
-			// 库名与逻辑路径统一用 '/' 分段。
 			if (name.find('\\') != std::string::npos)
 			{
 				if (error)
@@ -235,8 +204,6 @@ namespace World
 				return false;
 			}
 
-			// 扩展名口径:已带 .luau/.lua 视作完整相对路径;带其它扩展名直接拒绝
-			// (与 IsSystemScriptFile 的"只认 .luau/.lua"同一口径)。
 			const std::size_t slash = normalized.rfind('/');
 			const std::string leaf = (slash == std::string::npos) ? normalized : normalized.substr(slash + 1);
 			std::vector<std::string> names;
@@ -271,8 +238,6 @@ namespace World
 			return true;
 		}
 
-		// 库源执行:与系统脚本同一口径 —— 空 environment = 线程全局(被沙箱冻结/置空的全局),
-		// 因此库拿不到 io/os/require/load 等任何禁用全局,也没有新的特权入口。
 		bool RunScriptLibChunk(const std::string& logicalPath, const std::string& source,
 			ScriptValue& out, std::string* error)
 		{
@@ -297,7 +262,6 @@ namespace World
 			return true;
 		}
 
-		// 受限库加载:解析 → 循环检测 → 内容指纹缓存 → 同一沙箱执行 → 入缓存。
 		bool LoadScriptLib(const std::string& name, ScriptValue& out, std::string* error)
 		{
 			if (!s_Vm)
@@ -310,8 +274,6 @@ namespace World
 			if (!BuildScriptLibCandidates(name, candidates, error))
 				return false;
 
-			// 读源:VFS 优先、磁盘回退(与系统脚本 ResolveScriptSource 同一条链),
-			// 目录/不存在/读取失败都由这条链给可读错误。
 			std::string logicalPath;
 			std::string source;
 			std::string readError;
@@ -325,8 +287,6 @@ namespace World
 			}
 			if (logicalPath.empty())
 			{
-				// 读不到 ⇒ 失败不入缓存(用户修好文件后再调用必须能成功);
-				// 顺手丢掉候选名的旧缓存项,避免"删掉后同名重建"命中陈旧值。
 				for (const std::string& candidate : candidates)
 					s_ScriptLibCache.erase(candidate);
 				if (error)
@@ -335,7 +295,6 @@ namespace World
 				return false;
 			}
 
-			// 循环依赖:该库正在加载中(直接或间接自引用)⇒ 可读错误,不递归、不栈溢出。
 			if (std::find(s_ScriptLibLoading.begin(), s_ScriptLibLoading.end(), logicalPath) != s_ScriptLibLoading.end())
 			{
 				if (error)
@@ -344,7 +303,6 @@ namespace World
 				return false;
 			}
 
-			// 模块语义:同一路径只执行一次;内容指纹一致 ⇒ 直接返回同一值。
 			const uint64_t fingerprint = FingerprintScriptText(source);
 			const auto cached = s_ScriptLibCache.find(logicalPath);
 			if (cached != s_ScriptLibCache.end() && cached->second.Fingerprint == fingerprint)
@@ -353,7 +311,7 @@ namespace World
 				if (error) error->clear();
 				return true;
 			}
-			s_ScriptLibCache.erase(logicalPath);   // 内容变了(或没缓存)→ 丢掉旧值,重新执行
+			s_ScriptLibCache.erase(logicalPath);
 
 			s_ScriptLibLoading.push_back(logicalPath);
 			struct LoadingScope
@@ -367,7 +325,7 @@ namespace World
 			if (!RunScriptLibChunk(logicalPath, source, value, &loadError))
 			{
 				if (error) *error = loadError;
-				return false;   // 失败不入缓存
+				return false;
 			}
 
 			out = value;
@@ -383,22 +341,12 @@ namespace World
 					return &record;
 			return nullptr;
 		}
-		// W6:引擎默认预算(指令 1e6;时间关)。LuauVm 层保持 0 = 不限,
-		// 避免改变 World.LuauVm / World.LuauBinding 的既有语义。
 		Sandbox::Policy s_SandboxPolicy{ 1000000, 0 };
-		// 受保护的 `target[key]` 查找:脚本 __index 抛错时错误要变成可诊断文本,
-		// 不能 longjmp 穿过还活着的 C++ 局部对象(与 T1 的表写限制同源)。
 		ScriptFunctionRef s_LookupField;
-		// 受保护的字段名收集:脚本返回的表可能有 __index 元表,只收集**自有字符串键**。
 		ScriptFunctionRef s_CollectFieldNames;
-		// C 期(数组/映射):受保护的"自有键条目"收集(string 或 number 键 + 值)与"按键写值"。
-		// 数字键在 C++ 侧的脚本表 API(ScriptTableRef::SetField/GetField 是字符串键)上无法表达,
-		// 因此这两条走受保护的小 helper(与 s_CollectFieldNames 同一条安全口径)。
 		ScriptFunctionRef s_CollectEntries;
 		ScriptFunctionRef s_SetIndex;
 
-		// V1:声明查询的单槽缓存(检视器可能每帧调用)。键 = 逻辑路径 + 内容指纹 + VM 是否可用。
-		// 只存纯数据(不含 VM 引用),Shutdown/Init 后依然有效;内容变了或 VM 可用性变了自动失效。
 		struct DeclarationCache
 		{
 			bool Valid = false;
@@ -420,8 +368,6 @@ namespace World
 			"    end\n"
 			"    return names\n"
 			"end";
-		// C 期:收集自有键的条目 {name = tostring(key), number = key, value = value}。
-		// wantNumeric = true → 只收 number 键(映射/数组),false → 只收 string 键(结构化表)。
 		const char* const kEntryCollectorSource =
 			"return function(target, wantNumeric)\n"
 			"    local entries = {}\n"
@@ -433,21 +379,17 @@ namespace World
 			"    end\n"
 			"    return entries\n"
 			"end";
-		// C 期:按键写值(数字键的唯一写入口;字符串键也有 SetField,这里只为映射统一)。
 		const char* const kSetIndexSource =
 			"return function(target, key, value)\n"
 			"    target[key] = value\n"
 			"end";
 
 
-		// W7-3:脚本读取的单一入口(二进制安全,容器字节里的 '\0' 原样保留)。
-		// 顺序:登记的内容上下文 VFS(未登记时用既有 Application VFS)→ 磁盘
-		// <当前内容根>/<逻辑路径>;两者都没命中抛可读错误(文本与既有 ReadScriptSource 一致)。
 		std::vector<uint8_t> ReadScriptBytes(const std::string& scriptFilePath)
 		{
 			const Vfs::Vfs* vfs = nullptr;
 			if (s_ContentContext)
-				vfs = &s_ContentContext->Vfs();          // U3:headless 只挂包 provider
+				vfs = &s_ContentContext->Vfs();
 			else if (Application::HasInstance())
 				vfs = &Application::Get().GetContext().Vfs();
 			if (vfs)
@@ -470,7 +412,6 @@ namespace World
 			throw std::logic_error("Script not found: " + scriptFilePath);
 		}
 
-		// 既有签名/错误文本保留:仅供"确定是源码文本"的路径使用(容器字节不经过它)。
 		std::string ReadScriptSource(const std::string& scriptFilePath)
 		{
 			const std::vector<uint8_t> bytes = ReadScriptBytes(scriptFilePath);
@@ -497,12 +438,10 @@ namespace World
 			return type;
 		}
 
-		// V1:一条 `---@field` 注解 —— 名字 / Lua 类型名 / 第三段说明(整段剩余文本,去掉首尾空白)。
-		// 顺序 = 源码里的注解顺序;重复声明以第一次为准。
 		struct FieldAnnotation
 		{
 			std::string Name;
-			std::string TypeName;   // C 期起可能是类型表达式(`{number}` / `{string: number}` / `{{number}}`)
+			std::string TypeName;
 			std::string Doc;
 		};
 		using AnnotationList = std::vector<FieldAnnotation>;
@@ -516,10 +455,6 @@ namespace World
 			return text.substr(begin, end - begin + 1);
 		}
 
-		// C 期:把 `---@field` 之后的剩余文本拆成"名字 + 类型表达式 + 说明"。
-		// 类型表达式 = 平衡花括号的 `{…}`(**可含空格**,如 `{string: number}`)或第一个空白分隔的 token;
-		// 说明 = 类型表达式之后的整段剩余文本(去掉首尾空白);没有类型 / 括号不闭合 → false(该行跳过,
-		// 与旧口径一致:解析不了就不猜)。
 		bool ParseFieldAnnotationRest(const std::string& rest, FieldAnnotation& annotation)
 		{
 			std::istringstream stream(rest);
@@ -584,7 +519,7 @@ namespace World
 					continue;
 				if (std::any_of(schema.begin(), schema.end(),
 						[&annotation](const auto& item) { return item.Name == annotation.Name; }))
-					continue;   // 重复声明以第一次为准(与 ComponentPropertyModel::SyncFromDeclarations 同口径)
+					continue;
 				schema.push_back(std::move(annotation));
 			}
 			return schema;
@@ -598,9 +533,6 @@ namespace World
 			return schema;
 		}
 
-		// W7-3:容器字节(不嵌源码)跳过 `---@field` 注解解析 → 字段类型走"旧值推断"回退;
-		// 源码字节保持既有注解解析。判定只看前 4 字节 magic(与 LoadChunk 同一条判定)。
-		// B 期:`---@class` 块(名字 / 基类 / 字段列表;顺序 = 源码顺序)。
 		struct ClassAnnotation
 		{
 			std::string Name;
@@ -609,28 +541,23 @@ namespace World
 		};
 		using ClassList = std::vector<ClassAnnotation>;
 
-		// 一次解析的完整结果:扁平字段表(老口径,`ParseFieldAnnotations` 仍用它)+ 类块(嵌套表用)。
 		struct ScriptAnnotations
 		{
 			AnnotationList Flat;
 			ClassList Classes;
 		};
 
-		constexpr int kMaxObjectDepth = 4;      // 与 ComponentPropertyModel 的护栏同口径(plan v2 §B)
+		constexpr int kMaxObjectDepth = 4;
 		constexpr size_t kMaxObjectFields = 64;
-		// C 期:注解里的集合嵌套层数上限 —— `{number}`/`{string: number}` = 1 层,`{{number}}` = 2 层;
-		// 再深(如 `{{{number}}}`)→ 解析失败 → 只读摘要 + 诊断(不静默、不无限展开)。
 		constexpr int kMaxCollectionDepth = 2;
 
-		// C 期:一个类型表达式 —— 叶子(类型名)/ 数组 `{T}`(1 个参数)/ 映射 `{K: V}`(2 个参数)。
 		struct TypeExpression
 		{
-			std::string Name;                      // 叶子类型名(容器时为空)
-			std::vector<TypeExpression> Arguments; // 容器:1 = 元素;2 = (键, 值)
+			std::string Name;
+			std::vector<TypeExpression> Arguments;
 			bool IsContainer = false;
 		};
 
-		// `{…}` 里的顶层 `:` 分隔键与值(嵌套花括号里的 `:` 不算)。
 		std::size_t FindTopLevelColon(const std::string& text)
 		{
 			int nesting = 0;
@@ -647,8 +574,6 @@ namespace World
 			return std::string::npos;
 		}
 
-		// 类型表达式解析:`{T}` / `{K: V}`(递归)。解析失败(空 / 花括号不闭合 / 嵌套超护栏)→ false + reason,
-		// 调用方降级为只读摘要并出诊断 —— 绝不把读不懂的写法当成某个默认类型。
 		bool ParseTypeExpression(const std::string& text, int depth, TypeExpression& out, std::string& reason)
 		{
 			const std::string trimmed = TrimWhitespace(text);
@@ -691,7 +616,6 @@ namespace World
 				ParseTypeExpression(inner.substr(colon + 1), depth + 1, out.Arguments[1], reason);
 		}
 
-		// 诊断里回显类型表达式的原始写法(`{string: number}` / `{{number}}`)。
 		std::string TypeExpressionText(const TypeExpression& type)
 		{
 			if (!type.IsContainer)
@@ -737,7 +661,7 @@ namespace World
 				ClassAnnotation& owner = classes.back();
 				if (std::any_of(owner.Fields.begin(), owner.Fields.end(),
 						[&annotation](const FieldAnnotation& item) { return item.Name == annotation.Name; }))
-					continue;   // 重复声明以第一次为准(与扁平解析同口径)
+					continue;
 				owner.Fields.push_back(std::move(annotation));
 			}
 			return classes;
@@ -751,7 +675,6 @@ namespace World
 			return parsed;
 		}
 
-		// 根字段表:优先 `: WorldScript` 的类(脚本类);否则第一个类;一个类都没有 → 扁平表(老口径)。
 		const AnnotationList& RootAnnotationsOf(const ScriptAnnotations& parsed)
 		{
 			for (const ClassAnnotation& entry : parsed.Classes)
@@ -777,19 +700,12 @@ namespace World
 			return ParseScriptAnnotationsInternal(std::string(bytes.begin(), bytes.end()));
 		}
 
-		// VEC-A1(D2):VM 与绑定上下文都活着才做 userdata 的装箱/解包。
-		// 纯工具或 VM 不可用(离线声明解析、Shutdown 之后)时保持旧行为:
-		// 读值失败 → 该字段跳过;写值返回 Nil → 调用方跳过,**绝不把脚本字段清成 nil**。
 		ScriptBindingContext* BindingContextIfAvailable()
 		{
 			return (s_Vm && s_Bindings) ? s_Bindings.get() : nullptr;
 		}
 
-		// V1(2026-09-26):注解类型名 → schema 值类型 —— **与值无关的固定映射**。
-		//   number       → Float(两侧统一:编辑器和引擎都是 Float;P1-2 的"编辑值被判类型变了"由此消除)
 		//   integer/int  → Int32,boolean/bool → Bool,string → String
-		//   vec2/vec3/vec4 → Vec2/Vec3/Vec4(Luau 侧是 userdata;读写都走绑定上下文,值按**拷贝**进出)
-		// 未知类型名 → None(跳过该字段 + 诊断)。
 		Schema::Kind AnnotationToKindInternal(const std::string& typeName)
 		{
 			if (typeName == "number") return Schema::Kind::Float;
@@ -802,7 +718,6 @@ namespace World
 			return Schema::Kind::None;
 		}
 
-		// 没有注解的字段(容器脚本 / 未写注解的表项):按值推断,与旧口径一致。
 		Schema::Kind InferKindFromValueInternal(const ScriptValue& value)
 		{
 			double number = 0.0;
@@ -815,8 +730,6 @@ namespace World
 			}
 			if (value.IsBoolean()) return Schema::Kind::Bool;
 			if (value.IsString()) return Schema::Kind::String;
-			// VEC-A1(D2):脚本表里的向量 userdata 也要能进属性表(未写注解的现状保持)。
-			// 只有能安全问到 userdata 类型名时才推断(无 VM / 非本 VM 的值 → 维持旧行为 None,不猜)。
 			if (value.IsUserdata())
 			{
 				if (ScriptBindingContext* bindings = BindingContextIfAvailable())
@@ -830,9 +743,6 @@ namespace World
 			return Schema::Kind::None;
 		}
 
-		// 脚本值 → 属性值:按声明的类型严格转换;失败返回 false 且不改 *out。
-		// 兼容只放宽 number 域:声明 Int32 要求整数值且在 int32 范围内;Float 接受任何 number;
-		// Bool/String 严格同类型。
 		bool ReadPropertyValueInternal(const ScriptValue& value, Schema::Kind kind, Schema::Value* out)
 		{
 			if (!out)
@@ -872,8 +782,6 @@ namespace World
 					*out = std::move(text);
 					return true;
 				}
-				// VEC-A1(D2):Luau 向量是 userdata —— 按类型名解包后**拷贝**成 glm 值,
-				// 绝不把脚本侧指针存进属性表(userdata 随脚本表/GC 释放)。
 				case Schema::Kind::Vec2:
 				{
 					ScriptBindingContext* bindings = BindingContextIfAvailable();
@@ -924,8 +832,6 @@ namespace World
 			}
 		}
 
-		// 从"活表"(热重载前的旧脚本表)读一个自有字段:只有 rawget 非 nil 才算存在,
-		// 值按新声明的类型转换。缺失/类型不符 → false(回退场景保存值)。
 		bool ReadLiveFieldInternal(const ScriptTableRef& table, const std::string& name, Schema::Kind kind,
 			Schema::Value* out)
 		{
@@ -934,8 +840,6 @@ namespace World
 			return ReadPropertyValueInternal(table.GetField(name.c_str()), kind, out);
 		}
 
-		// VEC-A1(D2):glm 向量 → vecN userdata(写回脚本表 / 热重载迁移用)。
-		// VM 不可用时返回 Nil,调用方跳过(不清脚本字段)。
 		template <typename T>
 		ScriptValue NewVectorUserdata(const char* typeName, const T& vector)
 		{
@@ -950,7 +854,6 @@ namespace World
 			return result;
 		}
 
-		// 属性值 → 脚本值(写回脚本表用);空值(monostate)返回 Nil,调用方跳过。
 		ScriptValue ToScriptValueInternal(const Schema::Value& value)
 		{
 			if (const bool* boolean = std::get_if<bool>(&value)) return ScriptValue::Boolean(*boolean);
@@ -972,12 +875,11 @@ namespace World
 			return ScriptValue::Nil();
 		}
 
-		// 脚本返回表的**自有字符串键**(跳过 `_` 前缀与 `entity`),顺序 = 表遍历顺序。
 		std::vector<std::string> CollectOwnFieldNames(const ScriptTableRef& table)
 		{
 			std::vector<std::string> names;
 			if (!table.IsValid())
-				return names;   // VM 不可用 / 表无效:声明退回"只有注解"的形态
+				return names;
 			ScriptValue namesValue;
 			std::string error;
 			const ScriptValue args[] = { table.ToValue() };
@@ -996,8 +898,6 @@ namespace World
 			return names;
 		}
 
-		// C 期:一条"自有键"条目(名字 / 数值键 / 值)。pairs 的键可能是 string 或 number,
-		// 名字统一取 tostring(与检视器行标签、存档键一致)。
 		struct OwnEntry
 		{
 			std::string Name;
@@ -1006,8 +906,6 @@ namespace World
 			ScriptValue Value;
 		};
 
-		// 收集目标表的自有键条目(numeric = true → number 键;false → string 键)。
-		// 顺序 = pairs 的遍历顺序;需要顺序的地方(数组 = 下标 1..n、结构化表 = 注解顺序)各自对齐。
 		std::vector<OwnEntry> CollectOwnEntries(const ScriptTableRef& table, bool numeric)
 		{
 			std::vector<OwnEntry> entries;
@@ -1042,11 +940,6 @@ namespace World
 			return entries;
 		}
 
-		// C 期:表的形态判定(未注解字段的类型推导用)——
-		//   Empty          无自有 string/number 键 → 空表(只读摘要);
-		//   StringKeys     只有字符串键 → 结构化表(命名子行,递归,带初值);
-		//   ArrayLike      恰好是连续整数键 1..n(Length() = 连续段,且数字键个数相等)→ 数组;
-		//   Opaque         数字键不连续 / 数字与字符串混合 → 只读摘要 + 诊断(顺序不可靠,不猜)。
 		enum class TableShape { Empty, StringKeys, ArrayLike, Opaque };
 
 		TableShape ClassifyTable(const ScriptTableRef& table, std::vector<ScriptValue>& elements)
@@ -1062,20 +955,13 @@ namespace World
 				return TableShape::StringKeys;
 			if (stringKeys != 0)
 				return TableShape::Opaque;
-			const std::size_t length = table.Length();   // 1,2,3… 走到第一个 nil(整数连续语义)
+			const std::size_t length = table.Length();
 			if (length == 0 || length != numericKeys)
 				return TableShape::Opaque;
 			elements = table.GetArray();
 			return TableShape::ArrayLike;
 		}
 
-		// V1:脚本表 + 注解 → 有序声明表(name / Schema::Kind / Doc / 默认值)。
-		//   顺序 = 注解顺序(先声明先显示)→ 表里其余字段顺序;
-		//   注解:类型走固定映射(number→Float);字段在表里时按声明类型取默认值(类型不符 → 跳过 + 诊断);
-		//         字段不在表里也保留声明(编辑器要显示),默认值 = monostate(未设,不写零值);
-		//   无注解字段(容器脚本 / 未写注解的表项):按值推断类型,默认值 = 表里的值。
-		// B 期 v3:未注解字段的类型推导 —— 叶子沿用旧口径;字符串键的表 → Struct(命名子行,递归,带初值);
-		// C 期:连续整数键 1..n 的表 → Array(元素同型才可编辑;异质/不连续/混合/空表 → 只读摘要 + 诊断)。
 		bool InferDeclarationFromValueInternal(const ScriptValue& value, const std::string& name, int depth,
 			const std::string& scriptPath, std::vector<std::string>* diagnostics,
 			ComponentPropertyModel::Declaration& out)
@@ -1097,7 +983,6 @@ namespace World
 				if (diagnostics)
 					diagnostics->push_back("[script] " + scriptPath + ": field '" + name + "' " + detail);
 			};
-			// 只读摘要:看得到、不进存档(裸 table / 空表 / 不支持的键形态 / 超护栏共用)。
 			const auto summary = [&](const std::string& detail, PropertyCollection collection)
 			{
 				out.Type = Schema::Kind::Object;
@@ -1150,15 +1035,12 @@ namespace World
 				}
 				if (out.Fields.empty())
 				{
-					// 只有下划线/entity 一类被跳过的键 → 与空表同一落点(只读摘要)。
 					summary("has no exposable fields; the field is shown read-only",
 						PropertyCollection::Struct);
 				}
 				return true;
 			}
 
-			// ArrayLike:连续整数键 1..n。元素同型(数值 Int32/Float 之间按 Float 提升)才可编辑;
-			// 元素本身是表 → 递归推断(元组/嵌套数组);异质 → 只读摘要 + 诊断。
 			out.Type = Schema::Kind::Object;
 			out.Collection = PropertyCollection::Array;
 			out.TypeName = "array";
@@ -1188,7 +1070,7 @@ namespace World
 						++tableElements;
 						continue;
 					}
-					heterogeneous = true;   // 函数 / userdata / 其它非表值 → 不作为数组元素类型
+					heterogeneous = true;
 					break;
 				}
 				if (elementKind == Schema::Kind::None)
@@ -1199,7 +1081,7 @@ namespace World
 						(elementKind == Schema::Kind::Int32 || elementKind == Schema::Kind::Float) &&
 						(elementValueKind == Schema::Kind::Int32 || elementValueKind == Schema::Kind::Float);
 					if (bothNumeric)
-						elementKind = Schema::Kind::Float;   // 整数与浮点混排 → 统一 Float
+						elementKind = Schema::Kind::Float;
 					else
 					{
 						heterogeneous = true;
@@ -1208,7 +1090,7 @@ namespace World
 				}
 			}
 			if (!heterogeneous && tableElements != 0 && tableElements != elements.size())
-				heterogeneous = true;   // 表元素与叶子元素混排
+				heterogeneous = true;
 			if (heterogeneous)
 			{
 				summary("looks like an array but its elements have different value types; "
@@ -1217,7 +1099,6 @@ namespace World
 			}
 			if (tableElements == elements.size())
 			{
-				// 元素本身是集合(如 `{{number}}` 的值侧):逐元素递归,任一元素读不出来 → 整条只读。
 				out.ElementKind = Schema::Kind::Object;
 				for (std::size_t index = 0; index < elements.size(); ++index)
 				{
@@ -1237,7 +1118,7 @@ namespace World
 			for (std::size_t index = 0; index < elements.size(); ++index)
 			{
 				ComponentPropertyModel::Declaration element;
-				element.Name = std::to_string(index + 1);   // 数组行名 = 下标字符串(1 起)
+				element.Name = std::to_string(index + 1);
 				element.Type = elementKind;
 				if (!ReadPropertyValueInternal(elements[index], elementKind, &element.Default))
 				{
@@ -1250,13 +1131,12 @@ namespace World
 			return true;
 		}
 
-		// C 期:值 + 类型表达式 → 声明的结果分类(决定顶层是"跳过"还是"只读摘要" + 诊断措辞)。
 		enum class ValueBuild
 		{
 			Ok,
-			UnsupportedType,   // 类型名不认识(元素/键/字段)
-			Mismatch,          // 类型认识,但脚本表里的值不是这个类型
-			BadShape,          // 表形态读不出来(不连续 / 混合键 / 嵌套超护栏 / 元素异质)
+			UnsupportedType,
+			Mismatch,
+			BadShape,
 		};
 
 		std::vector<ComponentPropertyModel::Declaration> BuildDeclarations(const ScriptTableRef& table,
@@ -1268,12 +1148,8 @@ namespace World
 				return name.empty() || name[0] == '_' || name == "entity";
 			};
 
-			// C 期:类型表达式 + 脚本值 → 一条声明(不含 Name/Doc,由调用方填)。
-			// 叶子沿用老口径(固定映射 + 从脚本表读默认值);容器 = 数组/映射(元素/键值行递归);
-			// `---@class` = B 期结构化表(子字段按注解顺序递归,坏子字段跳过)。
 			std::function<ValueBuild(const TypeExpression&, const ScriptValue&, bool, int,
 				std::vector<std::string>&, const std::string&, ComponentPropertyModel::Declaration&, std::string&)> buildValue;
-			// 一条注解字段 → 一条声明(Name/Doc + 诊断)。
 			std::function<void(const FieldAnnotation&, const ScriptTableRef&, const std::vector<std::string>&,
 				int, std::vector<std::string>&, ComponentPropertyModel::Declaration&)> buildOne;
 
@@ -1295,12 +1171,6 @@ namespace World
 					}
 					if (type.Name == "table")
 					{
-						// E3①(2026-09-27 用户口径:第 45 行 `ExtraInfo` 这种裸 table 要"全部进面板"):
-						// 用脚本表里的**实际值**递归推断结构 —— 字符串键 → 结构化行(可展开、可编辑、
-						// 随场景保存),连续整数键 1..n → 数组行(`+`/`-` 可增删),与 `---@class` 走
-						// 同一条渲染/存档路径(Collection/Children/ElementKind)。
-						// 推不出来(空表 / 键不连续或混合 / 元素异质 / 超护栏 / 没有值)→ 保持旧口径:
-						// 只读摘要(看得到、不进存档),诊断由推断函数给出。
 						if (usableValue)
 						{
 							ComponentPropertyModel::Declaration inferred;
@@ -1308,7 +1178,7 @@ namespace World
 									diagnostics, inferred) && !inferred.ReadOnly)
 							{
 								out = std::move(inferred);
-								out.Name.clear();   // buildValue 的契约:名字/说明由调用方(buildOne)恢复
+								out.Name.clear();
 								out.Doc.clear();
 								return ValueBuild::Ok;
 							}
@@ -1347,7 +1217,7 @@ namespace World
 					}
 					ScriptTableRef nestedTable;
 					if (usableValue)
-						value.AsTable(&nestedTable);   // 不是表 → 子字段全部保持"未设"(不猜、不写零值)
+						value.AsTable(&nestedTable);
 					const std::vector<std::string> nestedNames = CollectOwnFieldNames(nestedTable);
 					classStack.push_back(nested->Name);
 					std::unordered_set<std::string> nestedVisited;
@@ -1356,7 +1226,7 @@ namespace World
 						if (nestedVisited.count(child.Name) || skipName(child.Name))
 							continue;
 						if (out.Fields.size() >= kMaxObjectFields)
-							break;   // 单层子字段上限(护栏)
+							break;
 						nestedVisited.insert(child.Name);
 						ComponentPropertyModel::Declaration childDeclaration;
 						buildOne(child, nestedTable, nestedNames, depth + 1, classStack, childDeclaration);
@@ -1368,7 +1238,7 @@ namespace World
 					return ValueBuild::Ok;
 				}
 
-				// ---- C 期:数组 / 映射 ----
+// ----------------------------------------------------------------------------
 				const bool map = type.Arguments.size() == 2;
 				out.Type = Schema::Kind::Object;
 				out.Collection = map ? PropertyCollection::Map : PropertyCollection::Array;
@@ -1399,7 +1269,6 @@ namespace World
 						return ValueBuild::Mismatch;
 					}
 				}
-				// 键/元素行:元素是叶子时按 ElementKind 逐行读值;元素本身是集合时递归。
 				const Schema::Kind elementKind = element.IsContainer
 					? Schema::Kind::Object : AnnotationToKindInternal(element.Name);
 				if (elementKind == Schema::Kind::None)
@@ -1408,11 +1277,9 @@ namespace World
 					return ValueBuild::UnsupportedType;
 				}
 				out.ElementKind = elementKind;
-				// 没有 VM(读不到默认表)/ 脚本表里没有这个字段 → 元素行未知:合并时保留场景里已有的元素值。
 				out.FieldsUnknown = !usableValue;
 				if (map)
 				{
-					// 键类型不匹配的键(例如声明 {string: number} 但表里有数字键)不能静默丢 —— 降级只读。
 					const std::vector<OwnEntry> otherKeys = CollectOwnEntries(containerTable, out.KeyKind == Schema::Kind::String);
 					if (!otherKeys.empty())
 					{
@@ -1447,7 +1314,7 @@ namespace World
 								return ValueBuild::Mismatch;
 							}
 						}
-						child.Name = entry.Name;   // 行名 = 键(mapping 行标签;nested 分支在上面会重置 Name)
+						child.Name = entry.Name;
 						out.Fields.push_back(std::move(child));
 					}
 					return ValueBuild::Ok;
@@ -1489,7 +1356,7 @@ namespace World
 							return ValueBuild::Mismatch;
 						}
 					}
-					child.Name = std::to_string(index + 1);   // 数组行名 = 下标字符串(1 起;nested 分支会重置 Name)
+					child.Name = std::to_string(index + 1);
 					out.Fields.push_back(std::move(child));
 				}
 				return ValueBuild::Ok;
@@ -1502,8 +1369,6 @@ namespace World
 				out = ComponentPropertyModel::Declaration {};
 				out.Name = annotation.Name;
 				out.Doc = annotation.Doc;
-				// 只读**自有字段**(rawget 口径):`__index` 继承/错误元表不能在这里被触发
-				// (旧口径同此 —— 否则"加载期就该报的错"会提前在这里以别的形态炸掉)。
 				const bool hasOwnField = std::find(ownerNames.begin(), ownerNames.end(), annotation.Name) != ownerNames.end();
 				const ScriptValue fieldValue = hasOwnField ? ownerTable.GetField(annotation.Name.c_str()) : ScriptValue {};
 
@@ -1525,14 +1390,12 @@ namespace World
 				std::string reason;
 				const ValueBuild built = buildValue(expression, fieldValue, hasOwnField, depth, classStack,
 					annotation.Name, out, reason);
-				// buildValue 会整条重置 out(它是"不含名字/说明"的构造器)→ 这里把注解的两段恢复回来。
 				out.Name = annotation.Name;
 				out.Doc = annotation.Doc;
 				if (built == ValueBuild::Ok)
 					return;
 				if (!expression.IsContainer)
 				{
-					// 叶子/类名:沿用旧口径 —— 读不出来就**不进属性表**(与 A/B 期一致)。
 					if (diagnostics)
 					{
 						if (built == ValueBuild::Mismatch)
@@ -1550,7 +1413,6 @@ namespace World
 					out.Type = Schema::Kind::None;
 					return;
 				}
-				// C 期:数组/映射读不出来 → **只读摘要**(看得到、不进存档),诊断必须说明原因。
 				if (diagnostics)
 				{
 					const std::string detail = built == ValueBuild::UnsupportedType
@@ -1569,7 +1431,6 @@ namespace World
 				out.ReadOnly = true;
 			};
 
-			// 注解字段:按注解顺序(先声明先显示);重复声明以第一次为准。
 			const auto buildList = [&](const ScriptTableRef& ownerTable, const AnnotationList& list, int depth,
 				std::vector<std::string>& classStack, std::unordered_set<std::string>& visited,
 				std::vector<ComponentPropertyModel::Declaration>& out)
@@ -1580,7 +1441,7 @@ namespace World
 					if (visited.count(annotation.Name) || skipName(annotation.Name))
 						continue;
 					if (out.size() >= kMaxObjectFields)
-						break;   // 单层子字段上限(护栏)
+						break;
 					visited.insert(annotation.Name);
 					ComponentPropertyModel::Declaration declaration;
 					buildOne(annotation, ownerTable, ownerNames, depth, classStack, declaration);
@@ -1593,7 +1454,6 @@ namespace World
 			std::vector<ComponentPropertyModel::Declaration> declared;
 			std::unordered_set<std::string> visited;
 			std::vector<std::string> classStack;
-			// 表里没有声明的字段:声明仍成立,默认值保持 monostate(未设)—— 绝不写类型零值。
 			buildList(table, RootAnnotationsOf(annotations), 0, classStack, visited, declared);
 			for (const std::string& name : names)
 			{
@@ -1609,15 +1469,8 @@ namespace World
 			return declared;
 		}
 
-		// 新脚本 → 属性表同步(Luau 的所有加载路径唯一的入口):
-		//   1. 声明表 = 注解顺序 → 表序(含 Doc 与脚本里的默认值,见 BuildDeclarations);
-		//   2. liveTable(只有热重载传)里同名同类型的自有值覆盖旧值(运行期 self.X=... 的真实状态);
-		//   3. ComponentPropertyModel::SyncFromDeclarations 合并:同名同类型保留旧值(场景保存值 /
-		//      编辑器改过的值),新字段/类型变化取声明里的默认值或保持"未设"。
-		// 优先级:活表 > 场景保存值 > 脚本默认值(NULL 保持未设,绝不写零值)。
 
 
-		// 脚本表上的回调:走 __index 继承;非函数非 nil 视为加载错误。
 		bool ReadCallback(const ScriptTableRef& table, const char* name, ScriptFunctionRef* out, std::string* error)
 		{
 			if (out)
@@ -1647,8 +1500,6 @@ namespace World
 			return value;
 		}
 
-		// W4:四个生命周期回调(OnCreate/OnUpdate/OnDestroy/OnUI)周围的"当前脚本实例"作用域。
-		// events:on / timers:after/every 借它把订阅归属到 (场景令牌, 实体句柄含版本, 组件 id, Generation)。
 		ScriptEventOwner MakeScriptEventOwner(const Entity& entity, uint64_t generation)
 		{
 			ScriptEventOwner owner;
@@ -1659,8 +1510,6 @@ namespace World
 			return owner;
 		}
 
-		// C 期:按键写值 —— 字符串键走 ScriptTableRef::SetField;数字键(映射的 number/integer 键)
-		// 没有对应的 C++ 脚本表 API,走受保护的小 helper(受保护的调用失败 → 抛错,与 SetField 同落点)。
 		void SetScriptTableKey(const ScriptTableRef& table, const std::string& name, Schema::Kind keyKind,
 			const ScriptValue& value)
 		{
@@ -1681,11 +1530,6 @@ namespace World
 					? "Cannot assign script map key '" + name + "'" : error);
 		}
 
-		// 属性表 → 脚本表(实例创建 / 热重载交换前写入)。空值字段跳过:保留脚本自己的默认值。
-		// B/C 期:Object(Struct/Array/Map)属性递归建表;一个子项都没设过 → Nil(不动脚本自己的那张表)。
-		//   * Struct:子字段按名字写(未设的子字段跳过);
-		//   * Array:Lua 数组 1..n(第一个未设元素之后的元素不写 —— 数组不能有洞);
-		//   * Map:键按 KeyKind 写(字符串键 / 数字键)。
 		ScriptValue BuildPropertyScriptValue(const PropertyNode& property)
 		{
 			if (!s_Vm)
@@ -1693,7 +1537,7 @@ namespace World
 			if (property.Type != Schema::Kind::Object)
 			{
 				if (std::holds_alternative<std::monostate>(property.Value))
-					return ScriptValue::Nil();   // 未设 → 跳过(不写 nil,不清脚本字段)
+					return ScriptValue::Nil();
 				return ToScriptValueInternal(property.Value);
 			}
 			ScriptTableRef table = s_Vm->CreateTable();
@@ -1706,7 +1550,7 @@ namespace World
 				{
 					const ScriptValue childValue = BuildPropertyScriptValue(child);
 					if (childValue.IsNil())
-						continue;   // 未设的键跳过(保留脚本自己的条目)
+						continue;
 					SetScriptTableKey(table, child.Name, property.KeyKind, childValue);
 					wrote = true;
 				}
@@ -1718,7 +1562,7 @@ namespace World
 				{
 					const ScriptValue childValue = BuildPropertyScriptValue(child);
 					if (childValue.IsNil())
-						break;   // 数组不能有洞:第一个未设元素之后不再写
+						break;
 					if (!table.SetArrayElement(++index, childValue))
 						throw std::logic_error("Cannot assign script array element " + std::to_string(index));
 					wrote = true;
@@ -1730,7 +1574,7 @@ namespace World
 				{
 					const ScriptValue childValue = BuildPropertyScriptValue(child);
 					if (childValue.IsNil())
-						continue;   // 未设的子字段跳过(保留脚本自己的默认值)
+						continue;
 					if (!table.SetField(child.Name.c_str(), childValue))
 						throw std::logic_error("Cannot assign script table field '" + child.Name + "'");
 					wrote = true;
@@ -1741,10 +1585,6 @@ namespace World
 
 
 
-		// W7-3:编译并在**独立 environment** 里执行脚本(容器/源码统一走 LuauVm::LoadChunk),
-		// 取出返回的表。容器头命中但校验失败时 LoadChunk 硬失败 → 这里抛它的原始错误文本
-		// (绝不回退按源码编译)。
-		// chunkName 用逻辑脚本路径:错误文本里的文件/行号要能被编辑器直接定位。
 		ScriptTableRef InstantiateScriptTable(const std::vector<uint8_t>& bytes, const char* chunkName,
 			const ScriptTableRef& environment)
 		{
@@ -1777,9 +1617,7 @@ namespace World
 
 		void ShutdownInternal()
 		{
-			// W4:VM 关闭前先丢弃事件/计时器订阅(引用在 VM 关闭后一律失效)。
 			ResetScriptEventSubscriptions();
-			// T4:插件脚本函数账本保留,但"已绑定"状态必须清掉(下一次 Init 重新绑定)。
 			PluginScriptLibrary::OnVmShutdown();
 			s_LookupField.Release();
 			s_CollectFieldNames.Release();
@@ -1792,10 +1630,8 @@ namespace World
 			s_ActiveScene = nullptr;
 			s_SystemScripts.clear();
 			s_LoadingSystemScript.clear();
-			// T13:库缓存/加载栈在 VM 关闭前清空(引用在 VM 关闭后一律失效)。
 			s_ScriptLibCache.clear();
 			s_ScriptLibLoading.clear();
-			// M38:UI 绑定只读值查询的模块返回表缓存同 VM 生命周期一起清。
 			s_ScriptValueModuleCache.clear();
 			s_SystemWatch.reset();
 			s_OwnerThread = {};
@@ -1820,8 +1656,6 @@ namespace World
 		return s_ActiveScene;
 	}
 
-	// 系统脚本目录 → 逻辑路径前缀(<内容根>/scripts/systems → "scripts/systems/")。
-	// 逻辑路径是 VFS/磁盘的统一寻址口径(ResolveScriptSource / 热重载指纹都用它)。
 	static std::string SystemScriptPrefix(const std::filesystem::path& systemsDir)
 	{
 		const std::string leaf = systemsDir.filename().string();
@@ -1839,10 +1673,6 @@ namespace World
 		return ext == ".luau" || ext == ".lua";
 	}
 
-	// 惰性建立一份系统脚本的记录(第一次记名时建)。
-	// **注意顺序**:`ui.onDraw` 可能在 `ecs:AddSystem` 之前执行(脚本可以只画 UI、不注册系统),
-	// 所以两个入口都必须走这里 —— 早先只有 NoteScriptSystem 建记录,导致"只画 UI 的脚本"
-	// 被当成 internal 错误整份带崩(实测踩过)。
 	static SystemScriptRecord& EnsureSystemScriptRecord(const std::string& logicalPath)
 	{
 		if (SystemScriptRecord* existing = FindSystemScriptRecord(logicalPath))
@@ -1858,8 +1688,6 @@ namespace World
 		EnsureSystemScriptRecord(s_LoadingSystemScript).SystemNames.push_back(systemName);
 	}
 
-	// M55:系统脚本的 `ui.onDraw(fn)` 入口(绑定层调用)。归属 = **当前正在加载的系统脚本**;
-	// 不在加载期(交互式执行/刷新里调用)⇒ 可读错误,不做"记到某个随便的脚本名下"这种猜测。
 	void ScriptEngine::RegisterScriptUiDraw(const ScriptValue& fn, std::string* error)
 	{
 		const auto fail = [error](const char* message) {
@@ -1881,7 +1709,6 @@ namespace World
 		EnsureSystemScriptRecord(s_LoadingSystemScript).UiDraws.push_back(std::move(ref));
 	}
 
-	// M55:撤销一份系统脚本注册的全部 UI 回调(整份重跑/卸载时调用)。
 	std::size_t ScriptEngine::GetScriptErrorCount()
 	{
 		return s_ScriptErrors.size();
@@ -1912,11 +1739,8 @@ namespace World
 	std::size_t ScriptEngine::DrawScriptUi(Scene& scene, Wui::WuiContext& context)
 	{
 		AssertOwnerThread();
-		// \scene\ 现在不用:UI 回调是**只读**的返回值式交互(不像旧的 OnUI 会开结构写窗口)。
-		// 保留形参是因为宿主签名(RuntimeLayer)与“UI 阶段属于场景”的语义都在这里,不是历史残留。
 		(void)scene;
 		std::size_t failures = 0;
-		// 快照迭代:回调里允许 `ui.*` 交互(返回值式),也可能间接触发场景改动 —— 不做活遍历。
 		std::vector<std::pair<std::string, ScriptFunctionRef>> draws;
 		for (const SystemScriptRecord& record : s_SystemScripts)
 			for (const ScriptFunctionRef& fn : record.UiDraws)
@@ -1926,7 +1750,6 @@ namespace World
 		{
 			try
 			{
-				// id 前缀 = 脚本逻辑路径:两份脚本各自用 "go" 也不会撞 id(与 W3c 原设计同一口径)。
 				ScriptUiScope scope(context, entry.first.c_str());
 				std::string error;
 				if (!entry.second.Call(nullptr, 0, nullptr, &error))
@@ -1958,18 +1781,15 @@ namespace World
 
 		SetActiveScene(&scene);
 
-		// 1) 撤销这份系统脚本上次注册的系统(先拷一份名字,避免边遍历边改容器)。
 		if (SystemScriptRecord* existing = FindSystemScriptRecord(logicalPath))
 		{
 			const std::vector<std::string> names = existing->SystemNames;
 			existing->SystemNames.clear();
 			for (const std::string& systemName : names)
 				scene.UnregisterFrameSystem(systemName);
-			// M55:UI 回调同样"先清后重注册" —— 不清就会热重载一次叠一层界面。
 			existing->UiDraws.clear();
 		}
 
-		// 2) 读源(VFS 优先、磁盘回退,与其余脚本读取同一语义)。
 		std::string source;
 		std::string readError;
 		if (!ResolveScriptSource(logicalPath, source, &readError) || source.empty())
@@ -1980,7 +1800,6 @@ namespace World
 			return 0;
 		}
 
-		// 3) 整份重跑;期间的 ecs:AddSystem 经 s_LoadingSystemScript 归属到本文件。
 		s_LoadingSystemScript = logicalPath;
 		std::string error;
 		const bool ok = s_Vm->RunString(source, logicalPath.c_str(), &error);
@@ -2007,11 +1826,8 @@ namespace World
 			for (const std::string& systemName : record.SystemNames)
 				if (scene.UnregisterFrameSystem(systemName))
 					++removed;
-		// M55:UI 回调住在记录里,随记录一并清掉(不留悬空回调)。
 		s_SystemScripts.clear();
 		s_LoadingSystemScript.clear();
-		// T13:系统脚本全部卸载(场景停止/换场景)⇒ 库模块缓存一并作废,
-		// 下次加载库时重新执行(与"系统脚本整份重跑"同一生命周期口径)。
 		s_ScriptLibCache.clear();
 		return removed;
 	}
@@ -2055,7 +1871,7 @@ namespace World
 				continue;
 			const std::string logical = prefix + entry.path().filename().string();
 			if (!s_SystemWatch->IsWatched(logical))
-				s_SystemWatch->Watch(logical);   // 新文件:建基线,本帧不算变化
+				s_SystemWatch->Watch(logical);
 		}
 
 		std::size_t processed = 0;
@@ -2067,17 +1883,12 @@ namespace World
 		return processed;
 	}
 
-	// T13:受限库加载通道入口(ecs:RequireLib;实现见本文件 LoadScriptLib)。
 	bool ScriptEngine::RequireScriptLib(const std::string& name, ScriptValue& out, std::string* error)
 	{
 		AssertOwnerThread();
 		return LoadScriptLib(name, out, error);
 	}
 
-	// M38:UI 绑定只读值查询入口(声明与语义见 ScriptEngine.h)。与 RequireScriptLib 不同,本口
-	// **不抛**:所有失败(VM 未初始化 / 线程不符 / 路径或字段为空 / 脚本不存在 / 编译或执行失败 /
-	// 返回值不是表 / 字段不存在 / 值类型不可转文本)一律 false + 可读 error —— 绑定求值失败只
-	// 记一条 warning,绝不能把 UI 帧炸掉。
 	bool ScriptEngine::ReadScriptValue(const std::string& scriptPath, const std::string& field,
 		std::string& out, std::string* error)
 	{
@@ -2098,10 +1909,6 @@ namespace World
 			return fail("script binding '" + scriptPath + "." + field +
 				"' must be evaluated on the ScriptEngine owner thread");
 
-		// 脚本字节:VFS(登记的内容上下文 / Application)→ 磁盘 <内容根>/<逻辑路径>。
-		// 路径口径与 ecs 脚本一致:扩展名可省 —— 先试 `.luau`、再试 `.lua`;ReadScriptBytes 找不到时
-		// 抛 logic_error ⇒ 这里接住并转成可读 error(不抛穿绑定层)。候选**按顺序全部试完**,全部失败时
-		// 报告最后一个原因(它已经说明"文件不存在",不必再叠一层)。
 		std::vector<std::string> candidates;
 		BuildScriptValueCandidates(scriptPath, candidates);
 		std::string source;
@@ -2124,7 +1931,6 @@ namespace World
 		if (resolvedPath.empty())
 			return fail("script '" + scriptPath + "' could not be read: " + readError);
 
-		// 缓存键 = **解析后**的逻辑路径:省略扩展名与带扩展名命中同一份返回表。
 		const uint64_t fingerprint = FingerprintScriptText(source);
 		ScriptTableRef table;
 		const auto cached = s_ScriptValueModuleCache.find(resolvedPath);
@@ -2135,7 +1941,7 @@ namespace World
 		}
 		else
 		{
-			s_ScriptValueModuleCache.erase(resolvedPath);   // 内容变了(或没缓存)→ 丢掉旧表,重新执行
+			s_ScriptValueModuleCache.erase(resolvedPath);
 
 			std::string loadError;
 			ScriptFunctionRef function = s_Vm->LoadChunk(std::string_view(source), resolvedPath.c_str(),
@@ -2179,16 +1985,11 @@ namespace World
 		s_Vm = std::move(vm);
 		try
 		{
-			// W6:默认预算在 VM 建立后立即下发(所有绑定/脚本调用都在它之下)。
 			Sandbox::SetDefaultPolicy(s_Vm->State(), s_SandboxPolicy);
 			s_Bindings = std::make_unique<ScriptBindingContext>(*s_Vm);
 			if (!s_Bindings->IsValid())
 				throw std::runtime_error("[Lua] failed to create the script binding context");
 
-			// SCRIPT-V11:脚本的 `print` 由 `LuauVm::Init` 装好(`[script] ` + INFO,见 LuauVm.cpp 的
-			// scriptPrint),这里**不得再覆盖** —— 旧覆盖把它换成 trace 级的 `[Lua] …`,
-			// 默认 log_level=info 下用户在编辑器/Scripts 面板完全看不到脚本输出。
-			// (沙箱纪律不变:所有宿主注入仍必须发生在**编译脚本之前**。)
 
 			s_LookupField = CompileHelper(kFieldLookupSource, "WorldEngine.FieldLookup", &error);
 			s_CollectFieldNames = CompileHelper(kFieldCollectorSource, "WorldEngine.FieldNames", &error);
@@ -2199,44 +2000,30 @@ namespace World
 				throw std::runtime_error("[Lua] failed to create script helpers: " + error);
 
 			RegisterMathTypes();
-			// W3a-A1:组件字段代理类型(Entity:GetComponent 的返回值;映射表见 Script/BindComponentAccess.h)。
 			if (!RegisterComponentProxyBinding(*s_Bindings, &error))
 				throw std::runtime_error("[Lua] failed to register the component proxy binding: " + error);
-			// W3b:游戏服务面(Input/Level/Save 三个只读全局表;参数与失败语义见 Script/BindServices.h)。
 			if (!RegisterGameplayServiceBindings(*s_Bindings, &error))
 				throw std::runtime_error("[Lua] failed to register the gameplay service bindings: " + error);
-			// 音频与音乐全局服务面 (Audio/Music 只读全局表;见 Script/BindAudio.h)。
 			if (!RegisterAudioBindings(*s_Bindings, &error))
 				throw std::runtime_error("[Lua] failed to register the audio bindings: " + error);
-			// 物理全局服务面 (Physics 只读全局表;见 Script/BindPhysics.h)。
 			if (!RegisterPhysicsBindings(*s_Bindings, &error))
 				throw std::runtime_error("[Lua] failed to register the physics bindings: " + error);
-			// 摄像机与后处理全局服务面 (Camera/PostProcess 只读全局表;见 Script/BindCamera.h)。
 			if (!RegisterCameraBindings(*s_Bindings, &error))
 				throw std::runtime_error("[Lua] failed to register the camera & post-process bindings: " + error);
-			// Gameplay 全局服务面 (Health/SmartObject 只读全局表;见 Script/BindGameplay.h)。
 			if (!RegisterGameplayBindings(*s_Bindings, &error))
 				throw std::runtime_error("[Lua] failed to register the gameplay bindings: " + error);
-			// Streaming & GlobalState 全局服务面 (见 Script/BindStreaming.h)。
 			if (!RegisterStreamingBindings(*s_Bindings, &error))
 				throw std::runtime_error("[Lua] failed to register the streaming bindings: " + error);
-			// 粒子模拟全局服务面 (Particle 只读全局表;见 Script/BindParticle.h)。
 			if (!RegisterParticleBindings(*s_Bindings, &error))
 				throw std::runtime_error("[Lua] failed to register the particle bindings: " + error);
-			// 曲线求值与预设全局服务面 (Curve 只读全局表;见 Script/Bindings/BindCurve.h)。
 			if (!RegisterCurveBindings(*s_Bindings, &error))
 				throw std::runtime_error("[Lua] failed to register the curve bindings: " + error);
-			// W3c:UI 面(只读全局表 `ui`;宿主入口 DrawScriptUi 见 Script/BindUI.h)。
 			if (!RegisterUiBindings(*s_Bindings, &error))
 				throw std::runtime_error("[Lua] failed to register the UI bindings: " + error);
-			// W4:事件/计时器面(只读全局表 `events`/`timers`;见 Script/BindEvents.h)。
 			if (!RegisterEventBindings(*s_Bindings, &error))
 				throw std::runtime_error("[Lua] failed to register the event/timer bindings: " + error);
-			// Pure ECS: 注册全局 ecs 与 world 绑定表 (Script/BindECS.h)
 			if (!RegisterEcsBindings(*s_Bindings, &error))
 				throw std::runtime_error("[Lua] failed to register the ECS bindings: " + error);
-			// T4:插件脚本函数库(插件可能在本 VM 之前注册 —— 账本在 Script/PluginScriptLibrary.h,
-			// 这里统一绑定;运行时绑定与存根渲染消费同一份描述)。
 			if (!PluginScriptLibrary::BindAll(*s_Bindings, &error))
 				throw std::runtime_error("[Lua] failed to bind the plugin script functions: " + error);
 		}
@@ -2256,22 +2043,14 @@ namespace World
 			// Hosts release all scene/preview references before entering this function.
 			ShutdownInternal();
 		}
-		// W7-3:登记不要求宿主反登记,但引擎关闭后不能再持有宿主的内容上下文
-		// (宿主可能随后销毁 WorldContext;下一次 Init() 后如需包内容请重新登记)。
 		s_ContentContext = nullptr;
 	}
 
 	void ScriptEngine::Init(WorldContext& context)
 	{
-		// W7-3:只登记内容上下文,不触碰 VM 生命周期(可在 Init() 之前或之后调用;可重复覆盖)。
 		s_ContentContext = &context;
 	}
 
-	// P2 W8:逻辑脚本路径 → 可编辑的磁盘绝对路径(声明见 Script/HotReload.h)。
-	// 实现落在本文件是为了复用 ReadScriptBytes 的 VFS 选择顺序:登记的内容上下文优先,
-	// 未登记回退 Application(s_ContentContext 是本文件的文件内静态)。
-	// 语义:Vfs::Normalize 校验(拒绝绝对路径/盘符/"."/".." 段)→ VFS 命中且来源是 Package
-	// → 报"包内不可编辑";否则要求 <当前内容根>/<path> 是常规文件,成功时返回其绝对路径。
 	bool ResolveScriptDiskPath(std::string_view logicalPath, std::filesystem::path& out, std::string* error)
 	{
 		Vfs::Path normalized;
@@ -2286,12 +2065,11 @@ namespace World
 
 		const Vfs::Vfs* vfs = nullptr;
 		if (s_ContentContext)
-			vfs = &s_ContentContext->Vfs();          // U3:headless 只挂包 provider
+			vfs = &s_ContentContext->Vfs();
 		else if (Application::HasInstance())
 			vfs = &Application::Get().GetContext().Vfs();
 		if (vfs)
 		{
-			// 包内脚本是编译产物:没有可编辑的源文件,只有磁盘(开发树)上的脚本可写/可打开。
 			Vfs::StatInfo stat;
 			std::error_code statError;
 			if (vfs->Resolve(normalized, stat, statError) && stat.source == Vfs::Source::Package)
@@ -2403,7 +2181,6 @@ namespace World
 		RegisterBuiltinEntityLuaType();
 		RegisterBuiltinMat3LuaType();
 		RegisterBuiltinMat4LuaType();
-		// quat 在 DefineMathType 中登记反射,下面的 BindFunc 循环统一绑定(vec2/vec3/vec4 同路径)。
 		for (const auto& type : LuaReflectionRegistry::GetTable())
 			if (type.BindFunc) type.BindFunc(*s_Bindings);
 	}
@@ -2411,8 +2188,6 @@ namespace World
 	bool ScriptEngine::GenerateLuaStubs()
 	{
 		AssertOwnerThread();
-		// W3a-A2:宿主存在时把 schema 注册表带进生成链路,组件块随 WE_FIELD 自动更新;
-		// 无 Application 的纯工具/测试进程没有注册表,保持既有"仅 Lua 类型"输出。
 		if (Application::HasInstance())
 			return GenerateLuaStubs(Application::Get().GetContext().Schemas());
 
@@ -2438,17 +2213,14 @@ namespace World
 		serviceList.reserve(serviceCount);
 		for (std::size_t index = 0; index < serviceCount; ++index)
 			serviceList.push_back(&services[index]);
-		// 音频与音乐全局服务面 (Audio / Music 只读全局表)
 		std::size_t audioCount = 0;
 		const ScriptServiceBinding* audioTables = AudioServiceBindings(&audioCount);
 		for (std::size_t index = 0; index < audioCount; ++index)
 			serviceList.push_back(&audioTables[index]);
-		// 物理全局服务面 (Physics 只读全局表)
 		std::size_t physicsCount = 0;
 		const ScriptServiceBinding* physicsTables = PhysicsServiceBindings(&physicsCount);
 		for (std::size_t index = 0; index < physicsCount; ++index)
 			serviceList.push_back(&physicsTables[index]);
-		// 摄像机与后处理全局服务面 (Camera / PostProcess 只读全局表)
 		std::size_t cameraCount = 0;
 		const ScriptServiceBinding* cameraTables = CameraServiceBindings(&cameraCount);
 		for (std::size_t index = 0; index < cameraCount; ++index)
@@ -2461,7 +2233,6 @@ namespace World
 		const ScriptServiceBinding* strTables = StreamingServiceBindings(&strCount);
 		for (std::size_t index = 0; index < strCount; ++index)
 			serviceList.push_back(&strTables[index]);
-		// 粒子模拟与 VFX 复合特效全局服务面 (Particle / VFX 只读全局表)
 		std::size_t particleCount = 0;
 		const ScriptServiceBinding* particleTables = ParticleServiceBindings(&particleCount);
 		for (std::size_t index = 0; index < particleCount; ++index)
@@ -2470,32 +2241,24 @@ namespace World
 		const ScriptServiceBinding* vfxTables = VfxServiceBindings(&vfxCount);
 		for (std::size_t index = 0; index < vfxCount; ++index)
 			serviceList.push_back(&vfxTables[index]);
-		// 曲线求值全局服务面 (Curve 只读全局表)
 		std::size_t curveCount = 0;
 		const ScriptServiceBinding* curveTables = CurveServiceBindings(&curveCount);
 		for (std::size_t index = 0; index < curveCount; ++index)
 			serviceList.push_back(&curveTables[index]);
-		// W3c:UI 块渲染在服务块之后、组件块之前(与脚本可见的全局表顺序一致)。
 		std::size_t uiCount = 0;
 		const ScriptServiceBinding* uiTables = ScriptUiBindings(&uiCount);
 		std::vector<const ScriptServiceBinding*> uiList;
 		uiList.reserve(uiCount);
 		for (std::size_t index = 0; index < uiCount; ++index)
 			uiList.push_back(&uiTables[index]);
-		// W4:events/timers 与 Input/Level/Save 同属"全局只读表",沿用服务块的渲染链路
-		// (描述表在 BindEvents.cpp,不改 LuaStubGenerator)。
 		std::size_t eventCount = 0;
 		const ScriptServiceBinding* eventTables = ScriptEventBindings(&eventCount);
 		for (std::size_t index = 0; index < eventCount; ++index)
 			serviceList.push_back(&eventTables[index]);
-		// Pure ECS:`ecs` / `world` 表与 events/timers 同属"全局只读表",走同一条存根渲染链路
-		// (描述表在 BindECS.cpp,注册循环与存根共用同一份)。
 		std::size_t ecsCount = 0;
 		const ScriptServiceBinding* ecsTables = ScriptEcsBindings(&ecsCount);
 		for (std::size_t index = 0; index < ecsCount; ++index)
 			serviceList.push_back(&ecsTables[index]);
-		// T4:插件脚本函数库块追加在既有全部块之后(顺序 = 命名空间升序、组内 (插件 id, 函数名);
-		// 零插件 = 空列表 ⇒ 存根与入库夹具逐字节一致)。
 		if (!LuaStubGenerator::Generate(path, LuaReflectionRegistry::GetTable(), components, serviceList,
 			uiList, PluginScriptLibrary::StubTables(), error))
 		{

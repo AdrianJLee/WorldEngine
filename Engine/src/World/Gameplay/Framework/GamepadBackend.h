@@ -11,11 +11,10 @@ namespace World::Gameplay
 	struct GamepadState
 	{
 		bool Connected = false;
-		uint16_t Buttons = 0;   // 16 个标准按钮位图
+		uint16_t Buttons = 0;
 		float Axes[6] = { 0.0f }; // LX, LY, RX, RY, LT, RT
 	};
 
-	// 手柄硬件抽象后端 (XInput 优先 + GLFW Gamepad 降级 + Headless Mock 支持)
 	class WLD_API GamepadBackend
 	{
 	public:
@@ -25,10 +24,8 @@ namespace World::Gameplay
 		void Shutdown();
 		bool Poll(uint32_t slot, GamepadState& outState);
 
-		// 震动控制 (slot: 0..3, left/right motor: [0, 1])
 		bool SetVibration(uint32_t slot, float leftMotor, float rightMotor);
 
-		// Headless 与单元测试模拟控制
 		void SetMockConnected(uint32_t slot, bool connected);
 		void SetMockState(uint32_t slot, uint16_t buttons, const float axes[6]);
 		void ClearMock();

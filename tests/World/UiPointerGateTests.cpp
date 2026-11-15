@@ -1,17 +1,5 @@
-// World.UiPointerGate — GameUI(M9)UI 输入路由闭环,headless。
 //
-// 覆盖(派工单验收):
-//   A. `GameHost::SetPointerCaptured` 语义:
-//      * 捕获=true ⇒ 鼠标键位一律按抬起(InputSystem 快照里**不产生按下**,也没有按下沿);
-//      * 捕获=false ⇒ 鼠标动作正常进入快照;
-//      * 只影响指针:同一帧的键盘动作不受影响;
-//      * "消费一次即复位":宿主下一帧不再设置 ⇒ 鼠标恢复(捕获不跨帧泄漏)。
-//   B. `UiHost::RouteInput` 未启用(没有 `.wui`)⇒ 返回 false 且**零命令、零副作用**。
-//   C. `UiPlatformInputSampler` 无窗口(headless)⇒ 零状态、零边沿(绝不轮询不存在的窗口)。
 //
-// 说明:headless 没有 Application/窗口 ⇒ GameHost 的平台轮询分支不执行,这里的"注入"直接喂
-// InputService(与 FrameTimeTests A2 同一路径)。真实窗口才成立的"平台轮询 + 滚轮归零"分支
-// 本文件覆盖不到(报告已注明,不谎报)。
 
 #include "World/Core/Core.h"
 #include "World/Core/WorldContext.h"
@@ -42,7 +30,6 @@ namespace
 	}
 #define CHECK(expression) Check(static_cast<bool>(expression), #expression, __LINE__)
 
-	// 探针映射:一个鼠标动作(Fire = 左键)+ 一个键盘动作(Jump = 空格)。
 	InputMap MakePointerProbeMap()
 	{
 		InputMap map;
@@ -56,7 +43,6 @@ namespace
 		return map;
 	}
 
-	// ---- A. GameHost 指针捕获语义 ----
 
 	void TestHostPointerCapture()
 	{
@@ -78,28 +64,24 @@ namespace
 
 		const Timestep frame(1.0f / 60.0f);
 
-		// A1:未捕获 ⇒ 注入的鼠标按下进入快照(对照组;证明后面的"没有按下"不是假阴性)。
 		input.SetKeyState(0, InputDevice::Mouse, 0, true);
 		host.Tick(frame, false);
 		CHECK(InputSystem::IsDown(*scene, "Fire"));
 		CHECK(InputSystem::WasPressed(*scene, "Fire"));
 
-		// A2:捕获 ⇒ 同一注入被压成抬起 ⇒ 快照里没有按下,也没有按下沿。
 		host.SetPointerCaptured(true);
 		host.Tick(frame, false);
-		CHECK(!host.IsPointerCaptured());   // "消费一次即复位"
+		CHECK(!host.IsPointerCaptured());
 		CHECK(!InputSystem::IsDown(*scene, "Fire"));
 		CHECK(!InputSystem::WasPressed(*scene, "Fire"));
 		CHECK(!InputSystem::IsDown(*scene, "Jump"));
 
-		// A3:捕获只影响指针 —— 同一帧键盘动作不受影响。
 		input.SetKeyState(0, InputDevice::Key, 32, true);
 		host.SetPointerCaptured(true);
 		host.Tick(frame, false);
 		CHECK(InputSystem::IsDown(*scene, "Jump"));
 		CHECK(!InputSystem::IsDown(*scene, "Fire"));
 
-		// A4:"消费一次即复位" —— 宿主不再设置 ⇒ 下一帧鼠标恢复,捕获不跨帧泄漏。
 		input.SetKeyState(0, InputDevice::Mouse, 0, true);
 		host.Tick(frame, false);
 		CHECK(InputSystem::IsDown(*scene, "Fire"));
@@ -109,11 +91,10 @@ namespace
 		CHECK(!GameApp::Exists());
 	}
 
-	// ---- B. UiHost::RouteInput 未启用 ⇒ false + 零命令 ----
 
 	void TestRouteInputDisabled()
 	{
-		UiHost host;   // 未 Initialize = 没有 `.wui`
+		UiHost host;
 		CHECK(!host.Enabled());
 		CHECK(host.DocumentPath().empty());
 		CHECK(host.Commands().Empty());
@@ -125,18 +106,16 @@ namespace
 		click.Wheel = -1.0f;
 		click.ViewportSize = { 1280.0f, 720.0f };
 
-		CHECK(!host.RouteInput(click));   // 未启用 ⇒ 不消费指针
-		CHECK(host.Commands().Empty());   // 零命令(零副作用)
+		CHECK(!host.RouteInput(click));
+		CHECK(host.Commands().Empty());
 		CHECK(host.Commands().Size() == 0);
 
-		// ClearCommands 幂等;未启用时重复路由仍然零副作用。
 		host.ClearCommands();
 		CHECK(host.Commands().Empty());
 		CHECK(!host.RouteInput(click));
 		CHECK(host.Commands().Empty());
 	}
 
-	// ---- C. 平台采样器 headless 回退 ----
 
 	void TestSamplerHeadlessFallback()
 	{

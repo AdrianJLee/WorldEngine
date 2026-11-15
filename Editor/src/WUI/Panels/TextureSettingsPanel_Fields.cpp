@@ -91,8 +91,6 @@ void TextureSettingsPanel::SaveAndBake(bool force, PanelHost& host){
 			return;
 		EnsureContentRoot();
 
-		// 导入源(可选)先在**这里**校验:非法 / 不存在 → 行内错误 + 不落盘(不改 .wtex、不重烘)。
-		// M4-TEX P9:容器不依赖它(留空 = 用内嵌 payload);旧式文件(没有 payload)才必须有源图。
 		const std::string trimmedSource = TrimAscii(m_SourceBuffer);
 		std::string sourceTextError;
 		if (!Editor::ValidateTextureSourceText(m_ContentRoot, trimmedSource, sourceTextError))
@@ -113,10 +111,6 @@ void TextureSettingsPanel::SaveAndBake(bool force, PanelHost& host){
 		if (sourceChanged)
 			TouchPreviewRevision();
 
-		// 1) 定 payload(一张纹理 = 一个文件 = 设置头 + 内嵌源字节):
-		//    * 已有容器 payload → **逐字节保持**(只改设置不碰 payload);
-		//    * 导入源这一行被改过(或还没有 payload)→ 用该文件的原始字节(同一张图重导入 = 同字节);
-		//    * 两者都没有 → 没有可内嵌的源,给可读错误(不再写旧式文件)。
 		std::vector<uint8_t> payload = m_Payload;
 		const bool sourceEdited = trimmedSource != m_LoadedSourceText;
 		if (!trimmedSource.empty() && (payload.empty() || sourceEdited))
@@ -149,7 +143,6 @@ void TextureSettingsPanel::SaveAndBake(bool force, PanelHost& host){
 			return;
 		}
 
-		// 2) 保存资产 = **单文件容器**(头 + `---payload` + 源字节;原子替换)。
 		std::string writeError;
 		TextureAssetFile container;
 		container.Settings = m_Settings;
@@ -163,13 +156,11 @@ void TextureSettingsPanel::SaveAndBake(bool force, PanelHost& host){
 				m_Ctx->RecordOp("texture", "apply-failed", m_AssetLogical, writeError);
 			return;
 		}
-		// 刚落盘的 .wtex 进资产目录(增量刷新,不重扫内容根)。
 		host.RefreshAssetCatalog(m_AssetLogical);
 		m_Payload = std::move(payload);
 		m_Container = true;
 		m_LegacyAsset = false;
 		m_LoadedSourceText = trimmedSource;
-		// 字节来源 = 资产自身(容器);外部源图只是可选的导入源。
 		m_SourceLogical = m_AssetLogical;
 		m_AssetFileExists = true;
 		m_Dirty = false;
@@ -184,7 +175,6 @@ void TextureSettingsPanel::SaveAndBake(bool force, PanelHost& host){
 				m_AssetStamp = stamp;
 		}
 
-		// 3) 就地重烘 `<主名>.wtexc`(内容根)+ 失效材质贴图缓存。
 		std::string bakeError;
 		if (!Editor::BakeTextureArtifactNow(m_ContentRoot, m_AssetLogical, m_Settings, bakeError))
 		{
@@ -200,7 +190,6 @@ void TextureSettingsPanel::SaveAndBake(bool force, PanelHost& host){
 			"Saved {asset} and baked {artifact}", { { "asset", m_AssetLogical },
 				{ "artifact", std::filesystem::path(ArtifactAbsolutePath()).filename().generic_string() } });
 		m_StatusIsError = false;
-		// 形态说明 + 盘上的可选导入源(容器本身不依赖它)。
 		Editor::TextureSourceResolution resolution;
 		m_ImportSourceLogical.clear();
 		if (Editor::ResolveTextureSource(m_ContentRoot, m_AssetLogical, m_Settings, resolution))
@@ -209,7 +198,6 @@ void TextureSettingsPanel::SaveAndBake(bool force, PanelHost& host){
 			"Single-file asset: {bytes} bytes embedded; the import source is optional.",
 			{ { "bytes", std::to_string(m_Payload.size()) } });
 		RefreshArtifactState(true);
-		// 3) 刚写出的产物直接当预览(不必等防抖的第二次烘)。
 		if (UploadArtifactFromDisk())
 		{
 			m_BakedRevision = m_PreviewRevision;

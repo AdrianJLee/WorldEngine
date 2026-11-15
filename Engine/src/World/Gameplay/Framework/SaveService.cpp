@@ -47,7 +47,7 @@ namespace World::Gameplay
 		{
 			if (const char* overrideDir = std::getenv("WLD_SAVE_DIR"))
 			{
-				userRoot = overrideDir;   // 开发/自动化测试覆盖
+				userRoot = overrideDir;
 			}
 			else if (const char* localAppData = std::getenv("LOCALAPPDATA"))
 			{
@@ -97,7 +97,6 @@ namespace World::Gameplay
 		return true;
 	}
 
-	// ---- 写档 ----
 
 	bool SaveService::Save(uint32_t slot, const std::string& levelId)
 	{
@@ -105,7 +104,6 @@ namespace World::Gameplay
 		if (!WriteDocument(slot, levelId))
 			return false;
 
-		// 先写临时文件再原子替换:任何中途失败都不会破坏已有存档。
 		std::error_code error;
 		std::filesystem::create_directories(m_SaveRoot, error);
 		if (error)
@@ -141,11 +139,9 @@ namespace World::Gameplay
 			<< YAML::Key << "Timestamp" << YAML::Value << timestamp
 			<< YAML::EndMap;
 
-		// 全局块
 		out << YAML::Key << "Globals" << YAML::Value << YAML::BeginMap;
 		for (const auto& [key, value] : m_Globals)
 		{
-			// 带类型落盘:全局块的值类型必须显式保存,否则 YAML 标量往返后无法可靠还原 int/bool/string。
 			out << YAML::Key << key << YAML::Value << YAML::BeginMap
 				<< YAML::Key << "Type" << YAML::Value << static_cast<int>(value.Type)
 				<< YAML::Key << "Value" << YAML::Value;
@@ -160,13 +156,9 @@ namespace World::Gameplay
 		}
 		out << YAML::EndMap;
 
-		// 场景块:实体(UUID 键)→ SaveTrait 白名单内的组件字段
 		out << YAML::Key << "Entities" << YAML::Value << YAML::BeginSeq;
-		// 只读遍历:SaveService 是 Scene 的 friend(见 Scene.h),直接用 registry 而不经
-		// GetRegistry()(非 const 版本会触发"运行期结构写"断言,const 版本在 entt 3.x 不支持遍历)。
 		entt::registry& registry = scene->m_Registry;
 		auto& storage = registry.storage<entt::entity>();
-		// 层级引用落成 UUID(entt 句柄跨会话无效):先建 handle → UUID 表。
 		std::unordered_map<entt::entity, UUID> uuidByHandle;
 		for (const entt::entity handle : storage)
 			if (registry.all_of<UUIDComponent>(handle))
@@ -178,7 +170,6 @@ namespace World::Gameplay
 				continue;
 
 			out << YAML::BeginMap;
-			// UUID 以 uint64 落盘(与 .wd 的 schema 写法等价,避免依赖 yaml-cpp 的自定义转换)。
 			out << YAML::Key << "UUID" << YAML::Value
 				<< static_cast<uint64_t>(entity.GetComponent<UUIDComponent>().ID);
 			for (const Schema::TypeSchema* schema : schemas.List(Schema::TypeCategory::Component))
@@ -197,7 +188,6 @@ namespace World::Gameplay
 					writer.WriteField(field, instance);
 				writer.EndType(*schema);
 			}
-			// 引用:层级(父子)按 UUID 落盘,读档时重建 —— 直接存 entt 句柄会指向错误实体。
 			if (entity.HasComponent<HierarchyComponent>())
 			{
 				const HierarchyComponent& hierarchy = entity.GetComponent<HierarchyComponent>();
@@ -258,7 +248,6 @@ namespace World::Gameplay
 		return true;
 	}
 
-	// ---- 读档 ----
 
 	bool SaveService::Load(uint32_t slot)
 	{
@@ -321,7 +310,6 @@ namespace World::Gameplay
 			}
 		}
 
-		// 全局块
 		if (const YAML::Node globals = root["Globals"]; globals && globals.IsMap())
 		{
 			for (const auto& entry : globals)
@@ -346,7 +334,6 @@ namespace World::Gameplay
 			}
 		}
 
-		// 场景块:按 UUID 找实体 → 逐组件读字段(field id 由 schema 决定)
 		std::unordered_map<UUID, Entity> byUuid;
 		entt::registry& registry = scene->m_Registry;
 		auto& storage = registry.storage<entt::entity>();
@@ -376,7 +363,6 @@ namespace World::Gameplay
 				}
 				else
 				{
-					// 存档里有、当前场景没有:按存档重建实体(只含 SaveTrait 组件 —— 表现类组件由场景资产负责)。
 					const entt::entity created = registry.create();
 					registry.emplace<UUIDComponent>(created, uuid);
 					entity = Entity(scene, created);
@@ -409,7 +395,6 @@ namespace World::Gameplay
 					}
 				}
 
-				// 引用重建:层级父子按 UUID 解析回 entt 句柄;引用不到的目标计入报告(失效引用可检出)。
 				if (const YAML::Node hierarchyNode = entityNode["Hierarchy"];
 					hierarchyNode && hierarchyNode.IsMap())
 				{
@@ -453,8 +438,6 @@ namespace World::Gameplay
 		}
 
 		WLD_CORE_INFO("[save] loaded slot {} (version {})", slot, version);
-		// 读档后必须重算缓存:TransformComponent 的缓存矩阵与层级世界矩阵不会自动刷新,
-		// 否则数据虽然还原了,画面/拾取仍停在旧状态(实测"读取没效果")。
 		for (const entt::entity handle : registry.view<TransformComponent>())
 			registry.get<TransformComponent>(handle).RecalculateTransform();
 		Hierarchy::UpdateWorldTransforms(registry);
@@ -509,7 +492,7 @@ namespace World::Gameplay
 			}
 			try
 			{
-				const YAML::Node root = YAML::Load(text);   // 只读头,不整档应用
+				const YAML::Node root = YAML::Load(text);
 				const YAML::Node header = root["SaveHeader"];
 				if (!header)
 					throw std::runtime_error("missing SaveHeader");

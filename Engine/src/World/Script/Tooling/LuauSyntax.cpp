@@ -32,7 +32,6 @@ namespace World
 			}
 			return false;
 		}
-		// version 0 = 错误装载体:第 1 字节起是 ":<line>: <message>"(与 ScriptArtifact::Pack 同一口径)。
 		if (static_cast<unsigned char>(bytecode[0]) != 0)
 			return true;
 		std::string text = bytecode.substr(1);

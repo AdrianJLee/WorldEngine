@@ -6,11 +6,7 @@ namespace World
 using namespace MaterialEditorPanelDetail;
 
 
-	// ---- U25-M2:C 引用者(谁在用这个材质)----
 	//
-	// 口径(方案 §C):扫内容根里的 .wd / .wprefab / .wmodel,**直接文本匹配**本材质的逻辑路径
-	// (归一化分隔符 + 大小写不敏感),不解析字段语义;带 2s TTL,不每帧读盘。
-	// 零引用 = 明确写"无引用"(不是空白);扫描失败 = 把可读原因显示出来。
 void MaterialEditorPanel::RefreshReferences(double now, bool force){
 		(void)force;
 		m_RefsTime = now;
@@ -18,7 +14,7 @@ void MaterialEditorPanel::RefreshReferences(double now, bool force){
 		m_Refs.clear();
 		m_RefsError.clear();
 		if (m_Path.empty())
-			return;   // 未落盘的材质没有资产路径,别人引用不到它
+			return;
 		const std::filesystem::path root = ContentRootPath();
 		std::error_code rootError;
 		if (!std::filesystem::is_directory(root, rootError))
@@ -48,7 +44,7 @@ void MaterialEditorPanel::RefreshReferences(double now, bool force){
 			std::error_code sizeError;
 			const uintmax_t size = std::filesystem::file_size(entry.path(), sizeError);
 			if (sizeError || size > 16u * 1024u * 1024u)
-				continue;   // 超大文件不当文本读(引用一定写在文本头/场景行里)
+				continue;
 			std::ifstream file(entry.path(), std::ios::binary);
 			if (!file)
 				continue;
@@ -89,7 +85,6 @@ float MaterialEditorPanel::DrawReferences(Wui::WuiContext& ctx, const Wui::WuiRe
 		}
 		else if (m_Refs.empty())
 		{
-			// 零引用必须写出来(方案 §C:不是空白)。
 			label = Wui::Tr("panel.material.refs.none", "No references");
 			tooltip = Wui::Tr("panel.material.refs.none.tooltip",
 				"No scene / prefab / model under the content root mentions this material path yet.");
@@ -119,7 +114,6 @@ float MaterialEditorPanel::DrawReferences(Wui::WuiContext& ctx, const Wui::WuiRe
 			node.Panel = Wui::WuiAccessibility::Get().CurrentPanel();
 			node.Kind = "button";
 			node.Label = label;
-			// value = 纯计数(脚本按它断言"引用者 +1");类型分解放在 tooltip 里。
 			node.Value = std::to_string(m_Refs.size());
 			node.Tooltip = tooltip;
 			node.Rect = rowRect;
@@ -143,7 +137,6 @@ float MaterialEditorPanel::DrawReferences(Wui::WuiContext& ctx, const Wui::WuiRe
 		}
 		if (!m_RefsOpen)
 			return rect.H;
-		// 展开:逐条列出引用者(逻辑路径 + 类型);点一条 = 在内容浏览器里选中并定位它。
 		for (size_t index = 0; index < shown; ++index)
 		{
 			const RefEntry& entry = m_Refs[index];
@@ -209,7 +202,6 @@ float MaterialEditorPanel::DrawReferences(Wui::WuiContext& ctx, const Wui::WuiRe
 	}
 
 
-	// ---- U25-M2:A 把材质接回场景(Assign to Selection / 撤销本次赋值)----
 void MaterialEditorPanel::AssignToSelection(PanelHost& host){
 		if (!m_Material)
 			return;
@@ -255,7 +247,6 @@ void MaterialEditorPanel::UndoAssign(PanelHost& host){
 				+ (message.empty()
 					? Wui::Tr("panel.material.status.entity_gone", "the entity is gone") : message);
 			m_StatusIsError = true;
-			// 实体已失效(被删除/换场景):不再提供撤销,避免反复失败。
 			m_AssignUndoValid = false;
 			m_AssignUndoEntity = Entity {};
 			return;
@@ -269,7 +260,6 @@ void MaterialEditorPanel::UndoAssign(PanelHost& host){
 	}
 
 
-	// ---- U25-M2:D Save As…(变体的入口)----
 std::string MaterialEditorPanel::SaveAsTarget() const{
 		const std::string name = MaterialBaseName(m_SaveAsName);
 		std::string folder;
@@ -296,7 +286,6 @@ std::string MaterialEditorPanel::SaveAsNameError() const{
 					"Name cannot contain \\ / : * ? \" < > |");
 		if (name.back() == '.' || name.back() == ' ')
 			return Wui::Tr("panel.material.saveas.name.trailing", "Name cannot end with a dot or a space");
-		// 方案 §D:不覆盖源文件 —— 目标就是源文件时禁用并说明。
 		if (!m_Path.empty()
 			&& MaterialLibrary::NormalizePath(SaveAsTarget()) == MaterialLibrary::NormalizePath(m_Path))
 			return Wui::Tr("panel.material.saveas.name.source",
@@ -313,7 +302,6 @@ void MaterialEditorPanel::OpenSaveAsModal(Wui::WuiContext& ctx, PanelHost& host)
 		m_SaveAsOpenedFrame = static_cast<uint32_t>(ctx.Frame());
 		m_SaveAsFailure.clear();
 		m_SaveAsFailureFor.clear();
-		// 默认名 = <原名>_variant;默认目录 = 当前材质所在目录(未落盘时 materials/)。
 		const std::filesystem::path source(m_Path);
 		std::string stem = source.stem().string();
 		if (stem.empty())
@@ -363,7 +351,6 @@ void MaterialEditorPanel::DrawSaveAsModal(Wui::WuiContext& ctx, PanelHost& host)
 		bool escapePressed = false;
 		if (!Wui::BeginModalFrame(ctx, frameDesc, &frame, &escapePressed, theme))
 		{
-			// 模态被别处清掉:收回状态,不留悬空(与 Create Prefab 同一条规则)。
 			CloseSaveAsModal(ctx, host);
 			return;
 		}
@@ -375,11 +362,10 @@ void MaterialEditorPanel::DrawSaveAsModal(Wui::WuiContext& ctx, PanelHost& host)
 		const float fieldX = frame.X + 110.0f;
 		const float fieldW = frame.W - 126.0f - 72.0f;
 
-		// ---- 名称(后缀 .wmat 自动补,常显在右侧)----
 		Wui::Label(ctx, { labelX, frame.Y + 49.0f },
 			Wui::Tr("panel.material.saveas.name", "Name"), theme.TextMuted, 13.0f);
 		const Wui::WuiRect nameRect { fieldX, frame.Y + 44.0f, fieldW, 24.0f };
-		NoteFocusOwningRect(nameRect);   // MAT-UI3b:模态里的名称输入自己接手焦点
+		NoteFocusOwningRect(nameRect);
 		const bool nameFocused = ctx.Focus() == nameId;
 		Wui::TextFieldA11y nameA11y;
 		nameA11y.Label = Wui::Tr("panel.material.saveas.name", "Name");
@@ -391,7 +377,6 @@ void MaterialEditorPanel::DrawSaveAsModal(Wui::WuiContext& ctx, PanelHost& host)
 		if (!nameError.empty())
 			Wui::Label(ctx, { fieldX, frame.Y + 71.0f }, nameError, theme.Danger, 12.0f);
 
-		// ---- 目录(内容根下的目录,可搜索;缺目录会自动新建)----
 		const std::string folderLabel = Wui::Tr("panel.material.saveas.folder", "Folder");
 		Wui::Label(ctx, { labelX, frame.Y + 99.0f }, folderLabel, theme.TextMuted, 13.0f);
 		const Wui::WuiRect folderRect { fieldX, frame.Y + 94.0f, fieldW, 24.0f };
@@ -422,7 +407,6 @@ void MaterialEditorPanel::DrawSaveAsModal(Wui::WuiContext& ctx, PanelHost& host)
 				Wui::Tr("panel.material.saveas.folder.note",
 					"Folder does not exist yet — it will be created"), theme.Warning, 12.0f);
 
-		// ---- 实时落点回显 ----
 		const std::string target = SaveAsTarget();
 		if (!m_SaveAsFailure.empty() && m_SaveAsFailureFor != target)
 		{
@@ -449,7 +433,6 @@ void MaterialEditorPanel::DrawSaveAsModal(Wui::WuiContext& ctx, PanelHost& host)
 			Wui::WuiAccessibility::Get().Register(node);
 		}
 
-		// ---- 目标已存在 = 红字 + 主按钮变 Overwrite(源文件永远不覆盖)----
 		std::error_code existsError;
 		const bool targetExists = nameError.empty() && std::filesystem::exists(
 			ContentRootPath() / std::filesystem::path(target), existsError);
@@ -476,9 +459,6 @@ void MaterialEditorPanel::DrawSaveAsModal(Wui::WuiContext& ctx, PanelHost& host)
 			node.Visible = true;
 			Wui::WuiAccessibility::Get().Register(node);
 		}
-		// ---- M3:变体语义说明(Parent = 当前材质 + 只写覆盖字段)----
-		// 这里必须**写清**产物是什么:`Parent:` 指向当前材质,文件里只出现"当前材质自己
-		// 覆盖过的字段",不是整份拷贝(源文件与源材质的继承链都不动)。
 		const std::string variantNote = m_Path.empty()
 			? Wui::Tr("panel.material.saveas.variant.unsaved",
 				"This material has never been saved, so the variant starts as a full standalone copy "
@@ -505,7 +485,6 @@ void MaterialEditorPanel::DrawSaveAsModal(Wui::WuiContext& ctx, PanelHost& host)
 			Wui::WuiAccessibility::Get().Register(node);
 		}
 
-		// ---- 底部按钮条:主按钮(Create Variant / Overwrite)+ Cancel ----
 		const bool canCreate = nameError.empty();
 		const float footerY = frame.Y + frame.H - Wui::ModalFooterPadding - Wui::ModalFooterHeight;
 		const Wui::WuiRect okRect { frame.X + frame.W - 16.0f - 150.0f, footerY, 150.0f,
@@ -533,14 +512,10 @@ void MaterialEditorPanel::DrawSaveAsModal(Wui::WuiContext& ctx, PanelHost& host)
 		if ((okClicked || (nameSubmitted && !justOpened)) && canCreate)
 		{
 			const std::string base = MaterialBaseName(m_SaveAsName);
-			// M3:变体 = `Parent: <当前材质>` + 只写覆盖字段(不是整份拷贝;源文件与源材质的
-			// 覆盖集都不动)。覆盖集照抄源材质 —— 源怎么写,变体就怎么写;源没写的字段
-			// 继续沿着 Parent 链继承。v1 全字段老文件因此写出"全字段 + Parent"。
 			std::string error;
 			std::string savedPath;
 			if (m_Path.empty())
 			{
-				// 未落盘材质没有文件可当父级:退回整份拷贝(旧口径),状态里会写清没有 Parent。
 				Ref<Material> variant = MaterialLibrary::Get().CreateDefault(base);
 				MaterialDesc desc = m_Material->GetDesc();
 				desc.Name = base;
@@ -560,7 +535,6 @@ void MaterialEditorPanel::DrawSaveAsModal(Wui::WuiContext& ctx, PanelHost& host)
 				const std::filesystem::path absolute = ContentRootPath() / std::filesystem::path(target);
 				if (MaterialIO::WriteFileText(absolute.generic_string(), text, &error))
 				{
-					// 写盘后重新解析(含父级链):面板切开的是**磁盘上的**变体,不是临时实例。
 					std::string reloadError;
 					if (MaterialLibrary::Get().Reload(target, &reloadError)
 						|| MaterialLibrary::Get().Load(target, &reloadError))
@@ -580,7 +554,6 @@ void MaterialEditorPanel::DrawSaveAsModal(Wui::WuiContext& ctx, PanelHost& host)
 			else
 			{
 				ctx.RecordOp("material", "saveas", savedPath, m_Path);
-				// 当前面板切到新材质(标题/路径/校验都跟着新文档走)。
 				OpenMaterial(savedPath);
 				host.SelectContentAsset(savedPath, "material-saveas");
 				m_Status = Wui::Tr("panel.material.status.saved_as", "Saved as ") + savedPath
@@ -595,7 +568,6 @@ void MaterialEditorPanel::DrawSaveAsModal(Wui::WuiContext& ctx, PanelHost& host)
 			closeRequested = true;
 		else if (escapePressed)
 		{
-			// Esc 分层:目录下拉展开时先关下拉,第二次才关模态。
 			if (folderPopupWasOpen)
 				ctx.ClosePopup(folderId);
 			else
@@ -607,11 +579,7 @@ void MaterialEditorPanel::DrawSaveAsModal(Wui::WuiContext& ctx, PanelHost& host)
 	}
 
 
-	// ---- U25-M2:B 拖放(内容浏览器 ↔ 材质编辑器)----
 	//
-	// 核心 WUI 的拖拽态是**每个窗口一份**,而内容浏览器(主窗口停靠面板)与材质编辑器
-	// (独立窗口/附加标签)不可能同时渲染 —— 所以释放由**源窗口**用全局光标命中这里登记的
-	// 落点矩形(屏幕物理像素),投递一次 drop;本面板在渲染时取走。见 Editor::AssetDropBridge。
 bool MaterialEditorPanel::PayloadToLogical(const std::string& payload, std::string* logical){
 		if (payload.rfind("file:", 0) != 0)
 			return false;
@@ -643,9 +611,6 @@ void MaterialEditorPanel::RegisterSlotDrop(const Wui::WuiContext& ctx, PanelHost
 	}
 
 
-	// 跨窗口拖放的**交接**:面板只取走一次投放并把逻辑路径转出来(`PayloadToLogical`),值怎么写、
-	// 能不能写由调用点(组件返回值 + 写入口)决定 —— 拖放与下拉选择走**同一条**赋值路径。
-	// 载荷不可用(拖 .wmat 到槽位 / 不支持的扩展名)在这里给出可读状态行,并算"已消费"。
 bool MaterialEditorPanel::TakeSlotDrop(PanelHost& host, const std::string& key, std::string* outLogical){
 		(void)host;
 		if (outLogical)
@@ -659,14 +624,12 @@ bool MaterialEditorPanel::TakeSlotDrop(PanelHost& host, const std::string& key, 
 		const std::string extension = LowerExtension(logical);
 		if (extension == ".wmat")
 		{
-			// 方案 §B:.wmat 拖到槽位不做特殊处理,只给可读反馈。
 			m_Status = Wui::Tr("panel.material.status.drop_wmat_on_slot",
 				"This row is a texture slot: drop a texture asset (.wtex) or an image "
 				"(.png/.jpg/.jpeg/.tga/.bmp) here, or drop the .wmat on the title to open it");
 			m_StatusIsError = true;
 			return true;
 		}
-		// M4-TEX-P6a:资产(`.wtex`)与源图(图片)都是合法落点;写进去的就是拖进来的那个逻辑路径。
 		if (!IsTextureRefExtension(extension))
 		{
 			m_Status = Wui::Tr("panel.material.status.drop_type", "Unsupported drop type: ") + logical;
@@ -699,11 +662,7 @@ std::string MaterialEditorPanel::ResolvedTextureRefFor(const std::string& key) c
 	}
 
 
-	// ---- M4-TEX-P11:贴图引用的定位 ----
 	//
-	// 定位 = 复用宿主既有的"在内容浏览器选中"通道(`PanelHost::SelectContentAsset`);
-	// 源图(`.png`)与纹理资产(`.wtex`)走同一条。按钮由 `Wui::WuiTexturePicker` 画
-	// (`IdPrefix + ".locate"`),这里只处理它置位的那一次请求。
 void MaterialEditorPanel::RevealTextureRef(PanelHost& host, const std::string& logical){
 		if (logical.empty())
 			return;
@@ -770,7 +729,6 @@ void MaterialEditorPanel::RequestOpenMaterial(Wui::WuiContext& ctx, const std::s
 		}
 		if (m_Material && m_Material->IsDirty())
 		{
-			// 有未保存改动:先确认(不静默丢弃),确认后走同一条 OpenMaterial。
 			m_PendingOpenPath = normalized;
 			m_OpenConfirmOpen = true;
 			ctx.SetModal(Wui::HashId("material.openconfirm.modal"));
@@ -782,7 +740,6 @@ void MaterialEditorPanel::RequestOpenMaterial(Wui::WuiContext& ctx, const std::s
 	}
 
 
-	// M3:头部的"打开父材质" —— 同窗口切文档,复用 RequestOpenMaterial 的未保存确认路径。
 void MaterialEditorPanel::OpenParentMaterial(Wui::WuiContext& ctx, PanelHost& host){
 		if (!m_Material)
 			return;
@@ -835,7 +792,6 @@ void MaterialEditorPanel::DrawOpenConfirmModal(Wui::WuiContext& ctx, PanelHost& 
 			m_OpenConfirmOpen = false;
 			m_PendingOpenPath.clear();
 		}
-		// 先收 overlay 再清模态态(BeginModalFrame/EndModalFrame 必须成对)。
 		Wui::EndModalFrame(ctx);
 		if (openPending)
 		{

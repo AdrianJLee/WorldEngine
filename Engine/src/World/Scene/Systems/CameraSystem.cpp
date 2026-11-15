@@ -15,7 +15,6 @@ namespace World
 		constexpr float kDefaultPerspectiveNear = 0.1f;
 		constexpr float kDefaultPerspectiveFar = 100.0f;
 
-		// 进程级投影重建计数(测试/诊断用):只在 EnsureView 真的重算时 +1。
 		uint64_t s_ProjectionRebuildCount = 0;
 
 		bool IsFinite(float value)
@@ -28,7 +27,6 @@ namespace World
 			return (IsFinite(value) && value > 0.0f) ? value : fallback;
 		}
 
-		// 有效宽高比:FixedAspectRatio 时取组件里的权威值,否则跟视口;两者都退化时回退 1:1。
 		float EffectiveAspect(const CameraSettings& settings, bool fixedAspectRatio,
 			uint32_t viewportWidth, uint32_t viewportHeight)
 		{
@@ -45,7 +43,6 @@ namespace World
 
 		bool SameParams(const CameraSettings& left, const CameraSettings& right)
 		{
-			// sizeof==32 且无填充(SceneCamera.h 的 static_assert),可以逐字节比较。
 			return std::memcmp(&left, &right, sizeof(CameraSettings)) == 0;
 		}
 	}
@@ -62,7 +59,6 @@ namespace World
 
 		settings.m_AspectRatio = SafePositive(settings.m_AspectRatio, safeAspect);
 
-		// Perspective:FOV ∈ (0,180),near>0,far>near。
 		settings.m_PerspectiveFOV = (IsFinite(settings.m_PerspectiveFOV) &&
 			settings.m_PerspectiveFOV > 0.0f && settings.m_PerspectiveFOV < 180.0f)
 			? settings.m_PerspectiveFOV : kDefaultPerspectiveFOV;
@@ -71,7 +67,6 @@ namespace World
 		if (!(settings.m_PerspectiveFarClip > settings.m_PerspectiveNearClip))
 			settings.m_PerspectiveFarClip = settings.m_PerspectiveNearClip + 1.0f;
 
-		// Orthographic:zoom>0,far>near(near/far 允许为负,与原语义一致)。
 		settings.m_OrthographicZoom = SafePositive(settings.m_OrthographicZoom, 1.0f);
 		if (!IsFinite(settings.m_OrthographicNearClip))
 			settings.m_OrthographicNearClip = -1.0f;
@@ -93,7 +88,6 @@ namespace World
 		auto* view = registry.try_get<CameraViewComponent>(entity);
 		if (!component || !view)
 		{
-			// 结构写只允许在提交点做,这里绝不补建 ⇒ 兜底并只警告一次。
 			static bool s_WarnedMissingView = false;
 			if (!s_WarnedMissingView)
 			{
@@ -109,8 +103,6 @@ namespace World
 
 		CameraSettings params = component->Camera;
 
-		// 像素风专用相机评估 (Pixel Perfect 2D Camera):
-		// 自动计算最大整数倍缩放 (1x, 2x, 3x...) 并换算精准的正交视场半高，彻底杜绝像素拉伸形变
 		if (auto* pixelCam = registry.try_get<PixelPerfectCameraComponent>(entity))
 		{
 			const int refW = std::max(1, pixelCam->ReferenceResolution.x);

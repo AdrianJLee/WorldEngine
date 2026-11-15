@@ -17,31 +17,19 @@ namespace World
 		std::vector<std::thread> s_Workers;
 		JobQueue* s_Queues = nullptr;         // [queueCount][kPriorityCount]
 		uint32_t s_WorkerCount = 0;
-		// ---- 数据布局门禁 D:并发写字段独占 cache line(标准 docs/dev/performance-and-data-layout.md
-		// §4.8 M3 伪共享 / R3)。提交侧每个任务写 s_PendingJobs,完成侧每个任务写 s_StatExecuted 与
-		// s_PendingJobs —— 若它们落在同一条 64B 线,该线会在所有核之间来回失效(乒乓)。
-		// 实测(2026-10-05,build/x64-Debug,WorldLayoutBenchmarks 用例 A,4 worker):
-		//   挤在一起:35.72 ms / 60000 task(595.3 ns/task);各自独占:见 tools/agents/dispatch/reports/DL-STD-bench.md(收益在本机噪声内不可分辨,如实记录)。
-		// 代价 = 7 × 64B = 448B 进程级静态内存,换来提交路径不再跨核争同一条线。
-		// R3 的机器可读形式:`ConcurrencyOwned<T>` 把每个并发写字段包成 64B 对齐的类型,
-		// 于是 alignof == 64 是**类型级**事实(而不是只作用于某个变量声明的 alignas),
-		// 数组/成员/静态变量都自动独占 cache line。
 		template <typename T>
 		struct alignas(64) ConcurrencyOwned { T Value; };
 
 		ConcurrencyOwned<std::atomic<bool>> s_Running;
-		ConcurrencyOwned<std::atomic<int>> s_PendingJobs;   // 已提交未完成(含未开始)的任务数
+		ConcurrencyOwned<std::atomic<int>> s_PendingJobs;
 
-		// 溢出队列:某条线程队列满时接管,保证任务不丢。
 		std::mutex s_OverflowMutex;
 		std::deque<JobDecl> s_Overflow;
 
-		// 等待/唤醒:提交与完成时通知阻塞中的线程。
 		std::mutex s_WakeMutex;
 		std::condition_variable s_WakeCv;
-		ConcurrencyOwned<std::atomic<uint32_t>> s_WaiterCount;   // 无等待者时跳过锁与 notify(提交路径上的大头开销)
+		ConcurrencyOwned<std::atomic<uint32_t>> s_WaiterCount;
 
-		// R3 证据义务:并发写字段必须各自独占一条 cache line。
 		ConcurrencyOwned<std::atomic<uint64_t>> s_StatExecuted;
 		ConcurrencyOwned<std::atomic<uint64_t>> s_StatStolen;
 		ConcurrencyOwned<std::atomic<uint64_t>> s_StatExecutedWhileWaiting;
@@ -61,7 +49,7 @@ namespace World
 
 	uint32_t JobSystem::QueueCount()
 	{
-		return s_WorkerCount + 1;   // 工作线程 + 主线程
+		return s_WorkerCount + 1;
 	}
 
 	bool JobSystem::IsRunning()
@@ -71,7 +59,6 @@ namespace World
 
 	bool JobSystem::ParallelAllowed()
 	{
-		// 进程级缓存:环境变量在运行期不变,避免每次调用都 getenv。
 		static const bool allowed = []
 		{
 			const char* value = std::getenv("WLD_NO_PARALLEL");
@@ -102,7 +89,7 @@ namespace World
 		if (threadCount == 0)
 		{
 			const uint32_t hardware = std::thread::hardware_concurrency();
-			threadCount = hardware > 1 ? hardware - 1 : 1;   // 修掉 hc-1 在 hc==0 时的下溢
+			threadCount = hardware > 1 ? hardware - 1 : 1;
 		}
 		threadCount = std::min(threadCount, kMaxWorkers);
 
@@ -111,7 +98,7 @@ namespace World
 		s_Running.Value.store(true, std::memory_order_release);
 		s_PendingJobs.Value.store(0, std::memory_order_relaxed);
 
-		LocalIndex() = s_WorkerCount;   // 主线程使用最后一条队列
+		LocalIndex() = s_WorkerCount;
 
 		for (uint32_t i = 0; i < s_WorkerCount; ++i)
 		{
@@ -139,7 +126,7 @@ namespace World
 		{
 			std::lock_guard<std::mutex> lock(s_OverflowMutex);
 			for (JobDecl& job : s_Overflow)
-				Complete(job);   // 未执行的任务也要归还计数器/负载
+				Complete(job);
 			s_Overflow.clear();
 		}
 
@@ -154,7 +141,6 @@ namespace World
 	{
 		if (!s_Running.Value.load(std::memory_order_acquire))
 		{
-			// 未初始化(或已关闭):同步执行,保持调用方语义。
 			JobDecl local = std::move(job);
 			if (local.Counter)
 				local.Counter->Count.fetch_add(1, std::memory_order_release);
@@ -263,7 +249,7 @@ namespace World
 	void JobSystem::NotifyAll()
 	{
 		if (s_WaiterCount.Value.load(std::memory_order_relaxed) == 0)
-			return;   // 没有线程在等:不取锁、不 notify
+			return;
 		std::lock_guard<std::mutex> lock(s_WakeMutex);
 		s_WakeCv.notify_all();
 	}
@@ -348,7 +334,6 @@ namespace World
 				continue;
 			}
 
-			// 空闲:短自旋(低延迟) → 条件变量阻塞(不烧 CPU)。
 			if (spin++ < 256)
 			{
 				std::this_thread::yield();

@@ -1,14 +1,5 @@
-// RHI 资源字节估算(GPU 驻留统计用)。
 //
-// 为什么单独一个文件:VRAM 数字只有在**口径写清楚**时才有意义。这里只回答一个
-// 问题——"按 desc 分配,这张纹理/这个缓冲占用多少**设备内存**",不回答"驱动实际
-// 分配了多少"(后者需要 VK_EXT_memory_budget / GL 扩展,本期不引入)。
 //
-// 口径与边界(读数字前必看):
-//   * 按 mip 逐级求和(每级 max(1, dim>>i)),与 Vulkan/GL 的分配语义一致;
-//   * 未知格式返回 0 并计入 `UnaccountedTextures()`,**不静默当成 0 字节**——
-//     "没算进去"和"真的 0 字节"是两件事(见 docs/dev/profiling.md 的缺失语义);
-//   * 不含驱动对齐/填充、不含交换链图像(不归引擎所有)。
 
 #include "wldpch.h"
 #include "World/RHI/RhiTexture.h"
@@ -22,7 +13,6 @@ namespace World::Rhi
 		std::atomic<uint64_t> g_UnaccountedTextures { 0 };
 		std::atomic<uint64_t> g_AccountedTextures { 0 };
 
-		// 每像素位数(未压缩格式)。0 = 未知/压缩(压缩走块计算)。
 		uint32_t BitsPerPixel(Format format)
 		{
 			switch (format)
@@ -77,12 +67,10 @@ namespace World::Rhi
 				case Format::R32G32B32A32_SINT:
 				case Format::R32G32B32A32_SFLOAT: return 128;
 
-				// 24 位 RGB 在 RHI 里没有对应枚举(R32G32B32 未定义)⇒ 落到未知分支。
-				default: return 0;   // 未知或压缩
+				default: return 0;
 			}
 		}
 
-		// 每块字节数(BC 压缩,块 = 4×4 像素)。
 		uint32_t BlockBytes(Format format)
 		{
 			switch (format)
@@ -138,7 +126,6 @@ namespace World::Rhi
 		}
 		total *= depth;
 		total *= (desc.ArrayLayers > 0 ? desc.ArrayLayers : 1);
-		// 6 面立方图在枚举里没有单独类型;按 ArrayLayers 计,不重复乘。
 
 		if (mip0 == 0)
 		{

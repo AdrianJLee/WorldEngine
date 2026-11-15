@@ -15,9 +15,6 @@ int main(int argc, char** argv)
 #endif
 	World::Log::Init();
 
-	// 宿主(Editor / Runtime)与 WorldRuntime.dll 的布局契约:世代不一致时**干净退出**,
-	// 不要带着错误偏移继续跑(实测会崩在 DLL 内部的物理调试绘制里,栈上看不到真因)。
-	// 契约与覆盖边界见 RuntimeContract.h。
 	if (!WE_RUNTIME_LAYOUT_MATCHES())
 	{
 		std::fprintf(stderr,
@@ -30,8 +27,6 @@ int main(int argc, char** argv)
 
 	World::WorldContext context;
 
-	// 插桩不再有"会话"概念:进程生命周期由 Telemetry::Init/Shutdown 管,
-	// trace 只在**按需采集**窗口内产出(环境变量或 AI 命令驱动,见 docs/dev/profiling.md)。
 	auto app = World::CreateApplication(context);
 	app->Run();
 	delete app;

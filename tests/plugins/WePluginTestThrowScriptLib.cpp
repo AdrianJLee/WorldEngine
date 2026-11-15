@@ -1,12 +1,4 @@
-// PLUG-T4 负例:注册了脚本函数之后 Register 抛异常 —— 契约违约的回滚路径。
 //
-// 单测断言:
-//   * 条目被拒绝(Status::Rejected + 可读诊断);
-//   * best-effort Unregister 被调用(插件日志 "unregister-after-script-throw");
-//   * 宿主兜底回收把 throwlib.ping 强删并记 WARN("was not unregistered by the plugin"),
-//     账本与 VM 全局表都不留成员;
-//   * 之后可以干净重载(不留脏账)。
-// 只依赖公共 ABI 头(不链接 World)。
 #include "PluginTestSupport.h"
 
 #include <cstdint>
@@ -47,7 +39,6 @@ namespace
 
 	void Unregister(World::WorldContext&)
 	{
-		// 违约(回滚测试):不注销 —— 宿主兜底回收必须强删 + 记 WARN。
 		WeTestPlugin::Log("unregister-after-script-throw");
 	}
 

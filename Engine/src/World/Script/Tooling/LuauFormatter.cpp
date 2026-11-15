@@ -61,8 +61,6 @@ namespace World
 			return delta;
 		}
 
-		// 行内空白折叠:token(串/注释/算子等)原样保留,只归一化 token 之间的空隙 ——
-		// 连续空白折成一个空格;括号/方括号/花括号内侧、逗号分号前后的空隙直接去掉。
 		std::string NormalizeInnerSpacing(std::string_view line,
 			const std::vector<Wui::WuiCodeToken>& tokens)
 		{
@@ -89,8 +87,6 @@ namespace World
 					? std::min<std::size_t>(tokens[tokenIndex].StartByte, line.size())
 					: line.size();
 				const std::string_view gap = line.substr(pos, nextTokenStart - pos);
-				// 逐段处理:空白段与非空白段分开(例如 "   a " 里的 'a' 两侧各是一段空白,
-				// 不能合并成一次折叠,否则 `a =` 会变成 `a=`——用户实测)。
 				std::size_t i = 0;
 				while (i < gap.size())
 				{
@@ -134,7 +130,6 @@ namespace World
 			const std::size_t end = source.find('\n', pos);
 			const bool lastLine = end == std::string_view::npos;
 			std::string_view raw = source.substr(pos, (lastLine ? source.size() : end) - pos);
-			// 行尾符(CRLF 保留 CRLF,LF 保留 LF)。
 			const bool crlf = !raw.empty() && raw.back() == '\r';
 			std::string_view line = raw;
 			if (crlf)
@@ -147,7 +142,6 @@ namespace World
 			LuauHighlighter::HighlightLine(line, scanning, tokens);
 			if (insideContinuation)
 			{
-				// 块注释/长字符串内部:原样保留(改缩进/去空白会改内容)。
 				out.append(line);
 			}
 			else if (!trimmed.empty())

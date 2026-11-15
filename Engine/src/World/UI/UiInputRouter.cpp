@@ -22,7 +22,6 @@ namespace World::UI
 			return prop != nullptr ? &prop->Value : nullptr;
 		}
 
-		// 与 `UiPainter` 同一值编码协议(true/1/yes/on 为真)。
 		bool BoolProp(const UiNodeInstance& node, std::string_view name, bool fallback)
 		{
 			const std::string* value = FindProp(node, name);
@@ -56,7 +55,6 @@ namespace World::UI
 			return glm::vec2 { node.Rect.X + node.Rect.W * 0.5f, node.Rect.Y + node.Rect.H * 0.5f };
 		}
 
-		// 与 `UiPainter` 同一值编码协议(颜色/尺寸之外的纯数值属性)。
 		float NumberProp(const UiNodeInstance& node, std::string_view name, float fallback)
 		{
 			const std::string* value = FindProp(node, name);
@@ -73,7 +71,6 @@ namespace World::UI
 			return value != nullptr ? *value : std::move(fallback);
 		}
 
-		// 与 `UiPainter::PaintSlider` 的无障碍 Value 同一格式(便于脚本/测试直接比对)。
 		std::string FormatNumber(float value)
 		{
 			char buffer[32] = {};
@@ -81,7 +78,6 @@ namespace World::UI
 			return std::string(buffer);
 		}
 
-		// UTF-32 码点 → UTF-8(非法码点忽略;编辑缓冲以 UTF-8 存,退格按码点删)。
 		void AppendUtf8(std::string& text, uint32_t codepoint)
 		{
 			if (codepoint <= 0x7Fu)
@@ -108,7 +104,6 @@ namespace World::UI
 			}
 		}
 
-		// 删掉最后一个 UTF-8 码点(连同其续字节)。
 		void PopUtf8(std::string& text)
 		{
 			if (text.empty())
@@ -120,7 +115,6 @@ namespace World::UI
 		}
 	}
 
-	// ---- 判定 ----
 
 	bool UiInputRouter::IsInteractiveType(const UiNodeInstance& node)
 	{
@@ -144,7 +138,6 @@ namespace World::UI
 			return false;
 		if (FindProp(node, "visible") != nullptr && !BoolProp(node, "visible", true))
 			return false;
-		// 可见 = 与视口内容矩形有实际重叠(矩形完全在内容矩形外 = 不可见)。
 		const Wui::WuiRect& content = viewport.ContentRect;
 		const float rectRight = rect.X + rect.W;
 		const float rectBottom = rect.Y + rect.H;
@@ -167,7 +160,6 @@ namespace World::UI
 		return overflow != nullptr && (*overflow == "scroll" || *overflow == "auto" || *overflow == "Scroll");
 	}
 
-	// ---- 焦点 ----
 
 	std::vector<std::string> UiInputRouter::FocusOrder(const UiScreen& screen) const
 	{
@@ -213,7 +205,7 @@ namespace World::UI
 		if (m_FocusedId.empty())
 			return;
 		if (m_Domain == UiFocusDomain::Text)
-			return;   // 文本域由显式入口管理生命周期
+			return;
 		const UiNodeInstance* node = screen.Find(m_FocusedId);
 		if (node == nullptr || !IsFocusable(*node, screen.Viewport()))
 			m_FocusedId.clear();
@@ -239,7 +231,7 @@ namespace World::UI
 		if (!found)
 			index = delta >= 0 ? 0 : count - 1;
 		else
-			index = ((index + delta) % count + count) % count;   // 环绕
+			index = ((index + delta) % count + count) % count;
 		SetFocusedInternal(order[static_cast<std::size_t>(index)], UiFocusDomain::Navigation);
 		return true;
 	}
@@ -256,8 +248,6 @@ namespace World::UI
 			return true;
 		}
 
-		// 几何规则(确定性):候选必须落在该方向的半平面(主轴增量 > epsilon);
-		// 打分 = 主轴距离 + 2 × 垂直偏离;取最小,平手保绘制顺序靠前者。
 		const glm::vec2 origin = NodeCenter(*current);
 		const UiNodeInstance* best = nullptr;
 		float bestScore = 0.0f;
@@ -290,12 +280,11 @@ namespace World::UI
 			}
 		}
 		if (best == nullptr)
-			return false;   // 该方向没有候选:按键仍算被 UI 处理(由调用方决定)
+			return false;
 		SetFocusedInternal(best->Id, UiFocusDomain::Navigation);
 		return true;
 	}
 
-	// ---- 命中 ----
 
 	const UiNodeInstance* UiInputRouter::ResolveTarget(const UiScreen& screen, const UiNodeInstance* hit) const
 	{
@@ -304,7 +293,6 @@ namespace World::UI
 		{
 			if (IsInteractiveType(*current))
 			{
-				// 最近的交互祖先被禁用/不可见 ⇒ 整条链不可点(不穿透到更上层)。
 				return IsNodeEnabled(*current) && IsNodeVisible(*current, screen.Viewport())
 					? current : nullptr;
 			}
@@ -371,9 +359,7 @@ namespace World::UI
 		EmitNodeEvent(node, ClickEventName(), std::string());
 	}
 
-	// 指针在设计空间的位置 → 滑条值。与 `UiPainter::PaintSlider` 同一口径:
 	// fraction = clamp((x - rect.X) / rect.W, 0, 1);value = min + fraction*(max-min);
-	// 有 `step`(>0)时按 step 量化并再钳位到 [min,max]。
 	float UiInputRouter::SliderValueFromPointer(const UiNodeInstance& node, glm::vec2 designPoint) const
 	{
 		const float minValue = NumberProp(node, "min", 0.0f);
@@ -397,8 +383,6 @@ namespace World::UI
 	{
 		m_Editing = true;
 		m_EditingNodeId = node.Id;
-		// 初值:宿主预置(`SetEditingText`)优先;否则读节点属性(绘制用 `value`,
-		// 派工单口径允许 `text` 作兼容),都没有 = 空。
 		m_EditingOriginal = TextProp(node, "value", TextProp(node, "text"));
 		const auto preset = m_TextPresets.find(node.Id);
 		m_EditingText = preset != m_TextPresets.end() ? preset->second : m_EditingOriginal;
@@ -424,7 +408,6 @@ namespace World::UI
 	{
 		if (!m_Editing)
 			return;
-		// 放弃 = 回到原值;编辑缓冲保留"原值"供宿主/测试读取,但不产生 Commit。
 		m_EditingText = m_EditingOriginal;
 		m_Editing = false;
 		m_EditingNodeId.clear();
@@ -440,7 +423,6 @@ namespace World::UI
 			m_EditingText = std::move(text);
 	}
 
-	// ---- 键盘 / 焦点导航 ----
 
 	void UiInputRouter::HandleKeyboard(const UiScreen& screen, const Wui::WuiInputState& input)
 	{
@@ -451,20 +433,19 @@ namespace World::UI
 		if (tab)
 		{
 			if (m_Domain == UiFocusDomain::Text)
-				m_Domain = UiFocusDomain::Navigation;   // Tab 退出文本域
+				m_Domain = UiFocusDomain::Navigation;
 			MoveFocusLinear(screen, input.Shift ? -1 : 1);
 			m_Frame.KeyboardConsumed = true;
-			return;   // 一帧只做一件事
+			return;
 		}
 
 		if (m_Domain == UiFocusDomain::Text)
 		{
 			if (!input.TextInput.empty())
 				m_Frame.KeyboardConsumed = true;
-			return;   // 方向键/回车归文本编辑器(独立焦点域)
+			return;
 		}
 
-		// 方向键/手柄 = UI 导航键:无论是否找到候选,都由 UI 消费,不能漏给玩法。
 		bool directionPressed = false;
 		if (WasTriggered(input, World::Right))
 		{
@@ -500,8 +481,6 @@ namespace World::UI
 		}
 	}
 
-	// M13②:文本框编辑态的键盘语义(与"仅文本焦点域"区分:编辑态下 Backspace/Enter/Escape
-	// 生效,方向键/Tab 不导航)。
 	void UiInputRouter::HandleEditingKeyboard(const UiScreen& screen, const Wui::WuiInputState& input)
 	{
 		if (WasTriggered(input, World::Backspace))
@@ -512,13 +491,13 @@ namespace World::UI
 		}
 		if (WasTriggered(input, World::Enter) || WasTriggered(input, World::KPEnter))
 		{
-			CommitEditing(screen);   // 值 = 编辑中的文本
+			CommitEditing(screen);
 			m_Frame.KeyboardConsumed = true;
 			return;
 		}
 		if (WasTriggered(input, World::Escape))
 		{
-			CancelEditing();         // 放弃 = 回到原值,不产生 Commit
+			CancelEditing();
 			m_Frame.KeyboardConsumed = true;
 			return;
 		}
@@ -529,12 +508,10 @@ namespace World::UI
 			m_Frame.KeyboardConsumed = true;
 			return;
 		}
-		// 编辑态:方向键保持"文本域语义"(不归 UI),Tab 被 UI 吃掉但**不导航**。
 		if (WasTriggered(input, World::Tab))
 			m_Frame.KeyboardConsumed = true;
 	}
 
-	// ---- 路由 ----
 
 	bool UiInputRouter::Route(const UiScreen& screen, const Wui::WuiInputState& input, UiScreen* scrollTarget)
 	{
@@ -542,9 +519,8 @@ namespace World::UI
 		m_Frame.Focus.From = m_FocusedId;
 		m_Frame.Focus.To = m_FocusedId;
 
-		ValidateFocus(screen);   // 页面切换/禁用后,旧焦点可能已失效
+		ValidateFocus(screen);
 
-		// 编辑态挂在已消失的节点上(切页 / 热重载)⇒ 静默取消,不留悬空状态。
 		if (m_Editing && screen.Find(m_EditingNodeId) == nullptr)
 			CancelEditing();
 
@@ -553,7 +529,6 @@ namespace World::UI
 		const bool pressed = input.MouseDown[0] || input.MouseClicked[0] || input.MouseDoubleClicked[0];
 		const glm::vec2 designPoint = screen.Viewport().PhysicalToDesign(input.MousePos);
 
-		// ---- M13①:滑条拖拽(跨帧;拖拽期间指针必须消费,玩法不得收到)----
 		if (m_Dragging)
 		{
 			m_Frame.PointerConsumed = true;
@@ -562,7 +537,7 @@ namespace World::UI
 			const bool released = input.MouseReleased[0] || !input.MouseDown[0];
 			if (dragNode == nullptr || !IsNodeEnabled(*dragNode) || !IsNodeVisible(*dragNode, screen.Viewport()))
 			{
-				m_Dragging = false;   // 节点失效:静默结束(不推 Commit)
+				m_Dragging = false;
 				m_DragNodeId.clear();
 			}
 			else if (released)
@@ -574,7 +549,6 @@ namespace World::UI
 			}
 			else
 			{
-				// 按住期间每帧一条 Change(与绘制同一套 min/max/step)。
 				EmitNodeEvent(*dragNode, ChangeEventName(),
 					FormatNumber(SliderValueFromPointer(*dragNode, designPoint)));
 			}
@@ -585,19 +559,16 @@ namespace World::UI
 
 		if (HasPointerEvent(input))
 		{
-			// 按下别处:先提交正在编辑的文本框(重新按下同一个框除外)。
 			if (m_Editing && pressed &&
 				!(target != nullptr && IsTextFieldNode(*target) && target->Id == m_EditingNodeId))
 			{
 				CommitEditing(screen);
-				// 结束编辑的那一次按下由 UI 吃掉:玩法不得因为"点空白退出输入"而同帧拿到这一下。
 				m_Frame.PointerConsumed = true;
 			}
 
 			if (pressed && target != nullptr && IsTextFieldNode(*target) &&
 				IsNodeEnabled(*target) && IsNodeVisible(*target, screen.Viewport()))
 			{
-				// M13②:点聚焦 → 文本焦点域 + 编辑态(不推 Click)。
 				if (!(m_Editing && m_EditingNodeId == target->Id))
 					BeginEditing(*target);
 				m_Frame.PointerConsumed = true;
@@ -606,7 +577,6 @@ namespace World::UI
 			else if (pressed && target != nullptr && IsSliderNode(*target) &&
 				IsNodeEnabled(*target) && IsNodeVisible(*target, screen.Viewport()))
 			{
-				// M13①:按下落在滑条 = 进入拖拽,立即推一条 Change。
 				m_Dragging = true;
 				m_DragNodeId = target->Id;
 				SetFocusedInternal(target->Id, UiFocusDomain::Navigation);
@@ -626,7 +596,6 @@ namespace World::UI
 			}
 		}
 
-		// ---- M13③:滚轮命中滚动容器 ⇒ 消费 + 偏移落地 ----
 		if (input.Wheel != 0.0f)
 		{
 			const UiNodeInstance* scroller = ResolveScrollContainer(screen, hit);
@@ -636,10 +605,9 @@ namespace World::UI
 				m_Frame.WheelTargetId = scroller->Id;
 				if (scrollTarget != nullptr)
 				{
-					// 步长 = `scrollStep`(设计单位,默认 40);钳位是 `SetScrollOffset` 的唯一实现。
 					const float step = NumberProp(*scroller, "scrollStep", 40.0f);
 					glm::vec2 offset = screen.ScrollOffset(scroller->Id);
-					offset.y += -input.Wheel * step;   // 滚轮向下(负)= 内容下移 ⇒ 偏移增
+					offset.y += -input.Wheel * step;
 					scrollTarget->SetScrollOffset(scroller->Id, offset);
 				}
 			}
@@ -688,8 +656,7 @@ namespace World::UI
 			m_Frame.Focus.To = m_FocusedId;
 			return false;
 		}
-		const bool consumed = Route(*screen, input, nullptr);   // UiPage::Screen 是 const:不落地滚动偏移
-		// 模态/覆盖/调试层打开:最高层之外的指针一律不穿透(即使没落在控件上)。
+		const bool consumed = Route(*screen, input, nullptr);
 		if (!consumed && blocking && m_ModalBarrier && HasPointerEvent(input))
 		{
 			m_Frame.PointerConsumed = true;

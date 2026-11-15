@@ -23,7 +23,6 @@ namespace World
 
 	uint16_t RuleTile::ResolveTile(const Tilemap& tilemap, int x, int y) const
 	{
-		// 8 邻域相对偏移: [0:NW, 1:N, 2:NE, 3:W, 4:E, 5:SW, 6:S, 7:SE]
 		static const int dx[8] = { -1,  0,  1, -1,  1, -1,  0,  1 };
 		static const int dy[8] = { -1, -1, -1,  0,  0,  1,  1,  1 };
 
@@ -72,38 +71,31 @@ namespace World
 		const uint8_t N = static_cast<uint8_t>(RuleNeighbor::NotThis);
 		const uint8_t X = static_cast<uint8_t>(RuleNeighbor::Ignore);
 
-		// 1. 孤立地块 (上下左右皆空)
 		rt.AddRule({ { X, N, X,  N, N,  X, N, X }, static_cast<uint16_t>(baseTileId + 15) });
 
-		// 2. 外部四角 (Outer Corners: 忽略无关对角线，使 2x2、L形及任意矩形均能精准识别转角)
-		rt.AddRule({ { X, N, X,  N, T,  X, T, X }, static_cast<uint16_t>(baseTileId + 1) }); // 左上外角
-		rt.AddRule({ { X, N, X,  T, N,  X, T, X }, static_cast<uint16_t>(baseTileId + 2) }); // 右上外角
-		rt.AddRule({ { X, T, X,  N, T,  X, N, X }, static_cast<uint16_t>(baseTileId + 3) }); // 左下外角
-		rt.AddRule({ { X, T, X,  T, N,  X, N, X }, static_cast<uint16_t>(baseTileId + 4) }); // 右下外角
+		rt.AddRule({ { X, N, X,  N, T,  X, T, X }, static_cast<uint16_t>(baseTileId + 1) });
+		rt.AddRule({ { X, N, X,  T, N,  X, T, X }, static_cast<uint16_t>(baseTileId + 2) });
+		rt.AddRule({ { X, T, X,  N, T,  X, N, X }, static_cast<uint16_t>(baseTileId + 3) });
+		rt.AddRule({ { X, T, X,  T, N,  X, N, X }, static_cast<uint16_t>(baseTileId + 4) });
 
-		// 单行/单列末端外角兜底
-		rt.AddRule({ { X, N, X,  N, T,  X, N, X }, static_cast<uint16_t>(baseTileId + 1) }); // 水平左端
-		rt.AddRule({ { X, N, X,  T, N,  X, N, X }, static_cast<uint16_t>(baseTileId + 2) }); // 水平右端
-		rt.AddRule({ { X, N, X,  N, N,  X, T, X }, static_cast<uint16_t>(baseTileId + 1) }); // 垂直上端
-		rt.AddRule({ { X, T, X,  N, N,  X, N, X }, static_cast<uint16_t>(baseTileId + 3) }); // 垂直下端
+		rt.AddRule({ { X, N, X,  N, T,  X, N, X }, static_cast<uint16_t>(baseTileId + 1) });
+		rt.AddRule({ { X, N, X,  T, N,  X, N, X }, static_cast<uint16_t>(baseTileId + 2) });
+		rt.AddRule({ { X, N, X,  N, N,  X, T, X }, static_cast<uint16_t>(baseTileId + 1) });
+		rt.AddRule({ { X, T, X,  N, N,  X, N, X }, static_cast<uint16_t>(baseTileId + 3) });
 
-		// 3. 四个边缘 (Edges)
-		rt.AddRule({ { X, N, X,  T, T,  X, T, X }, static_cast<uint16_t>(baseTileId + 5) }); // 上边缘
-		rt.AddRule({ { X, T, X,  T, T,  X, N, X }, static_cast<uint16_t>(baseTileId + 6) }); // 下边缘
-		rt.AddRule({ { X, T, X,  N, T,  X, T, X }, static_cast<uint16_t>(baseTileId + 7) }); // 左边缘
-		rt.AddRule({ { X, T, X,  T, N,  X, T, X }, static_cast<uint16_t>(baseTileId + 8) }); // 右边缘
+		rt.AddRule({ { X, N, X,  T, T,  X, T, X }, static_cast<uint16_t>(baseTileId + 5) });
+		rt.AddRule({ { X, T, X,  T, T,  X, N, X }, static_cast<uint16_t>(baseTileId + 6) });
+		rt.AddRule({ { X, T, X,  N, T,  X, T, X }, static_cast<uint16_t>(baseTileId + 7) });
+		rt.AddRule({ { X, T, X,  T, N,  X, T, X }, static_cast<uint16_t>(baseTileId + 8) });
 
-		// 4. 内部四角 (Inner Corners)
-		rt.AddRule({ { N, T, T,  T, T,  T, T, T }, static_cast<uint16_t>(baseTileId + 9) });  // 左上内角
-		rt.AddRule({ { T, T, N,  T, T,  T, T, T }, static_cast<uint16_t>(baseTileId + 10) }); // 右上内角
-		rt.AddRule({ { T, T, T,  T, T,  N, T, T }, static_cast<uint16_t>(baseTileId + 11) }); // 左下内角
-		rt.AddRule({ { T, T, T,  T, T,  T, T, N }, static_cast<uint16_t>(baseTileId + 12) }); // 右下内角
+		rt.AddRule({ { N, T, T,  T, T,  T, T, T }, static_cast<uint16_t>(baseTileId + 9) });
+		rt.AddRule({ { T, T, N,  T, T,  T, T, T }, static_cast<uint16_t>(baseTileId + 10) });
+		rt.AddRule({ { T, T, T,  T, T,  N, T, T }, static_cast<uint16_t>(baseTileId + 11) });
+		rt.AddRule({ { T, T, T,  T, T,  T, T, N }, static_cast<uint16_t>(baseTileId + 12) });
 
-		// 5. 垂直管道 / 水平管道
-		rt.AddRule({ { X, T, X,  N, N,  X, T, X }, static_cast<uint16_t>(baseTileId + 13) }); // 垂直柱
-		rt.AddRule({ { X, N, X,  T, T,  X, N, X }, static_cast<uint16_t>(baseTileId + 14) }); // 水平道
+		rt.AddRule({ { X, T, X,  N, N,  X, T, X }, static_cast<uint16_t>(baseTileId + 13) });
+		rt.AddRule({ { X, N, X,  T, T,  X, N, X }, static_cast<uint16_t>(baseTileId + 14) });
 
-		// 6. 默认中心全实心填充
 		rt.AddRule({ { X, T, X,  T, T,  X, T, X }, baseTileId });
 
 		return rt;

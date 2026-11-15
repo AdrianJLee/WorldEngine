@@ -49,7 +49,6 @@ namespace World::Asset
 		std::vector<SkeletonBone> Bones;
 		std::vector<SkeletonSocket> Sockets;
 
-		// 快速拓扑缓存：SubtreeIndices[i] 存储骨骼 i 的所有后代子骨骼索引列表，用于 O(1) 递归遮罩遍历
 		std::vector<std::vector<uint32_t>> SubtreeIndices;
 
 		void BuildSubtreeIndices();
@@ -66,7 +65,6 @@ namespace World::Asset
 		WLD_API bool WriteFile(const std::string& path, const WSkeletonData& data, std::string* error = nullptr);
 		WLD_API bool ReadFile(const std::string& path, WSkeletonData& out, std::string* error = nullptr);
 
-		// 从已有 WModelData 中无缝抽取骨架与剪辑
 		WLD_API bool ExtractSkeletonAndClips(const WModelData& model,
 			WSkeletonData& outSkeleton,
 			std::vector<WAnimationClipData>& outClips,

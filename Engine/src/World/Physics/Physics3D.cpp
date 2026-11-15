@@ -13,9 +13,6 @@
 #include "World/Scene/Scene.h"
 #include <mutex>
 
-// D6 硬约束:Jolt 头文件只允许出现在 3D 物理模块内部 —— 本 TU 与 PhysicsJobSystem.{h,cpp}
-// (JOBSYS:引擎 JobSystem 适配器必须继承 JPH::JobSystemWithBarrier)。Physics3D.h / Scene.h
-// 仍然都不 include Jolt。
 #include <Jolt/Jolt.h>
 #include <Jolt/RegisterTypes.h>
 #include <Jolt/Core/Factory.h>
@@ -58,19 +55,13 @@ namespace World
 {
 	namespace
 	{
-		// P5:per-body (Layer,Mask) 碰撞过滤。Jolt 的 ObjectLayerPairFilter 只拿得到 ObjectLayer
-		// 序号,所以按"(Layer,Mask) 唯一组合 ↔ ObjectLayer 序号"的注册表实现(见 Impl::RegisterPair):
 		//     ShouldCollide(a, b) = (MaskA & LayerB) != 0 && (MaskB & LayerA) != 0
-		// broadphase 层只做分片与命名(ObjectLayer % kBroadPhaseLayerCount);真正决定"能不能碰"
-		// 的永远是 ObjectLayerPairFilter,所以 ObjectVsBroadPhaseLayerFilter 必须保守(见下)。
 		constexpr JPH::uint kBroadPhaseLayerCount = 8;
 		constexpr JPH::uint kMaxBodies = 4096;
 		constexpr JPH::uint kMaxBodyPairs = 2048;
 		constexpr JPH::uint kMaxContactConstraints = 2048;
 		constexpr JPH::uint kTempAllocatorBytes = 8u * 1024u * 1024u;
 		constexpr JPH::uint kMaxJobs = 1024;
-		// JOBSYS:PhysicsJobSystem 的 barrier 容量(与 Jolt 物理样例的 8 同量级;
-		// PhysicsSystem::Update 一次只用其中一个)。
 		constexpr uint32_t kMaxPhysicsBarriers = 8;
 
 		constexpr float kLocationEpsilon = 1e-4f;
@@ -82,16 +73,11 @@ namespace World
 			return std::to_string(static_cast<uint32_t>(entity));
 		}
 
-		// P5:实体句柄 ↔ Jolt 刚体 userData 的既有约定(body userData = 实体索引本体,不做 ±1 偏移;
-		// Jolt 用 uint64 userData,不存在 2D 侧 PackEntityUserData 那种 nullptr 歧义)。
 		entt::entity EntityFromBodyUserData(const JPH::Body& body)
 		{
 			return static_cast<entt::entity>(static_cast<uint32_t>(body.GetUserData()));
 		}
 
-		// Jolt 全局运行时(默认分配器 + Factory + 类型注册)按引用计数共享:
-		// 多场景同时 Play / 多个 Physics3DWorld 并存时不会互相把 Factory 卸掉。
-		// Start/Stop 都必须在场景 owner 线程调用,所以这里的计数不需要额外同步。
 		int s_JoltRuntimeUsers = 0;
 
 		void AcquireJoltRuntime()
@@ -126,7 +112,6 @@ namespace World
 			return JPH::Quat(value.x, value.y, value.z, value.w);
 		}
 
-		// 单精度构建下 RVec3 就是 Vec3;模板统一处理 Vec3 / RVec3(Float3 也用同一读取口)。
 		template <typename TVector>
 		glm::vec3 ToGlm(const TVector& value)
 		{
@@ -231,7 +216,6 @@ namespace World
 			return {};
 		}
 
-		// 收集实体上的全部 3D 碰撞体形状(带局部偏移;偏移不随 Scale 缩放,与 2D 的 Offset 口径一致)。
 		void AppendColliderShapes(const entt::registry& registry, entt::entity entity, const TransformComponent& transform,
 			std::vector<std::pair<glm::vec3, JPH::RefConst<JPH::ShapeSettings>>>& outShapes)
 		{
@@ -273,7 +257,6 @@ namespace World
 						throw std::logic_error("[Physics3D] entity " + EntityLabel(entity) +
 							" MeshCollider3D convex hull needs at least 4 vertices ('" + path + "')");
 					std::vector<JPH::Vec3> points;
-					// ConvexHullShapeSettings 的凸包点数上限 256(cMaxPointsInHull);超出按等距抽样并告警。
 					const size_t maxPoints = static_cast<size_t>(JPH::ConvexHullShape::cMaxPointsInHull);
 					const size_t stride = std::max<size_t>(1u, (model.Vertices.size() + maxPoints - 1) / maxPoints);
 					points.reserve(model.Vertices.size() / stride + 1);
@@ -323,7 +306,6 @@ namespace World
 
 				const size_t maxPoints = std::min(static_cast<size_t>(convex->MaxVerticesPerHull), static_cast<size_t>(JPH::ConvexHullShape::cMaxPointsInHull));
 
-				// 预烘焙直通加速:若模型资产已包含 AutoConvex(CollisionType == 1) 凸包数据,直接复用已烘焙凸包
 				if (model.Collision.CollisionType == 1 && !model.Collision.ConvexHulls.empty())
 				{
 					for (const ConvexHull& hull : model.Collision.ConvexHulls)
@@ -344,7 +326,6 @@ namespace World
 				}
 				else
 				{
-					// 回退路径:未预烘焙碰撞时,实时调用 ConvexDecomposer::Decompose 拆解
 					std::vector<glm::vec3> positions;
 					positions.reserve(model.Vertices.size());
 					for (const Asset::WModelVertex& vertex : model.Vertices)
@@ -411,7 +392,6 @@ namespace World
 						corners[corner++] = origin + rotation * glm::vec3(static_cast<float>(signX) * halfExtents.x,
 							static_cast<float>(signY) * halfExtents.y, static_cast<float>(signZ) * halfExtents.z);
 
-			// 角点编号的 bit0/1/2 = Z/Y/X 的符号位,棱 = 只差一个 bit 的角点对。
 			static constexpr int kEdges[12][2] = {
 				{ 0, 1 }, { 0, 2 }, { 0, 4 }, { 1, 3 }, { 1, 5 }, { 2, 3 },
 				{ 2, 6 }, { 3, 7 }, { 4, 5 }, { 4, 6 }, { 5, 7 }, { 6, 7 },
@@ -420,7 +400,6 @@ namespace World
 				outLines.push_back({ corners[edge[0]], corners[edge[1]] });
 		}
 
-		// 画一个圆:法线轴 = 局部 axis(0=X / 1=Y / 2=Z),圆心在 center,平面由 rotation 定向。
 		void AppendCircleLines(std::vector<DebugLine>& outLines, const glm::vec3& center, const glm::quat& rotation,
 			float radius, int axis)
 		{
@@ -457,15 +436,12 @@ namespace World
 
 	struct Physics3DWorld::Impl
 	{
-		// P5:(Layer,Mask) 唯一组合 ↔ ObjectLayer 序号。Jolt 的 filter 只看到序号,所以过滤语义
-		// 必须在"注册表 + filter"里自己实现(语义 = (MaskA & LayerB) != 0 && (MaskB & LayerA) != 0)。
 		struct PairEntry
 		{
 			uint32_t Layer;
 			uint32_t Mask;
 		};
 
-		// broadphase 层 = ObjectLayer % kBroadPhaseLayerCount:只为分片与调试命名,不承担过滤语义。
 		struct BroadPhaseLayerInterfaceImpl final : public JPH::BroadPhaseLayerInterface
 		{
 			JPH::uint GetNumBroadPhaseLayers() const override { return kBroadPhaseLayerCount; }
@@ -486,9 +462,6 @@ namespace World
 		#endif
 		};
 
-		// Jolt 的 FindCollidingPairs 只对"通过 ObjectVsBroadPhaseLayerFilter 的 broadphase 层"发起查询,
-		// 所以这里必须保守:只要该层里存在任一能跟 inObjectLayer 配对的注册组合就返回 true,
-		// 精确判定交给 ObjectLayerPairFilter —— 否则 (MaskA & LayerB) 允许但分片序号不同的配对会被漏掉。
 		struct ObjectVsBroadPhaseLayerFilterImpl final : public JPH::ObjectVsBroadPhaseLayerFilter
 		{
 			explicit ObjectVsBroadPhaseLayerFilterImpl(const std::vector<PairEntry>* entries) : m_Entries(entries) {}
@@ -507,7 +480,6 @@ namespace World
 			const std::vector<PairEntry>* m_Entries = nullptr;
 		};
 
-		// 精确语义:(MaskA & LayerB) != 0 && (MaskB & LayerA) != 0(与 2D Box2D 口径一致)。
 		struct ObjectLayerPairFilterImpl final : public JPH::ObjectLayerPairFilter
 		{
 			explicit ObjectLayerPairFilterImpl(const std::vector<PairEntry>* entries) : m_Entries(entries) {}
@@ -523,12 +495,6 @@ namespace World
 			const std::vector<PairEntry>* m_Entries = nullptr;
 		};
 
-		// 接触监听:Jolt 的三个回调(Added / Persisted / Removed)都接。
-		//  * Added/Persisted 能读 body 与流形 ⇒ 解析实体 + 几何量;
-		//  * Removed 只有 SubShapeIDPair(拿不到流形,且 Jolt 文档禁止读 body)⇒ 查本模块的
-		//    BodyID → 实体 与 BodyID → IsSensor 副本,几何量一律为零;
-		//  * 回调发生在 PhysicsSystem::Update 内部(不能改物理状态,也不能直接入场景队列),
-		//    所以只推进 pending 缓冲,Step 里 Update 返回后按序 flush(顺序确定 ⇒ 可复现)。
 		class ContactListenerImpl final : public JPH::ContactListener
 		{
 		public:
@@ -555,8 +521,6 @@ namespace World
 			Impl& m_Impl;
 		};
 
-		// gravityY 由 Physics3DWorld::Start(Scene&) 解析(P4-U4):场景头 `World.physics_gravity`
-		// 优先,未覆盖才落到项目清单 `physics.gravity`,最后才是引擎常量。
 		explicit Impl(Physics3DWorld& owner, float gravityY) : m_Owner(owner)
 		{
 			m_System.Init(kMaxBodies, /*inNumBodyMutexes=*/0, kMaxBodyPairs, kMaxContactConstraints,
@@ -587,15 +551,12 @@ namespace World
 					throw std::logic_error("[Physics3D] entity " + EntityLabel(entity) + " shape creation failed: " +
 						std::string(shapeResult.GetError().c_str()));
 
-				// P5:per-body 过滤 —— (Layer,Mask) 唯一组合注册成 ObjectLayer;传感器是刚体级开关,
-				// 用 BodyCreationSettings::mIsSensor 一次性带上(不额外调 BodyInterface::SetIsSensor)。
 				JPH::BodyCreationSettings settings(shapeResult.Get(), ToJoltPosition(transform->Location),
 					ToJoltQuat(transform->Rotation), ToJoltMotionType(rigidBody.Type),
 					RegisterPair(rigidBody.Layer, rigidBody.Mask));
 				settings.mUserData = static_cast<JPH::uint64>(static_cast<uint32_t>(entity));
 				const auto* convexComp = registry.try_get<ConvexCollider3DComponent>(entity);
 				settings.mIsSensor = rigidBody.IsSensor || (convexComp && convexComp->IsTrigger != 0);
-				// P7 CCD:RigidBody3DComponent::Ccd ⇒ Jolt 运动质量档(Discrete / LinearCast)。
 				settings.mMotionQuality = rigidBody.Ccd ? JPH::EMotionQuality::LinearCast : JPH::EMotionQuality::Discrete;
 				if (const auto* physMat = registry.try_get<PhysicsMaterialComponent>(entity))
 				{
@@ -625,9 +586,6 @@ namespace World
 				m_BodySensors.emplace(bodyId.GetIndexAndSequenceNumber(), rigidBody.IsSensor);
 			}
 
-			// P7:EnableCollision == false 的关节要禁用两体碰撞。Jolt 没有每约束的 collide-connected
-			// 开关,只能用 GroupFilterTable(见 CreateJoint)。子组数 = 刚体数;真正参与"禁碰"关节的
-			// 刚体在 CreateJoint 时才惰性分配唯一 SubGroupID(总数不会超过这里的子组数)。
 			m_JointSubGroups.clear();
 			m_FreeJointSubGroups.clear();
 			m_NextJointSubGroup = 0;
@@ -637,7 +595,6 @@ namespace World
 
 		void Stop()
 		{
-			// 先解全部约束:既清掉悬垂 Constraint*,也避免移除仍被约束引用的刚体(Jolt 不允许)。
 			DestroyAllJoints();
 			m_JointCollisionFilter = nullptr;
 			JPH::BodyInterface& bodyInterface = m_System.GetBodyInterface();
@@ -654,23 +611,16 @@ namespace World
 			m_JointRecords.clear();
 			m_PendingContacts.clear();
 			m_PendingTriggers.clear();
-			// JOBSYS:世界停下就释放多线程适配器(Jolt 的 barrier 此时都已被归还)。
 			m_JobSystemMulti.reset();
 			m_Scene = nullptr;
 		}
 
-		// JOBSYS:每步按项目清单的 physics.multithreaded 选 job system。默认(false)恒为单线程 ——
-		// 行为与改动前逐字节相同;打开后还要 IsUsable()(引擎 JobSystem 在跑)才真的走多线程,
-		// 否则同样回退单线程。
 		JPH::JobSystem* SelectJobSystem()
 		{
 			if (!PhysicsSettings::Get().Multithreaded)
 				return &m_JobSystem;
-			// 全局串行 A/B 开关:WLD_NO_PARALLEL=1 时连物理也走单线程 ⇒ 可用来做
-			// "并行结果 == 串行结果"的逐字节对照。
 			if (!JobSystem::ParallelAllowed())
 				return &m_JobSystem;
-			// 只在该开关首次为真时建一次(barrier 数组不小),之后每步只做可用性判断。
 			if (!m_JobSystemMulti)
 				m_JobSystemMulti = std::make_unique<PhysicsJobSystem>(kMaxPhysicsBarriers);
 			if (m_JobSystemMulti->IsUsable())
@@ -678,7 +628,6 @@ namespace World
 			return &m_JobSystem;
 		}
 
-		// 与 SelectJobSystem() 同口径的只读查询(测试用:证明 MT 分支真的被选到)。
 		bool IsMultithreadedSelected() const
 		{
 			return m_JobSystemMulti != nullptr && m_JobSystemMulti->IsUsable() &&
@@ -687,14 +636,11 @@ namespace World
 
 		void Step(float deltaSeconds)
 		{
-			// 只读遍历必须走 const 重载:活动场景的非 const GetRegistry 会触发结构写断言。
 			const entt::registry& registry = static_cast<const Scene&>(*m_Scene).GetRegistry();
 			PushKinematicTransforms(registry);
-			// 上一次 Update 抛异常时可能留下半截事件;先清空,保证 flush 的永远是本次 Update 的事实。
 			m_PendingContacts.clear();
 			m_PendingTriggers.clear();
 			m_System.Update(deltaSeconds, /*inCollisionSteps=*/1, &m_TempAllocator, SelectJobSystem());
-			// 回调只推进 pending 缓冲;Update 返回后在这里按序 flush(= Jolt 回调顺序 ⇒ 可复现)。
 			FlushEvents();
 		}
 
@@ -713,7 +659,6 @@ namespace World
 
 		void DestroyBody(entt::entity entity)
 		{
-			// 先解该实体参与的约束,否则 Jolt 不允许移除仍被约束引用的刚体。
 			DestroyJoints(entity);
 			const auto it = m_Bodies.find(entity);
 			if (it == m_Bodies.end()) return;
@@ -754,11 +699,7 @@ namespace World
 			bodyInterface.GetPositionAndRotation(ownerIt->second, position1, rotation1);
 			bodyInterface.GetPositionAndRotation(otherIt->second, position2, rotation2);
 
-			// 局部 → 世界:锚点/轴按 JointComponent 约定写在实体局部空间,而 Jolt 在
-			// EConstraintSpace::WorldSpace 下要世界量,所以用刚体当前世界位姿(权威)换算:
 			//   worldPoint = bodyPosition + bodyRotation * localPoint
-			// 参考系也用**各自**刚体的世界旋转来旋转同一个局部系 ⇒ 相对姿态被记进约束(不会出现
-			// "创建即对齐/弹跳")。
 			const JPH::RVec3 worldPoint1 = position1 + rotation1 * ToJoltVec3(anchorSelf);
 			const JPH::RVec3 worldPoint2 = position2 + rotation2 * ToJoltVec3(anchorOther);
 
@@ -785,7 +726,6 @@ namespace World
 				distance->mSpace = JPH::EConstraintSpace::WorldSpace;
 				distance->mPoint1 = worldPoint1;
 				distance->mPoint2 = worldPoint2;
-				// < 0 原样传:Jolt 用两锚点实际距离(仅 WorldSpace 生效),不自己猜数值。
 				distance->mMinDistance = minDistance;
 				distance->mMaxDistance = maxDistance;
 				settings = distance;
@@ -796,7 +736,6 @@ namespace World
 				const JPH::Vec3 axisLocal = ToJoltVec3(axis);
 				if (axisLocal.LengthSq() < 1e-12f)
 					throw std::logic_error("Physics3DWorld::CreateJoint: hinge axis must be non-zero");
-				// 与轴垂直的法线轴(局部空间);轴接近 X 时退到 Y,避免 cross 退化。
 				const JPH::Vec3 helper = std::abs(axisLocal.GetX()) < 0.9f ? JPH::Vec3::sAxisX() : JPH::Vec3::sAxisY();
 				const JPH::Vec3 normalLocal = axisLocal.Cross(helper).Normalized();
 
@@ -818,8 +757,6 @@ namespace World
 			JPH::TwoBodyConstraint* constraint = settings->Create(*body1, *body2);
 			if (constraint == nullptr)
 				throw std::logic_error("Physics3DWorld::CreateJoint: Jolt failed to create the constraint");
-			// 所有权:AddConstraint 把约束存进 Array<Ref<Constraint>>(AddRef);记录里再持一份 Ref。
-			// 销毁时 RemoveConstraint + 释放记录的 Ref ⇒ 引用计数归零自动 delete,不手动 delete。
 			m_System.AddConstraint(constraint);
 
 			JointRecord record;
@@ -829,8 +766,6 @@ namespace World
 
 			if (!enableCollision)
 			{
-				// Jolt 没有每约束的 collide-connected 开关(ConstraintSettings::mEnabled 只是
-				// "约束是否生效");禁用两体碰撞要用 GroupFilterTable(见 EnsureJointSubGroup)。
 				const JPH::CollisionGroup::SubGroupID subOwner = EnsureJointSubGroup(owner);
 				const JPH::CollisionGroup::SubGroupID subOther = EnsureJointSubGroup(other);
 				if (m_JointCollisionFilter != nullptr
@@ -904,7 +839,6 @@ namespace World
 			return m_System.GetBodyInterface().GetMotionQuality(found->second) == JPH::EMotionQuality::LinearCast;
 		}
 
-		// P5:运行时改 Layer/Mask ⇒ 重映射 ObjectLayer 并应用(否则过滤静默不生效)。
 		void RefreshBodyFilter(entt::entity entity)
 		{
 			const auto found = m_Bodies.find(entity);
@@ -920,8 +854,6 @@ namespace World
 			JPH::BodyInterface& bodyInterface = m_System.GetBodyInterface();
 			if (bodyInterface.GetObjectLayer(found->second) == target)
 				return;
-			// 注意:改层会让 Jolt 丢弃该刚体的现有接触缓存 —— 这正是"改过滤立即生效"的语义
-			// (旧接触不再满足新掩码),与 Box2D 侧 b2Shape_SetFilter 同口径。
 			bodyInterface.SetObjectLayer(found->second, target);
 		}
 
@@ -937,9 +869,6 @@ namespace World
 			return true;
 		}
 
-		// P5:(Layer,Mask) 唯一组合 ↔ ObjectLayer 序号(组合键 = (layer << 32) | mask)。
-		// 注册表在 Impl 构造时就已存在(地址稳定);filter 持有它的指针,所以 PhysicsSystem::Init
-		// 之后新增的组合也照样被看到 —— Init 在 ctor 里,body 直到 Start 才逐个注册。
 		JPH::ObjectLayer RegisterPair(uint32_t layer, uint32_t mask)
 		{
 			const uint64_t key = (static_cast<uint64_t>(layer) << 32) | static_cast<uint64_t>(mask);
@@ -947,7 +876,6 @@ namespace World
 			if (found != m_PairToObjectLayer.end()) return found->second;
 			if (m_PairEntries.size() >= static_cast<size_t>(JPH::cObjectLayerInvalid))
 			{
-				// JPH_OBJECT_LAYER_BITS == 16 时 ObjectLayer 只有 65535 个;真实场景远达不到。
 				WLD_CORE_WARN("[Physics3D] more than 65535 distinct (Layer, Mask) pairs; falling back to object layer 0");
 				return 0;
 			}
@@ -969,7 +897,6 @@ namespace World
 			return it != m_BodySensors.end() && it->second;
 		}
 
-		// Jolt 接触回调只把事实推进 pending 缓冲(回调顺序 = 事件顺序);Step 里 Update 返回后 flush。
 		static uint8_t ResolveSubShapeColliderIndex(const JPH::Body& body, const JPH::SubShapeID& subShapeID)
 		{
 			const JPH::Shape* shape = body.GetShape();
@@ -1012,7 +939,6 @@ namespace World
 			const uint32_t subShapeIdB = inManifold.mSubShapeID2.GetValue();
 			const glm::vec3 worldNormal = ToGlm(inManifold.mWorldSpaceNormal);
 
-			// 方案 A 实体对去重 + 方案 C 接触点明细聚合
 			auto it = std::find_if(m_PendingContacts.begin(), m_PendingContacts.end(),
 				[&](const Physics::ContactEvent& existing)
 				{
@@ -1131,9 +1057,6 @@ namespace World
 		}
 
 	private:
-		// P7:一条关节的 Jolt 句柄 + 该书否禁用了两体碰撞。Constraint 由 PhysicsSystem 以
-		// Array<Ref<Constraint>> 持有(AddConstraint 会 AddRef),这里再持一份 ⇒ 释放记录的 Ref
-		// 后引用计数归零自动 delete(约束是 RefTarget,不手动 delete)。
 		struct JointRecord
 		{
 			entt::entity Owner = entt::null;
@@ -1142,9 +1065,6 @@ namespace World
 			bool CollisionDisabled = false;
 		};
 
-		// P7:给参与"禁碰"关节的刚体惰性分配唯一 SubGroupID,并挂进世界共享的 GroupFilterTable
-		// (GroupID 固定 0,不同 entity 靠 SubGroupID 区分)。号优先从空位表复用,否则用递增计数器;
-		// 上界 = Start 时的刚体数(表容量),因此永远不会访问表外行。
 		JPH::CollisionGroup::SubGroupID EnsureJointSubGroup(entt::entity entity)
 		{
 			if (m_JointCollisionFilter == nullptr) return JPH::CollisionGroup::cInvalidSubGroup;
@@ -1178,7 +1098,6 @@ namespace World
 			return found->second;
 		}
 
-		// 同一对实体上还有没有**别的**关节仍禁用碰撞(重复关节时不能提前恢复)。
 		bool IsCollisionStillDisabled(entt::entity owner, entt::entity other, const JointRecord* except) const
 		{
 			for (const JointRecord& record : m_JointRecords)
@@ -1206,7 +1125,6 @@ namespace World
 			record.CollisionDisabled = false;
 		}
 
-		// 不再参与任何关节的刚体恢复默认碰撞组(无过滤 ⇒ 与其它刚体正常碰撞),并回收子组号。
 		void ResetUnusedJointCollisionGroups()
 		{
 			JPH::BodyInterface& bodyInterface = m_System.GetBodyInterface();
@@ -1224,7 +1142,6 @@ namespace World
 			}
 		}
 
-		// Kinematic 跟随 Transform:位姿与组件不同才推给 Jolt(避免每帧广播相位/唤醒)。
 		void PushKinematicTransforms(const entt::registry& registry)
 		{
 			JPH::BodyInterface& bodyInterface = m_System.GetBodyInterface();
@@ -1245,14 +1162,11 @@ namespace World
 
 	public:
 		Physics3DWorld& m_Owner;
-		// P5 过滤注册表:必须在两个 filter 成员之前声明(filter 初始化时取它的地址)。
 		std::vector<PairEntry> m_PairEntries;
 		std::unordered_map<uint64_t, JPH::ObjectLayer> m_PairToObjectLayer;
 		JPH::PhysicsSystem m_System;
 		JPH::TempAllocatorImpl m_TempAllocator { kTempAllocatorBytes };
 		JPH::JobSystemSingleThreaded m_JobSystem { kMaxJobs };
-		// JOBSYS:physics.multithreaded = true 且引擎 JobSystem 可用时才建(懒建一次)。
-		// 默认恒为空 ⇒ 始终走 m_JobSystem,行为与今天逐字节相同。
 		std::unique_ptr<PhysicsJobSystem> m_JobSystemMulti;
 		BroadPhaseLayerInterfaceImpl m_BroadPhaseLayers;
 		ObjectVsBroadPhaseLayerFilterImpl m_ObjectVsBroadPhaseFilter { &m_PairEntries };
@@ -1266,10 +1180,8 @@ namespace World
 		std::vector<Physics::ContactEvent> m_PendingContacts;
 		std::vector<Physics::TriggerEvent> m_PendingTriggers;
 		std::vector<JointRecord> m_JointRecords;
-		// entity → GroupFilterTable 的 SubGroupID(只给"有 EnableCollision == false 关节"的刚体分配)。
 		std::unordered_map<entt::entity, JPH::CollisionGroup::SubGroupID> m_JointSubGroups;
 		JPH::Ref<JPH::GroupFilterTable> m_JointCollisionFilter;
-		// 子组号分配器:优先复用已释放的号,否则用递增计数器;上界 = Start 时的刚体数(表容量)。
 		std::vector<JPH::CollisionGroup::SubGroupID> m_FreeJointSubGroups;
 		JPH::uint m_JointSubGroupCapacity = 0;
 		JPH::uint m_NextJointSubGroup = 0;
@@ -1293,7 +1205,6 @@ namespace World
 			return false;
 		};
 
-		// 同一实体同时挂 2D 与 3D 物理组件 → 运行时拒绝(可读错误)。
 		const auto conflicts2DAnd3D = [&registry](entt::entity entity)
 		{
 			const bool has2D = registry.any_of<RigidBody2DComponent, BoxCollider2DComponent, CircleCollider2DComponent, CapsuleCollider2DComponent, PolygonCollider2DComponent, ChainCollider2DComponent>(entity);
@@ -1333,8 +1244,6 @@ namespace World
 					" MeshCollider3D StaticTriangles requires a Static rigid body (Jolt mesh shapes are static-only)");
 		}
 
-		// P7:两个实体互相引用(A.Connected == B 且 B.Connected == A)会重复建同一关节 —— 配置错误,
-		// 拒绝启动;单向引用是正常用法。
 		const auto jointComponents = registry.view<JointComponent>();
 		for (const entt::entity jointEntity : jointComponents)
 		{
@@ -1379,12 +1288,10 @@ namespace World
 		AcquireJoltRuntime();
 		try
 		{
-			// P4-U4:重力解析顺序 = 场景覆盖 > 项目清单 > 引擎常量。
-			// 非法值(非有限)一律往下一级退化,保证"清单/场景头写坏"时行为可预测。
 			float gravity = PhysicsSettings::Get().Gravity;
 			if (!std::isfinite(gravity))
 			{
-				WLD_CORE_WARN("Physics3D: physics.gravity 非有限({0}),退回默认 {1}",
+				WLD_CORE_WARN("Physics3D: physics.gravity non-finite ({0}), falling back to default {1}",
 					gravity, Physics3DWorld::kGravity);
 				gravity = Physics3DWorld::kGravity;
 			}

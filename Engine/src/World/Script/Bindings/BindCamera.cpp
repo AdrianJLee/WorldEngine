@@ -211,7 +211,6 @@ namespace World
 			}
 		}
 
-		// ---- Camera 方法实现 ----
 
 		ScriptValue CameraShakeImpl(const ScriptValue* args, std::size_t count)
 		{
@@ -854,7 +853,6 @@ namespace World
 			return res.ToValue();
 		}
 
-		// ---- PostProcess 方法实现 ----
 
 		ScriptValue PostProcessFlashWhiteImpl(const ScriptValue* args, std::size_t count)
 		{
@@ -961,7 +959,6 @@ namespace World
 			return ScriptValue::Nil();
 		}
 
-		// ---- 参数描述表 ----
 
 		// Camera
 		static const ScriptServiceParam cameraShakeParams[] = {

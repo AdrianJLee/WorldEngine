@@ -1,6 +1,3 @@
-// PLUG-T3b 负例:注册了编辑器命令 + 面板,**故意不在 Unregister 里注销** ——
-// 宿主必须在卸载 / Register false / Register 抛异常 / 管理器析构四条路径的兜底回收里
-// 把命令与面板从编辑器注册表移除(记警告),不留指向已卸载 DLL 的回调。
 #include "PluginTestSupport.h"
 
 #include <cstddef>
@@ -57,7 +54,6 @@ namespace
 
 	void Unregister(World::WorldContext&)
 	{
-		// 故意不注销:验证宿主卸载兜底(警告 + 从编辑器注册表移除)。
 		WeTestPlugin::Log("unregistered (editor extensions intentionally left behind)");
 	}
 

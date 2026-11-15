@@ -15,7 +15,6 @@ namespace World::UI
 		constexpr const char* kSchemeScript = "script";
 		constexpr const char* kSchemeService = "service";
 
-		// 内置 const 解析器:字面量原样返回(不需要外部数据,永远可求值)。
 		bool ConstResolver(const UiBindingSource& source, void*, std::string& out, std::string*)
 		{
 			out = source.Text;
@@ -43,7 +42,6 @@ namespace World::UI
 			});
 		}
 
-		// 按分隔符切分;**任何空段(含首尾)都非法**。
 		bool SplitNonEmpty(std::string_view text, char separator, std::vector<std::string>& out,
 			std::string* error, const char* what)
 		{
@@ -150,7 +148,7 @@ namespace World::UI
 			parsed.Parts.push_back(std::string(rest.substr(dot + 1)));
 			break;
 		}
-		default:   // Const / Service:整段原文即唯一段
+		default:
 			parsed.Parts.emplace_back(rest);
 			break;
 		}
@@ -188,7 +186,6 @@ namespace World::UI
 		return nullptr;
 	}
 
-	// ---- 扁平绑定表 ----
 
 	void UiBindingTable::Attach(const UiScreen& screen)
 	{
@@ -236,7 +233,7 @@ namespace World::UI
 	std::size_t UiBindingTable::Refresh(const UiBindingDataSource& dataSource)
 	{
 		if (m_HasVersion && dataSource.Version == m_Version)
-			return 0;   // 版本未变:不重复求值
+			return 0;
 
 		m_HasVersion = true;
 		m_Version = dataSource.Version;
@@ -256,7 +253,7 @@ namespace World::UI
 			{
 				warn(entry, std::string("no resolver registered for scheme '") +
 					UiBindingSchemeName(entry.Source.Scheme) + "'");
-				continue;   // 保留上一值,不影响绘制
+				continue;
 			}
 			std::string value;
 			std::string error;

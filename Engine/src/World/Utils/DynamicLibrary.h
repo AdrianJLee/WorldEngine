@@ -4,7 +4,6 @@
 
 namespace World
 {
-	// 平台动态库最小封装:不泄漏平台句柄类型给调用方。
 	class DynamicLibrary
 	{
 	public:

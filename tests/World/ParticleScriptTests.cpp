@@ -52,7 +52,6 @@ int main()
 		WorldContext context;
 		ScriptEngine::Init();
 
-		// 1. 全局只读表 Particle 存在性与函数签名校验
 		RUN_OK(R"(
 			assert(type(Particle) == "table", "Particle table must exist")
 			assert(type(Particle.Emit) == "function", "Particle.Emit must be a function")
@@ -66,12 +65,10 @@ int main()
 			assert(type(Particle.SetLifetime) == "function", "Particle.SetLifetime must be a function")
 		)", "ParticleTableCheck");
 
-		// 只读保护测试
 		RUN_FAIL(R"(
 			Particle.ReadOnlyTest = 123
 		)", "ParticleReadOnlyCheck");
 
-		// 2. 场景与粒子发射器实体配置
 		Scene scene(context);
 		ScriptEngine::SetActiveScene(&scene);
 
@@ -88,7 +85,6 @@ int main()
 		std::string setupScript = "EMITTER_ID = " + std::to_string(emitterId) + "\n";
 		RUN_OK(setupScript, "SetupEmitterId");
 
-		// 3. Particle.Emit 与 Particle.GetActiveCount 测试
 		RUN_OK(R"(
 			assert(Particle.GetActiveCount(EMITTER_ID) == 0, "Initial active count should be 0")
 			local ok = Particle.Emit(EMITTER_ID, 25)
@@ -99,7 +95,6 @@ int main()
 
 		CHECK(GetGlobalParticleSystem().GetPoolForEntity(emitterId).ActiveCount() == 25);
 
-		// 4. Particle.SetLockToXY 测试
 		RUN_OK(R"(
 			local okLock = Particle.SetLockToXY(EMITTER_ID, true)
 			assert(okLock == true, "SetLockToXY true should succeed")
@@ -112,28 +107,24 @@ int main()
 		)", "SetLockToXYFalseTest");
 		// LockToXY verified in Luau
 
-		// 5. Particle.SetEmissionRate 测试
 		RUN_OK(R"(
 			local okRate = Particle.SetEmissionRate(EMITTER_ID, 85.5)
 			assert(okRate == true, "SetEmissionRate should succeed")
 		)", "SetEmissionRateTest");
 		CHECK(comp.Intensity > 0.0f);
 
-		// 6. Particle.SetSpeed 测试
 		RUN_OK(R"(
 			local okSpeed = Particle.SetSpeed(EMITTER_ID, 14.2)
 			assert(okSpeed == true, "SetSpeed should succeed")
 		)", "SetSpeedTest");
 		CHECK(comp.PlaybackSpeed > 0.0f);
 
-		// 7. Particle.SetLifetime 测试
 		RUN_OK(R"(
 			local okLife = Particle.SetLifetime(EMITTER_ID, 4.8)
 			assert(okLife == true, "SetLifetime should succeed")
 		)", "SetLifetimeTest");
 		// Lifetime verified in Luau
 
-		// 8. Particle.Stop 与 Particle.Play 测试
 		RUN_OK(R"(
 			local okStop = Particle.Stop(EMITTER_ID)
 			assert(okStop == true, "Stop should succeed")
@@ -146,7 +137,6 @@ int main()
 		)", "PlayTest");
 		CHECK(comp.PlaybackState == VfxPlaybackState::Playing);
 
-		// 9. Particle.Restart 测试 (重置粒子池)
 		RUN_OK(R"(
 			local okRestart = Particle.Restart(EMITTER_ID)
 			assert(okRestart == true, "Restart should succeed")
@@ -155,7 +145,6 @@ int main()
 		CHECK(comp.PlaybackState == VfxPlaybackState::Playing);
 		CHECK(GetGlobalParticleSystem().GetPoolForEntity(emitterId).ActiveCount() == 0);
 
-		// 10. 冒号语法糖调用兼容测试 (Colon invocation)
 		RUN_OK(R"(
 			Particle:Emit(EMITTER_ID, 12)
 			assert(Particle:GetActiveCount(EMITTER_ID) == 12, "Colon call active count mismatch")
@@ -164,7 +153,6 @@ int main()
 		CHECK(GetGlobalParticleSystem().GetPoolForEntity(emitterId).ActiveCount() == 12);
 		CHECK(comp.Intensity > 0.0f);
 
-		// 11. 缺参与非法参数测试 (RUN_FAIL)
 		RUN_FAIL(R"(
 			Particle.Emit()
 		)", "EmitNoArgsFail");
@@ -186,7 +174,6 @@ int main()
 		)", "SetLockToXYFewArgsFail");
 
 		
-		// 13. M2 新增脚本接口测试 (SetCollision, SpawnOneShot, AddSubEmitter)
 		RUN_OK(R"(
 			assert(type(Particle.SetCollision) == "function", "Particle.SetCollision must exist")
 			assert(type(Particle.GetCollisionHitCount) == "function", "Particle.GetCollisionHitCount must exist")
@@ -207,7 +194,6 @@ int main()
 			assert(type(hits) == "number", "GetCollisionHitCount should return number")
 		)", "M2ScriptAPICheck");
 
-				// 14. VFX 全能编程式特效与 YAML 脚本服务测试
 		RUN_OK(R"(
 			assert(type(VFX) == "table", "VFX table must exist")
 			assert(type(VFX.Create) == "function", "VFX.Create must exist")
@@ -265,7 +251,6 @@ Emitters:
 			VFX.NewField = 123
 		)", "VfxReadOnlyProtectionFail");
 
-		// 12. 无场景时调用异常测试
 		ScriptEngine::SetActiveScene(nullptr);
 
 		RUN_FAIL(R"(

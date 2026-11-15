@@ -18,7 +18,6 @@ namespace World
 {
 	class Scene;
 
-	// 抽象编辑器命令接口 (IEditorCommand)
 	class WLD_API IEditorCommand
 	{
 	public:
@@ -30,8 +29,6 @@ namespace World
 		virtual size_t GetMemorySize() const { return sizeof(*this); }
 	};
 
-	// 批处理复合命令 (CompoundCommand)
-	// 支持按正向执行/重做与逆向撤销
 	class WLD_API CompoundCommand : public IEditorCommand
 	{
 	public:
@@ -58,8 +55,6 @@ namespace World
 		std::vector<std::unique_ptr<IEditorCommand>> m_Commands;
 	};
 
-	// 实体变换命令 (EntityTransformCommand)
-	// 记录实体变换 (Location, Rotation, Scale) 变更前后状态，Undo 时原子回滚
 	class WLD_API EntityTransformCommand : public IEditorCommand
 	{
 	public:
@@ -106,9 +101,6 @@ namespace World
 		std::string m_Name;
 	};
 
-	// 实体创建命令 (EntityCreateCommand)
-	// 记录创建出的实体 UUID、父实体 UUID（若有）、实体名称与 YAML 快照
-	// Undo: 将实体从场景销毁; Redo: 从 YAML 原地恢复所有组件与 UUID
 	class WLD_API EntityCreateCommand : public IEditorCommand
 	{
 	public:
@@ -143,9 +135,6 @@ namespace World
 		std::string m_Name;
 	};
 
-	// 实体销毁命令 (EntityDestroyCommand)
-	// 构造时接受待删除的 Entity，捕获其实体完整状态、UUID 与 YAML 快照
-	// Execute/Redo: 调用场景销毁实体; Undo: 从 YAML 快照原地恢复原 UUID 与所有组件
 	class WLD_API EntityDestroyCommand : public IEditorCommand
 	{
 	public:
@@ -178,9 +167,6 @@ namespace World
 		std::string m_Name;
 	};
 
-	// 实体层级重设命令 (EntityReparentCommand)
-	// 记录实体句柄、旧父实体 UUID 与新父实体 UUID
-	// Execute/Redo/Undo: 原子更新 HierarchyComponent 与场景层级树
 	class WLD_API EntityReparentCommand : public IEditorCommand
 	{
 	public:
@@ -214,7 +200,6 @@ namespace World
 		std::string m_Name;
 	};
 
-	// 编辑器撤销重做历史栈 (CommandHistory)
 	class WLD_API CommandHistory
 	{
 	public:

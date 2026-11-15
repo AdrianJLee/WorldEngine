@@ -10,7 +10,6 @@ namespace World::Rhi
 {
 	Backend ResolveBackend(Backend requested, std::string* chosenName)
 	{
-		// W5:仅 OpenGL 后端接线;Vulkan 后端完成前选择 Vulkan 自动降级并告警。
 		switch (requested)
 		{
 			case Backend::Vulkan:

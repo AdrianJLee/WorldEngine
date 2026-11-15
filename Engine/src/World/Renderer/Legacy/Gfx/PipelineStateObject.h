@@ -16,9 +16,7 @@ namespace World
 		bool Wireframe = false;
 		float LineWidth = 1.0f;
 
-		// 多重采样 (MSAA)
 		//VkSampleCountFlagBits Samples = VK_SAMPLE_COUNT_1_BIT;
-
 
 
 		std::string DebugName;

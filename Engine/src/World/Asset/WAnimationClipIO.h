@@ -82,7 +82,6 @@ namespace World::Asset
 		WLD_API bool WriteFile(const std::string& path, const WAnimationClipData& data, std::string* error = nullptr);
 		WLD_API bool ReadFile(const std::string& path, WAnimationClipData& out, std::string* error = nullptr);
 
-		// 采样动画片段：计算在指定时间、循环模式下的骨架姿态与根运动
 		WLD_API bool SampleAnimationClip(const WAnimationClipData& clip,
 			float time,
 			bool loop,

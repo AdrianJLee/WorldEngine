@@ -5,9 +5,6 @@
 #include "World/RHI/Vulkan/VulkanResources.h"
 #include "World/Core/Log.h"
 
-// 本 TU 需要 volk 的 Win32 平台头(vulkan_win32.h 来自 Vulkan SDK include 目录),
-// 但 GLFW_INCLUDE_VULKAN 是 World 目标的全局编译宏,会让 glfw3.h 去包含 vendor
-// 精简版 vulkan.h(其中没有平台头)。这里在引入 GLFW 前取消该宏。
 #undef GLFW_INCLUDE_VULKAN
 #include <GLFW/glfw3.h>
 #define GLFW_EXPOSE_NATIVE_WIN32
@@ -18,9 +15,6 @@ namespace World::Rhi::Vulkan
 	VulkanSwapchain::VulkanSwapchain(VulkanDevice& device, const SwapchainDesc& desc)
 		: m_Device(device), m_Desc(desc)
 	{
-		// 窗口在宿主内固定带 OpenGL 上下文(双后端共用一个 HWND),GLFW 的
-		// glfwCreateWindowSurface 会因 client != GLFW_NO_API 拒绝;直接用
-		// Win32 surface,拿到 HWND 后交给 Vulkan。
 		const HWND hwnd = glfwGetWin32Window(static_cast<GLFWwindow*>(desc.NativeWindow));
 		if (!hwnd)
 		{
@@ -99,7 +93,7 @@ namespace World::Rhi::Vulkan
 	VulkanSwapchain::~VulkanSwapchain()
 	{
 		if (m_Device.SkipNativeDestroy())
-			return;   // 设备已丢失:交换链还在队列跟踪里,交给 vkDestroyDevice/进程回收
+			return;
 		if (m_Swapchain) vkDestroySwapchainKHR(m_Device.GetNativeDevice(), m_Swapchain, nullptr);
 		if (m_Surface) vkDestroySurfaceKHR(m_Device.GetInstance(), m_Surface, nullptr);
 	}
@@ -107,13 +101,11 @@ namespace World::Rhi::Vulkan
 	AcquireResult VulkanSwapchain::AcquireNext(const Handle<Semaphore>& signalWhenReady)
 	{
 		AcquireResult result;
-		// 设备丢失后 acquire 无意义(不会再有可渲染图像,信号量也不会被 signal)。
 		if (m_Device.IsDeviceLost())
 		{
 			result.Failed = true;
 			return result;
 		}
-		// 失败路径只在调试时打印(启动期 surface 未稳定时偶发,见 Failed 字段说明)。
 		static const bool traceAcquire = std::getenv("WLD_VK_PRESENT_TRACE") != nullptr;
 		VkSemaphore semaphore = VK_NULL_HANDLE;
 		if (signalWhenReady)
@@ -125,19 +117,13 @@ namespace World::Rhi::Vulkan
 		if (status == VK_ERROR_OUT_OF_DATE_KHR)
 		{
 			result.OutOfDate = true;
-			// OUT_OF_DATE 时信号量同样不会被 signal:调用方必须放弃本帧而不是去等它。
 			result.Failed = true;
 			return result;
 		}
-		// P4-CLEANUP:acquire 也会丢设备(TDR 后第一枪往往在这里)——置位丢失标志,
-		// 否则退出路径的守卫看不到"设备已死"。
 		if (status == VK_ERROR_DEVICE_LOST)
 			m_Device.NotifyDeviceLost("swapchain acquire");
 		if (status != VK_SUCCESS && status != VK_SUBOPTIMAL_KHR)
 		{
-			// 例如 VK_ERROR_SURFACE_LOST_KHR:不存在可渲染图像,且信号量不会被 signal。
-			// 旧实现静默返回空结果,调用方仍按"成功"继续,最终提交了一个永远等不到
-			// signal 的等待(VUID-vkQueueSubmit-pWaitSemaphores-03238,启动期约 1/6 复现)。
 			result.Failed = true;
 			return result;
 		}
@@ -145,7 +131,6 @@ namespace World::Rhi::Vulkan
 		m_CurrentImageIndex = result.ImageIndex;
 		if (result.ImageIndex >= m_ImageTextures.size() || !m_ImageTextures[result.ImageIndex])
 		{
-			// 规范上不应发生;保守当失败,避免调用方拿到空图像却以为可以渲染。
 			result.Failed = true;
 			return result;
 		}
@@ -168,13 +153,12 @@ namespace World::Rhi::Vulkan
 		info.pSwapchains = &m_Swapchain;
 		info.pImageIndices = &m_CurrentImageIndex;
 		const VkResult result = vkQueuePresentKHR(m_Device.GetGraphicsQueue(), &info);
-		// P4-CLEANUP:present 同样要置位(2026-09-20 前现场就是 present 后丢设备)。
 		if (result == VK_ERROR_DEVICE_LOST)
 			m_Device.NotifyDeviceLost("swapchain present");
 	}
 
 	Extent2D VulkanSwapchain::GetExtent() const { return m_Extent; }
-	void VulkanSwapchain::Resize(Extent2D) { /* 重建由宿主触发;此处保持现状 */ }
+	void VulkanSwapchain::Resize(Extent2D) { /* Recreation is host-driven; keep the current state here. */ }
 
 	bool VulkanSwapchain::TransitionImage(uint32_t index, VkImageLayout layout,
 		const Handle<Semaphore>& signalAfter, const Handle<Semaphore>& waitBefore)
@@ -189,8 +173,6 @@ namespace World::Rhi::Vulkan
 					static_cast<uint32_t>(m_ImageTextures.size()));
 			return false;
 		}
-		// B0/B2:交换链图像布局转换是每帧两次的常驻操作,提交后不等待——
-		// 转换与后续渲染/呈现同队列,队列顺序保证可见性(旧实现在这里整队列排空两次)。
 		const auto texture = std::static_pointer_cast<VulkanTexture>(m_ImageTextures[index]);
 		const VkImageLayout oldLayout = texture->GetLayout();
 		VkSemaphore signal = VK_NULL_HANDLE;
@@ -205,7 +187,7 @@ namespace World::Rhi::Vulkan
 		const bool submitted = m_Device.SubmitOneShot([&](VkCommandBuffer commandBuffer)
 		{
 			if (!needsBarrier)
-				return;   // 布局已就位:这里只需要发出/消费信号量
+				return;
 			VkImageMemoryBarrier barrier{};
 			barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
 			barrier.oldLayout = oldLayout;
@@ -230,7 +212,6 @@ namespace World::Rhi::Vulkan
 				static_cast<int>(needsBarrier));
 		if (needsBarrier && submitted)
 			texture->SetLayout(layout);
-		// 返回 true 表示"调用方可以等待 signalAfter"。
 		return submitted && signal != VK_NULL_HANDLE;
 	}
 }

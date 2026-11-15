@@ -13,10 +13,10 @@ namespace World
 {
 	enum class VfxModuleStage : uint8_t
 	{
-		Emitter = 0, // 发射控制阶段 (Spawn Rate / Spawn Burst)
-		Spawn = 1,   // 粒子出生初始化阶段 (Initialize Particle / Shape Distribution)
-		Update = 2,  // 粒子动力学受力与更新阶段 (Forces / Drag / Turbulence / Solve)
-		Render = 3   // 渲染器阶段 (Sprite / Mesh Renderer / BlendMode)
+		Emitter = 0,
+		Spawn = 1,
+		Update = 2,
+		Render = 3
 	};
 
 	enum class VfxParamType : uint8_t
@@ -31,9 +31,9 @@ namespace World
 
 	enum class VfxParamMode : uint8_t
 	{
-		Constant = 0,    // 常量模式
-		RandomRange = 1, // 随机区间模式
-		Curve = 2        // 随时间/寿命变化曲线模式
+		Constant = 0,
+		RandomRange = 1,
+		Curve = 2
 	};
 
 	struct WLD_API VfxModuleParam
@@ -49,37 +49,33 @@ namespace World
 		float Step = 0.1f;
 		std::string Tooltip;
 
-		// 外部与运行时参数化支持
-		bool IsExposed = false;          // 是否暴露为系统级参数 (外部/Inspector/Lua 可调)
-		std::string ExposedName;         // 暴露名 (为空时默认采用 Name)
+		bool IsExposed = false;
+		std::string ExposedName;
 
-		// 动态求值模式与内嵌曲线 (置于末尾保证 C++17 聚合初始化后向兼容)
 		VfxParamMode Mode = VfxParamMode::Constant;
 		float RandomMin = 0.0f;
 		float RandomMax = 1.0f;
-		CubicBezierCurve Curve;       // 随时间/寿命变化的专属内嵌曲线
-		bool CurveExpanded = true;    // 是否展开内嵌曲线编辑器
-		glm::vec4 RandomMinVec { 0.0f }; // 向量/颜色随机区间下限 (Min)
-		glm::vec4 RandomMaxVec { 1.0f }; // 向量/颜色随机区间上限 (Max)
+		CubicBezierCurve Curve;
+		bool CurveExpanded = true;
+		glm::vec4 RandomMinVec { 0.0f };
+		glm::vec4 RandomMaxVec { 1.0f };
 
-		// 整体控制 vs 拆解分轴/通道支持 (对齐虚幻引擎 Niagara 标准: 向量拆成3个数，颜色拆成4个数)
-		bool SplitAxes = false;          // 向量是否拆解为独立分量 (X / Y / Z 三通道数)
+		bool SplitAxes = false;
 		VfxParamMode AxisMode[3] { VfxParamMode::Constant, VfxParamMode::Constant, VfxParamMode::Constant };
 		float AxisRandomMin[3] { -10.0f, -10.0f, -10.0f };
 		float AxisRandomMax[3] { 10.0f, 10.0f, 10.0f };
-		CubicBezierCurve AxisCurve[3];   // X / Y / Z 三通道独立贝塞尔曲线
+		CubicBezierCurve AxisCurve[3];
 		bool AxisCurveExpanded[3] { false, false, false };
-		int ActiveAxisCurveChannel = 0;  // 当前激活选中的曲线编辑通道 (0:X, 1:Y, 2:Z, -1:全部显示)
+		int ActiveAxisCurveChannel = 0;
 
-		bool SplitColor = false;         // 颜色是否拆解为独立分量 (R / G / B / A 四通道数)
+		bool SplitColor = false;
 		VfxParamMode ColorMode[4] { VfxParamMode::Constant, VfxParamMode::Constant, VfxParamMode::Constant, VfxParamMode::Constant };
 		float ColorRandomMin[4] { 0.0f, 0.0f, 0.0f, 0.0f };
 		float ColorRandomMax[4] { 1.0f, 1.0f, 1.0f, 1.0f };
-		CubicBezierCurve ColorCurves[4]; // R / G / B / A 四通道独立贝塞尔曲线
+		CubicBezierCurve ColorCurves[4];
 		bool ColorCurveExpanded[4] { false, false, false, false };
-		int ActiveColorCurveChannel = 0; // 当前激活选中的曲线编辑通道 (0:R, 1:G, 2:B, 3:A, -1:全部显示)
+		int ActiveColorCurveChannel = 0;
 
-		// 历史兼容字段 (AlphaCurve 与 AlphaMode 自动桥接到 ColorCurves[3])
 		VfxParamMode AlphaMode = VfxParamMode::Curve;
 		float AlphaVal = 1.0f;
 		float AlphaRandomMin = 0.0f;
@@ -239,9 +235,9 @@ namespace World
 		VfxModuleStage Stage = VfxModuleStage::Update;
 		bool Enabled = true;
 		bool IsCustom = false;
-		bool ShowGizmo = true; // 在视口中显示此几何形态范围框线框 (对齐 UE Niagara Show Gizmo)          // 用户手写自定义 Slang 代码块
+		bool ShowGizmo = true;
 		std::vector<VfxModuleParam> Parameters;
-		std::string SlangSource;        // 核心 Slang 代码块源码
+		std::string SlangSource;
 
 		VfxModuleParam* FindParam(const std::string& name);
 		const VfxModuleParam* FindParam(const std::string& name) const;
@@ -257,14 +253,11 @@ namespace World
 	class WLD_API VfxModuleLibrary
 	{
 	public:
-		// 获取全部内建标准模块清单 (全部基于原生 Slang 代码实现)
 		static std::vector<VfxModule> GetBuiltinModules();
 
-		// Emitter 阶段标准模块 (发射与生成控制)
 		static VfxModule CreateSpawnRateModule(float rate = 50.0f, uint32_t maxParticles = 500);
 		static VfxModule CreateSpawnBurstModule(uint32_t count = 1, float time = 0.0f, uint32_t maxParticles = 500);
 
-		// Particle Spawn 阶段标准模块 (初始化与几何分布)
 		static VfxModule CreateInitParticleModule(float lifetime = 2.0f, float sizeStart = 0.3f, float sizeEnd = 0.05f);
 		static VfxModule CreateConeSpawnModule();
 		static VfxModule CreateSphereSpawnModule();
@@ -273,7 +266,6 @@ namespace World
 		static VfxModule CreateRingSpawnModule(float radius = 1.5f, float initialSpeed = 0.0f);
 		static VfxModule CreateBeamSpawnModule(const glm::vec3& start = glm::vec3(0.0f, 0.4f, 0.0f), const glm::vec3& end = glm::vec3(0.0f, 0.4f, 8.0f), float jitterStrength = 0.25f, float jitterFreq = 24.0f);
 
-		// Update 阶段标准模块
 		static VfxModule CreateGravityModule();
 		static VfxModule CreateLinearDragModule();
 		static VfxModule CreateCurlNoiseModule();
@@ -285,7 +277,6 @@ namespace World
 		static VfxModule CreateOrbitModule(float speed = 3.0f, const glm::vec3& axis = { 0.0f, 1.0f, 0.0f }, const glm::vec3& center = { 0.0f, 0.0f, 0.0f });
 		static VfxModule CreateJitterModule(float jitterStrength = 2.0f, float jitterSpeed = 20.0f);
 
-		// Render 阶段标准模块 (渲染器与材质设定)
 				static VfxModule CreateRotationOverLifeModule(float rotSpeed = 1.5f, float initRot = 0.0f);
 		static VfxModule CreateVortexTornadoModule(float vortexStrength = 6.0f, float upwardBuoyancy = 4.0f, float coneExpansion = 0.5f);
 		static VfxModule CreateShockwaveExpansionModule(float expansionSpeed = 5.0f, float maxRadius = 8.0f, float dissipationRate = 1.2f);
@@ -293,13 +284,10 @@ namespace World
 
 		static VfxModule CreateSpriteRendererModule(bool additive = true, bool horizontal = false, float emissive = 2.0f);
 
-		// 自定义 Slang 代码块工厂
 		static VfxModule CreateCustomSlangModule(const std::string& customName = "CustomSimulationBlock");
 
-		// 默认工业级标准发射器模块堆栈 (Cone + Gravity + Drag + Noise + Solve)
 		static std::vector<VfxModule> CreateDefaultEmitterModuleStack();
 
-		// 项目全局自定义模块持久化与库管理 (Project-Global Custom Slang Modules)
 		static std::filesystem::path GetProjectModulesDirectory();
 		static std::vector<VfxModule> LoadProjectCustomModules();
 		static bool SaveProjectCustomModule(const VfxModule& mod);

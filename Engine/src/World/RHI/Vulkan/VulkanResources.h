@@ -33,9 +33,6 @@ namespace World::Rhi::Vulkan
 		VkBuffer m_Buffer = VK_NULL_HANDLE;
 		VkDeviceMemory m_Memory = VK_NULL_HANDLE;
 		void* m_Mapped = nullptr;
-		// 分配信息:SetData 的刷新范围必须满足 VkMappedMemoryRange 对齐规则;
-		// HOST_COHERENT 内存按规范无需刷新(此前统一刷 VK_WHOLE_SIZE 会触发
-		// VUID-VkMappedMemoryRange-size-01389/01390,例如 80 字节的对象 UBO)。
 		uint64_t m_AllocationSize = 0;
 		bool m_Coherent = true;
 	};
@@ -44,17 +41,14 @@ namespace World::Rhi::Vulkan
 	{
 	public:
 		VulkanTexture(VulkanDevice& device, const TextureDesc& desc);
-		// 包装外部图像(如交换链图像):不拥有 VkImage/内存,析构只释放视图。
 		VulkanTexture(VulkanDevice& device, const TextureDesc& desc, VkImage image);
 		~VulkanTexture() override;
 		const TextureDesc& GetDesc() const override { return m_Desc; }
 		void SetData(const void* data, uint64_t size, uint32_t layer = 0, uint32_t mip = 0) override;
-		// HOTR-P2C-ROOT:一批 mip 一次提交(环一次 Submit / 同步回退一条 one-shot)。
 		void SetDataMips(const TextureMipUpload* mips, std::size_t count) override;
 		VkImage GetImage() const { return m_Image; }
 		VkImageView GetView() const { return m_View; }
 		VkImageLayout GetLayout() const { return m_Layout; }
-		// 延迟布局转换(转换命令已入队但不必等完成)时同步登记逻辑布局。
 		void SetLayout(VkImageLayout layout) { m_Layout = layout; }
 		void Transition(VkImageLayout oldLayout, VkImageLayout newLayout);
 		void TransitionTo(VkImageLayout newLayout) { Transition(m_Layout, newLayout); }
@@ -66,9 +60,7 @@ namespace World::Rhi::Vulkan
 		VkImageView m_View = VK_NULL_HANDLE;
 		VkImageLayout m_Layout = VK_IMAGE_LAYOUT_UNDEFINED;
 		bool m_OwnsImage = true;
-		// 驱动给的**实际**设备内存分配尺寸(GPU 驻留记账与释放必须用同一个值)。
 		uint64_t m_AllocationSize = 0;
-		// 本纹理是否允许走异步上传环(材质贴图/多 mip 默认走同步,见 .cpp 的说明)。
 		bool UsesAsyncUploadRing() const;
 	};
 
@@ -174,7 +166,6 @@ namespace World::Rhi::Vulkan
 		void Wait(uint64_t value = 0) override;
 		bool IsTimeline() const override { return m_Desc.Timeline; }
 		VkSemaphore GetSemaphore() const { return m_Semaphore; }
-		// 调试用:验证层报错只给原始句柄,追踪信号量身份时需要对上号。
 		uint64_t DebugHandle() const { return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(m_Semaphore)); }
 	private:
 		VulkanDevice& m_Device;
@@ -197,7 +188,6 @@ namespace World::Rhi::Vulkan
 		VkQueryPool m_Pool = VK_NULL_HANDLE;
 	};
 
-	// 一次性上传/转换:创建临时命令缓冲,提交到图形队列并等待。
 	void ExecuteOneShot(VulkanDevice& device, const std::function<void(VkCommandBuffer)>& record);
 	VkFormat ToVkFormat(Format format);
 	VkImageUsageFlags ToVkImageUsage(uint32_t usage);

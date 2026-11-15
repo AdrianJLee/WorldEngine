@@ -37,12 +37,11 @@ namespace World::EQS
 		std::unordered_map<std::string, std::shared_ptr<IEQSGenerator>> m_Generators;
 	};
 
-	// 1. EQSGenerator_ProjectedGrid (网格采样 + 地形贴合)
 	class WLD_API EQSGenerator_ProjectedGrid : public IEQSGenerator
 	{
 	public:
-		float Radius { 0.0f }; // 0 = 使用 ctx.QueryRadius
-		float Spacing { 0.0f }; // 0 = 使用 ctx.GridSpacing
+		float Radius { 0.0f };
+		float Spacing { 0.0f };
 		bool ProjectToTerrain { true };
 
 		EQSGenerator_ProjectedGrid() = default;
@@ -53,13 +52,12 @@ namespace World::EQS
 		void GenerateItems(const EQSQueryContext& ctx, std::vector<EQSCandidateItem>& outItems) override;
 	};
 
-	// 2. EQSGenerator_Circle (极坐标同心环/甜甜圈环带采样)
 	class WLD_API EQSGenerator_Circle : public IEQSGenerator
 	{
 	public:
 		float InnerRadius { 0.0f };
-		float OuterRadius { 0.0f }; // 0 = 使用 ctx.QueryRadius
-		float StepDistance { 0.0f }; // 0 = 使用 ctx.GridSpacing
+		float OuterRadius { 0.0f };
+		float StepDistance { 0.0f };
 		int MinPointsPerRing { 6 };
 		bool ProjectToTerrain { true };
 
@@ -71,7 +69,6 @@ namespace World::EQS
 		void GenerateItems(const EQSQueryContext& ctx, std::vector<EQSCandidateItem>& outItems) override;
 	};
 
-	// 3. EQSGenerator_AroundObstacles (障碍物四壁外扩贴墙点 + 可选基准网格)
 	class WLD_API EQSGenerator_AroundObstacles : public IEQSGenerator
 	{
 	public:
@@ -86,7 +83,6 @@ namespace World::EQS
 		std::string GetName() const override { return "Generator_AroundObstacles"; }
 		void GenerateItems(const EQSQueryContext& ctx, std::vector<EQSCandidateItem>& outItems) override;
 	};
-	// 4. EQSGenerator_Cone (扇形视锥/朝向锥体采样)
 	class WLD_API EQSGenerator_Cone : public IEQSGenerator
 	{
 	public:

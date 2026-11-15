@@ -16,8 +16,6 @@ namespace World::Rhi::Vulkan
 			return type == IndexType::UInt16 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
 		}
 
-		// RenderPassDesc 声明的布局 → Vulkan 布局。渲染通道开始/结束时会把**真实**布局
-		// 写回 VulkanTexture 的跟踪值,拷贝与描述符采样才有一致的布局事实源。
 		VkImageLayout AttachmentLayoutToVk(AttachmentLayout layout)
 		{
 			switch (layout)
@@ -33,8 +31,6 @@ namespace World::Rhi::Vulkan
 			return VK_IMAGE_LAYOUT_UNDEFINED;
 		}
 
-		// RHI 资源状态 → Vulkan 布局。PipelineBarrier 用它把"目标状态"翻译成真实转换,
-		// 源状态取纹理的跟踪布局(见 VulkanTexture::GetLayout),不再发 GENERAL→GENERAL 空操作。
 		VkImageLayout ResourceStateToVk(ResourceState state)
 		{
 			switch (state)
@@ -55,7 +51,6 @@ namespace World::Rhi::Vulkan
 			return VK_IMAGE_LAYOUT_GENERAL;
 		}
 
-		// P4-4a:布局 → 访问标志。只用于 resolve 前后把图像还原到"下一个使用者"的访问语义。
 		VkAccessFlags LayoutToAccess(VkImageLayout layout)
 		{
 			switch (layout)
@@ -77,18 +72,12 @@ namespace World::Rhi::Vulkan
 			}
 		}
 
-		// vkCmdResolveImage 解析深度/模板格式需要 VK_KHR_depth_stencil_resolve(depthStencilResolve 特性)。
-		// 本 RHI 的 ResolveTexture 只面向颜色附件;深度附件保持多采样,不解析(与 GL 后端一致)。
 		bool IsDepthStencilFormat(Format format)
 		{
 			return format == Format::D16_UNORM || format == Format::D32_SFLOAT ||
 				format == Format::D24_UNORM_S8_UINT || format == Format::D32_SFLOAT_S8_UINT;
 		}
 
-		// P4-4a:resolve 专用的布局转换。与 RecordImageLayoutTransition 分开的原因:
-		// 后者的语义固定为"拷贝前进入 TRANSFER_SRC / 拷完还原"(还原时 srcAccessMask=TRANSFER_READ),
-		// 而 resolve 的写入端是 TRANSFER_WRITE,还原时必须以 TRANSFER_WRITE 作为源域,
-		// 否则解析结果对后续采样/读回的可见性没有内存依赖保证。
 		void RecordResolveLayoutBarrier(VkCommandBuffer commandBuffer, VulkanTexture& texture,
 			VkImageLayout oldLayout, VkImageLayout newLayout, uint32_t mip, uint32_t layer,
 			VkAccessFlags srcAccess, VkAccessFlags dstAccess)
@@ -116,7 +105,6 @@ namespace World::Rhi::Vulkan
 	{
 		VkCommandBufferAllocateInfo info{};
 		info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
-		// 用"当前线程"的命令池:多线程录制时命令缓冲必须与其池同线程分配/释放。
 		m_Pool = device.GetThreadCommandPool();
 		info.commandPool = m_Pool;
 		info.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
@@ -126,7 +114,6 @@ namespace World::Rhi::Vulkan
 
 	VulkanCommandBuffer::~VulkanCommandBuffer()
 	{
-		// 设备已丢失时命令池整体交给 vkDestroyDevice 回收(丢失后释放命令缓冲会踩驱动)。
 		if (m_Device.SkipNativeDestroy())
 			return;
 		vkFreeCommandBuffers(m_Device.GetNativeDevice(), m_Pool, 1, &m_CommandBuffer);
@@ -134,16 +121,13 @@ namespace World::Rhi::Vulkan
 
 	void VulkanCommandBuffer::Begin()
 	{
-		// 取证钩子(2026-09-20):device lost / "command buffer still pending" 这类事故里,
-		// 验证层只会报一个 VkCommandBuffer 地址,看不出归属。打开 WLD_VK_CMDBUF_TRACE=1
-		// 就能把"谁在第几帧重新 begin 了哪条缓冲"打进日志(带调试名,如 WuiBackend / UiFrame)。
 		static const bool traceBegin = std::getenv("WLD_VK_CMDBUF_TRACE") != nullptr;
 		if (traceBegin)
 			WLD_CORE_INFO("[vk-cmdbuf] begin '{0}' handle={1}",
 				m_DebugName.empty() ? "(unnamed)" : m_DebugName,
 				static_cast<const void*>(m_CommandBuffer));
 		m_PendingDescriptorSets.clear();
-		m_TransientBuffers.clear();   // 上一轮同槽位提交的 fence 已通过,临时 staging 可以释放
+		m_TransientBuffers.clear();
 		m_ActivePassAttachments.clear();
 		m_ActivePass = nullptr;
 		m_LastPipelineLayout = VK_NULL_HANDLE;
@@ -183,8 +167,6 @@ namespace World::Rhi::Vulkan
 		info.pClearValues = clearValues.empty() ? nullptr : clearValues.data();
 		vkCmdBeginRenderPass(m_CommandBuffer, &info, VK_SUBPASS_CONTENTS_INLINE);
 
-		// 通道开始后附件真实处于声明的 InitialLayout(spec:renderPass 会做隐式转换),
-		// 同步给纹理跟踪;结束后再同步 FinalLayout。
 		m_ActivePassAttachments.clear();
 		m_ActivePass = pass;
 		const RenderPassDesc& desc = vulkanPass->GetDesc();
@@ -201,8 +183,6 @@ namespace World::Rhi::Vulkan
 	void VulkanCommandBuffer::EndRenderPass()
 	{
 		vkCmdEndRenderPass(m_CommandBuffer);
-		// 附件离场后停在 FinalLayout;跟踪必须跟着走,否则后续拷贝/采样会用错布局
-		// (实测症状:vkCmdCopyImageToBuffer-srcImageLayout-00189 与 vkCmdDraw-None-09600)。
 		if (const auto pass = std::dynamic_pointer_cast<VulkanRenderPass>(m_ActivePass))
 		{
 			const RenderPassDesc& desc = pass->GetDesc();
@@ -253,7 +233,6 @@ namespace World::Rhi::Vulkan
 			return;
 		if (!m_LastPipelineLayout)
 		{
-			// Vulkan 需要管线布局才能绑描述符;记录待绑,在下次 BindPipeline 时应用。
 			m_PendingDescriptorSets.push_back({ firstSet, set });
 			return;
 		}
@@ -320,10 +299,6 @@ namespace World::Rhi::Vulkan
 
 	void VulkanCommandBuffer::PipelineBarrier(const std::vector<ResourceBarrier>& barriers)
 	{
-		// 旧实现固定发 GENERAL→GENERAL(等于只做内存依赖、不转换布局),导致跟踪值、
-		// 渲染通道真实布局与调用方声明的 Before/After 三方不一致(实测触发
-		// VUID-VkImageMemoryBarrier-oldLayout-01197 与 vkCmdDraw-None-09600)。
-		// 现在按纹理跟踪的真实布局做转换,并把结果写回跟踪。
 		for (const ResourceBarrier& barrier : barriers)
 		{
 			const auto texture = std::dynamic_pointer_cast<VulkanTexture>(barrier.Texture);
@@ -372,7 +347,6 @@ namespace World::Rhi::Vulkan
 		const auto dstVk = std::dynamic_pointer_cast<VulkanBuffer>(dst);
 		if (!dstVk || !data || size == 0)
 			return;
-		// vkCmdUpdateBuffer 单次上限 64 KiB;更大走 staging + CopyBuffer。
 		constexpr uint64_t kMaxDirectUpdate = 64 * 1024;
 		if (size <= kMaxDirectUpdate)
 		{
@@ -390,7 +364,7 @@ namespace World::Rhi::Vulkan
 			return;
 		staging->SetData(data, size, 0);
 		CopyBuffer(staging, dst, 0, offset, size);
-		m_TransientBuffers.push_back(std::move(staging));   // 随命令缓冲复位释放
+		m_TransientBuffers.push_back(std::move(staging));
 	}
 	void VulkanCommandBuffer::CopyTextureToBuffer(const Handle<Texture>& src, const Handle<Buffer>& dst,
 		uint64_t dstOffset, uint32_t mip, uint32_t layer)
@@ -399,9 +373,6 @@ namespace World::Rhi::Vulkan
 		const auto dstVk = std::dynamic_pointer_cast<VulkanBuffer>(dst);
 		if (!srcVk || !dstVk)
 			return;
-		// 布局转换由本命令自己负责:调用方不需要(也不应该)依赖 PipelineBarrier —— 后者
-		// 目前是 GENERAL→GENERAL 的空操作,而拷贝必须使用 TRANSFER_SRC_OPTIMAL(VUID 00189)。
-		// 拷完还原到进入时的布局,保证后续采样/附件使用不受影响。
 		const VkImageLayout original = srcVk->GetLayout();
 		if (original != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
 			RecordImageLayoutTransition(srcVk, original, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, mip, layer);
@@ -442,9 +413,6 @@ namespace World::Rhi::Vulkan
 		barrier.subresourceRange.levelCount = 1;
 		barrier.subresourceRange.baseArrayLayer = layer;
 		barrier.subresourceRange.layerCount = 1;
-		// 语义固定为"拷贝前进入 TRANSFER_SRC / 拷贝后还原":
-		// 进入时源域可能来自渲染通道或采样,统一用 ALL_COMMANDS 耗尽旧访问;
-		// 还原时源域是刚才的传输读,目的域按要还原到的布局选择,保证下一个使用者看到数据。
 		barrier.srcAccessMask = intoTransferSrc ? (VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT)
 			: VK_ACCESS_TRANSFER_READ_BIT;
 		switch (newLayout)
@@ -472,12 +440,6 @@ namespace World::Rhi::Vulkan
 	}
 	void VulkanCommandBuffer::CopyTexture(const Handle<Texture>&, const Handle<Texture>&, uint32_t, uint32_t, uint32_t, uint32_t) {}
 
-	// P4-4a:显式 MSAA resolve。主路径是渲染通道内的 pResolveAttachments(Vulkan 在 subpass 结束时
-	// 由驱动完成 resolve,零额外屏障、零额外命令);本函数是 RHI 对外的显式 resolve 入口
-	// (与 GL 后端的 ResolveTexture 对等),语义 = vkCmdResolveImage:
-	//   源必须是多采样(否则没有可解析的样本)、目标必须单采样,两者格式必须一致。
-	// 因为 vkCmdResolveImage 要求两侧处于 TRANSFER_SRC/DST_OPTIMAL,这里自己做来回转换
-	// (调用方不需要额外 PipelineBarrier),并在结束后把两侧还原到进入时的布局。
 	void VulkanCommandBuffer::ResolveTexture(const Handle<Texture>& src, const Handle<Texture>& dst,
 		uint32_t srcMip, uint32_t dstMip, uint32_t layer)
 	{
@@ -507,8 +469,6 @@ namespace World::Rhi::Vulkan
 
 		const VkImageLayout srcOriginal = srcVk->GetLayout();
 		const VkImageLayout dstOriginal = dstVk->GetLayout();
-		// 进入传输布局:源域"可能是任何上一次写入",统一用 ALL_COMMANDS + 内存读写耗尽;
-		// 目的域按具体传输方向给读/写标志。
 		RecordResolveLayoutBarrier(m_CommandBuffer, *srcVk, srcOriginal,
 			VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, srcMip, layer,
 			VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
@@ -521,7 +481,6 @@ namespace World::Rhi::Vulkan
 		region.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, dstMip, layer, 1 };
 		region.srcOffset = { 0, 0, 0 };
 		region.dstOffset = { 0, 0, 0 };
-		// extent 以目标 mip 的尺寸为准(源与目标的 extent 必须兼容;取小值保证不越界)。
 		region.extent = {
 			std::min(std::max(1u, srcDesc.Extent.Width >> srcMip), std::max(1u, dstDesc.Extent.Width >> dstMip)),
 			std::min(std::max(1u, srcDesc.Extent.Height >> srcMip), std::max(1u, dstDesc.Extent.Height >> dstMip)),
@@ -529,7 +488,6 @@ namespace World::Rhi::Vulkan
 		vkCmdResolveImage(m_CommandBuffer, srcVk->GetImage(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
 			dstVk->GetImage(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
 
-		// 还原:源域是刚才的传输读/写,目的域按"原布局的下一个使用者"给标志。
 		RecordResolveLayoutBarrier(m_CommandBuffer, *dstVk, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
 			dstOriginal, dstMip, layer, VK_ACCESS_TRANSFER_WRITE_BIT, LayoutToAccess(dstOriginal));
 		RecordResolveLayoutBarrier(m_CommandBuffer, *srcVk, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
@@ -584,7 +542,6 @@ namespace World::Rhi::Vulkan
 
 	void VulkanCommandQueue::Submit(const SubmitInfo& info)
 	{
-		// 设备已丢失(TDR/reset)时任何提交都只会连锁报错;直接跳过,由宿主决定恢复策略。
 		if (m_Device.IsDeviceLost())
 			return;
 		std::vector<VkCommandBuffer> commandBuffers;
@@ -616,8 +573,6 @@ namespace World::Rhi::Vulkan
 		const VkFence fence = info.Fence
 			? std::dynamic_pointer_cast<VulkanFence>(info.Fence)->GetFence() : VK_NULL_HANDLE;
 		const VkResult result = vkQueueSubmit(m_Device.GetGraphicsQueue(), 1, &submit, fence);
-		// P4-UX5:以前这里**完全没检查**返回值 —— device lost 只会从一次性的 SubmitOneShot 里报出来,
-		// 场景/UI 提交死掉时是静默的。现在两条路径都报,并带上命令缓冲名作为出处。
 		if (result != VK_SUCCESS)
 		{
 			std::string names;
@@ -629,12 +584,10 @@ namespace World::Rhi::Vulkan
 				}
 			if (result == VK_ERROR_DEVICE_LOST)
 			{
-				// P4-CLEANUP:置位"设备已丢失"(此前这里只打日志 → 丢失标志仍是 false,
-				// 退出路径的硬化守卫不会触发)。详细出处只在**首次**丢失时打一行。
 				const bool firstLoss = !m_Device.IsDeviceLost();
 				m_Device.NotifyDeviceLost(names.empty() ? "queue-submit" : names.c_str());
 				if (firstLoss)
-					WLD_CORE_ERROR("[RHI-VK] vkQueueSubmit 丢设备,出处 commandBuffers=[{0}]", names);
+WLD_CORE_ERROR("[RHI-VK] vkQueueSubmit device lost, commandBuffers=[{0}]", names);
 			}
 			else
 			{
@@ -665,7 +618,6 @@ namespace World::Rhi::Vulkan
 		submit.commandBufferCount = 1;
 		submit.pCommandBuffers = &native;
 		const VkResult submitResult = vkQueueSubmit(m_Device.GetGraphicsQueue(), 1, &submit, VK_NULL_HANDLE);
-		// P4-CLEANUP:一次性立即提交同样要置位"设备已丢失"(此前返回值被忽略)。
 		if (submitResult == VK_ERROR_DEVICE_LOST)
 			m_Device.NotifyDeviceLost("immediate submit");
 		vkQueueWaitIdle(m_Device.GetGraphicsQueue());

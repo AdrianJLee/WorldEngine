@@ -58,7 +58,6 @@ namespace World
 	{
 		if (Input::IsKeyPressed(KeyCodes::LeftAlt))
 		{
-			// 获取当前鼠标位置，并计算与初始位置的差值，乘以一个缩放因子来调整灵敏度
 			glm::vec2 mouse { Input::GetMouseX(), Input::GetMouseY() };
 			glm::vec2 delta = (mouse - m_InitialMousePosition) * 0.003f;
 			m_InitialMousePosition = mouse;
@@ -80,7 +79,6 @@ namespace World
 		}
 		//else if (Input::IsMouseButtonPressed(MouseCodes::ButtonRight))
 		//{
-		//	// TODO: 鼠标右键时可以自由移动旋转控制,方向错乱
 
 		//	glm::vec3 delta = glm::vec3(0.0f);
 

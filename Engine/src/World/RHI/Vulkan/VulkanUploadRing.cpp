@@ -96,7 +96,7 @@ namespace World::Rhi::Vulkan
 
 		VkFenceCreateInfo fenceInfo{};
 		fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-		fenceInfo.flags = VK_FENCE_CREATE_SIGNALED_BIT;   // 初始视为"空闲"
+		fenceInfo.flags = VK_FENCE_CREATE_SIGNALED_BIT;
 		if (vkCreateFence(device, &fenceInfo, nullptr, &segment.OwnFence) != VK_SUCCESS)
 			return false;
 
@@ -122,18 +122,16 @@ namespace World::Rhi::Vulkan
 	bool VulkanUploadRing::TryRecycle(Segment& segment)
 	{
 		if (segment.Dirty)
-			return false;                     // 有未提交数据,不能覆盖
+			return false;
 		if (!segment.Submitted)
-			return true;                      // 从未提交(或已回收)
+			return true;
 
 		VkFence guard = segment.GuardFence ? segment.GuardFence : segment.OwnFence;
 		if (guard == VK_NULL_HANDLE)
 			return true;
 		if (vkGetFenceStatus(m_Device.GetNativeDevice(), guard) != VK_SUCCESS)
-			return false;                     // 仍在飞
+			return false;
 
-		// guard 已信号说明本段引用它的那次提交已完成(同队列按提交顺序信号),
-		// 本段自己的栅栏此时必然也已信号,可以直接复位复用。
 		if (segment.OwnFence)
 			vkResetFences(m_Device.GetNativeDevice(), 1, &segment.OwnFence);
 		if (segment.Cmd)
@@ -157,7 +155,6 @@ namespace World::Rhi::Vulkan
 			}
 		}
 
-		// 所有段都在飞:优先扩容(不阻塞主线程),到达上限才等待最"老"的一段。
 		if (m_Segments.size() < m_MaxSegments)
 		{
 			Segment fresh;
@@ -173,7 +170,6 @@ namespace World::Rhi::Vulkan
 			}
 		}
 
-		// 选一个不持有未提交数据的段等待(当前段可能有本批未提交数据,不能覆盖)。
 		size_t stallIndex = (m_Current + 1) % count;
 		for (size_t i = 1; i <= count; i++)
 			if (!m_Segments[(m_Current + i) % count].Dirty)
@@ -211,13 +207,12 @@ namespace World::Rhi::Vulkan
 			return allocation;
 
 		Segment* segment = &m_Segments[m_Current];
-		// 当前段已提交(命令已结束录制)或装不下:换段/扩容;同一批的多次小分配共用当前段。
 		if (segment->Submitted || AlignUp(segment->Offset, alignment) + size > segment->Capacity)
 			segment = &Advance(size);
 
 		const uint64_t offset = AlignUp(segment->Offset, alignment);
 		if (offset + size > segment->Capacity)
-			return allocation;                 // 扩容失败,调用方回退
+			return allocation;
 
 		segment->Offset = offset + size;
 		segment->Dirty = true;
@@ -238,7 +233,6 @@ namespace World::Rhi::Vulkan
 		if (!record || !m_Pool || m_Segments.empty())
 			return false;
 
-		// 已提交的段不能再写入(命令已结束录制),换一个干净段承载本批。
 		if (m_Segments[m_Current].Submitted)
 			Advance(0);
 
@@ -260,7 +254,6 @@ namespace World::Rhi::Vulkan
 		submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
 		submitInfo.commandBufferCount = 1;
 		submitInfo.pCommandBuffers = &segment.Cmd;
-		// 栅栏初始为"已信号"(表示空闲):提交前必须复位,否则 VUID-vkQueueSubmit-fence-00063。
 		if (segment.OwnFence)
 			vkResetFences(m_Device.GetNativeDevice(), 1, &segment.OwnFence);
 		const VkResult submitResult = vkQueueSubmit(m_Device.GetGraphicsQueue(), 1, &submitInfo, segment.OwnFence);
@@ -270,7 +263,6 @@ namespace World::Rhi::Vulkan
 				segment.Offset, static_cast<int>(submitResult));
 		if (submitResult != VK_SUCCESS)
 		{
-			// P4-UX5:上传环也要报出处(历史上 device lost 可能来自一次性提交)。
 			WLD_CORE_ERROR("[RHI-VK] vkQueueSubmit failed in upload-ring result={0}", static_cast<int>(submitResult));
 			if (submitResult == VK_ERROR_DEVICE_LOST)
 				m_Device.LogDeviceFault("upload-ring");
@@ -278,7 +270,6 @@ namespace World::Rhi::Vulkan
 		}
 		m_SubmitCount++;
 
-		// 本批命令缓冲引用到的所有段(含跨段分配)统一由这次提交的栅栏守护。
 		for (Segment& other : m_Segments)
 		{
 			if (!other.Dirty)

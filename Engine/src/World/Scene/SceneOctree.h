@@ -51,14 +51,11 @@ namespace World
 		void ForEachNode(const std::function<void(const Node&)>& fn) const;
 		void GetDebugBoxes(std::vector<std::pair<glm::vec3, glm::vec3>>& outBoxes) const;
 
-		// 层级视锥剔除查询 (O(log N) 快速剪枝)
 		void QueryFrustum(const FrustumPlanes& frustum, std::vector<uint32_t>& outEntities) const;
 
-		// 射线相交测试候选集过滤
 		void QueryRay(const glm::vec3& origin, const glm::vec3& dir, float maxDist,
 			std::vector<uint32_t>& outCandidates) const;
 
-		// 球形范围近邻查询
 		void QuerySphere(const glm::vec3& center, float radius, std::vector<uint32_t>& outEntities) const;
 
 		size_t GetTotalNodeCount() const;

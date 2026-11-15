@@ -64,7 +64,6 @@ namespace World::Asset
 
 	CollisionChannelConfig::CollisionChannelConfig()
 	{
-		// 1. 预设 12 个工业级基础 Object 通道 (0..47)
 		ChannelNames[0] = "Default";      ChannelTypes[0] = CollisionChannelType::Object;
 		ChannelNames[1] = "Static";       ChannelTypes[1] = CollisionChannelType::Object;
 		ChannelNames[2] = "Pawn";         ChannelTypes[2] = CollisionChannelType::Object;
@@ -78,7 +77,6 @@ namespace World::Asset
 		ChannelNames[10] = "Debris";      ChannelTypes[10] = CollisionChannelType::Object;
 		ChannelNames[11] = "Shield";      ChannelTypes[11] = CollisionChannelType::Object;
 
-		// 2. 预设 8 个工业级基础 Trace 检测通道 (48..63)
 		ChannelNames[48] = "Visibility";      ChannelTypes[48] = CollisionChannelType::Trace;
 		ChannelNames[49] = "Camera";          ChannelTypes[49] = CollisionChannelType::Trace;
 		ChannelNames[50] = "WeaponBullet";    ChannelTypes[50] = CollisionChannelType::Trace;
@@ -88,36 +86,27 @@ namespace World::Asset
 		ChannelNames[54] = "AudioOcclusion";  ChannelTypes[54] = CollisionChannelType::Trace;
 		ChannelNames[55] = "GroundSnap";      ChannelTypes[55] = CollisionChannelType::Trace;
 
-		// 3. 初始化全部三态矩阵: 默认所有通道对所有通道都是 Block
 		for (size_t i = 0; i < kMaxChannels; ++i)
 		{
 			Matrix[i].SetAll(CollisionResponse::Block);
 		}
 
-		// 4. 特殊语义初值:
-		// TriggerZone(4) 对 Static(1) 忽略，对 Pawn(2) / Vehicle(7) 为 Overlap
 		SetCollisionResponse(4, 1, CollisionResponse::Ignore);
 		SetCollisionResponse(4, 2, CollisionResponse::Overlap);
 		SetCollisionResponse(4, 7, CollisionResponse::Overlap);
 
-		// Foliage(9) 对 Pawn(2) 为 Overlap (草丛穿透)
 		SetCollisionResponse(9, 2, CollisionResponse::Overlap);
 
-		// Water(5) 对 Pawn(2) / Vehicle(7) 为 Overlap (水坑穿透)
 		SetCollisionResponse(5, 2, CollisionResponse::Overlap);
 		SetCollisionResponse(5, 7, CollisionResponse::Overlap);
 
-		// Debris(10) 对 Pawn(2) 忽略 (物理碎屑不挡人)
 		SetCollisionResponse(10, 2, CollisionResponse::Ignore);
 
-		// Trace 通道默认响应:
-		// Visibility(48) 穿透 TriggerZone, Water, Foliage, Debris
 		SetCollisionResponse(48, 4, CollisionResponse::Ignore);
 		SetCollisionResponse(48, 5, CollisionResponse::Ignore);
 		SetCollisionResponse(48, 9, CollisionResponse::Ignore);
 		SetCollisionResponse(48, 10, CollisionResponse::Ignore);
 
-		// Camera(49) 穿透 Pawn, Vehicle, TriggerZone, Water, Foliage, Debris (防第三人称贴脸穿模)
 		SetCollisionResponse(49, 2, CollisionResponse::Ignore);
 		SetCollisionResponse(49, 7, CollisionResponse::Ignore);
 		SetCollisionResponse(49, 4, CollisionResponse::Ignore);
@@ -125,12 +114,10 @@ namespace World::Asset
 		SetCollisionResponse(49, 9, CollisionResponse::Ignore);
 		SetCollisionResponse(49, 10, CollisionResponse::Ignore);
 
-		// WeaponBullet(50) 穿透 TriggerZone, Water, Debris
 		SetCollisionResponse(50, 4, CollisionResponse::Ignore);
 		SetCollisionResponse(50, 5, CollisionResponse::Ignore);
 		SetCollisionResponse(50, 10, CollisionResponse::Ignore);
 
-		// 5. 初始化内置 Collision Profiles
 		CollisionProfile blockAll;
 		blockAll.Name = "BlockAll";
 		blockAll.ObjectType = 0;
@@ -156,16 +143,16 @@ namespace World::Asset
 		glass.Name = "Glass";
 		glass.ObjectType = 1; // Static
 		glass.Responses.SetAll(CollisionResponse::Block);
-		glass.Responses.SetResponse(48, CollisionResponse::Ignore); // Visibility 透视
-		glass.Responses.SetResponse(49, CollisionResponse::Ignore); // Camera 相机穿透
+		glass.Responses.SetResponse(48, CollisionResponse::Ignore);
+		glass.Responses.SetResponse(49, CollisionResponse::Ignore);
 		Profiles.push_back(glass);
 
 		CollisionProfile invisibleWall;
 		invisibleWall.Name = "InvisibleWall";
 		invisibleWall.ObjectType = 1; // Static
 		invisibleWall.Responses.SetAll(CollisionResponse::Ignore);
-		invisibleWall.Responses.SetResponse(2, CollisionResponse::Block); // 只阻挡 Pawn
-		invisibleWall.Responses.SetResponse(7, CollisionResponse::Block); // 阻挡 Vehicle
+		invisibleWall.Responses.SetResponse(2, CollisionResponse::Block);
+		invisibleWall.Responses.SetResponse(7, CollisionResponse::Block);
 		Profiles.push_back(invisibleWall);
 
 		CollisionProfile triggerOnly;
@@ -295,7 +282,6 @@ namespace World::Asset
 
 	namespace
 	{
-		// 相对路径校验:非空、非绝对、无盘符、无 ".." 段,统一用 '/'。
 		bool ValidateRelativePath(const std::string& raw, std::string* normalized, std::string* error)
 		{
 			if (raw.empty())
@@ -351,8 +337,6 @@ namespace World::Asset
 				if (error) *error = "renderer must be 'opengl' or 'vulkan': " + manifest.Renderer;
 				return false;
 			}
-			// rendering 区块(可缺省):数值范围与 2 的幂约束在这里统一拒绝,
-			// 避免"贴图尺寸 100"这类值到初始化期才炸在 GPU 资源创建里。
 			const RenderingSettings& rendering = manifest.Rendering;
 			const uint32_t shadowSize = rendering.ShadowMapSize;
 			if (shadowSize < 256 || shadowSize > 4096 || (shadowSize & (shadowSize - 1)) != 0)
@@ -378,23 +362,18 @@ namespace World::Asset
 				if (error) *error = "rendering light limits exceed the 8-light UBO capacity";
 				return false;
 			}
-			// P4-1:各向异性上限(1..16)——超过设备能力时引擎内部再退化。
 			if (rendering.Anisotropy < 1 || rendering.Anisotropy > 16)
 			{
 				if (error) *error = "rendering.anisotropy must be in [1, 16]: "
 					+ std::to_string(rendering.Anisotropy);
 				return false;
 			}
-			// P4-4b:MSAA 采样数只接受 1/2/4/8;非法值必须在加载期拒绝(3/0/16 这类值
-			// 直接创建 VkSampleCountFlagBits/GL 附件的非法采样数)。
 			if (!RenderingSettings::IsValidMsaa(rendering.Msaa))
 			{
 				if (error) *error = "rendering.msaa must be 1, 2, 4 or 8: "
 					+ std::to_string(rendering.Msaa);
 				return false;
 			}
-			// P4-3:渲染分辨率倍率(0.25..2.0;含 NaN/inf 拒绝)。非法值必须在加载期
-			// 拒绝:0 或负数会被换算成 0 尺寸的纹理/帧缓冲,到 GPU 资源创建才炸。
 			if (!std::isfinite(rendering.RenderScale) ||
 				rendering.RenderScale < RenderingSettings::MinRenderScale ||
 				rendering.RenderScale > RenderingSettings::MaxRenderScale)
@@ -403,7 +382,6 @@ namespace World::Asset
 					+ std::to_string(rendering.RenderScale);
 				return false;
 			}
-			// P4-1:物理设置范围校验。
 			if (manifest.Physics.FixedStepHz < 1 || manifest.Physics.FixedStepHz > 240)
 			{
 				if (error) *error = "physics.fixed_step_hz must be in [1, 240]: "
@@ -415,7 +393,6 @@ namespace World::Asset
 				if (error) *error = "physics.gravity must be a finite number";
 				return false;
 			}
-			// P4-U4:导入默认值的范围校验(与 ModelImportSettings 的字段语义一致)。
 			if (!std::isfinite(manifest.ImportDefaults.Scale) || manifest.ImportDefaults.Scale <= 0.0f)
 			{
 				if (error) *error = "imports.scale must be a positive finite number: "
@@ -438,7 +415,6 @@ namespace World::Asset
 			for (std::string& package : manifest.Packages)
 				if (!ValidateRelativePath(package, &package, error))
 					return false;
-			// PLUG-T5:`plugins:` 的三个列表都只接受非空 id(空串 = 配置错误,加载期拒绝)。
 			const auto validatePluginIds = [error](const char* key, const std::vector<std::string>& ids)
 			{
 				for (const std::string& id : ids)
@@ -458,15 +434,7 @@ namespace World::Asset
 			return true;
 		}
 
-		// ---- U2e:清单文本合并 ----------------------------------------------------
 		//
-		// 为什么不全量重写:设置面板是"改一个开关 → 400ms 防抖自动写盘",而旧实现用
-		// YAML::Emitter 重新序列化整份清单 —— 一次误触就会抹掉清单里给引擎用户看的
-		// 中文注释,还会把 `render_scale: 1.0` 写成 `1`、`-9.81` 写成 `-9.810000`。
-		// 注释是产品资产,所以文件已存在时只做 key 级文本合并:命中
-		// `^(\s*)<key>:\s*.*$` 就只换值(保留缩进、值后空白、行尾注释与行尾符);
-		// 缺的 key 追加到所属区块尾;`packages:` 这种序列整块重写。文件不存在或为空时
-		// 仍走全量序列化(与旧行为逐字节一致)。
 
 		constexpr size_t kNoLine = static_cast<size_t>(-1);
 
@@ -480,11 +448,10 @@ namespace World::Asset
 
 		struct TextLine
 		{
-			std::string Text;   // 行内容(不含行尾符)
-			std::string Eol;    // "\n" / "\r\n" / ""(文件最后一行没有换行)
+			std::string Text;
+			std::string Eol;
 		};
 
-		// 逐行切开并保留每行自己的行尾符:清单在 Windows 上是 CRLF,不能被换成 LF。
 		std::vector<TextLine> SplitLines(const std::string& text)
 		{
 			std::vector<TextLine> lines;
@@ -521,7 +488,6 @@ namespace World::Asset
 			return text;
 		}
 
-		// 追加行沿用文件自己已有的行尾符(第一行有行尾符的那个)。
 		std::string FileEol(const std::vector<TextLine>& lines)
 		{
 			for (const TextLine& line : lines)
@@ -530,8 +496,6 @@ namespace World::Asset
 			return "\n";
 		}
 
-		// 命中 `^(\s*)<key>:\s*.*$` 时给出缩进宽度、值起点与行尾注释起点。
-		// `<key>` 后必须紧跟 ':'(避免 `shadow_map_size_x` 命中 `shadow_map_size`)。
 		bool MatchKeyLine(const std::string& text, std::string_view key, size_t* indent,
 			size_t* valueStart, size_t* commentStart)
 		{
@@ -569,7 +533,6 @@ namespace World::Asset
 			return true;
 		}
 
-		// 只换值:缩进、`key:` 后的空白、值后的空白、行尾注释与行尾符全部保留。
 		std::string ReplaceKeyLineValue(const std::string& text, std::string_view key, const std::string& value)
 		{
 			size_t valueStart = 0;
@@ -581,11 +544,11 @@ namespace World::Asset
 				--valueEnd;
 			std::string updated = text.substr(0, valueStart);
 			if (updated.empty() || (updated.back() != ' ' && updated.back() != '\t'))
-				updated += ' ';   // `key:` 后没空白时补一个(`culling:` → `culling: true`)
+				updated += ' ';
 			updated += value;
 			const std::string tail = text.substr(valueEnd);
 			if (!tail.empty() && tail[0] == '#')
-				updated += ' ';   // `culling: # 说明` 这类"值就是注释"的行
+				updated += ' ';
 			updated += tail;
 			return updated;
 		}
@@ -595,9 +558,6 @@ namespace World::Asset
 			return value ? "true" : "false";
 		}
 
-		// 数值写"最短往返"格式:`std::to_string` 会把 float 写成 `-9.810000`,
-		// 而 1.0f 的最短往返表示就是 `1` —— 直接写回会让 render_scale 看起来成了整数,
-		// 所以缺小数点时补 `.0` 保住浮点写法(`1.0`→`1.0`,`-9.81`→`-9.81`,不丢精度)。
 		std::string FormatFloatValue(float value)
 		{
 			char buffer[64];
@@ -624,7 +584,6 @@ namespace World::Asset
 			return kNoLine;
 		}
 
-		// 区块内的子键(缩进 > 0,不会和顶层同名键混起来)。
 		size_t FindBlockKey(const std::vector<TextLine>& lines, size_t blockStart, size_t blockEnd,
 			std::string_view key)
 		{
@@ -637,7 +596,6 @@ namespace World::Asset
 			return kNoLine;
 		}
 
-		// 区块范围:区块头之后到下一个顶格行(下一个顶层键)或文件末尾。
 		size_t BlockEnd(const std::vector<TextLine>& lines, size_t blockStart)
 		{
 			for (size_t i = blockStart + 1; i < lines.size(); ++i)
@@ -646,8 +604,6 @@ namespace World::Asset
 			return lines.size();
 		}
 
-		// 区块内最后一个"内容行"之后的位置:缺的 key 追加在这里 —— 区块尾随的
-		// 空行/注释行往往是下一块的说明,不能被插到中间去。
 		size_t BlockContentEnd(const std::vector<TextLine>& lines, size_t blockStart, size_t blockEnd)
 		{
 			size_t end = blockStart + 1;
@@ -657,7 +613,6 @@ namespace World::Asset
 			return end;
 		}
 
-		// 追加的 key 沿用区块里已有的缩进,没有可参照的行时用 2 空格。
 		std::string BlockIndent(const std::vector<TextLine>& lines, size_t blockStart, size_t blockEnd)
 		{
 			for (size_t i = blockStart + 1; i < blockEnd; ++i)
@@ -692,7 +647,6 @@ namespace World::Asset
 			};
 		}
 
-		// 顺序与旧的全量序列化一致(值没变时合并结果逐字节相同)。
 		std::vector<ManifestKeyValue> RenderingKeyValues(const ProjectManifest& manifest)
 		{
 			return {
@@ -710,10 +664,6 @@ namespace World::Asset
 			};
 		}
 
-		// JOBSYS:`multithreaded` 是否参与文本合并由调用方决定 —— 默认 false **不主动落盘**
-		// (与 `imports:` 同款:不因为"保存了一次设置"就给老清单注入新键,保住 U2e 的
-		// "未改动字段逐字节不变"契约);但文件里已经写了这个键时必须继续参与合并,
-		// 否则用户无法把它改回 false。
 		std::vector<ManifestKeyValue> PhysicsKeyValues(const ProjectManifest& manifest, bool includeMultithreaded)
 		{
 			std::vector<ManifestKeyValue> values = {
@@ -725,7 +675,6 @@ namespace World::Asset
 			return values;
 		}
 
-		// Level 2.0:流送区块。视距/时间片是数值旋钮,写成人可读的定点文本。
 		std::vector<ManifestKeyValue> StreamingKeyValues(const ProjectManifest& manifest)
 		{
 			return {
@@ -738,8 +687,6 @@ namespace World::Asset
 			};
 		}
 
-		// P4-U4:`imports:` 区块(资产导入默认值)。`model.` 前缀是刻意留的:贴图/音频等
-		// 后续导入设置按 `<类型>.<字段>` 继续加,不会和模型字段撞名。
 		std::vector<ManifestKeyValue> ImportsKeyValues(const ProjectManifest& manifest)
 		{
 			const ModelImportSettings& imports = manifest.ImportDefaults;
@@ -760,17 +707,12 @@ namespace World::Asset
 
 		struct TextEdit
 		{
-			size_t Start = 0;    // 原始行下标
-			size_t Count = 0;    // 被替换掉的行数
+			size_t Start = 0;
+			size_t Count = 0;
 			std::vector<TextLine> Replacement;
 		};
 
-		// `rendering:` / `physics:` 区块:逐 key 换值,缺的 key 追加到区块内容末尾;
-		// 整个区块缺失时补一整块(追加到文件末尾)。
 		//
-		// P4-U4b(2026-09-21,用户:「注释说明你可以想个办法存起来」):**区块的说明注释存在代码里**
-		// (`BlockComments`),新建清单或补一个新区块时自动写出来 —— 这样"注释"不再依赖"上一次是谁
-		// 手写的文件",任何由引擎生成的清单都自带说明,而用户自己改过的注释仍由文本合并原样保留。
 		std::vector<std::string> BlockComments(std::string_view blockKey)
 		{
 			if (blockKey == "rendering")
@@ -820,8 +762,6 @@ namespace World::Asset
 				return;
 			}
 
-			// 区块头带内联值(`rendering: {}` 或整块写在一行)时追加子键会写出非法 YAML,
-			// 先归一成裸区块头(行尾注释保留)。
 			size_t headerValue = 0;
 			size_t headerComment = 0;
 			if (MatchKeyLine(lines[blockStart].Text, blockKey, nullptr, &headerValue, &headerComment))
@@ -858,7 +798,7 @@ namespace World::Asset
 			std::vector<TextLine> lines = SplitLines(original);
 			const std::string eol = FileEol(lines);
 			std::vector<TextEdit> edits;
-			std::vector<TextLine> appended;   // 追加到文件末尾的新行
+			std::vector<TextLine> appended;
 
 			for (const ManifestKeyValue& entry : TopLevelKeyValues(manifest))
 			{
@@ -870,16 +810,11 @@ namespace World::Asset
 			}
 
 			MergeManifestBlock(lines, edits, appended, "rendering", RenderingKeyValues(manifest), eol);
-			// JOBSYS:`multithreaded` 只在显式打开、或文件里已有该键时才合并(见 PhysicsKeyValues)。
 			const size_t physicsBlockStart = FindTopLevelKey(lines, "physics");
 			const bool multithreadedPresent = physicsBlockStart != kNoLine &&
 				FindBlockKey(lines, physicsBlockStart, BlockEnd(lines, physicsBlockStart), "multithreaded") != kNoLine;
 			MergeManifestBlock(lines, edits, appended, "physics",
 				PhysicsKeyValues(manifest, multithreadedPresent || manifest.Physics.Multithreaded), eol);
-			// `imports:` 只在"确实有非默认值"或"文件里已经有这个块"时才合并 ——
-			// 否则保存一次随便什么设置就会给每个项目的清单塞进 11 行默认值。
-			// `streaming:` 与 `imports:` 同款口径:只在"文件里已有该块"或"确实偏离默认"时写,
-			// 免得保存任意设置都给每个项目的清单塞进 4 行默认值。
 			const bool streamingPresent = FindTopLevelKey(lines, "streaming") != kNoLine;
 			if (streamingPresent || !manifest.Streaming.IsDefault())
 				MergeManifestBlock(lines, edits, appended, "streaming", StreamingKeyValues(manifest), eol);
@@ -889,8 +824,6 @@ namespace World::Asset
 				!= ModelImportSettings::Hash(ModelImportSettings::Default()))
 				MergeManifestBlock(lines, edits, appended, "imports", ImportsKeyValues(manifest), eol);
 
-			// `packages:` 是序列:key 级合并对列表项没有意义,整块按当前值重写
-			// (块前的注释行不在块内,自然保留)。
 			std::vector<TextLine> packages;
 			packages.push_back({ "packages:", eol });
 			for (const std::string& package : manifest.Packages)
@@ -904,8 +837,6 @@ namespace World::Asset
 				edits.push_back({ packagesIndex, contentEnd - packagesIndex, std::move(packages) });
 			}
 
-			// PLUG-T5:`plugins:` 是嵌套序列区块(enabled / shipped / tolerate_missing),同样是
-			// 整块重写 —— 但缺少且三项全空时**不新增**,老清单的形态逐字节不变。
 			const size_t pluginsIndex = FindTopLevelKey(lines, "plugins");
 			if (pluginsIndex != kNoLine || !manifest.Plugins.IsDefault())
 			{
@@ -933,8 +864,6 @@ namespace World::Asset
 				}
 			}
 
-			// 从后往前应用:前面的行下标不受后面的增删影响;同一起点时先做整块替换/删除,
-			// 这样"插在这个位置"的行(前一个区块缺的 key)才会落在被替换内容的前面。
 			std::sort(edits.begin(), edits.end(), [](const TextEdit& left, const TextEdit& right)
 			{
 				if (left.Start != right.Start)
@@ -949,8 +878,6 @@ namespace World::Asset
 					edit.Replacement.begin(), edit.Replacement.end());
 			}
 
-			// 缺的顶层键/整块补在文件末尾:先给最后一行补行尾符(与全量序列化"末尾一定有
-			// 换行"的口径一致),再追加。
 			if (!appended.empty())
 			{
 				if (!lines.empty() && lines.back().Eol.empty())
@@ -971,8 +898,6 @@ namespace World::Asset
 			return true;
 		}
 
-		// 合并的前提是既有内容真的是一份清单(map):损坏文件或无关文件仍旧走全量序列化,
-		// 免得写出"半旧半新"的混合体。
 		bool IsYamlMapText(const std::string& text)
 		{
 			try
@@ -1140,7 +1065,6 @@ namespace World::Asset
 					}
 				}
 			}
-			// Level 2.0:流送设置。缺块 = 保持 StreamingSettings 默认(与旧清单逐字节兼容)。
 			if (const YAML::Node streaming = root["streaming"])
 			{
 				if (!streaming.IsMap())
@@ -1161,8 +1085,6 @@ namespace World::Asset
 				if (streaming["async_io"])
 					manifest.Streaming.AsyncIO = streaming["async_io"].as<bool>(manifest.Streaming.AsyncIO);
 
-				// 卸载视距必须**大于**加载视距,否则滞后缓冲带不存在,块会在边界反复装/卸
-				// (这正是缓冲带存在的唯一理由)。宁可拒绝清单,也不要静默接受一个必然抖动的配置。
 				if (manifest.Streaming.ViewDistance <= 0.0f)
 				{
 					if (error) *error = "manifest 'streaming.view_distance' must be > 0: " + path.string();
@@ -1181,10 +1103,6 @@ namespace World::Asset
 				}
 			}
 
-			// P4-U4:`imports:` = 资产导入默认值(当前只有模型导入的字段)。
-			// key 用**扁平点号**(`model.scale`),与 `rendering`/`physics` 一样保持"区块内一级 key",
-			// 这样 key 级文本合并不需要支持嵌套;`model.` 前缀给后续贴图/音频导入设置留位。
-			// 缺块 = 保持 ModelImportSettings::Default()(与旧清单逐字节兼容)。
 			if (const YAML::Node imports = root["imports"])
 			{
 				if (!imports.IsMap())
@@ -1202,10 +1120,9 @@ namespace World::Asset
 				if (imports["model.up_axis"])
 				{
 					const std::string axis = imports["model.up_axis"].as<std::string>("Y");
-					// 只认 Y / Z(大小写不敏感);其它值保持默认并在校验期报错(不静默吞)。
 					target.UpAxis = (axis == "Z" || axis == "z") ? 1 : 0;
 					if (!(axis == "Z" || axis == "z" || axis == "Y" || axis == "y"))
-						manifest.ImportDefaults.UpAxis = 2;   // 哨兵:交给 ValidateManifest 拒绝
+						manifest.ImportDefaults.UpAxis = 2;
 				}
 				target.ExportMaterials = readBool("model.export_materials", target.ExportMaterials);
 				target.ExportTextures = readBool("model.export_textures", target.ExportTextures);
@@ -1221,8 +1138,6 @@ namespace World::Asset
 					target.SharedMaterialFolder =
 						imports["model.shared_material_folder"].as<std::string>(target.SharedMaterialFolder);
 			}
-			// PLUG-T5:`plugins:` = 插件打包设置(见 ProjectManifest.h 的 PluginPackageSettings)。
-			// 缺块 = 三项全空(老清单行为逐字节不变);形态错误 = 加载期拒绝(不猜语义)。
 			if (const YAML::Node plugins = root["plugins"])
 			{
 				if (!plugins.IsMap())
@@ -1281,15 +1196,11 @@ namespace World::Asset
 			return false;
 		try
 		{
-			// U2e:文件已存在时只做 key 级文本合并(保留注释/排版/数值写法);
-			// 文件不存在或为空时走下面的全量序列化(与旧行为逐字节一致)。
 			std::string existing;
 			if (ReadTextFile(path, &existing) && !existing.empty() && IsYamlMapText(existing))
 				return WriteTextFile(path, MergeManifestText(existing, copy), error);
 
 			YAML::Emitter out;
-			// P4-U4b:全量序列化(文件不存在/为空)也带上说明注释 —— 引擎生成的清单必须是
-			// 自解释的:字段含义 + 生效时机 + 谁在读写,直接写在文件里给人看。
 			out << YAML::Comment("WorldEngine 项目清单(project.we.yaml)。");
 			out << YAML::Comment("content_root = 内容根(相对本文件);start_scene = 启动场景(相对内容根);");
 			out << YAML::Comment("renderer = opengl | vulkan。以下各区块也可由编辑器设置面板读写。");
@@ -1319,7 +1230,6 @@ namespace World::Asset
 				out << YAML::Comment(comment);
 			out << YAML::Key << "fixed_step_hz" << YAML::Value << copy.Physics.FixedStepHz;
 			out << YAML::Key << "gravity" << YAML::Value << copy.Physics.Gravity;
-			// JOBSYS:与 fixed_step_hz / gravity 同款,全量序列化(新清单)时始终写出来。
 			out << YAML::Key << "multithreaded" << YAML::Value << copy.Physics.Multithreaded;
 			if (!copy.Physics.Channels.IsDefault())
 			{
@@ -1350,7 +1260,6 @@ namespace World::Asset
 				out << YAML::EndMap;
 			}
 			out << YAML::EndMap;
-			// P4-U4:导入默认值(缺省时不写,保持旧清单形态;只有非默认才落盘)。
 			if (ModelImportSettings::Hash(copy.ImportDefaults)
 				!= ModelImportSettings::Hash(ModelImportSettings::Default()))
 			{
@@ -1371,7 +1280,6 @@ namespace World::Asset
 				out << YAML::Key << "model.shared_material_folder" << YAML::Value << imports.SharedMaterialFolder;
 				out << YAML::EndMap;
 			}
-			// Level 2.0 流送区块(缺省不写,保持旧清单形态;与 MergeManifestText 同口径)。
 			if (!copy.Streaming.IsDefault())
 			{
 				out << YAML::Key << "streaming" << YAML::Value << YAML::BeginMap;
@@ -1397,7 +1305,6 @@ namespace World::Asset
 					out << package;
 				out << YAML::EndSeq;
 			}
-			// PLUG-T5:插件打包区块(缺省不写,保持旧清单形态;发行清单的 shipped 由 cook 写入)。
 			if (!copy.Plugins.IsDefault())
 			{
 				out << YAML::Key << "plugins" << YAML::Value << YAML::BeginMap;
@@ -1419,7 +1326,6 @@ namespace World::Asset
 			}
 			out << YAML::EndMap;
 
-			// YAML 文件保持行尾换行(git 差异干净)。
 			return WriteTextFile(path, std::string(out.c_str()) + '\n', error);
 		}
 		catch (const std::exception& exception)
@@ -1438,7 +1344,6 @@ namespace World::Asset
 	bool ProjectManifest::Locate(const std::filesystem::path& workingDirectory, std::filesystem::path* manifestPath)
 	{
 		std::error_code ec;
-		// 1. 工作目录下的清单(打包目录 = exe 旁;或用户正好站在项目根/仓库根)。
 		const std::filesystem::path workingManifest = workingDirectory / "project.we.yaml";
 		if (std::filesystem::is_regular_file(workingManifest, ec))
 		{
@@ -1446,9 +1351,6 @@ namespace World::Asset
 				*manifestPath = workingManifest;
 			return true;
 		}
-		// 2. **当前项目根**下的清单:编译期默认 = <repo>/build/no-project/(哨兵,不含项目),
-		//    可被 --project / WLD_PROJECT_DIR 覆盖。这是"打开任意位置项目"的入口 ——
-		//    换了项目根,清单就必须跟着换。
 		const std::filesystem::path projectManifest = World::Paths::ProjectFile("project.we.yaml");
 		if (std::filesystem::is_regular_file(projectManifest, ec))
 		{
@@ -1456,9 +1358,6 @@ namespace World::Asset
 				*manifestPath = projectManifest;
 			return true;
 		}
-		// PROJ-7/T3:旧布局兜底 cwd/projects/default/ 已删除 —— 引擎不再有内置默认项目,
-		// 也就没有"站着不动就能猜到的项目"。内容根与包仍然只由清单决定;旧版"找不到清单
-		// 就猜 ../Game/assets + 扫 cwd/content/*.wpak"的回退更早已移除(P4-U12)。
 		return false;
 	}
 }

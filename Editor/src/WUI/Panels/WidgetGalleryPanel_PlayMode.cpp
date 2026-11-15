@@ -6,32 +6,19 @@ namespace World
 using namespace WidgetGalleryPanelDetail;
 
 
-	// ---- WUI-P1.6b:Play 模式(真实输入直通)+ 交互契约 runner ----
 	//
-	// 口径(与派工单/plan §P1.6 一致):
-	//   · Play = `draw.RouteRealInput=true` + `draw.State="default"`(不套伪状态),
-	//     hover/pressed/focus 由真实输入产生;工作台只**观测**、不强制外观;
-	//   · 注入写的是 `WuiInputState`(屏幕坐标系就是窗口客户区;按下/抬起/按键**沿**在正确的
-	//     帧上产生)—— 与 `ui.invoke`/`ui.key` 的 `WuiScriptedInput` 是同一条输入结构,
-	//     控件侧没有任何"测试专用分支";
-	//   · 注入只作用于 showcase 绘制段(保存/恢复 ctx.Input(),与 Edit 的 PseudoState 同一挂点):
-	//     同一帧里工作台自己的控件看到的是真实指针,不被脚本化的"手"污染。
-	//   · 阶段用**墙钟**定时,`_live.json` 在阶段切换时落盘 —— 探针据此在 press-hold 段里
-	//     用 `capture.float` 抓 pressed 帧(按下沿只存在一帧,抓不到就变成猜)。
 void WidgetGalleryPanel::SetPlayMode(Wui::WuiContext& ctx, bool play){
 		if (m_PlayMode == play)
 			return;
 		m_PlayMode = play;
 		if (m_Run.Active)
 		{
-			// 运行中切模式:不写半份证据(证据文件只在一条契约跑完时落盘)。
 			m_Run.Active = false;
 			m_Run.Result = "cancelled";
 			ctx.RecordOp("gallery", "mode", "run-cancelled", m_Run.ComponentId);
 		}
 		if (!play)
 		{
-			// 回到 Edit:清观测,免得上一轮的 Play 计数被当成 Edit 的观测。
 			m_PlayState = "default";
 			m_PlayObservation.clear();
 			m_PlayObservationPrev.clear();
@@ -120,7 +107,6 @@ void WidgetGalleryPanel::BeginRunInteraction(Wui::WuiContext& ctx, const Wui::Wu
 		m_Run.Events.clear();
 		m_Run.StartFrame = ctx.Frame();
 		m_Run.StartedWallMs = NowMs();
-		// before 快照取**上一帧**的画布 a11y(本帧的节点要等 showcase 画完才登记)。
 		m_Run.A11yBefore = m_PlayA11yPrevJson;
 		m_Run.ValueBefore = AccessNodeValue(m_Run.TargetId);
 		const int start = StartRunPhase(m_Run.Kind);
@@ -134,7 +120,7 @@ void WidgetGalleryPanel::EnterRunPhase(int phase, uint64_t durationMs, const std
 		m_Run.Phase = phase;
 		m_Run.PhaseEdgeSent = false;
 		if (phase == kRunIdle || phase == kRunFinished || phase == kRunSettle)
-			m_Run.PressHeld = false;   // 收起按住存续位(别把按下状态带出这条契约)
+			m_Run.PressHeld = false;
 		const uint64_t now = NowMs();
 		m_Run.PhaseStartMs = now;
 		m_Run.PhaseDeadlineMs = now + durationMs;
@@ -146,7 +132,7 @@ void WidgetGalleryPanel::EnterRunPhase(int phase, uint64_t durationMs, const std
 		record.WallMs = durationMs;
 		m_Run.Phases.push_back(record);
 		if (phase == kRunFocusScan)
-			m_Run.NextTabMs = now;   // 第一帧就发第一次 Tab
+			m_Run.NextTabMs = now;
 		WriteInteractionLive(record.Name);
 	}
 
@@ -168,8 +154,6 @@ bool WidgetGalleryPanel::AdvanceInteractionRun(Wui::WuiContext& ctx, const Wui::
 		const glm::vec2 center { target.X + target.W * 0.5f, target.Y + target.H * 0.5f };
 		Wui::WuiInputState& input = ctx.Input();
 
-		// ---- Key 契约:焦点扫描(阶段内每 NextTabMs 发一次 Tab;注入走 WuiScriptedInput,
-		// 因为焦点导航发生在 BeginFrame —— 面板内直接改 KeyPressed 已经晚了)----
 		if (m_Run.Phase == kRunFocusScan && !m_Run.FocusReached)
 		{
 			const Wui::WuiId focus = ctx.Focus();
@@ -194,7 +178,6 @@ bool WidgetGalleryPanel::AdvanceInteractionRun(Wui::WuiContext& ctx, const Wui::
 			}
 			if (now >= m_Run.PhaseDeadlineMs || m_Run.TabsQueued >= 90)
 			{
-				// 焦点到不了就如实记 gap(不 SetFocus —— 那等于伪造键盘可达性)。
 				FinishCurrentInteraction(ctx, desc, "gap", "focus-unreachable");
 				return false;
 			}
@@ -207,7 +190,6 @@ bool WidgetGalleryPanel::AdvanceInteractionRun(Wui::WuiContext& ctx, const Wui::
 			return false;
 		}
 
-		// ---- 阶段到点:下一段(或在最后一段结算)----
 		if (now >= m_Run.PhaseDeadlineMs)
 		{
 			const int next = NextRunPhase(m_Run.Kind, m_Run.Phase);
@@ -239,16 +221,12 @@ bool WidgetGalleryPanel::AdvanceInteractionRun(Wui::WuiContext& ctx, const Wui::
 			return false;
 		}
 
-		// ---- 本阶段注入(只写 ctx.Input();调用方会保存/恢复,作用域 = showcase 段)----
 		switch (m_Run.Phase)
 		{
 		case kRunApproach:
 			input.MousePos = center;
 			return true;
 		case kRunClickSend:
-			// 点击的**按下/抬起沿**走 WuiScriptedInput(与 `ui.invoke` 完全同一条队列,
-			// 在 BeginFrame 之前注入)= 引擎的点击归属生命周期能正常跨帧存续;
-			// 面板这一帧不注入,等 press 帧被观测到再进"按住段"。
 			if (!m_Run.PhaseEdgeSent)
 			{
 				m_Run.PhaseEdgeSent = true;
@@ -263,17 +241,16 @@ bool WidgetGalleryPanel::AdvanceInteractionRun(Wui::WuiContext& ctx, const Wui::
 		case kRunPressHold:
 			input.MousePos = center;
 			input.MouseDown[0] = true;
-			// click 的按下沿已经由脚本化点击给出;按住段只把 MouseDown 保持住(像素证据窗口)。
 			if (m_Run.Kind != "click")
-				input.MouseClicked[0] = !m_Run.PhaseEdgeSent;   // 首帧 = 按下沿
+				input.MouseClicked[0] = !m_Run.PhaseEdgeSent;
 			m_Run.PressHeld = true;
 			m_Run.PhaseEdgeSent = true;
 			return true;
 		case kRunRelease:
 			input.MousePos = center;
 			input.MouseDown[0] = false;
-			input.MouseReleased[0] = !m_Run.PhaseEdgeSent;  // 首帧 = 抬起沿
-			m_Run.PressHeld = false;                        // 抬起沿之后不再保持
+			input.MouseReleased[0] = !m_Run.PhaseEdgeSent;
+			m_Run.PressHeld = false;
 			m_Run.PhaseEdgeSent = true;
 			return true;
 		case kRunLeave:
@@ -290,7 +267,7 @@ bool WidgetGalleryPanel::AdvanceInteractionRun(Wui::WuiContext& ctx, const Wui::
 			if (!m_Run.PhaseEdgeSent)
 			{
 				input.KeyDown.push_back(key);
-				input.KeyPressed.push_back(key);   // 边沿:控件按 WasKeyPressed 消费
+				input.KeyPressed.push_back(key);
 				m_Run.PhaseEdgeSent = true;
 			}
 			return true;
@@ -320,10 +297,10 @@ bool WidgetGalleryPanel::AdvanceInteractionRun(Wui::WuiContext& ctx, const Wui::
 		}
 		case kRunScroll:
 			input.MousePos = center;
-			input.Wheel = -1.0f;   // 与真实滚轮同向(GLFW yoffset 向下为负)
+			input.Wheel = -1.0f;
 			return true;
 		default:
-			return false;          // settle / idle / finished:不注入
+			return false;
 		}
 	}
 
@@ -340,8 +317,6 @@ void WidgetGalleryPanel::ObservePlayInput(Wui::WuiContext& ctx, const Wui::WuiRe
 		const Wui::WuiId fallbackTarget = Wui::HashId(("showcase." + desc.Id).c_str());
 		const Wui::WuiId targetId = m_Run.Active && m_Run.TargetId != 0 ? m_Run.TargetId
 			: fallbackTarget;
-		// 目标矩形以 a11y 实测为准(此刻 showcase 已画完,本帧节点已登记):回填运行中的目标,
-		// 并存成"上一帧缓存"给下一次契约切换用 —— 槽位 ≠ 控件,点空是实测踩过的坑。
 		if (m_Run.Active && m_Run.TargetId != 0)
 		{
 			if (const Wui::WuiAccessNode* node = Wui::WuiAccessibility::Get().Find(m_Run.TargetId))
@@ -413,7 +388,6 @@ void WidgetGalleryPanel::ObservePlayInput(Wui::WuiContext& ctx, const Wui::WuiRe
 		if (releasedEdge)
 		{
 			++m_PlayReleaseCount;
-			// 引擎口径的"这一次点击落在同一目标上":press 帧登记归属、release 帧核对。
 			const bool completed = ctx.IsClickCompleted(0, target);
 			record("release.edge", std::string("hovered=1 MouseReleased[0]=1 clickCompleted=")
 				+ (completed ? "1" : "0"));
@@ -426,7 +400,6 @@ void WidgetGalleryPanel::ObservePlayInput(Wui::WuiContext& ctx, const Wui::WuiRe
 		}
 		else if (pressed && m_Run.Active)
 		{
-			// 按住期间持续登记归属,保证抬起帧的 IsClickCompleted 有归属可核对。
 			ctx.IsClickCompleted(0, target);
 		}
 		if (focusOnTarget && ctx.WasKeyPressed(KeyCodes::Enter))
@@ -730,12 +703,8 @@ void WidgetGalleryPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect
 		const float uiScale = Wui::UiScale() > 0.0f ? Wui::UiScale() : 1.0f;
 		m_PanelRect = rect;
 		m_PopupOpenNow = false;
-		// 信息条画在画布之前:它显示上一帧的 Play 观测(同一帧的观测在动作条上)。
 		m_PlayObservationPrev = m_PlayObservation;
 
-		// "专用舞台"顺序(覆盖层组件):画布先画,其余内容画到更深的分层 —— 否则模态遮罩登记的
-		// 全窗遮挡区会把工作台自己整块面板的命中打死(实测:选中 modal 之后连 Capture 都点不动,
-		// 逐件遍历从 scrollarea 起全部卡死)。
 		const std::vector<const Wui::WuiComponentDesc*> visible = FilteredComponents();
 		const Wui::WuiComponentDesc* ahead = ResolveSelection(visible);
 		const bool overlayStage = ahead != nullptr && m_OverlayStageComponents.count(ahead->Id) != 0;
@@ -743,10 +712,7 @@ void WidgetGalleryPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect
 
 		if (overlayStage)
 		{
-			// 画布底(背景/网格/槽位)先画 —— 它在正常命令层,遮罩盖在它上面才是"画布里的模态"。
 			DrawCanvas(ctx, layout, theme, ahead, density, uiScale, true);
-			// 内容层比 showcase 深两层:showcase 里的模态自己在 depth+1 上登记遮挡区,
-			// 内容画在 depth ≥ 该深度才不会被它挡住(见 DrawCanvas 的注释)。
 			ctx.PushOverlay();
 			ctx.PushOverlay();
 			DrawTopBar(ctx, layout, theme, uiScale);
@@ -759,7 +725,6 @@ void WidgetGalleryPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect
 			}
 			else
 			{
-				// 窄窗:树/属性仍然走 body 滚动(画布已单独画在它的位置上)。
 				const float contentHeight = layout.Props.Y + layout.Props.H + 8.0f - layout.Body.Y;
 				Wui::BeginScrollArea(ctx, layout.Body, contentHeight, m_BodyScroll, theme);
 				selected = DrawTree(ctx, layout, theme, uiScale);
@@ -770,8 +735,6 @@ void WidgetGalleryPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect
 			DrawActions(ctx, layout, theme, selected, uiScale);
 			ctx.PopOverlay();
 			ctx.PopOverlay();
-			// showcase 最后画(仍在 overlay 层、裁剪到画布矩形):模态打开会 ConsumePointerClick,
-			// 放在内容之后才吞不到本帧落在树/属性/按钮上的点击;裁剪则保证整窗遮罩只盖画布。
 			if (ahead != nullptr)
 				DrawCanvasShowcase(ctx, theme, *ahead, density, uiScale, true, layout.Canvas);
 		}
@@ -789,7 +752,6 @@ void WidgetGalleryPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect
 			}
 			else
 			{
-				// 窄窗:三段纵向排布,整个 body 一起滚动(窗口够小时仍能看到全部区域)。
 				const float contentHeight = layout.Props.Y + layout.Props.H + 8.0f - layout.Body.Y;
 				Wui::BeginScrollArea(ctx, layout.Body, contentHeight, m_BodyScroll, theme);
 				selected = DrawTree(ctx, layout, theme, uiScale);
@@ -802,7 +764,6 @@ void WidgetGalleryPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect
 			DrawActions(ctx, layout, theme, selected, uiScale);
 		}
 
-		// 下一帧左树画在本帧之前,所以"弹层开着 → ↑/↓ 归弹层"只能用上一帧的结果。
 		m_PopupOpenPrev = m_PopupOpenNow;
 	}
 

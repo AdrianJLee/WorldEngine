@@ -8,7 +8,6 @@ namespace World::Vfs
 {
 	namespace Detail
 	{
-		// IEEE 802.3 CRC-32 查找表 (poly 0xEDB88320),进程内生成一次。
 		inline const uint32_t* CrcTable()
 		{
 			static const std::array<uint32_t, 256> table = []() {
@@ -26,7 +25,6 @@ namespace World::Vfs
 		}
 	}
 
-	// 流式 CRC-32:构造后即可 Update,Final 取结果。
 	class Crc32
 	{
 	public:

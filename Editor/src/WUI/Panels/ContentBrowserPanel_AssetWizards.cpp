@@ -6,7 +6,6 @@ namespace World
 using namespace ContentBrowserPanelDetail;
 
 
-	// ---- U25-M2:E 写材质的工作流(新建向导 + 从选中对象提取)----
 bool ContentBrowserPanel::OpenNewMaterialWizard(std::string* message){
 		m_NewMaterialPendingOpen = true;
 		m_NewMaterialPendingFromSelection = false;
@@ -69,21 +68,20 @@ std::string ContentBrowserPanel::NewMaterialNameError() const{
 
 
 MaterialDesc ContentBrowserPanel::MaterialDescForTemplate(int templateIndex, const std::string& name, const MaterialDesc& seed){
-		// seed = Extract 读到的初值(普通新建 = MaterialDesc 默认值)。
 		MaterialDesc desc = seed;
 		desc.Name = name;
 		switch (templateIndex)
 		{
-			case 1:   // Unlit-ish(近似:自发光 = 基色,金属度/粗糙度归零)
+			case 1:
 				desc.Emissive = glm::vec3(desc.BaseColor);
 				desc.Metallic = 0.0f;
 				desc.Roughness = 0.0f;
 				break;
-			case 2:   // Transparent(= 现有 blend 字段能表达的 alpha 混合)
+			case 2:
 				desc.BlendMode = MaterialBlendMode::Transparent;
 				desc.DoubleSided = false;
 				break;
-			case 3:   // Additive(近似:Transparent + 自发光 = 基色 x 2;真正的 additive 值属 M3)
+			case 3:
 				desc.BlendMode = MaterialBlendMode::Transparent;
 				desc.DoubleSided = false;
 				desc.Emissive = glm::vec3(desc.BaseColor) * 2.0f;
@@ -104,7 +102,6 @@ void ContentBrowserPanel::OpenNewMaterialModal(Wui::WuiContext& ctx, bool fromSe
 		m_NewMaterialSeed = MaterialDesc {};
 		m_NewMaterialAssignEntity = Entity {};
 		m_NewMaterialFromSelection = fromSelection;
-		// M3:Parent 下拉 = 引擎内置默认(下标 0)+ 内容根下所有已有 .wmat。
 		m_NewMaterialParentPaths.clear();
 		m_NewMaterialParentPaths.push_back(std::string());
 		for (const std::string& path : MaterialLibrary::Get().ScanMaterials())
@@ -115,8 +112,6 @@ void ContentBrowserPanel::OpenNewMaterialModal(Wui::WuiContext& ctx, bool fromSe
 		std::string defaultFolder;
 		if (fromSelection)
 		{
-			// Extract from Selection:初值 = 选中实体 MeshRenderer 的当前材质;
-			// 没有材质资产时用实体的 Color 当基色(用户看到的颜色就是初值)。
 			Entity selected = m_Host.GetSelectedEntity();
 			m_NewMaterialAssignEntity = selected;
 			std::string entityName;
@@ -155,7 +150,6 @@ void ContentBrowserPanel::OpenNewMaterialModal(Wui::WuiContext& ctx, bool fromSe
 		m_NewMaterialName = defaultName;
 		if (defaultFolder.empty())
 		{
-			// 默认落点 = 内容浏览器当前目录(相对内容根);根目录时退回 materials/。
 			std::error_code relativeError;
 			const std::filesystem::path relative =
 				std::filesystem::relative(m_NewMaterialPendingDir.empty() ? m_Model.Current
@@ -209,7 +203,6 @@ void ContentBrowserPanel::DrawNewMaterialModal(Wui::WuiContext& ctx){
 		frameDesc.Title = m_NewMaterialFromSelection
 			? Wui::Tr("panel.content_browser.new_material.title.extract", "Extract Material from Selection")
 			: Wui::Tr("panel.content_browser.new_material.title", "New Material");
-		// M3:向导多了一行 Parent(选父级 + 起始覆盖),模态相应加高。
 		frameDesc.Size = { 620.0f, 470.0f };
 		Wui::WuiRect frame;
 		bool escapePressed = false;
@@ -230,9 +223,6 @@ void ContentBrowserPanel::DrawNewMaterialModal(Wui::WuiContext& ctx){
 		const bool folderPopupWasOpen = ctx.IsPopupOpen(folderId);
 		const bool justOpened = ctx.Frame() == m_NewMaterialOpenedFrame;
 
-		// ---- 起始覆盖下拉(Standard / Unlit-ish / Transparent / Additive)----
-		// M3:这一栏不再假装是"着色模型":它描述的是**这次新建会写下哪些覆盖字段**
-		// (父级是引擎默认时 = 自包含材质;父级是 .wmat 时 = 相对父级的起始覆盖)。
 		float cursorY = frame.Y + 46.0f;
 		const std::string templateLabel = Wui::Tr("panel.content_browser.new_material.template",
 			"Starting overrides");
@@ -268,13 +258,8 @@ void ContentBrowserPanel::DrawNewMaterialModal(Wui::WuiContext& ctx){
 		}
 		cursorY += docLines.second.empty() ? 24.0f : 39.0f;
 
-		// M3:起始覆盖 + 名称 + 目录三行之后,与底部 Parent 行之间始终留出两行说明的高度 ——
-		// 这样"起始覆盖"下拉的选项条目(弹层从它下方展开)不会压到"目录"触发条上:
-		// WUI 的 popup 只在**下一帧**遮挡下层控件,点选项那一下的 release 会落到条目正下方的
-		// 控件上(实测)。留白是这条规则下的必要布局约束,不是随手加的空行。
 		cursorY += 39.0f;
 
-		// ---- 名称(后缀自动补)----
 		const std::string nameLabel = Wui::Tr("panel.content_browser.new_material.name", "Name");
 		Wui::Label(ctx, { labelX, cursorY + 5.0f }, nameLabel, theme.TextMuted, 13.0f);
 		const Wui::WuiRect nameRect { fieldX, cursorY, fieldW, 24.0f };
@@ -290,7 +275,6 @@ void ContentBrowserPanel::DrawNewMaterialModal(Wui::WuiContext& ctx){
 			Wui::Label(ctx, { fieldX, cursorY + 27.0f }, nameError, theme.Danger, 12.0f);
 		cursorY += 46.0f;
 
-		// ---- 目录(内容根下的目录,可搜索)----
 		const std::string folderLabel = Wui::Tr("panel.content_browser.new_material.folder", "Folder");
 		Wui::Label(ctx, { labelX, cursorY + 5.0f }, folderLabel, theme.TextMuted, 13.0f);
 		const Wui::WuiRect folderRect { fieldX, cursorY, fieldW, 24.0f };
@@ -322,7 +306,6 @@ void ContentBrowserPanel::DrawNewMaterialModal(Wui::WuiContext& ctx){
 					"Folder does not exist yet — it will be created"), theme.Warning, 12.0f);
 		cursorY += 46.0f;
 
-		// ---- 实时落点回显 + 覆盖警告 ----
 		const std::string target = NewMaterialTarget();
 		if (!m_NewMaterialFailure.empty() && m_NewMaterialFailureFor != target)
 		{
@@ -377,12 +360,6 @@ void ContentBrowserPanel::DrawNewMaterialModal(Wui::WuiContext& ctx){
 			Wui::WuiAccessibility::Get().Register(node);
 		}
 
-		// ---- M3:Parent(父级)—— 默认引擎内置默认;可选内容根下任意 .wmat ----
-		// 位置 = 内容最下方、按钮条正上方,而且**收窄宽度**:
-		//  - 它的弹层从下方展开(条目多、可以很长),下面只剩空白与按钮条左侧的空区;
-		//    收窄后弹层 x 范围与 OK/Cancel 不重叠 —— 点条目那一下的 release 不会顺手按到按钮
-		//    (WUI 的 popup 只在下一帧遮挡下层控件,选项 release 会落到条目正下方的控件上);
-		//  - 上面的"起始覆盖/目录"弹层不会向下延伸到这里(见前面的留白注释)。
 		const float footerY = frame.Y + frame.H - Wui::ModalFooterPadding - Wui::ModalFooterHeight;
 		const std::string parentLabel = Wui::Tr("panel.content_browser.new_material.parent", "Parent");
 		std::vector<std::string> parentOptions;
@@ -428,7 +405,6 @@ void ContentBrowserPanel::DrawNewMaterialModal(Wui::WuiContext& ctx){
 		}
 		Wui::Tooltip(ctx, parentRect, parentDoc);
 
-		// ---- 底部按钮条 ----
 		const bool canCreate = nameError.empty();
 		const Wui::WuiRect okRect { frame.X + frame.W - 16.0f - 150.0f, footerY, 150.0f,
 			Wui::ModalFooterHeight };
@@ -463,34 +439,28 @@ void ContentBrowserPanel::DrawNewMaterialModal(Wui::WuiContext& ctx){
 			bool wrote = false;
 			if (parentPath.empty())
 			{
-				// 父级 = 引擎内置默认:自包含材质(全字段、没有 Parent 行 → 仍是 v1 写法,
-				// 与 M3 前新建的 .wmat 逐字节一致)。
 				const MaterialDesc desc = MaterialDescForTemplate(templateIndex, base, m_NewMaterialSeed);
-				// 绝对路径:MaterialIO 只认"内容根/<path>",相对路径不保证落在内容根里(CreateMaterialAsset 记的坑)。
 				wrote = MaterialIO::WriteFileText(absolute, MaterialIO::Serialize(desc, GenerateAssetId()), &error);
 				if (wrote)
 					NotifyAssetWritten(absolute);
 			}
 			else
 			{
-				// 父级 = 已有 .wmat:真材质实例 —— 只写 Parent + 本次的起始覆盖。
 				Ref<Material> instance = MaterialLibrary::Get().CreateInstance(parentPath, base, &error);
 				if (instance)
 				{
-					// 起始覆盖按预设落到具体字段(相对父级的当前解析值):
-					// Standard = 不改任何字段(纯继承),其余三个只改它们真正涉及的那几项。
 					const MaterialDesc resolved = instance->GetDesc();
 					switch (templateIndex)
 					{
-						case 1:   // Unlit-ish:自发光 = 基色,金属度/粗糙度归零
+						case 1:
 							instance->SetEmissive(glm::vec3(resolved.BaseColor));
 							instance->SetMetallic(0.0f);
 							instance->SetRoughness(0.0f);
 							break;
-						case 2:   // Transparent:混合模式
+						case 2:
 							instance->SetBlendMode(MaterialBlendMode::Transparent);
 							break;
-						case 3:   // Additive(近似):透明 + 自发光 = 基色 x 2
+						case 3:
 							instance->SetBlendMode(MaterialBlendMode::Transparent);
 							instance->SetEmissive(glm::vec3(resolved.BaseColor) * 2.0f);
 							break;
@@ -510,7 +480,6 @@ void ContentBrowserPanel::DrawNewMaterialModal(Wui::WuiContext& ctx){
 			else
 			{
 				WLD_CORE_INFO("[material-ui] created {0} (template {1})", target, templateIndex);
-				// 内容浏览器选中新资产(与"新建资产"同一条通道)+ 在材质编辑器里打开它。
 				SelectCreated(m_Model.Root / std::filesystem::path(target), "new-material");
 				m_Host.OpenMaterialEditor(target);
 				std::string notice = Wui::Tr("panel.content_browser.new_material.created", "Created ")
@@ -533,7 +502,6 @@ void ContentBrowserPanel::DrawNewMaterialModal(Wui::WuiContext& ctx){
 			closeRequested = true;
 		else if (escapePressed)
 		{
-			// Esc 分层:先关展开的下拉,第二次才关模态。
 			if (templatePopupWasOpen)
 				ctx.ClosePopup(templateId);
 			else if (parentPopupWasOpen)
@@ -543,16 +511,12 @@ void ContentBrowserPanel::DrawNewMaterialModal(Wui::WuiContext& ctx){
 			else
 				closeRequested = true;
 		}
-		// 先收 overlay 再清模态态(BeginModalFrame/EndModalFrame 必须成对)。
 		Wui::EndModalFrame(ctx);
 		if (closeRequested && ctx.Modal() == modalId)
 			CloseNewMaterialModal(ctx);
 	}
 
 
-	// ==== M4-S2/Slang-B1:Material Shader(`.slang`)新建向导 ====
-	// 与"新建材质"同一套 U13d 交互与同一套模态骨架(名称 + 目录 + 实时落点 + 覆盖警告 + Enter/Esc);
-	// 差别只有两点:扩展名是 `.slang`、内容是一份**可编译的起始代码**(不是字段预设)且带契约注释头。
 bool ContentBrowserPanel::OpenNewShaderWizard(std::string* message){
 		m_NewShaderPendingOpen = true;
 		if (message)
@@ -561,9 +525,6 @@ bool ContentBrowserPanel::OpenNewShaderWizard(std::string* message){
 	}
 
 
-	// Slang-B1:新建 `.slang` 的**注释头**(两条模板共用)—— 把三条硬规则与契约文档指针写进
-	// 文件本身,而不是只留在文档里:① 严格类型;② 贴图参数 = 组合采样器;③ 资源显式 binding。
-	// 验收(plan B1-5):这段文本必须含 `Sampler2D`、`.Sample(uv)` 与严格类型提示。
 std::string ContentBrowserPanel::ShaderContractHeader(){
 		std::string header;
 		header += "// Slang material shader (.slang) -- HLSL syntax with Slang strict rules.\n";
@@ -583,7 +544,6 @@ std::string ContentBrowserPanel::ShaderContractHeader(){
 
 
 std::string ContentBrowserPanel::ShaderTemplateSource(int templateIndex){
-		// MAT-FN4:材质函数(库文件)= 纯函数模板 —— 没有 Evaluate 入口,也没有 //! param。
 		if (templateIndex == kNewShaderLibraryTemplate)
 		{
 			std::string source;
@@ -608,10 +568,7 @@ std::string ContentBrowserPanel::ShaderTemplateSource(int templateIndex){
 			source += "}\n";
 			return source;
 		}
-		// 起始代码来自内核(M4-S1 的 MaterialSurfaceCompiler):契约字段有默认值,空改动也能编译。
-		// 引擎不在这里留副本 —— 内核改骨架,新建的文件跟着变。
 		std::string source = MaterialSurfaceCompiler::DefaultSurfaceFunctionSource();
-		// Slang-B1:两条模板都带契约注释头(新建文件的第一眼 = 三条硬规则 + 契约文档指针)。
 		std::string header = ShaderContractHeader();
 		if (templateIndex <= 0)
 			return header + source;
@@ -646,7 +603,6 @@ std::string ContentBrowserPanel::NewShaderTarget() const{
 
 
 std::string ContentBrowserPanel::NewShaderNameError() const{
-		// 与材质向导同一套命名规则(非法字符 / 空名 / 结尾点或空格)。
 		const std::string name = ShaderBaseName(m_NewShaderName);
 		if (name.empty())
 			return Wui::Tr("panel.content_browser.new_shader.name.empty", "Name cannot be empty");
@@ -672,7 +628,6 @@ void ContentBrowserPanel::OpenNewShaderModal(Wui::WuiContext& ctx){
 		m_NewShaderFailureFor.clear();
 		m_NewShaderTemplate = 0;
 		m_NewShaderName = "material_shader";
-		// 默认落点 = 内容浏览器当前目录(相对内容根);根目录时退回 shaders/。
 		std::error_code relativeError;
 		const std::filesystem::path relative =
 			std::filesystem::relative(m_NewShaderPendingDir.empty() ? m_Model.Current
@@ -735,7 +690,6 @@ void ContentBrowserPanel::DrawNewShaderModal(Wui::WuiContext& ctx){
 		const bool folderPopupWasOpen = ctx.IsPopupOpen(folderId);
 		const bool justOpened = ctx.Frame() == m_NewShaderOpenedFrame;
 
-		// ---- 起始代码(模板)----
 		float cursorY = frame.Y + 46.0f;
 		const std::string templateLabel = Wui::Tr("panel.content_browser.new_shader.template", "Starting code");
 		Wui::Label(ctx, { labelX, cursorY + 5.0f }, templateLabel, theme.TextMuted, 13.0f);
@@ -746,8 +700,6 @@ void ContentBrowserPanel::DrawNewShaderModal(Wui::WuiContext& ctx){
 		const int templateBefore = m_NewShaderTemplate;
 		Wui::Combo(ctx, templateId, templateRect, templateLabel, templateOptions, m_NewShaderTemplate, theme);
 		const int templateIndex = std::clamp(m_NewShaderTemplate, 0, kNewShaderTemplateCount - 1);
-		// MAT-FN4:切到"材质函数(库文件)"时把落点默认到 assets/shaders/lib(不存在也没关系:
-		// 创建时会建目录),名称默认值也换成 my_function(只在用户没改过默认名时替换)。
 		if (templateIndex != templateBefore && templateIndex == kNewShaderLibraryTemplate)
 		{
 			auto library = std::find(m_NewShaderFolders.begin(), m_NewShaderFolders.end(),
@@ -788,11 +740,8 @@ void ContentBrowserPanel::DrawNewShaderModal(Wui::WuiContext& ctx){
 			Wui::WuiAccessibility::Get().Register(node);
 		}
 		cursorY += docLines.second.empty() ? 24.0f : 39.0f;
-		// 与材质向导同一条留白约束:模板下拉的选项弹层从下方展开,点条目的 release 不能落到
-		// 正下方的控件上(下一帧的遮挡才生效),所以这里固定留出两行高度。
 		cursorY += 39.0f;
 
-		// ---- 名称(后缀固定 .slang)----
 		const std::string nameLabel = Wui::Tr("panel.content_browser.new_shader.name", "Name");
 		Wui::Label(ctx, { labelX, cursorY + 5.0f }, nameLabel, theme.TextMuted, 13.0f);
 		const Wui::WuiRect nameRect { fieldX, cursorY, fieldW, 24.0f };
@@ -808,7 +757,6 @@ void ContentBrowserPanel::DrawNewShaderModal(Wui::WuiContext& ctx){
 			Wui::Label(ctx, { fieldX, cursorY + 27.0f }, nameError, theme.Danger, 12.0f);
 		cursorY += 46.0f;
 
-		// ---- 目录(内容根下的目录,可搜索)----
 		const std::string folderLabel = Wui::Tr("panel.content_browser.new_shader.folder", "Folder");
 		Wui::Label(ctx, { labelX, cursorY + 5.0f }, folderLabel, theme.TextMuted, 13.0f);
 		const Wui::WuiRect folderRect { fieldX, cursorY, fieldW, 24.0f };
@@ -840,7 +788,6 @@ void ContentBrowserPanel::DrawNewShaderModal(Wui::WuiContext& ctx){
 					"Folder does not exist yet — it will be created"), theme.Warning, 12.0f);
 		cursorY += 46.0f;
 
-		// ---- 实时落点回显 + 覆盖警告 ----
 		const std::string target = NewShaderTarget();
 		if (!m_NewShaderFailure.empty() && m_NewShaderFailureFor != target)
 		{
@@ -895,7 +842,6 @@ void ContentBrowserPanel::DrawNewShaderModal(Wui::WuiContext& ctx){
 			Wui::WuiAccessibility::Get().Register(node);
 		}
 
-		// ---- 底部按钮 ----
 		const float footerY = frame.Y + frame.H - Wui::ModalFooterPadding - Wui::ModalFooterHeight;
 		const float okW = 96.0f;
 		const float cancelW = 96.0f;
@@ -918,7 +864,6 @@ void ContentBrowserPanel::DrawNewShaderModal(Wui::WuiContext& ctx){
 		bool closeRequested = false;
 		if ((okClicked || (nameSubmitted && !justOpened)) && canCreate)
 		{
-			// 目录不存在就建(与材质向导同口径:确认前只提示,确认时才落盘)。
 			std::error_code dirError;
 			const std::filesystem::path absolute = m_Model.Root / std::filesystem::path(target);
 			const std::filesystem::path parent = absolute.parent_path();
@@ -933,7 +878,6 @@ void ContentBrowserPanel::DrawNewShaderModal(Wui::WuiContext& ctx){
 			}
 			else
 			{
-				// 临时文件 + 原子替换(与脚本编辑器/材质保存同一套写法);失败不留半成品。
 				const std::filesystem::path temporary =
 					absolute.parent_path() / (absolute.filename().string() + ".tmp-write");
 				std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
@@ -947,7 +891,6 @@ void ContentBrowserPanel::DrawNewShaderModal(Wui::WuiContext& ctx){
 					std::filesystem::rename(temporary, absolute, renameError);
 					if (renameError)
 					{
-						// 目标已存在时 rename 在 Windows 上会失败:先删目标再改名(覆盖 = 用户已看到警告)。
 						std::error_code removeError;
 						std::filesystem::remove(absolute, removeError);
 						renameError.clear();
@@ -976,7 +919,6 @@ void ContentBrowserPanel::DrawNewShaderModal(Wui::WuiContext& ctx){
 			{
 				WLD_CORE_INFO("[material-ui] created shader {0} (template {1})", target, templateIndex);
 				SelectCreated(m_Model.Root / std::filesystem::path(target), "new-shader");
-				// 打开 = 同一个材质编辑器的**代码形态**(面板按扩展名决定布局)。
 				m_Host.OpenMaterialEditor(target);
 				m_Host.Notify(Wui::Tr("panel.content_browser.new_shader.created", "Created ") + target);
 				closeRequested = true;
@@ -986,7 +928,6 @@ void ContentBrowserPanel::DrawNewShaderModal(Wui::WuiContext& ctx){
 			closeRequested = true;
 		else if (escapePressed)
 		{
-			// Esc 分层:先关展开的下拉,第二次才关模态。
 			if (templatePopupWasOpen)
 				ctx.ClosePopup(templateId);
 			else if (folderPopupWasOpen)
@@ -1013,8 +954,6 @@ void ContentBrowserPanel::RegisterSliceNode(const BrowserSlice& slice, const Wui
 		node.Kind = "asset-slice";
 		node.Label = slice.Name;
 		node.Value = logical;
-		// M4-S2:类型名进悬停说明(读屏/脚本看不到徽标与配色,必须能读出"这是哪一类资产"——
-		// 着色器与 `.wmat` 的区别正是这里)。类型文案本身已本地化,这里只负责拼装。
 		std::string tooltip = slice.IsDir
 			? Wui::Tr("panel.content_browser.slice.folder.tooltip", "Folder under the content root: ") + logical
 			: Wui::Tr("panel.content_browser.slice.asset.tooltip", "Asset: ") + logical + " · "

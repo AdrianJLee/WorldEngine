@@ -37,7 +37,6 @@ namespace World
 		using Gameplay::SaveSlotInfo;
 		using GlobalValue = SaveService::GlobalValue;
 
-		// ---- 前置条件:会话/服务 ----
 
 		GameApp& RequireGameApp()
 		{
@@ -60,7 +59,6 @@ namespace World
 			return ScriptEngine::GetState().CreateTable();
 		}
 
-		// ---- 参数读取(不匹配 → 可读 C++ 异常 → Lua error) ----
 
 		const char* TypeNameOf(const ScriptValue& value)
 		{
@@ -196,13 +194,11 @@ namespace World
 			return static_cast<uint32_t>(number);
 		}
 
-		// 脚本侧只能写入 uint32 槽位;内部时间戳等 uint64 值按 double 输出(与 Lua number 精度一致)。
 		double ToLuaNumber(uint64_t value)
 		{
 			return static_cast<double>(value);
 		}
 
-		// ---- 每个方法的实现(独立函数,便于方法描述先构造、方法体后引用) ----
 
 		ScriptValue InputDownImpl(const ScriptValue* args, std::size_t count)
 		{
@@ -264,8 +260,6 @@ namespace World
 			return ScriptValue::Number(static_cast<double>(players));
 		}
 
-		// WP5:滚轮增量读的是**场景快照**(不是平台实时值)⇒ 同一可变帧内固定步循环
-		// 读到的滚轮逐位相同,与按键/轴/鼠标的确定性口径一致。
 		ScriptValue InputScrollImpl(const ScriptValue* args, std::size_t count)
 		{
 			NormalizeArgs(args, count);
@@ -286,8 +280,6 @@ namespace World
 			return LuaTypeDetail::NewUserdataOf(ScriptEngine::GetBindingContext(), "vec2", delta);
 		}
 
-		// 0=左键、1=右键、2=中键(与 Gameplay::InputSnapshot::MouseButtons 的位序一致)。
-		// 未知按钮/无活动场景返回 false,不抛错 —— 脚本可以把它当作能力探测。
 		ScriptValue InputMouseButtonImpl(const ScriptValue* args, std::size_t count)
 		{
 			NormalizeArgs(args, count);
@@ -301,8 +293,6 @@ namespace World
 			return ScriptValue::Boolean(scene ? (scene->GetInputSnapshot().MouseButtons & mask) != 0 : false);
 		}
 
-		// 指针在**窗口客户区**中的位置（物理像素）。HUD 悬停判定/自绘准星都用它，
-		// 与 MouseDelta 同源（场景快照），因此在固定步里读到的也是同一份数据。
 		ScriptValue InputMousePositionImpl(const ScriptValue* args, std::size_t count)
 		{
 			NormalizeArgs(args, count);
@@ -361,8 +351,6 @@ namespace World
 			return InputViewportSizeImpl(args, count);
 		}
 
-		// 光标的显示与锁定是**玩家可感知的状态**，必须让玩法脚本能控制：
-		// 第三人称/第一人称需要"隐藏光标 + 指针锁定"，菜单/HUD 需要"显示光标"。
 		ScriptValue InputSetCursorVisibleImpl(const ScriptValue* args, std::size_t count)
 		{
 			NormalizeArgs(args, count);
@@ -407,11 +395,6 @@ namespace World
 				&& Application::Get().GetWindow().IsCursorLocked());
 		}
 
-		// ---- R1:上下文开关。名字 -> 映射表里的 contexts;找不到返回 false(不抛,便于脚本探测) ----
-		// 语义要点:
-		//   * Push 幂等 —— 已激活再 Push 返回 true,不会叠出第二份(叠了会让同一动作被两层同时驱动);
-		//   * 按映射表里的 priority 压栈,与引擎装载 default: true 的上下文走同一条入口;
-		//   * 只动"当前激活集合",不改文档 —— 与 Input.Down/Pressed 的只读口径一致。
 		const Gameplay::InputMappingContext* FindContextByName(const Gameplay::InputMap& map, const std::string& name)
 		{
 			for (const Gameplay::InputMappingContext& context : map.Contexts())
@@ -487,9 +470,6 @@ namespace World
 		}
 
 
-		// ---- WP5:Time(只读帧时间服务;推进全在引擎侧,脚本没有写入口) ----
-
-		// 无活动场景时返回 0 而不是抛错(与 Input 无会话时返回 false/0 的容错口径一致)。
 		const Scene::FrameTimeService* ActiveTimeService()
 		{
 			Scene* scene = ScriptEngine::GetActiveScene();
@@ -660,7 +640,6 @@ namespace World
 			NormalizeArgs(args, count);
 			(void)args;
 			CheckArgumentCount("Level", GameplayServiceBindings(nullptr)[1].Methods[8], count, 0);
-			// 关卡集合来自内容根目录结构(assets/levels/<Id>/),没有清单文件。
 			const std::vector<Level::LevelInfo>& levels = RequireGameApp().Levels().GetLevels();
 			ScriptTableRef result = MakeScriptTable();
 			for (std::size_t index = 0; index < levels.size(); ++index)
@@ -831,7 +810,6 @@ namespace World
 		{
 			NormalizeArgs(args, count);
 			const uint32_t slot = RequireSlot("Save", method, args, count, 0);
-			// 第二参数缺省 = 当前主关卡(与 LevelService::GetPrimaryLevel 同口径;空表示无活动关卡)。
 			const std::string fallback = RequireGameApp().Levels().GetPrimaryLevel();
 			const std::string levelId = OptionalString("Save", method, args, count, 1, fallback);
 			SaveService& saves = RequireSaveService();
@@ -896,7 +874,6 @@ namespace World
 			{
 				double number = 0.0;
 				value.AsNumber(&number);
-				// Lua 只有 number:整数值在 int64 范围内才落成 Int,否则落成 Float(类型随值保留)。
 				if (number == static_cast<double>(static_cast<int64_t>(number)))
 				{
 					global.Type = GlobalValue::Kind::Int;
@@ -950,7 +927,6 @@ namespace World
 			return ScriptValue::String(RequireSaveService().GetLastError());
 		}
 
-		// 创建 table,写入全部方法,注册为全局。
 		bool RegisterServiceTable(ScriptBindingContext& bindings, const ScriptServiceBinding& service,
 			std::string* error)
 		{
@@ -1030,7 +1006,6 @@ namespace World
 			if (count <= startIndex || args[startIndex].IsNil())
 				return -1;
 
-			// 冒号调用容错: 若第0个参数为 Table (即 Input:IsKeyPressed), 取下一个参数
 			if (startIndex == 0 && count >= 2 && args[0].IsTable())
 				return ParseKeyCodeArgument(args, count, 1);
 
@@ -1329,14 +1304,10 @@ namespace World
 
 const ScriptServiceBinding* GameplayServiceBindings(std::size_t* count)
 	{
-		// 方法描述是纯数据;方法体是独立函数,因此可以在描述表里直接引用、无需数组自引用。
-		// 描述表必须是 static:GameplayServiceBindings() 每次调用返回同一份只读描述,
-		// 存根渲染/运行时注册/方法体的签名诊断都引用它;放在栈上会让上一次调用的指针变悬垂。
 		static const ScriptServiceParam inputActionPlayer[] = {
 			{ "action", "string", ScriptServiceArgType::String, true, "Registered action name." },
 			{ "player", "integer", ScriptServiceArgType::Number, false, "Player slot; 0 is the primary player." },
 		};
-		// R1:上下文名(映射表 contexts: 里的 name)。
 		static const ScriptServiceParam inputContextName[] = {
 			{ "name", "string", ScriptServiceArgType::String, true, "Context name as written under contexts: in the input map." },
 		};
@@ -1356,13 +1327,10 @@ const ScriptServiceBinding* GameplayServiceBindings(std::size_t* count)
 		static const ScriptServiceParam inputMouseButtonParam[] = {
 			{ "button", "integer", ScriptServiceArgType::Number, true, "Mouse button: 0 = left, 1 = right, 2 = middle." },
 		};
-		// 带参数的方法必须给参数描述表：注册/存根渲染会按 MinimumArgs 读 params，
-		// 传 nullptr 会在脚本引擎初始化时空指针崩溃（实测 0xC0000005）。
 		static const ScriptServiceParam inputSetCursorParam[] = {
 			{ "enabled", "boolean", ScriptServiceArgType::Boolean, true, "true = visible / locked, false = hidden / unlocked." },
 		};
 		static const ScriptServiceMethod inputMethods[] = {
-			// 方法体先包装成 ScriptNativeFunction:描述表是静态的,函数指针需要显式构造。
 			{ "Down", [](const ScriptValue* args, std::size_t count) -> ScriptValue
 			{
 				return InputDownImpl(args, count);
@@ -1396,13 +1364,8 @@ const ScriptServiceBinding* GameplayServiceBindings(std::size_t* count)
 			{ "Rumble", [](const ScriptValue* args, std::size_t count) -> ScriptValue
 			{
 				return InputRumbleImpl(args, count);
-			// ExpectedArgs = 运行期实际读取的参数个数(见 ScriptServiceMethod 注释),这里必须是 4 ——
-			// 实现会读 args[3](player)。写成 2 会让 CheckArgumentCount(minimum=2) 把上限当成 2:
-			// 示例脚本 `Input.Rumble(0.4, 0.6, 0.25)` 传 3 个即抛
-			// "expects between 2 and 2 argument(s); got 3"(M38 实测立案)。
 			}, inputRumbleParams, 4, 4, "boolean",
 				"Trigger gamepad vibration (rumble) for player slot; returns true on success." },
-			// R1:上下文开关 —— 让 trigger/modifier 只在"该状态"生效,而不是全局常开。
 			{ "PushContext", [](const ScriptValue* args, std::size_t count) -> ScriptValue
 			{
 				return InputPushContextImpl(args, count);
@@ -1423,7 +1386,6 @@ const ScriptServiceBinding* GameplayServiceBindings(std::size_t* count)
 				return InputIsKeyPressedImpl(args, count);
 			}, inputKeyParam, 1, 1, "boolean",
 				"Direct hardware key poll (key name like 'Space', 'F' or keycode number). Returns true while key is held." },
-			// 追加在方法表末尾:既有 Methods[i] 下标(含上面的实现函数引用)保持不变。
 			{ "MouseDelta", [](const ScriptValue* args, std::size_t count) -> ScriptValue
 			{
 				return InputMouseDeltaImpl(args, count);
@@ -1523,7 +1485,6 @@ const ScriptServiceBinding* GameplayServiceBindings(std::size_t* count)
 			{ "durationSeconds", "number", ScriptServiceArgType::Number, true, "Real-time freeze duration in seconds (e.g. 0.06)." },
 			{ "slowScale", "number", ScriptServiceArgType::Number, false, "Temporary time scale during hit-stop (default 0.05)." },
 		};
-		// WP5:场景级只读时间服务(读数直接来自当前活动场景的 FrameTimeService)。
 		static const ScriptServiceMethod timeMethods[] = {
 			{ "Elapsed", [](const ScriptValue* args, std::size_t count) -> ScriptValue
 			{

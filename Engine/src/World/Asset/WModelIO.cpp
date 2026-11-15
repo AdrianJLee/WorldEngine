@@ -18,15 +18,10 @@ namespace World::Asset::WModelIO
 	{
 		constexpr char kMagic[4] = { 'W', 'M', 'D', 'L' };
 		constexpr char kCollisionMagic[4] = { 'C', 'O', 'L', 'L' };
-		// magic(4) + version/flags/vertexLayoutId/reserved + 8 个计数(顶点/索引/mesh/submesh/node/
-		// materialSlot/jointCount(= Skins[] 数组长度)/animation)。
 		constexpr uint64_t kHeaderSize = 4u + 12u * 4u;
 		// meta: sourceFingerprint(u64) + importerVersion(u32) + settingsHash(u64) +
-		//       upAxis(u8) + scale(f32) + reserved(u32);全部显式小端字节,无 C++ 结构体填充。
-		// v6:尾部恒有 assetId(u64)。
 		constexpr uint64_t kMetaSize = 8u + 4u + 8u + 1u + 4u + 4u + 8u;
-		// 各区块的"最小字节数":计数保护用(声明计数大于文件本身 → 先拒绝再分配)。
-		constexpr uint64_t kMinSkinBytes = 4u + 4u;            // nameLength + jointCount(关节可为空)
+		constexpr uint64_t kMinSkinBytes = 4u + 4u;
 		constexpr uint64_t kMinAnimationBytes = 4u + 4u + 4u;  // nameLength + duration + channelCount
 		constexpr uint64_t kMinChannelBytes = 4u + 1u + 4u;    // targetNode + path + keyCount
 		constexpr uint64_t kMinKeyBytes = 4u + 16u;            // time + value(vec4)
@@ -79,7 +74,6 @@ namespace World::Asset::WModelIO
 
 		void AppendQuat(std::vector<uint8_t>& out, const glm::quat& value)
 		{
-			// 与节点旋转同序(x,y,z,w)。
 			AppendF32(out, value.x);
 			AppendF32(out, value.y);
 			AppendF32(out, value.z);
@@ -90,7 +84,7 @@ namespace World::Asset::WModelIO
 		{
 			for (int column = 0; column < 4; ++column)
 				for (int row = 0; row < 4; ++row)
-					AppendF32(out, value[column][row]);   // glm 是列主序,写盘同序
+					AppendF32(out, value[column][row]);
 		}
 
 		void AppendString(std::vector<uint8_t>& out, const std::string& value)
@@ -125,7 +119,6 @@ namespace World::Asset::WModelIO
 			return true;
 		}
 
-		// 顺序读取器:所有越界都变成 "truncated" 可读错误(绝不猜测/回退)。
 		struct Reader
 		{
 			const uint8_t* Data = nullptr;
@@ -248,8 +241,6 @@ namespace World::Asset::WModelIO
 			}
 		};
 
-		// v6 meta 区块(header 之后):源身份 + 完整导入设置。ParseImpl 与 ParseMetaOnly 共用。
-		// 返回 false 时 error 已填好可读原因。
 		bool ReadMetaBlock(Reader& reader, WModelData::MetaData& meta, std::string& error)
 		{
 			meta.Valid = true;
@@ -279,7 +270,6 @@ namespace World::Asset::WModelIO
 					+ " (expected a positive finite number)";
 				return false;
 			}
-			// v5:完整导入设置(P4-U11)。缺省 = 外来产物;导入器自己写的资产一定有。
 			uint8_t hasSettings = 0;
 			if (!reader.ReadU8(hasSettings, "meta.hasSettings"))
 			{
@@ -291,7 +281,6 @@ namespace World::Asset::WModelIO
 				error = "invalid meta.hasSettings " + std::to_string(hasSettings) + " (expected 0 or 1)";
 				return false;
 			}
-			// v5 设置块是可选的;v6 的 assetId 恒有,所以这里不能提前 return。
 			if (hasSettings == 1u)
 				{
 				meta.HasSettings = true;
@@ -339,7 +328,6 @@ namespace World::Asset::WModelIO
 					return false;
 				}
 			}   // hasSettings == 1
-			// v6:资产稳定身份(恒有;0 = 未分配)。
 			if (!reader.ReadU64(meta.Identity.Value, "meta.assetId"))
 			{
 				error = reader.Error;
@@ -369,7 +357,6 @@ namespace World::Asset::WModelIO
 
 			uint32_t version = 0;
 			reader.ReadU32(version, "version");
-			// 单一版本:任何其它版本(含历史版本)一律拒绝,不做"尽力解析"、不做迁移。
 			if (version != kFormatVersion)
 			{
 				error = "unsupported .wmodel version " + std::to_string(version)
@@ -399,8 +386,6 @@ namespace World::Asset::WModelIO
 			uint32_t submeshCount = 0;
 			uint32_t nodeCount = 0;
 			uint32_t materialSlotCount = 0;
-			// 注意 wire 名:header 的 jointCount 字段 = **Skins[] 数组长度**(每个 skin 自己的关节数
-			// 在 skin 区块内,上限 kMaxJointsPerSkin)。
 			uint32_t skinCount = 0;
 			uint32_t animationCount = 0;
 			reader.ReadU32(vertexCount, "vertexCount");
@@ -422,7 +407,6 @@ namespace World::Asset::WModelIO
 				return false;
 			}
 
-			// 计数保护:声明的顶点/索引数据必须能在文件总大小内放下(先校验再分配)。
 			if (static_cast<uint64_t>(vertexCount) * GetVertexStride(vertexLayoutId) > size)
 			{
 				error = "invalid vertexCount " + std::to_string(vertexCount) + ": larger than the file";
@@ -442,7 +426,6 @@ namespace World::Asset::WModelIO
 			out.Flags = flags;
 			out.VertexLayoutId = vertexLayoutId;
 
-			// Meta(v5:含完整导入设置)
 			if (!ReadMetaBlock(reader, out.Meta, error))
 				return false;
 
@@ -554,7 +537,6 @@ namespace World::Asset::WModelIO
 				}
 			}
 
-			// 节点环检测:父子链必须能在 nodeCount 步内走到根(-1),否则实例化会成环。
 			for (uint32_t index = 0; index < nodeCount; ++index)
 			{
 				int32_t current = static_cast<int32_t>(index);
@@ -584,7 +566,6 @@ namespace World::Asset::WModelIO
 				}
 			}
 
-			// Skins[](header 的 jointCount 字段 = 本数组长度)
 			if (static_cast<uint64_t>(skinCount) * kMinSkinBytes > reader.Remaining())
 			{
 				error = "invalid jointCount " + std::to_string(skinCount)
@@ -626,7 +607,6 @@ namespace World::Asset::WModelIO
 					}
 				}
 
-				// JointNodes[](D5c-3a):关节集合下标 → Nodes[] 下标,跨表引用在下面统一校验。
 				skin.JointNodes.resize(jointCount);
 				for (uint32_t joint = 0; joint < jointCount; ++joint)
 				{
@@ -703,14 +683,12 @@ namespace World::Asset::WModelIO
 							+ " (jointCount = " + std::to_string(jointCount) + ")";
 						return false;
 					}
-					// JointNodes 是关节 → 节点的引用:必须是有效节点下标(越界 = 坏文件,不留给运行时)。
 					if (skin.JointNodes[joint] >= nodeCount)
 					{
 						error = jointLabel + " references node " + std::to_string(skin.JointNodes[joint])
 							+ " (nodeCount = " + std::to_string(nodeCount) + ")";
 						return false;
 					}
-					// 逆绑定/绑定姿态里的 NaN 会污染所有蒙皮矩阵,与"坏文件硬报错"同一口径拒绝。
 					if (!IsFiniteMat4(skin.InverseBindMatrices[joint])
 						|| !IsFiniteVec3(skin.BindTranslations[joint])
 						|| !IsFiniteQuat(skin.BindRotations[joint])
@@ -721,7 +699,6 @@ namespace World::Asset::WModelIO
 					}
 				}
 
-				// 关节环检测:与节点树同一口径(成环会让姿态求值无限递归)。
 				for (uint32_t joint = 0; joint < jointCount; ++joint)
 				{
 					int32_t current = static_cast<int32_t>(joint);
@@ -739,7 +716,6 @@ namespace World::Asset::WModelIO
 				}
 			}
 
-			// Animations[](导入期已烘成固定采样率的关键帧,运行时只做线性插值)
 			if (static_cast<uint64_t>(animationCount) * kMinAnimationBytes > reader.Remaining())
 			{
 				error = "invalid animationCount " + std::to_string(animationCount)
@@ -845,8 +821,6 @@ namespace World::Asset::WModelIO
 					error = reader.Error;
 					return false;
 				}
-				// joints 是越界引用(0..127 精确)—— 一律拒绝;weights 不做归一化校验,
-				// 但 NaN/Inf 会污染调色板混合,仍然拒绝。
 				const WModelSkinVertex& skinVertex = out.SkinVertices[index];
 				for (int component = 0; component < 4; ++component)
 				{
@@ -875,7 +849,6 @@ namespace World::Asset::WModelIO
 				return false;
 			}
 
-			// Collision 区块 (可选;向后兼容旧版无碰撞区块文件)
 			out.Collision = ModelCollisionData{};
 			if (reader.Remaining() >= sizeof(kCollisionMagic))
 			{
@@ -989,8 +962,6 @@ namespace World::Asset::WModelIO
 			return true;
 		}
 
-		// P4-U11:header + meta 的轻量解析(读完 meta 就停,几何一个字节都不碰)。
-		// 与 ParseImpl 共用 ReadMetaBlock/Reader,错误文案也一致。
 		bool ParseMetaImpl(const uint8_t* bytes, size_t size, WModelData::MetaData& out, std::string& error)
 		{
 			out = WModelData::MetaData {};
@@ -1016,8 +987,6 @@ namespace World::Asset::WModelIO
 					+ "); please re-import the source asset (请重新导入)";
 				return false;
 			}
-			// flags / vertexLayoutId / reserved + 8 个计数(mesh/skin/animation 数量等)全部跳过:
-			// meta 的位置固定,不依赖这些计数。
 			for (int index = 0; index < 3 + 8; ++index)
 			{
 				uint32_t skipped = 0;
@@ -1031,9 +1000,6 @@ namespace World::Asset::WModelIO
 			return ReadMetaBlock(reader, out, error);
 		}
 
-		// 路径解析必须与材质/脚本同一条口径:**VFS 优先、磁盘回退**(ReadFile / ReadMeta 共用)。
-		// 网格引用是"相对内容根"的逻辑路径(如 models/x.wmodel),而编辑器/Runtime 的 CWD 都不是
-		// 内容根;直接 ifstream(逻辑路径) 只会在 CWD 恰好是内容根时成功。
 		bool ReadBytesLimit(const std::string& path, std::vector<uint8_t>& bytes, size_t maxBytes, std::string* error)
 		{
 			if (path.empty())
@@ -1052,7 +1018,6 @@ namespace World::Asset::WModelIO
 					return true;
 				}
 			}
-			// P4-U12:模型逻辑路径只相对**内容根**(当前项目根/assets);支持解析引擎内容库中的共享网格模型。
 			std::string stripped = path;
 			if (stripped.rfind("engine/", 0) == 0 || stripped.rfind("Engine/", 0) == 0)
 				stripped = stripped.substr(7);
@@ -1135,7 +1100,7 @@ namespace World::Asset::WModelIO
 		AppendU32(out, static_cast<uint32_t>(data.Submeshes.size()));
 		AppendU32(out, static_cast<uint32_t>(data.Nodes.size()));
 		AppendU32(out, static_cast<uint32_t>(data.MaterialSlots.size()));
-		AppendU32(out, static_cast<uint32_t>(data.Skins.size()));        // wire 名:jointCount
+		AppendU32(out, static_cast<uint32_t>(data.Skins.size()));
 		AppendU32(out, static_cast<uint32_t>(data.Animations.size()));
 
 		AppendU64(out, data.Meta.SourceFingerprint);
@@ -1144,8 +1109,7 @@ namespace World::Asset::WModelIO
 		AppendU8(out, data.Meta.UpAxis);
 		AppendF32(out, data.Meta.Scale);
 		AppendU32(out, 0u);   // meta reserved
-		AppendString(out, data.Meta.SourcePath);   // v3:源逻辑路径
-		// v5:完整导入设置(P4-U11)。
+		AppendString(out, data.Meta.SourcePath);
 		AppendU8(out, data.Meta.HasSettings ? 1u : 0u);
 		if (data.Meta.HasSettings)
 		{
@@ -1162,7 +1126,6 @@ namespace World::Asset::WModelIO
 			AppendU8(out, settings.ReuseTextures ? 1u : 0u);
 			AppendString(out, settings.SharedMaterialFolder);
 		}
-		// v6:资产稳定身份(恒写;0 = 尚未分配)。
 		AppendU64(out, data.Meta.Identity.Value);
 		AppendVec3(out, data.Bounds.Min);
 		AppendVec3(out, data.Bounds.Max);
@@ -1196,14 +1159,12 @@ namespace World::Asset::WModelIO
 		for (const std::string& slot : data.MaterialSlots)
 			AppendString(out, slot);
 
-		// Skins[]:jointCount 由 JointNames.size() 推出(WriteFile 负责拒绝各数组长度不一致)。
 		for (const WModelSkin& skin : data.Skins)
 		{
 			AppendString(out, skin.Name);
 			AppendU32(out, static_cast<uint32_t>(skin.JointNames.size()));
 			for (const std::string& jointName : skin.JointNames)
 				AppendString(out, jointName);
-			// JointNodes 紧跟在 jointNames 之后、jointParents 之前(每条 4B;D5c-3a 追加)。
 			for (const uint32_t jointNode : skin.JointNodes)
 				AppendU32(out, jointNode);
 			for (const int32_t parent : skin.JointParents)
@@ -1218,7 +1179,6 @@ namespace World::Asset::WModelIO
 				AppendVec3(out, scale);
 		}
 
-		// Animations[]:keyCount 由 Keys.size() 推出。
 		for (const WModelAnimation& animation : data.Animations)
 		{
 			AppendString(out, animation.Name);
@@ -1239,8 +1199,6 @@ namespace World::Asset::WModelIO
 
 		if (!data.Vertices.empty())
 		{
-			// 布局 2 = 标准 32B 之后追加 joints/weights(64B stride)。缺记录时写零,由 WriteFile 门禁拒绝
-			// (Serialize 没有错误通道,不能在这里"尽力修复")。
 			const WModelSkinVertex kZeroSkinVertex {};
 			for (size_t index = 0; index < data.Vertices.size(); ++index)
 			{
@@ -1260,7 +1218,6 @@ namespace World::Asset::WModelIO
 			out.insert(out.end(), raw, raw + data.Indices.size() * sizeof(uint32_t));
 		}
 
-		// Collision 区块 (写入凸包数量、每个凸包的顶点集与面索引集、碰撞类型及默认预设名称)
 		out.insert(out.end(), kCollisionMagic, kCollisionMagic + sizeof(kCollisionMagic));
 		AppendU8(out, data.Collision.CollisionType);
 		AppendU32(out, data.Collision.HullCount);
@@ -1299,8 +1256,6 @@ namespace World::Asset::WModelIO
 		return false;
 	}
 
-	// P4-U11:只读 header + meta(几何不解析)。编辑器/cook 判断"这份 .wmodel 是不是这个源的
-	// 产物、用的什么导入设置"时用它 —— 不必把整个模型读进内存。
 	bool ParseMetaOnly(const uint8_t* bytes, size_t size, WModelData::MetaData& out, std::string* error)
 	{
 		std::string localError;
@@ -1322,14 +1277,11 @@ namespace World::Asset::WModelIO
 		}
 		if (!data.Meta.Valid)
 		{
-			// 契约:meta 必须由导入器写入(源指纹/导入器版本/设置哈希);手写数据不得绕过。
 			if (error)
 				*error = "refusing to write .wmodel v6 without a valid meta block "
 					"(importer must set sourceFingerprint/importerVersion/settingsHash)";
 			return false;
 		}
-		// 顶点布局契约:布局 2 必须每个顶点都有一条 joints/weights 记录(缺失时 Serialize 只能写零,
-		// 属于静默错数据);布局 1 不接受残留的蒙皮记录。
 		if (GetVertexStride(data.VertexLayoutId) == 0u)
 		{
 			if (error)
@@ -1354,7 +1306,6 @@ namespace World::Asset::WModelIO
 					+ std::to_string(data.SkinVertices.size()) + ")";
 			return false;
 		}
-		// skin 的七个数组必须同长(jointCount 由 JointNames.size() 推出,长度不齐会写错位数据)。
 		for (size_t index = 0; index < data.Skins.size(); ++index)
 		{
 			const WModelSkin& skin = data.Skins[index];
@@ -1371,7 +1322,6 @@ namespace World::Asset::WModelIO
 				return false;
 			}
 		}
-		// mesh → skin 引用必须是 -1(静态)或已存在的 Skins[] 下标。
 		for (size_t index = 0; index < data.Meshes.size(); ++index)
 		{
 			const int64_t skinIndex = data.Meshes[index].SkinIndex;
@@ -1386,7 +1336,6 @@ namespace World::Asset::WModelIO
 		}
 		const std::vector<uint8_t> bytes = Serialize(data);
 		if (error) error->clear();
-		// 自校验:能写出的文件必须能被读回(越界引用等在导入期失败,而不是等到运行期)。
 		WModelData verified;
 		std::string parseError;
 		if (!Parse(bytes.data(), bytes.size(), verified, &parseError))
@@ -1417,7 +1366,6 @@ namespace World::Asset::WModelIO
 		std::filesystem::rename(temporary, target, ec);
 		if (ec)
 		{
-			// Windows 上目标已存在时 rename 会失败:先删再换。
 			std::filesystem::remove(target, ec);
 			ec.clear();
 			std::filesystem::rename(temporary, target, ec);
@@ -1432,7 +1380,6 @@ namespace World::Asset::WModelIO
 
 	bool ReadRawBytes(const std::string& path, std::vector<uint8_t>& out, std::string* error)
 	{
-		// 直接转发给匿名命名空间里的 ReadBytes(唯一一份解析顺序)。
 		return ReadBytes(path, out, error);
 	}
 
@@ -1490,7 +1437,6 @@ namespace World::Asset::WModelIO
 		return true;
 	}
 
-	// P4-U11:只读 meta(优化为优先定长 4KB 轻量读取，避免全量读盘几何与索引)。
 	bool ReadMeta(const std::string& path, WModelData::MetaData& out, std::string* error)
 	{
 		std::vector<uint8_t> bytes;
@@ -1509,7 +1455,6 @@ namespace World::Asset::WModelIO
 		return ParseMetaOnly(bytes.data(), bytes.size(), out, error);
 	}
 
-	// P4-perf: 快速只读文件头部与包围盒 (Header + Meta + Bounds)。
 	bool ReadHeaderAndBounds(const std::string& path, WModelBounds& outBounds,
 		WModelData::MetaData* outMeta, std::string* error)
 	{

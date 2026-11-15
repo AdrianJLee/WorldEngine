@@ -69,7 +69,6 @@ namespace World
 		const float factor = 1.0f - (dist2D / pushRadius);
 		glm::vec3 pushDir = (dist2D > 0.001f) ? glm::normalize(glm::vec3(delta.x, 0.0f, delta.z)) : glm::vec3(1.0f, 0.0f, 0.0f);
 
-		// 融合速度动力学冲击
 		if (glm::length(pusherVelocity) > 0.01f)
 		{
 			pushDir = glm::normalize(pushDir + glm::normalize(pusherVelocity) * 0.5f);
@@ -89,7 +88,6 @@ namespace World
 			return;
 		}
 
-		// 阻尼指数衰减回弹至原位
 		const float decay = std::exp(-recoverySpeed * dt);
 		displacement *= decay;
 	}
@@ -252,7 +250,6 @@ namespace World
 			fieldDisp = glm::mix(d0, d1, tz);
 		}
 
-		// 叠加当前帧活跃交互源即时解析位移 (零延迟丝滑响应)
 		for (const auto& src : s_ActiveInteractors)
 		{
 			glm::vec3 directDisp;
@@ -289,11 +286,9 @@ namespace World
 		const glm::mat4 rot = glm::rotate(glm::mat4(1.0f), bendAngle, bendAxis);
 		result = rot * result;
 
-		// 模拟压扁形变
 		const float flatten = std::max(0.65f, std::cos(bendAngle * 0.5f));
 		result[1] *= flatten;
 
-		// 恢复根部平移
 		result[3] = glm::vec4(rootPos, 1.0f);
 		return result;
 	}

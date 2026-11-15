@@ -28,7 +28,6 @@ namespace World::Rhi::Vulkan
 
 		bool HasValidationLayer()
 		{
-			// 实例创建前只有 loader(vkGetInstanceProcAddr)可用,全局入口未装载。
 			const auto enumerate = reinterpret_cast<PFN_vkEnumerateInstanceLayerProperties>(
 				vkGetInstanceProcAddr(VK_NULL_HANDLE, "vkEnumerateInstanceLayerProperties"));
 			if (!enumerate)
@@ -44,7 +43,6 @@ namespace World::Rhi::Vulkan
 			return false;
 		}
 
-		// P4-UX5:设备级扩展是否可用 —— VK_EXT_device_fault 给 device lost 取证用。
 		bool HasDeviceExtension(VkPhysicalDevice device, const char* name)
 		{
 			uint32_t count = 0;
@@ -84,7 +82,6 @@ namespace World::Rhi::Vulkan
 		if (m_Device)
 		{
 			vkDeviceWaitIdle(m_Device);
-			// 先回收上传环形缓冲(释放 staging 缓冲/栅栏/命令池),再销毁设备。
 			m_UploadRing.reset();
 			for (OneShotSlot& slot : m_OneShotSlots)
 				if (slot.Fence)
@@ -126,12 +123,10 @@ namespace World::Rhi::Vulkan
 		app.apiVersion = VK_API_VERSION_1_3;
 
 		const bool enableValidation = desc.EnableValidation && HasValidationLayer();
-		// 取证友好:P4-UX2f 起日志里要能一眼看出"验证层到底有没有真的启用"
-		// (只写"已请求"没法区分"层没装"与"层已生效但 0 条消息")。
 		if (desc.EnableValidation && !enableValidation)
-			WLD_CORE_WARN("[vk-validation] 验证层不可用(VK_LAYER_KHRONOS_validation 未安装?)");
+			WLD_CORE_WARN("[vk-validation] Validation layers unavailable (VK_LAYER_KHRONOS_validation not installed?)");
 		else if (enableValidation)
-			WLD_CORE_INFO("[vk-validation] 验证层已启用(VK_LAYER_KHRONOS_validation)");
+			WLD_CORE_INFO("[vk-validation] Validation layers enabled (VK_LAYER_KHRONOS_validation)");
 		VkInstanceCreateInfo createInfo{};
 		createInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
 		createInfo.pApplicationInfo = &app;
@@ -207,18 +202,11 @@ namespace World::Rhi::Vulkan
 		VkPhysicalDeviceFeatures enabledFeatures{};
 		if (supportedFeatures.wideLines)
 			enabledFeatures.wideLines = VK_TRUE;
-		// 多渲染目标下各附件的混合状态不同(颜色附件开混合、实体 ID 附件只写),
-		// 需要 independentBlend。
 		if (supportedFeatures.independentBlend)
 			enabledFeatures.independentBlend = VK_TRUE;
-		// P4-2:各向异性过滤必须**在这里启用**才合法 —— 之前只在能力表里查询、没启用,
-		// 一旦 sampler 真的开各向异性就撞 VUID-VkSamplerCreateInfo-anisotropyEnable-01070
-		// (实测:rendering.anisotropy=16 时 Editor/Runtime 各 1 条)。
 		if (supportedFeatures.samplerAnisotropy)
 			enabledFeatures.samplerAnisotropy = VK_TRUE;
 		deviceInfo.pEnabledFeatures = &enabledFeatures;
-		// 批绘制后端( WUI 字体图集 / Renderer2D 纹理槽 )在命令缓冲录制期间更新
-		// 已绑定的描述符集,需要 UPDATE_AFTER_BIND;先在物理设备上查询支持情况。
 		VkPhysicalDeviceDescriptorIndexingFeatures supportedIndexing{};
 		supportedIndexing.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES;
 		VkPhysicalDeviceFeatures2 supportedFeatures2{};
@@ -236,7 +224,6 @@ namespace World::Rhi::Vulkan
 		enabledIndexing.descriptorBindingStorageImageUpdateAfterBind =
 			supportedIndexing.descriptorBindingStorageImageUpdateAfterBind;
 		deviceInfo.pNext = &enabledIndexing;
-		// P4-UX5:请求 VK_EXT_device_fault(可用时)—— device lost 时能拿到故障地址/引擎/厂商数据。
 		std::vector<const char*> extensions { VK_KHR_SWAPCHAIN_EXTENSION_NAME };
 		m_DeviceFaultSupported = HasDeviceExtension(m_PhysicalDevice, VK_EXT_DEVICE_FAULT_EXTENSION_NAME);
 		if (m_DeviceFaultSupported)
@@ -274,30 +261,22 @@ namespace World::Rhi::Vulkan
 		m_Capabilities.ApiMinor = VK_API_VERSION_MINOR(properties.apiVersion);
 		m_Capabilities.Compute = true;
 		m_Capabilities.DrawIndirect = true;
-		// 每线程命令池:命令缓冲可在任意线程录制;帧深由渲染器控制(当前 2)。
 		m_Capabilities.ParallelRecording = true;
 		m_Capabilities.MaxFramesInFlight = 2;
 		m_Capabilities.MultiDrawIndirect = features.multiDrawIndirect == VK_TRUE;
 		m_Capabilities.PushConstants = true;
 		m_Capabilities.TimelineSemaphores = v12.timelineSemaphore == VK_TRUE;
 		m_Capabilities.AnisotropicFiltering = features.samplerAnisotropy == VK_TRUE;
-		// P4-2:设备各向异性上限(maxSamplerAnisotropy);不支持时按 1 上报。
 		m_Capabilities.MaxSamplerAnisotropy = m_Capabilities.AnisotropicFiltering
 			? properties.limits.maxSamplerAnisotropy : 1.0f;
 		m_Capabilities.DepthBiasClamp = features.depthBiasClamp == VK_TRUE;
 		m_Capabilities.TimestampQueries = properties.limits.timestampComputeAndGraphics == VK_TRUE;
-		// D8b:时间戳时基(0 是非法值,退回 1ns/tick)。
 		m_TimestampPeriodNs = properties.limits.timestampPeriod > 0.0f
 			? static_cast<double>(properties.limits.timestampPeriod) : 1.0;
 		m_Capabilities.DescriptorIndexing = v12.descriptorIndexing == VK_TRUE;
 		m_Capabilities.BindlessTextures = v12.descriptorIndexing == VK_TRUE;
 		m_Capabilities.TextureCompressionBC = features.textureCompressionBC == VK_TRUE;
 		m_Capabilities.MaxColorAttachments = properties.limits.maxColorAttachments;
-		// 采样数上限是位掩码,折算为最大可用采样数(2 的幂降序取第一个支持的)。
-		// 两个上限分开上报:Vulkan 用 framebufferColorSampleCounts 描述浮点/归一化颜色附件,
-		// 用 framebufferIntegerColorSampleCounts 描述整数颜色附件(R32_SINT 实体 id 通道),
-		// 两者在部分设备上不同(例如整数只支持 4x)。消费者(SceneRenderer/RenderSettings)取交集
-		// 得到"三类附件都能用"的生效值;MaxSampleCount 保持"颜色附件上限"的语义,不改成交集。
 		const auto foldSampleCounts = [](VkSampleCountFlags samples)
 		{
 			for (uint32_t candidate : { 8u, 4u, 2u })
@@ -306,9 +285,6 @@ namespace World::Rhi::Vulkan
 			return 1u;
 		};
 		m_Capabilities.MaxSampleCount = foldSampleCounts(properties.limits.framebufferColorSampleCounts);
-		// 注意:这份 Vulkan-Headers 的 VkPhysicalDeviceLimits **没有** framebufferIntegerColorSampleCounts
-		// (写法随 SDK 版本不同),因此整数颜色附件沿用颜色采样数上限 —— 桌面 GPU 上两者一致,
-		// 而且它只用于 P4-4b 的"生效值 clamp",不影响正确性。
 		m_Capabilities.MaxIntegerSampleCount =
 			foldSampleCounts(properties.limits.framebufferColorSampleCounts);
 		m_Capabilities.MaxTextureSize = properties.limits.maxImageDimension2D;
@@ -323,21 +299,17 @@ namespace World::Rhi::Vulkan
 		if (Log::GetCoreLogger())
 			WLD_CORE_INFO("Vulkan device created: {0} ({1}.{2})", properties.deviceName,
 				m_Capabilities.ApiMajor, m_Capabilities.ApiMinor);
-		// P4-UX5:明确报告 device lost 取证能力是否可用(可用 = 故障时能给出地址/厂商数据)。
 		if (Log::GetCoreLogger())
 			WLD_CORE_INFO("[RHI-VK] VK_EXT_device_fault {0}",
-				m_DeviceFaultSupported ? "已启用(device lost 会输出故障地址/厂商数据)"
-					: "不可用(device lost 只能给出'GPU work stopped')");
+				m_DeviceFaultSupported ? "enabled (fault address and vendor data captured on device lost)"
+					: "unavailable (device lost only indicates 'GPU work stopped')");
 
-		// B2:异步上传基座。段大小 4 MiB × 最多 8 段,按需扩容;失败时上传回退同步路径。
 		m_UploadRing = std::make_unique<VulkanUploadRing>(*this);
 		return true;
 	}
 
 	void VulkanDevice::WaitIdle()
 	{
-		// P4-CLEANUP:设备已丢失时 vkDeviceWaitIdle 只会立刻返回 VK_ERROR_DEVICE_LOST,
-		// 在途工作已被驱动终止 —— 不再发这次无意义的等待(退出路径由 Renderer 守卫跳过)。
 		if (m_DeviceLost)
 		{
 			if (std::getenv("WLD_VK_PRESENT_TRACE"))
@@ -350,7 +322,6 @@ namespace World::Rhi::Vulkan
 
 	void VulkanDevice::NotifyDeviceLost(const char* source)
 	{
-		// 只报一次:设备已死,后续每一处失败都是同一件事的噪声。
 		if (m_DeviceLost)
 			return;
 		m_DeviceLost = true;
@@ -358,13 +329,6 @@ namespace World::Rhi::Vulkan
 		LogDeviceFault(source ? source : "device-lost");
 	}
 
-	// P4-UX5:device lost 取证。用户实测的两次事故都只有驱动级 nvlddmkm Event 153
-	// (引擎错误)、没有任何验证层 VUID —— 这种"硬件/驱动层面"的故障只有 VK_EXT_device_fault
-	// 能给出可分析的现场:故障地址类型与精度、厂商故障码,以及 NVIDIA 的厂商二进制数据。
-	// HOTR-P2C(2026-09-30 实测):设备丢失后直接调 vkGetDeviceFaultInfoEXT 会在 NVIDIA ICD 内
-	// 访问冲突(0xC0000005,nvoglv64!vkGetInstanceProcAddr+…),把"取证"变成"二次崩溃"。
-	// 这里用 SEH 包住该调用(独立小函数:无 C++ 对象,满足 MSVC __try/__except 限制):
-	// 查询失败/崩溃都只降级为"无故障细节",不影响后续清理路径。
 	namespace
 	{
 		VkResult SafeDeviceFaultInfo(PFN_vkGetDeviceFaultInfoEXT query, VkDevice device,
@@ -387,7 +351,7 @@ namespace World::Rhi::Vulkan
 	{
 		if (!m_Device || !m_DeviceFaultSupported || !vkGetDeviceFaultInfoEXT)
 		{
-			WLD_CORE_ERROR("[RHI-VK] device fault at '{0}':VK_EXT_device_fault 不可用,无故障细节",
+			WLD_CORE_ERROR("[RHI-VK] Device fault at '{0}': VK_EXT_device_fault unavailable, no details available",
 				where ? where : "?");
 			return;
 		}
@@ -398,8 +362,8 @@ namespace World::Rhi::Vulkan
 		bool countsCrashed = false;
 		if (SafeDeviceFaultInfo(vkGetDeviceFaultInfoEXT, m_Device, &counts, &info, &countsCrashed) != VK_SUCCESS)
 		{
-			WLD_CORE_ERROR("[RHI-VK] device fault at '{0}':vkGetDeviceFaultInfoEXT 失败{1}",
-				where ? where : "?", countsCrashed ? "(驱动内访问冲突,细节不可用)" : "");
+			WLD_CORE_ERROR("[RHI-VK] Device fault at '{0}': vkGetDeviceFaultInfoEXT failed {1}",
+				where ? where : "?", countsCrashed ? "(driver access conflict, details unavailable)" : "");
 			return;
 		}
 		std::vector<VkDeviceFaultAddressInfoEXT> addresses(counts.addressInfoCount);
@@ -441,9 +405,6 @@ namespace World::Rhi::Vulkan
 	{
 		if (!m_Device || !record)
 			return false;
-		// P4-UX16c:整个"挑槽 → 重置栅栏/命令缓冲 → 录制 → 提交(→ 可选等待)"必须原子:
-		// 并发调用会挑到同一个槽位,在 GPU 还在用的栅栏上 vkResetFences,
-		// 并把同一条命令缓冲重新录制+重复提交(实测 → device lost)。
 		std::lock_guard<std::mutex> lock(m_OneShotMutex);
 
 		if (m_OneShotSlots.empty())
@@ -472,7 +433,7 @@ namespace World::Rhi::Vulkan
 				m_OneShotSlots[i].CommandBuffer = buffers[i];
 				VkFenceCreateInfo fenceInfo{};
 				fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-				fenceInfo.flags = VK_FENCE_CREATE_SIGNALED_BIT;   // 初始即"空闲"
+				fenceInfo.flags = VK_FENCE_CREATE_SIGNALED_BIT;
 				if (vkCreateFence(m_Device, &fenceInfo, nullptr, &m_OneShotSlots[i].Fence) != VK_SUCCESS)
 				{
 					m_OneShotSlots.clear();
@@ -481,7 +442,6 @@ namespace World::Rhi::Vulkan
 			}
 		}
 
-		// 优先找空闲槽位(栅栏已信号);全部在飞时只等待最老的那个槽位。
 		OneShotSlot* slot = nullptr;
 		const size_t count = m_OneShotSlots.size();
 		for (size_t i = 0; i < count; i++)
@@ -531,12 +491,8 @@ namespace World::Rhi::Vulkan
 		const VkResult submitResult = vkQueueSubmit(m_GraphicsQueue, 1, &submitInfo, slot->Fence);
 		if (submitResult != VK_SUCCESS)
 		{
-			// 提交失败会让调用方拿不到信号量/栅栏(实测:帧起始转换提交失败后,
-			// 后续提交等待一个永远不会有 signal 的信号量 → VUID-...-pWaitSemaphores-03238)。
-			// DEVICE_LOST 只报一次:设备已死,后续每帧的失败都是噪声。
 			if (submitResult == VK_ERROR_DEVICE_LOST && !m_DeviceLost)
 			{
-				// 统一走 NotifyDeviceLost(置位 + 只报一次 + 打印 device fault 现场)。
 				std::string source = "one-shot submit '";
 				source += label ? label : "unlabelled";
 				source += "'";
@@ -558,12 +514,6 @@ namespace World::Rhi::Vulkan
 
 	VkCommandPool VulkanDevice::GetThreadCommandPool()
 	{
-		// 每线程一个池:命令缓冲分配/释放必须在创建它的池所属线程上进行。
-		// 池按 thread::id 归属设备自身(见 VulkanDevice.h 的 m_ThreadPools)。
-		// 历史教训:曾用 thread_local{Device 指针, Pool} 做跨调用缓存并按指针判等,
-		// 但热切换销毁旧设备后,新 VulkanDevice 常被分配在**同一地址**(分配器复用),
-		// 指针比较通过 → 返回已销毁设备上的池 → vkAllocateCommandBuffers 在 NVIDIA
-		// 驱动内 0xC0000005(World.RendererHotswap 连跑数轮必现的偶发崩溃)。
 		const std::thread::id threadId = std::this_thread::get_id();
 		std::lock_guard<std::mutex> lock(m_PoolMutex);
 		if (const auto found = m_ThreadPools.find(threadId); found != m_ThreadPools.end())
@@ -575,7 +525,7 @@ namespace World::Rhi::Vulkan
 		poolInfo.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
 		VkCommandPool pool = VK_NULL_HANDLE;
 		if (vkCreateCommandPool(m_Device, &poolInfo, nullptr, &pool) != VK_SUCCESS)
-			return m_CommandPool;   // 退化为设备级池(单线程录制仍可用)
+			return m_CommandPool;
 		m_ThreadPools.emplace(threadId, pool);
 		return pool;
 	}

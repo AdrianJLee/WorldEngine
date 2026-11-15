@@ -14,7 +14,7 @@ namespace World
 
 		if (alignedAddr + size > reinterpret_cast<uintptr_t>(m_Start) + m_Size)
 		{
-			return nullptr; // 满了就返回空，交给上层管理者处理
+			return nullptr;
 		}
 
 		m_CurrentPos = reinterpret_cast<void*>(alignedAddr + size);

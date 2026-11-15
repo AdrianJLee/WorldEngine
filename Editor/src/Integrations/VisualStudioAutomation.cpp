@@ -21,11 +21,7 @@ namespace World::Editor
 	namespace
 	{
 		// ------------------------------------------------------------------
-		// 限时执行:把可能阻塞的 COM 工作放到 worker 线程。
 		//
-		// 背景:VS 弹着模态对话框时 DTE 调用会挂住调用线程 —— 编辑器 UI 线程绝不能被它卡住。
-		// 语义:**超时 = 无结果**(调用方走回落),因此超时后不读仍可能被写入的结果,
-		// worker 由 shared_ptr 持有全部状态并自行收尾(detach 安全)。
 		// ------------------------------------------------------------------
 		template <typename T>
 		bool RunComWorkWithTimeout(const std::function<void(T&)>& work, T& out, unsigned timeoutMs)
@@ -57,7 +53,6 @@ namespace World::Editor
 			return true;
 		}
 
-		// ---- IDispatch 晚期绑定(不引入 VS SDK / typelib,版本无关)----
 		bool GetPropertyVariant(IDispatch* object, const wchar_t* name, VARIANT* out)
 		{
 			if (!object || !name || !out)
@@ -79,7 +74,7 @@ namespace World::Editor
 			if (GetPropertyVariant(object, name, &value))
 			{
 				if (value.vt == VT_DISPATCH && value.pdispVal)
-					result = value.pdispVal;   // 转移所有权(不 Release)
+					result = value.pdispVal;
 				else
 					VariantClear(&value);
 			}
@@ -114,7 +109,6 @@ namespace World::Editor
 			return result;
 		}
 
-		// 方法调用:参数按 IDispatch 约定**逆序**存放;这里只用到字符串参数。
 		std::string Hex(HRESULT status)
 		{
 			char buffer[16] {};
@@ -164,7 +158,6 @@ namespace World::Editor
 			return true;
 		}
 
-		// ---- moniker 名解析:`!VisualStudio.DTE.<major>.<minor>:<pid>` ----
 		unsigned ParseDteMajor(const std::wstring& moniker)
 		{
 			const size_t marker = moniker.find(L".DTE.");
@@ -242,8 +235,6 @@ namespace World::Editor
 			IEnumMoniker* monikers = nullptr;
 			if (SUCCEEDED(rot->EnumRunning(&monikers)) && monikers)
 			{
-				// GetDisplayName 需要一个**真实**的 bind context:传 null 时 VS 的 moniker
-				// 会直接失败(2026-09-30 实测:编辑器进程里 monikers=5 / visualStudio=0)。
 				IBindCtx* bindContext = nullptr;
 				::CreateBindCtx(0, &bindContext);
 				size_t total = 0;
@@ -291,8 +282,6 @@ namespace World::Editor
 			rot->Release();
 		}
 
-		// 统一分隔符后再做前缀比较:std::filesystem 的分量迭代会把 `E:/x` 与 `E:\x` 的
-		// 根目录分量判成不同("/" vs "\\"),逐分量比较会整体失效(2026-09-30 实测踩到)。
 		std::wstring NormalizeForCompare(const std::filesystem::path& path)
 		{
 			std::wstring text = path.lexically_normal().wstring();
@@ -312,18 +301,15 @@ namespace World::Editor
 				return false;
 			if (_wcsnicmp(fileText.c_str(), rootText.c_str(), rootText.size()) != 0)
 				return false;
-			// 必须落在目录边界上:`E:\WorldEngine` 不能匹配 `E:\WorldEngine2\...`。
 			return fileText.size() == rootText.size() || fileText[rootText.size()] == L'\\';
 		}
 
 		struct OpenOutcome
 		{
-			// 0 = 已在运行实例里打开;1 = 没找到该实例;2 = 找到但打开失败。
 			int Status = 1;
 			std::string Error;
 		};
 
-		// 跨线程只带可序列化标识(COM 对象不跨线程)。
 		struct OpenRequest
 		{
 			std::wstring File;
@@ -376,7 +362,7 @@ namespace World::Editor
 									if (IDispatch* window = GetDispatchProperty(dte, L"MainWindow"))
 									{
 										std::string ignored;
-										InvokeMethod(window, L"Activate", {}, &ignored);   // 尽力而为
+										InvokeMethod(window, L"Activate", {}, &ignored);
 										window->Release();
 									}
 									outcome.Status = 0;
@@ -446,7 +432,6 @@ namespace World::Editor
 	bool OpenFileInRunningVisualStudio(const RunningVisualStudio& instance,
 		const std::filesystem::path& absFile, std::string* error, unsigned timeoutMs)
 	{
-		// 只把可序列化的标识带进 worker(COM 对象本身不跨线程)。
 		OpenRequest request;
 		request.File = absFile.wstring();
 		request.Pid = instance.Pid;

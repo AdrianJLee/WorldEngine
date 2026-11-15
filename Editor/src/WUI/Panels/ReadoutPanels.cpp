@@ -149,19 +149,15 @@ namespace World
 					if (!timing.Enabled)
 						++disabledCount;
 
-					// WP6:把勾选框与场景的真实启用态对齐;用户改了勾选框就写回(scene 是运行态
-					// 唯一权威,面板只做视图)。SetFrameSystemEnabled 幂等。
 					if (i < m_Toggles.size() && scene && m_Toggles[i])
 					{
 						if (m_ToggleNames[i] != timing.Name)
 						{
-							// 首次绑定:勾选框取场景的真实启用态。
 							m_ToggleNames[i] = timing.Name;
 							*m_Toggles[i] = scene->IsFrameSystemEnabled(timing.Name);
 						}
 						else if (*m_Toggles[i] != scene->IsFrameSystemEnabled(timing.Name))
 						{
-							// 用户改了勾选框 ⇒ 写回场景(面板只做视图)。
 							scene->SetFrameSystemEnabled(timing.Name, *m_Toggles[i]);
 						}
 					}
@@ -184,7 +180,6 @@ namespace World
 				m_Lines[2 + timings.size()]->Text = summaryBuffer;
 				m_Lines[2 + timings.size()]->Color = { 0.45f, 0.85f, 0.45f, 1.0f };
 
-				// 无障碍节点:自动化 / 压测可直接读取
 				{
 					Wui::WuiAccessNode node;
 					node.Id = Wui::HashId("systems.pipeline");
@@ -209,8 +204,6 @@ namespace World
 
 	void MemoryPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost&)
 	{
-		// 数据来自 MemoryTrack 的**引擎每帧驱动**快照:面板不开也有峰值与趋势。
-		// 用固定栈缓冲收集,不构造 vector/string(避免观察者效应)。
 		Profiling::MemoryTrack::AllocatorStat allocators[Profiling::MemoryTrack::kMaxAllocators];
 		const size_t allocatorCount =
 			Profiling::MemoryTrack::CollectAllocators(allocators, Profiling::MemoryTrack::kMaxAllocators);
@@ -221,9 +214,7 @@ namespace World
 		Profiling::MemoryTrack::GpuOwnerStat gpu[Profiling::MemoryTrack::kMaxGpuOwners];
 		const size_t gpuCount = Profiling::MemoryTrack::CollectGpuOwners(gpu, Profiling::MemoryTrack::kMaxGpuOwners);
 
-		// 3 个分节标题 + 2 个汇总行,再加各分组条目 —— 与实际写入行数**逐条对齐**。
-		// 基准行数 = 实际写入行数逐条对齐:Heap / Pools / 三个分节标题 = 5。
-		static constexpr size_t kBaseLines = 6;   // Heap / Pools / 图例 / 三个分节标题 = 6
+		static constexpr size_t kBaseLines = 6;
 		const size_t requiredLines = kBaseLines + allocatorCount + tagCount + gpuCount;
 
 		if (!m_Root)
@@ -232,13 +223,10 @@ namespace World
 			m_Root->Direction = Wui::WuiDirection::Column;
 			m_Root->Gap = 2;
 
-			// 趋势曲线放最上面:内存问题几乎都是"看曲线"而不是"看某一帧的数字"。
-			// 高度由控件自己的 MinHeight 决定(不靠 flex 项,避免误用轴向)。
 			m_Trend = std::make_shared<Wui::WuiPlot>();
 			m_Trend->Style = Wui::WuiPlot::Kind::Line;
 			m_Trend->LineColor = { 0.55f, 0.85f, 0.55f, 1.0f };
 			m_Trend->FillColor = { 0.55f, 0.85f, 0.55f, 0.16f };
-			// 第二序列 = 显存驻留(橙);不填充,避免遮住主序列。
 			m_Trend->LineColor2 = { 1.0f, 0.72f, 0.35f, 1.0f };
 			m_Trend->FillSecond = false;
 			m_Trend->MinHeight = 96.0f;
@@ -250,13 +238,11 @@ namespace World
 			m_Root->Invalidate();
 			m_Root->Clear();
 			m_Lines.clear();
-			// Clear() 会连趋势曲线一起清掉 —— 清完立刻补回(否则曲线永远不显示)。
 			m_Root->Add(m_Trend);
 			for (size_t i = 0; i < requiredLines; ++i)
 			{
 				auto label = std::make_shared<Wui::WuiLabel>();
 				label->FontSize = 13;
-				// 默认 flex 项:整宽、高度取自身。窄面板下也一定可见。
 				m_Root->Add(label);
 				m_Lines.push_back(label);
 			}
@@ -265,7 +251,7 @@ namespace World
 
 		const auto setLine = [this](size_t index, const char* text, const Wui::WuiColor& color)
 		{
-			if (index >= m_Lines.size())   // 护栏:数错了只少画一行,不越界。
+			if (index >= m_Lines.size())
 				return;
 			m_Lines[index]->Text = text;
 			m_Lines[index]->Color = color;
@@ -275,7 +261,6 @@ namespace World
 		const Wui::WuiColor muted { 0.55f, 0.58f, 0.62f, 1.0f };
 		const Wui::WuiColor section { 0.62f, 0.72f, 0.88f, 1.0f };
 
-		// 趋势:从引擎的帧环形缓冲取(面板关着的时候引擎也在采)。
 		{
 			uint64_t liveTrend[MemoryPanel::kTrendFrames] = {};
 			uint64_t gpuTrend[MemoryPanel::kTrendFrames] = {};
@@ -295,12 +280,9 @@ namespace World
 			m_Trend->SampleCount = m_TrendCount;
 			m_Trend->Samples2 = m_TrendHistoryGpu;
 			m_Trend->SampleCount2 = m_TrendCount;
-			// 两条序列共用一条量程(否则"谁高谁低"不可比)⇒ 峰值取二者较大者。
 			for (size_t i = 0; i < count; ++i)
 				if (m_TrendHistoryGpu[i] > peakMb)
 					peakMb = m_TrendHistoryGpu[i];
-			// 量程:贴着数据取(min 取"最低点稍微下探"),这样**看得见波动**;
-			// 用 0..峰值 会把曲线压成贴着顶的一条直线(实测就是这个观感)。
 			float minMb = peakMb;
 			for (size_t i = 0; i < count; ++i)
 				if (m_TrendHistory[i] < minMb)
@@ -317,12 +299,9 @@ namespace World
 
 		size_t cursor = 0;
 		char buffer[192];
-		// 窄面板(~250px)下把名字裁到固定宽度并加省略号,保证后面的数字可见。
 		const auto fitName = [](char* out, size_t outSize, const char* name)
 		{
 			const char* source = name ? name : "?";
-			// 18 字符:够放 "EngineAllocator_SOS…" 这种前缀相同的内部名,
-			// 截断后仍能互相区分(16 字符时两个不同分配器会截成同一个样子)。
 			const size_t kField = 18;
 			const size_t length = std::strlen(source);
 			if (length <= kField)
@@ -330,7 +309,6 @@ namespace World
 				std::snprintf(out, outSize, "%-16s", source);
 				return;
 			}
-			// 截断到 15 字节再补 "…"(避免切坏 UTF-8 续字节)。
 			size_t cut = kField - 1;
 			while (cut > 0 && (static_cast<unsigned char>(source[cut]) & 0xC0u) == 0x80u)
 				--cut;
@@ -339,9 +317,6 @@ namespace World
 			std::snprintf(out, outSize, "%s…", head);
 		};
 
-		// 1) 汇总(与 StatsSnapshot.Memory 同源)。
-		//    上一版这里有 "Pools" 又紧跟一个 "-- Pools --" 分节标题,同一个词出现两次 ——
-		//    用户反馈"有点乱"的一部分就来自这种重复。汇总行只留**总量级**两项,明细归分节。
 		std::snprintf(buffer, sizeof(buffer), "%s %.1f MB (%s %.1f)   %s %llu",
 			Wui::Tr("memory.heap", "Heap").c_str(),
 			static_cast<double>(Profiling::MemoryTrack::HeapLiveBytes()) / (1024.0 * 1024.0),
@@ -356,12 +331,10 @@ namespace World
 			static_cast<double>(Profiling::MemoryTrack::GpuResidentBytes()) / (1024.0 * 1024.0));
 		setLine(cursor++, buffer, normal);
 
-		// 图例:曲线两条线的颜色 ↔ 指标。放在汇总区最后一行,紧挨图表。
 		std::snprintf(buffer, sizeof(buffer), "%s",
 			Wui::Tr("memory.curveLegend", "chart: green = heap, orange = VRAM").c_str());
 		setLine(cursor++, buffer, muted);
 
-		// 2) 池(分配给器)。
 		std::snprintf(buffer, sizeof(buffer), "-- %s (%zu) --",
 			Wui::Tr("memory.section.pools", "Pools by allocator").c_str(), allocatorCount);
 		setLine(cursor++, buffer, section);
@@ -370,7 +343,6 @@ namespace World
 			const auto& stat = allocators[i];
 			char name[24];
 			fitName(name, sizeof(name), stat.Name);
-			// 行内只留"用了多少 / 预留多少"(用户最需要的一对);峰值在汇总行与无障碍值里。
 			std::snprintf(buffer, sizeof(buffer), "%s %.2f / %.1f MB",
 				name,
 				static_cast<double>(stat.UsedBytes) / (1024.0 * 1024.0),
@@ -378,7 +350,6 @@ namespace World
 			setLine(cursor++, buffer, normal);
 		}
 
-		// 3) 标签(按子系统)。
 		std::snprintf(buffer, sizeof(buffer), "-- %s (%zu) --",
 			Wui::Tr("memory.section.tags", "Heap by subsystem").c_str(), tagCount);
 		setLine(cursor++, buffer, section);
@@ -394,7 +365,6 @@ namespace World
 			setLine(cursor++, buffer, stat.LiveBytes > 0 ? normal : muted);
 		}
 
-		// 4) 显存(按所有者)。
 		std::snprintf(buffer, sizeof(buffer), "-- %s (%zu) --",
 			Wui::Tr("memory.section.gpu", "VRAM by owner").c_str(), gpuCount);
 		setLine(cursor++, buffer, section);
@@ -410,7 +380,6 @@ namespace World
 			setLine(cursor++, buffer, normal);
 		}
 
-		// 无障碍节点:自动化可直接断言这组数字(键名与数据字典一致)。
 		{
 			char value[256];
 			std::snprintf(value, sizeof(value),
@@ -461,7 +430,6 @@ namespace World
 		const std::vector<Wui::WuiOpRecord>& records = ctx.Ops().Records();
 		if (m_Content->Children().size() != records.size())
 		{
-			// 操作日志频繁变化:内容子树按需重建(容器布局仍被缓存)。
 			m_Content = std::make_shared<Wui::WuiBox>();
 			m_Content->Gap = 1;
 			for (size_t i = 0; i < records.size(); ++i)

@@ -1,4 +1,3 @@
-// PLUG-T1 负例:Register 抛异常(契约违约,可能留半注册)→ 宿主 best-effort Unregister 回滚。
 #include "PluginTestSupport.h"
 
 #include <stdexcept>

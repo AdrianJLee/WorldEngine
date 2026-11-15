@@ -13,16 +13,8 @@ namespace World::Gameplay
 {
 	namespace
 	{
-		// 复制单个实体的组件 —— **schema 驱动**,不再是手写清单。
 		//
-		// 手写清单曾漏掉 3D 物理、灯光、蒙皮、动画以及**所有自定义组件**
-		// (Game.dll / 插件注册的组件在 prefab 实例化时静默消失)。
-		// 这里改为遍历 schema 注册表,与 `Scene::DuplicateEntity` 同一条机制。
 		//
-		// 排除两类:
-		//   * `UUIDComponent`  —— 预制体实例必须**重新生成身份**,不继承模板的 UUID;
-		//   * `NotInPrefab`     —— 关卡/世界层专有组件(如数据层归属),预制体不该携带。
-		//     `HierarchyComponent` 由调用方单独重建,不在此处复制。
 		void CopySchemaComponents(const Scene& source, Scene& destination,
 			entt::entity from, entt::entity to)
 		{
@@ -43,7 +35,6 @@ namespace World::Gameplay
 			}
 		}
 
-		// 先序收集子树:记录"副本内应使用的父节点"(实例根始终为 null,父由调用方指定)。
 		void CollectSubtree(const entt::registry& registry, entt::entity root,
 			std::vector<entt::entity>& out, std::unordered_map<entt::entity, entt::entity>& parents)
 		{
@@ -65,7 +56,7 @@ namespace World::Gameplay
 				if (!hierarchy)
 					continue;
 				std::vector<entt::entity> children = Hierarchy::ChildrenOf(registry, current);
-				std::reverse(children.begin(), children.end());   // 栈序 → 保持源顺序
+				std::reverse(children.begin(), children.end());
 				for (const entt::entity child : children)
 					stack.push_back(child);
 			}
@@ -92,7 +83,6 @@ namespace World::Gameplay
 		if (subtree.empty())
 			return result;
 
-		// 1) 建实体 + 复制内置组件 + 重新生成 UUID。
 		std::unordered_map<entt::entity, entt::entity> remap;
 		for (const entt::entity from : subtree)
 		{
@@ -102,7 +92,6 @@ namespace World::Gameplay
 			destinationRegistry.emplace_or_replace<UUIDComponent>(to, UUID());
 		}
 
-		// 2) 重建层级:先按源关系连,再把实例根挂到目标 parent 下。
 		for (const entt::entity from : subtree)
 		{
 			const auto it = sourceParents.find(from);

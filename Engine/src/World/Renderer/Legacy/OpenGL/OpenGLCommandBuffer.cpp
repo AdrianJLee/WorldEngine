@@ -12,7 +12,6 @@ namespace World
 	}
 	void OpenGLCommandBuffer::End()
 	{
-		// 录制结束，此时指令已全部存入 m_CommandQueue
 	}
 	void OpenGLCommandBuffer::StartBatch()
 	{
@@ -53,7 +52,7 @@ namespace World
 	{
 		m_CommandQueue.push_back([va, count]()
 			{
-				RenderCommand::DrawIndexed(va, count); // 最终调用 glDrawElements
+				RenderCommand::DrawIndexed(va, count);
 			});
 	}
 	void OpenGLCommandBuffer::DrawLines(Ref<VertexArray> va, uint32_t vertexCount)
@@ -66,7 +65,6 @@ namespace World
 	void OpenGLCommandBuffer::Execute()
 	{
 		WLD_TRACE_FUNCTION();
-		// 核心：在渲染线程按序回放所有指令
 		for (auto& command : m_CommandQueue)
 		{
 			command();
@@ -86,7 +84,6 @@ namespace World
 
 		m_CommandQueue.push_back([vertexBuffer, buffer = std::move(dataCopy)]()
 			{
-				// 通过 buffer.data() 和 buffer.size() 安全使用
 				vertexBuffer->SetData(buffer.data(), buffer.size());
 			});
 		//m_CommandQueue.push_back([vertexBuffer, data, size]()

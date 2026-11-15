@@ -37,14 +37,12 @@ namespace World
 {
 	namespace
 	{
-		// ---- 布局常量(4px 栅格;行高 24,与 WuiTheme.ControlHeight 一致) ----
 		constexpr float kToolbarH = 40.0f;
 		constexpr float kStatusH = 24.0f;
 		constexpr float kRowH = 24.0f;
 		constexpr float kStateCardH = 176.0f;
 		constexpr float kBlendCardH = 356.0f;
 		constexpr float kLayerCardH = 620.0f;
-		// 姿态预览卡：放在中栏（可滚动），窄窗口/右栏折叠时也能看到。
 		constexpr float kPoseCardH = 196.0f;
 		constexpr float kGap = 8.0f;
 		constexpr float kSampleRowH = 28.0f;
@@ -275,8 +273,6 @@ namespace World
 			return true;
 		}
 
-		// hasMultiNote = 展开态多出的一行"多条件"警告；高度必须与绘制时的 ey 推进一致，
-		// 否则下一行会压住高级表达式输入框（实机已复现）。
 		float TransitionRowHeight(bool expanded, bool advancedOpen, bool hasError, bool hasMultiNote = false)
 		{
 			float height = kTransitionBaseH;
@@ -415,7 +411,6 @@ namespace World
 			return mask;
 		}
 
-		// 把 "engine/foo" 解析到引擎内容库,其余解析到当前项目内容根(与内容浏览器同口径)。
 		std::filesystem::path ResolveLogical(const std::string& logicalPath)
 		{
 			std::string logical = NormalizeSlashes(logicalPath);
@@ -450,7 +445,6 @@ namespace World
 	}
 
 	// ---------------------------------------------------------------------------
-	// 文档生命周期
 	// ---------------------------------------------------------------------------
 
 	AnimGraphPanel::AnimGraphPanel()
@@ -611,7 +605,6 @@ namespace World
 		std::string error;
 		if (!loaded.LoadFromFile(physical.string(), &error))
 		{
-			// 失败保留上次数据(派工 §3.3),只把错误说清楚。
 			SetStatus(AGFmt("status.load_failed", "Failed to load {file}: {error}",
 				{ { "file", physical.filename().generic_string() },
 				  { "error", error.empty() ? AGTr("status.unknown_error", "unknown error") : std::string(error) } }), true);
@@ -620,7 +613,6 @@ namespace World
 
 		m_Graph = std::move(loaded);
 		m_TargetModelPath = m_Graph.GetModelHint();
-		// LoadFromFile 末尾 SetInitialState(initial:) ⇒ 此刻的 CurrentState 就是资产初始状态。
 		m_InitialStateHint = m_Graph.GetCurrentStateName();
 		m_UndoStack.clear();
 		m_RedoStack.clear();
@@ -907,11 +899,10 @@ namespace World
 	{
 		m_Status = text;
 		m_StatusError = error;
-		m_StatusAge = 3.0f; // 3 秒淡出(派工 §3.2)
+		m_StatusAge = 3.0f;
 	}
 
 	// ---------------------------------------------------------------------------
-	// 状态编辑
 	// ---------------------------------------------------------------------------
 
 	const AnimState* AnimGraphPanel::SelectedState() const
@@ -948,7 +939,6 @@ namespace World
 			if (!m_Graph.RemoveState(originalName))
 				return false;
 
-			// 改名:把其它状态里指向旧名字的过渡同步改到新名字(避免运行时指向不存在的状态)。
 			std::vector<AnimState> rewritten;
 			for (const auto& entry : m_Graph.GetStates())
 				rewritten.push_back(entry.second);
@@ -1040,7 +1030,6 @@ namespace World
 		if (!m_Graph.RemoveState(removed))
 			return;
 
-		// 清理指向被删状态的过渡 + 初始状态兜底。
 		std::vector<AnimState> rewritten;
 		for (const auto& entry : m_Graph.GetStates())
 			rewritten.push_back(entry.second);
@@ -1056,7 +1045,6 @@ namespace World
 		}
 
 		m_SelectedState = m_Graph.GetStates().empty() ? std::string() : m_Graph.GetStates().begin()->first;
-		// 删掉的若正好是初始状态(面板跟踪的 hint),把 initial 落到第一个剩余状态;删空则清空。
 		if (m_InitialStateHint == removed)
 		{
 			m_InitialStateHint = m_SelectedState;
@@ -1074,7 +1062,6 @@ namespace World
 	}
 
 	// ---------------------------------------------------------------------------
-	// 模型 / 实体绑定 / 参数
 	// ---------------------------------------------------------------------------
 
 	std::string AnimGraphPanel::ModelLogicalPathForSelected(PanelHost& host) const
@@ -1134,7 +1121,6 @@ namespace World
 	{
 		std::vector<std::string> options;
 
-		// 1. 全局 .wclip 资产
 		const auto& clipAssets = Editor::AssetCatalog::PathsFor(EditorAssetKind::AnimationClip);
 		for (const auto& path : clipAssets)
 		{
@@ -1142,7 +1128,6 @@ namespace World
 				options.push_back(path);
 		}
 
-		// 2. 当前模型内嵌片段
 		if (m_ModelValid)
 		{
 			for (const Asset::WModelAnimation& animation : m_Model.Animations)
@@ -1177,7 +1162,6 @@ namespace World
 			m_BoundName = EntityTag(static_cast<const Scene&>(*scene).GetRegistry(), entity);
 			if (m_BoundName.empty())
 				m_BoundName = AGTr("live.entity", "Entity");
-			// 名称 + 实体 ID:同名实体在层级里很常见,只给名字无法确认绑到了哪一个。
 			m_BoundName += "  #" + std::to_string(static_cast<uint32_t>(entity));
 		}
 		RefreshModel(host);
@@ -1268,8 +1252,6 @@ namespace World
 	{
 		(void)host;
 #if WE_HAS_ANIMGRAPH_SYSTEM
-		// 模拟开着时也要推：参数面板就是"实时预览"，用户改 Speed 应该在场景里
-		// 看到角色走起来，而不只是内部副本的状态名变化。
 		if (m_BoundEntity == entt::null || m_BoundScene == nullptr)
 			return;
 		const auto& registry = static_cast<const Scene&>(*m_BoundScene).GetRegistry();
@@ -1312,7 +1294,6 @@ namespace World
 	}
 
 	// ---------------------------------------------------------------------------
-	// 面板主入口
 	// ---------------------------------------------------------------------------
 
 	bool AnimGraphPanel::OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt)
@@ -1329,7 +1310,6 @@ namespace World
 			ReloadAsset();
 			return true;
 		}
-		// 文本框持有焦点时 Ctrl+Z 属于文本自身的撤销，不能把整张图回退。
 		if (Wui::WuiTextFocus::Get().Active())
 			return false;
 		if (keyCode == KeyCodes::Z)
@@ -1349,9 +1329,6 @@ namespace World
 	}
 	void AnimGraphPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& inRect, PanelHost& host)
 	{
-		// 独立窗口(FloatWindowHost)传入的是物理像素客户区,而 WUI 布局单位是
-		// "物理像素 / UiScale"。不换算的话,150% 缩放下三栏合计超出窗口:
-		// 右栏(Live Preview)被挤出可视区、混合空间画布右段被裁掉。
 		Wui::WuiRect rect = inRect;
 		if (ctx.WindowKey().rfind("float:", 0) == 0)
 		{
@@ -1375,8 +1352,6 @@ namespace World
 				m_DeleteArmState.clear();
 		}
 
-		// 文本字段"点别处即提交":必须发生在工具栏处理本帧点击之前,
-		// 否则"改了名字/条件 → 立刻点 Save"会保存旧值。
 		if (ctx.Input().MouseClicked[0])
 		{
 			if (!Wui::HitTest(m_NameFieldRect, ctx.Input().MousePos))
@@ -1428,8 +1403,6 @@ namespace World
 
 		if (m_Narrow)
 		{
-			// 窄形态：实时预览收进「预览」页签，中栏拿到整块高度。
-			// 以前的底部条只给中栏留 ~120–150px，状态图/遮罩/IK 都被压成一条缝。
 			RenderCenterColumn(ctx, centerArea, host, theme);
 		}
 		else
@@ -1439,13 +1412,11 @@ namespace World
 			RenderLivePanel(ctx, liveArea, host, theme);
 		}
 
-		// 滑杆可能在本帧刚被拖动:再推一次,让运行时的参数覆盖从"用户看到的那一帧"就生效。
 		PushParameters(host);
 
 		const Wui::WuiRect statusBar { rect.X + outer, rect.Y + rect.H - outer - kStatusH, bodyW, kStatusH };
 		RenderStatusBar(ctx, statusBar, theme);
 
-		// 新建状态下拉菜单:最后画(覆盖列表),并在关闭时同步 popup 生命周期。
 		const Wui::WuiId menuId = Wui::HashId("animgraph.newstate.menu");
 		if (m_NewStateMenuOpen)
 		{
@@ -1471,13 +1442,11 @@ namespace World
 			}
 		}
 
-		// 一次按住拖动 = 一次撤销记录：松开鼠标后结束连续编辑事务。
 		if (!ctx.Input().MouseDown[0])
 			m_EditTransactionKey.clear();
 	}
 
 	// ---------------------------------------------------------------------------
-	// 工具栏 / 路径行
 	// ---------------------------------------------------------------------------
 
 	void AnimGraphPanel::RenderToolbar(Wui::WuiContext& ctx, const Wui::WuiRect& bar, PanelHost& host,
@@ -1493,8 +1462,6 @@ namespace World
 			bool Enabled;
 			std::string Tooltip;
 		};
-		// 窄面板:按钮文字与宽度一起收短,保证工具栏在任何宽度下都不越出面板
-		// (极端窄时路径标签让位,只留按钮 + tooltip)。
 		const bool compactBar = bar.W < 760.0f;
 		const std::string modelPath = !m_ModelKey.empty() ? m_ModelKey : m_Graph.GetModelHint();
 		const bool hasModel = !modelPath.empty();
@@ -1609,7 +1576,6 @@ namespace World
 			buttonX += button.Width + theme.PadSmall;
 		}
 
-		// 3 秒淡出的状态条:工具栏底边一条细线,成功绿 / 失败红。
 		if (m_StatusAge > 0.0f)
 		{
 			const float alpha = std::min(1.0f, m_StatusAge / 1.5f);
@@ -1751,7 +1717,6 @@ namespace World
 
 
 	// ---------------------------------------------------------------------------
-	// 左栏:状态 / 层
 	// ---------------------------------------------------------------------------
 
 	void AnimGraphPanel::RenderLeftColumn(Wui::WuiContext& ctx, const Wui::WuiRect& area, PanelHost& host,
@@ -1775,8 +1740,6 @@ namespace World
 				ctx.ClosePopup(Wui::HashId("animgraph.newstate.menu"));
 		}
 
-		// 垂直预算:列表顶 → 底部(留出 Delete Layer 按钮)之间,按 55/45 分给 States / Layers。
-		// 每一步的矩形都从游标推出来,保证任何面板高度下两块列表与按钮都不重叠。
 		const float deleteH = kRowH + theme.PadSmall;
 		const float layersHeaderH = kRowH + kGap;
 		const float footerH = m_SelectedLayer.empty() ? 0.0f : (kRowH + theme.PadSmall);
@@ -1916,7 +1879,7 @@ namespace World
 				m_SelectedLayer = layerNames[static_cast<size_t>(result.Clicked)];
 				m_CenterScroll = 0.0f;
 				m_LayerCardScroll = 0.0f;
-				m_CenterTab = 1;   // 点层 = 直接进入层编辑页
+				m_CenterTab = 1;
 				m_LayerMaskScroll = 0.0f;
 				m_LayerMaskTextKey.clear();
 				m_NewParameterRowVisible = false;
@@ -1950,7 +1913,6 @@ namespace World
 	}
 
 	// ---------------------------------------------------------------------------
-	// 中栏:状态属性 / 混合空间 / 样本 / 过渡 / 层属性
 	// ---------------------------------------------------------------------------
 
 	void AnimGraphPanel::RenderCenterColumn(Wui::WuiContext& ctx, const Wui::WuiRect& area, PanelHost& host,
@@ -1975,10 +1937,7 @@ namespace World
 				: (state->Kind == AnimStateKind::BlendSpace2D ? state->Blend2D.GetSampleCount() : 0u))
 			: 0u;
 
-		// 卡片高度与绘制时的行距使用同一组公式(含行间 4px),否则最后一行会被按钮压住。
 		const float samplesCardH = kRowH + 1.0f + kSampleRowH * static_cast<float>(sampleCount) + kRowH + 2.0f;
-		// 状态图高度跟随可用高度：固定 320 下限在窄窗口/高 DPI 下会超出中栏可视区，
-		// 被滚动区裁掉一截（实机 1280×720 @150% 已复现）。窄形态多分一点高度给画布。
 		const float availableH = std::max(120.0f, area.H - kRowH - kGap * 0.5f);
 		const float graphH = std::min(
 			std::clamp(availableH * (m_Narrow ? 0.60f : 0.52f), 200.0f, 620.0f), availableH);
@@ -2001,8 +1960,6 @@ namespace World
 			transitionsBodyH += transitionRowHeight(i) + theme.PadSmall;
 		const float transitionsCardH = kRowH + theme.PadSmall + transitionsBodyH + kRowH + theme.PadSmall;
 
-		// 顶部页签「状态 / 层」；层编辑放在独立页，避免遮罩树被长滚动区压到看不见。
-		// 窄形态再加「预览」页：把实时预览从底部条挪进页签，否则每个页只剩一百多像素高。
 		const int tabCount = m_Narrow ? 3 : 2;
 		const Wui::WuiRect tabBar { area.X + theme.PadSmall, area.Y,
 			area.W - theme.PadSmall * 2.0f, kRowH };
@@ -2033,7 +1990,6 @@ namespace World
 		}
 		else if (m_CenterTab > 1)
 		{
-			// 窗口变宽后页签变回 2 个：把"预览"页折回状态页，避免落到一个不存在的页。
 			m_CenterTab = 0;
 		}
 
@@ -2044,8 +2000,6 @@ namespace World
 		{
 			const float layerH = std::max(kLayerCardH, contentArea.H - kGap * 2.0f);
 			const float contentH = layerH + kGap * 2.0f;
-			// 未选中层时不要把 EmptyState 放进 520px 的滚动卡片里 —— 视口只有一百多像素，
-			// 居中文案会被推到可视区之外，界面看起来像"整块空白"（实机 1280×720 复现）。
 			if (m_SelectedLayer.empty())
 			{
 				Wui::EmptyState(ctx, contentArea, "", AGTr("center.layer.empty.title", "No layer selected"),
@@ -2061,8 +2015,6 @@ namespace World
 			Wui::EndScrollArea(ctx);
 			if (contentH > contentArea.H + 1.0f)
 			{
-				// 滚动区本身不画滚动条：长卡片（状态卡/过渡/层遮罩）在窄窗口里
-				// 完全在折叠线以下时，用户没有任何"还能往下滚"的线索。
 				const float barW = 6.0f;
 				Wui::ScrollBar(ctx, Wui::HashId("animgraph.center.layer.scrollbar"),
 					{ contentArea.X + contentArea.W - barW - 2.0f, contentArea.Y, barW, contentArea.H },
@@ -2073,7 +2025,6 @@ namespace World
 
 		if (m_Narrow && m_CenterTab == 2)
 		{
-			// 窄形态的「预览」页：实时预览占满中栏，不再从底部抢走画布高度。
 			RenderLivePanel(ctx, contentArea, host, theme);
 			return;
 		}
@@ -2088,8 +2039,6 @@ namespace World
 		contentH += transitionsCardH + kGap;
 		contentH += kGap;
 
-		// 画布缩放优先于父级滚动：BeginScrollArea 会先吃掉本帧滚轮，所以在这里
-		// 先把悬停在画布上的滚轮转存给 RenderStateGraph，再从输入里清零。
 		m_CanvasWheel = 0.0f;
 		{
 			const Wui::WuiRect predictedGraph { area.X + theme.PadSmall, contentArea.Y + kGap - m_CenterScroll,
@@ -2101,7 +2050,6 @@ namespace World
 			}
 		}
 
-		// 状态图连线点击后会设置 reveal 标志：把过渡卡顶部滚到中栏可视区顶部，避免用户来回找。
 		if (m_RevealTransitionRow)
 		{
 			float transitionTop = kGap + graphH + kGap + kStateCardH + kGap;
@@ -2123,8 +2071,6 @@ namespace World
 		RenderStateCard(ctx, stateCard, host, theme);
 		y += kStateCardH + kGap;
 
-		// 每张卡片都可能改 AnimGraph(ReplaceState 会重建状态),因此每次重新取指针,
-		// 不复用上一张卡片拿到的 const AnimState*(改名/改类型后它就是悬空指针)。
 		state = SelectedState();
 		if (state && state->Kind != AnimStateKind::SingleClip)
 		{
@@ -2252,8 +2198,6 @@ namespace World
 		Wui::SectionHeader(ctx, { area.X + theme.Pad, area.Y + 2.0f, area.W - theme.Pad * 2.0f, kRowH },
 			AGTr("state.title", "State"), theme.Text, theme, theme.FontSizeTitle);
 
-		// 注意:本函数里任何一次提交都会让 AnimGraph 重建状态对象(ReplaceState),
-		// 因此每读一个字段前都重新取 SelectedState(),不跨提交持有指针。
 		const AnimState* state = SelectedState();
 		if (state == nullptr)
 		{
@@ -2419,7 +2363,6 @@ namespace World
 		}
 		y += kRowH + 4.0f;
 
-		// Loop + Speed(快照:Checkbox 提交后指针会失效)
 		state = SelectedState();
 		if (state == nullptr)
 			return;
@@ -2479,7 +2422,6 @@ namespace World
 		Wui::SectionHeader(ctx, { area.X + theme.Pad, area.Y + 2.0f, area.W - theme.Pad * 2.0f, kRowH },
 			AGFmt("transitions.title", "Transitions from {name}", { { "name", selected->Name } }), theme.Text, theme, theme.FontSizeTitle);
 
-		// ReplaceState 会重建状态对象:本函数只按值持有快照,任何写入前都重新取一份最新状态。
 		const std::string stateName = selected->Name;
 		const std::vector<AnimTransition> transitions = selected->Transitions;
 		auto copyState = [this, &stateName]() -> AnimState
@@ -2530,9 +2472,6 @@ namespace World
 			SimpleConditionClause clause;
 			if (!ParseSimpleConditionClause(transition.ConditionExpression, clause))
 			{
-				// 多条件表达式（A && B）无法拆成一组"参数/运算符/值"控件。
-				// 直接展开高级表达式，而不是让结构化控件显示成"（始终）"——那会误导用户
-				// 以为这条过渡无条件（实机已复现）。
 				m_TransitionAdvancedOpen = !TrimAscii(transition.ConditionExpression).empty();
 				return;
 			}
@@ -2992,7 +2931,6 @@ namespace World
 		const float controlW = std::max(40.0f, area.W - theme.Pad * 2.0f - labelW);
 		float y = area.Y + kRowH + 6.0f;
 
-		// ---- Clip：名字 + 模型片段元数据 + 资产浏览 ----
 		Wui::Label(ctx, { area.X + theme.Pad, y + 4.0f }, AGTr("layer.clip", "Clip"), theme.TextMuted, theme.FontSizeSmall);
 		{
 			const std::vector<std::string> clips = ClipOptionsForCombo(layer->ClipName);
@@ -3067,7 +3005,6 @@ namespace World
 		Wui::Tooltip(ctx, { controlX, y, controlW, 14.0f }, aimExplain);
 		y += 20.0f;
 
-		// ---- Weight：参数名（float），不是数值本身 ----
 		layer = findLayer();
 		if (layer == nullptr)
 			return;
@@ -3205,7 +3142,6 @@ namespace World
 			}
 		}
 
-		// ---- Bone mask：骨骼行 + 预设 + 添加 + 高级文本 ----
 		layer = findLayer();
 		if (layer == nullptr)
 			return;
@@ -3558,7 +3494,6 @@ namespace World
 			theme.TextMuted, theme.FontSizeCaption);
 		Wui::Tooltip(ctx, { controlX, y, controlW, 14.0f }, maskExplain);
 	}
-	// 右栏:Live Preview
 	// ---------------------------------------------------------------------------
 
 	void AnimGraphPanel::RenderLivePanel(Wui::WuiContext& ctx, const Wui::WuiRect& area, PanelHost& host,
@@ -3598,7 +3533,6 @@ namespace World
 		const float innerW = area.W - theme.Pad * 2.0f;
 		float y = area.Y + kRowH + 6.0f;
 
-		// ---- 绑定实体 ----
 		if (m_BoundEntity == entt::null)
 		{
 			Wui::Label(ctx, { innerX, y }, AGTr("live.no_entity", "No entity selected"), theme.TextMuted,
@@ -3624,7 +3558,6 @@ namespace World
 			y += 20.0f;
 		}
 
-		// ---- 运行时读数(先取一次,布局与绘制共用) ----
 		std::string stateLine = m_Simulate
 			? AGTr("live.sim.state", "State: simulated preview")
 			: (m_BoundEntity == entt::null
@@ -4263,7 +4196,5 @@ namespace World
 		}
 	}
 }
-
-
 
 

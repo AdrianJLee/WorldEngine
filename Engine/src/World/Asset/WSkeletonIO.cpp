@@ -143,7 +143,6 @@ namespace World::Asset
 				return false;
 			}
 
-			// 直接绝对路径或本地文件
 			std::filesystem::path direct(path);
 			if (std::filesystem::exists(direct) && !std::filesystem::is_directory(direct))
 			{

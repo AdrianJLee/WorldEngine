@@ -176,55 +176,48 @@ namespace World
 			return static_cast<uint16_t>(((id - 1) % maxTile) + 1);
 		};
 
-		const uint16_t nwTile     = clampTile(m_RuleSlotTiles[0]); // ↖ 左上外角
-		const uint16_t nTile      = clampTile(m_RuleSlotTiles[1]); // ↑ 上边缘
-		const uint16_t neTile     = clampTile(m_RuleSlotTiles[2]); // ↗ 右上外角
-		const uint16_t wTile      = clampTile(m_RuleSlotTiles[3]); // ← 左边缘
-		const uint16_t centerTile = clampTile(m_RuleSlotTiles[4]); // ■ 中心实心
-		const uint16_t eTile      = clampTile(m_RuleSlotTiles[5]); // → 右边缘
-		const uint16_t swTile     = clampTile(m_RuleSlotTiles[6]); // ↙ 左下外角
-		const uint16_t sTile      = clampTile(m_RuleSlotTiles[7]); // ↓ 下边缘
-		const uint16_t seTile     = clampTile(m_RuleSlotTiles[8]); // ↘ 右下外角
-		const uint16_t isoTile    = clampTile(m_RuleSlotTiles[9]); // ● 孤立单块
-		const uint16_t innerTile  = clampTile(m_RuleSlotTiles[10]);// ✚ 内转角
+		const uint16_t nwTile     = clampTile(m_RuleSlotTiles[0]);
+		const uint16_t nTile      = clampTile(m_RuleSlotTiles[1]);
+		const uint16_t neTile     = clampTile(m_RuleSlotTiles[2]);
+		const uint16_t wTile      = clampTile(m_RuleSlotTiles[3]);
+		const uint16_t centerTile = clampTile(m_RuleSlotTiles[4]);
+		const uint16_t eTile      = clampTile(m_RuleSlotTiles[5]);
+		const uint16_t swTile     = clampTile(m_RuleSlotTiles[6]);
+		const uint16_t sTile      = clampTile(m_RuleSlotTiles[7]);
+		const uint16_t seTile     = clampTile(m_RuleSlotTiles[8]);
+		const uint16_t isoTile    = clampTile(m_RuleSlotTiles[9]);
+		const uint16_t innerTile  = clampTile(m_RuleSlotTiles[10]);
 
 		RuleTile rt("CustomAutoRule", m_EditAtlasPath, centerTile);
 		const uint8_t T = static_cast<uint8_t>(RuleNeighbor::This);
 		const uint8_t N = static_cast<uint8_t>(RuleNeighbor::NotThis);
 		const uint8_t X = static_cast<uint8_t>(RuleNeighbor::Ignore);
 
-		// 1. 孤立单块 (上下左右皆空)
 		rt.AddRule({ { X, N, X,  N, N,  X, N, X }, isoTile });
 
-		// 2. 外部四角 (两相邻外侧为空，对向两侧有邻居)
-		rt.AddRule({ { X, N, X,  N, T,  X, T, X }, nwTile }); // ↖ 左上外角
-		rt.AddRule({ { X, N, X,  T, N,  X, T, X }, neTile }); // ↗ 右上外角
-		rt.AddRule({ { X, T, X,  N, T,  X, N, X }, swTile }); // ↙ 左下外角
-		rt.AddRule({ { X, T, X,  T, N,  X, N, X }, seTile }); // ↘ 右下外角
+		rt.AddRule({ { X, N, X,  N, T,  X, T, X }, nwTile });
+		rt.AddRule({ { X, N, X,  T, N,  X, T, X }, neTile });
+		rt.AddRule({ { X, T, X,  N, T,  X, N, X }, swTile });
+		rt.AddRule({ { X, T, X,  T, N,  X, N, X }, seTile });
 
-		// 单排/单列端点外角兜底
-		rt.AddRule({ { X, N, X,  N, T,  X, N, X }, nwTile }); // 水平左端
-		rt.AddRule({ { X, N, X,  T, N,  X, N, X }, neTile }); // 水平右端
-		rt.AddRule({ { X, N, X,  N, N,  X, T, X }, nwTile }); // 垂直上端
-		rt.AddRule({ { X, T, X,  N, N,  X, N, X }, swTile }); // 垂直下端
+		rt.AddRule({ { X, N, X,  N, T,  X, N, X }, nwTile });
+		rt.AddRule({ { X, N, X,  T, N,  X, N, X }, neTile });
+		rt.AddRule({ { X, N, X,  N, N,  X, T, X }, nwTile });
+		rt.AddRule({ { X, T, X,  N, N,  X, N, X }, swTile });
 
-		// 3. 四条边缘 (单侧为空，其余三侧有邻居)
-		rt.AddRule({ { X, N, X,  T, T,  X, T, X }, nTile });  // ↑ 上边缘
-		rt.AddRule({ { X, T, X,  T, T,  X, N, X }, sTile });  // ↓ 下边缘
-		rt.AddRule({ { X, T, X,  N, T,  X, T, X }, wTile });  // ← 左边缘
-		rt.AddRule({ { X, T, X,  T, N,  X, T, X }, eTile });  // → 右边缘
+		rt.AddRule({ { X, N, X,  T, T,  X, T, X }, nTile });
+		rt.AddRule({ { X, T, X,  T, T,  X, N, X }, sTile });
+		rt.AddRule({ { X, T, X,  N, T,  X, T, X }, wTile });
+		rt.AddRule({ { X, T, X,  T, N,  X, T, X }, eTile });
 
-		// 单排/单列中间段
-		rt.AddRule({ { X, N, X,  T, T,  X, N, X }, nTile });  // 水平横条
-		rt.AddRule({ { X, T, X,  N, N,  X, T, X }, wTile });  // 垂直竖条
+		rt.AddRule({ { X, N, X,  T, T,  X, N, X }, nTile });
+		rt.AddRule({ { X, T, X,  N, N,  X, T, X }, wTile });
 
-		// 4. 内部转角 (上下左右全有，对角线缺口)
 		rt.AddRule({ { N, T, T,  T, T,  T, T, T }, innerTile });
 		rt.AddRule({ { T, T, N,  T, T,  T, T, T }, innerTile });
 		rt.AddRule({ { T, T, T,  T, T,  N, T, T }, innerTile });
 		rt.AddRule({ { T, T, T,  T, T,  T, T, N }, innerTile });
 
-		// 5. 中心全实心填充
 		rt.AddRule({ { X, T, X,  T, T,  X, T, X }, centerTile });
 
 		m_ActiveRuleTile = std::make_shared<RuleTile>(std::move(rt));
@@ -257,7 +250,6 @@ namespace World
 		if (m_Tilemap)
 			m_Tilemap->SetRuleTilePath(normalized);
 
-		// 解析规则反填 11 个槽位
 		const auto& rules = m_ActiveRuleTile->GetRules();
 		for (const auto& rule : rules)
 		{
@@ -640,8 +632,6 @@ namespace World
 		}
 		lY += 28.0f;
 
-		// Visual 3x3 Auto-Tile Rule Matrix (自动拼接九宫格规则可视化与点击绑定)
-		// 规则瓦片资产绑定下拉框 (对齐图集资产风格，支持搜索、选择与一键打开工作台)
 		Wui::Label(ctx, { leftCol.X + 10.0f, lY + 3.0f }, "规则资产:", theme.TextMuted, 11.0f);
 		const float openRtBtnW = 60.0f;
 		const float clearRtBtnW = 22.0f;
@@ -686,7 +676,6 @@ namespace World
 			}
 		}
 
-		// 打开规则编辑器按钮
 		const Wui::WuiRect btnOpenRt { rtComboRect.X + rtComboRect.W + 3.0f, lY, openRtBtnW, 22.0f };
 		Wui::Tooltip(ctx, btnOpenRt, "在专属工作台中打开当前规则瓦片资产 (tilemap.btn.open_ruletile)");
 		if (Wui::Button(ctx, Wui::HashId("tilemap.btn.open_ruletile"), btnOpenRt, "打开规则", theme))
@@ -695,7 +684,6 @@ namespace World
 				host.OpenRuleTileEditor(m_ActiveRuleTilePath);
 		}
 
-		// 清除绑定按钮
 		const Wui::WuiRect btnClearRt { btnOpenRt.X + btnOpenRt.W + 3.0f, lY, clearRtBtnW, 22.0f };
 		Wui::Tooltip(ctx, btnClearRt, "清除规则瓦片资产绑定，恢复为内存九宫格");
 		if (Wui::Button(ctx, Wui::HashId("tilemap.btn.clear_ruletile"), btnClearRt, "✕", theme))
@@ -755,7 +743,6 @@ namespace World
 						}
 						m_StatusFeedback = std::string("已将规则槽 [") + spec.name + "] 绑定为瓦片 #" + std::to_string(m_SelectedTileId);
 					}
-					// 在槽位右侧绘制绑定的瓦片缩略图
 					if (m_UiTextureId != 0 && m_Atlas && boundTile >= 1 && boundTile <= m_Atlas->GetSubTextureCount()
 						&& m_Atlas->GetWidth() > 0 && m_Atlas->GetHeight() > 0)
 					{
@@ -804,17 +791,17 @@ namespace World
 				const uint16_t maxT = (m_Atlas && m_Atlas->GetSubTextureCount() > 0)
 					? static_cast<uint16_t>(m_Atlas->GetSubTextureCount()) : 16u;
 				auto wrapT = [maxT](uint16_t v) -> uint16_t { return static_cast<uint16_t>(((v - 1) % maxT) + 1); };
-				m_RuleSlotTiles[4]  = wrapT(base);      // 中心
-				m_RuleSlotTiles[0]  = wrapT(base + 1);  // 左上
-				m_RuleSlotTiles[2]  = wrapT(base + 2);  // 右上
-				m_RuleSlotTiles[6]  = wrapT(base + 3);  // 左下
-				m_RuleSlotTiles[8]  = wrapT(base + 4);  // 右下
-				m_RuleSlotTiles[1]  = wrapT(base + 5);  // 上边
-				m_RuleSlotTiles[7]  = wrapT(base + 6);  // 下边
-				m_RuleSlotTiles[3]  = wrapT(base + 7);  // 左边
-				m_RuleSlotTiles[5]  = wrapT(base + 8);  // 右边
-				m_RuleSlotTiles[10] = wrapT(base + 9);  // 内角
-				m_RuleSlotTiles[9]  = wrapT(base + 15); // 孤立
+				m_RuleSlotTiles[4]  = wrapT(base);
+				m_RuleSlotTiles[0]  = wrapT(base + 1);
+				m_RuleSlotTiles[2]  = wrapT(base + 2);
+				m_RuleSlotTiles[6]  = wrapT(base + 3);
+				m_RuleSlotTiles[8]  = wrapT(base + 4);
+				m_RuleSlotTiles[1]  = wrapT(base + 5);
+				m_RuleSlotTiles[7]  = wrapT(base + 6);
+				m_RuleSlotTiles[3]  = wrapT(base + 7);
+				m_RuleSlotTiles[5]  = wrapT(base + 8);
+				m_RuleSlotTiles[10] = wrapT(base + 9);
+				m_RuleSlotTiles[9]  = wrapT(base + 15);
 				RebuildRuleTileFromSlots();
 				if (m_Tilemap) { m_Tilemap->ApplyRuleTile(*m_ActiveRuleTile); m_Dirty = true; }
 				m_StatusFeedback = "已从瓦片 #" + std::to_string(base) + " 起顺次分配九宫格拼接规则";
@@ -912,7 +899,6 @@ namespace World
 		Wui::Label(ctx, { zX, canvasBar.Y + 6.0f }, zoomPercentStr, theme.Text, 11.0f);
 		zX += 64.0f;
 
-		// [＋ 放大]
 		const Wui::WuiRect btnZoomIn { zX, canvasBar.Y + 2.0f, 32.0f, 22.0f };
 		Wui::Tooltip(ctx, btnZoomIn, "放大网格画布 (也可使用鼠标滚轮向前滚动) (tilemap.btn.zoom_in)");
 		if (Wui::Button(ctx, Wui::HashId("tilemap.btn.zoom_in"), btnZoomIn, "＋", theme))
@@ -921,7 +907,6 @@ namespace World
 		}
 		zX += 36.0f;
 
-		// [－ 缩小]
 		const Wui::WuiRect btnZoomOut { zX, canvasBar.Y + 2.0f, 32.0f, 22.0f };
 		Wui::Tooltip(ctx, btnZoomOut, "缩小网格画布 (也可使用鼠标滚轮向后滚动) (tilemap.btn.zoom_out)");
 		if (Wui::Button(ctx, Wui::HashId("tilemap.btn.zoom_out"), btnZoomOut, "－", theme))
@@ -930,7 +915,6 @@ namespace World
 		}
 		zX += 36.0f;
 
-		// [⟲ 适应]
 		const Wui::WuiRect btnFit { zX, canvasBar.Y + 2.0f, 44.0f, 22.0f };
 		Wui::Tooltip(ctx, btnFit, "重置缩放并居中自适应网格画布 (tilemap.btn.zoom_fit)");
 		if (Wui::Button(ctx, Wui::HashId("tilemap.btn.zoom_fit"), btnFit, "⟲ 适应", theme))
@@ -1014,7 +998,6 @@ namespace World
 		const std::vector<MergedColliderRect> mergedRects = m_Tilemap->ComputeMergedColliderRects();
 
 		{
-			// GPU 视口裁切作用域严格限定在网格画布区域内，避免影响状态栏与全局浮动控件
 			Wui::ClipScope canvasClip(ctx, innerCanvas);
 
 			const TilemapGridType activeGridType = m_Tilemap ? m_Tilemap->GetGridType() : TilemapGridType::Orthogonal;
@@ -1061,7 +1044,6 @@ namespace World
 				}
 			};
 
-			// 1. 绘制所有瓦片与碰撞框
 			for (uint32_t y = 0; y < gridH; ++y)
 			{
 				for (uint32_t x = 0; x < gridW; ++x)
@@ -1113,7 +1095,6 @@ namespace World
 				}
 			}
 
-			// 2. 绘制网格辅助线 (根据当前拓扑动态绘制正交网、等轴测 2.5D 菱形网或六边形蜂窝网)
 			const Wui::WuiColor gridLineCol { 0.38f, 0.42f, 0.48f, 0.40f };
 			if (activeGridType == TilemapGridType::Orthogonal)
 			{
@@ -1151,7 +1132,6 @@ namespace World
 				}
 			}
 
-			// 3. 合并碰撞盒预览 (正交模式下展示贪心合并矩形)
 			if (m_ShowCollisionOverlay && activeGridType == TilemapGridType::Orthogonal)
 			{
 				const Wui::WuiColor mergedCol { 0.20f, 0.95f, 0.42f, 0.95f };
@@ -1165,7 +1145,6 @@ namespace World
 				}
 			}
 
-			// 4. 鼠标悬停拾取与落笔交互 (自适应正交、等轴测与六边形蜂窝拾取)
 			if (ctx.IsHovered(innerCanvas) && !m_IsPanning)
 			{
 				const glm::vec2 mouse = ctx.Input().MousePos;
@@ -1285,7 +1264,7 @@ namespace World
 				}
 			}
 
-		} // 退出网格绘制区域，弹出 GPU 裁切栈
+		}
 
 		// Bottom Status Bar with real-time painted & merged collider counts and zoom feedback
 		const uint32_t paintedCount = m_Tilemap->CountPaintedTiles();

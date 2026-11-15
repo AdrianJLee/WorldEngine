@@ -12,7 +12,7 @@ namespace World
 {
 	namespace
 	{
-		constexpr uint32_t kSlotCount = 5;   // 面板固定展示 5 个槽位(0..4)
+		constexpr uint32_t kSlotCount = 5;
 
 		std::string FormatTimestamp(uint64_t seconds)
 		{
@@ -48,7 +48,6 @@ namespace World
 		Label(ctx, { rect.X + 10.0f, y }, "Save Slots", theme.Text, 15.0f);
 		y += 26.0f;
 
-		// 底部状态行 + 存档目录:空状态分支与槽位分支共用(正常分支的绘制顺序不变)。
 		const auto drawFooter = [&]()
 		{
 			if (!m_Status.empty() && static_cast<double>(ctx.Frame()) < m_StatusUntil)
@@ -57,12 +56,10 @@ namespace World
 				Wui::Tr("panel.save.dir", "Directory: ") + saves->GetSaveRoot().string(), theme.TextMuted, 12.0f);
 		};
 
-		// ---- U2d:一个存档都没有 → 统一空状态 ----
-		// 槽位行只在真的有存档内容时出现(否则"5 行 (empty)"与空状态是两套重复表达)。
 		if (bySlot.empty())
 		{
 			const float emptyTop = y;
-			const float emptyBottom = rect.Y + rect.H - 26.0f;   // 底部目录行上方
+			const float emptyBottom = rect.Y + rect.H - 26.0f;
 			const Wui::WuiRect emptyRect { rect.X + 8.0f, emptyTop, std::max(0.0f, rect.W - 16.0f),
 				std::max(0.0f, emptyBottom - emptyTop) };
 			const bool saveRequested = Wui::EmptyState(ctx, emptyRect, std::string(),
@@ -73,10 +70,8 @@ namespace World
 				Wui::HashId("save.empty.create"), theme);
 			if (saveRequested)
 			{
-				// 与槽位行的 Save 按钮同一条路径。
 				if (saves->Save(0, "current"))
 				{
-					// WLD-L10N-S3:槽位号走占位符(`{slot}`),语言包可以调整语序/量词。
 					const std::string slotText = std::to_string(0);
 					m_Status = Wui::TrFormat("panel.save.status.saved", "Saved to slot {slot}",
 						{ { "slot", slotText } });
@@ -85,7 +80,7 @@ namespace World
 					m_Status = Wui::Tr("panel.save.status.save_failed", "Save failed: ") + saves->GetLastError();
 				m_StatusUntil = static_cast<double>(ctx.Frame()) + 300.0;
 			}
-			y = rect.Y + rect.H - 46.0f;   // 状态行落在目录行上方
+			y = rect.Y + rect.H - 46.0f;
 			drawFooter();
 			return;
 		}
@@ -142,8 +137,6 @@ namespace World
 					m_Status = Wui::Tr("panel.save.status.loaded", "Loaded slot ") + std::to_string(slot)
 						+ Wui::Tr("panel.save.status.loaded_stats", ": updated ") + std::to_string(report.EntitiesUpdated)
 						+ Wui::Tr("panel.save.status.loaded_created", " / created ") + std::to_string(report.EntitiesCreated)
-						// 组件计数走复数(en 内联回退没有语言包,单/复数由调用点按同一类别规则给出:
-						// 1 → one;zh-CN 语言包给 `plural.other`(中文只有 other 类别))。
 						+ Wui::TrPlural("panel.save.status.loaded_components",
 							report.ComponentsApplied == 1 ? " / component {count}" : " / components {count}",
 							static_cast<long long>(report.ComponentsApplied))

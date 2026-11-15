@@ -47,7 +47,6 @@ namespace World::Gameplay
 
 		size_t EntryCount() const { return m_Entries.size(); }
 
-		// Write-Ahead-Log (WAL) 事务提交与故障恢复
 		bool CommitSnapshot();
 		bool RecoverFromWal();
 

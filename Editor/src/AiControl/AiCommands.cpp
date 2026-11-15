@@ -154,8 +154,6 @@ namespace World
 		}
 
 
-		// JSON 文本转义:面板 id / 材质路径 / 场景标签都可能含 '"' 或 '\'(Windows 路径),
-		// 不转义会让 state.dump 变成非法 JSON(脚本侧 json.loads 直接失败)。
 		std::string JsonEscape(const std::string& text)
 		{
 			std::string escaped;
@@ -188,9 +186,6 @@ namespace World
 		}
 
 
-
-		// CPPT-3:脚本属性值的一行文本(script.status 的 properties 数组;只做断言用,
-		// 不做本地化 —— 与属性面板的展示格式同量级:整数/浮点/向量/字符串)。
 		std::string ScriptValueText(const Schema::Value& value)
 		{
 			char buffer[192] = {};
@@ -261,8 +256,6 @@ namespace World
 			}, value);
 		}
 
-		// ui.type 的返回文案用"字符数":统计 UTF-8 码点数(中文按 1 个字符),与控件
-		// 收到的 TextInput 数量一致。
 		size_t Utf8CodepointCount(const std::string& text)
 		{
 			size_t count = 0;
@@ -272,8 +265,6 @@ namespace World
 			return count;
 		}
 
-		// 写文件类命令的路径白名单:相对路径落在构建输出目录,绝对路径必须位于
-		// 临时目录或当前工作目录之内 —— 控制通道不接受"写到系统任意位置"。
 		std::filesystem::path ResolveCapturePath(const std::string& raw, std::string* error)
 		{
 			if (raw.empty())
@@ -316,21 +307,9 @@ namespace World
 			return true;
 		}
 
-		// ---- PLUG-CLEAN-1:schema 字段访问器(场景命令读写插件组件) ----------------------
+// ----------------------------------------------------------------------------
 		//
-		// `scene.get/set` 原先只认内建组件(Tag/Transform/MeshRenderer/…),T2c 起插件组件
-		// 能挂到实体上但没有任何写入口(探针只能用 `.wd` 写值)。这里补一条**通用 schema
-		// 通路**,与属性面板/序列化共用同一批字段访问器,不按偏移自己 memcpy:
-		//   * 组件解析 = 类型全名(full id)/ 短名(最后一个 `::` 之后)/ 显示名;
-		//   * 实例指针从 entt 存储直接取 —— 只读查询走 **const registry**,Play/Simulate 下
-		//     不触发"活动场景禁止结构写"断言(与 scene.list 同一口径);
-		//   * 字段读写 = Schema::ReadSchemaField / WriteSchemaField(FieldSchema::Get/Set 的
-		//     宿主封装;monostate/Transient 语义与序列化一致)。
 		//
-		// 命令口径(扁平 JSON 参数,与既有命令一致):
-		//   scene.get ... component=<类型> [property=<字段>]
-		//   scene.set ... component=<类型> property=<字段> value=<文本>
-		// 不带 component= 时输出/行为与旧版逐字节一致(内建属性回归口径)。
 		std::string TrimAscii(const std::string& text)
 		{
 			const size_t first = text.find_first_not_of(" \t");
@@ -382,7 +361,6 @@ namespace World
 			return true;
 		}
 
-		// "a,b,c" → 数量精确匹配的分量表(向量/四元数/矩阵用;空格容忍)。
 		bool ParseNumberList(const std::string& text, size_t count, std::vector<double>* realOut,
 			std::vector<int64_t>* signedOut, std::vector<uint64_t>* unsignedOut)
 		{
@@ -566,9 +544,6 @@ namespace World
 			return nullptr;
 		}
 
-		// 文本 → Schema::Value:只接受 schema 字段的**规范类型**(数值/向量/四元数/矩阵/字符串;
-		// 插件组件的 POD 字段集合 = God 面里的固定尺寸子集,见 WeComponentKind*)。形状不支持 =
-		// 可读错误,不猜、不静默转 0。
 		bool ParseSchemaFieldValue(const Schema::FieldSchema& field, const std::string& text,
 			Schema::Value* out, std::string* error)
 		{
@@ -732,20 +707,9 @@ namespace World
 			}
 		}
 
-		// ---- U23:鼠标注入(跨帧按住 + 位移 = 真拖拽)----
+// ----------------------------------------------------------------------------
 		//
-		// 为什么走 PostMessage 的 WM_* 鼠标消息,而不是直接改 WUI 输入态:
-		//   * GLFW 会把 WM_* 变成正常的鼠标事件,交给**该窗口自己的**输入收集器:
-		//     主窗口 = WuiRhiBackend::s_Input(停靠面板与主视口共用),
-		//     独立窗口 = FloatWindowHost 里那份局部 collector;
-		//   * 于是宿主自己跟踪的路径(EditorLayer 的主视口右键轨道 = GLFW 事件)与
-		//     WUI 面板(材质/模型/预制体预览的左键轨道)走的是**用户真实操作的同一条路**;
-		//   * "按住"跨帧保持由 WuiInputCollector::SyncButtonsWithSystem 的虚拟按键
-		//     规则负责(按下那一刻系统按键是抬起的 → 不在下一帧被自动清掉)。
 		//
-		// 坐标 = **设计单位**(与无障碍节点 rect 同一坐标系,窗口客户区原点);
-		// 注入时按 Wui::UiScale() 换算成物理像素,与 WuiInputCollector::OnMouseMove 的
-		// 除法互为逆运算。
 		struct ScriptedMouseState
 		{
 			bool Held[3] = { false, false, false };
@@ -796,8 +760,6 @@ namespace World
 			return utf8;
 		}
 
-		// 面板 id → 标题提示:浮窗标题由面板自己的 Title() 决定(材质 = "Material - <stem>"),
-		// 取面板 id 里最先出现的路径段文件名(去扩展名)做包含匹配,避免在这里复刻各面板标题。
 		std::string TitleHintForPanel(const std::string& panel)
 		{
 			std::string hint = panel;
@@ -813,16 +775,13 @@ namespace World
 			return hint;
 		}
 
-		// 本进程的 GLFW 顶层窗口(主窗口 + 各独立窗口)。不依赖 GLFW 头:
-		// 编辑器目标没有 GLFW 的 include 路径,而 Win32 枚举本来就能拿到 HWND、
-		// 标题与客户区尺寸,足够把注入送到正确的窗口。
 		struct ProcessWindow
 		{
 			HWND Handle = nullptr;
 			std::wstring Title;
 			int Width = 0;
 			int Height = 0;
-			bool Decorated = false;   // 有系统标题栏/边框 = 主窗口(独立窗口是无边框的)
+			bool Decorated = false;
 		};
 
 		BOOL CALLBACK CollectProcessWindow(HWND hwnd, LPARAM context)
@@ -841,7 +800,7 @@ namespace World
 			const int width = client.right - client.left;
 			const int height = client.bottom - client.top;
 			if (width < 8 || height < 8)
-				return TRUE;   // GLFW 的 0×0 message window(不是用户窗口)
+				return TRUE;
 			wchar_t title[512] = {};
 			GetWindowTextW(hwnd, title, 512);
 			const LONG style = GetWindowLongW(hwnd, GWL_STYLE);
@@ -856,8 +815,6 @@ namespace World
 			return windows;
 		}
 
-		// 主窗口 = 本进程**有系统标题栏**的 GLFW 窗口里客户区最大的那个(独立窗口一律无边框);
-		// 万一都无边框,退回"客户区最大的 GLFW 窗口"。
 		HWND MainWindowHandle()
 		{
 			if (!Application::HasInstance())
@@ -878,8 +835,6 @@ namespace World
 			return best ? best->Handle : nullptr;
 		}
 
-		// 目标窗口解析:"main" 或 "float:<面板>"。独立窗口按标题提示(可被 title= 覆盖)
-		// 匹配本进程的 GLFW 顶层窗口;只剩一扇浮窗时直接认它(隐藏启动的自动化常态)。
 		HWND ResolveInjectionWindow(const std::string& windowKey, const std::string& titleOverride,
 			std::string* error)
 		{
@@ -916,8 +871,6 @@ namespace World
 						matched.push_back(&candidate);
 			if (matched.size() == 1)
 				return matched.front()->Handle;
-			// 面板 id 推不出提示、且当前只有一扇浮窗:认它(隐藏启动的自动化常态)。
-			// 有提示但一扇都匹配不上时**不猜** —— 否则面板 id 写错会把事件注进别的窗口。
 			if (hint.empty() && candidates.size() == 1)
 				return candidates.front().Handle;
 			if (error)
@@ -952,14 +905,7 @@ namespace World
 			return designUnits * scale;
 		}
 
-		// VEC-H4:鼠标注入改成**同步**投递(SendMessageW),并统一给失败理由。
 		//
-		// 为什么(证据在 tools/agents/reports/VEC-H3.md):
-		// PostMessageW 的 WM_MOUSEMOVE 会被 Windows 的鼠标消息合并/延后 —— 实测约 10% 的拖动里,
-		// "位移"在 WM_LBUTTONUP **之后**才被派发,控件在按住期间从没看到位移,松手那一帧被当成单击
-		// (DragFloat 走 BeginNumericEdit,值不变 → 探针 20s 超时)。对照实验:全部 PostMessage 4/40 失败;
-		// 全部 SendMessage 1/40、0/60。同步投递保证"位移在抬起之前、且在同一调用点就已落入窗口过程"。
-		// 返回值:成功投递 = true;窗口已销毁 = false + 理由(旧实现忽略返回值,失败是静默的)。
 		bool PostMouseMessage(HWND hwnd, UINT message, WPARAM wparam, const glm::vec2& physical,
 			std::string* error = nullptr)
 		{
@@ -971,7 +917,6 @@ namespace World
 			}
 			const LPARAM lparam = MAKELPARAM(static_cast<int>(physical.x) & 0xFFFF,
 				static_cast<int>(physical.y) & 0xFFFF);
-			// 同一个线程拥有窗口 ⇒ SendMessageW 直接调用窗口过程,不经过消息队列,不会死锁。
 			SendMessageW(hwnd, message, wparam, lparam);
 			return true;
 		}
@@ -1000,7 +945,6 @@ namespace World
 	{
 		m_AiRecordPath = path;
 		m_AiRecordCount = 0;
-		// 覆盖式开始:录制文件代表"从现在起的会话"。
 		std::ofstream file(path, std::ios::trunc);
 	}
 
@@ -1016,7 +960,6 @@ namespace World
 	{
 		if (m_AiRecordPath.empty())
 			return;
-		// 录制/回放/退出类命令不进脚本:回放时会跳过它们,写进去只会让脚本难以阅读。
 		if (cmd == "record.start" || cmd == "record.stop" || cmd == "replay" || cmd == "quit")
 			return;
 		std::ofstream file(m_AiRecordPath, std::ios::app);
@@ -1053,8 +996,6 @@ namespace World
 		bool first = true;
 		if (m_ActiveScene)
 		{
-			// 只读枚举必须走 const 视图:Play/Simulate 下活动场景的**非 const** GetRegistry()
-			// 会触发"活动场景禁止结构写"断言(实测会让异常逃逸并终止进程)。
 			const Scene& scene = *m_ActiveScene;
 			const entt::registry& registry = scene.GetRegistry();
 			for (auto handle : registry.view<TagComponent>())
@@ -1070,8 +1011,6 @@ namespace World
 				out << "}";
 			}
 		}
-		// 必须是合法 JSON:之前写成 `"renderer":960x282`(裸的 960x282 不是 JSON 值),
-		// 脚本侧 json.loads 直接失败。改成数组。
 		out << "],\"renderer\":[" << m_SceneRenderer->GetWidth() << "," << m_SceneRenderer->GetHeight() << "]";
 		out << ",\"panels\":" << m_Shell.AiDescribeState();
 		out << "}";
@@ -1132,7 +1071,6 @@ namespace World
 		using World::Ai::CommandEffect;
 		using World::Ai::CommandScope;
 
-		// UI 控制族
 		addCmd("ui.open", "Open a panel by id or path.", CommandEffect::Write, CommandScope::EditorOnly, "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"}}}");
 		addCmd("ui.close", "Close an open panel by id.", CommandEffect::Write, CommandScope::EditorOnly, "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"}}}");
 		addCmd("ui.invoke", "Invoke an accessible UI widget by id or label.", CommandEffect::Exec, CommandScope::EditorOnly, "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"label\":{\"type\":\"string\"},\"value\":{\"type\":\"string\"}}}");
@@ -1151,7 +1089,6 @@ namespace World
 		addCmd("ui.layout.get", "Get current WUI dock layout json.", CommandEffect::Read, CommandScope::EditorOnly);
 		addCmd("ui.popup", "Open a popup by name (e.g. viewport.view.popup, viewport.show.popup).", CommandEffect::Write, CommandScope::EditorOnly, "{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"}}}");
 
-		// 导航网格族
 		addCmd("navmesh.bake", "Bake 3D navigation mesh from active terrain.", CommandEffect::Write, CommandScope::Both, "{\"type\":\"object\",\"properties\":{\"max_slope\":{\"type\":\"number\"},\"step_size\":{\"type\":\"number\"}}}");
 		addCmd("navmesh.stats", "Get 3D navigation mesh polygon count, vertex count, and area.", CommandEffect::Read, CommandScope::Both);
 		addCmd("navmesh.query_path", "Query 3D path between start and end coordinates.", CommandEffect::Read, CommandScope::Both, "{\"type\":\"object\",\"properties\":{\"start_x\":{\"type\":\"number\"},\"start_y\":{\"type\":\"number\"},\"start_z\":{\"type\":\"number\"},\"end_x\":{\"type\":\"number\"},\"end_y\":{\"type\":\"number\"},\"end_z\":{\"type\":\"number\"}}}");
@@ -1159,7 +1096,6 @@ namespace World
 		addCmd("navmesh.raycast", "Test line-of-sight raycast on 3D NavMesh topology.", CommandEffect::Read, CommandScope::Both, "{\"type\":\"object\",\"properties\":{\"start_x\":{\"type\":\"number\"},\"start_y\":{\"type\":\"number\"},\"start_z\":{\"type\":\"number\"},\"end_x\":{\"type\":\"number\"},\"end_y\":{\"type\":\"number\"},\"end_z\":{\"type\":\"number\"}}}");
 		addCmd("navmesh.random_point", "Sample random walkable destination point around center on 3D NavMesh.", CommandEffect::Read, CommandScope::Both, "{\"type\":\"object\",\"properties\":{\"center_x\":{\"type\":\"number\"},\"center_y\":{\"type\":\"number\"},\"center_z\":{\"type\":\"number\"},\"radius\":{\"type\":\"number\"}}}");
 
-		// 场景与实体族
 		addCmd("scene.list", "List entities in current scene.", CommandEffect::Read, CommandScope::Both);
 		addCmd("scene.select", "Select entity by id or name.", CommandEffect::Write, CommandScope::EditorOnly, "{\"type\":\"object\",\"properties\":{\"handle\":{\"type\":\"string\"},\"uuid\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"}}}");
 		addCmd("scene.get", "Get entity component values.", CommandEffect::Read, CommandScope::Both, "{\"type\":\"object\",\"properties\":{\"handle\":{\"type\":\"string\"},\"uuid\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"component\":{\"type\":\"string\"},\"property\":{\"type\":\"string\"}}}");
@@ -1173,11 +1109,9 @@ namespace World
 		addCmd("scene.remove_component", "Remove a non-core schema component from an entity.", CommandEffect::Write, CommandScope::EditorOnly, "{\"type\":\"object\",\"properties\":{\"handle\":{\"type\":\"string\"},\"uuid\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"component\":{\"type\":\"string\"}},\"required\":[\"component\"]}");
 		addCmd("scene.create_level", "Create a new .wlevel package and open it.", CommandEffect::Write, CommandScope::EditorOnly, "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"id\":{\"type\":\"string\"}},\"required\":[\"path\"]}");
 
-		// 材质族
 		addCmd("material.get", "Get material parameters by path.", CommandEffect::Read, CommandScope::Both, "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}");
 		addCmd("material.set", "Set material property by path and field name.", CommandEffect::Write, CommandScope::Both, "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"property\":{\"type\":\"string\"},\"value\":{\"type\":\"string\"}},\"required\":[\"path\",\"property\",\"value\"]}");
 
-		// 资产族
 		addCmd("asset.create_atlas", "Create sprite atlas asset.", CommandEffect::Write, CommandScope::EditorOnly);
 		addCmd("asset.create_anim", "Create sprite animation asset.", CommandEffect::Write, CommandScope::EditorOnly);
 		addCmd("asset.create_tilemap", "Create tilemap asset.", CommandEffect::Write, CommandScope::EditorOnly);
@@ -1192,13 +1126,11 @@ namespace World
 		addCmd("asset.save_prefab", "Save prefab asset.", CommandEffect::Write, CommandScope::Both);
 		addCmd("asset.instance_prefab", "Instantiate prefab into active scene.", CommandEffect::Write, CommandScope::Both);
 
-		// 走带与试玩族
 		addCmd("play.enter", "Enter Play/Simulate mode.", CommandEffect::Exec, CommandScope::EditorOnly);
 		addCmd("play.exit", "Exit Play/Simulate mode.", CommandEffect::Exec, CommandScope::EditorOnly);
 		addCmd("play.pause", "Pause play simulation.", CommandEffect::Exec, CommandScope::EditorOnly);
 		addCmd("play.resume", "Resume play simulation.", CommandEffect::Exec, CommandScope::EditorOnly);
 
-		// 音频族
 		addCmd("audio.post", "Post a sound event by name.", CommandEffect::Exec, CommandScope::Both, "{\"type\":\"object\",\"properties\":{\"event\":{\"type\":\"string\"}},\"required\":[\"event\"]}");
 		addCmd("audio.post_combo", "Post a sound event with combo pitch escalation.", CommandEffect::Exec, CommandScope::Both);
 		addCmd("audio.stop_all", "Stop all active audio voices.", CommandEffect::Exec, CommandScope::Both);
@@ -1208,7 +1140,6 @@ namespace World
 		addCmd("audio.validate", "Validate sound events and assets closure.", CommandEffect::Read, CommandScope::Both);
 
 
-		// 截屏与遥测
 		addCmd("capture.screen", "Capture entire editor window frame.", CommandEffect::Read, CommandScope::EditorOnly, "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}");
 		addCmd("capture.scene", "Capture viewport scene color buffer.", CommandEffect::Read, CommandScope::Both, "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}");
 		addCmd("capture.float", "Capture specific floating window frame.", CommandEffect::Read, CommandScope::EditorOnly);
@@ -1239,15 +1170,12 @@ namespace World
 			const auto found = args.find(key);
 			return found == args.end() ? fallback : found->second;
 		};
-		// 面板 id 便捷写法:materials/xxx.wmat → material:materials/xxx.wmat。
 		auto normalizePanel = [](std::string panel)
 		{
 			if (!panel.empty() && panel.rfind("material:", 0) != 0 && panel.find(".wmat") != std::string::npos)
 				panel = "material:" + panel;
 			return panel;
 		};
-		// ui.invoke / ui.type 共用的无障碍节点解析(id 优先,其次 label(+kind));
-		// 失败时把与 ui.invoke 逐字相同的错误文案写进 message。
 		auto resolveNode = [&](std::string& message) -> const Wui::WuiAccessNode*
 		{
 			const Wui::WuiAccessibility& tree = Wui::WuiAccessibility::Get();
@@ -1289,7 +1217,6 @@ namespace World
 		}
 		if (cmd == "stats.scene")
 		{
-			// P1b D8a:场景渲染统计(剔除/提交规模/CPU 耗时),压力场景脚本与 Stats 面板同源。
 			const Renderer3D::SceneStatistics scene = Renderer3D::GetSceneStatistics();
 			std::ostringstream out;
 			out << "{\"objects\":" << scene.Objects
@@ -1310,7 +1237,7 @@ namespace World
 			result = out.str();
 			return true;
 		}
-		// ---- 遥测:AI/脚本的机器可读查询面(键名与 docs/dev/profiling.md 的数据字典一致)----
+// ----------------------------------------------------------------------------
 		if (cmd == "prof.stats")
 		{
 			result = World::Profiling::Telemetry::DescribeStatsJson();
@@ -1362,8 +1289,6 @@ namespace World
 				return false;
 			}
 			desc.Frames = static_cast<uint32_t>(parsed);
-			// 导出路径复用既有抓图通道的解析规则(工作目录/临时目录下的相对路径),
-			// 不另造一套"输出目录"语义。
 			const std::string rawPath = arg("path");
 			if (!rawPath.empty())
 			{
@@ -1392,8 +1317,6 @@ namespace World
 		}
 		if (cmd == "prof.memory")
 		{
-			// 内存明细在 M2 落地;此处先返回与数据字典同键的占位(未采集 = -1),
-			// 避免 AI 读到"缺失键"而误判成 0。
 			const World::Profiling::Telemetry::StatsSnapshot snapshot =
 				World::Profiling::Telemetry::GetStats();
 			std::ostringstream out;
@@ -1453,10 +1376,6 @@ namespace World
 			}
 			if (Gameplay::GameApp* app = Gameplay::GameApp::TryGet())
 			{
-				// 模拟设置按键
-				// R2:按**动作**注入。此前这里忽略了 action 参数、固定发 code 32,而且在有窗口的宿主里
-				// 下一帧就会被 GameHost 的 glfwGetKey 轮询覆盖 ⇒ 注入在 Editor/Runtime 里必定无效。
-				// 现在走 InputService 的动作级覆盖层,与原始设备状态解耦。
 				const World::NameId actionId = World::StringPool::Get().InternName(actionName);
 				if (!app->Input().GetMap().FindAction(actionId))
 				{
@@ -1550,10 +1469,6 @@ namespace World
 			result = Wui::WuiAccessibility::Get().Serialize();
 			return true;
 		}
-		// U26:窗口几何(客户区屏幕原点 + 尺寸,物理像素),键 = ui.tree 节点的 window 字段。
-		// 跨窗口自动化(把 a11y 矩形换算成屏幕点再注入)必须先有这份权威数据:
-		// 脚本自己 EnumWindows 时,进程里还混着 GLFW 消息窗、驱动的 pbuffer 窗口等,
-		// 按"客户区最大的 GLFW 窗口"猜角色实测会算错注入点。
 		if (cmd == "ui.windows")
 		{
 			result = m_Shell.AiWindowRectsJson();
@@ -1576,15 +1491,11 @@ namespace World
 				return false;
 			}
 			const glm::vec2 center { node->Rect.X + node->Rect.W * 0.5f, node->Rect.Y + node->Rect.H * 0.5f };
-			// D10:可选 button(0=左键默认 / 1=右键 / 2=中键)—— 右键用于脚本化开上下文菜单
-			// (树行右键菜单等);树行现在是注册过的无障碍节点,可以按 id 直接点。
 			int button = 0;
 			if (args.count("button"))
 				button = std::atoi(arg("button").c_str());
 			if (button < 0 || button > 2)
 				button = 0;
-			// 可选 ctrl/shift:这一次点击期间按住修饰键 —— 面板的 Ctrl+点击 = 加选(多选)、
-			// Shift+点击 = 等比/范围 只能靠它驱动(AI 无障碍操作多选的前提)。
 			const bool ctrl = args.count("ctrl") && arg("ctrl") == "1";
 			const bool shift = args.count("shift") && arg("shift") == "1";
 			Wui::WuiScriptedInput::Get().QueueClick(node->Window, center, button, ctrl, shift);
@@ -1593,9 +1504,6 @@ namespace World
 				+ ") window=" + node->Window;
 			return true;
 		}
-		// P4-U7:滚轮注入。滚动区/列表"滚不动"这类问题只能靠滚轮复现(键盘与拖动滚动条
-		// 是另外两条路径,不能互相证明),所以通道必须能发滚轮。用法二选一:
-		//   {"cmd":"ui.wheel","id":<节点id>,"delta":1}      —— 坐标取该无障碍节点中心
 		//   {"cmd":"ui.wheel","window":"main","x":640,"y":400,"delta":2}
 		if (cmd == "ui.wheel")
 		{
@@ -1625,18 +1533,10 @@ namespace World
 				+ ") window=" + windowKey;
 			return true;
 		}
-		// ---- U23:真拖拽注入(跨帧按住 + 位移)----
-		//   {"cmd":"ui.mouse.press","window":"main"|"float:<面板>","x":..,"y":..,"button":"left|right|middle"}
+// ----------------------------------------------------------------------------
 		//   {"cmd":"ui.mouse.move","x":..,"y":..}
 		//   {"cmd":"ui.mouse.release","x":..,"y":..,"button":"left"}
 		//
-		// x/y = **设计单位**(与 ui.invoke / 无障碍节点 rect 同一坐标系,窗口客户区原点)。
-		// window 默认 main;附加到主窗口的面板也是 main(它们渲染在主窗口里),只有拖成
-		// 独立 OS 窗口才写 float:<面板 id>。注入的按下是"虚拟按键"——按下那一刻系统按键
-		// 是抬起的,所以 WuiInputCollector 不会在下一帧用 GetAsyncKeyState 把它判成抬起,
-		// 跨帧按住因此成立(真拖拽);release 或 5 秒超时收口。
-		// 注意:一帧内 Pump 会处理完队列里的全部命令 —— 脚本侧每步之间至少隔一帧发送,
-		// 否则几步位移会落在同一帧里(只会产生一次位移量)。
 		if (cmd == "ui.mouse.press" || cmd == "ui.mouse.move" || cmd == "ui.mouse.release")
 		{
 			ScriptedMouseState& mouse = ScriptedMouse();
@@ -1679,8 +1579,6 @@ namespace World
 				+ std::to_string(static_cast<int>(physical.y)) + ") px window=" + windowKey;
 			if (action == "press")
 			{
-				// 同一帧里先移动再按下(与 ui.invoke 的"先悬停再点击"同节拍):悬停在按下那一帧
-				// 就位,面板的 MouseClicked 分支才会把这次按下当成拖拽起点。
 				if (!PostMouseMessage(hwnd, WM_MOUSEMOVE, ButtonMaskFor(mouse), physical, &error))
 					return false;
 				const WPARAM ownMask = button == 1 ? MK_RBUTTON : (button == 2 ? MK_MBUTTON : MK_LBUTTON);
@@ -1697,8 +1595,6 @@ namespace World
 			}
 			if (action == "move")
 			{
-				// 没有按住任何键时 = 纯悬停移动(与真实鼠标移动一致)。拖拽脚本先来一次
-				// 悬停移动、下一帧再 press,能让"上一帧鼠标位置"这类宿主状态先就位。
 				if (!PostMouseMessage(hwnd, WM_MOUSEMOVE, ButtonMaskFor(mouse), physical, &error))
 					return false;
 				mouse.Last = position;
@@ -1707,14 +1603,11 @@ namespace World
 			}
 			if (!mouse.Held[button])
 			{
-				// 幂等:重复 release(脚本收尾路径)不报错,但明确告诉调用方什么都没按。
 				result = std::string(ButtonName(button)) + " is not held (no-op) at " + where;
 				return true;
 			}
 			mouse.Held[button] = false;
 			const UINT message = button == 1 ? WM_RBUTTONUP : (button == 2 ? WM_MBUTTONUP : WM_LBUTTONUP);
-			// VEC-H4:抬起前**先把指针同步挪到释放点**。脚本若只发了 press + release(没发 move),
-			// 这一步仍会让控件在按住期间看到最终位移 ⇒ 拖动成立,而不是退化成单击。
 			if (!PostMouseMessage(hwnd, WM_MOUSEMOVE, ButtonMaskFor(mouse) | ButtonMaskOf(button), physical,
 				&error))
 				return false;
@@ -1729,7 +1622,7 @@ namespace World
 			}
 			return true;
 		}
-		// ---- W9-3:向文本控件注入真实键入(点击聚焦 → 下一帧起逐帧写入字符)----
+// ----------------------------------------------------------------------------
 		if (cmd == "ui.type")
 		{
 			std::string message;
@@ -1751,15 +1644,13 @@ namespace World
 				return false;
 			}
 			const glm::vec2 center { node->Rect.X + node->Rect.W * 0.5f, node->Rect.Y + node->Rect.H * 0.5f };
-			// 聚焦点击复用既有 click 队列(与 ui.invoke 同一个节拍);文本挂在它后面:
-			// 点击完成后的下一帧开始注入,走 WuiCodeEditor/TextField 的真实输入路径。
 			Wui::WuiScriptedInput::Get().QueueClick(node->Window, center);
 			Wui::WuiScriptedInput::Get().QueueType(node->Window, text);
 			result = "queued type " + std::to_string(Utf8CodepointCount(text)) + " chars into "
 				+ node->Kind + " '" + node->Label + "' window=" + node->Window;
 			return true;
 		}
-		// ---- W9.8:注入一次按键(方向键/Enter/Tab/Esc 等),用于复现键路与自动化 ----
+// ----------------------------------------------------------------------------
 		if (cmd == "ui.key")
 		{
 			std::string message;
@@ -1794,10 +1685,6 @@ namespace World
 				error = "unknown key: " + keyName + " (Up/Down/Left/Right/Home/End/PageUp/PageDown/Enter/Tab/Escape/Backspace/Delete/Space/A-Z/0-9)";
 				return false;
 			}
-			// P4-UX16:可选 ctrl=/shift=(1/true/yes)→ 注入组合键。真实键盘的 Ctrl 无法通过
-			// keybd_event 进到 WUI 输入状态,组合键只能走这里(否则"框内 Ctrl+A"无法脚本复现)。
-			// 可选 frames=N(≥0)→ 按下后**继续按住 N 帧**再释放:真人敲一次键横跨好几帧
-			// (60fps 下 80ms ≈ 5 帧),默认的"只按 1 帧"会漏掉"按住连触发"类缺陷。
 			const auto flag = [&args](const char* name)
 			{
 				if (!args.count(name))
@@ -1866,9 +1753,7 @@ namespace World
 			result = "toggled " + panel;
 			return true;
 		}
-		// ---- P3-1②:脚本化的"分离 / 挂回"(独立窗口形态的面板)----
-		// 与顶部挂靠栏拖拽、窗口菜单走同一对既有路径(OpenIndependentPanel /
-		// AttachIndependentWindowToSlot);已处于目标状态时幂等,message 即结果文案。
+// ----------------------------------------------------------------------------
 		if (cmd == "ui.detach" || cmd == "ui.attach")
 		{
 			const std::string panel = normalizePanel(arg("panel"));
@@ -1896,8 +1781,6 @@ namespace World
 			result = "focused " + panel;
 			return true;
 		}
-		// P4-UX15:把**停靠面板**切到前台(选中它所在的标签页)。此前没有稳定入口,
-		// 后台标签不渲染 → 树里没有它的节点,内容浏览器一类停靠面板无法被脚本驱动。
 		if (cmd == "ui.activate")
 		{
 			const std::string panel = normalizePanel(arg("panel"));
@@ -1943,8 +1826,6 @@ namespace World
 				error = pathError;
 				return false;
 			}
-			// 只登记请求:引擎会在"UI 通道已提交、EndFramePresent 之前"执行抓取
-			// (见 Renderer::FlushPresentCaptures 的说明 —— 提前抓会拍到空白并破坏后续布局)。
 			Renderer::RequestPresentCapture(nullptr, path,
 				Application::Get().GetWindow().GetWidth(), Application::Get().GetWindow().GetHeight());
 			result = "queued (written at end of frame): " + path.string();
@@ -2030,7 +1911,7 @@ namespace World
 			Application::Get().Close();
 			return true;
 		}
-		// ---- 场景(实体树/选中/属性/Play) ----
+// ----------------------------------------------------------------------------
 		if (cmd == "scene.list")
 		{
 			std::ostringstream out;
@@ -2137,8 +2018,6 @@ namespace World
 					<< ",\"material\":\"" << JsonEscape(StringPool::Get().PathOf(mesh->Material.Path)) << "\""
 					<< ",\"color\":[" << mesh->Color.r << "," << mesh->Color.g << ","
 					<< mesh->Color.b << "," << mesh->Color.a << "]";
-			// PLUG-CLEAN-1:任意 schema 组件(含插件组件 blob)的**字段读取**。
-			// 不带 component= ⇒ 上面的内建输出逐字节不变(回归口径)。
 			if (!arg("component").empty())
 			{
 				const std::string componentName = arg("component");
@@ -2174,7 +2053,7 @@ namespace World
 					{
 						const Schema::Value value = Schema::ReadSchemaField(field, instance);
 						if (std::holds_alternative<std::monostate>(value))
-							continue;   // 未设(Transient / 缺访问器):不假装有值
+							continue;
 						if (!firstField)
 							out << ",";
 						firstField = false;
@@ -2206,8 +2085,6 @@ namespace World
 				error = "no active scene";
 				return false;
 			}
-			// Play/Simulate 是只读查看(与属性面板同一条规则):活动场景的结构写必须走命令提交,
-			// 编辑器的 AI 通道不越权改写。
 			if (m_SceneState != SceneState::Edit)
 			{
 				error = "scene is read-only in Play/Simulate; exit Play first";
@@ -2302,9 +2179,6 @@ namespace World
 					return true;
 				}
 			}
-			// PLUG-CLEAN-1:任意 schema 组件(含插件组件 blob)的**字段写入**。
-			// 走 FieldSchema::Set 的宿主封装(WriteSchemaField),与属性面板/序列化同一条
-			// 访问器;Play/Simulate 的只读规则在本命令开头已统一拒绝。
 			if (!arg("component").empty())
 			{
 				const std::string componentName = arg("component");
@@ -2363,15 +2237,9 @@ namespace World
 				"or pass component=<type> [property=<field>] for any schema component)";
 			return false;
 		}
-		// ---- 2026-10-10:新建项目向导(脚本化)----
-		// 打开 File ▸ New Project… 那个模态(帧边界打开)。参数全部可选:
-		//   template = 模板 id(empty/example/…);name/location = 预填;create=1 = 直接落盘
-		//   (与模态里点 Create 是同一条 RunNewProjectCreate 路径)。
-		// 为什么需要它:新建工程是"用户看到的第一件事",而它此前只有鼠标路径 ——
-		// 端到端验收(verify-level-authoring.py)必须能无头断言向导产出。
+// ----------------------------------------------------------------------------
 		if (cmd == "project.new")
 		{
-			// 预填(在帧边界真正打开之前生效,因此模板/名字/位置都是脚本给的那一份)。
 			m_Shell.AiPrefillNewProject(args.count("name") ? arg("name") : std::string(),
 				args.count("location") ? arg("location") : std::string());
 			std::string message;
@@ -2395,8 +2263,7 @@ namespace World
 			return true;
 		}
 
-		// ---- 创作动词:AI 必须能在编辑器活动场景里真正建/删实体、加/删组件 ----
-		// 没有这些,模型只能调 scene.set 改已有对象,或者绕开 Editor 去写文件。
+// ----------------------------------------------------------------------------
 		if (cmd == "scene.create_entity" || cmd == "scene.create.entity")
 		{
 			if (!m_ActiveScene) { error = "no active scene"; return false; }
@@ -2525,7 +2392,6 @@ namespace World
 				}
 				else if (entry.parent_path().empty())
 				{
-					// 裸名字 = 关卡 Id:落在内容根的 scenes/ 下(与 LevelPanel 的新建行为一致)
 					entry = World::Paths::AssetRoot() / "scenes" / entry;
 				}
 				else
@@ -2562,7 +2428,6 @@ namespace World
 		}
 		if (cmd == "scene.save")
 		{
-			// 只允许写到白名单路径(默认沿用当前文档路径)。
 			if (arg("path").empty())
 			{
 				if (!SaveScene())
@@ -2603,19 +2468,12 @@ namespace World
 				+ " paused=" + (m_ScenePaused ? "true" : "false");
 			return true;
 		}
-		// script.status / script.reload: 纯 ECS 下实体脚本组件已移除
 		if (cmd == "script.status" || cmd == "script.reload")
 		{
 			error = "script.status and script.reload are deprecated in pure ECS (per-entity script components have been removed; use systems in scripts/systems/*.luau)";
 			return false;
 		}
-		// ---- CPPT-3:Game 模块(`Game.dll`)级热重载(契约 = plan CPPT-2 §6.1 T5b)----
-		//   module.status   当前状态(loaded|unloaded|reloading|rolled-back + 计数/诊断/ABI)
-		//   module.unload   第一段:显式卸载(释放文件锁,Game.dll 可重编)
-		//   module.reload   已加载 → 第一段卸载(进入 reloading);未加载 → 第二段加载新构建
-		//                   (引擎内含 ABI 等值门;加载失败自动回滚到旧副本 → rolled-back)
-		// 两段式是 Windows 文件锁的现实:Editor 映射着 Game.dll 时链接器无法改写该文件。
-		// 人工作业顺序 = File ▸ Reload C++ Module(卸载)→ 重编 Game.dll → 再次激活(加载)。
+// ----------------------------------------------------------------------------
 		if (cmd == "module.status")
 		{
 			result = CppModuleStatusJson();
@@ -2637,8 +2495,6 @@ namespace World
 		{
 			std::string message;
 			const bool ok = ReloadCppModule(&message);
-			// 回滚(rolled-back)在命令层算"已执行":结果 JSON 里 ok=false + rolledBack=true,
-			// 探针按字段断言,不吞掉结构化诊断。
 			result = CppModuleStatusJson();
 			if (!ok && !GetCppModuleStatus().RolledBack)
 			{
@@ -2647,9 +2503,6 @@ namespace World
 			}
 			return true;
 		}
-		// HOTR-P3-T7:`module.build_reload` = 卸载 + 后台构建项目 build.cmd + 成功后自动加载。
-		// 命令异步:返回 ok=true 只代表"构建已启动",进度/结果轮询 `module.status`
-		// (buildRunning / buildExitCode / buildOutput;菜单项走同一入口)。
 		if (cmd == "module.build_reload")
 		{
 			std::string message;
@@ -2662,16 +2515,12 @@ namespace World
 			}
 			return true;
 		}
-		// ---- PLUG-T3:插件管理器(与面板同一条数据/动作路径;E2:无项目 = "需要先打开项目")----
-		//   plugin.list                     已发现条目 + 状态(JSON)
-		//   plugin.info <id>                单条详情(JSON;依赖 / 能力 / 导出说明 / 诊断 / 根路径)
-		//   plugin.set_enabled <id> <0|1>   引擎插件启停(写 local/plugins.json,下次启动生效)
+// ----------------------------------------------------------------------------
 		if (cmd == "plugin.list" || cmd == "plugin.info" || cmd == "plugin.set_enabled")
 		{
 			Plugins::PluginManager* plugins = m_Shell.GetPluginManager();
 			if (!plugins)
 			{
-				// E2:插件管理器只在项目形态可用(启动器形态没有项目:面板不注册、命令给可读错误)。
 				error = "需要先打开项目";
 				return false;
 			}
@@ -2684,7 +2533,6 @@ namespace World
 				out << ",\"name\":\"" << JsonEscape(entry.Manifest.Name) << "\"";
 				out << ",\"scope\":\"" << Plugins::PluginScopeName(entry.Manifest.Scope) << "\"";
 				out << ",\"version\":\"" << JsonEscape(entry.Manifest.Version) << "\"";
-				// 已加载 = 插件自报 ABI;未加载 = 清单声明值(诊断上可读,避免永远是 0)。
 				out << ",\"abi\":" << (entry.PluginAbi != 0 ? entry.PluginAbi : entry.Manifest.Abi);
 				out << ",\"state\":\"" << Plugins::PluginStateName(entry.State) << "\"";
 				out << ",\"order\":" << entry.Order;
@@ -2696,8 +2544,6 @@ namespace World
 				out << ",\"diagnostic\":\"" << JsonEscape(entry.Diagnostic) << "\"";
 				out << ",\"loadError\":\""
 					<< JsonEscape(m_Shell.PluginLoadError(entry.Manifest.Id)) << "\"";
-				// PLUG-CLEAN-1:清单 engine: 最低版本约束是否被宿主满足(宿主版本见 plugin.info
-				// 的 hostEngineVersion;空清单字段 = true)。
 				out << ",\"engineSatisfied\":" << (entry.EngineSatisfied ? "true" : "false");
 				out << ",\"pendingReload\":"
 					<< (plugins->HasPendingReload(entry.Manifest.Id) ? "true" : "false");
@@ -2748,7 +2594,6 @@ namespace World
 				out << ",\"publisher\":\"" << JsonEscape(entry->Manifest.Publisher) << "\"";
 				out << ",\"entry\":\"" << JsonEscape(entry->Manifest.Entry) << "\"";
 				out << ",\"engine\":\"" << JsonEscape(entry->Manifest.Engine) << "\"";
-				// PLUG-CLEAN-1:宿主引擎版本(单一事实源 = 根 CMakeLists 的 project VERSION)。
 				out << ",\"hostEngineVersion\":\"" << JsonEscape(Plugins::HostEngineVersion()) << "\"";
 				out << ",\"manifest\":\""
 					<< JsonEscape(entry->Manifest.ManifestPath.generic_string()) << "\"";
@@ -2765,7 +2610,6 @@ namespace World
 				for (size_t index = 0; index < entry->ExportNames.size(); ++index)
 					out << (index ? "," : "") << "\"" << JsonEscape(entry->ExportNames[index]) << "\"";
 				out << "]";
-				// PLUG-T6:宿主侧注册账本(卸载后必须全 0)+ 活实例 + 未完成的重载快照状态。
 				const Plugins::PluginLedgerCounts ledgers = plugins->LedgerCounts(id);
 				out << ",\"ledgers\":{\"schema_types\":" << ledgers.Components
 					<< ",\"asset_types\":" << ledgers.AssetTypes
@@ -2780,8 +2624,6 @@ namespace World
 					<< (plugins->HasPendingReload(id) ? "true" : "false");
 				out << ",\"loadedLibrary\":\""
 					<< JsonEscape(plugins->LoadedLibraryPath(id)) << "\"";
-				// HOTR-P3-T8:一键重载(后台构建插件 CMake 目标)的进度与最近一次结果 ——
-				// 与插件面板「重新加载」按钮的置灰/状态行同一数据源(PluginManager)。
 				const Plugins::PluginManager::PluginBuildProgress progress =
 					plugins->PluginBuildState(id);
 				out << ",\"building\":" << (progress.Running ? "true" : "false")
@@ -2808,15 +2650,8 @@ namespace World
 			result = message;
 			return true;
 		}
-		// ---- PLUG-T6:插件卸载 / 两段式热重载 ------------------------------------------
-		//   plugin.unload <id>   卸载单个插件(T2c:有活组件实例 = 干净拒绝 + 可读原因;账本归零)
-		//   plugin.reload <id>   两段式:L(oaded) → 第一段(快照 + 卸载,释放 DLL 锁);
-		//                        未加载(+pending) → 第二段(载入新 DLL + 写回快照;失败回滚)
+// ----------------------------------------------------------------------------
 		//   plugin.reload <id> build=1
-		//                        HOTR-P3-T8 一键:第一段(快照+卸载)→ 后台构建插件 CMake 目标 →
-		//                        构建成功后自动第二段;进度/输出见 plugin.info 的
-		//                        building/buildExitCode/buildOutput。
-		// 结果 JSON 字段 = 探针断言点(phase / rolledBack / instancesSnapshotted / instancesRestored)。
 		if (cmd == "plugin.unload" || cmd == "plugin.reload")
 		{
 			const std::string id = arg("id");
@@ -2845,9 +2680,6 @@ namespace World
 				result = out.str();
 				return true;
 			}
-			// HOTR-P3-T8:`plugin.reload <id> build=1` = 一键重载(快照+卸载 → 后台构建插件
-			// CMake 目标 → 构建成功后自动加载);进度/结果从 plugin.info 的
-			// building/buildExitCode/buildOutput 读。不带 build 的旧命令仍是两段式,语义不变。
 			if (arg("build") == "1")
 			{
 				std::string message;
@@ -2864,8 +2696,6 @@ namespace World
 				}
 				return true;
 			}
-			// plugin.reload:返回结构化阶段结果;回滚(rolledBack)= "已执行但本次重载失败",
-			// 与 module.reload 同口径——探针按 JSON 字段断言,不靠命令层 exit。
 			Plugins::PluginReloadResult reload;
 			std::string message;
 			const bool ok = ReloadPlugin(id, &reload, &message);
@@ -2893,10 +2723,7 @@ namespace World
 			}
 			return true;
 		}
-		// ---- PLUG-T3b:插件贡献的编辑器命令(命令面 = 面板按钮同一条执行路径)----
-		//   plugin.commands                     已注册的插件命令 + 执行次数(JSON)
-		//   plugin.command.run <id>             触发一条(名字 = plugin.command.<pluginId>.<id>,
-		//                                       也接受裸 <id>,唯一命中才执行)
+// ----------------------------------------------------------------------------
 		if (cmd == "plugin.commands")
 		{
 			Plugins::PluginManager* plugins = m_Shell.GetPluginManager();
@@ -2946,10 +2773,7 @@ namespace World
 			result = message;
 			return true;
 		}
-		// ---- W9-2:内置脚本编辑器 ----
-		// 打开脚本编辑器(逻辑路径;每个脚本一个 "script:<逻辑路径>" 面板)。
-		// 与用户入口(内容浏览器双击 .lua/.luau、Scripts 面板"在引擎内打开")同一条
-		// EditorShell::OpenScriptEditor 路径 —— 默认直接附加到主窗口。
+// ----------------------------------------------------------------------------
 		if (cmd == "script.open_editor")
 		{
 			const std::string path = arg("path");
@@ -2962,7 +2786,7 @@ namespace World
 			result = "opened script editor for " + path;
 			return true;
 		}
-		// ---- 资产 / 材质 ----
+// ----------------------------------------------------------------------------
 		auto resolveAssetPath = [](const std::string& p) -> std::filesystem::path
 		{
 			std::filesystem::path r(p);
@@ -3874,8 +3698,6 @@ namespace World
 		}
 		if (cmd == "asset.import_gltf")
 		{
-			// P1b D5:与"内容浏览器双击 .gltf"同一条路径(只导入,不改场景),
-			// 供自动化验证编辑器内的导入交互;相对路径按内容根解析。
 			std::string path = arg("path");
 			if (path.empty())
 			{
@@ -3891,7 +3713,6 @@ namespace World
 				error = message.empty() ? "glTF import failed" : message;
 				return false;
 			}
-			// 与内容浏览器双击同一条:导入后打开模型预览(只读,不改场景)。
 			if (!logicalModel.empty())
 				m_Shell.OpenModelPreview(logicalModel);
 			result = "{\"wmodel\":\"" + JsonEscape(logicalModel) + "\",\"message\":\"" + JsonEscape(message) + "\"}";
@@ -3899,7 +3720,6 @@ namespace World
 		}
 		if (cmd == "asset.instance_model")
 		{
-			// P1b D5:与模型预览面板的"放进当前场景"同一条路径(仅编辑态)。
 			const std::string path = arg("path");
 			if (path.empty())
 			{
@@ -3917,9 +3737,6 @@ namespace World
 		}
 		if (cmd == "asset.open_prefab")
 		{
-			// P4-U13c:与"内容浏览器双击 .wprefab"同一条路径 —— 打开**资产窗口**
-			// (看/管理:实体树 + 组件摘要 + 引用资产 + 场景实例),不改当前文档。
-			// 读不了的资产:窗口照常打开(状态行写原因),命令本身返回可读失败。
 			const std::string path = arg("path");
 			if (path.empty())
 			{
@@ -3937,8 +3754,6 @@ namespace World
 		}
 		if (cmd == "asset.edit_prefab")
 		{
-			// P4-U13c:进入**文档编辑会话**(原来的 asset.open_prefab 行为)——
-			// 顶部横幅标明"正在编辑 Prefab",保存 = 写回资产,返回 = 回原来的场景。
 			const std::string path = arg("path");
 			if (path.empty())
 			{
@@ -3951,7 +3766,6 @@ namespace World
 		}
 		if (cmd == "asset.save_prefab")
 		{
-			// P4-U13:横幅上的"保存 Prefab"同一条路径(写回 .wprefab)。
 			std::string message;
 			if (!m_Shell.SavePrefabDocument(&message))
 			{
@@ -3963,7 +3777,6 @@ namespace World
 		}
 		if (cmd == "asset.close_prefab")
 		{
-			// P4-U13:横幅上的"返回场景"同一条路径。
 			if (!m_Shell.ClosePrefabDocument())
 			{
 				error = "not editing a prefab";
@@ -3974,10 +3787,6 @@ namespace World
 		}
 		if (cmd == "asset.prefab_set_field")
 		{
-			// P4-U13e:给自动化脚本一条"写 prefab 资产窗口字段"的入口 —— 与窗口控件同一
-			// 写入口(同样的脏标记 / 状态行 / 资产路径警告),不是旁路写数据。
-			// 参数:path(逻辑路径)或 panel("prefab:<逻辑路径>")二选一;
-			//       component / field / value,可选 axis(x/y/z,vec3 字段按分量写)。
 			std::string panel = arg("panel");
 			const std::string path = arg("path");
 			if (panel.empty() && !path.empty())
@@ -4009,7 +3818,6 @@ namespace World
 		}
 		if (cmd == "asset.instance_prefab")
 		{
-			// P4-U13:与内容浏览器右键"实例化到当前场景"同一条路径。
 			const std::string path = arg("path");
 			if (path.empty())
 			{
@@ -4027,9 +3835,6 @@ namespace World
 		}
 		if (cmd == "asset.create_prefab")
 		{
-			// P4-U13d:层级面板"Create Prefab from Selection…"的不弹窗版本(同一条内核)。
-			// 参数:entity(场景实体 handle,缺省 = 当前选中)/ path(逻辑路径,**必须显式给出**;
-			// 缺 .wprefab 自动补)/ overwrite(默认 false;目标已存在且没给 = ok:false + 可读原因)。
 			if (!m_ActiveScene)
 			{
 				error = "no active scene";
@@ -4065,9 +3870,6 @@ namespace World
 			result = out.str();
 			return true;
 		}
-		// HOTR-P1-T3:引擎内建 shader 热重载。与编辑器 watch 走**同一入口**
-		// (Renderer::ReloadShaders);本函数在主线程帧内执行(AiControlServer::Pump 位于
-		// OnUiFrame 开头,早于本帧渲染),失败保留旧管线并用 failed/error 回报。
 		if (cmd == "renderer.reload_shaders")
 		{
 			const ShaderReloadResult reload = Renderer::ReloadShaders();
@@ -4142,7 +3944,7 @@ namespace World
 			result = "revision=" + std::to_string(material->GetRevision()) + " saved=" + (saved ? "true" : "false");
 			return true;
 		}
-		// ---- 音频控制通道 (AI Control Audio Commands) ----
+// ----------------------------------------------------------------------------
 		if (cmd == "audio.post")
 		{
 			std::string eventName = arg("event");
@@ -4560,7 +4362,7 @@ namespace World
 			return true;
 		}
 
-		// ---- 录制 / 回放(把一次通道会话变成可复现脚本) ----
+// ----------------------------------------------------------------------------
 		if (cmd == "record.start" || cmd == "record.stop" || cmd == "replay")
 		{
 			if (cmd == "record.start")
@@ -4581,7 +4383,6 @@ namespace World
 				result = "recorded " + std::to_string(count) + " commands";
 				return true;
 			}
-			// replay:按行读取 JSON 脚本并逐条执行(跳过录制/回放/退出类命令,防递归)。
 			const std::string path = arg("path");
 			std::ifstream file(path);
 			if (!file)
@@ -4676,9 +4477,5 @@ namespace World
 		return false;
 	}
 }
-
-
-
-
 
 

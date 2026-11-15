@@ -1,4 +1,3 @@
-// Pure ECS M3: Luau 纯 ECS 绑定测试 (ecs / world 全局表、Query DSL、AddSystem、EntityCount)
 #include "wldpch.h"
 #include "World/Core/StringPool.h"
 #include "World/Core/Log.h"
@@ -58,7 +57,6 @@ int main()
 		WorldContext context;
 
 		// =====================================================================
-		// 1. 全局 ecs 与 world 表验证 (存在性、同一表引用、只读性)
 		// =====================================================================
 		{
 			RUN_OK(R"(
@@ -112,7 +110,6 @@ int main()
 		}
 
 		// =====================================================================
-		// 2. ecs:EntityCount() 与 world:EntityCount() 实体总数查询
 		// =====================================================================
 		{
 			Scene scene(context);
@@ -137,7 +134,6 @@ int main()
 		}
 
 		// =====================================================================
-		// 3. ecs:Query 单组件查询、遍历与属性写回
 		// =====================================================================
 		{
 			Scene scene(context);
@@ -152,7 +148,6 @@ int main()
 			t2.Location = glm::vec3(4.0f, 5.0f, 6.0f);
 
 			Entity e3 = scene.CreateEntityShell("EntityNoTransform");
-			// e3 不挂载 TransformComponent
 
 			RUN_OK(R"(
 				local q = ecs:Query({"TransformComponent"})
@@ -170,7 +165,6 @@ int main()
 				assert(visited == 2, "query:Each must visit exactly 2 entities")
 			)", "TestQueryEachModify");
 
-			// 验证 C++ 侧场景中的 TransformComponent 确实已被修改
 			const auto& resT1 = e1.GetComponent<TransformComponent>();
 			CHECK(ApproxEqual(resT1.Location.x, 11.0f));
 			CHECK(ApproxEqual(resT1.Location.y, 12.0f));
@@ -183,7 +177,6 @@ int main()
 		}
 
 		// =====================================================================
-		// 4. ecs:Query 多组件联合过滤查询
 		// =====================================================================
 		{
 			Scene scene(context);
@@ -192,15 +185,12 @@ int main()
 			Entity e1 = scene.CreateEntityShell("EntityA");
 			auto& t1 = e1.AddComponent<TransformComponent>();
 			t1.Location = glm::vec3(10.0f, 20.0f, 30.0f);
-			// CreateEntityShell 已带 TagComponent，Tag="EntityA"
 
 			Entity e2 = scene.CreateEntityShell("EntityB");
-			// e2 有 TagComponent，但不挂 TransformComponent
 
 			Entity e3 = scene.CreateEntityShell("EntityC");
 			auto& t3 = e3.AddComponent<TransformComponent>();
 			t3.Location = glm::vec3(40.0f, 50.0f, 60.0f);
-			// e3 有 TagComponent 和 TransformComponent
 
 			RUN_OK(R"(
 				local q = ecs:Query({"TransformComponent", "TagComponent"})
@@ -219,7 +209,6 @@ int main()
 		}
 
 		// =====================================================================
-		// 4b. ecs:Query 排除过滤 (第二参数选项表 without)
 		// =====================================================================
 		{
 			Scene scene(context);
@@ -300,7 +289,6 @@ int main()
 		}
 
 		// =====================================================================
-		// 5. ecs:AddSystem 注册系统并在 Scene::OnUpdateRuntime 时被回调
 		// =====================================================================
 		{
 			Scene scene(context);
@@ -320,17 +308,14 @@ int main()
 				assert(ok == true, "AddSystem must return true")
 			)", "TestAddSystemRegister");
 
-			// 模拟第一帧更新: dt = 0.1s -> x += 1.0
 			scene.OnUpdateRuntime(Timestep(0.1f));
 			CHECK(ApproxEqual(mover.GetComponent<TransformComponent>().Location.x, 1.0f));
 
-			// 模拟第二帧更新: dt = 0.2s -> x += 2.0 (累积 3.0)
 			scene.OnUpdateRuntime(Timestep(0.2f));
 			CHECK(ApproxEqual(mover.GetComponent<TransformComponent>().Location.x, 3.0f));
 		}
 
 		// =====================================================================
-		// 6. world 别名同等性验证 (通过 world:Query 与 world:AddSystem 执行)
 		// =====================================================================
 		{
 			Scene scene(context);
@@ -356,7 +341,6 @@ int main()
 		}
 
 		// =====================================================================
-		// 7. 异常与错误处理 (非法组件名、无效参数、未设活动场景等)
 		// =====================================================================
 		{
 			Scene scene(context);
@@ -382,7 +366,6 @@ int main()
 				assert(not okBadSys, "AddSystem with invalid callback must fail")
 			)", "TestErrorHandling");
 
-			// 清除活动场景后调用 Query 必须抛出异常
 			ScriptEngine::SetActiveScene(nullptr);
 			RUN_OK(R"(
 				local okNoScene = pcall(function()
@@ -393,7 +376,6 @@ int main()
 		}
 
 		// =====================================================================
-		// 8. ecs:CreateEntity 与 ecs:DestroyEntity 实体生命周期绑定测试
 		// =====================================================================
 		{
 			Scene scene(context);
@@ -434,7 +416,6 @@ int main()
 				assert(ecs:EntityCount() == 0, "entity count after destroying e3 must be 0")
 			)", "TestCreateAndDestroyEntity");
 
-			// 验证异常与非法参数
 			RUN_OK(R"(
 				-- 无参数调用 DestroyEntity
 				local okNoArg = pcall(function() ecs:DestroyEntity() end)
@@ -447,7 +428,6 @@ int main()
 		}
 
 		// =====================================================================
-		// 6. 响应式组件观察者 ecs:OnAdd / ecs:OnRemove / ecs:Off
 		// =====================================================================
 		{
 			Scene scene(context);
@@ -510,7 +490,6 @@ int main()
 		}
 
 		// =====================================================================
-		// 7. 系统注册的幂等性 / ecs:RemoveSystem / 系统脚本加载器幂等
 		// =====================================================================
 		{
 			Scene scene(context);
@@ -524,7 +503,6 @@ int main()
 				return false;
 			};
 
-			// 7.1 ecs:AddSystem 幂等:同名重复注册不抛错(同一场景二次启动/热重载都要能跑)。
 			RUN_OK(R"(
 				local ticks = 0
 				local function noop(dt) ticks = ticks + 1 end
@@ -535,7 +513,6 @@ int main()
 			scene.OnUpdateRuntime(0.016f);
 			CHECK(countSystem("IdempotentSystem"));
 
-			// 7.2 ecs:RemoveSystem:撤销后可再注册;撤销不存在的名字返回 false。
 			RUN_OK(R"(
 				assert(ecs:RemoveSystem("IdempotentSystem") == true, "RemoveSystem of a live system returns true")
 				assert(ecs:RemoveSystem("IdempotentSystem") == false, "RemoveSystem of a missing system returns false")
@@ -543,7 +520,6 @@ int main()
 				assert(not okBad, "RemoveSystem with an empty name must fail")
 			)", "TestRemoveSystem");
 
-			// 7.3 加载器幂等:同一目录跑两遍,系统集合不重复、不抛错。
 			ScriptEngine::UnloadSystemScripts(scene);
 			ScriptEngine::LoadSystemScripts(scene);
 			scene.OnUpdateRuntime(0.016f);
@@ -554,13 +530,11 @@ int main()
 		}
 
 		// =====================================================================
-		// 8.5 M55:脚本 UI(`ui.onDraw`)—— 注册 / 只在 UI 阶段可用 / 热重载不叠层 / 卸载清干净
 		// =====================================================================
 		{
 			Scene scene(context);
 			ScriptEngine::SetActiveScene(&scene);
 
-			// 夹具:临时内容根下的 scripts/systems/。加载器读 VFS(内容根)⇒ 用 Paths 的内容根。
 			const std::filesystem::path systemsDir = World::Paths::AssetRoot() / "scripts/systems";
 			std::filesystem::create_directories(systemsDir);
 			std::error_code cleanEc;
@@ -593,10 +567,9 @@ int main()
 					<< "end)\n";
 			}
 
-			// 加载器按内容根扫 scripts/systems/*.luau;整份重跑语义 ⇒ 先卸载再加载。
 			ScriptEngine::UnloadSystemScripts(scene);
 			const std::size_t loadedSystems = ScriptEngine::LoadSystemScripts(scene, systemsDir);
-			CHECK(loadedSystems == 1);                  // 好的那份注册了 1 个系统(坏的那份只画 UI)
+			CHECK(loadedSystems == 1);
 			scene.OnUpdateRuntime(0.016f);
 
 			Wui::WuiContext ui;
@@ -604,14 +577,11 @@ int main()
 			input.ViewportSize = glm::vec2 { 1280.0f, 720.0f };
 			ui.BeginFrame(input);
 
-			// ① 真的画了:两份脚本各注册一个回调,其中一份抛错 ⇒ 失败数 1,但命令仍然进流。
 			const std::size_t failures = ScriptEngine::DrawScriptUi(scene, ui);
-			CHECK(failures == 1);                       // ⑤ 只数抛错的那个
-			CHECK(ui.Commands().size() >= 2);           // ① 好的那份照常画(panel + text)
+			CHECK(failures == 1);
+			CHECK(ui.Commands().size() >= 2);
 			const std::size_t healthyCommands = ui.Commands().size();
 
-			// ② 帧外调用 `ui.*` 必须是可读错误(既有契约,不能因为新入口而放宽)。
-			//    断言**错误文本**:不能往只读的 `ui` 表写字段当回传通道(那本身是另一个错误)。
 			{
 				std::string outsideError;
 				const bool ran = ScriptEngine::GetState().RunString(
@@ -620,14 +590,12 @@ int main()
 				CHECK(outsideError.find("UI phase") != std::string::npos);
 			}
 
-			// ③ 热重载:整份重跑 = 旧回调先清 ⇒ 命令数**不叠层**(还是那一份的量)。
 			ScriptEngine::ReloadSystemScript(scene, "scripts/systems/M55UiProbe.luau");
 			scene.OnUpdateRuntime(0.016f);
 			ui.BeginFrame(input);
 			ScriptEngine::DrawScriptUi(scene, ui);
-			CHECK(ui.Commands().size() == healthyCommands);   // 3 倍/2 倍都是 bug
+			CHECK(ui.Commands().size() == healthyCommands);
 
-			// ④ 卸载:没有任何回调留下 ⇒ 零操作。
 			ScriptEngine::UnloadSystemScripts(scene);
 			ui.BeginFrame(input);
 			CHECK(ScriptEngine::DrawScriptUi(scene, ui) == 0);
@@ -639,7 +607,6 @@ int main()
 		}
 
 		// =====================================================================
-		// 9. ecs:AddSystem 三种调用形态兼容矩阵(旧行为不回归 + 表形态新能力)
 		// =====================================================================
 		{
 			Scene scene(context);
@@ -683,7 +650,6 @@ int main()
 
 			scene.OnUpdateRuntime(Timestep(0.016f));
 
-			// 三种形态都真的注册并执行了(三个写入累积:1 + 2 + 4)
 			CHECK(ApproxEqual(probe.GetComponent<VelocityComponent>().Linear.x, 7.0f));
 			CHECK(countTiming("CompatTwoArg") == 1u);
 			CHECK(countTiming("CompatStringPhase") == 1u);
@@ -692,8 +658,6 @@ int main()
 		}
 
 		// =====================================================================
-		// 10. ecs:AddSystem 表形态:phase = "Late" 真的在 Late 阶段执行
-		//     (此前 RunFrameSystems 只跑 Update ⇒ 非 Update 阶段的系统永不执行)
 		// =====================================================================
 		{
 			Scene scene(context);
@@ -724,15 +688,12 @@ int main()
 
 			scene.OnUpdateRuntime(Timestep(0.016f));
 
-			// 最终值来自 LateWriter:Late 阶段确实执行了,且排在 Update 之后
-			// (若 Late 不执行 → 1.0;若 Late 抢在 Update 之前 → 1.0)。
 			CHECK(ApproxEqual(probe.GetComponent<VelocityComponent>().Linear.x, 2.0f));
 			CHECK(hasTiming("UpdateWriter"));
 			CHECK(hasTiming("LateWriter"));
 		}
 
 		// =====================================================================
-		// 11. ecs:AddSystem after 真的纠正同阶段执行顺序(注册顺序与期望顺序相反)
 		// =====================================================================
 		{
 			Scene scene(context);
@@ -760,7 +721,6 @@ int main()
 		}
 
 		// =====================================================================
-		// 11b. Comp 常量表与 AddSystem 单表配置形态验证
 		// =====================================================================
 		{
 			Scene scene(context);
@@ -789,7 +749,6 @@ int main()
 		}
 
 		// =====================================================================
-		// 12. ecs:AddSystem 表形态的错误处理(非法 phase / 未知键 / after 类型)
 		// =====================================================================
 		{
 			Scene scene(context);
@@ -844,7 +803,6 @@ int main()
 				assert(not okThirdType, "third argument must be a phase string or an options table")
 			)", "TestAddSystemOptionsErrors");
 
-			// 报错的注册一个都不许落地
 			scene.OnUpdateRuntime(Timestep(0.016f));
 			for (const auto& timing : scene.GetFrameSystemTimings())
 			{
@@ -860,8 +818,6 @@ int main()
 		}
 
 		// =====================================================================
-		// 13. T13:scripts/lib 受限加载通道 ecs:RequireLib
-		//     (正例/缓存/跨 chunk 缓存/内容热重载/逃逸与非法名/循环依赖/沙箱不变/失败不入缓存)
 		// =====================================================================
 		{
 			const std::filesystem::path contentRoot = std::filesystem::temp_directory_path() /
@@ -883,7 +839,6 @@ int main()
 				"M.stamp = tostring({})\n"
 				"function M.add(a, b) return a + b end\n"
 				"return M\n");
-			// .luau 优先的对照:同名的 .lua 必须被忽略
 			writeLib(libRoot / "util" / "math.lua", "return { kind = 'lua-shadow' }\n");
 			writeLib(libRoot / "fallback.lua", "return { kind = 'lua' }\n");
 			writeLib(libRoot / "sandbox_probe.luau",
@@ -894,7 +849,6 @@ int main()
 			writeLib(libRoot / "reloadme.luau", "return { n = 1 }\n");
 			writeLib(libRoot / "cycle_a.luau", "local b = ecs:RequireLib('cycle_b')\nreturn { b = b }\n");
 			writeLib(libRoot / "cycle_b.luau", "local a = ecs:RequireLib('cycle_a')\nreturn { a = a }\n");
-			// 目录而非文件:候选 scripts/lib/adirlib.luau 的位置放一个目录
 			std::error_code directoryError;
 			std::filesystem::create_directories(libRoot / "adirlib.luau", directoryError);
 
@@ -1004,9 +958,6 @@ int main()
 		}
 
 		// =====================================================================
-		// P5:物理事件进 Lua 面 —— ecs:OnContact / ecs:OnTrigger / ecs:Off
-		//   场景由 C++ 搭(C++ 才是建组件的地方),Lua 只订阅;事件在固定步产出、
-		//   由脚本层帧系统在 Late 阶段派发。
 		// =====================================================================
 		{
 			Scene scene(context);
@@ -1061,7 +1012,6 @@ int main()
 				assert(type(contactHandle) == "number" and contactHandle > 0, "OnContact must return a handle")
 			)", "TestPhysicsEventSubscribe");
 
-			// 每帧:固定步产出事件 → 可变阶段(Late)由脚本层帧系统派发。
 			for (int frame = 0; frame < 180; ++frame)
 			{
 				scene.OnFixedUpdate(Timestep(1.0f / 60.0f));
@@ -1076,7 +1026,6 @@ int main()
 					"a sensor overlap that spans frames must produce Persist -- 2D sensor persist channel")
 			)", "TestPhysicsEventsDispatched");
 
-			// ecs:Off 必须真的注销物理事件订阅(句柄走独立区段,不能误伤组件观察者)。
 			RUN_OK(R"(
 				local after = 0
 				local handle = ecs:OnTrigger(function(e) after = after + 1 end)
@@ -1098,7 +1047,6 @@ int main()
 		}
 
 				// =====================================================================
-		// 14. ECS 拓扑扩展验证: Startup / Teardown / Interval / Condition / OnChange / Zero-GC
 		// =====================================================================
 		{
 			Scene scene(context);
@@ -1127,7 +1075,6 @@ int main()
 				assert(teardownRan == 0, "Teardown system must not run while scene is active")
 			)", "TestStartupRan");
 
-			// Interval 节流与 Condition 门禁验证
 			RUN_OK(R"(
 				intervalTicks = 0
 				gatedTicks = 0
@@ -1150,7 +1097,6 @@ int main()
 				})
 			)", "TestIntervalAndConditionRegister");
 
-			// 推进 5 帧,每帧 0.02s (总计 0.1s -> IntervalSys 触发 1 次; GatedSys gateOpen=false 不触发)
 			for (int i = 0; i < 5; ++i)
 				scene.OnUpdateRuntime(Timestep(0.02f));
 
@@ -1165,7 +1111,6 @@ int main()
 				assert(gatedTicks == 1, "Gated system must run when condition becomes true")
 			)", "TestGated1");
 
-			// OnChange 反应式变更监听验证 (数据写入触发观察者)
 			RUN_OK(R"(
 				changedHits = 0
 				local changeHandle = ecs:OnChange(Comp.Transform, function(entity, t)
@@ -1180,7 +1125,6 @@ int main()
 				assert(changedHits >= 1, "Writing field must trigger OnChange observer")
 			)", "TestOnChange");
 
-			// 零 GC 享元代理复用验证 (collectgarbage count 净增长为 0)
 			RUN_OK(R"(
 				local query = ecs:Query({ Comp.Transform })
 				local callback = function(entity, t)
@@ -1215,7 +1159,6 @@ int main()
 
 
 		// =====================================================================
-		// 12. Lua quat 类型、Quat 字段代理与 Input 快照绑定
 		// =====================================================================
 		{
 			Scene scene(context);
@@ -1255,7 +1198,7 @@ int main()
 
 			Scene::InputSnapshot snapshot;
 			snapshot.MouseDelta = glm::vec2(3.0f, -4.0f);
-			snapshot.MouseButtons = static_cast<uint16_t>(1u << 1);   // 右键
+			snapshot.MouseButtons = static_cast<uint16_t>(1u << 1);
 			scene.SetInputSnapshot(snapshot);
 
 			RUN_OK(R"(
@@ -1270,7 +1213,6 @@ int main()
 		}
 
 		// =====================================================================
-		// 13. 2D 像素相机组件与 IVec2 脚本代理读写验证
 		// =====================================================================
 		{
 			Scene scene(context);
@@ -1308,7 +1250,6 @@ int main()
 
 
 		// =====================================================================
-		// 15. Genex/AI 兼容性与游戏 UI 原语强化 (冒号容错 / UiMousePosition / ui.rect / ui.progressBar / ui.line)
 		// =====================================================================
 		{
 			Scene scene(context);
@@ -1380,14 +1321,12 @@ int main()
 		}
 
 				// =====================================================================
-		// 16. 高阶创作套件验证 (Audio.Play, Math 补间插值, ecs 实体工厂, ui 样式控件)
 		// =====================================================================
 		{
 			Scene scene(context);
 			ScriptEngine::SetActiveScene(&scene);
 			World::Audio::AudioSystem::Get().Initialize(true);
 			
-			// 1. Audio.Play 与 Math 补间验证
 			RunOk(
 				"local h1 = Audio.Play('ui_click', 0.8)\n"
 				"local h2 = Audio:Play('ui_click')\n"
@@ -1405,7 +1344,6 @@ int main()
 				"assert(Math.EaseOut(0.5) == 0.75)\n",
 				"Test16AudioMath", __LINE__);
 
-			// 2. 高阶实体工厂验证
 			RunOk(
 				"local frog = ecs.CreateMesh('Frog', 'models/frog.wmodel', 'materials/frog.wmat', 1, 2, 3)\n"
 				"assert(frog ~= nil)\n"
@@ -1443,7 +1381,6 @@ int main()
 			CHECK(foundSun);
 			CHECK(foundCam);
 
-			// 3. UI 锚点与样式化组件 (通过真实系统脚本加载)
 			const std::filesystem::path systemsDir = World::Paths::AssetRoot() / "scripts/systems";
 			std::filesystem::create_directories(systemsDir);
 			const std::filesystem::path uiProbeScript = systemsDir / "GodotKitUiProbe.luau";

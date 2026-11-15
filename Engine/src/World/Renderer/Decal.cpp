@@ -25,20 +25,16 @@ namespace World
 		const glm::vec4 localPos4 = invDecalTransform * glm::vec4(worldPos, 1.0f);
 		const glm::vec3 localPos = glm::vec3(localPos4);
 
-		// 局部盒体 [-1, 1]^3 边界裁剪
 		if (std::abs(localPos.x) > 1.0f || std::abs(localPos.y) > 1.0f || std::abs(localPos.z) > 1.0f)
 			return false;
 
-		// 法线掠射角防拉伸消隐 (Normal Cutoff)
 		const float cosTheta = glm::dot(glm::normalize(surfaceNormal), glm::normalize(-decalDirection));
 		const float cosCutoff = std::cos(glm::radians(std::clamp(normalCutoffDegrees, 0.0f, 89.0f)));
 		if (cosTheta < cosCutoff)
 			return false;
 
-		// 投影 UV: local X/Z 映射到 [0, 1]
 		outUV = glm::vec2(localPos.x * 0.5f + 0.5f, localPos.z * 0.5f + 0.5f);
 
-		// 综合边缘深度与法线夹角平滑衰减
 		const float normalFade = std::clamp((cosTheta - cosCutoff) / std::max(1.0f - cosCutoff, 1e-4f), 0.0f, 1.0f);
 		const float depthFade = 1.0f - std::abs(localPos.y);
 		outFade = normalFade * depthFade;
@@ -64,8 +60,6 @@ namespace World
 		if (cosTheta < cosCutoff)
 			return false;
 
-		// 局部投影空间 4 个角点在顶底面的射线
-		// 投影方向沿局部 -Y 轴；UV X 对应局部 X，UV Y 对应局部 Z
 		const glm::vec2 localCorners[4] = {
 			{ -1.0f, -1.0f },
 			{  1.0f, -1.0f },
@@ -94,7 +88,6 @@ namespace World
 			const float clampedT = std::clamp(t, 0.0f, 1.0f);
 			glm::vec3 pIntersect = wTop + clampedT * rayDir;
 
-			// 沿平面法线微量偏移 (Depth Bias 消除共面 Z-Fighting)
 			pIntersect += nPlane * 0.002f;
 			outPositions[i] = pIntersect;
 
@@ -136,7 +129,6 @@ namespace World
 				if (r > 1.0f)
 					continue;
 
-				// 弹孔核心区 (r < 0.22)
 				if (r < 0.22f)
 				{
 					pixels[idx + 0] = 25;
@@ -144,7 +136,6 @@ namespace World
 					pixels[idx + 2] = 30;
 					pixels[idx + 3] = 255;
 				}
-				// 灼烧内圈 (0.22 <= r < 0.38)
 				else if (r < 0.38f)
 				{
 					const float t = (r - 0.22f) / 0.16f;
@@ -153,7 +144,6 @@ namespace World
 					pixels[idx + 2] = 30;
 					pixels[idx + 3] = 245;
 				}
-				// 裂纹飞溅渐变外圈 (0.38 <= r <= 0.95)
 				else
 				{
 					const float jaggedR = r + 0.08f * std::sin(8.0f * theta) + 0.05f * std::cos(14.0f * theta);
@@ -168,7 +158,6 @@ namespace World
 					}
 				}
 
-				// 十字准星标线 (便于零配置下调试投影方位)
 				if ((std::abs(u) < 0.04f || std::abs(v) < 0.04f) && r >= 0.45f && r <= 0.85f)
 				{
 					pixels[idx + 0] = 255;

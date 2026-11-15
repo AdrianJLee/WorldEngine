@@ -21,11 +21,6 @@ namespace World::Rhi::OpenGL
 		WLD_CORE_ASSERT(desc.RenderPass, "FramebufferDesc requires a render pass");
 		const auto& passDesc = desc.RenderPass->GetDesc();
 
-		// P4-4a:resolve 目标(SubpassDesc::ResolveAttachments 指向的单采样附件)不是绘制附件。
-		// GL 要求同一个 FBO 里所有附件的采样数一致,把单采样 resolve 目标挂进来必然
-		// GL_FRAMEBUFFER_INCOMPLETE_MULTISAMPLE —— 该通道的全部绘制被静默丢弃。
-		// 它们只在通道末由 OpenGLCommandBuffer 的 blit resolve 写入(见 EndRenderPass 回放),
-		// 因此这里既不挂载、也不进 draw buffers。
 		std::vector<bool> isResolveTarget(passDesc.Attachments.size(), false);
 		for (const SubpassDesc& subpass : passDesc.Subpasses)
 			for (uint32_t index : subpass.ResolveAttachments)
@@ -47,10 +42,6 @@ namespace World::Rhi::OpenGL
 
 			if (IsDepthStencilFormat(attachment.Format))
 			{
-				// 挂点必须与纹理的实际分量匹配:带模板的(D24S8/D32S8)用 DEPTH_STENCIL,
-				// 纯深度的(D16/D32_SFLOAT)必须用 DEPTH —— 否则 core profile 判定
-				// INCOMPLETE_ATTACHMENT(0x8CD6),该渲染通道的所有绘制被静默丢弃
-				// (实测:D4 阴影图 D32_SFLOAT 被挂到 DEPTH_STENCIL 后,GL 阴影通道整帧不写)。
 				const bool hasStencil = attachment.Format == Format::D24_UNORM_S8_UINT ||
 					attachment.Format == Format::D32_SFLOAT_S8_UINT;
 				glNamedFramebufferTexture(m_ID,
@@ -65,18 +56,12 @@ namespace World::Rhi::OpenGL
 		if (!drawBuffers.empty())
 			glNamedFramebufferDrawBuffers(m_ID, static_cast<GLsizei>(drawBuffers.size()), drawBuffers.data());
 		else
-			// 纯深度/模板目标(如 D4 的阴影通道 FBO):core profile 下必须显式声明
-			// "没有颜色输出"。默认 draw buffer = GL_COLOR_ATTACHMENT0,而本 FBO 没有颜色附件,
-			// 完整性检查因此失败 → 该通道的所有绘制被**静默丢弃**(实测:阴影图从未被写入,
-			// 采样恒判"全在阴影里";GL 日志里只有一行 'framebuffer ... is incomplete')。
 			glNamedFramebufferDrawBuffer(m_ID, GL_NONE);
 
 		const GLenum status = glCheckNamedFramebufferStatus(m_ID, GL_FRAMEBUFFER);
 		if (status != GL_FRAMEBUFFER_COMPLETE)
 			WLD_CORE_WARN("OpenGL framebuffer '{0}' is incomplete (status=0x{1:x})", desc.DebugName,
 				static_cast<uint32_t>(status));
-		// 诊断(WLD_GL_TRACE_DRAW):把 FBO id 与它挂的纹理对起来 ——
-		// "预览画到了哪个目标、读回读的是哪张纹理"必须能对上号。
 		static const bool traceFramebuffers = std::getenv("WLD_GL_TRACE_DRAW") != nullptr;
 		if (traceFramebuffers)
 		{
@@ -107,9 +92,6 @@ namespace World::Rhi::OpenGL
 	{
 		if (attachmentIndex >= m_AttachmentIDs.size())
 			return -1;
-		// P4-4a:多采样附件不能 glReadPixels(一律 GL_INVALID_OPERATION,读回的是垃圾值)。
-		// 读回请用"resolve 目标(单采样)对应的附件下标",或走 RHI 的
-		// CopyTextureToBuffer(拾取路径就是这么做的:读 EntityTexture)。
 		if (attachmentIndex < m_Desc.Attachments.size())
 			if (const auto texture = std::dynamic_pointer_cast<OpenGLTexture>(m_Desc.Attachments[attachmentIndex]))
 				if (texture->GetDesc().Samples != SampleCount::Count1)

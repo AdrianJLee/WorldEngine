@@ -1,13 +1,4 @@
-// PLUG-T4 正例:脚本函数库注册(WeHostApi::RegisterScriptFunction / UnregisterScriptFunction)。
 //
-// 覆盖(插件侧证据全部经 host.Log 回传,由 World.Plugins 单测取回):
-//   * 坏描述干净拒绝:StructSize 不足 / ABI 不符 / 空名 / 名字缺命名空间 / 签名非法 / 无回调;
-//   * 重复 name(本插件内)= 拒绝(不覆盖);
-//   * 真注册三个函数:`hello.ping`(number+number→number)、`hello.echo`(string→string)、
-//     `hello.boom`(抛 C++ 异常 —— 单测用它钉"异常不跨 ABI 边界,转成 Lua error");
-//   * 导出 `scriptlib.unregister`:按需注销 `hello.echo` 两次(幂等),单测据此断言注销路径;
-//   * Unregister 与注册成对(幂等),卸载后账本与 VM 全局表都不留成员。
-// 只依赖公共 ABI 头(不链接 World)。
 #include "PluginTestSupport.h"
 
 #include <cstddef>
@@ -59,7 +50,6 @@ namespace
 
 	bool RegisterBadDescriptors(const WeHostApi& host)
 	{
-		// ① StructSize 小于宿主读取所需的前缀(读不到 Callback 字段)→ 干净拒绝。
 		WeScriptFunctionDesc smallSize;
 		smallSize.StructSize = offsetof(WeScriptFunctionDesc, Callback);
 		smallSize.Name = "hello.small";
@@ -68,7 +58,6 @@ namespace
 		WeTestPlugin::Log(sizeOk ? "scriptlib-size-accepted" : "scriptlib-size-rejected",
 			sizeOk ? WePluginLogError : WePluginLogInfo);
 
-		// ② ABI 不等值 → 干净拒绝。
 		WeScriptFunctionDesc badAbi;
 		badAbi.AbiVersion = WE_PLUGIN_ABI_VERSION + 1;
 		badAbi.Name = "hello.badabi";
@@ -77,7 +66,6 @@ namespace
 		WeTestPlugin::Log(abiOk ? "scriptlib-abi-accepted" : "scriptlib-abi-rejected",
 			abiOk ? WePluginLogError : WePluginLogInfo);
 
-		// ③ 空名 → 干净拒绝。
 		WeScriptFunctionDesc emptyName;
 		emptyName.Name = "";
 		emptyName.Callback = &Ping;
@@ -85,7 +73,6 @@ namespace
 		WeTestPlugin::Log(emptyOk ? "scriptlib-empty-accepted" : "scriptlib-empty-rejected",
 			emptyOk ? WePluginLogError : WePluginLogInfo);
 
-		// ④ 名字缺命名空间(没有点)→ 干净拒绝。
 		WeScriptFunctionDesc noNamespace;
 		noNamespace.Name = "nodot";
 		noNamespace.Callback = &Ping;
@@ -93,7 +80,6 @@ namespace
 		WeTestPlugin::Log(namespaceOk ? "scriptlib-nonamespace-accepted" : "scriptlib-nonamespace-rejected",
 			namespaceOk ? WePluginLogError : WePluginLogInfo);
 
-		// ⑤ 签名非法(缺右括号)→ 干净拒绝。
 		WeScriptFunctionDesc badSignature;
 		badSignature.Name = "hello.badsig";
 		badSignature.Signature = "(value: number";
@@ -102,7 +88,6 @@ namespace
 		WeTestPlugin::Log(signatureOk ? "scriptlib-badsig-accepted" : "scriptlib-badsig-rejected",
 			signatureOk ? WePluginLogError : WePluginLogInfo);
 
-		// ⑥ 没有回调 → 干净拒绝。
 		WeScriptFunctionDesc noCallback;
 		noCallback.Name = "hello.nocallback";
 		const bool callbackOk = host.RegisterScriptFunction(host.UserData, &noCallback);
@@ -112,7 +97,6 @@ namespace
 		return !sizeOk && !abiOk && !emptyOk && !namespaceOk && !signatureOk && !callbackOk;
 	}
 
-	// 导出入口:按需注销一个函数(单测经 LookupExport 调用);幂等。
 	bool UnregisterByName(const char* rawName)
 	{
 		const WeHostApi& host = WeTestPlugin::Host();
@@ -152,7 +136,6 @@ namespace
 		ping.Doc = "Adds two numbers and returns the sum.";
 		ping.Callback = &Ping;
 		const bool pingOk = host.RegisterScriptFunction(host.UserData, &ping);
-		// 重复 name(同一插件内)= 拒绝(不覆盖)。
 		const bool duplicate = host.RegisterScriptFunction(host.UserData, &ping);
 		WeTestPlugin::Log(pingOk ? "scriptlib-ping-registered" : "scriptlib-ping-register-failed",
 			pingOk ? WePluginLogInfo : WePluginLogError);
@@ -191,7 +174,6 @@ namespace
 			WeTestPlugin::Log("script unregister surface missing", WePluginLogError);
 			return;
 		}
-		// 按契约成对注销(即使已经被导出回调注销过 —— 幂等)。
 		const bool first = host.UnregisterScriptFunction(host.UserData, kPingName);
 		const bool second = host.UnregisterScriptFunction(host.UserData, kEchoName);
 		const bool third = host.UnregisterScriptFunction(host.UserData, kBoomName);

@@ -34,11 +34,7 @@ namespace World::UI
 			for (const UiNode& child : node.Children)
 				FlattenNode(child, index, depth + 1, out);
 		}
-		// ---- M45:AutoSize 的属性读取(与 `UiPainter` 的取值口径一致)----
 		//
-		// 布局不解析主题令牌(`$token`,见 UiTypes.h 口径),但**本地化必须解析**:文本属性写的是
-		// `@key` / `@key|兜底`,按 key 量宽会让"框收紧到文字"与实际绘制错位。解码规则与
-		// `UiPainter.cpp::Localized` 同一份(M33 内联兜底)。
 		const std::string* FindPropValue(const UiNodeInstance& node, std::string_view name)
 		{
 			if (node.Source == nullptr)
@@ -59,7 +55,6 @@ namespace World::UI
 			return end != value->c_str() ? parsed : fallback;
 		}
 
-		// 同一取值口径的布尔版(`"1"/"true"/"yes"/"on"`),与 `UiPainter::TokenBool` 一致。
 		bool BoolPropValue(const UiNodeInstance& node, std::string_view name, bool fallback)
 		{
 			const std::string* value = FindPropValue(node, name);
@@ -81,7 +76,7 @@ namespace World::UI
 			const std::string key(text.substr(1, separator - 1));
 			const std::string fallback(text.substr(separator + 1));
 			if (key.empty() || fallback.empty())
-				return text;   // 写法非法 = 按"没有本地化"处理(与绘制同口径)
+				return text;
 			return Wui::Tr(key, fallback);
 		}
 	}
@@ -111,12 +106,9 @@ namespace World::UI
 		for (const UiNode& root : m_Document.Nodes)
 			FlattenNode(root, -1, 0, m_Nodes);
 
-		// M10:滚动是运行态(不在文档里),按稳定 Id 存;重建实例树时清空。
-		// 热重载"按 Id 迁移运行态"由宿主决定,不在这里隐式保留。
 		m_ScrollOffsets.clear();
 		m_ScrollContentSizes.clear();
 		m_AppliedScrollOffsets.assign(m_Nodes.size(), glm::vec2 { 0.0f, 0.0f });
-		// M45:AutoSize 的"拉伸锚定不参与"warning 每节点只报一次。
 		m_AutoSizeStretchWarned.assign(m_Nodes.size(), 0);
 		return true;
 	}
@@ -244,30 +236,16 @@ namespace World::UI
 			if (m_Nodes[i].Parent != -1)
 				continue;
 			const UiAnchor& anchor = m_Nodes[i].Source->Anchor;
-			// 根节点相对视口内容矩形(已扣安全区)锚定;RelativeToSafeArea 对根是冗余声明。
 			PlaceNode(static_cast<int>(i), ResolveAnchor(anchor, viewport.ContentRect));
 		}
 
-		// M10:布局重建后,把运行态滚动偏移重新作用到滚动容器的后代(增量基准清零 ⇒ 幂等)。
-		// M45:先按内容收紧 AutoSize 节点,再应用滚动偏移(用最终矩形算内容尺寸)。
 		TightenAutoSizeNodes();
 		m_AppliedScrollOffsets.assign(m_Nodes.size(), glm::vec2 { 0.0f, 0.0f });
 		ApplyScrollOffsets();
 		return true;
 	}
-	// ---- M45:AutoSize(自动尺寸)----
 	//
-	// 顺序与理由(本包最容易做错的地方):
-	//  ① 收紧在**容器 Solver 之后**跑:容器的内容尺寸(派工单口径 ③)= 直接子节点**矩形**的
-	//     并集 + Layout.Padding;子矩形只有 PlaceNode 递归跑完才存在,不可能量得更早;
-	//  ② 节点下标**降序**遍历 = Build 前序展平的逆序 ⇒ 先算子、后算父,AutoSize 容器量到的
-	//     是**已经收紧过**的子矩形,不会把子节点的 authored 旧尺寸当成内容;
-	//  ③ 收紧在 ApplyScrollOffsets **之前**跑:滚动内容尺寸与钳位必须基于最终矩形,否则
-	//     AutoSize 之后滚动区量的还是旧内容尺寸(滚不动 / 被钳回 0)。
 	//
-	// 已知取舍(不静默):Row/Column/Grid/Flex 容器内的 AutoSize 子节点由父容器按**槽位**摆放,
-	// 收紧只改子节点自身的框(锚点不动 ⇒ 默认 Pivot=0.5 时围绕槽位中心收紧),父容器本轮不围绕
-	// 收紧后的尺寸重新分配槽位;"父容器按内容回流"留给后续工作包。
 
 	bool UiScreen::IsAutoSizeEligible(std::size_t index)
 	{
@@ -279,8 +257,6 @@ namespace World::UI
 		if (anchor.Min.x == anchor.Max.x && anchor.Min.y == anchor.Max.y)
 			return true;
 
-		// 拉伸锚定(任一轴 Min != Max):尺寸由锚框决定,AutoSize 不参与。warning 每节点
-		// 只报一次(按节点下标),否则 Layout 每帧调用会把日志刷屏。
 		if (index < m_AutoSizeStretchWarned.size() && m_AutoSizeStretchWarned[index] == 0)
 		{
 			m_AutoSizeStretchWarned[index] = 1;
@@ -292,7 +268,6 @@ namespace World::UI
 
 	bool UiScreen::ComputeAutoSizeContent(const UiNodeInstance& node, glm::vec2& outSize) const
 	{
-		// ① 类型自报(程序化 List/Grid 的内容不是文档子节点;与滚动内容尺寸同一钩子)。
 		const UiNodeTypeDesc* type = UiNodeRegistry::Find(node.Type);
 		glm::vec2 reported { 0.0f, 0.0f };
 		if (type != nullptr && type->ContentSize != nullptr && type->ContentSize(node, reported))
@@ -301,19 +276,12 @@ namespace World::UI
 			return true;
 		}
 
-		// ② 文本类:按**该控件真实的排版口径**量,不是统一按某一个字段名。
 		//
-		// 为什么要分型(用户报障「比如文本框,几个文本却要占很大的地方」):各控件画文字的方式
-		// 不同 —— 文本框是 `padding + [label + 6] + (value|placeholder) + padding`;复选框/开关是
-		// `boxSize + 间距 + label`;按钮是 `padding + label + padding`;文本是 `text`(兜底 `label`)。
-		// 用同一套"量 text 字段"必然对不上真实尺寸。下面逐型复刻各自的排版,数值与 `UiPainter` 的
-		// 同一常量对齐(字号 15、内边距 8、方框 16、label 与文字之间 6 —— 见各 Paint* 实现)。
 		const std::string typeName = node.Type;
 		const float font = NumberPropValue(node, "fontSize", 15.0f);
 		const auto measure = [&](const std::string& text) {
 			return text.empty() ? 0.0f : Wui::MeasureTextWithHook(text, font, Wui::WuiFontFamily::Ui);
 		};
-		// 属性文本取值(与 `UiPainter::TokenText` 的口径一致:取值 + 本地化解码)。
 		const auto propText = [&](const char* name) -> std::string {
 			const std::string* raw = FindPropValue(node, name);
 			return raw != nullptr ? LocalizedText(*raw) : std::string();
@@ -327,7 +295,6 @@ namespace World::UI
 		if (typeName == "TextField")
 		{
 			const float padding = NumberPropValue(node, "padding", 8.0f);
-			// 空值时画的是 placeholder(见 PaintTextField);两者都空 ⇒ 只有一个内边距的最小行。
 			const std::string shown = valueText.empty() ? placeholderText : valueText;
 			const float labelPart = labelText.empty() ? 0.0f : measure(labelText) + 6.0f;
 			outSize = glm::vec2 { padding + labelPart + measure(shown) + padding,
@@ -336,7 +303,6 @@ namespace World::UI
 		}
 		if (typeName == "Checkbox" || typeName == "Toggle")
 		{
-			// `boxSize + 6 + label`,行高 = max(boxSize, 字号)(见 PaintCheckbox / PaintToggle)。
 			const float box = NumberPropValue(node, "boxSize", 16.0f);
 			outSize = glm::vec2 { box + (labelText.empty() ? 0.0f : 6.0f + measure(labelText)),
 				std::max(box, font) };
@@ -350,11 +316,7 @@ namespace World::UI
 		}
 		if (typeName == "Label")
 		{
-			// 文本节点:内容 = `text`,兜底 `label`(与 PaintLabel 同一优先级)。
 			const std::string shown = contentText.empty() ? labelText : contentText;
-			// M54b:多行口径必须与 `PaintLabel` **同一函数**(否则"量出来的高度"与"画出来的
-			// 行数"必然漂移 —— 这是 AutoSize 最容易错的地方)。`wrap` 时按当前宽折行,高度按行距;
-			// 未 wrap 时显式 `\n` 仍然换行。
 			const bool wrap = BoolPropValue(node, "wrap", false);
 			const float lineStep = std::max(font, 0.0f)
 				* std::max(1.0f, NumberPropValue(node, "lineHeight", 1.25f));
@@ -368,7 +330,6 @@ namespace World::UI
 		}
 		if (typeName == "ProgressBar")
 		{
-			// 只有文字长度有意义(进度条长度是设计意图,不收紧);没文字 ⇒ 不参与。
 			if (labelText.empty())
 				return false;
 			outSize = glm::vec2 { measure(labelText), std::max(font, 0.0f) };
@@ -376,13 +337,11 @@ namespace World::UI
 		}
 		if (!titleText.empty())
 		{
-			// 带标题的容器(面板/卡片):按标题 + 内边距收紧到"能放下标题"。
 			const float padding = NumberPropValue(node, "padding", 0.0f);
 			outSize = glm::vec2 { measure(titleText) + padding * 2.0f, std::max(font, 0.0f) + padding * 2.0f };
 			return true;
 		}
 
-		// ③ 子的包围盒(容器;降序遍历 ⇒ 子节点的框已经收紧过)+ Layout.Padding。
 		if (node.Source != nullptr && !node.Children.empty())
 		{
 			bool any = false;
@@ -409,12 +368,11 @@ namespace World::UI
 			return true;
 		}
 
-		return false;   // ④ 都没有 ⇒ 不改(保持 authored Size)
+		return false;
 	}
 
 	void UiScreen::TightenAutoSizeNodes()
 	{
-		// 降序 = 先算子、后算父(理由见上方顺序说明)。
 		for (std::size_t i = m_Nodes.size(); i-- > 0;)
 		{
 			if (!IsAutoSizeEligible(i))
@@ -428,8 +386,6 @@ namespace World::UI
 			const UiAnchor& anchor = node.Source->Anchor;
 			const float width = std::max(content.x, 0.0f);
 			const float height = std::max(content.y, 0.0f);
-			// 保持锚点不动(等价于用新尺寸重解一次点锚定):默认 Pivot=0.5 ⇒ 围绕中心收紧,
-			// Pivot=(0,0) ⇒ 左上角不动 —— 不这样收紧会连带把节点挪位。
 			const float anchorX = node.Rect.X + anchor.Pivot.x * node.Rect.W;
 			const float anchorY = node.Rect.Y + anchor.Pivot.y * node.Rect.H;
 			node.Rect.W = width;
@@ -442,12 +398,10 @@ namespace World::UI
 	const UiNodeInstance* UiScreen::HitTest(glm::vec2 physicalPoint) const
 	{
 		const glm::vec2 designPoint = m_Viewport.PhysicalToDesign(physicalPoint);
-		// 后序 = 绘制顺序的逆序:最后画的先命中(最上层赢)。
 		for (std::size_t i = m_Nodes.size(); i-- > 0;)
 		{
 			if (!HitTestDesign(m_Nodes[i].Rect, m_Viewport, physicalPoint))
 				continue;
-			// M10:滚动容器裁剪之外的部分不可命中(与 `UiPainter` 压的裁剪矩形同一口径)。
 			if (!PointInsideScrollAncestors(static_cast<int>(i), designPoint))
 				continue;
 			return &m_Nodes[i];
@@ -455,7 +409,6 @@ namespace World::UI
 		return nullptr;
 	}
 
-	// ---- 滚动(M10)----
 
 	bool UiScreen::IsScrollContainerIndex(std::size_t index) const
 	{
@@ -476,7 +429,6 @@ namespace World::UI
 			const UiProp* prop = node.Source->FindProp(name);
 			return prop != nullptr ? std::string_view(prop->Value) : std::string_view();
 		};
-		// 与 `UiInputRouter::IsScrollContainer` 同一份规则(见 UiTypes 的同一实现)。
 		return IsUiScrollContainerProps(valueOf("scrollable"), valueOf("scroll"), valueOf("overflow"));
 	}
 
@@ -497,20 +449,12 @@ namespace World::UI
 		if (explicitIt != m_ScrollContentSizes.end())
 			return explicitIt->second;
 
-		// 类型自报(程序化列表/网格:行不是文档子节点,子的包围盒量不到内容)。
 		const UiNodeTypeDesc* type = UiNodeRegistry::Find(node.Type);
 		glm::vec2 reported { 0.0f, 0.0f };
 		if (type != nullptr && type->ContentSize != nullptr && type->ContentSize(node, reported))
 			return reported;
 
-		// 子的包围盒(设计空间),**以容器左上角为内容原点**:内容从容器原点起算,
-		// 越界只向正方向延伸(负偏移的子节点 = 内容起点之上,随偏移 0 被裁剪)。
-		// 以容器自身为下界 ⇒ 无子节点/内容更小 ⇒ 内容 = 容器(偏移恒 0)。
 		//
-		// 关键:子节点的矩形**已经被滚动偏移平移过**(ApplyScrollOffsets 的增量是净位移
-		// `-applied`)。若直接量已平移的矩形,偏移一旦生效内容就会"缩回"容器内,下一次
-		// 钳位又把偏移压回 0(实测:滚 9999 → 150,再滚 10 → 0)。因此这里把本容器**已应用
-		// 的位移加回去**,量的是"偏移为 0 时"的内容包围盒。
 		const glm::vec2 applied = (static_cast<std::size_t>(index) < m_AppliedScrollOffsets.size())
 			? m_AppliedScrollOffsets[static_cast<std::size_t>(index)]
 			: glm::vec2 { 0.0f, 0.0f };
@@ -608,8 +552,6 @@ namespace World::UI
 		if (m_AppliedScrollOffsets.size() != m_Nodes.size())
 			m_AppliedScrollOffsets.assign(m_Nodes.size(), glm::vec2 { 0.0f, 0.0f });
 
-		// 前序 = 外层容器先于内层。外层先把整个家族(含内层容器)平移,内层再在
-		// 已平移的家族里平移自己的后代;位移是纯加法 ⇒ 增量式可重复调用。
 		for (std::size_t i = 0; i < m_Nodes.size(); ++i)
 		{
 			if (!IsScrollContainerIndex(i))

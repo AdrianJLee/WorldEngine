@@ -10,7 +10,6 @@
 
 namespace World::Wui
 {
-	// 最小 JSON 值/解析器/序列化器:为布局持久化与配置提供无外部依赖的数据格式。
 	class WLD_API JsonValue
 	{
 	public:

@@ -70,12 +70,10 @@ namespace World
 			if (stripped.rfind("assets/", 0) == 0 || stripped.rfind("assets\\", 0) == 0)
 				stripped = stripped.substr(7);
 
-			// 优先资产内容根 (Paths::AssetRoot(), 即 <ProjectRoot>/assets)
 			std::filesystem::path fromAsset = Paths::AssetRoot() / stripped;
 			if (std::filesystem::exists(fromAsset, ec))
 				return fromAsset;
 
-			// 历史兼容兜底（老路径可能遗留在项目根目录）
 			std::filesystem::path fromProj = Paths::ProjectDir() / stripped;
 			if (std::filesystem::exists(fromProj, ec))
 				return fromProj;

@@ -48,7 +48,6 @@ namespace World
 			int width = 0;
 			int height = 0;
 			int channels = 0;
-			// 统一解成 RGBA8:调用方(压缩器)只认一种内存形态。
 			stbi_uc* pixels = stbi_load_from_memory(bytes.data(), static_cast<int>(bytes.size()),
 				&width, &height, &channels, 4);
 			if (!pixels || width <= 0 || height <= 0)
@@ -77,7 +76,6 @@ namespace World
 			return true;
 		}
 
-		// sRGB <-> 线性(快速近似;与我们着色器侧的 pow(2.2) 口径一致)。
 		inline uint8_t ToLinearByte(uint8_t value)
 		{
 			const float linear = std::pow(static_cast<float>(value) / 255.0f, 2.2f);
@@ -90,7 +88,6 @@ namespace World
 			return static_cast<uint8_t>(std::lround(std::clamp(srgb, 0.0f, 1.0f) * 255.0f));
 		}
 
-		// 盒式降采样(2x2 → 1);srgb=true 时先转线性再平均(避免缩小后整体变暗)。
 		void DownsampleBox(const ImageRGBA8& source, ImageRGBA8& out, bool srgb)
 		{
 			const uint32_t width = std::max(1u, source.Width / 2);
@@ -133,7 +130,6 @@ namespace World
 			}
 		}
 
-		// 等比缩放到"最长边 = maxSize"(maxSize=0 或未超限时不动)。
 		void ResizeToMaxSize(ImageRGBA8& image, uint32_t maxSize, bool srgb)
 		{
 			if (maxSize == 0)
@@ -155,7 +151,6 @@ namespace World
 			}
 			if (current.Width != targetWidth || current.Height != targetHeight)
 			{
-				// 非 2 的幂比例:做一次最近邻采样兜底(只在 max_size 非 2 的幂时走到)。
 				ImageRGBA8 resized;
 				resized.Width = targetWidth;
 				resized.Height = targetHeight;
@@ -190,7 +185,6 @@ namespace World
 			}
 		}
 
-		// 单张 mip 编码:块格式逐 4x4 取块(边缘 clamp),未压缩则整幅拷。
 		bool EncodeMip(TextureBlockFormat format, const ImageRGBA8& image, bool srgb,
 			std::vector<uint8_t>& out, std::string& error)
 		{
@@ -379,7 +373,6 @@ namespace World
 
 		TextureArtifactHeader header;
 		header.Format = format;
-		// BC4/BC5 只有 1~2 个通道,sRGB 标志对它们没有意义。
 		header.Srgb = srgb && format != TextureBlockFormat::Bc4 && format != TextureBlockFormat::Bc5;
 		header.Premultiplied = settings.PremultiplyAlpha;
 		header.Width = image.Width;
@@ -442,9 +435,6 @@ namespace World
 			return stats;
 		}
 
-		// M4-TEX P0(资产形态):设置的家是**资产** `<主名>.wtex`(与 .wmodel 同构),
-		// 不是旁路 sidecar。一轮烘焙 = ① 遍历资产(用资产里的设置)→ ② 没有资产的源图按默认设置。
-		// 产物一律按**源图**逻辑路径命名(`textures/Icon.png.wtexc`),运行时只有一条查找规则。
 		std::vector<std::filesystem::path> assets;
 		std::vector<std::filesystem::path> images;
 		for (std::filesystem::recursive_directory_iterator iterator(sourceRoot,
@@ -469,14 +459,11 @@ namespace World
 			std::filesystem::path Source;
 			std::filesystem::path Relative;
 			TextureImportSettings Settings;
-			// 单文件容器(`.wtex` 内嵌图像)优先;为空才去读 `Source` 的字节。
 			std::vector<uint8_t> Payload;
 			bool FromAsset = false;
 		};
 		std::vector<BakeItem> items;
 		std::vector<std::string> claimed;
-		// 产物名 = `<主名>.wtexc`(用户 2026-09-25:「名字里不需要有源文件的后缀」)
-		// ⇒ **同一目录同主名**的两个源图会撞名:资产指到的那个优先,其余判冲突报错(不猜、不覆盖)。
 		std::vector<std::string> claimedArtifacts;
 		const auto artifactKey = [](const std::filesystem::path& relative)
 		{
@@ -500,7 +487,6 @@ namespace World
 			}
 			const TextureImportSettings& settings = container.Settings;
 
-			// ① 单文件容器:直接用内嵌字节烘,不依赖任何外部源图(用户口径「都是一个的东西为什么不用一个」)。
 			if (!container.Payload.empty())
 			{
 				std::error_code relativeError;
@@ -539,11 +525,9 @@ namespace World
 				continue;
 			}
 
-			// ② legacy:只有设置 + `source:`(或同主名图片)的旧式文件。
 			std::filesystem::path source;
 			if (!settings.Source.empty())
 			{
-				// 显式 source:内容根相对路径;不许绝对路径、不许 ".." 逃出内容根。
 				const std::filesystem::path declared(settings.Source);
 				bool escapes = declared.is_absolute() || declared.has_root_name();
 				for (const auto& part : declared)
@@ -567,7 +551,6 @@ namespace World
 			}
 			else
 			{
-				// 缺省:同目录、同主名的图片(按固定扩展名顺序找第一个存在的)。
 				static const char* const kCandidates[] =
 					{ ".png", ".jpg", ".jpeg", ".tga", ".bmp" };
 				for (const char* extension : kCandidates)
@@ -619,8 +602,6 @@ namespace World
 
 		for (const std::filesystem::path& image : images)
 		{
-			// 同主名资产在场 ⇒ 这张源图归资产管:资产坏就**失败在资产上**,
-			// 不在这里用默认设置偷偷烘一份(否则"坏资产"会变成静默的错误贴图)。
 			const std::filesystem::path siblingAsset =
 				image.parent_path() / (image.stem().string() + ".wtex");
 			std::error_code siblingError;
@@ -638,7 +619,7 @@ namespace World
 			}
 			const std::string logical = relative.generic_string();
 			if (std::find(claimed.begin(), claimed.end(), logical) != claimed.end())
-				continue;   // 已由资产接管
+				continue;
 			const std::string key = artifactKey(relative);
 			if (std::find(claimedArtifacts.begin(), claimedArtifacts.end(), key) != claimedArtifacts.end())
 			{
@@ -674,7 +655,6 @@ namespace World
 				+ std::to_string(settings.Hash()) + "-v" + std::to_string(kTextureArtifactVersion) + ".wtexc";
 			const std::filesystem::path cachePath = cacheDir.empty() ? std::filesystem::path()
 				: cacheDir / cacheKey;
-			// 产物名 = `<主名>.wtexc`(同目录),例如 textures/Icon.png → textures/Icon.wtexc。
 			const std::filesystem::path outputPath = outputRoot / item.Relative.parent_path()
 				/ (item.Relative.stem().generic_string() + ".wtexc");
 
@@ -716,7 +696,6 @@ namespace World
 				++stats.UpToDate;
 			}
 
-			// 产物与已存在的逐字节一致时不重写(增量日志干净,时间戳不抖)。
 			std::error_code outputError;
 			if (std::filesystem::exists(outputPath, outputError))
 			{

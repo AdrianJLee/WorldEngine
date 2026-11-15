@@ -49,8 +49,6 @@ namespace World
 			return self;
 		}
 
-		// W3d 白名单:回调内同步增删无运行时副作用的纯数据组件。
-		// 脚本/2D 物理组件不在表内,仍走既有的延迟提交/拒绝规则。
 		bool IsSynchronousScriptComponent(entt::id_type component)
 		{
 			return component == entt::type_id<TransformComponent>().hash()
@@ -61,7 +59,6 @@ namespace World
 				|| component == entt::type_id<HierarchyComponent>().hash();
 		}
 
-		// W3f:2D 物理组件在脚本回调内也允许同步新增(实体层补建 Box2D 刚体)。
 		bool IsPhysicsComponent(entt::id_type component)
 		{
 			return component == entt::type_id<RigidBody2DComponent>().hash()
@@ -69,7 +66,6 @@ namespace World
 				|| component == entt::type_id<CircleCollider2DComponent>().hash();
 		}
 
-		// 相对路径先按内容根解析;绝对路径原样使用(与 ScriptEngine 读脚本源码同一口径)。
 		std::string ResolvePrefabPath(const std::string& path)
 		{
 			const std::filesystem::path requested(path);
@@ -78,8 +74,6 @@ namespace World
 			return (World::Paths::AssetRoot() / requested).string();
 		}
 
-		// 回调内走白名单结构写窗口;停止(含 OnDestroy)与回调外的活动场景由
-		// ScriptWriteScope / AssertStructuralWrite 给出可读错误。
 		template <typename Fn>
 		auto WithScriptWrite(Scene& scene, Fn&& fn) -> decltype(fn())
 		{
@@ -93,14 +87,10 @@ namespace World
 			return fn();
 		}
 
-		// ---- W3f:2D 物理运行时 API 的参数/前置条件 ----
-		// 错误文本与 Entity 其它方法的既有口径一致:Entity:<方法名> + 可读原因。
-		// 返回 Box2D 刚体句柄(不是组件引用):调用方只读组件,避免在回调内触发结构写检查。
 		b2BodyId RequirePhysicsBody(Entity& entity, const char* operation)
 		{
 			if (!entity.IsValid())
 				throw std::logic_error(std::string("Entity:") + operation + " requires a live entity");
-			// 用 const registry:非 const 重载带 AssertStructuralWrite,而物理读写可以从脚本回调内调用。
 			const Scene& scene = *entity.GetScene();
 			auto* body = scene.GetRegistry().try_get<RigidBody2DComponent>(static_cast<entt::entity>(entity));
 			if (!body)
@@ -109,7 +99,6 @@ namespace World
 			if (!scene.IsPhysics2DRunning())
 				throw std::logic_error(std::string("Entity:") + operation +
 					" requires a running 2D physics world; start the runtime first");
-			// WP3:句柄不在组件里,走场景的运行态查询(世界已确认在跑)。
 			const b2BodyId bodyId = entity.GetScene()->GetPhysicsBody2D(static_cast<entt::entity>(entity));
 			if (!b2Body_IsValid(bodyId))
 				throw std::logic_error(std::string("Entity:") + operation +
@@ -411,7 +400,6 @@ namespace World
 						const Schema::TypeSchema& schema = RequireComponentType(*entity, typeName, "GetComponent");
 						if (!entity->HasComponent(schema.Storage->ComponentId))
 							return ScriptValue::Nil();
-						// W3a-A1:返回 schema 驱动的字段代理(读写按 FieldSchema::Get/Set,零 per-field 生成物)。
 						return MakeComponentProxy(context, *entity, schema);
 					} },
 				{ "AddComponent", [](const ScriptValue* args, std::size_t count) -> ScriptValue
@@ -428,10 +416,6 @@ namespace World
 						Scene* scene = entity->GetScene();
 						if (scene->IsActive())
 						{
-							// W3d:白名单纯数据组件在回调内同步提交,当帧即可读/渲染;
-							// W3f:2D 物理组件(刚性体/碰撞体)走同一条白名单路径,由实体层立即补建 Box2D 刚体;
-							// 其余组件保持既有延迟提交(提交点/下一帧生效)。
-							// 注意:实体层的 CheckAdd 只在回调内放行物理组件,提交点仍按既有规则拒绝。
 							if (scene->IsInsideScriptCallback() &&
 								(IsSynchronousScriptComponent(componentId) || IsPhysicsComponent(componentId)))
 							{
@@ -860,7 +844,6 @@ namespace World
 			desc.UserdataSize = sizeof(Entity);
 			desc.Methods = methods;
 			desc.MethodCount = sizeof(methods) / sizeof(methods[0]);
-			// Entity 现在是 16 字节平凡析构类型(Trivially Destructible),不再需要终结器,大幅释放 Luau GC 压力
 			desc.Destructor = nullptr;
 
 			std::string error;

@@ -18,8 +18,6 @@ namespace World::Level
 		virtual ~StreamableChunk() override;
 
 		bool LoadFromFile(const std::filesystem::path& chunkPath, std::string* outError = nullptr);
-		// 从内存字节载入(发行包里块在 vpak 内,只能经 Vfs::Read 取字节,没有文件路径)。
-		// 与 LoadFromFile 共用同一套解析与校验 —— 载入来源有两处,格式只有一处。
 		bool LoadFromMemory(const std::vector<uint8_t>& bytes, const std::string& sourceName = {},
 			std::string* outError = nullptr);
 
@@ -39,8 +37,6 @@ namespace World::Level
 		const StaticEntityRecord* GetRecords() const;
 		size_t GetSpawnedCount() const;
 
-		// 块内是否带**组件载荷**(v2 的实体文档段)。带载荷时激活会还原实体全部组件;
-		// 不带(v1 老块)时退化为"名字 + Transform"。
 		bool HasComponentPayload() const;
 		size_t GetDocumentCount() const;
 

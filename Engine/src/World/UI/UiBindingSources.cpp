@@ -24,21 +24,7 @@
 #include <variant>
 #include <vector>
 
-// `ecs:` / `service:` / `script:` 解析器。前两者 = 工作包 M26,数据源 = `UiBindingContext`(见头文件);
-// `script:` = M38,数据源 = `ScriptEngine`(只读查询口 `ReadScriptValue`,无 VM 时给可读 error)。
 //
-// `service:` 支持的只读查询(其余 = false + 可读 error;报告里列出未接的):
-//   * `service:input.<action>`      → 动作是否按下("1"/"0",`InputService::ActionDown`)
-//   * `service:input.axis.<axis>`   → 轴值(文本数值,`InputService::Axis`)
-//   * `service:input.players`       → 玩家数
-//   * `service:level.state`         → 加载状态名(`LevelLoadStateName`)
-//   * `service:level.loading`       → 是否正在加载("1"/"0")
-//   * `service:level.primary`       → 主关卡 id
-//   * `service:level.pending`       → 排队中的关卡 id
-//   * `service:level.error`         → 最近一次加载错误
-//   * `service:save.exists`         → 会话是否挂了 SaveService("1"/"0")
-//   * `service:save.global.<key>`   → 存档全局块的类型化值(未设置 = 可读 error)
-// **未接**(需磁盘 I/O 或会发明语义,留给项目):`save.slots`/`save.list`、任何"改状态"的查询。
 
 namespace
 {
@@ -54,12 +40,9 @@ namespace
 		return false;
 	}
 
-	// ---- 值 → 文本(属性文本协议:bool "true"/"false"、数值十进制、向量逗号分隔)----
 
 	std::string FloatToText(double value)
 	{
-		// 整数数值不带小数点(1.5 → "1.5",-2.0 → "-2");其余用**经典 locale** 的默认精度
-		// (6 位有效数字)⇒ 与进程 locale 无关,逐字节确定。
 		const double truncated = value < 0.0 ? std::ceil(value) : std::floor(value);
 		if (value == truncated && std::fabs(value) < 1.0e15)
 			return std::to_string(static_cast<long long>(value));
@@ -99,7 +82,7 @@ namespace
 		using ValueType = std::decay_t<Item>;
 		if constexpr (std::is_same_v<ValueType, std::monostate>)
 		{
-			ok = false;   // 未设 = 不猜(调用方报可读错误)
+			ok = false;
 		}
 		else if constexpr (std::is_same_v<ValueType, bool> || std::is_arithmetic_v<ValueType>)
 		{
@@ -173,7 +156,7 @@ namespace
 		}
 		else
 		{
-			ok = false;   // 未覆盖的替代项:不猜,由调用方报可读错误
+			ok = false;
 		}
 	}
 
@@ -188,7 +171,6 @@ namespace
 		return true;
 	}
 
-	// ---- schema 反射入口(唯一:SchemaRegistry 查类型 + FieldSchema::Get 读值)----
 
 	const FieldSchema* FindFieldByName(const TypeSchema& schema, std::string_view name)
 	{
@@ -224,7 +206,6 @@ namespace
 		return entt::null;
 	}
 
-	// `<Entity>` = Tag 名(优先),或十进制实体句柄(与编辑器 AI 通道 `scene.get handle=` 同一口径)。
 	entt::entity ResolveEntity(const entt::registry& registry, const std::string& key)
 	{
 		if (IsDecimalHandle(key))
@@ -236,7 +217,6 @@ namespace
 		return FindEntityByName(registry, key);
 	}
 
-	// 首个带该组件存储的实体(entt 存储迭代序 = packed 顺序;同一帧内确定,删除实体后顺序可变)。
 	entt::entity FirstEntityWithComponent(const entt::registry& registry, uint32_t componentId)
 	{
 		const auto* storage = registry.storage(componentId);
@@ -306,7 +286,6 @@ namespace
 		if (std::holds_alternative<std::monostate>(value))
 			return Fail(error, "field '" + field->Name + "' is unset (transient or missing accessor)");
 
-		// 枚举读成名字(比裸数值可读);没有枚举 schema 时退回数值。
 		if (field->K == Kind::Enum && field->GetEnum != nullptr)
 		{
 			if (const int64_t* numeric = std::get_if<int64_t>(&value))
@@ -324,7 +303,6 @@ namespace
 		return true;
 	}
 
-	// `RegisterServiceBindingResolver` 登记的会话回退源;解析时优先用 `UiBindingContext::App`。
 	World::Gameplay::GameApp* g_ServiceApp = nullptr;
 
 	bool ResolveServiceBinding(const World::UI::UiBindingSource& source, void* context, std::string& out,
@@ -415,10 +393,6 @@ namespace
 			"level.primary, level.pending, level.error, save.exists, save.global.<key>)");
 	}
 
-	// `RegisterScriptBindingResolver` 登记的 `script:` 解析器(M38)。源 = `script:<路径>.<字段>`,
-	// `UiBinding::Parse` 已按最后一个 '.' 切成 Parts = [路径, 字段]。求值**只读**:
-	// 走 `ScriptEngine::ReadScriptValue`(load 脚本模块 + 读返回表字段 → 属性文本协议)。
-	// 失败(VM 未初始化 / 路径不存在 / 字段不存在 / 值不可转文本)⇒ false + 可读 error。
 	bool ResolveScriptBinding(const World::UI::UiBindingSource& source, void* /*context*/,
 		std::string& out, std::string* error)
 	{
@@ -433,7 +407,6 @@ namespace World::UI
 {
 	void RegisterEcsBindingResolver()
 	{
-		// 同名重复注册 = 覆盖(见 UiBinding::RegisterResolver)⇒ 幂等。
 		UiBinding::RegisterResolver("ecs", &ResolveEcsBinding);
 	}
 
@@ -445,7 +418,6 @@ namespace World::UI
 
 	void RegisterScriptBindingResolver()
 	{
-		// 同名重复注册 = 覆盖 ⇒ 幂等;默认实现固定接 ScriptEngine(无 VM ⇒ 可读 error)。
 		UiBinding::RegisterResolver("script", &ResolveScriptBinding);
 	}
 
@@ -453,8 +425,6 @@ namespace World::UI
 	{
 		RegisterEcsBindingResolver();
 		RegisterScriptBindingResolver();
-		// service 解析器总是注册:没有会话时返回可读 error("needs an active GameApp session"),
-		// 比"no resolver registered"更能说明问题。`app == nullptr` = 清掉上次登记的回退源。
 		g_ServiceApp = app;
 		UiBinding::RegisterResolver("service", &ResolveServiceBinding);
 	}

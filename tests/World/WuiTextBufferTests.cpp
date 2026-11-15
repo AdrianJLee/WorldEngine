@@ -1,6 +1,3 @@
-// W9-1:WuiTextBuffer(编辑内核)+ WuiCodeEditor(控件)headless 回归。
-// 覆盖:UTF-8 码点边界、CRLF 行索引、编辑/撤销分组/上限、导航软列、真实度量命中的
-// 假度量注入(含 CJK 2× 宽度)、绘制命令(行号/选区/TextCaretByte)、10k 行性能。
 
 #include "World/WUI/WuiTextBuffer.h"
 #include "World/WUI/WuiCodeEditor.h"
@@ -27,7 +24,6 @@ namespace
 
 	int g_MeasureOwner = 0;
 
-	// 假度量:ASCII 0.5em,CJK(非 ASCII)1.0em —— 即 CJK 是 ASCII 的 2 倍宽。
 	void InstallFakeMeasure()
 	{
 		SetTextMeasureHook(&g_MeasureOwner, [](std::string_view text, float fontSize, WuiFontFamily)
@@ -78,7 +74,7 @@ namespace
 	{
 		WuiInputState input;
 		input.KeyDown = keys;
-		input.KeyPressed = keys;   // 真实输入里"按下"同时产生电平与沿
+		input.KeyPressed = keys;
 		input.TextInput = chars;
 		input.Ctrl = ctrl;
 		input.Shift = shift;
@@ -98,7 +94,6 @@ int main()
 {
 	try
 	{
-		// ---- 1. UTF-8 码点边界:移动/删除都按码点 ----
 		{
 			WuiTextBuffer buffer;
 			buffer.SetText(u8"aé世b");
@@ -113,12 +108,12 @@ int main()
 			buffer.MoveCaret(WuiTextBuffer::Motion::Right, false);
 			CHECK(buffer.Caret() == 7);
 			buffer.MoveCaret(WuiTextBuffer::Motion::Right, false);
-			CHECK(buffer.Caret() == 7); // 行尾夹紧
+			CHECK(buffer.Caret() == 7);
 			buffer.MoveCaret(WuiTextBuffer::Motion::Left, false);
 			CHECK(buffer.Caret() == 6);
 
 			buffer.Backspace();
-			CHECK(buffer.Text() == u8"aéb"); // 删除一整个 3 字节码点
+			CHECK(buffer.Text() == u8"aéb");
 			CHECK(buffer.Caret() == 3);
 			buffer.Backspace();
 			CHECK(buffer.Text() == u8"ab");
@@ -130,7 +125,6 @@ int main()
 			CHECK(buffer.ColumnOfOffset(0) == 0);
 		}
 
-		// ---- 2. 行索引与 CRLF 原样保留 ----
 		{
 			WuiTextBuffer buffer;
 			buffer.SetText(u8"a\r\nb\r\n");
@@ -138,30 +132,26 @@ int main()
 			const auto line0 = buffer.LineRange(0);
 			const auto line1 = buffer.LineRange(1);
 			const auto line2 = buffer.LineRange(2);
-			CHECK(line0.first == 0 && line0.second == 2); // 行内容含尾部 '\r'
+			CHECK(line0.first == 0 && line0.second == 2);
 			CHECK(line1.first == 3 && line1.second == 5);
 			CHECK(line2.first == 6 && line2.second == 6);
 			CHECK(buffer.LineOfOffset(0) == 0);
 			CHECK(buffer.LineOfOffset(2) == 0);
 			CHECK(buffer.LineOfOffset(3) == 1);
 			CHECK(buffer.LineOfOffset(6) == 2);
-			CHECK(buffer.ColumnOfOffset(2) == 1); // '\r' 不计列
+			CHECK(buffer.ColumnOfOffset(2) == 1);
 
-			// 回车:CRLF 文件里插入的行终止符也是 CRLF,不把用户文件改成 LF。
 			buffer.SetCaret(1, false);
 			buffer.InsertNewline();
 			CHECK(buffer.Text() == u8"a\r\n\r\nb\r\n");
 
-			// caret 卡在 '\r' 与 '\n' 之间时只插 '\n'(否则会造出 "\r\r\n")。
 			buffer.SetText(u8"a\r\nb\r\n");
 			buffer.SetCaret(2, false);
 			buffer.InsertNewline();
 			CHECK(buffer.Text() == u8"a\r\n\nb\r\n");
 		}
 
-		// ---- 3. 编辑命令 ----
 		{
-			// 选区替换 + 回车自动缩进
 			WuiTextBuffer buffer;
 			buffer.SetText(u8"hello world");
 			buffer.SetCaret(6, false);
@@ -177,7 +167,6 @@ int main()
 			CHECK(buffer.Text() == u8"    x = 1\n    ");
 			CHECK(buffer.Caret() == 14);
 
-			// Tab / Shift+Tab:多行选区缩进与反缩进
 			buffer.SetText(u8"a\nb\nc");
 			buffer.SetCaret(0, false);
 			buffer.SetCaret(buffer.Text().size(), true);
@@ -186,7 +175,6 @@ int main()
 			buffer.IndentSelection(true);
 			CHECK(buffer.Text() == u8"a\nb\nc");
 
-			// CRLF 文件缩进:行尾 '\r' 原样保留,不被改成 LF
 			buffer.SetText(u8"a\r\nb\r\n");
 			buffer.SetCaret(0, false);
 			buffer.SetCaret(buffer.Text().size(), true);
@@ -195,7 +183,6 @@ int main()
 			buffer.IndentSelection(true);
 			CHECK(buffer.Text() == u8"a\r\nb\r\n");
 
-			// 单行 Tab = 插入 4 空格;Shift+Tab = 反缩进当前行
 			buffer.SetText(u8"x");
 			buffer.SetCaret(0, false);
 			buffer.IndentSelection(false);
@@ -217,7 +204,6 @@ int main()
 			CHECK(buffer.Caret() == 5);
 			CHECK(!buffer.Paste(std::string_view()));
 
-			// Backspace/Delete 跨选区删除
 			buffer.SetText(u8"abcdef");
 			buffer.SetCaret(1, false);
 			buffer.SetCaret(5, true);
@@ -228,7 +214,6 @@ int main()
 			CHECK(buffer.Text() == u8"a");
 		}
 
-		// ---- 4. 撤销/重做:分组、上限、Dirty ----
 		{
 			WuiTextBuffer buffer;
 			buffer.SetText(u8"");
@@ -241,15 +226,14 @@ int main()
 			CHECK(buffer.Dirty());
 			CHECK(buffer.Revision() > revisionBefore);
 			CHECK(buffer.Undo());
-			CHECK(buffer.Text().empty()); // 连续插入合并为一步
-			CHECK(!buffer.Dirty());       // 撤销回保存点重新变干净
+			CHECK(buffer.Text().empty());
+			CHECK(!buffer.Dirty());
 			CHECK(buffer.Redo());
 			CHECK(buffer.Text() == u8"abc");
 			CHECK(buffer.Dirty());
 			buffer.MarkSaved();
 			CHECK(!buffer.Dirty());
 
-			// 连续退格合并为一步
 			buffer.SetText(u8"abc");
 			buffer.SetCaret(3, false);
 			buffer.Backspace();
@@ -258,7 +242,6 @@ int main()
 			CHECK(buffer.Undo());
 			CHECK(buffer.Text() == u8"abc");
 
-			// 导航打断合并组
 			buffer.SetText(u8"");
 			buffer.InsertAtCaret(u8"a");
 			buffer.MoveCaret(WuiTextBuffer::Motion::Left, false);
@@ -271,7 +254,6 @@ int main()
 			CHECK(buffer.Redo() && buffer.Redo());
 			CHECK(buffer.Text() == u8"ba");
 
-			// 200 步上限:第 201 步之前的编辑被淘汰
 			WuiTextBuffer capped;
 			capped.SetText(u8"");
 			for (int i = 0; i < 250; ++i)
@@ -286,7 +268,6 @@ int main()
 			CHECK(undos == 200);
 			CHECK(capped.Text().size() == 50);
 
-			// 2MB 字节上限:超限时淘汰更老的一步
 			WuiTextBuffer byteCapped;
 			byteCapped.SetText(u8"");
 			const std::string huge(2300 * 1024, 'h');
@@ -298,15 +279,14 @@ int main()
 			CHECK(!byteCapped.Undo());
 		}
 
-		// ---- 5. 导航:软列 / Home/End / 按词 / 翻页 / Shift 扩展 ----
 		{
 			WuiTextBuffer buffer;
 			buffer.SetText(u8"abcdef\nab\nabcdef");
 			buffer.SetCaret(5, false);
 			buffer.MoveCaret(WuiTextBuffer::Motion::Down, false);
-			CHECK(buffer.Caret() == 9); // 第 1 行只有 "ab",停到行尾但软列仍是 5
+			CHECK(buffer.Caret() == 9);
 			buffer.MoveCaret(WuiTextBuffer::Motion::Down, false);
-			CHECK(buffer.Caret() == 15); // 回到软列 5(不是上一行的行尾)
+			CHECK(buffer.Caret() == 15);
 			CHECK(buffer.LineOfOffset(buffer.Caret()) == 2);
 			buffer.MoveCaret(WuiTextBuffer::Motion::LineStart, false);
 			CHECK(buffer.Caret() == 10);
@@ -317,7 +297,6 @@ int main()
 			buffer.MoveCaret(WuiTextBuffer::Motion::DocEnd, false);
 			CHECK(buffer.Caret() == buffer.Text().size());
 
-			// Ctrl+←/→ 按词(非 ASCII 算词内字符)
 			WuiTextBuffer words;
 			words.SetText(u8"one two 三");
 			words.MoveCaret(WuiTextBuffer::Motion::WordRight, false);
@@ -331,19 +310,17 @@ int main()
 			words.MoveCaret(WuiTextBuffer::Motion::WordLeft, false);
 			CHECK(words.Caret() == 4);
 
-			// PageUp/PageDown:页步数由参数传入
 			WuiTextBuffer pages;
 			std::string text;
 			for (int i = 0; i < 10; ++i)
 				text += "L" + std::to_string(i) + "\n";
 			pages.SetText(text);
-			pages.SetCaret(8, false); // 第 3 行(L2)行尾
+			pages.SetCaret(8, false);
 			pages.MoveCaret(WuiTextBuffer::Motion::PageDown, false, 3);
 			CHECK(pages.LineOfOffset(pages.Caret()) == 5);
 			pages.MoveCaret(WuiTextBuffer::Motion::PageUp, false, 3);
 			CHECK(pages.LineOfOffset(pages.Caret()) == 2);
 
-			// Shift 扩展选区:anchor 不动,caret 走
 			WuiTextBuffer selection;
 			selection.SetText(u8"abcdef");
 			selection.SetCaret(2, false);
@@ -355,7 +332,6 @@ int main()
 			CHECK(selStart == 2 && selEnd == 4);
 		}
 
-		// ---- 6. 假度量注入:真实测量的鼠标命中(含 CJK 2× 宽度) ----
 		InstallFakeMeasure();
 		const WuiRect editorRect { 0.0f, 0.0f, 400.0f, 200.0f };
 		WuiCodeEditorOptions editorOptions;
@@ -366,19 +342,15 @@ int main()
 			WuiContext ctx;
 			WuiTextBuffer buffer;
 			buffer.SetText(u8"a世界b"); // 'a' = 1 字节,'世' = 3,'界' = 3,'b' = 1
-			// 'a' 宽 5px:x = 30 + 7 落在 '世' 的左半边 → caret 到 '世' 起点。
 			ClickAt(ctx, buffer, editorRect, editorOptions, 37.0f, 5.0f);
 			CHECK(buffer.Caret() == 1);
 			CHECK(ctx.Focus() == HashId("test.editor"));
-			// '世' 宽 10px:x = 30 + 16 落在 '界' 的左半边 → caret 到 '界' 起点。
 			ClickAt(ctx, buffer, editorRect, editorOptions, 46.0f, 5.0f);
 			CHECK(buffer.Caret() == 4);
-			// 点到行尾右侧 → caret 到行尾。
 			ClickAt(ctx, buffer, editorRect, editorOptions, 200.0f, 5.0f);
 			CHECK(buffer.Caret() == 8);
 		}
 
-		// ---- 7. 绘制命令:行号 / 选区 / TextCaretByte / 10k 行只画可见行 ----
 		{
 			WuiContext ctx;
 			WuiTextBuffer buffer;
@@ -396,7 +368,7 @@ int main()
 			const WuiCodeEditorResult result = RunEditorFrame(ctx, buffer, editorRect, options, WuiInputState {});
 			CHECK(!result.Changed);
 			const std::vector<WuiDrawCommand>& commands = ctx.Commands();
-			CHECK(FindTextCommand(commands, "1") != nullptr); // 行号栏
+			CHECK(FindTextCommand(commands, "1") != nullptr);
 			bool selectionFound = false;
 			bool caretFound = false;
 			for (const WuiDrawCommand& command : commands)
@@ -411,14 +383,13 @@ int main()
 			CHECK(selectionFound);
 			CHECK(caretFound);
 
-			// 10k 行:命令数与可见行同阶,不随文件行数增长。
 			WuiContext bigCtx;
 			WuiTextBuffer bigBuffer;
 			std::string big;
 			for (int i = 0; i < 10000; ++i)
 				big += "line " + std::to_string(i) + "\n";
 			bigBuffer.SetText(big);
-			CHECK(bigBuffer.LineCount() == 10001); // 末尾换行后还有一个空行
+			CHECK(bigBuffer.LineCount() == 10001);
 			WuiInputState click;
 			click.MousePos = { 45.0f, 5.0f };
 			click.MouseClicked[0] = true;
@@ -431,13 +402,12 @@ int main()
 				commandCount, visibleLines);
 		}
 
-		// ---- 8. 键盘路由:SaveRequested / ReadOnly / 剪贴板 / 双击选词 / Escape ----
 		{
 			WuiContext ctx;
 			WuiTextBuffer buffer;
 			buffer.SetText(u8"alpha beta");
 			ClickAt(ctx, buffer, editorRect, editorOptions, 31.0f, 5.0f);
-			CHECK(WuiTextFocus::Get().Active()); // 文本焦点登记(AI/快捷键路由用)
+			CHECK(WuiTextFocus::Get().Active());
 
 			WuiInputState saveInput;
 			saveInput.KeyDown = { World::KeyCodes::S };
@@ -447,7 +417,6 @@ int main()
 			CHECK(saveResult.SaveRequested);
 			CHECK(!saveResult.Changed);
 
-			// ReadOnly:不响应输入/编辑键,只导航/选择/复制。
 			WuiCodeEditorOptions readOnly = editorOptions;
 			readOnly.ReadOnly = true;
 			WuiInputState editInput;
@@ -459,7 +428,6 @@ int main()
 			CHECK(!readOnlyResult.Changed);
 			CHECK(!readOnlyResult.SaveRequested);
 
-			// W9 review:ReadOnly 下 Ctrl+Z/Y 同样不得改动 buffer。
 			for (const uint32_t historyKey : { World::KeyCodes::Z, World::KeyCodes::Y })
 			{
 				WuiInputState readOnlyHistory;
@@ -472,7 +440,6 @@ int main()
 				CHECK(!historyResult.Changed);
 			}
 
-			// 剪贴板注入:Ctrl+C / Ctrl+V / Ctrl+Z
 			std::string clip;
 			WuiCodeEditorOptions clipboardOptions = editorOptions;
 			clipboardOptions.SetClipboard = [&clip](std::string_view text) { clip.assign(text); return true; };
@@ -499,7 +466,6 @@ int main()
 			RunEditorFrame(ctx, buffer, editorRect, clipboardOptions, undoInput);
 			CHECK(buffer.Text() == u8"alpha beta");
 
-			// 双击选词(合成 MouseClicked + MouseDoubleClicked 同帧)
 			WuiInputState doubleClick;
 			doubleClick.MousePos = { 31.0f + 15.0f, 5.0f };
 			doubleClick.MouseClicked[0] = true;
@@ -508,7 +474,6 @@ int main()
 			const auto [wordStart, wordEnd] = buffer.Selection();
 			CHECK(wordStart == 0 && wordEnd == 5);
 
-			// Escape 失焦:文本焦点登记随之清空。
 			WuiInputState escapeInput;
 			escapeInput.KeyDown = { World::KeyCodes::Escape };
 			escapeInput.KeyPressed = escapeInput.KeyDown;
@@ -517,16 +482,14 @@ int main()
 			CHECK(!WuiTextFocus::Get().Active());
 		}
 
-		// ---- 8b. Tab 显示列与后端"固定 4 空格宽"同口径 ----
 		{
 			WuiTextBuffer buffer;
 			buffer.SetText(u8"ab\tX");
-			CHECK(buffer.ColumnOfOffset(2) == 2);   // '\t' 之前
-			CHECK(buffer.ColumnOfOffset(3) == 6);   // 'ab' + 4 空格宽
+			CHECK(buffer.ColumnOfOffset(2) == 2);
+			CHECK(buffer.ColumnOfOffset(3) == 6);
 			CHECK(buffer.ColumnOfOffset(4) == 7);   // 'X'
 		}
 
-		// ---- 8c. 文本焦点登记:多上下文互相独立(每帧按上下文重建) ----
 		{
 			WuiTextFocus::Get().Clear();
 			WuiContext a;
@@ -545,7 +508,6 @@ int main()
 			CHECK(WuiTextFocus::Get().Id() == 42);
 			CHECK(WuiTextFocus::Get().Window() == "main");
 			CHECK(WuiTextFocus::Get().Panel() == "panel.a");
-			// 另一个上下文开新帧不应清掉 A 的登记(条目按上下文独立)。
 			b.BeginFrame(empty);
 			CHECK(WuiTextFocus::Get().Active());
 			b.SetFocus(7);
@@ -558,7 +520,6 @@ int main()
 			CHECK(!WuiTextFocus::Get().Active());
 		}
 
-		// ---- 8d. 按键沿:按住跨帧只动作一次(修复"一次回车插多行") ----
 		{
 			WuiContext ctx;
 			WuiTextBuffer buffer;
@@ -567,25 +528,24 @@ int main()
 			ClickAt(ctx, buffer, editorRect, options, 31.0f, 5.0f);
 			buffer.SetCaret(buffer.Text().size(), false);
 
-			WuiInputState first;   // 第 1 帧:沿 + 电平
+			WuiInputState first;
 			first.KeyDown = { World::KeyCodes::Enter };
 			first.KeyPressed = { World::KeyCodes::Enter };
 			RunEditorFrame(ctx, buffer, editorRect, options, first);
 			CHECK(buffer.Text() == u8"a\n");
 
-			WuiInputState held;    // 第 2 帧:按住(电平,无 OS 重复事件)
+			WuiInputState held;
 			held.KeyDown = { World::KeyCodes::Enter };
 			RunEditorFrame(ctx, buffer, editorRect, options, held);
 			CHECK(buffer.Text() == u8"a\n");
 
-			WuiInputState repeat;  // 第 3 帧:OS 重复事件 → 允许再次动作
+			WuiInputState repeat;
 			repeat.KeyDown = { World::KeyCodes::Enter };
 			repeat.KeyRepeated = { World::KeyCodes::Enter };
 			RunEditorFrame(ctx, buffer, editorRect, options, repeat);
 			CHECK(buffer.Text() == u8"a\n\n");
 		}
 
-		// ---- 9. 滚轮滚动:只画滚动后的可见行 ----
 		{
 			WuiContext ctx;
 			WuiTextBuffer buffer;
@@ -596,14 +556,13 @@ int main()
 			ClickAt(ctx, buffer, editorRect, editorOptions, 31.0f, 5.0f);
 			WuiInputState wheel;
 			wheel.MousePos = { 100.0f, 100.0f };
-			wheel.Wheel = -3.0f; // 向下滚 180px = 9 行
+			wheel.Wheel = -3.0f;
 			RunEditorFrame(ctx, buffer, editorRect, editorOptions, wheel);
 			const std::vector<WuiDrawCommand>& commands = ctx.Commands();
 			CHECK(FindTextCommand(commands, "1") == nullptr);
 			CHECK(FindTextCommand(commands, "10") != nullptr);
 		}
 
-		// ---- 10. 10k 行性能实测(数字进报告,不设硬门禁) ----
 		{
 			using Clock = std::chrono::steady_clock;
 			std::string big;
@@ -631,7 +590,6 @@ int main()
 			CHECK(buffer.Text() == big);
 		}
 
-		// ---- 11. 多 Tab 编辑器状态隔离(独立 ID 避免滚动位置互相覆盖与清零) ----
 		{
 			WuiContext ctx;
 			WuiTextBuffer bufferA;
@@ -649,7 +607,6 @@ int main()
 			const WuiId idA = HashId("script.editor:scripts/A.lua");
 			const WuiId idB = HashId("script.editor:scripts/B.lua");
 
-			// 帧 1: 打开 A,光标定位到第 100 行触发跟随滚动
 			bufferA.SetCaret(bufferA.Text().size() / 2, false);
 			WuiInputState inputA;
 			ctx.BeginFrame(inputA);
@@ -661,7 +618,6 @@ int main()
 			CHECK(stateA1.ScrollY > 50.0f);
 			const float savedScrollA = stateA1.ScrollY;
 
-			// 帧 2: 切换到 Tab B (短文件) 并渲染
 			WuiInputState inputB;
 			ctx.BeginFrame(inputB);
 			CodeEditor(ctx, idB, editorRect, bufferB, options);
@@ -670,11 +626,9 @@ int main()
 			const auto& stateB = ctx.Persist<EditorStateProbe>(idB, {});
 			CHECK(stateB.ScrollY == 0.0f);
 
-			// 检查 Tab A 的持久化状态完好无损,未被 Tab B 冲掉或夹断
 			const auto& stateA2 = ctx.Persist<EditorStateProbe>(idA, {});
 			CHECK(stateA2.ScrollY == savedScrollA);
 
-			// 帧 3: 切回 Tab A 渲染,ScrollY 仍然保持
 			ctx.BeginFrame(WuiInputState{});
 			CodeEditor(ctx, idA, editorRect, bufferA, options);
 			ctx.EndFrame();

@@ -1,4 +1,3 @@
-// PLUG-T1 正常插件 B:依赖关系只写在清单里(不写死在 DLL),用于断言加载顺序 = 依赖拓扑。
 #include "PluginTestSupport.h"
 
 using namespace World::Plugins;

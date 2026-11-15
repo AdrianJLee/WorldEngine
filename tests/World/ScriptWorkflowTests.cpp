@@ -1,14 +1,5 @@
-// P2 W8:脚本工作流的 headless 回归(Scripts 面板/编辑器的宿主能力对应的世界侧逻辑)。
 //
-// 覆盖:
-//   1. ResolveScriptDiskPath:合法逻辑路径命中磁盘常规文件并返回绝对路径;"."/".."/绝对
-//      路径/盘符/空串被拒;缺失文件返回 false + error;
-//   2. 包内来源被拒(错误文本含"包内不可编辑")—— 只对已登记的内容上下文 Vfs 查询,
-//      与 ScriptEngine::ReadScriptBytes 的解析顺序一致(headless 只挂包 provider 也能复现);
-//   3. LSP 脚手架 create-if-missing:空目录生成两份文件且内容正确;已存在(改动过的内容)
-//      绝不覆盖。
 //
-// 全程只写自己创建的临时目录,不动工作树内的任何资产。
 
 #include "wldpch.h"
 
@@ -75,7 +66,6 @@ namespace
 			throw std::runtime_error("cannot write " + path.generic_string());
 	}
 
-	// 与其它 suite 同一模式:测试进程自持一个 WorldContext(无窗口/无 GPU)。
 	WorldContext& TestContext()
 	{
 		static WorldContext context;
@@ -98,15 +88,12 @@ namespace
 		}
 	};
 
-	// ---- 1. 合法路径:命中磁盘上的常规文件,返回绝对路径 ----
 
 	void ResolveDiskPathHitsRealFile()
 	{
-		// 夹具 = 项目模板自带的系统脚本模板(语义仍然是当前的:纯系统脚本,无旧脚本组件)。
-		// 这条用例只要求"磁盘上一个真实存在的脚本",不关心它写什么。
 		const std::string logical = "scripts/templates/WorldScript.lua";
 		const fs::path expected = fs::path(WLD_TEST_ASSETPATH) / fs::path(logical);
-		CHECK(fs::is_regular_file(expected));   // 前提:入库的开发树脚本
+		CHECK(fs::is_regular_file(expected));
 
 		fs::path resolved;
 		std::string error = "stale";
@@ -116,13 +103,11 @@ namespace
 		CHECK(fs::is_regular_file(resolved));
 		CHECK(fs::equivalent(resolved, expected));
 
-		// 反斜杠分隔与重复斜杠走同一条归一化:解析结果一致。
 		fs::path separated;
 		CHECK(ResolveScriptDiskPath("scripts\\templates//WorldScript.lua", separated, nullptr));
 		CHECK(fs::equivalent(separated, resolved));
 	}
 
-	// ---- 2. 非法路径:'.'/'..'/绝对路径/盘符/空串一律拒绝 ----
 
 	void ResolveDiskPathRejectsInvalidPaths()
 	{
@@ -143,11 +128,10 @@ namespace
 			std::string error;
 			CHECK(!ResolveScriptDiskPath(candidate, resolved, &error));
 			CHECK(!error.empty());
-			CHECK(resolved == fs::path("unchanged"));   // 失败时 out 保持调用前内容
+			CHECK(resolved == fs::path("unchanged"));
 		}
 	}
 
-	// ---- 3. 缺失文件:false + "not found" 一类的可读错误 ----
 
 	void ResolveDiskPathRejectsMissingFile()
 	{
@@ -158,14 +142,12 @@ namespace
 		CHECK(resolved.empty());
 	}
 
-	// ---- 4. 包内来源:包 provider 命中的逻辑路径不可编辑 ----
 
 	void ResolveDiskPathRejectsPackageSource()
 	{
 		const fs::path directory = RunDirectory() / "package";
 		TempDirectory cleanup { directory };
 		const std::string logical = "scripts/w8/package_probe.luau";
-		// 与 ScriptBinaryLoadTests 同一夹具:先落 cooked 目录,再打成 WPAK2 包。
 		WriteText(directory / "cooked" / fs::path(logical), "return {}\n");
 		const fs::path package = directory / "w8.pak";
 		std::error_code error;
@@ -175,14 +157,11 @@ namespace
 		CHECK(provider != nullptr);
 		CHECK(!error);
 
-		// 前提:磁盘(开发树)上不存在该逻辑路径 —— 命中只可能来自包。
 		CHECK(!fs::exists(fs::path(WLD_TEST_ASSETPATH) / fs::path(logical)));
 
 		WorldContext& context = TestContext();
 		const Vfs::MountId mountId = context.Vfs().Mount("w8-script-workflow-package", provider, 100);
 		CHECK(mountId != 0);
-		// 登记内容上下文:ResolveScriptDiskPath 与 ScriptEngine::ReadScriptBytes 同一查询顺序
-		// (内容上下文优先,未登记回退 Application),headless 才能复现包内来源。
 		ScriptEngine::Init(context);
 
 		fs::path resolved = "unchanged";
@@ -194,7 +173,6 @@ namespace
 		context.Vfs().Unmount(mountId);
 	}
 
-	// ---- 5. LSP 脚手架 create-if-missing(空目录生成;已有文件绝不覆盖)----
 
 	void ScaffoldCreateIfMissing()
 	{
@@ -210,15 +188,12 @@ namespace
 		CHECK(fs::is_regular_file(settings));
 		CHECK(fs::is_regular_file(lspConfig));
 
-		// 内容正确:与入库夹具里的期望样本逐字节一致(HotReload.cpp 的常量文本;`.vscode/`
-		// 与 `.luau-lsp/` 是代码生成物、不在任何项目/模板目录里,样本放在夹具的 scaffold-expected/)。
 		const fs::path expectedScaffold = fs::path(WLD_TEST_ASSETPATH) / "scaffold-expected";
 		CHECK(ReadText(settings) == ReadText(expectedScaffold / "vscode-settings.json"));
 		CHECK(ReadText(lspConfig) == ReadText(expectedScaffold / "luau-lsp-config.json"));
 		CHECK(ReadText(settings).find("assets/scripts/intermediate/WorldEngineAPI.luau") != std::string::npos);
 		CHECK(ReadText(lspConfig).find("assets/scripts/intermediate/WorldEngineAPI.luau") != std::string::npos);
 
-		// 已存在(模拟用户改过的配置)→ 第二次调用不覆盖。
 		const std::string userSettings = "{\n  \"user\": true\n}\n";
 		const std::string userConfig = "{\"mine\": 1}\n";
 		WriteText(settings, userSettings);
@@ -229,25 +204,17 @@ namespace
 		CHECK(ReadText(lspConfig) == userConfig);
 	}
 
-	// ---- 6. 存根漂移门禁:入库的 WorldEngineAPI.luau 必须与"编辑器同一输入"的渲染逐字节一致 ----
 	//
-	// 编辑器启动时把 World + Game 两个 schema 模块都注册进内容上下文,再用
-	// LuaReflectionRegistry + 服务/UI/事件描述表渲染存根。这里复现同一组输入:
-	// 本目标额外编译 Game 的生成式 schema 注册源(见 tests/CMakeLists.txt),
-	// 于是"启动编辑器不会重写存根"在 headless 里等价为"渲染结果 == 入库文件"。
 	//
-	// 渲染入口单独抽出来:漂移门禁与 `--write-stub`(重生成)共用**同一份**输入,
-	// 所以"重生成过的文件必然过门禁",不存在两份实现漂移的余地。
 	std::string RenderStubWithEditorInputs()
 	{
 		WorldContext& context = TestContext();
-		// 与 GameAPI.cpp 的模块初始化同一条注册入口(Game 的 schema 模块)。
 		if (!World::Schema::RegisterGameSchemaModule(context.Schemas()))
 			throw std::runtime_error("could not register the Game schema module for stub rendering");
 
 		const std::vector<const Schema::TypeSchema*> components =
 			context.Schemas().List(Schema::TypeCategory::Component);
-		CHECK(components.size() >= 14);   // 13 个 World 组件 + Game 的 SampleDataComponent
+		CHECK(components.size() >= 14);
 
 		std::size_t serviceCount = 0;
 		const ScriptServiceBinding* services = GameplayServiceBindings(&serviceCount);
@@ -266,12 +233,10 @@ namespace
 		std::size_t particleCount = 0; const ScriptServiceBinding* particleTables = ParticleServiceBindings(&particleCount); for (std::size_t i = 0; i < particleCount; ++i) serviceList.push_back(&particleTables[i]);
 		std::size_t vfxCount = 0; const ScriptServiceBinding* vfxTables = VfxServiceBindings(&vfxCount); for (std::size_t i = 0; i < vfxCount; ++i) serviceList.push_back(&vfxTables[i]);
 		std::size_t curveCount = 0; const ScriptServiceBinding* curveTables = CurveServiceBindings(&curveCount); for (std::size_t i = 0; i < curveCount; ++i) serviceList.push_back(&curveTables[i]);
-		// W4:events/timers 与 Input/Level/Save 共用服务块链路(ScriptEngine::GenerateLuaStubs 同序)。
 		std::size_t eventCount = 0;
 		const ScriptServiceBinding* eventTables = ScriptEventBindings(&eventCount);
 		for (std::size_t index = 0; index < eventCount; ++index)
 			serviceList.push_back(&eventTables[index]);
-		// Pure ECS:`ecs` / `world` 表与 events/timers 同一条渲染链路(描述表在 BindECS.cpp)。
 		std::size_t ecsCount = 0;
 		const ScriptServiceBinding* ecsTables = ScriptEcsBindings(&ecsCount);
 		for (std::size_t index = 0; index < ecsCount; ++index)
@@ -304,8 +269,6 @@ namespace
 
 		const fs::path committed = CommittedStubPath();
 		CHECK(fs::is_regular_file(committed));
-		// 漂移门禁:逐字节一致(比较前统一 CRLF→LF —— 仓库走 core.autocrlf 时工作树可能是 CRLF,
-		// 那是行尾差异不是内容漂移;2026-09-23 实测过该误报,见 docs/dev/file-norms.md §R3)。
 		const auto normalizeEol = [](std::string text)
 		{
 			std::string out;
@@ -319,17 +282,12 @@ namespace
 			return out;
 		};
 		CHECK(normalizeEol(ReadText(committed)) == normalizeEol(rendered));
-		// W8 新增:WorldScript 注解包含运行时就存在的 OnUI(self) 回调。
 		CHECK(rendered.find("---@field OnUI? fun(self: WorldScript)") != std::string::npos);
 		CHECK(rendered.find("---@field OnCreate? fun(self: WorldScript)") != std::string::npos);
 
-		// 旧文件名不得回归:入库制品只有 .luau 一份。
 		CHECK(!fs::exists(fs::path(WLD_TEST_ASSETPATH) / "scripts" / "intermediate" / "WorldEngineAPI.lua"));
 	}
 
-	// `--write-stub`:把**同一份**渲染结果写回入库文件(唯一的重生成入口 ——
-	// 手改生成物没有意义,而编辑器那条路径要求真有项目与 Game.dll,CI/无人值守下跑不了)。
-	// 正常测试运行**永不**写盘:只有显式带这个参数才会走到这里。
 	int WriteCommittedStub()
 	{
 		const fs::path committed = CommittedStubPath();
@@ -355,14 +313,12 @@ namespace
 		return 0;
 	}
 
-	// ---- W9.7:语法检查 + 轻量格式化 ----
 
 	void LuauSyntaxFlagsErrors()
 	{
 		World::LuauSyntaxError error;
 		CHECK(World::CheckLuauSyntax("local x = 1\nreturn x\n", "probe", &error));
 		CHECK(!World::CheckLuauSyntax("local x = 1\nlocal y = \n", "probe", &error));
-		// Luau 对 "got <eof>" 报的是 EOF 所在行(带尾换行 = 第 3 行);调用方按缓冲行数夹取。
 		CHECK(error.Line == 3);
 		CHECK(!error.Message.empty());
 	}
@@ -390,17 +346,14 @@ namespace
 			"end\n";
 		CHECK(formatted == expected);
 
-		// 长字符串内部原样保留(缩进/行尾空白都不改)。
 		const std::string raw =
 			"local s = [[\n"
 			"   keep   me   \n"
 			"]]\n";
 		CHECK(World::FormatLuauSource(raw) == raw);
 
-		// 行内多余空格折叠(用户实测:多打几个空格格式化没效果)。
 		CHECK(World::FormatLuauSource("local   a =    1\n") == "local a = 1\n");
 		CHECK(World::FormatLuauSource("f( a ,  b )\n") == "f(a, b)\n");
-		// 字符串内部空白不动。
 		CHECK(World::FormatLuauSource("local s = \"a   b\"\n") == "local s = \"a   b\"\n");
 	}
 
@@ -803,9 +756,6 @@ int main(int argc, char** argv)
 {
 	try
 	{
-		// PROJ-7/T1:内容根 = 仓库内测试夹具(tests/fixtures/content)。ResolveScriptDiskPath
-		// 走引擎的 World::Paths::AssetRoot() 磁盘回退,必须与夹具一致,否则下面断言到的
-		// 只是项目目录里的副本;脚手架期望样本与存根也都在夹具里。
 		World::Paths::SetAssetRootOverride(WLD_TEST_ASSETPATH);
 		World::Log::Init();
 		World::ScriptEngine::Init();

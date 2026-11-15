@@ -32,7 +32,6 @@ static void TestSequenceAndSelectorBasic()
 
 	BehaviorContext ctx{ scene, agent, bt, 0.016f };
 
-	// 1. Sequence 成功测试
 	auto seq = std::make_shared<SequenceNode>();
 	int actionCount = 0;
 
@@ -51,7 +50,6 @@ static void TestSequenceAndSelectorBasic()
 	assert(bt.BlackboardValue == 42.0f);
 	assert(bt.CurrentNodeIndex == 0);
 
-	// 2. Sequence 失败测试 (条件失败中断后续动作)
 	auto seqFail = std::make_shared<SequenceNode>();
 	seqFail->AddChild(std::make_shared<ConditionNode>([](BehaviorContext&) { return false; }));
 	seqFail->AddChild(std::make_shared<ActionNode>([&](BehaviorContext&) {
@@ -66,7 +64,6 @@ static void TestSequenceAndSelectorBasic()
 	assert(bt.Status == BehaviorStatus::Failure);
 	assert(bt.CurrentNodeIndex == 0);
 
-	// 3. Selector 成功测试 (第一个条件失败，回退执行第二个动作)
 	auto sel = std::make_shared<SelectorNode>();
 	sel->AddChild(std::make_shared<ConditionNode>([](BehaviorContext&) { return false; }));
 	sel->AddChild(std::make_shared<ActionNode>([&](BehaviorContext& c) {
@@ -83,7 +80,6 @@ static void TestSequenceAndSelectorBasic()
 	assert(bt.BlackboardValue == 99.0f);
 	assert(bt.CurrentNodeIndex == 0);
 
-	// 4. Selector 全失败测试
 	auto selFail = std::make_shared<SelectorNode>();
 	selFail->AddChild(std::make_shared<ConditionNode>([](BehaviorContext&) { return false; }));
 	selFail->AddChild(std::make_shared<ConditionNode>([](BehaviorContext&) { return false; }));
@@ -110,13 +106,11 @@ static void TestSequenceRunningAndResume()
 	int step3Runs = 0;
 
 	auto seq = std::make_shared<SequenceNode>();
-	// 节点 0: 步骤 1 (立即成功)
 	seq->AddChild(std::make_shared<ActionNode>([&](BehaviorContext& c) {
 		++step1Runs;
 		c.Component.BlackboardValue = 100.0f;
 		return NodeStatus::Success;
 	}));
-	// 节点 1: 步骤 2 (基于 ExecutionTimer 持续 Running，达到 0.05 秒后 Success)
 	seq->AddChild(std::make_shared<ActionNode>([](BehaviorContext& c) {
 		c.Component.ExecutionTimer += c.Dt;
 		if (c.Component.ExecutionTimer < 0.05f)
@@ -126,7 +120,6 @@ static void TestSequenceRunningAndResume()
 		c.Component.BlackboardValue = 200.0f;
 		return NodeStatus::Success;
 	}));
-	// 节点 2: 步骤 3 (立即成功)
 	seq->AddChild(std::make_shared<ActionNode>([&](BehaviorContext& c) {
 		++step3Runs;
 		c.Component.BlackboardValue = 300.0f;
@@ -136,8 +129,6 @@ static void TestSequenceRunningAndResume()
 	BehaviorTreeRunner runner(seq);
 	BehaviorContext ctx{ scene, agent, bt, 0.02f };
 
-	// 帧 1 (dt = 0.02s):
-	// 节点 0 成功 -> 节点 1 计时 0.02s (<0.05s) 返回 Running
 	NodeStatus s1 = runner.Tick(ctx);
 	assert(s1 == NodeStatus::Running);
 	assert(bt.Status == BehaviorStatus::Running);
@@ -147,22 +138,18 @@ static void TestSequenceRunningAndResume()
 	assert(bt.ExecutionTimer == 0.02f);
 	assert(bt.BlackboardValue == 100.0f);
 
-	// 帧 2 (dt = 0.02s):
-	// 无状态断点续跑：直接从节点 1 恢复执行，节点 0 绝不重复执行！
 	NodeStatus s2 = runner.Tick(ctx);
 	assert(s2 == NodeStatus::Running);
 	assert(bt.Status == BehaviorStatus::Running);
 	assert(bt.CurrentNodeIndex == 1);
-	assert(step1Runs == 1); // 证明节点 0 未被重复执行
+	assert(step1Runs == 1);
 	assert(step3Runs == 0);
 	assert(bt.ExecutionTimer == 0.04f);
 
-	// 帧 3 (dt = 0.02s):
-	// 节点 1 恢复执行，计时达 0.06s (>=0.05s) 返回 Success -> 推进到节点 2 执行成功 -> 序列全完成
 	NodeStatus s3 = runner.Tick(ctx);
 	assert(s3 == NodeStatus::Success);
 	assert(bt.Status == BehaviorStatus::Success);
-	assert(bt.CurrentNodeIndex == 0); // 完成后重置为 0
+	assert(bt.CurrentNodeIndex == 0);
 	assert(step1Runs == 1);
 	assert(step3Runs == 1);
 	assert(bt.BlackboardValue == 300.0f);
@@ -181,12 +168,10 @@ static void TestSelectorRunningAndResume()
 
 	int condRuns = 0;
 	auto sel = std::make_shared<SelectorNode>();
-	// 节点 0: 条件失败
 	sel->AddChild(std::make_shared<ConditionNode>([&](BehaviorContext&) {
 		++condRuns;
 		return false;
 	}));
-	// 节点 1: 异步运行动作
 	sel->AddChild(std::make_shared<ActionNode>([](BehaviorContext& c) {
 		c.Component.ExecutionTimer += c.Dt;
 		if (c.Component.ExecutionTimer < 0.03f)
@@ -200,21 +185,17 @@ static void TestSelectorRunningAndResume()
 	BehaviorTreeRunner runner(sel);
 	BehaviorContext ctx{ scene, agent, bt, 0.02f };
 
-	// 帧 1:
-	// 节点 0 失败 -> 节点 1 返回 Running
 	NodeStatus s1 = runner.Tick(ctx);
 	assert(s1 == NodeStatus::Running);
 	assert(bt.Status == BehaviorStatus::Running);
 	assert(bt.CurrentNodeIndex == 1);
 	assert(condRuns == 1);
 
-	// 帧 2:
-	// 直接续跑节点 1，节点 0 不再重新评估
 	NodeStatus s2 = runner.Tick(ctx);
 	assert(s2 == NodeStatus::Success);
 	assert(bt.Status == BehaviorStatus::Success);
 	assert(bt.CurrentNodeIndex == 0);
-	assert(condRuns == 1); // 未重新评估节点 0
+	assert(condRuns == 1);
 	assert(bt.StateMachineState == 7);
 
 	std::cout << "[PASS] TestSelectorRunningAndResume\n";
@@ -241,7 +222,7 @@ static void TestBehaviorTreeSystemBatchExecution()
 	agentC.AddComponent<TransformComponent>();
 	auto& btC = agentC.AddComponent<BehaviorTreeComponent>();
 	btC.TreeAssetId = 42;
-	btC.Enabled = 0; // 禁用
+	btC.Enabled = 0;
 
 	auto tree = std::make_shared<ActionNode>([](BehaviorContext& c) {
 		c.Component.BlackboardValue += 1.0f;
@@ -265,7 +246,6 @@ static void TestBehaviorTreeSystemBatchExecution()
 
 static void TestBehaviorTreeAssetSerializationAndInstantiation()
 {
-	// 1. 创建行为树资产并配置黑板与节点
 	BehaviorTreeAsset asset;
 	asset.BlackboardKeys().push_back({ "TargetPos", "Vector3", "0,0,0" });
 	asset.BlackboardKeys().push_back({ "ExecutionTimer", "Float", "0.0" });
@@ -306,13 +286,11 @@ static void TestBehaviorTreeAssetSerializationAndInstantiation()
 	asset.Nodes().push_back(setValNode);
 	asset.Nodes().push_back(incValNode);
 
-	// 2. 序列化保存到磁盘
 	const std::string tempPath = "build_test_bt_asset.wbt";
 	std::string saveErr;
 	bool saved = asset.SaveToFile(tempPath, &saveErr);
 	assert(saved);
 
-	// 3. 反序列化从磁盘重新读取
 	BehaviorTreeAsset loadedAsset;
 	std::string loadErr;
 	bool loaded = loadedAsset.LoadFromFile(tempPath, &loadErr);
@@ -322,7 +300,6 @@ static void TestBehaviorTreeAssetSerializationAndInstantiation()
 	assert(loadedAsset.Nodes()[0].Kind == BehaviorTreeNodeKind::Sequence);
 	assert(loadedAsset.Nodes()[1].ConditionType == "TimerElapsed");
 
-	// 4. 资产实例化与 Tick 执行验证
 	auto root = loadedAsset.InstantiateTree();
 	assert(root != nullptr);
 
@@ -339,13 +316,11 @@ static void TestBehaviorTreeAssetSerializationAndInstantiation()
 	assert(bt.Status == BehaviorStatus::Success);
 	assert(bt.BlackboardValue == 100.0f); // 88.0 + 12.0
 
-	// 5. 验证 BehaviorTreeSystem::GetOrCreateTree 缓存驱动接口
 	auto sysTree = BehaviorTreeSystem::GetOrCreateTree(tempPath);
 	assert(sysTree != nullptr);
 	auto cachedTree = BehaviorTreeSystem::GetOrCreateTree(tempPath);
 	assert(cachedTree == sysTree);
 
-	// 6. 验证默认模板 SetDefaultTemplate
 	BehaviorTreeAsset defaultAsset;
 	defaultAsset.SetDefaultTemplate();
 	assert(defaultAsset.Nodes().size() == 6);
@@ -372,7 +347,6 @@ static void TestGenericActionsAndConditions()
 
 	BehaviorContext ctx{ scene, agent, bt, 0.016f };
 
-	// 1. MoveToTarget Action 测试
 	{
 		bt.BlackboardTargetPos = glm::vec3(0.0f, 0.0f, 10.0f);
 		BehaviorTreeNodeDesc moveDesc;
@@ -380,7 +354,7 @@ static void TestGenericActionsAndConditions()
 		moveDesc.ParentId = 0;
 		moveDesc.Kind = BehaviorTreeNodeKind::Action;
 		moveDesc.ActionType = "MoveToTarget";
-		moveDesc.FloatParam = 4.0f; // 速度 4 m/s
+		moveDesc.FloatParam = 4.0f;
 
 		BehaviorTreeAsset asset;
 		asset.Nodes().push_back(moveDesc);
@@ -388,61 +362,52 @@ static void TestGenericActionsAndConditions()
 		auto moveNode = asset.InstantiateTree();
 		assert(moveNode != nullptr);
 
-		// 第 1 步：Dt = 1.0s, step = 4.0m < 10.0m -> Running
 		ctx.Dt = 1.0f;
 		NodeStatus s1 = moveNode->Tick(ctx);
 		assert(s1 == NodeStatus::Running);
 		assert(bt.StateMachineState == 1);
 		assert(std::abs(agent.GetComponent<TransformComponent>().Location.z - 4.0f) < 0.001f);
 
-		// 第 2 步：Dt = 2.0s, step = 8.0m >= remaining 6.0m -> Success
 		ctx.Dt = 2.0f;
 		NodeStatus s2 = moveNode->Tick(ctx);
 		assert(s2 == NodeStatus::Success);
 		assert(std::abs(agent.GetComponent<TransformComponent>().Location.z - 10.0f) < 0.001f);
 	}
 
-	// 2. TargetInRange Condition 测试 (坐标与 TargetEntity 双支持)
 	{
 		BehaviorTreeNodeDesc condDesc;
 		condDesc.Id = 1;
 		condDesc.ParentId = 0;
 		condDesc.Kind = BehaviorTreeNodeKind::Condition;
 		condDesc.ConditionType = "TargetInRange";
-		condDesc.FloatParam = 5.0f; // 范围 5m
+		condDesc.FloatParam = 5.0f;
 
 		BehaviorTreeAsset asset;
 		asset.Nodes().push_back(condDesc);
 		auto condNode = asset.InstantiateTree();
 		assert(condNode != nullptr);
 
-		// 当前 Agent 位于 (0, 0, 10)
-		// 目标点位于 (0, 0, 20) -> 距离 10m > 5m -> Failure
 		bt.BlackboardTargetPos = glm::vec3(0.0f, 0.0f, 20.0f);
 		bt.TargetEntity = 0;
 		NodeStatus sFar = condNode->Tick(ctx);
 		assert(sFar == NodeStatus::Failure);
 
-		// 目标点位于 (0, 0, 12) -> 距离 2m <= 5m -> Success
 		bt.BlackboardTargetPos = glm::vec3(0.0f, 0.0f, 12.0f);
 		NodeStatus sNear = condNode->Tick(ctx);
 		assert(sNear == NodeStatus::Success);
 
-		// 通过 TargetEntity 检查
 		Entity targetEnt = Entity::CreateEntity(&scene, "TargetDummy");
-		targetEnt.AddComponent<TransformComponent>(glm::vec3(0.0f, 0.0f, 13.0f)); // 距离 3m
+		targetEnt.AddComponent<TransformComponent>(glm::vec3(0.0f, 0.0f, 13.0f));
 		bt.TargetEntity = static_cast<uint32_t>((entt::entity)targetEnt);
 
 		NodeStatus sEntityNear = condNode->Tick(ctx);
 		assert(sEntityNear == NodeStatus::Success);
 
-		// 移动 TargetEntity 到远离处 (0, 0, 50) -> 距离 40m > 5m -> Failure
 		targetEnt.GetComponent<TransformComponent>().Location = glm::vec3(0.0f, 0.0f, 50.0f);
 		NodeStatus sEntityFar = condNode->Tick(ctx);
 		assert(sEntityFar == NodeStatus::Failure);
 	}
 
-	// 3. SetBlackboardTag 与 BlackboardTagEquals 测试
 	{
 		BehaviorTreeAsset asset;
 		BehaviorTreeNodeDesc seqDesc;
@@ -477,7 +442,6 @@ static void TestGenericActionsAndConditions()
 		assert(bt.BlackboardTag == 99);
 	}
 
-	// 4. HealthAbove 与 HealthBelow 测试
 	{
 		BehaviorTreeAsset asset;
 		BehaviorTreeNodeDesc healthAboveDesc;
@@ -492,13 +456,11 @@ static void TestGenericActionsAndConditions()
 		assert(tree != nullptr);
 		assert(tree->Tick(ctx) == NodeStatus::Success);
 
-		// 阈值设为 80.0 -> 75.0 < 80.0 -> Failure
 		asset.Nodes()[0].FloatParam = 80.0f;
 		auto treeFail = asset.InstantiateTree();
 		assert(treeFail->Tick(ctx) == NodeStatus::Failure);
 	}
 
-	// 5. ScriptAction 与 ScriptCondition 插槽测试
 	{
 		BehaviorTreeAsset asset;
 		BehaviorTreeNodeDesc seqDesc;
@@ -529,7 +491,6 @@ static void TestGenericActionsAndConditions()
 		assert(tree->Tick(ctx) == NodeStatus::Success);
 	}
 
-	// 6. 标准类型字典查询静态方法测试
 	{
 		const auto& condTypes = BehaviorTreeAsset::GetStandardConditionTypes();
 		assert(!condTypes.empty());
@@ -564,7 +525,6 @@ static void TestNestedBehaviorTreeExecution()
 	Blackboard board;
 	BehaviorContext ctx{ scene, agent, bt, board, 0.02f };
 
-	// 构造 3 层深度的树:
 	// Root Selector:
 	//   Child 0: Sequence 1:
 	//     Step 0: Action A (Success)
@@ -611,25 +571,22 @@ static void TestNestedBehaviorTreeExecution()
 	BehaviorTreeRunner runner(rootSel);
 
 	// Tick 1 (dt = 0.02s):
-	// Root Sel -> Seq 1 -> Action A 成功 -> Action B (bTimer=0.02s < 0.03s) 返回 Running!
 	NodeStatus s1 = runner.Tick(ctx);
 	assert(s1 == NodeStatus::Running);
 	assert(actionARuns == 1);
 	assert(actionBRuns == 1);
 	assert(actionCRuns == 0);
 	assert(actionDRuns == 0);
-	// 验证关键深度隔离：Root 处于深度 0，游标为 0；Seq1 处于深度 1，游标为 1！互不覆盖！
 	assert(bt.GetPath(0) == 0);
 	assert(bt.GetPath(1) == 1);
 
 	// Tick 2 (dt = 0.02s):
-	// 断点续跑：Root Sel 从 Seq 1 恢复，Seq 1 从 Action B 恢复执行 (bTimer=0.04s >= 0.03s) -> Success -> Action C 成功 -> Seq 1 成功 -> Root 成功！
 	NodeStatus s2 = runner.Tick(ctx);
 	assert(s2 == NodeStatus::Success);
-	assert(actionARuns == 1); // Action A 绝对没有被重复执行！
+	assert(actionARuns == 1);
 	assert(actionBRuns == 2);
 	assert(actionCRuns == 1);
-	assert(actionDRuns == 0); // Seq 2 绝不执行！
+	assert(actionDRuns == 0);
 
 	std::cout << "[PASS] TestNestedBehaviorTreeExecution (Depth > 1 verified)\n";
 }
@@ -645,7 +602,6 @@ static void TestBlackboardDynamicTypesAndObserver()
 	assert(board.Get<bool>(kThreat) == false);
 	assert(board.Get<float>(kHealth) == 100.0f);
 
-	// 观察者注册测试
 	int threatChangeCount = 0;
 	bool observedThreat = false;
 	uint32_t obsId = board.AddObserver(kThreat, [&](uint32_t, const BlackboardValue& newVal) {
@@ -653,24 +609,21 @@ static void TestBlackboardDynamicTypesAndObserver()
 		observedThreat = std::get<bool>(newVal);
 	});
 
-	// 设置相同的值不触发观察者
 	board.Set(kThreat, false);
 	assert(threatChangeCount == 0);
 
-	// 修改数值触发观察者
 	board.Set(kThreat, true);
 	assert(threatChangeCount == 1);
 	assert(observedThreat == true);
 	assert(board.IsKeyDirty(kThreat));
 
-	// 字符串键名访问
 	board.Set("TargetPos", glm::vec3(12.0f, 1.5f, -8.0f));
 	glm::vec3 readPos = board.Get<glm::vec3>("TargetPos");
 	assert(glm::distance(readPos, glm::vec3(12.0f, 1.5f, -8.0f)) < 0.001f);
 
 	board.RemoveObserver(kThreat, obsId);
 	board.Set(kThreat, false);
-	assert(threatChangeCount == 1); // 已注销不再接收通知
+	assert(threatChangeCount == 1);
 
 	std::cout << "[PASS] TestBlackboardDynamicTypesAndObserver\n";
 }
@@ -695,7 +648,7 @@ static void TestDecoratorFlowAbortSelf()
 	auto longAction = std::make_shared<ActionNode>(
 		[&](BehaviorContext&) {
 			++actionTicks;
-			return NodeStatus::Running; // 模拟持续动作
+			return NodeStatus::Running;
 		},
 		[&](BehaviorContext&) {
 			++abortCalls;
@@ -712,16 +665,13 @@ static void TestDecoratorFlowAbortSelf()
 
 	BehaviorTreeRunner runner(decorator);
 
-	// Frame 1: HasThreat == true，装饰器放行，Action 运行并返回 Running
 	NodeStatus s1 = runner.Tick(ctx);
 	assert(s1 == NodeStatus::Running);
 	assert(actionTicks == 1);
 	assert(abortCalls == 0);
 
-	// 外部事件突变：黑板威胁解除
 	board.Set("HasThreat", false);
 
-	// Frame 2: 装饰器在条件不满足时立即打断子动作 (OnAbort) 并返回 Failure
 	NodeStatus s2 = runner.Tick(ctx);
 	assert(s2 == NodeStatus::Failure);
 	assert(abortCalls == 1);
@@ -769,22 +719,17 @@ static void TestAsyncEnvQueryManagerAndReservation()
 	auto& mgr = EnvQueryManager::Get();
 	mgr.Clear();
 
-	// 1. 掩体预定池测试
 	const glm::vec3 coverPos(10.0f, 0.0f, 5.0f);
 	uint32_t ai1 = 101;
 	uint32_t ai2 = 102;
 
 	mgr.GetReservationPool().ReserveCover(coverPos, ai1, 3.0f);
-	// 验证已经被 ai1 锁定，ai2 无法重复选择
 	assert(mgr.GetReservationPool().IsCoverReserved(coverPos, ai2, 1.5f) == true);
-	// 自身查询不受限制
 	assert(mgr.GetReservationPool().IsCoverReserved(coverPos, ai1, 1.5f) == false);
 
-	// 释放掩体
 	mgr.GetReservationPool().ReleaseCover(coverPos, ai1);
 	assert(mgr.GetReservationPool().IsCoverReserved(coverPos, ai2, 1.5f) == false);
 
-	// 2. 异步时间切片管理器测试
 	std::vector<CoverBox> obstacles = {
 		{ { 8.0f, 0.0f, -5.0f }, { 12.0f, 4.0f, 5.0f } }
 	};
@@ -811,13 +756,12 @@ static void TestAsyncEnvQueryManagerAndReservation()
 	assert(mgr.GetPendingCount() == 1);
 	assert(!queryInvoked);
 
-	// 推进单帧切片调度 (给定 10ms 充足预算)
 	mgr.Update(0.016f, 10.0f);
 
 	assert(queryInvoked);
 	assert(mgr.GetPendingCount() == 0);
 	assert(asyncBestScore > 1.5f);
-	assert(asyncBestPos.x >= 12.0f); // 掩体位于墙后
+	assert(asyncBestPos.x >= 12.0f);
 
 	std::cout << "[PASS] TestAsyncEnvQueryManagerAndReservation\n";
 }
@@ -875,33 +819,28 @@ static void TestDecoratorFlowAbortLowerPriority()
 
 	BehaviorTreeRunner runner(rootSelector);
 
-	// Frame 1: HasThreat == false，分支 0 失败，分支 1 (Patrol) 运行
 	NodeStatus s1 = runner.Tick(ctx);
 	assert(s1 == NodeStatus::Running);
 	assert(patrolTicks == 1);
 	assert(combatTicks == 0);
-	assert(bt.GetPath(0) == 1); // 正在运行分支 1
+	assert(bt.GetPath(0) == 1);
 
-	// 外部事件突变：黑板检测到威胁 -> 触发 LowerPriority 抢占打断！
 	board.Set("HasThreat", true);
-	assert(bt.AbortRequested == 1); // 观察者立即请求打断低优先级分支
+	assert(bt.AbortRequested == 1);
 
-	// Frame 2: 执行打断后，重新从 Root 开始评估，高优先级 Combat 分支抢占执行
 	NodeStatus s2 = runner.Tick(ctx);
 	assert(s2 == NodeStatus::Running);
-	assert(patrolAborts == 1);   // Patrol 被即时打断
-	assert(combatTicks == 1);   // Combat 开始运行
-	assert(bt.GetPath(0) == 0); // 正在运行分支 0
+	assert(patrolAborts == 1);
+	assert(combatTicks == 1);
+	assert(bt.GetPath(0) == 0);
 
-	// 外部事件突变：威胁消除 -> 触发 Self 打断！
 	board.Set("HasThreat", false);
 	assert(bt.AbortRequested == 1);
 
-	// Frame 3: 执行 Self 打断，重新回退到低优先级 Patrol 分支
 	NodeStatus s3 = runner.Tick(ctx);
 	assert(s3 == NodeStatus::Running);
-	assert(combatAborts == 1);  // Combat 被即时打断
-	assert(patrolTicks == 2);   // Patrol 恢复运行
+	assert(combatAborts == 1);
+	assert(patrolTicks == 2);
 	assert(bt.GetPath(0) == 1);
 
 	std::cout << "[PASS] TestDecoratorFlowAbortLowerPriority\n";
@@ -927,7 +866,6 @@ static void TestLatentAsyncEQSAndLocomotion()
 
 	BehaviorContext ctx{ scene, agent, bt, board, 0.016f };
 
-	// 构造环境障碍物与查询请求
 	std::vector<CoverBox> obstacles = {
 		{ { 8.0f, 0.0f, -5.0f }, { 12.0f, 4.0f, 5.0f } }
 	};
@@ -941,7 +879,6 @@ static void TestLatentAsyncEQSAndLocomotion()
 
 	auto seq = std::make_shared<SequenceNode>();
 
-	// 节点 0: 异步潜伏 EQS 任务
 	uint32_t activeReq = 0;
 	auto eqsTask = std::make_shared<ActionNode>(
 		[&](BehaviorContext& c) {
@@ -964,11 +901,11 @@ static void TestLatentAsyncEQSAndLocomotion()
 
 			if (board.Get<bool>("EQSQueryPending", true))
 			{
-				return NodeStatus::Running; // 异步运算中，保持挂起
+				return NodeStatus::Running;
 			}
 
 			activeReq = 0;
-			return NodeStatus::Success; // 运算完成，通知放行
+			return NodeStatus::Success;
 		},
 		[&](BehaviorContext&) {
 			if (activeReq != 0)
@@ -979,7 +916,6 @@ static void TestLatentAsyncEQSAndLocomotion()
 		}
 	);
 
-	// 节点 1: 紧接着的 MoveToTarget 动作，纯粹驱动 NavMeshAgentComponent
 	auto moveTask = std::make_shared<ActionNode>(
 		[&](BehaviorContext& c) {
 			glm::vec3 dest = c.Board.Get<glm::vec3>("CoverPos");
@@ -998,24 +934,21 @@ static void TestLatentAsyncEQSAndLocomotion()
 
 	BehaviorTreeRunner runner(seq);
 
-	// Frame 1: EQS 任务发起异步请求，返回 Running
 	NodeStatus s1 = runner.Tick(ctx);
 	assert(s1 == NodeStatus::Running);
 	assert(board.Get<bool>("EQSQueryPending") == true);
 	assert(activeReq > 0);
-	assert(bt.GetPath(0) == 0); // 游标停在节点 0
+	assert(bt.GetPath(0) == 0);
 
-	// 模拟引擎主线程推进时间切片 (EnvQueryManager::Update)
 	EnvQueryManager::Get().Update(0.016f, 5.0f);
 	assert(board.Get<bool>("EQSQueryPending") == false);
 	glm::vec3 foundCover = board.Get<glm::vec3>("CoverPos");
-	assert(foundCover.x >= 12.0f); // 成功算出掩体位置
+	assert(foundCover.x >= 12.0f);
 
-	// Frame 2: EQS 任务完成并退出，Sequence 推进到节点 1 (MoveTo)，NavMeshAgent 接收到目标点
 	NodeStatus s2 = runner.Tick(ctx);
 	assert(s2 == NodeStatus::Running);
-	assert(bt.GetPath(0) == 1); // 游标推进至节点 1
-	assert(glm::distance(nav.Destination, foundCover) < 0.001f); // 绝无硬修改 Location，走正规寻路目标
+	assert(bt.GetPath(0) == 1);
+	assert(glm::distance(nav.Destination, foundCover) < 0.001f);
 
 	std::cout << "[PASS] TestLatentAsyncEQSAndLocomotion\n";
 }
@@ -1067,7 +1000,6 @@ static void TestMultiEntityIsolationAndReactiveAborts()
 	boardA->Set("HasThreat", false);
 	boardB->Set("HasThreat", false);
 
-	// Frame 1: 两者都应运行 Patrol (值 = 10.0f, 路径 = 1)
 	BehaviorTreeSystem::Update(scene, 0.016f);
 	assert(btA.Status == BehaviorStatus::Running);
 	assert(btB.Status == BehaviorStatus::Running);
@@ -1076,24 +1008,19 @@ static void TestMultiEntityIsolationAndReactiveAborts()
 	assert(btA.BlackboardValue == 10.0f);
 	assert(btB.BlackboardValue == 10.0f);
 
-	// 外部突变：仅实体 A 遭遇威胁！
 	boardA->Set("HasThreat", true);
-	// 验证：仅实体 A 请求了打断，实体 B 毫发无损！
 	assert(btA.AbortRequested == 1);
 	assert(btB.AbortRequested == 0);
 
-	// Frame 2: 实体 A 打断切入 Combat (值 = 100.0f, 路径 = 0)，实体 B 继续保持 Patrol！
 	BehaviorTreeSystem::Update(scene, 0.016f);
 	assert(btA.GetPath(0) == 0);
 	assert(btA.BlackboardValue == 100.0f);
 	assert(btB.GetPath(0) == 1);
 	assert(btB.BlackboardValue == 10.0f);
 
-	// 外部突变：实体 B 遭遇威胁！
 	boardB->Set("HasThreat", true);
 	assert(btB.AbortRequested == 1);
 
-	// Frame 3: 实体 B 也切入 Combat，两者互不干扰！
 	BehaviorTreeSystem::Update(scene, 0.016f);
 	assert(btA.GetPath(0) == 0);
 	assert(btB.GetPath(0) == 0);
@@ -1155,23 +1082,18 @@ static void TestTypeAgnosticBlackboardConditionComparisons()
 	board.RegisterKey("BoolKey", BlackboardKeyType::Bool, true);
 	board.RegisterKey("FloatKey", BlackboardKeyType::Float, 5.5f);
 
-	// 1. Equal 对比：int32(10) vs float(10.0f)
 	BlackboardConditionDecorator decIntVsFloat("IntKey", ConditionOperator::Equal, 10.0f);
 	assert(decIntVsFloat.EvaluateConditionOnBoard(board) == true);
 
-	// 2. Greater 对比：int32(10) > float(5.0f)
 	BlackboardConditionDecorator decGreater("IntKey", ConditionOperator::Greater, 5.0f);
 	assert(decGreater.EvaluateConditionOnBoard(board) == true);
 
-	// 3. Less 对比：int32(10) < float(20.0f)
 	BlackboardConditionDecorator decLess("IntKey", ConditionOperator::Less, 20.0f);
 	assert(decLess.EvaluateConditionOnBoard(board) == true);
 
-	// 4. Bool 对比：bool(true) vs float(1.0f)
 	BlackboardConditionDecorator decBool("BoolKey", ConditionOperator::Equal, 1.0f);
 	assert(decBool.EvaluateConditionOnBoard(board) == true);
 
-	// 5. NotEqual 对比：bool(true) != float(0.0f)
 	BlackboardConditionDecorator decBoolNotEq("BoolKey", ConditionOperator::NotEqual, 0.0f);
 	assert(decBoolNotEq.EvaluateConditionOnBoard(board) == true);
 
@@ -1188,22 +1110,18 @@ static void TestCoverReservationPoolNoTheft()
 	uint32_t agentA = 101;
 	uint32_t agentB = 102;
 
-	// Agent A 成功预定掩体
 	bool okA = pool.ReserveCover(coverSpot, agentA, 5.0f);
 	assert(okA == true);
-	assert(pool.IsCoverReserved(coverSpot, agentA) == false); // 对 A 自身不排斥
-	assert(pool.IsCoverReserved(coverSpot, agentB) == true);  // 对 B 产生遮蔽排斥！
+	assert(pool.IsCoverReserved(coverSpot, agentA) == false);
+	assert(pool.IsCoverReserved(coverSpot, agentB) == true);
 
-	// Agent B 试图抢占同一个掩体点位（距离 0.5m 内）-> 必须被拒绝（防抢占机制生效）！
 	const glm::vec3 adjacentSpot(15.3f, 0.0f, 15.2f);
 	bool okB = pool.ReserveCover(adjacentSpot, agentB, 5.0f);
 	assert(okB == false);
 
-	// Agent A 可以正常刷新自己的租约
 	bool okA2 = pool.ReserveCover(coverSpot, agentA, 8.0f);
 	assert(okA2 == true);
 
-	// Agent B 可以在相距 3.0m 以外的合法位置预定自己的掩体
 	const glm::vec3 distinctSpot(18.5f, 0.0f, 15.0f);
 	bool okB2 = pool.ReserveCover(distinctSpot, agentB, 5.0f);
 	assert(okB2 == true);
@@ -1256,18 +1174,15 @@ static void TestAsyncRunEQSQueryAndTacticalActions()
 
 	BehaviorTreeRunner runner(tree);
 
-	// Frame 1: 发起异步 EQS 查询，动作挂起返回 Running
 	NodeStatus s1 = runner.Tick(ctx);
 	assert(s1 == NodeStatus::Running);
 	assert(board->Get<bool>("EQSQueryPending") == true);
 	assert(bt.GetPath(0) == 0);
 
-	// 推进异步调度器时间片
 	EnvQueryManager::Get().Update(0.016f, 5.0f);
 	assert(board->Get<bool>("EQSQueryPending") == false);
 	assert(board->Get<bool>("EQSQueryCompleted") == true);
 
-	// Frame 2: EQS 查询完成并返回 Success，Sequence 推进至节点 1 (MoveToEQSPosition)
 	NodeStatus s2 = runner.Tick(ctx);
 	assert(s2 == NodeStatus::Running);
 	assert(bt.GetPath(0) == 1);
@@ -1281,7 +1196,6 @@ static void TestAsyncRunEQSQueryAndTacticalActions()
 
 static void TestDecoupledBlackboardAssetLinkage()
 {
-	// 1. 创建独立黑板资产 (.wbb)
 	BlackboardAsset bbAsset;
 	bbAsset.AddKey({ "SharedAmmo", BlackboardKeyType::Int32, int32_t(30) });
 	bbAsset.AddKey({ "CombatAlert", BlackboardKeyType::Bool, true });
@@ -1291,7 +1205,6 @@ static void TestDecoupledBlackboardAssetLinkage()
 	bool savedBb = bbAsset.SaveToFile(bbPath, &err);
 	assert(savedBb);
 
-	// 2. 创建行为树资产 (.wbt) 并引用该独立黑板
 	BehaviorTreeAsset btAsset;
 	btAsset.SetBlackboardAssetPath(bbPath);
 
@@ -1303,7 +1216,6 @@ static void TestDecoupledBlackboardAssetLinkage()
 	bool savedBt = btAsset.SaveToFile(btPath, &err);
 	assert(savedBt);
 
-	// 3. 反序列化行为树资产并验证黑板引用与动态实例化
 	BehaviorTreeAsset loadedBt;
 	bool loaded = loadedBt.LoadFromFile(btPath, &err);
 	assert(loaded);
@@ -1325,7 +1237,6 @@ static void TestBlackboardExtendedTypesAndArrays()
 {
 	Blackboard board;
 
-	// 1. 测试扩展标量类型 (Double, Vector2, Vector4)
 	board.RegisterKey("PrecisionTime", BlackboardKeyType::Double, 123456.789012);
 	board.RegisterKey("ScreenCoord", BlackboardKeyType::Vector2, glm::vec2(1920.0f, 1080.0f));
 	board.RegisterKey("FacingQuat", BlackboardKeyType::Vector4, glm::vec4(0.0f, 1.0f, 0.0f, 0.0f));
@@ -1334,7 +1245,6 @@ static void TestBlackboardExtendedTypesAndArrays()
 	assert(board.Get<glm::vec2>("ScreenCoord") == glm::vec2(1920.0f, 1080.0f));
 	assert(board.Get<glm::vec4>("FacingQuat") == glm::vec4(0.0f, 1.0f, 0.0f, 0.0f));
 
-	// 2. 测试 5 种核心数组类型 (ArrayVector3, ArrayEntity, ArrayFloat, ArrayInt32, ArrayString)
 	board.RegisterKey("Waypoints", BlackboardKeyType::ArrayVector3, std::vector<glm::vec3>{ { 1.0f, 0.0f, 1.0f }, { 5.0f, 0.0f, 5.0f } });
 	board.RegisterKey("PerceivedThreats", BlackboardKeyType::ArrayEntity, std::vector<uint32_t>{ 101, 102, 103 });
 	board.RegisterKey("DamageHistory", BlackboardKeyType::ArrayFloat, std::vector<float>{ 12.5f, 25.0f });
@@ -1351,7 +1261,6 @@ static void TestBlackboardExtendedTypesAndArrays()
 	assert(board.GetArraySize("ItemIds") == 3);
 	assert(board.GetArraySize("Tags") == 2);
 
-	// 3. 测试数组追加元素 (PushArrayElement) 与观察者通知
 	int observerCalls = 0;
 	uint32_t wpKeyId = board.GetKeyId("Waypoints");
 	board.AddObserver(wpKeyId, [&](uint32_t, const BlackboardValue&) {
@@ -1366,13 +1275,11 @@ static void TestBlackboardExtendedTypesAndArrays()
 	assert(wpVec.size() == 3);
 	assert(wpVec[2] == glm::vec3(10.0f, 0.0f, 10.0f));
 
-	// 4. 测试清空数组 (ClearArray)
 	bool cleared = board.ClearArray("Waypoints");
 	assert(cleared == true);
 	assert(board.GetArraySize("Waypoints") == 0);
 	assert(observerCalls == 2);
 
-	// 5. 测试 BlackboardAsset 资产序列化与反序列化完整往返
 	BlackboardAsset asset;
 	asset.AddKey({ "PrecisionTime", BlackboardKeyType::Double, 999.888 });
 	asset.AddKey({ "ScreenPos", BlackboardKeyType::Vector2, glm::vec2(256.0f, 512.0f) });
@@ -1407,29 +1314,23 @@ static void TestBehaviorTreeConditionOnArrays()
 	Blackboard board;
 	board.RegisterKey("PerceivedThreats", BlackboardKeyType::ArrayEntity, std::vector<uint32_t>{});
 
-	// 1. 当数组为空时，IsNotSet 判定成立，IsSet 判定失败
 	BlackboardConditionDecorator decEmptyIsNotSet("PerceivedThreats", ConditionOperator::IsNotSet);
 	assert(decEmptyIsNotSet.EvaluateConditionOnBoard(board) == true);
 
 	BlackboardConditionDecorator decEmptyIsSet("PerceivedThreats", ConditionOperator::IsSet);
 	assert(decEmptyIsSet.EvaluateConditionOnBoard(board) == false);
 
-	// 2. 注入 3 个威胁实体
 	board.Set("PerceivedThreats", std::vector<uint32_t>{ 1001, 1002, 1003 });
 
-	// 3. 数组非空判定成立
 	BlackboardConditionDecorator decThreatsIsSet("PerceivedThreats", ConditionOperator::IsSet);
 	assert(decThreatsIsSet.EvaluateConditionOnBoard(board) == true);
 
-	// 4. 数组元素个数对比：Greater 2 (3 > 2 判定成立)
 	BlackboardConditionDecorator decThreatsGreater("PerceivedThreats", ConditionOperator::Greater, 2.0f);
 	assert(decThreatsGreater.EvaluateConditionOnBoard(board) == true);
 
-	// 5. 数组元素个数对比：Equal 3 (3 == 3 判定成立)
 	BlackboardConditionDecorator decThreatsEqual("PerceivedThreats", ConditionOperator::Equal, 3.0f);
 	assert(decThreatsEqual.EvaluateConditionOnBoard(board) == true);
 
-	// 6. 数组元素个数对比：Less 2 (3 < 2 判定失败)
 	BlackboardConditionDecorator decThreatsLess("PerceivedThreats", ConditionOperator::Less, 2.0f);
 	assert(decThreatsLess.EvaluateConditionOnBoard(board) == false);
 
@@ -1723,7 +1624,7 @@ static void TestEQSGeneratorConeExecution()
 	{
 		float dist = glm::distance(it.Position, ctx.QuerierPos);
 		assert(dist >= 1.99f && dist <= 20.05f);
-		assert(it.Position.z >= -0.01f); // 位于正向半球
+		assert(it.Position.z >= -0.01f);
 	}
 
 	std::cout << "[PASS] TestEQSGeneratorConeExecution\n";
@@ -1766,22 +1667,21 @@ static void TestEQSTestFieldOfViewStealthEvaluation()
 {
 	EQS::EQSTest_FieldOfView fovTest;
 	fovTest.FovAngleDegrees = 90.0f;
-	fovTest.InvertFOV = true; // true = 位于视锥外拿高分
+	fovTest.InvertFOV = true;
 
 	EQS::EQSQueryContext ctx;
 	ctx.ThreatPos = glm::vec3(0.0f);
-	ctx.ThreatForward = glm::vec3(0.0f, 0.0f, 1.0f); // 敌人面朝 +Z
+	ctx.ThreatForward = glm::vec3(0.0f, 0.0f, 1.0f);
 
 	std::vector<EQS::EQSCandidateItem> items;
-	EQS::EQSCandidateItem inFront; inFront.Position = glm::vec3(0.0f, 0.0f, 15.0f); // 正前方 0° 视锥内
-	EQS::EQSCandidateItem behindBack; behindBack.Position = glm::vec3(0.0f, 0.0f, -15.0f); // 正后方 180° 视锥外
+	EQS::EQSCandidateItem inFront; inFront.Position = glm::vec3(0.0f, 0.0f, 15.0f);
+	EQS::EQSCandidateItem behindBack; behindBack.Position = glm::vec3(0.0f, 0.0f, -15.0f);
 	items.push_back(inFront);
 	items.push_back(behindBack);
 
 	fovTest.RunTest(ctx, items);
 
 	assert(items.size() == 2);
-	// 正后方绕背得分必须高于正前方暴露点
 	assert(items[1].TotalScore > items[0].TotalScore);
 
 	std::cout << "[PASS] TestEQSTestFieldOfViewStealthEvaluation\n";

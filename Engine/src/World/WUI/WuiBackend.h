@@ -4,7 +4,6 @@
 
 namespace World::Wui
 {
-	// 渲染/输入后端抽象。Core 只产出绘制命令与读取输入,后端负责呈现。
 	class WuiBackend
 	{
 	public:

@@ -40,7 +40,7 @@ namespace World
 		constexpr float kToolbarFitW = 40.0f;
 		constexpr float kLinkHitRadius = 6.0f;
 		constexpr float kPi = 3.14159265358979323846f;
-		constexpr float kScrollWheelStep = 40.0f;   // 与 Wui::BeginScrollArea 的滚轮步长一致。
+		constexpr float kScrollWheelStep = 40.0f;
 
 		std::string SGTr(const char* key, const char* fallback)
 		{
@@ -201,8 +201,6 @@ namespace World
 		const float wheel = m_CanvasWheel;
 		if (overCanvas && std::fabs(wheel) > 0.001f)
 		{
-			// 滚轮由 RenderCenterColumn 在父滚动区处理之前就转存到 m_CanvasWheel，
-			// 父级这一帧看不到它 —— 不需要再"抵掉"滚动量。
 			const glm::vec2 localAnchor = mouse - glm::vec2 { canvas.X, canvas.Y };
 			const float oldZoom = m_StateGraphZoom;
 			const float newZoom = std::clamp(oldZoom * std::pow(kZoomStep, wheel), kZoomMin, kZoomMax);
@@ -653,8 +651,6 @@ namespace World
 				Wui::LineSegment(ctx, tip, back + perpendicular * (arrowLength * 0.5f), lineColor, lineWidth);
 				Wui::LineSegment(ctx, tip, back - perpendicular * (arrowLength * 0.5f), lineColor, lineWidth);
 
-				// 条件文字只在选中/悬停该过渡时出现：常显会让多条长表达式互相压住、
-				// 也盖住节点标题（实机 4 状态图已复现）。这与商业引擎"选中过渡才看规则"一致。
 				if (selected || hovered)
 				{
 					const float labelFont = theme.FontSizeCaption;

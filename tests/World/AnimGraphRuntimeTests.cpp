@@ -1,10 +1,4 @@
-// AnimGraph 运行时集成回归：真实 .wmodel + .wanimgraph + TerrainComponent，headless 纯 CPU。
 //
-// 覆盖：
-//   1. 组件挂载后调色板非空、参数驱动状态切换、CurrentStateHash 回写；
-//   2. SetParameter 的 2 帧短时覆盖优先于 CharacterController 推导；
-//   3. Foot IK 把 Thigh→Shin→Foot 送到“地面 + 踝高”，目标误差 ≤ 1e-4；
-//   4. Root Motion 本帧增量按实体朝向旋转后写回 Transform。
 #include "wldpch.h"
 
 #include "World/Animation/AnimGraphSystem.h"
@@ -66,9 +60,7 @@ namespace
 		return hash;
 	}
 
-	// 骨架（节点）：0 MeshNode, 1 Root, 2 Hips, 3 Thigh.L, 4 Shin.L, 5 Foot.L,
 	//                   6 Thigh.R, 7 Shin.R, 8 Foot.R
-	// 绑定姿态：脚踝离地 0.10 m；腿长 0.45 + 0.35。
 	Asset::WModelData MakeLegModel()
 	{
 		Asset::WModelData model;
@@ -259,14 +251,13 @@ namespace
 		const std::vector<glm::mat4>* mirrored = AnimationSystem::GetPalette(entity);
 		CHECK(mirrored != nullptr);
 		if (mirrored && palette)
-			CHECK(mirrored->size() == palette->size());   // 覆盖槽已同步
+			CHECK(mirrored->size() == palette->size());
 
 		AnimGraphRuntimeInfo info;
 		CHECK(AnimGraphSystem::GetRuntimeInfo(entity, info));
 		CHECK(info.Loaded);
 		CHECK(info.CurrentState == "Idle");
 
-		// SetParameter 覆盖：2 帧内即使 Velocity 很大也保持 Idle。
 		scene.GetRegistry().get<CharacterControllerComponent>(entity).Velocity = glm::vec3(2.0f, 0.0f, 0.0f);
 		CHECK(AnimGraphSystem::SetParameter(entity, "Speed", 0.0f));
 		AnimGraphSystem::Update(scene, 0.016f);
@@ -277,7 +268,6 @@ namespace
 		CHECK(AnimGraphSystem::GetRuntimeInfo(entity, info));
 		CHECK(info.CurrentState == "Idle");
 
-		// 第 3 帧覆盖过期 → Speed 回到 controller 推导值 2.0 → CrossFade 后切到 Walk。
 		AnimGraphSystem::Update(scene, 0.016f);
 		CHECK(AnimGraphSystem::GetRuntimeInfo(entity, info));
 		CHECK(info.Speed > 1.5f);
@@ -289,10 +279,8 @@ namespace
 		CHECK(info.CurrentState == "Walk");
 		CHECK(scene.GetRegistry().get<AnimGraphComponent>(entity).CurrentStateHash == Fnv1a32("Walk"));
 
-		// 参数回读：override 已过期，读的是图内实时参数。
 		CHECK(Nearly(AnimGraphSystem::GetParameter(entity, "Speed"), 2.0f));
 
-		// 停下 → 回到 Idle。
 		scene.GetRegistry().get<CharacterControllerComponent>(entity).Velocity = glm::vec3(0.0f);
 		for (int i = 0; i < 20; ++i)
 			AnimGraphSystem::Update(scene, 0.016f);
@@ -300,7 +288,6 @@ namespace
 		CHECK(info.CurrentState == "Idle");
 		CHECK(scene.GetRegistry().get<AnimGraphComponent>(entity).CurrentStateHash == Fnv1a32("Idle"));
 
-		// 垂直速度推导（contract amendment）：Collision 未落地 → IsFalling=1 / VerticalSpeed 保留。
 		CharacterControllerComponent& controller = scene.GetRegistry().get<CharacterControllerComponent>(entity);
 		controller.Velocity = glm::vec3(0.0f, 3.0f, 0.0f);
 		controller.Grounded = false;
@@ -310,28 +297,24 @@ namespace
 		CHECK(Nearly(AnimGraphSystem::GetParameter(entity, "VerticalSpeed"), 3.0f));
 		CHECK(Nearly(AnimGraphSystem::GetParameter(entity, "IsFalling"), 1.0f));
 
-		// Direction 推导：世界速度 → 实体本地速度的 yaw（面向 +Z = 0，右 = +90）。
 		controller.Grounded = true;
 		TransformComponent& transform = scene.GetRegistry().get<TransformComponent>(entity);
 		transform.Rotation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
-		controller.Velocity = glm::vec3(0.0f, 0.0f, 2.0f);       // 世界 +Z、朝向 +Z → 0°
+		controller.Velocity = glm::vec3(0.0f, 0.0f, 2.0f);
 		AnimGraphSystem::Update(scene, 0.016f);
 		CHECK(Nearly(AnimGraphSystem::GetParameter(entity, "Direction"), 0.0f, 1e-3f));
 		CHECK(Nearly(AnimGraphSystem::GetParameter(entity, "Speed"), 2.0f, 1e-3f));
 
-		// 实体朝 -90°（前向 +Z 转向 -X）时，世界 +Z 就是实体本地 +X（角色左侧）→ -90°。
 		transform.Rotation = glm::angleAxis(glm::radians(-90.0f), glm::vec3(0.0f, 1.0f, 0.0f));
-		controller.Velocity = glm::vec3(0.0f, 0.0f, 2.0f);       // 世界 +Z 在实体本地是 +X → -90°
+		controller.Velocity = glm::vec3(0.0f, 0.0f, 2.0f);
 		AnimGraphSystem::Update(scene, 0.016f);
 		CHECK(Nearly(AnimGraphSystem::GetParameter(entity, "Direction"), -90.0f, 1e-3f));
 
-		// 面向 +Z、速度朝本地 -X（角色右侧）→ +90°。
 		transform.Rotation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
 		controller.Velocity = glm::vec3(-2.0f, 0.0f, 0.0f);
 		AnimGraphSystem::Update(scene, 0.016f);
 		CHECK(Nearly(AnimGraphSystem::GetParameter(entity, "Direction"), 90.0f, 1e-3f));
 
-		// 验证层权重参数（AimWeight）控制上层遮罩
 		transform.Rotation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
 		controller.Velocity = glm::vec3(0.0f);
 		CHECK(AnimGraphSystem::SetParameter(entity, "AimWeight", 0.0f));
@@ -341,7 +324,6 @@ namespace
 		AnimGraphSystem::Update(scene, 0.016f);
 		CHECK(Nearly(AnimGraphSystem::GetParameter(entity, "AimWeight"), 1.0f, 1e-6f));
 
-		// 显式 override 仍然优先（面板滑杆可以做 0..1 的平滑过渡）。
 		CHECK(AnimGraphSystem::SetParameter(entity, "AimWeight", 0.35f));
 		AnimGraphSystem::Update(scene, 0.016f);
 		CHECK(Nearly(AnimGraphSystem::GetParameter(entity, "AimWeight"), 0.35f, 1e-6f));
@@ -369,8 +351,6 @@ namespace
 		const entt::entity entity = AddCharacter(scene, modelPath.string(), graphPath.string(), false);
 		scene.GetRegistry().emplace<FootIkComponent>(entity);
 
-		// 地形实体**带平移**：SampleHeight/SampleNormal 吃的是地形本地坐标，不换算就会采样到
-		// 世界 x=10.1（高度 1.41）而不是本地 x=0.1（高度 0.41）—— 1 m 的判别性误差。
 		const glm::vec3 terrainOffset(10.0f, 0.0f, 10.0f);
 		const entt::entity terrainEntity = scene.GetRegistry().create();
 		scene.GetRegistry().emplace<TransformComponent>(terrainEntity, terrainOffset);
@@ -379,7 +359,7 @@ namespace
 		scene.GetRegistry().emplace<TerrainComponent>(terrainEntity, terrainComponent);
 
 		TransformComponent& characterTransform = scene.GetRegistry().get<TransformComponent>(entity);
-		characterTransform.Location = terrainOffset;   // 角色站在地形本地原点附近
+		characterTransform.Location = terrainOffset;
 
 		AnimGraphSystem::Update(scene, 0.016f);
 
@@ -408,11 +388,10 @@ namespace
 
 		CHECK(Nearly(leftFoot.y, expectedLeftY, 1e-4f));
 		CHECK(Nearly(rightFoot.y, expectedRightY, 1e-4f));
-		CHECK(Nearly(leftLocal.x, 0.1f, 1e-3f));    // 脚不横向滑动（地形本地空间）
+		CHECK(Nearly(leftLocal.x, 0.1f, 1e-3f));
 		CHECK(Nearly(rightLocal.x, -0.1f, 1e-3f));
 		CHECK(std::isfinite(leftFoot.y) && std::isfinite(rightFoot.y));
 
-		// 关闭 Foot IK → 回到绑定姿态（脚踝 0.10，模型空间），证明 IK 真的生效过。
 		scene.GetRegistry().get<FootIkComponent>(entity).Enabled = 0;
 		AnimGraphSystem::Update(scene, 0.016f);
 		palette = AnimGraphSystem::GetPalette(entity);
@@ -434,21 +413,18 @@ namespace
 		AnimGraphSystem::ClearCache();
 
 		const entt::entity entity = AddCharacter(scene, modelPath.string(), graphPath.string(), false);
-		// 运行态禁止 GetRegistry()（结构写守卫）；组件指针在启动前取好，运行期只改字段。
 		TransformComponent& transform = scene.GetRegistry().get<TransformComponent>(entity);
 		AnimGraphComponent& animGraph = scene.GetRegistry().get<AnimGraphComponent>(entity);
 		scene.OnRuntimeStart();
 		transform.Rotation = glm::angleAxis(glm::radians(90.0f), glm::vec3(0.0f, 1.0f, 0.0f));
 
-		AnimGraphSystem::Update(scene, 0.016f);   // 第一帧只记录根样本
+		AnimGraphSystem::Update(scene, 0.016f);
 		const glm::vec3 start = transform.Location;
 		AnimGraphSystem::Update(scene, 0.1f);
 
-		// 模型空间 +X 经实体 yaw 90° 后 → 世界 -Z。
 		CHECK(Nearly(transform.Location.x, start.x, 1e-4f));
 		CHECK(transform.Location.z < start.z - 1e-3f);
 
-		// 权重 0 → 不再位移。
 		animGraph.RootMotionWeight = 0.0f;
 		const glm::vec3 before = transform.Location;
 		AnimGraphSystem::Update(scene, 0.1f);

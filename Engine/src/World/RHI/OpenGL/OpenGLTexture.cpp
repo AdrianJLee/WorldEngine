@@ -7,8 +7,6 @@ namespace World::Rhi::OpenGL
 {
 	namespace
 	{
-		// 块压缩格式:上传走 glCompressedTextureSubImage*(ToGLDataFormat/ToGLDataType
-		// 对它们没有映射 —— 旧路径会断言,这就是 M4-TEX P2 要修的那条)。
 		bool IsBlockCompressedFormat(Format format)
 		{
 			switch (format)
@@ -53,8 +51,6 @@ namespace World::Rhi::OpenGL
 		: m_Desc(desc)
 	{
 		const GLenum internalFormat = ToGLInternalFormat(desc.Format);
-		// P4-4a:多采样存储。GL 只有 2D 一种多采样纹理目标(GL_TEXTURE_2D_MULTISAMPLE),
-		// 1D/3D/Cube 没有对应的多采样存储形式 —— 那些类型保持原来的单采样路径。
 		const bool wantsMultisample = desc.Samples != SampleCount::Count1;
 		const bool multisampled = wantsMultisample && desc.Type == TextureType::Texture2D;
 		if (wantsMultisample && !multisampled)
@@ -66,12 +62,9 @@ namespace World::Rhi::OpenGL
 		WLD_CORE_ASSERT(target != 0 && internalFormat != 0, "Unsupported texture type/format in OpenGL backend");
 
 		glCreateTextures(target, 1, &m_ID);
-		// GPU 驻留记账(GL 无分配尺寸可查 ⇒ 按 desc 估算;驱动可能向上对齐,故为下界)。
 		World::Profiling::MemoryTrack::AddGpuResident("Rhi.Texture", Rhi::EstimateTextureBytes(m_Desc));
 		if (multisampled)
 		{
-			// 多采样纹理没有 mip 链(levels 恒为 1)。fixedsamplelocations=GL_FALSE:
-			// 采样位置不固定,驱动可自由选择(与旧 Platform/OpenGL/OpenGLFramebuffer 的 MSAA 路径一致)。
 			glTextureStorage2DMultisample(m_ID, static_cast<GLsizei>(static_cast<uint32_t>(desc.Samples)),
 				internalFormat, static_cast<GLsizei>(desc.Extent.Width), static_cast<GLsizei>(desc.Extent.Height),
 				GL_FALSE);
@@ -97,7 +90,6 @@ namespace World::Rhi::OpenGL
 					break;
 			}
 		}
-		// 诊断(WLD_GL_TRACE_DRAW):把纹理 id/格式/尺寸记下来,便于和 FBO 附件、读回 id 对上号。
 		static const bool traceTextures = std::getenv("WLD_GL_TRACE_DRAW") != nullptr;
 		if (traceTextures)
 			WLD_CORE_INFO("[gl-tex] id={0} name='{1}' format={2} extent={3}x{4} samples={5} ctx={6}",
@@ -108,7 +100,6 @@ namespace World::Rhi::OpenGL
 
 	OpenGLTexture::~OpenGLTexture()
 	{
-		// 只对**自有**纹理记账:Adopt 来的外部纹理不归引擎所有(见头文件注释)。
 		if (m_OwnsId)
 			World::Profiling::MemoryTrack::RemoveGpuResident("Rhi.Texture", Rhi::EstimateTextureBytes(m_Desc));
 		if (m_ID && m_OwnsId)
@@ -117,8 +108,6 @@ namespace World::Rhi::OpenGL
 
 	void OpenGLTexture::SetData(const void* data, uint64_t size, uint32_t layer, uint32_t mip)
 	{
-		// 多采样纹理不能上传/写入(glTextureSubImage* 对它一律 GL_INVALID_OPERATION):
-		// 内容只能由绘制写入,再经 resolve 到单采样纹理后读回/采样。
 		if (m_Desc.Samples != SampleCount::Count1)
 		{
 			WLD_CORE_WARN("SetData ignored for multisample texture '{0}' (Samples={1}); "
@@ -134,9 +123,6 @@ namespace World::Rhi::OpenGL
 				std::max(1u, m_Desc.Extent.Depth >> mip) };
 		};
 
-		// 块压缩 = 一段 blocks 直接上传:`format` 用与 glTextureStorage2D 相同的内部格式
-		// (GL 的 glCompressedTextureSubImage* 要求 format 是压缩格式枚举),imageSize 用
-		// 调用方给的字节数(产物头算出来的 ceil(w/4)*ceil(h/4)*blockBytes)。
 		if (IsBlockCompressedFormat(m_Desc.Format))
 		{
 			const GLenum compressedFormat = ToGLInternalFormat(m_Desc.Format);
@@ -156,7 +142,6 @@ namespace World::Rhi::OpenGL
 					break;
 				case TextureType::Cube:
 				{
-					// 每面字节数按块对齐算(旧 RGBA8 分支的 *4 对块格式不成立)。
 					const uint64_t faceSize = static_cast<uint64_t>((extent.Width + 3) / 4)
 						* ((extent.Height + 3) / 4) * BlockSizeBytes(m_Desc.Format);
 					for (uint32_t face = 0; face < 6; face++)

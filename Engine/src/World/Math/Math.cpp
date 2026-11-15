@@ -54,7 +54,6 @@ namespace World::Math
 		vec3 pdum3 = cross(Row[1], Row[2]);
 		if (dot(Row[0], pdum3) < 0)
 		{
-			// 如果翻转了，我们将 X 轴缩放设为负，并修正旋转矩阵的方向
 			outScale.x *= -1.0f;
 			Row[0] *= -1.0f;
 			Row[1] *= -1.0f;
@@ -76,8 +75,6 @@ namespace World::Math
 		return true;
 	}
 
-	// 手写 SIMD 实现已按标准 §6.5.2 S1 移入允许目录 `World/Math/Simd/`
-	// (`Mat4xVec4Batch4`,含显式架构头与标量回退)。这里保留同名薄转发,调用方不变。
 	void Math::MultiplyMat4ByVec4_SIMD_x4(const glm::mat4& transform, const glm::vec4* vertices,
 		glm::vec3* outPositions)
 	{

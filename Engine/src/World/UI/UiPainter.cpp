@@ -2,7 +2,7 @@
 #include "World/UI/UiPainter.h"
 
 #include "World/Core/Log.h"
-#include "World/WUI/Widgets/WuiChrome.h"   // M45:PanelBackground / HighlightOutline(库内真实表面件)
+#include "World/WUI/Widgets/WuiChrome.h"
 #include "World/WUI/WuiLocalization.h"
 
 #include <algorithm>
@@ -18,7 +18,6 @@ namespace World::UI
 		using Wui::WuiColor;
 		using Wui::WuiRect;
 
-		// ---- 属性读取(值编码协议:`UiDocument.h` / `WuiComponentRegistry.h`)----
 
 		const std::string* FindProp(const UiNodeInstance& node, std::string_view name)
 		{
@@ -38,16 +37,10 @@ namespace World::UI
 			return end != value->c_str() ? parsed : fallback;
 		}
 
-		// ---- M14:主题令牌(解析在本层做,引擎内唯一一处)----
 		//
-		// 解析后取值:`ResolvedProp` 返回的指针要么指向节点原属性(非令牌,零拷贝),要么指向
-		// `scratch`(令牌解析结果)。令牌未定义 / 环 / 引用非法 ⇒ 记一条可读错误 + 返回 nullptr,
-		// 调用方走自己的 fallback(即按"未设置"处理,不会静默变成空串/0)。
 		const std::string* ResolvedProp(const UiNodePaintContext& ctx, std::string_view name,
 			std::string& scratch)
 		{
-			// M26:运行态覆盖优先 —— 绑定求值结果(键 = 节点稳定 Id + 属性名)先于文档属性;
-			// 覆盖值仍走**本层同一份**令牌解析(与文档属性同口径,`$token` 不泄漏给画面)。
 			const std::string* raw = ctx.Options.Overrides != nullptr
 				? ctx.Options.Overrides->Find(ctx.Node.Id, name) : nullptr;
 			if (raw == nullptr)
@@ -97,13 +90,7 @@ namespace World::UI
 			return fallback;
 		}
 
-		// 显示文本的两种写法:
-		//   `@key`          —— 本地化 key;缺 key 时回退**去掉 `@` 的字面量**(可见 + 已记缺键日志)。
-		//   `@key|兜底文案` —— key + **内联兜底**(M33)。缺 key 时显示兜底文案,而不是裸键名。
 		//
-		// 为什么要内联兜底:引擎自带文案的英文是源码内联的(`Tr(key, "English")`),但 `.wui` 里
-		// 没有"源码",以前只能写 key ⇒ 任何语言缺这个 key 就显示裸键名(实测用户可见)。
-		// 现在作者可以写 `@ui.close|Close`:有译文用译文,没译文/缺 key 也有可读英文。
 		std::string Localized(std::string_view text)
 		{
 			if (!text.empty() && text.front() == '@')
@@ -116,7 +103,6 @@ namespace World::UI
 				}
 				const std::string key(text.substr(1, separator - 1));
 				const std::string fallback(text.substr(separator + 1));
-				// 空 key 或空兜底 = 写法非法:按"没有本地化"处理(原样显示,便于一眼看出写错)。
 				if (key.empty() || fallback.empty())
 					return std::string(text);
 				return Wui::Tr(key, fallback);
@@ -124,13 +110,11 @@ namespace World::UI
 			return std::string(text);
 		}
 
-		// 设计单位属性 → 物理长度(乘视口缩放);未给 = 设计默认值。
 		float ScaledProp(const UiNodePaintContext& ctx, std::string_view name, float designFallback)
 		{
 			return TokenNumber(ctx, name, designFallback) * ctx.Scale;
 		}
 
-		// ---- 命令发射(WuiContext 是唯一出口)----
 
 		void AddRect(const UiNodePaintContext& ctx, const WuiRect& rect, const WuiColor& color, float radius)
 		{
@@ -227,7 +211,6 @@ namespace World::UI
 			};
 		}
 
-		// 稳定节点路径(如 "root.hp");与 `UiValidationIssue::Path` 同一 "父.子" 口径。
 		std::string NodePath(const UiScreen& screen, const UiNodeInstance& node)
 		{
 			std::vector<std::string_view> ids;
@@ -248,7 +231,6 @@ namespace World::UI
 			return path;
 		}
 
-		// ---- 内置类型绘制(每件都只发 WuiContext 命令)----
 
 		void PaintPanel(UiNodePaintContext& ctx)
 		{
@@ -281,8 +263,6 @@ namespace World::UI
 			ctx.Label = title;
 		}
 
-		// M54b:文本的水平对齐(`align` = 左/中/右;未设置 = 左,与旧行为一致)。
-		// 返回该行的绘制起点 X(设计/物理同单位:这里已是物理矩形,行宽也是物理宽)。
 		float AlignedTextX(const UiNodePaintContext& ctx, const std::string& line, float font, float width)
 		{
 			if (width <= 0.0f)
@@ -302,7 +282,6 @@ namespace World::UI
 			const WuiColor color = TokenColor(ctx, "color", ctx.Theme.Text);
 			const bool bold = TokenBool(ctx, "bold", false);
 			const bool wrap = TokenBool(ctx, "wrap", false);
-			// 行距 = 倍数 × 字号(未设置 = 1.25;下限 1.0 防重叠)。
 			const float lineStep = font * std::max(1.0f, TokenNumber(ctx, "lineHeight", 1.25f));
 			const bool shadow = TokenBool(ctx, "shadow", true);
 			const WuiColor shadowColor = TokenColor(ctx, "shadowColor", WuiColor { 0.0f, 0.0f, 0.0f, 0.55f });
@@ -311,7 +290,6 @@ namespace World::UI
 			const glm::vec2 shadowOff = shadow ? glm::vec2 { 1.0f * ctx.Scale, 1.0f * ctx.Scale } : glm::vec2 { 0.0f, 0.0f };
 			const WuiColor effShadowCol = shadow ? shadowColor : WuiColor { 0.0f, 0.0f, 0.0f, 0.0f };
 
-			// 单行且不折行:走**原来的**竖排口径(Rect.H - font 居中) —— 既有像素基线逐字节不变。
 			if (!wrap && text.find('\n') == std::string::npos && text.find('\r') == std::string::npos)
 			{
 				const float y = ctx.Rect.Y + std::max(0.0f, (ctx.Rect.H - font) * 0.5f);
@@ -323,7 +301,6 @@ namespace World::UI
 				return;
 			}
 
-			// 多行:显式 `\n` 一定换行;`wrap` 时再按矩形宽折行(与 AutoSize 走同一函数)。
 			const std::vector<std::string> lines = Wui::WrapTextLines(text, font,
 				wrap ? ctx.Rect.W : 0.0f, Wui::WuiFontFamily::Ui, /*keepEmptyLines*/ true);
 			const float blockH = static_cast<float>(lines.size()) * lineStep;
@@ -350,7 +327,6 @@ namespace World::UI
 			const bool pressed = !disabled && !ctx.Node.Id.empty() && ctx.Options.PressedNodeId == ctx.Node.Id;
 			const bool focused = !disabled && !ctx.Node.Id.empty() && ctx.Options.FocusedNodeId == ctx.Node.Id;
 
-			// 读取五态颜色槽(default / hover / pressed / focus / disabled)及全局通道覆盖。
 			const WuiColor bgDef = TokenColor(ctx, "bg.default", theme.ButtonBg);
 			const WuiColor bgHov = TokenColor(ctx, "bg.hover", theme.ButtonHover);
 			const WuiColor bgPrs = TokenColor(ctx, "bg.pressed", theme.ActiveBg);
@@ -373,7 +349,6 @@ namespace World::UI
 			WuiColor stateBd = disabled ? bdDis : (pressed ? bdPrs : (hovered ? bdHov : (focused ? bdFoc : bdDef)));
 			WuiColor stateTx = disabled ? txDis : (pressed ? txPrs : (hovered ? txHov : (focused ? txFoc : txDef)));
 
-			// 若设置了不带状态后缀的全局覆盖(bg / border / text),以此为基准并根据 hover/pressed 做微调。
 			std::string scratch;
 			if (!disabled && ResolvedProp(ctx, "bg", scratch) != nullptr)
 			{
@@ -481,7 +456,6 @@ namespace World::UI
 					: TokenColor(ctx, "fillColor", theme.Accent);
 				const float fillW = ctx.Rect.W * value;
 				AddStyledRect(ctx, WuiRect { ctx.Rect.X, ctx.Rect.Y, fillW, ctx.Rect.H }, fill, radius, bevel);
-				// 能量条前沿亮边(Leading Edge Highlight):非满进度时在右边缘补一条柔和高光。
 				if (!disabled && value > 0.02f && value < 0.99f && fillW > 3.0f * ctx.Scale)
 				{
 					const float edgeW = std::min(2.0f * ctx.Scale, fillW);
@@ -509,7 +483,6 @@ namespace World::UI
 			const bool hovered = !disabled && !ctx.Node.Id.empty() && ctx.Options.HoveredNodeId == ctx.Node.Id;
 			const bool focused = !disabled && !ctx.Node.Id.empty() && ctx.Options.FocusedNodeId == ctx.Node.Id;
 
-			// 胶囊形滑动开关(Pill Switch):高度 = box,宽度 = box * 1.85,圆形滑块左右平滑落位。
 			const float box = ScaledProp(ctx, "boxSize", 16.0f);
 			const float pillH = std::max(10.0f * ctx.Scale, box);
 			const float pillW = std::round(pillH * 1.85f);
@@ -551,7 +524,6 @@ namespace World::UI
 			ctx.States = std::string(on ? "checked" : "unchecked") + (disabled ? ",disabled" : "");
 		}
 
-		// ---- M10:商业控件面(滚动 / 滑条 / 复选 / 输入框 / 列表 / 网格)----
 
 		void PaintSlider(UiNodePaintContext& ctx)
 		{
@@ -635,7 +607,6 @@ namespace World::UI
 			AddRectOutline(ctx, boxRect, on && !disabled ? TintColor(theme.Accent, 1.15f) : theme.Border, radius, 1.0f);
 			if (on)
 			{
-				// 勾选:两段折线画真实对勾 `✓`(取代旧版的实心内缩方块)。
 				const WuiColor checkCol = disabled ? theme.TextDisabled : theme.TextBright;
 				const float stroke = std::max(1.6f * ctx.Scale, box * 0.12f);
 				const glm::vec2 p0 { boxRect.X + box * 0.22f, boxRect.Y + box * 0.52f };
@@ -721,8 +692,6 @@ namespace World::UI
 			ctx.States = disabled ? "disabled" : std::string();
 		}
 
-		// 程序化列表:行不是文档子节点 ⇒ **虚拟化**:只画可见行(±1 行缓冲)。
-		// 1000 行的命令数与"可见行数"同阶,与总行数无关。
 		void PaintList(UiNodePaintContext& ctx)
 		{
 			const Wui::WuiTheme& theme = ctx.Theme;
@@ -763,7 +732,6 @@ namespace World::UI
 			ctx.States = disabled ? "disabled" : std::string();
 		}
 
-		// 程序化网格:同 List,按行带虚拟化(只画可见行 × 全部列)。
 		void PaintGrid(UiNodePaintContext& ctx)
 		{
 			const Wui::WuiTheme& theme = ctx.Theme;
@@ -808,8 +776,6 @@ namespace World::UI
 			ctx.States = disabled ? "disabled" : std::string();
 		}
 
-		// ---- M10:滚动内容尺寸自报(设计空间)----
-		// 行/格不是文档子节点,UiScreen 量不到内容;由类型按属性自报,偏移钳位才正确。
 
 		bool ListContentSize(const UiNodeInstance& node, glm::vec2& outSize)
 		{
@@ -834,11 +800,7 @@ namespace World::UI
 			outSize = glm::vec2 { cellW * static_cast<float>(columns), cellH * static_cast<float>(rows) };
 			return true;
 		}
-		// ---- M45:新容器类型的绘制 ----
 		//
-		// 容器本体一律走库内真实表面件(`Wui::PanelBackground` + `Wui::HighlightOutline`,底色 + 边框,
-		// 与 `PaintPanel` 同口径),不新增裸 `WuiDrawKind`(门禁 F 拦新增裸绘制);文本走本文件既有的
-		// `AddText` 出口,不复刻 demo 控件。
 		void PaintContainerSurface(UiNodePaintContext& ctx, bool drawTitle)
 		{
 			const Wui::WuiTheme& theme = ctx.Theme;
@@ -853,14 +815,11 @@ namespace World::UI
 			ctx.Label = title;
 		}
 
-		// ScrollArea / Row / Column / Flex / GridContainer:同一块容器表面;子节点按各自
-		// `Layout.Kind` 摆放,绘制不参与布局(与 `PaintPanel` 一致)。
 		void PaintContainer(UiNodePaintContext& ctx)
 		{
 			PaintContainerSurface(ctx, true);
 		}
 
-		// Splitter:沿长边居中的分隔条(位置与长度由 `Anchor` 决定;不画手柄,thumb 由设计器叠加)。
 		void PaintSplitter(UiNodePaintContext& ctx)
 		{
 			const Wui::WuiTheme& theme = ctx.Theme;
@@ -882,7 +841,6 @@ namespace World::UI
 			ctx.Label = Localized(TokenText(ctx, "label"));
 		}
 
-		// Tabs:顶栏一行标签(名字来自 `tabs` 属性,逗号分隔)+ 当前页(`active`)高亮。
 		void PaintTabs(UiNodePaintContext& ctx)
 		{
 			PaintContainerSurface(ctx, false);
@@ -937,7 +895,6 @@ namespace World::UI
 			flush();
 		}
 
-		// Collapsible:可折叠分组的表头(标题 + `open`/`closed` 标记);子节点照常绘制。
 		void PaintCollapsible(UiNodePaintContext& ctx)
 		{
 			PaintContainerSurface(ctx, false);
@@ -947,7 +904,6 @@ namespace World::UI
 			const bool open = TokenBool(ctx, "open", true);
 			const float font = ScaledProp(ctx, "fontSize", 14.0f);
 			const float y = ctx.Rect.Y + 3.0f * ctx.Scale;
-			// 展开/收起标记用 '+'/'-' 文本(与既有控件同口径:不依赖字体箭头字形)。
 			AddText(ctx, ctx.Rect.X + theme.Pad * ctx.Scale, y, open ? "-" : "+", theme.Text, font, true);
 			AddText(ctx, ctx.Rect.X + theme.Pad * ctx.Scale + font, y, title, theme.Text, font, false);
 			ctx.Label = title;
@@ -955,18 +911,11 @@ namespace World::UI
 		}
 	}
 
-	// 内置类型:`.wui` Type → 既有组件登记 id + 无障碍 role + 绘制入口。
-	// Panel→box / ProgressBar→progress 是"复用既有组件命名"的映射(不新增控件名):
-	// `WuiNodeRegistry` 不重复定义属性表,属性元数据走 `UiNodeRegistry::Component()`。
 	void RegisterBuiltinUiNodeTypes()
 	{
 		auto add = [](UiNodeTypeDesc desc, const char* doc) {
-			// M10:滚动容器属性对**所有**类型有效(任何容器节点都能滚动)。统一声明,
-			// 否则 `scrollable`/`overflow` 会被"未知属性"提示刷屏。
 			for (const char* scrollProp : { "scrollable", "scroll", "overflow" })
 				desc.ExtraProps.emplace_back(scrollProp);
-			// M41:功能介绍(英文源文,本地化键 wui.component.<ComponentId>.doc)与新建默认尺寸
-			// (取自组件登记表 SizeNotes 的首选;唯一解析实现在 Wui::PreferredComponentSize,失败 = 0)。
 			desc.Doc = doc != nullptr ? doc : "";
 			glm::vec2 preferred { 0.0f, 0.0f };
 			if (Wui::PreferredComponentSize(desc.ComponentId, preferred))
@@ -1000,9 +949,6 @@ namespace World::UI
 			"On/off switch with a square indicator and a label; use it for options that apply "
 			"immediately.");
 
-		// ---- M10:商业控件面 ----
-		// ComponentId 必须命中 `WuiComponentRegistry::Find`;登记表里没有恰好叫 slider/grid 的 id,
-		// 取最接近的既有登记项(Slider→`slider.float`, List/Grid→`listview`),不另起命名。
 		add({ "Slider", "slider.float", "slider", { "SliderFloat", "WuiSlider" }, true, &PaintSlider,
 			{ "label", "radius", "trackColor", "fillColor", "knobColor", "trackHeight", "knobSize" } },
 			"Drag or arrow-key control that picks a number within a min..max range; use it for "
@@ -1024,11 +970,7 @@ namespace World::UI
 			&GridContentSize },
 			"Scrollable grid of equal cells with a fixed column count; use it for tile pickers and "
 			"icon galleries.");
-		// ---- M45:容器控件(登记类型 + 绘制;子节点驱动,与程序化 List/Grid 明确区分)----
 		//
-		// 「新建时的默认 `Layout.Kind`」不是 `UiNodeTypeDesc` 的字段 ⇒ 本包只登记类型与绘制,
-		// 默认布局(ScrollArea/Splitter/Tabs = Absolute;Row/Column/Flex = 同名 Kind;
-		// GridContainer = Grid;Collapsible = Column)由设计器 `AddNode` 侧决定。
 		add({ "ScrollArea", "scrollarea", "group", { "ScrollView" }, false, &PaintContainer,
 			{ "bg", "border", "radius", "title", "padding" } },
 			"Scrollable container that clips and offsets its children when they overflow; use it for "
@@ -1062,15 +1004,12 @@ namespace World::UI
 			"and advanced settings.");
 	}
 
-	// ---- M26:运行态属性覆盖表 ----
 	//
-	// 覆盖表的**唯一**消费点是绘制期属性读取(见上面的 `ResolvedProp`);这里只实现存储。
-	// 规模 = 每个 `Bind:` 条目一条(文档里的绑定数量级),线性查找足够;不做哈希索引。
 
 	void UiPropertyOverrideTable::Set(std::string nodeId, std::string property, std::string value)
 	{
 		if (nodeId.empty() || property.empty())
-			return;   // 不可查的键:拒绝写入,而不是静默塞进表里
+			return;
 		for (UiPropertyOverride& entry : m_Entries)
 		{
 			if (entry.NodeId == nodeId && entry.Property == property)
@@ -1112,7 +1051,6 @@ namespace World::UI
 
 		const std::vector<UiNodeInstance>& nodes = screen.Nodes();
 
-		// 每个节点的子树末尾下标(前序 = 连续区间)⇒ 平铺循环里也能成对压/弹滚动裁剪。
 		std::vector<int> subtreeEnd(nodes.size(), 0);
 		for (std::size_t i = nodes.size(); i-- > 0;)
 		{
@@ -1147,7 +1085,6 @@ namespace World::UI
 
 		for (std::size_t i = 0; i < nodes.size(); ++i)
 		{
-			// 已离开的滚动容器:弹裁剪(渲染命令 + 裁剪栈同进同出)。
 			while (!clips.empty() && static_cast<int>(i) > clips.back().End)
 			{
 				ctx.Commands().push_back(Wui::WuiDrawCommand { Wui::WuiDrawKind::ClipPop });
@@ -1162,7 +1099,6 @@ namespace World::UI
 			const Wui::WuiRect physical = viewport.DesignRectToPhysical(node.Rect);
 			const std::size_t before = ctx.Commands().size();
 
-			// 滚动容器:先压裁剪矩形(含容器自身,子节点/程序化行都受它约束),子树画完再弹。
 			if (screen.IsScrollContainer(node))
 			{
 				ctx.Commands().push_back(Wui::WuiDrawCommand { Wui::WuiDrawKind::ClipPush, physical });
@@ -1172,7 +1108,6 @@ namespace World::UI
 
 			if (type == nullptr)
 			{
-				// 未知类型 = 可读报错 + 跳过(不得静默画空气);同批其它节点继续画。
 				result.SkippedNodes++;
 				result.Errors.push_back(UiPaintError { path, node.Type,
 					"unknown UI node type '" + node.Type + "' at '" + path +
@@ -1181,7 +1116,6 @@ namespace World::UI
 				continue;
 			}
 
-			// 完全落在滚动裁剪之外 ⇒ 不画、不登记(与 `UiScreen::HitTest` 同一裁剪口径)。
 			if (!clips.empty() && !overlaps(clipIntersection(), physical))
 			{
 				result.ClippedNodes++;
@@ -1195,7 +1129,7 @@ namespace World::UI
 				std::string(), std::string(), std::string(), false, &result.Warnings,
 				&document, &result.Errors };
 
-			type->Paint(paint);   // RegisterType 保证非空
+			type->Paint(paint);
 			const std::size_t emitted = ctx.Commands().size() - before;
 			if (emitted > 0)
 				result.DrawnNodes++;
@@ -1203,8 +1137,6 @@ namespace World::UI
 
 			if (node.Source != nullptr)
 			{
-				// 未知属性 = 非致命提示(contract.ui-document-format §6 的可读信号;
-				// 致命校验归 `ValidateUiDocument`,本层不重复拒绝)。
 				for (const UiProp& prop : node.Source->Props)
 				{
 					if (!UiNodeRegistry::DeclaresProperty(*type, prop.Name))
@@ -1219,8 +1151,6 @@ namespace World::UI
 
 			if (registerAccessibility)
 			{
-				// 窗口坐标 = 物理坐标(与命中同一映射)。Id 用稳定节点 Id 的 FNV-1a,
-				// 与 `Wui::HashId` 同算法 —— 脚本可直接 hash_id("<node id>") 得到它。
 				Wui::WuiAccessNode access;
 				access.Id = Wui::HashId(node.Id.c_str());
 				access.Window = options.WindowKey;
@@ -1243,7 +1173,6 @@ namespace World::UI
 			}
 		}
 
-		// 收尾:弹掉所有未闭合的滚动裁剪(命令流必须 Push/Pop 成对)。
 		while (!clips.empty())
 		{
 			ctx.Commands().push_back(Wui::WuiDrawCommand { Wui::WuiDrawKind::ClipPop });

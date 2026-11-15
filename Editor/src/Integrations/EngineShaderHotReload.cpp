@@ -13,7 +13,6 @@ namespace World::Editor
 {
 	namespace
 	{
-		// 引擎 shader 目录的唯一来源:构建期锚点 WLD_WORLD_DIR(= <引擎根>/Engine/)。
 		std::filesystem::path DefaultRoot()
 		{
 #ifdef WLD_WORLD_DIR
@@ -23,7 +22,6 @@ namespace World::Editor
 #endif
 		}
 
-		// FNV-1a64:与 AssetHotReload / Script.HotReload 同族(字典序无关的稳定内容哈希)。
 		uint64_t HashBytes(const void* data, std::size_t size)
 		{
 			constexpr uint64_t offsetBasis = 0xcbf29ce484222325ull;
@@ -121,7 +119,6 @@ namespace World::Editor
 			m_Root = DefaultRoot();
 		if (!Available())
 			return false;
-		// 开发/自动化开关:WLD_SHADER_HOTRELOAD=0 整体关闭引擎 shader 监听。
 		if (const char* switchValue = std::getenv("WLD_SHADER_HOTRELOAD"))
 		{
 			if (std::string(switchValue) == "0")
@@ -133,7 +130,6 @@ namespace World::Editor
 
 		if (!m_HasBaseline)
 		{
-			// 首次:只建立基线(不触发重载)。
 			m_Stable = std::move(current);
 			m_Pending.clear();
 			m_PendingElapsed = 0.0;
@@ -146,7 +142,6 @@ namespace World::Editor
 
 		if (current == m_Stable)
 		{
-			// 回到已确认内容(或空转):撤销未决变化。
 			m_Pending.clear();
 			m_PendingElapsed = 0.0;
 			m_HasPending = false;
@@ -155,7 +150,6 @@ namespace World::Editor
 
 		if (!m_HasPending || current != m_Pending)
 		{
-			// 新的未决内容:重新计时(消抖窗口内再变则从头计)。
 			m_Pending = std::move(current);
 			m_HasPending = true;
 			m_PendingElapsed = 0.0;
@@ -166,7 +160,6 @@ namespace World::Editor
 		if (m_PendingElapsed < kDebounceSeconds)
 			return false;
 
-		// 稳定变化:报差异 → 新基线 → 同一入口(与 AI `renderer.reload_shaders` 相同)重建。
 		ReportChanges(m_Stable, m_Pending);
 		m_Stable = m_Pending;
 		m_Pending.clear();

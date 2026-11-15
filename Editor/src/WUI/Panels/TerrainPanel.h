@@ -31,7 +31,6 @@ namespace World
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
 		bool OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt) override;
 
-		// 笔刷参数查询与配置
 		TerrainToolTab GetToolTab() const { return m_ActiveTab; }
 		void SetToolTab(TerrainToolTab tab) { m_ActiveTab = tab; m_ActiveTabIdx = static_cast<int>(tab); }
 
@@ -56,7 +55,6 @@ namespace World
 		uint32_t GetActivePaintLayer() const { return m_ActivePaintLayer; }
 		void SetActivePaintLayer(uint32_t layer) { m_ActivePaintLayer = layer; m_PaintLayerIdx = static_cast<int>(layer); }
 
-		// 活跃地形数据与场景实体绑定
 		Entity GetBoundEntity() const { return m_BoundEntity; }
 		TerrainData* GetActiveTerrain() { return m_Terrain.get(); }
 		const TerrainData* GetActiveTerrain() const { return m_Terrain.get(); }
@@ -75,7 +73,6 @@ namespace World
 		TerrainToolTab m_ActiveTab { TerrainToolTab::Sculpt };
 		int m_ActiveTabIdx { 0 };
 
-		// 雕刻状态
 		TerrainSculptMode m_SculptMode { TerrainSculptMode::Raise };
 		int m_SculptModeIdx { 0 };
 		TerrainBrushFalloff m_Falloff { TerrainBrushFalloff::Smooth };
@@ -86,22 +83,18 @@ namespace World
 		float m_BrushFalloffFactor { 0.5f };
 		float m_TargetHeight { 0.0f };
 
-		// 混绘状态
 		uint32_t m_ActivePaintLayer { 0 };
 		int m_PaintLayerIdx { 0 };
 
-		// 图层材质编辑缓存
 		int m_CachedPaintLayer { -1 };
 		std::string m_EditLayerName;
 		std::string m_EditLayerAlbedo;
 		std::string m_EditLayerNormal;
 
-		// 新建向导状态
 		int64_t m_WizardResolution { 255 };
 		float m_WizardCellSize { 1.0f };
 		float m_WizardHeightScale { 50.0f };
 
-		// 样条道路地形平整参数
 		float m_RoadWidth { 6.0f };
 		float m_RoadCutDepth { 0.5f };
 		float m_RoadSlopeTransition { 4.0f };

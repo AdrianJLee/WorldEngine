@@ -15,8 +15,6 @@ namespace World::Wui
 {
 	namespace
 	{
-		// 一层语言包 = 一个目录 + 一个优先级(engine / editor / project / Mod… 数量不限)。
-		// `Order` = 注册顺序:同优先级时先解析先注册的层,后注册的层覆盖它。
 		struct LocalizationLayer
 		{
 			std::string Name;
@@ -25,16 +23,13 @@ namespace World::Wui
 			size_t Order = 0;
 		};
 
-		// 条目(S2/S3,前向兼容):文本 + 复数变体(`plural` = 类别 → 文本,如 one/few/many/other)。
-		// `context`/`status`/`maxLength` 等结构化字段给工具链/译者用,读取器忽略。
 		struct LocalizationEntry
 		{
-			bool HasText = false;      // `"k": "text"` 或 `{"text": "…"}`(`""` 也算有文本)
+			bool HasText = false;
 			std::string Text;
 			std::unordered_map<std::string, std::string> Plural;
 		};
 
-		// 输入文件戳(S2 热重载):路径 + 大小 + 最后写入时间。
 		struct LocalizationFileStamp
 		{
 			std::filesystem::path Path;
@@ -42,7 +37,6 @@ namespace World::Wui
 			std::filesystem::file_time_type Modified{};
 		};
 
-		// 集合比较用(C++17 不自动生成):路径 + 大小 + mtime 全同才算"没变"。
 		bool operator==(const LocalizationFileStamp& a, const LocalizationFileStamp& b)
 		{
 			return a.Path == b.Path && a.Size == b.Size && a.Modified == b.Modified;
@@ -54,24 +48,19 @@ namespace World::Wui
 			bool Loaded = false;
 			uint32_t Generation = 1;
 			bool TermHints = true;
-			// 没有注册任何层时的默认目录(P4-UX1 的"游戏内容语言包"默认值):
-			// 当前项目内容根下的 localization(项目根可被 --project / WLD_PROJECT_DIR 换掉)。
 			std::filesystem::path Directory = World::Paths::AssetRoot() / "localization";
 			std::vector<LocalizationLayer> Layers;
 			size_t NextLayerOrder = 0;
 			std::unordered_map<std::string, LocalizationEntry> Catalog;
-			std::unordered_map<std::string, std::string> Sources;   // key → "层/文件.json"
-			std::vector<std::string> Conflicts;                     // "层/文件.json:key"(层内重复,被忽略的那次)
+			std::unordered_map<std::string, std::string> Sources;
+			std::vector<std::string> Conflicts;
 			std::unordered_set<std::string> Missing;
-			std::vector<LocalizationFileStamp> Stamp;               // 本次加载的输入文件(S2 热重载比对基准)
-			// M40:`LocalizationLanguages()` 的缓存(设计器每个 `@key` 属性每帧都会问一次,
-			// 而它要扫目录)。失效条件 = 代数变了(Reload/SetLanguage 都会 ++)或层数变了。
+			std::vector<LocalizationFileStamp> Stamp;
 			uint32_t LanguageListGeneration = 0;
 			size_t LanguageListLayerCount = 0;
 			std::vector<std::string> LanguageList;
 		};
 
-		// 编译产物(S2):`<layer>/<lang>/catalog.json` + `$format` 版本;条目与域文件同一套形态。
 		constexpr const char* kCatalogFileName = "catalog.json";
 		constexpr const char* kCatalogFormat = "wld-localization-catalog/1";
 
@@ -97,7 +86,6 @@ namespace World::Wui
 			return out;
 		}
 
-		// 主语言标签(`zh-CN` → `zh`);回退链与复数类别共用。
 		std::string MainLanguageTag(const std::string& language)
 		{
 			std::string main = language;
@@ -106,29 +94,18 @@ namespace World::Wui
 			return LowerAscii(main);
 		}
 
-		// 英文族:`en` / `en-US` / `en_GB`…(大小写不敏感)。
 		bool IsEnglishLike(const std::string& language)
 		{
 			const std::string lower = LowerAscii(language);
 			return lower == "en" || lower.rfind("en-", 0) == 0 || lower.rfind("en_", 0) == 0;
 		}
 
-		// 默认语言(英文族 / 空)= 源码内联文案,不读目录(P4-UX1 口径)。
 		bool IsInlineDefaultLanguage(const std::string& language)
 		{
-			// M33(2026-10-06):**只有"未指定语言"才算"内联默认"**。
 			//
-			// 原实现把英文族(`en` / `en-US` …)也当内联默认 ⇒ `LanguageCandidates` 返回空 ⇒
-			// **一个语言包都不读**。对引擎自带的 UI 文案没问题(英文是源码内联兜底),
-			// 但 `.wui` 的 `@key` 没有任何内联英文 ⇒ `Tr(key, key)` 直接显示**裸键名**
-			// (实测 `WLD_LANG=en` 与默认语言下 23 个文本节点全是 `inventory.title` 这种;
-			//  M32 验证与主 agent 复现一致)。
-			// 现在英文族也和其它语言一样走"读目录 → 命中用译文 → 缺键回退内联英文"这条链。
 			return language.empty();
 		}
 
-		// M30:语言码形态 `zh` / `zh-CN` / `en_GB` / `pt-BR`…(2–3 位主标签,后续段 2–8 位字母数字)。
-		// 层目录下的 `glossary/`、`panels/` 这类域/工具目录不是语言 —— 设计器要的是语言码,排除掉。
 		bool LooksLikeLanguageTag(const std::string& name)
 		{
 			size_t start = 0;
@@ -152,7 +129,6 @@ namespace World::Wui
 			return false;
 		}
 
-		// 语言回退链候选(S2):`zh-CN` → {`zh-CN`, `zh`}(去重);英文族/空 = 空表。
 		std::vector<std::string> LanguageCandidates(const std::string& language)
 		{
 			std::vector<std::string> candidates;
@@ -165,8 +141,6 @@ namespace World::Wui
 			return candidates;
 		}
 
-		// 复数类别(S3,内部静态,不导出):en = one/other;ru = one/few/many;zh/ja/ko 与其它语言 = other。
-		// 返回的类别名就是 `plural` 词典的键;词典缺该类别时由调用方回退 `other`。
 		const char* PluralCategory(const std::string& language, long long count)
 		{
 			const std::string main = MainLanguageTag(language);
@@ -183,11 +157,9 @@ namespace World::Wui
 					return "few";
 				return "many";   // 0 / 5–9 / 11–14 → many
 			}
-			return "other";      // zh/ja/ko 等:中性(无复数变化)
+			return "other";
 		}
 
-		// 条目值:字符串,或结构化对象(`{"text": …}` / `{"plural": {类别: 文本}}`);
-		// 其它值形态(数字/数组/null)不进表(前向兼容)。
 		bool ParseEntry(const JsonValue& value, LocalizationEntry& out)
 		{
 			out = LocalizationEntry{};
@@ -210,7 +182,6 @@ namespace World::Wui
 					for (const auto& [category, variant] : plural->Object)
 						if (variant.type == JsonValue::Type::String && !category.empty())
 							out.Plural.emplace(category, variant.String);
-			// 只有 `plural.other`(无 `text`)时,把它同时当条目文本 —— `Tr`/`TrFormat` 也能读到。
 			if (!out.HasText)
 				if (const auto other = out.Plural.find("other"); other != out.Plural.end())
 				{
@@ -222,17 +193,14 @@ namespace World::Wui
 
 		bool IsMetadataKey(const std::string& key)
 		{
-			return key.empty() || key.front() == '$';   // $format/$layer/$language/$owns… 不作文案
+			return key.empty() || key.front() == '$';
 		}
 
-		// 相对键 = 文件相对 `<directory>/<language>` 的路径(POSIX 分隔符,逐字节序)。
-		// 语言包按域分文件夹(`panels/settings.json`),子目录也参与排序,结果与平台无关。
 		std::string RelativeKey(const std::filesystem::path& file, const std::filesystem::path& root)
 		{
 			return file.lexically_relative(root).generic_string();
 		}
 
-		// 读一个 JSON 对象(域文件 / 编译产物 / 单文件入口共用);失败时 error 给出原因。
 		bool ReadJsonObject(const std::filesystem::path& path, JsonValue& out, std::string& error)
 		{
 			std::ifstream stream(path, std::ios::binary);
@@ -254,7 +222,6 @@ namespace World::Wui
 			return true;
 		}
 
-		// 编译产物探测(S2):文件可解析且 `$format` = `wld-localization-catalog/1`。
 		bool IsCompiledCatalog(const std::filesystem::path& path)
 		{
 			JsonValue root;
@@ -274,29 +241,23 @@ namespace World::Wui
 					out += ", ";
 				out += candidate;
 			}
-			// M33:英文族现在也读目录(见 IsInlineDefaultLanguage);只有"未指定语言"才是空表。
 			return out.empty() ? std::string("(无:未指定语言,只用内联英文兜底)") : out;
 		}
 
-		// 该层该语言要读的一个输入文件(相对键 → 路径;相对键 = 来源标签/排序键)。
 		struct LocalizationInputFile
 		{
 			std::string Relative;
 			std::filesystem::path Path;
 		};
 
-		// 一层在本语言下的输入:命中的候选目录 + 要读的文件(产物模式 = 只有 catalog.json)。
 		struct LayerInputs
 		{
-			std::filesystem::path Directory;   // `<layer>/<candidate>`;空 = 该层没有该语言
-			bool Artifact = false;             // true = 只读编译产物(跳过域文件递归扫描)
+			std::filesystem::path Directory;
+			bool Artifact = false;
 			std::vector<LocalizationInputFile> Files;
-			std::string Warning;               // 收集期读盘错误(加载路径负责打日志;轮询路径不打)
+			std::string Warning;
 		};
 
-		// 收集该层该语言的输入文件(纯查询,不写日志 —— `LocalizationFilesChanged` 也用它):
-		// 逐候选找第一个存在的 `<directory>/<candidate>`;命中后若 `<candidate>/catalog.json`
-		// 是合法产物则只读它,否则递归扫 `<candidate>/**/*.json`(相对路径序)。
 		LayerInputs CollectLayerInputs(const LocalizationLayer& layer, const std::string& language)
 		{
 			LayerInputs inputs;
@@ -307,7 +268,7 @@ namespace World::Wui
 				if (std::filesystem::is_directory(directory, exists))
 				{
 					inputs.Directory = directory;
-					break;                        // 先命中的候选生效(该层不再看后续候选)
+					break;
 				}
 			}
 			if (inputs.Directory.empty())
@@ -317,7 +278,7 @@ namespace World::Wui
 			std::error_code artifactError;
 			if (std::filesystem::is_regular_file(artifact, artifactError) && IsCompiledCatalog(artifact))
 			{
-				inputs.Artifact = true;           // 产物优先:层内域文件不参与本次加载
+				inputs.Artifact = true;
 				inputs.Files.push_back({ std::string(kCatalogFileName), artifact });
 				return inputs;
 			}
@@ -336,15 +297,13 @@ namespace World::Wui
 			}
 			std::sort(files.begin(), files.end(), [](const auto& a, const auto& b)
 			{
-				return a.first < b.first;   // 相对路径逐字节序(与迭代顺序、子目录深度无关)
+				return a.first < b.first;
 			});
 			for (auto& [relative, file] : files)
 				inputs.Files.push_back({ relative, std::move(file) });
 			return inputs;
 		}
 
-		// 读一个输入文件(域文件或编译产物),条目并入层内表。
-		// 层内(含单文件内)重复键:先出现者生效,后出现的记入 conflicts —— 跨层覆盖不算冲突。
 		void LoadInputFile(const LocalizationLayer& layer, const LocalizationInputFile& input,
 			std::unordered_map<std::string, LocalizationEntry>& catalog,
 			std::unordered_map<std::string, std::string>& sources,
@@ -354,7 +313,7 @@ namespace World::Wui
 			std::string error;
 			if (!ReadJsonObject(input.Path, root, error))
 			{
-				WLD_CORE_WARN("本地化语言包读取失败({0}):{1}", input.Path.string(), error);
+				WLD_CORE_WARN("Localization bundle read failed ({0}): {1}", input.Path.string(), error);
 				return;
 			}
 			const std::string label = layer.Name + "/" + input.Relative;
@@ -365,20 +324,19 @@ namespace World::Wui
 					continue;
 				LocalizationEntry entry;
 				if (!ParseEntry(value, entry))
-					continue;   // 非文本形态忽略(前向兼容)
+					continue;
 				if (catalog.count(key))
 				{
-					conflicts.push_back(label + ":" + key);   // 层内重复:先出现者生效
+					conflicts.push_back(label + ":" + key);
 					continue;
 				}
 				catalog.emplace(key, std::move(entry));
 				sources[key] = label;
 				++count;
 			}
-			WLD_CORE_TRACE("本地化文件已加载: {0}({1} 条)", input.Path.string(), count);
+			WLD_CORE_TRACE("Localization file loaded: {0} ({1} entries)", input.Path.string(), count);
 		}
 
-		// 取文件的盘面戳(大小 + 最后写入时间);不存在/取不到 → false。
 		bool StatFile(const std::filesystem::path& path, LocalizationFileStamp& out)
 		{
 			std::error_code ec;
@@ -408,8 +366,6 @@ namespace World::Wui
 			});
 		}
 
-		// 当前盘面上的输入文件集合 = 按加载同一套规则(候选回退 / 产物优先 / 递归域文件)重算。
-		// 与 `Stamp` 比较即可发现"改 / 增 / 删" —— 枚举不到的文件(已删除)自然从集合里消失。
 		std::vector<LocalizationFileStamp> CurrentStamp(const LocalizationState& state)
 		{
 			std::vector<LocalizationFileStamp> stamp;
@@ -427,7 +383,6 @@ namespace World::Wui
 			return stamp;
 		}
 
-		// 按 priority 升序 + 注册顺序叠加全部层(高优先级覆盖低优先级);重建 Catalog/Sources/Conflicts/Stamp。
 		void LoadAllLayers(LocalizationState& state)
 		{
 			state.Catalog.clear();
@@ -467,11 +422,11 @@ namespace World::Wui
 					LoadInputFile(*layer, input, layerCatalog, layerSources, state.Conflicts);
 				for (auto& [key, entry] : layerCatalog)
 				{
-					state.Catalog[key] = std::move(entry);             // 后解析的层覆盖先解析的层
+					state.Catalog[key] = std::move(entry);
 					state.Sources[key] = layerSources[key];
 				}
 			}
-			state.Stamp = CurrentStamp(state);   // S2 热重载比对基准(与加载同一套解析规则)
+			state.Stamp = CurrentStamp(state);
 			state.Missing.clear();
 			++state.Generation;
 			WLD_CORE_INFO("本地化目录已加载: {0} 个层/{1} 条(语言 {2};层内重复 {3};输入文件 {4})",
@@ -482,7 +437,7 @@ namespace World::Wui
 		{
 			if (state.Loaded)
 				return;
-			state.Loaded = true;   // 只尝试一次,失败也不反复读盘
+			state.Loaded = true;
 			if (IsInlineDefaultLanguage(state.Language))
 				return;
 			if (state.Layers.empty())
@@ -493,7 +448,6 @@ namespace World::Wui
 			LoadAllLayers(state);
 		}
 
-		// 层集合或语言变了:清空已加载内容(含热重载基准),下一处 Tr 重扫(Generation++ 供 UI 缓存失效)。
 		void InvalidateCatalog(LocalizationState& state)
 		{
 			state.Loaded = false;
@@ -504,7 +458,6 @@ namespace World::Wui
 			++state.Generation;
 		}
 
-		// 占位符替换(S3):`{name}` → 值(未知占位符原样保留);`{{`/`}}` → `{`/`}`;其余字符原样。
 		std::string FormatPlaceholders(std::string_view text,
 			const std::vector<std::pair<std::string_view, std::string_view>>& args)
 		{
@@ -517,12 +470,11 @@ namespace World::Wui
 				{
 					if (i + 1 < text.size() && text[i + 1] == '{')
 					{
-						out.push_back('{');           // `{{` 转义
+						out.push_back('{');
 						i += 2;
 						continue;
 					}
 					const size_t close = text.find('}', i + 1);
-					// 占位符内部不允许再出现 `{`(嵌套写法按字面量透传)。
 					if (close != std::string_view::npos && text.find('{', i + 1) > close)
 					{
 						const std::string_view name = text.substr(i + 1, close - i - 1);
@@ -543,13 +495,13 @@ namespace World::Wui
 							continue;
 						}
 					}
-					out.push_back('{');               // 未知/不完整 → 原样保留
+					out.push_back('{');
 					++i;
 					continue;
 				}
 				if (c == '}' && i + 1 < text.size() && text[i + 1] == '}')
 				{
-					out.push_back('}');               // `}}` 转义
+					out.push_back('}');
 					i += 2;
 					continue;
 				}
@@ -559,7 +511,6 @@ namespace World::Wui
 			return out;
 		}
 
-		// 查表(含 EnsureCatalogLoaded);未命中返回 nullptr。
 		const LocalizationEntry* FindEntry(LocalizationState& state, std::string_view key)
 		{
 			EnsureCatalogLoaded(state);
@@ -576,15 +527,13 @@ namespace World::Wui
 			return entry->Text;
 		if (entry == nullptr && !state.Catalog.empty())
 		{
-			// M33:缺键要**可见**(M32 立案:"缺键不静默")—— 记账 + 每条键只警告一次,
-			// 否则 `.wui` 里写错一个键,运行时既不报错、界面上也只看到裸键名。
 			if (state.Missing.insert(std::string(key)).second)
 			{
 				static constexpr std::size_t kWarnLimit = 32;
 				if (state.Missing.size() <= kWarnLimit)
 					WLD_CORE_WARN("本地化缺键: '{0}'(语言 {1};回退为内联兜底文案)", key, state.Language);
 				else if (state.Missing.size() == kWarnLimit + 1)
-					WLD_CORE_WARN("本地化缺键已达 {0} 条,后续不再逐条警告(可用 MissingLocalizationKeys 取全量)",
+					WLD_CORE_WARN("Missing localization keys reached {0}, suppressing further warnings (use MissingLocalizationKeys for full list)",
 						kWarnLimit);
 			}
 		}
@@ -595,7 +544,6 @@ namespace World::Wui
 	{
 		LocalizedLabel label;
 		label.Text = Tr(key, englishTerm);
-		// 主文案已经就是英文时不重复;中文等其它语言下按需带英文术语。
 		const std::string& language = GetLanguage();
 		const bool englishUi = language.empty() || language.rfind("en", 0) == 0;
 		if (!englishUi && ShowTermHints() && !englishTerm.empty() && label.Text != englishTerm)
@@ -621,10 +569,9 @@ namespace World::Wui
 		std::string error;
 		if (!ReadJsonObject(path, root, error))
 		{
-			WLD_CORE_WARN("本地化目录读取失败({0}):{1}", path.string(), error);
+			WLD_CORE_WARN("Localization directory read failed ({0}): {1}", path.string(), error);
 			return false;
 		}
-		// 单文件入口(测试/兼容):等价于"只有这一个文件"的目录,替换现有一切。
 		state.Catalog.clear();
 		state.Sources.clear();
 		state.Conflicts.clear();
@@ -648,7 +595,7 @@ namespace World::Wui
 		}
 		state.Missing.clear();
 		++state.Generation;
-		WLD_CORE_INFO("本地化目录已加载: {0}({1} 条,语言 {2})", path.string(), count, state.Language);
+		WLD_CORE_INFO("Localization directory loaded: {0} ({1} entries, language {2})", path.string(), count, state.Language);
 		return true;
 	}
 
@@ -664,7 +611,6 @@ namespace World::Wui
 
 	void SetLocalizationDirectory(const std::filesystem::path& directory)
 	{
-		// 兼容壳:清空后只注册一层(name = "default", priority = 0),行为与旧版单目录等价。
 		ClearLocalizationLayers();
 		RegisterLocalizationLayer("default", directory, 0);
 	}
@@ -685,7 +631,7 @@ namespace World::Wui
 		layer.Order = state.NextLayerOrder++;
 		state.Layers.push_back(std::move(layer));
 		InvalidateCatalog(state);
-		WLD_CORE_INFO("本地化层已注册: {0} → {1}(priority {2})", std::string(name), directory.string(), priority);
+		WLD_CORE_INFO("Localization layer registered: {0} -> {1} (priority {2})", std::string(name), directory.string(), priority);
 	}
 
 	void ClearLocalizationLayers()
@@ -700,7 +646,7 @@ namespace World::Wui
 	{
 		LocalizationState& state = State();
 		InvalidateCatalog(state);
-		EnsureCatalogLoaded(state);   // 立即重扫(英文内联语言下按口径不读盘)
+		EnsureCatalogLoaded(state);
 	}
 
 	std::string LocalizationSource(std::string_view key)
@@ -726,9 +672,6 @@ namespace World::Wui
 	bool HasLocalizationKey(std::string_view key)
 	{
 		LocalizationState& state = State();
-		// M33:只有**未指定语言**才是"内联默认"(该键的文本就是源码内联英文,永不缺);
-		// 英文族现在也读目录(见 IsInlineDefaultLanguage),所以要做真实查找 ——
-		// 否则 `.wui` 里的 `@key` 在 en 下会显示裸键名,面板还会误报"键存在"。
 		if (IsInlineDefaultLanguage(state.Language))
 			return true;
 		const LocalizationEntry* entry = FindEntry(state, key);
@@ -738,7 +681,6 @@ namespace World::Wui
 	std::vector<std::string> LocalizationLanguages()
 	{
 		LocalizationState& state = State();
-		// M40:命中缓存 = 不扫盘(每帧每个 `@key` 都会问一次;实测这是设计器里的热点)。
 		if (state.LanguageListGeneration == state.Generation &&
 			state.LanguageListLayerCount == state.Layers.size())
 			return state.LanguageList;
@@ -777,9 +719,9 @@ namespace World::Wui
 	{
 		LocalizationState& state = State();
 		if (!state.Loaded)
-			return false;                              // 未加载过 → 没有可比对的输入集合
+			return false;
 		if (IsInlineDefaultLanguage(state.Language))
-			return false;                              // 英文族/空:内联默认,不读盘
+			return false;
 		return CurrentStamp(state) != state.Stamp;
 	}
 
@@ -806,10 +748,10 @@ namespace World::Wui
 			if (variant != entry->Plural.end())
 				text = variant->second;
 			else if (const auto other = entry->Plural.find("other"); other != entry->Plural.end())
-				text = other->second;                  // 缺该类别 → 回退 other
+				text = other->second;
 		}
 		if (text.empty() && entry != nullptr && entry->HasText)
-			text = entry->Text;                        // 没有 `plural` → 文本 + `{count}`
+			text = entry->Text;
 		if (text.empty())
 		{
 			if (entry == nullptr && !state.Catalog.empty())

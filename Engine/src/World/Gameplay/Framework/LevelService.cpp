@@ -30,7 +30,7 @@ namespace World::Gameplay
 	void LevelService::RefreshLevels()
 	{
 		m_Levels = Level::LevelCatalog::Discover(m_ContentRoot);
-		WLD_CORE_INFO("LevelService: 发现 {0} 个关卡(内容根 {1})",
+		WLD_CORE_INFO("LevelService: Found {0} levels (content root: {1})",
 			m_Levels.size(), m_ContentRoot.u8string());
 	}
 
@@ -86,7 +86,7 @@ namespace World::Gameplay
 			return false;
 		}
 		if (!additive && IsActive(levelId) && !m_ActiveLevelIds.empty() && m_ActiveLevelIds.front() == levelId)
-			return false;   // 已经是主关卡,重复请求视为无操作
+			return false;
 
 		m_PendingLevelId = levelId;
 		m_PendingAdditive = additive;
@@ -129,7 +129,6 @@ namespace World::Gameplay
 
 		if (!m_PendingAdditive)
 		{
-			// 非叠加加载 = 替换主关卡:原有附加层先卸载,再替换主关卡。
 			m_ActiveLevels.clear();
 			m_ActiveLevelIds.clear();
 		}
@@ -159,7 +158,6 @@ namespace World::Gameplay
 
 	void LevelService::UnloadAll()
 	{
-		// 逆序卸载(栈顶先走),与加载顺序相反。
 		while (!m_ActiveLevels.empty())
 		{
 			const std::string id = m_ActiveLevels.back().Id;

@@ -58,7 +58,6 @@ namespace World::Rhi::Vulkan
 				case Format::BC3_UNORM: return VK_FORMAT_BC3_UNORM_BLOCK;
 				case Format::BC5_UNORM: return VK_FORMAT_BC5_UNORM_BLOCK;
 				case Format::BC7_UNORM: return VK_FORMAT_BC7_UNORM_BLOCK;
-				// M4-TEX:块格式 sRGB 变体(硬件解码)。
 				case Format::BC1_UNORM_SRGB: return VK_FORMAT_BC1_RGBA_SRGB_BLOCK;
 				case Format::BC3_UNORM_SRGB: return VK_FORMAT_BC3_SRGB_BLOCK;
 				case Format::BC7_UNORM_SRGB: return VK_FORMAT_BC7_SRGB_BLOCK;
@@ -89,7 +88,6 @@ namespace World::Rhi::Vulkan
 			}
 		}
 
-		// RenderPassDesc 声明的附件布局 → Vulkan 布局(通道首尾的真实布局,见 VulkanCommand 的同步)。
 		VkImageLayout AttachmentLayoutToVk(AttachmentLayout layout)
 		{
 			switch (layout)
@@ -134,8 +132,6 @@ namespace World::Rhi::Vulkan
 		return flags;
 	}
 
-	// 需要"完成后才继续"的一次性提交(初始化/布局过渡等);走设备级槽位环,
-	// 不再每次新建命令池 + vkQueueWaitIdle。
 	void ExecuteOneShot(VulkanDevice& device, const std::function<void(VkCommandBuffer)>& record)
 	{
 		device.SubmitOneShot(record, true, VK_NULL_HANDLE, VK_NULL_HANDLE, "resource-one-shot");
@@ -148,9 +144,6 @@ namespace World::Rhi::Vulkan
 		VkBufferCreateInfo info{};
 		info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
 		info.size = desc.Size;
-		// 所有缓冲都允许传输读写:命令缓冲里的 UpdateBuffer(staging 拷贝)、
-		// 查询结果回读等路径要求 TRANSFER_DST/TRANSFER_SRC,否则
-		// VUID-vkCmdUpdateBuffer-dstBuffer-00034(vector 缓冲区只声明了 VERTEX)。
 		info.usage = ToVkBufferUsage(desc.Usage) | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
 		info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 		vkCreateBuffer(device.GetNativeDevice(), &info, nullptr, &m_Buffer);
@@ -172,7 +165,6 @@ namespace World::Rhi::Vulkan
 				VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
 		}
 		vkBindBufferMemory(device.GetNativeDevice(), m_Buffer, m_Memory, 0);
-		// GPU 驻留:用驱动给的**实际分配尺寸**(m_AllocationSize),不是请求尺寸。
 		World::Profiling::MemoryTrack::AddGpuResident("Rhi.Buffer", m_AllocationSize);
 		vkMapMemory(device.GetNativeDevice(), m_Memory, 0, desc.Size, 0, &m_Mapped);
 		if (desc.InitialData)
@@ -183,7 +175,7 @@ namespace World::Rhi::Vulkan
 	{
 		World::Profiling::MemoryTrack::RemoveGpuResident("Rhi.Buffer", m_AllocationSize);
 		if (m_Device.SkipNativeDestroy())
-			return;   // 设备已丢失:交给 vkDestroyDevice/进程回收(见 VulkanDevice::SkipNativeDestroy)
+			return;
 		const VkDevice device = m_Device.GetNativeDevice();
 		if (m_Mapped) vkUnmapMemory(device, m_Memory);
 		if (m_Buffer) vkDestroyBuffer(device, m_Buffer, nullptr);
@@ -200,27 +192,21 @@ namespace World::Rhi::Vulkan
 	void VulkanBuffer::SetData(const void* data, uint64_t size, uint64_t offset)
 	{
 		std::memcpy(static_cast<uint8_t*>(m_Mapped) + offset, data, size);
-		// 即使申请的是 HOST_COHERENT 内存,也显式刷新一次:批绘制后端每帧
-		// 反复写入同一段映射内存,避免 GPU 读到陈旧数据。
 		//
-		// 刷新范围必须满足 VkMappedMemoryRange 的对齐规则:offset 按 nonCoherentAtomSize 对齐,
-		// size 要么是原子大小的整数倍,要么让范围末尾正好落在映射末尾。
-		// (此前用 VK_WHOLE_SIZE:当缓冲大小不是 64 的整数倍、且映射末尾不等于内存对象末尾时
-		//  会触发 VUID-VkMappedMemoryRange-size-01389,例如 80 字节的对象 UBO。)
 		const uint64_t atomSize = std::max<uint64_t>(1, m_Device.GetLimits().NonCoherentAtomSize);
 		if (m_Coherent)
-			return;   // 一致性内存:写入对设备立即可见,无需刷新(也避免对齐规则限制)
+			return;
 		const uint64_t alignedOffset = offset / atomSize * atomSize;
 		uint64_t rangeEnd = (offset + size + atomSize - 1) / atomSize * atomSize;
 		if (rangeEnd > m_AllocationSize)
-			rangeEnd = m_AllocationSize / atomSize * atomSize;   // 只能刷到原子对齐的边界
+			rangeEnd = m_AllocationSize / atomSize * atomSize;
 		VkMappedMemoryRange range{};
 		range.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
 		range.memory = m_Memory;
 		range.offset = alignedOffset;
 		range.size = rangeEnd > alignedOffset ? rangeEnd - alignedOffset : 0;
 		if (range.size == 0)
-			return;   // 没有可刷新的原子块
+			return;
 		vkFlushMappedMemoryRanges(m_Device.GetNativeDevice(), 1, &range);
 	}
 
@@ -252,7 +238,6 @@ namespace World::Rhi::Vulkan
 			VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
 		vkAllocateMemory(device.GetNativeDevice(), &allocInfo, nullptr, &m_Memory);
 		vkBindImageMemory(device.GetNativeDevice(), m_Image, m_Memory, 0);
-		// GPU 驻留:用驱动给的**实际分配尺寸**(不是 desc 估算,含驱动对齐/填充)。
 		m_AllocationSize = requirements.size;
 		World::Profiling::MemoryTrack::AddGpuResident("Rhi.Texture", m_AllocationSize);
 
@@ -287,7 +272,6 @@ namespace World::Rhi::Vulkan
 
 	VulkanTexture::~VulkanTexture()
 	{
-		// 只对**自有**图像记账:包装交换链图像的实例不拥有 VkImage(见 ctor 注释)。
 		if (m_OwnsImage)
 			World::Profiling::MemoryTrack::RemoveGpuResident("Rhi.Texture", m_AllocationSize);
 		if (m_Device.SkipNativeDestroy())
@@ -315,9 +299,6 @@ namespace World::Rhi::Vulkan
 
 	namespace
 	{
-		// 把一次图像布局转换录进命令缓冲(Transition 与异步上传共用同一套同步域)。
-		// sourceAllCommands:上传路径重写整张图时用 ALL_COMMANDS 作为源域(重复上传同一纹理时
-		// 需要覆盖上一轮采样的读访问),布局过渡路径保持原语义。
 		void RecordImageTransition(VkCommandBuffer commandBuffer, VkImage image, const TextureDesc& desc,
 			VkImageLayout oldLayout, VkImageLayout newLayout, bool sourceAllCommands)
 		{
@@ -333,9 +314,6 @@ namespace World::Rhi::Vulkan
 			barrier.subresourceRange.aspectMask = IsDepthFormat(desc.Format) ? VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
 			barrier.subresourceRange.levelCount = std::max(1u, desc.MipLevels);
 			barrier.subresourceRange.layerCount = desc.Type == TextureType::Cube ? std::max(1u, desc.ArrayLayers) * 6 : std::max(1u, desc.ArrayLayers);
-			// 按目标布局选择同步域:之前固定为 TOP_OF_PIPE→TRANSFER,导致
-			// TRANSFER_DST→SHADER_READ_ONLY 之后片元着色器看不到拷贝结果
-			// (单次上传的小纹理,如图标,采样全黑)。
 			VkPipelineStageFlags srcStage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
 			VkPipelineStageFlags dstStage = VK_PIPELINE_STAGE_TRANSFER_BIT;
 			barrier.srcAccessMask = 0;
@@ -376,9 +354,6 @@ namespace World::Rhi::Vulkan
 
 	bool VulkanTexture::UsesAsyncUploadRing() const
 	{
-		// 与 RhiTexture.h / TextureLibrary 的说明配套:
-		//   * 材质贴图(可能活动帧中途替换)与多 mip 纹理默认走**同步**上传(低频);
-		//   * 诊断开关:WLD_TEX_SYNC_UPLOAD=1 全部同步;WLD_TEX_RING_UPLOAD=1 强制走环(压测/复现)。
 		static const bool forceSyncUpload = std::getenv("WLD_TEX_SYNC_UPLOAD") != nullptr;
 		static const bool forceRingUpload = std::getenv("WLD_TEX_RING_UPLOAD") != nullptr;
 		if (!m_OwnsImage)
@@ -395,14 +370,9 @@ namespace World::Rhi::Vulkan
 		if (!data || size == 0)
 			return;
 
-		// B2 异步上传:拷贝进常驻 staging 段,transition/copy/transition 一次提交完成,
-		// 不再 wait idle(旧路径每次上传要排空队列 3 次)。上传提交与渲染提交同队列,
-		// 队列顺序保证后续绘制能看到结果。
 		if (UsesAsyncUploadRing())
 		{
 			VulkanUploadRing& ring = m_Device.GetUploadRing();
-			// 16 字节对齐:块压缩格式(BC)的 bufferOffset 必须是块大小(8/16B)的整数倍
-			// (VUID:vkCmdCopyBufferToImage 的 block-size 约束)。
 			const VulkanUploadAllocation allocation = ring.Allocate(size, 16);
 			if (allocation.IsValid())
 			{
@@ -437,7 +407,6 @@ namespace World::Rhi::Vulkan
 			}
 		}
 
-		// 回退:上传环形缓冲不可用(设备初始化失败/包装外部图像)时走同步路径。
 		BufferDesc stagingDesc;
 		stagingDesc.Size = size;
 		stagingDesc.Usage = BufferUsageTransferSrc;
@@ -465,9 +434,6 @@ namespace World::Rhi::Vulkan
 		Transition(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, TargetLayout(m_Desc));
 	}
 
-	// HOTR-P2C-ROOT:一批 mip 一次提交。逐 mip `SetData` 会在一帧内打出多次异步提交 ——
-	// 实测会在"活动纹理替换"时打坏帧同步(VUID 01123/01779 → 00045/00071 → device lost);
-	// 这里按上传环的设计契约(分配多片 → **一次** Submit)实现。
 	void VulkanTexture::SetDataMips(const TextureMipUpload* mips, std::size_t count)
 	{
 		if (!mips || count == 0)
@@ -530,7 +496,6 @@ namespace World::Rhi::Vulkan
 			}
 		}
 
-		// 同步回退:CPU 侧拼一段连续 staging(每个 mip 起点按 16 对齐),一条 one-shot 全部拷贝。
 		std::vector<uint64_t> offsets(uploads.size(), 0);
 		uint64_t total = 0;
 		for (std::size_t index = 0; index < uploads.size(); ++index)
@@ -659,9 +624,6 @@ namespace World::Rhi::Vulkan
 			out.storeOp = attachment.Store == StoreOp::Store ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
 			out.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
 			out.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-			// 使用描述声明的布局:调用方(SceneRenderer/WUI/Renderer)声明的 Initial/FinalLayout
-			// 就是附件在通道首尾的真实布局,VulkanCommandBuffer::Begin/EndRenderPass 会据此
-			// 同步纹理跟踪。此前硬编码 UNDEFINED + 颜色/深度最优布局,忽略了描述声明。
 			out.initialLayout = AttachmentLayoutToVk(attachment.InitialLayout);
 			out.finalLayout = attachment.FinalLayout == AttachmentLayout::Undefined
 				? (IsDepthFormat(attachment.Format) ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)
@@ -671,8 +633,6 @@ namespace World::Rhi::Vulkan
 
 		std::vector<VkSubpassDescription> subpasses;
 		std::vector<std::vector<VkAttachmentReference>> colorRefs(desc.Subpasses.size());
-		// P4-4a:resolve 引用数组。pResolveAttachments 的长度**必须**等于 colorAttachmentCount,
-		// 因此这里按颜色附件数量分配,未声明的项留 VK_ATTACHMENT_UNUSED。
 		std::vector<std::vector<VkAttachmentReference>> resolveRefs(desc.Subpasses.size());
 		std::vector<VkAttachmentReference> depthRefs(desc.Subpasses.size());
 		for (size_t i = 0; i < desc.Subpasses.size(); ++i)
@@ -687,11 +647,6 @@ namespace World::Rhi::Vulkan
 			out.pColorAttachments = colorRefs[i].empty() ? nullptr : colorRefs[i].data();
 			out.pDepthStencilAttachment = subpass.HasDepthStencil() ? &depthRefs[i] : nullptr;
 
-			// P4-4a:接上 SubpassDesc::ResolveAttachments。
-			// 索引语义与 ColorAttachments/DepthStencilAttachment 一致:**渲染通道级**附件索引,
-			// 位置语义是"与同 subpass 的 ColorAttachments 按下标一一对应"(第 k 项是第 k 个颜色
-			// 附件的 resolve 目标);UINT32_MAX = VK_ATTACHMENT_UNUSED = 该颜色附件不 resolve。
-			// 空数组 → pResolveAttachments 保持 nullptr,与改动前逐字节一致(单采样通道零影响)。
 			if (!subpass.ResolveAttachments.empty())
 			{
 				resolveRefs[i].assign(colorRefs[i].size(),
@@ -703,8 +658,6 @@ namespace World::Rhi::Vulkan
 					if (resolveIndex == UINT32_MAX)
 						continue;
 					resolveRefs[i][k] = { resolveIndex, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL };
-					// 合同检查(resolve 的 Vulkan 硬约束,违反时 vkCreateRenderPass 直接失败):
-					// 颜色附件多采样 + resolve 目标单采样。这里给出能定位到具体通道/附件的日志。
 					const bool indicesValid = resolveIndex < desc.Attachments.size() &&
 						colorRefs[i][k].attachment < desc.Attachments.size();
 					const bool samplesValid = indicesValid &&
@@ -821,10 +774,6 @@ namespace World::Rhi::Vulkan
 		};
 		VkDescriptorPoolCreateInfo poolInfo{};
 		poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-		// 池标志必须与布局匹配:组合采样器(Slang `Sampler2D`)的布局带
-		// VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT,池少了这个标志
-		// 会让 vkAllocateDescriptorSets 失败(返回空 set),随后 Update 直接崩
-		// (实测 VUID-VkDescriptorSetAllocateInfo-pSetLayouts-03044)。
 		poolInfo.flags = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
 		poolInfo.maxSets = 1;
 		poolInfo.poolSizeCount = 3;
@@ -840,8 +789,6 @@ namespace World::Rhi::Vulkan
 		const VkResult allocateResult = vkAllocateDescriptorSets(device.GetNativeDevice(), &allocInfo, &m_Set);
 		if (allocateResult != VK_SUCCESS)
 		{
-			// 分配失败时 m_Set 无效,后续 Update 会在驱动里解引用空句柄直接崩;
-			// 这里明确报错并保持 m_Set 为空,让 Update 能安全跳过。
 			WLD_CORE_ERROR("[RHI-VK] vkAllocateDescriptorSets failed (result={0}); descriptor writes will be skipped",
 				static_cast<int>(allocateResult));
 			m_Set = VK_NULL_HANDLE;
@@ -859,15 +806,11 @@ namespace World::Rhi::Vulkan
 	void VulkanDescriptorSet::Update(const std::vector<DescriptorWrite>& writes)
 	{
 		if (m_Set == VK_NULL_HANDLE)
-			return;   // 分配失败的 set:静默跳过,避免驱动解引用空句柄
+			return;
 		std::vector<VkWriteDescriptorSet> out;
 		std::vector<VkDescriptorBufferInfo> buffers;
 		std::vector<VkDescriptorImageInfo> images;
 		out.reserve(writes.size());
-		// **必须预留到不会重分配**:entry.pBufferInfo/pImageInfo 指向下面容器里的元素,
-		// 边遍历边 push 一旦触发扩容,先前的指针就变悬垂 —— 驱动会读到已释放内存
-		// (实测:材质一次写 albedo+normal 两个 image info 时崩在 vkUpdateDescriptorSets,
-		//  验证层报 imageView=0xDDDDDDDD/imageLayout=堆毒)。
 		buffers.reserve(writes.size());
 		images.reserve(writes.size());
 		for (const DescriptorWrite& write : writes)

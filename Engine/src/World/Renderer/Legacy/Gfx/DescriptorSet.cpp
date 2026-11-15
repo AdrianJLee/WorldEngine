@@ -23,7 +23,6 @@ namespace World
 
 	void DescriptorSet::Bind(uint32_t frameIndex)
 	{
-		// 1. 绑定所有 UBO 到各自的 binding 点
 		for (auto& [binding, uboSet] : m_UniformBuffers)
 		{
 			if (auto ubo = uboSet->Get(frameIndex))

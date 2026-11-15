@@ -149,7 +149,6 @@ namespace World
 			}
 		}
 
-		// 将原有元素重新分发给子节点
 		std::vector<OctreeElement> oldElements = std::move(node->Elements);
 		node->Elements.clear();
 
@@ -171,7 +170,6 @@ namespace World
 			SubdivideNode(node);
 		}
 
-		// 派发到相交的子节点
 		bool inserted = false;
 		for (int i = 0; i < 8; ++i)
 		{

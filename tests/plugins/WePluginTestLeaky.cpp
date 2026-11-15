@@ -1,5 +1,3 @@
-// PLUG-T2a 负例:插件注册了资产类型 + 导入器,**故意不在 Unregister 里注销** ——
-// 宿主必须在卸载时兜底回收(记警告)且不留下指向已释放 DLL 的悬空回调。
 #include "PluginTestSupport.h"
 
 #include <cstdint>
@@ -44,7 +42,7 @@ namespace
 			WeTestPlugin::Log("host registration surface missing; rejected", WePluginLogError);
 			return false;
 		}
-		WeTestPlugin::Host() = host;   // WeTestPlugin::Log 走这张表回传插件侧证据
+		WeTestPlugin::Host() = host;
 
 		WeAssetTypeDesc type;
 		type.Id = kAssetTypeId;
@@ -70,7 +68,6 @@ namespace
 
 	void Unregister(World::WorldContext&)
 	{
-		// 故意不注销:验证宿主卸载兜底(警告 + 强制移除)。
 		WeTestPlugin::Log("unregistered (registrations intentionally left behind)");
 	}
 

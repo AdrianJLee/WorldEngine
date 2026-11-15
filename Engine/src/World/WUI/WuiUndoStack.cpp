@@ -12,7 +12,7 @@ namespace World::Wui
 	void WuiUndoStack::Push(std::string name, std::function<void()> undo, std::function<void()> redo)
 	{
 		if (m_Index < m_Entries.size())
-			m_Entries.resize(m_Index); // 截断重做分支
+			m_Entries.resize(m_Index);
 		m_Entries.push_back({ std::move(name), std::move(undo), std::move(redo) });
 		++m_Index;
 		if (m_Entries.size() > MaxDepth)

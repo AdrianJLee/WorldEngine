@@ -16,7 +16,7 @@ namespace World::Rhi::OpenGL
 		bool IsSignaled() const override;
 		void Reset() override;
 
-		void Signal();   // 队列提交后由后端调用
+		void Signal();
 
 	private:
 		GLsync m_Sync = nullptr;

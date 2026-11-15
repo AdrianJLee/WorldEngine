@@ -12,14 +12,11 @@ namespace World
 {
 	namespace
 	{
-		// 滚轮增量累积器(仅主线程读写:事件分发与帧采样都在主线程)。
 		float s_ScrollX = 0.0f;
 		float s_ScrollY = 0.0f;
-		// 捕获态指针位移兜底累积器(同线程)。
 		float s_MouseDeltaX = 0.0f;
 		float s_MouseDeltaY = 0.0f;
 
-		// 模拟按键注入通道与边沿状态追踪
 		std::unordered_map<int, bool> s_SimulatedKeys;
 		std::unordered_map<int, bool> s_CurrentKeyStates;
 		std::unordered_map<int, bool> s_PreviousKeyStates;
@@ -126,7 +123,6 @@ namespace World
 		auto [x, y] = GetMousePosition();
 		return y;
 	}
-
 
 
 	void Input::AccumulateScroll(float xOffset, float yOffset)

@@ -4,7 +4,6 @@
 
 namespace World
 {
-	// P2a W8-3:存档面板 —— 槽位列表 + 保存/读取/删除,并显示读档报告。
 	class SavePanel final : public EditorPanel
 	{
 	public:

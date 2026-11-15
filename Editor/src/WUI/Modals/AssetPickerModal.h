@@ -12,8 +12,6 @@ namespace World
 {
 	class PanelHost;
 
-	// 资产选择器模态弹窗 (AssetPickerModal)
-	// 真实项目资产驱动，支持按类别过滤、模糊关键词搜索、实时大图缩略图网格与列表双视图
 	class AssetPickerModal
 	{
 	public:

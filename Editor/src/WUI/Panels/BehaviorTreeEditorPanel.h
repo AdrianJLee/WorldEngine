@@ -69,7 +69,6 @@ namespace World
 		std::filesystem::path ResolvePhysicalPath(const std::string& logicalPath) const;
 		void EnsureScriptFileExists(const std::string& logicalPath, ScriptTemplateKind kind);
 
-		// 树结构操作辅助
 		void AddChildNode(uint32_t parentId, BTNodeKind kind);
 		void DeleteNode(uint32_t nodeId);
 		void MoveNodeUp(uint32_t nodeId);
@@ -78,7 +77,6 @@ namespace World
 		BTNodeDesc* FindNode(uint32_t id);
 		const BTNodeDesc* FindNode(uint32_t id) const;
 
-		// 局部 UI 绘制
 		void RenderToolbar(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host);
 		void RenderTreeOutline(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host);
 		void RenderNodeCard(Wui::WuiContext& ctx, uint32_t nodeId, int depth, float& curY, const Wui::WuiRect& rect, PanelHost& host);

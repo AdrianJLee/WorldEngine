@@ -1,4 +1,4 @@
-# WorldEngine 项目清单(project.we.yaml)。
+# WorldEngine Project Manifest (project.we.yaml)
 id: com.template.empty
 version: 1.0.0
 content_root: assets

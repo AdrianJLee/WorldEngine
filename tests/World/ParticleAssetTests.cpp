@@ -1402,14 +1402,12 @@ static void TestParticleAssetShowcasePresets3D()
 	
 	// =======================================================================
 	// =========================================================================
-	// 7. HighEnergyLaserBeam3D (商业级重型科幻高能激光巨炮管线 - Mega Laser Cannon)
 	// =========================================================================
 	ParticleAsset laserAsset;
 	laserAsset.Name = "HighEnergyLaserBeam3D";
 	laserAsset.Duration = 4.0f;
 	laserAsset.Looping = true;
 	{
-		// Emitter 1: ColossalLaserCore (巨型激光炮白炽主光柱，0.7m 毁天灭地巨型光柱)
 		{
 			ParticleEmitterLayer em;
 			em.Name = "ColossalLaserCore";
@@ -1440,7 +1438,6 @@ static void TestParticleAssetShowcasePresets3D()
 			laserAsset.Emitters.push_back(em);
 		}
 
-		// Emitter 2: PlasmaConduitVortex (外围高能等离子流光护套，1.6m 粗壮能量场)
 		{
 			ParticleEmitterLayer em;
 			em.Name = "PlasmaConduitVortex";
@@ -1471,7 +1468,6 @@ static void TestParticleAssetShowcasePresets3D()
 			laserAsset.Emitters.push_back(em);
 		}
 
-		// Emitter 3: ResonatorShockRings (沿炮轴高速喷射的聚焦激波能量环，18m/s 向前飞驰推动)
 		{
 			ParticleEmitterLayer em;
 			em.Name = "ResonatorShockRings";
@@ -1502,7 +1498,6 @@ static void TestParticleAssetShowcasePresets3D()
 			laserAsset.Emitters.push_back(em);
 		}
 
-		// Emitter 4: MegaCannonMuzzleFlare (炮口超充能高亮巨型能量球与星芒，1.85m 巨型白热光斑)
 		{
 			ParticleEmitterLayer em;
 			em.Name = "MegaCannonMuzzleFlare";
@@ -1534,7 +1529,6 @@ static void TestParticleAssetShowcasePresets3D()
 			laserAsset.Emitters.push_back(em);
 		}
 
-		// Emitter 5: MuzzlePlasmaDischarge (炮口高能等离子爆发溢出扇面)
 		{
 			ParticleEmitterLayer em;
 			em.Name = "MuzzlePlasmaDischarge";
@@ -1570,7 +1564,6 @@ static void TestParticleAssetShowcasePresets3D()
 			laserAsset.Emitters.push_back(em);
 		}
 
-		// Emitter 6: TargetThermalExplosion (靶点灾难级等离子爆轰火球，2.4m 白炽爆破)
 		{
 			ParticleEmitterLayer em;
 			em.Name = "TargetThermalExplosion";
@@ -1601,7 +1594,6 @@ static void TestParticleAssetShowcasePresets3D()
 			laserAsset.Emitters.push_back(em);
 		}
 
-		// Emitter 7: TargetHypervelocitySparks (靶点气化超高速熔融火星群，12m/s 暴烈飞溅)
 		{
 			ParticleEmitterLayer em;
 			em.Name = "TargetHypervelocitySparks";
@@ -1638,7 +1630,6 @@ static void TestParticleAssetShowcasePresets3D()
 			laserAsset.Emitters.push_back(em);
 		}
 
-		// Emitter 8: TargetIonPlume (靶点离子羽流微烟)
 		{
 			ParticleEmitterLayer em;
 			em.Name = "TargetIonPlume";
@@ -1794,7 +1785,6 @@ static void TestProjectGlobalCustomModuleRoundtrip()
 	customMod.Parameters.push_back({ "SwirlRate", VfxParamType::Float, 5.5f, {}, 0, false, 0.0f, 20.0f, 0.1f, "旋涡率", true, "SwirlRate" });
 	customMod.SlangSource = "p.Velocity += cross(float3(0,1,0), p.Position) * (u_SwirlRate * dt);\n";
 
-	// 1. YAML 单体序列化与反序列化
 	std::string yaml = customMod.SerializeToYaml();
 	assert(!yaml.empty());
 	assert(yaml.find("SpiralVortexTest") != std::string::npos);
@@ -1808,7 +1798,6 @@ static void TestProjectGlobalCustomModuleRoundtrip()
 	assert(deserialized.Stage == VfxModuleStage::Update);
 	assert(deserialized.Parameters.size() == 2); // default + new
 
-	// 2. 项目全局磁盘存储与管理
 	bool saved = VfxModuleLibrary::SaveProjectCustomModule(customMod);
 	assert(saved);
 
@@ -1826,7 +1815,6 @@ static void TestProjectGlobalCustomModuleRoundtrip()
 	}
 	assert(found);
 
-	// 3. 清理测试文件
 	bool deleted = VfxModuleLibrary::DeleteProjectCustomModule("SpiralVortexTest");
 	assert(deleted);
 
@@ -1837,7 +1825,6 @@ static void TestNiagaraMultiChannelParametersAndCurves()
 {
 	std::cout << "Testing Niagara Multi-Channel Parameter Splitting and Multi-Curve Evaluation...\n";
 
-	// 1. 向量参数：整体多线曲线控制 vs 拆解 3 通道数 (X / Y / Z)
 	{
 		VfxModuleParam vecParam;
 		vecParam.Name = "Velocity";
@@ -1846,7 +1833,6 @@ static void TestNiagaraMultiChannelParametersAndCurves()
 		vecParam.Mode = VfxParamMode::Curve;
 		vecParam.EnsureAxisCurves();
 
-		// 设置 X 曲线 (10 -> 20), Y 曲线 (0 -> 10), Z 曲线 (30 -> 10)
 		vecParam.AxisCurve[0] = CubicBezierCurve::Linear();
 		vecParam.AxisCurve[0].GetKeyframeMut(0).Value = 10.0f;
 		vecParam.AxisCurve[0].GetKeyframeMut(1).Value = 20.0f;
@@ -1867,7 +1853,6 @@ static void TestNiagaraMultiChannelParametersAndCurves()
 		assert(std::abs(vMid.y - 5.0f) < 0.2f);
 		assert(std::abs(vMid.z - 20.0f) < 0.2f);
 
-		// 拆解模式
 		vecParam.SplitAxes = true;
 		vecParam.AxisMode[0] = VfxParamMode::Constant;
 		vecParam.VecVal.x = 99.0f;
@@ -1875,7 +1860,6 @@ static void TestNiagaraMultiChannelParametersAndCurves()
 		assert(std::abs(vSplit.x - 99.0f) < 0.01f);
 	}
 
-	// 2. 颜色参数：整体四线曲线控制 vs 拆解 4 通道数 (R / G / B / A)
 	{
 		VfxModuleParam colParam;
 		colParam.Name = "ColorStart";
@@ -1911,7 +1895,6 @@ static void TestNiagaraMultiChannelParametersAndCurves()
 		assert(std::abs(cMid.b - 0.5f) < 0.1f);
 		assert(std::abs(cMid.a - 0.5f) < 0.1f);
 
-		// 拆解模式
 		colParam.SplitColor = true;
 		colParam.ColorMode[0] = VfxParamMode::Constant;
 		colParam.VecVal.r = 0.88f;
@@ -1919,7 +1902,6 @@ static void TestNiagaraMultiChannelParametersAndCurves()
 		assert(std::abs(cSplit.r - 0.88f) < 0.01f);
 	}
 
-	// 3. YAML 序列化与反序列化 Roundtrip 校验
 	{
 		ParticleAsset asset;
 		asset.Name = "MultiChannelTest";

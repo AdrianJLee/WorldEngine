@@ -8,8 +8,6 @@ namespace World
 {
 	class Scene;
 
-	// Pure ECS: 空间位移系统
-	// 批量遍历拥有 TransformComponent 与 VelocityComponent 的实体，并按帧推进位置与角度
 	class WLD_API MovementSystem : public ISystem
 	{
 	public:

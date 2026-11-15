@@ -67,33 +67,25 @@ static void TestRuleTileAutoTiling()
 
 	Tilemap tm("TestMap", 8, 8);
 
-	// 在 (2,2) 到 (4,4) 绘制 3x3 实心方块
 	tm.FillRect(2, 2, 4, 4, 1, true);
 
-	// 在 (0,0) 放置一个孤立地块
 	tm.SetTile(0, 0, 1);
 	tm.SetSolid(0, 0, true);
 
-	// 应用自动拼接规则
 	tm.ApplyRuleTile(ruleTile);
 
-	// 验证 47-Tile 规则拼接结果:
-	// 中心: (3, 3) 必须为 baseTileId (全实心中心)
 	assert(tm.GetTile(3, 3) == baseTileId);
 
-	// 外部四角:
-	assert(tm.GetTile(2, 2) == baseTileId + 1); // 左上外角
-	assert(tm.GetTile(4, 2) == baseTileId + 2); // 右上外角
-	assert(tm.GetTile(2, 4) == baseTileId + 3); // 左下外角
-	assert(tm.GetTile(4, 4) == baseTileId + 4); // 右下外角
+	assert(tm.GetTile(2, 2) == baseTileId + 1);
+	assert(tm.GetTile(4, 2) == baseTileId + 2);
+	assert(tm.GetTile(2, 4) == baseTileId + 3);
+	assert(tm.GetTile(4, 4) == baseTileId + 4);
 
-	// 四个边缘:
-	assert(tm.GetTile(3, 2) == baseTileId + 5); // 上边缘
-	assert(tm.GetTile(3, 4) == baseTileId + 6); // 下边缘
-	assert(tm.GetTile(2, 3) == baseTileId + 7); // 左边缘
-	assert(tm.GetTile(4, 3) == baseTileId + 8); // 右边缘
+	assert(tm.GetTile(3, 2) == baseTileId + 5);
+	assert(tm.GetTile(3, 4) == baseTileId + 6);
+	assert(tm.GetTile(2, 3) == baseTileId + 7);
+	assert(tm.GetTile(4, 3) == baseTileId + 8);
 
-	// 孤立地块 (0, 0):
 	assert(tm.GetTile(0, 0) == baseTileId + 15);
 
 	std::cout << "[PASS] TestRuleTileAutoTiling\n";

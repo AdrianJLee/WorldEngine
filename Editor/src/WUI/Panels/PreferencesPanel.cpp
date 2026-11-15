@@ -19,12 +19,11 @@ namespace World
 			return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 		}
 
-		// 分类元数据:Group = SettingsRegistry 里的分组名(About 例外)。
 		struct CategoryEntry
 		{
-			int Index;               // PreferencesPanel::Category 的数值
+			int Index;
 			const char* Group;
-			const char* Key;         // 本地化键
+			const char* Key;
 			const char* English;
 		};
 		const CategoryEntry kCategories[] = {
@@ -34,10 +33,9 @@ namespace World
 			{ 3, "Workflow",    "prefs.category.workflow",    "Workflow" },
 			{ 4, "Automation",  "prefs.category.automation",  "Automation" },
 			{ 5, "Diagnostics", "prefs.category.diagnostics", "Diagnostics" },
-			{ 6, "",            "prefs.category.about",       "About" },   // About = 只读信息页
+			{ 6, "",            "prefs.category.about",       "About" },
 		};
 
-		// 该分组里是否存在偏离默认值的项(分类列表上画小圆点,用户不用逐页找)。
 		bool GroupHasModified(const char* group)
 		{
 			if (!group || !*group)
@@ -50,10 +48,8 @@ namespace World
 		}
 	}
 
-	// ---- 左侧分类列表(用户 2026-09-20:"还没有类型分类") ----
 	void PreferencesPanel::DrawCategoryList(Wui::WuiContext& ctx, const Wui::WuiRect& rect, const Wui::WuiTheme& theme)
 	{
-		// WUI-P1c-W3.7:本函数的 7 条裸绘制全部改走库件(命令逐字段等价)。
 		Wui::PanelBackground(ctx, rect, theme.ContentBg, 0.0f);
 		float y = rect.Y + 6.0f;
 		for (const CategoryEntry& entry : kCategories)
@@ -77,10 +73,8 @@ namespace World
 				Wui::Label(ctx, { termX, row.Y + 6.0f }, localized.Term, theme.TextMuted, 11.0f);
 				termX += ctx.MeasureTextWidth(localized.Term, 11.0f) + 6.0f;
 			}
-			// 改过的分组画一个小圆点(未保存/已修改的可见性)。
 			if (GroupHasModified(entry.Group))
 				Wui::PanelBackground(ctx, { termX, row.Y + 11.0f, 5.0f, 5.0f }, theme.Accent, 2.5f);
-			// 分类也是可点控件:登记无障碍节点(AI 通道/自动化能按 id 切页)。
 			Wui::WuiAccessNode node;
 			node.Id = Wui::HashId(("prefs.category." + std::string(entry.English)).c_str());
 			node.Window = Wui::WuiAccessibility::Get().CurrentWindow();

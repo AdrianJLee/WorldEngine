@@ -181,7 +181,6 @@ namespace World
 
 	bool FoliagePanel::OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt)
 	{
-		// Play/Simulate：笔刷快捷键不生效（与视口笔刷同一口径）。
 		if (m_ReadOnly)
 			return false;
 		(void)ctrl;
@@ -249,11 +248,7 @@ namespace World
 		const float contentW = rect.W - pad * 2.0f;
 		float curY = rect.Y + 32.0f + pad;
 
-		// 1. 双向绑定场景 FoliageComponent
 		Ref<Scene> activeScene = host.GetActiveScene();
-		// Play/Simulate：面板只读。绝不能在此模式下创建实体或写运行场景的组件 ——
-		// 运行场景是播放副本，写入会污染这次 Play（并经由共享的 FoliageData
-		// 间接改到编辑器里的同一份植被资产）。
 		m_ReadOnly = host.IsReadOnlyMode();
 		m_BoundEntity = {};
 		if (activeScene)
@@ -272,9 +267,6 @@ namespace World
 				}
 			}
 
-			// 打开面板**不**替场景创建植被实体: 以前这里会自动塞一个 "Foliage (3D 植被)",
-			// 于是任何关卡只要被打开(面板常驻)就会多出一个实体并被标脏保存。
-			// 现在改由用户在面板里显式点"创建植被层"。
 			if (m_BoundEntity.IsValid())
 			{
 				auto& comp = m_BoundEntity.GetComponent<FoliageComponent>();
@@ -296,7 +288,6 @@ namespace World
 			}
 		}
 
-		// 场景没有植被层: 给出说明 + 显式创建入口, 不静默替用户改场景。
 		if (activeScene && !m_BoundEntity.IsValid())
 		{
 			if (m_ReadOnly)
@@ -329,7 +320,6 @@ namespace World
 			m_Foliage = std::make_shared<FoliageData>();
 		}
 
-		// 2. 顶部概览信息
 		const size_t totalInstances = m_Foliage->GetTotalInstanceCount();
 		const size_t handInstances = m_Foliage->GetHandPaintedInstanceCount();
 		const size_t pcgInstances = m_Foliage->GetPCGInstanceCount();
@@ -341,7 +331,6 @@ namespace World
 		Wui::Label(ctx, { startX, curY }, headerBuf, theme.TextMuted, theme.FontSizeSmall);
 		curY += 22.0f;
 
-		// Play 中不提供任何编辑入口：笔刷/清空/保存都会直接改资产。
 		if (m_ReadOnly)
 		{
 			Wui::Label(ctx, { startX, curY + 2.0f },
@@ -354,7 +343,6 @@ namespace World
 			return;
 		}
 
-		// 3. 工具模式选项卡: [散布 (Scatter)] [擦除 (Erase)] [环境与优化 (Settings)]
 		const std::vector<std::string> tools = { "生态散布", "擦除管理", "受力推挤", "全局风场" };
 		if (Wui::TabBar(ctx, Wui::HashId("foliage.tool.tabs"), { startX, curY, contentW, 28.0f }, tools, m_ToolIdx, theme))
 		{
@@ -362,7 +350,6 @@ namespace World
 		}
 		curY += 34.0f;
 
-		// 分流子页面
 		switch (m_Tool)
 		{
 		case FoliageBrushTool::Paint:
@@ -379,7 +366,6 @@ namespace World
 			break;
 		}
 
-		// 底部状态反馈栏
 		if (!m_StatusFeedback.empty())
 		{
 			const float statusY = rect.Y + rect.H - 24.0f;
@@ -393,15 +379,12 @@ namespace World
 		if (m_ActiveTypeIdx >= static_cast<int>(typeCount))
 			m_ActiveTypeIdx = typeCount > 0 ? static_cast<int>(typeCount - 1) : -1;
 
-		// 1. 生态调色板标题与操作工具栏
 		Wui::Label(ctx, { startX, curY + 4.0f }, "自然生态调色板 (Foliage Palette)", theme.Accent, theme.FontSizeBody);
 		curY += 26.0f;
 
-		// 按钮组: 2 行 x 2 列宽按钮，严谨对齐窄侧栏
 		const float halfBtnW = (contentW - theme.PadSmall) * 0.5f;
 		const float btnH = 24.0f;
 
-		// Row 1: [+ 添加植物] [- 移除选中]
 		if (Wui::Button(ctx, Wui::HashId("foliage.btn.add"), { startX, curY, halfBtnW, btnH }, "+ 添加植物", theme))
 		{
 			FoliageType newType;
@@ -443,7 +426,6 @@ namespace World
 
 		curY += btnH + 4.0f;
 
-		// Row 2: [全选混刷] [单选当前]
 		if (Wui::Button(ctx, Wui::HashId("foliage.btn.select_all"), { startX, curY, halfBtnW, btnH }, "全选混刷", theme))
 		{
 			for (size_t i = 0; i < typeCount; ++i)
@@ -464,7 +446,6 @@ namespace World
 
 		curY += btnH + 8.0f;
 
-		// Row 3: [仅清除 PCG 实例 (保留手绘)]
 		if (Wui::Button(ctx, Wui::HashId("foliage.btn.clear_pcg"), { startX, curY, contentW, btnH }, "仅清除 PCG 实例 (保留手绘)", theme))
 		{
 			if (m_Foliage)
@@ -477,7 +458,6 @@ namespace World
 		Wui::Tooltip(ctx, { startX, curY, contentW, btnH }, "仅移除由 PCG 程序化生成的植被实例，100% 保留所有笔刷手绘植物");
 		curY += btnH + 8.0f;
 
-		// 2. 动态植物生态列表 (直接内联折叠展开参数检视器)
 		const float itemH = 26.0f;
 		for (size_t i = 0; i < typeCount; ++i)
 		{
@@ -485,7 +465,6 @@ namespace World
 			const bool isSelected = (m_ActiveTypeIdx == static_cast<int>(i));
 			const bool isExpanded = (m_ExpandedTypeIdx == static_cast<int>(i));
 
-			// 折叠/展开箭头 [v] / [>] (宽 18px)
 			const Wui::WuiRect foldRect { startX, curY + 2.0f, 18.0f, 22.0f };
 			auto foldTheme = theme;
 			foldTheme.ButtonBg = { 0, 0, 0, 0 };
@@ -497,7 +476,6 @@ namespace World
 				m_ActiveTypeIdx = static_cast<int>(i);
 			}
 
-			// 混刷复选框 [✓] (宽 20px)
 			const Wui::WuiRect chkRect { startX + 20.0f, curY + 2.0f, 20.0f, 22.0f };
 			bool active = type.PaintingActive;
 			if (Wui::Checkbox(ctx, Wui::HashId(("foliage.type.chk." + std::to_string(i)).c_str()), chkRect, "", active, theme))
@@ -507,7 +485,6 @@ namespace World
 			}
 			Wui::Tooltip(ctx, chkRect, "勾选后参与视口笔刷一笔多物种自然混刷");
 
-			// 名称选择按钮
 			const float badgeW = 52.0f;
 			const float nameBtnX = startX + 44.0f;
 			const float nameBtnW = std::max(50.0f, contentW - 44.0f - badgeW - 4.0f);
@@ -526,7 +503,6 @@ namespace World
 				m_ExpandedTypeIdx = static_cast<int>(i);
 			}
 
-			// 实例数徽标 Badge (右对齐)
 			const size_t instCount = m_Foliage->GetInstanceCountByType(i);
 			char countBuf[32] = {};
 			std::snprintf(countBuf, sizeof(countBuf), "[%zu颗]", instCount);
@@ -535,7 +511,6 @@ namespace World
 
 			curY += itemH + 2.0f;
 
-			// 若该物种处于展开状态，直接在其正下方内联渲染完整参数检视器
 			if (isExpanded)
 			{
 				const float inspIndent = 12.0f;
@@ -550,7 +525,6 @@ namespace World
 					m_CachedTypeIdx = static_cast<int>(i);
 				}
 
-				// 1. 植物名称
 				Wui::Label(ctx, { inspX, curY + 4.0f }, "名称:", theme.TextMuted, theme.FontSizeSmall);
 				if (Wui::TextField(ctx, Wui::HashId(("foliage.insp.name." + std::to_string(i)).c_str()), { inspX + 45.0f, curY, inspW - 45.0f, 22.0f }, m_EditName, theme))
 				{
@@ -559,7 +533,6 @@ namespace World
 				}
 				curY += 26.0f;
 
-				// 2. Mesh 资产绑定与缩略图卡槽
 				Wui::Label(ctx, { inspX, curY + 3.0f }, "Mesh:", theme.TextMuted, theme.FontSizeSmall);
 				const float thumbSize = 22.0f;
 				const float thumbPad = 4.0f;
@@ -634,7 +607,6 @@ namespace World
 				}
 				curY += 26.0f;
 
-				// 3. 材质资产绑定与缩略图卡槽
 				Wui::Label(ctx, { inspX, curY + 3.0f }, "材质:", theme.TextMuted, theme.FontSizeSmall);
 				const Wui::WuiRect matThumbRect { inspX + 45.0f, curY, thumbSize, thumbSize };
 				const Wui::WuiRect matComboRect { inspX + 45.0f + thumbSize + thumbPad, curY, inspW - 45.0f - thumbSize - thumbPad, 22.0f };
@@ -709,7 +681,6 @@ namespace World
 				}
 				curY += 26.0f;
 
-				// 4. 密度权重与缩放区间
 				Wui::Label(ctx, { inspX, curY + 4.0f }, "密度权重:", theme.TextMuted, theme.FontSizeSmall);
 				if (Wui::DragFloat(ctx, Wui::HashId(("foliage.insp.dens." + std::to_string(i)).c_str()), { inspX + 65.0f, curY, inspW - 65.0f, 22.0f }, type.Density, 0.1f, 0.1f, 10.0f, theme))
 				{
@@ -731,7 +702,6 @@ namespace World
 				}
 				curY += 26.0f;
 
-				// 5. 偏航与法线对齐
 				Wui::Label(ctx, { inspX, curY + 4.0f }, "偏航/法线:", theme.TextMuted, theme.FontSizeSmall);
 				if (Wui::DragFloat(ctx, Wui::HashId(("foliage.insp.yaw." + std::to_string(i)).c_str()), { inspX + 65.0f, curY, halfFieldW, 22.0f }, type.RandomYaw, 5.0f, 0.0f, 360.0f, theme))
 				{
@@ -745,7 +715,6 @@ namespace World
 				}
 				curY += 26.0f;
 
-				// 6. 坡度与高度限制
 				Wui::Label(ctx, { inspX, curY + 4.0f }, "坡度上限:", theme.TextMuted, theme.FontSizeSmall);
 				if (Wui::DragFloat(ctx, Wui::HashId(("foliage.insp.slope." + std::to_string(i)).c_str()), { inspX + 65.0f, curY, inspW - 65.0f, 22.0f }, type.SlopeLimit.y, 1.0f, 0.0f, 90.0f, theme))
 				{
@@ -753,12 +722,10 @@ namespace World
 				}
 				curY += 26.0f;
 
-				// 7. 地貌材质层掩码 (LayerMask 动态图层显示)
 				Wui::Label(ctx, { inspX, curY + 4.0f }, "地貌图层过滤 (Splatmap 权重过滤):", theme.Accent, theme.FontSizeSmall);
 				Wui::Tooltip(ctx, { inspX, curY, inspW, 22.0f }, "根据笔刷处地貌 Splatmap 权重过滤：仅在勾选图层权重 ≥ 25% 的地表区域散布生长（如草丛仅在草地生长，不会刷到峭壁岩石上）。");
 				curY += 22.0f;
 
-				// 获取当前地形图层名称
 				Ref<Scene> activeScene = host.GetActiveScene();
 				std::shared_ptr<TerrainData> curTerrain = nullptr;
 				if (activeScene)
@@ -807,7 +774,6 @@ namespace World
 				const int totalLMaskRows = static_cast<int>((totalLayers + 1) / 2);
 				curY += static_cast<float>(totalLMaskRows) * 24.0f + 4.0f;
 
-				// 8. 独立视距与风力
 				Wui::Label(ctx, { inspX, curY + 4.0f }, "视距/风力:", theme.TextMuted, theme.FontSizeSmall);
 				if (Wui::DragFloat(ctx, Wui::HashId(("foliage.insp.cull." + std::to_string(i)).c_str()), { inspX + 65.0f, curY, halfFieldW, 22.0f }, type.CullDistance, 5.0f, 20.0f, 500.0f, theme))
 				{
@@ -819,7 +785,6 @@ namespace World
 				}
 				curY += 28.0f;
 
-				// 物理受力刚度与回弹
 				Wui::Label(ctx, { inspX, curY + 4.0f }, "刚度/回弹:", theme.TextMuted, theme.FontSizeSmall);
 				if (Wui::DragFloat(ctx, Wui::HashId(("foliage.insp.stiff." + std::to_string(i)).c_str()), { inspX + 65.0f, curY, halfFieldW, 22.0f }, type.BendingStiffness, 0.1f, 0.0f, 5.0f, theme))
 				{
@@ -839,7 +804,6 @@ namespace World
 				}
 				curY += 26.0f;
 
-				// 9. 单项清空与删除
 				if (Wui::Button(ctx, Wui::HashId(("foliage.insp.clear_inst." + std::to_string(i)).c_str()), { inspX, curY, halfFieldW, 24.0f }, "清空此物种", theme))
 				{
 					m_Foliage->EraseFoliage(glm::vec3(0.0f), 100000.0f, static_cast<int32_t>(i));
@@ -870,7 +834,6 @@ namespace World
 
 		curY += 4.0f;
 
-		// 3. 笔刷全局控制卡片
 		Wui::Label(ctx, { startX, curY + 4.0f }, "笔刷参数 (Brush Controls)", theme.Accent, theme.FontSizeBody);
 		curY += 26.0f;
 
@@ -884,7 +847,6 @@ namespace World
 		Wui::Tooltip(ctx, { startX + 85.0f, curY, contentW - 85.0f, 22.0f }, "单位面积内的期望实例生成密度 (快捷键: Shift+[ 减小 / Shift+] 增大)");
 		curY += 28.0f;
 
-		// 混刷状态指示
 		const std::vector<size_t> activePaintTypes = GetActivePaintingTypes();
 		char modeDesc[128] = {};
 		if (activePaintTypes.size() > 1)
@@ -903,13 +865,11 @@ namespace World
 			Wui::Label(ctx, { startX, curY + 2.0f }, "未激活任何散布物种", theme.Warning, theme.FontSizeSmall);
 		}
 		curY += 28.0f;
-		// 5. 批处理工具栏 (Batch Operations)
 		Wui::Label(ctx, { startX, curY + 4.0f }, "批处理与操作 (Batch Tools)", theme.Accent, theme.FontSizeBody);
 		curY += 26.0f;
 
 		const float halfW = (contentW - theme.PadSmall) * 0.5f;
 
-		// 重投影贴地
 		if (Wui::Button(ctx, Wui::HashId("foliage.btn.realign"), { startX, curY, halfW, 28.0f }, "重投影对齐地表", theme))
 		{
 			Ref<Scene> activeScene = host.GetActiveScene();
@@ -944,7 +904,6 @@ namespace World
 		}
 		Wui::Tooltip(ctx, { startX, curY, halfW, 28.0f }, "地貌雕刻微调后，一键将场景内所有植被实例重新投影贴合并对齐新地形高度与法线");
 
-		// 清空当前选中类型
 		if (Wui::Button(ctx, Wui::HashId("foliage.btn.clear_type"), { startX + halfW + theme.PadSmall, curY, halfW, 28.0f }, "清空选中物种", theme))
 		{
 			if (m_Foliage && m_ActiveTypeIdx >= 0 && static_cast<size_t>(m_ActiveTypeIdx) < typeCount)
@@ -957,7 +916,6 @@ namespace World
 		}
 		curY += 32.0f;
 
-		// 清空全图
 		if (Wui::Button(ctx, Wui::HashId("foliage.btn.clear_all"), { startX, curY, halfW, 28.0f }, "清空全图植被", theme))
 		{
 			if (m_Foliage)
@@ -968,7 +926,6 @@ namespace World
 			}
 		}
 
-		// 保存资产
 		if (Wui::Button(ctx, Wui::HashId("foliage.btn.save_asset"), { startX + halfW + theme.PadSmall, curY, halfW, 28.0f }, "保存植被资产 (.wfoliage)", theme))
 		{
 			SaveCurrentFoliage();
@@ -976,7 +933,6 @@ namespace World
 		}
 		curY += 34.0f;
 
-		// 6. 局部风场动力学 (Local Wind Dynamics)
 		Wui::Label(ctx, { startX, curY + 4.0f }, "局部风场动力学 (Local Wind Dynamics)", theme.Accent, theme.FontSizeBody);
 		curY += 26.0f;
 
@@ -1046,7 +1002,6 @@ namespace World
 		}
 		curY += 32.0f;
 
-		// 场景推挤实体监控卡片
 		Wui::Label(ctx, { startX, curY + 4.0f }, "场景动力学推挤实体列表 (Dynamic Pusher Entities):", theme.Accent, theme.FontSizeSmall);
 		curY += 24.0f;
 
@@ -1113,7 +1068,6 @@ namespace World
 		}
 		curY += 32.0f;
 
-		// 快捷擦除说明
 		Wui::Label(ctx, { startX, curY }, "视口操作提示:", theme.Text, theme.FontSizeSmall);
 		curY += 20.0f;
 		Wui::Label(ctx, { startX + 8.0f, curY }, "• 视口散布模式下随时按住 Shift 即可临时拖拽擦除", theme.TextMuted, theme.FontSizeSmall);
@@ -1121,7 +1075,6 @@ namespace World
 		Wui::Label(ctx, { startX + 8.0f, curY }, "• 按住 Shift + Alt 可在视口中临时擦除全图物种", theme.TextMuted, theme.FontSizeSmall);
 		curY += 28.0f;
 
-		// 快速全量清理
 		if (Wui::Button(ctx, Wui::HashId("foliage.erase.btn_clear_active"), { startX, curY, halfW, 28.0f }, "清空当前选中物种", theme))
 		{
 			if (m_Foliage && m_ActiveTypeIdx >= 0 && static_cast<size_t>(m_ActiveTypeIdx) < m_Foliage->GetTypeCount())
@@ -1170,7 +1123,6 @@ namespace World
 
 		auto& comp = m_BoundEntity.GetComponent<FoliageComponent>();
 
-		// 风场扰动控制
 		Wui::Label(ctx, { startX, curY + 4.0f }, "风场扰动强度:", theme.Text, theme.FontSizeSmall);
 		if (Wui::DragFloat(ctx, Wui::HashId("foliage.comp.wind_strength"), { startX + 110.0f, curY, contentW - 110.0f, 22.0f }, comp.WindStrength, 0.05f, 0.0f, 10.0f, theme))
 		{
@@ -1196,7 +1148,6 @@ namespace World
 		}
 		curY += 32.0f;
 
-		// 视距与消隐优化
 		Wui::Label(ctx, { startX, curY + 4.0f }, "视距与渲染优化 (Culling & Fade)", theme.Accent, theme.FontSizeBody);
 		curY += 26.0f;
 
@@ -1234,7 +1185,6 @@ namespace World
 		}
 		curY += 32.0f;
 
-		// 实例与 Chunk 拓扑统计
 		const size_t totalInst = m_Foliage ? m_Foliage->GetTotalInstanceCount() : 0;
 		const size_t handInst = m_Foliage ? m_Foliage->GetHandPaintedInstanceCount() : 0;
 		const size_t pcgInst = m_Foliage ? m_Foliage->GetPCGInstanceCount() : 0;

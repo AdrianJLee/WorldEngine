@@ -227,7 +227,6 @@ namespace World
 			Close();
 		};
 
-		// 快捷键支持: Escape 取消，Enter 确认
 		if (ctx.IsKeyPressed(KeyCodes::Escape))
 		{
 			Close();
@@ -239,14 +238,11 @@ namespace World
 			return;
 		}
 
-		// 模态弹窗全部命令推入 overlay 顶层渲染通道
 		ctx.PushOverlay();
 
-		// 半透明全屏遮罩 + 封锁下层命中
 		Wui::PanelBackground(ctx, rect, theme.ModalBackdrop, 0.0f);
 		ctx.RegisterOverlayRect(rect);
 
-		// 模态外框居中排布 (720x520)
 		const float modalW = std::min(rect.W - 32.0f, 720.0f);
 		const float modalH = std::min(rect.H - 32.0f, 520.0f);
 		const float modalX = rect.X + (rect.W - modalW) * 0.5f;
@@ -258,10 +254,8 @@ namespace World
 
 		float curY = modalRect.Y + 8.0f;
 
-		// 顶部标题栏
 		Wui::Label(ctx, { modalRect.X + 16.0f, curY + 2.0f }, m_Title, theme.Text, theme.FontSizeTitle);
 
-		// 右上角关闭 X 按钮
 		const Wui::WuiRect closeBtnRect { modalRect.X + modalRect.W - 32.0f, curY, 24.0f, 22.0f };
 		if (Wui::Button(ctx, baseId++, closeBtnRect, "✕", theme))
 		{
@@ -271,7 +265,6 @@ namespace World
 		}
 		curY += 32.0f;
 
-		// 搜索栏与下拉选择器 + 视图切换 (第一行)
 		Wui::Label(ctx, { modalRect.X + 16.0f, curY + 4.0f }, "搜索:", theme.TextMuted, theme.FontSizeBody);
 		const float catComboW = 160.0f;
 		const float viewToggleW = 86.0f;
@@ -290,7 +283,6 @@ namespace World
 		}
 		curY += 28.0f;
 
-		// 快速分类过滤胶囊标签栏 (第二行: 12 大分类一览无余)
 		const char* shortLabels[] = {
 			"全部", "贴图", "材质", "网格", "预制体", "脚本", "音频", "关卡", "曲线", "着色器", "界面", "特效"
 		};
@@ -312,11 +304,9 @@ namespace World
 		}
 		curY += 28.0f;
 
-		// 资产内容列表显示区 (带剪裁与滚动条)
 		const float listAreaHeight = modalRect.H - 146.0f;
 		const Wui::WuiRect listRect { modalRect.X + 16.0f, curY, modalRect.W - 32.0f, listAreaHeight };
 
-		// 边框分割线
 		Wui::LineSegment(ctx, { listRect.X, listRect.Y }, { listRect.X + listRect.W, listRect.Y }, theme.Border, 1.0f);
 		Wui::LineSegment(ctx, { listRect.X, listRect.Y + listRect.H }, { listRect.X + listRect.W, listRect.Y + listRect.H }, theme.Border, 1.0f);
 
@@ -332,7 +322,7 @@ namespace World
 			Wui::Label(ctx, { listRect.X + listRect.W * 0.5f - 110.0f, listRect.Y + listRect.H * 0.5f - 10.0f },
 				"没有找到匹配的资产 (No assets found)", theme.TextMuted, 13.0f);
 		}
-		else if (m_ViewMode == 0) // 网格视图 (Grid View - 真实缩略图)
+		else if (m_ViewMode == 0)
 		{
 			const float cardW = 96.0f;
 			const float cardH = 92.0f;
@@ -355,7 +345,6 @@ namespace World
 				const float itemX = startX + static_cast<float>(col) * (cardW + pad);
 				const float itemY = startY + static_cast<float>(row) * (cardH + pad) - m_ScrollOffset;
 
-				// 视口外剔除
 				if (itemY + cardH < listRect.Y || itemY > listRect.Y + listRect.H)
 					continue;
 
@@ -364,20 +353,16 @@ namespace World
 				const Wui::WuiRect cardRect { itemX, itemY, cardW, cardH };
 				const bool hovered = ctx.IsHovered(cardRect);
 
-				// 卡片底色 (选中 > 悬停 > 默认)
 				Wui::PanelBackground(ctx, cardRect, isSelected ? theme.Selection : (hovered ? theme.HoverBg : theme.ButtonBg), theme.Radius);
 
-				// 实时多类型缩略图渲染
 				const Wui::WuiRect imgRect { itemX + 5.0f, itemY + 5.0f, cardW - 10.0f, 56.0f };
 				Editor::AssetThumbnailRenderer::DrawThumbnail(ctx, imgRect, item->Path, item->Category, theme);
 
-				// 文件名称 (底部单行截断)
 				std::string cardLabel = item->Name;
 				if (cardLabel.size() > 11)
 					cardLabel = cardLabel.substr(0, 9) + "..";
 				Wui::Label(ctx, { itemX + 6.0f, itemY + 66.0f }, cardLabel, isSelected ? theme.Text : theme.TextMuted, 11.0f);
 
-				// 交互与双击确认 (严禁用全卡片透明 Button 覆盖!)
 				if (hovered && ctx.Input().MouseDown[0])
 				{
 					m_SelectedItem = item->Path;
@@ -397,7 +382,6 @@ namespace World
 						"✓", theme.Accent, theme.TextBright, theme, 9.0f);
 				}
 
-				// 边框描边
 				Wui::HighlightOutline(ctx, cardRect, isSelected ? theme.Accent : (hovered ? theme.BorderStrong : theme.Border),
 					theme.Radius, isSelected ? 2.0f : 1.0f);
 
@@ -406,7 +390,7 @@ namespace World
 
 			Wui::EndScrollArea(ctx);
 		}
-		else // 列表视图 (List View)
+		else
 		{
 			const float rowH = 26.0f;
 			const float totalContentH = static_cast<float>(visibleAssets.size()) * (rowH + 2.0f) + 4.0f;
@@ -423,18 +407,15 @@ namespace World
 					const Wui::WuiRect rowRect { listRect.X + 4.0f, rowY, listRect.W - 8.0f, rowH };
 					const bool hovered = ctx.IsHovered(rowRect);
 
-					// 行底色
 					if (isSelected)
 						Wui::PanelBackground(ctx, rowRect, theme.Selection, 2.0f);
 					else if (hovered)
 						Wui::PanelBackground(ctx, rowRect, theme.HoverBg, 2.0f);
 
-					// 类别胶囊徽标
 					const Wui::WuiColor badgeCol = CategoryColor(item->Category, theme);
 					Wui::Badge(ctx, { rowRect.X + 4.0f, rowY + 3.0f, 50.0f, 20.0f },
 						CategoryShortName(item->Category), badgeCol, theme.TextBright, theme, 10.0f);
 
-					// 文件名与相对路径
 					Wui::Label(ctx, { rowRect.X + 62.0f, rowY + 5.0f }, item->Name, isSelected ? theme.Text : theme.TextMuted, 12.0f);
 					Wui::Label(ctx, { rowRect.X + 230.0f, rowY + 5.0f }, item->Path, theme.TextDisabled, 11.0f);
 
@@ -464,7 +445,6 @@ namespace World
 			Wui::EndScrollArea(ctx);
 		}
 
-		// 底部操作栏 (Footer)
 		const float footerY = modalRect.Y + modalRect.H - 38.0f;
 		Wui::LineSegment(ctx, { modalRect.X + 12.0f, footerY - 4.0f }, { modalRect.X + modalRect.W - 12.0f, footerY - 4.0f }, theme.Border, 1.0f);
 
@@ -473,7 +453,6 @@ namespace World
 			statusText = "已选择: ..." + statusText.substr(statusText.size() - 50);
 		Wui::Label(ctx, { modalRect.X + 16.0f, footerY + 5.0f }, statusText, m_SelectedItem.empty() ? theme.TextMuted : theme.Text, theme.FontSizeSmall);
 
-		// 定位目录 (Reveal in Explorer)
 		const float btnRevealW = 76.0f;
 		const Wui::WuiRect revealRect { modalRect.X + modalRect.W - 270.0f, footerY, btnRevealW, 26.0f };
 		if (!m_SelectedItem.empty())
@@ -502,7 +481,6 @@ namespace World
 			}
 		}
 
-		// 取消按钮
 		const Wui::WuiRect cancelRect { modalRect.X + modalRect.W - 186.0f, footerY, 72.0f, 26.0f };
 		if (Wui::Button(ctx, baseId++, cancelRect, "取消", theme))
 		{
@@ -511,7 +489,6 @@ namespace World
 			return;
 		}
 
-		// 确认/打开按钮
 		const float btnSelectW = m_OnSelect ? 76.0f : 100.0f;
 		const Wui::WuiRect selectRect { modalRect.X + modalRect.W - 106.0f, footerY, btnSelectW, 26.0f };
 		auto selectTheme = theme;

@@ -1,4 +1,3 @@
-// PLUG-T1 负例:Register 返回 false(契约 = 插件自己已清干净)→ 宿主不调用 Unregister。
 #include "PluginTestSupport.h"
 
 using namespace World::Plugins;

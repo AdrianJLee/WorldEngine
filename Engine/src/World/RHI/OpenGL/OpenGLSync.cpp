@@ -49,7 +49,7 @@ namespace World::Rhi::OpenGL
 	void OpenGLSemaphore::Signal(uint64_t value)
 	{
 		if (!m_Timeline)
-			return;   // 二值信号量在单队列 GL 下无需真实对象
+			return;
 		m_Value = std::max(m_Value, value);
 		m_Pending.emplace_back(m_Value, glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0));
 	}

@@ -17,7 +17,6 @@ namespace World::Asset
 		{
 			uint64_t Fingerprint = 0;
 			uint64_t Size = 0;
-			// Slang-B1w:导入提示随条目持久化 —— 条目被跳过时摘要/报告也能报出带提示的条目数。
 			std::vector<std::string> Warnings;
 		};
 
@@ -46,7 +45,6 @@ namespace World::Asset
 			return buffer;
 		}
 
-		// 源内容指纹复合导入器身份 + 逐源导入设置:导入器升级或设置变化时产物失效重烘焙。
 		uint64_t CompositeFingerprint(const IAssetImporter& importer, const std::vector<uint8_t>& bytes,
 			const std::filesystem::path& source)
 		{
@@ -56,8 +54,6 @@ namespace World::Asset
 			hash ^= importer.Version();
 			hash *= 1099511628211ULL;
 
-			// P4-U11:逐源设置存在 .wmodel 的 meta 里 —— 用导入器自己的设置指纹参与,
-			// "改了设置 → 重烘"由它负责(不存在第二份需要盯着的设置文件)。
 			hash ^= importer.SettingsFingerprint(source);
 			hash *= 1099511628211ULL;
 			return hash;
@@ -68,7 +64,7 @@ namespace World::Asset
 			out.clear();
 			std::ifstream stream(path, std::ios::binary);
 			if (!stream)
-				return true;   // 无数据库 = 全量烘焙
+				return true;
 			std::string text((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
 			std::string error;
 			const std::optional<Wui::JsonValue> root = Wui::JsonValue::Parse(text, &error);
@@ -221,7 +217,6 @@ namespace World::Asset
 				continue;
 			}
 
-			// 指纹:源文件字节 FNV-1a64 复合导入器身份。
 			std::ifstream sourceStream(entry.path(), std::ios::binary);
 			if (!sourceStream)
 			{
@@ -238,11 +233,9 @@ namespace World::Asset
 			const auto existing = database.find(logical);
 			if (!force && existing != database.end() && existing->second.Fingerprint == fingerprint)
 			{
-				// 未变化:数据库保留,产物保留。
 				nextDatabase[logical] = existing->second;
 				result.Changed = false;
 				++stats.Skipped;
-				// Slang-B1w:条目里存的导入提示在跳过时照样进摘要/报告。
 				if (!existing->second.Warnings.empty())
 				{
 					result.Warnings = existing->second.Warnings;
@@ -267,8 +260,6 @@ namespace World::Asset
 				continue;
 			}
 
-			// Slang-B1w:导入成功但带提示不再被丢弃 ——
-			// 逐条落到条目/摘要,并进 cook 日志。
 			if (!imported.Warnings.empty())
 			{
 				result.Warnings = imported.Warnings;
@@ -278,7 +269,6 @@ namespace World::Asset
 					WLD_CORE_WARN("[cook] '{0}': {1}", logical, warning);
 			}
 
-			// D5b 多产物契约:Outputs 非空时 Data 必须为空(单产物路径行为不变)。
 			std::vector<std::pair<std::string, const std::vector<uint8_t>*>> artifacts;
 			artifacts.reserve(imported.Outputs.empty() ? 1u : imported.Outputs.size());
 			if (!imported.Outputs.empty())
@@ -340,7 +330,6 @@ namespace World::Asset
 		SaveDatabase(outputDir / "cook.db.json", nextDatabase);
 		if (stats.Warnings)
 		{
-			// 摘要行:数值与逐条 `[cook] '<path>': …` 提示一一对应。
 			WLD_CORE_WARN("[cook] import warnings: {0} of {1} asset(s), {2} message(s) "
 				"(see the per-asset [cook] lines above)",
 				stats.Warnings, stats.Total, stats.WarningMessages);

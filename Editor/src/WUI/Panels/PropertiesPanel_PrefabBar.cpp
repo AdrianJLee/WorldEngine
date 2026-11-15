@@ -6,7 +6,6 @@ namespace World
 using namespace PropertiesPanelDetail;
 
 
-	// ---- P4-U13b:prefab 实例条 + 破坏性动作确认 ----
 void PropertiesPanel::RegisterPrefabOverrides(Entity entity, const std::vector<std::string>& fields){
 		if (m_ReadOnly || fields.empty() || !entity.IsValid())
 			return;
@@ -14,7 +13,6 @@ void PropertiesPanel::RegisterPrefabOverrides(Entity entity, const std::vector<s
 		if (!scene)
 			return;
 
-		// 归属:实体自己是实例根,或沿父链找到实例根(实例子树内的成员被编辑同样算这棵实例的覆盖)。
 		constexpr int kMaxAncestorDepth = 64;
 		entt::entity current = static_cast<entt::entity>(entity);
 		Gameplay::PrefabInstanceRecord* record = nullptr;
@@ -23,7 +21,6 @@ void PropertiesPanel::RegisterPrefabOverrides(Entity entity, const std::vector<s
 			record = scene->FindPrefabInstance(current);
 			if (record)
 				break;
-			// 父链只走 const 注册表:Play/Simulate 下活动场景的非 const GetRegistry() 会触发断言。
 			const entt::registry& registry = static_cast<const Scene*>(scene)->GetRegistry();
 			if (!registry.valid(current))
 				break;
@@ -33,7 +30,7 @@ void PropertiesPanel::RegisterPrefabOverrides(Entity entity, const std::vector<s
 			current = hierarchy->Parent;
 		}
 		if (!record)
-			return;   // 普通实体(不属于任何实例):编辑不产生覆盖记录
+			return;
 
 		const size_t countBefore = Gameplay::GetOverrideCount(*record);
 		std::string joined;
@@ -44,7 +41,6 @@ void PropertiesPanel::RegisterPrefabOverrides(Entity entity, const std::vector<s
 				joined += ", ";
 			joined += field;
 		}
-		// 只在覆盖集合真的长大时记一条日志:拖动数值控件会每帧改值,否则日志会被刷屏。
 		if (Gameplay::GetOverrideCount(*record) != countBefore)
 			WLD_CORE_INFO("[prefab] override registered on '{0}' (handle={1}): {2}",
 				record->PrefabPath, static_cast<uint32_t>(static_cast<entt::entity>(entity)), joined);
@@ -54,14 +50,13 @@ void PropertiesPanel::RegisterPrefabOverrides(Entity entity, const std::vector<s
 PropertiesPanel::InstanceBarInfo PropertiesPanel::ResolveInstanceBar(PanelHost& host, Entity entity){
 		InstanceBarInfo info;
 		if (!host.PrefabInstanceInfo(entity, &info.Source, &info.Overrides, &info.Root))
-			return info;   // 不属于任何实例 → 不画实例条
+			return info;
 		info.InInstance = true;
 		Scene* scene = entity.GetScene();
 		Gameplay::PrefabInstanceRecord* record = scene && info.Root.IsValid()
 			? scene->FindPrefabInstance(static_cast<entt::entity>(info.Root)) : nullptr;
 		if (!record)
 			return info;
-		// 来源资产不在盘上 = 回滚/应用都做不到;实例条要给可读提示而不是点了才失败。
 		info.SourceMissing = !PrefabSourceExists(record->PrefabPath);
 		info.CanRevert = !info.SourceMissing && Gameplay::CanRevert(*record, *scene);
 		info.CanApply = !info.SourceMissing && !record->PrefabPath.empty();
@@ -87,7 +82,6 @@ PropertiesPanel::InstanceBarLayout PropertiesPanel::LayoutInstanceBar(Wui::WuiCo
 		float buttonWidth[3] = { 0.0f, 0.0f, 0.0f };
 		for (int i = 0; i < 3; ++i)
 			buttonWidth[i] = ctx.MeasureTextWidth(labels[i], 13.0f) + 20.0f;
-		// 先排按钮(窄面板放不下就换行),行数决定实例条高度 —— 不用省略号牺牲按钮语义。
 		float buttonY = rect.Y + pad + titleHeight + rowGap;
 		const float buttonTop = buttonY;
 		float buttonX = rect.X + pad;
@@ -122,7 +116,6 @@ void PropertiesPanel::DrawInstanceBar(Wui::WuiContext& ctx, PanelHost& host, con
 		const std::string applyText = Wui::Tr("panel.properties.prefab.apply", "Apply to Asset");
 		const std::string unpackText = Wui::Tr("panel.properties.prefab.unpack", "Unpack");
 
-		// 卡片底 + 左侧 accent 条:与 prefab 编辑横幅同一套"这是资产链接,不是普通组件"的表达。
 		Wui::PanelBackground(ctx, rect, theme.PanelHeader, theme.Radius);
 		Wui::PanelBackground(ctx, { rect.X, rect.Y, 3.0f, rect.H }, theme.Accent, 0.0f);
 		Wui::HighlightOutline(ctx, rect, theme.Border, theme.Radius, 1.0f);
@@ -132,12 +125,7 @@ void PropertiesPanel::DrawInstanceBar(Wui::WuiContext& ctx, PanelHost& host, con
 			true, Wui::Tr("panel.properties.prefab.bar.tooltip",
 				"This entity belongs to a prefab instance: edits are tracked as overrides"), false);
 
-		// 标题行:[预] 文件名 · N 处覆盖
 		const Wui::WuiRect badge { rect.X + pad, rect.Y + pad + 2.0f, 16.0f, 16.0f };
-		// W3.5:圆形强调色底 + 粗体字形 = 库件 P1c-LIB1 的 Wui::Badge(本面板最后一条即时绘制)。
-		// 底色命令逐字段等价(PanelBackground(Accent, H*0.5) 与 Badge 的 radius 参数同形);
-		// 字形改用库件的居中口径:水平 (16 − 字形宽)/2、垂直 (16 − 11)/2 = 2.5 —— 与原手写
-		// 的 (X+3.0, Y+2.0) 有 0/0.5px 级的差,已按像素证据记录(见 W3.5 报告 §3)。
 		Wui::Badge(ctx, badge, Wui::Tr("panel.properties.prefab.badge", "预"), theme.Accent,
 			theme.TextBright, theme, 11.0f, true, badge.H * 0.5f);
 		const float nameX = badge.X + badge.W + 6.0f;
@@ -146,7 +134,6 @@ void PropertiesPanel::DrawInstanceBar(Wui::WuiContext& ctx, PanelHost& host, con
 			+ Wui::Tr("panel.properties.prefab.overrides", "override(s)");
 		const float countX = nameX + ctx.MeasureTextWidth(fileName, 13.0f) + 8.0f;
 		Wui::Label(ctx, { countX, rect.Y + pad + 4.0f }, countText, theme.TextMuted, 12.0f);
-		// 覆盖计数是脚本/读屏要读的数字:单独一个稳定 id,value 就是纯数字。
 		RegisterNode(Wui::HashId("properties.prefab.overrides"), "text",
 			{ countX, rect.Y + pad + 2.0f,
 				std::max(24.0f, ctx.MeasureTextWidth(countText, 12.0f)), 16.0f },
@@ -155,7 +142,6 @@ void PropertiesPanel::DrawInstanceBar(Wui::WuiContext& ctx, PanelHost& host, con
 			Wui::Tr("panel.properties.prefab.overrides.tooltip",
 				"Fields edited on this instance that differ from the prefab asset"), false);
 
-		// 动作行:回滚(不需要确认)/ 应用到资产(确认)/ 断开链接(确认)。
 		const bool readOnlyReason = m_ReadOnly;
 		const bool canRevert = info.CanRevert && !readOnlyReason;
 		const bool canApply = info.CanApply && !readOnlyReason;
@@ -193,7 +179,6 @@ void PropertiesPanel::DrawInstanceBar(Wui::WuiContext& ctx, PanelHost& host, con
 			canUnpack, unpackHint))
 			OpenPrefabActionConfirm(ctx, PrefabAction::Unpack, info.Root, info.Source);
 
-		// 只读/来源缺失的可读提示(不是"按钮点了没反应")。
 		if (layout.HasHint)
 		{
 			const std::string hint = m_ReadOnly
@@ -212,7 +197,6 @@ void PropertiesPanel::OpenPrefabActionConfirm(Wui::WuiContext& ctx, PrefabAction
 		m_PrefabActionRoot = root;
 		m_PrefabActionSource = source;
 		ctx.SetModal(Wui::HashId("prop.prefab.action.modal"));
-		// 面板级模态:宿主帧初封锁整窗输入,渲染本面板前解开(与"移除组件"同一条路径)。
 		m_Host.SetPanelModalOwner(Id());
 		ctx.RecordOp("properties", action == PrefabAction::Apply
 			? "prefab-apply-ask" : "prefab-unpack-ask", source, std::string());
@@ -242,8 +226,6 @@ void PropertiesPanel::DrawPrefabActionConfirm(Wui::WuiContext& ctx){
 		if (!Wui::BeginModalFrame(ctx, frameDesc, &frame, &escapePressed, theme))
 			return;
 
-		// 确认文案说清后果:会写回资产 / 之后不再跟随资产。逐行给(Wui::Label 不换行),
-		// 破坏性操作的说明不能省略成省略号。
 		const std::array<std::string, 3> bodyLines = apply
 			? std::array<std::string, 3> {
 				Wui::Tr("panel.properties.prefab.apply.confirm_body",
@@ -292,7 +274,6 @@ void PropertiesPanel::DrawPrefabActionConfirm(Wui::WuiContext& ctx){
 		}
 		else if (clicked == 0 || escapePressed)
 			closeRequested = true;
-		// 先收 overlay 再清模态态(BeginModalFrame/EndModalFrame 必须成对)。
 		Wui::EndModalFrame(ctx);
 		if (closeRequested && ctx.Modal() == frameDesc.Id)
 			ClosePrefabActionConfirm(ctx);

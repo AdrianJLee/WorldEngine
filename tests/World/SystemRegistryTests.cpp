@@ -1,4 +1,3 @@
-// P2a W5:SystemRegistry 的阶段派发、同阶段顺序依赖、注册校验与耗时统计。
 #include "World/Core/Thread/JobSystem.h"
 #include "World/Gameplay/Runtime/SystemRegistry.h"
 
@@ -25,27 +24,23 @@ int main()
 	try
 	{
 		using namespace World::Gameplay;
-		// 并行用例需要任务系统(未初始化时 RunPhase 会退化为串行)。
 		World::JobSystem::Init();
 		CHECK(World::JobSystem::IsRunning());
 
 		SystemRegistry registry;
 		std::vector<std::string> log;
 
-		// 1. 注册校验:空名/重复/非法阶段/未知依赖/自依赖都被拒绝。
 		{
 			CHECK(!registry.Register({ "", SystemPhase::Update, false, {} }, [](World::Timestep) {}));
 			CHECK(!registry.Register({ "bad", static_cast<SystemPhase>(99), false, {} }, [](World::Timestep) {}));
 			CHECK(registry.Register({ "physics", SystemPhase::Fixed, true, {} },
 				[&log](World::Timestep) { log.push_back("physics"); }));
 			CHECK(!registry.Register({ "physics", SystemPhase::Fixed, true, {} }, [](World::Timestep) {}));
-			// 前向引用允许:依赖是否成立在 RunPhase 判定(见用例 3)。
 			CHECK(!registry.Register({ "self", SystemPhase::Fixed, false, { "self" } }, [](World::Timestep) {}));
 			CHECK(registry.GetSystemCount() == 1);
 			CHECK(!registry.GetLastError().empty());
 		}
 
-		// 2. 阶段派发顺序:PreFixed -> Fixed -> Update -> Late;每阶段只跑自己的系统。
 		{
 			CHECK(registry.Register({ "pre", SystemPhase::PreFixed, false, {} },
 				[&log](World::Timestep) { log.push_back("pre"); }));
@@ -64,7 +59,6 @@ int main()
 			CHECK(log == expected);
 		}
 
-		// 3. 同阶段顺序依赖:声明 After 的系统排在目标之后(注册顺序相反也要纠正)。
 		{
 			SystemRegistry ordered;
 			std::vector<std::string> order;
@@ -76,9 +70,8 @@ int main()
 			CHECK(order.size() == 2 && order[0] == "first" && order[1] == "second");
 		}
 
-		// 4. 耗时与运行计数:每次 RunPhase 记录逐系统耗时,非负且名字/阶段/并行标记正确。
 		{
-			CHECK(registry.RunPhase(SystemPhase::Late, World::Timestep(0.016f)) == 1);   // 重新跑一次 Late 以便读耗时
+			CHECK(registry.RunPhase(SystemPhase::Late, World::Timestep(0.016f)) == 1);
 			const auto& timings = registry.GetLastTimings();
 			CHECK(timings.size() == 1);
 			CHECK(timings[0].Name == "camera");
@@ -87,17 +80,15 @@ int main()
 			CHECK(registry.GetRunCount() == 5);
 		}
 
-		// 5. 注销:被依赖的系统不能先注销,解除依赖后可以。
 		{
-			CHECK(!registry.Unregister("physics"));   // ai 依赖它
+			CHECK(!registry.Unregister("physics"));
 			CHECK(registry.Unregister("ai"));
 			CHECK(registry.Unregister("physics"));
-			CHECK(registry.GetSystemCount() == 2);   // 剩 pre 与 camera
+			CHECK(registry.GetSystemCount() == 2);
 			registry.Clear();
 			CHECK(registry.GetSystemCount() == 0);
 		}
 
-		// 6. 并行安全系统:两个 ParallelSafe 系统应真并发(执行时间区间重叠),串行系统仍按序。
 		{
 			SystemRegistry jobs;
 			std::chrono::steady_clock::time_point startA, endA, startB, endB;
@@ -116,10 +107,6 @@ int main()
 					slowWork();
 					endB = std::chrono::steady_clock::now();
 				}));
-			// PROJ-6:抖动修复 —— 原来只测一次总耗时 < 45ms(两作业各睡 25ms:串行 50ms、并发 ~25ms)。
-			// 刚并行重链后的负载窗口里单次测量会偶发超过 45ms,与"是否并发"无关(实测复现 1/57)。
-			// 改成两条判据:①语义 = 两个作业的执行区间必须重叠(串行必然不重叠);
-			//             ②时间 = 最多测 3 次取最快(< 45ms;串行下三次都 >= 50ms,不会误判)。
 			uint32_t ran = 0;
 			double bestElapsedMs = 1.0e9;
 			bool overlapped = false;
@@ -139,7 +126,6 @@ int main()
 			std::printf("World.Systems: parallel phase best of 3 = %.2f ms (overlap=%s)\n",
 				bestElapsedMs, overlapped ? "true" : "false");
 		}
-				// 6. 定时间隔节流:设置 Interval > 0 时按周期推进,未达间隔直接跳过。
 		{
 			SystemRegistry throttled;
 			int runCount = 0;
@@ -147,23 +133,20 @@ int main()
 			SystemDesc desc;
 			desc.Name = "throttled";
 			desc.Phase = SystemPhase::Update;
-			desc.Interval = 0.2f; // 每 0.2s 推进一次 (5Hz)
+			desc.Interval = 0.2f;
 			CHECK(throttled.Register(desc, [&runCount, &totalAccumulatedDt](World::Timestep dt) {
 				++runCount;
 				totalAccumulatedDt += dt.GetSeconds();
 			}));
 
-			// 模拟 1.0 秒,单步 dt = 0.05s (共 20 步)
 			for (int step = 0; step < 20; ++step)
 			{
 				throttled.RunPhase(SystemPhase::Update, World::Timestep(0.05f));
 			}
-			// 1.0 秒 / 0.2 秒 = 精确执行 5 次!
 			CHECK(runCount == 5);
 			CHECK(std::abs(totalAccumulatedDt - 1.0f) < 0.01f);
 		}
 
-		// 7. 条件门禁:Condition 返回 false 时本轮直接跳过,返回 true 时正常执行。
 		{
 			SystemRegistry gated;
 			bool allowRun = false;
@@ -188,9 +171,7 @@ int main()
 			CHECK(executionCount == 1);
 		}
 
-		// ---- WP4 声明式并行调度:并发/保序/保守三条反假通过用例 ----
 
-		// 等待另一个系统同时进入(有上限,避免串行时死等)。返回是否观察到重叠。
 		const auto awaitOverlap = [](std::atomic<int>& inFlight)
 		{
 			const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(150);
@@ -208,7 +189,6 @@ int main()
 				overlapped.store(true);
 		};
 
-		// 8. A 并行:两个声明了不相交读写集的系统必须真并发(区间重叠,而非"结果正确")。
 		{
 			SystemRegistry dag;
 			constexpr entt::id_type kShared = 100;
@@ -249,11 +229,10 @@ int main()
 			}));
 			CHECK(dag.RunPhase(SystemPhase::Update, World::Timestep(0.016f)) == 2);
 			CHECK(ranA == 1 && ranB == 1);
-			CHECK(overlapped.load());                       // 串行执行时永远观察不到重叠
+			CHECK(overlapped.load());
 			CHECK(dag.GetLastTimings().size() == 2);
 		}
 
-		// 9. B 保序:读写同一组件(写-读冲突)必须严格串行且按注册序(与名字字典序无关)。
 		{
 			SystemRegistry conflicting;
 			constexpr entt::id_type kComponent = 200;
@@ -262,13 +241,13 @@ int main()
 			std::vector<std::string> sequence;
 
 			SystemDesc writer;
-			writer.Name = "zzz-writer";      // 名字靠后,但先注册
+			writer.Name = "zzz-writer";
 			writer.Phase = SystemPhase::Update;
-			writer.ParallelSafe = true;      // 声明可并行;串行必须由**数据冲突**推出
+			writer.ParallelSafe = true;
 			writer.Writes = { kComponent };
 			writer.AccessDeclared = true;
 			SystemDesc reader;
-			reader.Name = "aaa-reader";      // 名字靠前,但后注册
+			reader.Name = "aaa-reader";
 			reader.Phase = SystemPhase::Update;
 			reader.ParallelSafe = true;
 			reader.Reads = { kComponent };
@@ -293,7 +272,6 @@ int main()
 			CHECK(sequence.size() == 2 && sequence[0] == "zzz-writer" && sequence[1] == "aaa-reader");
 		}
 
-		// 10. C 未声明保守:未声明(且未 ParallelSafe)+ 已声明 ⇒ 保守串行,不并发。
 		{
 			SystemRegistry conservative;
 			constexpr entt::id_type kComp = 300;
@@ -307,7 +285,7 @@ int main()
 			declared.AccessDeclared = true;
 			SystemDesc legacy;
 			legacy.Name = "legacy-undeclared";
-			legacy.Phase = SystemPhase::Update;   // ParallelSafe=false 且未声明
+			legacy.Phase = SystemPhase::Update;
 
 			CHECK(conservative.Register(declared, [&](World::Timestep)
 			{
@@ -325,7 +303,6 @@ int main()
 			CHECK(!overlapped.load());
 		}
 
-		// 11. 冲突判定细则:同组件"读-读"不算冲突(可并发);"写-写"冲突(串行)。
 		{
 			constexpr entt::id_type kReadOnly = 400;
 
@@ -382,9 +359,6 @@ int main()
 			CHECK(!overlappedWW.load());
 		}
 
-		// 12. 并行权限守卫:读写集完全不冲突,但任一方 ParallelSafe=false ⇒ 仍必须串行。
-		//     这条守的是"仅主线程可用"的资源(典型:Luau VM 的脚本系统)—— 声明数据依赖
-		//     只说明"哪些数据",不说明"能不能离线线程跑";缺权限一律串行。
 		{
 			SystemRegistry permissionGuard;
 			constexpr entt::id_type kOnlyA = 500;
@@ -401,8 +375,8 @@ int main()
 			SystemDesc mainThreadOnly;
 			mainThreadOnly.Name = "main-thread-only";
 			mainThreadOnly.Phase = SystemPhase::Update;
-			mainThreadOnly.ParallelSafe = false;   // 权限未授予(与 Lua 系统同口径)
-			mainThreadOnly.Writes = { kOnlyB };    // 与 granted 完全不冲突
+			mainThreadOnly.ParallelSafe = false;
+			mainThreadOnly.Writes = { kOnlyB };
 			mainThreadOnly.AccessDeclared = true;
 
 			CHECK(permissionGuard.Register(granted, [&](World::Timestep)
@@ -418,7 +392,7 @@ int main()
 				active.fetch_sub(1, std::memory_order_acq_rel);
 			}));
 			CHECK(permissionGuard.RunPhase(SystemPhase::Update, World::Timestep(0.016f)) == 2);
-			CHECK(!overlapped.load());   // 无数据冲突 != 可并行:缺 ParallelSafe 一律串行
+			CHECK(!overlapped.load());
 		}
 
 		World::JobSystem::Shutdown();

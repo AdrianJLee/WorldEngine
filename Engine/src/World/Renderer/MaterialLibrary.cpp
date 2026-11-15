@@ -22,8 +22,6 @@ namespace World
 {
 	namespace
 	{
-		// 磁盘位置:**内容根**,与 MaterialIO::ReadFileText 同一约定。
-		// P4-U12:删掉"再试 Game/ 旧布局"的第二候选 —— 内容根只有一个。
 		std::filesystem::path ResolveMaterialDiskPath(const std::string& path)
 		{
 			std::error_code ec;
@@ -43,9 +41,6 @@ namespace World
 			return {};
 		}
 
-		// T2(HOTR-P1):材质着色器 include 根的绝对路径。顺序与编辑器面板/cooker 的
-		// SurfaceIncludeRoots 一致:**先材质自身目录,再内容根 `shaders/`**;只收集真实存在的
-		// 目录(新材质推出来的目录可能还不存在),根本身不进缓存键。
 		std::vector<std::filesystem::path> ShaderIncludeRoots(const std::string& shaderLogicalPath)
 		{
 			std::vector<std::filesystem::path> roots;
@@ -69,8 +64,6 @@ namespace World
 			return roots;
 		}
 
-		// T2(HOTR-P1):着色器源文本(逻辑路径 VFS 优先;绝对路径直接读盘)。
-		// 只为监听集合的依赖扫描服务;读不到由调用方退化为"只监听根"。
 		bool ReadShaderReloadSource(const std::string& shaderPath, std::string& out)
 		{
 			std::vector<uint8_t> bytes;
@@ -114,8 +107,6 @@ namespace World
 				WLD_CORE_INFO("[asset-hot-reload] {0} {1}", format, path);
 		}
 
-		// M4-S2:材质着色器(`.slang`)的注解参数表。读不到 / 注解坏了都不算材质失败 ——
-		// 材质照样可用(参数覆盖保留),原因进可读 warning。
 		struct ShaderParamTable
 		{
 			std::vector<MaterialParamDecl> Decls;
@@ -152,10 +143,7 @@ namespace World
 			return result;
 		}
 
-		// ---- Slang-T6a:打包形态的表面产物 ----
 		//
-		// 产物读取一律走 MaterialIO::ReadFileText(VFS 优先:开发目录 provider / 发行包 provider),
-		// 与 .wmat/材质着色器源的读取同一口径 —— 打包 Runtime 因此不依赖源码树。
 		bool ReadLogicalBytes(const std::string& logical, std::vector<uint8_t>* out)
 		{
 			if (!out)
@@ -167,8 +155,6 @@ namespace World
 			return true;
 		}
 
-		// 当前设备要的那份后端产物(Vulkan → `.spv`;OpenGL → `.gl.spv`)。
-		// 与 MaterialSurfaceRuntime 的 ArtifactBackendForCurrentDevice 同一套字符串。
 		const char* CookedSurfaceBackendName()
 		{
 			return Renderer::GetAPI() == RendererAPI::API::Vulkan ? "vulkan-spirv" : "opengl-spirv";
@@ -177,7 +163,6 @@ namespace World
 
 	MaterialLibrary& MaterialLibrary::Get()
 	{
-		// 刻意用堆分配且不析构:与 Renderer 的钩子表同风格,避免静态析构顺序问题。
 		static MaterialLibrary* instance = new MaterialLibrary();
 		return *instance;
 	}
@@ -192,8 +177,6 @@ namespace World
 
 	std::string MaterialLibrary::NormalizePath(const std::string& path)
 	{
-		// 同一套规范化只有一处实现(材质解析 MaterialIO::NormalizePath);
-		// 老入口保留,既有调用点不用改。
 		return MaterialIO::NormalizePath(path);
 	}
 
@@ -214,7 +197,6 @@ namespace World
 			return result;
 		}
 
-		// 循环引用:当前解析栈里已经有这个路径 → 拒绝 + 可读链路(不崩、不死循环)。
 		const auto onStack = std::find(m_ResolvingStack.begin(), m_ResolvingStack.end(), key);
 		if (onStack != m_ResolvingStack.end())
 		{
@@ -226,8 +208,6 @@ namespace World
 			result.ChainError = true;
 			return result;
 		}
-		// 深度上限(方案:递归,深度上限 8):父级链最多 8 级,第 9 级同样是结构错误,
-		// 拒绝而不是"猜一个"。栈里已有的层数 = 当前节点的父级层数。
 		if (m_ResolvingStack.size() > kMaxParentDepth)
 		{
 			std::string chain;
@@ -255,11 +235,9 @@ namespace World
 			return result;
 		}
 
-		// 父级链:M3 起 .wmat 只写覆盖字段,其余继承父级(没有父级 = 引擎内置默认)。
 		Ref<Material> parent;
 		std::string parentError;
 		{
-			// RAII:无论中途成功/失败(含异常)都把当前路径出栈,否则后续加载会误报循环。
 			struct StackGuard
 			{
 				explicit StackGuard(std::vector<std::string>& stack) : Stack(stack) {}
@@ -273,7 +251,6 @@ namespace World
 				Resolution parentResult = Resolve(document.ParentPath);
 				if (parentResult.ChainError)
 				{
-					// 循环/超深:整条链都是坏的 → 向上拒绝(不退化成默认,否则问题被藏起来)。
 					result.Error = parentResult.Error;
 					result.ChainError = true;
 					return result;
@@ -291,7 +268,7 @@ namespace World
 		material->m_Overrides = document.Overridden;
 		material->m_HasShaderOverride = document.HasShader;
 		material->m_ParamOverrides = document.Params;
-		material->m_Identity = document.Identity;   // v3:资产身份随文件走
+		material->m_Identity = document.Identity;
 		material->m_Parent = parent;
 		material->m_ParentWarning = parentError;
 		material->m_FileTime = FileWriteTime(key);
@@ -305,7 +282,7 @@ namespace World
 				warning.append("; ");
 			warning.append("父级 '").append(document.ParentPath).append("' 不可用: ")
 				.append(parentError).append("; 已退化为引擎内置默认");
-			WLD_CORE_WARN("[material] '{0}':父级 '{1}' 不可用({2}),已退化为引擎内置默认",
+			WLD_CORE_WARN("[material] '{0}': parent '{1}' unavailable ({2}), falling back to engine default",
 				key, document.ParentPath, parentError);
 		}
 		if (!material->m_ShaderWarning.empty())
@@ -343,7 +320,6 @@ namespace World
 		target.m_ParamOverrides = source.m_ParamOverrides;
 		target.m_ParamDecls = source.m_ParamDecls;
 		target.m_ParamWarnings = source.m_ParamWarnings;
-		// v3:身份随内容一起接管(重新加载不改变资产身份)。
 		if (source.m_Identity.IsValid())
 			target.m_Identity = source.m_Identity;
 		target.m_ShaderWarning = source.m_ShaderWarning;
@@ -352,12 +328,11 @@ namespace World
 		target.m_FileTime = source.m_FileTime;
 		target.m_Dirty = false;
 		if (valuesChanged)
-			target.BumpRevision();   // 值真的变了才前进(与 M3 前 SetDesc 的口径一致)
+			target.BumpRevision();
 	}
 
 	void MaterialLibrary::RefreshParams(Material& material)
 	{
-		// 本文件写过 Shader: → 按它读注解;否则继承父级已解析的参数表;都没有 → 空表。
 		if (material.m_HasShaderOverride)
 		{
 			const ShaderParamTable table = LoadShaderParamTable(material.GetDesc().ShaderPath);
@@ -375,14 +350,11 @@ namespace World
 			material.m_ShaderWarning.clear();
 		}
 		material.RecomputeParamWarnings();
-		// Slang-T6a:材质引用材质着色器时,打包形态的产物装配跟着参数表刷新一起做
-		// (开发形态没有这些产物 → 空操作;编辑器照旧现场编译 + Install)。
 		EnsureCookedSurfacePipeline(material);
 	}
 
 	bool MaterialLibrary::CookedSurfaceConsumptionEnabled()
 	{
-		// 默认开;`WLD_SURFACE_COOKED=0` 关掉(取证/对照用:关掉后打包运行时回退引擎管线)。
 		const char* value = std::getenv("WLD_SURFACE_COOKED");
 		return !(value && *value && std::string(value) == "0");
 	}
@@ -390,7 +362,6 @@ namespace World
 	std::string MaterialLibrary::SurfaceArtifactBasePath(const std::string& shaderPath)
 	{
 		// `shaders/glass.slang` → `shaders/surface/shaders/glass`
-		// (只去掉最后一段扩展名;与 EditorCooker 的 replace_extension 同一口径)。
 		std::string normalized = NormalizePath(shaderPath);
 		const size_t slash = normalized.find_last_of('/');
 		const size_t dot = normalized.find_last_of('.');
@@ -418,7 +389,7 @@ namespace World
 		const std::string key = material.SurfaceKey();
 		report.Key = key;
 		if (key.empty() || key.find('#') != std::string::npos)
-			return report;   // 没有 shader 引用 / 编辑器未保存的预览键(只有编辑器会装)
+			return report;
 		if (!CookedSurfaceConsumptionEnabled())
 		{
 			report.Error = "cooked surface consumption disabled (WLD_SURFACE_COOKED=0)";
@@ -428,7 +399,6 @@ namespace World
 		const bool glTarget = Renderer::GetAPI() != RendererAPI::API::Vulkan;
 		report.Backend = CookedSurfaceBackendName();
 
-		// 该键已经有发布版本(编辑器装过 / 上一次装配)→ 不覆盖:编译路径优先。
 		if (MaterialSurfaceRuntime::PublishedVersion(key) != 0)
 		{
 			report.AlreadyPublished = true;
@@ -436,16 +406,14 @@ namespace World
 			m_CookedSurfaceAttempted.insert(key);
 			return report;
 		}
-		// 已经有过确定结论的键(包内没有产物)→ 不再重复读盘(渲染侧会逐帧调到这里)。
 		if (m_CookedSurfaceAttempted.count(key) != 0)
 			return report;
 
-		// 成对产物:PS 必选;VS 三个入口按存在性取(产物清单由 cooker 决定)。
 		SurfaceArtifact artifact;
 		artifact.Backend = report.Backend;
 		artifact.EntryPoint = "PSMain";
 		if (!ReadLogicalBytes(SurfaceArtifactLogicalPath(key, "PSMain", glTarget), &artifact.Bytecode))
-			return report;   // 开发形态:包内没有表面产物 → 交给编辑器/编译器路径
+			return report;
 
 		std::string reflectionJson;
 		if (!MaterialIO::ReadFileText(SurfaceReflectionLogicalPath(key, glTarget), reflectionJson)
@@ -469,14 +437,10 @@ namespace World
 
 		report.CookedArtifacts = true;
 		report.VertexStages = artifact.VertexStages.size();
-		// 装配:反射 JSON 由 MaterialSurfaceRuntime 从**同一份包内产物**读(见那里的说明),
-		// 运行时不调用任何编译器。
 		const MaterialSurfaceRuntime::InstallResult install =
 			MaterialSurfaceRuntime::Install(key, artifact);
 		if (!install.Success)
 		{
-			// 设备/建管线环境还没就绪这类临时失败**不**缓存:下一次调用会重试
-			// (场景在 Renderer3D::Init 之后加载,正常路径一次就成)。
 			report.Error = install.Error;
 			WLD_CORE_WARN("[surface] cooked pipeline install failed: key='{0}' backend={1}: {2}",
 				key, report.Backend, install.Error);
@@ -486,8 +450,6 @@ namespace World
 		report.Installed = true;
 		report.Pipelines = install.Pipelines;
 		m_CookedSurfaceAttempted.insert(key);
-		// 证据行(打包探针按这行 + 计数器断言,不看感觉):
-		// 键、后端、变体数、顶点入口数,以及"本次装配全程 0 次编译器调用"的计数器。
 		WLD_CORE_INFO("[surface] cooked install ok: key='{0}' backend={1} pipelines={2} vertexStages={3} "
 			"materialSurfaceToolInvocations={4}",
 			key, report.Backend, install.Pipelines, artifact.VertexStages.size(),
@@ -512,7 +474,7 @@ namespace World
 			if (error) *error = resolution.Error;
 			return nullptr;
 		}
-		if (error) *error = resolution.Warning;   // 成功但带警告(夹紧 / 父级退化)
+		if (error) *error = resolution.Warning;
 		return resolution.Instance;
 	}
 
@@ -521,7 +483,6 @@ namespace World
 		MaterialDesc desc;
 		desc.Name = name;
 		Ref<Material> material(new Material(desc, std::string()));
-		// Name 是这份新实例自己的覆盖字段(其余字段继承引擎内置默认)。
 		material->m_Overrides.Set(MaterialField::Name);
 		material->MarkDirty(true);
 		return material;
@@ -539,7 +500,7 @@ namespace World
 			if (parentResult.ChainError)
 			{
 				if (error) *error = parentResult.Error;
-				return nullptr;   // 链结构错误:不造出"看起来能用"的实例
+				return nullptr;
 			}
 			parent = parentResult.Instance;
 			if (parent)
@@ -551,7 +512,7 @@ namespace World
 				warning = "父级 '";
 				warning.append(key).append("' 不可用: ").append(parentResult.Error)
 					.append("; 已退化为引擎内置默认");
-				WLD_CORE_WARN("[material] 新建实例的父级 '{0}' 不可用({1}),已退化为引擎内置默认",
+				WLD_CORE_WARN("[material] Parent of new instance '{0}' unavailable ({1}), falling back to engine default",
 					key, parentResult.Error);
 			}
 		}
@@ -590,16 +551,12 @@ namespace World
 		if (key.size() < 5 || key.substr(key.size() - 5) != ".wmat")
 			key.append(".wmat");
 
-		// M3:写出 = 覆盖字段 + Parent(没有父级时不写 Parent);
-		// 全字段 + 无父级的老形态仍然按 v1 写,与 M3 前逐字节一致。
-		// M4-S2:再加 `Shader:`(本文件写过才写)与 `Params:`(只写本文件覆盖项)。
 		MaterialDocument document;
 		document.ParentPath = material->m_ParentPath;
 		document.Values = material->GetDesc();
 		document.Overridden = material->m_Overrides;
 		document.HasShader = material->m_HasShaderOverride;
 		document.Params = material->m_ParamOverrides;
-		// v3:资产稳定身份 —— 没有就现分配一个并**记住**(下次保存不再变)。
 		if (!material->m_Identity.IsValid())
 			material->m_Identity = GenerateAssetId();
 		document.Identity = material->m_Identity;
@@ -607,11 +564,6 @@ namespace World
 		if (!MaterialIO::WriteFileText(key, text, error))
 			return false;
 
-		// 回读校验:确保写出的文件能被自己解析,而且覆盖集 / 父级 / 合并后的值都与内存态一致。
-		// U23:比较口径 = MaterialIO::EquivalentForSave(浮点按 1e-6 容差、其余字段严格相等)。
-		// 逐位相等会把"拖一下滑杆"的正常浮点尾差判成写入失败(见 Material.cpp FormatFloat 的说明);
-		// 容差仍然拒绝类型/字符串/枚举写坏与超过 1e-6 的数值错误。
-		// 父级值用内存里的父实例(保存不该受磁盘上父级文件当前状态影响)。
 		MaterialDocument verifyDocument;
 		std::string verifyError;
 		const MaterialDesc* parentDesc = material->m_Parent ? &material->m_Parent->GetDesc() : nullptr;
@@ -620,7 +572,6 @@ namespace World
 			|| verifyDocument.Overridden != document.Overridden
 			|| verifyDocument.HasShader != document.HasShader
 			|| verifyDocument.Identity != document.Identity
-			// 没写 `Shader:` 时文档里的路径是**继承来的**(不落盘),不参与回读比较。
 			|| (document.HasShader && verifyDocument.Values.ShaderPath != document.Values.ShaderPath)
 			|| !ParamOverridesEquivalent(verifyDocument.Params, document.Params, material->m_ParamDecls)
 			|| !MaterialIO::EquivalentForSave(
@@ -630,7 +581,6 @@ namespace World
 			return false;
 		}
 
-		// 换路径(另存为):旧缓存键让位,实例本身保持同一性(编辑器引用不失效)。
 		const std::string previous = material->GetPath();
 		if (!previous.empty() && previous != key)
 		{
@@ -641,7 +591,7 @@ namespace World
 		}
 		material->SetPath(key);
 		material->MarkDirty(false);
-		material->InvalidateTextures();   // 磁盘内容变化 → 贴图/GPU 侧重建
+		material->InvalidateTextures();
 		material->m_FileTime = FileWriteTime(key);
 		m_Cache[key] = material;
 		m_Warnings.erase(key);
@@ -653,13 +603,10 @@ namespace World
 		const std::string key = NormalizePath(path);
 		const auto cached = m_Cache.find(key);
 		const Ref<Material> existing = cached != m_Cache.end() ? cached->second : nullptr;
-		// 强制重走一遍父级链(父级命中缓存时照旧复用),再原地更新已有实例。
-		// 注意:摘掉的是自己的缓存条目 —— 别的材质仍持有同一父实例的 Ref,实例同一性不受影响。
 		m_Cache.erase(key);
 		Resolution resolution = Resolve(key);
 		if (!resolution.Instance)
 		{
-			// 坏文件 / 坏链:保留旧内存态(绝不因为一次读取失败丢掉已加载材质)。
 			if (existing)
 				m_Cache[key] = existing;
 			if (error) *error = resolution.Error;
@@ -668,7 +615,6 @@ namespace World
 
 		if (existing)
 		{
-			// 原地更新:保留实例(编辑器/渲染侧的 Ref 不失效),值变化时 Revision 让 GPU 侧重建。
 			AdoptResolved(*existing, *resolution.Instance);
 			m_Cache[key] = existing;
 		}
@@ -678,7 +624,6 @@ namespace World
 
 	bool MaterialLibrary::IsFileNewer(const Material& material) const
 	{
-		// M3:父级链上任何一份文件比它自己的内存态新,子材质也算"被外部改过"。
 		for (const Material* current = &material; current != nullptr; current = current->ResolvedParent().get())
 		{
 			if (current->GetPath().empty())
@@ -696,14 +641,12 @@ namespace World
 	{
 		if (!AssetHotReloadEnabled())
 		{
-			// 整体关闭:不建立也不推进监听(重新开启时重新建立基线)。
 			m_MaterialWatch.Clear();
 			m_TextureWatch.Clear();
 			m_ShaderWatch.Clear();
 			return;
 		}
 
-		// ---- 监听集合同步:材质 = 当前缓存;贴图 = 缓存材质引用的 Albedo/Normal ----
 		std::vector<std::string> wantedMaterials;
 		wantedMaterials.reserve(m_Cache.size());
 		std::vector<std::string> wantedTextures;
@@ -728,12 +671,8 @@ namespace World
 		std::sort(wantedMaterials.begin(), wantedMaterials.end());
 		std::sort(wantedTextures.begin(), wantedTextures.end());
 
-		// M4-S3:监听集合还包括材质引用的材质着色器(表面函数代码态实时预览的输入)。
-		// T2(HOTR-P1):着色器自身 + 它通过 `#include`/`import` 传递引用的库文件一起监听;
-		// 依赖集合与 Watch/Unwatch 的集合同步口径一致(这里算出的集合直接做同步)。
 		std::vector<std::string> wantedShaders;
 		std::unordered_map<std::string, std::string> shaderMaterialDir;
-		// 一个 lib 可以被多个根 `.slang` 引用:一个依赖 → 多个根。
 		std::unordered_multimap<std::string, std::string> shaderDependencyRoot;
 		std::unordered_set<std::string> wantedShaderSet;
 		for (const auto& [key, material] : m_Cache)
@@ -746,7 +685,6 @@ namespace World
 			shaderMaterialDir.emplace(shaderPath, key);
 			if (wantedShaderSet.insert(shaderPath).second)
 				wantedShaders.push_back(shaderPath);
-			// 依赖集合 = 现有 `#include`/`import` 递归解析结果;读源失败 → 只监听根(不新增错误路径)。
 			std::string source;
 			if (!ReadShaderReloadSource(shaderPath, source))
 				continue;
@@ -790,10 +728,6 @@ namespace World
 			WLD_CORE_INFO("[asset-hot-reload] watching {0} material(s), {1} texture(s), {2} shader(s)",
 				wantedMaterials.size(), wantedTextures.size(), wantedShaders.size());
 
-		// ---- 材质:.wmat 内容变化(已过 debounce)→ clean 原地重载 / dirty 只报告 ----
-		// M3:子材质的指纹含解析后的父级链(见 FingerprintAsset),所以父级改动会让子材质
-		// 一起出现在这一批里。按"父级深度升序"重载,保证子级读到的是本轮已经刷新的父级值
-		// (链式继承当轮生效,不用等下一拍)。
 		std::vector<std::string> changedMaterials = m_MaterialWatch.Poll(deltaSeconds);
 		if (changedMaterials.size() > 1)
 		{
@@ -815,10 +749,9 @@ namespace World
 		{
 			const auto entry = m_Cache.find(path);
 			if (entry == m_Cache.end() || !entry->second)
-				continue;   // 已不在缓存(轮询与缓存同步之间消失)
+				continue;
 			if (entry->second->IsDirty())
 			{
-				// 有未保存修改:只报告,绝不覆盖(面板的脏标记由编辑器维护)。
 				report.SkippedDirtyMaterials.push_back(path);
 				PrintHotReloadTrace("skip dirty material", path);
 				continue;
@@ -831,13 +764,11 @@ namespace World
 			}
 			else
 			{
-				// 读取/解析失败:保留旧内存态(Reload 失败不改实例)。
 				report.FailedMaterials.push_back(AssetReloadFailure { path, error });
 				PrintHotReloadTrace("failed material", path);
 			}
 		}
 
-		// ---- 贴图:内容变化 → 清 s:/l: 缓存 + 引用方 Revision 前进(旧句柄延迟释放) ----
 		const std::vector<std::string> changedTextures = m_TextureWatch.Poll(deltaSeconds);
 		if (!changedTextures.empty())
 		{
@@ -845,9 +776,7 @@ namespace World
 			for (const std::string& path : changedTextures)
 			{
 				const std::string normalized = MaterialLibrary::NormalizePath(path);
-				// 清 s:/l: 两份;旧句柄由缓存内部按 Renderer::QueueRelease 延迟释放
-				// (GL 立即、Vulkan 三帧/fence 后;无设备时安全 no-op)。
-				TextureLibrary::Get().Invalidate(normalized);   // 全局唯一纹理驻留
+				TextureLibrary::Get().Invalidate(normalized);
 			}
 
 			for (const auto& [key, material] : m_Cache)
@@ -869,15 +798,9 @@ namespace World
 			}
 		}
 
-		// ---- M4-S3:材质着色器(表面函数)内容变化 → 引用它的材质失效(参数表刷新 + Revision 前进)。
-		// 重新编译 + MaterialSurfaceRuntime::Install 由编辑器侧执行(内核不在渲染线程里跑编译器);
-		// 这里只负责"让引用它的材质失效并把路径报出去"。
 		const std::vector<std::string> changedShaders = m_ShaderWatch.Poll(deltaSeconds);
 		if (!changedShaders.empty())
 		{
-			// T2(HOTR-P1):库文件变化映射回**引用它的根 `.slang`**(缓存失效与报告都用根路径;
-			// 一个根只报一次);根自身变化照旧。依赖根映射可能落后一轮(本轮才新增的 include
-			// 下一轮进映射),此时根自身的源变化本来就会报根,不产生漏报。
 			std::unordered_set<std::string> changedRoots;
 			for (const std::string& reported : changedShaders)
 			{
@@ -910,8 +833,6 @@ namespace World
 		}
 	}
 
-	// HOTR-P2C:重烘产物(`.wtexc`)后让引用该贴图的材质失效 —— 与 PollAssetChanges 的
-	// "贴图内容变化"分支同一套口径(材质 Revision 前进由调用方随后触发渲染侧重建描述符集)。
 	std::size_t MaterialLibrary::InvalidateTextureDependents(const std::string& texturePath)
 	{
 		const std::string normalized = NormalizePath(texturePath);
@@ -949,7 +870,6 @@ namespace World
 	{
 		std::vector<std::string> paths;
 		std::error_code ec;
-		// 内容根 = 当前项目根/assets(与材质路径的书写约定一致);遍历失败时返回空列表。
 		const std::filesystem::path root = World::Paths::AssetRoot();
 		if (!std::filesystem::exists(root, ec))
 			return paths;

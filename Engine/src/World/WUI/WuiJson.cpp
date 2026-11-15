@@ -329,7 +329,6 @@ namespace World::Wui
 									return std::nullopt;
 								}
 							}
-							// UTF-8 编码(仅 BMP,足够本用途)。
 							if (code < 0x80) text.push_back(static_cast<char>(code));
 							else if (code < 0x800)
 							{

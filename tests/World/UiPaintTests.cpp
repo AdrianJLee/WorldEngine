@@ -1,11 +1,6 @@
 // World.UiPaint — GameUI(M2)drawing + accessibility registration, headless.
 //
-// 覆盖(派工单验收):
-//   ① 六件内置类型(Panel/Label/Button/Image/ProgressBar/Toggle)各自至少画出一条命令;
-//   ② 未知 Type → 可读错误 + 跳过该节点(不静默画空气),同批其它节点继续画;
-//   ③ 无障碍节点数与 Role/Path/Label/Value/Rect 正确,且矩形 = 设计矩形经同一视口映射。
 //
-// 说明:本文件不构建、不渲染;只断言"命令进了 WuiContext、节点进了无障碍树"。
 
 #include "World/UI/UiPainter.h"
 #include "World/UI/UiNodeRegistry.h"
@@ -66,7 +61,6 @@ namespace
 	constexpr float kDesignH = 1080.0f;
 	constexpr float kPhysicalW = 1280.0f;
 	constexpr float kPhysicalH = 720.0f;
-	// 设计 1920x1080 → 物理 1280x720:宽高比相同 ⇒ 任何 Match 下 Scale 都是 2/3。
 	constexpr float kScale = 2.0f / 3.0f;
 
 	UiAnchor FullStretch()
@@ -89,7 +83,6 @@ namespace
 		return anchor;
 	}
 
-	// 横向拉伸:左边距 x、上边距 y、左右共内缩 inset、固定高 height。
 	UiAnchor StretchRow(float x, float y, float inset, float height)
 	{
 		UiAnchor anchor;
@@ -138,7 +131,6 @@ namespace
 		return screen;
 	}
 
-	// 每帧开头宿主会 `BeginFrame`(命令清零 + 输入快照);绘制前必须已经这样开帧。
 	void BeginContext(Wui::WuiContext& ctx)
 	{
 		Wui::WuiInputState input;
@@ -146,7 +138,6 @@ namespace
 		ctx.BeginFrame(input);
 	}
 
-	// 派工单要求的六件内置类型 + 各自的属性写法(键必须在该类型登记属性表内)。
 	const char* const kBuiltinTypes[6] = { "Panel", "Label", "Button", "Image", "ProgressBar", "Toggle" };
 
 	UiNode MakeBuiltinNode(const std::string& type)
@@ -186,7 +177,6 @@ namespace
 		return node;
 	}
 
-	// 六件类型齐全的一份文档(供无障碍断言)。
 	UiDocument SampleDocument()
 	{
 		UiNode root = MakeNode("root", "Panel");
@@ -251,7 +241,6 @@ namespace
 
 	void TestAliasesResolveToSameRegistryEntry()
 	{
-		// `UiNodeRegistry` 复用组件登记口径:规范名/组件 id/结构体名指向同一件。
 		CHECK(UiNodeRegistry::Find("Button") == UiNodeRegistry::Find("button"));
 		CHECK(UiNodeRegistry::Find("ProgressBar") == UiNodeRegistry::Find("progress"));
 		CHECK(UiNodeRegistry::Find("Label") == UiNodeRegistry::Find("WuiLabel"));
@@ -281,16 +270,11 @@ namespace
 		CHECK(result.Errors[0].Message.find("unknown UI node type 'TotallyUnknown'") != std::string::npos);
 		CHECK(result.Errors[0].Message.find("root.ghost") != std::string::npos);
 		CHECK(result.SkippedNodes == 1);
-		CHECK(result.DrawnNodes == 1);      // 未知节点不影响同批其它节点
+		CHECK(result.DrawnNodes == 1);
 		CHECK(result.Commands > 0);
 	}
 
-	// ---- M54b:多行文本(显式 \n / 按宽折行 / 行距 / 对齐 / AutoSize 几何)----
 	//
-	// 这一组补的正是台账里"AutoSize 只有 TextField 一条实机证据"的缺口:
-	// 多行文本的**高度**必须由 UiScreen(布局)与 UiPainter(绘制)算出同一个数 —— 两边都用
-	// `Wui::WrapTextLines`,这里把"同一个数"钉死。
-	// 度量用注入的假钩子(1 码点 = fontSize * 0.6),避免依赖字体文件。
 	void TestMultilineTextLayoutAndPaint()
 	{
 		Wui::SetTextMeasureHook(nullptr, [](std::string_view text, float fontSize, Wui::WuiFontFamily) {
@@ -301,7 +285,6 @@ namespace
 			return static_cast<float>(codepoints) * fontSize * 0.6f;
 		});
 
-		// ① 显式 `\n` = 两行:命令数 2(每行一条 Text),行距 1.25 ⇒ 块高 = 2 × 1.25 × 字号。
 		{
 			UiNode node = MakeNode("two", "Label");
 			node.Anchor = PointAnchor(10.0f, 10.0f, 400.0f, 200.0f);
@@ -316,34 +299,29 @@ namespace
 			for (const Wui::WuiDrawCommand& command : ctx.Commands())
 				if (command.Kind == Wui::WuiDrawKind::Text)
 					++textCommands;
-			CHECK(textCommands == 2);                       // 两行 = 两条 Text 命令(单行时是 1)
+			CHECK(textCommands == 2);
 		}
 
-		// ② AutoSize + 显式 `\n`:高度 = 2 行 × 1.25 × 20 = 50(不是单行的 20)。
 		{
 			UiNode node = MakeNode("fit", "Label");
 			node.Anchor = PointAnchor(10.0f, 10.0f, 400.0f, 200.0f);
 			SetProp(node, "text", "A\nB");
 			SetProp(node, "fontSize", "20");
-			node.Layout.AutoSize = true;   // AutoSize 是**结构化字段**(Layout.AutoSize),不是 Props 里的文本键
+			node.Layout.AutoSize = true;
 			const UiScreen screen = BuildAndLayout(BaseDocument({ node }));
 			CHECK(screen.Count() == 1);
 			const UiNodeInstance& laid = screen.Nodes()[0];
 			CHECK_NEAR(laid.Rect.H, 2.0f * 1.25f * 20.0f, 0.01f);
-			// 宽 = 最长行("A" / "B" 各 1 码点)⇒ 1 × 20 × 0.6 = 12。
 			CHECK_NEAR(laid.Rect.W, 12.0f, 0.01f);
 		}
 
-		// ③ AutoSize + `wrap`:宽度不够时折行,高度随行数增长(显式行长 10 码点);
-		//    这里 `wrap=true` 且**父矩形宽**由 AutoSize 自己决定 ⇒ 用它当前的 Rect.W 折行。
-		//    口径:wrap 时高度 ≥ 2 行(证明确实折了),且宽度不超过矩形宽。
 		{
 			UiNode node = MakeNode("wrap", "Label");
 			node.Anchor = PointAnchor(10.0f, 10.0f, 60.0f, 200.0f);
 			SetProp(node, "text", "ABCDEFGHIJ");
 			SetProp(node, "fontSize", "20");
 			SetProp(node, "wrap", "true");
-			node.Layout.AutoSize = true;   // AutoSize 是**结构化字段**(Layout.AutoSize),不是 Props 里的文本键
+			node.Layout.AutoSize = true;
 			const UiScreen screen = BuildAndLayout(BaseDocument({ node }));
 			const UiNodeInstance& laid = screen.Nodes()[0];
 			CHECK(laid.Rect.W <= 60.0f + 0.01f);
@@ -351,19 +329,17 @@ namespace
 			CHECK(laid.Rect.H <= 10.0f * 1.25f * 20.0f + 0.01f);
 		}
 
-		// ④ 行距可覆盖:`lineHeight = 2` ⇒ AutoSize 高 = 2 × 2 × 20 = 80。
 		{
 			UiNode node = MakeNode("lh", "Label");
 			node.Anchor = PointAnchor(10.0f, 10.0f, 400.0f, 200.0f);
 			SetProp(node, "text", "A\nB");
 			SetProp(node, "fontSize", "20");
 			SetProp(node, "lineHeight", "2");
-			node.Layout.AutoSize = true;   // AutoSize 是**结构化字段**(Layout.AutoSize),不是 Props 里的文本键
+			node.Layout.AutoSize = true;
 			const UiScreen screen = BuildAndLayout(BaseDocument({ node }));
 			CHECK_NEAR(screen.Nodes()[0].Rect.H, 80.0f, 0.01f);
 		}
 
-		// ⑤ 对齐 = center:两行的绘制起点都要居中(行宽不同 ⇒ 起点不同,但中心重合)。
 		{
 			UiNode node = MakeNode("align", "Label");
 			node.Anchor = PointAnchor(0.0f, 0.0f, 100.0f, 100.0f);
@@ -380,18 +356,15 @@ namespace
 				if (command.Kind == Wui::WuiDrawKind::Text)
 					xs.push_back(command.Rect.X);
 			CHECK(xs.size() == 2);
-			// 注意:绘制命令的矩形是**物理**像素,而 `UiNodeInstance::Rect` 是设计单位 ——
-			// 行宽按**物理**字号量(与 `PaintLabel` 一致),不要拿设计字号算(差一个 kScale)。
 			const float physicalW = screen.Nodes()[0].Rect.W * kScale;
 			const float physicalFont = 10.0f * kScale;
 			const float lineA = 2.0f * physicalFont * 0.6f;      // "AA"
 			const float lineB = 4.0f * physicalFont * 0.6f;      // "BBBB"
 			CHECK_NEAR(xs[0] - screen.Nodes()[0].Rect.X * kScale, (physicalW - lineA) * 0.5f, 0.05f);
 			CHECK_NEAR(xs[1] - screen.Nodes()[0].Rect.X * kScale, (physicalW - lineB) * 0.5f, 0.05f);
-			CHECK_NEAR((xs[0] + lineA * 0.5f), (xs[1] + lineB * 0.5f), 0.05f);   // 两行中心重合
+			CHECK_NEAR((xs[0] + lineA * 0.5f), (xs[1] + lineB * 0.5f), 0.05f);
 		}
 
-		// ⑥ 负对照:同一个长文本**关掉** wrap(且没有显式 `\n`)= 单行一条命令,不折行。
 		{
 			UiNode node = MakeNode("nowrap", "Label");
 			node.Anchor = PointAnchor(0.0f, 0.0f, 30.0f, 100.0f);
@@ -405,7 +378,7 @@ namespace
 			for (const Wui::WuiDrawCommand& command : ctx.Commands())
 				if (command.Kind == Wui::WuiDrawKind::Text)
 					++textCommands;
-			CHECK(textCommands == 1);      // 不折行 ⇒ 一条命令(与 ③ 的 ≥2 行形成对照)
+			CHECK(textCommands == 1);
 		}
 
 		Wui::ClearTextMeasureHook(nullptr);
@@ -426,7 +399,7 @@ namespace
 		const UiPaintResult result = UiPainter::Paint(ctx, screen);
 
 		CHECK(result.Ok());
-		CHECK(result.Warnings.empty());     // 示例文档的属性全在登记属性表 ∪ ExtraProps 内
+		CHECK(result.Warnings.empty());
 		CHECK(result.DrawnNodes == 6);
 		CHECK(result.AccessNodes == 6);
 		CHECK(accessibility.Nodes().size() == 6);
@@ -434,11 +407,11 @@ namespace
 		const Wui::WuiAccessNode* root = accessibility.Find(Wui::HashId("root"));
 		CHECK(root != nullptr);
 		CHECK(root->Role == "group");
-		CHECK(root->Kind == "box");          // 复用组件登记 id(Panel → box)
+		CHECK(root->Kind == "box");
 		CHECK(root->Path == "root");
 		CHECK(root->Page == "HUD");
 		CHECK(root->Layer == 0);
-		CHECK(root->Label == "ui.paint-test.missing-key");   // 缺 key → 回退去掉 '@' 的字面量
+		CHECK(root->Label == "ui.paint-test.missing-key");
 		CHECK(root->Interactive == false);
 		CHECK(root->Visible);
 
@@ -450,7 +423,6 @@ namespace
 		CHECK(hp->Value == "0.500");
 		CHECK(hp->Interactive == false);
 		CHECK(hp->Visible);
-		// 窗口坐标 = 物理坐标:设计 {32,288,1856,24} × 2/3。
 		CHECK_RECT(hp->Rect, 32.0f * kScale, 288.0f * kScale, 1856.0f * kScale, 24.0f * kScale);
 
 		const Wui::WuiAccessNode* close = accessibility.Find(Wui::HashId("close"));
@@ -477,10 +449,9 @@ namespace
 		const Wui::WuiAccessNode* icon = accessibility.Find(Wui::HashId("icon"));
 		CHECK(icon != nullptr);
 		CHECK(icon->Role == "img");
-		CHECK(icon->Value.empty());          // textureId=0 = 空图槽位(仍画可见占位框)
+		CHECK(icon->Value.empty());
 		CHECK(icon->Rect.W > 0.0f);
 
-		// 绘制坐标与命中坐标是同一映射:用 a11y 矩形中心反查命中,必须命中同一节点。
 		const UiNodeInstance* hit = screen.HitTest(glm::vec2 { hp->Rect.X + hp->Rect.W * 0.5f,
 			hp->Rect.Y + hp->Rect.H * 0.5f });
 		CHECK(hit != nullptr);
@@ -504,12 +475,11 @@ namespace
 		CHECK(result.Ok());
 		CHECK(result.AccessNodes == 0);
 		CHECK(accessibility.Nodes().empty());
-		CHECK(result.Commands > 0);     // 控制通道关闭不影响绘制
+		CHECK(result.Commands > 0);
 	}
 
 	void TestGodotGradeUiPolishDetails()
 	{
-		// 1) Panel: 柔和外投影 + 立体光泽
 		{
 			UiNode panel = MakeNode("card", "Panel");
 			panel.Anchor = PointAnchor(20.0f, 20.0f, 300.0f, 180.0f);
@@ -525,7 +495,6 @@ namespace
 			CHECK_NEAR(ctx.Commands()[0].BevelStrength, 0.5f, 0.01f);
 		}
 
-		// 2) Button: Hover / Pressed(1px 下沉位移) / Focused(焦点发光环 + a11y Focused)
 		{
 			UiNode btn = MakeNode("play_btn", "Button");
 			btn.Anchor = PointAnchor(40.0f, 40.0f, 160.0f, 44.0f);
@@ -543,7 +512,7 @@ namespace
 			pressOpts.PressedNodeId = "play_btn";
 			pressOpts.FocusedNodeId = "play_btn";
 			CHECK(UiPainter::Paint(ctxPressed, screen, pressOpts).Ok());
-			CHECK(!ctxPressed.OverlayCommands().empty()); // 焦点发光环进了 overlay
+			CHECK(!ctxPressed.OverlayCommands().empty());
 
 			float normalTextY = 0.0f;
 			float pressedTextY = 0.0f;
@@ -554,7 +523,6 @@ namespace
 			CHECK_NEAR(pressedTextY - normalTextY, 1.0f * kScale, 0.01f);
 		}
 
-		// 3) Label: 文字阴影与外描边字段透传且不改变单行 Text 命令数
 		{
 			UiNode lbl = MakeNode("hud_score", "Label");
 			lbl.Anchor = PointAnchor(10.0f, 10.0f, 200.0f, 30.0f);
@@ -570,7 +538,6 @@ namespace
 			CHECK_NEAR(ctx.Commands()[0].TextOutlineSize, 2.0f * kScale, 0.01f);
 		}
 
-		// 4) Checkbox: 勾选时用两段折线 Quad 画真实对勾 `✓`
 		{
 			UiNode cb = MakeNode("cb", "Checkbox");
 			cb.Anchor = PointAnchor(10.0f, 10.0f, 160.0f, 28.0f);
@@ -586,7 +553,6 @@ namespace
 			CHECK(quadCount == 2);
 		}
 
-		// 5) Image: 9-Slice 九宫格参数透传
 		{
 			UiNode img = MakeNode("frame", "Image");
 			img.Anchor = PointAnchor(0.0f, 0.0f, 200.0f, 100.0f);

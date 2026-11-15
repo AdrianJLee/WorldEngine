@@ -31,8 +31,6 @@ namespace World
 		void Close();
 
 		DualTrackAllocator& GetEngineAllocator() { return *m_EngineAllocator; }
-		// 运行时切换渲染后端时重建主窗口:GL 上下文与 Vulkan 表面无法在同一
-		// HWND 上可靠共存(切回 GL 后呈现会失效),按后端重建窗口与上下文。
 		void RecreateWindow();
 	private:
 		void Shutdown();

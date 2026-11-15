@@ -16,7 +16,6 @@ namespace World
 		if (!Modules.empty()) return;
 		Modules = VfxModuleLibrary::CreateDefaultEmitterModuleStack();
 
-		// 同步当前发射器参数到标准模块
 		for (auto& mod : Modules)
 		{
 			if (mod.Id == "mod.emitter.spawn_rate")
@@ -571,7 +570,6 @@ out << YAML::EndMap;
 			em.EnsureDefaultModules();
 		}
 
-		// 若显式包含 Modules 序列，由模块堆栈的参数向发射器底层物理缓存双向同步
 		if (node["Modules"])
 		{
 			if (const auto* rateMod = em.FindModule("mod.emitter.spawn_rate"))

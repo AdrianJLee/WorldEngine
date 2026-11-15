@@ -77,23 +77,19 @@ namespace World
 
 		for (const auto& drop : dropPoints)
 		{
-			// 采样地表高度与表面法线
 			const float groundH = terrain.SampleHeight(drop.x, drop.z);
 			const glm::vec3 normal = terrain.SampleNormal(drop.x, drop.z);
 
-			// 底部贴地沉降 (加上半高度)
 			const glm::vec3 settledPos(drop.x, groundH + halfExtents.y, drop.z);
 
 			glm::mat4 xform = glm::translate(glm::mat4(1.0f), settledPos);
 
-			// 可选随机 Yaw 偏航角
 			if (randomYaw)
 			{
 				const float yaw = yawDist(rng);
 				xform = glm::rotate(xform, yaw, glm::vec3(0.0f, 1.0f, 0.0f));
 			}
 
-			// 倾斜贴合法线
 			if (alignToNormal && std::abs(normal.y) < 0.999f)
 			{
 				glm::vec3 axis = glm::normalize(glm::cross(glm::vec3(0.0f, 1.0f, 0.0f), normal));

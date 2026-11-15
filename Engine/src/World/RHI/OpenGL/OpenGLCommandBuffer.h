@@ -12,7 +12,6 @@ namespace World::Rhi::OpenGL
 {
 	class OpenGLPipeline;
 
-	// 延迟命令列表:录制期只写数据,回放期在渲染线程执行(GL 语义下的"多线程录制")。
 	enum class GLCommandKind : uint8_t
 	{
 		BeginLabel, EndLabel,
@@ -37,7 +36,7 @@ namespace World::Rhi::OpenGL
 		Handle<QueryPool> QueryPool_;
 		std::vector<ClearValue> Clears;
 		std::vector<ResourceBarrier> Barriers;
-		std::vector<uint8_t> Data;        // UpdateBuffer 的数据副本
+		std::vector<uint8_t> Data;
 		Viewport Viewport_;
 		Scissor Scissor_;
 		uint64_t OffsetA = 0, OffsetB = 0, Size = 0;
@@ -56,7 +55,6 @@ namespace World::Rhi::OpenGL
 	public:
 		OpenGLCommandBuffer() = default;
 
-		// 在渲染线程回放已录制的命令(由 OpenGLCommandQueue::Submit 调用)。
 		void Replay();
 		bool IsRecording() const { return m_Recording; }
 		size_t CommandCount() const { return m_Commands.size(); }

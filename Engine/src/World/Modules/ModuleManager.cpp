@@ -12,7 +12,6 @@ namespace World::Modules
 {
 	namespace
 	{
-		// ABI/入口等值门(唯一实现):Load 与热重载候选校验共用,不复制第二份。
 		const char* ModuleContractError(const WeModule* module)
 		{
 			if (!module) return "module query returned null (host ABI rejected)";
@@ -66,8 +65,6 @@ namespace World::Modules
 		}
 
 		const WeModule* module = query(WE_MODULE_ABI_VERSION);
-		// 等值校验(不是 >=):脚本组件重写改过 schema 传递结构(`Schema::ScriptBinding`)的形状,
-		// 旧模块必须被拒绝而不是按新布局解释。
 		if (const char* contractError = ModuleContractError(module))
 		{
 			library->Unload();

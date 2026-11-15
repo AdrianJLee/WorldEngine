@@ -37,14 +37,8 @@ namespace World
 		}
 	}
 
-	// P4-UX12:面板整体迁到**设置注册表**(与 Editor Preferences 同一套渲染器)。
 	//
-	// 为什么迁移:手写行要为每一行重复"标签 + 控件 + tooltip + 无障碍节点 + 复位 + 重启徽标",
-	// 于是"说明只存在于鼠标悬停里,脚本读不到""新增设置忘了加复位""徽标口径不一致"反复出现。
-	// 注册表渲染器一次把这些做全;这里只负责:描述符(Id/类型/范围/生效时机/说明/绑定)+ 保存时机。
 	//
-	// 节点 id 规则唯一:`settings.<Id>`(P4-U12 删掉了 `settings3d.*` 这类老 id 覆盖)。
-	// 本地化键同样用 `settings.<id>`。
 	void SettingsPanel::RegisterProjectSettings()
 	{
 		using Settings::SettingApply;
@@ -58,7 +52,7 @@ namespace World
 		using FlagFn = std::function<bool()>;
 
 		SettingsRegistry& registry = SettingsRegistry::Get();
-		registry.ClearScope(SettingScope::Project);   // 幂等:面板重建时重新注册
+		registry.ClearScope(SettingScope::Project);
 
 		auto describe = [](const char* id, const char* group, SettingType type, SettingApply apply,
 			const char* label, const char* tooltip)
@@ -116,11 +110,9 @@ namespace World
 			registry.Register(std::move(descriptor));
 		};
 
-		// static:描述符的 lambda 会长期持有它们,不要捕获(捕获会在面板重建后悬空)。
 		static const Asset::RenderingSettings renderDefaults;
 		static const Asset::PhysicsSettingsData physicsDefaults;
 
-		// ---- 渲染 Rendering ----
 		addBool("culling", "Rendering", "Frustum Culling",
 			"视锥剔除\n不在相机视野内的物体不提交绘制。\n默认:开。立即生效。",
 			[this] { return BoolText(m_Edit.Culling); },
@@ -206,7 +198,6 @@ namespace World
 			[this] { return m_Edit.GpuTiming == renderDefaults.GpuTiming; },
 			[this] { m_Edit.GpuTiming = renderDefaults.GpuTiming; return true; });
 
-		// ---- 物理 Physics ----
 		addNumber("physics.fixed_step", "Physics", SettingType::Int, SettingApply::NextPlay, "Fixed Timestep",
 			"固定步长\n物理更新频率 Hz(1-240)。下次 Play / Runtime 启动生效。\n默认:60。", "Hz", 1.0, 240.0, 1.0,
 			[this] { return std::to_string(m_Physics.FixedStepHz); },
@@ -221,7 +212,6 @@ namespace World
 			[this] { return m_Physics.Gravity == physicsDefaults.Gravity; },
 			[this] { m_Physics.Gravity = physicsDefaults.Gravity; return true; });
 
-				// ---- 大世界空间分区与关卡流送 Streaming (project.we.yaml 的 `streaming:` 区块) ----
 		addEnum("streaming.cell_size", "Streaming", SettingApply::Immediate, "Default Cell Size",
 			"默认分块尺寸\n大世界关卡空间分区的默认分块边长(米)。\n"
 			"高密主城/室内建议 16m/32m;开阔大世界建议 64m/128m;超大平原建议 256m。",
@@ -279,7 +269,6 @@ namespace World
 			[this] { return std::fabs(m_Streaming.ViewDistance - 256.0f) < 1e-3f; },
 			[this] { m_Streaming.ViewDistance = 256.0f; m_StreamingChanged = true; return true; });
 
-		// ---- 启动与内容 Startup(写清单是即时的,所以不给"恢复默认":它们不是"默认值"问题) ----
 		addEnum("project.renderer", "Startup", SettingApply::Restart, "Renderer",
 			"渲染后端\n编辑器与 Runtime 启动时使用的 RHI 后端(OpenGL / Vulkan)。\n"
 			"运行中热切换会串资源,因此需要重启编辑器;改完面板会给「立即重启」入口。",
@@ -302,7 +291,6 @@ namespace World
 			sceneOptions.push_back(SettingOption { scene, scene });
 		if (sceneOptions.empty() && !m_Startup.StartScene.empty())
 			sceneOptions.push_back(SettingOption { m_Startup.StartScene, m_Startup.StartScene });
-		// 场景可能很多 → 用可搜索下拉(注册表描述符的 Searchable 开关)。
 		{
 			SettingDescriptor startScene = describe("project.start_scene", "Startup", SettingType::Enum,
 				SettingApply::NextPlay, "Start Scene",
@@ -323,7 +311,6 @@ namespace World
 			registry.Register(std::move(startScene));
 		}
 
-		// 内容根:文本行(注册表渲染器会给它 180 宽 + 单位位),回车提交。
 		{
 			SettingDescriptor descriptor = describe("project.content_root", "Startup", SettingType::Path,
 				SettingApply::Restart, "Content Root",
@@ -345,10 +332,7 @@ namespace World
 		}
 	}
 
-	// P4-U4(2026-09-21):Asset Import Defaults —— project.we.yaml 的 `imports:`。
 	//
-	// 语义(与资产自描述的分工):**已有资产的 meta 逐源优先**;这里改的是"还没有产物"时的默认,
-	// 所以它只影响之后的新导入,不会悄悄改变已有资产。
 	void SettingsPanel::RegisterImportSettings()
 	{
 		using Settings::SettingApply;
@@ -364,7 +348,6 @@ namespace World
 		SettingsRegistry& registry = SettingsRegistry::Get();
 		registry.ClearScope(SettingScope::Import);
 
-		// 描述符长期持有这些 lambda:只捕获 this,不捕获局部量(面板重建后不会悬空)。
 		static const Asset::ModelImportSettings importDefaults;
 		const auto sameAsDefault = [this](const std::function<bool(const Asset::ModelImportSettings&,
 			const Asset::ModelImportSettings&)>& compare)
@@ -399,7 +382,6 @@ namespace World
 			registry.Register(std::move(descriptor));
 		};
 
-		// 缩放(导入期烘进几何/节点:1 = 原尺寸)
 		registerRow(describe("import.model.scale", SettingType::Float, SettingApply::Immediate,
 				"Model Scale", "模型缩放\n导入期把源放大/缩小后烘进几何与节点(不是运行时缩放)。\n默认:1.0。下次导入生效。",
 				"x", 0.001, 1000.0, 0.1),
@@ -420,7 +402,6 @@ namespace World
 				{ return std::fabs(a.Scale - b.Scale) < 1e-4f; }),
 			[this] { m_Import.Scale = importDefaults.Scale; return true; });
 
-		// 上轴(Y = 引擎坐标;Z = 绕 X 轴 -90° 烘焙)
 		{
 			SettingDescriptor descriptor = describe("import.model.up_axis", SettingType::Enum,
 				SettingApply::Immediate, "Source Up Axis",
@@ -468,8 +449,6 @@ namespace World
 		};
 		for (const BoolRow& row : boolRows)
 		{
-			// 注意:这里不能写 `const bool ModelImportSettings::*`(那会变成"指向 const 成员的指针",
-			// 赋值被拒 C3892)。成员本身非 const,const 只在 const 行数组上。
 			bool Asset::ModelImportSettings::* field = row.Field;
 			registerRow(describe(row.Id, SettingType::Bool, SettingApply::Immediate, row.Label, row.Tooltip,
 					"", 0.0, 0.0, 0.0),
@@ -483,7 +462,6 @@ namespace World
 				FlagFn([this, field] { m_Import.*field = importDefaults.*field; return true; }));
 		}
 
-		// 动画采样率(Hz)
 		registerRow(describe("import.model.animation_sample_rate", SettingType::Float,
 				SettingApply::Immediate, "Animation Sample Rate",
 				"动画采样率\n导入期把 glTF 关键帧烘成等间隔关键帧(运行时不再解析插值器)。\n范围 1–120 Hz,默认 30。",
@@ -505,7 +483,6 @@ namespace World
 				{ return std::fabs(a.AnimationSampleRate - b.AnimationSampleRate) < 1e-4f; }),
 			[this] { m_Import.AnimationSampleRate = importDefaults.AnimationSampleRate; return true; });
 
-		// 共享材质查找目录(相对内容根;空 = 只在导入目的地里找)
 		{
 			SettingDescriptor descriptor = describe("import.model.shared_material_folder", SettingType::Text,
 				SettingApply::Immediate, "Shared Material Folder",
@@ -524,10 +501,7 @@ namespace World
 		}
 	}
 
-	// P4-U4(2026-09-21):World / Scene Settings —— 关卡 manifest 的 `World:` 块。
 	//
-	// 只放"引擎已经有实现、但过去只能靠环境变量或全局设置"的 knob(符合项目口径:
-	// 功能没实现就不进面板)。读写直接绑**当前文档场景**,改完标脏,落盘随"保存场景"。
 	void SettingsPanel::RegisterWorldSettings()
 	{
 		using Settings::SettingApply;
@@ -541,7 +515,6 @@ namespace World
 		SettingsRegistry& registry = SettingsRegistry::Get();
 		registry.ClearScope(SettingScope::World);
 
-		// 取当前文档场景;没有场景(未打开关卡)时全部行禁用并写清原因 —— 而不是假装可改。
 		const auto worldOf = [this]() -> Scene* 
 		{
 			if (!m_Host)
@@ -550,7 +523,6 @@ namespace World
 			return scene.get();
 		};
 
-		// 物理调试线框:过去只有 WLD_PHYSICS_DEBUG 环境变量
 		{
 			SettingDescriptor descriptor;
 			descriptor.Id = "world.physics.debug";
@@ -595,7 +567,6 @@ namespace World
 			registry.Register(std::move(descriptor));
 		}
 
-		// 重力覆盖:模式(跟随项目/自定义)+ 值。值行只在自定义时可用。
 		SettingsRegistry& registryForMode = registry;
 		auto modeIsCustom = [worldOf]()
 		{
@@ -628,7 +599,6 @@ namespace World
 				}
 				if (value == "custom")
 				{
-					// 起点 = 项目重力,用户改数值时不会突然跳到 0。
 					if (!scene->GetWorldSettings().HasGravityOverride())
 						scene->GetWorldSettings().Gravity = PhysicsSettings::Get().Gravity;
 				}
@@ -754,7 +724,6 @@ namespace World
 		(void)host;
 		EnsureDefaultProfiles();
 
-		// 1. 顶部子模式导航 (Collision Matrix vs Collision Profiles)
 		const float subTabH = 28.0f;
 		const Wui::WuiRect subTabRect { page.X, page.Y, page.W, subTabH };
 		std::vector<std::string> subTabs = {
@@ -770,7 +739,6 @@ namespace World
 			return;
 		}
 
-		// 2. 收集激活具名通道 (分流 Object 0..47 与 Trace 48..63)
 		std::vector<uint8_t> activeObjectChannels;
 		std::vector<uint8_t> activeTraceChannels;
 		std::vector<uint8_t> activeAllChannels;
@@ -802,7 +770,6 @@ namespace World
 			activeAllChannels.push_back(0);
 		}
 
-		// 3. 工具栏第 1 行: 通道分类与导航过滤器 (Object / Trace / All)
 		float curY = subPage.Y;
 		float curX = subPage.X;
 
@@ -847,7 +814,6 @@ namespace World
 			static_cast<int>(activeTraceChannels.size()));
 		Wui::Label(ctx, { curX + 4.0f, curY + 5.0f }, countBuf, theme.TextMuted, 12.0f);
 
-		// 4. 工具栏第 2 行: 矩阵批量操作 (Reset Defaults / All Block / All Overlap / All Ignore / View Mode / Profiles)
 		curY = subPage.Y + 28.0f;
 		curX = subPage.X;
 
@@ -970,7 +936,6 @@ namespace World
 		Wui::Tooltip(ctx, { curX, curY, 120.0f, 24.0f },
 			Wui::Tr("settings.collision.goto_profiles.tooltip", "Switch to Collision Profiles selector & manager"));
 
-		// 5. 内容区分割: 左侧通道列表, 右侧三态碰撞矩阵
 		const float contentTop = subPage.Y + 56.0f;
 		const float contentH = std::max(60.0f, subPage.H - 56.0f);
 		const bool narrow = subPage.W < 640.0f;
@@ -984,7 +949,6 @@ namespace World
 		const float matrixH = narrow ? std::max(60.0f, contentH - listH - 8.0f) : contentH;
 		const Wui::WuiRect matrixRect { matrixX, matrixY, matrixW, matrixH };
 
-		// --- 通道列表 Channels ---
 		{
 			Wui::Label(ctx, { listRect.X + 2.0f, listRect.Y + 3.0f },
 				Wui::Tr("settings.collision.channels", "Active Channels"), theme.Text, 13.0f);
@@ -1001,7 +965,6 @@ namespace World
 				Wui::Tr("settings.collision.ch.filter.tooltip",
 					"Toggle between active channels and all available slots in category"));
 
-			// 查找当前分类下的下一个可用空闲槽位
 			int nextFreeSlot = -1;
 			if (m_ChannelFilter == 0) // Object 0..47
 			{
@@ -1121,13 +1084,11 @@ namespace World
 				const bool isTraceSlot = (m_Physics.Channels.GetChannelType(chIdx) == Asset::CollisionChannelType::Trace ||
 					chIdx >= Asset::CollisionChannelConfig::kTraceChannelStart);
 
-				// 1. 槽位编号徽章
 				char badge[16] = {};
 				std::snprintf(badge, sizeof(badge), "#%u", static_cast<unsigned>(chIdx));
 				Wui::Label(ctx, { listViewport.X + 2.0f, rowY + 3.0f }, badge,
 					isActive ? theme.Text : theme.TextDisabled, 11.0f);
 
-				// 2. 通道类型切换按钮 [Obj] / [Trc]
 				const Wui::WuiRect typeRect { listViewport.X + 28.0f, rowY + 2.0f, 32.0f, 20.0f };
 				const Wui::WuiId typeId = Wui::HashId(("settings.collision.ch.type." + std::to_string(chIdx)).c_str());
 				Wui::WuiButtonStyle typeStyle;
@@ -1153,7 +1114,6 @@ namespace World
 					? ("Channel #" + std::to_string(chIdx) + " Type: Trace (空间射线/追踪检测). Click to switch to Object.")
 					: ("Channel #" + std::to_string(chIdx) + " Type: Object (实体碰撞体/刚体形状). Click to switch to Trace."));
 
-				// 3. 通道名称编辑 / 认领
 				const bool canClear = isActive && chIdx > 0;
 				const float fieldX = listViewport.X + 64.0f;
 				const float fieldW = listViewport.W - 66.0f - (canClear ? 22.0f : 0.0f);
@@ -1198,7 +1158,6 @@ namespace World
 				}
 				else
 				{
-					// 未认领的空闲槽位
 					if (Wui::Button(ctx, Wui::HashId(("settings.collision.ch.claim." + std::to_string(chIdx)).c_str()),
 						fieldRect, Wui::Tr("settings.collision.claim", "+ Claim Slot"), theme))
 					{
@@ -1222,25 +1181,24 @@ namespace World
 			Wui::EndScrollArea(ctx);
 		}
 
-		// --- 三态彩色网格矩阵 (3-State Colored Grid Cells) ---
 		{
 			std::vector<uint8_t> matrixRows;
 			std::vector<uint8_t> matrixCols;
 			bool isSymmetric = false;
 
-			if (m_ChannelFilter == 0) // Object 交互矩阵
+			if (m_ChannelFilter == 0)
 			{
 				matrixRows = activeObjectChannels;
 				matrixCols = activeObjectChannels;
 				isSymmetric = true;
 			}
-			else if (m_ChannelFilter == 1) // Trace 检测矩阵: Trace 通道为行，Object 通道为列
+			else if (m_ChannelFilter == 1)
 			{
 				matrixRows = activeTraceChannels;
 				matrixCols = activeObjectChannels.empty() ? activeTraceChannels : activeObjectChannels;
 				isSymmetric = false;
 			}
-			else // All 全量 64 通道对称矩阵
+			else
 			{
 				matrixRows = activeAllChannels;
 				matrixCols = activeAllChannels;
@@ -1254,7 +1212,6 @@ namespace World
 			constexpr float kHeaderH = 24.0f;
 			constexpr float kRowH = 24.0f;
 
-			// 固定列标题栏
 			const Wui::WuiRect colHeaderBar { matrixRect.X, matrixRect.Y, matrixRect.W, kHeaderH };
 			const std::string cornerLabel = (m_ChannelFilter == 1) ? "Trace \\ Obj" : "Channel";
 			Wui::Label(ctx, { matrixRect.X + 4.0f, matrixRect.Y + 4.0f },
@@ -1276,7 +1233,6 @@ namespace World
 					"Column #" + std::to_string(chB) + ": " + colName + (isTraceB ? " (Trace)" : " (Object)"));
 			}
 
-			// 可滚动数据行区域
 			const float rowsTop = matrixRect.Y + kHeaderH + 2.0f;
 			const float rowsH = std::max(20.0f, matrixRect.H - kHeaderH - 2.0f);
 			const Wui::WuiRect rowsViewport { matrixRect.X, rowsTop, matrixRect.W, rowsH };
@@ -1383,7 +1339,6 @@ namespace World
 		(void)host;
 		EnsureDefaultProfiles();
 
-		// 1. 顶部工具栏
 		float curX = page.X;
 		const float toolBarY = page.Y;
 		if (Wui::Button(ctx, Wui::HashId("settings.profiles.back"),
@@ -1415,7 +1370,6 @@ namespace World
 			"Collision Profiles assign object archetypes preset responses across all 64 channels",
 			theme.TextMuted, 12.0f);
 
-		// 2. 左右分割布局: 左侧 Profiles 列表, 右侧所选 Profile 详情与通道响应
 		const float contentTop = page.Y + 28.0f;
 		const float contentH = std::max(60.0f, page.H - 28.0f);
 		const bool narrow = page.W < 600.0f;
@@ -1429,7 +1383,6 @@ namespace World
 		const float detailH = narrow ? std::max(60.0f, contentH - listH - 8.0f) : contentH;
 		const Wui::WuiRect detailRect { detailX, detailY, detailW, detailH };
 
-		// --- 左侧: 预设列表 (Profiles List) ---
 		{
 			char profHeaderBuf[64] = {};
 			std::snprintf(profHeaderBuf, sizeof(profHeaderBuf), "Profiles (%d)",
@@ -1473,7 +1426,6 @@ namespace World
 			Wui::EndScrollArea(ctx);
 		}
 
-		// --- 右侧: 所选 Profile 详情与通道响应 ---
 		if (m_SelectedProfile < 0) m_SelectedProfile = 0;
 		if (m_SelectedProfile >= static_cast<int>(m_Physics.Channels.Profiles.size()))
 			m_SelectedProfile = static_cast<int>(m_Physics.Channels.Profiles.size()) - 1;
@@ -1482,7 +1434,6 @@ namespace World
 		{
 			auto& profile = m_Physics.Channels.Profiles[m_SelectedProfile];
 
-			// 详情头部第 1 行: Profile 名称与绑定的 Object Channel
 			float cardY = detailRect.Y;
 			Wui::Label(ctx, { detailRect.X + 2.0f, cardY + 2.0f },
 				"Profile: " + profile.Name, theme.Text, 14.0f);
@@ -1497,7 +1448,6 @@ namespace World
 				static_cast<unsigned>(profile.ObjectType), objTypeName.c_str());
 			Wui::Label(ctx, { detailRect.X + 180.0f, cardY + 2.0f }, objTypeBuf, theme.Accent, 12.0f);
 
-			// 切换绑定的 Object Channel 槽位 (< 和 > 按钮)
 			if (Wui::Button(ctx, Wui::HashId("settings.profile.prev_obj"),
 				{ detailRect.X + 380.0f, cardY, 24.0f, 20.0f }, "<", theme))
 			{
@@ -1538,7 +1488,6 @@ namespace World
 			}
 			Wui::Tooltip(ctx, { detailRect.X + 408.0f, cardY, 24.0f, 20.0f }, "Switch to next active Object channel");
 
-			// 详情头部第 2 行: 批量设置按钮与通道过滤
 			cardY += 28.0f;
 			float batchX = detailRect.X;
 
@@ -1581,7 +1530,6 @@ namespace World
 			Wui::Tooltip(ctx, { batchX, cardY, 84.0f, 22.0f }, "Set all channel responses in this profile to Ignore");
 			batchX += 96.0f;
 
-			// 预设通道表格过滤按钮
 			const bool profFilterAll = (m_ProfileChannelFilter == 0);
 			const bool profFilterObj = (m_ProfileChannelFilter == 1);
 			const bool profFilterTrace = (m_ProfileChannelFilter == 2);
@@ -1606,11 +1554,9 @@ namespace World
 				m_ProfileChannelFilter = 2;
 			}
 
-			// 通道响应表格 (Channel Responses Table)
 			const float tableTop = cardY + 28.0f;
 			const float tableH = std::max(40.0f, detailRect.H - 58.0f);
 
-			// 表头
 			Wui::Label(ctx, { detailRect.X + 4.0f, tableTop + 2.0f }, "Target Channel", theme.TextMuted, 11.0f);
 			Wui::Label(ctx, { detailRect.X + 160.0f, tableTop + 2.0f }, "Type", theme.TextMuted, 11.0f);
 			Wui::Label(ctx, { detailRect.X + 224.0f, tableTop + 2.0f }, "Response Selection", theme.TextMuted, 11.0f);
@@ -1653,21 +1599,17 @@ namespace World
 					ch >= Asset::CollisionChannelConfig::kTraceChannelStart);
 				const Asset::CollisionResponse curResp = profile.Responses.GetResponse(ch);
 
-				// 1. 通道标签
 				std::string chLabel = "#" + std::to_string(ch) + " " + chName;
 				Wui::Label(ctx, { tableArea.X + 4.0f, rowY + 5.0f }, chLabel, theme.Text, 12.0f);
 
-				// 2. 类型标识
 				Wui::Label(ctx, { tableArea.X + 160.0f, rowY + 5.0f },
 					isChTrace ? "Trace" : "Object", isChTrace ? theme.Warning : theme.Accent, 11.0f);
 
-				// 3. 响应三选一按钮: [B] Block / [O] Overlap / [-] Ignore
 				const float btnBaseX = tableArea.X + 224.0f;
 				const bool isBlock = (curResp == Asset::CollisionResponse::Block);
 				const bool isOverlap = (curResp == Asset::CollisionResponse::Overlap);
 				const bool isIgnore = (curResp == Asset::CollisionResponse::Ignore);
 
-				// Block 按钮
 				const Wui::WuiId blockId = Wui::HashId(("settings.profile.resp.b." + std::to_string(m_SelectedProfile) + "." + std::to_string(ch)).c_str());
 				Wui::WuiButtonStyle blockStyle;
 				blockStyle.FontSize = 11.0f;
@@ -1690,7 +1632,6 @@ namespace World
 				Wui::Tooltip(ctx, { btnBaseX, rowY + 2.0f, 56.0f, 22.0f },
 					"Block (物理硬阻挡) — Profile '" + profile.Name + "' ↔ Channel '" + chName + "'");
 
-				// Overlap 按钮
 				const Wui::WuiId overlapId = Wui::HashId(("settings.profile.resp.o." + std::to_string(m_SelectedProfile) + "." + std::to_string(ch)).c_str());
 				Wui::WuiButtonStyle overlapStyle;
 				overlapStyle.FontSize = 11.0f;
@@ -1713,7 +1654,6 @@ namespace World
 				Wui::Tooltip(ctx, { btnBaseX + 60.0f, rowY + 2.0f, 68.0f, 22.0f },
 					"Overlap (穿透触发事件) — Profile '" + profile.Name + "' ↔ Channel '" + chName + "'");
 
-				// Ignore 按钮
 				const Wui::WuiId ignoreId = Wui::HashId(("settings.profile.resp.i." + std::to_string(m_SelectedProfile) + "." + std::to_string(ch)).c_str());
 				Wui::WuiButtonStyle ignoreStyle;
 				ignoreStyle.FontSize = 11.0f;
@@ -1749,8 +1689,6 @@ namespace World
 			m_Edit = RenderSettings::Get();
 			m_Physics = PhysicsSettings::Get();
 			EnsureDefaultProfiles();
-			// P4-UX11:启动项来自清单(以前只能手改 project.we.yaml)。找不到清单时显示当前后端,
-			// 不让用户面对空白控件。
 			m_Startup.Renderer = Renderer::GetBackendName();
 			std::filesystem::path manifestPath;
 			Asset::ProjectManifest manifest;
@@ -1763,15 +1701,13 @@ namespace World
 				m_Startup.StartScene = manifest.StartScene;
 				m_Startup.ContentRoot = manifest.ContentRoot.generic_string();
 				m_Packages = manifest.Packages;
-				// P4-U4:导入默认值同源(清单是事实源);顺手写进进程级默认,让"打开面板"
-				// 这一动作就把本会话的导入默认值对齐到清单(与启动期 LoadProjectDefaults 幂等)。
 				m_Import = manifest.ImportDefaults;
 				Asset::ModelImportSettings::SetProjectDefaults(m_Import);
 				m_Streaming = manifest.Streaming;
 			}
 			else
 			{
-				WLD_CORE_WARN("项目设置面板:读取 project.we.yaml 失败({0})", manifestError);
+				WLD_CORE_WARN("Project settings panel: Failed to read project.we.yaml ({0})", manifestError);
 			}
 			m_SceneOptions = host.ListProjectScenes();
 			m_StartupContentRootBuffer = m_Startup.ContentRoot;
@@ -1784,10 +1720,6 @@ namespace World
 		}
 
 		const float pad = 10.0f;
-		// P4-U4:四个作用域里的三个在**本面板**按页签分家(Editor Preferences 有自己的面板):
-		//   Project(渲染/物理/启动/发行包) | Import Defaults(project.we.yaml 的 imports:) |
-		//   World(关卡 manifest:物理调试 + 场景重力)。
-		// 为什么合成页签而不是三个面板:它们共享同一份"项目上下文",拆成三个面板会让
 		// Unified categorized tabs keep related settings organized cleanly.
 		const float tabHeight = 28.0f;
 		{
@@ -1800,7 +1732,6 @@ namespace World
 			const Wui::WuiRect tabRect { rect.X + pad, rect.Y + 4.0f, rect.W - pad * 2.0f, tabHeight };
 			if (Wui::TabBar(ctx, Wui::HashId("settings.tabs"), tabRect, tabs, m_Tab, theme))
 			{
-				// 换页清搜索与滚动:否则会出现"页签变了、列表还是上一页的过滤结果"。
 				m_Page.Search.clear();
 				m_ImportPage.Search.clear();
 				m_WorldPage.Search.clear();
@@ -1843,8 +1774,6 @@ namespace World
 			}
 			if (Editor::DrawSettingsPage(ctx, page, theme, Settings::SettingScope::World, { "Physics" }, m_WorldPage))
 			{
-				// 场景级设置写进当前文档:标脏 + 立刻生效;落盘跟着"保存场景"走
-				// (与项目清单的自动保存不同 —— 场景保存是用户的显式动作)。
 				host.MarkDocumentDirty();
 				m_Status = Wui::Tr("settings.world.status.applied",
 					"Applied to the current scene — save the scene to keep it");
@@ -1852,8 +1781,6 @@ namespace World
 			}
 		}
 
-		// 手写部分:发行包列表(project.we.yaml 的 `packages:`)。需要真正的"列表编辑"而不是一行文本,
-		// 所以不进注册表(注册表是"一行一个值"的模型)。
 		float y = page.Y + page.H + 6.0f;
 		if (m_Tab == 0)
 		{
@@ -1864,7 +1791,6 @@ namespace World
 			for (size_t i = 0; i < m_Packages.size(); ++i)
 			{
 				const Wui::WuiId rowId = Wui::HashId(("settings.packages." + std::to_string(i)).c_str());
-				// 缓冲用派生 id:TextField 内部用控件 id 存 WuiEditState,同 id 存 string 会类型冲突。
 				std::string& buffer = ctx.Persist<std::string>(
 					Wui::HashId((std::string("settings.packages.") + std::to_string(i) + ".buffer").c_str()),
 					m_Packages[i]);
@@ -1914,7 +1840,6 @@ namespace World
 
 		if (changed)
 		{
-			// 渲染/物理是**暂存后统一应用 + 防抖落盘**;启动项在上面已经即时写清单了。
 			if (m_Edit.MaxDirectionalLights + m_Edit.MaxPointLights > Renderer3D::MaxLights)
 				m_Edit.MaxPointLights = Renderer3D::MaxLights - m_Edit.MaxDirectionalLights;
 			RenderSettings::Set(m_Edit);
@@ -1944,7 +1869,6 @@ namespace World
 			m_PendingSave = false;
 		}
 
-		// P4-U4:导入默认值走同一套防抖(拖滑杆/连点勾选时不每帧写盘)。
 		if (m_ImportDirty && SettingsNowSeconds() - m_LastChangeSeconds >= 0.4)
 		{
 			std::string message;
@@ -1961,7 +1885,6 @@ namespace World
 			m_ImportDirty = false;
 		}
 
-		// 渲染后端"改了但还没重启":给一个显式入口(不替用户重启)。
 		if (m_Startup.Renderer != Renderer::GetBackendName())
 		{
 			if (Wui::Button(ctx, Wui::HashId("settings.project.renderer.restart"),
@@ -1971,7 +1894,6 @@ namespace World
 			y += 26.0f;
 		}
 
-		// 生效态说明:哪些立即生效、哪些要重启 —— 用户不该靠猜。
 		{
 			char buffer[256] = {};
 			std::snprintf(buffer, sizeof(buffer),

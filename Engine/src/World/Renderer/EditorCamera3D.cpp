@@ -31,14 +31,12 @@ namespace World
 
 	void EditorCamera3D::Orbit(float deltaYawDegrees, float deltaPitchDegrees)
 	{
-		// 纯 2D 锁定模式下严格锁定相机旋转, 防止误触 3D 偏航/俯仰倾斜
 		if (m_Is2DMode)
 			return;
 
 		m_YawDegrees += deltaYawDegrees;
 		m_PitchDegrees += deltaPitchDegrees;
 		ClampPitch();
-		// 主动旋转后自动转入自由视角
 		m_Viewpoint = ViewportViewpoint::Free;
 	}
 
@@ -47,14 +45,12 @@ namespace World
 		if (m_Is2DMode)
 			return;
 
-		// 保持当前相机世界位置恒定，只旋转视线朝向 (第一人称自由观察 / Free Look)
 		const glm::vec3 currentPosition = GetPosition();
 
 		m_YawDegrees += deltaYawDegrees;
 		m_PitchDegrees += deltaPitchDegrees;
 		ClampPitch();
 
-		// 根据新的旋转计算新的 Target，使相机世界位置严格保持不变
 		const float yaw = glm::radians(m_YawDegrees);
 		const float pitch = glm::radians(m_PitchDegrees);
 		const glm::vec3 newOffset {
@@ -67,7 +63,6 @@ namespace World
 
 	void EditorCamera3D::Set2DMode(bool enabled)
 	{
-		// 仅锁定/解锁相机旋转 (Orbit)，不强行篡改用户当前选择的投影或方位 (如 Top 俯视 / Front 横版 / 等轴测角度)
 		m_Is2DMode = enabled;
 	}
 
@@ -79,12 +74,10 @@ namespace World
 		const float halfFov = glm::radians(m_FOV * 0.5f);
 		if (m_Projection == ViewportProjection::Orthographic)
 		{
-			// 从透视切正交: 由当前 distance 与 FOV 换算对应的 OrthographicSize
 			m_OrthographicSize = std::clamp(2.0f * m_Distance * std::tan(halfFov), kMinOrthoSize, kMaxOrthoSize);
 		}
 		else
 		{
-			// 从正交切透视: 由当前 OrthographicSize 反算 distance
 			m_Distance = std::clamp((m_OrthographicSize * 0.5f) / std::tan(halfFov), kMinDistance, kMaxDistance);
 		}
 	}
@@ -190,7 +183,6 @@ namespace World
 	{
 		const float yaw = glm::radians(m_YawDegrees);
 		const float pitch = glm::radians(m_PitchDegrees);
-		// yaw=0/pitch=0 → offset=(0,0,-1),即相机在目标 -Z 侧。
 		const glm::vec3 offset {
 			std::cos(pitch) * std::sin(yaw),
 			std::sin(pitch),
@@ -212,7 +204,7 @@ namespace World
 		const glm::vec3 right = glm::cross(GetForward(), glm::vec3(0.0f, 1.0f, 0.0f));
 		const float length = glm::length(right);
 		if (length < 1e-6f)
-			return { 1.0f, 0.0f, 0.0f };   // 俯视极限:pitch 已限幅,这里只做兜底
+			return { 1.0f, 0.0f, 0.0f };
 		return right / length;
 	}
 
@@ -244,7 +236,6 @@ namespace World
 		{
 			projection = glm::perspective(glm::radians(m_FOV), m_Aspect, m_Near, m_Far);
 		}
-		// 与渲染路径共用同一份适配(Y 翻转 + 深度范围重映射),避免"渲染对了、拾取反了"。
 		return AdaptViewProjectionToBackend(projection, vulkan);
 	}
 

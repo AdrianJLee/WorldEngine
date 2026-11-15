@@ -15,8 +15,6 @@ namespace World
 			case RendererAPI::API::OpenGL:
 				return CreateRef<OpenGLShader>();
 			case RendererAPI::API::Vulkan:
-				// 旧 Vulkan 骨架已随 P1 W6 删除;Vulkan 走 RHI(World/RHI/Vulkan) +
-				// RhiShader,不再经过这里。
 				WLD_CORE_ASSERT(false, "Legacy Shader::Create is not available on Vulkan; use RHI shaders.");
 				return nullptr;
 		}

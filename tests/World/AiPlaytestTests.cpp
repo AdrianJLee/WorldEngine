@@ -37,7 +37,6 @@ int main()
 
 	auto& registry = CommandRegistry::Get();
 
-	// 1. 验证命令已自动注册到 CommandRegistry
 	{
 		CHECK(registry.HasCommand("playtest.run"));
 		CHECK(registry.HasCommand("build.package"));
@@ -49,7 +48,6 @@ int main()
 		CHECK(descPkg != nullptr && descPkg->effect == CommandEffect::Exec);
 	}
 
-	// 2. 验证 playtest.run 模拟推进与性能指标
 	{
 		std::string result;
 		std::string error;
@@ -73,7 +71,6 @@ int main()
 		CHECK(perfObj->Find("simulated_fps") != nullptr);
 	}
 
-	// 3. 验证 playtest.run 实体断言求值 (通过与拦截)
 	{
 		WorldContext context;
 		Scene testScene(context);
@@ -88,7 +85,6 @@ int main()
 		CHECK(rPass.pass);
 		CHECK(rPass.failures.empty());
 
-		// 增加一条不成立的断言
 		cfg.asserts.push_back("entity:NonExistentBoss exists");
 		PlaytestResult rFail = PlaytestRunner::Run(cfg, &testScene);
 		CHECK(!rFail.pass);
@@ -96,7 +92,6 @@ int main()
 		CHECK(rFail.failures[0].find("NonExistentBoss") != std::string::npos);
 	}
 
-	// 3.1 验证 playtest.run 真实输入注入与边沿检测
 	{
 		WorldContext context;
 		Scene testScene(context);
@@ -128,16 +123,11 @@ int main()
 
 		PlaytestResult r = PlaytestRunner::Run(cfg, &testScene);
 		CHECK(r.pass);
-		// Frame 0: Space 未按下
-		// Frame 1: Space 注入按下 -> IsKeyPressed=true, IsKeyJustPressed=true
-		// Frame 2: Space 保持按下 -> IsKeyPressed=true, IsKeyJustPressed=false
-		// Frame 3: Space 注入抬起 -> IsKeyPressed=false, IsKeyJustReleased=true
 		CHECK(pressedCount == 2);
 		CHECK(justPressedCount == 1);
 		CHECK(justReleasedCount == 1);
 	}
 
-	// 3.2 验证 playtest.run 脚本异常硬性拦截
 	{
 		WorldContext context;
 		Scene testScene(context);
@@ -146,7 +136,6 @@ int main()
 		cfg.frames = 5;
 		cfg.asserts = { "no_script_errors" };
 
-		// 模拟推帧期间产生脚本异常
 		testScene.RegisterFrameSystem({
 			"FailingScriptSystem",
 			false,
@@ -162,7 +151,6 @@ int main()
 		CHECK(r.failures[0].find("Simulated syntax error") != std::string::npos);
 	}
 
-	// 3.3 验证 playtest.run 数值不变量断言求值
 	{
 		WorldContext context;
 		Scene testScene(context);
@@ -184,7 +172,6 @@ int main()
 		CHECK(rPass.pass);
 		CHECK(rPass.failures.empty());
 
-		// 增加一条不成立的数值断言
 		cfg.asserts.push_back("assert:Hero.HealthComponent.CurrentHealth < 50");
 		PlaytestResult rFail = PlaytestRunner::Run(cfg, &testScene);
 		CHECK(!rFail.pass);
@@ -192,21 +179,18 @@ int main()
 		CHECK(rFail.failures[0].find("HealthComponent.CurrentHealth < 50") != std::string::npos);
 	}
 
-	// 4. 验证 build.package 打包功能
 	{
 		const fs::path tempProj = fs::current_path() / "build" / "tmp_test_packaging";
 		std::error_code ec;
 		fs::remove_all(tempProj, ec);
 		fs::create_directories(tempProj / "assets" / "materials", ec);
 
-		// 4.1 缺少清单时返回失败
 		PackageConfig cfgFail;
 		cfgFail.projectRoot = tempProj.string();
 		auto resFail = ProjectPackager::Package(cfgFail);
 		CHECK(!resFail.success);
 		CHECK(!resFail.errors.empty());
 
-		// 4.2 建立标准清单与测试资产
 		{
 			std::ofstream f(tempProj / "project.we.yaml");
 			f << "id: TestPackageProj\nname: TestPackageProj\nversion: 1.0.0\ncontent_root: assets\n";
@@ -226,7 +210,6 @@ int main()
 		CHECK(resOk.totalSizeBytes > 0);
 		CHECK(fs::exists(fs::u8path(resOk.outputDirectory) / "assets" / "materials" / "dummy.txt"));
 
-		// 4.3 验证通过 CommandRegistry 调用 build.package
 		std::string result;
 		std::string error;
 		std::map<std::string, std::string> args = {
@@ -241,17 +224,15 @@ int main()
 		fs::remove_all(tempProj, ec);
 	}
 
-	// 5. 验证物理硬门禁：退化零尺寸拦截与输入位移因果因变硬断言
 	{
 		WorldContext context;
 		Scene scene(context);
 
-		// 5.1 退化零尺寸拦截 (Degenerate Scale)
 		const entt::entity dummy = scene.GetRegistry().create();
 		scene.GetRegistry().emplace<TagComponent>(dummy, "FakeBoss");
 		scene.GetRegistry().emplace<SpriteComponent>(dummy);
 		auto& tc = scene.GetRegistry().emplace<TransformComponent>(dummy);
-		tc.Scale = glm::vec3(0.0f, 0.0f, 0.0f); // 零尺寸
+		tc.Scale = glm::vec3(0.0f, 0.0f, 0.0f);
 
 		PlaytestConfig cfgScale;
 		cfgScale.frames = 10;
@@ -263,10 +244,8 @@ int main()
 		}
 		CHECK(foundScaleError);
 
-		// 修正尺寸为正常
 		tc.Scale = glm::vec3(1.0f, 1.0f, 1.0f);
 
-		// 5.2 输入位移因果硬断言：有移动输入但角色原地不动，强制判负
 		const entt::entity pEnt = scene.GetRegistry().create();
 		scene.GetRegistry().emplace<TagComponent>(pEnt, "char_hero");
 		scene.GetRegistry().emplace<SpriteComponent>(pEnt);
@@ -277,7 +256,6 @@ int main()
 
 		PlaytestConfig cfgMove;
 		cfgMove.frames = 30;
-		// 注入 15 帧的移动按键
 		for (int f = 0; f < 15; ++f) {
 			PlaytestInputEvent inp;
 			inp.frame = f;
@@ -286,7 +264,6 @@ int main()
 			cfgMove.inputs.push_back(inp);
 		}
 
-		// 此时没有挂载移动系统，角色原地不动 (delta = 0)，物理硬断言必须判负！
 		auto resMoveFail = PlaytestRunner::Run(cfgMove, &scene);
 		CHECK(!resMoveFail.pass);
 		bool foundStationaryError = false;
@@ -295,7 +272,6 @@ int main()
 		}
 		CHECK(foundStationaryError);
 
-		// 5.3 显式断言 player_moved 拦截
 		PlaytestConfig cfgExplicit;
 		cfgExplicit.frames = 10;
 		cfgExplicit.asserts.push_back("player_moved");

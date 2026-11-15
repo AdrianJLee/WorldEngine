@@ -1,13 +1,5 @@
-// 调用点(Site)符号化 + 转储。
 //
-// 为什么单独一个文件:符号化依赖平台调试库(DbgHelp),而采集路径必须零依赖、零分配。
-// 两者混在一起会让"采集"被"解析"拖累(旧 Instrumentor 的教训:观测手段本身必须便宜)。
 //
-// 三条纪律:
-//   1. **只在转储时解析**(转储是低频诊断,不在帧循环里);
-//   2. 解析结果**缓存**(同一地址不重复查符号表);
-//   3. 符号化自身会分配 —— 用抑制标记把这些分配排除在归因之外,
-//      否则"观察者"会污染"被观察对象"(这正是我们在修的老毛病)。
 
 #include "wldpch.h"
 #include "World/Profiling/SymbolResolver.h"
@@ -29,7 +21,6 @@ namespace World::Profiling
 	{
 		std::atomic<bool> g_Suppress { false };
 
-		// 地址 → 解析结果。整个进程一份;命中率极高(调用点数量有限)。
 		std::mutex g_CacheMutex;
 		std::unordered_map<uintptr_t, std::string> g_Cache;
 		bool g_DbgHelpReady = false;
@@ -118,7 +109,6 @@ namespace World::Profiling
 			}
 			else
 			{
-				// 没符号也别丢信息:至少给出模块+偏移(可用 dumpbin/PIX 继续查)。
 				std::snprintf(text, sizeof(text), "0x%llX (%s+0x%llX)",
 					static_cast<unsigned long long>(key),
 					moduleName[0] ? moduleName : "?",

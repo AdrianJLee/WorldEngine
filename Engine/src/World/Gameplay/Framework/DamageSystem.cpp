@@ -37,19 +37,16 @@ namespace World::Gameplay
 		switch (mode)
 		{
 		case MitigationMode::Flat:
-			// 线性保底公式: 保证至少造成 1 点基础伤害
 			return std::max(1.0f, rawDamage - safeArmor);
 
 		case MitigationMode::Percentage:
 		{
-			// 百分比减伤: armor 为 0~100 减免百分比
 			float pct = std::clamp(safeArmor, 0.0f, 100.0f) / 100.0f;
 			return rawDamage * (1.0f - pct);
 		}
 
 		case MitigationMode::Hyperbolic:
 		default:
-			// 经典双曲递减公式
 			return rawDamage * (100.0f / (100.0f + safeArmor));
 		}
 	}
@@ -92,12 +89,10 @@ namespace World::Gameplay
 		if (!health || health->IsDead != 0)
 			return 0.0f;
 
-		// 无敌帧检测 (除非指定了 IgnoreInvulnerability 标志)
 		const bool bypassInvuln = (event.Flags & DamageFlags::IgnoreInvulnerability) != 0;
 		if (!bypassInvuln && health->InvulnerableTimer > 0.0f)
 			return 0.0f;
 
-		// 减伤求解: 若注册了自定义求解器则优先调用; 否则按组件的 MitigationMode 求解
 		float effectiveDamage = 0.0f;
 		const bool bypassArmor = (event.Flags & DamageFlags::IgnoreArmor) != 0 || event.Type == DamageType::TrueDamage;
 
@@ -119,7 +114,6 @@ namespace World::Gameplay
 		float damageRemaining = effectiveDamage;
 		float shieldAbsorbed = 0.0f;
 
-		// 护盾吸收 (除非指定了 IgnoreShield 标志)
 		const bool bypassShield = (event.Flags & DamageFlags::IgnoreShield) != 0;
 		if (!bypassShield && health->Shield > 0.0f)
 		{
@@ -140,13 +134,11 @@ namespace World::Gameplay
 		float healthDamage = damageRemaining;
 		health->CurrentHealth = std::max(0.0f, health->CurrentHealth - healthDamage);
 
-		// 参数化无敌时间: 仅当 InvulnerableDuration > 0 时才启动无敌帧
 		if (health->InvulnerableDuration > 0.0f)
 		{
 			health->InvulnerableTimer = health->InvulnerableDuration;
 		}
 
-		// 广播纯净受击事件 (解耦 FlashWhite 等硬编码表现)
 		if (s_DamageCallback)
 		{
 			DamageTakenEvent takenEv;

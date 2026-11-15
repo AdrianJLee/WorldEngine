@@ -53,7 +53,6 @@ int main()
 		WorldContext context;
 		ScriptEngine::Init();
 
-		// 1. 全局只读表 Physics 校验
 		RUN_OK(R"(
 			assert(type(Physics) == "table", "Physics table must exist")
 			assert(type(Physics.Raycast) == "function", "Physics.Raycast must be a function")
@@ -68,30 +67,25 @@ int main()
 			assert(type(Physics.ApplyMaterial) == "function", "Physics.ApplyMaterial must be a function")
 		)", "PhysicsTableCheck");
 
-		// 只读保护测试
 		RUN_FAIL(R"(
 			Physics.ReadOnlyTest = 123
 		)", "PhysicsReadOnlyCheck");
 
-		// 2. 场景与物理探测测试
 		Scene scene(context);
 		ScriptEngine::SetActiveScene(&scene);
 
-		// 创建 3D 盒体碰撞体
 		Entity box3D = Entity::CreateEntity(&scene, "Box3D");
 		auto& box3DTr = box3D.AddComponent<TransformComponent>();
 		box3DTr.Location = glm::vec3(0.0f, 0.0f, 5.0f);
 		auto& box3DComp = box3D.AddComponent<BoxCollider3DComponent>();
 		box3DComp.HalfExtents = glm::vec3(1.0f, 1.0f, 1.0f);
 
-		// 创建 2D 盒体碰撞体 (XY 平面)
 		Entity box2D = Entity::CreateEntity(&scene, "Box2D");
 		auto& box2DTr = box2D.AddComponent<TransformComponent>();
 		box2DTr.Location = glm::vec3(5.0f, 0.0f, 0.0f);
 		auto& box2DComp = box2D.AddComponent<BoxCollider2DComponent>();
 		box2DComp.Size = glm::vec2(1.0f, 1.0f);
 
-		// 创建 CharacterController 实体
 		Entity kccEntity = Entity::CreateEntity(&scene, "KCC");
 		auto& kccTr = kccEntity.AddComponent<TransformComponent>();
 		kccTr.Location = glm::vec3(0.0f, 0.0f, -5.0f);
@@ -118,7 +112,6 @@ int main()
 		                          "BOX2D_ID = " + std::to_string(box2DId) + "\n";
 		RUN_OK(setupScript, "SetupEntityIds");
 
-		// 3. Raycast 3D 脚本执行测试
 		RUN_OK(R"(
 			-- 命中测试
 			local hit = Physics.Raycast(0, 0, 0, 0, 0, 1, 10.0)
@@ -135,7 +128,6 @@ assert(math.abs(hit.Distance - 4.0) < 0.05, "Raycast distance mismatch")
 			assert(miss.Distance == 0, "Raycast miss Distance should be 0")
 		)", "Raycast3DScriptTest");
 
-		// 4. Raycast2D 脚本执行测试
 		RUN_OK(R"(
 			-- 2D 命中测试 (沿 +X 探测)
 			local hit2d = Physics.Raycast2D(0, 0, 1, 0, 10.0)
@@ -150,7 +142,6 @@ assert(math.abs(hit.Distance - 4.0) < 0.05, "Raycast distance mismatch")
 			assert(miss2d.Hit == false, "Raycast2D miss Hit should be false")
 		)", "Raycast2DScriptTest");
 
-		// 5. SphereCast 脚本执行测试
 		RUN_OK(R"(
 			-- 球体扫掠测试 (半径 0.5 沿 +Z 扫掠)
 			local scHit = Physics.SphereCast(0, 0, 0, 0.5, 0, 0, 1, 10.0)
@@ -160,7 +151,6 @@ assert(math.abs(hit.Distance - 4.0) < 0.05, "Raycast distance mismatch")
 			assert(scHit.PenetrationDepth ~= nil, "SphereCast PenetrationDepth should be present")
 		)", "SphereCastScriptTest");
 
-		// 6. OverlapSphere 与 OverlapCircle 脚本执行测试
 		RUN_OK(R"(
 			-- 3D 球体重叠查询
 			local overlaps = Physics.OverlapSphere(0, 0, 5, 2.0)
@@ -177,7 +167,6 @@ assert(math.abs(hit.Distance - 4.0) < 0.05, "Raycast distance mismatch")
 			assert(none.Count == 0, "Empty OverlapSphere should return 0 count")
 		)", "OverlapScriptTest");
 
-		// 7. CanJump 与 TryJump 角色控制器脚本执行测试
 		RUN_OK(R"(
 			-- 当前处于 Grounded / 土狼时间内，预期 CanJump == true
 			local canJump = Physics.CanJump(KCC_ID)
@@ -192,7 +181,6 @@ assert(math.abs(hit.Distance - 4.0) < 0.05, "Raycast distance mismatch")
 			assert(canJumpAfter == false, "CanJump should return false after jumping")
 		)", "JumpScriptTest");
 
-		// 8. MoveAndSlide 运动学滑行脚本执行测试
 		RUN_OK(R"(
 			local disp = Physics.MoveAndSlide(KCC_ID, 1.0, 0.0, 0.0, 0.016)
 			assert(type(disp) == "table", "MoveAndSlide must return table")
@@ -220,8 +208,6 @@ assert(math.abs(hit.Distance - 4.0) < 0.05, "Raycast distance mismatch")
 			assert(move.y > 0.5, string.format("Tangential slide failed! move.y=%.3f", move.y))
 		)", "MoveAndSlide2DInvariantTest");
 
-		// 8.1b. MoveAndSlide2D 在活动运行场景 (SceneState::Playing) 下的无异常测试:
-		// 严防非 const scene.GetRegistry() 触发 AssertStructuralWrite 异常。
 		scene.OnRuntimeStart();
 		RUN_OK(R"(
 			local p = ecs.FindByTag("Player")
@@ -234,7 +220,6 @@ assert(math.abs(hit.Distance - 4.0) < 0.05, "Raycast distance mismatch")
 		)", "MoveAndSlide2DActiveRuntimeTest");
 		scene.OnRuntimeStop();
 
-		// 8.2. Tilemap 瓦片地图脚本服务测试 (ecs.CreateTilemap & Tilemap.*)
 		RUN_OK(R"(
 			local map = ecs.CreateTilemap("TestDungeonMap", 1.0, 1.0, 20, 10, "", true)
 			assert(map ~= nil, "CreateTilemap must return entity handle")
@@ -250,7 +235,6 @@ assert(math.abs(hit.Distance - 4.0) < 0.05, "Raycast distance mismatch")
 			assert(Tilemap.IsSolid(map, 2, 2) == false, "Tilemap.IsSolid in fill region should be false")
 		)", "TilemapServiceTest");
 
-		// 8.3. 2D 摄像机屏幕与世界坐标双向对齐不变量测试 (Camera.ScreenToWorld2D / WorldToScreen2D)
 		RUN_OK(R"(
 			local cam2d = ecs.CreateCamera2D("MainCam2D", 0.0, 0.0, 5.0, true)
 			assert(cam2d ~= nil, "CreateCamera2D must return entity")
@@ -269,7 +253,6 @@ assert(math.abs(hit.Distance - 4.0) < 0.05, "Raycast distance mismatch")
 			assert(math.abs(roundTrip.y - testWorldY) < 0.001, "RoundTrip Y mismatch")
 		)", "Camera2DCoordinateParityTest");
 
-		// 8.5. 物理材质加载与应用测试
 		RunOk(R"lua(
 			local mat = Physics.LoadMaterial("test_script_material.wphysmat")
 			assert(type(mat) == "table", "Physics.LoadMaterial should return table")
@@ -292,7 +275,6 @@ assert(math.abs(hit.Distance - 4.0) < 0.05, "Raycast distance mismatch")
 
 		std::filesystem::remove("test_script_material.wphysmat");
 
-		// 9. 参数错误与边界校验
 		RUN_FAIL(R"(
 			Physics.Raycast(1, 2)
 		)", "InsufficientArgsRaycast");

@@ -14,7 +14,7 @@ namespace World
 
 	struct SimplificationOptions
 	{
-		float TargetRatio = 0.5f;     // 目标保留比例 (0.05f ~ 1.0f)
+		float TargetRatio = 0.5f;
 		float MaxError = 1e5f;
 		bool PreserveBorders = true;
 		bool CheckNormalFlip = true;

@@ -33,7 +33,6 @@ namespace
 		return channel;
 	}
 
-	// 3 节点夹具：0 = Root（有位移通道），1 = Spine，2 = Head。
 	Asset::WModelData MakePoseModel()
 	{
 		Asset::WModelData model;
@@ -61,7 +60,6 @@ namespace
 		b.Duration = 1.0f;
 		b.Channels = { MakeChannel(0, Asset::WModelIO::WModelAnimationPath::Translation,
 			{ { 0.0f, { 2.0f, 0.0f, 0.0f, 0.0f } }, { 1.0f, { 2.0f, 0.0f, 0.0f, 0.0f } } }) };
-		// 上层遮罩夹具：Root 大幅位移（必须被遮罩挡住），Spine 位移 0.5（必须生效）。
 		Asset::WModelAnimation aim;
 		aim.Name = "Aim";
 		aim.Duration = 1.0f;
@@ -161,13 +159,11 @@ static void TestBlendSpace1D()
 	assert(i0 == 1 && i1 == 2);
 	assert(std::abs(factor - 0.5f) < 1e-4f);
 
-	// 端点夹取：低于最小值 → 第一段，因子 0；高于最大值 → 最后一段，因子 0。
 	bs.Evaluate(-5.0f, i0, i1, factor);
 	assert(i0 == 0 && i1 == 0 && factor == 0.0f);
 	bs.Evaluate(99.0f, i0, i1, factor);
 	assert(i0 == 2 && i1 == 2 && factor == 0.0f);
 
-	// 单样本：任何参数都命中自身。
 	BlendSpace1D single;
 	single.AddSample(1.5f, "Only");
 	single.Evaluate(100.0f, i0, i1, factor);
@@ -186,11 +182,9 @@ static void TestBlendSpace2D()
 
 	std::vector<std::pair<size_t, float>> weights;
 
-	// 三角剖分必须真实生成（4 点 → 2 个三角形）。
 	const auto& triangles = bs.GetTriangles();
 	assert(triangles.size() >= 2);
 
-	// 内部点：权重和 = 1，最多 3 项（重心坐标，不是反距离权重）。
 	bs.Evaluate(glm::vec2(1.5f, 0.0f), weights);
 	assert(!weights.empty());
 	assert(weights.size() <= 3);
@@ -203,13 +197,11 @@ static void TestBlendSpace2D()
 	}
 	assert(std::abs(sum - 1.0f) < 1e-4f);
 
-	// 顶点精确命中：该顶点权重 1。
 	bs.Evaluate(glm::vec2(2.0f, 90.0f), weights);
 	assert(weights.size() == 1);
 	assert(weights[0].first == 3);
 	assert(std::abs(weights[0].second - 1.0f) < 1e-4f);
 
-	// 凸包外：投影到最近边，权重和 = 1，无 NaN。
 	bs.Evaluate(glm::vec2(10.0f, 200.0f), weights);
 	assert(!weights.empty());
 	sum = 0.0f;
@@ -221,7 +213,6 @@ static void TestBlendSpace2D()
 	}
 	assert(std::abs(sum - 1.0f) < 1e-4f);
 
-	// 退化：<3 点，按最近点返回。
 	BlendSpace2D two;
 	two.AddSample(glm::vec2(0.0f, 0.0f), "A");
 	two.AddSample(glm::vec2(1.0f, 0.0f), "B");
@@ -232,7 +223,6 @@ static void TestBlendSpace2D()
 		sum += w.second;
 	assert(std::abs(sum - 1.0f) < 1e-4f);
 
-	// 退化：三点共线，不得 NaN。
 	BlendSpace2D line;
 	line.AddSample(glm::vec2(0.0f, 0.0f), "A");
 	line.AddSample(glm::vec2(1.0f, 0.0f), "B");
@@ -319,19 +309,15 @@ static void TestConditionExpressions()
 	auto p2 = AnimGraphCondition::Parse("Speed > 0.10 || VerticalSpeed > 1.0");
 	assert(p2 && p2(params));
 
-	// && 优先级高于 ||：false && false || true == true。
 	auto p3 = AnimGraphCondition::Parse("Speed > 0.1 && IsFalling > 0.5 || VerticalSpeed > 1.0");
 	assert(p3 && p3(params));
 
-	// 无空格的写法也要能解析。
 	auto p4 = AnimGraphCondition::Parse("Speed>=0&&AimWeight==0.5");
 	assert(p4 && p4(params));
 
-	// 未知参数按 0 处理。
 	auto p5 = AnimGraphCondition::Parse("Unknown > 0.1");
 	assert(p5 && !p5(params));
 
-	// 解析失败 → 空 function（永不触发），不抛异常。
 	auto bad = AnimGraphCondition::Parse("Speed && > 3");
 	assert(!bad);
 
@@ -371,7 +357,6 @@ static void TestCrossFadeMonotonic()
 	assert(graph.IsInTransition());
 
 	float previous = pose.Joints[0].Translation.x;
-	// 0.4 s 过渡 + 每步 0.01 s ⇒ 至少 40 步；多跑 20 步确认收敛到目标状态。
 	for (int step = 0; step < 60; ++step)
 	{
 		graph.Update(0.01f);
@@ -379,7 +364,7 @@ static void TestCrossFadeMonotonic()
 		assert(graph.EvaluatePose(model, stepPose));
 		const float x = stepPose.Joints[0].Translation.x;
 		assert(std::isfinite(x));
-		assert(x >= previous - 1e-5f);       // CrossFade 单调推进
+		assert(x >= previous - 1e-5f);
 		assert(x <= 2.0f + 1e-4f);
 		previous = x;
 	}
@@ -410,11 +395,10 @@ static void TestLayeredUpperBodyMask()
 	mask[2] = 1.0f;
 
 	const AnimPose blended = AnimPose::LayeredBlend(base, layer, mask, 1.0f);
-	assert(std::abs(blended.Joints[0].Translation.x - 0.0f) < 1e-5f);   // 下半身不受影响
+	assert(std::abs(blended.Joints[0].Translation.x - 0.0f) < 1e-5f);
 	assert(std::abs(blended.Joints[1].Translation.z - 1.0f) < 1e-5f);
 	assert(std::abs(blended.Joints[2].Translation.z - 1.0f) < 1e-5f);
 
-	// 通过 AnimGraph::EvaluatePose 走真实 layer 路径：只有 mask 里的骨骼变化。
 	AnimGraph graph;
 	AnimState idle;
 	idle.Name = "Idle";
@@ -431,8 +415,8 @@ static void TestLayeredUpperBodyMask()
 
 	AnimPose posed;
 	assert(graph.EvaluatePose(model, posed));
-	assert(std::abs(posed.Joints[0].Translation.x) < 1e-4f);   // Root 不在遮罩
-	assert(std::abs(posed.Joints[1].Translation.x - 0.5f) < 1e-3f);   // Spine 使用 layer clip Aim
+	assert(std::abs(posed.Joints[0].Translation.x) < 1e-4f);
+	assert(std::abs(posed.Joints[1].Translation.x - 0.5f) < 1e-3f);
 
 	std::cout << "[PASS] TestLayeredUpperBodyMask\n";
 }
@@ -498,7 +482,6 @@ static void TestAssetRoundTrip()
 	assert(loaded.FindState("Idle")->Transitions.size() == 1);
 	assert(loaded.FindState("Idle")->Transitions[0].ConditionExpression == "Speed > 0.10");
 
-	// 条件表达式在加载后被编译成可调用谓词。
 	loaded.SetFloat("Speed", 0.5f);
 	loaded.Update(0.001f);
 	assert(loaded.IsInTransition());
@@ -513,7 +496,7 @@ static void TestAssetRoundTrip()
 	const std::string bytesA = readAll(first);
 	const std::string bytesB = readAll(second);
 	assert(!bytesA.empty());
-	assert(bytesA == bytesB);   // 保存→加载→再保存 字节一致
+	assert(bytesA == bytesB);
 
 	std::cout << "[PASS] TestAssetRoundTrip\n";
 }
@@ -544,7 +527,6 @@ static void TestParameterDefinitionRoundTrip()
 	assert(graph.GetParameterType("Speed", AnimGraph::AnimParameterType::Bool) == AnimGraph::AnimParameterType::Float);
 	assert(std::abs(graph.GetFloat("Speed") - 3.25f) < 1e-6f);
 
-	// 改默认值必须保留类型、范围和单位，并把值夹到合法区间。
 	graph.SetParameterDefault("Speed", 99.0f);
 	savedSpeed = graph.FindParameterDefinition("Speed");
 	assert(savedSpeed);
@@ -844,7 +826,6 @@ assert(loaded);
 	}
 	assert(std::abs(sum - 1.0f) < 1e-3f);
 
-	// 分层遮罩:同一个资产把 AimWeight 从 0 拉到 1,UpperArm.L 必须明显抬起。
 	fs::path modelPath;
 	for (fs::path probe = fs::current_path(); !probe.empty(); probe = probe.parent_path())
 	{
@@ -883,7 +864,6 @@ assert(loaded);
 	const float angle = 2.0f * std::acos(dot);
 	assert(angle > 0.35f);
 
-	// 文本资产的 round-trip 必须字节稳定（编辑器保存后再次加载的结果不变）。
 	const fs::path roundTripPath = fs::temp_directory_path() / "we_shipped_animgraph_roundtrip.wanimgraph";
 	assert(graph.SaveToFile(roundTripPath.string(), &error));
 
@@ -906,7 +886,6 @@ assert(loaded);
 }
 static void TestSkeletonAndAnimationClipIO()
 {
-	// 1. 骨架资产序列化与反序列化
 	Asset::WSkeletonData skeleton;
 	skeleton.Identity = AssetId { 0x1234567890ABCDEF };
 	skeleton.SourceModelPath = "models/test.gltf";
@@ -947,7 +926,6 @@ static void TestSkeletonAndAnimationClipIO()
 	assert(parsedSkeleton.Bones[1].NameStr == "Spine");
 	assert(parsedSkeleton.SubtreeIndices[0].size() == 2);
 
-	// 2. 动画剪辑序列化与采样
 	Asset::WAnimationClipData clip;
 	clip.Identity = AssetId { 0xFEDCBA0987654321 };
 	clip.Name = "Walk";
@@ -1007,7 +985,6 @@ static void TestRecursiveMask()
 	recursiveLayer.ClipName = "Aim";
 	recursiveLayer.WeightParameter = "AimWeight";
 	recursiveLayer.RecursiveMask = true;
-	// 仅声明 Spine 为 1.0，Head 未显式声明但作为 Spine 的子节点应被递归赋权！
 	recursiveLayer.BoneMask = { { "Spine", 1.0f } };
 
 	graph.AddState(idle);
@@ -1017,9 +994,9 @@ static void TestRecursiveMask()
 
 	AnimPose posed;
 	assert(graph.EvaluatePose(model, posed));
-	assert(std::abs(posed.Joints[0].Translation.x) < 1e-4f); // Root 不在遮罩
-	assert(std::abs(posed.Joints[1].Translation.x - 0.5f) < 1e-3f); // Spine 被赋予
-	assert(std::abs(posed.Joints[2].Translation.x - 0.0f) < 1e-3f); // Head 继承 Spine 遮罩
+	assert(std::abs(posed.Joints[0].Translation.x) < 1e-4f);
+	assert(std::abs(posed.Joints[1].Translation.x - 0.5f) < 1e-3f);
+	assert(std::abs(posed.Joints[2].Translation.x - 0.0f) < 1e-3f);
 
 	std::cout << "[PASS] TestRecursiveMask\n";
 }
@@ -1048,12 +1025,5 @@ int main()
 	std::cout << "All World.AnimGraph tests passed successfully!\n";
 	return 0;
 }
-
-
-
-
-
-
-
 
 

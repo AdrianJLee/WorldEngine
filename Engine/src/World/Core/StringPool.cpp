@@ -15,8 +15,6 @@ namespace World
 
 	StringPool& StringPool::Get()
 	{
-		// 函数内静态:首次调用时构造,随进程存活;符号经 WorldRuntime.dll 导出,
-		// 因此 Editor / Runtime / Game 三个模块拿到的是同一个实例。
 		static StringPool instance;
 		return instance;
 	}
@@ -26,7 +24,6 @@ namespace World
 		if (path.empty())
 			return std::string();
 
-		// 先统一分隔符:Windows 反斜杠在 POSIX 语义下不是分隔符,先换掉再规范化。
 		std::string unified(path);
 		for (char& c : unified)
 		{
@@ -34,14 +31,11 @@ namespace World
 				c = '/';
 		}
 
-		// 折叠 "." / ".." / 冗余分隔符(纯词法,不碰文件系统)。
 		std::string normalized = std::filesystem::path(unified).lexically_normal().generic_string();
 
-		// lexically_normal 保留末尾分隔符(如 "a/"),去掉它,保证 "a" 与 "a/" 同键。
 		while (normalized.size() > 1 && normalized.back() == '/')
 			normalized.pop_back();
 
-		// 规范化后可能退化成 "."(输入 "./"):统一成空串。
 		if (normalized == ".")
 			normalized.clear();
 
@@ -61,7 +55,7 @@ namespace World
 		const uint32_t id = static_cast<uint32_t>(table.Storage.size());
 		const std::string& stored = table.Storage.back();
 		table.Index.emplace(std::string_view(stored), id);
-		table.Bytes += stored.capacity() + 1 + sizeof(void*) * 2;   // 字符串 + 索引节点近似
+		table.Bytes += stored.capacity() + 1 + sizeof(void*) * 2;
 		return id;
 	}
 

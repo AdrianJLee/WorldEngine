@@ -1,4 +1,3 @@
-// M4-TEX P1:纹理导入设置 + 烘焙产物(确定性 / 格式选择 / mip 链 / 缓存 / 解析健壮性)。
 
 #include "World/Core/Core.h"
 #include "World/Core/Sha256.h"
@@ -48,7 +47,6 @@ namespace
 		}
 	};
 
-	// 未压缩 32 位 TGA(顶左原点):测试用的最小源图,避免依赖 PNG 编码器。
 	std::vector<uint8_t> MakeTga(uint32_t width, uint32_t height,
 		const std::vector<uint8_t>& rgba)
 	{
@@ -102,7 +100,6 @@ int main()
 {
 	try
 	{
-		// 1. usage 派生的默认值表(自动压缩格式 + sRGB + mip)。
 		{
 			TextureImportSettings color;
 			color.Usage = TextureUsage::Color;
@@ -132,7 +129,6 @@ int main()
 			CHECK(hdr.EffectiveCompression() == TextureCompression::None);
 		}
 
-		// 2. YAML 解析:显式字段 / 未知字段报错 / 越界报错 / 序列化往返。
 		{
 			TextureImportSettings settings;
 			std::string error;
@@ -173,18 +169,16 @@ int main()
 			CHECK(error.find("unknown value") != std::string::npos);
 		}
 
-		// 3. Hash 口径:显式但等效的字段不改变键;实质变化必须改变键。
 		{
 			TextureImportSettings a;
 			TextureImportSettings b;
 			b.SrgbExplicit = true;
-			b.Srgb = true;   // Color 默认就是 sRGB ⇒ 等效
+			b.Srgb = true;
 			CHECK(a.Hash() == b.Hash());
 			b.Compression = TextureCompression::None;
 			CHECK(a.Hash() != b.Hash());
 		}
 
-		// 4. 资产磁盘往返 + 缺文件 = 默认 + 资产路径口径。
 		{
 			TempDir temp;
 			const std::filesystem::path asset = temp.path / "textures" / "Icon.wtex";
@@ -208,7 +202,6 @@ int main()
 			CHECK(LoadTextureImportSettings(temp.path / "nope.wtex", missing, error));
 			CHECK(missing.Usage == TextureUsage::Color);
 
-			// `source:` 解析 + 坏值(有 `..`)在目录烘焙时被拒(见 §9)。
 			TextureImportSettings withSource;
 			CHECK(TextureImportSettings::Parse("source: \"textures/Other.png\"\nusage: data\n",
 				withSource, error));
@@ -217,7 +210,6 @@ int main()
 			CHECK(TextureImportSettings::Parse("source: \"\"\n", withSource, error) == false);
 		}
 
-		// 5. SHA-256 标准向量(空串 + "abc")。
 		{
 			const std::vector<uint8_t> abc = { 'a', 'b', 'c' };
 			CHECK(World::Crypto::Sha256Hex(abc)
@@ -226,10 +218,9 @@ int main()
 				== "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
 		}
 
-		// 6. 烘焙确定性 + 格式/mip 尺寸口径。
 		{
 			const std::vector<uint8_t> source = MakeTga(8, 8, MakeGradient(8, 8));
-			TextureImportSettings color;   // 默认颜色 = BC7 + mip
+			TextureImportSettings color;
 			std::vector<uint8_t> first;
 			std::vector<uint8_t> second;
 			TextureArtifactHeader firstHeader;
@@ -237,7 +228,7 @@ int main()
 			std::string error;
 			CHECK(TextureCompiler::BakeBytes(source, color, first, firstHeader, error));
 			CHECK(TextureCompiler::BakeBytes(source, color, second, secondHeader, error));
-			CHECK(first == second);   // 逐字节确定
+			CHECK(first == second);
 			CHECK(firstHeader.Format == TextureBlockFormat::Bc7);
 			CHECK(firstHeader.Srgb);
 			CHECK(firstHeader.MipCount == 4);
@@ -267,7 +258,6 @@ int main()
 			CHECK(uiHeader.Srgb);
 		}
 
-		// 7. max_size 等比缩放(8x4 → 4x2)+ 非 4 倍边长补齐。
 		{
 			const std::vector<uint8_t> source = MakeTga(8, 4, MakeGradient(8, 4));
 			TextureImportSettings settings;
@@ -279,20 +269,19 @@ int main()
 			CHECK(TextureCompiler::BakeBytes(source, settings, artifact, header, error));
 			CHECK(header.Width == 4 && header.Height == 2);
 			CHECK(header.Format == TextureBlockFormat::Bc4);
-			CHECK(header.MipDataSize(0) == 1 * 8);    // 4x2 = 1 个 4x4 块
+			CHECK(header.MipDataSize(0) == 1 * 8);
 			CHECK(header.MipCount == 3);              // 4x2 → 2x1 → 1x1
 
 			const std::vector<uint8_t> odd = MakeTga(5, 3, MakeGradient(5, 3));
-			TextureImportSettings oddSettings;   // 不带 max_size:专门验"非 4 倍边长按块补齐"
+			TextureImportSettings oddSettings;
 			oddSettings.Usage = TextureUsage::Data;
 			std::vector<uint8_t> oddArtifact;
 			TextureArtifactHeader oddHeader;
 			CHECK(TextureCompiler::BakeBytes(odd, oddSettings, oddArtifact, oddHeader, error));
 			CHECK(oddHeader.Width == 5 && oddHeader.Height == 3);
-			CHECK(oddHeader.MipDataSize(0) == 2 * 1 * 8);   // 5x3 → ceil(5/4)xceil(3/4) 块
+			CHECK(oddHeader.MipDataSize(0) == 2 * 1 * 8);
 		}
 
-		// 8. 产物解析:往返一致 + 坏头/截断被拒。
 		{
 			const std::vector<uint8_t> source = MakeTga(4, 4, MakeGradient(4, 4));
 			TextureImportSettings settings;
@@ -320,7 +309,6 @@ int main()
 			CHECK(!error.empty());
 		}
 
-		// 9. 目录烘焙:资产(`.wtex`)生效 + 无资产源图走默认 + 缓存命中 + 改设置后重烘 + 坏资产被拒。
 		{
 			TempDir temp;
 			const std::filesystem::path sourceRoot = temp.path / "assets";
@@ -330,39 +318,32 @@ int main()
 			WriteFile(sourceRoot / "textures" / "B.tga", MakeTga(8, 8, MakeGradient(8, 8)));
 			WriteFile(sourceRoot / "textures" / "C.tga", MakeTga(8, 8, MakeGradient(8, 8)));
 			WriteFile(sourceRoot / "textures" / "D.tga", MakeTga(8, 8, MakeGradient(8, 8)));
-			// 同主名两个源图(无资产)= 产物名撞车(<主名>.wtexc)⇒ 只烘一个,另一个报错。
 			WriteFile(sourceRoot / "textures" / "E.png", MakeTga(8, 8, MakeGradient(8, 8)));
 			WriteFile(sourceRoot / "textures" / "E.jpg", MakeTga(8, 8, MakeGradient(8, 8)));
 			{
-				// 资产 = `<主名>.wtex`;缺省 source = 同目录同主名的图片。
 				std::ofstream asset(sourceRoot / "textures" / "B.wtex", std::ios::trunc);
 				asset << "usage: normal\n";
 			}
 			{
-				// 显式 source:资产与源图不同名(资产在别处也可)。
 				std::ofstream asset(sourceRoot / "textures" / "C-alias.wtex", std::ios::trunc);
 				asset << "source: \"textures/C.tga\"\nusage: data\ncompression: bc7\n";
 			}
 			{
-				// 坏资产:source 逃出内容根 ⇒ 只这一条失败,其它照烘。
 				std::ofstream asset(sourceRoot / "textures" / "D.wtex", std::ios::trunc);
 				asset << "source: \"../outside.png\"\n";
 			}
 
 			TextureBakeOptions options;
 			TextureBakeStats first = TextureCompiler::BakeDirectory(sourceRoot, outputRoot, cacheDir, options);
-			// A 与 E 的源字节相同、设置相同(color 默认)⇒ 内容寻址缓存共用,只真烘一次。
 			CHECK(first.Baked == 3 && first.UpToDate == 1);
-			CHECK(first.Failed == 2);           // D 的坏 source + E 主名撞车
+			CHECK(first.Failed == 2);
 			CHECK(!first.Errors.empty());
-			// 产物名 = `<主名>.wtexc`(不带源图扩展名)。
 			CHECK(std::filesystem::exists(outputRoot / "textures" / "icons" / "A.wtexc"));
 			CHECK(std::filesystem::exists(outputRoot / "textures" / "B.wtexc"));
 			CHECK(std::filesystem::exists(outputRoot / "textures" / "C.wtexc"));
 			CHECK(!std::filesystem::exists(outputRoot / "textures" / "D.wtexc"));
 			CHECK(std::filesystem::exists(outputRoot / "textures" / "E.wtexc"));
 
-			// A 没有资产 ⇒ 默认 color(BC7+sRGB);C 用资产里的显式 compression: bc7 + data(线性)。
 			auto readArtifact = [&](const std::filesystem::path& path,
 				TextureArtifactHeader& out) -> bool
 			{
@@ -391,7 +372,7 @@ int main()
 
 			TextureBakeStats second = TextureCompiler::BakeDirectory(sourceRoot, outputRoot, cacheDir, options);
 			CHECK(second.Baked == 0 && second.UpToDate == 4);
-			CHECK(second.Failed == 2);          // 坏资产/撞名仍被拒(不静默)
+			CHECK(second.Failed == 2);
 
 			{
 				std::ofstream asset(sourceRoot / "textures" / "B.wtex", std::ios::trunc);
@@ -403,7 +384,6 @@ int main()
 				third.Baked, third.UpToDate);
 		}
 
-		// 10. 单文件容器(`.wtex` = 设置 + `---payload` + 内嵌图像):不依赖任何外部源图。
 		{
 			TempDir temp;
 			const std::filesystem::path sourceRoot = temp.path / "assets";
@@ -417,14 +397,12 @@ int main()
 			std::string error;
 			CHECK(SaveTextureAssetFile(asset, container, error));
 
-			// 读回:头与 payload 都完整。
 			TextureAssetFile reloaded;
 			CHECK(LoadTextureAssetFile(asset, reloaded, error));
 			CHECK(reloaded.Settings.Usage == TextureUsage::Normal);
 			CHECK(reloaded.Payload == payload);
 			CHECK(reloaded.LegacySource.empty());
 
-			// 烘焙:直接用内嵌字节(删除外部任何图片都不影响)。
 			TextureBakeStats stats = TextureCompiler::BakeDirectory(sourceRoot, outputRoot, cacheDir,
 				TextureBakeOptions {});
 			CHECK(stats.Baked == 1 && stats.Failed == 0);
@@ -441,7 +419,6 @@ int main()
 				CHECK(ParseTextureArtifact(bytes, header, error));
 			}
 			CHECK(header.Format == TextureBlockFormat::Bc5);
-			// 头里的 sourceSha256 = **内嵌字节**的 sha256(源图已不是外部文件)。
 			const World::Crypto::Sha256Digest digest = World::Crypto::Sha256(payload);
 			CHECK(std::memcmp(header.SourceSha256, digest.Bytes, 32) == 0);
 		}

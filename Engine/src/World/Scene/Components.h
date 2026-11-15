@@ -137,7 +137,6 @@ namespace World
 	WE_ENUM_END
 
 
-
 	enum class VfxPlaybackState : uint8_t
 	{
 		Stopped = 0,
@@ -230,9 +229,6 @@ namespace World
 
 	struct TagComponent
 	{
-		// 实体名 = **驻留名字标识**(NameId,4B POD),不是 std::string:
-		// 组件因此平凡可拷贝(复制实体/Prefab 实例化是 memcpy),也不再有堆分配。
-		// 名字不是身份(允许重名);人类可读文本经 StringPool::NameOf 取回。
 		NameId Tag;
 
 		TagComponent() = default;
@@ -473,10 +469,6 @@ namespace World
 		WE_SCHEMA_END
 	};
 
-	// P1b D2c:3D 网格渲染组件。
-	// P2a W3:层级关系(父子 + 是否继承父变换)与世界矩阵缓存。
-	// Parent 以 UInt64 存 schema(entt::entity 是 32 位句柄),Children 由读档后按 Parent 重建,
-	// WorldTransformComponent 是缓存不参与序列化。
 	struct HierarchyComponent
 	{
 		entt::entity Parent = entt::null;
@@ -485,9 +477,6 @@ namespace World
 		WE_SCHEMA_BODY(World, HierarchyComponent, Component)
 			WE_SCHEMA_META(Category("Scene"),
 				Doc("Parent link plus whether the parent transform is inherited. The runtime child list lives in the non-schema HierarchyChildrenComponent."))
-			// P2 W3a:字段 id 显式钉住(schema-compiler 的公式值会改写这两个 id,
-			// 而它们已经写进存档;显式 Id 让生成物与既有存档迁移语义一致,--check 门禁才可能为绿)。
-			// Entity32:Parent 在 C++ 侧是 entt::entity(32 位句柄),schema 存 64 位整数。
 			WE_FIELD(Parent, UInt64, Id(0x4849455241524331), Entity32,
 				Doc("Parent entity; cleared = the entity is a root."));
 			WE_FIELD(InheritTransform, Bool, Id(0x4849455241524332), Default(true),
@@ -495,9 +484,6 @@ namespace World
 		WE_SCHEMA_END
 	};
 
-	// WP2(PECS 1.1):运行期子列表缓存。**非 schema**(不入 .entity、不进属性面板、不参与 schema 复制),
-	// 读档后由 SceneSerializer 按 Parent 重建,写路径由 Hierarchy::SetParent / InsertChild 维护。
-	// 拆出来是为了让 HierarchyComponent 保持平凡可拷贝(原 struct 内嵌 std::vector 会带 24B 堆指针)。
 	struct HierarchyChildrenComponent
 	{
 		std::vector<entt::entity> Children;
@@ -508,24 +494,8 @@ namespace World
 		glm::mat4 Matrix { 1.0f };
 	};
 
-	// P6:固定步长 → 渲染插值的内部状态。
 	//
-	// **非 schema**:不入 .entity、不进属性面板、不参与序列化(与 WorldTransformComponent 同口径)。
-	// 只由物理系统(步进前记录)与渲染抽取(写 Model 时读取)使用:
-	//   * `PreviousLocation/Rotation/Scale` = 上一固定步开始时该实体的**局部 TRS**
-	//     (权威分量,不是派生矩阵 —— 见下面 O2 的说明);
-	//   * `Valid` = 是否已有可用的上一帧样本(新建实体第一帧为 false,不插值)。
 	//
-	// 为什么存 TRS 而不是局部矩阵(2026-10-05,O2,基准见标准 §6):
-	//   1. **消费者要的就是 TRS**:`InterpolateRigidTransform` 必须先 normalize 矩阵的三列、
-	//      `quat_cast` 回四元数、取列长当缩放,才能 slerp —— 存矩阵等于"合成了又拆开"。
-	//      直接存 TRS 让这条路一次往返都不做。
-	//   2. **生产者本来就有 TRS**:`TransformComponent` 的权威数据就是 Location/Rotation/Scale;
-	//      存矩阵要在固定步里多算一次 Compose。改存 TRS 后写侧只做 40B 拷贝。
-	//   3. **装进单条 cache line**:44B ≤ 64B(原矩阵版 68B 跨两条线)。实测基准(标准 §6.3):
-	//      遍历 68B 状态 1.435 ns/元素 vs 44B 状态 0.589 ns/元素。
-	//   4. **语义不变**:插值仍在局部分量上做(父子相对关系不会失真),端点与 slerp 口径与
-	//      旧实现一致;少的只是 Compose→Decompose 的浮点往返,因此不会更差。
 	struct PhysicsInterpolationState
 	{
 		glm::vec3 PreviousLocation { 0.0f };
@@ -533,17 +503,11 @@ namespace World
 		glm::vec3 PreviousScale { 1.0f };
 		bool Valid = false;
 	};
-	// 布局棘轮:必须装进单条 cache line(改宽即编译失败,见 ComponentLayoutBudget.h)。
 	static_assert(sizeof(PhysicsInterpolationState) == 44,
 		"PhysicsInterpolationState must stay 44B (TRS + Valid) so it fits one cache line");
 
-	// Mesh 指向导入的模型资产(D5);Mesh 为空时用下面的内置图元 Primitive。
-	// 2026-10-04:组件内**不再有任何字符串/堆持有对象** —— 资产定位符 = 驻留 PathId(4B),
-	// 内置图元 = 固定三值枚举,因此组件平凡可拷贝(复制/Prefab 实例化 = memcpy),
-	// 热路径也不再做每帧字符串归一化(见 Core/StringPool.h 与 contract.asset-identity-and-strings)。
 	struct MeshRendererComponent
 	{
-		// 内置网格形状:固定三值集合 ⇒ 枚举(标识符是值,不是缓冲区)。Mesh 非空时忽略。
 		enum class PrimitiveShape
 		{
 			Cube = 0, Sphere, Plane
@@ -554,21 +518,15 @@ namespace World
 			WE_ENUM_VALUE(Plane);
 		WE_ENUM_END
 
-		// §4.8 R2:两个 4B 标量前置 ⇒ Color 与 8B 对齐的 AssetRef 之间不再有 4B 内部空洞。
 		PrimitiveShape Primitive = PrimitiveShape::Cube;
-		// D5:.wmodel 有节点树时,选择"第几个 mesh"(节点引用 mesh 下标);
-		// 内置 primitive(cube/plane/sphere)与无 submesh 的网格忽略该字段。
 		int32_t MeshIndex = 0;
 		glm::vec4 Color { 1.0f, 1.0f, 1.0f, 1.0f };
 		AssetRef Mesh;
-		// D3:材质资产路径(相对项目内容根,形如 materials/steel.wmat)。
-		// 空 = 旧行为:用上面的 Color 直接作为基色。
 		AssetRef Material;
 
 		WE_SCHEMA_BODY(World, MeshRendererComponent, Component)
 			WE_SCHEMA_META(Category("Rendering"),
 				Doc("Draws a built-in primitive or an imported mesh; MeshIndex selects the mesh inside the model and an empty Material shades with Color."))
-			// 同上:四个字段 id 已随存档/材质资产落盘(D2c/D3 期间手写),显式钉住。
 			WE_FIELD(Primitive, Enum, Id(0x4D4553485052494D), Of(PrimitiveShape),
 				Doc("Built-in primitive used when Mesh is empty."));
 			WE_FIELD(Color, Vec4, Id(0x4D455348434F4C52), Color(),
@@ -577,13 +535,10 @@ namespace World
 				Doc("Imported model asset (.wmodel, path relative to the project content root); empty = use Primitive. glTF/GLB are import sources only: import them first and reference the produced .wmodel."));
 			WE_FIELD(Material, Asset, Id(0x4D4154455249414C), Of("Material"),
 				Doc("Material asset (.wmat); overrides Color and the model's own material slots when set."));
-			// D5:字段 id 显式钉住("MESHINDX"),默认 0;.wmodel 节点树选择 mesh 用。
 			WE_FIELD(MeshIndex, Int32, Id(0x4D455348494E4458), Default(0));
 		WE_SCHEMA_END
 	};
 
-	// 内置图元的**边界字符串**(属性面板 / AI 通道 / 暂存文档文本编辑共用一份,避免各自硬编码)。
-	// 内存里恒为枚举;字符串只在 IO/UI 边界出现(见 contract.asset-identity-and-strings)。
 	inline const char* PrimitiveShapeName(MeshRendererComponent::PrimitiveShape shape)
 	{
 		switch (shape)
@@ -595,7 +550,6 @@ namespace World
 		return "Cube";
 	}
 
-	// 接受枚举名("Cube"/"Sphere"/"Plane",大小写不敏感)或十进制下标;失败返回 false 且不改 out。
 	inline bool ParsePrimitiveShape(const std::string& text, MeshRendererComponent::PrimitiveShape* out)
 	{
 		if (!out) return false;
@@ -609,13 +563,6 @@ namespace World
 		return false;
 	}
 
-	// P1b D5c-4a:蒙皮网格渲染组件(骨骼动画)。
-	// 路径语义与 MeshRendererComponent 一致:.wmodel 是**相对内容根**的逻辑路径
-	// (如 models/rock.wmodel),MeshIndex 选择模型里的第几个 mesh(该 mesh 的 SkinIndex
-	// 决定用哪套骨架);Material 空 = 走模型的材质槽/Color 回退。
-	// AnimationClip 空 = 第 0 条 clip;Time 是动画系统每帧写入的运行态(允许进 schema,
-	// Play/Simulate 下由 AnimationSystem 写,属性面板只读)。
-	// 字段 id 全部显式钉住("SK…" ASCII):一旦写进 .entity 存档就不能再改,否则旧场景迁移语义漂移。
 	struct SkinnedMeshRendererComponent
 	{
 		AssetRef Mesh;
@@ -746,32 +693,22 @@ namespace World
 	static_assert(sizeof(ParallaxLayerComponent) == 32, "ParallaxLayerComponent must be exactly 32 bytes");
 	static_assert(std::is_trivially_copyable_v<ParallaxLayerComponent>, "ParallaxLayerComponent must be trivially copyable");
 
-	// PECS(相机组件数据导向化):投影矩阵这类派生量不进组件,改由 CameraSystem 按
-	// (CameraSettings 参数, 有效宽高比, 视口尺寸)指纹脏标记缓存到本组件。
 	//
-	// **非 schema**:不入 .entity、不进属性面板、不参与序列化(与 WorldTransformComponent 同口径)。
-	// 由 Scene 在结构提交点预建(OnRuntimeStart / 组件新增),运行期只更新字段值。
 	struct CameraViewComponent
 	{
-		Camera View { glm::mat4(1.0f) };   // 帧数据:只含投影矩阵
-		CameraSettings LastParams {};        // 指纹:上次算投影时用的(已钳制)参数
+		Camera View { glm::mat4(1.0f) };
+		CameraSettings LastParams {};
 		float LastAspectRatio = 1.0f;
 		uint32_t LastViewportWidth = 0;
 		uint32_t LastViewportHeight = 0;
 		bool Valid = false;
 	};
 
-	// P1b D4:灯光组件(前向渲染,每帧打包进全局 set0 的灯光 UBO)。
-	// 上限:方向光 1 盏(只取第一盏,阴影也只做它)、点光 7 盏、合计 8 个 UBO 槽位;
-	// 超出的按 registry 遍历顺序截断,截断数进 Renderer3D::Statistics 与 [lighting] 日志。
-	// Color 是**线性 sRGB 数值**(与材质 BaseColor 同一约定:着色器里 pow(2.2) 解码)。
 	struct DirectionalLightComponent
 	{
 		glm::vec3 Color { 1.0f, 1.0f, 1.0f };
 		float Intensity = 1.0f;
-		// 光的**传播方向**(从光源指向场景,世界空间;打包时归一化,零向量回退 -Y)。
 		glm::vec3 Direction { 0.35f, -0.7f, 0.6f };
-		// 主方向光是否跑阴影通道(2048² 深度图,3×3 PCF)。
 		bool CastShadow = false;
 
 		WE_SCHEMA_BODY(World, DirectionalLightComponent, Component)
@@ -792,7 +729,6 @@ namespace World
 	{
 		glm::vec3 Color { 1.0f, 1.0f, 1.0f };
 		float Intensity = 1.0f;
-		// 衰减范围(世界单位):衰减系数 = saturate(1 - d/range)^2。
 		float Range = 10.0f;
 
 		WE_SCHEMA_BODY(World, PointLightComponent, Component)
@@ -807,8 +743,6 @@ namespace World
 		WE_SCHEMA_END
 	};
 
-	// 场景级环境光:多盏时**第一盏**生效;没有该组件时用 0.25 灰默认值
-	// (与 D4 之前的占位实现同观感,既有场景不会突然全黑)。
 
 	struct SpotLight3DComponent
 	{
@@ -1072,7 +1006,6 @@ namespace World
 	static_assert(std::is_trivially_copyable_v<FreeformLight2DComponent>, "FreeformLight2DComponent must be trivially copyable");
 
 
-
 	struct RigidBody2DComponent
 	{
 		enum class BodyType
@@ -1090,10 +1023,7 @@ namespace World
 		// (same shape as 3D's Physics3DWorld::Impl::m_Bodies). The component keeps only
 		// schema fields, so copies/prefab instances can never carry another entity's handle.
 		bool FixedRotation = false;
-		// P7:连续碰撞检测(Box2D b2BodyDef.isBullet)—— 高速小物体不会隧穿。
 		bool Ccd = false;
-		// P5 碰撞过滤(Box2D b2Filter 口径):Layer = 本体的类别位,Mask = 允许与本体碰撞的类别位。
-		// 两个形变体必须**互相**通过 (LayerA & MaskB) && (LayerB & MaskA) 才会产生接触/事件。
 		std::uint32_t Layer = 1u;
 		std::uint32_t Mask = 0xFFFFFFFFu;
 
@@ -1121,7 +1051,6 @@ namespace World
 		float Friction = 0.5f;
 		float Restitution = 0.2f;
 		bool ShowCollider = true;
-		// P5:传感器 = 只发 TriggerEvent、不产生碰撞响应(Box2D 逐 shape 的 isSensor)。
 		bool IsSensor = false;
 
 		WE_SCHEMA_BODY(World, BoxCollider2DComponent, Component)
@@ -1152,7 +1081,6 @@ namespace World
 		float Friction = 0.5f;
 		float Restitution = 0.2f;
 		bool ShowCollider = true;
-		// P5:传感器 = 只发 TriggerEvent、不产生碰撞响应(Box2D 逐 shape 的 isSensor)。
 		bool IsSensor = false;
 
 		WE_SCHEMA_BODY(World, CircleCollider2DComponent, Component)
@@ -1642,13 +1570,8 @@ namespace World
 	static_assert(std::is_trivially_copyable_v<SurfaceEffector2DComponent>, "SurfaceEffector2DComponent must be trivially copyable");
 
 
-	// P1b D6:3D 物理(Jolt)组件。字段 id 全部显式钉住("RB3D…"/"…3D…" ASCII):
-	// 组件一旦写进 .entity 存档就不能再改 id,否则旧场景迁移语义会漂移,--check 门禁也要求
-	// 生成物与注解逐字节一致。
 	struct RigidBody3DComponent
 	{
-		// 枚举名必须模块内唯一(schema-compiler 的 WE_ENUM_SCHEMA 只接受单个标识符,
-		// 不能写成 RigidBody3DComponent::BodyType);2D 已经占用了 BodyType。
 		enum class MotionType
 		{
 			Static = 0, Kinematic, Dynamic
@@ -1659,23 +1582,16 @@ namespace World
 			WE_ENUM_VALUE(Dynamic);
 		WE_ENUM_END
 
-		// 默认 Static(与 RigidBody2DComponent 同口径:挂上不会自己掉下去)。
 		MotionType Type = MotionType::Static;
-		// Dynamic 刚体的质量(由形状质量属性折算惯量);Static/Kinematic 忽略。
 		float Mass = 1.0f;
 		float LinearDamping = 0.0f;
 		float AngularDamping = 0.0f;
 		float Friction = 0.5f;
 		float Restitution = 0.2f;
 		bool UseGravity = true;
-		// P7:连续碰撞检测(Jolt EMotionQuality::LinearCast)—— 高速小物体不会隧穿。
 		bool Ccd = false;
-		// P5 碰撞过滤(Jolt ObjectLayer 口径):Layer = 本体的类别位,Mask = 允许与本体碰撞的类别位。
-		// 两个刚体必须**互相**通过 (LayerA & MaskB) && (LayerB & MaskA) 才会产生接触/事件。
 		std::uint32_t Layer = 1u;
 		std::uint32_t Mask = 0xFFFFFFFFu;
-		// P5 传感器:Jolt 的传感器是**刚体级**(整刚体只发 TriggerEvent、不产生碰撞响应)。
-		// 与 2D 的"逐 shape"语义不同 —— 见 docs/dev/scripting-architecture.md。
 		bool IsSensor = false;
 
 		WE_SCHEMA_BODY(World, RigidBody3DComponent, Component)
@@ -1706,7 +1622,6 @@ namespace World
 		WE_SCHEMA_END
 	};
 
-	// 盒体碰撞:HalfExtents 是**局部半尺寸**,随 TransformComponent.Scale 缩放;Offset 是局部偏移(不缩放)。
 	struct BoxCollider3DComponent
 	{
 		glm::vec3 HalfExtents { 0.5f, 0.5f, 0.5f };
@@ -1737,7 +1652,6 @@ namespace World
 		WE_SCHEMA_END
 	};
 
-	// 胶囊:轴沿实体的局部 Y 轴(与 Jolt CapsuleShape 的约定一致),HalfHeight 是圆柱段半高(不含两端半球)。
 	struct CapsuleCollider3DComponent
 	{
 		float Radius = 0.5f;
@@ -1756,14 +1670,8 @@ namespace World
 		WE_SCHEMA_END
 	};
 
-	// P7:关节/约束(两个刚体之间)。
 	//
-	// 归属:关节写在**主实体**上,`Connected` 指向另一个实体;两侧必须是同一后端
-	// (主实体挂 RigidBody2DComponent ⇒ Box2D 关节;挂 RigidBody3DComponent ⇒ Jolt 约束)。
-	// 两个实体各自挂一份、互相引用同一个 Connected 会重复建关节 —— 校验期拒绝。
 	//
-	// 局部连接点:`AnchorSelf` 在主实体局部空间,`AnchorOther` 在对方实体局部空间
-	// (2D 用 x/y,z 忽略;3D 用 xyz)。`Axis` 是 Hinge 的旋转轴(主实体局部空间)。
 	struct JointComponent
 	{
 		enum class JointKind
@@ -1780,9 +1688,7 @@ namespace World
 		JointKind Type = JointKind::Fixed;
 		glm::vec3 AnchorSelf { 0.0f };
 		glm::vec3 AnchorOther { 0.0f };
-		// Hinge 的旋转轴(主实体局部空间,无需归一化)。
 		glm::vec3 Axis { 0.0f, 1.0f, 0.0f };
-		// Distance:允许的距离区间;< 0 = 用启动时两锚点之间的实际距离。
 		float MinDistance = -1.0f;
 		float MaxDistance = -1.0f;
 		// Whether collision between connected rigid bodies is permitted (defaults to false).
@@ -1811,12 +1717,8 @@ namespace World
 		WE_SCHEMA_END
 	};
 
-	// 网格碰撞:Mesh 空 = 用同实体 MeshRendererComponent.Mesh(相对内容根的 .wmodel 路径);
-	// ConvexHull 可挂 Static/Kinematic/Dynamic,StaticTriangles 只允许 Static 刚体(运行时拒绝)。
 	struct MeshCollider3DComponent
 	{
-		// 枚举名不能叫 Mode:字段也叫 Mode,同名成员变量会遮蔽嵌套类型名
-		// (生成代码里的 static_cast<MeshCollider3DComponent::Mode> 会解析成非静态成员)。
 		enum class ColliderMode
 		{
 			ConvexHull = 0, StaticTriangles
@@ -1839,21 +1741,14 @@ namespace World
 		WE_SCHEMA_END
 	};
 
-	// Level 2.0 数据层归属。实体属于哪些关卡数据层(Base_World / Day / Night / 剧情分支…),
-	// 位掩码与关卡包 manifest 的 DataLayers[].Mask 对应。
 	//
-	// 场景另持"当前激活掩码"(Scene::SetActiveDataLayers),渲染与脚本按 `Mask & Active` 剔除 ——
-	// 昼夜/战损这类"同一空间多套内容"因此是**真实可编辑的数据**(component 随 `.entity` 落盘、
-	// 在属性面板里可改),而不是只在面板上翻一个不起作用的开关。
-	// 大世界空间分区特定区域覆盖卷 (Partition Volume)
-	// 用于繁华城镇、高密建筑群、地下矿洞等特定区域的局部细切分块(如 16m/32m)与流送半径覆盖。
 	struct PartitionVolumeComponent
 	{
-		glm::vec3 HalfExtents { 50.0f, 25.0f, 50.0f }; // 半长宽高（范围：长100m, 高50m, 宽100m）
-		uint32_t OverrideCellSize { 16 };             // 局部特化分块边长(米): 16, 32 等
-		float OverrideStreamingRadius { 64.0f };      // 局部流送加载半径(米)
-		bool Active { true };                         // 是否启用该区域覆盖
-		uint8_t _Padding[3] { 0, 0, 0 };              // 补齐 24B
+		glm::vec3 HalfExtents { 50.0f, 25.0f, 50.0f };
+		uint32_t OverrideCellSize { 16 };
+		float OverrideStreamingRadius { 64.0f };
+		bool Active { true };
+		uint8_t _Padding[3] { 0, 0, 0 };
 
 		PartitionVolumeComponent() = default;
 		PartitionVolumeComponent(const glm::vec3& extents, uint32_t cellSize = 16, float radius = 64.0f)
@@ -1882,7 +1777,7 @@ namespace World
 
 	struct LevelEntityComponent
 	{
-		uint32_t DataLayerMask { 1 };   // 1 = Base_World(常驻层)
+		uint32_t DataLayerMask { 1 };
 
 		LevelEntityComponent() = default;
 		explicit LevelEntityComponent(uint32_t mask) : DataLayerMask(mask) {}
@@ -2286,16 +2181,7 @@ namespace World
 	static_assert(offsetof(AnimGraphComponent, EnableRootMotion) == 33, "EnableRootMotion offset mismatch");
 
 	// -----------------------------------------------------------------------
-	// 通用 IK（I1）：两骨链求解（髋→膝→踝 / 肩→肘→腕 …）。
 	//
-	// 设计口径：
-	//   * **通用系统**：TwoBoneIkComponent 只描述"哪条链、目标在哪、权重多少"，
-	//     不关心是脚、手还是尾巴；同一个角色可以挂任意多条链（每条链一个目标实体）。
-	//   * OwnerUuid 指向被驱动的动画实体（UUIDComponent.m_UUID）；求解发生在
-	//     AnimGraph 姿态求值之后、调色板构建之前，与状态机/混合空间正交。
-	//   * TargetUuid 非 0 时用该实体世界位置作为目标（可被动画/关卡脚本移动）；
-	//     否则用 TargetPosition（世界坐标）。
-	//   * 脚步 IK = 通用求解器之上的一个示例驱动（FootIkComponent），不是特例硬编码。
 	// -----------------------------------------------------------------------
 	struct TwoBoneIkComponent
 	{
@@ -2347,7 +2233,6 @@ namespace World
 	static_assert(offsetof(TwoBoneIkComponent, Enabled) == 48, "Enabled offset mismatch");
 
 	// Foot IK: terrain adaptation driver component above the generic IK solver.
-	// 它不包含任何求解数学 —— 只是把左右脚的落地目标算出来，再各发一条 TwoBoneIk 请求。
 	struct FootIkComponent
 	{
 		float Weight { 1.0f };                    // 4B  (offset 0)
@@ -3362,10 +3247,6 @@ namespace World
 	static_assert(offsetof(LocalWindComponent, ImpulseActive) == 29, "ImpulseActive offset mismatch");
 
 
-
-	// 编辑器专属标记组件 (EditorOnly)。挂载该组件的实体仅在编辑器中存在；
-	// 在关卡流送烘焙 (LevelCooker) 时强制剔除，不进入 .wchunk / .wpak，
-	// 且在纯运行时 (Runtime / Packaged) 加载场景时自动防御过滤。
 	struct EditorOnlyComponent
 	{
 		uint8_t IncludeChildren { 1 };       // 1B (offset 0): 1 = include all child entities as EditorOnly
@@ -3384,6 +3265,5 @@ namespace World
 	static_assert(std::is_trivially_copyable_v<EditorOnlyComponent>, "EditorOnlyComponent must be trivially copyable");
 	static_assert(offsetof(EditorOnlyComponent, IncludeChildren) == 0, "IncludeChildren offset mismatch");
 }
-
 
 

@@ -118,17 +118,8 @@ namespace World
 
 		std::string FormatFloat(float value)
 		{
-			// U23:必须保证 float → 文本 → float **逐位可逆**。
 			//
-			// 旧写法是 std::fixed + precision(6):0.1f + 0.2f(= 0.30000001192092896)写成
-			// "0.300000",而 MaterialLibrary::Save 的回读校验当时按逐位相等比较 —— 于是
-			// "拖一下滑杆再保存"会报 "Save failed: 写入校验失败",磁盘其实已经写了、
-			// 脏标记却永远清不掉(U22 实测复现)。
 			//
-			// std::to_chars 给的是"最短往返表示":能用 1 位小数表示的写 1 位,精度不够的
-			// 自动加位数,读回**始终是同一个 float**;同时比 fixed + 9 位小数可读
-			// (0.3 写 "0.3"、0.25 写 "0.25")。非有限值(np/inf)没有往返语义,回落到
-			// 旧格式,让 Parse/校验按原路径拒绝,而不是写出无法解析的字面量。
 			if (std::isfinite(value))
 			{
 				char buffer[64] = {};
@@ -140,7 +131,6 @@ namespace World
 			stream.precision(6);
 			stream << std::fixed << value;
 			std::string text = stream.str();
-			// 去掉多余的尾随 0(保持文件可读),但至少保留一位小数。
 			while (text.size() > 3 && text.back() == '0' && text[text.size() - 2] != '.')
 				text.pop_back();
 			return text;
@@ -171,8 +161,6 @@ namespace World
 			return out;
 		}
 
-		// Parent 这类逻辑路径:正常路径写裸标量(与方案的格式示例一致,可读),
-		// 只有会破坏 YAML 的字符(首尾空白、'#'、': '、引号、反斜杠、换行、制表)才加引号。
 		bool NeedsQuoting(const std::string& text)
 		{
 			if (text.empty())
@@ -195,10 +183,6 @@ namespace World
 			return NeedsQuoting(text) ? Quote(text) : text;
 		}
 
-		// M4-S2:`.wmat` 的 Params 值(值文本,见 MaterialParams.h)。
-		//  - 标量:原样文本("0.25" / "true" / "textures/icon.png");
-		//  - 序列:[a, b, c](空白归一,值文本是逗号分隔);
-		//  - 其它(嵌套映射等)不支持 —— 调用方按错误处理。
 		bool ReadParamValueText(const YAML::Node& node, std::string* out)
 		{
 			if (node.IsScalar())
@@ -223,7 +207,6 @@ namespace World
 			return false;
 		}
 
-		// 写 .wmat 时的值形态:知道声明类型 → 数字/布尔/序列/字符串;不知道 → 按标量文本写。
 		std::string FormatParamValueText(const std::string& name, const std::string& value,
 			const std::vector<MaterialParamDecl>* paramDecls)
 		{
@@ -254,7 +237,6 @@ namespace World
 			return FormatLogicalPath(value);
 		}
 
-		// 字段 ↔ MaterialDesc 成员的唯一映射(读/写/比较都走它,避免 9 个字段在 3 处各抄一遍)。
 		void AssignField(MaterialDesc& target, const MaterialDesc& source, MaterialField field)
 		{
 			switch (field)
@@ -304,8 +286,6 @@ namespace World
 	{
 		if (m_Desc == desc)
 			return;
-		// 逐字段比较:变了的值 = 这次是显式写入 → 记进覆盖集(M3)。
-		// 老调用点(整份拷贝)因此仍然写全字段;只改一个字段的调用点只把那个字段记成覆盖。
 		for (uint8_t index = 0; index < static_cast<uint8_t>(MaterialField::Count); ++index)
 		{
 			const MaterialField field = static_cast<MaterialField>(index);
@@ -317,7 +297,6 @@ namespace World
 		if (shaderChanged)
 		{
 			m_HasShaderOverride = true;
-			// shader 换了 → 注解参数表随之刷新(读盘由库负责)。
 			MaterialLibrary::Get().RefreshParams(*this);
 		}
 		BumpRevision();
@@ -326,12 +305,11 @@ namespace World
 	void Material::RevertField(MaterialField field)
 	{
 		if (!m_Overrides.Has(field))
-			return;   // 已经是继承态:no-op(不动 Revision、不动脏标记)
+			return;
 		const MaterialDesc& inherited = m_Parent ? m_Parent->GetDesc() : MaterialIO::DefaultMaterialDesc();
 		AssignField(m_Desc, inherited, field);
 		m_Overrides.Clear(field);
 		BumpRevision();
-		// 值可能没变,但文件里那一行必须消失 —— 只有保存才落地,所以标记未保存。
 		MarkDirty(true);
 	}
 
@@ -400,9 +378,6 @@ namespace World
 		return normalized == defaultNormalized;
 	}
 
-	// M4-S3:表面管线键。覆盖(编辑器预览)优先,否则用规范化的 shader 路径;
-	// 没有 shader 引用 → 空串(不参与表面管线)。规范化与 .wmat/资产路径同一口径,
-	// 保证"保存前后"和"场景/预览"拿到的是同一个键。
 	std::string Material::SurfaceKey() const
 	{
 		if (!m_SurfaceKeyOverride.empty())
@@ -439,8 +414,6 @@ namespace World
 	{
 		if (name.empty())
 			return;
-		// 类型已知时把值归一(序列空白、Color 补 alpha、0.5f → 0.5),保存回读才稳定;
-		// 类型不符的值原样保留(靠 ParamWarnings 提示,不静默改写用户输入)。
 		std::string stored = value;
 		if (const MaterialParamDecl* decl = FindParamDecl(m_ParamDecls, name))
 		{
@@ -454,7 +427,7 @@ namespace World
 			if (entry.Name != name)
 				continue;
 			if (entry.Value == stored)
-				return;   // 值没变:不动 Revision / 脏标记
+				return;
 			entry.Value = stored;
 			RecomputeParamWarnings();
 			BumpRevision();
@@ -497,7 +470,6 @@ namespace World
 				normalized.push_back(c == '\\' ? '/' : c);
 			while (normalized.rfind("./", 0) == 0)
 				normalized.erase(0, 2);
-			// 去掉重复的斜杠(保留协议风格前缀不在本用例范围)。
 			normalized.erase(std::unique(normalized.begin(), normalized.end(),
 				[](char a, char b) { return a == '/' && b == '/'; }), normalized.end());
 			return normalized;
@@ -587,14 +559,10 @@ namespace World
 			std::string warning;
 			try
 			{
-				// M3:写了哪个字段 = 覆盖哪个字段;没写的字段继承(没有父级 = 引擎内置默认)。
-				// 老文件(v1 全字段)因此得到"全部覆盖",合并结果与 M3 前逐字段一致。
 				if (root["Parent"])
 				{
 					out.ParentPath = NormalizePath(root["Parent"].as<std::string>());
 				}
-				// AssetId 是**必备**字段(2026-10-04 起不做旧格式兼容):
-				// 没有身份的材质无法参与"改名不断链",所以宁可拒绝也不静默降级。
 				if (!root["AssetId"])
 				{
 					result.Error = "材质缺少 AssetId(资产稳定身份);请重新导入或在编辑器中重新保存该材质";
@@ -710,7 +678,6 @@ namespace World
 				return result;
 			}
 
-			// 夹紧/越界警告与 M3 前逐字一致(未覆盖字段用的是引擎默认值,天然在范围内,不会产生噪声)。
 			ClampWarn(out.Values.Metallic, 0.0f, 1.0f, "Metallic", &warning);
 			ClampWarn(out.Values.Roughness, 0.02f, 1.0f, "Roughness", &warning);
 			for (int i = 0; i < 3; ++i)
@@ -737,8 +704,6 @@ namespace World
 				if (document.Overridden.Has(field))
 					AssignField(merged, document.Values, field);
 			}
-			// M4-S2:Shader 是独立可继承字段(不参与 M3 的 MaterialField 位集,免得改变
-			// "全字段 = v1 老写法"的判据)。
 			if (document.HasShader)
 				merged.ShaderPath = document.Values.ShaderPath;
 			return merged;
@@ -762,7 +727,6 @@ namespace World
 			MaterialLoadResult result = parsed;
 			if (!document.ParentPath.empty())
 			{
-				// 纯文本解析不读盘:告诉调用方这条路径拿不到继承值(素材本身仍是可用的)。
 				if (!result.Error.empty()) result.Error.append("; ");
 				result.Error.append("Parent '").append(document.ParentPath)
 					.append("' 未解析(纯文本解析只按引擎默认合并;要继承请用 MaterialLibrary::Load)");
@@ -774,14 +738,11 @@ namespace World
 		std::string SerializeDocument(const MaterialDocument& document,
 			const std::vector<MaterialParamDecl>* paramDecls)
 		{
-			// 不变量:落盘的 .wmat 一定有合法身份(所有入口都在序列化前分配)。
-			// 开发期直接炸出来,避免静默产出一份"读不回来"的文件。
 			WLD_CORE_ASSERT(document.Identity.IsValid(),
 				"MaterialIO::SerializeDocument requires an assigned AssetId");
 			std::ostringstream out;
 			out << "# WorldEngine 材质资产。颜色为 sRGB 空间取值。\n";
 			out << "FormatVersion: " << kMaterialFormatVersion << "\n";
-			// 资产稳定身份:恒写。缺失(手写/外来文件)时写 0,由保存路径补齐后覆盖。
 			out << "AssetId: " << FormatAssetId(document.Identity) << "\n";
 			if (!document.ParentPath.empty())
 				out << "Parent: " << FormatLogicalPath(document.ParentPath) << "\n";
@@ -817,7 +778,6 @@ namespace World
 
 		std::string Serialize(const MaterialDesc& desc, AssetId identity)
 		{
-			// 由完整描述建资产:无父级 + 全字段覆盖(缺字段语义由 MergeDocument 与引擎默认对齐)。
 			MaterialDocument document;
 			document.Identity = identity;
 			document.Values = desc;
@@ -829,8 +789,6 @@ namespace World
 		bool EquivalentForSave(const MaterialDesc& actual, const MaterialDesc& expected, float tolerance)
 		{
 			const float limit = tolerance > 0.0f ? tolerance : 0.0f;
-			// NaN 的 |a-b| <= limit 恒为 false:与逐位比较一样拒绝 NaN。
-			// (名字不用 near:Windows.h 的历史宏 near/far 会把它替换掉。)
 			const auto closeEnough = [limit](float a, float b) { return std::fabs(a - b) <= limit; };
 			const auto nearVec4 = [&closeEnough](const glm::vec4& a, const glm::vec4& b)
 			{
@@ -852,8 +810,6 @@ namespace World
 				&& actual.DoubleSided == expected.DoubleSided;
 		}
 
-		// 内容根解析:项目清单的 content_root = assets(相对清单目录 = 当前项目根)。
-		// MaterialPath 一律按"**相对内容根**"书写;P4-U12 删掉了"再试 Game/ 旧布局"的候选。
 		namespace
 		{
 			std::filesystem::path ResolveOnDisk(const std::string& path, bool forWrite)
@@ -885,7 +841,6 @@ namespace World
 			if (path.empty())
 				return false;
 
-			// 1. VFS 优先(开发目录 provider / 发行包 provider)。
 			if (Application::HasInstance())
 			{
 				std::error_code vfsError;
@@ -897,8 +852,6 @@ namespace World
 				}
 			}
 
-			// 2. 磁盘回退:**内容根**(当前项目根/assets;绝对路径原样命中,不拼内容根)。
-			// P4-U12:删掉"再试 Editor/ 仓库布局"的第二候选 —— 内容根只有一个。
 			const std::filesystem::path candidate = ResolveOnDisk(path, /*forWrite*/ false);
 			std::ifstream file(candidate, std::ios::binary);
 			if (!file)
@@ -917,7 +870,6 @@ namespace World
 				return false;
 			}
 			std::error_code ec;
-			// 写入统一落在内容根下,与 VFS 的开发目录挂载一致。
 			const std::filesystem::path target = ResolveOnDisk(path, /*forWrite*/ true);
 			std::filesystem::create_directories(target.parent_path(), ec);
 			const std::filesystem::path temporary = target.string() + ".tmp";
@@ -933,7 +885,6 @@ namespace World
 			std::filesystem::rename(temporary, target, ec);
 			if (ec)
 			{
-				// Windows 上目标已存在时 rename 会失败:先删再换。
 				std::filesystem::remove(target, ec);
 				ec.clear();
 				std::filesystem::rename(temporary, target, ec);

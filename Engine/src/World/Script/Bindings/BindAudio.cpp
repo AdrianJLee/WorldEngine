@@ -178,7 +178,6 @@ namespace World
 			return result;
 		}
 
-		// ---- 方法实现 ----
 
 		ScriptValue AudioPostEventImpl(const ScriptValue* args, std::size_t count)
 		{
@@ -837,7 +836,6 @@ namespace World
 			return ScriptValue::Number(static_cast<double>(Audio::AudioSystem::Get().GetMusic().GetAudioOffsetMs()));
 		}
 
-		// ---- 描述表 ----
 
 		static const ScriptServiceParam audioPostEventParams[] = {
 			{ "eventId", "string", ScriptServiceArgType::String, true, "Sound event identifier." },

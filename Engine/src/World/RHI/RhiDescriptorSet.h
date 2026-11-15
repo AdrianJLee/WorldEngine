@@ -12,12 +12,12 @@ namespace World::Rhi
 		DescriptorType Type = DescriptorType::CombinedImageSampler;
 		ShaderStageFlags Stages = 0;
 		uint32_t Count = 1;
-		bool VariableCount = false;   // bindless:运行时数组大小
+		bool VariableCount = false;
 	};
 
 	struct DescriptorSetLayoutDesc
 	{
-		std::vector<DescriptorBinding> Bindings;   // 按 Binding 排序,不许重复
+		std::vector<DescriptorBinding> Bindings;
 		std::string DebugName;
 	};
 
@@ -28,9 +28,9 @@ namespace World::Rhi
 		DescriptorType Type = DescriptorType::CombinedImageSampler;
 		Handle<Buffer> Buffer;             // Uniform/Storage
 		uint64_t BufferOffset = 0;
-		uint64_t BufferRange = 0;          // 0 = 全尺寸
+		uint64_t BufferRange = 0;
 		Handle<Rhi::Texture> Texture;      // Sampled/Storage/Input
-		Handle<Sampler> Sampler;           // 独立 Sampler(可选)
+		Handle<Sampler> Sampler;
 		uint32_t BaseMipLevel = 0;
 		uint32_t MipLevelCount = 1;
 		uint32_t BaseArrayLayer = 0;

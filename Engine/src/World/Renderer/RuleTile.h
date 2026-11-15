@@ -10,16 +10,13 @@ namespace World
 {
 	class Tilemap;
 
-	// 8 邻域规则判定状态
 	enum class RuleNeighbor : uint8_t
 	{
-		Ignore = 0,   // 无关 / 通配 (匹配任意状态)
-		This = 1,     // 必须是本类瓦片 / 实体
-		NotThis = 2   // 必须不是本类瓦片 / 空
+		Ignore = 0,
+		This = 1,
+		NotThis = 2
 	};
 
-	// 单条规则项: 8 个方向的邻域约束 + 匹配成功时的目标瓦片 ID
-	// 邻域索引顺序: 0:NW, 1:N, 2:NE, 3:W, 4:E, 5:SW, 6:S, 7:SE
 	struct WLD_API RuleTileRule
 	{
 		uint8_t Neighbors[8] { 0 };
@@ -46,11 +43,8 @@ namespace World
 		void AddRule(const RuleTileRule& rule) { m_Rules.push_back(rule); }
 		void ClearRules() { m_Rules.clear(); }
 
-		// 根据周围 8 格连通状态解析出此单元格应呈现的瓦片 ID
 		uint16_t ResolveTile(const Tilemap& tilemap, int x, int y) const;
 
-		// 生成经典的 47-Tile 行业标准全套自动拼接规则模板
-		// baseTileId: 47 张瓦片在图集中的起始切片 ID (1..N)
 		static RuleTile CreateStandard47Template(std::string name, std::string atlasPath, uint16_t baseTileId);
 
 		std::string SerializeYaml() const;

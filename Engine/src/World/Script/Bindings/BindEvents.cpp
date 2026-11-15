@@ -29,13 +29,11 @@ namespace World
 {
 	namespace
 	{
-		// ---- 事件参数盒装的容量上限(脚本输入不可信,序列化前先设闸) ----
 		constexpr std::size_t kMaxEventValues = 32;
 		constexpr std::size_t kMaxEventPayloadBytes = 8 * 1024;
 		constexpr std::size_t kMaxEventStringBytes = 1024;
 		constexpr std::size_t kMaxSignatureArguments = 32;
 
-		// ---- 事件名目录 ----
 
 		struct EventNameEntry
 		{
@@ -128,7 +126,6 @@ namespace World
 			return nullptr;
 		}
 
-		// ---- 载荷序列化(同一进程内往返;小端按本机字节序 memcpy) ----
 
 		void AppendBytes(std::vector<std::uint8_t>& out, const void* data, std::size_t size)
 		{
@@ -157,22 +154,18 @@ namespace World
 			return ReadBytes(payload, cursor, out, sizeof(T));
 		}
 
-		// ---- 桥状态 ----
 
 		struct EventSubscription
 		{
 			std::uint64_t Id = 0;
 			std::string Name;
 			std::uint32_t TypeId = 0;
-			// owner =(场景令牌 + 实体句柄含版本,组件 id,实例 generation)
 			Entity OwnerEntity;
 			Scene* OwnerScene = nullptr;
 			std::uint64_t OwnerComponent = 0;
 			std::uint64_t OwnerGeneration = 0;
-			// 事件订阅与计时器订阅共用一张表:两者都要按 owner 批量退订。
 			bool IsTimer = false;
 			Gameplay::TimerService::Handle TimerHandle;
-			// 订阅建立时的会话身份:会话重建后旧订阅全部作废(总线/计时器服务已销毁)。
 			std::uint64_t SessionId = 0;
 			ScriptFunctionRef Callback;
 		};
@@ -184,7 +177,6 @@ namespace World
 			std::uint64_t NextSubscriptionId = 1;
 			Gameplay::EventBus* BoundBus = nullptr;
 			std::uint64_t BoundSessionId = 0;
-			// 每个事件名一条总线级分发订阅(惰性建立;桥层再按订阅表逐 handler 调用)。
 			std::unordered_map<std::uint32_t, Gameplay::EventBus::Subscription> NameSubscriptions;
 		};
 
@@ -216,7 +208,6 @@ namespace World
 				app->Timers().Cancel(subscription.TimerHandle);
 		}
 
-		// 退订某个实例的全部订阅(销毁/热重载/回调失败共用);返回退订条数。
 		std::size_t DropOwnerSubscriptions(const Entity& entity, std::uint64_t generation)
 		{
 			EventBridgeState& bridge = Bridge();
@@ -225,7 +216,6 @@ namespace World
 			{
 				if (!SameOwner(subscription, entity, generation))
 					continue;
-				// 计时器订阅先取消,避免 owner 已走后回调仍按步触发。
 					CancelTimerIfAlive(subscription);
 				++removed;
 			}
@@ -239,7 +229,6 @@ namespace World
 			return removed;
 		}
 
-		// 会话重建:旧总线/旧计时器服务已经销毁,直接丢弃全部订阅(引用会被安全释放)。
 		void RebindSession(Gameplay::GameApp& app)
 		{
 			EventBridgeState& bridge = Bridge();
@@ -284,7 +273,6 @@ namespace World
 				[typeId](const Gameplay::EventValue& value) { DispatchBusEvent(typeId, value); }));
 		}
 
-		// ---- Lua 值转换 ----
 
 		ScriptValue BoxEntityForScene(Scene& scene, std::uint32_t rawHandle)
 		{
@@ -323,8 +311,6 @@ namespace World
 			return static_cast<std::uint64_t>(number);
 		}
 
-		// 兼容 `events:on(...)`(冒号,args[0] 是表)与 `events.on(...)`(点号)两种调用;
-		// 返回首个真实参数的下标,并在这里统一做参数个数校验。
 		std::size_t ReceiverOffset(const ScriptValue* args, std::size_t count,
 			std::size_t required, std::size_t maximumAllowed, const char* signature)
 		{
@@ -351,14 +337,12 @@ namespace World
 			return owner;
 		}
 
-		// ---- 当前脚本实例(owner)栈 ----
 
 		std::vector<ScriptEventOwner>& OwnerStack()
 		{
 			return Bridge().OwnerStack;
 		}
 
-		// ---- 订阅调用(事件派发与计时器触发共用) ----
 
 		void InvokeSubscriptionById(std::uint64_t id, const std::vector<ScriptEventValue>& values,
 			const char* phase)
@@ -368,7 +352,6 @@ namespace World
 				EventSubscription* subscription = FindSubscription(id);
 				if (!subscription)
 					return;
-				// 拷贝:回调里可能再 on/off/cancel,集合变化不影响本次调用持有的副本。
 				snapshot = *subscription;
 			}
 			if (!snapshot.Callback.IsValid())
@@ -378,7 +361,6 @@ namespace World
 			}
 
 			Scene* scene = snapshot.OwnerScene;
-			// owner 判活 + 进入"与生命周期回调同源"的派发作用域(白名单结构写在回调里可用)。
 			if (!scene || !snapshot.OwnerEntity.IsValid())
 			{
 				DropOwnerSubscriptions(snapshot.OwnerEntity, snapshot.OwnerGeneration);
@@ -388,7 +370,6 @@ namespace World
 				static_cast<entt::id_type>(snapshot.OwnerComponent), snapshot.OwnerGeneration);
 			if (!scope.IsValid())
 			{
-				// 实例已销毁/已热重载/非 Running:订阅作废,不调用旧闭包。
 				DropOwnerSubscriptions(snapshot.OwnerEntity, snapshot.OwnerGeneration);
 				return;
 			}
@@ -440,7 +421,6 @@ namespace World
 				return;
 			}
 
-			// 先快照订阅 id:handler 内部再 on/off 不会破坏本次派发的遍历。
 			std::vector<std::uint64_t> ids;
 			for (const EventSubscription& subscription : Bridge().Subscriptions)
 				if (!subscription.IsTimer && subscription.TypeId == typeId)
@@ -449,7 +429,6 @@ namespace World
 				InvokeSubscriptionById(id, values, "Event");
 		}
 
-		// ---- Lua 方法实现 ----
 
 		ScriptValue EventsOnImpl(const ScriptValue* args, std::size_t count)
 		{
@@ -463,7 +442,7 @@ namespace World
 			if (!args[base + 1].AsFunction(&callback) || !callback.IsValid())
 				throw std::logic_error("events:on: the second argument must be a function");
 			const ScriptEventOwner owner = RequireCurrentOwner("events:on");
-			(void)RequireEventBus();   // 没有 GameApp 会话 / 会话已重建 → 可读 Lua error
+			(void)RequireEventBus();
 			SubscribeNameOnBus(entry->TypeId);
 
 			EventSubscription subscription;
@@ -612,7 +591,7 @@ namespace World
 			ScriptFunctionRef callback;
 			if (!args[base + 1].AsFunction(&callback) || !callback.IsValid())
 				throw std::logic_error("timers:every: the second argument must be a function");
-			std::uint32_t repeats = 0;   // 0 = 无限重复
+			std::uint32_t repeats = 0;
 			if (count - base == 3)
 			{
 				const double number = RequireNumberArgument(args[base + 2], "timers:every", "count");
@@ -655,7 +634,6 @@ namespace World
 			return ScriptValue::Boolean(true);
 		}
 
-		// ---- 描述表(运行时注册与存根渲染的唯一来源) ----
 
 		const ScriptServiceBinding* EventBindingsDescriptor(std::size_t* count)
 		{
@@ -741,7 +719,6 @@ namespace World
 		return result;
 	}
 
-	// ---- 事件名目录 ----
 
 	bool RegisterScriptEventName(const char* name, const char* argSignature, std::string* error)
 	{
@@ -800,7 +777,6 @@ namespace World
 		return entry ? entry->TypeId : 0;
 	}
 
-	// ---- 载荷盒装 ----
 
 	bool SerializeScriptEventPayload(const std::vector<ScriptEventValue>& values,
 		std::vector<std::uint8_t>* out, std::string* error)
@@ -877,7 +853,7 @@ namespace World
 		}
 		out->clear();
 		if (payload.empty())
-			return true;   // 无参数事件
+			return true;
 		if (payload.size() > kMaxEventPayloadBytes)
 		{
 			if (error) *error = "event payload exceeds " + std::to_string(kMaxEventPayloadBytes) + " bytes";
@@ -972,7 +948,6 @@ namespace World
 		return true;
 	}
 
-	// ---- 绑定注册 ----
 
 	bool RegisterEventBindings(ScriptBindingContext& bindings, std::string* error)
 	{
@@ -1041,7 +1016,6 @@ namespace World
 		return EventBindingsDescriptor(count);
 	}
 
-	// ---- 当前脚本实例(owner)作用域 ----
 
 	void PushScriptEventOwner(const ScriptEventOwner& owner)
 	{
@@ -1065,7 +1039,6 @@ namespace World
 		return true;
 	}
 
-	// ---- 生命周期收口 ----
 
 	std::size_t ReleaseScriptEventOwners(const Entity& owner, std::uint64_t generation)
 	{

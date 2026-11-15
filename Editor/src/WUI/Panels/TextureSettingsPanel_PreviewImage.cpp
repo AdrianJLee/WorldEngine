@@ -8,8 +8,6 @@ using namespace TextureSettingsPanelDetail;
 namespace TextureSettingsPanelDetail
 {
 
-		// 盒式降采样(2x2 → 1);srgb=true 时先转线性再平均(避免缩小后整体变暗)。
-		// 与 TextureCompiler.cpp 的 DownsampleBox 逐字段同口径。
 void DownsampleBox2x(const std::vector<uint8_t>& source, uint32_t sourceWidth, uint32_t sourceHeight, bool srgb, std::vector<uint8_t>& out, uint32_t& outWidth, uint32_t& outHeight){
 			outWidth = std::max(1u, sourceWidth / 2);
 			outHeight = std::max(1u, sourceHeight / 2);
@@ -49,8 +47,6 @@ void DownsampleBox2x(const std::vector<uint8_t>& source, uint32_t sourceWidth, u
 		}
 
 
-		// 等比缩放到"最长边 = maxEdge"(maxEdge = 0 或未超限时原样返回)。逐级 2x 盒式 +
-		// 最后一步最近邻补齐 —— 与 TextureCompiler::ResizeToMaxSize 同一口径(预览与产物尺寸一致)。
 std::vector<uint8_t> ResampleToMaxEdge(const std::vector<uint8_t>& source, uint32_t sourceWidth, uint32_t sourceHeight, uint32_t maxEdge, bool srgb, uint32_t& outWidth, uint32_t& outHeight){
 			outWidth = sourceWidth;
 			outHeight = sourceHeight;
@@ -127,7 +123,6 @@ void PremultiplyAlphaInPlace(std::vector<uint8_t>& pixels){
 		}
 
 
-		// 通道开关:channel 0 = RGB(原样);1..4 = R/G/B/A 单通道 → 灰度(不透明)。
 void ApplyChannelMask(std::vector<uint8_t>& pixels, int channel){
 			if (channel <= 0)
 				return;
@@ -143,9 +138,6 @@ void ApplyChannelMask(std::vector<uint8_t>& pixels, int channel){
 		}
 
 
-		// 产物块格式 → 预览用的 RHI 格式。**一律 UNORM**:WUI 与交换链都是非 sRGB 通道,
-		// 预览要显示"文件里存的字节"(sRGB 是采样期解码,不改变像素内容);用 _SRGB 变体会让
-		// 整个预览偏暗,也与图标/材质缩略图的显示口径不一致。压缩块本身与 sRGB 变体完全相同。
 Rhi::Format PreviewDisplayFormat(TextureBlockFormat format){
 			switch (format)
 			{
@@ -155,7 +147,7 @@ Rhi::Format PreviewDisplayFormat(TextureBlockFormat format){
 				case TextureBlockFormat::Bc4: return Rhi::Format::BC4_UNORM;
 				case TextureBlockFormat::Bc1: return Rhi::Format::BC1_UNORM;
 				case TextureBlockFormat::Bc3: return Rhi::Format::BC3_UNORM;
-				default: return Rhi::Format::Undefined;   // Rgba16f 等暂无上传路径
+				default: return Rhi::Format::Undefined;
 			}
 		}
 
@@ -184,16 +176,11 @@ const char* PreviewStateCode(int state){
 		}
 
 
-		// 产物落点(与内核 `TextureCompiler::BakeDirectory` / `TextureData` 的查找口径一致):
-		// 契约名 = `<同目录>/<源图主名>.wtexc`(2026-09-25 起产物名里不再带源图扩展名,
-		// 见 tools/agents/dispatch/we_editor.md 的"命名口径")。
 std::filesystem::path ArtifactPathForSource(const std::filesystem::path& sourceFile){
 			return sourceFile.parent_path() / (sourceFile.stem().string() + ".wtexc");
 		}
 
 
-		// 容错候选:旧命名 `<源图全名>.wtexc`(内核 lookup 的第二候选)。编辑器只在契约名
-		// 缺失时读它;`.wtexc` 不是资产,内容浏览器里一律不显示。
 std::filesystem::path LegacyArtifactPathForSource(const std::filesystem::path& sourceFile){
 			return std::filesystem::path(sourceFile.string() + ".wtexc");
 		}

@@ -87,11 +87,11 @@ namespace
 		comp.IncludeChildren = 1;
 
 		CHECK(parent.IsEditorOnly());
-		CHECK(child.IsEditorOnly()); // 子实体自动级联继承
+		CHECK(child.IsEditorOnly());
 
 		comp.IncludeChildren = 0;
 		CHECK(parent.IsEditorOnly());
-		CHECK(!child.IsEditorOnly()); // 关闭 IncludeChildren 后子实体不再继承
+		CHECK(!child.IsEditorOnly());
 
 		parent.RemoveComponent<EditorOnlyComponent>();
 		CHECK(!parent.IsEditorOnly());
@@ -103,11 +103,11 @@ namespace
 		std::cout << "[Test] 3. SceneRendererOptions Safe Defaults..." << std::endl;
 
 		SceneRendererOptions options;
-		CHECK(!options.ShowGrid);               // 确保非编辑态地面网格默认关闭
-		CHECK(!options.ShowDebugColliders);     // 确保 2D 碰撞体调试线框默认关闭
-		CHECK(!options.ShowDebugLights);        // 确保 2D 光照调试线框默认关闭
-		CHECK(!options.ShowSelectionOutline);   // 确保选区描边默认关闭
-		CHECK(!options.ShowNavMesh);            // 确保导航网格叠加层默认关闭
+		CHECK(!options.ShowGrid);
+		CHECK(!options.ShowDebugColliders);
+		CHECK(!options.ShowDebugLights);
+		CHECK(!options.ShowSelectionOutline);
+		CHECK(!options.ShowNavMesh);
 	}
 
 	void TestLevelCookerEditorOnlyStripping()
@@ -137,7 +137,6 @@ namespace
 		const Level::CookResult cookResult = Level::LevelCooker::CookPackage(package, tempOutputDir, settings);
 
 		CHECK(cookResult.Success);
-		// 关键断言: 2 个实体中只有 1 个正常实体进入烘焙块，EditorOnly 实体被 100% 物理剥离！
 		CHECK(cookResult.TotalEntitiesCooked == 1);
 
 		std::filesystem::remove_all(tempOutputDir, ec);
@@ -164,19 +163,17 @@ Entities:
       IncludeChildren: 1
 )";
 
-		// 处于 Editor 模式时正常导入
 		EngineEnvironment::SetHostMode(EngineHostMode::Editor);
 		std::string err;
 		size_t appliedInEditor = SceneSerializer::AppendEntityYaml(*scene, docWithEditorOnly, &err);
 		CHECK(appliedInEditor == 1);
 		CHECK(scene->GetRegistry().view<TagComponent>().size() == 1);
 
-		// 处于 Packaged 纯游戏运行环境时，必须防御过滤丢弃
 		EngineEnvironment::SetHostMode(EngineHostMode::Packaged);
 		Ref<Scene> runtimeScene = CreateRef<Scene>(context);
 		size_t appliedInRuntime = SceneSerializer::AppendEntityYaml(*runtimeScene, docWithEditorOnly, &err);
 		CHECK(appliedInRuntime == 0);
-		CHECK(runtimeScene->GetRegistry().view<TagComponent>().size() == 0); // 绝对零残留！
+		CHECK(runtimeScene->GetRegistry().view<TagComponent>().size() == 0);
 
 		EngineEnvironment::SetHostMode(EngineHostMode::Editor);
 	}

@@ -14,8 +14,6 @@ namespace World
 using namespace EditorShellDetail;
 
 
-	// ---- AI 控制通道 ----
-
 bool EditorShell::AiTogglePanel(const std::string& panel){
 		if (panel.empty())
 			return false;
@@ -45,12 +43,9 @@ bool EditorShell::AiTogglePanel(const std::string& panel){
 		}
 		if (!IsDeclaredPanel(panel))
 			return false;
-		// 材质面板是动态实例:先按 id 建出面板对象,再走菜单同一条开关路径。
 		if (panel.rfind("material:", 0) == 0)
 		{
 			EnsureMaterialPanelFromId(panel);
-			// 与 OpenMaterialEditor 同一条默认尺寸:材质面板的窄布局会把贴图下拉挤到窗口外
-			// (实测 480x340 时 Albedo 组合框在 y=782 → 用户根本看不到)。
 			if (!m_Layout.FindFloatMemory(panel, nullptr))
 				m_Layout.FloatMemory.push_back({ panel, Wui::WuiRect { 200.0f, 170.0f, 760.0f, 470.0f } });
 		}
@@ -60,8 +55,6 @@ bool EditorShell::AiTogglePanel(const std::string& panel){
 			if (!m_Layout.FindFloatMemory(panel, nullptr))
 				m_Layout.FloatMemory.push_back({ panel, Wui::WuiRect { 220.0f, 160.0f, 620.0f, 660.0f } });
 		}
-		// P4-U13c:动态 prefab 资产窗口 —— 未打开 → 走 OpenPrefabWindow(默认附加到主窗口);
-		// 已打开(附加标签或可见独立窗口)→ 走菜单同一条开关路径关闭。
 		if (panel.rfind(kPrefabPanelPrefix, 0) == 0)
 		{
 			EnsurePrefabPanelFromId(panel);
@@ -76,8 +69,6 @@ bool EditorShell::AiTogglePanel(const std::string& panel){
 				OpenPrefabWindow(panel.substr(std::strlen(kPrefabPanelPrefix)));
 			return true;
 		}
-		// W9-2:动态脚本面板 —— 未打开 → 走 OpenScriptEditor(默认附加到主窗口);
-		// 已打开(附加标签或可见独立窗口)→ 走菜单同一条开关路径关闭。
 		if (panel.rfind(kScriptPanelPrefix, 0) == 0)
 		{
 			EnsureScriptPanelFromId(panel);
@@ -92,7 +83,6 @@ bool EditorShell::AiTogglePanel(const std::string& panel){
 				OpenScriptEditorNow(panel.substr(std::strlen(kScriptPanelPrefix)));
 			return true;
 		}
-		// PLUG-T3b:插件面板 —— 未建实例先补建,未打开走默认"附加到主窗口",已打开走切换。
 		if (IsPluginPanelId(panel))
 		{
 			EnsurePluginPanelFromId(panel);
@@ -114,10 +104,6 @@ bool EditorShell::AiTogglePanel(const std::string& panel){
 	}
 
 
-	// P3-1②:脚本化"分离 / 挂回"。与顶部挂靠栏拖拽、窗口菜单走同一对既有路径:
-	//   分离 = OpenIndependentPanel(复用已隐藏的窗口 / 必要时新建),附加态先把顶栏标签摘掉;
-	//   挂回 = AttachIndependentWindowToSlot(OS 窗口隐藏 + 顶栏出现切换标签)。
-	// 已处于目标状态时幂等,可读结果写进 message(供脚本直接断言,不必解析布局 JSON)。
 bool EditorShell::AiDetachPanel(const std::string& panel, std::string* message){
 		auto fail = [message](const std::string& text)
 		{
@@ -127,31 +113,26 @@ bool EditorShell::AiDetachPanel(const std::string& panel, std::string* message){
 		};
 		if (panel.empty() || !IsDeclaredPanel(panel))
 			return fail("unknown panel '" + panel + "'");
-		// 形态规则(T03):只有声明为独立窗口的面板才有"附加态/浮动态";停靠形态面板的
-		// 拖出是主窗口内的临时浮动,不在这两个命令的语义里(用 ui.open/拖拽改它的位置)。
 		if (!IsIndependentPanel(panel))
 			return fail("panel '" + panel + "' is a docked panel; ui.detach/ui.attach only apply to independent windows");
 
 		const char* const state = PanelStateLabel(panel);
 		if (std::strcmp(state, "floating") == 0)
 		{
-			// 幂等:已经是目标状态(真 OS 窗口)时不做任何事,只回报现状。
 			if (message)
 				*message = "already floating: " + panel + " (independent OS window)";
 			return true;
 		}
 		const bool wasAttached = std::strcmp(state, "attached") == 0;
 		const std::string before = m_Layout.Serialize();
-		OpenIndependentPanel(panel); // 复用已隐藏的窗口;从未打开过则新建(位置走 FloatRectFor 记忆)
+		OpenIndependentPanel(panel);
 		FloatWindowHost* host = FindFloatHost(panel);
 		if (!host || host->IsHidden())
 		{
-			// 窗口没建起来:附加态/标签保持原样,命令可重试(不制造"既没标签也没窗口"的半状态)。
 			return fail("cannot show independent window for '" + panel + "'");
 		}
 		if (wasAttached)
 		{
-			// 摘掉顶栏标签(与顶栏 ✕ 之后的清理同一份状态):窗口本体保持不变。
 			m_AttachedPanels.erase(std::remove(m_AttachedPanels.begin(), m_AttachedPanels.end(), panel),
 				m_AttachedPanels.end());
 			if (m_ActiveWindowTag == panel)
@@ -159,10 +140,9 @@ bool EditorShell::AiDetachPanel(const std::string& panel, std::string* message){
 		}
 		if (m_Ctx)
 			RecordDockChange(*m_Ctx, "detach", panel, before);
-		// 与顶栏拖出同一条操作记录(category/action/target 口径一致)。
 		if (m_Ctx)
 			m_Ctx->RecordOp("float", "detach", panel, wasAttached ? "attached" : "opened");
-		SaveLayout();   // 形态变了(挂靠 → 浮窗),立刻落盘(P4-UX10)
+		SaveLayout();
 		const Wui::WuiRect rect = host->ScreenRect();
 		if (message)
 		{
@@ -176,8 +156,6 @@ bool EditorShell::AiDetachPanel(const std::string& panel, std::string* message){
 	}
 
 
-	// P4-UX15:把停靠面板切到前台。以前只有 ui.focus(独立窗口),后台标签不渲染 →
-	// 树里没有它的节点,内容浏览器这类停靠面板无法被脚本驱动。
 bool EditorShell::AiActivatePanel(const std::string& panel, std::string* message){
 		auto fail = [message](const std::string& text)
 		{
@@ -242,7 +220,6 @@ bool EditorShell::AiActivatePanel(const std::string& panel, std::string* message
 			if (message) *message = "opened and activated " + panel;
 			return true;
 		}
-		// 停靠面板:把它所在标签组的 Active 指到它(树里没有 = 先按 Window 菜单同一条路打开)。
 		std::function<bool(Wui::DockNode&)> activateInTree = [&](Wui::DockNode& node) -> bool
 		{
 			if (node.IsTabs())
@@ -262,11 +239,6 @@ bool EditorShell::AiActivatePanel(const std::string& panel, std::string* message
 		};
 		if (activateInTree(m_Layout.Root))
 		{
-			// P4-UX16:主窗口正被"已附加的独立窗口"占用时(顶栏标签模式,m_ActiveWindowTag 非空),
-			// 停靠区根本不渲染 —— 此时只回 "activated (dock tab)" 就是假话:实测在内容浏览器里
-			// 新建材质(顺带打开材质编辑器,它默认附加到主窗口)之后,ui.activate content_browser
-			// 返回成功,但面板一个无障碍节点都不回来,后续 ui.invoke 全部落空。
-			// 所以切停靠面板时顺手退回停靠视图(用户点顶栏标签的等效动作)。
 			const bool leftAttachedView = !m_ActiveWindowTag.empty();
 			m_ActiveWindowTag.clear();
 			SaveLayout();
@@ -296,14 +268,13 @@ bool EditorShell::AiAttachPanel(const std::string& panel, std::string* message){
 
 		if (std::strcmp(PanelStateLabel(panel), "attached") == 0)
 		{
-			// 幂等:已经是目标状态(顶栏标签 + 隐藏的 OS 窗口)时不做任何事,只回报现状。
 			if (message)
 				*message = "already attached: " + panel + " (top-bar tag active, OS window hidden)";
 			return true;
 		}
 		const std::string before = m_Layout.Serialize();
 		if (!FindFloatHost(panel))
-			OpenIndependentPanel(panel); // 未打开过:先按独立窗口建出,再走同一条挂靠路径
+			OpenIndependentPanel(panel);
 		AttachIndependentWindowToSlot(panel);
 		if (!FindFloatHost(panel) || std::strcmp(PanelStateLabel(panel), "attached") != 0)
 			return fail("cannot attach panel '" + panel + "'");
@@ -320,7 +291,6 @@ bool EditorShell::AiRequestFloatCapture(const std::string& panel, const std::str
 		FloatWindowHost* host = FindFloatHost(panel);
 		if (!host || host->IsHidden() || path.empty())
 			return false;
-		// 只登记整窗抓图请求:该窗口自己的帧循环会在"UI 提交之后、呈现之前"执行它。
 		Renderer::RequestPresentCapture(host->GetPresentTarget(), path,
 			static_cast<uint32_t>(host->ScreenRect().W), static_cast<uint32_t>(host->ScreenRect().H));
 		return true;
@@ -442,9 +412,6 @@ std::string EditorShell::AiDescribeState() const{
 			}
 			out << "}";
 		}
-		// P3-1②:"附加/浮动态"是第一手断言目标(ui.open → ui.detach → ui.attach 的验收),
-		// 这里按面板 id 列出形态(attached/floating/hidden),与 AttachTag 无障碍节点的
-		// value 走同一个 PanelStateLabel —— 脚本不必去解析 floating/independentWindows 记录。
 		std::vector<std::string> attachPanels = m_Panels;
 		for (const auto& entry : m_PanelRegistry)
 			if (std::find(attachPanels.begin(), attachPanels.end(), entry.first) == attachPanels.end())
@@ -456,8 +423,6 @@ std::string EditorShell::AiDescribeState() const{
 		first = true;
 		for (const std::string& id : attachPanels)
 		{
-			// 只有独立窗口形态的面板才有 attached/floating 两态;停靠面板的浮动是主窗口内
-			// 临时浮动,不属于本清单(形态规则见 T03 / PanelStateLabel)。
 			if (!IsDeclaredPanel(id) || !IsIndependentPanel(id))
 				continue;
 			if (!first)
@@ -470,10 +435,6 @@ std::string EditorShell::AiDescribeState() const{
 	}
 
 
-	// U26:窗口几何(客户区屏幕原点 + 尺寸,均为物理像素),键 = 无障碍节点的 window。
-	// 主窗口 = GLFW 内容区原点(与注入窗口一致);独立窗口 = FloatWindowHost::ScreenRect
-	// (同一份数据也是跨窗口拖放命中用的原点)。隐藏态(附加到主窗口)照常列出,
-	// 但 visible=false —— 脚本由此能判断"面板在主窗口里"(那时节点 window 键是 main)。
 std::string EditorShell::AiWindowRectsJson() const{
 		auto escape = [](const std::string& text)
 		{
@@ -525,7 +486,6 @@ std::string EditorShell::AiWindowRectsJson() const{
 
 
 std::string EditorShell::IndependentWindowPanel(size_t index) const{
-		// 返回该窗口的代表面板(活动标签);调用方以它定位窗口(焦点/收回/挂靠)。
 		if (index >= m_FloatHosts.size() || m_FloatHosts[index]->IsHidden())
 			return std::string();
 		return m_FloatHosts[index]->Panel();
@@ -566,7 +526,6 @@ FloatWindowHost* EditorShell::FindFloatHost(const std::string& panel){
 void EditorShell::EraseFloatHost(FloatWindowHost* host){
 		if (!host)
 			return;
-		// 每窗口屏幕位置缓存以标签为键:宿主销毁时一并清理,避免重建后误判"停稳"。
 		for (const std::string& panel : host->Panels())
 			m_LastFloatScreenRects.erase(panel);
 		m_FloatHosts.erase(std::remove_if(m_FloatHosts.begin(), m_FloatHosts.end(),
@@ -576,14 +535,12 @@ void EditorShell::EraseFloatHost(FloatWindowHost* host){
 
 
 void EditorShell::OpenOrFocusIndependentWindow(const std::string& panel){
-		// 1. 若当前处于顶栏/挂靠槽位附着状态 (Attached Tab)，严格保持附着状态，仅切换并激活该附着标签 (绝不强行脱离附着)
 		if (std::find(m_AttachedPanels.begin(), m_AttachedPanels.end(), panel) != m_AttachedPanels.end())
 		{
 			m_ActiveWindowTag = panel;
 			return;
 		}
 
-		// 2. 若当前为独立浮动 OS 窗口 (Floating Window)，保持浮动状态并前置聚焦
 		if (FloatWindowHost* host = FindFloatHost(panel))
 		{
 			if (host->IsHidden())
@@ -593,7 +550,6 @@ void EditorShell::OpenOrFocusIndependentWindow(const std::string& panel){
 			return;
 		}
 
-		// 3. 尚未打开：走统一的激活/打开逻辑
 		AiActivatePanel(panel, nullptr);
 	}
 
@@ -608,7 +564,6 @@ void EditorShell::ActivatePanel(const std::string& panel){
 
 
 void EditorShell::OpenMaterialEditor(const std::string& path){
-		// 每个材质一个面板 + 独立窗口:同一材质重复打开只是前置焦点(用户 2026-09-16)。
 		const std::string panelId = std::string(kMaterialPanelPrefix) + MaterialLibrary::NormalizePath(path);
 		if (m_PanelRegistry.find(panelId) == m_PanelRegistry.end())
 		{
@@ -618,7 +573,6 @@ void EditorShell::OpenMaterialEditor(const std::string& path){
 			m_Panels.push_back(panelId);
 			m_Layout.FloatMemory.push_back({ panelId, Wui::WuiRect { 200.0f, 170.0f, 760.0f, 470.0f } });
 		}
-		// D10:默认附加到主窗口(用户 2026-09-19);已拖成独立窗口的按原样只前置焦点。
 		OpenPanelAttached(panelId);
 	}
 
@@ -630,7 +584,7 @@ void EditorShell::EnsureMaterialPanelFromId(const std::string& panelId){
 			return;
 		const std::string path = panelId.substr(std::strlen(kMaterialPanelPrefix));
 		if (path == "(unsaved)")
-			return;   // 未落盘的临时面板无法跨会话恢复
+			return;
 		auto panel = std::make_unique<MaterialEditorPanel>(path);
 		panel->OpenMaterial(path);
 		m_PanelRegistry.emplace(panelId, std::move(panel));
@@ -976,11 +930,7 @@ void EditorShell::OpenSoundEventEditor(const std::string& logicalPath)
 }
 
 
-	// ---- P1b D5:模型预览面板(动态实例,id = "model:<逻辑路径>")----
-
 void EditorShell::OpenModelPreview(const std::string& logicalPath){
-		// 每个模型一个面板 + 独立窗口:重复双击只是前置焦点(与材质编辑器同款;
-		// 用户反馈"多次打开会多次叠加"—— 现在打开预览不改场景,放进场景在预览里显式点)。
 		std::string path = logicalPath;
 		std::replace(path.begin(), path.end(), '\\', '/');
 		if (path.empty())
@@ -993,12 +943,9 @@ void EditorShell::OpenModelPreview(const std::string& logicalPath){
 			m_Panels.push_back(panelId);
 			m_Layout.FloatMemory.push_back({ panelId, Wui::WuiRect { 220.0f, 160.0f, 620.0f, 660.0f } });
 		}
-		// D10:默认附加到主窗口(用户 2026-09-19);已拖成独立窗口的按原样只前置焦点。
 		OpenPanelAttached(panelId);
 	}
 
-
-	// ---- P4-U13c:prefab 资产窗口(动态实例,id = "prefab:<逻辑路径>")----
 
 void EditorShell::OpenPrefabWindow(const std::string& logicalPath){
 		OpenPrefabWindowChecked(logicalPath, nullptr);
@@ -1006,8 +953,6 @@ void EditorShell::OpenPrefabWindow(const std::string& logicalPath){
 
 
 bool EditorShell::OpenPrefabWindowChecked(const std::string& logicalPath, std::string* message){
-		// 与 `.wmodel` 预览同款:每个 prefab 一个面板 + 默认附加到主窗口;
-		// 重复打开 = 立刻重读一次 + 前置焦点(资产的"刷新"入口)。
 		std::string path = logicalPath;
 		std::replace(path.begin(), path.end(), '\\', '/');
 		if (path.empty())
@@ -1036,15 +981,12 @@ bool EditorShell::OpenPrefabWindowChecked(const std::string& logicalPath, std::s
 				*message = "panel id '" + panelId + "' is not a prefab window";
 			return false;
 		}
-		// 打开/前置之前先把这份资产读一遍:失败也要开窗口 —— 状态行写可读原因,
-		// 调用方(AI 通道)拿到 false + 同一条原因,不存在"静默成功"。
 		const bool readable = panel->ReloadNow(m_Editor.GetActiveScene().get(), message);
 		OpenPanelAttached(panelId);
 		return readable;
 	}
 
 
-	// P4-U13e:脚本化写字段 —— 复用面板自己的写入口(不是旁路:同样走脏标记/状态行/资产警告)。
 bool EditorShell::SetPrefabPanelField(const std::string& panelId, const std::string& component, const std::string& field, const std::string& value, const std::string& axis, std::string* message){
 		PrefabPanel* prefab = PrefabPanelById(panelId);
 		if (!prefab)
@@ -1058,35 +1000,27 @@ bool EditorShell::SetPrefabPanelField(const std::string& panelId, const std::str
 
 
 void EditorShell::RequestImportDestination(const std::string& sourcePath){
-		// D10-10(用户 2026-09-19):导入位置选择器改成**窗口级模态**(此前是内容浏览器面板
-		// 内的一层覆盖:位置偏、挡不住后面的输入)。范围仍限定内容根内 —— 原生文件夹对话框
-		// 能选到工作区外,那种位置场景/打包都引用不到。状态与目录树由 shell 持有。
 		if (sourcePath.empty())
 			return;
 		m_ImportSourcePath = std::filesystem::path(sourcePath);
 		m_ImportStatus.clear();
-		// 内容根 = 运行期当前项目根(World::Paths):换项目(--project / WLD_PROJECT_DIR)后
-		// 导入位置选择器跟着切,不再固定成编译期默认项目。
 		m_ImportTreeRoot = World::Paths::AssetRoot();
 		m_ImportDestDir = m_ImportTreeRoot;
 		const std::string panel = "content_browser";
 		if (!m_Layout.Contains(panel))
-			DockPanelBackToTree(panel);   // 内容浏览器被关掉时先让它回到停靠树(导入完能直接看到新文件)
+			DockPanelBackToTree(panel);
 		const auto found = m_PanelRegistry.find(panel);
 		if (found != m_PanelRegistry.end())
 			if (auto* browser = dynamic_cast<ContentBrowserPanel*>(found->second.get()))
-				m_ImportDestDir = browser->CurrentDirectory();   // 默认落点 = 当前文件夹
-		// 打开时扫一次内容根 + 重置模态自己的树状态(根行默认展开)。
+				m_ImportDestDir = browser->CurrentDirectory();
 		ScanImportTree();
 		m_ImportTreeOpen.clear();
-		// 默认落点(内容浏览器当前文件夹)可能在深层:把它的祖先链一起展开,
-		// 打开时就能看到"选中"的那一行(只展开,不改选中)。
 		for (std::filesystem::path dir = m_ImportDestDir; dir != m_ImportTreeRoot && dir.has_relative_path();)
 		{
 			m_ImportTreeOpen.insert(dir);
 			const std::filesystem::path parent = dir.parent_path();
 			if (parent == dir)
-				break;   // 防御:到达盘符根仍不等于内容根时停止
+				break;
 			dir = parent;
 		}
 		m_ImportTreeOpen.insert(m_ImportTreeRoot);
@@ -1094,24 +1028,19 @@ void EditorShell::RequestImportDestination(const std::string& sourcePath){
 		m_ImportModalOpen = true;
 		if (m_Ctx)
 		{
-			// 打开前清掉悬着的弹窗;清文本焦点,否则后面面板里已聚焦的输入框还会继续吃键盘输入。
 			m_Ctx->CloseAllPopups();
 			m_Ctx->SetFocus(0);
 			m_Ctx->RecordOp("import", "dest-open", m_ImportSourcePath.filename().string(), "");
 		}
-		WLD_CORE_INFO("[import] 选择导入位置(窗口级模态): {0}", sourcePath);
+		WLD_CORE_INFO("[import] Select import destination (window modal): {0}", sourcePath);
 	}
 
 
 void EditorShell::Notify(const std::string& message){
-		// P4-UX16:面板级短反馈统一进状态栏提示(4s 停留 / 悬停冻结 / 移开 2.6s 宽限后淡出)。
-		// 走同一条 PushNotice = 同一条无障碍节点,脚本与读屏也能读到这句话。
 		PushNotice(message);
 	}
 
 
-	// D10-10:扫内容根下的全部子目录(低频操作:只在打开导入模态时跑一次)。
-	// 与内容浏览器左侧树同一套数据形态:按路径排序 + 根行在最前(Depth 0)。
 void EditorShell::ScanImportTree(){
 		m_ImportTree.clear();
 		std::error_code scanError;
@@ -1121,7 +1050,7 @@ void EditorShell::ScanImportTree(){
 		for (; scanIt != scanEnd; scanIt.increment(scanError))
 		{
 			if (scanError)
-				break;   // 权限错误等:已扫到的部分照常可用(不抛异常、不中断整个选择器)
+				break;
 			const std::filesystem::directory_entry& entry = *scanIt;
 			std::error_code entryError;
 			if (!entry.is_directory(entryError))
@@ -1154,9 +1083,6 @@ void EditorShell::ScanImportTree(){
 	}
 
 
-	// D10-11:窗口级"选择导入位置"模态 —— 居中/遮罩/标题栏/Esc/按钮条走 WuiModal 组件;
-	// "挡住后面所有面板的命中"由 OnRender 的 BeginModalInputBlock/EndModalInputBlock 成对负责
-	// (见那里的顺序说明)。状态行仍归 shell(它有稳定的无障碍 id import.dest.status)。
 void EditorShell::RenderImportDestinationModal(Wui::WuiContext& ctx){
 		const Wui::WuiId modalId = Wui::HashId("modal.importdest");
 		if (m_ImportModalOpen)
@@ -1186,13 +1112,11 @@ void EditorShell::RenderImportDestinationModal(Wui::WuiContext& ctx){
 			m_Theme.TextMuted, 13.0f);
 
 		const float statusH = 20.0f;
-		// 按钮条固定贴 frame 底部(ModalFooter 画),状态行排在它上方。
 		const float statusY = panel.Y + panel.H - Wui::ModalFooterPadding - Wui::ModalFooterHeight - 6.0f - statusH;
 		const Wui::WuiRect treeArea { panel.X + pad, panel.Y + 62.0f, panel.W - pad * 2.0f,
 			std::max(40.0f, statusY - 8.0f - (panel.Y + 62.0f)) };
 		Wui::PanelBackground(ctx, treeArea, { 0.09f, 0.095f, 0.10f, 1 });
 
-		// 可见行:父行折叠 → 整棵子树不显示(m_ImportTree 是"父在子前"的预排序)。
 		std::vector<const ImportTreeRow*> visibleRows;
 		std::vector<Wui::TreeViewItem> treeItems;
 		std::vector<Wui::WuiId> treeItemIds;
@@ -1202,9 +1126,9 @@ void EditorShell::RenderImportDestinationModal(Wui::WuiContext& ctx){
 			if (row.Depth > 0)
 			{
 				if (row.Depth - 1 >= static_cast<int>(openAtDepth.size()))
-					continue;   // 祖先行没显示 → 本行也不显示
+					continue;
 				if (!openAtDepth[row.Depth - 1])
-					continue;   // 直接父行折叠
+					continue;
 			}
 			if (static_cast<int>(openAtDepth.size()) > row.Depth)
 				openAtDepth.resize(static_cast<size_t>(row.Depth));
@@ -1214,11 +1138,9 @@ void EditorShell::RenderImportDestinationModal(Wui::WuiContext& ctx){
 			const std::filesystem::path rel = row.Path.lexically_relative(m_ImportTreeRoot);
 			const std::string relText = (rel == ".") ? std::string() : rel.generic_string();
 			Wui::TreeViewItem item;
-			// 无障碍 id 约定(逐字,与 D10-9 一致):根行 = import.dest.tree.root,
-			// 其它 = import.dest.tree.<相对路径>。
 			item.Id = Wui::HashId(relText.empty() ? "import.dest.tree.root"
 				: ("import.dest.tree." + relText).c_str());
-			item.Label = row.Path.filename().string();   // 根行 = 内容根目录名
+			item.Label = row.Path.filename().string();
 			item.Depth = row.Depth;
 			item.HasChildren = row.HasChildren;
 			item.Expanded = expanded;
@@ -1240,15 +1162,11 @@ void EditorShell::RenderImportDestinationModal(Wui::WuiContext& ctx){
 			}
 			else if (tree.Clicked == static_cast<int>(i))
 			{
-				m_ImportDestDir = row.Path;   // 单选:点行只改选中,不导航
+				m_ImportDestDir = row.Path;
 			}
-			// TreeView 自身不登记行节点(已知限制),按上面的 id 约定手动登记:
-			// AI 可读可点;只登记落在树可视区内的行,避免点到看不见的行。
 			if (i < tree.ItemRects.size() && treeItemIds[i] != 0)
 			{
 				const Wui::WuiRect& rowRect = tree.ItemRects[i];
-				// 只登记"行中心确实落在树可视区内"的行:AI 注入的点击打在行中心,
-				// 半滚出视口的行中心可能压到按钮行,点了会打错目标。
 				const float rowCenterY = rowRect.Y + rowRect.H * 0.5f;
 				if (rowRect.W > 0.0f && rowRect.H > 0.0f
 					&& rowCenterY >= treeArea.Y && rowCenterY <= treeArea.Y + treeArea.H)
@@ -1272,7 +1190,6 @@ void EditorShell::RenderImportDestinationModal(Wui::WuiContext& ctx){
 			Wui::HashId("import.dest.ok"), Wui::HashId("import.dest.cancel"), true, m_Theme);
 		if (footerResult == Wui::ModalResult::Confirm)
 		{
-			// 目的地 = 选中目录相对内容根的路径;**内容根本身传空串**(与内核/cook 约定一致)。
 			const std::filesystem::path destRelative = m_ImportDestDir.lexically_relative(m_ImportTreeRoot);
 			const std::string destRelativeText = destRelative.generic_string();
 			const std::string destination =
@@ -1284,20 +1201,19 @@ void EditorShell::RenderImportDestinationModal(Wui::WuiContext& ctx){
 				m_ImportStatus = message.empty() ? ("已导入到 " + logicalText(m_ImportDestDir)) : message;
 				ctx.RecordOp("import", "dest-ok", m_ImportSourcePath.filename().string(), m_ImportStatus);
 				WLD_CORE_INFO("[import] {0}", m_ImportStatus);
-				// 内容浏览器刷新(它自己的公开入口)+ 模型预览。
 				const auto browserFound = m_PanelRegistry.find("content_browser");
 				if (browserFound != m_PanelRegistry.end())
 					if (auto* browser = dynamic_cast<ContentBrowserPanel*>(browserFound->second.get()))
 						browser->RefreshContents();
 				if (!logicalModel.empty())
 					OpenModelPreview(logicalModel);
-				closeRequested = true;   // 成功后关闭;失败保持打开,用户可改选目录重试。
+				closeRequested = true;
 			}
 			else
 			{
 				m_ImportStatus = message.empty() ? std::string("导入失败(宿主未给出原因)") : message;
 				ctx.RecordOp("import", "dest-failed", m_ImportSourcePath.filename().string(), m_ImportStatus);
-				WLD_CORE_WARN("[import] 导入 '{0}' 失败: {1}", m_ImportSourcePath.string(), m_ImportStatus);
+				WLD_CORE_WARN("[import] Failed to import '{0}': {1}", m_ImportSourcePath.string(), m_ImportStatus);
 			}
 		}
 		else if (footerResult == Wui::ModalResult::Cancel)
@@ -1308,7 +1224,6 @@ void EditorShell::RenderImportDestinationModal(Wui::WuiContext& ctx){
 		if (escapePressed)
 			closeRequested = true;
 
-		// 状态行:选中目录 + 上一次导入的可读结果(失败原因也写在这里)。
 		const std::string statusText = "选中: " + logicalText(m_ImportDestDir)
 			+ (m_ImportStatus.empty() ? std::string() : (" · " + m_ImportStatus));
 		{

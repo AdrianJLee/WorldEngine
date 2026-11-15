@@ -35,7 +35,6 @@ namespace World
 	{
 		namespace fs = std::filesystem;
 
-		// 与 AnimationSystem 的 MeshIndex 语义一致：越界回退 mesh 0。
 		uint32_t SelectMeshIndex(const Asset::WModelData& model, int32_t requested)
 		{
 			if (requested > 0 && static_cast<size_t>(requested) < model.Meshes.size())
@@ -63,10 +62,6 @@ namespace World
 		}
 
 
-
-
-
-		// ---- 资产解析：VFS → AssetRoot → EngineContentRoot（剥 engine/ 前缀） ----
 		std::string StripEnginePrefix(std::string path)
 		{
 			std::string normalized = StringPool::NormalizePath(path);
@@ -104,7 +99,6 @@ namespace World
 
 			const std::string stripped = StripEnginePrefix(logicalPath);
 
-			// 1) 绝对/相对 CWD 的直接路径（测试与编辑器打开路径）。
 			std::error_code ec;
 			if (fs::is_regular_file(logicalPath, ec))
 			{
@@ -112,7 +106,6 @@ namespace World
 				return true;
 			}
 
-			// 2) VFS（打包内容）。命中但磁盘没有对应文件时落到临时文件（LoadFromFile 只吃路径）。
 			std::vector<uint8_t> vfsBytes;
 			const bool vfsHit = ReadVfsBytes(logicalPath, vfsBytes);
 
@@ -190,7 +183,6 @@ namespace World
 			return counter;
 		}
 
-		// 实体世界矩阵：优先用缓存（SceneRenderer/TransformSystem 每帧求解），否则由局部 TRS 合成。
 		glm::mat4 EntityWorldMatrix(const entt::registry& registry, entt::entity entity)
 		{
 			if (const WorldTransformComponent* world = registry.try_get<WorldTransformComponent>(entity))
@@ -211,8 +203,6 @@ namespace World
 
 		float DirectionDegrees(const glm::vec3& localVelocity)
 		{
-			// 面向 +Z 时为 0°，角色自身右侧为 +90°。本工程使用右手系：当角色面向 +Z 时，
-			// 其右方是 -X，因此 X 分量取负后才与「右 = +90°」的混合空间横轴语义一致。
 			return glm::degrees(std::atan2(-localVelocity.x, localVelocity.z));
 		}
 	}
@@ -227,13 +217,10 @@ namespace World
 
 		auto& instances = Instances();
 		const entt::registry& registry = static_cast<const Scene&>(scene).GetRegistry();
-		// 编辑态也会推进动画（视口预览），但 Root Motion 只能改运行态实体 ——
-		// 否则在 Edit 里只是看着角色就会把 Transform 挪走（并写进关卡）。
 		const bool gameplayActive = scene.IsRunning();
 
 		const auto view = registry.view<AnimGraphComponent, SkinnedMeshRendererComponent>();
 
-		// 本场景的缓存清道夫：实体销毁/组件移除后不能继续返回上一帧的调色板。
 		for (auto it = instances.begin(); it != instances.end();)
 		{
 			if (it->second.Owner != &scene)
@@ -268,7 +255,6 @@ namespace World
 			const std::string logicalPath = component.AnimGraphAsset.HasPath()
 				? StringPool::Get().PathOf(component.AnimGraphAsset.Path) : std::string();
 
-			// ---- 资产加载（路径 / mtime 变化或首次尝试时重建；失败不逐帧重读）----
 			bool rebuild = instance.LogicalPath != logicalPath;
 			if (!rebuild && !instance.Loaded && !instance.Warned && !logicalPath.empty())
 				rebuild = true;
@@ -290,7 +276,7 @@ namespace World
 				if (!instance.Warned)
 				{
 					instance.Warned = true;
-					WLD_CORE_WARN("AnimGraph 资产不可用 '{0}': {1}", logicalPath, resolveError);
+					WLD_CORE_WARN("AnimGraph asset unavailable '{0}': {1}", logicalPath, resolveError);
 				}
 				continue;
 			}
@@ -317,7 +303,7 @@ namespace World
 						if (!instance.Warned)
 						{
 							instance.Warned = true;
-							WLD_CORE_WARN("AnimGraph 读取失败 '{0}': {1}", logicalPath, loadError);
+							WLD_CORE_WARN("AnimGraph load failed '{0}': {1}", logicalPath, loadError);
 						}
 					}
 				}
@@ -329,7 +315,6 @@ namespace World
 				continue;
 			}
 
-			// ---- 参数：override(2 帧) > CharacterController 推导 > 资产默认 ----
 			for (const auto& entry : instance.Graph.GetParameterDefaults())
 				instance.Graph.SetFloat(entry.first, entry.second);
 
@@ -366,7 +351,6 @@ namespace World
 
 			instance.Graph.SetRootMotionMode(component.RootMotion);
 
-			// ---- 模型与骨架 ----
 			if (!skinned.Mesh.HasPath())
 			{
 				instance.Palette.clear();
@@ -392,7 +376,6 @@ namespace World
 				continue;
 			}
 
-			// ---- 推进 + 采样 ----
 			instance.Graph.Update(deltaSeconds * std::max(0.0f, component.PlaybackSpeed));
 			AnimPose pose;
 			if (!instance.Graph.EvaluatePose(model, pose))
@@ -409,7 +392,6 @@ namespace World
 			{
 				TransformComponent& transform = const_cast<TransformComponent&>(*transformPtr);
 
-				// Root Motion：本帧增量按实体朝向旋转后叠加（仅运行态写 Transform）。
 				if (gameplayActive && component.EnableRootMotion != 0 && component.RootMotionWeight > 0.0f)
 				{
 					const glm::vec3 worldDelta = transform.Rotation * (pose.RootMotionDelta * (component.RootMotionWeight * component.RootMotionScale));
@@ -417,7 +399,6 @@ namespace World
 						TransformSystem::SetLocation(transform, transform.Location + worldDelta);
 
 					const glm::quat rotationDelta = SafeNormalize(pose.RootRotationDelta);
-					// 只取绕 Y 的分量（yaw）。
 					const float yaw = 2.0f * std::atan2(rotationDelta.y, rotationDelta.w);
 					if (std::isfinite(yaw) && std::fabs(yaw) > 1e-6f)
 					{

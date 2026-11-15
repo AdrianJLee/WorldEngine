@@ -14,7 +14,6 @@ namespace World::Gameplay
 {
 	namespace
 	{
-		// 按先序把子树展平成实体列表(实例与 prefab 同构,顺序一一对应)。
 		void Flatten(const entt::registry& registry, entt::entity root, std::vector<entt::entity>& out)
 		{
 			std::vector<entt::entity> stack { root };
@@ -50,7 +49,6 @@ namespace World::Gameplay
 			RestoreComponentIfPresent<CircleRendererComponent>(source, destination, from, to);
 			RestoreComponentIfPresent<MeshRendererComponent>(source, destination, from, to);
 			RestoreComponentIfPresent<CameraComponent>(source, destination, from, to);
-			// WP3(PECS 1.1):句柄不落组件 ⇒ 与其它组件同一条整体回滚路径。
 			RestoreComponentIfPresent<RigidBody2DComponent>(source, destination, from, to);
 			RestoreComponentIfPresent<BoxCollider2DComponent>(source, destination, from, to);
 			RestoreComponentIfPresent<CircleCollider2DComponent>(source, destination, from, to);
@@ -60,11 +58,7 @@ namespace World::Gameplay
 			RestoreComponentIfPresent<PlatformEffector2DComponent>(source, destination, from, to);
 		}
 
-		// ---- P2-b:ApplyPrefabChanges 的字段解析与快照辅助 ----
 
-		// 覆盖登记串形如 "<类型名>.<字段名>"(属性面板登记的是 schema.DisplayName;
-		// 引擎内部与测试也用短名/全名,三者都要命中)。首个 '.' 之前 = 类型名,
-		// 之后是字段名(保留字段名里可能存在的 '.')。没有 '.' → 字段名为空(无法解析)。
 		void SplitOverrideField(const std::string& entry, std::string& typeName, std::string& fieldName)
 		{
 			const size_t separator = entry.find('.');
@@ -78,14 +72,12 @@ namespace World::Gameplay
 			fieldName = entry.substr(separator + 1);
 		}
 
-		// 只接受可落到实体存储上的组件类型(Storage != nullptr)。
 		const Schema::TypeSchema* FindOverrideComponentSchema(const Schema::SchemaRegistry& schemas,
 			const std::string& name)
 		{
 			const Schema::TypeSchema* exact = schemas.Find(name);
 			if (exact && exact->Category == Schema::TypeCategory::Component && exact->Storage)
 				return exact;
-			// Find 已覆盖 TypeId 全名 + 短名别名;这里补显示名回退。
 			for (const Schema::TypeSchema* candidate : schemas.List(Schema::TypeCategory::Component))
 				if (candidate && candidate->Storage && candidate->DisplayName == name)
 					return candidate;
@@ -108,7 +100,6 @@ namespace World::Gameplay
 
 		constexpr size_t kNoOrderIndex = static_cast<size_t>(-1);
 
-		// 先序列表里该实体的父节点下标;父在列表外(如实例根挂在宿主实体下)或缺失 → kNoOrderIndex。
 		size_t ParentOrderIndex(const entt::registry& registry, entt::entity entity,
 			const std::unordered_map<entt::entity, size_t>& order)
 		{
@@ -177,7 +168,6 @@ namespace World::Gameplay
 			return false;
 		}
 
-		// 重新实例化的临时场景(与 InstantiateFromFile 同一路径,保证"回滚 = 回到 prefab 原值")。
 		const Ref<Scene> fresh = CreateRef<Scene>(scene.GetContext());
 		const PrefabInstanceResult staged = InstantiateFromFile(record.PrefabPath, *fresh);
 		if (!staged.IsValid())
@@ -221,8 +211,6 @@ namespace World::Gameplay
 		if (!instanceRegistry.valid(record.Root))
 			return fail("prefab instance root is no longer valid in the scene");
 
-		// 1) 读盘 + 展平:所有结构检查都在改动任何实体之前完成(先检查、后动手)。
-		//    与 RevertInstance 同一套机制(临时场景 + InstantiateFromFile),不新增拷贝路径。
 		const Ref<Scene> fresh = CreateRef<Scene>(scene.GetContext());
 		const PrefabInstanceResult staged = InstantiateFromFile(record.PrefabPath, *fresh);
 		if (!staged.IsValid())
@@ -239,8 +227,6 @@ namespace World::Gameplay
 				+ std::to_string(instanceOrder.size()) + " vs " + std::to_string(sourceOrder.size())
 				+ " entities)");
 
-		// 层级同构:同一先序下标上,两侧父节点在各自列表里的位置必须一致(只看下标,
-		// 不看句柄)。实例如根挂在场景宿主实体下时,该父在列表外,两侧同样不计。
 		{
 			std::unordered_map<entt::entity, size_t> sourceIndex;
 			sourceIndex.reserve(sourceOrder.size());
@@ -251,7 +237,6 @@ namespace World::Gameplay
 			for (size_t i = 0; i < instanceOrder.size(); ++i)
 				instanceIndex.emplace(instanceOrder[i], i);
 
-			// 先序起点(实例根)的父节点由调用方决定,不参与比较。
 			for (size_t i = 1; i < sourceOrder.size(); ++i)
 			{
 				const size_t sourceParent = ParentOrderIndex(sourceRegistry, sourceOrder[i], sourceIndex);
@@ -261,8 +246,6 @@ namespace World::Gameplay
 			}
 		}
 
-		// 2) 恢复前快照:record.Overrides 里每个 (实体, 字段) 取实例当前值。
-		//    取到的 Value 是拷贝,恢复期的 emplace_or_replace 不会动它。
 		struct OverrideSnapshot
 		{
 			entt::entity Entity = entt::null;
@@ -272,7 +255,7 @@ namespace World::Gameplay
 		};
 		const Schema::SchemaRegistry& schemas = scene.GetContext().Schemas();
 		std::vector<OverrideSnapshot> snapshots;
-		std::string skipped;   // 解析不了/取不到的字段:跳过但留可读原因(不中断其它字段)
+		std::string skipped;
 		const auto noteSkipped = [&skipped](const std::string& reason)
 		{
 			if (!skipped.empty())
@@ -311,7 +294,6 @@ namespace World::Gameplay
 				Schema::Value value = Schema::ReadSchemaField(*field, instance);
 				if (std::holds_alternative<std::monostate>(value))
 				{
-					// Transient 字段(RotationQuat/Transform 缓存)与缺访问器都取不到可恢复的值。
 					noteSkipped("override '" + entry + "' has no readable value (transient or missing accessor)");
 					continue;
 				}
@@ -320,12 +302,9 @@ namespace World::Gameplay
 			}
 		}
 
-		// 3) 逐实体恢复内建组件(与 RevertInstance 同一函数;句柄不重建,覆盖记录保持有效)。
 		for (size_t i = 0; i < sourceOrder.size(); ++i)
 			RestoreBuiltinComponents(sourceRegistry, instanceRegistry, sourceOrder[i], instanceOrder[i]);
 
-		// 4) 把快照值写回。指针在恢复后**重新解析**:emplace_or_replace 会移动存储内的
-		//    元素,恢复前拿到的 void* 不能跨这一步使用。
 		const uint32_t transformComponentId =
 			static_cast<uint32_t>(entt::type_id<TransformComponent>().hash());
 		std::unordered_set<uint32_t> transformsTouched;
@@ -342,9 +321,6 @@ namespace World::Gameplay
 				transformsTouched.insert(static_cast<uint32_t>(snapshot.Entity));
 		}
 
-		// 5) TransformComponent 的 RotationQuat/Transform 是派生缓存(Transient,不参与覆盖),
-		//    字段级写回只动了 Location/Rotation/Scale 中的一项;按组件自身 API 重算缓存,
-		//    被覆盖的位移/旋转/缩放在 Hierarchy::UpdateWorldTransforms 里才真正生效。
 		for (const uint32_t rawEntity : transformsTouched)
 		{
 			if (auto* transform = instanceRegistry.try_get<TransformComponent>(

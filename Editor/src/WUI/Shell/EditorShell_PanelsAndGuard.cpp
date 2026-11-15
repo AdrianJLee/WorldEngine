@@ -8,12 +8,9 @@ namespace World
 using namespace EditorShellDetail;
 
 
-	// ---- PLUG-T3b:插件贡献的面板(动态实例,id = "plugin.panel.<pluginId>.<id>")----
-
 void EditorShell::EnsurePluginPanelsFromRegistry(){
 		if (m_LauncherMode || !m_PluginEditorHost)
 			return;
-		// 注册表是插件加载完成后的权威清单(插件中途失败不会留半个注册)。
 		for (const std::string& panelId : m_PluginEditorHost->PanelIds())
 			EnsurePluginPanelFromId(panelId);
 	}
@@ -30,7 +27,6 @@ void EditorShell::EnsurePluginPanelFromId(const std::string& panelId){
 		m_PanelRegistry.emplace(panelId, std::move(panel));
 		if (std::find(m_Panels.begin(), m_Panels.end(), panelId) == m_Panels.end())
 			m_Panels.push_back(panelId);
-		// 默认尺寸:插件面板要装下几行控件与按钮(与插件管理器同量级)。
 		if (m_LastFloatRects.find(panelId) == m_LastFloatRects.end())
 			m_LastFloatRects[panelId] = Wui::WuiRect { 200.0f, 120.0f, 540.0f, 520.0f };
 		if (!m_Layout.FindFloatMemory(panelId, nullptr))
@@ -41,7 +37,6 @@ void EditorShell::EnsurePluginPanelFromId(const std::string& panelId){
 void EditorShell::ClosePluginPanelsNotInRegistry(){
 		if (m_LauncherMode || !m_PluginEditorHost)
 			return;
-		// 插件卸载后:注册表里没有了 ⇒ 关掉已打开的窗口/标签/停靠记录(不留下空窗口)。
 		const auto pluginPanelGone = [this](const std::string& panelId)
 		{
 			return IsPluginPanelId(panelId) && !m_PluginEditorHost->HasPanel(panelId);
@@ -51,7 +46,6 @@ void EditorShell::ClosePluginPanelsNotInRegistry(){
 			return pluginPanelGone(panelId);
 		};
 
-		// 独立窗口(含附加态标签):先关窗口,再摘附加标签。
 		std::vector<std::string> staleHosts;
 		for (const std::unique_ptr<FloatWindowHost>& host : m_FloatHosts)
 			for (const std::string& panelId : host->Panels())
@@ -76,7 +70,6 @@ void EditorShell::ClosePluginPanelsNotInRegistry(){
 		for (const Wui::PanelId& panelId : dockedPanels)
 			if (isGone(panelId))
 				m_Layout.RemoveTab(panelId);
-		// unordered_map 不支持 remove_if 的整体删除(pair 不可赋值)⇒ 显式遍历 + erase(it)。
 		for (auto it = m_PanelRegistry.begin(); it != m_PanelRegistry.end(); )
 		{
 			if (pluginPanelGone(it->first))
@@ -91,7 +84,6 @@ void EditorShell::DrawPluginPanel(Wui::WuiContext& ctx, const Wui::WuiRect& rect
 		Plugins::PluginManager* manager = GetPluginManager();
 		if (!manager || !m_PluginEditorHost || !m_PluginEditorHost->HasPanel(panelId))
 		{
-			// 面板已经被注销(插件卸载/禁用)而窗口还没收掉:给一行可读空态而不是空白。
 			Label(ctx, { rect.X + 8.0f, rect.Y + 8.0f },
 				Wui::Tr("panel.plugin.unavailable", "This plugin panel is no longer available."),
 				m_Theme.TextMuted, m_Theme.FontSizeBody);
@@ -121,8 +113,6 @@ bool EditorShell::InvokePluginEditorCommand(const std::string& commandName, std:
 	}
 
 
-	// ---- P4-U13c:prefab 资产窗口(动态实例,id = "prefab:<逻辑路径>")----
-
 void EditorShell::EnsurePrefabPanelFromId(const std::string& panelId){
 		if (m_PanelRegistry.find(panelId) != m_PanelRegistry.end())
 			return;
@@ -138,8 +128,6 @@ void EditorShell::EnsurePrefabPanelFromId(const std::string& panelId){
 	}
 
 
-	// ---- W9-2:脚本编辑器面板(动态实例,id = "script:<逻辑路径>")----
-
 void EditorShell::EnsureScriptPanelFromId(const std::string& panelId){
 		if (m_PanelRegistry.find(panelId) != m_PanelRegistry.end())
 			return;
@@ -152,7 +140,6 @@ void EditorShell::EnsureScriptPanelFromId(const std::string& panelId){
 		m_PanelRegistry.emplace(panelId, std::move(panel));
 		if (std::find(m_Panels.begin(), m_Panels.end(), panelId) == m_Panels.end())
 			m_Panels.push_back(panelId);
-		// 默认窗口尺寸:代码编辑器需要足够宽高(自动 gutter + 状态行 + 工具栏都在默认客户区内)。
 		if (m_LastFloatRects.find(panelId) == m_LastFloatRects.end())
 			m_LastFloatRects[panelId] = Wui::WuiRect { 220.0f, 150.0f, 900.0f, 620.0f };
 		if (!m_Layout.FindFloatMemory(panelId, nullptr))
@@ -161,9 +148,6 @@ void EditorShell::EnsureScriptPanelFromId(const std::string& panelId){
 
 
 void EditorShell::OpenScriptEditor(const std::string& logicalPath){
-		// 面板渲染中途(内容浏览器双击 / Scripts 面板按钮)不能立刻"建新窗口(新 Vulkan
-		// 交换链)+ 改附加标签":用户实测双击 .lua 会触发 vkQueueSubmit 设备丢失、界面黑屏。
-		// 统一推迟到下一帧 OnRender 开头(与 AI 通道的帧首执行同为安全点)。
 		std::string normalized = logicalPath;
 		std::replace(normalized.begin(), normalized.end(), '\\', '/');
 		if (normalized.empty())
@@ -177,8 +161,6 @@ void EditorShell::OpenScriptEditor(const std::string& logicalPath){
 
 
 std::filesystem::path EditorShell::CurrentProjectRoot() const{
-		// 运行期项目根唯一入口 = World::Paths::ProjectDir();有清单才算"打开着项目"
-		// (启动器的哨兵目录 / 编译期 build/no-project 哨兵都没有清单 → 空)。
 		std::error_code error;
 		const std::filesystem::path root = World::Paths::ProjectDir();
 		if (root.empty() || !std::filesystem::is_regular_file(root / "project.we.yaml", error))
@@ -195,8 +177,6 @@ bool EditorShell::ResolveCppSourcePath(const std::string& path, std::filesystem:
 			return false;
 		};
 		std::string relative = path;
-		// 旧逻辑路径前缀(`module:` + checkout 相对路径):老存档 / 老调用点仍可能带它,
-		// 这里只当作"去掉前缀的相对路径",不再有独立的模块源码编辑通道。
 		constexpr const char* kModuleSourcePrefix = "module:";
 		if (relative.rfind(kModuleSourcePrefix, 0) == 0)
 			relative.erase(0, std::strlen(kModuleSourcePrefix));
@@ -205,7 +185,6 @@ bool EditorShell::ResolveCppSourcePath(const std::string& path, std::filesystem:
 
 		std::error_code fileError;
 		const std::filesystem::path candidate(relative);
-		// 绝对路径(项目源码视图给的就是绝对路径)原样接受。
 		if (candidate.is_absolute() || candidate.has_root_name())
 		{
 			if (std::filesystem::is_regular_file(candidate, fileError))
@@ -216,7 +195,6 @@ bool EditorShell::ResolveCppSourcePath(const std::string& path, std::filesystem:
 			return fail("file not found: " + candidate.string());
 		}
 
-		// 相对路径依次按 项目根 → 仓库根 → 内容根 解析(第一条命中的算数)。
 		const std::filesystem::path roots[] = {
 			CurrentProjectRoot(),
 			std::filesystem::path(WLD_REPO_ROOT),
@@ -252,14 +230,10 @@ void EditorShell::OpenInVisualStudioNow(const std::filesystem::path& absolute){
 
 
 void EditorShell::OpenScriptEditorNow(const std::string& logicalPath){
-		// 用户决定(2026-09-18 C):打开即**默认直接附加到主窗口** —— OS 窗口保持隐藏,
-		// 主窗口顶栏出现切换标签(点击在主界面/脚本内容之间切换);用户仍可把它拖出成独立窗口。
 		std::string normalized = logicalPath;
 		std::replace(normalized.begin(), normalized.end(), '\\', '/');
 		if (normalized.empty())
 			return;
-		// CPPT-7/PROJ-8:C++ 源码(含旧的 `module:` 逻辑路径)不进内置编辑器 —— 改走外部
-		// Visual Studio(策略与固定日志见 EditorLayer::OpenInVisualStudio)。
 		if (IsCppSourcePath(normalized))
 		{
 			std::filesystem::path resolved;
@@ -279,7 +253,6 @@ void EditorShell::OpenScriptEditorNow(const std::string& logicalPath){
 		const std::string panelId = std::string(kScriptPanelPrefix) + normalized;
 		EnsureScriptPanelFromId(panelId);
 
-		// 如果面板已存在但先前处于未成功读取磁盘(!IsDiskBacked),重新从磁盘加载一次
 		const auto found = m_PanelRegistry.find(panelId);
 		if (found != m_PanelRegistry.end() && found->second)
 		{
@@ -292,10 +265,9 @@ void EditorShell::OpenScriptEditorNow(const std::string& logicalPath){
 
 		if (std::find(m_AttachedPanels.begin(), m_AttachedPanels.end(), panelId) != m_AttachedPanels.end())
 		{
-			m_ActiveWindowTag = panelId; // 已打开:重复打开只是激活该标签
+			m_ActiveWindowTag = panelId;
 			return;
 		}
-		// 尚未附加:先按独立窗口建出(必要时复用已隐藏的窗口),随后立即挂靠到主窗口。
 		if (!FindFloatHost(panelId))
 			OpenIndependentPanel(panelId);
 		AttachIndependentWindowToSlot(panelId);
@@ -305,8 +277,6 @@ void EditorShell::OpenScriptEditorNow(const std::string& logicalPath){
 void EditorShell::CloseEditorPanel(const std::string& panel){
 		if (!m_Ctx || panel.empty())
 			return;
-		// 与 Window 菜单/顶栏标签关闭同一条路径:已附加 → 摘标签并隐藏窗口;
-		// 已浮动 → 隐藏复用;未打开 → 不做事(按钮只在面板可见时存在)。
 		const auto attached = std::find(m_AttachedPanels.begin(), m_AttachedPanels.end(), panel);
 		FloatWindowHost* host = FindFloatHost(panel);
 		const bool visibleWindow = host && !host->IsHidden();
@@ -316,11 +286,7 @@ void EditorShell::CloseEditorPanel(const std::string& panel){
 	}
 
 
-	// ---- P4-U13e:prefab 资产窗口的"未保存改动"守卫 ----
 	//
-	// 关窗 / 进文档会话都会丢掉窗口里未落盘的编辑,所以先弹项目现成的确认模态问一次
-	// (丢弃 / 取消),用户点"丢弃"后才执行被延迟的那个动作。守卫只认 prefab 面板,
-	// 其它面板原样透传(不影响既有路径)。
 
 PrefabPanel* EditorShell::PrefabPanelById(const std::string& panelId) const{
 		const auto found = m_PanelRegistry.find(panelId);
@@ -337,13 +303,10 @@ bool EditorShell::InterceptPrefabUnsaved(const std::string& panelId, PrefabPendi
 		if (!panel || !panel->HasUnsavedChanges())
 			return false;
 		if (m_PrefabPendingAction == action && m_PrefabPendingPanel == panelId)
-			return true;   // 已经在等用户回答:不要重复排队
+			return true;
 		m_PrefabPendingPanel = panelId;
 		m_PrefabPendingLogical = logicalPath;
 		m_PrefabPendingAction = action;
-		// 独立窗口的 × 会先把 OS 窗口标成 should-close(此后不再渲染,内容会冻在上一帧)。
-		// 这里把那个待关闭状态撤销:用户点"取消"后窗口还能继续用(容器唯一会清 should-close
-		// 的公开入口是"显示但不激活")。挂靠态的面板 OS 窗口本来就在隐藏复用,跳过。
 		if (FloatWindowHost* host = FindFloatHost(panelId); host && !host->IsHidden())
 			host->ShowWithoutActivation();
 		WLD_CORE_INFO("[prefab] '{0}' has unsaved edits: waiting for the discard confirmation", panelId);
@@ -358,7 +321,6 @@ void EditorShell::RunPendingPrefabAction(Wui::WuiContext& ctx){
 		m_PrefabPendingPanel.clear();
 		m_PrefabPendingLogical.clear();
 		m_PrefabPendingAction = PrefabPendingAction::None;
-		// 丢弃面板内的编辑(下一次绘制会从磁盘重读),然后执行被拦下的动作。
 		if (PrefabPanel* prefab = PrefabPanelById(panel))
 			prefab->DiscardUnsavedChanges();
 		m_PrefabGuardBypass = true;
@@ -399,11 +361,6 @@ void EditorShell::DrawPrefabUnsavedModal(Wui::WuiContext& ctx){
 		const std::string cancelLabel = Wui::Tr("modal.prefab.unsaved.cancel", "Cancel");
 		const Wui::WuiId discardId = Wui::HashId("modal.prefab.unsaved.discard");
 		const Wui::WuiId cancelId = Wui::HashId("modal.prefab.unsaved.cancel");
-		// 按钮几何与 Wui::ModalButtons 的两按钮口径一致(等分、整行居中、gap 8;内边距/按钮高
-		// 取 ModalFooter 的公开常量)。按钮自己画而不是走 ModalButtons,原因只有一个:
-		// 本帧如果先渲染过可见的独立窗口,WuiAccessibility 的"当前窗口"会停在那个浮窗上
-		// (每个窗口在自己的 BeginFrame 里设置它),而模态是画在主窗口里的 —— 跟着"当前窗口"
-		// 登记的话,脚本 ui.invoke 会按浮窗去投递点击(实测:点不到)。这里显式写死 main。
 		const float buttonGap = 8.0f;
 		const float available = std::max(80.0f, panel.W - Wui::ModalFooterPadding * 2.0f);
 		const float buttonWidth = std::clamp((available - buttonGap) * 0.5f, 48.0f, 240.0f);
@@ -437,7 +394,6 @@ void EditorShell::DrawPrefabUnsavedModal(Wui::WuiContext& ctx){
 		}
 		else if (cancelClicked || escapePressed)
 		{
-			// 取消:窗口/资产原样不动,未保存改动保留。
 			m_PrefabPendingPanel.clear();
 			m_PrefabPendingLogical.clear();
 			m_PrefabPendingAction = PrefabPendingAction::None;
@@ -446,7 +402,6 @@ void EditorShell::DrawPrefabUnsavedModal(Wui::WuiContext& ctx){
 	}
 
 
-	// W5-L1:文档场景外部改动提示(视口面板读;按钮触发重开,未保存时走确认模态)。
 bool EditorShell::ExternalSceneChanged() const{
 		return m_Editor.ExternalSceneChanged();
 	}
@@ -463,8 +418,6 @@ bool EditorShell::InstantiateModelFile(const std::string& logicalPath, std::stri
 
 
 bool EditorShell::SaveProjectRenderSettings(const Asset::RenderingSettings& settings, std::string* message){
-		// 写盘口径与其它"回写清单"的地方一致:先 Load(保留 id/场景/包列表等字段),
-		// 只覆盖 rendering,再 Validate + Save。
 		std::filesystem::path manifestPath;
 		if (!Asset::ProjectManifest::Locate(std::filesystem::current_path(), &manifestPath))
 		{
@@ -491,7 +444,6 @@ bool EditorShell::SaveProjectRenderSettings(const Asset::RenderingSettings& sett
 
 
 bool EditorShell::SaveProjectPhysicsSettings(const Asset::PhysicsSettingsData& settings, std::string* message){
-		// 与渲染设置同一套"回写清单"口径:Load → 只覆盖 physics → Validate + Save。
 		std::filesystem::path manifestPath;
 		if (!Asset::ProjectManifest::Locate(std::filesystem::current_path(), &manifestPath))
 		{
@@ -544,8 +496,6 @@ bool EditorShell::SaveProjectStreamingSettings(const Asset::StreamingSettings& s
 
 
 bool EditorShell::SaveProjectImportDefaults(const Asset::ModelImportSettings& settings, std::string* message){
-		// P4-U4:与渲染/物理同一套"回写清单"口径(Load → 只覆盖 imports → Save)。
-		// 额外一步:写进进程级默认,让**本次会话之后的新导入**立刻按新默认走。
 		std::filesystem::path manifestPath;
 		if (!Asset::ProjectManifest::Locate(std::filesystem::current_path(), &manifestPath))
 		{
@@ -572,8 +522,6 @@ bool EditorShell::SaveProjectImportDefaults(const Asset::ModelImportSettings& se
 	}
 
 
-	// P4-UX11:项目启动项(renderer / start_scene / content_root)。
-	// 与渲染/物理同一套"回写清单"口径:Load(保留其它字段与注释风格) → 只覆盖这三项 → Save。
 bool EditorShell::SaveProjectStartupSettings(const std::string& renderer, const std::string& startScene, const std::string& contentRoot, std::string* message){
 		std::filesystem::path manifestPath;
 		if (!Asset::ProjectManifest::Locate(std::filesystem::current_path(), &manifestPath))
@@ -605,7 +553,6 @@ bool EditorShell::SaveProjectStartupSettings(const std::string& renderer, const 
 
 
 std::vector<std::string> EditorShell::ListProjectScenes(){
-		// 内容根下的关卡入口(逻辑路径,与 manifest 的 start_scene 同一口径:相对 content_root)。
 		std::vector<std::string> scenes;
 		std::filesystem::path manifestPath;
 		if (!Asset::ProjectManifest::Locate(std::filesystem::current_path(), &manifestPath))
@@ -631,7 +578,6 @@ std::vector<std::string> EditorShell::ListProjectScenes(){
 
 
 void EditorShell::ApplyProjectRendererChange(const std::string& renderer){
-		// 运行中热切换会串资源(GL 名字/描述符集跨上下文复用) → EditorLayer 会写回请求并重启编辑器。
 		m_Editor.ApplyRendererChange(renderer);
 	}
 
@@ -673,14 +619,12 @@ bool EditorShell::ImportModelFileTo(const std::string& sourcePath, const std::st
 
 
 EditorPanel* EditorShell::FocusedPanel(){
-		// ① 主窗口处于"已附加面板"模式(顶栏标签):该面板就是焦点面板。
 		if (!m_ActiveWindowTag.empty())
 		{
 			const auto found = m_PanelRegistry.find(m_ActiveWindowTag);
 			if (found != m_PanelRegistry.end())
 				return found->second.get();
 		}
-		// ② 独立窗口在前台:该窗口当前标签的面板。
 		for (const std::unique_ptr<FloatWindowHost>& host : m_FloatHosts)
 		{
 			if (host->IsHidden() || !host->IsFocused())
@@ -689,7 +633,6 @@ EditorPanel* EditorShell::FocusedPanel(){
 			if (found != m_PanelRegistry.end())
 				return found->second.get();
 		}
-		// ③ 文本焦点所属面板(脚本编辑器 / 搜索框 / 重命名框等)。
 		const std::string& textPanel = Wui::WuiTextFocus::Get().Panel();
 		if (!textPanel.empty())
 		{
@@ -702,7 +645,6 @@ EditorPanel* EditorShell::FocusedPanel(){
 
 
 void EditorShell::DockBackIndependentWindow(const std::string& panel){
-		// 收回整窗:记住用户调好的尺寸,销毁独立窗口并把它的全部标签挂回停靠树。
 		FloatWindowHost* host = FindFloatHost(panel);
 		if (!host)
 			return;
@@ -712,12 +654,11 @@ void EditorShell::DockBackIndependentWindow(const std::string& panel){
 			m_LastFloatRects[id] = rect;
 		for (const std::string& id : panels)
 			host->RemovePanel(id);
-		host->SetHidden(true); // 复用:隐藏而非销毁(运行期销毁窗口会崩)
+		host->SetHidden(true);
 
 		const Wui::PanelId anchor = m_Layout.FirstPanel();
 		for (const std::string& id : panels)
 		{
-			// 停靠树为空时无法挂载:仅隐藏该面板(CloseFloating 会留下跨会话位置记忆)。
 			if (!anchor.empty() && m_Layout.DockFloating(id, anchor, Wui::DropZone::Center))
 				WLD_CORE_INFO("Independent window docked back: {0}", id);
 			else
@@ -727,11 +668,9 @@ void EditorShell::DockBackIndependentWindow(const std::string& panel){
 
 
 void EditorShell::AttachIndependentWindowToSlot(const std::string& panel){
-		// 挂靠整窗:窗口的全部面板作为槽位所在标签组的成员回到主窗口,OS 窗口销毁。
 		FloatWindowHost* host = FindFloatHost(panel);
 		if (!host)
 			return;
-		// 只有声明为"独立窗口"的面板能挂靠到顶部挂靠栏;停靠形态的临时浮动不允许挂靠。
 		if (!IsIndependentPanel(panel))
 		{
 			WLD_CORE_INFO("[float] panel '{0}' is a docked panel; attach ignored", panel);
@@ -741,11 +680,7 @@ void EditorShell::AttachIndependentWindowToSlot(const std::string& panel){
 		const Wui::WuiRect rect = host->ScreenRect();
 		for (const std::string& id : panels)
 			m_LastFloatRects[id] = rect;
-		// 附加 = 与主窗口建立"标签切换"关系:窗口与其面板保持不变,只隐藏 OS 窗口;
-		// 主窗口顶栏出现该标签,点击即在 主界面 / 该窗口内容 之间切换。
 		host->SetHidden(true);
-		// 顶栏标签 = 一枚 OS 窗口(不是一枚面板):先把同一窗口里其它标签页的旧记录摘掉,
-		// 再补上本次的面板 —— 否则会出现"一个窗口两枚 chip",拖出其中一枚会把整个窗口拔走。
 		for (const std::string& id : panels)
 			m_AttachedPanels.erase(std::remove(m_AttachedPanels.begin(), m_AttachedPanels.end(), id),
 				m_AttachedPanels.end());
@@ -754,7 +689,6 @@ void EditorShell::AttachIndependentWindowToSlot(const std::string& panel){
 		WLD_CORE_INFO("Independent window attached as switch tab: {0} (still in dock tree: {1})",
 			panel, m_Layout.Contains(panel) ? "yes" : "no");
 
-		// 不再把面板并入停靠树(那是旧"挂靠"语义);附加只建立标签切换关系。
 		m_AttachSlotHighlight = false;
 		m_DragPanel.clear();
 		m_MovingFloat.clear();
@@ -762,30 +696,25 @@ void EditorShell::AttachIndependentWindowToSlot(const std::string& panel){
 		m_LastDragPos = { 0, 0 };
 		m_AttachCooldownFrames = 45;
 		WLD_CORE_INFO("Independent window attached to slot: {0} ({1} panels)", panel, panels.size());
-		SaveLayout();   // 立刻落盘"这次是挂靠形态",下次启动才能按形态恢复/询问(P4-UX10)
+		SaveLayout();
 	}
 
 
-	// 隐藏单个面板(标签栏 x / Window 菜单):从所属窗口摘除,窗口为空则销毁。
 void EditorShell::HideFloatPanel(const std::string& panel, Wui::WuiContext* ctx){
-		// P4-U13e:prefab 面板有未保存改动时先问一次(丢弃 / 取消),不静默丢。
 		if (InterceptPrefabUnsaved(panel, PrefabPendingAction::Close))
 			return;
 		const std::string before = m_Layout.Serialize();
 		if (FloatWindowHost* host = FindFloatHost(panel))
 		{
-			// 写回最后位置:窗口内其余标签仍由它们自己的布局记录继续跟踪。
 			const Wui::WuiRect rect = host->ScreenRect();
 			if (Wui::DockFloat* entry = m_Layout.FindFloat(panel))
 				entry->Rect = rect;
 			m_LastFloatRects[panel] = rect;
 			host->RemovePanel(panel);
 			if (host->Empty())
-				host->SetHidden(true); // 复用:隐藏而非销毁
+				host->SetHidden(true);
 		}
 		m_LastFloatScreenRects.erase(panel);
-		// 独立形态:隐藏即从浮动记录移除(Window 菜单可重开);
-		// 停靠形态:临时拖出的标签关闭 = 回停靠位(D3)。
 		const bool changed = IsIndependentPanel(panel)
 			? m_Layout.CloseFloating(panel)
 			: DockPanelBackToTree(panel);
@@ -794,19 +723,15 @@ void EditorShell::HideFloatPanel(const std::string& panel, Wui::WuiContext* ctx)
 	}
 
 
-	// 整窗关闭(用户关闭/渲染失败):窗口内全部面板隐藏,布局写回并记录操作。
 void EditorShell::CloseFloatWindow(const std::string& panel, bool recordChange, Wui::WuiContext* ctx){
-		// P4-U13e:同上(OS 窗口关闭 / 挂靠标签 × 都从这里过)。
 		if (InterceptPrefabUnsaved(panel, PrefabPendingAction::Close))
 			return;
 		const std::string before = m_Layout.Serialize();
 		FloatWindowHost* host = FindFloatHost(panel);
 		if (!host)
 		{
-			// 宿主已不存在:仅清理浮动记录,避免残留"看不见的窗口"。
 			if (m_Layout.CloseFloating(panel) && recordChange && ctx)
 				RecordDockChange(*ctx, "hide", panel, before);
-			// 停靠形态的"临时浮动"关闭后应回停靠位(独立形态保持隐藏)。
 			if (!IsIndependentPanel(panel))
 				DockPanelBackToTree(panel);
 			return;
@@ -815,14 +740,12 @@ void EditorShell::CloseFloatWindow(const std::string& panel, bool recordChange, 
 		const Wui::WuiRect rect = host->ScreenRect();
 		for (const std::string& id : panels)
 			host->RemovePanel(id);
-		host->SetHidden(true); // 复用:隐藏而非销毁
+		host->SetHidden(true);
 		bool changed = false;
 		for (const std::string& id : panels)
 		{
 			if (Wui::DockFloat* entry = m_Layout.FindFloat(id))
 				entry->Rect = rect;
-			// 独立形态:关闭 = 隐藏复用(移除浮动记录,便于 Window 菜单重开)。
-			// 停靠形态:临时拖出不跨会话,直接回停靠树(D3)。
 			if (IsIndependentPanel(id))
 			{
 				m_LastFloatRects[id] = rect;
@@ -841,16 +764,12 @@ void EditorShell::CloseFloatWindow(const std::string& panel, bool recordChange, 
 void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 		const glm::vec2 viewport = ctx.ViewportSize();
 
-		// 菜单栏属于"当前窗口":切到已附加的独立窗口内容时,显示它自己的菜单栏
-		// (Widget 目前为空),而不是主窗口的 File/Window 菜单。
 		if (!m_ActiveWindowTag.empty())
 		{
 			Wui::PanelBackground(ctx, { 0, 26, viewport.x, 26 }, m_Theme.PanelHeader);
 			return;
 		}
 
-		// Header = 分组小标题行:只显示、不响应悬停/点击(菜单里区分"独立窗口/停靠面板")。
-		// Tooltip 只给"看名字猜不到全部含义"的项(悬停解释 + 同步进无障碍节点的 Tooltip)。
 		struct MenuEntry
 		{
 			std::string Label;
@@ -858,10 +777,7 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 			std::function<void()> Action;
 			bool Header = false;
 			std::string Tooltip;
-			// CPPT-3:显式无障碍 id(空 = 沿用"菜单名 + 本地化标签"的既有派生口径)。
-			// 需要跨语言稳定 id 的项(如 menu.file.build_reload_cpp_module)必须显式给。
 			Wui::WuiId ExplicitId = 0;
-			// PROJ-2/T1:失效的"最近项目"行灰显(可读不可点);其余菜单项默认可用。
 			bool Enabled = true;
 			std::vector<MenuEntry> SubEntries = {};
 		};
@@ -877,8 +793,6 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 			m_MenuBar->Direction = Wui::WuiDirection::Row;
 			m_MenuBar->Gap = 4;
 			m_FileButton = std::make_shared<Wui::WuiButton>();
-			// P4-U7:菜单栏按钮给稳定 id —— 对象式按钮按 id 进无障碍树,AI 通道
-			// (`ui.invoke`)才能打开菜单;没有 id 的按钮只登记焦点、脚本点不到。
 			m_FileButton->SetId(menuFile);
 			m_FileButton->Label = Wui::Tr("menu.file", "File");
 			m_FileButton->OnClick = [this, menuFile]
@@ -974,7 +888,6 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 						m_Ctx->ClosePopup(menuTools);
 				};
 			m_MenuBar->Add(m_ToolsButton, { 64, 64, 0, 22, 0 });
-			// PROJ-2/T1:运行菜单 —— 独立 Runtime 进程的"启动项目"入口(不重启编辑器)。
 			m_RunButton = std::make_shared<Wui::WuiButton>();
 			m_RunButton->SetId(menuRun);
 			m_RunButton->Label = Wui::Tr("menu.run", "Run");
@@ -996,21 +909,12 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 			m_MenuBar->Add(m_RunButton, { 64, 64, 0, 22, 0 });
 		}
 
-		// 菜单栏下移一行:顶部第一行现在是挂靠栏。
 		Wui::PanelBackground(ctx, { 0, 26, viewport.x, 26 }, m_Theme.PanelHeader);
-		// P4-U8:菜单栏/挂靠栏/模态都属于**外壳**(不属于最后渲染的那个面板)。
-		// 不显式切面板时,菜单项的无障碍节点会挂着上一个面板 id(实测:View 菜单项被标成
-		// panel="properties"),脚本按面板过滤就找不到它。
 		Wui::WuiAccessibility::Get().SetPanel("shell");
 		Wui::LayoutWidgetTree(m_MenuBar, { 8, 28, viewport.x - 16, 22 });
 		Wui::WuiPaintContext paint(ctx);
 		m_MenuBar->Paint(paint);
 
-		// M4-S2 遗留①(另一半):任何**不是**"点外面关闭"的收口路径(别的弹层打开时的
-		// CloseAllPopups、面板里的 Esc、脚本 ui.close…)都会把弹层关掉而 m_OpenMenu 仍留着;
-		// 那会让同一个按钮下一次点击被判成"已经在开" → 又是按两次。每帧按弹层真实状态对齐:
-		// 开着的那个是唯一事实源,弹层没了就把归属清零。放在按钮绘制之后(刚打开那一帧
-		// 弹层已 Open,不会被误清)。
 		if (m_OpenMenu != 0 && !ctx.IsPopupOpen(m_OpenMenu))
 			m_OpenMenu = 0;
 
@@ -1538,8 +1442,6 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 
 		drawMenu(menuEdit, "menu.edit", editEntries);
 
-		// PROJ-2/T1:运行 ▸ 启动项目(Runtime)—— 独立 Runtime 进程跑当前项目的 start_scene,
-		// 不重启编辑器、不需要先进 Play。
 		drawMenu(menuRun, "menu.run", {
 			{ Wui::Tr("menu.run.launch_project", "Launch Project (Runtime)"), false,
 				[this] { LaunchCurrentProjectRuntime(); }, false,
@@ -1549,8 +1451,6 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 				Wui::HashId("menu.run.launch_project") },
 		});
 
-		// 菜单分组:独立窗口(自带 OS 窗口)与停靠面板分开列,并给出不可点击的分组标题 ——
-		// 之前两类平铺在一起,用户看不出"Gallery/Input Map 是独立窗口,其余是停靠标签"。
 		std::vector<MenuEntry> windowEntries;
 
 		std::unordered_set<std::string> categorizedPanels;
@@ -1563,7 +1463,6 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 			return { PanelTitle(panelId), visible, [this, panelId, &ctx] { TogglePanel(ctx, panelId); }, false, tip };
 		};
 
-		// 1. 工作区通用视图 (General Views)
 		const std::vector<std::string> kGeneralPanels = {
 			"view", "hierarchy", "properties", "content_browser", "levels", "data_layers", "operations"
 		};
@@ -1572,7 +1471,6 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 			if (std::find(m_Panels.begin(), m_Panels.end(), pid) != m_Panels.end())
 				generalSubs.push_back(makePanelEntry(pid));
 
-		// 2. 世界与关卡构建 (World Building)
 		const std::vector<std::string> kWorldPanels = {
 			"terrain_editor", "foliage_editor", "pcg_editor", "physicspainter", "navmesh"
 		};
@@ -1581,7 +1479,6 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 			if (std::find(m_Panels.begin(), m_Panels.end(), pid) != m_Panels.end())
 				worldSubs.push_back(makePanelEntry(pid));
 
-		// 3. 动画与交互逻辑 (Animation & Logic)
 		const std::vector<std::string> kLogicPanels = {
 			"animgraph", "behaviortree", "curve_editor", "scripts", "input"
 		};
@@ -1590,7 +1487,6 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 			if (std::find(m_Panels.begin(), m_Panels.end(), pid) != m_Panels.end())
 				logicSubs.push_back(makePanelEntry(pid));
 
-		// 4. 渲染与图形设计 (Rendering & VFX)
 		const std::vector<std::string> kRenderPanels = {
 			"particle_editor", "texture_settings", "physics_material_editor", "ui_designer"
 		};
@@ -1750,15 +1646,11 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 		});
 		drawMenu(menuTools, "menu.tools", toolsEntries);
 
-		// P4-U8a:菜单栏不再有 View 菜单 —— "看"的开关**全部搬进视口自己的悬浮 `视图 ▼`**
 		// Viewport display controls are located directly inside the viewport chrome toolbar.
 		// Implementation is located in ViewportPanel::OnRender.
 	}
 
 
-	// ---- PROJ-11/T1:File ▸ 生成项目构建入口 的结果模态 ----
-	// 落盘动作已在菜单回调里同步执行(纯文件复制,毫秒级);这里只显示结果 +
-	// 两条可复制的指引(build.cmd → 双击 <项目名>-Play.exe / 运行 ▸ 启动项目)。
 void EditorShell::DrawBuildEntryModal(Wui::WuiContext& ctx){
 		const Wui::WuiId modalId = Wui::HashId("modal.build_entry");
 		if (!m_BuildEntryOpen)
@@ -1774,11 +1666,9 @@ void EditorShell::DrawBuildEntryModal(Wui::WuiContext& ctx){
 		Wui::ModalFrameDesc frameDesc;
 		frameDesc.Id = modalId;
 		frameDesc.Title = Wui::Tr("modal.build_entry.title", "Project Build Entry Points");
-		// PROJ-12F/T2:多出"备份(时间戳)"与"旧 .cmd 迁移到 .we/"两行,框加高。
 		frameDesc.Size = { 720.0f, 420.0f };
 		if (!Wui::BeginModalFrame(ctx, frameDesc, &frame, &escapePressed, m_Theme))
 		{
-			// 模态被更高优先级的路径接管:同步清掉状态,避免下一帧再抢焦点。
 			m_BuildEntryOpen = false;
 			return;
 		}
@@ -1799,7 +1689,6 @@ void EditorShell::DrawBuildEntryModal(Wui::WuiContext& ctx){
 
 		const std::string projectName = m_BuildEntryResult.ProjectRoot.filename().u8string();
 		const std::string projectRoot = m_BuildEntryResult.ProjectRoot.u8string();
-		// 复制到剪贴板的完整指引(与下面画出来的两步同文)。
 		const std::string guidance = Wui::TrFormat("modal.build_entry.guidance",
 			"Project root ({root}): run build.cmd; double-click {name}-Edit.exe / {name}-Play.exe. "
 			"Other entry files live in .we/ (engine-root.txt records the engine root; a .cmd fallback "
@@ -1843,8 +1732,6 @@ void EditorShell::DrawBuildEntryModal(Wui::WuiContext& ctx){
 				m_Theme.Text, 13.0f);
 			cursorY += 20.0f;
 		}
-		// PROJ-12F/T2:备份名带时间戳(绝不覆盖旧备份)—— 列出实际文件,便于用户找回。
-		// 名字里带时间戳 + 项目前缀,一行一份(多份挤一行会被右边缘裁掉);超过 4 份折叠。
 		if (!m_BuildEntryResult.Backups.empty())
 		{
 			Wui::Label(ctx, { labelX, cursorY }, Wui::Tr("modal.build_entry.backups",
@@ -1868,7 +1755,6 @@ void EditorShell::DrawBuildEntryModal(Wui::WuiContext& ctx){
 				cursorY += 16.0f;
 			}
 		}
-		// PROJ-12F/T2:根级旧 .cmd 是"先备份再迁走",不是静默删除。
 		if (!m_BuildEntryResult.Migrated.empty())
 		{
 			Wui::Label(ctx, { labelX, cursorY }, Wui::TrFormat("modal.build_entry.migrated",
@@ -1959,34 +1845,22 @@ void EditorShell::DrawBuildEntryModal(Wui::WuiContext& ctx){
 
 
 void EditorShell::DrawModals(Wui::WuiContext& ctx){
-		// ---- P4-U13e:prefab 窗口的未保存改动(关窗 / 进文档会话)----
 		DrawPrefabUnsavedModal(ctx);
 
-		// ---- D10-10:导入位置(窗口级模态) ----
-		// 放在这里(其余模态之前)是故意的:导入失败时 EditorLayer 会弹它自己的 Error 模态,
-		// 那份错误框必须画在选择器**之上**才看得见(与 D10-9 面板内选择器时期的行为一致);
-		// 选择器保持打开并把失败原因写进 import.dest.status。
 		RenderImportDestinationModal(ctx);
 
-		// ---- CPPT-6-ED-NEWSCRIPT:新建 C++ 组件(窗口级模态) ----
 		DrawNewCppScriptModal(ctx);
 
-		// ---- PECS-T9:新建 Lua 系统(窗口级模态;与上面同源但是独立模态) ----
 		DrawNewLuaSystemModal(ctx);
 
-		// ---- PROJ-1/T1:新建项目(窗口级模态;成功态换成两个动作按钮) ----
 		DrawNewProjectModal(ctx);
 
-		// ---- PLUG-AUTH-1:新建插件(窗口级模态;成功态换成动作按钮) ----
 		DrawNewPluginModal(ctx);
 
-		// ---- PROJ-11/T1:生成项目构建入口的结果(动作已在菜单回调里执行完) ----
 		DrawBuildEntryModal(ctx);
 
-		// ---- PROJ-2/T1:项目启动器(启动态窗口级模态;其它模态在前时让位) ----
 		DrawProjectLauncherModal(ctx);
 
-		// ---- 资产选择器模态弹窗 ----
 		DrawAssetPickerModal(ctx);
 
 		const Wui::WuiId unsaved = Wui::HashId("modal.unsaved");
@@ -2002,7 +1876,6 @@ void EditorShell::DrawModals(Wui::WuiContext& ctx){
 			if (Wui::BeginModalFrame(ctx, frameDesc, &panel, &escapePressed, m_Theme))
 			{
 				Label(ctx, { panel.X + 16, panel.Y + 48 }, "The current scene has unsaved changes.", m_Theme.Text, 14.0f);
-				// 三按钮:Save / Don't Save / Cancel(Esc = Cancel),文案与顺序逐字保留。
 				const Wui::ModalButtonDesc buttons[3] = {
 					{ "Save", Wui::HashId("modal.unsaved.save"), true },
 					{ "Don't Save", Wui::HashId("modal.unsaved.nosave"), true },
@@ -2075,7 +1948,7 @@ void EditorShell::DrawModals(Wui::WuiContext& ctx){
 						{ "OK", Wui::HashId("modal.cooking.ok"), true },
 					};
 					const int clicked = Wui::ModalButtons(ctx, panel, buttons, 1, m_Theme);
-					if (clicked == 0 || escapePressed)   // 完成态才关(Esc = OK)
+					if (clicked == 0 || escapePressed)
 					{
 						m_Editor.ShowCookingProgress() = false;
 						ctx.ClearModal();
@@ -2084,14 +1957,11 @@ void EditorShell::DrawModals(Wui::WuiContext& ctx){
 				else
 				{
 					Label(ctx, { panel.X + 16, panel.Y + 52 }, "Packaging...", m_Theme.Text, 14.0f);
-					// 进度中不允许 Esc:不消费 escapePressed。
 				}
 				Wui::EndModalFrame(ctx);
 			}
 		}
 
-		// P4-UX11:旧的"项目设置"模态框已删除 —— 项目设置统一进独立窗口的 Settings 面板
-		// (File ▸ Project Settings 改为打开该面板),避免两套界面互相打架。
 	}
 
 namespace Editor
@@ -2104,14 +1974,11 @@ AssetDropBridge& AssetDropBridge::Get(){
 
 void AssetDropBridge::BeginFrame(uint64_t frame){
 			m_Frame = frame;
-			// 只老化、不清空:目标窗口(独立 OS 窗口)在本帧的渲染发生在源面板之后,
-			// 释放那一帧必须还能看到上一帧登记的落点矩形(见 EditorPanel.h 的契约注释)。
 			m_Targets.erase(std::remove_if(m_Targets.begin(), m_Targets.end(),
 				[frame](const Target& target)
 				{
 					return target.Frame + kTargetLifetimeFrames < frame;
 				}), m_Targets.end());
-			// 投递过的 drop 只给目标几帧时间取走:面板被关掉/不可见时不无限堆积。
 			const uint64_t oldest = frame > 4 ? frame - 4 : 0;
 			m_Pending.erase(std::remove_if(m_Pending.begin(), m_Pending.end(),
 				[oldest](const Drop& drop) { return drop.Frame < oldest; }), m_Pending.end());
@@ -2128,7 +1995,7 @@ void AssetDropBridge::Register(const Target& target){
 				if (existing.Owner == target.Owner && existing.Sink == target.Sink
 					&& existing.Key == target.Key)
 				{
-					existing = entry;   // 每帧刷新:矩形会随布局/窗口移动变化
+					existing = entry;
 					return;
 				}
 			}
@@ -2141,7 +2008,6 @@ bool AssetDropBridge::DeliverFromScreen(float screenX, float screenY, const std:
 			{
 				if (!target.PayloadPrefix.empty() && payload.rfind(target.PayloadPrefix, 0) != 0)
 					continue;
-				// 过期登记不参与命中(面板已隐藏/关闭后不能还吃 drop)。
 				if (target.Frame + kTargetLifetimeFrames < m_Frame)
 					continue;
 				if (screenX < target.X || screenY < target.Y
@@ -2194,6 +2060,5 @@ void EditorShell::DrawAssetPickerModal(Wui::WuiContext& ctx){
 	}
 
 }
-
 
 

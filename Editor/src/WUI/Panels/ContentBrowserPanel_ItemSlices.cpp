@@ -21,9 +21,6 @@ std::string LowerAscii(std::string text){
 		}
 
 
-		// 文本按像素宽度截断(超宽补 '…')。与 WuiWidgets.cpp 内部同名实现同语义
-		// (那边是文件内匿名实现,不可跨 TU 复用):逐码点累加,候选宽度 + 12px 余量超过
-		// maxWidth 就停;maxWidth <= 0 时不裁剪。放不下一个字符时返回空串。
 std::string EllipsizeToWidth(const Wui::WuiContext& ctx, std::string_view text, float maxWidth, float fontSize){
 			if (maxWidth <= 0.0f || text.empty())
 				return std::string(text);
@@ -56,8 +53,6 @@ std::string EllipsizeToWidth(const Wui::WuiContext& ctx, std::string_view text, 
 		}
 
 
-		// P4-UX16:新建资产的默认名候选:"<base><ext>" → "<base> (1)<ext>" → …
-		// (与既有"New Folder (1)" / "material (1).wmat"同一套命名,冲突时永不覆盖)。
 std::filesystem::path MakeUniqueAssetPath(const std::filesystem::path& dir, const std::string& base, const std::string& extension){
 			std::filesystem::path candidate = dir / (base + extension);
 			int counter = 1;
@@ -68,8 +63,6 @@ std::filesystem::path MakeUniqueAssetPath(const std::filesystem::path& dir, cons
 		}
 
 
-		// U25-M2:把任意文本(实体名等)变成合法的资产文件名:剥掉首尾空白、
-		// Windows 非法字符替换成 '_';不做其它改写(空结果由调用方兜底)。
 std::string SanitizeAssetName(const std::string& raw){
 			const auto notSpace = [](unsigned char character) { return std::isspace(character) == 0; };
 			std::string name = raw;
@@ -84,7 +77,6 @@ std::string SanitizeAssetName(const std::string& raw){
 		}
 
 
-		// 资产基础名:去首尾空白 + 剥掉用户多打的 .wmat 后缀(后缀在落点回显行里常显)。
 std::string AssetBaseName(const std::string& raw){
 			std::string name = SanitizeAssetName(raw);
 			constexpr size_t kSuffixLength = 5;   // ".wmat"
@@ -99,7 +91,6 @@ std::string AssetBaseName(const std::string& raw){
 			return name;
 		}
 
-		// Slang-B1:用户把后缀也敲进名称框时不产生 "x.slang.slang"(后缀剥掉)。
 std::string ShaderBaseName(const std::string& raw){
 			std::string name = SanitizeAssetName(raw);
 			for (const std::string suffix : { std::string(".slang") })
@@ -119,7 +110,6 @@ std::string ShaderBaseName(const std::string& raw){
 		}
 
 
-		// 两行折行(说明文案长于一行时按空白切一刀,第二行超出部分省略)。
 std::pair<std::string, std::string> WrapTwoLines(const Wui::WuiContext& ctx, const std::string& text, float width, float fontSize){
 			if (text.empty() || ctx.MeasureTextWidth(text, fontSize) <= width)
 				return { text, std::string() };
@@ -138,9 +128,6 @@ std::pair<std::string, std::string> WrapTwoLines(const Wui::WuiContext& ctx, con
 		}
 
 
-		// U25-M2:模态里的动作按钮(与 U13d 的 Create Prefab 同一套画法)。
-		// 主按钮 accent 填充,次按钮常规;不可用时弱化并把"为什么不可用"同时写进
-		// 无障碍节点 Tooltip 与悬停提示 —— 灰按钮不能没有理由。
 bool ModalActionButton(Wui::WuiContext& ctx, Wui::WuiId id, const Wui::WuiRect& rect, const std::string& label, const std::string& tooltip, bool enabled, bool primary, const Wui::WuiTheme& theme){
 			const bool hovered = ctx.IsHovered(rect);
 			const Wui::WuiColor fill = !enabled ? theme.PanelBg
@@ -192,7 +179,6 @@ ContentBrowserPanel::ContentBrowserPanel(PanelHost& host) : m_Host(host), m_Stat
 
 
 ContentBrowserPanel::~ContentBrowserPanel(){
-		// 注册表里的 Create 回调捕获了 this:必须先反注册再让面板析构,否则回调悬空。
 		UnregisterDefaultAssetTypes();
 		SaveState();
 	}
@@ -207,7 +193,6 @@ void ContentBrowserPanel::UpdateSearch(){
 		{
 			if (searchError)
 				break;
-			// M4-TEX P5:`.wtexc` 是烘出来的**平台产物**,不是资产 —— 不进列表、不参与搜索/选择。
 			if (IsHiddenContentArtifact(entry.path()))
 				continue;
 			std::string name = entry.path().filename().string();
@@ -256,17 +241,12 @@ void ContentBrowserPanel::RefreshTree(bool force){
 			m_Model.DirTree.push_back(std::move(node));
 		}
 		std::sort(m_Model.DirTree.begin(), m_Model.DirTree.end(), [](const BrowserDirNode& a, const BrowserDirNode& b) { return a.Path < b.Path; });
-		// D10:树里**显示根文件夹**(内容根那一行,Depth 0)。以前树从内容根的子目录开始,
-		// 用户看不到"这些目录挂在谁下面";根行同时是导航/拖放/右键的对象。
 		{
 			BrowserDirNode rootNode;
 			rootNode.Path = m_Model.Root;
 			rootNode.Depth = 0;
-			// 内容根是**固定根**:不给折叠标识 —— 折叠它等于把整棵树藏起来,没有意义;
-			// 之前给了箭头但 Depth 1 的行恒可见,于是箭头点了没反应(用户 2026-09-21 报的问题)。
 			rootNode.HasChildren = false;
 			m_Model.DirTree.insert(m_Model.DirTree.begin(), std::move(rootNode));
-			// 根行**首次**默认展开(之后尊重用户手动折叠)。
 			if (!m_RootRowSeeded)
 			{
 				m_Model.TreeOpen.insert(m_Model.Root);
@@ -295,8 +275,6 @@ void ContentBrowserPanel::RefreshListing(){
 		{
 			if (listError)
 				break;
-			// M4-TEX P5:`.wtexc` 是烘出来的平台产物(用户 2026-09-25:「wtexc 没必要显示在引擎里吧」),
-			// 列目录时直接过滤 —— 刷新 / 搜索 / 选择 / a11y 树里都不出现。
 			if (IsHiddenContentArtifact(entry.path()))
 				continue;
 			m_Model.Listing.push_back(entry.path());
@@ -331,9 +309,6 @@ void ContentBrowserPanel::InvalidateContents(){
 
 
 void ContentBrowserPanel::SaveState(){
-		// PROJ-3/T4-FIX:内容根还没真正挂上时(典型 = 纯启动器模式的哨兵项目根,或项目 assets 缺失)
-		// 不要写状态 —— 那会用"空浏览位置"覆盖用户上次的位置。LoadState 在这种根下也无法把
-		// 相对路径解析回来,所以这里以"根目录是否存在"为准,而不是靠加载成败记账。
 		{
 			std::error_code rootError;
 			if (m_Model.Root.empty() || !std::filesystem::is_directory(m_Model.Root, rootError))
@@ -341,10 +316,6 @@ void ContentBrowserPanel::SaveState(){
 		}
 		try
 		{
-			// CPPSRC-1(双根)+ PLUG-T3(三根):每个根各存一份(旧版扁平格式只有内容根,
-			// 见 LoadState 的 v2/v3 口径)。
-			// 活动根 = 内存里的当前值,另一个根 = 状态桶里上次 Capture 的那份;
-			// 采集用的相对路径一律相对**各自的根**,切根不会互相覆盖对方的位置。
 			CaptureRootState(m_Model.Scope);
 			const auto writeBucket = [this](BrowserRootScope scope)
 			{
@@ -365,8 +336,6 @@ void ContentBrowserPanel::SaveState(){
 			};
 			Wui::JsonValue root;
 			root.type = Wui::JsonValue::Type::Object;
-			// PLUG-T3:持久化升到 v3(新增 roots.projectPlugins);LoadState 仍按 v2 读入
-			// (两个根就两个桶,第三个桶缺失 = 该根还没进过,首次进入从干净状态起步)。
 			root.Object.push_back({ "version", Wui::JsonValue::MakeNumber(3) });
 			root.Object.push_back({ "listMode", Wui::JsonValue::MakeBool(m_Model.ListMode) });
 			root.Object.push_back({ "scope", Wui::JsonValue::MakeString(ScopeKey(m_Model.Scope)) });
@@ -406,8 +375,6 @@ void ContentBrowserPanel::LoadState(){
 				return;
 			if (const Wui::JsonValue* value = parsed->Find("listMode"))
 				m_Model.ListMode = value->AsBool(false);
-			// 一个根的桶:v2 从 `roots.<name>` 读,旧版扁平格式整个对象就是内容根的桶
-			// (向后兼容:老用户的浏览位置不会丢)。
 			const auto readBucket = [this](const Wui::JsonValue& object, BrowserRootScope scope)
 			{
 				const int index = static_cast<int>(scope);
@@ -447,7 +414,6 @@ void ContentBrowserPanel::LoadState(){
 					readBucket(*content, BrowserRootScope::Content);
 				if (const Wui::JsonValue* sources = roots->Find("projectSources"))
 					readBucket(*sources, BrowserRootScope::ProjectSources);
-				// v3(PLUG-T3):第三个根的项目插件桶;v2 存档没有这一段 —— 缺省即"从未进过该根"。
 				if (const Wui::JsonValue* plugins = roots->Find("projectPlugins"))
 					readBucket(*plugins, BrowserRootScope::ProjectPlugins);
 				if (const Wui::JsonValue* engine = roots->Find("engineContent"))
@@ -457,7 +423,6 @@ void ContentBrowserPanel::LoadState(){
 			{
 				readBucket(*parsed, BrowserRootScope::Content);
 			}
-			// 构造期恒为内容根:把内容根的桶装回模型(旧版行为逐字保留)。
 			m_Model.ContentRoot = World::Paths::AssetRoot();
 			m_Model.SourceRoot = ProjectSourceRoot();
 			m_Model.PluginsRoot = ProjectPluginsRoot();

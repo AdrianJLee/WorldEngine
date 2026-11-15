@@ -16,7 +16,6 @@ namespace World
 {
 	namespace
 	{
-		// 工作线程里保留的输出行数上限:只留出足够余量(比 kTailLines 大),交付时再裁到尾部 40 行。
 		constexpr std::size_t kMaxKeptLines = 200;
 
 		void AppendOutputLine(std::deque<std::string>& lines, std::string line)
@@ -71,9 +70,6 @@ namespace World
 				return L"\"" + text + L"\"";
 			}
 
-			// HOTR-P3-T8:cmake 发现顺序 = PATH → VS 安装目录(与 templates/project-*/build.cmd
-			// 的 find_vs_cmake 同一列表:Microsoft Visual Studio 下的 18/2025/2022 ×
-			// Community/Professional/Enterprise/BuildTools)。
 			std::filesystem::path FindCMakeExecutable()
 			{
 				std::vector<wchar_t> buffer(32768);
@@ -127,8 +123,6 @@ namespace World
 				return fail("no build.cmd in " + projectRoot.generic_string());
 
 #ifdef WLD_PLATFORM_WINDOWS
-			// /d 跳过 AutoRun;/s + 最外层引号 = cmd 的"带引号脚本 + 带引号参数"标准写法
-			// (脚本路径与引擎根都可能含空格)。
 			const std::wstring commandLine = L"/d /s /c \"\"" + buildScript.wstring() + L"\" \""
 				+ std::filesystem::path(engineRoot).wstring() + L"\" " + ToWide(configuration) + L"\"";
 			return StartCommand(commandLine, projectRoot, buildScript.generic_string(), error);
@@ -137,7 +131,6 @@ namespace World
 #endif
 		}
 
-		// HOTR-P3-T8:插件"一键重载"的 CMake 目标构建(与 Start 共用同一套后台执行器)。
 		bool ProjectBuildRunner::StartCMakeTarget(const std::filesystem::path& sourceDir,
 			const std::filesystem::path& buildDir, const std::string& target,
 			const std::string& configuration, const std::string& engineRoot, std::string* error)
@@ -168,15 +161,12 @@ namespace World
 			std::error_code cacheError;
 			if (std::filesystem::is_regular_file(buildDir / "CMakeCache.txt", cacheError))
 			{
-				// 已配置过:直接构建目标。
 				command += L" --build " + QuoteWide(buildDir.wstring())
 					+ L" --config " + ToWide(configuration)
 					+ L" --target " + ToWide(target) + L" --parallel";
 			}
 			else
 			{
-				// 未配置过:先 configure(与 templates/project-*/build.cmd 同一生成器/平台),
-				// 成功后接着构建同一个目标(cmd 的 && = configure 失败则不构建)。
 				command += L" -S " + QuoteWide(sourceDir.wstring())
 					+ L" -B " + QuoteWide(buildDir.wstring())
 					+ L" -G \"Visual Studio 18 2026\" -A x64 -DCMAKE_BUILD_TYPE=" + ToWide(configuration);
@@ -209,7 +199,6 @@ namespace World
 				return fail("no working directory given for the build");
 
 #ifdef WLD_PLATFORM_WINDOWS
-			// 新一次构建从干净结果开始:buildOutput 不会把上一次的输出当成这一次的。
 			m_HasResult = false;
 			m_ExitCode = -1;
 			m_OutputTail.clear();
@@ -225,10 +214,8 @@ namespace World
 			if (!CreatePipe(&pipeRead, &pipeWrite, &security, 0))
 				return fail("cannot create the build output pipe (Win32 error "
 					+ std::to_string(GetLastError()) + ")");
-			// 读端只留给本进程:子进程退出(以及它的 cmake/MSBuild 子树退出)后立刻见 EOF。
 			SetHandleInformation(pipeRead, HANDLE_FLAG_INHERIT, 0);
 
-			// Job 对象:Shutdown 要能整棵树收掉(cmd.exe → cmake → MSBuild),不是只杀 cmd.exe。
 			HANDLE job = CreateJobObjectW(nullptr, nullptr);
 			if (job)
 			{
@@ -251,8 +238,6 @@ namespace World
 
 			PROCESS_INFORMATION process {};
 			const std::wstring workingDirectoryText = workingDirectory.wstring();
-			// CreateProcessW 允许原地改写 lpCommandLine ⇒ 必须传**可写**缓冲
-			// (const std::wstring::data() 是 const wchar_t*，MSVC 直接拒绝)。
 			std::wstring commandLineBuffer = commandLine;
 			const BOOL created = CreateProcessW(application.c_str(), commandLineBuffer.data(),
 				nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, workingDirectoryText.c_str(),
@@ -267,13 +252,13 @@ namespace World
 				return fail("cannot start '" + description
 					+ "' (Win32 error " + std::to_string(code) + ")");
 			}
-			CloseHandle(pipeWrite);   // 父进程侧不需要写端(留着会让 EOF 永远不到)
+			CloseHandle(pipeWrite);
 			CloseHandle(process.hThread);
 			if (job)
 				AssignProcessToJobObject(job, process.hProcess);
 
 			m_ProcessHandle = process.hProcess;
-			m_JobHandle = job;   // Job 创建失败时为空:Shutdown 退化为只终止 cmd.exe
+			m_JobHandle = job;
 			m_PipeReadHandle = pipeRead;
 
 			HANDLE processHandle = process.hProcess;
@@ -295,7 +280,6 @@ namespace World
 							newline = pending.find('\n');
 						}
 					};
-					// 只读"已经到达"的字节,绝不阻塞在 ReadFile 上 —— 见下面的完成判据。
 					const auto drainOutput = [&]()
 					{
 						DWORD available = 0;
@@ -311,9 +295,6 @@ namespace World
 						}
 					};
 
-					// 完成判据 = **子进程退出**,不是管道 EOF:MSBuild 的常驻工作节点
-					// (`/m` + 默认 node reuse)可能继承写端并活过构建,靠 EOF 会白等几分钟。
-					// 退出后再排空一次:管道里剩下的字节在进程退出后仍可读。
 					for (;;)
 					{
 						drainOutput();
@@ -335,7 +316,6 @@ namespace World
 			}
 			catch (const std::exception& threadError)
 			{
-				// 线程没起来:把刚建的构建进程树立刻收掉(不留"没有读取者的孤儿构建")。
 				if (job)
 					TerminateJobObject(job, 1);
 				else
@@ -366,12 +346,11 @@ namespace World
 		{
 			if (!m_Running)
 			{
-				JoinWorker();   // 防御:上一次 join 失败/未走到时补一次(幂等)
+				JoinWorker();
 				CloseChildHandles();
 				return;
 			}
 #ifdef WLD_PLATFORM_WINDOWS
-			// 终止整棵构建进程树再 join:关编辑器不能等一次构建(分钟级)跑完。
 			if (m_JobHandle)
 			{
 				TerminateJobObject(static_cast<HANDLE>(m_JobHandle), 1);

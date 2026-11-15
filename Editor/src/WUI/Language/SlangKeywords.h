@@ -1,34 +1,7 @@
 #pragma once
 
-// MAT-INTEL2(用户 2026-09-24:「interface 这种关键字没有提示」「代码部分好多还是白色的」):
-// Slang 关键字 / 内建 / 引擎契约符号的**唯一事实源** —— 高亮(`SlangHighlight.h`)与补全 + 悬停
-// (`SlangCompletion.h`)都从这一张表取名字,不再各写一份。旧版正是两张表漂移的例子:高亮认得
-// `interface`/`enum`/`where`…,补全的关键字表却只有 11 条,于是输入 `int` 弹不出 `interface`。
 //
-// 表内容(合并,不新增第二份):
-//   - `SlangHighlight.h` 旧 `IsKeyword` / `IsIntrinsic` 的全部词(Slang 语言层 + HLSL 子集 + 内建函数);
-//   - `SlangCompletion.h` 旧 `TypeTable` / `BuiltinTable` / `EngineHelperTable` / `KeywordTable` /
-//     `AnnotationTable`(文档一并搬过来,口径不变);
-//   - 引擎契约类型 `Surface` / `MaterialInputs` 与包装函数(`MakeDefaultSurface` / `WeLinearizeColor` /
-//     `WeDefaultNormal` / `WeIdentityMatrix` / `Evaluate`)。
-//   **字段名不在这张表里** —— 它们的事实源是 `World/Renderer/MaterialSurfaceContract.hlsli` 的
-//   X-macro(补全的 `input.`/`surface.` 成员表与高亮的 `IsContractField` 读同一份)。
 //
-// 两个维度分开(每条都显式写出,不靠推导):
-//   - **Class**(补全语义 / 候选池):决定补全 Kind、排序档位与插入形态;
-//       Keyword / Type / EngineType / AnnotationType  → 补全 Kind=Keyword
-//       AnnotationKey / AnnotationSyntax              → 注解行候选 Kind=Field
-//       AnnotationAttr                                → 注解行候选 Kind=Method(插入 `group("")` 形态)
-//       Intrinsic / EngineFunction                    → 补全 Kind=Method(插入补 `()`)
-//   - **TokenKind Highlight**(高亮类别,MAT-INTEL4;用户 2026-09-24「类型标识颜色应该和名字分开」):
-//       Keyword    控制流 / 声明关键字
-//       Type       Slang 标量·向量·矩阵 + 资源·采样器类型 + 引擎契约结构(含 `void`)
-//       Function   Slang 内建 + 引擎包装函数
-//       Field      字段 / 点号成员(表里暂无条目 —— 契约字段与 `x.y` 成员由高亮器按规则给)
-//       Annotation `//!` 注解关键字(param / 类型 / group·label·unit / [min,max])
-//       Default    **名字条目**(`input` = Evaluate 的契约形参名):不着色,补全仍有条目
-// 上下文(Context)决定词进哪个候选池;高亮**不看**上下文(一个词出现在代码里就按 Highlight 着色,
-// 注解词出现在代码里也无害 —— 少一层状态,注解行与代码行共用同一条 token 化路径)。
 
 #include "World/Renderer/MaterialSurfaceContract.hlsli"
 #include "World/WUI/WuiCodeEditor.h"
@@ -43,7 +16,6 @@
 
 namespace World
 {
-	// 大小写不敏感的比较工具(补全的过滤/排序与注解解析共用一份实现)。
 	namespace SlangText
 	{
 		inline char LowerAscii(char c)
@@ -73,7 +45,6 @@ namespace World
 			return false;
 		}
 
-		// 大小写不敏感的名字比较(同档内的排序口径;严格弱序)。
 		inline bool NameLess(std::string_view a, std::string_view b)
 		{
 			const std::size_t shared = std::min(a.size(), b.size());
@@ -92,44 +63,38 @@ namespace World
 	{
 		enum class Class : unsigned char
 		{
-			Keyword,          // 语言关键字 / 字面量 / 资源类型名
-			Type,             // Slang 标量 / 向量 / 矩阵类型(补全里有更详细的文档)
-			EngineType,       // 引擎契约结构(Surface / MaterialInputs)
-			Intrinsic,        // Slang 内建函数
-			EngineFunction,   // 引擎包装层函数(评估入口 + 辅助)
+			Keyword,
+			Type,
+			EngineType,
+			Intrinsic,
+			EngineFunction,
 			AnnotationKey,    // `//! param`
-			AnnotationType,   // `//!` 里的参数类型(Float / Int / Color / Vec3 / Texture2D …)
-			AnnotationAttr,   // `//!` 里的属性(group() / label() / unit())
-			AnnotationSyntax, // `//!` 里的语法片段(如 [min,max])
+			AnnotationType,
+			AnnotationAttr,
+			AnnotationSyntax,
 		};
 
 		enum class Context : unsigned char
 		{
-			Code,       // 代码上下文候选(顶层标识符)
-			Annotation, // `//!` 注解行候选
-			Both,       // 两边都进(如 Texture2D)
+			Code,
+			Annotation,
+			Both,
 		};
 
-		// 高亮类别 = 引擎 token kind 本身(MAT-INTEL4):表里**每条**显式写自己的类别,
-		// 高亮器只做"取类别 → 上色",不再从 Class 二次推导(避免两套口径漂移)。
-		// 新增词时**必须**写出 TokenKind::… —— 漏写会退化成 Default(不着色),
-		// 探针 mat-intel4-color-probe.py 有一条静态断言守着这件事。
 		using TokenKind = Wui::WuiCodeTokenKind;
 
 		struct Symbol
 		{
 			std::string_view Name;
-			std::string_view Category; // 补全的 "类型" 列
+			std::string_view Category;
 			std::string_view Doc;
-			Class Kind = Class::Keyword;            // 补全语义(候选池 / Kind / 插入形态)
-			TokenKind Highlight = TokenKind::Default; // MAT-INTEL4:高亮类别(每条显式写)
+			Class Kind = Class::Keyword;
+			TokenKind Highlight = TokenKind::Default;
 			Context Where = Context::Code;
-			std::string_view Insert;                // 补全插入文本(空 = 用 Name;`group` → `group("")`)
+			std::string_view Insert;
 		};
 
-		// 唯一表。加词只改这里:高亮与补全同时生效(名字必须唯一 —— 见下方 Index() 的说明)。
 		inline constexpr Symbol kSymbols[] = {
-			// ---- Slang / HLSL 标量与向量类型 ----
 			{ "bool", "scalar", "Boolean scalar (true / false).", Class::Type, TokenKind::Type },
 			{ "int", "scalar", "32-bit signed integer scalar.", Class::Type, TokenKind::Type },
 			{ "uint", "scalar", "32-bit unsigned integer scalar.", Class::Type, TokenKind::Type },
@@ -153,7 +118,6 @@ namespace World
 			{ "float4x4", "matrix", "4x4 float matrix (skin/bone transforms).", Class::Type, TokenKind::Type },
 			{ "void", "keyword", "No-return type (helpers that only write their out parameters).", Class::Keyword, TokenKind::Type },
 
-			// ---- 资源 / 采样器类型(严格子集里贴图参数生成 Sampler2D)----
 			{ "Texture1D", "resource", "1D texture resource type.", Class::Keyword, TokenKind::Type },
 			{ "Texture2D", "resource",
 				"Texture resource. As a `//! param` type it means a content-root relative path (\"\" = white 1x1 "
@@ -174,7 +138,6 @@ namespace World
 			{ "Sampler2DArray", "resource", "Combined arrayed 2D sampler.", Class::Keyword, TokenKind::Type },
 			{ "SamplerCubeArray", "resource", "Combined arrayed cube sampler.", Class::Keyword, TokenKind::Type },
 
-			// ---- 声明 / 存储 / 绑定修饰 ----
 			{ "static", "keyword", "File-scope static declaration.", Class::Keyword, TokenKind::Keyword },
 			{ "const", "keyword", "Read-only value (usual for helper constants).", Class::Keyword, TokenKind::Keyword },
 			{ "inline", "keyword", "Inline function (helpers are inlined by the compiler anyway).", Class::Keyword, TokenKind::Keyword },
@@ -198,7 +161,6 @@ namespace World
 			{ "snorm", "keyword", "Signed normalised value qualifier.", Class::Keyword, TokenKind::Keyword },
 			{ "unorm", "keyword", "Unsigned normalised value qualifier.", Class::Keyword, TokenKind::Keyword },
 
-			// ---- 语句 / 表达式关键字与字面量 ----
 			{ "if", "keyword", "Conditional branch — parameter-driven shading lives here.", Class::Keyword, TokenKind::Keyword },
 			{ "else", "keyword", "Alternative branch.", Class::Keyword, TokenKind::Keyword },
 			{ "for", "keyword", "Loop (keep it bounded: this runs per pixel).", Class::Keyword, TokenKind::Keyword },
@@ -216,7 +178,6 @@ namespace World
 			{ "this", "keyword", "Current instance inside a method.", Class::Keyword, TokenKind::Keyword },
 			{ "new", "keyword", "Allocate a reference-type instance.", Class::Keyword, TokenKind::Keyword },
 
-			// ---- Slang 语言层(模块 / 泛型 / 接口)—— 高亮它们让"这是 Slang 源"读得出来 ----
 			{ "struct", "keyword", "Struct definition (helper data for Evaluate).", Class::Keyword, TokenKind::Keyword },
 			{ "class", "keyword", "Reference type with methods (Slang).", Class::Keyword, TokenKind::Keyword },
 			{ "enum", "keyword", "Enumeration definition (Slang).", Class::Keyword, TokenKind::Keyword },
@@ -247,7 +208,6 @@ namespace World
 			{ "__init", "keyword", "Slang initialiser member.", Class::Keyword, TokenKind::Keyword },
 			{ "__generic", "keyword", "Slang generic type parameter list.", Class::Keyword, TokenKind::Keyword },
 
-			// ---- 引擎契约结构(高亮 Type 色;补全里和类型同档)----
 			{ "MaterialInputs", "struct",
 				"Per-pixel inputs handed to Evaluate: input.UV / input.WorldPosition / input.WorldNormal / "
 				"input.WorldTangent / input.WorldBitangent (contract §2).", Class::EngineType, TokenKind::Type },
@@ -259,7 +219,6 @@ namespace World
 				"(Surface Evaluate(MaterialInputs input)), so it is always in scope (contract §2).",
 				Class::EngineType, TokenKind::Default },
 
-			// ---- 引擎包装层函数(docs/dev/shader-contract.md §2/§4 与包装模板一致)----
 			{ "MakeDefaultSurface", "Surface",
 				"Engine default surface. Take it first, then set only the fields this material needs.",
 				Class::EngineFunction, TokenKind::Function },
@@ -274,7 +233,6 @@ namespace World
 				"The entry point the engine wraps. Signature is fixed: Surface Evaluate(MaterialInputs input).",
 				Class::EngineFunction, TokenKind::Function },
 
-			// ---- Slang 内建 / 纹理方法(插入时补 `()`)----
 			{ "abs", "x", "Absolute value.", Class::Intrinsic, TokenKind::Function },
 			{ "acos", "x", "Arc cosine (radians).", Class::Intrinsic, TokenKind::Function },
 			{ "all", "x", "True when every component is non-zero.", Class::Intrinsic, TokenKind::Function },
@@ -334,7 +292,6 @@ namespace World
 			{ "SampleCmp", "uv, compare", "Comparison sample (shadow-style lookups).", Class::Intrinsic, TokenKind::Function },
 			{ "GetDimensions", "out w, out h", "Query the resource size.", Class::Intrinsic, TokenKind::Function },
 
-			// ---- `//!` 注解行(docs/dev/shader-contract.md §6)----
 			{ "param", "annotation",
 				"//! param <type> <name> = <default> [min,max] unit(\"\") group(\"\") label(\"\") — the annotation is "
 				"the single source of truth for editor rows, cbuffer layout and slots.",
@@ -364,8 +321,6 @@ namespace World
 
 		inline constexpr std::size_t Count() { return sizeof(kSymbols) / sizeof(kSymbols[0]); }
 
-		// 名字 → 分类。表是编译期常量,索引只在首次调用时建一次(名字重复时后者覆盖前者 ——
-		// 探针 mat-intel2-highlight-probe.py 有一条静态断言:表里不允许重复名字)。
 		inline const std::unordered_map<std::string_view, const Symbol*>& Index()
 		{
 			static const std::unordered_map<std::string_view, const Symbol*> index = []()
@@ -385,8 +340,6 @@ namespace World
 			return found == Index().end() ? nullptr : found->second;
 		}
 
-		// 高亮分类:词 → 颜色(不在表里、或表里标了 Default 的**名字**条目 → 返回 false,
-		// 由调用方决定:契约字段 / 点号成员 → Field,其余保持默认色)。
 		inline bool HighlightKind(std::string_view word, Wui::WuiCodeTokenKind& out)
 		{
 			const Symbol* symbol = Find(word);
@@ -396,8 +349,6 @@ namespace World
 			return true;
 		}
 
-		// 引擎契约字段名(MaterialInputs + Surface)= MaterialSurfaceContract.hlsli 的 X-macro 并集。
-		// 补全的 `input.` / `surface.` 成员表与高亮读同一份,字段增删只改 .hlsli。
 		inline bool IsContractField(std::string_view word)
 		{
 			for (const MaterialSurfaceContract::FieldInfo& field :
@@ -411,13 +362,8 @@ namespace World
 		}
 	}
 
-	// ---- `//!` 注解行(补全闸门 + 参数声明的共同口径)----
-	// MAT-INTEL2:`param` 声明的**扫描/解析**从 SlangCompletion.h 挪到这里 —— 它同时被
-	// 补全索引(候选 + 文档)与高亮(参数名着色)使用,只有一份实现。
-	// `HighlightLineWithAnnotations`(注解体着色)留在 SlangHighlight.h:它依赖高亮器。
 	namespace SlangAnnotations
 	{
-		// 一条 `//! param <type> <name> = <default> …` 声明。
 		struct ParamDecl
 		{
 			std::string Name;
@@ -430,7 +376,6 @@ namespace World
 			return c == ' ' || c == '\t' || c == '\r';
 		}
 
-		// 行首(允许前置空白)是不是 `//!` 注解行。
 		inline bool IsAnnotationLine(std::string_view line)
 		{
 			std::size_t index = 0;
@@ -441,7 +386,6 @@ namespace World
 			return line[index] == '/' && line[index + 1] == '/' && line[index + 2] == '!';
 		}
 
-		// 注解体起点 = 前导空白 + `//!` + 一个可选空格;不是注解行返回 0。
 		inline std::size_t BodyStart(std::string_view line)
 		{
 			if (!IsAnnotationLine(line))
@@ -455,8 +399,6 @@ namespace World
 			return index;
 		}
 
-		// `//! param <type> <name> = <default> …` → 名字 / 类型 / 默认值(容错:缺空格、`//!param` 也认)。
-		// 默认值取到 `[` 或 group(/label(/unit( 之前的文本(注解里这几项互不嵌套)。
 		inline bool ParseParamDecl(std::string_view line, ParamDecl& out)
 		{
 			if (!IsAnnotationLine(line))
@@ -518,7 +460,6 @@ namespace World
 			return true;
 		}
 
-		// 逐行扫描整份源码的 `//! param` 声明(顺序 = 出现顺序;重复名字保留,口径由调用方定)。
 		inline void ScanParamDecls(std::string_view fileText, std::vector<ParamDecl>& out)
 		{
 			out.clear();
@@ -539,7 +480,6 @@ namespace World
 			}
 		}
 
-		// 声明里的参数名(高亮用;保持出现顺序,重复名字去重)。
 		inline void CollectDeclaredNames(std::string_view fileText, std::vector<std::string>& out)
 		{
 			std::vector<ParamDecl> decls;

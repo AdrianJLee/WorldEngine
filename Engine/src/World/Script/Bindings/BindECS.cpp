@@ -36,8 +36,6 @@ namespace World
 	{
 		using LuaTypeDetail::NewUserdataOf;
 
-		// 系统阶段名 → 枚举。合法取值与 SystemPhaseName() 的输出**逐字一致**(大小写敏感):
-		// 这里遍历枚举取值比对,而不是另抄一份字符串,保证与单一事实源不漂移。
 		bool ParseSystemPhase(const std::string& name, Gameplay::SystemPhase* out)
 		{
 			for (int index = 0; index < static_cast<int>(Gameplay::SystemPhase::Count); ++index)
@@ -80,8 +78,6 @@ namespace World
 			return phase;
 		}
 
-		// after 只接受字符串数组;依赖是否存在交由 SystemRegistry::RunPhase 判定
-		// (缺失依赖 = 跳过该系统 + 记警告),绑定层不另立更严的存在性校验。
 		std::vector<std::string> RequireAfterSystems(const std::string& systemName, const ScriptValue& value)
 		{
 			std::vector<std::string> after;
@@ -104,8 +100,6 @@ namespace World
 			return after;
 		}
 
-		// 选项表的未知键校验:ScriptTableRef 只暴露字段读写、不枚举键,这里用 Lua 表遍历。
-		// 只接受白名单键(含数组下标在内的其它键一律拒绝),报错时列出合法键,不静默忽略。
 		void RejectUnknownOptionKeys(const ScriptTableRef& table, std::initializer_list<const char*> allowedKeys,
 			const char* api)
 		{
@@ -116,7 +110,6 @@ namespace World
 			lua_pushnil(state);
 			while (lua_next(state, -2) != 0)
 			{
-				// 栈: table, key, value
 				bool known = false;
 				if (lua_type(state, -2) == LUA_TSTRING)
 				{
@@ -149,35 +142,25 @@ namespace World
 					throw std::logic_error(std::string(api) + ": unknown option key (allowed: " + allowedList + ")");
 				}
 
-				lua_pop(state, 1);       // 弹出 value,保留 key 供 lua_next 继续
+				lua_pop(state, 1);
 			}
-			lua_pop(state, 1);           // 弹出 options table
+			lua_pop(state, 1);
 		}
 
 		// -------------------------------------------------------------------------
-		// ecs:Query(componentNames [, options]) 实现
 		// -------------------------------------------------------------------------
 		ScriptValue QueryImpl(const ScriptValue* args, std::size_t count)
 		{
 			ScriptBindingContext& bindings = ScriptEngine::GetBindingContext();
 
-			// 参数形态(按**内容**判 self,不按参数个数):
-			//   ecs:Query({...})                      冒号调用 ⇒ args[0] 是 ecs 表(self),组件列表 = args[1]
-			//   ecs:Query({...}, { without = {...} }) 同上,选项表 = args[2]
-			//   ecs.Query({...}) / ecs.Query({...}, {...})  点调用 ⇒ args[0] 就是组件列表
-			//   ecs:Query("A", "B")                   冒号调用 + 连续字符串组件名
-			//   ecs:Query("A", { without = {...} })   冒号调用 + 字符串组件名 + 选项表
-			// 判据:`ecs`/`world` 表的字段是命名的 ⇒ GetArray() 为空;组件列表有字符串数组元素。
 			std::size_t index = 0;
 			if (count >= 1 && args[0].IsTable())
 			{
 				ScriptTableRef first;
 				if (args[0].AsTable(&first) && first.IsValid() && first.GetArray().empty())
-					index = 1;   // 无数组元素的表 = ecs/world 表(self)
+					index = 1;
 			}
 
-			// 组件名阶段(必填):连续的字符串 / 字符串数组都算组件名。
-			// 遇到"没有数组部分的表"即视为选项表,组件名阶段结束。
 			std::vector<std::string> componentNames;
 			for (; index < count; ++index)
 			{
@@ -199,7 +182,7 @@ namespace World
 
 				std::vector<ScriptValue> arr = table.GetArray();
 				if (arr.empty())
-					break;   // 无数组部分 ⇒ 选项表,交给下面的选项阶段
+					break;
 
 				for (const ScriptValue& item : arr)
 				{
@@ -211,7 +194,6 @@ namespace World
 				}
 			}
 
-			// 选项表阶段(可选,最多一个):目前只认 `without`(排除过滤);未知键报可读错误。
 			std::vector<std::string> withoutNames;
 			std::vector<std::string> changedNames;
 			if (index < count)
@@ -276,7 +258,6 @@ namespace World
 				schemas.push_back(type);
 			}
 
-			// 排除集合与包含集合同一口径:未注册/非组件/无存储的名字都报可读错误。
 			std::vector<const Schema::TypeSchema*> excludeSchemas;
 			excludeSchemas.reserve(withoutNames.size());
 			for (const auto& name : withoutNames)
@@ -344,7 +325,6 @@ namespace World
 						storages.push_back(storage);
 					}
 
-					// 排除集合:存储不存在或为空 ⇒ 没有任何实体带该组件,无需过滤。
 					std::vector<const entt::sparse_set*> excludeStorages;
 					excludeStorages.reserve(excludeSchemas.size());
 					for (const auto* schema : excludeSchemas)
@@ -400,7 +380,6 @@ namespace World
 							matches.push_back(entity);
 					}
 
-					// 变更检测:若配置了 changed 且上轮查询后无目标组件变动,O(1) 整块跳过
 					if (!changedSchemas.empty() && *lastQueryTick > 0)
 					{
 						bool anyChanged = false;
@@ -417,7 +396,6 @@ namespace World
 					}
 					*lastQueryTick = scene->CurrentWorldTick();
 
-					// 零 GC 享元代理复用:在查询对象生命周期内仅分配单套实参与组件代理,循环内外就地更新载荷
 					if (pooledCallArgs->empty())
 					{
 						pooledCallArgs->reserve(1 + schemas.size());
@@ -546,11 +524,6 @@ namespace World
 		}
 
 		// -------------------------------------------------------------------------
-		// ecs:AddSystem(name, fn [, phase | options]) 实现
-		//   (name, fn)                                     —— phase 默认 "Update"
-		//   (name, fn, "Late")                             —— 字符串 phase
-		//   (name, fn, { phase = "Late", after = { "X" } }) —— 表形态(新)
-		//   (name, "Update", fn)                           —— 最旧参数序,继续兼容
 		// -------------------------------------------------------------------------
 		ScriptValue AddSystemImpl(const ScriptValue* args, std::size_t count)
 		{
@@ -689,7 +662,6 @@ namespace World
 				}
 				else
 				{
-					// 最旧参数序 (name, phase, fn):phase 仍只接受字符串。
 					if (!args[startIndex + 1].IsString())
 						throw std::logic_error("ecs:AddSystem('" + name +
 							"'): expected a function for system update, or the legacy (name, phase, fn) order with a phase string");
@@ -708,8 +680,6 @@ namespace World
 
 			activeScene->EnsureDefaultFrameSystems();
 
-			// 幂等:同名系统先撤销再注册 —— 同一场景二次 OnRuntimeStart、以及系统脚本
-			// 热重载都是"整份重跑",不该因为重名抛错。
 			activeScene->UnregisterFrameSystem(name);
 
 			activeScene->RegisterFrameSystem({
@@ -717,9 +687,6 @@ namespace World
 				false,
 				[updateFn, name](Timestep ts)
 				{
-					// 脚本 tick 的显式作用域:**外层**由 SystemRegistry 按系统名包
-					// (告诉你"是哪个 Lua 系统"),这里这一层是 **VM 调用本身**的耗时。
-					// 名字必须是静态字面量(见 TraceEvents.h R2),故不拼 name。
 					WLD_TRACE_SCOPE("Lua.Update");
 					WLD_MEM_TAG("Script");
 					ScriptValue result;
@@ -738,17 +705,14 @@ namespace World
 				interval,
 				std::move(condition)
 			});
-			// WP6:脚本系统标归属(面板显示 Lua:<系统名>)。
 			activeScene->SetFrameSystemOwner(name, "Lua:" + name);
 
-			// 归属到当前正在执行的系统脚本(不在加载系统脚本时是 no-op)。
 			ScriptEngine::NoteScriptSystem(name);
 
 			return ScriptValue::Boolean(true);
 		}
 
 		// -------------------------------------------------------------------------
-		// ecs:AddStartupSystem(name, fn) 实现
 		// -------------------------------------------------------------------------
 		ScriptValue AddStartupSystemImpl(const ScriptValue* args, std::size_t count)
 		{
@@ -791,7 +755,6 @@ namespace World
 		}
 
 		// -------------------------------------------------------------------------
-		// ecs:AddTeardownSystem(name, fn) 实现
 		// -------------------------------------------------------------------------
 		ScriptValue AddTeardownSystemImpl(const ScriptValue* args, std::size_t count)
 		{
@@ -833,7 +796,6 @@ namespace World
 		}
 
 		// -------------------------------------------------------------------------
-		// ecs:OnChange(componentName, fn) 实现
 		// -------------------------------------------------------------------------
 		ScriptValue OnChangeImpl(const ScriptValue* args, std::size_t count)
 		{
@@ -888,7 +850,6 @@ namespace World
 		}
 
 		// -------------------------------------------------------------------------
-		// ecs:RemoveSystem(name) 实现
 		// -------------------------------------------------------------------------
 		ScriptValue RemoveSystemImpl(const ScriptValue* args, std::size_t count)
 		{
@@ -911,7 +872,6 @@ namespace World
 		}
 
 		// -------------------------------------------------------------------------
-		// ecs:CreateEntity([name]) 实现
 		// -------------------------------------------------------------------------
 		ScriptValue CreateEntityImpl(const ScriptValue* args, std::size_t count)
 		{
@@ -938,7 +898,6 @@ namespace World
 		}
 
 		// -------------------------------------------------------------------------
-		// ecs:CreateRawEntity() 实现 (零 Tag / 零 UUID 的轻量匿名实体)
 		// -------------------------------------------------------------------------
 		void NormalizeArgs(const ScriptValue*& args, std::size_t& count)
 		{
@@ -1791,7 +1750,6 @@ namespace World
 		}
 
 		// -------------------------------------------------------------------------
-		// ecs:DestroyEntity(entity) 实现
 		// -------------------------------------------------------------------------
 		ScriptValue DestroyEntityImpl(const ScriptValue* args, std::size_t count)
 		{
@@ -1822,7 +1780,6 @@ namespace World
 		}
 
 		// -------------------------------------------------------------------------
-		// ecs:EntityCount() 实现
 		// -------------------------------------------------------------------------
 		ScriptValue EntityCountImpl(const ScriptValue*, std::size_t)
 		{
@@ -1847,21 +1804,11 @@ namespace World
 		}
 
 		// -------------------------------------------------------------------------
-		// P5:物理事件(ecs:OnContact / ecs:OnTrigger)
 		//
-		// 物理事实由**固定步长阶段**产出到 Scene 的事件队列,可变阶段(Update/Late/PreRender)
-		// 每帧读一次(队列由 RunFixedFrameSystems / RunFrameSystems 每帧恰好清空一次)。
-		// 绑定层用**脚本层自己注册的帧系统** `lua-physics-events`(Late 阶段)做每帧派发 ——
-		// 不需要给 Scene.cpp 加钩子(与 ecs:AddSystem 同一条 RegisterFrameSystem 通道)。
 		//
-		// 生命周期与既有 ecs:OnAdd/OnRemove 观察者一致:订阅保存在脚本层,只有 ecs:Off
-		// 显式注销;系统脚本热重载是"整份重跑",重跑时再次订阅就会新增一条(与 OnAdd 同口径);
-		// VM Shutdown 后 ScriptFunctionRef 自动失效(IsValid()==false),不会访问已关闭的 registry。
 		//
-		// 句柄全局唯一且与 Scene 的组件观察者 id 用不相交区段(见 kPhysicsEventHandleBase),
-		// 所以单个 ecs:Off 能同时注销两类句柄且不会误伤。
 		constexpr const char* kPhysicsEventSystemName = "lua-physics-events";
-		constexpr std::uint64_t kPhysicsEventHandleBase = 1ull << 40;   // < 2^53,Lua number 可精确表示
+		constexpr std::uint64_t kPhysicsEventHandleBase = 1ull << 40;
 
 		struct PhysicsEventSubscription
 		{
@@ -1872,8 +1819,6 @@ namespace World
 
 		struct PhysicsEventDispatchState
 		{
-			// 只在帧系统存活期间被访问:State 由该场景的帧系统 lambda 以 shared_ptr 持有,
-			// 场景销毁 ⇒ 帧系统销毁 ⇒ State 释放,OwnerScene 不会悬垂。
 			Scene* OwnerScene = nullptr;
 			std::vector<PhysicsEventSubscription> Subscriptions;
 		};
@@ -1922,7 +1867,6 @@ namespace World
 				WLD_CORE_ERROR("[Luau ECS {}] callback error: {}", api, error);
 		}
 
-		// 单条事件的隔离派发:构造载荷 + 保护调用;失败只记录,不打断其它订阅者、不打断帧。
 		void DispatchContactToLua(const ScriptFunctionRef& callback, Scene& scene, const Physics::ContactEvent& event)
 		{
 			try
@@ -1992,7 +1936,6 @@ namespace World
 			}
 		}
 
-		// 每帧一次(Late 阶段):按事件在队列里的顺序派发 —— 确定性来自"物理产出顺序"。
 		void DispatchPhysicsEventsToLua(Scene& scene, PhysicsEventDispatchState& state)
 		{
 			if (!ScriptEngine::IsInitialized())
@@ -2002,7 +1945,6 @@ namespace World
 			if (state.Subscriptions.empty() || (contacts.empty() && triggers.empty()))
 				return;
 
-			// 快照:回调里再 OnContact/Off 不会破坏本次遍历(与 Scene::NotifyComponentAdded 同口径)。
 			struct Subscriber
 			{
 				ScriptFunctionRef Callback;
@@ -2036,7 +1978,7 @@ namespace World
 				std::shared_ptr<PhysicsEventDispatchState> live = it->lock();
 				if (!live)
 				{
-					it = states.erase(it);   // 场景已销毁:顺手清掉失效登记
+					it = states.erase(it);
 					continue;
 				}
 				if (live->OwnerScene == &scene)
@@ -2086,7 +2028,7 @@ namespace World
 		{
 			std::size_t startIndex = 0;
 			if (count >= 1 && args[0].IsTable())
-				startIndex = 1;   // 冒号调用:args[0] 是 ecs/world 表(self)
+				startIndex = 1;
 
 			if (count <= startIndex)
 				throw std::logic_error(std::string(api) + " expects (fn)");
@@ -2268,7 +2210,6 @@ namespace World
 
 
 		// -------------------------------------------------------------------------
-		// ecs:OnAdd(componentName, fn) 实现
 		// -------------------------------------------------------------------------
 		ScriptValue OnAddImpl(const ScriptValue* args, std::size_t count)
 		{
@@ -2323,7 +2264,6 @@ namespace World
 		}
 
 		// -------------------------------------------------------------------------
-		// ecs:OnRemove(componentName, fn) 实现
 		// -------------------------------------------------------------------------
 		ScriptValue OnRemoveImpl(const ScriptValue* args, std::size_t count)
 		{
@@ -2378,7 +2318,6 @@ namespace World
 		}
 
 		// -------------------------------------------------------------------------
-		// ecs:Off(handle) 实现
 		// -------------------------------------------------------------------------
 		ScriptValue OffImpl(const ScriptValue* args, std::size_t count)
 		{
@@ -2399,8 +2338,6 @@ namespace World
 			if (!activeScene)
 				throw std::logic_error("ecs:Off requires an active scene");
 
-			// P5:物理事件订阅句柄走独立区段(见 kPhysicsEventHandleBase);先查它,
-			// 命中就不再落回组件观察者。两个区段不相交,Off 不需要知道调用方来源。
 			const uint64_t handleId = static_cast<uint64_t>(handleNum);
 			if (RemovePhysicsEventSubscription(handleId))
 				return ScriptValue::Boolean(true);
@@ -2410,15 +2347,12 @@ namespace World
 		}
 
 		// -------------------------------------------------------------------------
-		// ecs:RequireLib(name) 实现 —— scripts/lib/ 受限加载通道的绑定入口。
-		// 路径守卫 / 模块缓存 / 循环检测 / 同一沙箱执行都在 ScriptEngine::RequireScriptLib
-		// (Scene/ScriptEngine.cpp);这里只做参数校验与"失败 ⇒ 可读 Lua error"的转换。
 		// -------------------------------------------------------------------------
 		ScriptValue RequireLibImpl(const ScriptValue* args, std::size_t count)
 		{
 			std::size_t startIndex = 0;
 			if (count >= 1 && args[0].IsTable())
-				startIndex = 1;   // 冒号调用:args[0] 是 ecs/world 表(self)
+				startIndex = 1;
 
 			if (count <= startIndex)
 				throw std::logic_error("ecs:RequireLib expects (name)");
@@ -2435,8 +2369,6 @@ namespace World
 		}
 	}
 
-	// ecs 面 API 的唯一描述表:运行时注册循环与 LuaStubGenerator 的存根渲染共用同一份
-	// (与 GameplayServiceBindings / ScriptEventBindings / ScriptUiBindings 同一条链路)。
 	const ScriptServiceBinding* ScriptEcsBindings(std::size_t* count)
 	{
 		static const ScriptServiceParam queryParams[] = {
@@ -2762,7 +2694,6 @@ namespace World
 			return false;
 		}
 
-		// 表驱动注册:与 ScriptEcsBindings() 共用同一份描述(名字 + 实现 + 存根签名)。
 		std::size_t methodCount = 0;
 		const ScriptServiceBinding* ecsDescriptor = ScriptEcsBindings(&methodCount);
 		if (!ecsDescriptor || ecsDescriptor->MethodCount == 0)
@@ -2829,7 +2760,6 @@ namespace World
 			}
 		}
 
-		// Comp & Components: 组件名常量表 (Comp.Transform -> "TransformComponent")
 		ScriptTableRef compTable = vm->CreateTable();
 		if (compTable.IsValid())
 		{
@@ -2902,7 +2832,6 @@ namespace World
 			}
 		}
 
-		// Phase: 阶段常量表 (Phase.Update -> "Update")
 		ScriptTableRef phaseTable = vm->CreateTable();
 		if (phaseTable.IsValid())
 		{

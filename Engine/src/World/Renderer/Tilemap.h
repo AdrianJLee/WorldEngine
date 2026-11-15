@@ -48,7 +48,6 @@ namespace World
 		TilemapGridType GetGridType() const noexcept { return m_GridType; }
 		void SetGridType(TilemapGridType type) noexcept { m_GridType = type; }
 
-		// 规则瓦片自动拼接 (对整图或指定单格及 8 邻域应用规则匹配)
 		void ApplyRuleTile(const RuleTile& ruleTile);
 		void ApplyRuleTileAt(int x, int y, const RuleTile& ruleTile);
 

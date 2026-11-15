@@ -1,4 +1,3 @@
-// PLUG-T1 正常插件 A:无依赖,声明 C++ 导出表;Register/Unregister 都经宿主表日志回传证据。
 #include "PluginTestSupport.h"
 
 using namespace World::Plugins;
@@ -15,7 +14,6 @@ namespace
 		{ "alpha.ping", 1, reinterpret_cast<void*>(&AlphaPing) },
 	};
 
-	// 结构体声明的 provides 比清单多一项(test.extra)→ 宿主按契约给"缺声明"警告(不拒绝)。
 	const char* const kProvides[] = { "cxx.exports", "test.extra" };
 
 	bool Register(World::WorldContext&, const WeHostApi& host)

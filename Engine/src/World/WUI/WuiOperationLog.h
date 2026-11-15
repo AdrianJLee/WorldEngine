@@ -18,7 +18,6 @@ namespace World::Wui
 		std::string Detail;
 	};
 
-	// 追加式操作记录:定位交互问题、审计与后续撤销系统的数据基础。
 	class WLD_API WuiOperationLog
 	{
 	public:
@@ -26,7 +25,6 @@ namespace World::Wui
 
 		void Record(uint64_t frame, double timeMs, std::string category, std::string action, std::string target, std::string detail);
 		void Clear();
-		// 时间序(旧→新);最近的在末尾。
 		const std::vector<WuiOpRecord>& Records() const { return m_Records; }
 		size_t Count() const { return m_Records.size(); }
 		bool Save(const std::filesystem::path& path, std::string* error) const;

@@ -7,8 +7,6 @@ namespace World::Plugins
 using namespace PluginManagerDetail;
 
 
-	// ---- T4:脚本函数库(账本在 World/Script/PluginScriptLibrary)------------------------
-
 bool PluginManager::RegisterScriptFunction(Record& record, const WeScriptFunctionDesc& desc){
 		const std::string& pluginId = record.Entry.Manifest.Id;
 		const std::string name = desc.Name ? desc.Name : "";
@@ -42,7 +40,6 @@ bool PluginManager::UnregisterScriptFunction(Record& record, const char* name){
 			record.RegisteredScriptFunctions.end(), id);
 		if (tracked == record.RegisteredScriptFunctions.end())
 		{
-			// 幂等路径:名字归别的插件 = 拒绝(不越权);否则 = true(可能已被兜底回收)。
 			const std::string owner = World::PluginScriptLibrary::OwnerOf(id);
 			if (!owner.empty() && owner != pluginId)
 			{
@@ -87,8 +84,6 @@ void PluginManager::ReclaimEditorExtensions(Record& record){
 
 
 int PluginManager::RenderPanelEntry(void* host, const PluginEditorPanel& panel, WeEditorUiApi* ui, void* uiContext, void* userData){
-		// userData = 拥有该面板的 Record(卸载/回滚会先行注销,所以这里必然还活着)。
-		// 再按 (pluginId, id) 回查一次:即使宿主留了一条陈旧登记,也不会跳到已释放的 DLL。
 		auto* manager = static_cast<PluginManager*>(host);
 		Record* record = manager ? manager->FindRecord(panel.PluginId) : nullptr;
 		if (!record)
@@ -118,14 +113,11 @@ int PluginManager::RenderPanelEntry(void* host, const PluginEditorPanel& panel, 
 	}
 
 
-	// PLUG-T5:声明与运行时注册的一致性比对(只对**声明了 contributes** 的插件生效)。
 	//
-	// 为什么重要:cook 的引用完整性硬门用 `contributes:` 做索引,声明漏了 = 引用漏报(静默),
-	// 声明多了 = 误报。所以两面不一致必须在插件加载时就以 WARN 暴露出来,而不是等打包时猜。
 void PluginManager::WarnContributionDrift(const Record& record){
 		const std::vector<PluginContribution>& declared = record.Entry.Manifest.Contributions;
 		if (declared.empty())
-			return;   // 旧插件/不声明贡献 = 打包索引不覆盖它,这里不打扰
+			return;
 
 		const std::string& pluginId = record.Entry.Manifest.Id;
 		std::set<std::string> declaredComponents;
@@ -205,12 +197,8 @@ void PluginManager::ReclaimPluginRegistrations(Record& record, World::Schema::Sc
 			Log(WePluginLogWarn, pluginId + ": importer '" + item.Id
 				+ "' was not unregistered by the plugin; force-removed");
 		record.RegisteredImporters.clear();
-		// T2b:组件类型整模块注销(在释放 DLL 之前;访问器是宿主侧的,但 schema 不能留在
-		// 注册表里让编辑器/序列化继续看到一个已卸载插件的类型)。
 		ReclaimComponentTypes(record, schemas);
-		// T3b:编辑器命令 / 面板的兜底回收(必须在释放 DLL 之前;登记里的回调指向插件)。
 		ReclaimEditorExtensions(record);
-		// T4:脚本函数的兜底回收(账本条目 + VM 全局表成员;回调同样指向插件本 DLL)。
 		if (!record.RegisteredScriptFunctions.empty())
 		{
 			for (const std::string& name : record.RegisteredScriptFunctions)
@@ -242,7 +230,6 @@ bool PluginManager::Discover(const std::filesystem::path& enginePluginsRoot, con
 		m_LoadSequence.clear();
 		m_NextOrder = 0;
 		m_DevBinaryRoots = devBinaryRoots;
-		// T6:重新发现 = 丢掉进程内还没写回的实例快照(数据丢失,必须可观测)。
 		for (const auto& [id, pending] : m_PendingReloads)
 			Log(WePluginLogError, "discover dropped pending reload state for plugin '" + id + "' ("
 				+ std::to_string(pending.InstancesSnapshotted) + " snapshotted instance(s) lost)");
@@ -251,7 +238,6 @@ bool PluginManager::Discover(const std::filesystem::path& enginePluginsRoot, con
 		ScanRoot(enginePluginsRoot, PluginScope::Engine);
 		ScanRoot(projectPluginsRoot, PluginScope::Project);
 
-		// 重复 id:后发现的拒绝 + 诊断(方案 §8);已被拒绝的条目不占用 id。
 		std::unordered_map<std::string, size_t> firstById;
 		for (size_t index = 0; index < m_Records.size(); ++index)
 		{
@@ -280,9 +266,8 @@ bool PluginManager::Discover(const std::filesystem::path& enginePluginsRoot, con
 void PluginManager::ScanRoot(const std::filesystem::path& root, PluginScope scope){
 		std::error_code ec;
 		if (!std::filesystem::is_directory(root, ec))
-			return;   // 缺根 = 0 个插件(不是错误,方案 §4.2)
+			return;
 
-		// 目录名排序 = 确定性发现顺序(重复 id 的胜负、拓扑平局都依赖它)。
 		std::vector<std::filesystem::path> directories;
 		for (const std::filesystem::directory_entry& item : std::filesystem::directory_iterator(root, ec))
 		{
@@ -294,7 +279,6 @@ void PluginManager::ScanRoot(const std::filesystem::path& root, PluginScope scop
 
 		for (const std::filesystem::path& directory : directories)
 		{
-			// 形态固定(方案 §4.1):<root>/<name>/plugin.we.yaml;没有清单的目录不是插件包。
 			const std::filesystem::path manifestPath = directory / "plugin.we.yaml";
 			if (!std::filesystem::is_regular_file(manifestPath, ec))
 				continue;
@@ -309,10 +293,6 @@ void PluginManager::ScanRoot(const std::filesystem::path& root, PluginScope scop
 			}
 			else
 			{
-				// PLUG-CLEAN-2:`engine:` 最低版本约束 = **硬拒绝门**。约束不满足 ⇒
-				// 干净拒绝(Rejected + 可读诊断,不进 loaded、不注册任何面);宿主版本
-				// 事实源 = 根 CMakeLists 的 project(World VERSION …)(见 PluginManifest.h)。
-				// 清单不带 engine: = 照旧通过。比较结果记在条目上(面板/`plugin.info` 可读)。
 				record.Entry.EngineSatisfied = record.Entry.Manifest.Engine.empty()
 					|| HostEngineSatisfies(record.Entry.Manifest.EngineMinMajor,
 						record.Entry.Manifest.EngineMinMinor);
@@ -323,9 +303,6 @@ void PluginManager::ScanRoot(const std::filesystem::path& root, PluginScope scop
 				}
 				else
 				{
-					// 产物定位(2026-09-30):自带 bin/ 优先;否则在宿主的开发构建根里找同名 DLL
-					// (引擎插件 = 引擎构建产出,源码树不写产物)。都没找到就保持自带路径,
-					// 由 Load 给出可读的"产物缺失"诊断。
 					const std::filesystem::path packaged = record.Entry.Manifest.LibraryPath;
 					if (!std::filesystem::is_regular_file(packaged, ec))
 					{

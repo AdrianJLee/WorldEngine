@@ -5,7 +5,6 @@ namespace World::Schema
 {
 	namespace
 	{
-		// 注册表可能在任何宿主服务之前工作:日志未初始化时静默,不崩溃。
 		template <typename... Args>
 		void RegistryWarn(const char* format, Args&&... args)
 		{
@@ -53,7 +52,6 @@ namespace World::Schema
 					*outStatus = Status::DuplicateType;
 					return false;
 				}
-				// 组件类型跨模块同名视为冲突;Struct/Enum 允许共存。
 				if (schema.Category == TypeCategory::Component && existing.Schema.Category == TypeCategory::Component)
 				{
 					*outStatus = Status::Conflict;
@@ -86,8 +84,6 @@ namespace World::Schema
 			return status;
 		}
 
-		// schema 可能引用本注册表内已存条目(调用方传 *Find(...));
-		// 先拷贝再变更容器,避免 push_back 重分配期间源对象失效。
 		TypeSchema copy = schema;
 		const std::string typeName = copy.Id.Name;
 		const uint32_t componentId = copy.Storage ? copy.Storage->ComponentId : 0;
@@ -131,16 +127,15 @@ namespace World::Schema
 		{
 			Status status = Status::Ok;
 			if (!ValidateNew(module, schema, &status))
-				return status; // 未提交任何条目
+				return status;
 		}
 		for (const TypeSchema& schema : schemas)
-			Register(module, schema); // 已校验,必成功
+			Register(module, schema);
 		return Status::Ok;
 	}
 
 	void SchemaRegistry::UnregisterModule(const ModuleId& module)
 	{
-		// 线性规模足够(模块级操作,非热路径)。
 		std::vector<TypeEntry> entries;
 		entries.reserve(m_Entries.size());
 		for (TypeEntry& entry : m_Entries)
@@ -188,7 +183,6 @@ namespace World::Schema
 			return &m_Entries[it->second.front()].Schema;
 		}
 
-		// 短名回退(旧 Lua API / 显示名兼容);歧义同样拒绝。
 		const auto aliasIt = m_ByAlias.find(typeIdName);
 		if (aliasIt == m_ByAlias.end() || aliasIt->second.empty())
 			return nullptr;

@@ -65,7 +65,6 @@ namespace World::Ai
 		cs.role = role.empty() ? "maker" : role;
 		cs.projectRoot = root.string();
 
-		// 创建备份目录: <root>/.we/ai/changesets/<id>/backup
 		const fs::path backupDir = root / ".we" / "ai" / "changesets" / csId / "backup";
 		std::error_code ec;
 		fs::create_directories(backupDir, ec);
@@ -92,7 +91,6 @@ namespace World::Ai
 		auto& cs = it->second;
 		const fs::path root = fs::u8path(projectRoot.empty() ? cs.projectRoot : projectRoot);
 
-		// 1. WriteGuard 安全检查（按角色默认白名单与黑名单严格执行物理隔离）
 		WritePermission perm = WriteGuard::GetDefaultPermissionForRole(cs.role);
 		if (!WriteGuard::Get().CanWrite(relativePath, root.string(), &perm, outError))
 		{
@@ -111,7 +109,6 @@ namespace World::Ai
 			mod.wasCreated = false;
 			mod.hashBefore = FingerprintValidator::ComputeFileSha256(fullPath);
 
-			// 读取原始内容 (<= 256KB) 用于 Diff
 			std::ifstream origIn(fullPath, std::ios::binary);
 			if (origIn)
 			{
@@ -120,7 +117,6 @@ namespace World::Ai
 				mod.contentBefore = ss.str();
 			}
 
-			// 备份原文件
 			const fs::path backupTarget = backupBase / relativePath;
 			fs::create_directories(backupTarget.parent_path(), ec);
 			fs::copy_file(fullPath, backupTarget, fs::copy_options::overwrite_existing, ec);
@@ -134,7 +130,6 @@ namespace World::Ai
 			mod.contentBefore = "";
 		}
 
-		// 2. 写入新内容
 		fs::create_directories(fullPath.parent_path(), ec);
 		std::ofstream outFile(fullPath, std::ios::binary);
 		if (!outFile)
@@ -149,7 +144,6 @@ namespace World::Ai
 		mod.hashAfter = FingerprintValidator::ComputeStringSha256(newContent);
 		cs.files.push_back(std::move(mod));
 
-		// 3. 记入通道写入审计日志
 		WriteGuard::Get().RecordWrite(fullPath.string(), root.string(), cs.role, cs.id);
 
 		return true;
@@ -187,7 +181,6 @@ namespace World::Ai
 		const fs::path root = fs::u8path(projectRoot.empty() ? cs.projectRoot : projectRoot);
 
 		std::error_code ec;
-		// 倒序恢复修改
 		for (auto rit = cs.files.rbegin(); rit != cs.files.rend(); ++rit)
 		{
 			const fs::path target = root / rit->relativePath;
@@ -302,8 +295,6 @@ namespace World::Ai
 		};
 		reg.RegisterCommand(std::move(beginCmd));
 
-		// 1b. changeset.stage_write：受审计的文件写入口。
-		// 没有它，模型只能绕开变更集直接手写文件，diff/回滚/权限守卫全部失效。
 		CommandDescriptor stageCmd;
 		stageCmd.name = "changeset.stage_write";
 		stageCmd.description = "Stage and write a UTF-8 text file through the audited changeset (with backup + WriteGuard).";

@@ -28,13 +28,11 @@ namespace World::Level
 		{
 			std::filesystem::create_directories(outputDir);
 
-			// 流送索引:发行包里没有目录遍历,运行期靠它知道"有哪几块、在哪、包围盒多大"。
 			ChunkIndex chunkIndex;
 
 			const float defaultCellSize = static_cast<float>(settings.GridCellSize > 0 ? settings.GridCellSize : (package.GetGridCellSize() > 0 ? package.GetGridCellSize() : 64));
 			const PartitionGridPlane gridPlane = package.GetPartitionSettings().GridPlane;
 
-			// 收集场景中定义的局部特化特定区域 Volume (PartitionVolumeComponent)
 			struct LocalVolume
 			{
 				glm::vec3 Center{ 0.0f };
@@ -66,7 +64,6 @@ namespace World::Level
 				}
 			}
 
-			// 收集所有直接挂载 EditorOnlyComponent 或标记为 EditorOnly 的实体 UUID (含层级继承)
 			std::unordered_set<uint64_t> editorOnlyUuids;
 			for (size_t i = 0; i < package.GetEntityCount(); ++i)
 			{
@@ -129,7 +126,6 @@ namespace World::Level
 				uint64_t chunkId = entity.ChunkID;
 				if (chunkId == 0)
 				{
-					// 判断实体是否落在某个特定区域 Volume 内
 					float activeCellSize = defaultCellSize;
 					for (const auto& vol : localVolumes)
 					{
@@ -141,7 +137,6 @@ namespace World::Level
 						}
 					}
 
-					// 根据 5 大切面模式精确计算 ChunkID
 					if (gridPlane == PartitionGridPlane::VerticalXY)
 					{
 						const int32_t cx = static_cast<int32_t>(std::floor(entity.Position.x / activeCellSize));
@@ -171,7 +166,7 @@ namespace World::Level
 						        | (static_cast<uint64_t>(static_cast<uint32_t>(cy) & 0x1FFFFFu) << 21)
 						        | static_cast<uint64_t>(static_cast<uint32_t>(cz) & 0x1FFFFFu);
 					}
-					else // HorizontalXZ (3D大世界 [默认])
+					else
 					{
 						const int32_t cx = static_cast<int32_t>(std::floor(entity.Position.x / activeCellSize));
 						const int32_t cz = static_cast<int32_t>(std::floor(entity.Position.z / activeCellSize));
@@ -240,9 +235,6 @@ namespace World::Level
 				header.BoundsMin = minBound;
 				header.BoundsMax = maxBound;
 
-				// 实体文档段:每个静态实体一份**完整组件文档**(与 `.entity` 同源)。
-				// 记录表给空间切分用,文档段才是"载入后场景真的长这样"的载荷 ——
-				// 只有记录表的话,载入结果是一堆命名空壳。
 				std::vector<ChunkDocumentEntry> documents(indices.size());
 				std::string blob;
 				{
@@ -270,7 +262,6 @@ namespace World::Level
 					+ indices.size() * sizeof(StaticEntityRecord);
 				header.DocumentSize = indices.size() * sizeof(ChunkDocumentEntry) + blob.size();
 
-				// 各条目的 YAML 绝对偏移:文档表之后依次摆放。
 				{
 					size_t cursor = header.DocumentOffset + indices.size() * sizeof(ChunkDocumentEntry);
 					for (size_t r = 0; r < indices.size(); ++r)
@@ -316,7 +307,6 @@ namespace World::Level
 				result.TotalEntitiesCooked += static_cast<uint32_t>(indices.size());
 			}
 
-			// 索引最后写:块全写成功才留下索引,避免"索引说有三块、盘上只有两块"。
 			std::string indexError;
 			if (!ChunkIndex::Save(outputDir / ChunkIndex::FileName, chunkIndex, &indexError))
 			{

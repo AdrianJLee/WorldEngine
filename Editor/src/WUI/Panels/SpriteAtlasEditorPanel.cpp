@@ -266,7 +266,6 @@ namespace World
 			return;
 		}
 
-		// 解析贴图物理文件路径
 		std::filesystem::path texPhys;
 		{
 			std::filesystem::path p(texPath);
@@ -307,7 +306,6 @@ namespace World
 		const int height = static_cast<int>(texData.Height);
 		const uint8_t* pixels = texData.Pixels.data();
 
-		// 8-邻域 BFS 连通分量分析
 		const uint8_t minAlpha = static_cast<uint8_t>(std::clamp(alphaThreshold, 0.0f, 1.0f) * 255.0f);
 		std::vector<uint8_t> visited(static_cast<size_t>(width) * height, 0);
 
@@ -385,7 +383,6 @@ namespace World
 			return;
 		}
 
-		// 排序: 上到下, 左到右
 		std::sort(boxes.begin(), boxes.end(), [](const SliceBox& a, const SliceBox& b) {
 			if (std::abs(a.minY - b.minY) > 8)
 				return a.minY < b.minY;

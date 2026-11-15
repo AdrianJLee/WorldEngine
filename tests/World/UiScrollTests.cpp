@@ -1,14 +1,5 @@
-// World.UiScroll — GameUI(M10)滚动容器 + 商业控件面,headless。
 //
-// 覆盖(派工单验收):
-//   ① 滚动钳位:内容 > 容器 ⇒ 钳到 max(0, 内容 − 容器);内容 ≤ 容器 ⇒ 偏移恒 0;
-//   ② 裁剪一致:容器外的子节点既不被画/登记,也不被 `HitTest` 命中;容器内正常命中;
-//   ③ 虚拟化:1000 行 List/Grid 的命令数与"可见行数"同阶(给出实际数字);
-//   ④ 新类型 Slider/Checkbox/TextField/List/Grid:每件至少一条命令 + 正确 Role/Kind;
-//   ⑤ 未知类型仍可读报错(既有行为不回退);
-//   ⑥ 裁剪命令成对(ClipPush == ClipPop),且滚动容器判定与 `UiInputRouter` 同口径。
 //
-// 说明:本文件不构建、不渲染;只断言命令流、无障碍树与命中结果。
 
 #include "World/UI/UiInputRouter.h"
 #include "World/UI/UiNodeRegistry.h"
@@ -51,7 +42,6 @@ namespace
 #define CHECK_NEAR(actual, expected, tolerance) \
 	CheckNear(static_cast<float>(actual), static_cast<float>(expected), static_cast<float>(tolerance), #actual " ~= " #expected, __LINE__)
 
-	// 设计 = 物理 = 1920x1080(ConstantPixelSize)⇒ Scale = 1,命中坐标 = 设计坐标,便于手算。
 	constexpr float kW = 1920.0f;
 	constexpr float kH = 1080.0f;
 
@@ -134,7 +124,6 @@ namespace
 		return count;
 	}
 
-	// 含 `scrollable: true` 的滚动容器 + 一个不溢出的滚动容器 + 一个非滚动容器。
 	UiDocument ScrollDocument()
 	{
 		UiNode root = MakeNode("root", "Panel");
@@ -144,18 +133,18 @@ namespace
 		scroller.Anchor = PointAnchor(0.0f, 0.0f, 200.0f, 200.0f);
 		SetProp(scroller, "scrollable", "true");
 
-		UiNode above = MakeNode("above", "Label");        // 初始 y=-40;滚 150 后完全滚出容器上沿
+		UiNode above = MakeNode("above", "Label");
 		above.Anchor = PointAnchor(0.0f, -40.0f, 100.0f, 50.0f);
 		SetProp(above, "text", "Above");
 		scroller.Children.push_back(std::move(above));
 
-		UiNode item = MakeNode("item", "Label");          // 初始 y=300 ⇒ 内容高 350 > 容器 200
+		UiNode item = MakeNode("item", "Label");
 		item.Anchor = PointAnchor(0.0f, 300.0f, 100.0f, 50.0f);
 		SetProp(item, "text", "Item");
 		scroller.Children.push_back(std::move(item));
 		root.Children.push_back(std::move(scroller));
 
-		UiNode small = MakeNode("small", "Panel");        // 无子 ⇒ 内容 = 容器 ⇒ 偏移恒 0
+		UiNode small = MakeNode("small", "Panel");
 		small.Anchor = PointAnchor(300.0f, 0.0f, 300.0f, 300.0f);
 		SetProp(small, "scrollable", "true");
 		root.Children.push_back(std::move(small));
@@ -163,7 +152,6 @@ namespace
 		return BaseDocument({ std::move(root) });
 	}
 
-	// ---- ① 滚动钳位 ----
 
 	void TestScrollClamp()
 	{
@@ -172,49 +160,42 @@ namespace
 
 		CHECK(screen.IsScrollContainer("scroller"));
 		CHECK(screen.IsScrollContainer("small"));
-		CHECK(!screen.IsScrollContainer("root"));     // 未声明 scrollable/overflow = 非滚动容器
+		CHECK(!screen.IsScrollContainer("root"));
 		CHECK(!screen.IsScrollContainer("item"));
 
 		const glm::vec2 content = screen.ScrollContentSize("scroller");
 		CHECK_NEAR(content.x, 200.0f, 0.01f);
-		CHECK_NEAR(content.y, 350.0f, 0.01f);         // 子的包围盒(设计空间)
+		CHECK_NEAR(content.y, 350.0f, 0.01f);
 		CHECK_NEAR(screen.MaxScrollOffset("scroller", 1), 150.0f, 0.01f);
 		CHECK_NEAR(screen.MaxScrollOffset("scroller", 0), 0.0f, 0.01f);
 
-		// 内容 > 容器:钳到 max(0, 内容 − 容器) = 150。
 		screen.SetScrollOffset("scroller", glm::vec2 { 0.0f, 9999.0f });
 		CHECK_NEAR(screen.ScrollOffset("scroller").y, 150.0f, 0.01f);
-		CHECK_NEAR(screen.ScrollOffset("scroller").x, 0.0f, 0.01f);   // 横向不溢出 ⇒ 0
+		CHECK_NEAR(screen.ScrollOffset("scroller").x, 0.0f, 0.01f);
 		screen.SetScrollOffset("scroller", glm::vec2 { 50.0f, 10.0f });
-		CHECK_NEAR(screen.ScrollOffset("scroller").x, 0.0f, 0.01f);   // 请求横向 50 ⇒ 钳回 0
+		CHECK_NEAR(screen.ScrollOffset("scroller").x, 0.0f, 0.01f);
 		CHECK_NEAR(screen.ScrollOffset("scroller").y, 10.0f, 0.01f);
 
-		// 负偏移 = 0(不产生反向滚动)。
 		screen.SetScrollOffset("scroller", glm::vec2 { -100.0f, -100.0f });
 		CHECK_NEAR(screen.ScrollOffset("scroller").x, 0.0f, 0.01f);
 		CHECK_NEAR(screen.ScrollOffset("scroller").y, 0.0f, 0.01f);
 
-		// 内容 ≤ 容器(无子)⇒ 偏移恒 0。
 		screen.SetScrollOffset("small", glm::vec2 { 0.0f, 120.0f });
 		CHECK_NEAR(screen.ScrollOffset("small").y, 0.0f, 0.01f);
 
-		// 非滚动容器 = 忽略(不新增运行态)。
 		screen.SetScrollOffset("root", glm::vec2 { 0.0f, 100.0f });
 		CHECK_NEAR(screen.ScrollOffset("root").y, 0.0f, 0.01f);
 
-		// 偏移立即作用到子节点矩阵(绘制与命中同一映射)。
 		screen.SetScrollOffset("scroller", glm::vec2 { 0.0f, 150.0f });
 		const UiNodeInstance* item = screen.Find("item");
 		CHECK(item != nullptr);
 		CHECK_NEAR(item->Rect.Y, 150.0f, 0.01f);      // 300 − 150
 
-		// 重新 Layout 后偏移仍生效(运行态跨帧存活)。
 		CHECK(screen.Layout(MakeViewport()));
 		CHECK_NEAR(screen.ScrollOffset("scroller").y, 150.0f, 0.01f);
 		CHECK_NEAR(screen.Find("item")->Rect.Y, 150.0f, 0.01f);
 	}
 
-	// ---- ② 裁剪:绘制/无障碍/命中同一口径 ----
 
 	void TestScrollClipConsistency()
 	{
@@ -231,21 +212,17 @@ namespace
 		const UiPaintResult result = UiPainter::Paint(ctx, screen);
 
 		CHECK(result.Ok());
-		CHECK(result.Warnings.empty());                // `scrollable` 是声明属性,不是未知属性
-		// `above` 初始 y=-40,滚 150 后 y=-190 —— 完全在裁剪外:不画、不登记。
+		CHECK(result.Warnings.empty());
 		CHECK(result.ClippedNodes == 1);
 		CHECK(result.DrawnNodes == 4);                 // root / scroller / item / small
 		CHECK(accessibility.Find(Wui::HashId("above")) == nullptr);
 		CHECK(accessibility.Find(Wui::HashId("item")) != nullptr);
 
-		// 裁剪命令成对(渲染命令与裁剪栈同进同出)。
 		CHECK(CountKind(ctx, Wui::WuiDrawKind::ClipPush) == 2);
 		CHECK(CountKind(ctx, Wui::WuiDrawKind::ClipPop) == 2);
 		CHECK(ctx.Commands().size() == result.Commands);
 
-		// 命中:容器外的子节点不可命中(点落在 `above` 矩形内,但容器之外)。
 		CHECK(screen.HitTest(glm::vec2 { 50.0f, -165.0f }) == nullptr);
-		// 容器内:命中最上层子节点;容器空白处命中容器自身。
 		const UiNodeInstance* hitItem = screen.HitTest(glm::vec2 { 50.0f, 175.0f });
 		CHECK(hitItem != nullptr);
 		CHECK(hitItem->Id == "item");
@@ -253,7 +230,6 @@ namespace
 		CHECK(hitScroller != nullptr);
 		CHECK(hitScroller->Id == "scroller");
 
-		// 未滚动的容器内正常命中(对照:裁剪只在容器外生效)。
 		const UiNodeInstance* hitSmall = screen.HitTest(glm::vec2 { 400.0f, 100.0f });
 		CHECK(hitSmall != nullptr);
 		CHECK(hitSmall->Id == "small");
@@ -261,7 +237,6 @@ namespace
 		accessibility.SetEnabled(false);
 	}
 
-	// ---- ③ 虚拟化:1000 行只画可见行 ----
 
 	UiDocument ListDocument(int rows)
 	{
@@ -298,20 +273,17 @@ namespace
 		const std::size_t commands1000 = PaintListCommands(1000, 480.0f);
 		const std::size_t commands10 = PaintListCommands(10, 0.0f);
 		CHECK(commands1000 > 10);
-		CHECK(commands1000 < 60);                      // 1000 行不产生 1000 条命令
+		CHECK(commands1000 < 60);
 		CHECK(commands10 < 60);
-		// 命令数与"可见行数"同阶,与总行数无关。
 		const long long difference = static_cast<long long>(commands1000) - static_cast<long long>(commands10);
 		CHECK(std::llabs(difference) <= 8);
 
-		// 内容尺寸/钳位由类型自报(行不是文档子节点)。
 		UiScreen screen = BuildAndLayout(ListDocument(1000));
 		CHECK_NEAR(screen.ScrollContentSize("list").y, 24000.0f, 0.01f);
 		screen.SetScrollOffset("list", glm::vec2 { 0.0f, 1.0e9f });
 		CHECK_NEAR(screen.ScrollOffset("list").y, 23900.0f, 0.01f);   // 24000 − 100
 
-		// `EnsureScrollVisible`:滚到底部时再要求可见 = 无改动。
-		CHECK(!screen.EnsureScrollVisible("list", "list"));           // 自身不算后代
+		CHECK(!screen.EnsureScrollVisible("list", "list"));
 	}
 
 	UiDocument GridDocument(int rows, int columns)
@@ -344,10 +316,9 @@ namespace
 		CHECK(result.Ok());
 		const std::size_t commands = ctx.Commands().size();
 		CHECK(commands > 20);
-		CHECK(commands < 200);                         // 4000 格全画会是 ~8000 条
+		CHECK(commands < 200);
 	}
 
-	// ---- ④ 五种新类型:真实绘制 + Role/Kind ----
 
 	struct TypeExpectation
 	{
@@ -412,9 +383,8 @@ namespace
 			CHECK(desc != nullptr);
 			CHECK(desc->Role == expected.Role);
 			CHECK(desc->ComponentId == expected.ComponentId);
-			CHECK(desc->Interactive);                              // 都能成为输入/命令目标
+			CHECK(desc->Interactive);
 			CHECK(desc->Paint != nullptr);
-			// ComponentId 必须命中组件登记表(不另起命名)。
 			const Wui::WuiComponentDesc* component = UiNodeRegistry::Component(expected.Type);
 			CHECK(component != nullptr);
 			CHECK(component->Id == expected.ComponentId);
@@ -445,7 +415,6 @@ namespace
 			accessibility.SetEnabled(false);
 		}
 
-		// 逐件的行为断言(值/状态来自属性,可被 AI 读到)。
 		accessibility.SetEnabled(true);
 		accessibility.BeginFrame("main", glm::vec2 { kW, kH });
 		{
@@ -485,7 +454,6 @@ namespace
 		accessibility.SetEnabled(false);
 	}
 
-	// ---- ⑤ 未知类型仍可读报错 ----
 
 	void TestUnknownTypeStillReadable()
 	{
@@ -508,7 +476,6 @@ namespace
 		CHECK(result.DrawnNodes == 1);
 	}
 
-	// ---- ⑥ 判定口径与 `UiInputRouter::IsScrollContainer` 一致 ----
 
 	void TestScrollContainerParityWithRouter()
 	{
@@ -548,11 +515,9 @@ namespace
 			const UiNodeInstance* node = screen.Find(ids[i]);
 			CHECK(node != nullptr);
 			CHECK(screen.IsScrollContainer(*node) == cases[i].Expected);
-			// 同一份口径:UiScreen(布局/绘制/命中用)与 UiInputRouter(输入用)必须一致。
 			CHECK(UiInputRouter::IsScrollContainer(*node) == cases[i].Expected);
 		}
 
-		// `scrollable` 与 `overflow` 同时给出时,`scrollable` 真值优先(两边同序判断)。
 		UiNode both = MakeNode("both", "Panel");
 		both.Anchor = PointAnchor(0.0f, 0.0f, 50.0f, 50.0f);
 		SetProp(both, "scrollable", "true");
@@ -564,17 +529,13 @@ namespace
 		CHECK(UiInputRouter::IsScrollContainer(*bothNode));
 	}
 
-	// ---- ⑦ 滚动容器的命中裁剪也适用于子容器(嵌套)----
 
 	void TestEnsureScrollVisible()
 	{
 		UiScreen screen = BuildAndLayout(ScrollDocument());
-		// `item` 在内容底部(300..350),容器 200 高 ⇒ 滚到 150 才可见。
 		CHECK(screen.EnsureScrollVisible("scroller", "item"));
 		CHECK_NEAR(screen.ScrollOffset("scroller").y, 150.0f, 0.01f);
-		// 已经可见 = 无改动。
 		CHECK(!screen.EnsureScrollVisible("scroller", "item"));
-		// 非滚动容器 / 非后代 = false。
 		CHECK(!screen.EnsureScrollVisible("root", "item"));
 		CHECK(!screen.EnsureScrollVisible("scroller", "small"));
 	}

@@ -196,7 +196,6 @@ namespace World::Ai
 			return false;
 		}
 
-		// 会话与策略守卫
 		std::string token = args.count("session") ? args.at("session") : "";
 		if (token.empty())
 		{
@@ -208,7 +207,6 @@ namespace World::Ai
 			const auto* sess = Agent::WeAgentCore::Get().GetSession(token);
 			if (sess)
 			{
-				// 1. 角色运行期状态检查 (D13)
 				const auto roleState = Agent::WeAgentCore::Get().GetRoleState(sess->roleId);
 				if (roleState != Agent::RoleRuntimeState::Active && desc.effect != CommandEffect::Read && name.rfind("session.", 0) != 0)
 				{
@@ -217,7 +215,6 @@ namespace World::Ai
 					return false;
 				}
 
-				// 2. 策略白名单检查
 				auto policy = Agent::WeAgentCore::Get().GetPolicy();
 				if (policy && desc.effect != CommandEffect::Read &&
 					name.rfind("session.", 0) != 0 &&
@@ -232,7 +229,6 @@ namespace World::Ai
 					}
 				}
 
-				// 3. 写入守卫与通道写入记录
 				if (desc.effect == CommandEffect::Write)
 				{
 					std::string pathArg;
@@ -296,12 +292,10 @@ namespace World::Ai
 			item.Object.push_back({ "scope", JsonValue::MakeString(CommandScopeToString(desc.scope)) });
 			item.Object.push_back({ "owner", JsonValue::MakeString(desc.owner) });
 
-			// 解析 paramsSchema，如果非法则作为空对象包装
 			std::string errParams;
 			auto parsedParams = JsonValue::Parse(desc.paramsSchema, &errParams);
 			item.Object.push_back({ "params_schema", parsedParams.has_value() ? std::move(*parsedParams) : JsonValue::Parse("{}", nullptr).value() });
 
-			// 解析 resultSchema
 			std::string errResult;
 			auto parsedResult = JsonValue::Parse(desc.resultSchema, &errResult);
 			item.Object.push_back({ "result_schema", parsedResult.has_value() ? std::move(*parsedResult) : JsonValue::Parse("{}", nullptr).value() });

@@ -24,7 +24,6 @@ namespace World
 
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
 
-		// 视口联动静态查询与控制接口
 		static bool IsActive() { return s_Active; }
 		static void SetActive(bool active) { s_Active = active; }
 		static void ToggleActive() { s_Active = !s_Active; }
@@ -39,11 +38,9 @@ namespace World
 		static bool GetAlignToNormal() { return s_AlignToNormal; }
 		static float GetMaxSlope() { return s_MaxSlope; }
 
-		// 视口拾取射线投射命中后触发单次物理散布
 		static void PaintAt(Scene& scene, const glm::vec3& center, const glm::vec3& normal, PanelHost& host);
 
 	private:
-		// 静态画笔状态 (供视口每帧投射圈与快捷交互共享)
 		static inline bool s_Active { false };
 		static inline float s_BrushRadius { 4.0f };
 		static inline int s_BrushDensity { 5 };
@@ -52,7 +49,7 @@ namespace World
 		static inline float s_MaxSlope { 45.0f };
 		static inline float s_ScaleMin { 0.8f };
 		static inline float s_ScaleMax { 1.25f };
-		static inline int s_PresetModelIdx { 0 }; // 0: 预设岩石 (Rock), 1: 预设箱体 (Crate), 2: 预设立柱 (Pillar), 3: 自定义资产
+		static inline int s_PresetModelIdx { 0 };
 		static inline std::string s_CustomModelPath;
 		static inline std::string s_StatusMessage;
 		static inline size_t s_TotalPaintedCount { 0 };

@@ -8,13 +8,9 @@
 #include <string>
 #include <vector>
 
-// RHI 合同核心类型。POD 描述符默认值即"未设置"状态;接口只面向合同,后端在
-// Engine/src/World/RHI/<Backend> 实现。跨 DLL 的版本号见 RHI_ABI_VERSION。
 
 #define WORLD_RHI_ABI_VERSION 2u
 
-// 前置声明(全限定):RHI 头会与旧渲染器的 World::Texture 同处一个翻译单元,
-// 裸名声明会解析到父命名空间的同名类,导致成员类型悄悄变成旧类型。
 namespace World::Rhi
 {
 	class Texture;
@@ -81,7 +77,6 @@ namespace World::Rhi
 		BC4_UNORM,
 		BC5_UNORM,
 		BC7_UNORM,
-		// M4-TEX:块格式的 sRGB 变体(采样时硬件解码到线性)。追加在末尾 —— 不改既有数值。
 		BC1_UNORM_SRGB,
 		BC3_UNORM_SRGB,
 		BC7_UNORM_SRGB,
@@ -205,11 +200,8 @@ namespace World::Rhi
 		bool IsDepthStencil = false;
 	};
 
-	// 资源屏障:GL 后端可降级为 no-op,合同语义仍要求正确排序。
 	struct ResourceBarrier
 	{
-		// 必须写全限定名:RHI 头经常与旧渲染器的 World::Texture(World/Renderer/Texture/Texture.h)
-		// 同处一个翻译单元,裸 "Texture" 会被外层命名空间解析成旧类型(实测报错)。
 		Handle<Rhi::Texture> Texture;
 		Handle<Rhi::Buffer> Buffer;
 		ResourceState Before = ResourceState::Undefined;

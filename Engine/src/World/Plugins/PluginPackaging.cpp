@@ -54,29 +54,24 @@ namespace World::Plugins
 			return std::find(values.begin(), values.end(), value) != values.end();
 		}
 
-		// 内容里出现的一个"插件提供面"的引用(硬门的最小记录单位)。
 		struct ReferenceHit
 		{
 			PluginContributionFace Face = PluginContributionFace::Component;
 			std::string Id;
-			std::string Referrer;   // 引用者(内容根相对路径;场景/脚本带定位)
-			std::string PluginId;   // 声明该 id 的插件
+			std::string Referrer;
+			std::string PluginId;
 		};
 
-		// 由所有**已发现**插件的 `contributes:` 拼出的引用索引(闭包外的插件也在内 ——
-		// 正是"引用了没启用的插件"能被判定的原因)。
 		struct ProvideIndex
 		{
 			std::map<std::string, std::string> Components;
 			std::map<std::string, std::string> AssetTypes;
-			std::map<std::string, std::string> AssetTypeExtensions;   // 小写、带点
+			std::map<std::string, std::string> AssetTypeExtensions;
 			std::map<std::string, std::string> Importers;
-			std::map<std::string, std::string> ImporterExtensions;    // 小写、带点
+			std::map<std::string, std::string> ImporterExtensions;
 			std::map<std::string, std::string> ScriptNamespaces;
 		};
 
-		// 同 id 二次声明:先到者生效,后者记警告 —— 与"同能力多提供者 = 项目插件 > 引擎插件"
-		// 同口径,且绝不静默(BuildProvideIndex 因此先放项目插件、再放引擎插件)。
 		void InsertProvider(std::map<std::string, std::string>& table, const std::string& key,
 			const std::string& pluginId, const char* face, std::vector<std::string>* warnings)
 		{
@@ -87,7 +82,7 @@ namespace World::Plugins
 				return;
 			}
 			if (found->second == pluginId)
-				return;   // 同一插件重复声明同一条 = 无害,不记
+				return;
 			if (warnings)
 				warnings->push_back(std::string("contribution conflict: ") + face + " '" + key
 					+ "' is declared by '" + found->second + "' and '" + pluginId
@@ -97,7 +92,6 @@ namespace World::Plugins
 		void BuildProvideIndex(const std::vector<PluginPackage>& packages, ProvideIndex* index,
 			std::vector<std::string>* warnings)
 		{
-			// 项目插件优先(同 id/同扩展名冲突时项目覆盖引擎),两轮之间保持发现顺序 = 确定性。
 			for (const PluginScope scope : { PluginScope::Project, PluginScope::Engine })
 			{
 				for (const PluginPackage& package : packages)
@@ -134,7 +128,6 @@ namespace World::Plugins
 			}
 		}
 
-		// 内容根下的常规文件遍历(判定失败/权限不足时静默跳过 —— 打包失败由 cook 的其它门负责)。
 		std::vector<fs::path> ListContentFiles(const fs::path& contentRoot)
 		{
 			std::vector<fs::path> files;
@@ -162,7 +155,6 @@ namespace World::Plugins
 			return relative.generic_string();
 		}
 
-		// ① 场景:**`.wd` 里实体的组件键**(SceneSerializer 写的就是 schema 的类型全名)。
 		void ScanSceneComponentReferences(const fs::path& contentRoot, const ProvideIndex& index,
 			std::vector<ReferenceHit>* hits)
 		{
@@ -179,7 +171,7 @@ namespace World::Plugins
 				}
 				catch (const std::exception&)
 				{
-					continue;   // 坏场景文件由场景/资产门负责,引用扫描不重复报
+					continue;
 				}
 				const YAML::Node entities = root["Entities"];
 				if (!entities || !entities.IsSequence())
@@ -211,7 +203,6 @@ namespace World::Plugins
 			}
 		}
 
-		// ②/③ 资产类型与导入器:内容里的**文件扩展名**就是引用(声明里带 extensions 才可扫)。
 		void ScanExtensionReferences(const fs::path& contentRoot,
 			const std::map<std::string, std::string>& extensions, PluginContributionFace face,
 			std::vector<ReferenceHit>* hits)
@@ -235,9 +226,6 @@ namespace World::Plugins
 			return std::isalnum(static_cast<unsigned char>(character)) != 0 || character == '_';
 		}
 
-		// ④ 脚本:`.luau` / `.lua` 里出现的 `<命名空间>.` 调用(`hello.ping(...)`)。
-		// 粗粒度静态扫描(注释行跳过;字符串字面量里的同名文本仍可能命中 —— 宁可多报一条
-		// 可核对的引用,也不静默放过)。
 		void ScanScriptReferences(const fs::path& contentRoot, const ProvideIndex& index,
 			std::vector<ReferenceHit>* hits)
 		{
@@ -258,7 +246,7 @@ namespace World::Plugins
 				{
 					++lineNumber;
 					if (Trim(line).rfind("--", 0) == 0)
-						continue;   // 整行注释
+						continue;
 					for (const auto& entry : index.ScriptNamespaces)
 					{
 						const std::string& name = entry.first;
@@ -301,7 +289,7 @@ namespace World::Plugins
 		{
 			std::error_code ec;
 			if (!fs::is_directory(root, ec))
-				return;   // 缺根 = 0 个插件(与 PluginManager::Discover 同口径)
+				return;
 			std::vector<fs::path> directories;
 			for (const fs::directory_entry& item : fs::directory_iterator(root, ec))
 			{
@@ -328,7 +316,6 @@ namespace World::Plugins
 				}
 				const std::string id = package.Manifest.Id;
 
-				// 同根重复 id = 拒绝后到者;跨根同 id = 项目插件覆盖引擎插件(方案 §1 优先级)。
 				bool duplicateSameScope = false;
 				for (size_t index = 0; index < out->size(); ++index)
 				{
@@ -356,7 +343,6 @@ namespace World::Plugins
 					continue;
 				}
 
-				// 产物定位(与 PluginManager::Discover 同一口径):自带 bin/ 优先,其次开发构建根。
 				const fs::path packaged = package.Manifest.LibraryPath;
 				if (fs::is_regular_file(packaged, ec))
 				{
@@ -365,7 +351,7 @@ namespace World::Plugins
 				}
 				else
 				{
-					package.LibraryPath = packaged;   // 保留"期望路径"供诊断使用
+					package.LibraryPath = packaged;
 					const std::string name = directory.filename().string();
 					for (const fs::path& devRoot : devBinaryRoots)
 					{
@@ -419,7 +405,6 @@ namespace World::Plugins
 			}
 		};
 
-		// ---- 1. 随包闭包 = 显式启用 ∪ 项目插件(默认随包)∪ depends 传递闭包(拓扑序) ----
 		std::set<std::string> inClosure;
 		std::set<std::string> visiting;
 		std::function<bool(const std::string&)> visit = [&](const std::string& id) -> bool
@@ -428,7 +413,7 @@ namespace World::Plugins
 				return true;
 			const auto found = byId.find(id);
 			if (found == byId.end())
-				return false;   // 调用方负责诊断(缺插件/缺依赖)
+				return false;
 			if (visiting.count(id) > 0)
 			{
 				if (firstError.empty())
@@ -460,7 +445,6 @@ namespace World::Plugins
 			return true;
 		};
 
-		// 显式启用:引擎插件必须在这里出现才随包;项目插件默认随包(ship: never 排除)。
 		for (const std::string& id : request.Enabled)
 			if (byId.find(id) == byId.end())
 			{
@@ -477,13 +461,10 @@ namespace World::Plugins
 				continue;
 			visit(id);
 		}
-		// "未随包"= 发现但不在闭包里的插件(依赖闭包会把未显式启用的引擎插件**提进**闭包,
-		// 因此这里按最终闭包过滤,而不是按发现期候选)。
 		for (const PluginPackage& package : packages)
 			if (inClosure.count(package.Manifest.Id) == 0)
 				result.Skipped.push_back(package.Manifest.Id);
 
-		// ---- 2. 引用索引 + 内容扫描(闭包外/被禁用/缺件 ⇒ 失败或降级) ----
 		ProvideIndex index;
 		BuildProvideIndex(packages, &index, &result.Warnings);
 
@@ -505,13 +486,12 @@ namespace World::Plugins
 				case PluginContributionFace::ScriptNamespace: ++result.ScriptReferences; break;
 			}
 			if (inClosure.count(hit.PluginId) > 0)
-				continue;   // 引用落在闭包内 = 随包,不是缺件
+				continue;
 			noteMissing(hit.Referrer, PluginContributionFaceName(hit.Face), hit.Id, hit.PluginId,
 				"enable plugin '" + hit.PluginId + "' (project.we.yaml plugins.enabled) or declare it "
 				"under plugins.tolerate_missing");
 		}
 
-		// ---- 3. 拷贝产物(闭包内每个插件的 DLL → <publish>/bin/plugins/) ----
 		if (firstError.empty() && request.CopyLibraries && !request.PublishDir.empty())
 		{
 			const fs::path destinationDir = request.PublishDir / "bin" / "plugins";
@@ -543,7 +523,7 @@ namespace World::Plugins
 				if (fs::is_regular_file(target, sameEc)
 					&& fs::equivalent(package.LibraryPath, target, sameEc) && !sameEc)
 				{
-					++result.CopiedLibraries;   // 源即目标(重复 cook 到同一目录):已经在位
+					++result.CopiedLibraries;
 					continue;
 				}
 				std::error_code copyEc;
@@ -558,7 +538,6 @@ namespace World::Plugins
 			}
 		}
 
-		// ---- 4. 诊断与摘要 ----
 		for (const std::string& warning : result.Warnings)
 			WLD_CORE_WARN("[plugins] {0}", warning);
 		result.Ok = firstError.empty();

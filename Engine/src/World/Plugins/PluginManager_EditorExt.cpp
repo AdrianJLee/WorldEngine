@@ -6,8 +6,6 @@ namespace World::Plugins
 using namespace PluginManagerDetail;
 
 
-	// ---- T3b:编辑器扩展(命令 / 面板)---------------------------------------------------
-
 std::vector<PluginEditorCommand> PluginManager::EditorCommands() const{
 		std::vector<PluginEditorCommand> commands;
 		for (const Record& record : m_Records)
@@ -52,9 +50,6 @@ bool PluginManager::FindEditorCommand(const std::string& pluginId, const std::st
 
 
 bool PluginManager::InvokeEditorCommand(const std::string& command, std::string* error){
-		// 两种写法:完整命令名 `plugin.command.<pluginId>.<id>` 或裸 id `<id>`(唯一命中才执行)。
-		// 插件 id 与命令 id 都允许含点(反域名习惯)⇒ **不按最后一个点拆解**,
-		// 而是按 (pluginId, id) 逐条比对完整名 —— 不会把 `test.editorui.ping` 拆错。
 		constexpr const char* kPrefix = "plugin.command.";
 		const bool fullName = command.rfind(kPrefix, 0) == 0;
 		const std::string id = fullName ? command.substr(std::strlen(kPrefix)) : command;
@@ -76,7 +71,6 @@ bool PluginManager::InvokeEditorCommand(const std::string& command, std::string*
 					if (error) *error = "editor command '" + id + "' has no callback";
 					return false;
 				}
-				// 回调不该抛,但不能让异常把命令面(乃至编辑器)带走 —— 与 LogBridge 同口径。
 				try
 				{
 					item.Callback(item.UserData);
@@ -238,7 +232,7 @@ bool PluginManager::UnregisterEditorCommand(Record& record, const char* rawId){
 			record.RegisteredEditorCommands.end(),
 			[&id](const RegisteredEditorCommand& item) { return item.Id == id; });
 		if (tracked == record.RegisteredEditorCommands.end())
-			return true;   // 幂等:本插件没注册过(也可能已被卸载兜底回收)
+			return true;
 		if (m_EditorHost)
 			m_EditorHost->UnregisterEditorCommand(pluginId, id);
 		record.RegisteredEditorCommands.erase(tracked);
@@ -282,7 +276,6 @@ bool PluginManager::RegisterEditorPanel(Record& record, const WeEditorPanelDesc&
 				+ "' registration rejected (no editor host is wired)");
 			return false;
 		}
-		// 渲染入口的 host 参数 = 本管理器;userData = 该插件记录(卸载前必然注销)。
 		if (!m_EditorHost->RegisterEditorPanel(pluginId, desc, &PluginManager::RenderPanelEntry, nullptr))
 		{
 			Log(WePluginLogWarn, pluginId + ": editor panel '" + id
@@ -313,7 +306,7 @@ bool PluginManager::UnregisterEditorPanel(Record& record, const char* rawId){
 			record.RegisteredEditorPanels.end(),
 			[&id](const RegisteredEditorPanel& item) { return item.Id == id; });
 		if (tracked == record.RegisteredEditorPanels.end())
-			return true;   // 幂等
+			return true;
 		if (m_EditorHost)
 			m_EditorHost->UnregisterEditorPanel(pluginId, id);
 		record.RegisteredEditorPanels.erase(tracked);

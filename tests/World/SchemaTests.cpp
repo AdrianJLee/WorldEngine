@@ -44,18 +44,14 @@ int main()
 	{
 		World::Log::Init();
 
-		// WorldContext 独立于窗口/Application:核心可无界面验证。
 		WorldContext context;
 		const size_t baselineTypes = context.Schemas().TypeCount();
 		const size_t baselineEnums = context.Schemas().EnumCount();
 
 		CHECK(RegisterTestKitSchemaModule(context.Schemas()));
-		// CPPT-6:夹具新增 StatEntry / ContainerFixture 两个 struct(容器元素与容器宿主);
-		// CPPT-6-FIX2:再加 DefaultKindFixture(每个 kind 一份"没有 Default(...)"的字段)。
 		CHECK(context.Schemas().TypeCount() == baselineTypes + 6);
 		CHECK(context.Schemas().EnumCount() == baselineEnums + 1);
 
-		// 1. 查找与元数据
 		const TypeSchema* health = context.Schemas().Find("TestKit::HealthFixture");
 		CHECK(health != nullptr);
 		CHECK(health->Fields.size() == 5);
@@ -67,7 +63,6 @@ int main()
 		CHECK(healthField->Meta.Max.has_value() && healthField->Meta.Max.value() == 9999.0f);
 		CHECK(FindField(*health, "Name")->Meta.ReadOnly);
 
-		// 2. 生成访问器往返(类型化,无 std::any/偏移)
 		TestSchema::HealthFixture instance;
 		CHECK(std::get<float>(healthField->Get(&instance)) == 100.0f);
 		healthField->Set(&instance, Value(250.0f));
@@ -81,16 +76,13 @@ int main()
 		nameField->Set(&instance, Value(std::string("hero")));
 		CHECK(instance.Name == "hero");
 
-		// 3. FieldId 只依赖 "模块.类型.字段名"(确定性公式,与声明顺序/索引无关)
 		const TypeSchema* reorder = context.Schemas().Find("TestKit::ReorderFixture");
 		CHECK(reorder != nullptr);
 		CHECK(FindField(*health, "Health")->Id.Value == Fnv1a64("TestKit::HealthFixture.Health"));
 		CHECK(FindField(*reorder, "Count")->Id.Value == Fnv1a64("TestKit::ReorderFixture.Count"));
-		// 同名字段属于不同类型时身份不同(类型限定)
 		CHECK(FindField(*health, "Health")->Id.Value != FindField(*reorder, "Health")->Id.Value);
 		CHECK(FindField(*reorder, "DebugOnly")->Meta.Transient);
 
-		// 4. 枚举 schema
 		const EnumSchema* testEnum = context.Schemas().FindEnum("TestEnum");
 		CHECK(testEnum != nullptr);
 		CHECK(testEnum->IsSigned);
@@ -98,7 +90,6 @@ int main()
 		CHECK(testEnum->Values.size() == 3);
 		CHECK(std::string(testEnum->FindName(1)) == "A");
 
-		// 5. 嵌套对象与枚举字段
 		const TypeSchema* nestedSchema = context.Schemas().Find("TestKit::NestedFixture");
 		CHECK(nestedSchema != nullptr);
 		TestSchema::NestedFixture nested;
@@ -119,15 +110,12 @@ int main()
 		mode->Set(&nested, Value(int64_t(2)));
 		CHECK(nested.Mode == TestSchema::TestEnum::B);
 
-		// 通过嵌套 schema 直接修改内层对象
 		FindField(*health, "Health")->Set(inner->GetPtr(&nested), Value(321.0f));
 		CHECK(nested.Inner.Health == 321.0f);
 
-		// 6. 同模块重复注册被拒绝且不改变现有条目
 		CHECK(context.Schemas().Register({ "TestKit", 1 }, *context.Schemas().Find("TestKit::HealthFixture")) == SchemaRegistry::Status::DuplicateType);
 		CHECK(context.Schemas().TypeCount() == baselineTypes + 6);
 
-		// 7. RegisterModule 事务化:批内失败不留下任何条目
 		{
 			TypeSchema manualOnly{ TypeId{ "TestKit::ManualOnly" }, "ManualOnly", WE_SCHEMA_ABI_VERSION, sizeof(uint32_t), TypeCategory::Struct, {}, nullptr };
 			const std::vector<TypeSchema> batch = { *context.Schemas().Find("TestKit::HealthFixture"), manualOnly };
@@ -135,7 +123,6 @@ int main()
 			CHECK(context.Schemas().Find("TestKit::ManualOnly") == nullptr);
 		}
 
-		// 8. 跨模块同名 Struct 共存;Find 歧义返回 nullptr;卸载只清本模块
 		CHECK(context.Schemas().Register({ "Other", 1 }, *context.Schemas().Find("TestKit::HealthFixture")) == SchemaRegistry::Status::Ok);
 		CHECK(context.Schemas().TypeCount() == baselineTypes + 7);
 		CHECK(context.Schemas().Find("TestKit::HealthFixture") == nullptr);
@@ -145,13 +132,11 @@ int main()
 		CHECK(healthAgain != nullptr);
 		CHECK(healthAgain->Fields.size() == 5);
 
-		// 9. ABI 版本超出宿主支持
 		{
 			TypeSchema tooNew{ TypeId{ "TestKit::TooNew" }, "TooNew", WE_SCHEMA_ABI_VERSION + 1, sizeof(uint32_t), TypeCategory::Struct, {}, nullptr };
 			CHECK(context.Schemas().Register({ "TestKit", 1 }, tooNew) == SchemaRegistry::Status::AbiMismatch);
 		}
 
-		// 10. 模块卸载后重新注册可恢复
 		UnregisterTestKitSchemaModule(context.Schemas());
 		CHECK(context.Schemas().TypeCount() == baselineTypes);
 		CHECK(context.Schemas().EnumCount() == baselineEnums);
@@ -159,9 +144,6 @@ int main()
 		CHECK(RegisterTestKitSchemaModule(context.Schemas()));
 		CHECK(context.Schemas().TypeCount() == baselineTypes + 6);
 
-			// 10b. CPPT-6:容器字段(Array/Map;元素含叶子、命名 struct、enum)——
-			// schema 形状描述 + Accessor 读写 + SceneSerializer 场景往返
-			// (夹具声明成 Component,走的正是编辑器/运行时的组件读写路径)。
 		{
 			const TypeSchema* containers = context.Schemas().Find("TestKit::ContainerFixture");
 			CHECK(containers != nullptr);
@@ -191,7 +173,6 @@ int main()
 			source.Lookup.emplace("boss", StatEntry { 9.0f, 3 });
 			source.Modes.push_back(TestEnum::B);
 
-			// Get:容器 → 容器值(命名 struct 的元素 = 字段名 → Value 的 map;enum = 底层整数)。
 			const Value scoresValue = scores->Get(&source);
 			const ValueList* scoreList = std::get_if<ValueList>(&scoresValue);
 			CHECK(scoreList && scoreList->size() == 2);
@@ -211,7 +192,6 @@ int main()
 			CHECK(modeList && modeList->size() == 1
 				&& std::get<int64_t>((*modeList)[0]) == static_cast<int64_t>(TestEnum::B));
 
-			// Set:容器值 → 成员(struct 元素递归写回;未设/形状不符不动目标)。
 			ContainerFixture target;
 			target.Scores = { 9.0f };
 			scores->Set(&target, scoresValue);
@@ -224,10 +204,8 @@ int main()
 			CHECK(target.Modes.size() == 1 && target.Modes[0] == TestEnum::B);
 			target.Costs = { { "keep", 1.0f } };
 			costs->Set(&target, Value {});
-			CHECK(target.Costs.size() == 1 && target.Costs.at("keep") == 1.0f);   // 未设 = 不覆盖
+			CHECK(target.Costs.size() == 1 && target.Costs.at("keep") == 1.0f);
 
-			// 场景往返:写出 YAML(flow seq/map)→ 读到新场景 → 逐值一致
-			// (Array(Struct) / Map(Struct) 的元素是"字段名 → 值"的递归 map)。
 			{
 				const std::filesystem::path path =
 					std::filesystem::temp_directory_path() / "worldengine-schema-containers.entity";
@@ -277,7 +255,6 @@ int main()
 			}
 		}
 
-		// 11. 场景序列化往返(无 GL 组件):schema 驱动的保存/加载保持数据一致。
 		{
 			Ref<Scene> scene = CreateRef<Scene>(context);
 			Entity entity = Entity::CreateEntity(scene.get(), "RoundTrip", World::UUID(uint64_t(0x1122334455)));
@@ -310,23 +287,16 @@ int main()
 			std::filesystem::remove(path, ignored);
 		}
 
-		// 12.(CPPT-6-FIX2)声明默认值的 variant 备选必须与 Kind 一致。没有 `Default(...)` 的
-		// Struct/Component 字段由 schema-compiler 的 DefaultValue 生成**类型零值**:它必须是该 kind
-		// 对应的那一支(旧实现给 Float 写 double、给整数族写 int)。不符时嵌套 struct 的子字段会被
-		// 检视器判"值与声明类型不符"——只画 `—` 且不可编辑(Stats.Health 实测)。
 		{
 			const TypeSchema* kinds = context.Schemas().Find("TestKit::DefaultKindFixture");
 			CHECK(kinds != nullptr);
-			CHECK(kinds->Fields.size() == 25);   // Bool/整数族/Float/Double/Vec*/IVec*/UVec*/Quat/Mat*/String/Text
+			CHECK(kinds->Fields.size() == 25);
 			for (const FieldSchema& field : kinds->Fields)
 			{
 				CHECK(!std::holds_alternative<std::monostate>(field.Default));
-				// 只读摘要 Kind(IVec*/UVec*/Quat/Mat*)不在 ValueMatchesKind 的放行集合里(面板没有行控件),
-				// 它们的精确备选由下面的逐条 holds_alternative 断言钉住。
 				if (!ComponentPropertyModel::IsSummaryKind(field.K))
 					CHECK(ComponentPropertyModel::ValueMatchesKind(field.Default, field.K));
 			}
-			// 每个 kind 的零值都必须是**它自己那一支**(旧口径下 Float=double、整数族=int ⇒ 全假)。
 			CHECK(std::holds_alternative<bool>(FindField(*kinds, "BoolValue")->Default));
 			CHECK(std::holds_alternative<int8_t>(FindField(*kinds, "Int8Value")->Default));
 			CHECK(std::holds_alternative<int16_t>(FindField(*kinds, "Int16Value")->Default));
@@ -351,11 +321,8 @@ int main()
 			CHECK(std::holds_alternative<glm::mat3>(FindField(*kinds, "Mat3Value")->Default));
 			CHECK(std::holds_alternative<glm::mat4>(FindField(*kinds, "Mat4Value")->Default));
 			CHECK(std::holds_alternative<std::string>(FindField(*kinds, "StringValue")->Default));
-			// Text 的零值同样是"字符串备选"(边界口径与 String 一致,内存侧才是有界 POD)。
 			CHECK(std::holds_alternative<std::string>(FindField(*kinds, "TextValue")->Default));
 
-			// Text 端到端:边界字符串 ↔ InlineString<N>(TextOps),并经通用读写器往返。
-			// 这是新 kind 的关键验收 —— 少了它,"Text 能进实体文档"就只是推断。
 			{
 				const FieldSchema* textField = FindField(*kinds, "TextValue");
 				CHECK(textField != nullptr && textField->K == Kind::Text);
@@ -365,14 +332,12 @@ int main()
 				CHECK(holder.TextValue.View() == "hello text");
 				CHECK(std::get<std::string>(textField->Get(&holder)) == "hello text");
 
-				// 通用 struct 读写:ReadStructValue → ValueMap → WriteStructValue 还原。
 				const Value written = ReadStructValue(*kinds, &holder);
 				TestSchema::DefaultKindFixture restored;
 				CHECK(WriteStructValue(*kinds, &restored, written));
 				CHECK(restored.TextValue.View() == "hello text");
 				CHECK(std::get<std::string>(textField->Get(&restored)) == "hello text");
 
-				// 超长输入:必须**截断到容量**(InlineString<20> ⇒ 19 字符),且不崩、不留半截。
 				std::string tooLong(64, 'x');
 				textField->Set(&holder, Value(tooLong));
 				CHECK(holder.TextValue.Size() == TestSchema::DefaultKindFixture {}.TextValue.Capacity());
@@ -381,7 +346,6 @@ int main()
 				CHECK(textField->Get(&holder).index() == Value(std::string()).index());
 			}
 
-			// InlineString 的 POD 性:组件能 memcpy 的前提(与 std::string 的关键差别)。
 			static_assert(sizeof(World::InlineString<20>) == 24, "InlineString<20> must be 24 bytes");
 			static_assert(std::is_trivially_copyable_v<World::InlineString<20>>,
 				"InlineString must be trivially copyable");
@@ -389,7 +353,6 @@ int main()
 				"InlineString must be trivially destructible (no heap)");
 			CHECK(sizeof(World::InlineString<20>) < sizeof(std::string));
 
-			// 嵌套 struct 的 Float 子字段(Stats.Health 的同类):声明默认值可被检视器直接当展示值。
 			const TypeSchema* nestedFixture = context.Schemas().Find("TestKit::NestedFixture");
 			CHECK(nestedFixture != nullptr);
 			const FieldSchema* inner = FindField(*nestedFixture, "Inner");

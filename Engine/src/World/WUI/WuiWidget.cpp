@@ -48,7 +48,6 @@ namespace World::Wui
 			parent->Invalidate();
 	}
 
-	// ---- 对象式控件焦点(U2e)----
 
 	void WuiWidget::RegisterFocusable(WuiPaintContext& context)
 	{
@@ -61,7 +60,6 @@ namespace World::Wui
 	{
 		if (m_Id == 0)
 			return;
-		// 与立即模式控件同一套语义:环画在 overlay 层、滚动裁剪区外不画。
 		Wui::DrawFocusRing(context.Context(), m_Rect, m_Id, Wui::CurrentTheme());
 	}
 
@@ -89,11 +87,9 @@ namespace World::Wui
 		if (!m_Dirty)
 			return m_Measured;
 
-		// 两遍测量:先收集子项主/交叉轴需求,再用 SolveFlex 求解主轴。
 		std::vector<WuiFlexItem> items;
 		items.reserve(m_Children.size());
 		const bool row = Direction == WuiDirection::Row;
-		// flex 子项按无界约束测 intrinsic;容器空间由 SolveFlex 再分配。
 		const WuiConstraints childConstraints { 0, 0, 1e30f, 1e30f };
 		for (const WuiFlexChild& child : m_Children)
 		{
@@ -101,8 +97,6 @@ namespace World::Wui
 			WuiFlexItem item = child.Item;
 			const float intrinsicMain = row ? measured.Width : measured.Height;
 			item.MinMain = intrinsicMain;
-			// 契约把 MaxMain 当期望尺寸:默认无上限时用 intrinsic,
-			// 避免非 grow 子项被容器可用空间撑满。
 			item.MaxMain = child.Item.MaxMain > 1e29f ? intrinsicMain
 				: std::max(child.Item.MaxMain, intrinsicMain);
 			item.MinCross = row ? measured.Height : measured.Width;
@@ -148,7 +142,6 @@ namespace World::Wui
 		{
 			const WuiRect& childRect = result.Rects[i];
 			WuiRect absolute = { rect.X + childRect.X, rect.Y + childRect.Y, childRect.W, childRect.H };
-			// 交叉轴拉伸:容器 align 为 Stretch 时填满交叉方向。
 			if (AlignCross == WuiAlign::Stretch)
 			{
 				if (row) absolute.H = rect.H;
@@ -209,31 +202,19 @@ namespace World::Wui
 	void WuiButton::Paint(WuiPaintContext& context)
 	{
 		WuiContext& ctx = context.Context();
-		// U2e:对象式按钮接入 P4-UX6 焦点体系(Tab 顺序 + 焦点环 + 键盘激活),
-		// 与 Wui::Button 的立即模式实现同语义 —— 以前只有立即模式控件能被 Tab 到。
 		RegisterFocusable(context);
 		const bool focused = Id() != 0 && ctx.Focus() == Id();
-		// P4-UX13:按钮样式统一走主题令牌 —— 以前这里是硬编码色 + **每颗按钮都描一圈蓝边**,
-		// 工具条看起来像一排"空盒子"(用户:"顶部一系列按钮" 就是它)。
 		const WuiTheme& theme = CurrentTheme();
 		const bool hovered = ctx.IsHovered(m_Rect);
 		const bool pressed = hovered && ctx.Input().MouseDown[0];
-		// 键盘激活:焦点在本按钮上时 Enter / Space = 点击一次(KeyPressed 只含本帧新按下,长按不连发)。
 		const bool keyActivated = focused
 			&& (ctx.WasKeyPressed(KeyCodes::Enter) || ctx.WasKeyPressed(KeyCodes::Space));
-		// WUI-P1.5a2:样式解析与立即模式 Wui::Button 走**同一份实现**(ResolveButtonStyle)——
-		// 同一状态优先级、同一 per-state 覆盖判据、同一"未覆盖 = 旧口径"哨兵。本类旧口径 =
-		// 主题令牌(禁用 = ContentBg/TextDisabled)+ 仅交互态描边(BorderStrong);
-		// Style 为空槽时下面每个字段都与改动前逐字节相同。
 		const bool disabled = !Enabled || Style.Disabled;
 		const WuiButtonResolvedStyle resolved = ResolveButtonStyle(&Style, disabled, pressed, hovered, focused,
 			disabled ? theme.ContentBg
 				: (pressed ? theme.ActiveBg : (hovered ? theme.ButtonHover : theme.ButtonBg)),
 			theme.BorderStrong, disabled ? theme.TextDisabled : theme.Text, theme.FocusRing);
 		ctx.Commands().push_back({ WuiDrawKind::Rect, m_Rect, resolved.Bg, theme.Radius });
-		// 只在悬停/按下时给一圈边:默认态干净,悬停态才有"可点"的反馈。
-		// 显式覆盖了当前状态的 border 槽时也必须描边 —— 否则"改 border.default"在保留模式上是个
-		// 看不见的属性(与立即模式同一条"覆盖即生效"语义)。
 		if ((!disabled && (hovered || pressed || focused)) || resolved.BorderCovered)
 			ctx.Commands().push_back({ WuiDrawKind::RectOutline, m_Rect, resolved.Border, theme.Radius, 1.0f });
 		float textX = m_Rect.X + resolved.PaddingX;
@@ -249,8 +230,6 @@ namespace World::Wui
 			DrawFocusRing(ctx, m_Rect, Id(), theme, &resolved.FocusRing);
 		else
 			PaintFocusRing(context);
-		// P4-U7:对象式按钮也要进无障碍树 —— 菜单栏 File/View/Window、工具条按钮此前
-		// 只登记焦点、不登记节点,"AI 通道点不开菜单"(也就无从验证菜单穿透)。
 		if (Id() != 0)
 		{
 			WuiAccessNode node;
@@ -283,7 +262,6 @@ namespace World::Wui
 	void WuiCheckbox::Paint(WuiPaintContext& context)
 	{
 		WuiContext& ctx = context.Context();
-		// U2e:焦点登记 + 焦点环 + Enter/Space 切换(对象式勾选框此前完全不吃键盘)。
 		RegisterFocusable(context);
 		const bool focused = Id() != 0 && ctx.Focus() == Id();
 		const bool keyToggled = focused
@@ -321,8 +299,6 @@ namespace World::Wui
 	{
 		if (!Buffer)
 			return;
-		// U2e:输入框同样进焦点表(以前对象式输入框只能靠鼠标点,Tab 到不了)。
-		// Enter 提交 / Escape 取消沿用立即模式 TextField 的既有实现,这里不重复一套。
 		RegisterFocusable(context);
 		bool cancelled = false;
 		TextFieldA11y a11y;
@@ -467,9 +443,6 @@ namespace World::Wui
 			return;
 
 		const bool hovered = ctx.IsHovered(m_Rect);
-		// P1c-E4:行也是键盘入口(与 Button/TreeNode 同一口径)。以前行只进 a11y 树、不进焦点表 ——
-		// "看得见、读得到、但键盘永远到不了"。SetId 过的行才参与(Id==0 的叶控件不受影响),
-		// Tab 能停、焦点环画在行上、Enter/Space 与点击走同一个 OnClick。
 		const bool focused = Focused(ctx);
 		RegisterFocusable(context);
 		if (Selected)
@@ -480,7 +453,6 @@ namespace World::Wui
 		ctx.Commands().push_back({ WuiDrawKind::Text,
 			{ m_Rect.X + 6 + Indent, m_Rect.Y + (m_Rect.H - FontSize) * 0.5f, 0, 0 },
 		theme.Text, 0, 1.0f, Text, FontSize, false });
-		// P4-U5a:行文本必须进无障碍树 —— 否则"看得见、读不到也点不到"(层级面板实测)。
 		if (m_Id != 0)
 		{
 			WuiAccessNode node;
@@ -496,8 +468,6 @@ namespace World::Wui
 			WuiAccessibility::Get().Register(node);
 		}
 		PaintFocusRing(context);
-		// P4-U7:穿透由 WuiContext 的输入捕获统一处理(捕获层 + 覆盖层矩形 + 打开即消费点击),
-		// 这里不再加"有弹层就全禁"的局部补丁(那会连弹层外的行一起挡掉)。
 		const bool keyActivated = focused
 			&& (ctx.WasKeyPressed(KeyCodes::Enter) || ctx.WasKeyPressed(KeyCodes::Space));
 		const bool clicked = ctx.IsClicked(m_Rect);
@@ -528,7 +498,6 @@ namespace World::Wui
 			ctx.Commands().push_back({ WuiDrawKind::Image, m_Rect, theme.TextBright, 0, 1.0f, "", 15.0f, false, TextureId, Uv });
 		else if (TextureId)
 			ctx.Commands().push_back({ WuiDrawKind::Image, m_Rect, theme.TextDisabled, 0, 1.0f, "", 15.0f, false, TextureId, Uv });
-		// 无障碍 + 悬停提示(与 WuiButton 同一口径;Dim = 当前状态下不可用/已激活)。
 		if (m_Id != 0)
 		{
 			WuiAccessNode node;
@@ -606,7 +575,6 @@ namespace World::Wui
 			Draw(context.Context(), m_Rect);
 	}
 
-	// ---- 便捷布局 ----
 
 	void LayoutWidgetTree(const WuiWidgetPtr& root, const WuiRect& rect)
 	{

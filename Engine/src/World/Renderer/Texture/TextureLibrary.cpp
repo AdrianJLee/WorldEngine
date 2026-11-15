@@ -16,8 +16,6 @@ namespace World
 {
 	namespace
 	{
-		// 产物块格式 + 产物头里的 sRGB 标志 → RHI 格式(契约:运行时格式全部来自产物头,
-		// 不再由材质槽位猜;槽位只决定"要不要产物"这件事之外的兜底路径)。
 		Rhi::Format ArtifactRhiFormat(TextureBlockFormat block, bool srgb)
 		{
 			switch (block)
@@ -63,9 +61,6 @@ namespace World
 			return "?";
 		}
 
-		// 产物头的采样状态 → RHI 采样器描述。未知枚举值只警告并按安全默认(repeat / trilinear)走;
-		// 各向异性按设备能力 clamp(与 Renderer3D 共享 sampler 同一口径,Vulkan 不会撞
-		// VUID-VkSamplerCreateInfo-anisotropyEnable-01071)。
 		Rhi::SamplerDesc ArtifactSamplerDesc(const std::string& path, const TextureArtifactHeader& header,
 			uint32_t& outRequestedAnisotropy)
 		{
@@ -124,9 +119,6 @@ namespace World
 			return desc;
 		}
 
-		// 按产物头建纹理 + 逐 mip 上传。任何一步失败都返回 nullptr 并记一条警告,
-		// 由调用方回退源图路径(不崩、不黑、不静默)。
-		// 产物元信息经 ArtifactLoadInfo 回传,由 Load 拷进缓存条目(避免匿名命名空间碰私有嵌套类型)。
 		struct ArtifactLoadInfo
 		{
 			TextureBlockFormat Format = TextureBlockFormat::Rgba8;
@@ -155,8 +147,6 @@ namespace World
 				return nullptr;
 			}
 
-			// 头里的 mipCount 超过该尺寸的完整链长度 = 坏产物(解析层只看单级尺寸自洽):
-			// 按链长 clamp,避免拿非法 mip 数去建纹理(Vulkan 会直接 VUID/失败)。
 			const uint32_t maxMips = TextureArtifactHeader::MipCountFor(header.Width, header.Height);
 			uint32_t mipLevels = header.MipCount;
 			if (mipLevels > maxMips)
@@ -172,7 +162,6 @@ namespace World
 			desc.Extent = { header.Width, header.Height, 1 };
 			desc.MipLevels = mipLevels;
 			desc.Usage = Rhi::TextureUsageSampled | Rhi::TextureUsageTransferDst;
-			// HOTR-P2C:材质贴图可能在活动帧中途被替换/热重载 —— 走同步上传,见 RhiTexture.h 说明。
 			desc.SynchronousUpload = true;
 			desc.DebugName = "Material." + path;
 			Rhi::Handle<Rhi::Texture> texture = device->CreateTexture(desc);
@@ -183,8 +172,6 @@ namespace World
 				return nullptr;
 			}
 
-			// HOTR-P2C-ROOT:整条 mip 链**一次提交**(上传环的批量契约)。逐 mip SetData =
-			// 一帧内多次异步提交,实测会把帧同步状态打坏(见 plan.md 的 P2-c 取证记录)。
 			std::vector<Rhi::TextureMipUpload> uploads;
 			uploads.reserve(mipLevels);
 			for (uint32_t mip = 0; mip < mipLevels; ++mip)
@@ -201,12 +188,10 @@ namespace World
 			}
 			texture->SetDataMips(uploads.data(), uploads.size());
 
-			// 产物命中的确凿证据(每次加载只打一条:缓存命中后不再走到这里)。
 			WLD_CORE_INFO("[material] texture '{0}': artifact format={1} {2}x{3} mips={4} srgb={5}",
 				path, TextureBlockFormatName(header.Format), header.Width, header.Height,
 				mipLevels, header.Srgb ? 1 : 0);
 
-			// M4-TEX P2b:把产物元信息挂到缓存条目上,供 IsBc5Artifact / GetSampler 查询。
 			out.Format = header.Format;
 			out.Wrap = static_cast<TextureWrap>(header.Wrap);
 			out.Filter = static_cast<TextureFilter>(header.Filter);
@@ -216,8 +201,6 @@ namespace World
 		}
 	}
 
-	// A+B 段(读盘 + 解码 / 读产物):**纯 CPU**,工作线程与同步路径共用同一份。
-	// 禁止在这里碰 RHI。产物命中时**不**解码回退源图(罕见路径,见头文件取舍说明)。
 	TextureLibrary::AsyncResult DecodeTextureNow(const std::string& normalizedPath)
 	{
 		TextureLibrary::AsyncResult result;
@@ -230,7 +213,6 @@ namespace World
 			return result;
 		}
 
-		// 没有产物:解码源图(资产引用要先解析到源图 —— 直接拿 .wtex 去 stb 只会拿到白兜底)。
 		result.UseSource = true;
 		result.Source = asset.Source;
 		if (std::getenv("WLD_TRACE_3D"))
@@ -260,8 +242,6 @@ namespace World
 		m_Samplers.clear();
 		m_Device = nullptr;
 
-		// 异步侧:先把"待接收"清空(此后工作线程的 Publish 会因为找不到条目而丢弃结果),
-		// **再**等在飞任务归零 —— 顺序不能反:持锁等待会和 Publish 抢锁,直接死锁。
 		{
 			std::lock_guard<std::mutex> lock(m_AsyncMutex);
 			m_AsyncResults.clear();
@@ -275,7 +255,6 @@ namespace World
 
 	void TextureLibrary::Invalidate(PathId path)
 	{
-		// 无效 id = 共享白纹理,没有磁盘来源,拒绝失效(避免误清兜底资源)。
 		if (!path.IsValid())
 			return;
 
@@ -289,10 +268,8 @@ namespace World
 			m_Entries.erase(cached);
 		}
 		if (oldHandles.empty())
-			return;   // 无设备/未命中:安全 no-op(下次 Get() 走首次加载路径)
+			return;
 
-		// 旧句柄按 SceneRenderer 同款捕获式延迟释放:GL 立即执行,Vulkan 三帧/fence 后执行;
-		// 无设备时 Renderer::QueueRelease 直接执行,Handle 析构本身安全。
 		Renderer::QueueRelease([oldHandles]() {});
 	}
 
@@ -315,19 +292,15 @@ namespace World
 
 	Rhi::Handle<Rhi::Texture> TextureLibrary::Upload(PathId path, AsyncResult& result, Entry& out)
 	{
-		// **主线程一段(C)**:只在设备上建纹理/上传。产物优先,失败再回退解码源图
-		// (回退是罕见路径:设备不吃 BC / mip 链坏 —— 那里才现场解码一次)。
 		const std::string normalized(StringPool::Get().PathOf(path));
 		if (result.UseSource)
 		{
 			const TextureData& data = result.Source;
 			Rhi::TextureDesc desc;
 			desc.Type = Rhi::TextureType::Texture2D;
-			// albedo/emissive 类贴图以 sRGB 格式创建:采样时硬件解码到线性。
 			desc.Format = result.Srgb ? Rhi::Format::R8G8B8A8_SRGB : Rhi::Format::R8G8B8A8_UNORM;
 			desc.Extent = { data.Width, data.Height, 1 };
 			desc.Usage = Rhi::TextureUsageSampled | Rhi::TextureUsageTransferDst;
-			// HOTR-P2C:材质贴图可能在活动帧中途被替换/热重载 —— 走同步上传。
 			desc.SynchronousUpload = true;
 			desc.DebugName = "Material." + normalized;
 			Rhi::Handle<Rhi::Texture> texture = Renderer::GetDevice()->CreateTexture(desc);
@@ -348,7 +321,6 @@ namespace World
 			out.Sampler = info.Sampler;
 			return texture;
 		}
-		// 产物在但建纹理失败:回退源图(现场解码一次,与收口前行为一致)。
 		AsyncResult fallback;
 		fallback.Srgb = result.Srgb;
 		fallback.UseSource = true;
@@ -372,7 +344,6 @@ namespace World
 		if (!device)
 			return nullptr;
 
-		// 设备变化(后端切换/重建)后旧句柄全部失效:纹理与采样器一起丢弃(防地址/句柄复用串味)。
 		if (m_Device != device)
 		{
 			m_Entries.clear();
@@ -381,11 +352,11 @@ namespace World
 		}
 
 		if (!path.IsValid())
-			return nullptr;   // 共享白纹理没有产物来源,继续用共享 sampler
+			return nullptr;
 		const std::string normalized(StringPool::Get().PathOf(path));
 		const auto cached = m_Entries.find(MakeKey(path, srgb));
 		if (cached == m_Entries.end() || !cached->second.FromArtifact)
-			return nullptr;   // 回退(stb)路径:调用方继续用共享 sampler,行为不变
+			return nullptr;
 
 		const Entry& entry = cached->second;
 		const Rhi::SamplerDesc& desc = entry.Sampler;
@@ -418,7 +389,6 @@ namespace World
 		if (!Renderer::GetDevice())
 			return nullptr;
 
-		// 设备变化(后端切换/重建)后旧句柄全部失效:整体丢弃,按新设备重建。
 		if (m_Device != Renderer::GetDevice().get())
 		{
 			m_Entries.clear();
@@ -441,7 +411,6 @@ namespace World
 		}
 		else
 		{
-			// 异步已经算好的话直接用(省掉主线程这一次解码)。
 			AsyncResult result;
 			bool haveResult = false;
 			{
@@ -464,7 +433,6 @@ namespace World
 			entry.Texture = result.Ok ? Upload(path, result, entry) : nullptr;
 			if (!entry.Texture)
 			{
-				// 加载失败 ⇒ 1x1 白兜底(不保留半截产物元信息,避免查询到不存在的产物)。
 				entry = Entry {};
 				entry.Texture = CreateWhite();
 			}
@@ -475,7 +443,6 @@ namespace World
 		return texture;
 	}
 
-	// ---- T5c:异步加载 ----
 
 	void TextureLibrary::RequestAsync(PathId path, bool srgb)
 	{
@@ -485,7 +452,7 @@ namespace World
 		{
 			std::lock_guard<std::mutex> lock(m_AsyncMutex);
 			if (m_AsyncPending.count(key) || m_AsyncResults.count(key))
-				return;   // 幂等:在飞/已就绪都不重排
+				return;
 			m_AsyncPending.insert(key);
 		}
 
@@ -532,14 +499,13 @@ namespace World
 		std::lock_guard<std::mutex> lock(m_AsyncMutex);
 		const std::uint64_t key = MakeKey(path, srgb);
 		if (!m_AsyncPending.count(key))
-			return;   // 已被取消/清空:丢弃结果,不复活条目
+			return;
 		m_AsyncResults[key] = std::move(result);
 		m_AsyncReady.push_back(path);
 	}
 
 	std::size_t TextureLibrary::PumpCompletions()
 	{
-		// 主线程提交点。没有设备(无头进程)时只丢弃:GPU 纹理无处安放。
 		std::vector<PathId> ready;
 		{
 			std::lock_guard<std::mutex> lock(m_AsyncMutex);
@@ -565,7 +531,7 @@ namespace World
 					m_AsyncPending.erase(key);
 				}
 				if (m_Entries.count(key))
-					continue;   // 已经有驻留(同步路径先到):异步结果作废
+					continue;
 				if (!result.Ok)
 					continue;
 				Entry entry;
@@ -598,7 +564,6 @@ namespace World
 			+ " failed=" + std::to_string(failed);
 	}
 
-	// ---- 字符串重载:先驻留成 PathId,再走同一份实现(与 Mesh::LoadWModel 同款双入口) ----
 
 	Rhi::Handle<Rhi::Texture> TextureLibrary::Get(const std::string& logicalPath, bool srgb)
 	{

@@ -122,7 +122,6 @@ namespace World
 		const float contentW = rect.W - pad * 2.0f;
 		float curY = rect.Y + 32.0f + pad;
 
-		// 1. 自动双向数据绑定：检查场景中是否存在绑定 TerrainComponent 的实体
 		Ref<Scene> activeScene = host.GetActiveScene();
 		m_BoundEntity = {};
 		if (activeScene)
@@ -153,10 +152,8 @@ namespace World
 			m_Terrain.reset();
 		}
 
-		// 2. 若场景不存在任何 TerrainComponent 实体，渲染新建地貌向导
 		if (!m_BoundEntity.IsValid() || !m_Terrain)
 		{
-			// Play/Simulate：运行场景里没有地貌也不能新建（那会直接改播放副本）。
 			if (!host.IsReadOnlyMode())
 				RenderWizard(ctx, startX, curY, contentW, theme, host);
 			if (!m_StatusFeedback.empty())
@@ -167,7 +164,6 @@ namespace World
 			return;
 		}
 
-		// 3. 顶部信息卡片 (实体名称与网格尺寸)
 		std::string entityTag = "Landscape";
 		if (m_BoundEntity.HasComponent<TagComponent>())
 			entityTag = StringPool::Get().NameOf(m_BoundEntity.GetComponent<TagComponent>().Tag);
@@ -186,7 +182,6 @@ namespace World
 			return;
 		}
 
-		// 极简三栏选项卡: [雕刻 (Sculpt)] [混绘 (Paint)] [管理 (Manage)]
 		const std::vector<std::string> tabs = { "雕刻", "混绘", "管理" };
 		if (Wui::TabBar(ctx, Wui::HashId("terrain.tabs"), { startX, curY, contentW, 28.0f }, tabs, m_ActiveTabIdx, theme))
 		{
@@ -194,7 +189,6 @@ namespace World
 		}
 		curY += 34.0f;
 
-		// 分流页面渲染
 		switch (m_ActiveTab)
 		{
 		case TerrainToolTab::Sculpt:
@@ -208,7 +202,6 @@ namespace World
 			break;
 		}
 
-		// 底部状态信息栏
 		if (!m_StatusFeedback.empty())
 		{
 			const float statusY = rect.Y + rect.H - 24.0f;
@@ -249,7 +242,6 @@ namespace World
 		}
 		currentY += presetH + 14.0f;
 
-		// 醒目大按钮: 创建地貌实体并开始编辑
 		const Wui::WuiRect createBtnRect { startX, currentY, contentWidth, 34.0f };
 		auto createTheme = theme;
 		createTheme.ButtonBg = theme.ActiveBg;
@@ -297,7 +289,6 @@ namespace World
 		Wui::Label(ctx, { startX, currentY + 4.0f }, "雕刻工具 (Sculpt Tools)", theme.Accent, theme.FontSizeBody);
 		currentY += rowH;
 
-		// 4 种核心雕刻工具 (抬升/下凹、平滑、平整、噪波)
 		const struct ModeCard { TerrainSculptMode mode; const char* label; const char* tip; } sculptModes[4] = {
 			{ TerrainSculptMode::Raise,   "✦ 抬升/下凹", "抬升地貌高程 [按住 Shift 自动反转为下凹]" },
 			{ TerrainSculptMode::Smooth,  "〰 柔和平滑", "平滑陡峭落差与粗糙尖角，使山脊自然过渡" },
@@ -330,7 +321,6 @@ namespace World
 		}
 		currentY += 2.0f * (cardH + 4.0f) + 8.0f;
 
-		// 笔刷参数
 		Wui::Label(ctx, { startX, currentY + 3.0f }, "半径 (m):", theme.Text, theme.FontSizeSmall);
 		Wui::DragFloat(ctx, Wui::HashId("terrain.brush.radius"), { startX + 70.0f, currentY, contentWidth - 70.0f, 22.0f }, m_BrushRadius, 0.5f, 0.5f, 150.0f, theme);
 		currentY += 28.0f;
@@ -350,7 +340,6 @@ namespace World
 			currentY += 28.0f;
 		}
 
-		// 操作提示药丸
 		currentY += 4.0f;
 		Wui::Label(ctx, { startX, currentY }, "操作指南: 视口左键拖拽雕刻 | Shift 反转 | [ / ] 调半径 | Shift+[ / ] 调强度", theme.TextMuted, theme.FontSizeSmall);
 		currentY += 22.0f;
@@ -363,7 +352,6 @@ namespace World
 		Wui::Label(ctx, { startX, currentY + 4.0f }, "材质图层混绘 (Surface Material Splatmap)", theme.Accent, theme.FontSizeBody);
 		currentY += rowH;
 
-		// 1. 图层增删工具栏 (支持动态扩展与增删图层)
 		const float halfBtnW = (contentWidth - theme.PadSmall) * 0.5f;
 		const float btnH = 22.0f;
 		if (Wui::Button(ctx, Wui::HashId("terrain.layer.add"), { startX, currentY, halfBtnW, btnH }, "+ 添加图层", theme))
@@ -402,7 +390,6 @@ namespace World
 		Wui::Tooltip(ctx, { startX + halfBtnW + theme.PadSmall, currentY, halfBtnW, btnH }, "移除当前选中的材质图层 (至少保留 1 个图层)");
 		currentY += btnH + 6.0f;
 
-		// 2. 动态图层列表 (双列紧凑自适应排布，防止面板溢出)
 		const uint32_t layerCount = m_Terrain ? m_Terrain->GetLayerCount() : 4;
 		const float colW = (contentWidth - theme.PadSmall) * 0.5f;
 		const float itemH = 26.0f;
@@ -442,7 +429,6 @@ namespace World
 		const int totalGridRows = static_cast<int>((layerCount + 1) / 2);
 		currentY += static_cast<float>(totalGridRows) * (itemH + 3.0f) + 4.0f;
 
-		// 3. 材质图层模板库下拉框
 		Wui::Label(ctx, { startX, currentY + 3.0f }, "图层预设:", theme.TextMuted, theme.FontSizeSmall);
 		const float presetFieldW = contentWidth - 65.0f;
 		const Wui::WuiRect presetRect { startX + 65.0f, currentY, presetFieldW, 22.0f };
@@ -502,7 +488,6 @@ namespace World
 			Wui::Label(ctx, { startX, currentY + 4.0f }, "图层材质检视器 (Layer Inspector)", theme.Accent, theme.FontSizeSmall);
 			currentY += 24.0f;
 
-			// 图层名称
 			Wui::Label(ctx, { startX, currentY + 4.0f }, "名称:", theme.TextMuted, theme.FontSizeSmall);
 			if (Wui::TextField(ctx, Wui::HashId("terrain.layer.name"), { startX + 55.0f, currentY, contentWidth - 55.0f, 22.0f }, m_EditLayerName, theme))
 			{
@@ -511,7 +496,6 @@ namespace World
 			}
 			currentY += 26.0f;
 
-			// 4. Albedo 贴图下拉框与缩略图卡槽
 			Wui::Label(ctx, { startX, currentY + 3.0f }, "Albedo:", theme.TextMuted, theme.FontSizeSmall);
 			const float thumbSize = 22.0f;
 			const float thumbPad = 4.0f;
@@ -597,7 +581,6 @@ namespace World
 			}
 			currentY += 26.0f;
 
-			// 5. Normal 法线贴图下拉框与缩略图卡槽
 			Wui::Label(ctx, { startX, currentY + 3.0f }, "Normal:", theme.TextMuted, theme.FontSizeSmall);
 			const Wui::WuiRect normThumbRect { startX + 55.0f, currentY, thumbSize, thumbSize };
 			const Wui::WuiRect normComboRect { startX + 55.0f + thumbSize + thumbPad, currentY, contentWidth - 55.0f - thumbSize - thumbPad, 22.0f };
@@ -657,7 +640,6 @@ namespace World
 			}
 			currentY += 26.0f;
 
-			// 粗糙度与平铺密度
 			const float halfW = (contentWidth - 65.0f - theme.PadSmall) * 0.5f;
 			Wui::Label(ctx, { startX, currentY + 4.0f }, "粗糙/平铺:", theme.TextMuted, theme.FontSizeSmall);
 			if (Wui::DragFloat(ctx, Wui::HashId("terrain.layer.roughness"), { startX + 65.0f, currentY, halfW, 22.0f }, layer.Roughness, 0.05f, 0.0f, 1.0f, theme))
@@ -671,7 +653,6 @@ namespace World
 			}
 			currentY += 28.0f;
 
-			// 6. 快捷批量操作与重置按钮
 			const float actBtnW = (contentWidth - 65.0f - theme.PadSmall) * 0.5f;
 			if (Wui::Button(ctx, Wui::HashId("terrain.layer.fill_all"), { startX + 65.0f, currentY, actBtnW, 22.0f }, "全图填充此层", theme))
 			{
@@ -766,7 +747,6 @@ namespace World
 			currentY += 32.0f;
 		}
 
-		// 快速生成起伏山峦与平坦重置
 		if (Wui::Button(ctx, Wui::HashId("terrain.gen.mountains"), { startX, currentY, halfW, 28.0f }, "✦ 生成起伏山峦", theme))
 		{
 			if (m_Terrain)
@@ -807,7 +787,6 @@ namespace World
 		}
 		currentY += 34.0f;
 
-		// 资产持久化
 		if (Wui::Button(ctx, Wui::HashId("terrain.save.asset"), { startX, currentY, contentWidth, 28.0f }, "保存到 default.wterrain 资产", theme))
 		{
 			{

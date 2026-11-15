@@ -21,8 +21,8 @@
 
 namespace World::Plugins
 {
-namespace PluginManagerDetail {}   // 前置声明:下面的 using 必须先见到这个名字
-using namespace PluginManagerDetail;   // 等价于拆分前的文件内匿名命名空间可见性
+namespace PluginManagerDetail {}
+using namespace PluginManagerDetail;
 	namespace PluginManagerDetail
 	{
 std::string Hex32(uint32_t value);
@@ -32,10 +32,6 @@ std::string JoinIds(const std::set<std::string>& ids);
 std::string ResolveComponentDisplayName(const std::string& pluginId, const std::string& typeId, const std::string& declared);
 
 
-		// ---- T2:插件注册面 → 宿主既有注册表 / CookPipeline 清单的适配 ------------------
-
-		// 资产类型"新建"回调的宿主侧状态:生命周期 = AssetTypeRegistry 里那条记录;
-		// 注销(插件自己注销或卸载兜底回收)时随记录一起销毁,不留悬空回调。
 		struct PluginAssetTypeState
 		{
 			std::string PluginId;
@@ -43,10 +39,6 @@ std::string ResolveComponentDisplayName(const std::string& pluginId, const std::
 			void* UserData = nullptr;
 		};
 
-		// 插件导入器 → IAssetImporter 适配器。回调会跳进插件 DLL,所以卸载前必须先从
-		// PluginManager 的清单里移除(见 PluginManager::ReclaimPluginRegistrations)。
-		// Name() 取稳定 Id(不是 DisplayName):cook 复合指纹用 Name+Version 标识导入器身份,
-		// 显示名只做诊断/面板展示。
 		class PluginImporterAdapter final : public World::Asset::IAssetImporter
 		{
 		public:
@@ -80,7 +72,7 @@ std::string ResolveComponentDisplayName(const std::string& pluginId, const std::
 				}
 				catch (...)
 				{
-					return false;   // 契约违约(回调不得抛)= 不接手,不把异常带进 cook
+					return false;
 				}
 			}
 
@@ -101,7 +93,7 @@ std::string ResolveComponentDisplayName(const std::string& pluginId, const std::
 			World::Asset::ImportResult Import(const World::Asset::ImportRequest& request,
 				std::error_code& ec) const override
 			{
-				(void)ec;   // 失败原因统一走 ImportResult::Error(与内建导入器同一读法)
+				(void)ec;
 				World::Asset::ImportResult result;
 				if (!m_Import)
 				{
@@ -166,9 +158,9 @@ std::string ResolveComponentDisplayName(const std::string& pluginId, const std::
 
 				const bool multi = logicalPathUtf8 && logicalPathUtf8[0];
 				if (multi && state->SingleWritten)
-					return false;   // 单产物与多产物互斥(ImportResult 契约)
+					return false;
 				if (!multi && (state->SingleWritten || state->MultiWritten))
-					return false;   // 单产物只能写一次
+					return false;
 
 				std::vector<uint8_t> data;
 				if (size > 0)
@@ -201,18 +193,8 @@ std::string ResolveComponentDisplayName(const std::string& pluginId, const std::
 			WeAssetImporterFingerprintFn m_Fingerprint = nullptr;
 		};
 
-		// ---- T2b:组件 schema 注册面 → SchemaRegistry 的适配 --------------------------
 		//
-		// 组件注册 = 纯 schema 注册(TypeCategory::Component + Storage == nullptr):
-		// 类型进入 SchemaRegistry(Find/List/ListByModule 与序列化 API 可见),但**不参与
-		// entt 实例化** —— 存储桥(Add/Copy 回调)不在 T2b 的 ABI 里,宿主不伪造 Storage
-		// (伪造会让 Add Component 选择器列出无法实例化的组件)。
 		//
-		// 字段读写 = 宿主侧访问器按 (Kind, Offset) 从实例内存读出/写入 Value:插件拥有组件
-		// 布局,宿主只校验 Kind 与 Size 的对应关系;实例指针由消费方(插件自己的存储/会话/测试)
-		// 提供。Schema::FieldSchema 的 Get/Set 是不带 userData 的裸函数指针,而 (Kind, Offset)
-		// 是运行期数据 ⇒ 用固定槽位表把状态绑到一对 template<size_t> 函数上;槽位随注册分配、
-		// 随注销/兜底回收释放。注册面按 ABI 契约在插件 Register/Unregister 调用期间使用(单线程)。
 		constexpr uint32_t kMaxComponentFieldSlots = 256;
 
 		struct ComponentFieldSlot
@@ -246,7 +228,7 @@ uint32_t ComponentFieldKindSize(uint32_t kind);
 			static_assert(std::is_trivially_copyable<T>::value, "组件字段必须是可平凡复制的 POD");
 			const T* typed = std::get_if<T>(&value);
 			if (!typed)
-				return false;   // 类型不符 = 不写(与"未设不覆盖"同口径)
+				return false;
 			std::memcpy(address, typed, sizeof(T));
 			return true;
 		}
@@ -255,7 +237,6 @@ bool ReadComponentFieldValue(uint32_t kind, const uint8_t* address, World::Schem
 bool WriteComponentFieldValue(uint32_t kind, uint8_t* address, const World::Schema::Value& value);
 
 
-		// 槽位化的字段访问器:状态在 g_ComponentFieldSlots[Slot](见上)。
 		template <size_t Slot>
 		World::Schema::Value ComponentFieldSlotGet(const void* instance)
 		{
@@ -299,8 +280,6 @@ bool WriteComponentFieldValue(uint32_t kind, uint8_t* address, const World::Sche
 World::Schema::ModuleId PluginSchemaModule(const std::string& pluginId);
 
 
-		// T2b 公共契约:WeComponentFieldKind 的数值 = World::Schema::Kind 的稳定值。
-		// 逐项钉住(改这里 = 改 ABI,必须走 WePluginApi.h 的升版流程)。
 #define WE_T2B_KIND_ASSERT(abiName, schemaName) \
 		static_assert(static_cast<uint32_t>(World::Schema::Kind::schemaName) == abiName, \
 			"WeComponentFieldKind must mirror World::Schema::Kind values")
@@ -332,7 +311,6 @@ World::Schema::ModuleId PluginSchemaModule(const std::string& pluginId);
 		WE_T2B_KIND_ASSERT(WeComponentKindEnum, Enum);
 		WE_T2B_KIND_ASSERT(WeComponentKindAsset, Asset);
 		WE_T2B_KIND_ASSERT(WeComponentKindObject, Object);
-		// 追加式 kind(与 Schema::Kind 末尾同序)。
 		WE_T2B_KIND_ASSERT(WeComponentKindName, Name);
 		WE_T2B_KIND_ASSERT(WeComponentKindText, Text);
 #undef WE_T2B_KIND_ASSERT

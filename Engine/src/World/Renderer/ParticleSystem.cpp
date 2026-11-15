@@ -420,7 +420,6 @@ namespace World
 				p.Velocity += curl * (m_CurlNoiseStrength * dt);
 			}
 
-			// Apply Vortex Tornado (旋风涡流、上升热浮力与倒圆锥高度扩张)
 			if (m_VortexTornadoEnabled)
 			{
 				glm::vec3 relPos = p.Position - emitterPos;
@@ -455,7 +454,6 @@ namespace World
 			p.Position += p.Velocity * dt;
 			p.Rotation += p.AngularVelocity * dt;
 
-			// Apply Orbit angular motion (围绕 OrbitCenter 和 OrbitAxis 做精准三维立体公转)
 			if (m_OrbitEnabled && std::abs(m_OrbitSpeed) > 1e-4f)
 			{
 				glm::vec3 relPos = p.Position - m_OrbitCenter;

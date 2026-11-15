@@ -13,7 +13,6 @@ namespace World::Plugins
 {
 	namespace
 	{
-		// ---- YAML 字段读取(写法照 World/Asset/ProjectManifest.cpp)------------
 
 		bool ReadString(const YAML::Node& node, const char* key, std::string* out, std::string* error)
 		{
@@ -91,7 +90,6 @@ namespace World::Plugins
 			return true;
 		}
 
-		// PLUG-CLEAN-1:宿主版本串 "X.Y[.Z]" → major/minor(不关心 patch,不做 range 解析)。
 		bool ParseVersionComponents(std::string_view text, uint32_t* major, uint32_t* minor)
 		{
 			const size_t firstDot = text.find('.');
@@ -105,7 +103,6 @@ namespace World::Plugins
 			return true;
 		}
 
-		// engine: 只接受空或 ">=X.Y"(方案 §4.1);其它形态干净拒绝,不猜语义。
 		bool ParseEngineConstraint(const std::string& text, uint32_t* major, uint32_t* minor, std::string* error)
 		{
 			*major = 0;
@@ -153,7 +150,6 @@ namespace World::Plugins
 			return true;
 		}
 
-		// 位置即 scope:写了就必须与位置一致(方案 §1/§8)。
 		bool ReadScope(const YAML::Node& root, PluginScope location, PluginScope* out, bool* present,
 			std::string* error)
 		{
@@ -189,7 +185,6 @@ namespace World::Plugins
 			return true;
 		}
 
-		// 扩展名规范化(PLUG-T5):小写、带前导点(`whello`、`.WHELLO` → `.whello`)。
 		bool NormalizeExtension(const std::string& raw, std::string* out, std::string* error)
 		{
 			std::string value = raw;
@@ -215,13 +210,10 @@ namespace World::Plugins
 			return true;
 		}
 
-		// PLUG-T5:`contributes:` —— 打包期引用索引的静态声明(见 PluginContribution)。
 		//
-		// 形态(未知 key / 坏形态 = 干净拒绝,不猜语义):
 		//   contributes:
 		//     components: [com.example.health]
 		//     asset_types:
-		//       - health                      # 字符串形式 = 只有 id(无扩展名 ⇒ 该面扫不到)
 		//       - id: health.file
 		//         extensions: [.whealth]
 		//     importers:
@@ -373,7 +365,7 @@ namespace World::Plugins
 		const auto fail = [&](const std::string& reason)
 		{
 			if (error) *error = "plugin manifest '" + manifestPath.string() + "': " + reason;
-			*out = manifest;   // 已解析出的字段保留(诊断仍能显示 id)
+			*out = manifest;
 			return false;
 		};
 
@@ -412,7 +404,6 @@ namespace World::Plugins
 			if (!ParseEngineConstraint(manifest.Engine, &manifest.EngineMinMajor, &manifest.EngineMinMinor, &reason))
 				return fail(reason);
 
-			// 产物定位(方案 §4.1):<插件目录>/bin/<目录名><扩展名>。
 			manifest.LibraryPath = manifest.Root / "bin"
 				/ (manifest.Root.filename().string() + kPluginLibraryExtension);
 
@@ -430,7 +421,6 @@ namespace World::Plugins
 #ifdef WLD_ENGINE_VERSION
 		return WLD_ENGINE_VERSION;
 #else
-		// 兜底:与根 CMakeLists.txt 的 project(World VERSION …) 保持一致(见头文件说明)。
 		return "2.0.0";
 #endif
 	}
@@ -440,7 +430,7 @@ namespace World::Plugins
 		uint32_t hostMajor = 0;
 		uint32_t hostMinor = 0;
 		if (!ParseVersionComponents(HostEngineVersion(), &hostMajor, &hostMinor))
-			return true;   // 宿主版本串不可解析 = 不作限制
+			return true;
 		if (hostMajor != minimumMajor)
 			return hostMajor > minimumMajor;
 		return hostMinor >= minimumMinor;

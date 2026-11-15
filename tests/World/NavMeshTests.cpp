@@ -17,7 +17,6 @@ static void TestNavMeshPolygonBuildingAndAdjacency()
 {
 	NavMesh nav;
 
-	// 创建一个 2x2 的平面网格 (4 个四边形多边形)
 	// (0,0)---(10,0)---(20,0)
 	//   |        |        |
 	// (0,10)--(10,10)--(20,10)
@@ -37,7 +36,6 @@ static void TestNavMeshPolygonBuildingAndAdjacency()
 	nav.BuildAdjacency();
 
 	assert(nav.GetPolygonCount() == 4);
-	// 验证 p0 与 p1 邻接，p0 与 p2 邻接
 	const auto& poly0 = nav.GetPolygon(p0);
 	bool foundP1 = false, foundP2 = false;
 	for (int32_t n : poly0.Neighbors)
@@ -62,7 +60,6 @@ static void TestNavMeshSamplePosition()
 
 	glm::vec3 navPt;
 	uint32_t polyIdx = 0;
-	// 在多边形正上方 5m 投影
 	bool ok = nav.SamplePosition(glm::vec3(5.0f, 5.0f, 5.0f), 20.0f, navPt, polyIdx);
 	assert(ok);
 	assert(polyIdx == 0);
@@ -76,7 +73,6 @@ static void TestNavMeshSamplePosition()
 static void TestNavMeshFindPathAndFunnel()
 {
 	NavMesh nav;
-	// 建立 3 个连续四边形形成的通道: (0,0) -> (10,0) -> (20,0) -> (30,0)
 	uint32_t v0 = nav.AddVertex(glm::vec3(0.0f, 0.0f, 0.0f));
 	uint32_t v1 = nav.AddVertex(glm::vec3(10.0f, 0.0f, 0.0f));
 	uint32_t v2 = nav.AddVertex(glm::vec3(20.0f, 0.0f, 0.0f));
@@ -96,7 +92,6 @@ static void TestNavMeshFindPathAndFunnel()
 	bool ok = nav.FindPath(glm::vec3(2.0f, 0.0f, 5.0f), glm::vec3(28.0f, 0.0f, 5.0f), path);
 	assert(ok);
 	assert(path.size() >= 2);
-	// 起点与终点 X 必须平滑单调递增
 	assert(path.front().x <= 2.1f);
 	assert(path.back().x >= 27.9f);
 
@@ -106,7 +101,6 @@ static void TestNavMeshFindPathAndFunnel()
 static void TestNavMeshDynamicObstacleCarving()
 {
 	NavMesh nav;
-	// (0,0) 到 (30,10) 的 3 个连通多边形
 	uint32_t v[8];
 	v[0] = nav.AddVertex(glm::vec3(0.0f, 0.0f, 0.0f));
 	v[1] = nav.AddVertex(glm::vec3(10.0f, 0.0f, 0.0f));
@@ -119,18 +113,16 @@ static void TestNavMeshDynamicObstacleCarving()
 	v[7] = nav.AddVertex(glm::vec3(30.0f, 0.0f, 10.0f));
 
 	nav.AddPolygon({ v[0], v[1], v[5], v[4] }); // 0
-	nav.AddPolygon({ v[1], v[2], v[6], v[5] }); // 1 (中间)
+	nav.AddPolygon({ v[1], v[2], v[6], v[5] });
 	nav.AddPolygon({ v[2], v[3], v[7], v[6] }); // 2
 	nav.BuildAdjacency();
 
-	// 在中间多边形放置动态障碍物，打洞阻断
 	nav.ApplyObstacle(glm::vec3(15.0f, 0.0f, 5.0f), glm::vec3(4.0f, 2.0f, 4.0f), true);
 
 	std::vector<glm::vec3> path;
 	bool blocked = nav.FindPath(glm::vec3(2.0f, 0.0f, 5.0f), glm::vec3(28.0f, 0.0f, 5.0f), path);
-	assert(!blocked); // 无法通行
+	assert(!blocked);
 
-	// 移除障碍物，恢复通行
 	nav.ClearObstacles();
 	bool restored = nav.FindPath(glm::vec3(2.0f, 0.0f, 5.0f), glm::vec3(28.0f, 0.0f, 5.0f), path);
 	assert(restored);
@@ -141,15 +133,14 @@ static void TestNavMeshDynamicObstacleCarving()
 static void TestNavMeshTerrainBaking()
 {
 	TerrainData terrain(32, 32, 2.0f, 1.0f);
-	// 制造中央平原与四周陡崖
 	for (uint32_t z = 0; z < 32; ++z)
 	{
 		for (uint32_t x = 0; x < 32; ++x)
 		{
 			if (x > 28 || z > 28)
-				terrain.SetHeight(x, z, 50.0f); // 陡峭悬崖
+				terrain.SetHeight(x, z, 50.0f);
 			else
-				terrain.SetHeight(x, z, 0.0f);  // 平原
+				terrain.SetHeight(x, z, 0.0f);
 		}
 	}
 
@@ -158,7 +149,6 @@ static void TestNavMeshTerrainBaking()
 	assert(nav.GetPolygonCount() > 0);
 	assert(nav.GetVertexCount() > 0);
 
-	// 平原上可以顺利规划路径
 	std::vector<glm::vec3> path;
 	bool ok = nav.FindPath(glm::vec3(4.0f, 0.0f, 4.0f), glm::vec3(20.0f, 0.0f, 20.0f), path);
 	assert(ok);
@@ -183,16 +173,14 @@ static void TestNavMeshAgentMovementAndArrival()
 	xform.Location = glm::vec3(2.0f, 0.0f, 2.0f);
 
 	auto& agent = scene.GetRegistry().emplace<NavMeshAgentComponent>(entity);
-	agent.Destination = glm::vec3(10.0f, 0.0f, 2.0f); // 8m 距离
+	agent.Destination = glm::vec3(10.0f, 0.0f, 2.0f);
 	agent.Speed = 5.0f;                               // 5m/s
 	agent.StoppingDistance = 0.2f;
 
-	// 推进 1 秒，移动约 5m
 	NavMeshSystem::Update(scene, 1.0f, nav);
 	assert(xform.Location.x > 6.0f);
 	assert(agent.ReachedDestination == 0);
 
-	// 再推进 1 秒，到达目的地
 	NavMeshSystem::Update(scene, 1.0f, nav);
 	assert(std::abs(xform.Location.x - 10.0f) <= agent.StoppingDistance + 0.1f);
 	assert(agent.ReachedDestination == 1);
@@ -378,14 +366,9 @@ static void TestNavMeshMacroTilesLOD()
 {
 	NavMesh nav;
 
-	// 1. 空网格构建宏观瓦片验证
 	nav.BuildMacroTiles(20.0f);
 	assert(nav.GetMacroTiles().empty());
 
-	// 2. 构造跨两个宏观网格区域的多边形:
-	// 网格大小 tileSize = 20.0f
-	// Tile A: [0, 20] x [0, 20] (gx=0, gz=0), 包含两个多边形 (高度 Y=2.0f)
-	// Tile B: [20, 40] x [0, 20] (gx=1, gz=0), 包含一个多边形 (高度 Y=5.0f, AreaType=Road)
 	const uint32_t v0 = nav.AddVertex(glm::vec3(0.0f, 2.0f, 0.0f));
 	const uint32_t v1 = nav.AddVertex(glm::vec3(10.0f, 2.0f, 0.0f));
 	const uint32_t v2 = nav.AddVertex(glm::vec3(10.0f, 2.0f, 10.0f));
@@ -399,7 +382,6 @@ static void TestNavMeshMacroTilesLOD()
 	nav.AddPolygon({ v0, v1, v2, v3 });
 	nav.AddPolygon({ v4, v5, v6, v7 });
 
-	// Tile B 内的多边形
 	const uint32_t v8 = nav.AddVertex(glm::vec3(22.0f, 5.0f, 2.0f));
 	const uint32_t v9 = nav.AddVertex(glm::vec3(38.0f, 5.0f, 2.0f));
 	const uint32_t v10 = nav.AddVertex(glm::vec3(38.0f, 5.0f, 18.0f));
@@ -412,7 +394,6 @@ static void TestNavMeshMacroTilesLOD()
 	const auto& macroTiles = nav.GetMacroTiles();
 	assert(macroTiles.size() == 2);
 
-	// 校验 Tile 0 (gx=0, gz=0)
 	const auto& tile0 = macroTiles[0];
 	assert(tile0.PolyCount == 2);
 	assert(tile0.DominantAreaType == 0);
@@ -422,7 +403,6 @@ static void TestNavMeshMacroTilesLOD()
 	assert(std::abs(tile0.Center.x - 10.0f) < 1e-4f);
 	assert(std::abs(tile0.Center.y - 2.0f) < 1e-4f);
 	assert(std::abs(tile0.Center.z - 10.0f) < 1e-4f);
-	// 4 个外角坐标
 	assert(std::abs(tile0.Corners[0].x - 0.0f) < 1e-4f && std::abs(tile0.Corners[0].z - 0.0f) < 1e-4f);
 	assert(std::abs(tile0.Corners[1].x - 20.0f) < 1e-4f && std::abs(tile0.Corners[1].z - 0.0f) < 1e-4f);
 	assert(std::abs(tile0.Corners[2].x - 20.0f) < 1e-4f && std::abs(tile0.Corners[2].z - 20.0f) < 1e-4f);
@@ -430,7 +410,6 @@ static void TestNavMeshMacroTilesLOD()
 	for (int i = 0; i < 4; ++i)
 		assert(std::abs(tile0.Corners[i].y - 2.0f) < 1e-4f);
 
-	// 校验 Tile 1 (gx=1, gz=0)
 	const auto& tile1 = macroTiles[1];
 	assert(tile1.PolyCount == 1);
 	assert(tile1.DominantAreaType == 1);
@@ -445,18 +424,15 @@ static void TestNavMeshMacroTilesLOD()
 	assert(std::abs(tile1.Corners[2].x - 40.0f) < 1e-4f && std::abs(tile1.Corners[2].z - 20.0f) < 1e-4f);
 	assert(std::abs(tile1.Corners[3].x - 20.0f) < 1e-4f && std::abs(tile1.Corners[3].z - 20.0f) < 1e-4f);
 
-	// 3. 动态阻挡触发与自动重建
 	nav.ApplyObstacle(glm::vec3(30.0f, 5.0f, 10.0f), glm::vec3(10.0f, 2.0f, 10.0f), true);
 	assert(nav.GetMacroTiles().size() == 2);
 	assert(nav.GetMacroTiles()[1].Blocked);
 	assert(!nav.GetMacroTiles()[0].Blocked);
 
-	// 清除阻挡
 	nav.ClearObstacles();
 	assert(nav.GetMacroTiles().size() == 2);
 	assert(!nav.GetMacroTiles()[1].Blocked);
 
-	// 4. 三角形烘焙自动构建宏观瓦片验证
 	NavMeshTriangle tri1 { {0.0f, 0.0f, 0.0f}, {10.0f, 0.0f, 10.0f}, {10.0f, 0.0f, 0.0f} };
 	NavMeshTriangle tri2 { {0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 10.0f}, {10.0f, 0.0f, 10.0f} };
 	nav.BakeFromTriangles({ tri1, tri2 });
@@ -469,7 +445,6 @@ static void TestNavMeshMacroTilesLOD()
 static void TestNavMeshLowCeilingAndAgentHeightFiltering()
 {
 	NavMesh nav;
-	// 建立 3 个连续四边形通道: (0,0) -> (10,0) -> (20,0) -> (30,0)
 	uint32_t v[8];
 	v[0] = nav.AddVertex(glm::vec3(0.0f, 0.0f, 0.0f));
 	v[1] = nav.AddVertex(glm::vec3(10.0f, 0.0f, 0.0f));
@@ -482,28 +457,25 @@ static void TestNavMeshLowCeilingAndAgentHeightFiltering()
 	v[7] = nav.AddVertex(glm::vec3(30.0f, 0.0f, 10.0f));
 
 	nav.AddPolygon({ v[0], v[1], v[5], v[4] }); // 0
-	uint32_t pMid = nav.AddPolygon({ v[1], v[2], v[6], v[5] }); // 1 (中间限高半高通道)
+	uint32_t pMid = nav.AddPolygon({ v[1], v[2], v[6], v[5] });
 	nav.AddPolygon({ v[2], v[3], v[7], v[6] }); // 2
 	nav.BuildAdjacency();
 
-	// 将中间多边形配置为半高通道 (LowCeiling, 净空 1.2m)
 	nav.GetPolygonMut(pMid).AreaType = NavAreaType::LowCeiling;
 	nav.GetPolygonMut(pMid).Clearance = 1.2f;
 
 	const glm::vec3 startPt(2.0f, 0.0f, 5.0f);
 	const glm::vec3 endPt(28.0f, 0.0f, 5.0f);
 
-	// 1. 高角色 (Tall Agent: 身高 1.8m > 1.2m 净空) 站立态寻路 —— 无法通过半高通道！
 	{
 		NavQueryFilter tallFilter;
 		tallFilter.AgentHeight = 1.8f;
 		tallFilter.RequireClearance = true;
 		std::vector<glm::vec3> path;
 		bool found = nav.FindPath(startPt, endPt, path, tallFilter);
-		assert(!found); // 高角色无法穿过半高矮通道
+		assert(!found);
 	}
 
-	// 2. 矮小角色 / 爬虫 (Short Agent: 身高 1.0m <= 1.2m 净空) —— 顺畅通过！
 	{
 		NavQueryFilter shortFilter;
 		shortFilter.AgentHeight = 1.0f;
@@ -514,7 +486,6 @@ static void TestNavMeshLowCeilingAndAgentHeightFiltering()
 		assert(path.size() >= 2);
 	}
 
-	// 3. 高角色进入蹲伏潜行态 (CrouchHeight = 0.9m <= 1.2m 净空) —— 允许钻入并顺畅通过！
 	{
 		NavMeshAgentComponent agent;
 		agent.AgentHeight = 1.8f;
@@ -530,11 +501,10 @@ static void TestNavMeshLowCeilingAndAgentHeightFiltering()
 		assert(path.size() >= 2);
 	}
 
-	// 4. 掩码明确禁用 LowCeiling 区域 (AreaMask 过滤) —— 阻断无法通行
 	{
 		NavQueryFilter maskBlockedFilter;
 		maskBlockedFilter.AgentHeight = 1.0f;
-		maskBlockedFilter.AreaMask = ~(1u << NavAreaType::LowCeiling); // 显式禁用 LowCeiling
+		maskBlockedFilter.AreaMask = ~(1u << NavAreaType::LowCeiling);
 		std::vector<glm::vec3> path;
 		bool found = nav.FindPath(startPt, endPt, path, maskBlockedFilter);
 		assert(!found);
@@ -549,9 +519,6 @@ static void TestNavMeshMultiLayeredOverlappingSurfaces()
 	NavMesh nav;
 	std::vector<NavMeshTriangle> tris;
 
-	// 构造 3D 立体多层几何体：
-	// 1. 下层地面通道 (Ground Floor, Y = 0.0f):
-	//    覆盖 X in [0.0, 30.0], Z in [0.0, 10.0]，分为三段 (西引道 0-10, 涵洞区 10-20, 东引道 20-30)
 	auto addQuadTris = [&](float x0, float z0, float x1, float z1, float y) {
 		// Tri 1 (CCW with upward normal)
 		tris.push_back({ {x0, y, z0}, {x1, y, z1}, {x1, y, z0} });
@@ -559,13 +526,10 @@ static void TestNavMeshMultiLayeredOverlappingSurfaces()
 		tris.push_back({ {x0, y, z0}, {x0, y, z1}, {x1, y, z1} });
 	};
 
-	// 下层地面 3 段
 	addQuadTris(0.0f, 0.0f, 10.0f, 10.0f, 0.0f);
 	addQuadTris(10.0f, 0.0f, 20.0f, 10.0f, 0.0f);
 	addQuadTris(20.0f, 0.0f, 30.0f, 10.0f, 0.0f);
 
-	// 2. 上层立体大桥 (Overhead Bridge, Y = 4.0f):
-	//    横跨中间区域 X in [10.0, 20.0], Z in [0.0, 10.0]，与下层涵洞形成严格物理投影重叠
 	addQuadTris(10.0f, 0.0f, 20.0f, 10.0f, 4.0f);
 
 	NavMeshBakeSettings settings;
@@ -575,8 +539,6 @@ static void TestNavMeshMultiLayeredOverlappingSurfaces()
 
 	assert(nav.GetPolygonCount() > 0);
 
-	// 验证 1: 投影重叠区域内 (X in [10, 20], Z in [0, 10])，上层大桥多边形与下层多边形独立并存
-	// 且下层多边形自动推导获得精确垂直物理净空 Clearance = 4.0f, 上层大桥为露天开放净空 (Clearance = 0.0f)
 	uint32_t overlapLowerCount = 0;
 	uint32_t overlapUpperCount = 0;
 	for (size_t i = 0; i < nav.GetPolygonCount(); ++i)
@@ -602,8 +564,6 @@ static void TestNavMeshMultiLayeredOverlappingSurfaces()
 	assert(overlapUpperCount > 0);
 	assert(overlapLowerCount == overlapUpperCount);
 
-	// 验证 2: 空间采样过滤 —— 在桥底涵洞中心采样
-	// 短代理 (身高 1.0m <= 4.0m 净空) 可以成功立足下层
 	NavQueryFilter shortFilter;
 	shortFilter.AgentHeight = 1.0f;
 	shortFilter.RequireClearance = true;
@@ -614,15 +574,12 @@ static void TestNavMeshMultiLayeredOverlappingSurfaces()
 	assert(canSampleShort);
 	assert(std::abs(nav.GetPolygon(sampledPoly).Clearance - 4.0f) < 1e-3f);
 
-	// 超高代理 (身高 5.0m > 4.0m 净空) 在桥底局部采样被垂直净空物理拦截
 	NavQueryFilter tallFilter;
 	tallFilter.AgentHeight = 5.0f;
 	tallFilter.RequireClearance = true;
 	bool canSampleTallLower = nav.SamplePosition(glm::vec3(15.0f, 0.0f, 5.0f), 1.0f, sampledPt, sampledPoly, tallFilter);
 	assert(!canSampleTallLower);
 
-	// 验证 3: 下层端到端寻路 (从西引道 X=2.0 穿越桥底到东引道 X=28.0)
-	// 短代理畅通无阻穿越桥底涵洞
 	std::vector<glm::vec3> lowerShortPath;
 	bool foundShort = nav.FindPath(glm::vec3(2.0f, 0.0f, 5.0f), glm::vec3(28.0f, 0.0f, 5.0f), lowerShortPath, shortFilter);
 	assert(foundShort);
@@ -630,13 +587,10 @@ static void TestNavMeshMultiLayeredOverlappingSurfaces()
 	assert(lowerShortPath.front().x <= 2.1f);
 	assert(lowerShortPath.back().x >= 27.9f);
 
-	// 超高代理受 4.0m 桥底垂直净空物理阻断，无法从下层涵洞穿行
 	std::vector<glm::vec3> lowerTallPath;
 	bool foundTallLower = nav.FindPath(glm::vec3(2.0f, 0.0f, 5.0f), glm::vec3(28.0f, 0.0f, 5.0f), lowerTallPath, tallFilter);
 	assert(!foundTallLower);
 
-	// 验证 4: 上层高架大桥寻路 (从大桥西端 X=12.0 到大桥东端 X=18.0)
-	// 超高代理与短代理在大桥桥面均可顺畅通行
 	std::vector<glm::vec3> upperTallPath;
 	bool foundTallUpper = nav.FindPath(glm::vec3(12.0f, 4.0f, 5.0f), glm::vec3(18.0f, 4.0f, 5.0f), upperTallPath, tallFilter);
 	assert(foundTallUpper);
@@ -650,7 +604,6 @@ static void TestNavMeshMultiLayeredOverlappingSurfaces()
 static void TestNavMeshAreaModifierCenterYOffsetClearance()
 {
 	NavMesh nav;
-	// 建立 3 个连续四边形通道: (0,0) -> (10,0) -> (20,0) -> (30,0)
 	uint32_t v[8];
 	v[0] = nav.AddVertex(glm::vec3(0.0f, 0.0f, 0.0f));
 	v[1] = nav.AddVertex(glm::vec3(10.0f, 0.0f, 0.0f));
@@ -663,11 +616,10 @@ static void TestNavMeshAreaModifierCenterYOffsetClearance()
 	v[7] = nav.AddVertex(glm::vec3(30.0f, 0.0f, 10.0f));
 
 	nav.AddPolygon({ v[0], v[1], v[5], v[4] }); // 0
-	uint32_t pMid = nav.AddPolygon({ v[1], v[2], v[6], v[5] }); // 1 (中间通道，Center 为 (15.0, 0.0, 5.0))
+	uint32_t pMid = nav.AddPolygon({ v[1], v[2], v[6], v[5] });
 	nav.AddPolygon({ v[2], v[3], v[7], v[6] }); // 2
 	nav.BuildAdjacency();
 
-	// 添加带有 Y 轴位移 (Center.y = 0.6f > 0.05f) 的 AreaModifier，配置 ClearanceHeight = 1.3f
 	NavMeshAreaModifier mod;
 	mod.Center = glm::vec3(15.0f, 0.6f, 5.0f);
 	mod.Extents = glm::vec3(5.0f, 2.0f, 5.0f);
@@ -676,14 +628,12 @@ static void TestNavMeshAreaModifierCenterYOffsetClearance()
 	mod.ClearanceHeight = 1.3f;
 	nav.AddAreaModifier(mod);
 
-	// 1. 验证受影响的多边形 Clearance 严格等于 1.3f，绝不膨胀为 1.9f (1.3 + 0.6)
 	const auto& midPoly = nav.GetPolygon(pMid);
 	assert(std::abs(midPoly.Clearance - 1.3f) < 1e-4f);
 
 	const glm::vec3 startPt(2.0f, 0.0f, 5.0f);
 	const glm::vec3 endPt(28.0f, 0.0f, 5.0f);
 
-	// 2. 验证身高 1.8m 的 tallFilter (站立人偶) 寻路失败 (受 1.3m 限高拦截)
 	{
 		NavQueryFilter tallFilter;
 		tallFilter.AgentHeight = 1.8f;
@@ -693,7 +643,6 @@ static void TestNavMeshAreaModifierCenterYOffsetClearance()
 		assert(!found);
 	}
 
-	// 3. 验证身高 1.0m 的 shortFilter 顺畅寻路成功
 	{
 		NavQueryFilter shortFilter;
 		shortFilter.AgentHeight = 1.0f;
@@ -711,7 +660,6 @@ static void TestNavMeshOffMeshLinkCostAndChokepoint()
 {
 	NavMesh nav;
 
-	// 构建 3 个连续平地四边形通道:
 	// Poly 0: [0, 10] x [0, 10], Center (5, 0, 5)
 	// Poly 1: [10, 20] x [0, 10], Center (15, 0, 5)
 	// Poly 2: [20, 30] x [0, 10], Center (25, 0, 5)
@@ -730,7 +678,6 @@ static void TestNavMeshOffMeshLinkCostAndChokepoint()
 	uint32_t p1 = nav.AddPolygon({ v[1], v[2], v[6], v[5] }); // 1
 	uint32_t p2 = nav.AddPolygon({ v[2], v[3], v[7], v[6] }); // 2
 
-	// 在侧方构建一个独立的平台多边形 3: [10, 20] x [20, 30], Center (15, 0, 25)
 	uint32_t vPlatform[4];
 	vPlatform[0] = nav.AddVertex(glm::vec3(10.0f, 0.0f, 20.0f));
 	vPlatform[1] = nav.AddVertex(glm::vec3(20.0f, 0.0f, 20.0f));
@@ -740,13 +687,11 @@ static void TestNavMeshOffMeshLinkCostAndChokepoint()
 
 	nav.BuildAdjacency();
 
-	// 验证 HasSharedBoundary 正确反映几何连通性
 	assert(nav.HasSharedBoundary(p0, p1));
 	assert(nav.HasSharedBoundary(p1, p2));
 	assert(!nav.HasSharedBoundary(p0, p2));
 	assert(!nav.HasSharedBoundary(p1, pPlatform));
 
-	// 在 p0 和侧方孤立平台 pPlatform 之间建立跳跃链接 Link1，在 pPlatform 和 p2 之间建立 Link2
 	NavMeshOffMeshLink linkSide1;
 	linkSide1.Start = glm::vec3(5.0f, 0.0f, 8.0f);
 	linkSide1.End = glm::vec3(15.0f, 0.0f, 22.0f);
@@ -764,29 +709,24 @@ static void TestNavMeshOffMeshLinkCostAndChokepoint()
 	const glm::vec3 startPt(2.0f, 0.0f, 5.0f);
 	const glm::vec3 endPt(28.0f, 0.0f, 5.0f);
 
-	// 1. 验证在平地通道完整时，A* 启发式与跳跃边代价机制会严格惩罚跳跃，优先走平坦直路，绝不偏航跳跃
 	{
 		std::vector<glm::vec3> path;
 		bool found = nav.FindPath(startPt, endPt, path);
 		assert(found);
-		// 平地直达只有 2 个点 (起点与终点直线贯通)
 		assert(path.size() == 2);
 		assert(std::abs(path[0].x - startPt.x) < 1e-3f && std::abs(path[0].z - startPt.z) < 1e-3f);
 		assert(std::abs(path.back().x - endPt.x) < 1e-3f && std::abs(path.back().z - endPt.z) < 1e-3f);
-		// 确保路径上没有任何路点进入侧方跳跃平台 (Z 坐标远小于 20.0f)
 		for (const auto& pt : path)
 		{
 			assert(pt.z < 15.0f);
 		}
 	}
 
-	// 2. 验证当平坦直路发生断裂/阻挡 (p1 阻塞) 时，跳跃通道成为唯一通路，能成功规划出跨跳跃点路径
 	{
 		nav.GetPolygonMut(p1).Blocked = true;
 		std::vector<glm::vec3> path;
 		bool found = nav.FindPath(startPt, endPt, path);
 		assert(found);
-		// 此时必须走跳跃点绕过阻塞的 p1 通道
 		bool visitedPlatform = false;
 		for (const auto& pt : path)
 		{
@@ -797,10 +737,9 @@ static void TestNavMeshOffMeshLinkCostAndChokepoint()
 			}
 		}
 		assert(visitedPlatform);
-		nav.GetPolygonMut(p1).Blocked = false; // 恢复
+		nav.GetPolygonMut(p1).Blocked = false;
 	}
 
-	// 3. 验证单向跳跃限制 (BiDirectional = false) 拦截逆向跨越
 	{
 		nav.GetPolygonMut(p1).Blocked = true;
 		std::vector<glm::vec3> reversePath;
@@ -818,7 +757,6 @@ static void TestNavMeshAndGizmoOcclusionInvariants()
 	Scene scene(context);
 	auto& registry = scene.GetRegistry();
 
-	// 1. 3D 网格模型遮挡不变量：模型背后的导航采样点必须被遮挡，模型前方与侧边不得被遮挡
 	const entt::entity modelEnt = registry.create();
 	auto& xfModel = registry.emplace<TransformComponent>(modelEnt);
 	xfModel.Location = glm::vec3(0.0f, 1.0f, 0.0f);
@@ -826,7 +764,6 @@ static void TestNavMeshAndGizmoOcclusionInvariants()
 	auto& mr = registry.emplace<MeshRendererComponent>(modelEnt);
 	mr.Primitive = MeshRendererComponent::PrimitiveShape::Cube;
 
-	// 2. 2D 图片精灵遮挡不变量：图片背后的导航采样点必须被遮挡，前方不得被遮挡
 	const entt::entity spriteEnt = registry.create();
 	auto& xfSprite = registry.emplace<TransformComponent>(spriteEnt);
 	xfSprite.Location = glm::vec3(10.0f, 1.0f, 0.0f);
@@ -834,16 +771,14 @@ static void TestNavMeshAndGizmoOcclusionInvariants()
 	auto& spr = registry.emplace<SpriteComponent>(spriteEnt);
 	spr.Pivot = glm::vec2(0.5f, 0.5f);
 
-	// 3. 旋转 OBB 障碍物遮挡不变量：精准判定旋转朝向，杜绝 AABB 虚空过度遮挡
 	const entt::entity obbEnt = registry.create();
 	auto& xfObb = registry.emplace<TransformComponent>(obbEnt);
 	xfObb.Location = glm::vec3(20.0f, 1.0f, 0.0f);
 	xfObb.Scale = glm::vec3(4.0f, 2.0f, 1.0f);
-	xfObb.Rotation = glm::vec3(0.0f, 45.0f, 0.0f); // 绕 Y 轴旋转 45 度
+	xfObb.Rotation = glm::vec3(0.0f, 45.0f, 0.0f);
 	auto& mrObb = registry.emplace<MeshRendererComponent>(obbEnt);
 	mrObb.Primitive = MeshRendererComponent::PrimitiveShape::Cube;
 
-	// 4. 地面大跨度薄板过滤不变量：ext.y < 0.6f 且 ext.x > 4.0f 的地面不应作为阻挡视线的遮挡体
 	const entt::entity floorEnt = registry.create();
 	auto& xfFloor = registry.emplace<TransformComponent>(floorEnt);
 	xfFloor.Location = glm::vec3(30.0f, 0.0f, 0.0f);
@@ -851,7 +786,6 @@ static void TestNavMeshAndGizmoOcclusionInvariants()
 	auto& mrFloor = registry.emplace<MeshRendererComponent>(floorEnt);
 	mrFloor.Primitive = MeshRendererComponent::PrimitiveShape::Cube;
 
-	// 5. 3D 球体碰撞体遮挡不变量：球体作为实体遮挡物
 	const entt::entity sphereEnt = registry.create();
 	auto& xfSphere = registry.emplace<TransformComponent>(sphereEnt);
 	xfSphere.Location = glm::vec3(50.0f, 1.0f, 0.0f);
@@ -859,7 +793,6 @@ static void TestNavMeshAndGizmoOcclusionInvariants()
 	sphereComp.Radius = 1.0f;
 	sphereComp.Offset = glm::vec3(0.0f, 0.5f, 0.0f);
 
-	// 6. 3D 胶囊体碰撞体遮挡不变量：胶囊体作为实体遮挡物
 	const entt::entity capsuleEnt = registry.create();
 	auto& xfCap = registry.emplace<TransformComponent>(capsuleEnt);
 	xfCap.Location = glm::vec3(60.0f, 1.0f, 0.0f);
@@ -868,7 +801,6 @@ static void TestNavMeshAndGizmoOcclusionInvariants()
 	capComp.HalfHeight = 1.0f;
 	capComp.Offset = glm::vec3(0.0f, 0.0f, 0.0f);
 
-	// 7. 白盒楼梯原型遮挡不变量：拥有 MeshRendererComponent 与 WhiteboxComponent 时必须按真实 Dimensions 提取包围盒
 	const entt::entity wbStairsEnt = registry.create();
 	auto& xfWb = registry.emplace<TransformComponent>(wbStairsEnt);
 	xfWb.Location = glm::vec3(70.0f, 1.5f, 0.0f);
@@ -878,7 +810,6 @@ static void TestNavMeshAndGizmoOcclusionInvariants()
 	auto& mrWb = registry.emplace<MeshRendererComponent>(wbStairsEnt);
 	mrWb.Primitive = MeshRendererComponent::PrimitiveShape::Cube;
 
-	// 8. 空中高架桥/薄板障碍物不变量：位于空中的薄板(Y=4.0m)绝不得被误杀为地面薄板
 	const entt::entity bridgeEnt = registry.create();
 	auto& xfBridge = registry.emplace<TransformComponent>(bridgeEnt);
 	xfBridge.Location = glm::vec3(80.0f, 4.0f, 0.0f);
@@ -888,7 +819,6 @@ static void TestNavMeshAndGizmoOcclusionInvariants()
 
 	auto occluders = CollectSceneOccluders(registry);
 
-	// 验证收集结果：必须包含 modelEnt, spriteEnt, obbEnt，且必须正确跳过 floorEnt 薄板
 	bool hasModel = false, hasSprite = false, hasObb = false, hasFloor = false;
 	bool hasSphere = false, hasCapsule = false;
 	bool hasWbStairs = false, hasBridge = false;
@@ -912,7 +842,6 @@ static void TestNavMeshAndGizmoOcclusionInvariants()
 	assert(hasWbStairs && "Whitebox stairs must be collected in occluders with real dimensions");
 	assert(hasBridge && "Elevated bridge obstacle must be collected in occluders");
 
-	// 测试 1: 模型遮挡验证
 	const glm::vec3 camPosModel(0.0f, 1.0f, 5.0f);
 	const glm::vec3 ptBehindModel(0.0f, 1.0f, -3.0f);
 	const glm::vec3 ptInFrontModel(0.0f, 1.0f, 2.5f);
@@ -930,7 +859,6 @@ static void TestNavMeshAndGizmoOcclusionInvariants()
 	assert(testOccluded(camPosModel, ptBesideModel) == false && "Point beside 3D model must not be occluded");
 	assert(testOccluded(camPosModel, ptBehindModel, modelEnt) == false && "Point behind model must ignore model when modelEnt is ignored");
 
-	// 测试 2: 图片 (Sprite) 遮挡验证
 	const glm::vec3 camPosSprite(10.0f, 1.0f, 5.0f);
 	const glm::vec3 ptBehindSprite(10.0f, 1.0f, -2.5f);
 	const glm::vec3 ptInFrontSprite(10.0f, 1.0f, 2.0f);
@@ -940,12 +868,10 @@ static void TestNavMeshAndGizmoOcclusionInvariants()
 	assert(testOccluded(camPosSprite, ptInFrontSprite) == false && "Point in front of 2D sprite image must not be occluded");
 	assert(testOccluded(camPosSprite, ptBesideSprite) == false && "Point beside 2D sprite image must not be occluded");
 
-	// 测试 3: 旋转 OBB 精确性验证 (45 度旋转的盒子，中心在 (20, 1, 0))
 	const glm::vec3 camPosObb(20.0f, 1.0f, 6.0f);
 	const glm::vec3 ptDirectBehindObb(20.0f, 1.0f, -3.0f);
 	assert(testOccluded(camPosObb, ptDirectBehindObb) == true && "Point directly behind rotated OBB must be occluded");
 
-	// 测试 4: 球体碰撞体遮挡与忽略自遮挡
 	const glm::vec3 camPosSphere(50.0f, 1.5f, 5.0f);
 	const glm::vec3 ptBehindSphere(50.0f, 1.5f, -3.0f);
 	const glm::vec3 ptInFrontSphere(50.0f, 1.5f, 2.5f);
@@ -953,7 +879,6 @@ static void TestNavMeshAndGizmoOcclusionInvariants()
 	assert(testOccluded(camPosSphere, ptInFrontSphere) == false && "Point in front of SphereCollider3D must not be occluded");
 	assert(testOccluded(camPosSphere, ptBehindSphere, sphereEnt) == false && "SphereCollider3D wireframe must not self-occlude when ignoreEntity is handle");
 
-	// 测试 5: 胶囊体碰撞体遮挡与忽略自遮挡
 	const glm::vec3 camPosCapsule(60.0f, 1.0f, 5.0f);
 	const glm::vec3 ptBehindCapsule(60.0f, 1.0f, -3.0f);
 	const glm::vec3 ptInFrontCapsule(60.0f, 1.0f, 2.5f);
@@ -961,14 +886,12 @@ static void TestNavMeshAndGizmoOcclusionInvariants()
 	assert(testOccluded(camPosCapsule, ptInFrontCapsule) == false && "Point in front of CapsuleCollider3D must not be occluded");
 	assert(testOccluded(camPosCapsule, ptBehindCapsule, capsuleEnt) == false && "CapsuleCollider3D wireframe must not self-occlude when ignoreEntity is handle");
 
-	// 测试 6: 白盒楼梯真实尺寸遮挡验证 (中心在 (70, 1.5, 0)，宽度 4，高度 3，深度 8)
 	const glm::vec3 camPosWb(70.0f, 1.5f, 6.0f);
 	const glm::vec3 ptBehindWb(70.0f, 1.5f, -3.5f);
 	const glm::vec3 ptInFrontWb(70.0f, 1.5f, 5.0f);
 	assert(testOccluded(camPosWb, ptBehindWb) == true && "Point behind Whitebox stairs must be occluded by its 4x3x8 volume");
 	assert(testOccluded(camPosWb, ptInFrontWb) == false && "Point in front of Whitebox stairs must not be occluded");
 
-	// 测试 7: 空中高架桥遮挡验证 (Y=4.0m, Scale=[8, 0.4, 3])
 	const glm::vec3 camPosBridge(80.0f, 6.0f, 4.0f);
 	const glm::vec3 ptUnderBridge(80.0f, 1.0f, -2.0f);
 	const glm::vec3 ptAboveBridge(80.0f, 5.5f, 0.0f);

@@ -19,7 +19,6 @@ namespace World
 		Wui::Label(ctx, { area.X + 10, area.Y + 8 }, "挂靠槽位(Attach Slot)", theme.Text, 14.0f);
 		Wui::Label(ctx, { area.X + 10, area.Y + 28 }, "把独立窗口拖到此处松手即可挂靠回主窗口。", theme.TextMuted, 13.0f);
 
-		// 兜底入口:不拖动也能逐窗挂靠。
 		float y = area.Y + 52.0f;
 		const size_t count = host.IndependentWindowCount();
 		for (size_t i = 0; i < count; ++i)

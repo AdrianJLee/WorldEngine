@@ -10,7 +10,6 @@ using namespace WuiComponentRegistryDetail;
 namespace WuiComponentRegistryDetail
 {
 
-		// 通道 → "<通道>.<状态>" 文本覆盖 → 颜色槽;没覆盖/写坏 = 空槽(回退主题令牌)。
 std::optional<WuiColor> ColorOverride(const WuiComponentDraw& draw, const char* channel, const char* state){
 			const std::string name = std::string(channel) + "." + state;
 			const std::string* text = FindProperty(draw, name.c_str());
@@ -21,11 +20,8 @@ std::optional<WuiColor> ColorOverride(const WuiComponentDraw& draw, const char* 
 		}
 
 
-		// 登记属性 → WuiButtonStyle(只填用户/工作台真的覆盖过的槽)。
 WuiButtonStyle ButtonStyle(const WuiComponentDraw& draw){
 			WuiButtonStyle style;
-			// 越界/非有限值一律当"没给"(showcase 属性协议:非法值忽略、退回当前口径),
-			// 而不是夹到边界 —— 夹取会把 "-4px 字号"变成"最小字号",用户看不出是写错了。
 			if (const std::optional<float> padding = FloatOverride(draw, "padding"))
 				if (*padding >= 0.0f && *padding <= 64.0f)
 					style.PaddingX = *padding;
@@ -45,8 +41,6 @@ WuiButtonStyle ButtonStyle(const WuiComponentDraw& draw){
 		}
 
 
-		// Layout 组:首选尺寸("WxH")→ 画布槽位;没覆盖/写坏 = 该件自己的 preferred 保持不变。
-		// 高度 <= 0 = 用主题行高(与 Canvas 的默认口径一致)。
 void PreferredSizeOverride(const WuiComponentDraw& draw, float& width, float& height){
 			const std::string* text = FindProperty(draw, "preferred");
 			if (text == nullptr || text->empty())
@@ -80,7 +74,6 @@ void ShowIconButton(const WuiComponentDraw& draw){
 			const Slot slot = Canvas(draw, *draw.Theme, 32.0f);
 			const WuiId id = BeginShowcase(draw, "button.icon", "Icon Button", slot.Rect);
 			PseudoState pseudo(draw, id, slot.Rect);
-			// textureId=0 → 控件自己退化成语义文字按钮(真实回退路径,不是复刻)。
 			ToolbarIconButton(ctx, id, slot.Rect, 0, WuiRect { 0.0f, 0.0f, 1.0f, 1.0f },
 				MaybeLongText(draw, LocalizedText(draw, "label", "Save", "保存")), themed, !DisabledFor(draw));
 		}
@@ -91,10 +84,8 @@ void ShowResetDefaultButton(const WuiComponentDraw& draw){
 			const WuiTheme themed = ThemedFor(draw, *draw.Theme);
 			const Slot slot = Canvas(draw, *draw.Theme, 24.0f);
 			const WuiId id = BeginShowcase(draw, "button.reset-default", "Reset Default", slot.Rect);
-			// VEC-H7:pressed 需要"悬停 + 按下"两件套(allowPress=true),与 button/button.icon 的 showcase 同口径。
 			PseudoState pseudo(draw, id, slot.Rect, true);
 			const bool modified = StateIs(draw, { "modified" }) || BoolProperty(draw, "modified", true);
-			// disabled 状态 = "偏离默认但当前不可复位"(面板的 Play/只读口径):弱化绘制 + tooltip 带理由。
 			ResetDefaultButton(ctx, id, slot.Rect, !DisabledFor(draw) && modified, themed,
 				LocalizedText(draw, "label", "Reset", "重置"),
 				LocalizedText(draw, "tooltip", "Restore the default value", "恢复默认值"));
@@ -107,7 +98,6 @@ void ShowOpenInEditorButton(const WuiComponentDraw& draw){
 			const Slot slot = Canvas(draw, *draw.Theme, 24.0f);
 			const WuiId id = BeginShowcase(draw, "button.open-in-editor", "Open In Editor", slot.Rect);
 			PseudoState pseudo(draw, id, slot.Rect);
-			// 纯图标:按钮上原来的文字搬进 tooltip(用户口径),a11y label 仍是同一句语义文案。
 			OpenInEditorButton(ctx, id, slot.Rect, themed, !DisabledFor(draw),
 				LocalizedText(draw, "label", "Open in Editor", "在编辑器里打开"),
 				MaybeLongText(draw, LocalizedText(draw, "tooltip",
@@ -122,8 +112,6 @@ void ShowToggle(const WuiComponentDraw& draw){
 			const Slot slot = Canvas(draw, *draw.Theme, 148.0f);
 			const WuiId id = BeginShowcase(draw, "toggle", "Toggle", slot.Rect);
 			PseudoState pseudo(draw, id, slot.Rect);
-			// 开关的持久状态就是控件自己的 Persist<bool>(id):showcase 先按状态/属性写入,
-			// 之后用户点击仍然改同一份状态(同 id 同类型,不违反"一个 id 一种类型")。
 			bool& value = ctx.Persist<bool>(id, true);
 			if (StateIs(draw, { "on", "checked" }))
 				value = true;
@@ -288,7 +276,6 @@ void ShowTextFieldError(const WuiComponentDraw& draw){
 			a11y.Label = LocalizedText(draw, "label", "Mass", "质量");
 			a11y.Placeholder = LocalizedText(draw, "placeholder", "Positive number", "正数");
 			std::string& buffer = DrivenText(ctx, "showcase.textfield-error.value", draw, "value", "0.0");
-			// 默认就带行内错误(这个组件存在的理由);state=valid 展示无错误的正常态。
 			const std::string error = draw.State == "valid"
 				? std::string()
 				: LocalizedText(draw, "error", "Must be greater than zero", "必须大于零");
@@ -307,9 +294,6 @@ void ShowComboImpl(const WuiComponentDraw& draw, const char* componentId, const 
 			int64_t& selectedState = DrivenInt(ctx, slotKey.c_str(), draw, "selected", 1, 0,
 				static_cast<int64_t>(options.size()) - 1);
 			int selected = static_cast<int>(selectedState);
-			// MAT-UI4a:弹层的"强制状态"同步只在 Edit(伪状态)模式做。Play 模式是真实输入直通,
-			// draw.State 恒为 "default"(见 WidgetGalleryPanel::DrawCanvasShowcase),每帧同步会在
-			// 用户点开弹层后的下一帧把它关掉 —— 现象就是"点一下弹出来立刻消失"。
 			if (!draw.RouteRealInput)
 			{
 				if (draw.State == "open" && !ctx.IsPopupOpen(id))
@@ -335,7 +319,6 @@ void ShowSearchableCombo(const WuiComponentDraw& draw){
 		}
 
 
-		// M4-TEX-P10:纹理引用的状态词 → 组件状态枚举(属性面板的 State 下拉用同一套 token)。
 WuiTexturePickerState TexturePickerState(const std::string& text){
 			const std::string lower = TrimmedLower(text);
 			if (lower == "empty") return WuiTexturePickerState::Empty;
@@ -350,8 +333,6 @@ WuiTexturePickerState TexturePickerState(const std::string& text){
 		}
 
 
-		// 一件纹理引用:当前值 + 徽标 + 清空/定位 + 可搜索列表(整条都是库件的真实路径)。
-		// 状态按钮 = 预设的"值 + 徽标 token";属性覆盖(Value/Badges/State/Allow*/ReadOnly)优先。
 void ShowTexturePicker(const WuiComponentDraw& draw){
 			WuiContext& ctx = *draw.Context;
 			const WuiTheme themed = ThemedFor(draw, *draw.Theme);
@@ -384,7 +365,7 @@ void ShowTexturePicker(const WuiComponentDraw& draw){
 			else if (StateIs(draw, { "long-text" }))
 				value = "textures/environment/props/studio_scan/Icon_from_artist_v12_final.wtex";
 			else if (StateIs(draw, { "external" }))
-				value = "C:/external/textures/Icon.png";   // 内容根外的引用(兜底条目的真实路径)
+				value = "C:/external/textures/Icon.png";
 
 			WuiTexturePickerOptions options;
 			options.Label = LocalizedText(draw, "label", "Albedo", "反照率");
@@ -406,8 +387,6 @@ void ShowTexturePicker(const WuiComponentDraw& draw){
 				options.BadgeFontSize = *fontSize;
 			if (const std::optional<float> fillAlpha = FloatOverride(draw, "badgeFillAlpha"))
 				options.BadgeFillAlpha = *fillAlpha;
-			// Edit 模式:state=open 时强制展开(与 Combo/SearchableCombo 同一条同步口径);
-			// Play 模式是真实输入直通,每帧同步会把用户刚点开的弹层立刻关掉(实测过)。
 			if (!draw.RouteRealInput)
 			{
 				if (draw.State == "open" && !ctx.IsPopupOpen(id))
@@ -418,7 +397,7 @@ void ShowTexturePicker(const WuiComponentDraw& draw){
 			bool revealRequested = false;
 			options.RevealRequested = &revealRequested;
 			const bool changed = WuiTexturePicker(ctx, id, slot.Rect, value, options, themed);
-			(void)changed;   // 工作台只展示:值变化由组件的持久槽 + 属性覆盖决定
+			(void)changed;
 		}
 
 
@@ -428,8 +407,6 @@ void ShowColorField(const WuiComponentDraw& draw){
 			const Slot slot = Canvas(draw, *draw.Theme, 190.0f);
 			const WuiId id = BeginShowcase(draw, "colorfield", "Color Field", slot.Rect);
 			PseudoState pseudo(draw, id, slot.Rect);
-			// MAT-UI4a:同 ShowComboImpl —— Play(真实输入)下不做强制状态 → 弹层同步,否则
-			// 用户点开的取色器弹层会在下一帧被这条同步关掉(Edit 模式的基线口径不变)。
 			if (!draw.RouteRealInput)
 			{
 				if (draw.State == "open" && !ctx.IsPopupOpen(id))
@@ -458,7 +435,6 @@ void ShowVec3Field(const WuiComponentDraw& draw){
 void ShowVec2Field(const WuiComponentDraw& draw){
 			WuiContext& ctx = *draw.Context;
 			const WuiTheme themed = ThemedFor(draw, *draw.Theme);
-			// 一行两段:与 Vec3Field 同一行高(theme.ControlHeight),不做加高。
 			const Slot slot = Canvas(draw, *draw.Theme, 220.0f);
 			const WuiId id = BeginShowcase(draw, "vec2field", "Vec2 Field", slot.Rect);
 			PseudoState pseudo(draw, id, slot.Rect);
@@ -476,7 +452,6 @@ void ShowVec2Field(const WuiComponentDraw& draw){
 void ShowVec4Field(const WuiComponentDraw& draw){
 			WuiContext& ctx = *draw.Context;
 			const WuiTheme themed = ThemedFor(draw, *draw.Theme);
-			// 2×2 需要两行真实行高,否则每行只剩 12px(值区高度与 Vec3Field 一致:24×2 = 48 + 4)。
 			const Slot slot = Canvas(draw, *draw.Theme, 220.0f, 52.0f);
 			const WuiId id = BeginShowcase(draw, "vec4field", "Vec4 Field", slot.Rect);
 			PseudoState pseudo(draw, id, slot.Rect);
@@ -515,7 +490,6 @@ void ShowSplitter(const WuiComponentDraw& draw){
 				theme.Text, theme.FontSizeSmall);
 			Label(ctx, { slot.Rect.X + split + 8.0f, slot.Rect.Y + 6.0f }, LocalizedText(draw, "right", "Right", "右栏"),
 				theme.TextMuted, theme.FontSizeSmall);
-			// 命中带宽固定 6px:传入矩形就是那条带(竖条)。
 			Splitter(ctx, id, { slot.Rect.X + split - 3.0f, slot.Rect.Y, 6.0f, slot.Rect.H }, true, split,
 				24.0f, std::max(24.0f, slot.Rect.W - 24.0f), theme);
 		}
@@ -558,8 +532,6 @@ void ShowTreeView(const WuiComponentDraw& draw){
 			const Slot slot = Canvas(draw, *draw.Theme, 230.0f, 96.0f);
 			const WuiId id = BeginShowcase(draw, "treeview", "Tree View", slot.Rect);
 			PseudoState pseudo(draw, id, slot.Rect);
-			// P1c-E4:键盘光标与展开态由持久槽驱动 —— 焦点在树上时 ↑/↓ 与 Enter 会改它们,
-			// 画布/节点 value 立刻跟着变(键盘契约因此有可观察的结果,不是"按键没人接")。
 			int64_t& cursorState = DrivenInt(ctx, "showcase.treeview.cursor", draw, "cursor", 1, 0, 3);
 			bool& rootOpen = BoolState(ctx, "showcase.treeview.open", true);
 			std::vector<TreeViewItem> items;
@@ -574,7 +546,6 @@ void ShowTreeView(const WuiComponentDraw& draw){
 				22.0f * slot.Scale * slot.Density, scroll, theme, id);
 			if (tree.KeyMoveTo >= 0)
 				cursorState = tree.KeyMoveTo;
-			// ←/→ 只对可展开行发 KeyToggleExpand;Enter 激活当前项(演示里只有"Assets"可折叠)。
 			if (tree.KeyToggleExpand >= 0 || tree.KeyActivate == 0)
 				rootOpen = !rootOpen;
 		}
@@ -586,8 +557,6 @@ void ShowListView(const WuiComponentDraw& draw){
 			const Slot slot = Canvas(draw, *draw.Theme, 230.0f, 96.0f);
 			const WuiId id = BeginShowcase(draw, "listview", "List View", slot.Rect);
 			PseudoState pseudo(draw, id, slot.Rect);
-			// P1c-E4:选中行由持久槽驱动 —— 焦点在列表上时 ↑/↓/Home/End 改它(KeyMoveTo),
-			// 节点 value / 行 focused / 画布同时更新。
 			int64_t& activeState = DrivenInt(ctx, "showcase.listview.active", draw, "active", 0, 0, 2);
 			std::vector<ListViewItem> items;
 			ListViewItem assets;
@@ -614,7 +583,6 @@ void ShowListView(const WuiComponentDraw& draw){
 				24.0f * slot.Scale * slot.Density, scroll, theme, id);
 			if (list.KeyMoveTo >= 0)
 				activeState = list.KeyMoveTo;
-			// KeyActivate(Enter/Space)在演示里没有可展示的副作用:"打开/重命名"由真实调用方决定。
 		}
 
 
@@ -625,7 +593,6 @@ void ShowGridView(const WuiComponentDraw& draw){
 			const WuiId id = BeginShowcase(draw, "gridview", "Grid View", slot.Rect);
 			PseudoState pseudo(draw, id, slot.Rect);
 			const bool disabled = DisabledFor(draw);
-			// 选中项与条目数走持久槽:与 listview 的展示口径一致(属性覆盖即时生效)。
 			int64_t& activeState = DrivenInt(ctx, "showcase.gridview.active", draw, "active", 0, 0, 63);
 			const int rowCount = static_cast<int>(std::max<int64_t>(0,
 				DrivenInt(ctx, "showcase.gridview.count", draw, "rowCount", 6, 0, 1000)));
@@ -670,7 +637,6 @@ void ShowTableHeader(const WuiComponentDraw& draw){
 			bool ascending = BoolProperty(draw, "ascending", true);
 			TableHeader(ctx, id, slot.Rect, columns, widths, sortColumn, ascending, theme);
 			sortState = sortColumn;
-			// 常驻表头下方的第一行数据行:表格的"表头 + 行"在真实界面里成对出现,预览里也给一行。
 			const float rowHeight = 22.0f * slot.Scale;
 			const WuiRect row { slot.Rect.X, slot.Rect.Y + slot.Rect.H, slot.Rect.W, rowHeight };
 			if (row.Y + row.H <= draw.Rect.Y + draw.Rect.H)
@@ -698,8 +664,6 @@ void ShowScrollArea(const WuiComponentDraw& draw){
 			float& scroll = DrivenFloat(ctx, "showcase.scrollarea.scroll", draw, "scroll", 0.0f, 0.0f, 400.0f);
 			if (draw.State == "scrolled")
 				scroll = rowHeight * 3.0f;
-			// P1c-E4:id 下沉进滚动区 —— Tab 可达 + ↑/↓/PageUp/PageDown/Space/Home/End 可滚
-			// (以前只有"鼠标悬停 + 滚轮"一条路径)。
 			if (BeginScrollArea(ctx, slot.Rect, contentHeight, scroll, theme, id))
 			{
 				for (int i = 0; i < 8; ++i)
@@ -723,7 +687,6 @@ void ShowModal(const WuiComponentDraw& draw){
 			const WuiTheme& theme = *draw.Theme;
 			const Slot slot = Canvas(draw, *draw.Theme, 320.0f, 140.0f);
 			const WuiId id = BeginShowcase(draw, "modal", "Modal Dialog", slot.Rect);
-			// 模态只在 ctx.Modal()==id 的帧绘制:showcase 临时顶上、画完还原(工作台里点其它组件不受影响)。
 			const WuiId previousModal = ctx.Modal();
 			ctx.SetModal(id);
 			WuiRect frame {};
@@ -764,7 +727,6 @@ void ShowTooltip(const WuiComponentDraw& draw){
 			const Slot slot = Canvas(draw, *draw.Theme, 150.0f);
 			const WuiId id = BeginShowcase(draw, "tooltip", "Tooltip", slot.Rect);
 			(void)id;
-			// 气泡本来就是"鼠标悬停才出现":showcase 把鼠标临时挪到展示区中心,画完恢复。
 			const WuiInputState saved = ctx.Input();
 			ctx.Input().MousePos = { slot.Rect.X + slot.Rect.W * 0.5f, slot.Rect.Y + slot.Rect.H * 0.5f };
 			Label(ctx, { slot.Rect.X + 6.0f, slot.Rect.Y + 4.0f },
@@ -782,9 +744,6 @@ void ShowBreadcrumb(const WuiComponentDraw& draw){
 			const Slot slot = Canvas(draw, *draw.Theme, 230.0f);
 			const WuiId id = BeginShowcase(draw, "breadcrumb", "Breadcrumb", slot.Rect);
 			const std::string path = TextProperty(draw, "path", "assets/textures/icon.png");
-			// P1c-E4:id 已下沉进 Breadcrumb —— 节点/焦点入口由控件自己登记,删掉 P1c-a 的
-			// "外壳代登记"(那次是公开头文件还没改的权宜;现在不造第二份节点)。
-			// 返回段下标 = 鼠标点击或键盘(←/→ 移光标、Enter/Space 激活)的结果。
 			Breadcrumb(ctx, slot.Rect, path, themed, id);
 		}
 
@@ -794,7 +753,6 @@ void ShowContextMenu(const WuiComponentDraw& draw){
 			const WuiTheme& theme = *draw.Theme;
 			const Slot slot = Canvas(draw, *draw.Theme, 172.0f, 96.0f);
 			const WuiId id = BeginShowcase(draw, "contextmenu", "Context Menu", slot.Rect);
-			// 右键菜单的用法:位置在打开时钉住(不跟鼠标),由调用方决定开关 —— 预览里保持打开。
 			if (!ctx.IsPopupOpen(id))
 				ctx.OpenPopup(id);
 			WuiRect panel {};
@@ -839,7 +797,6 @@ void ShowProgress(const WuiComponentDraw& draw){
 			const Slot slot = Canvas(draw, *draw.Theme, 200.0f, 12.0f);
 			const WuiId id = BeginShowcase(draw, "progress", "Progress Bar", slot.Rect);
 			(void)id;
-			// WuiProgress 是保留模式控件(与读数面板同一条路径):布局 + Paint 到当前 ctx。
 			auto progress = std::make_shared<WuiProgress>();
 			progress->Fraction = DrivenFloat(ctx, "showcase.progress.value", draw, "value", 0.45f, 0.0f, 1.0f);
 			progress->TrackColor = theme.ContentBg;
@@ -856,9 +813,6 @@ void ShowPlot(const WuiComponentDraw& draw){
 			const Slot slot = Canvas(draw, theme, 240.0f, 96.0f);
 			const WuiId id = BeginShowcase(draw, "plot", "Plot", slot.Rect);
 			(void)id;
-			// 真实控件路径:WuiPlot 是保留模式件,与 ProfilerPanel(帧时间)/ReadoutPanels(内存趋势)
-			// 共用同一条 LayoutWidgetTree + WuiPaintContext::Paint。样本数组归调用方持有
-			// (WuiPlot 只读指针、不拷贝),showcase 这里就是那个调用方 —— 提供一段演示序列。
 			static const float kFrameMs[] = {
 				8.1f, 7.6f, 8.4f, 9.0f, 8.2f, 7.9f, 8.8f, 9.6f, 10.2f, 9.1f, 8.5f, 8.0f,
 				7.7f, 8.3f, 9.4f, 10.8f, 12.1f, 11.4f, 9.9f, 8.9f, 8.1f, 7.8f, 8.6f, 9.2f,
@@ -895,7 +849,6 @@ void ShowPlot(const WuiComponentDraw& draw){
 			const glm::vec4 warn = DrivenColor(ctx, "showcase.plot.thresholdColor", draw, "thresholdColor",
 				{ 1.00f, 0.45f, 0.35f, 0.90f });
 			plot->ThresholdColor = WuiColor { warn.r, warn.g, warn.b, warn.a };
-			// 参考线:落在量程外的会被控件跳过 —— 这里给两条量程内的 p50/p95 标记。
 			plot->Guides[0] = { 10.0f, { 0.45f, 0.85f, 0.45f, 0.55f } };
 			plot->Guides[1] = { 14.0f, { 0.95f, 0.80f, 0.45f, 0.55f } };
 			plot->GuideCount = 2;

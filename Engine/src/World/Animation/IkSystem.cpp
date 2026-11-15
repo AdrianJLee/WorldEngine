@@ -123,7 +123,6 @@ namespace World
 			return world;
 		}
 
-		// 旧 AnimGraphSystem::FindNode 的别名表（脚步示例保持逐项兼容）。
 		int32_t FindNode(const Asset::WModelData& model, std::initializer_list<const char*> names)
 		{
 			for (const char* name : names)
@@ -200,12 +199,10 @@ namespace World
 			if (!std::isfinite(targetDistance) || targetDistance <= 1e-5f)
 				return false;
 
-			// 超出可达范围 → 钳到最大伸展（不产生 NaN）。
 			const float maxReach = length1 + length2 - 1e-4f;
 			const float reach = std::clamp(targetDistance, 1e-3f, std::max(1e-3f, maxReach));
 			const glm::vec3 direction = toTarget / targetDistance;
 
-			// 极向：投影到链轴垂直平面；退化时回退 +Z / +X（与旧 SolveLeg 一致）。
 			glm::vec3 pole = IsFinite(request.PoleDirectionModel) ? request.PoleDirectionModel : glm::vec3(0.0f);
 			pole -= direction * glm::dot(pole, direction);
 			if (glm::length(pole) < 1e-4f)
@@ -239,7 +236,6 @@ namespace World
 				midWorldNew = SafeNormalize(midFix * midWorldFixed);
 			}
 
-			// 末端朝向：调用方给了地面法线（脚步示例）就对齐法线；通用链保持原世界朝向。
 			glm::quat endAlign(1.0f, 0.0f, 0.0f, 0.0f);
 			if (endNormalModel && IsFinite(*endNormalModel) && glm::length(*endNormalModel) > 1e-5f)
 				endAlign = RotationBetween(glm::vec3(0.0f, 1.0f, 0.0f), glm::normalize(*endNormalModel));
@@ -481,7 +477,6 @@ namespace World
 			if (!IsFinite(inverseCharacter) || !IsFinite(inverseTerrain))
 				return;
 
-			// 绑定姿态里脚骨的离地高度（模型空间），用于把脚骨送到“地面 + 踝高”。
 			AnimPose bindPose;
 			bindPose.Joints.resize(model.Nodes.size());
 			for (size_t i = 0; i < model.Nodes.size(); ++i)
@@ -501,8 +496,6 @@ namespace World
 				glm::vec3 ModelNormal { 0.0f, 1.0f, 0.0f };
 				float CurrentY = 0.0f;
 			};
-			// TerrainData::SampleHeight/SampleNormal 的 x/z 是地形本地网格坐标：
-			// 先把脚的世界位置换算到地形实体本地空间，采样后再换回世界空间。
 			const glm::mat3 terrainNormalMatrix = glm::mat3(glm::transpose(inverseTerrain));
 			const glm::mat3 characterNormalMatrix = glm::mat3(glm::transpose(inverseCharacter));
 			const float characterScaleY = glm::length(glm::vec3(characterWorld[1]));
@@ -535,7 +528,6 @@ namespace World
 			FootTarget leftTarget = makeTarget(footLeft, leftRestHeight);
 			FootTarget rightTarget = makeTarget(footRight, rightRestHeight);
 
-			// 骨盆下沉：以两脚最低目标为准（只向下，不向上）；示例组件可限制最大下沉量。
 			float pelvisDrop = std::min(0.0f, std::min(leftTarget.ModelTarget.y - leftTarget.CurrentY,
 				rightTarget.ModelTarget.y - rightTarget.CurrentY) * weight);
 			if (std::isfinite(maxPelvisDrop) && pelvisDrop < -maxPelvisDrop)
@@ -586,7 +578,6 @@ namespace World
 			state.Chains.push_back(cached);
 		}
 
-		// 只有确实需要脚步 IK 的实体才去找地形（与旧 Update 的提前剪枝一致）。
 		bool needsTerrain = false;
 		for (const entt::entity entity : registry.view<FootIkComponent>())
 		{

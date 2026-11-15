@@ -34,7 +34,6 @@ namespace World
 		std::string m_StatusFeedback;
 		std::vector<std::string> m_AvailableAssets;
 
-		// 碰撞模拟测试 (Surface B)
 		float m_OtherFriction = 0.5f;
 		float m_OtherRestitution = 0.0f;
 		int m_OtherSurfacePreset = 0; // 0: Default, 1: Ice, 2: Rubber

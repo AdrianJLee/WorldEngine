@@ -514,7 +514,6 @@ namespace World::Agent
 		const std::string genre = ToLowerAscii(genreArchetype);
 
 		std::map<std::string, RoleRuntimeState> states;
-		// 基础常驻角色
 		states["producer"] = RoleRuntimeState::Active;
 		states["creative_director"] = RoleRuntimeState::Active;
 		states["art_director"] = RoleRuntimeState::Active;
@@ -595,7 +594,7 @@ namespace World::Agent
 			auto itRole = m_RoleStates.find(effectiveRole);
 			if (itRole != m_RoleStates.end() && itRole->second == RoleRuntimeState::Disabled)
 			{
-				return ""; // 禁用角色严禁建立工作会话
+				return "";
 			}
 
 			const auto now = std::chrono::system_clock::now();
@@ -790,7 +789,6 @@ namespace World::Agent
 
 		GateEvaluationResult result = policy->EvaluateGate(stage, projRoot);
 
-		// L0 出品人特权覆盖 Blocker 过滤
 		std::vector<std::string> remainingBlockers;
 		for (const auto& b : result.blockers)
 		{

@@ -56,7 +56,6 @@ namespace World::Editor
 			return RestoreWindowsMode::Ask;
 		}
 
-		// 日志级别:偏好文件里存可读字符串("info"),面板用下拉;索引 = 下拉选项下标。
 		struct LogLevelOption
 		{
 			const char* Value;
@@ -86,7 +85,6 @@ namespace World::Editor
 			return 2;   // info
 		}
 
-		// 诊断开关 → 环境变量:只在环境变量**未显式设置**时写入(环境变量 > 偏好文件)。
 		void SetEnvIfUnset(const char* name, const char* value)
 		{
 			if (std::getenv(name))
@@ -118,7 +116,7 @@ namespace World::Editor
 		std::ifstream file(path, std::ios::binary);
 		std::optional<Wui::JsonValue> root;
 		if (!file)
-			WLD_CORE_INFO("编辑器偏好:未找到 {0},使用默认值(英文/暗色/随 DPI 缩放)", path.string());
+			WLD_CORE_INFO("EditorPreferences: {0} not found, using defaults (English/Dark/Per-monitor DPI)", path.string());
 		else
 		{
 			std::ostringstream buffer;
@@ -126,7 +124,7 @@ namespace World::Editor
 			std::string error;
 			root = Wui::JsonValue::Parse(buffer.str(), &error);
 			if (!root || root->type != Wui::JsonValue::Type::Object)
-				WLD_CORE_WARN("编辑器偏好解析失败({0}): {1}(使用默认值)", path.string(), error);
+				WLD_CORE_WARN("EditorPreferences parse failed ({0}): {1} (using defaults)", path.string(), error);
 			else
 				for (const auto& [key, value] : root->Object)
 				{
@@ -165,7 +163,6 @@ namespace World::Editor
 						m_Data.DiagAssetTrace = value.Bool;
 					else if (key == "diag_vulkan_validation" && isBool)
 						m_Data.DiagVulkanValidation = value.Bool;
-					// P4-U6:视口范围可视化(User 2026-09-21)。
 					else if (key == "viewport_light_ranges_all" && isBool)
 						m_Data.ViewportLightRangesAll = value.Bool;
 					else if (key == "viewport_collider_outlines_all" && isBool)
@@ -176,8 +173,6 @@ namespace World::Editor
 						m_Data.NavMeshAutoDynamicBake = value.Bool;
 				}
 		}
-		// 开发/自动化覆盖:环境变量优先于**偏好文件**(与渲染设置的"环境变量 > 清单"同口径);
-		// 必须在解析之后再套用,否则会被文件/默认值覆盖(实测踩过:WLD_LANG 与 WLD_UI_SCALE 都踩过)。
 		if (const char* language = std::getenv("WLD_LANG"))
 			if (language[0])
 				m_Data.Language = language;
@@ -195,19 +190,16 @@ namespace World::Editor
 		}
 		if (const char* hints = std::getenv("WLD_UI_TERM_HINTS"))
 			m_Data.TermHints = !(hints[0] == '0' || hints[0] == '\0');
-		// 启动恢复策略:自动化/脚本可钉死(ask 会让无人值守的启动弹出一个模态)。
 		if (const char* restore = std::getenv("WLD_RESTORE_WINDOWS"))
 			if (restore[0])
 				m_Data.RestoreWindows = RestoreModeFromString(restore);
-		WLD_CORE_INFO("编辑器偏好已加载: {0}(language={1} theme={2} scale={3:.2f} termHints={4} scriptFont={5:.0f} hotReload={6} aiPort={7} log={8} sceneReload={9})",
+		WLD_CORE_INFO("EditorPreferences loaded: {0} (language={1} theme={2} scale={3:.2f} termHints={4} scriptFont={5:.0f} hotReload={6} aiPort={7} log={8} sceneReload={9})",
 			path.string(), m_Data.Language, ThemeToString(m_Data.Theme), m_Data.UiScale,
 			m_Data.TermHints ? 1 : 0, m_Data.ScriptFontSize, m_Data.AssetHotReload ? 1 : 0,
 			m_Data.AiControlPort, kLogLevels[ClampLogLevel(m_Data.LogLevel)].Value,
 			m_Data.SceneAutoReload ? 1 : 0);
 		Apply();
-		// 诊断开关必须在窗口/渲染后端创建**之前**写进环境变量(它们在启动期读取)。
 		ApplyDiagnosticEnvironment();
-		// 偏好项全部注册进设置注册表:面板按注册表渲染,不再有"只能改文件"的编辑器开关。
 		RegisterSettings();
 	}
 
@@ -216,7 +208,6 @@ namespace World::Editor
 		SetEnvIfUnset("WLD_FRAME_TIMING", m_Data.DiagFrameTiming ? "1" : "0");
 		SetEnvIfUnset("WLD_ASSET_HOTRELOAD_TRACE", m_Data.DiagAssetTrace ? "1" : "0");
 		SetEnvIfUnset("WLD_VULKAN_VALIDATION", m_Data.DiagVulkanValidation ? "1" : "0");
-		// 这两条是"存在即开"的语义:只在开启时写,关闭时不动环境(默认就是关)。
 		if (m_Data.DiagPresentTrace)
 			SetEnvIfUnset("WLD_VK_PRESENT_TRACE", "1");
 		if (m_Data.DiagGlTrace)
@@ -230,7 +221,6 @@ namespace World::Editor
 		Wui::SetThemeMode(m_Data.Theme);
 		Wui::SetUiScale(m_Data.UiScale);
 		Wui::SetShowTermHints(m_Data.TermHints);
-		// 日志级别是唯一"改了立刻能观察到"的诊断项:直接改 spdlog 级别。
 		const spdlog::level::level_enum level = kLogLevels[ClampLogLevel(m_Data.LogLevel)].Level;
 		if (auto logger = Log::GetCoreLogger())
 			logger->set_level(level);
@@ -281,7 +271,7 @@ namespace World::Editor
 		++m_Generation;
 		std::string error;
 		if (!Save(&error))
-			WLD_CORE_WARN("编辑器偏好保存失败: {0}", error);
+			WLD_CORE_WARN("EditorPreferences save failed: {0}", error);
 	}
 
 	void EditorPreferences::SetLanguage(const std::string& language)
@@ -416,7 +406,6 @@ namespace World::Editor
 		Commit();
 	}
 
-	// P4-U6:视口范围可视化开关(立即生效:只影响视口绘制,不重建任何 GPU 资源)。
 	void EditorPreferences::SetViewportLightRangesAll(bool enabled)
 	{
 		if (m_Data.ViewportLightRangesAll == enabled) return;
@@ -445,12 +434,7 @@ namespace World::Editor
 		Commit();
 	}
 
-	// ---- 设置注册表:偏好项(Editor 作用域) ----
 	//
-	// 面板按 Group 分组渲染这些行:Id/类型/选项/生效时机/tooltip 全部来自这里,
-	// 不再各写一份控件代码。新增偏好项 = 加一条 + 加两个中文键(settings.<Id>[.tooltip])。
-	// 注:引擎是 C++17,没有指定初始值设定项(designated initializers),用下面的
-	// addBool/addNumber/addEnum 收口字段顺序与样板。
 	void EditorPreferences::RegisterSettings()
 	{
 		static bool registered = false;
@@ -531,7 +515,6 @@ namespace World::Editor
 			registry.Register(std::move(descriptor));
 		};
 
-		// ---- 通用 General ----
 		addEnum("editor.general.language", "General", SettingApply::Immediate, "Language",
 			"Language\nSwitches the language used by the editor UI and panel text.\nDefault: English. Applies immediately.",
 			{ SettingOption { "en", "English" }, SettingOption { "zh-CN", "简体中文" } },
@@ -550,7 +533,6 @@ namespace World::Editor
 			[&prefs] { return prefs.Data().Language.rfind("en", 0) != 0; },
 			"Only applies when the interface language is not English.");
 
-		// ---- 外观 Appearance ----
 		addEnum("editor.appearance.theme", "Appearance", SettingApply::Immediate, "Theme",
 			"Theme\nDark is the default; Light and Follow System are also available.\nDefault: Dark. Applies immediately.",
 			{ SettingOption { "dark", "Dark" }, SettingOption { "light", "Light" },
@@ -569,7 +551,6 @@ namespace World::Editor
 			[&prefs] { return std::abs(prefs.Data().UiScale - 1.30f) < 0.01f; },
 			[&prefs] { prefs.SetUiScale(1.30f); return true; });
 
-		// ---- 编辑器 Editor ----
 		addNumber("editor.editor.script_font_size", "Editor", SettingType::Float, SettingApply::Immediate,
 			"Script Editor Font Size",
 			"Script editor font size\nFont size used by script windows (Ctrl+wheel still zooms temporarily).\nRange: 10 - 32 px. Applies immediately.",
@@ -579,7 +560,6 @@ namespace World::Editor
 			[&prefs] { return std::abs(prefs.Data().ScriptFontSize - 14.0f) < 0.01f; },
 			[&prefs] { prefs.SetScriptFontSize(14.0f); return true; });
 
-		// ---- 工作流 Workflow ----
 		addBool("editor.workflow.asset_hot_reload", "Workflow", SettingApply::Immediate, "Asset Hot Reload",
 			"Asset hot reload\nRe-imports textures/materials/models after they change on disk (content-hash based; rewriting identical content does not trigger).\nDefault: on (the WLD_ASSET_HOTRELOAD environment variable overrides). Applies immediately.",
 			[&prefs] { return FormatBool(prefs.Data().AssetHotReload); },
@@ -587,7 +567,6 @@ namespace World::Editor
 			[&prefs] { return prefs.Data().AssetHotReload; },
 			[&prefs] { prefs.SetAssetHotReload(true); return true; });
 
-		// HOTR-P2-T5:关卡入口 `.wlevel` 自动重开(仅"文档干净 + 编辑态"时;有未保存改动仍然只提示)。
 		addBool("editor.workflow.scene_auto_reload", "Workflow", SettingApply::Immediate, "Scene Auto Reload",
 			"Scene auto reload\nReopens the open level when its .wlevel changes on disk, but only while the document has no unsaved edits and the editor is in Edit mode; the selection and the editor camera are restored. With unsaved edits the scene is never replaced (the viewport keeps showing the reopen prompt).\nDefault: on (the WLD_SCENE_AUTORELOAD=0 environment variable overrides). Applies immediately.",
 			[&prefs] { return FormatBool(prefs.Data().SceneAutoReload); },
@@ -596,9 +575,6 @@ namespace World::Editor
 			[&prefs] { return prefs.Data().SceneAutoReload; },
 			[&prefs] { prefs.SetSceneAutoReload(true); return true; });
 
-		// PROJ-2/T1:启动时自动打开"最近项目"第一条(只自动打开一次)。面板条目按注册表
-		// 自动出现;注册文案是英文 canonical,中文键(shell 之外的 panels/settings.json)
-		// 由后续任务补(缺省回退英文,不出现裸 key)。
 		addBool("editor.workflow.startup_auto_open_last_project", "Workflow", SettingApply::Restart,
 			"Open Last Project at Startup",
 			"Open the last project at startup\nWhen the editor starts without --project or WLD_PROJECT_DIR, "
@@ -613,8 +589,6 @@ namespace World::Editor
 			[&prefs] { return prefs.Data().StartupAutoOpenLastProject; },
 			[&prefs] { prefs.SetStartupAutoOpenLastProject(true); return true; });
 
-		// ---- 自动化 Automation ----
-		// 启动恢复上次的独立窗口:默认 Ask(用户 2026-09-20:"默认设置应该是询问")。
 		addEnum("editor.workflow.restore_windows", "Workflow", SettingApply::Restart, "Restore Open Windows",
 			"启动时如何处理上次开着的独立窗口\n默认:询问(启动时问一次,可勾\"记住我的选择\")。\n"
 			"恢复为顶栏标签 = 不弹窗口、不抢焦点;按上次形态 = 浮窗仍在但不会抢焦点。\n重启编辑器后生效",
@@ -636,7 +610,6 @@ namespace World::Editor
 			[&prefs] { return prefs.Data().AiControlPort == 0; },
 			[&prefs] { prefs.SetAiControlPort(0); return true; });
 
-		// ---- 诊断 Diagnostics ----
 		addEnum("editor.diagnostics.log_level", "Diagnostics", SettingApply::Immediate, "Log Level",
 			"Log level\nMinimum level for the console and the log file; use Trace/Debug when investigating.\nDefault: Info. Applies immediately.",
 			{ SettingOption { "trace", "Trace" }, SettingOption { "debug", "Debug" },
@@ -682,9 +655,6 @@ namespace World::Editor
 			[&prefs] { return prefs.Data().DiagVulkanValidation; },
 			[&prefs] { prefs.SetDiagVulkanValidation(true); return true; }, true);
 
-		// P4-U6 的两枚视口辅助开关**刻意不在这里**:用户 2026-09-21「视口放编辑器偏好中太远了吧」→
-		// 入口就近放到「菜单栏 ▸ View」与「视口工具栏 ▸ Overlays ▾」,存储仍在 EditorPreferences
-		// (随偏好落盘),但它们属于"看着画面就能改"的东西,不该让人跑一趟设置面板。
-		WLD_CORE_INFO("设置注册表:已注册编辑器偏好 {0} 项", registry.OfScope(SettingScope::Editor).size());
+		WLD_CORE_INFO("SettingsRegistry: Registered {0} editor preferences", registry.OfScope(SettingScope::Editor).size());
 	}
 }

@@ -39,11 +39,6 @@ namespace World
 	void OpenGLShader::AddShader(const std::string& path, ShaderType type)
 	{
 		m_Name = path;
-		// 遗留说明(Slang-T6b):本类属旧 GL 渲染脚手架,没有调用点(Shader::Create() 无调用者),
-		// 且它把 CompileOrLoad 的结果当 **GLSL 文本**喂给 glShaderSource —— 与"GL 只吃 SPIR-V"
-		// 的现状不符。活路径是 RHI(World/RHI/OpenGL + RhiShader)。删除本层需连同
-		// World/Renderer/{Shader,Buffer,Framebuffer,PipelineStateObject,RenderCommand} 一起改,
-		// 不在 T6b 边界内。
 		switch (type)
 		{
 			case ShaderType::Vertex:
@@ -151,7 +146,6 @@ namespace World
 		m_RendererID = rendererID;
 
 
-		// 解决名字不规范问题：提取并自动给 sampler2D 类型的 uniform 分配对应的纹理槽号（0-31）
 		glUseProgram(m_RendererID);
 		GLint numUniforms = 0;
 		glGetProgramiv(m_RendererID, GL_ACTIVE_UNIFORMS, &numUniforms);
@@ -163,19 +157,16 @@ namespace World
 			char name[128];
 			glGetActiveUniform(m_RendererID, i, sizeof(name), nullptr, &size, &type, name);
 
-			// 找到所有的2D采样器，给它们指派纹理槽 (0,1,2...,size-1)
 			if (type == GL_SAMPLER_2D)
 			{
 				GLint location = glGetUniformLocation(m_RendererID, name);
 
-				// 因为着色器中限定且通常最多 32 个纹理槽位
 				int samplers[32];
 				for (int j = 0; j < 32; j++)
 				{
 					samplers[j] = j;
 				}
 
-				// 给这个不规范名字的 uniform 数组，按槽位依次赋值 [0, 1, 2, ... ]
 				glUniform1iv(location, size, samplers);
 			}
 		}

@@ -22,10 +22,6 @@
 #include <dwmapi.h>
 #include <shellapi.h>
 
-// D10:OS 文件拖放(DragAcceptFiles / DragQueryFileW / DragFinish,WM_DROPFILES)。
-// World 的 CMake 链接表里没有 shell32(现有的 SHBrowseForFolderW 依赖 Editor 侧
-// ContentBrowserPanel.cpp 的同类 pragma),本文件自带这一条,Runtime/Tests 链接到
-// WindowsWindow.obj 时也能解析。若改为在 CMake 里显式链接 shell32,可删掉这一行。
 #pragma comment(lib, "shell32.lib")
 
 namespace World
@@ -37,8 +33,6 @@ namespace World
 		WLD_CORE_ERROR("GLFW Error ({0}): {1}", error, description);
 	}
 
-	// D10:WM_DROPFILES 给的是 UTF-16 路径,引擎内部资产路径统一用 UTF-8 std::string
-	// (与 WindowsPlatformUtils.cpp 里 WideCharToMultiByte(CP_UTF8, …) 的用法一致)。
 	static std::string WideToUtf8(const std::wstring& wide)
 	{
 		if (wide.empty())
@@ -77,7 +71,6 @@ namespace World
 		: m_Auxiliary(auxiliary), m_ShareWindow(shareWindow)
 	{
 		s_ActiveWindows.push_back(this);
-		// Vulkan 模式下附加窗口不建 GL 上下文(交换链由 RHI 的 present target 创建)。
 		m_HasGLContext = Renderer::GetBackendName() != "vulkan";
 		Init(props);
 	}
@@ -121,9 +114,6 @@ namespace World
 
 		{
 			WLD_TRACE_SCOPE("glfwCreateWindow");
-			// 后台/自动化运行:窗口是否可见由本进程直接决定,而不是只依赖启动器的
-			// -WindowStyle Hidden(GLFW 默认仍会显示窗口,实测会让验证时弹窗到桌面)。
-			// 判定顺序:WLD_WINDOW_HIDDEN 环境变量 > 进程被以 SW_HIDE 启动。
 			bool hidden = false;
 			if (const char* env = std::getenv("WLD_WINDOW_HIDDEN"))
 				hidden = env[0] != '0';
@@ -139,37 +129,26 @@ namespace World
 			m_ForceHidden = hidden;
 			if (props.Frameless)
 				glfwWindowHint(GLFW_DECORATED, GLFW_FALSE);
-			// Vulkan 附加窗口用 GLFW_NO_API:该模式下 GLFW 要求 share 必须为空。
 			GLFWwindow* shareWindow = (m_Auxiliary && m_HasGLContext) ? m_ShareWindow : nullptr;
 			if (m_Auxiliary && !m_HasGLContext)
 				glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
 			else
 			{
-				// 引擎的 OpenGL 标准 = 4.6 core(显式请求,不再依赖驱动默认)。
-				// 依据:GL_ARB_gl_spirv 需要 4.6;Slang 重构把 GL 的着色器摄入统一成
-				// SPIR-V(glShaderBinary + glSpecializeShader),见 docs/dev/build.md。
 				glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
 				glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 6);
 				glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
 			}
 			m_Window = glfwCreateWindow((int)props.Widdth, (int)props.Height, m_Data.Title.c_str(), nullptr, shareWindow);
 			if (props.Frameless)
-				glfwWindowHint(GLFW_DECORATED, GLFW_TRUE); // hint 会残留,恢复默认
+				glfwWindowHint(GLFW_DECORATED, GLFW_TRUE);
 			if (m_Auxiliary && !m_HasGLContext)
-				glfwWindowHint(GLFW_CLIENT_API, GLFW_OPENGL_API); // hint 会残留,恢复默认
+				glfwWindowHint(GLFW_CLIENT_API, GLFW_OPENGL_API);
 		}
-		// 深色标题栏:消除顶部白色系统标题栏,与 WUI 深色主题一致。
 		if (const HWND hwnd = glfwGetWin32Window(m_Window))
 		{
 			const BOOL dark = TRUE;
 			DwmSetWindowAttribute(hwnd, 20 /*DWMWA_USE_IMMERSIVE_DARK_MODE*/, &dark, sizeof(dark));
 		}
-		// D10:OS 文件拖放。GLFW 建窗时已经 DragAcceptFiles(TRUE) 并放行了 WM_DROPFILES
-		// 的 UIPI 过滤,但它的窗口过程只把 WM_DROPFILES 转给 drop callback(引擎没设),
-		// 路径会被丢掉。这里给每个窗口(主窗口/独立窗口各一份)装自己的窗口过程,
-		// 拦截 WM_DROPFILES 存进本窗口的队列;其余消息原样转发给 GLFW 的过程。
-		// GWLP_USERDATA 归我们使用是安全的:GLFW 用 SetPropW(hwnd, L"GLFW", …) 存取自己
-		// 的窗口指针,不占用 GWLP_USERDATA。无边框窗口本来就走这套机制,现在改成建窗即装。
 		if (const HWND hwnd = glfwGetWin32Window(m_Window))
 		{
 			m_Frameless = props.Frameless;
@@ -181,7 +160,6 @@ namespace World
 #ifdef WLD_PLATFORM_WINDOWS
 			if (!m_Auxiliary)
 				Platform::WindowsRawInput::RegisterDevice(hwnd);
-			// 默认脱钩禁用输入法，仅在文本输入活跃时临时开启
 			Platform::WindowsIme::SetImeEnabled(hwnd, false);
 #endif
 		}
@@ -203,7 +181,6 @@ namespace World
 				data.Height = height;
 
 				WindowResizeEvent event(width, height);
-				// event作为EventCallback存储函数的参数
 				if (data.EventCallback) data.EventCallback(event);
 
 			});
@@ -241,7 +218,6 @@ namespace World
 				}
 			});
 
-		//当用户输入了一个完整的字符时，请立刻通过这个匿名函数通知
 		glfwSetCharCallback(m_Window, [](GLFWwindow* window, unsigned int keycode)
 			{
 				WindowData& data = *(WindowData*)glfwGetWindowUserPointer(window);
@@ -312,10 +288,6 @@ namespace World
 			m_CursorLocked = false;
 		}
 
-		// 第三方输入法(如搜狗)会在进程退出时由系统回调其清理代码并可能崩溃。
-		// 在销毁窗口前禁用线程 IME 并泵空消息,让输入法先完成解挂。
-		// 注意:仅主窗口这么做。附加窗口的销毁发生在主窗口的一帧渲染内部,
-		// 此时泵消息会把消息重入分发回主窗口(正在渲染/正在改容器),导致崩溃。
 		const bool skipIme = std::getenv("WLD_SKIP_IME_SHUTDOWN") != nullptr;
 		if (!skipIme && !m_Auxiliary)
 		{
@@ -336,8 +308,6 @@ namespace World
 		delete m_Context;
 		m_Context = nullptr;
 
-		// D10:销毁前摘掉自己的窗口过程(WM_DROPFILES 处理)并停止接收拖放,同时清掉
-		// GWLP_USERDATA,避免销毁过程中的消息再按 this 解析。
 		if (m_PrevWndProc)
 		{
 			if (const HWND hwnd = glfwGetWin32Window(m_Window))
@@ -363,9 +333,6 @@ namespace World
 	{
 		WLD_TRACE_FUNCTION();
 
-		// 无边框窗口要保证 WS_THICKFRAME 在位:GLFW 在 maximize/restore 等路径会重算样式
-		// 并抹掉它(updateWindowStyles 先清 WS_OVERLAPPEDWINDOW 再按 decorated 重加)。
-		// 这里每帧只做两次轻量 Win32 调用,代价可忽略,但能保证拖拽缩放始终可用。
 		if (m_Frameless)
 			EnsureFramelessResizableStyle();
 
@@ -390,10 +357,8 @@ namespace World
 			}
 		}
 
-		// Vulkan 由交换链 Present 呈现;GL 保持 glfwSwapBuffers。
 		if (m_Context && Renderer::GetBackendName() != "vulkan")
 		{
-			// 多窗口:独立窗口渲染会切换当前上下文,交换前必须切回本窗口。
 			glfwMakeContextCurrent(m_Window);
 			{
 				WLD_TRACE_SCOPE("Window.SwapBuffers");
@@ -405,7 +370,6 @@ namespace World
 	void WindowsWindow::SetVsync(bool enabled)
 	{
 		WLD_TRACE_FUNCTION();
-		// 无 GL 上下文的窗口(Vulkan 附加窗口)不能调用 glfwSwapInterval。
 		if (!m_HasGLContext)
 		{
 			m_Data.VSync = false;
@@ -427,14 +391,12 @@ namespace World
 
 	void WindowsWindow::MakeCurrent()
 	{
-		// Vulkan 附加窗口用 GLFW_NO_API 创建,没有 GL 上下文。
 		if (m_HasGLContext)
 			glfwMakeContextCurrent(m_Window);
 	}
 
 	void WindowsWindow::SwapBuffers()
 	{
-		// Vulkan 由 present target 呈现;GL 交换该窗口的缓冲。
 		if (m_HasGLContext)
 			glfwSwapBuffers(m_Window);
 	}
@@ -477,7 +439,7 @@ namespace World
 		if (!m_Window)
 			return;
 		if (m_ForceHidden && visible)
-			return; // 隐藏运行:不允许任何窗口被显式显示(自动化的窗口枚举/抓图依赖这一点)
+			return;
 		if (visible)
 			glfwShowWindow(m_Window);
 		else
@@ -490,7 +452,6 @@ namespace World
 			return;
 		if (m_ForceHidden && visible)
 			return;
-		// SW_SHOWNOACTIVATE:窗口出现但不抢前台/焦点(恢复上次的浮窗时用)。
 		if (const HWND hwnd = glfwGetWin32Window(m_Window))
 			ShowWindow(hwnd, visible ? SW_SHOWNOACTIVATE : SW_HIDE);
 	}
@@ -500,8 +461,6 @@ namespace World
 		if (const HWND hwnd = glfwGetWin32Window(m_Window))
 		{
 			ReleaseCapture();
-			// SC_MOVE 是无边框窗口最可靠的标准拖动方式(WM_NCLBUTTONDOWN+HTCAPTION
-			// 会被 GLFW 的窗口过程吞掉,导致无边框窗口拖不动)。
 			SendMessageW(hwnd, WM_SYSCOMMAND, SC_MOVE | HTCAPTION, 0);
 		}
 	}
@@ -515,7 +474,7 @@ namespace World
 			switch (msg)
 			{
 				case WM_ERASEBKGND:
-					return 1;   // 自己画,避免闪烁
+					return 1;
 				case WM_PAINT:
 				{
 					PAINTSTRUCT ps {};
@@ -557,7 +516,6 @@ namespace World
 		}
 		if (!m_DropHint)
 		{
-			// 置顶 + 分层(半透明) + 点击穿透:它绝不吃鼠标事件,也不会盖住被拖窗口的输入。
 			m_DropHint = CreateWindowExW(
 				WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
 				kDropHintClass, L"", WS_POPUP, 0, 0, 16, 16, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
@@ -588,10 +546,6 @@ namespace World
 		if (!m_Window)
 			return;
 		glfwSetWindowAttrib(m_Window, GLFW_DECORATED, frameless ? GLFW_FALSE : GLFW_TRUE);
-		// D10:窗口过程在 Init 里就装好了(要收 WM_DROPFILES),不再随无边框开关装卸;
-		// 这里只切换 StaticWndProc 是否接管 WM_NCHITTEST(无边框的边缘缩放命中)。
-		// GLFW 切换 GLFW_DECORATED 只改窗口样式(updateWindowStyles),不会重建 HWND,
-		// 所以子类过程与 DragAcceptFiles 都保持有效。
 		m_Frameless = frameless;
 		if (frameless)
 			EnsureFramelessResizableStyle();
@@ -610,7 +564,6 @@ namespace World
 			return;
 		style |= wanted;
 		SetWindowLongPtrW(hwnd, GWL_STYLE, style);
-		// SWP_FRAMECHANGED 让系统重新计算非客户区(否则新样式不生效)。
 		SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
 			SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
 	}
@@ -643,9 +596,6 @@ namespace World
 		return m_Window && glfwGetWindowAttrib(m_Window, GLFW_MAXIMIZED);
 	}
 
-	// ---- W9-2:系统剪贴板与窗口焦点 ----
-	// GLFW 3.4 自带跨平台的剪贴板实现(Windows 后端走 CF_UNICODETEXT)。
-	// 无窗口(构造失败/已销毁)时返回空串,不抛异常:调用方(脚本编辑器)按"无可粘贴内容"处理。
 	std::string WindowsWindow::GetClipboardText() const
 	{
 		if (!m_Window)
@@ -673,7 +623,6 @@ namespace World
 		if (!m_Window)
 			return false;
 		const HWND foreground = ::GetForegroundWindow();
-		// 没有前台窗口（桌面/切换中）时退回 GLFW 的焦点状态，避免把输入整段吞掉。
 		if (!foreground)
 			return IsFocused();
 		DWORD processId = 0;
@@ -681,7 +630,6 @@ namespace World
 		return processId == ::GetCurrentProcessId();
 	}
 
-	// ---- D10:OS 文件拖放(资源管理器 → 窗口) ----
 	std::vector<std::string> WindowsWindow::ConsumeDroppedFiles()
 	{
 		std::vector<std::string> files;
@@ -700,8 +648,6 @@ namespace World
 			const UINT length = DragQueryFileW(drop, index, nullptr, 0);
 			if (length == 0)
 				continue;
-			// 先按返回长度 +1 分配(含结尾 '\0'),再把 DragQueryFileW 实际写入的
-			// 字符数(不含 '\0')缩回去,最后转 UTF-8 存进本窗口队列。
 			std::wstring wide(static_cast<size_t>(length) + 1, L'\0');
 			const UINT copied = DragQueryFileW(drop, index, wide.data(), length + 1);
 			if (copied == 0)
@@ -709,7 +655,6 @@ namespace World
 			wide.resize(copied);
 			m_DroppedFiles.push_back(WideToUtf8(wide));
 		}
-		// 必须调用:否则拖放源一直等待,且 HDROP 泄漏。
 		DragFinish(drop);
 		return 0;
 	}
@@ -719,8 +664,6 @@ namespace World
 		WindowsWindow* self = reinterpret_cast<WindowsWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
 		if (self)
 		{
-			// D10:拖入本窗口的文件存进本窗口队列(消费掉,不转给 GLFW:它只会调用
-			// 引擎没设的 drop callback,并把 HDROP 释放掉)。
 			#ifdef WLD_PLATFORM_WINDOWS
 			if (msg == WM_INPUT)
 			{
@@ -747,17 +690,10 @@ namespace World
 
 			if (msg == WM_DROPFILES)
 				return self->HandleDroppedFiles(wParam);
-			// 只有无边框窗口接管命中测试;有系统标题栏的窗口必须让 GLFW/系统决定
-			// HTCAPTION/HTCLOSE 等,否则标题栏拖动与系统按钮失效。
 			if (msg == WM_NCHITTEST && self->m_Frameless)
 				return self->HitTestNc(lParam);
-			// P4-UX3b(用户反馈"全屏四周漏缝"):无边框窗口补了 WS_THICKFRAME 之后
-			// 系统会留一圈非客户区边框,最大化时就是四周那圈缝。
-			// 返回 0 = 客户区覆盖整个窗口矩形(边缘缩放仍由上面的 WM_NCHITTEST 负责)。
 			if (msg == WM_NCCALCSIZE && self->m_Frameless && wParam)
 				return 0;
-			// P4-UX9:系统移动循环(SC_MOVE)期间,光标进挂靠栏就点亮提示层。
-			// **不修改**移动矩形:窗口照常跟手,提示只表达"松手会挂靠到这里"。
 			if (msg == WM_MOVING && self->m_DragDropZone.z > 0.0f)
 			{
 				POINT cursor { 0, 0 };
@@ -779,7 +715,6 @@ namespace World
 
 	LRESULT WindowsWindow::HitTestNc(LPARAM lParam)
 	{
-		// 无边框窗口仍保留四边/四角的缩放命中,其余交还客户区(菜单/挂靠栏拖动)。
 		const int x = static_cast<int>(static_cast<short>(LOWORD(lParam)));
 		const int y = static_cast<int>(static_cast<short>(HIWORD(lParam)));
 		RECT rect {};
@@ -802,8 +737,6 @@ namespace World
 
 	int WindowsWindow::ResizeBorderPixels() const
 	{
-		// P4-UX2d(用户反馈"主窗口不能自由伸缩"):原实现只有 6px,几乎抓不住。
-		// 用系统度量(SM_CXSIZEFRAME + SM_CXPADDEDBORDER,Win10/11 典型 8)并保底 8px。
 		const int frame = GetSystemMetrics(SM_CXSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
 		return frame > 8 ? frame : 8;
 	}
@@ -913,7 +846,6 @@ namespace World
 			::SetCursor(nullptr);
 		}
 	}
-
 
 
 	void WindowsWindow::SyncAllImeStates()

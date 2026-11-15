@@ -1,15 +1,6 @@
-// D10-13:WuiModal 组件(World/WUI/Widgets/WuiModal.{h,cpp})headless 单测。
 //
-// 覆盖派工单要求的五条断言:
-//   1. BeginModalFrame 的居中性(frame.X/Y == (视口 - size)/2,允许 0.5 像素误差);
-//   2. ctx.Modal() != desc.Id → 返回 false 且不产生任何绘制命令;
-//   3. ctx.Modal() == desc.Id → 返回 true,overlay 里至少两条 Rect:整视口遮罩 + 居中面板;
-//   4. ModalFooter:confirmEnabled 两种取值都能跑;点击经 WuiScriptedInput 的真实输入
-//      注入路径得到 ModalResult::Confirm/Cancel;无障碍节点 id/kind/enabled 正确;
-//   5. BeginModalInputBlock/EndModalInputBlock 成对:遮挡期间 hover 与点击落空,End 后恢复。
 //
-// 纯 WuiContext 逻辑:无窗口、无渲染后端、无纹理(写法与 tests/World/WuiTests.cpp 一致)。
-#include <cstdint>   // KeyCodes.h 里用 uint16_t;先包含,避免该头独立包含时缺类型
+#include <cstdint>
 #include "World/Core/KeyCodes.h"
 #include "World/WUI/WuiAccessibility.h"
 #include "World/WUI/WuiContext.h"
@@ -35,7 +26,6 @@ namespace
 	}
 #define CHECK(expression) Check(static_cast<bool>(expression), #expression, __LINE__)
 
-	// 几何比较:tolerance 默认 1e-3;居中判定按派工单放宽到 0.5 像素。
 	bool Near(float a, float b, float tolerance = 0.001f)
 	{
 		return std::fabs(a - b) <= tolerance;
@@ -73,7 +63,6 @@ namespace
 		return nullptr;
 	}
 
-	// 无障碍节点拷贝:Find 返回内部 vector 的指针,下一帧 BeginFrame 就会重建,必须立刻拷出来。
 	struct NodeSnapshot
 	{
 		bool Found = false;
@@ -117,7 +106,7 @@ namespace
 		ModalFrameDesc desc;
 		desc.Id = HashId(kModalId);
 		desc.Title = "Modal Title";
-		desc.Size = glm::vec2(420.0f, 320.0f);   // TitleHeight 用默认值 34
+		desc.Size = glm::vec2(420.0f, 320.0f);
 		return desc;
 	}
 
@@ -127,13 +116,11 @@ namespace
 		bool EscapePressed = false;
 		WuiRect Frame {};
 		ModalResult Footer = ModalResult::None;
-		std::size_t PlainCommands = 0;   // 普通通道:模态必须全部走 overlay,所以应为 0
+		std::size_t PlainCommands = 0;
 		std::size_t OverlayCommands = 0;
 		std::size_t OverlayRects = 0;
 	};
 
-	// 宿主真实帧序的裁剪版:BeginModalFrame → body/ModalFooter → EndModalFrame。
-	// "画任何面板之前"的 BeginModalInputBlock 由第 5 组用例单独驱动。
 	ModalFrameRun RunModalFrame(WuiContext& ctx, const WuiTheme& theme, const ModalFrameDesc& desc,
 		const WuiInputState& input, bool confirmEnabled)
 	{
@@ -153,7 +140,6 @@ namespace
 		return run;
 	}
 
-	// 脚本化输入注入:与 AI 控制通道 / 自动化同一条路径(第 1 帧 press,第 2 帧 release)。
 	WuiInputState ScriptedClick(const std::string& windowKey, glm::vec2 position, glm::vec2 viewport)
 	{
 		WuiInputState input;
@@ -186,10 +172,8 @@ int main()
 		const WuiTheme theme;
 		const ModalFrameDesc desc = MakeDesc();
 
-		// 无障碍登记开:验证 id/kind/rect/disabled 与 AI 通道读到的完全一致。
 		WuiAccessibility::Get().SetEnabled(true);
 
-		// ---- 门控(派工 §2):ctx.Modal() != desc.Id 与 desc.Id == 0 都不画任何东西 ----
 		{
 			WuiContext ctx;
 			WuiAccessibility::Get().BeginFrame(kTestWindow);
@@ -201,11 +185,11 @@ int main()
 			WuiRect frame { 1.0f, 2.0f, 3.0f, 4.0f };
 			bool escapePressed = false;
 			CHECK(!BeginModalFrame(ctx, desc, &frame, &escapePressed, theme));
-			CHECK(ctx.Commands().empty());          // 不产生任何 draw command
+			CHECK(ctx.Commands().empty());
 			CHECK(ctx.OverlayCommands().empty());
 			CHECK(ctx.Commands().empty() && !escapePressed);
 			CHECK(Near(frame.X, 1.0f) && Near(frame.Y, 2.0f) && Near(frame.W, 3.0f) && Near(frame.H, 4.0f));
-			EndModalFrame(ctx);                      // 没 Push 就不该有 Pop 副作用
+			EndModalFrame(ctx);
 			CHECK(CountKind(ctx.Commands(), WuiDrawKind::Rect) == 0);
 			ctx.EndFrame();
 		}
@@ -215,7 +199,7 @@ int main()
 			input.ViewportSize = glm::vec2(1280.0f, 720.0f);
 			WuiAccessibility::Get().BeginFrame(kTestWindow, input.ViewportSize);
 			ctx.BeginFrame(input);
-			ctx.SetModal(modalId);                   // 门控通过,但 desc.Id == 0 仍必须拒绝
+			ctx.SetModal(modalId);
 			ModalFrameDesc zero;
 			WuiRect frame {};
 			CHECK(!BeginModalFrame(ctx, zero, &frame, nullptr, theme));
@@ -224,7 +208,6 @@ int main()
 			ctx.EndFrame();
 		}
 
-		// ---- 居中 + 遮罩 + 面板(派工 §1、§3),视口用 ctx.SetViewportSize 显式给定 ----
 		{
 			WuiContext ctx;
 			WuiAccessibility::Get().BeginFrame(kTestWindow, glm::vec2(1000.0f, 800.0f));
@@ -232,36 +215,33 @@ int main()
 			input.ViewportSize = glm::vec2(1280.0f, 720.0f);
 			input.MousePos = glm::vec2(4.0f, 4.0f);
 			ctx.BeginFrame(input);
-			ctx.SetViewportSize(glm::vec2(1000.0f, 800.0f));   // BeginFrame 之后的显式覆盖
+			ctx.SetViewportSize(glm::vec2(1000.0f, 800.0f));
 			CHECK(Near(ctx.ViewportSize().x, 1000.0f) && Near(ctx.ViewportSize().y, 800.0f));
 			ctx.SetModal(modalId);
 
 			WuiRect frame {};
 			bool escapePressed = false;
 			CHECK(BeginModalFrame(ctx, desc, &frame, &escapePressed, theme));
-			CHECK(!escapePressed);                   // 本帧没有 Esc
+			CHECK(!escapePressed);
 			CHECK(Near(frame.X, (1000.0f - desc.Size.x) * 0.5f, 0.5f));
 			CHECK(Near(frame.Y, (800.0f - desc.Size.y) * 0.5f, 0.5f));
 			CHECK(Near(frame.W, desc.Size.x, 0.5f) && Near(frame.H, desc.Size.y, 0.5f));
 
 			const std::vector<WuiDrawCommand>& commands = ctx.OverlayCommands();
-			CHECK(CountKind(commands, WuiDrawKind::Rect) >= 2);   // 遮罩 + 面板(标题条也是 Rect)
+			CHECK(CountKind(commands, WuiDrawKind::Rect) >= 2);
 			const WuiDrawCommand* mask = FindCommand(commands, WuiDrawKind::Rect, { 0.0f, 0.0f, 1000.0f, 800.0f });
-			CHECK(mask != nullptr);                                // 遮罩尺寸 == 视口
+			CHECK(mask != nullptr);
 			CHECK(Near(mask->Color.R, 0.0f, 0.01f) && Near(mask->Color.G, 0.0f, 0.01f));
 			CHECK(Near(mask->Color.B, 0.0f, 0.01f) && Near(mask->Color.A, 0.5f, 0.01f));
-			CHECK(FindCommand(commands, WuiDrawKind::Rect, frame) != nullptr);   // 面板 == 居中 frame
+			CHECK(FindCommand(commands, WuiDrawKind::Rect, frame) != nullptr);
 			CHECK(FindCommand(commands, WuiDrawKind::Rect,
-				{ frame.X, frame.Y, frame.W, desc.TitleHeight }) != nullptr);    // 标题条贴顶
-			CHECK(FindCommand(commands, WuiDrawKind::RectOutline, frame) != nullptr);   // 边框压在面板上
+				{ frame.X, frame.Y, frame.W, desc.TitleHeight }) != nullptr);
+			CHECK(FindCommand(commands, WuiDrawKind::RectOutline, frame) != nullptr);
 			const WuiDrawCommand* title = FindText(commands, desc.Title);
-			CHECK(title != nullptr);                               // 标题文字
+			CHECK(title != nullptr);
 			CHECK(title->Rect.X >= frame.X && title->Rect.Y >= frame.Y);
-			CHECK(title->Rect.Y < frame.Y + desc.TitleHeight);     // 落在标题条内
-			// 通道细节不做断言:这里只关心"遮罩 + 居中面板在 overlay 通道里以正确几何存在"
-			// (上面已逐条断言);绘制通道的内部路由不属于组件对外契约。
+			CHECK(title->Rect.Y < frame.Y + desc.TitleHeight);
 
-			// 标题无障碍节点:id == 模态自身,kind=text,只读。
 			const NodeSnapshot titleNode = Snapshot(modalId);
 			CHECK(titleNode.Found && titleNode.Id == modalId);
 			CHECK(titleNode.Window == kTestWindow);
@@ -270,12 +250,11 @@ int main()
 			CHECK(RectNear(titleNode.Rect, { frame.X, frame.Y, frame.W, desc.TitleHeight }));
 
 			EndModalFrame(ctx);
-			CHECK(CountKind(ctx.Commands(), WuiDrawKind::Rect) == 0);              // overlay 已弹出
-			CHECK(ctx.OverlayCommands().size() == commands.size());                // 命令留给后端本帧绘制
+			CHECK(CountKind(ctx.Commands(), WuiDrawKind::Rect) == 0);
+			CHECK(ctx.OverlayCommands().size() == commands.size());
 			ctx.EndFrame();
 		}
 
-		// ---- 奇数尺寸:居中允许 0.5 像素误差,遮罩仍精确等于视口 ----
 		{
 			WuiContext ctx;
 			ModalFrameDesc odd = desc;
@@ -295,7 +274,6 @@ int main()
 			ctx.EndFrame();
 		}
 
-		// ---- 出参可为空:调用方只关心是否可见(与 Wui::BeginModal 的 panel 出参同口径) ----
 		{
 			WuiContext ctx;
 			WuiInputState input;
@@ -309,7 +287,6 @@ int main()
 			ctx.EndFrame();
 		}
 
-		// ---- Esc:本帧按下时置位,其它键不置位 ----
 		{
 			WuiContext ctx;
 			WuiInputState input;
@@ -339,12 +316,10 @@ int main()
 			ctx.EndFrame();
 		}
 
-		// ---- ModalFooter(派工 §4):两个按钮都绘制/登记,点击走注入的真实输入路径 ----
 		{
 			WuiContext ctx;
 			const glm::vec2 viewport(1000.0f, 800.0f);
 
-			// 首帧:无点击 → None,但两个按钮都已登记(可点)。
 			WuiInputState idle;
 			idle.ViewportSize = viewport;
 			idle.MousePos = glm::vec2(4.0f, 4.0f);
@@ -360,7 +335,6 @@ int main()
 			CHECK(confirm.Window == kTestWindow && confirm.Enabled && confirm.Interactive);
 			CHECK(cancel.Window == kTestWindow && cancel.Enabled && cancel.Interactive);
 			CHECK(confirm.Visible && cancel.Visible);
-			// 贴底内边距 + 都留在 frame 内 + 确认在左/取消在右且不重叠。
 			CHECK(Near(confirm.Rect.H, ModalFooterHeight) && Near(cancel.Rect.H, ModalFooterHeight));
 			CHECK(Near(confirm.Rect.Y + confirm.Rect.H, first.Frame.Y + first.Frame.H - ModalFooterPadding));
 			CHECK(confirm.Rect.X >= first.Frame.X);
@@ -370,7 +344,6 @@ int main()
 			CHECK(cancel.Rect.Y >= first.Frame.Y);
 			CHECK(cancel.Rect.Y + cancel.Rect.H <= first.Frame.Y + first.Frame.H);
 
-			// 注入点击确认(第 1 帧 press)→ Confirm;第 2 帧 release 不重复触发。
 			const ModalFrameRun confirmPress = RunModalFrame(ctx, theme, desc,
 				ScriptedClick(kTestWindow, Center(confirm.Rect), viewport), true);
 			CHECK(confirmPress.Footer == ModalResult::Confirm);
@@ -378,17 +351,15 @@ int main()
 				ScriptedRelease(kTestWindow, viewport), true);
 			CHECK(confirmRelease.Footer == ModalResult::None);
 
-			// 注入点击取消 → Cancel;release 不重复触发。
 			const ModalFrameRun cancelPress = RunModalFrame(ctx, theme, desc,
 				ScriptedClick(kTestWindow, Center(cancel.Rect), viewport), true);
 			CHECK(cancelPress.Footer == ModalResult::Cancel);
 			const ModalFrameRun cancelRelease = RunModalFrame(ctx, theme, desc,
 				ScriptedRelease(kTestWindow, viewport), true);
 			CHECK(cancelRelease.Footer == ModalResult::None);
-			CHECK(!WuiScriptedInput::Get().HasPending());   // 注入全部消费完,不留残帧
+			CHECK(!WuiScriptedInput::Get().HasPending());
 		}
 
-		// ---- confirmEnabled=false:弱化 + 登记 disabled,点它不产生 Confirm ----
 		{
 			WuiContext ctx;
 			const glm::vec2 viewport(1000.0f, 800.0f);
@@ -399,12 +370,12 @@ int main()
 
 			const NodeSnapshot confirm = Snapshot(HashId(kOkId));
 			const NodeSnapshot cancel = Snapshot(HashId(kCancelId));
-			CHECK(confirm.Found && !confirm.Enabled && !confirm.Interactive);   // ui.invoke 点不到
-			CHECK(cancel.Found && cancel.Enabled && cancel.Interactive);         // 取消不受影响
+			CHECK(confirm.Found && !confirm.Enabled && !confirm.Interactive);
+			CHECK(cancel.Found && cancel.Enabled && cancel.Interactive);
 
 			const ModalFrameRun blocked = RunModalFrame(ctx, theme, desc,
 				ScriptedClick(kTestWindow, Center(confirm.Rect), viewport), false);
-			CHECK(blocked.Footer == ModalResult::None);                          // 禁用确认不可点
+			CHECK(blocked.Footer == ModalResult::None);
 			const ModalFrameRun blockedRelease = RunModalFrame(ctx, theme, desc,
 				ScriptedRelease(kTestWindow, viewport), false);
 			CHECK(blockedRelease.Footer == ModalResult::None);
@@ -418,7 +389,6 @@ int main()
 			CHECK(!WuiScriptedInput::Get().HasPending());
 		}
 
-		// ---- 窄框:两个按钮仍留在 frame 内且不重叠(压缩分支) ----
 		{
 			WuiContext ctx;
 			ModalFrameDesc narrow = desc;
@@ -431,12 +401,11 @@ int main()
 			const NodeSnapshot cancel = Snapshot(HashId(kCancelId));
 			CHECK(confirm.Found && cancel.Found);
 			CHECK(confirm.Rect.X >= run.Frame.X);
-			CHECK(confirm.Rect.W >= 24.0f && cancel.Rect.W >= 24.0f);   // 压缩后不退化
+			CHECK(confirm.Rect.W >= 24.0f && cancel.Rect.W >= 24.0f);
 			CHECK(cancel.Rect.X >= confirm.Rect.X + confirm.Rect.W);
 			CHECK(cancel.Rect.X + cancel.Rect.W <= run.Frame.X + run.Frame.W);
 		}
 
-		// ---- 输入封锁(派工 §5):遮挡期间 hover 与点击都落空,End 后恢复 ----
 		{
 			WuiContext ctx;
 			WuiInputState input;
@@ -449,28 +418,26 @@ int main()
 
 			const WuiRect panelUnit { 100.0f, 100.0f, 120.0f, 30.0f };
 			const WuiRect cornerUnit { 1200.0f, 660.0f, 70.0f, 30.0f };
-			// 无遮挡:悬停命中,Button 收得到这次点击。
 			CHECK(ctx.IsHovered(panelUnit));
 			CHECK(Button(ctx, HashId("modal.test.behind"), panelUnit, "Behind", theme));
 
 			BeginModalInputBlock(ctx);
-			CHECK(!ctx.IsHovered(panelUnit));                  // 遮挡生效
+			CHECK(!ctx.IsHovered(panelUnit));
 			CHECK(!Button(ctx, HashId("modal.test.behind"), panelUnit, "Behind", theme));
-			ctx.Input().MousePos = glm::vec2(1230.0f, 670.0f);  // 整视口:右下角同样落空
+			ctx.Input().MousePos = glm::vec2(1230.0f, 670.0f);
 			CHECK(!ctx.IsHovered(cornerUnit));
 			CHECK(!Button(ctx, HashId("modal.test.corner"), cornerUnit, "Corner", theme));
 
-			EndModalInputBlock(ctx);                            // 等价于遮挡列表已清空
+			EndModalInputBlock(ctx);
 			ctx.Input().MousePos = glm::vec2(120.0f, 110.0f);
-			CHECK(ctx.IsHovered(panelUnit));                    // hover 恢复
-			CHECK(Button(ctx, HashId("modal.test.behind"), panelUnit, "Behind", theme));   // 点击恢复
+			CHECK(ctx.IsHovered(panelUnit));
+			CHECK(Button(ctx, HashId("modal.test.behind"), panelUnit, "Behind", theme));
 
-			BeginModalInputBlock(ctx);                          // 二次成对调用仍生效(不是一次性)
+			BeginModalInputBlock(ctx);
 			CHECK(!ctx.IsHovered(panelUnit));
 			EndModalInputBlock(ctx);
 			CHECK(ctx.IsHovered(panelUnit));
 
-			// 再 Push 一个小遮挡区:只有它生效 → 旧的整窗遮挡确实已不在列表里。
 			ctx.PushHoverBlocker({ 0.0f, 0.0f, 10.0f, 10.0f });
 			ctx.Input().MousePos = glm::vec2(5.0f, 5.0f);
 			CHECK(!ctx.IsHovered({ 0.0f, 0.0f, 10.0f, 10.0f }));
@@ -479,7 +446,6 @@ int main()
 			ctx.ClearHoverBlockers();
 			ctx.EndFrame();
 
-			// 下一帧从干净状态开始:上一帧的遮挡不会残留(模态关闭后 UI 必须恢复可交互)。
 			WuiAccessibility::Get().BeginFrame(kTestWindow, input.ViewportSize);
 			ctx.BeginFrame(input);
 			CHECK(ctx.IsHovered(panelUnit));

@@ -120,7 +120,6 @@ namespace World
 			m_ColorAttachments.clear();
 			m_DepthAttachment = 0;
 		}
-		// 1. 创建 Framebuffer 对象
 		glCreateFramebuffers(1, &m_RendererID);
 		glBindFramebuffer(GL_FRAMEBUFFER, m_RendererID);
 
@@ -172,17 +171,14 @@ namespace World
 			glDrawBuffer(GL_NONE);
 		}
 
-		// 4. 最终检查
 		WLD_CORE_ASSERT(glCheckNamedFramebufferStatus(m_RendererID, GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE, "Framebuffer is incomplete!");
 
-		// 解绑，回到默认状态
 		glBindFramebuffer(GL_FRAMEBUFFER, 0);
 
 	}
 	void OpenGLFramebuffer::Bind()
 	{
 		glBindFramebuffer(GL_FRAMEBUFFER, m_RendererID);
-		// 设置视口为Framebuffer的尺寸
 		glViewport(0, 0, m_Specification.Width, m_Specification.Height);
 	}
 	void OpenGLFramebuffer::Unbind()

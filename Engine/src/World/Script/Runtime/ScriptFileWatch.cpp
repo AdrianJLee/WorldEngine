@@ -49,14 +49,12 @@ namespace World
 			const ScriptSourceFingerprint current = FingerprintScriptSource(path);
 			if (current == entry.Stable)
 			{
-				// 内容没变,或改了又改回已确认内容 → 撤销未决变化。
 				entry.HasPending = false;
 				entry.Elapsed = 0.0;
 				continue;
 			}
 			if (!entry.HasPending || current != entry.Pending)
 			{
-				// 观察到一份新的未决内容:重启 debounce 窗口(连续写归并成一次)。
 				entry.Pending = current;
 				entry.HasPending = true;
 				entry.Elapsed = 0.0;

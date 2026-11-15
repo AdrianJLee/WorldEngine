@@ -39,13 +39,13 @@ namespace World::Settings
 	{
 		if (descriptor.Id.empty())
 		{
-			WLD_CORE_WARN("设置注册表:忽略没有 Id 的描述符(label={0})", descriptor.Label);
+			WLD_CORE_WARN("SettingsRegistry: Ignoring descriptor without Id (label={0})", descriptor.Label);
 			return;
 		}
 		for (SettingDescriptor& existing : m_Items)
 			if (existing.Id == descriptor.Id)
 			{
-				WLD_CORE_WARN("设置注册表:Id 重复,后者覆盖前者({0})", descriptor.Id);
+				WLD_CORE_WARN("SettingsRegistry: Duplicate Id, later entry overrides earlier ({0})", descriptor.Id);
 				existing = std::move(descriptor);
 				return;
 			}

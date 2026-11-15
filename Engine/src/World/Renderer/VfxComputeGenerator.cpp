@@ -22,7 +22,6 @@ namespace World
 		ss << "// Target: SPIR-V 1.3+ / Vulkan 1.3 & OpenGL 4.6 Core\n";
 		ss << "// ==============================================================================\n\n";
 
-		// 1. 结构体定义 (64 字节对齐紧凑布局)
 		ss << "struct GpuParticle\n";
 		ss << "{\n";
 		ss << "    float3 Position;\n";
@@ -39,13 +38,11 @@ namespace World
 		ss << "    uint   Padding;\n";
 		ss << "};\n\n";
 
-		// 2. 资源描述符绑定
 		ss << "[[vk::binding(0, 0)]] RWStructuredBuffer<GpuParticle> InParticles  : register(u0);\n";
 		ss << "[[vk::binding(1, 0)]] RWStructuredBuffer<GpuParticle> OutParticles : register(u1);\n";
 		ss << "[[vk::binding(2, 0)]] RWStructuredBuffer<uint>        AliveIndices : register(u2);\n";
 		ss << "[[vk::binding(3, 0)]] RWStructuredBuffer<uint>        IndirectArgs : register(u3);\n\n";
 
-		// 3. 动态聚合 Uniform 常量缓冲 (收集所有模块声明的参数与系统暴露变量)
 		ss << "[[vk::binding(4, 0)]] cbuffer SimulationUniforms : register(b0)\n";
 		ss << "{\n";
 		ss << "    float  dt;\n";
@@ -110,7 +107,6 @@ namespace World
 
 		ss << "};\n\n";
 
-		// 4. 数学与噪波辅助工具库 (3D Curl Noise, PRNG Hash)
 		ss << R"(
 float Hash1D(uint n)
 {
@@ -160,7 +156,6 @@ float3 CurlNoise3D(float3 p)
 )";
 		ss << "\n";
 
-		// 5. 阶段 A: 生成内核 (Spawn Kernel)
 		ss << "// ------------------------------------------------------------------------------\n";
 		ss << "// 阶段 A: 粒子生成计算内核 (Particle Spawn Compute Stage)\n";
 		ss << "// ------------------------------------------------------------------------------\n";
@@ -176,7 +171,6 @@ float3 CurlNoise3D(float3 p)
 		ss << "    p.Size = float2(0.3f, 0.3f);\n";
 		ss << "    p.Flags = 1u;\n\n";
 
-		// 内联展开所有启用的 Spawn 模块源码
 		for (const auto& mod : modules)
 		{
 			if (mod.Stage == VfxModuleStage::Spawn && mod.Enabled && !mod.SlangSource.empty())
@@ -189,7 +183,6 @@ float3 CurlNoise3D(float3 p)
 		ss << "\n    OutParticles[particleId] = p;\n";
 		ss << "}\n\n";
 
-		// 6. 阶段 B: 动力学更新内核 (Update Kernel)
 		ss << "// ------------------------------------------------------------------------------\n";
 		ss << "// 阶段 B: 粒子物理动力学模拟内核 (Particle Update Simulation Stage)\n";
 		ss << "// ------------------------------------------------------------------------------\n";
@@ -201,7 +194,6 @@ float3 CurlNoise3D(float3 p)
 		ss << "    GpuParticle p = InParticles[particleId];\n";
 		ss << "    if (p.Life <= 0.0f) return;\n\n";
 
-		// 内联展开所有启用的 Update 模块源码
 		for (const auto& mod : modules)
 		{
 			if (mod.Stage == VfxModuleStage::Update && mod.Enabled && !mod.SlangSource.empty())
@@ -225,8 +217,6 @@ float3 CurlNoise3D(float3 p)
 			return false;
 		}
 
-		// 开发期语法与语义校验
-		// 通过临时文件调用底层 TryCompileOrLoad 或静态语法检查
 		std::error_code ec;
 		std::filesystem::path tempDir = std::filesystem::temp_directory_path(ec);
 		if (ec) tempDir = ".";

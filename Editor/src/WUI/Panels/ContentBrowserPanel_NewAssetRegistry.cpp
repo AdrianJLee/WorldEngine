@@ -15,8 +15,6 @@
 #include <fstream>
 #include "ContentBrowserPanel_Internal.h"
 
-// M7a(GameUI):「新建 UI 文档」写出的 `.wui` 用引擎自己的文档模型 + UiDocumentIO::SaveFile,
-// 而不是在这里手抄一份 YAML 模板(与"新建场景"用 SceneSerializer 同口径:格式演进不两处漂移)。
 #include "World/UI/UiDocument.h"
 
 namespace World
@@ -25,11 +23,6 @@ namespace World
 using namespace ContentBrowserPanelDetail;
 
 
-	// ---- P4-UX16:"新建资产"注册表 ----
-	// 用户 2026-09-20:「不能每加一个类似的资产就新增一个按钮」。
-	// 这里把"有哪些资产类型、怎么创建"收敛成**一次注册**;菜单/右键菜单/快捷键只读注册表,
-	// 以后加 Model / Texture 等类型 → 再 Register 一条,内容浏览器的 UI 代码不动。
-	// 生命周期:Create 回调捕获 this,析构必须反注册(见 ~ContentBrowserPanel)。
 void ContentBrowserPanel::RegisterDefaultAssetTypes(){
 		if (m_AssetTypesRegistered)
 			return;
@@ -49,7 +42,6 @@ void ContentBrowserPanel::RegisterDefaultAssetTypes(){
 			registry.Register(std::move(desc));
 		};
 
-		// Folder:唯一"建完立刻改名"的类型(与资源管理器同款手感,沿用 D10-6 的既有路径)。
 		add("folder", "Folder", "", 0, true,
 			[this](const std::filesystem::path& dir, std::string* error)
 			{
@@ -65,9 +57,6 @@ void ContentBrowserPanel::RegisterDefaultAssetTypes(){
 				}
 				return true;
 			});
-		// Material(U25-M2 起):走**新建向导** —— 模板 / 名称 / 目录 / 实时落点全部在确认前可见,
-		// 创建成功后由向导自己选中新资产并在材质编辑器里打开它。这里只负责把向导排进下一帧
-		// (注册表回调也可能从快捷键路径进来,那时没有 WuiContext)。
 		add("vfx", "Particle VFX (粒子特效)", ".wvfx", 27, false,
 			[this](const std::filesystem::path& dir, std::string* error)
 			{
@@ -114,8 +103,6 @@ void ContentBrowserPanel::RegisterDefaultAssetTypes(){
 				SelectCreated(target, "new-physics-material");
 				return true;
 			});
-		// 曲线资产(.wcurve):工业级曲线资产
-		// PCG Graph (.wpcggraph): 纯净程序化内容规则图资产
 		add("pcggraph", "PCG Graph (PCG 规则图)", ".wpcggraph", 35, false,
 			[this](const std::filesystem::path& dir, std::string* error)
 			{
@@ -150,8 +137,6 @@ void ContentBrowserPanel::RegisterDefaultAssetTypes(){
 				SelectCreated(target, "new-curve");
 				return true;
 			});
-		// M4:动画图(.wanimgraph)—— 状态机 + 1D/2D 混合空间;默认模板 = Idle + Locomotion。
-		// 与其它资产同一套向导:落点/名字在确认前可见,写出后选中新资产。
 		add("animgraph", "Animation Graph (动画图)", ".wanimgraph", 30, false,
 			[this](const std::filesystem::path& dir, std::string* error)
 			{
@@ -160,7 +145,6 @@ void ContentBrowserPanel::RegisterDefaultAssetTypes(){
 				AnimGraph graph;
 				graph.SetGraphName(target.stem().string());
 				graph.SetModelHint("engine/models/characters/mannequin.wmodel");
-				// 模板也声明类型/范围：新建图打开后实时预览直接得到滑杆/勾选框，而不是猜。
 				graph.SetParameterDefinition(AnimGraph::AnimParameterDefinition {
 					"Speed", AnimGraph::AnimParameterType::Float, 0.0f, 0.0f, 10.0f, "m/s" });
 				graph.SetParameterDefinition(AnimGraph::AnimParameterDefinition {
@@ -216,7 +200,6 @@ void ContentBrowserPanel::RegisterDefaultAssetTypes(){
 				SelectCreated(target, "new-animgraph");
 				return true;
 			});
-		// 动画片段(.wclip):工业级骨骼动画序列片段
 		add("animation_clip", "Animation Clip (动画片段)", ".wclip", 31, false,
 			[this](const std::filesystem::path& dir, std::string* error)
 			{
@@ -253,7 +236,6 @@ void ContentBrowserPanel::RegisterDefaultAssetTypes(){
 				m_Host.OpenModelPreview(target.string());
 				return true;
 			});
-		// 骨架资产(.wskeleton):3D骨骼层级与绑定姿态
 		add("skeleton", "Skeleton (骨架资产)", ".wskeleton", 32, false,
 			[this](const std::filesystem::path& dir, std::string* error)
 			{
@@ -291,9 +273,6 @@ void ContentBrowserPanel::RegisterDefaultAssetTypes(){
 				m_NewMaterialPendingFromSelection = false;
 				return true;
 			});
-		// Slang-B1:Material Shader(`.slang`,主扩展名)—— 与材质同一套"先向导后创建":
-		// 名称/目录/实时落点全部在确认前可见,确认后写出起始代码(含三条硬规则的注释头)
-		// 并在材质编辑器的**代码形态**里打开。产物固定 `.slang`。
 		add("shader", "Material Shader", ".slang", 15, false,
 			[this](const std::filesystem::path& dir, std::string* error)
 			{
@@ -302,19 +281,9 @@ void ContentBrowserPanel::RegisterDefaultAssetTypes(){
 				m_NewShaderPendingOpen = true;
 				return true;
 			});
-		// Level 2.0:关卡**不从这里新建** —— 关卡是"入口文件 + 内容目录"的成对结构
-		// (`scenes/<Id>.wlevel` + `levels/<Id>/`),不是在某个任意目录里落一个文件;
-		// 而且这里的 dir 由浏览器的当前目录决定,关卡却必须落在内容根下。
-		// 唯一创建入口是 Levels 面板(新建 / 重命名 / 删除三件套,见 LevelPanel)。
-		// M7a(GameUI):`.wui` 游戏 UI 文档(排序紧跟在场景之后)。只创建 + 选中,
-		// **不自动打开** —— 设计器是单实例面板,打开会替换它当前载入的文档;
-		// 双击该资产才是显式打开(见 ContentBrowserPanel::OpenItem / ui_designer)。
 		add("ui", "UI Document", ".wui", 25, false,
 			[this](const std::filesystem::path& dir, std::string* error)
 			{
-				// 最小自洽模板:单一 FormatVersion + 命名 Screen + 设计分辨率/缩放 +
-				// 一个撑满父级的 Panel 根(Column 布局)。UiDocumentIO::SaveFile 的产物
-				// 一定过得了 UiDocumentIO::Parse(同一套模型/序列化)。
 				UI::UiDocument document;
 				document.Screen = "HUD";
 				document.Design.Resolution = { 1920.0f, 1080.0f };
@@ -343,17 +312,11 @@ void ContentBrowserPanel::RegisterDefaultAssetTypes(){
 				SelectCreated(target, "new-ui-document");
 				return true;
 			});
-		// PECS-T11:Lua 只有**一个**入口 —— 旧 `Script`(落右键目录、`.lua`,在 assets/ 根
-		// 新建就永远不会被加载)与 T9 的 `Lua System`(固定 scripts/systems/)合并成
-		// 「Lua Script…」:点它打开宿主**同一个**「新建 Lua …」向导(系统 / 脚本库 / 空
-		// 在向导里选),落点/模板/扩展名全由向导保证,面板不再自己写盘。
-		// 面板渲染期拿不到安全的模态打开点 ⇒ 只置标记,宿主在帧边界取走(与 C++ 的
-		// `RequestNewCppScript()` 同一件事,只是那条走 PanelHost 虚函数、这里走帧边界标记)。
 		add("script", "Lua Script…", ".luau", 30, false,
 			[this](const std::filesystem::path& dir, std::string* error)
 			{
-				(void)dir;     // 落点由向导按类型决定(scripts/systems|lib|/),与右键目录无关
-				(void)error;   // 需要项目/内容根时由向导给可读提示,这里不拦
+				(void)dir;
+				(void)error;
 				m_PendingLuaWizard = true;
 				return true;
 			});
@@ -626,7 +589,6 @@ void ContentBrowserPanel::UnregisterDefaultAssetTypes(){
 			return;
 		m_AssetTypesRegistered = false;
 		AssetTypeRegistry& registry = AssetTypeRegistry::Get();
-		// 只撤销本面板注册的 id:别的组件(宿主/插件/测试)注册的类型不受影响。
 		for (const char* id : { "folder", "material", "shader", "scene", "ui", "script", "sound_event", "behaviortree", "sprite_atlas", "sprite_animation", "tilemap", "vfx" })
 			registry.Unregister(id);
 	}
@@ -666,9 +628,6 @@ void ContentBrowserPanel::SelectCreated(const std::filesystem::path& path, const
 	}
 
 
-	// P4-U13d:按逻辑路径选中一个已存在的资产(创建预制体成功后由宿主调用)。
-	// 选中的路径存的是**绝对路径**(与 SelectCreated / 内容区切片一致);目标不在当前目录时
-	// 先导航过去(导航会清选中,所以选中必须放在导航之后)。
 bool ContentBrowserPanel::SelectAsset(const std::string& logicalPath, const char* op){
 		std::string normalized = logicalPath;
 		std::replace(normalized.begin(), normalized.end(), '\\', '/');
@@ -679,7 +638,6 @@ bool ContentBrowserPanel::SelectAsset(const std::string& logicalPath, const char
 		std::filesystem::path targetAbsolute;
 		BrowserRootScope targetScope = BrowserRootScope::Content;
 
-		// 1. 判断是否带有 "engine/" 前缀
 		if (normalized.rfind("engine/", 0) == 0)
 		{
 			std::string stripped = normalized.substr(7);
@@ -691,7 +649,6 @@ bool ContentBrowserPanel::SelectAsset(const std::string& logicalPath, const char
 			}
 		}
 
-		// 2. 判断是否在当前项目内容根下
 		if (targetAbsolute.empty())
 		{
 			std::filesystem::path cand = World::Paths::AssetRoot() / std::filesystem::path(normalized);
@@ -702,7 +659,6 @@ bool ContentBrowserPanel::SelectAsset(const std::string& logicalPath, const char
 			}
 		}
 
-		// 3. 判断是否在引擎全局内容根下
 		if (targetAbsolute.empty() && EngineContentAvailable())
 		{
 			std::filesystem::path cand = EngineContentRoot() / std::filesystem::path(normalized);
@@ -713,7 +669,6 @@ bool ContentBrowserPanel::SelectAsset(const std::string& logicalPath, const char
 			}
 		}
 
-		// 4. 绝对路径回退判定
 		if (targetAbsolute.empty())
 		{
 			std::filesystem::path absPath(normalized);
@@ -734,13 +689,11 @@ bool ContentBrowserPanel::SelectAsset(const std::string& logicalPath, const char
 		if (targetAbsolute.empty())
 			return false;
 
-		// 切换到目标根(项目内容库或引擎内容库)
 		if (m_Model.Scope != targetScope)
 		{
 			SwitchRoot(targetScope);
 		}
 
-		// 导航至所在目录并高亮选中该资产条目
 		if (targetAbsolute.parent_path() != m_Model.Current)
 		{
 			Navigate(targetAbsolute.parent_path());
@@ -751,10 +704,6 @@ bool ContentBrowserPanel::SelectAsset(const std::string& logicalPath, const char
 
 
 bool ContentBrowserPanel::CreateMaterialAsset(const std::filesystem::path& dir, std::string* error, std::filesystem::path* outPath){
-		// 写一份默认 .wmat 模板(重名自动编号)。
-		// 关键:MaterialIO 的路径解析只认"内容根/<path>"(World::Paths::AssetRoot()),绝对路径原样命中。
-		// 历史:早先还会回退 `<Game>/<path>`,相对逻辑路径**新建**时会落到项目目录之外
-		// (实测:内容浏览器新建材质写进了 Game/_ux_probe)。所以这里始终传绝对路径(旧 CreateMaterial 的同一个坑)。
 		const std::filesystem::path target = MakeUniqueAssetPath(dir, "material", ".wmat");
 		MaterialDesc desc;
 		desc.Name = target.stem().string();
@@ -772,8 +721,6 @@ bool ContentBrowserPanel::CreateMaterialAsset(const std::filesystem::path& dir, 
 	}
 
 
-	// PECS-T11:合并后的「Lua Script…」入口只排队 —— 宿主在帧边界取走标记并打开
-	// 同一个「新建 Lua …」向导(见 EditorShell::OnRender 的帧边界分支)。
 bool ContentBrowserPanel::ConsumePendingLuaWizardRequest(){
 		if (!m_PendingLuaWizard)
 			return false;
@@ -783,12 +730,9 @@ bool ContentBrowserPanel::ConsumePendingLuaWizardRequest(){
 
 
 bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId rowId, const Wui::WuiRect& row, const Wui::WuiTheme& theme){
-		// 子菜单指示三角用 ▶(U+25B6):字体子集里验证过的字形(树用 ▼/▶);
-		// "▸"(U+25B8)与"⋯"(U+22EF)一样不在子集里,会画成乱码。
 		const std::string label = Wui::Tr("panel.content_browser.menu.new", "New") + "  ▶";
 		return Wui::MenuItem(ctx, rowId, row, label, true, theme);
 	}
-
 
 
 	struct NewAssetCategory
@@ -831,7 +775,6 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 
 		Wui::WuiRect subPanel { parentRow.X + parentRow.W - 2.0f, parentRow.Y - 2.0f, subW, subH };
 
-		// 贴边翻转: 如果右侧超出可视区，向左翻转
 		if (subPanel.X + subPanel.W > clampArea.X + clampArea.W - 4.0f)
 			subPanel.X = parentRow.X - subPanel.W + 2.0f;
 		subPanel.X = std::max(clampArea.X + 4.0f, std::min(subPanel.X, clampArea.X + clampArea.W - subPanel.W - 4.0f));
@@ -896,7 +839,6 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 		const float itemH = 22.0f;
 		const float menuW = 240.0f;
 
-		// 收集未被分类归纳的额外资产类型 (向后完全兜底)
 		std::vector<const AssetTypeDesc*> uncategorized;
 		std::set<std::string> categorizedIds;
 		for (const auto& cat : s_NewAssetCategories)
@@ -913,16 +855,13 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 			}
 		}
 
-		// 总行数 = 1 (Folder) + 1 (Divider) + 分类总数 + 未分类项数
 		const size_t totalVisualRows = 1 + 1 + s_NewAssetCategories.size() + uncategorized.size();
 		const float totalDesiredH = static_cast<float>(totalVisualRows) * itemH + 12.0f;
 
-		// 自适应高度限制 (防止小窗口/矮面板穿透底部)
 		const float maxAllowedH = std::min(totalDesiredH, std::max(120.0f, clampArea.H - 12.0f));
 
 		Wui::WuiRect panel { parentMenu.X + parentMenu.W - 4.0f, parentMenu.Y + 4.0f, menuW, maxAllowedH };
 
-		// 贴边翻转
 		if (panel.X + panel.W > clampArea.X + clampArea.W - 4.0f)
 			panel.X = parentMenu.X - panel.W + 4.0f;
 		panel.X = std::max(clampArea.X + 4.0f, std::min(panel.X, clampArea.X + clampArea.W - panel.W - 4.0f));
@@ -931,7 +870,6 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 		Wui::DrawPanelSurface(ctx, panel, theme);
 		ctx.RegisterOverlayRect(panel);
 
-		// 滚轮自适应滑动保护
 		const float maxScroll = std::max(0.0f, totalDesiredH - panel.H);
 		if (panel.Contains(ctx.Input().MousePos) && std::abs(ctx.Input().Wheel) > 0.01f)
 		{
@@ -940,7 +878,6 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 
 		float curY = panel.Y + 4.0f - m_NewAssetScrollY;
 
-		// 1. 文件夹 (Folder 恒排第一项)
 		{
 			const Wui::WuiRect row { panel.X + 4.0f, curY, panel.W - 8.0f, itemH };
 			if (row.Y + row.H > panel.Y && row.Y < panel.Y + panel.H)
@@ -965,7 +902,6 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 			curY += itemH;
 		}
 
-		// 2. 分割线
 		{
 			const float divY = curY + 2.0f;
 			if (divY > panel.Y && divY < panel.Y + panel.H)
@@ -978,7 +914,6 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 		Wui::WuiRect activeSubmenuParentRow {};
 		std::vector<std::string> activeSubmenuTypeIds;
 
-		// 3. 渲染分类子菜单项
 		for (size_t cIdx = 0; cIdx < s_NewAssetCategories.size(); ++cIdx)
 		{
 			const auto& cat = s_NewAssetCategories[cIdx];
@@ -1004,7 +939,6 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 			curY += itemH;
 		}
 
-		// 4. 渲染未分类的额外资产项 (如有)
 		for (size_t uIdx = 0; uIdx < uncategorized.size(); ++uIdx)
 		{
 			const auto* desc = uncategorized[uIdx];
@@ -1028,7 +962,6 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 			curY += itemH;
 		}
 
-		// 5. 渲染激活的二级子菜单
 		if (!m_ActiveNewAssetCategory.empty() && !activeSubmenuTypeIds.empty())
 		{
 			RenderNewAssetSubmenu(ctx, idPrefix, activeSubmenuParentRow, activeSubmenuTypeIds, clampArea, theme);
@@ -1045,12 +978,8 @@ void ContentBrowserPanel::NotifyAssetFailure(const std::string& error){
 
 bool ContentBrowserPanel::OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt){
 		(void)alt;
-		// P4-UX16:Ctrl+N = 打开"新建"清单;Ctrl+Shift+N = 新建文件夹(资源管理器同款)。
-		// 本函数是三层路由的第 2 层:内容浏览器**有焦点**时优先于引擎全局 Ctrl+N
-		// (File ▸ New Scene);没焦点时那条全局命令照旧生效,不抢别处。
 		if (!ctrl || keyCode != KeyCodes::N)
 			return false;
-		// 快捷键在渲染之外到达(拿不到 ctx),只排队;真正的动作在下一帧 OnRender 里做。
 		m_PendingNewShortcut = shift ? 2 : 1;
 		return true;
 	}
@@ -1083,8 +1012,6 @@ void ContentBrowserPanel::ApplyRename(const std::filesystem::path& target, const
 
 void ContentBrowserPanel::StartRename(Wui::WuiContext& ctx, const std::filesystem::path& path){
 		m_Model.RenameTarget = path;
-		// P4-UX15:重命名默认只编辑**主名**,后缀单独保留 —— 与资源管理器一致
-		// (用户:"重命名时还是会显示后缀名")。提交时若用户没写后缀,自动补回原名后缀。
 		m_Model.RenameExtension = path.extension().string();
 		m_Model.RenameEdit = m_Model.RenameExtension.empty() ? path.filename().string() : path.stem().string();
 		std::strncpy(m_Model.RenameBuffer, m_Model.RenameEdit.c_str(), sizeof(m_Model.RenameBuffer) - 1);
@@ -1096,15 +1023,11 @@ void ContentBrowserPanel::StartRename(Wui::WuiContext& ctx, const std::filesyste
 
 void ContentBrowserPanel::RenderRenameField(Wui::WuiContext& ctx, const std::filesystem::path& path, const Wui::WuiRect& rect, const Wui::WuiTheme& theme){
 		const Wui::WuiId renameId = Wui::HashId("browser.rename");
-		// U2d:输入非法(空 / 非法字符 / 同目录重名)时用 TextFieldEx 行内显示原因并拒绝提交。
-		// TextFieldEx 没有 cancelled 回调,所以 Esc 取消在这里先于控件处理(否则会把"取消"
-		// 当成失焦提交,把非法名字写进 ApplyRename —— 语义就变了)。
 		const bool cancelRequested = ctx.Focus() == renameId && ctx.IsKeyPressed(KeyCodes::Escape);
 		const std::string error = RenameErrorFor(path, m_Model.RenameEdit);
 		const bool submitted = Wui::TextFieldEx(ctx, renameId, rect, m_Model.RenameEdit, theme, error);
 		if (cancelRequested)
 		{
-			// Escape 丢弃(与旧 TextField 的 cancelled 语义相同)。
 			m_Model.RenameTarget.clear();
 			m_Model.RenameEdit.clear();
 			m_Model.RenameActive = false;
@@ -1112,8 +1035,6 @@ void ContentBrowserPanel::RenderRenameField(Wui::WuiContext& ctx, const std::fil
 		}
 		else if (submitted)
 		{
-			// 回车提交:非法名字拒绝提交。TextFieldCore 在提交帧会自己失焦,这里把焦点还给
-			// 输入框 —— 否则下一帧就按"失焦提交"把框收掉,错误只闪一帧、也没法继续改。
 			if (error.empty())
 				ApplyRename(path, RenameNameWithExtension(path, m_Model.RenameEdit));
 			else
@@ -1125,8 +1046,6 @@ void ContentBrowserPanel::RenderRenameField(Wui::WuiContext& ctx, const std::fil
 		}
 		else if (m_Model.RenameActive && ctx.Focus() != renameId)
 		{
-			// 失焦提交:点选其他条目或空白处时收起重命名框。非法名字不提交(原名字不变,
-			// 也不留一个失去焦点、无法继续编辑的输入框)。
 			if (error.empty())
 				ApplyRename(path, RenameNameWithExtension(path, m_Model.RenameEdit));
 			else
@@ -1142,7 +1061,6 @@ void ContentBrowserPanel::RenderRenameField(Wui::WuiContext& ctx, const std::fil
 
 
 void ContentBrowserPanel::OpenInExplorer(const std::filesystem::path& path){
-		// /select 让资源管理器打开所在文件夹并选中该项,而不是直接打开文件。
 		const std::wstring parameters = L"/select,\"" + std::filesystem::absolute(path).wstring() + L"\"";
 		const HINSTANCE result = ShellExecuteW(nullptr, L"open", L"explorer.exe", parameters.c_str(), nullptr, SW_SHOWNORMAL);
 		if (reinterpret_cast<intptr_t>(result) <= 32)
@@ -1151,7 +1069,6 @@ void ContentBrowserPanel::OpenInExplorer(const std::filesystem::path& path){
 
 
 void ContentBrowserPanel::OpenFolderInExplorer(const std::filesystem::path& path){
-		// D10-6:直接打开该目录本身(面板既有的系统调用风格,见 OpenItem 的兜底分支)。
 		const std::string cmd = "start \"\" explorer.exe \"" + std::filesystem::absolute(path).string() + "\"";
 		system(cmd.c_str());
 	}
@@ -1177,8 +1094,6 @@ void ContentBrowserPanel::SelectAll(const std::vector<std::filesystem::path>& pa
 	}
 
 
-	// D10-10(用户 2026-09-19):导入位置选择器已搬到 EditorShell 的窗口级模态(居中 + 全窗口挡输入)。
-	// 面板这里只保留 shell 需要的刷新入口(与工具栏 Refresh / 内容区菜单同一条路径)。
 void ContentBrowserPanel::RefreshContents(){
 		InvalidateContents();
 		if (m_Model.Search[0])
@@ -1186,6 +1101,5 @@ void ContentBrowserPanel::RefreshContents(){
 	}
 
 }
-
 
 

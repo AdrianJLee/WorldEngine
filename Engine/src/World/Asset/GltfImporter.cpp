@@ -1,4 +1,3 @@
-// D5:节点 matrix → TRS 用 glm::decompose,它属于 gtx 实验扩展,必须先开这个宏再包含。
 #define GLM_ENABLE_EXPERIMENTAL
 
 #include "wldpch.h"
@@ -29,8 +28,6 @@
 
 namespace
 {
-	// 首份 .wmodel 的资产身份派生:FNV-1a64("asset:" + 相对内容根的目标逻辑路径)。
-	// 确定性(可复现导入),不同路径不撞 id;保证非零,不与"未分配"混淆。
 	uint64_t Fnv1a64AssetIdentity(const std::string& logicalPath)
 	{
 		uint64_t hash = 1469598103934665603ull;
@@ -48,7 +45,6 @@ namespace World::Asset
 	namespace
 	{
 		const char* kSupportedRequiredExtensions[] = {
-			// 量化属性(cgltf_accessor_read_float 会转回 float)对导入无影响。
 			"KHR_mesh_quantization",
 		};
 
@@ -64,8 +60,6 @@ namespace World::Asset
 			return out.empty() ? fallback : out;
 		}
 
-		// 引擎的 MaterialDesc 颜色约定是 sRGB 空间取值(见 Material.h);glTF 的
-		// baseColorFactor/emissiveFactor 是线性值,导入时按着色器解码的逆变换转成 sRGB。
 		float LinearToSrgb(float value)
 		{
 			if (!(value > 0.0f))
@@ -132,7 +126,6 @@ namespace World::Asset
 			std::filesystem::rename(temporary, path, ec);
 			if (ec)
 			{
-				// Windows 上目标已存在时 rename 会失败:先删再换。
 				std::filesystem::remove(path, ec);
 				ec.clear();
 				std::filesystem::rename(temporary, path, ec);
@@ -151,7 +144,6 @@ namespace World::Asset
 			std::string Extension;
 		};
 
-		// 读取一个 glTF image 的原始字节:external uri(相对 glTF 文件解析)或内嵌 bufferView。
 		bool ReadImagePayload(const std::filesystem::path& sourceDirectory, const cgltf_image& image,
 			ImagePayload& out, std::string& why)
 		{
@@ -183,7 +175,6 @@ namespace World::Asset
 					why = "image data URI is not supported (use an external file or a bufferView)";
 					return false;
 				}
-				// glTF uri 允许百分号编码:解码后再按 glTF 文件目录解析。
 				std::vector<char> decoded(uri.begin(), uri.end());
 				decoded.push_back('\0');
 				const cgltf_size length = cgltf_decode_uri(decoded.data());
@@ -267,7 +258,6 @@ namespace World::Asset
 			return bounds;
 		}
 
-		// 缺法线时的面法线生成:按三角形面积加权累积(退化三角形/孤立顶点回退 +Y)。
 		void GenerateFaceNormals(const std::vector<glm::vec3>& positions,
 			const std::vector<uint32_t>& indices, std::vector<glm::vec3>& normals)
 		{
@@ -330,14 +320,8 @@ namespace World::Asset
 			return hash;
 		}
 
-		// ---- D10:导入内容去重(材质/贴图复用)----
 		//
-		// 背景(用户 2026-09-19):同一份源材质被多个模型引用时,过去每个模型都会生成
-		// 一份自己的 `<模型名>_<材质名>.wmat`,改一份不影响其它模型 —— 等于没有复用。
-		// 这里在落盘前先按**内容哈希**在候选目录里找同内容文件,找到就复用它的路径。
 		//
-		// 只扫描指定目录里的同扩展名文件(不递归),先比大小再比哈希;目录不存在/读不动
-		// 一律当作"没找到"(不影响导入本身)。
 		std::string FindReusableFile(const std::filesystem::path& contentRoot,
 			const std::vector<std::string>& logicalDirectories, const std::string& extension,
 			const std::vector<uint8_t>& data)
@@ -365,7 +349,6 @@ namespace World::Asset
 					const uintmax_t size = entry.file_size(sizeError);
 					if (sizeError || size != data.size())
 						continue;
-					// 就地读一遍(与 ReadSourceBytes 同一逻辑,这里内联避免前向声明)。
 					std::ifstream file(entry.path(), std::ios::binary);
 					if (!file)
 						continue;
@@ -374,7 +357,6 @@ namespace World::Asset
 					if (candidate.size() != data.size()
 						|| Fnv1a64(candidate.data(), candidate.size()) != hash)
 						continue;
-					// 命中:转成相对内容根的逻辑路径(统一正斜杠)。
 					std::error_code relativeError;
 					const std::filesystem::path relative =
 						std::filesystem::relative(entry.path(), contentRoot, relativeError);
@@ -415,8 +397,6 @@ namespace World::Asset
 
 		if (sourcePath.empty())
 			return fail("glTF import failed: source path is empty");
-		// P4-U11:metadata.Settings 由内核统一写成"这次实际用的那份设置"(调用方不必自己填),
-		// 它会落进 .wmodel 的 meta —— 资产自描述,不再依赖源旁边的 .wimport。
 		metadata.Settings = settings;
 		std::error_code ec;
 		if (!std::filesystem::is_regular_file(std::filesystem::path(sourcePath), ec))
@@ -441,10 +421,6 @@ namespace World::Asset
 
 		std::vector<std::string> warnings;
 
-		// ---- 不支持特性:硬报错(不写半成品,也不"尽力解析")----
-		// 这些检查全部只看解析结果,不依赖 buffer 数据 —— 故意放在 load_buffers 之前:
-		// 缺 .bin 的 morph/sparse 文件也要报"不支持特性",而不是先报一个误导性的 buffer 错误。
-		// D5c-2:skin/动画已从这份清单移除(改为导入);其余仍硬报错。
 		for (cgltf_size index = 0; index < data->accessors_count; ++index)
 			if (data->accessors[index].is_sparse)
 				return fail("glTF import failed: unsupported feature: sparse accessor #" + std::to_string(index));
@@ -485,10 +461,6 @@ namespace World::Asset
 			return fail("glTF import failed: cannot load buffers (missing external .bin or bad data URI; cgltf code "
 				+ std::to_string(static_cast<int>(bufferResult)) + ")");
 
-		// ---- D5c-2:蒙皮顶点属性(JOINTS_0 / WEIGHTS_0 → float4)----
-		// 关节下标用 float 存(与容器布局 2 一致);权重 u8/u16 的归一化由 cgltf 转成 0..1 的 float。
-		// 只在**真的绑到 skin 的网格**上读取与校验:importSkins=false 时这些属性按静态网格忽略。
-		// 不重排、不重归一化:权重和偏离 1 超过 0.01 只记 warning,数据原样写出(下游自行解释)。
 		struct SkinVertexData
 		{
 			std::vector<glm::vec4> Joints;
@@ -512,7 +484,6 @@ namespace World::Asset
 					+ " JOINTS_0 must use unsigned byte or unsigned short components");
 			if (weights->type != cgltf_type_vec4 || weights->component_type != cgltf_component_type_r_32f)
 			{
-				// glTF 只允许 WEIGHTS_0 为 float 或归一化 u8/u16;cgltf 读归一化整数时已转回 0..1。
 				const bool normalizedInteger = (weights->component_type == cgltf_component_type_r_8u
 					|| weights->component_type == cgltf_component_type_r_16u) && weights->normalized != 0;
 				if (weights->type != cgltf_type_vec4 || !normalizedInteger)
@@ -539,7 +510,6 @@ namespace World::Asset
 				weight = { weightValues[0], weightValues[1], weightValues[2], weightValues[3] };
 				for (int component = 0; component < 4; ++component)
 				{
-					// 容器布局 2 用 float 存关节下标,上限 kMaxJointsPerSkin(更大的调色板不成立)。
 					if (joint[component] < 0.0f
 						|| joint[component] > static_cast<float>(WModelIO::kMaxJointsPerSkin - 1u)
 						|| std::floor(joint[component]) != joint[component])
@@ -558,9 +528,6 @@ namespace World::Asset
 			return true;
 		};
 
-		// ---- D5c-2:动画烘焙 ----
-		// 每条 glTF animation → WModelAnimation:duration = 所有通道输入时间的最大值;
-		// 按 settings.AnimationSampleRate 在 t = 0..duration 等间隔采样(运行时不解析插值器)。
 		const auto bakeAnimations = [&fail, &warn, &warnings, &settings](
 			const cgltf_data& source, std::vector<WModelAnimation>& outAnimations) -> bool
 		{
@@ -580,7 +547,6 @@ namespace World::Asset
 				animation.Name = sourceAnimation.name ? sourceAnimation.name
 					: ("Animation " + std::to_string(animationIndex));
 
-				// 插值器降级只报一次(每条动画/每种插值类型)。
 				bool warnedStep = false;
 				bool warnedCubic = false;
 				float duration = 0.0f;
@@ -642,7 +608,6 @@ namespace World::Asset
 							return fail("glTF import failed: cannot read " + label
 								+ " channel input (key " + std::to_string(key) + ")");
 						times[static_cast<size_t>(key)] = time;
-						// CUBICSPLINE 的 output 是 3 个元素一组(a, value, b),取中间的 value。
 						const cgltf_size outputIndex = cubic ? key * 3u + 1u : key;
 						cgltf_float value[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
 						if (!cgltf_accessor_read_float(sampler.output, outputIndex, value, 4))
@@ -650,8 +615,6 @@ namespace World::Asset
 								+ " channel output (key " + std::to_string(key) + ")");
 						values[static_cast<size_t>(key)] = { value[0], value[1], value[2], value[3] };
 					}
-					// D5c-2:times 必须与 values **同步**排序 —— 只排 times 会把"时间→取值"
-					// 的配对打乱(实测:夹具按降序写关键帧时,最后一个采样取到了第一帧的值)。
 					{
 						std::vector<size_t> order(times.size());
 						for (size_t index = 0; index < order.size(); ++index)
@@ -690,7 +653,6 @@ namespace World::Asset
 					for (uint32_t sample = 0; sample < sampleCount; ++sample)
 					{
 						const float time = static_cast<float>(sample) / sampleRate;
-						// 采样时间严格递增 → 用 upper_bound 找区间,线性插值(旋转用 slerp)。
 						const auto upper = std::upper_bound(times.begin(), times.end(), time);
 						const size_t rightIndex = std::min(
 							static_cast<size_t>(upper - times.begin()), times.size() - 1u);
@@ -726,14 +688,12 @@ namespace World::Asset
 						key.Value = value;
 						if (channel.Path == WModelIO::WModelAnimationPath::Translation)
 						{
-							// plan §D5b-1:scale 烘焙进几何/节点 TRS,平移关键帧同步缩放。
 							key.Value.x *= scale;
 							key.Value.y *= scale;
 							key.Value.z *= scale;
 						}
 						else if (channel.Path == WModelIO::WModelAnimationPath::Scale)
 						{
-							// 均匀缩放与 TRS 的 S 可交换,直接缩放三个分量。
 							key.Value.x *= scale;
 							key.Value.y *= scale;
 							key.Value.z *= scale;
@@ -750,19 +710,12 @@ namespace World::Asset
 			return true;
 		};
 
-		// ---- 输出命名(相对内容根) ----
 		const std::filesystem::path source(sourcePath);
 		const std::filesystem::path sourceDirectory = source.parent_path();
 		const std::string modelName = SanitizeName(source.stem().string(), "model");
-		// ---- 产物目的地(D10 / 用户决定 Q1=方案 A)----
-		// 规则:产物落在**调用方指定的目的地目录**里;没指定时退回"源所在目录"(cook 与
-		// CLI 的默认语义),再退回 models/。材质/贴图在目的地目录的 materials//textures/ 子目录。
 		//
-		// 优先级:DestinationLogicalDir(用户选的文件夹)> LogicalModelPath 的目录(兼容旧调用)
-		//        > SourceLogicalPath 的目录(源相对,cook 用)> "models"。
 		std::string modelDirectory;
 		{
-			// 先归一化成"目录"(末尾带 '/');入参可能是文件路径(models/x.wmodel)。
 			const auto normalizeDirectory = [](std::string text)
 			{
 				std::replace(text.begin(), text.end(), '\\', '/');
@@ -783,9 +736,6 @@ namespace World::Asset
 				modelDirectory = normalizeDirectory(metadata.LogicalModelPath);
 			if (modelDirectory.empty())
 			{
-				// 源在内容根内(相对路径带目录、且没有 "..")才用它推导;源在根外或不带目录
-				// (跨盘 relative 的兜底只剩文件名)一律退回 models/ —— 否则会写出
-				// "../../../x.wmodel" 或把文件名当成目录。
 				std::string sourceText = metadata.SourceLogicalPath;
 				std::replace(sourceText.begin(), sourceText.end(), '\\', '/');
 				const size_t slash = sourceText.find_last_of('/');
@@ -799,7 +749,6 @@ namespace World::Asset
 			if (modelDirectory.empty())
 				modelDirectory = "models/";
 		}
-		// 去重的候选目录:目的地目录 + 可选的共享目录(相对内容根)。
 		std::vector<std::string> materialLookupDirs { modelDirectory + "materials/" };
 		std::vector<std::string> textureLookupDirs { modelDirectory + "textures/" };
 		if (!settings.SharedMaterialFolder.empty())
@@ -814,10 +763,8 @@ namespace World::Asset
 		const std::filesystem::path dedupRoot = metadata.ContentRootAbsolute.empty()
 			? std::filesystem::path() : std::filesystem::path(metadata.ContentRootAbsolute);
 
-		// ---- 材质 + 贴图(全部先在内存里准备,验证通过后才落盘)----
 		std::vector<MaterialDesc> materialDescs;
 		std::vector<std::string> materialPaths;
-		// D10:命名阶段就序列化好的材质字节(去重需要哈希),产物阶段直接复用。
 		std::vector<std::vector<uint8_t>> materialBytes;
 		materialDescs.reserve(data->materials_count);
 		materialPaths.reserve(data->materials_count);
@@ -834,10 +781,9 @@ namespace World::Asset
 			std::string& outRelative, std::string& why) -> bool
 		{
 			if (texture == nullptr)
-				return true;   // 未引用
+				return true;
 			if (!settings.ExportTextures)
 			{
-				// 设置要求不导出贴图:材质仍可导出,但贴图路径留空(不读源贴图字节)。
 				outRelative.clear();
 				return true;
 			}
@@ -867,7 +813,6 @@ namespace World::Asset
 			}
 			std::string relative = modelDirectory + "textures/" + modelName + "_"
 				+ std::to_string(imageIndex) + "." + payload.Extension;
-			// D10:同内容贴图复用(两个模型引用同一张贴图 → 只留一份)。
 			if (settings.ReuseTextures)
 			{
 				const std::string reused = FindReusableFile(dedupRoot, textureLookupDirs,
@@ -934,11 +879,7 @@ namespace World::Asset
 			if (count > 0)
 				fileName += "_" + std::to_string(count);
 			++count;
-			// D10:同内容材质复用。序列化提到这里(去重要哈希字节),产物阶段直接复用这份字节。
-			// 提议路径(去重前):既是材质的默认落点,也是身份派生用的稳定键。
 			const std::string materialProposedPath = modelDirectory + "materials/" + fileName + ".wmat";
-			// 材质身份按**目标逻辑路径**确定性派生 —— 重新导入得到同一份字节,
-			// 同内容去重(FindReusableFile)也才能命中。
 			const AssetId materialIdentity { Fnv1a64AssetIdentity(materialProposedPath) };
 			const std::string text = MaterialIO::Serialize(desc, materialIdentity);
 			std::vector<uint8_t> bytes(text.begin(), text.end());
@@ -954,11 +895,8 @@ namespace World::Asset
 			materialDescs.push_back(std::move(desc));
 		}
 
-		// ---- 几何:meshes → submeshes;缺法线按面法线补齐(唯一允许的降级)----
 		WModelData model;
 		model.MaterialSlots = materialPaths;
-		// D5c-2:节点带 mesh + skin → 该 mesh 绑到 skin 下标(容器 MeshRange.SkinIndex)。
-		// 同一 mesh 被多个节点引用且 skin 不同 → 取第一个并 warn(容器一个 mesh 只有一个 SkinIndex)。
 		std::unordered_map<cgltf_size, int32_t> meshSkinBindings;
 		if (settings.ImportSkins)
 		{
@@ -1013,7 +951,6 @@ namespace World::Asset
 					if (!ReadVec3(*positions, vertex, localPositions[static_cast<size_t>(vertex)]))
 						return fail("glTF import failed: cannot read POSITION (" + label + ")");
 
-				// 索引:没有 indices 时按顺序填充(glTF 允许非索引三角形)。
 				std::vector<uint32_t> localIndices;
 				if (primitive.indices != nullptr)
 				{
@@ -1070,7 +1007,6 @@ namespace World::Asset
 
 				const uint32_t vertexBase = static_cast<uint32_t>(model.Vertices.size());
 				const uint32_t indexBase = static_cast<uint32_t>(model.Indices.size());
-				// D5c-2:只有绑到 skin 的网格才读 JOINTS_0/WEIGHTS_0(缺一 → 硬报错)。
 				SkinVertexData skinVertices;
 				if (range.SkinIndex >= 0)
 				{
@@ -1114,10 +1050,6 @@ namespace World::Asset
 			warn(warnings, std::to_string(primitivesMissingUv)
 				+ " primitive(s) have no TEXCOORD_0; UVs were set to zero");
 
-		// ---- 导入设置烘焙(plan §D5b-1):scale 与 upAxis 在导入期烘进几何/节点 ----
-		// scale:顶点/法线/节点 TRS/包围盒统一 ×Scale;upAxis=Z:绕 X 轴 -90°,法线用同一
-		// 旋转矩阵(纯旋转,无需逆转置)。几何已带轴校正,所有节点 TRS 原样保留(否则
-		// 渲染时节点会再转一次 → 双旋转);scale 是均匀缩放,烘焙进 TRS 与顶点等价。
 		{
 			const float scale = settings.Scale;
 			glm::mat4 axisMatrix(1.0f);
@@ -1132,7 +1064,7 @@ namespace World::Asset
 			const auto transformBounds = [&](WModelBounds& bounds)
 			{
 				if (bounds.Min == bounds.Max)
-					return;   // 空模型/空子网格的默认值,不参与变换
+					return;
 				const glm::vec3 first = transformVec(bounds.Min);
 				const glm::vec3 second = transformVec(bounds.Max);
 				bounds.Min = glm::min(first, second);
@@ -1149,7 +1081,6 @@ namespace World::Asset
 			model.Bounds = ComputeBounds(model.Vertices);
 		}
 
-		// ---- 节点树 ----
 		model.Nodes.reserve(data->nodes_count);
 		for (cgltf_size index = 0; index < data->nodes_count; ++index)
 		{
@@ -1188,12 +1119,6 @@ namespace World::Asset
 			model.Nodes.push_back(std::move(node));
 		}
 
-		// ---- D5c-2:骨架(glTF skin → WModelSkin) ----
-		// 关节下标空间 = **本 skin 的关节集合**(JointParents/顶点 Joints 都是这套下标);
-		// D5c-3a:JointNodes 另存每个关节对应的 glTF 节点下标(动画通道 TargetNode 是节点下标,
-		// 两者在关节顺序与节点顺序不一致的资产上会分叉,不能靠"下标恰好重合")。
-		// 绑定姿态取关节节点的局部 TRS(与 Node 的 TRS 同一份值,不含轴/缩放烘焙:
-		// 几何与节点都按 upAxis 旋转,关节局部姿态在绑定姿态里不做额外变换)。
 		if (!settings.ImportSkins && data->skins_count > 0)
 			warn(warnings, "importSkins is disabled: " + std::to_string(data->skins_count)
 				+ " skin(s) were skipped and skinned meshes are imported as static");
@@ -1218,14 +1143,10 @@ namespace World::Asset
 				skin.JointNodes.resize(jointCount);
 				skin.JointParents.assign(jointCount, -1);
 				skin.InverseBindMatrices.assign(jointCount, glm::mat4(1.0f));
-				// glTF 的 TRS 分量都是**可选**的:缺省 = 单位值(平移 0 / 旋转 identity / 缩放 1)。
-				// 不预置就会留下 0,绑定姿态直接坏掉(实测:夹具关节没写 scale → BindScales[0] 为 0)。
 				skin.BindTranslations.assign(jointCount, glm::vec3(0.0f));
 				skin.BindRotations.assign(jointCount, glm::quat(1.0f, 0.0f, 0.0f, 0.0f));
 				skin.BindScales.assign(jointCount, glm::vec3(1.0f));
 
-				// 关节节点 → 本 skin 关节集合内的下标(父关节用它换算 JointParents);
-				// 反向的 JointNodes = 关节 → 节点下标(节点数组就是 data->nodes)。
 				std::unordered_map<const cgltf_node*, int32_t> jointIndices;
 				jointIndices.reserve(jointCount);
 				for (size_t joint = 0; joint < jointCount; ++joint)
@@ -1291,7 +1212,6 @@ namespace World::Asset
 			}
 		}
 
-		// ---- D5c-2:动画(glTF animation → WModelAnimation,导入期烘关键帧)----
 		if (settings.ImportAnimations)
 		{
 			if (!bakeAnimations(*data, model.Animations))
@@ -1303,23 +1223,17 @@ namespace World::Asset
 				+ " animation(s) were skipped");
 		}
 
-		// 有任何蒙皮网格 → 顶点布局 2;否则保持标准布局 1(静态资产零回归)。
 		if (!model.SkinVertices.empty())
 			model.VertexLayoutId = WModelIO::kVertexLayoutSkinned;
 		if ((!model.SkinVertices.empty()) != (model.VertexLayoutId == WModelIO::kVertexLayoutSkinned))
 			return fail("glTF import failed: internal error building the skinned vertex layout");
 
-		// ---- 产物字节(全部验证通过后):贴图 → 材质 → 模型 ----
-		// D5b:不再直接落盘,先在内存准备 ImportOutput 列表(ImportFile 逐项落盘;
-		// ModelImporter 直接复用同一批字节,顺序保证 .wmodel 最后写 —— 缺件时不留半成品模型)。
-		// D10:模型固定在目的地目录里(与材质/贴图的模型前缀同一规则)。
 		const std::string modelRelative = modelDirectory + modelName + ".wmodel";
 		std::vector<GltfInMemoryOutput> outputs;
 		outputs.reserve(pendingTextures.size() + materialDescs.size() + 1u);
 
 		if (!settings.ExportMaterials)
 		{
-			// 设置要求不导出材质:不产出 .wmat,材质槽留空(-1 = 渲染走 Color 常量色路径)。
 			warn(warnings, "exportMaterials is disabled: no .wmat files were produced; "
 				"mesh material slots are empty");
 			const size_t materialCount = materialPaths.size();
@@ -1342,12 +1256,10 @@ namespace World::Asset
 				continue;
 			GltfInMemoryOutput output;
 			output.LogicalPath = materialPaths[index];
-			// D10:命名阶段已经序列化过(去重用),这里直接用同一份字节。
 			output.Data = materialBytes[index];
 			outputs.push_back(std::move(output));
 		}
 
-		// meta 必须由导入器写入(源指纹/导入器版本/设置哈希/轴/缩放)。
 		model.Meta.Valid = true;
 		model.Meta.SourceFingerprint = sourceFingerprint;
 		model.Meta.ImporterVersion = metadata.ImporterVersion;
@@ -1355,10 +1267,7 @@ namespace World::Asset
 		model.Meta.UpAxis = metadata.UpAxis;
 		model.Meta.Scale = metadata.Scale;
 		model.Meta.SourcePath = metadata.SourceLogicalPath;
-		// P4-U11:完整导入设置写进资产(资产自描述,不再依赖源旁边的 .wimport)。
 		model.Meta.HasSettings = true;
-		// v6:资产稳定身份。**重新导入必须沿用既有产物里的 id** —— 否则每次改设置都会换身份,
-		// "改名不断链"就失效了。内容根未知(纯内存导入)时现生成一个。
 		model.Meta.Identity = AssetId {};
 		if (!metadata.ContentRootAbsolute.empty())
 		{
@@ -1372,9 +1281,6 @@ namespace World::Asset
 		}
 		if (!model.Meta.Identity.IsValid())
 		{
-			// 首次分配必须是**确定性的**:同源 + 同落点 = 同一份字节(可复现导入,也让
-			// "内核字节 == ImportFile 落盘字节"这条契约继续成立)。之后身份由文件自身携带,
-			// 改名/移动都不再改变它 —— 这正是"改名不断链"依赖的性质。
 			model.Meta.Identity = AssetId { Fnv1a64AssetIdentity(modelRelative) };
 		}
 		model.Meta.Settings = metadata.Settings;
@@ -1431,7 +1337,6 @@ namespace World::Asset
 		const ModelImportSettings& settings, GltfImportResult* result, std::string* error,
 		const std::string& destinationLogicalDir)
 	{
-		// P4-U11:面板/CLI 已经知道要用哪份设置(用户在面板里改的)时走这条 —— 不再去猜。
 		return ImportFileImpl(sourcePath, outputRoot, &settings, result, error, destinationLogicalDir);
 	}
 
@@ -1447,7 +1352,6 @@ namespace World::Asset
 			return false;
 		}
 
-		// 源相对内容根的逻辑路径:既是 .wmodel meta 的身份字段,也是"找回既有产物"的钥匙。
 		std::string sourceLogicalPath;
 		{
 			std::error_code ec;
@@ -1461,9 +1365,6 @@ namespace World::Asset
 				relative = std::filesystem::path(sourcePath).filename();
 			sourceLogicalPath = relative.generic_string();
 		}
-		// 设置来源(P4-U11):**已有产物的 meta**(资产自描述,用户改过的那份)>
-		// `project.we.yaml` 的 `imports:`(新导入的默认模板)> 引擎默认。与 cook 同一条
-		// 解析入口,dev 树与打包产物不会两套规则。
 		std::string settingsWarning;
 		const std::string existingModel = ModelImportSettings::FindProducedModel(
 			std::filesystem::path(sourcePath).parent_path().string(), sourceLogicalPath);
@@ -1477,9 +1378,6 @@ namespace World::Asset
 		metadata.SettingsHash = ModelImportSettings::Hash(settings);
 		metadata.UpAxis = settings.UpAxis;
 		metadata.Scale = settings.Scale;
-		// D10:产物落在**调用方指定的目的地目录**(用户在内容浏览器里选/拖到哪个文件夹);
-		// 不指定时内核退回"源所在目录",因此 cook 与编辑器天然同规则。源的位置照旧记进
-		// meta.SourcePath,编辑器据此判断"需要重导"。
 		metadata.LogicalModelPath.clear();
 		metadata.DestinationLogicalDir = destinationLogicalDir;
 		metadata.ContentRootAbsolute = std::filesystem::absolute(std::filesystem::path(outputRoot)).string();
@@ -1493,7 +1391,6 @@ namespace World::Asset
 			return false;
 		}
 
-		// 逐项落盘:贴图 → 材质 → 模型(.wmodel 最后写,失败时不留半个模型)。
 		const std::filesystem::path root(outputRoot);
 		for (const GltfInMemoryOutput& output : bytes.Outputs)
 		{

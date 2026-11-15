@@ -22,7 +22,6 @@ namespace World
 		}
 		if (desc.Term.empty())
 			desc.Term = desc.Label;
-		// 同 Id = 覆盖:替换原有项(而不是并行两条),菜单里一个类型只出现一次。
 		for (AssetTypeDesc& existing : m_Types)
 		{
 			if (existing.Id == desc.Id)
@@ -54,7 +53,6 @@ namespace World
 		std::vector<AssetTypeDesc> sorted = m_Types;
 		std::stable_sort(sorted.begin(), sorted.end(), [](const AssetTypeDesc& lhs, const AssetTypeDesc& rhs)
 			{
-				// 文件夹恒第一(与资源管理器一致:先建容器,再建资产)。
 				if (lhs.IsFolder != rhs.IsFolder)
 					return lhs.IsFolder;
 				if (lhs.SortOrder != rhs.SortOrder)

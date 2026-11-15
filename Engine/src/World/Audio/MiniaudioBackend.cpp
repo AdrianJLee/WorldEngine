@@ -23,7 +23,6 @@ namespace World::Audio
 	bool MiniaudioBackend::Initialize(uint32_t sampleRate, uint32_t bufferFrames)
 	{
 		m_SampleRate = (sampleRate > 0) ? sampleRate : kDefaultSampleRate;
-		// 8 个 1024 帧缓冲区(~170ms)防欠载，避免 Windows 线程调度抖动引起的滋滋声
 		m_BufferFrames = std::max((bufferFrames > 0) ? bufferFrames : kDefaultMixBlockFrames, 1024u);
 		m_BlockLeft.assign(m_BufferFrames, 0.0f);
 		m_BlockRight.assign(m_BufferFrames, 0.0f);

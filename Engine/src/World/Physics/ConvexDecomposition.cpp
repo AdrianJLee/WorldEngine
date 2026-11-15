@@ -43,7 +43,6 @@ namespace World
 			}
 		};
 
-		// 空间包围盒量化网格坐标与哈希 (用于 O(N) 线性去重)
 		struct VoxelKey
 		{
 			int32_t x = 0;
@@ -70,7 +69,6 @@ namespace World
 			}
 		};
 
-		// 自适应外壳特征降采样: 当输入点云 > maxSamples 时，提取 6 轴极值、128 球面极值与 8x8x8 最外层轮廓特征点
 		std::vector<glm::vec3> SampleExtremeHullPoints(const std::vector<glm::vec3>& inPoints, size_t maxSamples = 512)
 		{
 			if (inPoints.size() <= maxSamples)
@@ -98,7 +96,6 @@ namespace World
 				}
 			};
 
-			// 1. 提取 6 个轴向极值点
 			size_t minX = 0, maxX = 0, minY = 0, maxY = 0, minZ = 0, maxZ = 0;
 			for (size_t i = 1; i < inPoints.size(); ++i)
 			{
@@ -114,7 +111,6 @@ namespace World
 			markIndex(minY); markIndex(maxY);
 			markIndex(minZ); markIndex(maxZ);
 
-			// 2. 球面均匀方向极值投射 (Fibonacci Sphere 128 方向)，锁定全角度凸包支撑极点
 			constexpr size_t kDirCount = 128;
 			for (size_t k = 0; k < kDirCount; ++k)
 			{
@@ -138,7 +134,6 @@ namespace World
 				markIndex(bestIdx);
 			}
 
-			// 3. 空间 8x8x8 网格最外层采样: 筛选各空间扇区内距离质心最远的关键特征点
 			constexpr int kGridDim = 8;
 			const glm::vec3 extent = maxP - minP;
 			const glm::vec3 invExtent = glm::vec3(
@@ -176,7 +171,6 @@ namespace World
 					markIndex(cell.bestIdx);
 			}
 
-			// 4. 若特征点数未达上限，采用均匀步进补足
 			if (chosenIndices.size() < maxSamples)
 			{
 				const size_t stride = std::max<size_t>(1, inPoints.size() / (maxSamples - chosenIndices.size()));
@@ -192,7 +186,6 @@ namespace World
 			return result;
 		}
 
-		// 基于空间包围盒量化的哈希网格 O(N) 线性去重
 		std::vector<glm::vec3> DeduplicatePointsVoxelHash(const std::vector<glm::vec3>& inPoints)
 		{
 			std::vector<glm::vec3> uniquePoints;
@@ -292,7 +285,6 @@ namespace World
 		if (Indices.size() < 12 || Vertices.size() < 4)
 			return false;
 
-		// 凸包所有顶点应在每个面的内侧或共面
 		for (size_t i = 0; i + 2 < Indices.size(); i += 3)
 		{
 			const glm::vec3& a = Vertices[Indices[i]];
@@ -323,15 +315,12 @@ namespace World
 		if (inPoints.size() < 4)
 			return false;
 
-		// 1. 自适应特征采样 (当顶点数 > 512 时提取前 512 个最外层关键顶点)
 		const std::vector<glm::vec3> candidatePoints = SampleExtremeHullPoints(inPoints, 512);
 
-		// 2. 基于空间哈希网格进行 O(N) 线性去重
 		const std::vector<glm::vec3> uniquePoints = DeduplicatePointsVoxelHash(candidatePoints);
 		if (uniquePoints.size() < 4)
 			return false;
 
-		// 3. 寻找 6 个轴向极值点构建初始非共面四面体
 		size_t minX = 0, maxX = 0, minY = 0, maxY = 0, minZ = 0, maxZ = 0;
 		for (size_t i = 1; i < uniquePoints.size(); ++i)
 		{
@@ -365,7 +354,6 @@ namespace World
 		if (maxDistSq < 1e-6f)
 			return false;
 
-		// 寻找距离线段 v0-v1 最远的点 v2
 		const glm::vec3 segDir = glm::normalize(uniquePoints[v1] - uniquePoints[v0]);
 		float maxDistToLine = 0.0f;
 		size_t v2 = 0;
@@ -384,7 +372,6 @@ namespace World
 		if (maxDistToLine < 1e-6f)
 			return false;
 
-		// 寻找距离平面 v0-v1-v2 最远的点 v3
 		glm::vec3 triNorm = glm::cross(uniquePoints[v1] - uniquePoints[v0], uniquePoints[v2] - uniquePoints[v0]);
 		const float triNormLen = glm::length(triNorm);
 		if (triNormLen < 1e-6f)
@@ -406,10 +393,8 @@ namespace World
 		if (maxDistToPlane < 1e-5f)
 			return false;
 
-		// 初始四面体质心
 		const glm::vec3 centroid = (uniquePoints[v0] + uniquePoints[v1] + uniquePoints[v2] + uniquePoints[v3]) * 0.25f;
 
-		// 构建初始 4 个面，统一法线指向四面体外部
 		std::vector<QuickFace> faces;
 		faces.reserve(32);
 
@@ -445,7 +430,6 @@ namespace World
 		if (faces.size() < 4)
 			return false;
 
-		// 4. 将其余点分配到各初始面的外点集 (Outside Sets)
 		for (size_t i = 0; i < uniquePoints.size(); ++i)
 		{
 			if (i == v0 || i == v1 || i == v2 || i == v3)
@@ -476,7 +460,6 @@ namespace World
 			}
 		}
 
-		// 5. QuickHull 迭代：寻找拥有最远外点的面进行地平线边扩展
 		while (true)
 		{
 			int maxFaceIdx = -1;
@@ -491,12 +474,11 @@ namespace World
 			}
 
 			if (maxFaceIdx < 0)
-				break; // 凸包闭合完成
+				break;
 
 			const uint32_t eyePtIdx = faces[maxFaceIdx].furthestPoint;
 			const glm::vec3 eyePt = uniquePoints[eyePtIdx];
 
-			// 找出对 eyePt 均可见的全部面
 			std::vector<uint32_t> visibleFaces;
 			for (size_t i = 0; i < faces.size(); ++i)
 			{
@@ -511,7 +493,6 @@ namespace World
 			if (visibleFaces.empty())
 				break;
 
-			// 收集待删除面的孤立外点集
 			std::vector<uint32_t> orphanedPoints;
 			for (uint32_t fIdx : visibleFaces)
 			{
@@ -522,7 +503,6 @@ namespace World
 				}
 			}
 
-			// 提取地平线边缘 (Horizon Edges)：统计可见面有向边频率，剔除退化退向边
 			struct EdgeKey
 			{
 				uint32_t a;
@@ -564,14 +544,12 @@ namespace World
 				}
 			}
 
-			// 停用所有可见面
 			for (uint32_t fIdx : visibleFaces)
 			{
 				faces[fIdx].active = false;
 				faces[fIdx].outsidePoints.clear();
 			}
 
-			// 沿地平线边缘向 eyePt 形成新三角面
 			std::vector<uint32_t> newFaceIndices;
 			for (const auto& edge : horizonEdges)
 			{
@@ -595,7 +573,6 @@ namespace World
 				newFace.v[1] = edge.b;
 				newFace.v[2] = eyePtIdx;
 
-				// 严密的新面质心法向朝向校验: 以凸包质心 centroid 为基准强制校对法向
 				const glm::vec3 faceCenter = (pA + pB + eyePt) / 3.0f;
 				if (glm::dot(n, faceCenter - centroid) < 0.0f)
 				{
@@ -612,7 +589,6 @@ namespace World
 				newFaceIndices.push_back(newIdx);
 			}
 
-			// 将孤立点重新分配到新生成的面上
 			for (uint32_t ptIdx : orphanedPoints)
 			{
 				const glm::vec3& p = uniquePoints[ptIdx];
@@ -639,7 +615,6 @@ namespace World
 			}
 		}
 
-		// 6. 组装最终凸包顶点与索引
 		std::vector<int> remap(uniquePoints.size(), -1);
 		for (const auto& face : faces)
 		{
@@ -661,13 +636,11 @@ namespace World
 		if (outHull.Vertices.size() < 4 || outHull.Indices.size() < 12)
 			return false;
 
-		// 7. 计算凸包中心点与真实体积
 		outHull.Center = glm::vec3(0.0f);
 		for (const auto& v : outHull.Vertices)
 			outHull.Center += v;
 		outHull.Center /= static_cast<float>(outHull.Vertices.size());
 
-		// 确保所有三角面的法向量严格背离质心朝外 (统一顶点绕序)
 		for (size_t i = 0; i + 2 < outHull.Indices.size(); i += 3)
 		{
 			const glm::vec3& a = outHull.Vertices[outHull.Indices[i]];
@@ -713,20 +686,17 @@ namespace World
 			return;
 		}
 
-		// 1. 先尝试构建全局外包凸包，评估网格整体凹度
 		ConvexHull singleHull;
 		const bool hasSingleHull = ComputeHull(vertices, singleHull);
 
 		if (hasSingleHull && concavityThreshold > 0.0f)
 		{
-			// 若全部顶点都位于凸包表面，则输入网格自身为严格凸体，无需拆解
 			if (singleHull.Vertices.size() == vertices.size())
 			{
 				outHulls.push_back(std::move(singleHull));
 				return;
 			}
 
-			// 评估网格凹度：测量外凸包各面中心到特征采样点云的最近距离
 			const size_t ptSampleStep = std::max<size_t>(1, vertices.size() / 256);
 			float maxConcavitySq = 0.0f;
 			for (size_t i = 0; i + 2 < singleHull.Indices.size(); i += 3)
@@ -756,7 +726,6 @@ namespace World
 			}
 		}
 
-		// 2. 空间 K-Means 几何聚类切分 (废除粗暴 AABB 轴向切分，彻底杜绝手腕连到头部、跨肢体蜘蛛网拉扯)
 		uint32_t K = maxHulls;
 		if (K > vertices.size() / 4)
 			K = static_cast<uint32_t>(vertices.size() / 4);
@@ -768,7 +737,6 @@ namespace World
 			return;
 		}
 
-		// (1) 使用最远点采样 (Farthest Point Sampling, FPS) 确定 K 个天然空间几何拓扑种子点
 		glm::vec3 centroid(0.0f);
 		for (const auto& p : vertices)
 			centroid += p;
@@ -777,7 +745,6 @@ namespace World
 		std::vector<glm::vec3> seeds;
 		seeds.reserve(K);
 
-		// 第 1 个种子点：距离整体几何质心最远的点 (肢体末梢极值特征点)
 		size_t seed0Idx = 0;
 		float maxDistSq = -1.0f;
 		for (size_t i = 0; i < vertices.size(); ++i)
@@ -791,7 +758,6 @@ namespace World
 		}
 		seeds.push_back(vertices[seed0Idx]);
 
-		// 维护各点到已选种子集合的最近距离平方
 		std::vector<float> minDistanceToSeeds(vertices.size());
 		for (size_t i = 0; i < vertices.size(); ++i)
 			minDistanceToSeeds[i] = glm::distance2(vertices[i], seeds[0]);
@@ -818,14 +784,12 @@ namespace World
 			}
 		}
 
-		// (2) K-Means 迭代优化收敛 (迭代 4 ~ 6 次，保证各肢体与拓扑簇质心收敛稳定)
 		constexpr int kMaxIterations = 6;
 		std::vector<uint32_t> assignments(vertices.size(), 0);
 		std::vector<glm::vec3> clusterCenters = seeds;
 
 		for (int iter = 0; iter < kMaxIterations; ++iter)
 		{
-			// E-step: 分配每个顶点到最近的种子簇 (3D 欧氏距离最近)
 			for (size_t i = 0; i < vertices.size(); ++i)
 			{
 				uint32_t bestCluster = 0;
@@ -842,7 +806,6 @@ namespace World
 				assignments[i] = bestCluster;
 			}
 
-			// M-step: 重新计算各簇质心
 			std::vector<glm::vec3> newCenters(K, glm::vec3(0.0f));
 			std::vector<uint32_t> clusterCounts(K, 0);
 
@@ -860,7 +823,6 @@ namespace World
 				}
 				else
 				{
-					// 空簇逃逸保护: 寻找离当前所有质心最远的顶点重新激活该簇
 					size_t furthestIdx = 0;
 					float maxD = -1.0f;
 					for (size_t i = 0; i < vertices.size(); ++i)
@@ -882,14 +844,12 @@ namespace World
 			}
 		}
 
-		// (3) 收集各簇顶点并进行退化保护
 		std::vector<std::vector<glm::vec3>> clusters(K);
 		for (size_t i = 0; i < vertices.size(); ++i)
 		{
 			clusters[assignments[i]].push_back(vertices[i]);
 		}
 
-		// 保护: 若有簇点数 < 4，合并至欧氏距离最近的有效簇中
 		for (uint32_t k = 0; k < K; ++k)
 		{
 			if (clusters[k].size() < 4 && !clusters[k].empty())
@@ -916,7 +876,6 @@ namespace World
 			}
 		}
 
-		// (4) 对每个局部几何簇独立计算紧致局部凸包
 		for (uint32_t k = 0; k < K; ++k)
 		{
 			if (clusters[k].size() < 4)
@@ -932,7 +891,6 @@ namespace World
 			}
 		}
 
-		// 若聚类未能形成任何有效凸包，使用全局外凸包保底
 		if (outHulls.empty())
 		{
 			if (hasSingleHull)

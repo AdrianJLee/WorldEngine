@@ -1,15 +1,5 @@
-// World.UiNavInput — GameUI(M3)页导航 + 输入消费/焦点导航,headless。
 //
-// 覆盖(派工单验收):
-//   ① 页面栈 Push/Pop/Replace/Reset 后层序与当前页正确;Back() 优先关模态;
-//   ② 模态打开时命中只落在模态层(下层页面不可点);
-//   ③ 输入消费**双向**:命中可交互节点 = 消费 + 命令进队列;空白 = 不消费 + 无命令;
-//   ④ 禁用 / 不可见(矩形在内容矩形外)节点不可点;
-//   ⑤ Tab/Shift+Tab 环绕;方向键按几何规则移动(规则见 UiInputRouter::MoveFocusGeometric);
-//   ⑥ 滚轮命中滚动容器时消费;转场注册表 None/Fade + 归一化进度采样。
 //
-// 说明:本文件不构建、不渲染;坐标取 1920x1080 设计 = 1920x1080 物理 ⇒ Scale=1,
-// 因此物理坐标与设计坐标相同,断言直接读设计值。
 
 #include "World/Core/KeyCodes.h"
 #include "World/UI/UiInputRouter.h"
@@ -74,7 +64,6 @@ namespace
 		return anchor;
 	}
 
-	// 点锚定(左上角定位):rect = Offset .. Offset+Size。
 	UiAnchor PointAnchor(float x, float y, float w, float h)
 	{
 		UiAnchor anchor;
@@ -123,7 +112,6 @@ namespace
 		return doc;
 	}
 
-	// 设计 1920x1080 → 物理 1920x1080:Scale = 1 ⇒ 物理坐标 == 设计坐标。
 	void BuildScreen(UiScreen& screen, const UiDocument& doc)
 	{
 		std::string error;
@@ -156,7 +144,6 @@ namespace
 		input.MouseClicked[0] = true;
 	}
 
-	// ---- ① 页面栈 / 层序 ----
 
 	void TestStackAndLayers()
 	{
@@ -180,8 +167,8 @@ namespace
 		CHECK(nav.Empty());
 		CHECK(nav.Top() == nullptr);
 		CHECK(nav.TopInteractiveScreen() == nullptr);
-		CHECK(!nav.Push(UiPage {}));                       // 无屏幕 = false
-		CHECK(nav.Push(UiPage { std::string(), &screenA }));   // Name 自动取 document.Screen
+		CHECK(!nav.Push(UiPage {}));
+		CHECK(nav.Push(UiPage { std::string(), &screenA }));
 		CHECK(nav.Count() == 1);
 		CHECK(nav.Top() != nullptr);
 		CHECK_STR(nav.Top()->Name, "A");
@@ -199,11 +186,11 @@ namespace
 
 		CHECK(nav.PushModal(MakeUiPage(screenM)));
 		CHECK(nav.ModalCount() == 1);
-		CHECK(nav.Count() == 2);                            // 模态不占页面栈
+		CHECK(nav.Count() == 2);
 		CHECK(nav.PushLayer(UiLayer::Overlay, MakeUiPage(screenO)));
 		CHECK(nav.PushLayer(UiLayer::Debug, MakeUiPage(screenD)));
-		CHECK(!nav.PushLayer(UiLayer::Page, MakeUiPage(screenA)));    // 专用入口
-		CHECK(!nav.PushLayer(UiLayer::Modal, MakeUiPage(screenM)));   // 专用入口
+		CHECK(!nav.PushLayer(UiLayer::Page, MakeUiPage(screenA)));
+		CHECK(!nav.PushLayer(UiLayer::Modal, MakeUiPage(screenM)));
 
 		CHECK_STR(UiLayerName(UiLayer::Page), "Page");
 		CHECK_STR(UiLayerName(UiLayer::Modal), "Modal");
@@ -231,7 +218,6 @@ namespace
 		CHECK_STR(nav.Top()->Name, "A");
 	}
 
-	// ---- ① 生命周期 + Back 路由 ----
 
 	void TestLifecycleCallbacksAndBack()
 	{
@@ -270,9 +256,9 @@ namespace
 		CHECK_STR(log[3], "enter:M1");
 		CHECK_STR(log[4], "enter:M2");
 
-		CHECK(nav.Back());                                  // 有模态先关模态
+		CHECK(nav.Back());
 		CHECK(nav.ModalCount() == 1);
-		CHECK(nav.Count() == 2);                            // 页面栈不动
+		CHECK(nav.Count() == 2);
 		CHECK(log.size() == 6);
 		CHECK_STR(log[5], "exit:M2");
 
@@ -282,7 +268,7 @@ namespace
 		CHECK(log.size() == 7);
 		CHECK_STR(log[6], "exit:M1");
 
-		CHECK(nav.Back());                                  // 无模态才出栈
+		CHECK(nav.Back());
 		CHECK(nav.Count() == 1);
 		CHECK_STR(nav.Top()->Name, "A");
 		CHECK(log.size() == 9);
@@ -295,7 +281,6 @@ namespace
 		CHECK_STR(log[10], "enter:M1");
 	}
 
-	// ---- ⑥ 转场注册表 ----
 
 	void TestTransitionRegistry()
 	{
@@ -324,7 +309,7 @@ namespace
 		CHECK_STR(nav.TransitionName(), "Fade");
 
 		nav.Push(MakeUiPage(screenA));
-		CHECK(!nav.TransitionActive());                     // 首次入栈没有出场页
+		CHECK(!nav.TransitionActive());
 		nav.Push(MakeUiPage(screenB));
 		CHECK(nav.TransitionActive());
 		CHECK_STR(nav.TransitionFromName(), "A");
@@ -334,7 +319,7 @@ namespace
 		CHECK_NEAR(sample.FromAlpha, 1.0f, 1e-4f);
 		CHECK_NEAR(sample.ToAlpha, 0.0f, 1e-4f);
 
-		nav.SetTransitionProgress(0.25f);                   // 时间由调用方驱动
+		nav.SetTransitionProgress(0.25f);
 		sample = nav.SampleTransition();
 		CHECK_NEAR(sample.FromAlpha, 0.75f, 1e-4f);
 		CHECK_NEAR(sample.ToAlpha, 0.25f, 1e-4f);
@@ -347,10 +332,9 @@ namespace
 
 		CHECK(nav.SetTransition("None"));
 		nav.Push(MakeUiPage(screenA));
-		CHECK(!nav.TransitionActive());                     // None = 硬切换
+		CHECK(!nav.TransitionActive());
 	}
 
-	// ---- ③ 输入消费双向 ----
 
 	void TestPointerConsumptionBidirectional()
 	{
@@ -372,7 +356,7 @@ namespace
 
 		Wui::WuiInputState hitInput = MouseInput(glm::vec2 { 200.0f, 130.0f });
 		ClickLeft(hitInput);
-		CHECK(router.Update(screen, hitInput));             // 命中 = 消费
+		CHECK(router.Update(screen, hitInput));
 		CHECK_STR(router.LastFrame().HitId, "close");
 		CHECK(queue.Size() == 1);
 		CHECK_STR(queue.Commands()[0].NodeId, "close");
@@ -382,12 +366,11 @@ namespace
 		queue.Clear();
 		Wui::WuiInputState blankInput = MouseInput(glm::vec2 { 1600.0f, 200.0f });
 		ClickLeft(blankInput);
-		CHECK(!router.Update(screen, blankInput));          // 空白 = 不消费
-		CHECK(queue.Empty());                               // 且无命令
+		CHECK(!router.Update(screen, blankInput));
+		CHECK(queue.Empty());
 		CHECK(router.LastFrame().HitId.empty());
-		CHECK(!router.LastFrame().Focus.Changed);           // 焦点仍停在 close
+		CHECK(!router.LastFrame().Focus.Changed);
 
-		// 便捷重载:临时队列 + Update。
 		UiCommandQueue otherQueue;
 		Wui::WuiInputState again = MouseInput(glm::vec2 { 200.0f, 130.0f });
 		ClickLeft(again);
@@ -395,7 +378,6 @@ namespace
 		CHECK(otherQueue.Size() == 1);
 	}
 
-	// ---- ④ 禁用 / 不可见不可点 ----
 
 	void TestDisabledAndInvisibleNotClickable()
 	{
@@ -408,7 +390,7 @@ namespace
 		enabledButton.Anchor = PointAnchor(100.0f, 300.0f, 200.0f, 60.0f);
 		SetOnClick(enabledButton, "ui.enabled");
 		UiNode offscreenButton = MakeNode("offscreenBtn", "Button");
-		offscreenButton.Anchor = PointAnchor(2400.0f, 100.0f, 200.0f, 60.0f);   // 内容矩形外
+		offscreenButton.Anchor = PointAnchor(2400.0f, 100.0f, 200.0f, 60.0f);
 		SetOnClick(offscreenButton, "ui.offscreen");
 		root.Children.push_back(std::move(disabledButton));
 		root.Children.push_back(std::move(enabledButton));
@@ -423,27 +405,26 @@ namespace
 
 		Wui::WuiInputState input = MouseInput(glm::vec2 { 200.0f, 130.0f });
 		ClickLeft(input);
-		CHECK(!router.Update(screen, input));               // 禁用 = 不可点
+		CHECK(!router.Update(screen, input));
 		CHECK(queue.Empty());
 		CHECK(router.LastFrame().HitId.empty());
 
-		input = MouseInput(glm::vec2 { 2500.0f, 130.0f });  // 按钮矩形在内容矩形外
+		input = MouseInput(glm::vec2 { 2500.0f, 130.0f });
 		ClickLeft(input);
-		CHECK(!router.Update(screen, input));               // 不可见 = 不可点
+		CHECK(!router.Update(screen, input));
 		CHECK(queue.Empty());
 
 		const std::vector<std::string> order = router.FocusOrder(screen);
 		CHECK(order.size() == 1);
 		CHECK_STR(order[0], "enabledBtn");
 
-		input = MouseInput(glm::vec2 { 200.0f, 330.0f });   // 反向对照:可点的仍可点
+		input = MouseInput(glm::vec2 { 200.0f, 330.0f });
 		ClickLeft(input);
 		CHECK(router.Update(screen, input));
 		CHECK(queue.Size() == 1);
 		CHECK_STR(queue.Commands()[0].NodeId, "enabledBtn");
 	}
 
-	// ---- ② 模态只路由最高层 ----
 
 	void TestModalOnlyRoutesTopLayer()
 	{
@@ -473,17 +454,17 @@ namespace
 
 		Wui::WuiInputState input = MouseInput(glm::vec2 { 200.0f, 130.0f });
 		ClickLeft(input);
-		CHECK(router.Update(nav, input));                   // 无模态:页面按钮可点
+		CHECK(router.Update(nav, input));
 		CHECK(queue.Size() == 1);
 		CHECK_STR(queue.Commands()[0].NodeId, "pageBtn");
 
 		nav.PushModal(MakeUiPage(modalScreen));
 		queue.Clear();
-		input = MouseInput(glm::vec2 { 200.0f, 130.0f });   // 正好是页面按钮的位置
+		input = MouseInput(glm::vec2 { 200.0f, 130.0f });
 		ClickLeft(input);
-		CHECK(router.Update(nav, input));                   // 模态屏障吃掉,不穿透玩法
+		CHECK(router.Update(nav, input));
 		CHECK(router.LastFrame().ModalBarrier);
-		CHECK(queue.Empty());                               // 关键:下层页面按钮不可点
+		CHECK(queue.Empty());
 
 		queue.Clear();
 		input = MouseInput(glm::vec2 { 700.0f, 630.0f });
@@ -502,7 +483,6 @@ namespace
 		CHECK_STR(queue.Commands()[0].NodeId, "pageBtn");
 	}
 
-	// ---- ⑤ Tab 焦点环绕 ----
 
 	void TestTabFocusWraps()
 	{
@@ -531,15 +511,14 @@ namespace
 		router.Update(screen, tab);
 		CHECK_STR(router.FocusedId(), "b2");
 		router.Update(screen, tab);
-		CHECK_STR(router.FocusedId(), "b0");                // 环绕
+		CHECK_STR(router.FocusedId(), "b0");
 
 		const Wui::WuiInputState shiftTab = KeyInput(World::Tab, true);
 		router.Update(screen, shiftTab);
-		CHECK_STR(router.FocusedId(), "b2");                // 反向环绕
+		CHECK_STR(router.FocusedId(), "b2");
 		CHECK(router.LastFrame().Focus.Changed);
 	}
 
-	// ---- ⑤ 方向键几何规则 ----
 
 	void TestArrowFocusGeometric()
 	{
@@ -577,13 +556,11 @@ namespace
 		router.Update(screen, up);
 		CHECK_STR(router.FocusedId(), "b00");
 
-		// 边界:最右再按右 = 无候选,焦点不变。
 		CHECK(router.SetFocus(screen, "b10"));
 		router.Update(screen, right);
 		CHECK_STR(router.FocusedId(), "b10");
 	}
 
-	// ---- ⑥ 滚轮 ----
 
 	void TestWheelScrollContainer()
 	{
@@ -596,7 +573,7 @@ namespace
 		UiInputRouter router;
 		Wui::WuiInputState wheel = MouseInput(glm::vec2 { 900.0f, 500.0f });
 		wheel.Wheel = -1.0f;
-		CHECK(!router.Update(scrollScreen, wheel));         // 滚轮不是"指针按下"
+		CHECK(!router.Update(scrollScreen, wheel));
 		CHECK(router.LastFrame().WheelConsumed);
 		CHECK_STR(router.LastFrame().WheelTargetId, "root");
 
@@ -612,7 +589,6 @@ namespace
 		CHECK(!router.LastFrame().WheelConsumed);
 	}
 
-	// ---- 文本焦点域(独立域,最小实现)----
 
 	void TestTextFocusDomain()
 	{
@@ -640,17 +616,16 @@ namespace
 
 		const Wui::WuiInputState arrow = KeyInput(World::Right);
 		router.Update(screen, arrow);
-		CHECK(!router.LastFrame().KeyboardConsumed);        // 文本域:方向键归文本编辑器
+		CHECK(!router.LastFrame().KeyboardConsumed);
 		CHECK_STR(router.FocusedId(), "b0");
 
 		const Wui::WuiInputState tab = KeyInput(World::Tab);
 		router.Update(screen, tab);
 		CHECK(router.LastFrame().KeyboardConsumed);
 		CHECK(router.FocusDomain() == UiFocusDomain::Navigation);
-		CHECK_STR(router.FocusedId(), "b1");                // Tab 退出文本域并前进
+		CHECK_STR(router.FocusedId(), "b1");
 	}
 
-	// ---- 键盘激活 ----
 
 	void TestFocusActivationEmitsCommand()
 	{

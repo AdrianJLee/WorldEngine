@@ -1,5 +1,3 @@
-// 通用两骨 IK 回归：可达目标 / 超距钳制 / 权重 / 无效链 / 脚步示例 / 组件代理。
-// headless 纯 CPU：直接构造 WModelData、Scene、TerrainData。
 #include "wldpch.h"
 
 #include "World/Animation/IkSystem.h"
@@ -48,7 +46,6 @@ namespace
 		return node;
 	}
 
-	// 0 MeshNode, 1 Root(0,1,0), 2 Mid(0,0.5,0), 3 End(0,0,0)；两段各 0.5 m。
 	Asset::WModelData MakeChainModel(bool directParentChain = true)
 	{
 		Asset::WModelData model;
@@ -65,7 +62,6 @@ namespace
 	}
 
 	// 0 MeshNode, 1 Root, 2 Hips, 3/4/5 Thigh.L/Shin.L/Foot.L, 6/7/8 Thigh.R/Shin.R/Foot.R
-	// 绑定姿态脚踝 y = 0.9 - 0.45 - 0.35 = 0.10。
 	Asset::WModelData MakeLegModel()
 	{
 		Asset::WModelData model;
@@ -136,7 +132,6 @@ namespace
 		const glm::vec3 reached = EndPosition(model, pose, 3);
 		CHECK(glm::distance(reached, request.TargetModel) <= 1e-3f);
 
-		// 超距目标 → 钳制到最大伸展（0.5 + 0.5），保持有限值。
 		pose = BindPose(model);
 		request.TargetModel = glm::vec3(0.0f, 1.0f, 4.0f);
 		CHECK(IkSystem::SolveTwoBone(model, pose, request));
@@ -163,7 +158,7 @@ namespace
 
 		AnimPose zero = bind;
 		request.Weight = 0.0f;
-		CHECK(!IkSystem::SolveTwoBone(model, zero, request));   // 0 权重不求解
+		CHECK(!IkSystem::SolveTwoBone(model, zero, request));
 		CHECK(glm::distance(EndPosition(model, zero, 3), EndPosition(model, bind, 3)) <= 1e-6f);
 
 		AnimPose full = bind;
@@ -187,7 +182,7 @@ namespace
 
 	void RunInvalidChain()
 	{
-		const Asset::WModelData model = MakeChainModel(false);   // End 直接挂 Root，不是 Root→Mid→End
+		const Asset::WModelData model = MakeChainModel(false);
 		AnimPose pose = BindPose(model);
 		const std::vector<JointTransform> before = pose.Joints;
 
@@ -201,7 +196,6 @@ namespace
 		for (size_t i = 0; i < before.size(); ++i)
 			CHECK(glm::distance(pose.Joints[i].Translation, before[i].Translation) <= 1e-6f);
 
-		// 越界下标同样只返回 false。
 		request.End = 99;
 		CHECK(!IkSystem::SolveTwoBone(model, pose, request));
 	}
@@ -306,7 +300,6 @@ namespace
 		IkSystem::EndFrame();
 		CHECK(glm::distance(EndPosition(model, pose, 3), ik.TargetPosition) <= 1e-3f);
 
-		// TargetUuid 优先于 TargetPosition。
 		const entt::entity target = AddIdentityEntity(scene, 0x2003, glm::vec3(0.1f, 0.7f, 0.2f));
 		TwoBoneIkComponent& stored = scene.GetRegistry().get<TwoBoneIkComponent>(proxy);
 		stored.TargetUuid = 0x2003;
@@ -317,7 +310,6 @@ namespace
 		IkSystem::EndFrame();
 		CHECK(glm::distance(EndPosition(model, pose, 3), glm::vec3(0.1f, 0.7f, 0.2f)) <= 1e-3f);
 
-		// OwnerUuid == 0 → 组件所在实体自身就是 owner。
 		TwoBoneIkComponent selfIk = ik;
 		selfIk.OwnerUuid = 0;
 		selfIk.TargetUuid = 0;

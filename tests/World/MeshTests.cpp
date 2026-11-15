@@ -1,4 +1,3 @@
-// P1b D2:网格资产模型(标准布局/包围盒/索引校验/默认物体)。
 #include "World/Renderer/Mesh.h"
 
 #include <cstdio>
@@ -22,7 +21,6 @@ int main()
 	{
 		using namespace World;
 
-		// 1. 标准布局:位置/法线/UV,stride 32。
 		{
 			const MeshVertexLayout layout = Mesh::MakeStandardLayout();
 			CHECK(layout.Attributes.size() == 3);
@@ -32,7 +30,6 @@ int main()
 			CHECK(layout.Attributes[2].Offset == 24);
 		}
 
-		// 2. 默认物体:立方体 24 顶点/36 索引,包围盒 ±0.5;平面 4 顶点/6 索引。
 		{
 			const Ref<Mesh> cube = Mesh::CreateUnitCube(1.0f);
 			CHECK(cube != nullptr);
@@ -50,23 +47,21 @@ int main()
 			CHECK(std::fabs(plane->GetBounds().Max.x - 1.0f) < 1e-5f);
 		}
 
-		// 3. 非法描述必须被拒绝:顶点数据不是 stride 整数倍 / 索引越界 / 空数据。
 		{
 			MeshDesc desc;
 			desc.Layout = Mesh::MakeStandardLayout();
-			CHECK(Mesh::Create(desc) == nullptr);   // 空顶点数据
+			CHECK(Mesh::Create(desc) == nullptr);
 
-			desc.VertexData.resize(32 * 3 + 7);     // 3.2 个顶点
+			desc.VertexData.resize(32 * 3 + 7);
 			CHECK(Mesh::Create(desc) == nullptr);
 
 			desc.VertexData.resize(32 * 3);
 			desc.Indices = { 0, 1, 2 };
 			CHECK(Mesh::Create(desc) != nullptr);
-			desc.Indices = { 0, 1, 3 };             // 3 == 顶点数,越界
+			desc.Indices = { 0, 1, 3 };
 			CHECK(Mesh::Create(desc) == nullptr);
 		}
 
-		// 4. 自定义布局:仅位置(float3,stride 12)也能算包围盒。
 		{
 			MeshDesc desc;
 			desc.Layout.Attributes = { { 0, 0, Rhi::Format::R32G32B32_SFLOAT, 0 } };
@@ -83,9 +78,6 @@ int main()
 			CHECK(std::fabs(mesh->GetBounds().Max.z - 6.0f) < 1e-6f);
 		}
 
-		// 绕序约定守卫:所有内建网格外壁 = 从外侧看逆时针(CCW),即 (v1-v0)×(v2-v0)
-		// 与外法线同向。这条正是"看到 cube 内部"类问题的根因 —— cube 与 plane 的绕序
-		// 曾经相反,任何单一 FrontFace 约定都必然让其中一个里外反了。
 		{
 			struct TestVertex { glm::vec3 Position; glm::vec3 Normal; glm::vec2 TexCoord; };
 			const auto checkOutward = [&](const Ref<Mesh>& mesh, const char* label)

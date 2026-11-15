@@ -6,15 +6,7 @@ namespace World
 using namespace MaterialEditorPanelDetail;
 
 
-	// ---- Slang-B1:诊断码 → 人话(前 5 类)----
-	// 口径来自 docs/dev/shader-contract.md §7(码表)+ 2026-09-23 实测的 slangc 2026.18.2 输出:
-	//   E30019/E39999 = 严格类型(隐式截断/无重载),E20002 = 语法错,
-	//   E41009/E41010 = 非 void 函数必须返回值,E38000 = 找不到入口函数,
-	//   E31000/E39029 = 旧写法残留(combinedImageSampler / register 无 binding)。
-	// 采样器误用与截断同为 E30019,只能按消息里是否点到 SamplerState 区分(实测确认)。
 std::string MaterialEditorPanel::ShaderDiagnosticCode(const std::string& message){
-		// 只认 `[E…]` 形态(Slang 的 `error[E30019]: …`);先找 "[E" 避免把消息里
-		// 无关的方括号(数组下标之类)当成诊断码。
 		const size_t open = message.find("[E");
 		if (open == std::string::npos)
 			return {};
@@ -107,21 +99,15 @@ void MaterialEditorPanel::DispatchShaderCompile(const std::string& source){
 		ShaderCompileRequest request;
 		request.Serial = ++m_ShaderCompileSerial;
 		request.Source = source;
-		// Slang-T4a:目标按**当前设备后端**选(GL 会话编译 GL 目标 SPIR-V,SPIR-V 1.0 +
-		// 组合 Sampler2D),Install 侧再校验 artifact.Backend 与设备一致。
 		request.Target = ShaderBackendIsVulkan()
 			? SurfaceShaderBackend::VulkanSpirV : SurfaceShaderBackend::OpenGLSpirV;
-		// 排列键仍是逻辑路径(M4-S2 口径):预览键/路径键只决定 Install 的落点,
-		// 不参与编译缓存 —— 同一份内容两边共用产物,不会重复跑编译器。
 		request.PermutationKey = m_ShaderPath;
-		// MAT-FN3:材质 `#include` 的解析根(绝对路径;在主线程算,工作线程只读)。
-		// 先在**当前**主线程取,避免工作线程读面板状态 / 内容根。
 		request.IncludeRoots = SurfaceIncludeRoots(ContentRootPath(), m_ShaderPath);
 		{
 			std::lock_guard<std::mutex> lock(m_ShaderCompileMutex);
 			m_ShaderCompileRequest = std::move(request);
 			m_ShaderCompileRequestPending = true;
-			m_ShaderCompileResultReady = false;   // 旧结果被新请求覆盖(后来者胜)
+			m_ShaderCompileResultReady = false;
 		}
 		m_ShaderCompileInFlight = true;
 		m_ShaderCompileDispatchedTime = ShaderWallClockSeconds();
@@ -146,7 +132,6 @@ void MaterialEditorPanel::ShaderCompileWorkerLoop(){
 				request = std::move(m_ShaderCompileRequest);
 				m_ShaderCompileRequestPending = false;
 			}
-			// 工作线程只跑 slangc(内核自带缓存与互斥);不碰 UI / 渲染 / 面板状态。
 			const SurfaceCompileResult result =
 				MaterialSurfaceCompiler::CompileSurface(request.Source, request.PermutationKey,
 					request.Target, request.IncludeRoots);
@@ -184,19 +169,16 @@ void MaterialEditorPanel::ShaderCompileWorkerLoop(){
 void MaterialEditorPanel::PumpShaderCompile(double now){
 		if (!m_ShaderMode)
 			return;
-		// 1) 编辑 → 起/续消抖计时(Revision 是单调的内容变更计数)。
 		const uint64_t revision = m_ShaderBuffer.Revision();
 		if (revision != m_ShaderSeenRevision)
 		{
 			m_ShaderSeenRevision = revision;
-			// MAT-FN3:材质函数库不编译 —— 不记编辑时刻,状态行也就不会停在"编译中…"。
 			if (!m_ShaderIsLibrary)
 			{
 				m_ShaderEditTime = now;
-				m_ShaderLastEditTime = now;   // MAT-UI2:诊断定稿计时(投递时不清零)
+				m_ShaderLastEditTime = now;
 			}
 		}
-		// 2) 消费后台结果 —— 只有主线程会 Install / 改预览材质。
 		ShaderCompileOutcome outcome;
 		bool haveOutcome = false;
 		{
@@ -213,7 +195,6 @@ void MaterialEditorPanel::PumpShaderCompile(double now){
 			m_ShaderCompileInFlight = false;
 			if (outcome.Source != m_ShaderBuffer.Text())
 			{
-				// 这份结果对应的是**当时**的源:源已经变了就当过期丢掉(下一步会编译最新源)。
 				WLD_CORE_INFO("[material-ui] shader compile #{0} dropped (source changed)", outcome.Serial);
 			}
 			else
@@ -221,10 +202,6 @@ void MaterialEditorPanel::PumpShaderCompile(double now){
 				ApplyShaderCompileOutcome(outcome);
 			}
 		}
-		// 3) 单飞投递:有请求在飞就不投;消抖到点(或强制:打开 / 重载 / Compile 按钮)才投。
-		// MAT-FN3:材质函数库(`shaders/lib/**`)没有 `Evaluate` 入口,不当作材质编译 ——
-		// 打开 / 编辑 / 保存都不投递(依赖它的材质各自编译)。上面第 2 步照常消费旧结果,
-		// 单飞标记不会卡住(换文档后仍能编译)。
 		if (m_ShaderIsLibrary)
 			return;
 		if (m_ShaderCompileInFlight)
@@ -245,11 +222,6 @@ void MaterialEditorPanel::PumpShaderCompile(double now){
 bool MaterialEditorPanel::PreviewParamTableMatchesMaterial() const{
 		if (!m_Material)
 			return true;
-		// 判据只看"内存注解里有的参数,材质的表里有没有、类型一不一样":
-		//  - 内存多出来的参数 → 编译出的布局里有这个成员,渲染侧却拿不到它的声明
-		//    (decl 缺失 = PackParamValues 直接失败 → 整块写零 → 预览全黑);
-		//  - 同名但类型不同 → 偏移/宽度按错的口径写,颜色/向量会读错;
-		//  - 内存少掉的参数不影响打包(布局里没有它,表里多一条而已)。
 		const std::vector<MaterialParamDecl>& table = m_Material->Params();
 		for (const MaterialParamDecl& decl : m_ShaderParams)
 		{
@@ -263,19 +235,14 @@ bool MaterialEditorPanel::PreviewParamTableMatchesMaterial() const{
 
 void MaterialEditorPanel::ResetFocusAfterPanelBlankClick(Wui::WuiContext& ctx, const Wui::WuiRect& panelRect, Wui::WuiId focusAtFrameStart){
 		if (focusAtFrameStart == 0 || ctx.Focus() != focusAtFrameStart)
-			return;   // 本帧没有焦点 / 已经有控件接手了焦点(点开下拉、拖滑条、点代码列…)
+			return;
 		if (!ctx.Input().MouseClicked[0] || ctx.IsPointerClickConsumed())
-			return;   // 没有点击,或这一下已被弹层(模态 / 下拉)消费
-		// 只认"落在这个面板里"的点击:窗口内坐标系由宿主给出,点到别的面板/视口不归本面板管。
+			return;
 		if (!ctx.HitTestRaw(panelRect, ctx.Input().MousePos))
 			return;
-		// 落在"会自己接手焦点"的控件上(滑条 / 输入框 / 下拉 / 代码列 / 分隔条):这一下归它,
-		// 重复点同一个控件不该把状态清掉(拖动条体时会重复按下同一个 id)。
 		for (const Wui::WuiRect& rect : m_FocusOwningRects)
 			if (ctx.HitTestRaw(rect, ctx.Input().MousePos))
 				return;
-		// 点在空白(或不吃焦点的按钮/复选框)上 = 结束聚焦/选中态:焦点环下一帧不再画;
-		// 读屏与脚本读到的 focused 也回到 false(两个通道同源:都看 ctx.Focus())。
 		ctx.SetFocus(0);
 	}
 
@@ -285,7 +252,6 @@ void MaterialEditorPanel::ApplyShaderCompileOutcome(const ShaderCompileOutcome& 
 		m_ShaderCompileFailed = !outcome.Success;
 		if (!outcome.Success)
 		{
-			// 编译失败:**不 Install** —— 上一份可用管线继续用,预览不得变黑。
 			std::string firstError;
 			for (const ShaderDiagnostic& diagnostic : outcome.Diagnostics)
 			{
@@ -314,11 +280,8 @@ void MaterialEditorPanel::ApplyShaderCompileOutcome(const ShaderCompileOutcome& 
 		}
 		if (m_ShaderParseError.empty())
 			m_ShaderErrorLine = 0;
-		// 记住这份成功产物:保存成功时用它把路径键提升到同一份内容(不再多跑一次编译器)。
 		m_ShaderLastArtifact = outcome.Artifact;
 		m_ShaderLastArtifactSource = outcome.Source;
-		// 键按"这份源是否等于磁盘内容"选(而不是按请求时刻的脏标记):
-		//   相等 = 已保存内容 → 路径键(场景也换);不等 = 未保存的实时改动 → 预览键(只有预览变)。
 		const bool savedContents = !m_ShaderDiskText.empty() && outcome.Source == m_ShaderDiskText;
 		const std::string key = savedContents ? ShaderPathKey() : ShaderPreviewKey();
 		std::string summary = Wui::Tr("panel.material.shader.compile.ok", "Compiled: ")
@@ -335,13 +298,6 @@ void MaterialEditorPanel::ApplyShaderCompileOutcome(const ShaderCompileOutcome& 
 				" — no Install: the shader has no logical path yet");
 			return;
 		}
-		// MAT-UI3b(用户 2026-09-25「把 tint 那行复制一次、改名,左侧预览就变黑了」):
-		// 未保存的注解改动里**新增/改名/改类型**的参数,材质的注解表(磁盘那份)还没有 ——
-		// 布局(按内存注解编译)与表对不上时渲染侧打包参数块会失败并退到零值(整块清零),
-		// 预览就是全黑。这里先不 Install,预览继续用上一份可用管线(参数默认值照旧可见),
-		// 并在状态行说清"保存后才进预览"。
-		// 取证开关(WLD_MATERIAL_PREVIEW_LAYOUT_GUARD=0)= 关掉这道守卫、回到旧行为(照装):
-		// 探针用它做"改前 vs 改后"的**同一二进制**对照(旧行为:渲染侧打包失败 → 写零 → 预览全黑)。
 		static const bool previewLayoutGuardDisabled = []
 		{
 			const char* value = std::getenv("WLD_MATERIAL_PREVIEW_LAYOUT_GUARD");
@@ -360,10 +316,6 @@ void MaterialEditorPanel::ApplyShaderCompileOutcome(const ShaderCompileOutcome& 
 			MaterialSurfaceRuntime::Install(key, outcome.Artifact);
 		if (install.Success)
 		{
-			// 预览材质指向本次的键:未保存时用 `<路径>#preview`(只有预览变),
-			// 保存后才指回路径键(与场景共用同一份已发布管线)。
-			// 键走 Material::SetSurfaceKeyOverride(不是 ShaderPath):预览替身材质没有
-			// 自己的着色器引用,覆盖键只影响渲染侧的管线选择,不写盘、不读注解。
 			if (m_Material)
 				m_Material->SetSurfaceKeyOverride(key);
 			m_ShaderInstalledKey = key;
@@ -376,7 +328,6 @@ void MaterialEditorPanel::ApplyShaderCompileOutcome(const ShaderCompileOutcome& 
 		}
 		else
 		{
-			// 内核给了结构化原因(后端不支持 / 变体建不出来 / 设备缺失):照实报,预览保持上一份。
 			m_ShaderCompileStatus = summary + Wui::Tr("panel.material.shader.compile.not_published",
 				" — the pipeline was not published: ")
 				+ (install.Error.empty()
@@ -390,10 +341,8 @@ void MaterialEditorPanel::ApplyShaderCompileOutcome(const ShaderCompileOutcome& 
 
 std::string MaterialEditorPanel::ShaderCompileStatusLine() const{
 		std::string status;
-		// MAT-FN3:库文件永不投递编译,状态行也就没有"编译中…"可言。
 		const bool debouncePending = !m_ShaderIsLibrary && m_ShaderEditTime > 0.0
 			&& m_ShaderBuffer.Revision() != m_ShaderRequestedRevision;
-		// MAT-UI2:编辑后 1s 内的编译结果只是"过程",不当最终错误展示(用户报"代码还没写完就报")。
 		const bool unsettled = ShaderDiagnosticsUnsettled();
 		if (m_ShaderCompileInFlight)
 		{
@@ -431,7 +380,6 @@ bool MaterialEditorPanel::ShaderDiagnosticsUnsettled() const{
 		const double now = ShaderWallClockSeconds();
 		if (m_ShaderLastEditTime > 0.0 && (now - m_ShaderLastEditTime) < kShaderDiagnosticsSettleSeconds)
 			return true;
-		// 括号没闭合 = 明显写一半:即使停手也不急着把错误当定稿(避免"刚打完 { 就报错")。
 		int braces = 0;
 		int parens = 0;
 		int brackets = 0;
@@ -520,14 +468,12 @@ void MaterialEditorPanel::PollShaderDiskChange(double now){
 			return;
 		if (m_ShaderDiskStampValid && writeTime == m_ShaderDiskWriteTime && size == m_ShaderDiskSize)
 			return;
-		// 指纹变了(可能是别的窗口保存 / 外部编辑器改写):读内容再比对,只有真的变了才算。
 		std::ifstream input(diskPath, std::ios::binary);
 		if (!input.is_open())
 			return;
 		std::string text((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
 		if (text == m_ShaderDiskText)
 		{
-			// 只是时间戳/大小变了(内容相同):更新指纹,不当成外部改动。
 			m_ShaderDiskWriteTime = writeTime;
 			m_ShaderDiskSize = size;
 			m_ShaderDiskStampValid = true;
@@ -535,7 +481,6 @@ void MaterialEditorPanel::PollShaderDiskChange(double now){
 		}
 		if (m_ShaderBuffer.Dirty())
 		{
-			// 缓冲有未保存改动 → 只提示,**绝不**覆盖用户的输入。
 			if (!m_ShaderDiskChangedNotice)
 				WLD_CORE_INFO("[material-ui] shader '{0}' changed on disk; unsaved edits kept", m_ShaderPath);
 			m_ShaderDiskChangedNotice = true;
@@ -544,7 +489,6 @@ void MaterialEditorPanel::PollShaderDiskChange(double now){
 			m_ShaderDiskStampValid = true;
 			return;
 		}
-		// 缓冲未修改 → 重新载入 + 重编译 + Install(路径键)(用户口径:D2 的"已保存版本"路径)。
 		m_ShaderBuffer.SetText(text);
 		m_ShaderHighlight.Clear();
 		RefreshShaderParams();
@@ -576,14 +520,10 @@ float MaterialEditorPanel::DrawShaderDiagnostics(Wui::WuiContext& ctx, const Wui
 			const ShaderDiagnostic& diagnostic = m_ShaderDiagnostics[static_cast<size_t>(index)];
 			const Wui::WuiRect rowRect { rect.X, rect.Y + used, std::max(40.0f, rect.W), rowHeight };
 			const bool hovered = ctx.IsHovered(rowRect);
-			// T2c:只有**用户源**行列号的条目真的会跳行(T2b),所以也只有它们才带"可点击"
-			// 的视觉/无障碍 affordance —— 非用户源行(包装模板上下文)不再给手型光标,
-			// 也不登记 interactive,避免"看起来能点、点了不动"。
 			const bool canJump = diagnostic.InUserSource && diagnostic.Line > 0;
 			Wui::HoverRow(ctx, rowRect, hovered, false, theme, 2.0f);
 			const bool isError = diagnostic.Severity != "warning";
 			const std::string text = FormatShaderDiagnostic(diagnostic);
-			// Slang-B1:前 5 类诊断给"这是什么 + 怎么修"(悬停可见 + 同一条进无障碍 tooltip)。
 			const std::string help = ShaderDiagnosticHelp(diagnostic);
 			Wui::Label(ctx, { rowRect.X + 4.0f, rowRect.Y + 1.0f },
 				EllipsizeToWidth(ctx, text, std::max(40.0f, rowRect.W - 8.0f), 11.0f),
@@ -601,7 +541,6 @@ float MaterialEditorPanel::DrawShaderDiagnostics(Wui::WuiContext& ctx, const Wui
 				node.Label = Wui::Tr("panel.material.shader.diagnostic.label", "Diagnostic ")
 					+ std::to_string(index + 1);
 				node.Value = text;
-				// 不可跳行的行不要在 tooltip 里承诺"点击跳行"(affordance 与真实行为一致)。
 				std::string tooltip = canJump
 					? text + "\n" + Wui::Tr("panel.material.shader.diagnostic.hint",
 						"Click to move the caret to this line in the code column.")
@@ -615,12 +554,8 @@ float MaterialEditorPanel::DrawShaderDiagnostics(Wui::WuiContext& ctx, const Wui
 				node.Visible = true;
 				Wui::WuiAccessibility::Get().Register(node);
 			}
-			// T2b:只有**用户源**行列号的条目可点击跳行 —— 包装模板上下文行(非用户源的
-			// `In file included from …surface_wrapper.slang:386`)的 Line 是模板行号,
-			// 点它会跳到用户缓冲区的无关位置。
 			if (hovered && ctx.IsClicked(rowRect) && canJump)
 			{
-				// 跳行:光标落到该行行首(错误行由 options.ErrorLine 标红;控件自己跟随光标滚动)。
 				const std::pair<size_t, size_t> range = m_ShaderBuffer.LineRange(diagnostic.Line - 1);
 				m_ShaderBuffer.SetCaret(range.first);
 				ctx.SetFocus(Wui::HashId("material.shader.code"));
@@ -654,7 +589,6 @@ void MaterialEditorPanel::RefreshShaderParams(){
 			m_ShaderParseError = error.empty()
 				? Wui::Tr("panel.material.shader.parse_error.fallback",
 					"the parameter annotations could not be parsed") : error;
-			// 内核的错误格式固定为 `<行>:<列>: <原因>`(1 基)—— 行号直接进代码编辑器的红标。
 			const size_t colon = m_ShaderParseError.find(':');
 			if (colon != std::string::npos && colon > 0)
 			{
@@ -667,15 +601,8 @@ void MaterialEditorPanel::RefreshShaderParams(){
 			return;
 		}
 		m_ShaderParams = std::move(parsed);
-		// 文本编辑缓冲跟随新表重建(参数名集合可能变了)。
 		m_ShaderParamTextBuffers.clear();
-		m_TextureChoiceNote.clear();     // M4-TEX-P11:换文档时上一份文档的导入反馈一起清
-		// Slang-S7 修复(关键):预览替身材质也要像 `.wmat` 一样**引用这份 shader**,
-		// 否则它没有注解表 → 参数(尤其贴图)解析不出默认值 → 引擎绑白色 1×1 →
-		// 法线贴图退化成 (1,1,1) → 光照≈0 → 代码形态预览**全黑**。
-		// 渲染侧的管线选择仍只认 `SetSurfaceKeyOverride` 的键(未保存编辑只进预览)。
-		// MAT-FN3:材质函数库不是材质,预览替身材质**不引用**它(否则渲染侧会把它当成
-		// 材质着色器去装配管线);库文件下预览只是引擎默认表面。
+		m_TextureChoiceNote.clear();
 		if (m_Material && !m_ShaderPath.empty() && !m_ShaderIsLibrary)
 		{
 			m_Material->SetShaderPath(m_ShaderPath);
@@ -688,8 +615,6 @@ void MaterialEditorPanel::RefreshShaderParams(){
 void MaterialEditorPanel::ApplyShaderDefaultsToPreview(){
 		if (!m_Material || m_ShaderParams.empty())
 			return;
-		// 名字映射(约定,写在报告与工具提示里):S3 才会用**编译后的管线**渲染预览,
-		// 本批让最常见的几个名字反映进替身材质,拖参数时能立刻看到预览变化。
 		MaterialDesc desc = m_Material->GetDesc();
 		for (const MaterialParamDecl& decl : m_ShaderParams)
 		{
@@ -731,24 +656,14 @@ void MaterialEditorPanel::ApplyShaderDefaultsToPreview(){
 			}
 		}
 		m_Material->SetDesc(desc);
-		// Slang-S7 修复:上面的"名字白名单"只覆盖历史约定名(basecolor/albedo/normal/…),
-		// 一旦用户用别的名字(如 albedoMap/normalMap/tint)就全不命中 → 替身材质贴图槽为空 →
-		// 引擎绑白色 1×1 → 法线贴图退化 → 预览全黑。
-		// 正确语义与 `.wmat` 无覆盖时一致:**注解默认值就是这份材质的生效值**。
-		// 因此这里把全部注解默认值显式写进预览材质的参数表(surface 管线的参数块/贴图槽按它绑定)。
 		for (const MaterialParamDecl& decl : m_ShaderParams)
 			m_Material->SetParamOverride(decl.Name, decl.Default);
 	}
 
 
-	// MAT-UI45:拖动中的值只进**预览替身材质**的参数覆盖(SetParamOverride 在值真的变了时才
-	// BumpRevision → 渲染侧按新 Revision 重打包参数块 → 预览逐帧跟随),不改源码文本。
-	// 正式值仍在松手那一帧写进注解(一次撤销步);写回失败时调用方会把覆盖撤回。
 void MaterialEditorPanel::ApplyShaderParamLivePreview(const MaterialParamDecl& decl, const std::string& valueText){
 		if (!m_Material || valueText.empty())
 			return;
-		// 值方言与注解默认值同一份(控件返回的就是这个方言);这里只做"必须可归一"的前置校验,
-		// 坏值(半截输入 / 非法分量)不进预览。类型判定交给 Material::SetParamOverride。
 		std::string normalized = valueText;
 		if (!NormalizeParamValue(decl.Type, normalized, &normalized, nullptr))
 			return;
@@ -757,11 +672,6 @@ void MaterialEditorPanel::ApplyShaderParamLivePreview(const MaterialParamDecl& d
 
 
 bool MaterialEditorPanel::WriteShaderParamDefault(MaterialParamDecl decl, const std::string& valueText){
-		// 1) 先按内核方言规范化(颜色补齐 4 个分量、浮点最短往返),失败就不改文件。
-		// MAT-UI3b(用户 2026-09-25「图片选取后无法选回无」):贴图路径必须**带引号**写回注解。
-		// NormalizeParamValue(Texture2D) 的输出是**去引号**的路径(空 = 空串),旧代码把它的结果
-		// 直接写回去,于是"选回 (无)"会写成 `= group(...)`(默认值整体消失)→ 回读校验不通过 →
-		// 回滚 + "无法把默认值写回注解",表现就是选了图之后再也清不掉。这里补引号后写。
 		std::string normalized = valueText;
 		std::string error;
 		if (decl.Type == ParamType::Texture2D)
@@ -774,7 +684,6 @@ bool MaterialEditorPanel::WriteShaderParamDefault(MaterialParamDecl decl, const 
 				m_ShaderStatusIsError = true;
 				return false;
 			}
-			// 空路径 = 引擎绑白色 1×1(与 `.wmat` 的空贴图字段同一语义),注解里写成 `""`。
 			normalized = "\"" + path + "\"";
 		}
 		else if (!NormalizeParamValue(decl.Type, normalized, &normalized, &error))
@@ -784,10 +693,8 @@ bool MaterialEditorPanel::WriteShaderParamDefault(MaterialParamDecl decl, const 
 			m_ShaderStatusIsError = true;
 			return false;
 		}
-		// 2) 在源码里定位这条注解(`//! param <type> <name> = …`),只替换默认值那一段 ——
-		//    范围、单位、分组、显示名原样保留(它们是用户在文件里写的排版)。
 		const std::string text = m_ShaderBuffer.Text();
-		std::vector<std::pair<size_t, size_t>> lines;   // [start,end) 不含换行
+		std::vector<std::pair<size_t, size_t>> lines;
 		{
 			size_t start = 0;
 			while (start <= text.size())
@@ -809,7 +716,6 @@ bool MaterialEditorPanel::WriteShaderParamDefault(MaterialParamDecl decl, const 
 				continue;
 			std::string_view view(lineText);
 			view.remove_prefix(marker + 3);
-			// 逐 token:param <type> <name> =
 			auto skipSpaces = [](std::string_view& v)
 			{
 				while (!v.empty() && (v.front() == ' ' || v.front() == '\t' || v.front() == '\r'))
@@ -837,15 +743,9 @@ bool MaterialEditorPanel::WriteShaderParamDefault(MaterialParamDecl decl, const 
 				continue;
 			view.remove_prefix(1);
 			skipSpaces(view);
-			// 默认值一直取到 `[` / `unit(` / `group(` / `label(` / `doc(` 或行尾(行尾可能带 '\r')。
-			// MAT-FN2(收尾 MAT-UI7a §3 点名的遗留):终点表必须与写出侧
-			// (`FormatMaterialParamAnnotation`)认得**同一组字段** —— 旧表漏了 `doc(`,于是
-			// `= 0.4 doc("…")`(doc 排在第一位、无范围/无 unit/group/label)在面板改默认值时
-			// 会被整段当成默认值替换掉:说明静默消失,而且回读校验还是通过。
-			// 行尾注释 ` //`(空白后紧跟)同理:它不是默认值的一部分。
 			const size_t valueOffsetInView = lineText.size() - (marker + 3) - view.size();
 			size_t valueLength = 0;
-			bool inQuotes = false;   // 引号内的 `//` 是贴图路径(如 "textures//Icon.png"),不是注释
+			bool inQuotes = false;
 			while (valueLength < view.size())
 			{
 				const char c = view[valueLength];
@@ -853,7 +753,6 @@ bool MaterialEditorPanel::WriteShaderParamDefault(MaterialParamDecl decl, const 
 					inQuotes = !inQuotes;
 				if (c == '[' || c == '\r' || c == '\n')
 					break;
-				// 只看行内切片:紧跟 value 的 ` unit(` / ` group(` / ` label(` / ` doc(` 是下一段。
 				if (c == ' ' && !inQuotes)
 				{
 					const std::string_view rest = view.substr(valueLength + 1);
@@ -864,18 +763,14 @@ bool MaterialEditorPanel::WriteShaderParamDefault(MaterialParamDecl decl, const 
 				}
 				++valueLength;
 			}
-			// 去掉尾部空白(不是默认值的一部分)。
 			while (valueLength > 0 && (view[valueLength - 1] == ' ' || view[valueLength - 1] == '\t'))
 				--valueLength;
-			// valueOffsetInView 是"从 `//!` 之后到默认值起点"的消费长度,所以绝对位置要加上
-			// 行内 `//!` 的位置与它自己的 3 个字符。
 			const size_t replaceStart = line.first + marker + 3 + valueOffsetInView;
 			const size_t replaceLength = valueLength;
 			const std::string updated = text.substr(0, replaceStart) + normalized
 				+ text.substr(replaceStart + replaceLength);
 			const std::string before = text;
-			m_ShaderBuffer.ReplaceAll(updated);   // 整篇替换 = 一次撤销步
-			// 3) 解析回读:新默认值必须被注解解析器读成我们写的那份(否则回滚,不留下坏文件)。
+			m_ShaderBuffer.ReplaceAll(updated);
 			std::vector<MaterialParamDecl> check;
 			std::string checkError;
 			const MaterialParamDecl* found = nullptr;
@@ -887,7 +782,6 @@ bool MaterialEditorPanel::WriteShaderParamDefault(MaterialParamDecl decl, const 
 				valueMatches = found->Default == normalized;
 				if (!valueMatches)
 				{
-					// 解析器可能对值做了等价规范化(贴图去引号、颜色补 alpha):按规范化结果比一次。
 					std::string written;
 					std::string readBack;
 					if (NormalizeParamValue(decl.Type, normalized, &written, nullptr)
@@ -932,7 +826,6 @@ void MaterialEditorPanel::SaveShaderDocument(){
 		std::error_code dirError;
 		if (!target.parent_path().empty())
 			std::filesystem::create_directories(target.parent_path(), dirError);
-		// 临时文件 + 同目录原子替换(与脚本编辑器/材质保存同一口径:失败保留内存内容)。
 		const std::filesystem::path temporary = target.parent_path()
 			/ (target.filename().string() + ".tmp-" + std::to_string(static_cast<unsigned long>(GetCurrentProcessId())));
 		{
@@ -984,7 +877,6 @@ void MaterialEditorPanel::SaveShaderDocument(){
 		}
 		m_ShaderBuffer.MarkSaved();
 		RefreshShaderParams();
-		// M4-S3(D2):保存成功 = 写盘 + Install("<路径>", artifact)—— 这时场景才换管线。
 		m_ShaderDiskText = m_ShaderBuffer.Text();
 		RecordShaderDiskStamp(m_ShaderDiskText);
 		m_ShaderDiskChangedNotice = false;
@@ -998,7 +890,6 @@ void MaterialEditorPanel::SaveShaderDocument(){
 				MaterialSurfaceRuntime::Install(key, m_ShaderLastArtifact);
 			if (install.Success)
 			{
-				// 预览材质从 `<路径>#preview` 指回普通键:场景与预览从此共用同一份已发布管线。
 				if (m_Material)
 					m_Material->SetSurfaceKeyOverride(key);
 				m_ShaderInstalledKey = key;
@@ -1025,9 +916,6 @@ void MaterialEditorPanel::SaveShaderDocument(){
 		}
 		else
 		{
-			// 带错保存 / 编译还没回来:照常写盘(用户意图),但不 Install ——
-			// 场景继续用上一份可用管线(D6:不做静默降级,状态行说明)。
-			// MAT-FN3:库文件不编译,状态行不能写"编译中…"(它永远不会编译成管线)。
 			const std::string reason = m_ShaderIsLibrary
 				? Wui::Tr("panel.material.shader.library.status_saved",
 					"material function library — not compiled or baked on its own; materials pick it up "
@@ -1041,16 +929,12 @@ void MaterialEditorPanel::SaveShaderDocument(){
 							"compiling — the scene keeps the last good pipeline until it succeeds")));
 			m_ShaderStatus = Wui::Tr("panel.material.shader.status.saved", "Saved ") + m_ShaderPath
 				+ " (" + reason + ")";
-			// 带错保存本身不算操作失败(文件确实写下去了);只有发布失败才是错误色。
 			m_ShaderStatusIsError = publishFailed;
 		}
 		WLD_CORE_INFO("[material-ui] saved shader '{0}' ({1} bytes)", m_ShaderPath, m_ShaderBuffer.Text().size());
 	}
 
 
-	// MAT-INTEL:轻量格式化 —— 只动空白/缩进(规则表见 SlangFormat.h),语义不变。
-	// 一次 ReplaceAll = 一步撤销历史,所以 Ctrl+Z 回到格式化前的原文。
-	// 状态行复用脚本编辑器已有的两条键(语言包不在本单边界内;新键会被 audit-localization 判缺失)。
 void MaterialEditorPanel::ApplyShaderFormat(){
 		const std::size_t beforeBytes = m_ShaderBuffer.Text().size();
 		const std::string formatted = FormatSlangSource(m_ShaderBuffer.Text());
@@ -1073,7 +957,7 @@ void MaterialEditorPanel::ApplyShaderFormat(){
 bool MaterialEditorPanel::OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt){
 		(void)alt;
 		if (!m_ShaderMode)
-			return false;   // `.wmat` 形态不抢键(既有接线不变)
+			return false;
 		if (!ctrl)
 			return false;
 		if (keyCode == KeyCodes::S)
@@ -1088,8 +972,6 @@ bool MaterialEditorPanel::OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bo
 		}
 		if (keyCode == KeyCodes::F && shift)
 		{
-			// MAT-INTEL:Ctrl+Shift+F = 轻量格式化(与脚本编辑器同一键位;Ctrl+S/Ctrl+R 已占用,
-			// CodeEditor 自身只消费 Ctrl+S/A/C/X/V/Z/Y,不冲突)。
 			m_PendingShaderFormat = true;
 			return true;
 		}

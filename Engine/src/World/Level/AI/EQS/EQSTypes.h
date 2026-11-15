@@ -18,17 +18,17 @@ namespace World::EQS
 {
 	enum class TestPurpose : uint8_t
 	{
-		ScoreOnly = 0,      // 仅加权打分，不淘汰
-		FilterOnly = 1,     // 仅硬过滤（不符合阈值直接淘汰）
-		FilterAndScore = 2  // 先硬过滤淘汰，合格者再加权打分
+		ScoreOnly = 0,
+		FilterOnly = 1,
+		FilterAndScore = 2
 	};
 
 	enum class ScoringCurve : uint8_t
 	{
-		Linear = 0,         // 线性递增 (越大越好)
-		Inverse = 1,        // 反向递减 (越小/越近越好)
-		ClampedGaussian = 2,// 高斯钟形曲线 (中心理想值拿满分，两端衰减，用于最佳交战/贴墙距离)
-		StepThreshold = 3   // 阶跃阈值
+		Linear = 0,
+		Inverse = 1,
+		ClampedGaussian = 2,
+		StepThreshold = 3
 	};
 
 	struct WLD_API EQSCandidateItem
@@ -36,9 +36,9 @@ namespace World::EQS
 		glm::vec3 Position { 0.0f };
 		float TotalScore { 0.0f };
 		bool FilteredOut { false };
-		int FilteredByTest { -1 }; // 被哪个准则淘汰 (-1 = 未淘汰)
-		std::vector<float> TestScores; // 每个准则的加权得分
-		std::vector<float> TestRawValues; // 每个准则的测量原始物理读数 (距离m, 角度°, 遮挡率等)
+		int FilteredByTest { -1 };
+		std::vector<float> TestScores;
+		std::vector<float> TestRawValues;
 	};
 
 	struct WLD_API EQSQueryContext

@@ -10,7 +10,6 @@ namespace World::UI
 {
 	namespace
 	{
-		// ---------------- 解析 ----------------
 
 		struct ParseCtx
 		{
@@ -218,7 +217,6 @@ namespace World::UI
 					out.Layout.Columns = columns.as<int>();
 				if (const YAML::Node rowMajor = layout["RowMajor"])
 					out.Layout.RowMajor = rowMajor.as<bool>();
-				// M45:AutoSize(缺省 false = 旧文档行为不变;缺省不写回,见序列化)。
 				if (const YAML::Node autoSize = layout["AutoSize"])
 					out.Layout.AutoSize = autoSize.as<bool>();
 			}
@@ -244,7 +242,6 @@ namespace World::UI
 			return ParseChildren(node, path, out.Children, ctx);
 		}
 
-		// ---------------- 序列化 ----------------
 
 		bool AnchorIsDefault(const UiAnchor& a) { return IsDefaultAnchor(a); }
 
@@ -301,7 +298,6 @@ namespace World::UI
 					out << YAML::Key << "Columns" << YAML::Value << node.Layout.Columns;
 				if (node.Layout.Kind == UiLayoutKind::Flex)
 					out << YAML::Key << "RowMajor" << YAML::Value << node.Layout.RowMajor;
-				// M45:AutoSize 非默认才写,且**追加在映射末尾** —— 既有键序与旧文档逐字节不变。
 				if (node.Layout.AutoSize)
 					out << YAML::Key << "AutoSize" << YAML::Value << true;
 				out << YAML::EndMap;
@@ -345,7 +341,6 @@ namespace World::UI
 		}
 	}
 
-	// ---------------- 公开接口 ----------------
 
 	bool UiDocumentIO::Parse(std::string_view text, UiDocument& out, std::string* error)
 	{
@@ -450,7 +445,6 @@ namespace World::UI
 				}
 			}
 
-			// M14:文档级主题令牌(追加键;缺失 = 旧文档,行为不变)。与 `Styles` 同形。
 			if (const YAML::Node tokens = root["Tokens"])
 			{
 				if (!tokens.IsSequence())

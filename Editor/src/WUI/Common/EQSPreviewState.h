@@ -25,7 +25,7 @@ namespace World
 		float GaussianSigma = 1.25f;
 		std::string ScriptPath;
 		bool Enabled = true;
-		bool Expanded = false;   // 手风琴展开状态
+		bool Expanded = false;
 	};
 
 	struct EQSCandidatePreview
@@ -48,18 +48,15 @@ namespace World
 		float BestScore { 0.0f };
 		std::vector<EQSCandidatePreview> Candidates;
 
-		// 诊断指标
 		size_t TotalSampleCount = 0;
 		size_t QualifiedCount = 0;
 		size_t HardFilteredCount = 0;
 		float ExecutionTimeMs = 0.0f;
 		int SelectedCandidateIdx = -1;
 
-		// 资产与工作台模式
 		std::string BoundAssetPath;
-		uint8_t ConfigTab = 0; // 0: 战术预设 (Presets), 1: 独立资产 (.weqs Asset), 2: 战术决策规则 (Tactical Rules)
+		uint8_t ConfigTab = 0;
 
-		// 流水线测试项栈与配置
 		std::vector<EQSTestItem> PipelineTests;
 		uint8_t GeneratorMode = 0; // 0: Projected Grid, 1: Concentric Circle, 2: Around Obstacles, 3: Cone
 		float QueryRadius = 20.0f;
@@ -70,7 +67,6 @@ namespace World
 		uint32_t ThreatEntityHint = 0;
 		uint8_t QueryMode = 0; // 0: Cover, 1: Flank, 2: Retreat, 3: Sniper
 
-		// 战术核心权重微调
 		float OcclusionWeight = 1.8f;
 		float WallProximityWeight = 1.2f;
 		float OptimalDistance = 8.0f;

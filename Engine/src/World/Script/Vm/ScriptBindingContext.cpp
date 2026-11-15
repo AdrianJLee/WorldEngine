@@ -12,8 +12,6 @@ namespace World
 {
 	namespace
 	{
-		// 闭包 upvalue:C++ 可调用对象的共享所有权。
-		// Luau 的 GC 调用 dtor 时才析构,所以脚本侧持有该函数多久,std::function 就活多久。
 		struct NativeCallableHolder
 		{
 			ScriptNativeFunction Function;
@@ -22,14 +20,12 @@ namespace World
 		struct ConstructorHolder
 		{
 			ScriptConstructorFunction Function;
-			ScriptDestructorFunction Destructor;   // 非空 → userdata 载荷前有 UserdataHeader
+			ScriptDestructorFunction Destructor;
 			std::size_t UserdataSize = 0;
 			std::size_t UserdataOffset = 0;
 			int UserdataTag = -1;
 		};
 
-		// T2 追加:带析构的类型在对象前放一个头,头里存析构函数本身。
-		// 这样 lua_setuserdatadtor 的转发函数不需要按 tag 区分类型(内存里就带着答案)。
 		struct UserdataHeader
 		{
 			ScriptDestructorFunction Destructor;
@@ -53,8 +49,6 @@ namespace World
 			static_cast<ConstructorHolder*>(data)->~ConstructorHolder();
 		}
 
-		// 把 C++ 异常/失败文本变成 "chunk:line: <文本>" 的 Lua error。
-		// 调用前栈顶必须已经是错误文本;此处只加位置前缀,不分配 C++ 对象(longjmp 安全)。
 		[[noreturn]] void RaiseWithLocation(lua_State* state)
 		{
 			luaL_where(state, 1);
@@ -63,8 +57,6 @@ namespace World
 			lua_error(state);
 		}
 
-		// 成员函数 trampoline:参数按 Lua 原样装箱(含 `obj:Method()` 的 self),
-		// 返回值装箱回栈;C++ 异常转成脚本可捕获的 Lua error。
 		int NativeFunctionTrampoline(lua_State* state)
 		{
 			const auto* holder = static_cast<const NativeCallableHolder*>(lua_touserdata(state, lua_upvalueindex(1)));
@@ -77,8 +69,6 @@ namespace World
 			const int argumentCount = lua_gettop(state);
 			bool ok = false;
 			{
-				// 所有 C++ 对象都活在这个作用域里:错误文本先压进 Lua 栈(那边会拷贝),
-				// 离开作用域析构完再 lua_error —— longjmp 不跳过析构。
 				std::string message;
 				ScriptValue result;
 				{
@@ -116,7 +106,6 @@ namespace World
 			return 1;
 		}
 
-		// 构造函数 trampoline:先按登记尺寸分配带元表的 userdata,再交给 C++ 就地构造。
 		int ConstructorTrampoline(lua_State* state)
 		{
 			const auto* holder = static_cast<const ConstructorHolder*>(lua_touserdata(state, lua_upvalueindex(1)));
@@ -164,7 +153,6 @@ namespace World
 				{
 					if (message.empty())
 						message = "constructor failed";
-					// 构造未完成 → 不能调用对象析构;把 tag 换到 0(无析构)再抛错。
 					if (holder->UserdataOffset)
 						lua_setuserdatatag(state, -1, 0);
 					lua_pushstring(state, message.c_str());
@@ -191,8 +179,6 @@ namespace World
 			lua_pushcclosurek(state, &ConstructorTrampoline, "new", 1, nullptr);
 		}
 
-		// 栈顶 userdata 的 tag/尺寸双重校验(tag 相同但尺寸不同 = 调用方串了类型)。
-		// 返回对象地址:带析构的类型对象前有一个 UserdataHeader,offset 就是它。
 		void* CheckUserdataAtTop(lua_State* state, int tag, std::size_t expectedSize, std::size_t offset)
 		{
 			if (lua_type(state, -1) != LUA_TUSERDATA)
@@ -219,7 +205,7 @@ namespace World
 			std::string Name;
 			int Tag = -1;
 			std::size_t UserdataSize = 0;
-			std::size_t UserdataOffset = 0;   // >0 = 对象前有 UserdataHeader
+			std::size_t UserdataOffset = 0;
 			ScriptDestructorFunction Destructor;
 			ScriptTableRef Methods;
 			ScriptTableRef Metatable;
@@ -299,7 +285,6 @@ namespace World
 			return fail("script userdata tag pool is exhausted");
 
 		lua_State* state = vm.State();
-		// 全局名不能被占用:注册盖掉库表(或另一个类型)会让"注册生效"变成静默的行为改变。
 		lua_getfield(state, LUA_GLOBALSINDEX, desc.Name);
 		const bool occupied = lua_type(state, -1) != LUA_TNIL;
 		lua_pop(state, 1);
@@ -308,10 +293,8 @@ namespace World
 
 		const int tag = token->NextUserdataTag++;
 		const int base = lua_gettop(state);
-		// 有析构回调的类型在对象前放一个头(对象地址 = 载荷 + offset);其余类型布局保持不变。
 		const std::size_t userdataOffset = desc.Destructor ? sizeof(UserdataHeader) : 0;
 
-		// 方法表:既是全局表 Type,也是 userdata 元表的 __index(除非显式登记函数式 __index)。
 		const std::size_t methodHint = desc.MethodCount < 64 ? desc.MethodCount + 1 : 64;
 		lua_createtable(state, 0, static_cast<int>(methodHint));
 		const int methodsIndex = lua_gettop(state);
@@ -339,14 +322,14 @@ namespace World
 				hasIndexMeta = true;
 		}
 		lua_pushstring(state, desc.Name);
-		lua_setfield(state, metaIndex, "__type");   // 让类型错误的文本显示注册名(见 luaT_objtypenamestr)
+		lua_setfield(state, metaIndex, "__type");
 		if (!hasIndexMeta)
 		{
 			lua_pushvalue(state, methodsIndex);
 			lua_setfield(state, metaIndex, "__index");
 		}
 		lua_setreadonly(state, metaIndex, true);
-		lua_setuserdatametatable(state, tag);       // 弹出元表并绑定到 tag(不可重复赋值)
+		lua_setuserdatametatable(state, tag);
 		if (desc.Destructor)
 			lua_setuserdatadtor(state, tag, &DestroyUserdataWithHeader);
 
@@ -470,7 +453,7 @@ namespace World
 
 		lua_State* state = m_Impl->Vm->State();
 		const int base = lua_gettop(state);
-		void* payload = lua_newuserdatatagged(state, size, 0);   // tag 0:无元表、无析构
+		void* payload = lua_newuserdatatagged(state, size, 0);
 		if (!payload)
 		{
 			lua_settop(state, base);

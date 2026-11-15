@@ -149,7 +149,6 @@ namespace World::Gameplay
 			const YAML::Node root = YAML::LoadFile(path.string());
 			InputMap parsed;
 
-			// 1. 读取基础 actions
 			if (root["actions"])
 			{
 				for (const YAML::Node& entry : root["actions"])
@@ -182,7 +181,6 @@ namespace World::Gameplay
 				}
 			}
 
-			// 2. 读取基础 axes
 			if (root["axes"])
 			{
 				for (const YAML::Node& entry : root["axes"])
@@ -208,7 +206,6 @@ namespace World::Gameplay
 				}
 			}
 
-			// 3. 读取 v2 contexts (Mapping Contexts + Modifiers + Triggers)
 			if (root["contexts"])
 			{
 				for (const YAML::Node& ctxNode : root["contexts"])
@@ -216,8 +213,6 @@ namespace World::Gameplay
 					std::string ctxName = ctxNode["name"] ? ctxNode["name"].as<std::string>() : "Default";
 					int32_t priority = ctxNode["priority"] ? ctxNode["priority"].as<int32_t>() : 0;
 					bool consume = ctxNode["consume"] ? ctxNode["consume"].as<bool>() : true;
-					// R1:`default: true` = 基础上下文,装载后自动压栈(见 InputService::SetMap)。
-					// 没标这个位的上下文(载具/瞄准/菜单…)由游戏代码或脚本 PushContext/PopContext。
 					const bool autoPush = ctxNode["default"] ? ctxNode["default"].as<bool>() : false;
 
 					InputMappingContext ctx(ctxName, priority, consume);
@@ -259,9 +254,6 @@ namespace World::Gameplay
 
 			parsed.RebuildIndices();
 
-			// R1:装载期诊断。此前"文件写错了"与"文件读到了"在日志上完全一样,而查询侧对未知
-			// 动作一律返回 false/0(该容错本身是对的)⇒ 组合出"永远读不到、永远不报错"的静默失效
-			// (同一子系统上已连续踩到三次)。这里把可判定的错误在装载时一次说清。
 			if (Log::GetCoreLogger())
 			{
 				if (parsed.m_Actions.empty())
@@ -285,9 +277,6 @@ namespace World::Gameplay
 				}
 				for (const InputMappingContext& context : parsed.m_Contexts)
 				{
-					// (device, code, action) 三元组 —— **同一个键绑给不同动作是合法的**
-					// (点按=跳 / 双击=翻滚 就是这么写的,两个动作各自独立解算),所以只报
-					// "同一动作在同一上下文里被绑了两次"这种纯冗余数据。
 					std::vector<std::tuple<int, int, uint32_t>> seen;
 					for (const ActionBindingConfig& mapping : context.GetMappings())
 					{
@@ -319,10 +308,6 @@ namespace World::Gameplay
 
 	namespace
 	{
-		// M40:Save 侧的名字映射与字段发射,与上面的 ParseTrigger / ParseModifier 逐字段对称。
-		// 此前 Save **完全不写** modifiers / triggers(整个函数里 "Trigger" 出现 0 次),
-		// 于是编辑器 Input Map 面板保存一次就把它们连同注释一起抹掉 ——
-		// 实测:模板工程只重绑一个键,5 个 trigger 块全部消失(2232 -> 1523 字节)。
 		const char* TriggerTypeName(TriggerType type)
 		{
 			switch (type)
@@ -352,8 +337,6 @@ namespace World::Gameplay
 			return "deadzone";
 		}
 
-		// 只写该类型真正消费的参数(与对应 Parse* 读的键一一对应);threshold 等于默认 0.5 时省略,
-		// 于是"手写的原始文件"过一次保存后语义不变、噪声最小。
 		void WriteTrigger(YAML::Emitter& out, const InputTrigger& trigger)
 		{
 			out << YAML::BeginMap;
@@ -655,9 +638,6 @@ namespace World::Gameplay
 		if (m_Players.empty())
 			SetPlayerCount(1);
 
-		// 鼠标增量是"本帧事件"，不是可沿用的设备状态。输入源没有新事件时不会写这两个字段，
-		// 若不在 Poll 前清零，上一帧的 MouseDelta 会一直留在 Current 里：实测表现为鼠标停住后
-		// 镜头仍持续自转（raw input 路径只在非零时赋值，问题尤其明显）。滚轮同口径。
 		for (PlayerState& player : m_Players)
 		{
 			player.Current.MouseDelta = glm::vec2(0.0f);
@@ -673,7 +653,6 @@ namespace World::Gameplay
 			m_InputSource->Poll(0, m_Players[0].Current, dt);
 			InvalidateResolve();
 		}
-		// GameUI(M9): UI 吃掉指针的那一帧, 鼠标按键与滚轮一律被压下 (无窗口 headless 下保留的模拟状态也一并清零)
 		if (pointerCaptured && !m_Players.empty())
 		{
 			m_Players[0].Current.MouseButtons = 0;
@@ -754,15 +733,12 @@ namespace World::Gameplay
 		m_Map = std::move(map);
 		m_Map.RebuildIndices();
 
-		// R1:`default: true` 的上下文自动压栈,这是"触发器 / 修改器 / 上下文优先级真正生效"的前提。
-		// 状态类上下文的进出仍归游戏代码或脚本(PushContext / PopContext)。
 		m_ContextStack.clear();
 		for (const InputMappingContext& context : m_Map.Contexts())
 			if (context.IsAutoPush())
 				PushContext(context, context.GetPriority());
 
 		InvalidateResolve();
-		// 映射表换了:动作槽位数、Id 集合都可能变 ⇒ 解算缓存与触发器历史全部作废。
 		for (PlayerState& player : m_Players)
 		{
 			player.Resolved.clear();
@@ -846,17 +822,12 @@ namespace World::Gameplay
 		for (PlayerState& player : m_Players)
 		{
 			player.Previous = player.Current;
-			// R1:解算结果的历史也要滚,否则下一帧的 Pressed/Released 会把上一帧的边沿再报一次
-			// (边沿现在建立在**解算后**的 Triggered / Down 上,而不是原始按键状态上)。
 			const std::size_t count = player.Resolved.size();
 			for (std::size_t slot = 0; slot < count; ++slot)
 			{
 				player.PrevDown[slot] = player.Resolved[slot].Down ? 1u : 0u;
 				player.PrevTriggered[slot] = player.Resolved[slot].Triggered ? 1u : 0u;
 			}
-			// R2:注入寿命推进(必须在 per-player 循环内)。Fresh 只活一帧,负责产出第一个
-			// Pressed 边沿;RemainingFrames 递减到 0 即自动撤销(注入不会永久粘住)。
-			// 只推进"已被解算消费过"的注入:注入发生在解算之后的那一帧不能被吃掉。
 			for (auto it = player.Injected.begin(); it != player.Injected.end();)
 			{
 				if (!it->second.Observed)
@@ -873,7 +844,6 @@ namespace World::Gameplay
 				}
 			}
 		}
-		// 边沿历史换了 ⇒ 下一帧必须重算(与 SetKeyState 共用同一个失效入口)。
 		InvalidateResolve();
 		m_EndFrameCount++;
 	}
@@ -902,7 +872,6 @@ namespace World::Gameplay
 			m_Snapshot.AxesById[axis.Id.Value] = value;
 		}
 	}
-
 
 
 	bool InputService::ActionDown(NameId action, uint32_t player) const
@@ -948,7 +917,6 @@ namespace World::Gameplay
 		if (!state || !definition)
 			return 0.0f;
 
-		// 手柄轴优先(模拟量),否则用正/负动作对(数字量)。
 		if (!definition->GamepadAxis.empty())
 		{
 			const int axisIndex = ParseGamepadAxisIndex(definition->GamepadAxis);
@@ -1040,7 +1008,6 @@ namespace World::Gameplay
 		p->Vibration.RightMotor = std::clamp(rightMotor, 0.0f, 1.0f);
 		p->Vibration.RemainingDuration = durationSec;
 
-		// 默认将手柄槽位映射为 player 槽位 (0..3)
 		if (player < 4)
 			GamepadBackend::Get().SetVibration(player, p->Vibration.LeftMotor, p->Vibration.RightMotor);
 	}
@@ -1107,19 +1074,16 @@ namespace World::Gameplay
 
 			if (connected)
 			{
-				// 若开启自动认领且该手柄未配对, 当产生输入时认领至空闲玩家
 				if (m_PairingMode == DevicePairingMode::AutoClaim && (state.Buttons != 0 || std::fabs(state.Axes[0]) > 0.2f))
 				{
 					DeviceId devId{ InputDevice::Gamepad, static_cast<uint8_t>(slot) };
 					if (FindPlayerForDevice(devId) < 0)
 					{
-						// 绑定到对应槽位的玩家或第一个无绑定的玩家
 						if (slot < m_Players.size())
 							BindPlayerDevice(slot, devId);
 					}
 				}
 
-				// 将物理手柄状态直接喂入对应玩家或全部包含该绑定的槽位
 				int32_t playerIdx = FindPlayerForDevice(DeviceId{ InputDevice::Gamepad, static_cast<uint8_t>(slot) });
 				uint32_t targetPlayer = playerIdx >= 0 ? static_cast<uint32_t>(playerIdx) : slot;
 				if (targetPlayer < m_Players.size())
@@ -1138,7 +1102,6 @@ namespace World::Gameplay
 	void InputService::PushContext(InputMappingContext context, int32_t priority)
 	{
 		context.SetPriority(priority);
-		// 按优先级从高到低插入
 		auto it = std::upper_bound(m_ContextStack.begin(), m_ContextStack.end(), context,
 			[](const InputMappingContext& a, const InputMappingContext& b) {
 				return a.GetPriority() > b.GetPriority();
@@ -1214,14 +1177,12 @@ namespace World::Gameplay
 			return 0;
 		const InputAction* found = m_Map.FindAction(action);
 		if (!found)
-			return actions.size();   // 越界值 = "不在映射表里"
+			return actions.size();
 		return static_cast<std::size_t>(found - actions.data());
 	}
 
 	ActionState InputService::EvaluateActionOnStack(const PlayerState& player, NameId action, float dt) const
 	{
-		// R2:注入层优先于一切映射 —— 这是"AI/自动化能真正驱动动作"的唯一正确位置
-		// (见 PlayerState::Injected 的说明:写原始键位必被宿主轮询覆盖)。
 		if (const auto injected = player.Injected.find(action.Value); injected != player.Injected.end())
 		{
 			ActionState forced;
@@ -1236,10 +1197,8 @@ namespace World::Gameplay
 			return forced;
 		}
 
-		// 触发器状态按动作驻留(与 M2 同口径):同一动作的多层映射共用一份 hold 计时/双击窗口。
 		TriggerState& triggerState = player.TriggerStates[action.Value];
 
-		// 把"一条映射"求值成一个 ActionState:原始按下 -> Modifier 链 -> Trigger 链。
 		const auto evaluateMapping = [&](const InputBinding& binding,
 			const std::vector<InputModifier>& modifiers, const std::vector<InputTrigger>& triggers)
 		{
@@ -1261,7 +1220,6 @@ namespace World::Gameplay
 			}
 			else
 			{
-				// 无触发器 = 直通:按下那一帧 Triggered,之后 Ongoing(与旧 ActionPressed/ActionDown 等价)。
 				phase = actuated ? (triggerState.WasActuated ? TriggerPhase::Ongoing : TriggerPhase::Triggered)
 					: TriggerPhase::None;
 				triggerState.WasActuated = actuated;
@@ -1278,8 +1236,6 @@ namespace World::Gameplay
 			return result;
 		};
 
-		// 第 1 层:显式上下文栈。PushContext 按 priority **从高到低插入**(降序),所以正序遍历
-		// 就是「高优先先算」—— 必须与 PushContext 的插入序一致,不能想当然地反向走。
 		for (auto it = m_ContextStack.begin(); it != m_ContextStack.end(); ++it)
 		{
 			const std::vector<const ActionBindingConfig*> mappings = it->FindMappings(action);
@@ -1291,19 +1247,12 @@ namespace World::Gameplay
 				if (result.Down)
 					return result;
 			}
-			// 本层对本动作有映射但都没触发:声明了消费输入就不再向低优先层传递(与 M2 口径一致)。
 			if (it->ConsumesInput())
 				return ActionState{};
 		}
 
-		// 第 2 层(最低优先):动作自带 bindings。
-		// R1 的关键改动就在这两层的关系:旧实现有一个 `m_ContextStack.empty()` 回退分支,
-		// 于是"带 trigger 的 contexts"与"裸 bindings"成了两套语义,而文档只描述了前者 ——
-		// 结果是触发器/修改器在生产里从不参与解算,文件里写的交互语义全是空的。
-		// 现在它们是同一条解算路径上的两个优先级层:任何映射都要过 Modifier 链与 Trigger 链。
 		if (const InputAction* definition = m_Map.FindAction(action))
 		{
-			// R2c:支持用户自定义重绑定覆盖 (InputRemapManager user://input.overrides.yaml)
 			const auto* overrides = InputRemapManager::Get().GetOverride(action);
 			const auto& bindings = (overrides && !overrides->empty()) ? *overrides : definition->Bindings;
 			for (const InputBinding& binding : bindings)
@@ -1347,10 +1296,6 @@ namespace World::Gameplay
 		for (std::size_t slot = 0; slot < actions.size(); ++slot)
 		{
 			ActionState resolved = EvaluateActionOnStack(player, actions[slot].Id, m_FrameDelta);
-			// 边沿统一在缓存层算(而不是在触发器里算),这样五类交互的"该响一次"都成立:
-			//   Pressed  = Triggered 的上升沿 —— 裸绑定=按下那一帧;Hold=跨过阈值那一帧;
-			//              Tap=限时内抬起那一帧;DoubleTap=第二击;Pulse=每个脉冲
-			//   Released = Down(激活)的下降沿
 			resolved.Pressed = resolved.Triggered && player.PrevTriggered[slot] == 0;
 			resolved.Released = !resolved.Down && player.PrevDown[slot] != 0;
 			player.Resolved[slot] = resolved;
@@ -1373,7 +1318,6 @@ namespace World::Gameplay
 
 	ActionState InputService::EvaluateActionState(NameId action, uint32_t player, float dt) const
 	{
-		// dt 由调用方显式给:这是"可控时间步"的确定性入口(单测/回放用),不读 m_FrameDelta。
 		const PlayerState* state = GetPlayer(player);
 		if (!state)
 			return ActionState{};

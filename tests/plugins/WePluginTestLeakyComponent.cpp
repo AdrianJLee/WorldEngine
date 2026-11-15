@@ -1,6 +1,3 @@
-// PLUG-T2b 负例:注册了组件类型,**故意不在 Unregister 里注销** ——
-// 宿主必须在卸载/管理器析构的兜底回收里注销整个 schema 模块(记警告),
-// 不留"指向已卸载插件的类型"给编辑器/序列化看。
 #include "PluginComponentFixture.h"
 #include "PluginTestSupport.h"
 
@@ -51,7 +48,6 @@ namespace
 
 	void Unregister(World::WorldContext&)
 	{
-		// 故意不注销:验证宿主卸载兜底(警告 + 整模块移除 + 槽位释放)。
 		WeTestPlugin::Log("unregistered (component registration intentionally left behind)");
 	}
 

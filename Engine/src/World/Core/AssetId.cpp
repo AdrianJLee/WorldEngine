@@ -11,14 +11,12 @@ namespace World
 {
 	AssetId GenerateAssetId()
 	{
-		// 与 UUID 同一个随机源口径,但**独立**的调用点:实体身份与资产身份是两个命名空间,
-		// 共享生成器不代表共享 id 空间(判等只在本类型内做)。
 		static std::random_device rd;
 		static std::mt19937_64 gen(rd());
 		static std::uniform_int_distribution<uint64_t> dis;
 		uint64_t value = dis(gen);
 		if (value == 0)
-			value = 1;   // 0 保留给"未分配"
+			value = 1;
 		return AssetId { value };
 	}
 
@@ -54,7 +52,7 @@ namespace World
 		}
 
 		if (value == 0)
-			return false;   // 显式 0 = "未分配",不当作有效身份
+			return false;
 		out->Value = value;
 		return true;
 	}

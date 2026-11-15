@@ -34,7 +34,6 @@ namespace World
 {
 	namespace
 	{
-		// ---- 当前 UI 会话(ScriptEngine::DrawScriptUi 建立) ----
 
 		struct UiScopeFrame
 		{
@@ -67,15 +66,12 @@ namespace World
 			return Wui::HashId(key.c_str());
 		}
 
-		// 滚动偏移不是脚本状态(不进 ctx.Persist,也不随热重载迁移):
-		// 按控件 id 存在绑定层,保证列表/网格的滚轮位置跨帧保持。
 		std::unordered_map<Wui::WuiId, float>& UiScrollOffsets()
 		{
 			static std::unordered_map<Wui::WuiId, float> offsets;
 			return offsets;
 		}
 
-		// ---- 参数读取(不匹配 → 可读 C++ 异常 → Lua error) ----
 
 		std::string MethodSignature(const std::string& table, const ScriptServiceMethod& method)
 		{
@@ -267,7 +263,6 @@ namespace World
 			return std::clamp<int64_t>(selected, 1, static_cast<int64_t>(itemCount));
 		}
 
-		// ---- 纹理解析(ui.image) ----
 
 		struct UiTextureEntry
 		{
@@ -289,13 +284,10 @@ namespace World
 
 			Wui::WuiTextureRegistry& registry = Wui::WuiTextureRegistry::Get();
 			UiTextureEntry& entry = UiTextureCache()[path];
-			// 设备重建(WuiTextureRegistry::Clear → Generation 变化)后旧句柄已失效:
-			// 重新向 TextureLibrary 取(它自己也按设备失效重建),再登记一次。
 			if (entry.Generation != registry.Generation())
 				entry.Id = 0;
 			if (entry.Id == 0)
 			{
-				// 唯一的 GPU 纹理驻留:与材质贴图/2D 精灵共用同一份,不在这里再建一份。
 				const Rhi::Handle<Rhi::Texture> texture =
 					TextureLibrary::Get().Get(path, /*srgb*/ true);
 				if (!texture)
@@ -306,7 +298,6 @@ namespace World
 			return entry.Id;
 		}
 
-		// ---- 每个方法的实现 ----
 
 		ScriptValue UiPanelImpl(const ScriptValue* args, std::size_t count)
 		{
@@ -360,7 +351,6 @@ namespace World
 
 			if (args[0].IsString() && args[1].IsNumber() && args[2].IsNumber() && args[3].IsNumber() && args[4].IsNumber())
 			{
-				// 现代便捷用法: ui.button(label, x, y, w, h, [options])
 				args[0].AsString(&label);
 				double x = 0, y = 0, w = 100, h = 30;
 				args[1].AsNumber(&x);
@@ -376,7 +366,6 @@ namespace World
 			}
 			else
 			{
-				// 兼容传统方法签名: ui.button(id, x, y, w, h, label, [options])
 				args[0].AsString(&id);
 				double x = 0, y = 0, w = 100, h = 30;
 				if (count >= 2 && args[1].IsNumber()) args[1].AsNumber(&x);
@@ -550,7 +539,6 @@ namespace World
 				static_cast<float>(rowHeight), scroll, Wui::WuiDefaultTheme());
 			if (result.Clicked >= 0)
 				return ScriptValue::Number(static_cast<double>(result.Clicked + 1));
-			// 越界 selected 夹紧成 1..items 并把夹紧结果交给脚本(可直接写回字段)。
 			if (clamped != selected)
 				return ScriptValue::Number(static_cast<double>(clamped));
 			return ScriptValue::Nil();
@@ -1072,14 +1060,7 @@ namespace World
 			return UiAxisSplitImpl(args, count, false);
 		}
 
-		// M55:`ui.onDraw(fn)` —— 在**系统脚本加载期**注册一个 UI 绘制回调。
 		//
-		// 为什么是"注册回调"而不是让脚本自己每帧跑:
-		//   * 系统脚本只在加载时执行一次(它注册的是 systems),UI 阶段晚于 Update;
-		//   * 每帧由宿主 `ScriptEngine::DrawScriptUi` 在 `ScriptUiScope(脚本逻辑路径)` 里调用回调
-		//     ⇒ `ui.*` 只在 UI 阶段可用(否则绑定层抛"can only be called during the UI phase"),
-		//     控件 id 自动带脚本前缀,两份脚本用同一个 "go" 也不撞;
-		//   * 热重载 = 整份重跑 ⇒ 旧回调先被清掉(否则每改一次脚本界面就叠一层)。
 		
 		ScriptValue UiOpenImpl(const ScriptValue* args, std::size_t count)
 		{
@@ -1123,7 +1104,6 @@ namespace World
 			}
 			else if (count >= 2 && args[0].IsTable() && args[1].IsFunction())
 			{
-				// 容错: 兼容 ui:onDraw(fn) 冒号语法(args[0]=ui table, args[1]=callback function)
 				callbackArg = &args[1];
 			}
 			else
@@ -1137,7 +1117,6 @@ namespace World
 			return ScriptValue();
 		}
 
-		// 创建 table,写入全部方法,注册为全局(与 BindServices 的只读表同一形态)。
 		bool RegisterUiTable(ScriptBindingContext& bindings, const ScriptServiceBinding& table, std::string* error)
 		{
 			LuauVm* vm = bindings.Vm();
@@ -1301,7 +1280,6 @@ namespace World
 
 	const ScriptServiceBinding* ScriptUiBindings(std::size_t* count)
 	{
-		// 描述表必须是 static:运行时注册、存根渲染与方法体的签名诊断共用同一份只读描述。
 		static const ScriptServiceParam panelParams[] = {
 			{ "x", "number", ScriptServiceArgType::Number, true, "Left edge in UI pixels." },
 			{ "y", "number", ScriptServiceArgType::Number, true, "Top edge in UI pixels." },
@@ -1521,7 +1499,6 @@ namespace World
 				return UiColumnsImpl(args, count);
 			}, splitParams, 6, 6, "table",
 				"Split a rectangle into a column of cells; returns {x, y, w, h} tables." },
-			// M55:唯一的"注册型"方法 —— 它是 UI 阶段唯一的入口(其余方法都只能在回调里调用)。
 			{ "onDraw", [](const ScriptValue* args, std::size_t count) -> ScriptValue
 			{
 				return UiOnDrawImpl(args, count);

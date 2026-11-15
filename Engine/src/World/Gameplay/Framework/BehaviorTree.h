@@ -27,10 +27,10 @@ namespace World::Gameplay
 
 	enum class FlowAbortMode : uint8_t
 	{
-		None = 0,           // 不主动打断
-		Self = 1,           // 当自身条件不满足时，打断自身正在运行的子树
-		LowerPriority = 2,  // 当自身条件满足时，打断正在运行的低优先级兄弟子树
-		Both = 3            // 同时具备 Self 与 LowerPriority 抢占打断能力
+		None = 0,
+		Self = 1,
+		LowerPriority = 2,
+		Both = 3
 	};
 
 	struct BehaviorContext

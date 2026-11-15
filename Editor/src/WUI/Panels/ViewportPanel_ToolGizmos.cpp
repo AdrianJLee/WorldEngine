@@ -13,7 +13,6 @@
 
 namespace World
 {
-	// 自由多边形光源视口手柄: 绘制多边形闭合线框, 并在各个顶点绘制控制手柄圆点, 支持鼠标拖拽移动顶点
 	bool ManipulateFreeformLight2D(const Wui::GizmoCamera& camera,
 		const TransformComponent& transform, FreeformLight2DComponent& light,
 		const Wui::WuiRect& viewport, Wui::WuiContext& ctx,
@@ -49,7 +48,6 @@ namespace World
 		if (!allValid || screenPts.size() < 3)
 			return false;
 
-		// 1. 渲染光照多边形闭合线框 (鲜亮柔和的光源色调)
 		const Wui::WuiColor wireColor {
 			std::clamp(light.Color.r, 0.35f, 1.0f),
 			std::clamp(light.Color.g, 0.35f, 1.0f),
@@ -63,12 +61,11 @@ namespace World
 			Wui::LineSegment(ctx, p0, p1, wireColor, 2.0f);
 		}
 
-		// 2. 控制圆点手柄拾取检测
 		const glm::vec2 mouse = ctx.Input().MousePos;
 		int hovered = -1;
 		if (ctx.IsHovered(viewport))
 		{
-			float bestDist = 12.0f; // 12px 拾取判定阈值
+			float bestDist = 12.0f;
 			for (size_t i = 0; i < n; ++i)
 			{
 				const float d = glm::length(mouse - screenPts[i]);
@@ -80,7 +77,6 @@ namespace World
 			}
 		}
 
-		// 3. 绘制顶点控制圆点手柄 (未激活天青蓝, 悬停/激活亮金黄)
 		for (size_t i = 0; i < n; ++i)
 		{
 			const bool isHov = (hovered == static_cast<int>(i));
@@ -92,7 +88,6 @@ namespace World
 			Wui::HighlightOutline(ctx, hRect, borderCol, r, 1.5f);
 		}
 
-		// 4. 鼠标直接拖拽顶点移动
 		if (!allowManipulation)
 			return hovered >= 0;
 
@@ -153,7 +148,6 @@ namespace World
 		return ManipulateFreeformLight2D(camera, transform, light, viewport, ctx, allowManipulation);
 	}
 
-	// 2D 多边形碰撞体视口手柄: 绘制多边形闭合线框, 并在各个顶点绘制控制手柄圆点, 支持鼠标拖拽移动顶点实时写回 Points
 	bool ManipulatePolygonCollider2D(const Wui::GizmoCamera& camera,
 		const TransformComponent& transform, PolygonCollider2DComponent& poly,
 		const Wui::WuiRect& viewport, Wui::WuiContext& ctx,
@@ -193,7 +187,6 @@ namespace World
 		if (!allValid || screenPts.size() < 3)
 			return false;
 
-		// 1. 渲染多边形闭合线框 (鲜亮翠绿物理碰撞色)
 		const Wui::WuiColor wireColor = theme.Success;
 		for (size_t i = 0; i < n; ++i)
 		{
@@ -202,12 +195,11 @@ namespace World
 			Wui::LineSegment(ctx, p0, p1, wireColor, 2.0f);
 		}
 
-		// 2. 控制圆点手柄拾取检测
 		const glm::vec2 mouse = ctx.Input().MousePos;
 		int hovered = -1;
 		if (ctx.IsHovered(viewport))
 		{
-			float bestDist = 12.0f; // 12px 拾取判定阈值
+			float bestDist = 12.0f;
 			for (size_t i = 0; i < n; ++i)
 			{
 				const float d = glm::length(mouse - screenPts[i]);
@@ -219,7 +211,6 @@ namespace World
 			}
 		}
 
-		// 3. 绘制顶点控制圆点手柄 (未激活翡翠绿, 悬停/激活亮金黄; 半径 5px / 6.5px)
 		for (size_t i = 0; i < n; ++i)
 		{
 			const bool isHov = (hovered == static_cast<int>(i));
@@ -231,7 +222,6 @@ namespace World
 			Wui::HighlightOutline(ctx, hRect, borderCol, r, 1.5f);
 		}
 
-		// 4. 鼠标直接拖拽顶点移动
 		if (!allowManipulation)
 			return hovered >= 0;
 
@@ -292,7 +282,6 @@ namespace World
 		return ManipulatePolygonCollider2D(camera, transform, poly, viewport, ctx, allowManipulation);
 	}
 
-	// 2D 折线链/地表碰撞体视口手柄: 绘制折线轮廓, 并在各个顶点绘制控制手柄圆点, 支持鼠标拖拽移动顶点实时写回 Points
 	bool ManipulateChainCollider2D(const Wui::GizmoCamera& camera,
 		const TransformComponent& transform, ChainCollider2DComponent& chain,
 		const Wui::WuiRect& viewport, Wui::WuiContext& ctx,
@@ -332,7 +321,6 @@ namespace World
 		if (!allValid || screenPts.size() < 2)
 			return false;
 
-		// 1. 渲染折线轮廓 (清爽亮天蓝)
 		const Wui::WuiColor wireColor = theme.Info;
 		const size_t segmentCount = chain.Loop ? n : (n - 1);
 		for (size_t i = 0; i < segmentCount; ++i)
@@ -342,12 +330,11 @@ namespace World
 			Wui::LineSegment(ctx, p0, p1, wireColor, 2.0f);
 		}
 
-		// 2. 控制圆点手柄拾取检测
 		const glm::vec2 mouse = ctx.Input().MousePos;
 		int hovered = -1;
 		if (ctx.IsHovered(viewport))
 		{
-			float bestDist = 12.0f; // 12px 拾取判定阈值
+			float bestDist = 12.0f;
 			for (size_t i = 0; i < n; ++i)
 			{
 				const float d = glm::length(mouse - screenPts[i]);
@@ -359,7 +346,6 @@ namespace World
 			}
 		}
 
-		// 3. 绘制顶点控制圆点手柄 (未激活亮蓝, 悬停/激活亮金黄; 半径 5px / 6.5px)
 		for (size_t i = 0; i < n; ++i)
 		{
 			const bool isHov = (hovered == static_cast<int>(i));
@@ -371,7 +357,6 @@ namespace World
 			Wui::HighlightOutline(ctx, hRect, borderCol, r, 1.5f);
 		}
 
-		// 4. 鼠标直接拖拽顶点移动
 		if (!allowManipulation)
 			return hovered >= 0;
 

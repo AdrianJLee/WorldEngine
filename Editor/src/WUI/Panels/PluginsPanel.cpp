@@ -43,15 +43,11 @@ namespace World
 				? "panel.plugins.scope.project" : "panel.plugins.scope.engine";
 		}
 
-		// ABI 列/详情:已加载的插件用自报 ABI;未加载(发现/禁用/加载失败)时用清单声明值 ——
-		// 否则还没加载的行永远显示 0,读不出插件要求的 ABI(诊断上重要)。
 		uint32_t EffectiveAbi(const Plugins::PluginEntry& entry)
 		{
 			return entry.PluginAbi != 0 ? entry.PluginAbi : entry.Manifest.Abi;
 		}
 
-		// 状态文案 = 条目状态 × 本机禁用 / 本次启动加载失败 / 需重启 三类覆盖。
-		// (PluginManager 的 Rejected 诊断与编辑器侧"跳过/失败"记录是两条独立事实,不互相掩盖。)
 		std::string PluginStateText(const Plugins::PluginEntry& entry, bool disabled,
 			bool restartPending, const std::string& loadError)
 		{
@@ -76,7 +72,6 @@ namespace World
 			}
 		}
 
-		// 详情里的一行"标签: 值";值超宽按 UTF-8 中间省略(路径这类长串不挤坏布局)。
 		void DetailLine(Wui::WuiContext& ctx, const Wui::WuiRect& pane, float y, const std::string& label,
 			const std::string& value, const Wui::WuiTheme& theme)
 		{
@@ -118,7 +113,6 @@ namespace World
 		Plugins::PluginManager* manager = m_Shell.GetPluginManager();
 		if (!manager)
 		{
-			// 正常只在项目形态注册(E2);这一支是防御:宿主没接线时给出可读空态,不画假数据。
 			Wui::EmptyState(ctx, rect, "!", Wui::Tr("panel.plugins.unavailable", "Plugins unavailable"),
 				Wui::Tr("panel.plugins.unavailable.hint", "Open a project first."), std::string(), 0, theme);
 			return;
@@ -126,7 +120,6 @@ namespace World
 
 		const std::vector<Plugins::PluginEntry> entries = manager->Entries();
 
-		// ---- 顶部摘要(已加载 N / 已拒绝 M + 引擎/项目/禁用计数)----
 		size_t loaded = 0;
 		size_t rejected = 0;
 		size_t engineCount = 0;
@@ -163,9 +156,6 @@ namespace World
 				+ " disabled=" + std::to_string(disabledCount),
 			{ rect.X, rect.Y, rect.W, kHeaderHeight }, false, false, summaryDetail);
 
-		// ---- PLUG-AUTH-1:面板级动作「新建插件…」----
-		// 与 File ▸ New Plugin… / 启动器页的同名入口走**同一个向导与脚手架**
-		// (面板不自己写一份落盘逻辑);稳定 a11y id plugins.action.new。
 		{
 			const float newButtonWidth = std::max(96.0f, std::min(140.0f, rect.W * 0.34f));
 			const Wui::WuiRect newButton { rect.X + rect.W - theme.Pad - newButtonWidth,
@@ -181,7 +171,6 @@ namespace World
 			}
 		}
 
-		// ---- 布局:宽 = 左右分栏;窄 = 上下堆叠(停靠面板默认宽度下也要能用)----
 		const Wui::WuiRect body { rect.X, rect.Y + kHeaderHeight, rect.W,
 			std::max(0.0f, rect.H - kHeaderHeight) };
 		const bool sideBySide = body.W >= 720.0f;
@@ -202,7 +191,6 @@ namespace World
 			detailPane.H = std::max(0.0f, body.H - listPane.H - 4.0f);
 		}
 
-		// ---- 列表:表头(库件 TableHeader)+ 行(库件 HoverRow/Label)----
 		const std::vector<std::string> columns {
 			Wui::Tr("panel.plugins.column.id", "ID"),
 			Wui::Tr("panel.plugins.column.name", "Name"),
@@ -256,7 +244,6 @@ namespace World
 				});
 		}
 
-		// 默认选中第一行(用户没点过 = 详情立刻有内容;点过但条目消失 → 回落到第一行)。
 		if (!rows.empty())
 		{
 			const bool selectionAlive = std::any_of(rows.begin(), rows.end(),
@@ -322,7 +309,6 @@ namespace World
 		}
 		Wui::EndScrollArea(ctx);
 
-		// ---- 详情(选中插件)----
 		const Plugins::PluginEntry* selected = nullptr;
 		for (const Plugins::PluginEntry& entry : entries)
 			if (entry.Manifest.Id == m_SelectedId)
@@ -341,9 +327,7 @@ namespace World
 		const std::string loadError = m_Shell.PluginLoadError(selected->Manifest.Id);
 		const std::string stateText = PluginStateText(*selected, disabled, restartPending, loadError);
 		const std::string diagnostic = !selected->Diagnostic.empty() ? selected->Diagnostic : loadError;
-		// PLUG-CLEAN-1:重载状态 + 宿主账本摘要(T6 的 pendingReload / ledgers 上屏)。
 		const bool pendingReload = manager->HasPendingReload(selected->Manifest.Id);
-		// HOTR-P3-T8:一键重载的构建进度(与 plugin.info 的 building/buildExitCode 同一数据源)。
 		const Plugins::PluginManager::PluginBuildProgress buildProgress =
 			manager->PluginBuildState(selected->Manifest.Id);
 		const Plugins::PluginLedgerCounts ledgers = manager->LedgerCounts(selected->Manifest.Id);
@@ -398,12 +382,9 @@ namespace World
 		DetailLine(ctx, detailBody, y, Wui::Tr("panel.plugins.detail.provides", "Provides"),
 			JoinList(selected->Manifest.Provides, Wui::Tr("panel.plugins.none", "(none)")), theme);
 		y += lineStep;
-		// 导出名:PluginEntry::ExportNames 由加载成功时从 WePlugin::Exports 采集(2026-09-30 补的引擎 API);
-		// 条目被拒绝/未加载时这里为空 —— 如实显示 (none),不猜。
 		std::string exportText = JoinList(selected->ExportNames, Wui::Tr("panel.plugins.none", "(none)"));
 		DetailLine(ctx, detailBody, y, Wui::Tr("panel.plugins.detail.exports", "Exports"), exportText, theme);
 		y += lineStep;
-		// PLUG-CLEAN-1:pendingReload 与账本计数(与 `plugin.info` 的 ledgers 同一数据源)。
 		DetailLine(ctx, detailBody, y, Wui::Tr("panel.plugins.detail.pending_reload", "Pending Reload"),
 			pendingReload
 				? Wui::Tr("panel.plugins.detail.pending_reload.yes",
@@ -411,7 +392,6 @@ namespace World
 				: Wui::Tr("panel.plugins.detail.pending_reload.no", "No"),
 			theme);
 		y += lineStep;
-		// HOTR-P3-T8:构建进度行(未构建过 = (none);构建在飞/结束都直接可见)。
 		std::string buildText;
 		if (buildProgress.Running)
 			buildText = "building (background CMake target)";
@@ -421,8 +401,6 @@ namespace World
 			buildText = Wui::Tr("panel.plugins.none", "(none)");
 		DetailLine(ctx, detailBody, y, "Build", buildText, theme);
 		y += lineStep;
-		// 注意:fallback 必须是**单个**字符串字面量 —— audit-localization 按
-		// TrFormat 的第一个字符串字面量参数提取占位符集合,拼接的多个字面量会被截断。
 		const std::string ledgerText = Wui::TrFormat("panel.plugins.detail.ledgers",
 			"{total} registered (schema {schema}, assets {assets}, importers {importers}, commands {commands}, panels {panels}, script fns {script})",
 			{ { "total", std::to_string(ledgers.Total()) },
@@ -438,7 +416,6 @@ namespace World
 		DetailLine(ctx, detailBody, y, Wui::Tr("panel.plugins.detail.diagnostic", "Diagnostic"),
 			diagnostic.empty() ? Wui::Tr("panel.plugins.none", "(none)") : diagnostic, theme);
 
-		// ---- 操作按钮(稳定 a11y id:plugins.action.locate / copy-diagnostics / toggle)----
 		const Wui::WuiRect buttons { detailPane.X, detailPane.Y + detailPane.H - kButtonHeight,
 			detailPane.W, kButtonHeight };
 		const float gap = theme.PadSmall;
@@ -484,12 +461,6 @@ namespace World
 					"Plugin diagnostics copied to the clipboard."));
 			}
 		}
-		// HOTR-P3-T8:「重新加载」= 一键(稳定 a11y id plugins.action.reload)。
-		// 面板只登记请求(帧边界由 EditorLayer 执行,面板绘制期间不卸载/装载 DLL):
-		// 快照+卸载 → 后台构建该插件的 CMake 目标 → 成功后自动载入新 DLL(失败回滚,
-		// 旧状态保留)。构建在飞时按钮置灰(理由 = tooltip;与 module.build_reload 共用
-		// 同一个后台构建器)。AI 的两段式 `plugin.reload`(不带 build)保留不变。
-		// 契约:快照只活在本会话,不跨编辑器重启(见 docs/dev/plugin-framework.md)。
 		const bool buildRunning = manager->PluginBuildRunning();
 		const std::string reloadTooltip = buildRunning
 			? std::string("A plugin build is running — Reload re-enables when it finishes.")

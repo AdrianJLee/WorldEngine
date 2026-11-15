@@ -10,10 +10,8 @@ namespace World::Hierarchy
 {
 	namespace
 	{
-		// 循环保护:深度超过该阈值即视为非法层级(与 SetParent 的环路检测形成双保险)。
 		constexpr uint32_t kMaxDepth = 512;
 
-		// 线程局部复用缓冲:消除 UpdateWorldTransforms 逐帧堆内存分配
 		thread_local std::vector<entt::entity> s_Roots;
 		thread_local std::vector<std::pair<entt::entity, glm::mat4>> s_Stack;
 	}
@@ -54,10 +52,9 @@ namespace World::Hierarchy
 		if (child == entt::null || !registry.valid(child))
 			return false;
 		if (parent == child)
-			return false;   // 自己不能当自己的父
+			return false;
 		if (parent != entt::null && !registry.valid(parent))
 			return false;
-		// 把 child 挂到自己的后代上会形成环。
 		if (parent != entt::null && IsAncestorOf(registry, child, parent))
 		{
 			WLD_CORE_WARN("Hierarchy::SetParent rejected: would create a cycle (child is an ancestor of parent)");
@@ -110,7 +107,7 @@ namespace World::Hierarchy
 		if (!SetParent(registry, child, parent))
 			return false;
 		if (parent == entt::null)
-			return true;   // 根节点顺序由显示侧决定(见面板说明)
+			return true;
 
 		auto* parentHierarchy = registry.try_get<HierarchyComponent>(parent);
 		if (!parentHierarchy)
@@ -125,7 +122,6 @@ namespace World::Hierarchy
 		if (current == index)
 			return true;
 		children.erase(it);
-		// 删除后目标位置可能前移一位。
 		const size_t insertAt = current < index ? index - 1 : index;
 		children.insert(children.begin() + static_cast<std::ptrdiff_t>(std::min(insertAt, children.size())), child);
 		return true;

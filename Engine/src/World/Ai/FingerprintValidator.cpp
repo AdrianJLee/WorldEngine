@@ -14,7 +14,6 @@ namespace World::Ai
 
 	namespace
 	{
-		// 标准 SHA-256 算法实现 (FIPS PUB 180-4)
 		inline uint32_t RightRotate(uint32_t value, uint32_t count)
 		{
 			return (value >> count) | (value << (32 - count));
@@ -162,7 +161,6 @@ namespace World::Ai
 			}
 		}
 
-		// 检查指纹清单 (若存在 engine-fingerprint.sha256 账本)
 		const fs::path manifestPath = fs::current_path() / ".we" / "ai" / "engine-fingerprint.sha256";
 		if (fs::exists(manifestPath))
 		{

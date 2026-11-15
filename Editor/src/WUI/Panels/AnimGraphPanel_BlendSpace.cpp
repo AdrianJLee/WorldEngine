@@ -162,9 +162,6 @@ namespace World
 	}
 
 	// ---------------------------------------------------------------------------
-	// 2D 剖分可视化:三角形来自 BlendSpace2D::GetTriangles(引擎侧 Delaunay 的唯一实现),
-	// 面板不自己再算一遍 —— 连线与运行时权重必须同源。空/单点/共线时引擎返回空表,
-	// 画布显示对应的空态文案。
 	// ---------------------------------------------------------------------------
 
 	void AnimGraphPanel::RebuildTriangulation()
@@ -176,8 +173,6 @@ namespace World
 		if (state == nullptr || state->Kind != AnimStateKind::BlendSpace2D)
 			return;
 
-		// 单一事实源:三角形直接取引擎 Delaunay 的结果(BlendSpace2D::GetTriangles),
-		// 面板只负责画线 —— 可视化连线与运行时混合用的必须是同一份剖分。
 		for (const BlendTriangle2D& triangle : state->Blend2D.GetTriangles())
 		{
 			m_Triangles.push_back({ static_cast<int>(triangle.A), static_cast<int>(triangle.B),
@@ -186,7 +181,6 @@ namespace World
 	}
 
 	// ---------------------------------------------------------------------------
-	// 画布绘制
 	// ---------------------------------------------------------------------------
 
 	void AnimGraphPanel::DrawBlendCanvas(Wui::WuiContext& ctx, const Wui::WuiRect& canvas, PanelHost& host,
@@ -209,7 +203,6 @@ namespace World
 
 		Wui::PanelBackground(ctx, map.Plot, theme.PanelBg, 2.0f);
 
-		// 画布右上角辅助按钮 (Fit View / Grid)
 		const float btnW = 38.0f;
 		const float btnH = 18.0f;
 		const float topBtnY = canvas.Y + 4.0f;
@@ -229,7 +222,6 @@ namespace World
 			m_BlendShowGrid = !m_BlendShowGrid;
 		Wui::Tooltip(ctx, { topBtnX, topBtnY, btnW, btnH }, "Toggle reference grid lines.");
 
-		// 低饱和网格 + 刻度
 		const int xDivisions = 6;
 		const int yDivisions = blend2d ? 4 : 2;
 		for (int i = 0; i <= xDivisions; ++i)
@@ -259,7 +251,6 @@ namespace World
 			}
 		}
 
-		// 轴线
 		Wui::LineSegment(ctx, { map.Plot.X, map.Plot.Y + map.Plot.H },
 			{ map.Plot.X + map.Plot.W, map.Plot.Y + map.Plot.H }, theme.BorderStrong, 1.0f);
 		Wui::LineSegment(ctx, { map.Plot.X, map.Plot.Y }, { map.Plot.X, map.Plot.Y + map.Plot.H },
@@ -277,7 +268,6 @@ namespace World
 		const std::vector<BlendSample1D>& samples1d = state.Blend1D.GetSamples();
 		const size_t sampleCount = blend2d ? samples2d.size() : samples1d.size();
 
-		// 无障碍:画布节点在空态也要登记(自绘内容必须始终可读)。
 		{
 			Wui::WuiAccessNode canvasNode;
 			canvasNode.Id = Wui::HashId("animgraph.blend.canvas");
@@ -302,7 +292,6 @@ namespace World
 		if (blend2d && m_TrianglesDirty)
 			RebuildTriangulation();
 
-		// Delaunay 连线(只画索引缓存里的三角形;拖动期间故意保持旧连线,松手才重算)
 		if (blend2d && !samples2d.empty() && m_Triangles.empty())
 		{
 			const std::string hint = samples2d.size() < 3
@@ -340,7 +329,6 @@ namespace World
 				WithAlpha(theme.Accent, 0.28f), 1.0f);
 		}
 
-		// 样本点(选中 = Accent 实心;悬停 = Accent 描边;其余 = 面板色 + 强描边)
 		for (size_t i = 0; i < sampleCount; ++i)
 		{
 			const float px = blend2d ? samples2d[i].Point.x : samples1d[i].Value;
@@ -368,33 +356,28 @@ namespace World
 			}
 		}
 
-		// 当前参数十字准星与边缘投影指示 (实时区滑杆驱动)
 		{
 			const float px = std::clamp(paramX, map.MinX, map.MaxX);
 			const float py = blend2d ? std::clamp(paramY, map.MinY, map.MaxY) : 0.0f;
 			const glm::vec2 cross = map.ToScreen(px, py);
 			const Wui::WuiColor crossColor = WithAlpha(theme.Info, 0.85f);
 
-			// 全域十字参考线
 			Wui::LineSegment(ctx, { cross.x, map.Plot.Y }, { cross.x, map.Plot.Y + map.Plot.H },
 				crossColor, 1.0f);
 			if (blend2d)
 				Wui::LineSegment(ctx, { map.Plot.X, cross.y }, { map.Plot.X + map.Plot.W, cross.y },
 					crossColor, 1.0f);
 
-			// 底部 X 轴投影刻度指示
 			const float markerSize = 5.0f;
 			Wui::PanelBackground(ctx, { cross.x - markerSize * 0.5f, map.Plot.Y + map.Plot.H - markerSize, markerSize, markerSize },
 				theme.Info, markerSize * 0.5f);
 
-			// 左侧 Y 轴投影刻度指示 (2D)
 			if (blend2d)
 			{
 				Wui::PanelBackground(ctx, { map.Plot.X, cross.y - markerSize * 0.5f, markerSize, markerSize },
 					theme.Info, markerSize * 0.5f);
 			}
 
-			// 中心发光评估点
 			Wui::PanelBackground(ctx, { cross.x - 5.0f, cross.y - 5.0f, 10.0f, 10.0f },
 				WithAlpha(theme.Info, 0.35f), 5.0f);
 			Wui::PanelBackground(ctx, { cross.x - 3.0f, cross.y - 3.0f, 6.0f, 6.0f },
@@ -402,7 +385,6 @@ namespace World
 			Wui::PanelBackground(ctx, { cross.x - 1.0f, cross.y - 1.0f, 2.0f, 2.0f },
 				theme.TextBright, 1.0f);
 
-			// 角落数值卡片
 			std::string readout;
 			if (blend2d)
 				readout = AGFmt("blend.readout.2d", "{x}   {y}",
@@ -420,7 +402,6 @@ namespace World
 				theme.TextBright, theme.FontSizeCaption);
 		}
 
-		// 无障碍:每个样本点(画布节点已在函数开头登记)。
 		for (size_t i = 0; i < sampleCount; ++i)
 		{
 			const std::string& clip = blend2d ? samples2d[i].ClipName : samples1d[i].ClipName;
@@ -445,7 +426,6 @@ namespace World
 	}
 
 	// ---------------------------------------------------------------------------
-	// 拖拽(实时回写;松手才重算三角剖分)
 	// ---------------------------------------------------------------------------
 
 	void AnimGraphPanel::UpdateBlendDrag(Wui::WuiContext& ctx, const Wui::WuiRect& canvas,
@@ -476,7 +456,6 @@ namespace World
 			}
 		}
 
-		// 按下只选中并记录抓取点：移动超过 5 px 才进入拖拽，避免轻点即位移。
 		if (ctx.IsHovered(map.Plot) && ctx.ClipAllows(canvas))
 		{
 			if (m_HoverSample >= 0 && m_DragSample < 0)
@@ -521,7 +500,6 @@ namespace World
 			&& static_cast<size_t>(m_DragSample) < sampleCount)
 		{
 			ctx.SetCursor(Wui::WuiCursor::ResizeNWSE);
-			// 用按下时的抓取偏移，节点跟手移动而不是在阈值处跳到光标。
 			BlendMap dragMap = map;
 			dragMap.MinX = m_DragMinX;
 			dragMap.MaxX = m_DragMaxX;
@@ -569,14 +547,12 @@ namespace World
 					updated.Blend1D = rebuilt;
 				}
 
-				// 一次按住拖动只入栈一次；后续帧只改内存模型。
 				if (!m_DragChanged)
 				{
 					PushUndo();
 					m_DragChanged = true;
 				}
 				ReplaceState(stateName, updated, false);
-				// 拖动期间保持旧三角剖分(不每帧重算),松手再置脏。
 				m_TrianglesDirty = false;
 			}
 		}
@@ -593,7 +569,6 @@ namespace World
 	}
 
 	// ---------------------------------------------------------------------------
-	// 混合空间卡片(画布 + 参数名)
 	// ---------------------------------------------------------------------------
 
 	void AnimGraphPanel::RenderBlendSpaceCard(Wui::WuiContext& ctx, const Wui::WuiRect& area, PanelHost& host,
@@ -626,7 +601,6 @@ namespace World
 			return;
 		DrawBlendCanvas(ctx, canvas, host, theme, *state, blend2d);
 
-		// 参数名(X / Y)。先快照:TextField 提交会触发 ReplaceState,不能在其后继续解引用旧指针。
 		const std::string paramX = state->ParameterX;
 		const std::string paramY = state->ParameterY;
 		std::vector<std::string> axisParameterNames;
@@ -741,7 +715,6 @@ namespace World
 		}
 	}
 	// ---------------------------------------------------------------------------
-	// 样本表格
 	// ---------------------------------------------------------------------------
 
 	void AnimGraphPanel::RenderSamplesCard(Wui::WuiContext& ctx, const Wui::WuiRect& area, PanelHost& host,

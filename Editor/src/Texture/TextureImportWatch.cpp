@@ -3,7 +3,6 @@
 
 #include "Texture/TextureArtifactBaker.h"
 
-// 资产读取 / 源解析的**唯一口径**(容器 / 旧式自动区分)在面板模块里,本文件只调用。
 #include "WUI/Panels/TextureSettingsPanel.h"
 
 #include "World/Core/Sha256.h"
@@ -23,10 +22,8 @@ namespace World
 {
 	namespace
 	{
-		// 源图扩展名(与 TextureCompiler::BakeDirectory / 面板的候选顺序一致)。
 		const char* const kSourceCandidates[] = { ".png", ".jpg", ".jpeg", ".tga", ".bmp" };
 		constexpr std::size_t kReadChunkBytes = 8192;
-		// 头探测上限(公开常量在 TextureImportWatch 里;匿名命名空间里取一份便于内联使用)。
 		constexpr std::size_t kHeaderProbeLimit = Editor::TextureImportWatch::kHeaderProbeBytes;
 
 		double WallClockSeconds()
@@ -70,9 +67,6 @@ namespace World
 			return true;
 		}
 
-		// 只读 `.wtex` 的**头部文本**(最多 kHeaderProbeBytes):给出"是否单文件容器"与 `source:` 值。
-		// 目的:2s 重扫时不必把内嵌 payload(可能几 MB)读进内存;权威读取仍是
-		// `Editor::LoadTextureAssetDocument` / `ResolveTextureSource`(只在真要重烘时跑一次)。
 		bool ProbeTextureAssetHeader(const std::filesystem::path& file, bool& outContainer,
 			std::string& outSource)
 		{
@@ -130,7 +124,6 @@ namespace World
 			const std::filesystem::path contentRoot = Paths::AssetRoot();
 			if (contentRoot.empty())
 				return;
-			// 内容根变了(换项目/挂载点重建):清掉全部基线与待烘,马上重扫。
 			if (contentRoot != m_ContentRoot)
 			{
 				m_ContentRoot = contentRoot;
@@ -144,7 +137,6 @@ namespace World
 			{
 				m_RescanTimer = kRescanSeconds;
 				Rescan();
-				// 集合变化时才打一行(避免每 2s 刷屏)。
 				if (m_Assets.size() != m_ReportedAssetCount || m_Files.size() != m_ReportedFileCount)
 				{
 					m_ReportedAssetCount = m_Assets.size();
@@ -160,7 +152,7 @@ namespace World
 				std::unordered_map<std::string, Fingerprint>::iterator found =
 					m_Fingerprints.find(file.Absolute.generic_string());
 				if (found == m_Fingerprints.end())
-					continue;   // 不变量上到不了(重扫时会建);防御性跳过
+					continue;
 				UpdateFingerprint(file, found->second, deltaSeconds, stableChanges);
 			}
 			for (const std::string& assetLogical : stableChanges)
@@ -221,8 +213,6 @@ namespace World
 				files.push_back(WatchFile { logical, absolute });
 				ensureFingerprint(absolute);
 
-				// 旧式设置文件(没有 `---payload`):字节来源是外部源图,源图变化也要重烘。
-				// 容器形态的字节内嵌在 `.wtex` 里,监听 `.wtex` 本身就够了。
 				bool container = false;
 				std::string declaredSource;
 				if (!ProbeTextureAssetHeader(absolute, container, declaredSource) || container)
@@ -264,7 +254,7 @@ namespace World
 			std::error_code statError;
 			if (!std::filesystem::is_regular_file(file.Absolute, statError))
 			{
-				state = Fingerprint {};   // 文件消失:没有可烘的内容;重新出现时按新基线处理
+				state = Fingerprint {};
 				return;
 			}
 			const std::uintmax_t size = std::filesystem::file_size(file.Absolute, statError);
@@ -275,8 +265,6 @@ namespace World
 			if (statError)
 				return;
 
-			// ① 建立基线(首次登记,或刚被重新发现):记 stat + 内容哈希,**不**报告变化
-			//    —— 与 AssetFileWatch::Watch 的"首次登记不产生变化"同一语义。
 			if (!state.StampValid)
 			{
 				state.StampValid = true;
@@ -293,22 +281,18 @@ namespace World
 				}
 				return;
 			}
-			// ② stat 没变、也没有未决变化 → 内容没变(便宜路径,不读盘)。
 			if (!state.Pending && size == state.Size && mtime == state.Mtime)
 				return;
-			// ③ 未决窗口内 stat 也没变 → 只推进稳定计时(不重复读盘)。
 			if (state.Pending && size == state.PendingSize && mtime == state.PendingMtime)
 			{
 				state.PendingSeconds += deltaSeconds;
 			}
 			else
 			{
-				// stat 变了:算内容哈希(**内容哈希优先**:同内容重写只动 mtime 不算变化)。
 				std::vector<uint8_t> bytes;
 				std::string readError;
 				if (!ReadFileBytes(file.Absolute, bytes, readError))
 				{
-					// 读不到(写者还没写完/权限):撤销未决,保持上次基线,下一帧再试。
 					state.Pending = false;
 					state.PendingSeconds = 0.0;
 					return;
@@ -323,7 +307,7 @@ namespace World
 					return;
 				}
 				if (!state.Pending || state.PendingHash != hash)
-					state.PendingSeconds = 0.0;   // 内容又变了 → 稳定窗口重启
+					state.PendingSeconds = 0.0;
 				state.Pending = true;
 				state.PendingHash = hash;
 				state.PendingSize = size;
@@ -334,7 +318,6 @@ namespace World
 				return;
 			if (state.PendingSeconds < kStableSeconds)
 				return;
-			// ④ 稳定满窗口:接受为新基线并上报(重烘一次)。
 			state.Hash = state.PendingHash;
 			state.HashKnown = true;
 			state.Size = state.PendingSize;
@@ -347,8 +330,6 @@ namespace World
 
 		void TextureImportWatch::EnqueueBake(const std::string& assetLogical)
 		{
-			// 主线程:把"这一版磁盘内容"快照进请求(容器 = 内嵌 payload;旧式 = 外部源图路径)。
-			// 权威读取口径与面板一致(`LoadTextureAssetDocument` + `ResolveTextureSource`)。
 			const TextureAssetDocument document = LoadTextureAssetDocument(m_ContentRoot, assetLogical);
 			if (!document.Valid)
 			{
@@ -369,7 +350,6 @@ namespace World
 			request.AssetLogical = assetLogical;
 			request.SourceLogical = resolution.BytesLogical;
 			request.Settings = document.Settings;
-			// 字节来源(与面板的 CurrentSourceBytes 同口径):容器 = 内嵌 payload;旧式 = 外部源图文件。
 			if (resolution.Embedded && !document.Payload.empty())
 				request.Bytes = document.Payload;
 			else if (!resolution.BytesLogical.empty() && !resolution.Embedded)
@@ -391,7 +371,7 @@ namespace World
 				const auto existing = m_Pending.find(assetLogical);
 				if (existing != m_Pending.end())
 				{
-					existing->second = std::move(request);   // 同资产单飞:后来者覆盖
+					existing->second = std::move(request);
 					superseded = true;
 				}
 				else
@@ -429,7 +409,6 @@ namespace World
 					m_Ready.erase(found);
 				}
 			}
-			// 写盘 + 缓存失效只在主线程做(与面板 Apply 同一条提交实现)。
 			for (const BakeOutcome& outcome : ready)
 			{
 				if (!outcome.Success)
@@ -449,8 +428,6 @@ namespace World
 				}
 				WLD_CORE_INFO("[asset-hot-reload] texture rebaked '{0}' ({1:.0f} ms)",
 					outcome.AssetLogical, outcome.ElapsedMs);
-				// 重烘产物落地后还要让**引用该贴图的材质**失效(Revision 前进):
-				// 否则渲染侧仍拿旧描述符集(实测:第二次重烘后画面停在上一轮颜色)。
 				MaterialLibrary::Get().InvalidateTextureDependents(outcome.AssetLogical);
 			}
 		}
@@ -464,7 +441,6 @@ namespace World
 				m_Shutdown = true;
 			}
 			m_Cv.notify_all();
-			// 等在飞的编码结束(工作线程只跑纯 CPU 烘焙,不碰 GPU/文件写)。
 			if (m_Worker.joinable())
 				m_Worker.join();
 			std::lock_guard<std::mutex> lock(m_Mutex);
@@ -486,7 +462,6 @@ namespace World
 						return;
 					if (m_PendingOrder.empty())
 					{
-						// 不变量上到不了(每次入队都压 Order);真出现就丢掉孤儿请求,避免空转。
 						m_Pending.clear();
 						continue;
 					}
@@ -494,7 +469,7 @@ namespace World
 					m_PendingOrder.pop_front();
 					const auto found = m_Pending.find(frontKey);
 					if (found == m_Pending.end())
-						continue;   // 防御性跳过,避免空转
+						continue;
 					request = std::move(found->second);
 					m_Pending.erase(found);
 				}
@@ -507,7 +482,6 @@ namespace World
 				const double started = WallClockSeconds();
 				try
 				{
-					// 工作线程只跑纯 CPU 烘焙(与面板的预览烘焙同一调用):容器按内嵌字节,旧式按外部源图。
 					outcome.Success = !request.Bytes.empty()
 						? TextureCompiler::BakeBytes(request.Bytes, request.Settings, outcome.Bytes,
 							outcome.Header, outcome.Error)
@@ -531,7 +505,6 @@ namespace World
 					std::lock_guard<std::mutex> lock(m_Mutex);
 					if (m_Shutdown)
 						return;
-					// 后来者胜:编码期间同资产又被入队 → 这份产物已经过期,直接丢。
 					if (m_Pending.find(request.AssetLogical) != m_Pending.end())
 					{
 						dropped = true;
@@ -546,7 +519,7 @@ namespace World
 							m_ReadyOrder.push_back(key);
 						}
 						else
-							ready->second = std::move(outcome);   // 覆盖尚未被 Pump 消费的旧产物
+							ready->second = std::move(outcome);
 					}
 				}
 				if (dropped)

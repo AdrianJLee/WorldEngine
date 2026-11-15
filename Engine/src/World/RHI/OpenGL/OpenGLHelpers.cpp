@@ -1,7 +1,6 @@
 #include "wldpch.h"
 #include "World/RHI/OpenGL/OpenGLHelpers.h"
 
-// S3TC 为扩展枚举;glad 未声明,值来自 EXT_texture_compression_s3tc。
 #ifndef GL_COMPRESSED_RGBA_S3TC_DXT1_EXT
 #define GL_COMPRESSED_RGBA_S3TC_DXT1_EXT 0x83F1
 #endif
@@ -79,7 +78,6 @@ namespace World::Rhi::OpenGL
 			case Format::BC4_UNORM:             return GL_COMPRESSED_RED_RGTC1;
 			case Format::BC5_UNORM:             return GL_COMPRESSED_RG_RGTC2;
 			case Format::BC7_UNORM:             return GL_COMPRESSED_RGBA_BPTC_UNORM;
-			// M4-TEX:块格式 sRGB 变体(采样时硬件解码到线性)。
 			case Format::BC1_UNORM_SRGB:        return GL_COMPRESSED_SRGB_S3TC_DXT1_EXT;
 			case Format::BC3_UNORM_SRGB:        return GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT5_EXT;
 			case Format::BC7_UNORM_SRGB:        return GL_COMPRESSED_SRGB_ALPHA_BPTC_UNORM;
@@ -100,9 +98,6 @@ namespace World::Rhi::OpenGL
 			case Format::D16_UNORM:
 			case Format::D32_SFLOAT:
 				return GL_RED;
-			// 整数纹理必须配 *_INTEGER 格式:glTextureSubImage*/glGetTextureImage 用
-			// GL_RED + GL_INT 这类组合是非法枚举(读回会直接失败)。
-			// entity-id 附件(R32_SINT)的拾取读回就依赖这一条。
 			case Format::R8_UINT:
 			case Format::R8_SINT:
 			case Format::R16_UINT:

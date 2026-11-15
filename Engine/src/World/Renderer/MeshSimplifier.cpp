@@ -13,7 +13,6 @@ namespace World
 	{
 		struct SymmetricMatrix
 		{
-			// 对称矩阵 10 个独立分量:
 			// [0] m00, [1] m01, [2] m02, [3] m03
 			//          [4] m11, [5] m12, [6] m13
 			//                   [7] m22, [8] m23
@@ -120,7 +119,6 @@ namespace World
 
 		uint32_t rawTriCount = static_cast<uint32_t>(indexCount / 3);
 
-		// 如果目标保留比例为 1.0 或更高，直接原样拷贝输出
 		if (options.TargetRatio >= 1.0f)
 		{
 			outResult.Vertices.assign(vertices, vertices + vertexCount);
@@ -143,7 +141,6 @@ namespace World
 		std::vector<SimpTriangle> triangles;
 		triangles.reserve(rawTriCount);
 
-		// 1. 初始化面与顶点二次型
 		for (uint32_t i = 0; i < rawTriCount; ++i)
 		{
 			uint32_t i0 = indices[i * 3 + 0];
@@ -162,7 +159,7 @@ namespace World
 			glm::vec3 fn = glm::cross(p1 - p0, p2 - p0);
 			float len = glm::length(fn);
 			if (len < 1e-12f)
-				continue; // 忽略退化面
+				continue;
 
 			fn /= len;
 			double d = -glm::dot(fn, p0);
@@ -195,7 +192,6 @@ namespace World
 			return true;
 		}
 
-		// 2. 统计边与边界检测
 		std::unordered_map<EdgeKey, std::vector<uint32_t>, EdgeKeyHash> edgeFaces;
 		edgeFaces.reserve(triangles.size() * 3);
 
@@ -249,7 +245,6 @@ namespace World
 			}
 		}
 
-		// 3. 计算边折叠代价辅助函数
 		auto EvaluateEdgeCost = [&](uint32_t u, uint32_t v, glm::vec3& outTargetPos, float& outCost) -> bool
 		{
 			SymmetricMatrix Q = verts[u].Q + verts[v].Q;
@@ -263,7 +258,7 @@ namespace World
 			{
 				if (verts[u].IsBorder && verts[v].IsBorder && !isBoundaryEdge)
 				{
-					return false; // 内部割线，不可折叠
+					return false;
 				}
 
 				if (verts[u].IsBorder && !verts[v].IsBorder)
@@ -306,7 +301,6 @@ namespace World
 			return true;
 		};
 
-		// 4. 法线翻转检验辅助函数
 		auto CheckNormalFlipping = [&](uint32_t u, uint32_t v, const glm::vec3& targetPos) -> bool
 		{
 			for (uint32_t fIdx : verts[u].Faces)
@@ -344,7 +338,6 @@ namespace World
 			return false;
 		};
 
-		// 5. 建立最小堆优先队列
 		std::priority_queue<EdgeCandidate, std::vector<EdgeCandidate>, std::greater<EdgeCandidate>> pq;
 		std::unordered_map<EdgeKey, uint64_t, EdgeKeyHash> edgeTimestamps;
 		uint64_t nextTimestamp = 0;
@@ -367,7 +360,6 @@ namespace World
 		uint32_t activeTriangles = originalTriangles;
 		float maxErrorObserved = 0.0f;
 
-		// 6. 迭代边折叠
 		while (!pq.empty() && activeTriangles > targetTriangles)
 		{
 			EdgeCandidate cand = pq.top();
@@ -392,7 +384,6 @@ namespace World
 
 			maxErrorObserved = std::max(maxErrorObserved, cand.Cost);
 
-			// 插值更新顶点属性并合并 v 到 u
 			glm::vec3 diff = verts[v].Position - verts[u].Position;
 			float d2 = glm::dot(diff, diff);
 			float t = 0.5f;
@@ -490,7 +481,6 @@ namespace World
 			}
 		}
 
-		// 7. 紧凑输出网格缓冲
 		std::vector<int32_t> remap(verts.size(), -1);
 		outResult.Vertices.clear();
 		outResult.Indices.clear();

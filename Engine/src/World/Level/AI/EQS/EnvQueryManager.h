@@ -59,7 +59,6 @@ namespace World::EQS
 		void CancelRequest(uint32_t requestId);
 		void Clear();
 
-		// 单帧时间预算控制更新 (默认预算 0.5ms)
 		void Update(float dt, float maxBudgetMs = 0.5f);
 
 		CoverReservationPool& GetReservationPool() { return m_ReservationPool; }

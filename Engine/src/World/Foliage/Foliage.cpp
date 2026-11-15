@@ -14,7 +14,6 @@ namespace World
 {
 	namespace
 	{
-		// Play 期间编辑器只读：共享 FoliageData 的写入口统一在这里拦下。
 		bool s_FoliageMutationLocked = false;
 		bool BlockedByPlayLock(const char* operation)
 		{
@@ -88,7 +87,6 @@ namespace World
 		if (index < m_Types.size())
 		{
 			m_Types.erase(m_Types.begin() + index);
-			// 清除该类型的实例
 			for (auto& chunk : m_Chunks)
 			{
 				chunk.Instances.erase(
@@ -204,7 +202,6 @@ namespace World
 
 		const FoliageType& type = m_Types[typeIndex];
 		const float area = kPi * radius * radius;
-		// 目标区域最大容纳实例数（密度上限，避免按住鼠标无限增加）
 		const uint32_t maxAllowed = std::max(1u, static_cast<uint32_t>(area * density * 0.15f));
 
 		const float r2 = radius * radius;
@@ -234,7 +231,6 @@ namespace World
 		const uint32_t budget = maxAllowed - currentCount;
 		const uint32_t candidateCount = std::min(budget, std::max(1u, static_cast<uint32_t>(maxAllowed * 0.35f)));
 
-		// 泊松防重叠最小间距（基于密度自适应），彻底杜绝同点重叠导致的 Z-fighting 闪烁
 		const float minDist = std::max(0.6f, 1.6f / std::sqrt(std::max(0.1f, density)));
 		const float minDist2 = minDist * minDist;
 
@@ -265,7 +261,6 @@ namespace World
 				if (terrain->IsHole(gx, gz))
 					continue;
 
-				// 地貌材质层 LayerMask 过滤 (Bit 0=Layer0/Grass, Bit 1=Layer1/Dirt, Bit 2=Layer2/Rock, Bit 3=Layer3/Sand)
 				if (type.LayerMask != 0xFFFFFFFF)
 				{
 					const glm::vec4 weights = terrain->GetSplatWeights(gx, gz);
@@ -282,7 +277,6 @@ namespace World
 				const float localHeight = terrain->SampleHeight(localPos.x, localPos.z);
 				const glm::vec3 localNormal = terrain->SampleNormal(localPos.x, localPos.z);
 
-				// 坡度限制过滤
 				const float slopeDeg = std::acos(std::clamp(localNormal.y, 0.0f, 1.0f)) * (180.0f / kPi);
 				if (slopeDeg < type.SlopeLimit.x || slopeDeg > type.SlopeLimit.y)
 					continue;
@@ -293,12 +287,10 @@ namespace World
 				worldZ = sampledWorld.z;
 				worldNormal = glm::normalize(glm::mat3(terrainTransform) * localNormal);
 
-				// 高度限制过滤 (世界高度)
 				if (worldY < type.HeightLimit.x || worldY > type.HeightLimit.y)
 					continue;
 			}
 
-			// 随机缩放与偏航角
 			const float scale = type.ScaleMinMax.x + (type.ScaleMinMax.y - type.ScaleMinMax.x) * dist01(rng);
 			const float yaw = dist01(rng) * type.RandomYaw;
 			const float pitch = (dist01(rng) * 2.0f - 1.0f) * type.PitchVariation;
@@ -319,7 +311,6 @@ namespace World
 			const int32_t cz = static_cast<int32_t>(std::floor(worldZ / m_ChunkSize));
 			FoliageChunk& chunk = GetOrCreateChunk(cx, cz);
 
-			// 检查邻近实例距离，避免同位置扎堆重叠
 			bool tooClose = false;
 			for (const auto& existing : chunk.Instances)
 			{
@@ -456,10 +447,8 @@ namespace World
 				const glm::vec4 sampledWorld = terrainTransform * glm::vec4(localPos.x, localHeight, localPos.z, 1.0f);
 				const glm::vec3 worldNormal = glm::normalize(normMat * localNormal);
 
-				// 更新世界坐标
 				inst.Transform[3] = glm::vec4(sampledWorld.x, sampledWorld.y, sampledWorld.z, 1.0f);
 
-				// 更新对齐法线旋转
 				const glm::vec3 targetUp = type.AlignToNormal ? worldNormal : glm::vec3(0.0f, 1.0f, 0.0f);
 				const glm::vec3 currentUp = glm::normalize(glm::vec3(inst.Transform[1]));
 				const float dotUp = glm::clamp(glm::dot(currentUp, targetUp), -1.0f, 1.0f);
@@ -503,7 +492,6 @@ namespace World
 
 		for (const auto& chunk : m_Chunks)
 		{
-			// 粗粒度 Chunk 距离过滤
 			const glm::vec3 chunkCenter = (chunk.BoundsMin + chunk.BoundsMax) * 0.5f;
 			const glm::vec2 dCenter = glm::vec2(chunkCenter.x, chunkCenter.z) - glm::vec2(cameraPos.x, cameraPos.z);
 			const float distCenter2 = glm::dot(dCenter, dCenter);

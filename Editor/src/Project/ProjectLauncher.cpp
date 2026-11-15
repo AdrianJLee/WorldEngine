@@ -22,8 +22,6 @@ namespace World::Editor
 	{
 		namespace fs = std::filesystem;
 
-		// PROJ-4/T1(P2):最近列表上限 10 → 30,与启动器的显示上限(EditorShell 的
-		// std::min(size, 30) + 滚动区)一致 —— 否则存储端先把第 11 条截掉,显示上限形同虚设。
 		constexpr size_t kMaxRecentProjects = 30;
 
 		std::string RandomToken()
@@ -37,8 +35,6 @@ namespace World::Editor
 			return buffer;
 		}
 
-		// 去重/比较用的路径键:绝对 + 词法规范化 + 小写(Windows 大小写不敏感;
-		// 不做 canonical() —— 路径可以已失效,键只需稳定)。
 		std::string NormalizedKey(const std::filesystem::path& path)
 		{
 			std::error_code ec;
@@ -66,9 +62,6 @@ namespace World::Editor
 			return true;
 		}
 
-		// 路径"段数":根(盘符 / UNC 根)本身算 1 段,再加 relative_path 的每一段 ——
-		// `E:\` = 1、`E:\proj` = 2、`\\server\share` = 1、`\\server\share\proj` = 2。
-		// 与项目侧口径一致("路径段数 < 2"的目标一律拒绝,纯防御)。
 		size_t PathSegmentCount(const std::filesystem::path& path)
 		{
 			size_t count = path.root_path().empty() ? 0 : 1;
@@ -80,12 +73,6 @@ namespace World::Editor
 			return count;
 		}
 
-		// 引擎仓库内的"可丢弃根":这些第一段目录是构建产物 / 本机态 / 约定临时区,其下的
-		// 项目目录允许永久删除。理由逐条与仓库口径对齐:
-		//   build / tmp / local —— 本身就是 .gitignore 里的产物与本机状态目录;
-		//   projects          —— 仓库内的一次性项目容器(.gitignore 忽略);引擎不再自带示例工程。
-		//   scratch / archive —— 仓库约定的临时/归档区。
-		// 入参是相对仓库根的规范化键(小写、`/` 分隔,来自 NormalizedKey),因此比较天然大小写不敏感。
 		bool IsDisposableRepoSubpath(const std::string& relativeKey)
 		{
 			if (relativeKey.empty())
@@ -97,15 +84,7 @@ namespace World::Editor
 				|| first == "local" || first == "scratch" || first == "archive";
 		}
 
-		// 用户 2026-10-06:"项目模版不要显示在启动器中"。
 		//
-		// 最近项目列表只收**用户的**项目。两类路径不是用户项目,却会自己跑进来:
-		//   * 引擎自带模板 `<repo>/templates/**` —— 它们是"新建项目"的素材,不是可打开的项目;
-		//   * 仓库内的一次性目录(`build/` / `local/` / `tmp/` / `scratch/` / `archive/` 下的)——
-		//     验证脚本与构建产物会把它们当项目打开,于是它们出现在最近列表里,
-		//     看上去和真项目一模一样。
-		// `projects/**` 是刻意放行的例外:它不被 git 跟踪,属于"想把项目临时放进仓库"时的容器。
-		// 仓库**外**的路径一律允许(用户自己的项目都住在那儿)。
 		bool IsRecentIneligible(const std::filesystem::path& root)
 		{
 			const std::string key = NormalizedKey(root);
@@ -127,7 +106,6 @@ namespace World::Editor
 
 	std::filesystem::path ProjectLauncher::StorePath()
 	{
-		// WLD_LOCAL_DIR 带尾分隔符("<repo>/local/"),与 EditorPreferences 同一锚点。
 		return std::filesystem::path(std::string(WLD_LOCAL_DIR) + "projects.json");
 	}
 
@@ -208,7 +186,7 @@ namespace World::Editor
 		const std::filesystem::path file = StorePath();
 		std::string text;
 		if (!ReadTextFile(file, &text))
-			return entries;   // 首次运行/被删:空列表
+			return entries;
 
 		std::string parseError;
 		const std::optional<Wui::JsonValue> root = Wui::JsonValue::Parse(text, &parseError);
@@ -224,15 +202,13 @@ namespace World::Editor
 		for (const Wui::JsonValue& item : recent->Array)
 		{
 			if (item.type != Wui::JsonValue::Type::Object)
-				continue;   // 坏条目跳过,不整表丢弃
+				continue;
 			RecentProjectEntry entry;
 			entry.Path = item.Find("path") ? item.Find("path")->AsString() : std::string();
 			entry.Name = item.Find("name") ? item.Find("name")->AsString() : std::string();
 			entry.LastOpened = item.Find("lastOpened") ? item.Find("lastOpened")->AsString() : std::string();
 			if (entry.Path.empty())
 				continue;
-			// 用户 2026-10-06:模板/一次性目录不进最近列表(读时过滤 ⇒ 历史里已经混进去的
-			// 条目也立刻从启动器消失,不必等下一次写盘自愈)。见 IsRecentIneligible。
 			if (IsRecentIneligible(std::filesystem::u8path(entry.Path)))
 			{
 				WLD_CORE_INFO("[project] dropping non-project path from recent list: {0}", entry.Path);
@@ -279,7 +255,6 @@ namespace World::Editor
 		root.type = Wui::JsonValue::Type::Object;
 		root.Object.emplace_back("recent", std::move(recent));
 
-		// 原子写:先写同目录临时文件,再整体替换(缺目录/半截文件都不会出现在目标路径上)。
 		const std::filesystem::path temporary =
 			file.parent_path() / (file.filename().u8string() + ".tmp-" + RandomToken());
 		{
@@ -349,8 +324,6 @@ namespace World::Editor
 
 		std::vector<RecentProjectEntry> entries = LoadRaw();
 		const std::string key = NormalizedKey(root);
-		// 用户 2026-10-06("项目模版不要显示在启动器中"):模板 / 仓库内一次性目录根本不写进
-		// 最近列表。静默忽略并记一条 info(不是错误:用户从模板目录开编辑器是合法动作)。
 		if (IsRecentIneligible(root))
 		{
 			WLD_CORE_INFO("[project] not recording '{0}' as a recent project "
@@ -384,13 +357,12 @@ namespace World::Editor
 				return NormalizedKey(std::filesystem::u8path(entry.Path)) == key;
 			}), entries.end());
 		if (entries.size() == before)
-			return true;   // 幂等:本来就不在表里
+			return true;
 		return SaveRecent(entries, error);
 	}
 
 	std::string ProjectLauncher::DeleteProjectPermanently(const std::filesystem::path& projectRoot)
 	{
-		// 目标一律解析成"绝对 + 词法规范化"路径:破坏性删除绝不能跟着调用方的相对路径/CWD 走。
 		std::error_code absoluteError;
 		std::filesystem::path root = projectRoot;
 		if (!root.is_absolute())
@@ -400,7 +372,6 @@ namespace World::Editor
 		root = root.lexically_normal();
 		const std::string rootText = root.empty() ? projectRoot.u8string() : root.u8string();
 
-		// ① 必须存在且真的是目录(文件/符号链接目标/已失效路径一律拒绝)。
 		std::error_code directoryError;
 		if (root.empty() || !std::filesystem::is_directory(root, directoryError))
 		{
@@ -408,8 +379,6 @@ namespace World::Editor
 				"The target is not an existing folder: {path}", { { "path", rootText } });
 		}
 
-		// ② 危险目标:盘根/UNC 根 + 浅路径(段数 < 2)。先于清单/当前项目判定 ——
-		//    `E:\` 这类目标的拒绝理由必须明确(它们本来也不会含 project.we.yaml)。
 		if (root == root.root_path())
 		{
 			return Wui::TrFormat("modal.project_delete.error.root",
@@ -421,9 +390,6 @@ namespace World::Editor
 				"Refusing to delete a path this shallow: {path}", { { "path", rootText } });
 		}
 
-		// ③ 引擎仓库锚点:仓库根本身/它的任何祖先(删掉会把整个仓库带走)一律拒绝;仓库内
-		//    只有"可丢弃根"下的目录放行(见 IsDisposableRepoSubpath),其余仓库内目录仍然拒绝
-		//    —— 随仓库一起分发的项目/模板住在那里。用规范化键做前缀比较,大小写不敏感。
 		const std::string key = NormalizedKey(root);
 		const std::string repoKey = NormalizedKey(std::filesystem::path(std::string(WLD_REPO_ROOT)));
 		if (key == repoKey || repoKey.rfind(key + "/", 0) == 0)
@@ -434,7 +400,6 @@ namespace World::Editor
 		}
 		if (key.rfind(repoKey + "/", 0) == 0)
 		{
-			// 仓库根本身已在上面拦下 ⇒ 这里的相对键非空;第一段不在可丢弃根下才拒绝。
 			const std::string relativeKey = key.substr(repoKey.size() + 1);
 			if (!IsDisposableRepoSubpath(relativeKey))
 			{
@@ -444,7 +409,6 @@ namespace World::Editor
 			}
 		}
 
-		// ④ 不是项目就拒绝(与"打开项目"同一口径:缺清单 = 不是 WorldEngine 项目)。
 		std::error_code manifestError;
 		if (!std::filesystem::is_regular_file(root / kManifestFileName, manifestError))
 		{
@@ -452,16 +416,12 @@ namespace World::Editor
 				"Not a WorldEngine project: project.we.yaml is missing");
 		}
 
-		// ⑤ 编辑器形态下不能删当前打开的项目(启动器形态没有当前项目:ProjectDir() 指向
-		//    local/launcher-stub 哨兵,不会命中真实目标)。
 		if (SamePath(root, World::Paths::ProjectDir()))
 		{
 			return Wui::TrFormat("modal.project_delete.error.current_project",
 				"Cannot delete the currently open project: {path}", { { "path", rootText } });
 		}
 
-		// ---- 以上校验全部通过,下面才开始写 ----
-		// 永久删除(**不走**回收站/Shell/IFileOperation):remove_all 递归删目录树。
 		std::error_code removeError;
 		const std::uintmax_t removed = std::filesystem::remove_all(root, removeError);
 		if (removeError || removed == static_cast<std::uintmax_t>(-1))
@@ -473,8 +433,6 @@ namespace World::Editor
 		WLD_CORE_INFO("[project] permanently deleted project folder '{0}' ({1} entries removed)",
 			rootText, static_cast<unsigned long long>(removed));
 
-		// 成功后从最近列表移除该条;列表落盘失败不回滚删除(目录已经没了),只记警告 ——
-		// 残留的那条会在下次加载时被判为"路径失效"。失败路径**不**移除列表项。
 		std::string listError;
 		if (!RemoveRecent(root, &listError))
 		{

@@ -22,7 +22,6 @@ namespace World::Wui
 
 		WuiContext& ctx = context.Context();
 
-		// 固定网格线:横向 3 条、纵向 4 条,不随尺寸变化产生数量抖动
 		if (GridColor.A > 0.001f)
 		{
 			for (int i = 1; i <= 3; ++i)
@@ -37,10 +36,6 @@ namespace World::Wui
 			}
 		}
 
-		// 量程定标:
-		//  - MinValue <= 0 时取 0;
-		//  - MaxValue <= 0 时自动定标为样本最大值(至少 1e-3,防除零);
-		//  - 显式传入的 Min/Max 必须被尊重。
 		float minVal = (MinValue <= 0.0f) ? 0.0f : MinValue;
 		float maxVal = MaxValue;
 		if (maxVal <= 0.0f)
@@ -59,7 +54,6 @@ namespace World::Wui
 		if (maxVal <= minVal)
 			maxVal = minVal + 1e-3f;
 
-		// 绘图区边距:留出顶部与底部内衬,使峰值样本落在绘图区顶部附近并留出清晰边距
 		float padTop = 6.0f;
 		float padBottom = 4.0f;
 		if (m_Rect.H < padTop + padBottom + 2.0f)
@@ -78,15 +72,7 @@ namespace World::Wui
 		};
 
 		// ---------------------------------------------------------------------------
-		// 序列绘制:按**像素列**做 min/max 抽取(经典波形画法)。
 		//
-		// 为什么必须抽取:趋势缓冲 600 点,而面板绘图宽度常只有 ~220px
-		// ⇒ 每个相邻样本对只有 0.37px 宽。亚像素线段在渲染端会退化成空图元,
-		// 于是一条**恒定**的序列(如显存长期 49.6MB)会**完全不显示** —— 看起来像"没数据"。
-		// 按列取 [min,max] 同时解决三件事:
-		//   1) 恒定序列渲染成连续 1px 线(可见);
-		//   2) 尖峰不被抽掉(列内保留极值,不会被下采样抹平);
-		//   3) 绘制命令从 O(样本数) 降到 O(列数) —— 600 点到 ~220 条。
 		// ---------------------------------------------------------------------------
 		const int columns = std::max(1, static_cast<int>(m_Rect.W));
 		const auto drawSeries = [&](const float* samples, size_t count, const WuiColor& color,
@@ -95,7 +81,6 @@ namespace World::Wui
 			if (!samples || count == 0)
 				return;
 
-			// 样本少于像素宽:直接折线,保留最精确的表示。
 			if (count <= static_cast<size_t>(columns))
 			{
 				const float denom = (count > 1) ? static_cast<float>(count - 1) : 1.0f;
@@ -139,16 +124,9 @@ namespace World::Wui
 			}
 
 			// ---------------------------------------------------------------------
-			// 两件事分开画,**这是消锯齿的关键**:
 			//
-			//   A. **连续折线**(每列取该列最后一个样本 —— 保持时序,邻列相连)
-			//      ⇒ 曲线是连的,不再是"一列一根竖条"的梳齿。
 			//
-			//   B. **包络竖条**(该列 min..max),只在跨度肉眼可见时才画
-			//      ⇒ 尖峰/噪声范围仍然看得见,但平直数据不会画出一片梳齿。
 			//
-			// 反例(修之前):每列只画一根竖条 ⇒ 相邻列各自起跳、互不相连,
-			// 面板越窄列数越少、竖条越高差越大 ⇒ 看起来就是**锯齿/梳子**。
 			// ---------------------------------------------------------------------
 			float previousX = 0.0f;
 			float previousY = 0.0f;
@@ -177,7 +155,6 @@ namespace World::Wui
 				const float xMid = x + 0.5f;
 				const float yHigh = MapY(high);
 				const float yLow = std::max(MapY(low), yHigh + 1.0f);
-				// 折线走"该列最后一个样本":与真实时序一致(不是 min/max 的中点)。
 				const float yTrace = MapY(samples[finish - 1]);
 
 				if (withFill && fillColor.A > 0.001f)
@@ -191,11 +168,9 @@ namespace World::Wui
 					ctx.Commands().push_back(std::move(fillCmd));
 				}
 
-				// B. 包络:跨度 <= 1.5px 时它只是把折线加粗,徒增锯齿感 ⇒ 不画。
 				if (color.A > 0.001f && (yLow - yHigh) > 1.5f)
 					LineSegment(ctx, { xMid, yHigh }, { xMid, yLow }, color, 1.0f);
 
-				// A. 连续折线。
 				if (color.A > 0.001f)
 				{
 					if (hasPrevious)
@@ -207,7 +182,6 @@ namespace World::Wui
 			}
 		};
 
-		// 第二序列先画(不填充),主序列压在上面。
 		drawSeries(Samples2, SampleCount2, LineColor2, FillSecond, FillColor2, 1.0f);
 
 		if (Style == Kind::Line)
@@ -230,8 +204,6 @@ namespace World::Wui
 			}
 		}
 
-		// 参考线(p50/p95/p99 这类标记)。**落在量程之外的直接跳过**:
-		// 画到边缘会让人误读成"刚好到顶/到底",那是假信息。
 		for (uint32_t i = 0; i < GuideCount && i < kMaxGuides; ++i)
 		{
 			const Guide& guide = Guides[i];
@@ -243,7 +215,6 @@ namespace World::Wui
 			LineSegment(ctx, { m_Rect.X, guideY }, { m_Rect.X + m_Rect.W, guideY }, guide.Color, 1.0f);
 		}
 
-		// 告警阈值水平线(WarnThreshold >= 0 时绘制)
 		if (WarnThreshold >= 0.0f && ThresholdColor.A > 0.001f)
 		{
 			const float warnY = MapY(WarnThreshold);

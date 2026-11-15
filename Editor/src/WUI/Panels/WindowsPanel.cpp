@@ -38,7 +38,6 @@ namespace World
 		}
 
 		y += 12.0f;
-		// 关卡创作与视口工具快捷入口 (Level Authoring & Viewport Tools)
 		const float startX = rect.X + 8.0f;
 		const float contentW = std::max(120.0f, rect.W - 16.0f);
 		Wui::Label(ctx, { startX, y }, "关卡创作与视口工具 (Level Authoring Tools)", theme.Accent, theme.FontSizeSmall);

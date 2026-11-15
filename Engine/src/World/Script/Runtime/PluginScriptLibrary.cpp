@@ -28,7 +28,6 @@ namespace World
 		using Plugins::WeScriptFunctionDesc;
 		using Plugins::WE_PLUGIN_ABI_VERSION;
 
-		// 签名里的参数个数上限(防御性;存根渲染与方法表都是宿主侧小数组)。
 		constexpr std::size_t kMaxScriptFunctionParams = 16;
 
 		bool FailWith(std::string* error, const std::string& message)
@@ -60,7 +59,6 @@ namespace World
 			return keywords.count(name) == 0;
 		}
 
-		// 单行说明(与 LuaStubGenerator 的 IsDescription 同口径:不能注入注解/控制字符)。
 		bool IsDocLine(const std::string& doc)
 		{
 			if (doc.empty()) return true;
@@ -88,7 +86,6 @@ namespace World
 				++*position;
 		}
 
-		// 从 position 读一个标识符(读到 . , : ) ? 空格 或串尾)。
 		bool ReadIdentifier(const std::string& text, std::size_t* position, std::string* out)
 		{
 			const std::size_t start = *position;
@@ -99,12 +96,10 @@ namespace World
 			return true;
 		}
 
-		// 引擎/沙箱保留的全局名字(与 VM 实例无关的部分;可缓存)。
 		const std::set<std::string>& StaticReservedNamespaces()
 		{
 			static const std::set<std::string> reserved = [] {
 				std::set<std::string> names;
-				// 引擎自己的只读全局表(BindServices / BindUI / BindEvents)。
 				names.insert("Input");
 				names.insert("Level");
 				names.insert("Save");
@@ -112,7 +107,6 @@ namespace World
 				names.insert("events");
 				names.insert("timers");
 				names.insert("WorldScript");
-				// Luau 标准库名 + 沙箱必须为 nil 的全局(绑定到这些名字上是冲突/误导)。
 				std::size_t count = 0;
 				const char* const* libraries = LuauVm::AllowedLibraries(&count);
 				for (std::size_t index = 0; index < count; ++index)
@@ -125,9 +119,6 @@ namespace World
 			return reserved;
 		}
 
-		// 引擎/沙箱保留的全局名字:插件命名空间不能与它们冲突(注册期干净拒绝)。
-		// 脚本绑定类型必须**每次现查**(注册表在 ScriptEngine::Init 里才被填充;
-		// 绑定期还会用 VM 的真实全局表再校验一次 —— 那是权威判据)。
 		bool IsReservedNamespace(const std::string& name)
 		{
 			if (StaticReservedNamespaces().count(name)) return true;
@@ -136,35 +127,32 @@ namespace World
 			return false;
 		}
 
-		// ---- 账本条目 ----------------------------------------------------------------
 
 		struct Entry
 		{
 			std::string PluginId;
-			std::string Name;       // 完整点分名
-			std::string Namespace;  // 全局表名
-			std::string Member;     // 表里的函数名
-			std::string Signature;  // 注册原文(诊断/面板用)
+			std::string Name;
+			std::string Namespace;
+			std::string Member;
+			std::string Signature;
 			std::string Doc;
-			std::string ReturnType; // "" = 无返回值声明
-			std::vector<std::string> ParamNames;  // 存储 ScriptServiceParam::Name 指针
-			std::vector<std::string> ParamTypes;  // 存储 ScriptServiceParam::LuaType 指针
+			std::string ReturnType;
+			std::vector<std::string> ParamNames;
+			std::vector<std::string> ParamTypes;
 			std::vector<ScriptServiceParam> Params;
-			ScriptNativeFunction Function;        // 宿主侧适配器(参数装箱 → WeScriptCallApi)
-			ScriptServiceMethod Method;           // 存根渲染用的描述(与运行时同一份)
+			ScriptNativeFunction Function;
+			ScriptServiceMethod Method;
 		};
 
 		struct State
 		{
-			// map:节点地址稳定(插入/删除都不会移动其它条目;Method.Params 指向条目内部存储)。
-			std::map<std::string, Entry> Entries;   // 键 = 完整点分名(全局唯一)
-			// 存根渲染快照(RebuildStubTables 重建;指针只在下一次重建之前有效)。
+			std::map<std::string, Entry> Entries;
 			std::vector<std::string> StubNames;
 			std::vector<std::vector<ScriptServiceMethod>> StubMethods;
 			std::vector<ScriptServiceBinding> StubBindings;
 			std::vector<const ScriptServiceBinding*> StubTablePointers;
-			bool Bound = false;                       // 账本已绑定到当前 ScriptEngine VM
-			std::set<std::string> CreatedNamespaces;  // 本次绑定会话里由本账本创建的全局表
+			bool Bound = false;
+			std::set<std::string> CreatedNamespaces;
 		};
 
 		State& Registry()
@@ -187,9 +175,6 @@ namespace World
 			return entries;
 		}
 
-		// 把条目内部的 C 结构指针重新指向**条目自己的**字符串/数组存储。
-		// ⚠ 必须在对 Entry 做任何移动(插入容器)之后调用:SSO 短字符串的缓冲区随对象移动
-		// 而失效,移动前取的 c_str() 指针会悬垂。
 		void PointEntryStorage(Entry& entry)
 		{
 			for (std::size_t index = 0; index < entry.Params.size(); ++index)
@@ -206,7 +191,6 @@ namespace World
 			entry.Method.Description = entry.Doc.c_str();
 		}
 
-		// 重建存根渲染快照:命名空间升序;组内 = (插件 id, 函数名)升序(SortedEntries)。
 		void RebuildStubTables()
 		{
 			State& state = Registry();
@@ -220,7 +204,7 @@ namespace World
 			state.StubTablePointers.clear();
 			state.StubTablePointers.reserve(groups.size());
 
-			for (const auto& group : groups)   // std::map 迭代 = 命名空间升序
+			for (const auto& group : groups)
 			{
 				state.StubNames.push_back(group.first);
 				std::vector<ScriptServiceMethod> methods;
@@ -229,7 +213,6 @@ namespace World
 					methods.push_back(entry->Method);
 				state.StubMethods.push_back(std::move(methods));
 			}
-			// 所有存储定型之后再取指针(StubNames 的 c_str / Methods 的 data 必须指向稳定存储)。
 			for (std::size_t bindingIndex = 0; bindingIndex < state.StubBindings.size(); ++bindingIndex)
 			{
 				ScriptServiceBinding& binding = state.StubBindings[bindingIndex];
@@ -242,15 +225,14 @@ namespace World
 			}
 		}
 
-		// ---- 参数/返回值读写(WeScriptCallApi 的桥)------------------------------------
 
 		struct ScriptCallState
 		{
 			const ScriptValue* Args = nullptr;
 			std::size_t Count = 0;
-			std::string PluginId;                 // 诊断用(适配器捕获)
+			std::string PluginId;
 			std::string Name;
-			std::vector<std::string> ArgStrings;  // 预分配到 Count:GetArgString 的 c_str 稳定
+			std::vector<std::string> ArgStrings;
 			ScriptValue Result;
 			bool Pushed = false;
 			bool OverflowLogged = false;
@@ -333,8 +315,6 @@ namespace World
 			return state && PushValue(*state, ScriptValue::Nil());
 		}
 
-		// 参数装箱 → WeScriptCallApi → 插件回调 → 返回值。
-		// 插件抛异常 = 契约违约:转成 Lua error(pcall 可捕),不让异常把 VM 带走。
 		ScriptNativeFunction MakeScriptFunctionAdapter(std::string pluginId, std::string name,
 			WeScriptFunctionCallback callback, void* userData)
 		{
@@ -378,7 +358,6 @@ namespace World
 			};
 		}
 
-		// ---- 运行时绑定 --------------------------------------------------------------
 
 		bool OnScriptOwnerThread()
 		{
@@ -438,7 +417,7 @@ namespace World
 		void UnbindEntry(const Entry& entry)
 		{
 			if (!Registry().Bound || !ScriptEngine::IsInitialized() || !OnScriptOwnerThread())
-				return;   // VM 已关闭 / 非绑定上下文:账本删除即可,没有 VM 状态要清。
+				return;
 			ScriptBindingContext& bindings = ScriptEngine::GetBindingContext();
 			LuauVm* vm = bindings.Vm();
 			if (!vm) return;
@@ -462,7 +441,6 @@ namespace World
 			}
 		}
 
-		// 解析存根签名:"(name: type[?], ...): rettype";空 = 无参数、无返回值声明。
 		bool ParseSignature(const char* raw, Entry& entry, std::string* error)
 		{
 			entry.Signature = raw ? raw : "";
@@ -470,7 +448,7 @@ namespace World
 			std::size_t position = 0;
 			SkipSpaces(text, &position);
 			if (position >= text.size())
-				return true;   // 空签名:合法(无参数、无返回值声明)
+				return true;
 
 			if (text[position] != '(')
 				return FailWith(error, "signature must start with '(' (got '" + text + "')");
@@ -548,7 +526,6 @@ namespace World
 			if (position != text.size())
 				return FailWith(error, "signature has trailing text after the parameter list");
 
-			// 先定型字符串存储,再填 ScriptServiceParam 指针(指针必须指向稳定存储)。
 			entry.ParamNames.reserve(parsed.size());
 			entry.ParamTypes.reserve(parsed.size());
 			for (const ParsedParam& param : parsed)
@@ -614,7 +591,6 @@ namespace World
 		if (!ParseSignature(desc.Signature, entry, error))
 			return false;
 
-		// 全局唯一:跨插件同名字、本插件内重复都拒绝(同一命名空间的不同函数可以共享)。
 		const auto duplicate = Registry().Entries.find(entry.Name);
 		if (duplicate != Registry().Entries.end())
 			return FailWith(error, "script function '" + entry.Name
@@ -629,7 +605,6 @@ namespace World
 		entry.Method.ReturnType = entry.ReturnType.c_str();
 		entry.Method.Description = entry.Doc.c_str();
 
-		// VM 可用 = 立即绑定(失败 = 干净拒绝,不入账本);否则只记账,Init 时统一绑定。
 		if (ScriptEngine::IsInitialized())
 		{
 			if (!OnScriptOwnerThread())
@@ -640,9 +615,6 @@ namespace World
 				return FailWith(error, "script function '" + entry.Name + "' could not be bound: " + bindError);
 		}
 
-		// 入账本(map 节点稳定);插入之后再指向条目自己的存储(移动会让 SSO 指针失效)。
-		// 键单独拷贝一份:emplace 的实参求值顺序不保证"先键后值",直接传 entry.Name 有
-		// 被 move 提前掏空的风险。
 		const std::string functionName = entry.Name;
 		const auto inserted = Registry().Entries.emplace(functionName, std::move(entry));
 		PointEntryStorage(inserted.first->second);
@@ -669,7 +641,7 @@ namespace World
 			return true;
 		}
 		if (error) error->clear();
-		return true;   // 幂等:没注册过(或已被兜底回收)= true
+		return true;
 	}
 
 	std::size_t PluginScriptLibrary::UnregisterAll(const std::string& pluginId)
@@ -758,14 +730,11 @@ namespace World
 		State& state = Registry();
 		state.Bound = false;
 		state.CreatedNamespaces.clear();
-		// 确定性绑定顺序 = (插件 id, 函数名)升序;命名空间由第一个条目创建,后续条目复用。
 		for (const Entry* entry : SortedEntries())
 		{
 			std::string bindError;
 			if (!BindEntry(bindings, *entry, &bindError))
 			{
-				// 真正的拒绝发生在注册期;这里只剩"VM 之前注册 + 与内建全局冲突"的边角
-				// 情况 —— 记 ERROR 并跳过该条,不让引擎启动失败。
 				WLD_CORE_ERROR("{0}", "[plugin] " + entry->PluginId + ": script function '"
 					+ entry->Name + "' could not be bound: " + bindError);
 			}

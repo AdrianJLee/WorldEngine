@@ -69,7 +69,6 @@ namespace World::Ai
 
 		root.Object.push_back({ "valid", JsonValue::MakeBool(valid) });
 
-		// 错误列表
 		JsonValue errArray;
 		errArray.type = JsonValue::Type::Array;
 		for (const auto& err : errors)
@@ -84,7 +83,6 @@ namespace World::Ai
 		}
 		root.Object.push_back({ "errors", std::move(errArray) });
 
-		// 警告列表
 		JsonValue warnArray;
 		warnArray.type = JsonValue::Type::Array;
 		for (const auto& w : warnings)
@@ -93,7 +91,6 @@ namespace World::Ai
 		}
 		root.Object.push_back({ "warnings", std::move(warnArray) });
 
-		// 度量字典
 		JsonValue metricsObj;
 		metricsObj.type = JsonValue::Type::Object;
 		for (const auto& kv : metrics)
@@ -123,7 +120,6 @@ namespace World::Ai
 				rootPath = fs::current_path();
 		}
 
-		// 1. 项目清单检查 (project.we.yaml)
 		const fs::path manifestPath = rootPath / "project.we.yaml";
 		if (!fs::exists(manifestPath))
 		{
@@ -155,7 +151,6 @@ namespace World::Ai
 			}
 		}
 
-		// 2. 资产目录规范检查 (assets/)
 		const fs::path assetsDir = rootPath / "assets";
 		if (!fs::exists(assetsDir) || !fs::is_directory(assetsDir))
 		{
@@ -167,7 +162,6 @@ namespace World::Ai
 			});
 		}
 
-		// 3. 全量脚本语法与编译安全检查 (递归扫描 .luau / .lua，跳过 intermediate/)
 		size_t scriptsChecked = 0;
 		if (fs::exists(assetsDir))
 		{
@@ -181,7 +175,6 @@ namespace World::Ai
 				if (ext != ".luau" && ext != ".lua")
 					continue;
 
-				// 忽略 intermediate/
 				const std::string pathStr = entry.path().string();
 				if (pathStr.find("intermediate") != std::string::npos)
 					continue;
@@ -205,13 +198,11 @@ namespace World::Ai
 					});
 				}
 
-				// 静态 API 契约审计：已全面支持 NormalizeArgs 冒号与点号自适应调用，无需语法阻断
 				++scriptsChecked;
 			}
 		}
 		report.metrics["scripts_checked"] = std::to_string(scriptsChecked);
 
-		// 4. 引擎树指纹与源树残留检查 (确保源树没有污染的编译中间件)
 		const fs::path engineSrc = fs::current_path() / "Engine" / "src";
 		if (fs::exists(engineSrc))
 		{
@@ -234,7 +225,6 @@ namespace World::Ai
 			}
 		}
 
-		// 5. 关卡实体与预制体资产引用完整性检查 (自证死链与 1x1 白块)
 		size_t entitiesChecked = 0;
 		size_t textureRefsChecked = 0;
 		if (fs::exists(assetsDir))
@@ -275,7 +265,6 @@ namespace World::Ai
 						{
 							++textureRefsChecked;
 
-							// 判定 1: 冗余 assets/ 前缀检测 (导致引擎多拼一层 assets/ 变成 1x1 白块)
 							if (val.rfind("assets/", 0) == 0 || val.rfind("assets\\", 0) == 0)
 							{
 								std::string stripped = val.substr(7);
@@ -288,7 +277,6 @@ namespace World::Ai
 							}
 							else
 							{
-								// 判定 2: 目标文件在 assets/ 相对路径下是否存在
 								fs::path texFile = assetsDir / fs::u8path(val);
 								if (!fs::exists(texFile))
 								{
@@ -334,7 +322,6 @@ namespace World::Ai
 				fullPath = fs::current_path() / fullPath;
 		}
 
-		// 1. 文件存在性
 		if (!fs::exists(fullPath))
 		{
 			report.errors.push_back({
@@ -352,13 +339,11 @@ namespace World::Ai
 
 		const std::string ext = fullPath.extension().string();
 
-		// 2. 材质依赖拓扑与闭包校验 (.wmat)
 		if (ext == ".wmat")
 		{
 			try
 			{
 				YAML::Node node = YAML::LoadFile(fullPath.string());
-				// 检查关联纹理依赖是否存在
 				auto checkTexRef = [&](const char* slot)
 				{
 					if (node[slot] && node[slot].IsScalar())
@@ -400,7 +385,6 @@ namespace World::Ai
 			}
 		}
 
-		// 3. 纹理真实签名与规格校验
 		else if (ext == ".png")
 		{
 			std::ifstream pf(fullPath, std::ios::binary);
@@ -485,7 +469,6 @@ namespace World::Ai
 	{
 		std::set<std::string> compNames;
 
-		// 静态已知核心组件保底
 		const char* staticComps[] = {
 			"TransformComponent", "MeshComponent", "MaterialComponent",
 			"PointLightComponent", "DirectionalLightComponent", "CameraComponent",
@@ -497,7 +480,6 @@ namespace World::Ai
 		for (const char* name : staticComps)
 			compNames.insert(name);
 
-		// 若宿主环境存在，动态吸纳 Schema 注册表内的所有组件类型
 		if (Application::HasInstance())
 		{
 			const auto& registry = Application::Get().GetContext().Schemas();
@@ -564,7 +546,6 @@ namespace World::Ai
 			}
 		}
 
-		// 静态回退元数据描述
 		root.Object.push_back({ "name", JsonValue::MakeString(componentName) });
 		root.Object.push_back({ "category", JsonValue::MakeString("Component") });
 
@@ -636,7 +617,6 @@ namespace World::Ai
 			}
 		}
 
-		// 基础内置存根
 		return "-- WorldEngine Luau API Stubs\ndeclare class Entity end\ndeclare class Scene end\ndeclare class Audio end\n";
 	}
 
@@ -799,7 +779,6 @@ namespace World::Ai
 		std::transform(ext.begin(), ext.end(), ext.begin(),
 			[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
 
-		// 生成确定性 AssetId 或复用传入的 replaceAssetId
 		std::string assetId = replaceAssetId;
 		if (assetId.empty())
 		{
@@ -815,7 +794,6 @@ namespace World::Ai
 			assetId = hexBuf;
 		}
 
-		// 1. glTF / GLB 3D 模型资产：调用 CPU 内核 GltfImporter::ImportFile 产出真实 .wmodel v6 + .wmat
 		if (ext == ".gltf" || ext == ".glb")
 		{
 			std::string destLogicalDir = "models";
@@ -854,7 +832,6 @@ namespace World::Ai
 			return root.Dump();
 		}
 
-		// 2. WAV / OGG 音频资产：拷贝到 assets/audio/ 并自动生成可被 AudioSourceComponent 引用的 .wsound
 		if (ext == ".wav" || ext == ".ogg")
 		{
 			fs::path relAudio = !cleanRel.empty() ? fs::u8path(cleanRel) : (fs::path("audio") / srcFile.filename());
@@ -886,7 +863,6 @@ namespace World::Ai
 			return root.Dump();
 		}
 
-		// 3. 通用纹理 / 动画 / 剧本 / 数据资产：按类别拷入 assets/<subdir>/ 并执行 ValidateAsset
 		std::string subDir = "misc";
 		if (ext == ".png" || ext == ".jpg" || ext == ".tga" || ext == ".svg" || ext == ".wtex")
 			subDir = "textures";
@@ -1188,7 +1164,5 @@ namespace World::Ai
 		reg.RegisterCommand(std::move(impCmd));
 	}
 }
-
-
 
 

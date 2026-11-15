@@ -27,7 +27,6 @@ namespace World
 
 		for (const entt::entity entity : view)
 		{
-			// 严格互斥：AnimGraphComponent 实体由 AnimGraphSystem 驱动，此处绝不重复处理
 			if (registry.all_of<AnimGraphComponent>(entity))
 				continue;
 

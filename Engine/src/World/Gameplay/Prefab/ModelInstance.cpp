@@ -22,7 +22,6 @@ namespace World::Gameplay
 		entt::registry& registry = scene.GetRegistry();
 		const std::vector<MeshNode>& nodes = mesh->GetNodes();
 
-		// 纯网格资产(没有节点树):建一个实体整体引用 mesh 0,双击仍然有结果。
 		if (nodes.empty())
 		{
 			const entt::entity handle = registry.create();
@@ -41,10 +40,6 @@ namespace World::Gameplay
 			return result;
 		}
 
-		// 建实体(与 Prefab::Instantiate 同一条直接注册表路径,避免活动场景的结构写断言;
-		// 层级在第二遍统一连接,所以节点乱序也正确)。
-		// 注意:MSVC 下 std::vector 的 (count, value) 构造会把 entt::null 过载到 allocator 构造函数,
-		// 必须显式转换成 entt::entity。
 		std::vector<entt::entity> handles(nodes.size(), static_cast<entt::entity>(entt::null));
 		for (size_t index = 0; index < nodes.size(); ++index)
 		{

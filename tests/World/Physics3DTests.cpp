@@ -1,10 +1,4 @@
-// P1b D6:3D 物理(Jolt)headless 回归。
 //
-// 覆盖 plan §D6 冻结决定的 9 条验收:
-//   ① 自由落体(1s 下降符合 g)          ② 两箱堆叠不穿插           ③ 静态体不动
-//   ④ Kinematic 跟随 Transform           ⑤ 凸包由 .wmodel 顶点构建   ⑥ 2D+3D 共存互不干扰
-//   ⑦ 接触回调(箱落地触发 added)         ⑧ DebugLines 线段数        ⑨ 同实体双物理拒绝
-// 外加脚手架基线段:RigidBody2DComponent 仍在(共存用例依赖它)。
 #include "wldpch.h"
 #include "World/Asset/WModelIO.h"
 #include "World/Core/WorldContext.h"
@@ -65,7 +59,7 @@ namespace
 		Entity entity = AddEntityAt(scene, name, location);
 		RigidBody3DComponent& rigidBody = entity.AddComponent<RigidBody3DComponent>();
 		rigidBody.Type = type;
-		rigidBody.Restitution = 0.0f;   // 测试里不要弹跳,便于稳定断言
+		rigidBody.Restitution = 0.0f;
 		entity.AddComponent<BoxCollider3DComponent>().HalfExtents = halfExtents;
 		return entity;
 	}
@@ -76,7 +70,6 @@ namespace
 			world.Step(kFixedStep);
 	}
 
-	// 8 顶点 / 12 三角形的最小闭合立方体 .wmodel(凸包与三角网格两种模式共用)。
 	Asset::WModelData MakeCubeModel(float halfExtent)
 	{
 		Asset::WModelData model;
@@ -100,8 +93,6 @@ namespace
 		for (const uint32_t index : indices)
 			model.Indices.push_back(index);
 
-		// D5b:`.wmodel` v2 要求 meta 有效(sourceFingerprint/importerVersion/settingsHash);
-		// 这里是测试自造的模型,不是导入产物 —— 填一组自洽值即可(与运行时加载契约一致)。
 		model.Meta.SourceFingerprint = 0xD6C0BEull;
 		model.Meta.Valid = true;
 		model.Meta.ImporterVersion = 1;
@@ -121,13 +112,11 @@ namespace
 		return model;
 	}
 
-	// 0.D6 前置:2D 物理组件仍在(2D/3D 共存这条验收依赖它)。
 	void RigidBody2DComponentStillExists()
 	{
 		CHECK(sizeof(RigidBody2DComponent) > 0);
 	}
 
-	// 1.自由落体:1s 后 y 下降符合 g(kGravity = -9.81;固定步 60 Hz 半隐式欧拉,允许离散误差)。
 	void FreeFallMatchesGravity()
 	{
 		Ref<Scene> scene = CreateTestScene();
@@ -148,7 +137,6 @@ namespace
 		CHECK(location.y < 10.0f);
 		CHECK(std::fabs(location.x) < 1e-4f && std::fabs(location.z) < 1e-4f);
 
-		// Step 后的写回:TransformComponent 与 Jolt 权威位姿一致;位姿没变时不再写(避免每帧标脏)。
 		const TransformComponent& transform = faller.GetComponent<TransformComponent>();
 		CHECK(std::fabs(transform.Location.y - location.y) < 1e-4f);
 		CHECK(!scene->SyncPhysics3DTransform(faller, location, rotation));
@@ -157,7 +145,6 @@ namespace
 		CHECK(!world.IsStarted());
 	}
 
-	// 2.两箱堆叠不穿插:静态地面 + 两个动态箱,5s 后第二箱停稳在第一箱顶面(中心间距 ≈ 1.0)。
 	void StackedBoxesDoNotInterpenetrate()
 	{
 		Ref<Scene> scene = CreateTestScene();
@@ -178,12 +165,11 @@ namespace
 		CHECK(world.TryGetBodyTransform(upper, &upperLocation, nullptr));
 		const float gap = upperLocation.y - lowerLocation.y;
 		std::printf("[info] stack: lower.y=%.4f upper.y=%.4f gap=%.4f\n", lowerLocation.y, upperLocation.y, gap);
-		CHECK(lowerLocation.y > 0.4f && lowerLocation.y < 0.6f);   // 地面顶面 y=0,箱半高 0.5
-		CHECK(gap > 0.9f && gap < 1.1f);                          // 不穿插、也没有悬空台阶
+		CHECK(lowerLocation.y > 0.4f && lowerLocation.y < 0.6f);
+		CHECK(gap > 0.9f && gap < 1.1f);
 		world.Stop();
 	}
 
-	// 3.静态体不动:120 帧后 Jolt 位姿与 TransformComponent 都保持原值(Static 不参与写回)。
 	void StaticBodyDoesNotMove()
 	{
 		Ref<Scene> scene = CreateTestScene();
@@ -208,7 +194,6 @@ namespace
 		world.Stop();
 	}
 
-	// 4.Kinematic 跟随 Transform:每帧把 Transform 往 +X 挪 0.05,40 帧后刚体 x ≈ 2.0。
 	void KinematicFollowsTransform()
 	{
 		Ref<Scene> scene = CreateTestScene();
@@ -235,7 +220,6 @@ namespace
 		world.Stop();
 	}
 
-	// 5.凸包由 .wmodel 顶点构建:动态凸包落到地面顶面(y ≈ 0.5);StaticTriangles 挂动态刚体被拒绝。
 	void ConvexHullFromWModel()
 	{
 		const std::filesystem::path directory = std::filesystem::temp_directory_path() / "we-physics3d-tests";
@@ -264,7 +248,6 @@ namespace
 		CHECK(location.y > 0.4f && location.y < 0.7f);
 		world.Stop();
 
-		// StaticTriangles 只允许静态刚体 → 校验/启动都拒绝(可读错误)。
 		Ref<Scene> invalid = CreateTestScene();
 		Entity bad = AddEntityAt(*invalid, "BadTriangles", { 0.0f, 0.0f, 0.0f });
 		RigidBody3DComponent& badBody = bad.AddComponent<RigidBody3DComponent>();
@@ -283,7 +266,6 @@ namespace
 		CHECK(!rejecting.IsStarted());
 	}
 
-	// 6.2D+3D 共存互不干扰:同场景两套世界各自步进(下落量一致、各自轴不动)。
 	void Physics2DAnd3DCoexist()
 	{
 		Ref<Scene> scene = CreateTestScene();
@@ -299,8 +281,6 @@ namespace
 		CHECK(scene->IsPhysics2DRunning());
 		CHECK(scene->IsPhysics3DRunning());
 		for (int frame = 0; frame < 60; ++frame)
-			// PURE-ECS(工业口径):物理跑**固定步长**(Fixed 阶段)⇒ 由固定回调驱动;
-			// 可变阶段(表现层)每帧仍跑一次,与宿主(GameHost)同序。
 			scene->OnFixedUpdate(Timestep(kFixedStep));
 
 		const b2Vec2 position2D = b2Body_GetPosition(scene->GetPhysicsBody2D(faller2D));
@@ -314,9 +294,9 @@ namespace
 			position2D.y, position3D.y, drop2D, drop3D);
 		CHECK(drop2D > 4.5f && drop2D < 5.3f);
 		CHECK(drop3D > 4.5f && drop3D < 5.3f);
-		CHECK(std::fabs(drop2D - drop3D) < 0.2f);       // 两套世界互不干扰
-		CHECK(std::fabs(position2D.x) < 1e-3f);         // 2D 世界看不到 3D 物体
-		CHECK(std::fabs(position3D.x - 10.0f) < 1e-3f); // 3D 世界看不到 2D 物体
+		CHECK(std::fabs(drop2D - drop3D) < 0.2f);
+		CHECK(std::fabs(position2D.x) < 1e-3f);
+		CHECK(std::fabs(position3D.x - 10.0f) < 1e-3f);
 		CHECK(std::fabs(faller3D.GetComponent<TransformComponent>().Location.y - position3D.y) < 1e-4f);
 
 		scene->OnRuntimeStop();
@@ -325,7 +305,6 @@ namespace
 		CHECK(scene->GetPhysics3DWorld() == nullptr);
 	}
 
-	// 7.接触回调:箱落到地面触发 added(实体对匹配);Scene 钩子表转发同一条事件。
 	void ContactCallbackFiresOnLanding()
 	{
 		Ref<Scene> scene = CreateTestScene();
@@ -360,7 +339,6 @@ namespace
 		CHECK(pairMatched);
 		world.Stop();
 
-		// P5:场景侧 —— 物理事实直接进场景事件队列,可变阶段可读(不再有裸回调表)。
 		Ref<Scene> hooked = CreateTestScene();
 		Entity groundHook = AddBox(*hooked, "Ground", { 0.0f, -0.5f, 0.0f }, RigidBody3DComponent::MotionType::Static, { 5.0f, 0.5f, 5.0f });
 		Entity fallerHook = AddBox(*hooked, "Faller", { 0.0f, 2.0f, 0.0f }, RigidBody3DComponent::MotionType::Dynamic, { 0.5f, 0.5f, 0.5f });
@@ -372,7 +350,7 @@ namespace
 		bool scenePairMatched = false;
 		for (int frame = 0; frame < 150; ++frame)
 		{
-			hooked->OnFixedUpdate(Timestep(kFixedStep));   // 物理走固定步长回调
+			hooked->OnFixedUpdate(Timestep(kFixedStep));
 			for (const Physics::ContactEvent& event : hooked->GetContactEvents())
 			{
 				if (event.Phase == Physics::ContactPhase::Begin) ++sceneBegan;
@@ -391,10 +369,8 @@ namespace
 		CHECK(!hooked->IsPhysics3DRunning());
 	}
 
-	// 8.DebugLines:box 12 棱 / sphere 3 圆(24 段) / capsule 2 圆 + 4 侧线;世界空间坐标正确。
 	void DebugLinesCoverAllColliders()
 	{
-		// 单一 box:12 条棱;包围盒 = 中心 ± HalfExtents(世界空间,body 没动)。
 		{
 			Ref<Scene> boxScene = CreateTestScene();
 			AddBox(*boxScene, "Box", { 0.0f, 0.0f, 0.0f }, RigidBody3DComponent::MotionType::Static, { 1.0f, 2.0f, 3.0f });
@@ -415,7 +391,6 @@ namespace
 			boxWorld.Stop();
 		}
 
-		// box + sphere + capsule:总线段数 = 12 + 3×24 + (2×24 + 4)。
 		Ref<Scene> scene = CreateTestScene();
 		AddBox(*scene, "Box", { 0.0f, 0.0f, 0.0f }, RigidBody3DComponent::MotionType::Static, { 1.0f, 2.0f, 3.0f });
 
@@ -444,7 +419,6 @@ namespace
 		}
 		world.Stop();
 
-		// 未启动 → 可读错误(不静默)。
 		std::vector<DebugLine> unused;
 		bool threw = false;
 		try { world.CollectDebugLines(unused); }
@@ -452,7 +426,6 @@ namespace
 		CHECK(threw);
 	}
 
-	// 9.同实体双物理拒绝:2D+3D 组件混挂 → Start 与 Scene::OnRuntimeStart 都拒绝,场景保持 Stopped。
 	void DualPhysicsOnSameEntityIsRejected()
 	{
 		Ref<Scene> scene = CreateTestScene();
@@ -482,20 +455,13 @@ namespace
 		catch (const std::logic_error& exception) { threw = std::string(exception.what()).find("2D and 3D") != std::string::npos; }
 		CHECK(threw);
 		CHECK(!scene->IsActive());
-		CHECK(!scene->IsPhysics2DRunning());   // 校验在创建任何物理世界之前 → 没有半启动的 2D 世界
+		CHECK(!scene->IsPhysics2DRunning());
 		CHECK(!scene->IsPhysics3DRunning());
 	}
 
-	// JOBSYS(工业化):physics.multithreaded = true 的 Jolt 多线程适配器冒烟 —— 反假通过。
 	//
-	// 意义:证明 MT 分支不是死代码,而不是"跑过了就算":
-	//   * 选路写反 / 适配器引用计数写错 ⇒ 这里会崩、触发 Jolt 断言或产生 NaN;
-	//   * 引擎 JobSystem 的执行计数不增长 ⇒ 说明 Jolt 作业根本没落到引擎线程池里(选路是假的)。
-	// 注意:Jolt 多线程会改变约束求解的作业完成顺序 ⇒ **不做**与单线程的逐位比较,
-	// 只要求结果有限、合理(落地不穿透),并且同一进程内连跑两遍不崩不错乱。
 	void MultithreadedJobSystemIsExercised()
 	{
-		// 引擎线程池不在跑时 IsUsable() 为假、MT 分支不会走 —— 这里显式起一个(用完还原)。
 		const bool jobSystemWasRunning = JobSystem::IsRunning();
 		if (!jobSystemWasRunning)
 			JobSystem::Init(3);
@@ -505,7 +471,6 @@ namespace
 		settings.Multithreaded = true;
 		PhysicsSettings::Set(settings);
 
-		// 8 个动态箱 + 静态地面:给 Jolt 足够的 broadphase / narrowphase / solver 作业。
 		const auto dropAndProbe = []
 		{
 			WorldContext localContext;
@@ -524,14 +489,12 @@ namespace
 				world.Step(kFixedStep);
 				world.SyncTransforms();
 			}
-			// 选路断言放在 Step 之后:适配器是首次进入 MT 分支时懒建的。
 			CHECK(world.IsUsingMultithreadedJobSystem());
 			for (Entity faller : fallers)
 			{
 				glm::vec3 position { 0.0f };
 				CHECK(world.TryGetBodyTransform(faller, &position, nullptr));
 				CHECK(std::isfinite(position.x) && std::isfinite(position.y) && std::isfinite(position.z));
-				// 地面顶面 y=0,箱半高 0.3 ⇒ 停稳中心 ≈ 0.3(不穿透、也没有 NaN/弹飞)。
 				CHECK(position.y > 0.2f && position.y < 0.5f);
 			}
 			return fallers.size();
@@ -542,8 +505,6 @@ namespace
 		const JobSystem::Stats afterFirst = JobSystem::GetStats();
 		CHECK(landedFirst == 8u);
 
-		// 反假通过:MT 分支真的被选到 ⇒ Jolt 作业经过引擎 JobSystem(worker 执行 + 等待期执行)。
-		// 若选路被写反(恒走单线程),同样这段里这两个计数**完全不动** ⇒ 立即红灯。
 		const uint64_t engineJobsFirst = (afterFirst.Executed - before.Executed) +
 			(afterFirst.ExecutedWhileWaiting - before.ExecutedWhileWaiting);
 		std::printf("[info] MT job system run 1: engine-executed=%llu (worker=%llu waiting=%llu stolen=%llu)\n",
@@ -553,7 +514,6 @@ namespace
 			static_cast<unsigned long long>(afterFirst.Stolen - before.Stolen));
 		CHECK(engineJobsFirst > 0);
 
-		// 同一进程内第二遍 MT:不崩、不错乱(冒烟稳定性)。
 		const size_t landedSecond = dropAndProbe();
 		CHECK(landedSecond == 8u);
 
@@ -570,12 +530,7 @@ int main()
 		std::setvbuf(stdout, nullptr, _IONBF, 0);
 
 		// ============================================================
-		// PECS-P4:固定步长确定性(工业口径)—— 同一段**真实时间**、两种**帧率**,物理结果必须一致。
 		//
-		// 关键:不能手工喂不同的 dt(那当然会不同) —— 要测的是**宿主累加器**:
-		// 帧率变了,累加器仍然只喂 1/FixedStepHz 的固定步。所以这里按宿主的接线驱动
-		// (GameApp 的阶段回调 → Scene::OnFixedUpdate / OnUpdateRuntime),用 1/60 与 1/30
-		// 两种帧时间各推进 1.0 秒真实时间,比较刚体位置。
 		// ============================================================
 		{
 			const float kRealSeconds = 1.0f;
@@ -594,7 +549,6 @@ int main()
 				desc.FixedStepHz = 60;
 				Gameplay::GameApp::Create(desc);
 				Gameplay::GameApp& app = Gameplay::GameApp::Get();
-				// 与 GameHost 同一接线:固定回调 → OnFixedUpdate,可变回调 → OnUpdateRuntime。
 				app.SetPhaseCallbacks(
 					[&](Timestep ts) { scene->OnFixedUpdate(ts); },
 					[&](Timestep ts) { scene->OnUpdateRuntime(ts); },
@@ -615,8 +569,6 @@ int main()
 			CHECK(height[0] == height[1]);
 		}
 		// ============================================================
-		// 同一保证的 **2D/Box2D** 版:同一段真实时间、两种帧率 ⇒ 结果逐位相同。
-		// (两个后端都走 Fixed 阶段,都由宿主累加器喂固定 dt。)
 		// ============================================================
 		{
 			const float kRealSeconds = 1.0f;

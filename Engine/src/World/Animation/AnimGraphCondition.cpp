@@ -82,7 +82,6 @@ namespace World
 					SkipSpaces();
 					if (Cursor >= Text.size())
 						return false;
-					// string_view 不保证 0 结尾：复制剩余片段再交给 strtof。
 					const std::string buffer(Text.substr(Cursor));
 					const char* begin = buffer.c_str();
 					char* end = nullptr;
@@ -194,7 +193,6 @@ namespace World
 
 			return [groups = std::move(groups)](const ParameterMap& params)
 			{
-				// && 组内全真；任一组为真 ⇒ 整体为真（&& 优先级高于 ||）。
 				for (const auto& group : groups)
 				{
 					bool all = true;

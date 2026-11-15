@@ -25,11 +25,7 @@ namespace World::Level
 	{
 		constexpr const char* kEntitiesDirName = "entities";
 
-		// 先序形状签名:每个实体在**本列表内**的父下标(根 / 父在列表外 ⇒ -1)。
 		//
-		// 为什么单独要一层形状校验:逐实体比对剔除了 `HierarchyComponent`(Parent 是每个场景
-		// 各自编号的 entt 句柄),于是"实例内部被拖动/重挂"这类**只改结构**的改动不会体现在
-		// 指纹上。形状签名把它挡下来 —— 不一致 ⇒ 走稠密写,不让稀疏形态悄悄丢掉结构改动。
 		std::string SubtreeShape(const entt::registry& registry, const std::vector<entt::entity>& order)
 		{
 			std::unordered_map<entt::entity, size_t> indexOf;
@@ -56,15 +52,7 @@ namespace World::Level
 			}
 			return shape;
 		}
-		// 稀疏放置(§16.10)的逐实体比对键:实体文档里**除这几项之外**的全部组件。
 		//
-		// 剔除的理由(每一项都是"同构的两棵树必然不同"的字段,不剔除会让稀疏永不成立):
-		//   * `World::UUIDComponent` —— 重建时 UUID 由"模板先序 → UUID"映射贴回,而模板暂存
-		//     场景里的 UUID 是新生成的;
-		//   * `Prefab` —— 实例根自己的引用块,只活在实时实体上;
-		//   * `World::HierarchyComponent` —— Parent 存的是 **entt 句柄**(schema 里是 UInt64),
-		//     每个场景各自编号,暂存场景与关卡场景必然不同。结构由"形状签名"单独把关(见下),
-		//     所以这里剔除它是安全的。
 		std::string ComponentFingerprint(const std::string& documentYaml)
 		{
 			if (documentYaml.empty())
@@ -183,7 +171,7 @@ namespace World::Level
 		for (const DataLayerDefinition& layer : layers)
 		{
 			if (!IsSingleBit(layer.LayerMask))
-				continue;   // 0 / 多位掩码:不是"一层"(实体侧才用多位归属)
+				continue;
 			bool duplicate = false;
 			for (const DataLayerDefinition& kept : cleaned)
 				if (kept.LayerMask == layer.LayerMask)
@@ -192,7 +180,7 @@ namespace World::Level
 					break;
 				}
 			if (duplicate)
-				continue;   // 同一位保留首个
+				continue;
 			cleaned.push_back(layer);
 		}
 
@@ -204,7 +192,7 @@ namespace World::Level
 			[](const DataLayerDefinition& a, const DataLayerDefinition& b) { return a.LayerMask < b.LayerMask; });
 
 		if (cleaned.empty())
-			cleaned.push_back({ 1u, "Base_World", true });   // 关卡至少要有一个可归属的层
+			cleaned.push_back({ 1u, "Base_World", true });
 
 		const bool changed = cleaned.size() != layers.size() || [&]
 		{
@@ -234,13 +222,13 @@ namespace World::Level
 			if (!used)
 				return candidate;
 		}
-		return 0;   // 32 个层位用尽
+		return 0;
 	}
 
 	bool IsMaskCoveredByLayers(uint32_t mask, const std::vector<DataLayerDefinition>& layers)
 	{
 		if (mask == 0)
-			return true;   // 0 = 常驻可见,不依赖任何层
+			return true;
 		uint32_t declared = 0;
 		for (const DataLayerDefinition& layer : layers)
 			declared |= layer.LayerMask;
@@ -299,8 +287,6 @@ namespace World::Level
 
 	std::filesystem::path LevelPackage::ContentDir() const
 	{
-		// 入口 = `<内容根>/scenes/<Id>.wlevel` ⇒ 内容 = `<内容根>/levels/<Id>`。
-		// 单一推导来源:没有第二个地方记录内容位置,也就不会失配。
 		if (m_EntryPath.empty())
 			return {};
 		const std::filesystem::path contentRoot = m_EntryPath.parent_path().parent_path();
@@ -338,7 +324,6 @@ namespace World::Level
 				out << YAML::Key << "GridCellSize" << YAML::Value << m_Impl->Partition.GridCellSize;
 			}
 
-			// `World:` 只在与默认不同时写(旧 manifest 形态不变)。
 			if (!m_Impl->World.IsDefault())
 			{
 				out << YAML::Key << "World" << YAML::Value << YAML::BeginMap;
@@ -349,7 +334,6 @@ namespace World::Level
 				out << YAML::EndMap;
 			}
 
-			// 写盘前归一化:manifest 是对外事实源,绝不写出非法层定义。
 			NormalizeDataLayers(m_Impl->DataLayers);
 			if (!m_Impl->DataLayers.empty())
 			{
@@ -396,7 +380,6 @@ namespace World::Level
 		const std::filesystem::path previousEntry = m_EntryPath;
 		m_EntryPath = entryPath;
 
-		// Id 从入口文件名推导(未显式设置时),保证"入口名 == Id"这条不变量天然成立。
 		if (m_Impl->Id.empty())
 			m_Impl->Id = entryPath.stem().string();
 
@@ -421,7 +404,6 @@ namespace World::Level
 					return false;
 			}
 
-			// 剪枝:编辑器里删掉的实体若留下旧 `.entity`,下次载入会"复活"成幽灵实体。
 			for (const auto& entry : std::filesystem::directory_iterator(entitiesDir))
 			{
 				if (!entry.is_regular_file() || entry.path().extension() != kEntityExtension)
@@ -506,8 +488,6 @@ namespace World::Level
 				}
 			}
 
-			// 旧文件 / 手改文件里的非法层定义(0 掩码、多位、重复位、空名)在内存里先归一化,
-			// 否则视口会出现"两个同掩码的开关"这类自相矛盾的 UI。
 			NormalizeDataLayers(m_Impl->DataLayers);
 
 			m_Impl->Entities.clear();
@@ -543,7 +523,6 @@ namespace World::Level
 			return false;
 		}
 
-		// 已存在 ⇒ 拒绝覆盖(别人的关卡)。
 		std::error_code ec;
 		if (std::filesystem::exists(entryPath, ec))
 		{
@@ -566,13 +545,7 @@ namespace World::Level
 			return false;
 		}
 
-		// 起手内容:相机 + 方向光 + 一个立方体。新关卡打开就能看见东西,
-		// 也能立刻验证"渲染走的是这个关卡",而不是一片黑让人怀疑没加载上。
 		//
-		// 三个起手实体都带 `LevelEntityComponent { 1 }`(常驻层):这与模板里随包发行的
-		// 起手内容**同形**(见 templates/project-empty/assets/levels/Main/entities/*.entity),
-		// 也让"关卡内容 = 有层归属的实体"这条不变式从第一帧就成立 —— 否则新建关卡里的实体
-		// 没有层归属,"按层隐藏"与"删除层"这类操作会在起手内容上表现为"没有任何实体归属该层"。
 		Scene scene(context);
 		{
 			Entity camera = Entity::CreateEntity(&scene, "Camera3D");
@@ -609,7 +582,6 @@ namespace World::Level
 		m_Impl->Partition.GridCellSize = gridCellSize > 0 ? gridCellSize : 64;
 		m_Impl->Entities.clear();
 
-		// 世界设置随关卡走(重力覆盖 / 物理调试);预制体不带这些。
 		const Scene::WorldSettings& world = scene.GetWorldSettings();
 		m_Impl->World = LevelWorldSettings {};
 		if (world.HasGravityOverride())
@@ -621,16 +593,8 @@ namespace World::Level
 
 		entt::registry& registry = scene.GetRegistry();
 
-		// ---- 稀疏放置(§16.10)----
 		//
-		// 目标:摆 200 个**未被改动**的实例 ⇒ 只落 200 份"实例根 + 模板引用",而不是 200 棵
-		// 子树的完整副本(旧形态:仓库随摆放量线性膨胀,且失去传播)。
 		//
-		// 判定是**逐实体比对**,不是"相信同构":按模板实例化一份到暂存场景,再把实时实体与
-		// 模板对应实体逐字段比 —— 有覆盖登记或有实际差异的后代照常落盘。因此实例内部被增删/
-		// 拖动过时不会丢数据,最多退化成今天的稠密形态(告警说明原因)。
-		// 内容根 = 关卡内容目录上溯两级(<内容根>/levels/<Id>)—— 实例记录里的 .wprefab 是
-		// 相对**内容根**的逻辑路径(与编辑器 Paths::AssetRoot 同一口径)。
 		const std::filesystem::path contentRoot = ContentDir().parent_path().parent_path();
 		std::unordered_set<entt::entity> sparseSkipped;
 
@@ -748,7 +712,6 @@ namespace World::Level
 				}
 			}
 
-			// Prefab 2.0:未解包子实体 100% 豁免落盘(子实体 0 文件落盘!)
 			for (size_t index = 1; index < order.size(); ++index)
 			{
 				sparseSkipped.insert(order[index]);
@@ -774,11 +737,6 @@ namespace World::Level
 	{
 		Ref<Scene> scene = CreateRef<Scene>(context);
 
-		// ① 稀疏实例(§16.10):文档带"模板先序 → 实体 UUID"映射 ⇒ 先**实例化模板**并把这些
-		//    UUID 贴回重建出来的实体。未落盘的子实体因此原样出现,且身份(覆盖条目键控、
-		//    关卡里其它实体的引用)与存盘前一致。
-		// 内容根 = 关卡内容目录上溯两级(<内容根>/levels/<Id>)—— 实例记录里的 .wprefab 是
-		// 相对**内容根**的逻辑路径(与编辑器 Paths::AssetRoot 同一口径)。
 		const std::filesystem::path contentRoot = ContentDir().parent_path().parent_path();
 		if (!contentRoot.empty())
 		{
@@ -829,8 +787,6 @@ namespace World::Level
 			}
 		}
 
-		// ② 逐实体文档:UUID 已存在(稀疏实例的根与"差异实体")⇒ 覆盖写;其余新建。覆盖语义
-		//    正是稀疏形态需要的 —— 模板把值铺好,落盘的文档再把用户改过的部分盖上去。
 		std::vector<std::string> documents;
 		documents.reserve(m_Impl->Entities.size());
 		for (const EntityDescriptor& descriptor : m_Impl->Entities)
@@ -841,15 +797,12 @@ namespace World::Level
 		SceneSerializer::MergeEntityDocuments(*scene, documents, /*overwriteExisting*/ true, &mergeError);
 		if (!mergeError.empty())
 		{
-			WLD_CORE_WARN("LevelPackage '{0}': 部分实体文档并入失败: {1}", m_Impl->Name, mergeError);
+			WLD_CORE_WARN("LevelPackage '{0}': Failed to merge partial entity documents: {1}", m_Impl->Name, mergeError);
 		}
 		SceneSerializer::FinalizeEntityImport(*scene);
 
-		// 世界设置随关卡恢复 —— 与 CaptureFromScene 成对,否则关卡里设的重力覆盖
-		// 存盘再开会静默回到项目默认。
 		Scene::WorldSettings& world = scene->GetWorldSettings();
 		world = Scene::WorldSettings {};
-		// Gravity 默认 NaN(= 跟随项目清单),覆盖时才写实数。
 		if (m_Impl->World.HasGravityOverride)
 			world.Gravity = m_Impl->World.Gravity;
 		if (m_Impl->World.PhysicsDebug)
@@ -857,15 +810,5 @@ namespace World::Level
 		return scene;
 	}
 }
-
-
-
-
-
-
-
-
-
-
 
 

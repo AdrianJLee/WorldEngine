@@ -12,8 +12,6 @@
 
 namespace World
 {
-	// LuaType/** 内部的参数校验/装箱助手:全部通过抛异常报错,由绑定层的 trampoline
-	// 转成带脚本文件/行号的 Lua error(见 ScriptBindingContext.cpp)。
 	namespace LuaTypeDetail
 	{
 		inline double RequireNumber(const ScriptValue& value, const char* what)
@@ -73,7 +71,6 @@ namespace World
 			return result;
 		}
 
-		// 矩阵列索引:越界/非有限数值报 Lua error;错误文本沿用 sol2 时期的 "列号越界" 口径。
 		inline int RequireColumnIndex(const ScriptValue& value, int columnCount, const char* typeName)
 		{
 			double number = 0.0;

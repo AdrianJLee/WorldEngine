@@ -100,7 +100,6 @@ namespace
 
 	using SyntheticEntry = std::pair<std::string, std::pair<uint64_t, uint64_t>>;
 
-	// 写一个只含 header+JSON 索引的最小包(不含 data,offset/size 由调用方指定)。
 	void WriteSyntheticPak(const std::filesystem::path& pak,
 		uint32_t version,
 		const std::vector<SyntheticEntry>& entries)
@@ -148,7 +147,6 @@ int main()
 	{
 		TempDir temp;
 
-		// 1. Normalize 合法/非法
 		{
 			Path out;
 			std::error_code ec;
@@ -177,7 +175,6 @@ int main()
 			CHECK(out.empty());
 		}
 
-		// 2. 目录 provider:Open/Stat/来源
 		{
 			std::error_code ec;
 			const std::filesystem::path root = temp.path / "dirroot";
@@ -201,11 +198,10 @@ int main()
 
 			CHECK(!provider.Open("missing.txt", bytes, ec));
 			CHECK(static_cast<bool>(ec));
-			CHECK(!provider.Open("sub", bytes, ec));          // 目录不能当文件打开
-			CHECK(!provider.Open("../a.txt", bytes, ec));     // 路径逃逸拒绝
+			CHECK(!provider.Open("sub", bytes, ec));
+			CHECK(!provider.Open("../a.txt", bytes, ec));
 		}
 
-		// 3. 挂载语义:优先级 / 同优先级 LIFO / Unmount 回退 / 重复 id
 		{
 			const std::filesystem::path dirA = temp.path / "mountA";
 			const std::filesystem::path dirB = temp.path / "mountB";
@@ -231,15 +227,15 @@ int main()
 
 				std::vector<uint8_t> bytes;
 				CHECK(vfs.Read("f.txt", bytes, ec));
-				CHECK(AsString(bytes) == "B");   // 同优先级 LIFO:后挂载者先命中
+				CHECK(AsString(bytes) == "B");
 
 				CHECK(vfs.Unmount(idB));
 				CHECK(vfs.Read("f.txt", bytes, ec));
-				CHECK(AsString(bytes) == "A");   // Unmount 后回退到下一层
-				CHECK(!vfs.Unmount(idB));       // 已卸载再卸载失败
+				CHECK(AsString(bytes) == "A");
+				CHECK(!vfs.Unmount(idB));
 				CHECK(vfs.MountCount() == 1);
 
-				CHECK(vfs.Mount("a", std::make_shared<DirectoryProvider>(dirB), 5) == 0);  // 重复 id
+				CHECK(vfs.Mount("a", std::make_shared<DirectoryProvider>(dirB), 5) == 0);
 				CHECK(vfs.MountCount() == 1);
 
 				StatInfo stat;
@@ -255,7 +251,6 @@ int main()
 			}
 		}
 
-		// 4. 包 BuildFromDirectory -> Open -> Read 往返与双形态一致
 		{
 			std::error_code ec;
 			const std::filesystem::path srcDir = temp.path / "pkgsrc";
@@ -308,7 +303,6 @@ int main()
 			}
 		}
 
-		// 5. 篡改 blob 一个字节 → 挂载成功、该条目读取 CRC 失败;索引被篡改 → 挂载失败
 		{
 			std::error_code ec;
 			const std::filesystem::path srcDir = temp.path / "tampersrc";
@@ -317,11 +311,11 @@ int main()
 			CHECK(PackageProvider::BuildFromDirectory(srcDir, pakPath, ec));
 
 			std::vector<uint8_t> bytes = ReadBytes(pakPath);
-			bytes.back() ^= 0xFFu;   // 最后一个 blob 的最后一个字节
+			bytes.back() ^= 0xFFu;
 			WriteBytes(pakPath, bytes);
 
 			std::shared_ptr<PackageProvider> provider = PackageProvider::Open(pakPath, ec);
-			CHECK(provider != nullptr);   // 索引完好,挂载成功
+			CHECK(provider != nullptr);
 			std::vector<uint8_t> data;
 			CHECK(!provider->Open("x.bin", data, ec));
 			CHECK(static_cast<bool>(ec));
@@ -330,13 +324,12 @@ int main()
 			CHECK(PackageProvider::BuildFromDirectory(srcDir, pakPath2, ec));
 			bytes = ReadBytes(pakPath2);
 			const uint32_t jsonLen = ReadJsonLen(bytes);
-			bytes[16 + jsonLen / 2] ^= 0xFFu;   // 索引 JSON 内部
+			bytes[16 + jsonLen / 2] ^= 0xFFu;
 			WriteBytes(pakPath2, bytes);
 			CHECK(PackageProvider::Open(pakPath2, ec) == nullptr);
 			CHECK(static_cast<bool>(ec));
 		}
 
-		// 6. 越界 offset/size、含 ".." 的索引条目、旧魔数、不存在文件
 		{
 			std::error_code ec;
 			const std::filesystem::path badBounds = temp.path / "bad-bounds.wpak";
@@ -345,7 +338,6 @@ int main()
 			CHECK(static_cast<bool>(ec));
 
 			const std::filesystem::path badSize = temp.path / "bad-size.wpak";
-			// offset 远超文件大小,size 亦越界。
 			WriteSyntheticPak(badSize, 2, { { "a.txt", { 0xFFFFFFFFFFFFFFFFull, 1 } } });
 			CHECK(PackageProvider::Open(badSize, ec) == nullptr);
 			CHECK(static_cast<bool>(ec));
@@ -356,7 +348,7 @@ int main()
 			CHECK(static_cast<bool>(ec));
 
 			const std::filesystem::path legacy = temp.path / "legacy.wpak";
-			WriteSyntheticPak(legacy, 1, {});   // v1 旧格式
+			WriteSyntheticPak(legacy, 1, {});
 			CHECK(PackageProvider::Open(legacy, ec) == nullptr);
 			CHECK(ec == std::errc::not_supported);
 

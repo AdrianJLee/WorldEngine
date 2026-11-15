@@ -19,8 +19,6 @@ namespace World::Asset
 		constexpr uint16_t kMinBytecodeVersion = 3;
 		constexpr uint16_t kMaxBytecodeVersion = 14;
 
-		// FNV-1a64(与 Script/HotReload.cpp 同一族算法与常量;这里独立实现,
-		// 避免 Core → Script 的反向依赖)。
 		constexpr uint64_t kFnvOffsetBasis = 0xcbf29ce484222325ull;
 		constexpr uint64_t kFnvPrime = 0x100000001b3ull;
 
@@ -69,7 +67,6 @@ namespace World::Asset
 				data[index] = static_cast<uint8_t>((value >> (index * 8)) & 0xFFu);
 		}
 
-		// 头校验和不含本字段:把 24..28 视为 0 后对前 28 字节取 CRC32。
 		uint32_t HeaderCrc(const uint8_t* data)
 		{
 			uint8_t header[kHeaderSize] = {};
@@ -94,9 +91,6 @@ namespace World::Asset
 
 	uint16_t ScriptArtifact::LuauBytecodeVersion()
 	{
-		// 编译产物 payload[0] 由 Luau 编译器按 LBC_VERSION_TARGET 写;同一常量
-		// 也用于头字段的语义,非法时编译路径的防御性检查会拦下。注意 Luau 在显式
-		// 打开特性开关时可能产出更高版本,所以容器的头字段一律以实际 payload[0] 为准。
 		static_assert(LBC_VERSION_TARGET >= kMinBytecodeVersion
 			&& LBC_VERSION_TARGET <= kMaxBytecodeVersion,
 			"Luau bytecode target is outside the container's supported range");
@@ -111,7 +105,6 @@ namespace World::Asset
 	bool ScriptArtifact::Pack(std::string_view logicalPath, std::string_view source,
 		std::vector<uint8_t>& out, std::string* error)
 	{
-		// 失败一律不写容器:先把 out 清掉,保证调用方不会误用上一份产物。
 		out.clear();
 
 		std::string bytecode;
@@ -131,8 +124,6 @@ namespace World::Asset
 			return false;
 		}
 
-		// version 0 = 错误装载体:第 1 字节起是编译器错误文本(见 BytecodeBuilder::getError)。
-		// 错误文本形如 ":3: Expected ..."(自带行号),所以这里拼成 "<path>: compile error:3: ..."。
 		const uint8_t bytecodeVersion = static_cast<uint8_t>(bytecode[0]);
 		if (bytecodeVersion == 0)
 		{
@@ -165,8 +156,6 @@ namespace World::Asset
 	{
 		outPayload.clear();
 
-		// 判定顺序:截断 → 容器版本 → reserved → 字节码版本 → 头校验和 → payload 校验和。
-		// 版本类检查必须早于校验和,否则"改版本字节"只会报 checksum,测试与用户都看不出真因。
 		if (data == nullptr || size < kHeaderSize)
 		{
 			SetError(error, WithPath(logicalPath,
@@ -221,8 +210,6 @@ namespace World::Asset
 			return false;
 		}
 
-		// 最小结构检查:payload 为空或短于 version(+typesversion)字节时,luau_load 会
-		// 越界读取(它的 read<T> 不做边界检查)。CRC 只能拦住意外截断,这里补一道门。
 		const bool needsTypesVersion = payloadSize >= 1 && payload[0] >= 4;
 		if (payloadSize == 0 || (needsTypesVersion && payloadSize < 2))
 		{

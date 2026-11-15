@@ -18,7 +18,6 @@ namespace World
 {
 	class FoliageData;
 
-	// 兼容向后旧结构
 	struct PCGSpawnPoint
 	{
 		glm::vec3 Position { 0.0f };
@@ -31,7 +30,6 @@ namespace World
 		float Scale { 1.0f };
 	};
 
-	// 工业级通用空间生成点模型 (SIMD友好，携带姿态与局部包围)
 	struct WLD_API PCGPoint
 	{
 		glm::vec3 Position { 0.0f };
@@ -50,7 +48,6 @@ namespace World
 		std::string MaterialPath;
 	};
 
-	// 通用动态属性集
 	class WLD_API PCGAttributeSet
 	{
 	public:
@@ -71,7 +68,6 @@ namespace World
 		std::unordered_map<std::string, std::string> m_Strings;
 	};
 
-	// 通用空间点云数据集
 	struct WLD_API PCGPointData
 	{
 		std::vector<PCGPoint> Points;
@@ -90,7 +86,6 @@ namespace World
 		float EvaluateWeight(float value) const;
 	};
 
-	// 用户自主添加的模型生成条目 (无任何写死默认)
 	struct WLD_API PCGSpawnEntry
 	{
 		std::string Name { "New Entry" };
@@ -104,7 +99,6 @@ namespace World
 		bool EnablePhysicalInteraction { false };
 	};
 
-	// 用户自定义的生成规则图层 (无任何写死分类)
 	struct WLD_API PCGBiomeLayerDesc
 	{
 		std::string LayerName { "Custom Layer" };
@@ -117,7 +111,6 @@ namespace World
 		std::vector<PCGSpawnEntry> Entries;
 	};
 
-	// 纯净通用规则图描述 (默认 0 个预设图层)
 	struct WLD_API PCGRuleGraphDesc
 	{
 		float SampleSpacing { 2.5f };
@@ -125,7 +118,6 @@ namespace World
 		bool IsCustom { true };
 		std::vector<PCGBiomeLayerDesc> Layers;
 
-		// 构建纯净空白画布 (0 个图层，0 个预设物种)
 		static PCGRuleGraphDesc CreateBlank();
 
 		bool SaveToFile(const std::string& physicalPath, std::string* error = nullptr) const;
@@ -134,7 +126,6 @@ namespace World
 		bool FromYamlString(const std::string& yamlStr, std::string* error = nullptr);
 	};
 
-	// 独立 PCG Graph 资产类 (.wpcggraph)
 	class WLD_API PCGGraphAsset
 	{
 	public:
@@ -168,7 +159,6 @@ namespace World
 		static bool IsSharedPreviewActive();
 		static void SetSharedPreviewActive(bool active);
 
-		// 基于纯净规则图与空间范围生成点云
 		static void GenerateBiomePoints(
 			const TerrainData& terrain,
 			const BiomePCGComponent& comp,
@@ -178,7 +168,6 @@ namespace World
 			float roadClearWidth = 6.0f,
 			const PCGRuleGraphDesc* customGraph = nullptr);
 
-		// 通用点云生成接口
 		static void GeneratePointData(
 			const TerrainData& terrain,
 			const BiomePCGComponent& comp,
@@ -188,7 +177,6 @@ namespace World
 			float roadClearWidth = 6.0f,
 			const PCGRuleGraphDesc* customGraph = nullptr);
 
-		// 样条道路地形自动挖填平整与放坡
 		static void DeformTerrainAlongSpline(
 			TerrainData& terrain,
 			const Spline3D& spline,
@@ -197,14 +185,12 @@ namespace World
 			float slopeTransition,
 			const glm::mat4& terrainWorld = glm::mat4(1.0f));
 
-		// 将生成点按用户配置的条目烘焙到 FoliageData (纯数据驱动，绝无写死默认植物)
 		static uint32_t PopulateFoliageFromBiomePoints(
 			const std::vector<PCGSpawnPoint>& points,
 			FoliageData& foliageData,
 			float scale = 1.0f,
 			bool preserveHandPainted = true);
 
-		// 样条净空通道清除
 		static uint32_t ClearFoliageAlongSpline(
 			FoliageData& foliageData,
 			const Spline3D& spline,

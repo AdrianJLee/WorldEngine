@@ -1,4 +1,3 @@
-// P2a W8:存档服务(槽位/全局块/场景块往返、版本迁移、坏档保护)。
 #include "World/Core/WorldContext.h"
 #include "World/Gameplay/Runtime/GameApp.h"
 #include "World/Gameplay/Framework/SaveService.h"
@@ -46,7 +45,6 @@ int main()
 		std::filesystem::remove_all(root);
 		SaveService saves("test.project", [&scene] { return &scene; }, root);
 
-		// 1. 场景块往返:保存 → 改值 → 读取 → 还原(Transform 是默认 SaveTrait)。
 		CHECK(saves.Save(1, "level-a"));
 		registry.get<TransformComponent>(handle).Location = { 9.0f, 9.0f, 9.0f };
 		CHECK(saves.Load(1));
@@ -55,7 +53,6 @@ int main()
 		CHECK(std::fabs(restored.y - 2.0f) < 1e-4f);
 		CHECK(std::fabs(restored.z - 3.0f) < 1e-4f);
 
-		// 2. ListSaves 只读头(槽位号 / 关卡 / 版本)。
 		{
 			const std::vector<SaveSlotInfo> slots = saves.ListSaves();
 			CHECK(slots.size() == 1);
@@ -66,7 +63,6 @@ int main()
 			CHECK(slots[0].Header.ProjectId == "test.project");
 		}
 
-		// 3. 全局块往返。
 		{
 			SaveService::GlobalValue progress;
 			progress.Type = SaveService::GlobalValue::Kind::Int;
@@ -87,7 +83,6 @@ int main()
 			CHECK(saves.TryGetGlobal("chapter", &loaded) && loaded.Type == SaveService::GlobalValue::Kind::String && loaded.String == "chapter-one");
 		}
 
-		// 4. 坏档保护:解析失败 → 报错返回、原档保留、场景不变。
 		{
 			const std::filesystem::path broken = saves.GetSlotPath(3);
 			{
@@ -106,13 +101,12 @@ int main()
 				if (slot.Slot == 3)
 				{
 					foundBroken = true;
-					CHECK(!slot.Valid);        // 只读头也识别坏档,但不当成崩溃
+					CHECK(!slot.Valid);
 					CHECK(!slot.Error.empty());
 				}
 			CHECK(foundBroken);
 		}
 
-		// 5. 版本迁移:v0 档 + 注册迁移钩子 → 迁移被调用且 Load 成功。
 		{
 			const std::filesystem::path legacy = saves.GetSlotPath(4);
 			{
@@ -138,7 +132,6 @@ int main()
 			CHECK(std::fabs(registry.get<TransformComponent>(handle).Location.x - 7.0f) < 1e-4f);
 		}
 
-		// 6. 未注册迁移的旧档必须拒绝(而不是半途应用)。
 		{
 			const std::filesystem::path legacy = saves.GetSlotPath(5);
 			{
@@ -151,15 +144,13 @@ int main()
 			CHECK(other.GetLastError().find("migration") != std::string::npos);
 		}
 
-		// 7. 删除槽位。
 		CHECK(saves.Delete(1));
 		CHECK(!std::filesystem::exists(saves.GetSlotPath(1)));
 
-		// 8. W8-2:实体在当前场景缺失 → 读档时按 UUID 重建(只含 SaveTrait 组件),并给出读档报告。
 		{
 			CHECK(saves.Save(6, "level-rebuild"));
 			Entity::DestroyEntity(&scene, Entity(&scene, handle));
-			scene.FlushStructuralChanges();   // 销毁是延迟的:先落结构变更,再验证"实体已不在场景里"
+			scene.FlushStructuralChanges();
 			bool stillPresent = false;
 			for (const entt::entity candidate : registry.storage<entt::entity>())
 				if (registry.all_of<UUIDComponent>(candidate) &&
@@ -181,12 +172,11 @@ int main()
 					continue;
 				rebuilt = true;
 				const TransformComponent& transform = registry.get<TransformComponent>(candidate);
-				CHECK(std::fabs(transform.Location.x - 7.0f) < 1e-4f);   // 上一步迁移后写入的值
+				CHECK(std::fabs(transform.Location.x - 7.0f) < 1e-4f);
 			}
 			CHECK(rebuilt);
 		}
 
-		// 10. W8-2:层级引用按 UUID 往返;引用不到的目标计入 ReferencesMissing。
 		{
 			const entt::entity parentHandle = registry.create();
 			registry.emplace<UUIDComponent>(parentHandle, UUID());
@@ -198,13 +188,11 @@ int main()
 			CHECK(registry.get<HierarchyComponent>(childHandle).Parent == parentHandle);
 
 			CHECK(saves.Save(7, "level-hierarchy"));
-			// 拆掉层级再读档:父子关系必须按 UUID 重建(而不是沿用旧句柄)。
 			CHECK(Hierarchy::SetParent(registry, childHandle, entt::null));
 			CHECK(saves.Load(7));
 			CHECK(registry.get<HierarchyComponent>(childHandle).Parent == parentHandle);
 			CHECK(saves.GetLastLoadReport().ReferencesMissing == 0);
 
-			// 失效引用:把存档里 Child 的 Parent 指向不存在的 UUID → 计入报告(不崩)。
 			const std::filesystem::path slotPath = saves.GetSlotPath(7);
 			std::string text;
 			{
@@ -227,9 +215,8 @@ int main()
 			CHECK(saves.GetLastLoadReport().ReferencesMissing >= 1);
 		}
 
-		// 9. W8-3 接线:GameApp 持有 SaveService(宿主注入场景来源),未注入前为空。
 		{
-			_putenv_s("WLD_SAVE_DIR", (root / "app-wired").string().c_str());   // 别写进真实用户目录
+			_putenv_s("WLD_SAVE_DIR", (root / "app-wired").string().c_str());
 			GameAppDesc desc;
 			desc.ProjectId = "wire.project";
 			GameApp::Create(desc);

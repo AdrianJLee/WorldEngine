@@ -33,17 +33,14 @@ static void TestBilinearHeightSampling()
 	terrain.SetHeight(10, 11, 20.0f);
 	terrain.SetHeight(11, 11, 30.0f);
 
-	// 精确整数采样
 	assert(std::abs(terrain.SampleHeight(10.0f, 10.0f) - 0.0f) < 1e-4f);
 	assert(std::abs(terrain.SampleHeight(11.0f, 10.0f) - 10.0f) < 1e-4f);
 	assert(std::abs(terrain.SampleHeight(10.0f, 11.0f) - 20.0f) < 1e-4f);
 	assert(std::abs(terrain.SampleHeight(11.0f, 11.0f) - 30.0f) < 1e-4f);
 
-	// 双线性中心采样 (u=0.5, v=0.5): (0 + 10 + 20 + 30) / 4 = 15.0f
 	float mid = terrain.SampleHeight(10.5f, 10.5f);
 	assert(std::abs(mid - 15.0f) < 1e-4f);
 
-	// 边界外采样安全钳位
 	float outLow = terrain.SampleHeight(-10.0f, -10.0f);
 	assert(std::abs(outLow - terrain.GetHeight(0, 0)) < 1e-4f);
 	float outHigh = terrain.SampleHeight(200.0f, 200.0f);
@@ -56,7 +53,6 @@ static void TestCentralDifferenceNormal()
 {
 	TerrainData terrain(32, 32, 1.0f, 1.0f);
 
-	// 平坦地面法线必须精确垂直向上 (0, 1, 0)
 	for (uint32_t z = 0; z < 32; ++z)
 	{
 		for (uint32_t x = 0; x < 32; ++x)
@@ -69,7 +65,6 @@ static void TestCentralDifferenceNormal()
 	assert(std::abs(nFlat.y - 1.0f) < 1e-3f);
 	assert(std::abs(nFlat.z) < 1e-3f);
 
-	// 斜坡地面 (高度随 X 线性增加): 法向应偏向负 X 方向
 	for (uint32_t z = 0; z < 32; ++z)
 	{
 		for (uint32_t x = 0; x < 32; ++x)
@@ -97,7 +92,6 @@ static void TestTerrainRaycast()
 	}
 
 	TerrainRaycastHit hit;
-	// 垂直向下打在地表上
 	bool ok = terrain.Raycast(glm::vec3(20.0f, 50.0f, 20.0f), glm::vec3(0.0f, -1.0f, 0.0f), 100.0f, hit);
 	assert(ok);
 	assert(hit.Hit);
@@ -105,12 +99,10 @@ static void TestTerrainRaycast()
 	assert(std::abs(hit.Point.y - 10.0f) < 0.1f);
 	assert(std::abs(hit.Point.z - 20.0f) < 0.1f);
 
-	// 射线朝上 (打不中地表)
 	TerrainRaycastHit hitMiss;
 	bool okMiss = terrain.Raycast(glm::vec3(20.0f, 50.0f, 20.0f), glm::vec3(0.0f, 1.0f, 0.0f), 100.0f, hitMiss);
 	assert(!okMiss || !hitMiss.Hit);
 
-	// 射线超出边界 (打向完全外部)
 	TerrainRaycastHit hitOut;
 	bool okOut = terrain.Raycast(glm::vec3(200.0f, 50.0f, 200.0f), glm::vec3(0.0f, -1.0f, 0.0f), 100.0f, hitOut);
 	assert(!okOut || !hitOut.Hit);
@@ -122,18 +114,15 @@ static void TestSculptRaiseLowerAndFalloff()
 {
 	TerrainData terrain(64, 64, 1.0f, 1.0f);
 
-	// 抬升笔刷
 	terrain.SculptRaiseLower(32.0f, 32.0f, 10.0f, 5.0f, TerrainBrushFalloff::Smooth);
 	float hCenter = terrain.GetHeight(32, 32);
 	assert(hCenter > 4.5f);
 
-	// 衰减测试：距离圆心越远，抬升量越小
 	float hMid = terrain.GetHeight(32 + 5, 32);
 	assert(hMid > 0.5f && hMid < hCenter);
 	float hEdge = terrain.GetHeight(32 + 15, 32);
 	assert(hEdge == 0.0f);
 
-	// 下凹笔刷
 	terrain.SculptRaiseLower(32.0f, 32.0f, 10.0f, -3.0f, TerrainBrushFalloff::Smooth);
 	float hCenterAfterLower = terrain.GetHeight(32, 32);
 	assert(hCenterAfterLower < hCenter);
@@ -144,13 +133,11 @@ static void TestSculptRaiseLowerAndFalloff()
 static void TestSculptSmoothAndFlatten()
 {
 	TerrainData terrain(64, 64, 1.0f, 1.0f);
-	// 制作一个尖刺
 	terrain.SetHeight(32, 32, 50.0f);
 	terrain.SculptSmooth(32.0f, 32.0f, 8.0f, 1.0f, TerrainBrushFalloff::Smooth);
 	float hAfterSmooth = terrain.GetHeight(32, 32);
 	assert(hAfterSmooth < 50.0f);
 
-	// 压平笔刷至目标高度 12.0f
 	terrain.SculptFlatten(32.0f, 32.0f, 10.0f, 12.0f, 1.0f, TerrainBrushFalloff::Constant);
 	float hFlat = terrain.GetHeight(32, 32);
 	assert(std::abs(hFlat - 12.0f) < 0.5f);
@@ -161,16 +148,13 @@ static void TestSculptSmoothAndFlatten()
 static void TestSplatmapLayerPainting()
 {
 	TerrainData terrain(32, 32, 1.0f, 1.0f);
-	// 初始状态 Layer 0 (草地) 权重为 1.0
 	glm::vec4 initialWeights = terrain.GetSplatWeights(16, 16);
 	assert(initialWeights.x > 0.95f);
 	assert(std::abs(initialWeights.x + initialWeights.y + initialWeights.z + initialWeights.w - 1.0f) < 1e-2f);
 
-	// 涂抹 Layer 1 (泥土)
 	terrain.PaintLayer(16.0f, 16.0f, 5.0f, 1, 0.8f, TerrainBrushFalloff::Constant);
 	glm::vec4 paintedWeights = terrain.GetSplatWeights(16, 16);
 	assert(paintedWeights.y > 0.5f);
-	// 4 层总权重必须严格归一化为 1.0
 	float sum = paintedWeights.x + paintedWeights.y + paintedWeights.z + paintedWeights.w;
 	assert(std::abs(sum - 1.0f) < 1e-2f);
 
@@ -182,13 +166,11 @@ static void TestHoleCutout()
 	TerrainData terrain(32, 32, 1.0f, 1.0f);
 	assert(!terrain.IsHole(16, 16));
 
-	// 涂抹地洞
 	terrain.PaintHole(16.0f, 16.0f, 3.0f, true);
 	assert(terrain.IsHole(16, 16));
 	assert(terrain.IsHole(17, 16));
 	assert(!terrain.IsHole(25, 25));
 
-	// 填补地洞
 	terrain.PaintHole(16.0f, 16.0f, 3.0f, false);
 	assert(!terrain.IsHole(16, 16));
 

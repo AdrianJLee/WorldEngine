@@ -43,7 +43,6 @@ namespace World
 			currentMeshlet.VertexCount = static_cast<uint32_t>(currentVerts.size());
 			currentMeshlet.TriangleCount = static_cast<uint32_t>(currentTris.size() / 3);
 
-			// 计算包围球与法向圆锥
 			glm::vec3 center(0.0f);
 			for (uint32_t vi : currentVerts)
 				center += inVertices[vi];
@@ -87,7 +86,6 @@ namespace World
 
 			outMeshlets.push_back(currentMeshlet);
 
-			// 更新偏移指针
 			currentMeshlet.VertexOffset += static_cast<uint32_t>(currentVerts.size());
 			currentMeshlet.TriangleOffset += static_cast<uint32_t>(currentTris.size());
 
@@ -102,7 +100,6 @@ namespace World
 			const uint32_t i1 = inIndices[t * 3 + 1];
 			const uint32_t i2 = inIndices[t * 3 + 2];
 
-			// 预先统计新加入该三角形后是否会导致顶点溢出
 			uint32_t extraVertices = 0;
 			if (localVertexMap.find(i0) == localVertexMap.end()) ++extraVertices;
 			if (localVertexMap.find(i1) == localVertexMap.end()) ++extraVertices;
@@ -113,7 +110,6 @@ namespace World
 				FlushMeshlet();
 			}
 
-			// 录入顶点
 			auto GetOrAdd = [&](uint32_t globalIdx) -> uint8_t
 			{
 				auto it = localVertexMap.find(globalIdx);
@@ -150,7 +146,6 @@ namespace World
 		if (h < 0.0f)
 			h += 1.0f;
 
-		// 饱和度与明度做轻微周期微调，确保各集群鲜明易分辨
 		float s = 0.85f + 0.10f * std::sin(static_cast<float>(meshletIndex) * 0.7f);
 		s = std::clamp(s, 0.7f, 1.0f);
 		float v = 0.90f + 0.08f * std::cos(static_cast<float>(meshletIndex) * 1.3f);

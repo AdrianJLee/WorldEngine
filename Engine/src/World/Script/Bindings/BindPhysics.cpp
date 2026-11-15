@@ -171,7 +171,6 @@ namespace World
 				" ('" + method.Params[index].Name + "') must be number or Entity, got " + TypeNameOf(val));
 		}
 
-		// ---- 方法实现 ----
 
 		ScriptValue PhysicsRaycastImpl(const ScriptValue* args, std::size_t count)
 		{
@@ -1023,7 +1022,6 @@ namespace World
 			return arr.ToValue();
 		}
 
-		// ---- 参数与方法描述 ----
 
 		static const ScriptServiceParam physicsRaycastParams[] = {
 			{ "originX", "number", ScriptServiceArgType::Number, true, "Ray origin X in world units." },

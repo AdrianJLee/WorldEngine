@@ -730,7 +730,6 @@ namespace World
 		const float cardW = rect.W - padX * 2.0f;
 		float curY = rect.Y + 8.0f;
 
-		// Card 1: 基础属性与总线路由 (General & Bus Routing)
 		const float c1H = 158.0f;
 		const Wui::WuiRect c1Rect { rect.X + padX, curY, cardW, c1H };
 		Wui::BarSurface(ctx, c1Rect, theme.ContentBg, theme.Border);
@@ -776,7 +775,6 @@ namespace World
 
 		curY += c1H + 8.0f;
 
-		// Card 2: 并发控制与抢占策略 (Concurrency & Steal Policy)
 		const float c2H = 92.0f;
 		const Wui::WuiRect c2Rect { rect.X + padX, curY, cardW, c2H };
 		Wui::BarSurface(ctx, c2Rect, theme.ContentBg, theme.Border);
@@ -806,7 +804,6 @@ namespace World
 
 		curY += c2H + 8.0f;
 
-		// Card 3: 3D 空间化与距离衰减 (3D Spatialization & Attenuation)
 		const float c3H = 118.0f;
 		const Wui::WuiRect c3Rect { rect.X + padX, curY, cardW, c3H };
 		Wui::BarSurface(ctx, c3Rect, theme.ContentBg, theme.Border);
@@ -840,7 +837,6 @@ namespace World
 
 		curY += c3H + 8.0f;
 
-		// Card 4: 动态容器与音轨 (Dynamic Container & Tracks)
 		const float c4H = std::max(220.0f, rect.H - (curY - rect.Y) - 10.0f);
 		const Wui::WuiRect c4Rect { rect.X + padX, curY, cardW, c4H };
 		Wui::BarSurface(ctx, c4Rect, theme.ContentBg, theme.Border);
@@ -963,7 +959,6 @@ namespace World
 				}
 			}
 		}
-		// Sub-View: Switch Container (按参数分支切换)
 		else if (m_SelectedContainerType == 3)
 		{
 			Wui::Label(ctx, { c4Rect.X + 14.0f, c4Y + 3.0f }, "切换参数名 (Switch Param):", theme.TextMuted, 11.5f);
@@ -1054,7 +1049,6 @@ namespace World
 				}
 			}
 		}
-		// Sub-View: Blend Container (连续数值参数平滑混合)
 		else if (m_SelectedContainerType == 4)
 		{
 			Wui::Label(ctx, { c4Rect.X + 14.0f, c4Y + 3.0f }, "混合参数名 (Blend Param):", theme.TextMuted, 11.5f);
@@ -1148,7 +1142,6 @@ namespace World
 				}
 			}
 		}
-		// Sub-View: Layer Container (多音轨多层同时并行发声)
 		else if (m_SelectedContainerType == 5)
 		{
 			Wui::Label(ctx, { c4Rect.X + 14.0f, c4Y }, "并行多层音轨 (Simultaneous Layers - 每次触发同时播放所有子层):", theme.TextMuted, 11.5f);

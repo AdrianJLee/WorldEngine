@@ -12,7 +12,6 @@ namespace World
 		bool ClearOnColor = true;
 		bool ClearOnDepth = true;
 
-		// 以后可以添加模板缓冲清除、多附件清除等
 
 	};
 	class RenderPass

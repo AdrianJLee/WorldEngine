@@ -1,17 +1,5 @@
-// World.UiInputInteract — GameUI(M13)交互输入状态机,headless。
 //
-// 覆盖(派工单验收):
-//   A. Slider 拖拽:按下 → 拖到中点(值 ≈ (min+max)/2)→ 抬起;拖拽期间指针消费;
-//      跨帧(第三帧仍按住)不丢状态;产生 Change/Commit 命令(Command 从 `On.*` 取)。
-//   B. Slider step 量化:有 `step` 时按 step 取整并钳到 [min,max]。
-//   C. TextField 编辑:点聚焦 → 进入编辑态;`TextInput` 逐字符追加;Backspace 退格;
-//      Enter 提交(值 = 编辑文本);Escape 放弃(回到原值,无 Commit);
-//      编辑态下方向键不导航。
-//   D. 滚轮:命中滚动容器 ⇒ 消费 + `UiScreen::ScrollOffset` 真的变了(步长 `scrollStep`,默认 40);
-//      空白 ⇒ 不消费且偏移不变。
-//   E. 宿主预置初值 `UiInputRouter::SetEditingText` 优先于节点属性。
 //
-// 说明:本文件不构建、不渲染;设计 = 物理 = 1920x1080(ConstantPixelSize)⇒ 命中坐标 = 设计坐标。
 
 #include "World/Core/KeyCodes.h"
 #include "World/UI/UiInputRouter.h"
@@ -149,7 +137,6 @@ namespace
 		return input;
 	}
 
-	// ---- A. Slider 拖拽(跨帧)----
 
 	void TestSliderDragCrossFrame()
 	{
@@ -167,7 +154,6 @@ namespace
 		UiCommandQueue queue;
 		UiInputRouter router;
 
-		// 帧 1:按下在滑条中点(x=200 ⇒ 0.5)。
 		Wui::WuiInputState press = MouseInput(glm::vec2 { 200.0f, 120.0f });
 		Press(press);
 		CHECK(router.Update(screen, press, queue));
@@ -179,7 +165,6 @@ namespace
 		CHECK_STR(queue.Commands()[0].Command, "ui.volume.change");
 		CHECK_NEAR(std::stof(queue.Commands()[0].Value), 0.5f, 0.001f);
 
-		// 帧 2:仍按住,拖到 x=250 ⇒ 0.75(跨帧状态未丢)。
 		queue.Clear();
 		Wui::WuiInputState held1 = MouseInput(glm::vec2 { 250.0f, 120.0f });
 		held1.MouseDown[0] = true;
@@ -187,7 +172,6 @@ namespace
 		CHECK(router.IsDragging());
 		CHECK_NEAR(std::stof(queue.Commands().back().Value), 0.75f, 0.001f);
 
-		// 帧 3:第三帧仍按住(x=260 ⇒ 0.8)。
 		queue.Clear();
 		Wui::WuiInputState held2 = MouseInput(glm::vec2 { 260.0f, 120.0f });
 		held2.MouseDown[0] = true;
@@ -197,7 +181,6 @@ namespace
 		CHECK_STR(queue.Commands()[0].Event, "Change");
 		CHECK_NEAR(std::stof(queue.Commands()[0].Value), 0.8f, 0.001f);
 
-		// 帧 4:抬起(x=200 ⇒ Commit 0.5)。
 		queue.Clear();
 		Wui::WuiInputState release = MouseInput(glm::vec2 { 200.0f, 120.0f });
 		release.MouseReleased[0] = true;
@@ -210,7 +193,6 @@ namespace
 		CHECK_NEAR(std::stof(queue.Commands()[0].Value), 0.5f, 0.001f);
 	}
 
-	// ---- B. Slider step 量化 ----
 
 	void TestSliderStepQuantization()
 	{
@@ -227,20 +209,17 @@ namespace
 		UiCommandQueue queue;
 		UiInputRouter router;
 
-		// x=175 ⇒ fraction 0.375 ⇒ 3.75 ⇒ 量化到 4。
 		Wui::WuiInputState press = MouseInput(glm::vec2 { 175.0f, 120.0f });
 		Press(press);
 		CHECK(router.Update(screen, press, queue));
 		CHECK_NEAR(std::stof(queue.Commands().back().Value), 4.0f, 0.001f);
 
-		// x=150 ⇒ 2.5 ⇒ round-half-away ⇒ 3。
 		queue.Clear();
 		Wui::WuiInputState held = MouseInput(glm::vec2 { 150.0f, 120.0f });
 		held.MouseDown[0] = true;
 		CHECK(router.Update(screen, held, queue));
 		CHECK_NEAR(std::stof(queue.Commands().back().Value), 3.0f, 0.001f);
 
-		// 抬起:同样量化。
 		queue.Clear();
 		Wui::WuiInputState release = MouseInput(glm::vec2 { 175.0f, 120.0f });
 		release.MouseReleased[0] = true;
@@ -249,7 +228,6 @@ namespace
 		CHECK_NEAR(std::stof(queue.Commands().back().Value), 4.0f, 0.001f);
 	}
 
-	// ---- C. TextField 键入 / 退格 / Enter 提交 ----
 
 	void TestTextFieldTypingCommit()
 	{
@@ -264,7 +242,6 @@ namespace
 		UiCommandQueue queue;
 		UiInputRouter router;
 
-		// 帧 1:点击聚焦 ⇒ 编辑态(不推 Click)。
 		Wui::WuiInputState click = MouseInput(glm::vec2 { 150.0f, 120.0f });
 		Press(click);
 		CHECK(router.Update(screen, click, queue));
@@ -274,7 +251,6 @@ namespace
 		CHECK_STR(router.FocusedId(), "input");
 		CHECK(router.FocusDomain() == UiFocusDomain::Text);
 
-		// 帧 2:键入 "abc" ⇒ 逐字符追加。
 		Wui::WuiInputState typing = MouseInput(glm::vec2 { 150.0f, 120.0f });
 		typing.TextInput = { 'a', 'b', 'c' };
 		CHECK(!router.Update(screen, typing, queue));
@@ -282,12 +258,10 @@ namespace
 		CHECK_STR(router.EditingText(), "abc");
 		CHECK(queue.Empty());
 
-		// 帧 3:退格 ⇒ "ab"。
 		const Wui::WuiInputState backspace = KeyInput(World::Backspace);
 		router.Update(screen, backspace, queue);
 		CHECK_STR(router.EditingText(), "ab");
 
-		// 帧 4:Enter ⇒ Commit,值 = 编辑文本;退出编辑态。
 		const Wui::WuiInputState enter = KeyInput(World::Enter);
 		router.Update(screen, enter, queue);
 		CHECK(router.LastFrame().KeyboardConsumed);
@@ -300,7 +274,6 @@ namespace
 		CHECK_STR(queue.Commands()[0].Value, "ab");
 	}
 
-	// ---- C2. Escape 放弃(回到原值,无 Commit)----
 
 	void TestTextFieldEscapeRevert()
 	{
@@ -319,7 +292,7 @@ namespace
 		Wui::WuiInputState click = MouseInput(glm::vec2 { 150.0f, 120.0f });
 		Press(click);
 		router.Update(screen, click, queue);
-		CHECK_STR(router.EditingText(), "orig");   // 初值来自节点属性 `value`
+		CHECK_STR(router.EditingText(), "orig");
 
 		Wui::WuiInputState typing = MouseInput(glm::vec2 { 150.0f, 120.0f });
 		typing.TextInput = { 'z' };
@@ -330,11 +303,10 @@ namespace
 		router.Update(screen, escape, queue);
 		CHECK(router.LastFrame().KeyboardConsumed);
 		CHECK(!router.IsEditing());
-		CHECK_STR(router.EditingText(), "orig");   // 回到原值
-		CHECK(queue.Empty());                       // 放弃 = 无 Commit
+		CHECK_STR(router.EditingText(), "orig");
+		CHECK(queue.Empty());
 	}
 
-	// ---- C3. 编辑态下方向键不导航 ----
 
 	void TestEditingArrowDoesNotNavigate()
 	{
@@ -359,12 +331,11 @@ namespace
 
 		const Wui::WuiInputState right = KeyInput(World::Right);
 		router.Update(screen, right, queue);
-		CHECK_STR(router.FocusedId(), "tf0");       // 导航焦点未移动
-		CHECK(router.IsEditing());                  // 编辑态保持
-		CHECK(!router.LastFrame().KeyboardConsumed); // 文本域语义:方向键不归 UI
+		CHECK_STR(router.FocusedId(), "tf0");
+		CHECK(router.IsEditing());
+		CHECK(!router.LastFrame().KeyboardConsumed);
 	}
 
-	// ---- D. 滚轮命中滚动容器 ⇒ 消费 + 偏移落地 ----
 
 	void TestWheelScrollsContainer()
 	{
@@ -374,7 +345,7 @@ namespace
 		scroller.Anchor = PointAnchor(0.0f, 0.0f, 200.0f, 200.0f);
 		SetProp(scroller, "scrollable", "true");
 		UiNode tall = MakeNode("tall", "Panel");
-		tall.Anchor = PointAnchor(0.0f, 300.0f, 50.0f, 50.0f);   // 内容高 350 > 容器 200
+		tall.Anchor = PointAnchor(0.0f, 300.0f, 50.0f, 50.0f);
 		scroller.Children.push_back(std::move(tall));
 		root.Children.push_back(std::move(scroller));
 
@@ -384,13 +355,12 @@ namespace
 		CHECK_NEAR(screen.ScrollOffset("scroller").y, 0.0f, 0.001f);
 
 		Wui::WuiInputState wheel = MouseInput(glm::vec2 { 100.0f, 100.0f });
-		wheel.Wheel = -1.0f;   // 向下滚 ⇒ 偏移增(默认步长 40)
-		CHECK(!router.Update(screen, wheel));         // 滚轮不是"指针按下"
+		wheel.Wheel = -1.0f;
+		CHECK(!router.Update(screen, wheel));
 		CHECK(router.LastFrame().WheelConsumed);
 		CHECK_STR(router.LastFrame().WheelTargetId, "scroller");
-		CHECK_NEAR(screen.ScrollOffset("scroller").y, 40.0f, 0.001f);   // 偏移真的落地
+		CHECK_NEAR(screen.ScrollOffset("scroller").y, 40.0f, 0.001f);
 
-		// 空白位置:不消费,偏移不变。
 		Wui::WuiInputState blank = MouseInput(glm::vec2 { 600.0f, 600.0f });
 		blank.Wheel = -1.0f;
 		CHECK(!router.Update(screen, blank));
@@ -398,7 +368,6 @@ namespace
 		CHECK_NEAR(screen.ScrollOffset("scroller").y, 40.0f, 0.001f);
 	}
 
-	// ---- D2. 滚轮步长从 `scrollStep` 读 ----
 
 	void TestWheelScrollStep()
 	{
@@ -426,14 +395,12 @@ namespace
 		router.Update(screen, down2);
 		CHECK_NEAR(screen.ScrollOffset("scroller").y, 20.0f, 0.001f);
 
-		// 向上滚过头:由 `SetScrollOffset` 钳到 0(router 不自算钳位)。
 		Wui::WuiInputState up = MouseInput(glm::vec2 { 100.0f, 100.0f });
 		up.Wheel = 5.0f;
 		router.Update(screen, up);
 		CHECK_NEAR(screen.ScrollOffset("scroller").y, 0.0f, 0.001f);
 	}
 
-	// ---- C4. 退格按 UTF-8 码点删(多字节字符)----
 
 	void TestTextFieldUnicodeBackspace()
 	{
@@ -451,7 +418,6 @@ namespace
 		Press(click);
 		router.Update(screen, click, queue);
 
-		// 'a' + U+00E9('é'):1 + 2 字节。
 		Wui::WuiInputState typing = MouseInput(glm::vec2 { 150.0f, 120.0f });
 		typing.TextInput = { 'a', 0x00E9u };
 		router.Update(screen, typing, queue);
@@ -459,10 +425,9 @@ namespace
 
 		const Wui::WuiInputState backspace = KeyInput(World::Backspace);
 		router.Update(screen, backspace, queue);
-		CHECK_STR(router.EditingText(), "a");   // 整个 'é' 被删,不留半个 UTF-8 序列
+		CHECK_STR(router.EditingText(), "a");
 	}
 
-	// ---- E. 宿主预置初值优先于节点属性 ----
 
 	void TestSetEditingTextPreset()
 	{
@@ -478,11 +443,11 @@ namespace
 		{
 			UiCommandQueue queue;
 			UiInputRouter router;
-			router.SetEditingText("input", "preset");   // 进入编辑前预置
+			router.SetEditingText("input", "preset");
 			Wui::WuiInputState click = MouseInput(glm::vec2 { 150.0f, 120.0f });
 			Press(click);
 			router.Update(screen, click, queue);
-			CHECK_STR(router.EditingText(), "preset");  // 预置优先于属性
+			CHECK_STR(router.EditingText(), "preset");
 		}
 		{
 			UiCommandQueue queue;
@@ -490,8 +455,8 @@ namespace
 			Wui::WuiInputState click = MouseInput(glm::vec2 { 150.0f, 120.0f });
 			Press(click);
 			router.Update(screen, click, queue);
-			CHECK_STR(router.EditingText(), "propval"); // 无预置 ⇒ 读属性
-			router.SetEditingText("input", "live");     // 编辑中调用立即生效
+			CHECK_STR(router.EditingText(), "propval");
+			router.SetEditingText("input", "live");
 			CHECK_STR(router.EditingText(), "live");
 		}
 	}

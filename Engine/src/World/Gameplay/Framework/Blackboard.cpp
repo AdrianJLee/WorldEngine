@@ -127,7 +127,7 @@ namespace World::Gameplay
 		m_NameToId.erase(it);
 		if (id < m_Values.size())
 		{
-			m_Values[id] = 0.0f; // 重置为空
+			m_Values[id] = 0.0f;
 		}
 		m_Observers.erase(id);
 		return true;
@@ -155,7 +155,7 @@ namespace World::Gameplay
 				return false;
 
 			if (AreValuesEqual(m_Values[keyId], value))
-				return true; // 无变化，不触发通知
+				return true;
 
 			m_Values[keyId] = value;
 			if (keyId < 64)
@@ -172,7 +172,6 @@ namespace World::Gameplay
 			}
 		}
 
-		// 在锁外调用观察者回调，防止死锁
 		for (const auto& cb : observersToNotify)
 		{
 			cb(keyId, value);

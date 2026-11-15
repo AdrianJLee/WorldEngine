@@ -1,13 +1,4 @@
-// P2 W1b:绑定层地基的回归(不依赖窗口/渲染,可 headless 跑)。
 //
-// 覆盖:
-//   1. 每实例 environment:同名全局互不影响,__index 回退到线程全局(C++ 注册的库可见);
-//   2. 宿主全局注入(SetGlobal/ClearGlobal/GetGlobal);
-//   3. 受保护调用:错误文本含 chunk 名 + 行号 + "stack traceback" 段;
-//   4. 引用(ScriptRef/ScriptValue)在 VM Shutdown / VM 对象销毁后失效,Release 幂等;
-//   5. 表操作:字段、数组部分、__index 回退、只读表写失败;
-//   6. usertype 注册:构造 + 方法 + 运算符 + 字段读写 + C++ 异常可被 pcall 捕获;
-//   7. 沙箱不被绑定层破坏(禁用全局仍为 nil、库表仍只读)。
 
 #include "World/Core/Core.h"
 #include "World/Core/Log.h"
@@ -38,9 +29,6 @@ namespace
 		return haystack.find(needle) != std::string::npos;
 	}
 
-	// 最小 usertype 样例:纯 POD(没有需要析构的成员)。
-	// 注意:T1 的注册接口还没有"每种类型的 C++ 析构"参数,所以夹具刻意不持有 std::string 一类资源 ——
-	// 这一点已写进 T1 报告留给 T3。
 	struct Vec2
 	{
 		double X = 0.0;
@@ -72,7 +60,6 @@ int main()
 		CHECK(vm.IsInitialized());
 
 		// ------------------------------------------------------------------
-		// 1) 每实例 environment:隔离 + __index 回退
 		// ------------------------------------------------------------------
 		World::ScriptTableRef envA = vm.CreateEnvironment();
 		World::ScriptTableRef envB = vm.CreateEnvironment();
@@ -80,13 +67,11 @@ int main()
 		CHECK(envB.IsValid());
 		CHECK(envA.RefId() != envB.RefId());
 
-		// 回退:C++ 注册的库(此处是 Luau 自带的 math)在实例 env 里必须可见。
 		CHECK(vm.RunStringInEnvironment(R"LUA(
 			local floor = math.floor(3.7)
 			assert(floor == 3, "math must be visible through environment __index")
 		)LUA", "=env_index", envA, &error));
 
-		// 同名全局各自独立:写 A 不影响 B,也不影响线程全局。
 		CHECK(vm.RunStringInEnvironment("counter = 1", "=env_a_write", envA, &error));
 		CHECK(vm.RunStringInEnvironment("counter = 2", "=env_b_write", envB, &error));
 		CHECK(vm.RunStringInEnvironment(
@@ -102,7 +87,6 @@ int main()
 		CHECK(envB.GetField("counter").AsNumber(&counter) && counter == 2.0);
 
 		// ------------------------------------------------------------------
-		// 2) 宿主全局注入
 		// ------------------------------------------------------------------
 		CHECK(vm.SetGlobal("host_dt", World::ScriptValue::Number(0.5)));
 		CHECK(vm.RunStringInEnvironment(
@@ -131,9 +115,7 @@ int main()
 		CHECK(vm.GetGlobal("host_config").AsBool(&hostBool) == false);
 
 		// ------------------------------------------------------------------
-		// 3) 受保护调用:参数/返回值 + 错误文本(traceback + 行号)
 		// ------------------------------------------------------------------
-		// chunk 本身就是 vararg 函数:直接用它验证"参数传进脚本、返回值装箱回 C++"。
 		World::ScriptFunctionRef add = vm.CompileFunction(
 			"local a, b = ...\nreturn a + b, 'ok'", "=args", envA, &error);
 		CHECK(add.IsValid());
@@ -154,11 +136,6 @@ int main()
 		CHECK(!emptyFunction.Call(nullptr, 0, nullptr, &error));
 		CHECK(!emptyFunction.IsValid());
 
-		// 导入解析时机(2026-09-17 实测,留给 T2/T3 的口径):
-		//   - 无 env 的函数:线程全局代理的 safeenv=true → Luau 在 **load 期**就把 import 解析进
-		//     原型常量表,因此"注入后编译"的函数在 ClearGlobal 之后仍然看得到旧值;
-		//   - 每实例 environment:safeenv=false → 每次执行都按 env 现场解析,ClearGlobal 立刻可见。
-		// 结论:宿主注入必须发生在编译脚本之前;撤销 API 不能只靠 ClearGlobal。
 		{
 			CHECK(vm.SetGlobal("probe_value", World::ScriptValue::Number(11.0)));
 			World::ScriptFunctionRef probe = vm.CompileFunction("return probe_value", "=probe", World::ScriptTableRef(), &error);
@@ -180,7 +157,6 @@ int main()
 			CHECK(probeEnvResult.IsNil());
 		}
 
-		// 失败调用:message 前缀带 chunk 名与行号,traceback 里有调用点行号。
 		World::ScriptFunctionRef failing = vm.CompileFunction(R"LUA(
 local function inner()
 	error("boom from script")
@@ -190,12 +166,11 @@ inner()
 		CHECK(failing.IsValid());
 		std::string callError;
 		CHECK(!failing.Call(nullptr, 0, nullptr, &callError));
-		CHECK(Contains(callError, "call_error:3:"));     // chunk 名 + 出错行号
-		CHECK(Contains(callError, "boom from script"));  // 原始错误文本
-		CHECK(Contains(callError, "call_error:5"));      // traceback 里的调用点行号
+		CHECK(Contains(callError, "call_error:3:"));
+		CHECK(Contains(callError, "boom from script"));
+		CHECK(Contains(callError, "call_error:5"));
 		CHECK(Contains(callError, "stack traceback"));
 
-		// 运行期错误(不是调用一个函数,而是 chunk 自身失败)也要带 traceback。
 		std::string chunkError;
 		CHECK(!vm.RunStringInEnvironment("local x = 1\nassert(x == 2, 'chunk failed')", "=chunk_error", envA, &chunkError));
 		CHECK(Contains(chunkError, "chunk_error:2:"));
@@ -203,7 +178,6 @@ inner()
 		CHECK(Contains(chunkError, "stack traceback"));
 
 		// ------------------------------------------------------------------
-		// 4) 沙箱没有被绑定层破坏
 		// ------------------------------------------------------------------
 		CHECK(vm.RunStringInEnvironment(R"LUA(
 			assert(io == nil and os == nil and debug == nil and require == nil,
@@ -213,7 +187,6 @@ inner()
 		)LUA", "=sandbox_env", envA, &error));
 
 		// ------------------------------------------------------------------
-		// 5) 表操作
 		// ------------------------------------------------------------------
 		World::ScriptTableRef table = vm.CreateTable();
 		CHECK(table.SetField("name", World::ScriptValue::String("root")));
@@ -225,7 +198,7 @@ inner()
 		CHECK(table.SetArrayElement(1, World::ScriptValue::Number(10.0)));
 		CHECK(table.SetArrayElement(2, World::ScriptValue::Number(20.0)));
 		CHECK(table.SetArrayElement(4, World::ScriptValue::Number(40.0)));
-		CHECK(table.Length() == 2);   // 第 3 个是洞 → 连续段只有 2
+		CHECK(table.Length() == 2);
 		std::vector<World::ScriptValue> array = table.GetArray();
 		CHECK(array.size() == 2);
 		double element = 0.0;
@@ -241,7 +214,6 @@ inner()
 			assert(host_table.inherited == 7, "__index fallback")
 		)LUA", "=table_index", envA, &error));
 
-		// 只读表:库表写失败返回 false(而不是把 Lua 错误抛进 C++)
 		World::ScriptTableRef mathTable;
 		CHECK(vm.GetGlobal("math").AsTable(&mathTable));
 		CHECK(mathTable.IsValid());
@@ -250,7 +222,6 @@ inner()
 		CHECK(mathTable.HasField("floor"));
 
 		// ------------------------------------------------------------------
-		// 6) usertype 注册
 		// ------------------------------------------------------------------
 		World::ScriptBindingContext bindings(vm);
 		CHECK(bindings.IsValid());
@@ -313,7 +284,6 @@ inner()
 						return World::ScriptValue::Boolean(self->Flag);
 					if (key == "label")
 						return World::ScriptValue::String(std::string(self->Label));
-					// 字段 → 方法 回退:方法表同时挂在全局表上,这里把方法值本身返回给 Lua。
 					return bindings.MethodsTable("Vec2").GetField(key.c_str());
 				} },
 			{ "__newindex", [&bindings](const World::ScriptValue* callArgs, std::size_t count) -> World::ScriptValue
@@ -393,7 +363,6 @@ inner()
 		vecDesc.MetaMethodCount = sizeof(vecMeta) / sizeof(vecMeta[0]);
 		CHECK(bindings.RegisterUserType(vecDesc, &error));
 
-		// 没有显式 __index 的类型:默认回退到方法表。
 		const World::ScriptMethodBinding pointMethods[] = {
 			{ "Sum", [](const World::ScriptValue* callArgs, std::size_t count) -> World::ScriptValue
 				{
@@ -426,7 +395,6 @@ inner()
 		CHECK(bindings.MethodsTable("Vec2").IsValid());
 		CHECK(!bindings.IsUserTypeRegistered("Nope"));
 
-		// 重复注册 / 占用全局名必须失败,不能静默盖掉已有 API。
 		{
 			std::string duplicateError;
 			CHECK(!bindings.RegisterUserType(vecDesc, &duplicateError));
@@ -438,7 +406,6 @@ inner()
 			CHECK(Contains(clashError, "already in use"));
 		}
 
-		// C++ 侧装箱/解包。
 		{
 			World::ScriptValue value = bindings.NewUserdata("Vec2");
 			CHECK(value.IsUserdata());
@@ -454,7 +421,6 @@ inner()
 			CHECK(bindings.UserdataPointer("Vec2", World::ScriptValue::Number(1.0)) == nullptr);
 		}
 
-		// 脚本侧:构造 + 方法 + 运算符 + 字段读写 + 异常可捕。
 		CHECK(vm.RunStringInEnvironment(R"LUA(
 			local a = Vec2.new(3, 4)
 			assert(a:Length() == 5, "method call with self")
@@ -491,14 +457,12 @@ inner()
 			assert(Point.Sum(p) == 5, "methods are also reachable through the global type table")
 		)LUA", "=usertype", envA, &error));
 
-		// 类型名进 Lua 的类型错误文本(__type 元字段)。
 		CHECK(vm.RunStringInEnvironment(R"LUA(
 			local ok, message = pcall(function() return Point.new(1, 1):Sum(1) end)
 			assert(ok, "extra arguments must be ignored by the C++ method")
 		)LUA", "=usertype_extra", envA, &error));
 
 		// ------------------------------------------------------------------
-		// 7) Shutdown 后引用/值必须失效且不碰已关闭的 registry
 		// ------------------------------------------------------------------
 		World::ScriptValue tableValue = table.ToValue();
 		World::ScriptValue configValue = config.ToValue();
@@ -517,7 +481,6 @@ inner()
 		CHECK(!add.IsValid());
 		CHECK(table.RefId() == -1);
 		CHECK(table.State() == nullptr);
-		// 类型标签是"装箱时的事实":引用失效后仍然报告它曾经是什么,是否可用只看 IsValid()。
 		CHECK(table.Type() == World::ScriptValueType::Table);
 		CHECK(table.GetField("name").IsNil());
 		CHECK(table.Length() == 0);
@@ -537,15 +500,14 @@ inner()
 		CHECK(!invalidTable.IsValid());
 		CHECK(tableValue.AsUserdata() == nullptr);
 		CHECK(tableValue.UserdataTag() == -1);
-		CHECK(configValue.IsTable());   // 类型标签是装箱时的事实
+		CHECK(configValue.IsTable());
 
 		table.Release();
-		table.Release();                // 幂等
+		table.Release();
 		CHECK(!table.IsValid());
 		functionCopy.Release();
 		CHECK(!functionCopy.IsValid());
 
-		// 引用活得比 VM 对象更久(VM 已销毁)也必须安全。
 		{
 			std::unique_ptr<World::LuauVm> temporary = std::make_unique<World::LuauVm>();
 			CHECK(temporary->Init(&error));
@@ -553,14 +515,14 @@ inner()
 			World::ScriptValue foreignValue = foreign.ToValue();
 			CHECK(foreign.IsValid());
 			temporary->Shutdown();
-			temporary.reset();          // VM 对象消失,引用仍在
+			temporary.reset();
 			CHECK(!foreign.IsValid());
 			CHECK(!foreignValue.AsTable(&invalidTable));
 			foreign.Release();
 			CHECK(foreign.RefId() == -1);
 		}
 
-		vm.Shutdown();                  // 重复 Shutdown 是空操作
+		vm.Shutdown();
 		CHECK(!vm.IsInitialized());
 
 		std::printf("World.LuauBinding: all checks passed\n");

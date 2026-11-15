@@ -20,7 +20,6 @@ int main()
 {
 	static_assert(WORLD_RHI_ABI_VERSION == 2u, "RHI ABI version must be 2");
 
-	// 每个 POD 描述符默认构造 + 关键字段可赋值:验证合同头可独立编译。
 	World::Rhi::BufferDesc buffer;
 	buffer.Size = 64;
 	buffer.Usage = World::Rhi::BufferUsageVertex | World::Rhi::BufferUsageUniform;
@@ -73,7 +72,7 @@ int main()
 
 	World::Rhi::Capabilities capabilities;
 	CHECK(capabilities.MaxSampleCount >= 1);
-	CHECK(capabilities.TextureCompressionBC || !capabilities.TextureCompressionBC);   // 字段可读
+	CHECK(capabilities.TextureCompressionBC || !capabilities.TextureCompressionBC);
 
 	World::Rhi::SemaphoreCreateDesc semaphore;
 	semaphore.Timeline = true;

@@ -46,7 +46,7 @@ namespace World
 		std::string error;
 		if (!Asset::ProjectManifest::Load(manifestPath, &manifest, &error))
 		{
-			WLD_CORE_WARN("物理设置:项目清单加载失败,使用默认值 ({0}): {1}", manifestPath.string(), error);
+			WLD_CORE_WARN("PhysicsSettings: Failed to load project manifest, using defaults ({0}): {1}", manifestPath.string(), error);
 			ResetToDefaults();
 			return false;
 		}

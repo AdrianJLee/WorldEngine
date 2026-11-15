@@ -1,15 +1,4 @@
-// PLUG-T3b 正例:编辑器扩展注册(WeHostApi::RegisterEditorCommand / RegisterEditorPanel)。
 //
-// 覆盖(插件侧证据全部经 host.Log 回传,由 World.Plugins 单测取回):
-//   * 命令注册成功 + 同 id 第二次被拒(不覆盖)+ 坏描述干净拒绝(StructSize 不符 / 空 id / 无回调);
-//   * 面板注册成功 + 同 id 第二次被拒;
-//   * 导出 `editorui.unregister`(单测经 LookupExport 调用)—— 按需注销命令 / 面板,
-//     让单测观察到"注销后宿主注册表立刻为空 + 再次注销幂等";
-//   * 命令回调计数可观测(单测经 EditorCommands() 的 InvokeCount 断言);
-//   * 面板 Draw 走宿主小组件表:Label / Separator / Checkbox / Button(按钮经
-//     WeEditorUiApi::InvokeCommand 触发本插件的命令 —— 与 AI 通道同一条宿主命令路径),
-//     `ui.InvokeCommand` 失败的路径也留一条可读日志(便于排查)。
-// 只依赖公共 ABI 头(不链接 World)。
 #include "PluginTestSupport.h"
 
 #include <cstddef>
@@ -66,7 +55,6 @@ namespace
 
 	bool RegisterBadDescriptors(const WeHostApi& host)
 	{
-		// ① StructSize 小于头文件声明的结构(旧头) —— 干净拒绝。
 		WeEditorCommandDesc smallSize;
 		smallSize.StructSize = sizeof(WeEditorCommandDesc) - 4;
 		smallSize.Id = "test.editorui.badsize";
@@ -75,7 +63,6 @@ namespace
 		WeTestPlugin::Log(sizeOk ? "editor-size-accepted" : "editor-size-rejected",
 			sizeOk ? WePluginLogError : WePluginLogInfo);
 
-		// ② 空 id —— 干净拒绝。
 		WeEditorCommandDesc emptyId;
 		emptyId.Id = "";
 		emptyId.Callback = &OnPing;
@@ -83,7 +70,6 @@ namespace
 		WeTestPlugin::Log(emptyOk ? "editor-empty-accepted" : "editor-empty-rejected",
 			emptyOk ? WePluginLogError : WePluginLogInfo);
 
-		// ③ 没有回调 —— 干净拒绝。
 		WeEditorCommandDesc noCallback;
 		noCallback.Id = "test.editorui.nocallback";
 		const bool callbackOk = host.RegisterEditorCommand(host.UserData, &noCallback);
@@ -104,7 +90,6 @@ namespace
 			id = id.substr(6);
 		const bool first = isPanel ? host.UnregisterEditorPanel(host.UserData, id.c_str())
 			: host.UnregisterEditorCommand(host.UserData, id.c_str());
-		// 幂等:第二次同样返回 true。
 		const bool second = isPanel ? host.UnregisterEditorPanel(host.UserData, id.c_str())
 			: host.UnregisterEditorCommand(host.UserData, id.c_str());
 		const std::string message = std::string("editorui.unregister ") + (isPanel ? "panel " : "command ")
@@ -180,7 +165,6 @@ namespace
 			WeTestPlugin::Log("editor unregister surface missing", WePluginLogError);
 			return;
 		}
-		// 按契约成对注销(即使已经被导出回调注销过 —— 幂等)。
 		const bool commandFirst = host.UnregisterEditorCommand(host.UserData, kCommandId);
 		const bool commandSecond = host.UnregisterEditorCommand(host.UserData, kCommandId);
 		const bool secondCommand = host.UnregisterEditorCommand(host.UserData, kSecondCommandId);

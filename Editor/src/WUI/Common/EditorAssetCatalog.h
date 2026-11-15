@@ -1,7 +1,5 @@
 #pragma once
 
-// P4-U9:项目内容根(运行期 `World::Paths::AssetRoot()`)下的资产目录扫描 —— 属性面板的"资产路径"下拉、材质面板的
-// 贴图槽等共用一份结果。每帧都要列表,所以带 TTL 缓存(默认 2s),不每帧扫盘。
 
 #include "WUI/Common/EditorAssetTypes.h"
 #include "World/Utils/Paths.h"
@@ -17,7 +15,6 @@ namespace World
 {
 	namespace Editor::AssetCatalog
 	{
-		// schema 里的资产类型名(Of("Texture2D") / Asset("Material")…)→ 编辑器资产类型。
 		inline EditorAssetKind KindForName(const std::string& assetType)
 		{
 			if (assetType == "Material") return EditorAssetKind::Material;
@@ -26,28 +23,20 @@ namespace World
 			if (assetType == "Tilemap" || assetType == "TileMap") return EditorAssetKind::Tilemap;
 			if (assetType == "RuleTile" || assetType == "Rule" || assetType == "AutoTile" || assetType == "Rule Tile") return EditorAssetKind::RuleTile;
 			if (assetType == "Curve" || assetType == "BezierCurve") return EditorAssetKind::Curve;
-			// M4:3D 动画图资产(.wanimgraph)。
 			if (assetType == "AnimGraph" || assetType == "AnimationGraph" || assetType == "Animation Graph")
 				return EditorAssetKind::AnimGraph;
 			if (assetType == "Skeleton" || assetType == "WSkeleton") return EditorAssetKind::Skeleton;
 			if (assetType == "AnimationClip" || assetType == "Animation Clip" || assetType == "WAnimationClip" || assetType == "Clip")
 				return EditorAssetKind::AnimationClip;
 			if (assetType == "PhysicsMaterial" || assetType == "PhysMat" || assetType == "PhysicalMaterial") return EditorAssetKind::PhysicsMaterial;
-			// Slang-B1:表面函数(Material Shader)—— 唯一扩展名 `.slang`(Slang-B1se 起
-			// 旧扩展名不再进资产列表)。与 `.wmat` 实例分开的资产类型,供"Shader"字段/
-			// 参数表按名字取路径列表时使用。
 			if (assetType == "Shader" || assetType == "MaterialShader" || assetType == "Material Shader")
 				return EditorAssetKind::Shader;
-			// P4-U10:Model = **引擎原生** .wmodel(场景/字段只引用它);glTF/GLB 是导入源,
-			// 单独一个 kind —— 网格选取里绝不该出现 .gltf(用户 2026-09-21 报的歧义)。
 			if (assetType == "Model" || assetType == "Mesh" || assetType == "StaticMesh" || assetType == "WModel") return EditorAssetKind::Model;
 			if (assetType == "ModelSource" || assetType == "glTF" || assetType == "GLTF")
 				return EditorAssetKind::ModelSource;
 			if (assetType == "Texture" || assetType == "Texture2D") return EditorAssetKind::Texture;
 			if (assetType == "Script") return EditorAssetKind::Script;
 			if (assetType == "Scene") return EditorAssetKind::Scene;
-			// M7a(GameUI):`.wui` 的设计数据资产(单一扩展名)。schema/字段里的类型名
-			// 可写作 "UiDocument"/"UI Document"(宽容匹配,与其它类型同口径)。
 			if (assetType == "UiDocument" || assetType == "UIDocument"
 				|| assetType == "UI Document")
 				return EditorAssetKind::UiDocument;
@@ -67,9 +56,7 @@ namespace World
 			switch (kind)
 			{
 				case EditorAssetKind::Material: return LowerExtension(path) == ".wmat";
-				// Slang-B1se:资产过滤器只认 `.slang`(旧扩展名已从编辑器移除)。
 				case EditorAssetKind::Shader: return LowerExtension(path) == ".slang";
-				// 原生模型资产 = .wmodel(导入产物)。.gltf/.glb 属于 ModelSource,不在"可引用资产"里。
 				case EditorAssetKind::Model: return LowerExtension(path) == ".wmodel";
 				case EditorAssetKind::ModelSource:
 				{
@@ -79,8 +66,6 @@ namespace World
 				case EditorAssetKind::TextureSource:
 				{
 					const std::string extension = LowerExtension(path);
-					// M4-TEX P4:材质/字段引用的贴图路径 = **源图**(`<源图>.wtexc` 是它的产物),
-					// 所以 `Texture` 一族只含图片源;`.wtex` 是设置资产,不进可引用列表。
 					return extension == ".png" || extension == ".jpg" || extension == ".jpeg"
 						|| extension == ".tga" || extension == ".bmp";
 				}
@@ -91,8 +76,6 @@ namespace World
 					return extension == ".lua" || extension == ".luau";
 				}
 				case EditorAssetKind::Scene: return LowerExtension(path) == ".wlevel";
-				// M7a(GameUI):`.wui` 不可被场景/字段引用(它不是资产引用,只是编辑器文档),
-				// 所以只按扩展名归类;AssetCatalog::Scan(UiDocument) 仍能列出它们。
 				case EditorAssetKind::UiDocument: return LowerExtension(path) == ".wui";
 				case EditorAssetKind::SpriteAtlas: return LowerExtension(path) == ".watlas";
 				case EditorAssetKind::SpriteAnimation: return LowerExtension(path) == ".wanim";
@@ -157,7 +140,6 @@ namespace World
 			return paths;
 		}
 
-		// 带 TTL 的列表(相对内容根的逻辑路径,按字典序)。
 		inline const std::vector<std::string>& PathsFor(EditorAssetKind kind, double ttlSeconds = 2.0)
 		{
 			using Clock = std::chrono::steady_clock;
@@ -179,8 +161,6 @@ namespace World
 			return PathsFor(KindForName(assetType), ttlSeconds);
 		}
 
-		// P4-U13d:"创建预制体"对话框的目录下拉 —— 内容根下的目录清单(逻辑路径,字典序)。
-		// 与 Scan 同一份缓存口径(默认 2s TTL),低频操作不每帧扫盘;权限错误跳过。
 		inline std::vector<std::string> ScanDirs()
 		{
 			std::vector<std::string> dirs;

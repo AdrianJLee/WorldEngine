@@ -24,7 +24,6 @@ namespace World::Vfs
 			return false;
 		}
 
-		// 绝对路径与 Windows 盘符直接拒绝(UNC 也以 '/' 或 '\\' 开头)。
 		const char first = raw.front();
 		if (first == '/' || first == '\\')
 		{
@@ -66,7 +65,6 @@ namespace World::Vfs
 			return false;
 		}
 
-		// 逐段检查:空段(折叠后不应出现)、"."、 ".." 一律拒绝。
 		size_t segmentStart = 0;
 		for (;;)
 		{
@@ -165,7 +163,6 @@ namespace World::Vfs
 		return nullptr;
 	}
 
-	// 无锁实现:调用方必须已持有(共享)锁。public 入口只负责加锁后转发。
 	bool Vfs::ResolveUnlocked(const Path& path, StatInfo& out, std::error_code& ec) const
 	{
 		out = StatInfo{};
@@ -198,7 +195,7 @@ namespace World::Vfs
 		out.clear();
 
 		StatInfo stat;
-		if (!ResolveUnlocked(path, stat, ec))   // 已持共享锁:走无锁实现
+		if (!ResolveUnlocked(path, stat, ec))
 			return false;
 
 		const auto mount = std::find_if(m_Mounts.begin(), m_Mounts.end(),
@@ -224,6 +221,6 @@ namespace World::Vfs
 		std::shared_lock<std::shared_mutex> lock(m_Mutex);
 		StatInfo stat;
 		std::error_code ec;
-		return ResolveUnlocked(path, stat, ec);   // Stat == Resolve;同样走无锁实现
+		return ResolveUnlocked(path, stat, ec);
 	}
 }

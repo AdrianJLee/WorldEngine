@@ -3,8 +3,6 @@
 #include "World/Core/AssetId.h"
 #include "World/Schema/Schema.h"
 
-// CPPT-6:字段/结构的通用读写(叶 / 枚举 / 资产 / 命名 struct / 容器,递归同构)。
-// 契约见 Schema.h 的声明注释;这里是 SchemaWriter/SchemaReader 与生成的容器访问器共用的唯一实现。
 
 namespace World::Schema
 {
@@ -46,8 +44,6 @@ namespace World::Schema
 			if (child.Meta.Transient)
 				continue;
 			fields.emplace(child.Name, ReadSchemaField(child, instance));
-			// 资产稳定身份:与路径并列写一个 `<字段名>Id` 兄弟键(实体文档里人可读、读回时一起恢复)。
-			// 只在已分配身份时写 —— 未分配不产生噪音键。
 			if (child.K == Kind::Asset && child.GetAssetIdentity)
 			{
 				const uint64_t identity = child.GetAssetIdentity(instance);
@@ -62,7 +58,6 @@ namespace World::Schema
 	{
 		if (!instance || field.Meta.Transient)
 			return false;
-		// 未设 = 保持实例原值(与脚本属性 D1 的"未设不落盘/不覆盖"同口径)。
 		if (std::holds_alternative<std::monostate>(value))
 			return false;
 		if (field.Collection != CollectionKind::None)
@@ -98,9 +93,8 @@ namespace World::Schema
 				continue;
 			const auto found = fields->find(child.Name);
 			if (found == fields->end() || std::holds_alternative<std::monostate>(found->second))
-				continue;   // 未设子字段:保留实例/脚本自己的成员初值
+				continue;
 			anyWritten = WriteSchemaField(child, instance, found->second) || anyWritten;
-			// 资产身份与路径一起恢复(键不存在 = 老文件/未分配 ⇒ 保持实例原值)。
 			if (child.K == Kind::Asset && child.SetAssetIdentity)
 			{
 				const auto identity = fields->find(child.Name + "Id");

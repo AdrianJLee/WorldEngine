@@ -16,15 +16,12 @@ namespace World
 {
 	namespace
 	{
-		// 行的动作按钮(Reload/Open 共用)与"底部状态行"的尺寸约定。
 		constexpr float kRowButtonHeight = 22.0f;
 		constexpr float kDiskRowHeight = 24.0f;
 		constexpr float kProjectRowHeight = 24.0f;
 		constexpr float kDiskHeaderHeight = 24.0f;
 		constexpr float kSectionGap = 6.0f;
 		constexpr float kStatusReserve = 26.0f;
-		// PROJ-11/T1:有 C++ 源码时"项目源码"段至少留 3 行 —— 用户反馈新项目里
-		// 这段被上面的场景脚本段挤到看不见(2026-09-29)。
 		constexpr std::size_t kProjectMinRows = 3;
 
 		double NowSeconds()
@@ -32,7 +29,6 @@ namespace World
 			return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 		}
 
-		// 按 UTF-8 码点边界截断(直接按字节切会切碎中文,文本渲染拿到半个序列)。
 		std::string TruncateUtf8(const std::string& text, std::size_t maxBytes)
 		{
 			if (text.size() <= maxBytes)
@@ -44,8 +40,6 @@ namespace World
 		}
 
 
-
-		// 登记一个"只读"的无障碍节点(行/状态行):AI 能读到,但 ui.invoke 不会去点它。
 		void RegisterReadonlyNode(Wui::WuiId id, const char* kind, const std::string& label,
 			const std::string& value, const Wui::WuiRect& rect)
 		{
@@ -70,10 +64,6 @@ namespace World
 
 	void ScriptsPanel::FocusProjectSources()
 	{
-		// 面板可能当前没渲染(独立窗口关着/在其它页签);这里只记请求,展开与高亮
-		// 都在下一次 OnRender 做 —— 与 EditorShell 的"帧边界再做窗口动作"同一纪律。
-		// CPPSRC-1:项目 C++ 的展示面已搬到内容浏览器;OnRender 里这条请求会转成
-		// host.FocusContentBrowserProjectSources(),宿主不可用时才回退到"展开段头"的老行为。
 		m_FocusProjectSourcesRequested = true;
 		m_ProjectSourcesCollapsed = false;
 		m_NextProjectScanSeconds = 0.0;
@@ -98,7 +88,6 @@ namespace World
 		{
 			if (error)
 			{
-				// 单个条目失败(权限/竞态删除)跳过即可,不打断整个扫描。
 				error.clear();
 				continue;
 			}
@@ -109,7 +98,6 @@ namespace World
 			const std::filesystem::path relative = entry.path().lexically_relative(root);
 			if (relative.empty())
 				continue;
-			// 排除生成物目录:intermediate/ 只放引擎生成的存根,不是用户脚本。
 			bool generated = false;
 			for (const std::filesystem::path& part : relative)
 			{
@@ -136,9 +124,6 @@ namespace World
 			[](const DiskScript& left, const DiskScript& right) { return left.LogicalPath < right.LogicalPath; });
 	}
 
-	// PROJ-8/T1:项目源码段的数据源 —— 当前项目 `<项目根>/src/**` 的 .h/.cpp。
-	// 与"磁盘脚本"同一条纪律:0.5s 节流重扫(切片小、目录浅,不做常驻缓存失效的复杂度);
-	// 项目切换 / 新建 / 删除后,`World::Paths::ProjectDir()` 一变,下一次节流窗口就换根重扫。
 	void ScriptsPanel::RefreshProjectSources(bool force)
 	{
 		const double now = NowSeconds();
@@ -149,7 +134,6 @@ namespace World
 		m_ProjectSources.clear();
 		std::error_code error;
 		const std::filesystem::path projectRoot = World::Paths::ProjectDir();
-		// "有当前项目" = 项目根里有清单(启动器的哨兵目录 / 编译期 build/no-project 都没有)。
 		m_HasProject = !projectRoot.empty()
 			&& std::filesystem::is_regular_file(projectRoot / "project.we.yaml", error);
 		if (!m_HasProject)
@@ -165,12 +149,10 @@ namespace World
 		{
 			if (error)
 			{
-				// 单个条目失败(权限/竞态删除)跳过即可,不打断整个扫描(与磁盘脚本段同口径)。
 				error.clear();
 				continue;
 			}
 			const std::filesystem::directory_entry& entry = *iterator;
-			// 跳过构建产物与隐藏目录(build/ 是项目自己的构建输出,不是源码)。
 			std::error_code entryError;
 			if (entry.is_directory(entryError) && !entryError)
 			{
@@ -211,8 +193,6 @@ namespace World
 			const std::filesystem::path projectRoot = World::Paths::ProjectDir();
 			const std::string sourceRoot = projectRoot.empty()
 				? std::string("<project>/src") : (projectRoot / "src").generic_u8string();
-			// CPPSRC-1:项目 C++ 的展示面 = 内容浏览器「项目 C++」根。这条请求先走宿主入口;
-			// 宿主不可用(没项目 / 没有 src)时才回退到"展开段头 + 高亮"的老提示。
 			if (host.FocusContentBrowserProjectSources())
 			{
 				SetStatus(Wui::TrFormat("panel.scripts.project_sources.focus_status",
@@ -232,9 +212,6 @@ namespace World
 
 		Wui::PanelBackground(ctx, rect, { 0.10f, 0.105f, 0.115f, 1.0f });
 
-		// ---- 顶部:New System Script(名字自动生成 scripts/systems/script_<n>.luau,不依赖文本输入)----
-		// 落点本来就是对的(只有 scripts/systems/ 会被场景启动时自动加载),这里只是把"它建的是
-		// 系统脚本"这件事在 UI 上说清楚;要**命名**或落到别处用「文件 ▶ 新建 Lua …」向导。
 		float y = rect.Y + 6.0f;
 		const Wui::WuiRect newRect { rect.X + 10.0f, y, 116.0f, 24.0f };
 		if (Wui::Button(ctx, Wui::HashId("scripts.new"), newRect,
@@ -259,7 +236,6 @@ namespace World
 			theme.TextMuted, 12.0f);
 		y += 30.0f;
 
-		// ---- 底部状态行(也是无障碍节点,便于 AI 断言动作结果);空状态分支与正常分支共用 ----
 		const auto drawStatusLine = [&]()
 		{
 			const Wui::WuiRect statusRect { rect.X + 8.0f, rect.Y + rect.H - 22.0f, rect.W - 16.0f, 20.0f };
@@ -269,7 +245,6 @@ namespace World
 				TruncateUtf8(status, 150), m_StatusIsError ? theme.Accent : theme.TextMuted, 12.0f);
 		};
 
-		// ---- PROJ-8/T1:没有当前项目(启动器/未打开项目)时整页给一条可读提示 ----
 		if (!m_HasProject)
 		{
 			const Wui::WuiRect emptyRect { rect.X + 8.0f, y, std::max(0.0f, rect.W - 16.0f),
@@ -283,7 +258,6 @@ namespace World
 			return;
 		}
 
-		// ---- U2d:项目源码与磁盘脚本都空 → 统一空状态 ----
 		if (m_ProjectSources.empty() && m_DiskScripts.empty())
 		{
 			const Wui::WuiRect emptyRect { rect.X + 8.0f, y, std::max(0.0f, rect.W - 16.0f),
@@ -300,8 +274,6 @@ namespace World
 
 		const float listBottom = rect.Y + rect.H - kStatusReserve;
 
-		// ---- 项目源码段(PROJ-8/T1:当前项目 `<项目根>/src/**` 的 .h/.cpp;
-		// PROJ-11/T1:段头可折叠(默认展开)+ 有源码时保证 ≥3 行可见 + File ▸ 项目源码… 高亮)----
 		y += kSectionGap;
 		const std::string projectHeader = Wui::TrFormat("panel.scripts.project_sources.header",
 			"C++ Sources ({count})", { { "count", std::to_string(m_ProjectSources.size()) } });
@@ -320,9 +292,6 @@ namespace World
 
 		if (!m_ProjectSourcesCollapsed)
 		{
-			// CPPSRC-1(用户 2026-09-29「c++脚本要像 asset 资产一样在编辑器里展示」):这里不再重复
-			// 画 C++ 文件列表(那是内容浏览器「项目 C++」根的职责) —— 只留一行入口,
-			// 点一下就把内容浏览器切到源码根(与 File ▸ 项目源码… 同一条 PanelHost 路径)。
 			const std::filesystem::path projectRoot = World::Paths::ProjectDir();
 			const std::string sourceRoot = projectRoot.empty()
 				? std::string("<project>/src") : (projectRoot / "src").generic_u8string();
@@ -342,7 +311,6 @@ namespace World
 			y += kProjectRowHeight + 6.0f;
 			if (m_ProjectSources.empty())
 			{
-				// 空态给出下一步 + 解析后的 <项目>/src 绝对路径(提示"文件放哪儿")。
 				Wui::Label(ctx, { rect.X + 12.0f, y + 1.0f },
 					TruncateUtf8(Wui::Tr("panel.scripts.project_sources.empty",
 						"No C++ sources yet — use File ▶ New C++ … or drop files into <project>/src/."), 110),
@@ -359,7 +327,6 @@ namespace World
 			}
 		}
 
-		// ---- 磁盘脚本段 ----
 		y += kSectionGap;
 		const std::string diskHeader = "Disk Scripts (" + std::to_string(m_DiskScripts.size()) + ")";
 		Wui::SectionHeader(ctx, { rect.X + 8.0f, y, rect.W - 16.0f, 20.0f }, diskHeader, theme.Accent, theme);
@@ -382,8 +349,6 @@ namespace World
 			Wui::Label(ctx, { rowRect.X + 8.0f, rowRect.Y + 3.0f },
 				TruncateUtf8(script.LogicalPath, 76), selected ? theme.Accent : theme.Text, 12.0f);
 
-			// W9-2:主按钮 = 在引擎内打开(脚本编辑器面板,默认附加到主窗口);
-			// 次按钮 = External(系统默认程序,原 Open 语义)。
 			const Wui::WuiRect externalRect {
 				rowRect.X + rowRect.W - 70.0f, rowRect.Y + 1.0f, 66.0f, 20.0f };
 			const Wui::WuiRect openRect {

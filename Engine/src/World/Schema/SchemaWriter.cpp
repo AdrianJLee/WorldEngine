@@ -111,8 +111,6 @@ namespace World::Schema
 		if (field.Meta.Transient)
 			return true;
 		*m_Out << YAML::Key << field.Name << YAML::Value;
-		// CPPT-6:容器字段(数组/映射)整值交给 WriteValue —— ValueList → flow seq、ValueMap → flow map;
-		// 命名 struct 的元素/值同样是 ValueMap(键 = 字段名),递归同形。
 		if (field.Collection != CollectionKind::None)
 			return WriteValue(field, field.Get ? field.Get(instance) : Value {});
 		if (field.K == Kind::Object)
@@ -171,7 +169,6 @@ namespace World::Schema
 	{
 		if (value.valueless_by_exception())
 			return false;
-		// CPPT-6:容器值(以及命名 struct 作为元素/值时的同形 map)先于叶 visit 处理。
 		if (const ValueList* items = std::get_if<ValueList>(&value))
 		{
 			*m_Out << YAML::Flow << YAML::BeginSeq;
@@ -185,7 +182,6 @@ namespace World::Schema
 			*m_Out << YAML::Flow << YAML::BeginMap;
 			if (structType)
 			{
-				// 命名 struct 的值:按声明顺序写;schema 里没有的键丢弃(与 WriteStructValue 同口径)。
 				for (const FieldSchema& child : structType->Fields)
 				{
 					if (child.Meta.Transient)
@@ -212,8 +208,6 @@ namespace World::Schema
 				using T = std::decay_t<decltype(raw)>;
 				if constexpr (std::is_same_v<T, std::monostate>)
 					*m_Out << YAML::Null;
-				// 容器替代项在上面已处理(这里只为编译期覆盖全部替代项;yaml-cpp 的
-				// std::map 重载会尝试直接写 Value,必须显式短路)。
 				else if constexpr (std::is_same_v<T, ValueList> || std::is_same_v<T, ValueMap>)
 					(void)raw;
 				else if constexpr (std::is_integral_v<T> && std::is_signed_v<T> && !std::is_same_v<T, bool>)
@@ -321,14 +315,13 @@ namespace World::Schema
 				return Guard([&] { *outValue = Value(node.as<uint64_t>()); });
 			}
 			case Kind::Asset:
-			case Kind::Name:   // 名字字段的边界同样是字符串(内存里是驻留 NameId)
-			case Kind::Text:   // 有界文本同理(内存里是 InlineString<N>)
+			case Kind::Name:
+			case Kind::Text:
 				return Guard([&] { *outValue = Value(node.as<std::string>()); });
 			default: return false;
 		}
 	}
 
-	// CPPT-6:读"一个字段自己的值"(结构子字段 / 容器字段都用它分派)。
 	bool YamlSchemaReader::ReadChildValue(const FieldSchema& field, const YAML::Node& node, Value* outValue)
 	{
 		if (!outValue || !node || node.IsNull())
@@ -356,8 +349,6 @@ namespace World::Schema
 				return false;
 			return ReadStructValue(*nested, node, outValue);
 		}
-		// 叶元素:用一个形状为"元素类型"的 probe 复用既有叶读写器(Enum 用 GetEnum 判有符号,
-		// Asset 读逻辑路径字符串)。
 		FieldSchema probe;
 		probe.K = container.ElementKind;
 		probe.GetEnum = container.GetEnum;
@@ -403,9 +394,6 @@ namespace World::Schema
 		return false;
 	}
 
-	// 命名 struct 的值 = 字段名 → Value 的 map(容器元素的 ValueMap 同形);
-	// 缺失/空字段留成 monostate(未设 → 写入时保留实例成员初值),子字段本身可以是
-	// 嵌套 Object 或容器(命名 struct 允许再套容器),统一由 ReadChildValue 递归分派。
 	bool YamlSchemaReader::ReadStructValue(const TypeSchema& type, const YAML::Node& node, Value* outValue)
 	{
 		if (!outValue || !node.IsMap())
@@ -418,7 +406,7 @@ namespace World::Schema
 			const YAML::Node childNode = node[child.Name];
 			if (!childNode || childNode.IsNull())
 			{
-				fields.emplace(child.Name, Value {});   // 未设:保留成员初值
+				fields.emplace(child.Name, Value {});
 				continue;
 			}
 			Value item;

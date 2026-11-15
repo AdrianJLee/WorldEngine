@@ -54,8 +54,6 @@ namespace World::Level
 			if (const YAML::Node text = tag["Tag"])
 				Name = text.as<std::string>(Name);
 
-		// 数据层归属的唯一事实源是实体文档里的 LevelEntityComponent(随组件一起落盘、
-		// 在属性面板里可改);DataLayerMask 只是它的派生视图(供空间切分/二进制记录用)。
 		if (const YAML::Node level = entity["World::LevelEntityComponent"])
 			if (const YAML::Node mask = level["DataLayerMask"])
 				DataLayerMask = mask.as<uint32_t>(DataLayerMask);
@@ -87,7 +85,6 @@ namespace World::Level
 				return false;
 			}
 
-			// 落盘形状:关卡元数据(不在组件里)+ 与 .wd 同形的实体组件块。
 			YAML::Emitter out;
 			out << YAML::BeginMap;
 			out << YAML::Key << "ChunkID" << YAML::Value << ChunkID;
@@ -131,7 +128,7 @@ namespace World::Level
 			}
 
 			ChunkID = root["ChunkID"] ? root["ChunkID"].as<uint64_t>(0) : 0;
-			DataLayerMask = 1;   // 派生;Load 末尾由 RefreshDerivedFromDocument 覆盖
+			DataLayerMask = 1;
 
 			const YAML::Node entity = root["Entity"];
 			if (!entity || !entity.IsMap())
@@ -140,7 +137,6 @@ namespace World::Level
 				return false;
 			}
 
-			// 还原成单实体场景文档,让权威载荷与 .wd 实体块保持同一形状。
 			YAML::Emitter out;
 			out << YAML::BeginMap;
 			out << YAML::Key << kEntityArrayKey << YAML::Value << YAML::BeginSeq << entity << YAML::EndSeq;

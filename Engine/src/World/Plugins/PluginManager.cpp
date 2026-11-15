@@ -7,7 +7,6 @@ using namespace PluginManagerDetail;
 
 namespace PluginManagerDetail
 {
-		// 诊断用:插件组件存储 id(保留段)写成 0xXXXXXXXX。
 std::string Hex32(uint32_t value){
 			char buffer[16] = {};
 			std::snprintf(buffer, sizeof(buffer), "0x%08X", value);
@@ -27,12 +26,6 @@ std::string JoinIds(const std::set<std::string>& ids){
 		}
 
 
-		// PLUG-CLEAN-1:插件组件显示名的本地化约定(契约见 docs/dev/plugin-framework.md):
-		//   键 = "plugin.<pluginId>.<typeId>";先按类型全名(WeComponentDesc::Id)查,
-		//   未命中再按短名(最后一个 '.' 之后)查一次;都没命中 ⇒ 插件声明的 DisplayName。
-		// 解析发生在**加载/重载时**(与组件注册同一生命周期):schema.DisplayName 同时是
-		// 编辑期显示文案与 a11y 行 id(`prop.add.<DisplayName>`)的来源,不能每帧改写;
-		// 切换语言后由 plugin.reload 或重启编辑器重新解析。
 std::string ResolveComponentDisplayName(const std::string& pluginId, const std::string& typeId, const std::string& declared){
 			const std::string fallback = declared.empty() ? typeId : declared;
 			const Wui::LocalizedLabel full = Wui::TrLabel("plugin." + pluginId + "." + typeId, fallback);
@@ -52,7 +45,6 @@ std::string ResolveComponentDisplayName(const std::string& pluginId, const std::
 
 }
 
-	// ---- T2:宿主注册面(WeHostApi 尾部字段的宿主实现)----------------------------------
 
 PluginManager::Record* PluginManager::ResolveHostRecord(HostApiBox& box){
 		if (box.Manager != this)
@@ -60,7 +52,6 @@ PluginManager::Record* PluginManager::ResolveHostRecord(HostApiBox& box){
 		Record* record = FindRecord(box.PluginId);
 		if (!record)
 			return nullptr;
-		// 只接受:本管理器在 Register 调用期间交给插件的那张表,或该条目自己的表(Unregister 期间)。
 		if (m_ActiveBox != &box && record->Host.get() != &box)
 			return nullptr;
 		return record;
@@ -168,8 +159,6 @@ bool PluginManager::BridgeUnregisterComponent(void* userData, const char* id){
 	}
 
 
-	// ---- T3b:编辑器扩展(命令 / 面板)桥 ------------------------------------------------
-
 bool PluginManager::BridgeRegisterEditorCommand(void* userData, const WeEditorCommandDesc* desc){
 		auto* box = static_cast<HostApiBox*>(userData);
 		if (!box || !box->Manager)
@@ -232,8 +221,6 @@ bool PluginManager::BridgeUnregisterEditorPanel(void* userData, const char* id){
 	}
 
 
-	// ---- T2c:插件组件存储的在册槽位 ------------------------------------------------
-
 uint32_t PluginManager::AllocateComponentSlot(){
 		for (uint32_t slot = 0; slot < kPluginComponentSlotCount; ++slot)
 		{
@@ -242,7 +229,7 @@ uint32_t PluginManager::AllocateComponentSlot(){
 			m_ComponentSlots[slot] = true;
 			return slot;
 		}
-		return kPluginComponentSlotCount;   // 用尽(调用方按可读诊断拒绝注册)
+		return kPluginComponentSlotCount;
 	}
 
 

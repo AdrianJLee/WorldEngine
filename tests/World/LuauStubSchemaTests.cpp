@@ -1,10 +1,5 @@
-﻿// P2 W3a-A2:存根随 schema 自动更新(LuaStubGenerator 渲染 schema 组件类型/字段)。
+﻿
 //
-// 覆盖:程序构造的 TypeSchema → `---@class` + `---@field` 注解(Kind 覆盖 Bool/整数/Float/
-// String/Vec3/Asset/Object(UUID) 只读/Mat4 Transient/Quat 未映射)、字段顺序规则(field id
-// 升序,与声明顺序/注册顺序无关)、给 schema 增删字段后输出相应变化(零手写映射)、同一输入
-// 两次渲染逐字节一致、真实 SchemaRegistry 的组件块,以及 Generate() 的同内容短路、
-// 失败保留上次有效文件与无临时残留语义。
 #include "wldpch.h"
 #include "World/Core/Log.h"
 #include "World/Core/WorldContext.h"
@@ -60,7 +55,6 @@ namespace
 	}
 #define RENDER_STUB(types, components) RenderOrThrow(types, components, __LINE__)
 
-	// 取一个 class 块:`---@class <名字>` 到下一个空行(含字段注解行与行尾换行)。
 	std::string BlockOf(const std::string& stub, const std::string& className)
 	{
 		const std::string marker = "---@class " + className + "\n";
@@ -70,13 +64,11 @@ namespace
 		return stub.substr(start, end == std::string::npos ? std::string::npos : end - start + 1);
 	}
 
-	// 字段在块内的位置;找不到返回 npos。名字后必须跟空格,避免前缀误命中。
 	size_t FieldPosition(const std::string& block, const std::string& field)
 	{
 		return block.find("---@field " + field + " ");
 	}
 
-	// ---- 程序构造的 schema(渲染只读名字/Kind/Meta/GetNested,不调用读写器) ----
 
 	const Schema::TypeSchema& NestedUuidSchema()
 	{
@@ -104,7 +96,6 @@ namespace
 		return field;
 	}
 
-	// field id 故意与声明顺序不一致(20/30/40/55/70/90/100/110),用来证明排序规则是 id 升序。
 	Schema::TypeSchema MakeProbeComponent()
 	{
 		Schema::TypeSchema schema;
@@ -126,7 +117,6 @@ namespace
 		return schema;
 	}
 
-	// 1.程序构造的 TypeSchema → 组件块:class 名、每字段一行注解、Kind 映射与占位策略、顺序规则。
 	void ComponentBlocksRenderFromSchema()
 	{
 		const auto& types = LuaReflectionRegistry::GetTable();
@@ -134,18 +124,15 @@ namespace
 		std::vector<const Schema::TypeSchema*> components { &probe };
 		const std::string stub = RENDER_STUB(types, components);
 
-		// 仍是同一个文件:既有 Lua 类型块(含 WorldScript 注解类)都在。
 		CHECK(stub.find("---@meta") == 0);
 		CHECK(stub.find("---@class Entity") != std::string::npos);
 		CHECK(stub.find("---@class vec3") != std::string::npos);
 		CHECK(stub.find("---@class WorldScript") != std::string::npos);
 
-		// 组件类是注解-only:有访问说明与 class,但没有运行期全局构造/赋值。
 		CHECK(stub.find("-- Component fields are exposed through Entity:GetComponent(\"ProbeComponent\");"
 			" there is no runtime global named ProbeComponent.") != std::string::npos);
 		CHECK(stub.find("ProbeComponent = {}") == std::string::npos);
 
-		// 字段顺序 = field id 升序;类型名只来自 W3a-A1 的映射表,未映射 Kind 是 unknown 占位 + 原因。
 		const std::string expectedBlock =
 			"---@class ProbeComponent\n"
 			"---@field Offset vec3\n"
@@ -158,7 +145,6 @@ namespace
 			"---@field Spin quat\n";
 		CHECK(BlockOf(stub, "ProbeComponent") == expectedBlock);
 
-		// 单一映射来源:注解的 Lua 类型与 DescribeScriptField 一致(未映射 → unknown)。
 		for (const auto& field : probe.Fields)
 		{
 			const ScriptFieldMapping mapping = DescribeScriptField(field);
@@ -169,7 +155,6 @@ namespace
 		}
 	}
 
-	// 2.给 schema 增/删一个字段 → 输出只多/少那一行(零手写:没有任何 per-field 生成物)。
 	void FieldAddRemoveChangesOutput()
 	{
 		const auto& types = LuaReflectionRegistry::GetTable();
@@ -189,10 +174,9 @@ namespace
 
 		probe.Fields.erase(probe.Fields.begin());
 		CHECK(RENDER_STUB(types, components) == before);
-		CHECK(RENDER_STUB(types, components) == before);   // 同一输入两次渲染逐字节一致
+		CHECK(RENDER_STUB(types, components) == before);
 	}
 
-	// 3.确定性:不依赖注册顺序/输入容器顺序;组件块按短名升序,追加在既有块之后。
 	void RenderingIsDeterministic()
 	{
 		const auto& types = LuaReflectionRegistry::GetTable();
@@ -225,7 +209,6 @@ namespace
 		CHECK(first.find("AnotherComponent = {}") == std::string::npos);
 	}
 
-	// 4.真实 SchemaRegistry:组件块来自 List(TypeCategory::Component),既有类型块逐字节不变(纯追加)。
 	void RealRegistryComponentsRender()
 	{
 		WorldContext& context = TestContext();
@@ -236,7 +219,6 @@ namespace
 		CHECK(components.size() >= 13);
 		const std::string stub = RENDER_STUB(LuaReflectionRegistry::GetTable(), components);
 
-		// 字段顺序规则(与真实 schema 对照):块内依次出现按 field id 升序排好的字段。
 		const std::string transform = BlockOf(stub, "TransformComponent");
 		CHECK(!transform.empty());
 		std::vector<const Schema::FieldSchema*> expectedOrder;
@@ -257,15 +239,11 @@ namespace
 		CHECK(transform.find("---@field Scale vec3") != std::string::npos);
 		CHECK(transform.find("---@field Rotation quat") != std::string::npos);
 
-		// 身份字段(Object(UUID))与未映射嵌套结构(Object(CameraSettings))的真实形态。
 		CHECK(BlockOf(stub, "UUIDComponent") == "---@class UUIDComponent\n---@field ID string read-only\n");
 		CHECK(BlockOf(stub, "CameraComponent").find(
 			"---@field Camera unknown no script mapping for schema kind 'Object'") != std::string::npos);
 		CHECK(stub.find("TransformComponent = {}") == std::string::npos);
 
-		// 既有块不变:把组件块区段(以及 W3b 的服务块,若该重载带了服务表)删掉后,
-		// 与"不传组件"的渲染结果逐字节一致。服务块由 W3b 追加在 Lua 类型块与组件块之间,
-		// 组件块区段保持连续。
 		std::string reflectionOnly, error;
 		CHECK(LuaStubGenerator::Render(LuaReflectionRegistry::GetTable(), reflectionOnly, error));
 		std::string withoutComponents = stub;
@@ -281,7 +259,6 @@ namespace
 		CHECK(withoutComponents == reflectionOnly);
 	}
 
-	// 4b.W3c:UI 块(ui)渲染在服务块之后、schema 组件块之前,既有块保持纯追加。
 	void UiBlockSitsBetweenServicesAndComponents()
 	{
 		WorldContext& context = TestContext();
@@ -317,7 +294,6 @@ namespace
 		CHECK(stub.find("function ui:columns(") != std::string::npos);
 		CHECK(stub.find("---@return integer|nil") != std::string::npos);
 
-		// 纯追加:删掉"服务块 + UI 块 + 组件块"区段后,与只渲染 Lua 类型的输出逐字节一致。
 		std::string reflectionOnly;
 		CHECK(LuaStubGenerator::Render(LuaReflectionRegistry::GetTable(), reflectionOnly, error));
 		std::string withoutAdditions = stub;
@@ -325,7 +301,6 @@ namespace
 		CHECK(withoutAdditions == reflectionOnly);
 	}
 
-	// 5.Generate():同内容短路(时间戳不变)、失败保留上次有效文件、无临时残留;组件块落盘。
 	void GenerateKeepsShortCircuitAndAtomicSemantics()
 	{
 		const auto& types = LuaReflectionRegistry::GetTable();
@@ -352,7 +327,6 @@ namespace
 		CHECK(LuaStubGenerator::Generate(destination, types, components, error));
 		CHECK(fs::last_write_time(destination) == timestamp && ReadFile(destination) == rendered);
 
-		// 保留类名("vec3")的非法组件 → 渲染失败,目标保持上次有效内容,报错含目标路径。
 		Schema::TypeSchema invalid;
 		invalid.Id = Schema::TypeId{ "World::vec3" };
 		invalid.DisplayName = "vec3";

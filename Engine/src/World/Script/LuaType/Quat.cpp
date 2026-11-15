@@ -108,7 +108,6 @@ namespace World
 			{
 				if (count != 4)
 					throw std::logic_error("quat.new expects (x, y, z, w)");
-				// glm::quat 的构造参数顺序是 (w, x, y, z);脚本 API 按通常的 (x, y, z, w) 暴露。
 				new (data) glm::quat(
 					RequireFloat(args[3], "quat.new w"),
 					RequireFloat(args[0], "quat.new x"),

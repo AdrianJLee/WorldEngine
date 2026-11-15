@@ -241,7 +241,6 @@ namespace World
 #endif
 		}
 
-		// W3a-A2:组件的脚本可见短名 = TypeId 最后一个 ':' 之后;Id.Name 为空时回退 DisplayName。
 		std::string ComponentClassName(const Schema::TypeSchema& component)
 		{
 			const std::string& fullName = component.Id.Name;
@@ -251,8 +250,6 @@ namespace World
 			return fullName.empty() ? component.DisplayName : fullName;
 		}
 
-		// 组件块 = 一行访问说明注释 + `---@class <短名>` + 每字段一行 `---@field <名字> <Lua 类型> <标注>`。
-		// 字段顺序固定为 field id 升序(id 相同再按名字),与注册顺序/声明顺序无关。
 		bool WriteComponentBlock(std::ostringstream& output, const Schema::TypeSchema& component,
 			const std::set<std::string>& knownTypes, std::string& error)
 		{
@@ -276,7 +273,6 @@ namespace World
 				const auto location = name + "." + field->Name;
 				if (!IsIdentifier(field->Name)) return Fail(error, location, "invalid field name");
 				if (!names.insert(field->Name).second) return Fail(error, location, "duplicate field name");
-				// 类型名只从 W3a-A1 的映射表派生;未映射 Kind 用 "unknown" 占位 + 原因标注。
 				const ScriptFieldAnnotation annotation = DescribeScriptFieldAnnotation(*field);
 				if (!IsType(annotation.LuaType, knownTypes))
 					return Fail(error, location, "invalid or unregistered type '" + annotation.LuaType + "'");
@@ -289,8 +285,6 @@ namespace World
 			return true;
 		}
 
-		// W3b:服务表(Input/Level/Save)的存根块。类注解行 + 每个方法一段
-		// `---@param/---@return` + `function <表>:<方法>(...) end`,与既有类型块同一风格。
 		bool WriteServiceBlock(std::ostringstream& output, const ScriptServiceBinding& service,
 			const std::set<std::string>& knownTypes, const char* heading, const char* note,
 			const char* memberSeparator, std::string& error)
@@ -432,7 +426,6 @@ namespace World
 		}
 		if (sortedTypes.count("Entity")) knownTypes.insert("WorldScript");
 
-		// 组件类名先整体校验与登记,再渲染:与既有 Lua 类型同池查重,重名/保留名直接报错,不静默丢块。
 		std::map<std::string, const Schema::TypeSchema*> sortedComponents;
 		for (const auto* component : components)
 		{
@@ -448,7 +441,6 @@ namespace World
 		}
 		for (const auto& entry : sortedComponents) knownTypes.insert(entry.first);
 
-		// W3b:服务表先整体校验(名字/方法/参数/返回类型)再渲染,失败不留半截输出。
 		for (const ScriptServiceBinding* service : services)
 		{
 			if (!service) return Fail(error, "script services", "null service binding entry");
@@ -458,7 +450,6 @@ namespace World
 			if (knownTypes.count(name))
 				return Fail(error, "service table '" + name + "'", "class name collides with a bound Lua type");
 		}
-		// W3c:UI 表与 Lua 类型/服务表同池校验;存根里不能出现两个同名全局表。
 		std::set<std::string> globalTableNames;
 		for (const ScriptServiceBinding* service : services)
 			globalTableNames.insert(service->Name ? service->Name : "");
@@ -473,7 +464,6 @@ namespace World
 			if (!globalTableNames.insert(name).second)
 				return Fail(error, "script UI table '" + name + "'", "global table name is already in use");
 		}
-		// T4:插件脚本表与 Lua 类型/服务表/UI 表同池查重(存根里不能出现两个同名全局表)。
 		for (const ScriptServiceBinding* table : pluginTables)
 		{
 			if (!table) return Fail(error, "plugin script tables", "null plugin binding entry");
@@ -538,15 +528,12 @@ namespace World
 			rendered << name << " = {}\n\n";
 			for (const auto& [functionName, overloads] : groups) WriteFunction(rendered, name, overloads);
 		}
-		// W3b:服务块在既有 Lua 类型块之后、schema 组件块之前(组件块区段保持连续)。
 		for (const ScriptServiceBinding* service : services)
 			if (!WriteServiceBlock(rendered, *service, knownTypes, "Global service table",
 				"read-only; there is no runtime constructor.", ":", error)) return false;
-		// W3c:UI 块紧随服务块之后、组件块之前。
 		for (const ScriptServiceBinding* table : uiTables)
 			if (!WriteServiceBlock(rendered, *table, knownTypes, "Global script UI table",
 				"read-only; there is no runtime constructor.", ":", error)) return false;
-		// W3a-A2:组件块追加在既有 Lua 类型块之后(既有块内容与顺序不变),组件之间按短名升序。
 		for (const auto& [name, component] : sortedComponents)
 			if (!WriteComponentBlock(rendered, *component, knownTypes, error)) return false;
 
@@ -587,8 +574,6 @@ namespace World
 				<< "---@field OnUI? fun(self: WorldScript) Called once per UI frame while the instance is running.\n"
 				<< "---@field OnDestroy? fun(self: WorldScript) Cleanup callback, attempted at most once after creation begins.\n";
 		}
-		// T4:插件脚本函数库块追加在既有全部块之后。调用约定是**点号**(全局函数,无隐式 self),
-		// 与运行时绑定(命名空间表成员)一致;块顺序与组内顺序由调用方保证确定性。
 		for (const ScriptServiceBinding* table : pluginTables)
 			if (!WriteServiceBlock(rendered, *table, knownTypes, "Global plugin script table",
 				"functions are registered by plugins; call them with '.' (no implicit self).",

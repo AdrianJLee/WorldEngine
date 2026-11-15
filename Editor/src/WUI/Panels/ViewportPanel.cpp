@@ -385,8 +385,7 @@ namespace World
 			return { sceneRect.X + margin, sceneRect.Y + sceneRect.H - height - margin, width, height };
 		}
 
-		// 只读节点(status):AI 能读到,ui.invoke 不会去点它(与脚本面板同一约定)。
-		// ---- P4-U6:范围可视化辅助(光源范围 / 碰撞体轮廓共用) ----
+// ----------------------------------------------------------------------------
 
 		// World transform: prefers WorldTransformComponent; falls back to local matrix.
 		glm::mat4 WorldMatrixOf(const entt::registry& registry, entt::entity handle)
@@ -398,7 +397,6 @@ namespace World
 			return glm::mat4(1.0f);
 		}
 
-		// 世界空间线段(两端点)→ 投影成屏幕线段。
 		void PushWorldSegment(Wui::WuiContext& ctx, const glm::mat4& viewProjection, const Wui::WuiRect& viewport,
 			const glm::mat4& world, const glm::vec3& from, const glm::vec3& to,
 			const Wui::WuiColor& color, float thickness, glm::vec2* boundsMin, glm::vec2* boundsMax)
@@ -409,8 +407,6 @@ namespace World
 				color, thickness, boundsMin, boundsMax);
 		}
 
-		// 世界空间圆(axis:0=XY 平面 1=XZ 2=YZ),按 40 段折线画成"圆环"。
-		// 点光范围 / 球形碰撞体 / 胶囊端面都用它 —— 一套几何代码,不各写一遍。
 		void PushWorldCircle(Wui::WuiContext& ctx, const glm::mat4& viewProjection, const Wui::WuiRect& viewport,
 			const glm::mat4& world, const glm::vec3& center, float radius, int axis,
 			const Wui::WuiColor& color, float thickness, glm::vec2* boundsMin = nullptr, glm::vec2* boundsMax = nullptr)
@@ -436,13 +432,10 @@ namespace World
 			}
 		}
 
-		// P4-U8a:视口"悬浮层"布局 —— 运行控制 / 视图菜单 / 状态徽标全部**浮在画面上**,
-		// 不占布局(否则场景图被挤扁,用户 2026-09-21:「play 三个按钮使视口变形了」)。
 		constexpr float kChromePad = 8.0f;     // Floating chrome margin to viewport edges
 		constexpr float kIslandH = 30.0f;      // Floating chrome island bar height
 		constexpr float kBtnH = 22.0f;         // Button and widget height inside floating islands
 		constexpr float kPillH = 36.0f;        // Center pill button height (play controls)
-		// 运行控制按钮的稳定无障碍 id:脚本按 id 点,不靠坐标(与菜单/其它按钮同一条口径)。
 		const char* const kViewportToolIds[3] = {
 			"viewport.tool.play", "viewport.tool.simulate", "viewport.tool.pause" };
 
@@ -477,8 +470,6 @@ namespace World
 			// Viewport scene texture fills panel area; floating controls do not reduce render resolution.
 			m_Root->Add(m_SceneImage, { 0, 1e30f, 0, 1e30f, 1 });
 
-			// 悬浮的运行控制(居中药丸):独立的小布局树,按**绝对矩形**摆放(见 OnRender),
-			// 不进场景图布局 —— 悬浮层可以有,但不能改变画面大小。
 			m_ToolPill = std::make_shared<Wui::WuiBox>();
 			m_ToolPill->Direction = Wui::WuiDirection::Row;
 			m_ToolPill->Gap = 4;
@@ -503,7 +494,6 @@ namespace World
 			paused ? (simulate ? 7 : 3) : (simulate ? 6 : 2),
 		};
 		const bool dim[3] = { simulate, play, !play && !simulate };
-		// 文案随状态变化:同一个按钮既是"开始"也是"停止",无障碍/提示必须说清当前能做什么。
 		const std::string labels[3] = {
 			play ? Wui::Tr("viewport.tool.stop_play", "Stop") : Wui::Tr("viewport.tool.play", "Play"),
 			simulate ? Wui::Tr("viewport.tool.stop_simulate", "Stop Simulate")
@@ -528,24 +518,19 @@ namespace World
 		}
 		m_SceneImage->TextureId = m_Host.GetSceneTextureId();
 
-		// 面板底色:纯绘制,不进布局树。
 		Wui::PanelBackground(ctx, rect, theme.WindowBg);
 		Wui::LayoutWidgetTree(m_Root, rect);
 		Wui::WuiPaintContext paint(ctx);
 		m_Root->Paint(paint);
 
 		const Wui::WuiRect sceneRect = m_SceneImage->Rect();
-		// 画面区进无障碍树:脚本/验收可以断言"视口 = 整块面板"(悬浮层不许改变画面尺寸),
-		// 也能拿它算视口内坐标给拾取/gizmo 自动化用。
 		RegisterReadonlyNode(Wui::HashId("viewport.surface"), "viewport",
 			Wui::Tr("viewport.surface", "Viewport"),
 			std::to_string(static_cast<int>(sceneRect.W)) + "x" + std::to_string(static_cast<int>(sceneRect.H)),
 			sceneRect, Wui::Tr("viewport.surface.tooltip",
 				"The rendered surface fills the whole panel; run controls and the view menu float above it."));
 
-		// ---- 悬浮层(chrome):全部画在画面之上,不占布局 ----
-		// P4-U7 的覆盖层机制在这里同样适用:整层进 overlay 通道 + 登记覆盖层矩形 →
-		// 悬浮控件自己照常命中,而**它下面的视口拾取/gizmo 不会同时吃到这一下点击**。
+// ----------------------------------------------------------------------------
 		ctx.PushOverlay();
 
 				// Adaptive top-bar toolbar layout (3-tier responsive):
@@ -571,7 +556,6 @@ namespace World
 		m_ToolPill->Paint(paint);
 		ctx.RegisterOverlayRect(pillRect);
 
-		// 药丸安全边界防护 (仅在药丸处于顶栏同一行时对两端施加截断)
 		const float pillLeftBound = isWideViewport ? (pillRect.X - 10.0f) : (sceneRect.X + sceneRect.W);
 		const float pillRightBound = isWideViewport ? (pillRect.X + pillRect.W + 10.0f) : (sceneRect.X);
 
@@ -709,7 +693,6 @@ namespace World
 				leftCursor += showBtnW + 3.0f;
 			}
 
-			// 分割线
 			if (leftCursor + 8.0f + modeBtnW <= leftIslandRect.X + leftIslandRect.W - 4.0f)
 			{
 				const Wui::WuiRect sepRect { leftCursor, leftIslandRect.Y, 8.0f, kIslandH };
@@ -747,7 +730,6 @@ namespace World
 				leftCursor += modeBtnW + 3.0f;
 			}
 
-			// 分割线
 			if (leftCursor + 8.0f + gizmoBtnW <= leftIslandRect.X + leftIslandRect.W - 4.0f)
 			{
 				const Wui::WuiRect sepRect { leftCursor, leftIslandRect.Y, 8.0f, kIslandH };
@@ -787,7 +769,6 @@ namespace World
 		}
 
 		// Right Island: Filter, Data Layers, Snapping/Alignment, and Mode Badge
-		// [块1: 过滤] + [分割线] + [块2: 图层] + [分割线] + [块3: 吸附与对齐] + [分割线] + [块4: 运行状态]
 		SelectionFilter& selFilter = m_Host.GetSelectionFilter();
 		size_t selectableLayersCount = 0;
 		size_t lockedLayersCount = 0;
@@ -804,13 +785,11 @@ namespace World
 				lockedLayersCount++;
 		}
 
-		// 块1: 过滤下拉规格
 		char filterBtnLabel[64] = {};
 		std::snprintf(filterBtnLabel, sizeof(filterBtnLabel), "%s: %zu/%zu ▼",
 			Wui::Tr("viewport.filter.dropdown", "过滤").c_str(), selectableLayersCount, kTotalFilterLayers);
 		const float filterBtnW = std::max(68.0f, ctx.MeasureTextWidth(filterBtnLabel, 12.0f) + 16.0f);
 
-		// 块2: 图层下拉规格
 		const std::vector<Level::DataLayerDefinition>& dataLayers = m_Host.GetLevelDataLayers();
 		const uint32_t activeLayers = m_Host.GetActiveDataLayers();
 		const bool hasDataLayers = !dataLayers.empty();
@@ -836,11 +815,9 @@ namespace World
 		}
 		const float layersBtnW = std::max(56.0f, ctx.MeasureTextWidth(layersLabel, 12.0f) + 16.0f);
 
-		// 块3: 吸附与对齐归纳下拉规格 (合并 Grid, Part, Snap, CSM, Lock)
 		const std::string snapLabel = (sceneRect.W >= 760.0f) ? (Wui::Tr("viewport.snap.dropdown", "吸附与对齐") + " ▼") : (Wui::Tr("viewport.snap.short", "吸附") + " ▼");
 		const float snapBtnW = std::max(56.0f, ctx.MeasureTextWidth(snapLabel, 12.0f) + 16.0f);
 
-		// 块4: 运行状态徽章规格
 		const char* const modeKey = simulate ? (paused ? "paused" : "simulate")
 			: (play ? (paused ? "paused" : "play") : "edit");
 		const std::string modeText = paused ? Wui::Tr("viewport.mode.paused", "Paused")
@@ -851,12 +828,11 @@ namespace World
 			: (simulate ? theme.Accent : (play ? theme.Success : theme.TextDisabled));
 		const float modeWidth = ctx.MeasureTextWidth(modeText, 11.5f) + 18.0f;
 
-		// 计算右岛理想总宽度 (4个功能块 + 3根分割线 + 边距)
 		float naturalRightIslandW = 4.0f;
-		naturalRightIslandW += filterBtnW + 3.0f + 8.0f + 3.0f; // 块1: 过滤 + 分割线
-		naturalRightIslandW += layersBtnW + 3.0f + 8.0f + 3.0f; // 块2: 图层 + 分割线
-		naturalRightIslandW += snapBtnW + 3.0f + 8.0f + 3.0f;   // 块3: 吸附与对齐 + 分割线
-		naturalRightIslandW += modeWidth + 4.0f;                 // 块4: 运行状态徽章
+		naturalRightIslandW += filterBtnW + 3.0f + 8.0f + 3.0f;
+		naturalRightIslandW += layersBtnW + 3.0f + 8.0f + 3.0f;
+		naturalRightIslandW += snapBtnW + 3.0f + 8.0f + 3.0f;
+		naturalRightIslandW += modeWidth + 4.0f;
 
 		float rightIslandW = naturalRightIslandW;
 		float rightIslandX = sceneRect.X + sceneRect.W - kChromePad - rightIslandW;
@@ -1017,7 +993,6 @@ namespace World
 			ctx.RegisterOverlayRect(parentPanel);
 			float rowY = parentPanel.Y + 6.0f;
 
-			// ① 投影方式下拉选项 (Projection)
 			{
 				const Wui::WuiRect comboRect { parentPanel.X + 8.0f, rowY, parentPanel.W - 16.0f, comboH };
 				rowY += comboH + 6.0f;
@@ -1034,7 +1009,6 @@ namespace World
 				ctx.RegisterOverlayRect(comboRect);
 			}
 
-			// ② 观察方位下拉选项 (Viewpoint)
 			{
 				const Wui::WuiRect comboRect { parentPanel.X + 8.0f, rowY, parentPanel.W - 16.0f, comboH };
 				rowY += comboH + 8.0f;
@@ -1077,7 +1051,6 @@ namespace World
 				ctx.RegisterOverlayRect(comboRect);
 			}
 
-			// ③ 视角鼠标旋转锁定开关
 			{
 				const Wui::WuiRect lockRow { parentPanel.X + 4.0f, rowY, parentPanel.W - 8.0f, rowH };
 				rowY += rowH + 4.0f;
@@ -1093,11 +1066,9 @@ namespace World
 				ctx.RegisterOverlayRect(lockRow);
 			}
 
-			// 分割线
 			Wui::PanelBackground(ctx, { parentPanel.X + 8.0f, rowY, parentPanel.W - 16.0f, 1.0f }, theme.Border, 0.0f);
 			rowY += 6.0f;
 
-			// ④ 视角复位项
 			{
 				const Wui::WuiRect resetRow { parentPanel.X + 4.0f, rowY, parentPanel.W - 8.0f, rowH };
 				rowY += rowH;
@@ -1172,11 +1143,9 @@ namespace World
 			catRow("viewport.show.cat.lod", Wui::Tr("viewport.menu.lod_octree", "网格 LOD 与 Meshlet 簇"), "lod");
 			catRow("viewport.show.cat.navmesh", Wui::Tr("viewport.menu.navigation", "3D 导航与寻路"), "navmesh");
 
-			// 分割线
 			Wui::PanelBackground(ctx, { parentPanel.X + 8.0f, rowY, parentPanel.W - 16.0f, 1.0f }, theme.Border, 0.0f);
 			rowY += 6.0f;
 
-			// 常用快速开关项
 			const auto quickItem = [&](const char* id, const std::string& label, bool checked, const std::function<void()>& action)
 			{
 				const Wui::WuiRect row { parentPanel.X + 4.0f, rowY, parentPanel.W - 8.0f, rowH };
@@ -1198,7 +1167,6 @@ namespace World
 			quickItem("viewport.show.quick.meshlet_clusters", Wui::Tr("viewport.view.meshlet_clusters", "Meshlet 集群视图 (Meshlet Clusters)"),
 				IsMeshletClustersVisible(), [] { SetMeshletClustersVisible(!IsMeshletClustersVisible()); });
 
-			// 二级子菜单渲染体 (Submenus)
 			Wui::WuiRect subPanel {};
 			if (!m_ActiveViewSubmenu.empty() && activeSubmenuRow.W > 0.0f)
 			{
@@ -1534,7 +1502,6 @@ namespace World
 				ctx.ClosePopup(snapPopup);
 		}
 
-		// ⑧ 数据层多选弹层 (Layers Popup: 管理关卡数据层流送与可见性)
 		const Wui::WuiId layersPopup = Wui::HashId("viewport.layers.popup");
 		if (ctx.IsPopupOpen(layersPopup))
 		{
@@ -1604,7 +1571,6 @@ namespace World
 				ctx.ClosePopup(layersPopup);
 		}
 
-		// ⑨ 选择过滤器弹层 (Selection Filter Popup: 视口防误选快速配置与图层锁定)
 		const Wui::WuiId filterPopup = Wui::HashId("viewport.filter.popup");
 		if (ctx.IsPopupOpen(filterPopup))
 		{
@@ -1625,7 +1591,6 @@ namespace World
 				Wui::Tr("viewport.filter.title", "选择过滤器 (Selection Filter)"), theme.TextMuted, 12.0f);
 			rowY += 22.0f;
 
-			// 快捷预设按钮组: [全选] [仅角色] [锁BG] [重置]
 			const float presetBtnW = (panel.W - 16.0f - 9.0f) / 4.0f;
 			float pBtnX = panel.X + 8.0f;
 			if (Wui::Button(ctx, Wui::HashId("viewport.filter.preset_all"), { pBtnX, rowY, presetBtnW, 22.0f }, "全选", theme))
@@ -1651,11 +1616,9 @@ namespace World
 			}
 			rowY += 26.0f;
 
-			// 分割线
 			Wui::PanelBackground(ctx, { panel.X + 6.0f, rowY, panel.W - 12.0f, 1.0f }, theme.Border, 0.0f);
 			rowY += 4.0f;
 
-			// 表头: 图层 / 可选 / 锁定
 			Wui::Label(ctx, { panel.X + 12.0f, rowY + 2.0f }, "图层", theme.TextMuted, 11.0f);
 			Wui::Label(ctx, { panel.X + 144.0f, rowY + 2.0f }, "可选", theme.TextMuted, 11.0f);
 			Wui::Label(ctx, { panel.X + 204.0f, rowY + 2.0f }, "锁定", theme.TextMuted, 11.0f);
@@ -1682,10 +1645,8 @@ namespace World
 				const Wui::WuiRect rowRect { panel.X + 6.0f, rowY, panel.W - 12.0f, popupRowH };
 				Wui::Tooltip(ctx, rowRect, item.Tip);
 
-				// 图层名称
 				Wui::Label(ctx, { panel.X + 10.0f, rowY + 3.0f }, item.Name, theme.Text, 12.0f);
 
-				// 可选复选框
 				bool selectable = curFilter.IsLayerSelectable(item.Mask);
 				const bool prevSelectable = selectable;
 				Wui::WuiRect selRect { panel.X + 140.0f, rowY + 1.0f, 50.0f, 20.0f };
@@ -1695,7 +1656,6 @@ namespace World
 						curFilter.SetLayerSelectable(item.Mask, selectable);
 				}
 
-				// 锁定复选框
 				bool locked = curFilter.IsLayerLocked(item.Mask);
 				const bool prevLocked = locked;
 				Wui::WuiRect lockRect { panel.X + 200.0f, rowY + 1.0f, 50.0f, 20.0f };
@@ -1713,9 +1673,6 @@ namespace World
 				ctx.ClosePopup(filterPopup);
 		}
 
-		// U22(用户 §5.5「所有视口类窗口都要有坐标系来表明方向」):主视口右下角
-		// 半透明三轴指示(X 红 / Y 绿 / Z 蓝),朝向取**当前画面用的相机基** ——
-		// Play 下是场景主相机、2D 下是正交相机(此时 Z 投影为点,自然只剩 X/Y)。
 		{
 		if (!play)
 		{
@@ -1731,7 +1688,6 @@ namespace World
 				Wui::Tr("viewport.axis.tooltip",
 					"World axes drawn in the corner of the viewport: X red, Y green, Z blue. "
 					"They follow the viewport camera; in 2D orthographic views only X and Y are visible."));
-			// 与其它悬浮层同一条口径:指示器下面的拾取/gizmo 不吃这一下的点击。
 			ctx.RegisterOverlayRect(axisRect);
 		}
 		}
@@ -1741,22 +1697,16 @@ namespace World
 		if (ctx.IsClicked(rect))
 			ctx.SetFocus(Wui::HashId("viewport"));
 		const bool focused = ctx.Focus() == Wui::HashId("viewport");
-		// 视口尺寸/边界取**场景图像区域**(sceneRect)= 整块面板(悬浮层不占布局)。
-		// 拾取与 gizmo 的屏幕↔世界映射都按 sceneRect 算,所以它必须等于真正显示画面的矩形。
 		glm::vec2 bounds[2] = { { sceneRect.X, sceneRect.Y },
 			{ sceneRect.X + sceneRect.W, sceneRect.Y + sceneRect.H } };
 		m_Host.SetViewportState(focused, hovered, { sceneRect.W, sceneRect.H }, bounds);
 
-		// W5-L1:磁盘场景改动提示条(顶部居中)。先算矩形:它要参与"点提示条不吃实体拾取"的判定;
-		// 真正绘制在 OnRender 末尾,保证盖在选中框/视锥覆盖层之上。
 		const bool bannerVisible = m_Host.ExternalSceneChanged() && !m_Host.IsPlaying() && !m_Host.IsSimulating();
 		const float bannerWidth = std::min(sceneRect.W - 24.0f, 470.0f);
 		const Wui::WuiRect bannerRect { sceneRect.X + (sceneRect.W - bannerWidth) * 0.5f, sceneRect.Y + 10.0f,
 			bannerWidth, 26.0f };
 		const bool overBanner = bannerVisible && ctx.IsHovered(bannerRect);
 
-		// 先跑 gizmo:它有"鼠标占用"语义(拖拽中/悬停在手柄上),必须优先于实体拾取 ——
-		// 否则点箭头会被"点空白清空选择"吃掉,表现为"拖不动箭头"。
 		bool gizmoEngaged = false;
 		if (m_Host.GetEditorToolMode() != EditorToolMode::Select)
 		{
@@ -1903,11 +1853,9 @@ namespace World
 			}
 		}
 		const Wui::WuiRect previewRect = CameraPreviewRect(sceneRect);
-		// 预览小窗只在**选中相机**时才有内容(CameraPreviewLabel 为空 = 没有相机预览)。
 		const std::string previewLabel = m_Host.CameraPreviewLabel();
 		const bool previewVisible = m_Host.IsCameraPreviewEnabled() &&
 			m_Host.GetCameraPreviewTextureId() != 0 && !previewLabel.empty();
-		// 相机预览小窗挡住的位置不参与拾取(避免"点预览把背后物体选走")。
 		const bool overPreview = previewVisible && ctx.IsHovered(previewRect);
 		const bool isPainterMode = (m_Host.GetEditorToolMode() == EditorToolMode::PhysicsPainter);
 		if (!play && ctx.IsClicked(sceneRect) && !m_GizmoActive && !gizmoEngaged && !overPreview && !overBanner && isPainterMode && PhysicsPainterPanel::IsActive())
@@ -1975,9 +1923,6 @@ namespace World
 			const glm::vec2 local = ctx.Input().MousePos - glm::vec2 { sceneRect.X, sceneRect.Y };
 			Entity picked = m_Host.PickEntityAt(local);
 
-			// 视口代价区域中心标志与 3D 盒体直接拾取增强:
-			// 若 picked 为空或点击位置在代价区域中心标志半径 (约 18 屏幕像素) 内，或者光标射线命中了代价修饰区的 3D 盒体，
-			// 优先将 picked 判定为该代价区域实体，使用户能够轻松点击选中代价区域实体并在 Inspector 属性面板中编辑其属性。
 			const glm::vec2 mousePos = ctx.Input().MousePos;
 			const Wui::GizmoCamera pickCamera = m_Host.GetGizmoCamera();
 			const float ndcX = ((mousePos.x - sceneRect.X) / sceneRect.W) * 2.0f - 1.0f;
@@ -2074,7 +2019,6 @@ namespace World
 				picked = bestAreaEntity;
 			}
 
-			// 空间八叉树快速相交剪枝拾取 (SceneOctree Ray Query Acceleration)
 			if (!picked.IsValid() && activeScene)
 			{
 				std::vector<uint32_t> octreeCandidates;
@@ -2145,7 +2089,7 @@ namespace World
 			m_Host.SetSelectedEntity(picked);
 		}
 
-		// ---- 3D 地貌模式快捷键与视口直接交互 (Landscape Direct Interaction) ----
+// ----------------------------------------------------------------------------
 		const bool isLandscapeMode = (m_Host.GetEditorToolMode() == EditorToolMode::Landscape);
 		if (!play && isLandscapeMode && (focused || hovered))
 		{
@@ -2170,7 +2114,6 @@ namespace World
 			}
 		}
 
-		// Shift+1/2/3 模式快速切换
 		{
 			const bool shift = Input::IsKeyPressed(KeyCodes::LeftShift) || Input::IsKeyPressed(KeyCodes::RightShift);
 			if (shift)
@@ -2272,7 +2215,6 @@ namespace World
 						const TerrainSculptMode sculptMode = terrainPanel ? terrainPanel->GetSculptMode() : TerrainSculptMode::Raise;
 						const bool shiftPressed = Input::IsKeyPressed(KeyCodes::LeftShift) || Input::IsKeyPressed(KeyCodes::RightShift);
 
-						// 1. 动态 3D 地表贴合外圆环 (32 段)
 						constexpr int kSegments = 32;
 						glm::vec4 outerClips[kSegments];
 						for (int i = 0; i < kSegments; ++i)
@@ -2285,7 +2227,6 @@ namespace World
 							outerClips[i] = gizmoCamera.ViewProjection * (terrainWorld * localPos);
 						}
 
-						// 外环高对比高光色
 						Wui::WuiColor outerColor = theme.Info; // default Raise
 						if (toolTab == TerrainToolTab::Sculpt)
 						{
@@ -2317,7 +2258,6 @@ namespace World
 								outerClips[i], outerClips[(i + 1) % kSegments], outerColor, 2.4f);
 						}
 
-						// 2. 内衰减细线圆环
 						const float falloffRatio = terrainPanel ? terrainPanel->GetBrushFalloffFactor() : 0.5f;
 						const float innerR = R * (1.0f - falloffRatio);
 						if (innerR > 0.05f)
@@ -2340,7 +2280,6 @@ namespace World
 							}
 						}
 
-						// 3. 浮动 HUD 胶囊卡片
 						const glm::vec3 worldHit = glm::vec3(terrainWorld * glm::vec4(hit.Point, 1.0f));
 						const glm::vec4 clipHit = gizmoCamera.ViewProjection * glm::vec4(worldHit, 1.0f);
 						if (clipHit.w > 0.15f)
@@ -2411,7 +2350,6 @@ namespace World
 							Wui::Label(ctx, { cardX + 8.0f, cardY + 3.0f }, hudText, theme.Text, fontSz);
 						}
 
-						// 4. 视口直接拖拽雕刻与混绘
 						const bool isMouseDown = ctx.Input().MouseDown[0];
 						if (isMouseDown)
 						{
@@ -2481,7 +2419,6 @@ namespace World
 					}
 				}
 
-				// 鼠标释放那一帧：压入撤销命令
 				if (m_TerrainStrokeActive && !ctx.Input().MouseDown[0])
 				{
 					m_TerrainStrokeActive = false;
@@ -2510,11 +2447,8 @@ namespace World
 			}
 		}
 
-		// ---- 3D 植被模式 (Foliage Mode) 视口直接操纵与笔刷渲染 ----
+// ----------------------------------------------------------------------------
 		const bool isFoliageMode = (m_Host.GetEditorToolMode() == EditorToolMode::Foliage);
-		// Play/Simulate 下这是**运行时画面**：笔刷圈、HUD 与散布/擦除一律不参与。
-		// 旧实现没有这个 gate，运行中左键会直接往播放副本里写植被（并经由共享
-		// FoliageData 改到编辑器资产），表现为“人物一走动植被就在变”。
 		if (!play && !m_Host.IsReadOnlyMode() && isFoliageMode && (focused || hovered))
 		{
 			FoliagePanel* foliagePanel = m_Host.GetFoliagePanel();
@@ -2594,7 +2528,6 @@ namespace World
 						const bool eraseMode = !interactMode && (shift || (foliagePanel->GetTool() == FoliageBrushTool::Erase));
 						const float R = interactMode ? foliagePanel->GetInteractRadius() : foliagePanel->GetBrushRadius();
 
-						// 32 段贴地光圈
 						constexpr int kSegments = 32;
 						glm::vec4 clips[kSegments];
 						for (int i = 0; i < kSegments; ++i)
@@ -2617,7 +2550,6 @@ namespace World
 						const std::vector<size_t> activeTypes = foliagePanel->GetActivePaintingTypes();
 						const bool multiSpecies = (activeTypes.size() > 1);
 
-						// 浮动 HUD 提示
 						char hudText[160] = {};
 						if (interactMode)
 						{
@@ -2656,7 +2588,6 @@ namespace World
 						Wui::Toolbar(ctx, { cardX, cardY, cardW, cardH }, theme, 4.0f, 0.88f);
 						Wui::Label(ctx, { cardX + 8.0f, cardY + 3.0f }, hudText, theme.Text, fontSz);
 
-						// 视口直接拖拽种草与擦除（带笔刷间距与冷却节流，杜绝原地无限重叠）
 						static glm::vec3 s_LastFoliageHit(1e9f);
 						static float s_FoliagePaintCooldown = 0.0f;
 						s_FoliagePaintCooldown += 0.016f;
@@ -2714,10 +2645,9 @@ namespace World
 			}
 		}
 
-		// ---- 3D 物理画笔模式 (Physics Painter Mode) 视口直接拾取、笔刷圈与实时散布 ----
+// ----------------------------------------------------------------------------
 		if (!play && !m_Host.IsReadOnlyMode() && isPainterMode && (focused || hovered))
 		{
-			// 快捷键调整笔刷半径: [ 缩小 / ] 放大
 			if (ctx.IsKeyPressed(KeyCodes::LeftBracket))
 			{
 				PhysicsPainterPanel::SetBrushRadius(std::clamp(PhysicsPainterPanel::GetBrushRadius() - 0.5f, 0.5f, 50.0f));
@@ -2819,7 +2749,6 @@ namespace World
 							clips[i], clips[(i + 1) % kSegments], ringColor, 2.4f);
 					}
 
-					// 绘制中心十字准星
 					const glm::vec4 cX0 = gizmoCamera.ViewProjection * glm::vec4(worldHitPoint + glm::vec3(-0.3f, 0.03f, 0.0f), 1.0f);
 					const glm::vec4 cX1 = gizmoCamera.ViewProjection * glm::vec4(worldHitPoint + glm::vec3( 0.3f, 0.03f, 0.0f), 1.0f);
 					const glm::vec4 cZ0 = gizmoCamera.ViewProjection * glm::vec4(worldHitPoint + glm::vec3(0.0f, 0.03f, -0.3f), 1.0f);
@@ -2827,7 +2756,6 @@ namespace World
 					PushProjectedSegment(ctx, gizmoCamera.ViewProjection, sceneRect, cX0, cX1, ringColor, 1.8f);
 					PushProjectedSegment(ctx, gizmoCamera.ViewProjection, sceneRect, cZ0, cZ1, ringColor, 1.8f);
 
-					// 浮动 HUD 提示
 					char hudText[160] = {};
 					std::snprintf(hudText, sizeof(hudText), "Physics Painter: [物理画笔] R: %.1fm | D: %d/笔 | [ / ] 调半径",
 						R, PhysicsPainterPanel::GetBrushDensity());
@@ -2837,7 +2765,6 @@ namespace World
 					Wui::HighlightOutline(ctx, hudRect, ringColor, 4.0f, 1.0f);
 					Wui::Label(ctx, { hudRect.X + 8.0f, hudRect.Y + 4.0f }, hudText, ringColor, 12.0f);
 
-					// 点击或按住拖拽散布物体
 					if (ctx.Input().MouseDown[0] && !m_GizmoActive)
 					{
 						static uint64_t s_LastPaintFrame = 0;
@@ -2855,19 +2782,11 @@ namespace World
 			}
 		}
 
-				// 3D 网格实体的选中框:投影单位网格包围盒的 12 条棱(真 3D 线框盒),画在场景图之上。
-		// 近的棱更实、远的棱更淡,按相机深度排序(远的先画);整体用 ClipPush 夹在场景图区域内。
-		// 旧实现是 SceneRenderer 里用 Renderer2D 按实体 Transform 画的一个 2D 方块 ——
-		// 在 3D 视口里看着就是"一个跟方块无关的方形,位置还不对"(用户 2026-09-16 反馈)。
 
-		// ---- 相机可视化: 已移入下方 P4-U6 范围覆盖层统一执行逐段深度遮挡 ----
+// ----------------------------------------------------------------------------
 
-		// ---- P4-U6:范围可视化(光源范围 + 碰撞体轮廓) ----
+// ----------------------------------------------------------------------------
 		//
-		// 用户 2026-09-21:「像光照这种需要标明范围的目前没有范围显示」+
-		// 「应该在 view 中有个选项可以选是否显示范围;如果这个选项没开应该只画选中」。
-		// 口径:开关(编辑器偏好 ▸ Viewport / 视口工具栏 Overlays)= 画全部还是只画选中;
-		// 选中实体的范围**永远**画(与相机视锥一致:选中就看得见自己的影响范围)。
 		{
 			const Editor::EditorPreferencesData& prefs = Editor::EditorPreferences::Get().Data();
 			const bool showAllLights = prefs.ViewportLightRangesAll;
@@ -2882,7 +2801,6 @@ namespace World
 					? static_cast<entt::entity>(selected) : entt::null;
 				const glm::vec3 cameraPos = overlayCamera.Position;
 
-				// 获取地形高程数据与静态碰撞体包围盒（用于视口元素未选中时的遮挡剔除）
 				std::shared_ptr<TerrainData> terrainData = nullptr;
 				glm::vec3 terrainOrigin { 0.0f };
 				glm::vec3 terrainScale { 1.0f };
@@ -3093,8 +3011,6 @@ namespace World
 				};
 
 
-				// 平行光箭头长度:按场景实体位置的包围盒对角线取 25%(下限 1.0,上限 50),
-				// 这样小场景大场景都看得清;没有实体时退回 2.0。
 				float sceneDiagonal = 0.0f;
 				{
 					glm::vec3 minPos(1e30f), maxPos(-1e30f);
@@ -3118,10 +3034,9 @@ namespace World
 				glm::vec2 overlayMin { 1e30f, 1e30f };
 				glm::vec2 overlayMax { -1e30f, -1e30f };
 				{
-					// P1c-W3.4:范围覆盖层(光源/碰撞体)的裁剪走库件 Wui::ClipScope(同相机视锥那条)。
 					Wui::ClipScope overlayClip(ctx, sceneRect);
 
-					// ---- 相机可视化: 选中相机的视锥线框 (带方向指示与逐段深度遮挡) ----
+// ----------------------------------------------------------------------------
 					if (selected.IsValid() && selected.HasComponent<CameraComponent>() &&
 						selected.HasComponent<TransformComponent>())
 					{
@@ -3181,7 +3096,7 @@ namespace World
 						PushOccludedWorldSegment(eye, glm::vec3(world * glm::vec4 { 0.0f, 0.25f, 0.0f, 1.0f }), nearColor, 2.8f, camHandle);
 					}
 
-					// ---- 光源 ----
+// ----------------------------------------------------------------------------
 					for (const entt::entity handle : registry.view<TransformComponent>())
 					{
 						const bool isSelected = handle == selectedHandle;
@@ -3192,14 +3107,11 @@ namespace World
 						bool drew = false;
 						if (const auto* point = registry.try_get<PointLightComponent>(handle))
 						{
-							// 点光:半径 = Range 的三个大圆(2D 视口只画 XY 那一个,避免看起来像乱线)。
 							const Wui::WuiColor color { glm::clamp(point->Color.r + point->Intensity * 0.05f, 0.0f, 1.0f),
 								glm::clamp(point->Color.g + point->Intensity * 0.05f, 0.0f, 1.0f),
 								glm::clamp(point->Color.b + point->Intensity * 0.05f, 0.0f, 1.0f), alpha };
 							if (point->Range > 0.0f)
 							{
-								// 用户 2026-09-21:「绘制的光源范围怎么是 2d 的,要 3d 的」→
-								// 三个大圆**始终**画(2D 正交视口下它同样投影成一个球(圆环),不再降级成单圈)。
 								PushWorldCircle(ctx, overlayCamera.ViewProjection, sceneRect, world, glm::vec3(0.0f),
 									point->Range, 0, color, isSelected ? 1.6f : 1.1f, &overlayMin, &overlayMax);
 								PushWorldCircle(ctx, overlayCamera.ViewProjection, sceneRect, world, glm::vec3(0.0f),
@@ -3208,7 +3120,6 @@ namespace World
 									point->Range, 2, color, isSelected ? 1.3f : 0.9f, &overlayMin, &overlayMax);
 								drew = true;
 							}
-							// 位置十字(即使 Range=0 也能看到光源在哪)。
 							const float cross = glm::clamp(point->Range * 0.1f, 0.05f, 0.5f);
 							PushWorldSegment(ctx, overlayCamera.ViewProjection, sceneRect, world,
 								{ -cross, 0.0f, 0.0f }, { cross, 0.0f, 0.0f }, color, 2.0f, &overlayMin, &overlayMax);
@@ -3218,7 +3129,6 @@ namespace World
 						}
 						if (const auto* directional = registry.try_get<DirectionalLightComponent>(handle))
 						{
-							// 平行光:沿 Direction 的箭头 + 末端四根短射线(太阳标记)。方向是世界空间,不受实体缩放影响。
 							const Wui::WuiColor color { glm::clamp(directional->Color.r + directional->Intensity * 0.05f, 0.0f, 1.0f),
 								glm::clamp(directional->Color.g + directional->Intensity * 0.05f, 0.0f, 1.0f),
 								glm::clamp(directional->Color.b + directional->Intensity * 0.05f, 0.0f, 1.0f), alpha };
@@ -3260,11 +3170,9 @@ namespace World
 							const float thickness = isSelected ? 1.8f : 1.1f;
 							const glm::vec3 baseCenter { 0.0f, 0.0f, -range };
 
-							// 1. 原点到端面中心的主光轴线
 							PushWorldSegment(ctx, overlayCamera.ViewProjection, sceneRect, world,
 								glm::vec3(0.0f), baseCenter, color, thickness * 0.8f, &overlayMin, &overlayMax);
 
-							// 2. 端面外锥圆环与内锥圆环 (位于 Z = -range 截面)
 							PushWorldCircle(ctx, overlayCamera.ViewProjection, sceneRect, world,
 								baseCenter, outerRadius, 0, color, thickness, &overlayMin, &overlayMax);
 							if (innerRadius > 0.0f && innerRadius < outerRadius)
@@ -3275,7 +3183,6 @@ namespace World
 									&overlayMin, &overlayMax);
 							}
 
-							// 3. 4 条从光源原点连接到外圆环四极点(上、下、左、右)的母线
 							const glm::vec3 cardinalPoints[4] = {
 								{  0.0f,         outerRadius, -range },
 								{  0.0f,        -outerRadius, -range },
@@ -3288,7 +3195,6 @@ namespace World
 									glm::vec3(0.0f), cp, color, thickness, &overlayMin, &overlayMax);
 							}
 
-							// 4. 光源位置十字定位标
 							const float cross = glm::clamp(range * 0.05f, 0.05f, 0.5f);
 							PushWorldSegment(ctx, overlayCamera.ViewProjection, sceneRect, world,
 								{ -cross, 0.0f, 0.0f }, { cross, 0.0f, 0.0f }, color, 2.0f, &overlayMin, &overlayMax);
@@ -3325,12 +3231,11 @@ namespace World
 								{ 0.0f, -cross, 0.0f }, { 0.0f, cross, 0.0f }, color, 2.0f, &overlayMin, &overlayMax);
 							drew = true;
 						}
-						// AmbientLightComponent 是全局语义(没有空间范围)→ 不画,属性行 tooltip 已写明。
 						if (drew)
 							++lightCount;
 					}
 
-					// ---- 碰撞体轮廓(编辑期;MeshCollider3D 无解析形状,按设计不画) ----
+// ----------------------------------------------------------------------------
 					const bool collidersEnabled = Editor::EditorPreferences::Get().Data().ViewportColliderOutlinesEnabled;
 					const Wui::WuiColor colliderColor { theme.Success.R, theme.Success.G, theme.Success.B, 0.55f };
 					const Wui::WuiColor colliderSelected { theme.Success.R, theme.Success.G, theme.Success.B, 0.95f };
@@ -3341,9 +3246,6 @@ namespace World
 						const bool isSelected = handle == selectedHandle;
 						if (!isSelected && !showAllColliders)
 							continue;
-						// 口径:与物理**同源** —— 2D(Box2D)与 3D(Jolt)都是用实体的**本地** Transform
-						// 建刚体/形状(见 Scene.cpp 的 b2MakeOffsetBox 与 Physics3D.cpp:415),所以轮廓也走本地矩阵;
-						// 用世界矩阵在"有父级"的实体上会和真实碰撞体错位。
 						const glm::mat4 world = registry.try_get<TransformComponent>(handle)
 							? registry.get<TransformComponent>(handle).GetLocalMatrix() : glm::mat4(1.0f);
 						const Wui::WuiColor color = isSelected ? colliderSelected : colliderColor;
@@ -3351,9 +3253,6 @@ namespace World
 						bool drew = false;
 						if (const auto* box2d = registry.try_get<BoxCollider2DComponent>(handle))
 						{
-							// 注意:`BoxCollider2DComponent::Size` 是**半尺寸**(运行时直接喂
-							// b2MakeOffsetBox(halfWidth, halfHeight, …)),不要再乘 0.5 ——
-							// 乘了会把轮廓画成真实碰撞体的一半(we_engine 在 U6 复核时抓到的口径矛盾)。
 							const float hx = std::max(0.0f, box2d->Size.x);
 							const float hy = std::max(0.0f, box2d->Size.y);
 							const glm::vec3 c { box2d->Offset.x, box2d->Offset.y, 0.0f };
@@ -3374,11 +3273,9 @@ namespace World
 						{
 							if (!isSelected && s_ShowNavMesh)
 							{
-								// 当导航网格开启时，未选中实体的静态 BoxCollider3D 绿色线框隐藏，避免与导航网格重合杂乱
 							}
 							else
 							{
-								// 12 条棱:结合面法线朝向与静态遮挡剔除，彻底杜绝穿透
 								glm::vec3 corners[8];
 								glm::vec3 worldCorners[8];
 								for (int i = 0; i < 8; ++i)
@@ -3435,7 +3332,6 @@ namespace World
 						}
 						if (const auto* capsule = registry.try_get<CapsuleCollider3DComponent>(handle))
 						{
-							// 近似:上下两个端面圆 + 两条母线(沿本地 Y 轴)。
 							const float radius = std::max(0.0f, capsule->Radius);
 							const float half = std::max(0.0f, capsule->HalfHeight);
 							if (radius > 0.0f)
@@ -3471,7 +3367,7 @@ namespace World
 							constexpr int kHalfSegments = 16;
 							constexpr float kPi = 3.141592653589793f;
 
-							if (cap2d->Direction == 0) // 垂直胶囊体 (Vertical)
+							if (cap2d->Direction == 0)
 							{
 								const glm::vec3 cTop = center + glm::vec3(0.0f, halfLen, 0.0f);
 								const glm::vec3 cBottom = center - glm::vec3(0.0f, halfLen, 0.0f);
@@ -3498,7 +3394,7 @@ namespace World
 									PushOccludedWorldSegmentLocal(world, p0, p1, color, thickness, handle);
 								}
 							}
-							else // 水平胶囊体 (Horizontal)
+							else
 							{
 								const glm::vec3 cRight = center + glm::vec3(halfLen, 0.0f, 0.0f);
 								const glm::vec3 cLeft = center - glm::vec3(halfLen, 0.0f, 0.0f);
@@ -3578,7 +3474,6 @@ namespace World
 							const CachedModelConvex* cached = GetCachedModelConvex(modelPath);
 							if (cached && cached->HasHulls && !cached->Hulls.empty())
 							{
-								// 预烘焙复合凸包: 直接绘制子凸包真实顶点与线段，与实机模型 100% 几何对齐吻合
 								for (const auto& hull : cached->Hulls)
 								{
 									for (const auto& edge : hull.Edges)
@@ -3590,7 +3485,6 @@ namespace World
 							}
 							else
 							{
-								// 未预烘焙: 采用关联网格真实几何包围盒 (MeshBounds)，杜绝手写 [-0.5, 0.5] 假长方体错位
 								glm::vec3 localMin = (cached && cached->HasBounds) ? cached->BoundsMin : glm::vec3(-0.5f, -0.5f, -0.5f);
 								glm::vec3 localMax = (cached && cached->HasBounds) ? cached->BoundsMax : glm::vec3( 0.5f,  0.5f,  0.5f);
 								if (const auto* mr = registry.try_get<MeshRendererComponent>(handle))
@@ -3694,10 +3588,8 @@ namespace World
 								}
 							};
 
-							// 1. 核心触发盒体 (Inner Box: 严格逐段遮挡，杜绝穿透山体与建筑)
 							drawBoxEdges(weatherVol->Extents, innerColor, innerThick);
 
-							// 2. 外部平滑过渡缓冲范围 (Outer Blend Margin)
 							if (weatherVol->BlendDistance > 0.1f)
 							{
 								drawBoxEdges(weatherVol->Extents + glm::vec3(weatherVol->BlendDistance), outerColor, thickness);
@@ -3708,7 +3600,7 @@ namespace World
 							++colliderCount;
 					}
 
-					// ---- 声学覆盖层 (Audio Gizmos: AudioSourceComponent & AudioZoneComponent) ----
+// ----------------------------------------------------------------------------
 					showAllAudio = (std::getenv("WLD_AUDIO_DEBUG") != nullptr);
 					for (const entt::entity handle : registry.view<TransformComponent>())
 					{
@@ -3755,7 +3647,6 @@ namespace World
 									}
 								};
 
-								// 1. MinDistance (全响近场区): 亮青色三轴立体大圆线框 (带深度遮挡)
 								if (audioSrc->MinDistance > 0.0f)
 								{
 									const Wui::WuiColor minColor { theme.Info.R, theme.Info.G, theme.Info.B, isSelected ? 0.95f : 0.5f };
@@ -3766,7 +3657,6 @@ namespace World
 									}
 								}
 
-								// 2. MaxDistance (衰减截止区): 深蓝色三轴立体大圆线框 (带深度遮挡)
 								if (audioSrc->MaxDistance > audioSrc->MinDistance)
 								{
 									const Wui::WuiColor maxColor { theme.Accent.R, theme.Accent.G, theme.Accent.B, isSelected ? 0.75f : 0.35f };
@@ -3777,8 +3667,7 @@ namespace World
 									}
 								}
 
-								// 3. 中心扬声器 3 轴十字标: 0.3m 定位十字 (带深度遮挡)
-								const float cross = 0.15f; // 0.3m 总跨度
+								const float cross = 0.15f;
 								const Wui::WuiColor crossColor { theme.Info.R, theme.Info.G, theme.Info.B, isSelected ? 0.95f : 0.5f };
 								const float crossThick = isSelected ? 2.0f : 1.2f;
 
@@ -3795,7 +3684,6 @@ namespace World
 
 						if (const auto* audioZone = registry.try_get<AudioZoneComponent>(handle))
 						{
-							// 4. AudioZoneComponent 空间混响区域包围盒: 暖金黄色 12 条棱边 AABB 线框
 							const Wui::WuiColor zoneColor { theme.Warning.R, theme.Warning.G, theme.Warning.B, isSelected ? 0.9f : 0.45f };
 							const float hx = std::max(0.05f, audioZone->HalfExtents[0]);
 							const float hy = std::max(0.05f, audioZone->HalfExtents[1]);
@@ -3817,19 +3705,16 @@ namespace World
 							for (int i = 0; i < 8; ++i)
 								worldCorners[i] = glm::vec3(world * glm::vec4(corners[i], 1.0f));
 
-							// 底面 4 条棱边 (逐段遮挡)
 							PushOccludedWorldSegment(worldCorners[0], worldCorners[1], zoneColor, thickness, handle);
 							PushOccludedWorldSegment(worldCorners[1], worldCorners[2], zoneColor, thickness, handle);
 							PushOccludedWorldSegment(worldCorners[2], worldCorners[3], zoneColor, thickness, handle);
 							PushOccludedWorldSegment(worldCorners[3], worldCorners[0], zoneColor, thickness, handle);
 
-							// 顶面 4 条棱边
 							PushOccludedWorldSegment(worldCorners[4], worldCorners[5], zoneColor, thickness, handle);
 							PushOccludedWorldSegment(worldCorners[5], worldCorners[6], zoneColor, thickness, handle);
 							PushOccludedWorldSegment(worldCorners[6], worldCorners[7], zoneColor, thickness, handle);
 							PushOccludedWorldSegment(worldCorners[7], worldCorners[4], zoneColor, thickness, handle);
 
-							// 4 条垂直柱棱边
 							PushOccludedWorldSegment(worldCorners[0], worldCorners[4], zoneColor, thickness, handle);
 							PushOccludedWorldSegment(worldCorners[1], worldCorners[5], zoneColor, thickness, handle);
 							PushOccludedWorldSegment(worldCorners[2], worldCorners[6], zoneColor, thickness, handle);
@@ -3842,7 +3727,7 @@ namespace World
 							++audioCount;
 					}
 
-					// ---- 局部风场覆盖层 (Local Wind Gizmos: LocalWindComponent) ----
+// ----------------------------------------------------------------------------
 					int windCount = 0;
 					const bool isFoliageToolMode = (m_Host.GetEditorToolMode() == EditorToolMode::Foliage);
 					for (const entt::entity handle : registry.view<TransformComponent, LocalWindComponent>())
@@ -3855,14 +3740,12 @@ namespace World
 						const glm::mat4 world = xform.GetLocalMatrix();
 						const float r = std::max(0.1f, wind.Radius);
 
-						// 翡翠青绿高对比度风场主题色 (Emerald Wind Color)
 						const Wui::WuiColor windColor { 0.15f, 0.85f, 0.65f, isSelected ? 0.95f : 0.45f };
 						const Wui::WuiColor innerColor { 0.25f, 0.95f, 0.75f, isSelected ? 0.65f : 0.25f };
 						const float thickness = isSelected ? 1.8f : 1.1f;
 
 						if (wind.Type == LocalWindType::Radial)
 						{
-							// 1. 球形径向冲击波: 3 轴正交立体大圆环 (XY, YZ, ZX)
 							for (int axis = 0; axis < 3; ++axis)
 							{
 								PushWorldCircle(ctx, overlayCamera.ViewProjection, sceneRect, world, glm::vec3(0.0f),
@@ -3884,7 +3767,6 @@ namespace World
 						}
 						else if (wind.Type == LocalWindType::Vortex)
 						{
-							// 2. 切向旋转气旋: 顶、中、底三层水平圆环 + 垂直旋转中轴
 							const glm::vec3 axisDir = (glm::length(wind.Direction) > 1e-4f) ? glm::normalize(wind.Direction) : glm::vec3(0.0f, 1.0f, 0.0f);
 							const float h = r * 0.8f;
 							PushWorldSegment(ctx, overlayCamera.ViewProjection, sceneRect, world,
@@ -3913,7 +3795,6 @@ namespace World
 						}
 						else
 						{
-							// 3. 局域定向风道: 沿风向的圆柱风道与中轴箭头
 							const glm::vec3 dir = (glm::length(wind.Direction) > 1e-4f) ? glm::normalize(wind.Direction) : glm::vec3(1.0f, 0.0f, 0.0f);
 							const float len = r * 1.2f;
 							PushWorldSegment(ctx, overlayCamera.ViewProjection, sceneRect, world,
@@ -3927,7 +3808,7 @@ namespace World
 						++windCount;
 					}
 
-					// ---- 空间几何范围组件覆盖层 (DecalComponent, PartitionVolumeComponent, NavMeshObstacleComponent, SmartObjectComponent) ----
+// ----------------------------------------------------------------------------
 					for (const entt::entity handle : registry.view<TransformComponent>())
 					{
 						const bool isSelected = (handle == selectedHandle);
@@ -3941,7 +3822,6 @@ namespace World
 						if (!decal && !partVol && !obstacle && !areaMod && !smartObj && !water)
 							continue;
 
-						// 选中时始终绘制；或者在全局功能开关开启时绘制
 						if (!isSelected && !(partVol && m_ShowWorldPartition) && !(obstacle && showAllColliders))
 							continue;
 
@@ -3952,7 +3832,6 @@ namespace World
 						const float alpha = isSelected ? 0.95f : 0.50f;
 						const float thickness = isSelected ? 1.8f : 1.1f;
 
-						// 1. 贴花投影立体线框盒 (DecalComponent)
 						if (decal)
 						{
 							const Wui::WuiColor decalColor = isSelected
@@ -3979,7 +3858,6 @@ namespace World
 											corners[i], corners[other], decalColor, decalThickness, &overlayMin, &overlayMax);
 								}
 							}
-							// 沿投影轴 -Y（垂直指向投影面/地表法向）绘制中心朝向线与箭头
 							const float forwardLen = std::max(0.15f, h.y * 1.35f);
 							const glm::vec3 arrowBase { 0.0f, h.y, 0.0f };
 							const glm::vec3 arrowTip { 0.0f, -forwardLen, 0.0f };
@@ -3995,7 +3873,6 @@ namespace World
 							PushWorldSegment(ctx, overlayCamera.ViewProjection, sceneRect, world,
 								arrowTip, arrowTip + glm::vec3(0.0f, headSize, -headSize), decalColor, decalThickness * 1.4f, &overlayMin, &overlayMax);
 
-							// 投影盒正中心投影范围指示四边形 (X-Z 平面，高对比度高亮，带十字分划与选中高亮)
 							const Wui::WuiColor quadColor = isSelected
 								? Wui::WuiColor { 1.0f, 0.90f, 0.20f, 0.95f }
 								: Wui::WuiColor { 1.0f, 0.70f, 0.15f, 0.75f };
@@ -4014,7 +3891,6 @@ namespace World
 								glm::vec3(0.0f, 0.0f, -h.z), glm::vec3(0.0f, 0.0f, h.z), quadColor, decalThickness * 0.9f, &overlayMin, &overlayMax);
 						}
 
-						// 2. 大世界流送分区盒 (PartitionVolumeComponent)
 						if (partVol && partVol->Active)
 						{
 							const Wui::WuiColor partColor { 0.2f, 0.7f, 1.0f, alpha };
@@ -4040,8 +3916,6 @@ namespace World
 							}
 						}
 
-						// 3. 动态导航障碍盒 (NavMeshObstacleComponent)
-						// 若已在导航网格通道中开启障碍物显示 (NavMeshPanel::ShowObstacles)，此处跳过绘制，避免重叠双画
 						if (obstacle && !NavMeshPanel::ShowObstacles)
 						{
 							const Wui::WuiColor obsColor { 0.95f, 0.85f, 0.15f, alpha };
@@ -4072,8 +3946,6 @@ namespace World
 							}
 						}
 
-						// 3.1 导航代价修饰盒 (NavMeshAreaModifierComponent)
-						// 若已在导航网格通道中开启代价修饰显示 (NavMeshPanel::ShowAreaCosts)，此处跳过绘制，避免重叠双画
 						if (areaMod && !NavMeshPanel::ShowAreaCosts)
 						{
 							Wui::WuiColor areaColor { 0.35f, 0.95f, 0.35f, alpha };
@@ -4113,28 +3985,23 @@ namespace World
 							}
 						}
 
-						// 4. 智能对象交互距离与槽位范围 (SmartObjectComponent)
 						if (smartObj && (isSelected || smartObj->Enabled))
 						{
 							const Wui::WuiColor smartColor { 0.25f, 0.95f, 0.55f, alpha };
 							const float r = std::max(0.1f, smartObj->InteractionDistance);
 
-							// 实体原点水平面交互大圆环 (XZ 平面)
 							PushWorldCircle(ctx, overlayCamera.ViewProjection, sceneRect, world,
 								glm::vec3(0.0f), r, 1, smartColor, thickness * 1.5f, &overlayMin, &overlayMax);
 
-							// 3 轴辅助立体圆环 (半透明)
 							const Wui::WuiColor dimSmartColor { smartColor.R, smartColor.G, smartColor.B, smartColor.A * 0.4f };
 							PushWorldCircle(ctx, overlayCamera.ViewProjection, sceneRect, world,
 								glm::vec3(0.0f), r, 0, dimSmartColor, 1.0f, &overlayMin, &overlayMax);
 							PushWorldCircle(ctx, overlayCamera.ViewProjection, sceneRect, world,
 								glm::vec3(0.0f), r, 2, dimSmartColor, 1.0f, &overlayMin, &overlayMax);
 
-							// 从原点到槽位偏移的引导线
 							PushWorldSegment(ctx, overlayCamera.ViewProjection, sceneRect, world,
 								glm::vec3(0.0f), smartObj->SlotOffset, dimSmartColor, thickness, &overlayMin, &overlayMax);
 
-							// 槽位点朝向箭头 (FacingAngleDeg)
 							const float rad = glm::radians(smartObj->FacingAngleDeg);
 							const glm::vec3 facingDir { std::sin(rad), 0.0f, -std::cos(rad) };
 							const glm::vec3 sideDir { std::cos(rad), 0.0f, std::sin(rad) };
@@ -4151,7 +4018,6 @@ namespace World
 								slotTip, slotTip - facingDir * headLen - sideDir * (headLen * 0.6f),
 								smartColor, thickness * 1.4f, &overlayMin, &overlayMax);
 
-							// 槽位世界坐标十字标记 (基于 SlotOffset 绘制 3D 完整十字)
 							const float slotCross = 0.2f;
 							PushWorldSegment(ctx, overlayCamera.ViewProjection, sceneRect, world,
 								smartObj->SlotOffset - sideDir * slotCross, smartObj->SlotOffset + sideDir * slotCross,
@@ -4164,16 +4030,13 @@ namespace World
 								smartColor, 1.8f, &overlayMin, &overlayMax);
 						}
 
-						// 5. 物理水体表面覆盖范围与波浪传播向 Gizmo (WaterBodyComponent)
 						if (water && isSelected)
 						{
-							// 金青色（Cyan/Azure）水体边框与波浪指引色
 							const Wui::WuiColor waterColor { 0.05f, 0.85f, 0.95f, 0.95f };
 							const Wui::WuiColor gridColor { 0.10f, 0.70f, 0.90f, 0.45f };
-							const Wui::WuiColor waveArrowColor { 0.95f, 0.85f, 0.20f, 1.0f }; // 金黄与青色高对比度
+							const Wui::WuiColor waveArrowColor { 0.95f, 0.85f, 0.20f, 1.0f };
 							const float waterThickness = 2.0f;
 
-							// ① 水面覆盖 3D 边界盒 (遵循 TransformComponent.Scale 局部 [-0.5, 0.5])
 							const glm::vec3 corners[8] = {
 								{ -0.5f, -0.05f, -0.5f },
 								{  0.5f, -0.05f, -0.5f },
@@ -4188,38 +4051,31 @@ namespace World
 							for (int i = 0; i < 8; ++i)
 								worldCorners[i] = glm::vec3(world * glm::vec4(corners[i], 1.0f));
 
-							// 底面 4 条边 (逐段遮挡)
 							PushOccludedWorldSegment(worldCorners[0], worldCorners[1], waterColor, waterThickness, handle);
 							PushOccludedWorldSegment(worldCorners[1], worldCorners[2], waterColor, waterThickness, handle);
 							PushOccludedWorldSegment(worldCorners[2], worldCorners[3], waterColor, waterThickness, handle);
 							PushOccludedWorldSegment(worldCorners[3], worldCorners[0], waterColor, waterThickness, handle);
-							// 顶面 4 条边
 							PushOccludedWorldSegment(worldCorners[4], worldCorners[5], waterColor, waterThickness, handle);
 							PushOccludedWorldSegment(worldCorners[5], worldCorners[6], waterColor, waterThickness, handle);
 							PushOccludedWorldSegment(worldCorners[6], worldCorners[7], waterColor, waterThickness, handle);
 							PushOccludedWorldSegment(worldCorners[7], worldCorners[4], waterColor, waterThickness, handle);
-							// 4 条垂直边
 							PushOccludedWorldSegment(worldCorners[0], worldCorners[4], waterColor, waterThickness, handle);
 							PushOccludedWorldSegment(worldCorners[1], worldCorners[5], waterColor, waterThickness, handle);
 							PushOccludedWorldSegment(worldCorners[2], worldCorners[6], waterColor, waterThickness, handle);
 							PushOccludedWorldSegment(worldCorners[3], worldCorners[7], waterColor, waterThickness, handle);
 
-							// 水面顶层 XZ 分割十字线
 							PushOccludedWorldSegment(glm::vec3(world * glm::vec4(-0.5f, 0.05f, 0.0f, 1.0f)),
 								glm::vec3(world * glm::vec4(0.5f, 0.05f, 0.0f, 1.0f)), gridColor, 1.2f, handle);
 							PushOccludedWorldSegment(glm::vec3(world * glm::vec4(0.0f, 0.05f, -0.5f, 1.0f)),
 								glm::vec3(world * glm::vec4(0.0f, 0.05f, 0.5f, 1.0f)), gridColor, 1.2f, handle);
 
-							// ② 波浪主传播向矢量箭头 (Primary Wave Propagation Vector Arrow)
 							const glm::vec3 waveDir = glm::normalize(glm::vec3(1.0f, 0.0f, 0.2f));
 							const glm::vec3 waveSide = glm::normalize(glm::cross(glm::vec3(0.0f, 1.0f, 0.0f), waveDir));
 							const glm::vec3 arrowStart = glm::vec3(0.0f, 0.08f, 0.0f) - waveDir * 0.22f;
 							const glm::vec3 arrowEnd   = glm::vec3(0.0f, 0.08f, 0.0f) + waveDir * 0.22f;
 
-							// 箭头主轴
 							PushWorldSegment(ctx, overlayCamera.ViewProjection, sceneRect, world,
 								arrowStart, arrowEnd, waveArrowColor, 2.6f, &overlayMin, &overlayMax);
-							// 箭头双翼
 							const glm::vec3 wing0 = arrowEnd - waveDir * 0.06f + waveSide * 0.035f;
 							const glm::vec3 wing1 = arrowEnd - waveDir * 0.06f - waveSide * 0.035f;
 							PushWorldSegment(ctx, overlayCamera.ViewProjection, sceneRect, world,
@@ -4227,7 +4083,6 @@ namespace World
 							PushWorldSegment(ctx, overlayCamera.ViewProjection, sceneRect, world,
 								arrowEnd, wing1, waveArrowColor, 2.6f, &overlayMin, &overlayMax);
 
-							// 波峰波前波纹线条 (Wavefront Crest Ripples)
 							for (float offset : { -0.12f, 0.0f, 0.10f })
 							{
 								const glm::vec3 rippleCenter = glm::vec3(0.0f, 0.08f, 0.0f) + waveDir * offset;
@@ -4239,7 +4094,7 @@ namespace World
 						}
 					}
 				}
-					// ---- 选中网格模型立体线框盒 (MeshRendererComponent): 逐段遮挡绘制，杜绝穿透建筑物/山体/地表 ----
+// ----------------------------------------------------------------------------
 					auto drawWireframeBox = [&](const glm::mat4& world, const glm::vec3& bMin, const glm::vec3& bMax, bool isPlane, const Wui::WuiColor& color, entt::entity handle)
 					{
 						const glm::vec3 corners[8] = {
@@ -4330,7 +4185,7 @@ namespace World
 						drawWireframeBox(world, bMin, bMax, plane, theme.Warning, static_cast<entt::entity>(selected));
 					}
 
-					// ---- 选中动画骨骼模型立体线框盒 (SkinnedMeshRendererComponent) ----
+// ----------------------------------------------------------------------------
 					if (selected.IsValid() && selected.HasComponent<SkinnedMeshRendererComponent>() &&
 						selected.HasComponent<TransformComponent>())
 					{
@@ -4360,7 +4215,7 @@ namespace World
 						drawWireframeBox(world, bMin, bMax, false, theme.Warning, static_cast<entt::entity>(selected));
 					}
 
-					// ---- 选中 2D 精灵图元线框 (SpriteComponent) ----
+// ----------------------------------------------------------------------------
 					if (selected.IsValid() && selected.HasComponent<SpriteComponent>() &&
 						selected.HasComponent<TransformComponent>())
 					{
@@ -4385,7 +4240,7 @@ namespace World
 						}
 					}
 
-					// ---- 选中 2D 瓦片地图线框 (TilemapComponent) ----
+// ----------------------------------------------------------------------------
 					if (selected.IsValid() && selected.HasComponent<TilemapComponent>() &&
 						selected.HasComponent<TransformComponent>())
 					{
@@ -4419,7 +4274,6 @@ namespace World
 						}
 					}
 
-					// 选中实体 LOD 同心圆环与实时标签
 					if (selected.IsValid() && selected.HasComponent<MeshLODComponent>() && selected.HasComponent<TransformComponent>())
 					{
 						const auto& lod = selected.GetComponent<MeshLODComponent>();
@@ -4427,7 +4281,6 @@ namespace World
 						const glm::vec3 entCenter = xf.Location;
 						const float distToCam = glm::length(overlayCamera.Position - entCenter);
 
-						// 1. 三圈平滑同心距离圆环 (水平 XZ 平面)
 						if (lod.LOD1Distance > 0.0f)
 						{
 							PushWorldCircle(ctx, overlayCamera.ViewProjection, sceneRect, glm::mat4(1.0f),
@@ -4444,7 +4297,6 @@ namespace World
 								entCenter, lod.CullDistance, 1, Wui::WuiColor{ 0.85f, 0.2f, 0.2f, 0.85f }, 1.8f, &overlayMin, &overlayMax);
 						}
 
-						// 2. 实体上方实时标签
 						const glm::vec4 clipPos = overlayCamera.ViewProjection * glm::vec4(entCenter + glm::vec3(0.0f, xf.Scale.y * 0.6f + 0.5f, 0.0f), 1.0f);
 						if (clipPos.w > 0.05f)
 						{
@@ -4483,8 +4335,7 @@ namespace World
 						}
 					}
 
-					// ---- GPU Meshlet 集群真彩染色与硬件簇调试覆盖层 (MeshletComponent) ----
-					// 严格遵循实体组件对等律 (Entity-Component Parity)，杜绝名称字符串或数据层隐式特化
+// ----------------------------------------------------------------------------
 					const bool showAllMeshlets = IsMeshletClustersVisible();
 					std::unordered_set<entt::entity> renderedMeshletEntities;
 					for (const entt::entity handle : registry.view<TransformComponent, MeshletComponent>())
@@ -4542,7 +4393,6 @@ namespace World
 						renderedMeshletEntities.insert(handle);
 						const glm::mat3 normalMatrix = glm::mat3(world);
 
-						// 逐集群着色绘制微型簇三角形与包络轴锥
 						for (size_t mIdx = 0; mIdx < meshlets.size(); ++mIdx)
 						{
 							const auto& m = meshlets[mIdx];
@@ -4550,7 +4400,6 @@ namespace World
 							const Wui::WuiColor clusterCol { debugCol.r, debugCol.g, debugCol.b, 0.95f };
 							const Wui::WuiColor coneCol { debugCol.r, debugCol.g, debugCol.b, 0.65f };
 
-							// 1. 簇内三角形线框 (以独立色彩呈现簇划分边缘与拓扑)
 							const uint32_t triBase = m.TriangleOffset;
 							for (uint32_t t = 0; t < m.TriangleCount; ++t)
 							{
@@ -4578,14 +4427,12 @@ namespace World
 								PushOccludedWorldSegment(w2, w0, clusterCol, 1.6f, handle);
 							}
 
-							// 2. 集群背面剔除法线轴锥 (Normal Cone Axis)
 							const glm::vec3 sphereCenterWorld = glm::vec3(world * glm::vec4(m.BoundingCenter, 1.0f));
 							const glm::vec3 coneDirWorld = glm::normalize(normalMatrix * m.ConeAxis);
 							const float coneLen = std::max(0.15f, m.BoundingRadius * 0.40f);
 							PushOccludedWorldSegment(sphereCenterWorld, sphereCenterWorld + coneDirWorld * coneLen, coneCol, 2.0f, handle);
 						}
 
-						// 3. 实体头顶 3D 悬浮标牌 (Meshlet Telemetry Badge)
 						const glm::vec3 entCenter = glm::vec3(world[3]);
 						const glm::vec4 clipPos = overlayCamera.ViewProjection * glm::vec4(entCenter + glm::vec3(0.0f, xf.Scale.y * 0.55f + 0.35f, 0.0f), 1.0f);
 						if (clipPos.w > 0.05f)
@@ -4613,8 +4460,7 @@ namespace World
 						}
 					}
 
-					// ---- 选中白盒原型线框 (WhiteboxComponent) ----
-					// 严格遵循面法线朝向与静态遮挡剔除，彻底杜绝线条穿透遮挡物与自身
+// ----------------------------------------------------------------------------
 					if (selected.IsValid() && selected.HasComponent<WhiteboxComponent>() &&
 						selected.HasComponent<TransformComponent>())
 					{
@@ -4792,7 +4638,7 @@ namespace World
 						}
 					}
 
-					// ---- 选中样条线与控制点 3D 曲线 (SplineComponent) ----
+// ----------------------------------------------------------------------------
 					Entity splineEntity;
 					if (selected.IsValid())
 					{
@@ -4924,7 +4770,7 @@ namespace World
 					}
 
 					
-					// ---- 辅助遮挡圆环绘制 (顶点测试+二分边缘，极速60FPS且杜绝穿透) ----
+// ----------------------------------------------------------------------------
 					auto drawOccludedCircle = [&](const glm::vec3& center, float radius, int planeAxis,
 						const Wui::WuiColor& col, float th, entt::entity ign)
 					{
@@ -4940,7 +4786,7 @@ namespace World
 							glm::vec3 curPoint = center;
 							if (planeAxis == 0) // YZ
 								curPoint += glm::vec3(0.0f, ca, sa);
-							else if (planeAxis == 1) // XZ (水平)
+							else if (planeAxis == 1)
 								curPoint += glm::vec3(ca, 0.0f, sa);
 							else // XY
 								curPoint += glm::vec3(ca, sa, 0.0f);
@@ -4988,7 +4834,7 @@ namespace World
 						}
 					};
 
-					// ---- 1. PCG 生态群落程序化散布视口可视化 (BiomePCGComponent) ----
+// ----------------------------------------------------------------------------
 					if (selected.IsValid() && selected.HasComponent<BiomePCGComponent>() &&
 						selected.HasComponent<TransformComponent>())
 					{
@@ -4996,22 +4842,18 @@ namespace World
 						const auto& xf = selected.GetComponent<TransformComponent>();
 						const glm::vec3 entCenter = xf.Location;
 
-						// 空间变换尺度一致性：半径与体积高度严格遵循 Transform.Scale 与 BoundsExtents
 						const float scaleFactor = std::max({ std::abs(xf.Scale.x), std::abs(xf.Scale.z), 0.1f });
 						const float pcgRadius = std::max(2.0f, pcg.BoundsRadius * scaleFactor);
 						const float heightScale = std::max(std::abs(xf.Scale.y), 0.1f);
 						const float halfH = std::max(2.0f, pcg.BoundsHeight * heightScale);
 
-						// 1. 绘制带深度遮挡剔除的 3D 生成空间体积线框（双圆环 + 4 立柱）
 						const Wui::WuiColor pcgGold { 0.95f, 0.80f, 0.20f, 0.90f };
 						const Wui::WuiColor pcgDimGold { 0.95f, 0.80f, 0.20f, 0.40f };
 
-						// 底部圆环与顶部圆环 (执行逐段深度遮挡)
 						drawOccludedCircle(glm::vec3(entCenter.x, entCenter.y - halfH, entCenter.z), pcgRadius, 1, pcgGold, 2.0f, selectedHandle);
 						drawOccludedCircle(glm::vec3(entCenter.x, entCenter.y + halfH, entCenter.z), pcgRadius, 1, pcgGold, 2.0f, selectedHandle);
 						drawOccludedCircle(entCenter, pcgRadius * 0.5f, 1, pcgDimGold, 1.2f, selectedHandle);
 
-						// 4 根垂直连接柱 (深度遮挡)
 						for (int colIdx = 0; colIdx < 4; ++colIdx)
 						{
 							const float angle = static_cast<float>(colIdx) * 1.57079632679f;
@@ -5021,7 +4863,6 @@ namespace World
 								glm::vec3(px, entCenter.y + halfH, pz), pcgGold, 1.8f, selectedHandle);
 						}
 
-						// 2. 在地表绘制纯净空间点云 (依据图层 ColorTag 渲染，零写死假生态)
 						const bool hasSharedPoints = PCGBiomeGenerator::IsSharedPreviewActive() && !PCGBiomeGenerator::GetSharedPreviewPoints().empty();
 						const auto& previewPoints = hasSharedPoints ? PCGBiomeGenerator::GetSharedPreviewPoints() : g_PCGPreviewState.Points;
 						const bool previewActive = hasSharedPoints || (g_PCGPreviewState.Active && g_PCGPreviewState.TargetEntity == selectedHandle && !g_PCGPreviewState.Points.empty());
@@ -5056,7 +4897,6 @@ namespace World
 						}
 						else
 						{
-							// 动态快速采样预览网格 (10x10)，保持缩放一致性
 							constexpr int kGrid = 10;
 							const float kStep = std::max(2.0f, (pcgRadius * 2.0f) / static_cast<float>(kGrid));
 							const float cs = 0.25f * scaleFactor;
@@ -5084,7 +4924,6 @@ namespace World
 							}
 						}
 
-						// 3. 若开启样条道路自动平整，绘制道路双侧过渡放坡边界线
 						if (pcg.AutoDeformTerrain != 0)
 						{
 							const Wui::WuiColor roadSlopeCol { 0.90f, 0.75f, 0.30f, 0.80f };
@@ -5108,8 +4947,8 @@ namespace World
 									if (totalLen > 1.0f)
 									{
 										const float halfW = splineComp.RoadWidth * 0.5f;
-										const float slopeMargin = 3.0f; // 过渡放坡宽度
-										const float step = 2.0f; // 2.0m 采样步长保证极速且平滑
+										const float slopeMargin = 3.0f;
+										const float step = 2.0f;
 										const int numSamples = static_cast<int>(totalLen / step);
 										glm::vec3 prevLeftSlope(0.0f), prevRightSlope(0.0f);
 										bool prevLeftVis = false, prevRightVis = false;
@@ -5149,7 +4988,7 @@ namespace World
 					}
 
 
-					// ---- 2. EQS 战术掩体查询可视化 (BehaviorTree / 全局预览点云) ----
+// ----------------------------------------------------------------------------
 					const bool hasBtPreview = g_EQSPreviewState.Evaluated && !g_EQSPreviewState.Candidates.empty();
 
 					if (hasBtPreview)
@@ -5160,12 +4999,10 @@ namespace World
 						uint32_t threatHint = g_EQSPreviewState.ThreatEntityHint;
 						uint8_t bestCoverFound = g_EQSPreviewState.Evaluated ? 1 : 0;
 
-						// 1. 绘制查询范围圆环（青色 0.2f, 0.8f, 0.95f, 0.85f）
 						const Wui::WuiColor eqsCyan { 0.20f, 0.80f, 0.95f, 0.85f };
 						drawOccludedCircle(querierPos, queryR, 1, eqsCyan, 2.0f, targetHandle);
 						drawOccludedCircle(querierPos, queryR * 0.5f, 1, Wui::WuiColor{ 0.20f, 0.80f, 0.95f, 0.40f }, 1.2f, targetHandle);
 
-						// 2. 威胁源位置标记（红色十字球）与射击视线射线
 						const glm::vec3 threatPos = g_EQSPreviewState.ThreatPos;
 						const Wui::WuiColor threatColor { 0.95f, 0.15f, 0.15f, 0.95f };
 						const float tCross = 0.5f;
@@ -5173,10 +5010,8 @@ namespace World
 						PushOccludedWorldSegment(threatPos - glm::vec3(0, tCross, 0), threatPos + glm::vec3(0, tCross, 0), threatColor, 2.2f, targetHandle);
 						PushOccludedWorldSegment(threatPos - glm::vec3(0, 0, tCross), threatPos + glm::vec3(0, 0, tCross), threatColor, 2.2f, targetHandle);
 						drawOccludedCircle(threatPos, 0.35f, 1, threatColor, 1.8f, targetHandle);
-						// 射击视线射线 (Threat -> Querier)
 						PushOccludedWorldSegment(threatPos, querierPos, Wui::WuiColor{ 0.95f, 0.25f, 0.15f, 0.65f }, 1.4f, targetHandle);
 
-						// 3. 绘制三维多维热力候选网格点阵 (深红(淘汰/暴露) -> 橙黄(及格) -> 荧光翠绿(最优))
 						if (!g_EQSPreviewState.Candidates.empty())
 						{
 							float minScore = 1e9f;
@@ -5199,7 +5034,6 @@ namespace World
 							{
 								if (cand.FilteredOut)
 								{
-									// 硬过滤淘汰点：深暗红微缩十字标记
 									const Wui::WuiColor cCol { 0.55f, 0.06f, 0.08f, 0.45f };
 									const float cs = 0.10f;
 									PushOccludedWorldSegment(cand.Position - glm::vec3(cs, 0, 0), cand.Position + glm::vec3(cs, 0, 0), cCol, 1.0f, targetHandle);
@@ -5207,8 +5041,6 @@ namespace World
 									continue;
 								}
 
-								// 根据 TotalScore 计算平滑多维热力渐变颜色:
-								// 深红(淘汰/暴露) -> 橙黄(及格) -> 荧光翠绿(最优)
 								const float t = std::clamp((cand.TotalScore - minScore) / (maxScore - minScore), 0.0f, 1.0f);
 								Wui::WuiColor cCol;
 								if (t < 0.5f)
@@ -5233,7 +5065,6 @@ namespace World
 								PushOccludedWorldSegment(cand.Position - glm::vec3(cs, 0, 0), cand.Position + glm::vec3(cs, 0, 0), cCol, thickness, targetHandle);
 								PushOccludedWorldSegment(cand.Position - glm::vec3(0, 0, cs), cand.Position + glm::vec3(0, 0, cs), cCol, thickness, targetHandle);
 
-								// 优秀高分点位增设纵向战术光标
 								if (t > 0.85f)
 								{
 									PushOccludedWorldSegment(cand.Position, cand.Position + glm::vec3(0.0f, 0.40f, 0.0f), cCol, thickness, targetHandle);
@@ -5242,21 +5073,17 @@ namespace World
 						}
 
 
-						// 4. 绘制最优战术站位：金黄战术菱形 Marker（0.98f, 0.85f, 0.15f, 1.0f）与垂直地面引导光柱
 						if (bestCoverFound != 0 || g_EQSPreviewState.Evaluated)
 						{
 							const glm::vec3 bestCover = g_EQSPreviewState.Evaluated
 								? g_EQSPreviewState.BestCoverPos : (querierPos + glm::vec3(5.0f, 0.0f, 5.0f));
 							const Wui::WuiColor goldMarker { 0.98f, 0.85f, 0.15f, 1.0f };
 
-							// 垂直引导光柱 (3.8m 高度)
 							PushOccludedWorldSegment(bestCover, bestCover + glm::vec3(0.0f, 3.8f, 0.0f), goldMarker, 2.8f, targetHandle);
 
-							// 地面同心战术目标圆环
 							drawOccludedCircle(bestCover, 0.50f, 1, goldMarker, 2.2f, targetHandle);
 							drawOccludedCircle(bestCover, 1.00f, 1, Wui::WuiColor{ 0.98f, 0.85f, 0.15f, 0.45f }, 1.5f, targetHandle);
 
-							// 金黄战术菱形 (八面体 Diamond Marker, 悬浮在 1.6m 战术瞄准线高度)
 							const float dSz = 0.45f;
 							const float dH = 1.6f;
 							const glm::vec3 pN = bestCover + glm::vec3(0, dH, dSz);
@@ -5266,19 +5093,16 @@ namespace World
 							const glm::vec3 pTop = bestCover + glm::vec3(0, dH + dSz, 0);
 							const glm::vec3 pBot = bestCover + glm::vec3(0, dH - dSz, 0);
 
-							// 水平腰线
 							PushOccludedWorldSegment(pN, pE, goldMarker, 2.2f, targetHandle);
 							PushOccludedWorldSegment(pE, pS, goldMarker, 2.2f, targetHandle);
 							PushOccludedWorldSegment(pS, pW, goldMarker, 2.2f, targetHandle);
 							PushOccludedWorldSegment(pW, pN, goldMarker, 2.2f, targetHandle);
 
-							// 上锥体棱线
 							PushOccludedWorldSegment(pN, pTop, goldMarker, 2.0f, targetHandle);
 							PushOccludedWorldSegment(pE, pTop, goldMarker, 2.0f, targetHandle);
 							PushOccludedWorldSegment(pS, pTop, goldMarker, 2.0f, targetHandle);
 							PushOccludedWorldSegment(pW, pTop, goldMarker, 2.0f, targetHandle);
 
-							// 下锥体棱线
 							PushOccludedWorldSegment(pN, pBot, goldMarker, 2.0f, targetHandle);
 							PushOccludedWorldSegment(pE, pBot, goldMarker, 2.0f, targetHandle);
 							PushOccludedWorldSegment(pS, pBot, goldMarker, 2.0f, targetHandle);
@@ -5287,7 +5111,7 @@ namespace World
 					}
 
 
-					// ---- 3. 植被物理推挤 Gizmo (FoliageInteractionComponent) ----
+// ----------------------------------------------------------------------------
 					if (selected.IsValid() && selected.HasComponent<FoliageInteractionComponent>() &&
 						selected.HasComponent<TransformComponent>())
 					{
@@ -5295,14 +5119,12 @@ namespace World
 						const auto& xf = selected.GetComponent<TransformComponent>();
 						const glm::vec3 entCenter = xf.Location;
 
-						// 1. 绘制推挤半径球体线框（赤道水平圆 + 两条垂直经线圆，水蓝色 0.2f, 0.9f, 0.85f, 0.9f）
 						const Wui::WuiColor aquaColor { 0.20f, 0.90f, 0.85f, 0.90f };
 						const float radius = std::max(0.2f, fol.PushRadius);
-						drawOccludedCircle(entCenter, radius, 1, aquaColor, 2.0f, selectedHandle); // 赤道水平圆 (XZ)
-						drawOccludedCircle(entCenter, radius, 0, Wui::WuiColor{ 0.20f, 0.90f, 0.85f, 0.65f }, 1.5f, selectedHandle); // 经线圆 (YZ)
-						drawOccludedCircle(entCenter, radius, 2, Wui::WuiColor{ 0.20f, 0.90f, 0.85f, 0.65f }, 1.5f, selectedHandle); // 经线圆 (XY)
+						drawOccludedCircle(entCenter, radius, 1, aquaColor, 2.0f, selectedHandle);
+						drawOccludedCircle(entCenter, radius, 0, Wui::WuiColor{ 0.20f, 0.90f, 0.85f, 0.65f }, 1.5f, selectedHandle);
+						drawOccludedCircle(entCenter, radius, 2, Wui::WuiColor{ 0.20f, 0.90f, 0.85f, 0.65f }, 1.5f, selectedHandle);
 
-						// 2. 绘制推挤倒伏向量箭头
 						glm::vec3 disp(fol.PushStrength, 0.0f, fol.PushStrength * 0.5f);
 						if (g_FoliagePreviewState.TargetEntity == selectedHandle && g_FoliagePreviewState.Active)
 							disp = g_FoliagePreviewState.Displacement;
@@ -5319,7 +5141,6 @@ namespace World
 						PushOccludedWorldSegment(arrowEnd, arrowEnd - arrowDir * 0.35f + arrowSide, arrowCol, 2.2f, selectedHandle);
 						PushOccludedWorldSegment(arrowEnd, arrowEnd - arrowDir * 0.35f - arrowSide, arrowCol, 2.2f, selectedHandle);
 
-						// 3. 地表接触圆形印记 (LeaveTracks)
 						if (fol.LeaveTracks != 0)
 						{
 							const Wui::WuiColor trackCol { 0.10f, 0.80f, 0.60f, 0.80f };
@@ -5331,7 +5152,7 @@ namespace World
 						}
 					}
 
-					// ---- 物理画笔视口贴地光圈与 HUD (PhysicsPainterPanel) ----
+// ----------------------------------------------------------------------------
 					if (isPainterMode && PhysicsPainterPanel::IsActive() && !play && (focused || hovered))
 					{
 						const glm::vec2 mousePos = ctx.Input().MousePos;
@@ -5447,7 +5268,6 @@ namespace World
 						}
 					}
 
-				// 取证(与相机视锥同口径):脚本可断言"画了几个、覆盖到哪",不靠像素。
 				if ((lightCount > 0 || colliderCount > 0 || audioCount > 0) && std::getenv("WLD_TRACE_UI"))
 				{
 					static uint64_t lastOverlayLog = ~0ull;
@@ -5464,14 +5284,11 @@ namespace World
 			}
 		}
 
-		// ---- 双轨制视口辅助系统: 轨道一 (地面参考标尺 1m/10m) + 轨道二 (世界分区宏观沙盘 64m) ----
+// ----------------------------------------------------------------------------
 		const Wui::GizmoCamera levelCam = m_Host.GetGizmoCamera();
 		const glm::vec3 camPos = levelCam.Position;
-		// 复用前面已获取的 currentVp, currentProj, isOrtho
 
 		// ==================== Ground Reference Grid ====================
-		// 1. Free 自由漫游、Top 顶视、Bottom 底视下：地面位于 XZ 平面，由 SceneRenderer 原生 GPU 深度通道渲染，保证 100% 铺满视口、绝无半截黑屏截断；
-		// 2. 纯立面视角 (Front/Back/Right/Left) 下：视线正对立面，由 WUI 在 XY 或 ZY 竖直平面绘制铺满视口的参考坐标图纸。
 		const bool showGrid = m_Host.IsReferenceGridEnabled();
 		const bool isElevationView = (currentVp == World::ViewportViewpoint::Front || currentVp == World::ViewportViewpoint::Back ||
 			currentVp == World::ViewportViewpoint::Right || currentVp == World::ViewportViewpoint::Left);
@@ -5509,7 +5326,6 @@ namespace World
 
 			if (currentVp == World::ViewportViewpoint::Front || currentVp == World::ViewportViewpoint::Back)
 			{
-				// XY 立面参考网格: 水平 X, 垂直 Y
 				const float rawMinX = std::min({ wc[0].x, wc[1].x, wc[2].x, wc[3].x });
 				const float rawMaxX = std::max({ wc[0].x, wc[1].x, wc[2].x, wc[3].x });
 				const float rawMinY = std::min({ wc[0].y, wc[1].y, wc[2].y, wc[3].y });
@@ -5541,7 +5357,6 @@ namespace World
 			}
 			else if (currentVp == World::ViewportViewpoint::Right || currentVp == World::ViewportViewpoint::Left)
 			{
-				// ZY 立面参考网格: 水平 Z, 垂直 Y
 				const float rawMinZ = std::min({ wc[0].z, wc[1].z, wc[2].z, wc[3].z });
 				const float rawMaxZ = std::max({ wc[0].z, wc[1].z, wc[2].z, wc[3].z });
 				const float rawMinY = std::min({ wc[0].y, wc[1].y, wc[2].y, wc[3].y });
@@ -5573,7 +5388,6 @@ namespace World
 			}
 		}
 
-		// 视口右上角 HUD 基础数据声明
 		size_t entityCount = 0;
 		if (const Ref<Scene> gridScene = m_Host.GetActiveScene())
 		{
@@ -5738,7 +5552,6 @@ namespace World
 					}
 				}
 
-				// 2. 特定区域局部覆盖呈现 (PartitionVolumeComponent 3D包围盒与细网格)
 				const Ref<Scene> activeScene = m_Host.GetActiveScene();
 			if (activeScene)
 				{
@@ -5778,7 +5591,6 @@ namespace World
 								volumeBoxColor, 1.8f);
 						}
 
-						// 盒内地表细分网格呈现
 						const float subCell = static_cast<float>(pvc.OverrideCellSize > 0 ? pvc.OverrideCellSize : 16);
 						const Wui::WuiColor subGridColor { theme.Warning.R, theme.Warning.G, theme.Warning.B, 0.28f };
 						const float startX = std::floor((center.x - h.x) / subCell) * subCell;
@@ -5870,7 +5682,6 @@ namespace World
 			std::snprintf(hudLine2, sizeof(hudLine2),
 				"Layers: [%s] | Entities: %zu", layersText.c_str(), entityCount);
 
-		// 视口状态卡片延后至 3D 导航网格图层之后绘制，确保 2D UI 永远位于 3D 调试线框之上
 
 		// ⑥ Fly-through camera speed floating badge centered in viewport
 		if (m_Host.IsFlyNavigating() || m_Host.GetFlySpeedTimer() > 0.0f)
@@ -5902,16 +5713,11 @@ namespace World
 
 		// ---- Camera Picture-in-Picture Preview ----
 		//
-		// 物理调试线框(P1b D6)也画在这一段之前:P4-U4 起开关有两处来源 ——
-		// 场景头 `World.physics_debug`(设置面板可改、随场景保存)或环境变量
-		// `WLD_PHYSICS_DEBUG`(自动化/一次性诊断,保持向后兼容)。
 		const Ref<Scene> debugToggleScene = m_Host.GetActiveScene();
 		const bool physicsDebugEnabled = std::getenv("WLD_PHYSICS_DEBUG") != nullptr
 			|| (debugToggleScene && debugToggleScene->GetWorldSettings().PhysicsDebug);
 		if (physicsDebugEnabled)
 		{
-			// P1b D6:3D 物理调试线框(碰撞体世界空间线段,复用视锥那套投影/裁剪)。
-			// 只在世界已启动(Play/Simulate)时存在;缓冲按帧复用,避免每帧分配。
 			const Ref<Scene> physicsScene = m_Host.GetActiveScene();
 			if (physicsScene && physicsScene->IsPhysics3DRunning())
 			{
@@ -5923,7 +5729,6 @@ namespace World
 					const Wui::GizmoCamera debugCamera = m_Host.GetGizmoCamera();
 					const Wui::WuiColor physicsColor = theme.Success;
 					{
-						// P1c-W3.4:物理调试线框的裁剪走库件 Wui::ClipScope。
 						Wui::ClipScope physicsClip(ctx, sceneRect);
 						for (const DebugLine& line : physicsLines)
 						{
@@ -5948,7 +5753,6 @@ namespace World
 			}
 		}
 
-						// 代理路径缓存结构体与哈希表
 		struct CachedAgentPath
 		{
 			glm::vec3 LastStart { 1e9f };
@@ -5961,9 +5765,6 @@ namespace World
 		static std::unordered_map<uint32_t, CachedAgentPath> s_AgentPathCache;
 
 // ---- 3D NavMesh & AI Navigation Visualization ----
-		// 3D 几何要素（多边形半透明填充面、边界轮廓线、代理圆柱体、路径折线、障碍盒）已全面移交 SceneRenderer
-		// 并在原生 GPU 渲染流中进行硬件像素级深度测试 (DepthTest = true, DepthWrite = false)；
-		// ViewportPanel 仅在屏幕空间保留 2D 文本标牌气泡。
 		const bool anyNavRequested = !play && (s_ShowNavMesh ||
 			NavMeshPanel::ShowPolygons ||
 			NavMeshPanel::ShowPaths ||
@@ -6107,14 +5908,12 @@ namespace World
 			Wui::PanelBackground(ctx, previewRect, theme.WindowBg, 3.0f);
 			Label(ctx, { previewRect.X + 6.0f, previewRect.Y + 3.0f },
 				"相机: " + previewLabel, theme.Text, 12.0f);
-			// UV 与主视口一致(场景纹理按 {0,1,1,-1} 贴,预览渲染器同一条路径)。
 			Image(ctx, { previewRect.X + 1.0f, previewRect.Y + 18.0f, previewRect.W - 2.0f, previewRect.H - 19.0f },
 				previewTexture, { 0, 1, 1, -1 }, theme);
-			// P1c-W3.4:描边走库件(与手写 RectOutline 逐字段等价:色/圆角 3/厚度 1)。
 			Wui::HighlightOutline(ctx, previewRect, theme.Border, 3.0f, 1.0f);
 		}
 
-		// ---- W5-L1:文档场景外部改动提示:只提示 + 一键重开,**不自动替换**文档 ----
+// ----------------------------------------------------------------------------
 		if (bannerVisible)
 		{
 			Wui::PanelBackground(ctx, bannerRect, theme.Warning, 3.0f);
@@ -6125,8 +5924,6 @@ namespace World
 			if (Button(ctx, Wui::HashId("scene.external.reopen"),
 				{ bannerRect.X + bannerRect.W - 104.0f, bannerRect.Y + 3.0f, 96.0f, 20.0f }, "重新打开", theme))
 				m_Host.ReopenExternalScene();
-			// P1c-W3.4:描边走库件(与手写 RectOutline 逐字段等价)。注:该横幅要"场景文件被外部改"
-			// 才出现,本片未驱动该状态(报告 §5.4 未做项);同一条命令的另一处(预览小窗边框)已实测。
 			Wui::HighlightOutline(ctx, bannerRect, theme.Border, 3.0f, 1.0f);
 		}
 		(void)theme;
@@ -6178,7 +5975,6 @@ namespace World
 
 	bool ViewportPanel::OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt)
 	{
-		// P: 切换 3D 导航网格 (NavMesh) 视口显示 (industry standard shortcut)
 		if (!ctrl && !shift && !alt && keyCode == KeyCodes::P)
 		{
 			SetNavMeshVisible(!s_ShowNavMesh);

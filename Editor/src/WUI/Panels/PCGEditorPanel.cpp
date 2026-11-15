@@ -189,14 +189,12 @@ namespace World
 		const float contentW = rect.W - pad * 2.0f;
 		float curY = rect.Y + 4.0f;
 
-		// 1. 头部徽章
 		const Wui::WuiRect badgeRect { startX, curY, 260.0f, 18.0f };
 		const Wui::WuiColor badgeBg { 0.35f, 0.28f, 0.08f, 0.35f };
 		const Wui::WuiColor badgeBorder { 0.95f, 0.78f, 0.20f, 0.90f };
 		Wui::Badge(ctx, badgeRect, "PCG GRAPH & SPATIAL WORKBENCH", badgeBg, badgeBorder, theme, 10.5f, true, 3.0f);
 		curY += 24.0f;
 
-		// 2. 场景实体双向绑定栏
 		auto activeScene = host.GetActiveScene();
 		Entity boundEntity;
 		if (activeScene)
@@ -268,7 +266,6 @@ namespace World
 			Wui::Label(ctx, { startX + 8.0f, curY + 2.0f }, tagStr.c_str(), theme.Success, theme.FontSizeSmall);
 			curY += 26.0f;
 
-			// 双向同步参数至面板内部变量
 			m_BoundsRadius = comp.BoundsRadius;
 			m_BoundsHeight = comp.BoundsHeight;
 			m_DensityMultiplier = comp.DensityMultiplier;
@@ -278,11 +275,9 @@ namespace World
 			m_LivePreview = comp.LivePreview;
 		}
 
-		// 状态反馈文本
 		Wui::Label(ctx, { startX, curY }, m_StatusFeedback.c_str(), theme.Accent, theme.FontSizeSmall);
 		curY += 20.0f;
 
-		// 3. 选项卡: [规则管线] [空间散布] [道路放坡] [遥测诊断]
 		const std::vector<std::string> tabs = {
 			"规则管线 (Rules)",
 			"空间散布 (Scatter)",
@@ -344,7 +339,6 @@ namespace World
 
 		PCGRuleGraphDesc& graph = PCGBiomeGenerator::GetMutableRuleGraph();
 
-		// 顶部图层操作按钮组: [+ 新建图层] [保存资产] [载入资产] [↺ 清空白纸]
 		const float btnW4 = (contentW - theme.PadSmall * 4.0f) / 5.0f;
 		if (Wui::Button(ctx, Wui::HashId("pcg.btn.add_layer"), { startX, curY, btnW4, 24.0f }, "+ 新增图层", theme))
 		{
@@ -461,7 +455,6 @@ namespace World
 		}
 		curY += 26.0f;
 
-		// 全局基础采样步长与空间扰动
 		Wui::Label(ctx, { startX, curY + 2.0f }, "基础采样步长 (Sample Spacing m) 与 抖动系数 (Jitter):", theme.Text, theme.FontSizeSmall);
 		curY += 20.0f;
 		if (Wui::DragFloat(ctx, Wui::HashId("pcg.sample_spacing"), { startX, curY, halfW, 22.0f }, graph.SampleSpacing, 0.2f, 0.2f, 50.0f, theme))
@@ -476,7 +469,6 @@ namespace World
 		}
 		curY += 28.0f;
 
-		// 若当前图层为空，绘制纯净空状态引导卡片
 		if (graph.Layers.empty())
 		{
 			const Wui::WuiRect emptyRect { startX, curY, contentW, 80.0f };
@@ -489,7 +481,6 @@ namespace World
 			return;
 		}
 
-		// 绘制各个图层卡片
 		int layerToDelete = -1;
 		for (size_t i = 0; i < graph.Layers.size(); ++i)
 		{
@@ -506,7 +497,6 @@ namespace World
 
 			float cardRowY = curY + 6.0f;
 
-			// 折叠/展开按钮
 			const Wui::WuiRect foldBtnRect { startX + 6.0f, cardRowY, 20.0f, 22.0f };
 			auto foldTheme = theme;
 			foldTheme.ButtonBg = { 0, 0, 0, 0 };
@@ -517,12 +507,10 @@ namespace World
 				m_ExpandedLayerIdx = isExpanded ? -1 : static_cast<int>(i);
 			}
 
-			// 图层名称
 			char titleBuf[128];
 			std::snprintf(titleBuf, sizeof(titleBuf), "[%zu] %s (包含 %zu 项模型条目)", i + 1, layer.LayerName.c_str(), layer.Entries.size());
 			Wui::Label(ctx, { startX + 32.0f, cardRowY + 2.0f }, titleBuf, theme.Text, theme.FontSizeSmall);
 
-			// 删除按钮
 			const Wui::WuiRect delBtnRect { startX + contentW - 48.0f, cardRowY, 42.0f, 22.0f };
 			auto delTheme = theme;
 			delTheme.Text = Wui::WuiColor{ 0.95f, 0.35f, 0.30f, 1.0f };
@@ -535,7 +523,6 @@ namespace World
 			{
 				cardRowY += 28.0f;
 
-				// 图层名称输入框
 				Wui::Label(ctx, { startX + 10.0f, cardRowY + 2.0f }, "图层名称:", theme.TextMuted, theme.FontSizeSmall);
 				char nameBuf[128];
 				std::snprintf(nameBuf, sizeof(nameBuf), "%s", layer.LayerName.c_str());
@@ -547,13 +534,11 @@ namespace World
 					host.MarkDocumentDirty();
 				}
 
-				// 图层优先级
 				Wui::Label(ctx, { startX + 245.0f, cardRowY + 2.0f }, "优先级:", theme.TextMuted, theme.FontSizeSmall);
 				Wui::DragFloat(ctx, Wui::HashId(("pcg.layer.prio." + std::to_string(i)).c_str()),
 					{ startX + 295.0f, cardRowY, contentW - 305.0f, 22.0f }, layer.Priority, 0.1f, 0.1f, 10.0f, theme);
 				cardRowY += 26.0f;
 
-				// 标高过滤范围 (Min / Max)
 				Wui::Label(ctx, { startX + 10.0f, cardRowY + 2.0f }, "标高区间 (m):", theme.TextMuted, theme.FontSizeSmall);
 				const float filterHalfW = (contentW - 130.0f) * 0.5f;
 				Wui::DragFloat(ctx, Wui::HashId(("pcg.layer.elev_min." + std::to_string(i)).c_str()),
@@ -562,7 +547,6 @@ namespace World
 					{ startX + 110.0f + filterHalfW + 4.0f, cardRowY, filterHalfW, 20.0f }, layer.ElevationBand.Max, 1.0f, -5000.0f, 5000.0f, theme);
 				cardRowY += 24.0f;
 
-				// 坡度过滤范围 (Min / Max deg)
 				Wui::Label(ctx, { startX + 10.0f, cardRowY + 2.0f }, "坡度区间 (deg):", theme.TextMuted, theme.FontSizeSmall);
 				Wui::DragFloat(ctx, Wui::HashId(("pcg.layer.slope_min." + std::to_string(i)).c_str()),
 					{ startX + 110.0f, cardRowY, filterHalfW, 20.0f }, layer.SlopeDegrees.Min, 0.5f, 0.0f, 90.0f, theme);
@@ -570,7 +554,6 @@ namespace World
 					{ startX + 110.0f + filterHalfW + 4.0f, cardRowY, filterHalfW, 20.0f }, layer.SlopeDegrees.Max, 0.5f, 0.0f, 90.0f, theme);
 				cardRowY += 24.0f;
 
-				// 密度过滤遮罩 (Min / Max 0..1)
 				Wui::Label(ctx, { startX + 10.0f, cardRowY + 2.0f }, "噪声密度遮罩:", theme.TextMuted, theme.FontSizeSmall);
 				Wui::DragFloat(ctx, Wui::HashId(("pcg.layer.mask_min." + std::to_string(i)).c_str()),
 					{ startX + 110.0f, cardRowY, filterHalfW, 20.0f }, layer.DensityMask.Min, 0.02f, 0.0f, 1.0f, theme);
@@ -578,7 +561,6 @@ namespace World
 					{ startX + 110.0f + filterHalfW + 4.0f, cardRowY, filterHalfW, 20.0f }, layer.DensityMask.Max, 0.02f, 0.0f, 1.0f, theme);
 				cardRowY += 26.0f;
 
-				// 生成模型条目管理
 				char entSummary[128];
 				std::snprintf(entSummary, sizeof(entSummary), "绑定模型资产条目: %zu 项", layer.Entries.size());
 				Wui::Label(ctx, { startX + 10.0f, cardRowY + 2.0f }, entSummary, theme.Accent, theme.FontSizeSmall);
@@ -596,7 +578,6 @@ namespace World
 				}
 				cardRowY += 26.0f;
 
-				// 遍历绘制该图层下的所有模型资产条目 (完整闭环用户层配置与资产选择)
 				int entryToDelete = -1;
 				for (size_t j = 0; j < layer.Entries.size(); ++j)
 				{
@@ -609,7 +590,6 @@ namespace World
 					const float innerX = startX + 14.0f;
 					const float innerW = contentW - 28.0f;
 
-					// 子行 1: [条目序号] 条目名称 | 权重 | 移除按钮
 					char entTitle[64];
 					std::snprintf(entTitle, sizeof(entTitle), "[%zu] 名称:", j + 1);
 					Wui::Label(ctx, { innerX, entSubY + 2.0f }, entTitle, theme.Text, theme.FontSizeSmall);
@@ -635,7 +615,6 @@ namespace World
 					}
 					entSubY += 24.0f;
 
-					// 子行 2: 模型资产下拉选择 (SearchableCombo) + 浏览弹窗按钮
 					Wui::Label(ctx, { innerX, entSubY + 2.0f }, "模型资产 (.wmodel):", theme.TextMuted, theme.FontSizeSmall);
 					std::string meshPath = entry.MeshAsset.HasPath() ? StringPool::Get().PathOf(entry.MeshAsset.Path) : "";
 					auto& meshOptions = m_CachedMeshOptions;
@@ -676,7 +655,6 @@ namespace World
 					}
 					entSubY += 24.0f;
 
-					// 子行 3: 材质覆盖下拉选择 (SearchableCombo) + 浏览弹窗按钮
 					Wui::Label(ctx, { innerX, entSubY + 2.0f }, "材质覆盖 (.wmat):", theme.TextMuted, theme.FontSizeSmall);
 					std::string matPath = entry.MaterialAsset.HasPath() ? StringPool::Get().PathOf(entry.MaterialAsset.Path) : "";
 					auto& matOptions = m_CachedMaterialOptions;
@@ -717,7 +695,6 @@ namespace World
 					}
 					entSubY += 24.0f;
 
-					// 子行 4: 缩放范围与地表法线对齐
 					Wui::Label(ctx, { innerX, entSubY + 2.0f }, "缩放 (Min/Max):", theme.TextMuted, theme.FontSizeSmall);
 					Wui::DragFloat(ctx, Wui::HashId(("pcg.ent.smin." + std::to_string(i) + "." + std::to_string(j)).c_str()),
 						{ innerX + 90.0f, entSubY, 45.0f, 20.0f }, entry.ScaleRange.x, 0.05f, 0.1f, 5.0f, theme);
@@ -766,7 +743,6 @@ namespace World
 
 		const float halfW = (contentW - theme.PadSmall) * 0.5f;
 
-		// 全局密度倍数 与 尺度扰动
 		Wui::Label(ctx, { startX, curY + 2.0f }, "全局空间密度倍数:", theme.Text, theme.FontSizeSmall);
 		if (Wui::DragFloat(ctx, Wui::HashId("pcg.density_mult"), { startX + 130.0f, curY, halfW - 130.0f, 22.0f }, m_DensityMultiplier, 0.1f, 0.05f, 10.0f, theme))
 		{
@@ -784,7 +760,6 @@ namespace World
 		Wui::DragFloat(ctx, Wui::HashId("pcg.scale_mult"), { startX + halfW + theme.PadSmall + 95.0f, curY, halfW - 95.0f, 22.0f }, m_ScaleMultiplier, 0.05f, 0.2f, 3.0f, theme);
 		curY += 26.0f;
 
-		// 保护手绘植被
 		bool preserve = m_PreserveHandPainted;
 		if (Wui::Checkbox(ctx, Wui::HashId("pcg.chk.preserve_hand"), { startX, curY, contentW, 22.0f },
 			" 保护手绘植被 (增量烘焙仅替换 PCG 实例，不改动手绘植被)", preserve, theme))
@@ -794,7 +769,6 @@ namespace World
 		}
 		curY += 28.0f;
 
-		// 按钮 1: 解算点云并实时视口预览
 		if (Wui::Button(ctx, Wui::HashId("pcg.btn.generate_cloud"), { startX, curY, halfW, 26.0f }, "1. 解算点云并实时预览 (Preview)", theme))
 		{
 			auto activeScene = host.GetActiveScene();
@@ -831,7 +805,6 @@ namespace World
 			}
 		}
 
-		// 按钮 2: 物化烘焙至场景植被/实体
 		if (Wui::Button(ctx, Wui::HashId("pcg.btn.bake_foliage"), { startX + halfW + theme.PadSmall, curY, halfW, 26.0f }, "2. 物化烘焙至场景 (Bake)", theme))
 		{
 			auto activeScene = host.GetActiveScene();
@@ -859,7 +832,6 @@ namespace World
 		}
 		curY += 32.0f;
 
-		// 清空按钮组
 		if (Wui::Button(ctx, Wui::HashId("pcg.btn.clear_pcg_only"), { startX, curY, halfW, 24.0f }, "仅清空 PCG 实例 (保留手绘)", theme))
 		{
 			auto activeScene = host.GetActiveScene();
@@ -1039,7 +1011,6 @@ namespace World
 		}
 		curY += 32.0f;
 
-		// 动态属性集检查视图
 		Wui::Label(ctx, { startX, curY + 2.0f }, "当前点流通用动态属性集 (PCGAttributeSet):", theme.Accent, theme.FontSizeSmall);
 		curY += 22.0f;
 

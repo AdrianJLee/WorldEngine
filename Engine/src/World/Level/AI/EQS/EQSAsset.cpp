@@ -221,7 +221,6 @@ namespace World::EQS
 
 	std::shared_ptr<EQSQuery> EQSAsset::BuildQuery(uint32_t targetHint) const
 	{
-		// 1. 生成器实例化
 		std::shared_ptr<IEQSGenerator> generator;
 		if (GeneratorDesc.Type == "Circle")
 		{
@@ -247,7 +246,6 @@ namespace World::EQS
 		EQSQuery::Builder builder;
 		builder.Named(Name).UsingGenerator(generator);
 
-		// 2. 测试项流水线依次装配
 		for (const auto& t : Tests)
 		{
 			if (!t.Enabled)

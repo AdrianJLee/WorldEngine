@@ -32,7 +32,6 @@ namespace World
 	{
 		const glm::mat4 invView = glm::inverse(view);
 
-		// 从反矩阵反向投影裁剪立方体 [-1, 1]
 		const glm::mat4 sliceProj = glm::perspective(glm::radians(60.0f), 16.0f / 9.0f, splitNear, splitFar);
 		const glm::mat4 invSlice = glm::inverse(sliceProj * view);
 
@@ -78,7 +77,6 @@ namespace World
 
 			outCascades[i].SplitDistance = curSplit;
 
-			// 计算切片角点 (基于相机构造空间)
 			const float tanHalfFov = std::tan(fovYRad * 0.5f);
 			const float nearH = tanHalfFov * prevSplit;
 			const float nearW = nearH * aspectRatio;
@@ -103,31 +101,25 @@ namespace World
 				frustumCenter += corners[k];
 			frustumCenter /= 8.0f;
 
-			// 包围球半径，用于消除相机旋转时的阴影抖动 (Bounding Sphere Stabilization)
 			float sphereRadius = 0.0f;
 			for (int k = 0; k < 8; ++k)
 				sphereRadius = std::max(sphereRadius, glm::distance(corners[k], frustumCenter));
 
-			// 半径对齐到 16 单元格，消除微小浮点呼吸
 			sphereRadius = std::ceil(sphereRadius * 16.0f) / 16.0f;
 
 			outCascades[i].FrustumSphere = glm::vec4(frustumCenter, sphereRadius);
 
-			// 构建光源观察矩阵
 			const glm::vec3 lightEye = frustumCenter - lightDir * (sphereRadius + 100.0f);
 			glm::mat4 lightView = glm::lookAt(lightEye, frustumCenter, std::abs(lightDir.y) > 0.99f ? glm::vec3(0, 0, 1) : up);
 
-			// 纹素级对齐吸附 (Texel Snapping): 杜绝相机平移时的阴影边缘像素抖动
 			const float worldUnitsPerTexel = (sphereRadius * 2.0f) / static_cast<float>(config.ShadowResolution);
 			glm::vec4 shadowOrigin = lightView * glm::vec4(0.0f, 0.0f, 0.0f, 1.0f);
 			shadowOrigin.x = std::round(shadowOrigin.x / worldUnitsPerTexel) * worldUnitsPerTexel;
 			shadowOrigin.y = std::round(shadowOrigin.y / worldUnitsPerTexel) * worldUnitsPerTexel;
-			// 补偿回光源视图矩阵
 			glm::vec4 diff = shadowOrigin - (lightView * glm::vec4(0.0f, 0.0f, 0.0f, 1.0f));
 			lightView[3][0] += diff.x;
 			lightView[3][1] += diff.y;
 
-			// 构造正交投影矩阵
 			const glm::mat4 lightOrtho = glm::ortho(
 				-sphereRadius, sphereRadius,
 				-sphereRadius, sphereRadius,

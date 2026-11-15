@@ -3,14 +3,8 @@
 
 namespace World
 {
-	// PECS(相机组件数据导向化):纯相机参数聚合。
 	//
-	// 这里**不再**继承渲染层 Camera,也不持有投影矩阵 —— 组件只存权威参数;
-	// 投影矩阵是派生量,由 CameraSystem 按(参数, 有效宽高比, 视口)指纹脏标记缓存
-	// (见 Components.h 的 CameraViewComponent)。
 	//
-	// 字段名与声明顺序、默认值都与迁移前的 SceneCamera 完全一致(m_* 是实体文档里
-	// 实际存储的名字),所以存量场景零迁移。唯一变化是类型名(SceneCamera -> CameraSettings)。
 	struct CameraSettings
 	{
 		enum class ProjectionType :int
@@ -49,6 +43,5 @@ namespace World
 		WE_SCHEMA_END
 	};
 
-	// 指纹逐字节比较的前提:enum(int) + 7 个 float,无填充。
 	static_assert(sizeof(CameraSettings) == 32, "CameraSettings must be exactly 32 bytes (enum int + 7 floats)");
 }

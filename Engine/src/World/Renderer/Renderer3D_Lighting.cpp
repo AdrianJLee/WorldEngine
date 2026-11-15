@@ -57,7 +57,6 @@ void Renderer3D::ReportLighting(const LightRig& rig, double shadowPassMillisecon
 		state.Stats.DroppedLights = rig.DroppedLights;
 		state.Stats.ShadowPassMilliseconds = shadowPassMilliseconds;
 
-		// 首帧或"数量/截断/阴影开关"变化时打一行(自动化断言用;逐帧刷屏没有信息量)。
 		const uint32_t directional = rig.Uniforms.LightCounts.x;
 		const uint32_t point = rig.Uniforms.LightCounts.y;
 		const int32_t shadow = rig.Uniforms.ShadowParams.x > 0.5f ? 1 : 0;
@@ -122,11 +121,9 @@ void Renderer3D::BeginShadowPass(const Rhi::Handle<Rhi::CommandBuffer>& commandB
 		State& state = GetState();
 		state.CommandBuffer = commandBuffer;
 		state.ShadowObjectIndex = 0;
-		// D5c-3b:阴影通道与主通道共用蒙皮调色板池,游标同样从 0 起(两者同属一次提交)。
 		state.PaletteCursor = 0;
 		if (!commandBuffer)
 			return;
-		// 阴影贴图是固定尺寸的离屏目标,视口/裁剪按贴图边长设置(管线是动态视口状态)。
 		commandBuffer->SetViewport({ 0.0f, 0.0f, static_cast<float>(state.ShadowMapSize),
 			static_cast<float>(state.ShadowMapSize) });
 		commandBuffer->SetScissor({ 0, 0, state.ShadowMapSize, state.ShadowMapSize });
@@ -148,7 +145,6 @@ uint32_t Renderer3D::SubmitShadow(const Ref<Mesh>& mesh, const glm::mat4& transf
 		const uint32_t slot = Renderer::FrameSlot() % Renderer::FramesInFlight;
 		const uint32_t index = state.ShadowObjectIndex++;
 
-		// 阴影只需要 u_Model(顶点按 u_ShadowViewProjection × u_Model 变换),其余字段留默认。
 		ObjectUniforms uniforms;
 		uniforms.Model = transform;
 		uniforms.EntityId.y = static_cast<int32_t>(state.CurrentShadowCascade);
@@ -184,7 +180,6 @@ uint32_t Renderer3D::SubmitShadowSubmesh(const Ref<Mesh>& mesh, uint32_t submesh
 		const uint32_t slot = Renderer::FrameSlot() % Renderer::FramesInFlight;
 		const uint32_t index = state.ShadowObjectIndex++;
 
-		// 阴影只需要 u_Model(顶点按 u_ShadowViewProjection × u_Model 变换),其余字段留默认。
 		ObjectUniforms uniforms;
 		uniforms.Model = transform;
 		uniforms.EntityId.y = static_cast<int32_t>(state.CurrentShadowCascade);
@@ -234,7 +229,6 @@ uint32_t Renderer3D::GetObjectsPerFrameLimit(){
 
 
 uint32_t Renderer3D::GetShadowMapSize(){
-		// Init 之前/未初始化时退回默认值(测试直接调 BuildLightRig 也走这条)。
 		return GetState().ShadowMapSize;
 	}
 

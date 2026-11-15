@@ -311,7 +311,6 @@ namespace World::Ai
 		root.Object.push_back({ "pass", JsonValue::MakeBool(pass) });
 		root.Object.push_back({ "frames_simulated", JsonValue::MakeNumber(static_cast<double>(framesSimulated)) });
 
-		// 失败项
 		JsonValue failArr;
 		failArr.type = JsonValue::Type::Array;
 		for (const auto& f : failures)
@@ -320,7 +319,6 @@ namespace World::Ai
 		}
 		root.Object.push_back({ "failures", std::move(failArr) });
 
-		// 日志
 		JsonValue logArr;
 		logArr.type = JsonValue::Type::Array;
 		for (const auto& l : logs)
@@ -329,7 +327,6 @@ namespace World::Ai
 		}
 		root.Object.push_back({ "logs", std::move(logArr) });
 
-		// 截图/快照
 		JsonValue capArr;
 		capArr.type = JsonValue::Type::Array;
 		for (const auto& c : captures)
@@ -338,7 +335,6 @@ namespace World::Ai
 		}
 		root.Object.push_back({ "captures", std::move(capArr) });
 
-		// 性能字典
 		JsonValue perfObj;
 		perfObj.type = JsonValue::Type::Object;
 		for (const auto& kv : perf)
@@ -505,8 +501,6 @@ namespace World::Ai
 				}
 				else if (foundScene.extension() == ".wlevel")
 				{
-					// 真实关卡包:逐实体反序列化**全部组件**(MeshRenderer/Camera/Light/RigidBody/Script…),
-					// 不是只读 Tag+Transform 的假加载。
 					WorldContext& context = localContext ? *localContext : Application::Get().GetContext();
 					Level::LevelPackage package;
 					std::string loadError;
@@ -534,7 +528,6 @@ namespace World::Ai
 				}
 				else
 				{
-					// 兼容历史测试用的 Entities YAML(只有 Tag/Transform)。真实工程必须走 .wlevel。
 					try
 					{
 						YAML::Node sDoc = YAML::LoadFile(foundScene.string());
@@ -585,7 +578,6 @@ namespace World::Ai
 		Input::ClearSimulatedKeys();
 		ScriptEngine::ClearScriptErrors();
 
-		// [物理硬门禁] 探测受控玩家实体与 2D/3D 模式，记录初始空间位置
 		Entity playerEntity;
 		glm::vec3 playerStartPos { 0.0f };
 		bool playerFound = false;
@@ -596,7 +588,6 @@ namespace World::Ai
 			return s;
 		};
 
-		// 检查正交相机或 2D 场景标志
 		for (auto handle : targetScene->GetRegistry().view<CameraComponent>())
 		{
 			const auto& cam = targetScene->GetRegistry().get<CameraComponent>(handle);
@@ -613,7 +604,6 @@ namespace World::Ai
 				is2DScene = true;
 		}
 
-		// 寻找玩家受控角色实体
 		for (auto handle : targetScene->GetRegistry().view<TagComponent, TransformComponent>())
 		{
 			const auto& tagComp = targetScene->GetRegistry().get<TagComponent>(handle);
@@ -629,7 +619,6 @@ namespace World::Ai
 			}
 		}
 
-		// 统计移动按键帧数
 		int movementInputFrames = 0;
 		for (const auto& inp : config.inputs)
 		{
@@ -698,7 +687,6 @@ namespace World::Ai
 				Input::UpdateFrameInputState();
 				result.framesSimulated++;
 
-				// 脚本异常硬性拦截：推帧期间若探测到任何脚本解析失败或未捕获异常，立即终止推帧并判负
 				if (ScriptEngine::GetScriptErrorCount() > 0)
 				{
 					for (const auto& err : ScriptEngine::GetRecentScriptErrors())
@@ -718,7 +706,6 @@ namespace World::Ai
 
 		Input::ClearSimulatedKeys();
 
-		// 全量推帧结束后再次确认脚本错误
 		if (ScriptEngine::GetScriptErrorCount() > 0)
 		{
 			for (const auto& err : ScriptEngine::GetRecentScriptErrors())
@@ -741,12 +728,9 @@ namespace World::Ai
 		const auto end = std::chrono::high_resolution_clock::now();
 		const double durationMs = std::chrono::duration<double, std::milli>(end - start).count();
 
-		// 快照:headless 没有渲染面,绝不伪造像素。
-		// 真实画面证据走编辑器 AI 通道的 capture.scene / capture.screen(WeMcp 会自动拉起 Editor)。
 		for (const auto& capPath : config.captures)
 			result.logs.push_back("capture skipped: '" + capPath + "' (headless playtest has no render surface; use capture.scene via Editor MCP)");
 
-		// 真实场景报告:让模型与门禁都能核对"场景里到底有什么"。
 		{
 			const auto& registry = targetScene->GetRegistry();
 			size_t cameras = 0, lights = 0, meshes = 0, meshWithAsset = 0, bodies = 0, audioSources = 0, healthEntities = 0;
@@ -801,7 +785,6 @@ namespace World::Ai
 			result.logs.push_back("scene_report: " + report.Dump());
 		}
 
-		// [物理硬门禁 1] 渲染实体退化零尺寸硬检 (Degenerate zero scale check)
 		for (auto handle : targetScene->GetRegistry().view<TagComponent, TransformComponent>())
 		{
 			const bool isRenderable = targetScene->GetRegistry().any_of<SpriteComponent, MeshRendererComponent>(handle);
@@ -824,7 +807,6 @@ namespace World::Ai
 			}
 		}
 
-		// [物理硬门禁 2] 输入-位移因果因变硬断言 (Input-Kinematics Causality Assertion)
 		if (playerFound && movementInputFrames >= 10 && playerEntity.IsValid())
 		{
 			const glm::vec3 playerEndPos = playerEntity.GetComponent<TransformComponent>().Location;
@@ -1018,7 +1000,6 @@ namespace World::Ai
 			}
 			else if (assertStr.rfind("luau:", 0) == 0)
 			{
-				// 以前这里只把字面量 false 判失败，其余静默通过 —— 那是假自证。
 				const std::string expr = assertStr.substr(5);
 				if (expr != "true")
 				{

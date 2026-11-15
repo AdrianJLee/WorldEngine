@@ -27,7 +27,6 @@ namespace World
 
 	WeatherAtmosphereParams WeatherSystem::GetAtmosphere(const Scene& scene)
 	{
-		// 寻找场景中主相机位置以做生物群系天气体积采样
 		glm::vec3 cameraPos(0.0f);
 		const auto& reg = scene.GetRegistry();
 		for (auto entity : reg.view<CameraComponent, TransformComponent>())
@@ -59,7 +58,6 @@ namespace World
 		if (!globalWeather)
 			return WeatherAtmosphereParams{};
 
-		// 收集场景中所有生效的局部天气体积
 		std::vector<std::pair<glm::mat4, WeatherVolumeComponent>> volumes;
 		for (auto entity : reg.view<WeatherVolumeComponent>())
 		{

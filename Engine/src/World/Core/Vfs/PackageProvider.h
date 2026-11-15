@@ -16,7 +16,7 @@ namespace World::Vfs
 		bool Stat(const Path& path, StatInfo& out, std::error_code& ec) const override;
 
 		static std::shared_ptr<PackageProvider> Open(const std::filesystem::path& pak,
-		                                             std::error_code& ec);   // 失败返回 nullptr
+		                                             std::error_code& ec);
 		static bool BuildFromDirectory(const std::filesystem::path& srcDir,
 		                               const std::filesystem::path& outPak,
 		                               std::error_code& ec);
@@ -27,7 +27,7 @@ namespace World::Vfs
 			uint64_t offset = 0;
 			uint64_t size = 0;
 			uint32_t crc32 = 0;
-			std::string hash;   // 内容指纹(FNV-1a 64 十六进制,W2 可替换算法)
+			std::string hash;
 		};
 
 		PackageProvider(std::filesystem::path pak, std::unordered_map<std::string, Entry> entries);

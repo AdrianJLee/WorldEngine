@@ -40,7 +40,6 @@ namespace World::Wui
 			return codepoint;
 		}
 
-		// 词边界:CJK 与其他非 ASCII 一律算词内字符(与 Ctrl+←/→ 的常见行为一致)。
 		bool IsWordCodepoint(uint32_t codepoint)
 		{
 			return codepoint >= 0x80
@@ -94,7 +93,6 @@ namespace World::Wui
 		if (text == m_Text)
 			return false;
 		const auto isContinuation = [](char c) { return (static_cast<unsigned char>(c) & 0xC0u) == 0x80u; };
-		// 最长公共前缀/后缀(不在 UTF-8 序列中间断开),中间差异作为一次 Replace 提交。
 		size_t prefix = 0;
 		const size_t maxPrefix = std::min(m_Text.size(), text.size());
 		while (prefix < maxPrefix && m_Text[prefix] == text[prefix])
@@ -157,8 +155,6 @@ namespace World::Wui
 	int WuiTextBuffer::AdvanceColumn(int column, uint32_t codepoint) const
 	{
 		if (codepoint == '\t')
-			// W9 review:后端按"固定 4 空格宽"度量 tab(无列上下文),这里必须同口径,
-			// 否则含 tab 的行列号/上下移动与渲染不一致。
 			return column + 4;
 		if (codepoint == '\r')
 			return column;
@@ -324,7 +320,6 @@ namespace World::Wui
 		const int line = LineOfOffset(offset);
 		const auto [start, end] = LineRange(line);
 		const bool crlf = end > start && m_Text[end - 1] == '\r' && end < m_Text.size() && m_Text[end] == '\n';
-		// caret 卡在 '\r' 与 '\n' 之间:只插 '\n',否则会造出 "\r\r\n"。
 		if (crlf && offset == end)
 			return "\n";
 		return crlf ? "\r\n" : "\n";
@@ -344,7 +339,6 @@ namespace World::Wui
 		const int line = LineOfOffset(m_Caret);
 		const auto [start, end] = LineRange(line);
 		std::string inserted = LineTerminatorAt(m_Caret);
-		// 自动缩进:复制当前行前导空白;caret 落在缩进中间时只复制到 caret。
 		size_t indentEnd = start;
 		while (indentEnd < end && (m_Text[indentEnd] == ' ' || m_Text[indentEnd] == '\t'))
 			++indentEnd;
@@ -361,7 +355,6 @@ namespace World::Wui
 		const int firstLine = LineOfOffset(selStart);
 		int lastLine = LineOfOffset(selEnd);
 		const bool multiLine = selEnd > selStart && lastLine > firstLine;
-		// 选区正好停在行首时,该行不参与缩进(常见编辑器行为)。
 		if (multiLine && selEnd == LineRange(lastLine).first)
 			--lastLine;
 
@@ -391,8 +384,6 @@ namespace World::Wui
 			return;
 		}
 
-		// 多行:整块替换成一步(单次撤销)。行内容含尾部 '\r',用 '\n' 重新拼接后
-		// CRLF 原样保留。
 		const size_t blockStart = LineRange(firstLine).first;
 		const size_t blockEnd = LineRange(lastLine).second;
 		std::string transformed;

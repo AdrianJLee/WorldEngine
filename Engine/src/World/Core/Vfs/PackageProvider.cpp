@@ -12,12 +12,7 @@ namespace World::Vfs
 {
 	namespace
 	{
-		// 包格式 v2("WPAK2"):
 		//   header(16B): uint32 magic="WPAK" uint32 version=2 uint32 jsonLen uint32 indexCrc32
-		//   index: jsonLen 字节 JSON { "version":2, "entries":[ {path,hash,offset,size,crc32}... ] }
-		//   blobs: 紧随 index,offset 为文件内绝对偏移
-		// 每条目带内容指纹(FNV-1a 64 十六进制)与独立 CRC32;索引整体另有 CRC32;
-		// 旧 v1 包返回 not_supported。
 		constexpr uint32_t kMagic = 0x4B415057u;  // "WPAK"
 		constexpr uint32_t kVersion = 2;
 		constexpr uint32_t kLegacyVersion = 1;
@@ -70,7 +65,6 @@ namespace World::Vfs
 			std::string hash;
 		};
 
-		// 内容指纹与 CRC 的第一遍读取。
 		bool FingerprintItem(BuildItem& item, std::error_code& ec)
 		{
 			std::ifstream in(item.source, std::ios::binary);
@@ -120,7 +114,6 @@ namespace World::Vfs
 				entry.type = Wui::JsonValue::Type::Object;
 				entry.Object.push_back({ "path", Wui::JsonValue::MakeString(item.path) });
 				entry.Object.push_back({ "hash", Wui::JsonValue::MakeString(item.hash) });
-				// 大整数以十进制字符串存储,避免 JSON 数字经 double 丢失精度。
 				entry.Object.push_back({ "offset", Wui::JsonValue::MakeString(std::to_string(item.offset)) });
 				entry.Object.push_back({ "size", Wui::JsonValue::MakeString(std::to_string(item.size)) });
 				entry.Object.push_back({ "crc32", Wui::JsonValue::MakeString(std::to_string(item.crc32)) });
@@ -130,7 +123,6 @@ namespace World::Vfs
 			return root.Dump();
 		}
 
-		// 索引长度与 offset 互相依赖(offset 数字位数随 jsonLen 变化),定点迭代收敛。
 		uint64_t LayoutIndex(std::vector<BuildItem>& items)
 		{
 			uint64_t jsonLen = 0;
@@ -436,7 +428,6 @@ namespace World::Vfs
 			}
 		}
 
-		// 先写临时文件再替换;目标已存在时删除后重试。
 		std::error_code renameEc;
 		std::filesystem::rename(tempPath, outPak, renameEc);
 		if (renameEc)
@@ -490,7 +481,6 @@ namespace World::Vfs
 			}
 		}
 
-		// 每条目 CRC 校验:内容被篡改时仅该条目失败。
 		if (Crc32::Compute(out.data(), out.size()) != it->second.crc32)
 		{
 			out.clear();

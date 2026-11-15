@@ -28,8 +28,6 @@ namespace World::Profiling
 					Clock::now().time_since_epoch()).count());
 		}
 
-		// 线程槽位:首次使用时分配,配 SetThreadName 给 trace 一个可读的 tid 名。
-		// 上限 kMaxThreads(64) —— 超出者归入槽 0,不丢事件(只是聚合到主线程轨道)。
 		thread_local uint16_t t_ThreadSlot = kInvalidThreadSlot;
 		std::atomic<uint32_t> g_NextThreadSlot { 0 };
 
@@ -45,17 +43,14 @@ namespace World::Profiling
 			return t_ThreadSlot;
 		}
 
-		// 作用域深度是**每线程**的:并行系统各自维护自己的嵌套。
 		thread_local uint16_t t_ScopeDepth = 0;
 
-		// 采集窗口内收集到的名字指针 → 供导出时写线程名表用(仅采集线程写)。
 		std::string TimestampSlug()
 		{
 			char buffer[64];
 			const auto now = std::chrono::system_clock::now();
 			const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(
 				now.time_since_epoch()).count();
-			// 加序号:同一秒内二次采集不会互相覆盖。
 			static std::atomic<uint32_t> serial { 0 };
 			std::snprintf(buffer, sizeof(buffer), "%lld-%u", static_cast<long long>(seconds),
 				serial.fetch_add(1, std::memory_order_relaxed));
@@ -72,7 +67,6 @@ namespace World::Profiling
 	}
 
 	// ---------------------------------------------------------------------------
-	// 生命周期
 	// ---------------------------------------------------------------------------
 
 	void Telemetry::Init()
@@ -81,8 +75,6 @@ namespace World::Profiling
 		if (self.m_Initialized)
 			return;
 		self.m_Initialized = true;
-		// 内存归因先于帧统计启动:表在 Init 里一次性分配,之后采集路径零分配。
-		// 默认开启(Debug/RelWithDebInfo 的诊断设施);WLD_MEMORY_TRACK=0 可关。
 		{
 			bool trackMemory = true;
 			if (const char* env = std::getenv("WLD_MEMORY_TRACK"))
@@ -92,7 +84,6 @@ namespace World::Profiling
 		}
 		EnsureThreadSlot();
 		g_ThreadNames[EnsureThreadSlot()] = "Main";
-		// 环境变量驱动(CI / 无头):在首帧统一读取,见 BeginFrameImpl。
 	}
 
 	void Telemetry::Shutdown()
@@ -101,13 +92,11 @@ namespace World::Profiling
 		if (self.m_Capture.Active)
 			self.FinishCapture();
 		self.m_Capture.Buffer.Release();
-		// 先于表销毁做泄漏/口径报告(旧实现把泄漏检查放在 Reset 之后,真泄漏已看不见)。
 		MemoryTrack::Shutdown();
 		self.m_Initialized = false;
 	}
 
 	// ---------------------------------------------------------------------------
-	// 帧边界
 	// ---------------------------------------------------------------------------
 
 	void Telemetry::BeginFrame()
@@ -169,11 +158,8 @@ namespace World::Profiling
 
 		++m_FrameIndex;
 
-		// 周期性统计输出(默认关;打开后每 N 秒一行)。
-		// 内存采样由引擎每帧驱动(推动式),与"面板有没有打开"解耦。
 		MemoryTrack::Tick();
 
-		// 周期性内存转储(默认关):低频率,不在帧循环里做符号化。
 		if (m_MemoryDumpInterval > 0.0)
 		{
 			const double nowSeconds = static_cast<double>(endUs) / 1000000.0;
@@ -218,7 +204,6 @@ namespace World::Profiling
 		++m_HistogramSamples;
 
 		const double instantFps = ms > 0.0f ? (1000.0 / static_cast<double>(ms)) : 0.0;
-		// 平滑:单帧瞬时倒数会高频抖动,面板上读不出趋势(旧实现的问题)。
 		m_Frame.EmaFps = m_Frame.EmaFps <= 0.0f
 			? static_cast<float>(instantFps)
 			: static_cast<float>(m_Frame.EmaFps * 0.9 + instantFps * 0.1);
@@ -226,8 +211,6 @@ namespace World::Profiling
 		m_Frame.SampleCount = m_HistogramSamples;
 		m_Frame.WindowFrames = m_FrameRingCount;
 
-		// 掉帧判据按低频重算(每 120 帧),不与每帧的采样成本耦合。
-		// 启动头 2 秒(样本未满)每帧重算,避免面板开局显示 -1;之后降到每 120 帧。
 		if (++m_JankBaselineTimer >= 120 || m_Frame.JankThresholdMs < 0.0f || m_HistogramSamples < 120)
 		{
 			m_JankBaselineTimer = 0;
@@ -262,18 +245,14 @@ namespace World::Profiling
 			cumulative += m_Histogram[bucket];
 			if (static_cast<double>(cumulative) >= target)
 			{
-				// 返回桶中心,避免系统性偏低(用桶下界会让 p95 看起来更好看)。
 				const float estimate = (static_cast<float>(bucket) + 0.5f) * kHistogramBucketMs;
-				// 夹到实测最大值:分位数是量化估计,不该报出比 MaxMs 还大的数(看起来像 bug)。
 				return (m_Frame.MaxMs > 0.0f && estimate > m_Frame.MaxMs) ? m_Frame.MaxMs : estimate;
 			}
 		}
-		// 落在 >128ms 溢出桶:返回桶下界作为**下界**估计,并用 Overflowed 标出不确定性。
 		return static_cast<float>(kHistogramBuckets) * kHistogramBucketMs;
 	}
 
 	// ---------------------------------------------------------------------------
-	// 作用域与计数器
 	// ---------------------------------------------------------------------------
 
 	void Telemetry::PushScope(const char* name) noexcept
@@ -304,7 +283,6 @@ namespace World::Profiling
 
 		TraceEvent event;
 		event.Timestamp = NowMicroseconds();
-		// Name 用于配对:Push/Pop 传的是同一个字面量指针,导出时靠指针相等匹配同名作用域。
 		event.Name = name;
 		event.FrameIndex = static_cast<uint32_t>(self.m_FrameIndex);
 		event.ThreadSlot = EnsureThreadSlot();
@@ -338,7 +316,6 @@ namespace World::Profiling
 	}
 
 	// ---------------------------------------------------------------------------
-	// 采集控制
 	// ---------------------------------------------------------------------------
 
 	bool Telemetry::RequestCapture(const CaptureDesc& desc)
@@ -374,7 +351,6 @@ namespace World::Profiling
 		m_LastCapture.FramesRequested = desc.Frames;
 		m_LastCapture.OutputPath = desc.OutputPath;
 
-		// 允许写者开闸。放在最后:缓冲已就绪、状态已一致。
 		m_Enabled.store(true, std::memory_order_release);
 		WLD_CORE_INFO("[telemetry] capture started (frames={0}, capacity={1})",
 			desc.Frames, capacity);
@@ -395,8 +371,6 @@ namespace World::Profiling
 
 	void Telemetry::FinishCapture()
 	{
-		// 先关闸,再读缓冲 —— 这是本模块唯一的顺序约束(见 TraceBuffer 的线程契约)。
-		// 关闸只保证此后无人再写;已在飞的 job 必须等完,否则会读到半写事件。
 		m_Enabled.store(false, std::memory_order_release);
 		m_Capture.Active = false;
 		JobSystem::WaitAll();
@@ -431,7 +405,6 @@ namespace World::Profiling
 		request.ThreadNameCount = kMaxThreads;
 
 		std::string error;
-		// 经 sink 写出:默认 = Chrome Trace;换后端只换 sink,插桩点不动(见 TraceSink.h)。
 		const bool ok = GetTraceSink()->Write(path, request, &error);
 
 		m_LastCapture.Active = false;
@@ -463,7 +436,6 @@ namespace World::Profiling
 
 	void Telemetry::ReadTelemetryEnv()
 	{
-		// 统计日志开关与间隔(与采集开关独立:可以只观测不采集)。
 		if (const char* statsEnv = std::getenv("WLD_TELEMETRY_STATS"))
 			m_StatsLogEnabled = statsEnv[0] != '\0' && statsEnv[0] != '0';
 		if (const char* intervalEnv = std::getenv("WLD_TELEMETRY_STATS_SECONDS"))
@@ -473,8 +445,6 @@ namespace World::Profiling
 				m_StatsLogInterval = seconds;
 		}
 
-		// 周期性内存转储(默认关)。WLD_MEMORY_DUMP=<秒>;
-		// WLD_MEMORY_DUMP_PATH 可指定路径,默认 telemetry/memory-dump-<n>.txt。
 		if (const char* dumpEnv = std::getenv("WLD_MEMORY_DUMP"))
 		{
 			const double seconds = std::strtod(dumpEnv, nullptr);
@@ -491,7 +461,6 @@ namespace World::Profiling
 			}
 		}
 
-		// 采集后端选择。当前只有内置;`WLD_TELEMETRY_SINK` 是给将来注册外部 sink 留的同一入口。
 		if (const char* sinkEnv = std::getenv("WLD_TELEMETRY_SINK"))
 		{
 			if (sinkEnv[0] != '\0' && std::strcmp(sinkEnv, "chrome-trace") != 0)
@@ -512,7 +481,6 @@ namespace World::Profiling
 		if (const char* out = std::getenv("WLD_TELEMETRY_OUT"); out && out[0] != '\0')
 			desc.OutputPath = out;
 
-		// 环境变量驱动的采集是 CI/无头的主通道:无条件启动,失败也明确报错。
 		WLD_CORE_INFO("[telemetry] WLD_TELEMETRY_CAPTURE={0} -> starting capture", frames);
 		BeginCapture(desc);
 	}
@@ -525,7 +493,6 @@ namespace World::Profiling
 		if (nowSeconds - self.m_LastStatsLog < self.m_StatsLogInterval)
 			return;
 		self.m_LastStatsLog = nowSeconds;
-		// 一行,含分位数与掉帧 —— 人可读,同时脚本可正则取值做 A/B 与阈值断言。
 		WLD_CORE_INFO("[telemetry] {0} capture={1} dropped={2}",
 			DescribeStatsText(), self.m_Capture.Active ? "on" : "off",
 			self.m_Capture.Active ? self.m_Capture.Buffer.Dropped() : self.m_LastCapture.DroppedEvents);
@@ -538,7 +505,6 @@ namespace World::Profiling
 		Telemetry& self = Get();
 		const uint32_t available = self.m_FrameRingCount;
 		const size_t count = available < capacity ? available : capacity;
-		// 环形展开:把"最近 count 帧"按时间顺序摊平(最后一个是当前帧)。
 		const uint32_t start = available < kFrameRingCapacity
 			? static_cast<uint32_t>(available - count)
 			: static_cast<uint32_t>((self.m_FrameRingWrite + kFrameRingCapacity - count) % kFrameRingCapacity);
@@ -553,20 +519,16 @@ namespace World::Profiling
 	}
 
 	// ---------------------------------------------------------------------------
-	// 查询面
 	// ---------------------------------------------------------------------------
 
 	Telemetry::StatsSnapshot Telemetry::GetStats()
 	{
 		Telemetry& self = Get();
 
-		// 面板每帧都要一份;这里不重算分位数(那是每 120 帧一次的低频工作),
-		// 只做一次廉价拷贝 —— 面板/AI/导出/a11y 读到的因此是**同一份数字**。
 		StatsSnapshot snapshot;
 		snapshot.FrameIndex = self.m_FrameIndex;
 		snapshot.Frame = self.m_Frame;
 		snapshot.Memory = self.m_Memory;
-		// 内存面:同一份快照供面板 / AI 命令 / 导出 / 无障碍四处使用(单一真相)。
 		{
 			const uint64_t heapLive = MemoryTrack::HeapLiveBytes();
 			const uint64_t pools = MemoryTrack::PoolUsedBytes();
@@ -627,9 +589,7 @@ namespace World::Profiling
 	std::string Telemetry::DescribeStatsText()
 	{
 		const StatsSnapshot snapshot = GetStats();
-		// 内存摘要与帧统计同源(人读的一行;AI 读 DescribeStatsJson)。
 		std::string result = MemoryTrack::DescribeText();
-		// 先构造再取 c_str():写在条件表达式里的临时串会在 snprintf 之前析构。
 		const std::string progress = snapshot.Capture.Active
 			? (" (" + std::to_string(snapshot.Capture.FramesCaptured) + "/" +
 			   std::to_string(snapshot.Capture.FramesRequested) + " frames)")

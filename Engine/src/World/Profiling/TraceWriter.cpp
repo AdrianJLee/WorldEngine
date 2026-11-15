@@ -10,8 +10,6 @@ namespace World::Profiling
 {
 	namespace
 	{
-		// 导出期的小工具:先把 JSON 拼到 1MB 暂存串,满了再落盘 —— 避免为每个事件
-		// 调一次 ofstream(20 万事件下差距是数量级的),同时不需要把整个文件驻留内存。
 		constexpr size_t kFlushThreshold = 1u << 20;
 
 		class JsonSink
@@ -29,7 +27,6 @@ namespace World::Profiling
 
 			void AppendRaw(const char* text) { Append(text, std::strlen(text)); }
 
-			// 名字来自代码字面量(标识符/路径),只需处理 JSON 里真正非法的两个字符。
 			void AppendEscaped(const char* text)
 			{
 				if (!text)
@@ -89,7 +86,6 @@ namespace World::Profiling
 			return buffer;
 		}
 
-		// 一个线程上尚未闭合的作用域(导出期配对 Begin/End 求 dur)。
 		struct OpenScope
 		{
 			const TraceEvent* Event = nullptr;
@@ -186,7 +182,6 @@ namespace World::Profiling
 			first = false;
 		};
 
-		// 1) 元数据:进程名 + 线程名。**没有这些,trace 在多线程下无法解读**。
 		if (request.MetaCount > 0)
 		{
 			for (uint32_t i = 0; i < request.MetaCount; ++i)
@@ -211,7 +206,6 @@ namespace World::Profiling
 			sink.AppendRaw("\"}}");
 		}
 
-		// 2) 事件:按线程维护未闭合作用域栈,把 Begin/End 配对成 dur。
 		std::vector<OpenScope> stacks[kMaxThreads];
 		for (uint32_t slot = 0; slot < kMaxThreads; ++slot)
 			stacks[slot].reserve(32);
@@ -227,7 +221,6 @@ namespace World::Profiling
 			{
 				case TraceEventType::FrameBegin:
 				{
-					// 帧本身也是一条 dur 事件 ⇒ FrameEnd 时闭合。缺 End(截断)时按零时长补。
 					pendingFrame[slot] = &event;
 					break;
 				}
@@ -240,10 +233,7 @@ namespace World::Profiling
 					separator();
 					WriteCompleteEvent(sink, "Frame", "frame", start, duration, slot,
 						event.FrameIndex, true);
-					// 帧时长同时作为计数器轨道:Perfetto 里直接能看到帧时间曲线。
 					separator();
-					// 单位是**微秒**(FrameEnd.Timestamp - FrameBegin.Timestamp)。
-					// 名字必须与单位一致:叫 "frameMs" 而存微秒会让所有消费者差 1000 倍。
 					WriteCounterEvent(sink, "frameUs", event.Timestamp,
 						static_cast<int64_t>(duration), slot, event.FrameIndex);
 					pendingFrame[slot] = nullptr;
@@ -258,7 +248,6 @@ namespace World::Profiling
 				}
 				case TraceEventType::ScopeEnd:
 				{
-					// 与最近一个**同名**的未闭合作用域配对(容忍截断导致的缺 End)。
 					OpenScope matched {};
 					bool found = false;
 					for (size_t index = stack.size(); index-- > 0;)
@@ -298,7 +287,6 @@ namespace World::Profiling
 				return fail("trace write failed (disk full or stream error): " + path);
 		}
 
-		// 3) 收尾:未闭合的作用域(采集在作用域中途结束)按零时长补充,保证层级可读。
 		for (uint32_t slot = 0; slot < kMaxThreads; ++slot)
 		{
 			for (const OpenScope& open : stacks[slot])

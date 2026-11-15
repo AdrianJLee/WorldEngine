@@ -296,8 +296,6 @@ namespace World
 			WriteU64(cursor, written.Mips[mip].Offset);
 		for (uint32_t mip = 0; mip < kTextureArtifactMaxMips; ++mip)
 			WriteU64(cursor, written.Mips[mip].Size);
-		// 头固定 336 字节:上面写到 332,末尾 4 字节是对齐填充(保持 16 字节对齐,
-		// 未来加字段从这里长,不移动数据段起点)。assert 只防"写表写到一半"的改动错误。
 		WLD_CORE_ASSERT(static_cast<size_t>(cursor - outBytes.data()) <= kTextureArtifactHeaderSize,
 			"texture artifact header write overflowed the fixed header size");
 		outBytes.insert(outBytes.end(), payload.begin(), payload.end());

@@ -20,9 +20,9 @@ namespace World
 
 	enum class EQSQueryMode : uint8_t
 	{
-		Cover = 0,    // 寻找防守掩体 (视线完全遮蔽，靠近阻挡)
-		Flank = 1,    // 寻找侧翼包抄位 (与威胁形成 45~90 度攻击角，具备射击线)
-		Retreat = 2   // 寻找安全撤退点 (拉大与威胁距离，规避直瞄枪线)
+		Cover = 0,
+		Flank = 1,
+		Retreat = 2
 	};
 
 	enum class EQSGeneratorMode : uint8_t
@@ -63,22 +63,22 @@ namespace World
 	struct EQSCoverCandidate
 	{
 		glm::vec3 Position { 0.0f };
-		float LineOfSightOcclusion { 0.0f }; // 1.0 = 视线被完全遮挡, 0.0 = 暴露在枪线下
-		float WallProximityScore { 0.0f };   // 掩体表面贴靠分 (0..1)
+		float LineOfSightOcclusion { 0.0f };
+		float WallProximityScore { 0.0f };
 		float DistanceScore { 0.0f };
 		float AngleScore { 0.0f };
-		float ElevationScore { 0.0f };       // 地形高差优势分 (0..1)
+		float ElevationScore { 0.0f };
 		float TotalScore { 0.0f };
 	};
 
 	struct WLD_API EQSScoringWeights
 	{
-		float OcclusionWeight { 1.8f };      // 视线遮蔽权重 (Cover为正, Flank为负/倾向直瞄)
-		float WallProximityWeight { 1.2f };  // 掩体贴墙度权重
-		float DistanceWeight { 0.7f };       // 距离评分权重
-		float AngleWeight { 0.0f };          // 侧翼/夹角权重
-		float ElevationWeight { 0.3f };      // 制高点高程权重
-		float OptimalDistance { 8.0f };      // 理想交战距离 (m)
+		float OcclusionWeight { 1.8f };
+		float WallProximityWeight { 1.2f };
+		float DistanceWeight { 0.7f };
+		float AngleWeight { 0.0f };
+		float ElevationWeight { 0.3f };
+		float OptimalDistance { 8.0f };
 
 		static EQSScoringWeights ForMode(EQSQueryMode mode, float optimalDist = 8.0f);
 	};
@@ -135,7 +135,6 @@ namespace World
 			const glm::mat4& terrainWorld = glm::mat4(1.0f),
 			uint8_t generatorMode = 0);
 
-		// 通用 EQSQuery 标准开箱即用预设工厂
 		static std::shared_ptr<EQS::EQSQuery> BuildPresetCoverQuery(
 			uint8_t generatorMode = 0,
 			const EQSScoringWeights& weights = GetMutableCustomWeights());

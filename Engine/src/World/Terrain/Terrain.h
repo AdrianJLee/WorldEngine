@@ -90,23 +90,18 @@ namespace World
 		float GetWorldWidth() const { return (m_Width > 1 ? static_cast<float>(m_Width - 1) * m_CellSize : 0.0f); }
 		float GetWorldHeight() const { return (m_Height > 1 ? static_cast<float>(m_Height - 1) * m_CellSize : 0.0f); }
 
-		// 标量高度访问
 		float GetHeight(uint32_t x, uint32_t z) const;
 		void SetHeight(uint32_t x, uint32_t z, float h);
 
-		// 世界空间高精双线性插值高度与表面法线
 		float SampleHeight(float worldX, float worldZ) const;
 		glm::vec3 SampleNormal(float worldX, float worldZ) const;
 
-		// Splatmap 权重访问 (4 通道 RGBA 0..255)
 		glm::vec4 GetSplatWeights(uint32_t x, uint32_t z) const;
 		void SetSplatWeights(uint32_t x, uint32_t z, const glm::vec4& weights);
 
-		// 地洞遮罩访问 (0 = 通行, 1 = 镂空)
 		bool IsHole(uint32_t x, uint32_t z) const;
 		void SetHole(uint32_t x, uint32_t z, bool hole);
 
-		// 材质图层定义 (最多 4 层)
 		uint32_t GetLayerCount() const;
 		TerrainLayer& GetLayer(uint32_t index);
 		const TerrainLayer& GetLayer(uint32_t index) const;
@@ -114,10 +109,8 @@ namespace World
 		uint32_t AddLayer(const TerrainLayer& layer);
 		bool RemoveLayer(uint32_t index);
 
-		// 空间射线投射
 		bool Raycast(const glm::vec3& rayOrigin, const glm::vec3& rayDir, float maxDistance, TerrainRaycastHit& outHit) const;
 
-		// 视口雕刻笔刷算法
 		void SculptRaiseLower(float worldX, float worldZ, float radius, float deltaHeight, TerrainBrushFalloff falloff);
 		void SculptSmooth(float worldX, float worldZ, float radius, float strength, TerrainBrushFalloff falloff);
 		void SculptFlatten(float worldX, float worldZ, float radius, float targetHeight, float strength, TerrainBrushFalloff falloff);
@@ -125,21 +118,16 @@ namespace World
 		void PaintLayer(float worldX, float worldZ, float radius, uint32_t layerIndex, float strength, TerrainBrushFalloff falloff);
 		void PaintHole(float worldX, float worldZ, float radius, bool holeCutout);
 
-		// 计算笔刷权重衰减
 		static float EvaluateFalloff(float distance, float radius, TerrainBrushFalloff falloff);
 
-		// 分块与 CDLOD 网格生成
 		uint32_t GetChunkCountX(uint32_t chunkResolution = 64) const;
 		uint32_t GetChunkCountZ(uint32_t chunkResolution = 64) const;
 		void GenerateChunkMesh(uint32_t chunkX, uint32_t chunkZ, uint32_t chunkResolution, uint32_t lod, TerrainChunk& outChunk) const;
 
-		// 脏区域管理
 		void MarkDirty(float minWorldX, float minWorldZ, float maxWorldX, float maxWorldZ);
 		bool IsDirty() const { return m_IsDirty; }
 		void ClearDirty() { m_IsDirty = false; }
 
-		// 持久化与导入导出
-		// 商业级自然多八度山脉与侵蚀地貌程序化生成器 (fBm + Ridged Multifractal + 自然权重分布)
 		void GenerateProceduralLandscape(uint32_t seed = 2026);
 
 		bool SaveToFile(const std::string& path) const;

@@ -117,13 +117,11 @@ namespace World
 		));
 		params.MoonDirection = moonDir;
 
-		// 1. 全域连续平滑昼夜与霞光微积分分析解 (消灭任何时间点分段突变)
 		const float sinElev = std::sin(elevRad);
-		const float daySmooth = glm::smoothstep(0.0f, 0.20f, sinElev); // -6°..+6° 晨昏平滑过渡
-		const float twilightFactor = std::exp(-(sinElev * sinElev) / (2.0f * 0.08f * 0.08f)); // 高斯晚霞因子
+		const float daySmooth = glm::smoothstep(0.0f, 0.20f, sinElev);
+		const float twilightFactor = std::exp(-(sinElev * sinElev) / (2.0f * 0.08f * 0.08f));
 		const float noonFactor = glm::smoothstep(0.20f, 0.85f, sinElev);
 
-		// 2. 连续太阳光谱色温与光照强度
 		const glm::vec3 sunNoonColor(1.0f, 0.98f, 0.92f);
 		const glm::vec3 sunMidColor(1.0f, 0.85f, 0.65f);
 		const glm::vec3 sunSunsetColor(1.0f, 0.48f, 0.18f);
@@ -134,7 +132,6 @@ namespace World
 		baseSunColor = glm::mix(sunNightColor, baseSunColor, glm::smoothstep(-0.12f, -0.01f, sinElev));
 		const float baseIntensity = glm::mix(0.0f, 1.35f, daySmooth);
 
-		// 3. 连续天幕背景颜色
 		const glm::vec4 skyNoonColor(0.22f, 0.48f, 0.85f, 1.0f);
 		const glm::vec4 skyMidColor(0.35f, 0.55f, 0.82f, 1.0f);
 		const glm::vec4 skySunsetColor(0.68f, 0.38f, 0.25f, 1.0f);
@@ -144,7 +141,6 @@ namespace World
 		baseSkyColor = glm::mix(baseSkyColor, skySunsetColor, twilightFactor * 0.85f);
 		baseSkyColor = glm::mix(skyNightColor, baseSkyColor, daySmooth);
 
-		// 4. 连续月光平滑过渡 (太阳落下后平滑升起，绝对无断崖跳闪)
 		const float moonSinElev = std::sin(moonElevRad);
 		const float moonSmooth = glm::smoothstep(0.0f, 0.20f, moonSinElev);
 		params.MoonLightColor = glm::vec3(0.65f, 0.78f, 1.0f);
@@ -191,7 +187,6 @@ namespace World
 		params.SunLightColor = baseSunColor;
 		params.SunLightIntensity = baseIntensity * sunAttenuation;
 
-		// 5. 连续云层光照色调
 		const glm::vec4 dayCloudColor(1.0f, 1.0f, 1.0f, 0.88f);
 		const glm::vec4 sunsetCloudColor(1.0f, 0.58f, 0.32f, 0.92f);
 		const glm::vec4 nightCloudColor(0.18f, 0.22f, 0.32f, 0.78f);
@@ -228,7 +223,6 @@ namespace World
 
 		params.WindVelocity = windNorm * comp.WindSpeed;
 
-		// 7. 降水参数输出
 		params.PrecipitationIntensity = precip;
 		if (comp.CurrentWeather == WeatherSystemComponent::WeatherType::Rain)
 			params.PrecipitationType = 1;
@@ -286,9 +280,8 @@ namespace
 		float sceneTime)
 	{
 		if (weather.CloudCoverage <= 0.01f || weather.SunDirection.y >= -0.05f)
-			return 1.0f; // 无云或太阳在地平线以下
+			return 1.0f;
 
-		// 假设云底高度约 900 米，将地表点沿太阳光线入射方向逆向投射到云底平面
 		const float cloudBaseHeight = 900.0f;
 		const float rayDist = (cloudBaseHeight - worldPos.y) / (-weather.SunDirection.y);
 		if (rayDist <= 0.0f)
@@ -296,7 +289,6 @@ namespace
 
 		const glm::vec2 cloudPlanePos = glm::vec2(worldPos.x, worldPos.z) + glm::vec2(weather.SunDirection.x, weather.SunDirection.z) * rayDist;
 
-		// 加上风场位移
 		const glm::vec2 drift = weather.CloudDriftOffset * 50.0f;
 		const glm::vec2 sampleUv = (cloudPlanePos * 0.0008f * weather.CloudScale) + drift;
 
@@ -304,7 +296,6 @@ namespace
 		const float threshold = 1.0f - weather.CloudCoverage;
 		const float cloudDensity = glm::smoothstep(threshold, threshold + 0.35f * weather.CloudSoftness, n) * weather.CloudDensity;
 
-		// 阴影遮挡：云密度越高，地表接收到的直射日光衰减越大 (最大暗度约 65% 遮蔽)
 		const float shadowFactor = 1.0f - std::clamp(cloudDensity * 0.65f, 0.0f, 0.65f);
 		return shadowFactor;
 	}
@@ -319,7 +310,6 @@ namespace
 		if (activeVolumes.empty())
 			return finalParams;
 
-		// 寻找最高优先级且权重最大的局部体积
 		const WeatherVolumeComponent* dominantVol = nullptr;
 		float maxWeight = 0.0f;
 		int highestPriority = -1000;
@@ -329,7 +319,6 @@ namespace
 			if (!vol.Enabled || vol.Weight <= 0.0f)
 				continue;
 
-			// 转换到体积局部坐标系
 			const glm::mat4 invMat = glm::inverse(mat);
 			const glm::vec3 localPos = glm::vec3(invMat * glm::vec4(queryPosition, 1.0f));
 
@@ -373,7 +362,6 @@ namespace
 
 			const WeatherAtmosphereParams targetParams = ComputeAtmosphereParams(targetComp, sceneTime);
 
-			// 平滑插值全局与局部体积
 			finalParams.SunLightColor       = glm::mix(finalParams.SunLightColor, targetParams.SunLightColor, maxWeight);
 			finalParams.SunLightIntensity   = glm::mix(finalParams.SunLightIntensity, targetParams.SunLightIntensity, maxWeight);
 			finalParams.AmbientColor        = glm::mix(finalParams.AmbientColor, targetParams.AmbientColor, maxWeight);

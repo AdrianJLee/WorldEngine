@@ -14,7 +14,6 @@ namespace World
 {
 	namespace
 	{
-		// 8 邻域相对偏移与索引映射:
 		// [0:NW(0,0), 1:N(1,0), 2:NE(2,0), 3:W(0,1), 4:E(2,1), 5:SW(0,2), 6:S(1,2), 7:SE(2,2)]
 		int NeighborIndexFromGrid(int col, int row)
 		{
@@ -35,7 +34,7 @@ namespace World
 				if (col == 1) return 6; // S
 				if (col == 2) return 7; // SE
 			}
-			return -1; // (1, 1) 是中心输出格
+			return -1;
 		}
 	}
 
@@ -52,7 +51,6 @@ namespace World
 	void RuleTileEditorPanel::InitSandbox()
 	{
 		std::fill(std::begin(m_Sandbox), std::end(m_Sandbox), 0);
-		// 默认在中间放置一个十字形状，方便打开即见自适应效果
 		m_Sandbox[2 * 8 + 3] = 1; m_Sandbox[2 * 8 + 4] = 1;
 		m_Sandbox[3 * 8 + 2] = 1; m_Sandbox[3 * 8 + 3] = 1; m_Sandbox[3 * 8 + 4] = 1; m_Sandbox[3 * 8 + 5] = 1;
 		m_Sandbox[4 * 8 + 2] = 1; m_Sandbox[4 * 8 + 3] = 1; m_Sandbox[4 * 8 + 4] = 1; m_Sandbox[4 * 8 + 5] = 1;
@@ -179,7 +177,6 @@ namespace World
 
 		EnsureAtlasLoaded();
 
-		// 1. 顶栏操作区 (Toolbar: 高度 36px)
 		const float barH = 36.0f;
 		const Wui::WuiRect barRect { rect.X, rect.Y, rect.W, barH };
 		Wui::PanelBackground(ctx, barRect, theme.PanelHeader, 0.0f);
@@ -189,11 +186,9 @@ namespace World
 		const float btnY = rect.Y + 6.0f;
 		const float btnH = 24.0f;
 
-		// 标题
 		Wui::Label(ctx, { curX, btnY + 4.0f }, "规则瓦片工作台", theme.Text, theme.FontSizeBody);
 		curX += 110.0f;
 
-		// 关联图集
 		std::string atlasName = m_RuleTile->GetAtlasPath();
 		if (atlasName.empty()) atlasName = "(未绑定图集)";
 		else atlasName = std::filesystem::path(atlasName).filename().string();
@@ -201,7 +196,6 @@ namespace World
 		Wui::Label(ctx, { curX, btnY + 4.0f }, "图集: " + atlasName, theme.TextMuted, 12.0f);
 		curX += ctx.MeasureTextWidth("图集: " + atlasName, 12.0f) + 8.0f;
 
-		// 换绑图集按钮
 		const Wui::WuiRect btnPickAtlas { curX, btnY, 26.0f, btnH };
 		Wui::Tooltip(ctx, btnPickAtlas, "选择绑定的 .watlas 精灵图集");
 		if (Wui::Button(ctx, baseId++, btnPickAtlas, "...", theme))
@@ -217,7 +211,6 @@ namespace World
 		}
 		curX += 34.0f;
 
-		// 默认回退瓦片
 		std::string defLabel = "默认切片: #" + std::to_string(m_RuleTile->GetDefaultTileId());
 		Wui::Label(ctx, { curX, btnY + 4.0f }, defLabel, theme.TextMuted, 12.0f);
 		curX += ctx.MeasureTextWidth(defLabel, 12.0f) + 6.0f;
@@ -231,7 +224,6 @@ namespace World
 		}
 		curX += 86.0f;
 
-		// 生成标准 47 规则模板按钮
 		const Wui::WuiRect btnTmpl { curX, btnY, 150.0f, btnH };
 		Wui::Tooltip(ctx, btnTmpl, "一键自动填充 47 瓦片全套拓扑连接规则 (以当前选定切片为基准)");
 		if (Wui::Button(ctx, baseId++, btnTmpl, "⚡ 生成 47 瓦片标准规则", theme))
@@ -242,7 +234,6 @@ namespace World
 		}
 		curX += 158.0f;
 
-		// 添加新规则
 		const Wui::WuiRect btnAddRule { curX, btnY, 82.0f, btnH };
 		if (Wui::Button(ctx, baseId++, btnAddRule, "+ 添加规则", theme))
 		{
@@ -253,7 +244,6 @@ namespace World
 		}
 		curX += 90.0f;
 
-		// 保存按钮
 		const Wui::WuiRect btnSave { rect.X + rect.W - 84.0f, btnY, 72.0f, btnH };
 		auto saveTheme = theme;
 		if (m_Dirty) { saveTheme.ButtonBg = theme.ActiveBg; saveTheme.Border = theme.Accent; }
@@ -262,7 +252,6 @@ namespace World
 			Save();
 		}
 
-		// 2. 主区域两栏排布 (左栏: 规则卡片列表 58% | 右栏: 切片盘 + 8x8 测试沙盒 42%)
 		const float contentY = barRect.Y + barH + 4.0f;
 		const float contentH = rect.H - barH - 28.0f;
 		const float leftW = std::max(360.0f, (rect.W - 16.0f) * 0.58f);
@@ -271,7 +260,6 @@ namespace World
 		const Wui::WuiRect leftCol { rect.X + 8.0f, contentY, leftW, contentH };
 		const Wui::WuiRect rightCol { leftCol.X + leftCol.W + 8.0f, contentY, rightW, contentH };
 
-		// --- 左栏: 规则卡片列表 ---
 		auto& rules = m_RuleTile->GetRules();
 		const float cardH = 96.0f;
 		const float totalRulesH = static_cast<float>(rules.size()) * (cardH + 8.0f) + 16.0f;
@@ -302,7 +290,6 @@ namespace World
 			Wui::PanelBackground(ctx, card, isCardSelected ? theme.ActiveBg : theme.ButtonBg, theme.Radius);
 			Wui::HighlightOutline(ctx, card, isCardSelected ? theme.Accent : theme.Border, theme.Radius, isCardSelected ? 2.0f : 1.0f);
 
-			// 卡片内部: 3x3 邻域矩阵 (尺寸 84x84, 格子 26x26)
 			const float mX = card.X + 8.0f;
 			const float mY = card.Y + 6.0f;
 			const float cellSize = 26.0f;
@@ -317,7 +304,6 @@ namespace World
 
 					if (nIdx < 0)
 					{
-						// (1, 1) 中心格: 输出瓦片缩略图
 						Wui::PanelBackground(ctx, cRect, { 0.1f, 0.12f, 0.16f, 1.0f }, 2.0f);
 						Wui::HighlightOutline(ctx, cRect, theme.Accent, 2.0f, 1.5f);
 
@@ -341,7 +327,6 @@ namespace World
 					}
 					else
 					{
-						// 8 邻域方向方格
 						uint8_t state = rule.Neighbors[nIdx];
 						Wui::WuiColor fillCol { 0.14f, 0.16f, 0.20f, 1.0f };
 						Wui::WuiColor textCol = theme.TextMuted;
@@ -349,13 +334,13 @@ namespace World
 
 						if (state == static_cast<uint8_t>(RuleNeighbor::This))
 						{
-							fillCol = { 0.18f, 0.65f, 0.28f, 1.0f }; // 绿色: 必须相邻
+							fillCol = { 0.18f, 0.65f, 0.28f, 1.0f };
 							textCol = { 1.0f, 1.0f, 1.0f, 1.0f };
 							glyph = "✓";
 						}
 						else if (state == static_cast<uint8_t>(RuleNeighbor::NotThis))
 						{
-							fillCol = { 0.78f, 0.22f, 0.22f, 1.0f }; // 红色: 必须无相邻
+							fillCol = { 0.78f, 0.22f, 0.22f, 1.0f };
 							textCol = { 1.0f, 1.0f, 1.0f, 1.0f };
 							glyph = "✕";
 						}
@@ -364,7 +349,6 @@ namespace World
 						Wui::LineSegment(ctx, { cRect.X, cRect.Y }, { cRect.X + cRect.W, cRect.Y }, theme.Border, 0.5f);
 						Wui::Label(ctx, { cRect.X + 8.0f, cRect.Y + 5.0f }, glyph, textCol, 12.0f);
 
-						// 点击循环切换三态: Ignore(0) -> This(1) -> NotThis(2) -> Ignore(0)
 						if (ctx.IsHovered(cRect) && ctx.Input().MouseDown[0])
 						{
 							rule.Neighbors[nIdx] = (state + 1) % 3;
@@ -375,11 +359,9 @@ namespace World
 				}
 			}
 
-			// 卡片右半部: 规则信息与操作按钮
 			const float infoX = mX + 3.0f * (cellSize + cellGap) + 14.0f;
 			Wui::Label(ctx, { infoX, card.Y + 8.0f }, "规则 #" + std::to_string(rIdx + 1) + ": 输出切片 #" + std::to_string(rule.OutputTileId), theme.Text, 12.0f);
 
-			// 改绑为选定切片按钮
 			const Wui::WuiRect btnBindTile { infoX, card.Y + 30.0f, 110.0f, 22.0f };
 			if (Wui::Button(ctx, baseId++, btnBindTile, "赋当前选中切片", theme))
 			{
@@ -388,7 +370,6 @@ namespace World
 				m_Dirty = true;
 			}
 
-			// 排序与删除按钮
 			const float actBtnW = 26.0f;
 			const float actY = card.Y + 58.0f;
 			const Wui::WuiRect btnUp   { infoX, actY, actBtnW, 22.0f };
@@ -408,7 +389,6 @@ namespace World
 				ruleToDelete = static_cast<int>(rIdx);
 			}
 
-			// 点击卡片设为活动选中规则
 			if (ctx.IsHovered(card) && ctx.Input().MouseDown[0])
 			{
 				m_SelectedRuleIndex = static_cast<int>(rIdx);
@@ -419,7 +399,6 @@ namespace World
 
 		Wui::EndScrollArea(ctx);
 
-		// 处理待移动与删除规则
 		if (ruleToDelete >= 0 && ruleToDelete < static_cast<int>(rules.size()))
 		{
 			rules.erase(rules.begin() + ruleToDelete);
@@ -438,12 +417,10 @@ namespace World
 			m_Dirty = true;
 		}
 
-		// --- 右栏: 切片盘 (上半部) + 8x8 测试沙盒 (下半部) ---
 		const float splitH = rightCol.H * 0.52f;
 		const Wui::WuiRect paletteRect { rightCol.X, rightCol.Y, rightCol.W, splitH };
 		const Wui::WuiRect sandboxRect { rightCol.X, rightCol.Y + splitH + 8.0f, rightCol.W, rightCol.H - splitH - 8.0f };
 
-		// 1) 切片盘
 		Wui::Label(ctx, { paletteRect.X + 4.0f, paletteRect.Y + 2.0f },
 			"图集切片盘 (当前选中 #" + std::to_string(m_SelectedTileId) + "):", theme.TextMuted, 12.0f);
 
@@ -497,7 +474,6 @@ namespace World
 
 		Wui::EndScrollArea(ctx);
 
-		// 2) 8x8 测试沙盒 (实时交互验证规则自动拼接)
 		Wui::LineSegment(ctx, { sandboxRect.X, sandboxRect.Y - 4.0f }, { sandboxRect.X + sandboxRect.W, sandboxRect.Y - 4.0f }, theme.Border, 1.0f);
 		Wui::Label(ctx, { sandboxRect.X + 4.0f, sandboxRect.Y + 2.0f }, "自动拼接实时测试沙盒 (左键涂抹 / 右键清除):", theme.TextMuted, 12.0f);
 
@@ -507,7 +483,6 @@ namespace World
 			InitSandbox();
 		}
 
-		// 构建临时的 8x8 内存 Tilemap 供实时解析规则
 		Tilemap sandMap("Sandbox", 8, 8, m_RuleTile->GetAtlasPath());
 		for (int sy = 0; sy < 8; ++sy)
 			for (int sx = 0; sx < 8; ++sx)
@@ -524,7 +499,6 @@ namespace World
 				const Wui::WuiRect scRect { sStartX + sx * sCellSize, sStartY + sy * sCellSize, sCellSize, sCellSize };
 				bool isSolid = m_Sandbox[sy * 8 + sx] != 0;
 
-				// 交互修改沙盒
 				if (ctx.IsHovered(scRect))
 				{
 					if (ctx.Input().MouseDown[0]) m_Sandbox[sy * 8 + sx] = 1;
@@ -564,7 +538,6 @@ namespace World
 			}
 		}
 
-		// 底部状态栏
 		const float statY = rect.Y + rect.H - 22.0f;
 		Wui::LineSegment(ctx, { rect.X + 8.0f, statY }, { rect.X + rect.W - 8.0f, statY }, theme.Border, 1.0f);
 		Wui::Label(ctx, { rect.X + 12.0f, statY + 4.0f }, m_StatusFeedback, theme.TextMuted, 11.5f);

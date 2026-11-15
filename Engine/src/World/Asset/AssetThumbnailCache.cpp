@@ -128,7 +128,6 @@ namespace World
 		AssetCategory cat = (it != m_Thumbnails.end() && it->second.Category != AssetCategory::Unknown)
 			? it->second.Category : DetectCategory(path);
 
-		// 1. 若自身就是纹理类资产，直接尝试解析
 		if (cat == AssetCategory::Texture)
 		{
 			uint64_t id = Wui::ResolveTextureWithHook(path);
@@ -141,7 +140,6 @@ namespace World
 			}
 		}
 
-		// 2. 检查是否有磁盘伴随预览图 (例如 path.png 或同名 .png)
 		const std::filesystem::path assetRoot = Paths::AssetRoot();
 		const std::filesystem::path engineRoot = Paths::EngineContentRoot();
 		std::vector<std::string> candidates;

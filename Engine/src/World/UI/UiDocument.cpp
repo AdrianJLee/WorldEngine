@@ -24,7 +24,6 @@ namespace World::UI
 		return nullptr;
 	}
 
-	// M14:换肤 —— 就地覆盖令牌值。命中的 Id 改写为单值令牌(`value`),未命中的 Id 追加新令牌。
 	void UiDocument::ApplyTokenOverrides(const std::map<std::string, std::string>& values)
 	{
 		for (const auto& kv : values)
@@ -51,13 +50,11 @@ namespace World::UI
 				continue;
 			}
 
-			// 命中 = 覆盖值优先于文档里写的逐属性值(单值令牌,任何属性名都取它)。
 			target->Props.clear();
 			target->Props.push_back(UiProp { "value", kv.second });
 		}
 	}
 
-	// ---- 遍历 / 查找 ----
 
 	void UiDocument::ForEachNode(const std::function<void(UiNode&, const std::string&)>& fn)
 	{
@@ -105,7 +102,6 @@ namespace World::UI
 		return count;
 	}
 
-	// ---- 校验 ----
 
 	bool ValidateUiDocument(const UiDocument& doc, std::vector<UiValidationIssue>* issues)
 	{
@@ -158,15 +154,12 @@ namespace World::UI
 		return ok;
 	}
 
-	// ---- 主题令牌(M14;仅追加)----
 
 	const std::string* FindUiToken(const UiDocument& doc, std::string_view tokenId, std::string_view propName)
 	{
 		if (tokenId.empty())
 			return nullptr;
 
-		// 命中 Id 的令牌里:同名属性优先;只声明一个属性 ⇒ 它就是该令牌的"单值"。
-		// 命中 Id 但取不到值 = nullptr(不跨表回退,不做猜测)。
 		const auto lookup = [&](const std::vector<UiStyleDef>& table) -> const std::string*
 		{
 			for (const UiStyleDef& def : table)
@@ -187,7 +180,7 @@ namespace World::UI
 
 		if (const std::string* value = lookup(doc.Tokens))
 			return value;
-		return lookup(doc.Styles);   // 兼容回退:旧文档把局部令牌写在 `Styles` 里
+		return lookup(doc.Styles);
 	}
 
 	UiTokenResult ResolveUiToken(const UiDocument& doc, std::string_view propName, std::string_view value)
@@ -227,7 +220,6 @@ namespace World::UI
 			}
 		}
 
-		// 环:从每个令牌的每个属性值出发沿引用链走;回到链上已有的令牌 = 环。
 		for (const UiStyleDef& start : doc.Tokens)
 		{
 			for (const UiProp& prop : start.Props)
@@ -240,7 +232,7 @@ namespace World::UI
 				{
 					const std::string_view id = UiTokenRefId(current);
 					if (id.empty())
-						break;   // 走到字面值;非法引用由解析期给可读错误
+						break;
 					if (std::find(chain.begin(), chain.end(), std::string(id)) != chain.end())
 					{
 						chain.emplace_back(id);
@@ -250,7 +242,7 @@ namespace World::UI
 					chain.emplace_back(id);
 					const std::string* next = FindUiToken(doc, id, prop.Name);
 					if (next == nullptr)
-						break;   // 未定义引用 = 解析期可读错误,不是结构问题
+						break;
 					current = *next;
 				}
 			}
@@ -259,7 +251,6 @@ namespace World::UI
 		return ok;
 	}
 
-	// ---- 等价比较(round-trip 断言用;忽略 IdWasGenerated)----
 
 	namespace
 	{

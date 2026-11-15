@@ -36,9 +36,6 @@ namespace World::Rhi::Vulkan
 			}
 		}
 
-		// RHI 的 BlendFactor 省略了 DST_COLOR / ONE_MINUS_DST_COLOR,
-		// 数值与 VkBlendFactor 不一致,必须显式映射(直接强转会把
-		// SrcAlpha/OneMinusSrcAlpha 变成 DST_COLOR,导致全部绘制乘成黑色)。
 		VkBlendFactor ToVkBlendFactor(BlendFactor factor)
 		{
 			switch (factor)
@@ -160,8 +157,6 @@ namespace World::Rhi::Vulkan
 			out.colorWriteMask = blend.ColorWriteMask;
 			blends.push_back(out);
 		}
-		// Vulkan 要求 pColorBlendState 的附件数量与子通道颜色附件数量一致:
-		// 多渲染目标(如场景的颜色 + 实体 ID)在后端补齐,多余附件关闭混合、全通道写入。
 		if (desc.RenderPass)
 		{
 			const auto& passDesc = desc.RenderPass->GetDesc();
@@ -211,7 +206,7 @@ namespace World::Rhi::Vulkan
 	VulkanPipeline::~VulkanPipeline()
 	{
 		if (m_Device.SkipNativeDestroy())
-			return;   // 设备已丢失:交给 vkDestroyDevice/进程回收
+			return;
 		if (m_Pipeline) vkDestroyPipeline(m_Device.GetNativeDevice(), m_Pipeline, nullptr);
 		if (m_Layout) vkDestroyPipelineLayout(m_Device.GetNativeDevice(), m_Layout, nullptr);
 	}

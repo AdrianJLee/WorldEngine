@@ -31,7 +31,6 @@ namespace World
 			Rhi::Handle<Rhi::Pipeline> Pipeline;
 			Rhi::Handle<Rhi::DescriptorSetLayout> UniformLayout;
 			Rhi::Handle<Rhi::DescriptorSetLayout> TextureLayout;
-			// 帧槽位环形化缓冲与描述符集（消除 CPU 写入与 GPU 读取在飞帧间的数据竞态/闪烁）
 			Rhi::Handle<Rhi::DescriptorSet> UniformSets[Renderer::FramesInFlight];
 			Rhi::Handle<Rhi::DescriptorSet> TextureSets[Renderer::FramesInFlight];
 			Rhi::Handle<Rhi::Texture> BoundTextures[Renderer::FramesInFlight];
@@ -114,7 +113,6 @@ namespace World
 		if (!device)
 			return;
 
-		// 1. 常量缓冲与布局
 		{
 			Rhi::DescriptorSetLayoutDesc uDesc;
 			uDesc.Bindings.push_back({ 1, Rhi::DescriptorType::UniformBuffer,
@@ -148,7 +146,6 @@ namespace World
 			}
 		}
 
-		// 2. 贴图采样器与默认绿色草地贴图
 		{
 			Rhi::DescriptorSetLayoutDesc tDesc;
 			tDesc.Bindings.push_back({ 4, Rhi::DescriptorType::CombinedImageSampler,
@@ -234,7 +231,6 @@ namespace World
 			}
 		}
 
-		// 3. 工业级 3 面交叉自然弯曲草丛模型 (3 quads, 12 vertices, 18 indices)
 		{
 			constexpr float kPi = 3.1415926535f;
 			FoliageVertex vertices[12];
@@ -504,7 +500,6 @@ namespace World
 		s_State.BushMeshIndexCount = static_cast<uint32_t>(bushIndices.size());
 		}
 
-		// 4. 着色器与渲染管线
 		s_State.MainRenderPass = CreateCompatibleMainRenderPass();
 		if (s_State.MainRenderPass)
 		{
@@ -714,7 +709,6 @@ namespace World
 		if (s_State.UniformBuffers[slot])
 			s_State.UniformBuffers[slot]->SetData(&uniforms, sizeof(uniforms));
 
-		// 按物种分组排序，实现每种植物绑定专属纹理与材质进行批次渲染
 		struct TypeBatch {
 			uint32_t TypeIndex;
 			std::vector<FoliageInstanceData> Instances;
@@ -753,7 +747,7 @@ namespace World
 			{
 				for (auto& inst : b.Instances)
 				{
-					inst.Params.w = 3.0f; // 明确标记为岩石类型 (驱动 Shader 无风力与实体兰伯特光照)
+					inst.Params.w = 3.0f;
 				}
 			}
 			else if (curType.EnablePhysicalInteraction)
@@ -794,7 +788,6 @@ namespace World
 
 		for (const auto& drawInfo : drawInfos)
 		{
-			// 依据植被类型精准匹配专属网格与材质
 			const FoliageType& curType = (drawInfo.TypeIndex < data.GetTypeCount()) ? data.GetType(drawInfo.TypeIndex) : data.GetType(0);
 			const std::string mPath = curType.MeshAsset.Path.IsValid() ? std::string(StringPool::Get().PathOf(curType.MeshAsset.Path)) : "";
 			const bool isRock = (drawInfo.TypeIndex == 3 || mPath.find("scatter_pebble") != std::string::npos || curType.Name.find("碎石") != std::string::npos || curType.Name.find("Rock") != std::string::npos);

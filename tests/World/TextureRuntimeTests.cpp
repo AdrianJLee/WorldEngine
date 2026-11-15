@@ -1,8 +1,4 @@
-// M4-TEX P2:运行时消费烘焙产物(产物优先加载 / 回退源图 / 坏产物保护 / BC5 法线开关)。
 //
-// 这一套是**无设备**回归:只覆盖 CPU 侧与源码生成侧(真正的上传/渲染在编辑器 e2e 探针里验)。
-//  - LoadTextureAsset:命中 <path>.wtexc → FromArtifact + 逐 mip 数据切片;没有/坏产物 → stb 回退;
-//  - 包装层 BC5 开关:默认与 RGBA8 时代同源,打开后多一条 Z 重建 + 一条 #define。
 
 #include "World/Core/Core.h"
 #include "World/Renderer/MaterialSurface.h"
@@ -63,7 +59,6 @@ namespace
 			static_cast<std::streamsize>(bytes.size()));
 	}
 
-	// 未压缩 32 位 TGA(顶左原点):与 World.TextureImport 用同一份最小源图写法。
 	std::vector<uint8_t> MakeTga(uint32_t width, uint32_t height, const std::vector<uint8_t>& rgba)
 	{
 		if (rgba.size() != static_cast<size_t>(width) * height * 4)
@@ -138,9 +133,6 @@ namespace
 		std::string m_Name;
 	};
 
-	// 探针入口(--bake-fixture …):用**同一套内核调用**把一份源图烘成 `.wtexc`,
-	// 供运行时 e2e 在开发内容根里铺夹具(否则只能靠 P3 的 cook 产物手工搬运)。
-	// 它不参与上面的断言;测试本体是无参数运行。
 	int BakeFixture(int argc, char** argv)
 	{
 		if (argc < 5)
@@ -197,12 +189,11 @@ int main(int argc, char** argv)
 
 		TempDir temp;
 		const std::filesystem::path sourcePath = temp.path / "textures" / "T.tga";
-		// 契约命名 = `<同目录>/<主名>.wtexc`(P6b 前叫 `<源图全名>.wtexc`,只作容错候选)。
 		const std::filesystem::path artifactPath = temp.path / "textures" / "T.wtexc";
 		const std::vector<uint8_t> sourceBytes = MakeTga(8, 8, MakeGradient(8, 8));
 		WriteFile(sourcePath, sourceBytes);
 
-		TextureImportSettings settings;   // 默认:color = BC7 + mip + sRGB
+		TextureImportSettings settings;
 		std::vector<uint8_t> artifactBytes;
 		TextureArtifactHeader bakedHeader;
 		std::string error;
@@ -210,7 +201,6 @@ int main(int argc, char** argv)
 		CHECK(bakedHeader.Format == TextureBlockFormat::Bc7);
 		CHECK(bakedHeader.MipCount == 4);
 
-		// 1. 命中产物:FromArtifact + 头一致 + 逐 mip 切片正好落在数据段内。
 		{
 			WriteFile(artifactPath, artifactBytes);
 			const TextureAsset asset = LoadTextureAsset(sourcePath.string());
@@ -228,7 +218,6 @@ int main(int argc, char** argv)
 				const uint64_t size = asset.MipSize(mip);
 				CHECK(data != nullptr);
 				CHECK(size == asset.Header.MipDataSize(mip));
-				// 切片必须落在产物内部:头 + offset + size ≤ 文件长度。
 				CHECK(static_cast<uint64_t>(data - asset.Bytes.data())
 					+ size <= asset.Bytes.size());
 				totalMipBytes += size;
@@ -236,10 +225,9 @@ int main(int argc, char** argv)
 			CHECK(totalMipBytes == asset.Header.DataSize);
 			CHECK(asset.MipData(asset.Header.MipCount) == nullptr);
 			CHECK(asset.MipSize(asset.Header.MipCount) == 0);
-			CHECK(asset.Source.Pixels.empty());   // 命中产物就不解码源图
+			CHECK(asset.Source.Pixels.empty());
 		}
 
-		// 2. 没有产物:回退源图,像素与 LoadTextureData 逐字节一致(P2 之前的行为)。
 		{
 			std::error_code ec;
 			std::filesystem::remove(artifactPath, ec);
@@ -250,10 +238,9 @@ int main(int argc, char** argv)
 			CHECK(asset.Source.Pixels.size() == 8u * 8u * 4u);
 			const TextureData direct = LoadTextureData(sourcePath.string());
 			CHECK(direct.Valid);
-			CHECK(direct.Pixels == asset.Source.Pixels);   // 逐字节一致
+			CHECK(direct.Pixels == asset.Source.Pixels);
 		}
 
-		// 3. 坏产物(截断 / 头版本不对 / 未压缩数据长度撒谎)不崩:警告 + 回退源图。
 		{
 			std::vector<uint8_t> truncated(artifactBytes.begin(), artifactBytes.begin() + 64);
 			WriteFile(artifactPath, truncated);
@@ -262,7 +249,7 @@ int main(int argc, char** argv)
 			CHECK(asset.Source.Valid && asset.Source.Pixels.size() == 8u * 8u * 4u);
 
 			std::vector<uint8_t> badVersion = artifactBytes;
-			badVersion[4] = 0xEE;   // version u32 小端第 0 字节
+			badVersion[4] = 0xEE;
 			WriteFile(artifactPath, badVersion);
 			const TextureAsset asset2 = LoadTextureAsset(sourcePath.string());
 			CHECK(!asset2.FromArtifact);
@@ -276,7 +263,6 @@ int main(int argc, char** argv)
 			CHECK(asset3.Source.Valid);
 		}
 
-		// 4. 不存在的源文件:产物也不在 = 白色兜底(与 LoadTextureData 同款),不抛异常。
 		{
 			std::error_code ec;
 			std::filesystem::remove(artifactPath, ec);
@@ -286,7 +272,6 @@ int main(int argc, char** argv)
 			CHECK(asset.Source.Width == 1 && asset.Source.Height == 1);
 		}
 
-		// 4b. 物质引用 `.wtex`:没有产物时按资产里的 source(缺省 = 同目录同主名图片)回退解码。
 		{
 			const std::filesystem::path assetPath = temp.path / "textures" / "T.wtex";
 			const std::string assetText = "usage: color\n";
@@ -298,7 +283,6 @@ int main(int argc, char** argv)
 			const TextureData direct = LoadTextureData(sourcePath.string());
 			CHECK(direct.Valid && direct.Pixels == asset.Source.Pixels);
 
-			// 有产物时走产物(资产引用同样按 `<主名>.wtexc` 找)。
 			WriteFile(artifactPath, artifactBytes);
 			const TextureAsset withArtifact = LoadTextureAsset(assetPath.string());
 			CHECK(withArtifact.FromArtifact);
@@ -307,7 +291,6 @@ int main(int argc, char** argv)
 			std::filesystem::remove(artifactPath, ec);
 		}
 
-		// 4c. 旧命名 `<源图全名>.wtexc` 仍是容错候选(手工放置/老产物不会被丢)。
 		{
 			const std::filesystem::path legacyArtifact = temp.path / "textures" / "T.tga.wtexc";
 			WriteFile(legacyArtifact, artifactBytes);
@@ -317,7 +300,6 @@ int main(int argc, char** argv)
 			std::filesystem::remove(legacyArtifact, ec);
 		}
 
-		// 5. 包装层 BC5 开关:默认关(与 RGBA8 时代同源),打开后多一条 #define 与 Z 重建。
 		{
 			const std::string defaultWrapper =
 				MaterialSurfaceCompiler::WrapSurfaceSourceWithParams("", {}, SurfaceShaderBackend::VulkanSpirV);
@@ -326,7 +308,6 @@ int main(int argc, char** argv)
 			CHECK(!Contains(defaultWrapper, "#define WE_NORMAL_TEXTURE_BC5 1"));
 			CHECK(Contains(defaultWrapper,
 				"tangentNormal.z = sqrt(saturate(1.0f - dot(tangentNormal.xy, tangentNormal.xy)));"));
-			// BC5 分支必须让重建出来的 Z 参与合并(默认走 #else,RGBA8 行为逐值不变)。
 			CHECK(Contains(defaultWrapper, "surface.Normal.z * tangentNormal.z"));
 			CHECK(Contains(defaultWrapper, "#else\n    float3 combined"));
 
@@ -343,7 +324,6 @@ int main(int argc, char** argv)
 				< forcedWrapper.find("#ifndef WE_NORMAL_TEXTURE_BC5"));
 			CHECK(forcedWrapper != defaultWrapper);
 
-			// 还原后必须回到默认(开关是进程级诊断覆盖,不能粘住)。
 			const std::string after =
 				MaterialSurfaceCompiler::WrapSurfaceSourceWithParams("", {}, SurfaceShaderBackend::VulkanSpirV);
 			CHECK(after == defaultWrapper);

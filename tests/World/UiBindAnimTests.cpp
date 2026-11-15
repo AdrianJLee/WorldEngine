@@ -1,13 +1,5 @@
-// World.UiBindAnim — GameUI(M6)数据绑定 + 动效状态机/属性补间,headless。
 //
-// 覆盖(派工单验收):
-//   ① 解析:const/ecs/script/service 四协议各一条 + 非法协议(foo:bar)可读报错;
-//   ② 求值:注册假解析器后绑定表取值正确;未注册协议(service:)→ warning 且不影响绘制;
-//   ③ 变更检测:同一版本号不重复求值,版本号变化后才更新(计数解析器证明调用次数);
-//   ④ 动画:线性补间在 0/0.5/1 三点值;曲线注册;未知节点/属性可读报错;
-//   ⑤ 确定性:同 dt 序列两次运行逐值相同。
 //
-// 本文件不构建、不渲染;只跑 headless 逻辑。
 
 #include "World/UI/UiAnimator.h"
 #include "World/UI/UiBinding.h"
@@ -55,7 +47,6 @@ namespace
 #define CHECK_NEAR(actual, expected, tolerance) \
 	CheckNear(static_cast<float>(actual), static_cast<float>(expected), static_cast<float>(tolerance), #actual " ~= " #expected, __LINE__)
 
-	// ---- UiScreen 夹具 ----
 
 	UiNode MakeNode(std::string id, std::string type)
 	{
@@ -85,7 +76,6 @@ namespace
 			throw std::runtime_error("screen build: " + error);
 	}
 
-	// ---- 注册制解析器夹具(计数用于变更检测断言)----
 
 	int g_ResolveCount = 0;
 	bool g_ResolveFail = false;
@@ -103,7 +93,6 @@ namespace
 		return true;
 	}
 
-	// ---- ① 解析 ----
 
 	void TestParseSchemes()
 	{
@@ -124,7 +113,6 @@ namespace
 		CHECK_STR(parsed.Parts[1], "Health");
 		CHECK_STR(parsed.Parts[2], "Current");
 
-		// 2 段 = 查询首选实体(契约允许的形态)。
 		CHECK(UiBinding::Parse("ecs:Health/Current", parsed, &error));
 		CHECK(parsed.Parts.size() == 2);
 
@@ -139,7 +127,6 @@ namespace
 		CHECK(parsed.Parts.size() == 1);
 		CHECK_STR(parsed.Parts[0], "matchTimer");
 
-		// 非法:未知协议 / 缺前缀 / 空值 / 段非法 —— 每条都可读报错。
 		error.clear();
 		CHECK(!UiBinding::Parse("foo:bar", parsed, &error));
 		CHECK(!error.empty());
@@ -166,7 +153,6 @@ namespace
 		CHECK(!error.empty());
 	}
 
-	// ---- ②a Attach:解析失败 = warning 且不入表 ----
 
 	void TestAttachWarnings()
 	{
@@ -181,22 +167,21 @@ namespace
 
 		UiBindingTable table;
 		table.Attach(screen);
-		CHECK(table.Count() == 0);             // 解析失败不入表
-		CHECK(table.Warnings().size() == 1);   // 但留一条可读 warning
+		CHECK(table.Count() == 0);
+		CHECK(table.Warnings().size() == 1);
 		CHECK_STR(table.Warnings()[0].NodeId, "bad");
 		CHECK_STR(table.Warnings()[0].Target, "text");
 		CHECK_STR(table.Warnings()[0].Source, "foo:bar");
 		CHECK(!table.Warnings()[0].Message.empty());
 	}
 
-	// ---- ②b 求值:注册解析器 / 未注册协议 warning ----
 
 	void TestResolveAndWarnings()
 	{
 		CHECK(UiBinding::RegisterResolver("ecs", &CountingResolver));
 		CHECK(UiBinding::FindResolver("ecs") == &CountingResolver);
-		CHECK(UiBinding::FindResolver("const") != nullptr);    // 内置 const
-		CHECK(UiBinding::FindResolver("service") == nullptr);  // 未注册
+		CHECK(UiBinding::FindResolver("const") != nullptr);
+		CHECK(UiBinding::FindResolver("service") == nullptr);
 		CHECK(!UiBinding::RegisterResolver("", &CountingResolver));
 		CHECK(!UiBinding::RegisterResolver("ecs", nullptr));
 
@@ -217,35 +202,33 @@ namespace
 
 		UiBindingTable table;
 		table.Attach(screen);
-		CHECK(table.Count() == 3);             // 三条源都能解析
+		CHECK(table.Count() == 3);
 		CHECK(table.Warnings().empty());
 
 		std::string context = "V1";
 		g_ResolveCount = 0;
 		g_ResolveFail = false;
 		CHECK((table.Refresh(UiBindingDataSource { 1ull, &context }) == 2));  // ecs + const
-		CHECK(g_ResolveCount == 1);            // 只有 ecs 走自定义解析器
+		CHECK(g_ResolveCount == 1);
 
 		std::string value;
 		CHECK(table.Value("hp", "text", value));
 		CHECK_STR(value, "V1:Player/Health/Current");
 		CHECK(table.Value("label", "text", value));
 		CHECK_STR(value, "HP 100");
-		CHECK(!table.HasValue("svc", "text"));  // 未注册协议:无值
-		CHECK(table.Warnings().size() == 1);    // 一条 warning
+		CHECK(!table.HasValue("svc", "text"));
+		CHECK(table.Warnings().size() == 1);
 		CHECK_STR(table.Warnings()[0].NodeId, "svc");
 		CHECK(table.Warnings()[0].Message.find("service") != std::string::npos);
 
-		// 求值失败 = warning,该条保留上一值(不影响绘制)。
 		g_ResolveFail = true;
-		CHECK((table.Refresh(UiBindingDataSource { 2ull, &context }) == 1));  // 仅 const 成功
+		CHECK((table.Refresh(UiBindingDataSource { 2ull, &context }) == 1));
 		CHECK(table.Value("hp", "text", value));
 		CHECK_STR(value, "V1:Player/Health/Current");
 		CHECK(!table.Warnings().empty());
 		g_ResolveFail = false;
 	}
 
-	// ---- ③ 变更检测 ----
 
 	void TestChangeDetection()
 	{
@@ -275,13 +258,11 @@ namespace
 		CHECK(table.Value("hp", "text", value));
 		CHECK_STR(value, "V1:player.hp");
 
-		// 同版本号 + 不同 context:不重复求值(计数不变、值不变)。
 		CHECK((table.Refresh(UiBindingDataSource { 10ull, &v2 }) == 0));
 		CHECK(g_ResolveCount == 1);
 		CHECK(table.Value("hp", "text", value));
 		CHECK_STR(value, "V1:player.hp");
 
-		// 版本号变化:才更新。
 		CHECK((table.Refresh(UiBindingDataSource { 11ull, &v2 }) == 1));
 		CHECK(g_ResolveCount == 2);
 		CHECK(table.Value("hp", "text", value));
@@ -291,7 +272,6 @@ namespace
 		CHECK(table.Count() == 0);
 	}
 
-	// ---- ④ 补间 / 曲线 ----
 
 	void TestTweenLinear()
 	{
@@ -323,18 +303,15 @@ namespace
 		CHECK(animator.CurrentText("btn", "opacity", text));
 		CHECK_STR(text, "1");
 
-		// dt 超长:钳到终点,不越界。
 		CHECK(animator.Tween("btn", "opacity", 0.0f, 1.0f, 0.25f, "Linear"));
 		animator.Update(10.0f);
 		CHECK(animator.Current("btn", "opacity", value));
 		CHECK_NEAR(value, 1.0f, 1e-6f);
 
-		// duration <= 0:立即落到 to。
 		CHECK(animator.Tween("btn", "scale", 0.0f, 2.0f, 0.0f, "Linear"));
 		CHECK(animator.Current("btn", "scale", value));
 		CHECK_NEAR(value, 2.0f, 1e-6f);
 
-		// 未知节点 / 属性 / 曲线:可读报错。
 		error.clear();
 		CHECK(!animator.Current("nope", "opacity", value, &error));
 		CHECK(!error.empty());
@@ -376,7 +353,6 @@ namespace
 		CHECK(animator.Current("n", "x", value));
 		CHECK_NEAR(value, 1.0f, 1e-6f);
 
-		// EaseInOut = smoothstep:x=0.25 → 0.15625;x=0.5 → 0.5。
 		UiAnimator eased;
 		CHECK(eased.RegisterNode("m"));
 		CHECK(eased.Tween("m", "x", 0.0f, 1.0f, 1.0f, "EaseInOut"));
@@ -391,7 +367,6 @@ namespace
 		CHECK_NEAR(value, 1.0f, 1e-6f);
 	}
 
-	// ---- ④b 状态机 ----
 
 	void TestStateMachine()
 	{
@@ -407,10 +382,10 @@ namespace
 		CHECK(animator.SetState("btn", "default"));
 		CHECK_STR(std::string(animator.State("btn")), "default");
 		CHECK(animator.Current("btn", "opacity", value));
-		CHECK_NEAR(value, 1.0f, 1e-6f);          // 首个状态以目标为起点
+		CHECK_NEAR(value, 1.0f, 1e-6f);
 
 		CHECK(animator.SetState("btn", "hover"));
-		animator.Update(0.1f);                    // 1.0 → 0.5 的半程
+		animator.Update(0.1f);
 		CHECK(animator.Current("btn", "opacity", value));
 		CHECK_NEAR(value, 0.75f, 1e-6f);
 		animator.Update(0.1f);
@@ -418,12 +393,10 @@ namespace
 		CHECK_NEAR(value, 0.5f, 1e-6f);
 		CHECK_STR(std::string(animator.State("btn")), "hover");
 
-		// 零时长状态:立即落定。
 		CHECK(animator.SetState("btn", "disabled"));
 		CHECK(animator.Current("btn", "opacity", value));
 		CHECK_NEAR(value, 0.25f, 1e-6f);
 
-		// 未登记节点 / 空状态:可读报错。
 		error.clear();
 		CHECK(!animator.SetState("nope", "hover", &error));
 		CHECK(!error.empty());
@@ -435,7 +408,6 @@ namespace
 		CHECK(!error.empty());
 	}
 
-	// ---- ⑤ 确定性 ----
 
 	std::string RunDeterministicSequence()
 	{
@@ -459,7 +431,7 @@ namespace
 	{
 		const std::string first = RunDeterministicSequence();
 		const std::string second = RunDeterministicSequence();
-		CHECK_STR(second, first);   // 同 dt 序列 → 逐值相同
+		CHECK_STR(second, first);
 	}
 }
 

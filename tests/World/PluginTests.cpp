@@ -1,13 +1,4 @@
-// PLUG-T1/T2a:插件系统 headless 单测。
-//   T1:清单解析 / 发现 / 校验 / 依赖拓扑 / 加载 / 卸载 / 回滚;
-//   T2a:宿主注册面(资产类型 / 导入器 / LookupExport)、卸载兜底回收、示例插件清单可发现。
 //
-// 证据口径:
-//   * 真进程 + 真 WorldContext + 真 PluginManager,加载 tests/CMakeLists.txt 构建的真 DLL
-//     测试插件(不 mock 动态库加载);
-//   * 插件侧证据(Register/Unregister 确实被调用)走宿主 WeHostApi::Log → World 核心日志,
-//     用 World::Log::RecentLines 取回(所以 main 先 Log::Init());
-//   * 每个用例独立临时目录 + 独立 PluginManager;失败路径逐条断言可读诊断。
 #include "World/Asset/AssetTypeRegistry.h"
 #include "World/Asset/BuiltinImporters.h"
 #include "World/Asset/CookPipeline.h"
@@ -29,7 +20,6 @@
 #include "World/Script/Runtime/PluginScriptLibrary.h"
 #include "World/Script/Vm/ScriptValue.h"
 
-// T2b:测试插件与单测共用的组件布局夹具(两侧各自编译一份;插件不链接 World)。
 #include "../plugins/PluginComponentFixture.h"
 
 #include <algorithm>
@@ -65,7 +55,6 @@ namespace
 	constexpr const char* kLibraryExtension = ".so";
 #endif
 
-	// ---- 日志取回(插件侧证据 + 宿主诊断)----------------------------------------
 
 	size_t LogMark()
 	{
@@ -112,7 +101,6 @@ namespace
 		CHECK(out.good());
 	}
 
-	// ---- 测试插件 DLL + 清单夹具 --------------------------------------------------
 
 	fs::path FreshRoot(const std::string& name)
 	{
@@ -123,15 +111,11 @@ namespace
 		return root;
 	}
 
-	// 测试插件 DLL 与测试 exe 同目录(tests/CMakeLists.txt 的 POST_BUILD 拷贝)。
 	fs::path DllDirectory()
 	{
 		return fs::path(WE_PLUGIN_TEST_DLL_DIR);
 	}
 
-	// 最近日志环形缓冲的容量只有 400 行(World/Core/Log.cpp),长套件跑到后半段必然饱和 ——
-	// 需要"不静默"证据(T5 的 ERROR/WARN)时直接读落盘的日志文件:
-	// 与 Log::Init 同口径 = exe 目录向上找到 `<套件名>.log`。
 	std::string CoreLogFileText()
 	{
 		for (fs::path directory = DllDirectory(); !directory.empty(); directory = directory.parent_path())
@@ -156,14 +140,13 @@ namespace
 		std::string Id;
 		std::string Name;
 		std::string Version = "1.0.0";
-		std::string Abi;      // 空 = 不写(默认 = 宿主 ABI)
-		std::string Entry;    // 空 = 不写(默认 WePluginQuery)
-		std::string Engine;   // 空 = 不写
-		std::string Scope;    // 空 = 不写(位置即 scope)
-		std::string Ship;     // 空 = 不写
+		std::string Abi;
+		std::string Entry;
+		std::string Engine;
+		std::string Scope;
+		std::string Ship;
 		std::vector<std::string> Depends;
 		std::vector<std::string> Provides;
-		// PLUG-T5:`contributes:` 的原始 YAML(缩进对齐;空 = 不写)。
 		std::vector<std::string> Contributes;
 	};
 
@@ -203,7 +186,6 @@ namespace
 		return text;
 	}
 
-	// 写一个插件包:<root>/<directory>/{plugin.we.yaml, bin/<directory>.dll}。
 	void WritePlugin(const fs::path& root, const std::string& directory, const std::string& dllTarget,
 		const std::string& yaml)
 	{
@@ -221,7 +203,6 @@ namespace
 		CHECK(!ec);
 	}
 
-	// 只写清单(不写 bin/):用于"开发构建根解析"用例 —— 引擎插件在 dev 形态没有自带产物。
 	void WritePluginManifestOnly(const fs::path& root, const std::string& directory, const std::string& yaml)
 	{
 		const fs::path pluginDirectory = root / directory;
@@ -244,9 +225,7 @@ namespace
 				+ "' does not contain '" + needle + "'");
 	}
 
-	// ---- 用例 ---------------------------------------------------------------------
 
-	// ① 正常加载两个插件,顺序 = 依赖拓扑(引擎根 alpha;项目根 beta depends alpha)。
 	void CaseDiscoveryTopologyAndUnload()
 	{
 		const fs::path root = FreshRoot("topology");
@@ -278,7 +257,7 @@ namespace
 		const PluginEntry* alphaEntry = manager.Find("test.alpha");
 		CHECK(alphaEntry != nullptr);
 		CHECK(alphaEntry->State == PluginState::Loaded);
-		CHECK(alphaEntry->EngineSatisfied);   // PLUG-CLEAN-2:清单一 engine >=2.0 被宿主 2.0.0 满足
+		CHECK(alphaEntry->EngineSatisfied);
 		CHECK(alphaEntry->Order == 0);
 		CHECK(alphaEntry->Manifest.Scope == PluginScope::Engine);
 		CHECK(alphaEntry->Manifest.HasScopeField == false);
@@ -300,11 +279,9 @@ namespace
 		CHECK(LogContains(lines, "[plugin] test.alpha: registered"));
 		CHECK(LogContains(lines, "[plugin] test.beta: registered"));
 
-		// 已加载时拒绝重新发现(保持现状)。
 		CHECK(!manager.Discover(root / "engine", root / "project"));
 		CHECK(manager.LoadedCount() == 2);
 
-		// ⑧ 卸载:依赖保护 → Unregister 恰好一次 → 条目离开已加载列表;可重新加载。
 		std::string error;
 		CHECK(manager.Unload("test.alpha", context, &error) == PluginManager::Status::HasLoadedDependents);
 		CHECK(error.find("test.beta") != std::string::npos);
@@ -327,7 +304,6 @@ namespace
 		CHECK(manager.Load("test.missing", context, &error) == PluginManager::Status::NotFound);
 	}
 
-	// ②a 清单 abi 与宿主不等值 → 发现期干净拒绝。
 	void CaseManifestAbiMismatch()
 	{
 		const fs::path root = FreshRoot("manifest-abi");
@@ -349,8 +325,6 @@ namespace
 		CHECK(!LogContains(LogSince(mark), "[plugin] test.alpha: registered"));
 	}
 
-	// ②c PLUG-CLEAN-2:清单 engine: 约束不满足 → 发现期干净拒绝(不进 loaded、不注册),
-	// 诊断带声明值与宿主版本;依赖它的插件级联拒绝(不半可用)。
 	void CaseEngineRequirementRejected()
 	{
 		const fs::path root = FreshRoot("engine-gate");
@@ -384,7 +358,6 @@ namespace
 		CHECK(!LogContains(LogSince(mark), "[plugin] test.oldengine: registered"));
 	}
 
-	// ②b 插件自报 ABI 与宿主不等值 → 加载期干净拒绝(Register 不被调用)。
 	void CasePluginAbiMismatch()
 	{
 		const fs::path root = FreshRoot("plugin-abi");
@@ -404,7 +377,6 @@ namespace
 		CHECK(!LogContains(LogSince(mark), "[plugin] test.abi: registered"));
 	}
 
-	// ③a StructSize 小于宿主已知前缀 → 拒绝(不再读后面的字段 / 不调用 Register)。
 	void CaseStructSizeMismatch()
 	{
 		const fs::path root = FreshRoot("struct-size");
@@ -420,8 +392,6 @@ namespace
 		ExpectRejected(manager, "test.size", "struct too small");
 	}
 
-	// ③b StructSize **更大** = 插件用更新的头编译(尾部字段追加、abi 不变)⇒ 接受并按 v1 前缀工作。
-	// 这是 WePluginApi.h「字段只增不改号」的活体回归(2026-09-30 主 agent 裁决)。
 	void CaseStructSizeLargerAccepted()
 	{
 		const fs::path root = FreshRoot("struct-size-large");
@@ -443,15 +413,13 @@ namespace
 		CHECK(entry != nullptr && entry->State == PluginState::Unloaded);
 	}
 
-	// ③c 开发构建根:插件包没有自带 bin/ 时按宿主给的 dev 构建根解析产物(引擎插件在 dev 形态),
-	// 并钉住 PluginEntry::ExportNames(插件管理器面板 / plugin.info 的数据源)。
 	void CaseDevBinaryRootResolution()
 	{
 		const fs::path root = FreshRoot("dev-bin-root");
 		const fs::path devRoot = root / "dev-build" / "plugins" / "Debug";
 		fs::create_directories(devRoot);
 		ManifestFields fields;
-		fields.Id = "test.alpha";   // 目录名 = 产物名 = 插件 id 对应的 DLL 名
+		fields.Id = "test.alpha";
 		WritePluginManifestOnly(root / "engine", "test.alpha", BuildYaml(fields));
 		const std::string fileName = "test.alpha" + std::string(kLibraryExtension);
 		std::error_code copyError;
@@ -473,7 +441,6 @@ namespace
 		manager.UnloadAll(context);
 	}
 
-	// ④ 重复 id:后发现的拒绝 + 诊断(第一个条目保留)。
 	void CaseDuplicateId()
 	{
 		const fs::path root = FreshRoot("duplicate-id");
@@ -503,7 +470,6 @@ namespace
 		CHECK(diagnostic.find("duplicate plugin id 'test.dup'") != std::string::npos);
 	}
 
-	// ⑤ 缺依赖 + 依赖级联拒绝(不半可用)。
 	void CaseMissingDependency()
 	{
 		const fs::path root = FreshRoot("missing-dependency");
@@ -526,7 +492,6 @@ namespace
 		CHECK(manager.LoadedCount() == 0);
 	}
 
-	// ⑥ 依赖环 → 环内节点全部拒绝,诊断带可读链路。
 	void CaseDependencyCycle()
 	{
 		const fs::path root = FreshRoot("cycle");
@@ -554,7 +519,6 @@ namespace
 		CHECK(manager.LoadedCount() == 0);
 	}
 
-	// ⑦ 位置与 scope 不符(引擎根写 project / 项目根写 engine)→ 拒绝。
 	void CaseScopeMismatch()
 	{
 		const fs::path root = FreshRoot("scope");
@@ -577,7 +541,6 @@ namespace
 		CHECK(manager.LoadedCount() == 0);
 	}
 
-	// 入口符号缺失(entry 指向不存在的导出)→ 拒绝。
 	void CaseMissingEntrySymbol()
 	{
 		const fs::path root = FreshRoot("missing-entry");
@@ -594,7 +557,6 @@ namespace
 		ExpectRejected(manager, "test.alpha", "missing entry symbol");
 	}
 
-	// Register 为空 → 拒绝。
 	void CaseNoRegister()
 	{
 		const fs::path root = FreshRoot("no-register");
@@ -610,7 +572,6 @@ namespace
 		ExpectRejected(manager, "test.noregister", "no Register entry");
 	}
 
-	// 清单 id 与 WePlugin.Id 不一致 → 拒绝。
 	void CaseIdMismatch()
 	{
 		const fs::path root = FreshRoot("id-mismatch");
@@ -626,7 +587,6 @@ namespace
 		ExpectRejected(manager, "test.idmismatch", "does not match manifest id");
 	}
 
-	// ⑨ 单个插件失败不影响其余插件:Register false / Register 抛异常都只拒绝自己。
 	void CaseFailureIsolation()
 	{
 		const fs::path root = FreshRoot("failure-isolation");
@@ -654,7 +614,6 @@ namespace
 		ExpectRejected(manager, "test.fail", "Register returned false");
 		ExpectRejected(manager, "test.throw", "exception");
 
-		// 其余插件照常加载:alpha 成功、依赖它的 beta 也成功(顺序 = 拓扑)。
 		const PluginEntry* alphaEntry = manager.Find("test.alpha");
 		CHECK(alphaEntry != nullptr && alphaEntry->State == PluginState::Loaded && alphaEntry->Order == 0);
 		const PluginEntry* betaEntry = manager.Find("test.beta");
@@ -663,21 +622,20 @@ namespace
 
 		const std::vector<std::string> lines = LogSince(mark);
 		CHECK(LogContains(lines, "[plugin] test.fail: register-attempted"));
-		CHECK(!LogContains(lines, "[plugin] test.fail: unregister-called"));   // 契约:返回 false 不算已注册
+		CHECK(!LogContains(lines, "[plugin] test.fail: unregister-called"));
 		CHECK(LogContains(lines, "[plugin] test.throw: register-throw"));
-		CHECK(LogContains(lines, "[plugin] test.throw: unregister-after-throw"));  // 抛异常 = best-effort 回滚
+		CHECK(LogContains(lines, "[plugin] test.throw: unregister-after-throw"));
 
 		manager.UnloadAll(context);
 		CHECK(manager.LoadedCount() == 0);
 	}
 
-	// 声明比对是警告:清单 provides 少声明 / struct 自带最低引擎版本 → 不阻断加载。
 	void CaseDeclarationWarnings()
 	{
 		const fs::path root = FreshRoot("warnings");
 		ManifestFields alpha;
 		alpha.Id = "test.alpha";
-		alpha.Provides = { "cxx.exports" };   // struct 还声明了 test.extra + engine >=2.0
+		alpha.Provides = { "cxx.exports" };
 		WritePlugin(root / "engine", "test.alpha", "WePluginTestAlpha", BuildYaml(alpha));
 
 		WorldContext context;
@@ -692,7 +650,6 @@ namespace
 		manager.UnloadAll(context);
 	}
 
-	// 缺根 / 空根 = 0 个插件(不是错误);零插件 = 零开销。
 	void CaseEmptyRoots()
 	{
 		const fs::path root = FreshRoot("empty");
@@ -706,8 +663,6 @@ namespace
 		CHECK(manager.LoadOrder().empty());
 	}
 
-	// T2a①:宿主注册面 —— 资产类型(注册/重复拒绝/Create 真落盘/注销幂等)、
-	// 导入器(注册/重复拒绝/Matches/指纹/Import 单产物)、卸载后注册面清零。
 	void CaseHostApiRegistrationSurface()
 	{
 		const fs::path root = FreshRoot("host-api");
@@ -725,12 +680,11 @@ namespace
 
 		const std::vector<std::string> lines = LogSince(mark);
 		CHECK(LogContains(lines, "[plugin] test.hostapi: registered asset type 'test.hostapi.type'"));
-		CHECK(LogContains(lines, "already registered"));              // 宿主:重复注册被拒(不覆盖)
-		CHECK(LogContains(lines, "asset-type-duplicate-rejected"));   // 插件侧看到 false
+		CHECK(LogContains(lines, "already registered"));
+		CHECK(LogContains(lines, "asset-type-duplicate-rejected"));
 		CHECK(LogContains(lines, "[plugin] test.hostapi: registered importer 'test.hostapi.importer'"));
 		CHECK(LogContains(lines, "importer-duplicate-rejected"));
 
-		// 资产类型:可查、字段完整;Create 经 C ABI 调回插件,userData 原样回传(内容即证据)。
 		World::AssetTypeRegistry& registry = World::AssetTypeRegistry::Get();
 		const World::AssetTypeDesc* type = registry.Find("test.hostapi.type");
 		CHECK(type != nullptr);
@@ -744,7 +698,6 @@ namespace
 		CHECK(fs::is_regular_file(createDir / "hostapi.created"));
 		CHECK(ReadFileText(createDir / "hostapi.created") == "created-by-test.hostapi");
 
-		// 导入器:插件导入面只含"插件贡献的那一份"(内置清单仍由 DefaultImporters() 提供)。
 		std::vector<std::shared_ptr<World::Asset::IAssetImporter>> importers = manager.PluginImporters();
 		CHECK(importers.size() == 1);
 		const std::shared_ptr<World::Asset::IAssetImporter>& importer = importers.front();
@@ -766,7 +719,6 @@ namespace
 		CHECK(std::string(imported.Data.begin(), imported.Data.end()) == "IMPORTED:payload");
 		CHECK(imported.Outputs.empty());
 
-		// 插件导入器接进既有 cook 面:插在内置兜底 PassThrough 之前 → 由它接手 .whostapi。
 		{
 			const fs::path cookRoot = FreshRoot("host-api-cook");
 			const fs::path content = cookRoot / "content";
@@ -806,7 +758,6 @@ namespace
 			CHECK(ReadFileText(outputDir / "cooked" / "plain" / "note.txt") == "untouched");
 		}
 
-		// 卸载:插件自己注销(两次 = 幂等)→ 注册面干净,且没有兜底回收警告。
 		const size_t unloadMark = LogMark();
 		CHECK(manager.Unload("test.hostapi", context, &error) == PluginManager::Status::Ok);
 		CHECK(registry.Find("test.hostapi.type") == nullptr);
@@ -817,7 +768,6 @@ namespace
 		CHECK(!LogContains(unloadLines, "force-removed"));
 	}
 
-	// T2a②:插件不自己注销(违约)→ 宿主在释放 DLL 前兜底回收并记警告;可重新加载(不留脏账)。
 	void CaseLeakedRegistrationSweep()
 	{
 		const fs::path root = FreshRoot("leaky");
@@ -845,7 +795,6 @@ namespace
 		CHECK(LogContains(unloadLines,
 			"importer 'test.leaky.importer' was not unregistered by the plugin; force-removed"));
 
-		// 兜底回收后可以重新加载/卸载(证明不留脏账,而不是"只清了一半")。
 		CHECK(manager.Load("test.leaky", context, &error) == PluginManager::Status::Ok);
 		CHECK(registry.Find("test.leaky.type") != nullptr);
 		manager.UnloadAll(context);
@@ -853,8 +802,6 @@ namespace
 		CHECK(manager.PluginImporters().empty());
 	}
 
-	// T2a③:LookupExport —— 宿主侧 API 与插件侧(经 WeHostApi 函数指针)命中/版本不足/
-	// 名字不存在/插件不存在;返回的函数指针真的可调用;卸载后不再可查。
 	void CaseLookupExport()
 	{
 		const fs::path root = FreshRoot("lookup");
@@ -874,7 +821,6 @@ namespace
 		CHECK(manager.LoadAll(context, &error) == PluginManager::Status::Ok);
 		CHECK(manager.LoadOrder() == (std::vector<std::string>{ "test.alpha", "test.lookup" }));
 
-		// 宿主侧(与 WeHostApi::LookupExport 同一实现):命中 + 三种未命中。
 		void* ping = manager.LookupExport("test.alpha", "alpha.ping", 1);
 		CHECK(ping != nullptr);
 		CHECK(manager.LookupExport("test.alpha", "alpha.ping", 2) == nullptr);
@@ -883,7 +829,6 @@ namespace
 		const auto pingFn = reinterpret_cast<int (*)()>(ping);
 		CHECK(pingFn != nullptr && pingFn() == 42);
 
-		// 插件侧(test.lookup 在 Register 里经宿主表查同一份导出表)。
 		const std::vector<std::string> lines = LogSince(mark);
 		CHECK(LogContains(lines, "test.lookup: lookup alpha.ping v1 hit"));
 		CHECK(LogContains(lines, "test.lookup: lookup alpha.ping v2 miss (min version)"));
@@ -894,9 +839,6 @@ namespace
 		CHECK(manager.LookupExport("test.alpha", "alpha.ping", 1) == nullptr);
 	}
 
-	// T2a④:示例引擎插件目录(plugins/hello-import)—— 真实清单被 Discover 解析;
-	// 构建期可见示例插件目标时(tests/CMakeLists.txt 的 WE_PLUGIN_EXAMPLE_DLL)再做**真实加载**:
-	// 注册的资产类型 / 导入器 / 导出表在宿主侧可见,卸载后回收干净。
 	void CaseExamplePluginDiscoverable()
 	{
 		const fs::path example = fs::path(WE_PLUGIN_EXAMPLE_DIR);
@@ -929,7 +871,6 @@ namespace
 			== entry->Manifest.Root / "bin" / ("hello-import" + std::string(kLibraryExtension)));
 
 #if defined(WE_PLUGIN_EXAMPLE_DLL)
-		// 真 DLL 装进临时包的 bin/ 后按清单的 LibraryPath 约定加载(等价于发布布局)。
 		const fs::path exampleDll = fs::path(WE_PLUGIN_EXAMPLE_DLL);
 		CHECK(fs::is_regular_file(exampleDll));
 		fs::create_directories(root / "engine" / "hello-import" / "bin");
@@ -945,7 +886,6 @@ namespace
 		const PluginEntry* loaded = manager.Find("engine.hello-import");
 		CHECK(loaded != nullptr && loaded->State == PluginState::Loaded);
 
-		// 资产类型(hello / .whello):Create 回调真落盘。
 		World::AssetTypeRegistry& registry = World::AssetTypeRegistry::Get();
 		const World::AssetTypeDesc* type = registry.Find("hello");
 		CHECK(type != nullptr);
@@ -957,7 +897,6 @@ namespace
 		CHECK(fs::is_regular_file(createDir / "hello.whello"));
 		CHECK(ReadFileText(createDir / "hello.whello").find("engine.hello-import") != std::string::npos);
 
-		// 导入器(hello.whello):单产物 = "WHELLO1\n" + 源字节。
 		const std::vector<std::shared_ptr<World::Asset::IAssetImporter>> pluginImporters =
 			manager.PluginImporters();
 		CHECK(pluginImporters.size() == 1);
@@ -974,7 +913,6 @@ namespace
 		CHECK(imported.Ok);
 		CHECK(std::string(imported.Data.begin(), imported.Data.end()) == "WHELLO1\nabc");
 
-		// C++ 导出表(hello.version):宿主按 id + name + 版本查到真函数。
 		void* version = manager.LookupExport("engine.hello-import", "hello.version", 1);
 		CHECK(version != nullptr);
 		CHECK(manager.LookupExport("engine.hello-import", "hello.version", 2) == nullptr);
@@ -986,19 +924,10 @@ namespace
 		CHECK(manager.PluginImporters().empty());
 		CHECK(manager.LookupExport("engine.hello-import", "hello.version", 1) == nullptr);
 #else
-		// 示例插件目标未参与本次构建(WORLD_BUILD_ENGINE_PLUGINS=OFF):只验证清单位于加载序列。
-		CHECK(manager.LoadOrder().empty());   // LoadOrder 只含已加载插件
+		CHECK(manager.LoadOrder().empty());
 #endif
 	}
 
-	// T2b①:组件 schema 注册(ABI-only 测试插件 → SchemaRegistry)。
-	//   * 注册可见:Find / ListByModule / List(Component) 命中,字段顺序与元数据(ReadOnly /
-	//     Color / Choices / Doc)按插件描述映射;
-	//   * 坏描述干净拒绝(不支持的 Kind / Size 与 Kind 不符 / ComponentId != 0),不半注册;
-	//   * 重复 Id 拒绝(不覆盖);注销单个类型不影响同模块其余类型;注销不存在 = 幂等;
-	//   * 序列化往返:与 `.wd` 写入/读回同一条 API(ReadStructValue → WriteStructValue),
-	//     并按插件用 offsetof 声明的偏移逐字节断言宿主访问器写在了哪里;
-	//   * 卸载后类型与注册账本无残留,可以重新加载。
 	void CaseComponentSchemaRegistration()
 	{
 		const fs::path root = FreshRoot("component-schema");
@@ -1016,14 +945,12 @@ namespace
 		CHECK(manager.LoadedCount() == 1);
 
 		const std::vector<std::string> lines = LogSince(mark);
-		// 坏描述:宿主逐条给可读诊断 + 插件侧看到 false。
 		CHECK(LogContains(lines, "unsupported kind"));
 		CHECK(LogContains(lines, "does not match its kind"));
 		CHECK(LogContains(lines, "no storage bridge"));
 		CHECK(LogContains(lines, "unsupported-kind-rejected"));
 		CHECK(LogContains(lines, "size-mismatch-rejected"));
 		CHECK(LogContains(lines, "component-id-rejected"));
-		// 正例:两个类型各自一条注册日志;同类型第二次 = 拒绝(不覆盖)。
 		CHECK(LogContains(lines,
 			"[plugin] test.component: registered component 'test.component.Health' (5 field(s))"));
 		CHECK(LogContains(lines,
@@ -1031,12 +958,11 @@ namespace
 		CHECK(LogContains(lines, "already registered by this plugin; registration ignored"));
 		CHECK(LogContains(lines, "component-duplicate-rejected"));
 
-		// 注册表可见性 + 元数据映射。
 		const Schema::TypeSchema* health = schemas.Find("test.component.Health");
 		CHECK(health != nullptr);
 		CHECK(health->Category == Schema::TypeCategory::Component);
 		CHECK(health->DisplayName == "Plugin Health");
-		CHECK(health->Storage == nullptr);   // T2b:schema-only(存储桥不在本版 ABI)
+		CHECK(health->Storage == nullptr);
 		const Schema::TypeSchema* shield = schemas.Find("test.component.Shield");
 		CHECK(shield != nullptr && shield->Category == Schema::TypeCategory::Component);
 		CHECK(schemas.ListByModule("test.component").size() == 2);
@@ -1060,7 +986,6 @@ namespace
 		CHECK(health->Fields[4].K == Schema::Kind::UInt8);
 		CHECK(health->Fields[4].Meta.Choices == (std::vector<std::string>{ "light", "heavy" }));
 
-		// 序列化往返(.wd 的写/读走的就是这一对 API):先读成 Value,再写进一个新的实例。
 		WePluginComponentFixture::HealthFixture source;
 		source.Enabled = true;
 		source.Charges = 7;
@@ -1082,7 +1007,6 @@ namespace
 		CHECK(restored.Health == 42.5f);
 		CHECK(restored.Offset.X == 1.0f && restored.Offset.Y == 2.0f && restored.Offset.Z == 3.0f);
 		CHECK(restored.Tier == 1);
-		// 逐字节:宿主访问器写的是插件用 offsetof 声明的偏移(不是"自洽但错位"的往返)。
 		const auto* raw = reinterpret_cast<const uint8_t*>(&restored);
 		float rawHealth = 0.0f;
 		std::memcpy(&rawHealth, raw + offsetof(WePluginComponentFixture::HealthFixture, Health),
@@ -1095,7 +1019,6 @@ namespace
 		CHECK(raw[offsetof(WePluginComponentFixture::HealthFixture, Enabled)] == 1);
 		CHECK(raw[offsetof(WePluginComponentFixture::HealthFixture, Tier)] == 1);
 
-		// 单字段类型同样可往返(用第二个类型,避免"只有一个类型能跑"的假象)。
 		WePluginComponentFixture::ShieldFixture shieldSource;
 		shieldSource.Shield = 12.5f;
 		const Schema::Value shieldValue = Schema::ReadStructValue(*shield, &shieldSource);
@@ -1103,7 +1026,6 @@ namespace
 		CHECK(Schema::WriteStructValue(*shield, &shieldRestored, shieldValue));
 		CHECK(shieldRestored.Shield == 12.5f);
 
-		// 注销单个类型(经插件的导出回调,时机由单测控制):同模块其余类型不受影响。
 		const auto unregisterFn = reinterpret_cast<bool (*)(const char*)>(
 			manager.LookupExport("test.component", "component.unregister", 1));
 		CHECK(unregisterFn != nullptr);
@@ -1115,12 +1037,10 @@ namespace
 		CHECK(LogContains(LogSince(partialMark),
 			"[plugin] test.component: unregistered component 'test.component.Health'"));
 
-		// 注销幂等:本插件没注册过的 id = true 且不报错(别人的类型才是拒绝,见 T2b②)。
 		const size_t idempotentMark = LogMark();
 		CHECK(unregisterFn("test.component.Health"));
 		CHECK(!LogContains(LogSince(idempotentMark), "is not owned by this plugin"));
 
-		// 卸载:插件自己的 Unregister 会幂等地再注销两个类型;注册表与账本都不留残留。
 		const size_t unloadMark = LogMark();
 		CHECK(manager.Unload("test.component", context, &error) == PluginManager::Status::Ok);
 		CHECK(schemas.Find("test.component.Health") == nullptr);
@@ -1130,7 +1050,6 @@ namespace
 		CHECK(LogContains(unloadLines, "component-unregistered idempotent"));
 		CHECK(!LogContains(unloadLines, "force-removed"));
 
-		// 不留脏账:重新加载后两个类型都能再注册(槽位/账本都可复用)。
 		CHECK(manager.Load("test.component", context, &error) == PluginManager::Status::Ok);
 		CHECK(schemas.Find("test.component.Health") != nullptr);
 		CHECK(schemas.Find("test.component.Shield") != nullptr);
@@ -1139,10 +1058,6 @@ namespace
 		CHECK(schemas.ListByModule("test.component").empty());
 	}
 
-	// T2b②:组件注册账本的边界与兜底回收。
-	//   * 别人的类型不能被本插件顺手注销(拒绝 + 类型保留);
-	//   * 违约插件(不自己注销)→ 卸载时整模块移除 + WARN,且可重新加载(不留脏账);
-	//   * 管理器析构(宿主没先 UnloadAll)同样必须清掉组件类型 —— 不留指向已释放 DLL 的类型。
 	void CaseLeakedComponentSweep()
 	{
 		const fs::path root = FreshRoot("leaky-component");
@@ -1163,7 +1078,6 @@ namespace
 			CHECK(manager.LoadedCount() == 2);
 			CHECK(schemas.Find("test.leakycomponent.Shield") != nullptr);
 
-			// 归属保护:test.component 不能注销 test.leakycomponent 的类型。
 			const auto unregisterFn = reinterpret_cast<bool (*)(const char*)>(
 				manager.LookupExport("test.component", "component.unregister", 1));
 			CHECK(unregisterFn != nullptr);
@@ -1172,7 +1086,6 @@ namespace
 			CHECK(LogContains(LogSince(crossMark), "is not owned by this plugin; unregister ignored"));
 			CHECK(schemas.Find("test.leakycomponent.Shield") != nullptr);
 
-			// 违约插件卸载:兜底回收整模块 + 可读警告。
 			const size_t unloadMark = LogMark();
 			CHECK(manager.Unload("test.leakycomponent", context, &error) == PluginManager::Status::Ok);
 			CHECK(schemas.Find("test.leakycomponent.Shield") == nullptr);
@@ -1181,11 +1094,9 @@ namespace
 			CHECK(LogContains(unloadLines,
 				"component 'test.leakycomponent.Shield' was not unregistered by the plugin; force-removed"));
 
-			// 兜底回收后可以重新加载(证明不留脏账)。
 			CHECK(manager.Load("test.leakycomponent", context, &error) == PluginManager::Status::Ok);
 			CHECK(schemas.Find("test.leakycomponent.Shield") != nullptr);
 
-			// 管理器析构路径(故意不 UnloadAll):两个插件的组件类型都必须被移除。
 		}
 		CHECK(schemas.ListByModule("test.component").empty());
 		CHECK(schemas.ListByModule("test.leakycomponent").empty());
@@ -1193,13 +1104,7 @@ namespace
 		CHECK(schemas.Find("test.leakycomponent.Shield") == nullptr);
 	}
 
-	// PLUG-T2c:用例级的核心日志静音。
 	//
-	// World.Plugins 的证据约定是"插件侧走宿主日志、用 World::Log::RecentLines 取回",
-	// 而那份环形缓冲只有 400 行(Engine/src/World/Core/Log.cpp),既有用例的 mark/窗口
-	// 断言依赖它 —— 新用例的日志会把窗口挤走。T2c 用例改为**全部走 API 断言**
-	// (返回值 / 注册表 / 场景状态 / Unload 的可读 error),因此把核心日志临时关掉:
-	// 既不挤掉既有用例的窗口,也不让本用例自己依赖日志(异常路径由 RAII 恢复)。
 	class CoreLogMute
 	{
 	public:
@@ -1225,22 +1130,8 @@ namespace
 		spdlog::level::level_enum m_Level = spdlog::level::trace;
 	};
 
-	// T2c:组件存储桥(WeComponentDesc::Size / Alignment → 宿主合成 entt blob 存储)。
-	//   * 注册产物:TypeSchema.Storage != nullptr、Size = 插件声明的结构大小、组件 id 落在
-	//     保留高位段,FindByComponentId 自洽;
-	//   * 场景实体:走 schema/Entity 的按 id 通路新增 → HasComponent;blob 初始清零
-	//     (与引擎组件的 AddComponent 同语义);
-	//   * FieldSchema::Set/Get 在 blob 内按插件用 offsetof 声明的偏移读写(逐字节对照布局);
-	//   * Copy(Scene::DuplicateEntity)/ CopyAll(Scene::CopyScene)与引擎组件同语义;
-	//   * `.wd` 保存 → 重新加载 → 字段值一致;插件缺失时既有"未知组件 YAML 片段保留"不退化;
-	//   * 移除组件 → 类型仍在、实例消失;
-	//   * 有活实例时 Unload 干净拒绝(可读原因),清掉实例后 Unload 成功(槽位/绑定可复用);
-	//   * 未声明 Size(0)的旧式 schema-only 组件行为不变(Storage == nullptr、Size == 0)。
 	void CaseComponentStorageBridge()
 	{
-		// 本用例的核心日志全部静音(见 CoreLogMute):断言只看 API 结果。
-		//   副作用提示:插件侧"坏声明被拒绝"的证据 = 插件 Register 整体成功
-		//   (RegisterBadDescriptors 里任一坏声明被接受 ⇒ 插件拒绝加载 ⇒ LoadAll != Ok)。
 		const CoreLogMute mute;
 		const fs::path root = FreshRoot("component-storage");
 		ManifestFields storage;
@@ -1256,7 +1147,6 @@ namespace
 		CHECK(manager.LoadedCount() == 1);
 		CHECK(schemas.ListByModule("test.storage").size() == 3);
 
-		// ① 注册产物:存储绑定 + 声明大小 + 保留段 id。
 		const Schema::TypeSchema* health = schemas.Find("test.storage.Health");
 		CHECK(health != nullptr);
 		CHECK(health->Category == Schema::TypeCategory::Component);
@@ -1272,14 +1162,12 @@ namespace
 		CHECK(shield->Storage->ComponentId != health->Storage->ComponentId);
 		const uint32_t healthId = health->Storage->ComponentId;
 
-		// ⑦ 旧式 schema-only 组件行为不变(Size/Alignment = 0 ⇒ 没有存储、不能挂到实体上)。
 		const Schema::TypeSchema* legacySchema = schemas.Find("test.storage.Legacy");
 		CHECK(legacySchema != nullptr);
 		CHECK(legacySchema->Storage == nullptr);
 		CHECK(legacySchema->Size == 0);
 		CHECK(schemas.ListByModule("test.storage").size() == 3);
 
-		// ② 场景实体:按 id 通路新增,blob 初始全零。
 		World::Ref<World::Scene> scene = World::CreateRef<World::Scene>(context);
 		World::Entity entity = World::Entity::CreateEntity(scene.get(), "Storage Probe");
 		CHECK(!entity.HasComponent(healthId));
@@ -1296,7 +1184,6 @@ namespace
 		CHECK(std::get<float>(fieldValue(2)) == 0.0f);
 		CHECK(std::get<uint8_t>(fieldValue(4)) == 0);
 
-		// ③ FieldSchema::Set/Get 在 blob 内按插件声明的 offset 读写(逐字节对照插件布局)。
 		WePluginComponentFixture::HealthFixture expected;
 		expected.Enabled = true;
 		expected.Charges = 7;
@@ -1318,7 +1205,6 @@ namespace
 		CHECK(raw.Enabled == true && raw.Charges == 7 && raw.Health == 42.5f && raw.Tier == 1);
 		CHECK(raw.Offset.X == 1.0f && raw.Offset.Y == 2.0f && raw.Offset.Z == 3.0f);
 
-		// ④ `.wd` 保存 → 重新加载 → 字段值一致(既有 schema 字段通路)。
 		const fs::path scenePath = fs::temp_directory_path() / "worldengine-plugin-storage-test.wd";
 		{
 			World::SceneSerializer writer(scene);
@@ -1346,11 +1232,9 @@ namespace
 		CHECK(std::get<glm::vec3>(health->Fields[3].Get(loadedInstance)) == glm::vec3(1.0f, 2.0f, 3.0f));
 		CHECK(std::get<uint8_t>(health->Fields[4].Get(loadedInstance)) == 1);
 
-		// ⑤ Copy / CopyAll 通路(与引擎组件同语义)+ 活实例查询本身。
 		scene->DuplicateEntity(entity);                 // Storage->Copy
 		World::Ref<World::Scene> cloned = World::CreateRef<World::Scene>(context);
 		World::Scene::CopyScene(scene, cloned);         // Storage->CopyAll
-		// 活实例 = 源场景 2(源实体 + DuplicateEntity 副本)+ 读档场景 1 + 克隆场景 2
 		CHECK(World::Scene::CountLiveComponentInstances(healthId, &context) == 5);
 		std::size_t copied = 0;
 		{
@@ -1364,14 +1248,13 @@ namespace
 				CHECK(std::get<float>(health->Fields[2].Get(storage->value(handle))) == 42.5f);
 			}
 		}
-		CHECK(copied == 2);   // 源实体 + DuplicateEntity 副本
+		CHECK(copied == 2);
 		{
 			const entt::registry& cloneRegistry = static_cast<const World::Scene&>(*cloned).GetRegistry();
 			const auto* storage = cloneRegistry.storage(healthId);
 			CHECK(storage != nullptr && storage->size() == 2);
 		}
 
-		// ⑥ 有活实例时 Unload 干净拒绝(可读原因;类型/插件状态与插件回调都保持不变)。
 		CHECK(manager.Unload("test.storage", context, &error) == PluginManager::Status::HasLiveInstances);
 		CHECK(error.find("live component instances") != std::string::npos);
 		CHECK(error.find("test.storage.Health") != std::string::npos);
@@ -1379,15 +1262,11 @@ namespace
 		CHECK(schemas.Find("test.storage.Shield") != nullptr);
 		CHECK(manager.LoadedCount() == 1);
 
-		// 移除组件 → 类型仍在、实例消失(源场景)。
 		entity.RemoveComponent(healthId);
 		CHECK(!entity.HasComponent(healthId));
 		CHECK(schemas.Find("test.storage.Health") != nullptr);
-		// 源场景 1(副本)+ 读档场景 1 + 克隆场景 2 = 4
 		CHECK(World::Scene::CountLiveComponentInstances(healthId, &context) == 4);
 
-		// 销毁副本与读档场景;源场景还剩 DuplicateEntity 副本 —— 销毁它,但存储本身留在
-		// 注册表里(空存储),这正是"注销类型后重新注册"要覆盖的复用路径。
 		cloned.reset();
 		loaded.reset();
 		{
@@ -1403,8 +1282,6 @@ namespace
 		}
 		CHECK(World::Scene::CountLiveComponentInstances(healthId, &context) == 0);
 
-		// 单类型注销 + 重新注册(经插件导出;不重载 DLL,避免日志刷屏):
-		// 槽位/绑定/存储 id 复用 —— 同档位同槽位 ⇒ 同 id,先前的空存储照样能用。
 		const auto unregisterFn = reinterpret_cast<bool (*)(const char*)>(
 			manager.LookupExport("test.storage", "storage.unregister", 1));
 		const auto registerFn = reinterpret_cast<bool (*)()>(
@@ -1424,7 +1301,6 @@ namespace
 		CHECK(std::get<float>(reloaded->Fields[2].Get(probe.GetComponent(reloaded->Storage->ComponentId)))
 			== 1.5f);
 
-		// 注销同模块的另一个类型:其余类型保持可用(存储绑定的地址稳定)。
 		CHECK(unregisterFn("test.storage.Shield"));
 		CHECK(schemas.Find("test.storage.Shield") == nullptr);
 		const Schema::TypeSchema* remaining = schemas.Find("test.storage.Health");
@@ -1436,7 +1312,6 @@ namespace
 		CHECK(std::get<float>(remaining->Fields[2].Get(
 			probe.GetComponent(remaining->Storage->ComponentId))) == 2.5f);
 
-		// 清实例后 Unload 成功(类型/回调/账本全部回收;插件自己的 Unregister 幂等)。
 		World::Entity::DestroyEntity(scene.get(), probe);
 		CHECK(World::Scene::CountLiveComponentInstances(healthId, &context) == 0);
 		CHECK(manager.Unload("test.storage", context, &error) == PluginManager::Status::Ok);
@@ -1446,7 +1321,6 @@ namespace
 		CHECK(manager.LoadedCount() == 0);
 		scene.reset();
 
-		// 插件缺失:已存 `.wd` 里的插件组件 YAML 片段走既有"未知组件保留"路径(不退化)。
 		World::Ref<World::Scene> missing = World::CreateRef<World::Scene>(context);
 		{
 			World::SceneSerializer reader(missing);
@@ -1463,11 +1337,7 @@ namespace
 		fs::remove(scenePath);
 	}
 
-	// ---- PLUG-T3b:编辑器扩展面(命令 / 面板)----------------------------------------
 	//
-	// 单测里的宿主替身:实现的接口与 Editor/src/WUI/PluginEditorHost.* 完全一致
-	// (Engine 侧只声明接口,编辑器实现细节不在本套件的依赖里)。它验证的是
-	// PluginManager 的账本 + 四条回收路径,不是编辑器渲染。
 	class TestEditorHost final : public PluginEditorHost
 	{
 	public:
@@ -1504,7 +1374,6 @@ namespace
 		{
 			if (!draw)
 				return -1;
-			// 最小小组件表:探针不画真实 UI,只证明宿主→插件 Draw 的调用路径与句柄有效。
 			WeEditorUiApi ui;
 			ui.PluginId = panel.PluginId.c_str();
 			ui.UserData = this;
@@ -1538,7 +1407,6 @@ namespace
 		std::vector<std::string> RenderedPanels;
 
 	private:
-		// 面板 Draw 收到的小组件表:这些回调只记录"被插件调到过",不做真实绘制。
 		static void UiLabel(void*, const char*) {}
 		static void UiSeparator(void*) {}
 		static bool UiCheckbox(void*, const char*, const char*, bool*) { return false; }
@@ -1546,7 +1414,6 @@ namespace
 		static bool UiInvokeCommand(void*, const char*) { return false; }
 	};
 
-	// T3b①:命令 / 面板注册 + 账本可见 + 重复拒绝 + 触发计数 + 注销幂等。
 	void CaseEditorExtensionRegistration()
 	{
 		const fs::path root = FreshRoot("editor-ui");
@@ -1556,12 +1423,9 @@ namespace
 
 		WorldContext context;
 		std::string error;
-		// 宿主先于管理器声明 = 比管理器活得久(PluginManager 的宿主指针生命周期契约;
-		// 生产侧由 EditorLayer::ShutdownPlugins 的 SetEditorHost(nullptr) 保证同一件事)。
 		TestEditorHost host;
 		{
 			PluginManager manager;
-			// ①a 未接线编辑器宿主:注册被干净拒绝(false + 可读诊断),插件加载失败。
 			{
 				const size_t mark = LogMark();
 				CHECK(manager.Discover(root / "engine", root / "project"));
@@ -1585,7 +1449,6 @@ namespace
 			CHECK(LogContains(lines, "[plugin] test.editorui: registered editor command 'test.editorui.ping'"));
 			CHECK(LogContains(lines, "[plugin] test.editorui: registered editor panel 'test.editorui.panel'"));
 
-			// 账本可见(命令 / 面板各 2 / 1 条;命令名带完整命名空间)。
 			const std::vector<PluginEditorCommand> commands = manager.EditorCommands();
 			CHECK(commands.size() == 2);
 			CHECK(commands[0].PluginId == "test.editorui");
@@ -1600,7 +1463,6 @@ namespace
 			CHECK(host.Commands.size() == 2);
 			CHECK(host.Panels.size() == 1);
 
-			// 触发命令(两种写法都命中同一条);计数 +1,插件回调被真调到。
 			const size_t invokeMark = LogMark();
 			CHECK(manager.InvokeEditorCommand("plugin.command.test.editorui.test.editorui.ping"));
 			CHECK(manager.InvokeEditorCommand("test.editorui.ping"));
@@ -1614,12 +1476,10 @@ namespace
 			CHECK(afterInvoke.size() == 2);
 			CHECK(afterInvoke[0].InvokeCount == 2);
 
-			// 面板渲染路径:宿主 Draw 被调(小组件表非空;插件面板回调不违约)。
 			CHECK(manager.RenderEditorPanel("plugin.panel.test.editorui.test.editorui.panel") == 0);
 			CHECK(host.RenderedPanels.size() == 1);
 			CHECK(manager.RenderEditorPanel("plugin.panel.test.editorui.nope") != 0);
 
-			// 导出注销:按需注销一条命令 + 面板,再次调用幂等(宿主注册表同步移除)。
 			const auto unregisterFn = reinterpret_cast<bool (*)(const char*)>(
 				manager.LookupExport("test.editorui", "editorui.unregister", 1));
 			CHECK(unregisterFn != nullptr);
@@ -1630,7 +1490,6 @@ namespace
 			CHECK(host.Panels.empty());
 			CHECK(manager.EditorPanels().empty());
 
-			// 卸载:剩下的那条命令由插件自己注销(幂等),账本清空。
 			const size_t unloadMark = LogMark();
 			CHECK(manager.Unload("test.editorui", context, &error) == PluginManager::Status::Ok);
 			CHECK(manager.EditorCommands().empty());
@@ -1640,7 +1499,6 @@ namespace
 			const std::vector<std::string> unloadLines = LogSince(unloadMark);
 			CHECK(LogContains(unloadLines, "editor-unregistered idempotent"));
 
-			// 重新加载:注册面仍可重入(证明不留脏账)。
 			CHECK(manager.Load("test.editorui", context, &error) == PluginManager::Status::Ok);
 			CHECK(manager.EditorCommands().size() == 2);
 			CHECK(manager.EditorPanels().size() == 1);
@@ -1653,7 +1511,6 @@ namespace
 		CHECK(host.Panels.empty());
 	}
 
-	// T3b②:违约回收三条路径 —— Register 返回 false / Register 抛异常 / 卸载与管理器析构。
 	void CaseLeakedEditorExtensionSweep()
 	{
 		const fs::path root = FreshRoot("leaky-editor-ui");
@@ -1672,7 +1529,6 @@ namespace
 		std::string error;
 		CHECK(manager.Discover(root / "engine", root / "project"));
 
-		// ②a Register 抛异常:best-effort Unregister + 兜底回收,注册表不留条目。
 		const size_t throwMark = LogMark();
 		CHECK(manager.Load("test.throwingeditorui", context, &error) == PluginManager::Status::Rejected);
 		CHECK(error.find("exception") != std::string::npos);
@@ -1688,7 +1544,6 @@ namespace
 		CHECK(LogContains(throwLines,
 			"editor panel 'test.throwingeditorui.panel' was not unregistered by the plugin; force-removed"));
 
-		// ②b 违约插件(Unregister 不清):卸载时兜底回收 + 可读警告。
 		CHECK(manager.Load("test.leakyeditorui", context, &error) == PluginManager::Status::Ok);
 		CHECK(manager.EditorCommands().size() == 1);
 		CHECK(manager.EditorPanels().size() == 1);
@@ -1704,9 +1559,7 @@ namespace
 		CHECK(host.Commands.empty());
 		CHECK(host.Panels.empty());
 
-		// ②c 管理器析构路径(故意不 UnloadAll):命令 / 面板同样必须被移除。
 		{
-			// 声明顺序 = 宿主先于管理器(宿主活得久;见上面的生命周期契约)。
 			TestEditorHost scopedHost;
 			PluginManager scoped;
 			scoped.SetEditorHost(&scopedHost);
@@ -1719,25 +1572,13 @@ namespace
 		CHECK(host.Panels.empty());
 	}
 
-	// ---- PLUG-T4:脚本函数库(全局 Luau 函数)-------------------------------------------
 	//
-	// 覆盖:
-	//   * 两个 ABI-only 测试插件注册脚本函数 → 账本可见、坏描述/重复干净拒绝、
-	//     跨插件归属保护(别的插件不能注销不属于自己的函数);
-	//   * 同一进程内用真 Luau VM 调用:`hello.ping(2,3)==5`、`hello.echo`、共享命名空间
-	//     `hello.two`、`zeta.mul`;插件抛异常 = Lua error(pcall 可捕,不把 VM 带走);
-	//   * 装载顺序 ≠ 渲染顺序:目录名让 test.scripttwo 先加载,存根仍按 (插件 id, 函数名) 升序;
-	//   * 存根确定性:两次渲染逐字节一致;零插件时"带插件表的重载"与"不带插件表的重载"
-	//     逐字节一致(入库夹具的漂移门禁由 World.ScriptWorkflow 守着);
-	//   * 装卸与 VM 全局表联动:卸载 = 成员消失、命名空间清空后整表移除;重载 = 立即重绑。
 	void CaseScriptLibraryRegistration()
 	{
 		using World::ScriptServiceBinding;
 		const fs::path root = FreshRoot("script-library");
 		ManifestFields lib;
 		lib.Id = "test.scriptlib";
-		// 目录名故意排在 scripttwo 之后:装载顺序 = scripttwo → scriptlib,
-		// 而存根/绑定顺序必须仍按 (插件 id, 函数名) 升序。
 		WritePlugin(root / "engine", "zzz-scriptlib", "WePluginTestScriptLib", BuildYaml(lib));
 		ManifestFields two;
 		two.Id = "test.scripttwo";
@@ -1751,7 +1592,6 @@ namespace
 		CHECK(manager.LoadAll(context, &error) == PluginManager::Status::Ok);
 		CHECK(manager.LoadOrder() == (std::vector<std::string>{ "test.scripttwo", "test.scriptlib" }));
 
-		// ① 坏描述全部干净拒绝 + 真注册成功(插件侧证据经 host.Log 回传)。
 		const std::vector<std::string> lines = LogSince(mark);
 		CHECK(LogContains(lines, "scriptlib-size-rejected"));
 		CHECK(LogContains(lines, "scriptlib-abi-rejected"));
@@ -1766,7 +1606,6 @@ namespace
 		CHECK(LogContains(lines, "[plugin] test.scripttwo: registered script function 'hello.two'"));
 		CHECK(LogContains(lines, "[plugin] test.scripttwo: registered script function 'zeta.mul'"));
 
-		// ② 账本可见 + 确定性快照顺序 =(插件 id, 函数名)。
 		CHECK(World::PluginScriptLibrary::Count() == 5);
 		CHECK(World::PluginScriptLibrary::OwnerOf("hello.ping") == "test.scriptlib");
 		CHECK(World::PluginScriptLibrary::OwnerOf("hello.two") == "test.scripttwo");
@@ -1780,9 +1619,8 @@ namespace
 		const std::vector<World::PluginScriptFunctionInfo> snapshot = World::PluginScriptLibrary::Snapshot();
 		CHECK(snapshot.size() == 5);
 		CHECK(snapshot.front().PluginId == "test.scriptlib");
-		CHECK(snapshot.front().Name == "hello.boom");   // (pluginId, name) 升序的第一条
+		CHECK(snapshot.front().Name == "hello.boom");
 
-		// ③ 存根渲染:插件块取账本快照(与运行时绑定同一份),顺序确定、两次逐字节一致。
 		std::vector<World::LuaTypeReflection> types;
 		const std::vector<const Schema::TypeSchema*> noComponents;
 		const std::vector<const ScriptServiceBinding*> noServices;
@@ -1800,13 +1638,11 @@ namespace
 		CHECK(first.find("---@return number") != std::string::npos);
 		CHECK(first.find("function hello.two() end") != std::string::npos);
 		CHECK(first.find("function zeta.mul(left, right) end") != std::string::npos);
-		// 顺序 =(插件 id, 函数名)升序,而不是装载顺序(scripttwo 先加载)。
 		CHECK(first.find("function hello.boom") < first.find("function hello.echo"));
 		CHECK(first.find("function hello.echo") < first.find("function hello.ping"));
 		CHECK(first.find("function hello.ping") < first.find("function hello.two"));
 		CHECK(first.find("function hello.two") < first.find("function zeta.mul"));
 
-		// ④ 真 Luau VM(VM 在插件注册之后才初始化 ⇒ Init 统一绑定账本里的函数)。
 		World::ScriptEngine::Init();
 		CHECK(World::ScriptEngine::IsInitialized());
 		auto runLua = [](const std::string& source, const char* chunk)
@@ -1847,8 +1683,6 @@ namespace
 		CHECK(World::ScriptEngine::GetState().GetGlobal("plugin_boom_error").AsString(&boomError));
 		CHECK(boomError.find("boom from the script library plugin") != std::string::npos);
 
-		// ⑤ 卸载(VM 存活):违约插件(不自己注销)被兜底回收,VM 全局表同步清成员;
-		//    共享命名空间在还有成员时保留。
 		const size_t unloadTwoMark = LogMark();
 		CHECK(manager.Unload("test.scripttwo", context, &error) == PluginManager::Status::Ok);
 		const std::vector<std::string> unloadTwoLines = LogSince(unloadTwoMark);
@@ -1867,7 +1701,6 @@ namespace
 		CHECK(readBool("plugin_two_gone"));
 		CHECK(readBool("plugin_zeta_gone"));
 
-		// ⑥ VM 存活时重载:注册即绑定(不等 Init)。
 		CHECK(manager.Load("test.scripttwo", context, &error) == PluginManager::Status::Ok);
 		CHECK(manager.FindScriptFunction("test.scripttwo", "hello.two", &info));
 		runLua(
@@ -1877,7 +1710,6 @@ namespace
 		CHECK(readNumber("plugin_two_reloaded") == 2.0);
 		CHECK(readNumber("plugin_mul_reloaded") == 10.0);
 
-		// ⑦ 归属保护:test.scripttwo 不能注销 test.scriptlib 的 hello.ping。
 		const auto unregisterForeign = reinterpret_cast<bool (*)()>(
 			manager.LookupExport("test.scripttwo", "scripttwo.unregister-foreign", 1));
 		CHECK(unregisterForeign != nullptr);
@@ -1888,7 +1720,6 @@ namespace
 			"[plugin] test.scripttwo: script function 'hello.ping' is not owned by this plugin; unregister ignored"));
 		CHECK(World::PluginScriptLibrary::OwnerOf("hello.ping") == "test.scriptlib");
 
-		// ⑧ 插件自己的按需注销(经导出回调)+ 幂等;VM 全局表同步清成员。
 		const auto unregisterEcho = reinterpret_cast<bool (*)(const char*)>(
 			manager.LookupExport("test.scriptlib", "scriptlib.unregister", 1));
 		CHECK(unregisterEcho != nullptr);
@@ -1899,8 +1730,6 @@ namespace
 		runLua("plugin_echo_gone = (hello.echo == nil)\n", "plugin-script-unregister");
 		CHECK(readBool("plugin_echo_gone"));
 
-		// ⑨ 收尾:scripttwo(违约)再卸载一次 → 强删;scriptlib 自己注销干净(无 force-removed);
-		//    hello 表在最后一个成员离开后整体移除。
 		CHECK(manager.Unload("test.scripttwo", context, &error) == PluginManager::Status::Ok);
 		const size_t unloadLibMark = LogMark();
 		CHECK(manager.Unload("test.scriptlib", context, &error) == PluginManager::Status::Ok);
@@ -1916,7 +1745,6 @@ namespace
 		CHECK(readBool("plugin_hello_gone"));
 		CHECK(readBool("plugin_zeta_gone_final"));
 
-		// ⑩ 零插件等价路径:两个重载逐字节一致(漂移门禁的"无插件"口径不受影响)。
 		CHECK(World::PluginScriptLibrary::StubTables().empty());
 		std::string withoutTables;
 		std::string withEmptyTables;
@@ -1929,7 +1757,6 @@ namespace
 		CHECK(!World::ScriptEngine::IsInitialized());
 	}
 
-	// T4②:脚本函数兜底回收的三条路径 —— Register 抛异常 / 卸载 / 管理器析构。
 	void CaseLeakedScriptFunctionSweep()
 	{
 		const fs::path root = FreshRoot("leaky-script-library");
@@ -1945,7 +1772,6 @@ namespace
 			PluginManager manager;
 			CHECK(manager.Discover(root / "engine", root / "project"));
 			std::string error;
-			// ① Register 抛异常:best-effort Unregister + 兜底回收(不留脏账)。
 			const size_t throwMark = LogMark();
 			CHECK(manager.Load("test.throwscript", context, &error) == PluginManager::Status::Rejected);
 			CHECK(error.find("exception") != std::string::npos);
@@ -1959,8 +1785,6 @@ namespace
 		}
 		CHECK(World::PluginScriptLibrary::Count() == 0);
 
-		// ② 管理器析构路径(故意不 UnloadAll):违约插件注册的函数同样必须被移除 ——
-		//    不留指向已释放 DLL 的回调。
 		{
 			PluginManager scoped;
 			CHECK(scoped.Discover(root / "engine", root / "project"));
@@ -1973,7 +1797,6 @@ namespace
 		CHECK(World::PluginScriptLibrary::OwnerOf("hello.two").empty());
 		CHECK(World::PluginScriptLibrary::OwnerOf("zeta.mul").empty());
 
-		// ③ 卸载 + 重载:兜底回收后不留脏账(可以再注册同一批名字)。
 		{
 			PluginManager manager;
 			CHECK(manager.Discover(root / "engine", root / "project"));
@@ -1990,10 +1813,7 @@ namespace
 		}
 	}
 
-	// ---- PLUG-T5:打包(随包闭包 / 引用完整性硬门 / tolerate_missing / 产物拷贝)----
 
-	// T5①:随包闭包 = 显式启用(引擎插件)+ 项目插件默认随包(除 `ship: never`)+
-	//       `depends` 传递闭包(拓扑序);全程不加载插件 DLL(打包是静态步骤)。
 	void CasePluginPackagingClosure()
 	{
 		const fs::path root = FreshRoot("pack-closure");
@@ -2018,7 +1838,7 @@ namespace
 		World::Plugins::PluginPackRequest request;
 		request.EnginePluginsRoot = root / "engine";
 		request.ProjectPluginsRoot = root / "project";
-		request.ContentRoot = root / "content";   // 不存在 = 0 命中(不是错误)
+		request.ContentRoot = root / "content";
 		request.Enabled = { "com.probe.alpha" };
 		request.CopyLibraries = false;
 
@@ -2031,20 +1851,17 @@ namespace
 		CHECK(result.SummaryLine == "[plugins] shipped=com.probe.beta,com.probe.alpha,com.probe.delta"
 			" skipped=com.probe.gamma,com.probe.epsilon missing-references=0");
 
-		// 显式启用一个不存在的插件 id = 配置错误(不静默):cook 失败。
 		request.Enabled = { "com.probe.missing" };
 		const World::Plugins::PluginPackResult missing = World::Plugins::PackagePlugins(request);
 		CHECK(!missing.Ok);
 		CHECK(missing.Error.find("com.probe.missing") != std::string::npos);
 		CHECK(missing.MissingReferences == 1);
 
-		// `tolerate_missing` = 唯一例外:仍是缺件(计数 > 0)但不再让 cook 失败。
 		request.TolerateMissing = { "com.probe.missing" };
 		const World::Plugins::PluginPackResult tolerated = World::Plugins::PackagePlugins(request);
 		CHECK(tolerated.Ok);
 		CHECK(tolerated.MissingReferences == 1);
 
-		// 缺依赖 = 硬失败(依赖不在闭包里跑不起来);被 tolerate 时降级。
 		request.Enabled = { "com.probe.alpha" };
 		request.TolerateMissing.clear();
 		fs::remove_all(root / "engine" / "beta");
@@ -2057,7 +1874,6 @@ namespace
 		CHECK(toleratedDependency.MissingReferences == 1);
 	}
 
-	// T5②:四类引用面的命中 + "引用落在闭包外 ⇒ cook 失败" + tolerate_missing 降级。
 	void CasePluginPackagingReferenceGate()
 	{
 		const fs::path root = FreshRoot("pack-gate");
@@ -2093,7 +1909,6 @@ namespace
 		request.ContentRoot = content;
 		request.CopyLibraries = false;
 
-		// (a) 闭包外:硬门失败,四类面各命中 1,每条诊断都带"引用者 → 引用面 → 建议"。
 		const World::Plugins::PluginPackResult blockedResult = World::Plugins::PackagePlugins(request);
 		CHECK(!blockedResult.Ok);
 		CHECK(blockedResult.MissingReferences == 4);
@@ -2101,7 +1916,7 @@ namespace
 		CHECK(blockedResult.AssetTypeReferences == 1);
 		CHECK(blockedResult.ImporterReferences == 1);
 		CHECK(blockedResult.ScriptReferences == 1);
-		CHECK(blockedResult.RenderHookReferences == 0);   // ⑤ 没有注册面 = 显式跳过并记 0
+		CHECK(blockedResult.RenderHookReferences == 0);
 		CHECK(blockedResult.Diagnostics.size() == 4);
 		bool sawComponent = false;
 		bool sawAssetType = false;
@@ -2123,21 +1938,18 @@ namespace
 		CHECK(sawComponent && sawAssetType && sawImporter && sawScript);
 		CHECK(blockedResult.Error.find("com.probe.blocked") != std::string::npos);
 
-		// (b) 启用该插件 ⇒ 引用落在闭包内 = 通过(静态打包仍不加载 DLL)。
 		request.Enabled = { "com.probe.blocked" };
 		const World::Plugins::PluginPackResult enabled = World::Plugins::PackagePlugins(request);
 		CHECK(enabled.Ok);
 		CHECK(enabled.MissingReferences == 0);
 		CHECK(enabled.Shipped == (std::vector<std::string>{ "com.probe.blocked" }));
 
-		// (c) tolerate_missing = 唯一例外:缺件计数保留(> 0),cook 不失败。
 		request.Enabled.clear();
 		request.TolerateMissing = { "com.probe.blocked" };
 		const World::Plugins::PluginPackResult tolerated = World::Plugins::PackagePlugins(request);
 		CHECK(tolerated.Ok);
 		CHECK(tolerated.MissingReferences == 4);
 
-		// (d) 注释里的 probe.ping 不算调用:只剩三类缺件。
 		WriteFileText(content / "scripts" / "probe.luau",
 			"-- probe.ping is only mentioned in a comment\n");
 		request.TolerateMissing.clear();
@@ -2146,8 +1958,6 @@ namespace
 		CHECK(commentOnly.MissingReferences == 3);
 	}
 
-	// T5③:闭包内 DLL 拷进 <publish>/bin/plugins/,并按发行清单顺序做发行形态加载
-	//      (缺件 / 多余 DLL 都不静默)。
 	void CasePluginPackagingCopiesAndPackagedLoad()
 	{
 		const fs::path root = FreshRoot("pack-copy");
@@ -2175,7 +1985,6 @@ namespace
 		CHECK(fs::is_regular_file(plugbin / ("test.alpha" + std::string(kLibraryExtension))));
 		CHECK(fs::is_regular_file(plugbin / ("test.beta" + std::string(kLibraryExtension))));
 
-		// 发行形态加载:按清单顺序(拓扑序)加载同一批 DLL。
 		WorldContext context;
 		{
 			PluginManager manager;
@@ -2186,7 +1995,6 @@ namespace
 			manager.UnloadAll(context);
 		}
 
-		// 清单列了、目录里没有 ⇒ ERROR + 失败;单条失败不影响其余(不静默)。
 		{
 			PluginManager manager;
 			std::string error;
@@ -2198,7 +2006,6 @@ namespace
 			manager.UnloadAll(context);
 		}
 
-		// 目录里多余的 DLL(清单没列)⇒ WARN 后忽略。
 		{
 			PluginManager manager;
 			std::string error;
@@ -2211,14 +2018,11 @@ namespace
 		}
 	}
 
-	// T5④:清单契约 —— project.we.yaml 的 `plugins:` 块(向后兼容 / 解析 / 写回 / 校验)与
-	//       plugin.we.yaml 的 `contributes:`(形态校验 + 声明/注册不一致 = WARN)。
 	void CasePackagingManifestContracts()
 	{
 		const fs::path root = FreshRoot("pack-manifest");
 		std::string error;
 
-		// ---- project.we.yaml:老清单(没有 plugins: 块)= 三项全空,保存后也不新增该块 ----
 		const fs::path plainPath = root / "plain" / "project.we.yaml";
 		fs::create_directories(plainPath.parent_path());
 		WriteFileText(plainPath, "id: com.probe.proj\nversion: 1.0.0\ncontent_root: assets\n"
@@ -2230,7 +2034,6 @@ namespace
 		CHECK(World::Asset::ProjectManifest::Save(plainOut, plain, &error));
 		CHECK(ReadFileText(plainOut).find("plugins:") == std::string::npos);
 
-		// ---- 解析 + 写回(shipped 是 cook 写的发行清单字段;注释保留)----
 		const fs::path manifestPath = root / "with-plugins" / "project.we.yaml";
 		fs::create_directories(manifestPath.parent_path());
 		WriteFileText(manifestPath, "id: com.probe.proj\nversion: 1.0.0\ncontent_root: assets\n"
@@ -2252,7 +2055,6 @@ namespace
 		CHECK(reloaded.Plugins.TolerateMissing == withPlugins.Plugins.TolerateMissing);
 		CHECK(ReadFileText(manifestPath).find("# 随包插件设置(手写注释必须保留)") != std::string::npos);
 
-		// ---- 空 id = 加载期干净拒绝 ----
 		const fs::path badPath = root / "bad" / "project.we.yaml";
 		fs::create_directories(badPath.parent_path());
 		WriteFileText(badPath, "id: com.probe.proj\nversion: 1.0.0\ncontent_root: assets\n"
@@ -2261,7 +2063,6 @@ namespace
 		CHECK(!World::Asset::ProjectManifest::Load(badPath, &reloaded, &error));
 		CHECK(error.find("plugins.enabled") != std::string::npos);
 
-		// ---- plugin.we.yaml:contributes 解析(扩展名默认小写 + 补前导点)----
 		const fs::path goodPlugin = root / "plugins" / "good" / "plugin.we.yaml";
 		fs::create_directories(goodPlugin.parent_path());
 		WriteFileText(goodPlugin, "id: com.probe.good\n"
@@ -2274,7 +2075,6 @@ namespace
 		CHECK(manifest.Contributions.size() == 4);
 		CHECK(manifest.Contributions[1].Extensions == (std::vector<std::string>{ ".wprobe" }));
 
-		// 未知面 / 组件面写扩展名 = 干净拒绝(不猜语义)。
 		const fs::path badPlugin = root / "plugins" / "bad" / "plugin.we.yaml";
 		fs::create_directories(badPlugin.parent_path());
 		WriteFileText(badPlugin, "id: com.probe.bad\ncontributes:\n  widgets: [x]\n");
@@ -2285,7 +2085,6 @@ namespace
 		CHECK(!PluginManifest::Load(badPlugin, PluginScope::Engine, &manifest, &error));
 		CHECK(error.find("extensions") != std::string::npos);
 
-		// ---- 声明了 contributes 的插件:声明与实际注册不一致 = WARN(打包索引漏报必须可观测)----
 		ManifestFields drift;
 		drift.Id = "test.alpha";
 		drift.Contributes = { "  components:", "    - test.alpha.NotRegistered" };
@@ -2299,15 +2098,9 @@ namespace
 		manager.UnloadAll(context);
 	}
 
-	// ---- PLUG-T6:两段式热重载 + 账本审计 ---------------------------------------------
 	//
-	// 复用 T2c 的真插件 DLL(WePluginTestComponentStorage):写字段值 → 第一段(快照 + 卸载)
-	// → "外部重编"(把原 DLL 重新拷回包内;文件锁真的释放了才可能成功)→ 第二段(载入 +
-	// 写回)→ 坏 DLL 触发回滚(旧 DLL + 原状态)→ 活实例门(unload / 单类型注销都被拒)
-	// → 清实例后连续 load/unload 账本零增长。
 	void CasePluginHotReloadAndLedgerAudit()
 	{
-		// 与 T2c 同一理由:证据全部走 API(注册表 / 场景 / 返回状态 / 结果字段),日志静音。
 		const CoreLogMute mute;
 		const fs::path root = FreshRoot("plugin-reload");
 		ManifestFields storage;
@@ -2326,7 +2119,6 @@ namespace
 		CHECK(health != nullptr && health->Storage != nullptr);
 		const uint32_t healthId = health->Storage->ComponentId;
 
-		// 账本在加载后分类可见;活实例计数从 0 开始。
 		const PluginLedgerCounts loadedLedgers = manager.LedgerCounts("test.storage");
 		CHECK(loadedLedgers.Components == 3);       // Health + Shield + schema-only Legacy
 		CHECK(loadedLedgers.AssetTypes == 0 && loadedLedgers.Importers == 0);
@@ -2336,7 +2128,6 @@ namespace
 		CHECK(manager.LedgerTotals().Total() == 3);
 		CHECK(manager.LiveComponentInstances("test.storage", &context) == 0);
 
-		// 场景 + 实例 + 字段值(经宿主访问器写进插件声明布局的真实字节)。
 		World::Ref<World::Scene> scene = World::CreateRef<World::Scene>(context);
 		World::Entity entity = World::Entity::CreateEntity(scene.get(), "Reload Probe");
 		entity.AddComponent(healthId);
@@ -2349,7 +2140,6 @@ namespace
 		health->Fields[4].Set(instance, Schema::Value(static_cast<uint8_t>(1)));
 		CHECK(manager.LiveComponentInstances("test.storage", &context) == 1);
 
-		// 单类型注销的活实例门(T6 对称补口):有实例 = false,类型/插件状态不动。
 		const auto unregisterFn = reinterpret_cast<bool (*)(const char*)>(
 			manager.LookupExport("test.storage", "storage.unregister", 1));
 		CHECK(unregisterFn != nullptr);
@@ -2357,7 +2147,6 @@ namespace
 		CHECK(schemas.Find("test.storage.Health") != nullptr);
 		CHECK(manager.LoadedCount() == 1);
 
-		// 第一段:快照 + 从场景移除 + 卸载(释放 DLL 文件锁)。
 		PluginReloadResult first;
 		CHECK(manager.UnloadForReload("test.storage", context, scene.get(), &first)
 			== PluginManager::Status::Ok);
@@ -2367,13 +2156,12 @@ namespace
 		CHECK(manager.HasPendingReload("test.storage"));
 		CHECK(manager.LoadedCount() == 0);
 		CHECK(schemas.Find("test.storage.Health") == nullptr);
-		CHECK(manager.LedgerTotals().Total() == 0);                 // 卸载后宿主侧账本全 0
+		CHECK(manager.LedgerTotals().Total() == 0);
 		CHECK(manager.LiveComponentInstances("test.storage", &context) == 0);
-		CHECK(!entity.HasComponent(healthId));                      // 实例已从场景移除(值在快照里)
+		CHECK(!entity.HasComponent(healthId));
 		CHECK(!first.LibraryPath.empty() && !first.RollbackPath.empty());
-		CHECK(fs::is_regular_file(first.RollbackPath));             // 卸载前拷的旧 DLL(回滚用)
+		CHECK(fs::is_regular_file(first.RollbackPath));
 
-		// "外部重编":已卸载 ⇒ 覆盖包内 DLL 必须成功(仍然加载着时 Windows 会拒绝写)。
 		const fs::path library = first.LibraryPath;
 		CHECK(fs::is_regular_file(library));
 		std::error_code copyError;
@@ -2381,7 +2169,6 @@ namespace
 			library, fs::copy_options::overwrite_existing, copyError);
 		CHECK(!copyError);
 
-		// 第二段:载入新 DLL + 按字段 id 写回快照。
 		PluginReloadResult second;
 		CHECK(manager.LoadForReload("test.storage", context, scene.get(), &second)
 			== PluginManager::Status::Ok);
@@ -2392,7 +2179,7 @@ namespace
 		CHECK(manager.LoadedCount() == 1);
 		const Schema::TypeSchema* restored = schemas.Find("test.storage.Health");
 		CHECK(restored != nullptr && restored->Storage != nullptr);
-		CHECK(restored->Storage->ComponentId == healthId);          // 同档位同槽位 ⇒ id 复用
+		CHECK(restored->Storage->ComponentId == healthId);
 		CHECK(entity.HasComponent(healthId));
 		void* restoredInstance = entity.GetComponent(healthId);
 		CHECK(restoredInstance != nullptr);
@@ -2405,13 +2192,11 @@ namespace
 		CHECK(manager.LiveComponentInstances("test.storage", &context) == 1);
 		CHECK(manager.LedgerCounts("test.storage").Components == 3);
 
-		// 活实例时普通 Unload 干净拒绝(不偷数据);第一段才是显式带快照的卸载。
 		CHECK(manager.Unload("test.storage", context, &error)
 			== PluginManager::Status::HasLiveInstances);
 		CHECK(error.find("live component instances") != std::string::npos);
 		CHECK(manager.LoadedCount() == 1);
 
-		// 坏 DLL ⇒ 第二段失败但回滚到旧 DLL,原状态保留(实体 + 字段值都还在)。
 		PluginReloadResult brokenFirst;
 		CHECK(manager.UnloadForReload("test.storage", context, scene.get(), &brokenFirst)
 			== PluginManager::Status::Ok);
@@ -2437,12 +2222,10 @@ namespace
 		CHECK(std::get<int32_t>(rolledBack->Fields[1].Get(rolledBackInstance)) == 7);
 		CHECK(manager.LedgerTotals().Total() == 3);
 
-		// 把规范路径上的 DLL 恢复成好产物(下一次 reload 仍指向"用户重编的那份")。
 		fs::copy_file(DllDirectory() / (std::string("WePluginTestComponentStorage") + kLibraryExtension),
 			brokenFirst.LibraryPath, fs::copy_options::overwrite_existing, copyError);
 		CHECK(!copyError);
 
-		// 清实例 → 普通卸载成功、账本归零;连续 N 轮 load/unload 账本不得增长。
 		entity.RemoveComponent(rolledBack->Storage->ComponentId);
 		CHECK(manager.LiveComponentInstances("test.storage", &context) == 0);
 		CHECK(manager.Unload("test.storage", context, &error) == PluginManager::Status::Ok);
@@ -2456,7 +2239,7 @@ namespace
 			CHECK(manager.Unload("test.storage", context, &error) == PluginManager::Status::Ok);
 			CHECK(manager.LedgerTotals().Total() == 0);
 			CHECK(manager.LedgerCounts("test.storage").Total() == 0);
-			CHECK(manager.Count() == entriesAfterLoad);   // 条目数不随轮次增长
+			CHECK(manager.Count() == entriesAfterLoad);
 		}
 		scene.reset();
 	}
@@ -2466,43 +2249,41 @@ namespace
 {
 	try
 	{
-		// 插件侧证据(Register/Unregister 的日志)要经核心日志取回,所以先初始化日志。
-		// 日志文件落在 WLD_OUTPUT_DIR(= build 目录)内,不写工作区外的产物。
 		World::Log::Init();
 
-		CaseDiscoveryTopologyAndUnload();   // ① 拓扑顺序 / ⑧ 卸载与 Unregister
-		CaseManifestAbiMismatch();          // ②a 清单 abi 不符
-		CaseEngineRequirementRejected();    // ②c 清单 engine 约束不满足 = 硬拒绝 + 级联
-		CasePluginAbiMismatch();            // ②b 插件 ABI 不符
-		CaseStructSizeMismatch();           // ③ StructSize 不符
-		CaseStructSizeLargerAccepted();     // ③b StructSize 更大(尾部追加)= 接受
-		CaseDevBinaryRootResolution();      // ③c 开发构建根解析 + ExportNames
-		CaseDuplicateId();                  // ④ 重复 id
-		CaseMissingDependency();            // ⑤ 缺依赖 + 级联
-		CaseDependencyCycle();              // ⑥ 依赖环
-		CaseScopeMismatch();                // ⑦ 位置与 scope 不符
-		CaseMissingEntrySymbol();           // entry 符号缺失
-		CaseNoRegister();                   // Register 为空
-		CaseIdMismatch();                   // 清单 id 与 WePlugin.Id 不一致
-		CaseFailureIsolation();             // ⑨ 单个失败不影响其余
-		CaseDeclarationWarnings();          // 声明比对 = 警告
-		CaseEmptyRoots();                   // 零插件
-		CaseHostApiRegistrationSurface();   // T2a① 宿主注册面(资产类型 / 导入器 / cook 接线)
-		CaseLeakedRegistrationSweep();      // T2a② 卸载兜底回收(违约插件不留悬空回调)
-		CaseLookupExport();                 // T2a③ LookupExport(宿主 + 插件两侧)
-		CaseExamplePluginDiscoverable();    // T2a④ plugins/hello-import 清单可发现
-		CaseComponentSchemaRegistration();  // T2b① 组件 schema 注册 / 序列化往返 / 单类型注销
-		CaseLeakedComponentSweep();         // T2b② 归属保护 / 卸载与析构兜底回收
-		CaseComponentStorageBridge();       // T2c 组件存储桥(Size/Alignment → blob 存储 / 活实例门)
-		CaseEditorExtensionRegistration();  // T3b① 编辑器命令 / 面板注册 / 触发计数 / 注销幂等
-		CaseLeakedEditorExtensionSweep();   // T3b② 抛异常 / 卸载 / 析构三条回收路径
-		CaseScriptLibraryRegistration();    // T4① 脚本函数账本 / VM 调用 / 存根确定性 / 归属保护
-		CaseLeakedScriptFunctionSweep();    // T4② 抛异常 / 卸载 / 析构三条兜底回收路径
-		CasePluginPackagingClosure();          // T5① 随包闭包(显式启用 + depends 传递 + ship 策略)
-		CasePluginPackagingReferenceGate();    // T5② 四类引用面 + 闭包外 ⇒ 失败 + tolerate_missing
-		CasePluginPackagingCopiesAndPackagedLoad();   // T5③ 产物拷贝 + 发行形态加载(缺件/多余 DLL)
-		CasePackagingManifestContracts();      // T5④ plugins: 块与 contributes: 的清单契约
-		CasePluginHotReloadAndLedgerAudit();    // T6 两段式热重载 + 回滚 + 活实例门 + 账本审计
+		CaseDiscoveryTopologyAndUnload();
+		CaseManifestAbiMismatch();
+		CaseEngineRequirementRejected();
+		CasePluginAbiMismatch();
+		CaseStructSizeMismatch();
+		CaseStructSizeLargerAccepted();
+		CaseDevBinaryRootResolution();
+		CaseDuplicateId();
+		CaseMissingDependency();
+		CaseDependencyCycle();
+		CaseScopeMismatch();
+		CaseMissingEntrySymbol();
+		CaseNoRegister();
+		CaseIdMismatch();
+		CaseFailureIsolation();
+		CaseDeclarationWarnings();
+		CaseEmptyRoots();
+		CaseHostApiRegistrationSurface();
+		CaseLeakedRegistrationSweep();
+		CaseLookupExport();
+		CaseExamplePluginDiscoverable();
+		CaseComponentSchemaRegistration();
+		CaseLeakedComponentSweep();
+		CaseComponentStorageBridge();
+		CaseEditorExtensionRegistration();
+		CaseLeakedEditorExtensionSweep();
+		CaseScriptLibraryRegistration();
+		CaseLeakedScriptFunctionSweep();
+		CasePluginPackagingClosure();
+		CasePluginPackagingReferenceGate();
+		CasePluginPackagingCopiesAndPackagedLoad();
+		CasePackagingManifestContracts();
+		CasePluginHotReloadAndLedgerAudit();
 
 		std::error_code ec;
 		fs::remove_all(fs::temp_directory_path() / "worldengine-plugin-tests", ec);

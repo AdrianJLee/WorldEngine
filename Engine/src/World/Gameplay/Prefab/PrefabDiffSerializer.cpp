@@ -35,7 +35,6 @@ namespace World::Gameplay
 			void* instPtr = hasInst ? const_cast<Entity&>(instanceEntity).GetComponent(schema->Storage->ComponentId) : nullptr;
 			void* tmplPtr = hasTmpl ? const_cast<Entity&>(templateEntity).GetComponent(schema->Storage->ComponentId) : nullptr;
 
-			// 实例有、模板无：整组件为外来新增
 			if (hasInst && !hasTmpl && instPtr)
 			{
 				YAML::Emitter out;
@@ -50,14 +49,11 @@ namespace World::Gameplay
 				continue;
 			}
 
-			// 两侧皆有：两级快速 Diff
 			if (hasInst && hasTmpl && instPtr && tmplPtr)
 			{
-				// L1 快速初筛：平凡小组件且无 padding 时 memcmp 为 0 说明 100% 相等
 				if (schema->Size <= 64 && std::memcmp(instPtr, tmplPtr, schema->Size) == 0)
 					continue;
 
-				// L2 字段级精细比对：仅将产生差异的字段写出
 				YAML::Emitter out;
 				out << YAML::BeginMap;
 				Schema::YamlSchemaWriter writer(out);

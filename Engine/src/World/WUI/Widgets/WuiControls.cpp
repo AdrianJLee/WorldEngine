@@ -67,7 +67,6 @@ namespace World::Wui
 			ctx.Commands().push_back({ WuiDrawKind::Image, { x, y, IconSize, IconSize }, tint, 0.0f, 1.0f, "", 15.0f, false, TextureId, Uv });
 		}
 
-		// Tooltip:悬停时在 Overlay 层显示,不参与布局。
 		if (!Tooltip.empty() && Hovered(ctx))
 		{
 			const glm::vec2 mouse = ctx.Input().MousePos;
@@ -138,7 +137,6 @@ namespace World::Wui
 		{
 			bool Active = false;
 		};
-		// 拖动状态必须独立于其他持久状态 id(见 wui-patterns)。
 		const WuiId dragId = HashId("wui.slider.drag") ^ (Id() * 2654435761u);
 		DragState& drag = ctx.Persist<DragState>(dragId, {});
 
@@ -385,7 +383,6 @@ namespace World::Wui
 
 		ctx.PushOverlay();
 		DrawPanelSurface(ctx, panel, theme);
-		// P4-U7:登记覆盖层矩形 → 下一帧面板内容不会吃掉落在菜单上的点击。
 		ctx.RegisterOverlayRect(panel);
 		int chosen = -1;
 		for (size_t i = 0; i < Items.size(); ++i)
@@ -403,7 +400,6 @@ namespace World::Wui
 		}
 		else
 		{
-			// 点击菜单以外的区域关闭(位置在打开时固定,避免菜单跟随鼠标)。
 			ctx.ClosePopupsOnOutsideClick({ popupId }, panel);
 		}
 	}

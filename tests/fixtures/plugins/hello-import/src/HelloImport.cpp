@@ -1,10 +1,4 @@
-// PLUG-T2 引擎插件示例:在 T1 的 ABI 之上真正"做点事"。
-//   * 注册一个资产类型(hello / .whello,含"新建"回调);
-//   * 注册一个极简导入器(给源加一行 WHELLO1 头,走既有 CookPipeline 导入面);
-//   * 导出一个 C++ 函数库条目(hello.version)。
 //
-// 边界:本文件只依赖公共 ABI 头(不链接 World),与真实第三方插件一致;宿主侧由
-// PluginManager 的 WeHostApi 注册面适配到 AssetTypeRegistry / 交给 CookPipeline 的导入器清单。
 #include "World/Plugins/WePluginApi.h"
 
 #include <cstddef>
@@ -31,14 +25,10 @@ namespace
 	constexpr const char* kImporterId = "hello.whello";
 	constexpr const char* kExportName = "hello.version";
 
-	// 回调的 userData = 插件自己的句柄(这里就是插件身份串,新建回调用它写模板注释)。
 	char kPluginTag[] = "engine.hello-import";
 
-	// Unregister 无参数:按 ABI 契约由插件自己记住宿主表。
 	WeHostApi g_Host;
 
-	// 插件侧的"双向校验"一半:**新插件对旧宿主**必须自检宿主表覆盖到 T2 最后一个字段,
-	// 不覆盖 = 干净拒绝(不按旧布局解释)。
 	bool HostHasRegistrationSurface(const WeHostApi& host)
 	{
 		return host.StructSize >= offsetof(WeHostApi, LookupExport) + sizeof(host.LookupExport)
@@ -56,7 +46,6 @@ namespace
 		buffer[count] = '\0';
 	}
 
-	// 资产"新建":在目标目录写一份 hello.whello 模板(重名则 hello-1.whello …,不覆盖已有资产)。
 	bool CreateHelloAsset(void* userData, const char* directoryUtf8, char* errorBuffer,
 		uint32_t errorCapacity)
 	{
@@ -97,7 +86,6 @@ namespace
 		return false;
 	}
 
-	// 导入器:按扩展名接手(.whello;扩展名列表只是元数据,"谁接手"以本回调为准)。
 	bool MatchesHelloSource(void* userData, const char* sourceUtf8)
 	{
 		(void)userData;
@@ -109,7 +97,6 @@ namespace
 			&& path.compare(path.size() - suffix.size(), suffix.size(), suffix) == 0;
 	}
 
-	// 本导入器没有逐源设置 ⇒ 0(与 IAssetImporter::SettingsFingerprint 默认同语义)。
 	uint64_t HelloSettingsFingerprint(void* userData, const char* sourceUtf8)
 	{
 		(void)userData;
@@ -117,7 +104,6 @@ namespace
 		return 0;
 	}
 
-	// 导入:源字节加一行 "WHELLO1" 头,作为**单产物**写进宿主 sink(失败原因写 errorBuffer)。
 	bool ImportHelloSource(void* userData, const char* logicalPathUtf8, const char* sourceUtf8,
 		const WeImportSink* sink, char* errorBuffer, uint32_t errorCapacity)
 	{
@@ -152,7 +138,6 @@ namespace
 		return true;
 	}
 
-	// C++ 函数库导出:宿主/其它插件按 (id, name, minVersion) 经 WeHostApi::LookupExport 取得。
 	uint32_t HelloVersion()
 	{
 		return 1;
@@ -193,7 +178,6 @@ namespace
 
 		if (!typeOk || !importerOk)
 		{
-			// 契约:Register 返回 false = 插件必须已自行清理本次注册(不留半注册状态)。
 			if (importerOk)
 				host.UnregisterAssetImporter(host.UserData, kImporterId);
 			if (typeOk)
@@ -243,7 +227,6 @@ namespace
 	}
 }
 
-// 入口:宿主 ABI 不等值 = 显式返回 nullptr(干净拒绝,不猜布局)。
 WE_PLUGIN_EXPORT const WePlugin* WePluginQuery(uint32_t hostAbiVersion)
 {
 	if (hostAbiVersion != WE_PLUGIN_ABI_VERSION)

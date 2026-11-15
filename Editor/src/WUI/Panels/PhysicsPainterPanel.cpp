@@ -27,7 +27,6 @@ namespace World
 		const float contentW = std::max(100.0f, rect.W - pad * 2.0f);
 		float curY = rect.Y + 6.0f;
 
-		// 1. 顶部状态横幅与激活主开关
 		const Wui::WuiRect bannerRect { startX, curY, contentW, 36.0f };
 		const Wui::WuiColor bannerBg = s_Active
 			? Wui::WuiColor{ 0.12f, 0.32f, 0.18f, 0.95f }
@@ -51,7 +50,6 @@ namespace World
 		Wui::Tooltip(ctx, toggleBtnRect, "开启或关闭视口贴地物理射线散布画笔");
 		curY += 44.0f;
 
-		// 2. 笔刷规格调节卡片 (Brush Specs)
 		const float cardPad = 8.0f;
 		Wui::Label(ctx, { startX, curY }, "笔刷规格 (Brush Specifications)", theme.Accent, theme.FontSizeSmall);
 		curY += 20.0f;
@@ -64,7 +62,6 @@ namespace World
 		const float labelW = 110.0f;
 		const float fieldW = brushCardRect.W - cardPad * 2.0f - labelW - 4.0f;
 
-		// 笔刷半径 (Radius: 0.5m ~ 50.0m)
 		Wui::Label(ctx, { brushCardRect.X + cardPad, bY + 3.0f }, "笔刷半径 (Radius):", theme.Text, theme.FontSizeSmall);
 		float rad = s_BrushRadius;
 		if (Wui::DragFloat(ctx, Wui::HashId("painter.brush_radius"),
@@ -75,7 +72,6 @@ namespace World
 		Wui::Tooltip(ctx, { brushCardRect.X + cardPad + labelW, bY, fieldW, 22.0f }, "贴地光圈与散布作用半径 (0.5 ~ 50 米)");
 		bY += 26.0f;
 
-		// 单次散布密度 (Density: 1 ~ 30)
 		Wui::Label(ctx, { brushCardRect.X + cardPad, bY + 3.0f }, "单次散布密度 (Count):", theme.Text, theme.FontSizeSmall);
 		int64_t dens = s_BrushDensity;
 		if (Wui::DragInt(ctx, Wui::HashId("painter.brush_density"),
@@ -86,7 +82,6 @@ namespace World
 		Wui::Tooltip(ctx, { brushCardRect.X + cardPad + labelW, bY, fieldW, 22.0f }, "每次在视口点击刷出的实体数量 (1 ~ 30)");
 		bY += 26.0f;
 
-		// 最大坡度限制 (Slope Limit: 0° ~ 60°)
 		Wui::Label(ctx, { brushCardRect.X + cardPad, bY + 3.0f }, "最大坡度限制 (Slope):", theme.Text, theme.FontSizeSmall);
 		float slope = s_MaxSlope;
 		if (Wui::DragFloat(ctx, Wui::HashId("painter.max_slope"),
@@ -97,7 +92,6 @@ namespace World
 		Wui::Tooltip(ctx, { brushCardRect.X + cardPad + labelW, bY, fieldW, 22.0f }, "允许物体着陆的最大地表坡度角 (超过则丢弃散布)");
 		curY += brushCardRect.H + 12.0f;
 
-		// 3. 姿态随机性与对齐规则 (Orientation & Alignment)
 		Wui::Label(ctx, { startX, curY }, "变换随机性 (Transform Variation)", theme.Accent, theme.FontSizeSmall);
 		curY += 20.0f;
 
@@ -107,7 +101,6 @@ namespace World
 
 		float oY = orientCardRect.Y + cardPad;
 
-		// 随机偏航角 Random Yaw
 		bool randYaw = s_RandomYaw;
 		if (Wui::Checkbox(ctx, Wui::HashId("painter.rand_yaw"),
 			{ orientCardRect.X + cardPad, oY, orientCardRect.W - cardPad * 2.0f, 22.0f },
@@ -118,7 +111,6 @@ namespace World
 		Wui::Tooltip(ctx, { orientCardRect.X + cardPad, oY, orientCardRect.W - cardPad * 2.0f, 22.0f }, "生成物体时绕自身垂直 Y 轴随机旋转");
 		oY += 26.0f;
 
-		// 表面法线对齐 Align to Normal
 		bool alignNorm = s_AlignToNormal;
 		if (Wui::Checkbox(ctx, Wui::HashId("painter.align_normal"),
 			{ orientCardRect.X + cardPad, oY, orientCardRect.W - cardPad * 2.0f, 22.0f },
@@ -129,7 +121,6 @@ namespace World
 		Wui::Tooltip(ctx, { orientCardRect.X + cardPad, oY, orientCardRect.W - cardPad * 2.0f, 22.0f }, "自动旋转物体令其底面贴合地表或坡度法线");
 		oY += 26.0f;
 
-		// 随机缩放区间 Scale Min ~ Max
 		Wui::Label(ctx, { orientCardRect.X + cardPad, oY + 3.0f }, "随机缩放区间 (Scale):", theme.Text, theme.FontSizeSmall);
 		const float halfFieldW = (fieldW - 6.0f) * 0.5f;
 		float scMin = s_ScaleMin;
@@ -147,7 +138,6 @@ namespace World
 		Wui::Tooltip(ctx, { orientCardRect.X + cardPad + labelW, oY, fieldW, 22.0f }, "物体生成时的随机等比缩放倍率区间");
 		curY += orientCardRect.H + 12.0f;
 
-		// 4. 散布模型资产选择 (Target Model)
 		Wui::Label(ctx, { startX, curY }, "散布实体原型 (Scatter Preset / Model)", theme.Accent, theme.FontSizeSmall);
 		curY += 20.0f;
 
@@ -184,7 +174,6 @@ namespace World
 		}
 		curY += modelCardRect.H + 12.0f;
 
-		// 5. 统计与清除按钮
 		char statBuf[128];
 		std::snprintf(statBuf, sizeof(statBuf), "本会话已散布: %zu 个物体", s_TotalPaintedCount);
 		Wui::Label(ctx, { startX, curY + 2.0f }, statBuf, theme.TextMuted, theme.FontSizeSmall);

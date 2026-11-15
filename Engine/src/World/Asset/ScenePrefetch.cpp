@@ -12,8 +12,6 @@ namespace World
 {
 	namespace
 	{
-		// 一个 AssetRef 是否值得请求:有路径才算"能按路径读"。身份-only(路径已失效)的引用
-		// 需要先过 AssetCatalog 找回 —— 那是解析路径的事,不该在这里复制一份目录逻辑。
 		bool HasResolvablePath(const AssetRef& asset) { return asset.HasPath(); }
 	}
 
@@ -43,7 +41,6 @@ namespace World
 			request(registry.get<SkinnedMeshRendererComponent>(entity).Mesh);
 		for (const entt::entity entity : registry.view<MeshCollider3DComponent>())
 			request(registry.get<MeshCollider3DComponent>(entity).Mesh);
-		// 精灵纹理:唯一驻留已收口到 TextureLibrary,同样先登记异步解码(主线程上传)。
 		for (const entt::entity entity : registry.view<SpriteComponent>())
 		{
 			const AssetRef& texture = registry.get<SpriteComponent>(entity).Texture;

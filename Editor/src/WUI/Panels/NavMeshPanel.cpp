@@ -32,7 +32,6 @@ namespace World
 		const auto& reg = scene.GetRegistry();
 		uint64_t h = 14695981039346656037ULL;
 
-		// 1. Whitebox 原型几何
 		for (auto entity : reg.view<TransformComponent, WhiteboxComponent>())
 		{
 			const auto& tr = reg.get<TransformComponent>(entity);
@@ -45,7 +44,6 @@ namespace World
 			h = Fnv1aUpdate(h, &shape, sizeof(shape));
 		}
 
-		// 2. BoxCollider 碰撞盒 (排除动态障碍物与动态代理，避免动态 Carving 误触发全场景静态重烘)
 		for (auto entity : reg.view<TransformComponent, BoxCollider3DComponent>())
 		{
 			if (reg.try_get<NavMeshObstacleComponent>(entity) || reg.try_get<NavMeshAgentComponent>(entity))
@@ -59,7 +57,6 @@ namespace World
 			h = Fnv1aUpdate(h, &box.Offset, sizeof(box.Offset));
 		}
 
-		// 3. MeshRenderer 静态网格渲染器 (排除动态障碍物与动态代理)
 		for (auto entity : reg.view<TransformComponent, MeshRendererComponent>())
 		{
 			if (reg.try_get<NavMeshObstacleComponent>(entity) || reg.try_get<NavMeshAgentComponent>(entity))
@@ -73,7 +70,6 @@ namespace World
 			h = Fnv1aUpdate(h, &prim, sizeof(prim));
 		}
 
-		// 4. Terrain 地貌高度场
 		for (auto entity : reg.view<TransformComponent, TerrainComponent>())
 		{
 			const auto& tr = reg.get<TransformComponent>(entity);
@@ -82,7 +78,6 @@ namespace World
 			h = Fnv1aUpdate(h, &tc.CellSize, sizeof(tc.CellSize));
 		}
 
-		// 5. NavMeshOffMeshLinkComponent 跳跃链接
 		for (auto entity : reg.view<TransformComponent, NavMeshOffMeshLinkComponent>())
 		{
 			const auto& tr = reg.get<TransformComponent>(entity);
@@ -153,7 +148,6 @@ namespace World
 	{
 		m_ShellHost = &host;
 		const Wui::WuiTheme& theme = host.Theme();
-		// 去除冗余嵌套的 Wui::Panel(ctx, rect, Title(), theme) —— DockTabBar 已提供外层标签和标题
 
 		const float pad = theme.Pad > 0.0f ? theme.Pad : 8.0f;
 		const float startX = rect.X + pad;
@@ -169,7 +163,6 @@ namespace World
 			s_AutoBakePrefsLoaded = true;
 		}
 
-		// 轮询后台异步多线程烘焙状态 (UI 主线程 60+ FPS 流畅不卡顿)
 		if (m_AsyncBake.IsRunning && m_AsyncBake.Future.valid())
 		{
 			if (m_AsyncBake.Future.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready)
@@ -186,7 +179,6 @@ namespace World
 					activeScene->SaveNavMesh();
 					host.MarkDocumentDirty();
 
-					// 尊重用户的Viewport Display设置：严禁在后台自动重烘或异步轮询完成时强制篡改用户的导航网格显示开关
 					char msgBuf[256];
 					if (newNav->GetPolygonCount() > 0)
 					{
@@ -203,7 +195,6 @@ namespace World
 			}
 		}
 
-		// 后台自动实时动态重烘调度 (Debounce 0.5s，非阻塞独立工作线程)
 		if (AutoDynamicBake && !host.IsReadOnlyMode() && activeScene)
 		{
 			const uint64_t currentGeoHash = ComputeSceneGeometryHash(*activeScene);
@@ -237,7 +228,7 @@ namespace World
 					settings.IncludeWhitebox = true;
 					settings.IncludeColliders = true;
 
-					if (m_BakeScopeIdx == 1) // 视口关注区 64m 瓦片
+					if (m_BakeScopeIdx == 1)
 					{
 						settings.UseCustomBounds = true;
 						const auto cam = host.GetGizmoCamera();
@@ -268,7 +259,6 @@ namespace World
 		}
 		curY += 34.0f;
 
-		// 计算可用高度与内容所需高度，支持自然滚动与优雅高度自适应，消除卡片下方大面积空黑感
 		const float availH = std::max(40.0f, (rect.Y + rect.H) - curY - pad);
 		float contentNeededH = 280.0f;
 		if (m_ActiveTabIdx == 0)
@@ -378,7 +368,6 @@ namespace World
 		Wui::Label(ctx, { startX + 8.0f, innerY }, "[Bake] 全场景烘焙源与代理规格 (Bake Sources & Profiles)", theme.Accent, theme.FontSizeSmall);
 		innerY += 24.0f;
 
-		// 0. 后台自动实时动态重烘
 		const bool prevAutoBake = AutoDynamicBake;
 		Wui::Checkbox(ctx, Wui::HashId("navmesh.bake.auto_dynamic"), { startX + 8.0f, innerY, contentW - 16.0f, 22.0f },
 			"后台自动实时动态重烘 (Auto Dynamic Re-bake)", AutoDynamicBake, theme);
@@ -393,7 +382,6 @@ namespace World
 		const float labelW = std::min(115.0f, contentW * 0.42f);
 		const float fieldW = std::max(60.0f, contentW - labelW - 16.0f);
 
-		// 1. 代理规格预设
 		Wui::Label(ctx, { startX + 8.0f, innerY + 2.0f }, "代理规格预设:", theme.Text, theme.FontSizeSmall);
 		static const std::vector<std::string> s_AgentProfiles = {
 			"人形单位 (Humanoid: R:0.5, H:2.0)",
@@ -410,7 +398,6 @@ namespace World
 		Wui::Tooltip(ctx, { startX + labelW, innerY, fieldW, 22.0f }, "切换预设时自动同步更新半径、身高、最大爬坡坡度与台阶跨越高度");
 		innerY += 24.0f;
 
-		// 2. 烘焙空间范围
 		Wui::Label(ctx, { startX + 8.0f, innerY + 2.0f }, "烘焙空间范围:", theme.Text, theme.FontSizeSmall);
 		static const std::vector<std::string> s_BakeScopes = {
 			"全场景静态几何 (Full Scene)",
@@ -421,7 +408,6 @@ namespace World
 		Wui::Tooltip(ctx, { startX + labelW, innerY, fieldW, 22.0f }, "超大开放世界可选择视口关注区 (64m 对齐 World Partition 瓦片)，避免整张大地图全量体素化消耗");
 		innerY += 24.0f;
 
-		// 3. Agent 半径
 		Wui::Label(ctx, { startX + 8.0f, innerY + 2.0f }, "Agent 半径 (m):", theme.Text, theme.FontSizeSmall);
 		const float prevRadius = m_AgentRadius;
 		Wui::DragFloat(ctx, Wui::HashId("navmesh.bake.agent_radius"), { startX + labelW, innerY, fieldW, 22.0f },
@@ -430,7 +416,6 @@ namespace World
 		Wui::Tooltip(ctx, { startX + labelW, innerY, fieldW, 22.0f }, "寻路代理圆柱体碰撞半径，用于边缘避障膨胀");
 		innerY += 24.0f;
 
-		// 4. Agent 高度
 		Wui::Label(ctx, { startX + 8.0f, innerY + 2.0f }, "Agent 高度 (m):", theme.Text, theme.FontSizeSmall);
 		const float prevHeight = m_AgentHeight;
 		Wui::DragFloat(ctx, Wui::HashId("navmesh.bake.agent_height"), { startX + labelW, innerY, fieldW, 22.0f },
@@ -439,7 +424,6 @@ namespace World
 		Wui::Tooltip(ctx, { startX + labelW, innerY, fieldW, 22.0f }, "代理通过高度净空要求");
 		innerY += 24.0f;
 
-		// 5. 最大坡度
 		Wui::Label(ctx, { startX + 8.0f, innerY + 2.0f }, "最大爬坡坡度 (度):", theme.Text, theme.FontSizeSmall);
 		const float prevSlope = m_MaxSlope;
 		Wui::DragFloat(ctx, Wui::HashId("navmesh.bake.max_slope"), { startX + labelW, innerY, fieldW, 22.0f },
@@ -448,7 +432,6 @@ namespace World
 		Wui::Tooltip(ctx, { startX + labelW, innerY, fieldW, 22.0f }, "可通行三角面最大允许坡度角（度）");
 		innerY += 24.0f;
 
-		// 6. 台阶最大跨越高度 (StepHeight)
 		Wui::Label(ctx, { startX + 8.0f, innerY + 2.0f }, "台阶跨越高度 (m):", theme.Text, theme.FontSizeSmall);
 		const float prevStep = m_StepHeight;
 		Wui::DragFloat(ctx, Wui::HashId("navmesh.bake.step_height"), { startX + labelW, innerY, fieldW, 22.0f },
@@ -457,14 +440,12 @@ namespace World
 		Wui::Tooltip(ctx, { startX + labelW, innerY, fieldW, 22.0f }, "两相邻多边形高度差在此阈值内时视为连通台阶，支持楼梯连续跨步");
 		innerY += 24.0f;
 
-		// 7. 体素网格步长 (VoxelSize)
 		Wui::Label(ctx, { startX + 8.0f, innerY + 2.0f }, "体素网格步长 (m):", theme.Text, theme.FontSizeSmall);
 		Wui::DragFloat(ctx, Wui::HashId("navmesh.bake.voxel_size"), { startX + labelW, innerY, fieldW, 22.0f },
 			m_VoxelSize, 0.1f, 0.2f, 8.0f, theme);
 		Wui::Tooltip(ctx, { startX + labelW, innerY, fieldW, 22.0f }, "3D 空间几何离散光栅化分辨率（步长越小网格精度越高）");
 		innerY += 26.0f;
 
-		// 8. 烘焙操作按钮组
 		const float btnH = 26.0f;
 		const float btnW = (contentW - 16.0f - 8.0f) * 0.5f;
 
@@ -500,7 +481,7 @@ namespace World
 					settings.IncludeWhitebox = true;
 					settings.IncludeColliders = true;
 
-					if (m_BakeScopeIdx == 1) // 视口关注区 64m 瓦片 (世界分区流送对齐)
+					if (m_BakeScopeIdx == 1)
 					{
 						settings.UseCustomBounds = true;
 						const auto cam = host.GetGizmoCamera();
@@ -561,30 +542,24 @@ namespace World
 		const float col1X = col0X + checkW + 6.0f;
 		const float col2X = col1X + checkW + 6.0f;
 
-		// 1. 显示导航网格 (P)
 		Wui::Checkbox(ctx, Wui::HashId("navmesh.vis.polys"), { col0X, innerY, checkW, 22.0f }, "显示导航网格 (P)", ShowPolygons, theme);
 		Wui::Tooltip(ctx, { col0X, innerY, checkW, 22.0f }, "在视口中开启/关闭 3D 导航多边形着色网格 (快捷键 P)");
 
-		// 2. 半透明全涂色填充
 		Wui::Checkbox(ctx, Wui::HashId("navmesh.vis.fill"), { col1X, innerY, checkW, 22.0f }, "半透明填充", FillPolygons, theme);
 		Wui::Tooltip(ctx, { col1X, innerY, checkW, 22.0f }, "Renders translucent surface fills over walkable surfaces with adaptive distance LOD grids");
 
 		if (!narrow)
 		{
-			// 3. 区域代价色彩
 			Wui::Checkbox(ctx, Wui::HashId("navmesh.vis.area_costs"), { col2X, innerY, checkW, 22.0f }, "区域代价色彩", ShowAreaCosts, theme);
 			Wui::Tooltip(ctx, { col2X, innerY, checkW, 22.0f }, "按区域类型着色：普通(翡翠绿)、道路(亮绿)、泥潭(蓝紫)、阻挡(红)");
 			innerY += 28.0f;
 
-			// 4. 显示跳跃点弧线
 			Wui::Checkbox(ctx, Wui::HashId("navmesh.vis.links"), { col0X, innerY, checkW, 22.0f }, "跳跃点弧线", ShowOffMeshLinks, theme);
 			Wui::Tooltip(ctx, { col0X, innerY, checkW, 22.0f }, "在视口中绘制洋红色抛物线跳跃弧线与箭头指示");
 
-			// 5. 显示路径折线
 			Wui::Checkbox(ctx, Wui::HashId("navmesh.vis.paths"), { col1X, innerY, checkW, 22.0f }, "路径折线", ShowPaths, theme);
 			Wui::Tooltip(ctx, { col1X, innerY, checkW, 22.0f }, "在视口中绘制金黄色平滑折线走廊与航点圆环");
 
-			// 6. 显示动态障碍物
 			Wui::Checkbox(ctx, Wui::HashId("navmesh.vis.obstacles"), { col2X, innerY, checkW, 22.0f }, "动态障碍物", ShowObstacles, theme);
 			Wui::Tooltip(ctx, { col2X, innerY, checkW, 22.0f }, "在视口中绘制动态障碍物的橙色 3D 盒体包围线框");
 			innerY += 32.0f;
@@ -592,27 +567,22 @@ namespace World
 		else
 		{
 			innerY += 26.0f;
-			// 3. 区域代价色彩
 			Wui::Checkbox(ctx, Wui::HashId("navmesh.vis.area_costs"), { col0X, innerY, checkW, 22.0f }, "区域代价色彩", ShowAreaCosts, theme);
 			Wui::Tooltip(ctx, { col0X, innerY, checkW, 22.0f }, "按区域类型着色：普通(翡翠绿)、道路(亮绿)、泥潭(蓝紫)、阻挡(红)");
 
-			// 4. 显示跳跃点弧线
 			Wui::Checkbox(ctx, Wui::HashId("navmesh.vis.links"), { col1X, innerY, checkW, 22.0f }, "跳跃点弧线", ShowOffMeshLinks, theme);
 			Wui::Tooltip(ctx, { col1X, innerY, checkW, 22.0f }, "在视口中绘制洋红色抛物线跳跃弧线与箭头指示");
 			innerY += 26.0f;
 
-			// 5. 显示路径折线
 			Wui::Checkbox(ctx, Wui::HashId("navmesh.vis.paths"), { col0X, innerY, checkW, 22.0f }, "路径折线", ShowPaths, theme);
 			Wui::Tooltip(ctx, { col0X, innerY, checkW, 22.0f }, "在视口中绘制金黄色平滑折线走廊与航点圆环");
 
-			// 6. 显示动态障碍物
 			Wui::Checkbox(ctx, Wui::HashId("navmesh.vis.obstacles"), { col1X, innerY, checkW, 22.0f }, "动态障碍物", ShowObstacles, theme);
 			Wui::Tooltip(ctx, { col1X, innerY, checkW, 22.0f }, "在视口中绘制动态障碍物的橙色 3D 盒体包围线框");
 			innerY += 32.0f;
 		}
 
 
-				// 视口性能与快捷键说明卡片 (提升设计感与专业感)
 		const float tipH = 58.0f;
 		const Wui::WuiRect tipRect { startX + 8.0f, innerY, contentW - 16.0f, tipH };
 		Wui::PanelBackground(ctx, tipRect, theme.PanelHeader, theme.Radius);
@@ -636,18 +606,15 @@ namespace World
 		const float colLabelW = 55.0f;
 		const float valW = std::max(30.0f, (contentW - 16.0f - colLabelW - 8.0f) / 3.0f);
 
-		// 1. 寻路走廊规划
 		Wui::Label(ctx, { startX + 8.0f, innerY }, "1. 寻路走廊规划 (A* Path Corridor)", theme.Text, theme.FontSizeSmall);
 		innerY += 20.0f;
 
-		// 起点
 		Wui::Label(ctx, { startX + 8.0f, innerY + 2.0f }, "起点 (S):", theme.TextMuted, theme.FontSizeSmall);
 		Wui::DragFloat(ctx, Wui::HashId("navmesh.probe.sx"), { startX + 8.0f + colLabelW, innerY, valW, 20.0f }, m_StartPos.x, 0.5f, -500.0f, 500.0f, theme);
 		Wui::DragFloat(ctx, Wui::HashId("navmesh.probe.sy"), { startX + 8.0f + colLabelW + valW + 4.0f, innerY, valW, 20.0f }, m_StartPos.y, 0.5f, -100.0f, 500.0f, theme);
 		Wui::DragFloat(ctx, Wui::HashId("navmesh.probe.sz"), { startX + 8.0f + colLabelW + (valW + 4.0f) * 2.0f, innerY, valW, 20.0f }, m_StartPos.z, 0.5f, -500.0f, 500.0f, theme);
 		innerY += 24.0f;
 
-		// 终点
 		Wui::Label(ctx, { startX + 8.0f, innerY + 2.0f }, "终点 (E):", theme.TextMuted, theme.FontSizeSmall);
 		Wui::DragFloat(ctx, Wui::HashId("navmesh.probe.ex"), { startX + 8.0f + colLabelW, innerY, valW, 20.0f }, m_EndPos.x, 0.5f, -500.0f, 500.0f, theme);
 		Wui::DragFloat(ctx, Wui::HashId("navmesh.probe.ey"), { startX + 8.0f + colLabelW + valW + 4.0f, innerY, valW, 20.0f }, m_EndPos.y, 0.5f, -100.0f, 500.0f, theme);
@@ -687,7 +654,6 @@ namespace World
 			innerY += 20.0f;
 		}
 
-		// 2. 视线通视测试
 		Wui::Label(ctx, { startX + 8.0f, innerY }, "2. 视线通视测试 (LoS Raycast Probe)", theme.Text, theme.FontSizeSmall);
 		innerY += 20.0f;
 
@@ -740,7 +706,6 @@ namespace World
 			innerY += 20.0f;
 		}
 
-		// 3. 随机漫游采样
 		Wui::Label(ctx, { startX + 8.0f, innerY }, "3. 随机漫游采样 (Random Wander Sampling)", theme.Text, theme.FontSizeSmall);
 		innerY += 20.0f;
 

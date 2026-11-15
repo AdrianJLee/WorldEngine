@@ -11,12 +11,8 @@ namespace World::Editor
 {
 	namespace
 	{
-		// 注释 / 字符串字面量与真代码的区分:所有"是否已登记"的判定只在 Code 状态里命中。
-		// 背景(templates/project-empty/src/GameProject.cpp):两个函数体里各有**示例注释** ——
 		//     // scene.RegisterSystem<MySystem>();
 		//     // scene.UnregisterFrameSystem("MySystem");
-		// 天真的子串查找会把它们当成"已登记",于是用户新建名为 MySystem 的系统时一行都不插、
-		// 还回报 AlreadyRegistered(静默失效)。所以判定与插入都必须走这里。
 		enum class CodeContext : unsigned char
 		{
 			Code = 0,
@@ -107,7 +103,6 @@ namespace World::Editor
 			return std::string::npos;
 		}
 
-		// **只在 [from, to) 的真代码里**找 needle:注释 / 字符串字面量里的同名字样不算。
 		bool ContainsInCode(const std::string& text, const std::vector<CodeContext>& contexts,
 			size_t from, size_t to, const std::string& needle)
 		{
@@ -131,7 +126,6 @@ namespace World::Editor
 			return std::string::npos;
 		}
 
-		// 函数体 `{` 的配对 `}` 下标(跳过字符串字面量与注释里的花括号);找不到/不配对返回 npos。
 		size_t FindBodyCloseBrace(const std::string& text, const std::vector<CodeContext>& contexts, size_t from)
 		{
 			const size_t open = FindBodyOpenBrace(text, contexts, from);
@@ -153,7 +147,6 @@ namespace World::Editor
 			return std::string::npos;
 		}
 
-		// 缩进:插进函数体的那一行用函数体当前的缩进 + 一层(本工程的 GameProject.cpp 惯例是 tab)。
 		std::string IndentOfBody(const std::string& text, size_t functionStart, size_t bodyClose)
 		{
 			size_t lineStart = bodyClose;
@@ -165,7 +158,6 @@ namespace World::Editor
 			return indent + "\t";
 		}
 
-		// 在 `bodyClose` 之前插入 `line`(自带换行),保持文件其余部分逐字节不变。
 		void InsertBefore(std::string& text, size_t bodyClose, const std::string& indent, const std::string& line)
 		{
 			size_t lineStart = bodyClose;
@@ -174,15 +166,12 @@ namespace World::Editor
 			const std::string original = text.substr(lineStart, bodyClose - lineStart);
 			if (original.find_first_not_of(" \t") != std::string::npos)
 			{
-				// `}` 与别的语句同行:不动它的行,直接在 `}` 前插(极少见,但别猜)。
 				text.insert(bodyClose, indent + line + "\n");
 				return;
 			}
 			text.replace(lineStart, bodyClose - lineStart, indent + line + "\n" + original);
 		}
 
-		// 在顶部 `#include "GameAPI.h"` 那一行之后插 `#include "Systems/<Name>.h"`(沿用锚点行的缩进)。
-		// 找不到锚点 ⇒ false(调用方**整份不写**)。已有同一条 include 时调用方不会再调这里。
 		bool InsertSystemsInclude(std::string& text, const std::vector<CodeContext>& contexts,
 			const std::string& systemName)
 		{
@@ -223,8 +212,6 @@ namespace World::Editor
 			return true;
 		}
 
-		// 临时文件 + 改名。失败不留半成品,**也不丢旧文件**:直接改名(MSVC 允许覆盖目标)失败时,
-		// 先把旧文件改名成 `.bak-edit`、让新文件就位、再删备份;中途失败把旧文件放回去。
 		bool WriteFileAtomically(const std::filesystem::path& path, const std::string& contents,
 			std::string* error)
 		{
@@ -258,7 +245,6 @@ namespace World::Editor
 			if (!renameError)
 				return true;
 
-			// 目标已存在且实现拒绝覆盖:走"备份旧文件 → 新文件就位 → 删备份"。
 			const std::filesystem::path backup = path.string() + ".bak-edit";
 			std::error_code backupError;
 			std::filesystem::rename(path, backup, backupError);
@@ -413,7 +399,6 @@ namespace World::Editor
 			result.FileCreated = true;
 		}
 
-		// 三处登记点(与模板/文档里的写法逐字一致)。
 		const std::string includeLine = "#include \"Systems/" + systemName + ".h\"";
 		const std::string attachLine = "scene.RegisterSystem<" + systemName + ">();";
 		const std::string detachLine = "scene.UnregisterSystem<" + systemName + ">();";
@@ -446,7 +431,6 @@ namespace World::Editor
 			return result;
 		}
 
-		// **只在真代码里**判定(模板里的示例注释不算已登记)。
 		const bool includePresent = ContainsInCode(text, contexts, 0, text.size(), includeLine);
 		const bool attachPresent = ContainsInCode(text, contexts, attachOpen, attachClose + 1, attachLine);
 		const bool detachPresent = ContainsInCode(text, contexts, detachOpen, detachClose + 1, detachLine)
@@ -458,7 +442,6 @@ namespace World::Editor
 			return result;
 		}
 
-		// 按**位置从后往前**插,两个函数谁先谁后都不会错位。
 		struct PendingInsertion
 		{
 			size_t Close = 0;
@@ -477,12 +460,6 @@ namespace World::Editor
 		result.AttachAdded = !attachPresent;
 		result.DetachAdded = !detachPresent;
 
-		// include 通常在最上面,但**不假定**:函数体插入完成后按**当前文本**重算一遍上下文与锚点,
-		// 再补这一行(避免"include 写在函数体之后"这种合法但少见的布局把下标算错)。
-		// 已经登记过一半的既有文件不补 include —— attach 行能编译说明系统定义本来就可见(include
-		// 可能写在别的头里,或是 `#include <Systems/X.h>` 这类写法),这时再插一条
-		// `#include "Systems/<Name>.h"` 反而可能把同名类重复引入(示例模板的 ExampleSystems.h 就是
-		// 一个文件里定义多个系统)。
 		if (!includePresent && !attachPresent && !detachPresent)
 		{
 			const std::vector<CodeContext> includeContexts = ComputeCodeContexts(text);

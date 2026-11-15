@@ -56,14 +56,14 @@ namespace World
 	struct ParticleCollisionSettings
 	{
 		ParticleCollisionMode Mode = ParticleCollisionMode::None;
-		float Restitution = 0.5f;       // 反弹弹性 (0=无反弹, 1=完全弹性)
-		float Friction = 0.1f;          // 切向摩擦阻尼 (0=无摩擦, 1=完全阻滞)
-		bool KillOnHit = false;         // 碰撞后粒子立即消亡
-		bool EnableEvents = false;      // 通信开关: 是否捕获并入队碰撞事件 (默认关闭, 零队列开销)
-		glm::vec3 PlaneOrigin { 0.0f }; // 平面点
-		glm::vec3 PlaneNormal { 0.0f, 1.0f, 0.0f }; // 平面法线
-		uint32_t CollisionLayerMask = 0xFFFFFFFF;   // 场景射线图层掩码
-		float DamageAmount = 0.0f;      // 碰撞伤害值
+		float Restitution = 0.5f;
+		float Friction = 0.1f;
+		bool KillOnHit = false;
+		bool EnableEvents = false;
+		glm::vec3 PlaneOrigin { 0.0f };
+		glm::vec3 PlaneNormal { 0.0f, 1.0f, 0.0f };
+		uint32_t CollisionLayerMask = 0xFFFFFFFF;
+		float DamageAmount = 0.0f;
 	};
 
 	struct ParticleHitRecord
@@ -123,11 +123,11 @@ namespace World
 		bool LockToXYPlane = false;
 		bool Looping = true;
 		bool IsPlaying = true;
-float EmitterDuration = 0.0f; // 发射器激活持续时间 (0.0f 表示跟随系统全局周期)
-		float Duration = 0.0f;        // 系统总周期/循环时长 (0.0f 表示跟随系统默认)
-		uint32_t ColorStartMax = 0;   // 0 表示固定 ColorStart，非 0 表示在 [ColorStart, ColorStartMax] 区间随机采样生成初始色
+float EmitterDuration = 0.0f;
+		float Duration = 0.0f;
+		uint32_t ColorStartMax = 0;
 		uint32_t ColorEndMax = 0;
-		glm::vec3 GravityMax { 0.0f }; // 重力上限 (非零时在 [Gravity, GravityMax] 间随机)
+		glm::vec3 GravityMax { 0.0f };
 		bool HasGravityRange = false;
 	};
 

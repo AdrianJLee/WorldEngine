@@ -35,7 +35,6 @@ namespace World::Gameplay
 		static uint32_t ComputeStateHash(const std::vector<InputFrame>& frames);
 	};
 
-	// 回放输入源
 	class WLD_API ReplayInputSource : public IInputSource
 	{
 	public:

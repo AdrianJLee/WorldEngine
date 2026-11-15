@@ -13,7 +13,6 @@ namespace World
 	public:
 		constexpr static uint8_t kCulled = 255;
 
-		// 带有滞后防抖带的三级兼容计算 (0=LOD0, 1=LOD1, 2=LOD2, 255=裁剪剔除)
 		static uint8_t EvaluateLOD(
 			float distanceToCamera,
 			float lod1Distance,
@@ -22,7 +21,6 @@ namespace World
 			uint8_t currentLOD,
 			float hysteresis = 2.0f);
 
-		// 工业级 1~8 档多级动态距离评估算法
 		static uint8_t EvaluateDynamicLOD(
 			float distanceToCamera,
 			const float* lodDistances,
@@ -62,7 +60,6 @@ namespace World
 		void SetGlobalDistanceScale(float scale) { m_GlobalDistanceScale = scale; }
 		float GetGlobalDistanceScale() const { return m_GlobalDistanceScale; }
 
-		// 0~7 级光谱色与剔除灰度着色调试 (LOD Coloration Debug Mode)
 		glm::vec4 GetLODColor(uint8_t lod) const;
 
 	private:

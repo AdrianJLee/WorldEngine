@@ -18,7 +18,6 @@ namespace World
 {
 	namespace
 	{
-		// `.wmat` / `.wtex` 是文本资产:身份在头部若干行内,只读到够用为止(不整文件加载)。
 		std::string ReadHeadText(const std::filesystem::path& path, std::size_t maxBytes)
 		{
 			std::ifstream input(path, std::ios::binary);
@@ -30,8 +29,6 @@ namespace World
 			return buffer;
 		}
 
-		// 从**单个资产文件**读它的稳定身份(不存在/不认的扩展名/读不出 ⇒ false)。
-	// Scan 与 RefreshPath 共用这一份,保证"全量扫描"与"增量刷新"判定完全一致。
 	bool ReadIdentityFromFile(const std::filesystem::path& absolute, AssetId* out);
 
 	std::string LowerExtension(const std::filesystem::path& path)
@@ -42,8 +39,6 @@ namespace World
 			return extension;
 		}
 
-		// 从 .wmat / .wtex 头文本里取 `assetid:` 行(YAML 是宽松文本,这里只找这一行,
-		// 不做完整解析 —— 完整解析由各资产的 Load 负责,目录扫描不该因坏文件而失败)。
 		bool IdentityFromHeadText(const std::string& text, AssetId* out)
 		{
 			std::istringstream stream(text);
@@ -56,7 +51,6 @@ namespace World
 				std::string key = line.substr(0, colon);
 				std::transform(key.begin(), key.end(), key.begin(),
 					[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-				// 只认行首(允许前导空白)的键;不匹配注释行。
 				const std::size_t firstNonSpace = key.find_first_not_of(" \t");
 				if (firstNonSpace == std::string::npos || key[firstNonSpace] == '#')
 					continue;
@@ -71,8 +65,6 @@ namespace World
 			}
 			return false;
 		}
-	// 从**单个资产文件**读它的稳定身份(不存在/不认的扩展名/读不出 ⇒ false)。
-	// Scan 与 RefreshPath 共用这一份,保证"全量扫描"与"增量刷新"判定完全一致。
 	bool ReadIdentityFromFile(const std::filesystem::path& absolute, AssetId* out)
 	{
 		const std::string extension = LowerExtension(absolute);
@@ -89,7 +81,6 @@ namespace World
 		}
 		if (extension != ".wmat" && extension != ".wtex")
 			return false;
-		// 头部 8KiB 足够覆盖资产头(设置行都在最前面)。
 		return IdentityFromHeadText(ReadHeadText(absolute, 8192), out);
 	}
 
@@ -107,10 +98,8 @@ namespace World
 			return;
 		const PathId path = StringPool::Get().InternPath(logicalPath);
 
-		// 同一路径换了身份(文件被替换):先清旧身份,避免两条 id 指向一个路径。
 		if (const auto previous = m_ByPath.find(path); previous != m_ByPath.end())
 			m_ByIdentity.erase(previous->second);
-		// 同一身份换了路径(改名):先清旧路径,避免一个 id 指向两条路径。
 		if (const auto previous = m_ByIdentity.find(identity); previous != m_ByIdentity.end())
 			m_ByPath.erase(previous->second);
 
@@ -213,7 +202,6 @@ namespace World
 		std::error_code existsError;
 		if (!std::filesystem::exists(absolute, existsError))
 		{
-			// 文件已经不在了(改名/删除走了旧路径):撤销登记,不留悬垂映射。
 			Unregister(logical);
 			return;
 		}
@@ -221,8 +209,6 @@ namespace World
 		AssetId identity;
 		if (!ReadIdentityFromFile(absolute, &identity))
 		{
-			// 读不出身份(还没补身份的旧资产 / 非资产文件):同样撤销旧登记,
-			// 让"目录 = 磁盘上的事实"这条不变式在增量路径上继续成立。
 			Unregister(logical);
 			return;
 		}
@@ -236,12 +222,12 @@ namespace World
 		AssetCatalog& catalog = context.Resources().Emplace<AssetCatalog>();
 		const std::string root = Paths::AssetRoot().string();
 		const std::size_t identified = catalog.Scan(root);
-		WLD_CORE_INFO("[asset] 资产目录已建立: {0} 项(跳过 {1}) ← {2}", identified, catalog.Skipped(), root);
+		WLD_CORE_INFO("[asset] Asset catalog built: {0} items (skipped {1}) <- {2}", identified, catalog.Skipped(), root);
 		const std::string engineRoot = Paths::EngineContentRoot().string();
 		if (!engineRoot.empty() && engineRoot != root)
 		{
 			const std::size_t engineIdentified = catalog.Scan(engineRoot);
-			WLD_CORE_INFO("[asset] 引擎全局内容库已索引: {0} 项 ← {1}", engineIdentified, engineRoot);
+			WLD_CORE_INFO("[asset] Global engine asset catalog indexed: {0} items <- {1}", engineIdentified, engineRoot);
 		}
 		return catalog;
 	}

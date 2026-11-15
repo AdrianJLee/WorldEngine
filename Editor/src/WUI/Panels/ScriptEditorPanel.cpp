@@ -34,7 +34,6 @@ namespace World
 			return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 		}
 
-		// FNV-1a64:内容指纹(与 mtime 无关;外部改动的判定只看内容)。
 		uint64_t FingerprintText(const std::string& text)
 		{
 			uint64_t hash = 1469598103934665603ull;
@@ -46,7 +45,6 @@ namespace World
 			return hash;
 		}
 
-		// 逻辑路径统一成分隔符 '/' 的形式(面板 id、路径比较、日志都吃这一份)。
 		std::string NormalizeLogicalPath(std::string path)
 		{
 			std::replace(path.begin(), path.end(), '\\', '/');
@@ -81,7 +79,6 @@ namespace World
 			return true;
 		}
 
-		// 同目录原子替换:临时文件与目标同卷,MoveFileEx(REPLACE_EXISTING) 是原子的。
 		bool ReplaceFileAtomically(const std::filesystem::path& tempPath, const std::filesystem::path& target,
 			std::string* error)
 		{
@@ -107,7 +104,6 @@ namespace World
 #endif
 		}
 
-		// 按 UTF-8 码点边界截断(状态行/标签直接按字节切会切碎中文)。
 		std::string TruncateUtf8(const std::string& text, std::size_t maxBytes)
 		{
 			if (text.size() <= maxBytes)
@@ -118,7 +114,6 @@ namespace World
 			return text.substr(0, cut) + "…";
 		}
 
-		// 只读节点(status / 列表项):AI 能读到,ui.invoke 不会去点它。
 		void RegisterReadonlyNode(Wui::WuiId id, const char* kind, const std::string& label,
 			const std::string& value, const Wui::WuiRect& rect)
 		{
@@ -134,8 +129,6 @@ namespace World
 			Wui::WuiAccessibility::Get().Register(node);
 		}
 
-		// 禁用按钮:Wui::Button 没有 disabled 参数(WuiWidgets.h),只读时用它画出同样的外观,
-		// 同时登记 enabled=false / interactive=false —— ui.tree 能断言"确实禁用了"。
 		void DrawDisabledButton(Wui::WuiContext& ctx, Wui::WuiId id, const Wui::WuiRect& rect,
 			const std::string& label, const Wui::WuiTheme& theme)
 		{
@@ -149,9 +142,6 @@ namespace World
 			node.Enabled = false;
 			node.Interactive = false;
 			Wui::WuiAccessibility::Get().Register(node);
-			// WUI-P1c-W3.7:只读工具条的禁用画法(底色/描边/文字)改走库件,命令逐字段等价;
-			// a11y 节点(Enabled=false / Interactive=false)与外观口径(PanelHeader + TextMuted)
-			// 保持在面板侧 —— 与 `Wui::ButtonEx` 的禁用配色是两套口径,不在此片换件。
 			Wui::PanelBackground(ctx, rect, theme.PanelHeader, 3.0f);
 			Wui::HighlightOutline(ctx, rect, theme.Border, 3.0f, 1.0f);
 			Wui::Label(ctx, { rect.X + 8.0f, rect.Y + (rect.H - 15.0f) * 0.5f }, label,
@@ -177,12 +167,9 @@ namespace World
 		}
 		m_CompletionStubReady = true;
 		WLD_CORE_INFO("[script-editor] completion index loaded ({0} symbols)", m_Completion.SymbolCount());
-		RefreshEngineTypes();   // VEC-A7:存根就绪即建"引擎类型档"色标名单
+		RefreshEngineTypes();
 	}
 
-	// VEC-A7:引擎外部类的唯一来源 = 完成索引的类型位候选里**引擎类型档**那一段
-	// (顺序:常用基础 6 条 Keyword → 引擎类型 7 条 Class → 其余基础 Keyword → 其余类名)。
-	// 取"前 6 条 Keyword 之后、下一个 Keyword 之前"的连续 Class 区块;存根缺失 → 空集合(不染色)。
 	void ScriptEditorPanel::RefreshEngineTypes()
 	{
 		std::vector<World::LuauCompletionItem> candidates;
@@ -204,7 +191,7 @@ namespace World
 				insideEngineTier = true;
 			}
 			if (item.Kind == Kind::Keyword)
-				break;                      // 引擎类型档结束(其余基础类型开始)
+				break;
 			if (item.Kind == Kind::Class)
 				names.push_back(item.Name);
 		}
@@ -212,7 +199,6 @@ namespace World
 			m_EngineTypes.Clear();
 		else
 			m_EngineTypes.Set(std::move(names));
-		// 诊断:色标名单是"引擎类型档"的实际内容(空的 = 不染色,排查时一眼能看出来)。
 		std::string joined;
 		for (const std::string& name : m_EngineTypes.Names())
 		{
@@ -227,9 +213,6 @@ namespace World
 	ScriptEditorPanel::ScriptEditorPanel(std::string logicalPath)
 		: m_LogicalPath(NormalizeLogicalPath(logicalPath))
 	{
-		// 面板 id 必须与 EditorShell 的注册 key 逐字节一致(调用方传入什么后缀就用什么):
-		// 只用规范化后的 m_LogicalPath 做"路径解析/比较/状态行",不再二次改写 id,
-		// 否则 "./scripts/x.lua" 这类写法会让注册 key 与 Id() 不一致(Close 会错开成"新开面板")。
 		m_PanelId = "script:" + logicalPath;
 		const std::filesystem::path path(m_LogicalPath);
 		const std::string name = path.filename().empty() ? m_LogicalPath : path.filename().string();
@@ -241,9 +224,6 @@ namespace World
 	{
 		m_Status = std::move(text);
 		m_StatusIsError = error;
-		// 任何显式状态都接管状态行:语法检查的"通过"提示只用于收尾它自己先前的错误,
-		// 不得覆盖保存/重载/冲突等用户动作反馈(实测:自动重载提示 0.3s 后被
-		// "语法检查通过"吃掉,用户看不到文件已被外部改动重新载入)。
 		m_StatusIsSyntax = false;
 	}
 
@@ -257,13 +237,9 @@ namespace World
 
 		std::filesystem::path resolved;
 		std::string resolveError;
-		// CPPT-7/PROJ-8:内置编辑器只服务 Lua/Luau —— 解析永远按内容根(脚本逻辑路径)。
-		// C++ 源码不再有专用解析通道;被误送进来的 `.h/.cpp`(或旧的 `module:` 路径)解析失败,
-		// 面板退化成"只读 + 状态行错误",不会出现内置 C++ 编辑态。
 		const bool resolvedOk = ResolveScriptDiskPath(m_LogicalPath, resolved, &resolveError);
 		if (!resolvedOk)
 		{
-			// 包内/非法/不存在:面板仍显示,只读 + 状态行错误文本(不伪造占位内容)。
 			m_Buffer.SetText(std::string());
 			SetStatus(resolveError.empty()
 				? Wui::Tr("panel.script.not_editable", "Script is not editable: ") + m_LogicalPath
@@ -298,8 +274,6 @@ namespace World
 
 		if (!m_DiskBacked)
 		{
-			// 若先前未在磁盘上找到文件(例如会话恢复或创建中途),
-			// 每 0.5s 探测一次文件是否已在磁盘上生成;一旦落盘自动重新载入。
 			std::filesystem::path resolved;
 			if (ResolveScriptDiskPath(m_LogicalPath, resolved, nullptr))
 			{
@@ -311,7 +285,7 @@ namespace World
 		std::string diskText;
 		std::string error;
 		if (!ReadDiskFile(m_DiskPath, diskText, &error))
-			return; // 文件被删/暂时不可读:保留当前内容,不猜测、不刷屏
+			return;
 		const uint64_t hash = FingerprintText(diskText);
 		if (hash == m_DiskFingerprint)
 		{
@@ -319,10 +293,9 @@ namespace World
 			return;
 		}
 		if (hash == m_IgnoredFingerprint)
-			return; // Keep:同一份磁盘版本不重复提示,直到它再次变化
+			return;
 		if (!m_Buffer.Dirty())
 		{
-			// buffer 干净:静默跟随磁盘(用户的编辑器里没有会丢的改动)。
 			m_Buffer.SetText(std::move(diskText));
 			m_DiskFingerprint = hash;
 			m_IgnoredFingerprint = 0;
@@ -386,7 +359,7 @@ namespace World
 		{
 			std::error_code cleanup;
 			std::filesystem::remove(tempPath, cleanup);
-			SetStatus(replaceError, true); // 失败:保留 buffer,不丢用户输入
+			SetStatus(replaceError, true);
 			return;
 		}
 
@@ -420,7 +393,6 @@ namespace World
 	{
 		if (!m_DiskBacked)
 		{
-			// 非磁盘来源:重新解析一次 —— "文件还没建出来 → 建好 → Ctrl+R" 这条路要能走通。
 			LoadFromDisk();
 			return;
 		}
@@ -437,7 +409,7 @@ namespace World
 			SetStatus(error, true);
 			return;
 		}
-		m_Buffer.SetText(std::move(text)); // SetText:重置撤销历史 + 光标归零 + Dirty=false
+		m_Buffer.SetText(std::move(text));
 		m_DiskFingerprint = FingerprintText(m_Buffer.Text());
 		m_IgnoredFingerprint = 0;
 		m_ConflictFingerprint = 0;
@@ -452,7 +424,7 @@ namespace World
 			return false;
 		if (keyCode == KeyCodes::S && !shift)
 		{
-			m_PendingSave = true; // 事件派发期只置位:文档修改统一在 UI 帧内(OnRender)执行
+			m_PendingSave = true;
 			return true;
 		}
 		if (keyCode == KeyCodes::R && !shift)
@@ -462,7 +434,7 @@ namespace World
 		}
 		if (keyCode == KeyCodes::F && shift)
 		{
-			m_PendingFormat = true;   // Ctrl+Shift+F:轻量格式化
+			m_PendingFormat = true;
 			return true;
 		}
 		return false;
@@ -473,8 +445,6 @@ namespace World
 		const Wui::WuiTheme& theme = host.Theme();
 		const bool readOnly = host.IsReadOnlyMode() || !m_DiskBacked;
 
-		// P4-UX7:字号来自编辑器偏好(用户明确要过"希望能自由调整代码字体大小")。
-		// 只在偏好值本身变化时套用 —— 否则改主题/缩放这类无关偏好会把 Ctrl+滚轮的临时缩放顶掉。
 		{
 			const float preferenceFontSize = Editor::EditorPreferences::Get().Data().ScriptFontSize;
 			if (std::abs(preferenceFontSize - m_PreferenceFontSize) > 0.01f)
@@ -484,7 +454,6 @@ namespace World
 			}
 		}
 
-		// OnShortcut 只是置位(事件派发发生在 UI 帧之外);这里与工具栏按钮同一条路径消费。
 		if (m_PendingReload)
 		{
 			m_PendingReload = false;
@@ -502,8 +471,6 @@ namespace World
 		}
 		PollExternalChange();
 
-		// W9.7 编辑防抖语法检查(≈300ms @60fps):状态行给出第一条错误,出错行由编辑器标红。
-		// 面板只编辑 Luau 脚本(CPPT-7/PROJ-8),语法检查对面板里的内容永远适用。
 		if (!readOnly && m_Buffer.Revision() != m_SyntaxCheckedRevision)
 		{
 			m_SyntaxCheckedRevision = m_Buffer.Revision();
@@ -522,7 +489,6 @@ namespace World
 			}
 			else
 			{
-				// Luau 的 "got <eof>" 会报到尾换行后的空行:按缓冲行数夹取,保证标记行存在。
 				m_ErrorLine = syntaxError.Line > 0
 					? std::max(1, std::min(syntaxError.Line, static_cast<int>(m_Buffer.LineCount())))
 					: 1;
@@ -538,7 +504,6 @@ namespace World
 
 		Wui::PanelBackground(ctx, rect, { 0.09f, 0.095f, 0.105f, 1.0f });
 
-		// ---- 工具栏:Save / Revert / Close(只读时禁用 Save/Revert)----
 		float x = rect.X + 10.0f;
 		const float toolbarY = rect.Y + 6.0f;
 		const auto button = [&](const char* id, float width, const char* label, bool enabled) -> bool
@@ -557,7 +522,7 @@ namespace World
 		if (button("script.format", 82.0f, "Format", !readOnly))
 			ApplyFormat();
 		if (button("script.close", 74.0f, "Close", true))
-			host.CloseEditorPanel(m_PanelId); // 与 Window 菜单同一条开关路径(附加中 → 关闭并摘标签)
+			host.CloseEditorPanel(m_PanelId);
 
 		std::string toolbarHint = m_LogicalPath;
 		if (readOnly)
@@ -567,7 +532,6 @@ namespace World
 		Wui::Label(ctx, { x + 4.0f, toolbarY + 4.0f }, TruncateUtf8(toolbarHint, 96),
 			readOnly ? theme.TextMuted : theme.Text, 12.0f);
 
-		// ---- 状态行:逻辑路径 + line:col + 脏标记 + 错误/提示 ----
 		const Wui::WuiRect statusRect { rect.X + 8.0f, rect.Y + rect.H - kStatusHeight + 4.0f,
 			rect.W - 16.0f, kStatusHeight - 8.0f };
 		const int line = m_Buffer.LineOfOffset(m_Buffer.Caret());
@@ -578,9 +542,6 @@ namespace World
 			status += "  *";
 		if (readOnly)
 			status += Wui::Tr("panel.script.readonly_tag_short", "  [read-only]");
-		// MAT-UI6b:信息行显示**生效**字号(基础字号 × 会话缩放)+ 缩放指示。
-		// 生效字号由内核算(request.UiZoom),这里按同一口径显示;缩放 ≠ 100% 时常显 `Font N%`,
-		// 刚缩放过的 2 秒内即使回到 100% 也留一行指示(让 Ctrl+0 复位看得见)。
 		const int zoomPercent = static_cast<int>(std::lround(m_SessionZoom * 100.0f));
 		status += "  " + std::to_string(static_cast<int>(std::lround(m_FontSize * m_SessionZoom))) + "px";
 		if (zoomPercent != 100 || NowSeconds() < m_ZoomIndicatorUntil)
@@ -594,7 +555,6 @@ namespace World
 			TruncateUtf8(status, statusBudget),
 			m_StatusIsError ? theme.Accent : theme.TextMuted, 12.0f);
 
-		// 外部改动 + 本地脏:两个动作(Reload = 覆盖,Keep = 忽略到指纹再次变化)。
 		if (m_ExternalConflict)
 		{
 			const Wui::WuiRect keepRect { statusRect.X + statusRect.W - 60.0f, statusRect.Y, 56.0f, statusRect.H };
@@ -610,13 +570,8 @@ namespace World
 			}
 		}
 
-		// ---- 正文:代码编辑器(语法高亮 / 行号 / 选区 / 撤销 / 滚动条)----
 		const Wui::WuiRect editorRect { rect.X + 8.0f, rect.Y + kToolbarHeight, rect.W - 16.0f,
 			std::max(0.0f, rect.H - kToolbarHeight - kStatusHeight) };
-		// MAT-UI6b:字号缩放**只有一条路径** —— WuiCodeEditor 内核的 Ctrl+滚轮 / Ctrl+0 改会话缩放
-		// (引擎侧 MAT-UI6a:`ZoomChanged` / `UiZoom`)。面板侧旧的"Ctrl+滚轮 / Ctrl+± / Ctrl+0 改
-		// **基础字号**"已删除:它与内核缩放叠加会变成双重缩放,且基础字号属于偏好口径,不该被
-		// 临时手势改掉。宿主只做两件事:首帧把会话值播种给内核、每帧回读 result.UiZoom。
 		auto& accessibility = Wui::WuiAccessibility::Get();
 		Wui::WuiAccessNode editorNode;
 		editorNode.Id = Wui::HashId("script.editor");
@@ -627,18 +582,15 @@ namespace World
 		editorNode.Value = m_LogicalPath;
 		editorNode.Rect = editorRect;
 		editorNode.Enabled = !readOnly;
-		editorNode.Interactive = true; // 点击进入编辑区(只读时仍可选中/复制)
+		editorNode.Interactive = true;
 		accessibility.Register(editorNode);
 
-		// W9.5:懒加载补全索引 + 同步当前脚本文件符号(Revision 变化才重建)。
 		EnsureCompletionReady();
 		if (m_CompletionStubReady && m_CompletionFileRevision != m_Buffer.Revision())
 		{
 			m_CompletionFileRevision = m_Buffer.Revision();
 			m_Completion.SetFileSource(m_Buffer.Text());
-			RefreshEngineTypes();   // 文件里的 ---@class 也会进引擎类型档 → 名单/缓存同步
-			// VEC-H1:把本文件的字段/局部名喂给高亮 —— 数据字段 `Level` 不再吃服务表的全局色
-			// (字段位置 → Field;本文件的局部名 → Default;裸的服务表用法仍按 Global)。
+			RefreshEngineTypes();
 			std::vector<std::string> fileLocals;
 			std::vector<std::string> fileFields;
 			m_Completion.CollectFileSymbols(fileLocals, fileFields);
@@ -647,10 +599,8 @@ namespace World
 				m_Highlight.FileSymbols().Locals().size(),
 				m_Highlight.FileSymbols().Fields().size());
 		}
-		// 高亮缓存:引擎类型档 + 文件内符号一起按内容指纹失效(LuauHighlightCache::Update)。
 		m_Highlight.Update(m_Buffer, &m_EngineTypes);
 		Wui::WuiCodeEditorOptions options;
-		// MAT-UI6b:会话缩放初值(内核只在实例第一次出现时读它;之后以内核状态为准)。
 		options.UiZoom = m_SessionZoom;
 		options.FontSize = m_FontSize;
 		options.LineHeight = std::round(m_FontSize * (20.0f / 14.0f));
@@ -663,8 +613,6 @@ namespace World
 				out = *cached;
 				return;
 			}
-			// 本帧编辑器改过文本(缓冲区重分配)→ 用当前 buffer 重建缓存后重试;
-			// 仍未命中就现场按"行首无延续状态"兜底(下一帧必然命中缓存)。
 			m_Highlight.Update(m_Buffer, &m_EngineTypes);
 			if (const std::vector<Wui::WuiCodeToken>* refreshed = m_Highlight.Find(text))
 			{
@@ -689,7 +637,6 @@ namespace World
 			Application::Get().GetWindow().SetClipboardText(std::string(text));
 			return true;
 		};
-		// W9.5:补全 provider(入库 API 存根 + 当前文件符号);候选/过滤由索引负责。
 		if (m_CompletionStubReady)
 		{
 			options.CompletionIdPrefix = "script.suggest";
@@ -698,15 +645,12 @@ namespace World
 			{
 				m_Completion.Query(linePrefix, 50, out);
 			};
-			// W9.6 悬停提示:同一符号表,按上下文给出 名称/类型/文档。
 			options.Hover = [this](std::string_view linePrefix, std::string_view word,
 				World::LuauCompletionItem& out)
 			{
 				return m_Completion.Describe(linePrefix, word, out);
 			};
 		}
-		// 状态 ID 按脚本逻辑路径区分:每个 Tab 独立保留自己的滚动位置、光标选区与查找状态,
-		// 避免切 Tab 时不同长度脚本互相覆盖甚至把 ScrollY clamp 重置为 0。
 		const Wui::WuiId editorStateId =
 			Wui::HashId(("script.editor:" + m_LogicalPath).c_str());
 		if (ctx.Focus() == Wui::HashId("script.editor"))
@@ -714,17 +658,10 @@ namespace World
 
 		const Wui::WuiCodeEditorResult result =
 			Wui::CodeEditor(ctx, editorStateId, editorRect, m_Buffer, options);
-		// P1c-a(72c9ca2)起 WuiCodeEditor 自己也会登记一个同 id、kind=code-editor 的本体节点,
-		// 把上面面板登记的 kind=editor 节点顶掉(Register 同 id 以最后一次为准);而 AI 通道
-		// ui.type 的 kind 闸门只认 editor / text-field —— 脚本编辑器因此按 id 注入文本会被拒。
-		// VEC-A6:与 MaterialEditorPanel 同一条做法,在 CodeEditor 之后重登记面板自己的节点 ——
-		// kind=editor(可注入)、label/value 与 P1c-a 之前一致,focused 反映真实焦点。
 		editorNode.Focused = (ctx.Focus() == editorStateId || ctx.Focus() == Wui::HashId("script.editor"));
 		accessibility.Register(editorNode);
 		if (result.SaveRequested)
 			ApplySave(host);
-		// MAT-UI6b:回读内核会话缩放(内核是唯一事实源)。值一变就刷新宿主会话值并点亮指示;
-		// 指示本身画在下一帧的信息行上(信息行在本帧代码编辑器之前绘制)。
 		if (std::fabs(result.UiZoom - m_SessionZoom) > 1e-6f)
 			m_SessionZoom = result.UiZoom;
 		if (result.ZoomChanged)

@@ -66,8 +66,8 @@ namespace World::Rhi
 	struct PipelineDesc
 	{
 		Handle<Shader> Shader;
-		Handle<RenderPass> RenderPass;      // 兼容渲染通道
-		std::vector<Handle<DescriptorSetLayout>> DescriptorSetLayouts;   // 按 set 顺序
+		Handle<RenderPass> RenderPass;
+		std::vector<Handle<DescriptorSetLayout>> DescriptorSetLayouts;
 		uint32_t SubpassIndex = 0;
 		std::vector<VertexBinding> VertexBindings;
 		std::vector<VertexAttribute> VertexAttributes;
@@ -76,7 +76,7 @@ namespace World::Rhi
 		CullMode Cull = CullMode::Back;
 		FrontFace Front = FrontFace::CounterClockwise;
 		DepthStencilState DepthStencil;
-		std::vector<BlendAttachmentState> Blends;   // 每颜色附件一个;空=默认关闭混合
+		std::vector<BlendAttachmentState> Blends;
 		SampleCount Samples = SampleCount::Count1;
 		float LineWidth = 1.0f;
 		bool PrimitiveRestart = false;

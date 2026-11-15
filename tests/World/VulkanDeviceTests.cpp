@@ -7,7 +7,6 @@
 
 int main()
 {
-	// 无 Vulkan 驱动/无显卡的环境优雅跳过:设备创建失败不是失败。
 	std::string error;
 	const World::Rhi::Handle<World::Rhi::Device> device =
 		World::Rhi::CreateDevice(World::Rhi::Backend::Vulkan, {}, &error);
@@ -28,7 +27,6 @@ int main()
 		return 1;
 	}
 
-	// 资源类冒烟:创建/销毁一轮,验证合同对象在 Vulkan 上可实例化。
 	World::Rhi::Handle<World::Rhi::RenderPass> pass;
 	World::Rhi::Handle<World::Rhi::Framebuffer> framebuffer;
 	{
@@ -99,7 +97,6 @@ int main()
 			return 1;
 	}
 
-	// 命令缓冲 + 队列 + 围栏:录制一个空渲染通道并提交执行。
 	{
 		using namespace World::Rhi;
 		const Handle<CommandQueue> queue = device->CreateQueue();
@@ -120,7 +117,6 @@ int main()
 	}
 	device->WaitIdle();
 
-	// B2 上传环形缓冲:分配/写入/提交(不等待)循环后段可复用,且不阻塞主线程。
 	if (const auto vulkanDevice = std::dynamic_pointer_cast<World::Rhi::Vulkan::VulkanDevice>(device))
 	{
 		using namespace World::Rhi::Vulkan;
@@ -134,7 +130,6 @@ int main()
 				return 1;
 			}
 			std::memset(allocation.Mapped, i, static_cast<size_t>(allocation.Size));
-			// 空录制:只验证提交/栅栏/段回收逻辑,不依赖具体拷贝目标。
 			if (!ring.Submit([](VkCommandBuffer) {}))
 			{
 				std::fprintf(stderr, "World.VulkanDevice: upload ring submit %d failed\n", i);
@@ -146,10 +141,8 @@ int main()
 			std::fprintf(stderr, "World.VulkanDevice: upload ring did not rotate segments\n");
 			return 1;
 		}
-		// 等待一次后,整环应可复用:段数不再增长,分配不失败。
 		ring.WaitAll();
 		const uint32_t segmentsAfterWait = ring.GetSegmentCount();
-		// 每轮结束都等待回收:此时只应有 1 个段在飞,段数不应继续增长(段确实被复用)。
 		for (int i = 0; i < 32; i++)
 		{
 			const VulkanUploadAllocation allocation = ring.Allocate(4096, 4);
@@ -162,7 +155,6 @@ int main()
 			std::fprintf(stderr, "World.VulkanDevice: upload ring did not recycle after WaitAll\n");
 			return 1;
 		}
-		// 段数上限是契约的一部分:极端情况下也不能无限吃显存。
 		if (ring.GetSegmentCount() > 8)
 		{
 			std::fprintf(stderr, "World.VulkanDevice: upload ring exceeded segment cap\n");

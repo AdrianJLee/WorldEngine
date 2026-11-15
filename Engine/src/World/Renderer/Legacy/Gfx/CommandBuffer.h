@@ -17,7 +17,6 @@ namespace World
 		virtual void Begin(uint32_t frameIndex) = 0;
 		virtual void End() = 0;
 		virtual void StartBatch() = 0;
-		// 录制指令
 		virtual void BeginRenderPass(Ref<RenderPass> renderPass, bool clear) = 0;
 		virtual void BeginRenderPass(Ref<RenderPass> renderPass) = 0;
 		virtual void EndRenderPass() = 0;
@@ -31,7 +30,6 @@ namespace World
 
 		virtual void SetBufferData(Ref<class VertexBuffer> vertexBuffer, const void* data, uint32_t size) = 0;
 		virtual uint32_t GetCurrentFrameIndex() const = 0;
-		// ... 其他 Draw 指令
 
 	};
 }

@@ -18,8 +18,6 @@ namespace World::Editor
 		using Settings::SettingScope;
 		using Settings::SettingType;
 
-		// 排版(设计单位):标签列宽 290、控件列 180、复位按钮贴控件右侧。
-		// 与 PreferencesPanel/SettingsPanel 既有列宽保持同一基准。
 		constexpr float kLabelColumn = 290.0f;
 		constexpr float kControlWidth = 180.0f;
 		constexpr float kRowHeight = 30.0f;
@@ -32,13 +30,11 @@ namespace World::Editor
 			return "settings." + descriptor.Id;
 		}
 
-		// 控件/无障碍节点 id = "settings.<Id>"(唯一规则;P4-U12 删掉了老 id 覆盖)。
 		Wui::WuiId SettingAccessId(const SettingDescriptor& descriptor)
 		{
 			return Wui::HashId(("settings." + descriptor.Id).c_str());
 		}
 
-		// 存盘值 → 选项下标(找不到时回落到 0)。
 		int OptionIndex(const SettingDescriptor& descriptor, const std::string& value)
 		{
 			for (size_t i = 0; i < descriptor.Options.size(); ++i)
@@ -61,7 +57,6 @@ namespace World::Editor
 			}
 		}
 
-		// 术语对照的无障碍写法:中文界面下 "中文 (English)"(脚本中英都能检索)。
 		std::string AccessLabel(const Wui::LocalizedLabel& label)
 		{
 			if (label.Term.empty())
@@ -80,8 +75,6 @@ namespace World::Editor
 			}
 		}
 
-		// 一行设置:标签 + 控件 + 单位 + 复位 + 生效徽标 + tooltip + 无障碍节点。
-		// 返回 true = 本帧改动了值(changed 输出参数里带出错信息)。
 		bool DrawSettingRow(Wui::WuiContext& ctx, const Wui::WuiTheme& theme, const SettingDescriptor& descriptor,
 			float x, float y, float width, std::string* error, bool narrow = false)
 		{
@@ -91,9 +84,6 @@ namespace World::Editor
 			std::string tooltip = Wui::Tr(key + ".tooltip", descriptor.Tooltip);
 			const std::string current = descriptor.Read ? descriptor.Read() : std::string();
 			const bool isDefault = !descriptor.IsDefault || descriptor.IsDefault();
-			// P4-U5a(窄态重排):宽不够时标签与控件分两行 —— 旧实现固定"标签列 290 + 控件列 180",
-			// 520px 面板下控件被挤出客户区、复位按钮与相邻控件相交(实测 U5 矩阵 3 处越界 + 2 处重叠)。
-			// 窄态:标题一行(可省略号),控件 + 单位 + 复位在第二行。
 			const float labelWidth = narrow ? width - 8.0f : kLabelColumn - 16.0f;
 			const float controlWidth = narrow ? std::min(kControlWidth, std::max(80.0f, width - 60.0f)) : kControlWidth;
 			const Wui::WuiRect controlRect { narrow ? x : x + kLabelColumn, narrow ? y + 22.0f : y,
@@ -103,12 +93,10 @@ namespace World::Editor
 			if (!enabled && !descriptor.DisabledReason.empty())
 				tooltip += "\n" + Wui::Tr(key + ".disabled", descriptor.DisabledReason);
 
-			// 悬停说明:整行可触发(名称/用途/默认值/生效时机)。
 			Wui::Tooltip(ctx, { x, y, width, kRowHeight }, tooltip);
 
 			if (!enabled)
 			{
-				// 禁用行:标签与值都用禁用色,不给可点控件 —— 用户看到的是"为什么不能用"。
 				Wui::LabelWithTerm(ctx, { x, labelY }, label.Text, label.Term, theme.TextDisabled, 13.0f, theme,
 					labelWidth);
 				Wui::Label(ctx, { controlRect.X, y + 4.0f }, current, theme.TextDisabled, 13.0f);
@@ -134,7 +122,6 @@ namespace World::Editor
 			{
 				case SettingType::Bool:
 				{
-					// 勾选框自己画标签(标签列左侧),与 Blender/Fluent 的勾选行排版一致。
 					bool value = current == "true";
 					const Wui::WuiRect boxRect { x, labelY, narrow ? width - 8.0f : kLabelColumn - 8.0f, 20.0f };
 					if (Wui::Checkbox(ctx, id, boxRect, label.Text, label.Term, value, theme))
@@ -200,9 +187,6 @@ namespace World::Editor
 				{
 					Wui::LabelWithTerm(ctx, { x, labelY }, label.Text, label.Term, theme.Text, 13.0f, theme,
 						labelWidth);
-					// 缓冲用**派生 id**:TextField 内部会拿控件 id 存自己的编辑态(WuiEditState),
-					// 同一个 id 再存 std::string 会类型冲突(实测:日志刷 "persisted state id reused
-					// with different types",退出时 0xC0000005)。
 					std::string& buffer = ctx.Persist<std::string>(
 						Wui::HashId((key + ".buffer").c_str()), current);
 					if (Wui::TextField(ctx, id, controlRect, buffer, theme))
@@ -224,12 +208,10 @@ namespace World::Editor
 				}
 			}
 
-			// 单位(控件右侧)。
 			if (!descriptor.Unit.empty())
 				Wui::Label(ctx, { controlRect.X + controlRect.W + 6.0f,
 					(narrow ? controlRect.Y : y) + 4.0f }, descriptor.Unit, theme.TextMuted, 12.0f);
 
-			// 复位:只在偏离默认值时出现(与"只看已修改"同一判据)。
 			if (!isDefault && descriptor.Reset)
 			{
 				const Wui::WuiRect resetRect { controlRect.X + controlRect.W + 26.0f,
@@ -244,7 +226,6 @@ namespace World::Editor
 				}
 			}
 
-			// 生效时机徽标(黄色,右对齐):立即生效不打扰用户。
 			const std::string badge = ApplyBadgeText(descriptor.Apply);
 			if (!badge.empty())
 			{
@@ -252,17 +233,11 @@ namespace World::Editor
 				Wui::Label(ctx, { x + width - badgeWidth, y + 5.0f }, badge, theme.Warning, 11.0f);
 			}
 
-			// 无障碍节点:在控件自己登记之后**覆盖**同 id 节点,补上设置名/tooltip/术语写法
-			// (控件自带的节点不含描述符信息,脚本按 "settings.<id>" 找不到语义)。
-			// 但 value 要用**控件自己登记的**那份:文本行的"正在编辑的缓冲"只有控件知道,
-			// 用描述符的已提交值会把实时输入藏起来(实测:ui.type 后树里看不到变化)。
 			const Wui::WuiAccessNode* live = Wui::WuiAccessibility::Get().Find(id);
 			Wui::WuiAccessNode node;
 			node.Id = id;
 			node.Window = Wui::WuiAccessibility::Get().CurrentWindow();
 			node.Panel = Wui::WuiAccessibility::Get().CurrentPanel();
-			// 可搜索下拉的触发器 kind 是 "search-combo"(控件自己登记的),这里的覆盖必须尊重它,
-			// 否则脚本按 kind 找控件会落空(实测被这一行覆盖回 "combo")。
 			node.Kind = (descriptor.Type == SettingType::Enum && descriptor.Searchable)
 				? "search-combo" : AccessKind(descriptor.Type);
 			node.Label = AccessLabel(label);
@@ -287,9 +262,6 @@ namespace World::Editor
 		bool changed = false;
 		std::string error;
 
-		// ---- 工具栏:搜索 + 只看已修改 + 恢复默认 ----
-		// P4-U5a(窄态重排):宽 < 560 时折两行 —— 第一行搜索(占满),第二行"只看已修改 + 恢复默认"。
-		// 旧实现三件固定 x 坐标,520px 下互压并把控件挤出客户区(U5 矩阵实测)。
 		const bool narrowToolbar = rect.W < 560.0f;
 		const bool narrowRows = rect.W < (kLabelColumn + kControlWidth + 80.0f);
 		const float rowHeight = narrowRows ? 52.0f : kRowHeight;
@@ -297,7 +269,6 @@ namespace World::Editor
 		const float toolbarY = rect.Y;
 		const float secondRowY = toolbarY + kToolbarHeight;
 		const float searchWidth = narrowToolbar ? rect.W : 220.0f;
-		// P4-U5a:占位提示是下面手画的 Label,读屏/脚本读不到 → 显式喂给文本框(节点 label/value 不再双空)。
 		Wui::TextFieldA11y searchA11y;
 		searchA11y.Label = Wui::Tr("settings.search.a11y", "Search settings");
 		searchA11y.Placeholder = Wui::Tr("settings.search.hint", "Search settings…");
@@ -306,7 +277,6 @@ namespace World::Editor
 			state.ScrollY = 0.0f;
 		if (state.Search.empty())
 		{
-			// 占位提示(TextField 没有 placeholder 参数;空的时候画一行灰字)。
 			Wui::Label(ctx, { rect.X + 8.0f, toolbarY + 5.0f },
 				Wui::Tr("settings.search.hint", "Search settings…"), theme.TextDisabled, 12.0f);
 		}
@@ -333,7 +303,6 @@ namespace World::Editor
 			}
 		}
 
-		// ---- 行集合(搜索/只看已修改) ----
 		const std::vector<const SettingDescriptor*> filtered = registry.Search(scope, state.Search, state.OnlyModified);
 		std::vector<const SettingDescriptor*> rows;
 		for (const std::string& group : groups)
@@ -372,9 +341,6 @@ namespace World::Editor
 			y += kGroupHeaderHeight;
 			for (const SettingDescriptor* descriptor : groupRows)
 			{
-				// P4-U5a:整行落在滚动视口外就**不画也不登记** —— 否则滚出视口的行仍会以
-				// "可见可点"的节点进无障碍树(U5 矩阵实测:窄态下与下方 Packages 区的控件重叠、
-				// 或 rect 落在客户区外)。这也顺带省掉不可见行的绘制开销。
 				const bool rowVisible = (y + rowHeight > content.Y) && (y < content.Y + content.H);
 				if (rowVisible && DrawSettingRow(ctx, theme, *descriptor, rect.X, y, rect.W, &error, narrowRows))
 					changed = true;
@@ -384,7 +350,6 @@ namespace World::Editor
 		}
 		Wui::EndScrollArea(ctx);
 
-		// ---- 空状态 ----
 		if (rows.empty())
 		{
 			const std::string message = state.Search.empty() && !state.OnlyModified

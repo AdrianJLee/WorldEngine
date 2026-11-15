@@ -22,22 +22,13 @@ namespace World
 {
 	namespace
 	{
-		// W3e:嵌套对象字段代理的最大深度(字段段数)。CameraSettings 这类一层嵌套远低于上限;
-		// 上限存在的意义是给"自引用/环形嵌套"一个确定的可读错误,而不是无限递归。
 		constexpr std::size_t kMaxNestedProxyDepth = 4;
 
-		// 字段代理载荷:只存"弱生命周期实体句柄 + 组件 id + 诊断用类型名 + 嵌套字段路径"。
-		// 每次字段访问都重新从根组件沿路径解析 schema 与实例地址,所以实体销毁/组件移除/
-		// 场景析构/嵌套链中途换类型之后访问代理只会得到可读错误,不会留下悬垂指针
-		// (schema 注册表也用 id/名字反查,不缓存 TypeSchema* —— SchemaRegistry 的条目存在
-		// vector 里,追加注册会让旧指针失效)。
 		struct ComponentProxy
 		{
 			Entity Owner;
 			uint32_t ComponentId = 0;
 			std::string ComponentName;
-			// 空 = 组件根代理(Entity:GetComponent 的返回值);非空 = 从 ComponentName 起逐层
-			// 解引用的 Object 字段路径(例:{"Camera"})。路径长度 <= kMaxNestedProxyDepth。
 			std::vector<std::string> Path;
 		};
 
@@ -137,7 +128,6 @@ namespace World
 			ComponentProxy* proxy = nullptr;
 			if (argCount < 1 || !bindings.Unwrap<ComponentProxy>(ComponentProxyLuaTypeName, args[0], &proxy) || !proxy)
 				throw std::logic_error(std::string("ComponentProxy:") + operation + " expects a component proxy receiver");
-			// IsValid 先看场景弱生命周期令牌,不会解引用已经析构的 Scene。
 			if (!proxy->Owner.IsValid())
 				Fail(*proxy, "the entity handle is invalid or its scene has expired; call Entity:GetComponent again");
 			Scene* scene = proxy->Owner.GetScene();
@@ -150,8 +140,6 @@ namespace World
 			if (!instance)
 				Fail(*proxy, "the component was removed from the entity; call Entity:GetComponent again");
 
-			// W3e:嵌套代理逐段重解析。链中任一段不再是同一个已注册嵌套类型 → 可读错误
-			// (不做静默回退,避免脚本拿到一个语义不明的旧值)。
 			for (std::size_t index = 0; index < proxy->Path.size(); ++index)
 			{
 				const Schema::FieldSchema* field = FindField(*type, proxy->Path[index]);
@@ -171,8 +159,6 @@ namespace World
 			return { proxy, type, instance, scene };
 		}
 
-		// 字段是否是"可代理的嵌套对象":Object + 已注册嵌套类型 + 有字段。
-		// UUID 身份字段的嵌套类型没有字段,因此这里天然为 false(走既有的只读字符串路径)。
 		bool IsProxyObject(const ComponentProxy& proxy, const Schema::FieldSchema& field, Scene& scene)
 		{
 			if (field.K != Schema::Kind::Object)
@@ -180,14 +166,11 @@ namespace World
 			const Schema::TypeSchema* nested = field.GetNested ? field.GetNested() : nullptr;
 			if (!nested || nested->Fields.empty())
 				return false;
-			// UUID 身份字段由 DescribeScriptField 判定(只读字符串),永远不做嵌套代理。
 			if (nested->Id.Name == "World::UUID" || nested->DisplayName == "UUID")
 				return false;
-			// 只有当前场景注册表里存在的类型才能被代理:未注册类型保持"可读错误",不静默给 nil 代理。
 			const Schema::TypeSchema* registered = scene.GetContext().Schemas().Find(nested->Id.Name);
 			if (!registered || registered->Id.Hash != nested->Id.Hash)
 				return false;
-			// 类型自引用/环形嵌套:深度上限给出确定错误,不做无限解引用。
 			if (proxy.Path.size() >= kMaxNestedProxyDepth)
 				Fail(proxy, "nested object field '" + field.Name + "' exceeds the maximum nested proxy depth (" +
 					std::to_string(kMaxNestedProxyDepth) +
@@ -195,8 +178,6 @@ namespace World
 			return true;
 		}
 
-		// 为 Object 字段构造嵌套代理(路径追加一段)。立即解析一次:结构异常在字段访问处就报错,
-		// 而不是留一个后续才失败的"僵尸代理"。
 		ScriptValue MakeNestedProxy(ScriptBindingContext& bindings, const ComponentProxy& parent,
 			const Schema::FieldSchema& field, const ResolvedProxy& resolved)
 		{
@@ -229,7 +210,6 @@ namespace World
 			return name;
 		}
 
-		// UUID(实体身份)与 PropertiesPanel 同口径:十进制字符串,脚本侧只读。
 		std::string ReadUuidIdentity(const ComponentProxy& proxy, const Schema::FieldSchema& field, const void* instance)
 		{
 			const Schema::TypeSchema* nested = field.GetNested ? field.GetNested() : nullptr;
@@ -245,13 +225,6 @@ namespace World
 			Fail(proxy, "field '" + field.Name + "' cannot be read as an identity value");
 		}
 
-		// 字段写入后的派生状态刷新。与 PropertiesPanel::DrawComponentInspector 的既有约定一致:
-		// TransformComponent 的 Transform 矩阵是派生缓存(Hierarchy.cpp 用 transform->Transform 计算
-		// 世界矩阵),只改 Location/Rotation/Scale 必须重算,否则层次与渲染仍读到旧矩阵。
-		// PECS(相机):CameraComponent.Camera(CameraSettings)不再自带投影缓存 —— 投影由
-		// CameraSystem 按"参数指纹"自动重算,写入者不需要补算(漏调用在结构上不可能发生),
-		// 因此这里不再有相机分支。
-		// 遗留:这是按类型名的表;后续应把 PostSet/OnChanged 钩子放进 schema,见 W3a-1 报告。
 		void NotifyComponentFieldsChanged(const Schema::TypeSchema& leafType, void* leafInstance)
 		{
 			if (leafType.Id.Name == "World::TransformComponent")
@@ -266,11 +239,9 @@ namespace World
 			const Schema::FieldSchema* field = FindField(*resolved.Type, name);
 			if (!field)
 				Fail(*resolved.Proxy, "no field '" + name + "'; schema fields: " + DescribeFields(*resolved.Type));
-			// UUID 身份字段排在嵌套代理之前:它的 Object 只是值的包装,脚本侧语义仍是只读十进制字符串。
 			const ScriptFieldMapping mapping = DescribeScriptField(*field);
 			if (mapping.UuidIdentity)
 				return ScriptValue::String(ReadUuidIdentity(*resolved.Proxy, *field, resolved.Instance));
-			// W3e:嵌套对象字段在读路径上先于叶值映射判定,返回嵌套字段代理。
 			if (IsProxyObject(*resolved.Proxy, *field, *resolved.OwnerScene))
 				return MakeNestedProxy(bindings, *resolved.Proxy, *field, resolved);
 			if (!mapping.LuaTypeName)
@@ -291,7 +262,6 @@ namespace World
 			const Schema::FieldSchema* field = FindField(*resolved.Type, name);
 			if (!field)
 				Fail(*resolved.Proxy, "no field '" + name + "'; schema fields: " + DescribeFields(*resolved.Type));
-			// W3e:嵌套对象字段是只读的结构入口(读它拿嵌套代理,写它只会得到可读错误)。
 			if (IsProxyObject(*resolved.Proxy, *field, *resolved.OwnerScene))
 			{
 				if (field->Meta.ReadOnly)
@@ -305,8 +275,6 @@ namespace World
 			if (!mapping.LuaTypeName)
 				Fail(*resolved.Proxy, "field '" + name + "' has schema kind '" + SchemaKindName(field->K) +
 					"' which has no script mapping yet");
-			// W3d:HierarchyComponent.Parent 由 Hierarchy::SetParent/ClearParent 维护双向表,
-			// 直接写字段会绕过环检测/自身校验/深度上限;这里给出可读错误并指向正门。
 			if (resolved.Type->Id.Name == "World::HierarchyComponent" && field->Name == "Parent")
 				Fail(*resolved.Proxy, "field 'Parent' is managed by the hierarchy and is read-only for scripts; use Entity:SetParent or Entity:ClearParent");
 			if (mapping.ReadOnly)
@@ -328,7 +296,6 @@ namespace World
 				Fail(*resolved.Proxy, error.what());
 			}
 			field->Set(resolved.Instance, value);
-			// 派生状态按"叶实例的类型"刷新:组件根写入传组件实例,嵌套写入传嵌套实例。
 			NotifyComponentFieldsChanged(*resolved.Type, resolved.Instance);
 			if (resolved.OwnerScene && resolved.Proxy && resolved.Proxy->ComponentId != 0)
 			{
@@ -425,7 +392,7 @@ namespace World
 		case Schema::Kind::UInt64:
 		case Schema::Kind::Float:
 		case Schema::Kind::Double:
-		case Schema::Kind::Enum:   // 读 = 数值;写也接受枚举名(见 ScriptValueToSchemaValue)
+		case Schema::Kind::Enum:
 			mapping.LuaTypeName = "number";
 			break;
 		case Schema::Kind::Vec2:
@@ -455,9 +422,9 @@ namespace World
 		case Schema::Kind::String:
 			mapping.LuaTypeName = "string";
 			break;
-		case Schema::Kind::Asset:   // 边界值是资产路径字符串(是否重新加载由资产系统决定)
-		case Schema::Kind::Name:    // 名字同理:脚本侧看到的就是字符串
-		case Schema::Kind::Text:    // 有界文本同理
+		case Schema::Kind::Asset:
+		case Schema::Kind::Name:
+		case Schema::Kind::Text:
 			mapping.LuaTypeName = "string";
 			break;
 		case Schema::Kind::Object:
@@ -469,14 +436,12 @@ namespace World
 				mapping.ReadOnly = true;
 				mapping.UuidIdentity = true;
 			}
-			// W3e:其它嵌套结构是"可代理"的 Object(具体是否可用还要看嵌套类型是否在当前
-			// 场景注册表里);LuaTypeName 保持 nullptr,由代理读路径返回嵌套代理而不是叶值。
 			else if (nested && !nested->Fields.empty())
 				mapping.NestedObject = true;
-			break;   // 空嵌套结构(未注册类型)仍无脚本映射
+			break;
 		}
 		default:
-			break;   // None:本包未映射(读写都会给出可读错误)
+			break;
 		}
 		return mapping;
 	}
@@ -649,7 +614,6 @@ namespace World
 		desc.UserdataSize = sizeof(ComponentProxy);
 		desc.MetaMethods = metaMethods;
 		desc.MetaMethodCount = sizeof(metaMethods) / sizeof(metaMethods[0]);
-		// 载荷里有 Entity(std::weak_ptr) 与 std::string:必须登记析构,否则每次 GC 都泄漏。
 		desc.Destructor = [](void* data) { static_cast<ComponentProxy*>(data)->~ComponentProxy(); };
 		return bindings.RegisterUserType(desc, error);
 	}
@@ -657,8 +621,6 @@ namespace World
 	ScriptValue MakeComponentProxy(ScriptBindingContext& bindings, const Entity& entity,
 		const Schema::TypeSchema& type)
 	{
-		// 先用注册表确认类型存在,再分配 userdata:分配之后的 Unwrap 不可能失败,
-		// 因此不会出现"占位 userdata 从未构造却被析构"的路径。
 		if (bindings.UserTypeSize(ComponentProxyLuaTypeName) != sizeof(ComponentProxy))
 			throw std::logic_error("ComponentProxy: the component proxy type is not registered in this VM");
 
@@ -685,8 +647,6 @@ namespace World
 		return true;
 	}
 
-	// W3a-A2:存根注解 —— 类型走 DescribeScriptField(唯一映射表),标注只描述脚本侧读写规则:
-	// 未映射 Kind 是占位(unknown)、Transient 与 ReadOnly 是"脚本可读、写会被拒"的既有语义。
 	ScriptFieldAnnotation DescribeScriptFieldAnnotation(const Schema::FieldSchema& field)
 	{
 		const ScriptFieldMapping mapping = DescribeScriptField(field);

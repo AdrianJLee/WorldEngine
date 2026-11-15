@@ -1,6 +1,3 @@
-// D7-1b:真 3D gizmo(ImGuizmo 式)——屏幕空间恒定尺寸、深度排序、射线约束拖动。
-// 绘制走 WuiDrawKind::Quad(任意四边形):斜线/箭头/圆环都能正确成形,
-// 不再用轴对齐矩形近似(那样斜轴会画成斜边包围盒)。
 #include "wldpch.h"
 #include "World/WUI/WuiGizmo.h"
 #include "World/WUI/Widgets/WuiChrome.h"
@@ -15,14 +12,13 @@ namespace World::Wui
 {
 	namespace
 	{
-		constexpr float kAxisPixels = 64.0f;    // 轴长(屏幕像素)
+		constexpr float kAxisPixels = 64.0f;
 		constexpr float kLineThickness = 3.5f;
 		constexpr float kArrowSize = 12.0f;
 		constexpr float kBoxSize = 11.0f;
-		constexpr float kRingPixels = 52.0f;    // 旋转环半径(屏幕像素)
+		constexpr float kRingPixels = 52.0f;
 		constexpr int kRingSegments = 40;
-		constexpr float kPickTolerance = 8.0f;  // 命中容差(像素)
-
+		constexpr float kPickTolerance = 8.0f;
 
 
 		glm::vec2 WorldToScreen(const GizmoCamera& camera, const glm::vec3& world, const WuiRect& viewport)
@@ -53,7 +49,6 @@ namespace World::Wui
 			ctx.Commands().push_back(std::move(command));
 		}
 
-		// 任意方向线段 → 四边形。
 		void PushLine(WuiContext& ctx, const glm::vec2& from, const glm::vec2& to,
 			const WuiColor& color, float thickness)
 		{
@@ -66,7 +61,6 @@ namespace World::Wui
 			PushQuad(ctx, from + offset, to + offset, to - offset, from - offset, color);
 		}
 
-		// 箭头:线 + 三角(用两个顶点重合的四边形表示)。
 		void PushArrow(WuiContext& ctx, const glm::vec2& from, const glm::vec2& to, const WuiColor& color)
 		{
 			const glm::vec2 delta = to - from;
@@ -108,8 +102,6 @@ namespace World::Wui
 			return false;
 		}
 
-		// 轴取**物体自身坐标系**(Local):从已缓存的变换矩阵取列向量并归一化,
-		// 这样箭头方向与物体朝向一致(用户反馈"与世界轴不一致");同时避免依赖欧拉角单位约定。
 		glm::vec3 axisWorld[3] = {
 			{ 1.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f }, { 0.0f, 0.0f, 1.0f }
 		};
@@ -124,7 +116,6 @@ namespace World::Wui
 		}
 		const float unit = kAxisPixels * WorldPerPixel(camera, viewport);
 
-		// 轴向屏幕方向(退化轴 = 与视线平行,长度近 0 → 不画也不可拖)。
 		glm::vec2 axisScreen[3] = {};
 		bool axisValid[3] = { false, false, false };
 		for (int i = 0; i < 3; ++i)
@@ -137,7 +128,6 @@ namespace World::Wui
 			axisValid[i] = true;
 		}
 
-		// 旋转环:每个轴一个圆,投影成椭圆;半径用屏幕像素估值(与轴长一致)。
 		auto ringRadiusFor = [&](int axisIndex)
 		{
 			const glm::vec3& normal = axisWorld[axisIndex];
@@ -155,12 +145,9 @@ namespace World::Wui
 			return points;
 		};
 
-		// ---- 命中判定(先算,再决定高亮与拖拽)----
 		const glm::vec2 mouse = ctx.Input().MousePos;
 		int hoveredAxis = -1;
 		int hoveredRing = -1;
-		// 环到鼠标的最短距离(折线逐段):高亮、拾取、拖拽共用同一判定,
-		// 避免"看着在这个环上却不亮/点不中"。
 		const auto ringDistanceFor = [&](int axisIndex)
 		{
 			const auto ring = ringRadiusFor(axisIndex);
@@ -212,7 +199,6 @@ namespace World::Wui
 			}
 		}
 
-		// ---- 绘制(按轴与相机朝向排序:远的先画)----
 		int order[3] = { 0, 1, 2 };
 		std::sort(order, order + 3, [&](int a, int b)
 		{
@@ -250,32 +236,23 @@ namespace World::Wui
 		}
 
 		if (!allowManipulation)
-			return false;   // Play/Simulate:只读查看
+			return false;
 
-		// ---- 拖拽 ----
 		static bool dragging = false;
 		static int activeAxis = -1;
 		static glm::vec2 startMouse {};
-		// 拖拽期间锁存参考系:轴/中心会随物体移动,若每帧重新采样就会形成反馈回路 → 抖动。
 		static glm::vec2 startAxisScreen[3] = {};
 		static glm::vec2 startCenter {};
 		static glm::vec3 startLocation {};
 		static glm::vec3 startScale {};
-		// 旋转以 RotationQuat 为准(弧度):必须走 SetRotation,否则只改欧拉角不生效(实测"转不动")。
 		static glm::vec3 startEuler {};
 		static float startPointerAngle = 0.0f;
-		// 旋转角度必须用"鼠标射线 ∩ 环平面"求:屏幕极角在环被压扁(斜视角)时与真实角度不成比例,
-		// 三个轴会各转各的(实测"旋转是乱的")。
 		static glm::quat startRotationQuat { 1.0f, 0.0f, 0.0f, 0.0f };
 		static glm::vec3 rotatePlaneReference { 1.0f, 0.0f, 0.0f };
-		// 旋转方向符号:屏幕 Y 朝下(角度顺时针增长),而绕轴的正向是右手系 ——
-		// 轴指向相机时两者相反,必须取反,否则拖拽方向整体反着来(实测)。
 		static float rotateSign = 1.0f;
-		// 平移轴射线-平面精确求交锁存量 (彻底解决近景微移飞出宇宙的比例尺漂移问题)
 		static glm::vec3 translatePlaneNormal { 0.0f, 1.0f, 0.0f };
 		static glm::vec3 translateStartHit { 0.0f };
 
-		// 屏幕点 → 世界射线(用 gizmo 相机的 VP 反投影;GL 约定,深度 -1..1)。
 		const auto screenRay = [&](const glm::vec2& screen, glm::vec3* origin, glm::vec3* direction)
 		{
 			const glm::mat4 inverse = glm::inverse(camera.ViewProjection);
@@ -289,7 +266,6 @@ namespace World::Wui
 			*direction = glm::normalize(end - start);
 			return true;
 		};
-		// 射线 ∩ 平面:把鼠标映射到环所在平面上的点。
 		const auto intersectPlane = [](const glm::vec3& origin, const glm::vec3& direction,
 			const glm::vec3& planePoint, const glm::vec3& planeNormal, glm::vec3* hit)
 		{
@@ -306,12 +282,12 @@ namespace World::Wui
 			int picked = hoveredAxis;
 			if (picked < 0 && operation == GizmoOperation::Rotate)
 			{
-				picked = hoveredRing;   // 与高亮同一判定:亮点即点得中
+				picked = hoveredRing;
 			}
 			else if (picked < 0 && operation == GizmoOperation::Scale
 				&& glm::length(mouse - center) <= kArrowSize)
 			{
-				picked = -2;   // 中心方块 = 等比缩放
+				picked = -2;
 			}
 
 			if (picked != -1)
@@ -365,7 +341,6 @@ namespace World::Wui
 
 		if (dragging && ctx.Input().MouseDown[0])
 		{
-			// 一律相对"按下时"的锁存状态计算(绝对量),不再逐帧累加 → 不抖。
 			const glm::vec2 delta = mouse - startMouse;
 			const float worldPerPixel = WorldPerPixel(camera, viewport);
 
@@ -390,8 +365,6 @@ namespace World::Wui
 			}
 			else if (operation == GizmoOperation::Scale)
 			{
-				// 沿"选中轴的屏幕方向"投影位移;轴指向相机(屏幕投影退化)时改用
-				// "离 gizmo 中心的距离变化" → 往外拉一定变大,不会出现"往外拉反而缩小"。
 				float drive = 0.0f;
 				if (activeAxis >= 0 && activeAxis < 3)
 				{
@@ -404,7 +377,7 @@ namespace World::Wui
 				}
 				else
 				{
-					drive = delta.x - delta.y;   // 中心方块:等比缩放(保留原有手感)
+					drive = delta.x - delta.y;
 				}
 				const float amount = 1.0f + drive * 0.006f;
 				if (activeAxis == 0)
@@ -418,8 +391,6 @@ namespace World::Wui
 			}
 			else if (operation == GizmoOperation::Rotate)
 			{
-				// 正解:鼠标射线 ∩ 环平面得到平面内向量,与"按下时的参考向量"求有符号角,
-				// 再以该轴构造四元数作用到按下时的姿态上(与欧拉角/gimbal 无关)。
 				glm::vec3 rayOrigin {}, rayDirection {}, hit {};
 				if (activeAxis >= 0 && activeAxis < 3
 					&& screenRay(mouse, &rayOrigin, &rayDirection)
@@ -447,8 +418,6 @@ namespace World::Wui
 		if (dragging && ctx.Input().MouseReleased[0])
 			dragging = false;
 
-		// 返回值 = "本帧 gizmo 是否占用鼠标":拖拽中,或指针正悬停在手柄/圆环/中心块上。
-		// 视口面板据此**优先于实体拾取**处理点击,否则点箭头会先被"点空白清除选择"吃掉(实测拖不动)。
 		const bool hoveringHandle = hoveredAxis >= 0
 			|| hoveredRing >= 0
 			|| (operation == GizmoOperation::Scale && glm::length(mouse - center) <= kArrowSize)
@@ -457,7 +426,6 @@ namespace World::Wui
 	}
 
 	// =========================================================================
-	// 2D 矩形变换手柄 (Rect Transform Tool)
 	// =========================================================================
 	bool ManipulateRect2D(const GizmoCamera& camera,
 		TransformComponent& transform, glm::vec2& pivot, glm::vec2 size,
@@ -491,7 +459,6 @@ namespace World::Wui
 		const glm::vec2 sBottom = (sBL + sBR) * 0.5f;
 		const glm::vec2 sTop = (sTL + sTR) * 0.5f;
 
-		// 0..3: 角点(BL, BR, TR, TL); 4..7: 边中点(Left, Right, Bottom, Top); 8: Pivot 锚点
 		const glm::vec2 handles[9] = { sBL, sBR, sTR, sTL, sLeft, sRight, sBottom, sTop, sPivot };
 
 		const glm::vec2 mouse = ctx.Input().MousePos;
@@ -511,14 +478,12 @@ namespace World::Wui
 		}
 
 		const WuiTheme& theme = CurrentTheme();
-		// 绘制矩形边框 (信息蓝)
 		const WuiColor rectCol = theme.Info;
 		PushLine(ctx, sBL, sBR, rectCol, 1.8f);
 		PushLine(ctx, sBR, sTR, rectCol, 1.8f);
 		PushLine(ctx, sTR, sTL, rectCol, 1.8f);
 		PushLine(ctx, sTL, sBL, rectCol, 1.8f);
 
-		// 绘制角手柄 (纯白方块) 与 边中点手柄 (信息蓝方块)
 		for (int i = 0; i < 4; ++i)
 		{
 			PushBox(ctx, handles[i], (hovered == i) ? theme.Accent : theme.TextBright, 8.0f);
@@ -528,7 +493,6 @@ namespace World::Wui
 			PushBox(ctx, handles[i], (hovered == i) ? theme.Accent : rectCol, 6.0f);
 		}
 
-		// 绘制中心 Pivot 锚点手柄 (警告黄十字圆心)
 		PushBox(ctx, sPivot, (hovered == 8) ? theme.Accent : theme.Warning, 7.0f);
 
 		if (!allowManipulation)
@@ -559,7 +523,7 @@ namespace World::Wui
 			const float localDx = glm::dot(worldMove, localAxisX);
 			const float localDy = glm::dot(worldMove, localAxisY);
 
-			if (s_RectActiveHandle == 8) // 锚点拖拽
+			if (s_RectActiveHandle == 8)
 			{
 				float newPx = std::clamp(s_RectStartPivot.x + localDx / std::max(0.01f, size.x * transform.Scale.x), 0.0f, 1.0f);
 				float newPy = std::clamp(s_RectStartPivot.y + localDy / std::max(0.01f, size.y * transform.Scale.y), 0.0f, 1.0f);
@@ -630,7 +594,6 @@ namespace World::Wui
 	}
 
 	// =========================================================================
-	// 2D 盒状碰撞体视口手柄 (Box Collider 2D Gizmo)
 	// =========================================================================
 	bool ManipulateBoxCollider2D(const GizmoCamera& camera,
 		const TransformComponent& transform, glm::vec2& offset, glm::vec2& size,
@@ -672,14 +635,12 @@ namespace World::Wui
 		}
 
 		const WuiTheme& theme = CurrentTheme();
-		// 绘制碰撞框轮廓 (成功绿)
 		const WuiColor colGreen = theme.Success;
 		PushLine(ctx, sBL, sBR, colGreen, 2.0f);
 		PushLine(ctx, sBR, sTR, colGreen, 2.0f);
 		PushLine(ctx, sTR, sTL, colGreen, 2.0f);
 		PushLine(ctx, sTL, sBL, colGreen, 2.0f);
 
-		// 4 边手柄 + 1 中心手柄
 		for (int i = 0; i < 4; ++i)
 			PushBox(ctx, handles[i], (hovered == i) ? theme.Accent : colGreen, 7.0f);
 		PushBox(ctx, sCenter, (hovered == 4) ? theme.Accent : theme.Warning, 6.0f);
@@ -710,7 +671,7 @@ namespace World::Wui
 			const float sx = std::max(0.001f, std::abs(transform.Scale.x));
 			const float sy = std::max(0.001f, std::abs(transform.Scale.y));
 
-			if (s_BoxActiveHandle == 4) // 中心偏移拖拽
+			if (s_BoxActiveHandle == 4)
 			{
 				offset.x = s_BoxStartOffset.x + worldDelta.x / sx;
 				offset.y = s_BoxStartOffset.y - worldDelta.y / sy;
@@ -743,7 +704,6 @@ namespace World::Wui
 	}
 
 	// =========================================================================
-	// 2D 圆形碰撞体视口手柄 (Circle Collider 2D Gizmo)
 	// =========================================================================
 	bool ManipulateCircleCollider2D(const GizmoCamera& camera,
 		const TransformComponent& transform, glm::vec2& offset, float& radius,
@@ -779,7 +739,6 @@ namespace World::Wui
 		}
 
 		const WuiTheme& theme = CurrentTheme();
-		// 绘制圆形轮廓
 		const WuiColor colGreen = theme.Success;
 		constexpr int kSegments = 32;
 		glm::vec2 prevPt = WorldToScreen(camera, centerWorld + glm::vec3(rWorld, 0.0f, 0.0f), viewport);
@@ -820,7 +779,7 @@ namespace World::Wui
 			const glm::vec2 worldDelta = mouseDelta * wpp;
 			const float s = std::max(0.001f, std::max(std::abs(transform.Scale.x), std::abs(transform.Scale.y)));
 
-			if (s_CircleActiveHandle == 4) // 中心偏移
+			if (s_CircleActiveHandle == 4)
 			{
 				offset.x = s_CircleStartOffset.x + worldDelta.x / s;
 				offset.y = s_CircleStartOffset.y - worldDelta.y / s;
@@ -853,7 +812,6 @@ namespace World::Wui
 	}
 
 	// =========================================================================
-	// 2D 胶囊体碰撞体视口手柄 (Capsule Collider 2D Gizmo)
 	// =========================================================================
 	bool ManipulateCapsuleCollider2D(const GizmoCamera& camera,
 		const TransformComponent& transform, glm::vec2& offset, float& radius, float& length, int direction,
@@ -869,14 +827,14 @@ namespace World::Wui
 			return false;
 
 		glm::vec2 sCapA {}, sCapB {}, sSideA {}, sSideB {};
-		if (direction == 0) // 垂直 (Vertical: 上下半球，左右侧边)
+		if (direction == 0)
 		{
 			sCapA = WorldToScreen(camera, centerWorld + glm::vec3(0.0f,  halfL + rW, 0.0f), viewport);
 			sCapB = WorldToScreen(camera, centerWorld + glm::vec3(0.0f, -halfL - rW, 0.0f), viewport);
 			sSideA = WorldToScreen(camera, centerWorld + glm::vec3( rW, 0.0f, 0.0f), viewport);
 			sSideB = WorldToScreen(camera, centerWorld + glm::vec3(-rW, 0.0f, 0.0f), viewport);
 		}
-		else // 水平 (Horizontal: 左右半球，上下侧边)
+		else
 		{
 			sCapA = WorldToScreen(camera, centerWorld + glm::vec3( halfL + rW, 0.0f, 0.0f), viewport);
 			sCapB = WorldToScreen(camera, centerWorld + glm::vec3(-halfL - rW, 0.0f, 0.0f), viewport);
@@ -903,7 +861,6 @@ namespace World::Wui
 
 		const WuiTheme& theme = CurrentTheme();
 		const WuiColor colGreen = theme.Success;
-		// 绘制胶囊体两端端点轴线与侧边线
 		if (direction == 0)
 		{
 			const glm::vec2 sTopL = WorldToScreen(camera, centerWorld + glm::vec3(-rW,  halfL, 0.0f), viewport);
@@ -961,12 +918,12 @@ namespace World::Wui
 			const float wpp = WorldPerPixel(camera, viewport);
 			const glm::vec2 worldDelta = mouseDelta * wpp;
 
-			if (s_CapActiveHandle == 4) // 中心偏移
+			if (s_CapActiveHandle == 4)
 			{
 				offset.x = s_CapStartOffset.x + worldDelta.x / s;
 				offset.y = s_CapStartOffset.y - worldDelta.y / s;
 			}
-			else if (s_CapActiveHandle == 0 || s_CapActiveHandle == 1) // 长度控制
+			else if (s_CapActiveHandle == 0 || s_CapActiveHandle == 1)
 			{
 				if (direction == 0)
 				{
@@ -979,7 +936,7 @@ namespace World::Wui
 					length = std::max(0.05f, s_CapStartLength + deltaL / s);
 				}
 			}
-			else if (s_CapActiveHandle == 2 || s_CapActiveHandle == 3) // 半径控制
+			else if (s_CapActiveHandle == 2 || s_CapActiveHandle == 3)
 			{
 				if (direction == 0)
 				{
@@ -1003,7 +960,6 @@ namespace World::Wui
 		return s_CapDragging || (hovered >= 0 && ctx.IsHovered(viewport));
 	}
 	// =========================================================================
-	// WUI 3D 声源衰减编辑手柄 (ManipulateAudioSource3D)
 	// =========================================================================
 	bool ManipulateAudioSource3D(const GizmoCamera& camera,
 		const TransformComponent& transform, float& minDistance, float& maxDistance,

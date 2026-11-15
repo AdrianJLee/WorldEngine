@@ -187,7 +187,6 @@ namespace World::EQS
 				}
 			}
 
-			// 地形高度场遮蔽采样测试
 			if (!occludedStand && ctx.Terrain)
 			{
 				const glm::mat4 invTerrain = glm::inverse(ctx.TerrainWorldTransform);
@@ -213,7 +212,7 @@ namespace World::EQS
 			else if (occludedCrouch)
 				losOcclusion = 0.65f;
 			else if (occludedGround && !occludedCrouch)
-				losOcclusion = 0.15f; // 地表低矮障碍仅微弱遮蔽足部，头胸躯干完全暴露在枪线下
+				losOcclusion = 0.15f;
 
 			const float rawVal = InvertOcclusion ? (1.0f - losOcclusion) : losOcclusion;
 
@@ -652,7 +651,7 @@ namespace World::EQS
 				{
 					if (box.IntersectRay(startPos, rayDir / rayLen, rayLen, hitDist))
 					{
-						dist += 4.0f; // 障碍物绕行阻断成本惩罚
+						dist += 4.0f;
 					}
 				}
 			}
