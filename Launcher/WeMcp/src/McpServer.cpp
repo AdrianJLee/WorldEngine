@@ -147,7 +147,7 @@ Mandatory loop:
 
 		auto allDescriptors = Ai::CommandRegistry::Get().GetAllDescriptors();
 
-		// 内置核心工具: manage_tools 与 batch_execute
+		// Built-in core tools: manage_tools and batch_execute.
 		{
 			Ai::CommandDescriptor manageToolsDesc;
 			manageToolsDesc.name = "manage_tools";
@@ -199,7 +199,7 @@ Mandatory loop:
 			allDescriptors.push_back(std::move(batchExecDesc));
 		}
 
-		// 远端宿主(Editor)的完整创作命令表
+		// Full authoring command table supplied by the remote host (Editor).
 		if (m_Bridge && m_Bridge->IsConnectedToRemote())
 		{
 			if (!m_RemoteCommandsLoaded)
@@ -259,14 +259,14 @@ Mandatory loop:
 
 		for (const auto& desc : allDescriptors)
 		{
-			// 0. 动态工具组过滤 (Tool Groups)
+			// 0. Dynamic tool-group filtering.
 			const std::string group = ClassifyToolGroup(desc.name);
 			if (m_ActiveToolGroups.find(group) == m_ActiveToolGroups.end())
 			{
 				continue;
 			}
 
-			// 1. 只读降级模式或未绑定会话角色时：仅暴露只读查询与 session.open
+			// 1. Read-only fallback or no bound session role: expose only read queries and session.open.
 			if (readOnlyFallback || m_CurrentRole.empty())
 			{
 				if (desc.effect != Ai::CommandEffect::Read && desc.name != "session.open")
@@ -274,7 +274,7 @@ Mandatory loop:
 			}
 			else
 			{
-				// 2. 检查角色运行期状态 (D13: DORMANT / DISABLED 休眠角色不分配写与执行工具)
+				// 2. Check runtime role state (D13: DORMANT/DISABLED roles receive no write or execution tools).
 				const auto roleState = core.GetRoleState(m_CurrentRole);
 				if (roleState != Agent::RoleRuntimeState::Active)
 				{
@@ -282,7 +282,7 @@ Mandatory loop:
 						continue;
 				}
 
-				// 3. QA / 测试类角色强制过滤代码与资产写入工具 (§3.2)
+				// 3. QA/test roles are forced to filter out code and asset write tools (section 3.2).
 				const bool isQaRole = (m_CurrentRole == "qa" || m_CurrentRole == "tester" ||
 					m_CurrentRole.find("qa") != std::string::npos ||
 					m_CurrentRole.find("tester") != std::string::npos);
@@ -298,7 +298,7 @@ Mandatory loop:
 					}
 				}
 
-				// 4. 委托当前激活的 IWorkflowPolicy 按 (角色 × 阶段) 动态判定命令白名单
+				// 4. Delegate to the active IWorkflowPolicy for a dynamic (role x stage) command allowlist.
 				if (policy && desc.effect != Ai::CommandEffect::Read &&
 					desc.name.rfind("session.", 0) != 0 &&
 					desc.name != "workflow.status" &&
@@ -319,7 +319,7 @@ Mandatory loop:
 			auto parsedSchema = JsonValue::Parse(desc.paramsSchema, &err);
 			if (parsedSchema && parsedSchema->type == JsonValue::Type::Object)
 			{
-				// MCP 规范要求 inputSchema 根节点必须带有 "type": "object"
+				// The MCP spec requires the inputSchema root to declare "type": "object".
 				if (!parsedSchema->Find("type"))
 				{
 					parsedSchema->Object.insert(parsedSchema->Object.begin(), { "type", JsonValue::MakeString("object") });
@@ -382,8 +382,8 @@ Mandatory loop:
 		}
 
 		bool ok = false;
-		// 性能优化: 引擎内建静态只读指令与校验 (project.validate, asset.validate, schema.*, project.info, asset.list 等)
-		// 优先在 WeMcp 进程内微秒级执行，不发起跨进程 socket 亦不等待拉起 Editor 进程 (从 5000ms 骤降至 15ms)
+		// Performance: engine-built-in static read commands and validators (project.validate, asset.validate, schema.*, project.info, asset.list, etc.)
+		// run in-process in microseconds, avoiding a cross-process socket and a blocking Editor launch (from 5000 ms down to 15 ms).
 		const auto* localDesc = Ai::CommandRegistry::Get().GetDescriptor(cmd);
 		const bool isFastLocal = localDesc && (localDesc->effect == Ai::CommandEffect::Read || localDesc->owner == "engine")
 			&& cmd != "capture.scene" && cmd != "capture.screen" && cmd != "capture.float" && cmd != "capture.texture"
@@ -825,7 +825,7 @@ Mandatory loop:
 
 	std::string McpServer::HandleToolsCall(const JsonValue& id, const JsonValue& params, bool* outShouldNotifyListChanged)
 	{
-		// 性能优化: 不在此处盲目预热阻塞拉起 Editor 宿主，由 DispatchSingleTool 发现非本地命令时按需懒加载
+		// Performance: do not eagerly launch the Editor host here; DispatchSingleTool lazily starts it when a non-local command is requested.
 		const auto* nameVal = params.Find("name");
 		if (!nameVal || nameVal->type != JsonValue::Type::String)
 		{
@@ -928,7 +928,7 @@ Mandatory loop:
 		if (method == "notifications/initialized")
 		{
 			m_Initialized = true;
-			return ""; // 通知无需回包
+			return ""; // Notifications do not need a response.
 		}
 		if (method == "tools/list")
 		{

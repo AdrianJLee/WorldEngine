@@ -20,7 +20,7 @@ namespace World
 		void LoadLevel();
 	private:
 		WorldContext* m_Context = nullptr;
-		// W1:宿主收敛——场景加载/更新/渲染统一走 Gameplay::GameHost。
+		// W1: host consolidation - scene load/update/render all go through Gameplay::GameHost.
 		Gameplay::GameHost m_Host;
 		Ref<SceneRenderer> m_SceneRenderer;
 	};

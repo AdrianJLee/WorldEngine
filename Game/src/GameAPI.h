@@ -18,27 +18,27 @@ namespace World
 #define GAME_API
 #endif
 
-// Game 模块入口:宿主经此查询模块描述并完成显式注册;Game.dll 内不存在注册表单例。
+// Game module entry point: the host queries the module descriptor here and performs explicit registration; Game.dll has no registration-table singleton.
 extern "C" GAME_API const World::Modules::WeModule* WeGameModuleQuery(uint32_t hostAbiVersion);
 
 namespace World::Game
 {
-	// ---- PURE-ECS:项目层系统挂载入口 ----
-	// 项目在自己的源码里实现这两个函数(模板 = `<项目根>/src/GameProject.cpp`),Game 模块把
-	// 它们登记进 `WorldContext` 的场景钩子:每次场景进入/离开运行时各调用一次
-	// (编辑器 Play / Simulate、独立 Runtime 与 Game 自带宿主同一条路径)。
+	// ---- PURE-ECS: project-level system attach points ----
+	// Projects implement these two functions in their own sources (template: <project root>/src/GameProject.cpp); the Game module
+	// registers them as WorldContext scene hooks, called once on every scene enter/leave
+	// (editor Play/Simulate, standalone Runtime, and the Game host all use the same path).
 	//
-	//   AttachProjectSystems —— 在这里把本项目的 C++ 系统挂上场景:
+	//   AttachProjectSystems - attach this project's C++ systems to the scene:
 	//       scene.RegisterSystem<MyMovementSystem>();
-	//   DetachProjectSystems —— 撤销上面挂的系统(名字与 Attach 一一对应):
+	//   DetachProjectSystems - remove the systems attached above (names must match Attach):
 	//       scene.UnregisterFrameSystem("MyMovementSystem");
 	//
-	// **系统只活在一次运行时内**:Play 停止 → Detach,再次 Play → Attach(与 Lua 系统脚本
-	// 同一生命周期)。组件(纯数据)在 `<项目根>/src/Components/*.h` 里用 WE_SCHEMA_BODY 声明,
-	// 由 schema 生成编进本模块的注册表 —— 两者都不需要动引擎源码。
+	// **Systems live only for one runtime session**: Play stops -> Detach; Play again -> Attach (same lifecycle as Lua system scripts).
+	// Components (pure data) are declared with WE_SCHEMA_BODY in <project root>/src/Components/*.h and compiled into this module's schema-generated
+	// registry; neither requires changing engine sources.
 	//
-	// 项目没有提供 `src/GameProject.cpp` 时,Game 模块编一份空实现(见 GameAPI.cpp),
-	// 构建不会因为少一个文件而失败。
+	// When the project does not provide src/GameProject.cpp, the Game module compiles an empty implementation (see GameAPI.cpp),
+	// so the build does not fail because of a missing file.
 	void AttachProjectSystems(Scene& scene);
 	void DetachProjectSystems(Scene& scene);
 }

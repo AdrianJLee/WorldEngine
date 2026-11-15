@@ -35,7 +35,7 @@ namespace World::Mcp
 
 	namespace
 	{
-		// 把 MCP 启动决策写入项目内日志:连接失败时用户能直接看到"为什么降级"。
+		// Write MCP startup decisions to a project-local log so users can see why a fallback happened when connection fails.
 		void AppendBootLog(const std::string& projectDir, const std::string& line)
 		{
 			const fs::path root = projectDir.empty() ? World::Paths::ProjectDir() : fs::u8path(projectDir);
@@ -95,7 +95,7 @@ namespace World::Mcp
 		}
 
 #if defined(_WIN32)
-		// 使用非阻塞 connect + select 控制本地回环探测超时，避免 Windows 默认 2 秒 SYN 超时拖慢握手
+		// Use non-blocking connect plus select to bound loopback probing; the Windows default 2 s SYN timeout would slow the handshake.
 		SOCKET ConnectLoopbackWithTimeout(uint16_t port, int timeoutMs)
 		{
 			SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
@@ -251,7 +251,7 @@ namespace World::Mcp
 		if (s == INVALID_SOCKET)
 			return false;
 
-		// 探测成功后立即释放连接，避免单客户端长连接独占 AiControlServer::ListenLoop
+		// Release the probe connection immediately so a single long-lived client does not monopolize AiControlServer::ListenLoop.
 		closesocket(s);
 		m_Socket = ~0ull;
 		m_RemotePort = port;
@@ -337,7 +337,7 @@ namespace World::Mcp
 			&si,
 			&pi))
 		{
-			// 若父进程 Job 不允许 breakaway，则回退普通 CREATE_NO_WINDOW
+			// If the parent Job does not allow breakaway, fall back to plain CREATE_NO_WINDOW.
 			if (!CreateProcessA(
 				nullptr,
 				mutableCmd.data(),
@@ -357,7 +357,7 @@ namespace World::Mcp
 		CloseHandle(pi.hThread);
 		m_LaunchedProcessHandle = reinterpret_cast<uintptr_t>(pi.hProcess);
 
-		// 绑定 Windows Job Object (KILL_ON_JOB_CLOSE)，保证 WeMcp.exe 退出时自动回收无头 Editor 进程
+		// Bind a Windows Job Object (KILL_ON_JOB_CLOSE) so the headless Editor is reclaimed when WeMcp.exe exits.
 		if (m_JobHandle == 0)
 		{
 			HANDLE hJob = CreateJobObjectA(nullptr, nullptr);
@@ -371,7 +371,7 @@ namespace World::Mcp
 			}
 		}
 
-		// 轮询等待 Headless 宿主端口就绪
+		// Poll until the headless host port is ready.
 		for (int attempt = 0; attempt < 30; ++attempt)
 		{
 			std::this_thread::sleep_for(std::chrono::milliseconds(150));
@@ -394,7 +394,7 @@ namespace World::Mcp
 			World::Agent::WeAgentCore::Get().SetProjectRoot(projectDir);
 		}
 
-		// 始终加载本地插件以同步策略与命令元数据
+		// Always load local plugins so policy and command metadata stay in sync.
 		LoadHeadlessPlugins();
 
 		const uint16_t targetPort = remotePort > 0 ? remotePort : 8089;
@@ -464,7 +464,7 @@ namespace World::Mcp
 			return false;
 		}
 
-		// 按行循环读取完整 JSON 响应，彻底消除 4096 字节截断 Bug
+		// Read the full JSON response line by line, eliminating the historical 4096-byte truncation bug.
 		std::string respLine;
 		char buf[4096];
 		while (respLine.find('\n') == std::string::npos)
@@ -482,7 +482,7 @@ namespace World::Mcp
 			}
 			buf[bytes] = '\0';
 			respLine.append(buf, static_cast<size_t>(bytes));
-			if (respLine.size() > 16 * 1024 * 1024) // 16MB 安全上限
+			if (respLine.size() > 16 * 1024 * 1024) // 16 MB safety limit
 			{
 				closesocket(s);
 				outError = "Response exceeded 16MB limit";
@@ -533,7 +533,7 @@ namespace World::Mcp
 	{
 		EnsureInitialized();
 
-		// 1. 尝试通过 Socket 发往运行中的宿主
+		// 1. Try the running host over the socket.
 		if (m_ConnectedToRemote)
 		{
 			bool cmdOk = false;
@@ -543,7 +543,7 @@ namespace World::Mcp
 			}
 		}
 
-		// 2. 宿主离线或 Socket 传输中断：根据只读策略决定是否降级到无头进程内分发
+		// 2. Host offline or socket transport interrupted: apply the read-only policy before falling back to in-process dispatch.
 		const auto* desc = Ai::CommandRegistry::Get().GetDescriptor(cmd);
 		if (m_ReadOnlyFallback)
 		{
@@ -554,7 +554,7 @@ namespace World::Mcp
 			}
 		}
 
-		// 3. 进程内执行（只读/离线命令）
+		// 3. In-process execution (read-only/offline commands).
 		return Ai::CommandRegistry::Get().Dispatch(cmd, args, outResult, outError);
 	}
 }

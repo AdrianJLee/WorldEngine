@@ -19,10 +19,10 @@ namespace World
 
 		m_SceneRenderer->Init();
 
-		// Game.dll 的宿主层与会话:与 RuntimeLayer 走同一条 GameApp/GameHost 路径。
-		// 启动关卡只认项目清单的 start_scene(Level 2.0 关卡的入口文件,如
-		// `scenes/3DTest.wlevel`)—— 这里**不再**硬编码路径:原先写死的
-		// `scenes/PhysicalTest.wd` 在任何模板里都不存在,宿主每次启动都静默加载失败。
+		// Game.dll host layer and session: shares the same GameApp/GameHost path as RuntimeLayer.
+		// The start level comes only from the project manifest's start_scene (the entry file of a Level 2.0 level, e.g.
+		// scenes/3DTest.wlevel); this is **no longer** hard-coded: the previous hard-coded
+		// scenes/PhysicalTest.wd did not exist in any template, so every host launch silently failed to load.
 		Gameplay::GameAppDesc desc;
 		desc.ProjectId = "worldengine-game";
 		desc.FixedStepHz = 60;
@@ -75,7 +75,7 @@ namespace World
 	{
 		WLD_TRACE_FUNCTION();
 		Renderer2D::ResetStats();
-		// 与 RuntimeLayer 完全同路径:场景 OnUpdateRuntime → 主相机提交渲染。
+		// Exactly the same path as RuntimeLayer: scene OnUpdateRuntime -> main camera submits rendering.
 		m_Host.Tick(ts, true);
 	}
 	void GameLayer::OnUiFrame()
@@ -85,14 +85,14 @@ namespace World
 	void GameLayer::OnEvent(Event& event)
 	{
 		EventDispatcher dispatcher(event);
-		// 拦截窗口 Resize 事件以动态更新相机投影矩阵
+		// Intercept window resize events to update the camera projection matrix dynamically.
 		dispatcher.Dispatch<WindowResizeEvent>(WLD_BIND_EVENT_FN(GameLayer::OnWindowResize));
 	}
 	bool GameLayer::OnWindowResize(WindowResizeEvent& e)
 	{
-		// 当独立游戏窗口缩放时，必须同步缩放 Scene 的摄像机 Aspect Ratio
+		// When a standalone game window is resized, the scene camera aspect ratio must be updated in sync.
 		if (e.GetWidth() == 0 || e.GetHeight() == 0)
-			return false; // 最小化时跳过
+			return false; // Skip while minimized.
 
 		if (const Ref<Scene> scene = m_Host.GetScene())
 			scene->OnViewportResize(e.GetWidth(), e.GetHeight());
@@ -101,9 +101,9 @@ namespace World
 
 	void GameLayer::LoadLevel()
 	{
-		// 关卡来源 = 会话描述里的 StartLevel(清单的 start_scene,在 OnAttach 里解析)。
-		// 清单缺失或没写 start_scene ⇒ 空路径,由 GameHost::LoadLevel 报可读错误,而不是
-		// 偷偷去跑一个不存在的硬编码路径。
+		// Level source = StartLevel from the session descriptor (the manifest's start_scene, parsed in OnAttach).
+		// A missing manifest or missing start_scene yields an empty path; GameHost::LoadLevel reports a readable error instead of
+		// silently loading a hard-coded path that does not exist.
 		const std::string scenePath = Gameplay::GameApp::Get().Desc().StartLevel;
 		if (scenePath.empty())
 		{
@@ -111,7 +111,7 @@ namespace World
 				"not loading any level");
 			return;
 		}
-		// 加载失败时保持当前场景不变;无相机告警/视口同步/运行时启动由 GameHost 统一处理。
+		// Keep the current scene unchanged when loading fails; missing-camera warnings/viewport sync/runtime start are handled by GameHost.
 		m_Host.LoadLevel(scenePath, true);
 	}
 }

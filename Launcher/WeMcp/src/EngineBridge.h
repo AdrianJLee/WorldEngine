@@ -40,7 +40,7 @@ namespace World::Mcp
 
 	private:
 		bool TryConnectSocket(uint16_t port);
-		// 返回 true 表示网络传输正常完成 (业务成功与否写入 outCommandOk)
+		// Returns true when the network transport completed; outCommandOk reports whether the command itself succeeded.
 		bool SendSocketCommand(const std::string& cmd, const std::map<std::string, std::string>& args, bool& outCommandOk, std::string& outResult, std::string& outError);
 		void LoadHeadlessPlugins();
 
