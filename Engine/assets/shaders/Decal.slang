@@ -43,7 +43,6 @@ PSInput VSMain(VSInput input)
 [shader("fragment")]
 float4 PSMain(PSInput input) : SV_Target
 {
-    // 立方体局部空间裁剪
     if (abs(input.LocalPosition.x) > 1.0f || abs(input.LocalPosition.y) > 1.0f || abs(input.LocalPosition.z) > 1.0f)
         discard;
 

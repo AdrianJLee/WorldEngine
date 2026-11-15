@@ -1,7 +1,3 @@
-// WUI RHI 后端:纯 2D UI 批绘制(Slang 单源,双目标:Vulkan / GL SPIR-V)。
-// set=0 binding=0: 视口投影 UBO; set=1 binding=1: 组合采样器 Sampler2D。
-// 组合类型是 GL_SPIRV 的硬要求(ARB_gl_spirv 不接受 OpTypeSampler);
-// Vulkan 侧同一份声明映射成 COMBINED_IMAGE_SAMPLER 描述符(Slang-T2)。
 struct VS_INPUT
 {
     [[vk::location(0)]] float2 a_Position : POSITION;
@@ -40,7 +36,6 @@ VS_OUTPUT VSMain(VS_INPUT input)
 PS_OUTPUT PSMain(VS_OUTPUT input)
 {
     PS_OUTPUT output;
-    // uv.x < -0.5 表示纯色矩形,不走纹理采样。
     if (input.v_TexCoord.x < -0.5f)
         output.Color = input.v_Color;
     else

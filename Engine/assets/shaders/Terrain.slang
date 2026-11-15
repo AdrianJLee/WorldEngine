@@ -32,7 +32,6 @@ struct PS_OUTPUT
 };
 
 // ==========================================
-// Set 0: 全局相机与光影系统
 // ==========================================
 [[vk::binding(0, 0)]] cbuffer CameraUniforms
 {
@@ -41,26 +40,25 @@ struct PS_OUTPUT
 
 struct GpuLight
 {
-    float4 PositionType;      // xyz = 位置(点/聚光) / w = 0 方向 | 1 点光源 | 2 聚光灯
-    float4 ColorIntensity;    // rgb = 光源色, a = 强度
-    float4 DirectionRange;    // 方向光:xyz = 照射方向;点光:x = 范围;聚光灯:xyz = 照射方向, w = 范围
-    float4 SpotAngles;        // 聚光灯角度: x = cos(InnerAngle), y = cos(OuterAngle), zw = 保留
+    float4 PositionType;
+    float4 ColorIntensity;
+    float4 DirectionRange;
+    float4 SpotAngles;
 };
 
 [[vk::binding(2, 0)]] cbuffer LightUniforms
 {
     float4x4 u_ShadowViewProjections[4];
     float4 u_CascadeSplits;
-    float4 u_ShadowParams;    // x = 级联阴影, y = 深度 bias, z = 贴图边长, w = PCF 半径
-    float4 u_Ambient;         // rgb = 环境光颜色, a = 强度
-    uint4 u_LightCounts;      // x = 方向光, y = 点光, z = 深度约束, w = 聚光灯数
+    float4 u_ShadowParams;
+    float4 u_Ambient;
+    uint4 u_LightCounts;
     GpuLight u_Lights[8];
 };
 
 [[vk::binding(3, 0)]] Sampler2D u_ShadowMap;
 
 // ==========================================
-// Set 1: 地貌对象级参数 (160B std140)
 // ==========================================
 [[vk::binding(1, 1)]] cbuffer TerrainUniforms
 {
@@ -74,19 +72,17 @@ struct GpuLight
 };
 
 // ==========================================
-// Set 2: 4 层工业级 PBR 地表材质 (Albedo: 4..7, Normal: 8..11)
 // ==========================================
-[[vk::binding(4, 2)]] Sampler2D u_Layer0Texture; // Layer 0: 草地 (Grass)
-[[vk::binding(5, 2)]] Sampler2D u_Layer1Texture; // Layer 1: 泥土 (Dirt)
-[[vk::binding(6, 2)]] Sampler2D u_Layer2Texture; // Layer 2: 岩石 (Rock)
-[[vk::binding(7, 2)]] Sampler2D u_Layer3Texture; // Layer 3: 沙地 (Sand)
+[[vk::binding(4, 2)]] Sampler2D u_Layer0Texture;
+[[vk::binding(5, 2)]] Sampler2D u_Layer1Texture;
+[[vk::binding(6, 2)]] Sampler2D u_Layer2Texture;
+[[vk::binding(7, 2)]] Sampler2D u_Layer3Texture;
 
-[[vk::binding(8, 2)]] Sampler2D u_Layer0Normal;  // Layer 0: 草地法线
-[[vk::binding(9, 2)]] Sampler2D u_Layer1Normal;  // Layer 1: 泥土法线
-[[vk::binding(10, 2)]] Sampler2D u_Layer2Normal; // Layer 2: 岩石法线
-[[vk::binding(11, 2)]] Sampler2D u_Layer3Normal; // Layer 3: 沙地法线
+[[vk::binding(8, 2)]] Sampler2D u_Layer0Normal;
+[[vk::binding(9, 2)]] Sampler2D u_Layer1Normal;
+[[vk::binding(10, 2)]] Sampler2D u_Layer2Normal;
+[[vk::binding(11, 2)]] Sampler2D u_Layer3Normal;
 
-// 法线解包工具
 float3 UnpackNormal(float4 rawNormal)
 {
     float3 n = rawNormal.xyz * 2.0f - 1.0f;
@@ -94,7 +90,6 @@ float3 UnpackNormal(float4 rawNormal)
     return normalize(n);
 }
 
-// 阴影采样 PCF (4 级 CSM 2×2 Atlas 采样与 3x3 盒式滤波)
 float SampleDirectionalShadow(float3 worldPosition, float3 normal, float3 toLightDirection, out int outCascadeIndex)
 {
     outCascadeIndex = -1;
@@ -117,11 +112,10 @@ float SampleDirectionalShadow(float3 worldPosition, float3 normal, float3 toLigh
     }
 
     if (matchedCascade < 0)
-        return 1.0f; // 超出所有级联或视锥外，完全不受阴影遮挡
+        return 1.0f;
 
     outCascadeIndex = matchedCascade;
 
-    // 映射至 2x2 Atlas 象限
     const float2 quadOffset = float2(float(matchedCascade % 2) * 0.5f, float(matchedCascade / 2) * 0.5f);
     const float2 atlasUV = quadOffset + localUV * 0.5f;
 
@@ -146,7 +140,6 @@ float SampleDirectionalShadow(float3 worldPosition, float3 normal, float3 toLigh
 }
 
 // ==========================================
-// 主通道 (Main Forward Pass)
 // ==========================================
 
 VS_OUTPUT VSMain(VS_INPUT input)
@@ -168,23 +161,19 @@ PS_OUTPUT PSMain(VS_OUTPUT input)
 {
     PS_OUTPUT output;
 
-    // 1. 地貌穿洞裁切
     if (u_SlopeParams.w > 0.5f && input.v_Hole > 0.5f)
         discard;
 
-    // 2. 世界坐标连续微观扰动 (消除网格顶点插值造成的像素方格与色块边缘)
     float2 wp = input.v_WorldPosition.xz;
     float organicWarp1 = sin(wp.x * 0.35f + wp.y * 0.22f) * cos(wp.y * 0.31f - wp.x * 0.18f);
     float organicWarp2 = cos(wp.x * 0.85f - wp.y * 0.65f) * sin(wp.y * 0.75f + wp.x * 0.45f);
     float organicJitter = (organicWarp1 * 0.6f + organicWarp2 * 0.4f) * 0.08f;
 
-    // 3. 采样 4 层 PBR 材质与双频抗平铺
     float2 uv0 = input.v_TexCoord * u_LayerTiling01.xy;
     float2 uv1 = input.v_TexCoord * u_LayerTiling01.zw;
     float2 uv2 = input.v_TexCoord * u_LayerTiling23.xy;
     float2 uv3 = input.v_TexCoord * u_LayerTiling23.zw;
 
-    // 草地双频抗平铺 (Dual-Frequency Anti-Tiling 消除瓷砖重复感)
     float4 col0 = u_Layer0Texture.Sample(uv0);
     float4 macro0 = u_Layer0Texture.Sample(uv0 * 0.23f + float2(0.41f, 0.63f));
     float3 c0 = lerp(pow(saturate(col0.rgb), 2.2f), pow(saturate(macro0.rgb), 2.2f), 0.30f);
@@ -192,7 +181,6 @@ PS_OUTPUT PSMain(VS_OUTPUT input)
     float3 c1 = pow(saturate(u_Layer1Texture.Sample(uv1).rgb), 2.2f);
     float3 c2 = pow(saturate(u_Layer2Texture.Sample(uv2).rgb), 2.2f);
 
-    // 沙地双频抗平铺 (自然流沙微波)
     float4 col3 = u_Layer3Texture.Sample(uv3);
     float4 macro3 = u_Layer3Texture.Sample(uv3 * 0.19f + float2(0.28f, 0.74f));
     float3 c3 = lerp(pow(saturate(col3.rgb), 2.2f), pow(saturate(macro3.rgb), 2.2f), 0.25f);
@@ -202,9 +190,7 @@ PS_OUTPUT PSMain(VS_OUTPUT input)
     float3 n2 = UnpackNormal(u_Layer2Normal.Sample(uv2));
     float3 n3 = UnpackNormal(u_Layer3Normal.Sample(uv3));
 
-    // 4. 连续柔和高度融合 (Smooth Height Blend 消除生硬切断)
     float4 rawWeights = saturate(input.v_SplatWeights);
-    // 叠加微观有机扰动
     rawWeights.x = saturate(rawWeights.x + organicJitter);
     rawWeights.y = saturate(rawWeights.y - organicJitter * 0.5f);
     float sumRaw = rawWeights.x + rawWeights.y + rawWeights.z + rawWeights.w;
@@ -213,22 +199,19 @@ PS_OUTPUT PSMain(VS_OUTPUT input)
     else
         rawWeights = float4(1.0f, 0.0f, 0.0f, 0.0f);
 
-    // 提取微观高度
     float h0 = dot(c0, float3(0.299f, 0.587f, 0.114f));
     float h1 = dot(c1, float3(0.299f, 0.587f, 0.114f));
     float h2 = dot(c2, float3(0.299f, 0.587f, 0.114f));
     float h3 = dot(c3, float3(0.299f, 0.587f, 0.114f));
 
-    // 采用平滑幂次加权 (Soft Height Blending 代替生硬的 Hard Threshold，彻底消除色块方格感)
     float4 heightBlend = rawWeights * (float4(h0, h1, h2, h3) * 0.40f + 0.60f);
     heightBlend = pow(heightBlend, 2.5f);
     float sumBlend = heightBlend.x + heightBlend.y + heightBlend.z + heightBlend.w;
     float4 weights = (sumBlend > 0.0001f) ? (heightBlend / sumBlend) : rawWeights;
 
-    // 5. 陡峭悬崖三平面无拉伸投影 (Triplanar Cliff Mapping)
     float3 geomNormal = normalize(input.v_Normal);
     float upDot = saturate(dot(geomNormal, float3(0.0f, 1.0f, 0.0f)));
-    float slopeThreshold = u_SlopeParams.x; // 默认 0.707f (45度)
+    float slopeThreshold = u_SlopeParams.x;
     float slopeBlendRange = max(u_SlopeParams.y, 0.001f);
     float rockFactor = saturate((slopeThreshold - upDot) / slopeBlendRange);
 
@@ -264,17 +247,14 @@ PS_OUTPUT PSMain(VS_OUTPUT input)
             weights /= finalSum;
     }
 
-    // 6. 最终地表 Albedo、法线解包与真实粗糙度
     float3 albedo = c0 * weights.x + c1 * weights.y + c2 * weights.z + c3 * weights.w;
 
-    // 宏观大地色调微扰 (Macro Color Variation 消除远山死板单调)
     float macroLuma = 1.0f + (sin(input.v_WorldPosition.x * 0.012f) * cos(input.v_WorldPosition.z * 0.012f)) * 0.08f;
     albedo *= macroLuma;
 
     float roughness = dot(u_LayerRoughnessMetallic, weights);
     float metallic = 0.0f;
 
-    // 规则网格几何切线空间 (TBN)
     float3 tangent = normalize(float3(1.0f, 0.0f, 0.0f) - geomNormal * geomNormal.x);
     if (dot(tangent, tangent) < 1e-4f)
         tangent = float3(1.0f, 0.0f, 0.0f);
@@ -284,12 +264,10 @@ PS_OUTPUT PSMain(VS_OUTPUT input)
     float3 blendedTangentNormal = normalize(n0 * weights.x + n1 * weights.y + n2 * weights.z + n3 * weights.w);
     float3 worldNormal = normalize(mul(blendedTangentNormal, TBN));
 
-    // 7. 物理视线与全动态 PBR 光照
     float3 viewDirection = normalize(u_CameraPosition.xyz - input.v_WorldPosition);
     if (dot(viewDirection, viewDirection) < 1e-4f)
         viewDirection = float3(0.0f, 1.0f, 0.0f);
 
-    // 次世代半球天空天光 (天顶蔚蓝柔光 + 地表散射反光)
     float3 skyLight = u_Ambient.rgb * (worldNormal.y * 0.35f + 0.65f) * u_Ambient.a;
     float3 litColor = albedo * skyLight;
 
@@ -344,10 +322,8 @@ PS_OUTPUT PSMain(VS_OUTPUT input)
 
         const float3 radiance = light.ColorIntensity.rgb * light.ColorIntensity.a * attenuation * visibility;
         
-        // PBR 漫反射 (Lambert)
         const float3 diffuse = albedo * (NdotL * (1.0f - metallic));
 
-        // PBR 高光 (GGX 近似)
         float3 H = normalize(toLight + viewDirection);
         float NdotH = max(dot(worldNormal, H), 0.0f);
         float VdotH = max(dot(viewDirection, H), 0.0f);
@@ -384,10 +360,10 @@ PS_OUTPUT PSMain(VS_OUTPUT input)
     if ((u_LightCounts.z & 0x100u) != 0u && cascadeIndex >= 0)
     {
         float3 cascadeTints[4] = {
-            float3(1.0f, 0.25f, 0.25f), // 0: 红色 (近景)
-            float3(0.25f, 1.0f, 0.25f), // 1: 绿色
-            float3(0.25f, 0.5f, 1.0f),  // 2: 蓝色
-            float3(1.0f, 1.0f, 0.25f)   // 3: 黄色 (远景)
+            float3(1.0f, 0.25f, 0.25f),
+            float3(0.25f, 1.0f, 0.25f),
+            float3(0.25f, 0.5f, 1.0f),
+            float3(1.0f, 1.0f, 0.25f)
         };
         litColor *= cascadeTints[clamp(cascadeIndex, 0, 3)];
     }
@@ -398,7 +374,6 @@ PS_OUTPUT PSMain(VS_OUTPUT input)
 }
 
 // ==========================================
-// 阴影通道 (Shadow Pass)
 // ==========================================
 
 struct VS_SHADOW_OUTPUT

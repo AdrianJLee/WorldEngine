@@ -86,7 +86,6 @@ PSInput VSMain(VSInput input)
 
     float3 localPos = input.Position;
 
-    // 顶点风场扰动摇摆 (Wind Sway)
     float typeIdx = input.InstanceParams.w;
     bool isRock = (typeIdx > 2.5f && typeIdx < 3.5f);
     bool isBush = (typeIdx > 1.5f && typeIdx < 2.5f);
@@ -94,11 +93,11 @@ PSInput VSMain(VSInput input)
     float heightFactor = pow(clamp(localPos.y * 0.7f, 0.0f, 2.0f), 1.5f);
     if (isRock)
     {
-        heightFactor = 0.0f; // 碎石坚硬无风场摇摆
+        heightFactor = 0.0f;
     }
     else if (isBush)
     {
-        heightFactor *= 0.35f; // 木质灌木具备更高抗弯刚度
+        heightFactor *= 0.35f;
     }
     float time = u_Foliage.WindParams.z;
     float speed = u_Foliage.WindParams.x;
@@ -112,7 +111,6 @@ PSInput VSMain(VSInput input)
 
     float3 windOffset = u_Foliage.WindDirection.xyz * (sway + microFlutter) * heightFactor;
 
-    // 叠加局部多风源动力学 (Local Wind Sources Dynamics)
     int localWindCount = min(int(u_Foliage.CullParams.z + 0.5f), 8);
     for (int wi = 0; wi < localWindCount; ++wi)
     {
@@ -132,19 +130,19 @@ PSInput VSMain(VSInput input)
             float3 axisDir = u_Foliage.LocalWinds[wi].DirectionStrength.xyz;
 
             float3 localDir = float3(0.0f, 0.0f, 0.0f);
-            if (windType > 1.5f) // 2: Vortex (切向环形气旋)
+            if (windType > 1.5f)
             {
                 float3 upAxis = (length(axisDir) > 0.1f) ? normalize(axisDir) : float3(0.0f, 1.0f, 0.0f);
                 float3 radial = (dist > 0.001f) ? (toInstance / dist) : float3(1.0f, 0.0f, 0.0f);
                 localDir = cross(upAxis, radial);
             }
-            else if (windType > 0.5f) // 1: Radial / Impulse (中心向外辐射推挤)
+            else if (windType > 0.5f)
             {
                 localDir = (dist > 0.001f) ? (toInstance / dist) : float3(0.0f, 0.0f, 1.0f);
                 localDir.y = max(localDir.y * 0.35f, -0.2f);
                 localDir = normalize(localDir);
             }
-            else // 0: DirectionalBox (局域定向风道)
+            else
             {
                 localDir = (length(axisDir) > 0.1f) ? normalize(axisDir) : float3(1.0f, 0.0f, 0.0f);
             }
@@ -157,7 +155,6 @@ PSInput VSMain(VSInput input)
 
     localPos += windOffset;
 
-    // 列向量精确线性组合，彻底杜绝转置/行优先歧义
     float3 worldPos = input.InstanceTransform0.xyz * localPos.x +
                       input.InstanceTransform1.xyz * localPos.y +
                       input.InstanceTransform2.xyz * localPos.z +
@@ -168,7 +165,6 @@ PSInput VSMain(VSInput input)
         input.InstanceTransform2.xyz * input.Normal.z
     );
 
-    // 根部法线微小抬高，彻底消除草丛根部与地表三角面重叠引起的 Z-fighting 闪烁 (实体碎石无需抬升)
     if (!isRock)
     {
         worldPos += worldNormal * 0.02f;
@@ -185,7 +181,6 @@ PSInput VSMain(VSInput input)
     return output;
 }
 
-// 阴影采样 PCF (4 级 CSM 2×2 Atlas 采样与 3x3 盒式滤波)
 float SampleDirectionalShadow(float3 worldPosition, float3 normal, float3 toLightDirection, out int outCascadeIndex)
 {
     outCascadeIndex = -1;
@@ -208,11 +203,10 @@ float SampleDirectionalShadow(float3 worldPosition, float3 normal, float3 toLigh
     }
 
     if (matchedCascade < 0)
-        return 1.0f; // 超出所有级联或视锥外，完全不受阴影遮挡
+        return 1.0f;
 
     outCascadeIndex = matchedCascade;
 
-    // 映射至 2x2 Atlas 象限
     const float2 quadOffset = float2(float(matchedCascade % 2) * 0.5f, float(matchedCascade / 2) * 0.5f);
     const float2 atlasUV = quadOffset + localUV * 0.5f;
 
@@ -239,7 +233,6 @@ float SampleDirectionalShadow(float3 worldPosition, float3 normal, float3 toLigh
 [shader("fragment")]
 float4 PSMain(PSInput input) : SV_Target
 {
-    // 视距 Screen-Door Dither 渐变消隐
     float maxDist = u_Foliage.CullParams.x;
     float fadeRange = max(u_Foliage.CullParams.y, 1.0f);
     float dist = input.Params.x;
@@ -250,7 +243,6 @@ float4 PSMain(PSInput input) : SV_Target
     if (dist > (maxDist - fadeRange))
     {
         float fadeAlpha = 1.0f - (dist - (maxDist - fadeRange)) / fadeRange;
-        // input.Params.y 是实例固有的稳定随机数 [0..1]，随距离拉远平滑淡出，绝不随相机移动每帧在屏幕像素间跳动闪烁
         if (fadeAlpha < input.Params.y)
             discard;
     }
@@ -264,7 +256,6 @@ float4 PSMain(PSInput input) : SV_Target
 
     float3 N = normalize(input.Normal);
     
-    // 环境光遮蔽: 碎石实体提供坚实地表环境光；植被提供叶片接触 AO
     float rootAO = isRock ? 0.88f : lerp(0.40f, 1.0f, saturate(1.0f - input.TexCoord.y * 0.85f));
 
     float3 ambient = u_Light.Ambient.rgb * u_Light.Ambient.a * albedo.rgb * rootAO;
@@ -276,8 +267,6 @@ float4 PSMain(PSInput input) : SV_Target
     {
         float3 L = normalize(-u_Light.Lights[i].DirectionRange.xyz);
         
-        // 实体碎石：真实单面朗伯漫反射光照 (Clamped Lambertian Diffuse)，背光面自然处于背阴处
-        // 植被薄片：双面漫反射 (Two-sided diffuse) + 背光次表面透光 (Subsurface Translucency)
         float NdotL = isRock ? max(dot(N, L), 0.0f) : abs(dot(N, L));
         float backLight = isRock ? 0.0f : (max(dot(-N, L), 0.0f) * 0.35f);
 
@@ -317,10 +306,10 @@ float4 PSMain(PSInput input) : SV_Target
     if ((u_Light.LightCounts.z & 0x100u) != 0u && cascadeIndex >= 0)
     {
         float3 cascadeTints[4] = {
-            float3(1.0f, 0.25f, 0.25f), // 0: 红色 (近景)
-            float3(0.25f, 1.0f, 0.25f), // 1: 绿色
-            float3(0.25f, 0.5f, 1.0f),  // 2: 蓝色
-            float3(1.0f, 1.0f, 0.25f)   // 3: 黄色 (远景)
+            float3(1.0f, 0.25f, 0.25f),
+            float3(0.25f, 1.0f, 0.25f),
+            float3(0.25f, 0.5f, 1.0f),
+            float3(1.0f, 1.0f, 0.25f)
         };
         finalColor *= cascadeTints[clamp(cascadeIndex, 0, 3)];
     }
