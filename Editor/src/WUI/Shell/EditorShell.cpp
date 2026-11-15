@@ -281,7 +281,15 @@ m_PanelRegistry.emplace("foliage_editor", std::make_unique<FoliagePanel>());
 	}
 
 
-EditorShell::~EditorShell()= default;
+EditorShell::~EditorShell(){
+		if (m_McpSetupJob.Active && m_McpSetupJob.Process != 0)
+		{
+			// Leave the short-lived setup process running so a configuration write is never truncated.
+			CloseHandle(reinterpret_cast<HANDLE>(m_McpSetupJob.Process));
+			m_McpSetupJob.Process = 0;
+			m_McpSetupJob.Active = false;
+		}
+	}
 
 
 EditorShell::PanelForm EditorShell::FormOf(const std::string& panel) const{

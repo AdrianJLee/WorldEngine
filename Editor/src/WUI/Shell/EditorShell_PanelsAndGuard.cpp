@@ -1,4 +1,6 @@
 #include "World/Audio/AudioSystem.h"
+#include "WUI/Shell/McpClientSetup.h"
+#include "App/EditorStartup.h"
 #include "World/Command/CommandHistory.h"
 #include "EditorShell_Internal.h"
 
@@ -780,6 +782,20 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 			Wui::WuiId ExplicitId = 0;
 			bool Enabled = true;
 			std::vector<MenuEntry> SubEntries = {};
+			bool Checkable = false;
+		};
+
+		auto makeToggle = [](std::string label, bool checked, std::function<void()> action,
+			std::string tooltip = {}, Wui::WuiId explicitId = 0)
+		{
+			MenuEntry entry;
+			entry.Label = std::move(label);
+			entry.Checked = checked;
+			entry.Action = std::move(action);
+			entry.Tooltip = std::move(tooltip);
+			entry.ExplicitId = explicitId;
+			entry.Checkable = true;
+			return entry;
 		};
 
 		const Wui::WuiId menuFile = Wui::HashId("menu.file");
@@ -935,13 +951,21 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 				const size_t menuCommandMark = menuOverlay.size();
 
 				// Single column layout with scrolling support: clean vertical layout, never split into two columns
-				const float colWidth = 270.0f;
+				const glm::vec2 vSize = ctx.ViewportSize();
+				float colWidth = 270.0f;
+				for (const MenuEntry& entry : entries)
+				{
+					if (entry.Header)
+						continue;
+					const float reserved = entry.Checkable ? 42.0f : 22.0f;
+					colWidth = std::max(colWidth, ctx.MeasureTextWidth(entry.Label, 15.0f) + reserved);
+				}
+				colWidth = std::min(colWidth, std::max(270.0f, vSize.x - 24.0f));
 				const float totalW = colWidth + 8.0f;
 				const float contentH = static_cast<float>(entries.size() * 22 + 8);
 
 				float panelX = m_MenuHeaderRect.X;
 				float panelY = m_MenuHeaderRect.Y + m_MenuHeaderRect.H + 2.0f;
-				const glm::vec2 vSize = ctx.ViewportSize();
 				if (panelX + totalW > vSize.x - 8.0f)
 					panelX = std::max(4.0f, vSize.x - totalW - 8.0f);
 				if (panelY > vSize.y - 120.0f)
@@ -995,6 +1019,18 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 						else
 						{
 							Label(ctx, { item.X + 4.0f, item.Y + 4.0f }, entries[i].Label, m_Theme.TextMuted, 12.0f);
+							Wui::WuiAccessNode node;
+							node.Id = entries[i].ExplicitId != 0
+								? entries[i].ExplicitId
+								: Wui::HashId((menuIdName + ".header." + std::to_string(i)).c_str());
+							node.Window = Wui::WuiAccessibility::Get().CurrentWindow();
+							node.Panel = Wui::WuiAccessibility::Get().CurrentPanel();
+							node.Kind = "menu-header";
+							node.Label = entries[i].Label;
+							node.Rect = item;
+							node.Enabled = true;
+							node.Interactive = false;
+							Wui::WuiAccessibility::Get().Register(node);
 						}
 						continue;
 					}
@@ -1045,7 +1081,10 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 					if (!entries[i].Tooltip.empty())
 						Wui::Tooltip(ctx, item, entries[i].Tooltip);
 
-					if (MenuItem(ctx, itemId, item, entries[i].Label, entries[i].Checked, entries[i].Enabled, m_Theme))
+					const bool clicked = entries[i].Checkable
+						? MenuItem(ctx, itemId, item, entries[i].Label, entries[i].Checked, entries[i].Enabled, m_Theme)
+						: MenuItem(ctx, itemId, item, entries[i].Label, entries[i].Enabled, m_Theme);
+					if (clicked)
 					{
 						if (entries[i].Action)
 							entries[i].Action();
@@ -1064,7 +1103,7 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 						node.Panel = Wui::WuiAccessibility::Get().CurrentPanel();
 						node.Kind = "menu-item";
 						node.Label = entries[i].Label;
-						node.Value = entries[i].Checked ? "checked" : "unchecked";
+						node.Value = entries[i].Checkable ? (entries[i].Checked ? "checked" : "unchecked") : std::string();
 						node.Tooltip = entries[i].Tooltip;
 						node.Rect = item;
 						node.Enabled = entries[i].Enabled;
@@ -1083,7 +1122,15 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 				Wui::WuiRect subPanel {};
 				if (activeSubEntries && !activeSubEntries->empty())
 				{
-					const float subW = 285.0f;
+					float subW = 285.0f;
+					for (const MenuEntry& entry : *activeSubEntries)
+					{
+						if (entry.Header)
+							continue;
+						const float reserved = entry.Checkable ? 42.0f : 22.0f;
+						subW = std::max(subW, ctx.MeasureTextWidth(entry.Label, 15.0f) + reserved);
+					}
+					subW = std::min(subW, std::max(285.0f, vSize.x - 24.0f));
 					const float subContentH = static_cast<float>(activeSubEntries->size() * 22 + 8);
 					float subX = panel.X + panel.W - 2.0f;
 					if (subX + subW > vSize.x - 8.0f)
@@ -1114,7 +1161,21 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 							if (subItem.Label == "---")
 								Wui::PanelBackground(ctx, { sRect.X + 4.0f, sRect.Y + 10.0f, sRect.W - 8.0f, 1.0f }, m_Theme.Border, 0.0f);
 							else
+							{
 								Label(ctx, { sRect.X + 4.0f, sRect.Y + 4.0f }, subItem.Label, m_Theme.TextMuted, 12.0f);
+								Wui::WuiAccessNode node;
+								node.Id = subItem.ExplicitId != 0
+									? subItem.ExplicitId
+									: Wui::HashId((menuIdName + ".subheader." + activeSubmenuKey + "." + std::to_string(sIdx)).c_str());
+								node.Window = Wui::WuiAccessibility::Get().CurrentWindow();
+								node.Panel = Wui::WuiAccessibility::Get().CurrentPanel();
+								node.Kind = "menu-header";
+								node.Label = subItem.Label;
+								node.Rect = sRect;
+								node.Enabled = true;
+								node.Interactive = false;
+								Wui::WuiAccessibility::Get().Register(node);
+							}
 							continue;
 						}
 
@@ -1125,7 +1186,10 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 						if (!subItem.Tooltip.empty())
 							Wui::Tooltip(ctx, sRect, subItem.Tooltip);
 
-						if (MenuItem(ctx, sItemId, sRect, subItem.Label, subItem.Checked, subItem.Enabled, m_Theme))
+						const bool clicked = subItem.Checkable
+							? MenuItem(ctx, sItemId, sRect, subItem.Label, subItem.Checked, subItem.Enabled, m_Theme)
+							: MenuItem(ctx, sItemId, sRect, subItem.Label, subItem.Enabled, m_Theme);
+						if (clicked)
 						{
 							if (subItem.Action)
 								subItem.Action();
@@ -1144,7 +1208,7 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 							node.Panel = Wui::WuiAccessibility::Get().CurrentPanel();
 							node.Kind = "menu-item";
 							node.Label = subItem.Label;
-							node.Value = subItem.Checked ? "checked" : "unchecked";
+							node.Value = subItem.Checkable ? (subItem.Checked ? "checked" : "unchecked") : std::string();
 							node.Tooltip = subItem.Tooltip;
 							node.Rect = sRect;
 							node.Enabled = subItem.Enabled;
@@ -1469,7 +1533,7 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 			const std::string tip = customTip.empty()
 				? Wui::TrFormat("menu.window.panel.tooltip", "Open/Close {panel}", { { "panel", PanelTitle(panelId) } })
 				: customTip;
-			return { PanelTitle(panelId), visible, [this, panelId, &ctx] { TogglePanel(ctx, panelId); }, false, tip };
+			return makeToggle(PanelTitle(panelId), visible, [this, panelId, &ctx] { TogglePanel(ctx, panelId); }, tip);
 		};
 
 		const std::vector<std::string> kGeneralPanels = {
@@ -1545,18 +1609,18 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 
 		// 8. Workflow Modes
 		std::vector<MenuEntry> modeSubs;
-		modeSubs.push_back({ Wui::Tr("menu.window.mode_select", "Select & Transform [Shift+1]"),
+		modeSubs.push_back(makeToggle(Wui::Tr("menu.window.mode_select", "Select & Transform [Shift+1]"),
 			GetEditorToolMode() == EditorToolMode::Select,
-			[this] { SetEditorToolMode(EditorToolMode::Select); } });
-		modeSubs.push_back({ Wui::Tr("menu.window.mode_landscape", "Landscape Sculpt & Paint [Shift+2]"),
+			[this] { SetEditorToolMode(EditorToolMode::Select); }));
+		modeSubs.push_back(makeToggle(Wui::Tr("menu.window.mode_landscape", "Landscape Sculpt & Paint [Shift+2]"),
 			GetEditorToolMode() == EditorToolMode::Landscape,
-			[this] { SetEditorToolMode(EditorToolMode::Landscape); } });
-		modeSubs.push_back({ Wui::Tr("menu.window.mode_foliage", "Foliage Scatter Mode [Shift+3]"),
+			[this] { SetEditorToolMode(EditorToolMode::Landscape); }));
+		modeSubs.push_back(makeToggle(Wui::Tr("menu.window.mode_foliage", "Foliage Scatter Mode [Shift+3]"),
 			GetEditorToolMode() == EditorToolMode::Foliage,
-			[this] { SetEditorToolMode(EditorToolMode::Foliage); } });
-		modeSubs.push_back({ Wui::Tr("menu.window.mode_painter", "Physics Painter Mode [Shift+4]"),
+			[this] { SetEditorToolMode(EditorToolMode::Foliage); }));
+		modeSubs.push_back(makeToggle(Wui::Tr("menu.window.mode_painter", "Physics Painter Mode [Shift+4]"),
 			GetEditorToolMode() == EditorToolMode::PhysicsPainter,
-			[this] { SetEditorToolMode(EditorToolMode::PhysicsPainter); } });
+			[this] { SetEditorToolMode(EditorToolMode::PhysicsPainter); }));
 
 		// 9. Other Panels
 		std::vector<MenuEntry> otherSubs;
@@ -1592,13 +1656,14 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 		auto* masterBus = audioSys.GetMixerGraph().FindBus(Audio::kBusMaster);
 		const bool isMuted = masterBus ? masterBus->IsMute() : false;
 
-		audioEntries.push_back({ isMuted ? Wui::Tr("menu.audio.unmute", "Unmute Master") : Wui::Tr("menu.audio.mute", "Mute Master"),
+		audioEntries.push_back(makeToggle(
+			isMuted ? Wui::Tr("menu.audio.unmute", "Unmute Master") : Wui::Tr("menu.audio.mute", "Mute Master"),
 			isMuted,
 			[&audioSys] {
 				auto* mb = audioSys.GetMixerGraph().FindBus(Audio::kBusMaster);
 				if (mb) audioSys.GetMixerGraph().SetBusMute(Audio::kBusMaster, !mb->IsMute());
-			}, false,
-			Wui::Tr("menu.audio.mute.tooltip", "Toggle master audio bus mute state.") });
+			},
+			Wui::Tr("menu.audio.mute.tooltip", "Toggle master audio bus mute state.")));
 
 		audioEntries.push_back({ Wui::Tr("menu.audio.sound_event_editor", "Sound Event Editor"), false,
 			[this] { OpenSoundEventEditor(); }, false,
@@ -1612,49 +1677,133 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 		drawMenu(menuAudio, "menu.audio", audioEntries);
 
 		std::vector<MenuEntry> toolsEntries;
-		toolsEntries.push_back({
-			Wui::Tr("menu.tools.setup_ai_clients", "Configure AI MCP Clients…"),
-			false,
-			[this] {
-#if defined(_WIN32)
-				namespace fs = std::filesystem;
-				fs::path repoRoot = World::Paths::EngineContentRoot().parent_path().parent_path();
-				fs::path script = repoRoot / "Launcher" / "WeMcp" / "setup-mcp.ps1";
-				std::error_code ec;
-				if (!fs::exists(script, ec))
+		{
+			toolsEntries.push_back({ Wui::Tr("menu.tools.mcp.section", "AI Assistant (MCP)"), false, {}, true });
+			const int aiPort = Editor::AiControlPort();
+			const bool aiOnline = Editor::McpControlChannelOnline(aiPort);
+			const std::vector<Editor::McpClientStatus> clients = Editor::EnumerateMcpClients();
+
+			const std::string statusText = aiOnline
+				? Wui::TrFormat("menu.tools.mcp.status_online", "MCP: listening on 127.0.0.1:{port}",
+					{ { "port", std::to_string(aiPort) } })
+				: (aiPort > 0
+					? Wui::TrFormat("menu.tools.mcp.status_pending", "MCP: port {port} is not listening (restart required)",
+						{ { "port", std::to_string(aiPort) } })
+					: Wui::Tr("menu.tools.mcp.status_hidden", "MCP: AI clients start a hidden editor"));
+			const std::string statusTip = aiOnline
+				? Wui::TrFormat("menu.tools.mcp.status_online.tooltip",
+					"External AI clients can drive this editor through 127.0.0.1:{port}.",
+					{ { "port", std::to_string(aiPort) } })
+				: (aiPort > 0
+					? Wui::TrFormat("menu.tools.mcp.status_pending.tooltip",
+						"The AI control port is {port}, but it does not accept connections yet. Restart the editor to apply it.",
+						{ { "port", std::to_string(aiPort) } })
+					: Wui::Tr("menu.tools.mcp.status_hidden.tooltip",
+						"No AI control port is open. When an AI client connects, it starts a hidden editor instead of using this window."));
+
+			toolsEntries.push_back({ statusText, false, {}, false, statusTip, Wui::HashId("menu.tools.mcp.status"), false });
+
+			if (!aiOnline)
+			{
+				toolsEntries.push_back(makeToggle(
+					Wui::Tr("menu.tools.mcp.enable", "Enable AI Control on This Editor (Restart Required)"),
+					aiPort > 0,
+					[this] {
+						Editor::EditorPreferences& preferences = Editor::EditorPreferences::Get();
+						preferences.SetAiControlPort(8089);
+						std::string error;
+						if (!preferences.Save(&error))
+						{
+							PushNotice(Wui::TrFormat("notice.tools.mcp_pref_failed",
+								"Cannot save editor preferences: {error}.", { { "error", error } }));
+						}
+						else
+						{
+							PushNotice(Wui::Tr("notice.tools.mcp_restart_required",
+								"AI control is enabled on port 8089. Restart the editor to apply it."));
+						}
+					},
+					Wui::Tr("menu.tools.mcp.enable.tooltip",
+						"Writes the AI Control Port preference (8089). Restart the editor so AI clients attach to this window instead of a hidden one."),
+					Wui::HashId("menu.tools.mcp.enable")));
+			}
+
+			toolsEntries.push_back({ "---", false, {}, true });
+			toolsEntries.push_back({ Wui::Tr("menu.tools.mcp.clients", "AI Clients"), false, {}, true });
+
+			for (const Editor::McpClientStatus& client : clients)
+			{
+				const std::string label = client.Installed
+					? client.Label
+					: client.Label + " " + Wui::Tr("menu.tools.mcp.not_detected", "(not detected)");
+
+				std::string pathText;
+				for (const std::filesystem::path& path : client.ConfigPaths)
 				{
-					script = World::Paths::ProjectDir() / "Launcher" / "WeMcp" / "setup-mcp.ps1";
+					if (!pathText.empty())
+						pathText += "; ";
+					pathText += path.u8string();
 				}
-				if (fs::exists(script, ec))
-				{
-					const std::string proj = World::Paths::ProjectDir().string();
-					std::string cmd = "powershell.exe -ExecutionPolicy Bypass -NoProfile -WindowStyle Hidden -File \"" + script.string() + "\" -ProjectDir \"" + proj + "\"";
-					STARTUPINFOA si {}; si.cb = sizeof(si); si.dwFlags = STARTF_USESHOWWINDOW; si.wShowWindow = SW_HIDE;
-					PROCESS_INFORMATION pi {};
-					std::vector<char> mut(cmd.begin(), cmd.end()); mut.push_back('\0');
-					if (CreateProcessA(nullptr, mut.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi))
-					{
-						CloseHandle(pi.hThread);
-						CloseHandle(pi.hProcess);
-						PushNotice(Wui::Tr("notice.tools.mcp_configured",
-							"AI MCP clients configured (Cursor, Claude Desktop, Codex, Windsurf, Cline). Restart your AI client to connect."));
-					}
-					else
-					{
-						PushNotice(Wui::Tr("notice.tools.mcp_failed", "Failed to launch MCP configuration script."));
-					}
-				}
-				else
-				{
-					PushNotice(Wui::Tr("notice.tools.mcp_script_missing", "Cannot locate setup-mcp.ps1 script."));
-				}
-#endif
-			},
-			false,
-			Wui::Tr("menu.tools.setup_ai_clients.tooltip",
-				"Auto-configures MCP server settings for external AI clients (Cursor, Claude Desktop, Codex, Windsurf) to connect to WorldEngine."),
-			Wui::HashId("menu.tools.setup_ai_clients")
-		});
+
+				const std::string tip = client.Configured
+					? Wui::TrFormat("menu.tools.mcp.client.tooltip_on",
+						"Configured at {path}. Click to remove the worldengine entry.",
+						{ { "path", pathText } })
+					: Wui::TrFormat("menu.tools.mcp.client.tooltip_off",
+						"Not configured. Click to add the worldengine entry at {path}.",
+						{ { "path", pathText } });
+
+				const std::string clientId = client.Id;
+				const bool configured = client.Configured;
+				toolsEntries.push_back(makeToggle(
+					label, configured,
+					[this, clientId, configured, label] {
+						BeginMcpSetup(clientId, configured ? "remove" : "configure", false, label);
+					},
+					tip, Wui::HashId(("menu.tools.mcp.client." + clientId).c_str())));
+			}
+
+			toolsEntries.push_back({ "---", false, {}, true });
+			toolsEntries.push_back({
+				Wui::Tr("menu.tools.mcp.apply", "Apply to Detected Clients"), false,
+				[this] {
+					BeginMcpSetup("all", "configure", true,
+						Wui::Tr("menu.tools.mcp.detected", "detected AI clients"));
+				},
+				false,
+				Wui::Tr("menu.tools.mcp.apply.tooltip",
+					"Writes the worldengine entry to every AI client detected on this machine. Existing entries are replaced."),
+				Wui::HashId("menu.tools.mcp.apply")
+			});
+			toolsEntries.push_back({
+				Wui::Tr("menu.tools.mcp.remove", "Remove from All Clients"), false,
+				[this] {
+					BeginMcpSetup("all", "remove", false,
+						Wui::Tr("menu.tools.mcp.all", "all AI clients"));
+				},
+				false,
+				Wui::Tr("menu.tools.mcp.remove.tooltip",
+					"Removes the worldengine entry from every supported client configuration. Other MCP servers are preserved."),
+				Wui::HashId("menu.tools.mcp.remove")
+			});
+			toolsEntries.push_back({
+				Wui::Tr("menu.tools.mcp.logs", "Open MCP Log Folder"), false,
+				[this] { OpenMcpLogFolder(); }, false,
+				Wui::Tr("menu.tools.mcp.logs.tooltip",
+					"Opens the project .we/ai folder that contains mcp-setup.log and mcp-boot.log."),
+				Wui::HashId("menu.tools.mcp.logs")
+			});
+
+			if (m_McpSetupJob.Active)
+			{
+				toolsEntries.push_back({ "---", false, {}, true });
+				toolsEntries.push_back({
+					Wui::Tr("menu.tools.mcp.busy", "Applying MCP configuration…"), false, {}, false,
+					Wui::Tr("menu.tools.mcp.busy.tooltip", "Waiting for the setup script to finish."),
+					Wui::HashId("menu.tools.mcp.busy"), false
+				});
+			}
+		}
 		drawMenu(menuTools, "menu.tools", toolsEntries);
 
 		// Viewport display controls are located directly inside the viewport chrome toolbar.

@@ -247,6 +247,7 @@ void EditorShell::ResetLayout(Wui::WuiContext& ctx){
 
 
 void EditorShell::OnRender(Wui::WuiContext& ctx){
+		PollMcpSetup();
 		m_Ctx = &ctx;
 		if (m_ThemeGeneration != Wui::ThemeGeneration())
 		{

@@ -1,0 +1,6 @@
+# Codex reads MCP servers from %USERPROFILE%/.codex/config.toml.
+# setup-mcp.ps1 fills <ENGINE_ROOT> and <PROJECT_ROOT> with absolute paths.
+[mcp_servers.worldengine]
+command = "<ENGINE_ROOT>/build/x64-Debug/Launcher/Debug/WeMcp.exe"
+args = ["--project=<PROJECT_ROOT>", "--port=8089", "--role=producer"]
+enabled = true

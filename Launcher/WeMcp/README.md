@@ -1,43 +1,83 @@
 # WorldEngine MCP Suite (WeMcp)
 
-WorldEngine MCP Suite is an industrial-grade Model Context Protocol (MCP) server for WorldEngine, providing AI assistants (Claude, Codex, Cursor, Windsurf, Cline) with high-throughput authoring and verification capabilities.
+WeMcp is the Model Context Protocol (MCP) server for WorldEngine. It lets external AI clients inspect and author a project through a stable command surface: scenes, entities, components, assets, Luau scripts, playtests, VFX, audio, navigation, UI, and profiling.
 
-## Source & Module Layout
+## Source Layout
 
 ```text
 Launcher/WeMcp/
-├── CMakeLists.txt                # Build configuration (outputs WeMcp.exe & we-mcp.exe)
-├── README.md                     # Documentation
-├── setup-mcp.ps1                 # One-click client auto-configurator
-├── src/                          # Server source code (native C++17)
-│   ├── main.cpp                  # stdio JSON-RPC entrypoint
-│   ├── EngineBridge.h / .cpp     # Self-locating IPC bridge to Editor host / headless Job Object
-│   ├── McpServer.h / .cpp        # Tool groups, batch execution, and MCP resources
-│   └── McpProtocol.h             # JSON-RPC protocol types
-├── templates/                    # Ready-to-use client configurations
-│   ├── cursor-mcp.json           # Cursor configuration
-│   ├── claude_desktop_config.json # Claude Desktop configuration
-│   └── codex-mcp.json            # Codex CLI configuration
-└── skills/                       # Accompanying AI agent skill
-    └── SKILL.md                  # Mental model, guidelines, and quality gates
+├── CMakeLists.txt          # Builds WeMcp.exe and the we-mcp.exe alias
+├── README.md               # This document
+├── setup-mcp.ps1           # Client auto-configurator (configure / remove)
+├── templates/              # Reference client snippets
+├── src/                    # Native C++17 server
+│   ├── main.cpp            # stdio JSON-RPC entry point
+│   ├── EngineBridge.h/.cpp # Loopback bridge and headless host lifecycle
+│   ├── McpServer.h/.cpp    # Tool groups, batch execution, MCP resources
+│   └── McpProtocol.h       # JSON-RPC types
+└── skills/
+    └── SKILL.md            # Agent-facing usage guide
 ```
 
-## Quick Start (One-Click Setup)
+## Client Setup
 
-Run `setup-mcp.ps1` in PowerShell to automatically configure detected AI clients:
+### From the editor
+
+Open `Tools > AI Assistant (MCP)`. The submenu shows whether this editor instance is reachable on its AI control port and lists every supported client with its current state:
+
+- Cursor
+- Claude Desktop
+- Codex
+- Windsurf
+- VS Code (Cline)
+
+Click a client to add or remove the `worldengine` server entry. `Apply to Detected Clients` configures every client found on the machine; `Remove from All Clients` deletes only the `worldengine` entry and preserves other MCP servers.
+
+### From PowerShell
 
 ```powershell
-# Configure all installed clients (Cursor, Claude Desktop, Codex, Windsurf, Cline)
+# Configure every supported client
 .\Launcher\WeMcp\setup-mcp.ps1
 
-# Configure specific client
+# Configure only clients detected on this machine
+.\Launcher\WeMcp\setup-mcp.ps1 -OnlyInstalled
+
+# Configure one client
 .\Launcher\WeMcp\setup-mcp.ps1 -TargetClient cursor
+
+# Remove the worldengine entry from all clients
+.\Launcher\WeMcp\setup-mcp.ps1 -Action remove
 ```
 
-## Core Ergonomics & Features
+Configuration locations:
+
+| Client | File | Format |
+| --- | --- | --- |
+| Cursor (workspace) | `<project>/.cursor/mcp.json` | JSON |
+| Cursor (global) | `%USERPROFILE%/.cursor/mcp.json` | JSON |
+| Claude Desktop | `%APPDATA%/Claude/claude_desktop_config.json` | JSON |
+| Codex | `%USERPROFILE%/.codex/config.toml` | TOML (`[mcp_servers.worldengine]`) |
+| Windsurf | `%USERPROFILE%/.codeium/windsurf/mcp_config.json` | JSON |
+| VS Code (Cline) | `%APPDATA%/Code/User/globalStorage/saoudrizwan.claude-dev/settings/cline_mcp_settings.json` | JSON |
+
+Restart the AI client after changing its configuration. The setup script writes a managed block for Codex and leaves unrelated tables untouched; `-Action remove` restores the file without the block.
+
+## Does the Editor Need to Be Running?
+
+No. WeMcp connects lazily on the first tool call:
+
+1. If `Editor.exe` is listening on the configured port (default `8089`), WeMcp attaches to that live session.
+2. Otherwise it launches `Editor.exe --headless --ai-control=8089` inside a Windows Job Object (`KILL_ON_JOB_CLOSE`), so the hidden host is reclaimed when WeMcp exits.
+3. If no host binary can be found, it falls back to an embedded read-only registry (`core` commands only).
+
+The interactive editor only opens the control port when `Editor > Preferences > Automation > AI Control Port` is non-zero, or when it is started with `--ai-control=8089`. With the default value of `0`, an AI client connects to a hidden editor instead of the window on screen. Use `Tools > AI Assistant (MCP) > Enable AI Control on This Editor` and restart the editor to attach clients to the visible session.
+
+Progress and failures are written to `<project>/.we/ai/mcp-setup.log` (configuration) and `<project>/.we/ai/mcp-boot.log` (host connection).
+
+## Core Features
 
 ### 1. High-Throughput Batch Execution (`batch_execute`)
-Eliminates multi-turn LLM roundtrip latency by executing multiple commands in a single request:
+
 ```json
 {
   "tool": "batch_execute",
@@ -53,29 +93,31 @@ Eliminates multi-turn LLM roundtrip latency by executing multiple commands in a 
 ```
 
 ### 2. Dynamic Tool Groups (`manage_tools`)
-To minimize context token consumption, 70+ tools are divided into logical groups. Default active groups: `core`, `scene`, `asset`, `playtest`.
 
-- `manage_tools(action="list_groups")`: Inspect group status.
-- `manage_tools(action="activate", group="vfx")`: Dynamically expose VFX tools and notify client.
-- `manage_tools(action="deactivate", group="vfx")`: Hide domain tools.
+Tools are divided into groups to keep the advertised surface small. Default active groups: `core`, `scene`, `asset`, `playtest`.
+
+- `manage_tools(action="list_groups")`
+- `manage_tools(action="activate", group="vfx")`
+- `manage_tools(action="deactivate", group="vfx")`
 
 Available groups: `core`, `scene`, `asset`, `playtest`, `vfx`, `audio`, `navmesh`, `ui`, `profiling`.
 
-### 3. Native MCP Resources (Zero-Turn Context)
-Inspect engine capabilities and schemas without spending tool-call turns:
-- `worldengine://project/info`: Engine version, project root directory, host mode.
-- `worldengine://schemas`: Registered ECS component schemas.
-- `worldengine://api/stubs`: Complete `WorldEngineAPI.luau` scripting stubs.
-- `worldengine://tool-groups`: Catalog of active and available tool groups.
+### 3. Native MCP Resources
 
-### 4. Zero-Dependency & Self-Healing Lifecycle
-- Pure native C++17 single-bundle architecture. No Python, uv, Node.js, or npm required.
-- Self-locating relative path resolution.
-- Automatically connects to running `Editor.exe` (port 8089) or launches `--headless` host inside a Windows Job Object (`KILL_ON_JOB_CLOSE`) to ensure zero orphaned background processes.
+- `worldengine://project/info`: engine version, project root, host mode.
+- `worldengine://schemas`: registered ECS component schemas.
+- `worldengine://api/stubs`: complete `WorldEngineAPI.luau` scripting stubs.
+- `worldengine://tool-groups`: active and available tool groups.
+
+### 4. Lifecycle
+
+- Native C++17, no Python, Node.js, or npm dependency.
+- Self-locating binary and project paths.
+- Loopback-only control channel.
 
 ### 5. High-Level 2D/3D Scene Authoring (`scene.spawn_*`)
-Eliminates multi-turn LLM component assembly by providing instant scaffolding tools for common 2D and 3D game elements in a single tool call:
-- `scene.spawn_whitebox`: Rapidly generate 3D blockout geometry (`cube`, `sphere`, `cylinder`, `capsule`, `plane`) complete with Transform, MeshRenderer, Material color, and Jolt Collider.
-- `scene.spawn_sprite2d`: Instantly instantiate 2D sprites with Transform, SpriteComponent, texture asset path, sorting order, and Box2D colliders.
-- `scene.spawn_tilemap2d`: Generate 2D tilemap chunks with cell sizing, atlas mapping, default fill tiles, and auto-synthesized collision contours.
-- `scene.spawn_light`: Spawn 3D or 2D lighting entities (`point`, `directional`, `spot`, `point2d`, `global2d`) with color, intensity, and attenuation radius.
+
+- `scene.spawn_whitebox`: Transform, MeshRenderer, material color, and collider for cube/sphere/cylinder/capsule/plane.
+- `scene.spawn_sprite2d`: sprite, sorting order, and optional Box2D collider.
+- `scene.spawn_tilemap2d`: tilemap chunk with atlas mapping and synthesized collision.
+- `scene.spawn_light`: point, directional, spot, point2d, and global2d lights.

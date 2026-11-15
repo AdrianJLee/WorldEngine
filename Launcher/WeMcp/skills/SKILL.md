@@ -9,8 +9,8 @@ This skill explains how to effectively operate WorldEngine through its Model Con
 
 ## 1. Architecture & Protocol
 - **Transport**: Standard IO (JSON-RPC 2.0).
-- **Binary**: Native C++ executable located at `tools/we-mcp/bin/we-mcp.exe` (accompanied by `WorldRuntime.dll`).
-- **Bridge**: Automatically connects to the interactive `Editor.exe` (port 8089) or auto-spawns `--headless` Editor inside a Windows Job Object.
+- **Binary**: Native C++ executable at `build/x64-Debug/Launcher/Debug/WeMcp.exe` (accompanied by `WorldRuntime.dll`).
+- **Bridge**: Connects to `Editor.exe` on the AI control port (8089) when it is listening; otherwise it spawns a hidden `--headless` editor inside a Windows Job Object.
 
 ## 2. High-Throughput Operations (`batch_execute`)
 Never issue multiple back-and-forth roundtrips to create and configure an entity. Bundle them into a single `batch_execute` call:

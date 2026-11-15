@@ -42,6 +42,7 @@
 #include "World/WUI/WuiDock.h"
 #include "World/WUI/WuiWidgets.h"
 
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <set>
@@ -328,6 +329,9 @@ namespace World
 		void SaveLayout();
 
 		void DrawMenuBar(Wui::WuiContext& ctx);
+		void BeginMcpSetup(const std::string& targetClient, const std::string& action, bool onlyInstalled, const std::string& displayName);
+		void PollMcpSetup();
+		void OpenMcpLogFolder();
 		void FlushDeferredMenuDraws(Wui::WuiContext& ctx);
 		void DrawPrefabBar(Wui::WuiContext& ctx, float y);
 		void DrawModals(Wui::WuiContext& ctx);
@@ -589,6 +593,14 @@ namespace World
 		std::string m_ActiveMenuSubmenu;
 		float m_MenuScrollY = 0.0f;
 		std::vector<Wui::WuiDrawCommand> m_DeferredMenuCommands;
+		struct McpSetupJob
+		{
+			std::uintptr_t Process = 0;
+			std::string DisplayName;
+			double StartedAt = 0.0;
+			bool Active = false;
+		};
+		McpSetupJob m_McpSetupJob;
 		Wui::WuiContext* m_Ctx = nullptr;
 
 		struct ImportTreeRow

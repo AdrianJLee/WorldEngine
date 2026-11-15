@@ -58,10 +58,17 @@
   "notice.build_entry.no_project": "当前没有打开项目 —— 请先打开或新建一个项目。",
   "notice.build_entry.copied": "构建指引已复制到剪贴板。",
   "notice.build_entry.explorer_failed": "打不开项目目录:{path}",
-  "notice.tools.mcp_configured": "已完成 AI 助手 MCP 配置（Cursor、Claude Desktop、Codex、Windsurf、Cline）。请重启对应客户端以连接引擎。",
-  "notice.tools.mcp_failed": "启动 MCP 配置脚本失败",
-  "notice.tools.mcp_script_missing": "未找到 setup-mcp.ps1 脚本",
   "notice.project.recent_cleared": "已清空最近项目列表",
   "status.assets.loading": "正在加载资产",
-  "notice.new_material.open_failed": "无法打开新建材质向导。"
+  "notice.new_material.open_failed": "无法打开新建材质向导。",
+  "notice.tools.mcp_running": "正在应用 MCP 配置({target})…",
+  "notice.tools.mcp_done": "MCP 配置已完成({target})。请重启对应 AI 客户端以重新连接。",
+  "notice.tools.mcp_failed_code": "MCP 配置失败({target},退出码 {code})。详情见 .we/ai/mcp-setup.log。",
+  "notice.tools.mcp_busy": "MCP 配置正在执行,请稍候。",
+  "notice.tools.mcp_timeout": "MCP 配置超时({target})。详情见 .we/ai/mcp-setup.log。",
+  "notice.tools.mcp_script_missing": "未找到 Launcher/WeMcp/setup-mcp.ps1,无法配置 MCP 客户端。",
+  "notice.tools.mcp_launch_failed": "无法启动 MCP 配置脚本(错误 {code})。",
+  "notice.tools.mcp_log_failed": "无法写入 MCP 配置日志:{path}。",
+  "notice.tools.mcp_pref_failed": "无法保存编辑器偏好:{error}。",
+  "notice.tools.mcp_restart_required": "已开启 8089 AI 控制端口。请重启编辑器后生效。"
 }

@@ -1,9 +1,9 @@
 {
   "mcpServers": {
     "worldengine": {
-      "command": "E:\\WorldEngine\\tools\\we-mcp\\bin\\we-mcp.exe",
+      "command": "<ENGINE_ROOT>/build/x64-Debug/Launcher/Debug/WeMcp.exe",
       "args": [
-        "--project=E:\\WorldEngine\\projects\\default",
+        "--project=<PROJECT_ROOT>",
         "--port=8089",
         "--role=producer"
       ]
