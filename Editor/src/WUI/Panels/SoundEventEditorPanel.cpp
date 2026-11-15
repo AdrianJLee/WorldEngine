@@ -571,7 +571,7 @@ namespace World
 		}
 		else
 		{
-			Wui::Label(ctx, { statusRect.X + 10.0f, statusRect.Y + 6.0f }, ". YAML .",
+			Wui::Label(ctx, { statusRect.X + 10.0f, statusRect.Y + 6.0f }, "Ready. Switch seamlessly between the property inspector and YAML source mode.",
 				theme.TextMuted, 11.0f);
 		}
 	}

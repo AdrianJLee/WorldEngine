@@ -451,11 +451,11 @@ namespace World
 			if (m_Foliage)
 			{
 				const uint32_t cleared = m_Foliage->ClearPCGInstances();
-				m_StatusFeedback = "Cleared " + std::to_string(cleared) + "PCG ,.";
+				m_StatusFeedback = "Cleared " + std::to_string(cleared) + " PCG-generated foliage instances.";
 				host.MarkDocumentDirty();
 			}
 		}
-		Wui::Tooltip(ctx, { startX, curY, contentW, btnH }, "PCG ,100%");
+		Wui::Tooltip(ctx, { startX, curY, contentW, btnH }, "Remove only PCG-generated foliage; preserve 100% of hand-painted plants.");
 		curY += btnH + 8.0f;
 
 		const float itemH = 26.0f;
@@ -723,7 +723,7 @@ namespace World
 				curY += 26.0f;
 
 				Wui::Label(ctx, { inspX, curY + 4.0f }, "Terrain layer filter (splatmap weight):", theme.Accent, theme.FontSizeSmall);
-				Wui::Tooltip(ctx, { inspX, curY, inspW, 22.0f }, "Splatmap : ≥ 25% .");
+				Wui::Tooltip(ctx, { inspX, curY, inspW, 22.0f }, "Filter by the terrain splatmap weight at the brush: scatter only where checked layers are >= 25% (for example, grass only on grass, not cliffs).");
 				curY += 22.0f;
 
 				Ref<Scene> activeScene = host.GetActiveScene();
@@ -1011,7 +1011,7 @@ namespace World
 			auto view = activeScene->GetRegistry().view<TransformComponent, FoliageInteractionComponent>();
 			if (view.begin() == view.end())
 			{
-				Wui::Label(ctx, { startX + 8.0f, curY }, "FoliageInteractionComponent .", theme.TextMuted, theme.FontSizeSmall);
+				Wui::Label(ctx, { startX + 8.0f, curY }, "No entity with FoliageInteractionComponent in the current scene.", theme.TextMuted, theme.FontSizeSmall);
 				curY += 22.0f;
 			}
 			else
@@ -1101,11 +1101,11 @@ namespace World
 			if (m_Foliage)
 			{
 				const uint32_t cleared = m_Foliage->ClearPCGInstances();
-				m_StatusFeedback = "Cleared " + std::to_string(cleared) + "PCG ,.";
+				m_StatusFeedback = "Cleared " + std::to_string(cleared) + " PCG-generated foliage instances.";
 				host.MarkDocumentDirty();
 			}
 		}
-		Wui::Tooltip(ctx, { startX, curY, contentW, 28.0f }, "PCG ,");
+		Wui::Tooltip(ctx, { startX, curY, contentW, 28.0f }, "Remove only PCG-generated foliage; hand-painted plants are untouched.");
 		curY += 34.0f;
 	}
 
@@ -1116,7 +1116,7 @@ namespace World
 
 		if (!m_BoundEntity.IsValid() || !m_BoundEntity.HasComponent<FoliageComponent>())
 		{
-			Wui::Label(ctx, { startX, curY + 4.0f }, "FoliageComponent .", theme.Warning, theme.FontSizeSmall);
+			Wui::Label(ctx, { startX, curY + 4.0f }, "No FoliageComponent entity found in the active scene.", theme.Warning, theme.FontSizeSmall);
 			curY += 26.0f;
 			return;
 		}
@@ -1164,7 +1164,7 @@ namespace World
 		{
 			host.MarkDocumentDirty();
 		}
-		Wui::Tooltip(ctx, { startX + 120.0f, curY, contentW - 120.0f, 22.0f }, "Screen-Door , LOD");
+		Wui::Tooltip(ctx, { startX + 120.0f, curY, contentW - 120.0f, 22.0f }, "Screen-door dithering for smooth LOD transitions");
 		curY += 28.0f;
 
 		bool castShadow = (comp.CastShadow != 0);

@@ -2658,7 +2658,7 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			m_LODStatusMessage = "3 (LOD1: 50%, LOD2: 25%)";
 			m_LODStatusIsError = false;
 		}
-		Wui::Tooltip(ctx, p3Rect, "3 :Base (100%), LOD1 (50% 25m), LOD2 (25% 60m)");
+		Wui::Tooltip(ctx, p3Rect, "Apply the common 3-level profile: Base (100%), LOD1 (50% 25m), LOD2 (25% 60m).");
 
 		const Wui::WuiRect p4Rect { x + (pBtnW + gapSmall), y, pBtnW, rowBtnH };
 		if (Wui::Button(ctx, Wui::HashId("model.lod.preset_4"), p4Rect, "[Detailed 4 Levels]", theme))
@@ -2669,7 +2669,7 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			m_LODStatusMessage = "Applied the detailed 4-level preset (60% / 35% / 15%)";
 			m_LODStatusIsError = false;
 		}
-		Wui::Tooltip(ctx, p4Rect, "4 :Base, LOD1 (60% 20m), LOD2 (35% 45m), LOD3 (15% 80m)");
+		Wui::Tooltip(ctx, p4Rect, "Apply the detailed 4-level profile: Base, LOD1 (60% 20m), LOD2 (35% 45m), LOD3 (15% 80m).");
 
 		const Wui::WuiRect p6Rect { x + (pBtnW + gapSmall) * 2.0f, y, pBtnW, rowBtnH };
 		if (Wui::Button(ctx, Wui::HashId("model.lod.preset_6"), p6Rect, "[Next-Gen 6 Levels]", theme))
@@ -2704,7 +2704,7 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			m_LODStatusMessage = "8 LOD";
 			m_LODStatusIsError = false;
 		}
-		Wui::Tooltip(ctx, p8Rect, "8 LOD : Base LOD8 8");
+		Wui::Tooltip(ctx, p8Rect, "Apply all 8 LOD levels: Base through LOD8");
 
 		y += rowBtnH + 16.0f;
 
@@ -2842,7 +2842,7 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 				}
 			}
 		}
-		Wui::Tooltip(ctx, genBtnRect, "QEM 1~8 ,UI 60+ FPS");
+		Wui::Tooltip(ctx, genBtnRect, "QEM decimation levels 1-8; UI target 60+ FPS");
 
 		const Wui::WuiRect saveBtnRect { x + actionBtnW + 8.0f, y, actionBtnW, actionBtnH };
 		std::string saveBtnText = "[Save LOD Files]" + std::to_string(m_LODConfigs.size()) + "LOD";
@@ -3172,7 +3172,7 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			const Wui::WuiRect restRect { x, y, width, 22.0f };
 			Wui::Checkbox(ctx, Wui::HashId("model.col.rest_pose_chk"), restRect,
 				"Rest Pose /", m_PreviewRestPose, theme);
-			Wui::Tooltip(ctx, restRect, "T-Pose ,.,.");
+			Wui::Tooltip(ctx, restRect, "When enabled, force the standard T-pose bind pose; compound hulls stay aligned with the mesh. When disabled, play skeletal animation in the viewport and let compound hull limbs follow joints.");
 			y += 28.0f;
 
 			const float skinCardH = 44.0f;

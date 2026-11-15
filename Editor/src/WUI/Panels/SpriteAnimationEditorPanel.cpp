@@ -327,13 +327,13 @@ namespace World
 		// 1. Top Bar: Header, Playback Transport Controls, Save button
 		const Wui::WuiRect topBar { rect.X + 8.0f, curY, rect.W - 16.0f, 32.0f };
 		Wui::BarSurface(ctx, topBar, theme.PanelHeader, theme.Border);
-		Wui::Label(ctx, { topBar.X + 10.0f, topBar.Y + 7.0f }, "2D (Sprite Animation Workstation)", theme.Accent, 13.5f);
+		Wui::Label(ctx, { topBar.X + 10.0f, topBar.Y + 7.0f }, "2D Sprite Animation Workstation", theme.Accent, 13.5f);
 
 		std::string pathText = "Asset: " + m_LogicalPath;
 		Wui::Label(ctx, { topBar.X + 340.0f, topBar.Y + 8.0f }, pathText, theme.TextMuted, 11.0f);
 
 		const Wui::WuiRect btnInst { topBar.X + topBar.W - 246.0f, topBar.Y + 4.0f, 128.0f, 24.0f };
-		Wui::Tooltip(ctx, btnInst, "SpriteComponent SpriteAnimatorComponent (anim.btn.instantiate)");
+		Wui::Tooltip(ctx, btnInst, "Create a sprite entity with SpriteComponent and SpriteAnimatorComponent in the current scene");
 		if (Wui::Button(ctx, Wui::HashId("anim.btn.instantiate"), btnInst, "🏗 Place in Current Scene", theme))
 		{
 			if (m_Dirty)
@@ -365,7 +365,7 @@ namespace World
 		}
 
 		const Wui::WuiRect btnSave { topBar.X + topBar.W - 110.0f, topBar.Y + 4.0f, 102.0f, 24.0f };
-		Wui::Tooltip(ctx, btnSave, ".wanim (anim.btn.save)");
+		Wui::Tooltip(ctx, btnSave, "Save the animation (.wanim)");
 		if (Wui::Button(ctx, Wui::HashId("anim.btn.save"), btnSave, m_Dirty ? "💾 Save Animation *" : "💾 Save Animation", theme))
 		{
 			Save();
@@ -381,7 +381,7 @@ namespace World
 
 		// Play / Pause
 		const Wui::WuiRect btnPlay { cX, ctrlBar.Y + 5.0f, 76.0f, 24.0f };
-		Wui::Tooltip(ctx, btnPlay, "(anim.btn.play)");
+		Wui::Tooltip(ctx, btnPlay, "Play or pause the animation");
 		if (Wui::Button(ctx, Wui::HashId("anim.btn.play"), btnPlay, m_IsPlaying ? "❚❚ Pause" : "▶ Play", theme))
 		{
 			m_IsPlaying = !m_IsPlaying;
@@ -390,7 +390,7 @@ namespace World
 
 		// Reset
 		const Wui::WuiRect btnReset { cX, ctrlBar.Y + 5.0f, 68.0f, 24.0f };
-		Wui::Tooltip(ctx, btnReset, "0 frames (anim.btn.reset)");
+		Wui::Tooltip(ctx, btnReset, "Reset playback to frame 0");
 		if (Wui::Button(ctx, Wui::HashId("anim.btn.reset"), btnReset, "■ Reset", theme))
 		{
 			Reset();
@@ -399,7 +399,7 @@ namespace World
 
 		// Prev / Next
 		const Wui::WuiRect btnPrev { cX, ctrlBar.Y + 5.0f, 72.0f, 24.0f };
-		Wui::Tooltip(ctx, btnPrev, "(anim.btn.prev_frame)");
+		Wui::Tooltip(ctx, btnPrev, "Go to the previous frame");
 		if (Wui::Button(ctx, Wui::HashId("anim.btn.prev_frame"), btnPrev, "◀ Previous Frame", theme))
 		{
 			PrevFrame();
@@ -407,7 +407,7 @@ namespace World
 		cX += 78.0f;
 
 		const Wui::WuiRect btnNext { cX, ctrlBar.Y + 5.0f, 72.0f, 24.0f };
-		Wui::Tooltip(ctx, btnNext, "(anim.btn.next_frame)");
+		Wui::Tooltip(ctx, btnNext, "Go to the next frame");
 		if (Wui::Button(ctx, Wui::HashId("anim.btn.next_frame"), btnNext, "▶ Next Frame", theme))
 		{
 			NextFrame();
@@ -418,7 +418,7 @@ namespace World
 		Wui::Label(ctx, { cX, ctrlBar.Y + 9.0f }, "FPS:", theme.TextMuted, 11.5f);
 		cX += 34.0f;
 		const Wui::WuiRect fpsRect { cX, ctrlBar.Y + 5.0f, 54.0f, 24.0f };
-		Wui::Tooltip(ctx, fpsRect, "FPS (anim.field.fps)");
+		Wui::Tooltip(ctx, fpsRect, "Playback frame rate (FPS)");
 		float oldFps = m_FrameRate;
 		if (Wui::DragFloat(ctx, Wui::HashId("anim.field.fps"), fpsRect, m_FrameRate, 0.5f, 1.0f, 60.0f, theme))
 		{
@@ -437,7 +437,7 @@ namespace World
 		else if (m_LoopMode == AnimationLoopMode::PingPong) loopStr = "(PingPong)";
 
 		const Wui::WuiRect btnLoop { cX, ctrlBar.Y + 5.0f, 100.0f, 24.0f };
-		Wui::Tooltip(ctx, btnLoop, "Loop mode: Loop / Once / PingPong (anim.btn.loop_mode)");
+		Wui::Tooltip(ctx, btnLoop, "Loop mode: Loop / Once / PingPong");
 		if (Wui::Button(ctx, Wui::HashId("anim.btn.loop_mode"), btnLoop, loopStr, theme))
 		{
 			if (m_LoopMode == AnimationLoopMode::Loop) m_LoopMode = AnimationLoopMode::Once;
@@ -469,13 +469,13 @@ namespace World
 		Wui::PanelBackground(ctx, leftCol, theme.ContentBg, 4.0f);
 
 		float alY = leftCol.Y + 8.0f;
-		Wui::Label(ctx, { leftCol.X + 10.0f, alY }, "(Atlas Binding)", theme.Text, 12.0f);
+		Wui::Label(ctx, { leftCol.X + 10.0f, alY }, "Atlas Binding", theme.Text, 12.0f);
 		alY += 22.0f;
 
 		// Atlas path dropdown
 		Wui::Label(ctx, { leftCol.X + 10.0f, alY + 3.0f }, "Linked atlas:", theme.TextMuted, 11.0f);
 		const Wui::WuiRect atlasRect { leftCol.X + 70.0f, alY, leftCol.W - 78.0f, 22.0f };
-		Wui::Tooltip(ctx, atlasRect, "2D (.watlas), (anim.field.atlas_path)");
+		Wui::Tooltip(ctx, atlasRect, "Select the sprite atlas (.watlas) that provides the frames");
 		const auto& atlasPaths = Editor::AssetCatalog::PathsForName("SpriteAtlas");
 		std::vector<std::string> atlasOptions;
 		atlasOptions.push_back("(none)");
@@ -502,7 +502,7 @@ namespace World
 
 		// One-click import all slices from atlas button
 		const Wui::WuiRect btnImportAll { leftCol.X + 6.0f, alY, leftCol.W - 12.0f, 22.0f };
-		Wui::Tooltip(ctx, btnImportAll, "(anim.btn.import_all)");
+		Wui::Tooltip(ctx, btnImportAll, "Import every atlas slice as a frame");
 		if (Wui::Button(ctx, Wui::HashId("anim.btn.import_all"), btnImportAll, "📥 Import All Atlas Slices as Frames", theme))
 		{
 			ImportAllAtlasSlices();
@@ -521,7 +521,7 @@ namespace World
 		const float fBtnHalfW = (leftCol.W - 20.0f) * 0.5f;
 
 		const Wui::WuiRect btnAddF { leftCol.X + 6.0f, alY, fBtnHalfW, 22.0f };
-		Wui::Tooltip(ctx, btnAddF, "(anim.btn.add_frame)");
+		Wui::Tooltip(ctx, btnAddF, "Add a new frame");
 		if (Wui::Button(ctx, Wui::HashId("anim.btn.add_frame"), btnAddF, "+ Add Frame", theme))
 		{
 			std::string defSub = m_EditFrameSub.empty() ? ("frame_" + std::to_string(fCount)) : m_EditFrameSub;
@@ -530,7 +530,7 @@ namespace World
 		}
 
 		const Wui::WuiRect btnDelF { leftCol.X + 10.0f + fBtnHalfW, alY, fBtnHalfW, 22.0f };
-		Wui::Tooltip(ctx, btnDelF, "(anim.btn.del_frame)");
+		Wui::Tooltip(ctx, btnDelF, "Delete the selected frame");
 		if (Wui::Button(ctx, Wui::HashId("anim.btn.del_frame"), btnDelF, "✖ Delete Frame", theme))
 		{
 			if (m_SelectedFrameIndex >= 0)
@@ -658,7 +658,7 @@ namespace World
 			const Wui::WuiRect inspBox { rightX, inspY, rightW, inspH };
 			Wui::PanelBackground(ctx, inspBox, theme.ContentBg, 4.0f);
 
-			Wui::Label(ctx, { inspBox.X + 12.0f, inspBox.Y + 8.0f }, "(Frame Inspector)", theme.Text, 12.5f);
+			Wui::Label(ctx, { inspBox.X + 12.0f, inspBox.Y + 8.0f }, "Frame Inspector", theme.Text, 12.5f);
 
 			float fieldY = inspBox.Y + 28.0f;
 			if (m_SelectedFrameIndex >= 0 && m_Animation &&
@@ -667,7 +667,7 @@ namespace World
 				bool fieldsChanged = false;
 
 				// SubTexture Name input
-				Wui::Label(ctx, { inspBox.X + 12.0f, fieldY + 3.0f }, "(SubTexture):", theme.TextMuted, 11.5f);
+				Wui::Label(ctx, { inspBox.X + 12.0f, fieldY + 3.0f }, "SubTexture:", theme.TextMuted, 11.5f);
 				const Wui::WuiRect subRect { inspBox.X + 140.0f, fieldY, std::min(240.0f, inspBox.W - 160.0f), 22.0f };
 				std::string oldSub = m_EditFrameSub;
 				if (Wui::TextField(ctx, Wui::HashId("anim.field.sub"), subRect, m_EditFrameSub, theme) || m_EditFrameSub != oldSub)
@@ -699,7 +699,7 @@ namespace World
 				}
 
 				// Duration (s) input
-				Wui::Label(ctx, { inspBox.X + 12.0f, fieldY + 3.0f }, "(Duration s):", theme.TextMuted, 11.5f);
+				Wui::Label(ctx, { inspBox.X + 12.0f, fieldY + 3.0f }, "Duration (s):", theme.TextMuted, 11.5f);
 				const Wui::WuiRect durRect { inspBox.X + 140.0f, fieldY, 90.0f, 22.0f };
 				if (Wui::DragFloat(ctx, Wui::HashId("anim.field.dur"), durRect, m_EditFrameDuration, 0.01f, 0.01f, 10.0f, theme))
 				{
@@ -708,7 +708,7 @@ namespace World
 				fieldY += 26.0f;
 
 				// Event Tag input
-				Wui::Label(ctx, { inspBox.X + 12.0f, fieldY + 3.0f }, "(Event Tag):", theme.TextMuted, 11.5f);
+				Wui::Label(ctx, { inspBox.X + 12.0f, fieldY + 3.0f }, "Event Tag:", theme.TextMuted, 11.5f);
 				const Wui::WuiRect evtRect { inspBox.X + 140.0f, fieldY, std::min(240.0f, inspBox.W - 160.0f), 22.0f };
 				std::string oldEvt = m_EditFrameEvent;
 				if (Wui::TextField(ctx, Wui::HashId("anim.field.evt"), evtRect, m_EditFrameEvent, theme) || m_EditFrameEvent != oldEvt)

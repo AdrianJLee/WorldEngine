@@ -7,11 +7,11 @@
 
 namespace World
 {
-	// 游戏 HUD 示例:证明游戏 UI 与编辑器共用同一套 WUI 控件库。
+	// Sample game HUD: proves game UI and the editor share the same WUI widget library.
 	void DrawGameHud(Wui::WuiContext& ctx, size_t entityCount);
 
-	// T5c 流量加载界面:资产还在后台解析时覆盖全屏(名称 + 进度),解析完由宿主停止调用。
-	// 与 HUD 同一套 WUI 控件 —— 不需要第二份 UI 实现。
+	// T5c streaming loading overlay: covers the screen while assets load in the background (name + progress); the host stops calling it when done.
+	// Uses the same WUI controls as the HUD — no second UI implementation is needed.
 	void DrawLoadingOverlay(Wui::WuiContext& ctx, std::size_t pending, std::size_t failed,
 		const std::string& summary);
 }

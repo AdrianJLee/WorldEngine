@@ -539,16 +539,42 @@ namespace World::Editor
 		{
 			const fs::path source = layerDirectory / language;
 			std::error_code ec;
-			if (!fs::is_directory(source, ec))
-				return 0;
+			const bool sourcePresent = fs::is_directory(source, ec);
 			size_t copied = 0;
-			for (const fs::directory_entry& entry : fs::recursive_directory_iterator(source,
-				fs::directory_options::skip_permission_denied, ec))
+			if (sourcePresent)
 			{
-				std::error_code entryEc;
-				if (!entry.is_regular_file(entryEc) || entry.path().extension() != ".json")
-					continue;
-				const fs::path target = destination / entry.path().lexically_relative(source);
+				for (const fs::directory_entry& entry : fs::recursive_directory_iterator(source,
+					fs::directory_options::skip_permission_denied, ec))
+				{
+					std::error_code entryEc;
+					if (!entry.is_regular_file(entryEc) || entry.path().extension() != ".json")
+						continue;
+					const fs::path target = destination / entry.path().lexically_relative(source);
+					std::error_code directoryEc;
+					fs::create_directories(target.parent_path(), directoryEc);
+					if (directoryEc)
+					{
+						error = "cannot create " + target.parent_path().string() + ": " + directoryEc.message();
+						return copied;
+					}
+					std::error_code copyEc;
+					fs::copy_file(entry.path(), target, fs::copy_options::overwrite_existing, copyEc);
+					if (copyEc)
+					{
+						error = "cannot copy " + entry.path().string() + ": " + copyEc.message();
+						return copied;
+					}
+					++copied;
+				}
+				if (ec && error.empty())
+					error = "cannot scan " + source.string() + ": " + ec.message();
+			}
+
+			const fs::path literal = layerDirectory / "literals" / (language + ".json");
+			std::error_code literalEc;
+			if (fs::is_regular_file(literal, literalEc))
+			{
+				const fs::path target = destination.parent_path() / "literals" / (language + ".json");
 				std::error_code directoryEc;
 				fs::create_directories(target.parent_path(), directoryEc);
 				if (directoryEc)
@@ -557,16 +583,14 @@ namespace World::Editor
 					return copied;
 				}
 				std::error_code copyEc;
-				fs::copy_file(entry.path(), target, fs::copy_options::overwrite_existing, copyEc);
+				fs::copy_file(literal, target, fs::copy_options::overwrite_existing, copyEc);
 				if (copyEc)
 				{
-					error = "cannot copy " + entry.path().string() + ": " + copyEc.message();
+					error = "cannot copy " + literal.string() + ": " + copyEc.message();
 					return copied;
 				}
 				++copied;
 			}
-			if (ec && error.empty())
-				error = "cannot scan " + source.string() + ": " + ec.message();
 			return copied;
 		}
 

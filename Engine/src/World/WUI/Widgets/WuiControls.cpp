@@ -2,6 +2,7 @@
 #include "World/WUI/Widgets/WuiControls.h"
 
 #include "World/WUI/WuiWidgets.h"
+#include "World/WUI/WuiLocalization.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -74,7 +75,7 @@ namespace World::Wui
 			const WuiRect panel { mouse.x + 12.0f, mouse.y + 18.0f, width, 22.0f };
 			ctx.PushOverlay();
 			DrawPanelSurface(ctx, panel, theme);
-			PushText(ctx, { panel.X + 8.0f, panel.Y + 4.0f, 0, 0 }, Tooltip, theme.Text, 14.0f);
+			PushText(ctx, { panel.X + 8.0f, panel.Y + 4.0f, 0, 0 }, LocalizeLiteral(Tooltip), theme.Text, 14.0f);
 			ctx.PopOverlay();
 		}
 
@@ -97,7 +98,7 @@ namespace World::Wui
 		const bool value = Value ? *Value : false;
 		const WuiColor textColor = Disabled ? theme.TextMuted : theme.Text;
 
-		PushText(ctx, { m_Rect.X, m_Rect.Y + (m_Rect.H - 15.0f) * 0.5f, 0, 0 }, Label, textColor, 15.0f);
+		PushText(ctx, { m_Rect.X, m_Rect.Y + (m_Rect.H - 15.0f) * 0.5f, 0, 0 }, LocalizeLiteral(Label), textColor, 15.0f);
 
 		const float trackW = 34.0f;
 		const float trackH = 16.0f;
@@ -220,7 +221,7 @@ namespace World::Wui
 		}
 
 		PushText(ctx, { textX, m_Rect.Y + (m_Rect.H - 14.0f) * 0.5f, 0, 0 },
-			Label, Disabled ? theme.TextMuted : theme.Text, 14.0f, Selected);
+			LocalizeLiteral(Label), Disabled ? theme.TextMuted : theme.Text, 14.0f, Selected);
 
 		if (Clicked(ctx))
 		{
@@ -256,7 +257,7 @@ namespace World::Wui
 		}
 
 		PushText(ctx, { arrowRect.X + 18.0f, m_Rect.Y + (m_Rect.H - 14.0f) * 0.5f, 0, 0 },
-			Label, Disabled ? theme.TextMuted : theme.Text, 14.0f, Selected);
+			LocalizeLiteral(Label), Disabled ? theme.TextMuted : theme.Text, 14.0f, Selected);
 
 		if (Clicked(ctx))
 		{
@@ -305,7 +306,7 @@ namespace World::Wui
 				ctx.Commands().push_back({ WuiDrawKind::Rect, cell, theme.ButtonHover, 0.0f });
 			}
 			PushText(ctx, { cell.X + 10.0f, cell.Y + (cell.H - 15.0f) * 0.5f, 0, 0 },
-				Labels[i], isActive ? theme.Text : theme.TextMuted, 15.0f, isActive);
+				LocalizeLiteral(Labels[i]), isActive ? theme.Text : theme.TextMuted, 15.0f, isActive);
 		}
 
 		if (!Disabled && Selected && ctx.IsClicked(m_Rect))
@@ -344,7 +345,7 @@ namespace World::Wui
 		const WuiRect panel { x, y, width, 22.0f };
 		ctx.PushOverlay();
 		DrawPanelSurface(ctx, panel, theme);
-		PushText(ctx, { panel.X + 8.0f, panel.Y + 4.0f, 0, 0 }, Text, theme.Text, 14.0f);
+		PushText(ctx, { panel.X + 8.0f, panel.Y + 4.0f, 0, 0 }, LocalizeLiteral(Text), theme.Text, 14.0f);
 		ctx.PopOverlay();
 	}
 
@@ -366,7 +367,7 @@ namespace World::Wui
 		const WuiColor buttonColor = (open || Active(ctx)) ? theme.ButtonHover : theme.ButtonBg;
 		ctx.Commands().push_back({ WuiDrawKind::Rect, m_Rect, buttonColor, 3.0f });
 		ctx.Commands().push_back({ WuiDrawKind::RectOutline, m_Rect, theme.Border, 3.0f, 1.0f });
-		PushText(ctx, { m_Rect.X + 8.0f, m_Rect.Y + (m_Rect.H - 15.0f) * 0.5f, 0, 0 }, Label, theme.Text, 15.0f);
+		PushText(ctx, { m_Rect.X + 8.0f, m_Rect.Y + (m_Rect.H - 15.0f) * 0.5f, 0, 0 }, LocalizeLiteral(Label), theme.Text, 15.0f);
 
 		if (Clicked(ctx))
 		{

@@ -3,6 +3,7 @@
 
 #include "World/WUI/WuiWidgets.h"
 #include "World/WUI/WuiAccessibility.h"
+#include "World/WUI/WuiLocalization.h"
 #include "World/Core/KeyCodes.h"
 
 #include <algorithm>
@@ -183,7 +184,7 @@ namespace World::Wui
 	void WuiLabel::Paint(WuiPaintContext& context)
 	{
 		WuiDrawCommand command { WuiDrawKind::Text, { m_Rect.X, m_Rect.Y + std::max(0.0f, (m_Rect.H - FontSize) * 0.5f), m_Rect.W, FontSize },
-			Color, 0, 1.0f, Text, FontSize, Bold };
+			Color, 0, 1.0f, LocalizeLiteral(Text), FontSize, Bold };
 		context.Context().Commands().push_back(std::move(command));
 	}
 
@@ -205,6 +206,7 @@ namespace World::Wui
 		RegisterFocusable(context);
 		const bool focused = Id() != 0 && ctx.Focus() == Id();
 		const WuiTheme& theme = CurrentTheme();
+		const std::string localizedLabel = LocalizeLiteral(Label);
 		const bool hovered = ctx.IsHovered(m_Rect);
 		const bool pressed = hovered && ctx.Input().MouseDown[0];
 		const bool keyActivated = focused
@@ -220,12 +222,12 @@ namespace World::Wui
 		float textX = m_Rect.X + resolved.PaddingX;
 		if (CenterLabel)
 		{
-			const float width = ctx.MeasureTextWidth(Label, resolved.FontSize);
+			const float width = ctx.MeasureTextWidth(localizedLabel, resolved.FontSize);
 			textX = m_Rect.X + std::max(2.0f, (m_Rect.W - width) * 0.5f);
 		}
 		ctx.Commands().push_back({ WuiDrawKind::Text,
 			{ textX, m_Rect.Y + (m_Rect.H - resolved.FontSize) * 0.5f, 0, 0 },
-			resolved.Text, 0, 1.0f, Label, resolved.FontSize, resolved.Bold });
+			resolved.Text, 0, 1.0f, localizedLabel, resolved.FontSize, resolved.Bold });
 		if (resolved.FocusRingCovered)
 			DrawFocusRing(ctx, m_Rect, Id(), theme, &resolved.FocusRing);
 		else
@@ -237,7 +239,7 @@ namespace World::Wui
 			node.Window = WuiAccessibility::Get().CurrentWindow();
 			node.Panel = WuiAccessibility::Get().CurrentPanel();
 			node.Kind = "button";
-			node.Label = Label;
+			node.Label = localizedLabel;
 			node.Rect = m_Rect;
 			node.Enabled = Enabled;
 			node.Interactive = Enabled;
@@ -271,7 +273,7 @@ namespace World::Wui
 		const WuiTheme& theme = CurrentTheme();
 		ctx.Commands().push_back({ WuiDrawKind::Rect, box, value ? theme.Accent : theme.ContentBg, 3.0f });
 		ctx.Commands().push_back({ WuiDrawKind::RectOutline, box, theme.BorderStrong, 3.0f, 1.0f });
-		ctx.Commands().push_back({ WuiDrawKind::Text, { box.X + 24, m_Rect.Y + (m_Rect.H - 15.0f) * 0.5f, 0, 0 }, theme.Text, 0, 1.0f, Label, 15.0f, false });
+		ctx.Commands().push_back({ WuiDrawKind::Text, { box.X + 24, m_Rect.Y + (m_Rect.H - 15.0f) * 0.5f, 0, 0 }, theme.Text, 0, 1.0f, LocalizeLiteral(Label), 15.0f, false });
 		PaintFocusRing(context);
 		if (ctx.IsHovered(m_Rect))
 			ctx.SetCursor(WuiCursor::Hand);
@@ -505,8 +507,8 @@ namespace World::Wui
 			node.Window = WuiAccessibility::Get().CurrentWindow();
 			node.Panel = WuiAccessibility::Get().CurrentPanel();
 			node.Kind = "button";
-			node.Label = Label;
-			node.Tooltip = Tooltip;
+			node.Label = LocalizeLiteral(Label);
+			node.Tooltip = LocalizeLiteral(Tooltip);
 			node.Rect = m_Rect;
 			node.Enabled = !Dim;
 			node.Interactive = !Dim;
@@ -517,7 +519,7 @@ namespace World::Wui
 			if (!Dim)
 				ctx.SetCursor(WuiCursor::Hand);
 			if (!Tooltip.empty())
-				ctx.SetTooltip(Tooltip);
+				ctx.SetTooltip(LocalizeLiteral(Tooltip));
 		}
 		if (!Dim && ctx.IsClicked(m_Rect) && OnClick)
 			OnClick();

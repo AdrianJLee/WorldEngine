@@ -426,13 +426,13 @@ namespace World
 		// 1. Top Bar: Header, logical path, Save button
 		const Wui::WuiRect topBar { rect.X + 8.0f, curY, rect.W - 16.0f, 32.0f };
 		Wui::BarSurface(ctx, topBar, theme.PanelHeader, theme.Border);
-		Wui::Label(ctx, { topBar.X + 10.0f, topBar.Y + 7.0f }, "2D (Sprite Atlas Workstation)", theme.Accent, 13.5f);
+		Wui::Label(ctx, { topBar.X + 10.0f, topBar.Y + 7.0f }, "2D Sprite Atlas Workstation", theme.Accent, 13.5f);
 
 		std::string pathText = "Asset: " + m_LogicalPath;
 		Wui::Label(ctx, { topBar.X + 280.0f, topBar.Y + 8.0f }, pathText, theme.TextMuted, 11.0f);
 
 		const Wui::WuiRect btnInst { topBar.X + topBar.W - 246.0f, topBar.Y + 4.0f, 128.0f, 24.0f };
-		Wui::Tooltip(ctx, btnInst, "2D (atlas.btn.instantiate)");
+		Wui::Tooltip(ctx, btnInst, "Create a sprite entity in the current scene");
 		if (Wui::Button(ctx, Wui::HashId("atlas.btn.instantiate"), btnInst, "🏗 Place in Current Scene", theme))
 		{
 			if (m_Dirty)
@@ -463,7 +463,7 @@ namespace World
 		}
 
 		const Wui::WuiRect btnSave { topBar.X + topBar.W - 110.0f, topBar.Y + 4.0f, 102.0f, 24.0f };
-		Wui::Tooltip(ctx, btnSave, ".watlas (atlas.btn.save)");
+		Wui::Tooltip(ctx, btnSave, "Save the sprite atlas (.watlas)");
 		if (Wui::Button(ctx, Wui::HashId("atlas.btn.save"), btnSave, m_Dirty ? "💾 Save Atlas *" : "💾 Save Atlas", theme))
 		{
 			Save();
@@ -480,13 +480,13 @@ namespace World
 		Wui::PanelBackground(ctx, leftCol, theme.ContentBg, 4.0f);
 
 		float lY = leftCol.Y + 8.0f;
-		Wui::Label(ctx, { leftCol.X + 10.0f, lY }, "(Texture Configuration)", theme.Text, 12.0f);
+		Wui::Label(ctx, { leftCol.X + 10.0f, lY }, "Texture Configuration", theme.Text, 12.0f);
 		lY += 22.0f;
 
 		// Texture path dropdown
 		Wui::Label(ctx, { leftCol.X + 10.0f, lY + 3.0f }, "Source texture:", theme.TextMuted, 11.0f);
 		const Wui::WuiRect texRect { leftCol.X + 70.0f, lY, leftCol.W - 78.0f, 22.0f };
-		Wui::Tooltip(ctx, texRect, "Source texture (atlas.field.tex_path)");
+		Wui::Tooltip(ctx, texRect, "Source texture");
 		const auto& texSrcs = Editor::AssetCatalog::PathsFor(EditorAssetKind::TextureSource);
 		const auto& texAssets = Editor::AssetCatalog::PathsFor(EditorAssetKind::TextureAsset);
 		std::vector<std::string> texOptions;
@@ -534,7 +534,7 @@ namespace World
 		// Auto Grid & Alpha Slicing Box
 		const Wui::WuiRect gridBox { leftCol.X + 6.0f, lY, leftCol.W - 12.0f, 84.0f };
 		Wui::PanelBackground(ctx, gridBox, theme.PanelBg, 3.0f);
-		Wui::Label(ctx, { gridBox.X + 8.0f, gridBox.Y + 5.0f }, "(Auto Slicing)", theme.Accent, 11.0f);
+		Wui::Label(ctx, { gridBox.X + 8.0f, gridBox.Y + 5.0f }, "Auto Slicing", theme.Accent, 11.0f);
 
 		// Row 1: Grid Slicing
 		float gX = gridBox.X + 8.0f;
@@ -551,7 +551,7 @@ namespace World
 		gX += 42.0f;
 
 		const Wui::WuiRect btnAutoGrid { gX, gridBox.Y + 25.0f, gridBox.W - (gX - gridBox.X) - 6.0f, 22.0f };
-		Wui::Tooltip(ctx, btnAutoGrid, "(atlas.btn.auto_grid)");
+		Wui::Tooltip(ctx, btnAutoGrid, "Slice the atlas into a uniform grid");
 		if (Wui::Button(ctx, Wui::HashId("atlas.btn.auto_grid"), btnAutoGrid, "⚡ Auto Slice", theme))
 		{
 			AutoGridSlice(m_GridCellW, m_GridCellH);
@@ -566,7 +566,7 @@ namespace World
 		aX += 52.0f;
 
 		const Wui::WuiRect btnAutoAlpha { aX, gridBox.Y + 53.0f, gridBox.W - (aX - gridBox.X) - 6.0f, 22.0f };
-		Wui::Tooltip(ctx, btnAutoAlpha, "Alpha , (atlas.btn.auto_alpha)");
+		Wui::Tooltip(ctx, btnAutoAlpha, "Slice the atlas by transparent regions");
 		if (Wui::Button(ctx, Wui::HashId("atlas.btn.auto_alpha"), btnAutoAlpha, "✂ Alpha", theme))
 		{
 			AutoAlphaSlice(m_AlphaThreshold);
@@ -576,7 +576,7 @@ namespace World
 		// Actions: Add Slice / Delete Slice / Generate Animation (.wanim)
 		const float btnHalfW = (leftCol.W - 20.0f) * 0.5f;
 		const Wui::WuiRect btnAdd { leftCol.X + 6.0f, lY, btnHalfW, 22.0f };
-		Wui::Tooltip(ctx, btnAdd, "(atlas.btn.add)");
+		Wui::Tooltip(ctx, btnAdd, "Add a new slice");
 		if (Wui::Button(ctx, Wui::HashId("atlas.btn.add"), btnAdd, "+ Add Slice", theme))
 		{
 			size_t curCount = m_Atlas ? m_Atlas->GetSubTextureCount() : 0;
@@ -585,7 +585,7 @@ namespace World
 		}
 
 		const Wui::WuiRect btnDel { leftCol.X + 10.0f + btnHalfW, lY, btnHalfW, 22.0f };
-		Wui::Tooltip(ctx, btnDel, "(atlas.btn.del)");
+		Wui::Tooltip(ctx, btnDel, "Delete the selected slice");
 		if (Wui::Button(ctx, Wui::HashId("atlas.btn.del"), btnDel, "✖ Delete Slice", theme))
 		{
 			if (m_SelectedIndex >= 0)
@@ -595,7 +595,7 @@ namespace World
 
 		// One-click generate animation (.wanim) from all slices
 		const Wui::WuiRect btnMakeAnim { leftCol.X + 6.0f, lY, leftCol.W - 12.0f, 22.0f };
-		Wui::Tooltip(ctx, btnMakeAnim, "(.wanim) (atlas.btn.make_anim)");
+		Wui::Tooltip(ctx, btnMakeAnim, "Create an animation (.wanim) from every slice");
 		if (Wui::Button(ctx, Wui::HashId("atlas.btn.make_anim"), btnMakeAnim, "🎬 (.wanim)", theme))
 		{
 			const auto phys = ResolvePhysicalPath();
@@ -660,7 +660,7 @@ namespace World
 		const Wui::WuiRect rightCol { rightX, curY, rightW, contentH };
 		Wui::PanelBackground(ctx, rightCol, theme.ContentBg, 4.0f);
 
-		Wui::Label(ctx, { rightCol.X + 12.0f, rightCol.Y + 8.0f }, "(Sprite Inspector)", theme.Text, 12.5f);
+		Wui::Label(ctx, { rightCol.X + 12.0f, rightCol.Y + 8.0f }, "Sprite Inspector", theme.Text, 12.5f);
 
 		float inspY = rightCol.Y + 30.0f;
 		if (m_SelectedIndex >= 0 && m_Atlas && m_SelectedIndex < static_cast<int>(m_Atlas->GetSubTextureCount()))
@@ -670,7 +670,7 @@ namespace World
 			// Row 1: Name field
 			Wui::Label(ctx, { rightCol.X + 12.0f, inspY + 4.0f }, "(Name):", theme.TextMuted, 11.5f);
 			const Wui::WuiRect nameRect { rightCol.X + 120.0f, inspY, std::min(260.0f, rightCol.W - 140.0f), 24.0f };
-			Wui::Tooltip(ctx, nameRect, "(atlas.field.name)");
+			Wui::Tooltip(ctx, nameRect, "Slice name");
 			std::string oldName = m_EditName;
 			if (Wui::TextField(ctx, Wui::HashId("atlas.field.name"), nameRect, m_EditName, theme) || m_EditName != oldName)
 			{
@@ -679,44 +679,44 @@ namespace World
 			inspY += 30.0f;
 
 			// Row 2: Pixel Rect (X, Y, W, H)
-			Wui::Label(ctx, { rightCol.X + 12.0f, inspY + 4.0f }, "(Rect X/Y/W/H):", theme.TextMuted, 11.5f);
+			Wui::Label(ctx, { rightCol.X + 12.0f, inspY + 4.0f }, "Rect X/Y/W/H:", theme.TextMuted, 11.5f);
 			float fW = std::min(70.0f, (rightCol.W - 150.0f) / 4.0f);
 			float fX = rightCol.X + 120.0f;
 
 			const Wui::WuiRect rX { fX, inspY, fW, 24.0f };
-			Wui::Tooltip(ctx, rX, "X (atlas.field.x)");
+			Wui::Tooltip(ctx, rX, "Slice X coordinate");
 			if (Wui::DragFloat(ctx, Wui::HashId("atlas.field.x"), rX, m_EditRectX, 1.0f, 0.0f, 8192.0f, theme))
 				fieldsChanged = true;
 			fX += fW + 4.0f;
 
 			const Wui::WuiRect rY { fX, inspY, fW, 24.0f };
-			Wui::Tooltip(ctx, rY, "Y (atlas.field.y)");
+			Wui::Tooltip(ctx, rY, "Slice Y coordinate");
 			if (Wui::DragFloat(ctx, Wui::HashId("atlas.field.y"), rY, m_EditRectY, 1.0f, 0.0f, 8192.0f, theme))
 				fieldsChanged = true;
 			fX += fW + 4.0f;
 
 			const Wui::WuiRect rW { fX, inspY, fW, 24.0f };
-			Wui::Tooltip(ctx, rW, "(atlas.field.w)");
+			Wui::Tooltip(ctx, rW, "Slice width");
 			if (Wui::DragFloat(ctx, Wui::HashId("atlas.field.w"), rW, m_EditRectW, 1.0f, 1.0f, 8192.0f, theme))
 				fieldsChanged = true;
 			fX += fW + 4.0f;
 
 			const Wui::WuiRect rH { fX, inspY, fW, 24.0f };
-			Wui::Tooltip(ctx, rH, "(atlas.field.h)");
+			Wui::Tooltip(ctx, rH, "Slice height");
 			if (Wui::DragFloat(ctx, Wui::HashId("atlas.field.h"), rH, m_EditRectH, 1.0f, 1.0f, 8192.0f, theme))
 				fieldsChanged = true;
 
 			inspY += 30.0f;
 
 			// Row 3: Pivot (X, Y)
-			Wui::Label(ctx, { rightCol.X + 12.0f, inspY + 4.0f }, "(Pivot):", theme.TextMuted, 11.5f);
+			Wui::Label(ctx, { rightCol.X + 12.0f, inspY + 4.0f }, "Pivot:", theme.TextMuted, 11.5f);
 			const Wui::WuiRect pX { rightCol.X + 120.0f, inspY, fW, 24.0f };
-			Wui::Tooltip(ctx, pX, "X [0..1] (atlas.field.pivot_x)");
+			Wui::Tooltip(ctx, pX, "Horizontal pivot [0..1]");
 			if (Wui::DragFloat(ctx, Wui::HashId("atlas.field.pivot_x"), pX, m_EditPivotX, 0.01f, 0.0f, 1.0f, theme))
 				fieldsChanged = true;
 
 			const Wui::WuiRect pY { rightCol.X + 120.0f + fW + 4.0f, inspY, fW, 24.0f };
-			Wui::Tooltip(ctx, pY, "Y [0..1] (atlas.field.pivot_y)");
+			Wui::Tooltip(ctx, pY, "Vertical pivot [0..1]");
 			if (Wui::DragFloat(ctx, Wui::HashId("atlas.field.pivot_y"), pY, m_EditPivotY, 0.01f, 0.0f, 1.0f, theme))
 				fieldsChanged = true;
 
@@ -777,29 +777,29 @@ namespace World
 			inspY += 28.0f;
 
 			// Row 4: 9-Slice Border (L, R, T, B)
-			Wui::Label(ctx, { rightCol.X + 12.0f, inspY + 4.0f }, "(Border):", theme.TextMuted, 11.5f);
+			Wui::Label(ctx, { rightCol.X + 12.0f, inspY + 4.0f }, "Border:", theme.TextMuted, 11.5f);
 			float bX = rightCol.X + 120.0f;
 
 			const Wui::WuiRect bL { bX, inspY, fW, 24.0f };
-			Wui::Tooltip(ctx, bL, "(atlas.field.border_l)");
+			Wui::Tooltip(ctx, bL, "Left border");
 			if (Wui::DragFloat(ctx, Wui::HashId("atlas.field.border_l"), bL, m_EditBorderL, 1.0f, 0.0f, 512.0f, theme))
 				fieldsChanged = true;
 			bX += fW + 4.0f;
 
 			const Wui::WuiRect bR { bX, inspY, fW, 24.0f };
-			Wui::Tooltip(ctx, bR, "(atlas.field.border_r)");
+			Wui::Tooltip(ctx, bR, "Right border");
 			if (Wui::DragFloat(ctx, Wui::HashId("atlas.field.border_r"), bR, m_EditBorderR, 1.0f, 0.0f, 512.0f, theme))
 				fieldsChanged = true;
 			bX += fW + 4.0f;
 
 			const Wui::WuiRect bT { bX, inspY, fW, 24.0f };
-			Wui::Tooltip(ctx, bT, "(atlas.field.border_t)");
+			Wui::Tooltip(ctx, bT, "Top border");
 			if (Wui::DragFloat(ctx, Wui::HashId("atlas.field.border_t"), bT, m_EditBorderT, 1.0f, 0.0f, 512.0f, theme))
 				fieldsChanged = true;
 			bX += fW + 4.0f;
 
 			const Wui::WuiRect bB { bX, inspY, fW, 24.0f };
-			Wui::Tooltip(ctx, bB, "(atlas.field.border_b)");
+			Wui::Tooltip(ctx, bB, "Bottom border");
 			if (Wui::DragFloat(ctx, Wui::HashId("atlas.field.border_b"), bB, m_EditBorderB, 1.0f, 0.0f, 512.0f, theme))
 				fieldsChanged = true;
 
@@ -825,7 +825,7 @@ namespace World
 			Wui::PanelBackground(ctx, canvasBox, theme.PanelBg, 3.0f);
 
 			std::string sliceName = (m_SelectedIndex >= 0 && !m_EditName.empty()) ? m_EditName : "(none)";
-			Wui::Label(ctx, { canvasBox.X + 10.0f, canvasBox.Y + 6.0f }, "(Slice Preview) ·" + sliceName, theme.Accent, 12.0f);
+			Wui::Label(ctx, { canvasBox.X + 10.0f, canvasBox.Y + 6.0f }, "Slice Preview · " + sliceName, theme.Accent, 12.0f);
 
 			const Wui::WuiRect innerCanvas { canvasBox.X + 6.0f, canvasBox.Y + 24.0f, canvasBox.W - 12.0f, canvasBox.H - 30.0f };
 			Wui::DrawPanelSurface(ctx, innerCanvas, theme);

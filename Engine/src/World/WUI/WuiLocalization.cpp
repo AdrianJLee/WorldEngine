@@ -56,6 +56,8 @@ namespace World::Wui
 			std::vector<std::string> Conflicts;
 			std::unordered_set<std::string> Missing;
 			std::unordered_map<std::string, std::string> Literals;
+			std::vector<std::pair<std::string, std::string>> LiteralPrefixes;
+			std::vector<std::pair<std::string, std::string>> LiteralSuffixes;
 			uint32_t LiteralsGeneration = 0;
 			std::vector<LocalizationFileStamp> Stamp;
 			uint32_t LanguageListGeneration = 0;
@@ -457,6 +459,8 @@ namespace World::Wui
 			state.Sources.clear();
 			state.Conflicts.clear();
 			state.Literals.clear();
+			state.LiteralPrefixes.clear();
+			state.LiteralSuffixes.clear();
 			state.LiteralsGeneration = 0;
 			state.Stamp.clear();
 			++state.Generation;
@@ -467,6 +471,8 @@ namespace World::Wui
 			if (state.LiteralsGeneration == state.Generation)
 				return;
 			state.Literals.clear();
+			state.LiteralPrefixes.clear();
+			state.LiteralSuffixes.clear();
 
 			std::vector<const LocalizationLayer*> ordered;
 			ordered.reserve(state.Layers.size());
@@ -502,6 +508,20 @@ namespace World::Wui
 					}
 				}
 			}
+			for (const auto& [english, translated] : state.Literals)
+			{
+				if (english.size() < 6 || translated.empty())
+					continue;
+				const char last = english.back();
+				if (last == ' ' || last == ':' || last == '(' || last == '[' || last == '-')
+					state.LiteralPrefixes.emplace_back(english, translated);
+				const char first = english.front();
+				if (first == ' ' || first == '(' || first == '[')
+					state.LiteralSuffixes.emplace_back(english, translated);
+			}
+			const auto longerFirst = [](const auto& a, const auto& b) { return a.first.size() > b.first.size(); };
+			std::sort(state.LiteralPrefixes.begin(), state.LiteralPrefixes.end(), longerFirst);
+			std::sort(state.LiteralSuffixes.begin(), state.LiteralSuffixes.end(), longerFirst);
 			state.LiteralsGeneration = state.Generation;
 		}
 
@@ -608,6 +628,17 @@ namespace World::Wui
 		const std::string trimmed = raw.substr(first, last - first + 1);
 		if (const auto hit = state.Literals.find(trimmed); hit != state.Literals.end())
 			return hit->second;
+		for (const auto& [prefix, translated] : state.LiteralPrefixes)
+		{
+			if (raw.size() > prefix.size() && raw.compare(0, prefix.size(), prefix) == 0)
+				return translated + raw.substr(prefix.size());
+		}
+		for (const auto& [suffix, translated] : state.LiteralSuffixes)
+		{
+			if (raw.size() > suffix.size() &&
+				raw.compare(raw.size() - suffix.size(), suffix.size(), suffix) == 0)
+				return raw.substr(0, raw.size() - suffix.size()) + translated;
+		}
 		return raw;
 	}
 

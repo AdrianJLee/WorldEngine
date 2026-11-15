@@ -8,7 +8,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-# 1. 解析 we-mcp.exe 绝对路径
+# 1. Resolve the absolute path to we-mcp.exe.
 $exeCandidates = @(
     (Join-Path $PSScriptRoot "..\..\build\x64-Debug\Launcher\Debug\we-mcp.exe"),
     (Join-Path $PSScriptRoot "..\..\build\x64-Debug\Launcher\Debug\WeMcp.exe"),
@@ -31,7 +31,7 @@ if (-not $mcpExe) {
     exit 1
 }
 
-# 2. 解析项目根路径
+# 2. Resolve the project root path.
 if ([string]::IsNullOrWhiteSpace($ProjectDir)) {
     $engineRoot = (Resolve-Path "$PSScriptRoot\..\..").Path
     $ProjectDir = $engineRoot
@@ -92,7 +92,7 @@ function Update-McpConfigFile($filePath, $clientName) {
     }
 }
 
-# 3. 注入各客户端配置
+# 3. Inject configuration for each client.
 $targets = @()
 
 if ($TargetClient -eq "all" -or $TargetClient -eq "cursor") {

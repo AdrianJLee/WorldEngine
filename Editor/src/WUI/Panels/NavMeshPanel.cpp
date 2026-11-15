@@ -497,7 +497,7 @@ namespace World
 					host.Notify("Started asynchronous multithreaded 3D NavMesh baking...");
 				}
 			}
-			Wui::Tooltip(ctx, { startX + 8.0f, innerY, btnW, btnH }, "(Whitebox,Collider,Terrain), 3D");
+			Wui::Tooltip(ctx, { startX + 8.0f, innerY, btnW, btnH }, "Extract scene geometry (whitebox, collider, terrain) on a background thread, voxelize it into 3D convex polygons, and build topology adjacency.");
 		}
 
 		if (Wui::Button(ctx, Wui::HashId("navmesh.btn.clear"), { startX + 8.0f + btnW + 8.0f, innerY, btnW, btnH }, "(Clear)", theme))
@@ -531,7 +531,7 @@ namespace World
 		Wui::HighlightOutline(ctx, cardRect, theme.Border, theme.Radius, 1.0f);
 
 		float innerY = curY + 8.0f;
-		Wui::Label(ctx, { startX + 8.0f, innerY }, "[3D] 3D (Viewport Overlays)", theme.Accent, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX + 8.0f, innerY }, "[3D] Viewport 3D Debug Overlays", theme.Accent, theme.FontSizeSmall);
 		innerY += 24.0f;
 
 		const bool narrow = contentW < 340.0f;
@@ -606,7 +606,7 @@ namespace World
 		const float colLabelW = 55.0f;
 		const float valW = std::max(30.0f, (contentW - 16.0f - colLabelW - 8.0f) / 3.0f);
 
-		Wui::Label(ctx, { startX + 8.0f, innerY }, "1. (A* Path Corridor)", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX + 8.0f, innerY }, "1. A* Path Corridor", theme.Text, theme.FontSizeSmall);
 		innerY += 20.0f;
 
 		Wui::Label(ctx, { startX + 8.0f, innerY + 2.0f }, "Start (S):", theme.TextMuted, theme.FontSizeSmall);

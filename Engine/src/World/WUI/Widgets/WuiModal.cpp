@@ -3,6 +3,7 @@
 
 #include "World/Core/KeyCodes.h"
 #include "World/WUI/WuiAccessibility.h"
+#include "World/WUI/WuiLocalization.h"
 
 #include <algorithm>
 #include <vector>
@@ -63,10 +64,11 @@ namespace World::Wui
 		constexpr float titleFont = 16.0f;
 		ctx.Commands().push_back({ WuiDrawKind::Rect, titleBar, theme.PanelHeader, 5.0f });
 		ctx.Commands().push_back({ WuiDrawKind::RectOutline, frame, theme.Border, 5.0f, 1.0f });
+		const std::string localizedTitle = LocalizeLiteral(desc.Title);
 		ctx.Commands().push_back({ WuiDrawKind::Text,
 			{ frame.X + 14.0f, frame.Y + std::max(2.0f, (titleHeight - titleFont) * 0.5f), 0, 0 },
-			theme.Text, 0.0f, 1.0f, desc.Title, titleFont, true });
-		RegisterAccessNode(desc.Id, "text", titleBar, desc.Title, desc.Title, true, false);
+			theme.Text, 0.0f, 1.0f, localizedTitle, titleFont, true });
+		RegisterAccessNode(desc.Id, "text", titleBar, localizedTitle, localizedTitle, true, false);
 
 		if (escapePressed && ctx.IsKeyPressed(KeyCodes::Escape))
 			*escapePressed = true;
@@ -143,7 +145,7 @@ namespace World::Wui
 				ctx.Commands().push_back({ WuiDrawKind::RectOutline, rect, theme.Border, 3.0f, 1.0f });
 				ctx.Commands().push_back({ WuiDrawKind::Text,
 					{ rect.X + 8.0f, rect.Y + (rect.H - 15.0f) * 0.5f, 0, 0 },
-					theme.TextMuted, 0.0f, 1.0f, buttons[i].Label, 15.0f, false });
+					theme.TextMuted, 0.0f, 1.0f, LocalizeLiteral(buttons[i].Label), 15.0f, false });
 			}
 			x += widths[i] + gap;
 		}
@@ -155,11 +157,13 @@ namespace World::Wui
 		const WuiTheme& theme)
 	{
 		constexpr float fontSize = 15.0f;
-		const float confirmW = std::min(200.0f, std::max(110.0f, ctx.MeasureTextWidth(confirmLabel, fontSize) + 30.0f));
-		const float cancelW = std::min(160.0f, std::max(90.0f, ctx.MeasureTextWidth(cancelLabel, fontSize) + 30.0f));
+		const std::string localizedConfirm = LocalizeLiteral(confirmLabel);
+		const std::string localizedCancel = LocalizeLiteral(cancelLabel);
+		const float confirmW = std::min(200.0f, std::max(110.0f, ctx.MeasureTextWidth(localizedConfirm, fontSize) + 30.0f));
+		const float cancelW = std::min(160.0f, std::max(90.0f, ctx.MeasureTextWidth(localizedCancel, fontSize) + 30.0f));
 		const ModalButtonDesc buttons[2] = {
-			{ confirmLabel, confirmId, confirmEnabled, confirmW },
-			{ cancelLabel, cancelId, true, cancelW },
+			{ localizedConfirm, confirmId, confirmEnabled, confirmW },
+			{ localizedCancel, cancelId, true, cancelW },
 		};
 		const int clicked = ModalButtons(ctx, frameRect, buttons, 2, theme);
 		if (clicked == 0)

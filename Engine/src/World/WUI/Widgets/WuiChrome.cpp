@@ -2,6 +2,7 @@
 #include "World/WUI/Widgets/WuiChrome.h"
 
 #include "World/WUI/WuiAccessibility.h"
+#include "World/WUI/WuiLocalization.h"
 #include "World/WUI/WuiWidgets_Internal.h"
 #include "World/Core/KeyCodes.h"
 
@@ -78,7 +79,7 @@ namespace World::Wui
 	void SectionHeader(WuiContext& ctx, const WuiRect& rect, const std::string& title, const WuiColor& color,
 		const WuiTheme& theme, float fontSize)
 	{
-		PushText(ctx, { rect.X, rect.Y + 2.0f }, title, color, fontSize);
+		PushText(ctx, { rect.X, rect.Y + 2.0f }, LocalizeLiteral(title), color, fontSize);
 		ctx.Commands().push_back({ WuiDrawKind::Rect, { rect.X, rect.Y + rect.H - 1.0f, rect.W, 1.0f }, theme.Border, 0.0f });
 	}
 
@@ -97,10 +98,10 @@ namespace World::Wui
 		const float trailingWidth = trailing.empty() ? 0.0f : ctx.MeasureTextWidth(trailing, trailingSize) + 12.0f;
 		const float titleBudget = std::max(40.0f, rect.W - 12.0f - trailingWidth);
 		Wui::LabelWithTerm(ctx, { rect.X + 6.0f, rect.Y + (rect.H - textSize) * 0.5f - 2.0f },
-			(open ? "- " : "+ ") + title, term, theme.Text, textSize, theme, titleBudget);
+			(open ? "- " : "+ ") + LocalizeLiteral(title), term, theme.Text, textSize, theme, titleBudget);
 		if (!trailing.empty())
 			PushText(ctx, { rect.X + rect.W - trailingWidth + 4.0f, rect.Y + (rect.H - trailingSize) * 0.5f },
-				trailing, theme.TextMuted, trailingSize);
+				LocalizeLiteral(trailing), theme.TextMuted, trailingSize);
 
 		bool toggled = false;
 		if ((ctx.IsClicked(rect)) || (focused

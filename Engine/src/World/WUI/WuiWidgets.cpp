@@ -129,11 +129,12 @@ void DrawPanelSurface(WuiContext& ctx, const WuiRect& rect, const WuiTheme& them
 
 
 void Panel(WuiContext& ctx, const WuiRect& rect, const std::string& title, const WuiTheme& theme){
+		const std::string localizedTitle = LocalizeLiteral(title);
 		ctx.Commands().push_back({ WuiDrawKind::Rect, rect, theme.PanelBg, 4.0f });
 		ctx.Commands().push_back({ WuiDrawKind::RectOutline, rect, theme.Border, 4.0f, 1.0f });
 		const WuiRect header { rect.X, rect.Y, rect.W, 26.0f };
 		ctx.Commands().push_back({ WuiDrawKind::Rect, header, theme.PanelHeader, 4.0f });
-		ctx.Commands().push_back({ WuiDrawKind::Text, { header.X + 10.0f, header.Y + 4.0f, 0, 0 }, theme.Text, 0, 1.0f, title, 15.0f, false });
+		ctx.Commands().push_back({ WuiDrawKind::Text, { header.X + 10.0f, header.Y + 4.0f, 0, 0 }, theme.Text, 0, 1.0f, localizedTitle, 15.0f, false });
 	}
 
 

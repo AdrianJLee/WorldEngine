@@ -2,7 +2,7 @@
 #include "World.h"
 #include "World/Events/KeyEvent.h"
 #include "World/Gameplay/Runtime/GameHost.h"
-// GameUI(M7b):UiHost 已提升到引擎(Editor 与 Runtime 共用同一实现)。
+// GameUI(M7b): UiHost has moved into the engine (Editor and Runtime share one implementation).
 #include "World/UI/UiHost.h"
 
 #include <map>
@@ -19,12 +19,12 @@ namespace World
 	void SetRuntimeAiControlPort(int port);
 	int GetRuntimeAiControlPort();
 
-	// W1:宿主收敛——场景加载/更新/渲染统一走 Gameplay::GameHost(见 World/Gameplay/Runtime/GameHost.h)。
+	// W1: host consolidation — scene loading/update/rendering all go through Gameplay::GameHost (see World/Gameplay/Runtime/GameHost.h).
 	class RuntimeLayer : public Layer
 	{
 	public:
 		RuntimeLayer();
-		// PLUG-T5:析构在 .cpp 定义(unique_ptr<Plugins::PluginManager> 的删除器需要完整类型)。
+		// PLUG-T5: destructor is defined in .cpp (the unique_ptr<Plugins::PluginManager> deleter needs a complete type).
 		virtual ~RuntimeLayer();
 		virtual void OnAttach() override;
 		virtual void OnDetach() override;
@@ -35,12 +35,12 @@ namespace World
 		bool OnWindowResize(WindowResizeEvent& e);
 		bool OnKeyPressed(KeyPressedEvent& e);
 		void CaptureFrameIfRequested();
-		// W3c:UI 阶段的开发钩子(脚本点击注入 / present 抓图),语义见 RuntimeLayer.cpp。
+		// W3c: UI-phase development hooks (script click injection / present capture); see RuntimeLayer.cpp.
 		void ApplyDevUiActions();
-		// W3c:UI 帧末的开发钩子收尾(抓图落盘确认 + 自动退出),必须在 FlushPresentCaptures 之后调用。
+		// W3c: UI end-of-frame hooks (confirm capture written + auto-quit); must run after FlushPresentCaptures.
 		void FinishDevUiFrame();
 
-		// Runtime AI 控制通道 (--ai-control=<port>)
+		// Runtime AI control channel (--ai-control=<port>)
 		void StartAiControlServer();
 		void StopAiControlServer();
 		void PumpAiControlRequests();

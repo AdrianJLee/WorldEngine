@@ -34,7 +34,7 @@ set_target_properties(WeMcp PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/Launcher"
 )
 
-# 1. 复制 WorldRuntime.dll 到 WeMcp.exe 所在目录，保证随处可执行
+# 1. Copy WorldRuntime.dll next to WeMcp.exe so it can run from any location.
 add_custom_command(TARGET WeMcp POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "$<TARGET_FILE:World>"
@@ -43,7 +43,7 @@ add_custom_command(TARGET WeMcp POST_BUILD
     VERBATIM
 )
 
-# 2. 兼容生成 we-mcp.exe 产物副本，确保新旧路径与外部工具配置无缝兼容
+# 2. Also produce a we-mcp.exe copy for compatibility with legacy paths and external tool configurations.
 add_custom_command(TARGET WeMcp POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "$<TARGET_FILE:WeMcp>"

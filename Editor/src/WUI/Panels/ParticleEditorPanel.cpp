@@ -2526,7 +2526,7 @@ void ParticleEditorPanel::NewAsset()
 
 		const float viewBtnW = 34.0f;
 		const Wui::WuiRect btn3D { vx, vy, viewBtnW, 22.0f };
-		Wui::Tooltip(ctx, btn3D, "3D (Perspective Orbit)");
+		Wui::Tooltip(ctx, btn3D, "3D Free Orbit Perspective");
 		if (Wui::Button(ctx, Wui::HashId("vfx.view.3d"), btn3D, "3D", theme)) { m_OrbitYaw = 0.785f; m_OrbitPitch = 0.45f; }
 		vx += viewBtnW + 3.0f;
 
@@ -2604,7 +2604,7 @@ void ParticleEditorPanel::NewAsset()
 		}
 
 		Wui::BarSurface(ctx, hudRect, theme.CardBg, theme.Border);
-		Wui::Label(ctx, { hudRect.X + 8.0f, hudRect.Y + 6.0f }, "3D (VFX Viewport)", theme.Accent, 11.5f);
+		Wui::Label(ctx, { hudRect.X + 8.0f, hudRect.Y + 6.0f }, "3D VFX Viewport", theme.Accent, 11.5f);
 		Wui::Label(ctx, { hudRect.X + 8.0f, hudRect.Y + 22.0f },
 			"Active particles: " + std::to_string(totalActiveParticles) + " | Emitter layers: " + std::to_string(activeEmitterCount) + "/" + std::to_string(m_Asset.Emitters.size()) + "| DC:" + std::to_string(estDrawCalls),
 			theme.Text, 10.5f);
@@ -2977,7 +2977,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 
 
 		const Wui::WuiRect backBtn { tx, ty, 50.0f, 22.0f };
-		Wui::Tooltip(ctx, backBtn, "1 (-16ms)");
+		Wui::Tooltip(ctx, backBtn, "Step back 1 frame (-16ms)");
 		if (Wui::Button(ctx, Wui::HashId("vfx.vp.back"), backBtn, "-16ms", theme))
 		{
 			float target = std::max(0.0f, m_SimTime - 0.0166f);
@@ -2996,7 +2996,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 
 
 		const Wui::WuiRect stepBtn { tx, ty, 50.0f, 22.0f };
-		Wui::Tooltip(ctx, stepBtn, "1 (+16ms)");
+		Wui::Tooltip(ctx, stepBtn, "Step forward 1 frame (+16ms)");
 		if (Wui::Button(ctx, Wui::HashId("vfx.vp.step"), stepBtn, "+16ms", theme))
 		{
 			m_IsPlaying = false;
@@ -5567,7 +5567,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			}
 			fieldY += 24.0f;
 
-			Wui::Label(ctx, { cardRect.X + 10.0f, fieldY + 3.0f }, "SubUV :", theme.TextMuted, 10.0f);
+			Wui::Label(ctx, { cardRect.X + 10.0f, fieldY + 3.0f }, "SubUV sequence slice:", theme.TextMuted, 10.0f);
 			const float subUvHalfW = (comboW - 6.0f) * 0.5f;
 			float fTilesX = static_cast<float>(em.Material.SubUVTilesX);
 			float fTilesY = static_cast<float>(em.Material.SubUVTilesY);

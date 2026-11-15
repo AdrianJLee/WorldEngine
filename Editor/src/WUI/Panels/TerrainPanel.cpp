@@ -213,7 +213,7 @@ namespace World
 	{
 		const float pad = theme.PadSmall;
 
-		Wui::Label(ctx, { startX, currentY + 2.0f }, "✦ 3D (Create Landscape)", theme.Accent, theme.FontSizeBody);
+		Wui::Label(ctx, { startX, currentY + 2.0f }, "✦ Create 3D Landscape", theme.Accent, theme.FontSizeBody);
 		currentY += 26.0f;
 
 		Wui::Label(ctx, { startX, currentY }, "The scene has no terrain. Choose a level size to create one:", theme.TextMuted, theme.FontSizeSmall);
@@ -731,7 +731,7 @@ namespace World
 		if (m_BoundEntity.IsValid() && m_BoundEntity.HasComponent<TerrainComponent>())
 		{
 			auto& comp = m_BoundEntity.GetComponent<TerrainComponent>();
-			Wui::Label(ctx, { startX, currentY + 3.0f }, "CDLOD :", theme.Text, theme.FontSizeSmall);
+			Wui::Label(ctx, { startX, currentY + 3.0f }, "CDLOD distance ratio:", theme.Text, theme.FontSizeSmall);
 			if (Wui::DragFloat(ctx, Wui::HashId("terrain.settings.lod_ratio"), { startX + 130.0f, currentY, contentWidth - 130.0f, 22.0f }, comp.LodDistanceRatio, 0.1f, 0.5f, 10.0f, theme))
 			{
 				host.MarkDocumentDirty();

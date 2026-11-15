@@ -12,17 +12,17 @@ namespace World
 		Label(ctx, { panel.X + 12, panel.Y + 36 }, "Entities: " + std::to_string(entityCount), theme.Text, 14.0f);
 		Label(ctx, { panel.X + 12, panel.Y + 58 }, "FPS: " + std::to_string(static_cast<int>(ctx.Input().FPS)), theme.Text, 14.0f);
 		Toggle(ctx, Wui::HashId("hud.debug"), { panel.X + 12, panel.Y + 80, 180, 20 }, "Debug overlay", theme);
-		Label(ctx, { panel.X + 12, panel.Y + 104 }, "与编辑器同一套 WUI", theme.TextMuted, 13.0f);
+		Label(ctx, { panel.X + 12, panel.Y + 104 }, "Same WUI widget library as the editor", theme.TextMuted, 13.0f);
 	}
 
-	// T5c:流式加载界面。整屏压暗 + 居中卡片;进度是**真实数字**(不是假动画)——
-	// 后台解析的 pending 数由 AsyncLoader 提供,自动化可以直接断言文字内容。
+	// T5c: streaming loading screen. Dim the full screen and center a card; progress is a real number (not a fake animation) —
+	// AsyncLoader provides the pending count so automation can assert the displayed text.
 	void DrawLoadingOverlay(Wui::WuiContext& ctx, std::size_t pending, std::size_t failed,
 		const std::string& summary)
 	{
 		const Wui::WuiTheme theme;
 		const glm::vec2 size = ctx.Input().ViewportSize;
-		// 压暗整屏(让下面的场景/清屏色退到背景)。
+		// Dim the full screen so the scene/clear color recedes into the background.
 		ctx.Commands().push_back({ Wui::WuiDrawKind::Rect, { 0.0f, 0.0f, size.x, size.y },
 			{ 0.0f, 0.0f, 0.0f, 0.62f }, 0.0f, 1.0f, "", 0.0f, false, 0, { 0, 0, 1, 1 }, -1, -1, -1 });
 

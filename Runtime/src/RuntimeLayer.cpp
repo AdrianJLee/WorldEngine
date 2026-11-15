@@ -50,9 +50,9 @@ namespace World
 {
 	namespace
 	{
-		// PLUG-T5:发行形态的插件目录 = exe 旁的 `bin/plugins`(与 cook 的落点
-		// `<publish>/bin/plugins/<name>.dll` 一致;取模块自身路径,与进程 CWD 无关 ——
-		// 与 RuntimeApp 的语言层锚定同一口径)。
+		// PLUG-T5: release plugin directory = `bin/plugins` next to the executable (matches cook output
+		// `<publish>/bin/plugins/<name>.dll`; resolved from the module path, independent of process CWD —
+		// same anchoring rule as the RuntimeApp language layers).
 		std::filesystem::path ExecutableDirectory()
 		{
 			char executablePathBuffer[MAX_PATH] = {};
@@ -67,7 +67,7 @@ namespace World
 	{
 
 	}
-	// PLUG-T5:析构在 .cpp 定义(unique_ptr<Plugins::PluginManager> 需要完整类型)。
+	// PLUG-T5: destructor is defined in .cpp (unique_ptr<Plugins::PluginManager> needs a complete type).
 	RuntimeLayer::~RuntimeLayer() = default;
 
 	void RuntimeLayer::OnAttach()
@@ -78,16 +78,16 @@ namespace World
 		if (!Modules::GameModuleHost::LoadDefault(Application::Get().GetContext(), &moduleError))
 			WLD_CORE_ERROR("Failed to load Game module: {0}", moduleError);
 
-		// 会话描述:项目清单是唯一事实源(内容根/启动场景/后端),也是关卡目录(assets/levels/)的定位依据。
+		// Session description: the project manifest is the single source of truth (content root/start scene/backend) and locates the level directory (assets/levels/).
 		Gameplay::GameAppDesc desc;
 		desc.ProjectId = "worldengine-runtime";
 		desc.FixedStepHz = 60;
-		// 启动场景只认项目清单的 start_scene(Level 2.0 关卡的入口文件,如
-		// `scenes/3DTest.wlevel`)。这里不再有硬编码兜底场景:清单缺失时给可读告警,
-		// 由 LoadLevel 报"没有启动场景",而不是偷偷去跑一个早已不存在的旧路径。
+		// The start scene comes only from the manifest start_scene (Level 2.0 entry file, e.g.
+		// `scenes/3DTest.wlevel`). There is no hard-coded fallback scene: a missing manifest produces a readable warning,
+		// and LoadLevel reports "no start scene" instead of silently running a stale path.
 		std::string scenePath;
 		std::filesystem::path manifestPath;
-		// PLUG-T5:发行清单里的随包插件 id(cook 写下的依赖拓扑序)。
+		// PLUG-T5: packaged plugin ids from the release manifest (dependency topology order written by cook).
 		std::vector<std::string> shippedPlugins;
 		if (Asset::ProjectManifest::Locate(std::filesystem::current_path(), &manifestPath))
 		{
@@ -101,12 +101,12 @@ namespace World
 				desc.StartLevel = manifest.StartScene;
 				scenePath = manifest.StartScene;
 				World::Renderer::SetRequestedRenderer(manifest.Renderer);
-				// D8a2:项目级渲染设置(rendering.*)对打包运行同样生效 —— 打包产物里没有
-				// 环境变量,用户只能通过清单配置,所以这条路径必须显式 Apply。
+				// D8a2: project render settings (rendering.*) also apply to packaged runs — packaged builds have no
+				// environment variables, so users configure them through the manifest; this path must Apply explicitly.
 				World::RenderSettings::Apply(manifest);
 				shippedPlugins = manifest.Plugins.Shipped;
 			}
-			// 启动解析结果:定位到哪份清单/内容根/启动场景 —— 排查"跑了但没画面"的第一步。
+			// Startup resolution result: which manifest/content root/start scene was selected — the first step when diagnosing "it runs but shows nothing".
 			WLD_CORE_INFO("[runtime] manifest '{0}' contentRoot '{1}' startScene '{2}'",
 				manifestPath.string(), desc.ContentRoot.string(), scenePath);
 		}
@@ -115,9 +115,9 @@ namespace World
 			WLD_CORE_ERROR("[runtime] no project.we.yaml found from cwd '{0}'; no start scene to load",
 				std::filesystem::current_path().string());
 		}
-		// 开发/验证钩子:WLD_START_SCENE 覆盖启动场景(与编辑器同名开关一致)。
-		// 端到端验收(verify-play-vs-runtime.ps1)要靠它让 Runtime 跑指定的测试关卡;
-		// 此前 Runtime 只认清单里的 start_scene,脚本传 2DTest 时它仍在跑 3DTest。
+		// Development/verification hook: WLD_START_SCENE overrides the start scene (same switch as the editor).
+		// End-to-end verification (verify-play-vs-runtime.ps1) uses it to run a specific test level;
+		// previously Runtime only honored the manifest start_scene, so passing 2DTest still ran 3DTest.
 		if (const char* fromEnvironment = std::getenv("WLD_START_SCENE"))
 			if (fromEnvironment[0])
 			{
@@ -126,14 +126,14 @@ namespace World
 				WLD_CORE_INFO("[runtime] WLD_START_SCENE override: {0}", scenePath);
 			}
 
-		// PLUG-T5:按发行清单加载 `<exe>/bin/plugins/*.dll`(闭包内插件;顺序 = cook 写下的
-		// 依赖拓扑序)。加载必须在场景/GameHost 之前 —— 插件注册的 schema 组件、资产类型与
-		// 脚本函数要在关卡加载前就位。
+		// PLUG-T5: load `<exe>/bin/plugins/*.dll` from the release manifest (closed set; order = dependency
+		// topology written by cook). Loading must precede the scene/GameHost — plugin-registered schema components, asset types, and
+		// script functions must be ready before the level loads.
 		//
-		// 失败策略(与 docs/dev/plugin-framework.md §12 同步):缺失 / ABI 不符 / 注册失败
-		// 一律**记 ERROR 并继续启动**(不静默,也不把游戏卡死在启动期 —— 缺件在 cook 的引用
-		// 硬门里已经是致命错误)。Runtime 不接线编辑器扩展:只提供 editor.panel / editor.command
-		// 的插件在这里按 T3b 契约干净拒绝(与"无编辑器宿主 = 注册失败"同口径)。
+		// Failure policy (mirrors docs/dev/plugin-framework.md §12): missing / ABI mismatch / registration failure
+		// always **log ERROR and continue startup** (not silent, and not a startup hang — missing files are already
+		// fatal in cook's reference gate). Runtime does not wire editor extensions: plugins that only provide editor.panel / editor.command
+		// are cleanly rejected here per the T3b contract (same as "no editor host = registration failure").
 		m_PluginManager = std::make_unique<Plugins::PluginManager>();
 		if (shippedPlugins.empty())
 		{
@@ -153,17 +153,17 @@ namespace World
 				WLD_CORE_INFO("[plugin] loaded {0} plugin(s) from {1} (release manifest order)",
 					m_PluginManager->LoadedCount(), pluginLibraryDir.string());
 		}
-		// 插件装载结论立即落盘:核心日志默认只在 WARN 及以上刷新(见 Log::Init 的 flush_on),
-		// 而"发行包到底装上了哪些插件"是启动期最需要事后核对的一条事实 —— 不强制刷一次,
-		// 进程被强杀(玩家关窗口/自动化终止)时这条 INFO 会留在 stdio 缓冲里丢掉。
+		// Plugin load results are flushed immediately: core logging flushes only at WARN and above by default (see Log::Init flush_on),
+		// and "which plugins are in the release package" is a fact that must be checked after startup — if we do not force a flush,
+		// this INFO line can be lost in the stdio buffer when the process is killed (window close/automation).
 		if (const std::shared_ptr<spdlog::logger>& logger = Log::GetCoreLogger())
 			logger->flush();
 
 		m_SceneRenderer = CreateRef<SceneRenderer>();
 
 		m_SceneRenderer->Init();
-		// 场景目标跟随窗口尺寸:SceneRenderer 默认 1280×720,窗口被 WLD_WINDOW_SIZE 或用户
-		// 缩放改变时必须跟上,否则画面被拉伸、与编辑器 Play 的像素对比也不成立。
+		// Scene target follows window size: SceneRenderer defaults to 1280x720; when WLD_WINDOW_SIZE or user
+		// scaling changes it, the target must follow, otherwise the image stretches and pixel comparison with editor Play fails.
 		{
 			const uint32_t width = Application::Get().GetWindow().GetWidth();
 			const uint32_t height = Application::Get().GetWindow().GetHeight();
@@ -175,16 +175,16 @@ namespace World
 		m_Host.Init(desc);
 		m_Host.SetRenderer(m_SceneRenderer);
 
-		// GameUI(M4):把 .wui 驱动的游戏 UI 接到宿主(环境变量 WLD_UI_DOC,否则内容根 assets/ui)。
-		// 两者都取不到 = 静默关闭,不改变今天的行为。
+		// GameUI(M4): attach the .wui-driven game UI to the host (WLD_UI_DOC, otherwise content root assets/ui).
+		// If neither is available, silently disable; behavior is unchanged.
 		m_UiHost.Initialize(desc.ContentRoot);
-		// GameUI(M11):世界空间 UI 的默认位置解析器(实体名 → 世界位置)在这里**只设一次** ——
-		// 它是 `std::function`,每帧重建会有分配;解析器内部按 tick 缓存实体名索引,换场景自己失效。
-		// 每帧只需要喂相机(见 OnUiFrame)。未启用 `.wui` 时本调用可省。
+		// GameUI(M11): world-space UI default position resolver (entity name -> world position) is set **once** here —
+		// it is a `std::function`; rebuilding it every frame allocates. The resolver caches entity names per tick and invalidates on scene change.
+		// Only the camera is fed per frame (see OnUiFrame). This call can be skipped when `.wui` is disabled.
 		if (m_UiHost.Enabled())
 			m_UiHost.SetWorldPositionResolver(m_Host.GetWorldPositionResolver());
 
-		// 调试 HUD 默认关闭以呈现游戏原本模样；可通过环境变量 WLD_RUNTIME_HUD 或启动参数 --hud 开启
+		// Debug HUD is off by default to show the game as authored; enable it with WLD_RUNTIME_HUD or --hud.
 		if (const char* hudEnv = std::getenv("WLD_RUNTIME_HUD"))
 		{
 			m_ShowGameHud = (std::strcmp(hudEnv, "1") == 0 || std::strcmp(hudEnv, "true") == 0);
@@ -198,11 +198,11 @@ namespace World
 			}
 		}
 
-		// GameHost 内部:清单中存在同一场景的关卡时走 LevelService(加载状态机/进度),否则退回路径加载。
+		// Inside GameHost: use LevelService (load state machine/progress) when the manifest has the same scene, otherwise fall back to path loading.
 		m_Host.LoadLevel(scenePath, true);
 
-		// Play 指针策略：对齐编辑器 Play (F5) 默认行为，进入游戏时默认捕获并隐藏光标；
-		// 若项目需要在开始时显示鼠标（如主菜单、UI 点击类游戏），可由游戏脚本/系统显式调用 Input:SetCursorLocked(false)
+		// Play cursor policy: match editor Play (F5) defaults; capture and hide the cursor when entering the game.
+		// If a project needs the mouse visible at start (main menu, click-driven UI), the game script/system can call Input:SetCursorLocked(false).
 		if (Application::HasInstance())
 		{
 			auto& window = Application::Get().GetWindow();
@@ -227,13 +227,13 @@ namespace World
 			window.SetCursorVisible(true);
 		}
 		StopAiControlServer();
-		// 顺序与改造前一致:先停运行时并释放场景,再关闭渲染器。
+		// Order is unchanged: stop the runtime and release the scene first, then shut down the renderer.
 		m_Host.StopRuntime();
 		m_Host.Shutdown();
 		m_UiHost.Shutdown();
 		m_SceneTextureId = 0;
-		// PLUG-T5:场景先销毁(插件组件还有活实例时 Unload 会干净拒绝),再卸载插件 ——
-		// 插件回调/组件存储因此在管理器析构前全部回收。
+		// PLUG-T5: destroy the scene first (Unload cleanly rejects while plugin components still have live instances), then unload plugins —
+		// so plugin callbacks/component storage are reclaimed before the manager destructor.
 		if (m_PluginManager)
 		{
 			m_PluginManager->UnloadAll(Application::Get().GetContext());
@@ -246,17 +246,17 @@ namespace World
 	void RuntimeLayer::OnUpdate(Timestep ts)
 	{
 		WLD_TRACE_FUNCTION();
-		// contract.ui-runtime §5:本帧的脚本/AI 注入快照窗口从此帧开始(游戏 UI 采样与 UI 帧
-		// 读同一份,相位每帧只推进一次)。没有待注入事件时是纯计数,零副作用。
+		// contract.ui-runtime §5: the script/AI injection snapshot window for this frame starts here (game UI sampling and UI frame
+		// read the same snapshot; the phase advances once per frame). With no pending events this is a pure counter with zero side effects.
 		Wui::WuiScriptedInput::Get().BeginFrame();
-		// 窗口尺寸变化:等尺寸稳定约 0.1s 再重建渲染目标(拖拽缩放时逐帧重建会在 Vulkan 下
-		// 与在飞帧抢资源,和编辑器侧同一套节流策略)。
+		// Window resize: wait for the size to settle (~0.1s) before rebuilding render targets (per-frame rebuilds during drag would
+		// contend with in-flight frames under Vulkan; same throttle strategy as the editor).
 		if (m_SceneRenderer)
 		{
 			const uint32_t width = Application::Get().GetWindow().GetWidth();
 			const uint32_t height = Application::Get().GetWindow().GetHeight();
-			// P4-3:比较**请求尺寸**,不是渲染目标尺寸 —— 目标尺寸会被 rendering.render_scale
-			// 缩放,用 GetWidth/GetHeight 会在倍率非 1 时永远判成"窗口一直在变",每帧重进节流路径。
+			// P4-3: compare **requested size**, not render-target size — the target size is affected by rendering.render_scale,
+			// so GetWidth/GetHeight would always report a changing window when scale != 1 and re-enter the throttle path every frame.
 			if (width > 0 && height > 0
 				&& (m_SceneRenderer->GetRequestedWidth() != width || m_SceneRenderer->GetRequestedHeight() != height))
 			{
@@ -279,35 +279,35 @@ namespace World
 			}
 		}
 		Renderer2D::ResetStats();
-		// GameUI(M9):UI 优先消费输入 —— 在 GameHost::Tick(玩法帧首采样)之前组一帧**最小**输入态
-		// 并路由;命中 UI 的指针本帧不再进入玩法(contract.ui-runtime §5)。未启用 `.wui` ⇒ 零操作。
-		// 路由用上一帧 UI 帧 Layout 出来的矩形;顺序 RouteInput → Tick → OnUiFrame(DrawFrame)。
+		// GameUI(M9): UI consumes input first — build a **minimal** input state before GameHost::Tick (the first gameplay sample)
+		// and route it; pointers that hit UI do not enter gameplay this frame (contract.ui-runtime §5). With `.wui` disabled => no-op.
+		// Routing uses rectangles from the previous UI frame Layout; order: RouteInput -> Tick -> OnUiFrame(DrawFrame).
 		if (m_UiHost.Enabled())
 		{
 			const uint32_t windowWidth = Application::Get().GetWindow().GetWidth();
 			const uint32_t windowHeight = Application::Get().GetWindow().GetHeight();
-			// 玩法捕获指针时，设备鼠标不再参与游戏 HUD 的悬停/点击（脚本与 AI 注入仍生效）。
+			// When gameplay captures the pointer, the device mouse no longer drives game HUD hover/click (script and AI injection still work).
 			const bool pointerCaptured = Application::Get().GetWindow().IsCursorLocked();
 			const Wui::WuiInputState uiInput = m_UiInputSampler.Sample(
 				glm::vec2(static_cast<float>(windowWidth), static_cast<float>(windowHeight)),
 				m_UiHost.WindowKey(), /*applyScriptedInput=*/true, pointerCaptured);
 			m_Host.SetPointerCaptured(m_UiHost.RouteInput(uiInput));
-			// GameUI(M26):命令出口 = `UiCommandRouter` → `EventBus`(`UiCommandEvent`)——
-			// 项目 Lua/C++ 系统订阅它即可响应(这才是"UI → 逻辑"的出口),引擎不发明玩法语义。
-			// M39:把宿主持有的 `UiNavigator` 交给 router ⇒ `ui.close`(有模态先关模态、否则出栈)
-			// 与 `ui.back` 真的导航(不再只发事件);没有页面时栈为空 = 纯 no-op。
+			// GameUI(M26): command outlet = `UiCommandRouter` -> `EventBus` (`UiCommandEvent`) —
+			// project Lua/C++ systems subscribe to it to respond (this is the "UI -> logic" outlet); the engine does not invent gameplay semantics.
+			// M39: hand the host's `UiNavigator` to the router => `ui.close` (close modal first, otherwise pop the page stack)
+			// and `ui.back` actually navigate (not just emit an event); an empty stack is a pure no-op.
 			if (Gameplay::GameApp* app = Gameplay::GameApp::TryGet())
 			{
 				const UI::UiCommandDispatchResult dispatched =
 					UI::UiCommandRouter::Dispatch(m_UiHost.Commands(), app->Events(), &m_UiHost.Navigator());
-				// 保留一条 debug 日志(只有真有命令时打,避免每帧刷屏)。
+				// Keep one debug log (only when a command exists) to avoid per-frame spam.
 				if (dispatched.Dispatched > 0)
 					WLD_CORE_TRACE("[ui] {0} command(s) -> UiCommandEvent on the EventBus ({1} navigation)",
 						dispatched.Dispatched, dispatched.Navigations);
 			}
 			else if (!m_UiHost.Commands().Empty())
 			{
-				// 没有会话(理论上 GameHost::Init 之后不会出现):保留旧的可读日志,不静默吞命令。
+				// No session (should not happen after GameHost::Init): keep the readable legacy log and do not silently swallow commands.
 				for (const UI::UiInputCommand& command : m_UiHost.Commands().Commands())
 					WLD_CORE_INFO("[ui] command (no GameApp session) node={0} event={1} cmd={2}",
 						command.NodeId, command.Event,
@@ -316,13 +316,13 @@ namespace World
 			m_UiHost.ClearCommands();
 		}
 		m_LastFrameDeltaSeconds = ts.GetSeconds();
-		// 场景更新(OnUpdateRuntime)+ 主相机提交渲染都在 GameHost 内完成,顺序与改造前一致。
+		// Scene update (OnUpdateRuntime) and main-camera render submission both happen inside GameHost; order is unchanged.
 		m_Host.Tick(ts, true);
 
-		// Runtime AI 控制通道:在主线程每帧泵送执行排队请求。
+		// Runtime AI control channel: pump queued requests on the main thread every frame.
 		PumpAiControlRequests();
 
-		// 渲染基线捕获(仅开发验证):WLD_CAPTURE_FRAMES=N 后读默认帧缓冲写 PPM。
+		// Render baseline capture (development verification only): WLD_CAPTURE_FRAMES=N reads the default framebuffer and writes PPM.
 		CaptureFrameIfRequested();
 		Input::UpdateFrameInputState();
 	}
@@ -335,8 +335,8 @@ namespace World
 			const char* frames = std::getenv("WLD_CAPTURE_FRAMES");
 			countdown = frames ? std::atoi(frames) : -2;
 		}
-		// 帧数不是时间:先等关卡真正加载出场景,再开始倒计时(否则 GL 无 VSync 时
-		// 会在场景就绪前就截到"只有清屏色"的画面)。
+		// Frame count is not time: wait until the level has actually loaded a scene before counting down (otherwise with GL without VSync
+		// it may capture a "clear-color only" frame before the scene is ready).
 		if (countdown > 0 && !m_Host.GetScene())
 			return;
 		if (countdown > 0)
@@ -353,7 +353,7 @@ namespace World
 			return;
 		if (m_SceneRenderer)
 		{
-			// 诊断:确认抓取用的 SceneRenderer 与 GameHost 实际渲染的是同一个实例。
+			// Diagnostic: confirm the SceneRenderer used for capture is the same instance GameHost actually renders with.
 			WLD_CORE_INFO("[capture] runtime renderer={0} target={1}x{2}",
 				static_cast<const void*>(m_SceneRenderer.get()),
 				m_SceneRenderer->GetWidth(), m_SceneRenderer->GetHeight());
@@ -368,7 +368,7 @@ namespace World
 		Wui::WuiInputState input;
 		if (wuiBackend.BeginFrame(input))
 		{
-			// 同上：捕获态下把设备指针移出布局，避免隐藏指针仍在 UI 上产生悬停。
+			// Same as above: while capturing, move the device pointer out of the layout so a hidden pointer cannot hover UI.
 			if (Application::Get().GetWindow().IsCursorLocked())
 			{
 				input.MousePos = { -10000.0f, -10000.0f };
@@ -381,42 +381,42 @@ namespace World
 					input.MouseDoubleClicked[button] = false;
 				}
 			}
-			// 开发钩子:脚本点击注入 → 本窗口输入状态。必须在 BeginFrame 之后、控件绘制之前,
-			// 走的是和鼠标同一条输入路径(不是测试专用分支)。
+			// Development hook: script click injection -> this window's input state. Must run after BeginFrame and before widget drawing,
+			// through the same input path as the mouse (not a test-only branch).
 			ApplyDevUiActions();
-			// contract.ui-runtime §5:脚本/AI 注入走**和鼠标同一条输入路径**。本帧的快照已经在
-			// 游戏 UI 的输入采样(`UiPlatformInputSampler::Sample`)里推进过一次;这里读**同一份**
-			// 快照 ⇒ 两边看到同一次点击,而注入相位每帧只推进一次(见 WuiScriptedInput::BeginFrame)。
+			// contract.ui-runtime §5: script/AI injection uses **the same input path as the mouse**. This frame's snapshot has already
+			// advanced once in game UI input sampling (`UiPlatformInputSampler::Sample`); here we read **the same**
+			// snapshot => both sides see the same click, and the injection phase advances once per frame (see WuiScriptedInput::BeginFrame).
 			Wui::WuiScriptedInput::Get().Apply(m_UiHost.WindowKey(), input);
 			wuiContext.BeginFrame(input);
 			if (Wui::WuiAccessibility::Get().Enabled())
 				Wui::WuiAccessibility::Get().BeginFrame(m_UiHost.WindowKey(), input.ViewportSize);
-			// 场景全屏显示:离屏颜色附件作为图像画进呈现目标,HUD 随后叠画。
+			// Full-screen scene display: the offscreen color attachment is drawn into the present target as an image, then HUD overlays.
 			if (m_SceneTextureId)
 				wuiContext.Commands().push_back({ Wui::WuiDrawKind::Image,
 					{ 0, 0, input.ViewportSize.x, input.ViewportSize.y },
 					{ 1, 1, 1, 1 }, 0, 1.0f, "", 15.0f, false,
 					m_SceneTextureId, { 0, 1, 1, -1 }, -1, -1, -1 });
-			// 脚本 UI(W3c):在场景纹理之后、游戏 HUD 之前画;HUD 作为最上层覆盖,
-			// 与编辑器侧"场景 → 面板 → 覆盖层"的层次一致。单个脚本出错只停自身。
+			// Script UI (W3c): draw after the scene texture and before the game HUD; HUD is the topmost overlay,
+			// matching the editor's "scene -> panels -> overlays" layering. A script error stops only that script.
 			if (Scene* activeScene = m_Host.GetScene().get())
 			{
 				const std::size_t commandCountBefore = wuiContext.Commands().size();
 				const std::size_t scriptUiFailures = ScriptEngine::DrawScriptUi(*activeScene, wuiContext);
-				// 只有"脚本真的提交了控件且没有出错"才算画过(用于报告/自动化断言)。
+				// Count as drawn only when the script actually submitted widgets without errors (used for reports/automation).
 				if (wuiContext.Commands().size() > commandCountBefore && scriptUiFailures == 0)
 					m_ScriptUiDrawn = true;
 			}
-			// GameUI(M4):真实 .wui 驱动,画在场景贴图/脚本 UI 之后、DrawGameHud 之前(与现有脚本站位一致)。
-			// 未启用时零操作:不推命令、不开无障碍,HUD 与加载遮罩的顺序不变。
-			// GameUI(M11):世界空间 UI 喂参 —— 相机取"本帧要提交渲染的那台主相机"
-			// (GameHost::GetMainCameraViewProjection 与 SubmitSceneRender 同一选相机口径),
-			// 渲染面尺寸随 `SetWorldCamera` 一起给。拿不到相机/渲染面 ⇒ 关闭世界空间:
-			// 纯屏幕空间行为与 f5b7da1 一致。解析器不在这里重设(见 OnAttach)。
+			// GameUI(M4): real .wui-driven drawing after scene texture/script UI and before DrawGameHud (same slot as the existing script UI).
+			// When disabled: no commands, no accessibility, HUD and loading overlay order unchanged.
+			// GameUI(M11): feed world-space UI parameters — camera is the main camera for this frame's render submission
+			// (same camera selection as GameHost::GetMainCameraViewProjection and SubmitSceneRender),
+			// and render-surface size is passed with `SetWorldCamera`. If camera/surface is unavailable => disable world space:
+			// screen-space-only behavior matches f5b7da1. The resolver is not reset here (see OnAttach).
 			if (m_UiHost.Enabled())
 			{
-				// GameUI(M26):绑定运行时数据源 —— 场景 = 当前运行场景,版本 = 场景 tick
-				// (同 tick 不重复求值)。绑定求值在 `UiHost::DrawFrame` 的 Layout → Paint 之间落地。
+				// GameUI(M26): bind runtime data sources — scene = current running scene, version = scene tick
+				// (not re-evaluated within the same tick). Binding evaluation happens between Layout and Paint in `UiHost::DrawFrame`.
 				const Scene* bindingScene = m_Host.GetScene().get();
 				m_UiHost.SetBindingRuntime(
 					UI::UiBindingContext { bindingScene, Gameplay::GameApp::TryGet() },
@@ -433,29 +433,29 @@ namespace World
 					m_UiHost.SetWorldSpace(false);
 				}
 			}
-			// GameUI(M34):`.wui` 热重载 —— 按文件戳判脏,变更即重载(失败保留上一份可用版本)。
-			// 未启用 `.wui` 时本调用零成本(不 stat)。
+			// GameUI(M34): `.wui` hot reload — use file stamps to detect changes and reload (keep the last good version on failure).
+			// When `.wui` is disabled this call costs nothing (no stat).
 			m_UiHost.PollDocumentChanges();
 			m_UiHost.DrawFrame(wuiContext, input);
-			// 游戏原本模样:左上角示例调试 HUD 默认不绘制，仅在主动开启(F3 或 --hud/WLD_RUNTIME_HUD)时展示
+			// Game as authored: the top-left sample debug HUD is off by default; show it only when enabled (F3 or --hud/WLD_RUNTIME_HUD).
 			if (m_ShowGameHud)
 			{
-				// 只读查询必须走 const 路径:Running 场景上非 const GetRegistry()
-				// 会触发结构写断言并抛异常。
+				// Read-only queries must use the const path: non-const GetRegistry() on a Running scene
+				// triggers a structural-write assertion and throws.
 				const Scene* activeScene = m_Host.GetScene().get();
 				const size_t entityCount = activeScene ? activeScene->GetRegistry().view<UUIDComponent>().size() : 0;
 				DrawGameHud(wuiContext, entityCount);
 			}
-			// T5c 流式加载界面:资产还在后台解析时覆盖在最上层(真实进度,不是假动画)。
-			// 顺序在 HUD 之后 = 加载期间盖住 HUD,解析完自然消失 —— 不需要"关掉加载界面"的状态机。
+			// T5c streaming loading screen: overlay on top while assets are still loading in the background (real progress, not a fake animation).
+			// Ordered after HUD = covers HUD while loading and disappears naturally when done — no "hide loading screen" state machine needed.
 			if (const std::size_t pending = m_Host.PendingAssetLoads(); pending > 0)
 				DrawLoadingOverlay(wuiContext, pending, 0, m_Host.DescribeAssetLoads());
 			wuiContext.EndFrame();
-			// GameUI(M4):第一帧 EndFrame 之后落一次无障碍树(WLD_UI_A11Y_DUMP;未启用/未设置则空操作)。
+			// GameUI(M4): dump the accessibility tree once after the first EndFrame (WLD_UI_A11Y_DUMP; no-op if disabled/unset).
 			m_UiHost.EndFrame();
 			wuiBackend.Render(wuiContext.Commands(), wuiContext.OverlayCommands());
-			// 整窗抓图:UI 通道已提交、→Present 尚未执行 —— 与 EditorLayer 同一调用点
-			// (见 Renderer::FlushPresentCaptures 的说明;提前抓会拍到空白并破坏布局)。
+			// Full-window capture: UI commands have been submitted and ->Present has not run — same call site as EditorLayer
+			// (see Renderer::FlushPresentCaptures; capturing earlier yields a blank frame and breaks layout).
 			Renderer::FlushPresentCaptures();
 			FinishDevUiFrame();
 		}
@@ -464,13 +464,13 @@ namespace World
 
 	namespace
 	{
-		// W3c 宿主接线:纯开发开关(命名沿用 Editor 侧习惯),发布路径默认全部关闭。
-		//   WLD_UI_CLICK="x,y"            注入一次脚本点击(press + release 两帧,与编辑器一致)
-		//   WLD_UI_CLICK_FRAME=<n>        点击发生在第 n 个 UI 帧(1 基;第 1 个 UI 帧 = 1)
-		//   WLD_UI_CLICK_QUIT=<n>         点击后第 n 个 UI 帧自动退出
-		//   WLD_CAPTURE_PRESENT=<path>    整窗抓图写 PPM(绝对路径,或相对当前工作目录)
-		//   WLD_CAPTURE_PRESENT_FRAME=<n> 抓图发生在第 n 个 UI 帧
-		//   WLD_CAPTURE_PRESENT_QUIT=<n>  抓图落盘后第 n 个 UI 帧自动退出(0 = 落盘即退)
+		// W3c host wiring: development-only switches (named after editor conventions); release path defaults to all off.
+		//   WLD_UI_CLICK="x,y"            inject one script click (press + release over two frames, same as editor)
+		//   WLD_UI_CLICK_FRAME=<n>        click on UI frame n (1-based; first UI frame = 1)
+		//   WLD_UI_CLICK_QUIT=<n>         quit automatically n UI frames after the click
+		//   WLD_CAPTURE_PRESENT=<path>    write a full-window capture as PPM (absolute or relative to CWD)
+		//   WLD_CAPTURE_PRESENT_FRAME=<n> capture on UI frame n
+		//   WLD_CAPTURE_PRESENT_QUIT=<n>  quit n UI frames after the capture is written (0 = quit immediately)
 		struct ScriptedKeyAction
 		{
 			uint32_t StartFrame = 10;
@@ -524,7 +524,7 @@ namespace World
 			bool CaptureRequested = false;
 		};
 
-		// 进程内单例:Runtime 只有一个 RuntimeLayer,环境变量在进程生命周期内不变。
+		// Process-wide singleton: Runtime has one RuntimeLayer and environment variables do not change during the process.
 		DevUiState& DevUi()
 		{
 			static DevUiState state = []()
@@ -654,13 +654,13 @@ namespace World
 		{
 			Wui::WuiScriptedInput::Get().QueueClick("main", devUi.Config.ClickPosition);
 			devUi.ClickInjected = true;
-			// 自动退出安排在点击被消费之后足够帧数(默认 0 → 下一个 UI 帧),让脚本状态先落盘。
+			// Schedule auto-quit enough frames after the click is consumed (default 0 -> next UI frame) so script state can persist first.
 			m_DevUiArmedFrame = m_UiFrame + 1 + static_cast<uint32_t>(std::max(devUi.Config.ClickQuit, 0));
 			WLD_CORE_INFO("[dev-ui] injected scripted UI click at ({0},{1}) on UI frame {2}",
 				devUi.Config.ClickPosition.x, devUi.Config.ClickPosition.y, m_UiFrame);
 		}
 
-		// 抓图请求:与编辑器同样的"登记 + 帧末 flush"两步,不在这里读像素。
+		// Capture request: same "register + flush at end of frame" two-step as the editor; do not read pixels here.
 		if (!devUi.Config.CapturePath.empty() && !devUi.CaptureRequested &&
 			static_cast<int>(m_UiFrame) >= devUi.Config.CaptureFrame)
 		{
@@ -683,8 +683,8 @@ namespace World
 		const uintmax_t size = std::filesystem::file_size(capturePath, fileError);
 		if (fileError || size == 0)
 		{
-			// 抓图没落盘(例如 Vulkan 呈现目标尚未就绪)时不要静默退出:留下证据、
-			// 保持挂起等下一帧重试,由验证脚本判定"没有 PPM = 失败"。
+			// If the capture was not written (e.g., Vulkan present target not ready), do not silently quit: leave evidence and
+			// keep pending for the next frame; the verification script treats "no PPM" as failure.
 			WLD_CORE_ERROR("[dev-ui] present capture '{0}' was not written (ui frame {1})", capturePath, m_UiFrame);
 			m_DevUiArmedFrame = m_UiFrame + 1;
 			return;
@@ -699,15 +699,15 @@ namespace World
 	void RuntimeLayer::OnEvent(Event& event)
 	{
 		EventDispatcher dispatcher(event);
-		// 拦截窗口 Resize 事件以动态更新相机投影矩阵
+		// Intercept window Resize events to update the camera projection matrix dynamically.
 		dispatcher.Dispatch<WindowResizeEvent>(WLD_BIND_EVENT_FN(RuntimeLayer::OnWindowResize));
 		dispatcher.Dispatch<KeyPressedEvent>(WLD_BIND_EVENT_FN(RuntimeLayer::OnKeyPressed));
 	}
 	bool RuntimeLayer::OnWindowResize(WindowResizeEvent& e)
 	{
-		// 当独立游戏窗口缩放时，必须同步缩放 Scene 的摄像机 Aspect Ratio
+		// When the standalone game window resizes, the Scene camera aspect ratio must scale with it.
 		if (e.GetWidth() == 0 || e.GetHeight() == 0)
-			return false; // 最小化时跳过
+			return false; // skip while minimized
 
 		if (const Ref<Scene> scene = m_Host.GetScene())
 			scene->OnViewportResize(e.GetWidth(), e.GetHeight());
@@ -715,7 +715,7 @@ namespace World
 	}
 	bool RuntimeLayer::OnKeyPressed(KeyPressedEvent& e)
 	{
-		// F3 快捷键切换调试 HUD 显示/隐藏: 仅在非正式发布包下生效，正式发布包不展示内部调试 HUD
+		// F3 toggles the debug HUD; only in non-release builds; release builds do not show the internal debug HUD.
 		if (e.GetRepeatCount() == 0 && e.GetKeyCode() == KeyCodes::F3)
 		{
 			if (EngineEnvironment::IsPackaged())

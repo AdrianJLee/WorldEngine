@@ -2,7 +2,7 @@
 #include "wldpch.h"
 #include "World.h"
 #include "RuntimeLayer.h"
-// 这个文件是整个 Runtime 程序的入口,定义了 RuntimeApp 类并实现了 CreateApplication 函数
+// Entry point of the Runtime executable: defines RuntimeApp and implements CreateApplication.
 #include "World/Core/EntryPoint.h"
 #include "World/Utils/Paths.h"
 #include "World/WUI/WuiLocalization.h"
@@ -16,9 +16,9 @@ namespace World
 {
 	namespace
 	{
-		// WLD-L10N-S2:发行包的语言层在 **exe 目录**旁 —— `<exe>/localization/{engine,project}/<语言>/**`。
-		// 取模块自身路径(GetModuleFileNameA)与进程 CWD 无关:双击 exe、快捷方式启动都成立;
-		// 锚定口径与 Game.dll 的打包查找(GameModuleHost.cpp)一致。
+		// WLD-L10N-S2: packaged language layers live next to the executable: `<exe>/localization/{engine,project}/<language>/**`.
+		// Resolve the module path (GetModuleFileNameA), independent of process CWD, so double-click and shortcuts both work;
+		// the same anchoring rule as the packaged Game.dll lookup (GameModuleHost.cpp).
 		std::filesystem::path ExecutableDirectory()
 		{
 			char executablePathBuffer[MAX_PATH];
@@ -27,10 +27,10 @@ namespace World
 			return std::filesystem::path(executablePathBuffer).parent_path();
 		}
 
-		// PROJ-1 P4:启动参数 `--project <dir>`(也可写 `--project=<dir>`)以及 `--ai-control=<port>` / `--headless`。
-		// 必须在 Application 构造**之前**生效:基类构造函数里就会 MountProjectContent()
-		// 定位项目清单,放进 RuntimeApp 构造函数体已经太晚。优先级高于 WLD_PROJECT_DIR
-		// 环境变量(Paths 内部保证),语义与编辑器侧 --project 一致。
+		// PROJ-1 P4: startup options `--project <dir>` (also `--project=<dir>`), `--ai-control=<port>`, and `--headless`.
+		// Must take effect **before** the Application constructor: the base constructor calls MountProjectContent()
+		// to locate the project manifest, so doing it in the RuntimeApp constructor body is too late. It takes precedence over WLD_PROJECT_DIR.
+		// (guaranteed inside Paths) and matches the editor-side --project semantics.
 		void ApplyCommandLineProject()
 		{
 			if (const char* envPort = std::getenv("WLD_RUNTIME_AI_PORT"))
@@ -75,7 +75,7 @@ namespace World
 				{
 					if (index + 1 >= __argc || !__argv[index + 1] || !__argv[index + 1][0])
 					{
-						WLD_CORE_WARN("[runtime] --project 缺少目录参数,忽略");
+						WLD_CORE_WARN("[runtime] --project is missing a directory argument; ignoring");
 						continue;
 					}
 					World::Paths::SetProjectDirOverride(__argv[++index]);
@@ -109,10 +109,10 @@ namespace World
 			}
 		}
 
-		// 包内两层:engine(库自带件/引擎键,priority 0)→ project(项目覆盖 + 项目文案,100)。
-		// 目录不存在就不注册(缺哪层算哪层缺;缺翻译永远回退内联英文)。
-		// 两层都不存在 = 开发树布局(exe 在 build/x64-<cfg>/Runtime/<cfg>/ 下)→ 保持旧行为:
-		// 单个项目语言包目录(`<当前项目根>/assets/localization`)。
+		// Two packaged layers: engine (library content/engine keys, priority 0) -> project (project overrides and text, 100).
+		// Do not register missing directories; missing translations always fall back to inline English.
+		// Neither layer exists = development tree layout (exe under build/x64-<cfg>/Runtime/<cfg>/) -> keep legacy behavior:
+		// a single project language directory (`<current project root>/assets/localization`).
 		void RegisterRuntimeLocalizationLayers()
 		{
 			const std::filesystem::path executableDirectory = ExecutableDirectory();
@@ -125,9 +125,21 @@ namespace World
 				&& std::filesystem::is_directory(projectLayer, ec);
 			if (!enginePresent && !projectPresent)
 			{
-				Wui::SetLocalizationDirectory(World::Paths::AssetRoot() / "localization");
-				WLD_CORE_INFO("[runtime] 包内没有语言层(开发树布局):语言包目录 = {0}",
-					Wui::GetLocalizationDirectory().string());
+				const std::filesystem::path sourceEngine =
+					std::filesystem::path(WLD_WORLD_DIR) / "assets" / "localization";
+				const std::filesystem::path sourceProject = World::Paths::AssetRoot() / "localization";
+				const bool sourceEnginePresent = std::filesystem::is_directory(sourceEngine, ec);
+				const bool sourceProjectPresent = std::filesystem::is_directory(sourceProject, ec);
+				Wui::ClearLocalizationLayers();
+				if (sourceEnginePresent)
+					Wui::RegisterLocalizationLayer("engine", sourceEngine, 0);
+				if (sourceProjectPresent)
+					Wui::RegisterLocalizationLayer("project", sourceProject, 100);
+				if (!sourceEnginePresent && !sourceProjectPresent)
+					Wui::SetLocalizationDirectory(sourceProject);
+				WLD_CORE_INFO("[runtime] development language layers: engine={0} project={1}",
+					sourceEnginePresent ? sourceEngine.string() : std::string("(missing)"),
+					sourceProjectPresent ? sourceProject.string() : std::string("(missing)"));
 				return;
 			}
 			Wui::ClearLocalizationLayers();
@@ -135,7 +147,7 @@ namespace World
 				Wui::RegisterLocalizationLayer("engine", engineLayer, 0);
 			if (projectPresent)
 				Wui::RegisterLocalizationLayer("project", projectLayer, 100);
-			WLD_CORE_INFO("[runtime] 包内语言层:engine={0} project={1}",
+			WLD_CORE_INFO("[runtime] packaged language layers: engine={0} project={1}",
 				enginePresent ? engineLayer.string() : std::string("(missing)"),
 				projectPresent ? projectLayer.string() : std::string("(missing)"));
 		}

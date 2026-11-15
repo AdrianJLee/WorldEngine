@@ -243,7 +243,9 @@ namespace
 		WriteTextFile(root / "layer" / "zh-CN" / "ui.json",
 			"{ \"ui.panel.title\": \"panel-title\", \"ui.generic\": \"generic\" }");
 		WriteTextFile(root / "layer" / "literals" / "zh-CN.json",
-			"{ \"Brush radius (m):\": \"\u7b14\u5237\u534a\u5f84\uff08\u7c73\uff09\uff1a\" }");
+			"{ \"Brush radius (m):\": \"\u7b14\u5237\u534a\u5f84\uff08\u7c73\uff09\uff1a\", "
+			"\"Open in Tilemap Workbench: \": \"\u5728\u74e6\u7247\u5730\u56fe\u5de5\u4f5c\u53f0\u4e2d\u6253\u5f00\uff1a\", "
+			"\"(Base Color)\": \"\uff08\u57fa\u7840\u989c\u8272\uff09\" }");
 
 		World::Wui::ClearLocalizationLayers();
 		World::Wui::RegisterLocalizationLayer("probe", root / "layer", 0);
@@ -257,11 +259,17 @@ namespace
 		CHECK(World::Wui::Tr("ui.no.such.key", "fallback") == "fallback");
 		CHECK(World::Wui::LocalizeLiteral("Brush radius (m):") == "\u7b14\u5237\u534a\u5f84\uff08\u7c73\uff09\uff1a");
 		CHECK(World::Wui::LocalizeLiteral("  Brush radius (m):  ") == "\u7b14\u5237\u534a\u5f84\uff08\u7c73\uff09\uff1a");
+		CHECK(World::Wui::LocalizeLiteral("Open in Tilemap Workbench: assets/levels/Main.wtilemap") ==
+			"\u5728\u74e6\u7247\u5730\u56fe\u5de5\u4f5c\u53f0\u4e2d\u6253\u5f00\uff1aassets/levels/Main.wtilemap");
+		CHECK(World::Wui::LocalizeLiteral("Player(Base Color)") == "Player\uff08\u57fa\u7840\u989c\u8272\uff09");
 		CHECK(World::Wui::LocalizeLiteral("Unknown literal") == "Unknown literal");
 
 		World::Wui::SetLanguage("en");
 		World::Wui::ReloadLocalization();
 		CHECK(World::Wui::LocalizeLiteral("Brush radius (m):") == "Brush radius (m):");
+		CHECK(World::Wui::LocalizeLiteral("Open in Tilemap Workbench: assets/levels/Main.wtilemap") ==
+			"Open in Tilemap Workbench: assets/levels/Main.wtilemap");
+		CHECK(World::Wui::LocalizeLiteral("Player(Base Color)") == "Player(Base Color)");
 		CHECK(!World::Wui::HasLocalizationKey("ui.panel.title"));
 		CHECK(!World::Wui::HasLocalizationKey("ui.no.such.key"));
 		CHECK(World::Wui::Tr("ui.no.such.key", "inline") == "inline");

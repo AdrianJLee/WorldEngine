@@ -937,7 +937,7 @@ static uint32_t s_LODGenEntityId = 0;
 			Wui::HighlightOutline(ctx, autoBadge, theme.Success, 3.0f, 1.0f);
 			std::string badgeStr = "[✓ Auto-inherit ready: found " + std::to_string(discoveredLODCount) + " matching LOD assets, auto-bound by the renderer]";
 			Wui::Label(ctx, { autoBadge.X + 8.0f, autoBadge.Y + 5.0f }, badgeStr, theme.Success, theme.FontSizeSmall);
-			Wui::Tooltip(ctx, autoBadge, "AAA : , LOD");
+			Wui::Tooltip(ctx, autoBadge, "Modern AAA asset-driven LOD: entities do not configure slots manually; the renderer matches LOD assets by name automatically.");
 			curY += 28.0f;
 		}
 
@@ -1018,7 +1018,7 @@ static uint32_t s_LODGenEntityId = 0;
 			}
 			host.MarkDocumentDirty();
 		}
-		Wui::Tooltip(ctx, quickSetRect, "8 (15m~180m), LOD");
+		Wui::Tooltip(ctx, quickSetRect, "Apply the standard 8-level distance ladder (15m-180m) and inherit same-name LOD assets automatically.");
 
 		if (Wui::Button(ctx, Wui::HashId("inspect.lod.focus"), focusRect, "[Focus]", theme))
 		{
@@ -1097,7 +1097,7 @@ static uint32_t s_LODGenEntityId = 0;
 		Wui::Tooltip(ctx, thumbRect, curMat.empty() ? "Using the engine default decal" : curMat);
 
 		const Wui::WuiRect comboRect { startX + thumbSize + 4.0f, curY, comboW, 22.0f };
-		Wui::Tooltip(ctx, comboRect, "(.wmat)");
+		Wui::Tooltip(ctx, comboRect, "Select a decal material (.wmat)");
 		const int beforeMatIdx = selectedMatIdx;
 		if (Wui::SearchableCombo(ctx, Wui::HashId("inspect.decal.mat_combo"), comboRect, "",
 			decalOptions, selectedMatIdx, theme, "", true) && selectedMatIdx != beforeMatIdx)
@@ -1125,7 +1125,7 @@ static uint32_t s_LODGenEntityId = 0;
 					host.MarkDocumentDirty();
 				});
 		}
-		Wui::Tooltip(ctx, pickBtnRect, "(.wmat) (.png/.jpg)");
+		Wui::Tooltip(ctx, pickBtnRect, "Select a material (.wmat) or texture (.png/.jpg)");
 
 		const Wui::WuiRect clearBtnRect { startX + thumbSize + 4.0f + comboW + 4.0f + pickBtnW + 4.0f, curY, clearBtnW, 22.0f };
 		if (Wui::Button(ctx, Wui::HashId("inspect.decal.mat_clear"), clearBtnRect, "x", theme))
@@ -1137,7 +1137,7 @@ static uint32_t s_LODGenEntityId = 0;
 		Wui::Tooltip(ctx, clearBtnRect, "Clear the custom asset and restore the engine default decal");
 		curY += 28.0f;
 
-		Wui::Label(ctx, { startX, curY + 2.0f }, "Extents :", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 2.0f }, "Extents (X/Z face width, Y depth in meters):", theme.Text, theme.FontSizeSmall);
 		curY += 20.0f;
 
 		const float coordLabelW = 16.0f;
@@ -1418,7 +1418,7 @@ static uint32_t s_LODGenEntityId = 0;
 			if (changedFields) changedFields->push_back("IsTrigger");
 			host.MarkDocumentDirty();
 		}
-		Wui::Tooltip(ctx, { startX, curY, contentW, 22.0f }, "(OnTriggerEnter/Exit),");
+		Wui::Tooltip(ctx, { startX, curY, contentW, 22.0f }, "Only sense physics contact events (OnTriggerEnter/Exit); no rigid-body push or blocking.");
 		curY += 26.0f;
 
 		const float pBtnGap = 4.0f;
@@ -1492,7 +1492,7 @@ static uint32_t s_LODGenEntityId = 0;
 		}
 		curY += 28.0f;
 
-		Wui::Label(ctx, { startX, curY + 2.0f }, "Dimensions :", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 2.0f }, "Dimensions (X width, Y height, Z length in meters):", theme.Text, theme.FontSizeSmall);
 		curY += 20.0f;
 
 		const float coordLabelW = 14.0f;
@@ -2033,7 +2033,7 @@ static uint32_t s_LODGenEntityId = 0;
 			if (changedFields) changedFields->push_back("WaveOctaves");
 			host.MarkDocumentDirty();
 		}
-		Wui::Tooltip(ctx, { startX, curY, contentW, 22.0f }, "Gerstner [1, 8],");
+		Wui::Tooltip(ctx, { startX, curY, contentW, 22.0f }, "Number of stacked Gerstner harmonics [1, 8]; more layers produce richer wave micro-surfaces.");
 		curY += 30.0f;
 
 		Wui::Label(ctx, { startX, curY + 2.0f }, "(Optics & Material):", theme.Accent, theme.FontSizeSmall);
@@ -4100,7 +4100,7 @@ float PropertiesPanel::DrawSpriteInspector(Wui::WuiContext& ctx, const Wui::WuiR
 		if (changedFields) changedFields->push_back("Pivot");
 	}
 
-	Wui::Tooltip(ctx, btnTopLeft, "(0.0, 1.0) —— UI");
+	Wui::Tooltip(ctx, btnTopLeft, "Set top-left (0.0, 1.0) for UI or grid tiles");
 	if (Wui::Button(ctx, Wui::HashId("prop.sprite.pivot_topleft"), btnTopLeft, "Top-Left (0.0, 1.0)", theme))
 	{
 		sprite->Pivot = { 0.0f, 1.0f };
@@ -4191,7 +4191,7 @@ float PropertiesPanel::DrawSpriteInspector(Wui::WuiContext& ctx, const Wui::WuiR
 	}
 
 	const Wui::WuiRect normalComboRect { rect.X + 12.0f, y, std::max(140.0f, rect.W - 24.0f), 22.0f };
-	Wui::Tooltip(ctx, normalComboRect, "2D (prop.sprite.normal_map)");
+	Wui::Tooltip(ctx, normalComboRect, "Normal map for the sprite");
 	const int beforeNormalIdx = selectedNormalIdx;
 	if (Wui::SearchableCombo(ctx, Wui::HashId("prop.sprite.normal_map"), normalComboRect, "",
 		normalMapOptions, selectedNormalIdx, theme) && selectedNormalIdx != beforeNormalIdx)
@@ -4250,7 +4250,7 @@ float PropertiesPanel::DrawCapsuleCollider2DInspector(Wui::WuiContext& ctx, cons
 	const bool editingCollider = m_Host.IsEditingCollider();
 	const Wui::WuiRect btnEditCol { rect.X + 12.0f, y, std::min(220.0f, rect.W - 24.0f), 24.0f };
 	std::string editColText = editingCollider ? "✓ (Done)" : " Edit Collider";
-	Wui::Tooltip(ctx, btnEditCol, "prop.cap2d.edit");
+	Wui::Tooltip(ctx, btnEditCol, "Edit the capsule collider in the viewport");
 	if (Wui::Button(ctx, Wui::HashId("prop.cap2d.edit"), btnEditCol, editColText, theme))
 	{
 		m_Host.SetEditingCollider(!editingCollider);
@@ -4271,7 +4271,7 @@ float PropertiesPanel::DrawBoxCollider2DInspector(Wui::WuiContext& ctx, const Wu
 	const bool editingCollider = m_Host.IsEditingCollider();
 	const Wui::WuiRect btnEditCol { rect.X + 12.0f, y, std::min(220.0f, rect.W - 24.0f), 24.0f };
 	std::string editColText = editingCollider ? "✓ (Done)" : " Edit Collider";
-	Wui::Tooltip(ctx, btnEditCol, "prop.box2d.edit");
+	Wui::Tooltip(ctx, btnEditCol, "Edit the box collider in the viewport");
 	if (Wui::Button(ctx, Wui::HashId("prop.box2d.edit"), btnEditCol, editColText, theme))
 	{
 		m_Host.SetEditingCollider(!editingCollider);
@@ -4292,7 +4292,7 @@ float PropertiesPanel::DrawCircleCollider2DInspector(Wui::WuiContext& ctx, const
 	const bool editingCollider = m_Host.IsEditingCollider();
 	const Wui::WuiRect btnEditCol { rect.X + 12.0f, y, std::min(220.0f, rect.W - 24.0f), 24.0f };
 	std::string editColText = editingCollider ? "✓ (Done)" : " Edit Collider";
-	Wui::Tooltip(ctx, btnEditCol, "prop.circle2d.edit");
+	Wui::Tooltip(ctx, btnEditCol, "Edit the circle collider in the viewport");
 	if (Wui::Button(ctx, Wui::HashId("prop.circle2d.edit"), btnEditCol, editColText, theme))
 	{
 		m_Host.SetEditingCollider(!editingCollider);
@@ -4397,7 +4397,7 @@ float PropertiesPanel::DrawFreeformLight2DInspector(Wui::WuiContext& ctx, const 
 	const Wui::WuiRect btnCone      { rect.X + 114.0f, y, btnW, btnH };
 	const Wui::WuiRect btnDiamond   { rect.X + 216.0f, y, btnW, btnH };
 
-		Wui::Tooltip(ctx, btnTrapezoid, "Trapezoid preset: -1,-0.7;1,-0.7;0.6,0.8;-0.6,0.8 (prop.freeform.preset_trapezoid)");
+		Wui::Tooltip(ctx, btnTrapezoid, "Trapezoid preset: -1,-0.7;1,-0.7;0.6,0.8;-0.6,0.8");
 	if (Wui::Button(ctx, Wui::HashId("prop.freeform.preset_trapezoid"), btnTrapezoid, "[Size] Trapezoid Light Area", theme))
 	{
 		light->Points = StringPool::Get().InternName("-1,-0.7;1,-0.7;0.6,0.8;-0.6,0.8");
@@ -4405,7 +4405,7 @@ float PropertiesPanel::DrawFreeformLight2DInspector(Wui::WuiContext& ctx, const 
 		if (changedFields) changedFields->push_back("Points");
 	}
 
-		Wui::Tooltip(ctx, btnCone, "Cone preset: 0,-1;1.2,1;-1.2,1 (prop.freeform.preset_cone)");
+		Wui::Tooltip(ctx, btnCone, "Cone preset: 0,-1;1.2,1;-1.2,1");
 	if (Wui::Button(ctx, Wui::HashId("prop.freeform.preset_cone"), btnCone, "[Size] Spot Light Cone", theme))
 	{
 		light->Points = StringPool::Get().InternName("0,-1;1.2,1;-1.2,1");
@@ -4413,7 +4413,7 @@ float PropertiesPanel::DrawFreeformLight2DInspector(Wui::WuiContext& ctx, const 
 		if (changedFields) changedFields->push_back("Points");
 	}
 
-		Wui::Tooltip(ctx, btnDiamond, "Diamond preset: 0,-1;1,0;0,1;-1,0 (prop.freeform.preset_diamond)");
+		Wui::Tooltip(ctx, btnDiamond, "Diamond preset: 0,-1;1,0;0,1;-1,0");
 	if (Wui::Button(ctx, Wui::HashId("prop.freeform.preset_diamond"), btnDiamond, "[Size] Diamond Skylight", theme))
 	{
 		light->Points = StringPool::Get().InternName("0,-1;1,0;0,1;-1,0");
@@ -4510,7 +4510,7 @@ float PropertiesPanel::DrawTilemapInspector(Wui::WuiContext& ctx, const Wui::Wui
 	const std::string tmPath = tmComp->Tilemap.HasPath() ? StringPool::Get().PathOf(tmComp->Tilemap.Path) : "";
 
 	const Wui::WuiRect btnOpen { rect.X + 12.0f, y, std::min(220.0f, rect.W - 24.0f), 24.0f };
-	Wui::Tooltip(ctx, btnOpen, tmPath.empty() ? ".wtilemap" : ("Open in Tilemap Workbench: " + tmPath + "prop.tilemap.open"));
+	Wui::Tooltip(ctx, btnOpen, tmPath.empty() ? "No tilemap asset is linked" : ("Open in Tilemap Workbench: " + tmPath));
 	if (Wui::Button(ctx, Wui::HashId("prop.tilemap.open"), btnOpen, "[Map] Open Tilemap Editor", theme))
 	{
 		if (!tmPath.empty())
@@ -4676,7 +4676,7 @@ float PropertiesPanel::DrawPolygonCollider2DInspector(Wui::WuiContext& ctx, cons
 	const bool editingCollider = m_Host.IsEditingCollider();
 	const Wui::WuiRect btnEditCol { rect.X + 12.0f, y, std::min(220.0f, rect.W - 24.0f), 24.0f };
 	std::string editColText = editingCollider ? "✓ (Done)" : " Edit Polygon";
-	Wui::Tooltip(ctx, btnEditCol, "prop.poly2d.edit");
+	Wui::Tooltip(ctx, btnEditCol, "Edit the polygon collider in the viewport");
 	if (Wui::Button(ctx, Wui::HashId("prop.poly2d.edit"), btnEditCol, editColText, theme))
 	{
 		m_Host.SetEditingCollider(!editingCollider);
@@ -4736,7 +4736,7 @@ float PropertiesPanel::DrawChainCollider2DInspector(Wui::WuiContext& ctx, const 
 	const bool editingCollider = m_Host.IsEditingCollider();
 	const Wui::WuiRect btnEditCol { rect.X + 12.0f, y, std::min(220.0f, rect.W - 24.0f), 24.0f };
 	std::string editColText = editingCollider ? "✓ (Done)" : " Edit Chain";
-	Wui::Tooltip(ctx, btnEditCol, "prop.chain2d.edit");
+	Wui::Tooltip(ctx, btnEditCol, "Edit the chain collider in the viewport");
 	if (Wui::Button(ctx, Wui::HashId("prop.chain2d.edit"), btnEditCol, editColText, theme))
 	{
 		m_Host.SetEditingCollider(!editingCollider);
@@ -5826,7 +5826,7 @@ float PropertiesPanel::DrawBehaviorTreeInspector(Wui::WuiContext& ctx, const Wui
 	}
 	curY += 28.0f;
 
-	Wui::Label(ctx, { startX, curY + 2.0f }, "TreeAssetId :", theme.TextMuted, theme.FontSizeSmall);
+	Wui::Label(ctx, { startX, curY + 2.0f }, "TreeAssetId hash:", theme.TextMuted, theme.FontSizeSmall);
 	int64_t treeId = static_cast<int64_t>(bt->TreeAssetId);
 	if (Wui::DragInt(ctx, Wui::HashId("inspect.bt.tree_asset_id"),
 		{ startX + paramLabelW, curY, paramFieldW, 20.0f }, treeId, 0, 0xFFFFFFFF, theme))

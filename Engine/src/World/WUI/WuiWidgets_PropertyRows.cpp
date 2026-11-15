@@ -772,7 +772,7 @@ bool Combo(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string& la
 		const bool focused = ctx.Focus() == id;
 		const std::string current = (selected >= 0 && selected < static_cast<int>(options.size()))
 			? options[selected] : std::string();
-		RegisterAccessNode(id, "combo", rect, label, current, true, true, focused);
+		RegisterAccessNode(id, "combo", rect, LocalizeLiteral(label), LocalizeLiteral(current), true, true, focused);
 		ctx.RegisterFocusable(id, rect);
 		const bool hovered = ctx.IsHovered(rect);
 		ctx.Commands().push_back({ WuiDrawKind::Rect, rect, hovered ? theme.ButtonHover : theme.ButtonBg, 3.0f });
@@ -780,7 +780,7 @@ bool Combo(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string& la
 		const float caretX = rect.X + rect.W - 12.0f;
 		const float caretY = rect.Y + rect.H * 0.5f - 3.0f;
 		float valueBudget = caretX - (rect.X + 6.0f) - 4.0f;
-		const std::string& triggerText = displayText.empty() ? current : displayText;
+		const std::string triggerText = LocalizeLiteral(displayText.empty() ? current : displayText);
 		bool renderAssetIcons = showAssetIcons;
 		if (!renderAssetIcons)
 		{
@@ -863,8 +863,9 @@ bool Combo(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string& la
 			for (size_t i = 0; i < options.size(); ++i)
 			{
 				const WuiRect item { panel.X + 4.0f, panel.Y + 4.0f + itemH * static_cast<float>(i), panel.W - 8.0f, itemH };
+				const std::string localizedOption = LocalizeLiteral(options[i]);
 				RegisterAccessNode(ComboOptionId(id, i), "combo-option", item,
-					options[i], (selected >= 0 && i == static_cast<size_t>(selected)) ? "true" : "false");
+					localizedOption, (selected >= 0 && i == static_cast<size_t>(selected)) ? "true" : "false");
 				if (ctx.IsHovered(item))
 				{
 					ctx.Commands().push_back({ WuiDrawKind::Rect, item, theme.ButtonHover, 2.0f });
@@ -894,7 +895,7 @@ bool Combo(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string& la
 					}
 				}
 				ctx.Commands().push_back({ WuiDrawKind::Text, { item.X + itemTextOffset, item.Y + 3.0f, 0, 0 }, theme.Text, 0, 1.0f,
-					EllipsizeMiddleToWidth(ctx, options[i], itemBudget, 15.0f), 15.0f, false });
+					EllipsizeMiddleToWidth(ctx, localizedOption, itemBudget, 15.0f), 15.0f, false });
 				if (itemCanLocate && ctx.IsHovered(item))
 				{
 					const WuiRect locRect { item.X + item.W - 18.0f, item.Y + (item.H - 16.0f) * 0.5f, 16.0f, 16.0f };
@@ -935,7 +936,7 @@ bool SearchableCombo(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::
 		const bool focused = ctx.Focus() == id;
 		const std::string current = (selected >= 0 && selected < static_cast<int>(options.size()))
 			? options[selected] : std::string();
-		RegisterAccessNode(id, "search-combo", rect, label, current, true, true, focused);
+		RegisterAccessNode(id, "search-combo", rect, LocalizeLiteral(label), LocalizeLiteral(current), true, true, focused);
 		ctx.RegisterFocusable(id, rect);
 		const WuiId filterId = id ^ 0x5A17u;
 		const WuiId editId = id ^ 0x5A19u;
@@ -949,7 +950,7 @@ bool SearchableCombo(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::
 		if (!open)
 		{
 			float valueBudget = (rect.X + rect.W - 22.0f) - (fieldRect.X + 6.0f);
-			const std::string& triggerText = displayText.empty() ? current : displayText;
+			const std::string triggerText = LocalizeLiteral(displayText.empty() ? current : displayText);
 			bool renderAssetIcons = showAssetIcons;
 			if (!renderAssetIcons)
 			{
@@ -1080,11 +1081,12 @@ bool SearchableCombo(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::
 				break;
 			const int optionIndex = matches[matchIndex];
 			const WuiRect item { listRect.X, listRect.Y + rowH * static_cast<float>(row), listRect.W, rowH };
+			const std::string localizedOption = LocalizeLiteral(options[optionIndex]);
 			RegisterAccessNode(ComboOptionId(id, static_cast<size_t>(optionIndex)), "combo-option", item,
-				options[optionIndex], (selected == optionIndex) ? "true" : "false");
+				localizedOption, (selected == optionIndex) ? "true" : "false");
 			const std::string itemKey = "combo-item:" + std::to_string(id) + ":" + std::to_string(optionIndex);
 			RegisterAccessNode(HashId(itemKey.c_str()),
-				"combo-item", item, options[optionIndex], std::string());
+				"combo-item", item, localizedOption, std::string());
 			ctx.Commands().push_back({ WuiDrawKind::ClipPush, listRect });
 			if (ctx.IsHovered(item))
 			{
@@ -1120,7 +1122,7 @@ bool SearchableCombo(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::
 				}
 			}
 			ctx.Commands().push_back({ WuiDrawKind::Text, { item.X + itemTextOffset, item.Y + 3.0f, 0, 0 },
-				theme.Text, 0, 1.0f, EllipsizeMiddleToWidth(ctx, options[optionIndex], itemBudget, 15.0f),
+				theme.Text, 0, 1.0f, EllipsizeMiddleToWidth(ctx, localizedOption, itemBudget, 15.0f),
 				15.0f, false });
 			if (itemCanLocate && ctx.IsHovered(item))
 			{
@@ -1189,18 +1191,19 @@ bool SearchableCombo(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::
 
 
 bool TreeNode(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string& label, bool leaf, const WuiTheme& theme){
+		const std::string localizedLabel = LocalizeLiteral(label);
 		bool& open = ctx.Persist<bool>(id, false);
 		const bool focused = ctx.Focus() == id;
 		const bool keyToggle = focused && !leaf
 			&& (ctx.WasKeyPressed(KeyCodes::Enter) || ctx.WasKeyPressed(KeyCodes::Space));
 		if (ctx.IsClicked(rect) || keyToggle)
 			open = !leaf && !open;
-		RegisterAccessNode(id, "tree-node", rect, label, open ? "open" : "closed", true, !leaf, focused);
+		RegisterAccessNode(id, "tree-node", rect, localizedLabel, open ? "open" : "closed", true, !leaf, focused);
 		if (!leaf)
 			ctx.RegisterFocusable(id, rect);
 		const std::string marker = leaf ? "  " : (open ? "- " : "+ ");
 		ctx.Commands().push_back({ WuiDrawKind::Text, { rect.X + 4.0f, rect.Y + 2.0f, 0, 0 }, theme.TextMuted, 0, 1.0f, marker, 14.0f, false });
-		ctx.Commands().push_back({ WuiDrawKind::Text, { rect.X + 22.0f, rect.Y + 2.0f, 0, 0 }, theme.Text, 0, 1.0f, label, 14.0f, false });
+		ctx.Commands().push_back({ WuiDrawKind::Text, { rect.X + 22.0f, rect.Y + 2.0f, 0, 0 }, theme.Text, 0, 1.0f, localizedLabel, 14.0f, false });
 		DrawFocusRing(ctx, rect, id, theme);
 		return open;
 	}
@@ -1218,6 +1221,7 @@ void EndMenuBar(WuiContext& ctx){
 
 
 bool BeginMenu(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string& label, const WuiTheme& theme){
+		const std::string localizedLabel = LocalizeLiteral(label);
 		const bool open = ctx.IsPopupOpen(id);
 		if (ctx.IsHovered(rect) || open)
 			ctx.Commands().push_back({ WuiDrawKind::Rect, rect, theme.ButtonHover, 0.0f });
@@ -1231,7 +1235,7 @@ bool BeginMenu(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string
 				ctx.OpenPopup(id);
 			}
 		}
-		ctx.Commands().push_back({ WuiDrawKind::Text, { rect.X + 8.0f, rect.Y + (rect.H - 15.0f) * 0.5f, 0, 0 }, theme.Text, 0, 1.0f, label, 15.0f, false });
+		ctx.Commands().push_back({ WuiDrawKind::Text, { rect.X + 8.0f, rect.Y + (rect.H - 15.0f) * 0.5f, 0, 0 }, theme.Text, 0, 1.0f, localizedLabel, 15.0f, false });
 		return ctx.IsPopupOpen(id);
 	}
 
@@ -1244,13 +1248,14 @@ void EndMenu(WuiContext& ctx, WuiId id, const WuiRect& panel, const WuiTheme& th
 
 
 bool MenuItem(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string& label, bool enabled, const WuiTheme& theme){
+		const std::string localizedLabel = LocalizeLiteral(label);
 		const bool focused = ctx.Focus() == id;
-		RegisterAccessNode(id, "menu-item", rect, label, std::string(), enabled, true, focused);
+		RegisterAccessNode(id, "menu-item", rect, localizedLabel, std::string(), enabled, true, focused);
 		if (enabled)
 			ctx.RegisterFocusable(id, rect);
 		if (ctx.IsHovered(rect) && enabled)
 			ctx.Commands().push_back({ WuiDrawKind::Rect, rect, theme.ButtonHover, 0.0f });
-		ctx.Commands().push_back({ WuiDrawKind::Text, { rect.X + 8.0f, rect.Y + (rect.H - 15.0f) * 0.5f, 0, 0 }, enabled ? theme.Text : theme.TextMuted, 0, 1.0f, label, 15.0f, false });
+		ctx.Commands().push_back({ WuiDrawKind::Text, { rect.X + 8.0f, rect.Y + (rect.H - 15.0f) * 0.5f, 0, 0 }, enabled ? theme.Text : theme.TextMuted, 0, 1.0f, localizedLabel, 15.0f, false });
 		DrawFocusRing(ctx, rect, id, theme);
 		if (enabled)
 			ctx.RecordMenuPress(id, rect);
@@ -1260,13 +1265,14 @@ bool MenuItem(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string&
 
 
 bool MenuItem(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string& label, bool checked, bool enabled, const WuiTheme& theme){
+		const std::string localizedLabel = LocalizeLiteral(label);
 		const bool focused = ctx.Focus() == id;
-		RegisterAccessNode(id, "menu-item", rect, label, checked ? "checked" : "unchecked", enabled, true, focused);
+		RegisterAccessNode(id, "menu-item", rect, localizedLabel, checked ? "checked" : "unchecked", enabled, true, focused);
 		if (enabled)
 			ctx.RegisterFocusable(id, rect);
 		if (ctx.IsHovered(rect) && enabled)
 			ctx.Commands().push_back({ WuiDrawKind::Rect, rect, theme.ButtonHover, 0.0f });
-		const std::string text = std::string(checked ? "[x] " : "[ ] ") + label;
+		const std::string text = std::string(checked ? "[x] " : "[ ] ") + localizedLabel;
 		ctx.Commands().push_back({ WuiDrawKind::Text, { rect.X + 8.0f, rect.Y + (rect.H - 15.0f) * 0.5f, 0, 0 }, enabled ? theme.Text : theme.TextMuted, 0, 1.0f, text, 15.0f, false });
 		DrawFocusRing(ctx, rect, id, theme);
 		if (enabled)
@@ -1288,7 +1294,7 @@ bool BeginModal(WuiContext& ctx, WuiId id, const std::string& title, const glm::
 		ctx.Commands().push_back({ WuiDrawKind::Rect, { 0, 0, viewport.x, viewport.y }, { 0, 0, 0, 0.5f }, 0.0f });
 		ctx.Commands().push_back({ WuiDrawKind::Rect, centered, theme.PanelBg, 5.0f });
 		ctx.Commands().push_back({ WuiDrawKind::RectOutline, centered, theme.Border, 5.0f, 1.0f });
-		ctx.Commands().push_back({ WuiDrawKind::Text, { centered.X + 14.0f, centered.Y + 10.0f, 0, 0 }, theme.Text, 0, 1.0f, title, 16.0f, true });
+		ctx.Commands().push_back({ WuiDrawKind::Text, { centered.X + 14.0f, centered.Y + 10.0f, 0, 0 }, theme.Text, 0, 1.0f, LocalizeLiteral(title), 16.0f, true });
 		return true;
 	}
 
