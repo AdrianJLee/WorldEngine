@@ -208,9 +208,12 @@ namespace Animation
 			glm::vec2 MousePosition { 0.0f };
 			glm::vec2 MouseDelta { 0.0f };
 			uint16_t MouseButtons = 0;
+			uint16_t MouseButtonsPressed = 0;
+			uint16_t MouseButtonsReleased = 0;
 			float ScrollDelta = 0.0f;
 			uint64_t SampledFrame = 0;
 			bool Valid = false;
+			bool HasMouseButtonEdges = false;
 		};
 		void RegisterFrameSystem(FrameSystem system);
 		bool UnregisterFrameSystem(const std::string& name);
@@ -219,7 +222,17 @@ namespace Animation
 		bool SetFrameSystemOwner(const std::string& name, std::string owner);
 		const FrameTimeService& GetTime() const { return m_TimeService; }
 		FrameTimeService& MutableTime() { return m_TimeService; }
-		void SetInputSnapshot(InputSnapshot snapshot) { m_InputSnapshot = std::move(snapshot); }
+		void SetInputSnapshot(InputSnapshot snapshot)
+		{
+			if (!snapshot.HasMouseButtonEdges && snapshot.MouseButtonsPressed == 0 && snapshot.MouseButtonsReleased == 0)
+			{
+				const uint16_t previousMouseButtons = m_InputSnapshot.MouseButtons;
+				snapshot.MouseButtonsPressed = static_cast<uint16_t>(snapshot.MouseButtons & ~previousMouseButtons);
+				snapshot.MouseButtonsReleased = static_cast<uint16_t>(~snapshot.MouseButtons & previousMouseButtons);
+				snapshot.HasMouseButtonEdges = true;
+			}
+			m_InputSnapshot = std::move(snapshot);
+		}
 		const InputSnapshot& GetInputSnapshot() const { return m_InputSnapshot; }
 		bool UnregisterSystemByType(std::type_index type);
 		bool HasFrameSystem(const std::string& name) const;

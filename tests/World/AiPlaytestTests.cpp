@@ -100,24 +100,32 @@ int main()
 		cfg.frames = 4;
 		cfg.inputs = {
 			{ 1, "key_down", "Space", 0.0f, 0.0f },
-			{ 3, "key_up", "Space", 0.0f, 0.0f }
+			{ 3, "key_up", "Space", 0.0f, 0.0f },
+			{ 1, "key_down", "R", 0.0f, 0.0f },
+			{ 3, "key_up", "R", 0.0f, 0.0f }
 		};
 
 		int pressedCount = 0;
 		int justPressedCount = 0;
 		int justReleasedCount = 0;
+		int skippedFrameJustPressedCount = 0;
+		int tickIndex = 0;
 
 		testScene.RegisterFrameSystem({
 			"InputTestSystem",
 			false,
 			[&](Timestep)
 			{
+				++tickIndex;
 				if (Input::IsKeyPressed(KeyCodes::Space))
 					pressedCount++;
 				if (Input::IsKeyJustPressed(KeyCodes::Space))
 					justPressedCount++;
 				if (Input::IsKeyJustReleased(KeyCodes::Space))
 					justReleasedCount++;
+				// Skip querying Space on frame 1 (like short-circuit `or`), then query on frame 2 while held.
+				if (tickIndex >= 3 && Input::IsKeyJustPressed(KeyCodes::R))
+					skippedFrameJustPressedCount++;
 			}
 		});
 
@@ -126,6 +134,7 @@ int main()
 		CHECK(pressedCount == 2);
 		CHECK(justPressedCount == 1);
 		CHECK(justReleasedCount == 1);
+		CHECK(skippedFrameJustPressedCount == 0);
 	}
 
 	{

@@ -280,17 +280,57 @@ namespace World
 			return LuaTypeDetail::NewUserdataOf(ScriptEngine::GetBindingContext(), "vec2", delta);
 		}
 
-		ScriptValue InputMouseButtonImpl(const ScriptValue* args, std::size_t count)
+		enum class MouseButtonQueryMode
+		{
+			Held,
+			JustPressed,
+			JustReleased
+		};
+
+		ScriptValue QueryMouseButtonImpl(const ScriptValue* args, std::size_t count,
+			std::size_t methodIndex, MouseButtonQueryMode mode)
 		{
 			NormalizeArgs(args, count);
-			CheckArgumentCount("Input", GameplayServiceBindings(nullptr)[0].Methods[12], count, 1);
+			CheckArgumentCount("Input", GameplayServiceBindings(nullptr)[0].Methods[methodIndex], count, 1);
 			double number = 0.0;
 			if (!args[0].AsNumber(&number) || !std::isfinite(number) || number != std::round(number) ||
 				number < 0.0 || number > 4.0)
 				return ScriptValue::Boolean(false);
-			const uint16_t mask = static_cast<uint16_t>(1U << static_cast<uint32_t>(number));
+			const int button = static_cast<int>(number);
+			const uint16_t mask = static_cast<uint16_t>(1U << static_cast<uint32_t>(button));
 			Scene* scene = ScriptEngine::GetActiveScene();
-			return ScriptValue::Boolean(scene ? (scene->GetInputSnapshot().MouseButtons & mask) != 0 : false);
+			if (!scene)
+				return ScriptValue::Boolean(false);
+			const Scene::InputSnapshot& snap = scene->GetInputSnapshot();
+			switch (mode)
+			{
+			case MouseButtonQueryMode::Held:
+				return ScriptValue::Boolean((snap.MouseButtons & mask) != 0);
+			case MouseButtonQueryMode::JustPressed:
+				if (snap.Valid || snap.HasMouseButtonEdges)
+					return ScriptValue::Boolean((snap.MouseButtonsPressed & mask) != 0);
+				return ScriptValue::Boolean(World::Input::IsMouseButtonJustPressed(button));
+			case MouseButtonQueryMode::JustReleased:
+				if (snap.Valid || snap.HasMouseButtonEdges)
+					return ScriptValue::Boolean((snap.MouseButtonsReleased & mask) != 0);
+				return ScriptValue::Boolean(World::Input::IsMouseButtonJustReleased(button));
+			}
+			return ScriptValue::Boolean(false);
+		}
+
+		ScriptValue InputMouseButtonImpl(const ScriptValue* args, std::size_t count)
+		{
+			return QueryMouseButtonImpl(args, count, 12, MouseButtonQueryMode::Held);
+		}
+
+		ScriptValue InputMouseButtonJustPressedImpl(const ScriptValue* args, std::size_t count)
+		{
+			return QueryMouseButtonImpl(args, count, 27, MouseButtonQueryMode::JustPressed);
+		}
+
+		ScriptValue InputMouseButtonJustReleasedImpl(const ScriptValue* args, std::size_t count)
+		{
+			return QueryMouseButtonImpl(args, count, 29, MouseButtonQueryMode::JustReleased);
 		}
 
 		ScriptValue InputMousePositionImpl(const ScriptValue* args, std::size_t count)
@@ -1468,14 +1508,29 @@ const ScriptServiceBinding* GameplayServiceBindings(std::size_t* count)
 				"Current WUI design scale factor (1.30 * dpi / 96)." },
 			{ "MouseButtonJustPressed", [](const ScriptValue* args, std::size_t count) -> ScriptValue
 			{
-				return InputMouseButtonImpl(args, count);
+				return InputMouseButtonJustPressedImpl(args, count);
 			}, inputMouseButtonParam, 1, 1, "boolean",
-				"Whether a mouse button is pressed: 0 = left, 1 = right, 2 = middle." },
+				"Whether a mouse button was just pressed this frame (rising-edge trigger): 0 = left, 1 = right, 2 = middle." },
 			{ "IsMouseButtonPressed", [](const ScriptValue* args, std::size_t count) -> ScriptValue
 			{
 				return InputMouseButtonImpl(args, count);
 			}, inputMouseButtonParam, 1, 1, "boolean",
 				"Alias for MouseButton." },
+			{ "MouseButtonJustReleased", [](const ScriptValue* args, std::size_t count) -> ScriptValue
+			{
+				return InputMouseButtonJustReleasedImpl(args, count);
+			}, inputMouseButtonParam, 1, 1, "boolean",
+				"Whether a mouse button was just released this frame (falling-edge trigger): 0 = left, 1 = right, 2 = middle." },
+			{ "IsMouseButtonJustPressed", [](const ScriptValue* args, std::size_t count) -> ScriptValue
+			{
+				return InputMouseButtonJustPressedImpl(args, count);
+			}, inputMouseButtonParam, 1, 1, "boolean",
+				"Alias for MouseButtonJustPressed." },
+			{ "IsMouseButtonJustReleased", [](const ScriptValue* args, std::size_t count) -> ScriptValue
+			{
+				return InputMouseButtonJustReleasedImpl(args, count);
+			}, inputMouseButtonParam, 1, 1, "boolean",
+				"Alias for MouseButtonJustReleased." },
 		};
 
 		static const ScriptServiceParam timeScaleParam[] = {

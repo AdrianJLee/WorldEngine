@@ -517,7 +517,7 @@ function Input:UiViewportSize() end
 ---@return number
 function Input:UiScale() end
 
----Whether a mouse button is pressed: 0 = left, 1 = right, 2 = middle.
+---Whether a mouse button was just pressed this frame (rising-edge trigger): 0 = left, 1 = right, 2 = middle.
 ---@param button integer Mouse button: 0 = left, 1 = right, 2 = middle.
 ---@return boolean
 function Input:MouseButtonJustPressed(button) end
@@ -526,6 +526,21 @@ function Input:MouseButtonJustPressed(button) end
 ---@param button integer Mouse button: 0 = left, 1 = right, 2 = middle.
 ---@return boolean
 function Input:IsMouseButtonPressed(button) end
+
+---Whether a mouse button was just released this frame (falling-edge trigger): 0 = left, 1 = right, 2 = middle.
+---@param button integer Mouse button: 0 = left, 1 = right, 2 = middle.
+---@return boolean
+function Input:MouseButtonJustReleased(button) end
+
+---Alias for MouseButtonJustPressed.
+---@param button integer Mouse button: 0 = left, 1 = right, 2 = middle.
+---@return boolean
+function Input:IsMouseButtonJustPressed(button) end
+
+---Alias for MouseButtonJustReleased.
+---@param button integer Mouse button: 0 = left, 1 = right, 2 = middle.
+---@return boolean
+function Input:IsMouseButtonJustReleased(button) end
 
 -- Global service table 'Level': read-only; there is no runtime constructor.
 ---Read-only level/flow service table; scene handles and host callbacks are not exposed.

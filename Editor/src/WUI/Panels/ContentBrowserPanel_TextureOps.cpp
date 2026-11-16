@@ -1677,14 +1677,14 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 		const std::vector<std::filesystem::path>& shortcutPaths =
 			searching ? m_Model.SearchResults : m_Model.Listing;
 		const bool textFocusActive = Wui::WuiTextFocus::Get().Active();
-		if (!textFocusActive && ctx.Input().Ctrl && ctx.IsKeyPressed(KeyCodes::A) && ctx.IsHovered(content))
+		if (!textFocusActive && ctx.Input().Ctrl && ctx.WasKeyPressed(KeyCodes::A) && ctx.IsHovered(content))
 			SelectAll(shortcutPaths);
 		const bool readOnlyScope = m_Model.Scope != BrowserRootScope::Content;
 		if (!textFocusActive && !readOnlyScope
-			&& ctx.IsKeyPressed(KeyCodes::Delete) && !m_Model.Selected.empty() && ctx.IsHovered(content))
+			&& ctx.WasKeyPressed(KeyCodes::Delete) && !m_Model.Selected.empty() && ctx.IsHovered(content))
 			m_Model.ShowDeleteModal = true;
 		if (!textFocusActive && !readOnlyScope
-			&& ctx.IsKeyPressed(KeyCodes::F2) && m_Model.Selected.size() == 1 && ctx.IsHovered(content))
+			&& ctx.WasKeyPressed(KeyCodes::F2) && m_Model.Selected.size() == 1 && ctx.IsHovered(content))
 			StartRename(ctx, *m_Model.Selected.begin());
 
 		if (m_PendingNewShortcut != 0)

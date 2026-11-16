@@ -19,6 +19,7 @@ namespace World::Gameplay
 			std::unordered_map<uint32_t, bool> ReleasedById;
 			glm::vec2 PreviousMouse{ 0.0f };
 			bool HasPreviousMouse = false;
+			uint16_t PreviousMouseButtons = 0;
 			uint64_t SampleCount = 0;
 			uint16_t SceneSlot = 0;
 			uint16_t SceneGeneration = 0;
@@ -76,6 +77,9 @@ namespace World::Gameplay
 			if (const Gameplay::RawInputState* raw = service.GetRawState())
 				snapshot.MouseButtons = raw->MouseButtons;
 		}
+		snapshot.MouseButtonsPressed = static_cast<uint16_t>(snapshot.MouseButtons & ~state.PreviousMouseButtons);
+		snapshot.MouseButtonsReleased = static_cast<uint16_t>(~snapshot.MouseButtons & state.PreviousMouseButtons);
+		snapshot.HasMouseButtonEdges = true;
 		glm::vec2 pointerDelta(0.0f);
 		bool haveDelta = false;
 		if (windowAcceptsMouse)
@@ -97,10 +101,12 @@ namespace World::Gameplay
 		snapshot.ScrollDelta = windowAcceptsMouse ? scrollDelta.y : 0.0f;
 		snapshot.SampledFrame = scene.GetTime().FrameCount;
 		snapshot.Valid = true;
+		const uint16_t currentMouseButtons = snapshot.MouseButtons;
 		scene.SetInputSnapshot(std::move(snapshot));
 
 		state.PreviousMouse = mousePosition;
 		state.HasPreviousMouse = true;
+		state.PreviousMouseButtons = currentMouseButtons;
 		state.Pressed = source.Pressed;
 		state.Released = source.Released;
 		state.PressedById = source.PressedById;

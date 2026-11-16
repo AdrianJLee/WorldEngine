@@ -14,6 +14,8 @@
 #include "World/Utils/Paths.h"
 #include "World/WUI/WuiContext.h"
 #include "World/Audio/AudioSystem.h"
+#include "World/Gameplay/Framework/InputMap.h"
+#include "World/Gameplay/Framework/InputSystem.h"
 
 #include <cmath>
 #include <cstdio>
@@ -1207,7 +1209,67 @@ int main()
 				assert(Input.MouseButton(1) == true, "right button must be held")
 				assert(Input.MouseButton(0) == false, "left button must be released")
 				assert(Input.MouseButton(99) == false, "unknown buttons must return false")
+				assert(Input.MouseButtonJustPressed(1) == true, "right button must fire JustPressed on frame 1")
+				assert(Input.IsMouseButtonJustPressed(1) == true, "alias IsMouseButtonJustPressed must match")
+				assert(Input.MouseButtonJustReleased(1) == false, "right button must not be JustReleased on press")
 			)", "TestInputMouseSnapshotBindings");
+
+			// Frame 2: right button remains held -> JustPressed must become false (never repeat every frame).
+			Scene::InputSnapshot heldSnap;
+			heldSnap.MouseDelta = glm::vec2(0.0f, 0.0f);
+			heldSnap.MouseButtons = static_cast<uint16_t>(1u << 1);
+			scene.SetInputSnapshot(heldSnap);
+			RUN_OK(R"(
+				assert(Input.MouseButton(1) == true, "right button must stay held on frame 2")
+				assert(Input.MouseButtonJustPressed(1) == false, "JustPressed must not fire on frame 2 while held")
+				assert(Input.IsMouseButtonJustPressed(1) == false, "alias must not fire on frame 2 while held")
+				assert(Input.MouseButtonJustReleased(1) == false, "JustReleased must stay false while held")
+			)", "TestInputMouseButtonHeldDoesNotRepeatJustPressed");
+
+			// Frame 3: right button released -> JustReleased fires once.
+			Scene::InputSnapshot releaseSnap;
+			releaseSnap.MouseButtons = 0;
+			scene.SetInputSnapshot(releaseSnap);
+			RUN_OK(R"(
+				assert(Input.MouseButton(1) == false, "right button must be released on frame 3")
+				assert(Input.MouseButtonJustPressed(1) == false, "JustPressed must be false on release")
+				assert(Input.MouseButtonJustReleased(1) == true, "JustReleased must fire on frame 3")
+				assert(Input.IsMouseButtonJustReleased(1) == true, "alias IsMouseButtonJustReleased must fire")
+			)", "TestInputMouseButtonJustReleased");
+
+			// Frame 4: stays released -> JustReleased returns false.
+			scene.SetInputSnapshot(releaseSnap);
+			RUN_OK(R"(
+				assert(Input.MouseButtonJustReleased(1) == false, "JustReleased must not repeat on frame 4")
+			)", "TestInputMouseButtonReleasedClearsNextFrame");
+
+			// End-to-end InputService -> InputSystem::Sample -> Luau MouseButtonJustPressed verification.
+			Gameplay::InputService service;
+			service.SetInputSource(nullptr);
+			service.SetPlayerCount(1);
+			service.SetKeyState(0, Gameplay::InputDevice::Mouse, 0, true);
+			service.BuildSnapshot(0);
+			Gameplay::InputSystem::Sample(scene, service, glm::vec2(10.0f, 20.0f), glm::vec2(0.0f));
+			RUN_OK(R"(
+				assert(Input.MouseButton(0) == true, "sampled LMB must be held on frame 1")
+				assert(Input.MouseButtonJustPressed(0) == true, "sampled LMB must fire JustPressed on frame 1")
+			)", "TestSampledMouseJustPressedFrame1");
+			service.EndFrame();
+			service.BuildSnapshot(0);
+			Gameplay::InputSystem::Sample(scene, service, glm::vec2(10.0f, 20.0f), glm::vec2(0.0f));
+			RUN_OK(R"(
+				assert(Input.MouseButton(0) == true, "sampled LMB must stay held on frame 2")
+				assert(Input.MouseButtonJustPressed(0) == false, "sampled LMB must NOT repeat JustPressed on frame 2")
+			)", "TestSampledMouseJustPressedFrame2");
+			service.EndFrame();
+			service.SetKeyState(0, Gameplay::InputDevice::Mouse, 0, false);
+			service.BuildSnapshot(0);
+			Gameplay::InputSystem::Sample(scene, service, glm::vec2(10.0f, 20.0f), glm::vec2(0.0f));
+			RUN_OK(R"(
+				assert(Input.MouseButton(0) == false, "sampled LMB must be up on frame 3")
+				assert(Input.MouseButtonJustReleased(0) == true, "sampled LMB must fire JustReleased on frame 3")
+			)", "TestSampledMouseJustReleasedFrame3");
+			Gameplay::InputSystem::Forget(scene);
 
 			ScriptEngine::SetActiveScene(nullptr);
 		}

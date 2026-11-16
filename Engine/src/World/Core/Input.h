@@ -12,6 +12,8 @@ namespace World
 		static bool IsKeyJustPressed(int keycode);
 		static bool IsKeyJustReleased(int keycode);
 		static bool IsMouseButtonPressed(int button);
+		static bool IsMouseButtonJustPressed(int button);
+		static bool IsMouseButtonJustReleased(int button);
 		static std::pair<float, float> GetMousePosition();
 		static float GetMouseX();
 		static float GetMouseY();

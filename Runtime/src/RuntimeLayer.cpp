@@ -246,6 +246,8 @@ namespace World
 	void RuntimeLayer::OnUpdate(Timestep ts)
 	{
 		WLD_TRACE_FUNCTION();
+		++m_UpdateFrame;
+		ApplyDevKeyScript();
 		// contract.ui-runtime §5: the script/AI injection snapshot window for this frame starts here (game UI sampling and UI frame
 		// read the same snapshot; the phase advances once per frame). With no pending events this is a pure counter with zero side effects.
 		Wui::WuiScriptedInput::Get().BeginFrame();
@@ -324,7 +326,6 @@ namespace World
 
 		// Render baseline capture (development verification only): WLD_CAPTURE_FRAMES=N reads the default framebuffer and writes PPM.
 		CaptureFrameIfRequested();
-		Input::UpdateFrameInputState();
 	}
 
 	void RuntimeLayer::CaptureFrameIfRequested()
@@ -615,12 +616,12 @@ namespace World
 		}
 	}
 
-	void RuntimeLayer::ApplyDevUiActions()
+	void RuntimeLayer::ApplyDevKeyScript()
 	{
 		DevUiState& devUi = DevUi();
 		for (auto& act : devUi.Config.KeyScript)
 		{
-			if (!act.Active && !act.Finished && m_UiFrame >= act.StartFrame && m_UiFrame < act.StartFrame + act.Duration)
+			if (!act.Active && !act.Finished && m_UpdateFrame >= act.StartFrame && m_UpdateFrame < act.StartFrame + act.Duration)
 			{
 				act.Active = true;
 				if (act.KeyCode >= 0)
@@ -633,9 +634,9 @@ namespace World
 				{
 					app->Input().InjectAction(0, StringPool::Get().InternName(act.Name), 1.0f, act.Duration);
 				}
-				WLD_CORE_INFO("[dev-ui] Injected key press '{0}' (code {1}) on UI frame {2}", act.Name, act.KeyCode, m_UiFrame);
+				WLD_CORE_INFO("[dev-ui] Injected key press '{0}' (code {1}) on frame {2}", act.Name, act.KeyCode, m_UpdateFrame);
 			}
-			else if (act.Active && m_UiFrame >= act.StartFrame + act.Duration)
+			else if (act.Active && m_UpdateFrame >= act.StartFrame + act.Duration)
 			{
 				act.Active = false;
 				act.Finished = true;
@@ -645,9 +646,14 @@ namespace World
 					KeyReleasedEvent e(act.KeyCode);
 					Application::Get().OnEvent(e);
 				}
-				WLD_CORE_INFO("[dev-ui] Injected key release '{0}' (code {1}) on UI frame {2}", act.Name, act.KeyCode, m_UiFrame);
+				WLD_CORE_INFO("[dev-ui] Injected key release '{0}' (code {1}) on frame {2}", act.Name, act.KeyCode, m_UpdateFrame);
 			}
 		}
+	}
+
+	void RuntimeLayer::ApplyDevUiActions()
+	{
+		DevUiState& devUi = DevUi();
 
 		if (devUi.Config.HasClick && !devUi.ClickInjected &&
 			static_cast<int>(m_UiFrame) >= devUi.Config.ClickFrame)

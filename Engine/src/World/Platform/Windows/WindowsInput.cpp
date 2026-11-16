@@ -6,6 +6,7 @@
 #include "World/Core/Application.h"
 
 #include <GLFW/glfw3.h>
+#include <array>
 #include <unordered_map>
 
 namespace World
@@ -20,6 +21,8 @@ namespace World
 		std::unordered_map<int, bool> s_SimulatedKeys;
 		std::unordered_map<int, bool> s_CurrentKeyStates;
 		std::unordered_map<int, bool> s_PreviousKeyStates;
+		std::array<bool, GLFW_MOUSE_BUTTON_LAST + 1> s_CurrentMouseStates {};
+		std::array<bool, GLFW_MOUSE_BUTTON_LAST + 1> s_PreviousMouseStates {};
 
 		bool QueryRawPhysicalKey(int keycode)
 		{
@@ -30,7 +33,8 @@ namespace World
 			if (Application::HasInstance())
 			{
 				auto window = static_cast<GLFWwindow*>(Application::Get().GetWindow().GetNativeWindow());
-				if (window && glfwGetKey(window, keycode) == GLFW_PRESS)
+				if (window && keycode >= GLFW_KEY_SPACE && keycode <= GLFW_KEY_LAST
+					&& glfwGetKey(window, keycode) == GLFW_PRESS)
 					return true;
 
 				if (Application::Get().GetWindow().IsFocused())
@@ -87,24 +91,79 @@ namespace World
 		s_SimulatedKeys.clear();
 		s_CurrentKeyStates.clear();
 		s_PreviousKeyStates.clear();
+		s_CurrentMouseStates.fill(false);
+		s_PreviousMouseStates.fill(false);
 	}
 
 	void Input::UpdateFrameInputState()
 	{
-		s_PreviousKeyStates = s_CurrentKeyStates;
-		s_CurrentKeyStates.clear();
+		std::unordered_map<int, bool> nextPreviousKeys;
+		for (const auto& kv : s_CurrentKeyStates)
+		{
+			if (kv.second)
+				nextPreviousKeys[kv.first] = true;
+		}
+		if (Application::HasInstance())
+		{
+			if (auto* window = static_cast<GLFWwindow*>(Application::Get().GetWindow().GetNativeWindow()))
+			{
+				for (int key = GLFW_KEY_SPACE; key <= GLFW_KEY_LAST; ++key)
+				{
+					if (s_CurrentKeyStates.find(key) == s_CurrentKeyStates.end()
+						&& glfwGetKey(window, key) == GLFW_PRESS)
+					{
+						nextPreviousKeys[key] = true;
+					}
+				}
+				for (int button = 0; button <= GLFW_MOUSE_BUTTON_LAST; ++button)
+				{
+					s_PreviousMouseStates[button] = (glfwGetMouseButton(window, button) == GLFW_PRESS)
+						|| s_CurrentMouseStates[button];
+				}
+			}
+			else
+			{
+				s_PreviousMouseStates = s_CurrentMouseStates;
+			}
+		}
+		else
+		{
+			s_PreviousMouseStates = s_CurrentMouseStates;
+		}
 		for (const auto& kv : s_SimulatedKeys)
 		{
 			if (kv.second)
-				s_CurrentKeyStates[kv.first] = true;
+				nextPreviousKeys[kv.first] = true;
 		}
+		s_PreviousKeyStates = std::move(nextPreviousKeys);
+		s_CurrentKeyStates.clear();
+		s_CurrentMouseStates.fill(false);
 	}
 
 	bool Input::IsMouseButtonPressed(int button)
 	{
+		if (button < 0 || button > GLFW_MOUSE_BUTTON_LAST || !Application::HasInstance())
+			return false;
 		auto window = static_cast<GLFWwindow*>(Application::Get().GetWindow().GetNativeWindow());
-		auto state = glfwGetMouseButton(window, button);
-		return state == GLFW_PRESS;
+		const bool pressed = window && glfwGetMouseButton(window, button) == GLFW_PRESS;
+		s_CurrentMouseStates[button] = pressed;
+		return pressed;
+	}
+
+	bool Input::IsMouseButtonJustPressed(int button)
+	{
+		if (button < 0 || button > GLFW_MOUSE_BUTTON_LAST)
+			return false;
+		const bool current = IsMouseButtonPressed(button);
+		return current && !s_PreviousMouseStates[button];
+	}
+
+	bool Input::IsMouseButtonJustReleased(int button)
+	{
+		if (button < 0 || button > GLFW_MOUSE_BUTTON_LAST)
+			return false;
+		const bool current = IsMouseButtonPressed(button);
+		return !current && s_PreviousMouseStates[button];
 	}
 	std::pair<float, float> Input::GetMousePosition()
 	{

@@ -97,6 +97,9 @@ When synthesizing Luau gameplay scripts, prioritize the ergonomic high-frequency
 5. **Impact Feel & Floating Combat Text (`Time`, `ui`)**:
    - HitStop: `Time.HitStop(durationSeconds, slowScale?)`, `Time.SetTimeScale(scale)`
    - World Text: `ui.floatingText(x, y, z, text, colorHex?, duration?, fontSize?)`, `ui.floatingText2D(x, y, text, colorHex?, duration?, fontSize?)`, `ui.trail2D(pointsTable, width, colorHex)`
+6. **Input (Held vs Single-Shot Edge)**:
+   - Continuous held movement/aiming: `Input.IsKeyPressed(key)`, `Input.MouseButton(btn)` / `Input.IsMouseButtonPressed(btn)`, `Input.Down(action)`
+   - Single-shot edge actions (jump, attack, cast, click, toggle): `Input.IsKeyJustPressed(key)`, `Input.IsKeyJustReleased(key)`, `Input.MouseButtonJustPressed(btn)` / `Input.IsMouseButtonJustPressed(btn)`, `Input.MouseButtonJustReleased(btn)` / `Input.IsMouseButtonJustReleased(btn)`, `Input.Pressed(action)` / `Input.Released(action)`
 
 ## 7. Authoring Pipeline & Quality Gates
 1. **Explore**: Read `worldengine://project/info` and `worldengine://schemas`.

@@ -176,7 +176,7 @@ namespace World::Gameplay
 			DeviceId BoundDevice = { InputDevice::Key, 0 };
 			VibrationState Vibration;
 
-			mutable std::unordered_map<uint32_t, TriggerState> TriggerStates;
+			mutable std::unordered_map<uint64_t, TriggerState> TriggerStates;
 		
 		mutable std::unordered_map<uint32_t, ActionInjection> Injected;
 

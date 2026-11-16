@@ -35,6 +35,7 @@ namespace World
 		bool OnWindowResize(WindowResizeEvent& e);
 		bool OnKeyPressed(KeyPressedEvent& e);
 		void CaptureFrameIfRequested();
+		void ApplyDevKeyScript();
 		// W3c: UI-phase development hooks (script click injection / present capture); see RuntimeLayer.cpp.
 		void ApplyDevUiActions();
 		// W3c: UI end-of-frame hooks (confirm capture written + auto-quit); must run after FlushPresentCaptures.
@@ -58,6 +59,7 @@ namespace World
 		struct RuntimeAiServerState;
 		std::unique_ptr<RuntimeAiServerState> m_AiServer;
 		float m_LastFrameDeltaSeconds = 1.0f / 60.0f;
+		uint32_t m_UpdateFrame = 0;
 		uint32_t m_UiFrame = 0;
 		bool m_ScriptUiDrawn = false;
 		bool m_DevUiCapturePending = false;

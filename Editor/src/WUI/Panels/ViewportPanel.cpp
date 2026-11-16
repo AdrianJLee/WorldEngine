@@ -2091,20 +2091,21 @@ namespace World
 
 // ----------------------------------------------------------------------------
 		const bool isLandscapeMode = (m_Host.GetEditorToolMode() == EditorToolMode::Landscape);
-		if (!play && isLandscapeMode && (focused || hovered))
+		const bool textFocusActive = Wui::WuiTextFocus::Get().Active();
+		if (!play && !textFocusActive && isLandscapeMode && (focused || hovered))
 		{
 			TerrainPanel* tp = m_Host.GetTerrainPanel();
 			if (tp)
 			{
 				const bool shift = Input::IsKeyPressed(KeyCodes::LeftShift) || Input::IsKeyPressed(KeyCodes::RightShift);
-				if (ctx.IsKeyPressed(KeyCodes::LeftBracket))
+				if (ctx.WasKeyTriggered(KeyCodes::LeftBracket))
 				{
 					if (shift)
 						tp->SetBrushStrength(tp->GetBrushStrength() - 0.05f);
 					else
 						tp->SetBrushRadius(tp->GetBrushRadius() - 1.0f);
 				}
-				if (ctx.IsKeyPressed(KeyCodes::RightBracket))
+				if (ctx.WasKeyTriggered(KeyCodes::RightBracket))
 				{
 					if (shift)
 						tp->SetBrushStrength(tp->GetBrushStrength() + 0.05f);
@@ -2114,23 +2115,24 @@ namespace World
 			}
 		}
 
+		if (!textFocusActive)
 		{
 			const bool shift = Input::IsKeyPressed(KeyCodes::LeftShift) || Input::IsKeyPressed(KeyCodes::RightShift);
 			if (shift)
 			{
-				if (ctx.IsKeyPressed(KeyCodes::D1))
+				if (ctx.WasKeyPressed(KeyCodes::D1))
 					m_Host.SetEditorToolMode(EditorToolMode::Select);
-				else if (ctx.IsKeyPressed(KeyCodes::D2))
+				else if (ctx.WasKeyPressed(KeyCodes::D2))
 				{
 					m_Host.SetEditorToolMode(EditorToolMode::Landscape);
 					m_Host.ActivatePanel("terrain_editor");
 				}
-				else if (ctx.IsKeyPressed(KeyCodes::D3))
+				else if (ctx.WasKeyPressed(KeyCodes::D3))
 				{
 					m_Host.SetEditorToolMode(EditorToolMode::Foliage);
 					m_Host.ActivatePanel("foliage_editor");
 				}
-				else if (ctx.IsKeyPressed(KeyCodes::D4))
+				else if (ctx.WasKeyPressed(KeyCodes::D4))
 				{
 					m_Host.SetEditorToolMode(EditorToolMode::PhysicsPainter);
 					m_Host.ActivatePanel("physicspainter");
@@ -2449,21 +2451,21 @@ namespace World
 
 // ----------------------------------------------------------------------------
 		const bool isFoliageMode = (m_Host.GetEditorToolMode() == EditorToolMode::Foliage);
-		if (!play && !m_Host.IsReadOnlyMode() && isFoliageMode && (focused || hovered))
+		if (!play && !textFocusActive && !m_Host.IsReadOnlyMode() && isFoliageMode && (focused || hovered))
 		{
 			FoliagePanel* foliagePanel = m_Host.GetFoliagePanel();
 			FoliageData* foliageData = foliagePanel ? foliagePanel->GetActiveFoliage() : nullptr;
 			if (foliagePanel && foliageData)
 			{
 				const bool shift = Input::IsKeyPressed(KeyCodes::LeftShift) || Input::IsKeyPressed(KeyCodes::RightShift);
-				if (ctx.IsKeyPressed(KeyCodes::LeftBracket))
+				if (ctx.WasKeyTriggered(KeyCodes::LeftBracket))
 				{
 					if (shift)
 						foliagePanel->SetBrushDensity(std::clamp(foliagePanel->GetBrushDensity() - 0.2f, 0.1f, 10.0f));
 					else
 						foliagePanel->SetBrushRadius(std::clamp(foliagePanel->GetBrushRadius() - 1.0f, 1.0f, 100.0f));
 				}
-				else if (ctx.IsKeyPressed(KeyCodes::RightBracket))
+				else if (ctx.WasKeyTriggered(KeyCodes::RightBracket))
 				{
 					if (shift)
 						foliagePanel->SetBrushDensity(std::clamp(foliagePanel->GetBrushDensity() + 0.2f, 0.1f, 10.0f));
@@ -2646,13 +2648,13 @@ namespace World
 		}
 
 // ----------------------------------------------------------------------------
-		if (!play && !m_Host.IsReadOnlyMode() && isPainterMode && (focused || hovered))
+		if (!play && !textFocusActive && !m_Host.IsReadOnlyMode() && isPainterMode && (focused || hovered))
 		{
-			if (ctx.IsKeyPressed(KeyCodes::LeftBracket))
+			if (ctx.WasKeyTriggered(KeyCodes::LeftBracket))
 			{
 				PhysicsPainterPanel::SetBrushRadius(std::clamp(PhysicsPainterPanel::GetBrushRadius() - 0.5f, 0.5f, 50.0f));
 			}
-			else if (ctx.IsKeyPressed(KeyCodes::RightBracket))
+			else if (ctx.WasKeyTriggered(KeyCodes::RightBracket))
 			{
 				PhysicsPainterPanel::SetBrushRadius(std::clamp(PhysicsPainterPanel::GetBrushRadius() + 0.5f, 0.5f, 50.0f));
 			}

@@ -1181,6 +1181,27 @@ namespace World::Gameplay
 		return static_cast<std::size_t>(found - actions.data());
 	}
 
+	namespace
+	{
+		uint64_t MakeBindingTriggerKey(uint32_t actionId, uint32_t contextId, std::size_t mappingIndex,
+			const InputBinding& binding)
+		{
+			uint64_t hash = 14695981039346656037ull;
+			const auto mix = [&](uint64_t value)
+			{
+				hash ^= value;
+				hash *= 1099511628211ull;
+			};
+			mix(actionId);
+			mix(contextId);
+			mix(static_cast<uint64_t>(mappingIndex));
+			mix(static_cast<uint64_t>(binding.Device));
+			mix(static_cast<uint64_t>(binding.DeviceIndex));
+			mix(static_cast<uint64_t>(static_cast<uint32_t>(binding.Code)));
+			return hash;
+		}
+	}
+
 	ActionState InputService::EvaluateActionOnStack(const PlayerState& player, NameId action, float dt) const
 	{
 		if (const auto injected = player.Injected.find(action.Value); injected != player.Injected.end())
@@ -1197,11 +1218,10 @@ namespace World::Gameplay
 			return forced;
 		}
 
-		TriggerState& triggerState = player.TriggerStates[action.Value];
-
-		const auto evaluateMapping = [&](const InputBinding& binding,
+		const auto evaluateMapping = [&](uint64_t triggerKey, const InputBinding& binding,
 			const std::vector<InputModifier>& modifiers, const std::vector<InputTrigger>& triggers)
 		{
+			TriggerState& triggerState = player.TriggerStates[triggerKey];
 			ActionState result;
 			const bool actuated = RawBindingDown(player, binding);
 			glm::vec3 value{ actuated ? 1.0f : 0.0f, 0.0f, 0.0f };
@@ -1236,17 +1256,31 @@ namespace World::Gameplay
 			return result;
 		};
 
+		const auto pickBetter = [](ActionState& best, const ActionState& candidate)
+		{
+			if (!candidate.Down)
+				return;
+			if (!best.Down || (candidate.Triggered && !best.Triggered))
+				best = candidate;
+		};
+
 		for (auto it = m_ContextStack.begin(); it != m_ContextStack.end(); ++it)
 		{
 			const std::vector<const ActionBindingConfig*> mappings = it->FindMappings(action);
 			if (mappings.empty())
 				continue;
-			for (const ActionBindingConfig* config : mappings)
+			ActionState best;
+			for (std::size_t mappingIdx = 0; mappingIdx < mappings.size(); ++mappingIdx)
 			{
-				const ActionState result = evaluateMapping(config->Binding, config->Modifiers, config->Triggers);
-				if (result.Down)
-					return result;
+				const ActionBindingConfig* config = mappings[mappingIdx];
+				const uint64_t triggerKey = MakeBindingTriggerKey(
+					action.Value, it->GetId().Value, mappingIdx, config->Binding);
+				const ActionState result = evaluateMapping(
+					triggerKey, config->Binding, config->Modifiers, config->Triggers);
+				pickBetter(best, result);
 			}
+			if (best.Down)
+				return best;
 			if (it->ConsumesInput())
 				return ActionState{};
 		}
@@ -1255,12 +1289,16 @@ namespace World::Gameplay
 		{
 			const auto* overrides = InputRemapManager::Get().GetOverride(action);
 			const auto& bindings = (overrides && !overrides->empty()) ? *overrides : definition->Bindings;
-			for (const InputBinding& binding : bindings)
+			ActionState best;
+			for (std::size_t bindingIdx = 0; bindingIdx < bindings.size(); ++bindingIdx)
 			{
-				const ActionState result = evaluateMapping(binding, {}, {});
-				if (result.Down)
-					return result;
+				const InputBinding& binding = bindings[bindingIdx];
+				const uint64_t triggerKey = MakeBindingTriggerKey(action.Value, 0u, bindingIdx, binding);
+				const ActionState result = evaluateMapping(triggerKey, binding, {}, {});
+				pickBetter(best, result);
 			}
+			if (best.Down)
+				return best;
 		}
 		return ActionState{};
 	}

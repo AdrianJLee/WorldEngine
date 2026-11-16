@@ -298,7 +298,7 @@ namespace World
 		}
 
 		const bool hoveredPanel = ctx.IsHovered(rect);
-		if (hoveredPanel && ctx.IsKeyPressed(KeyCodes::Delete))
+		if (!Wui::WuiTextFocus::Get().Active() && hoveredPanel && ctx.WasKeyPressed(KeyCodes::Delete))
 		{
 			Entity selected = host.GetSelectedEntity();
 			if (selected.IsValid() && selected.GetScene() == scene.get())

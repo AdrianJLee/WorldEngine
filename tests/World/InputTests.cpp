@@ -10,6 +10,8 @@
 #include "World/Gameplay/Framework/InputTrigger.h"
 #include "World/Gameplay/Framework/InputContext.h"
 #include "World/Gameplay/Framework/InputMap.h"
+#include "World/Core/Input.h"
+#include "World/Core/KeyCodes.h"
 #include "World/Core/StringPool.h"
 #include "World/Gameplay/Framework/GamepadBackend.h"
 #include "World/Events/DeviceEvent.h"
@@ -688,6 +690,102 @@ int main()
 			CHECK(second != nullptr);
 			CHECK(second->MouseDelta == glm::vec2(0.0f));
 			CHECK(second->ScrollDelta == glm::vec2(0.0f));
+		}
+
+		{
+			// Multi-binding TriggerState isolation:
+			// 1) An unpressed primary binding must not wipe a secondary binding's TriggerState (e.g. Hold / Pressed).
+			// 2) Releasing the primary binding while keeping the secondary binding held must not re-fire Pressed.
+			InputMap multiMap;
+			InputAction pour;
+			pour.Name = "PourRed";
+			pour.Bindings = {
+				{ InputDevice::Key, World::KeyCodes::R },
+				{ InputDevice::Key, World::KeyCodes::D1 }
+			};
+			InputAction charge;
+			charge.Name = "Charge";
+			multiMap.Actions() = { pour, charge };
+
+			InputMappingContext ctx("Game", 0, false);
+			ctx.SetAutoPush(true);
+			ActionBindingConfig pourR;
+			pourR.ActionName = "PourRed";
+			pourR.Binding = { InputDevice::Key, World::KeyCodes::R };
+			ctx.AddMapping(pourR);
+
+			ActionBindingConfig pour1;
+			pour1.ActionName = "PourRed";
+			pour1.Binding = { InputDevice::Key, World::KeyCodes::D1 };
+			ctx.AddMapping(pour1);
+
+			ActionBindingConfig holdPrimary;
+			holdPrimary.ActionName = "Charge";
+			holdPrimary.Binding = { InputDevice::Key, World::KeyCodes::Q };
+			holdPrimary.Triggers.push_back(InputTrigger::MakeHold(0.2f));
+			ctx.AddMapping(holdPrimary);
+
+			ActionBindingConfig holdSecondary;
+			holdSecondary.ActionName = "Charge";
+			holdSecondary.Binding = { InputDevice::Key, World::KeyCodes::E };
+			holdSecondary.Triggers.push_back(InputTrigger::MakeHold(0.2f));
+			ctx.AddMapping(holdSecondary);
+			multiMap.Contexts() = { ctx };
+
+			InputService multi;
+			multi.SetMap(multiMap);
+			multi.SetPlayerCount(1);
+			multi.SetFrameDelta(0.1f);
+
+			// Hold secondary key '1' across 3 frames while 'R' is unpressed.
+			multi.SetKeyState(0, InputDevice::Key, World::KeyCodes::D1, true);
+			CHECK(multi.ActionDown("PourRed", 0));
+			CHECK(multi.ActionPressed("PourRed", 0));
+			multi.EndFrame();
+			CHECK(multi.ActionDown("PourRed", 0));
+			CHECK(!multi.ActionPressed("PourRed", 0));
+			multi.EndFrame();
+
+			// Now press primary key 'R' too, then release 'R' while keeping '1' held.
+			multi.SetKeyState(0, InputDevice::Key, World::KeyCodes::R, true);
+			CHECK(multi.ActionDown("PourRed", 0));
+			multi.EndFrame();
+			multi.SetKeyState(0, InputDevice::Key, World::KeyCodes::R, false);
+			CHECK(multi.ActionDown("PourRed", 0));
+			CHECK(!multi.ActionPressed("PourRed", 0));
+			CHECK(!multi.ActionReleased("PourRed", 0));
+			multi.EndFrame();
+
+			// Hold trigger on secondary binding 'E' while primary 'Q' is unpressed.
+			multi.SetKeyState(0, InputDevice::Key, World::KeyCodes::E, true);
+			CHECK(!multi.ActionPressed("Charge", 0));
+			multi.EndFrame();
+			CHECK(multi.ActionPressed("Charge", 0));
+			multi.EndFrame();
+			CHECK(multi.ActionDown("Charge", 0));
+			CHECK(!multi.ActionPressed("Charge", 0));
+		}
+
+		{
+			// Input::IsKeyJustPressed / IsKeyJustReleased edge stability even when Frame 1 did not query the key.
+			World::Input::ClearSimulatedKeys();
+			World::Input::SetSimulatedKeyState(World::KeyCodes::R, true);
+			// Intentionally skip IsKeyJustPressed on frame 1 (simulating short-circuit `or`).
+			CHECK(World::Input::IsKeyPressed(World::KeyCodes::R));
+			World::Input::UpdateFrameInputState();
+
+			// Frame 2: key is still held; must NOT re-trigger JustPressed.
+			CHECK(World::Input::IsKeyPressed(World::KeyCodes::R));
+			CHECK(!World::Input::IsKeyJustPressed(World::KeyCodes::R));
+			World::Input::UpdateFrameInputState();
+
+			// Frame 3: release key; JustReleased triggers once.
+			World::Input::SetSimulatedKeyState(World::KeyCodes::R, false);
+			CHECK(!World::Input::IsKeyPressed(World::KeyCodes::R));
+			CHECK(World::Input::IsKeyJustReleased(World::KeyCodes::R));
+			World::Input::UpdateFrameInputState();
+			CHECK(!World::Input::IsKeyJustReleased(World::KeyCodes::R));
+			World::Input::ClearSimulatedKeys();
 		}
 
 			std::printf("World.Input: all checks passed (including M0 NameId enhancements)\n");
