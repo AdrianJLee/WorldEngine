@@ -23,5 +23,6 @@ namespace World::Audio
 
 		virtual uint32_t GetSampleRate() const noexcept = 0;
 		virtual uint32_t GetBufferFrames() const noexcept = 0;
+		virtual const char* GetName() const noexcept { return "AudioBackend"; }
 	};
 }

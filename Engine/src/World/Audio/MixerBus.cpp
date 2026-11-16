@@ -50,7 +50,7 @@ namespace World::Audio
 		ResetToDefaults();
 	}
 
-	void MixerGraph::ResetToDefaults()
+	void MixerGraph::ResetToDefaults(float sampleRate)
 	{
 		m_Buses.clear();
 		m_BusOrder.clear();
@@ -63,7 +63,7 @@ namespace World::Audio
 		AddBus(kBusUi, "UI", kBusMaster);
 		AddBus(kBusAmbience, "Ambience", kBusMaster);
 
-		m_MasterLimiter.Configure(-0.1f, 50.0f, static_cast<float>(kDefaultSampleRate));
+		m_MasterLimiter.Configure(-0.1f, 50.0f, sampleRate > 0.0f ? sampleRate : static_cast<float>(kDefaultSampleRate));
 
 		// Built-in default snapshots
 		MixerSnapshot pauseSnapshot;
@@ -288,8 +288,15 @@ namespace World::Audio
 		// Step 4.5: Aux Reverb processing
 		if (m_AuxReverbEnabled)
 		{
-			std::vector<float> auxL(frameCount, 0.0f);
-			std::vector<float> auxR(frameCount, 0.0f);
+			auto& auxL = m_AuxSendLeft;
+			auto& auxR = m_AuxSendRight;
+			if (auxL.size() < frameCount)
+			{
+				auxL.resize(frameCount, 0.0f);
+				auxR.resize(frameCount, 0.0f);
+			}
+			std::fill(auxL.begin(), auxL.begin() + frameCount, 0.0f);
+			std::fill(auxR.begin(), auxR.begin() + frameCount, 0.0f);
 			bool hasSend = false;
 
 			for (BusId bid : m_BusOrder)

@@ -162,20 +162,4 @@ namespace World::Audio
 		}
 		return buf;
 	}
-
-	AudioBuffer AudioBuffer::GenerateWhiteNoise(float durationSec, float amplitude, uint32_t sampleRate)
-	{
-		uint32_t frames = static_cast<uint32_t>(durationSec * static_cast<float>(sampleRate));
-		AudioBuffer buf(sampleRate, 2, frames);
-		uint32_t seed = 123456789;
-		for (uint32_t i = 0; i < frames; ++i)
-		{
-			seed = (seed * 1103515245 + 12345) & 0x7fffffff;
-			float r = (static_cast<float>(seed) / 2147483648.0f) * 2.0f - 1.0f;
-			float val = r * amplitude;
-			buf.SetSample(0, i, val);
-			buf.SetSample(1, i, val);
-		}
-		return buf;
-	}
 }

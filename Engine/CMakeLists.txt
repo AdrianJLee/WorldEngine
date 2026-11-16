@@ -252,6 +252,9 @@ target_link_libraries(World PRIVATE
     # 此前由已移除的第三方 UI 依赖传递链接,现需显式声明。
     imm32
     winmm
+    ole32
+    uuid
+    avrt
     winhttp
     mfplat
     mfreadwrite

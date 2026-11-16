@@ -42,9 +42,8 @@ namespace World::Audio
 		float EstimateLufs() const noexcept;
 		void NormalizeLoudness(float targetLufs = -16.0f) noexcept;
 
-		// Generator helpers for testing and synthetic cues
+		// Deterministic generator helper for tests and offline analysis
 		static AudioBuffer GenerateSineWave(float freqHz, float durationSec, float amplitude = 0.5f, uint32_t sampleRate = kDefaultSampleRate);
-		static AudioBuffer GenerateWhiteNoise(float durationSec, float amplitude = 0.2f, uint32_t sampleRate = kDefaultSampleRate);
 
 	private:
 		uint32_t m_SampleRate { kDefaultSampleRate };

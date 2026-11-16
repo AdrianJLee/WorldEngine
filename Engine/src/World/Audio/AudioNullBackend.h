@@ -22,6 +22,7 @@ namespace World::Audio
 
 		uint32_t GetSampleRate() const noexcept override { return m_SampleRate; }
 		uint32_t GetBufferFrames() const noexcept override { return m_BufferFrames; }
+		const char* GetName() const noexcept override { return "Null"; }
 
 		// Offline step simulation for headless testing
 		void StepMix(uint32_t frameCount);

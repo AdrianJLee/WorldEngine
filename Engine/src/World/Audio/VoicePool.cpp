@@ -178,7 +178,7 @@ namespace World::Audio
 		{
 			if (v.IsVirtual() || v.IsActive())
 			{
-				v.AdvanceVirtual(frameCount);
+				v.AdvanceVirtual(frameCount, sampleRate);
 			}
 		}
 

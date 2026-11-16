@@ -13,6 +13,7 @@
 #include "World/Audio/AudioPerceptionBridge.h"
 #include "World/Audio/AudioProfiler.h"
 #include "World/Audio/AudioStreamer.h"
+#include "World/Utils/Paths.h"
 #include <fstream>
 #include <filesystem>
 #include "World/Core/WorldContext.h"
@@ -168,6 +169,33 @@ static void TestOfflineDeterministicNullBackend()
 	assert(maxSample > 0.05f);
 
 	audio.Shutdown();
+	std::cout << "  -> Passed." << std::endl;
+}
+
+static void TestNoSyntheticDefaultAudio()
+{
+	std::cout << "[Test] No synthetic default audio in a real project..." << std::endl;
+
+	const std::filesystem::path originalProject = World::Paths::ProjectDir();
+	const std::filesystem::path tempProject =
+		std::filesystem::temp_directory_path() / "worldengine_audio_no_defaults";
+	std::error_code error;
+	std::filesystem::remove_all(tempProject, error);
+	std::filesystem::create_directories(tempProject / "assets", error);
+
+	World::Paths::SetProjectDirOverride(tempProject);
+	{
+		AudioSystem audio;
+		bool ok = audio.Initialize(true, 48000, 256);
+		assert(ok);
+		assert(audio.GetRegisteredSoundEventIds().empty());
+		assert(audio.PostEvent2D("ui_click") == kInvalidVoiceHandle);
+		assert(audio.PostEvent2D("footstep_player") == kInvalidVoiceHandle);
+		audio.Shutdown();
+	}
+	World::Paths::SetProjectDirOverride(originalProject);
+	std::filesystem::remove_all(tempProject, error);
+
 	std::cout << "  -> Passed." << std::endl;
 }
 
@@ -1843,11 +1871,13 @@ int main()
 
 	try
 	{
+		World::Paths::SetProjectDirOverride(std::filesystem::path("templates/project-example"));
 		TestAudioBuffer();
 		TestAudioDsp();
 		TestVoicePoolAndVirtualization();
 		TestMixerGraphAndSnapshots();
 		TestOfflineDeterministicNullBackend();
+		TestNoSyntheticDefaultAudio();
 		TestCookerRoundtrip();
 		TestSoundEventYamlRoundtrip();
 		TestComponentLayout();
@@ -1875,7 +1905,7 @@ int main()
 		TestNextGenAcousticsAndRooms();
 		TestGenreSuites();
 		std::cout << "========================================" << std::endl;
-		std::cout << " ALL AUDIO SYSTEM TESTS PASSED (31/31)  " << std::endl;
+		std::cout << " ALL AUDIO SYSTEM TESTS PASSED (32/32)  " << std::endl;
 		std::cout << "========================================" << std::endl;
 		return 0;
 	}

@@ -1,4 +1,5 @@
 #include <chrono>
+#include <cstring>
 #include "AudioSystem.h"
 #include <random>
 #include "AudioCooker.h"
@@ -6,7 +7,8 @@
 #include <filesystem>
 #include <unordered_set>
 #include "AudioNullBackend.h"
-#include "MiniaudioBackend.h"
+#include "WaveOutBackend.h"
+#include "WasapiBackend.h"
 #include "AudioComponents.h"
 #include "World/Core/StringPool.h"
 #include "World/Scene/Scene.h"
@@ -45,24 +47,41 @@ namespace World::Audio
 		if (useNullBackend)
 		{
 			m_Backend = std::make_unique<AudioNullBackend>();
+			if (!m_Backend->Initialize(m_SampleRate, m_BufferFrames))
+			{
+				return false;
+			}
 		}
 		else
 		{
-			m_Backend = std::make_unique<MiniaudioBackend>();
-		}
-
-		if (!m_Backend->Initialize(m_SampleRate, m_BufferFrames))
-		{
-			return false;
+			auto wasapi = std::make_unique<WasapiBackend>();
+			if (wasapi->Initialize(m_SampleRate, m_BufferFrames))
+			{
+				m_Backend = std::move(wasapi);
+			}
+			else
+			{
+				WLD_CORE_WARN("[audio] WASAPI is unavailable; falling back to WinMM output");
+				auto waveOut = std::make_unique<WaveOutBackend>();
+				if (!waveOut->Initialize(m_SampleRate, m_BufferFrames))
+				{
+					WLD_CORE_ERROR("[audio] no audio output device is available");
+					return false;
+				}
+				m_Backend = std::move(waveOut);
+			}
 		}
 		m_BufferFrames = m_Backend->GetBufferFrames();
+		m_SampleRate = m_Backend->GetSampleRate();
+		WLD_CORE_INFO("[audio] backend ready: {0}, {1} Hz, {2} frames per mix block",
+			m_Backend->GetName(), m_SampleRate, m_BufferFrames);
 
 		m_Backend->SetRenderCallback([this](float* outL, float* outR, uint32_t frames) {
 			this->AudioRenderCallback(outL, outR, frames);
 		});
 
 		m_VoicePool.Reset();
-		m_Mixer.ResetToDefaults();
+		m_Mixer.ResetToDefaults(static_cast<float>(m_SampleRate));
 		m_CommandQueue.Clear();
 		m_EntityVoiceMap.clear();
 		m_EntityLastPosition.clear();
@@ -75,37 +94,18 @@ namespace World::Audio
 		m_TotalRenderedFrames.store(0, std::memory_order_relaxed);
 		m_TotalTimeSeconds = 0.0f;
 		m_ComboEscalators.clear();
-				m_RapidFireTrackers.clear();
+		m_RapidFireTrackers.clear();
 		m_FftAnalyzer.Reset();
 		m_BeatDetector.Reset();
 		m_PerceptionBridge.ClearHistory();
 		m_Profiler.Reset();
 		m_PerceptionConfigs.clear();
 
-		// Pre-populate default synthetic buffers and standard sound events
-		auto clickBuffer = std::make_shared<AudioBuffer>(AudioBuffer::GenerateSineWave(880.0f, 0.08f, 0.3f, m_SampleRate));
-		RegisterAudioBuffer("assets/audio/sfx/ui_click.waudio", clickBuffer);
-
-		SoundEvent uiClick("ui_click", kBusUi);
-		uiClick.GetSpatial().is3D = false;
-		uiClick.GetRootContainer()->variations.push_back({ "assets/audio/sfx/ui_click.waudio", 1.0f });
-		RegisterSoundEvent(uiClick);
-
-		auto footstepBuffer = std::make_shared<AudioBuffer>(AudioBuffer::GenerateWhiteNoise(0.12f, 0.25f, m_SampleRate));
-		RegisterAudioBuffer("assets/audio/sfx/footstep_grass.waudio", footstepBuffer);
-
-		SoundEvent footstep("footstep_player", kBusSfx);
-		footstep.GetSpatial().is3D = true;
-		footstep.GetSpatial().minDistance = 1.0f;
-		footstep.GetSpatial().maxDistance = 20.0f;
-		footstep.SetVolumeRange(0.8f, 1.0f);
-		footstep.SetPitchRangeSemitones(-1.5f, 1.5f);
-		footstep.GetRootContainer()->variations.push_back({ "assets/audio/sfx/footstep_grass.waudio", 1.0f });
-		RegisterSoundEvent(footstep);
+		// Default sound events are loaded from project assets. Never synthesize placeholder audio here.
 
 		// Load default mixer configuration from disk
-		std::string mixerPath = (World::Paths::AssetRoot() / "audio/main.wmixer").string();
-		if (!std::filesystem::exists(mixerPath)) mixerPath = "assets/audio/main.wmixer";
+		std::filesystem::path mixerPath = World::Paths::AssetRoot() / "audio/main.wmixer";
+		if (!std::filesystem::exists(mixerPath)) mixerPath = World::Paths::ProjectDir() / "assets/audio/main.wmixer";
 		if (!std::filesystem::exists(mixerPath)) mixerPath = "templates/project-example/assets/audio/main.wmixer";
 		if (std::filesystem::exists(mixerPath))
 		{
@@ -115,8 +115,35 @@ namespace World::Audio
 				std::stringstream ss;
 				ss << in.rdbuf();
 				m_Mixer.DeserializeYaml(ss.str());
+				WLD_CORE_INFO("[audio] mixer loaded: {0}", mixerPath.string());
 			}
 		}
+
+		// Load sound event definitions from the project, with a development fallback.
+		std::size_t loadedEventCount = 0;
+		auto loadEventDirectory = [this, &loadedEventCount](const std::filesystem::path& directory)
+		{
+			std::error_code directoryError;
+			if (!std::filesystem::exists(directory, directoryError)) return;
+			for (const auto& entry : std::filesystem::directory_iterator(directory, directoryError))
+			{
+				if (directoryError) break;
+				if (!entry.is_regular_file() || entry.path().extension() != ".wsound") continue;
+				std::ifstream in(entry.path());
+				if (!in.is_open()) continue;
+				std::stringstream ss;
+				ss << in.rdbuf();
+				SoundEvent event;
+				if (event.DeserializeYaml(ss.str()))
+				{
+					RegisterSoundEvent(event);
+					++loadedEventCount;
+				}
+			}
+		};
+		loadEventDirectory(World::Paths::AssetRoot() / "audio/events");
+		loadEventDirectory(World::Paths::AssetRoot() / "audio/sfx");
+		WLD_CORE_INFO("[audio] loaded {0} sound event definitions", loadedEventCount);
 
 		// Pre-allocate fixed-capacity scratch buffers for zero-allocation mixing callback
 		m_BusMixBuffers.clear();
@@ -133,9 +160,13 @@ namespace World::Audio
 			m_BusMixBuffers[bid].second.assign(allocFrames, 0.0f);
 		}
 
-
-
-		m_Backend->Start();
+		if (!m_Backend->Start())
+		{
+			WLD_CORE_ERROR("[audio] backend failed to start: {0}", m_Backend->GetName());
+			m_Backend->Shutdown();
+			m_Backend.reset();
+			return false;
+		}
 		m_Initialized = true;
 		return true;
 	}
@@ -150,6 +181,8 @@ namespace World::Audio
 			m_Backend->Shutdown();
 			m_Backend.reset();
 		}
+		m_SoundEvents.clear();
+		m_AudioBuffers.clear();
 
 		m_VoicePool.Reset();
 		m_EntityVoiceMap.clear();
@@ -1193,6 +1226,17 @@ namespace World::Audio
 		m_SoundEvents[soundEvent.GetId()] = soundEvent;
 	}
 
+	static void LogMissingAudioAssetOnce(const std::string& path)
+	{
+		static std::mutex mutex;
+		static std::unordered_set<std::string> reported;
+		std::lock_guard<std::mutex> lock(mutex);
+		if (reported.insert(path).second)
+		{
+			WLD_CORE_WARN("[audio] audio asset not found: {0}", path);
+		}
+	}
+
 	const SoundEvent* AudioSystem::FindSoundEvent(const std::string& eventId) const
 	{
 		std::lock_guard<std::mutex> lock(m_RegistryMutex);
@@ -1202,59 +1246,87 @@ namespace World::Audio
 			return &it->second;
 		}
 
-		std::string normalizedPath = eventId;
-		while (!normalizedPath.empty() && (normalizedPath.front() == '/' || normalizedPath.front() == '\\'))
+		std::string normalized = eventId;
+		std::replace(normalized.begin(), normalized.end(), '\\', '/');
+		while (!normalized.empty() && normalized.front() == '/')
 		{
-			normalizedPath.erase(normalizedPath.begin());
+			normalized.erase(normalized.begin());
+		}
+		if (normalized.rfind("assets/", 0) == 0)
+		{
+			normalized = normalized.substr(7);
 		}
 
-		const std::vector<std::string> candidates = {
-			eventId,
-			normalizedPath,
-			(World::Paths::AssetRoot() / normalizedPath).string(),
-			(World::Paths::AssetRoot() / "audio/events" / normalizedPath).string(),
-			(World::Paths::AssetRoot() / "audio/events" / (normalizedPath + ".wsound")).string(),
-			(World::Paths::AssetRoot() / "audio" / normalizedPath).string(),
-			(World::Paths::AssetRoot() / "audio" / (normalizedPath + ".wsound")).string(),
-			"assets/" + normalizedPath,
-			"assets/audio/events/" + normalizedPath,
-			"assets/audio/events/" + normalizedPath + ".wsound",
-			"templates/project-example/assets/" + normalizedPath,
-			"templates/project-example/assets/audio/events/" + normalizedPath,
-			"templates/project-example/assets/audio/events/" + normalizedPath + ".wsound"
+		std::vector<std::filesystem::path> candidates;
+		auto addCandidate = [&candidates](const std::filesystem::path& value)
+		{
+			if (value.empty()) return;
+			for (const auto& existing : candidates)
+			{
+				if (existing.lexically_normal() == value.lexically_normal()) return;
+			}
+			candidates.push_back(value);
 		};
+		addCandidate(std::filesystem::path(eventId));
+		addCandidate(World::Paths::ProjectDir() / "assets" / normalized);
+		addCandidate(World::Paths::AssetRoot() / normalized);
+		addCandidate(World::Paths::ProjectDir() / normalized);
+		addCandidate(World::Paths::AssetRoot() / "audio/events" / normalized);
+		addCandidate(World::Paths::ProjectDir() / "assets/audio/events" / normalized);
+		addCandidate(World::Paths::AssetRoot() / "audio/sfx" / normalized);
 
-		std::error_code ec;
+		std::vector<std::filesystem::path> expanded;
+		auto hasSoundEventExtension = [](const std::string& value)
+		{
+			std::string lower = value;
+			std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
+			return lower.size() >= 7 && lower.compare(lower.size() - 7, 7, ".wsound") == 0;
+		};
 		for (const auto& candidate : candidates)
 		{
-			std::string lower = candidate;
+			expanded.push_back(candidate);
+			if (!hasSoundEventExtension(candidate.string()))
+			{
+				expanded.push_back(candidate.string() + ".wsound");
+			}
+		}
+
+		auto isAudioBufferPath = [](const std::string& value)
+		{
+			std::string lower = value;
 			std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
-			if (lower.rfind(".wav") != std::string::npos || lower.rfind(".ogg") != std::string::npos ||
-				lower.rfind(".mp3") != std::string::npos || lower.rfind(".waudio") != std::string::npos ||
-				lower.rfind(".waudioc") != std::string::npos)
+			return (lower.size() >= 4 && lower.compare(lower.size() - 4, 4, ".wav") == 0) ||
+				(lower.size() >= 4 && lower.compare(lower.size() - 4, 4, ".ogg") == 0) ||
+				(lower.size() >= 4 && lower.compare(lower.size() - 4, 4, ".mp3") == 0) ||
+				(lower.size() >= 7 && lower.compare(lower.size() - 7, 7, ".waudio") == 0) ||
+				(lower.size() >= 8 && lower.compare(lower.size() - 8, 8, ".waudioc") == 0);
+		};
+
+		std::error_code error;
+		for (const auto& candidate : expanded)
+		{
+			if (isAudioBufferPath(candidate.string()))
 			{
 				continue;
 			}
-			if (std::filesystem::exists(candidate, ec) && !std::filesystem::is_directory(candidate, ec))
+			if (!std::filesystem::exists(candidate, error) || std::filesystem::is_directory(candidate, error))
 			{
-				std::ifstream in(candidate);
-				if (in.is_open())
-				{
-					std::stringstream ss;
-					ss << in.rdbuf();
-					SoundEvent ev;
-					if (ev.DeserializeYaml(ss.str()))
-					{
-						std::string id = ev.GetId();
-						m_SoundEvents[eventId] = ev;
-						m_SoundEvents[id] = ev;
-						m_SoundEvents[candidate] = ev;
-						return &m_SoundEvents[eventId];
-					}
-				}
+				continue;
 			}
+			std::ifstream in(candidate);
+			if (!in.is_open()) continue;
+			std::stringstream ss;
+			ss << in.rdbuf();
+			SoundEvent event;
+			if (!event.DeserializeYaml(ss.str())) continue;
+			m_SoundEvents[eventId] = event;
+			m_SoundEvents[event.GetId()] = event;
+			m_SoundEvents[normalized] = event;
+			m_SoundEvents[candidate.generic_string()] = event;
+			return &m_SoundEvents[eventId];
 		}
 
+		LogMissingAudioAssetOnce(eventId);
 		return nullptr;
 	}
 
@@ -1288,98 +1360,114 @@ namespace World::Audio
 			}
 		}
 
-		std::string normalizedPath = path;
-		while (!normalizedPath.empty() && (normalizedPath.front() == '/' || normalizedPath.front() == '\\'))
+		std::string normalized = path;
+		std::replace(normalized.begin(), normalized.end(), '\\', '/');
+		while (!normalized.empty() && normalized.front() == '/')
 		{
-			normalizedPath.erase(normalizedPath.begin());
+			normalized.erase(normalized.begin());
+		}
+		if (normalized.rfind("assets/", 0) == 0)
+		{
+			normalized = normalized.substr(7);
 		}
 
-		std::vector<std::string> candidates = {
-			path,
-			normalizedPath,
-			(World::Paths::AssetRoot() / normalizedPath).string(),
-			(World::Paths::AssetRoot() / "audio" / normalizedPath).string(),
-			"assets/" + normalizedPath,
-			"assets/audio/" + normalizedPath,
-			"Engine/assets/" + normalizedPath,
-			"Editor/assets/" + normalizedPath,
-			"templates/project-example/assets/" + normalizedPath,
-			"templates/project-example/assets/audio/" + normalizedPath
-		};
-
-		auto hasKnownExt = [](const std::string& p) {
-			std::string l = p;
-			std::transform(l.begin(), l.end(), l.begin(), ::tolower);
-			return l.rfind(".wav") != std::string::npos || l.rfind(".mp3") != std::string::npos ||
-				l.rfind(".ogg") != std::string::npos || l.rfind(".waudio") != std::string::npos ||
-				l.rfind(".waudioc") != std::string::npos;
-		};
-
-		const char* const kAudioExts[] = { ".wav", ".mp3", ".ogg", ".waudio" };
-		if (!hasKnownExt(normalizedPath))
+		std::vector<std::filesystem::path> candidates;
+		auto addCandidate = [&candidates](const std::filesystem::path& value)
 		{
-			for (const char* ext : kAudioExts)
+			if (value.empty()) return;
+			for (const auto& existing : candidates)
 			{
-				candidates.push_back(path + ext);
-				candidates.push_back(normalizedPath + ext);
-				candidates.push_back((World::Paths::AssetRoot() / (normalizedPath + ext)).string());
-				candidates.push_back((World::Paths::AssetRoot() / "audio" / (normalizedPath + ext)).string());
-				candidates.push_back("assets/" + normalizedPath + ext);
-				candidates.push_back("assets/audio/" + normalizedPath + ext);
+				if (existing.lexically_normal() == value.lexically_normal()) return;
+			}
+			candidates.push_back(value);
+		};
+
+		std::vector<std::filesystem::path> bases = {
+			World::Paths::ProjectDir() / "assets" / normalized,
+			World::Paths::AssetRoot() / normalized,
+			World::Paths::ProjectDir() / normalized,
+			World::Paths::AssetRoot() / "audio" / normalized
+		};
+		bases.push_back(World::Paths::AssetRoot() / "audio/sfx" / normalized);
+
+		auto hasAudioExtension = [](const std::string& value)
+		{
+			std::string lower = value;
+			std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
+			return lower.size() >= 4 && (
+				lower.compare(lower.size() - 4, 4, ".wav") == 0 ||
+				lower.compare(lower.size() - 5, 5, ".mp3") == 0 ||
+				lower.compare(lower.size() - 4, 4, ".ogg") == 0 ||
+				(lower.size() >= 7 && lower.compare(lower.size() - 7, 7, ".waudio") == 0));
+		};
+		const char* const extensions[] = { ".wav", ".mp3", ".ogg", ".waudio" };
+
+		addCandidate(path);
+		if (!hasAudioExtension(path))
+		{
+			for (const char* extension : extensions)
+			{
+				addCandidate(path + extension);
+				addCandidate(normalized + extension);
 			}
 		}
-		else
+		for (const auto& base : bases)
 		{
-			auto dotPos = normalizedPath.rfind('.');
-			if (dotPos != std::string::npos)
+			addCandidate(base);
+			if (!hasAudioExtension(base.string()))
 			{
-				std::string stem = normalizedPath.substr(0, dotPos);
-				std::string curExt = normalizedPath.substr(dotPos);
-				std::transform(curExt.begin(), curExt.end(), curExt.begin(), ::tolower);
-				for (const char* ext : kAudioExts)
+				for (const char* extension : extensions)
 				{
-					if (curExt != ext)
-					{
-						candidates.push_back((World::Paths::AssetRoot() / (stem + ext)).string());
-						candidates.push_back((World::Paths::AssetRoot() / "audio" / (stem + ext)).string());
-						candidates.push_back("assets/" + stem + ext);
-						candidates.push_back("assets/audio/" + stem + ext);
-					}
+					addCandidate(base.string() + extension);
 				}
 			}
 		}
 
-		std::error_code ec;
+		std::error_code error;
 		for (const auto& candidate : candidates)
 		{
-			if (std::filesystem::exists(candidate, ec) && !std::filesystem::is_directory(candidate, ec))
+			if (!std::filesystem::exists(candidate, error) || std::filesystem::is_directory(candidate, error))
 			{
-				std::shared_ptr<AudioBuffer> loaded;
-				if (candidate.rfind(".waudio") != std::string::npos)
+				continue;
+			}
+
+			std::shared_ptr<AudioBuffer> loaded;
+			char magic[4] { 0, 0, 0, 0 };
+			{
+				std::ifstream probe(candidate, std::ios::binary);
+				if (probe.is_open())
 				{
-					loaded = AudioCooker::LoadCookedFile(candidate);
+					probe.read(magic, sizeof(magic));
+				}
+			}
+			if (std::memcmp(magic, "WAUD", 4) == 0)
+			{
+				loaded = AudioCooker::LoadCookedFile(candidate.string());
+			}
+			else
+			{
+				AudioBuffer decoded;
+				if (AudioCooker::LoadAudioFile(candidate.string(), decoded))
+				{
+					loaded = std::make_shared<AudioBuffer>(std::move(decoded));
 				}
 				else
 				{
-					AudioBuffer tmp;
-					if (AudioCooker::LoadAudioFile(candidate, tmp))
-					{
-						loaded = std::make_shared<AudioBuffer>(std::move(tmp));
-					}
-					else
-					{
-						loaded = AudioCooker::LoadCookedFile(candidate);
-					}
+					loaded = AudioCooker::LoadCookedFile(candidate.string());
 				}
-				if (loaded)
-				{
-					std::lock_guard<std::mutex> lock(m_RegistryMutex);
-					m_AudioBuffers[path] = loaded;
-					return loaded;
-				}
+			}
+
+			if (loaded)
+			{
+				std::lock_guard<std::mutex> lock(m_RegistryMutex);
+				m_AudioBuffers[path] = loaded;
+				m_AudioBuffers[normalized] = loaded;
+				m_AudioBuffers[candidate.generic_string()] = loaded;
+				return loaded;
 			}
 		}
 
+		LogMissingAudioAssetOnce(path);
 		return nullptr;
 	}
 

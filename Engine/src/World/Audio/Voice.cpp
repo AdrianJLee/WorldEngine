@@ -1,4 +1,5 @@
 ﻿#include "Voice.h"
+#include <cmath>
 
 namespace World::Audio
 {
@@ -38,6 +39,17 @@ namespace World::Audio
 		m_HrtfCutoff = 20000.0f;
 		m_ElevationFactor = 0.0f;
 		m_RearGain = 1.0f;
+		m_OcclusionCutoff = 0.0f;
+		m_ResampleCutoff = 0.0f;
+		m_AntiAliasActive = false;
+		m_ResampleFilterLeft.Reset();
+		m_ResampleFilterRight.Reset();
+		m_SmoothedLeftGain = 0.7071f;
+		m_SmoothedRightGain = 0.7071f;
+		m_StopFadeSeconds = 0.05f;
+		m_DeclickTotalFrames = 0;
+		m_DeclickRemainingFrames = 0;
+		m_DeclickInitialized = false;
 	}
 
 	void Voice::Setup(
@@ -71,9 +83,9 @@ namespace World::Audio
 		}
 
 		m_State = VoiceState::Stopping;
-		uint32_t fadeFrames = static_cast<uint32_t>(fadeOutSeconds * static_cast<float>(kDefaultSampleRate));
-		m_FadeTotalFrames = std::max(1u, fadeFrames);
-		m_FadeRemainingFrames = m_FadeTotalFrames;
+		m_StopFadeSeconds = fadeOutSeconds;
+		m_FadeTotalFrames = 0;
+		m_FadeRemainingFrames = 0;
 	}
 
 	void Voice::Pause() noexcept
@@ -253,8 +265,12 @@ namespace World::Audio
 
 		// Serialized lowest low-pass cutoff filter
 		float finalCutoff = std::min({ m_AirAbsorptionCutoff, occlusionCutoff, m_HrtfCutoff });
-		m_FilterLeft.Configure(FilterType::LowPass, finalCutoff, sampleRate);
-		m_FilterRight.Configure(FilterType::LowPass, finalCutoff, sampleRate);
+		if (std::abs(finalCutoff - m_OcclusionCutoff) > std::max(1.0f, m_OcclusionCutoff * 0.01f))
+		{
+			m_FilterLeft.Configure(FilterType::LowPass, finalCutoff, sampleRate);
+			m_FilterRight.Configure(FilterType::LowPass, finalCutoff, sampleRate);
+			m_OcclusionCutoff = finalCutoff;
+		}
 
 		float occlusionGain = 1.0f - m_Occlusion * 0.4f; // 40% volume reduction on full occlusion
 		float totalGain = m_BaseVolume * distAtten * coneAtten * occlusionGain * m_RearGain;
@@ -290,95 +306,176 @@ namespace World::Audio
 			return false;
 		}
 
-		uint32_t bufFrames = m_Buffer->GetFrameCount();
-		uint32_t bufChannels = m_Buffer->GetChannels();
-		if (bufFrames == 0)
+		const uint32_t bufFrames = m_Buffer->GetFrameCount();
+		const uint32_t bufChannels = m_Buffer->GetChannels();
+		if (bufFrames == 0 || sampleRate <= 0.0f)
 		{
 			m_State = VoiceState::Free;
 			return false;
 		}
 
-		// Resampling ratio
-		double bufferSampleRate = static_cast<double>(m_Buffer->GetSampleRate());
-		double outputSampleRate = static_cast<double>(sampleRate);
-		double effectivePitch = static_cast<double>(m_Pitch * m_DopplerPitch);
-		double step = (bufferSampleRate / outputSampleRate) * effectivePitch;
+		const double bufferRate = static_cast<double>(m_Buffer->GetSampleRate());
+		const double outputRate = static_cast<double>(sampleRate);
+		const float effectivePitch = m_Pitch * m_DopplerPitch;
+		const double step = (bufferRate / outputRate) * static_cast<double>(effectivePitch);
 
 		uint32_t loopStart = m_Buffer->GetLoopStartFrame();
 		uint32_t loopEnd = m_Buffer->HasLoopPoints() ? m_Buffer->GetLoopEndFrame() : bufFrames;
+		if (m_Looping && loopEnd <= loopStart)
+		{
+			loopStart = 0;
+			loopEnd = bufFrames;
+		}
+		const double loopLength = static_cast<double>(loopEnd - loopStart);
+
+		// Downsampling needs a low-pass before interpolation to avoid aliasing.
+		const float antiAliasCutoff = (step > 1.01)
+			? static_cast<float>(0.45 * outputRate / step)
+			: 0.0f;
+		const bool antiAliasActive = antiAliasCutoff > 0.0f && antiAliasCutoff < sampleRate * 0.49f;
+		if (antiAliasActive)
+		{
+			if (std::abs(antiAliasCutoff - m_ResampleCutoff) > std::max(1.0f, m_ResampleCutoff * 0.01f))
+			{
+				m_ResampleFilterLeft.Configure(FilterType::LowPass, antiAliasCutoff, sampleRate, 0.707f);
+				m_ResampleFilterRight.Configure(FilterType::LowPass, antiAliasCutoff, sampleRate, 0.707f);
+				m_ResampleCutoff = antiAliasCutoff;
+			}
+		}
+		else if (m_AntiAliasActive)
+		{
+			m_ResampleFilterLeft.Reset();
+			m_ResampleFilterRight.Reset();
+			m_ResampleCutoff = 0.0f;
+		}
+		m_AntiAliasActive = antiAliasActive;
+
+		if (!m_DeclickInitialized)
+		{
+			m_DeclickTotalFrames = std::max(1u, static_cast<uint32_t>(0.005f * sampleRate));
+			m_DeclickRemainingFrames = m_DeclickTotalFrames;
+			m_DeclickInitialized = true;
+			m_SmoothedLeftGain = m_LeftGain;
+			m_SmoothedRightGain = m_RightGain;
+		}
+
+		if (m_State == VoiceState::Stopping && m_FadeTotalFrames == 0)
+		{
+			m_FadeTotalFrames = std::max(1u, static_cast<uint32_t>(std::max(0.0f, m_StopFadeSeconds) * sampleRate));
+			m_FadeRemainingFrames = m_FadeTotalFrames;
+		}
+
+		const uint32_t naturalFadeFrames = std::max(1u, std::min(static_cast<uint32_t>(0.005f * sampleRate), bufFrames / 4));
+		const float gainSmoothCoeff = std::exp(-1.0f / (0.008f * sampleRate));
+
+		auto readSample = [&](uint32_t channel, int64_t frame) noexcept -> float
+		{
+			if (m_Looping && loopLength > 0.0)
+			{
+				int64_t relative = frame - static_cast<int64_t>(loopStart);
+				relative %= static_cast<int64_t>(loopLength);
+				if (relative < 0)
+				{
+					relative += static_cast<int64_t>(loopLength);
+				}
+				frame = static_cast<int64_t>(loopStart) + relative;
+			}
+			frame = std::clamp<int64_t>(frame, 0, static_cast<int64_t>(bufFrames) - 1);
+			return m_Buffer->GetSample(channel, static_cast<uint32_t>(frame));
+		};
 
 		for (uint32_t i = 0; i < frameCount; ++i)
 		{
-			uint32_t frame0 = static_cast<uint32_t>(m_CursorFrame);
-			uint32_t frame1 = frame0 + 1;
-			float frac = static_cast<float>(m_CursorFrame - frame0);
-
-			if (frame0 >= bufFrames)
+			if (!m_Looping && m_CursorFrame >= static_cast<double>(bufFrames))
 			{
-				if (m_Looping)
-				{
-					m_CursorFrame = static_cast<double>(loopStart);
-					frame0 = loopStart;
-					frame1 = frame0 + 1;
-				}
-				else
-				{
-					m_State = VoiceState::Free;
-					return false;
-				}
+				m_State = VoiceState::Free;
+				return false;
 			}
-			if (frame1 >= bufFrames)
+			if (m_Looping && loopLength > 0.0 && m_CursorFrame >= static_cast<double>(loopEnd))
 			{
-				frame1 = m_Looping ? loopStart : (bufFrames - 1);
+				m_CursorFrame = static_cast<double>(loopStart) +
+					std::fmod(m_CursorFrame - static_cast<double>(loopStart), loopLength);
 			}
 
-			float inL = 0.0f;
-			float inR = 0.0f;
+			const int64_t frame0 = static_cast<int64_t>(std::floor(m_CursorFrame));
+			const float frac = static_cast<float>(m_CursorFrame - static_cast<double>(frame0));
 
-			if (bufChannels == 1)
+			const float l0 = readSample(0, frame0 - 1);
+			const float l1 = readSample(0, frame0);
+			const float l2 = readSample(0, frame0 + 1);
+			const float l3 = readSample(0, frame0 + 2);
+			const float aL = -0.5f * l0 + 1.5f * l1 - 1.5f * l2 + 0.5f * l3;
+			const float bL = l0 - 2.5f * l1 + 2.0f * l2 - 0.5f * l3;
+			const float cL = -0.5f * l0 + 0.5f * l2;
+			float inL = ((aL * frac + bL) * frac + cL) * frac + l1;
+
+			float inR = inL;
+			if (bufChannels > 1)
 			{
-				float s0 = m_Buffer->GetSample(0, frame0);
-				float s1 = m_Buffer->GetSample(0, frame1);
-				float s = s0 + frac * (s1 - s0);
-				inL = s;
-				inR = s;
-			}
-			else
-			{
-				float l0 = m_Buffer->GetSample(0, frame0);
-				float l1 = m_Buffer->GetSample(0, frame1);
-				float r0 = m_Buffer->GetSample(1, frame0);
-				float r1 = m_Buffer->GetSample(1, frame1);
-				inL = l0 + frac * (l1 - l0);
-				inR = r0 + frac * (r1 - r0);
+				const float r0 = readSample(1, frame0 - 1);
+				const float r1 = readSample(1, frame0);
+				const float r2 = readSample(1, frame0 + 1);
+				const float r3 = readSample(1, frame0 + 2);
+				const float aR = -0.5f * r0 + 1.5f * r1 - 1.5f * r2 + 0.5f * r3;
+				const float bR = r0 - 2.5f * r1 + 2.0f * r2 - 0.5f * r3;
+				const float cR = -0.5f * r0 + 0.5f * r2;
+				inR = ((aR * frac + bR) * frac + cR) * frac + r1;
 			}
 
-			// Apply fade-out if stopping
+			if (antiAliasActive)
+			{
+				inL = m_ResampleFilterLeft.Process(inL);
+				inR = m_ResampleFilterRight.Process(inR);
+			}
+			inL = m_FilterLeft.Process(inL);
+			inR = m_FilterRight.Process(inR);
+
 			float fadeMultiplier = 1.0f;
+			if (m_DeclickRemainingFrames > 0)
+			{
+				const float elapsed = static_cast<float>(m_DeclickTotalFrames - m_DeclickRemainingFrames + 1);
+				fadeMultiplier *= std::clamp(elapsed / static_cast<float>(m_DeclickTotalFrames), 0.0f, 1.0f);
+				--m_DeclickRemainingFrames;
+			}
+
+			if (!m_Looping)
+			{
+				const double remaining = static_cast<double>(bufFrames) - m_CursorFrame;
+				if (remaining < static_cast<double>(naturalFadeFrames))
+				{
+					fadeMultiplier *= static_cast<float>(std::max(0.0, remaining) / static_cast<double>(naturalFadeFrames));
+				}
+			}
+
 			if (m_State == VoiceState::Stopping && m_FadeTotalFrames > 0)
 			{
-				fadeMultiplier = static_cast<float>(m_FadeRemainingFrames) / static_cast<float>(m_FadeTotalFrames);
-				if (m_FadeRemainingFrames > 0) --m_FadeRemainingFrames;
+				fadeMultiplier *= static_cast<float>(m_FadeRemainingFrames) / static_cast<float>(m_FadeTotalFrames);
+				if (m_FadeRemainingFrames > 0)
+				{
+					--m_FadeRemainingFrames;
+				}
 				else
 				{
 					m_State = VoiceState::Free;
-					return false;
 				}
 			}
 
-			// Apply DSP filters & gains
-			float filteredL = m_FilterLeft.Process(inL);
-			float filteredR = m_FilterRight.Process(inR);
+			m_SmoothedLeftGain = m_LeftGain + (m_SmoothedLeftGain - m_LeftGain) * gainSmoothCoeff;
+			m_SmoothedRightGain = m_RightGain + (m_SmoothedRightGain - m_RightGain) * gainSmoothCoeff;
 
 			if (m_EnableBitcrusher)
 			{
-				m_Bitcrusher.ProcessSample(filteredL, filteredR);
+				m_Bitcrusher.ProcessSample(inL, inR);
 			}
 
-			outLeft[i] += filteredL * m_LeftGain * fadeMultiplier;
-			outRight[i] += filteredR * m_RightGain * fadeMultiplier;
+			outLeft[i] += inL * m_SmoothedLeftGain * fadeMultiplier;
+			outRight[i] += inR * m_SmoothedRightGain * fadeMultiplier;
 
 			m_CursorFrame += step;
+			if (m_State == VoiceState::Free)
+			{
+				return false;
+			}
 		}
 
 		return true;
@@ -400,28 +497,37 @@ namespace World::Audio
 		}
 	}
 
-	bool Voice::AdvanceVirtual(uint32_t frameCount) noexcept
+	bool Voice::AdvanceVirtual(uint32_t frameCount, float sampleRate) noexcept
 	{
 		if (m_State != VoiceState::Virtual) return m_State != VoiceState::Free;
-		if (!m_Buffer) { m_State = VoiceState::Free; return false; }
+		if (!m_Buffer || sampleRate <= 0.0f) { m_State = VoiceState::Free; return false; }
 
-		uint32_t bufFrames = m_Buffer->GetFrameCount();
+		const uint32_t bufFrames = m_Buffer->GetFrameCount();
 		if (bufFrames == 0) { m_State = VoiceState::Free; return false; }
 
-		double step = static_cast<double>(m_Pitch * m_DopplerPitch);
+		const double step = (static_cast<double>(m_Buffer->GetSampleRate()) / static_cast<double>(sampleRate)) *
+			static_cast<double>(m_Pitch * m_DopplerPitch);
 		m_CursorFrame += step * static_cast<double>(frameCount);
 
-		if (m_CursorFrame >= static_cast<double>(bufFrames))
+		if (m_Looping)
 		{
-			if (m_Looping)
+			uint32_t loopStart = m_Buffer->GetLoopStartFrame();
+			uint32_t loopEnd = m_Buffer->HasLoopPoints() ? m_Buffer->GetLoopEndFrame() : bufFrames;
+			if (loopEnd > loopStart)
 			{
-				m_CursorFrame = std::fmod(m_CursorFrame, static_cast<double>(bufFrames));
+				const double length = static_cast<double>(loopEnd - loopStart);
+				m_CursorFrame = static_cast<double>(loopStart) +
+					std::fmod(m_CursorFrame - static_cast<double>(loopStart), length);
 			}
 			else
 			{
-				m_State = VoiceState::Free;
-				return false;
+				m_CursorFrame = std::fmod(m_CursorFrame, static_cast<double>(bufFrames));
 			}
+		}
+		else if (m_CursorFrame >= static_cast<double>(bufFrames))
+		{
+			m_State = VoiceState::Free;
+			return false;
 		}
 
 		return true;
@@ -430,11 +536,13 @@ namespace World::Audio
 	float Voice::CalculateStealScore() const noexcept
 	{
 		if (m_State == VoiceState::Free) return 0.0f;
-		float timeRem = 100.0f;
+		float timeRemaining = 100.0f;
 		if (m_Buffer && m_Buffer->GetFrameCount() > 0)
 		{
-			timeRem = static_cast<float>(m_Buffer->GetFrameCount() - static_cast<uint32_t>(m_CursorFrame)) / 48000.0f;
+			const double remainingFrames = static_cast<double>(m_Buffer->GetFrameCount()) - m_CursorFrame;
+			const double rate = static_cast<double>(m_Buffer->GetSampleRate()) * std::max(0.1f, m_Pitch * m_DopplerPitch);
+			timeRemaining = static_cast<float>(std::max(0.0, remainingFrames) / std::max(1.0, rate));
 		}
-		return static_cast<float>(m_Priority) * 1000.0f + m_CurrentAudibility * 100.0f + timeRem * 10.0f;
+		return static_cast<float>(m_Priority) * 1000.0f + m_CurrentAudibility * 100.0f + timeRemaining * 10.0f;
 	}
 }

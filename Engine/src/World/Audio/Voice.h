@@ -102,7 +102,7 @@ namespace World::Audio
 			float sampleRate) noexcept;
 
 		// Advances play cursor without rendering (for virtual voices)
-		bool AdvanceVirtual(uint32_t frameCount) noexcept;
+		bool AdvanceVirtual(uint32_t frameCount, float sampleRate) noexcept;
 		void DemoteToVirtual() noexcept;
 		void PromoteToPhysical() noexcept;
 
@@ -167,11 +167,22 @@ namespace World::Audio
 		float m_Occlusion { 0.0f };
 		BiquadFilter m_FilterLeft;
 		BiquadFilter m_FilterRight;
+		BiquadFilter m_ResampleFilterLeft;
+		BiquadFilter m_ResampleFilterRight;
+		float m_OcclusionCutoff { 0.0f };
+		float m_ResampleCutoff { 0.0f };
+		bool m_AntiAliasActive { false };
+		float m_SmoothedLeftGain { 0.7071f };
+		float m_SmoothedRightGain { 0.7071f };
 		bool m_EnableBitcrusher { false };
 		Bitcrusher m_Bitcrusher;
 
-		// Fade out
+		// Declick and fade state
 		uint32_t m_FadeRemainingFrames { 0 };
 		uint32_t m_FadeTotalFrames { 0 };
+		float m_StopFadeSeconds { 0.05f };
+		uint32_t m_DeclickTotalFrames { 0 };
+		uint32_t m_DeclickRemainingFrames { 0 };
+		bool m_DeclickInitialized { false };
 	};
 }

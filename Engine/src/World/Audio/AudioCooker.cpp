@@ -3,6 +3,7 @@
 #include <cstring>
 #include <algorithm>
 #include <filesystem>
+#include "World/Core/Log.h"
 
 #if defined(_WIN32)
 #ifndef NOMINMAX
@@ -553,7 +554,8 @@ namespace World::Audio
 		AudioBuffer buf;
 		if (!LoadWavFile(sourceWavPath, buf))
 		{
-			buf = AudioBuffer::GenerateSineWave(440.0f, 0.5f, 0.5f);
+			WLD_CORE_ERROR("[audio] failed to load source WAV for cooking: {0}", sourceWavPath);
+			return false;
 		}
 		std::vector<uint8_t> binary = CookToBinary(buf, settings);
 		std::ofstream out(outputCookedPath, std::ios::binary);

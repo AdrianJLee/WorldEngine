@@ -114,7 +114,7 @@ namespace World::Audio
 	public:
 		MixerGraph();
 
-		void ResetToDefaults();
+		void ResetToDefaults(float sampleRate = static_cast<float>(kDefaultSampleRate));
 
 		void AddBus(BusId id, std::string name, BusId parentId = kBusMaster);
 		MixerBus* FindBus(BusId id);
@@ -168,5 +168,9 @@ namespace World::Audio
 
 		// Sidechain Ducking detector state
 		float m_VoiceRmsSmoothed { 0.0f };
+
+		// Pre-allocated aux send scratch buffers for the audio callback
+		std::vector<float> m_AuxSendLeft;
+		std::vector<float> m_AuxSendRight;
 	};
 }

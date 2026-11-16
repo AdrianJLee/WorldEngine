@@ -1328,8 +1328,8 @@ int main()
 			World::Audio::AudioSystem::Get().Initialize(true);
 			
 			RunOk(
-				"local h1 = Audio.Play('ui_click', 0.8)\n"
-				"local h2 = Audio:Play('ui_click')\n"
+				"local h1 = Audio.Play('templates/project-example/assets/audio/sfx/ui_click.waudio', 0.8)\n"
+				"local h2 = Audio:Play('templates/project-example/assets/audio/sfx/ui_click.waudio')\n"
 				"local h3 = Audio.PlayTone('square', 440, 0.1, 0.5)\n"
 				"assert(h1 > 0 and h2 > 0 and h3 > 0)\n"
 				"local v = Math.Lerp(10, 20, 0.5)\n"
@@ -1383,7 +1383,7 @@ int main()
 
 			const std::filesystem::path systemsDir = World::Paths::AssetRoot() / "scripts/systems";
 			std::filesystem::create_directories(systemsDir);
-			const std::filesystem::path uiProbeScript = systemsDir / "GodotKitUiProbe.luau";
+			const std::filesystem::path uiProbeScript = systemsDir / "KitUiProbe.luau";
 			{
 				std::ofstream out(uiProbeScript, std::ios::binary | std::ios::trunc);
 				out << "ui.onDraw(function()\n"
@@ -1399,7 +1399,7 @@ int main()
 					<< "    local badgeSize = ui.badge('Score: 100', 10, 10, { bgColor = '#10B981FF' })\n"
 					<< "    assert(badgeSize.w > 0 and badgeSize.h > 0)\n"
 					<< "end)\n"
-					<< "ecs:AddSystem('GodotKitUiSystem', function(dt) end)\n";
+					<< "ecs:AddSystem('KitUiSystem', function(dt) end)\n";
 			}
 
 			ScriptEngine::UnloadSystemScripts(scene);
