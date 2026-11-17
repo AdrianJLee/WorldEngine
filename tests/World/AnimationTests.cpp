@@ -6,6 +6,8 @@
 
 #include "World/Asset/WModelIO.h"
 #include "World/Asset/WAnimationClipIO.h"
+#include "World/Asset/WSkeletonIO.h"
+#include "World/Asset/GltfImporter.h" 
 #include "World/Animation/AnimGraph.h"
 #include "World/Core/WorldContext.h"
 #include "World/Scene/Components.h"
@@ -317,6 +319,65 @@ namespace
 					graphDiff = std::max(graphDiff, std::fabs(palIdle[j][c][r] - palRun[j][c][r]));
 		CHECK(graphDiff > 0.05f);
 	}
+
+	void MannequinAnimationArmsStayAnatomicallyForward()
+	{
+		const fs::path gltfPath = "Engine/content/models/characters/mannequin.gltf";
+		if (fs::exists(gltfPath))
+		{
+			Asset::ModelImportSettings settings = Asset::ModelImportSettings::Default();
+			settings.ImportAnimations = true;
+			settings.ImportSkins = true;
+			settings.ReuseMaterials = true;
+			Asset::GltfImportResult result;
+			std::string error;
+			CHECK(Asset::GltfImporter::ImportFileWithSettings(gltfPath.string(), "Engine/content", settings, &result, &error));
+			CHECK(error.empty());
+
+			Asset::WModelData modelData;
+			CHECK(Asset::WModelIO::ReadFile("Engine/content/models/characters/mannequin.wmodel", modelData, &error));
+			Asset::WSkeletonData skeleton;
+			std::vector<Asset::WAnimationClipData> extractedClips;
+			CHECK(Asset::WSkeletonIO::ExtractSkeletonAndClips(modelData, skeleton, extractedClips, &error));
+			CHECK(Asset::WSkeletonIO::WriteFile("Engine/content/models/characters/mannequin.wskeleton", skeleton, &error));
+		}
+
+		Asset::WSkeletonData skeleton;
+		std::string skelErr;
+		CHECK(Asset::WSkeletonIO::ReadFile("Engine/content/models/characters/mannequin.wskeleton", skeleton, &skelErr));
+
+		const auto testClipForwardHand = [&](const char* clipPath, float sampleTime, float minHandZ) {
+			Asset::WAnimationClipData clip;
+			std::string err;
+			CHECK(Asset::WAnimationClipIO::ReadFile(clipPath, clip, &err));
+			std::vector<JointTransform> pose;
+			glm::vec3 rootPos(0.0f);
+			glm::quat rootRot(1.0f, 0.0f, 0.0f, 0.0f);
+			CHECK(Asset::WAnimationClipIO::SampleAnimationClip(clip, sampleTime, true, skeleton, pose, &rootPos, &rootRot));
+
+			std::vector<glm::mat4> globals(skeleton.Bones.size(), glm::mat4(1.0f));
+			for (size_t i = 0; i < skeleton.Bones.size(); ++i)
+			{
+				const int32_t p = skeleton.Bones[i].ParentIndex;
+				globals[i] = (p >= 0 ? globals[p] : glm::mat4(1.0f)) * pose[i].ToMatrix();
+			}
+
+			int32_t handL = skeleton.FindBoneIndex("Hand.L");
+			int32_t handR = skeleton.FindBoneIndex("Hand.R");
+			CHECK(handL >= 0 && handR >= 0);
+			glm::vec3 hlPos = glm::vec3(globals[handL][3]);
+			glm::vec3 hrPos = glm::vec3(globals[handR][3]);
+
+			std::printf("  [%s t=%.2f] Hand.L z=%.3f, Hand.R z=%.3f (expected >= %.3f)\n",
+				clipPath, sampleTime, hlPos.z, hrPos.z, minHandZ);
+			CHECK(std::max(hlPos.z, hrPos.z) >= minHandZ);
+		};
+
+		testClipForwardHand("Engine/content/animation/mannequin_idle.wclip", 0.0f, 0.0f);
+		testClipForwardHand("Engine/content/animation/mannequin_walk.wclip", 0.5f, 0.15f);
+		testClipForwardHand("Engine/content/animation/mannequin_run.wclip", 0.5f, 0.25f);
+		testClipForwardHand("Engine/content/animation/mannequin_aim.wclip", 0.0f, 0.35f);
+	}
 }
 
 int main()
@@ -324,6 +385,8 @@ int main()
 	try
 	{
 		const std::pair<const char*, void(*)()> tests[] = {
+			{ "Mannequin animation arms and hands stay anatomically forward",
+				MannequinAnimationArmsStayAnatomicallyForward },
 			{ "Real mannequin clip + AnimGraph produce distinct non-identity palettes",
 				RealMannequinClipAndAnimGraphProduceAnimatedPalettes },
 			{ "ComputePalette follows the node tree + JointNodes indirection",

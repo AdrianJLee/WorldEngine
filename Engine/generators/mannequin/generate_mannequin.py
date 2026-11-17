@@ -350,8 +350,8 @@ def arm_pose(side, lower_deg, fwd_deg, elbow_deg, wrist_deg=0.0):
     q_lower = qaxis((0, 0, 1), -s * lower_deg)
     q_swing = qaxis((1, 0, 0), -fwd_deg)
     q_upper = qmul(q_swing, q_lower)
-    q_elbow = qaxis((0, 1, 0), s * elbow_deg)
-    q_wrist = qaxis((0, 1, 0), s * wrist_deg)
+    q_elbow = qaxis((0, 1, 0), -s * elbow_deg)
+    q_wrist = qaxis((0, 1, 0), -s * wrist_deg)
     return q_upper, q_elbow, q_wrist
 
 def leg_pose(side, swing_deg, knee_deg, abduct_deg=0.0, foot_deg=0.0, toe_deg=0.0):
@@ -652,6 +652,61 @@ for name, parent in BONES:
         nodes[BONE_INDEX[parent]].setdefault("children", []).append(BONE_INDEX[name])
 nodes.append({"name": "MannequinMesh", "mesh": mesh_index, "skin": 0})
 
+ANIM_DIR = os.path.join(REPO, "Engine", "content", "animation")
+os.makedirs(ANIM_DIR, exist_ok=True)
+
+def write_wclip(clip_filename, clip_name, duration, loop, frames):
+    channels = []
+    for name, _ in BONES:
+        if name == "Root":
+            continue
+        quats = []
+        prev = None
+        for t, pose, _ in frames:
+            q = qnorm(pose[name])
+            if prev is not None and (q[0] * prev[0] + q[1] * prev[1] + q[2] * prev[2] + q[3] * prev[3]) < 0.0:
+                q = (-q[0], -q[1], -q[2], -q[3])
+            prev = q
+            quats.append((t, q[0], q[1], q[2], q[3]))
+
+        pos_keys = []
+        if name == "Hips":
+            hip_bind = BIND["Hips"]
+            for t, _, off in frames:
+                pos_keys.append((t, hip_bind[0] + off[0], hip_bind[1] + off[1], hip_bind[2] + off[2]))
+
+        channels.append((name, pos_keys, quats, []))
+
+    buf_out = bytearray()
+    buf_out.extend(struct.pack("<II", 0x504C4357, 1))
+    buf_out.extend(struct.pack("<Q", 0))
+    buf_out.extend(struct.pack("<ff", duration, FPS))
+    flags = 1 if loop else 0
+    buf_out.extend(struct.pack("<I", flags))
+    skel_bytes = "engine/models/characters/mannequin.wskeleton".encode("utf-8")
+    buf_out.extend(struct.pack("<I", len(skel_bytes)) + skel_bytes)
+    name_bytes = clip_name.encode("utf-8")
+    buf_out.extend(struct.pack("<I", len(name_bytes)) + name_bytes)
+    buf_out.extend(struct.pack("<IIII", len(channels), 0, 0, 0))
+
+    for bone_name, pos_keys, rot_keys, scale_keys in sorted(channels, key=lambda c: c[0]):
+        b_bytes = bone_name.encode("utf-8")
+        buf_out.extend(struct.pack("<I", len(b_bytes)) + b_bytes)
+        buf_out.extend(struct.pack("<I", len(pos_keys)))
+        for t, x, y, z in pos_keys:
+            buf_out.extend(struct.pack("<ffff", t, x, y, z))
+        buf_out.extend(struct.pack("<I", len(rot_keys)))
+        for t, x, y, z, w in rot_keys:
+            buf_out.extend(struct.pack("<fffff", t, x, y, z, w))
+        buf_out.extend(struct.pack("<I", len(scale_keys)))
+        for t, x, y, z in scale_keys:
+            buf_out.extend(struct.pack("<ffff", t, x, y, z))
+
+    path = os.path.join(ANIM_DIR, clip_filename)
+    with open(path, "wb") as f:
+        f.write(buf_out)
+    return path
+
 # --- animations ---
 animations = []
 for clip_name, duration, loop, fn in CLIPS:
@@ -699,6 +754,10 @@ for clip_name, duration, loop, fn in CLIPS:
     add_channel("Hips", "translation", hips_vals, "VEC3")
 
     animations.append({"name": clip_name, "channels": channels, "samplers": samplers})
+
+    # export matching standalone .wclip asset
+    wclip_fname = f"mannequin_{clip_name.lower()}.wclip"
+    write_wclip(wclip_fname, clip_name, duration, loop, frames)
 
 # --- assemble ---
 buffer_uri = "data:application/octet-stream;base64," + base64.b64encode(bytes(buf)).decode("ascii")
