@@ -1,6 +1,7 @@
 #include "wldpch.h"
 #include "WUI/Panels/BehaviorTreeEditorPanel.h"
 #include "World/WUI/WuiWidgets.h"
+#include "World/WUI/WuiLocalization.h"
 #include "World/WUI/Widgets/WuiChrome.h"
 #include "World/WUI/WuiAccessibility.h"
 #include "World/Utils/Paths.h"
@@ -21,6 +22,17 @@ namespace World
 {
 	namespace
 	{
+		std::string BTTr(const char* key, const char* fallback)
+		{
+			return Wui::Tr(std::string("panel.behaviortree.") + key, fallback);
+		}
+
+		std::string BTFmt(const char* key, const char* fallback,
+			std::initializer_list<std::pair<std::string_view, std::string_view>> args = {})
+		{
+			return Wui::TrFormat(std::string("panel.behaviortree.") + key, fallback,
+				std::vector<std::pair<std::string_view, std::string_view>>(args));
+		}
 		Gameplay::BlackboardKeyType ParseKeyType(const std::string& typeStr)
 		{
 			if (typeStr == "Bool") return Gameplay::BlackboardKeyType::Bool;
@@ -135,9 +147,23 @@ namespace World
 	}
 	std::string BehaviorTreeEditorPanel::s_PendingOpenPath;
 
+	void BehaviorTreeEditorPanel::UpdateTitle()
+	{
+		if (m_Mode == EditorMode::Blackboard)
+			m_PanelTitle = BTTr("title_bb", "Blackboard Editor");
+		else if (m_Mode == EditorMode::EQSQuery)
+			m_PanelTitle = BTTr("title_eqs", "EQS Query Editor");
+		else
+			m_PanelTitle = BTTr("title_bt", "Behavior Tree");
+
+		if (m_Dirty)
+			m_PanelTitle += " *";
+	}
+
 	BehaviorTreeEditorPanel::BehaviorTreeEditorPanel()
 	{
 		SetDefaultTemplate();
+		UpdateTitle();
 	}
 
 	void BehaviorTreeEditorPanel::RequestOpenPath(const std::string& logicalPath)
@@ -207,7 +233,8 @@ namespace World
 
 		m_NextNodeId = 2;
 		m_SelectedNodeId = 1;
-		m_StatusFeedback = "Clean Behavior Tree initialized";
+		m_StatusFeedback = BTTr("status.clean_bt", "Clean Behavior Tree initialized");
+		UpdateTitle();
 	}
 
 	std::filesystem::path BehaviorTreeEditorPanel::ResolvePhysicalPath(const std::string& logicalPath) const
@@ -325,7 +352,8 @@ namespace World
 			m_LogicalPath = "assets/ai/new_blackboard.wbb";
 			m_AssetName = "new_blackboard";
 			m_Dirty = true;
-			m_StatusFeedback = "New Blackboard Asset created";
+			m_StatusFeedback = BTTr("status.new_bb", "New Blackboard Asset created");
+			UpdateTitle();
 			return;
 		}
 		if (m_Mode == EditorMode::EQSQuery)
@@ -335,7 +363,8 @@ namespace World
 			m_EQSAsset = EQS::EQSAsset();
 			m_EQSAsset.Name = "new_eqs_query";
 			m_Dirty = true;
-			m_StatusFeedback = "New EQS Asset created";
+			m_StatusFeedback = BTTr("status.new_eqs", "New EQS Asset created");
+			UpdateTitle();
 			return;
 		}
 
@@ -347,7 +376,8 @@ namespace World
 		m_LogicalPath = "assets/ai/new_behavior_tree.wbt";
 		m_AssetName = "new_behavior_tree";
 		m_Dirty = true;
-		m_StatusFeedback = "New empty Behavior Tree created";
+		m_StatusFeedback = BTTr("status.new_bt", "New empty Behavior Tree created");
+		UpdateTitle();
 	}
 
 	bool BehaviorTreeEditorPanel::LoadAsset(const std::string& logicalPath)
@@ -408,7 +438,7 @@ namespace World
 			g_EQSPreviewState.QueryRadius = m_EQSAsset.GeneratorDesc.Radius;
 			g_EQSPreviewState.GridSpacing = m_EQSAsset.GeneratorDesc.Spacing;
 			g_EQSPreviewState.BoundAssetPath = m_LogicalPath;
-
+			UpdateTitle();
 			return true;
 		}
 
@@ -465,7 +495,8 @@ namespace World
 			}
 
 			m_Dirty = false;
-			m_StatusFeedback = "Loaded Blackboard Asset (.wbb): " + m_LogicalPath;
+			m_StatusFeedback = BTTr("status.loaded_bb", "Loaded Blackboard Asset (.wbb): ") + m_LogicalPath;
+			UpdateTitle();
 			return true;
 		}
 
@@ -533,7 +564,8 @@ namespace World
 		}
 
 		m_Dirty = false;
-		m_StatusFeedback = "Loaded Behavior Tree (.wbt): " + m_LogicalPath;
+		m_StatusFeedback = BTTr("status.loaded_bt", "Loaded Behavior Tree (.wbt): ") + m_LogicalPath;
+		UpdateTitle();
 
 		m_NextNodeId = 1;
 		for (const auto& node : m_Nodes)
@@ -571,7 +603,8 @@ namespace World
 				return false;
 			}
 			m_Dirty = false;
-			m_StatusFeedback = "Blackboard asset saved successfully (.wbb): " + m_LogicalPath;
+			m_StatusFeedback = BTTr("status.save_bb_success", "Blackboard asset saved successfully (.wbb): ") + m_LogicalPath;
+			UpdateTitle();
 			return true;
 		}
 		if (m_Mode == EditorMode::EQSQuery)
@@ -609,7 +642,8 @@ namespace World
 				return false;
 			}
 			m_Dirty = false;
-			m_StatusFeedback = "EQS (.weqs):" + m_LogicalPath;
+			m_StatusFeedback = BTTr("status.save_eqs_success", "EQS asset saved successfully (.weqs): ") + m_LogicalPath;
+			UpdateTitle();
 			return true;
 		}
 
@@ -628,7 +662,8 @@ namespace World
 		}
 
 		m_Dirty = false;
-		m_StatusFeedback = "(.wbt):" + m_LogicalPath;
+		m_StatusFeedback = BTTr("status.save_bt_success", "Behavior tree saved successfully (.wbt): ") + m_LogicalPath;
+		UpdateTitle();
 		return true;
 	}
 
@@ -642,7 +677,7 @@ namespace World
 		Entity entity = host.GetSelectedEntity();
 		if (!entity.IsValid())
 		{
-			m_StatusFeedback = "Apply failed: no entity selected in the viewport";
+			m_StatusFeedback = BTTr("status.apply_no_entity", "Apply failed: no entity selected in the viewport");
 			return false;
 		}
 
@@ -657,7 +692,7 @@ namespace World
 		bt.Enabled = 1;
 		host.MarkDocumentDirty();
 
-		m_StatusFeedback = "Bound behavior tree [" + m_LogicalPath + "] to entity #" + std::to_string(static_cast<uint32_t>(static_cast<entt::entity>(entity)));
+		m_StatusFeedback = BTTr("status.applied_to_entity", "Bound behavior tree to entity #") + std::to_string(static_cast<uint32_t>(static_cast<entt::entity>(entity)));
 		return true;
 	}
 
@@ -722,14 +757,14 @@ namespace World
 		m_Nodes.push_back(child);
 		m_SelectedNodeId = child.Id;
 		m_Dirty = true;
-		m_StatusFeedback = "Added child node #" + std::to_string(child.Id);
+		m_StatusFeedback = BTTr("status.added_child", "Added child node #") + std::to_string(child.Id);
 	}
 
 	void BehaviorTreeEditorPanel::DeleteNode(uint32_t nodeId)
 	{
 		if (nodeId == 1 && m_Nodes.size() > 1 && m_Nodes[0].Id == 1)
 		{
-			m_StatusFeedback = "(Root Node Protected)";
+			m_StatusFeedback = BTTr("status.root_protected", "Cannot delete root node (Protected)");
 			return;
 		}
 
@@ -756,7 +791,7 @@ namespace World
 
 		m_SelectedNodeId = m_Nodes.empty() ? 0 : m_Nodes[0].Id;
 		m_Dirty = true;
-		m_StatusFeedback = "Deleted the node and all its children (total " + std::to_string(toDelete.size()) + " nodes)";
+		m_StatusFeedback = BTTr("status.deleted_node", "Deleted node and its subtree");
 	}
 
 	void BehaviorTreeEditorPanel::MoveNodeUp(uint32_t nodeId)
@@ -783,7 +818,7 @@ namespace World
 		{
 			std::swap(m_Nodes[curIdx], m_Nodes[prevSiblingIdx]);
 			m_Dirty = true;
-			m_StatusFeedback = "Moved node priority up";
+			m_StatusFeedback = BTTr("status.moved_up", "Moved node priority up");
 		}
 	}
 
@@ -814,7 +849,7 @@ namespace World
 		{
 			std::swap(m_Nodes[curIdx], m_Nodes[nextSiblingIdx]);
 			m_Dirty = true;
-			m_StatusFeedback = "Moved node priority down";
+			m_StatusFeedback = BTTr("status.moved_down", "Moved node priority down");
 		}
 	}
 
@@ -832,6 +867,7 @@ namespace World
 
 	void BehaviorTreeEditorPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host)
 	{
+		UpdateTitle();
 		if (!s_PendingOpenPath.empty())
 		{
 			std::string path = s_PendingOpenPath;
@@ -843,12 +879,11 @@ namespace World
 		Wui::PanelBackground(ctx, rect, theme.PanelBg, 0.0f);
 
 		const float toolbarH = 38.0f;
-		const float debuggerH = 150.0f;
+		const float debuggerH = (m_Mode == EditorMode::BehaviorTree) ? 150.0f : 0.0f;
 		const float centerH = std::max(100.0f, rect.H - toolbarH - debuggerH);
 
 		const Wui::WuiRect toolbarRect { rect.X, rect.Y, rect.W, toolbarH };
 		const Wui::WuiRect centerRect { rect.X, rect.Y + toolbarH, rect.W, centerH };
-		const Wui::WuiRect debuggerRect { rect.X, rect.Y + toolbarH + centerH, rect.W, debuggerH };
 
 		RenderToolbar(ctx, toolbarRect, host);
 
@@ -871,7 +906,11 @@ namespace World
 			RenderBlackboard(ctx, centerRect);
 		}
 
-		RenderLiveDebugger(ctx, debuggerRect, host);
+		if (m_Mode == EditorMode::BehaviorTree)
+		{
+			const Wui::WuiRect debuggerRect { rect.X, rect.Y + toolbarH + centerH, rect.W, debuggerH };
+			RenderLiveDebugger(ctx, debuggerRect, host);
+		}
 	}
 
 	void BehaviorTreeEditorPanel::RenderToolbar(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host)
@@ -880,208 +919,105 @@ namespace World
 		Wui::PanelBackground(ctx, rect, theme.CardBg, 0.0f);
 		Wui::HighlightOutline(ctx, rect, theme.Border, 0.0f, 1.0f);
 
-		float curX = rect.X + 8.0f;
 		const float curY = rect.Y + 6.0f;
 		const float btnH = 26.0f;
+		float leftX = rect.X + 10.0f;
 
-		if (m_Mode == EditorMode::Blackboard)
+		if (m_Mode == EditorMode::BehaviorTree)
 		{
-			if (Wui::Button(ctx, Wui::HashId("bt.tb.new_bb"), { curX, curY, 66.0f, btnH }, "New Blackboard", theme))
-			{
-				NewAsset();
-			}
-			curX += 72.0f;
-
-			if (Wui::Button(ctx, Wui::HashId("bt.tb.open_bb"), { curX, curY, 66.0f, btnH }, "Open Blackboard", theme))
-			{
-				std::vector<std::string> bbs = Editor::AssetCatalog::PathsFor(EditorAssetKind::Blackboard);
-				if (!bbs.empty())
-					LoadAsset(bbs[0]);
-			}
-			curX += 72.0f;
-		}
-		else if (m_Mode == EditorMode::EQSQuery)
-		{
-			if (Wui::Button(ctx, Wui::HashId("bt.tb.new_eqs"), { curX, curY, 66.0f, btnH }, "EQS", theme))
-			{
-				NewAsset();
-			}
-			curX += 72.0f;
-
-			if (Wui::Button(ctx, Wui::HashId("bt.tb.open_eqs"), { curX, curY, 66.0f, btnH }, "EQS", theme))
-			{
-				std::vector<std::string> eqss = Editor::AssetCatalog::PathsFor(EditorAssetKind::EQSQuery);
-				if (!eqss.empty())
-					LoadAsset(eqss[0]);
-			}
-			curX += 72.0f;
-		}
-		else
-		{
-			if (Wui::Button(ctx, Wui::HashId("bt.tb.new"), { curX, curY, 56.0f, btnH }, "New", theme))
-			{
-				NewAsset();
-			}
-			curX += 62.0f;
-
-			if (Wui::Button(ctx, Wui::HashId("bt.tb.open"), { curX, curY, 56.0f, btnH }, "Open", theme))
-			{
-				std::vector<std::string> bts = Editor::AssetCatalog::PathsFor(EditorAssetKind::BehaviorTree);
-				if (!bts.empty())
-				{
-					LoadAsset(bts[0]);
-				}
-				else
-				{
-					m_StatusFeedback = ".wbt ,";
-				}
-			}
-			curX += 62.0f;
-		}
-
-		Wui::WuiTheme saveTheme = theme;
-		if (m_Dirty)
-		{
-			saveTheme.ButtonBg = Wui::WuiColor { 0.15f, 0.45f, 0.25f, 0.95f };
-			saveTheme.Border = Wui::WuiColor { 0.25f, 0.85f, 0.45f, 1.0f };
-		}
-		if (Wui::Button(ctx, Wui::HashId("bt.tb.save"), { curX, curY, 56.0f, btnH }, "Save", saveTheme))
-		{
-			SaveAsset();
-		}
-		curX += 62.0f;
-
-		if (Wui::Button(ctx, Wui::HashId("bt.tb.reload"), { curX, curY, 56.0f, btnH }, "Reload", theme))
-		{
-			ReloadAsset();
-		}
-		curX += 62.0f;
-
-		Wui::WuiTheme applyTheme = theme;
-		applyTheme.ButtonBg = Wui::WuiColor { 0.20f, 0.35f, 0.60f, 0.95f };
-		applyTheme.Border = Wui::WuiColor { 0.35f, 0.60f, 0.95f, 1.0f };
-		if (Wui::Button(ctx, Wui::HashId("bt.tb.apply"), { curX, curY, 130.0f, btnH }, "Apply to Selected Entity", applyTheme))
-		{
-			ApplyToSelected(host);
-		}
-		curX += 138.0f;
-
-		if (m_Mode == EditorMode::Blackboard)
-		{
-			const Wui::WuiRect modeBadge { curX, curY, 200.0f, btnH };
-			Wui::Badge(ctx, modeBadge, "BLACKBOARD ASSET (.WBB)", Wui::WuiColor { 0.12f, 0.35f, 0.45f, 0.4f }, Wui::WuiColor { 0.20f, 0.80f, 0.95f, 0.95f }, theme);
-			curX += 208.0f;
-
-			if (Wui::Button(ctx, Wui::HashId("bt.tb.switch_to_bt"), { curX, curY, 130.0f, btnH }, "[Switch to Behavior Tree]", theme))
-			{
-				m_Mode = EditorMode::BehaviorTree;
-				m_ActiveTab = ViewTab::TreeOutline;
-				const auto& bts = Editor::AssetCatalog::PathsFor(EditorAssetKind::BehaviorTree);
-				if (!bts.empty())
-					LoadAsset(bts[0]);
-				else
-					SetDefaultTemplate();
-			}
-			curX += 138.0f;
-		}
-		else if (m_Mode == EditorMode::EQSQuery)
-		{
-			const Wui::WuiRect modeBadge { curX, curY, 190.0f, btnH };
-			Wui::Badge(ctx, modeBadge, "EQS QUERY ASSET (.WEQS)", Wui::WuiColor { 0.45f, 0.25f, 0.10f, 0.4f }, Wui::WuiColor { 0.95f, 0.65f, 0.20f, 0.95f }, theme);
-			curX += 198.0f;
-
-			if (Wui::Button(ctx, Wui::HashId("bt.tb.switch_to_bt2"), { curX, curY, 130.0f, btnH }, "[Switch to Behavior Tree]", theme))
-			{
-				m_Mode = EditorMode::BehaviorTree;
-				m_ActiveTab = ViewTab::TreeOutline;
-				const auto& bts = Editor::AssetCatalog::PathsFor(EditorAssetKind::BehaviorTree);
-				if (!bts.empty())
-					LoadAsset(bts[0]);
-				else
-					SetDefaultTemplate();
-			}
-			curX += 138.0f;
-		}
-		else
-		{
-			const float tabW = 86.0f;
+			// 1. View mode tabs: [节点结构大纲] [黑板变量表]
+			const std::string tab1Text = BTTr("toolbar.tab_tree", "Node Outline");
+			const float tab1W = std::max(76.0f, ctx.MeasureTextWidth(tab1Text, theme.FontSizeSmall) + 16.0f);
 			Wui::WuiTheme tab1Theme = theme;
 			if (m_ActiveTab == ViewTab::TreeOutline)
 			{
 				tab1Theme.ButtonBg = theme.Accent;
 				tab1Theme.Border = theme.Accent;
 			}
-			if (Wui::Button(ctx, Wui::HashId("bt.tb.tab_tree"), { curX, curY, tabW, btnH }, "Node Outline", tab1Theme))
+			if (Wui::Button(ctx, Wui::HashId("bt.tb.tab_tree"), { leftX, curY, tab1W, btnH }, tab1Text, tab1Theme))
 			{
 				m_ActiveTab = ViewTab::TreeOutline;
 			}
-			curX += tabW + 4.0f;
+			leftX += tab1W + 4.0f;
 
+			const std::string tab2Text = BTTr("toolbar.tab_bb", "Blackboard Variables");
+			const float tab2W = std::max(76.0f, ctx.MeasureTextWidth(tab2Text, theme.FontSizeSmall) + 16.0f);
 			Wui::WuiTheme tab2Theme = theme;
 			if (m_ActiveTab == ViewTab::Blackboard)
 			{
 				tab2Theme.ButtonBg = theme.Accent;
 				tab2Theme.Border = theme.Accent;
 			}
-			if (Wui::Button(ctx, Wui::HashId("bt.tb.tab_bb"), { curX, curY, tabW, btnH }, "Blackboard Variables", tab2Theme))
+			if (Wui::Button(ctx, Wui::HashId("bt.tb.tab_bb"), { leftX, curY, tab2W, btnH }, tab2Text, tab2Theme))
 			{
 				m_ActiveTab = ViewTab::Blackboard;
 			}
-			curX += tabW + 12.0f;
-
-			Wui::Label(ctx, { curX, curY + 4.0f }, "(.wbb):", theme.TextMuted, theme.FontSizeSmall);
-			curX += 95.0f;
-			std::vector<std::string> bbAssets = Editor::AssetCatalog::PathsFor(EditorAssetKind::Blackboard);
-			bbAssets.insert(bbAssets.begin(), "(None / embedded fallback blackboard)");
-
-			int currentBbIdx = 0;
-			std::string normBoundBb = m_BoundBlackboardPath;
-			std::replace(normBoundBb.begin(), normBoundBb.end(), '\\', '/');
-			if (normBoundBb.rfind("assets/", 0) == 0)
-				normBoundBb = normBoundBb.substr(7);
-			for (size_t b = 1; b < bbAssets.size(); ++b)
-			{
-				std::string normCand = bbAssets[b];
-				std::replace(normCand.begin(), normCand.end(), '\\', '/');
-				if (normCand.rfind("assets/", 0) == 0)
-					normCand = normCand.substr(7);
-				if (bbAssets[b] == m_BoundBlackboardPath || (!normBoundBb.empty() && normCand == normBoundBb))
-				{
-					currentBbIdx = static_cast<int>(b);
-					break;
-				}
-			}
-
-			if (Wui::Combo(ctx, Wui::HashId("bt.tb.bound_bb_combo"), { curX, curY, 180.0f, btnH }, "Blackboard Asset", bbAssets, currentBbIdx, theme))
-			{
-				if (currentBbIdx == 0)
-				{
-					m_BoundBlackboardPath.clear();
-					m_Dirty = true;
-				}
-				else if (currentBbIdx < static_cast<int>(bbAssets.size()))
-				{
-					m_BoundBlackboardPath = bbAssets[currentBbIdx];
-					m_Dirty = true;
-					std::filesystem::path bbPhys = ResolvePhysicalPath(m_BoundBlackboardPath);
-					m_BlackboardAsset.LoadFromFile(bbPhys.string());
-				}
-			}
-			curX += 186.0f;
+			leftX += tab2W + 16.0f;
 		}
 
-		std::string pathText = m_LogicalPath;
-		if (m_Dirty) pathText += " * ";
-		Wui::WuiColor pathColor = m_Dirty ? theme.Warning : theme.TextMuted;
-		Wui::Label(ctx, { curX, curY + 5.0f }, pathText.c_str(), pathColor, theme.FontSizeSmall);
+		// 2. Right-aligned action buttons
+		float rightX = rect.X + rect.W - 10.0f;
 
-		if (!m_StatusFeedback.empty())
+		// Save button
+		Wui::WuiTheme saveTheme = theme;
+		if (m_Dirty)
 		{
-			float msgW = 320.0f;
-			float msgX = rect.X + rect.W - msgW - 8.0f;
-			if (msgX > curX + 180.0f)
+			saveTheme.ButtonBg = Wui::WuiColor { 0.15f, 0.45f, 0.25f, 0.95f };
+			saveTheme.Border = Wui::WuiColor { 0.25f, 0.85f, 0.45f, 1.0f };
+		}
+		const std::string saveLabel = BTTr("toolbar.save", "Save");
+		const float saveW = std::max(56.0f, ctx.MeasureTextWidth(saveLabel, theme.FontSizeSmall) + 16.0f);
+		rightX -= saveW;
+		if (Wui::Button(ctx, Wui::HashId("bt.tb.save"), { rightX, curY, saveW, btnH }, saveLabel, saveTheme))
+		{
+			SaveAsset();
+		}
+		rightX -= 6.0f;
+
+		// Reload button
+		const std::string reloadLabel = BTTr("toolbar.reload", "Reload");
+		const float reloadW = std::max(56.0f, ctx.MeasureTextWidth(reloadLabel, theme.FontSizeSmall) + 16.0f);
+		rightX -= reloadW;
+		if (Wui::Button(ctx, Wui::HashId("bt.tb.reload"), { rightX, curY, reloadW, btnH }, reloadLabel, theme))
+		{
+			ReloadAsset();
+		}
+		rightX -= 6.0f;
+
+		// In BehaviorTree mode ONLY: Apply button
+		if (m_Mode == EditorMode::BehaviorTree)
+		{
+			Wui::WuiTheme applyTheme = theme;
+			applyTheme.ButtonBg = Wui::WuiColor { 0.20f, 0.35f, 0.60f, 0.95f };
+			applyTheme.Border = Wui::WuiColor { 0.35f, 0.60f, 0.95f, 1.0f };
+			const std::string applyLabel = BTTr("toolbar.apply", "Apply to Selected Entity");
+			const float applyW = std::max(120.0f, ctx.MeasureTextWidth(applyLabel, theme.FontSizeSmall) + 20.0f);
+			rightX -= applyW;
+			if (Wui::Button(ctx, Wui::HashId("bt.tb.apply"), { rightX, curY, applyW, btnH }, applyLabel, applyTheme))
 			{
-				Wui::Label(ctx, { msgX, curY + 5.0f }, m_StatusFeedback.c_str(), theme.Accent, theme.FontSizeSmall);
+				ApplyToSelected(host);
+			}
+			rightX -= 12.0f;
+		}
+
+		// 3. Middle: Asset logical path or status feedback (strictly bounded within [leftX, rightX])
+		const float maxMidW = rightX - leftX - 16.0f;
+		if (maxMidW > 50.0f)
+		{
+			if (!m_StatusFeedback.empty())
+			{
+				std::string displayMsg = Wui::EllipsizeMiddleToWidth(ctx, m_StatusFeedback, maxMidW, theme.FontSizeSmall);
+				Wui::Label(ctx, { leftX, curY + 5.0f }, displayMsg.c_str(), theme.Accent, theme.FontSizeSmall);
+				Wui::Tooltip(ctx, { leftX, curY, maxMidW, btnH }, m_StatusFeedback);
+			}
+			else
+			{
+				std::string pathText = m_LogicalPath;
+				if (m_Dirty) pathText += " *";
+				std::string displayPath = Wui::EllipsizeMiddleToWidth(ctx, pathText, maxMidW, theme.FontSizeSmall);
+				Wui::WuiColor pathColor = m_Dirty ? theme.Warning : theme.TextMuted;
+				Wui::Label(ctx, { leftX, curY + 5.0f }, displayPath.c_str(), pathColor, theme.FontSizeSmall);
+				Wui::Tooltip(ctx, { leftX, curY, maxMidW, btnH }, pathText);
 			}
 		}
 	}
@@ -1095,81 +1031,94 @@ namespace World
 		const Wui::WuiRect headRect { rect.X, rect.Y, rect.W, 28.0f };
 		Wui::PanelBackground(ctx, headRect, theme.CardBg, 0.0f);
 		Wui::HighlightOutline(ctx, headRect, theme.Border, 0.0f, 1.0f);
-		Wui::Label(ctx, { rect.X + 8.0f, rect.Y + 6.0f }, "(Tree Structure)", theme.Accent, theme.FontSizeSmall);
+		Wui::Label(ctx, { rect.X + 8.0f, rect.Y + 6.0f }, BTTr("outline.title", "Tree Hierarchy"), theme.Accent, theme.FontSizeSmall);
 
-		std::string countStr = std::to_string(m_Nodes.size()) + " Nodes";
-		Wui::Label(ctx, { rect.X + rect.W - 70.0f, rect.Y + 6.0f }, countStr.c_str(), theme.TextMuted, theme.FontSizeSmall);
+		std::string countStr = BTFmt("outline.node_count", "{count} Nodes", {{"count", std::to_string(m_Nodes.size())}});
+		const float countW = ctx.MeasureTextWidth(countStr, theme.FontSizeSmall);
+		Wui::Label(ctx, { rect.X + rect.W - countW - 12.0f, rect.Y + 6.0f }, countStr.c_str(), theme.TextMuted, theme.FontSizeSmall);
 
 		const float toolBtnW = (rect.W - 22.0f) / 3.0f;
 		float toolY = rect.Y + 30.0f;
 		float toolX = rect.X + 8.0f;
 
+		const std::string addSelStr = BTTr("outline.add_sel", "+ Selector");
 		Wui::WuiTheme selTheme = theme;
 		selTheme.ButtonBg = NodeKindToColor(BTNodeKind::Selector);
-		if (Wui::Button(ctx, Wui::HashId("bt.add_quick.sel"), { toolX, toolY, toolBtnW, 22.0f }, "+ (Selector)", selTheme))
+		if (Wui::Button(ctx, Wui::HashId("bt.add_quick.sel"), { toolX, toolY, toolBtnW, 22.0f }, addSelStr, selTheme))
 		{
 			AddChildNode(m_SelectedNodeId != 0 ? m_SelectedNodeId : 1, BTNodeKind::Selector);
 		}
+		Wui::Tooltip(ctx, { toolX, toolY, toolBtnW, 22.0f }, BTTr("outline.tip_sel", "Add child Selector node (first child succeeds -> success)"));
 		toolX += toolBtnW + 3.0f;
 
+		const std::string addSeqStr = BTTr("outline.add_seq", "+ Sequence");
 		Wui::WuiTheme seqTheme = theme;
 		seqTheme.ButtonBg = NodeKindToColor(BTNodeKind::Sequence);
-		if (Wui::Button(ctx, Wui::HashId("bt.add_quick.seq"), { toolX, toolY, toolBtnW, 22.0f }, "+ (Sequence)", seqTheme))
+		if (Wui::Button(ctx, Wui::HashId("bt.add_quick.seq"), { toolX, toolY, toolBtnW, 22.0f }, addSeqStr, seqTheme))
 		{
 			AddChildNode(m_SelectedNodeId != 0 ? m_SelectedNodeId : 1, BTNodeKind::Sequence);
 		}
+		Wui::Tooltip(ctx, { toolX, toolY, toolBtnW, 22.0f }, BTTr("outline.tip_seq", "Add child Sequence node (first child fails -> failure)"));
 		toolX += toolBtnW + 3.0f;
 
+		const std::string addParStr = BTTr("outline.add_par", "+ Parallel");
 		Wui::WuiTheme parTheme = theme;
 		parTheme.ButtonBg = NodeKindToColor(BTNodeKind::Parallel);
-		if (Wui::Button(ctx, Wui::HashId("bt.add_quick.par"), { toolX, toolY, toolBtnW, 22.0f }, "+ (Parallel)", parTheme))
+		if (Wui::Button(ctx, Wui::HashId("bt.add_quick.par"), { toolX, toolY, toolBtnW, 22.0f }, addParStr, parTheme))
 		{
 			AddChildNode(m_SelectedNodeId != 0 ? m_SelectedNodeId : 1, BTNodeKind::Parallel);
 		}
+		Wui::Tooltip(ctx, { toolX, toolY, toolBtnW, 22.0f }, BTTr("outline.tip_par", "Add child Parallel node (runs children concurrently)"));
 
 		toolY += 26.0f;
 		toolX = rect.X + 8.0f;
 
+		const std::string addDecStr = BTTr("outline.add_dec", "+ Decorator");
 		Wui::WuiTheme decTheme = theme;
 		decTheme.ButtonBg = NodeKindToColor(BTNodeKind::Decorator);
-		if (Wui::Button(ctx, Wui::HashId("bt.add_quick.dec"), { toolX, toolY, toolBtnW, 22.0f }, "+ (Decorator)", decTheme))
+		if (Wui::Button(ctx, Wui::HashId("bt.add_quick.dec"), { toolX, toolY, toolBtnW, 22.0f }, addDecStr, decTheme))
 		{
 			AddChildNode(m_SelectedNodeId != 0 ? m_SelectedNodeId : 1, BTNodeKind::Decorator);
 		}
+		Wui::Tooltip(ctx, { toolX, toolY, toolBtnW, 22.0f }, BTTr("outline.tip_dec", "Add child Decorator node (observes blackboard & controls flow)"));
 		toolX += toolBtnW + 3.0f;
 
+		const std::string addCndStr = BTTr("outline.add_cnd", "+ Condition");
 		Wui::WuiTheme cndTheme = theme;
 		cndTheme.ButtonBg = NodeKindToColor(BTNodeKind::Condition);
-		if (Wui::Button(ctx, Wui::HashId("bt.add_quick.cnd"), { toolX, toolY, toolBtnW, 22.0f }, "+ (Condition)", cndTheme))
+		if (Wui::Button(ctx, Wui::HashId("bt.add_quick.cnd"), { toolX, toolY, toolBtnW, 22.0f }, addCndStr, cndTheme))
 		{
 			AddChildNode(m_SelectedNodeId != 0 ? m_SelectedNodeId : 1, BTNodeKind::Condition);
 		}
+		Wui::Tooltip(ctx, { toolX, toolY, toolBtnW, 22.0f }, BTTr("outline.tip_cnd", "Add child Condition node (evaluates boolean predicate)"));
 		toolX += toolBtnW + 3.0f;
 
+		const std::string addActStr = BTTr("outline.add_act", "+ Action");
 		Wui::WuiTheme actTheme = theme;
 		actTheme.ButtonBg = NodeKindToColor(BTNodeKind::Action);
-		if (Wui::Button(ctx, Wui::HashId("bt.add_quick.act"), { toolX, toolY, toolBtnW, 22.0f }, "+ (Action)", actTheme))
+		if (Wui::Button(ctx, Wui::HashId("bt.add_quick.act"), { toolX, toolY, toolBtnW, 22.0f }, addActStr, actTheme))
 		{
 			AddChildNode(m_SelectedNodeId != 0 ? m_SelectedNodeId : 1, BTNodeKind::Action);
 		}
+		Wui::Tooltip(ctx, { toolX, toolY, toolBtnW, 22.0f }, BTTr("outline.tip_act", "Add child Action node (executes behavior task)"));
 
 		float listY = rect.Y + 84.0f;
 
 		if (m_Nodes.empty())
 		{
 			float emptyY = rect.Y + 70.0f;
-			Wui::Label(ctx, { rect.X + 16.0f, emptyY }, "(Empty Tree)", theme.TextMuted, theme.FontSizeSmall);
+			Wui::Label(ctx, { rect.X + 16.0f, emptyY }, BTTr("outline.empty", "Tree has no nodes"), theme.TextMuted, theme.FontSizeSmall);
 			emptyY += 26.0f;
 			Wui::WuiTheme addRootTheme = theme;
 			addRootTheme.ButtonBg = NodeKindToColor(BTNodeKind::Selector);
-			if (Wui::Button(ctx, Wui::HashId("bt.add_root_sel"), { rect.X + 16.0f, emptyY, rect.W - 32.0f, 26.0f }, "+ (Root Selector)", addRootTheme))
+			if (Wui::Button(ctx, Wui::HashId("bt.add_root_sel"), { rect.X + 16.0f, emptyY, rect.W - 32.0f, 26.0f }, BTTr("outline.add_root_sel", "+ Create Root (Selector)"), addRootTheme))
 			{
 				AddChildNode(0, BTNodeKind::Selector);
 			}
 			emptyY += 32.0f;
 			Wui::WuiTheme addRootSeqTheme = theme;
 			addRootSeqTheme.ButtonBg = NodeKindToColor(BTNodeKind::Sequence);
-			if (Wui::Button(ctx, Wui::HashId("bt.add_root_seq"), { rect.X + 16.0f, emptyY, rect.W - 32.0f, 26.0f }, "+ (Root Sequence)", addRootSeqTheme))
+			if (Wui::Button(ctx, Wui::HashId("bt.add_root_seq"), { rect.X + 16.0f, emptyY, rect.W - 32.0f, 26.0f }, BTTr("outline.add_root_seq", "+ Create Root (Sequence)"), addRootSeqTheme))
 			{
 				AddChildNode(0, BTNodeKind::Sequence);
 			}
@@ -1250,18 +1199,18 @@ namespace World
 
 		float titleX = cardX + 48.0f;
 		std::string titleStr = node->Title;
-		if (isNodeRunning) titleStr += " [RUNNING]";
+		if (isNodeRunning) titleStr += BTTr("card.running_suffix", " [RUNNING]");
 		Wui::WuiColor titleColor = isNodeRunning ? Wui::WuiColor { 1.0f, 0.85f, 0.20f, 1.0f } : (isSelected ? theme.Accent : theme.Text);
 		Wui::Label(ctx, { titleX, curY + 5.0f }, titleStr.c_str(), titleColor, theme.FontSizeSmall);
 
 		std::string subStr;
 		if (node->Kind == BTNodeKind::Condition && !node->ConditionType.empty())
 		{
-			subStr = "Pred: " + node->ConditionType + " (" + std::to_string(static_cast<int>(node->FloatParam)) + ")";
+			subStr = BTTr("card.pred_prefix", "Pred: ") + node->ConditionType + " (" + std::to_string(static_cast<int>(node->FloatParam)) + ")";
 		}
 		else if (node->Kind == BTNodeKind::Action && !node->ActionType.empty())
 		{
-			subStr = "Act: " + node->ActionType;
+			subStr = BTTr("card.act_prefix", "Act: ") + node->ActionType;
 			if (!node->StringParam.empty()) subStr += " [\"" + node->StringParam + "\"]";
 		}
 		if (!subStr.empty())
@@ -1279,18 +1228,21 @@ namespace World
 		{
 			AddChildNode(nodeId, BTNodeKind::Action);
 		}
+		Wui::Tooltip(ctx, { opBtnX, curY + 7.0f, opBtnW, 20.0f }, BTTr("card.tip_add_child", "Add Child Action"));
 		opBtnX += opBtnW + 2.0f;
 
 		if (Wui::Button(ctx, Wui::HashId((std::string("bt.node.up.") + std::to_string(nodeId)).c_str()), { opBtnX, curY + 7.0f, opBtnW, 20.0f }, "^", opTheme))
 		{
 			MoveNodeUp(nodeId);
 		}
+		Wui::Tooltip(ctx, { opBtnX, curY + 7.0f, opBtnW, 20.0f }, BTTr("card.tip_move_up", "Move Priority Up"));
 		opBtnX += opBtnW + 2.0f;
 
 		if (Wui::Button(ctx, Wui::HashId((std::string("bt.node.dn.") + std::to_string(nodeId)).c_str()), { opBtnX, curY + 7.0f, opBtnW, 20.0f }, "v", opTheme))
 		{
 			MoveNodeDown(nodeId);
 		}
+		Wui::Tooltip(ctx, { opBtnX, curY + 7.0f, opBtnW, 20.0f }, BTTr("card.tip_move_down", "Move Priority Down"));
 		opBtnX += opBtnW + 2.0f;
 
 		if (Wui::Button(ctx, Wui::HashId((std::string("bt.node.del.") + std::to_string(nodeId)).c_str()), { opBtnX, curY + 7.0f, opBtnW, 20.0f }, "x", opTheme))
@@ -1298,6 +1250,7 @@ namespace World
 			DeleteNode(nodeId);
 			return;
 		}
+		Wui::Tooltip(ctx, { opBtnX, curY + 7.0f, opBtnW, 20.0f }, BTTr("card.tip_delete", "Delete Node"));
 
 		curY += cardH + 4.0f;
 
@@ -1317,46 +1270,46 @@ namespace World
 		const Wui::WuiRect headRect { rect.X, rect.Y, rect.W, 28.0f };
 		Wui::PanelBackground(ctx, headRect, theme.PanelBg, 0.0f);
 		Wui::HighlightOutline(ctx, headRect, theme.Border, 0.0f, 1.0f);
-		Wui::Label(ctx, { rect.X + 8.0f, rect.Y + 6.0f }, "(Node Details)", theme.Accent, theme.FontSizeSmall);
+		Wui::Label(ctx, { rect.X + 8.0f, rect.Y + 6.0f }, BTTr("details.title", "Node Details"), theme.Accent, theme.FontSizeSmall);
 
 		if (m_Nodes.empty())
 		{
-			Wui::Label(ctx, { rect.X + 16.0f, rect.Y + 48.0f }, "The behavior tree has no nodes. Click [+ Create Root] on the left or use the quick actions above.", theme.TextMuted, theme.FontSizeSmall);
+			Wui::Label(ctx, { rect.X + 16.0f, rect.Y + 48.0f }, BTTr("details.empty_tree", "The behavior tree has no nodes. Click [+ Create Root] on the left or use the quick actions above."), theme.TextMuted, theme.FontSizeSmall);
 			return;
 		}
 
 		BTNodeDesc* node = FindNode(m_SelectedNodeId);
 		if (!node)
 		{
-			Wui::Label(ctx, { rect.X + 16.0f, rect.Y + 48.0f }, "Select a node in the outline on the left to edit it", theme.TextMuted, theme.FontSizeSmall);
+			Wui::Label(ctx, { rect.X + 16.0f, rect.Y + 48.0f }, BTTr("details.select_hint", "Select a node in the outline on the left to edit its properties"), theme.TextMuted, theme.FontSizeSmall);
 			return;
 		}
 
 		float startX = rect.X + 16.0f;
 		float curY = rect.Y + 38.0f;
 		float fieldW = rect.W - 32.0f;
-		float labelW = 120.0f;
+		float labelW = 105.0f;
 		float inputW = fieldW - labelW;
 
-		std::string idText = "ID: #" + std::to_string(node->Id) + "| ID: #" + std::to_string(node->ParentId);
+		std::string idText = BTFmt("details.id_format", "Node ID: #{id} | Parent ID: #{parentId}", {{"id", std::to_string(node->Id)}, {"parentId", std::to_string(node->ParentId)}});
 		Wui::Label(ctx, { startX, curY }, idText.c_str(), theme.Accent, theme.FontSizeSmall);
 		curY += 24.0f;
 
-		Wui::Label(ctx, { startX, curY + 2.0f }, "(Title):", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 2.0f }, BTTr("details.label_title", "Title:"), theme.Text, theme.FontSizeSmall);
 		if (Wui::TextField(ctx, Wui::HashId((std::string("bt.det.title.") + std::to_string(node->Id)).c_str()), { startX + labelW, curY, inputW, 24.0f }, node->Title, theme))
 		{
 			m_Dirty = true;
 		}
 		curY += 28.0f;
 
-		Wui::Label(ctx, { startX, curY + 2.0f }, "(Desc):", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 2.0f }, BTTr("details.label_desc", "Description:"), theme.Text, theme.FontSizeSmall);
 		if (Wui::TextField(ctx, Wui::HashId((std::string("bt.det.desc.") + std::to_string(node->Id)).c_str()), { startX + labelW, curY, inputW, 24.0f }, node->Description, theme))
 		{
 			m_Dirty = true;
 		}
 		curY += 32.0f;
 
-		Wui::Label(ctx, { startX, curY + 2.0f }, "(Kind):", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 2.0f }, BTTr("details.label_kind", "Kind:"), theme.Text, theme.FontSizeSmall);
 		float kindBtnW = (inputW - 12.0f) / 4.0f;
 		float kindX = startX + labelW;
 
@@ -1385,10 +1338,14 @@ namespace World
 			kindX += kindBtnW + 4.0f;
 		};
 
-		renderKindBtn(BTNodeKind::Selector, "Selector", Wui::HashId((std::string("bt.det.k_sel.") + std::to_string(node->Id)).c_str()));
-		renderKindBtn(BTNodeKind::Sequence, "Sequence", Wui::HashId((std::string("bt.det.k_seq.") + std::to_string(node->Id)).c_str()));
-		renderKindBtn(BTNodeKind::Condition, "Condition", Wui::HashId((std::string("bt.det.k_cnd.") + std::to_string(node->Id)).c_str()));
-		renderKindBtn(BTNodeKind::Action, "Action", Wui::HashId((std::string("bt.det.k_act.") + std::to_string(node->Id)).c_str()));
+		std::string kSelStr = BTTr("kind.selector", "Selector");
+		std::string kSeqStr = BTTr("kind.sequence", "Sequence");
+		std::string kCndStr = BTTr("kind.condition", "Condition");
+		std::string kActStr = BTTr("kind.action", "Action");
+		renderKindBtn(BTNodeKind::Selector, kSelStr.c_str(), Wui::HashId((std::string("bt.det.k_sel.") + std::to_string(node->Id)).c_str()));
+		renderKindBtn(BTNodeKind::Sequence, kSeqStr.c_str(), Wui::HashId((std::string("bt.det.k_seq.") + std::to_string(node->Id)).c_str()));
+		renderKindBtn(BTNodeKind::Condition, kCndStr.c_str(), Wui::HashId((std::string("bt.det.k_cnd.") + std::to_string(node->Id)).c_str()));
+		renderKindBtn(BTNodeKind::Action, kActStr.c_str(), Wui::HashId((std::string("bt.det.k_act.") + std::to_string(node->Id)).c_str()));
 		curY += 34.0f;
 
 		if (node->Kind == BTNodeKind::Condition)
@@ -1413,7 +1370,7 @@ namespace World
 			Wui::HighlightOutline(ctx, condCard, Wui::WuiColor { 0.25f, 0.70f, 0.35f, 1.0f }, theme.Radius, 1.0f);
 
 			float cardY = curY + 8.0f;
-			Wui::Label(ctx, { startX + 8.0f, cardY }, " (Condition Predicate)", theme.Success, theme.FontSizeSmall);
+			Wui::Label(ctx, { startX + 8.0f, cardY }, BTTr("condition.card_title", "Condition Predicate"), theme.Success, theme.FontSizeSmall);
 			cardY += 24.0f;
 
 			int condIdx = -1;
@@ -1430,7 +1387,7 @@ namespace World
 				condIdx = static_cast<int>(kConditionTypes.size() - 1); // Custom
 			}
 
-			Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, "(Type):", theme.Text, theme.FontSizeSmall);
+			Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, BTTr("condition.label_type", "Type:"), theme.Text, theme.FontSizeSmall);
 			if (Wui::Combo(ctx, Wui::HashId((std::string("bt.cnd.combo.") + std::to_string(node->Id)).c_str()),
 				{ startX + labelW, cardY, inputW - 16.0f, 22.0f }, "Condition Type", kConditionTypes, condIdx, theme))
 			{
@@ -1448,7 +1405,7 @@ namespace World
 
 			if (node->ConditionType == "ScriptCondition")
 			{
-				Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, "(Script):", theme.Text, theme.FontSizeSmall);
+				Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, BTTr("condition.label_script", "Script:"), theme.Text, theme.FontSizeSmall);
 				const float btnW = 100.0f;
 				const float scriptInputW = std::max(80.0f, inputW - 16.0f - btnW - 6.0f);
 
@@ -1499,11 +1456,11 @@ namespace World
 					m_StatusFeedback = "Opened in the Script Editor: " + node->StringParam;
 				}
 				cardY += 26.0f;
-				Wui::Label(ctx, { startX + labelW, cardY }, "Tip: write the boolean predicate in Luau Evaluate(ctx)", theme.TextMuted, theme.FontSizeSmall);
+				Wui::Label(ctx, { startX + labelW, cardY }, BTTr("condition.script_tip", "Tip: implement boolean predicate in Luau Evaluate(ctx)"), theme.TextMuted, theme.FontSizeSmall);
 			}
 			else if (node->ConditionType == "Custom")
 			{
-				Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, "Custom condition name:", theme.Text, theme.FontSizeSmall);
+				Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, BTTr("condition.custom_name", "Custom Name:"), theme.Text, theme.FontSizeSmall);
 				if (Wui::TextField(ctx, Wui::HashId((std::string("bt.cnd.custom_name.") + std::to_string(node->Id)).c_str()),
 					{ startX + labelW, cardY, inputW - 16.0f, 22.0f }, node->ConditionType, theme))
 				{
@@ -1511,7 +1468,7 @@ namespace World
 				}
 				cardY += 28.0f;
 
-				Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, "(Float):", theme.Text, theme.FontSizeSmall);
+				Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, BTTr("condition.float_param", "Float Param:"), theme.Text, theme.FontSizeSmall);
 				if (Wui::DragFloat(ctx, Wui::HashId((std::string("bt.cnd.param.") + std::to_string(node->Id)).c_str()),
 					{ startX + labelW, cardY, inputW - 16.0f, 22.0f }, node->FloatParam, 1.0f, -9999.0f, 9999.0f, theme))
 				{
@@ -1520,8 +1477,8 @@ namespace World
 			}
 			else if (node->ConditionType == "HasTarget")
 			{
-				Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, "Target check description:", theme.Text, theme.FontSizeSmall);
-				Wui::Label(ctx, { startX + labelW, cardY + 2.0f }, "TargetEntity TargetPos", theme.TextMuted, theme.FontSizeSmall);
+				Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, BTTr("condition.target_desc", "Target Check:"), theme.Text, theme.FontSizeSmall);
+				Wui::Label(ctx, { startX + labelW, cardY + 2.0f }, BTTr("condition.target_hint", "Asserts TargetEntity is valid or TargetPos is reachable"), theme.TextMuted, theme.FontSizeSmall);
 			}
 			else
 			{
@@ -1531,44 +1488,52 @@ namespace World
 				float minVal = 0.0f;
 				float maxVal = 9999.0f;
 
+				std::string pStr, hStr;
 				if (node->ConditionType == "HealthBelow")
 				{
-					paramLabel = "(HP <):";
-					hintStr = "Passes when entity health or the blackboard value is below the threshold";
+					pStr = BTTr("condition.hp_below", "Health Below (<):");
+					hStr = BTTr("condition.hp_below_hint", "Passes when health or blackboard value is below threshold");
+					paramLabel = pStr.c_str(); hintStr = hStr.c_str();
 				}
 				else if (node->ConditionType == "HealthAbove")
 				{
-					paramLabel = "(HP >):";
-					hintStr = "Passes when entity health or the blackboard value is above the threshold";
+					pStr = BTTr("condition.hp_above", "Health Above (>):");
+					hStr = BTTr("condition.hp_above_hint", "Passes when health or blackboard value is above threshold");
+					paramLabel = pStr.c_str(); hintStr = hStr.c_str();
 				}
 				else if (node->ConditionType == "TargetInRange")
 				{
-					paramLabel = "Target distance threshold (m):";
-					hintStr = "Passes when the actual distance to the target is below the threshold";
+					pStr = BTTr("condition.target_in_range", "Target Distance (m):");
+					hStr = BTTr("condition.target_in_range_hint", "Passes when actual distance to target is below threshold");
+					paramLabel = pStr.c_str(); hintStr = hStr.c_str();
 					speed = 0.5f;
 				}
 				else if (node->ConditionType == "TimerElapsed")
 				{
-					paramLabel = "Timer timeout (s):";
-					hintStr = "Passes when the execution timer reaches this value";
+					pStr = BTTr("condition.timer_timeout", "Timer Timeout (s):");
+					hStr = BTTr("condition.timer_hint", "Passes when execution timer reaches this duration");
+					paramLabel = pStr.c_str(); hintStr = hStr.c_str();
 					speed = 0.1f;
 					maxVal = 3600.0f;
 				}
 				else if (node->ConditionType == "BlackboardTagEquals")
 				{
-					paramLabel = "(Tag ID):";
-					hintStr = "Passes when the blackboard integer tag equals this value";
+					pStr = BTTr("condition.tag_equals", "Tag ID (==):");
+					hStr = BTTr("condition.tag_equals_hint", "Passes when blackboard integer tag equals this value");
+					paramLabel = pStr.c_str(); hintStr = hStr.c_str();
 				}
 				else if (node->ConditionType == "BlackboardValueGreater")
 				{
-					paramLabel = "(Value >):";
-					hintStr = "BlackboardValue";
+					pStr = BTTr("condition.val_greater", "Blackboard Value (>):");
+					hStr = BTTr("condition.val_greater_hint", "Passes when blackboard float value is greater than threshold");
+					paramLabel = pStr.c_str(); hintStr = hStr.c_str();
 					minVal = -9999.0f;
 				}
 				else if (node->ConditionType == "BlackboardValueLess")
 				{
-					paramLabel = "(Value <):";
-					hintStr = "BlackboardValue";
+					pStr = BTTr("condition.val_less", "Blackboard Value (<):");
+					hStr = BTTr("condition.val_less_hint", "Passes when blackboard float value is less than threshold");
+					paramLabel = pStr.c_str(); hintStr = hStr.c_str();
 					minVal = -9999.0f;
 				}
 
@@ -1622,11 +1587,11 @@ namespace World
 			float cardY = curY + 8.0f;
 			if (isEqsAction)
 			{
-				Wui::Label(ctx, { startX + 8.0f, cardY }, " (EQS Spatial Decision)", theme.Warning, theme.FontSizeSmall);
+				Wui::Label(ctx, { startX + 8.0f, cardY }, BTTr("action.eqs_card_title", "EQS Spatial Decision"), theme.Warning, theme.FontSizeSmall);
 			}
 			else
 			{
-				Wui::Label(ctx, { startX + 8.0f, cardY }, " (Action Execution)", theme.Warning, theme.FontSizeSmall);
+				Wui::Label(ctx, { startX + 8.0f, cardY }, BTTr("action.card_title", "Action Execution"), theme.Warning, theme.FontSizeSmall);
 			}
 			cardY += 24.0f;
 
@@ -1644,7 +1609,7 @@ namespace World
 				actIdx = static_cast<int>(kActionTypes.size() - 1); // Custom
 			}
 
-			Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, "(Type):", theme.Text, theme.FontSizeSmall);
+			Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, BTTr("condition.label_type", "Type:"), theme.Text, theme.FontSizeSmall);
 			if (Wui::Combo(ctx, Wui::HashId((std::string("bt.act.combo.") + std::to_string(node->Id)).c_str()),
 				{ startX + labelW, cardY, inputW - 16.0f, 22.0f }, "Action Type", kActionTypes, actIdx, theme))
 			{
@@ -1783,8 +1748,9 @@ namespace World
 						m_StatusFeedback = ".weqs :" + weqsPath;
 					}
 
+					const std::string impWeqsStr = BTTr("action.eqs_import_weqs", "Import .weqs");
 					if (Wui::Button(ctx, Wui::HashId((std::string("bt.act.eqs_btn_load.") + std::to_string(node->Id)).c_str()),
-						{ startX + labelW + opBtnW + 8.0f, cardY, opBtnW, 22.0f }, ".weqs", theme))
+						{ startX + labelW + opBtnW + 8.0f, cardY, opBtnW, 22.0f }, impWeqsStr, theme))
 					{
 						if (weqsPath.empty())
 						{
@@ -1827,7 +1793,7 @@ namespace World
 						}
 					}
 					cardY += 28.0f;
-					Wui::Label(ctx, { startX + labelW, cardY }, "Tip: .weqs assets are read at runtime and can be shared across AI behavior trees", theme.TextMuted, theme.FontSizeSmall);
+					Wui::Label(ctx, { startX + labelW, cardY }, BTTr("action.eqs_asset_tip", "Tip: .weqs assets are read at runtime and can be shared across AI behavior trees"), theme.TextMuted, theme.FontSizeSmall);
 					cardY += 24.0f;
 				}
 				else
@@ -1837,8 +1803,8 @@ namespace World
 						LoadEQSPreset(0, g_EQSPreviewState);
 					}
 
-					Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, "(Tests):", theme.Accent, theme.FontSizeSmall);
-					Wui::Label(ctx, { startX + labelW, cardY + 2.0f }, "Ordered pipeline: hard Filter first, then weighted Score", theme.TextMuted, theme.FontSizeSmall);
+					Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, BTTr("action.eqs_pipeline_tests", "Rule Pipeline:"), theme.Accent, theme.FontSizeSmall);
+					Wui::Label(ctx, { startX + labelW, cardY + 2.0f }, BTTr("action.eqs_pipeline_hint", "Hard filter tests run first, followed by weighted scoring"), theme.TextMuted, theme.FontSizeSmall);
 					cardY += 24.0f;
 
 					int toDeleteTest = -1;
@@ -1931,7 +1897,7 @@ namespace World
 					if (t > 0) testsSummary += " + ";
 					testsSummary += g_EQSPreviewState.PipelineTests[t].Name;
 				}
-				Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, "Pipeline stack:", theme.Accent, theme.FontSizeSmall);
+				Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, BTTr("action.eqs_stack_label", "Pipeline Stack:"), theme.Accent, theme.FontSizeSmall);
 				Wui::Label(ctx, { startX + labelW, cardY + 2.0f }, testsSummary.c_str(), theme.TextMuted, theme.FontSizeSmall);
 				cardY += 24.0f;
 
@@ -1949,14 +1915,14 @@ namespace World
 						threatDesc = "Threat: nearest enemy";
 					}
 				}
-				char bbBindStr[160];
-				std::snprintf(bbBindStr, sizeof(bbBindStr), ": TargetPos | : BBValue | : BBTag(88) [%s]", threatDesc.c_str());
-				Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, "Blackboard target slot:", theme.Accent, theme.FontSizeSmall);
+				std::string bbBindDesc = BTFmt("action.eqs_bb_slot_desc", "Position: TargetPos | Score: BBValue | Tag: BBTag(88) [{threat}]", {{"threat", threatDesc}});
+				const char* bbBindStr = bbBindDesc.c_str();
+				Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, BTTr("action.eqs_bb_slot_label", "Blackboard Output:"), theme.Accent, theme.FontSizeSmall);
 				Wui::Label(ctx, { startX + labelW, cardY + 2.0f }, bbBindStr, theme.TextMuted, theme.FontSizeSmall);
 				cardY += 26.0f;
 
 				if (Wui::Button(ctx, Wui::HashId((std::string("bt.act.eqs_sim.") + std::to_string(node->Id)).c_str()),
-					{ startX + 8.0f, cardY, fieldW - 16.0f, 26.0f }, "(Simulate Node EQS)", theme))
+					{ startX + 8.0f, cardY, fieldW - 16.0f, 26.0f }, BTTr("action.eqs_simulate_btn", "Simulate Node EQS"), theme))
 				{
 					if (node->ActionType != "MoveToEQSPosition" && node->FloatParam > 0.0f)
 					{
@@ -1997,14 +1963,14 @@ namespace World
 
 				std::string resStr = g_EQSPreviewState.Evaluated
 					? g_EQSPreviewState.LastStatus
-					: "Awaiting simulation (click the button above to project the 3D heatmap in the viewport)";
+					: BTTr("action.eqs_awaiting_sim", "Awaiting simulation (click button above to project 3D heatmap in viewport)");
 				Wui::Label(ctx, { resRect.X + 6.0f, resRect.Y + 7.0f }, resStr.c_str(),
 					g_EQSPreviewState.Evaluated ? theme.Success : theme.TextMuted, theme.FontSizeSmall);
 				cardY += 36.0f;
 			}
 			else if (node->ActionType == "ScriptAction")
 			{
-				Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, "(Script):", theme.Text, theme.FontSizeSmall);
+				Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, BTTr("condition.label_script", "Script:"), theme.Text, theme.FontSizeSmall);
 				const float btnW = 100.0f;
 				const float scriptInputW = std::max(80.0f, inputW - 16.0f - btnW - 6.0f);
 
@@ -2055,11 +2021,11 @@ namespace World
 					m_StatusFeedback = "Opened in the Script Editor: " + node->StringParam;
 				}
 				cardY += 26.0f;
-				Wui::Label(ctx, { startX + labelW, cardY }, "Tip: implement behavior in Luau OnEnter/OnTick(ctx, dt)/OnExit", theme.TextMuted, theme.FontSizeSmall);
+				Wui::Label(ctx, { startX + labelW, cardY }, BTTr("action.script_tip", "Tip: implement behavior in Luau OnEnter(ctx) / OnTick(ctx, dt) / OnExit(ctx)"), theme.TextMuted, theme.FontSizeSmall);
 			}
 			else if (node->ActionType == "SeekSmartObject")
 			{
-				Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, "Search radius (m):", theme.Text, theme.FontSizeSmall);
+				Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, BTTr("action.smart_radius", "Search Radius (m):"), theme.Text, theme.FontSizeSmall);
 				if (Wui::DragFloat(ctx, Wui::HashId((std::string("bt.act.float.") + std::to_string(node->Id)).c_str()),
 					{ startX + labelW, cardY, inputW - 16.0f, 22.0f }, node->FloatParam, 1.0f, 1.0f, 500.0f, theme))
 				{
@@ -2067,18 +2033,18 @@ namespace World
 				}
 				cardY += 28.0f;
 
-				Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, "Object tag category:", theme.Text, theme.FontSizeSmall);
+				Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, BTTr("action.smart_tag", "Smart Object Tag:"), theme.Text, theme.FontSizeSmall);
 				if (Wui::TextField(ctx, Wui::HashId((std::string("bt.act.str.") + std::to_string(node->Id)).c_str()),
 					{ startX + labelW, cardY, inputW - 16.0f, 22.0f }, node->StringParam, theme))
 				{
 					m_Dirty = true;
 				}
 				cardY += 26.0f;
-				Wui::Label(ctx, { startX + labelW, cardY }, "Tip: find the nearest smart object with this tag and write it to the blackboard target", theme.TextMuted, theme.FontSizeSmall);
+				Wui::Label(ctx, { startX + labelW, cardY }, BTTr("action.smart_hint", "Finds nearest smart object with this tag and writes to blackboard target"), theme.TextMuted, theme.FontSizeSmall);
 			}
 			else if (node->ActionType == "Custom")
 			{
-				Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, "Custom action name:", theme.Text, theme.FontSizeSmall);
+				Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, BTTr("action.custom_name", "Action Name:"), theme.Text, theme.FontSizeSmall);
 				if (Wui::TextField(ctx, Wui::HashId((std::string("bt.act.custom_name.") + std::to_string(node->Id)).c_str()),
 					{ startX + labelW, cardY, inputW - 16.0f, 22.0f }, node->ActionType, theme))
 				{
@@ -2086,7 +2052,7 @@ namespace World
 				}
 				cardY += 28.0f;
 
-				Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, "(Float):", theme.Text, theme.FontSizeSmall);
+				Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, BTTr("condition.float_param", "Float Param:"), theme.Text, theme.FontSizeSmall);
 				if (Wui::DragFloat(ctx, Wui::HashId((std::string("bt.act.float.") + std::to_string(node->Id)).c_str()),
 					{ startX + labelW, cardY, inputW - 16.0f, 22.0f }, node->FloatParam, 0.5f, 0.0f, 3600.0f, theme))
 				{
@@ -2094,7 +2060,7 @@ namespace World
 				}
 				cardY += 28.0f;
 
-				Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, "(String):", theme.Text, theme.FontSizeSmall);
+				Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, BTTr("action.custom_str", "String Param:"), theme.Text, theme.FontSizeSmall);
 				if (Wui::TextField(ctx, Wui::HashId((std::string("bt.act.str.") + std::to_string(node->Id)).c_str()),
 					{ startX + labelW, cardY, inputW - 16.0f, 22.0f }, node->StringParam, theme))
 				{
@@ -2109,58 +2075,67 @@ namespace World
 				float minVal = 0.0f;
 				float maxVal = 3600.0f;
 
+				std::string flStr, hStr;
 				if (node->ActionType == "Wait")
 				{
-					floatLabel = "Wait duration (s):";
-					hintStr = "Pauses for the specified duration, then returns success";
+					flStr = BTTr("action.wait_duration", "Wait Duration (s):");
+					hStr = BTTr("action.wait_hint", "Pauses for specified duration, then returns Success");
+					floatLabel = flStr.c_str(); hintStr = hStr.c_str();
 				}
 				else if (node->ActionType == "Patrol")
 				{
-					floatLabel = "Patrol speed (m/s):";
-					hintStr = "Movement speed while patrolling the area";
+					flStr = BTTr("action.patrol_speed", "Patrol Speed (m/s):");
+					hStr = BTTr("action.patrol_hint", "Movement speed while patrolling navigation waypoints");
+					floatLabel = flStr.c_str(); hintStr = hStr.c_str();
 					minVal = 0.1f;
 					maxVal = 100.0f;
 				}
 				else if (node->ActionType == "MoveToTarget")
 				{
-					floatLabel = "Move speed (m/s):";
-					hintStr = "TargetPos TargetEntity";
+					flStr = BTTr("action.move_speed", "Move Speed (m/s):");
+					hStr = BTTr("action.move_hint", "Navigates toward TargetPos or TargetEntity on NavMesh");
+					floatLabel = flStr.c_str(); hintStr = hStr.c_str();
 					minVal = 0.1f;
 					maxVal = 100.0f;
 				}
 				else if (node->ActionType == "UseSmartObject")
 				{
-					floatLabel = "Interaction duration (s):";
-					hintStr = "Duration of the interaction with the locked smart object";
+					flStr = BTTr("action.interact_duration", "Interact Duration (s):");
+					hStr = BTTr("action.interact_hint", "Duration of interaction with locked smart object");
+					floatLabel = flStr.c_str(); hintStr = hStr.c_str();
 				}
 				else if (node->ActionType == "SetBlackboardValue")
 				{
-					floatLabel = "(Float):";
-					hintStr = "BlackboardValue";
+					flStr = BTTr("action.set_bb_val", "Set Value:");
+					hStr = BTTr("action.set_bb_val_hint", "Writes this float value into blackboard BlackboardValue");
+					floatLabel = flStr.c_str(); hintStr = hStr.c_str();
 					speed = 1.0f;
 					minVal = -9999.0f;
 					maxVal = 9999.0f;
 				}
 				else if (node->ActionType == "IncrementBlackboardValue")
 				{
-					floatLabel = "(Float):";
-					hintStr = "BlackboardValue";
+					flStr = BTTr("action.inc_bb_val", "Increment Delta:");
+					hStr = BTTr("action.inc_bb_val_hint", "Adds this delta to blackboard BlackboardValue");
+					floatLabel = flStr.c_str(); hintStr = hStr.c_str();
 					speed = 1.0f;
 					minVal = -9999.0f;
 					maxVal = 9999.0f;
 				}
 				else if (node->ActionType == "SetBlackboardTag")
 				{
-					floatLabel = "(Tag ID):";
-					hintStr = "BlackboardTag";
+					flStr = BTTr("action.set_bb_tag", "Set Tag ID:");
+					hStr = BTTr("action.set_bb_tag_hint", "Sets blackboard integer tag to this value");
+					floatLabel = flStr.c_str(); hintStr = hStr.c_str();
 					speed = 1.0f;
 					minVal = 0.0f;
 					maxVal = 999.0f;
 				}
 				else if (node->ActionType == "ResetTimer")
 				{
-					floatLabel = "Reset delay (s):";
-					hintStr = "ExecutionTimer";
+					flStr = BTTr("action.reset_delay", "Reset Delay (s):");
+					hStr = BTTr("action.reset_timer_hint", "Resets execution timer to this initial value");
+					floatLabel = flStr.c_str(); hintStr = hStr.c_str();
 					speed = 0.1f;
 				}
 
@@ -2184,10 +2159,10 @@ namespace World
 			Wui::HighlightOutline(ctx, decCard, Wui::WuiColor { 0.25f, 0.65f, 0.85f, 1.0f }, theme.Radius, 1.0f);
 
 			float cardY = curY + 8.0f;
-			Wui::Label(ctx, { startX + 8.0f, cardY }, " (Blackboard Observer & Flow Aborts)", theme.Accent, theme.FontSizeSmall);
+			Wui::Label(ctx, { startX + 8.0f, cardY }, BTTr("decorator.card_title", "Blackboard Observer & Flow Aborts"), theme.Accent, theme.FontSizeSmall);
 			cardY += 24.0f;
 
-			Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, "(Key):", theme.Text, theme.FontSizeSmall);
+			Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, BTTr("decorator.label_key", "Observed Key:"), theme.Text, theme.FontSizeSmall);
 			std::vector<std::string> bbKeyOptions;
 			for (const auto& k : m_BlackboardKeys)
 				bbKeyOptions.push_back(k.KeyName);
@@ -2224,7 +2199,7 @@ namespace World
 			}
 			cardY += 28.0f;
 
-			Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, "(Op):", theme.Text, theme.FontSizeSmall);
+			Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, BTTr("decorator.label_op", "Comparator:"), theme.Text, theme.FontSizeSmall);
 			const std::vector<std::string> opOptions = {
 				"0: IsSet ",
 				"1: IsNotSet ",
@@ -2242,7 +2217,7 @@ namespace World
 			}
 			cardY += 28.0f;
 
-			Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, "(Target):", theme.Text, theme.FontSizeSmall);
+			Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, BTTr("decorator.label_target", "Comparison Value:"), theme.Text, theme.FontSizeSmall);
 			if (Wui::DragFloat(ctx, Wui::HashId((std::string("bt.dec.val_drag.") + std::to_string(node->Id)).c_str()),
 				{ startX + labelW, cardY, inputW - 16.0f, 22.0f }, node->FloatParam, 1.0f, -99999.0f, 99999.0f, theme))
 			{
@@ -2250,7 +2225,7 @@ namespace World
 			}
 			cardY += 28.0f;
 
-			Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, "(Abort):", theme.Text, theme.FontSizeSmall);
+			Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, BTTr("decorator.label_abort", "Abort Policy:"), theme.Text, theme.FontSizeSmall);
 			const std::vector<std::string> abortOptions = {
 				"0: None ",
 				"1: Self ",
@@ -2265,7 +2240,7 @@ namespace World
 				m_Dirty = true;
 			}
 			cardY += 26.0f;
-			Wui::Label(ctx, { startX + labelW, cardY }, "Tip: LowerPriority aborts and preempts lower-priority roam/patrol branches when a higher-priority condition is met", theme.Warning, theme.FontSizeSmall);
+			Wui::Label(ctx, { startX + labelW, cardY }, BTTr("decorator.abort_tip", "Tip: LowerPriority aborts lower-priority branches (e.g. patrol) when condition becomes true"), theme.Warning, theme.FontSizeSmall);
 
 			curY += cardH + 12.0f;
 		}
@@ -2277,10 +2252,10 @@ namespace World
 			Wui::HighlightOutline(ctx, parCard, Wui::WuiColor { 0.75f, 0.25f, 0.65f, 1.0f }, theme.Radius, 1.0f);
 
 			float cardY = curY + 8.0f;
-			Wui::Label(ctx, { startX + 8.0f, cardY }, " (Parallel Policy)", theme.Accent, theme.FontSizeSmall);
+			Wui::Label(ctx, { startX + 8.0f, cardY }, BTTr("parallel.card_title", "Parallel Completion Policy"), theme.Accent, theme.FontSizeSmall);
 			cardY += 26.0f;
 
-			Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, "(Policy):", theme.Text, theme.FontSizeSmall);
+			Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, BTTr("parallel.label_policy", "Completion Policy:"), theme.Text, theme.FontSizeSmall);
 			const std::vector<std::string> parPolicies = {
 				"0: RequireOneSuccess ",
 				"1: RequireAllSuccess "
@@ -2293,12 +2268,12 @@ namespace World
 				m_Dirty = true;
 			}
 			cardY += 26.0f;
-			Wui::Label(ctx, { startX + labelW, cardY }, "Tip: the parallel node ticks all children; use it to move while observing or attack while playing voice", theme.TextMuted, theme.FontSizeSmall);
+			Wui::Label(ctx, { startX + labelW, cardY }, BTTr("parallel.tip", "Tip: parallel node ticks all children concurrently (e.g. move while observing, attack while playing audio)"), theme.TextMuted, theme.FontSizeSmall);
 
 			curY += cardH + 12.0f;
 		}
 
-		Wui::Label(ctx, { startX, curY + 2.0f }, "(Topology Actions):", theme.TextMuted, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 2.0f }, BTTr("details.topology_title", "Node Operations:"), theme.TextMuted, theme.FontSizeSmall);
 		curY += 24.0f;
 
 		float actBtnW = (fieldW - 12.0f) / 3.0f;
@@ -2326,37 +2301,72 @@ void BehaviorTreeEditorPanel::RenderBlackboard(Wui::WuiContext& ctx, const Wui::
 		Wui::PanelBackground(ctx, rect, theme.PanelBg, 0.0f);
 		Wui::HighlightOutline(ctx, rect, theme.Border, 0.0f, 1.0f);
 
-		const Wui::WuiRect headRect { rect.X, rect.Y, rect.W, 28.0f };
-		Wui::PanelBackground(ctx, headRect, theme.CardBg, 0.0f);
-		Wui::HighlightOutline(ctx, headRect, theme.Border, 0.0f, 1.0f);
+		float curY = rect.Y + 8.0f;
 
-		if (m_Mode == EditorMode::Blackboard)
+		if (m_Mode == EditorMode::BehaviorTree)
 		{
-			Wui::Label(ctx, { rect.X + 8.0f, rect.Y + 6.0f }, (" " + m_LogicalPath + " ").c_str(), theme.Warning, theme.FontSizeSmall);
-			if (Wui::Button(ctx, Wui::HashId("bt.bb.btn_create_bt"), { rect.X + rect.W - 190.0f, rect.Y + 3.0f, 180.0f, 22.0f }, "+ Create Behavior Tree Using This Blackboard", theme))
+			// Contextual header for Behavior Tree: which blackboard is bound to this tree
+			const Wui::WuiRect headRect { rect.X + 8.0f, curY, rect.W - 16.0f, 32.0f };
+			Wui::PanelBackground(ctx, headRect, theme.CardBg, theme.Radius);
+			Wui::HighlightOutline(ctx, headRect, theme.Border, theme.Radius, 1.0f);
+
+			const std::string boundBbLabel = BTTr("toolbar.bound_bb", "Associated Blackboard (.wbb):");
+			Wui::Label(ctx, { headRect.X + 10.0f, curY + 7.0f }, boundBbLabel.c_str(), theme.Text, theme.FontSizeSmall);
+			float bx = headRect.X + 10.0f + ctx.MeasureTextWidth(boundBbLabel, theme.FontSizeSmall) + 10.0f;
+
+			std::vector<std::string> bbAssets = Editor::AssetCatalog::PathsFor(EditorAssetKind::Blackboard);
+			bbAssets.insert(bbAssets.begin(), BTTr("toolbar.embedded_bb", "(None / embedded fallback blackboard)"));
+
+			int currentBbIdx = 0;
+			std::string normBoundBb = m_BoundBlackboardPath;
+			std::replace(normBoundBb.begin(), normBoundBb.end(), '\\', '/');
+			if (normBoundBb.rfind("assets/", 0) == 0)
+				normBoundBb = normBoundBb.substr(7);
+			for (size_t b = 1; b < bbAssets.size(); ++b)
 			{
-				m_Mode = EditorMode::BehaviorTree;
-				m_ActiveTab = ViewTab::TreeOutline;
-				m_BoundBlackboardPath = m_LogicalPath;
-				m_LogicalPath = "assets/ai/new_tree_using_" + m_AssetName + ".wbt";
-				m_AssetName = "new_tree_using_" + m_AssetName;
-				m_Dirty = true;
+				std::string normCand = bbAssets[b];
+				std::replace(normCand.begin(), normCand.end(), '\\', '/');
+				if (normCand.rfind("assets/", 0) == 0)
+					normCand = normCand.substr(7);
+				if (bbAssets[b] == m_BoundBlackboardPath || (!normBoundBb.empty() && normCand == normBoundBb))
+				{
+					currentBbIdx = static_cast<int>(b);
+					break;
+				}
 			}
-		}
-		else
-		{
+
+			const float comboW = 240.0f;
+			if (Wui::Combo(ctx, Wui::HashId("bt.tb.bound_bb_combo"), { bx, curY + 4.0f, comboW, 24.0f }, "", bbAssets, currentBbIdx, theme))
+			{
+				if (currentBbIdx == 0)
+				{
+					m_BoundBlackboardPath.clear();
+					m_Dirty = true;
+				}
+				else if (currentBbIdx < static_cast<int>(bbAssets.size()))
+				{
+					m_BoundBlackboardPath = bbAssets[currentBbIdx];
+					m_Dirty = true;
+					std::filesystem::path bbPhys = ResolvePhysicalPath(m_BoundBlackboardPath);
+					m_BlackboardAsset.LoadFromFile(bbPhys.string());
+				}
+			}
+			bx += comboW + 12.0f;
+
 			if (!m_BoundBlackboardPath.empty())
 			{
-				Wui::Label(ctx, { rect.X + 8.0f, rect.Y + 6.0f }, ("[Linked standalone blackboard asset: " + m_BoundBlackboardPath + "]").c_str(), theme.Success, theme.FontSizeSmall);
-				if (Wui::Button(ctx, Wui::HashId("bt.bb.btn_open_indep"), { rect.X + rect.W - 190.0f, rect.Y + 3.0f, 180.0f, 22.0f }, "Open standalone in Blackboard Editor", theme))
+				const std::string openIndepText = BTTr("blackboard.open_standalone_btn", "Open In Blackboard Editor");
+				const float openIndepW = std::max(160.0f, ctx.MeasureTextWidth(openIndepText, theme.FontSizeSmall) + 20.0f);
+				if (Wui::Button(ctx, Wui::HashId("bt.bb.btn_open_indep"), { bx, curY + 4.0f, openIndepW, 24.0f }, openIndepText, theme))
 				{
 					LoadAsset(m_BoundBlackboardPath);
 				}
 			}
 			else
 			{
-				Wui::Label(ctx, { rect.X + 8.0f, rect.Y + 6.0f }, "(Standalone) —— .wbb", theme.TextMuted, theme.FontSizeSmall);
-				if (Wui::Button(ctx, Wui::HashId("bt.bb.btn_export_wbb"), { rect.X + rect.W - 180.0f, rect.Y + 3.0f, 170.0f, 22.0f }, ".wbb", theme))
+				const std::string exportWbbText = BTTr("blackboard.export_wbb_btn", "Export Standalone .wbb");
+				const float exportWbbW = std::max(150.0f, ctx.MeasureTextWidth(exportWbbText, theme.FontSizeSmall) + 20.0f);
+				if (Wui::Button(ctx, Wui::HashId("bt.bb.btn_export_wbb"), { bx, curY + 4.0f, exportWbbW, 24.0f }, exportWbbText, theme))
 				{
 					std::string newWbbPath = "assets/ai/" + m_AssetName + "_Blackboard.wbb";
 					std::filesystem::path phys = ResolvePhysicalPath(newWbbPath);
@@ -2372,35 +2382,40 @@ void BehaviorTreeEditorPanel::RenderBlackboard(Wui::WuiContext& ctx, const Wui::
 					exportAsset.SaveToFile(phys.string());
 					m_BoundBlackboardPath = newWbbPath;
 					m_Dirty = true;
-					m_StatusFeedback = "Exported standalone blackboard asset: " + newWbbPath;
+					m_StatusFeedback = BTTr("status.save_bb_success", "Blackboard asset saved successfully (.wbb): ") + newWbbPath;
+					UpdateTitle();
 				}
 			}
+
+			curY += 40.0f;
 		}
 
 		float curX = rect.X + 16.0f;
-		float curY = rect.Y + 36.0f;
 
-		if (Wui::Button(ctx, Wui::HashId("bt.bb.add"), { curX, curY, 120.0f, 24.0f }, "+ Add Blackboard Key", theme))
+		const std::string addKeyText = BTTr("blackboard.add_key_btn", "+ Add Blackboard Key");
+		const float addKeyW = std::max(120.0f, ctx.MeasureTextWidth(addKeyText, theme.FontSizeSmall) + 20.0f);
+		if (Wui::Button(ctx, Wui::HashId("bt.bb.add"), { curX, curY, addKeyW, 24.0f }, addKeyText, theme))
 		{
 			m_BlackboardKeys.push_back({ "NewKey_" + std::to_string(m_BlackboardKeys.size()), "Float", "0.0" });
 			m_Dirty = true;
 		}
-
+		curY += 32.0f;
 
 		float tableW = rect.W - 32.0f;
-		float colKeyW = tableW * 0.35f;
-		float colTypeW = tableW * 0.25f;
-		float colValW = tableW * 0.30f;
-		float colDelW = tableW * 0.10f;
+		const float colDelW = 60.0f;
+		const float remW = std::max(100.0f, tableW - colDelW);
+		float colKeyW = remW * 0.38f;
+		float colTypeW = remW * 0.28f;
+		float colValW = remW * 0.34f;
 
 		const Wui::WuiRect thRect { rect.X + 16.0f, curY, tableW, 24.0f };
 		Wui::PanelBackground(ctx, thRect, theme.CardBg, theme.Radius);
 		Wui::HighlightOutline(ctx, thRect, theme.Border, theme.Radius, 1.0f);
 
-		Wui::Label(ctx, { thRect.X + 8.0f, curY + 4.0f }, "(KeyName)", theme.Accent, theme.FontSizeSmall);
-		Wui::Label(ctx, { thRect.X + colKeyW + 8.0f, curY + 4.0f }, "(TypeName)", theme.Accent, theme.FontSizeSmall);
-		Wui::Label(ctx, { thRect.X + colKeyW + colTypeW + 8.0f, curY + 4.0f }, "(Default)", theme.Accent, theme.FontSizeSmall);
-		Wui::Label(ctx, { thRect.X + colKeyW + colTypeW + colValW + 8.0f, curY + 4.0f }, "Operation", theme.Accent, theme.FontSizeSmall);
+		Wui::Label(ctx, { thRect.X + 8.0f, curY + 4.0f }, BTTr("blackboard.th_key", "Key Name"), theme.Accent, theme.FontSizeSmall);
+		Wui::Label(ctx, { thRect.X + colKeyW + 8.0f, curY + 4.0f }, BTTr("blackboard.th_type", "Type"), theme.Accent, theme.FontSizeSmall);
+		Wui::Label(ctx, { thRect.X + colKeyW + colTypeW + 8.0f, curY + 4.0f }, BTTr("blackboard.th_default", "Default Value"), theme.Accent, theme.FontSizeSmall);
+		Wui::Label(ctx, { thRect.X + colKeyW + colTypeW + colValW + 8.0f, curY + 4.0f }, BTTr("blackboard.th_ops", "Action"), theme.Accent, theme.FontSizeSmall);
 
 		curY += 28.0f;
 
@@ -2422,6 +2437,7 @@ void BehaviorTreeEditorPanel::RenderBlackboard(Wui::WuiContext& ctx, const Wui::
 		};
 
 		int toDeleteIdx = -1;
+		const std::string delBtnText = BTTr("blackboard.btn_del", "Delete");
 		for (int i = 0; i < static_cast<int>(m_BlackboardKeys.size()); ++i)
 		{
 			auto& bb = m_BlackboardKeys[i];
@@ -2461,7 +2477,7 @@ void BehaviorTreeEditorPanel::RenderBlackboard(Wui::WuiContext& ctx, const Wui::
 
 			Wui::WuiTheme delTheme = theme;
 			delTheme.ButtonBg = Wui::WuiColor { 0.45f, 0.15f, 0.15f, 0.95f };
-			if (Wui::Button(ctx, Wui::HashId((std::string("bt.bb.d.") + std::to_string(i)).c_str()), { rowRect.X + colKeyW + colTypeW + colValW + 4.0f, curY + 2.0f, colDelW - 8.0f, 22.0f }, "Delete", delTheme))
+			if (Wui::Button(ctx, Wui::HashId((std::string("bt.bb.d.") + std::to_string(i)).c_str()), { rowRect.X + colKeyW + colTypeW + colValW + 4.0f, curY + 2.0f, colDelW - 8.0f, 22.0f }, delBtnText, delTheme))
 			{
 				toDeleteIdx = i;
 			}
@@ -2486,7 +2502,7 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 		Wui::PanelBackground(ctx, headRect, Wui::WuiColor { 0.14f, 0.18f, 0.24f, 1.0f }, 0.0f);
 		Wui::HighlightOutline(ctx, headRect, theme.Border, 0.0f, 1.0f);
 
-		Wui::Label(ctx, { rect.X + 8.0f, rect.Y + 5.0f }, "AI (Live Debugger & Blackboard Monitor)", theme.Warning, theme.FontSizeSmall);
+		Wui::Label(ctx, { rect.X + 8.0f, rect.Y + 5.0f }, BTTr("debugger.title", "AI Live Debugger & Blackboard Monitor"), theme.Warning, theme.FontSizeSmall);
 
 		Entity entity = host.GetSelectedEntity();
 		bool hasBt = entity.IsValid() && entity.HasComponent<BehaviorTreeComponent>();
@@ -2496,11 +2512,13 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 
 		if (!hasBt)
 		{
-			Wui::Label(ctx, { startX, curY + 8.0f }, "BehaviorTreeComponent", theme.TextMuted, theme.FontSizeSmall);
+			Wui::Label(ctx, { startX, curY + 8.0f }, BTTr("debugger.no_component", "Select an entity with a BehaviorTreeComponent in the viewport to monitor live execution"), theme.TextMuted, theme.FontSizeSmall);
 
 			if (entity.IsValid())
 			{
-				if (Wui::Button(ctx, Wui::HashId("bt.dbg.mount"), { startX + 480.0f, curY + 4.0f, 160.0f, 24.0f }, "Attach a behavior tree to this entity", theme))
+				const std::string attachLabel = BTTr("debugger.attach_btn", "Attach a behavior tree to this entity");
+				const float attachW = std::max(160.0f, ctx.MeasureTextWidth(attachLabel, theme.FontSizeSmall) + 20.0f);
+				if (Wui::Button(ctx, Wui::HashId("bt.dbg.mount"), { rect.X + rect.W - attachW - 16.0f, curY + 4.0f, attachW, 24.0f }, attachLabel, theme))
 				{
 					ApplyToSelected(host);
 				}
@@ -2510,7 +2528,7 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 
 		auto& bt = entity.GetComponent<BehaviorTreeComponent>();
 
-		std::string entInfo = "Bound entity: #" + std::to_string(static_cast<uint32_t>(static_cast<entt::entity>(entity)));
+		std::string entInfo = BTTr("debugger.bound_entity", "Bound entity: #") + std::to_string(static_cast<uint32_t>(static_cast<entt::entity>(entity)));
 		if (entity.HasComponent<TagComponent>())
 		{
 			entInfo += " (" + StringPool::Get().NameOf(entity.GetComponent<TagComponent>().Tag) + ")";
@@ -2519,33 +2537,43 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 
 		const char* statusStr = "[Inactive]";
 		Wui::WuiColor stColor = theme.TextMuted;
+		std::string statusStrHolder;
 		switch (bt.Status)
 		{
-		case BehaviorStatus::Running: statusStr = "[Running]"; stColor = theme.Warning; break;
-		case BehaviorStatus::Success: statusStr = "[Success]"; stColor = theme.Success; break;
-		case BehaviorStatus::Failure: statusStr = "[Failure]"; stColor = theme.Danger; break;
-		default: break;
+		case BehaviorStatus::Running:
+			statusStrHolder = BTTr("debugger.status_running", "[Running]");
+			statusStr = statusStrHolder.c_str(); stColor = theme.Warning; break;
+		case BehaviorStatus::Success:
+			statusStrHolder = BTTr("debugger.status_success", "[Success]");
+			statusStr = statusStrHolder.c_str(); stColor = theme.Success; break;
+		case BehaviorStatus::Failure:
+			statusStrHolder = BTTr("debugger.status_failure", "[Failure]");
+			statusStr = statusStrHolder.c_str(); stColor = theme.Danger; break;
+		default:
+			statusStrHolder = BTTr("debugger.status_inactive", "[Inactive]");
+			statusStr = statusStrHolder.c_str(); break;
 		}
 
-		const Wui::WuiRect stBadge { startX + 220.0f, curY, 80.0f, 20.0f };
+		const float badgeW = std::max(80.0f, ctx.MeasureTextWidth(statusStr, theme.FontSizeSmall) + 16.0f);
+		const Wui::WuiRect stBadge { startX + 220.0f, curY, badgeW, 20.0f };
 		Wui::PanelBackground(ctx, stBadge, Wui::WuiColor { stColor.R * 0.25f, stColor.G * 0.25f, stColor.B * 0.25f, 0.9f }, theme.Radius);
 		Wui::HighlightOutline(ctx, stBadge, stColor, theme.Radius, 1.0f);
 		Wui::Label(ctx, { stBadge.X + 8.0f, stBadge.Y + 3.0f }, statusStr, stColor, theme.FontSizeSmall);
 
-		std::string nodeName = "Active node: #" + std::to_string(bt.CurrentNodeIndex);
+		std::string nodeName = BTTr("debugger.active_node", "Active node: #") + std::to_string(bt.CurrentNodeIndex);
 		BTNodeDesc* activeNode = FindNode(bt.CurrentNodeIndex);
 		if (activeNode) nodeName += " (" + activeNode->Title + ")";
-		Wui::Label(ctx, { startX + 310.0f, curY + 2.0f }, nodeName.c_str(), theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX + 220.0f + badgeW + 12.0f, curY + 2.0f }, nodeName.c_str(), theme.Text, theme.FontSizeSmall);
 
 		char timerBuf[32];
-		snprintf(timerBuf, sizeof(timerBuf), "Timer: %.2fs", bt.ExecutionTimer);
-		Wui::Label(ctx, { startX + 530.0f, curY + 2.0f }, timerBuf, theme.Warning, theme.FontSizeSmall);
+		snprintf(timerBuf, sizeof(timerBuf), "%.2fs", bt.ExecutionTimer);
+		std::string timerStr = BTTr("debugger.timer", "Timer: ") + timerBuf;
+		Wui::Label(ctx, { startX + 530.0f, curY + 2.0f }, timerStr.c_str(), theme.Warning, theme.FontSizeSmall);
 
-		char stateBuf[32];
-		snprintf(stateBuf, sizeof(stateBuf), "State ID: #%u", static_cast<unsigned int>(bt.StateMachineState));
-		Wui::Label(ctx, { startX + 640.0f, curY + 2.0f }, stateBuf, theme.Accent, theme.FontSizeSmall);
+		std::string stateStr = BTTr("debugger.state_id", "State ID: #") + std::to_string(static_cast<unsigned int>(bt.StateMachineState));
+		Wui::Label(ctx, { startX + 640.0f, curY + 2.0f }, stateStr.c_str(), theme.Accent, theme.FontSizeSmall);
 
-		std::string stackStr = "Call stack depth [" + std::to_string(bt.ActiveDepth) + "]: ";
+		std::string stackStr = BTFmt("debugger.stack_depth", "Stack depth [{depth}]: ", {{"depth", std::to_string(bt.ActiveDepth)}});
 		for (uint8_t d = 0; d < bt.ActiveDepth && d < 8; ++d) {
 			stackStr += "-> #" + std::to_string(bt.ActivePath[d]);
 		}
@@ -2569,30 +2597,35 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 		curY += 28.0f;
 
 		float twkX = startX;
-		Wui::Label(ctx, { twkX, curY + 4.0f }, "Blackboard override:", theme.Accent, theme.FontSizeSmall);
-		twkX += 65.0f;
+		const std::string overrideText = BTTr("debugger.override_label", "Blackboard override:");
+		Wui::Label(ctx, { twkX, curY + 4.0f }, overrideText.c_str(), theme.Accent, theme.FontSizeSmall);
+		twkX += ctx.MeasureTextWidth(overrideText, theme.FontSizeSmall) + 10.0f;
 
-		Wui::Label(ctx, { twkX, curY + 4.0f }, "(Value):", theme.TextMuted, theme.FontSizeSmall);
-		twkX += 80.0f;
+		const std::string valText = BTTr("debugger.value_label", "Value:");
+		Wui::Label(ctx, { twkX, curY + 4.0f }, valText.c_str(), theme.TextMuted, theme.FontSizeSmall);
+		twkX += ctx.MeasureTextWidth(valText, theme.FontSizeSmall) + 6.0f;
 
-		if (Wui::DragFloat(ctx, Wui::HashId("bt.dbg.twk_val"), { twkX, curY, 80.0f, 22.0f }, bt.BlackboardValue, 1.0f, -9999.0f, 9999.0f, theme))
+		if (Wui::DragFloat(ctx, Wui::HashId("bt.dbg.twk_val"), { twkX, curY, 75.0f, 22.0f }, bt.BlackboardValue, 1.0f, -9999.0f, 9999.0f, theme))
 		{
 			host.MarkDocumentDirty();
 		}
-		twkX += 90.0f;
+		twkX += 83.0f;
 
-		Wui::Label(ctx, { twkX, curY + 4.0f }, "(Tag):", theme.TextMuted, theme.FontSizeSmall);
-		twkX += 70.0f;
+		const std::string tagText = BTTr("debugger.tag_label", "Tag:");
+		Wui::Label(ctx, { twkX, curY + 4.0f }, tagText.c_str(), theme.TextMuted, theme.FontSizeSmall);
+		twkX += ctx.MeasureTextWidth(tagText, theme.FontSizeSmall) + 6.0f;
 
 		int64_t tagVal = static_cast<int64_t>(bt.BlackboardTag);
-		if (Wui::DragInt(ctx, Wui::HashId("bt.dbg.twk_tag"), { twkX, curY, 65.0f, 22.0f }, tagVal, 0, 99, theme))
+		if (Wui::DragInt(ctx, Wui::HashId("bt.dbg.twk_tag"), { twkX, curY, 60.0f, 22.0f }, tagVal, 0, 99, theme))
 		{
 			bt.BlackboardTag = static_cast<uint32_t>(std::clamp<int64_t>(tagVal, 0, 99));
 			host.MarkDocumentDirty();
 		}
-		twkX += 75.0f;
+		twkX += 68.0f;
 
-		if (Wui::Button(ctx, Wui::HashId("bt.dbg.clear_target"), { twkX, curY, 110.0f, 22.0f }, "Clear target entity", theme))
+		const std::string clearTargetText = BTTr("debugger.btn_clear_target", "Clear Target Entity");
+		const float clearTargetW = std::max(110.0f, ctx.MeasureTextWidth(clearTargetText, theme.FontSizeSmall) + 16.0f);
+		if (Wui::Button(ctx, Wui::HashId("bt.dbg.clear_target"), { twkX, curY, clearTargetW, 22.0f }, clearTargetText, theme))
 		{
 			bt.TargetEntity = 0;
 			host.MarkDocumentDirty();
@@ -2604,40 +2637,48 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 		float btnX = startX;
 		const float btnH = 22.0f;
 
-		if (Wui::Button(ctx, Wui::HashId("bt.dbg.step"), { btnX, curY, 120.0f, btnH }, "(Step)", theme))
+		const std::string stepText = BTTr("debugger.btn_step", "Step (+0.1s)");
+		const float stepW = std::max(100.0f, ctx.MeasureTextWidth(stepText, theme.FontSizeSmall) + 16.0f);
+		if (Wui::Button(ctx, Wui::HashId("bt.dbg.step"), { btnX, curY, stepW, btnH }, stepText, theme))
 		{
 			bt.ExecutionTimer += 0.1f;
 			host.MarkDocumentDirty();
-			m_StatusFeedback = "Stepped once (+0.1s)";
+			m_StatusFeedback = BTTr("status.stepped", "Stepped simulation (+0.1s)");
 		}
-		btnX += 128.0f;
+		btnX += stepW + 8.0f;
 
-		if (Wui::Button(ctx, Wui::HashId("bt.dbg.reset"), { btnX, curY, 130.0f, btnH }, "(Reset Tree)", theme))
+		const std::string resetTreeText = BTTr("debugger.btn_reset", "Reset Tree");
+		const float resetTreeW = std::max(100.0f, ctx.MeasureTextWidth(resetTreeText, theme.FontSizeSmall) + 16.0f);
+		if (Wui::Button(ctx, Wui::HashId("bt.dbg.reset"), { btnX, curY, resetTreeW, btnH }, resetTreeText, theme))
 		{
 			bt.Status = BehaviorStatus::Inactive;
 			bt.ExecutionTimer = 0.0f;
 			bt.CurrentNodeIndex = 0;
 			host.MarkDocumentDirty();
-			m_StatusFeedback = "(Inactive, Timer=0)";
+			m_StatusFeedback = BTTr("status.reset_tree", "Reset tree state (Inactive, Timer=0)");
 		}
-		btnX += 138.0f;
+		btnX += resetTreeW + 8.0f;
 
-		if (Wui::Button(ctx, Wui::HashId("bt.dbg.halt"), { btnX, curY, 120.0f, btnH }, "(Halt)", theme))
+		const std::string haltText = BTTr("debugger.btn_halt", "Halt");
+		const float haltW = std::max(80.0f, ctx.MeasureTextWidth(haltText, theme.FontSizeSmall) + 16.0f);
+		if (Wui::Button(ctx, Wui::HashId("bt.dbg.halt"), { btnX, curY, haltW, btnH }, haltText, theme))
 		{
 			bt.Status = BehaviorStatus::Inactive;
 			host.MarkDocumentDirty();
-			m_StatusFeedback = "(Inactive)";
+			m_StatusFeedback = BTTr("status.halted", "Halted execution (Inactive)");
 		}
-		btnX += 128.0f;
+		btnX += haltW + 8.0f;
 
 		Wui::WuiTheme evalTheme = theme;
 		evalTheme.ButtonBg = Wui::WuiColor { 0.15f, 0.40f, 0.25f, 0.95f };
 		evalTheme.Border = Wui::WuiColor { 0.30f, 0.80f, 0.45f, 1.0f };
-		if (Wui::Button(ctx, Wui::HashId("bt.dbg.eval"), { btnX, curY, 130.0f, btnH }, "(Evaluate)", evalTheme))
+		const std::string evalText = BTTr("debugger.btn_evaluate", "Run / Evaluate");
+		const float evalW = std::max(110.0f, ctx.MeasureTextWidth(evalText, theme.FontSizeSmall) + 16.0f);
+		if (Wui::Button(ctx, Wui::HashId("bt.dbg.eval"), { btnX, curY, evalW, btnH }, evalText, evalTheme))
 		{
 			bt.Status = BehaviorStatus::Running;
 			host.MarkDocumentDirty();
-			m_StatusFeedback = "(Running)";
+			m_StatusFeedback = BTTr("status.evaluated", "Running continuous evaluation (Running)");
 		}
 	}
 
@@ -2647,61 +2688,34 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 		Wui::PanelBackground(ctx, rect, theme.PanelBg, 0.0f);
 		Wui::HighlightOutline(ctx, rect, theme.Border, 0.0f, 1.0f);
 
-		const Wui::WuiRect headRect { rect.X, rect.Y, rect.W, 28.0f };
-		Wui::PanelBackground(ctx, headRect, theme.CardBg, 0.0f);
-		Wui::HighlightOutline(ctx, headRect, theme.Border, 0.0f, 1.0f);
-
-		Wui::Label(ctx, { rect.X + 8.0f, rect.Y + 6.0f }, (" " + m_LogicalPath + " ").c_str(), theme.Warning, theme.FontSizeSmall);
-
-		if (Wui::Button(ctx, Wui::HashId("bt.eqs.btn_create_bt"), { rect.X + rect.W - 200.0f, rect.Y + 3.0f, 190.0f, 22.0f }, "+ EQS", theme))
-		{
-			m_Mode = EditorMode::BehaviorTree;
-			m_ActiveTab = ViewTab::TreeOutline;
-			std::string newBtPath = "assets/ai/tree_using_" + m_AssetName + ".wbt";
-			m_LogicalPath = newBtPath;
-			m_AssetName = "tree_using_" + m_AssetName;
-			SetDefaultTemplate();
-			for (auto& n : m_Nodes)
-			{
-				if (n.Kind == BTNodeKind::Action)
-				{
-					n.ActionType = "RunEQSQuery";
-					n.StringParam = m_LogicalPath;
-					break;
-				}
-			}
-			m_Dirty = true;
-		}
-
 		const bool isWide = rect.W >= 860.0f;
 		const float leftW = isWide ? std::floor(rect.W * 0.56f) : (rect.W - 32.0f);
 		const float rightW = isWide ? (rect.W - leftW - 36.0f) : (rect.W - 32.0f);
 		const float leftStartX = rect.X + 16.0f;
 		const float rightStartX = isWide ? (rect.X + leftW + 24.0f) : leftStartX;
 
-		float curY = rect.Y + 34.0f;
-		const float labelW = 110.0f;
+		float curY = rect.Y + 12.0f;
+		const float labelW = 140.0f;
 
 		// =========================================================================
+		// Generator Card
 		// =========================================================================
-
-
 		const Wui::WuiRect genCard { leftStartX, curY, leftW, 115.0f };
 		Wui::PanelBackground(ctx, genCard, Wui::WuiColor { 0.12f, 0.18f, 0.24f, 0.85f }, theme.Radius);
 		Wui::HighlightOutline(ctx, genCard, Wui::WuiColor { 0.20f, 0.65f, 0.85f, 0.95f }, theme.Radius, 1.0f);
 
 		float gy = curY + 6.0f;
-		Wui::Label(ctx, { leftStartX + 8.0f, gy }, "[1. Spatial Item Generator]", theme.Accent, theme.FontSizeSmall);
+		Wui::Label(ctx, { leftStartX + 8.0f, gy }, BTTr("eqs.gen_title", "[1. Spatial Item Generator]"), theme.Accent, theme.FontSizeSmall);
 		gy += 22.0f;
 
 		const std::vector<std::string> genOptions = {
-			"(Projected Grid)",
-			"(Concentric Circle)",
-			"(Around Obstacles)",
-			"(Directional Cone)"
+			"Projected Grid",
+			"Concentric Circle",
+			"Around Obstacles",
+			"Directional Cone"
 		};
 		int genIdx = std::clamp(static_cast<int>(g_EQSPreviewState.GeneratorMode), 0, 3);
-		Wui::Label(ctx, { leftStartX + 8.0f, gy + 2.0f }, "(Type):", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { leftStartX + 8.0f, gy + 2.0f }, BTTr("eqs.gen_type_label", "Generator Type:"), theme.Text, theme.FontSizeSmall);
 		if (Wui::Combo(ctx, Wui::HashId("bt.eqs.gen_mode_combo"), { leftStartX + labelW, gy, leftW - labelW - 12.0f, 22.0f }, "", genOptions, genIdx, theme))
 		{
 			g_EQSPreviewState.GeneratorMode = static_cast<uint8_t>(genIdx);
@@ -2710,42 +2724,42 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 		gy += 26.0f;
 
 		const float halfW = (leftW - labelW - 20.0f) * 0.5f;
-		Wui::Label(ctx, { leftStartX + 8.0f, gy + 2.0f }, "Search radius / spacing:", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { leftStartX + 8.0f, gy + 2.0f }, BTTr("eqs.radius_spacing", "Radius / Spacing (m):"), theme.Text, theme.FontSizeSmall);
 		if (Wui::DragFloat(ctx, Wui::HashId("bt.eqs.gen_radius"), { leftStartX + labelW, gy, halfW, 22.0f }, g_EQSPreviewState.QueryRadius, 0.5f, 1.0f, 100.0f, theme))
 		{
 			m_Dirty = true;
 		}
-		Wui::Tooltip(ctx, { leftStartX + labelW, gy, halfW, 22.0f }, "Spatial query radius (m)");
+		Wui::Tooltip(ctx, { leftStartX + labelW, gy, halfW, 22.0f }, BTTr("eqs.radius_tooltip", "Spatial query radius (m)"));
 
 		if (Wui::DragFloat(ctx, Wui::HashId("bt.eqs.gen_spacing"), { leftStartX + labelW + halfW + 8.0f, gy, halfW, 22.0f }, g_EQSPreviewState.GridSpacing, 0.1f, 0.2f, 10.0f, theme))
 		{
 			m_Dirty = true;
 		}
-		Wui::Tooltip(ctx, { leftStartX + labelW + halfW + 8.0f, gy, halfW, 22.0f }, "Sample spacing (m)");
+		Wui::Tooltip(ctx, { leftStartX + labelW + halfW + 8.0f, gy, halfW, 22.0f }, BTTr("eqs.spacing_tooltip", "Sample spacing (m)"));
 		gy += 26.0f;
 
 		if (genIdx == 3) // Cone
 		{
-			Wui::Label(ctx, { leftStartX + 8.0f, gy + 2.0f }, "View cone angle:", theme.TextMuted, theme.FontSizeSmall);
+			Wui::Label(ctx, { leftStartX + 8.0f, gy + 2.0f }, BTTr("eqs.cone_angle", "View Cone Angle:"), theme.TextMuted, theme.FontSizeSmall);
 			if (Wui::DragFloat(ctx, Wui::HashId("bt.eqs.gen_cone_ang"), { leftStartX + labelW, gy, halfW, 22.0f }, g_EQSPreviewState.ConeAngle, 1.0f, 10.0f, 180.0f, theme))
 			{
 				m_Dirty = true;
 			}
-			Wui::Tooltip(ctx, { leftStartX + labelW, gy, halfW, 22.0f }, "View cone angle (degrees)");
+			Wui::Tooltip(ctx, { leftStartX + labelW, gy, halfW, 22.0f }, BTTr("eqs.cone_tooltip", "View cone angle (degrees)"));
 		}
 		else if (genIdx == 2) // AroundObstacles
 		{
-			Wui::Label(ctx, { leftStartX + 8.0f, gy + 2.0f }, "Cover wall distance:", theme.TextMuted, theme.FontSizeSmall);
+			Wui::Label(ctx, { leftStartX + 8.0f, gy + 2.0f }, BTTr("eqs.wall_distance", "Cover Wall Distance:"), theme.TextMuted, theme.FontSizeSmall);
 			if (Wui::DragFloat(ctx, Wui::HashId("bt.eqs.gen_wall_off"), { leftStartX + labelW, gy, halfW, 22.0f }, g_EQSPreviewState.WallOffset, 0.05f, 0.1f, 5.0f, theme))
 			{
 				m_Dirty = true;
 			}
-			Wui::Tooltip(ctx, { leftStartX + labelW, gy, halfW, 22.0f }, "Cover surface offset distance (m)");
+			Wui::Tooltip(ctx, { leftStartX + labelW, gy, halfW, 22.0f }, BTTr("eqs.wall_tooltip", "Cover surface offset distance (m)"));
 		}
 		else
 		{
-			Wui::Label(ctx, { leftStartX + 8.0f, gy + 2.0f }, "Terrain snapping:", theme.TextMuted, theme.FontSizeSmall);
-			Wui::Label(ctx, { leftStartX + labelW, gy + 2.0f }, "Automatically snap to level physics colliders and terrain height", theme.Success, theme.FontSizeSmall);
+			Wui::Label(ctx, { leftStartX + 8.0f, gy + 2.0f }, BTTr("eqs.terrain_snap", "Terrain Snapping:"), theme.TextMuted, theme.FontSizeSmall);
+			Wui::Label(ctx, { leftStartX + labelW, gy + 2.0f }, BTTr("eqs.terrain_snap_desc", "Auto-snaps sample points to physics colliders & terrain height"), theme.Success, theme.FontSizeSmall);
 		}
 
 		curY += 125.0f;
@@ -2762,9 +2776,8 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 		Wui::HighlightOutline(ctx, stackCard, Wui::WuiColor { 0.85f, 0.55f, 0.15f, 1.0f }, theme.Radius, 1.0f);
 
 		float sy = curY + 6.0f;
-		char stackTitle[128];
-		std::snprintf(stackTitle, sizeof(stackTitle), "- : %zu", numRules);
-		Wui::Label(ctx, { leftStartX + 8.0f, sy }, stackTitle, theme.Warning, theme.FontSizeSmall);
+		std::string stackTitle = BTFmt("eqs.stack_title", "[2. Tactical Evaluation Pipeline Stack: {count} Rules]", {{"count", std::to_string(numRules)}});
+		Wui::Label(ctx, { leftStartX + 8.0f, sy }, stackTitle.c_str(), theme.Warning, theme.FontSizeSmall);
 		sy += 24.0f;
 
 		int toMoveUp = -1;
@@ -2777,7 +2790,7 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 			Wui::Checkbox(ctx, Wui::HashId((std::string("bt.eqs.st_en.") + std::to_string(t)).c_str()),
 				{ leftStartX + 8.0f, sy + 1.0f, 18.0f, 20.0f }, "", item.Enabled, theme);
 
-			const float selBtnW = 150.0f;
+			const float selBtnW = 120.0f;
 			Wui::WuiTheme itemBtnTheme = theme;
 			if (isSelected)
 			{
@@ -2795,24 +2808,22 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 				m_SelectedRuleIdx = static_cast<int>(t);
 			}
 
-			const char* purpBadge = (item.Purpose == 1) ? "[Hard Reject]" : ((item.Purpose == 2) ? "[Reject + Score]" : "[Weight Only]");
-			Wui::Label(ctx, { leftStartX + 28.0f + selBtnW + 6.0f, sy + 2.0f }, purpBadge,
+			std::string purpBadge = (item.Purpose == 1)
+				? BTTr("eqs.purp_hard_filter", "[Hard Reject]")
+				: ((item.Purpose == 2) ? BTTr("eqs.purp_filter_score", "[Reject + Score]") : BTTr("eqs.purp_score_only", "[Weight Only]"));
+			Wui::Label(ctx, { leftStartX + 152.0f, sy + 2.0f }, purpBadge.c_str(),
 				(item.Purpose == 1) ? theme.Danger : ((item.Purpose == 2) ? theme.Warning : theme.Success), theme.FontSizeSmall);
 
-			float xCursor = leftStartX + 28.0f + selBtnW + 82.0f;
-			Wui::Label(ctx, { xCursor, sy + 2.0f }, "Weight:", theme.TextMuted, theme.FontSizeSmall);
-			xCursor += 32.0f;
+			Wui::Label(ctx, { leftStartX + 252.0f, sy + 2.0f }, BTTr("eqs.weight_label", "Wt:"), theme.TextMuted, theme.FontSizeSmall);
 			if (Wui::DragFloat(ctx, Wui::HashId((std::string("bt.eqs.st_wt.") + std::to_string(t)).c_str()),
-				{ xCursor, sy, 55.0f, 22.0f }, item.Weight, 0.05f, -10.0f, 10.0f, theme))
+				{ leftStartX + 280.0f, sy, 50.0f, 22.0f }, item.Weight, 0.05f, -10.0f, 10.0f, theme))
 			{
 				m_Dirty = true;
 			}
-			xCursor += 60.0f;
 
-			Wui::Label(ctx, { xCursor, sy + 2.0f }, "Ideal:", theme.TextMuted, theme.FontSizeSmall);
-			xCursor += 32.0f;
+			Wui::Label(ctx, { leftStartX + 338.0f, sy + 2.0f }, BTTr("eqs.ideal_label", "Ideal:"), theme.TextMuted, theme.FontSizeSmall);
 			if (Wui::DragFloat(ctx, Wui::HashId((std::string("bt.eqs.st_idl.") + std::to_string(t)).c_str()),
-				{ xCursor, sy, 55.0f, 22.0f }, item.IdealValue, 0.5f, 0.0f, 180.0f, theme))
+				{ leftStartX + 372.0f, sy, 50.0f, 22.0f }, item.IdealValue, 0.5f, 0.0f, 180.0f, theme))
 			{
 				m_Dirty = true;
 			}
@@ -2849,20 +2860,20 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 		}
 
 		static const std::vector<std::string> kAddRuleOptions = {
-			"+ (Line of Sight Occlusion)",
-			"+ (Combat Distance)",
-			"+ (Flank Attack Angle)",
-			"+ (Wall Proximity)",
-			"+ (Elevation Advantage)",
-			"+ (Obstacle Overlap Guard)",
-			"+ (Friendly Spread Avoidance)",
-			"+ (Cover Reservation Guard)",
-			"+ (Pathfinding & Reachability)",
-			"+ (Field of View Guard)",
-			"+ (Custom Scripted Rule)"
+			"+ Line of Sight Occlusion (Trace LOS)",
+			"+ Combat Distance (Distance)",
+			"+ Flank Attack Angle (Dot Angle)",
+			"+ Wall Proximity (Wall Proximity)",
+			"+ Elevation Advantage (Height)",
+			"+ Obstacle Overlap Guard (Overlap)",
+			"+ Friendly Spread Avoidance (FriendlyPenalty)",
+			"+ Cover Reservation Guard (CoverReservation)",
+			"+ Pathfinding Reachability (Pathfinding)",
+			"+ Field of View Guard (Field of View)",
+			"+ Custom Scripted Rule (Custom Script)"
 		};
 		int addRuleIdx = -1;
-		if (Wui::Combo(ctx, Wui::HashId("bt.eqs.add_rule_combo"), { leftStartX + 8.0f, sy, leftW - 16.0f, 22.0f }, "+ (Add Tactical Criterion)", kAddRuleOptions, addRuleIdx, theme))
+		if (Wui::Combo(ctx, Wui::HashId("bt.eqs.add_rule_combo"), { leftStartX + 8.0f, sy, leftW - 16.0f, 22.0f }, BTTr("eqs.add_rule_placeholder", "+ Add Tactical Criterion Test..."), kAddRuleOptions, addRuleIdx, theme))
 		{
 			if (addRuleIdx >= 0 && addRuleIdx < static_cast<int>(kAddRuleOptions.size()))
 			{
@@ -2900,22 +2911,22 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 			Wui::HighlightOutline(ctx, ruleCard, Wui::WuiColor { 0.40f, 0.70f, 0.95f, 1.0f }, theme.Radius, 1.0f);
 
 			float ry = curY + 6.0f;
-			char ruleHead[96];
-			std::snprintf(ruleHead, sizeof(ruleHead), "[3. Selected Rule Details: #%d %s]", m_SelectedRuleIdx + 1, curRule.Name.c_str());
-			Wui::Label(ctx, { leftStartX + 8.0f, ry }, ruleHead, theme.Accent, theme.FontSizeSmall);
+			std::string ruleHead = BTFmt("eqs.rule_details_title", "[3. Selected Rule Details: #{id} {name}]",
+				{{"id", std::to_string(m_SelectedRuleIdx + 1)}, {"name", curRule.Name}});
+			Wui::Label(ctx, { leftStartX + 8.0f, ry }, ruleHead.c_str(), theme.Accent, theme.FontSizeSmall);
 			ry += 22.0f;
 
 			const float colHalfW = (leftW - labelW * 2.0f - 20.0f) * 0.5f;
-			Wui::Label(ctx, { leftStartX + 8.0f, ry + 2.0f }, "Rule name:", theme.Text, theme.FontSizeSmall);
+			Wui::Label(ctx, { leftStartX + 8.0f, ry + 2.0f }, BTTr("eqs.rule_name_label", "Rule Name:"), theme.Text, theme.FontSizeSmall);
 			if (Wui::TextField(ctx, Wui::HashId("bt.eqs.rule_name"), { leftStartX + labelW, ry, colHalfW, 22.0f }, curRule.Name, theme))
 			{
 				m_Dirty = true;
 			}
 
 			const float xCol2 = leftStartX + labelW + colHalfW + 12.0f;
-			Wui::Label(ctx, { xCol2, ry + 2.0f }, "(Context):", theme.Text, theme.FontSizeSmall);
+			Wui::Label(ctx, { xCol2, ry + 2.0f }, BTTr("eqs.rule_ctx_label", "Context Target:"), theme.Text, theme.FontSizeSmall);
 			const std::vector<std::string> contextOptions = {
-				"(Querier)", "(Threat)", "(AllThreats)", "(AllAllies)"
+				"Querier", "Threat", "AllThreats", "AllAllies"
 			};
 			int ctxIdx = std::clamp(static_cast<int>(curRule.Context), 0, 3);
 			if (Wui::Combo(ctx, Wui::HashId("bt.eqs.rule_ctx_combo"), { xCol2 + labelW, ry, colHalfW, 22.0f }, "", contextOptions, ctxIdx, theme))
@@ -2925,9 +2936,9 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 			}
 			ry += 26.0f;
 
-			Wui::Label(ctx, { leftStartX + 8.0f, ry + 2.0f }, "(Purpose):", theme.Text, theme.FontSizeSmall);
+			Wui::Label(ctx, { leftStartX + 8.0f, ry + 2.0f }, BTTr("eqs.rule_purpose_label", "Test Purpose:"), theme.Text, theme.FontSizeSmall);
 			const std::vector<std::string> purposeOptions = {
-				"(Score)", "(Filter)", "+ (Filter&Score)"
+				"Score", "Filter", "Both"
 			};
 			int purpIdx = std::clamp(static_cast<int>(curRule.Purpose), 0, 2);
 			if (Wui::Segmented(ctx, Wui::HashId("bt.eqs.rule_purp_seg"), { leftStartX + labelW, ry, colHalfW, 22.0f }, purposeOptions, purpIdx, theme))
@@ -2936,9 +2947,9 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 				m_Dirty = true;
 			}
 
-			Wui::Label(ctx, { xCol2, ry + 2.0f }, "(Curve):", theme.Text, theme.FontSizeSmall);
+			Wui::Label(ctx, { xCol2, ry + 2.0f }, BTTr("eqs.rule_curve_label", "Scoring Curve:"), theme.Text, theme.FontSizeSmall);
 			const std::vector<std::string> curveOptions = {
-				"(Linear)", "(Inverse)", "(Gaussian)", "(Step)"
+				"Linear", "Inverse", "Gaussian", "Step"
 			};
 			int curveIdx = std::clamp(static_cast<int>(curRule.Curve), 0, 3);
 			if (Wui::Combo(ctx, Wui::HashId("bt.eqs.rule_curve_combo"), { xCol2 + labelW, ry, colHalfW, 22.0f }, "", curveOptions, curveIdx, theme))
@@ -2949,28 +2960,28 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 			ry += 26.0f;
 
 			const float triW = (leftW - labelW - 28.0f) / 3.0f;
-			Wui::Label(ctx, { leftStartX + 8.0f, ry + 2.0f }, "Values and parameters:", theme.Text, theme.FontSizeSmall);
+			Wui::Label(ctx, { leftStartX + 8.0f, ry + 2.0f }, BTTr("eqs.rule_params_label", "Scoring Parameters:"), theme.Text, theme.FontSizeSmall);
 			if (Wui::DragFloat(ctx, Wui::HashId("bt.eqs.rule_det_wt"), { leftStartX + labelW, ry, triW, 22.0f }, curRule.Weight, 0.05f, -10.0f, 10.0f, theme))
 			{
 				m_Dirty = true;
 			}
-			Wui::Tooltip(ctx, { leftStartX + labelW, ry, triW, 22.0f }, "(Weight)");
+			Wui::Tooltip(ctx, { leftStartX + labelW, ry, triW, 22.0f }, BTTr("eqs.weight_tooltip", "Weight multiplier"));
 
 			if (Wui::DragFloat(ctx, Wui::HashId("bt.eqs.rule_det_ideal"), { leftStartX + labelW + triW + 6.0f, ry, triW, 22.0f }, curRule.IdealValue, 0.5f, 0.0f, 180.0f, theme))
 			{
 				m_Dirty = true;
 			}
-			Wui::Tooltip(ctx, { leftStartX + labelW + triW + 6.0f, ry, triW, 22.0f }, "(Ideal Value)");
+			Wui::Tooltip(ctx, { leftStartX + labelW + triW + 6.0f, ry, triW, 22.0f }, BTTr("eqs.ideal_tooltip", "Ideal target value for max score"));
 
 			if (Wui::DragFloat(ctx, Wui::HashId("bt.eqs.rule_det_sigma"), { leftStartX + labelW + (triW + 6.0f) * 2.0f, ry, triW, 22.0f }, curRule.GaussianSigma, 0.1f, 0.1f, 50.0f, theme))
 			{
 				m_Dirty = true;
 			}
-			Wui::Tooltip(ctx, { leftStartX + labelW + (triW + 6.0f) * 2.0f, ry, triW, 22.0f }, "(Gaussian Sigma)");
+			Wui::Tooltip(ctx, { leftStartX + labelW + (triW + 6.0f) * 2.0f, ry, triW, 22.0f }, BTTr("eqs.sigma_tooltip", "Gaussian bell curve width (sigma)"));
 			ry += 26.0f;
 
 			const float rangeHalfW = (leftW - labelW - 16.0f) * 0.5f;
-			Wui::Label(ctx, { leftStartX + 8.0f, ry + 2.0f }, "[Min,Max]:", theme.TextMuted, theme.FontSizeSmall);
+			Wui::Label(ctx, { leftStartX + 8.0f, ry + 2.0f }, BTTr("eqs.range_label", "Filter Range [Min, Max]:"), theme.TextMuted, theme.FontSizeSmall);
 			if (Wui::DragFloat(ctx, Wui::HashId("bt.eqs.rule_fmin"), { leftStartX + labelW, ry, rangeHalfW - 6.0f, 22.0f }, curRule.FilterMin, 0.1f, -1000.0f, 1000.0f, theme))
 			{
 				m_Dirty = true;
@@ -2983,14 +2994,16 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 		}
 
 		// =========================================================================
+		// Right Column (Simulation & Candidates)
 		// =========================================================================
 		float rightY = isWide ? (rect.Y + 34.0f) : (curY + 16.0f);
 
 		Wui::WuiTheme simTheme = theme;
 		simTheme.ButtonBg = Wui::WuiColor { 0.16f, 0.45f, 0.35f, 0.95f };
 		simTheme.Border = Wui::WuiColor { 0.25f, 0.85f, 0.55f, 1.0f };
+		const std::string simBtnText = BTTr("eqs.run_sim_btn", "Run Spatial Reasoning Simulation");
 		if (Wui::Button(ctx, Wui::HashId("bt.eqs.btn_sim_editor"),
-			{ rightStartX, rightY, rightW, 30.0f }, "⚡ (Run Simulation)", simTheme))
+			{ rightStartX, rightY, rightW, 30.0f }, simBtnText, simTheme))
 		{
 			Scene* scenePtr = host.GetActiveScene().get();
 			Entity simEnt = host.GetSelectedEntity();
@@ -3005,23 +3018,35 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 		Wui::HighlightOutline(ctx, metricsCard, Wui::WuiColor { 0.20f, 0.85f, 0.95f, 0.65f }, 4.0f, 1.0f);
 
 		float my = rightY + 6.0f;
-		Wui::Label(ctx, { rightStartX + 8.0f, my }, "[Spatial Reasoning Diagnostics]", theme.Accent, theme.FontSizeSmall);
+		Wui::Label(ctx, { rightStartX + 8.0f, my }, BTTr("eqs.diag_title", "[Spatial Reasoning Diagnostics]"), theme.Accent, theme.FontSizeSmall);
 		my += 20.0f;
 
-		char mLine1[160], mLine2[160];
+		char mLine1[200], mLine2[200];
 		if (g_EQSPreviewState.Evaluated)
 		{
-			std::snprintf(mLine1, sizeof(mLine1), ": %zu | : %zu | : %zu",
-				g_EQSPreviewState.TotalSampleCount, g_EQSPreviewState.QualifiedCount,
-				g_EQSPreviewState.HardFilteredCount, g_EQSPreviewState.ExecutionTimeMs);
-			std::snprintf(mLine2, sizeof(mLine2), "Best tactical score: %.2f | Best position: (%.1f, %.1f, %.1f)",
-				g_EQSPreviewState.BestScore,
-				g_EQSPreviewState.BestCoverPos.x, g_EQSPreviewState.BestCoverPos.y, g_EQSPreviewState.BestCoverPos.z);
+			std::string l1 = BTFmt("eqs.diag_line1", "Total: {total} | Qualified: {qual} | Filtered: {filt} | Time: {time}ms",
+				{{"total", std::to_string(g_EQSPreviewState.TotalSampleCount)},
+				 {"qual", std::to_string(g_EQSPreviewState.QualifiedCount)},
+				 {"filt", std::to_string(g_EQSPreviewState.HardFilteredCount)},
+				 {"time", std::to_string(g_EQSPreviewState.ExecutionTimeMs)}});
+			std::snprintf(mLine1, sizeof(mLine1), "%s", l1.c_str());
+
+			char bestScoreBuf[32];
+			std::snprintf(bestScoreBuf, sizeof(bestScoreBuf), "%.2f", g_EQSPreviewState.BestScore);
+			char bxBuf[32], byBuf[32], bzBuf[32];
+			std::snprintf(bxBuf, sizeof(bxBuf), "%.1f", g_EQSPreviewState.BestCoverPos.x);
+			std::snprintf(byBuf, sizeof(byBuf), "%.1f", g_EQSPreviewState.BestCoverPos.y);
+			std::snprintf(bzBuf, sizeof(bzBuf), "%.1f", g_EQSPreviewState.BestCoverPos.z);
+			std::string l2 = BTFmt("eqs.diag_line2", "Best Score: {score} | Best Position: ({x}, {y}, {z})",
+				{{"score", bestScoreBuf}, {"x", bxBuf}, {"y", byBuf}, {"z", bzBuf}});
+			std::snprintf(mLine2, sizeof(mLine2), "%s", l2.c_str());
 		}
 		else
 		{
-			std::snprintf(mLine1, sizeof(mLine1), "Status: awaiting reasoning (click the green button above to project the heatmap)");
-			std::snprintf(mLine2, sizeof(mLine2), "Click any candidate in the viewport to inspect its per-rule score breakdown");
+			std::string l1 = BTTr("eqs.diag_awaiting1", "Status: Awaiting simulation (click button above to generate 3D heatmap)");
+			std::string l2 = BTTr("eqs.diag_awaiting2", "Click any candidate point in viewport to inspect score breakdown");
+			std::snprintf(mLine1, sizeof(mLine1), "%s", l1.c_str());
+			std::snprintf(mLine2, sizeof(mLine2), "%s", l2.c_str());
 		}
 		Wui::Label(ctx, { rightStartX + 8.0f, my }, mLine1, g_EQSPreviewState.Evaluated ? theme.Text : theme.TextMuted, theme.FontSizeSmall);
 		my += 20.0f;
@@ -3034,12 +3059,12 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 		Wui::HighlightOutline(ctx, tableCard, Wui::WuiColor { 0.25f, 0.45f, 0.65f, 0.95f }, theme.Radius, 1.0f);
 
 		float ty = rightY + 6.0f;
-		Wui::Label(ctx, { rightStartX + 8.0f, ty }, "[Top Ranked Positions]", theme.Accent, theme.FontSizeSmall);
+		Wui::Label(ctx, { rightStartX + 8.0f, ty }, BTTr("eqs.top_title", "[Top Ranked Candidates]"), theme.Accent, theme.FontSizeSmall);
 		ty += 22.0f;
 
 		if (g_EQSPreviewState.Candidates.empty())
 		{
-			Wui::Label(ctx, { rightStartX + 8.0f, ty + 10.0f }, "No candidate data. Run reasoning first.", theme.TextMuted, theme.FontSizeSmall);
+			Wui::Label(ctx, { rightStartX + 8.0f, ty + 10.0f }, BTTr("eqs.top_empty", "No candidate data. Run reasoning simulation first."), theme.TextMuted, theme.FontSizeSmall);
 		}
 		else
 		{
@@ -3073,8 +3098,9 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 				}
 
 				char rowLabel[128];
-				std::snprintf(rowLabel, sizeof(rowLabel), "#%zu %s (%.1f, %.1f, %.1f) -",
-					vi + 1, (vi == 0 ? "[★ Best]" : "[Alternative]"), cand.Position.x, cand.Position.y, cand.Position.z, cand.TotalScore);
+				std::string badgeStr = (vi == 0 ? BTTr("eqs.best_badge", "[Best]") : BTTr("eqs.alt_badge", "[Alt]"));
+				std::snprintf(rowLabel, sizeof(rowLabel), "#%zu %s (%.1f, %.1f, %.1f) - Score: %.2f",
+					vi + 1, badgeStr.c_str(), cand.Position.x, cand.Position.y, cand.Position.z, cand.TotalScore);
 
 				if (Wui::Button(ctx, Wui::HashId((std::string("bt.eqs.top_c_") + std::to_string(vi)).c_str()),
 					{ rightStartX + 8.0f, ty, rightW - 16.0f, 22.0f }, rowLabel, rowTheme))
@@ -3092,7 +3118,7 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 		Wui::HighlightOutline(ctx, breakCard, Wui::WuiColor { 0.35f, 0.65f, 0.45f, 0.95f }, theme.Radius, 1.0f);
 
 		float by = rightY + 6.0f;
-		Wui::Label(ctx, { rightStartX + 8.0f, by }, "[Score Breakdown Inspector]", theme.Success, theme.FontSizeSmall);
+		Wui::Label(ctx, { rightStartX + 8.0f, by }, BTTr("eqs.breakdown_title", "[Score Breakdown Inspector]"), theme.Success, theme.FontSizeSmall);
 		by += 22.0f;
 
 		int activeInspectIdx = g_EQSPreviewState.SelectedCandidateIdx;
@@ -3111,10 +3137,14 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 		if (activeInspectIdx >= 0 && activeInspectIdx < static_cast<int>(g_EQSPreviewState.Candidates.size()))
 		{
 			const auto& inspectCand = g_EQSPreviewState.Candidates[activeInspectIdx];
-			char ptTitle[96];
-			std::snprintf(ptTitle, sizeof(ptTitle), "Position (%.1f, %.1f, %.1f) - total score: %.2f",
-				inspectCand.Position.x, inspectCand.Position.y, inspectCand.Position.z, inspectCand.TotalScore);
-			Wui::Label(ctx, { rightStartX + 8.0f, by }, ptTitle, theme.Accent, theme.FontSizeSmall);
+			char scoreBuf[32], pxBuf[32], pyBuf[32], pzBuf[32];
+			std::snprintf(scoreBuf, sizeof(scoreBuf), "%.2f", inspectCand.TotalScore);
+			std::snprintf(pxBuf, sizeof(pxBuf), "%.1f", inspectCand.Position.x);
+			std::snprintf(pyBuf, sizeof(pyBuf), "%.1f", inspectCand.Position.y);
+			std::snprintf(pzBuf, sizeof(pzBuf), "%.1f", inspectCand.Position.z);
+			std::string ptTitle = BTFmt("eqs.breakdown_pos", "Position ({x}, {y}, {z}) - Total Score: {score}",
+				{{"x", pxBuf}, {"y", pyBuf}, {"z", pzBuf}, {"score", scoreBuf}});
+			Wui::Label(ctx, { rightStartX + 8.0f, by }, ptTitle.c_str(), theme.Accent, theme.FontSizeSmall);
 			by += 20.0f;
 
 			for (size_t ri = 0; ri < g_EQSPreviewState.PipelineTests.size(); ++ri)
@@ -3124,7 +3154,7 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 				float rawVal = (ri < inspectCand.TestRawValues.size()) ? inspectCand.TestRawValues[ri] : 0.0f;
 
 				char ruleBreakdown[128];
-				std::snprintf(ruleBreakdown, sizeof(ruleBreakdown), "• %s: +%.2f (reading: %.1f)",
+				std::snprintf(ruleBreakdown, sizeof(ruleBreakdown), "- %s: +%.2f (reading: %.1f)",
 					rule.Name.c_str(), scoreVal, rawVal);
 				Wui::Label(ctx, { rightStartX + 12.0f, by }, ruleBreakdown, theme.Text, theme.FontSizeSmall);
 				by += 18.0f;
@@ -3132,7 +3162,7 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 		}
 		else
 		{
-			Wui::Label(ctx, { rightStartX + 8.0f, by + 10.0f }, "Run spatial reasoning first to inspect the score breakdown", theme.TextMuted, theme.FontSizeSmall);
+			Wui::Label(ctx, { rightStartX + 8.0f, by + 10.0f }, BTTr("eqs.breakdown_empty", "Run spatial reasoning simulation first to inspect score breakdown."), theme.TextMuted, theme.FontSizeSmall);
 		}
 	}
 

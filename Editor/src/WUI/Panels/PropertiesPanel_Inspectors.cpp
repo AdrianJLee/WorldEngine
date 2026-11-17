@@ -5774,12 +5774,12 @@ float PropertiesPanel::DrawBehaviorTreeInspector(Wui::WuiContext& ctx, const Wui
 
 	// =========================================================================
 	// =========================================================================
-	Wui::Label(ctx, { startX, curY + 2.0f }, " Behavior Tree Asset", theme.Accent, theme.FontSizeSmall);
+	Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.behaviortree.inspect.section_title", "Behavior Tree Asset"), theme.Accent, theme.FontSizeSmall);
 	curY += 22.0f;
 
 	bool enabled = (bt->Enabled != 0);
 	if (Wui::Checkbox(ctx, Wui::HashId("inspect.bt.enabled"),
-		{ startX, curY, contentW, 22.0f }, "Enabled", enabled, theme))
+		{ startX, curY, contentW, 22.0f }, Wui::Tr("panel.behaviortree.inspect.enabled", "Enabled"), enabled, theme))
 	{
 		bt->Enabled = enabled ? 1 : 0;
 		if (changedFields) changedFields->push_back("Enabled");
@@ -5823,7 +5823,7 @@ float PropertiesPanel::DrawBehaviorTreeInspector(Wui::WuiContext& ctx, const Wui
 		}
 	}
 
-	Wui::Label(ctx, { startX, curY + 2.0f }, "(.wbt):", theme.Text, theme.FontSizeSmall);
+	Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.behaviortree.inspect.label_wbt", "Behavior Tree (.wbt):"), theme.Text, theme.FontSizeSmall);
 	int chosenIdx = selectedAssetIdx;
 	if (Wui::Combo(ctx, Wui::HashId("inspect.bt.asset_combo"),
 		{ startX + paramLabelW, curY, paramFieldW, 22.0f }, "Behavior Tree Asset", assetOptions, chosenIdx, theme))
@@ -5888,9 +5888,11 @@ float PropertiesPanel::DrawBehaviorTreeInspector(Wui::WuiContext& ctx, const Wui
 			selectedBbIdx = 0;
 		}
 	}
-	Wui::Label(ctx, { startX, curY + 2.0f }, "(.wbb):", theme.Text, theme.FontSizeSmall);
+	Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.behaviortree.inspect.label_wbb", "Blackboard (.wbb):"), theme.Text, theme.FontSizeSmall);
 	int chosenBbIdx = selectedBbIdx;
-	const float bbComboW = paramFieldW - 86.0f;
+	const std::string bbBtnText = Wui::Tr("panel.behaviortree.inspect.btn_edit_bb", "[Edit Blackboard]");
+	const float bbBtnW = std::max(80.0f, ctx.MeasureTextWidth(bbBtnText, theme.FontSizeSmall) + 16.0f);
+	const float bbComboW = std::max(60.0f, paramFieldW - bbBtnW - 6.0f);
 	if (Wui::Combo(ctx, Wui::HashId("inspect.bt.bb_asset_combo"),
 		{ startX + paramLabelW, curY, bbComboW, 22.0f }, "Blackboard Asset", bbOptions, chosenBbIdx, theme))
 	{
@@ -5913,7 +5915,7 @@ float PropertiesPanel::DrawBehaviorTreeInspector(Wui::WuiContext& ctx, const Wui
 	Wui::WuiTheme bbBtnTheme = theme;
 	bbBtnTheme.ButtonBg = Wui::WuiColor { 0.15f, 0.40f, 0.50f, 0.90f };
 	if (Wui::Button(ctx, Wui::HashId("inspect.bt.btn_open_bb"),
-		{ startX + paramLabelW + bbComboW + 6.0f, curY, 80.0f, 22.0f }, "[Edit Blackboard]", bbBtnTheme))
+		{ startX + paramLabelW + bbComboW + 6.0f, curY, bbBtnW, 22.0f }, bbBtnText, bbBtnTheme))
 	{
 		if (chosenBbIdx > 0 && chosenBbIdx < static_cast<int>(bbOptions.size())
 			&& bbOptions[chosenBbIdx].rfind("ID: 0x", 0) != 0)
@@ -5929,7 +5931,7 @@ float PropertiesPanel::DrawBehaviorTreeInspector(Wui::WuiContext& ctx, const Wui
 			m_Host.Notify("No blackboard asset (.wbb) selected or found in project.");
 		}
 	}
-	Wui::Tooltip(ctx, { startX + paramLabelW + bbComboW + 6.0f, curY, 80.0f, 22.0f }, ".wbb");
+	Wui::Tooltip(ctx, { startX + paramLabelW + bbComboW + 6.0f, curY, bbBtnW, 22.0f }, Wui::Tr("panel.behaviortree.inspect.tip_open_bb", "Open in Blackboard Editor (.wbb)"));
 	const std::vector<std::string>& eqsAssets = Editor::AssetCatalog::PathsFor(EditorAssetKind::EQSQuery);
 	std::vector<std::string> eqsOptions;
 	eqsOptions.push_back("(None)");
@@ -5946,9 +5948,11 @@ float PropertiesPanel::DrawBehaviorTreeInspector(Wui::WuiContext& ctx, const Wui
 			break;
 		}
 	}
-	Wui::Label(ctx, { startX, curY + 2.0f }, "EQS (.weqs):", theme.Text, theme.FontSizeSmall);
+	Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.behaviortree.inspect.label_weqs", "EQS Query (.weqs):"), theme.Text, theme.FontSizeSmall);
 	int chosenEqsIdx = selectedEqsIdx;
-	const float eqsComboW = paramFieldW - 86.0f;
+	const std::string eqsBtnText = Wui::Tr("panel.behaviortree.inspect.btn_edit_eqs", "[Edit EQS]");
+	const float eqsBtnW = std::max(80.0f, ctx.MeasureTextWidth(eqsBtnText, theme.FontSizeSmall) + 16.0f);
+	const float eqsComboW = std::max(60.0f, paramFieldW - eqsBtnW - 6.0f);
 	if (Wui::Combo(ctx, Wui::HashId("inspect.bt.eqs_asset_combo"),
 		{ startX + paramLabelW, curY, eqsComboW, 22.0f }, "EQS", eqsOptions, chosenEqsIdx, theme))
 	{
@@ -5961,7 +5965,7 @@ float PropertiesPanel::DrawBehaviorTreeInspector(Wui::WuiContext& ctx, const Wui
 	Wui::WuiTheme eqsBtnTheme = theme;
 	eqsBtnTheme.ButtonBg = Wui::WuiColor { 0.50f, 0.30f, 0.15f, 0.90f };
 	if (Wui::Button(ctx, Wui::HashId("inspect.bt.btn_open_eqs"),
-		{ startX + paramLabelW + eqsComboW + 6.0f, curY, 80.0f, 22.0f }, "[Edit EQS]", eqsBtnTheme))
+		{ startX + paramLabelW + eqsComboW + 6.0f, curY, eqsBtnW, 22.0f }, eqsBtnText, eqsBtnTheme))
 	{
 		if (chosenEqsIdx > 0 && chosenEqsIdx < static_cast<int>(eqsOptions.size()))
 		{
@@ -5976,10 +5980,8 @@ float PropertiesPanel::DrawBehaviorTreeInspector(Wui::WuiContext& ctx, const Wui
 			m_Host.Notify("No EQS query asset (.weqs) selected or found in project.");
 		}
 	}
-	Wui::Tooltip(ctx, { startX + paramLabelW + eqsComboW + 6.0f, curY, 80.0f, 22.0f }, "EQS .weqs");
+	Wui::Tooltip(ctx, { startX + paramLabelW + eqsComboW + 6.0f, curY, eqsBtnW, 22.0f }, Wui::Tr("panel.behaviortree.inspect.tip_open_eqs", "Open in EQS Query Editor (.weqs)"));
 	curY += 30.0f;
-
-curY += 30.0f;
 
 	// =========================================================================
 	// =========================================================================
@@ -5987,7 +5989,8 @@ curY += 30.0f;
 	Wui::WuiTheme openTheme = theme;
 	openTheme.ButtonBg = Wui::WuiColor { 0.18f, 0.32f, 0.65f, 0.95f };
 	openTheme.Border = Wui::WuiColor { 0.35f, 0.65f, 0.95f, 1.0f };
-	if (Wui::Button(ctx, Wui::HashId("inspect.bt.btn_open_editor"), openBtnRect, "Open in BT Editor", openTheme))
+	const std::string openEditorText = Wui::Tr("panel.behaviortree.inspect.btn_open_editor", "Open in BT Editor");
+	if (Wui::Button(ctx, Wui::HashId("inspect.bt.btn_open_editor"), openBtnRect, openEditorText, openTheme))
 	{
 		std::string targetPath = currentPath;
 		if (targetPath.find(".wbt") == std::string::npos && !btAssets.empty())
@@ -5998,29 +6001,31 @@ curY += 30.0f;
 		m_Host.ActivatePanel("behaviortree");
 		m_Host.Notify("Loaded in the Behavior Tree Editor: " + targetPath);
 	}
-	Wui::Tooltip(ctx, openBtnRect, "Open the Behavior Tree workspace to author the tree outline, properties, and blackboard variables");
+	Wui::Tooltip(ctx, openBtnRect, Wui::Tr("panel.behaviortree.inspect.tip_open_editor", "Open the Behavior Tree workspace to author the tree outline, properties, and blackboard variables"));
 	curY += 34.0f;
 
 	const float halfBtnW = (contentW - 6.0f) * 0.5f;
 	Wui::WuiTheme abortTheme = theme;
 	abortTheme.ButtonBg = Wui::WuiColor { 0.55f, 0.20f, 0.15f, 0.90f };
-	if (Wui::Button(ctx, Wui::HashId("inspect.bt.btn_abort_test"), { startX, curY, halfBtnW, 24.0f }, "Abort", abortTheme))
+	const std::string abortText = Wui::Tr("panel.behaviortree.inspect.btn_abort", "Abort");
+	if (Wui::Button(ctx, Wui::HashId("inspect.bt.btn_abort_test"), { startX, curY, halfBtnW, 24.0f }, abortText, abortTheme))
 	{
 		bt->AbortRequested = 1;
 		m_Host.Notify("AI (AbortRequested = 1)");
 	}
-	Wui::Tooltip(ctx, { startX, curY, halfBtnW, 24.0f }, "Decorator");
+	Wui::Tooltip(ctx, { startX, curY, halfBtnW, 24.0f }, Wui::Tr("panel.behaviortree.inspect.tip_abort", "Trigger Decorator flow abort test (AbortRequested = 1)"));
 
 	Wui::WuiTheme resetTheme = theme;
 	resetTheme.ButtonBg = Wui::WuiColor { 0.25f, 0.35f, 0.45f, 0.90f };
-	if (Wui::Button(ctx, Wui::HashId("inspect.bt.btn_reset_test"), { startX + halfBtnW + 6.0f, curY, halfBtnW, 24.0f }, "Reset", resetTheme))
+	const std::string resetText = Wui::Tr("panel.behaviortree.inspect.btn_reset", "Reset");
+	if (Wui::Button(ctx, Wui::HashId("inspect.bt.btn_reset_test"), { startX + halfBtnW + 6.0f, curY, halfBtnW, 24.0f }, resetText, resetTheme))
 	{
 		bt->ClearPath();
 		bt->Status = BehaviorStatus::Inactive;
 		bt->ExecutionTimer = 0.0f;
 		m_Host.Notify("AI");
 	}
-	Wui::Tooltip(ctx, { startX + halfBtnW + 6.0f, curY, halfBtnW, 24.0f }, "Inactive");
+	Wui::Tooltip(ctx, { startX + halfBtnW + 6.0f, curY, halfBtnW, 24.0f }, Wui::Tr("panel.behaviortree.inspect.tip_reset", "Reset current node index and timer (Inactive)"));
 	curY += 32.0f;
 
 	// =========================================================================

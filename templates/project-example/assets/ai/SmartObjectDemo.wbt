@@ -36,7 +36,7 @@ Nodes:
     ParentId: 2
     Kind: Action
     Title: "Claim SmartObject"
-        Description: "Find the nearest available medical station and reserve its slot"
+    Description: "Find the nearest available medical station and reserve its slot"
     ActionType: "SeekSmartObject"
   - Id: 5
     ParentId: 2

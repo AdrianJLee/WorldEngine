@@ -826,6 +826,11 @@ void EditorShell::OpenAsset(const std::string& rawPath)
 		OpenBehaviorTreeEditor(logical);
 		Notify("Opened in the Blackboard Editor: " + logical);
 	}
+	else if (ext == ".weqs" || ext == ".weqsquery")
+	{
+		OpenBehaviorTreeEditor(logical);
+		Notify("Opened in the EQS Query Editor: " + logical);
+	}
 	else if (ext == ".wanimgraph")
 	{
 		OpenAnimGraph(logical);

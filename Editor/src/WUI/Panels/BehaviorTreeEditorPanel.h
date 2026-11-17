@@ -28,14 +28,8 @@ namespace World
 		~BehaviorTreeEditorPanel() override = default;
 
 		const char* Id() const override { return "behaviortree"; }
-		const char* Title() const override
-		{
-			if (m_Mode == EditorMode::Blackboard)
-				return m_Dirty ? "Blackboard Editor *" : "Blackboard Editor";
-			if (m_Mode == EditorMode::EQSQuery)
-				return m_Dirty ? "EQS Query Editor *" : "EQS Query Editor";
-			return m_Dirty ? "Behavior Tree *" : "Behavior Tree";
-		}
+		const char* Title() const override { return m_PanelTitle.c_str(); }
+		void UpdateTitle();
 
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
 		bool OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt) override;
@@ -105,6 +99,7 @@ namespace World
 
 		ViewTab m_ActiveTab = ViewTab::TreeOutline;
 		std::string m_StatusFeedback;
+		std::string m_PanelTitle = "Behavior Tree";
 
 		static const char* NodeKindToString(BTNodeKind kind);
 		static const char* NodeKindToBadge(BTNodeKind kind);

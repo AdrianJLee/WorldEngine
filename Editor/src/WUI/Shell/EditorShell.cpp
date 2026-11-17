@@ -1341,6 +1341,12 @@ std::string EditorShell::PanelTitle(const std::string& id) const{
 		if (IsPluginPanelId(id) && m_PluginEditorHost)
 			if (const std::string pluginTitle = m_PluginEditorHost->PanelTitle(id); !pluginTitle.empty())
 				return pluginTitle;
+		if (id == "behaviortree")
+		{
+			const auto it = m_PanelRegistry.find(id);
+			if (it != m_PanelRegistry.end())
+				return it->second->Title();
+		}
 		if (const auto found = titles.find(id); found != titles.end())
 			return Wui::Tr(found->second.first, found->second.second);
 		const auto it = m_PanelRegistry.find(id);
