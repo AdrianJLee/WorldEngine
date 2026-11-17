@@ -884,6 +884,8 @@ namespace World
 		const std::string trimmed = TrimCopy(text);
 		if (trimmed.empty())
 			return {};
+		if (trimmed.rfind("engine/", 0) == 0 || trimmed.rfind("Engine/", 0) == 0)
+			return World::Paths::EngineContentRoot() / trimmed.substr(7);
 		std::filesystem::path path(trimmed);
 		if (path.is_relative())
 		{

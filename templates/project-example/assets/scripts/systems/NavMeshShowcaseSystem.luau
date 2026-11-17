@@ -17,57 +17,40 @@ local TERRAIN_TAG = "Showcase Terrain"
 
 local selectedAgentTag = AGENT_TAG
 
-local inScope = false
-if SceneScope and type(SceneScope.owns) == "function" then
-    inScope = SceneScope.owns(AGENT_TAG) or SceneScope.owns(CAMERA_TAG) or SceneScope.owns(BARRICADE_TAG)
-else
-    local q = ecs:Query({ "TagComponent" })
-    if q and type(q.Each) == "function" then
-        q:Each(function(_e, tag)
-            if tag.Tag == AGENT_TAG or tag.Tag == CAMERA_TAG or tag.Tag == BARRICADE_TAG then
-                inScope = true
-            end
-        end)
-    end
-end
-
-if not inScope then
-    return
-end
 
 local BEACONS = {
     {
-        Name = "Plateau Hilltop (Plateau Hilltop)",
+        Name = "Plateau Hilltop",
         Pos = vec3.new(16.0, 5.5, 32.0),
         Description = "West plateau summit, reached by the gentle south ramp",
     },
     {
-        Name = "Valley Exit (Valley Exit)",
+        Name = "Valley Exit",
         Pos = vec3.new(32.0, 0.0, 52.0),
         Description = "North valley exit; direct route when open, detour over the plateau when blocked",
     },
     {
-        Name = "Rocky Outpost (Rocky Outpost)",
+        Name = "Rocky Outpost",
         Pos = vec3.new(48.0, 2.5, 32.0),
         Description = "East terrace connected to base camp and the valley exit by gravel paths",
     },
     {
-        Name = "Base Camp (Base Camp)",
+        Name = "Base Camp",
         Pos = vec3.new(32.0, 0.0, 12.0),
         Description = "Flat open ground to the south and the agent spawn",
     },
     {
-        Name = "Arch Tunnel (Arch Tunnel (1.3m clearance))",
+        Name = "Arch Tunnel (1.3m clearance)",
         Pos = vec3.new(27.8, 0.1, 33.0),
         Description = "Low stone tunnel with 1.3m clearance. Small (0.9m) or crouched (0.9m) characters pass; a standing 1.8m character is blocked",
     },
     {
-        Name = "Overhead Viaduct (Overhead Viaduct (4m))",
+        Name = "Overhead Viaduct (4m)",
         Pos = vec3.new(31.0, 4.2, 40.0),
         Description = "3D viaduct 4.0m above the valley, spanning the east and west plateaus and ramps",
     },
     {
-        Name = "Underbridge Stream (Underbridge Stream (0m))",
+        Name = "Underbridge Stream (0m)",
         Pos = vec3.new(32.0, 0.1, 45.5),
         Description = "Stream passage directly beneath the viaduct, layered below the bridge deck without interference",
     },
@@ -200,12 +183,12 @@ end
 ecs:AddSystem("NavMeshShowcaseSystem", "Update", function(dt: number)
     if inScope == nil then
         if SceneScope and type(SceneScope.owns) == "function" then
-            inScope = SceneScope.owns(AGENT_TAG) or SceneScope.owns(CAMERA_TAG) or SceneScope.owns(BARRICADE_TAG)
+            inScope = SceneScope.owns("NavMesh Showcase Stage")
         else
             local found = false
             local q = ecs:Query({ "TagComponent" })
             q:Each(function(_e, tag)
-                if tag.Tag == AGENT_TAG or tag.Tag == CAMERA_TAG or tag.Tag == BARRICADE_TAG then
+                if tag.Tag == "NavMesh Showcase Stage" then
                     found = true
                 end
             end)
@@ -591,6 +574,7 @@ ui.onDraw(function()
     ui.text(40, 516, "- Clearance: NavMeshAreaModifierComponent filters by ClearanceHeight", 10)
     ui.text(40, 532, "- Body sizes: a 0.9m gnome passes the 1.3m arch; a 1.8m mannequin must crouch", 10)
     ui.text(40, 548, "- Dynamic carving: sub-millisecond blocking detection and repathing", 10)
+end)
 
 ecs:AddTeardownSystem("NavMeshShowcaseTeardown", function()
     initialized = false

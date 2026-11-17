@@ -1,0 +1,25 @@
+ChunkID: 0
+Entity:
+  World::UUIDComponent:
+    ID:
+      m_UUID: 990000000000000007
+  World::TagComponent:
+    Tag: Magic Portal Emitter
+  World::TransformComponent:
+    Location: [-5.5, 1.2, -2.5]
+    Rotation: [0, 0, 0]
+    Scale: [1, 1, 1]
+  World::VfxComponent:
+    Effect: "vfx/magic_portal.wvfx"
+    TintColor: [1, 1, 1, 1]
+    PlaybackSpeed: 1.0
+    Intensity: 1.0
+    WarmupTime: 1.0
+    CullDistance: 70.0
+    Seed: 777
+    PlaybackState: 1
+    PlayOnAwake: true
+    Looping: true
+    PauseWhenOffscreen: true
+  World::LevelEntityComponent:
+    DataLayerMask: 2

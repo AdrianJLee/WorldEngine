@@ -23,8 +23,8 @@ Emitters:
       LockToXY: false
       MeshPath: ""
     Material:
-      TexturePath: textures/particles/electric_beam.wtex
-      MaterialPath: materials/particles/particle_additive.wmat
+      TexturePath: engine/textures/particles/electric_beam.wtex
+      MaterialPath: engine/materials/particles/particle_additive.wmat
       BlendMode: Additive
       FacingMode: StretchedVelocity
       EmissiveBoost: 7
@@ -648,8 +648,8 @@ Emitters:
       LockToXY: false
       MeshPath: ""
     Material:
-      TexturePath: textures/particles/electric_beam.wtex
-      MaterialPath: materials/particles/particle_additive.wmat
+      TexturePath: engine/textures/particles/electric_beam.wtex
+      MaterialPath: engine/materials/particles/particle_additive.wmat
       BlendMode: Additive
       FacingMode: StretchedVelocity
       EmissiveBoost: 5.5
@@ -1273,8 +1273,8 @@ Emitters:
       LockToXY: false
       MeshPath: ""
     Material:
-      TexturePath: textures/particles/electric_beam.wtex
-      MaterialPath: materials/particles/particle_additive.wmat
+      TexturePath: engine/textures/particles/electric_beam.wtex
+      MaterialPath: engine/materials/particles/particle_additive.wmat
       BlendMode: Additive
       FacingMode: StretchedVelocity
       EmissiveBoost: 5
@@ -1898,8 +1898,8 @@ Emitters:
       LockToXY: false
       MeshPath: ""
     Material:
-      TexturePath: textures/particles/spark_glow.wtex
-      MaterialPath: materials/particles/particle_additive.wmat
+      TexturePath: engine/textures/particles/spark_glow.wtex
+      MaterialPath: engine/materials/particles/particle_additive.wmat
       BlendMode: Additive
       FacingMode: Billboard
       EmissiveBoost: 6
@@ -2464,8 +2464,8 @@ Emitters:
       LockToXY: false
       MeshPath: ""
     Material:
-      TexturePath: textures/particles/spark_glow.wtex
-      MaterialPath: materials/particles/particle_additive.wmat
+      TexturePath: engine/textures/particles/spark_glow.wtex
+      MaterialPath: engine/materials/particles/particle_additive.wmat
       BlendMode: Additive
       FacingMode: StretchedVelocity
       EmissiveBoost: 6

@@ -52,6 +52,19 @@ namespace World
 				tokens += token;
 			}
 
+			void ResolveTextureRootAndRel(const std::string& normalized,
+				std::filesystem::path& outRoot, std::string& outRel)
+			{
+				if (normalized.rfind("engine/", 0) == 0)
+				{
+					outRoot = World::Paths::EngineContentRoot();
+					outRel = normalized.substr(7);
+					return;
+				}
+				outRoot = ContentRootPath();
+				outRel = normalized;
+			}
+
 			//
 			void AddBadges(TextureRefFacts& facts, const std::string& normalized)
 			{
@@ -81,7 +94,10 @@ namespace World
 					? (facts.AssetExists && facts.Readable) : facts.SourceExists;
 				if (!judgeArtifact)
 					return;
-				switch (InspectTextureArtifact(ContentRootPath(), normalized, nullptr).State)
+				std::filesystem::path artifactRoot;
+				std::string artifactRel;
+				ResolveTextureRootAndRel(normalized, artifactRoot, artifactRel);
+				switch (InspectTextureArtifact(artifactRoot, artifactRel, nullptr).State)
 				{
 					case TextureArtifactState::Fresh: AppendBadge(facts.Badges, "baked"); break;
 					case TextureArtifactState::Stale: AppendBadge(facts.Badges, "stale"); break;
@@ -135,26 +151,31 @@ namespace World
 			{
 				std::vector<TextureRefEntry> entries;
 				std::error_code ec;
-				const std::filesystem::path root = ContentRootPath();
-				if (!std::filesystem::exists(root, ec))
-					return entries;
 				std::vector<std::string> assetPaths;
 				std::vector<std::string> sourcePaths;
-				for (const std::filesystem::directory_entry& entry : std::filesystem::recursive_directory_iterator(root,
-					std::filesystem::directory_options::skip_permission_denied, ec))
+				const auto scanRoot = [&](const std::filesystem::path& scanDir, const std::string& prefix)
 				{
-					if (!entry.is_regular_file(ec))
-						continue;
-					const std::string extension = LowerExtension(entry.path().generic_string());
-					const bool asset = extension == ".wtex";
-					if (!asset && !IsTextureSourceExtension(extension))
-						continue;
-					const std::filesystem::path relative = std::filesystem::relative(entry.path(), root, ec);
-					if (ec)
-						continue;
-					const std::string logical = MaterialLibrary::NormalizePath(relative.generic_string());
-					(asset ? assetPaths : sourcePaths).push_back(logical);
-				}
+					std::error_code scanEc;
+					if (!std::filesystem::exists(scanDir, scanEc))
+						return;
+					for (const std::filesystem::directory_entry& entry : std::filesystem::recursive_directory_iterator(scanDir,
+						std::filesystem::directory_options::skip_permission_denied, scanEc))
+					{
+						if (!entry.is_regular_file(scanEc))
+							continue;
+						const std::string extension = LowerExtension(entry.path().generic_string());
+						const bool asset = extension == ".wtex";
+						if (!asset && !IsTextureSourceExtension(extension))
+							continue;
+						const std::filesystem::path relative = std::filesystem::relative(entry.path(), scanDir, scanEc);
+						if (scanEc)
+							continue;
+						const std::string logical = MaterialLibrary::NormalizePath(prefix + relative.generic_string());
+						(asset ? assetPaths : sourcePaths).push_back(logical);
+					}
+				};
+				scanRoot(ContentRootPath(), "");
+				scanRoot(World::Paths::EngineContentRoot(), "engine/");
 				std::sort(assetPaths.begin(), assetPaths.end());
 				std::sort(sourcePaths.begin(), sourcePaths.end());
 
@@ -211,15 +232,17 @@ namespace World
 				if (part == "..")
 					facts.InContentRoot = false;
 			facts.IsAsset = IsTextureAssetPath(normalized);
-			const std::filesystem::path root = ContentRootPath();
-			const std::filesystem::path file = declared.is_absolute() ? declared : root / declared;
+			std::filesystem::path root;
+			std::string relPath;
+			ResolveTextureRootAndRel(normalized, root, relPath);
+			const std::filesystem::path file = declared.is_absolute() ? declared : root / std::filesystem::path(relPath);
 			std::error_code fileError;
 			if (facts.IsAsset)
 			{
 				facts.AssetExists = std::filesystem::is_regular_file(file, fileError);
 				if (!facts.AssetExists)
 					return facts;
-				const TextureAssetDocument document = LoadTextureAssetDocument(root, normalized);
+				const TextureAssetDocument document = LoadTextureAssetDocument(root, relPath);
 				facts.Container = document.Container;
 				facts.Legacy = document.Exists && !document.Container;
 				facts.Readable = document.Valid;
@@ -229,7 +252,7 @@ namespace World
 					return facts;
 				}
 				TextureSourceResolution resolution;
-				if (!ResolveTextureSource(root, normalized, document.Settings, resolution))
+				if (!ResolveTextureSource(root, relPath, document.Settings, resolution))
 				{
 					facts.Error = resolution.Error;
 					facts.Legacy = true;

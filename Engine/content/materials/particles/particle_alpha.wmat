@@ -6,7 +6,7 @@ BaseColor: [1, 1, 1, 1]
 Metallic: 0
 Roughness: 0.8
 Emissive: [0, 0, 0]
-AlbedoTexture: "textures/particles/smoke_puff.wtex"
+AlbedoTexture: "engine/textures/particles/smoke_puff.wtex"
 NormalTexture: ""
 BlendMode: Transparent
 DoubleSided: true

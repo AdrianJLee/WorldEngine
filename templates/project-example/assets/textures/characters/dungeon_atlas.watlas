@@ -1,4 +1,4 @@
-TexturePath: assets/textures/Icon.wtex
+TexturePath: textures/characters/dungeon_tileset.wtex
 Width: 256
 Height: 256
 Sprites:

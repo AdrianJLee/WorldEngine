@@ -51,6 +51,7 @@ std::string EllipsizeToWidth(const WuiContext& ctx, std::string_view text, float
 
 	}
 void DrawPanelSurface(WuiContext& ctx, const WuiRect& rect, const WuiTheme& theme);
+void RecordAutoPopupRect(WuiContext& ctx, const WuiRect& rect);
 
 void Panel(WuiContext& ctx, const WuiRect& rect, const std::string& title, const WuiTheme& theme);
 

@@ -25,7 +25,7 @@ Entity:
     Hysteresis: 2.0
     LODBias: 1.0
     ForcedLOD: -1
-    MaxLODLevel: 7
+    MaxLODLevel: 0
     CurrentLOD: 0
     EnableCrossFade: 1
   World::LevelEntityComponent:

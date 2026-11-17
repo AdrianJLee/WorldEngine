@@ -5,11 +5,11 @@ links, random wander, and line-of-sight checks with a generic mannequin agent.
 
 ## Open
 
-- Editor: double-click `scenes/GenericNavigation.wlevel` in Levels.
+- Editor: double-click `scenes/GenericNavigationShowcase.wlevel` in Levels.
 - Runtime:
   ```powershell
-  $env:WLD_START_SCENE="scenes/GenericNavigation.wlevel"
-  .\build\x64-Debug\bin\Runtime.exe --project templates/project-example
+  $env:WLD_START_SCENE="scenes/GenericNavigationShowcase.wlevel"
+  .\build\x64-Debug\Runtime\Debug\Runtime.exe --project templates/project-example
   ```
 
 The scene ships with a pre-baked NavMesh and loads it automatically.

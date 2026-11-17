@@ -1,0 +1,13 @@
+ChunkID: 0
+Entity:
+  World::UUIDComponent:
+    ID:
+      m_UUID: 950000000000000024
+  World::TagComponent:
+    Tag: "MeshLOD Showcase Stage"
+  World::TransformComponent:
+    Location: [0, 0, 0]
+    Rotation: [0, 0, 0]
+    Scale: [1, 1, 1]
+  World::LevelEntityComponent:
+    DataLayerMask: 1

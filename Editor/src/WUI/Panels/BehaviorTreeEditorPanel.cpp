@@ -214,6 +214,17 @@ namespace World
 	{
 		std::string logical = logicalPath;
 		std::replace(logical.begin(), logical.end(), '\\', '/');
+		if (logical.rfind("engine/", 0) == 0 || logical.rfind("Engine/", 0) == 0)
+		{
+			std::error_code engEc;
+			const auto& engineRoot = Paths::EngineContentRoot();
+			if (!engineRoot.empty())
+			{
+				std::filesystem::path fromEngine = engineRoot / logical.substr(7);
+				if (std::filesystem::exists(fromEngine, engEc) && std::filesystem::is_regular_file(fromEngine, engEc))
+					return std::filesystem::absolute(fromEngine);
+			}
+		}
 		if (logical.rfind("assets/", 0) == 0)
 			logical = logical.substr(7);
 
@@ -965,7 +976,11 @@ namespace World
 			{
 				m_Mode = EditorMode::BehaviorTree;
 				m_ActiveTab = ViewTab::TreeOutline;
-				LoadAsset("assets/ai/SmartObjectDemo.wbt");
+				const auto& bts = Editor::AssetCatalog::PathsFor(EditorAssetKind::BehaviorTree);
+				if (!bts.empty())
+					LoadAsset(bts[0]);
+				else
+					SetDefaultTemplate();
 			}
 			curX += 138.0f;
 		}
@@ -979,7 +994,11 @@ namespace World
 			{
 				m_Mode = EditorMode::BehaviorTree;
 				m_ActiveTab = ViewTab::TreeOutline;
-				LoadAsset("assets/ai/SmartObjectDemo.wbt");
+				const auto& bts = Editor::AssetCatalog::PathsFor(EditorAssetKind::BehaviorTree);
+				if (!bts.empty())
+					LoadAsset(bts[0]);
+				else
+					SetDefaultTemplate();
 			}
 			curX += 138.0f;
 		}
@@ -1013,14 +1032,24 @@ namespace World
 			Wui::Label(ctx, { curX, curY + 4.0f }, "(.wbb):", theme.TextMuted, theme.FontSizeSmall);
 			curX += 95.0f;
 			std::vector<std::string> bbAssets = Editor::AssetCatalog::PathsFor(EditorAssetKind::Blackboard);
-			if (bbAssets.empty())
-				bbAssets.push_back("assets/ai/DefaultEnemyBlackboard.wbb");
 			bbAssets.insert(bbAssets.begin(), "(None / embedded fallback blackboard)");
 
 			int currentBbIdx = 0;
+			std::string normBoundBb = m_BoundBlackboardPath;
+			std::replace(normBoundBb.begin(), normBoundBb.end(), '\\', '/');
+			if (normBoundBb.rfind("assets/", 0) == 0)
+				normBoundBb = normBoundBb.substr(7);
 			for (size_t b = 1; b < bbAssets.size(); ++b)
 			{
-				if (bbAssets[b] == m_BoundBlackboardPath) { currentBbIdx = static_cast<int>(b); break; }
+				std::string normCand = bbAssets[b];
+				std::replace(normCand.begin(), normCand.end(), '\\', '/');
+				if (normCand.rfind("assets/", 0) == 0)
+					normCand = normCand.substr(7);
+				if (bbAssets[b] == m_BoundBlackboardPath || (!normBoundBb.empty() && normCand == normBoundBb))
+				{
+					currentBbIdx = static_cast<int>(b);
+					break;
+				}
 			}
 
 			if (Wui::Combo(ctx, Wui::HashId("bt.tb.bound_bb_combo"), { curX, curY, 180.0f, btnH }, "Blackboard Asset", bbAssets, currentBbIdx, theme))
@@ -1667,17 +1696,9 @@ namespace World
 				if (g_EQSPreviewState.ConfigTab == 0)
 				{
 					std::vector<std::string> availableWeqs = Editor::AssetCatalog::PathsFor(EditorAssetKind::EQSQuery);
-					if (availableWeqs.empty())
-					{
-						availableWeqs = {
-							"assets/ai/DefaultTacticalCover.weqs",
-							"assets/ai/DefaultFlank.weqs",
-							"assets/ai/DefaultRetreat.weqs",
-							"assets/ai/DefaultSniper.weqs"
-						};
-					}
+					availableWeqs.insert(availableWeqs.begin(), "(None)");
 					int currentWeqsIdx = -1;
-					for (size_t wi = 0; wi < availableWeqs.size(); ++wi)
+					for (size_t wi = 1; wi < availableWeqs.size(); ++wi)
 					{
 						if (availableWeqs[wi] == node->StringParam)
 						{
@@ -1689,13 +1710,12 @@ namespace World
 					{
 						if (!node->StringParam.empty() && node->StringParam.rfind(".weqs") != std::string::npos)
 						{
-							availableWeqs.insert(availableWeqs.begin(), node->StringParam);
-							currentWeqsIdx = 0;
+							availableWeqs.insert(availableWeqs.begin() + 1, node->StringParam);
+							currentWeqsIdx = 1;
 						}
 						else
 						{
 							currentWeqsIdx = 0;
-							node->StringParam = availableWeqs[0];
 						}
 					}
 
@@ -1707,7 +1727,7 @@ namespace World
 					{
 						if (chosenWeqs >= 0 && chosenWeqs < static_cast<int>(availableWeqs.size()))
 						{
-							node->StringParam = availableWeqs[chosenWeqs];
+							node->StringParam = (chosenWeqs == 0) ? std::string() : availableWeqs[chosenWeqs];
 							m_Dirty = true;
 						}
 					}
@@ -1716,7 +1736,10 @@ namespace World
 					if (Wui::Button(ctx, Wui::HashId((std::string("bt.act.btn_open_weqs_edit.") + std::to_string(node->Id)).c_str()),
 						{ startX + labelW + pickComboW + 6.0f, cardY, 104.0f, 22.0f }, "[Open in Workspace]", theme))
 					{
-						LoadAsset(weqsPath);
+						if (!weqsPath.empty())
+							LoadAsset(weqsPath);
+						else
+							m_StatusFeedback = "No EQS query asset (.weqs) selected.";
 					}
 					cardY += 28.0f;
 
@@ -1724,6 +1747,8 @@ namespace World
 					if (Wui::Button(ctx, Wui::HashId((std::string("bt.act.eqs_btn_export.") + std::to_string(node->Id)).c_str()),
 						{ startX + labelW, cardY, opBtnW, 22.0f }, ".weqs", theme))
 					{
+						if (weqsPath.empty())
+							weqsPath = "ai/" + m_AssetName + "_Query.weqs";
 						node->StringParam = weqsPath;
 						std::filesystem::path phys = ResolvePhysicalPath(weqsPath);
 						EQS::EQSAsset exportAsset;
@@ -1761,37 +1786,44 @@ namespace World
 					if (Wui::Button(ctx, Wui::HashId((std::string("bt.act.eqs_btn_load.") + std::to_string(node->Id)).c_str()),
 						{ startX + labelW + opBtnW + 8.0f, cardY, opBtnW, 22.0f }, ".weqs", theme))
 					{
-						node->StringParam = weqsPath;
-						std::filesystem::path phys = ResolvePhysicalPath(weqsPath);
-						EQS::EQSAsset importAsset;
-						if (importAsset.LoadFromFile(phys.string()))
+						if (weqsPath.empty())
 						{
-							g_EQSPreviewState.PipelineTests.clear();
-							for (const auto& td : importAsset.Tests)
+							m_StatusFeedback = "No EQS query asset (.weqs) selected.";
+						}
+						else
+						{
+							node->StringParam = weqsPath;
+							std::filesystem::path phys = ResolvePhysicalPath(weqsPath);
+							EQS::EQSAsset importAsset;
+							if (importAsset.LoadFromFile(phys.string()))
 							{
-								EQSTestItem item;
-								item.Name = td.Name;
-								item.Weight = td.Weight;
-								item.IdealValue = td.IdealValue;
-								item.FilterMin = td.FilterMin;
-								item.FilterMax = td.FilterMax;
-								item.Curve = static_cast<uint8_t>(td.Curve);
-								item.Purpose = static_cast<uint8_t>(td.Purpose);
-								item.Enabled = td.Enabled;
-								if (td.TestType == "Distance") item.Type = 0;
-								else if (td.TestType == "Trace" || td.TestType == "TraceLOS") item.Type = 1;
-								else if (td.TestType == "Dot" || td.TestType == "DotAngle") item.Type = 2;
-								else if (td.TestType == "WallProximity") item.Type = 3;
-								else if (td.TestType == "Height") item.Type = 4;
-								else if (td.TestType == "Overlap") item.Type = 5;
-								else if (td.TestType == "FriendlyPenalty") item.Type = 6;
-								else if (td.TestType == "CoverReservation") item.Type = 7;
-								else if (td.TestType == "Scripted") item.Type = 8;
-								g_EQSPreviewState.PipelineTests.push_back(item);
+								g_EQSPreviewState.PipelineTests.clear();
+								for (const auto& td : importAsset.Tests)
+								{
+									EQSTestItem item;
+									item.Name = td.Name;
+									item.Weight = td.Weight;
+									item.IdealValue = td.IdealValue;
+									item.FilterMin = td.FilterMin;
+									item.FilterMax = td.FilterMax;
+									item.Curve = static_cast<uint8_t>(td.Curve);
+									item.Purpose = static_cast<uint8_t>(td.Purpose);
+									item.Enabled = td.Enabled;
+									if (td.TestType == "Distance") item.Type = 0;
+									else if (td.TestType == "Trace" || td.TestType == "TraceLOS") item.Type = 1;
+									else if (td.TestType == "Dot" || td.TestType == "DotAngle") item.Type = 2;
+									else if (td.TestType == "WallProximity") item.Type = 3;
+									else if (td.TestType == "Height") item.Type = 4;
+									else if (td.TestType == "Overlap") item.Type = 5;
+									else if (td.TestType == "FriendlyPenalty") item.Type = 6;
+									else if (td.TestType == "CoverReservation") item.Type = 7;
+									else if (td.TestType == "Scripted") item.Type = 8;
+									g_EQSPreviewState.PipelineTests.push_back(item);
+								}
+								g_EQSPreviewState.QueryRadius = importAsset.GeneratorDesc.Radius;
+								node->FloatParam = importAsset.GeneratorDesc.Radius;
+								m_StatusFeedback = ".weqs :" + weqsPath;
 							}
-							g_EQSPreviewState.QueryRadius = importAsset.GeneratorDesc.Radius;
-							node->FloatParam = importAsset.GeneratorDesc.Radius;
-							m_StatusFeedback = ".weqs :" + weqsPath;
 						}
 					}
 					cardY += 28.0f;

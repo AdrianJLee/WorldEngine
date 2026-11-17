@@ -2,6 +2,13 @@
 -- =============================================================================
 -- =============================================================================
 
+local SceneScope = nil
+local okScope, scopeLib = pcall(function() return ecs:RequireLib("scene_scope") end)
+if okScope and type(scopeLib) == "table" then
+    SceneScope = scopeLib
+end
+
+local inScope: boolean? = nil
 local initialized = false
 local cameraEntity = nil
 local cameraTr = nil
@@ -11,6 +18,12 @@ local lastKey2 = false
 local lastSpace = false
 
 ecs:AddSystem("DecalConvexShowcaseSystem", "Update", function(dt: number)
+    if inScope == nil then
+        inScope = SceneScope and SceneScope.owns("Decal Convex Showcase Stage") or false
+    end
+    if not inScope then
+        return
+    end
     if not cameraEntity then
         local q = ecs:Query({ "TagComponent", "TransformComponent" })
         q:Each(function(e, tag, tr)
@@ -68,6 +81,7 @@ ecs:AddSystem("DecalConvexShowcaseSystem", "Update", function(dt: number)
 end)
 
 ecs:AddTeardownSystem("DecalConvexShowcaseTeardown", function()
+    inScope = nil
     initialized = false
     cameraEntity = nil
     cameraTr = nil

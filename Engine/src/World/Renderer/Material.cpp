@@ -815,22 +815,31 @@ namespace World
 			std::filesystem::path ResolveOnDisk(const std::string& path, bool forWrite)
 			{
 				std::error_code ec;
-				const std::filesystem::path candidate =
-					World::Paths::AssetRoot() / path;
-				if (forWrite || std::filesystem::exists(candidate, ec))
-					return candidate;
-				if (!forWrite)
+				std::string norm = path;
+				for (char& ch : norm)
 				{
-					std::string s = path;
-					if (s.rfind("engine/", 0) == 0 || s.rfind("Engine/", 0) == 0)
-						s = s.substr(7);
-					std::filesystem::path engCand1 = World::Paths::EngineContentRoot() / path;
-					if (std::filesystem::exists(engCand1, ec))
-						return engCand1;
-					std::filesystem::path engCand2 = World::Paths::EngineContentRoot() / s;
-					if (std::filesystem::exists(engCand2, ec))
-						return engCand2;
+					if (ch == '\\')
+						ch = '/';
 				}
+				std::string engineSubpath;
+				if (norm.rfind("engine/content/", 0) == 0 || norm.rfind("Engine/content/", 0) == 0)
+					engineSubpath = norm.substr(15);
+				else if (norm.rfind("engine/", 0) == 0 || norm.rfind("Engine/", 0) == 0)
+					engineSubpath = norm.substr(7);
+
+				if (!engineSubpath.empty())
+				{
+					const std::filesystem::path engCand = World::Paths::EngineContentRoot() / engineSubpath;
+					if (forWrite || std::filesystem::exists(engCand, ec))
+						return engCand;
+					return {};
+				}
+				if (forWrite)
+					return World::Paths::AssetRoot() / path;
+
+				const std::filesystem::path candidate = World::Paths::AssetRoot() / path;
+				if (std::filesystem::exists(candidate, ec))
+					return candidate;
 				return {};
 			}
 		}

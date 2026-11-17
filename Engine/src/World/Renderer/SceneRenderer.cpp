@@ -2028,8 +2028,22 @@ WLD_CORE_INFO("[msaa] Scene render pass: color / entity ID / depth {0}x MSAA, re
 			const glm::mat4 local = transform.GetLocalMatrix();
 			return *ResolveSpriteRenderMatrix(*m_ActiveScene, entity, local);
 		};
-		const auto spriteTextureOf = [this](const SpriteComponent& sprite)
+		const auto spriteTextureOf = [this](const SpriteComponent& sprite) -> Rhi::Handle<Rhi::Texture>
 		{
+			if (sprite.Texture.HasPath())
+			{
+				const std::string& path = StringPool::Get().PathOf(sprite.Texture.Path);
+				if (path.length() >= 7 && path.compare(path.length() - 7, 7, ".watlas") == 0)
+				{
+					auto atlas = TextureAtlas::GetOrLoad(path);
+					if (atlas && !atlas->GetTexturePath().empty())
+					{
+						PathId atlasTexPath = StringPool::Get().InternPath(atlas->GetTexturePath());
+						return TextureLibrary::Get().Get(atlasTexPath, true);
+					}
+					return nullptr;
+				}
+			}
 			return ResolveTextureAsset(sprite.Texture);
 		};
 		{
@@ -2074,18 +2088,20 @@ WLD_CORE_INFO("[msaa] Scene render pass: color / entity ID / depth {0}x MSAA, re
 			for (const auto& item : items)
 			{
 				auto [transform, sprite] = group.get<TransformComponent, SpriteComponent>(item.entity);
-				Rhi::Handle<Rhi::Texture> texture = ResolveTextureAsset(sprite.Texture);
+				Rhi::Handle<Rhi::Texture> texture = nullptr;
 				const glm::vec2* texCoords = nullptr;
 				glm::vec2 resolvedCoords[4];
 
-				// If sprite.Texture is a .watlas asset, resolve the atlas sub-texture
+				// If sprite.Texture is a .watlas asset, resolve the atlas sub-texture without feeding .watlas to image codecs
 				std::shared_ptr<TextureAtlas> atlas = nullptr;
 				const SubTexture2D* sub = nullptr;
+				bool isAtlas = false;
 				if (sprite.Texture.HasPath())
 				{
 					const std::string& path = StringPool::Get().PathOf(sprite.Texture.Path);
 					if (path.length() >= 7 && path.compare(path.length() - 7, 7, ".watlas") == 0)
 					{
+						isAtlas = true;
 						atlas = TextureAtlas::GetOrLoad(path);
 						if (atlas)
 						{
@@ -2107,6 +2123,8 @@ WLD_CORE_INFO("[msaa] Scene render pass: color / entity ID / depth {0}x MSAA, re
 						}
 					}
 				}
+				if (!isAtlas)
+					texture = ResolveTextureAsset(sprite.Texture);
 
 				// Support direct spritesheet UV grid slicing via SubTextureName = "__grid:cols:rows:frame"
 				if (!texCoords && sprite.SubTextureName.IsValid())
@@ -3549,7 +3567,25 @@ WLD_CORE_INFO("[msaa] Scene render pass: color / entity ID / depth {0}x MSAA, re
 
 			Rhi::Handle<Rhi::Texture> texture;
 			if (decal.DecalMaterial.HasPath())
-				texture = ResolveTextureAsset(decal.DecalMaterial);
+			{
+				const std::string& decalPath = StringPool::Get().PathOf(decal.DecalMaterial.Path);
+				if (decalPath.length() >= 5 && decalPath.compare(decalPath.length() - 5, 5, ".wmat") == 0)
+				{
+					std::string matErr;
+					if (Ref<Material> mat = ResolveMaterialAsset(decal.DecalMaterial, &matErr))
+					{
+						if (!mat->GetDesc().AlbedoTexture.empty())
+						{
+							const AssetRef albedoRef { StringPool::Get().InternPath(mat->GetDesc().AlbedoTexture), AssetId() };
+							texture = ResolveTextureAsset(albedoRef);
+						}
+					}
+				}
+				else
+				{
+					texture = ResolveTextureAsset(decal.DecalMaterial);
+				}
+			}
 			if (!texture)
 				texture = DecalRenderer::GetDefaultDecalTexture();
 			if (!texture)

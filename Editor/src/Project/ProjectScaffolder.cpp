@@ -238,6 +238,8 @@ namespace World::Editor
 							*error = "cannot resolve template entry: " + entry.path().u8string();
 						return false;
 					}
+					if (relative == kTemplateManifestName)
+						continue;
 					const fs::path target = destination / relative;
 					if (entry.is_directory(ec))
 					{
@@ -272,18 +274,18 @@ namespace World::Editor
 			return true;
 		}
 
-		//   renderer: vulkan
-		//   rendering: culling=true / shadows=false / shadow_map_size=2048 /
+		//   renderer: opengl
+		//   rendering: culling=true / shadows=true / shadow_map_size=2048 /
 		//              max_directional_lights=1 / max_point_lights=7 / gpu_timing=false /
 		//              vsync=true / instancing=true / anisotropy=1 / render_scale=1.0 / msaa=1
 		//   physics:   fixed_step_hz=60 / gravity=-9.81
 		void ApplyStandardSettingDefaults(Asset::ProjectManifest& manifest)
 		{
-			manifest.Renderer = "vulkan";
+			manifest.Renderer = "opengl";
 
 			Asset::RenderingSettings rendering;
 			rendering.Culling = true;
-			rendering.Shadows = false;
+			rendering.Shadows = true;
 			rendering.ShadowMapSize = 2048;
 			rendering.MaxDirectionalLights = 1;
 			rendering.MaxPointLights = 7;

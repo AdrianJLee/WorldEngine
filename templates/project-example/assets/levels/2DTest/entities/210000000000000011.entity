@@ -11,7 +11,7 @@ Entity:
     Scale: [1, 1, 1]
   World::TilemapComponent:
     TintColor: [1, 1, 1, 1]
-    Tilemap: "assets/textures/characters/hex_board.wtilemap"
+    Tilemap: "textures/characters/hex_board.wtilemap"
     CellSize: [1, 1]
     SortingLayer: -5
     OrderInLayer: 0

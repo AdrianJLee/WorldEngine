@@ -13,11 +13,12 @@ Entity:
     Mesh: "engine/models/characters/mannequin.wmodel"
     MeshIndex: 0
     Material: ""
-    CastShadow: true
+    CastShadow: 1
   World::AnimGraphComponent:
     AnimGraphAsset: "engine/animation/mannequin_locomotion.wanimgraph"
     PlaybackSpeed: 1.0
-    RootMotionMode: 0
+    RootMotion: 0
+    EnableRootMotion: 0
     RootMotionScale: 1.0
     CurrentStateHash: 0
   World::FootIkComponent:

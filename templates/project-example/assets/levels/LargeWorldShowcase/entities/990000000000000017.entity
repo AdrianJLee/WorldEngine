@@ -14,12 +14,6 @@ Entity:
     Mode: 0
     RoadWidth: 6.0
     MeshSpacing: 2.5
-    GenerateMesh: 1
-    Points:
-      - [-50.0, 0.0, -50.0]
-      - [ 50.0, 0.0, -50.0]
-      - [ 50.0, 0.0,  50.0]
-      - [-50.0, 0.0,  50.0]
   World::MeshRendererComponent:
     Primitive: 0
     MeshIndex: 0

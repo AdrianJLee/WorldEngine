@@ -439,7 +439,7 @@ namespace World
 				const uint32_t b = a + 1;
 				const uint32_t c = a + vertexColumns;
 				const uint32_t d = c + 1;
-				desc.Indices.insert(desc.Indices.end(), { a, c, b, b, c, d });
+				desc.Indices.insert(desc.Indices.end(), { a, b, c, b, d, c });
 			}
 		}
 		return Create(desc);

@@ -2,6 +2,13 @@
 -- =============================================================================
 -- =============================================================================
 
+local SceneScope = nil
+local okScope, scopeLib = pcall(function() return ecs:RequireLib("scene_scope") end)
+if okScope and type(scopeLib) == "table" then
+    SceneScope = scopeLib
+end
+
+local inScope: boolean? = nil
 local initialized = false
 local cameraEntity = nil
 local cameraTr = nil
@@ -21,6 +28,12 @@ local lastKey5 = false
 local logTimer = 0.0
 
 ecs:AddSystem("MeshLODShowcaseSystem", "Update", function(dt: number)
+    if inScope == nil then
+        inScope = SceneScope and SceneScope.owns("MeshLOD Showcase Stage") or false
+    end
+    if not inScope then
+        return
+    end
     if not cameraEntity then
         local q = ecs:Query({ "TagComponent", "TransformComponent" })
         q:Each(function(e, tag, tr)
@@ -44,7 +57,7 @@ ecs:AddSystem("MeshLODShowcaseSystem", "Update", function(dt: number)
             print("[LOD-SHOWCASE] Pavilion navigation:")
             print("[LOD-SHOWCASE]   [1] -> Pavilion A (foliage: pebbles and bush clusters, Z=26)")
             print("[LOD-SHOWCASE]   [2] -> Pavilion B (character: mannequin, Z=10)")
-            print("[LOD-SHOWCASE]   [3] -> Pavilion C (hard surface: D5 fixture and debris shard, Z=-8)")
+            print("[LOD-SHOWCASE]   [3] -> Pavilion C (hard surface: debris shard and hard-surface LODs, Z=-8)")
             print("[LOD-SHOWCASE]   [4] -> Pavilion D (primitives: sphere and cube, Z=-26)")
             print("[LOD-SHOWCASE]   [5] -> Pavilion E (cull boundary, Z=-46)")
             print("[LOD-SHOWCASE]   [Space] -> toggle automatic LOD fly-through")
@@ -80,7 +93,7 @@ ecs:AddSystem("MeshLODShowcaseSystem", "Update", function(dt: number)
         if k3 and not lastKey3 then
             autoPatrol = false
             cameraTr.Location = vec3.new(0.0, 3.2, -8.0)
-            print("[LOD-SHOWCASE] >>> Teleported to [Pavilion C - Hard Surface (D5 fixture and debris)]")
+            print("[LOD-SHOWCASE] >>> Teleported to [Pavilion C - Hard Surface (Hard Surface Debris Shard)]")
         end
         lastKey3 = k3
 
@@ -171,6 +184,7 @@ ecs:AddSystem("MeshLODShowcaseSystem", "Update", function(dt: number)
 end)
 
 ecs:AddTeardownSystem("MeshLODShowcaseTeardown", function()
+    inScope = nil
     cameraEntity = nil
     cameraTr = nil
     initialized = false

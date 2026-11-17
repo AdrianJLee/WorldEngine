@@ -29,6 +29,27 @@ namespace World
 		}
 
 		
+	static bool TryStripEngineContentPrefix(const std::string& path, std::string& outSubpath)
+	{
+		std::string norm = path;
+		for (char& ch : norm)
+		{
+			if (ch == '\\')
+				ch = '/';
+		}
+		if (norm.rfind("engine/content/", 0) == 0 || norm.rfind("Engine/content/", 0) == 0)
+		{
+			outSubpath = norm.substr(15);
+			return !outSubpath.empty();
+		}
+		if (norm.rfind("engine/", 0) == 0 || norm.rfind("Engine/", 0) == 0)
+		{
+			outSubpath = norm.substr(7);
+			return !outSubpath.empty();
+		}
+		return false;
+	}
+
 	static std::filesystem::path ResolveTextureDiskPath(const std::string& path)
 	{
 		const std::filesystem::path requested(path);
@@ -36,29 +57,26 @@ namespace World
 			return requested;
 
 		std::error_code ec;
+		std::string engineSubpath;
+		if (TryStripEngineContentPrefix(path, engineSubpath))
+		{
+			const auto& engRoot = World::Paths::EngineContentRoot();
+			if (!engRoot.empty())
+			{
+				std::filesystem::path engPath = engRoot / engineSubpath;
+				if (std::filesystem::exists(engPath, ec))
+					return engPath;
+				return engPath;
+			}
+			return requested;
+		}
+
 		std::filesystem::path diskPath = World::Paths::AssetRoot() / path;
 		if (std::filesystem::exists(diskPath, ec))
 			return diskPath;
 
-		std::string norm = path;
-		if (norm.rfind("engine/content/", 0) == 0 || norm.rfind("Engine/content/", 0) == 0)
-			norm = norm.substr(15);
-		else if (norm.rfind("engine/", 0) == 0 || norm.rfind("Engine/", 0) == 0)
-			norm = norm.substr(7);
-		else if (norm.rfind("content/", 0) == 0 || norm.rfind("Content/", 0) == 0)
-			norm = norm.substr(8);
-
-		const auto& engRoot = World::Paths::EngineContentRoot();
-		if (!engRoot.empty())
-		{
-			std::filesystem::path engPath = engRoot / norm;
-			if (std::filesystem::exists(engPath, ec))
-				return engPath;
-
-			std::filesystem::path engPathOrig = engRoot / path;
-			if (std::filesystem::exists(engPathOrig, ec))
-				return engPathOrig;
-		}
+		if (std::filesystem::exists(requested, ec))
+			return requested;
 
 		return diskPath;
 	}
@@ -190,6 +208,34 @@ namespace World
 
 		if (IsTextureAssetPath(path))
 		{
+			std::vector<uint8_t> rawBytes;
+			if (ReadAssetBytes(path, rawBytes) && !rawBytes.empty())
+			{
+				const std::string text(reinterpret_cast<const char*>(rawBytes.data()), rawBytes.size());
+				const std::string marker = std::string(kTextureAssetPayloadMarker);
+				size_t pos = 0;
+				while (pos <= text.size())
+				{
+					const size_t lineEnd = text.find('\n', pos);
+					const size_t end = lineEnd == std::string::npos ? text.size() : lineEnd;
+					std::string_view line(text.data() + pos, end - pos);
+					if (!line.empty() && line.back() == '\r')
+						line.remove_suffix(1);
+					if (line == marker)
+					{
+						const size_t payloadStart = lineEnd == std::string::npos ? text.size() : lineEnd + 1;
+						if (payloadStart < rawBytes.size())
+						{
+							std::vector<uint8_t> payload(rawBytes.begin() + static_cast<std::ptrdiff_t>(payloadStart), rawBytes.end());
+							return LoadTextureDataFromMemory(payload, flipVertically);
+						}
+						break;
+					}
+					if (lineEnd == std::string::npos)
+						break;
+					pos = lineEnd + 1;
+				}
+			}
 			std::filesystem::path assetFile = ResolveTextureDiskPath(path);
 			TextureAssetFile asset;
 			std::string containerError;
@@ -290,22 +336,21 @@ namespace World
 
 		if (IsTextureAssetPath(path))
 		{
-			std::filesystem::path assetFile(path);
-			if (!assetFile.is_absolute())
+			std::vector<uint8_t> rawBytes;
+			if (ReadAssetBytes(path, rawBytes) && !rawBytes.empty())
 			{
-				std::error_code ec;
-				std::filesystem::path cand = World::Paths::AssetRoot() / path;
-				if (std::filesystem::exists(cand, ec))
-					assetFile = cand;
-				else
+				const std::string text(reinterpret_cast<const char*>(rawBytes.data()), rawBytes.size());
+				if (text.find(kTextureAssetPayloadMarker) != std::string::npos)
 				{
-					std::filesystem::path engCand = World::Paths::EngineContentRoot() / path;
-					if (std::filesystem::exists(engCand, ec))
-						assetFile = engCand;
-					else
-						assetFile = cand;
+					TextureData decoded = LoadTextureData(path, flipVertically);
+					if (decoded.Valid)
+					{
+						asset.Source = std::move(decoded);
+						return asset;
+					}
 				}
 			}
+			const std::filesystem::path assetFile = ResolveTextureDiskPath(path);
 			TextureAssetFile container;
 			std::string containerError;
 			if (LoadTextureAssetFile(assetFile, container, containerError) && !container.Payload.empty())

@@ -14,7 +14,7 @@ Entity:
     Color: [0.95, 0.55, 0.15, 1.0]
     Mesh: "engine/models/debris_shard.wmodel"
   World::RigidBody3DComponent:
-    BodyType: 0
+    Type: 2
     Mass: 12.0
     Restitution: 0.2
     Friction: 0.6

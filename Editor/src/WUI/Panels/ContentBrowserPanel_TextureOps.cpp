@@ -15,7 +15,12 @@ bool ContentBrowserPanel::LogicalPathFor(const std::filesystem::path& path, std:
 		if (relativeError || relative.empty())
 			return false;
 		if (outLogical)
-			*outLogical = relative.generic_string();
+		{
+			std::string logical = relative.generic_string();
+			if (m_Model.Scope == BrowserRootScope::EngineContent && logical.rfind("engine/", 0) != 0)
+				logical = "engine/" + logical;
+			*outLogical = logical;
+		}
 		return true;
 	}
 
@@ -815,13 +820,10 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 				: glm::vec2 { rect.X + 6.0f, rect.Y + 32.0f };
 			ctx.OpenPopup(toolbarPopup);
 		}
-		if (ctx.IsPopupOpen(toolbarPopup))
+		Wui::WuiRect tbPanel {};
+		if (Wui::BeginAutoPopup(ctx, toolbarPopup, m_ToolbarMenuPos, 236.0f, &tbPanel, theme, 4.0f, 7.0f * 22.0f + 8.0f))
 		{
-			const float menuW = 236.0f;
 			const float itemH = 22.0f;
-			const int itemCount = 7;
-			const Wui::WuiRect menuRect { m_ToolbarMenuPos.x, m_ToolbarMenuPos.y, menuW,
-				itemH * static_cast<float>(itemCount) + 8.0f };
 			const auto goForward = [this]
 			{
 				if (m_Model.HistoryIndex >= static_cast<int>(m_Model.History.size()) - 1)
@@ -837,14 +839,11 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 				if (m_Model.Search[0])
 					UpdateSearch();
 			};
-			ctx.PushOverlay();
-			Wui::DrawPanelSurface(ctx, menuRect, theme);
-			ctx.RegisterOverlayRect(menuRect);
 			int hoveredIndex = -1;
 			auto item = [&](int index, const std::string& label, bool enabled, std::function<void()> action)
 			{
-				const Wui::WuiRect row { menuRect.X + 4.0f,
-					menuRect.Y + 4.0f + itemH * static_cast<float>(index), menuW - 8.0f, itemH };
+				const Wui::WuiRect row { tbPanel.X + 4.0f,
+					tbPanel.Y + 4.0f + itemH * static_cast<float>(index), tbPanel.W - 8.0f, itemH };
 				if (enabled && ctx.IsHovered(row))
 					hoveredIndex = index;
 				const Wui::WuiId itemId = Wui::HashId(("browser.toolbar.menu." + std::to_string(index)).c_str());
@@ -854,7 +853,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 					ctx.ClosePopup(toolbarPopup);
 				}
 			};
-			const Wui::WuiRect newRow { menuRect.X + 4.0f, menuRect.Y + 4.0f, menuW - 8.0f, itemH };
+			const Wui::WuiRect newRow { tbPanel.X + 4.0f, tbPanel.Y + 4.0f, tbPanel.W - 8.0f, itemH };
 			const bool toolbarSourcesScope = m_Model.Scope == BrowserRootScope::ProjectSources;
 			const bool toolbarPluginsScope = m_Model.Scope == BrowserRootScope::ProjectPlugins;
 			const std::string readOnlyLockedReason = Wui::Tr("panel.content_browser.src.locked_reason",
@@ -897,10 +896,14 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 				m_Model.HistoryIndex < static_cast<int>(m_Model.History.size()) - 1, goForward);
 			item(6, Wui::Tr("panel.content_browser.menu.up", "Up") + "   (Alt+↑)",
 				m_Model.Current != m_Model.Root, [this] { GoUp(); });
+			const Wui::WuiRect finalTbPanel = Wui::EndAutoPopup(ctx, toolbarPopup, theme, false, nullptr);
 			Wui::WuiRect newMenuRect;
 			if (m_NewMenuOwner == 1 && !toolbarSourcesScope && !toolbarPluginsScope)
-				newMenuRect = RenderNewAssetItems(ctx, "browser.toolbar.menu.new.", menuRect, rect, theme);
-			ctx.PopOverlay();
+			{
+				ctx.PushOverlay();
+				newMenuRect = RenderNewAssetItems(ctx, "browser.toolbar.menu.new.", finalTbPanel, rect, theme);
+				ctx.PopOverlay();
+			}
 			if (m_NewMenuOwner == 1 && hoveredIndex > 0)
 				m_NewMenuOwner = 0;
 			if (ctx.IsKeyPressed(KeyCodes::Escape))
@@ -910,11 +913,11 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 				else
 					ctx.ClosePopup(toolbarPopup);
 			}
-			Wui::WuiRect clickBlock = menuRect;
+			Wui::WuiRect clickBlock = finalTbPanel;
 			if (newMenuRect.W > 0.0f)
 			{
-				const float right = std::max(menuRect.X + menuRect.W, newMenuRect.X + newMenuRect.W);
-				const float bottom = std::max(menuRect.Y + menuRect.H, newMenuRect.Y + newMenuRect.H);
+				const float right = std::max(finalTbPanel.X + finalTbPanel.W, newMenuRect.X + newMenuRect.W);
+				const float bottom = std::max(finalTbPanel.Y + finalTbPanel.H, newMenuRect.Y + newMenuRect.H);
 				clickBlock.X = std::min(clickBlock.X, newMenuRect.X);
 				clickBlock.Y = std::min(clickBlock.Y, newMenuRect.Y);
 				clickBlock.W = right - clickBlock.X;
@@ -936,15 +939,15 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			const bool treeReadOnlyScope = treeSourcesScope || treePluginsScope;
 			const std::string treeLockedReason = Wui::Tr("panel.content_browser.src.locked_reason",
 				"C++ sources are built by CMake — rename or delete them in Visual Studio or File Explorer.");
-			struct TreeMenuItem
+			struct TreeMenuItemLoc
 			{
-				const char* Label;
+				std::string Label;
 				Wui::WuiId Id;
 				bool Enabled;
 				std::function<void()> Action;
 			};
-			const std::vector<TreeMenuItem> items = {
-				{ "New Folder", Wui::HashId("browser.tree.menu.newfolder"), !treeReadOnlyScope,
+			const std::vector<TreeMenuItemLoc> items = {
+				{ Wui::Tr("panel.content_browser.item.new_folder", "New Folder"), Wui::HashId("browser.tree.menu.newfolder"), !treeReadOnlyScope,
 					[this, &ctx]
 					{
 						const std::filesystem::path parent = m_TreeMenuPath;
@@ -953,13 +956,13 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 						if (!created.empty())
 							m_TreeRenameTarget = created;
 					} },
-				{ "Rename", Wui::HashId("browser.tree.menu.rename"), !treeRoot && !treeReadOnlyScope,
+				{ Wui::Tr("panel.content_browser.item.rename", "Rename"), Wui::HashId("browser.tree.menu.rename"), !treeRoot && !treeReadOnlyScope,
 					[this, &ctx]
 					{
 						StartRename(ctx, m_TreeMenuPath);
 						m_TreeRenameTarget = m_TreeMenuPath;
 					} },
-				{ "Delete", Wui::HashId("browser.tree.menu.delete"), !treeRoot && !treeReadOnlyScope,
+				{ Wui::Tr("panel.content_browser.item.delete", "Delete"), Wui::HashId("browser.tree.menu.delete"), !treeRoot && !treeReadOnlyScope,
 					[this]
 					{
 						m_Model.Selected.clear();
@@ -967,9 +970,9 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 						m_Model.LastSelected = m_TreeMenuPath;
 						m_Model.ShowDeleteModal = true;
 					} },
-				{ "Open in Explorer", Wui::HashId("browser.tree.menu.openinexplorer"), true,
+				{ Wui::Tr("panel.content_browser.menu.reveal", "Open in Explorer"), Wui::HashId("browser.tree.menu.openinexplorer"), true,
 					[this] { OpenFolderInExplorer(m_TreeMenuPath); } },
-				{ "Refresh", Wui::HashId("browser.tree.menu.refresh"), true,
+				{ Wui::Tr("panel.content_browser.refresh", "Refresh"), Wui::HashId("browser.tree.menu.refresh"), true,
 					[this]
 					{
 						InvalidateContents();
@@ -1352,23 +1355,17 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 				items.push_back({ Wui::Tr("panel.content_browser.item.edit_prefab", "Edit Prefab"),
 					[this]
 					{
-						const std::filesystem::path contentRoot = m_Model.Root;
-						std::error_code ec;
-						const std::filesystem::path relative =
-							std::filesystem::relative(m_Model.ContextMenuPath, contentRoot, ec);
-						const std::string logical =
-							ec ? m_Model.ContextMenuPath.generic_string() : relative.generic_string();
+						std::string logical;
+						if (!LogicalPathFor(m_Model.ContextMenuPath, &logical))
+							logical = m_Model.ContextMenuPath.generic_string();
 						m_Host.OpenPrefabEditor(logical);
 					} });
 				items.push_back({ Wui::Tr("panel.content_browser.item.instantiate", "Instantiate in Scene"),
 					[this]
 					{
-						const std::filesystem::path contentRoot = m_Model.Root;
-						std::error_code ec;
-						const std::filesystem::path relative =
-							std::filesystem::relative(m_Model.ContextMenuPath, contentRoot, ec);
-						const std::string logical =
-							ec ? m_Model.ContextMenuPath.generic_string() : relative.generic_string();
+						std::string logical;
+						if (!LogicalPathFor(m_Model.ContextMenuPath, &logical))
+							logical = m_Model.ContextMenuPath.generic_string();
 						std::string message;
 						if (!m_Host.InstantiatePrefabAsset(logical, &message))
 							WLD_CORE_WARN("[prefab] instantiate failed: {0}", message);
@@ -1384,7 +1381,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			}
 			else if (textureAssetFile)
 			{
-				items.push_back({ Wui::Tr("panel.content_browser.item.create_atlas_from_tex", "2D (Create Sprite Atlas)"),
+				items.push_back({ Wui::Tr("panel.content_browser.item.create_atlas_from_tex", "Create 2D Sprite Atlas"),
 					[this]
 					{
 						const std::filesystem::path contentRoot = m_Model.Root;
@@ -1418,23 +1415,26 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			}
 			else
 			{
+				const std::string openLabel = contextExtension == ".wphysmat"
+					? Wui::Tr("panel.content_browser.item.edit_physmat", "Edit Physics Material")
+					: (contextOpensInVs ? openInVsLabel : Wui::Tr("panel.content_browser.item.open", "Open"));
 				items = {
-					{ contextExtension == ".wphysmat" ? std::string("Edit Physics Material ") : (contextOpensInVs ? openInVsLabel : std::string("Open")),
+					{ openLabel,
 						[this] { OpenItem(m_Model.ContextMenuPath); }, true, std::string(),
-						contextOpensInVs ? std::string("open-vs") : std::string() },
-					{ "Cut", [this] { Cut(); } },
-					{ "Copy", [this] { Copy(); } },
-					{ "Paste", [this] { PasteInto(std::filesystem::is_directory(m_Model.ContextMenuPath) ? m_Model.ContextMenuPath : m_Model.Current); } },
-					{ "Rename", [this, single] { if (single && m_Ctx) StartRename(*m_Ctx, m_Model.ContextMenuPath); } },
-					{ "Open in Explorer", [this] { OpenInExplorer(m_Model.ContextMenuPath); } },
-					{ "Delete", [this] { m_Model.ShowDeleteModal = true; } },
+						contextOpensInVs ? std::string("open-vs") : std::string("open") },
+					{ Wui::Tr("panel.content_browser.item.cut", "Cut"), [this] { Cut(); }, true, std::string(), "cut" },
+					{ Wui::Tr("panel.content_browser.item.copy", "Copy"), [this] { Copy(); }, true, std::string(), "copy" },
+					{ Wui::Tr("panel.content_browser.item.paste", "Paste"), [this] { PasteInto(std::filesystem::is_directory(m_Model.ContextMenuPath) ? m_Model.ContextMenuPath : m_Model.Current); }, true, std::string(), "paste" },
+					{ Wui::Tr("panel.content_browser.item.rename", "Rename"), [this, single] { if (single && m_Ctx) StartRename(*m_Ctx, m_Model.ContextMenuPath); }, true, std::string(), "rename" },
+					{ Wui::Tr("panel.content_browser.menu.reveal", "Open in Explorer"), [this] { OpenInExplorer(m_Model.ContextMenuPath); }, true, std::string(), "reveal" },
+					{ Wui::Tr("panel.content_browser.item.delete", "Delete"), [this] { m_Model.ShowDeleteModal = true; }, true, std::string(), "delete" },
 				};
 				if (readOnlyScope)
 				{
 					for (BrowserItem& entry : items)
 					{
-						const bool destructive = entry.Label == "Cut" || entry.Label == "Paste"
-							|| entry.Label == "Rename" || entry.Label == "Delete";
+						const bool destructive = entry.Id == "cut" || entry.Id == "paste"
+							|| entry.Id == "rename" || entry.Id == "delete";
 						if (destructive)
 						{
 							entry.Enabled = false;
@@ -1451,7 +1451,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 				if (contextExtension == ".watlas")
 				{
 					items.insert(items.begin(), BrowserItem {
-						Wui::Tr("panel.content_browser.item.create_tilemap_from_atlas", "2D (Create Tilemap)"),
+						Wui::Tr("panel.content_browser.item.create_tilemap_from_atlas", "Create 2D Tilemap"),
 						[this]
 						{
 							const std::filesystem::path contentRoot = m_Model.Root;
@@ -1474,7 +1474,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 							m_Host.OpenTilemapEditor(ec ? target.generic_string() : relTarget.generic_string());
 						} });
 					items.insert(items.begin(), BrowserItem {
-						Wui::Tr("panel.content_browser.item.create_anim_from_atlas", "(Create Animation)"),
+						Wui::Tr("panel.content_browser.item.create_anim_from_atlas", "Create Sprite Animation"),
 						[this]
 						{
 							const std::filesystem::path contentRoot = m_Model.Root;
@@ -1506,7 +1506,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 				if (contextExtension == ".wtilemap")
 				{
 					items.insert(items.begin(), BrowserItem {
-						Wui::Tr("panel.content_browser.item.open_tilemap_editor", "2D (Open Tilemap Editor)"),
+						Wui::Tr("panel.content_browser.item.open_tilemap_editor", "Open 2D Tilemap Editor"),
 						[this]
 						{
 							const std::filesystem::path contentRoot = m_Model.Root;
@@ -1566,12 +1566,9 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			ctx.OpenPopup(Wui::HashId("browser.blankcontext"));
 		}
 		const Wui::WuiId blankPopup = Wui::HashId("browser.blankcontext");
-		if (ctx.IsPopupOpen(blankPopup))
+		Wui::WuiRect menuPanel {};
+		if (Wui::BeginAutoPopup(ctx, blankPopup, m_Model.BlankMenuPos, 180.0f, &menuPanel, theme, 4.0f, 80.0f))
 		{
-			ctx.PushOverlay();
-			const Wui::WuiRect menuPanel { m_Model.BlankMenuPos.x, m_Model.BlankMenuPos.y, 180, 3 * 24 + 8 };
-			DrawPanelSurface(ctx, menuPanel, theme);
-			ctx.RegisterOverlayRect(menuPanel);
 			const Wui::WuiRect newRow { menuPanel.X + 4, menuPanel.Y + 4, menuPanel.W - 8, 22 };
 			const bool blankSourcesScope = m_Model.Scope == BrowserRootScope::ProjectSources;
 			const bool blankPluginsScope = m_Model.Scope == BrowserRootScope::ProjectPlugins;
@@ -1592,35 +1589,40 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			}
 			else if (RenderNewAssetRow(ctx, Wui::HashId("browser.blank.new"), newRow, theme))
 				m_NewMenuOwner = (m_NewMenuOwner == 2) ? 0 : 2;
-			struct BlankItem { const char* Label; std::function<void()> Action; };
+			struct BlankItem { std::string Key; std::string Label; std::function<void()> Action; };
 			const std::vector<BlankItem> items = {
-				{ "Paste", [this] { PasteInto(m_Model.Current); } },
-				{ "Refresh", [this] { InvalidateContents(); if (m_Model.Search[0]) UpdateSearch(); } },
+				{ "Paste", Wui::Tr("panel.content_browser.item.paste", "Paste"), [this] { PasteInto(m_Model.Current); } },
+				{ "Refresh", Wui::Tr("panel.content_browser.refresh", "Refresh"), [this] { InvalidateContents(); if (m_Model.Search[0]) UpdateSearch(); } },
 			};
 			for (size_t i = 0; i < items.size(); ++i)
 			{
 				const Wui::WuiRect item { menuPanel.X + 4, menuPanel.Y + 4 + (i + 1) * 24, menuPanel.W - 8, 22 };
 				const bool pasteLocked = (blankSourcesScope || blankPluginsScope)
-					&& std::strcmp(items[i].Label, "Paste") == 0;
-				if (MenuItem(ctx, Wui::HashId(("browser.blank." + std::string(items[i].Label)).c_str()), item,
+					&& items[i].Key == "Paste";
+				if (MenuItem(ctx, Wui::HashId(("browser.blank." + items[i].Key).c_str()), item,
 						items[i].Label, !pasteLocked, theme))
 				{
 					items[i].Action();
-					if (m_Ctx) m_Ctx->RecordOp("menu", "item", items[i].Label, "browser-blank");
+					if (m_Ctx) m_Ctx->RecordOp("menu", "item", items[i].Key, "browser-blank");
 					ctx.CloseAllPopups();
 				}
 				else if (pasteLocked && ctx.IsHovered(item))
 					ctx.SetTooltip(Wui::Tr("panel.content_browser.src.locked_reason",
 						"C++ sources are built by CMake — rename or delete them in Visual Studio or File Explorer."));
 			}
+			const Wui::WuiRect finalBlankPanel = Wui::EndAutoPopup(ctx, blankPopup, theme, false, nullptr);
 			Wui::WuiRect newMenuRect;
 			if (m_NewMenuOwner == 2 && !blankSourcesScope && !blankPluginsScope)
-				newMenuRect = RenderNewAssetItems(ctx, "browser.blank.new.", menuPanel, rect, theme);
-			Wui::WuiRect clickBlock = menuPanel;
+			{
+				ctx.PushOverlay();
+				newMenuRect = RenderNewAssetItems(ctx, "browser.blank.new.", finalBlankPanel, rect, theme);
+				ctx.PopOverlay();
+			}
+			Wui::WuiRect clickBlock = finalBlankPanel;
 			if (newMenuRect.W > 0.0f)
 			{
-				const float right = std::max(menuPanel.X + menuPanel.W, newMenuRect.X + newMenuRect.W);
-				const float bottom = std::max(menuPanel.Y + menuPanel.H, newMenuRect.Y + newMenuRect.H);
+				const float right = std::max(finalBlankPanel.X + finalBlankPanel.W, newMenuRect.X + newMenuRect.W);
+				const float bottom = std::max(finalBlankPanel.Y + finalBlankPanel.H, newMenuRect.Y + newMenuRect.H);
 				clickBlock.X = std::min(clickBlock.X, newMenuRect.X);
 				clickBlock.Y = std::min(clickBlock.Y, newMenuRect.Y);
 				clickBlock.W = right - clickBlock.X;
@@ -1634,7 +1636,6 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 				else
 					ctx.ClosePopup(blankPopup);
 			}
-			ctx.PopOverlay();
 		}
 		else if (m_NewMenuOwner == 2)
 		{
@@ -1650,12 +1651,16 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 		bool escapePressed = false;
 		Wui::ModalFrameDesc frameDesc;
 		frameDesc.Id = deleteModal;
-		frameDesc.Title = "Delete Confirmation";
+		frameDesc.Title = Wui::Tr("panel.content_browser.delete_modal.title", "Delete Confirmation");
 		frameDesc.Size = { 380.0f, 160.0f };
 		if (Wui::BeginModalFrame(ctx, frameDesc, &panel, &escapePressed, theme))
 		{
-			Label(ctx, { panel.X + 16, panel.Y + 48 }, "Delete " + std::to_string(m_Model.Selected.size()) + " item(s)? This cannot be undone.", theme.Text, 14.0f);
-			const Wui::ModalResult result = Wui::ModalFooter(ctx, panel, "Yes", "No",
+			const std::string delMsg = Wui::TrFormat("panel.content_browser.delete_modal.body",
+				"Delete {count} item(s)? This cannot be undone.",
+				{ { "count", std::to_string(m_Model.Selected.size()) } });
+			Label(ctx, { panel.X + 16, panel.Y + 48 }, delMsg, theme.Text, 14.0f);
+			const Wui::ModalResult result = Wui::ModalFooter(ctx, panel,
+				Wui::Tr("panel.content_browser.delete_modal.yes", "Yes"), Wui::Tr("panel.content_browser.delete_modal.no", "No"),
 				Wui::HashId("browser.delete.yes"), Wui::HashId("browser.delete.no"), true, theme);
 			if (result == Wui::ModalResult::Confirm)
 			{

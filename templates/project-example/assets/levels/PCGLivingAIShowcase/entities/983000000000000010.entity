@@ -1,30 +1,33 @@
-﻿ChunkID: 0
+ChunkID: 0
 Entity:
   World::UUIDComponent:
     ID:
       m_UUID: 983000000000000010
   World::TagComponent:
-    Tag: "AI Tactical Defender (EQS Cover + BT)"
+    Tag: "AI Tactical Defender (Cover + BT)"
   World::TransformComponent:
     Location: [12.0, 0.9, 4.0]
     Rotation: [0.0, 0.0, 0.0]
     Scale: [1, 1, 1]
-  World::EQSComponent:
-    QueryCenter: [12.0, 0.9, 4.0]
-    QueryRadius: 22.0
-    GridSpacing: 1.5
-    BestCoverFound: 1
-    QueryMode: 0
-    GeneratorMode: 2
-    IncludeCrouchCover: 1
-    ThreatEntityHint: 7
-    OptimalDistance: 8.0
+  World::NavMeshAgentComponent:
+    Destination: [0.2, 0.9, 4.0]
+    Speed: 4.0
+    Acceleration: 8.0
+    StoppingDistance: 0.3
+    AgentRadius: 0.45
+    AgentHeight: 1.8
+    CrouchHeight: 1.0
+    Crouching: 0
+    AreaMask: 4294967295
+    HasPath: 0
+    ReachedDestination: 0
+    AutoRepath: 1
   World::BehaviorTreeComponent:
     BlackboardTargetPos: [0.2, 0.9, 4.0]
     ExecutionTimer: 0.0
     BlackboardValue: 2.95
     TreeAssetId: 1
-    TargetEntity: 7
+    TargetEntity: 0
     BlackboardTag: 88
     CurrentNodeIndex: 0
     Status: 1

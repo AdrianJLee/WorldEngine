@@ -1,3 +1,6 @@
+-- WorldEngine Luau Script Template (scripts/templates/WorldScript.lua)
+-- When creating a new script from the Editor, this template is copied to
+-- scripts/systems/script_<n>.luau and auto-loaded by ScriptEngine at runtime.
 
 local query = ecs:Query({ Comp.Transform, Comp.Velocity })
 

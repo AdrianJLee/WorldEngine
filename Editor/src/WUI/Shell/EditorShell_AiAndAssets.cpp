@@ -765,18 +765,32 @@ void EditorShell::OpenAsset(const std::string& rawPath)
 	std::filesystem::path physPath;
 	if (std::filesystem::exists(p))
 		physPath = std::filesystem::absolute(p);
-	else if (std::filesystem::exists(Paths::AssetRoot() / p))
+	else if (path.rfind("engine/", 0) == 0 && !Paths::EngineContentRoot().empty()
+		&& std::filesystem::exists(Paths::EngineContentRoot() / path.substr(7)))
+		physPath = std::filesystem::absolute(Paths::EngineContentRoot() / path.substr(7));
+	else if (!Paths::EngineContentRoot().empty() && std::filesystem::exists(Paths::EngineContentRoot() / p))
+		physPath = std::filesystem::absolute(Paths::EngineContentRoot() / p);
+	else if (!Paths::AssetRoot().empty() && std::filesystem::exists(Paths::AssetRoot() / p))
 		physPath = std::filesystem::absolute(Paths::AssetRoot() / p);
-	else if (std::filesystem::exists(Paths::ProjectDir() / p))
+	else if (!Paths::ProjectDir().empty() && std::filesystem::exists(Paths::ProjectDir() / p))
 		physPath = std::filesystem::absolute(Paths::ProjectDir() / p);
 
 	std::string logical = path;
 	if (!physPath.empty())
 	{
 		std::error_code ec;
-		std::filesystem::path rel = std::filesystem::relative(physPath, Paths::AssetRoot(), ec);
-		if (!ec && !rel.empty())
-			logical = rel.generic_string();
+		if (!Paths::EngineContentRoot().empty())
+		{
+			std::filesystem::path relEngine = std::filesystem::relative(physPath, Paths::EngineContentRoot(), ec);
+			if (!ec && !relEngine.empty() && relEngine.generic_string().rfind("..", 0) != 0)
+				logical = "engine/" + relEngine.generic_string();
+		}
+		if (logical == path && !Paths::AssetRoot().empty())
+		{
+			std::filesystem::path rel = std::filesystem::relative(physPath, Paths::AssetRoot(), ec);
+			if (!ec && !rel.empty() && rel.generic_string().rfind("..", 0) != 0)
+				logical = rel.generic_string();
+		}
 	}
 	else
 	{

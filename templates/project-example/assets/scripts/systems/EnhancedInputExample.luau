@@ -13,6 +13,8 @@ end
 local inScope: boolean? = nil
 local lastMoveSign = 0
 local registered = false
+local lastKeyI = false
+local lastKeyU = false
 
 local function demo(tag: string, detail: string?)
     if detail then
@@ -25,12 +27,12 @@ end
 ecs:AddSystem("PlayerInputSystem", "Update", function(dt: number)
     if inScope == nil then
         if SceneScope and type(SceneScope.owns) == "function" then
-            inScope = SceneScope.owns("Input Demo Stage") or SceneScope.hasTag("Input Controlled Entity")
+            inScope = SceneScope.owns("Input Demo Stage")
         else
             local found = false
             local q = ecs:Query({ "TagComponent" })
             q:Each(function(_e, tag)
-                if tag.Tag == "Input Demo Stage" or tag.Tag == "Input Controlled Entity" or tag.Tag == "Input Demo Character" then
+                if tag.Tag == "Input Demo Stage" then
                     found = true
                 end
             end)
@@ -42,7 +44,7 @@ ecs:AddSystem("PlayerInputSystem", "Update", function(dt: number)
     end
     if not registered then
         registered = true
-        demo("consume assets/input.weinput", "(7 actions / 1 axis / 2 contexts)")
+        demo("consume input.weinput", "(7 actions / 1 axis / 2 contexts)")
     end
 
     local moveAxis = Input.Axis("Move")
@@ -99,15 +101,31 @@ ecs:AddSystem("PlayerInputSystem", "Update", function(dt: number)
         end
         if ui.isOpen() then
             ui.close()
-            demo("UI", "Close HUD ('assets/ui/hud.wui')")
+            demo("UI", "Close HUD ('ui/hud.wui')")
         else
-            if ui.open("assets/ui/hud.wui") then
-                demo("UI", "Open HUD ('assets/ui/hud.wui')")
+            if ui.open("ui/hud.wui") then
+                demo("UI", "Open HUD ('ui/hud.wui')")
             else
                 demo("UI", "Failed to open HUD (check the document path)")
             end
         end
     end
+
+    local iDown = Input.IsKeyPressed and (Input.IsKeyPressed("I") or Input.IsKeyPressed(73)) or false
+    if iDown and not lastKeyI then
+        if ui.open("ui/inventory.wui") then
+            demo("UI", "Open Inventory ('ui/inventory.wui')")
+        end
+    end
+    lastKeyI = iDown
+
+    local uDown = Input.IsKeyPressed and (Input.IsKeyPressed("U") or Input.IsKeyPressed(85)) or false
+    if uDown and not lastKeyU then
+        if ui.open("ui/world_hud.wui") then
+            demo("UI", "Open World HUD ('ui/world_hud.wui')")
+        end
+    end
+    lastKeyU = uDown
 
     local query = ecs:Query({ "TagComponent", "TransformComponent" })
     query:Each(function(e, tag, t)
@@ -120,9 +138,11 @@ ecs:AddSystem("PlayerInputSystem", "Update", function(dt: number)
     end)
 end)
 
-print("[INPUT-DEMO] PlayerInputSystem registered (7 actions / 1 axis / 2 contexts from assets/input.weinput)")
+print("[INPUT-DEMO] PlayerInputSystem registered (7 actions / 1 axis / 2 contexts from input.weinput)")
 
 ecs:AddTeardownSystem("EnhancedInputTeardown", function()
     inScope = nil
     registered = false
+    lastKeyI = false
+    lastKeyU = false
 end)

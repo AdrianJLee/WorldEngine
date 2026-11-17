@@ -11,12 +11,12 @@ Entity:
     Scale: [1, 1, 1]
   World::SpriteComponent:
     Color: [0.85, 0.45, 0.35, 1]
-    Texture: "assets/textures/Icon.wtex"
+    Texture: "textures/Icon.wtex"
     TilingFactor: 1
     SortingLayer: 0
     OrderInLayer: 3
   World::RigidBody2DComponent:
-    Type: Dynamic
+    Type: 1
     FixedRotation: false
     Ccd: false
     Layer: 1

@@ -247,6 +247,8 @@ namespace World
 
 		std::filesystem::path AbsoluteAssetPath(const std::string& logical)
 		{
+			if (logical.rfind("engine/", 0) == 0 || logical.rfind("Engine/", 0) == 0)
+				return World::Paths::EngineContentRoot() / logical.substr(7);
 			return World::Paths::AssetRoot() / logical;
 		}
 
@@ -426,8 +428,7 @@ namespace World
 		}
 
 		m_Staging = CreateRef<Scene>(*context);
-		const std::filesystem::path absolute =
-			World::Paths::AssetRoot() / m_LogicalPath;
+		const std::filesystem::path absolute = AbsoluteAssetPath(m_LogicalPath);
 		std::error_code ec;
 		const bool onDisk = std::filesystem::is_regular_file(absolute, ec);
 

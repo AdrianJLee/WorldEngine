@@ -13,12 +13,12 @@ Entity:
     Mesh: "engine/models/characters/mannequin.wmodel"
     MeshIndex: 0
     Material: ""
-    CastShadow: true
+    CastShadow: 1
   World::AnimationPlayerComponent:
     Clip: "engine/animation/mannequin_idle.wclip"
     PlaybackSpeed: 1.0
     CurrentTime: 0.0
-    Playing: true
-    Loop: true
+    Playing: 1
+    Loop: 1
   World::LevelEntityComponent:
     DataLayerMask: 1

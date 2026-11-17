@@ -7,6 +7,9 @@
 #include "World/Renderer/ShaderUtils.h"
 #include "World/Utils/Paths.h"
 #include "World/Renderer/Texture/TextureLibrary.h"
+#include "World/Renderer/MaterialLibrary.h"
+#include "World/Renderer/Mesh.h"
+#include "World/Asset/WModelIO.h"
 #include "World/Core/StringPool.h"
 #include "World/Core/Log.h"
 
@@ -22,6 +25,14 @@ namespace World
 			glm::vec3 Position;
 			glm::vec3 Normal;
 			glm::vec2 TexCoord;
+		};
+
+		struct CachedFoliageGpuMesh
+		{
+			Rhi::Handle<Rhi::Buffer> VB;
+			Rhi::Handle<Rhi::Buffer> IB;
+			uint32_t IndexCount = 0;
+			bool Attempted = false;
 		};
 
 		struct FoliageRenderState
@@ -57,6 +68,7 @@ namespace World
 			Rhi::Handle<Rhi::DescriptorSet> CurrentGlobalSet;
 
 			std::unordered_map<std::string, std::shared_ptr<FoliageData>> FoliageCache;
+			std::unordered_map<std::string, CachedFoliageGpuMesh> MeshCache;
 			std::vector<LocalWindGPU> LocalWinds;
 		};
 
@@ -164,7 +176,7 @@ namespace World
 			sDesc.DebugName = "Foliage.Sampler";
 			s_State.Sampler = device->CreateSampler(sDesc);
 
-			Rhi::Handle<Rhi::Texture> tex = TextureLibrary::Get().Get("textures/foliage/grass_tuft.png", /*srgb*/ true);
+			Rhi::Handle<Rhi::Texture> tex = TextureLibrary::Get().Get("engine/textures/foliage/grass_tuft.png", /*srgb*/ true);
 			if (tex)
 			{
 				s_State.DefaultAlbedo = tex;
@@ -560,6 +572,7 @@ namespace World
 	void FoliageRenderer::Shutdown()
 	{
 		ClearCache();
+		s_State.MeshCache.clear();
 		for (uint32_t slot = 0; slot < Renderer::FramesInFlight; ++slot)
 		{
 			s_State.InstanceBuffers[slot] = nullptr;
@@ -798,18 +811,31 @@ namespace World
 			{
 				const std::string matPath = std::string(StringPool::Get().PathOf(data.GetType(drawInfo.TypeIndex).MaterialAsset.Path));
 				if (!matPath.empty())
-					currentTex = TextureLibrary::Get().Get(matPath, /*srgb*/ true);
+				{
+					if (matPath.size() >= 5 && matPath.compare(matPath.size() - 5, 5, ".wmat") == 0)
+					{
+						if (Ref<Material> mat = MaterialLibrary::Get().Load(matPath))
+						{
+							if (!mat->GetDesc().AlbedoTexture.empty())
+								currentTex = TextureLibrary::Get().Get(mat->GetDesc().AlbedoTexture, /*srgb*/ true);
+						}
+					}
+					else
+					{
+						currentTex = TextureLibrary::Get().Get(matPath, /*srgb*/ true);
+					}
+				}
 			}
 			if (!currentTex)
 			{
 				if (drawInfo.TypeIndex == 1)
-					currentTex = TextureLibrary::Get().Get("textures/foliage/wild_flower.png", true);
+					currentTex = TextureLibrary::Get().Get("engine/textures/foliage/wild_flower.png", true);
 				else if (drawInfo.TypeIndex == 2 || isBush)
-					currentTex = TextureLibrary::Get().Get("textures/foliage/bush_leaves.png", true);
+					currentTex = TextureLibrary::Get().Get("engine/textures/foliage/bush_leaves.png", true);
 				else if (drawInfo.TypeIndex == 3 || isRock)
-					currentTex = TextureLibrary::Get().Get("textures/terrain/rock_albedo.png", true);
+					currentTex = TextureLibrary::Get().Get("engine/textures/terrain/rock_albedo.png", true);
 				else
-					currentTex = TextureLibrary::Get().Get("textures/foliage/grass_tuft.png", true);
+					currentTex = TextureLibrary::Get().Get("engine/textures/foliage/grass_tuft.png", true);
 			}
 			if (!currentTex)
 				currentTex = s_State.DefaultAlbedo;
@@ -840,7 +866,51 @@ namespace World
 			if (targetSet)
 				cmd->BindDescriptorSet(targetSet, 2);
 
-			if (isRock && s_State.RockMeshVB && s_State.RockMeshIB)
+			CachedFoliageGpuMesh* cachedMesh = nullptr;
+			if (!mPath.empty())
+			{
+				CachedFoliageGpuMesh& entry = s_State.MeshCache[mPath];
+				if (!entry.Attempted)
+				{
+					entry.Attempted = true;
+					std::string loadErr;
+					if (Ref<Mesh> loaded = Mesh::LoadWModel(mPath, &loadErr))
+					{
+						const MeshDesc& desc = loaded->GetDesc();
+						if (loaded->GetVertexLayoutId() == Mesh::kVertexLayoutStandard
+							&& desc.VertexData.size() >= sizeof(FoliageVertex)
+							&& !desc.Indices.empty())
+						{
+							Rhi::BufferDesc vbDesc;
+							vbDesc.Size = static_cast<uint32_t>(desc.VertexData.size());
+							vbDesc.Usage = Rhi::BufferUsageVertex;
+							vbDesc.Memory = Rhi::MemoryHint::DeviceLocal;
+							vbDesc.InitialData = desc.VertexData.data();
+							vbDesc.DebugName = "Foliage.ModelVB";
+							entry.VB = device->CreateBuffer(vbDesc);
+
+							Rhi::BufferDesc ibDesc;
+							ibDesc.Size = static_cast<uint32_t>(desc.Indices.size() * sizeof(uint32_t));
+							ibDesc.Usage = Rhi::BufferUsageIndex;
+							ibDesc.Memory = Rhi::MemoryHint::DeviceLocal;
+							ibDesc.InitialData = desc.Indices.data();
+							ibDesc.DebugName = "Foliage.ModelIB";
+							entry.IB = device->CreateBuffer(ibDesc);
+							entry.IndexCount = static_cast<uint32_t>(desc.Indices.size());
+						}
+					}
+				}
+				if (entry.VB && entry.IB && entry.IndexCount > 0)
+					cachedMesh = &entry;
+			}
+
+			if (cachedMesh)
+			{
+				cmd->BindVertexBuffer(0, cachedMesh->VB, 0);
+				cmd->BindIndexBuffer(cachedMesh->IB, 0, Rhi::IndexType::UInt32);
+				cmd->DrawIndexed(cachedMesh->IndexCount, drawInfo.InstanceCount, 0, 0, drawInfo.StartInstance);
+			}
+			else if (isRock && s_State.RockMeshVB && s_State.RockMeshIB)
 			{
 				cmd->BindVertexBuffer(0, s_State.RockMeshVB, 0);
 				cmd->BindIndexBuffer(s_State.RockMeshIB, 0, Rhi::IndexType::UInt32);

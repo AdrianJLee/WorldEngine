@@ -347,14 +347,18 @@ void ContentBrowserPanel::OpenItem(const std::filesystem::path& path){
 				return;
 			}
 		}
+		std::string logical;
+		if (!LogicalPathFor(path, &logical))
+		{
+			logical = path.generic_string();
+			if (m_Model.Scope == BrowserRootScope::EngineContent && logical.rfind("engine/", 0) != 0)
+				logical = "engine/" + logical;
+		}
+
 		if (LowerExtension(path) == ".wlevel")
 			m_Host.OpenScene(path);
 		else if (LowerExtension(path) == ".wui")
 		{
-			const std::filesystem::path contentRoot = m_Model.Root;
-			std::error_code ec;
-			const std::filesystem::path relative = std::filesystem::relative(path, contentRoot, ec);
-			const std::string logical = ec ? path.generic_string() : relative.generic_string();
 			auto* shell = dynamic_cast<EditorShell*>(&m_Host);
 			if (shell && shell->AiActivatePanel("ui_designer", nullptr))
 			{
@@ -371,10 +375,6 @@ void ContentBrowserPanel::OpenItem(const std::filesystem::path& path){
 		}
 		else if (LowerExtension(path) == ".wsound")
 		{
-			const std::filesystem::path contentRoot = m_Model.Root;
-			std::error_code ec;
-			const std::filesystem::path relative = std::filesystem::relative(path, contentRoot, ec);
-			const std::string logical = ec ? path.generic_string() : relative.generic_string();
 			m_Host.OpenSoundEventEditor(logical);
 			if (m_Ctx)
 				m_Ctx->RecordOp("browser", "open-sound-event", path.filename().generic_string(), logical);
@@ -391,7 +391,6 @@ void ContentBrowserPanel::OpenItem(const std::filesystem::path& path){
 		}
 		else if (IsTextureSourcePath(path))
 		{
-			std::string logical;
 			if (!LogicalPathFor(path, &logical))
 			{
 				NotifyAssetFailure(Wui::Tr("panel.content_browser.texture.outside_root",
@@ -427,96 +426,53 @@ void ContentBrowserPanel::OpenItem(const std::filesystem::path& path){
 		}
 		else if (path.extension() == ".wmat")
 		{
-			const std::filesystem::path contentRoot = m_Model.Root;
-			std::error_code ec;
-			const std::filesystem::path relative = std::filesystem::relative(path, contentRoot, ec);
-			m_Host.OpenMaterialEditor(ec ? path.generic_string() : relative.generic_string());
+			m_Host.OpenMaterialEditor(logical);
 		}
 		else if (LowerExtension(path) == ".slang")
 		{
-			const std::filesystem::path contentRoot = m_Model.Root;
-			std::error_code ec;
-			const std::filesystem::path relative = std::filesystem::relative(path, contentRoot, ec);
-			m_Host.OpenMaterialEditor(ec ? path.generic_string() : relative.generic_string());
+			m_Host.OpenMaterialEditor(logical);
 		}
 		else if (path.extension() == ".lua" || path.extension() == ".luau")
 		{
-			const std::filesystem::path contentRoot = m_Model.Root;
-			std::error_code ec;
-			const std::filesystem::path relative = std::filesystem::relative(path, contentRoot, ec);
-			m_Host.OpenScriptEditor(ec ? path.generic_string() : relative.generic_string());
+			m_Host.OpenScriptEditor(logical);
 		}
 		else if (path.extension() == ".wmodel" || path.extension() == ".wskeleton" || path.extension() == ".wclip" || LowerExtension(path) == ".wskeleton" || LowerExtension(path) == ".wclip")
 		{
-			const std::filesystem::path contentRoot = m_Model.Root;
-			std::error_code ec;
-			const std::filesystem::path relative = std::filesystem::relative(path, contentRoot, ec);
-			const std::string logical = ec ? path.generic_string() : relative.generic_string();
 			m_Host.OpenModelPreview(logical);
 			WLD_CORE_INFO("[model] preview opened: {0}", logical);
 		}
 		else if (path.extension() == ".wprefab")
 		{
-			const std::filesystem::path contentRoot = m_Model.Root;
-			std::error_code ec;
-			const std::filesystem::path relative = std::filesystem::relative(path, contentRoot, ec);
-			const std::string logical = ec ? path.generic_string() : relative.generic_string();
 			m_Host.OpenPrefabWindow(logical);
 			WLD_CORE_INFO("[prefab] asset window opened: {0}", logical);
 		}
 		else if (path.extension() == ".watlas")
 		{
-			const std::filesystem::path contentRoot = m_Model.Root;
-			std::error_code ec;
-			const std::filesystem::path relative = std::filesystem::relative(path, contentRoot, ec);
-			const std::string logical = ec ? path.generic_string() : relative.generic_string();
 			m_Host.OpenAtlasEditor(logical);
 			WLD_CORE_INFO("[atlas] editor opened: {0}", logical);
 		}
 		else if (path.extension() == ".wanim")
 		{
-			const std::filesystem::path contentRoot = m_Model.Root;
-			std::error_code ec;
-			const std::filesystem::path relative = std::filesystem::relative(path, contentRoot, ec);
-			const std::string logical = ec ? path.generic_string() : relative.generic_string();
 			m_Host.OpenAnimationEditor(logical);
 			WLD_CORE_INFO("[anim] editor opened: {0}", logical);
 		}
 		else if (path.extension() == ".wtilemap")
 		{
-			const std::filesystem::path contentRoot = m_Model.Root;
-			std::error_code ec;
-			const std::filesystem::path relative = std::filesystem::relative(path, contentRoot, ec);
-			const std::string logical = ec ? path.generic_string() : relative.generic_string();
 			m_Host.OpenTilemapEditor(logical);
 			WLD_CORE_INFO("[tilemap] editor opened: {0}", logical);
 		}
 		else if (LowerExtension(path) == ".wruletile")
 		{
-			const std::filesystem::path contentRoot = m_Model.Root;
-			std::error_code ec;
-			const std::filesystem::path relative = std::filesystem::relative(path, contentRoot, ec);
-			const std::string logical = ec ? path.generic_string() : relative.generic_string();
 			m_Host.OpenRuleTileEditor(logical);
 			WLD_CORE_INFO("[ruletile] editor opened: {0}", logical);
 		}
 		else if (LowerExtension(path) == ".wphysmat")
 		{
-			const std::filesystem::path contentRoot = m_Model.Root;
-			std::error_code ec;
-			const std::filesystem::path relative = std::filesystem::relative(path, contentRoot, ec);
-			const std::string logical = ec ? path.generic_string() : relative.generic_string();
 			m_Host.OpenPhysicsMaterialEditor(logical);
 			WLD_CORE_INFO("[physmat] editor opened: {0}", logical);
 		}
 		else if (LowerExtension(path) == ".wanimgraph")
 		{
-			const std::filesystem::path contentRoot = m_Model.Root;
-			std::error_code ec;
-			const std::filesystem::path relative = std::filesystem::relative(path, contentRoot, ec);
-			std::string logical = ec ? path.generic_string() : relative.generic_string();
-			if (m_Model.Scope == BrowserRootScope::EngineContent && logical.rfind("engine/", 0) != 0)
-				logical = "engine/" + logical;
 			auto* shell = dynamic_cast<EditorShell*>(&m_Host);
 			if (shell != nullptr)
 			{
@@ -532,19 +488,11 @@ void ContentBrowserPanel::OpenItem(const std::filesystem::path& path){
 		}
 		else if (LowerExtension(path) == ".wcurve")
 		{
-			const std::filesystem::path contentRoot = m_Model.Root;
-			std::error_code ec;
-			const std::filesystem::path relative = std::filesystem::relative(path, contentRoot, ec);
-			const std::string logical = ec ? path.generic_string() : relative.generic_string();
 			m_Host.OpenCurveEditor(logical);
 			WLD_CORE_INFO("[curve] editor opened: {0}", logical);
 		}
 		else if (LowerExtension(path) == ".wpcggraph" || LowerExtension(path) == ".wpcg")
 		{
-			const std::filesystem::path contentRoot = m_Model.Root;
-			std::error_code ec;
-			const std::filesystem::path relative = std::filesystem::relative(path, contentRoot, ec);
-			const std::string logical = ec ? path.generic_string() : relative.generic_string();
 			m_Host.OpenPcgEditor(logical);
 			WLD_CORE_INFO("[pcg] editor opened: {0}", logical);
 		}
@@ -552,12 +500,6 @@ void ContentBrowserPanel::OpenItem(const std::filesystem::path& path){
 			|| LowerExtension(path) == ".wbb" || LowerExtension(path) == ".wblackboard"
 			|| LowerExtension(path) == ".weqs" || LowerExtension(path) == ".weqsquery")
 		{
-			const std::filesystem::path contentRoot = m_Model.Root;
-			std::error_code ec;
-			const std::filesystem::path relative = std::filesystem::relative(path, contentRoot, ec);
-			std::string logical = ec ? path.generic_string() : relative.generic_string();
-			if (m_Model.Scope == BrowserRootScope::EngineContent && logical.rfind("engine/", 0) != 0)
-				logical = "engine/" + logical;
 			BehaviorTreeEditorPanel::RequestOpenPath(logical);
 			m_Host.ActivatePanel("behaviortree");
 			if (m_Ctx)
@@ -566,10 +508,6 @@ void ContentBrowserPanel::OpenItem(const std::filesystem::path& path){
 		}
 		else if (LowerExtension(path) == ".wvfx" || LowerExtension(path) == ".wparticle")
 		{
-			const std::filesystem::path contentRoot = m_Model.Root;
-			std::error_code ec;
-			const std::filesystem::path relative = std::filesystem::relative(path, contentRoot, ec);
-			const std::string logical = ec ? path.generic_string() : relative.generic_string();
 			m_Host.OpenParticleEditor(logical);
 			WLD_CORE_INFO("[vfx] particle editor opened: {0}", logical);
 		}

@@ -111,9 +111,18 @@ namespace World::Wui
 		const WuiRect& uv, const std::string& fallbackLabel, const WuiTheme& theme, bool enabled = true);
 	WLD_API void ToolbarSeparator(WuiContext& ctx, const WuiRect& rect, const WuiTheme& theme);
 
+	WLD_API bool BeginAutoPopup(WuiContext& ctx, WuiId id, const glm::vec2& originPos, float minWidth,
+		WuiRect* panel, const WuiTheme& theme, float padding = 4.0f, float estimatedHeight = 40.0f);
+	WLD_API WuiRect EndAutoPopup(WuiContext& ctx, WuiId id, const WuiTheme& theme,
+		bool closeOnOutsideClick = true, const WuiRect* extraIgnoreRect = nullptr);
+	WLD_API WuiRect AutoPopupNextRow(WuiContext& ctx, float height = 22.0f, float spacing = 0.0f);
+	WLD_API void AutoPopupAdvance(WuiContext& ctx, float deltaY);
+	WLD_API void AutoPopupSeparator(WuiContext& ctx, const WuiTheme& theme, float height = 7.0f);
+
 	WLD_API bool BeginContextMenu(WuiContext& ctx, WuiId id, const glm::vec2& pinnedPos, float width,
 		size_t itemCount, WuiRect* panel, const WuiTheme& theme);
 	WLD_API void EndContextMenu(WuiContext& ctx, WuiId id, const WuiRect& panel, const WuiTheme& theme);
+	WLD_API WuiRect ContextMenuNextItem(WuiContext& ctx, float height = 22.0f);
 	WLD_API bool ContextMenuItem(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string& label,
 		const WuiTheme& theme, bool enabled = true);
 	WLD_API bool ContextMenuToggleItem(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string& label,

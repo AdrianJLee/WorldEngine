@@ -106,6 +106,12 @@ namespace World
 		std::string logical = normalized;
 		if (logical.rfind("assets/", 0) == 0 || logical.rfind("assets\\", 0) == 0)
 			logical = logical.substr(7);
+		else if (logical.rfind("engine/", 0) == 0 || logical.rfind("engine\\", 0) == 0)
+		{
+			std::filesystem::path fromEngine = Paths::EngineContentRoot() / logical.substr(7);
+			if (std::filesystem::exists(fromEngine))
+				return fromEngine;
+		}
 
 		std::filesystem::path p(normalized);
 		if (p.is_absolute() && std::filesystem::exists(p))
@@ -157,12 +163,18 @@ namespace World
 		}
 
 		std::filesystem::path fullPath = ResolvePhysicalPath(m_LoadedPath);
-		if (!fullPath.is_absolute() || fullPath.string().find(Paths::AssetRoot().string()) == std::string::npos)
+		if (!fullPath.is_absolute() || (fullPath.string().find(Paths::AssetRoot().string()) == std::string::npos
+			&& fullPath.string().find(Paths::EngineContentRoot().string()) == std::string::npos))
 		{
-			std::string sub = m_LoadedPath;
-			if (sub.rfind("assets/", 0) == 0 || sub.rfind("assets\\", 0) == 0)
-				sub = sub.substr(7);
-			fullPath = Paths::AssetRoot() / sub;
+			if (m_LoadedPath.rfind("engine/", 0) == 0 || m_LoadedPath.rfind("engine\\", 0) == 0)
+				fullPath = Paths::EngineContentRoot() / m_LoadedPath.substr(7);
+			else
+			{
+				std::string sub = m_LoadedPath;
+				if (sub.rfind("assets/", 0) == 0 || sub.rfind("assets\\", 0) == 0)
+					sub = sub.substr(7);
+				fullPath = Paths::AssetRoot() / sub;
+			}
 		}
 
 		std::error_code ec;

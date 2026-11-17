@@ -49,8 +49,8 @@ namespace World
 
 		entt::entity m_BoundEntity { entt::null };
 
-		std::string m_GraphAssetPath { "assets/pcg/custom_rules.wpcggraph" };
-		std::string m_ScriptOperatorPath { "assets/scripts/pcg/custom_filter.luau" };
+		std::string m_GraphAssetPath;
+		std::string m_ScriptOperatorPath;
 
 		float m_BoundsRadius { 50.0f };
 		float m_BoundsHeight { 40.0f };

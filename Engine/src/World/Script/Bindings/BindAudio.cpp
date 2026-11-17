@@ -718,6 +718,21 @@ namespace World
 			return ScriptValue::Nil();
 		}
 
+		ScriptValue MusicRegisterTrackImpl(const ScriptValue* args, std::size_t count)
+		{
+			NormalizeArgs(args, count);
+			const ScriptServiceMethod& method = AudioServiceBindings(nullptr)[1].Methods[3];
+			CheckArgumentCount("Music", method, count, 2);
+			Audio::MusicTrackDesc desc;
+			desc.trackId = RequireString("Music", method, args, count, 0);
+			desc.soundEvent = RequireString("Music", method, args, count, 1);
+			desc.bpm = static_cast<float>(OptionalNumber("Music", method, args, count, 2, 120.0));
+			const double beats = OptionalNumber("Music", method, args, count, 3, 4.0);
+			desc.beatsPerBar = beats >= 1.0 ? static_cast<uint32_t>(beats) : 4u;
+			Audio::AudioSystem::Get().GetMusic().RegisterTrack(desc);
+			return ScriptValue::Nil();
+		}
+
 		ScriptValue AudioSetPausedImpl(const ScriptValue* args, std::size_t count)
 		{
 			NormalizeArgs(args, count);
@@ -1229,6 +1244,13 @@ namespace World
 			{ "fadeSeconds", "number", ScriptServiceArgType::Number, false, "Fade-out duration in seconds (default 1.0)." },
 		};
 
+		static const ScriptServiceParam musicRegisterTrackParams[] = {
+			{ "trackId", "string", ScriptServiceArgType::String, true, "Music track identifier." },
+			{ "soundEvent", "string", ScriptServiceArgType::String, true, "Sound event or audio clip path played for this track." },
+			{ "bpm", "number", ScriptServiceArgType::Number, false, "Track tempo in beats per minute (default 120)." },
+			{ "beatsPerBar", "number", ScriptServiceArgType::Number, false, "Beats per bar (default 4)." },
+		};
+
 		static const ScriptServiceMethod musicMethods[] = {
 			{ "Play", [](const ScriptValue* args, std::size_t count) -> ScriptValue
 			{
@@ -1247,6 +1269,12 @@ namespace World
 				return MusicStopImpl(args, count);
 			}, musicStopParams, 1, 1, "",
 				"Stop active music playback with optional fade-out duration." },
+
+			{ "RegisterTrack", [](const ScriptValue* args, std::size_t count) -> ScriptValue
+			{
+				return MusicRegisterTrackImpl(args, count);
+			}, musicRegisterTrackParams, 4, 4, "",
+				"Register an interactive music track mapped to a sound event or audio clip." },
 		};
 
 		static const ScriptServiceBinding audioServiceBindingsTable[] = {

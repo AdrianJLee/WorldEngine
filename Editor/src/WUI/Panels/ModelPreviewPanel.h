@@ -258,7 +258,7 @@ namespace World
 			int32_t JointIndex = -1;
 		};
 		bool m_ShowCollisionWireframe = true;
-		bool m_PreviewRestPose = true;
+		bool m_PreviewRestPose = false;
 		uint8_t m_SelectedCollisionChannel = 0;
 		uint32_t m_BakeHullCount = 4;
 		float m_BakeConcavityThreshold = 0.05f;

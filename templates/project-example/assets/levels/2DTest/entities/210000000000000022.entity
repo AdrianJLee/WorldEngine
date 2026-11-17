@@ -1,0 +1,20 @@
+ChunkID: 0
+Entity:
+  World::UUIDComponent:
+    ID:
+      m_UUID: 210000000000000022
+  World::TagComponent:
+    Tag: Dungeon Room Tilemap
+  World::TransformComponent:
+    Location: [0, -5.8, 0]
+    Rotation: [0, 0, 0, 1]
+    Scale: [1, 1, 1]
+  World::TilemapComponent:
+    TintColor: [1, 1, 1, 1]
+    Tilemap: "textures/characters/dungeon_room.wtilemap"
+    CellSize: [0.45, 0.45]
+    SortingLayer: -6
+    OrderInLayer: 0
+    GenerateCollision: false
+    ShowGrid: true
+    GridType: 0

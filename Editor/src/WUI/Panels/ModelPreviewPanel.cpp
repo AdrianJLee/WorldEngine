@@ -136,6 +136,7 @@ namespace World
 			m_ActiveTab = 4;
 			m_ShowBones = true;
 			m_AnimPlaying = true;
+			m_PreviewRestPose = false;
 		}
 		else
 		{
@@ -341,12 +342,17 @@ namespace World
 				if (previewPath.empty())
 				{
 					std::string skelPath = clipData.SkeletonPath;
+					std::replace(skelPath.begin(), skelPath.end(), '\\', '/');
 					if (!skelPath.empty())
 					{
 						std::filesystem::path skP(skelPath);
-						std::filesystem::path cand = skP.parent_path() / (skP.stem().string() + ".wmodel");
-						if (std::filesystem::exists(cand))
-							previewPath = cand.generic_string();
+						const std::string cand = (skP.parent_path() / (skP.stem().string() + ".wmodel")).generic_string();
+						std::error_code ec;
+						const bool existsEngine = cand.rfind("engine/", 0) == 0
+							&& std::filesystem::exists(Paths::EngineContentRoot() / cand.substr(7), ec);
+						const bool existsAsset = std::filesystem::exists(Paths::AssetRoot() / cand, ec);
+						if (existsEngine || existsAsset || std::filesystem::exists(cand, ec))
+							previewPath = cand;
 					}
 					if (previewPath.empty())
 						previewPath = "engine/models/characters/mannequin.wmodel";
@@ -432,7 +438,10 @@ namespace World
 				}
 				m_Data.Animations.push_back(std::move(anim));
 
+				m_PreviewRestPose = false;
 				m_AnimPlaying = true;
+				m_AnimTime = 0.0f;
+				m_AnimClockValid = false;
 				m_AnimClipIndex = 0;
 				m_ShowMesh = true;
 				m_ShowBones = false;
@@ -571,8 +580,11 @@ namespace World
 		if (m_SourceExists)
 		{
 			std::string settingsWarning;
+			const std::filesystem::path modelDiskPath = (m_LogicalPath.rfind("engine/", 0) == 0 || m_LogicalPath.rfind("Engine/", 0) == 0)
+				? (World::Paths::EngineContentRoot() / m_LogicalPath.substr(7))
+				: (World::Paths::AssetRoot() / m_LogicalPath);
 			m_Settings = Asset::ModelImportSettings::ResolveForImport(
-				(World::Paths::AssetRoot() / m_LogicalPath).string(),
+				modelDiskPath.string(),
 				&settingsWarning, &m_SettingsFromAsset);
 			if (!settingsWarning.empty())
 				WLD_CORE_WARN("[model] import settings for '{0}': {1}", m_LogicalPath, settingsWarning);
@@ -639,7 +651,9 @@ namespace World
 			m_StatusIsError = true;
 			return false;
 		}
-		const std::filesystem::path source = World::Paths::AssetRoot() / m_SourceLogical;
+		const std::filesystem::path source = (m_SourceLogical.rfind("engine/", 0) == 0 || m_SourceLogical.rfind("Engine/", 0) == 0)
+			? (World::Paths::EngineContentRoot() / m_SourceLogical.substr(7))
+			: (World::Paths::AssetRoot() / m_SourceLogical);
 		Asset::GltfImportResult imported;
 		std::string error;
 		if (!Asset::GltfImporter::ImportFileWithSettings(source.string(),
@@ -2246,7 +2260,11 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 		if (m_AnimPlaying)
 			Wui::PanelBackground(ctx, { bx, curY, playW, btnH }, Alpha(theme.Accent, 0.25f), 3.0f);
 		if (Wui::Button(ctx, Wui::HashId("model.anim.play"), { bx, curY, playW, btnH }, playLabel, theme))
+		{
 			m_AnimPlaying = !m_AnimPlaying;
+			if (m_AnimPlaying)
+				m_PreviewRestPose = false;
+		}
 		bx += playW + 4.0f;
 
 		if (Wui::Button(ctx, Wui::HashId("model.anim.next"), { bx, curY, miniW, btnH }, ">", theme))

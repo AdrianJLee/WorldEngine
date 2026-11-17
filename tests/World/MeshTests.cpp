@@ -93,12 +93,17 @@ int main()
 					const TestVertex& v2 = vertices[desc.Indices[index + 2]];
 					const glm::vec3 faceNormal =
 						glm::cross(v1.Position - v0.Position, v2.Position - v0.Position);
-					CHECK(glm::dot(faceNormal, v0.Normal) > 0.0f);
+					if (glm::length(faceNormal) > 1e-6f)
+					{
+						const glm::vec3 avgNormal = v0.Normal + v1.Normal + v2.Normal;
+						CHECK(glm::dot(faceNormal, avgNormal) > 0.0f);
+					}
 				}
 				(void)label;
 			};
 			checkOutward(Mesh::CreateUnitCube(1.0f), "UnitCube");
 			checkOutward(Mesh::CreateUnitPlane(1.0f), "UnitPlane");
+			checkOutward(Mesh::CreateUnitSphere(2.0f, 48, 24), "UnitSphere");
 		}
 
 		std::printf("World.Mesh: all checks passed\n");

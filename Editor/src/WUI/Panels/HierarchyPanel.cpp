@@ -515,7 +515,7 @@ namespace World
 		{
 			const entt::entity contextHandle = static_cast<entt::entity>(m_Context);
 			const Gameplay::PrefabInstanceRecord* contextRecord = OwningRecord(*scene, contextHandle);
-			const size_t itemCount = 17u + (contextRecord ? 4u : 0u);
+			const size_t itemCount = 20u + (contextRecord ? 4u : 0u);
 			Wui::WuiRect panel;
 			if (Wui::BeginContextMenu(ctx, popup, m_MenuPos, 260.0f, itemCount, &panel, theme))
 			{
@@ -974,10 +974,9 @@ namespace World
 		const Wui::WuiId blankPopup = Wui::HashId("hierarchy.blankcontext");
 		if (ctx.IsPopupOpen(blankPopup))
 		{
-			ctx.PushOverlay();
-			constexpr size_t blankItemCount = 16;
-			const Wui::WuiRect panel { m_BlankMenuPos.x, m_BlankMenuPos.y, 260, blankItemCount * 22 + 8 };
-			DrawPanelSurface(ctx, panel, theme);
+			Wui::WuiRect panel;
+			if (Wui::BeginContextMenu(ctx, blankPopup, m_BlankMenuPos, 260.0f, 20u, &panel, theme))
+			{
 			float itemY = panel.Y + 4.0f;
 			const auto nextBlankItem = [&itemY, &panel]()
 			{
@@ -1333,10 +1332,10 @@ namespace World
 				}
 				ctx.CloseAllPopups();
 			}
-			ctx.ClosePopupsOnOutsideClick({ blankPopup }, panel);
 			if (ctx.IsKeyPressed(KeyCodes::Escape))
 				ctx.ClosePopup(blankPopup);
-			ctx.PopOverlay();
+			Wui::EndContextMenu(ctx, blankPopup, panel, theme);
+			}
 		}
 
 		if (m_PrefabConfirm != PrefabConfirmAction::None)

@@ -33,6 +33,49 @@ namespace World::Editor
 		//   <…>.VSMain|VSMainInstanced|VSMainSkinned.spv | .gl.spv
 		//   <…>.PSMain.reflection.json | .gl.reflection.json
 		//  `MaterialLibrary::SurfaceArtifactLogicalPath` / `SurfaceReflectionLogicalPath`,
+		void StageEngineContent(const fs::path& cookedContentDir, size_t& outFilesCopied)
+		{
+			outFilesCopied = 0;
+			const fs::path engineRoot = World::Paths::EngineContentRoot();
+			std::error_code ec;
+			if (engineRoot.empty() || !fs::is_directory(engineRoot, ec))
+				return;
+
+			const fs::path targetBase = cookedContentDir / "engine";
+			for (const fs::directory_entry& entry : fs::recursive_directory_iterator(
+				engineRoot, fs::directory_options::skip_permission_denied, ec))
+			{
+				if (ec || !entry.is_regular_file(ec))
+					continue;
+				const fs::path relative = fs::relative(entry.path(), engineRoot, ec);
+				if (ec || relative.empty())
+					continue;
+				const std::string filenameLower = [&]()
+				{
+					std::string name = entry.path().filename().string();
+					for (char& ch : name)
+						ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+					return name;
+				}();
+				std::string ext = entry.path().extension().string();
+				for (char& ch : ext)
+					ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+
+				if (ext == ".gltf" || ext == ".glb" || filenameLower == ".gitkeep")
+					continue;
+				if (filenameLower.size() > 11 && filenameLower.compare(filenameLower.size() - 11, 11, ".wmodel.png") == 0)
+					continue;
+				if (filenameLower.size() > 9 && filenameLower.compare(filenameLower.size() - 9, 9, ".wmat.png") == 0)
+					continue;
+
+				const fs::path dst = targetBase / relative;
+				fs::create_directories(dst.parent_path(), ec);
+				fs::copy_file(entry.path(), dst, fs::copy_options::overwrite_existing, ec);
+				if (!ec)
+					++outFilesCopied;
+			}
+		}
+
 		struct SurfaceBakeResult
 		{
 			size_t Shaders = 0;
@@ -813,6 +856,12 @@ namespace World::Editor
 					WLD_CORE_INFO("[level] cooked '{0}': {1} chunk(s), {2} entities",
 						level.Id, cooked.ChunksCooked, cooked.TotalEntitiesCooked);
 				}
+			}
+
+						{
+				size_t engineFilesCopied = 0;
+				StageEngineContent(cookedContentDir, engineFilesCopied);
+				WLD_CORE_INFO("[cook] staged {0} built-in engine content file(s) under engine/", engineFilesCopied);
 			}
 
 			const fs::path outPakFile = options.PublishDir / manifest.Packages[0];

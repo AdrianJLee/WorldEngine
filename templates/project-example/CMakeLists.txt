@@ -1,12 +1,24 @@
 cmake_minimum_required(VERSION 3.16)
 
 # ============================================================================
+# WorldEngine Project Build Script for `Game.dll`
 #
+# Build Modes:
+#   * Source Tree Mode (default): `add_subdirectory(<EngineRoot>)` is invoked.
+#     Only builds the runtime core (WorldRuntime.dll) and project Game module.
+#   * Fast Path (WE_ENGINE_BUILD_DIR pointing to an existing build directory):
+#     Links against prebuilt WorldRuntime.lib and runs prebuilt schema-compiler.exe.
 #
+# Output location:
+#   <ProjectRoot>/build/x64-<Config>/bin/<Config>/Game/<Config>/Game.dll
 #
-#
-#
+# Discovery Order:
+#   1) -DWE_ROOT=<EngineRoot> or environment variable WE_ROOT
+#   2) <ProjectRoot>/.we/engine-root.txt
+#   3) Relative path <ProjectRoot>/../..
+#   4) Existing launcher scripts (*-Edit.cmd / *-Play.cmd)
 # ============================================================================
+
 set(_we_root_file "${CMAKE_CURRENT_SOURCE_DIR}/.we/engine-root.txt")
 set(_we_fact_root "")
 if(EXISTS "${_we_root_file}")
@@ -87,11 +99,6 @@ if(_we_fact_root AND _we_cached_root)
     if(NOT _we_fact_root_canon STREQUAL _we_cached_root_canon)
         if(_we_root_canon STREQUAL _we_cached_root_canon)
             message(FATAL_ERROR
-                "Engine root changed; delete <project>/build/ and reconfigure\n"
-                "or pass -DWE_ROOT=... to override:\n"
-                "  ${_we_root_file} records:\n    ${_we_fact_root}\n"
-                "  but CMakeCache.txt still has the previous configuration:\n    ${_we_cached_root}\n"
-                "  The cache overrides the file; continuing would use the old engine.\n"
                 "The engine root changed after this build directory was configured, so the cached root\n"
                 "would win. Delete the project build directory and configure again:\n"
                 "    ${CMAKE_BINARY_DIR}")
@@ -158,11 +165,6 @@ if(_we_cached_engine_build_dir AND WE_ENGINE_BUILD_DIR)
         _we_canonical_path(_we_env_build_dir_canon "${_we_env_build_dir}")
         if(NOT _we_env_build_dir_canon STREQUAL _we_build_dir_canon)
             message(FATAL_ERROR
-                "Engine root changed; delete <project>/build/ and reconfigure\n"
-                "or pass -DWE_ROOT=... to override:\n"
-                "  WE_ENGINE_BUILD_DIR passed this time:\n    ${_we_env_build_dir}\n"
-                "  but CMakeCache.txt still has the previous configuration:\n    ${_we_cached_engine_build_dir}\n"
-                "  The cache overrides the environment variable; continuing would reuse the old engine build directory.\n"
                 "The prebuilt engine build directory passed in this run was dropped because the cached\n"
                 "value wins; delete the project build directory and configure again, or pass\n"
                 "-DWE_ENGINE_BUILD_DIR=<new engine build dir> to override:\n"
@@ -206,6 +208,9 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 set(WLD_GAME_PROJECT_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
 
+# src/Tools/ contains project tools, excluded from Game.dll
+# src/Tools/ contains project tools, excluded from Game.dll
+# src/Tools/ contains project tools, excluded from Game.dll
 set(WE_PROJECT_RUNNER_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/Tools/ProjectRun.cpp")
 
 function(_we_add_project_runner _we_target)
@@ -228,7 +233,7 @@ endfunction()
 
 function(_we_add_project_plugins)
     if(NOT WLD_ENGINE_ROOT)
-        set(WLD_ENGINE_ROOT "${WE_ROOT}")   # In source mode the engine root is resolved here; the fast path sets it below
+        set(WLD_ENGINE_ROOT "${WE_ROOT}")   # Engine root for source-tree mode
     endif()
     file(GLOB _we_project_plugin_cmakelists
         "${CMAKE_CURRENT_SOURCE_DIR}/plugins/*/CMakeLists.txt")
@@ -244,6 +249,8 @@ if(NOT WE_ENGINE_BUILD_DIR)
     message(STATUS "WorldEngine build mode: source (add_subdirectory ${WE_ROOT})")
     add_subdirectory("${WE_ROOT}" "${CMAKE_BINARY_DIR}/engine")
     _we_add_project_plugins()
+# src/Tools/ contains project tools, excluded from Game.dll
+# src/Tools/ contains project tools, excluded from Game.dll
     _we_add_project_runner(ProjectRun)
     return()
 endif()
@@ -299,7 +306,7 @@ target_compile_definitions(World INTERFACE ${_we_world_public_defines})
 set(WLD_GAME_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src")
 if(NOT IS_DIRECTORY "${WLD_GAME_SRC_DIR}")
     message(FATAL_ERROR "game project has no src/ directory: ${WLD_GAME_SRC_DIR} "
-        "("Project C++ follows docs/dev/project-standard.md under <ProjectRoot>/src/**")")
+    "(Project C++ sources follow docs/dev/project-standard.md under <ProjectRoot>/src/**)")
 endif()
 
 set(WLD_GAME_HOOK_DEFINE "WLD_GAME_NO_PROJECT_HOOK=1")
@@ -358,6 +365,7 @@ set_target_properties(Game PROPERTIES
 if(WIN32)
     target_compile_definitions(Game PRIVATE WLD_PLATFORM_WINDOWS)
     if(MSVC)
+# /bigobj: GameSchemaRegistration.cpp exceeds MSVC section limit (C1128); keep consistent with World target.
         target_compile_options(Game PRIVATE "/utf-8" "/bigobj")
     endif()
 endif()
@@ -370,6 +378,7 @@ target_compile_definitions(Game PRIVATE
     ${WLD_GAME_HOOK_DEFINE}
 )
 
+# Module skeleton (WeGameModuleQuery / GameLayer); other sources live in <ProjectRoot>/src
 set(GAME_SKELETON_SOURCES
     "${WLD_ENGINE_ROOT}/Game/src/GameAPI.cpp"
     "${WLD_ENGINE_ROOT}/Game/src/GameLayer.cpp"
@@ -381,6 +390,7 @@ file(GLOB_RECURSE GAME_MODULE_SOURCES CONFIGURE_DEPENDS
 foreach(_skeleton IN LISTS GAME_SKELETON_SOURCES)
     list(REMOVE_ITEM GAME_MODULE_SOURCES "${_skeleton}")
 endforeach()
+# src/Tools/ contains project tools, excluded from Game.dll
 list(REMOVE_ITEM GAME_MODULE_SOURCES "${WE_PROJECT_RUNNER_SOURCE}")
 list(REMOVE_ITEM GAME_MODULE_SOURCES "${GAME_SCHEMA_GENERATED_SOURCE}")
 list(REMOVE_ITEM GAME_MODULE_SOURCES "${GAME_SCHEMA_ENGINE_SKELETON_SOURCE}")
@@ -403,6 +413,7 @@ target_include_directories(Game PRIVATE
 )
 add_dependencies(Game GameSchema)
 
+# Fast path: World is an imported target providing include and lib directories
 target_link_libraries(Game PRIVATE World)
 
 add_custom_command(TARGET Game POST_BUILD
@@ -413,6 +424,8 @@ add_custom_command(TARGET Game POST_BUILD
     VERBATIM
 )
 
+# Copy PDB for debugging when available
+# Copy PDB for debugging when available
 if(EXISTS "${WE_FAST_WORLD_PDB}")
     add_custom_command(TARGET Game POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
@@ -424,10 +437,11 @@ if(EXISTS "${WE_FAST_WORLD_PDB}")
 else()
     message(WARNING
         "WorldEngine engine PDB is missing: ${WE_FAST_WORLD_PDB}\n"
-        "Engine PDB missing; debug symbols unavailable - Game.dll and WorldRuntime.dll still build normally,"
-        "but engine code in VS will show addresses only. Rebuild the engine in Debug to restore symbols.")
+        "Engine PDB missing; runtime debugging will proceed without engine symbols.")
 endif()
 
+# src/Tools/ contains project tools, excluded from Game.dll
 _we_add_project_runner(ProjectRun)
 
+# ---- Project Tests ----
 _we_add_project_plugins()

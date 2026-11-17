@@ -1,0 +1,26 @@
+ChunkID: 0
+Entity:
+  World::UUIDComponent:
+    ID:
+      m_UUID: 920000000000000006
+  World::TagComponent:
+    Tag: "UI Sound Emitter (Click)"
+  World::TransformComponent:
+    Location: [3.5, 1.0, 2.0]
+    Rotation: [0, 0, 0]
+    Scale: [0.8, 0.8, 0.8]
+  World::MeshRendererComponent:
+    Primitive: 1
+    Color: [1.0, 0.65, 0.2, 1]
+    Mesh: ""
+  World::AudioSourceComponent:
+    Sound: "audio/events/ui_click.wsound"
+    Volume: 0.9
+    Pitch: 1.0
+    MinDistance: 1.0
+    MaxDistance: 15.0
+    Spatial3D: false
+    Looping: false
+    PlayOnAwake: true
+  World::LevelEntityComponent:
+    DataLayerMask: 1

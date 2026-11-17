@@ -1,5 +1,5 @@
 Tilemap: hex_board
-AtlasPath: assets/textures/characters/dungeon_atlas.watlas
+AtlasPath: textures/characters/dungeon_atlas.watlas
 GridType: HexagonalPointy
 Width: 6
 Height: 5

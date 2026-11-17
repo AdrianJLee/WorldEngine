@@ -1,4 +1,4 @@
-﻿ChunkID: 0
+ChunkID: 0
 Entity:
   World::UUIDComponent:
     ID:
@@ -22,9 +22,5 @@ Entity:
     PrecipitationIntensity: 0.0
     WindSpeed: 4.5
     FogDensity: 0.001
-  World::SkyAtmosphereComponent:
-    RayleighScattering: [0.15, 0.35, 0.85]
-    MieScattering: 0.004
-    SunIntensity: 1.0
   World::LevelEntityComponent:
     DataLayerMask: 1

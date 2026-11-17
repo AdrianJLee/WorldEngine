@@ -425,26 +425,301 @@ namespace World::Wui
 	}
 
 
-	bool BeginContextMenu(WuiContext& ctx, WuiId id, const glm::vec2& pinnedPos, float width,
-		size_t itemCount, WuiRect* panel, const WuiTheme& theme)
+	namespace
+	{
+		struct AutoPopupSize
+		{
+			float W = 0.0f;
+			float H = 0.0f;
+		};
+
+		struct AutoPopupFrame
+		{
+			WuiContext* Ctx = nullptr;
+			WuiId Id = 0;
+			size_t SurfaceStartIdx = 0;
+			size_t SurfaceEndIdx = 0;
+			glm::vec2 Origin { 0.0f };
+			float MinWidth = 120.0f;
+			float CurrentWidth = 120.0f;
+			float Padding = 4.0f;
+			float CursorY = 0.0f;
+			float LastSpacing = 0.0f;
+			bool HasRecordedRect = false;
+			float RecordedMinX = 0.0f;
+			float RecordedMinY = 0.0f;
+			float RecordedMaxX = 0.0f;
+			float RecordedMaxY = 0.0f;
+			std::vector<std::pair<size_t, size_t>> ExcludedRanges;
+		};
+
+		std::vector<AutoPopupFrame>& AutoPopupStack()
+		{
+			static std::vector<AutoPopupFrame> stack;
+			return stack;
+		}
+	}
+
+	void RecordAutoPopupRect(WuiContext& ctx, const WuiRect& rect)
+	{
+		auto& stack = AutoPopupStack();
+		if (stack.empty())
+			return;
+		AutoPopupFrame& frame = stack.back();
+		if (frame.Ctx != &ctx)
+			return;
+		if (rect.W <= 0.0f && rect.H <= 0.0f)
+			return;
+		if (!frame.HasRecordedRect)
+		{
+			frame.HasRecordedRect = true;
+			frame.RecordedMinX = rect.X;
+			frame.RecordedMinY = rect.Y;
+			frame.RecordedMaxX = rect.X + rect.W;
+			frame.RecordedMaxY = rect.Y + rect.H;
+		}
+		else
+		{
+			frame.RecordedMinX = std::min(frame.RecordedMinX, rect.X);
+			frame.RecordedMinY = std::min(frame.RecordedMinY, rect.Y);
+			frame.RecordedMaxX = std::max(frame.RecordedMaxX, rect.X + rect.W);
+			frame.RecordedMaxY = std::max(frame.RecordedMaxY, rect.Y + rect.H);
+		}
+	}
+
+	bool BeginAutoPopup(WuiContext& ctx, WuiId id, const glm::vec2& originPos, float minWidth,
+		WuiRect* panel, const WuiTheme& theme, float padding, float estimatedHeight)
 	{
 		if (!ctx.IsPopupOpen(id))
 			return false;
-		const float height = static_cast<float>(itemCount) * 22.0f + 8.0f;
-		const WuiRect rect { pinnedPos.x, pinnedPos.y, width, height };
+
+		const float pad = std::max(2.0f, padding);
+		const float safeMinW = std::max(80.0f, minWidth);
+		const AutoPopupSize& remembered = ctx.Persist<AutoPopupSize>(id ^ 0xA070u, AutoPopupSize {});
+		const float guessW = remembered.W > 1.0f ? std::max(safeMinW, remembered.W) : safeMinW;
+		const float guessH = remembered.H > 1.0f ? std::max(28.0f, remembered.H)
+			: std::max(28.0f, estimatedHeight);
+
+		float x = originPos.x;
+		float y = originPos.y;
+		const glm::vec2 vp = ctx.ViewportSize();
+		if (vp.x > 16.0f && vp.y > 16.0f)
+		{
+			x = std::clamp(x, 4.0f, std::max(4.0f, vp.x - guessW - 4.0f));
+			y = std::clamp(y, 4.0f, std::max(4.0f, vp.y - guessH - 4.0f));
+		}
+
+		const WuiRect rect { x, y, guessW, guessH };
 		if (panel)
 			*panel = rect;
+
 		ctx.PushOverlay();
+		auto& cmds = ctx.Commands();
+		const size_t startIdx = cmds.size();
 		DrawPanelSurface(ctx, rect, theme);
-		ctx.RegisterOverlayRect(rect);
+		const size_t endIdx = cmds.size();
+
+		AutoPopupFrame frame;
+		frame.Ctx = &ctx;
+		frame.Id = id;
+		frame.SurfaceStartIdx = startIdx;
+		frame.SurfaceEndIdx = endIdx;
+		frame.Origin = { x, y };
+		frame.MinWidth = safeMinW;
+		frame.CurrentWidth = guessW;
+		frame.Padding = pad;
+		frame.CursorY = y + pad;
+		AutoPopupStack().push_back(std::move(frame));
 		return true;
+	}
+
+	WuiRect AutoPopupNextRow(WuiContext& ctx, float height, float spacing)
+	{
+		auto& stack = AutoPopupStack();
+		if (stack.empty() || stack.back().Ctx != &ctx)
+			return { 0.0f, 0.0f, 180.0f, height };
+		AutoPopupFrame& frame = stack.back();
+		const WuiRect row { frame.Origin.x + frame.Padding, frame.CursorY,
+			std::max(16.0f, frame.CurrentWidth - frame.Padding * 2.0f), height };
+		frame.CursorY += height + spacing;
+		frame.LastSpacing = spacing;
+		RecordAutoPopupRect(ctx, row);
+		return row;
+	}
+
+	void AutoPopupAdvance(WuiContext& ctx, float deltaY)
+	{
+		auto& stack = AutoPopupStack();
+		if (stack.empty() || stack.back().Ctx != &ctx)
+			return;
+		AutoPopupFrame& frame = stack.back();
+		frame.CursorY += deltaY;
+		frame.LastSpacing = 0.0f;
+	}
+
+	void AutoPopupSeparator(WuiContext& ctx, const WuiTheme& theme, float height)
+	{
+		const WuiRect row = AutoPopupNextRow(ctx, height, 0.0f);
+		ContextMenuSeparator(ctx, row, theme);
+	}
+
+	WuiRect EndAutoPopup(WuiContext& ctx, WuiId id, const WuiTheme& theme,
+		bool closeOnOutsideClick, const WuiRect* extraIgnoreRect)
+	{
+		(void)theme;
+		auto& stack = AutoPopupStack();
+		if (stack.empty() || stack.back().Ctx != &ctx || stack.back().Id != id)
+		{
+			ctx.PopOverlay();
+			return {};
+		}
+
+		AutoPopupFrame frame = std::move(stack.back());
+		stack.pop_back();
+
+		auto& cmds = ctx.Commands();
+		const size_t totalEnd = cmds.size();
+
+		auto isExcluded = [&frame](size_t idx)
+		{
+			for (const auto& range : frame.ExcludedRanges)
+				if (idx >= range.first && idx < range.second)
+					return true;
+			return false;
+		};
+
+		bool hasBounds = frame.HasRecordedRect;
+		float minX = frame.RecordedMinX;
+		float minY = frame.RecordedMinY;
+		float maxX = frame.RecordedMaxX;
+		float maxY = frame.RecordedMaxY;
+		auto expand = [&](float x0, float y0, float x1, float y1)
+		{
+			if (!hasBounds)
+			{
+				hasBounds = true;
+				minX = x0; minY = y0; maxX = x1; maxY = y1;
+			}
+			else
+			{
+				minX = std::min(minX, x0);
+				minY = std::min(minY, y0);
+				maxX = std::max(maxX, x1);
+				maxY = std::max(maxY, y1);
+			}
+		};
+
+		for (size_t idx = frame.SurfaceEndIdx; idx < totalEnd; ++idx)
+		{
+			if (isExcluded(idx))
+				continue;
+			const WuiDrawCommand& cmd = cmds[idx];
+			if (cmd.Kind == WuiDrawKind::ClipPush || cmd.Kind == WuiDrawKind::ClipPop)
+				continue;
+			if (cmd.Kind == WuiDrawKind::Text)
+			{
+				const float tw = ctx.MeasureTextWidth(cmd.Text, cmd.FontSize, cmd.Family);
+				const float th = std::max(cmd.FontSize, 15.0f) + 2.0f;
+				expand(cmd.Rect.X, cmd.Rect.Y, cmd.Rect.X + tw, cmd.Rect.Y + th);
+			}
+			else if (cmd.Kind == WuiDrawKind::Quad)
+			{
+				for (const glm::vec2& v : cmd.Vertices)
+					expand(v.x, v.y, v.x, v.y);
+			}
+			else
+			{
+				expand(cmd.Rect.X, cmd.Rect.Y, cmd.Rect.X + cmd.Rect.W, cmd.Rect.Y + cmd.Rect.H);
+			}
+		}
+
+		const float cursorEndY = frame.CursorY - frame.LastSpacing;
+		if (cursorEndY > frame.Origin.y + frame.Padding + 0.5f)
+			expand(frame.Origin.x + frame.Padding, frame.Origin.y + frame.Padding,
+				frame.Origin.x + frame.MinWidth - frame.Padding, cursorEndY);
+
+		const float finalW = hasBounds
+			? std::max(frame.MinWidth, (maxX - frame.Origin.x) + frame.Padding)
+			: frame.MinWidth;
+		const float finalH = hasBounds
+			? std::max(28.0f, (maxY - frame.Origin.y) + frame.Padding)
+			: 32.0f;
+
+		float finalX = frame.Origin.x;
+		float finalY = frame.Origin.y;
+		const glm::vec2 vp = ctx.ViewportSize();
+		if (vp.x > 16.0f && vp.y > 16.0f)
+		{
+			finalX = std::clamp(finalX, 4.0f, std::max(4.0f, vp.x - finalW - 4.0f));
+			finalY = std::clamp(finalY, 4.0f, std::max(4.0f, vp.y - finalH - 4.0f));
+		}
+		const float dx = finalX - frame.Origin.x;
+		const float dy = finalY - frame.Origin.y;
+		if (std::abs(dx) > 0.01f || std::abs(dy) > 0.01f)
+		{
+			for (size_t idx = frame.SurfaceStartIdx; idx < totalEnd; ++idx)
+			{
+				if (isExcluded(idx))
+					continue;
+				WuiDrawCommand& cmd = cmds[idx];
+				cmd.Rect.X += dx;
+				cmd.Rect.Y += dy;
+				if (cmd.Kind == WuiDrawKind::Quad)
+				{
+					for (glm::vec2& v : cmd.Vertices)
+					{
+						v.x += dx;
+						v.y += dy;
+					}
+				}
+			}
+		}
+
+		const WuiRect finalPanel { finalX, finalY, finalW, finalH };
+		for (size_t idx = frame.SurfaceStartIdx; idx < frame.SurfaceEndIdx && idx < totalEnd; ++idx)
+			cmds[idx].Rect = finalPanel;
+
+		AutoPopupSize& remembered = ctx.Persist<AutoPopupSize>(id ^ 0xA070u, AutoPopupSize {});
+		remembered.W = finalW;
+		remembered.H = finalH;
+
+		if (!stack.empty() && stack.back().Ctx == &ctx)
+			stack.back().ExcludedRanges.emplace_back(frame.SurfaceStartIdx, totalEnd);
+
+		ctx.RegisterOverlayRect(finalPanel);
+		ctx.PushHoverBlocker(finalPanel);
+		if (closeOnOutsideClick)
+		{
+			if (extraIgnoreRect && extraIgnoreRect->W > 0.0f && extraIgnoreRect->H > 0.0f)
+			{
+				if (!ctx.HitTestRaw(*extraIgnoreRect, ctx.Input().MousePos))
+					ctx.ClosePopupsOnOutsideClick({ id }, finalPanel);
+			}
+			else
+			{
+				ctx.ClosePopupsOnOutsideClick({ id }, finalPanel);
+			}
+		}
+		ctx.PopOverlay();
+		return finalPanel;
+	}
+
+	bool BeginContextMenu(WuiContext& ctx, WuiId id, const glm::vec2& pinnedPos, float width,
+		size_t itemCount, WuiRect* panel, const WuiTheme& theme)
+	{
+		const float estH = itemCount > 0 ? (static_cast<float>(itemCount) * 22.0f + 8.0f) : 40.0f;
+		return BeginAutoPopup(ctx, id, pinnedPos, width, panel, theme, 4.0f, estH);
 	}
 
 	void EndContextMenu(WuiContext& ctx, WuiId id, const WuiRect& panel, const WuiTheme& theme)
 	{
-		(void)theme;
-		ctx.ClosePopupsOnOutsideClick({ id }, panel);
-		ctx.PopOverlay();
+		(void)panel;
+		EndAutoPopup(ctx, id, theme, true, nullptr);
+	}
+
+	WuiRect ContextMenuNextItem(WuiContext& ctx, float height)
+	{
+		return AutoPopupNextRow(ctx, height, 0.0f);
 	}
 
 	bool ContextMenuItem(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string& label,
@@ -461,6 +736,7 @@ namespace World::Wui
 
 	void ContextMenuSeparator(WuiContext& ctx, const WuiRect& rect, const WuiTheme& theme)
 	{
+		RecordAutoPopupRect(ctx, rect);
 		ctx.Commands().push_back({ WuiDrawKind::Rect,
 			{ rect.X + 6.0f, rect.Y + rect.H * 0.5f, std::max(0.0f, rect.W - 12.0f), 1.0f }, theme.Border, 0.0f });
 	}

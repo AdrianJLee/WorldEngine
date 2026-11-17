@@ -11,7 +11,7 @@ Entity:
     Scale: [1, 1, 1]
   World::TilemapComponent:
     TintColor: [1, 1, 1, 1]
-    Tilemap: "assets/textures/characters/iso_island.wtilemap"
+    Tilemap: "textures/characters/iso_island.wtilemap"
     CellSize: [1.5, 0.75]
     SortingLayer: -5
     OrderInLayer: 0

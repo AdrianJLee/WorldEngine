@@ -763,12 +763,25 @@ void EditorShell::CloseFloatWindow(const std::string& panel, bool recordChange, 
 	}
 
 
+float EditorShell::CurrentMenuBarHeight() const
+{
+		if (m_ActiveWindowTag.empty())
+			return 26.0f;
+		const auto found = m_PanelRegistry.find(m_ActiveWindowTag);
+		if (found != m_PanelRegistry.end() && found->second && found->second->HasPanelMenuBar())
+			return 26.0f;
+		return 0.0f;
+}
+
+
 void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 		const glm::vec2 viewport = ctx.ViewportSize();
 
 		if (!m_ActiveWindowTag.empty())
 		{
-			Wui::PanelBackground(ctx, { 0, 26, viewport.x, 26 }, m_Theme.PanelHeader);
+			const auto found = m_PanelRegistry.find(m_ActiveWindowTag);
+			if (found != m_PanelRegistry.end() && found->second && found->second->HasPanelMenuBar())
+				found->second->DrawPanelMenuBar(ctx, { 0.0f, m_AttachBarHeight, viewport.x, 26.0f }, *this);
 			return;
 		}
 

@@ -1,0 +1,12 @@
+# WorldEngine built-in foliage material.
+FormatVersion: 3
+AssetId: 0x0F011A6E00000005
+Name: "Fern Fronds"
+BaseColor: [1, 1, 1, 1]
+Metallic: 0.0
+Roughness: 0.78
+Emissive: [0, 0, 0]
+AlbedoTexture: "engine/textures/foliage/bush_leaves.png"
+NormalTexture: ""
+BlendMode: Opaque
+DoubleSided: true

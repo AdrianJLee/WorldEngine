@@ -23,8 +23,8 @@ Emitters:
       LockToXY: false
       MeshPath: ""
     Material:
-      TexturePath: textures/particles/fire_flipbook_4x4.wtex
-      MaterialPath: materials/particles/particle_additive.wmat
+      TexturePath: engine/textures/particles/fire_flipbook_4x4.wtex
+      MaterialPath: engine/materials/particles/particle_additive.wmat
       BlendMode: Additive
       FacingMode: Billboard
       EmissiveBoost: 4.80000019
@@ -951,8 +951,8 @@ Emitters:
       LockToXY: false
       MeshPath: ""
     Material:
-      TexturePath: textures/particles/flame_soft.wtex
-      MaterialPath: materials/particles/particle_additive.wmat
+      TexturePath: engine/textures/particles/flame_soft.wtex
+      MaterialPath: engine/materials/particles/particle_additive.wmat
       BlendMode: Additive
       FacingMode: Billboard
       EmissiveBoost: 3.79999995
@@ -1817,8 +1817,8 @@ Emitters:
       LockToXY: false
       MeshPath: ""
     Material:
-      TexturePath: textures/particles/spark_glow.wtex
-      MaterialPath: materials/particles/particle_additive.wmat
+      TexturePath: engine/textures/particles/spark_glow.wtex
+      MaterialPath: engine/materials/particles/particle_additive.wmat
       BlendMode: Additive
       FacingMode: StretchedVelocity
       EmissiveBoost: 5.80000019
@@ -2613,8 +2613,8 @@ Emitters:
       LockToXY: false
       MeshPath: ""
     Material:
-      TexturePath: textures/particles/smoke_puff.wtex
-      MaterialPath: materials/particles/particle_alphablend.wmat
+      TexturePath: engine/textures/particles/smoke_puff.wtex
+      MaterialPath: engine/materials/particles/particle_alpha.wmat
       BlendMode: AlphaBlend
       FacingMode: Billboard
       EmissiveBoost: 0.800000012
@@ -3526,8 +3526,8 @@ Emitters:
       LockToXY: false
       MeshPath: ""
     Material:
-      TexturePath: textures/particles/spark_glow.wtex
-      MaterialPath: materials/particles/particle_additive.wmat
+      TexturePath: engine/textures/particles/spark_glow.wtex
+      MaterialPath: engine/materials/particles/particle_additive.wmat
       BlendMode: Additive
       FacingMode: Billboard
       EmissiveBoost: 4.5

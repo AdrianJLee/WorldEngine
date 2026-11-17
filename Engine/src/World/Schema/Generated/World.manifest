@@ -95,13 +95,4 @@ enum World::ParticleBlendMode
 enum World::LocalWindType
 enum World::VfxPlaybackState
 enum World::RootMotionMode
-
-
-
-
-
-
-
-
-
-
+enum World::WeatherType

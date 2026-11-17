@@ -1,0 +1,12 @@
+# WorldEngine built-in debris rock material.
+FormatVersion: 3
+AssetId: 0x0D3B415000000001
+Name: "Debris Rock"
+BaseColor: [0.72, 0.70, 0.66, 1]
+Metallic: 0.05
+Roughness: 0.85
+Emissive: [0, 0, 0]
+AlbedoTexture: "engine/textures/terrain/rock_albedo.png"
+NormalTexture: "engine/textures/terrain/rock_normal.png"
+BlendMode: Opaque
+DoubleSided: false

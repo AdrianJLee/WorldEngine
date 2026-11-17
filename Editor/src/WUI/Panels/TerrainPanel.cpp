@@ -31,26 +31,26 @@ namespace World
 		if (m_Terrain)
 		{
 			m_Terrain->GetLayer(0).Name = "Grass";
-			m_Terrain->GetLayer(0).AlbedoTexture = AssetRef { StringPool::Get().InternPath("textures/terrain/grass_albedo.png"), AssetId{} };
-			m_Terrain->GetLayer(0).NormalTexture = AssetRef { StringPool::Get().InternPath("textures/terrain/grass_normal.png"), AssetId{} };
+			m_Terrain->GetLayer(0).AlbedoTexture = AssetRef { StringPool::Get().InternPath("engine/textures/terrain/grass_albedo.png"), AssetId{} };
+			m_Terrain->GetLayer(0).NormalTexture = AssetRef { StringPool::Get().InternPath("engine/textures/terrain/grass_normal.png"), AssetId{} };
 			m_Terrain->GetLayer(0).Roughness = 0.8f;
 			m_Terrain->GetLayer(0).Tiling = glm::vec2(10.0f, 10.0f);
 
 			m_Terrain->GetLayer(1).Name = "Dirt";
-			m_Terrain->GetLayer(1).AlbedoTexture = AssetRef { StringPool::Get().InternPath("textures/terrain/dirt_albedo.png"), AssetId{} };
-			m_Terrain->GetLayer(1).NormalTexture = AssetRef { StringPool::Get().InternPath("textures/terrain/dirt_normal.png"), AssetId{} };
+			m_Terrain->GetLayer(1).AlbedoTexture = AssetRef { StringPool::Get().InternPath("engine/textures/terrain/dirt_albedo.png"), AssetId{} };
+			m_Terrain->GetLayer(1).NormalTexture = AssetRef { StringPool::Get().InternPath("engine/textures/terrain/dirt_normal.png"), AssetId{} };
 			m_Terrain->GetLayer(1).Roughness = 0.9f;
 			m_Terrain->GetLayer(1).Tiling = glm::vec2(10.0f, 10.0f);
 
 			m_Terrain->GetLayer(2).Name = "Rock";
-			m_Terrain->GetLayer(2).AlbedoTexture = AssetRef { StringPool::Get().InternPath("textures/terrain/rock_albedo.png"), AssetId{} };
-			m_Terrain->GetLayer(2).NormalTexture = AssetRef { StringPool::Get().InternPath("textures/terrain/rock_normal.png"), AssetId{} };
+			m_Terrain->GetLayer(2).AlbedoTexture = AssetRef { StringPool::Get().InternPath("engine/textures/terrain/rock_albedo.png"), AssetId{} };
+			m_Terrain->GetLayer(2).NormalTexture = AssetRef { StringPool::Get().InternPath("engine/textures/terrain/rock_normal.png"), AssetId{} };
 			m_Terrain->GetLayer(2).Roughness = 0.6f;
 			m_Terrain->GetLayer(2).Tiling = glm::vec2(5.0f, 5.0f);
 
 			m_Terrain->GetLayer(3).Name = "Sand";
-			m_Terrain->GetLayer(3).AlbedoTexture = AssetRef { StringPool::Get().InternPath("textures/terrain/sand_albedo.png"), AssetId{} };
-			m_Terrain->GetLayer(3).NormalTexture = AssetRef { StringPool::Get().InternPath("textures/terrain/sand_normal.png"), AssetId{} };
+			m_Terrain->GetLayer(3).AlbedoTexture = AssetRef { StringPool::Get().InternPath("engine/textures/terrain/sand_albedo.png"), AssetId{} };
+			m_Terrain->GetLayer(3).NormalTexture = AssetRef { StringPool::Get().InternPath("engine/textures/terrain/sand_normal.png"), AssetId{} };
 			m_Terrain->GetLayer(3).Roughness = 0.9f;
 			m_Terrain->GetLayer(3).Tiling = glm::vec2(10.0f, 10.0f);
 		}
@@ -366,8 +366,8 @@ namespace World
 				newLayer.Name = "Layer " + std::to_string(newIdx);
 				newLayer.Roughness = 0.85f;
 				newLayer.Tiling = glm::vec2(16.0f, 16.0f);
-				newLayer.AlbedoTexture.Path = StringPool::Get().InternPath("textures/terrain/grass_albedo.png");
-				newLayer.NormalTexture.Path = StringPool::Get().InternPath("textures/terrain/grass_normal.png");
+				newLayer.AlbedoTexture.Path = StringPool::Get().InternPath("engine/textures/terrain/grass_albedo.png");
+				newLayer.NormalTexture.Path = StringPool::Get().InternPath("engine/textures/terrain/grass_normal.png");
 				m_Terrain->AddLayer(newLayer);
 				m_ActivePaintLayer = newIdx;
 				m_CachedPaintLayer = -1;
@@ -446,13 +446,13 @@ namespace World
 		};
 		static const TerrainPresetItem kTerrainPresets[] = {
 			{ "(Select Preset)...", "", "", "", 0.0f, { 10.0f, 10.0f } },
-			{ "Alpine Grass  [16x16, 0.85]", "Alpine Grass", "textures/terrain/grass_albedo.png", "textures/terrain/grass_normal.png", 0.85f, { 16.0f, 16.0f } },
-			{ "Forest Dirt  [14x14, 0.90]", "Forest Dirt", "textures/terrain/dirt_albedo.png", "textures/terrain/dirt_normal.png", 0.90f, { 14.0f, 14.0f } },
-			{ "Mountain Rock  [10x10, 0.65]", "Mountain Rock", "textures/terrain/rock_albedo.png", "textures/terrain/rock_normal.png", 0.65f, { 10.0f, 10.0f } },
-			{ "Riverbed Sand  [18x18, 0.92]", "Riverbed Sand", "textures/terrain/sand_albedo.png", "textures/terrain/sand_normal.png", 0.92f, { 18.0f, 18.0f } },
-			{ "Snow Field  [12x12, 0.50]", "Snow Field", "textures/terrain/grass_albedo.png", "textures/terrain/grass_normal.png", 0.50f, { 12.0f, 12.0f } },
-			{ "Wetland Mud  [15x15, 0.95]", "Wetland Mud", "textures/terrain/dirt_albedo.png", "textures/terrain/dirt_normal.png", 0.95f, { 15.0f, 15.0f } },
-			{ "Gravel Pebble  [12x12, 0.70]", "Gravel Pebble", "textures/terrain/rock_albedo.png", "textures/terrain/rock_normal.png", 0.70f, { 12.0f, 12.0f } }
+			{ "Alpine Grass  [16x16, 0.85]", "Alpine Grass", "engine/textures/terrain/grass_albedo.png", "engine/textures/terrain/grass_normal.png", 0.85f, { 16.0f, 16.0f } },
+			{ "Forest Dirt  [14x14, 0.90]", "Forest Dirt", "engine/textures/terrain/dirt_albedo.png", "engine/textures/terrain/dirt_normal.png", 0.90f, { 14.0f, 14.0f } },
+			{ "Mountain Rock  [10x10, 0.65]", "Mountain Rock", "engine/textures/terrain/rock_albedo.png", "engine/textures/terrain/rock_normal.png", 0.65f, { 10.0f, 10.0f } },
+			{ "Riverbed Sand  [18x18, 0.92]", "Riverbed Sand", "engine/textures/terrain/sand_albedo.png", "engine/textures/terrain/sand_normal.png", 0.92f, { 18.0f, 18.0f } },
+			{ "Snow Field  [12x12, 0.50]", "Snow Field", "engine/textures/terrain/grass_albedo.png", "engine/textures/terrain/grass_normal.png", 0.50f, { 12.0f, 12.0f } },
+			{ "Wetland Mud  [15x15, 0.95]", "Wetland Mud", "engine/textures/terrain/dirt_albedo.png", "engine/textures/terrain/dirt_normal.png", 0.95f, { 15.0f, 15.0f } },
+			{ "Gravel Pebble  [12x12, 0.70]", "Gravel Pebble", "engine/textures/terrain/rock_albedo.png", "engine/textures/terrain/rock_normal.png", 0.70f, { 12.0f, 12.0f } }
 		};
 		std::vector<std::string> presetLabels;
 		for (const auto& p : kTerrainPresets)

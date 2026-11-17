@@ -3,6 +3,10 @@
 #include "WUI/Common/EditorPanel.h"
 #include "World/Animation/AnimGraph.h"
 #include "World/Asset/WModelIO.h"
+#include "World/Renderer/Material.h"
+#include "World/Renderer/Mesh.h"
+#include "World/Renderer/Renderer.h"
+#include "World/RHI/Rhi.h"
 
 #include <array>
 #include <cstdint>
@@ -22,7 +26,7 @@ namespace World
 	{
 	public:
 		AnimGraphPanel();
-		~AnimGraphPanel() override = default;
+		~AnimGraphPanel() override;
 
 		const char* Id() const override { return "animgraph"; }
 		const char* Title() const override { return "Animation Graph"; }
@@ -111,6 +115,15 @@ namespace World
 		std::vector<std::string> ClipOptionsForCombo(const std::string& current) const;
 		std::string ClipDisplayLabel(const std::string& pathOrName) const;
 
+		void EnsurePreviewMesh(const std::string& logicalPath);
+		void EnsurePreviewGpuResources();
+		void ReleasePreviewGpuResources();
+		void FramePreview3D();
+		void UpdatePreviewTargetSize(const Wui::WuiRect& viewRect);
+		uint64_t RenderPreview3D(PanelHost& host);
+		float DrawEmbeddedPreview3D(Wui::WuiContext& ctx, const Wui::WuiRect& area, PanelHost& host,
+			const Wui::WuiTheme& theme);
+
 
 	private:
 		AnimGraph m_Graph;
@@ -182,7 +195,7 @@ namespace World
 		std::string m_ParameterUnitBuffer;
 		std::string m_ParameterError;
 
-		bool m_Simulate = false;
+		bool m_Simulate = true;
 		bool m_SimGraphReady = false;
 		AnimGraph m_SimGraph;
 
@@ -231,6 +244,44 @@ namespace World
 		bool m_BlendCrosshairGuides = true;
 
 		bool m_Narrow = false;
+
+		// Embedded 3D AnimGraph Preview
+		bool m_ShowPreview3D = true;
+		bool m_PreviewPlaying = true;
+		float m_PreviewSpeed = 1.0f;
+		bool m_Orbiting = false;
+		float m_OrbitYaw = 0.42f;
+		float m_OrbitPitch = 0.22f;
+		float m_CameraDistance = 3.1f;
+		float m_MinDistance = 0.5f;
+		float m_MaxDistance = 40.0f;
+		glm::vec3 m_Focus { 0.0f, 0.9f, 0.0f };
+		glm::vec2 m_LastMouse { 0.0f };
+
+		std::string m_PreviewMeshPath;
+		Ref<Mesh> m_PreviewMesh;
+		std::vector<Ref<Material>> m_PreviewSlotMaterials;
+		Ref<Mesh> m_PreviewFloorMesh;
+		Ref<Material> m_PreviewFloorMaterial;
+
+		uint32_t m_PreviewTargetW = 0;
+		uint32_t m_PreviewTargetH = 0;
+		void* m_GpuDevice = nullptr;
+		uint64_t m_PreviewTextureId = 0;
+		void* m_PreviewTextureHandle = nullptr;
+		uint32_t m_UiTextureGeneration = 0;
+		Rhi::Handle<Rhi::RenderPass> m_PreviewPass;
+		Rhi::Handle<Rhi::Framebuffer> m_PreviewFramebuffer;
+		Rhi::Handle<Rhi::Texture> m_PreviewColor;
+		Rhi::Handle<Rhi::Texture> m_PreviewEntityId;
+		Rhi::Handle<Rhi::Texture> m_PreviewDepth;
+		Rhi::Handle<Rhi::Texture> m_PreviewColorMsaa;
+		Rhi::Handle<Rhi::Texture> m_PreviewEntityMsaa;
+		Rhi::Handle<Rhi::Texture> m_PreviewDepthMsaa;
+		Rhi::Handle<Rhi::CommandBuffer> m_PreviewCommands[Renderer::FramesInFlight];
+		Rhi::Handle<Rhi::Buffer> m_PreviewCameraBuffer;
+		Rhi::Handle<Rhi::Buffer> m_PreviewLightBuffer;
+		Rhi::Handle<Rhi::DescriptorSet> m_PreviewCameraSet;
 	};
 }
 

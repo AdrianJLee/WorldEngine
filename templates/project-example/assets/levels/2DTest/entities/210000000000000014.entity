@@ -11,7 +11,7 @@ Entity:
     Scale: [1, 1, 1]
   World::SpriteComponent:
     Color: [0.7, 0.7, 0.78, 1]
-    Texture: "assets/textures/quadrants.wtex"
+    Texture: "textures/quadrants.wtex"
     TilingFactor: 1
     SortingLayer: 0
     OrderInLayer: 2

@@ -1,4 +1,4 @@
-﻿ChunkID: 0
+ChunkID: 0
 Entity:
   World::UUIDComponent:
     ID:
@@ -23,12 +23,15 @@ Entity:
     HoleCutoutEnabled: 1
     EnableCollision: 1
   World::BiomePCGComponent:
-    MinElevation: 0.0
-    MaxElevation: 500.0
-    MaxSlope: 38.0
-    MoistureThreshold: 0.28
+    RuleAsset: "pcg/alpine_valley.wpcggraph"
+    BoundsRadius: 60.0
+    BoundsHeight: 40.0
+    DensityMultiplier: 1.0
+    ClearanceMargin: 4.0
     Seed: 2026
+    GenerateOnPlay: 1
     AutoDeformTerrain: 1
+    LivePreview: 1
   World::FoliageComponent:
     FoliageAsset: "foliage/default.wfoliage"
     MaxCullDistance: 250.0
@@ -40,18 +43,5 @@ Entity:
     ReceiveShadow: 1
     AlignToNormal: 1
     EnableWind: 1
-  World::WhiteboxComponent:
-    Shape: 0
-    Subdivisions: 1
-    Steps: 8
-    Dimensions: [120.0, 0.5, 120.0]
-    BevelSize: 0.0
-    GenerateCollision: 1
-  World::MeshRendererComponent:
-    Primitive: 0
-    MeshIndex: 0
-    Color: [0.35, 0.55, 0.30, 1.0]
-    Mesh: ""
-    Material: ""
   World::LevelEntityComponent:
     DataLayerMask: 1

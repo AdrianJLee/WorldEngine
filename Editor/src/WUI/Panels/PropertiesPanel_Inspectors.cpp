@@ -2589,29 +2589,36 @@ static uint32_t s_LODGenEntityId = 0;
 
 		std::string rulePath = comp->RuleAsset.HasPath() ? StringPool::Get().PathOf(comp->RuleAsset.Path) : "";
 		static std::vector<std::string> s_CachedPcgGraphs;
+		static std::filesystem::path s_LastPcgAssetRoot;
 		static uint32_t s_PcgGraphFrameCounter = 0;
 		s_PcgGraphFrameCounter++;
-		if (s_CachedPcgGraphs.empty() || (s_PcgGraphFrameCounter % 180 == 0))
+		const std::filesystem::path pcgAssetRoot = Paths::AssetRoot();
+		if (s_CachedPcgGraphs.empty() || s_LastPcgAssetRoot != pcgAssetRoot || (s_PcgGraphFrameCounter % 180 == 0))
 		{
 			// timer reset
+			s_LastPcgAssetRoot = pcgAssetRoot;
 			s_CachedPcgGraphs.clear();
 			s_CachedPcgGraphs.push_back("(Blank Graph)");
-			s_CachedPcgGraphs.push_back("assets/pcg/custom_rules.wpcggraph");
 			std::error_code ec;
-			std::filesystem::path prjRoot = Paths::ProjectDir();
-			if (std::filesystem::exists(prjRoot, ec))
+			if (!pcgAssetRoot.empty() && std::filesystem::exists(pcgAssetRoot, ec))
 			{
-				for (const auto& entry : std::filesystem::recursive_directory_iterator(prjRoot, std::filesystem::directory_options::skip_permission_denied, ec))
+				std::error_code iterEc;
+				for (const auto& entry : std::filesystem::recursive_directory_iterator(pcgAssetRoot, std::filesystem::directory_options::skip_permission_denied, iterEc))
 				{
-					if (ec || !entry.is_regular_file(ec)) continue;
+					if (iterEc) break;
+					std::error_code entryEc;
+					if (!entry.is_regular_file(entryEc)) continue;
 					std::string ext = entry.path().extension().string();
 					std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
 					if (ext == ".wpcggraph" || ext == ".wpcg")
 					{
-						std::string relP = std::filesystem::relative(entry.path(), prjRoot, ec).generic_string();
-						bool exists = false;
-						for (const auto& opt : s_CachedPcgGraphs) { if (opt == relP) { exists = true; break; } }
-						if (!exists) s_CachedPcgGraphs.push_back(relP);
+						std::string relP = std::filesystem::relative(entry.path(), pcgAssetRoot, entryEc).generic_string();
+						if (!entryEc && !relP.empty())
+						{
+							bool exists = false;
+							for (const auto& opt : s_CachedPcgGraphs) { if (opt == relP) { exists = true; break; } }
+							if (!exists) s_CachedPcgGraphs.push_back(relP);
+						}
 					}
 				}
 			}
@@ -2659,17 +2666,21 @@ static uint32_t s_LODGenEntityId = 0;
 
 		if (Wui::Button(ctx, Wui::HashId("inspect.pcg.btn_new_asset"), { startX + contentW - 85.0f, curY, 85.0f, 22.0f }, "+ New Asset", theme))
 		{
-			const std::string newPath = "assets/pcg/custom_rules.wpcggraph";
-			std::filesystem::path fullPath = Paths::ProjectDir() / newPath;
-			std::filesystem::create_directories(fullPath.parent_path());
+			const std::string newPath = "pcg/custom_rules.wpcggraph";
+			std::filesystem::path fullPath = Paths::AssetRoot() / newPath;
+			std::error_code dirEc;
+			std::filesystem::create_directories(fullPath.parent_path(), dirEc);
 			PCGGraphAsset newAsset;
 			newAsset.Name = "CustomRules";
 			newAsset.RuleGraph = PCGRuleGraphDesc::CreateBlank();
-			newAsset.SaveToFile(fullPath.string());
-			comp->RuleAsset = AssetRef::FromPath(newPath);
-			if (changedFields) changedFields->push_back("RuleAsset");
-			s_CachedPcgGraphs.clear();
-			host.MarkDocumentDirty();
+			if (newAsset.SaveToFile(fullPath.string()))
+			{
+				PCGGraphAsset::ClearCache();
+				comp->RuleAsset = AssetRef::FromPath(newPath);
+				if (changedFields) changedFields->push_back("RuleAsset");
+				s_CachedPcgGraphs.clear();
+				host.MarkDocumentDirty();
+			}
 		}
 		curY += 28.0f;
 
@@ -5777,15 +5788,16 @@ float PropertiesPanel::DrawBehaviorTreeInspector(Wui::WuiContext& ctx, const Wui
 	curY += 26.0f;
 
 	const std::vector<std::string>& btAssets = Editor::AssetCatalog::PathsFor(EditorAssetKind::BehaviorTree);
-	std::vector<std::string> assetOptions = btAssets;
-	if (assetOptions.empty())
+	std::vector<std::string> assetOptions;
+	assetOptions.push_back("(None)");
+	for (const auto& btPath : btAssets)
 	{
-		assetOptions.push_back("assets/ai/SmartObjectDemo.wbt");
+		assetOptions.push_back(btPath);
 	}
 
 	std::string currentPath = assetOptions[0];
 	int selectedAssetIdx = -1;
-	for (size_t i = 0; i < assetOptions.size(); ++i)
+	for (size_t i = 1; i < assetOptions.size(); ++i)
 	{
 		uint32_t h = static_cast<uint32_t>(std::hash<std::string>{}(assetOptions[i]));
 		if (h == bt->TreeAssetId)
@@ -5800,8 +5812,8 @@ float PropertiesPanel::DrawBehaviorTreeInspector(Wui::WuiContext& ctx, const Wui
 		if (bt->TreeAssetId != 0)
 		{
 			std::string customEntry = "ID: 0x" + std::to_string(bt->TreeAssetId);
-			assetOptions.insert(assetOptions.begin(), customEntry);
-			selectedAssetIdx = 0;
+			assetOptions.insert(assetOptions.begin() + 1, customEntry);
+			selectedAssetIdx = 1;
 			currentPath = customEntry;
 		}
 		else
@@ -5818,10 +5830,19 @@ float PropertiesPanel::DrawBehaviorTreeInspector(Wui::WuiContext& ctx, const Wui
 	{
 		if (chosenIdx >= 0 && chosenIdx < static_cast<int>(assetOptions.size()))
 		{
-			currentPath = assetOptions[chosenIdx];
-			bt->TreeAssetId = static_cast<uint32_t>(std::hash<std::string>{}(currentPath));
-			if (changedFields) changedFields->push_back("TreeAssetId");
-			m_Host.MarkDocumentDirty();
+			if (chosenIdx == 0)
+			{
+				bt->TreeAssetId = 0;
+				if (changedFields) changedFields->push_back("TreeAssetId");
+				m_Host.MarkDocumentDirty();
+			}
+			else if (assetOptions[chosenIdx].rfind("ID: 0x", 0) != 0)
+			{
+				currentPath = assetOptions[chosenIdx];
+				bt->TreeAssetId = static_cast<uint32_t>(std::hash<std::string>{}(currentPath));
+				if (changedFields) changedFields->push_back("TreeAssetId");
+				m_Host.MarkDocumentDirty();
+			}
 		}
 	}
 	curY += 28.0f;
@@ -5838,13 +5859,14 @@ float PropertiesPanel::DrawBehaviorTreeInspector(Wui::WuiContext& ctx, const Wui
 	curY += 28.0f;
 
 	const std::vector<std::string>& bbAssets = Editor::AssetCatalog::PathsFor(EditorAssetKind::Blackboard);
-	std::vector<std::string> bbOptions = bbAssets;
-	if (bbOptions.empty())
+	std::vector<std::string> bbOptions;
+	bbOptions.push_back("(None)");
+	for (const auto& bbPath : bbAssets)
 	{
-		bbOptions.push_back("assets/ai/DefaultEnemyBlackboard.wbb");
+		bbOptions.push_back(bbPath);
 	}
 	int selectedBbIdx = -1;
-	for (size_t i = 0; i < bbOptions.size(); ++i)
+	for (size_t i = 1; i < bbOptions.size(); ++i)
 	{
 		uint32_t h = static_cast<uint32_t>(std::hash<std::string>{}(bbOptions[i]));
 		if (h == bt->BlackboardAssetId)
@@ -5858,8 +5880,8 @@ float PropertiesPanel::DrawBehaviorTreeInspector(Wui::WuiContext& ctx, const Wui
 		if (bt->BlackboardAssetId != 0)
 		{
 			std::string customEntry = "ID: 0x" + std::to_string(bt->BlackboardAssetId);
-			bbOptions.insert(bbOptions.begin(), customEntry);
-			selectedBbIdx = 0;
+			bbOptions.insert(bbOptions.begin() + 1, customEntry);
+			selectedBbIdx = 1;
 		}
 		else
 		{
@@ -5874,9 +5896,18 @@ float PropertiesPanel::DrawBehaviorTreeInspector(Wui::WuiContext& ctx, const Wui
 	{
 		if (chosenBbIdx >= 0 && chosenBbIdx < static_cast<int>(bbOptions.size()))
 		{
-			bt->BlackboardAssetId = static_cast<uint32_t>(std::hash<std::string>{}(bbOptions[chosenBbIdx]));
-			if (changedFields) changedFields->push_back("BlackboardAssetId");
-			m_Host.MarkDocumentDirty();
+			if (chosenBbIdx == 0)
+			{
+				bt->BlackboardAssetId = 0;
+				if (changedFields) changedFields->push_back("BlackboardAssetId");
+				m_Host.MarkDocumentDirty();
+			}
+			else if (bbOptions[chosenBbIdx].rfind("ID: 0x", 0) != 0)
+			{
+				bt->BlackboardAssetId = static_cast<uint32_t>(std::hash<std::string>{}(bbOptions[chosenBbIdx]));
+				if (changedFields) changedFields->push_back("BlackboardAssetId");
+				m_Host.MarkDocumentDirty();
+			}
 		}
 	}
 	Wui::WuiTheme bbBtnTheme = theme;
@@ -5884,21 +5915,30 @@ float PropertiesPanel::DrawBehaviorTreeInspector(Wui::WuiContext& ctx, const Wui
 	if (Wui::Button(ctx, Wui::HashId("inspect.bt.btn_open_bb"),
 		{ startX + paramLabelW + bbComboW + 6.0f, curY, 80.0f, 22.0f }, "[Edit Blackboard]", bbBtnTheme))
 	{
-		std::string targetBbPath = (chosenBbIdx >= 0 && chosenBbIdx < static_cast<int>(bbOptions.size()))
-			? bbOptions[chosenBbIdx] : "assets/ai/DefaultEnemyBlackboard.wbb";
-		BehaviorTreeEditorPanel::RequestOpenPath(targetBbPath);
-		m_Host.ActivatePanel("behaviortree");
-		m_Host.Notify("Opened in the Blackboard Editor: " + targetBbPath);
+		if (chosenBbIdx > 0 && chosenBbIdx < static_cast<int>(bbOptions.size())
+			&& bbOptions[chosenBbIdx].rfind("ID: 0x", 0) != 0)
+		{
+			const std::string& targetBbPath = bbOptions[chosenBbIdx];
+			BehaviorTreeEditorPanel::RequestOpenPath(targetBbPath);
+			m_Host.ActivatePanel("behaviortree");
+			m_Host.Notify("Opened in the Blackboard Editor: " + targetBbPath);
+		}
+		else
+		{
+			m_Host.ActivatePanel("behaviortree");
+			m_Host.Notify("No blackboard asset (.wbb) selected or found in project.");
+		}
 	}
 	Wui::Tooltip(ctx, { startX + paramLabelW + bbComboW + 6.0f, curY, 80.0f, 22.0f }, ".wbb");
 	const std::vector<std::string>& eqsAssets = Editor::AssetCatalog::PathsFor(EditorAssetKind::EQSQuery);
-	std::vector<std::string> eqsOptions = eqsAssets;
-	if (eqsOptions.empty())
+	std::vector<std::string> eqsOptions;
+	eqsOptions.push_back("(None)");
+	for (const auto& eqsPath : eqsAssets)
 	{
-		eqsOptions.push_back("assets/ai/DefaultTacticalCover.weqs");
+		eqsOptions.push_back(eqsPath);
 	}
 	int selectedEqsIdx = 0;
-	for (size_t i = 0; i < eqsOptions.size(); ++i)
+	for (size_t i = 1; i < eqsOptions.size(); ++i)
 	{
 		if (eqsOptions[i] == g_EQSPreviewState.BoundAssetPath)
 		{
@@ -5914,7 +5954,7 @@ float PropertiesPanel::DrawBehaviorTreeInspector(Wui::WuiContext& ctx, const Wui
 	{
 		if (chosenEqsIdx >= 0 && chosenEqsIdx < static_cast<int>(eqsOptions.size()))
 		{
-			g_EQSPreviewState.BoundAssetPath = eqsOptions[chosenEqsIdx];
+			g_EQSPreviewState.BoundAssetPath = (chosenEqsIdx == 0) ? std::string() : eqsOptions[chosenEqsIdx];
 			m_Host.MarkDocumentDirty();
 		}
 	}
@@ -5923,11 +5963,18 @@ float PropertiesPanel::DrawBehaviorTreeInspector(Wui::WuiContext& ctx, const Wui
 	if (Wui::Button(ctx, Wui::HashId("inspect.bt.btn_open_eqs"),
 		{ startX + paramLabelW + eqsComboW + 6.0f, curY, 80.0f, 22.0f }, "[Edit EQS]", eqsBtnTheme))
 	{
-		std::string targetEqsPath = (chosenEqsIdx >= 0 && chosenEqsIdx < static_cast<int>(eqsOptions.size()))
-			? eqsOptions[chosenEqsIdx] : "assets/ai/DefaultTacticalCover.weqs";
-		BehaviorTreeEditorPanel::RequestOpenPath(targetEqsPath);
-		m_Host.ActivatePanel("behaviortree");
-		m_Host.Notify("EQS :" + targetEqsPath);
+		if (chosenEqsIdx > 0 && chosenEqsIdx < static_cast<int>(eqsOptions.size()))
+		{
+			const std::string& targetEqsPath = eqsOptions[chosenEqsIdx];
+			BehaviorTreeEditorPanel::RequestOpenPath(targetEqsPath);
+			m_Host.ActivatePanel("behaviortree");
+			m_Host.Notify("Opened in the EQS Editor: " + targetEqsPath);
+		}
+		else
+		{
+			m_Host.ActivatePanel("behaviortree");
+			m_Host.Notify("No EQS query asset (.weqs) selected or found in project.");
+		}
 	}
 	Wui::Tooltip(ctx, { startX + paramLabelW + eqsComboW + 6.0f, curY, 80.0f, 22.0f }, "EQS .weqs");
 	curY += 30.0f;

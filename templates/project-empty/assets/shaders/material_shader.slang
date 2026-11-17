@@ -3,9 +3,9 @@
 // Hard rules (the old lax HLSL forms are errors now):
 //   1. Strict types: no implicit width conversion.
 //      `float3 v = color4;` is an error -> truncate explicitly: `float3 v = color4.xyz;`
-//      (`float3v += color4;` is an error too -> `float3v += color4.xyz;`).
+//      (`float3 v += color4;` is an error too -> `v += color4.xyz;`).
 //   2. A `//! param Texture2D` declaration becomes a combined sampler `Sampler2D <name>`;
-//      sample it as `Albedo.Sample(uv)` (uv = input.UV) -- there is no sampler argument.
+//      sample it as `albedo.Sample(uv)` (uv = input.UV) -- there is no sampler argument.
 //   3. Resources use explicit `[[vk::binding(N, S)]]`; `register(...)` is not supported.
 //
 // Contract: docs/dev/shader-contract.md
@@ -20,7 +20,6 @@
 //! param Float     roughness   = 0.35 [0.02,1] group("Surface") label("Roughness")
 //! param Color     baseColor   = 0.85, 0.72, 0.55, 1 group("Surface") label("Base Colour")
 //! param Texture2D albedo      = "" group("Maps") label("Albedo")
-//! param Bool      doubleSided = false group("Geometry") label("Double Sided")
 //! param Int       uvChannel   = 0 [0,3] group("Maps") label("UV Channel")
 
 // Engine standard surface. Change only the fields this material needs.
@@ -29,9 +28,10 @@
 Surface Evaluate(MaterialInputs input)
 {
     Surface surface = MakeDefaultSurface();
-    // Examples:
-    // surface.BaseColor = float3(1.0f, 0.35f, 0.2f);
-    // surface.Roughness = 0.25f;
-    // surface.Normal = float3(0.0f, 0.0f, 1.0f);
+    float2 uv = (uvChannel == 0) ? input.UV : input.UV;
+    float4 texel = albedo.Sample(uv);
+    surface.BaseColor = baseColor.rgb * texel.rgb;
+    surface.Opacity = baseColor.a * texel.a;
+    surface.Roughness = roughness;
     return surface;
 }

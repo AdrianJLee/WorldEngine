@@ -10,7 +10,7 @@ Entity:
     Rotation: [0, 25, 0]
     Scale: [1, 1, 1]
   World::DecalComponent:
-    DecalMaterial: "assets/textures/decals/blood_splatter.wmat"
+    DecalMaterial: "textures/decals/blood_splatter.wmat"
     Extents: [0.8, 0.3, 0.8]
     FadeFactor: 1.0
     NormalAngleCutoff: 60.0

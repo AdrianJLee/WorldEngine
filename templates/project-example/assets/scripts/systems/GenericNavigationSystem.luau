@@ -19,13 +19,13 @@ local LANDING_PAD_TAG = "Jump Drop Landing Pad"
 
 local BEACONS = {
     {
-        Name = "2nd Floor Balcony (2F Balcony)",
+        Name = "2nd Floor Balcony",
         Pos = vec3.new(20.0, 3.0, 24.0),
         Floor = "2F",
         Description = "Open 2F balcony overlooking the ground hall, reached by an 8-step west staircase climbing 3 m",
     },
     {
-        Name = "Courtyard Gate (Courtyard Gate)",
+        Name = "Courtyard Gate",
         Pos = vec3.new(20.0, 0.0, 36.0),
         Floor = "1F",
         Description = "North courtyard gate. The AI trades cost by taking the paved ring (0.5) instead of the mud (3.0).",
@@ -37,7 +37,7 @@ local BEACONS = {
         Description = "Shock-absorbing pad under the 2F balcony; the AI jumps from the balcony edge on the off-mesh link.",
     },
     {
-        Name = "Entrance Lobby (Entrance Lobby)",
+        Name = "Entrance Lobby",
         Pos = vec3.new(20.0, 0.0, 4.0),
         Floor = "1F",
         Description = "Open south lobby on the ground floor and the AI spawn for patrol and wander.",
@@ -282,12 +282,12 @@ end
 ecs:AddSystem("GenericNavigationSystem", "Update", function(dt: number)
     if inScope == nil then
         if SceneScope and type(SceneScope.owns) == "function" then
-            inScope = SceneScope.owns(AGENT_TAG) or SceneScope.owns(CAMERA_TAG) or SceneScope.owns(HALL_TAG)
+            inScope = SceneScope.owns("Generic Navigation Stage")
         else
             local found = false
             local q = ecs:Query({ "TagComponent" })
             q:Each(function(_e, tag)
-                if tag.Tag == AGENT_TAG or tag.Tag == CAMERA_TAG or tag.Tag == HALL_TAG then
+                if tag.Tag == "Generic Navigation Stage" then
                     found = true
                 end
             end)

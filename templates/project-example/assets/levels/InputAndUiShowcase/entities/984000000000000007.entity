@@ -1,0 +1,18 @@
+ChunkID: 0
+Entity:
+  World::UUIDComponent:
+    ID:
+      m_UUID: 984000000000000007
+  World::TagComponent:
+    Tag: "Target Cube"
+  World::TransformComponent:
+    Location: [3.5, 0.75, -2.0]
+    Rotation: [0.0, 0.4, 0.0]
+    Scale: [1.5, 1.5, 1.5]
+  World::MeshRendererComponent:
+    Primitive: 0
+    Color: [1.0, 1.0, 1.0, 1.0]
+    Mesh: ""
+    Material: "materials/examples/ShowcaseMaterial.wmat"
+  World::LevelEntityComponent:
+    DataLayerMask: 1

@@ -10,10 +10,9 @@ Entity:
     Rotation: [0.0, 0.0, 0.0]
     Scale: [1, 1, 1]
   World::RVTComponent:
-    VirtualTexture: "assets/textures/roads/rvt_asphalt.wrvt"
-    TileSize: 64.0
-    Extent: 512.0
+    VirtualTexture: "textures/roads/rvt_asphalt.wtex"
     SoftBlendRadius: 0.8
-    IsActive: true
+    WriteAlbedo: 1
+    WriteNormal: 1
   World::LevelEntityComponent:
     DataLayerMask: 4

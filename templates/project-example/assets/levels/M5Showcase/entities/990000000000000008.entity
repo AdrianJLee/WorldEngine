@@ -1,0 +1,25 @@
+ChunkID: 0
+Entity:
+  World::UUIDComponent:
+    ID:
+      m_UUID: 990000000000000008
+  World::TagComponent:
+    Tag: Explosion Burst Emitter
+  World::TransformComponent:
+    Location: [5.5, 1.2, -2.5]
+    Rotation: [0, 0, 0]
+    Scale: [1, 1, 1]
+  World::VfxComponent:
+    Effect: "vfx/explosion.wvfx"
+    TintColor: [1, 1, 1, 1]
+    PlaybackSpeed: 1.0
+    Intensity: 1.0
+    WarmupTime: 0.0
+    CullDistance: 80.0
+    Seed: 2026
+    PlaybackState: 1
+    PlayOnAwake: true
+    Looping: true
+    PauseWhenOffscreen: true
+  World::LevelEntityComponent:
+    DataLayerMask: 2

@@ -4,7 +4,7 @@ Entity:
     ID:
       m_UUID: 950000000000000011
   World::TagComponent:
-    Tag: "Mechanical Fixture (Auto LOD)"
+    Tag: "Hard Surface Shard (Auto LOD)"
   World::TransformComponent:
     Location: [-4.5, 1.6, -16]
     Rotation: [0, 45, 0]
@@ -12,7 +12,7 @@ Entity:
   World::MeshRendererComponent:
     Primitive: 0
     Color: [0.92, 0.92, 0.92, 1]
-    Mesh: "engine/models/fixtures/D5Fixture.wmodel"
+    Mesh: "engine/models/debris_shard.wmodel"
   World::MeshLODComponent:
     LOD1Distance: 15.0
     LOD2Distance: 35.0
@@ -25,7 +25,7 @@ Entity:
     Hysteresis: 2.0
     LODBias: 1.0
     ForcedLOD: -1
-    MaxLODLevel: 7
+    MaxLODLevel: 2
     CurrentLOD: 0
     EnableCrossFade: 1
   World::LevelEntityComponent:

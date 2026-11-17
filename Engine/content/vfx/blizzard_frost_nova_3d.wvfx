@@ -23,8 +23,8 @@ Emitters:
       LockToXY: false
       MeshPath: ""
     Material:
-      TexturePath: textures/particles/shockwave_ring.wtex
-      MaterialPath: materials/particles/particle_additive.wmat
+      TexturePath: engine/textures/particles/shockwave_ring.wtex
+      MaterialPath: engine/materials/particles/particle_additive.wmat
       BlendMode: Additive
       FacingMode: HorizontalQuad
       EmissiveBoost: 4.5
@@ -690,8 +690,8 @@ Emitters:
       LockToXY: false
       MeshPath: ""
     Material:
-      TexturePath: textures/particles/ice_crystal.wtex
-      MaterialPath: materials/particles/particle_additive.wmat
+      TexturePath: engine/textures/particles/ice_crystal.wtex
+      MaterialPath: engine/materials/particles/particle_additive.wmat
       BlendMode: Additive
       FacingMode: StretchedVelocity
       EmissiveBoost: 4.19999981
@@ -1497,8 +1497,8 @@ Emitters:
       LockToXY: false
       MeshPath: ""
     Material:
-      TexturePath: textures/particles/smoke_puff.wtex
-      MaterialPath: materials/particles/particle_alphablend.wmat
+      TexturePath: engine/textures/particles/smoke_puff.wtex
+      MaterialPath: engine/materials/particles/particle_alpha.wmat
       BlendMode: AlphaBlend
       FacingMode: HorizontalQuad
       EmissiveBoost: 1
@@ -2273,8 +2273,8 @@ Emitters:
       LockToXY: false
       MeshPath: ""
     Material:
-      TexturePath: textures/particles/spark_glow.wtex
-      MaterialPath: materials/particles/particle_additive.wmat
+      TexturePath: engine/textures/particles/spark_glow.wtex
+      MaterialPath: engine/materials/particles/particle_additive.wmat
       BlendMode: Additive
       FacingMode: Billboard
       EmissiveBoost: 3.5999999

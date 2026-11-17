@@ -11,7 +11,7 @@ Entity:
     Scale: [20, 12, 1]
   World::SpriteComponent:
     Color: [0.15, 0.45, 0.85, 1]
-    Texture: "assets/textures/Icon.wtex"
+    Texture: "textures/Icon.wtex"
     TilingFactor: 1
     SortingLayer: -20
     OrderInLayer: 0

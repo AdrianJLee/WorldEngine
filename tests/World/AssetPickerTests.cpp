@@ -20,6 +20,10 @@ static void TestCategoryDetection()
 	assert(AssetThumbnailCache::DetectCategory("assets/misc/readme.txt") == AssetCategory::Unknown);
 	assert(AssetThumbnailCache::DetectCategory("assets/vfx/flame_tornado.wvfx") == AssetCategory::VFX);
 	assert(AssetThumbnailCache::DetectCategory("assets/vfx/sparks.wparticle") == AssetCategory::VFX);
+	assert(AssetThumbnailCache::DetectCategory("engine/materials/foliage/bush_leaves.wmat") == AssetCategory::Material);
+	assert(AssetThumbnailCache::DetectCategory("engine/models/characters/mannequin.wmodel") == AssetCategory::Mesh);
+	assert(AssetThumbnailCache::DetectCategory("engine/vfx/campfire.wvfx") == AssetCategory::VFX);
+	assert(AssetThumbnailCache::DetectCategory("engine/textures/foliage/bush_leaves.wtex") == AssetCategory::Texture);
 
 	std::cout << "[PASS] TestCategoryDetection\n";
 }

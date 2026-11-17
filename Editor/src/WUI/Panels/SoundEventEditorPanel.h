@@ -73,15 +73,16 @@ namespace World
 		// Available audio slices for picker
 		std::vector<std::string> m_AvailableSliceAssets;
 		int m_SelectedSliceAssetIndex { 0 };
+		bool m_InitialScanDone { false };
 
 		// Temporary input buffers for dynamic containers
 		std::string m_EventIdBuffer;
 		std::string m_NewBranchName { "Default" };
-		std::string m_NewBranchPath { "assets/audio/sfx/footstep_grass.waudio" };
+		std::string m_NewBranchPath;
 		float m_NewBlendThreshold { 1000.0f };
-		std::string m_NewBlendPath { "assets/audio/sfx/ui_click.waudio" };
+		std::string m_NewBlendPath;
 		float m_NewLayerVol { 1.0f };
-		std::string m_NewLayerPath { "assets/audio/sfx/impact_metal.waudio" };
+		std::string m_NewLayerPath;
 
 		// Visual Properties State
 		int m_SelectedBusIndex { 2 }; // Default SFX

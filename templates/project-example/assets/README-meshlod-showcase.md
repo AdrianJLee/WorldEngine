@@ -13,12 +13,12 @@ octree culling, and asynchronous LOD generation.
 - Runtime:
   ```powershell
   $env:WLD_START_SCENE="scenes/MeshLODShowcase.wlevel"
-  .\build\x64-Debug\bin\Runtime.exe --project templates/project-example
+  .\build\x64-Debug\Runtime\Debug\Runtime.exe --project templates/project-example
   ```
 
 ## Zero-Config LOD
 
-All `MeshLODComponent` slots (`LOD1Mesh`, `LOD2Mesh`) are intentionally empty. `SceneRenderer`
+All `MeshLODComponent` custom overrides (`CustomMeshOverride`) are intentionally empty. `SceneRenderer`
 looks for `<stem>_LOD1.wmodel` and `<stem>_LOD2.wmodel` next to the base mesh. Adding an empty
 `MeshLODComponent` is therefore enough to enable LODs; no manual path binding is required.
 
@@ -28,7 +28,7 @@ looks for `<stem>_LOD1.wmodel` and `<stem>_LOD2.wmodel` next to the base mesh. A
 | --- | --- | --- | --- |
 | A (Z=18) | Foliage | `scatter_pebble.wmodel`, `bush_cluster.wmodel` | Organic silhouette preservation |
 | B (Z=2) | Characters | `mannequin.wmodel` | Smooth transitions on a 16k-triangle mesh |
-| C (Z=-16) | Hard surface | `D5Fixture.wmodel`, `debris_shard.wmodel` | Flat surfaces, hard edges, material slots |
+| C (Z=-16) | Hard surface | `debris_shard.wmodel` | Flat surfaces, hard edges, material slots |
 | D (Z=-34) | Primitives | `sphere.wmodel`, `cube.wmodel` | Uniform decimation on curved and flat shapes |
 | E (Z=-55) | Cull boundary | `Far Boundary Marker`, `Distant Object (Culled)` | Objects beyond 50 m are culled |
 

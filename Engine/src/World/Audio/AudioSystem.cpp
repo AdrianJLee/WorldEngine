@@ -105,8 +105,6 @@ namespace World::Audio
 
 		// Load default mixer configuration from disk
 		std::filesystem::path mixerPath = World::Paths::AssetRoot() / "audio/main.wmixer";
-		if (!std::filesystem::exists(mixerPath)) mixerPath = World::Paths::ProjectDir() / "assets/audio/main.wmixer";
-		if (!std::filesystem::exists(mixerPath)) mixerPath = "templates/project-example/assets/audio/main.wmixer";
 		if (std::filesystem::exists(mixerPath))
 		{
 			std::ifstream in(mixerPath);

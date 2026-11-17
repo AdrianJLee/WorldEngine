@@ -16,9 +16,89 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
+#include <sstream>
 
 namespace World
 {
+	namespace
+	{
+		std::filesystem::path ResolvePcgAssetPath(const std::string& logicalOrPhysical, bool forWrite = false)
+		{
+			if (logicalOrPhysical.empty())
+				return {};
+
+			std::string normalized = logicalOrPhysical;
+			std::replace(normalized.begin(), normalized.end(), '\\', '/');
+
+			if (normalized.rfind("engine/", 0) == 0 || normalized.rfind("Engine/", 0) == 0)
+				return Paths::EngineContentRoot() / std::filesystem::path(normalized.substr(7));
+
+			std::filesystem::path p(normalized);
+			if (p.is_absolute())
+				return p;
+
+			if (normalized.rfind("assets/", 0) == 0)
+			{
+				const std::string stripped = normalized.substr(7);
+				if (!Paths::AssetRoot().empty())
+					return Paths::AssetRoot() / std::filesystem::path(stripped);
+				return Paths::ProjectDir() / p;
+			}
+			if (normalized.rfind("engine/", 0) == 0 || normalized.rfind("Engine/", 0) == 0)
+			{
+				const std::string stripped = normalized.substr(7);
+				if (!Paths::EngineContentRoot().empty())
+					return Paths::EngineContentRoot() / std::filesystem::path(stripped);
+			}
+
+			if (!forWrite)
+			{
+				std::error_code ec;
+				if (!Paths::AssetRoot().empty() && std::filesystem::exists(Paths::AssetRoot() / p, ec))
+					return Paths::AssetRoot() / p;
+				if (!Paths::ProjectDir().empty() && std::filesystem::exists(Paths::ProjectDir() / p, ec))
+					return Paths::ProjectDir() / p;
+			}
+
+			if (!Paths::AssetRoot().empty())
+				return Paths::AssetRoot() / p;
+			return Paths::ProjectDir() / p;
+		}
+
+		bool LoadRuleGraphFromPath(const std::filesystem::path& fullPath, PCGRuleGraphDesc& outGraph, std::string* error = nullptr)
+		{
+			std::ifstream ifs(fullPath);
+			if (!ifs.is_open())
+			{
+				if (error) *error = "Failed to open file: " + fullPath.string();
+				return false;
+			}
+			std::stringstream ss;
+			ss << ifs.rdbuf();
+			const std::string text = ss.str();
+			if (text.find("RuleGraph:") != std::string::npos)
+			{
+				PCGGraphAsset asset;
+				if (!asset.FromYamlString(text, error))
+					return false;
+				outGraph = asset.RuleGraph;
+				return true;
+			}
+			return outGraph.FromYamlString(text, error);
+		}
+
+		bool SaveRuleGraphToPath(const std::filesystem::path& fullPath, const std::string& logicalPath,
+			const PCGRuleGraphDesc& graph, std::string* error = nullptr)
+		{
+			PCGGraphAsset asset;
+			const std::string stem = std::filesystem::path(logicalPath).stem().string();
+			asset.Name = stem.empty() ? "CustomRules" : stem;
+			asset.RuleGraph = graph;
+			return asset.SaveToFile(fullPath.string(), error);
+		}
+	}
+
 	PCGEditorPanel::PCGEditorPanel()
 	{
 		RefreshAssetCaches();
@@ -41,7 +121,6 @@ namespace World
 		addMesh("engine/models/primitives/cube.wmodel");
 		addMesh("engine/models/primitives/plane.wmodel");
 		addMesh("engine/models/characters/mannequin.wmodel");
-		addMesh("engine/models/fixtures/D5Fixture.wmodel");
 		addMesh("engine/models/debris_shard.wmodel");
 
 		m_CachedMaterialOptions.clear();
@@ -54,10 +133,10 @@ namespace World
 
 		addMat("engine/materials/particles/particle_alpha.wmat");
 		addMat("engine/materials/particles/particle_additive.wmat");
+		addMat("engine/materials/debris_rock.wmat");
 
 		m_CachedRuleGraphOptions.clear();
 		m_CachedRuleGraphOptions.push_back("(Blank Graph)");
-		m_CachedRuleGraphOptions.push_back("assets/pcg/custom_rules.wpcggraph");
 		auto addGraph = [this](const std::string& p) {
 			if (p.empty()) return;
 			for (const auto& ex : m_CachedRuleGraphOptions) { if (ex == p) return; }
@@ -66,7 +145,6 @@ namespace World
 
 		m_CachedScriptOptions.clear();
 		m_CachedScriptOptions.push_back("(No Script Operator)");
-		m_CachedScriptOptions.push_back("assets/scripts/pcg/custom_filter.luau");
 		auto addScript = [this](const std::string& p) {
 			if (p.empty()) return;
 			for (const auto& ex : m_CachedScriptOptions) { if (ex == p) return; }
@@ -74,21 +152,29 @@ namespace World
 		};
 
 		std::error_code ec;
-		std::vector<std::filesystem::path> roots = {
-			Paths::AssetRoot(),
-			Paths::EngineContentRoot()
+		struct ScanRoot
+		{
+			std::filesystem::path Path;
+			bool IsEngineContent = false;
+		};
+		std::vector<ScanRoot> roots = {
+			{ Paths::AssetRoot(), false },
+			{ Paths::EngineContentRoot(), true }
 		};
 		for (const auto& root : roots)
 		{
-			if (root.empty() || !std::filesystem::exists(root, ec)) continue;
-			for (const auto& entry : std::filesystem::recursive_directory_iterator(root, std::filesystem::directory_options::skip_permission_denied, ec))
+			if (root.Path.empty() || !std::filesystem::exists(root.Path, ec)) continue;
+			std::error_code iterEc;
+			for (const auto& entry : std::filesystem::recursive_directory_iterator(root.Path, std::filesystem::directory_options::skip_permission_denied, iterEc))
 			{
-				if (ec || !entry.is_regular_file(ec)) continue;
+				if (iterEc) break;
+				std::error_code entryEc;
+				if (!entry.is_regular_file(entryEc)) continue;
 				std::string ext = entry.path().extension().string();
 				std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-				std::filesystem::path rel = std::filesystem::relative(entry.path(), root, ec);
-				if (ec || rel.empty()) continue;
-				std::string logical = (root == Paths::EngineContentRoot()) ? ("engine/" + rel.generic_string()) : rel.generic_string();
+				std::filesystem::path rel = std::filesystem::relative(entry.path(), root.Path, entryEc);
+				if (entryEc || rel.empty()) continue;
+				std::string logical = root.IsEngineContent ? ("engine/" + rel.generic_string()) : rel.generic_string();
 
 				if (ext == ".wmodel" || ext == ".obj" || ext == ".fbx" || ext == ".gltf" || ext == ".glb")
 					addMesh(logical);
@@ -108,16 +194,12 @@ namespace World
 	{
 		if (logicalOrPhysicalPath.empty()) return;
 		m_GraphAssetPath = logicalOrPhysicalPath;
-		std::filesystem::path physical = Paths::ProjectDir() / logicalOrPhysicalPath;
+		std::filesystem::path physical = ResolvePcgAssetPath(logicalOrPhysicalPath);
 		std::error_code ec;
-		if (!std::filesystem::exists(physical, ec))
-		{
-			physical = logicalOrPhysicalPath;
-		}
-		if (std::filesystem::exists(physical, ec))
+		if (!physical.empty() && std::filesystem::exists(physical, ec))
 		{
 			std::string err;
-			if (PCGBiomeGenerator::GetMutableRuleGraph().LoadFromFile(physical.string(), &err))
+			if (LoadRuleGraphFromPath(physical, PCGBiomeGenerator::GetMutableRuleGraph(), &err))
 			{
 				m_StatusFeedback = "Loaded PCG rule graph asset: " + logicalOrPhysicalPath;
 			}
@@ -358,11 +440,16 @@ namespace World
 
 		if (Wui::Button(ctx, Wui::HashId("pcg.btn.save_asset"), { startX + (btnW4 + theme.PadSmall), curY, btnW4, 24.0f }, "Save Asset", theme))
 		{
-			std::filesystem::path fullPath = Paths::ProjectDir() / m_GraphAssetPath;
-			std::filesystem::create_directories(fullPath.parent_path());
-			if (graph.SaveToFile(fullPath.string()))
+			if (m_GraphAssetPath.empty())
+				m_GraphAssetPath = "pcg/custom_rules.wpcggraph";
+			std::filesystem::path fullPath = ResolvePcgAssetPath(m_GraphAssetPath, /*forWrite=*/true);
+			std::error_code ec;
+			std::filesystem::create_directories(fullPath.parent_path(), ec);
+			if (SaveRuleGraphToPath(fullPath, m_GraphAssetPath, graph))
 			{
+				PCGGraphAsset::ClearCache();
 				if (boundCompPtr) boundCompPtr->RuleAsset = AssetRef::FromPath(m_GraphAssetPath);
+				RefreshAssetCaches();
 				m_StatusFeedback = "Rule graph saved to: " + m_GraphAssetPath;
 				host.MarkDocumentDirty();
 			}
@@ -374,17 +461,24 @@ namespace World
 
 		if (Wui::Button(ctx, Wui::HashId("pcg.btn.load_asset"), { startX + (btnW4 + theme.PadSmall) * 2.0f, curY, btnW4, 24.0f }, "Load Asset", theme))
 		{
-			std::filesystem::path fullPath = Paths::ProjectDir() / m_GraphAssetPath;
-			if (graph.LoadFromFile(fullPath.string()))
+			if (m_GraphAssetPath.empty())
 			{
-				if (boundCompPtr) boundCompPtr->RuleAsset = AssetRef::FromPath(m_GraphAssetPath);
-				m_ExpandedLayerIdx = 0;
-				m_StatusFeedback = "Loaded rule graph: " + m_GraphAssetPath;
-				host.MarkDocumentDirty();
+				m_StatusFeedback = "Load failed: no rule graph asset selected.";
 			}
 			else
 			{
-				m_StatusFeedback = "Load failed: file not found " + m_GraphAssetPath;
+				std::filesystem::path fullPath = ResolvePcgAssetPath(m_GraphAssetPath);
+				if (!fullPath.empty() && LoadRuleGraphFromPath(fullPath, graph))
+				{
+					if (boundCompPtr) boundCompPtr->RuleAsset = AssetRef::FromPath(m_GraphAssetPath);
+					m_ExpandedLayerIdx = 0;
+					m_StatusFeedback = "Loaded rule graph: " + m_GraphAssetPath;
+					host.MarkDocumentDirty();
+				}
+				else
+				{
+					m_StatusFeedback = "Load failed: file not found " + m_GraphAssetPath;
+				}
 			}
 		}
 
@@ -423,12 +517,18 @@ namespace World
 		const Wui::WuiRect graphComboRect { startX + 160.0f, curY, contentW - 260.0f, 22.0f };
 		if (Wui::SearchableCombo(ctx, Wui::HashId("pcg.combo.graph_path"), graphComboRect, "", graphOptions, curGraphIdx, theme))
 		{
-			if (curGraphIdx > 0)
+			if (curGraphIdx <= 0)
+			{
+				m_GraphAssetPath.clear();
+				if (boundCompPtr) boundCompPtr->RuleAsset = AssetRef{};
+				host.MarkDocumentDirty();
+			}
+			else
 			{
 				m_GraphAssetPath = graphOptions[curGraphIdx];
 				if (boundCompPtr) boundCompPtr->RuleAsset = AssetRef::FromPath(m_GraphAssetPath);
-				std::filesystem::path fullPath = Paths::ProjectDir() / m_GraphAssetPath;
-				if (graph.LoadFromFile(fullPath.string()))
+				std::filesystem::path fullPath = ResolvePcgAssetPath(m_GraphAssetPath);
+				if (!fullPath.empty() && LoadRuleGraphFromPath(fullPath, graph))
 				{
 					m_StatusFeedback = "Loaded rule graph: " + m_GraphAssetPath;
 				}
@@ -444,8 +544,8 @@ namespace World
 					m_GraphAssetPath = picked;
 					if (boundCompPtr) boundCompPtr->RuleAsset = AssetRef::FromPath(picked);
 					auto& graph = PCGBiomeGenerator::GetMutableRuleGraph();
-					std::filesystem::path fullPath = Paths::ProjectDir() / picked;
-					if (graph.LoadFromFile(fullPath.string()))
+					std::filesystem::path fullPath = ResolvePcgAssetPath(picked);
+					if (!fullPath.empty() && LoadRuleGraphFromPath(fullPath, graph))
 					{
 						m_StatusFeedback = "Loaded rule graph: " + picked;
 					}
@@ -572,7 +672,7 @@ namespace World
 					entry.Name = "Entry " + std::to_string(layer.Entries.size() + 1);
 					entry.SelectionWeight = 1.0f;
 					entry.ScaleRange = glm::vec2(0.85f, 1.25f);
-					entry.MeshAsset = AssetRef::FromPath("models/foliage/grass_cluster.wmodel");
+					entry.MeshAsset = AssetRef::FromPath("engine/models/foliage/grass_cluster.wmodel");
 					layer.Entries.push_back(entry);
 					host.MarkDocumentDirty();
 				}
@@ -976,8 +1076,11 @@ namespace World
 		const float halfW = (contentW - theme.PadSmall) * 0.5f;
 		if (Wui::Button(ctx, Wui::HashId("pcg.script.gen_template"), { startX, curY, halfW, 26.0f }, "(Template)", theme))
 		{
-			std::filesystem::path fullPath = Paths::ProjectDir() / m_ScriptOperatorPath;
-			std::filesystem::create_directories(fullPath.parent_path());
+			if (m_ScriptOperatorPath.empty())
+				m_ScriptOperatorPath = "scripts/pcg/custom_filter.luau";
+			std::filesystem::path fullPath = ResolvePcgAssetPath(m_ScriptOperatorPath, /*forWrite=*/true);
+			std::error_code ec;
+			std::filesystem::create_directories(fullPath.parent_path(), ec);
 			std::ofstream ofs(fullPath);
 			if (ofs.is_open())
 			{
@@ -999,6 +1102,7 @@ namespace World
 					<< "end\n\n"
 					<< "return Operator\n";
 				ofs.close();
+				RefreshAssetCaches();
 				m_StatusFeedback = "Generated template operator: " + m_ScriptOperatorPath;
 			}
 			host.MarkDocumentDirty();

@@ -182,7 +182,14 @@ TextureAssetDocument LoadTextureAssetDocument(const std::filesystem::path& conte
 				document.Error = "'" + logicalPath + "' is not a .wtex asset (or its source image)";
 				return document;
 			}
-			const std::filesystem::path assetFile = contentRoot / assetLogical;
+			std::filesystem::path effectiveRoot = contentRoot;
+			std::string sub = assetLogical;
+			if (assetLogical.rfind("engine/", 0) == 0 || assetLogical.rfind("Engine/", 0) == 0)
+			{
+				effectiveRoot = World::Paths::EngineContentRoot();
+				sub = assetLogical.substr(7);
+			}
+			const std::filesystem::path assetFile = effectiveRoot / sub;
 			std::error_code existsError;
 			document.Exists = std::filesystem::is_regular_file(assetFile, existsError);
 			if (!document.Exists)
@@ -520,6 +527,8 @@ void TextureSettingsPanel::EnsureContentRoot(){
 std::string TextureSettingsPanel::AssetAbsolutePath() const{
 		if (m_AssetLogical.empty())
 			return std::string();
+		if (m_AssetLogical.rfind("engine/", 0) == 0 || m_AssetLogical.rfind("Engine/", 0) == 0)
+			return (World::Paths::EngineContentRoot() / m_AssetLogical.substr(7)).string();
 		return (m_ContentRoot / m_AssetLogical).string();
 	}
 
@@ -527,6 +536,8 @@ std::string TextureSettingsPanel::AssetAbsolutePath() const{
 std::string TextureSettingsPanel::SourceAbsolutePath() const{
 		if (m_SourceLogical.empty())
 			return std::string();
+		if (m_SourceLogical.rfind("engine/", 0) == 0 || m_SourceLogical.rfind("Engine/", 0) == 0)
+			return (World::Paths::EngineContentRoot() / m_SourceLogical.substr(7)).string();
 		return (m_ContentRoot / m_SourceLogical).string();
 	}
 

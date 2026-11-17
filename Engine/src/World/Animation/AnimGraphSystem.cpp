@@ -62,12 +62,20 @@ namespace World
 		}
 
 
-		std::string StripEnginePrefix(std::string path)
+		bool TryStripEnginePrefix(const std::string& path, std::string& outSubpath)
 		{
-			std::string normalized = StringPool::NormalizePath(path);
+			const std::string normalized = StringPool::NormalizePath(path);
+			if (normalized.rfind("engine/content/", 0) == 0)
+			{
+				outSubpath = normalized.substr(15);
+				return !outSubpath.empty();
+			}
 			if (normalized.rfind("engine/", 0) == 0)
-				normalized.erase(0, 7);
-			return normalized;
+			{
+				outSubpath = normalized.substr(7);
+				return !outSubpath.empty();
+			}
+			return false;
 		}
 
 		bool ReadVfsBytes(const std::string& logicalPath, std::vector<uint8_t>& out)
@@ -75,16 +83,7 @@ namespace World
 			if (!Application::HasInstance())
 				return false;
 			std::error_code error;
-			if (Application::Get().GetContext().Vfs().Read(logicalPath, out, error) && !out.empty())
-				return true;
-			const std::string stripped = StripEnginePrefix(logicalPath);
-			if (!stripped.empty() && stripped != logicalPath)
-			{
-				error.clear();
-				if (Application::Get().GetContext().Vfs().Read(stripped, out, error) && !out.empty())
-					return true;
-			}
-			return false;
+			return Application::Get().GetContext().Vfs().Read(logicalPath, out, error) && !out.empty();
 		}
 
 		bool ResolveGraphPath(const std::string& logicalPath, std::string& outPath, std::string* error)
@@ -97,7 +96,8 @@ namespace World
 				return false;
 			}
 
-			const std::string stripped = StripEnginePrefix(logicalPath);
+			std::string engineSubpath;
+			const bool isEnginePath = TryStripEnginePrefix(logicalPath, engineSubpath);
 
 			std::error_code ec;
 			if (fs::is_regular_file(logicalPath, ec))
@@ -110,9 +110,7 @@ namespace World
 			const bool vfsHit = ReadVfsBytes(logicalPath, vfsBytes);
 
 			const fs::path candidates[] = {
-				Paths::AssetRoot() / logicalPath,
-				Paths::EngineContentRoot() / logicalPath,
-				stripped.empty() ? fs::path() : Paths::EngineContentRoot() / stripped,
+				isEnginePath ? (Paths::EngineContentRoot() / engineSubpath) : (Paths::AssetRoot() / logicalPath),
 			};
 			for (const fs::path& candidate : candidates)
 			{

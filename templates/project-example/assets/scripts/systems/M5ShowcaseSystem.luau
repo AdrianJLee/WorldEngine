@@ -1,7 +1,14 @@
 -- =============================================================================
--- =============================================================================
+-- M5 Showcase System (VfxComponent + Curve Evaluation)
 -- =============================================================================
 
+local SceneScope = nil
+local okScope, scopeLib = pcall(function() return ecs:RequireLib("scene_scope") end)
+if okScope and type(scopeLib) == "table" then
+    SceneScope = scopeLib
+end
+
+local inScope: boolean? = nil
 local initialized = false
 local fireEmitterEntity = nil
 local fireEmitterId = nil
@@ -20,7 +27,6 @@ local lastKey1 = false
 local lastKey2 = false
 local lastKey3 = false
 
-local is2DLocked = false
 local currentRate = 80.0
 local logTimer = 0.0
 
@@ -40,10 +46,27 @@ local function EvaluateBounceEase(t: number): number
     end
 end
 
+local function SampleBouncerCurve(normT: number): number
+    if Curve and type(Curve.Evaluate) == "function" then
+        local ok, val = pcall(Curve.Evaluate, "curves/ease_in_out.wcurve", normT)
+        if ok and type(val) == "number" then
+            return math.clamp(val, 0.0, 1.0)
+        end
+    end
+    return EvaluateBounceEase(normT)
+end
+
 ecs:AddSystem("M5ShowcaseSystem", "Update", function(dt: number)
+    if inScope == nil then
+        inScope = SceneScope and SceneScope.owns("M5 Showcase Stage") or false
+    end
+    if not inScope then
+        return
+    end
+
     if not fireEmitterEntity and not sparkEmitterEntity and not bouncerEntity then
         local q = ecs:Query({ "TagComponent", "TransformComponent" })
-        q:Each(function(e, tag, tr)
+        q:Each(function(e, tag, _tr)
             if tag.Tag == "Fire Particle Emitter" then
                 fireEmitterEntity = e
                 fireEmitterId = e:GetID()
@@ -62,18 +85,18 @@ ecs:AddSystem("M5ShowcaseSystem", "Update", function(dt: number)
 
         if not initialized then
             initialized = true
-            print("[M5-SHOWCASE] ════════════════════════════════════════════════════════════════")
-            print("[M5-SHOWCASE] Milestone M5 particle system and editor toolkit demo started")
-            if fireEmitterId then print(string.format("[M5-SHOWCASE] Found flame emitter [ID: %d]", fireEmitterId)) end
-            if sparkEmitterId then print(string.format("[M5-SHOWCASE] Found spark fountain emitter [ID: %d]", sparkEmitterId)) end
-            if bouncerId then print(string.format("[M5-SHOWCASE] Found curve-animated bouncer [ID: %d]", bouncerId)) end
+            print("[M5-SHOWCASE] ================================================================")
+            print("[M5-SHOWCASE] Milestone M5 VFX system and Curve evaluation demo started")
+            if fireEmitterId then print(string.format("[M5-SHOWCASE] Found flame VFX emitter [ID: %d]", fireEmitterId)) end
+            if sparkEmitterId then print(string.format("[M5-SHOWCASE] Found spark fountain VFX emitter [ID: %d]", sparkEmitterId)) end
+            if bouncerId then print(string.format("[M5-SHOWCASE] Found curve-animated bouncer [ID: %d] (curves/ease_in_out.wcurve)", bouncerId)) end
             print("[M5-SHOWCASE] Controls:")
-            print("[M5-SHOWCASE]   [Space] -> burst 80 particles")
-            print("[M5-SHOWCASE]   [1] -> increase emission rate (+30/s)")
-            print("[M5-SHOWCASE]   [2] -> decrease emission rate (-30/s)")
-            print("[M5-SHOWCASE]   [3] -> toggle 2D XY lock / 3D free-space simulation")
+            print("[M5-SHOWCASE]   [Space] -> burst 80 spark particles")
+            print("[M5-SHOWCASE]   [1] -> increase flame emission rate (+30/s)")
+            print("[M5-SHOWCASE]   [2] -> decrease flame emission rate (-30/s)")
+            print("[M5-SHOWCASE]   [3] -> spawn explosion VFX burst at center")
             print("[M5-SHOWCASE]   [Window menu] -> open Curve Editor and Selection Filter")
-            print("[M5-SHOWCASE] ════════════════════════════════════════════════════════════════")
+            print("[M5-SHOWCASE] ================================================================")
         end
     end
 
@@ -83,10 +106,7 @@ ecs:AddSystem("M5ShowcaseSystem", "Update", function(dt: number)
         curveTime = curveTime - curveDuration
     end
 
-    local spaceDown = false
-    if Input.IsKeyPressed then
-        spaceDown = Input.IsKeyPressed(32) or Input.IsKeyPressed("Space")
-    end
+    local spaceDown = Input.IsKeyPressed and (Input.IsKeyPressed(32) or Input.IsKeyPressed("Space")) or false
     if spaceDown and not lastSpaceKey then
         if sparkEmitterId then
             Particle.Emit(sparkEmitterId, 80)
@@ -95,10 +115,7 @@ ecs:AddSystem("M5ShowcaseSystem", "Update", function(dt: number)
     end
     lastSpaceKey = spaceDown
 
-    local key1Down = false
-    if Input.IsKeyPressed then
-        key1Down = Input.IsKeyPressed(49) or Input.IsKeyPressed("1")
-    end
+    local key1Down = Input.IsKeyPressed and (Input.IsKeyPressed(49) or Input.IsKeyPressed("1")) or false
     if key1Down and not lastKey1 then
         currentRate = math.min(currentRate + 30.0, 500.0)
         if fireEmitterId then
@@ -108,10 +125,7 @@ ecs:AddSystem("M5ShowcaseSystem", "Update", function(dt: number)
     end
     lastKey1 = key1Down
 
-    local key2Down = false
-    if Input.IsKeyPressed then
-        key2Down = Input.IsKeyPressed(50) or Input.IsKeyPressed("2")
-    end
+    local key2Down = Input.IsKeyPressed and (Input.IsKeyPressed(50) or Input.IsKeyPressed("2")) or false
     if key2Down and not lastKey2 then
         currentRate = math.max(currentRate - 30.0, 10.0)
         if fireEmitterId then
@@ -121,20 +135,18 @@ ecs:AddSystem("M5ShowcaseSystem", "Update", function(dt: number)
     end
     lastKey2 = key2Down
 
-    local key3Down = false
-    if Input.IsKeyPressed then
-        key3Down = Input.IsKeyPressed(51) or Input.IsKeyPressed("3")
-    end
+    local key3Down = Input.IsKeyPressed and (Input.IsKeyPressed(51) or Input.IsKeyPressed("3")) or false
     if key3Down and not lastKey3 then
-        is2DLocked = not is2DLocked
-        if fireEmitterId then
-            Particle.SetLockToXY(fireEmitterId, is2DLocked)
+        if VFX and type(VFX.Load) == "function" and type(VFX.Spawn) == "function" then
+            local guid = VFX.Load("vfx/explosion.wvfx")
+            if guid and guid > 0 then
+                VFX.Spawn(guid, 0.0, 1.5, 0.0)
+                print("[M5-SHOWCASE] >>> [3] spawned vfx/explosion.wvfx at (0.0, 1.5, 0.0)")
+            end
+        elseif fireEmitterId then
+            Particle.Restart(fireEmitterId)
+            print("[M5-SHOWCASE] >>> [3] restarted flame VFX emitter")
         end
-        if sparkEmitterId then
-            Particle.SetLockToXY(sparkEmitterId, is2DLocked)
-        end
-        print(string.format("[M5-SHOWCASE] >>> [3] particle space mode: %s",
-            is2DLocked and "2D (XY plane locked, Z=0)" or "3D (free space)"))
     end
     lastKey3 = key3Down
 
@@ -142,7 +154,7 @@ ecs:AddSystem("M5ShowcaseSystem", "Update", function(dt: number)
         local tr = bouncerEntity:GetComponent("TransformComponent")
         if tr then
             local normT = curveTime / curveDuration
-            local bounceVal = EvaluateBounceEase(normT)
+            local bounceVal = SampleBouncerCurve(normT)
             local loc = tr.Location
             loc.y = 0.5 + bounceVal * 2.5
             tr.Location = loc
@@ -165,13 +177,13 @@ ecs:AddSystem("M5ShowcaseSystem", "Update", function(dt: number)
         logTimer = 0.0
         local fireCount = fireEmitterId and Particle.GetActiveCount(fireEmitterId) or 0
         local sparkCount = sparkEmitterId and Particle.GetActiveCount(sparkEmitterId) or 0
-        print(string.format("[M5-HUD] live particles: %d (flame: %d, sparks: %d) | rate: %.0f/s | space: %s",
-            fireCount + sparkCount, fireCount, sparkCount, currentRate,
-            is2DLocked and "2D plane" or "3D space"))
+        print(string.format("[M5-HUD] live particles: %d (flame: %d, sparks: %d) | rate: %.0f/s",
+            fireCount + sparkCount, fireCount, sparkCount, currentRate))
     end
 end)
 
 ecs:AddTeardownSystem("M5ShowcaseTeardown", function()
+    inScope = nil
     fireEmitterEntity = nil
     fireEmitterId = nil
     sparkEmitterEntity = nil
@@ -179,4 +191,8 @@ ecs:AddTeardownSystem("M5ShowcaseTeardown", function()
     bouncerEntity = nil
     bouncerId = nil
     initialized = false
+    lastSpaceKey = false
+    lastKey1 = false
+    lastKey2 = false
+    lastKey3 = false
 end)

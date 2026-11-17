@@ -345,5 +345,8 @@
   "wui.texture-picker.readonly": "只读:这里不能改这条纹理引用",
   "wui.texture-picker.reveal": "定位",
   "wui.texture-picker.reveal.none": "还没有可定位的纹理引用",
-  "wui.texture-picker.reveal.tooltip": "在内容浏览器里选中这张纹理并导航到它所在目录。源图与 .wtex 资产都支持。"
+  "wui.texture-picker.reveal.tooltip": "在内容浏览器里选中这张纹理并导航到它所在目录。源图与 .wtex 资产都支持。",
+  "wui.combo.search_hint": "搜索路径或文件名…",
+  "wui.combo.showing_count": "显示前 {shown} / {total} 项（滚轮或输入筛选）",
+  "wui.combo.no_matches": "（无匹配项）"
 }

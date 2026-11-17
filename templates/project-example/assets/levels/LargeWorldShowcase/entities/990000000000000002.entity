@@ -12,7 +12,7 @@ Entity:
   World::DirectionalLightComponent:
     Color: [1, 0.98, 0.92]
     Intensity: 1.5
-    CastShadows: true
+    CastShadow: true
   World::AmbientLightComponent:
     Color: [0.22, 0.26, 0.32]
     Intensity: 0.7

@@ -28,6 +28,26 @@ local ARRIVAL_DISTANCE = 0.4
 local LOW_HEALTH_THRESHOLD = 60.0
 local HEAL_AMOUNT = 60.0
 
+local SceneScope = nil
+local okScope, scopeLib = pcall(function() return ecs:RequireLib("scene_scope") end)
+if okScope and type(scopeLib) == "table" then
+    SceneScope = scopeLib
+end
+
+local SampleCustomAction = nil
+local SampleCustomCondition = nil
+if ecs and type(ecs.RequireLib) == "function" then
+    local okAct, actMod = pcall(function() return ecs:RequireLib("ai/actions/SampleCustomAction") end)
+    if okAct and type(actMod) == "table" then
+        SampleCustomAction = actMod
+    end
+    local okCond, condMod = pcall(function() return ecs:RequireLib("ai/conditions/SampleCustomCondition") end)
+    if okCond and type(condMod) == "table" then
+        SampleCustomCondition = condMod
+    end
+end
+
+local inScope: boolean? = nil
 local lastHKey = false
 local lastRKey = false
 local logTimer = 0.0
@@ -36,6 +56,12 @@ local printedStartup = false
 -- -----------------------------------------------------------------------------
 -- -----------------------------------------------------------------------------
 ecs:AddSystem("SmartObjectBehaviorDemoSystem", "Update", function(dt: number)
+    if inScope == nil then
+        inScope = SceneScope and SceneScope.owns("SmartObject Demo Stage") or false
+    end
+    if not inScope then
+        return
+    end
     local agentQuery = ecs:Query({ "BehaviorTreeComponent", "TransformComponent" })
     if agentQuery:Count() == 0 then
         return
@@ -193,6 +219,9 @@ ecs:AddSystem("SmartObjectBehaviorDemoSystem", "Update", function(dt: number)
                 bt.Status = 1 -- Running
             else
                 Health.Heal(agentId, HEAL_AMOUNT)
+                if SampleCustomAction and type(SampleCustomAction.OnExit) == "function" then
+                    SampleCustomAction.OnExit(e, bt, nil, "Completed")
+                end
                 if bt.TargetEntity ~= 0 then
                     SmartObject.Release(bt.TargetEntity)
                 end
@@ -250,6 +279,7 @@ ecs:AddSystem("SmartObjectBehaviorDemoSystem", "Update", function(dt: number)
 end)
 
 ecs:AddTeardownSystem("SmartObjectBehaviorDemoTeardown", function()
+    inScope = nil
     lastHKey = false
     lastRKey = false
     logTimer = 0.0

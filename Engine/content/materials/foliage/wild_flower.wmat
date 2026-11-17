@@ -1,0 +1,12 @@
+# WorldEngine built-in foliage material.
+FormatVersion: 3
+AssetId: 0x0F011A6E00000004
+Name: "Wild Flower"
+BaseColor: [1, 1, 1, 1]
+Metallic: 0.0
+Roughness: 0.82
+Emissive: [0, 0, 0]
+AlbedoTexture: "engine/textures/foliage/wild_flower.png"
+NormalTexture: ""
+BlendMode: Opaque
+DoubleSided: true

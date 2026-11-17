@@ -1098,5 +1098,15 @@
   "127x127\nSmall Area": "127x127\n小型区域",
   "255x255\nStandard Level (Recommended)": "255x255\n标准关卡（推荐）",
   "511x511\nLarge Open World": "511x511\n大型开放世界",
-  "✦ (Create Landscape)": "✦ (创建地貌)"
+  "✦ (Create Landscape)": "✦ (创建地貌)",
+  "Cut": "剪切",
+  "Copy": "复制",
+  "Paste": "粘贴",
+  "Open in Explorer": "在资源管理器中打开",
+  "Show in Explorer": "在资源管理器中显示",
+  "Refresh": "刷新",
+  "New Folder": "新建文件夹",
+  "Locate in Content Browser": "在内容浏览器中定位",
+  "Yes": "确定",
+  "No": "取消"
 }

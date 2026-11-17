@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Components/ExampleFeatureComponent.h"
+#include "Components/SampleDataComponent.h"
 #include "World/Core/Log.h"
 #include "World/Core/Timestep.h"
 #include "World/Scene/Components.h"
@@ -14,9 +16,9 @@
 namespace World::Game
 {
 	// ============================================================================
-	//
-	//
-	//      Update(Scene&, Timestep);
+	// ExampleSpinSystem: rotates entities tagged with project sample components
+	// (ExampleFeatureComponent or SampleDataComponent) when VelocityComponent is
+	// non-zero, so unrelated physics/character entities are left untouched.
 	// ============================================================================
 
 	class ExampleSpinSystem : public ISystem
@@ -32,13 +34,21 @@ namespace World::Game
 			if (delta <= 0.0f)
 				return;
 
+			auto spinEntity = [delta](TransformComponent& transform, const VelocityComponent& velocity) {
+				if (velocity.Linear == glm::vec3(0.0f) && velocity.Angular == glm::vec3(0.0f))
+					return;
+				transform.Rotation.z += kSpinRadiansPerSecond * delta;
+				TransformSystem::Recalculate(transform);
+			};
+
 			scene.Query<TransformComponent, const VelocityComponent>()
-				.Each([delta](TransformComponent& transform, const VelocityComponent& velocity) {
-					if (velocity.Linear == glm::vec3(0.0f) && velocity.Angular == glm::vec3(0.0f))
-						return;
-					transform.Rotation.z += kSpinRadiansPerSecond * delta;
-					TransformSystem::Recalculate(transform);
-				});
+				.With<ExampleFeatureComponent>()
+				.Each(spinEntity);
+
+			scene.Query<TransformComponent, const VelocityComponent>()
+				.With<SampleDataComponent>()
+				.Without<ExampleFeatureComponent>()
+				.Each(spinEntity);
 		}
 
 	private:

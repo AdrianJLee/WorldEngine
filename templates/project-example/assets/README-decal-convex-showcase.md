@@ -13,7 +13,7 @@ hulls, and compound convex physics bodies.
 - Runtime:
   ```powershell
   $env:WLD_START_SCENE="scenes/DecalConvexShowcase.wlevel"
-  .\build\x64-Debug\bin\Runtime.exe --project templates/project-example
+  .\build\x64-Debug\Runtime\Debug\Runtime.exe --project templates/project-example
   ```
 
 ## Zones
@@ -28,7 +28,7 @@ hulls, and compound convex physics bodies.
 
 ### Convex physics arena (right, X > 0)
 
-- `Dynamic Concave Body - D5Fixture`: automatically decomposed into four closed convex hulls and
+- `Dynamic Concave Rock (Debris Shard)`: automatically decomposed into four closed convex hulls and
   attached to a dynamic RigidBody3D.
 - `Dynamic Debris Shard`: irregular concave mesh that exercises QuickHull and concavity splitting.
 

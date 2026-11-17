@@ -8,13 +8,14 @@ Entity:
   World::TransformComponent:
     Location: [4.5, 0.2, 11.0]
     Rotation: [0.0, -40.0, 0.0]
-    Scale: [1.4, 1.4, 1.4]
+    Scale: [1, 1, 1]
   World::WhiteboxComponent:
     Shape: 0
     Dimensions: [1.4, 1.4, 1.4]
     BevelSize: 0.06
     Subdivisions: 1
     Steps: 1
+    GenerateCollision: 1
   World::RigidBody3DComponent:
     Mass: 45.0
     LinearDamping: 0.2

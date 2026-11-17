@@ -39,6 +39,12 @@ namespace World
 		if (std::filesystem::exists(fromAssetRoot))
 			return std::filesystem::absolute(fromAssetRoot);
 		const std::string s = m_LogicalPath;
+		if (s.rfind("engine/", 0) == 0 || s.rfind("engine\\", 0) == 0)
+		{
+			std::filesystem::path stripped = Paths::EngineContentRoot() / s.substr(7);
+			if (std::filesystem::exists(stripped))
+				return std::filesystem::absolute(stripped);
+		}
 		if (s.rfind("assets/", 0) == 0 || s.rfind("assets\\", 0) == 0)
 		{
 			std::filesystem::path stripped = Paths::AssetRoot() / s.substr(7);

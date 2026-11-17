@@ -10,16 +10,30 @@ local SHOWCASE_TAG = "Showcase Terrain"
 local RIGHT_HAND_TARGET_TAG = "Right Hand IK Target"
 local RIGHT_HAND_IK_TAG = "Right Hand IK"
 
-local inScope = false
-local q = ecs:Query({ "TagComponent" })
-if q and type(q.Each) == "function" then
-    q:Each(function(_e, tag)
-        if tag.Tag == CHARACTER_TAG or tag.Tag == CAMERA_TAG or tag.Tag == SHOWCASE_TAG then
-            inScope = true
-        end
-    end)
+local SceneScope = nil
+local okScope, scopeLib = pcall(function() return ecs:RequireLib("scene_scope") end)
+if okScope and type(scopeLib) == "table" then
+    SceneScope = scopeLib
 end
 
+local STAGE_TAG = "Animation Showcase Stage"
+local function isStagePresent()
+    if SceneScope and type(SceneScope.owns) == "function" then
+        return SceneScope.owns(STAGE_TAG)
+    end
+    local found = false
+    local q = ecs:Query({ "TagComponent" })
+    if q and type(q.Each) == "function" then
+        q:Each(function(_e, tag)
+            if tag.Tag == STAGE_TAG then
+                found = true
+            end
+        end)
+    end
+    return found
+end
+
+local inScope = isStagePresent()
 if not inScope then
     return
 end
@@ -558,6 +572,12 @@ local function unbind(skipCursorRelease)
 end
 
 ecs:AddStartupSystem("AnimationShowcaseStartup", function()
+    inScope = isStagePresent()
+    if not inScope then
+        unbind(true)
+        foreignScene = true
+        return
+    end
     local engineAlreadyCaptured = engineCursorLocked() == true
     unbind(engineAlreadyCaptured)
     foreignScene = false
@@ -595,7 +615,7 @@ ecs:AddTeardownSystem("AnimationShowcaseTeardown", function()
 end)
 
 ecs:AddSystem("AnimationShowcaseSystem", "Update", function(dt)
-    if foreignScene then
+    if not inScope or foreignScene then
         return
     end
     dt = math.min(math.max(dt, 0.0), 0.05)
@@ -1079,7 +1099,7 @@ ecs:AddSystem("AnimationShowcaseSystem", "Update", function(dt)
 end)
 
 ui.onDraw(function()
-    if not bound then
+    if not inScope or not bound then
         return
     end
 
@@ -1100,83 +1120,83 @@ ui.onDraw(function()
     ui.text(40, 264, "Shortcuts: mouse/arrows orbit   wheel zoom   G hand IK   R root motion   C facing", 11)
     ui.text(40, 284, "Last action: " .. lastEvent, 12)
 
-    if ui.button("demo_walk", 40, 280, 104, 26, (demoMove == 1 and not demoRun) and "Walk (on)" or "Walk") then
+    if ui.button("demo_walk", 40, 310, 104, 26, (demoMove == 1 and not demoRun) and "Walk (on)" or "Walk") then
         demoMove = (demoMove == 1) and 0 or 1
         lastEvent = demoMove == 1 and "Control bar: Walk" or "Control bar: Stop"
         lastEventTimer = 1.4
     end
-    if ui.button("demo_run", 152, 280, 104, 26, demoRun and "Sprint (on)" or "Sprint") then
+    if ui.button("demo_run", 152, 310, 104, 26, demoRun and "Sprint (on)" or "Sprint") then
         demoRun = not demoRun
         if demoRun then demoMove = 1 end
         lastEvent = demoRun and "Control bar: Sprint" or "Control bar: Restore walk speed"
         lastEventTimer = 1.4
     end
-    if ui.button("demo_stop", 264, 280, 104, 26, "Stop") then
+    if ui.button("demo_stop", 264, 310, 104, 26, "Stop") then
         demoMove = 0
         demoRun = false
         lastEvent = "Control bar: Stop"
         lastEventTimer = 1.0
     end
-    if ui.button("demo_jump", 40, 314, 120, 26, "Jump") then
+    if ui.button("demo_jump", 40, 344, 120, 26, "Jump") then
         demoJump = true
         lastEvent = "Control bar: Jump"
         lastEventTimer = 1.0
     end
-    if ui.button("demo_aim", 168, 314, 120, 26, effectiveAim and "Aim (on)" or "Aim") then
+    if ui.button("demo_aim", 168, 344, 120, 26, effectiveAim and "Aim (on)" or "Aim") then
         demoAimToggle = true
         lastEvent = "Control bar: Aim"
         lastEventTimer = 1.0
     end
-    if ui.button("demo_root", 40, 348, 156, 26, rootMotion and "Root Motion (on)" or "Root Motion") then
+    if ui.button("demo_root", 40, 378, 156, 26, rootMotion and "Root Motion (on)" or "Root Motion") then
         demoRootToggle = true
         lastEvent = "Control bar: Root motion"
         lastEventTimer = 1.0
     end
-    if ui.button("demo_camera", 204, 348, 156, 26, followCamera and "Camera [Follow]" or "Camera [Free]") then
+    if ui.button("demo_camera", 204, 378, 156, 26, followCamera and "Camera [Follow]" or "Camera [Free]") then
         demoCameraToggle = true
         lastEvent = "Control bar: Camera follow/free"
         lastEventTimer = 1.0
     end
-    if ui.button("demo_slope", 40, 382, 156, 26, "Slope Demo (Foot IK)") then
+    if ui.button("demo_slope", 40, 412, 156, 26, "Slope Demo (Foot IK)") then
         demoTeleport = "slope"
         demoMove = 0
         demoRun = false
         lastEvent = "Control bar: Slope foot IK demo"
         lastEventTimer = 2.0
     end
-    if ui.button("demo_reset", 204, 382, 156, 26, "Reset Position") then
+    if ui.button("demo_reset", 204, 412, 156, 26, "Reset Position") then
         demoTeleport = "origin"
         demoMove = 0
         demoRun = false
         lastEvent = "Control bar: Reset to start"
         lastEventTimer = 2.0
     end
-    if ui.button("demo_cam_left", 40, 416, 104, 26, "Camera Left") then
+    if ui.button("demo_cam_left", 40, 446, 104, 26, "Camera Left") then
         demoCameraLeft = true
         lastEvent = "Control bar: Camera left"
         lastEventTimer = 1.0
     end
-    if ui.button("demo_cam_right", 152, 416, 104, 26, "Camera Right") then
+    if ui.button("demo_cam_right", 152, 446, 104, 26, "Camera Right") then
         demoCameraRight = true
         lastEvent = "Control bar: Camera right"
         lastEventTimer = 1.0
     end
-    if ui.button("demo_orientation", 264, 416, 104, 26, "Facing Mode") then
+    if ui.button("demo_orientation", 264, 446, 104, 26, "Facing Mode") then
         demoOrientationToggle = true
         lastEvent = "Control bar: Cycle facing mode"
         lastEventTimer = 1.0
     end
-    if ui.button("demo_cam_reset", 40, 450, 156, 26, "Reset Camera") then
+    if ui.button("demo_cam_reset", 40, 480, 156, 26, "Reset Camera") then
         demoCameraReset = true
         lastEvent = "Control bar: Reset camera"
         lastEventTimer = 1.0
     end
-    if ui.button("demo_hand_ik", 40, 484, 320, 26, handIkEnabled and "Hand IK (on)" or "Hand IK (off)") then
+    if ui.button("demo_hand_ik", 40, 514, 320, 26, handIkEnabled and "Hand IK (on)" or "Hand IK (off)") then
         demoHandIkToggle = true
         lastEvent = "Control bar: Hand IK"
         lastEventTimer = 1.0
     end
-    ui.text(40, 512, "Click a button, or use the keyboard shortcuts above (G toggles hand IK).", 11)
+    ui.text(40, 548, "Click a button, or use the keyboard shortcuts above (G toggles hand IK).", 11)
 end)
 
 

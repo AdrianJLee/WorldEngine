@@ -6,7 +6,7 @@ BaseColor: [1, 1, 1, 1]
 Metallic: 0
 Roughness: 0.1
 Emissive: [2.5, 2.5, 2.5]
-AlbedoTexture: "textures/particles/flame_soft.wtex"
+AlbedoTexture: "engine/textures/particles/flame_soft.wtex"
 NormalTexture: ""
 BlendMode: Additive
 DoubleSided: true

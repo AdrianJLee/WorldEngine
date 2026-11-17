@@ -328,6 +328,7 @@ namespace World
 		void EraseFloatHost(FloatWindowHost* host);
 		void SaveLayout();
 
+		float CurrentMenuBarHeight() const;
 		void DrawMenuBar(Wui::WuiContext& ctx);
 		void BeginMcpSetup(const std::string& targetClient, const std::string& action, bool onlyInstalled, const std::string& displayName);
 		void PollMcpSetup();

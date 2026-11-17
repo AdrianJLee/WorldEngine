@@ -399,7 +399,10 @@ static void CreatePlaneMesh(std::vector<WModelVertex>& outVerts, std::vector<uin
 
 static void TestGenerateEngineShowcaseLODs()
 {
-	std::filesystem::create_directories("Engine/content/models/primitives");
+	const std::filesystem::path outDir = "build/tmp/lod-gen-test";
+	std::error_code ec;
+	std::filesystem::remove_all(outDir, ec);
+	std::filesystem::create_directories(outDir, ec);
 
 	{
 		std::vector<WModelVertex> cubeVerts;
@@ -407,19 +410,19 @@ static void TestGenerateEngineShowcaseLODs()
 		CreateCubeMesh(cubeVerts, cubeIdx);
 		auto cubeModel = BuildPrimitiveModelData(cubeVerts, cubeIdx, "Cube");
 		std::string err;
-		Asset::WModelIO::WriteFile("Engine/content/models/primitives/cube.wmodel", cubeModel, &err);
+		Asset::WModelIO::WriteFile((outDir / "cube.wmodel").generic_string(), cubeModel, &err);
 
 		std::vector<WModelVertex> sphereVerts;
 		std::vector<uint32_t> sphereIdx;
 		CreateSphereMesh(24, 24, sphereVerts, sphereIdx);
 		auto sphereModel = BuildPrimitiveModelData(sphereVerts, sphereIdx, "Sphere");
-		Asset::WModelIO::WriteFile("Engine/content/models/primitives/sphere.wmodel", sphereModel, &err);
+		Asset::WModelIO::WriteFile((outDir / "sphere.wmodel").generic_string(), sphereModel, &err);
 
 		std::vector<WModelVertex> planeVerts;
 		std::vector<uint32_t> planeIdx;
 		CreatePlaneMesh(planeVerts, planeIdx);
 		auto planeModel = BuildPrimitiveModelData(planeVerts, planeIdx, "Plane");
-		Asset::WModelIO::WriteFile("Engine/content/models/primitives/plane.wmodel", planeModel, &err);
+		Asset::WModelIO::WriteFile((outDir / "plane.wmodel").generic_string(), planeModel, &err);
 	}
 
 	std::vector<LODLevelConfig> configs = {
@@ -427,15 +430,25 @@ static void TestGenerateEngineShowcaseLODs()
 		{ 2, 0.25f, 60.0f }
 	};
 
-	const std::vector<std::string> modelPaths = {
-		"Engine/content/models/primitives/sphere.wmodel",
-		"Engine/content/models/primitives/cube.wmodel",
+	const std::vector<std::string> sourceSeeds = {
 		"Engine/content/models/foliage/scatter_pebble.wmodel",
 		"Engine/content/models/foliage/bush_cluster.wmodel",
 		"Engine/content/models/debris_shard.wmodel",
 		"Engine/content/models/characters/mannequin.wmodel",
-		"templates/project-example/assets/models/tests/D5Fixture.wmodel"
 	};
+	std::vector<std::string> modelPaths = {
+		(outDir / "sphere.wmodel").generic_string(),
+		(outDir / "cube.wmodel").generic_string(),
+	};
+	for (const auto& seed : sourceSeeds)
+	{
+		if (std::filesystem::exists(seed, ec))
+		{
+			const std::filesystem::path copied = outDir / std::filesystem::path(seed).filename();
+			std::filesystem::copy_file(seed, copied, std::filesystem::copy_options::overwrite_existing, ec);
+			modelPaths.push_back(copied.generic_string());
+		}
+	}
 
 	for (const auto& path : modelPaths)
 	{

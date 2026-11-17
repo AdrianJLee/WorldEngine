@@ -1081,30 +1081,30 @@ namespace World
 		if (m_Width < 2 || m_Height < 2)
 			return;
 
-		m_Layers[0].Name = "Alpine Grass ";
-		m_Layers[0].AlbedoTexture = AssetRef { StringPool::Get().InternPath("textures/terrain/grass_albedo.png"), AssetId{} };
-		m_Layers[0].NormalTexture = AssetRef { StringPool::Get().InternPath("textures/terrain/grass_normal.png"), AssetId{} };
+		m_Layers[0].Name = "Alpine Grass";
+		m_Layers[0].AlbedoTexture = AssetRef { StringPool::Get().InternPath("engine/textures/terrain/grass_albedo.png"), AssetId{} };
+		m_Layers[0].NormalTexture = AssetRef { StringPool::Get().InternPath("engine/textures/terrain/grass_normal.png"), AssetId{} };
 		m_Layers[0].Roughness = 0.85f;
 		m_Layers[0].Metallic = 0.0f;
 		m_Layers[0].Tiling = glm::vec2(16.0f, 16.0f);
 
-		m_Layers[1].Name = "Forest Dirt ";
-		m_Layers[1].AlbedoTexture = AssetRef { StringPool::Get().InternPath("textures/terrain/dirt_albedo.png"), AssetId{} };
-		m_Layers[1].NormalTexture = AssetRef { StringPool::Get().InternPath("textures/terrain/dirt_normal.png"), AssetId{} };
+		m_Layers[1].Name = "Forest Dirt";
+		m_Layers[1].AlbedoTexture = AssetRef { StringPool::Get().InternPath("engine/textures/terrain/dirt_albedo.png"), AssetId{} };
+		m_Layers[1].NormalTexture = AssetRef { StringPool::Get().InternPath("engine/textures/terrain/dirt_normal.png"), AssetId{} };
 		m_Layers[1].Roughness = 0.90f;
 		m_Layers[1].Metallic = 0.0f;
 		m_Layers[1].Tiling = glm::vec2(14.0f, 14.0f);
 
-		m_Layers[2].Name = "Mountain Rock ";
-		m_Layers[2].AlbedoTexture = AssetRef { StringPool::Get().InternPath("textures/terrain/rock_albedo.png"), AssetId{} };
-		m_Layers[2].NormalTexture = AssetRef { StringPool::Get().InternPath("textures/terrain/rock_normal.png"), AssetId{} };
+		m_Layers[2].Name = "Mountain Rock";
+		m_Layers[2].AlbedoTexture = AssetRef { StringPool::Get().InternPath("engine/textures/terrain/rock_albedo.png"), AssetId{} };
+		m_Layers[2].NormalTexture = AssetRef { StringPool::Get().InternPath("engine/textures/terrain/rock_normal.png"), AssetId{} };
 		m_Layers[2].Roughness = 0.65f;
 		m_Layers[2].Metallic = 0.0f;
 		m_Layers[2].Tiling = glm::vec2(10.0f, 10.0f);
 
-		m_Layers[3].Name = "Riverbed Sand ";
-		m_Layers[3].AlbedoTexture = AssetRef { StringPool::Get().InternPath("textures/terrain/sand_albedo.png"), AssetId{} };
-		m_Layers[3].NormalTexture = AssetRef { StringPool::Get().InternPath("textures/terrain/sand_normal.png"), AssetId{} };
+		m_Layers[3].Name = "Riverbed Sand";
+		m_Layers[3].AlbedoTexture = AssetRef { StringPool::Get().InternPath("engine/textures/terrain/sand_albedo.png"), AssetId{} };
+		m_Layers[3].NormalTexture = AssetRef { StringPool::Get().InternPath("engine/textures/terrain/sand_normal.png"), AssetId{} };
 		m_Layers[3].Roughness = 0.92f;
 		m_Layers[3].Metallic = 0.0f;
 		m_Layers[3].Tiling = glm::vec2(18.0f, 18.0f);

@@ -2,6 +2,13 @@
 -- =============================================================================
 -- =============================================================================
 
+local SceneScope = nil
+local okScope, scopeLib = pcall(function() return ecs:RequireLib("scene_scope") end)
+if okScope and type(scopeLib) == "table" then
+    SceneScope = scopeLib
+end
+
+local inScope: boolean? = nil
 local initialized = false
 
 local gridTypeNames = {
@@ -12,6 +19,12 @@ local gridTypeNames = {
 }
 
 ecs:AddSystem("ParallaxCameraDemoSystem", "Update", function(dt: number)
+    if inScope == nil then
+        inScope = SceneScope and SceneScope.owns("2D Showcase Stage") or false
+    end
+    if not inScope then
+        return
+    end
     if not initialized then
         initialized = true
         print("[2D-DEMO] 2D feature demo started")
@@ -122,6 +135,9 @@ print("[2D-DEMO] ParallaxCameraDemoSystem registered in ECS")
 -- =========================================================================
 -- =========================================================================
 local animEventHandle = ecs:OnAnimationEvent(function(event)
+    if not inScope then
+        return
+    end
     local entityName = "Unknown"
     if event.entity and event.entity:IsValid() then
         if event.entity:HasComponent("TagComponent") then
@@ -142,7 +158,7 @@ local animEventHandle = ecs:OnAnimationEvent(function(event)
         entityName, event.tag, event.frame))
 
     if event.tag == "step_left" or event.tag == "step_right" then
-        print(string.format("  -> Footstep audio: assets/audio/sfx/footstep_grass.waudio (Tag: %s)", event.tag))
+        print(string.format("  -> Footstep audio: audio/sfx/footstep_grass.waudio (Tag: %s)", event.tag))
     elseif event.tag == "attack_hit" then
         print(string.format("  -> Attack hitbox opened"))
     end
@@ -151,5 +167,6 @@ end)
 print("[2D-DEMO] Animation event listener registered (Handle=" .. tostring(animEventHandle) .. ")")
 
 ecs:AddTeardownSystem("ParallaxCameraDemoTeardown", function()
+    inScope = nil
     initialized = false
 end)

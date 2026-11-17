@@ -1,5 +1,5 @@
 Name: dungeon_walk
-AtlasPath: assets/textures/characters/dungeon_atlas.watlas
+AtlasPath: textures/characters/dungeon_atlas.watlas
 FrameRate: 10
 LoopMode: 0
 Frames:

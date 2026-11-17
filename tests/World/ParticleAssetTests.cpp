@@ -263,8 +263,8 @@ static void TestParticleAssetShowcasePresets3D()
 			em.ColorEnd = glm::vec4(0.35f, 0.88f, 1.00f, 0.95f);
 			em.FacingMode = ParticleRenderMode::HorizontalQuad;
 			em.Bursts = { { 0.00f, 1u } };
-			em.Material.TexturePath = "textures/particles/magic_rune.wtex";
-			em.Material.MaterialPath = "materials/particles/particle_additive.wmat";
+			em.Material.TexturePath = "engine/textures/particles/magic_rune.wtex";
+			em.Material.MaterialPath = "engine/materials/particles/particle_additive.wmat";
 			em.Material.BlendMode = ParticleBlendMode::Additive;
 			em.Material.EmissiveBoost = 6.0f;
 			em.Modules = {
@@ -298,8 +298,8 @@ static void TestParticleAssetShowcasePresets3D()
 			em.ColorStart = glm::vec4(0.40f, 0.95f, 1.00f, 1.00f);
 			em.ColorEnd = glm::vec4(0.85f, 0.35f, 1.00f, 0.00f);
 			em.FacingMode = ParticleRenderMode::Billboard;
-			em.Material.TexturePath = "textures/particles/spark_glow.wtex";
-			em.Material.MaterialPath = "materials/particles/particle_additive.wmat";
+			em.Material.TexturePath = "engine/textures/particles/spark_glow.wtex";
+			em.Material.MaterialPath = "engine/materials/particles/particle_additive.wmat";
 			em.Material.BlendMode = ParticleBlendMode::Additive;
 			em.Material.EmissiveBoost = 5.5f;
 			em.Modules = {
@@ -333,8 +333,8 @@ static void TestParticleAssetShowcasePresets3D()
 			em.ColorStart = glm::vec4(1.00f, 0.88f, 0.40f, 1.00f);
 			em.ColorEnd = glm::vec4(0.95f, 0.20f, 0.60f, 0.00f);
 			em.FacingMode = ParticleRenderMode::Billboard;
-			em.Material.TexturePath = "textures/particles/spark_glow.wtex";
-			em.Material.MaterialPath = "materials/particles/particle_additive.wmat";
+			em.Material.TexturePath = "engine/textures/particles/spark_glow.wtex";
+			em.Material.MaterialPath = "engine/materials/particles/particle_additive.wmat";
 			em.Material.BlendMode = ParticleBlendMode::Additive;
 			em.Material.EmissiveBoost = 5.2f;
 			em.Modules = {
@@ -368,8 +368,8 @@ static void TestParticleAssetShowcasePresets3D()
 			em.ColorStart = glm::vec4(0.25f, 0.65f, 1.00f, 0.35f);
 			em.ColorEnd = glm::vec4(0.10f, 0.25f, 0.85f, 0.00f);
 			em.FacingMode = ParticleRenderMode::Billboard;
-			em.Material.TexturePath = "textures/particles/flame_soft.wtex";
-			em.Material.MaterialPath = "materials/particles/particle_additive.wmat";
+			em.Material.TexturePath = "engine/textures/particles/flame_soft.wtex";
+			em.Material.MaterialPath = "engine/materials/particles/particle_additive.wmat";
 			em.Material.BlendMode = ParticleBlendMode::Additive;
 			em.Material.EmissiveBoost = 2.4f;
 			em.Modules = {
@@ -405,8 +405,8 @@ static void TestParticleAssetShowcasePresets3D()
 			em.ColorStart = glm::vec4(0.75f, 0.95f, 1.00f, 1.00f);
 			em.ColorEnd = glm::vec4(0.95f, 0.80f, 0.30f, 0.00f);
 			em.FacingMode = ParticleRenderMode::Billboard;
-			em.Material.TexturePath = "textures/particles/spark_glow.wtex";
-			em.Material.MaterialPath = "materials/particles/particle_additive.wmat";
+			em.Material.TexturePath = "engine/textures/particles/spark_glow.wtex";
+			em.Material.MaterialPath = "engine/materials/particles/particle_additive.wmat";
 			em.Material.BlendMode = ParticleBlendMode::Additive;
 			em.Material.EmissiveBoost = 4.5f;
 			em.Modules = {
@@ -455,8 +455,8 @@ static void TestParticleAssetShowcasePresets3D()
 			em.ColorStart = glm::vec4(1.00f, 0.95f, 0.55f, 1.00f);
 			em.ColorEnd = glm::vec4(0.90f, 0.15f, 0.00f, 0.00f);
 			em.FacingMode = ParticleRenderMode::Billboard;
-			em.Material.TexturePath = "textures/particles/fire_flipbook_4x4.wtex";
-			em.Material.MaterialPath = "materials/particles/particle_additive.wmat";
+			em.Material.TexturePath = "engine/textures/particles/fire_flipbook_4x4.wtex";
+			em.Material.MaterialPath = "engine/materials/particles/particle_additive.wmat";
 			em.Material.BlendMode = ParticleBlendMode::Additive;
 			em.Material.EmissiveBoost = 4.8f;
 			em.Material.SubUVTilesX = 4;
@@ -494,8 +494,8 @@ static void TestParticleAssetShowcasePresets3D()
 			em.ColorStart = glm::vec4(1.00f, 0.60f, 0.10f, 0.90f);
 			em.ColorEnd = glm::vec4(0.80f, 0.08f, 0.00f, 0.00f);
 			em.FacingMode = ParticleRenderMode::Billboard;
-			em.Material.TexturePath = "textures/particles/flame_soft.wtex";
-			em.Material.MaterialPath = "materials/particles/particle_additive.wmat";
+			em.Material.TexturePath = "engine/textures/particles/flame_soft.wtex";
+			em.Material.MaterialPath = "engine/materials/particles/particle_additive.wmat";
 			em.Material.BlendMode = ParticleBlendMode::Additive;
 			em.Material.EmissiveBoost = 3.8f;
 			em.Modules = {
@@ -531,8 +531,8 @@ static void TestParticleAssetShowcasePresets3D()
 			em.ColorStart = glm::vec4(1.00f, 0.95f, 0.50f, 1.00f);
 			em.ColorEnd = glm::vec4(1.00f, 0.25f, 0.00f, 0.00f);
 			em.FacingMode = ParticleRenderMode::StretchedVelocity;
-			em.Material.TexturePath = "textures/particles/spark_glow.wtex";
-			em.Material.MaterialPath = "materials/particles/particle_additive.wmat";
+			em.Material.TexturePath = "engine/textures/particles/spark_glow.wtex";
+			em.Material.MaterialPath = "engine/materials/particles/particle_additive.wmat";
 			em.Material.BlendMode = ParticleBlendMode::Additive;
 			em.Material.EmissiveBoost = 5.8f;
 			em.Modules = {
@@ -568,8 +568,8 @@ static void TestParticleAssetShowcasePresets3D()
 			em.ColorStart = glm::vec4(0.30f, 0.28f, 0.25f, 0.60f);
 			em.ColorEnd = glm::vec4(0.10f, 0.10f, 0.10f, 0.00f);
 			em.FacingMode = ParticleRenderMode::Billboard;
-			em.Material.TexturePath = "textures/particles/smoke_puff.wtex";
-			em.Material.MaterialPath = "materials/particles/particle_alphablend.wmat";
+			em.Material.TexturePath = "engine/textures/particles/smoke_puff.wtex";
+			em.Material.MaterialPath = "engine/materials/particles/particle_alpha.wmat";
 			em.Material.BlendMode = ParticleBlendMode::AlphaBlend;
 			em.Material.EmissiveBoost = 0.8f;
 			em.Modules = {
@@ -610,8 +610,8 @@ static void TestParticleAssetShowcasePresets3D()
 			em.ColorStart = glm::vec4(1.00f, 0.75f, 0.20f, 0.90f);
 			em.ColorEnd = glm::vec4(0.80f, 0.10f, 0.00f, 0.00f);
 			em.FacingMode = ParticleRenderMode::Billboard;
-			em.Material.TexturePath = "textures/particles/spark_glow.wtex";
-			em.Material.MaterialPath = "materials/particles/particle_additive.wmat";
+			em.Material.TexturePath = "engine/textures/particles/spark_glow.wtex";
+			em.Material.MaterialPath = "engine/materials/particles/particle_additive.wmat";
 			em.Material.BlendMode = ParticleBlendMode::Additive;
 			em.Material.EmissiveBoost = 4.5f;
 			em.Modules = {
@@ -659,8 +659,8 @@ static void TestParticleAssetShowcasePresets3D()
 			em.ColorEnd = glm::vec4(1.00f, 0.75f, 0.30f, 0.00f);
 			em.FacingMode = ParticleRenderMode::Billboard;
 			em.Bursts = { { 0.00f, 1u } };
-			em.Material.TexturePath = "textures/particles/flame_soft.wtex";
-			em.Material.MaterialPath = "materials/particles/particle_additive.wmat";
+			em.Material.TexturePath = "engine/textures/particles/flame_soft.wtex";
+			em.Material.MaterialPath = "engine/materials/particles/particle_additive.wmat";
 			em.Material.BlendMode = ParticleBlendMode::Additive;
 			em.Material.EmissiveBoost = 8.5f;
 			em.Modules = {
@@ -695,8 +695,8 @@ static void TestParticleAssetShowcasePresets3D()
 			em.ColorEnd = glm::vec4(0.80f, 0.15f, 0.00f, 0.00f);
 			em.FacingMode = ParticleRenderMode::HorizontalQuad;
 			em.Bursts = { { 0.01f, 1u } };
-			em.Material.TexturePath = "textures/particles/shockwave_ring.wtex";
-			em.Material.MaterialPath = "materials/particles/particle_additive.wmat";
+			em.Material.TexturePath = "engine/textures/particles/shockwave_ring.wtex";
+			em.Material.MaterialPath = "engine/materials/particles/particle_additive.wmat";
 			em.Material.BlendMode = ParticleBlendMode::Additive;
 			em.Material.EmissiveBoost = 5.2f;
 			em.Modules = {
@@ -731,8 +731,8 @@ static void TestParticleAssetShowcasePresets3D()
 			em.ColorEnd = glm::vec4(0.85f, 0.15f, 0.00f, 0.00f);
 			em.FacingMode = ParticleRenderMode::Billboard;
 			em.Bursts = { { 0.02f, 35u } };
-			em.Material.TexturePath = "textures/particles/fire_flipbook_4x4.wtex";
-			em.Material.MaterialPath = "materials/particles/particle_additive.wmat";
+			em.Material.TexturePath = "engine/textures/particles/fire_flipbook_4x4.wtex";
+			em.Material.MaterialPath = "engine/materials/particles/particle_additive.wmat";
 			em.Material.BlendMode = ParticleBlendMode::Additive;
 			em.Material.EmissiveBoost = 4.5f;
 			em.Material.SubUVTilesX = 4;
@@ -774,8 +774,8 @@ static void TestParticleAssetShowcasePresets3D()
 			em.ColorEnd = glm::vec4(0.50f, 0.08f, 0.00f, 0.00f);
 			em.FacingMode = ParticleRenderMode::StretchedVelocity;
 			em.Bursts = { { 0.02f, 45u } };
-			em.Material.TexturePath = "textures/particles/spark_glow.wtex";
-			em.Material.MaterialPath = "materials/particles/particle_additive.wmat";
+			em.Material.TexturePath = "engine/textures/particles/spark_glow.wtex";
+			em.Material.MaterialPath = "engine/materials/particles/particle_additive.wmat";
 			em.Material.BlendMode = ParticleBlendMode::Additive;
 			em.Material.EmissiveBoost = 6.5f;
 			em.Modules = {
@@ -815,8 +815,8 @@ static void TestParticleAssetShowcasePresets3D()
 			em.ColorEnd = glm::vec4(0.10f, 0.10f, 0.10f, 0.00f);
 			em.FacingMode = ParticleRenderMode::Billboard;
 			em.Bursts = { { 0.10f, 24u } };
-			em.Material.TexturePath = "textures/particles/smoke_puff.wtex";
-			em.Material.MaterialPath = "materials/particles/particle_alphablend.wmat";
+			em.Material.TexturePath = "engine/textures/particles/smoke_puff.wtex";
+			em.Material.MaterialPath = "engine/materials/particles/particle_alpha.wmat";
 			em.Material.BlendMode = ParticleBlendMode::AlphaBlend;
 			em.Material.EmissiveBoost = 0.6f;
 			em.Modules = {
@@ -865,8 +865,8 @@ static void TestParticleAssetShowcasePresets3D()
 			em.ColorStart = glm::vec4(1.00f, 1.00f, 1.00f, 1.00f);
 			em.ColorEnd = glm::vec4(0.35f, 0.85f, 1.00f, 0.00f);
 			em.FacingMode = ParticleRenderMode::StretchedVelocity;
-			em.Material.TexturePath = "textures/particles/electric_beam.wtex";
-			em.Material.MaterialPath = "materials/particles/particle_additive.wmat";
+			em.Material.TexturePath = "engine/textures/particles/electric_beam.wtex";
+			em.Material.MaterialPath = "engine/materials/particles/particle_additive.wmat";
 			em.Material.BlendMode = ParticleBlendMode::Additive;
 			em.Material.EmissiveBoost = 7.0f;
 			em.Modules = {
@@ -899,8 +899,8 @@ static void TestParticleAssetShowcasePresets3D()
 			em.ColorStart = glm::vec4(0.95f, 0.65f, 1.00f, 1.00f);
 			em.ColorEnd = glm::vec4(0.35f, 0.15f, 1.00f, 0.00f);
 			em.FacingMode = ParticleRenderMode::StretchedVelocity;
-			em.Material.TexturePath = "textures/particles/electric_beam.wtex";
-			em.Material.MaterialPath = "materials/particles/particle_additive.wmat";
+			em.Material.TexturePath = "engine/textures/particles/electric_beam.wtex";
+			em.Material.MaterialPath = "engine/materials/particles/particle_additive.wmat";
 			em.Material.BlendMode = ParticleBlendMode::Additive;
 			em.Material.EmissiveBoost = 5.5f;
 			em.Modules = {
@@ -933,8 +933,8 @@ static void TestParticleAssetShowcasePresets3D()
 			em.ColorStart = glm::vec4(0.40f, 0.95f, 1.00f, 1.00f);
 			em.ColorEnd = glm::vec4(0.10f, 0.40f, 1.00f, 0.00f);
 			em.FacingMode = ParticleRenderMode::StretchedVelocity;
-			em.Material.TexturePath = "textures/particles/electric_beam.wtex";
-			em.Material.MaterialPath = "materials/particles/particle_additive.wmat";
+			em.Material.TexturePath = "engine/textures/particles/electric_beam.wtex";
+			em.Material.MaterialPath = "engine/materials/particles/particle_additive.wmat";
 			em.Material.BlendMode = ParticleBlendMode::Additive;
 			em.Material.EmissiveBoost = 5.0f;
 			em.Modules = {
@@ -968,8 +968,8 @@ static void TestParticleAssetShowcasePresets3D()
 			em.ColorEnd = glm::vec4(0.85f, 0.95f, 1.00f, 1.00f);
 			em.FacingMode = ParticleRenderMode::Billboard;
 			em.Bursts = { { 0.00f, 1u } };
-			em.Material.TexturePath = "textures/particles/spark_glow.wtex";
-			em.Material.MaterialPath = "materials/particles/particle_additive.wmat";
+			em.Material.TexturePath = "engine/textures/particles/spark_glow.wtex";
+			em.Material.MaterialPath = "engine/materials/particles/particle_additive.wmat";
 			em.Material.BlendMode = ParticleBlendMode::Additive;
 			em.Material.EmissiveBoost = 6.0f;
 			em.Modules = {
@@ -1002,8 +1002,8 @@ static void TestParticleAssetShowcasePresets3D()
 			em.ColorStart = glm::vec4(1.00f, 1.00f, 1.00f, 1.00f);
 			em.ColorEnd = glm::vec4(0.30f, 0.70f, 1.00f, 0.00f);
 			em.FacingMode = ParticleRenderMode::StretchedVelocity;
-			em.Material.TexturePath = "textures/particles/spark_glow.wtex";
-			em.Material.MaterialPath = "materials/particles/particle_additive.wmat";
+			em.Material.TexturePath = "engine/textures/particles/spark_glow.wtex";
+			em.Material.MaterialPath = "engine/materials/particles/particle_additive.wmat";
 			em.Material.BlendMode = ParticleBlendMode::Additive;
 			em.Material.EmissiveBoost = 6.0f;
 			em.Modules = {
@@ -1053,8 +1053,8 @@ static void TestParticleAssetShowcasePresets3D()
 			em.ColorEnd = glm::vec4(0.10f, 0.35f, 0.85f, 0.00f);
 			em.FacingMode = ParticleRenderMode::HorizontalQuad;
 			em.Bursts = { { 0.00f, 1u } };
-			em.Material.TexturePath = "textures/particles/shockwave_ring.wtex";
-			em.Material.MaterialPath = "materials/particles/particle_additive.wmat";
+			em.Material.TexturePath = "engine/textures/particles/shockwave_ring.wtex";
+			em.Material.MaterialPath = "engine/materials/particles/particle_additive.wmat";
 			em.Material.BlendMode = ParticleBlendMode::Additive;
 			em.Material.EmissiveBoost = 4.5f;
 			em.Modules = {
@@ -1089,8 +1089,8 @@ static void TestParticleAssetShowcasePresets3D()
 			em.ColorEnd = glm::vec4(0.20f, 0.60f, 1.00f, 0.00f);
 			em.FacingMode = ParticleRenderMode::StretchedVelocity;
 			em.Bursts = { { 0.02f, 40u } };
-			em.Material.TexturePath = "textures/particles/ice_crystal.wtex";
-			em.Material.MaterialPath = "materials/particles/particle_additive.wmat";
+			em.Material.TexturePath = "engine/textures/particles/ice_crystal.wtex";
+			em.Material.MaterialPath = "engine/materials/particles/particle_additive.wmat";
 			em.Material.BlendMode = ParticleBlendMode::Additive;
 			em.Material.EmissiveBoost = 4.2f;
 			em.Modules = {
@@ -1130,8 +1130,8 @@ static void TestParticleAssetShowcasePresets3D()
 			em.ColorEnd = glm::vec4(0.10f, 0.40f, 0.80f, 0.00f);
 			em.FacingMode = ParticleRenderMode::HorizontalQuad;
 			em.Bursts = { { 0.03f, 25u } };
-			em.Material.TexturePath = "textures/particles/smoke_puff.wtex";
-			em.Material.MaterialPath = "materials/particles/particle_alphablend.wmat";
+			em.Material.TexturePath = "engine/textures/particles/smoke_puff.wtex";
+			em.Material.MaterialPath = "engine/materials/particles/particle_alpha.wmat";
 			em.Material.BlendMode = ParticleBlendMode::AlphaBlend;
 			em.Material.EmissiveBoost = 1.0f;
 			em.Modules = {
@@ -1167,8 +1167,8 @@ static void TestParticleAssetShowcasePresets3D()
 			em.ColorStart = glm::vec4(0.90f, 0.96f, 1.00f, 1.00f);
 			em.ColorEnd = glm::vec4(0.40f, 0.70f, 1.00f, 0.00f);
 			em.FacingMode = ParticleRenderMode::Billboard;
-			em.Material.TexturePath = "textures/particles/spark_glow.wtex";
-			em.Material.MaterialPath = "materials/particles/particle_additive.wmat";
+			em.Material.TexturePath = "engine/textures/particles/spark_glow.wtex";
+			em.Material.MaterialPath = "engine/materials/particles/particle_additive.wmat";
 			em.Material.BlendMode = ParticleBlendMode::Additive;
 			em.Material.EmissiveBoost = 3.6f;
 			em.Modules = {
@@ -1218,8 +1218,8 @@ static void TestParticleAssetShowcasePresets3D()
 			em.ColorEnd = glm::vec4(0.95f, 0.28f, 0.05f, 0.85f);
 			em.FacingMode = ParticleRenderMode::HorizontalQuad;
 			em.Bursts = { { 0.00f, 1u } };
-			em.Material.TexturePath = "textures/particles/flame_soft.wtex";
-			em.Material.MaterialPath = "materials/particles/particle_additive.wmat";
+			em.Material.TexturePath = "engine/textures/particles/flame_soft.wtex";
+			em.Material.MaterialPath = "engine/materials/particles/particle_additive.wmat";
 			em.Material.BlendMode = ParticleBlendMode::Additive;
 			em.Material.EmissiveBoost = 2.8f;
 			em.Modules = {
@@ -1252,8 +1252,8 @@ static void TestParticleAssetShowcasePresets3D()
 			em.ColorStart = glm::vec4(1.00f, 0.95f, 0.55f, 1.00f);
 			em.ColorEnd = glm::vec4(0.85f, 0.15f, 0.00f, 0.00f);
 			em.FacingMode = ParticleRenderMode::Billboard;
-			em.Material.TexturePath = "textures/particles/fire_flipbook_4x4.wtex";
-			em.Material.MaterialPath = "materials/particles/particle_additive.wmat";
+			em.Material.TexturePath = "engine/textures/particles/fire_flipbook_4x4.wtex";
+			em.Material.MaterialPath = "engine/materials/particles/particle_additive.wmat";
 			em.Material.BlendMode = ParticleBlendMode::Additive;
 			em.Material.EmissiveBoost = 4.5f;
 			em.Material.SubUVTilesX = 4;
@@ -1294,8 +1294,8 @@ static void TestParticleAssetShowcasePresets3D()
 			em.ColorStart = glm::vec4(1.00f, 0.55f, 0.08f, 0.90f);
 			em.ColorEnd = glm::vec4(0.70f, 0.05f, 0.00f, 0.00f);
 			em.FacingMode = ParticleRenderMode::Billboard;
-			em.Material.TexturePath = "textures/particles/flame_soft.wtex";
-			em.Material.MaterialPath = "materials/particles/particle_additive.wmat";
+			em.Material.TexturePath = "engine/textures/particles/flame_soft.wtex";
+			em.Material.MaterialPath = "engine/materials/particles/particle_additive.wmat";
 			em.Material.BlendMode = ParticleBlendMode::Additive;
 			em.Material.EmissiveBoost = 3.6f;
 			em.Modules = {
@@ -1334,8 +1334,8 @@ static void TestParticleAssetShowcasePresets3D()
 			em.ColorStart = glm::vec4(1.00f, 0.92f, 0.45f, 1.00f);
 			em.ColorEnd = glm::vec4(0.95f, 0.18f, 0.00f, 0.00f);
 			em.FacingMode = ParticleRenderMode::Billboard;
-			em.Material.TexturePath = "textures/particles/spark_glow.wtex";
-			em.Material.MaterialPath = "materials/particles/particle_additive.wmat";
+			em.Material.TexturePath = "engine/textures/particles/spark_glow.wtex";
+			em.Material.MaterialPath = "engine/materials/particles/particle_additive.wmat";
 			em.Material.BlendMode = ParticleBlendMode::Additive;
 			em.Material.EmissiveBoost = 5.0f;
 			em.Modules = {
@@ -1375,8 +1375,8 @@ static void TestParticleAssetShowcasePresets3D()
 			em.ColorStart = glm::vec4(0.35f, 0.32f, 0.30f, 0.35f);
 			em.ColorEnd = glm::vec4(0.15f, 0.15f, 0.15f, 0.00f);
 			em.FacingMode = ParticleRenderMode::Billboard;
-			em.Material.TexturePath = "textures/particles/smoke_puff.wtex";
-			em.Material.MaterialPath = "materials/particles/particle_alphablend.wmat";
+			em.Material.TexturePath = "engine/textures/particles/smoke_puff.wtex";
+			em.Material.MaterialPath = "engine/materials/particles/particle_alpha.wmat";
 			em.Material.BlendMode = ParticleBlendMode::AlphaBlend;
 			em.Material.EmissiveBoost = 0.5f;
 			em.Modules = {
@@ -1422,8 +1422,8 @@ static void TestParticleAssetShowcasePresets3D()
 			em.ColorStart = glm::vec4(1.0f, 1.0f, 1.0f, 1.0f);
 			em.ColorEnd = glm::vec4(1.0f, 0.25f, 0.35f, 0.0f);
 			em.FacingMode = ParticleRenderMode::StretchedVelocity;
-			em.Material.TexturePath = "textures/particles/electric_beam.wtex";
-			em.Material.MaterialPath = "materials/particles/particle_additive.wmat";
+			em.Material.TexturePath = "engine/textures/particles/electric_beam.wtex";
+			em.Material.MaterialPath = "engine/materials/particles/particle_additive.wmat";
 			em.Material.BlendMode = ParticleBlendMode::Additive;
 			em.Material.EmissiveBoost = 9.5f;
 			em.Modules = {
@@ -1452,8 +1452,8 @@ static void TestParticleAssetShowcasePresets3D()
 			em.ColorStart = glm::vec4(1.0f, 0.15f, 0.35f, 0.95f);
 			em.ColorEnd = glm::vec4(0.85f, 0.02f, 0.15f, 0.0f);
 			em.FacingMode = ParticleRenderMode::StretchedVelocity;
-			em.Material.TexturePath = "textures/particles/electric_beam.wtex";
-			em.Material.MaterialPath = "materials/particles/particle_additive.wmat";
+			em.Material.TexturePath = "engine/textures/particles/electric_beam.wtex";
+			em.Material.MaterialPath = "engine/materials/particles/particle_additive.wmat";
 			em.Material.BlendMode = ParticleBlendMode::Additive;
 			em.Material.EmissiveBoost = 6.5f;
 			em.Modules = {
@@ -1482,8 +1482,8 @@ static void TestParticleAssetShowcasePresets3D()
 			em.ColorStart = glm::vec4(1.0f, 0.90f, 0.95f, 1.0f);
 			em.ColorEnd = glm::vec4(1.0f, 0.15f, 0.30f, 0.0f);
 			em.FacingMode = ParticleRenderMode::Billboard;
-			em.Material.TexturePath = "textures/particles/shockwave_ring.wtex";
-			em.Material.MaterialPath = "materials/particles/particle_additive.wmat";
+			em.Material.TexturePath = "engine/textures/particles/shockwave_ring.wtex";
+			em.Material.MaterialPath = "engine/materials/particles/particle_additive.wmat";
 			em.Material.BlendMode = ParticleBlendMode::Additive;
 			em.Material.EmissiveBoost = 7.5f;
 			em.Modules = {
@@ -1513,8 +1513,8 @@ static void TestParticleAssetShowcasePresets3D()
 			em.ColorEnd = glm::vec4(1.0f, 0.95f, 0.98f, 1.0f);
 			em.FacingMode = ParticleRenderMode::Billboard;
 			em.Bursts = { { 0.0f, 1u } };
-			em.Material.TexturePath = "textures/particles/spark_glow.wtex";
-			em.Material.MaterialPath = "materials/particles/particle_additive.wmat";
+			em.Material.TexturePath = "engine/textures/particles/spark_glow.wtex";
+			em.Material.MaterialPath = "engine/materials/particles/particle_additive.wmat";
 			em.Material.BlendMode = ParticleBlendMode::Additive;
 			em.Material.EmissiveBoost = 9.0f;
 			em.Modules = {
@@ -1545,8 +1545,8 @@ static void TestParticleAssetShowcasePresets3D()
 			em.ColorStart = glm::vec4(1.0f, 0.30f, 0.45f, 0.85f);
 			em.ColorEnd = glm::vec4(0.80f, 0.05f, 0.15f, 0.0f);
 			em.FacingMode = ParticleRenderMode::Billboard;
-			em.Material.TexturePath = "textures/particles/flame_soft.wtex";
-			em.Material.MaterialPath = "materials/particles/particle_additive.wmat";
+			em.Material.TexturePath = "engine/textures/particles/flame_soft.wtex";
+			em.Material.MaterialPath = "engine/materials/particles/particle_additive.wmat";
 			em.Material.BlendMode = ParticleBlendMode::Additive;
 			em.Material.EmissiveBoost = 5.5f;
 			em.Modules = {
@@ -1578,8 +1578,8 @@ static void TestParticleAssetShowcasePresets3D()
 			em.ColorStart = glm::vec4(1.0f, 1.0f, 0.95f, 1.0f);
 			em.ColorEnd = glm::vec4(1.0f, 0.20f, 0.10f, 0.0f);
 			em.FacingMode = ParticleRenderMode::Billboard;
-			em.Material.TexturePath = "textures/particles/flame_soft.wtex";
-			em.Material.MaterialPath = "materials/particles/particle_additive.wmat";
+			em.Material.TexturePath = "engine/textures/particles/flame_soft.wtex";
+			em.Material.MaterialPath = "engine/materials/particles/particle_additive.wmat";
 			em.Material.BlendMode = ParticleBlendMode::Additive;
 			em.Material.EmissiveBoost = 9.0f;
 			em.Modules = {
@@ -1609,8 +1609,8 @@ static void TestParticleAssetShowcasePresets3D()
 			em.ColorStart = glm::vec4(1.0f, 0.95f, 0.65f, 1.0f);
 			em.ColorEnd = glm::vec4(1.0f, 0.15f, 0.0f, 0.0f);
 			em.FacingMode = ParticleRenderMode::StretchedVelocity;
-			em.Material.TexturePath = "textures/particles/spark_glow.wtex";
-			em.Material.MaterialPath = "materials/particles/particle_additive.wmat";
+			em.Material.TexturePath = "engine/textures/particles/spark_glow.wtex";
+			em.Material.MaterialPath = "engine/materials/particles/particle_additive.wmat";
 			em.Material.BlendMode = ParticleBlendMode::Additive;
 			em.Material.EmissiveBoost = 7.5f;
 			em.Modules = {
@@ -1645,8 +1645,8 @@ static void TestParticleAssetShowcasePresets3D()
 			em.ColorStart = glm::vec4(0.35f, 0.25f, 0.38f, 0.40f);
 			em.ColorEnd = glm::vec4(0.12f, 0.08f, 0.15f, 0.0f);
 			em.FacingMode = ParticleRenderMode::Billboard;
-			em.Material.TexturePath = "textures/particles/smoke_puff.wtex";
-			em.Material.MaterialPath = "materials/particles/particle_alpha.wmat";
+			em.Material.TexturePath = "engine/textures/particles/smoke_puff.wtex";
+			em.Material.MaterialPath = "engine/materials/particles/particle_alpha.wmat";
 			em.Material.BlendMode = ParticleBlendMode::AlphaBlend;
 			em.Material.EmissiveBoost = 0.8f;
 			em.Modules = {
@@ -1678,28 +1678,18 @@ static void TestParticleAssetShowcasePresets3D()
 	};
 
 	std::error_code ec;
-	std::filesystem::path repoRoot = ".";
-	for (int up = 0; up < 5; ++up)
-	{
-		if (std::filesystem::exists(repoRoot / "CMakeLists.txt") && std::filesystem::exists(repoRoot / "Engine/content/vfx")) break;
-		repoRoot = repoRoot / "..";
-	}
-	std::filesystem::create_directories(repoRoot / "Engine/content/vfx", ec);
-	std::filesystem::create_directories(repoRoot / "tests/fixtures/content/vfx", ec);
+	const std::filesystem::path tmpVfxDir = "build/tmp/vfx-presets";
+	std::filesystem::create_directories(tmpVfxDir, ec);
 
 	for (const auto& [filename, pAsset] : allAssets)
 	{
-		std::string enginePath = (repoRoot / "Engine/content/vfx" / filename).generic_string();
-		std::string fixturePath = (repoRoot / "tests/fixtures/content/vfx" / filename).generic_string();
+		std::string tmpPath = (tmpVfxDir / filename).generic_string();
 
-		bool ok1 = ParticleAssetSerializer::Serialize(*pAsset, enginePath);
-		assert(ok1 && "Failed to serialize to engine content vfx");
-
-		bool ok2 = ParticleAssetSerializer::Serialize(*pAsset, fixturePath);
-		assert(ok2 && "Failed to serialize to tests fixture vfx");
+		bool ok1 = ParticleAssetSerializer::Serialize(*pAsset, tmpPath);
+		assert(ok1 && "Failed to serialize showcase vfx preset");
 
 		ParticleAsset roundtrip;
-		bool ok3 = ParticleAssetSerializer::Deserialize(enginePath, roundtrip);
+		bool ok3 = ParticleAssetSerializer::Deserialize(tmpPath, roundtrip);
 		assert(ok3 && "Failed to deserialize serialized commercial vfx");
 		assert(roundtrip.Emitters.size() == pAsset->Emitters.size());
 		for (size_t i = 0; i < roundtrip.Emitters.size(); ++i)

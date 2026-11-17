@@ -57,7 +57,7 @@ void ContentBrowserPanel::RegisterDefaultAssetTypes(){
 				}
 				return true;
 			});
-		add("vfx", "Particle VFX ", ".wvfx", 27, false,
+		add("vfx", "Particle VFX", ".wvfx", 27, false,
 			[this](const std::filesystem::path& dir, std::string* error)
 			{
 				ParticleAsset asset;
@@ -84,7 +84,7 @@ void ContentBrowserPanel::RegisterDefaultAssetTypes(){
 				SelectCreated(target, "new-vfx");
 				return true;
 			});
-		add("physics_material", "Physics Material ", ".wphysmat", 28, false,
+		add("physics_material", "Physics Material", ".wphysmat", 28, false,
 			[this](const std::filesystem::path& dir, std::string* error)
 			{
 				PhysicsMaterial mat;
@@ -103,7 +103,7 @@ void ContentBrowserPanel::RegisterDefaultAssetTypes(){
 				SelectCreated(target, "new-physics-material");
 				return true;
 			});
-		add("pcggraph", "PCG Graph ", ".wpcggraph", 35, false,
+		add("pcggraph", "PCG Graph", ".wpcggraph", 35, false,
 			[this](const std::filesystem::path& dir, std::string* error)
 			{
 				const std::filesystem::path target = MakeUniqueAssetPath(dir, "new_pcg_rules", ".wpcggraph");
@@ -123,7 +123,7 @@ void ContentBrowserPanel::RegisterDefaultAssetTypes(){
 				return true;
 			});
 
-		add("curve", "Curve ", ".wcurve", 29, false,
+		add("curve", "Curve", ".wcurve", 29, false,
 			[this](const std::filesystem::path& dir, std::string* error)
 			{
 				const std::filesystem::path target = MakeUniqueAssetPath(dir, "curve", ".wcurve");
@@ -137,7 +137,7 @@ void ContentBrowserPanel::RegisterDefaultAssetTypes(){
 				SelectCreated(target, "new-curve");
 				return true;
 			});
-		add("animgraph", "Animation Graph ", ".wanimgraph", 30, false,
+		add("animgraph", "Animation Graph", ".wanimgraph", 30, false,
 			[this](const std::filesystem::path& dir, std::string* error)
 			{
 				const std::filesystem::path target = MakeUniqueAssetPath(dir, "animation_graph", ".wanimgraph");
@@ -200,7 +200,7 @@ void ContentBrowserPanel::RegisterDefaultAssetTypes(){
 				SelectCreated(target, "new-animgraph");
 				return true;
 			});
-		add("animation_clip", "Animation Clip ", ".wclip", 31, false,
+		add("animation_clip", "Animation Clip", ".wclip", 31, false,
 			[this](const std::filesystem::path& dir, std::string* error)
 			{
 				const std::filesystem::path target = MakeUniqueAssetPath(dir, "new_clip", ".wclip");
@@ -236,7 +236,7 @@ void ContentBrowserPanel::RegisterDefaultAssetTypes(){
 				m_Host.OpenModelPreview(target.string());
 				return true;
 			});
-		add("skeleton", "Skeleton ", ".wskeleton", 32, false,
+		add("skeleton", "Skeleton", ".wskeleton", 32, false,
 			[this](const std::filesystem::path& dir, std::string* error)
 			{
 				const std::filesystem::path target = MakeUniqueAssetPath(dir, "new_skeleton", ".wskeleton");
@@ -338,7 +338,7 @@ void ContentBrowserPanel::RegisterDefaultAssetTypes(){
 				return true;
 			});
 
-		add("behaviortree", "Behavior Tree ", ".wbt", 35, false,
+		add("behaviortree", "Behavior Tree", ".wbt", 35, false,
 			[this](const std::filesystem::path& dir, std::string* error)
 			{
 				const std::filesystem::path target = MakeUniqueAssetPath(dir, "new_behavior_tree", ".wbt");
@@ -358,7 +358,7 @@ void ContentBrowserPanel::RegisterDefaultAssetTypes(){
 				SelectCreated(target, "new-behaviortree");
 				return true;
 			});
-		add("blackboard", "Blackboard ", ".wbb", 36, false,
+		add("blackboard", "Blackboard", ".wbb", 36, false,
 			[this](const std::filesystem::path& dir, std::string* error)
 			{
 				const std::filesystem::path target = MakeUniqueAssetPath(dir, "new_blackboard", ".wbb");
@@ -377,7 +377,7 @@ void ContentBrowserPanel::RegisterDefaultAssetTypes(){
 				SelectCreated(target, "new-blackboard");
 				return true;
 			});
-		add("eqsquery", "EQS Query ", ".weqs", 37, false,
+		add("eqsquery", "EQS Query", ".weqs", 37, false,
 			[this](const std::filesystem::path& dir, std::string* error)
 			{
 				const std::filesystem::path target = MakeUniqueAssetPath(dir, "new_eqs_query", ".weqs");
@@ -483,7 +483,7 @@ void ContentBrowserPanel::RegisterDefaultAssetTypes(){
 				return true;
 			});
 
-		add("sprite_atlas", "2D Sprite Atlas ", ".watlas", 38, false,
+		add("sprite_atlas", "2D Sprite Atlas", ".watlas", 38, false,
 			[this](const std::filesystem::path& dir, std::string* error)
 			{
 				TextureAtlas atlas("assets/textures/Icon.wtex", 256, 256);
@@ -507,7 +507,7 @@ void ContentBrowserPanel::RegisterDefaultAssetTypes(){
 				return true;
 			});
 
-		add("sprite_animation", "2D Sprite Animation ", ".wanim", 40, false,
+		add("sprite_animation", "2D Sprite Animation", ".wanim", 40, false,
 			[this](const std::filesystem::path& dir, std::string* error)
 			{
 				SpriteAnimation anim("new_animation", 12.0f, AnimationLoopMode::Loop);
@@ -532,7 +532,7 @@ void ContentBrowserPanel::RegisterDefaultAssetTypes(){
 				return true;
 			});
 
-		add("tilemap", "2D Tilemap ", ".wtilemap", 42, false,
+		add("tilemap", "2D Tilemap", ".wtilemap", 42, false,
 			[this](const std::filesystem::path& dir, std::string* error)
 			{
 				Tilemap tm("new_tilemap", 12, 8, "assets/textures/characters/dungeon_atlas.watlas");
@@ -559,7 +559,7 @@ void ContentBrowserPanel::RegisterDefaultAssetTypes(){
 				return true;
 			});
 
-		add("ruletile", "2D Rule Tile ", ".wruletile", 43, false,
+		add("ruletile", "2D Rule Tile", ".wruletile", 43, false,
 			[this](const std::filesystem::path& dir, std::string* error)
 			{
 				RuleTile rt = RuleTile::CreateStandard47Template("new_ruletile", "assets/textures/characters/dungeon_atlas.watlas", 1);
@@ -743,14 +743,14 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 	};
 
 	static const std::vector<NewAssetCategory> s_NewAssetCategories = {
-		{ "material", "(Material & Shader) ▶", { "material", "shader" } },
-		{ "vfx", "(Visual Effects) ▶", { "vfx" } },
-		{ "2d", "2D (2D Sprites & Tiles) ▶", { "sprite_atlas", "sprite_animation", "tilemap", "ruletile" } },
-		{ "audio", "(Audio System) ▶", { "sound_event" } },
-		{ "physics", "(Physics & Math) ▶", { "physics_material", "curve" } },
-				{ "ai", "AI (AI & Behavior Tree) ▶", { "behaviortree", "blackboard", "eqsquery" } },
-		{ "script", "(Scripts & Logic) ▶", { "script", "behaviortree" } },
-		{ "ui", "(User Interface) ▶", { "ui" } }
+		{ "material", "Material & Shader", { "material", "shader" } },
+		{ "vfx", "Visual Effects", { "vfx" } },
+		{ "2d", "2D Sprites & Tiles", { "sprite_atlas", "sprite_animation", "tilemap", "ruletile" } },
+		{ "audio", "Audio System", { "sound_event", "audio_shader", "sound_synth" } },
+		{ "physics", "Physics & Math", { "physics_material", "curve" } },
+		{ "ai", "AI & Behavior Tree", { "behaviortree", "blackboard", "eqsquery" } },
+		{ "script", "Scripts & Logic", { "script" } },
+		{ "ui", "User Interface", { "ui" } }
 	};
 
 	Wui::WuiRect ContentBrowserPanel::RenderNewAssetSubmenu(Wui::WuiContext& ctx, const char* idPrefix,
@@ -770,7 +770,15 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 		if (items.empty()) return {};
 
 		const float itemH = 22.0f;
-		const float subW = 230.0f;
+		float subW = 230.0f;
+		for (const auto* desc : items)
+		{
+			const std::string lbl = Wui::Tr(("asset.type." + desc->Id).c_str(), desc->Label.c_str());
+			const float lw = ctx.MeasureTextWidth(lbl, 15.0f);
+			const float ew = desc->Extension.empty() ? 0.0f : (ctx.MeasureTextWidth(desc->Extension, 12.0f) + 16.0f);
+			subW = std::max(subW, lw + ew + 28.0f);
+		}
+		subW = std::min(subW, std::max(230.0f, clampArea.W - 12.0f));
 		const float subH = itemH * static_cast<float>(items.size()) + 8.0f;
 
 		Wui::WuiRect subPanel { parentRow.X + parentRow.W - 2.0f, parentRow.Y - 2.0f, subW, subH };
@@ -837,7 +845,14 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 		if (allTypes.empty()) return {};
 
 		const float itemH = 22.0f;
-		const float menuW = 240.0f;
+		float menuW = 240.0f;
+		menuW = std::max(menuW, ctx.MeasureTextWidth(Wui::Tr("asset.type.folder", "Folder"), 15.0f) + 28.0f);
+		for (const auto& cat : s_NewAssetCategories)
+		{
+			const std::string catLabel = Wui::Tr(("panel.content_browser.new.cat." + cat.Id).c_str(), cat.Label.c_str()) + "  ▶";
+			menuW = std::max(menuW, ctx.MeasureTextWidth(catLabel, 15.0f) + 28.0f);
+		}
+		menuW = std::min(menuW, std::max(240.0f, clampArea.W - 12.0f));
 
 		std::vector<const AssetTypeDesc*> uncategorized;
 		std::set<std::string> categorizedIds;
@@ -882,7 +897,7 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 			const Wui::WuiRect row { panel.X + 4.0f, curY, panel.W - 8.0f, itemH };
 			if (row.Y + row.H > panel.Y && row.Y < panel.Y + panel.H)
 			{
-				const std::string label = "(Folder)";
+				const std::string label = Wui::Tr("asset.type.folder", "Folder");
 				const Wui::WuiId fId = Wui::HashId((std::string(idPrefix) + "folder").c_str());
 				if (Wui::MenuItem(ctx, fId, row, label, true, theme))
 				{
@@ -924,7 +939,8 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 				const Wui::WuiId catId = Wui::HashId((std::string(idPrefix) + "cat." + cat.Id).c_str());
 				const bool isCurrentActive = (m_ActiveNewAssetCategory == cat.Id);
 
-				const bool clicked = Wui::MenuItem(ctx, catId, row, cat.Label, true, theme);
+				const std::string catLabel = Wui::Tr(("panel.content_browser.new.cat." + cat.Id).c_str(), cat.Label.c_str()) + "  ▶";
+				const bool clicked = Wui::MenuItem(ctx, catId, row, catLabel, true, theme);
 				if (clicked || ctx.IsHovered(row))
 				{
 					m_ActiveNewAssetCategory = cat.Id;
@@ -962,12 +978,22 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 			curY += itemH;
 		}
 
+		Wui::WuiRect totalBounds = panel;
 		if (!m_ActiveNewAssetCategory.empty() && !activeSubmenuTypeIds.empty())
 		{
-			RenderNewAssetSubmenu(ctx, idPrefix, activeSubmenuParentRow, activeSubmenuTypeIds, clampArea, theme);
+			const Wui::WuiRect subBounds = RenderNewAssetSubmenu(ctx, idPrefix, activeSubmenuParentRow, activeSubmenuTypeIds, clampArea, theme);
+			if (subBounds.W > 0.0f && subBounds.H > 0.0f)
+			{
+				const float right = std::max(totalBounds.X + totalBounds.W, subBounds.X + subBounds.W);
+				const float bottom = std::max(totalBounds.Y + totalBounds.H, subBounds.Y + subBounds.H);
+				totalBounds.X = std::min(totalBounds.X, subBounds.X);
+				totalBounds.Y = std::min(totalBounds.Y, subBounds.Y);
+				totalBounds.W = right - totalBounds.X;
+				totalBounds.H = bottom - totalBounds.Y;
+			}
 		}
 
-		return panel;
+		return totalBounds;
 	}
 void ContentBrowserPanel::NotifyAssetFailure(const std::string& error){
 		const std::string text = Wui::Tr("panel.content_browser.new.failed", "Could not create asset: ") + error;

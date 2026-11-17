@@ -10,8 +10,8 @@ Entity:
     Rotation: [-50, 30, 0]
     Scale: [1, 1, 1]
   World::DirectionalLightComponent:
-    Color: [1, 0.96, 0.9, 1]
+    Color: [1, 0.96, 0.9]
     Intensity: 1.3
-    CastShadows: false
+    CastShadow: false
   World::LevelEntityComponent:
     DataLayerMask: 1

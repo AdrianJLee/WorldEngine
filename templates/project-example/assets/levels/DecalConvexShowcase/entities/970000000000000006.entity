@@ -10,7 +10,7 @@ Entity:
     Rotation: [90, 0, 0]
     Scale: [1, 1, 1]
   World::DecalComponent:
-    DecalMaterial: "assets/textures/decals/bullet_hole.wmat"
+    DecalMaterial: "textures/decals/bullet_hole.wmat"
     Extents: [0.5, 0.3, 0.5]
     FadeFactor: 1.0
     NormalAngleCutoff: 65.0

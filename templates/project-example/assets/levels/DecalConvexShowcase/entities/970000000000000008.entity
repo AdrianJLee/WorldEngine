@@ -10,7 +10,7 @@ Entity:
     Rotation: [0, 0, 0]
     Scale: [1, 1, 1]
   World::DecalComponent:
-    DecalMaterial: "assets/textures/decals/dirt_mark.wmat"
+    DecalMaterial: "textures/decals/dirt_mark.wmat"
     Extents: [1.2, 0.8, 1.2]
     FadeFactor: 0.95
     NormalAngleCutoff: 45.0

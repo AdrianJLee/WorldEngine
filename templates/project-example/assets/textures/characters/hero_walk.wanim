@@ -1,5 +1,5 @@
 Name: "hero_walk"
-AtlasPath: "assets/textures/characters/hero_atlas.watlas"
+AtlasPath: "textures/characters/hero_atlas.watlas"
 FrameRate: 8.0
 LoopMode: 0
 Frames:

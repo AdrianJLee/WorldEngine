@@ -2707,6 +2707,8 @@ namespace World
 				Doc("Whether to generate collision for the extruded surface."));
 			WE_FIELD(ExtrudeRoad, UInt8, Default(1),
 				Doc("Whether to automatically generate an extruded ribbon mesh."));
+			WE_FIELD(Mode, UInt8, Default(0),
+				Doc("Spline interpolation mode (0=CatmullRom, 1=Bezier)."));
 		WE_SCHEMA_END
 	};
 	static_assert(sizeof(SplineComponent) == 32, "SplineComponent must be exactly 32 bytes");
@@ -2878,6 +2880,8 @@ namespace World
 				Doc("Whether ocean wave direction and choppiness couple to atmospheric wind."));
 			WE_FIELD(EnableFoam, UInt8, Default(1),
 				Doc("Enable shoreline foam and wave-tip crest foam."));
+			WE_FIELD(EnableCaustics, UInt8, Default(1),
+				Doc("Enable underwater optical caustics."));
 			WE_FIELD(EnableBuoyancy, UInt8, Default(1),
 				Doc("Enable physics buoyancy query integration."));
 		WE_SCHEMA_END
@@ -2900,9 +2904,19 @@ namespace World
 	static_assert(offsetof(WaterBodyComponent, GridResolution) == 45, "GridResolution offset mismatch");
 	static_assert(offsetof(WaterBodyComponent, WaveCouplingWind) == 46, "WaveCouplingWind offset mismatch");
 
+	enum class WeatherType : uint8_t { Clear = 0, Overcast = 1, Rain = 2, Storm = 3, Snow = 4, Custom = 5 };
+	WE_ENUM_SCHEMA(World, WeatherType, UInt8)
+		WE_ENUM_VALUE(Clear);
+		WE_ENUM_VALUE(Overcast);
+		WE_ENUM_VALUE(Rain);
+		WE_ENUM_VALUE(Storm);
+		WE_ENUM_VALUE(Snow);
+		WE_ENUM_VALUE(Custom);
+	WE_ENUM_END
+
 	struct WeatherSystemComponent
 	{
-		enum class WeatherType : uint8_t { Clear = 0, Overcast = 1, Rain = 2, Storm = 3, Snow = 4, Custom = 5 };
+		using WeatherType = World::WeatherType;
 		WeatherType CurrentWeather { WeatherType::Clear }; // 1B  (offset 0)
 		uint8_t EnableVolumetricCloud { 1 };               // 1B  (offset 1: Volumetric cloud rendering)
 		uint8_t EnablePuddles { 1 };                       // 1B  (offset 2: Ground moisture and puddle accumulation)
@@ -2922,6 +2936,8 @@ namespace World
 		WE_SCHEMA_BODY(World, WeatherSystemComponent, Component)
 			WE_SCHEMA_META(Category("Environment"),
 				Doc("Dynamic atmospheric weather, volumetric clouds, precipitation and ground wetness."))
+			WE_FIELD(CurrentWeather, Enum, Of(WeatherType),
+				Doc("Active global weather state (Clear, Overcast, Rain, Storm, Snow, Custom)."));
 			WE_FIELD(PrecipitationIntensity, Float, Range(0.0f, 1.0f), Default(0.0f),
 				Doc("Rain/snow precipitation intensity [0, 1]."));
 			WE_FIELD(CloudCoverage, Float, Range(0.0f, 1.0f), Default(0.3f),
@@ -2990,6 +3006,8 @@ namespace World
 				Doc("Half-extents of the weather volume bounds in local meters."));
 			WE_FIELD(BlendDistance, Float, Range(0.1f, 200.0f), Default(15.0f),
 				Doc("Boundary distance over which weather transitions smoothly."));
+			WE_FIELD(TargetWeather, Enum, Of(WeatherType),
+				Doc("Target local weather state blended inside this volume."));
 			WE_FIELD(Weight, Float, Range(0.0f, 1.0f), Default(1.0f),
 				Doc("Influence weight of this weather volume."));
 			WE_FIELD(Priority, UInt8, Default(0),

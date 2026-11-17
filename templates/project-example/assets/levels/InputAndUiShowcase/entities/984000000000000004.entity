@@ -1,0 +1,18 @@
+ChunkID: 0
+Entity:
+  World::UUIDComponent:
+    ID:
+      m_UUID: 984000000000000004
+  World::TagComponent:
+    Tag: Directional Light
+  World::TransformComponent:
+    Location: [0.0, 12.0, 0.0]
+    Rotation: [0.0, 0.0, 0.0]
+    Scale: [1, 1, 1]
+  World::DirectionalLightComponent:
+    Color: [1.0, 0.97, 0.9]
+    Intensity: 1.4
+    Direction: [-0.6, -0.8, -0.4]
+    CastShadow: true
+  World::LevelEntityComponent:
+    DataLayerMask: 1

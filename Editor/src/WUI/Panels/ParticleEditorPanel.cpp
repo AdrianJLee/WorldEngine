@@ -924,7 +924,17 @@ void ParticleEditorPanel::NewAsset()
 			fullPath = ResolveVfxDiskPath(path);
 		}
 
-		std::string normalized = std::filesystem::relative(fullPath, World::Paths::AssetRoot(), ec).generic_string();
+		std::string normalized;
+		if (!World::Paths::EngineContentRoot().empty()
+			&& fullPath.string().find(World::Paths::EngineContentRoot().string()) != std::string::npos)
+		{
+			std::filesystem::path rel = std::filesystem::relative(fullPath, World::Paths::EngineContentRoot(), ec);
+			normalized = "engine/" + rel.generic_string();
+		}
+		else
+		{
+			normalized = std::filesystem::relative(fullPath, World::Paths::AssetRoot(), ec).generic_string();
+		}
 		if (normalized.empty()) normalized = path;
 
 
@@ -983,7 +993,10 @@ void ParticleEditorPanel::NewAsset()
 		std::filesystem::path fullPath = m_LoadedPath;
 		if (!fullPath.is_absolute())
 		{
-			fullPath = World::Paths::AssetRoot() / m_LoadedPath;
+			if (m_LoadedPath.rfind("engine/", 0) == 0 || m_LoadedPath.rfind("Engine/", 0) == 0)
+				fullPath = World::Paths::EngineContentRoot() / m_LoadedPath.substr(7);
+			else
+				fullPath = World::Paths::AssetRoot() / m_LoadedPath;
 		}
 
 

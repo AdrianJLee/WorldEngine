@@ -13,7 +13,7 @@ CharacterController components.
 - Standalone runtime (recommended for full HUD/UI path):
   ```powershell
   $env:WLD_START_SCENE="scenes/AnimationShowcase.wlevel"
-  .\build\x64-Debug\bin\Runtime.exe --project templates/project-example
+  .\build\x64-Debug\Runtime\Debug\Runtime.exe --project templates/project-example
   ```
 
 The scene lives under `assets/scenes/` and does not modify the project start scene.

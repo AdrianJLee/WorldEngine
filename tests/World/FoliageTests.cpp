@@ -428,7 +428,7 @@ static void GenerateFoliageModelAssets()
 		model.Meta.Identity = AssetId { 0x47524153530001u }; // "GRASS"
 		model.Meta.HasSettings = true;
 		model.Meta.Scale = 1.0f;
-		model.Meta.SourcePath = "models/foliage/grass_cluster.wmodel";
+		model.Meta.SourcePath = "engine/models/foliage/grass_cluster.wmodel";
 
 		for (int q = 0; q < 3; ++q)
 		{
@@ -462,10 +462,10 @@ static void GenerateFoliageModelAssets()
 		rootNode.MeshIndex = 0;
 		rootNode.Scale = glm::vec3(1.0f);
 		model.Nodes.push_back(rootNode);
-		model.MaterialSlots.push_back("textures/foliage/grass_tuft.png");
+		model.MaterialSlots.push_back("engine/textures/foliage/grass_tuft.png");
 
-		const std::string relPath = "models/foliage/grass_cluster.wmodel";
-		for (const auto& root : { std::string("Engine/content") })
+		const std::string relPath = "engine/models/foliage/grass_cluster.wmodel";
+		for (const auto& root : { std::string("build/tmp/foliage-models") })
 		{
 			std::filesystem::path outPath = std::filesystem::path(root) / relPath;
 			std::filesystem::create_directories(outPath.parent_path());
@@ -482,7 +482,7 @@ static void GenerateFoliageModelAssets()
 		model.Meta.Identity = AssetId { 0x425553480001u }; // "BUSH"
 		model.Meta.HasSettings = true;
 		model.Meta.Scale = 1.0f;
-		model.Meta.SourcePath = "models/foliage/bush_cluster.wmodel";
+		model.Meta.SourcePath = "engine/models/foliage/bush_cluster.wmodel";
 
 		auto addQuad = [&](const glm::vec3& p0, const glm::vec3& p1, const glm::vec3& p2, const glm::vec3& p3,
 			const glm::vec2& uv0, const glm::vec2& uv1, const glm::vec2& uv2, const glm::vec2& uv3) {
@@ -565,10 +565,10 @@ static void GenerateFoliageModelAssets()
 		rootNode.MeshIndex = 0;
 		rootNode.Scale = glm::vec3(1.0f);
 		model.Nodes.push_back(rootNode);
-		model.MaterialSlots.push_back("textures/foliage/bush_leaves.png");
+		model.MaterialSlots.push_back("engine/textures/foliage/bush_leaves.png");
 
-		const std::string relPath = "models/foliage/bush_cluster.wmodel";
-		for (const auto& root : { std::string("Engine/content") })
+		const std::string relPath = "engine/models/foliage/bush_cluster.wmodel";
+		for (const auto& root : { std::string("build/tmp/foliage-models") })
 		{
 			std::filesystem::path outPath = std::filesystem::path(root) / relPath;
 			std::filesystem::create_directories(outPath.parent_path());
@@ -585,7 +585,7 @@ static void GenerateFoliageModelAssets()
 		model.Meta.Identity = AssetId { 0x524F434B0001u }; // "ROCK"
 		model.Meta.HasSettings = true;
 		model.Meta.Scale = 1.0f;
-		model.Meta.SourcePath = "models/foliage/scatter_pebble.wmodel";
+		model.Meta.SourcePath = "engine/models/foliage/scatter_pebble.wmodel";
 
 		struct BoulderConfig {
 			float cx, cz;
@@ -673,10 +673,10 @@ static void GenerateFoliageModelAssets()
 		rootNode.MeshIndex = 0;
 		rootNode.Scale = glm::vec3(1.0f);
 		model.Nodes.push_back(rootNode);
-		model.MaterialSlots.push_back("textures/terrain/rock_albedo.png");
+		model.MaterialSlots.push_back("engine/textures/terrain/rock_albedo.png");
 
-		const std::string relPath = "models/foliage/scatter_pebble.wmodel";
-		for (const auto& root : { std::string("Engine/content") })
+		const std::string relPath = "engine/models/foliage/scatter_pebble.wmodel";
+		for (const auto& root : { std::string("build/tmp/foliage-models") })
 		{
 			std::filesystem::path outPath = std::filesystem::path(root) / relPath;
 			std::filesystem::create_directories(outPath.parent_path());
@@ -695,9 +695,9 @@ static void GenerateSampleDefaultFoliageAsset()
 		foliage.RemoveType(0);
 
 	FoliageType grass;
-	grass.Name = "0: 翠绿草丛 (Wild Grass)";
-	grass.MeshAsset.Path = StringPool::Get().InternPath("models/foliage/grass_cluster.wmodel");
-	grass.MaterialAsset.Path = StringPool::Get().InternPath("textures/foliage/grass_tuft.png");
+	grass.Name = "Wild Grass";
+	grass.MeshAsset.Path = StringPool::Get().InternPath("engine/models/foliage/grass_cluster.wmodel");
+	grass.MaterialAsset.Path = StringPool::Get().InternPath("engine/textures/foliage/grass_tuft.png");
 	grass.Density = 3.0f;
 	grass.ScaleMinMax = glm::vec2(0.8f, 1.3f);
 	grass.RandomYaw = 360.0f;
@@ -707,9 +707,9 @@ static void GenerateSampleDefaultFoliageAsset()
 	foliage.AddType(grass);
 
 	FoliageType flower;
-	flower.Name = "1: 雏菊野花 (Wild Flowers)";
-	flower.MeshAsset.Path = StringPool::Get().InternPath("models/foliage/grass_cluster.wmodel");
-	flower.MaterialAsset.Path = StringPool::Get().InternPath("textures/foliage/wild_flower.png");
+	flower.Name = "Wild Flowers";
+	flower.MeshAsset.Path = StringPool::Get().InternPath("engine/models/foliage/grass_cluster.wmodel");
+	flower.MaterialAsset.Path = StringPool::Get().InternPath("engine/textures/foliage/wild_flower.png");
 	flower.Density = 1.0f;
 	flower.ScaleMinMax = glm::vec2(0.6f, 1.0f);
 	flower.RandomYaw = 360.0f;
@@ -719,9 +719,9 @@ static void GenerateSampleDefaultFoliageAsset()
 	foliage.AddType(flower);
 
 	FoliageType shrub;
-	shrub.Name = "2: 矮生灌木 (Forest Shrub)";
-	shrub.MeshAsset.Path = StringPool::Get().InternPath("models/foliage/bush_cluster.wmodel");
-	shrub.MaterialAsset.Path = StringPool::Get().InternPath("textures/foliage/bush_leaves.png");
+	shrub.Name = "Forest Shrub";
+	shrub.MeshAsset.Path = StringPool::Get().InternPath("engine/models/foliage/bush_cluster.wmodel");
+	shrub.MaterialAsset.Path = StringPool::Get().InternPath("engine/textures/foliage/bush_leaves.png");
 	shrub.Density = 0.6f;
 	shrub.ScaleMinMax = glm::vec2(0.8f, 1.8f);
 	shrub.RandomYaw = 360.0f;
@@ -731,9 +731,9 @@ static void GenerateSampleDefaultFoliageAsset()
 	foliage.AddType(shrub);
 
 	FoliageType rock;
-	rock.Name = "3: 地表碎石 (Scatter Rocks)";
-	rock.MeshAsset.Path = StringPool::Get().InternPath("models/foliage/scatter_pebble.wmodel");
-	rock.MaterialAsset.Path = StringPool::Get().InternPath("textures/terrain/rock_albedo.png");
+	rock.Name = "Scatter Rocks";
+	rock.MeshAsset.Path = StringPool::Get().InternPath("engine/models/foliage/scatter_pebble.wmodel");
+	rock.MaterialAsset.Path = StringPool::Get().InternPath("engine/textures/terrain/rock_albedo.png");
 	rock.Density = 0.4f;
 	rock.ScaleMinMax = glm::vec2(0.5f, 2.0f);
 	rock.RandomYaw = 360.0f;
@@ -747,8 +747,6 @@ static void GenerateSampleDefaultFoliageAsset()
 	// Tests write under build/ only; the repo root no longer grows a projects/ tree.
 	std::filesystem::create_directories("build/tmp/project-assets/foliage");
 	foliage.SaveToFile("build/tmp/project-assets/foliage/default.wfoliage");
-	std::filesystem::create_directories("templates/project-example/assets/foliage");
-	foliage.SaveToFile("templates/project-example/assets/foliage/default.wfoliage");
 	std::cout << "[PASS] GenerateSampleDefaultFoliageAsset (4 species populated)\n";
 }
 static void TestFoliageDensitySaturation()
@@ -851,6 +849,40 @@ int main()
 	TestLocalWindDynamics();
 	GenerateFoliageModelAssets();
 	GenerateSampleDefaultFoliageAsset();
+	{
+		struct FoliageLodCheck { const char* Base; int MaxLod; uint32_t MinTris; };
+		const FoliageLodCheck checks[] = {
+			{ "Engine/content/models/foliage/grass_cluster", 2, 300 },
+			{ "Engine/content/models/foliage/bush_cluster", 2, 600 },
+			{ "Engine/content/models/foliage/wild_flower", 2, 300 },
+			{ "Engine/content/models/foliage/fern_cluster", 2, 300 },
+			{ "Engine/content/models/foliage/scatter_pebble", 5, 500 },
+		};
+		for (const auto& c : checks)
+		{
+			Asset::WModelData d0;
+			std::string err;
+			assert(Asset::WModelIO::ReadFile(std::string(c.Base) + ".wmodel", d0, &err));
+			const uint32_t tris0 = static_cast<uint32_t>(d0.Indices.size() / 3);
+			assert(tris0 >= c.MinTris);
+			assert(!d0.MaterialSlots.empty() && !d0.MaterialSlots[0].empty());
+			for (const auto& v : d0.Vertices)
+			{
+				const float nlen = glm::length(v.Normal);
+				assert(std::isfinite(nlen) && nlen > 0.9f && nlen < 1.1f);
+			}
+			uint32_t prevTris = tris0;
+			for (int l = 1; l <= c.MaxLod; ++l)
+			{
+				Asset::WModelData dl;
+				assert(Asset::WModelIO::ReadFile(std::string(c.Base) + "_LOD" + std::to_string(l) + ".wmodel", dl, &err));
+				const uint32_t trisL = static_cast<uint32_t>(dl.Indices.size() / 3);
+				assert(trisL > 0 && trisL < prevTris);
+				prevTris = trisL;
+			}
+		}
+		std::cout << "[PASS] Built-in botanical foliage .wmodel & monotonic LOD checks passed\n";
+	}
 	std::cout << "All World.Foliage tests passed successfully!\n";
 	return 0;
 }

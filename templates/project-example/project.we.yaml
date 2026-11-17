@@ -2,10 +2,10 @@ id: com.example.game
 version: 1.0.0
 content_root: assets
 start_scene: scenes/3DTest.wlevel
-renderer: vulkan
+renderer: opengl
 rendering:
   culling: true
-  shadows: false
+  shadows: true
   shadow_map_size: 2048
   max_directional_lights: 1
   max_point_lights: 7

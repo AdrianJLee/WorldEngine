@@ -320,6 +320,11 @@ namespace World
 		virtual const char* Id() const = 0;
 		virtual const char* Title() const = 0;
 		virtual void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) = 0;
+		virtual bool HasPanelMenuBar() const { return false; }
+		virtual void DrawPanelMenuBar(Wui::WuiContext& ctx, const Wui::WuiRect& barRect, PanelHost& host)
+		{
+			(void)ctx; (void)barRect; (void)host;
+		}
 		virtual bool OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt)
 		{
 			(void)keyCode;

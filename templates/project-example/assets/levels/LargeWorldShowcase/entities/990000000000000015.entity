@@ -10,10 +10,9 @@ Entity:
     Rotation: [0.0, 0.0, 0.0]
     Scale: [1, 1, 1]
   World::RVTComponent:
-    VirtualTexture: "assets/textures/terrain/rvt_heightfield.wrvt"
-    TileSize: 128.0
-    Extent: 2048.0
+    VirtualTexture: "textures/terrain/rvt_heightfield.wtex"
     SoftBlendRadius: 0.5
-    IsActive: true
+    WriteAlbedo: 1
+    WriteNormal: 1
   World::LevelEntityComponent:
     DataLayerMask: 4

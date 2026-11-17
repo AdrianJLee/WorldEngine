@@ -13,9 +13,8 @@ Entity:
     ProxyMesh: "engine/models/primitives/cube.wmodel"
     TransitionDistance: 200.0
     CullDistance: 1200.0
-    ChildEntityCount: 32
-    IsActive: true
-    CastShadow: true
+    IsActive: 1
+    CastShadow: 1
   World::MeshRendererComponent:
     Primitive: 0
     MeshIndex: 0

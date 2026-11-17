@@ -2142,13 +2142,13 @@ int main()
 					ctx.EndFrame();
 					return changed;
 				};
+				(void)rowBudget;
 				CHECK(!Frame(idle));
 				{
 					const WuiDrawCommand* value = FindTextCommand(ctx.Commands(), rect.X + 6.0f,
 						rect.Y + (rect.H - 15.0f) * 0.5f);
 					CHECK(value != nullptr);
-					CHECK(value != nullptr && value->Text.find("…") != std::string::npos);
-					CHECK(value != nullptr && value->Text != options[0]);
+					CHECK(value != nullptr && value->Text.find("Icon.wtex") != std::string::npos);
 					CHECK(value != nullptr
 						&& MeasureTextWithHook(value->Text, value->FontSize, WuiFontFamily::Ui) <= valueBudget);
 					const WuiAccessNode* node = accessibility.Find(id);
@@ -2162,19 +2162,17 @@ int main()
 				}
 				CHECK(ctx.IsPopupOpen(id));
 				{
-					size_t rows = 0;
+					bool sawGlassFile = false;
+					bool sawExpandedWidth = false;
 					for (const WuiDrawCommand& command : ctx.OverlayCommands())
 					{
-						if (command.Kind != WuiDrawKind::Text)
-							continue;
-						const float relativeX = command.Rect.X - rect.X;
-						if (relativeX < 4.0f || relativeX > rect.W - 4.0f || command.Rect.Y <= rect.Y + rect.H)
-							continue;
-						++rows;
-						CHECK(command.Text.find("…") != std::string::npos);
-						CHECK(MeasureTextWithHook(command.Text, command.FontSize, WuiFontFamily::Ui) <= rowBudget);
+						if (command.Kind == WuiDrawKind::Rect && command.Rect.W > rect.W + 20.0f && command.Rect.H > 50.0f)
+							sawExpandedWidth = true;
+						if (command.Kind == WuiDrawKind::Text && command.Text == "glass_red.wmat")
+							sawGlassFile = true;
 					}
-					CHECK(rows == options.size());
+					CHECK(sawExpandedWidth);
+					CHECK(sawGlassFile);
 					const WuiAccessNode* longNode = accessibility.FindByLabel(longPath, "combo-option");
 					CHECK(longNode != nullptr && longNode->Value == "false");
 				}
@@ -2226,7 +2224,7 @@ int main()
 						searchRect.X + 1.0f + 6.0f, searchRect.Y + (searchRect.H - 15.0f) * 0.5f);
 					const float budget = (searchRect.X + searchRect.W - 22.0f) - (searchRect.X + 1.0f + 6.0f);
 					CHECK(value != nullptr);
-					CHECK(value != nullptr && value->Text.find("…") != std::string::npos);
+					CHECK(value != nullptr && value->Text.find("Icon.wtex") != std::string::npos);
 					CHECK(value != nullptr
 						&& MeasureTextWithHook(value->Text, value->FontSize, WuiFontFamily::Ui) <= budget);
 					const WuiAccessNode* node = accessibility.Find(searchId);
@@ -2253,20 +2251,19 @@ int main()
 				}
 				CHECK(searchCtx.IsPopupOpen(searchId));
 				{
-					const WuiRect listRect { searchRect.X + 4.0f, searchRect.Y + 22.0f + 2.0f + 30.0f,
-						searchRect.W - 8.0f, 22.0f };
-					size_t rows = 0;
+					bool foundMatchName = false;
+					bool foundMatchDir = false;
 					for (const WuiDrawCommand& command : searchCtx.OverlayCommands())
 					{
-						if (command.Kind != WuiDrawKind::Text
-							|| !listRect.Contains(glm::vec2 { command.Rect.X, command.Rect.Y }))
+						if (command.Kind != WuiDrawKind::Text || command.Rect.Y < searchRect.Y + 50.0f)
 							continue;
-						++rows;
-						CHECK(command.Text.find("…") != std::string::npos);
-						CHECK(MeasureTextWithHook(command.Text, command.FontSize, WuiFontFamily::Ui)
-							<= listRect.W - 12.0f);
+						if (command.Text.find("Background_Forest_HD") != std::string::npos)
+							foundMatchName = true;
+						if (command.Text.find("path") != std::string::npos)
+							foundMatchDir = true;
 					}
-					CHECK(rows == 1);
+					CHECK(foundMatchName);
+					CHECK(foundMatchDir);
 					const WuiAccessNode* optionNode = accessibility.FindByLabel(longPath, "combo-option");
 					CHECK(optionNode != nullptr);
 					const WuiAccessNode* legacyNode = accessibility.Find(
@@ -6265,6 +6262,73 @@ int main()
 			CHECK(!hierarchyRect.Contains(input.MousePos));
 
 			collector.EndFrame();
+		}
+
+		// ---- Auto-Sizing ContextMenu (encloses items beyond underestimated itemCount) ----
+		{
+			WuiContext ctx;
+			WuiTheme theme = CurrentTheme();
+			const WuiId popupId = HashId("test.ctx.auto");
+			ctx.OpenPopup(popupId);
+			WuiInputState input;
+			input.ViewportSize = { 1280.0f, 720.0f };
+			ctx.SetViewportSize(input.ViewportSize);
+			ctx.BeginFrame(input);
+			WuiRect panel {};
+			CHECK(BeginContextMenu(ctx, popupId, { 100.0f, 60.0f }, 220.0f, 4u, &panel, theme));
+			float iy = panel.Y + 4.0f;
+			for (int i = 0; i < 20; ++i)
+			{
+				ContextMenuItem(ctx, HashId(("test.ctx.item." + std::to_string(i)).c_str()),
+					{ panel.X + 4.0f, iy, panel.W - 8.0f, 22.0f },
+					"Menu Item " + std::to_string(i), theme);
+				iy += 22.0f;
+			}
+			EndContextMenu(ctx, popupId, panel, theme);
+			const float expectedBottom = 60.0f + 4.0f + 20.0f * 22.0f + 4.0f;
+			bool foundExpandedSurface = false;
+			for (const WuiDrawCommand& cmd : ctx.OverlayCommands())
+			{
+				if (cmd.Kind == WuiDrawKind::Rect && cmd.Rect.H >= 446.0f && cmd.Rect.Y + cmd.Rect.H >= expectedBottom - 1.0f)
+					foundExpandedSurface = true;
+			}
+			CHECK(foundExpandedSurface);
+			ctx.EndFrame();
+		}
+
+		// ---- Asset Dropdown Auto-Width + Filename-First Formatting ----
+		{
+			WuiContext ctx;
+			WuiTheme theme = CurrentTheme();
+			const WuiId comboId = HashId("test.asset.combo");
+			std::vector<std::string> opts = {
+				"engine/models/characters/mannequin.wmodel",
+				"engine/models/foliage/bush_cluster.wmodel"
+			};
+			int selected = 0;
+			ctx.OpenPopup(comboId);
+			WuiInputState input;
+			input.ViewportSize = { 1280.0f, 720.0f };
+			ctx.SetViewportSize(input.ViewportSize);
+			ctx.BeginFrame(input);
+			SearchableCombo(ctx, comboId, { 80.0f, 80.0f, 140.0f, 24.0f }, "Model", opts, selected, theme, "", true);
+			DrawTooltip(ctx, theme);
+			bool foundWidePopup = false;
+			bool foundFilename = false;
+			bool foundDir = false;
+			for (const WuiDrawCommand& cmd : ctx.OverlayCommands())
+			{
+				if (cmd.Kind == WuiDrawKind::Rect && cmd.Rect.W > 220.0f && cmd.Rect.H > 50.0f)
+					foundWidePopup = true;
+				if (cmd.Kind == WuiDrawKind::Text && cmd.Text == "mannequin.wmodel")
+					foundFilename = true;
+				if (cmd.Kind == WuiDrawKind::Text && cmd.Text.find("characters") != std::string::npos)
+					foundDir = true;
+			}
+			CHECK(foundWidePopup);
+			CHECK(foundFilename);
+			CHECK(foundDir);
+			ctx.EndFrame();
 		}
 
 		std::printf("World.Wui: all checks passed\n");

@@ -11,9 +11,9 @@ Entity:
     Scale: [1, 1, 1]
   World::SpriteComponent:
     Color: [1, 1, 1, 1]
-    Texture: "assets/textures/characters/hero_atlas.watlas"
-    SubTextureName: "idle_0"
-    NormalMap: "assets/textures/environment_tiles_normal.wtex"
+    Texture: "textures/characters/hero_atlas.watlas"
+    SubTextureName: "hero_idle"
+    NormalMap: "textures/environment_tiles_normal.wtex"
     TilingFactor: 1
     SortingLayer: 0
     OrderInLayer: 3

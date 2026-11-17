@@ -1,4 +1,3 @@
-#include <unordered_set>
 #include "wldpch.h"
 #include "WUI/Modals/AssetPickerModal.h"
 #include "WUI/Common/AssetThumbnailRenderer.h"
@@ -7,10 +6,23 @@
 #include "World/WUI/Widgets/WuiChrome.h"
 #include "World/Utils/Paths.h"
 #include "World/Core/KeyCodes.h"
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <shellapi.h>
+#endif
+
 #include <algorithm>
 #include <cctype>
 #include <chrono>
 #include <filesystem>
+#include <unordered_set>
 
 namespace World
 {
@@ -95,19 +107,20 @@ namespace World
 	{
 		m_AllAssets.clear();
 		std::error_code ec;
-		std::vector<std::filesystem::path> searchRoots;
+		struct SearchRoot
+		{
+			std::filesystem::path Path;
+			bool IsEngineContent = false;
+		};
+		std::vector<SearchRoot> searchRoots;
 
 		std::filesystem::path primary = World::Paths::AssetRoot();
-		if (std::filesystem::exists(primary, ec))
-			searchRoots.push_back(primary);
-
-		std::filesystem::path templateAssets = std::filesystem::current_path() / "templates" / "project-example" / "assets";
-		if (std::filesystem::exists(templateAssets, ec))
-			searchRoots.push_back(templateAssets);
+		if (!primary.empty() && std::filesystem::exists(primary, ec))
+			searchRoots.push_back({ primary, false });
 
 		std::filesystem::path engineRoot = World::Paths::EngineContentRoot();
-		if (std::filesystem::exists(engineRoot, ec))
-			searchRoots.push_back(engineRoot);
+		if (!engineRoot.empty() && std::filesystem::exists(engineRoot, ec))
+			searchRoots.push_back({ engineRoot, true });
 
 		if (searchRoots.empty())
 			return;
@@ -117,17 +130,21 @@ namespace World
 
 		for (const auto& root : searchRoots)
 		{
-			for (const auto& entry : std::filesystem::recursive_directory_iterator(root,
-				std::filesystem::directory_options::skip_permission_denied, ec))
+			std::error_code iterEc;
+			for (const auto& entry : std::filesystem::recursive_directory_iterator(root.Path,
+				std::filesystem::directory_options::skip_permission_denied, iterEc))
 			{
-				if (ec || !entry.is_regular_file(ec))
+				if (iterEc)
+					break;
+				std::error_code entryEc;
+				if (!entry.is_regular_file(entryEc))
 					continue;
 
-				const std::filesystem::path rel = std::filesystem::relative(entry.path(), root, ec);
-				if (ec || rel.empty())
+				const std::filesystem::path rel = std::filesystem::relative(entry.path(), root.Path, entryEc);
+				if (entryEc || rel.empty())
 					continue;
 
-				std::string logical = (root == engineRoot) ? ("engine/" + rel.generic_string()) : rel.generic_string();
+				std::string logical = root.IsEngineContent ? ("engine/" + rel.generic_string()) : rel.generic_string();
 				if (seenPaths.count(logical))
 					continue;
 				seenPaths.insert(logical);
@@ -466,16 +483,38 @@ namespace World
 				}
 				else
 				{
-					std::string p = m_SelectedItem;
-					if (p.rfind("engine/", 0) == 0 || p.rfind("Engine/", 0) == 0)
-						p = p.substr(7);
-					std::filesystem::path full = World::Paths::AssetRoot() / m_SelectedItem;
-					if (!std::filesystem::exists(full))
-						full = World::Paths::EngineContentRoot() / p;
-					if (!std::filesystem::exists(full))
-						full = World::Paths::ProjectDir() / m_SelectedItem;
-					std::string cmd = "start "" explorer.exe /select,"" + full.string() + """;
-					system(cmd.c_str());
+					std::error_code resolveEc;
+					std::filesystem::path full;
+					if (m_SelectedItem.rfind("engine/", 0) == 0 || m_SelectedItem.rfind("Engine/", 0) == 0)
+					{
+						full = World::Paths::EngineContentRoot() / std::filesystem::path(m_SelectedItem.substr(7));
+					}
+					else if (m_SelectedItem.rfind("Engine/content/", 0) == 0 || m_SelectedItem.rfind("engine/content/", 0) == 0)
+					{
+						full = World::Paths::EngineContentRoot() / std::filesystem::path(m_SelectedItem.substr(15));
+					}
+					else
+					{
+						full = World::Paths::AssetRoot() / std::filesystem::path(m_SelectedItem);
+						if (!std::filesystem::exists(full, resolveEc))
+							full = World::Paths::ProjectDir() / std::filesystem::path(m_SelectedItem);
+					}
+#ifdef _WIN32
+					std::filesystem::path target = std::filesystem::absolute(full, resolveEc);
+					if (!resolveEc && std::filesystem::exists(target, resolveEc) && !std::filesystem::is_directory(target, resolveEc))
+					{
+						const std::wstring params = L"/select,\"" + target.wstring() + L"\"";
+						ShellExecuteW(nullptr, L"open", L"explorer.exe", params.c_str(), nullptr, SW_SHOWNORMAL);
+					}
+					else
+					{
+						std::filesystem::path dir = std::filesystem::is_directory(target, resolveEc) ? target : target.parent_path();
+						if (!dir.empty() && std::filesystem::exists(dir, resolveEc))
+							ShellExecuteW(nullptr, L"open", dir.wstring().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+					}
+#else
+					(void)full;
+#endif
 					host.Notify("Revealed in File Explorer: " + m_SelectedItem);
 				}
 			}

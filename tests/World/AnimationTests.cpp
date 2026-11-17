@@ -5,6 +5,8 @@
 #include "World/Renderer/AnimationSystem.h"
 
 #include "World/Asset/WModelIO.h"
+#include "World/Asset/WAnimationClipIO.h"
+#include "World/Animation/AnimGraph.h"
 #include "World/Core/WorldContext.h"
 #include "World/Scene/Components.h"
 #include "World/Scene/Scene.h"
@@ -247,6 +249,74 @@ namespace
 		AnimationSystem::ClearCache();
 		fs::remove_all(root);
 	}
+	void RealMannequinClipAndAnimGraphProduceAnimatedPalettes()
+	{
+		Asset::WModelData model;
+		std::string err;
+		CHECK(Asset::WModelIO::ReadFile("Engine/content/models/characters/mannequin.wmodel", model, &err));
+		CHECK(!model.Skins.empty());
+
+		Asset::WAnimationClipData walkClip;
+		CHECK(Asset::WAnimationClipIO::ReadFile("Engine/content/animation/mannequin_walk.wclip", walkClip, &err));
+		CHECK(walkClip.Duration > 0.1f);
+		CHECK(!walkClip.Channels.empty());
+
+		Asset::WModelAnimation anim;
+		anim.Name = walkClip.Name;
+		anim.Duration = walkClip.Duration;
+		for (const auto& ch : walkClip.Channels)
+		{
+			int32_t targetNode = -1;
+			const std::string bname = ch.BoneNameStr.empty() ? StringPool::Get().NameOf(ch.BoneName) : ch.BoneNameStr;
+			for (size_t n = 0; n < model.Nodes.size(); ++n)
+				if (model.Nodes[n].Name == bname) { targetNode = static_cast<int32_t>(n); break; }
+			if (targetNode < 0) continue;
+			if (!ch.RotationKeys.empty())
+			{
+				Asset::WModelAnimationChannel ac;
+				ac.TargetNode = static_cast<uint32_t>(targetNode);
+				ac.Path = Asset::WModelIO::WModelAnimationPath::Rotation;
+				for (const auto& k : ch.RotationKeys)
+					ac.Keys.push_back({ k.Time, glm::vec4(k.Value.x, k.Value.y, k.Value.z, k.Value.w) });
+				anim.Channels.push_back(std::move(ac));
+			}
+		}
+		CHECK(!anim.Channels.empty());
+		const auto pal0 = AnimationSystem::ComputePalette(model, 0, anim, 0.0f);
+		const auto pal1 = AnimationSystem::ComputePalette(model, 0, anim, walkClip.Duration * 0.35f);
+		CHECK(pal0.size() == model.Skins[0].JointNodes.size());
+		CHECK(pal1.size() == pal0.size());
+		float maxDiff = 0.0f;
+		for (size_t j = 0; j < pal0.size(); ++j)
+			for (int c = 0; c < 4; ++c)
+				for (int r = 0; r < 4; ++r)
+					maxDiff = std::max(maxDiff, std::fabs(pal0[j][c][r] - pal1[j][c][r]));
+		CHECK(maxDiff > 0.05f);
+
+		AnimGraph graph;
+		CHECK(graph.LoadFromFile("Engine/content/animation/mannequin_locomotion.wanimgraph", &err));
+		graph.SetFloat("Speed", 0.0f);
+		graph.Update(0.1f);
+		AnimPose poseIdle;
+		CHECK(graph.EvaluatePose(model, poseIdle));
+		std::vector<glm::mat4> palIdle;
+		CHECK(graph.BuildPalette(model, 0, poseIdle, palIdle));
+
+		graph.SetFloat("Speed", 4.5f);
+		for (int step = 0; step < 15; ++step)
+			graph.Update(0.033f);
+		AnimPose poseRun;
+		CHECK(graph.EvaluatePose(model, poseRun));
+		std::vector<glm::mat4> palRun;
+		CHECK(graph.BuildPalette(model, 0, poseRun, palRun));
+		CHECK(palIdle.size() == palRun.size());
+		float graphDiff = 0.0f;
+		for (size_t j = 0; j < palIdle.size(); ++j)
+			for (int c = 0; c < 4; ++c)
+				for (int r = 0; r < 4; ++r)
+					graphDiff = std::max(graphDiff, std::fabs(palIdle[j][c][r] - palRun[j][c][r]));
+		CHECK(graphDiff > 0.05f);
+	}
 }
 
 int main()
@@ -254,6 +324,8 @@ int main()
 	try
 	{
 		const std::pair<const char*, void(*)()> tests[] = {
+			{ "Real mannequin clip + AnimGraph produce distinct non-identity palettes",
+				RealMannequinClipAndAnimGraphProduceAnimatedPalettes },
 			{ "ComputePalette follows the node tree + JointNodes indirection",
 				ComputePaletteFollowsNodeTreeAndJointIndirection },
 			{ "AdvanceTime honors speed / loop / playing", AdvanceTimeHonorsSpeedLoopAndPlaying },

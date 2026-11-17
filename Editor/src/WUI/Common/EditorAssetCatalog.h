@@ -100,18 +100,19 @@ namespace World
 			if (kind == EditorAssetKind::Unknown || kind == EditorAssetKind::Folder)
 				return paths;
 			std::error_code ec;
-			std::vector<std::filesystem::path> searchRoots;
+			struct SearchRoot
+			{
+				std::filesystem::path Path;
+				bool IsEngineContent = false;
+			};
+			std::vector<SearchRoot> searchRoots;
 			const std::filesystem::path primaryRoot = World::Paths::AssetRoot();
-			if (std::filesystem::exists(primaryRoot, ec))
-				searchRoots.push_back(primaryRoot);
-
-			const std::filesystem::path templateAssets = std::filesystem::current_path() / "templates" / "project-example" / "assets";
-			if (searchRoots.empty() && std::filesystem::exists(templateAssets, ec))
-				searchRoots.push_back(templateAssets);
+			if (!primaryRoot.empty() && std::filesystem::exists(primaryRoot, ec))
+				searchRoots.push_back({ primaryRoot, false });
 
 			const std::filesystem::path engineRoot = World::Paths::EngineContentRoot();
-			if (std::filesystem::exists(engineRoot, ec))
-				searchRoots.push_back(engineRoot);
+			if (!engineRoot.empty() && std::filesystem::exists(engineRoot, ec))
+				searchRoots.push_back({ engineRoot, true });
 
 			if (searchRoots.empty())
 				return paths;
@@ -119,15 +120,19 @@ namespace World
 			std::unordered_set<std::string> seen;
 			for (const auto& root : searchRoots)
 			{
-				for (const std::filesystem::directory_entry& entry : std::filesystem::recursive_directory_iterator(root,
-					std::filesystem::directory_options::skip_permission_denied, ec))
+				std::error_code iterEc;
+				for (const std::filesystem::directory_entry& entry : std::filesystem::recursive_directory_iterator(root.Path,
+					std::filesystem::directory_options::skip_permission_denied, iterEc))
 				{
-					if (!entry.is_regular_file(ec) || !MatchesKind(kind, entry.path()))
+					if (iterEc)
+						break;
+					std::error_code entryEc;
+					if (!entry.is_regular_file(entryEc) || !MatchesKind(kind, entry.path()))
 						continue;
-					const std::filesystem::path relative = std::filesystem::relative(entry.path(), root, ec);
-					if (!ec)
+					const std::filesystem::path relative = std::filesystem::relative(entry.path(), root.Path, entryEc);
+					if (!entryEc && !relative.empty())
 					{
-						std::string rel = (root == engineRoot) ? ("engine/" + relative.generic_string()) : relative.generic_string();
+						std::string rel = root.IsEngineContent ? ("engine/" + relative.generic_string()) : relative.generic_string();
 						if (!seen.count(rel))
 						{
 							seen.insert(rel);

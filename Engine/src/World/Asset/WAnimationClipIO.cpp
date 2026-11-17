@@ -135,15 +135,21 @@ namespace World::Asset
 				}
 			}
 
-			std::string stripped = path;
-			if (stripped.rfind("engine/", 0) == 0 || stripped.rfind("Engine/", 0) == 0)
-				stripped = stripped.substr(7);
+			std::string norm = path;
+			for (char& ch : norm)
+			{
+				if (ch == '\\')
+					ch = '/';
+			}
+			std::string engineSubpath;
+			if (norm.rfind("engine/content/", 0) == 0 || norm.rfind("Engine/content/", 0) == 0)
+				engineSubpath = norm.substr(15);
+			else if (norm.rfind("engine/", 0) == 0 || norm.rfind("Engine/", 0) == 0)
+				engineSubpath = norm.substr(7);
 
 			const std::filesystem::path candidates[] = {
-				World::Paths::AssetRoot() / path,
-				World::Paths::AssetRoot() / stripped,
-				World::Paths::EngineContentRoot() / path,
-				World::Paths::EngineContentRoot() / stripped,
+				engineSubpath.empty() ? (World::Paths::AssetRoot() / path)
+					: (World::Paths::EngineContentRoot() / engineSubpath),
 			};
 
 			for (const std::filesystem::path& candidate : candidates)

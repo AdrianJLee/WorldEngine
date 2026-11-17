@@ -18,14 +18,14 @@ build
 *.filters
 .github
 .codex
-.vscode
+/.vscode/
 .cursor
 .luau-lsp
 docs
 # 只忽略**根级** tools/(过程层与本机工具面);不要用裸目录名——裸名会在任意深度命中
 # (历史:`World/tools/` 这类同名声明的目录会被静默吞掉;2026-09-23 修;模块目录已改名 Engine/)。
 /tools/*
-AGENTS.md
+/AGENTS.md
 # 本机状态(编辑器偏好/布局/窗口/最近使用组件):不入库;整个目录可删,删后自动重建。
 /local/
 # 本地工程容器目录:整目录不入库(用户项目在任意位置通过向导创建或本地放置)。
@@ -38,6 +38,8 @@ AGENTS.md
 # templates/ 下的示例项目在仓库内,验证脚本一旦把内容根指向它就会产生这些文件
 # (2026-10-06 GameUI 验证实测),属生成物、不入库。`tests/fixtures/...` 的同名文件是
 # 夹具,仍然入库 —— 所以规则只针对 templates/。
+templates/*/.vscode/
+templates/*/assets/.vscode/
 templates/*/assets/.luau-lsp/
 templates/*/assets/scripts/intermediate/
 

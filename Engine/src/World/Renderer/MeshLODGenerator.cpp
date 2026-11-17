@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <unordered_map>
+#include <limits>
 
 namespace World
 {
@@ -32,7 +34,13 @@ namespace World
 			lod.ModelData.Meta = sourceModel.Meta;
 			lod.ModelData.Meta.Valid = true;
 			lod.ModelData.Flags = sourceModel.Flags;
-			lod.ModelData.VertexLayoutId = Asset::WModelIO::kVertexLayoutStandard;
+			const bool isSkinned =
+				sourceModel.VertexLayoutId == Asset::WModelIO::kVertexLayoutSkinned &&
+				sourceModel.SkinVertices.size() == sourceModel.Vertices.size() &&
+				!sourceModel.SkinVertices.empty();
+			lod.ModelData.VertexLayoutId = isSkinned
+				? Asset::WModelIO::kVertexLayoutSkinned
+				: Asset::WModelIO::kVertexLayoutStandard;
 			lod.ModelData.MaterialSlots = sourceModel.MaterialSlots;
 			lod.ModelData.Nodes = sourceModel.Nodes;
 			lod.ModelData.Skins = sourceModel.Skins;
@@ -148,6 +156,78 @@ namespace World
 				}
 
 				lod.ModelData.Meshes = sourceModel.Meshes;
+			}
+
+			if (isSkinned && !lod.ModelData.Vertices.empty())
+			{
+				constexpr float kCellSize = 0.05f;
+				auto cellHash = [](int32_t x, int32_t y, int32_t z) -> uint64_t
+				{
+					const uint64_t ux = static_cast<uint32_t>(x);
+					const uint64_t uy = static_cast<uint32_t>(y);
+					const uint64_t uz = static_cast<uint32_t>(z);
+					return (ux * 73856093ull) ^ (uy * 19349663ull) ^ (uz * 83492791ull);
+				};
+				std::unordered_map<uint64_t, std::vector<size_t>> grid;
+				grid.reserve(sourceModel.Vertices.size());
+				for (size_t si = 0; si < sourceModel.Vertices.size(); ++si)
+				{
+					const glm::vec3& p = sourceModel.Vertices[si].Position;
+					const int32_t cx = static_cast<int32_t>(std::floor(p.x / kCellSize));
+					const int32_t cy = static_cast<int32_t>(std::floor(p.y / kCellSize));
+					const int32_t cz = static_cast<int32_t>(std::floor(p.z / kCellSize));
+					grid[cellHash(cx, cy, cz)].push_back(si);
+				}
+
+				lod.ModelData.SkinVertices.resize(lod.ModelData.Vertices.size());
+				for (size_t vi = 0; vi < lod.ModelData.Vertices.size(); ++vi)
+				{
+					const glm::vec3& targetPos = lod.ModelData.Vertices[vi].Position;
+					const int32_t cx = static_cast<int32_t>(std::floor(targetPos.x / kCellSize));
+					const int32_t cy = static_cast<int32_t>(std::floor(targetPos.y / kCellSize));
+					const int32_t cz = static_cast<int32_t>(std::floor(targetPos.z / kCellSize));
+
+					size_t bestIdx = 0;
+					float bestDistSq = (std::numeric_limits<float>::max)();
+					bool foundInNeighborhood = false;
+					for (int32_t dz = -1; dz <= 1; ++dz)
+					{
+						for (int32_t dy = -1; dy <= 1; ++dy)
+						{
+							for (int32_t dx = -1; dx <= 1; ++dx)
+							{
+								auto itCell = grid.find(cellHash(cx + dx, cy + dy, cz + dz));
+								if (itCell == grid.end())
+									continue;
+								for (size_t si : itCell->second)
+								{
+									const glm::vec3 diff = sourceModel.Vertices[si].Position - targetPos;
+									const float d2 = glm::dot(diff, diff);
+									if (d2 < bestDistSq)
+									{
+										bestDistSq = d2;
+										bestIdx = si;
+										foundInNeighborhood = true;
+									}
+								}
+							}
+						}
+					}
+					if (!foundInNeighborhood)
+					{
+						for (size_t si = 0; si < sourceModel.Vertices.size(); ++si)
+						{
+							const glm::vec3 diff = sourceModel.Vertices[si].Position - targetPos;
+							const float d2 = glm::dot(diff, diff);
+							if (d2 < bestDistSq)
+							{
+								bestDistSq = d2;
+								bestIdx = si;
+							}
+						}
+					}
+					lod.ModelData.SkinVertices[vi] = sourceModel.SkinVertices[bestIdx];
+				}
 			}
 
 			lod.TriangleCount = static_cast<uint32_t>(lod.ModelData.Indices.size() / 3);

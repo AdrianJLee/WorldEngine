@@ -1,0 +1,26 @@
+ChunkID: 0
+Entity:
+  World::UUIDComponent:
+    ID:
+      m_UUID: 920000000000000005
+  World::TagComponent:
+    Tag: "Spatial Sound Emitter (Impact)"
+  World::TransformComponent:
+    Location: [-3.5, 1.0, 2.0]
+    Rotation: [0, 0, 0]
+    Scale: [0.8, 0.8, 0.8]
+  World::MeshRendererComponent:
+    Primitive: 1
+    Color: [0.2, 0.85, 0.95, 1]
+    Mesh: ""
+  World::AudioSourceComponent:
+    Sound: "audio/events/impact_metal.wsound"
+    Volume: 0.85
+    Pitch: 1.0
+    MinDistance: 1.5
+    MaxDistance: 20.0
+    Spatial3D: true
+    Looping: true
+    PlayOnAwake: true
+  World::LevelEntityComponent:
+    DataLayerMask: 1

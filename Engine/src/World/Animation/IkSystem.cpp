@@ -262,12 +262,20 @@ namespace World
 			return true;
 		}
 
-		std::string StripEnginePrefix(std::string path)
+		bool TryStripEnginePrefix(const std::string& path, std::string& outSubpath)
 		{
-			std::string normalized = StringPool::NormalizePath(path);
+			const std::string normalized = StringPool::NormalizePath(path);
+			if (normalized.rfind("engine/content/", 0) == 0)
+			{
+				outSubpath = normalized.substr(15);
+				return !outSubpath.empty();
+			}
 			if (normalized.rfind("engine/", 0) == 0)
-				normalized.erase(0, 7);
-			return normalized;
+			{
+				outSubpath = normalized.substr(7);
+				return !outSubpath.empty();
+			}
+			return false;
 		}
 
 		bool ResolveTerrainFile(const AssetRef& asset, fs::path& outPath)
@@ -284,10 +292,11 @@ namespace World
 				outPath = logical;
 				return true;
 			}
+			std::string engineSubpath;
 			const fs::path candidates[] = {
-				Paths::AssetRoot() / logical,
-				Paths::EngineContentRoot() / logical,
-				Paths::EngineContentRoot() / StripEnginePrefix(logical),
+				TryStripEnginePrefix(logical, engineSubpath)
+					? (Paths::EngineContentRoot() / engineSubpath)
+					: (Paths::AssetRoot() / logical),
 			};
 			for (const fs::path& candidate : candidates)
 			{

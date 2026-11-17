@@ -35,7 +35,7 @@ Nodes:
           radius: "6"
           padding: "8 8 8 8"
         World:
-          Target: "Mesh:Cube Green"
+          Target: "Target Cube"
           Offset: [0, 1.1, 0]
           KeepOnScreen: true
         Anchor: { Min: [0.5, 0.5], Max: [0.5, 0.5], Pivot: [0.5, 1], Offset: [0, -8], Size: [240, 64] }

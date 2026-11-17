@@ -66,17 +66,29 @@ namespace World
 
 	static std::shared_ptr<Audio::AudioBuffer> EnsureSliceBuffer(const std::string& path, size_t variationSeed = 0)
 	{
+		if (path.empty())
+			return nullptr;
+
 		auto& audio = Audio::AudioSystem::Get();
 		auto buf = audio.FindAudioBuffer(path);
 		if (buf) return buf;
 
-		std::vector<std::filesystem::path> candidates = {
-			std::filesystem::path(path),
-			Paths::AssetRoot() / path,
-			Paths::ProjectDir() / path,
-			std::filesystem::current_path() / "templates/project-example" / path,
-			std::filesystem::current_path() / path
-		};
+		std::string normalized = path;
+		std::replace(normalized.begin(), normalized.end(), '\\', '/');
+		std::string strippedAssets = (normalized.rfind("assets/", 0) == 0) ? normalized.substr(7) : normalized;
+
+		std::vector<std::filesystem::path> candidates;
+		std::filesystem::path rawPath(normalized);
+		if (rawPath.is_absolute())
+			candidates.push_back(rawPath);
+		if (!Paths::AssetRoot().empty())
+		{
+			candidates.push_back(Paths::AssetRoot() / strippedAssets);
+			if (strippedAssets != normalized)
+				candidates.push_back(Paths::AssetRoot() / normalized);
+		}
+		if (!Paths::ProjectDir().empty())
+			candidates.push_back(Paths::ProjectDir() / normalized);
 
 		std::error_code ec;
 		for (const auto& c : candidates)
@@ -137,40 +149,33 @@ namespace World
 		m_AvailableSoundFiles.clear();
 		m_AvailableSliceAssets.clear();
 
-		const std::vector<std::string> searchDirs = {
-			(Paths::AssetRoot() / "audio").generic_string(),
-			(Paths::ProjectDir() / "assets/audio").generic_string(),
-			"assets/audio/events",
-			"assets/audio",
-			"templates/project-example/assets/audio/events",
-			"templates/project-example/assets/audio"
-		};
-
-		for (const auto& dir : searchDirs)
+		const std::filesystem::path assetRoot = Paths::AssetRoot();
+		std::error_code ec;
+		if (!assetRoot.empty() && std::filesystem::exists(assetRoot, ec))
 		{
-			std::error_code ec;
-			if (std::filesystem::exists(dir, ec))
+			std::error_code iterEc;
+			for (const auto& entry : std::filesystem::recursive_directory_iterator(assetRoot,
+				std::filesystem::directory_options::skip_permission_denied, iterEc))
 			{
-				for (const auto& entry : std::filesystem::recursive_directory_iterator(dir, ec))
-				{
-					if (!entry.is_regular_file(ec)) continue;
-					auto ext = entry.path().extension();
-					std::string p = entry.path().lexically_normal().generic_string();
+				if (iterEc)
+					break;
+				std::error_code entryEc;
+				if (!entry.is_regular_file(entryEc)) continue;
+				std::string ext = entry.path().extension().string();
+				std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+				const std::filesystem::path relPath = std::filesystem::relative(entry.path(), assetRoot, entryEc);
+				if (entryEc || relPath.empty()) continue;
+				std::string p = relPath.lexically_normal().generic_string();
 
-					if (ext == ".wsound")
-					{
-						if (std::find(m_AvailableSoundFiles.begin(), m_AvailableSoundFiles.end(), p) == m_AvailableSoundFiles.end())
-						{
-							m_AvailableSoundFiles.push_back(p);
-						}
-					}
-					else if (ext == ".waudio" || ext == ".wav" || ext == ".ogg" || ext == ".mp3")
-					{
-						if (std::find(m_AvailableSliceAssets.begin(), m_AvailableSliceAssets.end(), p) == m_AvailableSliceAssets.end())
-						{
-							m_AvailableSliceAssets.push_back(p);
-						}
-					}
+				if (ext == ".wsound")
+				{
+					if (std::find(m_AvailableSoundFiles.begin(), m_AvailableSoundFiles.end(), p) == m_AvailableSoundFiles.end())
+						m_AvailableSoundFiles.push_back(p);
+				}
+				else if (ext == ".waudio" || ext == ".wav" || ext == ".ogg" || ext == ".mp3")
+				{
+					if (std::find(m_AvailableSliceAssets.begin(), m_AvailableSliceAssets.end(), p) == m_AvailableSliceAssets.end())
+						m_AvailableSliceAssets.push_back(p);
 				}
 			}
 		}
@@ -178,26 +183,16 @@ namespace World
 		std::sort(m_AvailableSoundFiles.begin(), m_AvailableSoundFiles.end());
 		std::sort(m_AvailableSliceAssets.begin(), m_AvailableSliceAssets.end());
 
-		if (m_AvailableSoundFiles.empty())
-		{
-			m_AvailableSoundFiles.push_back("assets/audio/events/footstep_player.wsound");
-			m_AvailableSoundFiles.push_back("assets/audio/events/ui_click.wsound");
-		}
-
-		auto addClip = [this](const std::string& p) {
-			if (std::find(m_AvailableSliceAssets.begin(), m_AvailableSliceAssets.end(), p) == m_AvailableSliceAssets.end())
-			{
-				m_AvailableSliceAssets.push_back(p);
-			}
-		};
-		addClip("assets/audio/sfx/footstep_grass.waudio");
-		addClip("assets/audio/sfx/impact_metal.waudio");
-		addClip("assets/audio/sfx/ui_click.waudio");
+		const std::string defaultSlice = m_AvailableSliceAssets.empty() ? std::string() : m_AvailableSliceAssets[0];
+		m_NewBranchPath = defaultSlice;
+		m_NewBlendPath = defaultSlice;
+		m_NewLayerPath = defaultSlice;
 
 		if (m_SelectedSliceAssetIndex < 0 || m_SelectedSliceAssetIndex >= static_cast<int>(m_AvailableSliceAssets.size()))
 		{
 			m_SelectedSliceAssetIndex = 0;
 		}
+		m_InitialScanDone = true;
 	}
 
 	void SoundEventEditorPanel::LoadEvent(const std::string& path)
@@ -206,14 +201,24 @@ namespace World
 		m_LoadedPath = path;
 		std::replace(m_LoadedPath.begin(), m_LoadedPath.end(), '\\', '/');
 
+		std::string strippedAssets = (m_LoadedPath.rfind("assets/", 0) == 0) ? m_LoadedPath.substr(7) : m_LoadedPath;
 		std::filesystem::path p(m_LoadedPath);
-		std::vector<std::filesystem::path> candidates = {
-			p,
-			Paths::AssetRoot() / p,
-			Paths::ProjectDir() / p,
-			std::filesystem::current_path() / "templates/project-example" / p,
-			std::filesystem::current_path() / p
-		};
+		std::vector<std::filesystem::path> candidates;
+		if (p.is_absolute())
+			candidates.push_back(p);
+		if (m_LoadedPath.rfind("engine/", 0) == 0 || m_LoadedPath.rfind("Engine/", 0) == 0)
+		{
+			if (!Paths::EngineContentRoot().empty())
+				candidates.push_back(Paths::EngineContentRoot() / m_LoadedPath.substr(7));
+		}
+		if (!Paths::AssetRoot().empty())
+		{
+			candidates.push_back(Paths::AssetRoot() / strippedAssets);
+			if (strippedAssets != m_LoadedPath)
+				candidates.push_back(Paths::AssetRoot() / p);
+		}
+		if (!Paths::ProjectDir().empty())
+			candidates.push_back(Paths::ProjectDir() / p);
 
 		std::filesystem::path actualPath;
 		std::error_code ec;
@@ -321,7 +326,7 @@ namespace World
 
 		if (m_LoadedPath.empty())
 		{
-			m_LoadedPath = "assets/audio/events/" + m_Event.GetId() + ".wsound";
+			m_LoadedPath = "audio/events/" + m_Event.GetId() + ".wsound";
 		}
 
 		if (!m_EventIdBuffer.empty() && m_EventIdBuffer != m_Event.GetId())
@@ -362,13 +367,21 @@ namespace World
 			m_Event.GetRootContainer()->shuffleNoRepeat = m_ShuffleNoRepeat;
 		}
 
-		std::filesystem::path p(m_LoadedPath);
+		std::string normalizedPath = m_LoadedPath;
+		std::replace(normalizedPath.begin(), normalizedPath.end(), '\\', '/');
+		std::string strippedAssets = (normalizedPath.rfind("assets/", 0) == 0) ? normalizedPath.substr(7) : normalizedPath;
+		std::filesystem::path p(normalizedPath);
 		std::filesystem::path outPath = p;
-		if (!std::filesystem::exists(p) && !p.is_absolute())
+		if (!p.is_absolute())
 		{
-			if (std::filesystem::exists(Paths::AssetRoot()))
-				outPath = Paths::AssetRoot() / p;
-			else if (std::filesystem::exists(Paths::ProjectDir()))
+			if (normalizedPath.rfind("engine/", 0) == 0 || normalizedPath.rfind("Engine/", 0) == 0)
+			{
+				if (!Paths::EngineContentRoot().empty())
+					outPath = Paths::EngineContentRoot() / normalizedPath.substr(7);
+			}
+			else if (!Paths::AssetRoot().empty())
+				outPath = Paths::AssetRoot() / strippedAssets;
+			else if (!Paths::ProjectDir().empty())
 				outPath = Paths::ProjectDir() / p;
 		}
 
@@ -386,6 +399,7 @@ namespace World
 			m_StatusFeedback = "Saved sound asset: " + outPath.generic_string();
 			m_StatusIsError = false;
 			m_Dirty = false;
+			RefreshAvailableFiles();
 			SyncCodeFromEvent();
 		}
 		else
@@ -397,14 +411,23 @@ namespace World
 
 	void SoundEventEditorPanel::NewEvent()
 	{
-		std::string newId = "sound_event_" + std::to_string(m_AvailableSoundFiles.size() + 1);
-		std::string newPath = "assets/audio/events/" + newId + ".wsound";
+		if (!m_InitialScanDone)
+			RefreshAvailableFiles();
+		size_t suffix = m_AvailableSoundFiles.size() + 1;
+		std::string newId = "sound_event_" + std::to_string(suffix);
+		std::string newPath = "audio/events/" + newId + ".wsound";
+		while (std::find(m_AvailableSoundFiles.begin(), m_AvailableSoundFiles.end(), newPath) != m_AvailableSoundFiles.end())
+		{
+			++suffix;
+			newId = "sound_event_" + std::to_string(suffix);
+			newPath = "audio/events/" + newId + ".wsound";
+		}
 		m_Event = Audio::SoundEvent(newId, Audio::kBusSfx);
 		m_LoadedPath = newPath;
 		m_EventIdBuffer = newId;
-		m_Event.GetRootContainer()->variations.push_back({ "assets/audio/sfx/ui_click.waudio", 1.0f });
+		if (!m_AvailableSliceAssets.empty())
+			m_Event.GetRootContainer()->variations.push_back({ m_AvailableSliceAssets[0], 1.0f });
 		SaveEvent();
-		RefreshAvailableFiles();
 	}
 
 	void SoundEventEditorPanel::ApplyCodeToEvent()
@@ -516,7 +539,7 @@ namespace World
 			LoadEvent(p);
 		}
 
-		if (m_AvailableSoundFiles.empty() || m_AvailableSliceAssets.empty())
+		if (!m_InitialScanDone)
 		{
 			RefreshAvailableFiles();
 			if (m_LoadedPath.empty() && !m_AvailableSoundFiles.empty())
@@ -596,8 +619,17 @@ namespace World
 		Wui::Tooltip(ctx, btnExp, "Windows");
 		if (Wui::Button(ctx, Wui::HashId("se.top.explorer"), btnExp, "Locate Folder", theme))
 		{
-			std::filesystem::path actual = m_LoadedPath;
-			if (!actual.is_absolute()) actual = Paths::AssetRoot() / actual;
+			std::string norm = m_LoadedPath;
+			std::replace(norm.begin(), norm.end(), '\\', '/');
+			std::filesystem::path actual;
+			if (norm.empty())
+				actual = Paths::AssetRoot() / "audio" / "events";
+			else if (std::filesystem::path(norm).is_absolute())
+				actual = norm;
+			else if (norm.rfind("assets/", 0) == 0)
+				actual = Paths::AssetRoot() / norm.substr(7);
+			else
+				actual = Paths::AssetRoot() / norm;
 			OpenInExplorer(actual);
 		}
 
@@ -707,7 +739,7 @@ namespace World
 
 		const float botY = rect.Y + rect.H - 32.0f;
 		const Wui::WuiRect btnNew { rect.X + padX, botY, w - 42.0f, 24.0f };
-		Wui::Tooltip(ctx, btnNew, "assets/audio/events/");
+		Wui::Tooltip(ctx, btnNew, "Create a new sound event asset in audio/events/");
 		if (Wui::Button(ctx, Wui::HashId("se.side.new"), btnNew, "+ New Sound Event", theme))
 		{
 			NewEvent();
@@ -1038,7 +1070,7 @@ namespace World
 				const Wui::WuiRect btnAdd { c4Rect.X + cardW - 140.0f, c4Y + 2.0f, 128.0f, 22.0f };
 				if (Wui::Button(ctx, Wui::HashId("se.sw.btn_add"), btnAdd, "+ Add Parameter Branch", theme))
 				{
-					if (!m_NewBranchName.empty() && m_SelectedSliceAssetIndex < static_cast<int>(m_AvailableSliceAssets.size()))
+					if (!m_NewBranchName.empty() && m_SelectedSliceAssetIndex >= 0 && m_SelectedSliceAssetIndex < static_cast<int>(m_AvailableSliceAssets.size()))
 					{
 						auto sub = std::make_shared<Audio::SoundContainerNode>();
 						sub->type = Audio::ContainerType::Single;
@@ -1130,7 +1162,7 @@ namespace World
 				const Wui::WuiRect btnAdd { c4Rect.X + cardW - 138.0f, c4Y + 2.0f, 126.0f, 22.0f };
 				if (Wui::Button(ctx, Wui::HashId("se.bl.btn_add"), btnAdd, "+ Add Blend Point", theme))
 				{
-					if (m_SelectedSliceAssetIndex < static_cast<int>(m_AvailableSliceAssets.size()))
+					if (m_SelectedSliceAssetIndex >= 0 && m_SelectedSliceAssetIndex < static_cast<int>(m_AvailableSliceAssets.size()))
 					{
 						auto sub = std::make_shared<Audio::SoundContainerNode>();
 						sub->type = Audio::ContainerType::Single;
@@ -1222,7 +1254,7 @@ namespace World
 				const Wui::WuiRect btnAdd { c4Rect.X + cardW - 176.0f, c4Y + 2.0f, 164.0f, 22.0f };
 				if (Wui::Button(ctx, Wui::HashId("se.lay.btn_add"), btnAdd, "+ Add Parallel Layer", theme))
 				{
-					if (m_SelectedSliceAssetIndex < static_cast<int>(m_AvailableSliceAssets.size()))
+					if (m_SelectedSliceAssetIndex >= 0 && m_SelectedSliceAssetIndex < static_cast<int>(m_AvailableSliceAssets.size()))
 					{
 						auto sub = std::make_shared<Audio::SoundContainerNode>();
 						sub->type = Audio::ContainerType::Single;

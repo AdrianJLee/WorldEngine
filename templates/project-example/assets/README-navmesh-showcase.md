@@ -13,7 +13,7 @@ dynamic barricade that forces millisecond-scale repathing.
 - Runtime:
   ```powershell
   $env:WLD_START_SCENE="scenes/NavMeshShowcase.wlevel"
-  .\build\x64-Debug\bin\Runtime.exe --project templates/project-example
+  .\build\x64-Debug\Runtime\Debug\Runtime.exe --project templates/project-example
   ```
 
 The pre-baked `scenes/NavMeshShowcase.wnavmesh` loads automatically; no manual bake is required.

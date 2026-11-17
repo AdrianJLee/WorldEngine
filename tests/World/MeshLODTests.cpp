@@ -12,6 +12,7 @@
 
 #include <glm/gtc/matrix_transform.hpp>
 #include <cassert>
+#include <filesystem>
 #include <iostream>
 
 using namespace World;
@@ -337,7 +338,14 @@ int main()
 	TestSceneOctreeIntegration();
 
 	{
-		const std::string spherePath = "Engine/content/models/primitives/sphere.wmodel";
+		const std::filesystem::path tmpLodDir = "build/tmp/meshlod-test";
+		std::error_code ec;
+		std::filesystem::remove_all(tmpLodDir, ec);
+		std::filesystem::create_directories(tmpLodDir, ec);
+
+		const std::filesystem::path sphereCopy = tmpLodDir / "sphere.wmodel";
+		std::filesystem::copy_file("Engine/content/models/primitives/sphere.wmodel", sphereCopy,
+			std::filesystem::copy_options::overwrite_existing, ec);
 		std::vector<LODLevelConfig> configs = {
 			{ 1, 0.70f, 15.0f },
 			{ 2, 0.45f, 30.0f },
@@ -349,7 +357,7 @@ int main()
 		};
 		std::vector<GeneratedLODAsset> generated;
 		std::string err;
-		bool ok = MeshLODGenerator::GenerateAndSaveLODFiles(spherePath, configs, generated, &err);
+		bool ok = MeshLODGenerator::GenerateAndSaveLODFiles(sphereCopy.generic_string(), configs, generated, &err);
 		assert(ok);
 		assert(generated.size() == 7);
 		for (size_t i = 1; i < generated.size(); ++i)
@@ -360,7 +368,11 @@ int main()
 	}
 
 	{
-		const std::string mannequinPath = "Engine/content/models/characters/mannequin.wmodel";
+		const std::filesystem::path tmpLodDir = "build/tmp/meshlod-test";
+		std::error_code ec;
+		const std::filesystem::path mannequinCopy = tmpLodDir / "mannequin.wmodel";
+		std::filesystem::copy_file("Engine/content/models/characters/mannequin.wmodel", mannequinCopy,
+			std::filesystem::copy_options::overwrite_existing, ec);
 		std::vector<LODLevelConfig> configs = {
 			{ 1, 0.60f, 20.0f },
 			{ 2, 0.35f, 40.0f },
@@ -370,11 +382,19 @@ int main()
 		};
 		std::vector<GeneratedLODAsset> genMannequin;
 		std::string err;
-		MeshLODGenerator::GenerateAndSaveLODFiles(mannequinPath, configs, genMannequin, &err);
+		bool okMan = MeshLODGenerator::GenerateAndSaveLODFiles(mannequinCopy.generic_string(), configs, genMannequin, &err);
+		assert(okMan && !genMannequin.empty());
+		for (const auto& lod : genMannequin)
+		{
+			assert(lod.ModelData.VertexLayoutId == Asset::WModelIO::kVertexLayoutSkinned);
+			assert(lod.ModelData.SkinVertices.size() == lod.ModelData.Vertices.size());
+		}
 
-		const std::string pebblePath = "Engine/content/models/foliage/scatter_pebble.wmodel";
+		const std::filesystem::path pebbleCopy = tmpLodDir / "scatter_pebble.wmodel";
+		std::filesystem::copy_file("Engine/content/models/foliage/scatter_pebble.wmodel", pebbleCopy,
+			std::filesystem::copy_options::overwrite_existing, ec);
 		std::vector<GeneratedLODAsset> genPebble;
-		MeshLODGenerator::GenerateAndSaveLODFiles(pebblePath, configs, genPebble, &err);
+		MeshLODGenerator::GenerateAndSaveLODFiles(pebbleCopy.generic_string(), configs, genPebble, &err);
 	}
 	std::cout << "All World.MeshLOD tests passed successfully!\n";
 	return 0;

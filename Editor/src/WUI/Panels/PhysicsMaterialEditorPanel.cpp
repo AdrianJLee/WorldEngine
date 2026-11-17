@@ -80,14 +80,29 @@ namespace World
 		std::filesystem::path target(normalized);
 		if (!target.is_absolute() && !std::filesystem::exists(target))
 		{
-			std::filesystem::path full = World::Paths::AssetRoot() / target;
-			if (std::filesystem::exists(full))
-				target = full;
-			else if (normalized.rfind("assets/", 0) == 0 || normalized.rfind("assets\\", 0) == 0)
+			if (normalized.rfind("engine/content/", 0) == 0 || normalized.rfind("Engine/content/", 0) == 0)
 			{
-				std::filesystem::path stripped = World::Paths::AssetRoot() / normalized.substr(7);
-				if (std::filesystem::exists(stripped))
-					target = stripped;
+				std::filesystem::path eng = World::Paths::EngineContentRoot() / normalized.substr(15);
+				if (std::filesystem::exists(eng))
+					target = eng;
+			}
+			else if (normalized.rfind("engine/", 0) == 0 || normalized.rfind("Engine/", 0) == 0)
+			{
+				std::filesystem::path eng = World::Paths::EngineContentRoot() / normalized.substr(7);
+				if (std::filesystem::exists(eng))
+					target = eng;
+			}
+			else
+			{
+				std::filesystem::path full = World::Paths::AssetRoot() / target;
+				if (std::filesystem::exists(full))
+					target = full;
+				else if (normalized.rfind("assets/", 0) == 0 || normalized.rfind("assets\\", 0) == 0)
+				{
+					std::filesystem::path stripped = World::Paths::AssetRoot() / normalized.substr(7);
+					if (std::filesystem::exists(stripped))
+						target = stripped;
+				}
 			}
 		}
 
@@ -118,7 +133,11 @@ namespace World
 		std::filesystem::path target(m_LoadedPath);
 		if (!target.is_absolute())
 		{
-			if (m_LoadedPath.rfind("assets/", 0) == 0 || m_LoadedPath.rfind("assets\\", 0) == 0)
+			if (m_LoadedPath.rfind("engine/", 0) == 0 || m_LoadedPath.rfind("Engine/", 0) == 0)
+				target = World::Paths::EngineContentRoot() / m_LoadedPath.substr(7);
+			else if (m_LoadedPath.rfind("engine/content/", 0) == 0 || m_LoadedPath.rfind("Engine/content/", 0) == 0)
+				target = World::Paths::EngineContentRoot() / m_LoadedPath.substr(15);
+			else if (m_LoadedPath.rfind("assets/", 0) == 0 || m_LoadedPath.rfind("assets\\", 0) == 0)
 				target = World::Paths::AssetRoot() / m_LoadedPath.substr(7);
 			else
 				target = World::Paths::AssetRoot() / target;

@@ -13,20 +13,13 @@ Entity:
     Mesh: "engine/models/characters/mannequin.wmodel"
     MeshIndex: 0
     Material: ""
-    AnimationClip: ""
-    Speed: 1.0
-    Time: 0.0
-    Playing: true
-    Loop: true
+    CastShadow: 1
   World::AnimGraphComponent:
     AnimGraphAsset: "engine/animation/mannequin_locomotion.wanimgraph"
     PlaybackSpeed: 1.0
     RootMotionWeight: 1.0
-    FootIkWeight: 1.0
     CurrentStateHash: 0
     EnableRootMotion: 0
-    EnableFootIk: 0
-    EnableUpperBodyLayer: 0
   World::NavMeshAgentComponent:
     Destination: [20.0, 3.0, 24.0]
     Speed: 4.5

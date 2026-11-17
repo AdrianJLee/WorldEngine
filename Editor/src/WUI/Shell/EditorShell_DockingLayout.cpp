@@ -401,7 +401,7 @@ void EditorShell::OnRender(Wui::WuiContext& ctx){
 			Wui::BeginModalInputBlock(ctx);
 		const bool prefabEditActive = m_Editor.IsEditingPrefab();
 		const float prefabBarHeight = prefabEditActive ? kPrefabBarHeight : 0.0f;
-		const float editorTop = 26.0f + m_AttachBarHeight + prefabBarHeight;
+		const float editorTop = CurrentMenuBarHeight() + m_AttachBarHeight + prefabBarHeight;
 		constexpr float statusBarHeight = 22.0f;
 		const Wui::WuiRect statusBar { 0, viewport.y - statusBarHeight, viewport.x, statusBarHeight };
 		const Wui::WuiRect editorArea { 0, editorTop, viewport.x,
@@ -601,7 +601,7 @@ void EditorShell::OnRender(Wui::WuiContext& ctx){
 		DrawMenuBar(ctx);
 		DrawAttachBar(ctx);
 		if (prefabEditActive)
-			DrawPrefabBar(ctx, 26.0f + m_AttachBarHeight);
+			DrawPrefabBar(ctx, CurrentMenuBarHeight() + m_AttachBarHeight);
 
 		if (shellModalOpen)
 			Wui::EndModalInputBlock(ctx);
@@ -1474,7 +1474,7 @@ void EditorShell::RenderIndependentWindows(Wui::WuiContext& ctx){
 void EditorShell::RenderFloatWindow(Wui::WuiContext& ctx, Wui::DockFloat& window, bool* closed){
 		const float titleH = 24.0f;
 		const glm::vec2 viewport = ctx.ViewportSize();
-		const float topLimit = 26.0f + m_AttachBarHeight;
+		const float topLimit = CurrentMenuBarHeight() + m_AttachBarHeight;
 		Wui::WuiRect& rect = window.Rect;
 
 		rect.W = std::max(240.0f, std::min(rect.W, std::max(240.0f, viewport.x - 16.0f)));

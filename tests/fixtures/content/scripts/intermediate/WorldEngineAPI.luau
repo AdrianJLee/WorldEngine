@@ -1001,6 +1001,13 @@ function Music:TransitionTo(trackId, sync, fadeSeconds) end
 ---@param fadeSeconds number? Fade-out duration in seconds (default 1.0).
 function Music:Stop(fadeSeconds) end
 
+---Register an interactive music track mapped to a sound event or audio clip.
+---@param trackId string Music track identifier.
+---@param soundEvent string Sound event or audio clip path played for this track.
+---@param bpm number? Track tempo in beats per minute (default 120).
+---@param beatsPerBar number? Beats per bar (default 4).
+function Music:RegisterTrack(trackId, soundEvent, bpm, beatsPerBar) end
+
 -- Global service table 'Physics': read-only; there is no runtime constructor.
 ---Read-only physics service table for 2D/3D raycasts, sweeps, overlaps, and kinematic character control.
 ---@class Physics
@@ -3029,6 +3036,7 @@ function ui:trail2D(pointsTable, width, colorHex) end
 ---@field RoadWidth number
 ---@field ExtrudeRoad number
 ---@field GenerateCollision number
+---@field Mode number
 ---@field ClosedLoop number
 
 -- Component fields are exposed through Entity:GetComponent("SpotLight3DComponent"); there is no runtime global named SpotLight3DComponent.
@@ -3157,6 +3165,7 @@ function ui:trail2D(pointsTable, width, colorHex) end
 -- Component fields are exposed through Entity:GetComponent("WaterBodyComponent"); there is no runtime global named WaterBodyComponent.
 ---@class WaterBodyComponent
 ---@field WaveSteepness number
+---@field EnableCaustics number
 ---@field WaterColor vec3
 ---@field WaterClarity number
 ---@field FluidDensity number
@@ -3175,6 +3184,7 @@ function ui:trail2D(pointsTable, width, colorHex) end
 ---@field DayCycleSpeed number
 ---@field PrecipitationIntensity number
 ---@field WindSpeed number
+---@field CurrentWeather number
 ---@field AutoCycleTime number
 ---@field EnablePuddles number
 ---@field Wetness number
@@ -3191,6 +3201,7 @@ function ui:trail2D(pointsTable, width, colorHex) end
 ---@field Priority number
 ---@field BlendDistance number
 ---@field Enabled number
+---@field TargetWeather number
 ---@field CustomCloudCoverage number
 ---@field Extents vec3
 ---@field CustomFogDensity number

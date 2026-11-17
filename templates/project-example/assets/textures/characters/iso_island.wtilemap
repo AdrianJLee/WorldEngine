@@ -1,5 +1,5 @@
 Tilemap: iso_island
-AtlasPath: assets/textures/characters/dungeon_atlas.watlas
+AtlasPath: textures/characters/dungeon_atlas.watlas
 GridType: Isometric
 Width: 6
 Height: 6

@@ -449,6 +449,7 @@ namespace World
 
 	AnimGraphPanel::AnimGraphPanel()
 	{
+		Renderer::RegisterDeviceReleaseHook(this, [this] { ReleasePreviewGpuResources(); });
 		MakeDefaultGraph();
 		m_LoadedPath.clear();
 		m_Dirty = false;
@@ -469,7 +470,7 @@ namespace World
 
 		m_Graph.Clear();
 		m_Graph.SetGraphName(AGTr("graph.default_name", "New Animation Graph"));
-		m_TargetModelPath = "models/characters/mannequin.wmodel";
+		m_TargetModelPath = "engine/models/characters/mannequin.wmodel";
 		m_Graph.SetModelHint(m_TargetModelPath);
 		auto defineParameter = [this](const char* name, AnimGraph::AnimParameterType type, float defaultValue,
 			float minValue, float maxValue, const char* unit)
@@ -1071,13 +1072,31 @@ namespace World
 		Entity entity = host.GetSelectedEntity();
 		const Ref<Scene> sceneRef = host.GetActiveScene();
 		Scene* scene = sceneRef.get();
-		if (scene == nullptr || !entity.IsValid() || entity.GetScene() != scene)
-			return {};
-		const auto& registry = static_cast<const Scene&>(*scene).GetRegistry();
-		if (const auto* skinned = registry.try_get<SkinnedMeshRendererComponent>(entity))
+		if (scene != nullptr && entity.IsValid() && entity.GetScene() == scene)
 		{
-			if (skinned->Mesh.HasPath())
-				return StringPool::Get().PathOf(skinned->Mesh.Path);
+			const auto& registry = static_cast<const Scene&>(*scene).GetRegistry();
+			if (const auto* skinned = registry.try_get<SkinnedMeshRendererComponent>(entity))
+			{
+				if (skinned->Mesh.HasPath())
+					return StringPool::Get().PathOf(skinned->Mesh.Path);
+			}
+		}
+		if (!m_Graph.GetModelHint().empty())
+		{
+			std::string hint = NormalizeSlashes(m_Graph.GetModelHint());
+			std::error_code ec;
+			if (hint.rfind("engine/", 0) != 0
+				&& !std::filesystem::exists(Paths::AssetRoot() / hint, ec)
+				&& std::filesystem::exists(Paths::EngineContentRoot() / hint, ec))
+				return "engine/" + hint;
+			return hint;
+		}
+		if (!m_Graph.GetSkeletonPath().empty())
+		{
+			std::filesystem::path sk(NormalizeSlashes(m_Graph.GetSkeletonPath()));
+			const std::string cand = (sk.parent_path() / (sk.stem().string() + ".wmodel")).generic_string();
+			if (std::filesystem::exists(ResolveLogical(cand)))
+				return cand;
 		}
 		return {};
 	}
@@ -1290,7 +1309,8 @@ namespace World
 				value = value != 0.0f ? 1.0f : 0.0f;
 			m_SimGraph.SetFloat(definition.Name, value);
 		}
-		m_SimGraph.Update(dt);
+		if (m_PreviewPlaying)
+			m_SimGraph.Update(dt * m_PreviewSpeed);
 	}
 
 	// ---------------------------------------------------------------------------
@@ -1390,9 +1410,9 @@ namespace World
 		const float bodyH = std::max(0.0f, bodyBottom - bodyTop);
 		const float bodyW = rect.W - outer * 2.0f;
 
-		m_Narrow = bodyW < 900.0f;
-		const float leftW = m_Narrow ? 190.0f : 232.0f;
-		const float rightW = m_Narrow ? 0.0f : 300.0f;
+		m_Narrow = bodyW < 760.0f;
+		const float leftW = m_Narrow ? 185.0f : 226.0f;
+		const float rightW = m_Narrow ? 0.0f : 316.0f;
 
 		const Wui::WuiRect leftArea { rect.X + outer, bodyTop, leftW, bodyH };
 		const float centerX = leftArea.X + leftArea.W + kGap;
@@ -1418,16 +1438,17 @@ namespace World
 		RenderStatusBar(ctx, statusBar, theme);
 
 		const Wui::WuiId menuId = Wui::HashId("animgraph.newstate.menu");
-		if (m_NewStateMenuOpen)
+		if (m_NewStateMenuOpen && !ctx.IsPopupOpen(menuId))
+			ctx.OpenPopup(menuId);
+		Wui::WuiRect newStatePanel {};
+		if (Wui::BeginAutoPopup(ctx, menuId, m_NewStateMenuPos, 176.0f, &newStatePanel, theme, 4.0f, kRowH * 3.0f + 8.0f))
 		{
-			const Wui::WuiRect panel { m_NewStateMenuPos.x, m_NewStateMenuPos.y, 176.0f, kRowH * 3.0f + kGap };
-			Wui::DrawPanelSurface(ctx, panel, theme);
 			bool picked = false;
 			const std::string labels[3] = { AGTr("kind.single", "Single Clip"), AGTr("kind.blend1d", "Blend 1D"),
 				AGTr("kind.blend2d", "Blend 2D") };
 			for (int i = 0; i < 3; ++i)
 			{
-				const Wui::WuiRect row { panel.X + 2.0f, panel.Y + 2.0f + kRowH * static_cast<float>(i), panel.W - 4.0f, kRowH };
+				const Wui::WuiRect row = Wui::AutoPopupNextRow(ctx, kRowH, 0.0f);
 				if (Wui::MenuItem(ctx, Wui::HashId(("animgraph.newstate.item." + std::to_string(i)).c_str()),
 					row, labels[i], true, theme))
 				{
@@ -1435,11 +1456,15 @@ namespace World
 					picked = true;
 				}
 			}
-			if (picked || ctx.ClosePopupsOnOutsideClick({ menuId }, panel))
-			{
+			Wui::EndAutoPopup(ctx, menuId, theme, true, nullptr);
+			if (picked || ctx.IsKeyPressed(KeyCodes::Escape))
 				ctx.ClosePopup(menuId);
+			if (!ctx.IsPopupOpen(menuId))
 				m_NewStateMenuOpen = false;
-			}
+		}
+		else
+		{
+			m_NewStateMenuOpen = false;
 		}
 
 		if (!ctx.Input().MouseDown[0])
@@ -1463,17 +1488,14 @@ namespace World
 			std::string Tooltip;
 		};
 		const bool compactBar = bar.W < 760.0f;
-		const std::string modelPath = !m_ModelKey.empty() ? m_ModelKey : m_Graph.GetModelHint();
-		const bool hasModel = !modelPath.empty();
 
 		const ToolButton buttons[] = {
 			{ Wui::HashId("animgraph.toolbar.open"), AGTr("toolbar.open", "Open"), compactBar ? 52.0f : 58.0f, true,
 				AGTr("toolbar.open.tooltip", "Open a .wanimgraph by logical path (content-root relative, or engine/...).") },
-			{ Wui::HashId("animgraph.toolbar.model_preview"),
-				compactBar ? AGTr("toolbar.model.compact", "Model") : AGTr("toolbar.model", "Model Preview"),
-				compactBar ? 52.0f : 100.0f, hasModel,
-				hasModel ? AGFmt("toolbar.model.tooltip", "Open 3D Model Preview for {path}", { { "path", modelPath } })
-					: AGTr("toolbar.model.disabled", "No model bound to this animation graph.") },
+			{ Wui::HashId("animgraph.toolbar.preview_3d"),
+				compactBar ? AGTr("toolbar.preview_3d.compact", "3D") : AGTr("toolbar.preview_3d", "3D Preview"),
+				compactBar ? 42.0f : 86.0f, true,
+				AGTr("toolbar.preview_3d.tooltip", "Show or hide the embedded real-time 3D animation graph preview.") },
 			{ Wui::HashId("animgraph.toolbar.locate"), compactBar ? AGTr("toolbar.locate", "Find") : AGTr("toolbar.locate", "Locate"),
 				compactBar ? 48.0f : 62.0f, !m_LoadedPath.empty(),
 				AGTr("toolbar.locate.tooltip", "Reveal the asset file in the OS file explorer.") },
@@ -1538,13 +1560,9 @@ namespace World
 						ctx.SetFocus(Wui::HashId("animgraph.open.path"));
 					}
 				}
-				else if (button.Id == Wui::HashId("animgraph.toolbar.model_preview"))
+				else if (button.Id == Wui::HashId("animgraph.toolbar.preview_3d"))
 				{
-					if (!modelPath.empty())
-					{
-						host.OpenModelPreview(modelPath);
-						host.FocusIndependentWindow("model:" + modelPath);
-					}
+					m_ShowPreview3D = !m_ShowPreview3D;
 				}
 				else if (button.Id == Wui::HashId("animgraph.toolbar.locate"))
 				{
@@ -1631,81 +1649,96 @@ namespace World
 	{
 		Wui::PanelBackground(ctx, row, theme.ContentBg, theme.Radius);
 
-		const float labelW = 90.0f;
-		Wui::Label(ctx, { row.X + theme.Pad, row.Y + 4.0f },
+		const float labelW = 86.0f;
+		Wui::Label(ctx, { row.X + theme.Pad, row.Y + 5.0f },
 			AGTr("target_model.label", "Target Model:"), theme.TextMuted, theme.FontSizeCaption);
 
-		const float clearW = 50.0f;
-		const float previewW = 70.0f;
-		const float pickComboW = 140.0f;
-		const float fieldW = std::max(60.0f, row.W - labelW - clearW - previewW - pickComboW - theme.Pad * 5.0f);
+		const float browseW = 28.0f;
+		const float inspectW = 74.0f;
+		const float clearW = 54.0f;
+		const float controlsW = browseW + inspectW + clearW + theme.PadSmall * 3.0f;
+		const float comboW = std::max(140.0f, row.W - labelW - controlsW - theme.Pad * 2.0f);
 
-		const Wui::WuiRect fieldRect { row.X + labelW + theme.Pad, row.Y + 2.0f, fieldW, kRowH };
-		const Wui::WuiId fieldId = Wui::HashId("animgraph.target_model.path");
-		Wui::TextFieldA11y a11y;
-		a11y.Label = AGTr("target_model.label", "Target Model");
-		a11y.Placeholder = "models/character.wmodel";
-		const bool submitted = Wui::TextField(ctx, fieldId, fieldRect, m_TargetModelPath, theme, nullptr, &a11y);
-		if (ctx.Focus() == fieldId)
-			ctx.SetTextInputActive(true);
-
-		if (submitted)
-		{
-			m_Graph.SetModelHint(m_TargetModelPath);
-			m_ModelKey.clear();
-			RefreshModel(host);
-			MarkDirty();
-		}
-		Wui::Tooltip(ctx, fieldRect, AGTr("target_model.tooltip",
-			"Specify a .wmodel directly in the AnimGraph to drive state previews and clip pickers without needing a scene entity selected."));
-
-		// Pick Combo
 		const auto& modelAssets = Editor::AssetCatalog::PathsFor(EditorAssetKind::Model);
 		std::vector<std::string> comboOpts;
-		comboOpts.reserve(modelAssets.size() + 1);
-		comboOpts.push_back(AGTr("target_model.pick", "(Select .wmodel...)"));
+		comboOpts.reserve(modelAssets.size() + 2);
+		comboOpts.push_back(AGTr("target_model.pick", "(Auto / Entity Binding)"));
 		for (const auto& m : modelAssets)
 			comboOpts.push_back(m);
+		const std::string effectivePath = !m_TargetModelPath.empty() ? m_TargetModelPath : ModelLogicalPathForSelected(host);
 		int comboIdx = 0;
 		if (!m_TargetModelPath.empty())
 		{
 			const auto it = std::find(modelAssets.begin(), modelAssets.end(), m_TargetModelPath);
 			if (it != modelAssets.end())
 				comboIdx = static_cast<int>(std::distance(modelAssets.begin(), it)) + 1;
-		}
-
-		const Wui::WuiRect comboRect { fieldRect.X + fieldRect.W + theme.PadSmall, row.Y + 2.0f, pickComboW, kRowH };
-		if (Wui::Combo(ctx, Wui::HashId("animgraph.target_model.combo"), comboRect, "",
-			comboOpts, comboIdx, theme, m_TargetModelPath.empty() ? AGTr("target_model.pick", "Pick Model") : ShortenPath(m_TargetModelPath)))
-		{
-			if (comboIdx > 0 && static_cast<size_t>(comboIdx - 1) < modelAssets.size())
+			else
 			{
-				m_TargetModelPath = modelAssets[static_cast<size_t>(comboIdx - 1)];
-				m_Graph.SetModelHint(m_TargetModelPath);
-				m_ModelKey.clear();
-				RefreshModel(host);
-				MarkDirty();
+				comboOpts.push_back(m_TargetModelPath);
+				comboIdx = static_cast<int>(comboOpts.size()) - 1;
 			}
 		}
-		Wui::Tooltip(ctx, comboRect, AGTr("target_model.pick_tooltip", "Select a .wmodel from project content"));
-
-		// Preview button
-		const Wui::WuiRect previewBtnRect { comboRect.X + comboRect.W + theme.PadSmall, row.Y + 2.0f, previewW, kRowH };
-		const bool hasValidModel = !m_TargetModelPath.empty() || m_ModelValid;
-		const std::string previewPath = !m_TargetModelPath.empty() ? m_TargetModelPath : m_ModelKey;
-		if (Wui::ActionButton(ctx, Wui::HashId("animgraph.target_model.preview"), previewBtnRect,
-			AGTr("target_model.preview", "Preview"), theme, hasValidModel,
-			AGTr("target_model.preview_tip", "Open Model Preview panel for this model"), false))
+		else if (!effectivePath.empty())
 		{
-			if (!previewPath.empty())
-				host.OpenModelPreview(previewPath);
+			const auto it = std::find(modelAssets.begin(), modelAssets.end(), effectivePath);
+			if (it != modelAssets.end())
+				comboIdx = static_cast<int>(std::distance(modelAssets.begin(), it)) + 1;
 		}
 
-		// Clear button
+		const Wui::WuiRect comboRect { row.X + labelW + theme.Pad, row.Y + 2.0f, comboW, kRowH };
+		if (Wui::SearchableCombo(ctx, Wui::HashId("animgraph.target_model.combo"), comboRect,
+			AGTr("target_model.label", "Target Model"), comboOpts, comboIdx, theme, "", true))
+		{
+			if (comboIdx == 0)
+			{
+				m_TargetModelPath.clear();
+				m_Graph.SetModelHint("");
+			}
+			else if (comboIdx > 0 && static_cast<size_t>(comboIdx) < comboOpts.size())
+			{
+				m_TargetModelPath = comboOpts[static_cast<size_t>(comboIdx)];
+				m_Graph.SetModelHint(m_TargetModelPath);
+			}
+			m_ModelKey.clear();
+			RefreshModel(host);
+			MarkDirty();
+		}
+		Wui::Tooltip(ctx, comboRect, AGTr("target_model.tooltip",
+			"Specify a .wmodel to preview this AnimGraph in real time and populate clip pickers."));
+
+		const Wui::WuiRect browseBtnRect { comboRect.X + comboRect.W + theme.PadSmall, row.Y + 2.0f, browseW, kRowH };
+		if (Wui::ActionButton(ctx, Wui::HashId("animgraph.target_model.browse"), browseBtnRect,
+			"...", theme, true, AGTr("target_model.browse.tooltip", "Browse .wmodel assets in project"), false))
+		{
+			host.OpenAssetPicker(AGTr("target_model.pick", "Select .wmodel"), AssetCategory::Mesh,
+				[this, &host](const std::string& picked)
+				{
+					m_TargetModelPath = picked;
+					m_Graph.SetModelHint(picked);
+					m_ModelKey.clear();
+					RefreshModel(host);
+					MarkDirty();
+				});
+		}
+
+		const Wui::WuiRect previewBtnRect { browseBtnRect.X + browseBtnRect.W + theme.PadSmall, row.Y + 2.0f, inspectW, kRowH };
+		const bool hasValidModel = !effectivePath.empty() || m_ModelValid;
+		const std::string previewPath = !effectivePath.empty() ? effectivePath : m_ModelKey;
+		if (Wui::ActionButton(ctx, Wui::HashId("animgraph.target_model.preview"), previewBtnRect,
+			AGTr("target_model.preview", "Inspect"), theme, hasValidModel,
+			AGTr("target_model.preview_tip", "Open standalone Model Preview panel for this model"), false))
+		{
+			if (!previewPath.empty())
+			{
+				host.OpenModelPreview(previewPath);
+				host.FocusIndependentWindow("model:" + previewPath);
+			}
+		}
+
 		const Wui::WuiRect clearBtnRect { previewBtnRect.X + previewBtnRect.W + theme.PadSmall, row.Y + 2.0f, clearW, kRowH };
 		if (Wui::ActionButton(ctx, Wui::HashId("animgraph.target_model.clear"), clearBtnRect,
 			AGTr("target_model.clear", "Clear"), theme, !m_TargetModelPath.empty(),
-			AGTr("target_model.clear_tip", "Unbind target model and revert to entity binding"), false))
+			AGTr("target_model.clear_tip", "Unbind target model override and revert to entity / skeleton binding"), false))
 		{
 			m_TargetModelPath.clear();
 			m_Graph.SetModelHint("");
@@ -2302,9 +2335,8 @@ namespace World
 			const Wui::WuiRect comboRect { controlX, y, comboW, kRowH };
 			const Wui::WuiRect browseRect { controlX + comboW + 4.0f, y, browseBtnW, kRowH };
 
-			const std::string currentLabel = state->ClipName.empty() ? AGTr("state.pick_clip", "(pick a clip)") : ClipDisplayLabel(state->ClipName);
-			if (Wui::Combo(ctx, Wui::HashId("animgraph.state.clip.combo"), comboRect, "",
-				clipLabels, clipIndex, theme, currentLabel))
+			if (Wui::SearchableCombo(ctx, Wui::HashId("animgraph.state.clip.combo"), comboRect, "",
+				clips, clipIndex, theme, "", true))
 			{
 				if (clipIndex >= 0 && static_cast<size_t>(clipIndex) < clips.size())
 				{
@@ -2949,9 +2981,8 @@ namespace World
 			const Wui::WuiRect comboRect { controlX, y, comboW, kRowH };
 			const Wui::WuiRect browseRect { controlX + comboW + 4.0f, y, browseBtnW, kRowH };
 
-			const std::string currentLabel = layer->ClipName.empty() ? AGTr("layer.clip.pick", "(pick a clip)") : ClipDisplayLabel(layer->ClipName);
-			if (Wui::Combo(ctx, Wui::HashId("animgraph.layer.clip"), comboRect, "",
-				clipLabels, clipIndex, theme, currentLabel))
+			if (Wui::SearchableCombo(ctx, Wui::HashId("animgraph.layer.clip"), comboRect, "",
+				clips, clipIndex, theme, "", true))
 			{
 				PushUndo();
 				std::vector<AnimLayer> updated = m_Graph.GetLayers();
@@ -3533,20 +3564,7 @@ namespace World
 		const float innerW = area.W - theme.Pad * 2.0f;
 		float y = area.Y + kRowH + 6.0f;
 
-		if (m_BoundEntity == entt::null)
-		{
-			Wui::Label(ctx, { innerX, y }, AGTr("live.no_entity", "No entity selected"), theme.TextMuted,
-				theme.FontSizeSmall);
-			Wui::Tooltip(ctx, { innerX, y, innerW, 18.0f },
-				AGTr("live.bind.tooltip", "Binding follows the editor selection; it never overwrites the asset."));
-			y += 18.0f;
-			Wui::Label(ctx, { innerX, y }, AGTr("live.select_hint", "Select a character in the scene to drive these parameters live."),
-				theme.TextMuted, theme.FontSizeCaption);
-			Wui::Tooltip(ctx, { innerX, y, innerW, 16.0f },
-				AGTr("live.select_hint", "Select a character in the scene to drive these parameters live."));
-			y += 18.0f;
-		}
-		else
+		if (m_BoundEntity != entt::null)
 		{
 			const std::string bound = m_BoundName + (component ? "" : AGTr("live.no_component", "  (no AnimGraphComponent)"));
 			Wui::Label(ctx, { innerX, y }, Wui::EllipsizeMiddleToWidth(ctx, bound, innerW, theme.FontSizeSmall),
@@ -3556,6 +3574,20 @@ namespace World
 					? AGTr("live.params.tooltip", "Parameters below call AnimGraphSystem::SetParameter every frame for this entity.")
 					: AGTr("live.apply_first", "Apply this graph first: the entity has no AnimGraphComponent yet."));
 			y += 20.0f;
+		}
+		else if (!m_Simulate)
+		{
+			Wui::Label(ctx, { innerX, y }, AGTr("live.no_entity", "No entity selected"), theme.TextMuted,
+				theme.FontSizeSmall);
+			y += 18.0f;
+		}
+
+		if (m_ShowPreview3D)
+		{
+			const float previewH = DrawEmbeddedPreview3D(ctx,
+				{ innerX, y, innerW, std::max(0.0f, area.Y + area.H - y) }, host, theme);
+			if (previewH > 0.0f)
+				y += previewH + theme.PadSmall;
 		}
 
 		std::string stateLine = m_Simulate
@@ -3933,9 +3965,9 @@ namespace World
 			{ { "count", std::to_string(liveDefinitions.size()) } }), theme.TextMuted, theme.FontSizeCaption);
 		y += 18.0f;
 		const float listReserve = kRowH + theme.PadSmall;
-		float parameterViewportH = compact
-			? std::clamp(bottomLimit - y - listReserve - 54.0f, 64.0f, 140.0f)
-			: std::clamp(area.H * 0.30f, 120.0f, 240.0f);
+		const float readoutReserve = compact ? 54.0f : 96.0f;
+		const float maxParamSpace = std::max(44.0f, bottomLimit - y - listReserve - readoutReserve);
+		float parameterViewportH = std::min(maxParamSpace, std::max(44.0f, area.H * 0.28f));
 		parameterViewportH = std::min(parameterViewportH, std::max(24.0f, bottomLimit - y - listReserve));
 		const Wui::WuiRect parameterViewport { innerX, y, innerW, std::max(24.0f, parameterViewportH) };
 		float listContentH = static_cast<float>(liveDefinitions.size()) * (kRowH + 4.0f);
@@ -3986,7 +4018,7 @@ namespace World
 				Wui::WuiNumberStyle style;
 				style.Unit = definition.Unit.c_str();
 				style.Decimals = 2;
-				style.ValueWidth = 54.0f;
+				style.ValueWidth = definition.Unit.empty() ? 54.0f : 78.0f;
 				if (Wui::DragBarFloat(ctx, Wui::HashId(("animgraph.param.float." + definition.Name).c_str()),
 					{ controlX, row.Y, controlW, kRowH }, value, definition.MinValue, definition.MaxValue, theme, style))
 					SetParamValue(definition.Name, value);

@@ -105,6 +105,7 @@ const EnumSchema& WeEnumSchemaOf_ParticleBlendMode();
 const EnumSchema& WeEnumSchemaOf_LocalWindType();
 const EnumSchema& WeEnumSchemaOf_VfxPlaybackState();
 const EnumSchema& WeEnumSchemaOf_RootMotionMode();
+const EnumSchema& WeEnumSchemaOf_WeatherType();
 
 	namespace
 	{
@@ -15007,6 +15008,16 @@ struct GeneratedAccess<World::SplineComponent>
         World::SplineComponent* self = static_cast<World::SplineComponent*>(instance);
         self->ExtrudeRoad = std::get<uint8_t>(value);
     }
+    static Value Get_Mode(const void* instance)
+    {
+        const World::SplineComponent* self = static_cast<const World::SplineComponent*>(instance);
+        return Value(self->Mode);
+    }
+    static void Set_Mode(void* instance, const Value& value)
+    {
+        World::SplineComponent* self = static_cast<World::SplineComponent*>(instance);
+        self->Mode = std::get<uint8_t>(value);
+    }
     static const FieldSchema& Field_SplineMeshAsset()
     {
         static const FieldSchema schema = {
@@ -15122,6 +15133,24 @@ struct GeneratedAccess<World::SplineComponent>
         };
         return schema;
     }
+    static const FieldSchema& Field_Mode()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xB45A6A633864A1C2ull },
+            "Mode",
+            Kind::UInt8,
+            &Get_Mode,
+            &Set_Mode,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Spline interpolation mode (0=CatmullRom, 1=Bezier).", false, "", {  }, "", std::nullopt },
+            Value(0),
+        };
+        return schema;
+    }
     static const StorageBinding& StorageBindingOf()
     {
         static const StorageBinding binding = MakeComponentStorage<World::SplineComponent>();
@@ -15142,6 +15171,7 @@ struct GeneratedAccess<World::SplineComponent>
                 Field_ClosedLoop(),
                 Field_GenerateCollision(),
                 Field_ExtrudeRoad(),
+                Field_Mode(),
             },
             &StorageBindingOf(),
             "Rendering",
@@ -15829,6 +15859,16 @@ struct GeneratedAccess<World::WaterBodyComponent>
         World::WaterBodyComponent* self = static_cast<World::WaterBodyComponent*>(instance);
         self->EnableFoam = std::get<uint8_t>(value);
     }
+    static Value Get_EnableCaustics(const void* instance)
+    {
+        const World::WaterBodyComponent* self = static_cast<const World::WaterBodyComponent*>(instance);
+        return Value(self->EnableCaustics);
+    }
+    static void Set_EnableCaustics(void* instance, const Value& value)
+    {
+        World::WaterBodyComponent* self = static_cast<World::WaterBodyComponent*>(instance);
+        self->EnableCaustics = std::get<uint8_t>(value);
+    }
     static Value Get_EnableBuoyancy(const void* instance)
     {
         const World::WaterBodyComponent* self = static_cast<const World::WaterBodyComponent*>(instance);
@@ -16055,6 +16095,24 @@ struct GeneratedAccess<World::WaterBodyComponent>
         };
         return schema;
     }
+    static const FieldSchema& Field_EnableCaustics()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x544F87F3080A4C7Bull },
+            "EnableCaustics",
+            Kind::UInt8,
+            &Get_EnableCaustics,
+            &Set_EnableCaustics,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Enable underwater optical caustics.", false, "", {  }, "", std::nullopt },
+            Value(1),
+        };
+        return schema;
+    }
     static const FieldSchema& Field_EnableBuoyancy()
     {
         static const FieldSchema schema = {
@@ -16099,6 +16157,7 @@ struct GeneratedAccess<World::WaterBodyComponent>
                 Field_GridResolution(),
                 Field_WaveCouplingWind(),
                 Field_EnableFoam(),
+                Field_EnableCaustics(),
                 Field_EnableBuoyancy(),
             },
             &StorageBindingOf(),
@@ -16114,6 +16173,20 @@ struct GeneratedAccess<World::WaterBodyComponent>
 template <>
 struct GeneratedAccess<World::WeatherSystemComponent>
 {
+    static Value Get_CurrentWeather(const void* instance)
+    {
+        const World::WeatherSystemComponent* self = static_cast<const World::WeatherSystemComponent*>(instance);
+        return Value(static_cast<uint64_t>(self->CurrentWeather));
+    }
+    static void Set_CurrentWeather(void* instance, const Value& value)
+    {
+        World::WeatherSystemComponent* self = static_cast<World::WeatherSystemComponent*>(instance);
+        self->CurrentWeather = static_cast<World::WeatherType>(std::get<uint64_t>(value));
+    }
+    static const EnumSchema* GetEnum_CurrentWeather()
+    {
+        return &WeEnumSchemaOf_WeatherType();
+    }
     static Value Get_PrecipitationIntensity(const void* instance)
     {
         const World::WeatherSystemComponent* self = static_cast<const World::WeatherSystemComponent*>(instance);
@@ -16233,6 +16306,24 @@ struct GeneratedAccess<World::WeatherSystemComponent>
     {
         World::WeatherSystemComponent* self = static_cast<World::WeatherSystemComponent*>(instance);
         self->EnablePuddles = std::get<uint8_t>(value);
+    }
+    static const FieldSchema& Field_CurrentWeather()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x5091FB164B0DA63Cull },
+            "CurrentWeather",
+            Kind::Enum,
+            &Get_CurrentWeather,
+            &Set_CurrentWeather,
+            nullptr,
+            nullptr,
+            nullptr,
+            &GetEnum_CurrentWeather,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Active global weather state (Clear, Overcast, Rain, Storm, Snow, Custom).", false, "", {  }, "", std::nullopt },
+            Value(static_cast<uint64_t>(0)),
+        };
+        return schema;
     }
     static const FieldSchema& Field_PrecipitationIntensity()
     {
@@ -16464,6 +16555,7 @@ struct GeneratedAccess<World::WeatherSystemComponent>
             sizeof(World::WeatherSystemComponent),
             TypeCategory::Component,
             {
+                Field_CurrentWeather(),
                 Field_PrecipitationIntensity(),
                 Field_CloudCoverage(),
                 Field_CloudDensity(),
@@ -16509,6 +16601,20 @@ struct GeneratedAccess<World::WeatherVolumeComponent>
     {
         World::WeatherVolumeComponent* self = static_cast<World::WeatherVolumeComponent*>(instance);
         self->BlendDistance = std::get<float>(value);
+    }
+    static Value Get_TargetWeather(const void* instance)
+    {
+        const World::WeatherVolumeComponent* self = static_cast<const World::WeatherVolumeComponent*>(instance);
+        return Value(static_cast<uint64_t>(self->TargetWeather));
+    }
+    static void Set_TargetWeather(void* instance, const Value& value)
+    {
+        World::WeatherVolumeComponent* self = static_cast<World::WeatherVolumeComponent*>(instance);
+        self->TargetWeather = static_cast<World::WeatherType>(std::get<uint64_t>(value));
+    }
+    static const EnumSchema* GetEnum_TargetWeather()
+    {
+        return &WeEnumSchemaOf_WeatherType();
     }
     static Value Get_Weight(const void* instance)
     {
@@ -16613,6 +16719,24 @@ struct GeneratedAccess<World::WeatherVolumeComponent>
             nullptr,
             FieldMetadata{ "", "", std::optional<float>(0.100000f), std::optional<float>(200.000000f), false, false, "Boundary distance over which weather transitions smoothly.", false, "", {  }, "", std::nullopt },
             Value(15.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_TargetWeather()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x9C9B9C0482DB64C3ull },
+            "TargetWeather",
+            Kind::Enum,
+            &Get_TargetWeather,
+            &Set_TargetWeather,
+            nullptr,
+            nullptr,
+            nullptr,
+            &GetEnum_TargetWeather,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Target local weather state blended inside this volume.", false, "", {  }, "", std::nullopt },
+            Value(static_cast<uint64_t>(0)),
         };
         return schema;
     }
@@ -16758,6 +16882,7 @@ struct GeneratedAccess<World::WeatherVolumeComponent>
             {
                 Field_Extents(),
                 Field_BlendDistance(),
+                Field_TargetWeather(),
                 Field_Weight(),
                 Field_Priority(),
                 Field_Enabled(),
@@ -18442,6 +18567,28 @@ struct GeneratedEnum<World::RootMotionMode>
     }
 };
 
+template <>
+struct GeneratedEnum<World::WeatherType>
+{
+    static const EnumSchema& WeEnumSchema()
+    {
+        static const EnumSchema schema = {
+            "WeatherType",
+            false,
+            1,
+            {
+                { "Clear", static_cast<int64_t>(World::WeatherType::Clear) },
+                { "Overcast", static_cast<int64_t>(World::WeatherType::Overcast) },
+                { "Rain", static_cast<int64_t>(World::WeatherType::Rain) },
+                { "Storm", static_cast<int64_t>(World::WeatherType::Storm) },
+                { "Snow", static_cast<int64_t>(World::WeatherType::Snow) },
+                { "Custom", static_cast<int64_t>(World::WeatherType::Custom) },
+            },
+        };
+        return schema;
+    }
+};
+
 const TypeSchema& WeSchemaOf_UUIDComponent() { return GeneratedAccess<World::UUIDComponent>::WeSchema(); }
 const TypeSchema& WeSchemaOf_TagComponent() { return GeneratedAccess<World::TagComponent>::WeSchema(); }
 const TypeSchema& WeSchemaOf_TransformComponent() { return GeneratedAccess<World::TransformComponent>::WeSchema(); }
@@ -18539,6 +18686,7 @@ const EnumSchema& WeEnumSchemaOf_ParticleBlendMode() { return GeneratedEnum<Worl
 const EnumSchema& WeEnumSchemaOf_LocalWindType() { return GeneratedEnum<World::LocalWindType>::WeEnumSchema(); }
 const EnumSchema& WeEnumSchemaOf_VfxPlaybackState() { return GeneratedEnum<World::VfxPlaybackState>::WeEnumSchema(); }
 const EnumSchema& WeEnumSchemaOf_RootMotionMode() { return GeneratedEnum<World::RootMotionMode>::WeEnumSchema(); }
+const EnumSchema& WeEnumSchemaOf_WeatherType() { return GeneratedEnum<World::WeatherType>::WeEnumSchema(); }
 
 	bool RegisterWorldSchemaModule(SchemaRegistry& registry)
 	{
@@ -18558,6 +18706,7 @@ const EnumSchema& WeEnumSchemaOf_RootMotionMode() { return GeneratedEnum<World::
 		if (registry.RegisterEnum(kModule, WeEnumSchemaOf_LocalWindType()) != SchemaRegistry::Status::Ok) ok = false;
 		if (registry.RegisterEnum(kModule, WeEnumSchemaOf_VfxPlaybackState()) != SchemaRegistry::Status::Ok) ok = false;
 		if (registry.RegisterEnum(kModule, WeEnumSchemaOf_RootMotionMode()) != SchemaRegistry::Status::Ok) ok = false;
+		if (registry.RegisterEnum(kModule, WeEnumSchemaOf_WeatherType()) != SchemaRegistry::Status::Ok) ok = false;
 		const std::vector<TypeSchema> schemas = {
 			WeSchemaOf_UUIDComponent(),
 			WeSchemaOf_TagComponent(),

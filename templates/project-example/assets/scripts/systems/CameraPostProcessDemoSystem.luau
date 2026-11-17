@@ -20,12 +20,12 @@ local lastLmb = false
 ecs:AddSystem("CameraPostProcessDemoSystem", "Update", function(dt: number)
     if inScope == nil then
         if SceneScope and type(SceneScope.owns) == "function" then
-            inScope = SceneScope.owns("Hero Character")
+            inScope = SceneScope.owns("Camera PostProcess Stage")
         else
             local found = false
             local q = ecs:Query({ "TagComponent" })
             q:Each(function(_e, tag)
-                if tag.Tag == "Hero Character" then found = true end
+                if tag.Tag == "Camera PostProcess Stage" then found = true end
             end)
             inScope = found
         end

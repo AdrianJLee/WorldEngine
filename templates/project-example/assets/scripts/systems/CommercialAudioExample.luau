@@ -54,6 +54,9 @@ ecs:AddSystem("CommercialAudioDemoSystem", "Update", function(dt: number)
         local uiVoice = Audio:PostEvent("ui_click", 0, 0, 0, 1.0, 1.0, false)
         print(string.format("[AUDIO-DEMO] M1: UI click event, VoiceHandle = %d", uiVoice))
 
+        if type(Music.RegisterTrack) == "function" then
+            Music:RegisterTrack("theme_explore", "footstep_player", 120, 4)
+        end
         Music:Play("theme_explore", 1.0)
         print("[AUDIO-DEMO] M1: interactive music -> 'theme_explore', sample clock started")
 

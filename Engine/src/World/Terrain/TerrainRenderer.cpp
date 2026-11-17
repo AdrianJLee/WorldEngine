@@ -642,10 +642,10 @@ namespace World
 				if (!tex)
 				{
 					const char* const defaultRelPaths[4] = {
-						"textures/terrain/grass_albedo.png",
-						"textures/terrain/dirt_albedo.png",
-						"textures/terrain/rock_albedo.png",
-						"textures/terrain/sand_albedo.png"
+						"engine/textures/terrain/grass_albedo.png",
+						"engine/textures/terrain/dirt_albedo.png",
+						"engine/textures/terrain/rock_albedo.png",
+						"engine/textures/terrain/sand_albedo.png"
 					};
 					tex = TextureLibrary::Get().Get(defaultRelPaths[i], /*srgb*/ true);
 				}
@@ -673,10 +673,10 @@ namespace World
 				if (!normTex)
 				{
 					const char* const defaultNormalPaths[4] = {
-						"textures/terrain/grass_normal.png",
-						"textures/terrain/dirt_normal.png",
-						"textures/terrain/rock_normal.png",
-						"textures/terrain/sand_normal.png"
+						"engine/textures/terrain/grass_normal.png",
+						"engine/textures/terrain/dirt_normal.png",
+						"engine/textures/terrain/rock_normal.png",
+						"engine/textures/terrain/sand_normal.png"
 					};
 					normTex = TextureLibrary::Get().Get(defaultNormalPaths[i], /*srgb*/ false);
 				}

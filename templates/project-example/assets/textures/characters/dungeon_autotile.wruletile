@@ -1,5 +1,5 @@
 Name: DungeonAutotile
-AtlasPath: assets/textures/characters/dungeon_atlas.watlas
+AtlasPath: textures/characters/dungeon_atlas.watlas
 DefaultTileId: 1
 Rules:
   - OutputTileId: 16

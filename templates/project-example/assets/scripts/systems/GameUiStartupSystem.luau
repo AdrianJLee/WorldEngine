@@ -10,11 +10,11 @@ end
 ecs:AddStartupSystem("GameUiStartupSystem", function()
     local inScope = false
     if SceneScope and type(SceneScope.owns) == "function" then
-        inScope = SceneScope.owns("HUD Demo Stage") or SceneScope.owns("Input Demo Stage")
+        inScope = SceneScope.owns("HUD Demo Stage")
     else
         local q = ecs:Query({ "TagComponent" })
         q:Each(function(_e, tag)
-            if tag.Tag == "HUD Demo Stage" or tag.Tag == "Input Demo Stage" then
+            if tag.Tag == "HUD Demo Stage" then
                 inScope = true
             end
         end)
@@ -22,9 +22,9 @@ ecs:AddStartupSystem("GameUiStartupSystem", function()
     if not inScope then
         return
     end
-    local ok = ui.open("assets/ui/hud.wui")
+    local ok = ui.open("ui/hud.wui")
     if ok then
-        print("[GameUI] StartupSystem: game HUD opened ('assets/ui/hud.wui')")
+        print("[GameUI] StartupSystem: game HUD opened ('ui/hud.wui')")
     else
         print("[GameUI] StartupSystem: failed to open HUD; check the document path")
     end

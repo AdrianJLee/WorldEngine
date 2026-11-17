@@ -3660,6 +3660,18 @@ namespace World
 			result = enabled ? "edit_collider=on" : "edit_collider=off";
 			return true;
 		}
+		if (cmd == "asset.open")
+		{
+			const std::string path = arg("path");
+			if (path.empty())
+			{
+				error = "missing path";
+				return false;
+			}
+			m_Shell.OpenAsset(path);
+			result = "opened asset " + path;
+			return true;
+		}
 		if (cmd == "asset.open_physmat")
 		{
 			const std::string path = arg("path");

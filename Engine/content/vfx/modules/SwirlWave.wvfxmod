@@ -1,6 +1,6 @@
 Id: mod.custom.swirl_wave
-Name: 旋涡波动力学 (Swirl Wave)
-Description: 基于正交分量与正弦波的高阶旋转动力学
+Name: Swirl Wave
+Description: Vortex rotation dynamics based on orthogonal velocity components and sine modulation
 Stage: Update
 Enabled: true
 IsCustom: true
@@ -21,7 +21,7 @@ Parameters:
     Min: 0.0
     Max: 20.0
     Step: 0.1
-    Tooltip: 旋涡切向力增益
+    Tooltip: Tangential swirl force gain
     IsExposed: true
     ExposedName: SwirlGain
   - Name: WaveFrequency
@@ -33,6 +33,6 @@ Parameters:
     Min: 0.1
     Max: 10.0
     Step: 0.1
-    Tooltip: 波动角频率
+    Tooltip: Angular oscillation frequency
     IsExposed: true
     ExposedName: WaveFrequency

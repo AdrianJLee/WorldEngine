@@ -776,6 +776,25 @@ out << YAML::EndMap;
 		if (std::filesystem::exists(p, ec) && std::filesystem::is_regular_file(p, ec))
 			return std::filesystem::absolute(p);
 
+		std::string s = p.generic_string();
+		std::string engineSubpath;
+		if (s.rfind("engine/content/", 0) == 0 || s.rfind("Engine/content/", 0) == 0)
+			engineSubpath = s.substr(15);
+		else if (s.rfind("engine/", 0) == 0 || s.rfind("Engine/", 0) == 0)
+			engineSubpath = s.substr(7);
+
+		if (!engineSubpath.empty())
+		{
+			const auto& engineRoot = World::Paths::EngineContentRoot();
+			if (!engineRoot.empty())
+			{
+				std::filesystem::path fromSub = engineRoot / engineSubpath;
+				if (std::filesystem::exists(fromSub, ec) && std::filesystem::is_regular_file(fromSub, ec))
+					return std::filesystem::absolute(fromSub);
+			}
+			return p;
+		}
+
 		// Check relative to AssetRoot
 		const auto& assetRoot = World::Paths::AssetRoot();
 		if (!assetRoot.empty())
@@ -783,54 +802,14 @@ out << YAML::EndMap;
 			std::filesystem::path fromAssetRoot = assetRoot / p;
 			if (std::filesystem::exists(fromAssetRoot, ec) && std::filesystem::is_regular_file(fromAssetRoot, ec))
 				return std::filesystem::absolute(fromAssetRoot);
-		}
-
-		// Check stripping "assets/"
-		std::string s = p.generic_string();
-		if (s.rfind("assets/", 0) == 0)
-		{
-			std::string sub = s.substr(7);
-			std::filesystem::path fromAssetRoot = assetRoot / sub;
-			if (std::filesystem::exists(fromAssetRoot, ec) && std::filesystem::is_regular_file(fromAssetRoot, ec))
-				return std::filesystem::absolute(fromAssetRoot);
-		}
-
-
-		// Check relative to EngineContentRoot
-		const auto& engineRoot = World::Paths::EngineContentRoot();
-		if (!engineRoot.empty())
-		{
-			std::filesystem::path fromEngine = engineRoot / p;
-			if (std::filesystem::exists(fromEngine, ec) && std::filesystem::is_regular_file(fromEngine, ec))
-				return std::filesystem::absolute(fromEngine);
-
-			if (s.rfind("engine/content/", 0) == 0 || s.rfind("Engine/content/", 0) == 0)
-			{
-				std::string sub = s.substr(15);
-				std::filesystem::path fromSub = engineRoot / sub;
-				if (std::filesystem::exists(fromSub, ec) && std::filesystem::is_regular_file(fromSub, ec))
-					return std::filesystem::absolute(fromSub);
-			}
-			if (s.rfind("content/", 0) == 0 || s.rfind("Content/", 0) == 0)
-			{
-				std::string sub = s.substr(8);
-				std::filesystem::path fromSub = engineRoot / sub;
-				if (std::filesystem::exists(fromSub, ec) && std::filesystem::is_regular_file(fromSub, ec))
-					return std::filesystem::absolute(fromSub);
-			}
-			if (s.rfind("engine/", 0) == 0 || s.rfind("Engine/", 0) == 0)
+			if (s.rfind("assets/", 0) == 0)
 			{
 				std::string sub = s.substr(7);
-				std::filesystem::path fromSub = engineRoot / sub;
-				if (std::filesystem::exists(fromSub, ec) && std::filesystem::is_regular_file(fromSub, ec))
-					return std::filesystem::absolute(fromSub);
+				std::filesystem::path strippedRoot = assetRoot / sub;
+				if (std::filesystem::exists(strippedRoot, ec) && std::filesystem::is_regular_file(strippedRoot, ec))
+					return std::filesystem::absolute(strippedRoot);
 			}
 		}
-
-		// Check templates/project-example/assets
-		std::filesystem::path fromTpl = std::filesystem::current_path() / "templates" / "project-example" / "assets" / p;
-		if (std::filesystem::exists(fromTpl, ec) && std::filesystem::is_regular_file(fromTpl, ec))
-			return std::filesystem::absolute(fromTpl);
 
 		return p;
 	}

@@ -13,7 +13,7 @@ Entity:
     Mesh: "engine/models/characters/mannequin.wmodel"
     MeshIndex: 0
     Material: ""
-    CastShadow: true
+    CastShadow: 1
   World::AnimationPlayerComponent:
     Clip: "engine/animation/mannequin_idle.wclip"
     PlaybackSpeed: 1.0
@@ -32,7 +32,7 @@ Entity:
     Hysteresis: 2.0
     LODBias: 1.0
     ForcedLOD: -1
-    MaxLODLevel: 7
+    MaxLODLevel: 5
     CurrentLOD: 0
     EnableCrossFade: 1
   World::LevelEntityComponent:

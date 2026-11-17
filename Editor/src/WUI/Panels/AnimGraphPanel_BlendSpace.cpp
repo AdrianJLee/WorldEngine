@@ -811,9 +811,9 @@ namespace World
 			const auto found = std::find(clips.begin(), clips.end(), currentClip);
 			if (found != clips.end())
 				clipIndex = static_cast<int>(std::distance(clips.begin(), found));
-			const bool clipChanged = Wui::Combo(ctx,
-				Wui::HashId(("animgraph.sample.clip." + std::to_string(i)).c_str()), clipRect, "", clipLabels,
-				clipIndex, theme, currentClip.empty() ? AGTr("state.pick_clip", "(pick a clip)") : ClipDisplayLabel(currentClip));
+			const bool clipChanged = Wui::SearchableCombo(ctx,
+				Wui::HashId(("animgraph.sample.clip." + std::to_string(i)).c_str()), clipRect, "", clips,
+				clipIndex, theme, "", true);
 			Wui::Tooltip(ctx, clipRect, AGTr("blend.sample.clip.tooltip", "Clip sampled at this point."));
 
 			if (Wui::ActionButton(ctx,

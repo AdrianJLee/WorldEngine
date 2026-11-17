@@ -11,13 +11,13 @@ Entity:
     Scale: [1, 1, 1]
   World::SpriteComponent:
     Color: [1, 1, 1, 1]
-    Texture: "assets/textures/characters/hero_atlas.watlas"
+    Texture: "textures/characters/hero_atlas.watlas"
     SubTextureName: "hero_idle"
     TilingFactor: 1
     SortingLayer: 0
     OrderInLayer: 5
   World::SpriteAnimatorComponent:
-    Animation: "assets/textures/characters/hero_walk.wanim"
+    Animation: "textures/characters/hero_walk.wanim"
     Speed: 1
     CurrentTime: 0
     CurrentFrame: 0
