@@ -1,3 +1,4 @@
+#include "World/WUI/WuiLocalization.h"
 #include "wldpch.h"
 #include "WUI/Panels/CurveEditorPanel.h"
 #include "World/WUI/WuiWidgets.h"
@@ -392,7 +393,7 @@ namespace World
 		}
 		actionX += 90.0f;
 
-		std::string snapLabel = m_SnapToGrid ? "[x] Snap 0.05" : "[ ] Snap 0.05";
+		std::string snapLabel = m_SnapToGrid ? Wui::Tr("panel.curve_editor.snap_on", "网格吸附: 开 (0.05)") : Wui::Tr("panel.curve_editor.snap_off", "网格吸附: 关 (0.05)");
 		if (Wui::Button(ctx, baseId++, { actionX, y, 92.0f, 22.0f }, snapLabel, theme))
 		{
 			m_SnapToGrid = !m_SnapToGrid;

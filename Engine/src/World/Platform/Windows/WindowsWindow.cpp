@@ -182,7 +182,25 @@ namespace World
 
 				WindowResizeEvent event(width, height);
 				if (data.EventCallback) data.EventCallback(event);
+			});
 
+		glfwSetWindowIconifyCallback(m_Window, [](GLFWwindow* window, int iconified)
+			{
+				WindowData& data = *(WindowData*)glfwGetWindowUserPointer(window);
+				if (iconified)
+				{
+					WindowResizeEvent event(0, 0);
+					if (data.EventCallback) data.EventCallback(event);
+				}
+				else
+				{
+					int w = 0, h = 0;
+					glfwGetWindowSize(window, &w, &h);
+					data.Width = w;
+					data.Height = h;
+					WindowResizeEvent event(w, h);
+					if (data.EventCallback) data.EventCallback(event);
+				}
 			});
 
 		glfwSetWindowCloseCallback(m_Window, [](GLFWwindow* window)
@@ -359,10 +377,17 @@ namespace World
 
 		if (m_Context && Renderer::GetBackendName() != "vulkan")
 		{
-			glfwMakeContextCurrent(m_Window);
+			if (!IsMinimized())
 			{
-				WLD_TRACE_SCOPE("Window.SwapBuffers");
-				m_Context->SwapBuffers();
+				glfwMakeContextCurrent(m_Window);
+				{
+					WLD_TRACE_SCOPE("Window.SwapBuffers");
+					m_Context->SwapBuffers();
+				}
+			}
+			else
+			{
+				std::this_thread::sleep_for(std::chrono::milliseconds(16));
 			}
 		}
 	}
@@ -578,7 +603,16 @@ namespace World
 	void WindowsWindow::Minimize()
 	{
 		if (m_Window)
+		{
 			glfwIconifyWindow(m_Window);
+			WindowResizeEvent event(0, 0);
+			if (m_Data.EventCallback) m_Data.EventCallback(event);
+		}
+	}
+
+	bool WindowsWindow::IsMinimized() const
+	{
+		return (m_Window && glfwGetWindowAttrib(m_Window, GLFW_ICONIFIED)) || m_Data.Width == 0 || m_Data.Height == 0;
 	}
 
 	void WindowsWindow::MaximizeOrRestore()

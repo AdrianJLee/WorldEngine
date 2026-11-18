@@ -901,7 +901,9 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			if (m_NewMenuOwner == 1 && !toolbarSourcesScope && !toolbarPluginsScope)
 			{
 				ctx.PushOverlay();
-				newMenuRect = RenderNewAssetItems(ctx, "browser.toolbar.menu.new.", finalTbPanel, rect, theme);
+								const glm::vec2 vSize = ctx.ViewportSize();
+				const Wui::WuiRect windowClamp { 0.0f, 0.0f, vSize.x, vSize.y };
+				newMenuRect = RenderNewAssetItems(ctx, "browser.toolbar.menu.new.", finalTbPanel, windowClamp, theme);
 				ctx.PopOverlay();
 			}
 			if (m_NewMenuOwner == 1 && hoveredIndex > 0)
@@ -1615,7 +1617,9 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			if (m_NewMenuOwner == 2 && !blankSourcesScope && !blankPluginsScope)
 			{
 				ctx.PushOverlay();
-				newMenuRect = RenderNewAssetItems(ctx, "browser.blank.new.", finalBlankPanel, rect, theme);
+								const glm::vec2 vSize = ctx.ViewportSize();
+				const Wui::WuiRect windowClamp { 0.0f, 0.0f, vSize.x, vSize.y };
+				newMenuRect = RenderNewAssetItems(ctx, "browser.blank.new.", finalBlankPanel, windowClamp, theme);
 				ctx.PopOverlay();
 			}
 			Wui::WuiRect clickBlock = finalBlankPanel;

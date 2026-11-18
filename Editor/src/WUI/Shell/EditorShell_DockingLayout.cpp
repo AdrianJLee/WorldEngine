@@ -249,6 +249,9 @@ void EditorShell::ResetLayout(Wui::WuiContext& ctx){
 void EditorShell::OnRender(Wui::WuiContext& ctx){
 		PollMcpSetup();
 		m_Ctx = &ctx;
+		const glm::vec2 shellViewport = ctx.ViewportSize();
+		if (shellViewport.x <= 0.0f || shellViewport.y <= 0.0f)
+			return;
 		if (m_ThemeGeneration != Wui::ThemeGeneration())
 		{
 			m_Theme = Wui::CurrentTheme();

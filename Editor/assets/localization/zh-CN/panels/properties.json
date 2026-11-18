@@ -112,5 +112,18 @@
   "panel.properties.level_layers": "关卡数据层",
   "panel.properties.level_always": "常驻可见(不属于任何层)",
   "panel.properties.browse_asset": "打开资产选择器浏览并选择",
-  "panel.properties.pick_asset": "点击选择资产"
+  "panel.properties.pick_asset": "点击选择资产",
+  "panel.properties.terrain.edit_btn": "打开地形雕刻与绘制面板",
+  "panel.properties.terrain.focus_btn": "在视口中聚焦此地形",
+  "panel.properties.terrain.section_specs": "地形规格与分块配置",
+  "panel.properties.terrain.chunk_res": "分块分辨率:",
+  "panel.properties.terrain.cell_size": "网格间距 (m):",
+  "panel.properties.terrain.height_scale": "垂直高度缩放:",
+  "panel.properties.terrain.lod_ratio": "CDLOD 视距系数:",
+  "panel.properties.terrain.cast_shadow": "投射阴影",
+  "panel.properties.terrain.recv_shadow": "接收阴影",
+  "panel.properties.terrain.enable_collision": "启用地形碰撞",
+  "panel.properties.terrain.hole_cutout": "启用洞穴开孔",
+  "panel.properties.terrain.unbound": "(未绑定)",
+  "panel.properties.terrain.asset_prefix": "关联地形资产: "
 }

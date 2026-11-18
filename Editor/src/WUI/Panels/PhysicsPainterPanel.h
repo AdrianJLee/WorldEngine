@@ -20,7 +20,7 @@ namespace World
 		~PhysicsPainterPanel() override = default;
 
 		const char* Id() const override { return "physicspainter"; }
-		const char* Title() const override { return "(Physics Painter & Scatter)"; }
+		const char* Title() const override { return m_PanelTitle.c_str(); }
 
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
 
@@ -41,6 +41,7 @@ namespace World
 		static void PaintAt(Scene& scene, const glm::vec3& center, const glm::vec3& normal, PanelHost& host);
 
 	private:
+		std::string m_PanelTitle { "物理画笔与散布" };
 		static inline bool s_Active { false };
 		static inline float s_BrushRadius { 4.0f };
 		static inline int s_BrushDensity { 5 };

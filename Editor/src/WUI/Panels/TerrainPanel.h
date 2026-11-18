@@ -26,7 +26,7 @@ namespace World
 		~TerrainPanel() override = default;
 
 		const char* Id() const override { return "terrain_editor"; }
-		const char* Title() const override { return "3D (Terrain & Landscape)"; }
+		const char* Title() const override { return m_PanelTitle.c_str(); }
 
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
 		bool OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt) override;
@@ -38,7 +38,19 @@ namespace World
 		void SetSculptMode(TerrainSculptMode mode) { m_SculptMode = mode; m_SculptModeIdx = static_cast<int>(mode); }
 
 		TerrainBrushFalloff GetBrushFalloff() const { return m_Falloff; }
-		void SetBrushFalloff(TerrainBrushFalloff falloff) { m_Falloff = falloff; m_FalloffIdx = static_cast<int>(falloff); }
+		void SetBrushFalloff(TerrainBrushFalloff falloff)
+		{
+			m_Falloff = falloff;
+			m_FalloffIdx = static_cast<int>(falloff);
+			switch (falloff)
+			{
+			case TerrainBrushFalloff::Constant: m_BrushFalloffFactor = 0.0f; break;
+			case TerrainBrushFalloff::Smooth:   m_BrushFalloffFactor = 0.5f; break;
+			case TerrainBrushFalloff::Linear:   m_BrushFalloffFactor = 0.7f; break;
+			case TerrainBrushFalloff::Sharp:    m_BrushFalloffFactor = 0.85f; break;
+			default:                            m_BrushFalloffFactor = 0.5f; break;
+			}
+		}
 
 		float GetBrushRadius() const { return m_BrushRadius; }
 		void SetBrushRadius(float radius) { m_BrushRadius = std::clamp(radius, 0.5f, 200.0f); }
@@ -69,6 +81,7 @@ namespace World
 		void RenderSculptTab(Wui::WuiContext& ctx, float startX, float& currentY, float contentWidth, const Wui::WuiTheme& theme, PanelHost& host);
 		void RenderPaintTab(Wui::WuiContext& ctx, float startX, float& currentY, float contentWidth, const Wui::WuiTheme& theme, PanelHost& host);
 		void RenderSettingsTab(Wui::WuiContext& ctx, float startX, float& currentY, float contentWidth, const Wui::WuiTheme& theme, PanelHost& host);
+		void RenderBrushSettings(Wui::WuiContext& ctx, float startX, float& currentY, float contentWidth, const Wui::WuiTheme& theme, const char* idPrefix);
 
 		TerrainToolTab m_ActiveTab { TerrainToolTab::Sculpt };
 		int m_ActiveTabIdx { 0 };
@@ -94,15 +107,13 @@ namespace World
 		int64_t m_WizardResolution { 255 };
 		float m_WizardCellSize { 1.0f };
 		float m_WizardHeightScale { 50.0f };
-
-		float m_RoadWidth { 6.0f };
-		float m_RoadCutDepth { 0.5f };
-		float m_RoadSlopeTransition { 4.0f };
+		int64_t m_ProceduralSeed { 2026 };
 
 		Entity m_BoundEntity;
 		std::shared_ptr<TerrainData> m_Terrain;
 		std::string m_LoadedPath;
 		std::string m_StatusFeedback;
 		bool m_Dirty { false };
+		std::string m_PanelTitle { "地形与地貌" };
 	};
 }

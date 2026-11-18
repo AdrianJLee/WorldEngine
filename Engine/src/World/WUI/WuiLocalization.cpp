@@ -633,16 +633,33 @@ namespace World::Wui
 		const std::string trimmed = raw.substr(first, last - first + 1);
 		if (const auto hit = state.Literals.find(trimmed); hit != state.Literals.end())
 			return hit->second;
+		const auto hasCjkUtf8 = [](std::string_view sv)
+		{
+			for (unsigned char c : sv)
+			{
+				if (c >= 0xE0)
+					return true;
+			}
+			return false;
+		};
 		for (const auto& [prefix, translated] : state.LiteralPrefixes)
 		{
 			if (raw.size() > prefix.size() && raw.compare(0, prefix.size(), prefix) == 0)
-				return translated + raw.substr(prefix.size());
+			{
+				const std::string tail = raw.substr(prefix.size());
+				if (!hasCjkUtf8(tail))
+					return translated + tail;
+			}
 		}
 		for (const auto& [suffix, translated] : state.LiteralSuffixes)
 		{
 			if (raw.size() > suffix.size() &&
 				raw.compare(raw.size() - suffix.size(), suffix.size(), suffix) == 0)
-				return raw.substr(0, raw.size() - suffix.size()) + translated;
+			{
+				const std::string stem = raw.substr(0, raw.size() - suffix.size());
+				if (!hasCjkUtf8(stem))
+					return stem + translated;
+			}
 		}
 		return raw;
 	}

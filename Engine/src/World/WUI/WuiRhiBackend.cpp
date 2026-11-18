@@ -115,6 +115,8 @@ namespace World::Wui
 			m_PhysicalViewport = { static_cast<float>(Application::Get().GetWindow().GetWidth()),
 				static_cast<float>(Application::Get().GetWindow().GetHeight()) };
 		}
+		if (m_PhysicalViewport.x <= 0.0f || m_PhysicalViewport.y <= 0.0f)
+			return false;
 		const float scale = UiScale() > 0.0f ? UiScale() : 1.0f;
 		m_Viewport = m_PhysicalViewport / scale;
 		const double now = glfwGetTime();
@@ -1266,6 +1268,9 @@ namespace World::Wui
 	void WuiRhiBackend::Render(const std::vector<WuiDrawCommand>& commands, const std::vector<WuiDrawCommand>& overlayCommands)
 	{
 		if (!Renderer::GetDevice())
+			return;
+		if (m_PhysicalViewport.x <= 0.0f || m_PhysicalViewport.y <= 0.0f ||
+		    m_Viewport.x <= 0.0f || m_Viewport.y <= 0.0f)
 			return;
 		if (m_DeviceKey && Renderer::GetDevice().get() != m_DeviceKey)
 			WuiTextureRegistry::Get().Clear();

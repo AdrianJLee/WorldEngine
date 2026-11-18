@@ -327,12 +327,12 @@ void WidgetGalleryPanel::DrawTopBar(Wui::WuiContext& ctx, const WbLayout& layout
 			m_PopupOpenNow = true;
 		x += 104.0f;
 
-		if (Wui::Button(ctx, Wui::HashId("wui.workbench.btn.longtext"),
+		if (Wui::Checkbox(ctx, Wui::HashId("wui.workbench.btn.longtext"),
 			{ x, rowY, 132.0f, buttonH },
-			(m_LongText ? "[x] " : "[ ] ") + Wui::Tr("workbench.global.long_text", "Long text stress"),
+			Wui::Tr("workbench.global.long_text", "长文本压测"),
+			m_LongText,
 			theme))
 		{
-			m_LongText = !m_LongText;
 			ctx.RecordOp("gallery", "global", "LongText", m_LongText ? "on" : "off");
 		}
 

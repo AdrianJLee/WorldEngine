@@ -1309,9 +1309,28 @@ bool MenuItem(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string&
 		if (enabled)
 			ctx.RegisterFocusable(id, rect);
 		if (ctx.IsHovered(rect) && enabled)
-			ctx.Commands().push_back({ WuiDrawKind::Rect, rect, theme.ButtonHover, 0.0f });
-		const std::string text = std::string(checked ? "[x] " : "[ ] ") + localizedLabel;
-		ctx.Commands().push_back({ WuiDrawKind::Text, { rect.X + 8.0f, rect.Y + (rect.H - 15.0f) * 0.5f, 0, 0 }, enabled ? theme.Text : theme.TextMuted, 0, 1.0f, text, 15.0f, false });
+			ctx.Commands().push_back({ WuiDrawKind::Rect, rect, theme.ButtonHover, 3.0f });
+
+		// Professional vector check indicator
+		const float boxSize = 14.0f;
+		const WuiRect indicatorBox { rect.X + 6.0f, rect.Y + (rect.H - boxSize) * 0.5f, boxSize, boxSize };
+		if (checked)
+		{
+			ctx.Commands().push_back({ WuiDrawKind::Rect, indicatorBox, enabled ? theme.Accent : theme.ButtonBg, 3.0f });
+			// Two-segment checkmark line
+			const WuiColor checkCol = enabled ? theme.WindowBg : theme.TextDisabled;
+			LineSegment(ctx, { indicatorBox.X + 3.0f, indicatorBox.Y + 7.2f },
+				{ indicatorBox.X + 5.8f, indicatorBox.Y + 10.2f }, checkCol, 1.6f);
+			LineSegment(ctx, { indicatorBox.X + 5.8f, indicatorBox.Y + 10.2f },
+				{ indicatorBox.X + 11.2f, indicatorBox.Y + 3.8f }, checkCol, 1.6f);
+		}
+		else
+		{
+			ctx.Commands().push_back({ WuiDrawKind::RectOutline, indicatorBox, theme.Border, 3.0f, 1.0f });
+		}
+
+		ctx.Commands().push_back({ WuiDrawKind::Text, { rect.X + 26.0f, rect.Y + (rect.H - 15.0f) * 0.5f, 0, 0 },
+			enabled ? theme.Text : theme.TextMuted, 0, 1.0f, localizedLabel, 15.0f, false });
 		DrawFocusRing(ctx, rect, id, theme);
 		if (enabled)
 			ctx.RecordMenuPress(id, rect);

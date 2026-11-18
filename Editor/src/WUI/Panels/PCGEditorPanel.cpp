@@ -1,3 +1,4 @@
+#include "World/WUI/WuiLocalization.h"
 #include "wldpch.h"
 #include "PCGEditorPanel.h"
 #include "World/WUI/WuiWidgets.h"
@@ -260,6 +261,9 @@ namespace World
 
 	void PCGEditorPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host)
 	{
+		if (rect.W <= 16.0f || rect.H <= 16.0f)
+			return;
+		m_PanelTitle = Wui::Tr("panel.pcg.title", "PCG 程序化生成工作台");
 		if (!m_AssetCachesInitialized)
 		{
 			RefreshAssetCaches();
@@ -274,7 +278,7 @@ namespace World
 		const Wui::WuiRect badgeRect { startX, curY, 260.0f, 18.0f };
 		const Wui::WuiColor badgeBg { 0.35f, 0.28f, 0.08f, 0.35f };
 		const Wui::WuiColor badgeBorder { 0.95f, 0.78f, 0.20f, 0.90f };
-		Wui::Badge(ctx, badgeRect, "PCG GRAPH & SPATIAL WORKBENCH", badgeBg, badgeBorder, theme, 10.5f, true, 3.0f);
+		Wui::Badge(ctx, badgeRect, Wui::Tr("panel.pcg.badge", "PCG 空间规则与散布流水线").c_str(), badgeBg, badgeBorder, theme, 10.5f, true, 3.0f);
 		curY += 24.0f;
 
 		auto activeScene = host.GetActiveScene();
@@ -310,7 +314,7 @@ namespace World
 		{
 			const Wui::WuiRect createRect { startX, curY, contentW, 26.0f };
 			if (Wui::Button(ctx, Wui::HashId("pcg.btn.create_entity"), createRect,
-				"PCG (Create PCG Entity)", theme))
+				Wui::Tr("panel.pcg.create_entity", "创建 PCG 空间生成器实体"), theme))
 			{
 				if (activeScene)
 				{
@@ -361,11 +365,11 @@ namespace World
 		curY += 20.0f;
 
 		const std::vector<std::string> tabs = {
-			"(Rules)",
-			"(Scatter)",
-			"(Splines)",
-			"(Scripting)",
-			"(Stats)"
+			Wui::Tr("panel.pcg.tab.rules", "规则管线"),
+			Wui::Tr("panel.pcg.tab.scatter", "散布烘焙"),
+			Wui::Tr("panel.pcg.tab.splines", "道路平整"),
+			Wui::Tr("panel.pcg.tab.scripting", "脚本算子"),
+			Wui::Tr("panel.pcg.tab.telemetry", "遥测指标")
 		};
 		if (Wui::TabBar(ctx, Wui::HashId("pcg.tabs"), { startX, curY, contentW, 28.0f }, tabs, m_ActiveTabIdx, theme))
 		{
@@ -407,7 +411,7 @@ namespace World
 
 	void PCGEditorPanel::RenderRulesTab(Wui::WuiContext& ctx, float startX, float& curY, float contentW, const Wui::WuiTheme& theme, PanelHost& host)
 	{
-		Wui::Label(ctx, { startX, curY + 2.0f }, "(Pure Rule Pipeline)", theme.Accent, theme.FontSizeBody);
+		Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.pcg.rules.title", "纯规则点阵生成管线").c_str(), theme.Accent, theme.FontSizeBody);
 		curY += 24.0f;
 
 		const float halfW = (contentW - theme.PadSmall) * 0.5f;
@@ -422,7 +426,7 @@ namespace World
 		PCGRuleGraphDesc& graph = PCGBiomeGenerator::GetMutableRuleGraph();
 
 		const float btnW4 = (contentW - theme.PadSmall * 4.0f) / 5.0f;
-		if (Wui::Button(ctx, Wui::HashId("pcg.btn.add_layer"), { startX, curY, btnW4, 24.0f }, "+ New Layer", theme))
+		if (Wui::Button(ctx, Wui::HashId("pcg.btn.add_layer"), { startX, curY, btnW4, 24.0f }, Wui::Tr("panel.pcg.rules.add_layer", "+ 新建规则层"), theme))
 		{
 			PCGBiomeLayerDesc newLayer;
 			newLayer.LayerName = "Layer " + std::to_string(graph.Layers.size() + 1);
@@ -438,7 +442,7 @@ namespace World
 			host.MarkDocumentDirty();
 		}
 
-		if (Wui::Button(ctx, Wui::HashId("pcg.btn.save_asset"), { startX + (btnW4 + theme.PadSmall), curY, btnW4, 24.0f }, "Save Asset", theme))
+		if (Wui::Button(ctx, Wui::HashId("pcg.btn.save_asset"), { startX + (btnW4 + theme.PadSmall), curY, btnW4, 24.0f }, Wui::Tr("panel.pcg.rules.save_asset", "保存资产"), theme))
 		{
 			if (m_GraphAssetPath.empty())
 				m_GraphAssetPath = "pcg/custom_rules.wpcggraph";
@@ -459,7 +463,7 @@ namespace World
 			}
 		}
 
-		if (Wui::Button(ctx, Wui::HashId("pcg.btn.load_asset"), { startX + (btnW4 + theme.PadSmall) * 2.0f, curY, btnW4, 24.0f }, "Load Asset", theme))
+		if (Wui::Button(ctx, Wui::HashId("pcg.btn.load_asset"), { startX + (btnW4 + theme.PadSmall) * 2.0f, curY, btnW4, 24.0f }, Wui::Tr("panel.pcg.rules.load_asset", "加载资产"), theme))
 		{
 			if (m_GraphAssetPath.empty())
 			{
@@ -482,7 +486,7 @@ namespace World
 			}
 		}
 
-		if (Wui::Button(ctx, Wui::HashId("pcg.btn.clear_all_layers"), { startX + (btnW4 + theme.PadSmall) * 3.0f, curY, btnW4, 24.0f }, "↺ Clear to Blank", theme))
+		if (Wui::Button(ctx, Wui::HashId("pcg.btn.clear_all_layers"), { startX + (btnW4 + theme.PadSmall) * 3.0f, curY, btnW4, 24.0f }, Wui::Tr("panel.pcg.rules.clear_canvas", "清空画布"), theme))
 		{
 			graph.Layers.clear();
 			m_ExpandedLayerIdx = -1;
@@ -490,14 +494,14 @@ namespace World
 			host.MarkDocumentDirty();
 		}
 
-		if (Wui::Button(ctx, Wui::HashId("pcg.btn.refresh_assets"), { startX + (btnW4 + theme.PadSmall) * 4.0f, curY, btnW4, 24.0f }, "Refresh Assets", theme))
+		if (Wui::Button(ctx, Wui::HashId("pcg.btn.refresh_assets"), { startX + (btnW4 + theme.PadSmall) * 4.0f, curY, btnW4, 24.0f }, Wui::Tr("panel.pcg.rules.refresh_assets", "刷新资产清单"), theme))
 		{
 			RefreshAssetCaches();
 			m_StatusFeedback = "Refreshed the project model and material asset lists.";
 		}
 		curY += 30.0f;
 
-		Wui::Label(ctx, { startX, curY + 2.0f }, "(.wpcggraph):", theme.TextMuted, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.pcg.rules.graph_file", "PCG 规则图资产 (.wpcggraph):").c_str(), theme.TextMuted, theme.FontSizeSmall);
 		auto& graphOptions = m_CachedRuleGraphOptions;
 		int curGraphIdx = 0;
 		for (size_t gi = 0; gi < graphOptions.size(); ++gi)
@@ -555,7 +559,7 @@ namespace World
 		}
 		curY += 26.0f;
 
-		Wui::Label(ctx, { startX, curY + 2.0f }, "(Sample Spacing m) (Jitter):", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.pcg.grid.spacing_jitter", "网格采样间距 (m) 与扰动:").c_str(), theme.Text, theme.FontSizeSmall);
 		curY += 20.0f;
 		if (Wui::DragFloat(ctx, Wui::HashId("pcg.sample_spacing"), { startX, curY, halfW, 22.0f }, graph.SampleSpacing, 0.2f, 0.2f, 50.0f, theme))
 		{
@@ -614,7 +618,7 @@ namespace World
 			const Wui::WuiRect delBtnRect { startX + contentW - 48.0f, cardRowY, 42.0f, 22.0f };
 			auto delTheme = theme;
 			delTheme.Text = Wui::WuiColor{ 0.95f, 0.35f, 0.30f, 1.0f };
-			if (Wui::Button(ctx, Wui::HashId(("pcg.layer.del." + std::to_string(i)).c_str()), delBtnRect, "Delete", delTheme))
+			if (Wui::Button(ctx, Wui::HashId(("pcg.layer.del." + std::to_string(i)).c_str()), delBtnRect, Wui::Tr("panel.pcg.entry.delete", "移除条目").c_str(), delTheme))
 			{
 				layerToDelete = static_cast<int>(i);
 			}
@@ -623,7 +627,7 @@ namespace World
 			{
 				cardRowY += 28.0f;
 
-				Wui::Label(ctx, { startX + 10.0f, cardRowY + 2.0f }, "Layer name:", theme.TextMuted, theme.FontSizeSmall);
+				Wui::Label(ctx, { startX + 10.0f, cardRowY + 2.0f }, Wui::Tr("panel.pcg.layer.name", "图层名称:").c_str(), theme.TextMuted, theme.FontSizeSmall);
 				char nameBuf[128];
 				std::snprintf(nameBuf, sizeof(nameBuf), "%s", layer.LayerName.c_str());
 				std::string nameStr(nameBuf);
@@ -634,12 +638,12 @@ namespace World
 					host.MarkDocumentDirty();
 				}
 
-				Wui::Label(ctx, { startX + 245.0f, cardRowY + 2.0f }, "Priority:", theme.TextMuted, theme.FontSizeSmall);
+				Wui::Label(ctx, { startX + 245.0f, cardRowY + 2.0f }, Wui::Tr("panel.pcg.layer.priority", "计算优先级:").c_str(), theme.TextMuted, theme.FontSizeSmall);
 				Wui::DragFloat(ctx, Wui::HashId(("pcg.layer.prio." + std::to_string(i)).c_str()),
 					{ startX + 295.0f, cardRowY, contentW - 305.0f, 22.0f }, layer.Priority, 0.1f, 0.1f, 10.0f, theme);
 				cardRowY += 26.0f;
 
-				Wui::Label(ctx, { startX + 10.0f, cardRowY + 2.0f }, "Elevation range (m):", theme.TextMuted, theme.FontSizeSmall);
+				Wui::Label(ctx, { startX + 10.0f, cardRowY + 2.0f }, Wui::Tr("panel.pcg.layer.elevation", "海拔高度限制 (m):").c_str(), theme.TextMuted, theme.FontSizeSmall);
 				const float filterHalfW = (contentW - 130.0f) * 0.5f;
 				Wui::DragFloat(ctx, Wui::HashId(("pcg.layer.elev_min." + std::to_string(i)).c_str()),
 					{ startX + 110.0f, cardRowY, filterHalfW, 20.0f }, layer.ElevationBand.Min, 1.0f, -5000.0f, 5000.0f, theme);
@@ -647,14 +651,14 @@ namespace World
 					{ startX + 110.0f + filterHalfW + 4.0f, cardRowY, filterHalfW, 20.0f }, layer.ElevationBand.Max, 1.0f, -5000.0f, 5000.0f, theme);
 				cardRowY += 24.0f;
 
-				Wui::Label(ctx, { startX + 10.0f, cardRowY + 2.0f }, "(deg):", theme.TextMuted, theme.FontSizeSmall);
+				Wui::Label(ctx, { startX + 10.0f, cardRowY + 2.0f }, Wui::Tr("panel.pcg.layer.slope", "最大允许坡度 (°):").c_str(), theme.TextMuted, theme.FontSizeSmall);
 				Wui::DragFloat(ctx, Wui::HashId(("pcg.layer.slope_min." + std::to_string(i)).c_str()),
 					{ startX + 110.0f, cardRowY, filterHalfW, 20.0f }, layer.SlopeDegrees.Min, 0.5f, 0.0f, 90.0f, theme);
 				Wui::DragFloat(ctx, Wui::HashId(("pcg.layer.slope_max." + std::to_string(i)).c_str()),
 					{ startX + 110.0f + filterHalfW + 4.0f, cardRowY, filterHalfW, 20.0f }, layer.SlopeDegrees.Max, 0.5f, 0.0f, 90.0f, theme);
 				cardRowY += 24.0f;
 
-				Wui::Label(ctx, { startX + 10.0f, cardRowY + 2.0f }, "Noise density mask:", theme.TextMuted, theme.FontSizeSmall);
+				Wui::Label(ctx, { startX + 10.0f, cardRowY + 2.0f }, Wui::Tr("panel.pcg.layer.noise", "Perlin 噪声密度掩模:").c_str(), theme.TextMuted, theme.FontSizeSmall);
 				Wui::DragFloat(ctx, Wui::HashId(("pcg.layer.mask_min." + std::to_string(i)).c_str()),
 					{ startX + 110.0f, cardRowY, filterHalfW, 20.0f }, layer.DensityMask.Min, 0.02f, 0.0f, 1.0f, theme);
 				Wui::DragFloat(ctx, Wui::HashId(("pcg.layer.mask_max." + std::to_string(i)).c_str()),
@@ -662,7 +666,7 @@ namespace World
 				cardRowY += 26.0f;
 
 				char entSummary[128];
-				std::snprintf(entSummary, sizeof(entSummary), ": %zu", layer.Entries.size());
+				std::snprintf(entSummary, sizeof(entSummary), "%s: %zu", Wui::Tr("panel.pcg.layer.entry_count", "条目数量").c_str(), layer.Entries.size());
 				Wui::Label(ctx, { startX + 10.0f, cardRowY + 2.0f }, entSummary, theme.Accent, theme.FontSizeSmall);
 
 				if (Wui::Button(ctx, Wui::HashId(("pcg.layer.add_entry." + std::to_string(i)).c_str()),
@@ -691,7 +695,7 @@ namespace World
 					const float innerW = contentW - 28.0f;
 
 					char entTitle[64];
-					std::snprintf(entTitle, sizeof(entTitle), "[%zu] :", j + 1);
+					std::snprintf(entTitle, sizeof(entTitle), "%s %zu:", Wui::Tr("panel.pcg.entry.num", "资产条目").c_str(), j + 1);
 					Wui::Label(ctx, { innerX, entSubY + 2.0f }, entTitle, theme.Text, theme.FontSizeSmall);
 
 					std::string entryName = entry.Name;
@@ -702,7 +706,7 @@ namespace World
 						host.MarkDocumentDirty();
 					}
 
-					Wui::Label(ctx, { innerX + 200.0f, entSubY + 2.0f }, "Weight:", theme.TextMuted, theme.FontSizeSmall);
+					Wui::Label(ctx, { innerX + 200.0f, entSubY + 2.0f }, Wui::Tr("panel.pcg.entry.weight", "生成权重:").c_str(), theme.TextMuted, theme.FontSizeSmall);
 					Wui::DragFloat(ctx, Wui::HashId(("pcg.ent.weight." + std::to_string(i) + "." + std::to_string(j)).c_str()),
 						{ innerX + 235.0f, entSubY, 70.0f, 20.0f }, entry.SelectionWeight, 0.05f, 0.01f, 10.0f, theme);
 
@@ -715,7 +719,7 @@ namespace World
 					}
 					entSubY += 24.0f;
 
-					Wui::Label(ctx, { innerX, entSubY + 2.0f }, "(.wmodel):", theme.TextMuted, theme.FontSizeSmall);
+					Wui::Label(ctx, { innerX, entSubY + 2.0f }, Wui::Tr("panel.pcg.entry.mesh", "静态网格模型:").c_str(), theme.TextMuted, theme.FontSizeSmall);
 					std::string meshPath = entry.MeshAsset.HasPath() ? StringPool::Get().PathOf(entry.MeshAsset.Path) : "";
 					auto& meshOptions = m_CachedMeshOptions;
 					int curMeshIdx = 0;
@@ -755,7 +759,7 @@ namespace World
 					}
 					entSubY += 24.0f;
 
-					Wui::Label(ctx, { innerX, entSubY + 2.0f }, "(.wmat):", theme.TextMuted, theme.FontSizeSmall);
+					Wui::Label(ctx, { innerX, entSubY + 2.0f }, Wui::Tr("panel.pcg.entry.mat", "覆写材质:").c_str(), theme.TextMuted, theme.FontSizeSmall);
 					std::string matPath = entry.MaterialAsset.HasPath() ? StringPool::Get().PathOf(entry.MaterialAsset.Path) : "";
 					auto& matOptions = m_CachedMaterialOptions;
 					int curMatIdx = 0;
@@ -795,13 +799,13 @@ namespace World
 					}
 					entSubY += 24.0f;
 
-					Wui::Label(ctx, { innerX, entSubY + 2.0f }, "(Min/Max):", theme.TextMuted, theme.FontSizeSmall);
+					Wui::Label(ctx, { innerX, entSubY + 2.0f }, Wui::Tr("panel.pcg.entry.scale", "缩放范围 (最小/最大):").c_str(), theme.TextMuted, theme.FontSizeSmall);
 					Wui::DragFloat(ctx, Wui::HashId(("pcg.ent.smin." + std::to_string(i) + "." + std::to_string(j)).c_str()),
 						{ innerX + 90.0f, entSubY, 45.0f, 20.0f }, entry.ScaleRange.x, 0.05f, 0.1f, 5.0f, theme);
 					Wui::DragFloat(ctx, Wui::HashId(("pcg.ent.smax." + std::to_string(i) + "." + std::to_string(j)).c_str()),
 						{ innerX + 140.0f, entSubY, 45.0f, 20.0f }, entry.ScaleRange.y, 0.05f, 0.1f, 5.0f, theme);
 
-					Wui::Label(ctx, { innerX + 195.0f, entSubY + 2.0f }, "Align to ground normal:", theme.TextMuted, theme.FontSizeSmall);
+					Wui::Label(ctx, { innerX + 195.0f, entSubY + 2.0f }, Wui::Tr("panel.pcg.entry.align_normal", "贴合地面法线:").c_str(), theme.TextMuted, theme.FontSizeSmall);
 					Wui::DragFloat(ctx, Wui::HashId(("pcg.ent.align." + std::to_string(i) + "." + std::to_string(j)).c_str()),
 						{ innerX + 250.0f, entSubY, 45.0f, 20.0f }, entry.AlignToNormal, 0.05f, 0.0f, 1.0f, theme);
 
@@ -838,12 +842,12 @@ namespace World
 
 	void PCGEditorPanel::RenderScatterTab(Wui::WuiContext& ctx, float startX, float& curY, float contentW, const Wui::WuiTheme& theme, PanelHost& host)
 	{
-		Wui::Label(ctx, { startX, curY + 2.0f }, "Spatial Scatter and Bake Pipeline", theme.Accent, theme.FontSizeBody);
+		Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.pcg.scatter.title", "空间点云散布与烘焙管线").c_str(), theme.Accent, theme.FontSizeBody);
 		curY += 24.0f;
 
 		const float halfW = (contentW - theme.PadSmall) * 0.5f;
 
-		Wui::Label(ctx, { startX, curY + 2.0f }, "Global density multiplier:", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.pcg.scatter.density", "全局散布密度乘数:").c_str(), theme.Text, theme.FontSizeSmall);
 		if (Wui::DragFloat(ctx, Wui::HashId("pcg.density_mult"), { startX + 130.0f, curY, halfW - 130.0f, 22.0f }, m_DensityMultiplier, 0.1f, 0.05f, 10.0f, theme))
 		{
 			m_DensityMultiplier = std::clamp(m_DensityMultiplier, 0.05f, 10.0f);
@@ -856,7 +860,7 @@ namespace World
 			host.MarkDocumentDirty();
 		}
 
-		Wui::Label(ctx, { startX + halfW + theme.PadSmall, curY + 2.0f }, "Scale variation:", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX + halfW + theme.PadSmall, curY + 2.0f }, Wui::Tr("panel.pcg.scatter.scale_var", "随机缩放扰动度:").c_str(), theme.Text, theme.FontSizeSmall);
 		Wui::DragFloat(ctx, Wui::HashId("pcg.scale_mult"), { startX + halfW + theme.PadSmall + 95.0f, curY, halfW - 95.0f, 22.0f }, m_ScaleMultiplier, 0.05f, 0.2f, 3.0f, theme);
 		curY += 26.0f;
 
@@ -869,7 +873,7 @@ namespace World
 		}
 		curY += 28.0f;
 
-		if (Wui::Button(ctx, Wui::HashId("pcg.btn.generate_cloud"), { startX, curY, halfW, 26.0f }, "1. (Preview)", theme))
+		if (Wui::Button(ctx, Wui::HashId("pcg.btn.generate_cloud"), { startX, curY, halfW, 26.0f }, Wui::Tr("panel.pcg.scatter.btn_preview", "1. 解算点云实时预览"), theme))
 		{
 			auto activeScene = host.GetActiveScene();
 			if (activeScene)
@@ -905,7 +909,7 @@ namespace World
 			}
 		}
 
-		if (Wui::Button(ctx, Wui::HashId("pcg.btn.bake_foliage"), { startX + halfW + theme.PadSmall, curY, halfW, 26.0f }, "2. (Bake)", theme))
+		if (Wui::Button(ctx, Wui::HashId("pcg.btn.bake_foliage"), { startX + halfW + theme.PadSmall, curY, halfW, 26.0f }, Wui::Tr("panel.pcg.scatter.btn_bake", "2. 烘焙到植被层"), theme))
 		{
 			auto activeScene = host.GetActiveScene();
 			if (activeScene)
@@ -948,7 +952,7 @@ namespace World
 			}
 		}
 
-		if (Wui::Button(ctx, Wui::HashId("pcg.btn.clear_all"), { startX + halfW + theme.PadSmall, curY, halfW, 24.0f }, "↺ Clear All Instances and Point Clouds", theme))
+		if (Wui::Button(ctx, Wui::HashId("pcg.btn.clear_all"), { startX + halfW + theme.PadSmall, curY, halfW, 24.0f }, Wui::Tr("panel.pcg.scatter.btn_clear_all", "清空全场景植被与点云"), theme))
 		{
 			auto activeScene = host.GetActiveScene();
 			if (activeScene)
@@ -970,19 +974,19 @@ namespace World
 
 	void PCGEditorPanel::RenderSplineRoadsTab(Wui::WuiContext& ctx, float startX, float& curY, float contentW, const Wui::WuiTheme& theme, PanelHost& host)
 	{
-		Wui::Label(ctx, { startX, curY + 2.0f }, "Automatic terrain cut/fill and corridor clearing along spline roads", theme.Accent, theme.FontSizeBody);
+		Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.pcg.road.title", "样条线道路沿线地形开挖与平整").c_str(), theme.Accent, theme.FontSizeBody);
 		curY += 24.0f;
 
 		const float halfW = (contentW - theme.PadSmall) * 0.5f;
 
-		Wui::Label(ctx, { startX, curY + 2.0f }, "(Road Width m):", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.pcg.road.width", "道路平整宽度 (m):").c_str(), theme.Text, theme.FontSizeSmall);
 		Wui::DragFloat(ctx, Wui::HashId("pcg.road.width"), { startX + 130.0f, curY, halfW - 130.0f, 22.0f }, m_RoadWidth, 0.5f, 1.0f, 50.0f, theme);
 
-		Wui::Label(ctx, { startX + halfW + theme.PadSmall, curY + 2.0f }, "(Cut Depth m):", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX + halfW + theme.PadSmall, curY + 2.0f }, Wui::Tr("panel.pcg.road.depth", "最大开挖/填方深度 (m):").c_str(), theme.Text, theme.FontSizeSmall);
 		Wui::DragFloat(ctx, Wui::HashId("pcg.road.cut"), { startX + halfW + theme.PadSmall + 130.0f, curY, halfW - 130.0f, 22.0f }, m_RoadCutDepth, 0.1f, 0.0f, 10.0f, theme);
 		curY += 26.0f;
 
-		Wui::Label(ctx, { startX, curY + 2.0f }, "Cut/fill transition width (m):", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.pcg.road.transition", "开挖填方过渡带宽度 (m):").c_str(), theme.Text, theme.FontSizeSmall);
 		Wui::DragFloat(ctx, Wui::HashId("pcg.road.slope"), { startX + 130.0f, curY, halfW - 130.0f, 22.0f }, m_RoadSlopeTransition, 0.5f, 0.5f, 30.0f, theme);
 
 		bool clearFoliage = m_ClearFoliageOnRoad;
@@ -1059,7 +1063,7 @@ namespace World
 		Wui::Label(ctx, { startX + 12.0f, curY + 32.0f }, "PCG attribute set and Luau script.", theme.TextMuted, theme.FontSizeSmall);
 		curY += 74.0f;
 
-		Wui::Label(ctx, { startX, curY + 2.0f }, "(.luau):", theme.TextMuted, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.pcg.script.file", "Luau 脚本文件 (.luau):").c_str(), theme.TextMuted, theme.FontSizeSmall);
 		Wui::TextField(ctx, Wui::HashId("pcg.script.path"), { startX + 180.0f, curY, contentW - 280.0f, 22.0f }, m_ScriptOperatorPath, theme);
 		if (Wui::Button(ctx, Wui::HashId("pcg.btn.pick_script"), { startX + contentW - 95.0f, curY, 95.0f, 22.0f }, "Select script...", theme))
 		{
@@ -1074,7 +1078,7 @@ namespace World
 		curY += 28.0f;
 
 		const float halfW = (contentW - theme.PadSmall) * 0.5f;
-		if (Wui::Button(ctx, Wui::HashId("pcg.script.gen_template"), { startX, curY, halfW, 26.0f }, "(Template)", theme))
+		if (Wui::Button(ctx, Wui::HashId("pcg.script.gen_template"), { startX, curY, halfW, 26.0f }, Wui::Tr("panel.pcg.script.gen_template", "生成脚本模板").c_str(), theme))
 		{
 			if (m_ScriptOperatorPath.empty())
 				m_ScriptOperatorPath = "scripts/pcg/custom_filter.luau";
@@ -1108,14 +1112,14 @@ namespace World
 			host.MarkDocumentDirty();
 		}
 
-		if (Wui::Button(ctx, Wui::HashId("pcg.script.execute"), { startX + halfW + theme.PadSmall, curY, halfW, 26.0f }, "▶ (Execute)", theme))
+		if (Wui::Button(ctx, Wui::HashId("pcg.script.execute"), { startX + halfW + theme.PadSmall, curY, halfW, 26.0f }, Wui::Tr("panel.pcg.script.execute", "执行脚本算子过滤"), theme))
 		{
 			m_StatusFeedback = "Operator executed: dynamic attributes are ready and the point cloud was filtered by the script contract!";
 			host.MarkDocumentDirty();
 		}
 		curY += 32.0f;
 
-		Wui::Label(ctx, { startX, curY + 2.0f }, "(PCGAttributeSet):", theme.Accent, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.pcg.script.attr_title", "PCG 属性集 (PCGAttributeSet):").c_str(), theme.Accent, theme.FontSizeSmall);
 		curY += 22.0f;
 
 		const Wui::WuiRect attrCard { startX, curY, contentW, 64.0f };
@@ -1137,13 +1141,13 @@ void PCGEditorPanel::RenderTelemetryTab(Wui::WuiContext& ctx, float startX, floa
 		curY += 24.0f;
 
 		char countBuf[128];
-		std::snprintf(countBuf, sizeof(countBuf), ": %zu", m_CachedPoints.size());
+		std::snprintf(countBuf, sizeof(countBuf), "%s: %zu", Wui::Tr("panel.pcg.telemetry.pts", "当前生成点数").c_str(), m_CachedPoints.size());
 		Wui::Label(ctx, { startX, curY }, countBuf, theme.Text, theme.FontSizeSmall);
 		curY += 22.0f;
 
 		const auto& graph = PCGBiomeGenerator::GetActiveRuleGraph();
 		char layerBuf[128];
-		std::snprintf(layerBuf, sizeof(layerBuf), ": %zu", graph.Layers.size());
+		std::snprintf(layerBuf, sizeof(layerBuf), "%s: %zu", Wui::Tr("panel.pcg.telemetry.layers", "规则图层数量").c_str(), graph.Layers.size());
 		Wui::Label(ctx, { startX, curY }, layerBuf, theme.TextMuted, theme.FontSizeSmall);
 		curY += 22.0f;
 	}

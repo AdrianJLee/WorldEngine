@@ -1,3 +1,4 @@
+#include "World/WUI/WuiLocalization.h"
 #include "wldpch.h"
 #include "WUI/Panels/PhysicsPainterPanel.h"
 
@@ -21,6 +22,9 @@ namespace World
 
 	void PhysicsPainterPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host)
 	{
+		if (rect.W <= 16.0f || rect.H <= 16.0f)
+			return;
+		m_PanelTitle = Wui::Tr("panel.physics_painter.title", "物理画笔与散布");
 		const Wui::WuiTheme& theme = host.Theme();
 		const float pad = 8.0f;
 		const float startX = rect.X + pad;
@@ -35,23 +39,23 @@ namespace World
 		Wui::HighlightOutline(ctx, bannerRect, s_Active ? theme.Success : theme.Border, 4.0f, 1.0f);
 
 		const std::string statusTitle = s_Active
-			? "[ACTIVE] Click the viewport to scatter objects on the terrain or meshes"
-			: "[INACTIVE] Click the button on the right to enable viewport painting";
+			? Wui::Tr("panel.physics_painter.status.active", "[已激活] 点击视口可在地面或网格上投射散布物体")
+			: Wui::Tr("panel.physics_painter.status.inactive", "[未激活] 点击右侧按钮开启视口画笔");
 		Wui::Label(ctx, { bannerRect.X + 10.0f, bannerRect.Y + 10.0f }, statusTitle,
 			s_Active ? theme.Success : theme.TextMuted, 13.0f);
 
 		const float toggleBtnW = 100.0f;
 		const Wui::WuiRect toggleBtnRect { bannerRect.X + bannerRect.W - toggleBtnW - 6.0f, bannerRect.Y + 6.0f, toggleBtnW, 24.0f };
 		if (Wui::Button(ctx, Wui::HashId("painter.toggle_btn"), toggleBtnRect,
-			s_Active ? "Disable Brush" : "Enable Brush", theme))
+			s_Active ? Wui::Tr("panel.physics_painter.btn.disable", "停用画笔") : Wui::Tr("panel.physics_painter.btn.enable", "开启画笔"), theme))
 		{
 			s_Active = !s_Active;
 		}
-		Wui::Tooltip(ctx, toggleBtnRect, "Toggle the viewport ground-raycast scatter brush");
+		Wui::Tooltip(ctx, toggleBtnRect, Wui::Tr("panel.physics_painter.btn.toggle_tip", "切换视口地面射线拾取散布画笔状态"));
 		curY += 44.0f;
 
 		const float cardPad = 8.0f;
-		Wui::Label(ctx, { startX, curY }, "(Brush Specifications)", theme.Accent, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY }, Wui::Tr("panel.physics_painter.brush.title", "画笔规格参数"), theme.Accent, theme.FontSizeSmall);
 		curY += 20.0f;
 
 		const Wui::WuiRect brushCardRect { startX, curY, contentW, 90.0f };
@@ -62,7 +66,7 @@ namespace World
 		const float labelW = 110.0f;
 		const float fieldW = brushCardRect.W - cardPad * 2.0f - labelW - 4.0f;
 
-		Wui::Label(ctx, { brushCardRect.X + cardPad, bY + 3.0f }, "(Radius):", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { brushCardRect.X + cardPad, bY + 3.0f }, Wui::Tr("panel.physics_painter.brush.radius", "画笔半径 (m):"), theme.Text, theme.FontSizeSmall);
 		float rad = s_BrushRadius;
 		if (Wui::DragFloat(ctx, Wui::HashId("painter.brush_radius"),
 			{ brushCardRect.X + cardPad + labelW, bY, fieldW, 22.0f }, rad, 0.2f, 0.5f, 50.0f, theme))
@@ -72,7 +76,7 @@ namespace World
 		Wui::Tooltip(ctx, { brushCardRect.X + cardPad + labelW, bY, fieldW, 22.0f }, "Ground ring and scatter radius (0.5 ~ 50 m)");
 		bY += 26.0f;
 
-		Wui::Label(ctx, { brushCardRect.X + cardPad, bY + 3.0f }, "(Count):", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { brushCardRect.X + cardPad, bY + 3.0f }, Wui::Tr("panel.physics_painter.brush.count", "单次散布数量:"), theme.Text, theme.FontSizeSmall);
 		int64_t dens = s_BrushDensity;
 		if (Wui::DragInt(ctx, Wui::HashId("painter.brush_density"),
 			{ brushCardRect.X + cardPad + labelW, bY, fieldW, 22.0f }, dens, 1, 30, theme))
@@ -82,7 +86,7 @@ namespace World
 		Wui::Tooltip(ctx, { brushCardRect.X + cardPad + labelW, bY, fieldW, 22.0f }, "Entities spawned per viewport click (1 ~ 30)");
 		bY += 26.0f;
 
-		Wui::Label(ctx, { brushCardRect.X + cardPad, bY + 3.0f }, "(Slope):", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { brushCardRect.X + cardPad, bY + 3.0f }, Wui::Tr("panel.physics_painter.brush.slope", "最大着陆坡度 (度):"), theme.Text, theme.FontSizeSmall);
 		float slope = s_MaxSlope;
 		if (Wui::DragFloat(ctx, Wui::HashId("painter.max_slope"),
 			{ brushCardRect.X + cardPad + labelW, bY, fieldW, 22.0f }, slope, 0.5f, 0.0f, 60.0f, theme))
@@ -92,7 +96,7 @@ namespace World
 		Wui::Tooltip(ctx, { brushCardRect.X + cardPad + labelW, bY, fieldW, 22.0f }, "Maximum landing slope (steeper placements are discarded)");
 		curY += brushCardRect.H + 12.0f;
 
-		Wui::Label(ctx, { startX, curY }, "(Transform Variation)", theme.Accent, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY }, Wui::Tr("panel.physics_painter.transform.title", "空间变换随机扰动"), theme.Accent, theme.FontSizeSmall);
 		curY += 20.0f;
 
 		const Wui::WuiRect orientCardRect { startX, curY, contentW, 116.0f };
@@ -104,7 +108,7 @@ namespace World
 		bool randYaw = s_RandomYaw;
 		if (Wui::Checkbox(ctx, Wui::HashId("painter.rand_yaw"),
 			{ orientCardRect.X + cardPad, oY, orientCardRect.W - cardPad * 2.0f, 22.0f },
-			"(Random Yaw 0~360°)", randYaw, theme))
+			Wui::Tr("panel.physics_painter.transform.random_yaw", "随机水平旋转 (0~360° 偏航)"), randYaw, theme))
 		{
 			s_RandomYaw = randYaw;
 		}
@@ -114,14 +118,14 @@ namespace World
 		bool alignNorm = s_AlignToNormal;
 		if (Wui::Checkbox(ctx, Wui::HashId("painter.align_normal"),
 			{ orientCardRect.X + cardPad, oY, orientCardRect.W - cardPad * 2.0f, 22.0f },
-			"(Align to Surface Normal)", alignNorm, theme))
+			Wui::Tr("panel.physics_painter.transform.align_normal", "自动贴合地表坡度法线"), alignNorm, theme))
 		{
 			s_AlignToNormal = alignNorm;
 		}
 		Wui::Tooltip(ctx, { orientCardRect.X + cardPad, oY, orientCardRect.W - cardPad * 2.0f, 22.0f }, "Orient the object so its base aligns with the terrain or slope normal");
 		oY += 26.0f;
 
-		Wui::Label(ctx, { orientCardRect.X + cardPad, oY + 3.0f }, "(Scale):", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { orientCardRect.X + cardPad, oY + 3.0f }, Wui::Tr("panel.physics_painter.transform.scale_range", "统一缩放区间:"), theme.Text, theme.FontSizeSmall);
 		const float halfFieldW = (fieldW - 6.0f) * 0.5f;
 		float scMin = s_ScaleMin;
 		float scMax = s_ScaleMax;
@@ -138,7 +142,7 @@ namespace World
 		Wui::Tooltip(ctx, { orientCardRect.X + cardPad + labelW, oY, fieldW, 22.0f }, "Random uniform scale range applied at spawn");
 		curY += orientCardRect.H + 12.0f;
 
-		Wui::Label(ctx, { startX, curY }, "(Scatter Preset / Model)", theme.Accent, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY }, Wui::Tr("panel.physics_painter.model.title", "散布预设与模型"), theme.Accent, theme.FontSizeSmall);
 		curY += 20.0f;
 
 		const Wui::WuiRect modelCardRect { startX, curY, contentW, 64.0f };
@@ -146,10 +150,10 @@ namespace World
 		Wui::HighlightOutline(ctx, modelCardRect, theme.Border, 4.0f, 1.0f);
 
 		const std::vector<std::string> modelOptions = {
-			"Whitebox Rock ",
-			"Whitebox Crate ",
-			"Whitebox Pillar ",
-			"Custom Model Asset "
+			Wui::Tr("panel.physics_painter.model.opt_rock", "白盒岩石"),
+			Wui::Tr("panel.physics_painter.model.opt_crate", "白盒木箱"),
+			Wui::Tr("panel.physics_painter.model.opt_pillar", "白盒石柱"),
+			Wui::Tr("panel.physics_painter.model.opt_custom", "自定义模型资产")
 		};
 
 		int modelIdx = s_PresetModelIdx;
@@ -164,7 +168,7 @@ namespace World
 		if (s_PresetModelIdx == 3)
 		{
 			const Wui::WuiRect pickBtnRect { modelCardRect.X + cardPad, modelCardRect.Y + cardPad + 26.0f, modelCardRect.W - cardPad * 2.0f, 22.0f };
-			const std::string btnLabel = s_CustomModelPath.empty() ? "(.wmodel)..." : s_CustomModelPath;
+			const std::string btnLabel = s_CustomModelPath.empty() ? Wui::Tr("panel.physics_painter.model.pick_btn", "选择模型资产 (.wmodel)...") : s_CustomModelPath;
 			if (Wui::Button(ctx, Wui::HashId("painter.pick_custom_model"), pickBtnRect, btnLabel.c_str(), theme))
 			{
 				host.OpenAssetPicker("Select Scatter Model Asset", AssetCategory::Mesh,
@@ -175,12 +179,12 @@ namespace World
 		curY += modelCardRect.H + 12.0f;
 
 		char statBuf[128];
-		std::snprintf(statBuf, sizeof(statBuf), ": %zu", s_TotalPaintedCount);
+		std::snprintf(statBuf, sizeof(statBuf), "%s: %zu", Wui::Tr("panel.physics_painter.stat.painted", "本次会话已散布实体").c_str(), s_TotalPaintedCount);
 		Wui::Label(ctx, { startX, curY + 2.0f }, statBuf, theme.TextMuted, theme.FontSizeSmall);
 
 		const float clearBtnW = 120.0f;
 		const Wui::WuiRect clearBtnRect { startX + contentW - clearBtnW, curY, clearBtnW, 22.0f };
-		if (Wui::Button(ctx, Wui::HashId("painter.clear_btn"), clearBtnRect, "Clear All Scattered", theme))
+		if (Wui::Button(ctx, Wui::HashId("painter.clear_btn"), clearBtnRect, Wui::Tr("panel.physics_painter.btn.clear", "清空全部已画物体"), theme))
 		{
 			Ref<Scene> sc = host.GetActiveScene();
 			if (sc)

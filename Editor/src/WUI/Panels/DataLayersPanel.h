@@ -13,7 +13,7 @@ namespace World
 	{
 	public:
 		const char* Id() const override { return "data_layers"; }
-		const char* Title() const override { return "Data Layers"; }
+		const char* Title() const override { return m_PanelTitle.c_str(); }
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
 
 	private:
@@ -25,5 +25,6 @@ namespace World
 		std::string m_NewLayerName;
 		std::string m_Error;
 		std::string m_Notice;
+		std::string m_PanelTitle { "数据层" };
 	};
 }

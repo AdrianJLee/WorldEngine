@@ -103,6 +103,10 @@ namespace World
 
 	void OpenGLFramebuffer::Resize(uint32_t width, uint32_t height)
 	{
+		if (width == 0 || height == 0)
+			return;
+		if (m_Specification.Width == width && m_Specification.Height == height)
+			return;
 		m_Specification.Width = width;
 		m_Specification.Height = height;
 		Invalidate();
@@ -110,6 +114,8 @@ namespace World
 
 	void OpenGLFramebuffer::Invalidate()
 	{
+		if (m_Specification.Width == 0 || m_Specification.Height == 0)
+			return;
 		if (m_RendererID)
 		{
 			glDeleteFramebuffers(1, &m_RendererID);

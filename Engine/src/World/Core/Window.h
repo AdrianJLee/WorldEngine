@@ -74,6 +74,7 @@ namespace World
 		virtual void Minimize() = 0;
 		virtual void MaximizeOrRestore() = 0;
 		virtual bool IsMaximized() const = 0;
+		virtual bool IsMinimized() const { return false; }
 
 		virtual std::string GetClipboardText() const { return std::string(); }
 		virtual void SetClipboardText(const std::string& text) { (void)text; }

@@ -748,6 +748,8 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 		{ "2d", "2D Sprites & Tiles", { "sprite_atlas", "sprite_animation", "tilemap", "ruletile" } },
 		{ "audio", "Audio System", { "sound_event", "audio_shader", "sound_synth" } },
 		{ "physics", "Physics & Math", { "physics_material", "curve" } },
+		{ "animation", "3D Animation & Skeleton", { "animgraph", "animation_clip", "skeleton" } },
+		{ "pcg", "PCG & Procedural", { "pcggraph" } },
 		{ "ai", "AI & Behavior Tree", { "behaviortree", "blackboard", "eqsquery" } },
 		{ "script", "Scripts & Logic", { "script" } },
 		{ "ui", "User Interface", { "ui" } }
@@ -786,10 +788,15 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 		if (subPanel.X + subPanel.W > clampArea.X + clampArea.W - 4.0f)
 			subPanel.X = parentRow.X - subPanel.W + 2.0f;
 		subPanel.X = std::max(clampArea.X + 4.0f, std::min(subPanel.X, clampArea.X + clampArea.W - subPanel.W - 4.0f));
+		if (subPanel.Y + subPanel.H > clampArea.Y + clampArea.H - 4.0f)
+			subPanel.Y = std::max(clampArea.Y + 4.0f, parentRow.Y + parentRow.H - subPanel.H + 2.0f);
 		subPanel.Y = std::max(clampArea.Y + 4.0f, std::min(subPanel.Y, clampArea.Y + clampArea.H - subPanel.H - 4.0f));
 
 		Wui::DrawPanelSurface(ctx, subPanel, theme);
 		ctx.RegisterOverlayRect(subPanel);
+
+		const Wui::WuiRect subClip { subPanel.X + 1.0f, subPanel.Y + 1.0f, subPanel.W - 2.0f, subPanel.H - 2.0f };
+		Wui::ClipScope subClipScope(ctx, subClip);
 
 		const std::string tooltip = Wui::Tr("panel.content_browser.new.tooltip", "Create in the current folder");
 
@@ -845,14 +852,6 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 		if (allTypes.empty()) return {};
 
 		const float itemH = 22.0f;
-		float menuW = 240.0f;
-		menuW = std::max(menuW, ctx.MeasureTextWidth(Wui::Tr("asset.type.folder", "Folder"), 15.0f) + 28.0f);
-		for (const auto& cat : s_NewAssetCategories)
-		{
-			const std::string catLabel = Wui::Tr(("panel.content_browser.new.cat." + cat.Id).c_str(), cat.Label.c_str()) + "  ▶";
-			menuW = std::max(menuW, ctx.MeasureTextWidth(catLabel, 15.0f) + 28.0f);
-		}
-		menuW = std::min(menuW, std::max(240.0f, clampArea.W - 12.0f));
 
 		std::vector<const AssetTypeDesc*> uncategorized;
 		std::set<std::string> categorizedIds;
@@ -870,8 +869,25 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 			}
 		}
 
-		const size_t totalVisualRows = 1 + 1 + s_NewAssetCategories.size() + uncategorized.size();
-		const float totalDesiredH = static_cast<float>(totalVisualRows) * itemH + 12.0f;
+		float menuW = 240.0f;
+		menuW = std::max(menuW, ctx.MeasureTextWidth(Wui::Tr("asset.type.folder", "Folder"), 15.0f) + 28.0f);
+		for (const auto& cat : s_NewAssetCategories)
+		{
+			const std::string catLabel = Wui::Tr(("panel.content_browser.new.cat." + cat.Id).c_str(), cat.Label.c_str()) + "  ▶";
+			menuW = std::max(menuW, ctx.MeasureTextWidth(catLabel, 15.0f) + 28.0f);
+		}
+		for (const auto* desc : uncategorized)
+		{
+			const std::string label = Wui::Tr(("asset.type." + desc->Id).c_str(), desc->Label.c_str());
+			menuW = std::max(menuW, ctx.MeasureTextWidth(label, 15.0f) + 28.0f);
+		}
+		menuW = std::min(menuW, std::max(240.0f, clampArea.W - 12.0f));
+
+		const size_t catCount = s_NewAssetCategories.size();
+		const size_t uncatCount = uncategorized.size();
+		// Folder (22px) + Divider (6px) + Categories (N*22px) + Uncategorized Divider (6px if any) + Uncategorized (M*22px) + padding (8px)
+		const float totalDesiredH = 22.0f + 6.0f + static_cast<float>(catCount + uncatCount) * itemH
+			+ (uncatCount > 0 ? 6.0f : 0.0f) + 8.0f;
 
 		const float maxAllowedH = std::min(totalDesiredH, std::max(120.0f, clampArea.H - 12.0f));
 
@@ -880,6 +896,10 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 		if (panel.X + panel.W > clampArea.X + clampArea.W - 4.0f)
 			panel.X = parentMenu.X - panel.W + 4.0f;
 		panel.X = std::max(clampArea.X + 4.0f, std::min(panel.X, clampArea.X + clampArea.W - panel.W - 4.0f));
+
+		// Intelligently flip upwards if overflowing clampArea bottom
+		if (panel.Y + panel.H > clampArea.Y + clampArea.H - 4.0f)
+			panel.Y = std::max(clampArea.Y + 4.0f, parentMenu.Y + parentMenu.H - panel.H);
 		panel.Y = std::max(clampArea.Y + 4.0f, std::min(panel.Y, clampArea.Y + clampArea.H - panel.H - 4.0f));
 
 		Wui::DrawPanelSurface(ctx, panel, theme);
@@ -892,6 +912,13 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 		}
 
 		float curY = panel.Y + 4.0f - m_NewAssetScrollY;
+
+		std::optional<Wui::ClipScope> menuClipScope;
+		if (panel.H < totalDesiredH)
+		{
+			const Wui::WuiRect menuClip { panel.X + 1.0f, panel.Y + 1.0f, panel.W - 2.0f, panel.H - 2.0f };
+			menuClipScope.emplace(ctx, menuClip);
+		}
 
 		{
 			const Wui::WuiRect row { panel.X + 4.0f, curY, panel.W - 8.0f, itemH };
@@ -907,7 +934,7 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 					m_NewMenuOwner = 0;
 					m_ActiveNewAssetCategory.clear();
 					ctx.CloseAllPopups();
-					return panel;
+return panel;
 				}
 				if (ctx.IsHovered(row))
 				{
@@ -955,6 +982,16 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 			curY += itemH;
 		}
 
+		if (uncatCount > 0)
+		{
+			const float divY = curY + 2.0f;
+			if (divY > panel.Y && divY < panel.Y + panel.H)
+			{
+				Wui::LineSegment(ctx, { panel.X + 8.0f, divY }, { panel.X + panel.W - 8.0f, divY }, theme.Border, 1.0f);
+			}
+			curY += 6.0f;
+		}
+
 		for (size_t uIdx = 0; uIdx < uncategorized.size(); ++uIdx)
 		{
 			const auto* desc = uncategorized[uIdx];
@@ -962,6 +999,10 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 
 			if (row.Y + row.H > panel.Y && row.Y < panel.Y + panel.H)
 			{
+				if (ctx.IsHovered(row))
+				{
+					m_ActiveNewAssetCategory.clear();
+				}
 				const std::string label = Wui::Tr(("asset.type." + desc->Id).c_str(), desc->Label.c_str());
 				const Wui::WuiId itemId = Wui::HashId((std::string(idPrefix) + "uncat." + desc->Id).c_str());
 				if (Wui::MenuItem(ctx, itemId, row, label, true, theme))
@@ -972,11 +1013,13 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 					m_NewMenuOwner = 0;
 					m_ActiveNewAssetCategory.clear();
 					ctx.CloseAllPopups();
-					return panel;
+return panel;
 				}
 			}
 			curY += itemH;
 		}
+
+		menuClipScope.reset();
 
 		Wui::WuiRect totalBounds = panel;
 		if (!m_ActiveNewAssetCategory.empty() && !activeSubmenuTypeIds.empty())

@@ -26,7 +26,7 @@ namespace World
 		~PCGEditorPanel() override = default;
 
 		const char* Id() const override { return "pcg_editor"; }
-		const char* Title() const override { return "PCG (PCG Graph Workbench)"; }
+		const char* Title() const override { return m_PanelTitle.c_str(); }
 
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
 
@@ -80,5 +80,6 @@ namespace World
 		std::vector<std::string> m_CachedRuleGraphOptions;
 		std::vector<std::string> m_CachedScriptOptions;
 		bool m_AssetCachesInitialized { false };
+		std::string m_PanelTitle { "PCG 程序化生成工作台" };
 	};
 }

@@ -233,7 +233,7 @@ namespace World
 				{
 					for (uint32_t z = 0; z < height; ++z)
 						for (uint32_t x = 0; x < w; ++x)
-							m_Terrain->SetHeight(x, z, h[z * w + x]);
+							m_Terrain->SetHeight(x, z, h[z * w + x] * m_Terrain->GetHeightScale());
 				}
 				if (s.size() == m_Terrain->GetSplatmapBuffer().size())
 				{
@@ -458,6 +458,8 @@ namespace World
 
 	void ViewportPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost&)
 	{
+		if (rect.W <= 16.0f || rect.H <= 16.0f)
+			return;
 		const Wui::WuiTheme& theme = m_Host.Theme();
 		m_Host.SetViewportRect(rect);
 
@@ -984,7 +986,7 @@ namespace World
 		// View Popup: Camera projection, viewpoints, rotation lock, and view reset
 		const Wui::WuiId viewPopup = Wui::HashId("viewport.view.popup");
 		Wui::WuiRect parentPanelView {};
-		if (Wui::BeginAutoPopup(ctx, viewPopup, { viewButton.X, leftIslandRect.Y + leftIslandRect.H + 3.0f }, 240.0f, &parentPanelView, theme, 6.0f, 150.0f))
+		if (Wui::BeginAutoPopup(ctx, viewPopup, { viewButton.X, leftIslandRect.Y + leftIslandRect.H + 3.0f }, 240.0f, &parentPanelView, theme, 4.0f, 150.0f))
 		{
 			const Wui::WuiRect parentPanel = parentPanelView;
 			const float rowH = 22.0f;
@@ -1100,7 +1102,7 @@ namespace World
 		Wui::WuiRect parentPanelShow {};
 		if (Wui::BeginAutoPopup(ctx, showPopup,
 			{ showButton.W > 0.0f ? showButton.X : (viewButton.X + viewButton.W + 3.0f), leftIslandRect.Y + leftIslandRect.H + 3.0f },
-			246.0f, &parentPanelShow, theme, 6.0f, 240.0f))
+			246.0f, &parentPanelShow, theme, 4.0f, 240.0f))
 		{
 			const Wui::WuiRect parentPanel = parentPanelShow;
 			const float rowH = 22.0f;
@@ -1339,7 +1341,7 @@ namespace World
 		Wui::WuiRect modePanel {};
 		if (Wui::BeginAutoPopup(ctx, modePopup,
 			{ modeButton.W > 0.0f ? modeButton.X : (leftIslandRect.X + 100.0f), leftIslandRect.Y + leftIslandRect.H + 3.0f },
-			265.0f, &modePanel, theme, 6.0f, 156.0f))
+			265.0f, &modePanel, theme, 4.0f, 156.0f))
 		{
 			const Wui::WuiRect panel = modePanel;
 			const float rowH = 24.0f;
@@ -1405,7 +1407,7 @@ namespace World
 		Wui::WuiRect gizmoPanel {};
 		if (Wui::BeginAutoPopup(ctx, gizmoPopup,
 			{ gizmoButton.W > 0.0f ? gizmoButton.X : (leftIslandRect.X + 180.0f), leftIslandRect.Y + leftIslandRect.H + 3.0f },
-			230.0f, &gizmoPanel, theme, 6.0f, 156.0f))
+			230.0f, &gizmoPanel, theme, 4.0f, 156.0f))
 		{
 			const Wui::WuiRect panel = gizmoPanel;
 			const float rowH = 24.0f;
@@ -1451,7 +1453,7 @@ namespace World
 		Wui::WuiRect snapPanel {};
 		if (Wui::BeginAutoPopup(ctx, snapPopup,
 			{ snapBtnRect.W > 0.0f ? std::min(snapBtnRect.X, sceneRect.X + sceneRect.W - 250.0f - kChromePad) : (sceneRect.X + sceneRect.W - 250.0f - kChromePad), rightIslandRect.Y + rightIslandRect.H + 3.0f },
-			250.0f, &snapPanel, theme, 6.0f, 180.0f))
+			250.0f, &snapPanel, theme, 4.0f, 180.0f))
 		{
 			const Wui::WuiRect panel = snapPanel;
 			const float rowH = 24.0f;
@@ -1508,7 +1510,7 @@ namespace World
 		Wui::WuiRect layersPanel {};
 		if (Wui::BeginAutoPopup(ctx, layersPopup,
 			{ layersBtnRect.W > 0.0f ? std::min(layersBtnRect.X, sceneRect.X + sceneRect.W - 220.0f - kChromePad) : (sceneRect.X + sceneRect.W - 220.0f - kChromePad), rightIslandRect.Y + rightIslandRect.H + 3.0f },
-			220.0f, &layersPanel, theme, 6.0f, 96.0f))
+			220.0f, &layersPanel, theme, 4.0f, 96.0f))
 		{
 			const Wui::WuiRect panel = layersPanel;
 			const float rowH = 22.0f;
@@ -1551,13 +1553,13 @@ namespace World
 				const float btnHalfW = (panel.W - 16.0f) * 0.5f;
 				const Wui::WuiRect allBtn { panel.X + 6.0f, rowY, btnHalfW, 20.0f };
 				const Wui::WuiRect baseBtn { panel.X + 10.0f + btnHalfW, rowY, btnHalfW, 20.0f };
-				if (Wui::Button(ctx, Wui::HashId("viewport.layers.all"), allBtn, "Show All", theme))
+				if (Wui::Button(ctx, Wui::HashId("viewport.layers.all"), allBtn, Wui::Tr("viewport.layers.show_all", "显示全部"), theme))
 				{
 					uint32_t allMask = 0;
 					for (const auto& l : dataLayers) allMask |= l.LayerMask;
 					m_Host.SetActiveDataLayers(allMask);
 				}
-				if (Wui::Button(ctx, Wui::HashId("viewport.layers.base_only"), baseBtn, "Base", theme))
+				if (Wui::Button(ctx, Wui::HashId("viewport.layers.base_only"), baseBtn, Wui::Tr("viewport.layers.base_only", "仅基础层"), theme))
 				{
 					m_Host.SetActiveDataLayers(1u);
 				}
@@ -1572,7 +1574,7 @@ namespace World
 		Wui::WuiRect filterPanel {};
 		if (Wui::BeginAutoPopup(ctx, filterPopup,
 			{ filterBtnRect.W > 0.0f ? std::min(filterBtnRect.X, sceneRect.X + sceneRect.W - 260.0f - kChromePad) : (sceneRect.X + sceneRect.W - 260.0f - kChromePad), rightIslandRect.Y + rightIslandRect.H + 3.0f },
-			260.0f, &filterPanel, theme, 6.0f, 240.0f))
+			260.0f, &filterPanel, theme, 4.0f, 240.0f))
 		{
 			const Wui::WuiRect panel = filterPanel;
 			SelectionFilter& curFilter = m_Host.GetSelectionFilter();
@@ -2283,12 +2285,15 @@ namespace World
 								sceneRect.X + (ndcHit.x + 1.0f) * 0.5f * sceneRect.W,
 								sceneRect.Y + (1.0f - ndcHit.y) * 0.5f * sceneRect.H
 							};
-							char hudText[128] = {};
+							char rBuf[32] = {};
+							std::snprintf(rBuf, sizeof(rBuf), "%.1f", R);
 							const float strength = terrainPanel ? terrainPanel->GetBrushStrength() : 0.5f;
 							const int strPct = static_cast<int>(strength * 100.0f);
+							const std::string strPctStr = std::to_string(strPct);
+							std::string hudText;
 							if (toolTab == TerrainToolTab::Sculpt)
 							{
-								const char* modeName = "Raise";
+								std::string modeName = Wui::Tr("viewport.terrain.mode_raise", "Raise");
 								TerrainSculptMode eff = sculptMode;
 								if (shiftPressed)
 								{
@@ -2297,35 +2302,40 @@ namespace World
 								}
 								switch (eff)
 								{
-								case TerrainSculptMode::Raise: modeName = "Raise"; break;
-								case TerrainSculptMode::Lower: modeName = "Lower"; break;
-								case TerrainSculptMode::Smooth: modeName = "Smooth"; break;
-								case TerrainSculptMode::Flatten: modeName = "Flatten"; break;
-								case TerrainSculptMode::Erode: modeName = "Erode"; break;
-								case TerrainSculptMode::Hole: modeName = "Hole"; break;
+								case TerrainSculptMode::Raise:   modeName = Wui::Tr("viewport.terrain.mode_raise", "Raise"); break;
+								case TerrainSculptMode::Lower:   modeName = Wui::Tr("viewport.terrain.mode_lower", "Lower"); break;
+								case TerrainSculptMode::Smooth:  modeName = Wui::Tr("viewport.terrain.mode_smooth", "Smooth"); break;
+								case TerrainSculptMode::Flatten: modeName = Wui::Tr("viewport.terrain.mode_flatten", "Flatten"); break;
+								case TerrainSculptMode::Erode:   modeName = Wui::Tr("viewport.terrain.mode_erode", "Erode"); break;
+								case TerrainSculptMode::Hole:    modeName = shiftPressed ? Wui::Tr("viewport.terrain.mode_hole_fill", "Fill Hole") : Wui::Tr("viewport.terrain.mode_hole", "Cut Hole"); break;
 								default: break;
 								}
-								std::snprintf(hudText, sizeof(hudText), "Sculpt: %s | R: %.1fm | S: %d%% | Shift:",
-									modeName, R, strPct);
+								hudText = Wui::TrFormat("viewport.terrain.hud_sculpt",
+									"Sculpt: {mode} | R: {r}m | S: {s}%",
+									{ { "mode", modeName }, { "r", rBuf }, { "s", strPctStr } });
 							}
 							else if (toolTab == TerrainToolTab::Paint)
 							{
 								const uint32_t layerIdx = terrainPanel ? terrainPanel->GetActivePaintLayer() : 0;
-								const std::string layerName = (terrain && layerIdx < 4) ? terrain->GetLayer(layerIdx).Name : ("Layer " + std::to_string(layerIdx));
+								const std::string layerName = (terrain && layerIdx < terrain->GetLayerCount()) ? terrain->GetLayer(layerIdx).Name : ("Layer " + std::to_string(layerIdx));
 								if (shiftPressed)
 								{
-									std::snprintf(hudText, sizeof(hudText), "Paint:  | R: %.1fm | S: %d%%",
-										R, strPct);
+									hudText = Wui::TrFormat("viewport.terrain.hud_paint_erase",
+										"Paint: Erase to Base | R: {r}m | S: {s}%",
+										{ { "r", rBuf }, { "s", strPctStr } });
 								}
 								else
 								{
-									std::snprintf(hudText, sizeof(hudText), "Paint: %s | R: %.1fm | S: %d%%",
-										layerName.c_str(), R, strPct);
+									hudText = Wui::TrFormat("viewport.terrain.hud_paint",
+										"Paint: {layer} | R: {r}m | S: {s}%",
+										{ { "layer", layerName }, { "r", rBuf }, { "s", strPctStr } });
 								}
 							}
 							else
 							{
-								std::snprintf(hudText, sizeof(hudText), "Terrain | R: %.1fm | S: %d%%", R, strPct);
+								hudText = Wui::TrFormat("viewport.terrain.hud_manage",
+									"Terrain | R: {r}m | S: {s}%",
+									{ { "r", rBuf }, { "s", strPctStr } });
 							}
 
 							const float fontSz = theme.FontSizeSmall;
@@ -2398,13 +2408,14 @@ namespace World
 							{
 								const TerrainBrushFalloff falloffType = terrainPanel ? terrainPanel->GetBrushFalloff() : TerrainBrushFalloff::Smooth;
 								const float strength = terrainPanel ? terrainPanel->GetBrushStrength() : 0.5f;
+								const uint32_t activeLayer = terrainPanel ? terrainPanel->GetActivePaintLayer() : 0;
 								if (shiftPressed)
 								{
-									terrain->SculptSmooth(hit.Point.x, hit.Point.z, R, strength * 0.5f, falloffType);
+									const uint32_t eraseTargetLayer = (activeLayer == 0) ? 1u : 0u;
+									terrain->PaintLayer(hit.Point.x, hit.Point.z, R, eraseTargetLayer, strength * 0.5f, falloffType);
 								}
 								else
 								{
-									const uint32_t activeLayer = terrainPanel ? terrainPanel->GetActivePaintLayer() : 0;
 									terrain->PaintLayer(hit.Point.x, hit.Point.z, R, activeLayer, strength * 0.5f, falloffType);
 								}
 							}

@@ -553,6 +553,8 @@ void EditorLayer::OnDetach(){
 
 void EditorLayer::OnUpdate(Timestep ts){
 		WLD_TRACE_FUNCTION();
+		if (Application::HasInstance() && Application::Get().IsMinimized())
+			return;
 		LayerTimingScope updateScope(LayerTimingState().Update);
 		Wui::WuiScriptedInput::Get().BeginFrame();
 		m_LastDeltaSeconds = ts.GetSeconds();
@@ -1103,6 +1105,9 @@ void EditorLayer::OnUiFrame(){
 		const double uiStart = timingEnabled ? LayerTimingNowMs() : 0.0;
 
 		static Wui::WuiRhiBackend wuiBackend;
+
+		if (Application::HasInstance() && Application::Get().IsMinimized())
+			return;
 
 		Application::Get().GetWindow().MakeCurrent();
 

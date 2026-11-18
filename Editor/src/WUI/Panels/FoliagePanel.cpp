@@ -1,3 +1,4 @@
+#include "World/WUI/WuiLocalization.h"
 #include "World/Environment/PCGBiome.h"
 #include "World/Foliage/FoliageInteraction.h"
 #include "WUI/Panels/FoliagePanel.h"
@@ -239,6 +240,9 @@ namespace World
 
 	void FoliagePanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host)
 	{
+		if (rect.W <= 16.0f || rect.H <= 16.0f)
+			return;
+		m_PanelTitle = Wui::Tr("panel.foliage.title", "3D 植被与生态散布");
 		const Wui::WuiTheme& theme = host.Theme();
 		Wui::Panel(ctx, rect, Title(), theme);
 
@@ -291,10 +295,10 @@ namespace World
 		{
 			if (m_ReadOnly)
 			{
-				Wui::Label(ctx, { startX, curY + 2.0f }, "This level has no foliage layer.", theme.TextMuted, theme.FontSizeBody);
+				Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.foliage.no_layer", "当前关卡未配置植被图层。").c_str(), theme.TextMuted, theme.FontSizeBody);
 				return;
 			}
-			Wui::Label(ctx, { startX, curY + 2.0f }, "(FoliageComponent).",
+			Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.foliage.need_comp", "场景实体需要挂载 FoliageComponent 植被组件。").c_str(),
 				theme.TextMuted, theme.FontSizeBody);
 			curY += 26.0f;
 			Wui::Label(ctx, { startX, curY }, "Click the button below to create one; opening this panel does not modify the scene.",
@@ -323,26 +327,34 @@ namespace World
 		const size_t handInstances = m_Foliage->GetHandPaintedInstanceCount();
 		const size_t pcgInstances = m_Foliage->GetPCGInstanceCount();
 		const size_t typeCount = m_Foliage->GetTypeCount();
-		char headerBuf[256] = {};
-		std::snprintf(headerBuf, sizeof(headerBuf), "%s: %zu plants | Hand-painted: %zu | PCG: %zu | Total: %zu",
-			m_LoadedPath.empty() ? "default.wfoliage" : std::filesystem::path(m_LoadedPath).filename().string().c_str(),
-			typeCount, handInstances, pcgInstances, totalInstances);
-		Wui::Label(ctx, { startX, curY }, headerBuf, theme.TextMuted, theme.FontSizeSmall);
+		const std::string fileStr = m_LoadedPath.empty() ? "default.wfoliage" : std::filesystem::path(m_LoadedPath).filename().string();
+		const std::string headerStr = Wui::TrFormat("panel.foliage.header.info", "资产: {file} | 种类: {types} | 手绘: {hand} | PCG: {pcg} | 总计: {total}",
+			{ { "file", fileStr },
+			  { "types", std::to_string(typeCount) },
+			  { "hand", std::to_string(handInstances) },
+			  { "pcg", std::to_string(pcgInstances) },
+			  { "total", std::to_string(totalInstances) } });
+		Wui::Label(ctx, { startX, curY }, headerStr.c_str(), theme.TextMuted, theme.FontSizeSmall);
 		curY += 22.0f;
 
 		if (m_ReadOnly)
 		{
 			Wui::Label(ctx, { startX, curY + 2.0f },
-				"Play / Simulate :",
+				Wui::Tr("panel.foliage.play_locked", "Play / Simulate 运行模式下植被编辑已锁定"),
 				theme.Warning, theme.FontSizeBody);
 			curY += 26.0f;
 			Wui::Label(ctx, { startX, curY },
-				"Foliage is read-only at runtime: scene wind and runtime data are not affected by editor brushes.",
+				Wui::Tr("panel.foliage.play_locked_desc", "植被在运行时为只读状态，场景风场与物理数据不被编辑器笔刷修改。"),
 				theme.TextMuted, theme.FontSizeSmall);
 			return;
 		}
 
-		const std::vector<std::string> tools = { "Ecology Scatter", "Erase Management", "Interaction", "Global Wind" };
+		const std::vector<std::string> tools = {
+			Wui::Tr("panel.foliage.tab.palette", "生态散布"),
+			Wui::Tr("panel.foliage.tab.erase", "擦除管理"),
+			Wui::Tr("panel.foliage.tab.interaction", "风场交互"),
+			Wui::Tr("panel.foliage.tab.manage", "资产管理")
+		};
 		if (Wui::TabBar(ctx, Wui::HashId("foliage.tool.tabs"), { startX, curY, contentW, 28.0f }, tools, m_ToolIdx, theme))
 		{
 			m_Tool = static_cast<FoliageBrushTool>(m_ToolIdx);
@@ -378,13 +390,13 @@ namespace World
 		if (m_ActiveTypeIdx >= static_cast<int>(typeCount))
 			m_ActiveTypeIdx = typeCount > 0 ? static_cast<int>(typeCount - 1) : -1;
 
-		Wui::Label(ctx, { startX, curY + 4.0f }, "(Foliage Palette)", theme.Accent, theme.FontSizeBody);
+		Wui::Label(ctx, { startX, curY + 4.0f }, Wui::Tr("panel.foliage.palette.title", "植物图谱与种类列表").c_str(), theme.Accent, theme.FontSizeBody);
 		curY += 26.0f;
 
 		const float halfBtnW = (contentW - theme.PadSmall) * 0.5f;
 		const float btnH = 24.0f;
 
-		if (Wui::Button(ctx, Wui::HashId("foliage.btn.add"), { startX, curY, halfBtnW, btnH }, "+ Add Plant", theme))
+		if (Wui::Button(ctx, Wui::HashId("foliage.btn.add"), { startX, curY, halfBtnW, btnH }, Wui::Tr("panel.foliage.palette.add", "添加植物种类"), theme))
 		{
 			FoliageType newType;
 			newType.Name = "New Plant " + std::to_string(typeCount + 1);
@@ -411,7 +423,7 @@ namespace World
 		auto removeTheme = theme;
 		if (!canRemove)
 			removeTheme.Text = theme.TextDisabled;
-		if (Wui::Button(ctx, Wui::HashId("foliage.btn.remove"), { startX + halfBtnW + theme.PadSmall, curY, halfBtnW, btnH }, "- Remove Selected", removeTheme) && canRemove)
+		if (Wui::Button(ctx, Wui::HashId("foliage.btn.remove"), { startX + halfBtnW + theme.PadSmall, curY, halfBtnW, btnH }, Wui::Tr("panel.foliage.palette.remove", "移除选中种类"), removeTheme) && canRemove)
 		{
 			const std::string removedName = m_Foliage->GetType(m_ActiveTypeIdx).Name;
 			m_Foliage->RemoveType(static_cast<size_t>(m_ActiveTypeIdx));
@@ -425,7 +437,7 @@ namespace World
 
 		curY += btnH + 4.0f;
 
-		if (Wui::Button(ctx, Wui::HashId("foliage.btn.select_all"), { startX, curY, halfBtnW, btnH }, "Select All for Mixed Painting", theme))
+		if (Wui::Button(ctx, Wui::HashId("foliage.btn.select_all"), { startX, curY, halfBtnW, btnH }, Wui::Tr("panel.foliage.palette.select_all", "全选参与混合涂抹"), theme))
 		{
 			for (size_t i = 0; i < typeCount; ++i)
 				m_Foliage->GetType(i).PaintingActive = true;
@@ -434,7 +446,7 @@ namespace World
 		}
 		Wui::Tooltip(ctx, { startX, curY, halfBtnW, btnH }, "Check all plants so the viewport brush paints multiple species");
 
-		if (Wui::Button(ctx, Wui::HashId("foliage.btn.select_single"), { startX + halfBtnW + theme.PadSmall, curY, halfBtnW, btnH }, "Current Only", theme))
+		if (Wui::Button(ctx, Wui::HashId("foliage.btn.select_single"), { startX + halfBtnW + theme.PadSmall, curY, halfBtnW, btnH }, Wui::Tr("panel.foliage.palette.select_single", "仅选中单一涂抹"), theme))
 		{
 			for (size_t i = 0; i < typeCount; ++i)
 				m_Foliage->GetType(i).PaintingActive = (static_cast<int>(i) == m_ActiveTypeIdx);
@@ -484,7 +496,7 @@ namespace World
 			}
 			Wui::Tooltip(ctx, chkRect, "When checked, this species participates in multi-species brush painting");
 
-			const float badgeW = 52.0f;
+			const float badgeW = 72.0f;
 			const float nameBtnX = startX + 44.0f;
 			const float nameBtnW = std::max(50.0f, contentW - 44.0f - badgeW - 4.0f);
 			const Wui::WuiRect nameRect { nameBtnX, curY + 1.0f, nameBtnW, 24.0f };
@@ -504,7 +516,7 @@ namespace World
 
 			const size_t instCount = m_Foliage->GetInstanceCountByType(i);
 			char countBuf[32] = {};
-			std::snprintf(countBuf, sizeof(countBuf), "[%zu instances]", instCount);
+			std::snprintf(countBuf, sizeof(countBuf), "[%zu 实例]", instCount);
 			const Wui::WuiRect badgeRect { startX + contentW - badgeW, curY + 1.0f, badgeW, 24.0f };
 			Wui::Label(ctx, { badgeRect.X + 4.0f, badgeRect.Y + 5.0f }, countBuf, isSelected ? theme.Accent : theme.TextMuted, theme.FontSizeCaption);
 
@@ -515,6 +527,10 @@ namespace World
 				const float inspIndent = 12.0f;
 				const float inspX = startX + inspIndent;
 				const float inspW = contentW - inspIndent;
+				const float propLabelW = 115.0f;
+				const float propFieldX = inspX + propLabelW;
+				const float propFieldW = std::max(60.0f, inspW - propLabelW - 4.0f);
+				const float halfFieldW = (propFieldW - theme.PadSmall) * 0.5f;
 
 				if (m_CachedTypeIdx != static_cast<int>(i))
 				{
@@ -524,19 +540,19 @@ namespace World
 					m_CachedTypeIdx = static_cast<int>(i);
 				}
 
-				Wui::Label(ctx, { inspX, curY + 4.0f }, "Name:", theme.TextMuted, theme.FontSizeSmall);
-				if (Wui::TextField(ctx, Wui::HashId(("foliage.insp.name." + std::to_string(i)).c_str()), { inspX + 45.0f, curY, inspW - 45.0f, 22.0f }, m_EditName, theme))
+				Wui::Label(ctx, { inspX, curY + 4.0f }, Wui::Tr("panel.foliage.prop.name", "种类名称:"), theme.TextMuted, theme.FontSizeSmall);
+				if (Wui::TextField(ctx, Wui::HashId(("foliage.insp.name." + std::to_string(i)).c_str()), { propFieldX, curY, propFieldW, 22.0f }, m_EditName, theme))
 				{
 					type.Name = m_EditName;
 					host.MarkDocumentDirty();
 				}
 				curY += 26.0f;
 
-				Wui::Label(ctx, { inspX, curY + 3.0f }, "Mesh:", theme.TextMuted, theme.FontSizeSmall);
+				Wui::Label(ctx, { inspX, curY + 3.0f }, Wui::Tr("panel.foliage.prop.mesh", "静态网格模型:"), theme.TextMuted, theme.FontSizeSmall);
 				const float thumbSize = 22.0f;
 				const float thumbPad = 4.0f;
-				const Wui::WuiRect meshThumbRect { inspX + 45.0f, curY, thumbSize, thumbSize };
-				const Wui::WuiRect meshComboRect { inspX + 45.0f + thumbSize + thumbPad, curY, inspW - 45.0f - thumbSize - thumbPad, 22.0f };
+				const Wui::WuiRect meshThumbRect { propFieldX, curY, thumbSize, thumbSize };
+				const Wui::WuiRect meshComboRect { propFieldX + thumbSize + thumbPad, curY, propFieldW - thumbSize - thumbPad, 22.0f };
 
 				if (!m_EditMeshPath.empty() && m_EditMeshPath != "(none)")
 				{
@@ -606,9 +622,9 @@ namespace World
 				}
 				curY += 26.0f;
 
-				Wui::Label(ctx, { inspX, curY + 3.0f }, "Material:", theme.TextMuted, theme.FontSizeSmall);
-				const Wui::WuiRect matThumbRect { inspX + 45.0f, curY, thumbSize, thumbSize };
-				const Wui::WuiRect matComboRect { inspX + 45.0f + thumbSize + thumbPad, curY, inspW - 45.0f - thumbSize - thumbPad, 22.0f };
+				Wui::Label(ctx, { inspX, curY + 3.0f }, Wui::Tr("panel.foliage.prop.material", "覆写材质:"), theme.TextMuted, theme.FontSizeSmall);
+				const Wui::WuiRect matThumbRect { propFieldX, curY, thumbSize, thumbSize };
+				const Wui::WuiRect matComboRect { propFieldX + thumbSize + thumbPad, curY, propFieldW - thumbSize - thumbPad, 22.0f };
 
 				if (!m_EditMatPath.empty() && m_EditMatPath != "(none)")
 				{
@@ -680,42 +696,41 @@ namespace World
 				}
 				curY += 26.0f;
 
-				Wui::Label(ctx, { inspX, curY + 4.0f }, "Density weight:", theme.TextMuted, theme.FontSizeSmall);
-				if (Wui::DragFloat(ctx, Wui::HashId(("foliage.insp.dens." + std::to_string(i)).c_str()), { inspX + 65.0f, curY, inspW - 65.0f, 22.0f }, type.Density, 0.1f, 0.1f, 10.0f, theme))
+				Wui::Label(ctx, { inspX, curY + 4.0f }, Wui::Tr("panel.foliage.prop.density", "散布密度权重:"), theme.TextMuted, theme.FontSizeSmall);
+				if (Wui::DragFloat(ctx, Wui::HashId(("foliage.insp.dens." + std::to_string(i)).c_str()), { propFieldX, curY, propFieldW, 22.0f }, type.Density, 0.1f, 0.1f, 10.0f, theme))
 				{
 					host.MarkDocumentDirty();
 				}
 				curY += 26.0f;
 
-				const float halfFieldW = (inspW - 65.0f - theme.PadSmall) * 0.5f;
-				Wui::Label(ctx, { inspX, curY + 4.0f }, "Scale range:", theme.TextMuted, theme.FontSizeSmall);
-				if (Wui::DragFloat(ctx, Wui::HashId(("foliage.insp.smin." + std::to_string(i)).c_str()), { inspX + 65.0f, curY, halfFieldW, 22.0f }, type.ScaleMinMax.x, 0.05f, 0.1f, 5.0f, theme))
+				Wui::Label(ctx, { inspX, curY + 4.0f }, Wui::Tr("panel.foliage.prop.scale", "缩放变化范围:"), theme.TextMuted, theme.FontSizeSmall);
+				if (Wui::DragFloat(ctx, Wui::HashId(("foliage.insp.smin." + std::to_string(i)).c_str()), { propFieldX, curY, halfFieldW, 22.0f }, type.ScaleMinMax.x, 0.05f, 0.1f, 5.0f, theme))
 				{
 					if (type.ScaleMinMax.x > type.ScaleMinMax.y) type.ScaleMinMax.y = type.ScaleMinMax.x;
 					host.MarkDocumentDirty();
 				}
-				if (Wui::DragFloat(ctx, Wui::HashId(("foliage.insp.smax." + std::to_string(i)).c_str()), { inspX + 65.0f + halfFieldW + theme.PadSmall, curY, halfFieldW, 22.0f }, type.ScaleMinMax.y, 0.05f, 0.1f, 5.0f, theme))
+				if (Wui::DragFloat(ctx, Wui::HashId(("foliage.insp.smax." + std::to_string(i)).c_str()), { propFieldX + halfFieldW + theme.PadSmall, curY, halfFieldW, 22.0f }, type.ScaleMinMax.y, 0.05f, 0.1f, 5.0f, theme))
 				{
 					if (type.ScaleMinMax.y < type.ScaleMinMax.x) type.ScaleMinMax.x = type.ScaleMinMax.y;
 					host.MarkDocumentDirty();
 				}
 				curY += 26.0f;
 
-				Wui::Label(ctx, { inspX, curY + 4.0f }, "Yaw / Normal:", theme.TextMuted, theme.FontSizeSmall);
-				if (Wui::DragFloat(ctx, Wui::HashId(("foliage.insp.yaw." + std::to_string(i)).c_str()), { inspX + 65.0f, curY, halfFieldW, 22.0f }, type.RandomYaw, 5.0f, 0.0f, 360.0f, theme))
+				Wui::Label(ctx, { inspX, curY + 4.0f }, Wui::Tr("panel.foliage.prop.yaw", "旋转偏角与法线对齐:"), theme.TextMuted, theme.FontSizeSmall);
+				if (Wui::DragFloat(ctx, Wui::HashId(("foliage.insp.yaw." + std::to_string(i)).c_str()), { propFieldX, curY, halfFieldW, 22.0f }, type.RandomYaw, 5.0f, 0.0f, 360.0f, theme))
 				{
 					host.MarkDocumentDirty();
 				}
 				bool alignNorm = type.AlignToNormal;
-				if (Wui::Checkbox(ctx, Wui::HashId(("foliage.insp.anorm." + std::to_string(i)).c_str()), { inspX + 65.0f + halfFieldW + theme.PadSmall, curY, halfFieldW, 22.0f }, "Align to Normal", alignNorm, theme))
+				if (Wui::Checkbox(ctx, Wui::HashId(("foliage.insp.anorm." + std::to_string(i)).c_str()), { propFieldX + halfFieldW + theme.PadSmall, curY, halfFieldW, 22.0f }, Wui::Tr("panel.foliage.prop.align_normal", "贴合法线"), alignNorm, theme))
 				{
 					type.AlignToNormal = alignNorm;
 					host.MarkDocumentDirty();
 				}
 				curY += 26.0f;
 
-				Wui::Label(ctx, { inspX, curY + 4.0f }, "Slope limit:", theme.TextMuted, theme.FontSizeSmall);
-				if (Wui::DragFloat(ctx, Wui::HashId(("foliage.insp.slope." + std::to_string(i)).c_str()), { inspX + 65.0f, curY, inspW - 65.0f, 22.0f }, type.SlopeLimit.y, 1.0f, 0.0f, 90.0f, theme))
+				Wui::Label(ctx, { inspX, curY + 4.0f }, Wui::Tr("panel.foliage.prop.slope", "最大允许坡度 (°):"), theme.TextMuted, theme.FontSizeSmall);
+				if (Wui::DragFloat(ctx, Wui::HashId(("foliage.insp.slope." + std::to_string(i)).c_str()), { propFieldX, curY, propFieldW, 22.0f }, type.SlopeLimit.y, 1.0f, 0.0f, 90.0f, theme))
 				{
 					host.MarkDocumentDirty();
 				}
@@ -773,43 +788,43 @@ namespace World
 				const int totalLMaskRows = static_cast<int>((totalLayers + 1) / 2);
 				curY += static_cast<float>(totalLMaskRows) * 24.0f + 4.0f;
 
-				Wui::Label(ctx, { inspX, curY + 4.0f }, "View distance / Wind:", theme.TextMuted, theme.FontSizeSmall);
-				if (Wui::DragFloat(ctx, Wui::HashId(("foliage.insp.cull." + std::to_string(i)).c_str()), { inspX + 65.0f, curY, halfFieldW, 22.0f }, type.CullDistance, 5.0f, 20.0f, 500.0f, theme))
+				Wui::Label(ctx, { inspX, curY + 4.0f }, Wui::Tr("panel.foliage.prop.cull_wind", "视距剔除与风力感应:"), theme.TextMuted, theme.FontSizeSmall);
+				if (Wui::DragFloat(ctx, Wui::HashId(("foliage.insp.cull." + std::to_string(i)).c_str()), { propFieldX, curY, halfFieldW, 22.0f }, type.CullDistance, 5.0f, 20.0f, 500.0f, theme))
 				{
 					host.MarkDocumentDirty();
 				}
-				if (Wui::DragFloat(ctx, Wui::HashId(("foliage.insp.wind." + std::to_string(i)).c_str()), { inspX + 65.0f + halfFieldW + theme.PadSmall, curY, halfFieldW, 22.0f }, type.WindMultiplier, 0.1f, 0.0f, 3.0f, theme))
+				if (Wui::DragFloat(ctx, Wui::HashId(("foliage.insp.wind." + std::to_string(i)).c_str()), { propFieldX + halfFieldW + theme.PadSmall, curY, halfFieldW, 22.0f }, type.WindMultiplier, 0.1f, 0.0f, 3.0f, theme))
 				{
 					host.MarkDocumentDirty();
 				}
 				curY += 28.0f;
 
-				Wui::Label(ctx, { inspX, curY + 4.0f }, "Stiffness / Recovery:", theme.TextMuted, theme.FontSizeSmall);
-				if (Wui::DragFloat(ctx, Wui::HashId(("foliage.insp.stiff." + std::to_string(i)).c_str()), { inspX + 65.0f, curY, halfFieldW, 22.0f }, type.BendingStiffness, 0.1f, 0.0f, 5.0f, theme))
+				Wui::Label(ctx, { inspX, curY + 4.0f }, Wui::Tr("panel.foliage.prop.stiff_recov", "弯曲刚度与回弹阻尼:"), theme.TextMuted, theme.FontSizeSmall);
+				if (Wui::DragFloat(ctx, Wui::HashId(("foliage.insp.stiff." + std::to_string(i)).c_str()), { propFieldX, curY, halfFieldW, 22.0f }, type.BendingStiffness, 0.1f, 0.0f, 5.0f, theme))
 				{
 					host.MarkDocumentDirty();
 				}
-				if (Wui::DragFloat(ctx, Wui::HashId(("foliage.insp.recov." + std::to_string(i)).c_str()), { inspX + 65.0f + halfFieldW + theme.PadSmall, curY, halfFieldW, 22.0f }, type.BendingRecovery, 0.2f, 0.5f, 20.0f, theme))
+				if (Wui::DragFloat(ctx, Wui::HashId(("foliage.insp.recov." + std::to_string(i)).c_str()), { propFieldX + halfFieldW + theme.PadSmall, curY, halfFieldW, 22.0f }, type.BendingRecovery, 0.2f, 0.5f, 20.0f, theme))
 				{
 					host.MarkDocumentDirty();
 				}
 				curY += 26.0f;
 
 				bool enablePhys = type.EnablePhysicalInteraction;
-				if (Wui::Checkbox(ctx, Wui::HashId(("foliage.insp.phys." + std::to_string(i)).c_str()), { inspX + 65.0f, curY, contentW - 65.0f, 20.0f }, "Enable entity interaction bending (plants only)", enablePhys, theme))
+				if (Wui::Checkbox(ctx, Wui::HashId(("foliage.insp.phys." + std::to_string(i)).c_str()), { propFieldX, curY, propFieldW, 20.0f }, Wui::Tr("panel.foliage.prop.phys_bending", "启用物理实体推挤弯曲交互"), enablePhys, theme))
 				{
 					type.EnablePhysicalInteraction = enablePhys;
 					host.MarkDocumentDirty();
 				}
 				curY += 26.0f;
 
-				if (Wui::Button(ctx, Wui::HashId(("foliage.insp.clear_inst." + std::to_string(i)).c_str()), { inspX, curY, halfFieldW, 24.0f }, "Clear This Species", theme))
+				if (Wui::Button(ctx, Wui::HashId(("foliage.insp.clear_inst." + std::to_string(i)).c_str()), { propFieldX, curY, halfFieldW, 24.0f }, Wui::Tr("panel.foliage.prop.clear_species", "清空此种类全部实例"), theme))
 				{
 					m_Foliage->EraseFoliage(glm::vec3(0.0f), 100000.0f, static_cast<int32_t>(i));
 					m_StatusFeedback = "Cleared species [" + type.Name + "] from the scene.";
 					host.MarkDocumentDirty();
 				}
-				if (Wui::Button(ctx, Wui::HashId(("foliage.insp.del_type." + std::to_string(i)).c_str()), { inspX + halfFieldW + theme.PadSmall, curY, halfFieldW, 24.0f }, "- Delete This Plant", theme))
+				if (Wui::Button(ctx, Wui::HashId(("foliage.insp.del_type." + std::to_string(i)).c_str()), { propFieldX + halfFieldW + theme.PadSmall, curY, halfFieldW, 24.0f }, Wui::Tr("panel.foliage.prop.delete_species", "删除此植物种类"), theme))
 				{
 					const std::string delName = type.Name;
 					m_Foliage->RemoveType(i);
@@ -833,15 +848,15 @@ namespace World
 
 		curY += 4.0f;
 
-		Wui::Label(ctx, { startX, curY + 4.0f }, "(Brush Controls)", theme.Accent, theme.FontSizeBody);
+		Wui::Label(ctx, { startX, curY + 4.0f }, Wui::Tr("panel.foliage.brush.title", "视口散布笔刷控制").c_str(), theme.Accent, theme.FontSizeBody);
 		curY += 26.0f;
 
-		Wui::Label(ctx, { startX, curY + 4.0f }, "Brush radius (m):", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 4.0f }, Wui::Tr("panel.foliage.brush.radius", "笔刷半径 (m):"), theme.Text, theme.FontSizeSmall);
 		Wui::DragFloat(ctx, Wui::HashId("foliage.brush.radius"), { startX + 85.0f, curY, contentW - 85.0f, 22.0f }, m_BrushRadius, 0.5f, 0.5f, 100.0f, theme);
 		Wui::Tooltip(ctx, { startX + 85.0f, curY, contentW - 85.0f, 22.0f }, "Radius of the viewport scatter/erase ring (shortcuts: [ decrease / ] increase)");
 		curY += 28.0f;
 
-		Wui::Label(ctx, { startX, curY + 4.0f }, "Total scatter density:", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 4.0f }, Wui::Tr("panel.foliage.brush.density", "总体散布密度:"), theme.Text, theme.FontSizeSmall);
 		Wui::DragFloat(ctx, Wui::HashId("foliage.brush.density"), { startX + 85.0f, curY, contentW - 85.0f, 22.0f }, m_BrushDensity, 0.1f, 0.1f, 10.0f, theme);
 		Wui::Tooltip(ctx, { startX + 85.0f, curY, contentW - 85.0f, 22.0f }, "Expected instances per unit area (shortcuts: Shift+[ decrease / Shift+] increase)");
 		curY += 28.0f;
@@ -850,26 +865,27 @@ namespace World
 		char modeDesc[128] = {};
 		if (activePaintTypes.size() > 1)
 		{
-			std::snprintf(modeDesc, sizeof(modeDesc), ": %zu", activePaintTypes.size());
+			std::snprintf(modeDesc, sizeof(modeDesc), "%s: %zu",
+				Wui::Tr("panel.foliage.brush.multi_count", "多选混合种类数").c_str(), activePaintTypes.size());
 			Wui::Label(ctx, { startX, curY + 2.0f }, modeDesc, theme.Success, theme.FontSizeSmall);
 		}
 		else if (activePaintTypes.size() == 1)
 		{
-			std::snprintf(modeDesc, sizeof(modeDesc), "Scatter mode: single species [%s]",
-				activePaintTypes[0] < typeCount ? m_Foliage->GetType(activePaintTypes[0]).Name.c_str() : "Unnamed");
-			Wui::Label(ctx, { startX, curY + 2.0f }, modeDesc, theme.Text, theme.FontSizeSmall);
+			const std::string spName = (activePaintTypes[0] < typeCount) ? m_Foliage->GetType(activePaintTypes[0]).Name : "Unnamed";
+			const std::string descStr = Wui::TrFormat("panel.foliage.brush.single_mode", "散布模式: 单一种类 [{species}]", {{"species", spName}});
+			Wui::Label(ctx, { startX, curY + 2.0f }, descStr.c_str(), theme.Text, theme.FontSizeSmall);
 		}
 		else
 		{
-			Wui::Label(ctx, { startX, curY + 2.0f }, "No scatter species active", theme.Warning, theme.FontSizeSmall);
+			Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.foliage.brush.no_species", "未勾选任何散布植物种类").c_str(), theme.Warning, theme.FontSizeSmall);
 		}
 		curY += 28.0f;
-		Wui::Label(ctx, { startX, curY + 4.0f }, "(Batch Tools)", theme.Accent, theme.FontSizeBody);
+		Wui::Label(ctx, { startX, curY + 4.0f }, Wui::Tr("panel.foliage.batch.title", "地貌贴合与批量操作").c_str(), theme.Accent, theme.FontSizeBody);
 		curY += 26.0f;
 
 		const float halfW = (contentW - theme.PadSmall) * 0.5f;
 
-		if (Wui::Button(ctx, Wui::HashId("foliage.btn.realign"), { startX, curY, halfW, 28.0f }, "Reproject to Terrain", theme))
+		if (Wui::Button(ctx, Wui::HashId("foliage.btn.realign"), { startX, curY, halfW, 28.0f }, Wui::Tr("panel.foliage.batch.realign", "重新投影贴合地形"), theme))
 		{
 			Ref<Scene> activeScene = host.GetActiveScene();
 			std::shared_ptr<TerrainData> terrain = nullptr;
@@ -903,7 +919,7 @@ namespace World
 		}
 		Wui::Tooltip(ctx, { startX, curY, halfW, 28.0f }, "After terrain sculpting, reproject all foliage instances onto the new terrain height and normals");
 
-		if (Wui::Button(ctx, Wui::HashId("foliage.btn.clear_type"), { startX + halfW + theme.PadSmall, curY, halfW, 28.0f }, "Clear Selected Species", theme))
+		if (Wui::Button(ctx, Wui::HashId("foliage.btn.clear_type"), { startX + halfW + theme.PadSmall, curY, halfW, 28.0f }, Wui::Tr("panel.foliage.batch.clear_active", "清除当前种类实例"), theme))
 		{
 			if (m_Foliage && m_ActiveTypeIdx >= 0 && static_cast<size_t>(m_ActiveTypeIdx) < typeCount)
 			{
@@ -915,7 +931,7 @@ namespace World
 		}
 		curY += 32.0f;
 
-		if (Wui::Button(ctx, Wui::HashId("foliage.btn.clear_all"), { startX, curY, halfW, 28.0f }, "Clear All Foliage", theme))
+		if (Wui::Button(ctx, Wui::HashId("foliage.btn.clear_all"), { startX, curY, halfW, 28.0f }, Wui::Tr("panel.foliage.batch.clear_all", "清空全场景植被"), theme))
 		{
 			if (m_Foliage)
 			{
@@ -925,23 +941,23 @@ namespace World
 			}
 		}
 
-		if (Wui::Button(ctx, Wui::HashId("foliage.btn.save_asset"), { startX + halfW + theme.PadSmall, curY, halfW, 28.0f }, "(.wfoliage)", theme))
+		if (Wui::Button(ctx, Wui::HashId("foliage.btn.save_asset"), { startX + halfW + theme.PadSmall, curY, halfW, 28.0f }, Wui::Tr("panel.foliage.batch.save", "保存植被资产"), theme))
 		{
 			SaveCurrentFoliage();
 			host.MarkDocumentDirty();
 		}
 		curY += 34.0f;
 
-		Wui::Label(ctx, { startX, curY + 4.0f }, "(Local Wind Dynamics)", theme.Accent, theme.FontSizeBody);
+		Wui::Label(ctx, { startX, curY + 4.0f }, Wui::Tr("panel.foliage.wind.title", "局域动态风场与交互").c_str(), theme.Accent, theme.FontSizeBody);
 		curY += 26.0f;
 
 		const size_t localWindCount = FoliageRenderer::GetLocalWindCount();
 		char windInfo[128] = {};
-		std::snprintf(windInfo, sizeof(windInfo), ": %zu / %zu", localWindCount, kMaxLocalWinds);
+		std::snprintf(windInfo, sizeof(windInfo), "%s: %zu / %zu", Wui::Tr("panel.foliage.wind.active_count", "活跃局域风源").c_str(), localWindCount, kMaxLocalWinds);
 		Wui::Label(ctx, { startX, curY + 2.0f }, windInfo, localWindCount > 0 ? theme.Success : theme.TextMuted, theme.FontSizeSmall);
 		curY += 24.0f;
 
-		if (Wui::Button(ctx, Wui::HashId("foliage.btn.test_impulse"), { startX, curY, halfW, 28.0f }, "💥 (Radial)", theme))
+		if (Wui::Button(ctx, Wui::HashId("foliage.btn.test_impulse"), { startX, curY, halfW, 28.0f }, Wui::Tr("panel.foliage.wind.radial", "触发径向冲击波"), theme))
 		{
 			FoliageInteractionSystem::TriggerImpulse(glm::vec3(0.0f, 0.0f, 0.0f), 18.0f, 4.5f, 3.5f);
 			FoliageRenderer::AddLocalWind(glm::vec3(0.0f, 0.0f, 0.0f), 18.0f, 4.5f, 3.5f, 1.2f, LocalWindType::Radial, glm::vec3(0.0f, 1.0f, 0.0f));
@@ -949,7 +965,7 @@ namespace World
 		}
 		Wui::Tooltip(ctx, { startX, curY, halfW, 28.0f }, "Trigger a spherical shockwave to observe radial bending and damped recovery");
 
-		if (Wui::Button(ctx, Wui::HashId("foliage.btn.test_vortex"), { startX + halfW + theme.PadSmall, curY, halfW, 28.0f }, "🌪 (Vortex)", theme))
+		if (Wui::Button(ctx, Wui::HashId("foliage.btn.test_vortex"), { startX + halfW + theme.PadSmall, curY, halfW, 28.0f }, Wui::Tr("panel.foliage.wind.vortex", "触发旋涡风场"), theme))
 		{
 			FoliageRenderer::AddLocalWind(glm::vec3(0.0f, 0.0f, 0.0f), 15.0f, 3.8f, 5.0f, 1.5f, LocalWindType::Vortex, glm::vec3(0.0f, 1.0f, 0.0f));
 			m_StatusFeedback = "Triggered a local vortex (radius 15m, strength 3.8)";
@@ -957,7 +973,7 @@ namespace World
 		Wui::Tooltip(ctx, { startX + halfW + theme.PadSmall, curY, halfW, 28.0f }, "Trigger a tangential vortex to observe spiral twisting");
 		curY += 32.0f;
 
-		if (Wui::Button(ctx, Wui::HashId("foliage.btn.clear_winds"), { startX, curY, contentW, 24.0f }, "Clear Test Wind Sources", theme))
+		if (Wui::Button(ctx, Wui::HashId("foliage.btn.clear_winds"), { startX, curY, contentW, 24.0f }, Wui::Tr("panel.foliage.wind.clear", "清空所有测试风源"), theme))
 		{
 			FoliageRenderer::ClearLocalWinds();
 			m_StatusFeedback = "Cleared all local wind sources";
@@ -968,25 +984,25 @@ namespace World
 
 	void FoliagePanel::RenderInteractTab(Wui::WuiContext& ctx, float startX, float& curY, float contentW, const Wui::WuiTheme& theme, PanelHost& host)
 	{
-		Wui::Label(ctx, { startX, curY + 4.0f }, "(Physical Bending & Push Test)", theme.Accent, theme.FontSizeBody);
+		Wui::Label(ctx, { startX, curY + 4.0f }, Wui::Tr("panel.foliage.interact.title", "物理推挤碰撞弯曲测试").c_str(), theme.Accent, theme.FontSizeBody);
 		curY += 26.0f;
 
-		Wui::Label(ctx, { startX, curY + 4.0f }, "Interaction radius (m):", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 4.0f }, Wui::Tr("panel.foliage.interact.radius", "推挤作用半径 (m):").c_str(), theme.Text, theme.FontSizeSmall);
 		Wui::DragFloat(ctx, Wui::HashId("foliage.interact.radius"), { startX + 130.0f, curY, contentW - 130.0f, 22.0f }, m_InteractRadius, 0.5f, 0.5f, 50.0f, theme);
 		curY += 28.0f;
 
-		Wui::Label(ctx, { startX, curY + 4.0f }, "Interaction strength:", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 4.0f }, Wui::Tr("panel.foliage.interact.strength", "推挤冲击强度:").c_str(), theme.Text, theme.FontSizeSmall);
 		Wui::DragFloat(ctx, Wui::HashId("foliage.interact.strength"), { startX + 130.0f, curY, contentW - 130.0f, 22.0f }, m_InteractStrength, 0.1f, 0.1f, 10.0f, theme);
 		curY += 28.0f;
 
 		const float halfW = (contentW - theme.PadSmall) * 0.5f;
-		if (Wui::Button(ctx, Wui::HashId("foliage.interact.btn_radial"), { startX, curY, halfW, 26.0f }, "💥 (Radial)", theme))
+		if (Wui::Button(ctx, Wui::HashId("foliage.interact.btn_radial"), { startX, curY, halfW, 26.0f }, Wui::Tr("panel.foliage.wind.radial", "触发径向冲击波"), theme))
 		{
 			FoliageInteractionSystem::TriggerImpulse(glm::vec3(0.0f, 0.0f, 0.0f), m_InteractRadius * 3.0f, m_InteractStrength * 2.0f, 3.5f);
 			FoliageRenderer::AddLocalWind(glm::vec3(0.0f, 0.0f, 0.0f), m_InteractRadius * 3.0f, m_InteractStrength * 2.0f, 3.5f, 1.2f, LocalWindType::Radial, glm::vec3(0.0f, 1.0f, 0.0f));
 			m_StatusFeedback = "Triggered radial interaction shockwave (FoliageInteractionSystem)";
 		}
-		if (Wui::Button(ctx, Wui::HashId("foliage.interact.btn_vortex"), { startX + halfW + theme.PadSmall, curY, halfW, 26.0f }, "🌀 (Vortex)", theme))
+		if (Wui::Button(ctx, Wui::HashId("foliage.interact.btn_vortex"), { startX + halfW + theme.PadSmall, curY, halfW, 26.0f }, Wui::Tr("panel.foliage.wind.vortex", "触发旋涡风场"), theme))
 		{
 			FoliageInteractionSystem::TriggerImpulse(glm::vec3(0.0f, 0.0f, 0.0f), m_InteractRadius * 2.5f, m_InteractStrength * 1.8f, 5.0f);
 			FoliageRenderer::AddLocalWind(glm::vec3(0.0f, 0.0f, 0.0f), m_InteractRadius * 2.5f, m_InteractStrength * 1.8f, 5.0f, 1.5f, LocalWindType::Vortex, glm::vec3(0.0f, 1.0f, 0.0f));
@@ -994,14 +1010,14 @@ namespace World
 		}
 		curY += 32.0f;
 
-		if (Wui::Button(ctx, Wui::HashId("foliage.interact.btn_clear"), { startX, curY, contentW, 24.0f }, "Clear Test Wind Fields", theme))
+		if (Wui::Button(ctx, Wui::HashId("foliage.interact.btn_clear"), { startX, curY, contentW, 24.0f }, Wui::Tr("panel.foliage.wind.clear", "清空所有测试风源"), theme))
 		{
 			FoliageRenderer::ClearLocalWinds();
 			m_StatusFeedback = "Cleared all local wind fields.";
 		}
 		curY += 32.0f;
 
-		Wui::Label(ctx, { startX, curY + 4.0f }, "(Dynamic Pusher Entities):", theme.Accent, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 4.0f }, Wui::Tr("panel.foliage.interact.pushers", "场景动态推挤实体列表:").c_str(), theme.Accent, theme.FontSizeSmall);
 		curY += 24.0f;
 
 		auto activeScene = host.GetActiveScene();
@@ -1010,7 +1026,7 @@ namespace World
 			auto view = activeScene->GetRegistry().view<TransformComponent, FoliageInteractionComponent>();
 			if (view.begin() == view.end())
 			{
-				Wui::Label(ctx, { startX + 8.0f, curY }, "No entity with FoliageInteractionComponent in the current scene.", theme.TextMuted, theme.FontSizeSmall);
+				Wui::Label(ctx, { startX + 8.0f, curY }, Wui::Tr("panel.foliage.interact.no_pushers", "场景中暂无挂载 FoliageInteractionComponent 的推挤实体。").c_str(), theme.TextMuted, theme.FontSizeSmall);
 				curY += 22.0f;
 			}
 			else
@@ -1027,8 +1043,11 @@ namespace World
 					Wui::HighlightOutline(ctx, itemRect, Wui::WuiColor { 0.20f, 0.80f, 0.70f, 0.40f }, 4.0f, 1.0f);
 
 					char l1[128], l2[128];
-					std::snprintf(l1, sizeof(l1), "Entity: %s", tag.c_str());
-					std::snprintf(l2, sizeof(l2), ": %.1fm |", fic.PushRadius, fic.PushStrength, fic.RecoverySpeed);
+					std::snprintf(l1, sizeof(l1), "%s: %s", Wui::Tr("panel.foliage.interact.entity", "实体").c_str(), tag.c_str());
+					std::snprintf(l2, sizeof(l2), "%s: %.1fm | %s: %.1f | %s: %.1f/s",
+						Wui::Tr("panel.foliage.interact.radius_short", "半径").c_str(), fic.PushRadius,
+						Wui::Tr("panel.foliage.interact.strength_short", "强度").c_str(), fic.PushStrength,
+						Wui::Tr("panel.foliage.interact.speed_short", "恢复").c_str(), fic.RecoverySpeed);
 					Wui::Label(ctx, { startX + 8.0f, curY + 4.0f }, l1, theme.Text, theme.FontSizeSmall);
 					Wui::Label(ctx, { startX + 8.0f, curY + 24.0f }, l2, theme.TextMuted, theme.FontSizeSmall);
 					curY += 52.0f;
@@ -1039,14 +1058,14 @@ namespace World
 
 	void FoliagePanel::RenderEraseTab(Wui::WuiContext& ctx, float startX, float& curY, float contentW, const Wui::WuiTheme& theme, PanelHost& host)
 	{
-		Wui::Label(ctx, { startX, curY + 4.0f }, "(Foliage Erase)", theme.Accent, theme.FontSizeBody);
+		Wui::Label(ctx, { startX, curY + 4.0f }, Wui::Tr("panel.foliage.erase.title", "植被橡皮擦除设置").c_str(), theme.Accent, theme.FontSizeBody);
 		curY += 26.0f;
 
-		Wui::Label(ctx, { startX, curY + 4.0f }, "Erase radius (m):", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 4.0f }, Wui::Tr("panel.foliage.erase.radius", "擦除笔刷半径 (m):").c_str(), theme.Text, theme.FontSizeSmall);
 		Wui::DragFloat(ctx, Wui::HashId("foliage.erase.radius"), { startX + 90.0f, curY, contentW - 90.0f, 22.0f }, m_BrushRadius, 0.5f, 0.5f, 100.0f, theme);
 		curY += 28.0f;
 
-		Wui::Label(ctx, { startX, curY + 4.0f }, "Erase target species:", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 4.0f }, Wui::Tr("panel.foliage.erase.target", "擦除目标种类:").c_str(), theme.Text, theme.FontSizeSmall);
 		curY += 22.0f;
 
 		const float halfW = (contentW - theme.PadSmall) * 0.5f;
@@ -1054,7 +1073,7 @@ namespace World
 
 		auto allTheme = theme;
 		if (isAll) { allTheme.ButtonBg = theme.ActiveBg; allTheme.Border = theme.Accent; allTheme.Text = theme.Accent; }
-		if (Wui::Button(ctx, Wui::HashId("foliage.erase.target_all"), { startX, curY, halfW, 26.0f }, "Erase All Species", allTheme))
+		if (Wui::Button(ctx, Wui::HashId("foliage.erase.target_all"), { startX, curY, halfW, 26.0f }, Wui::Tr("panel.foliage.erase.all", "擦除所有植物").c_str(), allTheme))
 		{
 			m_EraseTarget = FoliageEraseTarget::AllSpecies;
 		}
@@ -1067,14 +1086,14 @@ namespace World
 		}
 		curY += 32.0f;
 
-		Wui::Label(ctx, { startX, curY }, "Viewport controls:", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY }, Wui::Tr("panel.foliage.erase.controls", "视口快捷交互:").c_str(), theme.Text, theme.FontSizeSmall);
 		curY += 20.0f;
 		Wui::Label(ctx, { startX + 8.0f, curY }, "• Shift", theme.TextMuted, theme.FontSizeSmall);
 		curY += 18.0f;
 		Wui::Label(ctx, { startX + 8.0f, curY }, "Shift + Alt", theme.TextMuted, theme.FontSizeSmall);
 		curY += 28.0f;
 
-		if (Wui::Button(ctx, Wui::HashId("foliage.erase.btn_clear_active"), { startX, curY, halfW, 28.0f }, "Clear Selected Species", theme))
+		if (Wui::Button(ctx, Wui::HashId("foliage.erase.btn_clear_active"), { startX, curY, halfW, 28.0f }, Wui::Tr("panel.foliage.batch.clear_active", "清除当前种类实例"), theme))
 		{
 			if (m_Foliage && m_ActiveTypeIdx >= 0 && static_cast<size_t>(m_ActiveTypeIdx) < m_Foliage->GetTypeCount())
 			{
@@ -1189,7 +1208,7 @@ namespace World
 		const size_t pcgInst = m_Foliage ? m_Foliage->GetPCGInstanceCount() : 0;
 		const size_t chunkCount = m_Foliage ? m_Foliage->GetChunks().size() : 0;
 		char statBuf[256] = {};
-		std::snprintf(statBuf, sizeof(statBuf), ": %zu | PCG : %zu | : %zu | : %zu Chunks", handInst, pcgInst, totalInst, chunkCount);
+		std::snprintf(statBuf, sizeof(statBuf), "%s: %zu | PCG: %zu | %s: %zu | %s: %zu", Wui::Tr("panel.foliage.stat.hand", "手绘实例").c_str(), handInst, pcgInst, Wui::Tr("panel.foliage.stat.total", "总计").c_str(), totalInst, Wui::Tr("panel.foliage.stat.chunks", "区块数").c_str(), chunkCount);
 		Wui::Label(ctx, { startX, curY }, statBuf, theme.TextMuted, theme.FontSizeSmall);
 		curY += 24.0f;
 	}

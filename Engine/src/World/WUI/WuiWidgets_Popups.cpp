@@ -219,6 +219,11 @@ bool Toggle(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string& l
 		const WuiRect box { rect.X, rect.Y + (rect.H - 16.0f) * 0.5f, 16.0f, 16.0f };
 		ctx.Commands().push_back({ WuiDrawKind::Rect, box, value ? theme.Accent : theme.ButtonBg, 3.0f });
 		ctx.Commands().push_back({ WuiDrawKind::RectOutline, box, theme.Border, 3.0f, 1.0f });
+		if (value)
+		{
+			PushLineQuad(ctx, { box.X + 3.5f, box.Y + 8.2f }, { box.X + 6.5f, box.Y + 11.5f }, 1.8f, theme.WindowBg);
+			PushLineQuad(ctx, { box.X + 6.5f, box.Y + 11.5f }, { box.X + 12.5f, box.Y + 4.5f }, 1.8f, theme.WindowBg);
+		}
 		ctx.Commands().push_back({ WuiDrawKind::Text, { rect.X + 24.0f, rect.Y + (rect.H - 15.0f) * 0.5f, 0, 0 }, theme.Text, 0, 1.0f, localizedLabel, 15.0f, false });
 		DrawFocusRing(ctx, rect, id, theme);
 		return value;

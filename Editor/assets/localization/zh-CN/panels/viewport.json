@@ -131,5 +131,16 @@
   "viewport.vp.front": "前视图 Front",
   "viewport.vp.left": "左视图 Left",
   "viewport.vp.right": "右视图 Right",
-  "viewport.vp.top": "顶视图 Top"
+  "viewport.vp.top": "顶视图 Top",
+  "viewport.terrain.mode_raise": "抬升高度",
+  "viewport.terrain.mode_lower": "压低凹陷",
+  "viewport.terrain.mode_smooth": "平滑过渡",
+  "viewport.terrain.mode_flatten": "压平台地",
+  "viewport.terrain.mode_erode": "水力侵蚀",
+  "viewport.terrain.mode_hole": "洞穴开孔",
+  "viewport.terrain.mode_hole_fill": "填补孔洞",
+  "viewport.terrain.hud_sculpt": "雕刻: {mode} | 半径: {r}m | 强度: {s}%",
+  "viewport.terrain.hud_paint": "绘制: {layer} | 半径: {r}m | 强度: {s}%",
+  "viewport.terrain.hud_paint_erase": "绘制: 擦除回基底 | 半径: {r}m | 强度: {s}%",
+  "viewport.terrain.hud_manage": "地形 | 半径: {r}m | 强度: {s}%"
 }

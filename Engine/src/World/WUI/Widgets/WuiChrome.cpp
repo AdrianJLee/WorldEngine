@@ -446,9 +446,7 @@ namespace World::Wui
 			float CursorY = 0.0f;
 			float LastSpacing = 0.0f;
 			bool HasRecordedRect = false;
-			float RecordedMinX = 0.0f;
 			float RecordedMinY = 0.0f;
-			float RecordedMaxX = 0.0f;
 			float RecordedMaxY = 0.0f;
 			std::vector<std::pair<size_t, size_t>> ExcludedRanges;
 		};
@@ -468,21 +466,20 @@ namespace World::Wui
 		AutoPopupFrame& frame = stack.back();
 		if (frame.Ctx != &ctx)
 			return;
-		if (rect.W <= 0.0f && rect.H <= 0.0f)
+		if (rect.H <= 0.0f)
 			return;
+		// Only track vertical accumulation across rows.
+		// Row widths are derived from container width; tracking horizontal extents
+		// of layout rows would create a positive feedback expansion loop.
 		if (!frame.HasRecordedRect)
 		{
 			frame.HasRecordedRect = true;
-			frame.RecordedMinX = rect.X;
 			frame.RecordedMinY = rect.Y;
-			frame.RecordedMaxX = rect.X + rect.W;
 			frame.RecordedMaxY = rect.Y + rect.H;
 		}
 		else
 		{
-			frame.RecordedMinX = std::min(frame.RecordedMinX, rect.X);
 			frame.RecordedMinY = std::min(frame.RecordedMinY, rect.Y);
-			frame.RecordedMaxX = std::max(frame.RecordedMaxX, rect.X + rect.W);
 			frame.RecordedMaxY = std::max(frame.RecordedMaxY, rect.Y + rect.H);
 		}
 	}
@@ -588,23 +585,22 @@ namespace World::Wui
 			return false;
 		};
 
-		bool hasBounds = frame.HasRecordedRect;
-		float minX = frame.RecordedMinX;
+		bool hasBoundsY = frame.HasRecordedRect;
 		float minY = frame.RecordedMinY;
-		float maxX = frame.RecordedMaxX;
 		float maxY = frame.RecordedMaxY;
-		auto expand = [&](float x0, float y0, float x1, float y1)
+		float maxContentW = frame.MinWidth;
+
+		auto expandY = [&](float y0, float y1)
 		{
-			if (!hasBounds)
+			if (!hasBoundsY)
 			{
-				hasBounds = true;
-				minX = x0; minY = y0; maxX = x1; maxY = y1;
+				hasBoundsY = true;
+				minY = y0;
+				maxY = y1;
 			}
 			else
 			{
-				minX = std::min(minX, x0);
 				minY = std::min(minY, y0);
-				maxX = std::max(maxX, x1);
 				maxY = std::max(maxY, y1);
 			}
 		};
@@ -620,28 +616,33 @@ namespace World::Wui
 			{
 				const float tw = ctx.MeasureTextWidth(cmd.Text, cmd.FontSize, cmd.Family);
 				const float th = std::max(cmd.FontSize, 15.0f) + 2.0f;
-				expand(cmd.Rect.X, cmd.Rect.Y, cmd.Rect.X + tw, cmd.Rect.Y + th);
+				expandY(cmd.Rect.Y, cmd.Rect.Y + th);
+				// Content width: only left-anchored text items can legitimately expand the popup width.
+				// Elements positioned near the right edge (arrows, shortcuts) are relative to row width
+				// and must NOT feed back into container width expansion to prevent amplification loops.
+				if (cmd.Rect.X <= frame.Origin.x + frame.Padding + 36.0f)
+				{
+					const float neededW = (cmd.Rect.X - frame.Origin.x) + tw + frame.Padding + 8.0f;
+					maxContentW = std::max(maxContentW, neededW);
+				}
 			}
 			else if (cmd.Kind == WuiDrawKind::Quad)
 			{
 				for (const glm::vec2& v : cmd.Vertices)
-					expand(v.x, v.y, v.x, v.y);
+					expandY(v.y, v.y);
 			}
 			else
 			{
-				expand(cmd.Rect.X, cmd.Rect.Y, cmd.Rect.X + cmd.Rect.W, cmd.Rect.Y + cmd.Rect.H);
+				expandY(cmd.Rect.Y, cmd.Rect.Y + cmd.Rect.H);
 			}
 		}
 
 		const float cursorEndY = frame.CursorY - frame.LastSpacing;
 		if (cursorEndY > frame.Origin.y + frame.Padding + 0.5f)
-			expand(frame.Origin.x + frame.Padding, frame.Origin.y + frame.Padding,
-				frame.Origin.x + frame.MinWidth - frame.Padding, cursorEndY);
+			expandY(frame.Origin.y + frame.Padding, cursorEndY);
 
-		const float finalW = hasBounds
-			? std::max(frame.MinWidth, (maxX - frame.Origin.x) + frame.Padding)
-			: frame.MinWidth;
-		const float finalH = hasBounds
+		const float finalW = maxContentW;
+		const float finalH = hasBoundsY
 			? std::max(28.0f, (maxY - frame.Origin.y) + frame.Padding)
 			: 32.0f;
 

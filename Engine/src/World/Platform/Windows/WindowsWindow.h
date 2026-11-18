@@ -15,8 +15,18 @@ namespace World
 		void OnUpdate() override;
 
 
-		inline uint32_t GetWidth() const override { return m_Data.Width; };
-		inline uint32_t GetHeight() const override { return m_Data.Height; }
+		inline uint32_t GetWidth() const override
+		{
+			if (m_Window && glfwGetWindowAttrib(m_Window, GLFW_ICONIFIED))
+				return 0;
+			return m_Data.Width;
+		}
+		inline uint32_t GetHeight() const override
+		{
+			if (m_Window && glfwGetWindowAttrib(m_Window, GLFW_ICONIFIED))
+				return 0;
+			return m_Data.Height;
+		}
 
 		//Window attributtes
 		inline void SetEventCallback(const EventCallbackFn& callback) override { m_Data.EventCallback = callback; }
@@ -43,6 +53,7 @@ namespace World
 		void Minimize() override;
 		void MaximizeOrRestore() override;
 		bool IsMaximized() const override;
+		bool IsMinimized() const override;
 
 		std::string GetClipboardText() const override;
 		void SetClipboardText(const std::string& text) override;

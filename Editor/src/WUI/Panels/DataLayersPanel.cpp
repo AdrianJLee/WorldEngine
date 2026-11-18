@@ -15,10 +15,13 @@ namespace World
 	//
 	void DataLayersPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host)
 	{
+		if (rect.W <= 16.0f || rect.H <= 16.0f)
+			return;
+		m_PanelTitle = Wui::Tr("panel.data_layers.title", "数据层");
 		const Wui::WuiTheme& theme = host.Theme();
 
 		float y = rect.Y + 8.0f;
-		Label(ctx, { rect.X + 10.0f, y }, Wui::Tr("panel.data_layers.title", "Data Layers"),
+		Label(ctx, { rect.X + 10.0f, y }, Wui::Tr("panel.data_layers.title", "数据层"),
 			theme.Text, 15.0f);
 		y += 24.0f;
 
@@ -87,8 +90,8 @@ namespace World
 
 			const Wui::WuiRect nameRect { rect.X + 8.0f, rowY, rect.W - 16.0f - 56.0f, 22.0f };
 			Wui::TextFieldA11y nameA11y;
-			nameA11y.Label = "Layer name";
-			nameA11y.Placeholder = "Layer" + std::to_string(layer.LayerMask);
+			nameA11y.Label = Wui::Tr("panel.data_layers.layer_name_a11y", "层名称");
+			nameA11y.Placeholder = Wui::Tr("panel.data_layers.layer_placeholder", "数据层") + std::to_string(layer.LayerMask);
 			if (Wui::TextField(ctx, Wui::HashId(("level.layer.name." + std::to_string(layer.LayerMask)).c_str()),
 				nameRect, layer.Name, theme, nullptr, &nameA11y))
 			{
@@ -97,7 +100,7 @@ namespace World
 				pendingName = layer.Name;
 			}
 			if (Button(ctx, Wui::HashId(("level.layer.delete." + std::to_string(layer.LayerMask)).c_str()),
-				{ nameRect.X + nameRect.W + 4.0f, rowY, 52.0f, 22.0f }, "Del", theme))
+				{ nameRect.X + nameRect.W + 4.0f, rowY, 52.0f, 22.0f }, Wui::Tr("panel.data_layers.btn_delete", "删除"), theme))
 			{
 				pending = LayerAction::Delete;
 				pendingMask = layer.LayerMask;
@@ -115,7 +118,7 @@ namespace World
 			if (Wui::Checkbox(ctx,
 				Wui::HashId(("level.layer.default." + std::to_string(layer.LayerMask)).c_str()),
 				defaultRect,
-				Wui::Tr("panel.data_layers.default_active", "Default active"),
+				Wui::Tr("panel.data_layers.default_active", "默认激活"),
 				defaultActive, theme))
 			{
 				pending = LayerAction::ToggleDefault;
@@ -127,7 +130,7 @@ namespace World
 			const bool canAssign = selected.IsValid() && selected.GetScene() == host.GetActiveScene().get();
 			const Wui::WuiRect assignRect { rect.X + rect.W - 58.0f, secondY, 50.0f, 20.0f };
 			if (Button(ctx, Wui::HashId(("level.layer.assign." + std::to_string(layer.LayerMask)).c_str()),
-				assignRect, Wui::Tr("panel.data_layers.assign", "Assign"), theme))
+				assignRect, Wui::Tr("panel.data_layers.assign", "指派"), theme))
 			{
 				if (canAssign)
 				{
@@ -154,14 +157,14 @@ namespace World
 		const Wui::WuiRect addNameRect { rect.X + 8.0f, y, rect.W - 16.0f - 56.0f, 22.0f };
 		{
 			Wui::TextFieldA11y addA11y;
-			addA11y.Label = "New layer name";
-			addA11y.Placeholder = "NewLayer";
+			addA11y.Label = Wui::Tr("panel.data_layers.new_layer_name_a11y", "新层名称");
+			addA11y.Placeholder = Wui::Tr("panel.data_layers.new_layer_placeholder", "新数据层");
 			Wui::TextField(ctx, Wui::HashId("level.layer.add.name"), addNameRect, m_NewLayerName, theme,
 				nullptr, &addA11y);
 		}
 		const bool canAdd = nextMask != 0 && !m_NewLayerName.empty();
 		if (Button(ctx, Wui::HashId("level.layer.add"),
-			{ addNameRect.X + addNameRect.W + 4.0f, y, 52.0f, 22.0f }, "Add", theme))
+			{ addNameRect.X + addNameRect.W + 4.0f, y, 52.0f, 22.0f }, Wui::Tr("panel.data_layers.btn_add", "新建"), theme))
 		{
 			if (nextMask == 0)
 			{

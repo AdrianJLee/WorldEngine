@@ -33,7 +33,7 @@ namespace World
 		~FoliagePanel() override = default;
 
 		const char* Id() const override { return "foliage_editor"; }
-		const char* Title() const override { return "3D (Foliage & Scatter)"; }
+		const char* Title() const override { return m_PanelTitle.c_str(); }
 
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
 		bool OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt) override;
@@ -100,5 +100,6 @@ namespace World
 		std::shared_ptr<FoliageData> m_Foliage;
 		std::string m_LoadedPath;
 		std::string m_StatusFeedback;
+		std::string m_PanelTitle { "3D 植被与生态散布" };
 	};
 }

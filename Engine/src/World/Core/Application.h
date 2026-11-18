@@ -27,6 +27,7 @@ namespace World
 		WorldContext& GetContext() { return m_Context; }
 		const WorldContext& GetContext() const { return m_Context; }
 		inline Window& GetWindow() { return *m_Window; };
+		bool IsMinimized() const { return m_Minimized || (m_Window && m_Window->IsMinimized()); }
 
 		void Close();
 

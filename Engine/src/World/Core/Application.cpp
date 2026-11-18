@@ -138,7 +138,7 @@ namespace World
 
 			m_LastFrameTime = time;
 
-			if (!m_Minimized)
+			if (!IsMinimized())
 			{
 				static const bool frameTrace = [] {
 					const char* env = std::getenv("WLD_FRAME_TRACE");

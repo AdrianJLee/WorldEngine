@@ -112,28 +112,31 @@ static uint32_t s_LODGenEntityId = 0;
 		editTheme.ButtonBg = theme.ActiveBg;
 		editTheme.Border = theme.Accent;
 		if (Wui::Button(ctx, Wui::HashId("inspect.terrain.edit_mode"), editBtnRect,
-			"[Edit] Edit Landscape", editTheme))
+			Wui::Tr("panel.properties.terrain.edit_btn", "打开地形雕刻与绘制面板"), editTheme))
 		{
 			host.SetEditorToolMode(EditorToolMode::Landscape);
 			host.ActivatePanel("terrain_editor");
 		}
 		curY += 32.0f;
 
-		
 		const Wui::WuiRect focusBtnRect { startX, curY, contentW, 24.0f };
 		if (Wui::Button(ctx, Wui::HashId("inspect.terrain.focus"), focusBtnRect,
-			"[Focus] Focus In Viewport", theme))
+			Wui::Tr("panel.properties.terrain.focus_btn", "在视口中聚焦此地形"), theme))
 		{
 			host.SetSelectedEntity(entity);
 			host.FocusIndependentWindow("view");
 		}
 		curY += 28.0f;
 
-		Wui::Label(ctx, { startX, curY + 2.0f }, "Landscape Specs & Chunk Statistics", theme.Accent, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 2.0f },
+			Wui::Tr("panel.properties.terrain.section_specs", "地形规格与分块配置"),
+			theme.Accent, theme.FontSizeSmall);
 		curY += 20.0f;
 
 		// Chunk resolution
-		Wui::Label(ctx, { startX, curY + 2.0f }, "Chunk Resolution:", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 2.0f },
+			Wui::Tr("panel.properties.terrain.chunk_res", "分块分辨率:"),
+			theme.Text, theme.FontSizeSmall);
 		int64_t chunkRes = static_cast<int64_t>(comp->ChunkResolution);
 		if (Wui::DragInt(ctx, Wui::HashId("inspect.terrain.chunk_res"),
 			{ startX + 110.0f, curY, contentW - 110.0f, 22.0f }, chunkRes, 16, 256, theme))
@@ -145,7 +148,9 @@ static uint32_t s_LODGenEntityId = 0;
 		curY += 26.0f;
 
 		// Cell size
-		Wui::Label(ctx, { startX, curY + 2.0f }, "Cell Size (m):", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 2.0f },
+			Wui::Tr("panel.properties.terrain.cell_size", "网格间距 (m):"),
+			theme.Text, theme.FontSizeSmall);
 		if (Wui::DragFloat(ctx, Wui::HashId("inspect.terrain.cell_size"),
 			{ startX + 110.0f, curY, contentW - 110.0f, 22.0f }, comp->CellSize, 0.1f, 0.1f, 50.0f, theme))
 		{
@@ -155,7 +160,9 @@ static uint32_t s_LODGenEntityId = 0;
 		curY += 26.0f;
 
 		// Height scale
-		Wui::Label(ctx, { startX, curY + 2.0f }, "Height Scale:", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 2.0f },
+			Wui::Tr("panel.properties.terrain.height_scale", "垂直高度缩放:"),
+			theme.Text, theme.FontSizeSmall);
 		if (Wui::DragFloat(ctx, Wui::HashId("inspect.terrain.height_scale"),
 			{ startX + 110.0f, curY, contentW - 110.0f, 22.0f }, comp->HeightScale, 0.5f, 0.1f, 500.0f, theme))
 		{
@@ -164,20 +171,10 @@ static uint32_t s_LODGenEntityId = 0;
 		}
 		curY += 26.0f;
 
-		// Material layers count
-		Wui::Label(ctx, { startX, curY + 2.0f }, "Material Layers:", theme.Text, theme.FontSizeSmall);
-		int64_t layerCount = static_cast<int64_t>(comp->LayerCount);
-		if (Wui::DragInt(ctx, Wui::HashId("inspect.terrain.layer_count"),
-			{ startX + 110.0f, curY, contentW - 110.0f, 22.0f }, layerCount, 1, 4, theme))
-		{
-			comp->LayerCount = static_cast<uint32_t>(layerCount);
-			if (changedFields) changedFields->push_back("LayerCount");
-			host.MarkDocumentDirty();
-		}
-		curY += 26.0f;
-
 		// CDLOD distance ratio
-		Wui::Label(ctx, { startX, curY + 2.0f }, "CDLOD Distance Ratio:", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 2.0f },
+			Wui::Tr("panel.properties.terrain.lod_ratio", "CDLOD 视距系数:"),
+			theme.Text, theme.FontSizeSmall);
 		if (Wui::DragFloat(ctx, Wui::HashId("inspect.terrain.lod_ratio"),
 			{ startX + 110.0f, curY, contentW - 110.0f, 22.0f }, comp->LodDistanceRatio, 0.1f, 0.5f, 10.0f, theme))
 		{
@@ -186,33 +183,55 @@ static uint32_t s_LODGenEntityId = 0;
 		}
 		curY += 26.0f;
 
-		// Cast shadow
+		const float halfToggleW = (contentW - theme.PadSmall) * 0.5f;
 		bool castShadow = (comp->CastShadow != 0);
 		if (Wui::Checkbox(ctx, Wui::HashId("inspect.terrain.cast_shadow"),
-			{ startX, curY, contentW, 22.0f }, "Cast Shadow", castShadow, theme))
+			{ startX, curY, halfToggleW, 22.0f },
+			Wui::Tr("panel.properties.terrain.cast_shadow", "投射阴影"), castShadow, theme))
 		{
 			comp->CastShadow = castShadow ? 1 : 0;
 			if (changedFields) changedFields->push_back("CastShadow");
 			host.MarkDocumentDirty();
 		}
-		curY += 24.0f;
 
-		// Receive shadow
 		bool recvShadow = (comp->ReceiveShadow != 0);
 		if (Wui::Checkbox(ctx, Wui::HashId("inspect.terrain.recv_shadow"),
-			{ startX, curY, contentW, 22.0f }, "Receive Shadow", recvShadow, theme))
+			{ startX + halfToggleW + theme.PadSmall, curY, halfToggleW, 22.0f },
+			Wui::Tr("panel.properties.terrain.recv_shadow", "接收阴影"), recvShadow, theme))
 		{
 			comp->ReceiveShadow = recvShadow ? 1 : 0;
 			if (changedFields) changedFields->push_back("ReceiveShadow");
 			host.MarkDocumentDirty();
 		}
+		curY += 24.0f;
+
+		bool enableCollision = (comp->EnableCollision != 0);
+		if (Wui::Checkbox(ctx, Wui::HashId("inspect.terrain.enable_collision"),
+			{ startX, curY, halfToggleW, 22.0f },
+			Wui::Tr("panel.properties.terrain.enable_collision", "启用地形碰撞"), enableCollision, theme))
+		{
+			comp->EnableCollision = enableCollision ? 1 : 0;
+			if (changedFields) changedFields->push_back("EnableCollision");
+			host.MarkDocumentDirty();
+		}
+
+		bool holeCutout = (comp->HoleCutoutEnabled != 0);
+		if (Wui::Checkbox(ctx, Wui::HashId("inspect.terrain.hole_cutout"),
+			{ startX + halfToggleW + theme.PadSmall, curY, halfToggleW, 22.0f },
+			Wui::Tr("panel.properties.terrain.hole_cutout", "启用洞穴开孔"), holeCutout, theme))
+		{
+			comp->HoleCutoutEnabled = holeCutout ? 1 : 0;
+			if (changedFields) changedFields->push_back("HoleCutoutEnabled");
+			host.MarkDocumentDirty();
+		}
 		curY += 26.0f;
 
 		// Associated asset
-		std::string assetPath = "(Unbound)";
+		std::string assetPath = Wui::Tr("panel.properties.terrain.unbound", "(未绑定)");
 		if (comp->TerrainAsset.HasPath())
 			assetPath = StringPool::Get().PathOf(comp->TerrainAsset.Path);
-		Wui::Label(ctx, { startX, curY }, "Associated Asset: " + assetPath, theme.TextMuted, theme.FontSizeSmall);
+		const std::string assetLine = Wui::Tr("panel.properties.terrain.asset_prefix", "关联地形资产: ") + assetPath;
+		Wui::Label(ctx, { startX, curY }, Wui::EllipsizeMiddleToWidth(ctx, assetLine, contentW, theme.FontSizeSmall), theme.TextMuted, theme.FontSizeSmall);
 		curY += 22.0f;
 
 		return curY - rect.Y;

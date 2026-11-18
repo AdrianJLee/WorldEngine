@@ -6296,6 +6296,37 @@ int main()
 			ctx.EndFrame();
 		}
 
+		// ---- AutoPopup Multi-Frame Width Stability (prevents runaway horizontal expansion) ----
+		{
+			WuiContext ctx;
+			WuiTheme theme = CurrentTheme();
+			const WuiId popupId = HashId("test.autopopup.stability");
+			ctx.OpenPopup(popupId);
+			WuiInputState input;
+			input.ViewportSize = { 1280.0f, 720.0f };
+			ctx.SetViewportSize(input.ViewportSize);
+
+			for (int frame = 0; frame < 60; ++frame)
+			{
+				ctx.BeginFrame(input);
+				WuiRect panel {};
+				CHECK(BeginAutoPopup(ctx, popupId, { 100.0f, 60.0f }, 240.0f, &panel, theme, 6.0f, 150.0f));
+
+				// Emulate ViewportPanel row layout: 4px margin, width panel.W - 8px
+				float rowY = panel.Y + 6.0f;
+				for (int i = 0; i < 5; ++i)
+				{
+					const WuiRect row { panel.X + 4.0f, rowY, panel.W - 8.0f, 22.0f };
+					MenuItem(ctx, HashId(("test.stability.item." + std::to_string(i)).c_str()), row, "Option " + std::to_string(i), true, theme);
+					rowY += 22.0f;
+				}
+				const WuiRect finalPanel = EndAutoPopup(ctx, popupId, theme, false, nullptr);
+				CHECK(finalPanel.W == 240.0f);
+				CHECK(panel.W == 240.0f);
+				ctx.EndFrame();
+			}
+		}
+
 		// ---- Asset Dropdown Auto-Width + Filename-First Formatting ----
 		{
 			WuiContext ctx;
