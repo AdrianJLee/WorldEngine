@@ -108,7 +108,7 @@ namespace World
 	void PCGEditorPanel::RefreshAssetCaches()
 	{
 		m_CachedMeshOptions.clear();
-		m_CachedMeshOptions.push_back("(No Model)");
+		m_CachedMeshOptions.push_back(Wui::Tr("panel.pcg.opts.no_model", "(无网格模型)"));
 		auto addMesh = [this](const std::string& p) {
 			if (p.empty()) return;
 			for (const auto& ex : m_CachedMeshOptions) { if (ex == p) return; }
@@ -125,7 +125,7 @@ namespace World
 		addMesh("engine/models/debris_shard.wmodel");
 
 		m_CachedMaterialOptions.clear();
-		m_CachedMaterialOptions.push_back("(Default Material)");
+		m_CachedMaterialOptions.push_back(Wui::Tr("panel.pcg.opts.default_mat", "(默认材质)"));
 		auto addMat = [this](const std::string& p) {
 			if (p.empty()) return;
 			for (const auto& ex : m_CachedMaterialOptions) { if (ex == p) return; }
@@ -137,7 +137,7 @@ namespace World
 		addMat("engine/materials/debris_rock.wmat");
 
 		m_CachedRuleGraphOptions.clear();
-		m_CachedRuleGraphOptions.push_back("(Blank Graph)");
+		m_CachedRuleGraphOptions.push_back(Wui::Tr("panel.pcg.opts.blank_graph", "(空白规则图)"));
 		auto addGraph = [this](const std::string& p) {
 			if (p.empty()) return;
 			for (const auto& ex : m_CachedRuleGraphOptions) { if (ex == p) return; }
@@ -145,7 +145,7 @@ namespace World
 		};
 
 		m_CachedScriptOptions.clear();
-		m_CachedScriptOptions.push_back("(No Script Operator)");
+		m_CachedScriptOptions.push_back(Wui::Tr("panel.pcg.opts.no_script", "(无脚本算子)"));
 		auto addScript = [this](const std::string& p) {
 			if (p.empty()) return;
 			for (const auto& ex : m_CachedScriptOptions) { if (ex == p) return; }
@@ -202,11 +202,11 @@ namespace World
 			std::string err;
 			if (LoadRuleGraphFromPath(physical, PCGBiomeGenerator::GetMutableRuleGraph(), &err))
 			{
-				m_StatusFeedback = "Loaded PCG rule graph asset: " + logicalOrPhysicalPath;
+				m_StatusFeedback = Wui::TrFormat("panel.pcg.status.loaded_graph", "已成功加载 PCG 规则图资产: {path}", {{"path", logicalOrPhysicalPath}});
 			}
 			else
 			{
-				m_StatusFeedback = "Failed to load PCG rule graph: " + err;
+				m_StatusFeedback = Wui::TrFormat("panel.pcg.status.load_graph_failed", "加载 PCG 规则图资产失败: {err}", {{"err", err}});
 			}
 		}
 	}
@@ -318,7 +318,7 @@ namespace World
 			{
 				if (activeScene)
 				{
-					Entity pcgEnt = Entity::CreateEntity(activeScene.get(), "PCG Spatial Generator");
+					Entity pcgEnt = Entity::CreateEntity(activeScene.get(), Wui::Tr("panel.pcg.create_entity", "PCG 空间生成器"));
 					pcgEnt.AddComponent<TransformComponent>();
 					auto& comp = pcgEnt.AddComponent<BiomePCGComponent>();
 					comp.BoundsRadius = m_BoundsRadius;
@@ -330,7 +330,7 @@ namespace World
 					comp.LivePreview = m_LivePreview;
 					m_BoundEntity = static_cast<entt::entity>(pcgEnt);
 					host.SetSelectedEntity(pcgEnt);
-					m_StatusFeedback = "PCG .";
+					m_StatusFeedback = Wui::Tr("panel.pcg.status.created", "已创建并绑定新的 PCG 空间生成器实体。");
 					host.MarkDocumentDirty();
 				}
 			}
@@ -339,11 +339,11 @@ namespace World
 		else
 		{
 			auto& comp = boundEntity.GetComponent<BiomePCGComponent>();
-			std::string tagStr = "PCG :";
+			std::string tagStr = Wui::Tr("panel.pcg.bound_entity", "当前绑定实体: ");
 			if (boundEntity.HasComponent<TagComponent>())
 				tagStr += StringPool::Get().NameOf(boundEntity.GetComponent<TagComponent>().Tag);
 			else
-				tagStr += "Entity " + std::to_string(static_cast<uint32_t>(m_BoundEntity));
+				tagStr += Wui::Tr("panel.pcg.entity", "实体") + " " + std::to_string(static_cast<uint32_t>(m_BoundEntity));
 			tagStr += " [ID: " + std::to_string(static_cast<uint32_t>(m_BoundEntity)) + "]";
 
 			const Wui::WuiRect bindBarRect { startX, curY, contentW, 22.0f };
@@ -429,7 +429,7 @@ namespace World
 		if (Wui::Button(ctx, Wui::HashId("pcg.btn.add_layer"), { startX, curY, btnW4, 24.0f }, Wui::Tr("panel.pcg.rules.add_layer", "+ 新建规则层"), theme))
 		{
 			PCGBiomeLayerDesc newLayer;
-			newLayer.LayerName = "Layer " + std::to_string(graph.Layers.size() + 1);
+			newLayer.LayerName = Wui::Tr("panel.pcg.layer.default_name", "规则图层") + " " + std::to_string(graph.Layers.size() + 1);
 			newLayer.Enabled = true;
 			newLayer.Priority = 1.0f;
 			newLayer.ColorTag = glm::vec4(0.2f + 0.15f * (graph.Layers.size() % 5), 0.75f, 0.4f, 0.9f);
@@ -438,7 +438,7 @@ namespace World
 			newLayer.DensityMask = { 0.0f, 1.0f, 0.0f };
 			graph.Layers.push_back(newLayer);
 			m_ExpandedLayerIdx = static_cast<int>(graph.Layers.size() - 1);
-			m_StatusFeedback = "Added a blank layer: " + newLayer.LayerName;
+			m_StatusFeedback = Wui::TrFormat("panel.pcg.status.layer_added", "已添加空白规则图层: {name}", {{"name", newLayer.LayerName}});
 			host.MarkDocumentDirty();
 		}
 
@@ -454,12 +454,12 @@ namespace World
 				PCGGraphAsset::ClearCache();
 				if (boundCompPtr) boundCompPtr->RuleAsset = AssetRef::FromPath(m_GraphAssetPath);
 				RefreshAssetCaches();
-				m_StatusFeedback = "Rule graph saved to: " + m_GraphAssetPath;
+				m_StatusFeedback = Wui::TrFormat("panel.pcg.status.saved", "规则图资产已成功保存至: {path}", {{"path", m_GraphAssetPath}});
 				host.MarkDocumentDirty();
 			}
 			else
 			{
-				m_StatusFeedback = "Save failed; check the path.";
+				m_StatusFeedback = Wui::Tr("panel.pcg.status.save_failed", "保存失败，请检查资产路径是否合法。");
 			}
 		}
 
@@ -467,7 +467,7 @@ namespace World
 		{
 			if (m_GraphAssetPath.empty())
 			{
-				m_StatusFeedback = "Load failed: no rule graph asset selected.";
+				m_StatusFeedback = Wui::Tr("panel.pcg.status.no_graph_selected", "加载失败：未选择有效的规则图资产。");
 			}
 			else
 			{
@@ -476,12 +476,12 @@ namespace World
 				{
 					if (boundCompPtr) boundCompPtr->RuleAsset = AssetRef::FromPath(m_GraphAssetPath);
 					m_ExpandedLayerIdx = 0;
-					m_StatusFeedback = "Loaded rule graph: " + m_GraphAssetPath;
+					m_StatusFeedback = Wui::TrFormat("panel.pcg.status.loaded_graph", "已成功加载 PCG 规则图资产: {path}", {{"path", m_GraphAssetPath}});
 					host.MarkDocumentDirty();
 				}
 				else
 				{
-					m_StatusFeedback = "Load failed: file not found " + m_GraphAssetPath;
+					m_StatusFeedback = Wui::TrFormat("panel.pcg.status.not_found", "加载失败：文件未找到 {path}", {{"path", m_GraphAssetPath}});
 				}
 			}
 		}
@@ -490,14 +490,14 @@ namespace World
 		{
 			graph.Layers.clear();
 			m_ExpandedLayerIdx = -1;
-			m_StatusFeedback = "Cleared all rule layers and restored a blank canvas.";
+			m_StatusFeedback = Wui::Tr("panel.pcg.status.cleared_layers", "已清空所有规则图层并恢复空白画布。");
 			host.MarkDocumentDirty();
 		}
 
 		if (Wui::Button(ctx, Wui::HashId("pcg.btn.refresh_assets"), { startX + (btnW4 + theme.PadSmall) * 4.0f, curY, btnW4, 24.0f }, Wui::Tr("panel.pcg.rules.refresh_assets", "刷新资产清单"), theme))
 		{
 			RefreshAssetCaches();
-			m_StatusFeedback = "Refreshed the project model and material asset lists.";
+			m_StatusFeedback = Wui::Tr("panel.pcg.status.refreshed_assets", "已刷新工程网格模型与材质资产清单。");
 		}
 		curY += 30.0f;
 
@@ -534,15 +534,15 @@ namespace World
 				std::filesystem::path fullPath = ResolvePcgAssetPath(m_GraphAssetPath);
 				if (!fullPath.empty() && LoadRuleGraphFromPath(fullPath, graph))
 				{
-					m_StatusFeedback = "Loaded rule graph: " + m_GraphAssetPath;
+					m_StatusFeedback = Wui::TrFormat("panel.pcg.status.loaded_graph", "已成功加载 PCG 规则图资产: {path}", {{"path", m_GraphAssetPath}});
 				}
 				host.MarkDocumentDirty();
 			}
 		}
 
-		if (Wui::Button(ctx, Wui::HashId("pcg.btn.pick_graph"), { startX + contentW - 95.0f, curY, 95.0f, 22.0f }, "Select asset...", theme))
+		if (Wui::Button(ctx, Wui::HashId("pcg.btn.pick_graph"), { startX + contentW - 95.0f, curY, 95.0f, 22.0f }, Wui::Tr("panel.pcg.rules.pick_btn", "选择资产...").c_str(), theme))
 		{
-			host.OpenAssetPicker("PCG (PCG Graph)", AssetCategory::Unknown, [this, &host, boundCompPtr](const std::string& picked) {
+			host.OpenAssetPicker(Wui::Tr("panel.pcg.rules.pick_title", "选择 PCG 规则图资产"), AssetCategory::Unknown, [this, &host, boundCompPtr](const std::string& picked) {
 				if (!picked.empty())
 				{
 					m_GraphAssetPath = picked;
@@ -551,7 +551,7 @@ namespace World
 					std::filesystem::path fullPath = ResolvePcgAssetPath(picked);
 					if (!fullPath.empty() && LoadRuleGraphFromPath(fullPath, graph))
 					{
-						m_StatusFeedback = "Loaded rule graph: " + picked;
+						m_StatusFeedback = Wui::TrFormat("panel.pcg.status.loaded_graph", "已成功加载 PCG 规则图资产: {path}", {{"path", picked}});
 					}
 					host.MarkDocumentDirty();
 				}
@@ -579,8 +579,8 @@ namespace World
 			Wui::PanelBackground(ctx, emptyRect, Wui::WuiColor { 0.12f, 0.15f, 0.18f, 0.85f }, 4.0f);
 			Wui::HighlightOutline(ctx, emptyRect, Wui::WuiColor { 0.40f, 0.50f, 0.60f, 0.50f }, 4.0f, 1.0f);
 
-			Wui::Label(ctx, { startX + 16.0f, curY + 16.0f }, "Blank Rule Canvas (no hardcoded presets)", theme.Accent, theme.FontSizeBody);
-			Wui::Label(ctx, { startX + 16.0f, curY + 42.0f }, "The rule graph has no presets. Click [+ New Layer] above to start building your rules.", theme.TextMuted, theme.FontSizeSmall);
+			Wui::Label(ctx, { startX + 16.0f, curY + 16.0f }, Wui::Tr("panel.pcg.canvas.empty_title", "空白规则画布 (未绑定预设)").c_str(), theme.Accent, theme.FontSizeBody);
+			Wui::Label(ctx, { startX + 16.0f, curY + 42.0f }, Wui::Tr("panel.pcg.canvas.empty_desc", "当前规则图为空。点击上方 [+ 新建图层] 开始构建生成规则。").c_str(), theme.TextMuted, theme.FontSizeSmall);
 			curY += 92.0f;
 			return;
 		}
@@ -670,10 +670,10 @@ namespace World
 				Wui::Label(ctx, { startX + 10.0f, cardRowY + 2.0f }, entSummary, theme.Accent, theme.FontSizeSmall);
 
 				if (Wui::Button(ctx, Wui::HashId(("pcg.layer.add_entry." + std::to_string(i)).c_str()),
-					{ startX + 170.0f, cardRowY, contentW - 180.0f, 20.0f }, "+ (Add Mesh)", theme))
+					{ startX + 170.0f, cardRowY, contentW - 180.0f, 20.0f }, Wui::Tr("panel.pcg.layer.add_mesh", "+ 添加网格").c_str(), theme))
 				{
 					PCGSpawnEntry entry;
-					entry.Name = "Entry " + std::to_string(layer.Entries.size() + 1);
+					entry.Name = Wui::Tr("panel.pcg.entry.default_name", "条目") + " " + std::to_string(layer.Entries.size() + 1);
 					entry.SelectionWeight = 1.0f;
 					entry.ScaleRange = glm::vec2(0.85f, 1.25f);
 					entry.MeshAsset = AssetRef::FromPath("engine/models/foliage/grass_cluster.wmodel");
@@ -708,12 +708,12 @@ namespace World
 
 					Wui::Label(ctx, { innerX + 200.0f, entSubY + 2.0f }, Wui::Tr("panel.pcg.entry.weight", "生成权重:").c_str(), theme.TextMuted, theme.FontSizeSmall);
 					Wui::DragFloat(ctx, Wui::HashId(("pcg.ent.weight." + std::to_string(i) + "." + std::to_string(j)).c_str()),
-						{ innerX + 235.0f, entSubY, 70.0f, 20.0f }, entry.SelectionWeight, 0.05f, 0.01f, 10.0f, theme);
+						{ innerX + 265.0f, entSubY, 55.0f, 20.0f }, entry.SelectionWeight, 0.05f, 0.01f, 10.0f, theme);
 
 					auto rmTheme = theme;
 					rmTheme.Text = Wui::WuiColor{ 0.95f, 0.35f, 0.30f, 1.0f };
 					if (Wui::Button(ctx, Wui::HashId(("pcg.ent.del." + std::to_string(i) + "." + std::to_string(j)).c_str()),
-						{ innerX + innerW - 55.0f, entSubY, 50.0f, 20.0f }, "Remove", rmTheme))
+						{ innerX + innerW - 55.0f, entSubY, 50.0f, 20.0f }, Wui::Tr("panel.pcg.entry.delete", "移除").c_str(), rmTheme))
 					{
 						entryToDelete = static_cast<int>(j);
 					}
@@ -747,9 +747,9 @@ namespace World
 					}
 
 					if (Wui::Button(ctx, Wui::HashId(("pcg.ent.pick_mesh." + std::to_string(i) + "." + std::to_string(j)).c_str()),
-						{ innerX + innerW - 95.0f, entSubY, 95.0f, 20.0f }, "Select model...", theme))
+						{ innerX + innerW - 95.0f, entSubY, 95.0f, 20.0f }, Wui::Tr("panel.pcg.entry.pick_model_btn", "选择模型...").c_str(), theme))
 					{
-						host.OpenAssetPicker("(Mesh)", AssetCategory::Mesh, [&layer, j, &host](const std::string& picked) {
+						host.OpenAssetPicker(Wui::Tr("panel.pcg.entry.pick_mesh_title", "选择静态网格模型资产"), AssetCategory::Mesh, [&layer, j, &host](const std::string& picked) {
 							if (j < layer.Entries.size())
 							{
 								layer.Entries[j].MeshAsset = AssetRef::FromPath(picked);
@@ -787,9 +787,9 @@ namespace World
 					}
 
 					if (Wui::Button(ctx, Wui::HashId(("pcg.ent.pick_mat." + std::to_string(i) + "." + std::to_string(j)).c_str()),
-						{ innerX + innerW - 95.0f, entSubY, 95.0f, 20.0f }, "Select material...", theme))
+						{ innerX + innerW - 95.0f, entSubY, 95.0f, 20.0f }, Wui::Tr("panel.pcg.entry.pick_mat_btn", "选择材质...").c_str(), theme))
 					{
-						host.OpenAssetPicker("(Material)", AssetCategory::Material, [&layer, j, &host](const std::string& picked) {
+						host.OpenAssetPicker(Wui::Tr("panel.pcg.entry.pick_mat_title", "选择覆写材质贴图资产"), AssetCategory::Material, [&layer, j, &host](const std::string& picked) {
 							if (j < layer.Entries.size())
 							{
 								layer.Entries[j].MaterialAsset = AssetRef::FromPath(picked);
@@ -811,7 +811,7 @@ namespace World
 
 					bool phys = entry.EnablePhysicalInteraction;
 					if (Wui::Checkbox(ctx, Wui::HashId(("pcg.ent.phys." + std::to_string(i) + "." + std::to_string(j)).c_str()),
-						{ innerX + 305.0f, entSubY, innerW - 310.0f, 20.0f }, "Physics bending", phys, theme))
+						{ innerX + 305.0f, entSubY, innerW - 310.0f, 20.0f }, Wui::Tr("panel.pcg.entry.physics_bending", "物理弯曲").c_str(), phys, theme))
 					{
 						entry.EnablePhysicalInteraction = phys;
 						host.MarkDocumentDirty();
@@ -835,7 +835,7 @@ namespace World
 			graph.Layers.erase(graph.Layers.begin() + layerToDelete);
 			if (m_ExpandedLayerIdx >= static_cast<int>(graph.Layers.size()))
 				m_ExpandedLayerIdx = static_cast<int>(graph.Layers.size()) - 1;
-			m_StatusFeedback = "Removed the rule layer.";
+			m_StatusFeedback = Wui::Tr("panel.pcg.status.layer_removed", "已移除所选规则图层。");
 			host.MarkDocumentDirty();
 		}
 	}
@@ -866,7 +866,7 @@ namespace World
 
 		bool preserve = m_PreserveHandPainted;
 		if (Wui::Checkbox(ctx, Wui::HashId("pcg.chk.preserve_hand"), { startX, curY, contentW, 22.0f },
-			" Preserve hand-painted foliage (incremental bake replaces only PCG instances)", preserve, theme))
+			Wui::Tr("panel.pcg.scatter.preserve_hand", "保留手绘植被 (增量烘焙仅替换 PCG 实例)"), preserve, theme))
 		{
 			m_PreserveHandPainted = preserve;
 			host.MarkDocumentDirty();
@@ -904,7 +904,7 @@ namespace World
 				PCGBiomeGenerator::GetSharedPreviewPoints() = m_CachedPoints;
 				PCGBiomeGenerator::SetSharedPreviewActive(true);
 
-				m_StatusFeedback = "Point cloud solved: generated " + std::to_string(m_CachedPoints.size()) + " spatial samples and synced them to the viewport!";
+				m_StatusFeedback = Wui::TrFormat("panel.pcg.status.point_cloud_solved", "点云解算完成: 生成了 {count} 个空间采样点并已同步到视口预览！", {{"count", std::to_string(m_CachedPoints.size())}});
 				host.MarkDocumentDirty();
 			}
 		}
@@ -925,18 +925,18 @@ namespace World
 				{
 					const uint32_t spawned = PCGBiomeGenerator::PopulateFoliageFromBiomePoints(
 						m_CachedPoints, *folData, m_ScaleMultiplier, m_PreserveHandPainted);
-					m_StatusFeedback = "Bake complete: wrote " + std::to_string(spawned) + " instances to the scene!";
+					m_StatusFeedback = Wui::TrFormat("panel.pcg.status.baked", "烘焙完成: 已向场景植被图层写入 {count} 个实例！", {{"count", std::to_string(spawned)}});
 					host.MarkDocumentDirty();
 				}
 				else
 				{
-					m_StatusFeedback = "No valid foliage layer component found in the scene.";
+					m_StatusFeedback = Wui::Tr("panel.pcg.status.no_foliage", "场景中未找到有效的植被组件 (FoliageComponent)。");
 				}
 			}
 		}
 		curY += 32.0f;
 
-		if (Wui::Button(ctx, Wui::HashId("pcg.btn.clear_pcg_only"), { startX, curY, halfW, 24.0f }, "PCG", theme))
+		if (Wui::Button(ctx, Wui::HashId("pcg.btn.clear_pcg_only"), { startX, curY, halfW, 24.0f }, Wui::Tr("panel.pcg.scatter.clear_pcg", "清空 PCG 实例").c_str(), theme))
 		{
 			auto activeScene = host.GetActiveScene();
 			if (activeScene)
@@ -947,7 +947,7 @@ namespace World
 					auto folData = FoliageRenderer::GetOrCreateFoliageData(folComp.FoliageAsset);
 					if (folData) pcgCleared += folData->ClearPCGInstances();
 				}
-				m_StatusFeedback = "Cleared " + std::to_string(pcgCleared) + "PCG .";
+				m_StatusFeedback = Wui::TrFormat("panel.pcg.status.cleared_pcg", "已清空 {count} 个 PCG 生成实例。", {{"count", std::to_string(pcgCleared)}});
 				host.MarkDocumentDirty();
 			}
 		}
@@ -965,7 +965,7 @@ namespace World
 				m_CachedPoints.clear();
 				PCGBiomeGenerator::GetSharedPreviewPoints().clear();
 				PCGBiomeGenerator::SetSharedPreviewActive(false);
-				m_StatusFeedback = "Cleared all instances and the viewport preview point cloud.";
+				m_StatusFeedback = Wui::Tr("panel.pcg.status.cleared_all", "已清空所有植被实例与视口点云预览。");
 				host.MarkDocumentDirty();
 			}
 		}
@@ -990,7 +990,7 @@ namespace World
 		Wui::DragFloat(ctx, Wui::HashId("pcg.road.slope"), { startX + 130.0f, curY, halfW - 130.0f, 22.0f }, m_RoadSlopeTransition, 0.5f, 0.5f, 30.0f, theme);
 
 		bool clearFoliage = m_ClearFoliageOnRoad;
-		if (Wui::Checkbox(ctx, Wui::HashId("pcg.road.clear_foliage"), { startX + halfW + theme.PadSmall, curY, halfW, 22.0f }, "Clear generated objects on the road surface", clearFoliage, theme))
+		if (Wui::Checkbox(ctx, Wui::HashId("pcg.road.clear_foliage"), { startX + halfW + theme.PadSmall, curY, halfW, 22.0f }, Wui::Tr("panel.pcg.road.clear_foliage_chk", "清除路面上的生成物体与植被"), clearFoliage, theme))
 		{
 			m_ClearFoliageOnRoad = clearFoliage;
 			host.MarkDocumentDirty();
@@ -998,7 +998,7 @@ namespace World
 		curY += 28.0f;
 
 		if (Wui::Button(ctx, Wui::HashId("pcg.road.btn_deform"), { startX, curY, contentW, 26.0f },
-			"(Deform Terrain Along Splines)", theme))
+			Wui::Tr("panel.pcg.road.btn_deform", "沿样条线开挖/平整地形").c_str(), theme))
 		{
 			auto activeScene = host.GetActiveScene();
 			if (activeScene)
@@ -1038,12 +1038,12 @@ namespace World
 							splinesProcessed++;
 						}
 					}
-					m_StatusFeedback = "Processed " + std::to_string(splinesProcessed) + " spline roads with automatic cut/fill and grading!";
+					m_StatusFeedback = Wui::TrFormat("panel.pcg.status.splines_processed", "已完成对 {count} 条样条线道路沿线地形的开挖平整与标高放坡！", {{"count", std::to_string(splinesProcessed)}});
 					host.MarkDocumentDirty();
 				}
 				else
 				{
-					m_StatusFeedback = "No terrain component found in the scene.";
+					m_StatusFeedback = Wui::Tr("panel.pcg.status.no_terrain", "当前场景中未找到地形组件 (TerrainComponent)。");
 				}
 			}
 		}
@@ -1052,22 +1052,22 @@ namespace World
 
 		void PCGEditorPanel::RenderScriptingTab(Wui::WuiContext& ctx, float startX, float& curY, float contentW, const Wui::WuiTheme& theme, PanelHost& host)
 	{
-		Wui::Label(ctx, { startX, curY + 2.0f }, "Luau", theme.Accent, theme.FontSizeBody);
+		Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.pcg.script.sub_title", "Luau 自定义规则算子沙盒").c_str(), theme.Accent, theme.FontSizeBody);
 		curY += 24.0f;
 
 		const Wui::WuiRect infoCard { startX, curY, contentW, 64.0f };
 		Wui::PanelBackground(ctx, infoCard, Wui::WuiColor { 0.12f, 0.15f, 0.19f, 0.90f }, 4.0f);
 		Wui::HighlightOutline(ctx, infoCard, Wui::WuiColor { 0.35f, 0.50f, 0.70f, 0.60f }, 4.0f, 1.0f);
 
-		Wui::Label(ctx, { startX + 12.0f, curY + 10.0f }, "For highly custom needs (biome competition, fluid erosion, Fibonacci spirals, etc.):", theme.Text, theme.FontSizeSmall);
-		Wui::Label(ctx, { startX + 12.0f, curY + 32.0f }, "PCG attribute set and Luau script.", theme.TextMuted, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX + 12.0f, curY + 10.0f }, Wui::Tr("panel.pcg.script.desc1", "用于高度定制化的生成需求（生物群系竞争、流体侵蚀、斐波那契螺旋等）：").c_str(), theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX + 12.0f, curY + 32.0f }, Wui::Tr("panel.pcg.script.desc2", "通过动态属性集 (PCGAttributeSet) 与 Luau 脚本对点流进行二次运算过滤。").c_str(), theme.TextMuted, theme.FontSizeSmall);
 		curY += 74.0f;
 
 		Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.pcg.script.file", "Luau 脚本文件 (.luau):").c_str(), theme.TextMuted, theme.FontSizeSmall);
 		Wui::TextField(ctx, Wui::HashId("pcg.script.path"), { startX + 180.0f, curY, contentW - 280.0f, 22.0f }, m_ScriptOperatorPath, theme);
-		if (Wui::Button(ctx, Wui::HashId("pcg.btn.pick_script"), { startX + contentW - 95.0f, curY, 95.0f, 22.0f }, "Select script...", theme))
+		if (Wui::Button(ctx, Wui::HashId("pcg.btn.pick_script"), { startX + contentW - 95.0f, curY, 95.0f, 22.0f }, Wui::Tr("panel.pcg.script.pick_btn", "选择脚本...").c_str(), theme))
 		{
-			host.OpenAssetPicker("PCG (Luau Script)", AssetCategory::Script, [this, &host](const std::string& picked) {
+			host.OpenAssetPicker(Wui::Tr("panel.pcg.script.pick_title", "选择 PCG Luau 脚本资产"), AssetCategory::Script, [this, &host](const std::string& picked) {
 				if (!picked.empty())
 				{
 					m_ScriptOperatorPath = picked;
@@ -1107,14 +1107,14 @@ namespace World
 					<< "return Operator\n";
 				ofs.close();
 				RefreshAssetCaches();
-				m_StatusFeedback = "Generated template operator: " + m_ScriptOperatorPath;
+				m_StatusFeedback = Wui::TrFormat("panel.pcg.status.template_generated", "已生成算子脚本模板: {path}", {{"path", m_ScriptOperatorPath}});
 			}
 			host.MarkDocumentDirty();
 		}
 
 		if (Wui::Button(ctx, Wui::HashId("pcg.script.execute"), { startX + halfW + theme.PadSmall, curY, halfW, 26.0f }, Wui::Tr("panel.pcg.script.execute", "执行脚本算子过滤"), theme))
 		{
-			m_StatusFeedback = "Operator executed: dynamic attributes are ready and the point cloud was filtered by the script contract!";
+			m_StatusFeedback = Wui::Tr("panel.pcg.status.script_executed", "算子执行成功: 动态属性集已就绪，点云已按脚本规则完成二次过滤！");
 			host.MarkDocumentDirty();
 		}
 		curY += 32.0f;
@@ -1127,8 +1127,8 @@ namespace World
 		Wui::HighlightOutline(ctx, attrCard, Wui::WuiColor { 0.20f, 0.28f, 0.38f, 0.80f }, 3.0f, 1.0f);
 
 		char buf1[128], buf2[128];
-		std::snprintf(buf1, sizeof(buf1), "  • GeneratedPointCount = %zu  |  BoundsRadius = %.1fm", m_CachedPoints.size(), m_BoundsRadius);
-		std::snprintf(buf2, sizeof(buf2), "  • Seed = %d  |  DensityMultiplier = %.2f  |  ActiveGraph = %s", m_Seed, m_DensityMultiplier, m_GraphAssetPath.c_str());
+		std::snprintf(buf1, sizeof(buf1), "  * 生成点数 = %zu  |  边界半径 = %.1fm", m_CachedPoints.size(), m_BoundsRadius);
+		std::snprintf(buf2, sizeof(buf2), "  * 随机种子 = %d  |  密度乘数 = %.2f  |  当前规则图 = %s", m_Seed, m_DensityMultiplier, m_GraphAssetPath.c_str());
 		Wui::Label(ctx, { startX + 8.0f, curY + 10.0f }, buf1, theme.Text, theme.FontSizeSmall);
 		Wui::Label(ctx, { startX + 8.0f, curY + 34.0f }, buf2, theme.TextMuted, theme.FontSizeSmall);
 		curY += 72.0f;
@@ -1137,7 +1137,7 @@ namespace World
 void PCGEditorPanel::RenderTelemetryTab(Wui::WuiContext& ctx, float startX, float& curY, float contentW, const Wui::WuiTheme& theme, PanelHost& host)
 	{
 		(void)host;
-		Wui::Label(ctx, { startX, curY + 2.0f }, "PCG (Telemetry)", theme.Accent, theme.FontSizeBody);
+		Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.pcg.telemetry.sub_title", "PCG 统计指标与运行时遥测").c_str(), theme.Accent, theme.FontSizeBody);
 		curY += 24.0f;
 
 		char countBuf[128];
