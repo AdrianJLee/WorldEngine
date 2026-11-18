@@ -361,6 +361,13 @@ namespace World
 		}
 		curY += 34.0f;
 
+		if (!m_StatusFeedback.empty())
+		{
+			const std::string shownStatus = Wui::EllipsizeMiddleToWidth(ctx, m_StatusFeedback, contentW, theme.FontSizeSmall);
+			Wui::Label(ctx, { startX, curY + 2.0f }, shownStatus, theme.TextMuted, theme.FontSizeSmall);
+			curY += 22.0f;
+		}
+
 		switch (m_Tool)
 		{
 		case FoliageBrushTool::Paint:
@@ -375,12 +382,6 @@ namespace World
 		case FoliageBrushTool::Settings:
 			RenderSettingsTab(ctx, startX, curY, contentW, theme, host);
 			break;
-		}
-
-		if (!m_StatusFeedback.empty())
-		{
-			const float statusY = rect.Y + rect.H - 24.0f;
-			Wui::Label(ctx, { startX, statusY }, m_StatusFeedback, theme.TextMuted, theme.FontSizeSmall);
 		}
 	}
 
