@@ -125,21 +125,26 @@ namespace World
 		Wui::Tooltip(ctx, { orientCardRect.X + cardPad, oY, orientCardRect.W - cardPad * 2.0f, 22.0f }, "Orient the object so its base aligns with the terrain or slope normal");
 		oY += 26.0f;
 
-		Wui::Label(ctx, { orientCardRect.X + cardPad, oY + 3.0f }, Wui::Tr("panel.physics_painter.transform.scale_range", "统一缩放区间:"), theme.Text, theme.FontSizeSmall);
-		const float halfFieldW = (fieldW - 6.0f) * 0.5f;
+		Wui::Label(ctx, { orientCardRect.X + cardPad, oY + 2.0f },
+			Wui::Tr("panel.physics_painter.transform.scale_range", "统一随机缩放范围 (最小 / 最大):").c_str(),
+			theme.Text, theme.FontSizeSmall);
+		oY += 22.0f;
+
+		const float scaleFieldW = (orientCardRect.W - cardPad * 2.0f - 6.0f) * 0.5f;
 		float scMin = s_ScaleMin;
 		float scMax = s_ScaleMax;
 		if (Wui::DragFloat(ctx, Wui::HashId("painter.scale_min"),
-			{ orientCardRect.X + cardPad + labelW, oY, halfFieldW, 22.0f }, scMin, 0.05f, 0.2f, 5.0f, theme))
+			{ orientCardRect.X + cardPad, oY, scaleFieldW, 22.0f }, scMin, 0.05f, 0.2f, 5.0f, theme))
 		{
 			s_ScaleMin = std::clamp(scMin, 0.2f, s_ScaleMax);
 		}
 		if (Wui::DragFloat(ctx, Wui::HashId("painter.scale_max"),
-			{ orientCardRect.X + cardPad + labelW + halfFieldW + 6.0f, oY, halfFieldW, 22.0f }, scMax, 0.05f, s_ScaleMin, 5.0f, theme))
+			{ orientCardRect.X + cardPad + scaleFieldW + 6.0f, oY, scaleFieldW, 22.0f }, scMax, 0.05f, s_ScaleMin, 5.0f, theme))
 		{
 			s_ScaleMax = std::clamp(scMax, s_ScaleMin, 5.0f);
 		}
-		Wui::Tooltip(ctx, { orientCardRect.X + cardPad + labelW, oY, fieldW, 22.0f }, "Random uniform scale range applied at spawn");
+		Wui::Tooltip(ctx, { orientCardRect.X + cardPad, oY, orientCardRect.W - cardPad * 2.0f, 22.0f },
+			Wui::Tr("panel.physics_painter.transform.scale_range_tip", "生成时应用的随机统一缩放范围"));
 		curY += orientCardRect.H + 12.0f;
 
 		Wui::Label(ctx, { startX, curY }, Wui::Tr("panel.physics_painter.model.title", "散布预设与模型"), theme.Accent, theme.FontSizeSmall);

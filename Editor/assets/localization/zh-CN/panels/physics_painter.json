@@ -23,7 +23,7 @@
   "panel.physics_painter.transform.random_yaw_tip": "绕物体局部 Y 轴应用随机旋转偏角",
   "panel.physics_painter.transform.align_normal": "自动贴合地表坡度法线",
   "panel.physics_painter.transform.align_normal_tip": "旋转物体使其底座自然贴合碰撞表面法线",
-  "panel.physics_painter.transform.scale_range": "统一随机缩放范围 (最小/最大):",
+  "panel.physics_painter.transform.scale_range": "统一随机缩放范围 (最小 / 最大):",
   "panel.physics_painter.transform.scale_range_tip": "生成时应用的随机统一缩放范围",
   "panel.physics_painter.model.title": "散布预设与模型",
   "panel.physics_painter.model.preset_combo_tip": "选择笔刷涂抹的原型几何体或自定义模型资产",
