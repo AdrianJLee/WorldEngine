@@ -97,5 +97,9 @@
   "panel.terrain.manage.save_asset": "保存地形资产",
   "panel.terrain.manage.load_asset": "重新加载资产",
   "panel.terrain.manage.export_raw16": "导出 16 位高度图",
-  "panel.terrain.manage.import_raw16": "导入 16 位高度图"
+  "panel.terrain.manage.import_raw16": "导入 16 位高度图",
+  "panel.terrain.paint.btn_add_layer": "+ 添加材质层",
+  "panel.terrain.paint.btn_remove_layer": "- 移除选中层",
+  "panel.terrain.paint.tip_add_layer": "在地形材质列表中添加一个新的自定义材质图层",
+  "panel.terrain.paint.tip_remove_layer": "移除当前选中的材质层（至少保留 1 个图层）"
 }

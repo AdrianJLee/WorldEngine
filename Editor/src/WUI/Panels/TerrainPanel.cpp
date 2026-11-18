@@ -550,12 +550,11 @@ namespace World
 		Wui::Label(ctx, { startX, currentY + 4.0f }, TPTr("paint.title", "地表材质多层权重绘制"), theme.Accent, theme.FontSizeBody);
 		currentY += rowH;
 
-		if (m_Terrain)
+		if (m_Terrain && m_Terrain->GetLayerCount() == 0)
 		{
-			while (m_Terrain->GetLayerCount() < 4)
+			for (uint32_t idx = 0; idx < 4; ++idx)
 			{
 				TerrainLayer newLayer;
-				const uint32_t idx = m_Terrain->GetLayerCount();
 				static const char* kDefaultNames[4] = { "草地", "泥土", "岩石", "河砂" };
 				static const char* kDefaultAlbedo[4] = {
 					"engine/textures/terrain/grass_albedo.png",
@@ -578,10 +577,69 @@ namespace World
 			}
 		}
 
+		// 1. 动态增加与移除材质层入口
+		const float halfBtnW = (contentWidth - theme.PadSmall) * 0.5f;
+		const float btnH = 24.0f;
+		if (Wui::Button(ctx, Wui::HashId("terrain.layer.add"), { startX, currentY, halfBtnW, btnH },
+			TPTr("paint.btn_add_layer", "+ 添加材质层"), theme))
+		{
+			if (m_Terrain)
+			{
+				TerrainLayer newLayer;
+				const uint32_t newIdx = m_Terrain->GetLayerCount();
+				newLayer.Name = TPTr("paint.name", "图层") + std::to_string(newIdx + 1);
+				newLayer.Roughness = 0.85f;
+				newLayer.Tiling = glm::vec2(10.0f, 10.0f);
+				static const char* kDefaultAlbedo[4] = {
+					"engine/textures/terrain/grass_albedo.png",
+					"engine/textures/terrain/dirt_albedo.png",
+					"engine/textures/terrain/rock_albedo.png",
+					"engine/textures/terrain/sand_albedo.png"
+				};
+				static const char* kDefaultNormal[4] = {
+					"engine/textures/terrain/grass_normal.png",
+					"engine/textures/terrain/dirt_normal.png",
+					"engine/textures/terrain/rock_normal.png",
+					"engine/textures/terrain/sand_normal.png"
+				};
+				newLayer.AlbedoTexture = AssetRef { StringPool::Get().InternPath(kDefaultAlbedo[newIdx % 4]), AssetId{} };
+				newLayer.NormalTexture = AssetRef { StringPool::Get().InternPath(kDefaultNormal[newIdx % 4]), AssetId{} };
+				m_Terrain->AddLayer(newLayer);
+				SetActivePaintLayer(newIdx);
+				m_CachedPaintLayer = -1;
+				m_StatusFeedback = TPFmt("status.layer_added", "已添加地表材质层: {name}", { { "name", newLayer.Name } });
+				host.MarkDocumentDirty();
+			}
+		}
+		Wui::Tooltip(ctx, { startX, currentY, halfBtnW, btnH },
+			TPTr("paint.tip_add_layer", "在地形材质列表中添加一个新的自定义材质图层").c_str());
+
+		auto remTheme = theme;
+		const bool canRemove = m_Terrain && m_Terrain->GetLayerCount() > 1;
+		if (!canRemove)
+			remTheme.Text = theme.TextDisabled;
+		if (Wui::Button(ctx, Wui::HashId("terrain.layer.remove"), { startX + halfBtnW + theme.PadSmall, currentY, halfBtnW, btnH },
+			TPTr("paint.btn_remove_layer", "- 移除选中层"), remTheme) && canRemove)
+		{
+			const uint32_t toRemove = m_ActivePaintLayer;
+			m_Terrain->RemoveLayer(toRemove);
+			if (m_ActivePaintLayer >= m_Terrain->GetLayerCount())
+				m_ActivePaintLayer = m_Terrain->GetLayerCount() - 1;
+			m_CachedPaintLayer = -1;
+			m_StatusFeedback = TPFmt("status.layer_removed", "已移除材质层 #{index}", { { "index", std::to_string(toRemove + 1) } });
+			host.MarkDocumentDirty();
+		}
+		Wui::Tooltip(ctx, { startX + halfBtnW + theme.PadSmall, currentY, halfBtnW, btnH },
+			TPTr("paint.tip_remove_layer", "移除当前选中的材质层（至少保留 1 个图层）").c_str());
+
+		currentY += btnH + 6.0f;
+
+		// 2. 动态材质层调色板列表
+		const uint32_t layerCount = m_Terrain ? m_Terrain->GetLayerCount() : 0;
 		const float colW = (contentWidth - theme.PadSmall) * 0.5f;
 		const float itemH = 26.0f;
 		static const char* kChannelPrefix[4] = { "[R] ", "[G] ", "[B] ", "[A] " };
-		for (uint32_t i = 0; i < 4; ++i)
+		for (uint32_t i = 0; i < layerCount; ++i)
 		{
 			const int row = static_cast<int>(i / 2);
 			const int col = static_cast<int>(i % 2);
@@ -601,8 +659,9 @@ namespace World
 
 			std::string layerName = (m_Terrain && i < m_Terrain->GetLayerCount() && !m_Terrain->GetLayer(i).Name.empty())
 				? m_Terrain->GetLayer(i).Name
-				: ("层 " + std::to_string(i + 1));
-			std::string title = std::string(kChannelPrefix[i]) + "层" + std::to_string(i + 1) + ": " + layerName;
+				: ("图层 " + std::to_string(i + 1));
+			std::string prefix = (i < 4) ? kChannelPrefix[i] : ("[" + std::to_string(i + 1) + "] ");
+			std::string title = prefix + layerName;
 
 			if (Wui::Button(ctx, Wui::HashId(("terrain.paint.layer." + std::to_string(i)).c_str()), itemRect, title, itemTheme))
 			{
@@ -610,7 +669,8 @@ namespace World
 				m_CachedPaintLayer = -1;
 			}
 		}
-		currentY += 2.0f * (itemH + 3.0f) + 6.0f;
+		const int totalGridRows = static_cast<int>((layerCount + 1) / 2);
+		currentY += static_cast<float>(totalGridRows) * (itemH + 3.0f) + 6.0f;
 
 		Wui::Label(ctx, { startX, currentY + 3.0f }, TPTr("paint.preset_label", "材质预设:"), theme.TextMuted, theme.FontSizeSmall);
 		const float presetFieldW = contentWidth - 75.0f;
