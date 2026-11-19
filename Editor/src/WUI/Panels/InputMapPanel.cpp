@@ -662,7 +662,7 @@ namespace World
 		const float nameW = std::min(140.0f, std::max(56.0f, (right - left) * 0.16f));
 		const float x0 = left + nameW + kPad;
 		const float fieldAvail = std::max(120.0f, delX - kGap - x0);
-		const float padComboW = std::max(88.0f, std::min(125.0f, (fieldAvail - 66.0f) * 0.32f));
+		const float padComboW = std::max(120.0f, std::min(145.0f, (fieldAvail - 66.0f) * 0.35f));
 		const float comboW = std::max(52.0f, (fieldAvail - padComboW - 66.0f - kGap * 3.0f) * 0.5f);
 
 		SectionHeadBlock(ctx, theme, bands.Head, Tr("panel.input_map.axes", "Axes"), m_Map.Axes().size(),
@@ -737,19 +737,28 @@ namespace World
 			const float posY = stacked ? LineY(y, 1) : y;
 			const float negX = stacked ? stackFieldX : (x0 + comboW + kGap);
 			const float negY = stacked ? LineY(y, 2) : y;
-			const float padX = stacked ? stackFieldX : (x0 + (comboW + kGap) * 2.0f);
-			const float padY = stacked ? LineY(y, 3) : y;
-			const float dzX = stacked ? (stackFieldX + padComboW + kGap * 2.0f + 54.0f)
-				: (padX + padComboW + kGap);
 			const float posW = stacked ? stackFieldW : comboW;
 			const float negW = posW;
+
+			const float actualPadW = stacked
+				? std::max(130.0f, std::min(160.0f, stackFieldW - 110.0f))
+				: padComboW;
+			const float padX = stacked ? stackFieldX : (x0 + (comboW + kGap) * 2.0f);
+			const float padY = stacked ? LineY(y, 3) : y;
+
+			const float dzLabelX = stacked ? (padX + actualPadW + 10.0f) : 0.0f;
+			const float dzLabelW = stacked ? ctx.MeasureTextWidth(captionDeadzone, 10.5f) : 0.0f;
+			const float dzX = stacked
+				? (dzLabelX + dzLabelW + 6.0f)
+				: (padX + padComboW + kGap);
+			const float dzW = stacked ? std::max(56.0f, right - dzX) : 66.0f;
+
 			if (stacked)
 			{
 				Wui::Label(ctx, { left, RowCtrlY(posY) + 4.0f }, captionPositive, theme.TextMuted, 10.5f);
 				Wui::Label(ctx, { left, RowCtrlY(negY) + 4.0f }, captionNegative, theme.TextMuted, 10.5f);
 				Wui::Label(ctx, { left, RowCtrlY(padY) + 4.0f }, captionGamepad, theme.TextMuted, 10.5f);
-				Wui::Label(ctx, { stackFieldX + 74.0f + kGap * 2.0f, RowCtrlY(padY) + 4.0f },
-					captionDeadzone, theme.TextMuted, 10.5f);
+				Wui::Label(ctx, { dzLabelX, RowCtrlY(padY) + 4.0f }, captionDeadzone, theme.TextMuted, 10.5f);
 			}
 
 			int positive = 0;
@@ -789,7 +798,7 @@ namespace World
 			}
 			const int gamepadBefore = gamepad;
 			Wui::Combo(ctx, Wui::HashId((idBase + ".gamepad").c_str()),
-				{ padX, RowCtrlY(padY), padComboW, kCtrlH }, captionGamepad, GamepadAxisLabels(), gamepad, theme);
+				{ padX, RowCtrlY(padY), actualPadW, kCtrlH }, captionGamepad, GamepadAxisLabels(), gamepad, theme);
 			if (gamepad != gamepadBefore)
 			{
 				axis.GamepadAxis = gamepad == 0 ? std::string()
@@ -797,7 +806,7 @@ namespace World
 				changed = true;
 			}
 			if (Wui::DragFloat(ctx, Wui::HashId((idBase + ".deadzone").c_str()),
-				{ dzX, RowCtrlY(padY), 66.0f, kCtrlH }, axis.DeadZone, 0.005f, 0.0f, 0.95f, theme))
+				{ dzX, RowCtrlY(padY), dzW, kCtrlH }, axis.DeadZone, 0.005f, 0.0f, 0.95f, theme))
 				changed = true;
 
 			if (Wui::ButtonEx(ctx, Wui::HashId((idBase + ".delete").c_str()),
