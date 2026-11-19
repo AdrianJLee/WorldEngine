@@ -15,12 +15,13 @@ namespace World
 	{
 	public:
 		const char* Id() const override { return "scripts"; }
-		const char* Title() const override { return "Scripts"; }
+		const char* Title() const override { return m_PanelTitle.c_str(); }
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
 
 		void FocusProjectSources();
 
 	private:
+		std::string m_PanelTitle { "脚本" };
 		struct DiskScript
 		{
 			std::string LogicalPath;

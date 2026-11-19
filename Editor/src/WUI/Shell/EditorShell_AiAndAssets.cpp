@@ -1119,15 +1119,17 @@ void EditorShell::RenderImportDestinationModal(Wui::WuiContext& ctx){
 		bool escapePressed = false;
 		Wui::ModalFrameDesc frameDesc;
 		frameDesc.Id = modalId;
-		frameDesc.Title = "Select Import Destination";
+		frameDesc.Title = Wui::Tr("modal.import_dest.title", "Select Import Destination");
 		frameDesc.Size = { 560.0f, 440.0f };
 		if (!Wui::BeginModalFrame(ctx, frameDesc, &panel, &escapePressed, m_Theme))
 			return;
 
 		const float pad = 16.0f;
+		const std::string importInfo = Wui::Tr("modal.import_dest.source_file", "Source file: ")
+			+ m_ImportSourcePath.filename().string()
+			+ Wui::Tr("modal.import_dest.dest_dir", "  - import to: ") + logicalText(m_ImportDestDir);
 		Wui::Label(ctx, { panel.X + pad, panel.Y + 40.0f },
-			"Source file: " + m_ImportSourcePath.filename().string()
-				+ " - import to: " + logicalText(m_ImportDestDir),
+			importInfo,
 			m_Theme.TextMuted, 13.0f);
 
 		const float statusH = 20.0f;
@@ -1205,7 +1207,9 @@ void EditorShell::RenderImportDestinationModal(Wui::WuiContext& ctx){
 		}
 
 		bool closeRequested = false;
-		const Wui::ModalResult footerResult = Wui::ModalFooter(ctx, panel, "Import into This Folder", "Cancel",
+		const std::string okBtnText = Wui::Tr("modal.import_dest.import", "Import into This Folder");
+		const std::string cancelBtnText = Wui::Tr("modal.import_dest.cancel", "Cancel");
+		const Wui::ModalResult footerResult = Wui::ModalFooter(ctx, panel, okBtnText.c_str(), cancelBtnText.c_str(),
 			Wui::HashId("import.dest.ok"), Wui::HashId("import.dest.cancel"), true, m_Theme);
 		if (footerResult == Wui::ModalResult::Confirm)
 		{

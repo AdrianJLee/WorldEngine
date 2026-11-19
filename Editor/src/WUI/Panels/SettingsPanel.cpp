@@ -1682,6 +1682,7 @@ namespace World
 	}
 	void SettingsPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host)
 	{
+		m_PanelTitle = Wui::Tr("panel.settings", "项目设置");
 		const Wui::WuiTheme& theme = host.Theme();
 		m_Host = &host;
 		if (!m_Initialized)

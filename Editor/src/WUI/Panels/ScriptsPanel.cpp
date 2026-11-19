@@ -184,6 +184,7 @@ namespace World
 
 	void ScriptsPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host)
 	{
+		m_PanelTitle = Wui::Tr("panel.scripts", "脚本");
 		const Wui::WuiTheme& theme = host.Theme();
 		if (m_FocusProjectSourcesRequested)
 		{

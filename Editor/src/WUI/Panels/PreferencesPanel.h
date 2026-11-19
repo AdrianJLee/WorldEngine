@@ -12,10 +12,11 @@ namespace World
 	{
 	public:
 		const char* Id() const override { return "prefs"; }
-		const char* Title() const override { return "Editor Preferences"; }
+		const char* Title() const override { return m_PanelTitle.c_str(); }
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
 
 	private:
+		std::string m_PanelTitle { "编辑器偏好" };
 		enum class Category
 		{
 			General = 0,

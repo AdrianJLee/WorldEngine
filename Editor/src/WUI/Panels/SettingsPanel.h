@@ -14,10 +14,11 @@ namespace World
 	{
 	public:
 		const char* Id() const override { return "settings"; }
-		const char* Title() const override { return "Project Settings"; }
+		const char* Title() const override { return m_PanelTitle.c_str(); }
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
 
 	private:
+		std::string m_PanelTitle { "项目设置" };
 		bool m_Initialized = false;
 		bool m_Registered = false;
 		int m_Tab = 0;

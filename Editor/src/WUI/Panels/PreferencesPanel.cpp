@@ -111,6 +111,7 @@ namespace World
 
 	void PreferencesPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host)
 	{
+		m_PanelTitle = Wui::Tr("panel.prefs", "编辑器偏好");
 		const Wui::WuiTheme& theme = host.Theme();
 		const float sidebarWidth = 170.0f;
 		const Wui::WuiRect sidebar { rect.X, rect.Y, sidebarWidth, rect.H };

@@ -1297,6 +1297,7 @@ void TextureSettingsPanel::SyncWithDisk(const Wui::WuiContext& ctx){
 
 
 void TextureSettingsPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host){
+	m_PanelTitle = Wui::Tr("panel.texture_settings", "纹理设置");
 		m_Ctx = &ctx;
 		EnsureContentRoot();
 		const Wui::WuiTheme& theme = host.Theme();

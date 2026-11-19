@@ -1349,6 +1349,7 @@ namespace World
 	}
 	void AnimGraphPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& inRect, PanelHost& host)
 	{
+		m_PanelTitle = Wui::Tr("panel.animgraph", "动画图");
 		Wui::WuiRect rect = inRect;
 		if (ctx.WindowKey().rfind("float:", 0) == 0)
 		{

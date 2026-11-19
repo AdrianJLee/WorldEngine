@@ -1344,10 +1344,10 @@ bool BeginModal(WuiContext& ctx, WuiId id, const std::string& title, const glm::
 			return false;
 		ctx.PushOverlay();
 		const glm::vec2 viewport = ctx.ViewportSize();
-		ctx.RegisterOverlayRect({ 0.0f, 0.0f, viewport.x, viewport.y });
 		const WuiRect centered { (viewport.x - size.x) * 0.5f, (viewport.y - size.y) * 0.5f, size.x, size.y };
 		if (panel)
 			*panel = centered;
+		ctx.RegisterOverlayRect(centered);
 		ctx.Commands().push_back({ WuiDrawKind::Rect, { 0, 0, viewport.x, viewport.y }, { 0, 0, 0, 0.5f }, 0.0f });
 		ctx.Commands().push_back({ WuiDrawKind::Rect, centered, theme.PanelBg, 5.0f });
 		ctx.Commands().push_back({ WuiDrawKind::RectOutline, centered, theme.Border, 5.0f, 1.0f });

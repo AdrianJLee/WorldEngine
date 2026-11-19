@@ -25,12 +25,13 @@ namespace World
 	{
 	public:
 		const char* Id() const override { return "ui_designer"; }
-		const char* Title() const override { return "UI Designer"; }
+		const char* Title() const override { return m_PanelTitle.c_str(); }
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
 
 		static void RequestOpenPath(const std::string& logicalPath);
 
 	private:
+		std::string m_PanelTitle { "UI 设计器" };
 		void ConsumeOpenRequest();
 		bool LoadFrom(const std::filesystem::path& path);
 		bool SaveTo(const std::filesystem::path& path);

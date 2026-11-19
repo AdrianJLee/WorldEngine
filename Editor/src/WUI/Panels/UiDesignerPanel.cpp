@@ -1014,6 +1014,7 @@ namespace World
 
 	void UiDesignerPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host)
 	{
+		m_PanelTitle = Wui::Tr("panel.ui_designer", "UI 设计器");
 		if (!(rect.W > 1.0f) || !(rect.H > 1.0f))
 			return;
 

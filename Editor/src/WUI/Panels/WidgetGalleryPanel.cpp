@@ -285,6 +285,48 @@ const char* StatusText(Wui::WuiComponentStatus status){
 		}
 
 
+std::string StatusLabel(Wui::WuiComponentStatus status){
+			switch (status)
+			{
+			case Wui::WuiComponentStatus::Approved:
+				return Wui::Tr("workbench.status.approved_badge", "已验收");
+			case Wui::WuiComponentStatus::Deprecated:
+				return Wui::Tr("workbench.status.deprecated_badge", "已废弃");
+			default:
+				return Wui::Tr("workbench.status.draft_badge", "草稿");
+			}
+		}
+
+
+std::string LocalizeCategory(std::string_view category){
+			std::string lower = ToLowerAscii(category);
+			if (lower == "controls") return Wui::Tr("workbench.category.controls", "基础控件 (Controls)");
+			if (lower == "buttons") return Wui::Tr("workbench.category.buttons", "按钮控件 (Buttons)");
+			if (lower == "input") return Wui::Tr("workbench.category.input", "输入与编辑 (Input)");
+			if (lower == "layout") return Wui::Tr("workbench.category.layout", "布局与容器 (Layout)");
+			if (lower == "navigation") return Wui::Tr("workbench.category.navigation", "导航与标签 (Navigation)");
+			if (lower == "feedback") return Wui::Tr("workbench.category.feedback", "反馈与状态 (Feedback)");
+			if (lower == "overlays") return Wui::Tr("workbench.category.overlays", "弹窗与浮层 (Overlays)");
+			if (lower == "typography") return Wui::Tr("workbench.category.typography", "排版与文本 (Typography)");
+			if (lower == "displays") return Wui::Tr("workbench.category.displays", "展示与图表 (Displays)");
+			if (lower == "vectors") return Wui::Tr("workbench.category.vectors", "向量与变换 (Vectors)");
+			if (lower == "containers") return Wui::Tr("workbench.category.containers", "面板与视图 (Containers)");
+			return std::string(category);
+		}
+
+
+std::string LocalizeState(std::string_view state){
+			std::string lower = ToLowerAscii(state);
+			if (lower == "default") return Wui::Tr("workbench.state.default", "默认");
+			if (lower == "hover") return Wui::Tr("workbench.state.hover", "悬停");
+			if (lower == "pressed") return Wui::Tr("workbench.state.pressed", "按下");
+			if (lower == "focus") return Wui::Tr("workbench.state.focus", "聚焦");
+			if (lower == "disabled") return Wui::Tr("workbench.state.disabled", "禁用");
+			if (lower == "selected") return Wui::Tr("workbench.state.selected", "选中");
+			return std::string(state);
+		}
+
+
 Wui::WuiColor StatusColor(Wui::WuiComponentStatus status, const Wui::WuiTheme& theme){
 			switch (status)
 			{

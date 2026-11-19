@@ -340,8 +340,8 @@ namespace World
 		float effR = PhysicsMaterial::Combine(m_Material.RestitutionCombine, m_Material.Restitution, m_OtherRestitution);
 
 		std::ostringstream ssEff;
-		ssEff << PMatTr("eff_friction", "▶ 综合等效摩擦力 = ") << std::fixed << std::setprecision(3) << effF
-		      << PMatTr("eff_restitution", "    |    ▶ 综合等效弹性系数 = ") << std::fixed << std::setprecision(3) << effR;
+		ssEff << PMatTr("eff_friction", "综合等效摩擦力 = ") << std::fixed << std::setprecision(3) << effF
+		      << PMatTr("eff_restitution", "    |    综合等效弹性系数 = ") << std::fixed << std::setprecision(3) << effR;
 		Wui::Label(ctx, { simCard.X + 16.0f, simY + 3.0f }, ssEff.str(), theme.Success, 12.0f);
 
 		curY += 125.0f;
@@ -366,7 +366,7 @@ namespace World
 				sX += 116.0f;
 			}
 			const Wui::WuiRect btnRescan { sX, switchBar.Y + 3.0f, 85.0f, 22.0f };
-			if (Wui::Button(ctx, Wui::HashId("pmat.sw.rescan"), btnRescan, PMatTr("scan_btn", "↻ 刷新资产"), theme))
+			if (Wui::Button(ctx, Wui::HashId("pmat.sw.rescan"), btnRescan, PMatTr("scan_btn", "刷新资产"), theme))
 			{
 				RefreshAvailableAssets();
 			}

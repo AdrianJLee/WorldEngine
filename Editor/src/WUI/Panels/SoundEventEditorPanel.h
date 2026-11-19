@@ -21,7 +21,7 @@ namespace World
 	{
 	public:
 		const char* Id() const override { return "sound_event_editor"; }
-		const char* Title() const override { return "(Sound Event Studio)"; }
+		const char* Title() const override { return m_PanelTitle.c_str(); }
 
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
 		bool OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt) override;
@@ -103,5 +103,6 @@ namespace World
 		int m_SpatialModeIndex { 1 }; // 0: 2D Pan, 1: 3D Spatial, 2: None
 
 		Audio::VoiceHandle m_CurrentAuditionVoice { Audio::kInvalidVoiceHandle };
+		std::string m_PanelTitle { "声效事件编辑器" };
 	};
 }

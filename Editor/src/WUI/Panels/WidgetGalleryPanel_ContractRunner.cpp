@@ -263,9 +263,9 @@ void WidgetGalleryPanel::DrawTopBar(Wui::WuiContext& ctx, const WbLayout& layout
 		float rowY = bar.Y + 2.0f;
 		const float buttonH = twoRows ? 24.0f : bar.H - 4.0f;
 
-		Wui::Label(ctx, { x, rowY + 5.0f }, Wui::Tr("workbench.global.density", "Density"),
+		Wui::Label(ctx, { x, rowY + 5.0f }, Wui::Tr("workbench.global.density", "控件密度"),
 			theme.TextMuted, labelSize);
-		x += 56.0f;
+		x += 60.0f;
 		if (Wui::Button(ctx, Wui::HashId("wui.workbench.btn.density.comfortable"),
 			{ x, rowY, 92.0f, buttonH },
 			Wui::Tr("workbench.density.comfortable", "Comfortable"), theme))
@@ -283,9 +283,9 @@ void WidgetGalleryPanel::DrawTopBar(Wui::WuiContext& ctx, const WbLayout& layout
 		}
 		x += 82.0f;
 
-		Wui::Label(ctx, { x, rowY + 5.0f }, Wui::Tr("workbench.global.scale", "UI scale"),
+		Wui::Label(ctx, { x, rowY + 5.0f }, Wui::Tr("workbench.global.scale", "界面缩放"),
 			theme.TextMuted, labelSize);
-		x += 52.0f;
+		x += 58.0f;
 		static const float kScales[3] = { 1.0f, 1.25f, 1.5f };
 		static const char* kScaleLabels[3] = { "100%", "125%", "150%" };
 		for (int index = 0; index < 3; ++index)
@@ -309,9 +309,9 @@ void WidgetGalleryPanel::DrawTopBar(Wui::WuiContext& ctx, const WbLayout& layout
 		}
 
 		m_LanguageOptions = { "en", "zh-CN" };
-		Wui::Label(ctx, { x, rowY + 5.0f }, Wui::Tr("workbench.global.language", "Language"),
+		Wui::Label(ctx, { x, rowY + 5.0f }, Wui::Tr("workbench.global.language", "界面语言"),
 			theme.TextMuted, labelSize);
-		x += 54.0f;
+		x += 58.0f;
 		const Wui::WuiId languageComboId = Wui::HashId("wui.workbench.btn.language");
 		if (Wui::Combo(ctx, languageComboId, { x, rowY, 96.0f, buttonH },
 			std::string(), m_LanguageOptions, m_LanguageIndex, theme))
@@ -353,16 +353,17 @@ void WidgetGalleryPanel::DrawTopBar(Wui::WuiContext& ctx, const WbLayout& layout
 
 void WidgetGalleryPanel::DrawInfoBar(Wui::WuiContext& ctx, const WbLayout& layout, const Wui::WuiTheme& theme, const Wui::WuiComponentDesc* desc, float uiScale){
 		const float size = 12.0f * FontScale(uiScale);
-		std::string left = Wui::Tr("workbench.info.registry", "Registry: ")
-			+ std::to_string(Wui::WuiComponentRegistry::Count()) + " components";
+		std::string left = Wui::Tr("workbench.info.registry", "组件登记表: ")
+			+ std::to_string(Wui::WuiComponentRegistry::Count())
+			+ Wui::Tr("workbench.info.count_unit", " 个组件");
 		if (desc != nullptr)
 			left += "  |  " + desc->Id;
 		Wui::Label(ctx, { layout.InfoBar.X, layout.InfoBar.Y + 2.0f },
 			ClipText(ctx, left, layout.InfoBar.W * 0.55f, size), theme.TextMuted, size);
 
-		std::string right = Wui::Tr("workbench.info.last_action", "last action: ") + m_LastAction;
+		std::string right = Wui::Tr("workbench.info.last_action", "最近操作: ") + m_LastAction;
 		if (m_PlayMode)
-			right = std::string("play: ")
+			right = Wui::Tr("workbench.info.play_prefix", "运行观测: ")
 				+ (m_PlayObservationPrev.empty() ? PlayObservationText() : m_PlayObservationPrev);
 		Wui::Label(ctx, { layout.InfoBar.X + layout.InfoBar.W * 0.56f, layout.InfoBar.Y + 2.0f },
 			ClipText(ctx, right, layout.InfoBar.W * 0.44f, size), theme.TextMuted, size);
@@ -505,7 +506,7 @@ const Wui::WuiComponentDesc* WidgetGalleryPanel::DrawTree(Wui::WuiContext& ctx, 
 			{
 				lastCategory = item->Category;
 				if (y + 20.0f > list.Y && y < listBottom)
-					Wui::Label(ctx, { list.X + 4.0f, y + 3.0f }, lastCategory, theme.TextMuted,
+					Wui::Label(ctx, { list.X + 4.0f, y + 3.0f }, LocalizeCategory(lastCategory), theme.TextMuted,
 						12.0f * fontScale);
 				y += 20.0f;
 			}
@@ -529,12 +530,12 @@ const Wui::WuiComponentDesc* WidgetGalleryPanel::DrawTree(Wui::WuiContext& ctx, 
 			const bool hovered = ctx.IsHovered(row);
 			Wui::HoverRow(ctx, row, hovered, active, theme, 2.0f);
 
-			const float badgeW = 66.0f;
+			const float badgeW = 68.0f;
 			Wui::Label(ctx, { row.X + 6.0f, row.Y + 3.0f },
 				ClipText(ctx, item->DisplayName, std::max(20.0f, row.W - badgeW - 12.0f),
 					13.0f * fontScale),
 				active ? theme.Text : theme.TextMuted, 13.0f * fontScale);
-			Wui::Label(ctx, { row.X + row.W - badgeW - 2.0f, row.Y + 4.0f }, StatusText(item->Status),
+			Wui::Label(ctx, { row.X + row.W - badgeW - 2.0f, row.Y + 4.0f }, StatusLabel(item->Status),
 				StatusColor(item->Status, theme), 11.0f * fontScale);
 
 			if (hovered && ctx.Input().MouseClicked[0] && !ctx.IsPointerClickConsumed(0))
@@ -1043,21 +1044,21 @@ void WidgetGalleryPanel::DrawActions(Wui::WuiContext& ctx, const WbLayout& layou
 			m_PlayMode ? std::string("default") : m_ForceState, true, false);
 
 		//
-		const bool wide = bar.W >= 620.0f;
+		const bool wide = bar.W >= 680.0f;
 		const float modeX = bar.X + 262.0f;
 		const float modeY = bar.Y + 3.0f;
-		if (Wui::ButtonEx(ctx, Wui::HashId(kModeEditButtonId), { modeX, modeY, 62.0f, 24.0f },
-			Wui::Tr("workbench.mode.edit", "Edit"), theme, true, !m_PlayMode,
+		if (Wui::ButtonEx(ctx, Wui::HashId(kModeEditButtonId), { modeX, modeY, 74.0f, 24.0f },
+			Wui::Tr("workbench.mode.edit", "编辑模式"), theme, true, !m_PlayMode,
 			Wui::Tr("workbench.mode.edit_tip",
-				"Edit mode: forced states + property overrides ")))
+				"编辑模式: 强制状态 + 属性覆盖 (基线调试口径)")))
 		{
 			SetPlayMode(ctx, false);
 		}
 		if (Wui::ButtonEx(ctx, Wui::HashId(kModePlayButtonId),
-			{ modeX + 66.0f, modeY, 62.0f, 24.0f },
-			Wui::Tr("workbench.mode.play", "Play"), theme, true, m_PlayMode,
+			{ modeX + 78.0f, modeY, 74.0f, 24.0f },
+			Wui::Tr("workbench.mode.play", "运行交互"), theme, true, m_PlayMode,
 			Wui::Tr("workbench.mode.play_tip",
-				"Play mode: real input routed into the showcase; no forced state")))
+				"运行模式: 真实输入直通展示控件，不强制伪状态")))
 		{
 			SetPlayMode(ctx, true);
 		}
@@ -1077,9 +1078,9 @@ void WidgetGalleryPanel::DrawActions(Wui::WuiContext& ctx, const WbLayout& layou
 						"Run every declared interaction; each one writes an evidence file")
 					: Wui::Tr("workbench.play.run_tip_static",
 						"Static component: no interaction contract declared"));
-			const float runX = wide ? modeX + 136.0f : bar.X + bar.W - 146.0f;
+			const float runX = wide ? modeX + 160.0f : bar.X + bar.W - 146.0f;
 			if (Wui::ButtonEx(ctx, Wui::HashId(kRunButtonId), { runX, modeY, 140.0f, 24.0f },
-				Wui::Tr("workbench.play.run", "Run interactions"), theme, runEnabled, false, runTip))
+				Wui::Tr("workbench.play.run", "执行交互契约"), theme, runEnabled, false, runTip))
 				StartInteractionRun(ctx, *desc);
 			RegisterWorkbenchNode(Wui::HashId(kRunNodeId), "button", { runX, modeY, 140.0f, 24.0f },
 				"Run interactions",
@@ -1347,11 +1348,12 @@ void WidgetGalleryPanel::RebuildPropertyCache(const Wui::WuiComponentDesc& desc)
 			if (state.Id.empty())
 				continue;
 			m_PropStateIds.push_back(state.Id);
-			std::string text = state.Label.empty() ? state.Id : state.Label;
-			if (text.size() > 14)
-				text.resize(14);
+			std::string localizedLabel = LocalizeState(state.Id);
+			std::string text = !localizedLabel.empty() ? localizedLabel : (state.Label.empty() ? state.Id : state.Label);
+			if (text.size() > 16)
+				text.resize(16);
 			m_PropStateChipWidths.push_back(std::clamp(
-				14.0f + static_cast<float>(text.size()) * 6.2f, 54.0f, 104.0f));
+				14.0f + static_cast<float>(text.size()) * 7.5f, 54.0f, 110.0f));
 			m_PropStateChips.push_back(text);
 			m_PropStateChipIds.push_back(Wui::HashId(
 				(std::string("wui.workbench.state.") + desc.Id + "." + state.Id).c_str()));
@@ -1555,13 +1557,14 @@ void WidgetGalleryPanel::SerializePropertyRow(PropRow& row, const Wui::WuiCompon
 
 bool WidgetGalleryPanel::DrawPropertyRow(Wui::WuiContext& ctx, const Wui::WuiTheme& theme, const Wui::WuiComponentDesc& desc, PropRow& row, const Wui::WuiComponentProperty& prop, const Wui::WuiRect& rowRect, float fontScale){
 		const float labelSize = 12.0f * fontScale;
+		const float labelW = 96.0f;
 		Wui::Label(ctx, { rowRect.X + 2.0f, rowRect.Y + 4.0f },
-			ClipText(ctx, row.Label, 72.0f, labelSize), theme.TextMuted, labelSize);
+			ClipText(ctx, row.Label, labelW, labelSize), theme.TextMuted, labelSize);
 
 		const std::string& unit = prop.Unit;
 		const float unitW = unit.empty() ? 0.0f : ctx.MeasureTextWidth(unit, labelSize) + 6.0f;
-		const Wui::WuiRect control { rowRect.X + 76.0f, rowRect.Y,
-			std::max(40.0f, rowRect.W - 80.0f - unitW), rowRect.H };
+		const Wui::WuiRect control { rowRect.X + labelW + 4.0f, rowRect.Y,
+			std::max(40.0f, rowRect.W - (labelW + 8.0f) - unitW), rowRect.H };
 		if (unitW > 0.0f)
 			Wui::Label(ctx, { control.X + control.W + 4.0f, control.Y + 4.0f },
 				ClipText(ctx, unit, unitW - 6.0f, labelSize), theme.TextMuted, labelSize);

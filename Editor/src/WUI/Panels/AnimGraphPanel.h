@@ -29,7 +29,7 @@ namespace World
 		~AnimGraphPanel() override;
 
 		const char* Id() const override { return "animgraph"; }
-		const char* Title() const override { return "Animation Graph"; }
+		const char* Title() const override { return m_PanelTitle.c_str(); }
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
 		bool OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt) override;
 
@@ -43,6 +43,7 @@ namespace World
 		const std::string& GetLoadedPath() const { return m_LoadedPath; }
 
 	private:
+		std::string m_PanelTitle { "动画图" };
 		std::filesystem::path ResolvePhysicalPath(const std::string& logicalPath) const;
 		std::string ToLogicalPath(const std::filesystem::path& physical) const;
 		void MakeDefaultGraph();

@@ -954,7 +954,7 @@ static uint32_t s_LODGenEntityId = 0;
 			const Wui::WuiRect autoBadge { startX, curY, contentW, 24.0f };
 			Wui::PanelBackground(ctx, autoBadge, Wui::WuiColor{ 0.08f, 0.25f, 0.12f, 0.90f }, 3.0f);
 			Wui::HighlightOutline(ctx, autoBadge, theme.Success, 3.0f, 1.0f);
-			std::string badgeStr = "[✓ Auto-inherit ready: found " + std::to_string(discoveredLODCount) + " matching LOD assets, auto-bound by the renderer]";
+			std::string badgeStr = "[自动继承就绪: 发现 " + std::to_string(discoveredLODCount) + " matching LOD assets, auto-bound by the renderer]";
 			Wui::Label(ctx, { autoBadge.X + 8.0f, autoBadge.Y + 5.0f }, badgeStr, theme.Success, theme.FontSizeSmall);
 			Wui::Tooltip(ctx, autoBadge, "Modern AAA asset-driven LOD: entities do not configure slots manually; the renderer matches LOD assets by name automatically.");
 			curY += 28.0f;
@@ -2596,7 +2596,7 @@ static uint32_t s_LODGenEntityId = 0;
 		openTheme.Text = Wui::WuiColor{ 0.95f, 0.85f, 0.30f, 1.0f };
 		openTheme.Border = Wui::WuiColor{ 0.95f, 0.78f, 0.20f, 0.90f };
 		if (Wui::Button(ctx, Wui::HashId("inspect.pcg.btn_open_workbench"), openBtnRect,
-			"▶ PCG (Open PCG Editor)", openTheme))
+			"打开 PCG 编辑器", openTheme))
 		{
 			host.OpenPcgEditorForEntity(entity, comp->RuleAsset.HasPath() ? StringPool::Get().PathOf(comp->RuleAsset.Path) : "");
 		}
@@ -2792,7 +2792,7 @@ static uint32_t s_LODGenEntityId = 0;
 		curY += 28.0f;
 
 		if (Wui::Button(ctx, Wui::HashId("inspect.pcg.btn_generate"),
-			{ startX, curY, halfW, 26.0f }, "▶ 1. Solve point cloud and preview", theme))
+			{ startX, curY, halfW, 26.0f }, "1. 求解点云并预览", theme))
 		{
 			Scene* scene = entity.GetScene();
 			if (scene)
@@ -3225,12 +3225,12 @@ void LoadEQSPreset(uint8_t mode, EQSPreviewState& state)
 		if (found)
 		{
 			std::snprintf(statusBuf, sizeof(statusBuf),
-				"✓ : %zu |",
+				"成功求得最佳掩体候选点: 采样数 %zu | 坐标 (%.1f, %.1f, %.1f) | 战术评分 %.2f",
 				state.TotalSampleCount, bestPos.x, bestPos.y, bestPos.z, bestScore);
 		}
 		else
 		{
-			std::snprintf(statusBuf, sizeof(statusBuf), "No valid cover candidates found (samples: %zu)", state.TotalSampleCount);
+			std::snprintf(statusBuf, sizeof(statusBuf), "未找到合格掩体候选点 (采样总数: %zu)", state.TotalSampleCount);
 		}
 		state.LastStatus = statusBuf;
 
@@ -3967,7 +3967,7 @@ float PropertiesPanel::DrawPhysicsMaterialInspector(Wui::WuiContext& ctx, const 
 
 			const Wui::WuiRect syncBtnRect { rect.X + 8.0f + btnW + 6.0f, y, 130.0f, 22.0f };
 			Wui::Tooltip(ctx, syncBtnRect, "Reload friction and restitution values from the asset file");
-			if (Wui::Button(ctx, Wui::HashId("pmat.inspector.sync"), syncBtnRect, "↻ Sync from Asset", theme))
+			if (Wui::Button(ctx, Wui::HashId("pmat.inspector.sync"), syncBtnRect, "从资产同步", theme))
 			{
 				std::filesystem::path full = currentPath;
 				if (!full.is_absolute())
@@ -4056,7 +4056,7 @@ float PropertiesPanel::DrawAudioSourceInspector(Wui::WuiContext& ctx, const Wui:
 	std::string playTooltip = hasSound ? ("Preview sound: " + soundEventId) : "No sound assigned. Bind a sound asset first.";
 
 	Wui::Tooltip(ctx, btnPlay, playTooltip);
-	if (Wui::Button(ctx, Wui::HashId("prop.audiosrc.play"), btnPlay, "▶ Preview", theme))
+	if (Wui::Button(ctx, Wui::HashId("prop.audiosrc.play"), btnPlay, "试听", theme))
 	{
 		if (hasSound)
 		{
@@ -4073,7 +4073,7 @@ float PropertiesPanel::DrawAudioSourceInspector(Wui::WuiContext& ctx, const Wui:
 	}
 
 	Wui::Tooltip(ctx, btnStop, "Stop sound preview");
-	if (Wui::Button(ctx, Wui::HashId("prop.audiosrc.stop"), btnStop, "■ Stop", theme))
+	if (Wui::Button(ctx, Wui::HashId("prop.audiosrc.stop"), btnStop, "停止", theme))
 	{
 		Audio::AudioSystem::Get().StopAll(0.05f);
 	}
@@ -4287,7 +4287,7 @@ float PropertiesPanel::DrawCapsuleCollider2DInspector(Wui::WuiContext& ctx, cons
 
 	const bool editingCollider = m_Host.IsEditingCollider();
 	const Wui::WuiRect btnEditCol { rect.X + 12.0f, y, std::min(220.0f, rect.W - 24.0f), 24.0f };
-	std::string editColText = editingCollider ? "✓ (Done)" : " Edit Collider";
+	std::string editColText = editingCollider ? "完成编辑" : " Edit Collider";
 	Wui::Tooltip(ctx, btnEditCol, "Edit the capsule collider in the viewport");
 	if (Wui::Button(ctx, Wui::HashId("prop.cap2d.edit"), btnEditCol, editColText, theme))
 	{
@@ -4308,7 +4308,7 @@ float PropertiesPanel::DrawBoxCollider2DInspector(Wui::WuiContext& ctx, const Wu
 
 	const bool editingCollider = m_Host.IsEditingCollider();
 	const Wui::WuiRect btnEditCol { rect.X + 12.0f, y, std::min(220.0f, rect.W - 24.0f), 24.0f };
-	std::string editColText = editingCollider ? "✓ (Done)" : " Edit Collider";
+	std::string editColText = editingCollider ? "完成编辑" : " Edit Collider";
 	Wui::Tooltip(ctx, btnEditCol, "Edit the box collider in the viewport");
 	if (Wui::Button(ctx, Wui::HashId("prop.box2d.edit"), btnEditCol, editColText, theme))
 	{
@@ -4329,7 +4329,7 @@ float PropertiesPanel::DrawCircleCollider2DInspector(Wui::WuiContext& ctx, const
 
 	const bool editingCollider = m_Host.IsEditingCollider();
 	const Wui::WuiRect btnEditCol { rect.X + 12.0f, y, std::min(220.0f, rect.W - 24.0f), 24.0f };
-	std::string editColText = editingCollider ? "✓ (Done)" : " Edit Collider";
+	std::string editColText = editingCollider ? "完成编辑" : " Edit Collider";
 	Wui::Tooltip(ctx, btnEditCol, "Edit the circle collider in the viewport");
 	if (Wui::Button(ctx, Wui::HashId("prop.circle2d.edit"), btnEditCol, editColText, theme))
 	{
@@ -4359,7 +4359,7 @@ float PropertiesPanel::DrawSpriteAnimatorInspector(Wui::WuiContext& ctx, const W
 	const Wui::WuiRect btnPlay { rect.X + 12.0f, y, btnW, btnH };
 	const Wui::WuiRect btnReset{ rect.X + 98.0f, y, btnW, btnH };
 
-	std::string playText = anim->Playing ? "|| Pause" : "▶ Play";
+	std::string playText = anim->Playing ? "|| Pause" : "播放";
 	if (Wui::Button(ctx, Wui::HashId("prop.anim.play"), btnPlay, playText, theme))
 	{
 		anim->Playing = !anim->Playing;
@@ -4367,7 +4367,7 @@ float PropertiesPanel::DrawSpriteAnimatorInspector(Wui::WuiContext& ctx, const W
 		if (changedFields) changedFields->push_back("Playing");
 	}
 
-	if (Wui::Button(ctx, Wui::HashId("prop.anim.reset"), btnReset, "■ Reset", theme))
+	if (Wui::Button(ctx, Wui::HashId("prop.anim.reset"), btnReset, "重置", theme))
 	{
 		anim->CurrentTime = 0.0f;
 		anim->CurrentFrame = 0;
@@ -4406,7 +4406,7 @@ float PropertiesPanel::DrawSpriteAnimatorInspector(Wui::WuiContext& ctx, const W
 	y += 28.0f;
 
 	std::string statusMsg = anim->Playing ? ("● Playing | Progress: " + std::to_string(anim->CurrentTime).substr(0, 4) + "s | Frame " + std::to_string(anim->CurrentFrame))
-		: (anim->Finished ? "■ Playback finished" : "|| Paused");
+		: (anim->Finished ? "播放结束" : "|| Paused");
 	Wui::Label(ctx, { rect.X + 14.0f, y + 2.0f }, statusMsg, anim->Playing ? theme.Accent : theme.TextMuted, 10.5f);
 	y += 20.0f;
 
@@ -4713,7 +4713,7 @@ float PropertiesPanel::DrawPolygonCollider2DInspector(Wui::WuiContext& ctx, cons
 
 	const bool editingCollider = m_Host.IsEditingCollider();
 	const Wui::WuiRect btnEditCol { rect.X + 12.0f, y, std::min(220.0f, rect.W - 24.0f), 24.0f };
-	std::string editColText = editingCollider ? "✓ (Done)" : " Edit Polygon";
+	std::string editColText = editingCollider ? "完成编辑" : " Edit Polygon";
 	Wui::Tooltip(ctx, btnEditCol, "Edit the polygon collider in the viewport");
 	if (Wui::Button(ctx, Wui::HashId("prop.poly2d.edit"), btnEditCol, editColText, theme))
 	{
@@ -4773,7 +4773,7 @@ float PropertiesPanel::DrawChainCollider2DInspector(Wui::WuiContext& ctx, const 
 
 	const bool editingCollider = m_Host.IsEditingCollider();
 	const Wui::WuiRect btnEditCol { rect.X + 12.0f, y, std::min(220.0f, rect.W - 24.0f), 24.0f };
-	std::string editColText = editingCollider ? "✓ (Done)" : " Edit Chain";
+	std::string editColText = editingCollider ? "完成编辑" : " Edit Chain";
 	Wui::Tooltip(ctx, btnEditCol, "Edit the chain collider in the viewport");
 	if (Wui::Button(ctx, Wui::HashId("prop.chain2d.edit"), btnEditCol, editColText, theme))
 	{
@@ -4867,7 +4867,7 @@ float PropertiesPanel::DrawCompositeCollider2DInspector(Wui::WuiContext& ctx, co
 
 	if (totalColliders > 0)
 	{
-		std::string summary = "✓ Aggregated " + std::to_string(totalColliders) + "(Box:" +
+		std::string summary = "已聚合 " + std::to_string(totalColliders) + "(Box:" +
 			std::to_string(boxCount) + ", Poly: " + std::to_string(polyCount) +
 			", Circle: " + std::to_string(circleCount) + ", Cap: " + std::to_string(capsuleCount) + ")";
 		Wui::Label(ctx, { cardRect.X + 10.0f, cardRect.Y + 6.0f }, summary, theme.Success, 11.5f);

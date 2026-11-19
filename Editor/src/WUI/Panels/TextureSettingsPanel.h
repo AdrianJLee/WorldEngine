@@ -109,6 +109,8 @@ namespace World
 
 	class TextureSettingsPanel final : public EditorPanel
 	{
+	private:
+		std::string m_PanelTitle { "纹理设置" };
 	public:
 		enum class PreviewChannel : uint8_t { Rgb = 0, Red, Green, Blue, Alpha };
 
@@ -116,7 +118,7 @@ namespace World
 		~TextureSettingsPanel() override;
 
 		const char* Id() const override { return "texture_settings"; }
-		const char* Title() const override { return "Texture Settings"; }
+		const char* Title() const override { return m_PanelTitle.c_str(); }
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
 
 		void RequestOpenAsset(const std::string& logicalPath, bool resetConfirm = false);

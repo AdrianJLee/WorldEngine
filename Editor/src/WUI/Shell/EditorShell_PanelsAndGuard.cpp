@@ -2044,15 +2044,19 @@ void EditorShell::DrawModals(Wui::WuiContext& ctx){
 			bool escapePressed = false;
 			Wui::ModalFrameDesc frameDesc;
 			frameDesc.Id = unsaved;
-			frameDesc.Title = "Unsaved Changes";
+			frameDesc.Title = Wui::Tr("modal.unsaved.title", "Unsaved Changes");
 			frameDesc.Size = { 460.0f, 150.0f };
 			if (Wui::BeginModalFrame(ctx, frameDesc, &panel, &escapePressed, m_Theme))
 			{
-				Label(ctx, { panel.X + 16, panel.Y + 48 }, "The current scene has unsaved changes.", m_Theme.Text, 14.0f);
+				Label(ctx, { panel.X + 16, panel.Y + 48 },
+					Wui::Tr("modal.unsaved.body", "The current scene has unsaved changes."), m_Theme.Text, 14.0f);
+				const std::string saveLabel = Wui::Tr("modal.unsaved.save", "Save");
+				const std::string noSaveLabel = Wui::Tr("modal.unsaved.nosave", "Don't Save");
+				const std::string cancelLabel = Wui::Tr("modal.unsaved.cancel", "Cancel");
 				const Wui::ModalButtonDesc buttons[3] = {
-					{ "Save", Wui::HashId("modal.unsaved.save"), true },
-					{ "Don't Save", Wui::HashId("modal.unsaved.nosave"), true },
-					{ "Cancel", Wui::HashId("modal.unsaved.cancel"), true },
+					{ saveLabel.c_str(), Wui::HashId("modal.unsaved.save"), true },
+					{ noSaveLabel.c_str(), Wui::HashId("modal.unsaved.nosave"), true },
+					{ cancelLabel.c_str(), Wui::HashId("modal.unsaved.cancel"), true },
 				};
 				const int clicked = Wui::ModalButtons(ctx, panel, buttons, 3, m_Theme);
 				if (clicked == 0)
@@ -2082,13 +2086,14 @@ void EditorShell::DrawModals(Wui::WuiContext& ctx){
 			bool escapePressed = false;
 			Wui::ModalFrameDesc frameDesc;
 			frameDesc.Id = error;
-			frameDesc.Title = "Error";
+			frameDesc.Title = Wui::Tr("modal.error.title", "Error");
 			frameDesc.Size = { 460.0f, 150.0f };
 			if (Wui::BeginModalFrame(ctx, frameDesc, &panel, &escapePressed, m_Theme))
 			{
 				Label(ctx, { panel.X + 16, panel.Y + 48 }, m_Editor.ErrorText(), m_Theme.Text, 14.0f);
+				const std::string okLabel = Wui::Tr("modal.error.ok", "OK");
 				const Wui::ModalButtonDesc buttons[1] = {
-					{ "OK", Wui::HashId("modal.error.ok"), true },
+					{ okLabel.c_str(), Wui::HashId("modal.error.ok"), true },
 				};
 				const int clicked = Wui::ModalButtons(ctx, panel, buttons, 1, m_Theme);
 				if (clicked == 0 || escapePressed)   // Esc = OK
@@ -2109,16 +2114,19 @@ void EditorShell::DrawModals(Wui::WuiContext& ctx){
 			bool escapePressed = false;
 			Wui::ModalFrameDesc frameDesc;
 			frameDesc.Id = cooking;
-			frameDesc.Title = "Packaging";
+			frameDesc.Title = Wui::Tr("modal.packaging.title", "Packaging");
 			frameDesc.Size = { 420.0f, 140.0f };
 			if (Wui::BeginModalFrame(ctx, frameDesc, &panel, &escapePressed, m_Theme))
 			{
 				if (m_Editor.CookingFinished())
 				{
-					const std::string message = m_Editor.CookingSucceeded() ? "Packaging finished." : "Packaging failed: " + m_Editor.CookingError();
+					const std::string message = m_Editor.CookingSucceeded()
+						? Wui::Tr("modal.packaging.finished", "Packaging finished.")
+						: Wui::Tr("modal.packaging.failed", "Packaging failed: ") + m_Editor.CookingError();
 					Label(ctx, { panel.X + 16, panel.Y + 48 }, message, m_Theme.Text, 14.0f);
+					const std::string okLabel = Wui::Tr("modal.packaging.ok", "OK");
 					const Wui::ModalButtonDesc buttons[1] = {
-						{ "OK", Wui::HashId("modal.cooking.ok"), true },
+						{ okLabel.c_str(), Wui::HashId("modal.cooking.ok"), true },
 					};
 					const int clicked = Wui::ModalButtons(ctx, panel, buttons, 1, m_Theme);
 					if (clicked == 0 || escapePressed)
@@ -2129,7 +2137,8 @@ void EditorShell::DrawModals(Wui::WuiContext& ctx){
 				}
 				else
 				{
-					Label(ctx, { panel.X + 16, panel.Y + 52 }, "Packaging...", m_Theme.Text, 14.0f);
+					Label(ctx, { panel.X + 16, panel.Y + 52 },
+						Wui::Tr("modal.packaging.progress", "Packaging..."), m_Theme.Text, 14.0f);
 				}
 				Wui::EndModalFrame(ctx);
 			}

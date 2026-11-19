@@ -21,10 +21,11 @@ namespace World
 	{
 	public:
 		const char* Id() const override { return "gallery"; }
-		const char* Title() const override { return "Widget Gallery"; }
+		const char* Title() const override { return m_PanelTitle.c_str(); }
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
 
 	private:
+		std::string m_PanelTitle { "控件库" };
 		std::string m_Search;
 		std::string m_SelectedId;
 		std::string m_LastScrolledSelection;

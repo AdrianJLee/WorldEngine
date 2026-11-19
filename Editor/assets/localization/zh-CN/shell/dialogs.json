@@ -212,5 +212,22 @@
   "modal.newplugin.error.template_invalid": "无法读取插件模板:{path}({reason})",
   "modal.newplugin.error.template_id_invalid": "插件模板 id 非法(只允许字母、数字、'.'、'_'、'-'):{id}",
   "modal.newplugin.error.template_scope": "这个模板不能作为 {target} 插件创建",
-  "modal.launcher.new_plugin": "新建插件…"
+  "modal.launcher.new_plugin": "新建插件…",
+  "modal.import_dest.title": "选择导入目标目录",
+  "modal.import_dest.source_file": "源文件: ",
+  "modal.import_dest.dest_dir": "  - 导入至: ",
+  "modal.import_dest.import": "导入至此目录",
+  "modal.import_dest.cancel": "取消",
+  "modal.unsaved.title": "未保存的场景更改",
+  "modal.unsaved.body": "当前场景包含未保存的更改，是否在继续前保存？",
+  "modal.unsaved.save": "保存",
+  "modal.unsaved.nosave": "不保存",
+  "modal.unsaved.cancel": "取消",
+  "modal.error.title": "错误提示",
+  "modal.error.ok": "确定",
+  "modal.packaging.title": "项目打包",
+  "modal.packaging.progress": "正在打包项目资产...",
+  "modal.packaging.finished": "项目打包完成。",
+  "modal.packaging.failed": "项目打包失败: ",
+  "modal.packaging.ok": "确定"
 }

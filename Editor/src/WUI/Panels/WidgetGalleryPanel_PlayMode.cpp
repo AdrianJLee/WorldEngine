@@ -697,6 +697,7 @@ void WidgetGalleryPanel::WriteInteractionSummary() const{
 
 
 void WidgetGalleryPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host){
+		m_PanelTitle = Wui::Tr("panel.gallery.title", "控件库");
 		Wui::WuiTheme& theme = host.Theme();
 		const WbLayout layout = ComputeLayout(rect, theme);
 		const float density = m_DensityIndex == 1 ? 0.85f : 1.0f;

@@ -124,6 +124,12 @@ std::pair<float, float> SizeNotesToSize(const std::string& notes,
 
 const char* StatusText(Wui::WuiComponentStatus status);
 
+std::string StatusLabel(Wui::WuiComponentStatus status);
+
+std::string LocalizeCategory(std::string_view category);
+
+std::string LocalizeState(std::string_view state);
+
 Wui::WuiColor StatusColor(Wui::WuiComponentStatus status, const Wui::WuiTheme& theme);
 
 bool DetectsFullWindowOverlay(const Wui::WuiContext& ctx, size_t from);
