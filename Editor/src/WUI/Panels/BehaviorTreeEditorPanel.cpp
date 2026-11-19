@@ -2738,7 +2738,7 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 		const float presetCardH = 40.0f;
 		const float genCardH = 126.0f;
 		const float stackCardH = 46.0f + static_cast<float>(numRules) * 28.0f + 38.0f;
-		const float ruleCardH = 160.0f;
+		const float ruleCardH = 195.0f;
 		const float leftContentH = presetCardH + 10.0f + genCardH + 10.0f + stackCardH + 10.0f + ruleCardH;
 
 		const float simBtnH = 32.0f;
@@ -2914,7 +2914,7 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 			Wui::Label(ctx, { leftStartX + 8.0f, gy + 2.0f },
 				BTTr("eqs.terrain_snap", "地形贴地对齐:"), theme.TextMuted, theme.FontSizeSmall);
 			Wui::Label(ctx, { leftStartX + labelW, gy + 2.0f },
-				BTTr("eqs.terrain_snap_desc", "自动将空间采样点投影贴合至关卡物理碰撞体与地形表面"), theme.Success, theme.FontSizeSmall);
+				Wui::EllipsizeMiddleToWidth(ctx, BTTr("eqs.terrain_snap_desc", "自动将空间采样点投影贴合至关卡物理碰撞体与地形表面"), leftW - labelW - 12.0f, theme.FontSizeSmall), theme.Success, theme.FontSizeSmall);
 
 			curY += genCardH + 10.0f;
 		}
@@ -2931,7 +2931,7 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 			sy += 20.0f;
 
 			Wui::Label(ctx, { leftStartX + 8.0f, sy },
-				BTTr("eqs.stack_hint", "有序测试管线：先执行硬条件过滤 (Filter)，再执行加权综合打分 (Score)"),
+				Wui::EllipsizeMiddleToWidth(ctx, BTTr("eqs.stack_hint", "有序测试管线：先执行硬条件过滤 (Filter)，再执行加权综合打分 (Score)"), leftW - 16.0f, theme.FontSizeSmall),
 				theme.TextMuted, theme.FontSizeSmall);
 			sy += 20.0f;
 
@@ -2944,10 +2944,31 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 				auto& item = g_EQSPreviewState.PipelineTests[t];
 				const bool isSelected = (m_SelectedRuleIdx == static_cast<int>(t));
 
+				// Checkbox on the left
+				const float checkX = leftStartX + 8.0f;
 				Wui::Checkbox(ctx, Wui::HashId((std::string("bt.eqs.st_en.") + std::to_string(t)).c_str()),
-					{ leftStartX + 8.0f, sy + 2.0f, 18.0f, 20.0f }, "", item.Enabled, theme);
+					{ checkX, sy + 2.0f, 18.0f, 20.0f }, "", item.Enabled, theme);
 
-				const float btnW = 125.0f;
+				// Right side actions: [^] [v] [x]
+				const float opBtnW = 22.0f;
+				const float opDeleteX = leftStartX + leftW - 8.0f - opBtnW;
+				const float opDownX = opDeleteX - 4.0f - opBtnW;
+				const float opUpX = opDownX - 4.0f - opBtnW;
+
+				// Weight section
+				const float wtFieldW = 46.0f;
+				const float wtLabelW = 28.0f;
+				const float wtFieldX = opUpX - 8.0f - wtFieldW;
+				const float wtLabelX = wtFieldX - 4.0f - wtLabelW;
+
+				// Purpose Badge
+				const float badgeW = 68.0f;
+				const float badgeX = (item.Purpose != 1 ? wtLabelX : opUpX) - 8.0f - badgeW;
+
+				// Rule Button in middle
+				const float btnX = checkX + 18.0f + 6.0f;
+				const float btnW = std::max(60.0f, badgeX - btnX - 6.0f);
+
 				Wui::WuiTheme itemBtnTheme = theme;
 				if (isSelected)
 				{
@@ -2958,60 +2979,61 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 				{
 					itemBtnTheme.ButtonBg = theme.PanelBg;
 				}
-				std::string btnText = "#" + std::to_string(t + 1) + " " + item.Name;
+
+				std::string fullBtnText = "#" + std::to_string(t + 1) + " " + item.Name;
+				std::string clippedBtnText = Wui::EllipsizeMiddleToWidth(ctx, fullBtnText, btnW - 10.0f, theme.FontSizeSmall);
 				if (Wui::Button(ctx, Wui::HashId((std::string("bt.eqs.st_sel.") + std::to_string(t)).c_str()),
-					{ leftStartX + 28.0f, sy, btnW, 22.0f }, btnText.c_str(), itemBtnTheme))
+					{ btnX, sy, btnW, 22.0f }, clippedBtnText.c_str(), itemBtnTheme))
 				{
 					m_SelectedRuleIdx = static_cast<int>(t);
 				}
+				Wui::Tooltip(ctx, { btnX, sy, btnW, 22.0f }, fullBtnText);
 
 				std::string purpBadge = (item.Purpose == 1)
-					? BTTr("eqs.purp_hard_filter", "[硬过滤剔除]")
+					? BTTr("eqs.purp_hard_filter", "[硬过滤]")
 					: ((item.Purpose == 2) ? BTTr("eqs.purp_filter_score", "[过滤+打分]") : BTTr("eqs.purp_score_only", "[仅加权打分]"));
 				const Wui::WuiColor badgeColor = (item.Purpose == 1) ? theme.Danger : ((item.Purpose == 2) ? theme.Warning : theme.Success);
-				Wui::Label(ctx, { leftStartX + 160.0f, sy + 2.0f }, purpBadge.c_str(), badgeColor, theme.FontSizeSmall);
+				Wui::Label(ctx, { badgeX, sy + 2.0f }, purpBadge.c_str(), badgeColor, theme.FontSizeSmall);
 
 				if (item.Purpose != 1)
 				{
-					Wui::Label(ctx, { leftStartX + 260.0f, sy + 2.0f }, BTTr("eqs.weight_label", "权重:"), theme.TextMuted, theme.FontSizeSmall);
+					Wui::Label(ctx, { wtLabelX, sy + 2.0f }, BTTr("eqs.weight_label", "权重:"), theme.TextMuted, theme.FontSizeSmall);
 					if (Wui::DragFloat(ctx, Wui::HashId((std::string("bt.eqs.st_wt.") + std::to_string(t)).c_str()),
-						{ leftStartX + 296.0f, sy, 54.0f, 22.0f }, item.Weight, 0.05f, -10.0f, 10.0f, theme))
+						{ wtFieldX, sy, wtFieldW, 22.0f }, item.Weight, 0.05f, -10.0f, 10.0f, theme))
 					{
 						m_Dirty = true;
 					}
 				}
-				else
-				{
-					Wui::Label(ctx, { leftStartX + 260.0f, sy + 2.0f }, BTTr("eqs.purp_filter", "仅硬过滤"), theme.TextMuted, theme.FontSizeSmall);
-				}
 
-				const float opX = leftStartX + leftW - 84.0f;
+				// Up
 				if (t > 0)
 				{
 					if (Wui::Button(ctx, Wui::HashId((std::string("bt.eqs.st_up.") + std::to_string(t)).c_str()),
-						{ opX, sy, 24.0f, 22.0f }, "^", theme))
+						{ opUpX, sy, opBtnW, 22.0f }, "^", theme))
 					{
 						toMoveUp = static_cast<int>(t);
 					}
-					Wui::Tooltip(ctx, { opX, sy, 24.0f, 22.0f }, BTTr("eqs.btn_move_up_tip", "上移规则优先级"));
+					Wui::Tooltip(ctx, { opUpX, sy, opBtnW, 22.0f }, BTTr("eqs.btn_move_up_tip", "上移规则优先级"));
 				}
 
+				// Down
 				if (t + 1 < g_EQSPreviewState.PipelineTests.size())
 				{
 					if (Wui::Button(ctx, Wui::HashId((std::string("bt.eqs.st_dn.") + std::to_string(t)).c_str()),
-						{ opX + 28.0f, sy, 24.0f, 22.0f }, "v", theme))
+						{ opDownX, sy, opBtnW, 22.0f }, "v", theme))
 					{
 						toMoveDown = static_cast<int>(t);
 					}
-					Wui::Tooltip(ctx, { opX + 28.0f, sy, 24.0f, 22.0f }, BTTr("eqs.btn_move_down_tip", "下移规则优先级"));
+					Wui::Tooltip(ctx, { opDownX, sy, opBtnW, 22.0f }, BTTr("eqs.btn_move_down_tip", "下移规则优先级"));
 				}
 
+				// Delete
 				if (Wui::Button(ctx, Wui::HashId((std::string("bt.eqs.st_del.") + std::to_string(t)).c_str()),
-					{ opX + 56.0f, sy, 24.0f, 22.0f }, "x", theme))
+					{ opDeleteX, sy, opBtnW, 22.0f }, "x", theme))
 				{
 					toDelete = static_cast<int>(t);
 				}
-				Wui::Tooltip(ctx, { opX + 56.0f, sy, 24.0f, 22.0f }, BTTr("eqs.btn_delete_rule_tip", "删除此项战术评估规则"));
+				Wui::Tooltip(ctx, { opDeleteX, sy, opBtnW, 22.0f }, BTTr("eqs.btn_delete_rule_tip", "删除此项战术评估规则"));
 
 				sy += 28.0f;
 			}
@@ -3036,6 +3058,7 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 				m_Dirty = true;
 			}
 
+			// Add Rule Combo
 			const std::vector<std::string> kAddRuleOptions = {
 				BTTr("eqs.add_trace", "+ 视线遮挡测试 (Trace LOS)"),
 				BTTr("eqs.add_distance", "+ 作战距离测试 (Distance)"),
@@ -3100,19 +3123,20 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 				Wui::Label(ctx, { leftStartX + 8.0f, ry }, ruleHead.c_str(), theme.Accent, theme.FontSizeSmall);
 				ry += 22.0f;
 
-				const float colHalfW = (leftW - labelW * 2.0f - 24.0f) * 0.5f;
+				const float fieldW = std::max(120.0f, leftW - labelW - 16.0f);
 
-				// Row 1: Rule Name & Context Target
+				// Row 1: Rule Name
 				Wui::Label(ctx, { leftStartX + 8.0f, ry + 2.0f },
 					BTTr("eqs.rule_name_label", "规则名称:"), theme.Text, theme.FontSizeSmall);
 				if (Wui::TextField(ctx, Wui::HashId("bt.eqs.rule_name"),
-					{ leftStartX + labelW, ry, colHalfW, 22.0f }, curRule.Name, theme))
+					{ leftStartX + labelW, ry, fieldW, 22.0f }, curRule.Name, theme))
 				{
 					m_Dirty = true;
 				}
+				ry += 26.0f;
 
-				const float xCol2 = leftStartX + labelW + colHalfW + 12.0f;
-				Wui::Label(ctx, { xCol2, ry + 2.0f },
+				// Row 2: Context Target
+				Wui::Label(ctx, { leftStartX + 8.0f, ry + 2.0f },
 					BTTr("eqs.rule_ctx_label", "计算上下文 (Context):"), theme.Text, theme.FontSizeSmall);
 				const std::vector<std::string> contextOptions = {
 					BTTr("eqs.ctx_querier", "查询者自身 (Querier)"),
@@ -3122,14 +3146,14 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 				};
 				int ctxIdx = std::clamp(static_cast<int>(curRule.Context), 0, 3);
 				if (Wui::Combo(ctx, Wui::HashId("bt.eqs.rule_ctx_combo"),
-					{ xCol2 + labelW, ry, colHalfW, 22.0f }, "", contextOptions, ctxIdx, theme))
+					{ leftStartX + labelW, ry, fieldW, 22.0f }, "", contextOptions, ctxIdx, theme))
 				{
 					curRule.Context = static_cast<uint8_t>(ctxIdx);
 					m_Dirty = true;
 				}
 				ry += 26.0f;
 
-				// Row 2: Test Purpose & Scoring Curve
+				// Row 3: Test Purpose
 				Wui::Label(ctx, { leftStartX + 8.0f, ry + 2.0f },
 					BTTr("eqs.rule_purpose_label", "测试用途 (Purpose):"), theme.Text, theme.FontSizeSmall);
 				const std::vector<std::string> purposeOptions = {
@@ -3139,13 +3163,15 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 				};
 				int purpIdx = std::clamp(static_cast<int>(curRule.Purpose), 0, 2);
 				if (Wui::Segmented(ctx, Wui::HashId("bt.eqs.rule_purp_seg"),
-					{ leftStartX + labelW, ry, colHalfW, 22.0f }, purposeOptions, purpIdx, theme))
+					{ leftStartX + labelW, ry, fieldW, 22.0f }, purposeOptions, purpIdx, theme))
 				{
 					curRule.Purpose = static_cast<uint8_t>(purpIdx);
 					m_Dirty = true;
 				}
+				ry += 26.0f;
 
-				Wui::Label(ctx, { xCol2, ry + 2.0f },
+				// Row 4: Scoring Curve
+				Wui::Label(ctx, { leftStartX + 8.0f, ry + 2.0f },
 					BTTr("eqs.rule_curve_label", "评分曲线 (Curve):"), theme.Text, theme.FontSizeSmall);
 				const std::vector<std::string> curveOptions = {
 					BTTr("eqs.curve_linear", "线性递增 (Linear)"),
@@ -3154,18 +3180,26 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 					BTTr("eqs.curve_step", "阶梯阈值 (Step Threshold)")
 				};
 				int curveIdx = std::clamp(static_cast<int>(curRule.Curve), 0, 3);
-				if (Wui::Combo(ctx, Wui::HashId("bt.eqs.rule_curve_combo"),
-					{ xCol2 + labelW, ry, colHalfW, 22.0f }, "", curveOptions, curveIdx, theme))
+				if (curRule.Purpose != 1)
 				{
-					curRule.Curve = static_cast<uint8_t>(curveIdx);
-					m_Dirty = true;
+					if (Wui::Combo(ctx, Wui::HashId("bt.eqs.rule_curve_combo"),
+						{ leftStartX + labelW, ry, fieldW, 22.0f }, "", curveOptions, curveIdx, theme))
+					{
+						curRule.Curve = static_cast<uint8_t>(curveIdx);
+						m_Dirty = true;
+					}
+				}
+				else
+				{
+					Wui::Label(ctx, { leftStartX + labelW, ry + 2.0f },
+						BTTr("eqs.rule_filter_note", "硬过滤模式: 凡超出下方区间的候选点将被直接剔除"), theme.Warning, theme.FontSizeSmall);
 				}
 				ry += 26.0f;
 
-				// Row 3: Scoring Parameters
+				// Row 5: Scoring Parameters (Weight / Ideal / Sigma)
 				if (curRule.Purpose != 1)
 				{
-					const float triW = (leftW - labelW - 28.0f) / 3.0f;
+					const float triW = (fieldW - 12.0f) / 3.0f;
 					Wui::Label(ctx, { leftStartX + 8.0f, ry + 2.0f },
 						BTTr("eqs.rule_params_label", "数值与权重参数:"), theme.Text, theme.FontSizeSmall);
 					if (Wui::DragFloat(ctx, Wui::HashId("bt.eqs.rule_det_wt"),
@@ -3196,24 +3230,23 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 				{
 					Wui::Label(ctx, { leftStartX + 8.0f, ry + 2.0f },
 						BTTr("eqs.rule_params_label", "数值与权重参数:"), theme.TextMuted, theme.FontSizeSmall);
-					Wui::Label(ctx, { leftStartX + labelW, ry + 2.0f },
-						BTTr("eqs.rule_filter_note", "硬过滤模式: 凡超出下方区间的候选点将被直接剔除"), theme.Warning, theme.FontSizeSmall);
+					Wui::Label(ctx, { leftStartX + labelW, ry + 2.0f }, "-", theme.TextMuted, theme.FontSizeSmall);
 				}
 				ry += 26.0f;
 
-				// Row 4: Filter Range [Min, Max]
+				// Row 6: Filter Range [Min, Max]
 				if (curRule.Purpose != 0)
 				{
-					const float rangeHalfW = (leftW - labelW - 16.0f) * 0.5f;
+					const float rangeHalfW = (fieldW - 6.0f) * 0.5f;
 					Wui::Label(ctx, { leftStartX + 8.0f, ry + 2.0f },
 						BTTr("eqs.range_label", "硬过滤区间 [Min, Max]:"), theme.TextMuted, theme.FontSizeSmall);
 					if (Wui::DragFloat(ctx, Wui::HashId("bt.eqs.rule_fmin"),
-						{ leftStartX + labelW, ry, rangeHalfW - 6.0f, 22.0f }, curRule.FilterMin, 0.1f, -1000.0f, 1000.0f, theme))
+						{ leftStartX + labelW, ry, rangeHalfW, 22.0f }, curRule.FilterMin, 0.1f, -1000.0f, 1000.0f, theme))
 					{
 						m_Dirty = true;
 					}
 					if (Wui::DragFloat(ctx, Wui::HashId("bt.eqs.rule_fmax"),
-						{ leftStartX + labelW + rangeHalfW, ry, rangeHalfW - 6.0f, 22.0f }, curRule.FilterMax, 0.1f, -1000.0f, 1000.0f, theme))
+						{ leftStartX + labelW + rangeHalfW + 6.0f, ry, rangeHalfW, 22.0f }, curRule.FilterMax, 0.1f, -1000.0f, 1000.0f, theme))
 					{
 						m_Dirty = true;
 					}
@@ -3279,7 +3312,8 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 					 {"qual", std::to_string(g_EQSPreviewState.QualifiedCount)},
 					 {"filt", std::to_string(g_EQSPreviewState.HardFilteredCount)},
 					 {"time", std::to_string(g_EQSPreviewState.ExecutionTimeMs)}});
-				Wui::Label(ctx, { rightStartX + 8.0f, my }, l1.c_str(), theme.Text, theme.FontSizeSmall);
+				Wui::Label(ctx, { rightStartX + 8.0f, my },
+					Wui::EllipsizeMiddleToWidth(ctx, l1, rightW - 16.0f, theme.FontSizeSmall), theme.Text, theme.FontSizeSmall);
 				my += 20.0f;
 
 				char bestScoreBuf[32];
@@ -3290,15 +3324,18 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 				std::snprintf(bzBuf, sizeof(bzBuf), "%.1f", g_EQSPreviewState.BestCoverPos.z);
 				std::string l2 = BTFmt("eqs.diag_line2", "最高战术得分: {score} | 最优掩体位置: ({x}, {y}, {z})",
 					{{"score", bestScoreBuf}, {"x", bxBuf}, {"y", byBuf}, {"z", bzBuf}});
-				Wui::Label(ctx, { rightStartX + 8.0f, my }, l2.c_str(), theme.Success, theme.FontSizeSmall);
+				Wui::Label(ctx, { rightStartX + 8.0f, my },
+					Wui::EllipsizeMiddleToWidth(ctx, l2, rightW - 16.0f, theme.FontSizeSmall), theme.Success, theme.FontSizeSmall);
 			}
 			else
 			{
 				std::string l1 = BTTr("eqs.diag_awaiting1", "状态: 等待推理计算 (点击上方按钮在视口投射 3D 热力图)");
 				std::string l2 = BTTr("eqs.diag_awaiting2", "在视口中点击任意候选采样点可检视其逐条规则得分明细");
-				Wui::Label(ctx, { rightStartX + 8.0f, my }, l1.c_str(), theme.TextMuted, theme.FontSizeSmall);
+				Wui::Label(ctx, { rightStartX + 8.0f, my },
+					Wui::EllipsizeMiddleToWidth(ctx, l1, rightW - 16.0f, theme.FontSizeSmall), theme.TextMuted, theme.FontSizeSmall);
 				my += 20.0f;
-				Wui::Label(ctx, { rightStartX + 8.0f, my }, l2.c_str(), theme.TextMuted, theme.FontSizeSmall);
+				Wui::Label(ctx, { rightStartX + 8.0f, my },
+					Wui::EllipsizeMiddleToWidth(ctx, l2, rightW - 16.0f, theme.FontSizeSmall), theme.TextMuted, theme.FontSizeSmall);
 			}
 
 			rightY += metricsCardH + 10.0f;
@@ -3316,7 +3353,8 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 			ty += 20.0f;
 
 			Wui::Label(ctx, { rightStartX + 8.0f, ty },
-				BTTr("eqs.table_header", "#      坐标 (X, Y, Z)             综合得分    状态"), theme.TextMuted, theme.FontSizeSmall);
+				Wui::EllipsizeMiddleToWidth(ctx, BTTr("eqs.table_header", "#      坐标 (X, Y, Z)             综合得分    状态"), rightW - 16.0f, theme.FontSizeSmall),
+				theme.TextMuted, theme.FontSizeSmall);
 			ty += 18.0f;
 
 			if (g_EQSPreviewState.Candidates.empty())
@@ -3366,12 +3404,14 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 					std::snprintf(rowLabel, sizeof(rowLabel), "#%zu %s (%.1f, %.1f, %.1f)   %.2f",
 						vi + 1, rankBadge.c_str(), cand.Position.x, cand.Position.y, cand.Position.z, cand.TotalScore);
 
+					std::string clippedRow = Wui::EllipsizeMiddleToWidth(ctx, rowLabel, rightW - 20.0f, theme.FontSizeSmall);
 					if (Wui::Button(ctx, Wui::HashId((std::string("bt.eqs.cand_row.") + std::to_string(candIdx)).c_str()),
-						{ rightStartX + 8.0f, ty, rightW - 16.0f, 22.0f }, rowLabel, rowTheme))
+						{ rightStartX + 8.0f, ty, rightW - 16.0f, 22.0f }, clippedRow.c_str(), rowTheme))
 					{
 						g_EQSPreviewState.SelectedCandidateIdx = static_cast<int>(candIdx);
 						g_EQSPreviewState.BestCoverPos = cand.Position;
 					}
+					Wui::Tooltip(ctx, { rightStartX + 8.0f, ty, rightW - 16.0f, 22.0f }, rowLabel);
 
 					ty += 24.0f;
 				}
@@ -3414,7 +3454,8 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 				std::snprintf(pzBuf, sizeof(pzBuf), "%.1f", inspectCand.Position.z);
 				std::string ptTitle = BTFmt("eqs.breakdown_pos", "位置 ({x}, {y}, {z}) - 综合总分: {score}",
 					{{"x", pxBuf}, {"y", pyBuf}, {"z", pzBuf}, {"score", scoreBuf}});
-				Wui::Label(ctx, { rightStartX + 8.0f, by }, ptTitle.c_str(), theme.Accent, theme.FontSizeSmall);
+				Wui::Label(ctx, { rightStartX + 8.0f, by },
+					Wui::EllipsizeMiddleToWidth(ctx, ptTitle, rightW - 16.0f, theme.FontSizeSmall), theme.Accent, theme.FontSizeSmall);
 				by += 20.0f;
 
 				for (size_t ri = 0; ri < g_EQSPreviewState.PipelineTests.size(); ++ri)
@@ -3426,7 +3467,8 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 					char ruleBreakdown[128];
 					std::snprintf(ruleBreakdown, sizeof(ruleBreakdown), "- %s: 读数 %.1f | 得分 +%.2f",
 						rule.Name.c_str(), rawVal, scoreVal);
-					Wui::Label(ctx, { rightStartX + 12.0f, by }, ruleBreakdown, theme.Text, theme.FontSizeSmall);
+					Wui::Label(ctx, { rightStartX + 12.0f, by },
+						Wui::EllipsizeMiddleToWidth(ctx, ruleBreakdown, rightW - 24.0f, theme.FontSizeSmall), theme.Text, theme.FontSizeSmall);
 					by += 18.0f;
 				}
 			}
