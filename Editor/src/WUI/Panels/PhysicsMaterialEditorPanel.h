@@ -11,7 +11,7 @@ namespace World
 	{
 	public:
 		const char* Id() const override { return "physics_material_editor"; }
-		const char* Title() const override { return "(Physics Material Editor)"; }
+		const char* Title() const override { return m_PanelTitle.c_str(); }
 
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
 		bool OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt) override;
@@ -26,6 +26,8 @@ namespace World
 
 	private:
 		void RefreshAvailableAssets();
+
+		std::string m_PanelTitle { "物理材质编辑器" };
 
 		static std::string s_PendingOpenPath;
 		std::string m_LoadedPath;

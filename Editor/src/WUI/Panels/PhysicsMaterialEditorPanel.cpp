@@ -1,6 +1,7 @@
 #include "wldpch.h"
 #include <glm/vec2.hpp>
 #include "WUI/Panels/PhysicsMaterialEditorPanel.h"
+#include "World/WUI/WuiLocalization.h"
 
 #include "World/Core/Log.h"
 #include "World/Utils/Paths.h"
@@ -23,6 +24,11 @@
 
 namespace World
 {
+	static inline std::string PMatTr(std::string_view key, std::string_view fallback)
+	{
+		return Wui::Tr(std::string("panel.physics_material.") + std::string(key), fallback);
+	}
+
 	std::string PhysicsMaterialEditorPanel::s_PendingOpenPath;
 
 	void PhysicsMaterialEditorPanel::RequestOpenAsset(const std::string& path)
@@ -112,12 +118,12 @@ namespace World
 			m_Material = loaded;
 			m_LoadedPath = normalized;
 			m_Dirty = false;
-			m_StatusFeedback = "Loaded physics material: " + normalized;
+			m_StatusFeedback = PMatTr("loaded_ok", "已成功加载物理材质: ") + normalized;
 			WLD_CORE_INFO("[physmat] Loaded physics material asset: {0}", normalized);
 		}
 		else
 		{
-			m_StatusFeedback = "Failed to load physics material: " + normalized;
+			m_StatusFeedback = PMatTr("load_failed", "加载物理材质失败: ") + normalized;
 			WLD_CORE_WARN("[physmat] Failed to load physics material asset: {0}", normalized);
 		}
 	}
@@ -126,7 +132,7 @@ namespace World
 	{
 		if (m_LoadedPath.empty())
 		{
-			m_StatusFeedback = "No save path specified.";
+			m_StatusFeedback = PMatTr("no_save_path", "未指定保存路径。");
 			return;
 		}
 
@@ -149,12 +155,12 @@ namespace World
 		if (m_Material.SaveToFile(target.string()))
 		{
 			m_Dirty = false;
-			m_StatusFeedback = "Saved physics material: " + m_LoadedPath;
+			m_StatusFeedback = PMatTr("saved_ok", "已成功保存物理材质: ") + m_LoadedPath;
 			WLD_CORE_INFO("[physmat] Saved physics material: {0}", target.string());
 		}
 		else
 		{
-			m_StatusFeedback = "Failed to save physics material: " + target.string();
+			m_StatusFeedback = PMatTr("save_failed", "保存物理材质失败: ") + target.string();
 			WLD_CORE_ERROR("[physmat] Failed to save physics material: {0}", target.string());
 		}
 	}
@@ -173,6 +179,7 @@ namespace World
 
 	void PhysicsMaterialEditorPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host)
 	{
+		m_PanelTitle = PMatTr("title", "物理材质编辑器");
 		const Wui::WuiTheme& theme = host.Theme();
 		Wui::PanelBackground(ctx, rect, theme.PanelBg);
 
@@ -200,10 +207,10 @@ namespace World
 		const Wui::WuiRect topBar { rect.X + padX, curY, contentW, 36.0f };
 		Wui::BarSurface(ctx, topBar, theme.PanelHeader, theme.Border);
 
-		Wui::Label(ctx, { topBar.X + 12.0f, topBar.Y + 9.0f }, "(Physics Material Editor)", theme.Accent, 13.5f);
+		Wui::Label(ctx, { topBar.X + 12.0f, topBar.Y + 9.0f }, PMatTr("title", "物理材质编辑器"), theme.Accent, 13.5f);
 
-		std::string titleTag = m_LoadedPath.empty() ? "[No asset selected]" : (m_LoadedPath + (m_Dirty ? " *" : ""));
-		Wui::Label(ctx, { topBar.X + 270.0f, topBar.Y + 10.0f }, "Current file: " + titleTag, m_Dirty ? theme.Warning : theme.TextMuted, 11.5f);
+		std::string titleTag = m_LoadedPath.empty() ? PMatTr("no_asset", "[未选择资产]") : (m_LoadedPath + (m_Dirty ? " *" : ""));
+		Wui::Label(ctx, { topBar.X + 180.0f, topBar.Y + 10.0f }, PMatTr("current_file", "当前文件: ") + titleTag, m_Dirty ? theme.Warning : theme.TextMuted, 11.5f);
 
 		// Save Button
 		const float btnW = 90.0f;
@@ -246,10 +253,10 @@ namespace World
 		// Row 1: Friction
 		std::ostringstream ssF;
 		ssF << std::fixed << std::setprecision(2) << m_Material.Friction;
-		std::string fText = "(Friction):" + ssF.str();
+		std::string fText = PMatTr("friction_label", "摩擦力 (Friction): ") + ssF.str();
 		Wui::Label(ctx, { labelX, rowY + 3.0f }, fText, theme.Text, 12.0f);
 		const Wui::WuiRect fSliderRect { fieldX, rowY, fieldW, 22.0f };
-		Wui::Tooltip(ctx, fSliderRect, "Surface friction (0.0 = frictionless ice, 0.5 = normal surface, 1.0+ = rough braking surface)");
+		Wui::Tooltip(ctx, fSliderRect, PMatTr("friction_tip", "表面摩擦因数 (0.0 = 无摩擦冰面, 0.5 = 常规表面, 1.0+ = 高阻尼粗糙表面)"));
 		float beforeF = m_Material.Friction;
 		Wui::SliderFloat(ctx, Wui::HashId("pmat.slider.f"), fSliderRect, m_Material.Friction, 0.0f, 2.0f, theme);
 		if (std::abs(m_Material.Friction - beforeF) > 1e-4f)
@@ -261,10 +268,10 @@ namespace World
 		// Row 2: Restitution
 		std::ostringstream ssR;
 		ssR << std::fixed << std::setprecision(2) << m_Material.Restitution;
-		std::string rText = "(Restitution):" + ssR.str();
+		std::string rText = PMatTr("restitution_label", "弹性系数 (Restitution): ") + ssR.str();
 		Wui::Label(ctx, { labelX, rowY + 3.0f }, rText, theme.Text, 12.0f);
 		const Wui::WuiRect rSliderRect { fieldX, rowY, fieldW, 22.0f };
-		Wui::Tooltip(ctx, rSliderRect, "Restitution (0.0 = fully inelastic, 1.0 = lossless bounce)");
+		Wui::Tooltip(ctx, rSliderRect, PMatTr("restitution_tip", "弹性恢复因数 (0.0 = 完全非弹性碰撞, 1.0 = 无损完全弹性回弹)"));
 		float beforeR = m_Material.Restitution;
 		Wui::SliderFloat(ctx, Wui::HashId("pmat.slider.r"), rSliderRect, m_Material.Restitution, 0.0f, 1.0f, theme);
 		if (std::abs(m_Material.Restitution - beforeR) > 1e-4f)
@@ -274,13 +281,13 @@ namespace World
 		rowY += 32.0f;
 
 		// Row 3: Friction Combine Mode
-		Wui::Label(ctx, { labelX, rowY + 3.0f }, "Friction combine rule:", theme.Text, 12.0f);
+		Wui::Label(ctx, { labelX, rowY + 3.0f }, PMatTr("friction_combine", "摩擦力综合准则:"), theme.Text, 12.0f);
 		const Wui::WuiRect fcComboRect { fieldX, rowY, fieldW, 22.0f };
 		const std::vector<std::string> combineOptions = {
-			"Average (: (A + B) / 2)",
-			"Minimum ",
-			"Multiply ",
-			"Maximum "
+			PMatTr("combine_average", "平均值 (Average: (A + B) / 2)"),
+			PMatTr("combine_minimum", "取最小值 (Minimum)"),
+			PMatTr("combine_multiply", "乘积相乘 (Multiply: A * B)"),
+			PMatTr("combine_maximum", "取最大值 (Maximum)")
 		};
 		int curFc = static_cast<int>(m_Material.FrictionCombine);
 		int beforeFc = curFc;
@@ -292,7 +299,7 @@ namespace World
 		rowY += 32.0f;
 
 		// Row 4: Restitution Combine Mode
-		Wui::Label(ctx, { labelX, rowY + 3.0f }, "Restitution combine rule:", theme.Text, 12.0f);
+		Wui::Label(ctx, { labelX, rowY + 3.0f }, PMatTr("restitution_combine", "弹性系数综合准则:"), theme.Text, 12.0f);
 		const Wui::WuiRect rcComboRect { fieldX, rowY, fieldW, 22.0f };
 		int curRc = static_cast<int>(m_Material.RestitutionCombine);
 		int beforeRc = curRc;
@@ -308,16 +315,16 @@ namespace World
 		const Wui::WuiRect simCard { rect.X + padX, curY, contentW, 115.0f };
 		Wui::PanelBackground(ctx, simCard, theme.ContentBg, 6.0f);
 
-		Wui::Label(ctx, { simCard.X + 16.0f, simCard.Y + 10.0f }, "(Collision Response Simulation):", theme.Accent, 12.5f);
+		Wui::Label(ctx, { simCard.X + 16.0f, simCard.Y + 10.0f }, PMatTr("sim_card_title", "碰撞响应实时试算 (Collision Response):"), theme.Accent, 12.5f);
 
 		float simY = simCard.Y + 34.0f;
-		Wui::Label(ctx, { simCard.X + 16.0f, simY + 3.0f }, "Target surface B preset:", theme.TextMuted, 11.5f);
+		Wui::Label(ctx, { simCard.X + 16.0f, simY + 3.0f }, PMatTr("target_surface", "对碰接触面 B 预设:"), theme.TextMuted, 11.5f);
 		const Wui::WuiRect simComboRect { simCard.X + 180.0f, simY, 260.0f, 22.0f };
 		const std::vector<std::string> otherOptions = {
-			"(Default: F=0.5, R=0.0)",
-			"(Ice: F=0.05, R=0.05)",
-			"(Rubber: F=0.8, R=0.9)",
-			"(Rough: F=1.0, R=0.0)"
+			PMatTr("preset_default", "常规表面 (F=0.5, R=0.0)"),
+			PMatTr("preset_ice", "光滑冰面 (F=0.05, R=0.05)"),
+			PMatTr("preset_rubber", "高弹橡胶 (F=0.8, R=0.9)"),
+			PMatTr("preset_rough", "粗糙地面 (F=1.0, R=0.0)")
 		};
 		int beforeOther = m_OtherSurfacePreset;
 		if (Wui::Combo(ctx, Wui::HashId("pmat.sim.other"), simComboRect, "SurfaceB", otherOptions, m_OtherSurfacePreset, theme) && m_OtherSurfacePreset != beforeOther)
@@ -333,8 +340,8 @@ namespace World
 		float effR = PhysicsMaterial::Combine(m_Material.RestitutionCombine, m_Material.Restitution, m_OtherRestitution);
 
 		std::ostringstream ssEff;
-		ssEff << "▶ Effective friction = " << std::fixed << std::setprecision(3) << effF
-		      << "    |    ▶ Effective restitution = " << std::fixed << std::setprecision(3) << effR;
+		ssEff << PMatTr("eff_friction", "▶ 综合等效摩擦力 = ") << std::fixed << std::setprecision(3) << effF
+		      << PMatTr("eff_restitution", "    |    ▶ 综合等效弹性系数 = ") << std::fixed << std::setprecision(3) << effR;
 		Wui::Label(ctx, { simCard.X + 16.0f, simY + 3.0f }, ssEff.str(), theme.Success, 12.0f);
 
 		curY += 125.0f;
@@ -343,8 +350,8 @@ namespace World
 		if (!m_AvailableAssets.empty())
 		{
 			const Wui::WuiRect switchBar { rect.X + padX, curY, contentW, 30.0f };
-			Wui::Label(ctx, { switchBar.X + 4.0f, switchBar.Y + 7.0f }, "Project physics material switch:", theme.TextMuted, 11.0f);
-			float sX = switchBar.X + 120.0f;
+			Wui::Label(ctx, { switchBar.X + 4.0f, switchBar.Y + 7.0f }, PMatTr("quick_switch", "工程物理材质快速切换:"), theme.TextMuted, 11.0f);
+			float sX = switchBar.X + 180.0f;
 			for (size_t i = 0; i < m_AvailableAssets.size() && i < 5; ++i)
 			{
 				std::filesystem::path p(m_AvailableAssets[i]);
@@ -358,8 +365,8 @@ namespace World
 				}
 				sX += 116.0f;
 			}
-			const Wui::WuiRect btnRescan { sX, switchBar.Y + 3.0f, 75.0f, 22.0f };
-			if (Wui::Button(ctx, Wui::HashId("pmat.sw.rescan"), btnRescan, "↻ Scan", theme))
+			const Wui::WuiRect btnRescan { sX, switchBar.Y + 3.0f, 85.0f, 22.0f };
+			if (Wui::Button(ctx, Wui::HashId("pmat.sw.rescan"), btnRescan, PMatTr("scan_btn", "↻ 刷新资产"), theme))
 			{
 				RefreshAvailableAssets();
 			}
