@@ -57,5 +57,9 @@
   "panel.curve_editor.ctx_preset_ease_in": "经典预设: 缓入 (Ease In)",
   "panel.curve_editor.ctx_preset_ease_out": "经典预设: 缓出 (Ease Out)",
   "panel.curve_editor.ctx_preset_ease_in_out": "经典预设: 缓入缓出 (Ease In-Out)",
-  "panel.curve_editor.ctx_preset_bounce": "经典预设: 物理弹跳 (Bounce)"
+  "panel.curve_editor.ctx_preset_bounce": "经典预设: 物理弹跳 (Bounce)",
+  "panel.curve_editor.tooltip_flat": "设置关键帧切线为水平 (Flat)",
+  "panel.curve_editor.tooltip_linear": "设置关键帧切线为线性 (Linear)",
+  "panel.curve_editor.tooltip_smooth": "设置关键帧切线为平滑 (Smooth)",
+  "panel.curve_editor.tooltip_step": "设置关键帧切线为阶梯 (Step)"
 }

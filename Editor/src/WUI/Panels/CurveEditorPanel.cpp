@@ -26,6 +26,13 @@ namespace World
 		return Wui::TrFormat(std::string("panel.curve_editor.") + std::string(key), fallback, args);
 	}
 
+	static inline float MeasureButtonWidth(Wui::WuiContext& ctx, const std::string& label, float minW = 50.0f)
+	{
+		constexpr float kButtonFontSize = 15.0f;
+		constexpr float kButtonPaddingX = 22.0f;
+		return std::max(minW, ctx.MeasureTextWidth(label, kButtonFontSize) + kButtonPaddingX);
+	}
+
 	static bool SaveCurveToFile(const std::string& filepath, const CubicBezierCurve& curve)
 	{
 		return curve.SaveToFile(filepath);
@@ -408,7 +415,7 @@ namespace World
 		float actionX = std::max(rect.X + 240.0f, rect.X + 16.0f + titleW + 16.0f);
 
 		const std::string saveLabel = CurveTr("save", "保存");
-		const float saveW = std::max(54.0f, ctx.MeasureTextWidth(saveLabel, theme.FontSizeSmall) + 16.0f);
+		const float saveW = MeasureButtonWidth(ctx, saveLabel, 56.0f);
 		if (Wui::Button(ctx, baseId++, { actionX, y, saveW, 22.0f }, saveLabel, theme))
 		{
 			SaveAsset();
@@ -417,7 +424,7 @@ namespace World
 		actionX += saveW + 6.0f;
 
 		const std::string revertLabel = CurveTr("revert", "还原");
-		const float revertW = std::max(54.0f, ctx.MeasureTextWidth(revertLabel, theme.FontSizeSmall) + 16.0f);
+		const float revertW = MeasureButtonWidth(ctx, revertLabel, 56.0f);
 		if (Wui::Button(ctx, baseId++, { actionX, y, revertW, 22.0f }, revertLabel, theme))
 		{
 			Revert();
@@ -425,7 +432,7 @@ namespace World
 		actionX += revertW + 6.0f;
 
 		const std::string frameLabel = CurveTr("frame_all", "适形居中 (F)");
-		const float frameW = std::max(80.0f, ctx.MeasureTextWidth(frameLabel, theme.FontSizeSmall) + 16.0f);
+		const float frameW = MeasureButtonWidth(ctx, frameLabel, 90.0f);
 		if (Wui::Button(ctx, baseId++, { actionX, y, frameW, 22.0f }, frameLabel, theme))
 		{
 			FrameAll();
@@ -435,7 +442,7 @@ namespace World
 		std::string snapLabel = m_SnapToGrid
 			? CurveTr("snap_on", "网格吸附: 开 (0.05)")
 			: CurveTr("snap_off", "网格吸附: 关 (0.05)");
-		const float snapW = std::max(110.0f, ctx.MeasureTextWidth(snapLabel, theme.FontSizeSmall) + 16.0f);
+		const float snapW = MeasureButtonWidth(ctx, snapLabel, 120.0f);
 		if (Wui::Button(ctx, baseId++, { actionX, y, snapW, 22.0f }, snapLabel, theme))
 		{
 			m_SnapToGrid = !m_SnapToGrid;
@@ -455,23 +462,27 @@ namespace World
 		toolX += ctx.MeasureTextWidth(tanLabel, theme.FontSizeSmall) + 10.0f;
 
 		const std::string flatLabel = CurveTr("tangent_flat", "水平 (Flat)");
-		const float flatW = std::max(68.0f, ctx.MeasureTextWidth(flatLabel, theme.FontSizeSmall) + 14.0f);
+		const float flatW = MeasureButtonWidth(ctx, flatLabel, 80.0f);
 		if (Wui::Button(ctx, baseId++, { toolX, y, flatW, 22.0f }, flatLabel, theme)) SetSelectedTangentFlat();
+		Wui::Tooltip(ctx, { toolX, y, flatW, 22.0f }, CurveTr("tooltip_flat", "设置关键帧切线为水平 (Flat)"));
 		toolX += flatW + 6.0f;
 
 		const std::string linLabel = CurveTr("tangent_linear", "线性 (Linear)");
-		const float linW = std::max(68.0f, ctx.MeasureTextWidth(linLabel, theme.FontSizeSmall) + 14.0f);
+		const float linW = MeasureButtonWidth(ctx, linLabel, 80.0f);
 		if (Wui::Button(ctx, baseId++, { toolX, y, linW, 22.0f }, linLabel, theme)) SetSelectedTangentLinear();
+		Wui::Tooltip(ctx, { toolX, y, linW, 22.0f }, CurveTr("tooltip_linear", "设置关键帧切线为线性 (Linear)"));
 		toolX += linW + 6.0f;
 
 		const std::string smoothLabel = CurveTr("tangent_smooth", "平滑 (Smooth)");
-		const float smoothW = std::max(72.0f, ctx.MeasureTextWidth(smoothLabel, theme.FontSizeSmall) + 14.0f);
+		const float smoothW = MeasureButtonWidth(ctx, smoothLabel, 86.0f);
 		if (Wui::Button(ctx, baseId++, { toolX, y, smoothW, 22.0f }, smoothLabel, theme)) SetSelectedTangentSmooth();
+		Wui::Tooltip(ctx, { toolX, y, smoothW, 22.0f }, CurveTr("tooltip_smooth", "设置关键帧切线为平滑 (Smooth)"));
 		toolX += smoothW + 6.0f;
 
 		const std::string stepLabel = CurveTr("tangent_step", "阶梯 (Step)");
-		const float stepW = std::max(68.0f, ctx.MeasureTextWidth(stepLabel, theme.FontSizeSmall) + 14.0f);
+		const float stepW = MeasureButtonWidth(ctx, stepLabel, 80.0f);
 		if (Wui::Button(ctx, baseId++, { toolX, y, stepW, 22.0f }, stepLabel, theme)) SetSelectedTangentStep();
+		Wui::Tooltip(ctx, { toolX, y, stepW, 22.0f }, CurveTr("tooltip_step", "设置关键帧切线为阶梯 (Step)"));
 		toolX += stepW + 8.0f;
 
 		Wui::LineSegment(ctx, { toolX, y + 2.0f }, { toolX, y + 20.0f }, theme.BorderStrong, 1.0f);
@@ -990,7 +1001,7 @@ namespace World
 		float bottomX = rect.X + 12.0f;
 
 		const std::string playIcon = m_IsPlaying ? CurveTr("pause", "|| 暂停") : CurveTr("play", "> 播放");
-		const float playBtnW = std::max(64.0f, ctx.MeasureTextWidth(playIcon, theme.FontSizeSmall) + 16.0f);
+		const float playBtnW = MeasureButtonWidth(ctx, playIcon, 66.0f);
 		if (Wui::Button(ctx, baseId++, { bottomX, y, playBtnW, 22.0f }, playIcon, theme))
 		{
 			m_IsPlaying = !m_IsPlaying;
@@ -1014,7 +1025,7 @@ namespace World
 		bottomX += std::max(80.0f, ctx.MeasureTextWidth(evalBuf, theme.FontSizeSmall) + 12.0f);
 
 		const std::string addKeyText = CurveTr("add_key_eval", "+ 在采样时间处打点");
-		const float addKeyW = std::max(120.0f, ctx.MeasureTextWidth(addKeyText, theme.FontSizeSmall) + 16.0f);
+		const float addKeyW = MeasureButtonWidth(ctx, addKeyText, 130.0f);
 		if (Wui::Button(ctx, baseId++, { bottomX, y, addKeyW, 22.0f }, addKeyText, theme))
 		{
 			Keyframe newKf(m_PreviewT, m_EvaluatedValue, 0.0f, 0.0f, TangentMode::Aligned);
@@ -1114,7 +1125,7 @@ namespace World
 			kfRowX += 76.0f;
 
 			const std::string delLabel = CurveTr("delete_key", "删除");
-			const float delW = std::max(50.0f, ctx.MeasureTextWidth(delLabel, theme.FontSizeSmall) + 16.0f);
+			const float delW = MeasureButtonWidth(ctx, delLabel, 56.0f);
 			if (Wui::Button(ctx, baseId++, { kfRowX, y, delW, 22.0f }, delLabel, theme))
 			{
 				m_Curve.RemoveKeyframe(m_SelectedKeyframeIndex);
