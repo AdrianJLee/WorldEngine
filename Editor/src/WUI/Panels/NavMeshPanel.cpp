@@ -186,8 +186,11 @@ namespace World
 					char msgBuf[256];
 					if (newNav->GetPolygonCount() > 0)
 					{
-						std::snprintf(msgBuf, sizeof(msgBuf), "[OK] 3D NavMesh baked successfully (%.2fs, %zu polys, %zu verts)",
-							elapsed, newNav->GetPolygonCount(), newNav->GetVertexCount());
+						std::snprintf(msgBuf, sizeof(msgBuf), "%s", Wui::TrFormat("panel.navmesh.status.bake_success", "导航网格烘焙成功 (耗时: {time}s, {polys} 个多边形, {verts} 个顶点)", {
+							{"time", std::to_string(elapsed).substr(0, 4)},
+							{"polys", std::to_string(newNav->GetPolygonCount())},
+							{"verts", std::to_string(newNav->GetVertexCount())}
+						}).c_str());
 					}
 					else
 					{
@@ -463,12 +466,11 @@ namespace World
 
 		if (m_AsyncBake.IsRunning)
 		{
-			char btnBuf[64];
 			const auto now = std::chrono::high_resolution_clock::now();
 			const double elapsed = std::chrono::duration<double>(now - m_AsyncBake.StartTime).count();
-			std::snprintf(btnBuf, sizeof(btnBuf), "正在烘焙... (%.1fs)", elapsed);
-			Wui::Button(ctx, Wui::HashId("navmesh.btn.baking"), { startX + 8.0f, innerY, btnW, btnH }, btnBuf, theme);
-			Wui::Tooltip(ctx, { startX + 8.0f, innerY, btnW, btnH }, Wui::Tr("panel.navmesh.vis.standards_tip2", "目标帧率 60+ FPS，视口高刷低延迟反馈"));
+			const std::string bakingBtnText = Wui::TrFormat("panel.navmesh.bake.btn_baking", "正在烘焙... ({time}s)", {{"time", std::to_string(elapsed).substr(0, 4)}});
+			Wui::Button(ctx, Wui::HashId("navmesh.btn.baking"), { startX + 8.0f, innerY, btnW, btnH }, bakingBtnText, theme);
+			Wui::Tooltip(ctx, { startX + 8.0f, innerY, btnW, btnH }, Wui::Tr("panel.navmesh.status.baking", "[正在烘焙...] 工作线程正在体素化场景几何体"));
 		}
 		else
 		{
@@ -525,7 +527,7 @@ namespace World
 				host.Notify(m_StatusFeedback);
 			}
 		}
-		Wui::Tooltip(ctx, { startX + 8.0f + btnW + 8.0f, innerY, btnW, btnH }, "Clear all 3D NavMesh polygons, vertices, and dynamic obstacles");
+		Wui::Tooltip(ctx, { startX + 8.0f + btnW + 8.0f, innerY, btnW, btnH }, Wui::Tr("panel.navmesh.bake.btn_clear_tip", "清空当前场景中所有的导航网格数据与拓扑多边形"));
 
 		innerY += btnH + 8.0f;
 		if (!m_StatusFeedback.empty())
@@ -637,7 +639,7 @@ namespace World
 		{
 			if (!navMesh || navMesh->GetPolygonCount() == 0)
 			{
-				m_PathQueryStatus = "导航网格未烘焙，无法规划寻路路径。";
+				m_PathQueryStatus = Wui::Tr("panel.navmesh.probe.not_baked_path", "导航网格未烘焙，无法规划寻路路径。");
 				s_TestPath.clear();
 			}
 			else
@@ -684,7 +686,7 @@ namespace World
 		{
 			if (!navMesh || navMesh->GetPolygonCount() == 0)
 			{
-				m_LoSStatus = "导航网格未烘焙，无法测试视线直通性。";
+				m_LoSStatus = Wui::Tr("panel.navmesh.probe.not_baked_los", "导航网格未烘焙，无法测试视线直通性。");
 			}
 			else
 			{
@@ -698,14 +700,13 @@ namespace World
 
 				if (visible)
 				{
-					m_LoSStatus = "[畅通] 视线直达目标点";
+					m_LoSStatus = Wui::Tr("panel.navmesh.probe.los_clear", "[畅通] 视线直达目标点");
 				}
 				else
 				{
 					char buf[128] = {};
-					std::snprintf(buf, sizeof(buf), "[阻挡] 视线在坐标 (%.2f, %.2f, %.2f) 处受阻",
-						hitPoint.x, hitPoint.y, hitPoint.z);
-					m_LoSStatus = buf;
+					std::snprintf(buf, sizeof(buf), "%.2f, %.2f, %.2f", hitPoint.x, hitPoint.y, hitPoint.z);
+					m_LoSStatus = Wui::TrFormat("panel.navmesh.probe.los_blocked", "[阻挡] 视线在坐标 ({pos}) 处受阻", {{"pos", buf}});
 				}
 			}
 		}
@@ -735,7 +736,7 @@ namespace World
 		{
 			if (!navMesh || navMesh->GetPolygonCount() == 0)
 			{
-				m_WanderStatus = "导航网格未烘焙，无法采样漫游目标点。";
+				m_WanderStatus = Wui::Tr("panel.navmesh.probe.not_baked_wander", "导航网格未烘焙，无法采样漫游目标点。");
 			}
 			else
 			{
@@ -749,9 +750,8 @@ namespace World
 				if (ok)
 				{
 					char buf[128] = {};
-					std::snprintf(buf, sizeof(buf), "[成功] 采样随机漫游目标点: (%.2f, %.2f, %.2f)",
-						outPoint.x, outPoint.y, outPoint.z);
-					m_WanderStatus = buf;
+					std::snprintf(buf, sizeof(buf), "%.2f, %.2f, %.2f", outPoint.x, outPoint.y, outPoint.z);
+					m_WanderStatus = Wui::TrFormat("panel.navmesh.probe.wander_success", "[成功] 采样随机漫游目标点: ({pos})", {{"pos", buf}});
 				}
 				else
 				{

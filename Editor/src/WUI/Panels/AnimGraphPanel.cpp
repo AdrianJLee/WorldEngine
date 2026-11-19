@@ -40,7 +40,7 @@ namespace World
 		constexpr float kToolbarH = 40.0f;
 		constexpr float kStatusH = 24.0f;
 		constexpr float kRowH = 24.0f;
-		constexpr float kStateCardH = 176.0f;
+		constexpr float kStateCardH = 204.0f;
 		constexpr float kBlendCardH = 356.0f;
 		constexpr float kLayerCardH = 620.0f;
 		constexpr float kPoseCardH = 196.0f;
@@ -2363,26 +2363,26 @@ namespace World
 					});
 			}
 
-			y += kRowH + 2.0f;
+			y += kRowH + 4.0f;
 			if (!state->ClipName.empty())
 			{
 				std::string metaLine;
 				if (state->ClipName.find(".wclip") != std::string::npos)
 				{
-					metaLine = "Animation Clip Asset - " + state->ClipName;
+					metaLine = AGTr("state.clip.asset_prefix", "动画片段资产 - ") + state->ClipName;
 				}
 				else
 				{
 					const ModelClipInfo selectedClip = FindModelClip(m_Model, state->ClipName);
 					metaLine = selectedClip.Clip != nullptr
-						? AGFmt("state.clip.selected_meta", "· {frames} / {seconds}s",
+						? AGFmt("state.clip.selected_meta", "· {frames} 帧 / {seconds} 秒",
 							{ { "frames", std::to_string(selectedClip.Frames) }, { "seconds", FormatFloat(selectedClip.Duration, 2) } })
-						: ("Clip: " + state->ClipName);
+						: (AGTr("state.clip.embedded_prefix", "片段: ") + state->ClipName);
 				}
 				Wui::Label(ctx, { controlX, y }, Wui::EllipsizeMiddleToWidth(ctx, metaLine, controlW, theme.FontSizeCaption),
 					theme.TextMuted, theme.FontSizeCaption);
 				Wui::Tooltip(ctx, { controlX, y, controlW, 14.0f }, metaLine);
-				y += 14.0f;
+				y += 18.0f;
 			}
 		}
 		else
@@ -2392,25 +2392,27 @@ namespace World
 					{ { "count", std::to_string(state->Kind == AnimStateKind::BlendSpace1D
 						? state->Blend1D.GetSampleCount() : state->Blend2D.GetSampleCount()) } }),
 				theme.TextMuted, theme.FontSizeSmall);
+			y += kRowH + 4.0f;
 		}
-		y += kRowH + 4.0f;
 
 		state = SelectedState();
 		if (state == nullptr)
 			return;
 		bool loop = state->Loop;
 		const float speedValue = state->Speed;
-		if (Wui::Checkbox(ctx, Wui::HashId("animgraph.state.loop"), { area.X + theme.Pad, y, 92.0f, kRowH },
+		const float loopW = 86.0f;
+		if (Wui::Checkbox(ctx, Wui::HashId("animgraph.state.loop"), { area.X + theme.Pad, y, loopW, kRowH },
 			AGTr("state.loop", "Loop"), loop, theme))
 		{
 			AnimState updated = *state;
 			updated.Loop = loop;
 			ReplaceState(stateName, updated);
 		}
-		Wui::Tooltip(ctx, { area.X + theme.Pad, y, 92.0f, kRowH },
+		Wui::Tooltip(ctx, { area.X + theme.Pad, y, loopW, kRowH },
 			AGTr("state.loop.tooltip", "Loop the clip at its end. Non-looping clips clamp to the last frame."));
 
-		const Wui::WuiRect speedRect { area.X + theme.Pad + 108.0f, y, 96.0f, kRowH };
+		const float speedFieldW = 80.0f;
+		const Wui::WuiRect speedRect { area.X + theme.Pad + loopW + theme.Pad, y, speedFieldW, kRowH };
 		float speed = speedValue;
 		const Wui::WuiId speedId = Wui::HashId("animgraph.state.speed");
 		if (Wui::DragFloat(ctx, speedId, speedRect, speed, 0.01f, 0.0f, 10.0f, theme)
@@ -2432,14 +2434,17 @@ namespace World
 		const Wui::WuiRect speedLabel { speedRect.X + speedRect.W + theme.PadSmall, y + 4.0f, 120.0f, kRowH };
 		Wui::Label(ctx, { speedLabel.X, speedLabel.Y }, AGTr("state.speed_label", "Speed (x)"), theme.TextMuted, theme.FontSizeSmall);
 
+		y += kRowH + 6.0f;
+
 		const std::string modelHint = m_ModelKey.empty() ? m_Graph.GetModelHint() : m_ModelKey;
 		if (!modelHint.empty())
 		{
 			const std::string line = AGTr("state.model_line", "Model: ") + modelHint;
-			Wui::Label(ctx, { area.X + theme.Pad, area.Y + area.H - 18.0f },
+			const float modelY = std::max(y, area.Y + area.H - 20.0f);
+			Wui::Label(ctx, { area.X + theme.Pad, modelY },
 				Wui::EllipsizeMiddleToWidth(ctx, line, area.W - theme.Pad * 2.0f, theme.FontSizeCaption),
 				theme.TextDisabled, theme.FontSizeCaption);
-			Wui::Tooltip(ctx, { area.X + theme.Pad, area.Y + area.H - 18.0f, area.W - theme.Pad * 2.0f, 16.0f },
+			Wui::Tooltip(ctx, { area.X + theme.Pad, modelY, area.W - theme.Pad * 2.0f, 16.0f },
 				AGTr("state.model_tooltip", "Model used to populate clip names. Change it on the entity's SkinnedMeshRendererComponent."));
 		}
 	}

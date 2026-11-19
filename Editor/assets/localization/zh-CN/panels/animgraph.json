@@ -440,5 +440,11 @@
   "panel.animgraph.live.no_model": "请在上方选择目标模型以实时预览动画效果",
   "panel.animgraph.live.preview_unavailable": "3D 预览暂不可用",
   "panel.animgraph.live.preview_label": "3D 动画图实时预览",
-  "panel.animgraph.state.clip_browse_tip": "在项目中浏览动画剪辑资产…"
+  "panel.animgraph.state.clip_browse_tip": "在项目中浏览动画剪辑资产…",
+  "panel.animgraph.layer.clip.browse_tooltip": "浏览工程中的动画片段资产...",
+  "panel.animgraph.toggle.planar_root": "平面根位移 (XZ)",
+  "panel.animgraph.toggle.planar_root.tooltip": "仅在 XZ 水平面提取根骨骼位移 (RootMotionMode::Planar)。",
+  "panel.animgraph.state.clip.selected_meta": "· {frames} 帧 / {seconds} 秒",
+  "panel.animgraph.state.clip.asset_prefix": "动画片段资产 - ",
+  "panel.animgraph.state.clip.embedded_prefix": "片段: "
 }

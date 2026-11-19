@@ -83,5 +83,11 @@
   "panel.navmesh.status.bake_empty": "烘焙完成 (耗时: {time}s)，生成 0 个多边形：未找到可行走的静态几何体",
   "panel.navmesh.status.auto_rebake": "[自动增量] 静态几何体发生变动，正在后台自动重烘焙...",
   "panel.navmesh.status.play_locked": "运行模式下导航网格已锁定编辑。",
-  "panel.navmesh.status.cleared": "已清空场景导航网格数据。"
+  "panel.navmesh.status.cleared": "已清空场景导航网格数据。",
+  "panel.navmesh.probe.not_baked_path": "导航网格未烘焙，无法规划寻路路径。",
+  "panel.navmesh.probe.not_baked_los": "导航网格未烘焙，无法测试视线直通性。",
+  "panel.navmesh.probe.not_baked_wander": "导航网格未烘焙，无法采样漫游目标点。",
+  "panel.navmesh.probe.los_clear": "[畅通] 视线直达目标点",
+  "panel.navmesh.probe.los_blocked": "[阻挡] 视线在坐标 ({pos}) 处受阻",
+  "panel.navmesh.probe.wander_success": "[成功] 采样随机漫游目标点: ({pos})"
 }
