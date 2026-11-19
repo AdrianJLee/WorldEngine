@@ -35,7 +35,7 @@ namespace World
 
 		float ButtonW(const Wui::WuiContext& ctx, const std::string& label)
 		{
-			return ctx.MeasureTextWidth(label, 15.0f) + 18.0f;
+			return ctx.MeasureTextWidth(label, 15.0f) + 20.0f;
 		}
 
 		std::string Tr(const char* key, const char* fallback) { return Wui::Tr(key, fallback); }
@@ -78,40 +78,52 @@ namespace World
 			return options;
 		}
 
-		const std::vector<std::string>& GamepadAxisOptions()
+		const std::vector<std::string>& GamepadAxisValues()
 		{
-			static const std::vector<std::string> options = { "(none)", "LX", "LY", "RX", "RY", "LT", "RT" };
-			return options;
+			static const std::vector<std::string> values = { "(none)", "LX", "LY", "RX", "RY", "LT", "RT" };
+			return values;
 		}
 
-		const std::vector<std::string>& TriggerTypeOptions()
+		const std::vector<std::string>& GamepadAxisLabels()
 		{
-			static const std::vector<std::string> options = {
-				"pressed", "released", "hold", "tap", "double_tap", "pulse", "chord" };
-			return options;
+			static const std::vector<std::string> labels = {
+				Tr("panel.input_map.combo.none", "(无)"),
+				Tr("panel.input_map.axis.lx", "左摇杆X (LX)"),
+				Tr("panel.input_map.axis.ly", "左摇杆Y (LY)"),
+				Tr("panel.input_map.axis.rx", "右摇杆X (RX)"),
+				Tr("panel.input_map.axis.ry", "右摇杆Y (RY)"),
+				Tr("panel.input_map.axis.lt", "左扳机 (LT)"),
+				Tr("panel.input_map.axis.rt", "右扳机 (RT)")
+			};
+			return labels;
 		}
 
-		const char* TriggerTypeName(Gameplay::TriggerType type)
+		const std::vector<std::string>& TriggerTypeLabels()
 		{
-			switch (type)
-			{
-			case Gameplay::TriggerType::Pressed: return "pressed";
-			case Gameplay::TriggerType::Released: return "released";
-			case Gameplay::TriggerType::Hold: return "hold";
-			case Gameplay::TriggerType::Tap: return "tap";
-			case Gameplay::TriggerType::DoubleTap: return "double_tap";
-			case Gameplay::TriggerType::Pulse: return "pulse";
-			case Gameplay::TriggerType::Chord: return "chord";
-			}
-			return "pressed";
+			static const std::vector<std::string> labels = {
+				Tr("panel.input_map.trigger.pressed", "按下 (Pressed)"),
+				Tr("panel.input_map.trigger.released", "释放 (Released)"),
+				Tr("panel.input_map.trigger.hold", "长按 (Hold)"),
+				Tr("panel.input_map.trigger.tap", "轻点 (Tap)"),
+				Tr("panel.input_map.trigger.double_tap", "双击 (DoubleTap)"),
+				Tr("panel.input_map.trigger.pulse", "连发 (Pulse)"),
+				Tr("panel.input_map.trigger.chord", "和弦组合 (Chord)")
+			};
+			return labels;
 		}
 
 		int TriggerTypeIndex(Gameplay::TriggerType type)
 		{
-			const std::vector<std::string>& options = TriggerTypeOptions();
-			const std::string name = TriggerTypeName(type);
-			const auto it = std::find(options.begin(), options.end(), name);
-			return it == options.end() ? 0 : static_cast<int>(it - options.begin());
+			switch (type)
+			{
+			case Gameplay::TriggerType::Released: return 1;
+			case Gameplay::TriggerType::Hold: return 2;
+			case Gameplay::TriggerType::Tap: return 3;
+			case Gameplay::TriggerType::DoubleTap: return 4;
+			case Gameplay::TriggerType::Pulse: return 5;
+			case Gameplay::TriggerType::Chord: return 6;
+			default: return 0;
+			}
 		}
 
 		Gameplay::TriggerType TriggerTypeFromIndex(int index)
@@ -650,8 +662,8 @@ namespace World
 		const float nameW = std::min(140.0f, std::max(56.0f, (right - left) * 0.16f));
 		const float x0 = left + nameW + kPad;
 		const float fieldAvail = std::max(120.0f, delX - kGap - x0);
-		const float comboW = std::max(52.0f, std::min(120.0f,
-			(fieldAvail - 74.0f - 66.0f - kGap * 3.0f) * 0.5f));
+		const float padComboW = std::max(88.0f, std::min(125.0f, (fieldAvail - 66.0f) * 0.32f));
+		const float comboW = std::max(52.0f, (fieldAvail - padComboW - 66.0f - kGap * 3.0f) * 0.5f);
 
 		SectionHeadBlock(ctx, theme, bands.Head, Tr("panel.input_map.axes", "Axes"), m_Map.Axes().size(),
 			Tr("panel.input_map.axes.hint",
@@ -701,7 +713,7 @@ namespace World
 				{ x0, captionPositive },
 				{ x0 + comboW + kGap, captionNegative },
 				{ x0 + (comboW + kGap) * 2.0f, captionGamepad },
-				{ x0 + (comboW + kGap) * 2.0f + 74.0f + kGap, captionDeadzone },
+				{ x0 + (comboW + kGap) * 2.0f + padComboW + kGap, captionDeadzone },
 				{ delX, Tr("panel.input_map.col.remove", "REMOVE") } });
 
 		const std::vector<std::string> actionOptions = BuildActionOptions(m_Map);
@@ -727,8 +739,8 @@ namespace World
 			const float negY = stacked ? LineY(y, 2) : y;
 			const float padX = stacked ? stackFieldX : (x0 + (comboW + kGap) * 2.0f);
 			const float padY = stacked ? LineY(y, 3) : y;
-			const float dzX = stacked ? (stackFieldX + 74.0f + kGap * 2.0f + 54.0f)
-				: (padX + 74.0f + kGap);
+			const float dzX = stacked ? (stackFieldX + padComboW + kGap * 2.0f + 54.0f)
+				: (padX + padComboW + kGap);
 			const float posW = stacked ? stackFieldW : comboW;
 			const float negW = posW;
 			if (stacked)
@@ -770,18 +782,18 @@ namespace World
 			}
 			int gamepad = 0;
 			{
-				const auto it = std::find(GamepadAxisOptions().begin(), GamepadAxisOptions().end(),
+				const auto it = std::find(GamepadAxisValues().begin(), GamepadAxisValues().end(),
 					axis.GamepadAxis);
-				gamepad = it == GamepadAxisOptions().end() ? 0
-					: static_cast<int>(it - GamepadAxisOptions().begin());
+				gamepad = it == GamepadAxisValues().end() ? 0
+					: static_cast<int>(it - GamepadAxisValues().begin());
 			}
 			const int gamepadBefore = gamepad;
 			Wui::Combo(ctx, Wui::HashId((idBase + ".gamepad").c_str()),
-				{ padX, RowCtrlY(padY), 74.0f, kCtrlH }, captionGamepad, GamepadAxisOptions(), gamepad, theme);
+				{ padX, RowCtrlY(padY), padComboW, kCtrlH }, captionGamepad, GamepadAxisLabels(), gamepad, theme);
 			if (gamepad != gamepadBefore)
 			{
 				axis.GamepadAxis = gamepad == 0 ? std::string()
-					: GamepadAxisOptions()[static_cast<std::size_t>(gamepad)];
+					: GamepadAxisValues()[static_cast<std::size_t>(gamepad)];
 				changed = true;
 			}
 			if (Wui::DragFloat(ctx, Wui::HashId((idBase + ".deadzone").c_str()),
@@ -1036,15 +1048,17 @@ namespace World
 
 					int typeIndex = TriggerTypeIndex(trigger.Type);
 					const int typeIndexBefore = typeIndex;
+					const float triggerTypeW = 125.0f;
 					Wui::Combo(ctx, Wui::HashId((triggerIdBase + ".type").c_str()),
-						{ triggerIndent, RowCtrlY(y), 110.0f, kCtrlH }, "type", TriggerTypeOptions(),
+						{ triggerIndent, RowCtrlY(y), triggerTypeW, kCtrlH },
+						Tr("panel.input_map.trigger.type", "触发类型"), TriggerTypeLabels(),
 						typeIndex, theme);
 					if (typeIndex != typeIndexBefore)
 					{
 						trigger.Type = TriggerTypeFromIndex(typeIndex);
 						triggerChanged = true;
 					}
-					float paramX = triggerStacked ? triggerIndent : (triggerIndent + 118.0f);
+					float paramX = triggerStacked ? triggerIndent : (triggerIndent + triggerTypeW + 10.0f);
 					const float paramY = triggerStacked ? LineY(y, 1) : y;
 					const auto showParam = [&](const char* suffix, const std::string& label, float& value)
 					{
@@ -1124,6 +1138,7 @@ namespace World
 	void InputMapPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host)
 	{
 		const Wui::WuiTheme& theme = host.Theme();
+		m_PanelTitle = Tr("panel.input_map.title", "输入映射");
 		EnsureLoaded();
 
 		Wui::PanelBackground(ctx, rect, theme.PanelBg, 0.0f);

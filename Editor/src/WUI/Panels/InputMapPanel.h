@@ -15,7 +15,7 @@ namespace World
 	{
 	public:
 		const char* Id() const override { return "input"; }
-		const char* Title() const override { return "Input Map"; }
+		const char* Title() const override { return m_PanelTitle.c_str(); }
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
 
 	private:
@@ -46,5 +46,6 @@ namespace World
 		float m_ScrollActions = 0.0f;
 		float m_ScrollAxes = 0.0f;
 		float m_ScrollContexts = 0.0f;
+		std::string m_PanelTitle { "输入映射" };
 	};
 }

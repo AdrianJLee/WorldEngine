@@ -92,5 +92,20 @@
   "panel.input_map.trigger.count": "个触发器",
   "panel.input_map.unbound": "未绑定",
   "panel.input_map.waiting_add": "按下任意键追加…",
-  "panel.input_map.waiting_replace": "按下任意键替换…"
+  "panel.input_map.waiting_replace": "按下任意键替换…",
+  "panel.input_map.title": "输入映射",
+  "panel.input_map.axis.lx": "左摇杆X (LX)",
+  "panel.input_map.axis.ly": "左摇杆Y (LY)",
+  "panel.input_map.axis.rx": "右摇杆X (RX)",
+  "panel.input_map.axis.ry": "右摇杆Y (RY)",
+  "panel.input_map.axis.lt": "左扳机 (LT)",
+  "panel.input_map.axis.rt": "右扳机 (RT)",
+  "panel.input_map.trigger.type": "触发类型",
+  "panel.input_map.trigger.pressed": "按下 (Pressed)",
+  "panel.input_map.trigger.released": "释放 (Released)",
+  "panel.input_map.trigger.hold": "长按 (Hold)",
+  "panel.input_map.trigger.tap": "轻点 (Tap)",
+  "panel.input_map.trigger.double_tap": "双击 (DoubleTap)",
+  "panel.input_map.trigger.pulse": "连发 (Pulse)",
+  "panel.input_map.trigger.chord": "和弦组合 (Chord)"
 }
