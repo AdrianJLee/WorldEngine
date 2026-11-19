@@ -431,12 +431,26 @@ namespace World
 				else if (td.TestType == "FriendlyPenalty") item.Type = 6;
 				else if (td.TestType == "CoverReservation") item.Type = 7;
 				else if (td.TestType == "Scripted") item.Type = 8;
+				else if (td.TestType == "Pathfinding") item.Type = 9;
+				else if (td.TestType == "FieldOfView" || td.TestType == "FOV") item.Type = 10;
+				else item.Type = 0;
+
+				if (td.ContextType == "Querier") item.Context = 0;
+				else if (td.ContextType == "Threat" || td.ContextType == "Target") item.Context = 1;
+				else if (td.ContextType == "AllThreats") item.Context = 2;
+				else if (td.ContextType == "AllAllies") item.Context = 3;
+				else if (td.ContextType == "CustomLocation") item.Context = 4;
+				else item.Context = 0;
+
+				item.ScriptPath = td.ScriptPath;
 				g_EQSPreviewState.PipelineTests.push_back(item);
 			}
 			g_EQSPreviewState.GeneratorMode = (m_EQSAsset.GeneratorDesc.Type == "Circle") ? 1
-				: ((m_EQSAsset.GeneratorDesc.Type == "AroundObstacles") ? 2 : 0);
+				: ((m_EQSAsset.GeneratorDesc.Type == "AroundObstacles") ? 2 : ((m_EQSAsset.GeneratorDesc.Type == "Cone") ? 3 : 0));
 			g_EQSPreviewState.QueryRadius = m_EQSAsset.GeneratorDesc.Radius;
 			g_EQSPreviewState.GridSpacing = m_EQSAsset.GeneratorDesc.Spacing;
+			g_EQSPreviewState.WallOffset = m_EQSAsset.GeneratorDesc.WallOffset;
+			g_EQSPreviewState.ConeAngle = m_EQSAsset.GeneratorDesc.ConeAngle;
 			g_EQSPreviewState.BoundAssetPath = m_LogicalPath;
 			UpdateTitle();
 			return true;
@@ -613,8 +627,12 @@ namespace World
 			m_EQSAsset.Name = m_AssetName;
 			m_EQSAsset.GeneratorDesc.Radius = g_EQSPreviewState.QueryRadius;
 			m_EQSAsset.GeneratorDesc.Spacing = g_EQSPreviewState.GridSpacing;
-			m_EQSAsset.GeneratorDesc.Type = (g_EQSPreviewState.GeneratorMode == 1) ? "Circle"
-				: ((g_EQSPreviewState.GeneratorMode == 2) ? "AroundObstacles" : "ProjectedGrid");
+			m_EQSAsset.GeneratorDesc.WallOffset = g_EQSPreviewState.WallOffset;
+			m_EQSAsset.GeneratorDesc.ConeAngle = g_EQSPreviewState.ConeAngle;
+			if (g_EQSPreviewState.GeneratorMode == 1) m_EQSAsset.GeneratorDesc.Type = "Circle";
+			else if (g_EQSPreviewState.GeneratorMode == 2) m_EQSAsset.GeneratorDesc.Type = "AroundObstacles";
+			else if (g_EQSPreviewState.GeneratorMode == 3) m_EQSAsset.GeneratorDesc.Type = "Cone";
+			else m_EQSAsset.GeneratorDesc.Type = "ProjectedGrid";
 
 			m_EQSAsset.Tests.clear();
 			for (const auto& t : g_EQSPreviewState.PipelineTests)
@@ -629,20 +647,33 @@ namespace World
 				td.Curve = static_cast<EQS::ScoringCurve>(t.Curve);
 				td.Purpose = static_cast<EQS::TestPurpose>(t.Purpose);
 				td.Enabled = t.Enabled;
-				const char* typeStrs[] = { "Distance", "Trace", "Dot", "WallProximity", "Height", "Overlap", "FriendlyPenalty", "CoverReservation", "Scripted" };
-				if (t.Type < 9) td.TestType = typeStrs[t.Type];
-				td.ContextType = (t.Context == 0) ? "Querier" : ((t.Context == 1) ? "Target" : "AllThreats");
+				const char* typeStrs[] = {
+					"Distance", "Trace", "Dot", "WallProximity", "Height",
+					"Overlap", "FriendlyPenalty", "CoverReservation", "Scripted",
+					"Pathfinding", "FieldOfView"
+				};
+				if (t.Type < 11) td.TestType = typeStrs[t.Type];
+				else td.TestType = "Distance";
+
+				if (t.Context == 0) td.ContextType = "Querier";
+				else if (t.Context == 1) td.ContextType = "Threat";
+				else if (t.Context == 2) td.ContextType = "AllThreats";
+				else if (t.Context == 3) td.ContextType = "AllAllies";
+				else if (t.Context == 4) td.ContextType = "CustomLocation";
+				else td.ContextType = "Querier";
+
+				td.ScriptPath = t.ScriptPath;
 				m_EQSAsset.Tests.push_back(td);
 			}
 
 			std::string error;
 			if (!m_EQSAsset.SaveToFile(physical.string(), &error))
 			{
-				m_StatusFeedback = "EQS :" + error;
+				m_StatusFeedback = BTFmt("status.save_eqs_failed", "保存 EQS 资产失败：{error}", {{"error", error.empty() ? physical.string() : error}});
 				return false;
 			}
 			m_Dirty = false;
-			m_StatusFeedback = BTTr("status.save_eqs_success", "EQS asset saved successfully (.weqs): ") + m_LogicalPath;
+			m_StatusFeedback = BTTr("status.save_eqs_success", "已成功保存 EQS 查询资产 (.weqs)：") + m_LogicalPath;
 			UpdateTitle();
 			return true;
 		}
@@ -1642,15 +1673,16 @@ namespace World
 					cardY += 22.0f;
 				}
 
-				Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, "Architecture:", theme.Accent, theme.FontSizeSmall);
-				Wui::Label(ctx, { startX + labelW, cardY + 2.0f }, "EnvQueryManager", theme.TextMuted, theme.FontSizeSmall);
+				Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, BTTr("action.eqs_arch_label", "系统架构:"), theme.Accent, theme.FontSizeSmall);
+				Wui::Label(ctx, { startX + labelW, cardY + 2.0f }, BTTr("action.eqs_arch_desc", "EnvQueryManager 异步多准则空间加权评分管线"), theme.TextMuted, theme.FontSizeSmall);
 				cardY += 24.0f;
 
 				const std::vector<std::string> eqsConfigTabs = {
-					"(.weqs)", "(Tactical Rules)"
+					BTTr("action.eqs_tab_asset", "资产引用 (.weqs)"),
+					BTTr("action.eqs_tab_rules", "战术规则堆栈")
 				};
 				int tabIdx = std::clamp(static_cast<int>(g_EQSPreviewState.ConfigTab), 0, 1);
-				Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, "Configuration mode:", theme.Accent, theme.FontSizeSmall);
+				Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, BTTr("action.eqs_cfg_mode", "配置模式:"), theme.Accent, theme.FontSizeSmall);
 				if (Wui::Segmented(ctx, Wui::HashId((std::string("bt.act.eqs_tabs.") + std::to_string(node->Id)).c_str()),
 					{ startX + labelW, cardY, inputW - 16.0f, 22.0f }, eqsConfigTabs, tabIdx, theme))
 				{
@@ -1684,7 +1716,7 @@ namespace World
 						}
 					}
 
-					Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, "(.weqs):", theme.Accent, theme.FontSizeSmall);
+					Wui::Label(ctx, { startX + 8.0f, cardY + 2.0f }, BTTr("action.eqs_weqs_label", "EQS 资产 (.weqs):"), theme.Accent, theme.FontSizeSmall);
 					int chosenWeqs = currentWeqsIdx;
 					const float pickComboW = inputW - 16.0f - 110.0f;
 					if (Wui::Combo(ctx, Wui::HashId((std::string("bt.act.eqs_pick_combo.") + std::to_string(node->Id)).c_str()),
@@ -1699,18 +1731,18 @@ namespace World
 					std::string weqsPath = node->StringParam;
 
 					if (Wui::Button(ctx, Wui::HashId((std::string("bt.act.btn_open_weqs_edit.") + std::to_string(node->Id)).c_str()),
-						{ startX + labelW + pickComboW + 6.0f, cardY, 104.0f, 22.0f }, "[Open in Workspace]", theme))
+						{ startX + labelW + pickComboW + 6.0f, cardY, 104.0f, 22.0f }, BTTr("action.eqs_open_weqs", "[打开资产]"), theme))
 					{
 						if (!weqsPath.empty())
 							LoadAsset(weqsPath);
 						else
-							m_StatusFeedback = "No EQS query asset (.weqs) selected.";
+							m_StatusFeedback = BTTr("action.eqs_no_asset", "未选择 EQS 查询资产 (.weqs)。");
 					}
 					cardY += 28.0f;
 
 					const float opBtnW = (inputW - 16.0f - 8.0f) * 0.5f;
 					if (Wui::Button(ctx, Wui::HashId((std::string("bt.act.eqs_btn_export.") + std::to_string(node->Id)).c_str()),
-						{ startX + labelW, cardY, opBtnW, 22.0f }, ".weqs", theme))
+						{ startX + labelW, cardY, opBtnW, 22.0f }, BTTr("action.eqs_export_weqs", "导出为独立 .weqs"), theme))
 					{
 						if (weqsPath.empty())
 							weqsPath = "ai/" + m_AssetName + "_Query.weqs";
@@ -1745,16 +1777,16 @@ namespace World
 						}
 						exportAsset.SaveToFile(phys.string());
 						m_Dirty = true;
-						m_StatusFeedback = ".weqs :" + weqsPath;
+						m_StatusFeedback = BTTr("action.eqs_export_success", "已成功导出 EQS 资产：") + weqsPath;
 					}
 
-					const std::string impWeqsStr = BTTr("action.eqs_import_weqs", "Import .weqs");
+					const std::string impWeqsStr = BTTr("action.eqs_import_weqs", "从 .weqs 导入配置");
 					if (Wui::Button(ctx, Wui::HashId((std::string("bt.act.eqs_btn_load.") + std::to_string(node->Id)).c_str()),
 						{ startX + labelW + opBtnW + 8.0f, cardY, opBtnW, 22.0f }, impWeqsStr, theme))
 					{
 						if (weqsPath.empty())
 						{
-							m_StatusFeedback = "No EQS query asset (.weqs) selected.";
+							m_StatusFeedback = BTTr("action.eqs_no_asset", "未选择 EQS 查询资产 (.weqs)。");
 						}
 						else
 						{
@@ -1784,11 +1816,13 @@ namespace World
 									else if (td.TestType == "FriendlyPenalty") item.Type = 6;
 									else if (td.TestType == "CoverReservation") item.Type = 7;
 									else if (td.TestType == "Scripted") item.Type = 8;
+									else if (td.TestType == "Pathfinding") item.Type = 9;
+									else if (td.TestType == "FieldOfView" || td.TestType == "FOV") item.Type = 10;
 									g_EQSPreviewState.PipelineTests.push_back(item);
 								}
 								g_EQSPreviewState.QueryRadius = importAsset.GeneratorDesc.Radius;
 								node->FloatParam = importAsset.GeneratorDesc.Radius;
-								m_StatusFeedback = ".weqs :" + weqsPath;
+								m_StatusFeedback = BTTr("action.eqs_import_success", "已成功从 .weqs 导入配置：") + weqsPath;
 							}
 						}
 					}
@@ -2686,483 +2720,731 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 	{
 		const Wui::WuiTheme& theme = Wui::CurrentTheme();
 		Wui::PanelBackground(ctx, rect, theme.PanelBg, 0.0f);
-		Wui::HighlightOutline(ctx, rect, theme.Border, 0.0f, 1.0f);
 
-		const bool isWide = rect.W >= 860.0f;
-		const float leftW = isWide ? std::floor(rect.W * 0.56f) : (rect.W - 32.0f);
-		const float rightW = isWide ? (rect.W - leftW - 36.0f) : (rect.W - 32.0f);
-		const float leftStartX = rect.X + 16.0f;
-		const float rightStartX = isWide ? (rect.X + leftW + 24.0f) : leftStartX;
-
-		float curY = rect.Y + 12.0f;
-		const float labelW = 140.0f;
-
-		// =========================================================================
-		// Generator Card
-		// =========================================================================
-		const Wui::WuiRect genCard { leftStartX, curY, leftW, 115.0f };
-		Wui::PanelBackground(ctx, genCard, Wui::WuiColor { 0.12f, 0.18f, 0.24f, 0.85f }, theme.Radius);
-		Wui::HighlightOutline(ctx, genCard, Wui::WuiColor { 0.20f, 0.65f, 0.85f, 0.95f }, theme.Radius, 1.0f);
-
-		float gy = curY + 6.0f;
-		Wui::Label(ctx, { leftStartX + 8.0f, gy }, BTTr("eqs.gen_title", "[1. Spatial Item Generator]"), theme.Accent, theme.FontSizeSmall);
-		gy += 22.0f;
-
-		const std::vector<std::string> genOptions = {
-			"Projected Grid",
-			"Concentric Circle",
-			"Around Obstacles",
-			"Directional Cone"
-		};
-		int genIdx = std::clamp(static_cast<int>(g_EQSPreviewState.GeneratorMode), 0, 3);
-		Wui::Label(ctx, { leftStartX + 8.0f, gy + 2.0f }, BTTr("eqs.gen_type_label", "Generator Type:"), theme.Text, theme.FontSizeSmall);
-		if (Wui::Combo(ctx, Wui::HashId("bt.eqs.gen_mode_combo"), { leftStartX + labelW, gy, leftW - labelW - 12.0f, 22.0f }, "", genOptions, genIdx, theme))
-		{
-			g_EQSPreviewState.GeneratorMode = static_cast<uint8_t>(genIdx);
-			m_Dirty = true;
-		}
-		gy += 26.0f;
-
-		const float halfW = (leftW - labelW - 20.0f) * 0.5f;
-		Wui::Label(ctx, { leftStartX + 8.0f, gy + 2.0f }, BTTr("eqs.radius_spacing", "Radius / Spacing (m):"), theme.Text, theme.FontSizeSmall);
-		if (Wui::DragFloat(ctx, Wui::HashId("bt.eqs.gen_radius"), { leftStartX + labelW, gy, halfW, 22.0f }, g_EQSPreviewState.QueryRadius, 0.5f, 1.0f, 100.0f, theme))
-		{
-			m_Dirty = true;
-		}
-		Wui::Tooltip(ctx, { leftStartX + labelW, gy, halfW, 22.0f }, BTTr("eqs.radius_tooltip", "Spatial query radius (m)"));
-
-		if (Wui::DragFloat(ctx, Wui::HashId("bt.eqs.gen_spacing"), { leftStartX + labelW + halfW + 8.0f, gy, halfW, 22.0f }, g_EQSPreviewState.GridSpacing, 0.1f, 0.2f, 10.0f, theme))
-		{
-			m_Dirty = true;
-		}
-		Wui::Tooltip(ctx, { leftStartX + labelW + halfW + 8.0f, gy, halfW, 22.0f }, BTTr("eqs.spacing_tooltip", "Sample spacing (m)"));
-		gy += 26.0f;
-
-		if (genIdx == 3) // Cone
-		{
-			Wui::Label(ctx, { leftStartX + 8.0f, gy + 2.0f }, BTTr("eqs.cone_angle", "View Cone Angle:"), theme.TextMuted, theme.FontSizeSmall);
-			if (Wui::DragFloat(ctx, Wui::HashId("bt.eqs.gen_cone_ang"), { leftStartX + labelW, gy, halfW, 22.0f }, g_EQSPreviewState.ConeAngle, 1.0f, 10.0f, 180.0f, theme))
-			{
-				m_Dirty = true;
-			}
-			Wui::Tooltip(ctx, { leftStartX + labelW, gy, halfW, 22.0f }, BTTr("eqs.cone_tooltip", "View cone angle (degrees)"));
-		}
-		else if (genIdx == 2) // AroundObstacles
-		{
-			Wui::Label(ctx, { leftStartX + 8.0f, gy + 2.0f }, BTTr("eqs.wall_distance", "Cover Wall Distance:"), theme.TextMuted, theme.FontSizeSmall);
-			if (Wui::DragFloat(ctx, Wui::HashId("bt.eqs.gen_wall_off"), { leftStartX + labelW, gy, halfW, 22.0f }, g_EQSPreviewState.WallOffset, 0.05f, 0.1f, 5.0f, theme))
-			{
-				m_Dirty = true;
-			}
-			Wui::Tooltip(ctx, { leftStartX + labelW, gy, halfW, 22.0f }, BTTr("eqs.wall_tooltip", "Cover surface offset distance (m)"));
-		}
-		else
-		{
-			Wui::Label(ctx, { leftStartX + 8.0f, gy + 2.0f }, BTTr("eqs.terrain_snap", "Terrain Snapping:"), theme.TextMuted, theme.FontSizeSmall);
-			Wui::Label(ctx, { leftStartX + labelW, gy + 2.0f }, BTTr("eqs.terrain_snap_desc", "Auto-snaps sample points to physics colliders & terrain height"), theme.Success, theme.FontSizeSmall);
-		}
-
-		curY += 125.0f;
+		const bool isWide = rect.W >= 820.0f;
+		const float pad = 12.0f;
+		const float availW = rect.W - pad * 2.0f;
+		const float availH = rect.H;
+		const float leftW = isWide ? std::floor(availW * 0.54f) : availW;
+		const float rightW = isWide ? (availW - leftW - pad) : availW;
 
 		if (g_EQSPreviewState.PipelineTests.empty())
 		{
-			LoadEQSPreset(0, g_EQSPreviewState);
+			LoadEQSPreset(static_cast<uint8_t>(m_PresetModeIdx), g_EQSPreviewState);
 		}
 
 		const size_t numRules = g_EQSPreviewState.PipelineTests.size();
-		const float stackCardH = 40.0f + std::min(7, (int)numRules) * 26.0f + 32.0f;
-		const Wui::WuiRect stackCard { leftStartX, curY, leftW, stackCardH };
-		Wui::PanelBackground(ctx, stackCard, Wui::WuiColor { 0.22f, 0.16f, 0.10f, 0.85f }, theme.Radius);
-		Wui::HighlightOutline(ctx, stackCard, Wui::WuiColor { 0.85f, 0.55f, 0.15f, 1.0f }, theme.Radius, 1.0f);
 
-		float sy = curY + 6.0f;
-		std::string stackTitle = BTFmt("eqs.stack_title", "[2. Tactical Evaluation Pipeline Stack: {count} Rules]", {{"count", std::to_string(numRules)}});
-		Wui::Label(ctx, { leftStartX + 8.0f, sy }, stackTitle.c_str(), theme.Warning, theme.FontSizeSmall);
-		sy += 24.0f;
+		const float presetCardH = 40.0f;
+		const float genCardH = 126.0f;
+		const float stackCardH = 46.0f + static_cast<float>(numRules) * 28.0f + 38.0f;
+		const float ruleCardH = 160.0f;
+		const float leftContentH = presetCardH + 10.0f + genCardH + 10.0f + stackCardH + 10.0f + ruleCardH;
 
-		int toMoveUp = -1;
-		int toDelete = -1;
-		for (size_t t = 0; t < g_EQSPreviewState.PipelineTests.size(); ++t)
+		const float simBtnH = 32.0f;
+		const float metricsCardH = 76.0f;
+		const float tableCardH = 180.0f;
+		const float breakCardH = 160.0f;
+		const float rightContentH = simBtnH + 10.0f + metricsCardH + 10.0f + tableCardH + 10.0f + breakCardH;
+
+		const float totalContentH = isWide
+			? (std::max(leftContentH, rightContentH) + pad * 2.0f)
+			: (leftContentH + rightContentH + pad * 3.0f);
+
+		Wui::BeginScrollArea(ctx, rect, totalContentH, m_EqsScrollY, theme, Wui::HashId("bt.eqs.scroll"));
+
+		const float leftStartX = rect.X + pad;
+		const float rightStartX = isWide ? (leftStartX + leftW + pad) : leftStartX;
+
+		float curY = rect.Y + pad - m_EqsScrollY;
+		const float labelW = 125.0f;
+
+		// 1. Tactical Preset Bar
 		{
-			auto& item = g_EQSPreviewState.PipelineTests[t];
-			const bool isSelected = (m_SelectedRuleIdx == static_cast<int>(t));
+			const Wui::WuiRect presetCard { leftStartX, curY, leftW, presetCardH };
+			Wui::PanelBackground(ctx, presetCard, theme.CardBg, theme.Radius);
+			Wui::HighlightOutline(ctx, presetCard, theme.Border, theme.Radius, 1.0f);
 
-			Wui::Checkbox(ctx, Wui::HashId((std::string("bt.eqs.st_en.") + std::to_string(t)).c_str()),
-				{ leftStartX + 8.0f, sy + 1.0f, 18.0f, 20.0f }, "", item.Enabled, theme);
+			const float py = curY + (presetCardH - 22.0f) * 0.5f;
+			Wui::Label(ctx, { leftStartX + 8.0f, py + 2.0f },
+				BTTr("eqs.preset_label", "战术预设模板:"), theme.Accent, theme.FontSizeSmall);
 
-			const float selBtnW = 120.0f;
-			Wui::WuiTheme itemBtnTheme = theme;
-			if (isSelected)
+			const std::vector<std::string> presetNames = {
+				BTTr("eqs.preset_cover", "战术掩体 (Tactical Cover)"),
+				BTTr("eqs.preset_flank", "侧翼包抄 (Flank Attack)"),
+				BTTr("eqs.preset_retreat", "战术拉扯撤退 (Tactical Retreat)"),
+				BTTr("eqs.preset_sniper", "狙击制高点 (Sniper Vantage)")
+			};
+
+			const float applyBtnW = 86.0f;
+			const float presetComboW = std::max(120.0f, leftW - labelW - applyBtnW - 24.0f);
+			int chosenPreset = m_PresetModeIdx;
+			if (Wui::Combo(ctx, Wui::HashId("bt.eqs.preset_combo"),
+				{ leftStartX + labelW, py, presetComboW, 22.0f }, "", presetNames, chosenPreset, theme))
 			{
-				itemBtnTheme.ButtonBg = Wui::WuiColor { 0.35f, 0.45f, 0.70f, 0.95f };
-				itemBtnTheme.Border = Wui::WuiColor { 0.55f, 0.75f, 0.95f, 1.0f };
+				m_PresetModeIdx = chosenPreset;
+				LoadEQSPreset(static_cast<uint8_t>(m_PresetModeIdx), g_EQSPreviewState);
+				m_SelectedRuleIdx = 0;
+				m_Dirty = true;
+				m_StatusFeedback = BTTr("eqs.status.preset_applied", "已成功应用战术预设模板。");
+			}
+
+			if (Wui::Button(ctx, Wui::HashId("bt.eqs.btn_apply_preset"),
+				{ leftStartX + labelW + presetComboW + 8.0f, py, applyBtnW, 22.0f },
+				BTTr("eqs.preset_btn", "应用预设"), theme))
+			{
+				LoadEQSPreset(static_cast<uint8_t>(m_PresetModeIdx), g_EQSPreviewState);
+				m_SelectedRuleIdx = 0;
+				m_Dirty = true;
+				m_StatusFeedback = BTTr("eqs.status.preset_applied", "已成功应用战术预设模板。");
+			}
+			Wui::Tooltip(ctx, { leftStartX + labelW + presetComboW + 8.0f, py, applyBtnW, 22.0f },
+				BTTr("eqs.preset_tip", "一键加载经典战术决策规则管线模板"));
+
+			curY += presetCardH + 10.0f;
+		}
+		// 2. Spatial Item Generator
+		{
+			const Wui::WuiRect genCard { leftStartX, curY, leftW, genCardH };
+			Wui::PanelBackground(ctx, genCard, theme.CardBg, theme.Radius);
+			Wui::HighlightOutline(ctx, genCard, theme.Border, theme.Radius, 1.0f);
+
+			float gy = curY + 8.0f;
+			Wui::Label(ctx, { leftStartX + 8.0f, gy },
+				BTTr("eqs.gen_title", "[1. 空间候选采样点生成器 (Spatial Item Generator)]"), theme.Accent, theme.FontSizeSmall);
+			gy += 22.0f;
+
+			const std::vector<std::string> genOptions = {
+				BTTr("eqs.gen_grid", "水平投影网格 (Projected Grid)"),
+				BTTr("eqs.gen_circle", "同心圆环采样 (Concentric Circles)"),
+				BTTr("eqs.gen_obstacles", "掩体边缘环绕 (Around Obstacles)"),
+				BTTr("eqs.gen_cone", "定向视锥扇形 (Directional Cone)")
+			};
+			int genIdx = std::clamp(static_cast<int>(g_EQSPreviewState.GeneratorMode), 0, 3);
+			Wui::Label(ctx, { leftStartX + 8.0f, gy + 2.0f },
+				BTTr("eqs.gen_type_label", "生成器类型 (Type):"), theme.Text, theme.FontSizeSmall);
+			if (Wui::Combo(ctx, Wui::HashId("bt.eqs.gen_mode_combo"),
+				{ leftStartX + labelW, gy, leftW - labelW - 12.0f, 22.0f }, "", genOptions, genIdx, theme))
+			{
+				g_EQSPreviewState.GeneratorMode = static_cast<uint8_t>(genIdx);
+				m_Dirty = true;
+			}
+			gy += 26.0f;
+
+			const float halfW = (leftW - labelW - 20.0f) * 0.5f;
+
+			if (genIdx == 0)
+			{
+				Wui::Label(ctx, { leftStartX + 8.0f, gy + 2.0f },
+					BTTr("eqs.radius_spacing", "搜索半径 / 间距 (m):"), theme.Text, theme.FontSizeSmall);
+				if (Wui::DragFloat(ctx, Wui::HashId("bt.eqs.gen_radius"),
+					{ leftStartX + labelW, gy, halfW, 22.0f }, g_EQSPreviewState.QueryRadius, 0.5f, 1.0f, 100.0f, theme))
+				{
+					m_Dirty = true;
+				}
+				Wui::Tooltip(ctx, { leftStartX + labelW, gy, halfW, 22.0f },
+					BTTr("eqs.radius_tooltip", "空间查询半径 (m)"));
+
+				if (Wui::DragFloat(ctx, Wui::HashId("bt.eqs.gen_spacing"),
+					{ leftStartX + labelW + halfW + 8.0f, gy, halfW, 22.0f }, g_EQSPreviewState.GridSpacing, 0.1f, 0.2f, 10.0f, theme))
+				{
+					m_Dirty = true;
+				}
+				Wui::Tooltip(ctx, { leftStartX + labelW + halfW + 8.0f, gy, halfW, 22.0f },
+					BTTr("eqs.spacing_tooltip", "采样网格点间距 (m)"));
+			}
+			else if (genIdx == 1)
+			{
+				Wui::Label(ctx, { leftStartX + 8.0f, gy + 2.0f },
+					BTTr("eqs.gen_inner_outer", "内径 / 外径 (m):"), theme.Text, theme.FontSizeSmall);
+				float innerR = g_EQSPreviewState.QueryRadius * 0.25f;
+				if (Wui::DragFloat(ctx, Wui::HashId("bt.eqs.gen_inner_r"),
+					{ leftStartX + labelW, gy, halfW, 22.0f }, innerR, 0.5f, 0.5f, 50.0f, theme))
+				{
+					m_Dirty = true;
+				}
+				if (Wui::DragFloat(ctx, Wui::HashId("bt.eqs.gen_outer_r"),
+					{ leftStartX + labelW + halfW + 8.0f, gy, halfW, 22.0f }, g_EQSPreviewState.QueryRadius, 0.5f, 1.0f, 100.0f, theme))
+				{
+					m_Dirty = true;
+				}
+			}
+			else if (genIdx == 2)
+			{
+				Wui::Label(ctx, { leftStartX + 8.0f, gy + 2.0f },
+					BTTr("eqs.gen_wall_offset", "掩体法线偏移 (m):"), theme.Text, theme.FontSizeSmall);
+				if (Wui::DragFloat(ctx, Wui::HashId("bt.eqs.gen_wall_off"),
+					{ leftStartX + labelW, gy, halfW, 22.0f }, g_EQSPreviewState.WallOffset, 0.05f, 0.1f, 5.0f, theme))
+				{
+					m_Dirty = true;
+				}
+				Wui::Tooltip(ctx, { leftStartX + labelW, gy, halfW, 22.0f },
+					BTTr("eqs.wall_tooltip", "掩体表面法线偏移距离 (m)"));
+
+				if (Wui::DragFloat(ctx, Wui::HashId("bt.eqs.gen_wall_sp"),
+					{ leftStartX + labelW + halfW + 8.0f, gy, halfW, 22.0f }, g_EQSPreviewState.GridSpacing, 0.1f, 0.2f, 10.0f, theme))
+				{
+					m_Dirty = true;
+				}
+				Wui::Tooltip(ctx, { leftStartX + labelW + halfW + 8.0f, gy, halfW, 22.0f },
+					BTTr("eqs.spacing_tooltip", "采样网格点间距 (m)"));
 			}
 			else
 			{
-				itemBtnTheme.ButtonBg = Wui::WuiColor { 0.18f, 0.22f, 0.26f, 0.85f };
-			}
-			std::string btnText = "#" + std::to_string(t + 1) + " " + item.Name;
-			if (Wui::Button(ctx, Wui::HashId((std::string("bt.eqs.st_sel.") + std::to_string(t)).c_str()),
-				{ leftStartX + 28.0f, sy, selBtnW, 22.0f }, btnText.c_str(), itemBtnTheme))
-			{
-				m_SelectedRuleIdx = static_cast<int>(t);
-			}
-
-			std::string purpBadge = (item.Purpose == 1)
-				? BTTr("eqs.purp_hard_filter", "[Hard Reject]")
-				: ((item.Purpose == 2) ? BTTr("eqs.purp_filter_score", "[Reject + Score]") : BTTr("eqs.purp_score_only", "[Weight Only]"));
-			Wui::Label(ctx, { leftStartX + 152.0f, sy + 2.0f }, purpBadge.c_str(),
-				(item.Purpose == 1) ? theme.Danger : ((item.Purpose == 2) ? theme.Warning : theme.Success), theme.FontSizeSmall);
-
-			Wui::Label(ctx, { leftStartX + 252.0f, sy + 2.0f }, BTTr("eqs.weight_label", "Wt:"), theme.TextMuted, theme.FontSizeSmall);
-			if (Wui::DragFloat(ctx, Wui::HashId((std::string("bt.eqs.st_wt.") + std::to_string(t)).c_str()),
-				{ leftStartX + 280.0f, sy, 50.0f, 22.0f }, item.Weight, 0.05f, -10.0f, 10.0f, theme))
-			{
-				m_Dirty = true;
-			}
-
-			Wui::Label(ctx, { leftStartX + 338.0f, sy + 2.0f }, BTTr("eqs.ideal_label", "Ideal:"), theme.TextMuted, theme.FontSizeSmall);
-			if (Wui::DragFloat(ctx, Wui::HashId((std::string("bt.eqs.st_idl.") + std::to_string(t)).c_str()),
-				{ leftStartX + 372.0f, sy, 50.0f, 22.0f }, item.IdealValue, 0.5f, 0.0f, 180.0f, theme))
-			{
-				m_Dirty = true;
-			}
-
-			if (t > 0)
-			{
-				if (Wui::Button(ctx, Wui::HashId((std::string("bt.eqs.st_up.") + std::to_string(t)).c_str()),
-					{ leftStartX + leftW - 56.0f, sy, 24.0f, 22.0f }, "^", theme))
+				Wui::Label(ctx, { leftStartX + 8.0f, gy + 2.0f },
+					BTTr("eqs.gen_cone_angle", "视锥张角 (°):"), theme.Text, theme.FontSizeSmall);
+				if (Wui::DragFloat(ctx, Wui::HashId("bt.eqs.gen_cone_ang"),
+					{ leftStartX + labelW, gy, halfW, 22.0f }, g_EQSPreviewState.ConeAngle, 1.0f, 10.0f, 180.0f, theme))
 				{
-					toMoveUp = static_cast<int>(t);
+					m_Dirty = true;
 				}
-			}
-			if (Wui::Button(ctx, Wui::HashId((std::string("bt.eqs.st_del.") + std::to_string(t)).c_str()),
-				{ leftStartX + leftW - 28.0f, sy, 24.0f, 22.0f }, "x", theme))
-			{
-				toDelete = static_cast<int>(t);
-			}
+				Wui::Tooltip(ctx, { leftStartX + labelW, gy, halfW, 22.0f },
+					BTTr("eqs.cone_tooltip", "定向锥体搜索张角 (度)"));
 
-			sy += 26.0f;
-		}
-
-		if (toMoveUp > 0)
-		{
-			std::swap(g_EQSPreviewState.PipelineTests[toMoveUp], g_EQSPreviewState.PipelineTests[toMoveUp - 1]);
-			m_SelectedRuleIdx = toMoveUp - 1;
-			m_Dirty = true;
-		}
-		if (toDelete >= 0 && toDelete < static_cast<int>(g_EQSPreviewState.PipelineTests.size()))
-		{
-			g_EQSPreviewState.PipelineTests.erase(g_EQSPreviewState.PipelineTests.begin() + toDelete);
-			if (m_SelectedRuleIdx >= static_cast<int>(g_EQSPreviewState.PipelineTests.size()))
-				m_SelectedRuleIdx = static_cast<int>(g_EQSPreviewState.PipelineTests.size()) - 1;
-			m_Dirty = true;
-		}
-
-		static const std::vector<std::string> kAddRuleOptions = {
-			"+ Line of Sight Occlusion (Trace LOS)",
-			"+ Combat Distance (Distance)",
-			"+ Flank Attack Angle (Dot Angle)",
-			"+ Wall Proximity (Wall Proximity)",
-			"+ Elevation Advantage (Height)",
-			"+ Obstacle Overlap Guard (Overlap)",
-			"+ Friendly Spread Avoidance (FriendlyPenalty)",
-			"+ Cover Reservation Guard (CoverReservation)",
-			"+ Pathfinding Reachability (Pathfinding)",
-			"+ Field of View Guard (Field of View)",
-			"+ Custom Scripted Rule (Custom Script)"
-		};
-		int addRuleIdx = -1;
-		if (Wui::Combo(ctx, Wui::HashId("bt.eqs.add_rule_combo"), { leftStartX + 8.0f, sy, leftW - 16.0f, 22.0f }, BTTr("eqs.add_rule_placeholder", "+ Add Tactical Criterion Test..."), kAddRuleOptions, addRuleIdx, theme))
-		{
-			if (addRuleIdx >= 0 && addRuleIdx < static_cast<int>(kAddRuleOptions.size()))
-			{
-				EQSTestItem newItem;
-				newItem.Enabled = true;
-				const char* defaultNames[] = {
-					"Trace LOS", "Distance", "Dot Angle", "Wall Proximity", "Height", "Overlap Guard", "Friendly Spread", "Cover Reservation", "Pathfinding", "Field of View", "Custom Script"
-				};
-				newItem.Name = defaultNames[addRuleIdx];
-				if (addRuleIdx == 0) { newItem.Type = 1; newItem.Purpose = 2; newItem.Weight = 1.8f; newItem.IdealValue = 1.0f; newItem.Context = 1; }
-				else if (addRuleIdx == 1) { newItem.Type = 0; newItem.Purpose = 0; newItem.Weight = 1.0f; newItem.IdealValue = 10.0f; newItem.Curve = 1; }
-				else if (addRuleIdx == 2) { newItem.Type = 2; newItem.Purpose = 0; newItem.Weight = 2.0f; newItem.IdealValue = 90.0f; newItem.Curve = 2; newItem.Context = 1; }
-				else if (addRuleIdx == 3) { newItem.Type = 3; newItem.Purpose = 0; newItem.Weight = 1.2f; newItem.IdealValue = 0.85f; newItem.Curve = 2; }
-				else if (addRuleIdx == 4) { newItem.Type = 4; newItem.Purpose = 0; newItem.Weight = 0.8f; newItem.IdealValue = 5.0f; }
-				else if (addRuleIdx == 5) { newItem.Type = 5; newItem.Purpose = 1; newItem.Weight = 0.0f; }
-				else if (addRuleIdx == 6) { newItem.Type = 6; newItem.Purpose = 0; newItem.Weight = 1.2f; newItem.IdealValue = 3.0f; newItem.Context = 3; }
-				else if (addRuleIdx == 7) { newItem.Type = 7; newItem.Purpose = 1; newItem.Weight = 0.0f; newItem.IdealValue = 1.5f; }
-				else if (addRuleIdx == 8) { newItem.Type = 9; newItem.Purpose = 2; newItem.Weight = 1.0f; newItem.IdealValue = 20.0f; newItem.FilterMax = 50.0f; }
-				else if (addRuleIdx == 9) { newItem.Type = 10; newItem.Purpose = 0; newItem.Weight = 1.5f; newItem.IdealValue = 90.0f; newItem.Context = 1; }
-				else if (addRuleIdx == 10) { newItem.Type = 8; newItem.Purpose = 2; newItem.Weight = 1.0f; newItem.ScriptPath = "assets/scripts/ai/eqs/CustomRule.luau"; }
-
-				g_EQSPreviewState.PipelineTests.push_back(newItem);
-				m_SelectedRuleIdx = static_cast<int>(g_EQSPreviewState.PipelineTests.size()) - 1;
-				m_Dirty = true;
-			}
-		}
-		curY += stackCardH + 10.0f;
-
-		if (m_SelectedRuleIdx >= 0 && m_SelectedRuleIdx < static_cast<int>(g_EQSPreviewState.PipelineTests.size()))
-		{
-			auto& curRule = g_EQSPreviewState.PipelineTests[m_SelectedRuleIdx];
-			const float ruleCardH = 140.0f;
-			const Wui::WuiRect ruleCard { leftStartX, curY, leftW, ruleCardH };
-			Wui::PanelBackground(ctx, ruleCard, Wui::WuiColor { 0.16f, 0.22f, 0.28f, 0.85f }, theme.Radius);
-			Wui::HighlightOutline(ctx, ruleCard, Wui::WuiColor { 0.40f, 0.70f, 0.95f, 1.0f }, theme.Radius, 1.0f);
-
-			float ry = curY + 6.0f;
-			std::string ruleHead = BTFmt("eqs.rule_details_title", "[3. Selected Rule Details: #{id} {name}]",
-				{{"id", std::to_string(m_SelectedRuleIdx + 1)}, {"name", curRule.Name}});
-			Wui::Label(ctx, { leftStartX + 8.0f, ry }, ruleHead.c_str(), theme.Accent, theme.FontSizeSmall);
-			ry += 22.0f;
-
-			const float colHalfW = (leftW - labelW * 2.0f - 20.0f) * 0.5f;
-			Wui::Label(ctx, { leftStartX + 8.0f, ry + 2.0f }, BTTr("eqs.rule_name_label", "Rule Name:"), theme.Text, theme.FontSizeSmall);
-			if (Wui::TextField(ctx, Wui::HashId("bt.eqs.rule_name"), { leftStartX + labelW, ry, colHalfW, 22.0f }, curRule.Name, theme))
-			{
-				m_Dirty = true;
-			}
-
-			const float xCol2 = leftStartX + labelW + colHalfW + 12.0f;
-			Wui::Label(ctx, { xCol2, ry + 2.0f }, BTTr("eqs.rule_ctx_label", "Context Target:"), theme.Text, theme.FontSizeSmall);
-			const std::vector<std::string> contextOptions = {
-				"Querier", "Threat", "AllThreats", "AllAllies"
-			};
-			int ctxIdx = std::clamp(static_cast<int>(curRule.Context), 0, 3);
-			if (Wui::Combo(ctx, Wui::HashId("bt.eqs.rule_ctx_combo"), { xCol2 + labelW, ry, colHalfW, 22.0f }, "", contextOptions, ctxIdx, theme))
-			{
-				curRule.Context = static_cast<uint8_t>(ctxIdx);
-				m_Dirty = true;
-			}
-			ry += 26.0f;
-
-			Wui::Label(ctx, { leftStartX + 8.0f, ry + 2.0f }, BTTr("eqs.rule_purpose_label", "Test Purpose:"), theme.Text, theme.FontSizeSmall);
-			const std::vector<std::string> purposeOptions = {
-				"Score", "Filter", "Both"
-			};
-			int purpIdx = std::clamp(static_cast<int>(curRule.Purpose), 0, 2);
-			if (Wui::Segmented(ctx, Wui::HashId("bt.eqs.rule_purp_seg"), { leftStartX + labelW, ry, colHalfW, 22.0f }, purposeOptions, purpIdx, theme))
-			{
-				curRule.Purpose = static_cast<uint8_t>(purpIdx);
-				m_Dirty = true;
-			}
-
-			Wui::Label(ctx, { xCol2, ry + 2.0f }, BTTr("eqs.rule_curve_label", "Scoring Curve:"), theme.Text, theme.FontSizeSmall);
-			const std::vector<std::string> curveOptions = {
-				"Linear", "Inverse", "Gaussian", "Step"
-			};
-			int curveIdx = std::clamp(static_cast<int>(curRule.Curve), 0, 3);
-			if (Wui::Combo(ctx, Wui::HashId("bt.eqs.rule_curve_combo"), { xCol2 + labelW, ry, colHalfW, 22.0f }, "", curveOptions, curveIdx, theme))
-			{
-				curRule.Curve = static_cast<uint8_t>(curveIdx);
-				m_Dirty = true;
-			}
-			ry += 26.0f;
-
-			const float triW = (leftW - labelW - 28.0f) / 3.0f;
-			Wui::Label(ctx, { leftStartX + 8.0f, ry + 2.0f }, BTTr("eqs.rule_params_label", "Scoring Parameters:"), theme.Text, theme.FontSizeSmall);
-			if (Wui::DragFloat(ctx, Wui::HashId("bt.eqs.rule_det_wt"), { leftStartX + labelW, ry, triW, 22.0f }, curRule.Weight, 0.05f, -10.0f, 10.0f, theme))
-			{
-				m_Dirty = true;
-			}
-			Wui::Tooltip(ctx, { leftStartX + labelW, ry, triW, 22.0f }, BTTr("eqs.weight_tooltip", "Weight multiplier"));
-
-			if (Wui::DragFloat(ctx, Wui::HashId("bt.eqs.rule_det_ideal"), { leftStartX + labelW + triW + 6.0f, ry, triW, 22.0f }, curRule.IdealValue, 0.5f, 0.0f, 180.0f, theme))
-			{
-				m_Dirty = true;
-			}
-			Wui::Tooltip(ctx, { leftStartX + labelW + triW + 6.0f, ry, triW, 22.0f }, BTTr("eqs.ideal_tooltip", "Ideal target value for max score"));
-
-			if (Wui::DragFloat(ctx, Wui::HashId("bt.eqs.rule_det_sigma"), { leftStartX + labelW + (triW + 6.0f) * 2.0f, ry, triW, 22.0f }, curRule.GaussianSigma, 0.1f, 0.1f, 50.0f, theme))
-			{
-				m_Dirty = true;
-			}
-			Wui::Tooltip(ctx, { leftStartX + labelW + (triW + 6.0f) * 2.0f, ry, triW, 22.0f }, BTTr("eqs.sigma_tooltip", "Gaussian bell curve width (sigma)"));
-			ry += 26.0f;
-
-			const float rangeHalfW = (leftW - labelW - 16.0f) * 0.5f;
-			Wui::Label(ctx, { leftStartX + 8.0f, ry + 2.0f }, BTTr("eqs.range_label", "Filter Range [Min, Max]:"), theme.TextMuted, theme.FontSizeSmall);
-			if (Wui::DragFloat(ctx, Wui::HashId("bt.eqs.rule_fmin"), { leftStartX + labelW, ry, rangeHalfW - 6.0f, 22.0f }, curRule.FilterMin, 0.1f, -1000.0f, 1000.0f, theme))
-			{
-				m_Dirty = true;
-			}
-			if (Wui::DragFloat(ctx, Wui::HashId("bt.eqs.rule_fmax"), { leftStartX + labelW + rangeHalfW, ry, rangeHalfW - 6.0f, 22.0f }, curRule.FilterMax, 0.1f, -1000.0f, 1000.0f, theme))
-			{
-				m_Dirty = true;
-			}
-			Wui::Tooltip(ctx, { leftStartX + labelW, ry, leftW - labelW, 22.0f }, "Range: [Min, Max]");
-		}
-
-		// =========================================================================
-		// Right Column (Simulation & Candidates)
-		// =========================================================================
-		float rightY = isWide ? (rect.Y + 34.0f) : (curY + 16.0f);
-
-		Wui::WuiTheme simTheme = theme;
-		simTheme.ButtonBg = Wui::WuiColor { 0.16f, 0.45f, 0.35f, 0.95f };
-		simTheme.Border = Wui::WuiColor { 0.25f, 0.85f, 0.55f, 1.0f };
-		const std::string simBtnText = BTTr("eqs.run_sim_btn", "Run Spatial Reasoning Simulation");
-		if (Wui::Button(ctx, Wui::HashId("bt.eqs.btn_sim_editor"),
-			{ rightStartX, rightY, rightW, 30.0f }, simBtnText, simTheme))
-		{
-			Scene* scenePtr = host.GetActiveScene().get();
-			Entity simEnt = host.GetSelectedEntity();
-			ExecuteEQSPipeline(scenePtr, simEnt, g_EQSPreviewState);
-			m_StatusFeedback = g_EQSPreviewState.LastStatus;
-			host.MarkDocumentDirty();
-		}
-		rightY += 36.0f;
-
-		const Wui::WuiRect metricsCard { rightStartX, rightY, rightW, 76.0f };
-		Wui::PanelBackground(ctx, metricsCard, Wui::WuiColor { 0.08f, 0.14f, 0.18f, 0.95f }, 4.0f);
-		Wui::HighlightOutline(ctx, metricsCard, Wui::WuiColor { 0.20f, 0.85f, 0.95f, 0.65f }, 4.0f, 1.0f);
-
-		float my = rightY + 6.0f;
-		Wui::Label(ctx, { rightStartX + 8.0f, my }, BTTr("eqs.diag_title", "[Spatial Reasoning Diagnostics]"), theme.Accent, theme.FontSizeSmall);
-		my += 20.0f;
-
-		char mLine1[200], mLine2[200];
-		if (g_EQSPreviewState.Evaluated)
-		{
-			std::string l1 = BTFmt("eqs.diag_line1", "Total: {total} | Qualified: {qual} | Filtered: {filt} | Time: {time}ms",
-				{{"total", std::to_string(g_EQSPreviewState.TotalSampleCount)},
-				 {"qual", std::to_string(g_EQSPreviewState.QualifiedCount)},
-				 {"filt", std::to_string(g_EQSPreviewState.HardFilteredCount)},
-				 {"time", std::to_string(g_EQSPreviewState.ExecutionTimeMs)}});
-			std::snprintf(mLine1, sizeof(mLine1), "%s", l1.c_str());
-
-			char bestScoreBuf[32];
-			std::snprintf(bestScoreBuf, sizeof(bestScoreBuf), "%.2f", g_EQSPreviewState.BestScore);
-			char bxBuf[32], byBuf[32], bzBuf[32];
-			std::snprintf(bxBuf, sizeof(bxBuf), "%.1f", g_EQSPreviewState.BestCoverPos.x);
-			std::snprintf(byBuf, sizeof(byBuf), "%.1f", g_EQSPreviewState.BestCoverPos.y);
-			std::snprintf(bzBuf, sizeof(bzBuf), "%.1f", g_EQSPreviewState.BestCoverPos.z);
-			std::string l2 = BTFmt("eqs.diag_line2", "Best Score: {score} | Best Position: ({x}, {y}, {z})",
-				{{"score", bestScoreBuf}, {"x", bxBuf}, {"y", byBuf}, {"z", bzBuf}});
-			std::snprintf(mLine2, sizeof(mLine2), "%s", l2.c_str());
-		}
-		else
-		{
-			std::string l1 = BTTr("eqs.diag_awaiting1", "Status: Awaiting simulation (click button above to generate 3D heatmap)");
-			std::string l2 = BTTr("eqs.diag_awaiting2", "Click any candidate point in viewport to inspect score breakdown");
-			std::snprintf(mLine1, sizeof(mLine1), "%s", l1.c_str());
-			std::snprintf(mLine2, sizeof(mLine2), "%s", l2.c_str());
-		}
-		Wui::Label(ctx, { rightStartX + 8.0f, my }, mLine1, g_EQSPreviewState.Evaluated ? theme.Text : theme.TextMuted, theme.FontSizeSmall);
-		my += 20.0f;
-		Wui::Label(ctx, { rightStartX + 8.0f, my }, mLine2, g_EQSPreviewState.Evaluated ? theme.Success : theme.TextMuted, theme.FontSizeSmall);
-		rightY += 86.0f;
-
-		const float tableH = 155.0f;
-		const Wui::WuiRect tableCard { rightStartX, rightY, rightW, tableH };
-		Wui::PanelBackground(ctx, tableCard, Wui::WuiColor { 0.10f, 0.14f, 0.18f, 0.85f }, theme.Radius);
-		Wui::HighlightOutline(ctx, tableCard, Wui::WuiColor { 0.25f, 0.45f, 0.65f, 0.95f }, theme.Radius, 1.0f);
-
-		float ty = rightY + 6.0f;
-		Wui::Label(ctx, { rightStartX + 8.0f, ty }, BTTr("eqs.top_title", "[Top Ranked Candidates]"), theme.Accent, theme.FontSizeSmall);
-		ty += 22.0f;
-
-		if (g_EQSPreviewState.Candidates.empty())
-		{
-			Wui::Label(ctx, { rightStartX + 8.0f, ty + 10.0f }, BTTr("eqs.top_empty", "No candidate data. Run reasoning simulation first."), theme.TextMuted, theme.FontSizeSmall);
-		}
-		else
-		{
-			std::vector<std::pair<size_t, float>> validCandidates;
-			for (size_t ci = 0; ci < g_EQSPreviewState.Candidates.size(); ++ci)
-			{
-				if (!g_EQSPreviewState.Candidates[ci].FilteredOut)
+				if (Wui::DragFloat(ctx, Wui::HashId("bt.eqs.gen_cone_r"),
+					{ leftStartX + labelW + halfW + 8.0f, gy, halfW, 22.0f }, g_EQSPreviewState.QueryRadius, 0.5f, 1.0f, 100.0f, theme))
 				{
-					validCandidates.push_back({ ci, g_EQSPreviewState.Candidates[ci].TotalScore });
+					m_Dirty = true;
 				}
+				Wui::Tooltip(ctx, { leftStartX + labelW + halfW + 8.0f, gy, halfW, 22.0f },
+					BTTr("eqs.radius_tooltip", "空间查询半径 (m)"));
 			}
-			std::sort(validCandidates.begin(), validCandidates.end(), [](const auto& a, const auto& b) {
-				return a.second > b.second;
-			});
+			gy += 26.0f;
 
-			const size_t showCount = std::min((size_t)5, validCandidates.size());
-			for (size_t vi = 0; vi < showCount; ++vi)
+			Wui::Label(ctx, { leftStartX + 8.0f, gy + 2.0f },
+				BTTr("eqs.terrain_snap", "地形贴地对齐:"), theme.TextMuted, theme.FontSizeSmall);
+			Wui::Label(ctx, { leftStartX + labelW, gy + 2.0f },
+				BTTr("eqs.terrain_snap_desc", "自动将空间采样点投影贴合至关卡物理碰撞体与地形表面"), theme.Success, theme.FontSizeSmall);
+
+			curY += genCardH + 10.0f;
+		}
+		// 3. Tactical Criteria Pipeline Stack
+		{
+			const Wui::WuiRect stackCard { leftStartX, curY, leftW, stackCardH };
+			Wui::PanelBackground(ctx, stackCard, theme.CardBg, theme.Radius);
+			Wui::HighlightOutline(ctx, stackCard, theme.Border, theme.Radius, 1.0f);
+
+			float sy = curY + 6.0f;
+			std::string stackTitle = BTFmt("eqs.stack_title", "[2. 战术准则测试管线堆栈: {count} 条规则]",
+				{{"count", std::to_string(numRules)}});
+			Wui::Label(ctx, { leftStartX + 8.0f, sy }, stackTitle.c_str(), theme.Warning, theme.FontSizeSmall);
+			sy += 20.0f;
+
+			Wui::Label(ctx, { leftStartX + 8.0f, sy },
+				BTTr("eqs.stack_hint", "有序测试管线：先执行硬条件过滤 (Filter)，再执行加权综合打分 (Score)"),
+				theme.TextMuted, theme.FontSizeSmall);
+			sy += 20.0f;
+
+			int toMoveUp = -1;
+			int toMoveDown = -1;
+			int toDelete = -1;
+
+			for (size_t t = 0; t < g_EQSPreviewState.PipelineTests.size(); ++t)
 			{
-				const size_t candIdx = validCandidates[vi].first;
-				const auto& cand = g_EQSPreviewState.Candidates[candIdx];
-				const bool isSelected = (g_EQSPreviewState.SelectedCandidateIdx == static_cast<int>(candIdx));
+				auto& item = g_EQSPreviewState.PipelineTests[t];
+				const bool isSelected = (m_SelectedRuleIdx == static_cast<int>(t));
 
-				Wui::WuiTheme rowTheme = theme;
-				if (vi == 0)
+				Wui::Checkbox(ctx, Wui::HashId((std::string("bt.eqs.st_en.") + std::to_string(t)).c_str()),
+					{ leftStartX + 8.0f, sy + 2.0f, 18.0f, 20.0f }, "", item.Enabled, theme);
+
+				const float btnW = 125.0f;
+				Wui::WuiTheme itemBtnTheme = theme;
+				if (isSelected)
 				{
-					rowTheme.ButtonBg = isSelected ? Wui::WuiColor { 0.60f, 0.45f, 0.15f, 0.95f } : Wui::WuiColor { 0.35f, 0.28f, 0.10f, 0.85f };
+					itemBtnTheme.ButtonBg = theme.Accent;
+					itemBtnTheme.Border = theme.Accent;
 				}
 				else
 				{
-					rowTheme.ButtonBg = isSelected ? Wui::WuiColor { 0.25f, 0.35f, 0.50f, 0.95f } : Wui::WuiColor { 0.14f, 0.18f, 0.22f, 0.75f };
+					itemBtnTheme.ButtonBg = theme.PanelBg;
 				}
-
-				char rowLabel[128];
-				std::string badgeStr = (vi == 0 ? BTTr("eqs.best_badge", "[Best]") : BTTr("eqs.alt_badge", "[Alt]"));
-				std::snprintf(rowLabel, sizeof(rowLabel), "#%zu %s (%.1f, %.1f, %.1f) - Score: %.2f",
-					vi + 1, badgeStr.c_str(), cand.Position.x, cand.Position.y, cand.Position.z, cand.TotalScore);
-
-				if (Wui::Button(ctx, Wui::HashId((std::string("bt.eqs.top_c_") + std::to_string(vi)).c_str()),
-					{ rightStartX + 8.0f, ty, rightW - 16.0f, 22.0f }, rowLabel, rowTheme))
+				std::string btnText = "#" + std::to_string(t + 1) + " " + item.Name;
+				if (Wui::Button(ctx, Wui::HashId((std::string("bt.eqs.st_sel.") + std::to_string(t)).c_str()),
+					{ leftStartX + 28.0f, sy, btnW, 22.0f }, btnText.c_str(), itemBtnTheme))
 				{
-					g_EQSPreviewState.SelectedCandidateIdx = static_cast<int>(candIdx);
+					m_SelectedRuleIdx = static_cast<int>(t);
 				}
-				ty += 24.0f;
-			}
-		}
-		rightY += tableH + 10.0f;
 
-		const float breakdownH = 145.0f;
-		const Wui::WuiRect breakCard { rightStartX, rightY, rightW, breakdownH };
-		Wui::PanelBackground(ctx, breakCard, Wui::WuiColor { 0.12f, 0.16f, 0.20f, 0.85f }, theme.Radius);
-		Wui::HighlightOutline(ctx, breakCard, Wui::WuiColor { 0.35f, 0.65f, 0.45f, 0.95f }, theme.Radius, 1.0f);
+				std::string purpBadge = (item.Purpose == 1)
+					? BTTr("eqs.purp_hard_filter", "[硬过滤剔除]")
+					: ((item.Purpose == 2) ? BTTr("eqs.purp_filter_score", "[过滤+打分]") : BTTr("eqs.purp_score_only", "[仅加权打分]"));
+				const Wui::WuiColor badgeColor = (item.Purpose == 1) ? theme.Danger : ((item.Purpose == 2) ? theme.Warning : theme.Success);
+				Wui::Label(ctx, { leftStartX + 160.0f, sy + 2.0f }, purpBadge.c_str(), badgeColor, theme.FontSizeSmall);
 
-		float by = rightY + 6.0f;
-		Wui::Label(ctx, { rightStartX + 8.0f, by }, BTTr("eqs.breakdown_title", "[Score Breakdown Inspector]"), theme.Success, theme.FontSizeSmall);
-		by += 22.0f;
-
-		int activeInspectIdx = g_EQSPreviewState.SelectedCandidateIdx;
-		if (activeInspectIdx < 0 && !g_EQSPreviewState.Candidates.empty())
-		{
-			for (size_t ci = 0; ci < g_EQSPreviewState.Candidates.size(); ++ci)
-			{
-				if (!g_EQSPreviewState.Candidates[ci].FilteredOut)
+				if (item.Purpose != 1)
 				{
-					activeInspectIdx = static_cast<int>(ci);
-					break;
+					Wui::Label(ctx, { leftStartX + 260.0f, sy + 2.0f }, BTTr("eqs.weight_label", "权重:"), theme.TextMuted, theme.FontSizeSmall);
+					if (Wui::DragFloat(ctx, Wui::HashId((std::string("bt.eqs.st_wt.") + std::to_string(t)).c_str()),
+						{ leftStartX + 296.0f, sy, 54.0f, 22.0f }, item.Weight, 0.05f, -10.0f, 10.0f, theme))
+					{
+						m_Dirty = true;
+					}
+				}
+				else
+				{
+					Wui::Label(ctx, { leftStartX + 260.0f, sy + 2.0f }, BTTr("eqs.purp_filter", "仅硬过滤"), theme.TextMuted, theme.FontSizeSmall);
+				}
+
+				const float opX = leftStartX + leftW - 84.0f;
+				if (t > 0)
+				{
+					if (Wui::Button(ctx, Wui::HashId((std::string("bt.eqs.st_up.") + std::to_string(t)).c_str()),
+						{ opX, sy, 24.0f, 22.0f }, "^", theme))
+					{
+						toMoveUp = static_cast<int>(t);
+					}
+					Wui::Tooltip(ctx, { opX, sy, 24.0f, 22.0f }, BTTr("eqs.btn_move_up_tip", "上移规则优先级"));
+				}
+
+				if (t + 1 < g_EQSPreviewState.PipelineTests.size())
+				{
+					if (Wui::Button(ctx, Wui::HashId((std::string("bt.eqs.st_dn.") + std::to_string(t)).c_str()),
+						{ opX + 28.0f, sy, 24.0f, 22.0f }, "v", theme))
+					{
+						toMoveDown = static_cast<int>(t);
+					}
+					Wui::Tooltip(ctx, { opX + 28.0f, sy, 24.0f, 22.0f }, BTTr("eqs.btn_move_down_tip", "下移规则优先级"));
+				}
+
+				if (Wui::Button(ctx, Wui::HashId((std::string("bt.eqs.st_del.") + std::to_string(t)).c_str()),
+					{ opX + 56.0f, sy, 24.0f, 22.0f }, "x", theme))
+				{
+					toDelete = static_cast<int>(t);
+				}
+				Wui::Tooltip(ctx, { opX + 56.0f, sy, 24.0f, 22.0f }, BTTr("eqs.btn_delete_rule_tip", "删除此项战术评估规则"));
+
+				sy += 28.0f;
+			}
+
+			if (toMoveUp > 0 && toMoveUp < static_cast<int>(g_EQSPreviewState.PipelineTests.size()))
+			{
+				std::swap(g_EQSPreviewState.PipelineTests[toMoveUp], g_EQSPreviewState.PipelineTests[toMoveUp - 1]);
+				m_SelectedRuleIdx = toMoveUp - 1;
+				m_Dirty = true;
+			}
+			if (toMoveDown >= 0 && toMoveDown + 1 < static_cast<int>(g_EQSPreviewState.PipelineTests.size()))
+			{
+				std::swap(g_EQSPreviewState.PipelineTests[toMoveDown], g_EQSPreviewState.PipelineTests[toMoveDown + 1]);
+				m_SelectedRuleIdx = toMoveDown + 1;
+				m_Dirty = true;
+			}
+			if (toDelete >= 0 && toDelete < static_cast<int>(g_EQSPreviewState.PipelineTests.size()))
+			{
+				g_EQSPreviewState.PipelineTests.erase(g_EQSPreviewState.PipelineTests.begin() + toDelete);
+				if (m_SelectedRuleIdx >= static_cast<int>(g_EQSPreviewState.PipelineTests.size()))
+					m_SelectedRuleIdx = static_cast<int>(g_EQSPreviewState.PipelineTests.size()) - 1;
+				m_Dirty = true;
+			}
+
+			const std::vector<std::string> kAddRuleOptions = {
+				BTTr("eqs.add_trace", "+ 视线遮挡测试 (Trace LOS)"),
+				BTTr("eqs.add_distance", "+ 作战距离测试 (Distance)"),
+				BTTr("eqs.add_dot", "+ 侧翼朝向夹角 (Dot Angle)"),
+				BTTr("eqs.add_wall", "+ 掩体贴墙距离 (Wall Proximity)"),
+				BTTr("eqs.add_height", "+ 高地地势优势 (Height)"),
+				BTTr("eqs.add_overlap", "+ 障碍物重叠剔除 (Overlap)"),
+				BTTr("eqs.add_friendly", "+ 友军间隔惩罚 (Friendly Penalty)"),
+				BTTr("eqs.add_cover_res", "+ 掩体锁定占位防挤 (Cover Reservation)"),
+				BTTr("eqs.add_pathfinding", "+ 寻路路径可达性 (Pathfinding)"),
+				BTTr("eqs.add_fov", "+ 视场角范围判定 (Field of View)"),
+				BTTr("eqs.add_script", "+ 自定义 Luau 脚本准则 (Custom Script)")
+			};
+			int addRuleIdx = -1;
+			if (Wui::Combo(ctx, Wui::HashId("bt.eqs.add_rule_combo"),
+				{ leftStartX + 8.0f, sy + 2.0f, leftW - 16.0f, 24.0f },
+				BTTr("eqs.add_rule_placeholder", "+ 添加战术评价准则测试..."), kAddRuleOptions, addRuleIdx, theme))
+			{
+				if (addRuleIdx >= 0 && addRuleIdx < static_cast<int>(kAddRuleOptions.size()))
+				{
+					EQSTestItem newItem;
+					newItem.Enabled = true;
+					const char* defaultNames[] = {
+						"Trace LOS", "Distance", "Dot Angle", "Wall Proximity", "Height",
+						"Overlap Guard", "Friendly Spread", "Cover Reservation", "Pathfinding",
+						"Field of View", "Custom Script"
+					};
+					newItem.Name = defaultNames[addRuleIdx];
+					if (addRuleIdx == 0) { newItem.Type = 1; newItem.Purpose = 2; newItem.Weight = 1.8f; newItem.IdealValue = 1.0f; newItem.Context = 1; }
+					else if (addRuleIdx == 1) { newItem.Type = 0; newItem.Purpose = 0; newItem.Weight = 1.0f; newItem.IdealValue = 10.0f; newItem.Curve = 1; newItem.Context = 1; }
+					else if (addRuleIdx == 2) { newItem.Type = 2; newItem.Purpose = 0; newItem.Weight = 2.0f; newItem.IdealValue = 90.0f; newItem.Curve = 2; newItem.Context = 1; }
+					else if (addRuleIdx == 3) { newItem.Type = 3; newItem.Purpose = 0; newItem.Weight = 1.2f; newItem.IdealValue = 0.85f; newItem.Curve = 2; newItem.Context = 0; }
+					else if (addRuleIdx == 4) { newItem.Type = 4; newItem.Purpose = 0; newItem.Weight = 0.8f; newItem.IdealValue = 5.0f; newItem.Context = 1; }
+					else if (addRuleIdx == 5) { newItem.Type = 5; newItem.Purpose = 1; newItem.Weight = 0.0f; newItem.Context = 0; }
+					else if (addRuleIdx == 6) { newItem.Type = 6; newItem.Purpose = 0; newItem.Weight = 1.2f; newItem.IdealValue = 3.0f; newItem.Context = 3; }
+					else if (addRuleIdx == 7) { newItem.Type = 7; newItem.Purpose = 1; newItem.Weight = 0.0f; newItem.IdealValue = 1.5f; newItem.Context = 0; }
+					else if (addRuleIdx == 8) { newItem.Type = 9; newItem.Purpose = 2; newItem.Weight = 1.0f; newItem.IdealValue = 20.0f; newItem.FilterMax = 50.0f; newItem.Context = 1; }
+					else if (addRuleIdx == 9) { newItem.Type = 10; newItem.Purpose = 0; newItem.Weight = 1.5f; newItem.IdealValue = 90.0f; newItem.Context = 1; }
+					else if (addRuleIdx == 10) { newItem.Type = 8; newItem.Purpose = 2; newItem.Weight = 1.0f; newItem.ScriptPath = "assets/scripts/ai/eqs/CustomRule.luau"; newItem.Context = 1; }
+
+					g_EQSPreviewState.PipelineTests.push_back(newItem);
+					m_SelectedRuleIdx = static_cast<int>(g_EQSPreviewState.PipelineTests.size()) - 1;
+					m_Dirty = true;
 				}
 			}
+
+			curY += stackCardH + 10.0f;
 		}
-
-		if (activeInspectIdx >= 0 && activeInspectIdx < static_cast<int>(g_EQSPreviewState.Candidates.size()))
+		// 4. Selected Rule Details Card
 		{
-			const auto& inspectCand = g_EQSPreviewState.Candidates[activeInspectIdx];
-			char scoreBuf[32], pxBuf[32], pyBuf[32], pzBuf[32];
-			std::snprintf(scoreBuf, sizeof(scoreBuf), "%.2f", inspectCand.TotalScore);
-			std::snprintf(pxBuf, sizeof(pxBuf), "%.1f", inspectCand.Position.x);
-			std::snprintf(pyBuf, sizeof(pyBuf), "%.1f", inspectCand.Position.y);
-			std::snprintf(pzBuf, sizeof(pzBuf), "%.1f", inspectCand.Position.z);
-			std::string ptTitle = BTFmt("eqs.breakdown_pos", "Position ({x}, {y}, {z}) - Total Score: {score}",
-				{{"x", pxBuf}, {"y", pyBuf}, {"z", pzBuf}, {"score", scoreBuf}});
-			Wui::Label(ctx, { rightStartX + 8.0f, by }, ptTitle.c_str(), theme.Accent, theme.FontSizeSmall);
-			by += 20.0f;
+			const Wui::WuiRect ruleCard { leftStartX, curY, leftW, ruleCardH };
+			Wui::PanelBackground(ctx, ruleCard, theme.CardBg, theme.Radius);
+			Wui::HighlightOutline(ctx, ruleCard, theme.Border, theme.Radius, 1.0f);
 
-			for (size_t ri = 0; ri < g_EQSPreviewState.PipelineTests.size(); ++ri)
+			float ry = curY + 8.0f;
+
+			if (m_SelectedRuleIdx >= 0 && m_SelectedRuleIdx < static_cast<int>(g_EQSPreviewState.PipelineTests.size()))
 			{
-				const auto& rule = g_EQSPreviewState.PipelineTests[ri];
-				float scoreVal = (ri < inspectCand.TestScores.size()) ? inspectCand.TestScores[ri] : 0.0f;
-				float rawVal = (ri < inspectCand.TestRawValues.size()) ? inspectCand.TestRawValues[ri] : 0.0f;
+				auto& curRule = g_EQSPreviewState.PipelineTests[m_SelectedRuleIdx];
+				std::string ruleHead = BTFmt("eqs.rule_details_title", "[3. 选中规则详细参数: #{id} {name}]",
+					{{"id", std::to_string(m_SelectedRuleIdx + 1)}, {"name", curRule.Name}});
+				Wui::Label(ctx, { leftStartX + 8.0f, ry }, ruleHead.c_str(), theme.Accent, theme.FontSizeSmall);
+				ry += 22.0f;
 
-				char ruleBreakdown[128];
-				std::snprintf(ruleBreakdown, sizeof(ruleBreakdown), "- %s: +%.2f (reading: %.1f)",
-					rule.Name.c_str(), scoreVal, rawVal);
-				Wui::Label(ctx, { rightStartX + 12.0f, by }, ruleBreakdown, theme.Text, theme.FontSizeSmall);
-				by += 18.0f;
+				const float colHalfW = (leftW - labelW * 2.0f - 24.0f) * 0.5f;
+
+				// Row 1: Rule Name & Context Target
+				Wui::Label(ctx, { leftStartX + 8.0f, ry + 2.0f },
+					BTTr("eqs.rule_name_label", "规则名称:"), theme.Text, theme.FontSizeSmall);
+				if (Wui::TextField(ctx, Wui::HashId("bt.eqs.rule_name"),
+					{ leftStartX + labelW, ry, colHalfW, 22.0f }, curRule.Name, theme))
+				{
+					m_Dirty = true;
+				}
+
+				const float xCol2 = leftStartX + labelW + colHalfW + 12.0f;
+				Wui::Label(ctx, { xCol2, ry + 2.0f },
+					BTTr("eqs.rule_ctx_label", "计算上下文 (Context):"), theme.Text, theme.FontSizeSmall);
+				const std::vector<std::string> contextOptions = {
+					BTTr("eqs.ctx_querier", "查询者自身 (Querier)"),
+					BTTr("eqs.ctx_threat", "目标/威胁实体 (Threat)"),
+					BTTr("eqs.ctx_all_threats", "所有感知到的敌对实体 (All Threats)"),
+					BTTr("eqs.ctx_all_allies", "所有友军实体 (All Allies)")
+				};
+				int ctxIdx = std::clamp(static_cast<int>(curRule.Context), 0, 3);
+				if (Wui::Combo(ctx, Wui::HashId("bt.eqs.rule_ctx_combo"),
+					{ xCol2 + labelW, ry, colHalfW, 22.0f }, "", contextOptions, ctxIdx, theme))
+				{
+					curRule.Context = static_cast<uint8_t>(ctxIdx);
+					m_Dirty = true;
+				}
+				ry += 26.0f;
+
+				// Row 2: Test Purpose & Scoring Curve
+				Wui::Label(ctx, { leftStartX + 8.0f, ry + 2.0f },
+					BTTr("eqs.rule_purpose_label", "测试用途 (Purpose):"), theme.Text, theme.FontSizeSmall);
+				const std::vector<std::string> purposeOptions = {
+					BTTr("eqs.purp_score", "仅打分加权"),
+					BTTr("eqs.purp_filter", "仅硬过滤"),
+					BTTr("eqs.purp_both", "过滤并综合打分")
+				};
+				int purpIdx = std::clamp(static_cast<int>(curRule.Purpose), 0, 2);
+				if (Wui::Segmented(ctx, Wui::HashId("bt.eqs.rule_purp_seg"),
+					{ leftStartX + labelW, ry, colHalfW, 22.0f }, purposeOptions, purpIdx, theme))
+				{
+					curRule.Purpose = static_cast<uint8_t>(purpIdx);
+					m_Dirty = true;
+				}
+
+				Wui::Label(ctx, { xCol2, ry + 2.0f },
+					BTTr("eqs.rule_curve_label", "评分曲线 (Curve):"), theme.Text, theme.FontSizeSmall);
+				const std::vector<std::string> curveOptions = {
+					BTTr("eqs.curve_linear", "线性递增 (Linear)"),
+					BTTr("eqs.curve_inverse", "逆向递减 (Inverse)"),
+					BTTr("eqs.curve_gaussian", "高斯钟形分布 (Gaussian)"),
+					BTTr("eqs.curve_step", "阶梯阈值 (Step Threshold)")
+				};
+				int curveIdx = std::clamp(static_cast<int>(curRule.Curve), 0, 3);
+				if (Wui::Combo(ctx, Wui::HashId("bt.eqs.rule_curve_combo"),
+					{ xCol2 + labelW, ry, colHalfW, 22.0f }, "", curveOptions, curveIdx, theme))
+				{
+					curRule.Curve = static_cast<uint8_t>(curveIdx);
+					m_Dirty = true;
+				}
+				ry += 26.0f;
+
+				// Row 3: Scoring Parameters
+				if (curRule.Purpose != 1)
+				{
+					const float triW = (leftW - labelW - 28.0f) / 3.0f;
+					Wui::Label(ctx, { leftStartX + 8.0f, ry + 2.0f },
+						BTTr("eqs.rule_params_label", "数值与权重参数:"), theme.Text, theme.FontSizeSmall);
+					if (Wui::DragFloat(ctx, Wui::HashId("bt.eqs.rule_det_wt"),
+						{ leftStartX + labelW, ry, triW, 22.0f }, curRule.Weight, 0.05f, -10.0f, 10.0f, theme))
+					{
+						m_Dirty = true;
+					}
+					Wui::Tooltip(ctx, { leftStartX + labelW, ry, triW, 22.0f },
+						BTTr("eqs.weight_tooltip", "评分加权乘数 (Weight)"));
+
+					if (Wui::DragFloat(ctx, Wui::HashId("bt.eqs.rule_det_ideal"),
+						{ leftStartX + labelW + triW + 6.0f, ry, triW, 22.0f }, curRule.IdealValue, 0.5f, 0.0f, 180.0f, theme))
+					{
+						m_Dirty = true;
+					}
+					Wui::Tooltip(ctx, { leftStartX + labelW + triW + 6.0f, ry, triW, 22.0f },
+						BTTr("eqs.ideal_tooltip", "理想最佳目标值 (Ideal Value)"));
+
+					if (Wui::DragFloat(ctx, Wui::HashId("bt.eqs.rule_det_sigma"),
+						{ leftStartX + labelW + (triW + 6.0f) * 2.0f, ry, triW, 22.0f }, curRule.GaussianSigma, 0.1f, 0.1f, 50.0f, theme))
+					{
+						m_Dirty = true;
+					}
+					Wui::Tooltip(ctx, { leftStartX + labelW + (triW + 6.0f) * 2.0f, ry, triW, 22.0f },
+						BTTr("eqs.sigma_tooltip", "高斯钟形曲线宽度 (Gaussian Sigma)"));
+				}
+				else
+				{
+					Wui::Label(ctx, { leftStartX + 8.0f, ry + 2.0f },
+						BTTr("eqs.rule_params_label", "数值与权重参数:"), theme.TextMuted, theme.FontSizeSmall);
+					Wui::Label(ctx, { leftStartX + labelW, ry + 2.0f },
+						BTTr("eqs.rule_filter_note", "硬过滤模式: 凡超出下方区间的候选点将被直接剔除"), theme.Warning, theme.FontSizeSmall);
+				}
+				ry += 26.0f;
+
+				// Row 4: Filter Range [Min, Max]
+				if (curRule.Purpose != 0)
+				{
+					const float rangeHalfW = (leftW - labelW - 16.0f) * 0.5f;
+					Wui::Label(ctx, { leftStartX + 8.0f, ry + 2.0f },
+						BTTr("eqs.range_label", "硬过滤区间 [Min, Max]:"), theme.TextMuted, theme.FontSizeSmall);
+					if (Wui::DragFloat(ctx, Wui::HashId("bt.eqs.rule_fmin"),
+						{ leftStartX + labelW, ry, rangeHalfW - 6.0f, 22.0f }, curRule.FilterMin, 0.1f, -1000.0f, 1000.0f, theme))
+					{
+						m_Dirty = true;
+					}
+					if (Wui::DragFloat(ctx, Wui::HashId("bt.eqs.rule_fmax"),
+						{ leftStartX + labelW + rangeHalfW, ry, rangeHalfW - 6.0f, 22.0f }, curRule.FilterMax, 0.1f, -1000.0f, 1000.0f, theme))
+					{
+						m_Dirty = true;
+					}
+				}
+				else
+				{
+					Wui::Label(ctx, { leftStartX + 8.0f, ry + 2.0f },
+						BTTr("eqs.range_label", "硬过滤区间 [Min, Max]:"), theme.TextMuted, theme.FontSizeSmall);
+					Wui::Label(ctx, { leftStartX + labelW, ry + 2.0f },
+						BTTr("eqs.rule_score_note", "纯评分模式: 保留全部候选点，依据曲线给分"), theme.TextMuted, theme.FontSizeSmall);
+				}
 			}
+			else
+			{
+				Wui::Label(ctx, { leftStartX + 8.0f, ry },
+					BTTr("eqs.rule_none_selected", "请在上方规则管线列表中点击选择一条规则进行详细检视与配置"),
+					theme.TextMuted, theme.FontSizeSmall);
+			}
+
+			curY += ruleCardH + 10.0f;
 		}
-		else
+		// =========================================================================
+		// Right Column: Spatial Reasoning & Diagnostics
+		// =========================================================================
+		float rightY = isWide ? (rect.Y + pad - m_EqsScrollY) : curY;
+
+		// 1. Run Reasoning Simulation Button
 		{
-			Wui::Label(ctx, { rightStartX + 8.0f, by + 10.0f }, BTTr("eqs.breakdown_empty", "Run spatial reasoning simulation first to inspect score breakdown."), theme.TextMuted, theme.FontSizeSmall);
+			Wui::WuiTheme simTheme = theme;
+			simTheme.ButtonBg = Wui::WuiColor { 0.16f, 0.45f, 0.35f, 0.95f };
+			simTheme.Border = Wui::WuiColor { 0.25f, 0.85f, 0.55f, 1.0f };
+			const std::string simBtnText = BTTr("eqs.run_sim_btn", "运行空间决策推理模拟");
+			if (Wui::Button(ctx, Wui::HashId("bt.eqs.btn_sim_editor"),
+				{ rightStartX, rightY, rightW, simBtnH }, simBtnText, simTheme))
+			{
+				Scene* scenePtr = host.GetActiveScene().get();
+				Entity simEnt = host.GetSelectedEntity();
+				ExecuteEQSPipeline(scenePtr, simEnt, g_EQSPreviewState);
+				m_StatusFeedback = g_EQSPreviewState.LastStatus;
+				host.MarkDocumentDirty();
+			}
+			Wui::Tooltip(ctx, { rightStartX, rightY, rightW, simBtnH },
+				BTTr("eqs.run_sim_tip", "执行当前 EQS 管线解算，并在 3D 视口中实时绘制候选点热力图与最佳掩体位置"));
+
+			rightY += simBtnH + 10.0f;
+		}
+
+		// 2. Diagnostics Telemetry Card
+		{
+			const Wui::WuiRect metricsCard { rightStartX, rightY, rightW, metricsCardH };
+			Wui::PanelBackground(ctx, metricsCard, theme.CardBg, theme.Radius);
+			Wui::HighlightOutline(ctx, metricsCard, theme.Border, theme.Radius, 1.0f);
+
+			float my = rightY + 6.0f;
+			Wui::Label(ctx, { rightStartX + 8.0f, my },
+				BTTr("eqs.diag_title", "[空间决策推理诊断报告]"), theme.Accent, theme.FontSizeSmall);
+			my += 20.0f;
+
+			if (g_EQSPreviewState.Evaluated)
+			{
+				std::string l1 = BTFmt("eqs.diag_line1", "总采样点: {total} | 命中合格: {qual} | 硬过滤剔除: {filt} | 耗时: {time}ms",
+					{{"total", std::to_string(g_EQSPreviewState.TotalSampleCount)},
+					 {"qual", std::to_string(g_EQSPreviewState.QualifiedCount)},
+					 {"filt", std::to_string(g_EQSPreviewState.HardFilteredCount)},
+					 {"time", std::to_string(g_EQSPreviewState.ExecutionTimeMs)}});
+				Wui::Label(ctx, { rightStartX + 8.0f, my }, l1.c_str(), theme.Text, theme.FontSizeSmall);
+				my += 20.0f;
+
+				char bestScoreBuf[32];
+				std::snprintf(bestScoreBuf, sizeof(bestScoreBuf), "%.2f", g_EQSPreviewState.BestScore);
+				char bxBuf[32], byBuf[32], bzBuf[32];
+				std::snprintf(bxBuf, sizeof(bxBuf), "%.1f", g_EQSPreviewState.BestCoverPos.x);
+				std::snprintf(byBuf, sizeof(byBuf), "%.1f", g_EQSPreviewState.BestCoverPos.y);
+				std::snprintf(bzBuf, sizeof(bzBuf), "%.1f", g_EQSPreviewState.BestCoverPos.z);
+				std::string l2 = BTFmt("eqs.diag_line2", "最高战术得分: {score} | 最优掩体位置: ({x}, {y}, {z})",
+					{{"score", bestScoreBuf}, {"x", bxBuf}, {"y", byBuf}, {"z", bzBuf}});
+				Wui::Label(ctx, { rightStartX + 8.0f, my }, l2.c_str(), theme.Success, theme.FontSizeSmall);
+			}
+			else
+			{
+				std::string l1 = BTTr("eqs.diag_awaiting1", "状态: 等待推理计算 (点击上方按钮在视口投射 3D 热力图)");
+				std::string l2 = BTTr("eqs.diag_awaiting2", "在视口中点击任意候选采样点可检视其逐条规则得分明细");
+				Wui::Label(ctx, { rightStartX + 8.0f, my }, l1.c_str(), theme.TextMuted, theme.FontSizeSmall);
+				my += 20.0f;
+				Wui::Label(ctx, { rightStartX + 8.0f, my }, l2.c_str(), theme.TextMuted, theme.FontSizeSmall);
+			}
+
+			rightY += metricsCardH + 10.0f;
+		}
+
+		// 3. Ranked Candidates Table Card
+		{
+			const Wui::WuiRect tableCard { rightStartX, rightY, rightW, tableCardH };
+			Wui::PanelBackground(ctx, tableCard, theme.CardBg, theme.Radius);
+			Wui::HighlightOutline(ctx, tableCard, theme.Border, theme.Radius, 1.0f);
+
+			float ty = rightY + 6.0f;
+			Wui::Label(ctx, { rightStartX + 8.0f, ty },
+				BTTr("eqs.top_title", "[最优候选位置排序 (Top Ranked)]"), theme.Accent, theme.FontSizeSmall);
+			ty += 20.0f;
+
+			Wui::Label(ctx, { rightStartX + 8.0f, ty },
+				BTTr("eqs.table_header", "#      坐标 (X, Y, Z)             综合得分    状态"), theme.TextMuted, theme.FontSizeSmall);
+			ty += 18.0f;
+
+			if (g_EQSPreviewState.Candidates.empty())
+			{
+				Wui::Label(ctx, { rightStartX + 8.0f, ty + 10.0f },
+					BTTr("eqs.top_empty", "暂无候选点数据。请先执行空间决策推理模拟。"), theme.TextMuted, theme.FontSizeSmall);
+			}
+			else
+			{
+				std::vector<std::pair<size_t, float>> validCandidates;
+				for (size_t ci = 0; ci < g_EQSPreviewState.Candidates.size(); ++ci)
+				{
+					if (!g_EQSPreviewState.Candidates[ci].FilteredOut)
+					{
+						validCandidates.push_back({ ci, g_EQSPreviewState.Candidates[ci].TotalScore });
+					}
+				}
+				std::sort(validCandidates.begin(), validCandidates.end(), [](const auto& a, const auto& b) {
+					return a.second > b.second;
+				});
+
+				const size_t showCount = std::min((size_t)5, validCandidates.size());
+				for (size_t vi = 0; vi < showCount; ++vi)
+				{
+					const size_t candIdx = validCandidates[vi].first;
+					const auto& cand = g_EQSPreviewState.Candidates[candIdx];
+					const bool isSelected = (g_EQSPreviewState.SelectedCandidateIdx == static_cast<int>(candIdx));
+
+					Wui::WuiTheme rowTheme = theme;
+					if (isSelected)
+					{
+						rowTheme.ButtonBg = theme.Accent;
+					}
+					else if (vi == 0)
+					{
+						rowTheme.ButtonBg = Wui::WuiColor { 0.35f, 0.28f, 0.10f, 0.85f };
+					}
+					else
+					{
+						rowTheme.ButtonBg = theme.PanelBg;
+					}
+
+					char rowLabel[128];
+					const std::string rankBadge = (vi == 0)
+						? BTTr("eqs.best_badge", "[最优]")
+						: BTTr("eqs.alt_badge", "[备选]");
+					std::snprintf(rowLabel, sizeof(rowLabel), "#%zu %s (%.1f, %.1f, %.1f)   %.2f",
+						vi + 1, rankBadge.c_str(), cand.Position.x, cand.Position.y, cand.Position.z, cand.TotalScore);
+
+					if (Wui::Button(ctx, Wui::HashId((std::string("bt.eqs.cand_row.") + std::to_string(candIdx)).c_str()),
+						{ rightStartX + 8.0f, ty, rightW - 16.0f, 22.0f }, rowLabel, rowTheme))
+					{
+						g_EQSPreviewState.SelectedCandidateIdx = static_cast<int>(candIdx);
+						g_EQSPreviewState.BestCoverPos = cand.Position;
+					}
+
+					ty += 24.0f;
+				}
+			}
+
+			rightY += tableCardH + 10.0f;
+		}
+
+		// 4. Score Breakdown Inspector Card
+		{
+			const Wui::WuiRect breakCard { rightStartX, rightY, rightW, breakCardH };
+			Wui::PanelBackground(ctx, breakCard, theme.CardBg, theme.Radius);
+			Wui::HighlightOutline(ctx, breakCard, theme.Border, theme.Radius, 1.0f);
+
+			float by = rightY + 6.0f;
+			Wui::Label(ctx, { rightStartX + 8.0f, by },
+				BTTr("eqs.breakdown_title", "[候选点得分明细检视器]"), theme.Success, theme.FontSizeSmall);
+			by += 22.0f;
+
+			int activeInspectIdx = g_EQSPreviewState.SelectedCandidateIdx;
+			if (activeInspectIdx < 0 && !g_EQSPreviewState.Candidates.empty())
+			{
+				for (size_t ci = 0; ci < g_EQSPreviewState.Candidates.size(); ++ci)
+				{
+					if (!g_EQSPreviewState.Candidates[ci].FilteredOut)
+					{
+						activeInspectIdx = static_cast<int>(ci);
+						break;
+					}
+				}
+			}
+
+			if (activeInspectIdx >= 0 && activeInspectIdx < static_cast<int>(g_EQSPreviewState.Candidates.size()))
+			{
+				const auto& inspectCand = g_EQSPreviewState.Candidates[activeInspectIdx];
+				char scoreBuf[32], pxBuf[32], pyBuf[32], pzBuf[32];
+				std::snprintf(scoreBuf, sizeof(scoreBuf), "%.2f", inspectCand.TotalScore);
+				std::snprintf(pxBuf, sizeof(pxBuf), "%.1f", inspectCand.Position.x);
+				std::snprintf(pyBuf, sizeof(pyBuf), "%.1f", inspectCand.Position.y);
+				std::snprintf(pzBuf, sizeof(pzBuf), "%.1f", inspectCand.Position.z);
+				std::string ptTitle = BTFmt("eqs.breakdown_pos", "位置 ({x}, {y}, {z}) - 综合总分: {score}",
+					{{"x", pxBuf}, {"y", pyBuf}, {"z", pzBuf}, {"score", scoreBuf}});
+				Wui::Label(ctx, { rightStartX + 8.0f, by }, ptTitle.c_str(), theme.Accent, theme.FontSizeSmall);
+				by += 20.0f;
+
+				for (size_t ri = 0; ri < g_EQSPreviewState.PipelineTests.size(); ++ri)
+				{
+					const auto& rule = g_EQSPreviewState.PipelineTests[ri];
+					float scoreVal = (ri < inspectCand.TestScores.size()) ? inspectCand.TestScores[ri] : 0.0f;
+					float rawVal = (ri < inspectCand.TestRawValues.size()) ? inspectCand.TestRawValues[ri] : 0.0f;
+
+					char ruleBreakdown[128];
+					std::snprintf(ruleBreakdown, sizeof(ruleBreakdown), "- %s: 读数 %.1f | 得分 +%.2f",
+						rule.Name.c_str(), rawVal, scoreVal);
+					Wui::Label(ctx, { rightStartX + 12.0f, by }, ruleBreakdown, theme.Text, theme.FontSizeSmall);
+					by += 18.0f;
+				}
+			}
+			else
+			{
+				Wui::Label(ctx, { rightStartX + 8.0f, by + 10.0f },
+					BTTr("eqs.breakdown_empty", "请先在视口中选择或运行空间推理以检视逐条规则得分明细"), theme.TextMuted, theme.FontSizeSmall);
+			}
+
+			rightY += breakCardH + 10.0f;
+		}
+
+		Wui::EndScrollArea(ctx);
+
+		if (totalContentH > availH + 1.0f)
+		{
+			const Wui::WuiRect sbRect { rect.X + rect.W - 8.0f, rect.Y, 8.0f, availH };
+			Wui::ScrollBar(ctx, Wui::HashId("bt.eqs.scrollbar"), sbRect, totalContentH, availH, m_EqsScrollY, theme, false);
 		}
 	}
 

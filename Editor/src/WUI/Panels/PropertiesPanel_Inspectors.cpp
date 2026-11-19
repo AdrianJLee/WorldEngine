@@ -2945,48 +2945,56 @@ void LoadEQSPreset(uint8_t mode, EQSPreviewState& state)
 		if (mode == 1) // Flank
 		{
 			state.GeneratorMode = 1;
+			state.QueryRadius = 15.0f;
+			state.GridSpacing = 2.0f;
 			state.OcclusionWeight = 1.5f;
 			state.WallProximityWeight = 0.5f;
 			state.OptimalDistance = 8.0f;
 			state.ElevationWeight = 0.3f;
-			state.PipelineTests.push_back({ 1, 1, 1, 1.5f, 0.0f, "Trace LOS " });
-			state.PipelineTests.push_back({ 2, 1, 2, 2.0f, 90.0f, "Dot Angle " });
-			state.PipelineTests.push_back({ 0, 1, 2, 0.8f, 8.0f, "Distance " });
+			state.PipelineTests.push_back({ 1, 1, 1, 1.5f, 0.0f, "Trace LOS", 2 });
+			state.PipelineTests.push_back({ 2, 1, 2, 2.0f, 90.0f, "Dot Angle", 0 });
+			state.PipelineTests.push_back({ 0, 1, 2, 0.8f, 8.0f, "Distance", 0 });
 		}
 		else if (mode == 2) // Retreat
 		{
 			state.GeneratorMode = 0;
+			state.QueryRadius = 25.0f;
+			state.GridSpacing = 2.5f;
 			state.OcclusionWeight = 2.0f;
 			state.WallProximityWeight = 0.2f;
 			state.OptimalDistance = 25.0f;
 			state.ElevationWeight = 0.2f;
-			state.PipelineTests.push_back({ 1, 1, 0, 2.0f, 1.0f, "Trace LOS " });
-			state.PipelineTests.push_back({ 0, 1, 1, 1.5f, 0.0f, "Distance " });
+			state.PipelineTests.push_back({ 1, 1, 0, 2.0f, 1.0f, "Trace LOS", 2 });
+			state.PipelineTests.push_back({ 0, 1, 1, 1.5f, 0.0f, "Distance", 0 });
 		}
 		else if (mode == 3) // Sniper
 		{
 			state.GeneratorMode = 0;
+			state.QueryRadius = 30.0f;
+			state.GridSpacing = 2.5f;
 			state.OcclusionWeight = 2.0f;
 			state.WallProximityWeight = 0.8f;
 			state.OptimalDistance = 25.0f;
 			state.ElevationWeight = 2.0f;
-			state.PipelineTests.push_back({ 4, 1, 0, 2.0f, 5.0f, "Height " });
-			state.PipelineTests.push_back({ 1, 1, 1, 2.0f, 0.0f, "Trace LOS " });
-			state.PipelineTests.push_back({ 0, 1, 0, 1.2f, 25.0f, "Distance " });
-			state.PipelineTests.push_back({ 3, 0, 2, 0.8f, 0.85f, "Wall Proximity " });
+			state.PipelineTests.push_back({ 4, 1, 0, 2.0f, 5.0f, "Height", 0 });
+			state.PipelineTests.push_back({ 1, 1, 1, 2.0f, 0.0f, "Trace LOS", 2 });
+			state.PipelineTests.push_back({ 0, 1, 0, 1.2f, 25.0f, "Distance", 0 });
+			state.PipelineTests.push_back({ 3, 0, 2, 0.8f, 0.85f, "Wall Proximity", 0 });
 		}
 		else // 0: Cover
 		{
 			state.GeneratorMode = 0;
+			state.QueryRadius = 20.0f;
+			state.GridSpacing = 2.0f;
 			state.OcclusionWeight = 1.8f;
 			state.WallProximityWeight = 1.2f;
 			state.OptimalDistance = 8.0f;
 			state.ElevationWeight = 0.3f;
-			state.PipelineTests.push_back({ 5, 3, 0, 1.0f, 0.0f, "Overlap Filter " });
-			state.PipelineTests.push_back({ 1, 1, 0, 1.8f, 1.0f, "Trace LOS " });
-			state.PipelineTests.push_back({ 3, 0, 2, 1.2f, 0.85f, "Wall Proximity " });
-			state.PipelineTests.push_back({ 0, 0, 1, 0.7f, 0.0f, "Distance " });
-			state.PipelineTests.push_back({ 4, 1, 0, 0.3f, 0.0f, "Height " });
+			state.PipelineTests.push_back({ 5, 0, 0, 1.0f, 0.0f, "Overlap Guard", 1 });
+			state.PipelineTests.push_back({ 1, 1, 0, 1.8f, 1.0f, "Trace LOS", 2 });
+			state.PipelineTests.push_back({ 3, 0, 2, 1.2f, 0.85f, "Wall Proximity", 0 });
+			state.PipelineTests.push_back({ 0, 0, 1, 0.7f, 0.0f, "Distance", 0 });
+			state.PipelineTests.push_back({ 4, 1, 0, 0.3f, 0.0f, "Height", 0 });
 		}
 	}
 
