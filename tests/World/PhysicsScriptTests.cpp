@@ -208,6 +208,31 @@ assert(math.abs(hit.Distance - 4.0) < 0.05, "Raycast distance mismatch")
 			assert(move.y > 0.5, string.format("Tangential slide failed! move.y=%.3f", move.y))
 		)", "MoveAndSlide2DInvariantTest");
 
+		// 8.2. MoveAndSlide2D parallel-axis non-collision invariant test (overhead floating box & distant lateral box)
+		RUN_OK(R"(
+			-- 隔离区域测试: y=50.0 区域远离前述测试实体
+			-- 高空悬空方块: x=3.0, y=55.0, 尺寸 2.0x2.0 (底部 y=54.0)
+			local highBox = ecs.CreateBox2D("HighBox", 3.0, 55.0, 2.0, 2.0, false)
+			-- 远方侧向方块: x=25.0, y=50.0, 尺寸 2.0x2.0
+			local farBox = ecs.CreateBox2D("FarBox", 25.0, 50.0, 2.0, 2.0, false)
+
+			-- 测试角色在 (0.0, 50.0), 尺寸 1.0x1.0 (半宽/高 0.5)
+			local walker = ecs.CreateBox2D("Walker", 0.0, 50.0, 1.0, 1.0, true)
+
+			-- 不变量 1: 纯水平移动 (vy = 0) 不得被高空悬空方块 (y=55) 当作通天空气墙拦截
+			-- 0.8秒在 vx=5.0 下无阻挡位移为 4.0 (穿过 x=3.0 正下方)，且不得误报碰撞
+			local moveH = Physics.MoveAndSlide2D(walker, 5.0, 0.0, 0.8)
+			assert(moveH.x > 3.0, string.format("Horizontal move blocked by overhead box! moveH.x=%.3f, expected > 3.0", moveH.x))
+			assert(moveH.collided == false, "Must not report collision against overhead box during horizontal walk")
+
+			-- 重置到起始测试垂直跳跃
+			walker:SetPosition2D(0.0, 50.0)
+			-- 不变量 2: 纯垂直移动 (vx = 0) 不得被远方侧向方块 (x=25) 拦截当作天花板
+			local moveV = Physics.MoveAndSlide2D(walker, 0.0, 5.0, 0.8)
+			assert(moveV.y > 53.0, string.format("Vertical jump blocked by lateral distant box! moveV.y=%.3f, expected > 53.0", moveV.y))
+			assert(moveV.collided == false, "Must not report collision against lateral box during vertical jump")
+		)", "MoveAndSlide2DParallelAxisInvariantTest");
+
 		scene.OnRuntimeStart();
 		RUN_OK(R"(
 			local p = ecs.FindByTag("Player")

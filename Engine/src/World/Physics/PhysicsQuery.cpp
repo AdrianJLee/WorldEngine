@@ -928,16 +928,19 @@ namespace World::Physics
 			return res;
 
 		float halfX = 0.4f, halfY = 0.4f;
+		glm::vec2 entityOffset(0.0f);
 		if (const auto* bc = reg.try_get<BoxCollider2DComponent>(entity))
 		{
 			halfX = std::max(0.05f, bc->Size.x * std::abs(tc->Scale.x));
 			halfY = std::max(0.05f, bc->Size.y * std::abs(tc->Scale.y));
+			entityOffset = bc->Offset;
 		}
 		else if (const auto* cc = reg.try_get<CircleCollider2DComponent>(entity))
 		{
 			float r = std::max(0.05f, cc->Radius * std::max(std::abs(tc->Scale.x), std::abs(tc->Scale.y)));
 			halfX = r;
 			halfY = r;
+			entityOffset = cc->Offset;
 		}
 		else
 		{
@@ -950,14 +953,17 @@ namespace World::Physics
 		for (const auto& col : colliders)
 		{
 			if (col.Entity == entity || col.IsSensor) continue;
-			if (col.Type == ColliderType::Box)
+			if (col.Type == ColliderType::Box || col.Type == ColliderType::Sphere)
 			{
-				float dx = curPos.x - col.Center.x;
-				float px = (halfX + col.HalfExtents.x) - std::abs(dx);
+				const glm::vec2 colHalf = (col.Type == ColliderType::Box)
+					? glm::vec2(col.HalfExtents.x, col.HalfExtents.y)
+					: glm::vec2(col.Radius);
+				const float dx = (curPos.x + entityOffset.x) - col.Center.x;
+				const float px = (halfX + colHalf.x) - std::abs(dx);
 				if (px <= 0.0f) continue;
 
-				float dy = curPos.y - col.Center.y;
-				float py = (halfY + col.HalfExtents.y) - std::abs(dy);
+				const float dy = (curPos.y + entityOffset.y) - col.Center.y;
+				const float py = (halfY + colHalf.y) - std::abs(dy);
 				if (py <= 0.0f) continue;
 
 				if (px < py)
@@ -973,37 +979,63 @@ namespace World::Physics
 		}
 
 		glm::vec2 remainingDisp = curVel * dt;
-		const int maxIterations = 3;
+		const int maxIterations = 4;
 
 		for (int iter = 0; iter < maxIterations; ++iter)
 		{
-			float dispLen = glm::length(remainingDisp);
+			const float dispLen = glm::length(remainingDisp);
 			if (dispLen < 1e-5f)
 				break;
 
-			glm::vec2 dir = remainingDisp / dispLen;
+			const glm::vec2 dir = remainingDisp / dispLen;
 			float earliestT = dispLen;
 			glm::vec2 hitNormal(0.0f);
 			bool hitOccurred = false;
+			const glm::vec2 startCenter = curPos + entityOffset;
 
 			for (const auto& col : colliders)
 			{
 				if (col.Entity == entity || col.IsSensor) continue;
-				if (col.Type == ColliderType::Box)
+				if (col.Type == ColliderType::Box || col.Type == ColliderType::Sphere)
 				{
-					glm::vec2 boxMin(col.Center.x - col.HalfExtents.x - halfX, col.Center.y - col.HalfExtents.y - halfY);
-					glm::vec2 boxMax(col.Center.x + col.HalfExtents.x + halfX, col.Center.y + col.HalfExtents.y + halfY);
+					const glm::vec2 colHalf = (col.Type == ColliderType::Box)
+						? glm::vec2(col.HalfExtents.x, col.HalfExtents.y)
+						: glm::vec2(col.Radius);
+					const glm::vec2 boxMin(col.Center.x - colHalf.x - halfX, col.Center.y - colHalf.y - halfY);
+					const glm::vec2 boxMax(col.Center.x + colHalf.x + halfX, col.Center.y + colHalf.y + halfY);
 
-					float nearX = (dir.x != 0.0f) ? ((dir.x > 0.0f ? boxMin.x : boxMax.x) - curPos.x) / dir.x : -1e9f;
-					float farX  = (dir.x != 0.0f) ? ((dir.x > 0.0f ? boxMax.x : boxMin.x) - curPos.x) / dir.x : 1e9f;
-					float nearY = (dir.y != 0.0f) ? ((dir.y > 0.0f ? boxMin.y : boxMax.y) - curPos.y) / dir.y : -1e9f;
-					float farY  = (dir.y != 0.0f) ? ((dir.y > 0.0f ? boxMax.y : boxMin.y) - curPos.y) / dir.y : 1e9f;
+					float nearX, farX;
+					if (std::abs(dir.x) < 1e-6f)
+					{
+						if (startCenter.x < boxMin.x || startCenter.x > boxMax.x)
+							continue;
+						nearX = -1e9f;
+						farX  = 1e9f;
+					}
+					else
+					{
+						nearX = (boxMin.x - startCenter.x) / dir.x;
+						farX  = (boxMax.x - startCenter.x) / dir.x;
+						if (nearX > farX) std::swap(nearX, farX);
+					}
 
-					if (nearX > farX) std::swap(nearX, farX);
-					if (nearY > farY) std::swap(nearY, farY);
+					float nearY, farY;
+					if (std::abs(dir.y) < 1e-6f)
+					{
+						if (startCenter.y < boxMin.y || startCenter.y > boxMax.y)
+							continue;
+						nearY = -1e9f;
+						farY  = 1e9f;
+					}
+					else
+					{
+						nearY = (boxMin.y - startCenter.y) / dir.y;
+						farY  = (boxMax.y - startCenter.y) / dir.y;
+						if (nearY > farY) std::swap(nearY, farY);
+					}
 
-					float tEnter = std::max(nearX, nearY);
-					float tExit  = std::min(farX, farY);
+					const float tEnter = std::max(nearX, nearY);
+					const float tExit  = std::min(farX, farY);
 
 					if (tExit >= 0.0f && tEnter <= tExit && tEnter < earliestT && tEnter >= -0.01f)
 					{
@@ -1024,15 +1056,15 @@ namespace World::Physics
 			if (hitOccurred)
 			{
 				res.Collided = true;
-				float moveDist = std::max(0.0f, earliestT - 0.001f);
+				const float moveDist = std::max(0.0f, earliestT - 0.001f);
 				curPos += dir * moveDist;
 				remainingDisp -= dir * moveDist;
 
-				float dotDisp = glm::dot(remainingDisp, hitNormal);
+				const float dotDisp = glm::dot(remainingDisp, hitNormal);
 				if (dotDisp < 0.0f)
 					remainingDisp -= dotDisp * hitNormal;
 
-				float dotVel = glm::dot(curVel, hitNormal);
+				const float dotVel = glm::dot(curVel, hitNormal);
 				if (dotVel < 0.0f)
 					curVel -= dotVel * hitNormal;
 			}

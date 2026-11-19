@@ -1184,21 +1184,38 @@ namespace World
 			bool isSensor = false;
 			if (count >= 8 && args[7].IsBoolean()) args[7].AsBool(&isSensor);
 
-			Entity entity = Entity::CreateEntity(activeScene, name);
-			entity.AddComponent<TransformComponent>(
-				glm::vec3{ static_cast<float>(x), static_cast<float>(y), 0.0f },
-				glm::vec3{ 0.0f },
-				glm::vec3{ static_cast<float>(w), static_cast<float>(h), 1.0f });
+			auto createFn = [&]() -> Entity
+			{
+				Entity entity = Entity::CreateEntity(activeScene, name);
+				entity.AddComponent<TransformComponent>(
+					glm::vec3{ static_cast<float>(x), static_cast<float>(y), 0.0f },
+					glm::vec3{ 0.0f },
+					glm::vec3{ static_cast<float>(w), static_cast<float>(h), 1.0f });
 
-			entity.AddComponent<SpriteComponent>(col);
+				entity.AddComponent<SpriteComponent>(col);
 
-			auto& rb = entity.AddComponent<RigidBody2DComponent>();
-			rb.Type = isDynamic ? RigidBody2DComponent::BodyType::Dynamic : RigidBody2DComponent::BodyType::Static;
-			rb.FixedRotation = isDynamic;
+				auto& rb = entity.AddComponent<RigidBody2DComponent>();
+				rb.Type = isDynamic ? RigidBody2DComponent::BodyType::Dynamic : RigidBody2DComponent::BodyType::Static;
+				rb.FixedRotation = isDynamic;
 
-			auto& bc = entity.AddComponent<BoxCollider2DComponent>();
-			bc.Size = { 0.5f, 0.5f };
-			bc.IsSensor = isSensor;
+				auto& bc = entity.AddComponent<BoxCollider2DComponent>();
+				bc.Size = { 0.5f, 0.5f };
+				bc.IsSensor = isSensor;
+
+				activeScene->EnsurePhysicsBody(entity);
+				return entity;
+			};
+
+			Entity entity;
+			if (activeScene->IsActive() && activeScene->IsInsideScriptCallback())
+			{
+				Scene::ScriptWriteScope scope(*activeScene);
+				entity = createFn();
+			}
+			else
+			{
+				entity = createFn();
+			}
 
 			ScriptBindingContext& bindings = ScriptEngine::GetBindingContext();
 			return NewUserdataOf(bindings, "Entity", entity);
@@ -1451,6 +1468,7 @@ namespace World
 				bc.Size = { 0.45f, 0.45f };
 
 				entity.AddComponent<HealthComponent>();
+				activeScene->EnsurePhysicsBody(entity);
 				return entity;
 			};
 

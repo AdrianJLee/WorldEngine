@@ -2949,6 +2949,10 @@ namespace World
 		{
 			ScriptEngine::LoadSystemScripts(*this);
 		}
+		for (const auto entity : m_Registry.view<RigidBody2DComponent>())
+		{
+			EnsurePhysicsBody(entity);
+		}
 		m_Context->RunSceneAttachHooks(*this);
 		m_State = SceneState::Running;
 		RunStartupSystems();
