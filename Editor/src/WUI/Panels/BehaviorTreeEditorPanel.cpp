@@ -401,12 +401,12 @@ namespace World
 				m_EQSAsset.GeneratorDesc.Radius = 20.0f;
 				m_EQSAsset.GeneratorDesc.Spacing = 2.0f;
 				m_Dirty = true;
-				m_StatusFeedback = "New EQS Asset: " + normalized;
+				m_StatusFeedback = BTTr("status.new_eqs", "新建 EQS 空间查询资产：") + normalized;
 			}
 			else
 			{
 				m_Dirty = false;
-				m_StatusFeedback = "Loaded EQS Asset (.weqs): " + m_LogicalPath;
+				m_StatusFeedback = BTTr("status.loaded_eqs", "已加载 EQS 空间查询资产 (.weqs)：") + m_LogicalPath;
 			}
 
 			g_EQSPreviewState.PipelineTests.clear();
@@ -476,7 +476,7 @@ namespace World
 					{ "Value", "Float", "0.0" }
 				};
 				m_Dirty = true;
-				m_StatusFeedback = "New Blackboard Asset: " + normalized;
+				m_StatusFeedback = BTTr("status.new_bb", "新建黑板资产：") + normalized;
 				return true;
 			}
 
@@ -524,7 +524,7 @@ namespace World
 			m_LogicalPath = normalized;
 			m_AssetName = physical.stem().string();
 			m_Dirty = true;
-			m_StatusFeedback = "Asset not ready or unreadable: " + normalized + " (Switched to default template)";
+			m_StatusFeedback = BTTr("status.asset_unreadable", "资产未就绪或无法读取：") + normalized + " (已切换至默认模板)";
 			return true;
 		}
 
@@ -613,7 +613,7 @@ namespace World
 			std::string error;
 			if (!m_BlackboardAsset.SaveToFile(physical.string(), &error))
 			{
-				m_StatusFeedback = "Failed to save blackboard asset: " + error;
+				m_StatusFeedback = BTTr("status.failed_save_bb", "保存黑板资产失败：") + error;
 				return false;
 			}
 			m_Dirty = false;
@@ -688,7 +688,7 @@ namespace World
 		std::string error;
 		if (!m_Asset.SaveToFile(physical.string(), &error))
 		{
-			m_StatusFeedback = "Failed to save behavior tree: " + error;
+			m_StatusFeedback = BTTr("status.failed_save_bt", "保存行为树失败：") + error;
 			return false;
 		}
 
@@ -768,20 +768,27 @@ namespace World
 		switch (kind)
 		{
 		case BTNodeKind::Selector:
-			child.Title = "Selector Node " + std::to_string(child.Id);
+			child.Title = BTFmt("template.default_selector_title", "选择节点 #{id}", {{"id", std::to_string(child.Id)}});
 			break;
 		case BTNodeKind::Sequence:
-			child.Title = "Sequence Node " + std::to_string(child.Id);
+			child.Title = BTFmt("template.default_sequence_title", "顺序节点 #{id}", {{"id", std::to_string(child.Id)}});
 			break;
 		case BTNodeKind::Condition:
-			child.Title = "Condition Node " + std::to_string(child.Id);
+			child.Title = BTFmt("template.default_condition_title", "条件节点 #{id}", {{"id", std::to_string(child.Id)}});
 			child.ConditionType = "HasTarget";
 			child.FloatParam = 0.0f;
 			break;
 		case BTNodeKind::Action:
-			child.Title = "Action Node " + std::to_string(child.Id);
+			child.Title = BTFmt("template.default_action_title", "动作节点 #{id}", {{"id", std::to_string(child.Id)}});
 			child.ActionType = "Wait";
 			child.FloatParam = 2.0f;
+			break;
+		case BTNodeKind::Decorator:
+			child.Title = BTFmt("template.default_decorator_title", "装饰节点 #{id}", {{"id", std::to_string(child.Id)}});
+			child.StringParam = "HasThreat";
+			break;
+		case BTNodeKind::Parallel:
+			child.Title = BTFmt("template.default_parallel_title", "并行节点 #{id}", {{"id", std::to_string(child.Id)}});
 			break;
 		}
 
@@ -1483,7 +1490,7 @@ namespace World
 
 				int chosenScript = selectedScriptIdx;
 				if (Wui::Combo(ctx, Wui::HashId((std::string("bt.cnd.script_combo.") + std::to_string(node->Id)).c_str()),
-					{ startX + labelW, cardY, scriptInputW, 22.0f }, "Script Selection", scriptOptions, chosenScript, theme))
+					{ startX + labelW, cardY, scriptInputW, 22.0f }, BTTr("action.script_selection", "选择脚本文件"), scriptOptions, chosenScript, theme))
 				{
 					if (chosenScript >= 0 && chosenScript < static_cast<int>(scriptOptions.size()))
 					{
@@ -1526,13 +1533,14 @@ namespace World
 			}
 			else
 			{
-				const char* paramLabel = "(Float):";
-				const char* hintStr = "Passes when the value satisfies the comparison";
 				float speed = 1.0f;
 				float minVal = 0.0f;
 				float maxVal = 9999.0f;
 
-				std::string pStr, hStr;
+				std::string pStr = BTTr("condition.param_float", "浮点参数 (Float):");
+				std::string hStr = BTTr("condition.param_hint", "当数值满足比较条件时通过");
+				const char* paramLabel = pStr.c_str();
+				const char* hintStr = hStr.c_str();
 				if (node->ConditionType == "HealthBelow")
 				{
 					pStr = BTTr("condition.hp_below", "Health Below (<):");
@@ -1732,7 +1740,7 @@ namespace World
 				if (g_EQSPreviewState.ConfigTab == 0)
 				{
 					std::vector<std::string> availableWeqs = Editor::AssetCatalog::PathsFor(EditorAssetKind::EQSQuery);
-					availableWeqs.insert(availableWeqs.begin(), "(None)");
+					availableWeqs.insert(availableWeqs.begin(), BTTr("action.eqs_weqs_none", "(无 / 未指定)"));
 					int currentWeqsIdx = -1;
 					for (size_t wi = 1; wi < availableWeqs.size(); ++wi)
 					{
@@ -1892,7 +1900,7 @@ namespace World
 							m_Dirty = true;
 						}
 						char itemLabel[96];
-						std::snprintf(itemLabel, sizeof(itemLabel), "[%s] W:%.1f Ideal:%.1f",
+						std::snprintf(itemLabel, sizeof(itemLabel), "[%s] 权重:%.1f 目标:%.1f",
 							item.Name.c_str(), item.Weight, item.IdealValue);
 						Wui::Label(ctx, { startX + labelW + 24.0f, cardY + 2.0f }, itemLabel,
 							item.Enabled ? theme.Text : theme.TextMuted, theme.FontSizeSmall);
@@ -1904,12 +1912,16 @@ namespace World
 							{
 								toMoveUpTest = static_cast<int>(t);
 							}
+							Wui::Tooltip(ctx, { startX + labelW + rowW - 60.0f, cardY, 26.0f, 20.0f },
+								BTTr("eqs.btn_move_up_tip", "上移规则优先级"));
 						}
 						if (Wui::Button(ctx, Wui::HashId((std::string("bt.eqs.t_del.") + std::to_string(t)).c_str()),
 							{ startX + labelW + rowW - 28.0f, cardY, 26.0f, 20.0f }, "x", theme))
 						{
 							toDeleteTest = static_cast<int>(t);
 						}
+						Wui::Tooltip(ctx, { startX + labelW + rowW - 28.0f, cardY, 26.0f, 20.0f },
+							BTTr("eqs.btn_delete_rule_tip", "删除此条战术规则"));
 
 						cardY += 24.0f;
 					}
@@ -1925,20 +1937,21 @@ namespace World
 						m_Dirty = true;
 					}
 
-					static const std::vector<std::string> kAddTestTypes = {
-						"+ Distance ",
-						"+ Trace ",
-						"+ Dot ",
-						"+ WallProximity ",
-						"+ Height ",
-						"+ Overlap ",
-						"+ FriendlyPenalty ",
-						"+ CoverReservation ",
-						"+ Scripted "
+					const std::vector<std::string> kAddTestTypes = {
+						BTTr("eqs.add_distance", "+ 作战距离测试 (Distance)"),
+						BTTr("eqs.add_trace", "+ 视线遮挡测试 (Trace LOS)"),
+						BTTr("eqs.add_dot", "+ 侧翼朝向夹角 (Dot Angle)"),
+						BTTr("eqs.add_wall", "+ 掩体贴墙距离 (Wall Proximity)"),
+						BTTr("eqs.add_height", "+ 高地地势优势 (Height)"),
+						BTTr("eqs.add_overlap", "+ 障碍物重叠剔除 (Overlap)"),
+						BTTr("eqs.add_friendly", "+ 友军间隔惩罚 (Friendly Penalty)"),
+						BTTr("eqs.add_cover_res", "+ 掩体锁定占位防挤 (Cover Reservation)"),
+						BTTr("eqs.add_script", "+ 自定义 Luau 脚本准则 (Custom Script)")
 					};
 					int addChoice = -1;
 					if (Wui::Combo(ctx, Wui::HashId((std::string("bt.eqs.add_test_combo.") + std::to_string(node->Id)).c_str()),
-						{ startX + labelW, cardY, inputW - 16.0f, 22.0f }, "+ Add Test to Pipeline", kAddTestTypes, addChoice, theme))
+						{ startX + labelW, cardY, inputW - 16.0f, 22.0f },
+						BTTr("action.eqs_add_test_hint", "+ 向战术管线添加测试准则..."), kAddTestTypes, addChoice, theme))
 					{
 						if (addChoice >= 0 && addChoice < static_cast<int>(kAddTestTypes.size()))
 						{
@@ -2077,7 +2090,7 @@ namespace World
 
 				int chosenScript = selectedScriptIdx;
 				if (Wui::Combo(ctx, Wui::HashId((std::string("bt.act.script_combo.") + std::to_string(node->Id)).c_str()),
-					{ startX + labelW, cardY, scriptInputW, 22.0f }, "Script Selection", scriptOptions, chosenScript, theme))
+					{ startX + labelW, cardY, scriptInputW, 22.0f }, BTTr("action.script_selection", "选择脚本文件"), scriptOptions, chosenScript, theme))
 				{
 					if (chosenScript >= 0 && chosenScript < static_cast<int>(scriptOptions.size()))
 					{
@@ -2264,7 +2277,7 @@ namespace World
 			}
 
 			if (Wui::Combo(ctx, Wui::HashId((std::string("bt.dec.key_combo.") + std::to_string(node->Id)).c_str()),
-				{ startX + labelW, cardY, inputW - 16.0f, 22.0f }, "Blackboard Key", bbKeyOptions, chosenKeyIdx, theme))
+				{ startX + labelW, cardY, inputW - 16.0f, 22.0f }, BTTr("decorator.key_placeholder", "选择黑板键"), bbKeyOptions, chosenKeyIdx, theme))
 			{
 				if (chosenKeyIdx >= 0 && chosenKeyIdx < static_cast<int>(bbKeyOptions.size()))
 				{
@@ -2309,7 +2322,7 @@ namespace World
 			};
 			int chosenAbort = std::clamp(static_cast<int>(node->AbortMode), 0, 3);
 			if (Wui::Combo(ctx, Wui::HashId((std::string("bt.dec.abort_combo.") + std::to_string(node->Id)).c_str()),
-				{ startX + labelW, cardY, inputW - 16.0f, 22.0f }, "Abort Policy", abortOptions, chosenAbort, theme))
+				{ startX + labelW, cardY, inputW - 16.0f, 22.0f }, BTTr("decorator.abort_placeholder", "选择中断策略"), abortOptions, chosenAbort, theme))
 			{
 				node->AbortMode = static_cast<Gameplay::FlowAbortMode>(chosenAbort);
 				m_Dirty = true;
@@ -2337,7 +2350,7 @@ namespace World
 			};
 			int chosenPol = (node->FloatParam > 0.5f) ? 1 : 0;
 			if (Wui::Combo(ctx, Wui::HashId((std::string("bt.par.pol_combo.") + std::to_string(node->Id)).c_str()),
-				{ startX + labelW, cardY, inputW - 16.0f, 22.0f }, "Completion Policy", parPolicies, chosenPol, theme))
+				{ startX + labelW, cardY, inputW - 16.0f, 22.0f }, BTTr("parallel.policy_placeholder", "选择完成策略"), parPolicies, chosenPol, theme))
 			{
 				node->FloatParam = static_cast<float>(chosenPol);
 				m_Dirty = true;
@@ -2514,6 +2527,23 @@ void BehaviorTreeEditorPanel::RenderBlackboard(Wui::WuiContext& ctx, const Wui::
 			"ArrayString"
 		};
 
+		static const std::vector<std::string> kBlackboardTypeLabels = {
+			"Float (浮点数)",
+			"Int (整型)",
+			"Bool (布尔)",
+			"String (字符串)",
+			"Vector3 (三维向量)",
+			"Vector2 (二维向量)",
+			"Vector4 (四维向量)",
+			"Entity (实体引用)",
+			"Double (双精度)",
+			"ArrayVector3 (三维向量数组)",
+			"ArrayEntity (实体数组)",
+			"ArrayFloat (浮点数组)",
+			"ArrayInt (整型数组)",
+			"ArrayString (字符串数组)"
+		};
+
 		int toDeleteIdx = -1;
 		const std::string delBtnText = BTTr("blackboard.btn_del", "Delete");
 		for (int i = 0; i < static_cast<int>(m_BlackboardKeys.size()); ++i)
@@ -2539,7 +2569,8 @@ void BehaviorTreeEditorPanel::RenderBlackboard(Wui::WuiContext& ctx, const Wui::
 			if (typeIdx < 0) typeIdx = 0;
 
 			if (Wui::Combo(ctx, Wui::HashId((std::string("bt.bb.t.") + std::to_string(i)).c_str()),
-				{ rowRect.X + colKeyW + 4.0f, curY + 2.0f, colTypeW - 8.0f, 22.0f }, "Type", kBlackboardTypes, typeIdx, theme))
+				{ rowRect.X + colKeyW + 4.0f, curY + 2.0f, colTypeW - 8.0f, 22.0f },
+				BTTr("blackboard.type_placeholder", "选择数据类型"), kBlackboardTypeLabels, typeIdx, theme))
 			{
 				if (typeIdx >= 0 && typeIdx < static_cast<int>(kBlackboardTypes.size()))
 				{
@@ -2707,7 +2738,7 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 		{
 			bt.TargetEntity = 0;
 			host.MarkDocumentDirty();
-			m_StatusFeedback = "(TargetEntity = 0)";
+			m_StatusFeedback = BTTr("debugger.target_entity_zero", "目标实体为空 (TargetEntity = 0)");
 		}
 
 		curY += 28.0f;
@@ -3011,7 +3042,7 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 
 				// Rule Button in middle
 				const float btnX = checkX + 18.0f + 6.0f;
-				const float btnW = std::max(60.0f, badgeX - btnX - 6.0f);
+				const float btnW = std::max(30.0f, badgeX - btnX - 6.0f);
 
 				Wui::WuiTheme itemBtnTheme = theme;
 				if (isSelected)
@@ -3508,9 +3539,11 @@ void BehaviorTreeEditorPanel::RenderLiveDebugger(Wui::WuiContext& ctx, const Wui
 					float scoreVal = (ri < inspectCand.TestScores.size()) ? inspectCand.TestScores[ri] : 0.0f;
 					float rawVal = (ri < inspectCand.TestRawValues.size()) ? inspectCand.TestRawValues[ri] : 0.0f;
 
-					char ruleBreakdown[128];
-					std::snprintf(ruleBreakdown, sizeof(ruleBreakdown), "- %s: 读数 %.1f | 得分 +%.2f",
-						rule.Name.c_str(), rawVal, scoreVal);
+					char rawBuf[32], scoreBuf[32];
+					std::snprintf(rawBuf, sizeof(rawBuf), "%.1f", rawVal);
+					std::snprintf(scoreBuf, sizeof(scoreBuf), "%.2f", scoreVal);
+					std::string ruleBreakdown = BTFmt("eqs.breakdown_row", "- {name}: 读数 {raw} | 得分 +{score}",
+						{{"name", rule.Name}, {"raw", rawBuf}, {"score", scoreBuf}});
 					Wui::Label(ctx, { rightStartX + 12.0f, by },
 						Wui::EllipsizeMiddleToWidth(ctx, ruleBreakdown, rightW - 24.0f, theme.FontSizeSmall), theme.Text, theme.FontSizeSmall);
 					by += 18.0f;
