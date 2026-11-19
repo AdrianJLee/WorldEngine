@@ -10,8 +10,8 @@
   "panel.particle_editor.bar_new_tip": "新建特效资产 (.wvfx)",
   "panel.particle_editor.bar_save": "保存",
   "panel.particle_editor.bar_save_tip": "保存特效资产 (.wvfx) [Ctrl+S]",
-  "panel.particle_editor.bar_undo": "撤销 (Ctrl+Z)",
-  "panel.particle_editor.bar_redo": "重做 (Ctrl+Y)",
+  "panel.particle_editor.bar_undo": "撤销",
+  "panel.particle_editor.bar_redo": "重做",
   "panel.particle_editor.bar_scratch_menu": "自定义模块菜单 ▼",
   "panel.particle_editor.bar_scratch_tip": "打开工程 Slang 代码草稿模块清单",
   "panel.particle_editor.mode_visual_active": "[视口与模块栈]",
@@ -115,5 +115,7 @@
   "panel.particle_editor.lbl_cull_mode": "几何剔除模式:",
   "panel.particle_editor.mode_constant": "常量 (Constant)",
   "panel.particle_editor.mode_random": "随机范围 (Random)",
-  "panel.particle_editor.mode_curve": "曲线 (Curve)"
+  "panel.particle_editor.mode_curve": "曲线 (Curve)",
+  "panel.particle_editor.bar_undo_tip": "撤销操作 (Ctrl+Z)",
+  "panel.particle_editor.bar_redo_tip": "重做操作 (Ctrl+Y)"
 }

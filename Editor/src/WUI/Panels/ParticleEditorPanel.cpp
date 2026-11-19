@@ -43,92 +43,174 @@ namespace World
 	static std::string LocalizeParamName(const std::string& name)
 	{
 		static const std::unordered_map<std::string, const char*> s_ParamTranslations = {
-			{ "ConeAngle", "圆锥半角 (ConeAngle)" },
-			{ "ConeRadius", "底面半径 (ConeRadius)" },
-			{ "InitialSpeed", "初始速度 (InitialSpeed)" },
-			{ "SpeedVariance", "速度随机差 (SpeedVariance)" },
-			{ "SphereRadius", "球体半径 (SphereRadius)" },
-			{ "OutwardSpeed", "外向辐射速度 (OutwardSpeed)" },
-			{ "BoxExtents", "盒体半尺寸 (BoxExtents)" },
-			{ "Speed", "基础速度 (Speed)" },
-			{ "Gravity", "重力加速度 (Gravity)" },
-			{ "LinearDrag", "空气阻力 (LinearDrag)" },
-			{ "NoiseStrength", "扰动强度 (NoiseStrength)" },
-			{ "NoiseFrequency", "扰动频率 (NoiseFrequency)" },
-			{ "AttractorCenter", "引力中心 (AttractorCenter)" },
-			{ "AttractorStrength", "引力强度 (AttractorStrength)" },
-			{ "MinDistance", "奇异点最小距离 (MinDistance)" },
-			{ "VortexAxis", "旋涡轴向 (VortexAxis)" },
-			{ "VortexStrength", "旋涡角速度 (VortexStrength)" },
-			{ "SpeedDamping", "速度衰减 (SpeedDamping)" },
-			{ "CustomGain", "增益系数 (CustomGain)" },
-			{ "SpawnRate", "发射速率 (SpawnRate)" },
-			{ "MaxParticles", "最大粒子数 (MaxParticles)" },
-			{ "SpawnCount", "爆发粒子数 (SpawnCount)" },
-			{ "SpawnTime", "触发时刻 (SpawnTime)" },
-			{ "Lifetime", "生命周期 (Lifetime)" },
-			{ "SizeStart", "初始尺寸 (SizeStart)" },
-			{ "SizeEnd", "消散尺寸 (SizeEnd)" },
-			{ "ColorStart", "初始颜色 (ColorStart)" },
-			{ "ColorEnd", "消散颜色 (ColorEnd)" },
-			{ "RotationSpeed", "旋转速度 (RotationSpeed)" },
-			{ "InitialRotation", "初始角度 (InitialRotation)" },
-			{ "UpwardBuoyancy", "向上热浮力 (UpwardBuoyancy)" },
-			{ "ConeExpansion", "扩散系数 (ConeExpansion)" },
-			{ "ExpansionSpeed", "扩散速度 (ExpansionSpeed)" },
-			{ "MaxRadius", "最大半径 (MaxRadius)" },
-			{ "DissipationRate", "衰减率 (DissipationRate)" },
-			{ "TilesX", "序列帧列数 (TilesX)" },
-			{ "TilesY", "序列帧行数 (TilesY)" },
-			{ "FPS", "播放帧率 (FPS)" },
-			{ "AnimationMode", "动画模式 (AnimationMode)" },
-			{ "BlendMode", "混合模式 (BlendMode)" },
-			{ "FacingMode", "朝向模式 (FacingMode)" },
-			{ "EmissiveBoost", "自发光增益 (EmissiveBoost)" },
-			{ "RingRadius", "圆环半径 (RingRadius)" },
-			{ "BeamStart", "光束起点 (BeamStart)" },
-			{ "BeamEnd", "光束终点 (BeamEnd)" },
-			{ "JitterStrength", "抖动幅度 (JitterStrength)" },
-			{ "JitterFreq", "抖动频率 (JitterFreq)" },
-			{ "StartScale", "初始缩放 (StartScale)" },
-			{ "EndScale", "最终缩放 (EndScale)" },
-			{ "OrbitSpeed", "公转速度 (OrbitSpeed)" },
-			{ "OrbitAxis", "公转轴 (OrbitAxis)" },
-			{ "OrbitCenter", "公转中心 (OrbitCenter)" },
-			{ "JitterSpeed", "抖动速度 (JitterSpeed)" }
+			{ "ConeAngle", "圆锥半角" },
+			{ "ConeRadius", "底面半径" },
+			{ "InitialSpeed", "初始速度" },
+			{ "SpeedVariance", "速度随机差" },
+			{ "SphereRadius", "球体半径" },
+			{ "OutwardSpeed", "外向辐射速度" },
+			{ "BoxExtents", "盒体半尺寸" },
+			{ "Speed", "基础速度" },
+			{ "Gravity", "重力加速度" },
+			{ "LinearDrag", "空气阻力" },
+			{ "NoiseStrength", "扰动强度" },
+			{ "NoiseFrequency", "扰动频率" },
+			{ "AttractorCenter", "引力中心" },
+			{ "AttractorStrength", "引力强度" },
+			{ "MinDistance", "奇异点最小距离" },
+			{ "VortexAxis", "旋涡轴向" },
+			{ "VortexStrength", "旋涡角速度" },
+			{ "SpeedDamping", "速度衰减" },
+			{ "CustomGain", "增益系数" },
+			{ "SpawnRate", "发射速率" },
+			{ "MaxParticles", "最大粒子数" },
+			{ "SpawnCount", "爆发粒子数" },
+			{ "SpawnTime", "触发时刻" },
+			{ "Lifetime", "生命周期" },
+			{ "SizeStart", "初始尺寸" },
+			{ "SizeEnd", "消散尺寸" },
+			{ "ColorStart", "初始颜色" },
+			{ "ColorEnd", "消散颜色" },
+			{ "RotationSpeed", "旋转速度" },
+			{ "InitialRotation", "初始角度" },
+			{ "UpwardBuoyancy", "向上热浮力" },
+			{ "ConeExpansion", "扩散系数" },
+			{ "ExpansionSpeed", "扩散速度" },
+			{ "MaxRadius", "最大半径" },
+			{ "DissipationRate", "衰减率" },
+			{ "TilesX", "序列帧列数" },
+			{ "TilesY", "序列帧行数" },
+			{ "FPS", "播放帧率" },
+			{ "AnimationMode", "动画模式" },
+			{ "BlendMode", "混合模式" },
+			{ "FacingMode", "朝向模式" },
+			{ "EmissiveBoost", "自发光增益" },
+			{ "RingRadius", "圆环半径" },
+			{ "BeamStart", "光束起点" },
+			{ "BeamEnd", "光束终点" },
+			{ "JitterStrength", "抖动幅度" },
+			{ "JitterFreq", "抖动频率" },
+			{ "StartScale", "初始缩放" },
+			{ "EndScale", "最终缩放" },
+			{ "OrbitSpeed", "公转速度" },
+			{ "OrbitAxis", "公转轴向" },
+			{ "OrbitCenter", "公转中心" },
+			{ "JitterSpeed", "抖动速度" }
 		};
 
 		auto it = s_ParamTranslations.find(name);
 		return (it != s_ParamTranslations.end()) ? it->second : name;
 	}
 
+	static std::string LocalizeParamTooltip(const std::string& name, const std::string& originalTooltip)
+	{
+		static const std::unordered_map<std::string, const char*> s_Tooltips = {
+			{ "ConeAngle", "圆锥顶点发散半角 (ConeAngle)" },
+			{ "ConeRadius", "圆锥底面圆盘初始发射半径 (ConeRadius)" },
+			{ "InitialSpeed", "粒子沿法线发射的基础初速度 (InitialSpeed)" },
+			{ "SpeedVariance", "发射速度随机浮动范围 (SpeedVariance)" },
+			{ "SphereRadius", "球体空间生成半径 (SphereRadius)" },
+			{ "OutwardSpeed", "自球心向外的径向初速度 (OutwardSpeed)" },
+			{ "BoxExtents", "生成盒体长宽高半尺寸 [X, Y, Z] (BoxExtents)" },
+			{ "Speed", "基础发射推进速度 (Speed)" },
+			{ "Gravity", "三维重力加速度向量 [Gx, Gy, Gz] (Gravity)" },
+			{ "LinearDrag", "空气阻尼阻力系数 (LinearDrag)" },
+			{ "NoiseStrength", "3D 卷曲湍流扰动力场强度 (NoiseStrength)" },
+			{ "NoiseFrequency", "空间采样频率波长尺度 (NoiseFrequency)" },
+			{ "AttractorCenter", "引力吸引源几何中心三维坐标 (AttractorCenter)" },
+			{ "AttractorStrength", "引力加速度强度 (AttractorStrength)" },
+			{ "MinDistance", "奇异点最小保护距离 (MinDistance)" },
+			{ "VortexAxis", "龙卷风旋涡旋转中心轴向 (VortexAxis)" },
+			{ "VortexStrength", "旋涡切向角速度强度 (VortexStrength)" },
+			{ "SpeedDamping", "速度衰减阻尼系数 (SpeedDamping)" },
+			{ "SpawnRate", "每秒持续发射的粒子数量 (SpawnRate)" },
+			{ "MaxParticles", "该发射器允许同时存活的最大粒子数量上限 (MaxParticles)" },
+			{ "SpawnCount", "单次爆发瞬间释放的粒子数量 (SpawnCount)" },
+			{ "SpawnTime", "触发爆发发射的时间点 (SpawnTime)" },
+			{ "Lifetime", "粒子存活基础生命周期 (Lifetime)" },
+			{ "SizeStart", "粒子生成时的初始渲染尺寸 (SizeStart)" },
+			{ "SizeEnd", "粒子消亡时的最终渲染尺寸 (SizeEnd)" },
+			{ "ColorStart", "粒子生成时的初始颜色与透明度 (ColorStart)" },
+			{ "ColorEnd", "粒子生命周期结束时的消散颜色与透明度 (ColorEnd)" },
+			{ "RotationSpeed", "粒子绕视线朝向的旋转角速度 (RotationSpeed)" },
+			{ "InitialRotation", "粒子生成时的初始旋转角度 (InitialRotation)" },
+			{ "UpwardBuoyancy", "热空气上升浮力加速度 (UpwardBuoyancy)" },
+			{ "ConeExpansion", "火焰热流扩散角系数 (ConeExpansion)" },
+			{ "ExpansionSpeed", "冲击波向外扩散膨胀速率 (ExpansionSpeed)" },
+			{ "MaxRadius", "冲击波最终允许扩散的最大外环半径 (MaxRadius)" },
+			{ "DissipationRate", "冲击波不透明度衰减速率 (DissipationRate)" },
+			{ "TilesX", "贴图图集序列帧水平列数 (TilesX)" },
+			{ "TilesY", "贴图图集序列帧垂直行数 (TilesY)" },
+			{ "FPS", "序列帧动画播放速率 (FPS)" },
+			{ "AnimationMode", "动画模式 (0: 循环播放, 1: 随生命周期单次播放)" },
+			{ "BlendMode", "颜色混合模式 (0: AlphaBlend 混合, 1: Additive 叠加)" },
+			{ "FacingMode", "广告牌朝向模式 (0: 始终面向摄像机, 1: 锁定水平朝向)" },
+			{ "EmissiveBoost", "自发光 HDR 亮度强度乘数 (EmissiveBoost)" },
+			{ "RingRadius", "圆环发射几何半径 (RingRadius)" }
+		};
+
+		auto it = s_Tooltips.find(name);
+		if (it != s_Tooltips.end()) return it->second;
+		return originalTooltip.empty() ? name : originalTooltip;
+	}
+
 	static std::string LocalizeModuleName(const std::string& id, const std::string& defaultName)
 	{
 		static const std::unordered_map<std::string, const char*> s_ModuleNames = {
-			{ "mod.emitter.rate", "基础发射速率 (Spawn Rate)" },
-			{ "mod.emitter.burst", "瞬时爆发粒子 (Spawn Burst)" },
-			{ "mod.spawn.init", "粒子属性初始化 (Initialize Particle)" },
+			{ "mod.emitter.spawn_rate", "基础发射速率 (Spawn Rate)" },
+			{ "mod.emitter.spawn_burst", "瞬时爆发粒子 (Spawn Burst)" },
+			{ "mod.spawn.init_particle", "粒子属性初始化 (Initialize Particle)" },
 			{ "mod.spawn.cone", "圆锥范围生成 (Cone Spawn)" },
 			{ "mod.spawn.sphere", "球体范围生成 (Sphere Spawn)" },
 			{ "mod.spawn.box", "盒体范围生成 (Box Spawn)" },
-			{ "mod.spawn.ring", "圆环范围生成 (Ring Spawn)" },
 			{ "mod.spawn.point", "单点位置生成 (Point Spawn)" },
-			{ "mod.update.scale", "随寿命缩放尺寸 (Scale Over Life)" },
-			{ "mod.update.color", "随寿命颜色过渡 (Color Over Life)" },
-			{ "mod.update.rotation", "随寿命旋转角速度 (Rotation Over Life)" },
-			{ "mod.update.shockwave", "冲击波扩散衰减 (Shockwave Expansion)" },
+			{ "mod.spawn.ring", "圆环范围生成 (Ring Spawn)" },
+			{ "mod.spawn.beam", "能量光束生成 (Beam Spawn)" },
 			{ "mod.update.gravity", "重力加速力场 (Gravity Force)" },
 			{ "mod.update.drag", "空气阻尼阻力 (Linear Drag)" },
-			{ "mod.update.curl", "3D 卷曲旋涡扰动 (Curl Noise)" },
-			{ "mod.update.vortex", "龙卷旋风力场 (Vortex Tornado)" },
+			{ "mod.update.curl_noise", "3D 卷曲扰动 (Curl Noise)" },
 			{ "mod.update.attractor", "点引力吸引源 (Point Attractor)" },
-			{ "mod.update.solve", "动力学解算推进 (Solve Velocity)" },
+			{ "mod.update.vortex", "旋涡力场 (Vortex)" },
+			{ "mod.update.vortex_tornado", "龙卷旋风力场 (Vortex Tornado)" },
+			{ "mod.update.solve_velocity", "动力学解算推进 (Solve Velocity)" },
+			{ "mod.update.scale_over_life", "随寿命缩放尺寸 (Scale Over Life)" },
+			{ "mod.update.color_over_life", "随寿命颜色过渡 (Color Over Life)" },
+			{ "mod.update.rotation_over_life", "随寿命旋转角速度 (Rotation Over Life)" },
+			{ "mod.update.shockwave_expansion", "冲击波扩散衰减 (Shockwave Expansion)" },
+			{ "mod.update.orbit", "公转环绕力场 (Orbit)" },
+			{ "mod.update.jitter", "随机抖动位移 (Jitter)" },
 			{ "mod.render.sprite", "精灵图渲染器 (Sprite Renderer)" },
-			{ "mod.render.flipbook", "序列帧动画渲染 (SubUV Flipbook)" }
+			{ "mod.render.flipbook", "序列帧动画渲染 (SubUV Flipbook)" },
+			// Also match by defaultName / English title:
+			{ "Spawn Rate", "基础发射速率 (Spawn Rate)" },
+			{ "Spawn Burst", "瞬时爆发粒子 (Spawn Burst)" },
+			{ "Initialize Particle", "粒子属性初始化 (Initialize Particle)" },
+			{ "Cone Spawn", "圆锥范围生成 (Cone Spawn)" },
+			{ "Sphere Spawn", "球体范围生成 (Sphere Spawn)" },
+			{ "Box Spawn", "盒体范围生成 (Box Spawn)" },
+			{ "Point Spawn", "单点位置生成 (Point Spawn)" },
+			{ "Ring Spawn", "圆环范围生成 (Ring Spawn)" },
+			{ "Beam Spawn", "能量光束生成 (Beam Spawn)" },
+			{ "Gravity Force", "重力加速力场 (Gravity Force)" },
+			{ "Linear Drag", "空气阻尼阻力 (Linear Drag)" },
+			{ "Curl Noise Turbulence", "3D 卷曲扰动 (Curl Noise)" },
+			{ "Curl Noise", "3D 卷曲扰动 (Curl Noise)" },
+			{ "Point Attractor", "点引力吸引源 (Point Attractor)" },
+			{ "Vortex Tornado", "龙卷旋风力场 (Vortex Tornado)" },
+			{ "Solve Velocity", "动力学解算推进 (Solve Velocity)" },
+			{ "Scale Over Life", "随寿命缩放尺寸 (Scale Over Life)" },
+			{ "Color Over Life", "随寿命颜色过渡 (Color Over Life)" },
+			{ "Rotation Over Life", "随寿命旋转角速度 (Rotation Over Life)" },
+			{ "Shockwave Expansion", "冲击波扩散衰减 (Shockwave Expansion)" },
+			{ "Sprite Renderer", "精灵图渲染器 (Sprite Renderer)" },
+			{ "SubUV Flipbook", "序列帧动画渲染 (SubUV Flipbook)" }
 		};
 
 		auto it = s_ModuleNames.find(id);
-		return (it != s_ModuleNames.end()) ? it->second : defaultName;
+		if (it != s_ModuleNames.end()) return it->second;
+		it = s_ModuleNames.find(defaultName);
+		if (it != s_ModuleNames.end()) return it->second;
+		return defaultName;
 	}
 
 	std::string ParticleEditorPanel::s_PendingOpenPath;
@@ -1336,22 +1418,22 @@ void ParticleEditorPanel::NewAsset()
 		tbX += 50.0f;
 
 		const bool canUndo = CanUndo();
-		const Wui::WuiRect undoBtn { tbX, barRect.Y + 6.0f, 48.0f, 24.0f };
-		Wui::Tooltip(ctx, undoBtn, canUndo ? "(Ctrl+Z)" : "Undo stack is empty");
-		if (Wui::Button(ctx, Wui::HashId("vfx.bar.undo"), undoBtn, VfxTr("bar_undo", "撤销 (Ctrl+Z)"), theme) && canUndo)
+		const Wui::WuiRect undoBtn { tbX, barRect.Y + 6.0f, 44.0f, 24.0f };
+		Wui::Tooltip(ctx, undoBtn, canUndo ? "撤销操作 (Ctrl+Z)" : "撤销栈为空");
+		if (Wui::Button(ctx, Wui::HashId("vfx.bar.undo"), undoBtn, VfxTr("bar_undo", "撤销"), theme) && canUndo)
 		{
 			Undo();
 		}
-		tbX += 52.0f;
+		tbX += 48.0f;
 
 		const bool canRedo = CanRedo();
-		const Wui::WuiRect redoBtn { tbX, barRect.Y + 6.0f, 48.0f, 24.0f };
-		Wui::Tooltip(ctx, redoBtn, canRedo ? "(Ctrl+Y / Ctrl+Shift+Z)" : "Redo stack is empty");
-		if (Wui::Button(ctx, Wui::HashId("vfx.bar.redo"), redoBtn, VfxTr("bar_redo", "重做 (Ctrl+Y)"), theme) && canRedo)
+		const Wui::WuiRect redoBtn { tbX, barRect.Y + 6.0f, 44.0f, 24.0f };
+		Wui::Tooltip(ctx, redoBtn, canRedo ? "重做操作 (Ctrl+Y)" : "重做栈为空");
+		if (Wui::Button(ctx, Wui::HashId("vfx.bar.redo"), redoBtn, VfxTr("bar_redo", "重做"), theme) && canRedo)
 		{
 			Redo();
 		}
-		tbX += 56.0f;
+		tbX += 48.0f;
 
 		// -------------------------------------------------------------------------
 		// -------------------------------------------------------------------------
@@ -4312,7 +4394,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		}
 		cy += 24.0f;
 
-		std::string capInfo = "Capacity: " + std::to_string(em.MaxParticles) + " | Rate: " + std::to_string(static_cast<int>(em.EmissionRate)) + "/s | Lifetime: " + std::to_string(em.Lifetime).substr(0, 3) + "s | Modules: " + std::to_string(em.Modules.size());
+		std::string capInfo = "最大容量: " + std::to_string(em.MaxParticles) + " | 发射率: " + std::to_string(static_cast<int>(em.EmissionRate)) + "/s | 寿命: " + std::to_string(em.Lifetime).substr(0, 3) + "s | 模块数: " + std::to_string(em.Modules.size());
 		Wui::Label(ctx, { inspectorRect.X + 12.0f, cy + 2.0f }, capInfo, theme.TextMuted, 9.5f);
 		cy += 24.0f;
 
@@ -5738,13 +5820,13 @@ Wui::Label(ctx, { hx, hy + 3.0f }, localizedModName, mod.Enabled ? theme.Text : 
 					}
 
 					const Wui::WuiRect labelRect { cardRect.X + 28.0f, fieldY, 80.0f, 20.0f };
-					Wui::Tooltip(ctx, labelRect, param.Tooltip.empty() ? param.Name : param.Tooltip);
+					Wui::Tooltip(ctx, labelRect, LocalizeParamTooltip(param.Name, param.Tooltip));
 					Wui::Label(ctx, { cardRect.X + 28.0f, fieldY + 3.0f }, LocalizeParamName(param.Name) + ":", theme.Text, 10.0f);
 				}
 				else
 				{
 					const Wui::WuiRect labelRect { cardRect.X + 28.0f, fieldY, 80.0f, 20.0f };
-					Wui::Tooltip(ctx, labelRect, param.Tooltip.empty() ? param.Name : param.Tooltip);
+					Wui::Tooltip(ctx, labelRect, LocalizeParamTooltip(param.Name, param.Tooltip));
 					Wui::Label(ctx, { cardRect.X + 28.0f, fieldY + 3.0f }, LocalizeParamName(param.Name) + ":", theme.TextMuted, 10.0f);
 				}
 
@@ -5802,7 +5884,7 @@ Wui::Label(ctx, { hx, hy + 3.0f }, localizedModName, mod.Enabled ? theme.Text : 
 				{
 					if (!param.SplitColor)
 					{
-						std::vector<std::string> modeOptions = { "Constant", "Random", "Curve" };
+						std::vector<std::string> modeOptions = { "常量", "随机", "曲线" };
 						int curMode = static_cast<int>(param.Mode);
 						const Wui::WuiRect modeComboRect { cardRect.X + cardRect.W - 96.0f, fieldY, 66.0f, 20.0f };
 						Wui::Tooltip(ctx, modeComboRect, "Select color evaluation mode (constant / random two-color / lifetime Bezier curves)");
@@ -5891,7 +5973,7 @@ Wui::Label(ctx, { hx, hy + 3.0f }, localizedModName, mod.Enabled ? theme.Text : 
 							theme.AxisZ,
 						theme.Text
 						};
-						std::vector<std::string> cModeOpts = { "Constant", "Random", "Curve" };
+						std::vector<std::string> cModeOpts = { "常量", "随机", "曲线" };
 
 						for (int c = 0; c < 4; ++c)
 						{
@@ -5954,7 +6036,7 @@ Wui::Label(ctx, { hx, hy + 3.0f }, localizedModName, mod.Enabled ? theme.Text : 
 				}
 				else if (param.Type == VfxParamType::Float)
 				{
-					std::vector<std::string> modeOptions = { "Constant", "Random", "Curve" };
+					std::vector<std::string> modeOptions = { "常量", "随机", "曲线" };
 				int curMode = static_cast<int>(param.Mode);
 					const Wui::WuiRect modeComboRect { cardRect.X + cardRect.W - 96.0f, fieldY, 66.0f, 20.0f };
 					Wui::Tooltip(ctx, modeComboRect, "Select parameter evaluation mode (constant / random range / lifetime curve)");
@@ -6014,7 +6096,7 @@ Wui::Label(ctx, { hx, hy + 3.0f }, localizedModName, mod.Enabled ? theme.Text : 
 				{
 					if (!param.SplitAxes)
 					{
-						std::vector<std::string> modeOptions = { "Constant", "Random", "Curve" };
+						std::vector<std::string> modeOptions = { "常量", "随机", "曲线" };
 					int curMode = static_cast<int>(param.Mode);
 						const Wui::WuiRect modeComboRect { cardRect.X + cardRect.W - 96.0f, fieldY, 66.0f, 20.0f };
 						Wui::Tooltip(ctx, modeComboRect, "Select vector evaluation mode (constant / random range / lifetime Bezier curves)");
