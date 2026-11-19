@@ -117,5 +117,19 @@
   "panel.particle_editor.mode_random": "随机范围 (Random)",
   "panel.particle_editor.mode_curve": "曲线 (Curve)",
   "panel.particle_editor.bar_undo_tip": "撤销操作 (Ctrl+Z)",
-  "panel.particle_editor.bar_redo_tip": "重做操作 (Ctrl+Y)"
+  "panel.particle_editor.bar_redo_tip": "重做操作 (Ctrl+Y)",
+  "panel.particle_editor.menu_new_scratch": "+ 新建代码模块草稿",
+  "panel.particle_editor.menu_manage_modules": "管理工程全部代码模块...",
+  "panel.particle_editor.menu_global_modules": "--- 工程全局自定义模块 ({count}) ---",
+  "panel.particle_editor.menu_no_modules": "(暂无自定义模块，点击上方新建)",
+  "panel.particle_editor.anim_mode_loop": "循环播放 (Looping FPS)",
+  "panel.particle_editor.anim_mode_lifetime": "随生命周期单次 (Lifetime One-Shot)",
+  "panel.particle_editor.blend_alpha": "透明混合 (AlphaBlend)",
+  "panel.particle_editor.blend_additive": "加色叠加 (Additive)",
+  "panel.particle_editor.blend_multiply": "正片叠底 (Multiply)",
+  "panel.particle_editor.blend_opaque": "完全不透明 (Opaque)",
+  "panel.particle_editor.facing_billboard": "面向摄像机 (Billboard)",
+  "panel.particle_editor.facing_horizontal": "水平贴地 (HorizontalQuad)",
+  "panel.particle_editor.facing_stretched": "沿速度拉伸 (StretchedVelocity)",
+  "panel.particle_editor.facing_quad2d": "2D平面朝向 (Quad2D)"
 }

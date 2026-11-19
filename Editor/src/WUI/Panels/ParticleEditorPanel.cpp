@@ -1886,7 +1886,7 @@ void ParticleEditorPanel::NewAsset()
 		float my = menuRect.Y + 6.0f;
 
 		const Wui::WuiRect newModItem { menuRect.X + 4.0f, my, menuRect.W - 8.0f, 22.0f };
-		if (Wui::Button(ctx, Wui::HashId("vfx.bar.mod.new"), newModItem, "+ New (Scratch Pad)", theme))
+		if (Wui::Button(ctx, Wui::HashId("vfx.bar.mod.new"), newModItem, VfxTr("menu_new_scratch", "+ 新建代码模块草稿"), theme))
 		{
 			m_CustomModuleMenuOpen = false;
 			OpenCustomModuleEditor("(Custom Slang)");
@@ -1895,20 +1895,20 @@ void ParticleEditorPanel::NewAsset()
 		my += 26.0f;
 
 		const Wui::WuiRect manageItem { menuRect.X + 4.0f, my, menuRect.W - 8.0f, 22.0f };
-		if (Wui::Button(ctx, Wui::HashId("vfx.bar.mod.manage"), manageItem, "Manage all project code modules...", theme))
+		if (Wui::Button(ctx, Wui::HashId("vfx.bar.mod.manage"), manageItem, VfxTr("menu_manage_modules", "管理工程全部代码模块..."), theme))
 		{
 			m_CustomModuleMenuOpen = false;
 			m_ViewMode = ParticleEditorViewMode::CustomModule;
 		}
 		my += 28.0f;
 
-		std::string modLabel = "--- Project Global Modules (" + std::to_string(m_ProjectCustomModules.size()) + ") ---";
+		std::string modLabel = VfxFmt("menu_global_modules", "--- 工程全局自定义模块 ({count}) ---", {{"count", std::to_string(m_ProjectCustomModules.size())}});
 		Wui::Label(ctx, { menuRect.X + 8.0f, my + 3.0f }, modLabel, theme.Accent, 9.5f);
 		my += 20.0f;
 
 		if (m_ProjectCustomModules.empty())
 		{
-			Wui::Label(ctx, { menuRect.X + 12.0f, my + 3.0f }, "(No project modules yet; click New above)", theme.TextMuted, 9.5f);
+			Wui::Label(ctx, { menuRect.X + 12.0f, my + 3.0f }, VfxTr("menu_no_modules", "(暂无自定义模块，点击上方新建)"), theme.TextMuted, 9.5f);
 		}
 		else
 		{
@@ -4013,7 +4013,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		ry += 26.0f;
 
 		Wui::Label(ctx, { rContent.X + 2.0f, ry + 3.0f }, "Execution stage:", theme.TextMuted, 10.0f);
-		static const std::vector<std::string> s_StageOpts = { "Update ", "Spawn " };
+		static const std::vector<std::string> s_StageOpts = { "动力学更新 (Update)", "粒子生成 (Spawn)" };
 		int stageIdx = (m_EditingCustomModule.Stage == VfxModuleStage::Spawn) ? 1 : 0;
 		if (Wui::Combo(ctx, Wui::HashId("vfx.sc.r_stage"), { pValX, ry, pValW, 20.0f }, "", s_StageOpts, stageIdx, theme))
 		{
@@ -4057,7 +4057,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		const Wui::WuiRect pNameRect { addParamBox.X + 6.0f, addParamBox.Y + 28.0f, 100.0f, 22.0f };
 		Wui::TextField(ctx, Wui::HashId("vfx.sc.newp_name"), pNameRect, m_NewParamNameBuffer, theme);
 
-		static const std::vector<std::string> s_ParamTypeOpts = { "Float", "Vec3", "Color" };
+		static const std::vector<std::string> s_ParamTypeOpts = { "浮点数 (Float)", "三维向量 (Vec3)", "颜色RGBA (Color)" };
 		const Wui::WuiRect pTypeRect { addParamBox.X + 110.0f, addParamBox.Y + 28.0f, 80.0f, 22.0f };
 		Wui::Combo(ctx, Wui::HashId("vfx.sc.newp_type"), pTypeRect, "", s_ParamTypeOpts, m_NewParamTypeIndex, theme);
 
@@ -4082,7 +4082,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		float bY = rightRect.Y + rightRect.H - bottomBtnsH + 6.0f;
 		const Wui::WuiRect saveModBtn { rightRect.X + 6.0f, bY, rightRect.W - 12.0f, 28.0f };
 		Wui::Tooltip(ctx, saveModBtn, "Slang compilation failed assets/vfx/modules/");
-		if (Wui::Button(ctx, Wui::HashId("vfx.sc.r_save_mod"), saveModBtn, "[Compile and save as project global module]", theme))
+		if (Wui::Button(ctx, Wui::HashId("vfx.sc.r_save_mod"), saveModBtn, "[编译并保存为工程全局模块]", theme))
 		{
 			doCompile();
 			if (m_CustomModuleCompileSuccess)
@@ -4096,7 +4096,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 
 		const Wui::WuiRect addEmBtn { rightRect.X + 6.0f, bY, rightRect.W - 12.0f, 28.0f };
 		Wui::Tooltip(ctx, addEmBtn, "Slang");
-		if (Wui::Button(ctx, Wui::HashId("vfx.sc.r_add_em"), addEmBtn, "[+ Attach to current emitter]", theme))
+		if (Wui::Button(ctx, Wui::HashId("vfx.sc.r_add_em"), addEmBtn, "[+ 附加至当前发射器图层]", theme))
 		{
 			AddModuleToSelectedEmitter(m_EditingCustomModule);
 			SyncSimulationFromAsset();
@@ -4106,7 +4106,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		bY += 32.0f;
 
 		const Wui::WuiRect backBtn { rightRect.X + 6.0f, bY, rightRect.W - 12.0f, 24.0f };
-		if (Wui::Button(ctx, Wui::HashId("vfx.sc.r_back"), backBtn, "Back to Viewport & Stack", theme))
+		if (Wui::Button(ctx, Wui::HashId("vfx.sc.r_back"), backBtn, "返回视口与模块栈工作台", theme))
 		{
 			m_ViewMode = ParticleEditorViewMode::Visual;
 		}
@@ -5708,10 +5708,10 @@ Wui::Label(ctx, { hx, hy + 3.0f }, localizedModName, mod.Enabled ? theme.Text : 
 
 			Wui::Label(ctx, { cardRect.X + 10.0f, fieldY + 3.0f }, "(Blend):", theme.TextMuted, 10.0f);
 			static const std::vector<std::string> s_RendBlendOpts = {
-				"(AlphaBlend)",
-				"(Additive)",
-				"(Multiply)",
-				"(Opaque)"
+				VfxTr("blend_alpha", "透明混合 (AlphaBlend)"),
+				VfxTr("blend_additive", "加色叠加 (Additive)"),
+				VfxTr("blend_multiply", "正片叠底 (Multiply)"),
+				VfxTr("blend_opaque", "完全不透明 (Opaque)")
 			};
 			int curBlendIdx = (em.Material.BlendMode == ParticleBlendMode::Additive) ? 1 :
 			                  ((em.Material.BlendMode == ParticleBlendMode::Multiply) ? 2 :
@@ -5732,10 +5732,10 @@ Wui::Label(ctx, { hx, hy + 3.0f }, localizedModName, mod.Enabled ? theme.Text : 
 
 			Wui::Label(ctx, { cardRect.X + 10.0f, fieldY + 3.0f }, "(Facing):", theme.TextMuted, 10.0f);
 			static const std::vector<std::string> s_RendFacingOpts = {
-				"(Billboard)",
-				"(HorizontalQuad)",
-				"(StretchedVelocity)",
-				"2D (Quad2D)"
+				VfxTr("facing_billboard", "面向摄像机 (Billboard)"),
+				VfxTr("facing_horizontal", "水平贴地 (HorizontalQuad)"),
+				VfxTr("facing_stretched", "沿速度拉伸 (StretchedVelocity)"),
+				VfxTr("facing_quad2d", "2D平面朝向 (Quad2D)")
 			};
 			int curFacingIdx = (em.FacingMode == ParticleRenderMode::HorizontalQuad) ? 1 :
 			                   ((em.FacingMode == ParticleRenderMode::StretchedVelocity) ? 2 :
@@ -5858,15 +5858,32 @@ Wui::Label(ctx, { hx, hy + 3.0f }, localizedModName, mod.Enabled ? theme.Text : 
 					std::vector<std::string> comboOpts;
 					if (param.Name == "BlendMode")
 					{
-						comboOpts = { "(AlphaBlend)", "(Additive)", "(Multiply)", "(Opaque)" };
+						comboOpts = {
+							VfxTr("blend_alpha", "透明混合 (AlphaBlend)"),
+							VfxTr("blend_additive", "加色叠加 (Additive)"),
+							VfxTr("blend_multiply", "正片叠底 (Multiply)"),
+							VfxTr("blend_opaque", "完全不透明 (Opaque)")
+						};
 					}
 					else if (param.Name == "FacingMode")
 					{
-						comboOpts = { "(Billboard)", "2D (Quad2D)", "(StretchedVelocity)", "(HorizontalQuad)" };
+						comboOpts = {
+							VfxTr("facing_billboard", "面向摄像机 (Billboard)"),
+							VfxTr("facing_horizontal", "水平贴地 (HorizontalQuad)"),
+							VfxTr("facing_stretched", "沿速度拉伸 (StretchedVelocity)"),
+							VfxTr("facing_quad2d", "2D平面朝向 (Quad2D)")
+						};
+					}
+					else if (param.Name == "AnimationMode")
+					{
+						comboOpts = {
+							VfxTr("anim_mode_loop", "循环播放 (Looping FPS)"),
+							VfxTr("anim_mode_lifetime", "随生命周期单次 (Lifetime One-Shot)")
+						};
 					}
 					else
 					{
-						comboOpts = { "Mode 0", "Mode 1", "Mode 2" };
+						comboOpts = { "模式 0", "模式 1", "模式 2" };
 					}
 
 				int selected = static_cast<int>(param.FloatVal);
@@ -6199,7 +6216,7 @@ Wui::Label(ctx, { hx, hy + 3.0f }, localizedModName, mod.Enabled ? theme.Text : 
 							theme.AxisY,
 						theme.AxisZ
 						};
-						std::vector<std::string> axisModeOpts = { "Constant", "Random", "Curve" };
+						std::vector<std::string> axisModeOpts = { "常量", "随机", "曲线" };
 
 						for (int a = 0; a < 3; ++a)
 						{
@@ -6293,7 +6310,7 @@ Wui::Label(ctx, { hx, hy + 3.0f }, localizedModName, mod.Enabled ? theme.Text : 
 		Wui::BarSurface(ctx, toolbar, theme.PanelHeader, theme.Border);
 
 		float cx = toolbar.X + 10.0f;
-		Wui::Label(ctx, { cx, toolbar.Y + 10.0f }, "Slang (Unified Slang Compute Shader)", theme.Accent, 11.5f);
+		Wui::Label(ctx, { cx, toolbar.Y + 10.0f }, "Slang 统一计算着色器", theme.Accent, 11.5f);
 		cx += 360.0f;
 
 		const Wui::WuiRect applyBtn { cx, toolbar.Y + 6.0f, 160.0f, 24.0f };
@@ -6306,7 +6323,7 @@ Wui::Label(ctx, { hx, hy + 3.0f }, localizedModName, mod.Enabled ? theme.Text : 
 
 		const Wui::WuiRect syncBtn { cx, toolbar.Y + 6.0f, 120.0f, 24.0f };
 		Wui::Tooltip(ctx, syncBtn, "Discard manual overrides and regenerate the unified shader from the module stack");
-		if (Wui::Button(ctx, Wui::HashId("vfx.slang.sync"), syncBtn, "[Loop] Generate from module stack", theme))
+		if (Wui::Button(ctx, Wui::HashId("vfx.slang.sync"), syncBtn, "[重构] 从模块栈重新生成", theme))
 		{
 			SyncSlangShaderFromModules();
 		}
@@ -6393,13 +6410,13 @@ Wui::Label(ctx, { hx, hy + 3.0f }, localizedModName, mod.Enabled ? theme.Text : 
 
 		const Wui::WuiRect syncBtn { cx, codeToolbar.Y + 6.0f, 120.0f, 24.0f };
 		Wui::Tooltip(ctx, syncBtn, "YAML");
-		if (Wui::Button(ctx, Wui::HashId("vfx.data.sync"), syncBtn, "[Loop] Regenerate from viewport", theme))
+		if (Wui::Button(ctx, Wui::HashId("vfx.data.sync"), syncBtn, "[重构] 从视口重新生成", theme))
 		{
 			SyncCodeFromAsset();
 		}
 		cx += 128.0f;
 
-		Wui::Label(ctx, { cx, codeToolbar.Y + 10.0f }, "Data Manifest", theme.TextMuted, 10.0f);
+		Wui::Label(ctx, { cx, codeToolbar.Y + 10.0f }, "数据清单配置", theme.TextMuted, 10.0f);
 
 		const Wui::WuiRect codeBox { rect.X, rect.Y + 40.0f, rect.W, rect.H - 40.0f };
 		Wui::BarSurface(ctx, codeBox, theme.ContentBg, theme.Border);
