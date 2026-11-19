@@ -111,7 +111,7 @@ namespace World
 		~ParticleEditorPanel() override;
 
 		const char* Id() const override { return "particle_editor"; }
-		const char* Title() const override { return "(WorldVFX Studio 2.0)"; }
+		const char* Title() const override { return m_PanelTitle.c_str(); }
 
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
 		void RequestPreviewCapture(const std::string& path) { m_PendingPreviewCapture = path; }
@@ -158,6 +158,7 @@ namespace World
 		ParticleEditorViewMode GetViewMode() const noexcept { return m_ViewMode; }
 
 	private:
+		std::string m_PanelTitle { "粒子特效编辑器 (WorldVFX 2.0)" };
 		void RefreshAvailableAssets();
 		void SyncSimulationFromAsset();
 		void StepSimulation(float dt);

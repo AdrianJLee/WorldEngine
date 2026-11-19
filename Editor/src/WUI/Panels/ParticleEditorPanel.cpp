@@ -1,5 +1,6 @@
 #include "wldpch.h"
 #include "WUI/Panels/ParticleEditorPanel.h"
+#include "World/WUI/WuiLocalization.h"
 #include "WUI/Language/SlangHighlight.h"
 #include "World/WUI/WuiCodeEditor.h"
 #include "World/Core/Application.h"
@@ -28,6 +29,108 @@
 
 namespace World
 {
+	static inline std::string VfxTr(std::string_view key, std::string_view fallback)
+	{
+		return Wui::Tr(std::string("panel.particle_editor.") + std::string(key), fallback);
+	}
+
+	static inline std::string VfxFmt(std::string_view key, std::string_view fallback,
+		const std::vector<std::pair<std::string_view, std::string_view>>& args)
+	{
+		return Wui::TrFormat(std::string("panel.particle_editor.") + std::string(key), fallback, args);
+	}
+
+	static std::string LocalizeParamName(const std::string& name)
+	{
+		static const std::unordered_map<std::string, const char*> s_ParamTranslations = {
+			{ "ConeAngle", "圆锥半角 (ConeAngle)" },
+			{ "ConeRadius", "底面半径 (ConeRadius)" },
+			{ "InitialSpeed", "初始速度 (InitialSpeed)" },
+			{ "SpeedVariance", "速度随机差 (SpeedVariance)" },
+			{ "SphereRadius", "球体半径 (SphereRadius)" },
+			{ "OutwardSpeed", "外向辐射速度 (OutwardSpeed)" },
+			{ "BoxExtents", "盒体半尺寸 (BoxExtents)" },
+			{ "Speed", "基础速度 (Speed)" },
+			{ "Gravity", "重力加速度 (Gravity)" },
+			{ "LinearDrag", "空气阻力 (LinearDrag)" },
+			{ "NoiseStrength", "扰动强度 (NoiseStrength)" },
+			{ "NoiseFrequency", "扰动频率 (NoiseFrequency)" },
+			{ "AttractorCenter", "引力中心 (AttractorCenter)" },
+			{ "AttractorStrength", "引力强度 (AttractorStrength)" },
+			{ "MinDistance", "奇异点最小距离 (MinDistance)" },
+			{ "VortexAxis", "旋涡轴向 (VortexAxis)" },
+			{ "VortexStrength", "旋涡角速度 (VortexStrength)" },
+			{ "SpeedDamping", "速度衰减 (SpeedDamping)" },
+			{ "CustomGain", "增益系数 (CustomGain)" },
+			{ "SpawnRate", "发射速率 (SpawnRate)" },
+			{ "MaxParticles", "最大粒子数 (MaxParticles)" },
+			{ "SpawnCount", "爆发粒子数 (SpawnCount)" },
+			{ "SpawnTime", "触发时刻 (SpawnTime)" },
+			{ "Lifetime", "生命周期 (Lifetime)" },
+			{ "SizeStart", "初始尺寸 (SizeStart)" },
+			{ "SizeEnd", "消散尺寸 (SizeEnd)" },
+			{ "ColorStart", "初始颜色 (ColorStart)" },
+			{ "ColorEnd", "消散颜色 (ColorEnd)" },
+			{ "RotationSpeed", "旋转速度 (RotationSpeed)" },
+			{ "InitialRotation", "初始角度 (InitialRotation)" },
+			{ "UpwardBuoyancy", "向上热浮力 (UpwardBuoyancy)" },
+			{ "ConeExpansion", "扩散系数 (ConeExpansion)" },
+			{ "ExpansionSpeed", "扩散速度 (ExpansionSpeed)" },
+			{ "MaxRadius", "最大半径 (MaxRadius)" },
+			{ "DissipationRate", "衰减率 (DissipationRate)" },
+			{ "TilesX", "序列帧列数 (TilesX)" },
+			{ "TilesY", "序列帧行数 (TilesY)" },
+			{ "FPS", "播放帧率 (FPS)" },
+			{ "AnimationMode", "动画模式 (AnimationMode)" },
+			{ "BlendMode", "混合模式 (BlendMode)" },
+			{ "FacingMode", "朝向模式 (FacingMode)" },
+			{ "EmissiveBoost", "自发光增益 (EmissiveBoost)" },
+			{ "RingRadius", "圆环半径 (RingRadius)" },
+			{ "BeamStart", "光束起点 (BeamStart)" },
+			{ "BeamEnd", "光束终点 (BeamEnd)" },
+			{ "JitterStrength", "抖动幅度 (JitterStrength)" },
+			{ "JitterFreq", "抖动频率 (JitterFreq)" },
+			{ "StartScale", "初始缩放 (StartScale)" },
+			{ "EndScale", "最终缩放 (EndScale)" },
+			{ "OrbitSpeed", "公转速度 (OrbitSpeed)" },
+			{ "OrbitAxis", "公转轴 (OrbitAxis)" },
+			{ "OrbitCenter", "公转中心 (OrbitCenter)" },
+			{ "JitterSpeed", "抖动速度 (JitterSpeed)" }
+		};
+
+		auto it = s_ParamTranslations.find(name);
+		return (it != s_ParamTranslations.end()) ? it->second : name;
+	}
+
+	static std::string LocalizeModuleName(const std::string& id, const std::string& defaultName)
+	{
+		static const std::unordered_map<std::string, const char*> s_ModuleNames = {
+			{ "mod.emitter.rate", "基础发射速率 (Spawn Rate)" },
+			{ "mod.emitter.burst", "瞬时爆发粒子 (Spawn Burst)" },
+			{ "mod.spawn.init", "粒子属性初始化 (Initialize Particle)" },
+			{ "mod.spawn.cone", "圆锥范围生成 (Cone Spawn)" },
+			{ "mod.spawn.sphere", "球体范围生成 (Sphere Spawn)" },
+			{ "mod.spawn.box", "盒体范围生成 (Box Spawn)" },
+			{ "mod.spawn.ring", "圆环范围生成 (Ring Spawn)" },
+			{ "mod.spawn.point", "单点位置生成 (Point Spawn)" },
+			{ "mod.update.scale", "随寿命缩放尺寸 (Scale Over Life)" },
+			{ "mod.update.color", "随寿命颜色过渡 (Color Over Life)" },
+			{ "mod.update.rotation", "随寿命旋转角速度 (Rotation Over Life)" },
+			{ "mod.update.shockwave", "冲击波扩散衰减 (Shockwave Expansion)" },
+			{ "mod.update.gravity", "重力加速力场 (Gravity Force)" },
+			{ "mod.update.drag", "空气阻尼阻力 (Linear Drag)" },
+			{ "mod.update.curl", "3D 卷曲旋涡扰动 (Curl Noise)" },
+			{ "mod.update.vortex", "龙卷旋风力场 (Vortex Tornado)" },
+			{ "mod.update.attractor", "点引力吸引源 (Point Attractor)" },
+			{ "mod.update.solve", "动力学解算推进 (Solve Velocity)" },
+			{ "mod.render.sprite", "精灵图渲染器 (Sprite Renderer)" },
+			{ "mod.render.flipbook", "序列帧动画渲染 (SubUV Flipbook)" }
+		};
+
+		auto it = s_ModuleNames.find(id);
+		return (it != s_ModuleNames.end()) ? it->second : defaultName;
+	}
+
 	std::string ParticleEditorPanel::s_PendingOpenPath;
 
 
@@ -1139,7 +1242,7 @@ void ParticleEditorPanel::NewAsset()
 			// =========================================================================
 			// =========================================================================
 			EnsurePerEmitterState();
-
+			m_PanelTitle = VfxTr("title", "粒子特效编辑器 (WorldVFX Studio 2.0)");
 
 			m_OutlinerWidth = std::clamp(m_OutlinerWidth, 200.0f, 450.0f);
 			m_InspectorWidth = std::clamp(m_InspectorWidth, 260.0f, 520.0f);
@@ -1211,13 +1314,13 @@ void ParticleEditorPanel::NewAsset()
 		(void)host;
 		Wui::BarSurface(ctx, barRect, theme.PanelHeader, theme.Border);
 
-		Wui::Label(ctx, { barRect.X + 10.0f, barRect.Y + 9.0f }, "WorldVFX Studio 2.0", theme.Accent, 12.5f);
+		Wui::Label(ctx, { barRect.X + 10.0f, barRect.Y + 9.0f }, VfxTr("title", "粒子特效编辑器 (WorldVFX 2.0)"), theme.Accent, 12.5f);
 
 		float tbX = barRect.X + 225.0f;
 
 		const Wui::WuiRect newBtn { tbX, barRect.Y + 6.0f, 44.0f, 24.0f };
 		Wui::Tooltip(ctx, newBtn, "New VFX Asset");
-		if (Wui::Button(ctx, Wui::HashId("vfx.bar.new"), newBtn, "New", theme))
+		if (Wui::Button(ctx, Wui::HashId("vfx.bar.new"), newBtn, VfxTr("bar_new", "新建"), theme))
 		{
 			PushUndoSnapshot();
 			NewAsset();
@@ -1226,7 +1329,7 @@ void ParticleEditorPanel::NewAsset()
 
 		const Wui::WuiRect saveBtn { tbX, barRect.Y + 6.0f, 44.0f, 24.0f };
 		Wui::Tooltip(ctx, saveBtn, ".wvfx (Ctrl+S)");
-		if (Wui::Button(ctx, Wui::HashId("vfx.bar.save"), saveBtn, "Save", theme))
+		if (Wui::Button(ctx, Wui::HashId("vfx.bar.save"), saveBtn, VfxTr("bar_save", "保存"), theme))
 		{
 			SaveAsset();
 		}
@@ -1235,7 +1338,7 @@ void ParticleEditorPanel::NewAsset()
 		const bool canUndo = CanUndo();
 		const Wui::WuiRect undoBtn { tbX, barRect.Y + 6.0f, 48.0f, 24.0f };
 		Wui::Tooltip(ctx, undoBtn, canUndo ? "(Ctrl+Z)" : "Undo stack is empty");
-		if (Wui::Button(ctx, Wui::HashId("vfx.bar.undo"), undoBtn, "Undo (Z)", theme) && canUndo)
+		if (Wui::Button(ctx, Wui::HashId("vfx.bar.undo"), undoBtn, VfxTr("bar_undo", "撤销 (Ctrl+Z)"), theme) && canUndo)
 		{
 			Undo();
 		}
@@ -1244,7 +1347,7 @@ void ParticleEditorPanel::NewAsset()
 		const bool canRedo = CanRedo();
 		const Wui::WuiRect redoBtn { tbX, barRect.Y + 6.0f, 48.0f, 24.0f };
 		Wui::Tooltip(ctx, redoBtn, canRedo ? "(Ctrl+Y / Ctrl+Shift+Z)" : "Redo stack is empty");
-		if (Wui::Button(ctx, Wui::HashId("vfx.bar.redo"), redoBtn, "Redo (Y)", theme) && canRedo)
+		if (Wui::Button(ctx, Wui::HashId("vfx.bar.redo"), redoBtn, VfxTr("bar_redo", "重做 (Ctrl+Y)"), theme) && canRedo)
 		{
 			Redo();
 		}
@@ -1255,7 +1358,7 @@ void ParticleEditorPanel::NewAsset()
 		const float modMenuBtnW = 152.0f;
 		const Wui::WuiRect modMenuBtn { tbX, barRect.Y + 6.0f, modMenuBtnW, 24.0f };
 		Wui::Tooltip(ctx, modMenuBtn, "Slang scratch pad");
-		if (Wui::Button(ctx, Wui::HashId("vfx.bar.mod_menu"), modMenuBtn, "(Scratch Pad) ▼", theme))
+		if (Wui::Button(ctx, Wui::HashId("vfx.bar.mod_menu"), modMenuBtn, VfxTr("bar_scratch_menu", "自定义模块菜单 ▼"), theme))
 		{
 			m_CustomModuleMenuOpen = !m_CustomModuleMenuOpen;
 			if (m_CustomModuleMenuOpen)
@@ -1272,7 +1375,7 @@ void ParticleEditorPanel::NewAsset()
 		const Wui::WuiRect visualModeBtn { tbX, barRect.Y + 6.0f, visualBtnW, 24.0f };
 		Wui::Tooltip(ctx, visualModeBtn, "3D Viewport (Visual Modules Stack)");
 		if (Wui::Button(ctx, Wui::HashId("vfx.mode.visual"), visualModeBtn,
-			m_ViewMode == ParticleEditorViewMode::Visual ? "[Viewport & Stack]" : "  Viewport & Stack", theme))
+			m_ViewMode == ParticleEditorViewMode::Visual ? VfxTr("mode_visual_active", "[视口与模块栈]") : VfxTr("mode_visual", "  视口与模块栈"), theme))
 		{
 			m_ViewMode = ParticleEditorViewMode::Visual;
 		}
@@ -1282,7 +1385,7 @@ void ParticleEditorPanel::NewAsset()
 		const Wui::WuiRect scratchModeBtn { tbX, barRect.Y + 6.0f, scratchBtnW, 24.0f };
 		Wui::Tooltip(ctx, scratchModeBtn, "(Scratch Pad Code Studio)");
 		if (Wui::Button(ctx, Wui::HashId("vfx.mode.scratch"), scratchModeBtn,
-			m_ViewMode == ParticleEditorViewMode::CustomModule ? "[Code Module Editor]" : "  Code Module Editor", theme))
+			m_ViewMode == ParticleEditorViewMode::CustomModule ? VfxTr("mode_code_active", "[代码模块编辑器]") : VfxTr("mode_code", "  代码模块编辑器"), theme))
 		{
 			m_ViewMode = ParticleEditorViewMode::CustomModule;
 			RefreshProjectCustomModules();
@@ -1317,13 +1420,13 @@ void ParticleEditorPanel::NewAsset()
 
 		const Wui::WuiRect headRect { outlinerRect.X, outlinerRect.Y, outlinerRect.W, 28.0f };
 		Wui::BarSurface(ctx, headRect, theme.PanelHeader, theme.Border);
-		Wui::Label(ctx, { headRect.X + 8.0f, headRect.Y + 7.0f }, "(Outliner)", theme.Accent, 11.5f);
+		Wui::Label(ctx, { headRect.X + 8.0f, headRect.Y + 7.0f }, VfxTr("outliner_title", "发射器大纲"), theme.Accent, 11.5f);
 		std::string cntStr = "(" + std::to_string(m_Asset.Emitters.size()) + ")";
 		Wui::Label(ctx, { headRect.X + outlinerRect.W - 38.0f, headRect.Y + 7.0f }, cntStr, theme.TextMuted, 10.5f);
 
 
 		const Wui::WuiRect searchRect { outlinerRect.X + 6.0f, outlinerRect.Y + 32.0f, outlinerRect.W - 12.0f, 22.0f };
-		Wui::SearchField(ctx, Wui::HashId("vfx.outliner.search"), searchRect, m_FilterText, "Filter emitters... Q", theme);
+		Wui::SearchField(ctx, Wui::HashId("vfx.outliner.search"), searchRect, m_FilterText, VfxTr("search_hint", "搜索发射器... (Q)"), theme);
 
 
 		float toolY = outlinerRect.Y + 58.0f;
@@ -1332,7 +1435,7 @@ void ParticleEditorPanel::NewAsset()
 
 		const Wui::WuiRect newEmBtn { tx, toolY, 56.0f, 22.0f };
 		Wui::Tooltip(ctx, newEmBtn, "New");
-		if (Wui::Button(ctx, Wui::HashId("vfx.out.new"), newEmBtn, "+ New", theme))
+		if (Wui::Button(ctx, Wui::HashId("vfx.out.new"), newEmBtn, VfxTr("btn_new_emitter", "+ 新建"), theme))
 		{
 			m_NewEmitterMenuOpen = !m_NewEmitterMenuOpen;
 		}
@@ -1341,7 +1444,7 @@ void ParticleEditorPanel::NewAsset()
 
 		const Wui::WuiRect cloneBtn { tx, toolY, 44.0f, 22.0f };
 		Wui::Tooltip(ctx, cloneBtn, "Clone the selected emitter layer");
-		if (Wui::Button(ctx, Wui::HashId("vfx.out.clone"), cloneBtn, "Clone", theme))
+		if (Wui::Button(ctx, Wui::HashId("vfx.out.clone"), cloneBtn, VfxTr("btn_clone_emitter", "克隆"), theme))
 		{
 			CloneSelectedEmitter();
 		}
@@ -1351,7 +1454,7 @@ void ParticleEditorPanel::NewAsset()
 		const bool canDelete = (m_Asset.Emitters.size() > 1);
 		const Wui::WuiRect delBtn { tx, toolY, 44.0f, 22.0f };
 		Wui::Tooltip(ctx, delBtn, canDelete ? "Delete the selected emitter layer" : "At least one emitter layer is required");
-		if (Wui::Button(ctx, Wui::HashId("vfx.out.del"), delBtn, "Delete", theme) && canDelete)
+		if (Wui::Button(ctx, Wui::HashId("vfx.out.del"), delBtn, VfxTr("btn_delete_emitter", "删除"), theme) && canDelete)
 		{
 			DeleteSelectedEmitter();
 		}
@@ -1390,14 +1493,14 @@ void ParticleEditorPanel::NewAsset()
 				const char* Type;
 				const char* Tooltip;
 			} tEntries[] = {
-				{ "vfx.t.fount", "✦ Fountain", "Fountain", "Conical spray + gravity-driven parabolic flow" },
-				{ "vfx.t.fire", "✦ Flame", "Fire", "Thermal buoyancy + swirling micro-vortices + curl turbulence" },
-				{ "vfx.t.spark", "✦ Sparks", "Sparks", "Spherical burst + velocity-stretched orientation + high gravity" },
-				{ "vfx.t.smoke", "✦ Smoke", "Smoke", "Alpha blending + air drag + size expansion" },
-				{ "vfx.t.beam", "✦ Beam", "Beam", "High-density continuous linear emission + velocity stretch" },
-				{ "vfx.t.vortex", "✦ Vortex", "Vortex", "Central gravity well + strong swirl attractor" },
-				{ "vfx.t.burst", "✦ Burst Ring", "BurstRing", "Ground-aligned ring + single burst expansion" },
-				{ "vfx.t.empty", "✦ Empty", "Empty", "Clean baseline modular emitter" }
+				{ "vfx.t.fount", "✦ 喷泉水流", "Fountain", "圆锥喷洒 + 重力驱动抛物线水流" },
+				{ "vfx.t.fire", "✦ 炽热火焰", "Fire", "热浮力上升 + 微型旋涡扰动 + 卷曲湍流" },
+				{ "vfx.t.spark", "✦ 飞溅火星", "Sparks", "球形爆发 + 速度方向拉伸 + 高重力弹跳" },
+				{ "vfx.t.smoke", "✦ 浓厚烟尘", "Smoke", "透明度渐进混合 + 空气阻力 + 尺寸膨胀" },
+				{ "vfx.t.beam", "✦ 能量光束", "Beam", "高密度连续线性发射 + 速度方向拉伸" },
+				{ "vfx.t.vortex", "✦ 旋涡引力", "Vortex", "中心引力阱 + 强力旋流吸引源" },
+				{ "vfx.t.burst", "✦ 冲击光环", "BurstRing", "贴地水平圆环 + 单次爆发扩散衰减" },
+				{ "vfx.t.empty", "✦ 空白模板", "Empty", "纯净基础空白模块化发射器" }
 			};
 
 			float my = menuRect.Y + 6.0f;
@@ -1625,7 +1728,7 @@ void ParticleEditorPanel::NewAsset()
 		if (!m_ContextMenuOpen) return;
 
 
-		const Wui::WuiRect menuRect { m_ContextMenuPos.x, m_ContextMenuPos.y, 116.0f, 150.0f };
+		const Wui::WuiRect menuRect { m_ContextMenuPos.x, m_ContextMenuPos.y, 140.0f, 154.0f };
 		Wui::BarSurface(ctx, menuRect, theme.PanelHeader, theme.BorderStrong);
 
 
@@ -1640,7 +1743,7 @@ void ParticleEditorPanel::NewAsset()
 
 
 		float my = menuRect.Y + 4.0f;
-		menuBtn("vfx.ctx.rename", "Rename in place (F2)", my, [&]() {
+		menuBtn("vfx.ctx.rename", VfxTr("ctx_rename", "重命名 (F2)").c_str(), my, [&]() {
 			m_RenamingEmitterIndex = static_cast<int>(m_ContextMenuTargetEmitter);
 			if (m_ContextMenuTargetEmitter < m_Asset.Emitters.size())
 				std::snprintf(m_RenameBuffer, sizeof(m_RenameBuffer), "%s", m_Asset.Emitters[m_ContextMenuTargetEmitter].Name.c_str());
@@ -1648,35 +1751,35 @@ void ParticleEditorPanel::NewAsset()
 		my += 24.0f;
 
 
-		menuBtn("vfx.ctx.clone", "Clone emitter", my, [&]() {
+		menuBtn("vfx.ctx.clone", VfxTr("ctx_clone", "克隆发射器").c_str(), my, [&]() {
 			m_SelectedEmitterIndex = m_ContextMenuTargetEmitter;
 			CloneSelectedEmitter();
 		});
 		my += 24.0f;
 
 
-		menuBtn("vfx.ctx.solo", "(Solo)", my, [&]() {
+		menuBtn("vfx.ctx.solo", VfxTr("ctx_solo", "独奏 (Solo)").c_str(), my, [&]() {
 			if (m_ContextMenuTargetEmitter < m_EmitterSolo.size())
 				m_EmitterSolo[m_ContextMenuTargetEmitter] = !m_EmitterSolo[m_ContextMenuTargetEmitter];
 		});
 		my += 24.0f;
 
 
-		menuBtn("vfx.ctx.mute", "(Mute)", my, [&]() {
+		menuBtn("vfx.ctx.mute", VfxTr("ctx_mute", "静音 (Mute)").c_str(), my, [&]() {
 			if (m_ContextMenuTargetEmitter < m_EmitterMute.size())
 				m_EmitterMute[m_ContextMenuTargetEmitter] = !m_EmitterMute[m_ContextMenuTargetEmitter];
 		});
 		my += 24.0f;
 
 
-		menuBtn("vfx.ctx.up", "Move up one layer", my, [&]() {
+		menuBtn("vfx.ctx.up", VfxTr("ctx_move_up", "上移图层").c_str(), my, [&]() {
 			m_SelectedEmitterIndex = m_ContextMenuTargetEmitter;
 			MoveEmitterUp();
 		});
 		my += 24.0f;
 
 
-		menuBtn("vfx.ctx.del", "Delete emitter", my, [&]() {
+		menuBtn("vfx.ctx.del", VfxTr("ctx_delete", "删除发射器").c_str(), my, [&]() {
 			m_SelectedEmitterIndex = m_ContextMenuTargetEmitter;
 			DeleteSelectedEmitter();
 		});
@@ -2545,22 +2648,22 @@ void ParticleEditorPanel::NewAsset()
 
 		const Wui::WuiRect btnTop { vx, vy, viewBtnW, 22.0f };
 		Wui::Tooltip(ctx, btnTop, "XZ (Top View)");
-		if (Wui::Button(ctx, Wui::HashId("vfx.view.top"), btnTop, "Top", theme)) { m_OrbitYaw = 0.0f; m_OrbitPitch = 1.45f; }
+		if (Wui::Button(ctx, Wui::HashId("vfx.view.top"), btnTop, VfxTr("vp_top", "顶视"), theme)) { m_OrbitYaw = 0.0f; m_OrbitPitch = 1.45f; }
 		vx += viewBtnW + 3.0f;
 
 		const Wui::WuiRect btnFront { vx, vy, viewBtnW, 22.0f };
 		Wui::Tooltip(ctx, btnFront, "XY (Front View)");
-		if (Wui::Button(ctx, Wui::HashId("vfx.view.front"), btnFront, "Front", theme)) { m_OrbitYaw = 0.0f; m_OrbitPitch = 0.0f; }
+		if (Wui::Button(ctx, Wui::HashId("vfx.view.front"), btnFront, VfxTr("vp_front", "正视"), theme)) { m_OrbitYaw = 0.0f; m_OrbitPitch = 0.0f; }
 		vx += viewBtnW + 3.0f;
 
 		const Wui::WuiRect btnSide { vx, vy, viewBtnW, 22.0f };
 		Wui::Tooltip(ctx, btnSide, "ZY (Side View)");
-		if (Wui::Button(ctx, Wui::HashId("vfx.view.side"), btnSide, "Side", theme)) { m_OrbitYaw = 1.5708f; m_OrbitPitch = 0.0f; }
+		if (Wui::Button(ctx, Wui::HashId("vfx.view.side"), btnSide, VfxTr("vp_side", "侧视"), theme)) { m_OrbitYaw = 1.5708f; m_OrbitPitch = 0.0f; }
 		vx += viewBtnW + 4.0f;
 
 		const Wui::WuiRect modeBtn { vx, vy, 46.0f, 22.0f };
 		Wui::Tooltip(ctx, modeBtn, "Toggle lit/unlit display mode");
-		if (Wui::Button(ctx, Wui::HashId("vfx.view.mode"), modeBtn, (m_DisplayMode == ParticleViewportDisplayMode::Unlit ? "Unlit" : "Lit"), theme))
+		if (Wui::Button(ctx, Wui::HashId("vfx.view.mode"), modeBtn, (m_DisplayMode == ParticleViewportDisplayMode::Unlit ? VfxTr("vp_unlit", "无光") : VfxTr("vp_lit", "光照")), theme))
 		{
 			m_DisplayMode = (m_DisplayMode == ParticleViewportDisplayMode::Unlit ? ParticleViewportDisplayMode::Lit : ParticleViewportDisplayMode::Unlit);
 		}
@@ -2568,7 +2671,7 @@ void ParticleEditorPanel::NewAsset()
 
 		const Wui::WuiRect heatBtn { vx, vy, 60.0f, 22.0f };
 		Wui::Tooltip(ctx, heatBtn, "Overdraw");
-		if (Wui::Button(ctx, Wui::HashId("vfx.view.heatmap"), heatBtn, m_HeatmapMode ? "[Heatmap]" : "  Heatmap", theme))
+		if (Wui::Button(ctx, Wui::HashId("vfx.view.heatmap"), heatBtn, m_HeatmapMode ? VfxTr("vp_heatmap_on", "[热力图]") : VfxTr("vp_heatmap_off", "热力图"), theme))
 		{
 			m_HeatmapMode = !m_HeatmapMode;
 		}
@@ -2576,7 +2679,7 @@ void ParticleEditorPanel::NewAsset()
 
 		const Wui::WuiRect boundsBtn { vx, vy, 60.0f, 22.0f };
 		Wui::Tooltip(ctx, boundsBtn, "AABB");
-		if (Wui::Button(ctx, Wui::HashId("vfx.view.bounds"), boundsBtn, m_BoundsMode ? "[Bounding Box]" : "  Bounding Box", theme))
+		if (Wui::Button(ctx, Wui::HashId("vfx.view.bounds"), boundsBtn, m_BoundsMode ? VfxTr("vp_bounds_on", "[包围盒]") : VfxTr("vp_bounds_off", "包围盒"), theme))
 		{
 			m_BoundsMode = !m_BoundsMode;
 		}
@@ -2584,7 +2687,7 @@ void ParticleEditorPanel::NewAsset()
 
 		const Wui::WuiRect focusBtn { vx, vy, 44.0f, 22.0f };
 		Wui::Tooltip(ctx, focusBtn, "Focus viewport on the selected emitter (F)");
-		if (Wui::Button(ctx, Wui::HashId("vfx.view.focus"), focusBtn, "Focus", theme))
+		if (Wui::Button(ctx, Wui::HashId("vfx.view.focus"), focusBtn, VfxTr("vp_focus", "聚焦 (F)"), theme))
 		{
 			FocusSelectedEmitter();
 		}
@@ -2592,7 +2695,7 @@ void ParticleEditorPanel::NewAsset()
 
 		const Wui::WuiRect rstCamBtn { vx, vy, 64.0f, 22.0f };
 		Wui::Tooltip(ctx, rstCamBtn, "Reset viewport camera to the default position and angle");
-		if (Wui::Button(ctx, Wui::HashId("vfx.view.rstcam"), rstCamBtn, "Reset View", theme))
+		if (Wui::Button(ctx, Wui::HashId("vfx.view.rstcam"), rstCamBtn, VfxTr("vp_reset", "重置视角"), theme))
 		{
 			ResetCamera();
 		}
@@ -2602,34 +2705,34 @@ void ParticleEditorPanel::NewAsset()
 		Wui::WuiColor overdrawCol;
 		if (totalActiveParticles < 400)
 		{
-			overdrawAlert = "(Low)";
+			overdrawAlert = VfxTr("overdraw_low", "(低)");
 			overdrawCol = theme.Success;
 		}
 		else if (totalActiveParticles < 1200)
 		{
-			overdrawAlert = "(Moderate)";
+			overdrawAlert = VfxTr("overdraw_moderate", "(中等)");
 			overdrawCol = theme.Warning;
 		}
 		else
 		{
-			overdrawAlert = "(Critical)";
+			overdrawAlert = VfxTr("overdraw_critical", "(极高)");
 			overdrawCol = theme.Danger;
 		}
 
 		Wui::BarSurface(ctx, hudRect, theme.CardBg, theme.Border);
-		Wui::Label(ctx, { hudRect.X + 8.0f, hudRect.Y + 6.0f }, "3D VFX Viewport", theme.Accent, 11.5f);
+		Wui::Label(ctx, { hudRect.X + 8.0f, hudRect.Y + 6.0f }, VfxTr("hud_title", "3D 粒子视口"), theme.Accent, 11.5f);
 		Wui::Label(ctx, { hudRect.X + 8.0f, hudRect.Y + 22.0f },
-			"Active particles: " + std::to_string(totalActiveParticles) + " | Emitter layers: " + std::to_string(activeEmitterCount) + "/" + std::to_string(m_Asset.Emitters.size()) + "| DC:" + std::to_string(estDrawCalls),
+			"活跃粒子数: " + std::to_string(totalActiveParticles) + " | 发射器图层: " + std::to_string(activeEmitterCount) + "/" + std::to_string(m_Asset.Emitters.size()) + " | 批次:" + std::to_string(estDrawCalls),
 			theme.Text, 10.5f);
 		Wui::Label(ctx, { hudRect.X + 8.0f, hudRect.Y + 38.0f },
-			"Simulation time: " + std::to_string(m_SimTime).substr(0, 5) + "s | Heatmap: " + (m_HeatmapMode ? "[Enabled]" : "[Disabled]"),
+			"仿真时间: " + std::to_string(m_SimTime).substr(0, 5) + "s | Heatmap: " + (m_HeatmapMode ? "[已启用]" : "[已禁用]"),
 			theme.TextMuted, 10.0f);
 		Wui::Label(ctx, { hudRect.X + 8.0f, hudRect.Y + 54.0f },
-			"Overdraw :" + overdrawAlert, overdrawCol, 10.5f);
+			"重绘压力: " + overdrawAlert, overdrawCol, 10.5f);
 
 		Wui::BarSurface(ctx, hintBarRect, theme.CardBg, theme.Border);
 		Wui::Label(ctx, { hintBarRect.X + 8.0f, hintBarRect.Y + 3.0f },
-			"[RMB] Orbit | [MMB/Shift+RMB] Pan | [Wheel] Zoom | [LMB] Handles | [F] Focus",
+			VfxTr("vp_guide", "[右键拖拽] 环绕视角 | [中键/Shift+右键] 平移 | [滚轮] 缩放 | [左键] 拖动手柄 | [F] 聚焦"),
 			theme.TextMuted, 9.5f);
 	}
 
@@ -2982,7 +3085,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 
 		const Wui::WuiRect rBtn { tx, ty, 36.0f, 22.0f };
 		Wui::Tooltip(ctx, rBtn, "0 (Reset 0s)");
-		if (Wui::Button(ctx, Wui::HashId("vfx.vp.restart"), rBtn, "0s", theme))
+		if (Wui::Button(ctx, Wui::HashId("vfx.vp.restart"), rBtn, VfxTr("tl_reset", "0s"), theme))
 		{
 			SyncSimulationFromAsset();
 		}
@@ -2991,7 +3094,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 
 		const Wui::WuiRect backBtn { tx, ty, 50.0f, 22.0f };
 		Wui::Tooltip(ctx, backBtn, "Step back 1 frame (-16ms)");
-		if (Wui::Button(ctx, Wui::HashId("vfx.vp.back"), backBtn, "-16ms", theme))
+		if (Wui::Button(ctx, Wui::HashId("vfx.vp.back"), backBtn, VfxTr("tl_step_back", "-1帧"), theme))
 		{
 			float target = std::max(0.0f, m_SimTime - 0.0166f);
 			ScrubToTime(target);
@@ -3001,7 +3104,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 
 		const Wui::WuiRect pBtn { tx, ty, 48.0f, 22.0f };
 		Wui::Tooltip(ctx, pBtn, m_IsPlaying ? "(Pause)" : "(Play)");
-		if (Wui::Button(ctx, Wui::HashId("vfx.vp.play"), pBtn, m_IsPlaying ? "Pause" : "Play", theme))
+		if (Wui::Button(ctx, Wui::HashId("vfx.vp.play"), pBtn, m_IsPlaying ? VfxTr("tl_pause", "暂停") : VfxTr("tl_play", "播放"), theme))
 		{
 			m_IsPlaying = !m_IsPlaying;
 		}
@@ -3010,7 +3113,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 
 		const Wui::WuiRect stepBtn { tx, ty, 50.0f, 22.0f };
 		Wui::Tooltip(ctx, stepBtn, "Step forward 1 frame (+16ms)");
-		if (Wui::Button(ctx, Wui::HashId("vfx.vp.step"), stepBtn, "+16ms", theme))
+		if (Wui::Button(ctx, Wui::HashId("vfx.vp.step"), stepBtn, VfxTr("tl_step_forward", "+1帧"), theme))
 		{
 			m_IsPlaying = false;
 			StepSimulation(0.0166f);
@@ -3022,7 +3125,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		Wui::Label(ctx, { tx, ty + 4.0f }, timeStr, theme.Text, 10.5f);
 		tx += 80.0f;
 
-		Wui::Label(ctx, { tx, ty + 4.0f }, "Duration:", theme.TextMuted, 10.0f);
+		Wui::Label(ctx, { tx, ty + 4.0f }, VfxTr("tl_duration", "总时长:"), theme.TextMuted, 10.0f);
 		tx += 34.0f;
 		const Wui::WuiRect durBox { tx, ty + 1.0f, 54.0f, 20.0f };
 		Wui::Tooltip(ctx, durBox, "Drag or double-click to set the effect system duration / lifetime (seconds)");
@@ -3035,7 +3138,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 
 		const Wui::WuiRect loopBtn { tx, ty + 1.0f, 50.0f, 20.0f };
 		Wui::Tooltip(ctx, loopBtn, "Toggle between looping and one-shot playback");
-		if (Wui::Button(ctx, Wui::HashId("vfx.tl.loop"), loopBtn, m_Asset.Looping ? "[Loop]" : "[One-shot]", theme))
+		if (Wui::Button(ctx, Wui::HashId("vfx.tl.loop"), loopBtn, m_Asset.Looping ? VfxTr("tl_loop", "[循环]") : VfxTr("tl_oneshot", "[单次]"), theme))
 		{
 			PushUndoSnapshot();
 			m_Asset.Looping = !m_Asset.Looping;
@@ -3069,7 +3172,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 
 		const float curveHintW = 150.0f;
 		const Wui::WuiRect curveHintRect { timelineRect.X + timelineRect.W - curveHintW - 8.0f, ty, curveHintW, 22.0f };
-		Wui::Label(ctx, { curveHintRect.X + 4.0f, curveHintRect.Y + 4.0f }, "[Curve embedded in property card]", theme.TextMuted, 9.5f);
+		Wui::Label(ctx, { curveHintRect.X + 4.0f, curveHintRect.Y + 4.0f }, VfxTr("tl_curve_embedded", "[曲线已嵌入属性面板]"), theme.TextMuted, 9.5f);
 
 
 		float trackTopY = timelineRect.Y + 30.0f;
@@ -4052,7 +4155,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 	{
 		const Wui::WuiRect headRect { inspectorRect.X, inspectorRect.Y, inspectorRect.W, 28.0f };
 		Wui::BarSurface(ctx, headRect, theme.PanelHeader, theme.Border);
-		Wui::Label(ctx, { headRect.X + 8.0f, headRect.Y + 7.0f }, "VFX (System Overview)", theme.Accent, 11.5f);
+		Wui::Label(ctx, { headRect.X + 8.0f, headRect.Y + 7.0f }, VfxTr("sys_overview", "特效系统全局概览"), theme.Accent, 11.5f);
 
 		float curY = inspectorRect.Y + 32.0f;
 		const float scrollAreaH = inspectorRect.H - (curY - inspectorRect.Y) - 4.0f;
@@ -4062,10 +4165,10 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		Wui::BeginScrollArea(ctx, scrollAreaRect, totalContentH, m_InspectorScrollY, theme, Wui::HashId("vfx.sys.inspector.scroll"));
 		float cy = scrollAreaRect.Y - m_InspectorScrollY;
 
-		Wui::Label(ctx, { inspectorRect.X + 12.0f, cy + 4.0f }, "(System Settings)", theme.Accent, 11.0f);
+		Wui::Label(ctx, { inspectorRect.X + 12.0f, cy + 4.0f }, VfxTr("sys_settings", "特效系统全局配置"), theme.Accent, 11.0f);
 		cy += 24.0f;
 
-		Wui::Label(ctx, { inspectorRect.X + 12.0f, cy + 3.0f }, "System name:", theme.TextMuted, 10.0f);
+		Wui::Label(ctx, { inspectorRect.X + 12.0f, cy + 3.0f }, VfxTr("sys_name", "系统名称:"), theme.TextMuted, 10.0f);
 		const Wui::WuiRect nameBox { inspectorRect.X + 110.0f, cy, inspectorRect.W - 130.0f, 20.0f };
 		std::string sysName = m_Asset.Name;
 		if (Wui::TextField(ctx, Wui::HashId("vfx.sys.name"), nameBox, sysName, theme))
@@ -4075,7 +4178,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		}
 		cy += 24.0f;
 
-		Wui::Label(ctx, { inspectorRect.X + 12.0f, cy + 3.0f }, "Total duration (s):", theme.TextMuted, 10.0f);
+		Wui::Label(ctx, { inspectorRect.X + 12.0f, cy + 3.0f }, VfxTr("sys_duration", "总循环周期 (s):"), theme.TextMuted, 10.0f);
 		const Wui::WuiRect durBox { inspectorRect.X + 110.0f, cy, inspectorRect.W - 130.0f, 20.0f };
 		if (Wui::DragFloat(ctx, Wui::HashId("vfx.sys.dur"), durBox, m_TimelineDuration, 0.2f, 0.1f, 3600.0f, theme))
 		{
@@ -4084,7 +4187,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		}
 		cy += 24.0f;
 
-		Wui::Label(ctx, { inspectorRect.X + 12.0f, cy + 3.0f }, "Looping:", theme.TextMuted, 10.0f);
+		Wui::Label(ctx, { inspectorRect.X + 12.0f, cy + 3.0f }, VfxTr("sys_looping", "无限循环播放:"), theme.TextMuted, 10.0f);
 		const Wui::WuiRect loopBox { inspectorRect.X + 110.0f, cy, 20.0f, 20.0f };
 		bool loop = m_Asset.Looping;
 		if (Wui::Checkbox(ctx, Wui::HashId("vfx.sys.loop"), loopBox, "", loop, theme))
@@ -4096,7 +4199,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		}
 		cy += 24.0f;
 
-		Wui::Label(ctx, { inspectorRect.X + 12.0f, cy + 3.0f }, "Warm-up time (s):", theme.TextMuted, 10.0f);
+		Wui::Label(ctx, { inspectorRect.X + 12.0f, cy + 3.0f }, VfxTr("sys_warmup", "预热预演时长 (s):"), theme.TextMuted, 10.0f);
 		const Wui::WuiRect warmBox { inspectorRect.X + 110.0f, cy, inspectorRect.W - 130.0f, 20.0f };
 		if (Wui::DragFloat(ctx, Wui::HashId("vfx.sys.warmup"), warmBox, m_Asset.WarmupTime, 0.1f, 0.0f, 60.0f, theme))
 		{
@@ -4104,7 +4207,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		}
 		cy += 24.0f;
 
-		Wui::Label(ctx, { inspectorRect.X + 12.0f, cy + 3.0f }, "Cull distance (m):", theme.TextMuted, 10.0f);
+		Wui::Label(ctx, { inspectorRect.X + 12.0f, cy + 3.0f }, VfxTr("sys_cull_dist", "视锥剔除距离 (m):"), theme.TextMuted, 10.0f);
 		const Wui::WuiRect cullBox { inspectorRect.X + 110.0f, cy, inspectorRect.W - 130.0f, 20.0f };
 		if (Wui::DragFloat(ctx, Wui::HashId("vfx.sys.cull"), cullBox, m_Asset.CullDistance, 1.0f, 0.0f, 1000.0f, theme))
 		{
@@ -4112,7 +4215,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		}
 		cy += 24.0f;
 
-		Wui::Label(ctx, { inspectorRect.X + 12.0f, cy + 3.0f }, "Pause simulation offscreen:", theme.TextMuted, 10.0f);
+		Wui::Label(ctx, { inspectorRect.X + 12.0f, cy + 3.0f }, VfxTr("sys_pause_offscreen", "离开视野暂停模拟:"), theme.TextMuted, 10.0f);
 		const Wui::WuiRect pauseBox { inspectorRect.X + 110.0f, cy, 20.0f, 20.0f };
 		bool pauseOff = m_Asset.PauseWhenOffscreen;
 		if (Wui::Checkbox(ctx, Wui::HashId("vfx.sys.pauseoff"), pauseBox, "", pauseOff, theme))
@@ -4122,7 +4225,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		}
 		cy += 30.0f;
 
-		Wui::Label(ctx, { inspectorRect.X + 12.0f, cy + 4.0f }, "Contains emitter layers (" + std::to_string(m_Asset.Emitters.size()) + ")", theme.Accent, 11.0f);
+		Wui::Label(ctx, { inspectorRect.X + 12.0f, cy + 4.0f }, VfxFmt("sys_emitters_count", "包含发射器图层列表 ({count})", {{"count", std::to_string(m_Asset.Emitters.size())}}), theme.Accent, 11.0f);
 		cy += 24.0f;
 		for (size_t eIdx = 0; eIdx < m_Asset.Emitters.size(); ++eIdx)
 		{
@@ -4147,7 +4250,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 
 		const Wui::WuiRect headRect { inspectorRect.X, inspectorRect.Y, inspectorRect.W, 28.0f };
 		Wui::BarSurface(ctx, headRect, theme.PanelHeader, theme.Border);
-		Wui::Label(ctx, { headRect.X + 8.0f, headRect.Y + 7.0f }, "Emitter Stack Details", theme.Accent, 11.5f);
+		Wui::Label(ctx, { headRect.X + 8.0f, headRect.Y + 7.0f }, VfxTr("inspector_title", "发射器模块栈属性详情"), theme.Accent, 11.5f);
 
 		if (m_SelectedEmitterIndex >= m_Asset.Emitters.size())
 		{
@@ -4165,7 +4268,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		{
 			const Wui::WuiRect lockBanner { inspectorRect.X + 6.0f, curY, inspectorRect.W - 12.0f, 22.0f };
 			Wui::BarSurface(ctx, lockBanner, theme.CardBg, theme.Warning);
-			Wui::Label(ctx, { lockBanner.X + 8.0f, lockBanner.Y + 4.0f }, "[Locked] Current emitter is locked (read-only)", theme.Warning, 10.5f);
+			Wui::Label(ctx, { lockBanner.X + 8.0f, lockBanner.Y + 4.0f }, VfxTr("locked_hint", "[已锁定] 当前发射器已加锁 (只读)"), theme.Warning, 10.5f);
 			curY += 26.0f;
 		}
 
@@ -4189,17 +4292,17 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 
 		// -------------------------------------------------------------
 		// -------------------------------------------------------------
-		Wui::Label(ctx, { inspectorRect.X + 12.0f, cy + 4.0f }, "(Emitter Summary)", theme.Accent, 11.0f);
+		Wui::Label(ctx, { inspectorRect.X + 12.0f, cy + 4.0f }, VfxTr("emitter_summary", "发射器基础概览"), theme.Accent, 11.0f);
 		cy += 22.0f;
 
 		const Wui::WuiRect activeToggleRect { inspectorRect.X + 12.0f, cy, 70.0f, 20.0f };
-		if (Wui::Checkbox(ctx, Wui::HashId("vfx.em.enabled"), activeToggleRect, "Active", em.Enabled, theme))
+		if (Wui::Checkbox(ctx, Wui::HashId("vfx.em.enabled"), activeToggleRect, VfxTr("lbl_active", "启用"), em.Enabled, theme))
 		{
 			m_Dirty = true;
 			UpdateLiveSimulationSettings();
 		}
 
-		Wui::Label(ctx, { inspectorRect.X + 88.0f, cy + 3.0f }, "Emission duration:", theme.TextMuted, 10.0f);
+		Wui::Label(ctx, { inspectorRect.X + 88.0f, cy + 3.0f }, VfxTr("lbl_duration", "发射时长:"), theme.TextMuted, 10.0f);
 		const Wui::WuiRect durRect { inspectorRect.X + 145.0f, cy, inspectorRect.W - 165.0f, 20.0f };
 		Wui::Tooltip(ctx, durRect, "Emission active time within the cycle (0.0s follows the system duration)");
 		if (Wui::DragFloat(ctx, Wui::HashId("vfx.em.duration"), durRect, em.EmitterDuration, 0.1f, 0.0f, 3600.0f, theme))
@@ -4217,15 +4320,15 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		// -------------------------------------------------------------
 		struct StageSectionDef {
 			VfxModuleStage Stage;
-			const char* Tag;
-			const char* Title;
-			const char* Subtitle;
+			std::string Tag;
+			std::string Title;
+			std::string Subtitle;
 			Wui::WuiColor Color;
 		} stageDefs[] = {
-			{ VfxModuleStage::Emitter, "[EMITTER UPDATE]", "Emitter Update Stage", "Controls continuous emission per second and transient bursts", theme.Info },
-			{ VfxModuleStage::Spawn,   "[PARTICLE SPAWN]",  "Particle Spawn Stage", "Sets base lifetime and spatial distribution at spawn", theme.Success },
-			{ VfxModuleStage::Update,  "[PARTICLE UPDATE]", "Particle Dynamics Update Stage", "Per-frame force integration, curve evaluation, and physics solve", theme.Warning },
-			{ VfxModuleStage::Render,  "[RENDER]",          "Renderer Stage", "Configures material, texture, billboard orientation, and render pipeline", theme.Accent }
+			{ VfxModuleStage::Emitter, VfxTr("stg_emitter_tag", "[发射器更新]"), VfxTr("stg_emitter_title", "发射器更新阶段"), "控制发射器每秒发射量与瞬时爆发", theme.Info },
+			{ VfxModuleStage::Spawn,   VfxTr("stg_spawn_tag", "[粒子生成]"),   VfxTr("stg_spawn_title", "粒子生成阶段"),   "设置粒子生成时的初速度、寿命与几何空间分布", theme.Success },
+			{ VfxModuleStage::Update,  VfxTr("stg_update_tag", "[粒子动态更新]"), VfxTr("stg_update_title", "粒子动力学更新阶段"), "逐帧外力积分、随寿命曲线与物理碰撞解算", theme.Warning },
+			{ VfxModuleStage::Render,  VfxTr("stg_render_tag", "[粒子渲染]"),   VfxTr("stg_render_title", "粒子渲染配置阶段"), "配置材质、纹理贴图、对齐朝向与渲染管线", theme.Accent }
 		};
 
 		const float cardX = inspectorRect.X + 12.0f;
@@ -4242,7 +4345,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 
 			const Wui::WuiRect addBtn { stageHeadRect.X + stageHeadRect.W - 68.0f, stageHeadRect.Y + 3.0f, 62.0f, 20.0f };
 			Wui::Tooltip(ctx, addBtn, "Slang");
-			if (Wui::Button(ctx, Wui::HashId(("vfx.stg.add_" + std::to_string(s)).c_str()), addBtn, "+ Add", theme))
+			if (Wui::Button(ctx, Wui::HashId(("vfx.stg.add_" + std::to_string(s)).c_str()), addBtn, VfxTr("btn_add_module", "+ 添加"), theme))
 			{
 				m_AddModuleStageTarget = (m_AddModuleStageTarget == static_cast<int>(s)) ? -1 : static_cast<int>(s);
 				if (m_AddModuleStageTarget >= 0) RefreshProjectCustomModules();
@@ -4273,30 +4376,30 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 
 				if (s == 0) // Emitter Update
 				{
-					renderMenuItem("vfx.stg0.rate", "+ (Spawn Rate)", VfxModuleLibrary::CreateSpawnRateModule(50.0f, 500));
-					renderMenuItem("vfx.stg0.burst", "+ Spawn Burst", VfxModuleLibrary::CreateSpawnBurstModule(1, 0.0f, 500));
+					renderMenuItem("vfx.stg0.rate", "+ 基础发射速率 (Spawn Rate)", VfxModuleLibrary::CreateSpawnRateModule(50.0f, 500));
+					renderMenuItem("vfx.stg0.burst", "+ 瞬时爆发粒子 (Spawn Burst)", VfxModuleLibrary::CreateSpawnBurstModule(1, 0.0f, 500));
 				}
 				else if (s == 1) // Particle Spawn
 				{
-					renderMenuItem("vfx.stg1.init", "+ (Initialize Particle)", VfxModuleLibrary::CreateInitParticleModule(2.0f, 0.3f, 0.05f));
-					renderMenuItem("vfx.stg1.cone", "+ (Cone Location)", VfxModuleLibrary::CreateConeSpawnModule());
-					renderMenuItem("vfx.stg1.sphere", "+ (Sphere Location)", VfxModuleLibrary::CreateSphereSpawnModule());
-					renderMenuItem("vfx.stg1.box", "+ (Box Location)", VfxModuleLibrary::CreateBoxSpawnModule());
-					renderMenuItem("vfx.stg1.ring", "+ (Ring Location)", VfxModuleLibrary::CreateRingSpawnModule());
-					renderMenuItem("vfx.stg1.point", "+ (Point Location)", VfxModuleLibrary::CreatePointSpawnModule());
+					renderMenuItem("vfx.stg1.init", "+ 粒子属性初始化 (Initialize Particle)", VfxModuleLibrary::CreateInitParticleModule(2.0f, 0.3f, 0.05f));
+					renderMenuItem("vfx.stg1.cone", "+ 圆锥范围生成 (Cone Location)", VfxModuleLibrary::CreateConeSpawnModule());
+					renderMenuItem("vfx.stg1.sphere", "+ 球体范围生成 (Sphere Location)", VfxModuleLibrary::CreateSphereSpawnModule());
+					renderMenuItem("vfx.stg1.box", "+ 盒体范围生成 (Box Location)", VfxModuleLibrary::CreateBoxSpawnModule());
+					renderMenuItem("vfx.stg1.ring", "+ 圆环范围生成 (Ring Location)", VfxModuleLibrary::CreateRingSpawnModule());
+					renderMenuItem("vfx.stg1.point", "+ 单点位置生成 (Point Location)", VfxModuleLibrary::CreatePointSpawnModule());
 				}
 				else if (s == 2) // Particle Update
 				{
-					renderMenuItem("vfx.stg2.scale", "+ (Scale Over Life)", VfxModuleLibrary::CreateScaleOverLifeModule());
-					renderMenuItem("vfx.stg2.color", "+ (Color Over Life)", VfxModuleLibrary::CreateColorOverLifeModule());
-					renderMenuItem("vfx.stg2.rot", "+ (Rotation Over Life)", VfxModuleLibrary::CreateRotationOverLifeModule());
-					renderMenuItem("vfx.stg2.shock", "+ (Shockwave Expansion)", VfxModuleLibrary::CreateShockwaveExpansionModule());
-					renderMenuItem("vfx.stg2.grav", "+ (Gravity Force)", VfxModuleLibrary::CreateGravityModule());
-					renderMenuItem("vfx.stg2.drag", "+ (Linear Drag)", VfxModuleLibrary::CreateLinearDragModule());
-					renderMenuItem("vfx.stg2.noise", "+ 3D (Curl Noise)", VfxModuleLibrary::CreateCurlNoiseModule());
-					renderMenuItem("vfx.stg2.tornado", "+ (Vortex Tornado)", VfxModuleLibrary::CreateVortexTornadoModule());
-					renderMenuItem("vfx.stg2.attract", " Point Attractor", VfxModuleLibrary::CreatePointAttractorModule());
-					renderMenuItem("vfx.stg2.solve", "+ (Solve Velocity)", VfxModuleLibrary::CreateSolveVelocityModule());
+					renderMenuItem("vfx.stg2.scale", "+ 随寿命缩放尺寸 (Scale Over Life)", VfxModuleLibrary::CreateScaleOverLifeModule());
+					renderMenuItem("vfx.stg2.color", "+ 随寿命颜色变化 (Color Over Life)", VfxModuleLibrary::CreateColorOverLifeModule());
+					renderMenuItem("vfx.stg2.rot", "+ 随寿命旋转角速度 (Rotation Over Life)", VfxModuleLibrary::CreateRotationOverLifeModule());
+					renderMenuItem("vfx.stg2.shock", "+ 冲击波扩散衰减 (Shockwave Expansion)", VfxModuleLibrary::CreateShockwaveExpansionModule());
+					renderMenuItem("vfx.stg2.grav", "+ 重力加速力场 (Gravity Force)", VfxModuleLibrary::CreateGravityModule());
+					renderMenuItem("vfx.stg2.drag", "+ 空气阻尼阻力 (Linear Drag)", VfxModuleLibrary::CreateLinearDragModule());
+					renderMenuItem("vfx.stg2.noise", "+ 3D 卷曲旋涡扰动 (Curl Noise)", VfxModuleLibrary::CreateCurlNoiseModule());
+					renderMenuItem("vfx.stg2.tornado", "+ 龙卷旋风力场 (Vortex Tornado)", VfxModuleLibrary::CreateVortexTornadoModule());
+					renderMenuItem("vfx.stg2.attract", "+ 点引力吸引源 (Point Attractor)", VfxModuleLibrary::CreatePointAttractorModule());
+					renderMenuItem("vfx.stg2.solve", "+ 动力学解算推进 (Solve Velocity)", VfxModuleLibrary::CreateSolveVelocityModule());
 
 					if (!m_ProjectCustomModules.empty())
 					{
@@ -4311,8 +4414,8 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 				}
 				else if (s == 3) // Render
 				{
-					renderMenuItem("vfx.stg3.sprite", "+ (Sprite Renderer)", VfxModuleLibrary::CreateSpriteRendererModule());
-					renderMenuItem("vfx.stg3.flipbook", "+ (SubUV Flipbook)", VfxModuleLibrary::CreateFlipbookModule());
+					renderMenuItem("vfx.stg3.sprite", "+ 精灵图渲染器 (Sprite Renderer)", VfxModuleLibrary::CreateSpriteRendererModule());
+					renderMenuItem("vfx.stg3.flipbook", "+ 序列帧动画渲染 (SubUV Flipbook)", VfxModuleLibrary::CreateFlipbookModule());
 				}
 
 				cy += menuH + 8.0f;
@@ -4330,7 +4433,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 
 			if (modCountInStage == 0)
 			{
-				Wui::Label(ctx, { inspectorRect.X + 16.0f, cy + 3.0f }, "[Empty stage - click '+ Add' above to add a module]", theme.TextMuted, 9.5f);
+				Wui::Label(ctx, { inspectorRect.X + 16.0f, cy + 3.0f }, "[阶段为空 - 点击右上方 '+ 添加' 为此阶段装载模块]", theme.TextMuted, 9.5f);
 				cy += 22.0f;
 			}
 
@@ -5247,28 +5350,29 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 		hx += 20.0f;
 
 		Wui::WuiColor badgeCol { 0.9f, 0.55f, 0.2f, 1.0f };
-		const char* badgeText = "[Update]";
+		const char* badgeText = "[动态]";
 		if (mod.Stage == VfxModuleStage::Emitter)
 		{
 			badgeCol = theme.Info;
-			badgeText = "[Emitter]";
+			badgeText = "[发射]";
 		}
 		else if (mod.Stage == VfxModuleStage::Spawn)
 		{
 			badgeCol = theme.Success;
-			badgeText = "[Spawn]";
+			badgeText = "[生成]";
 		}
 		else if (mod.Stage == VfxModuleStage::Render)
 		{
 			badgeCol = theme.Accent;
-			badgeText = "[Render]";
+			badgeText = "[渲染]";
 		}
 		Wui::Label(ctx, { hx, hy + 3.0f }, badgeText, badgeCol, 9.5f);
 		hx += 52.0f;
 
 		const Wui::WuiRect modTitleRect { hx, hy, cardRect.W - 190.0f, 22.0f };
 		Wui::Tooltip(ctx, modTitleRect, mod.Description.empty() ? mod.Name : mod.Description);
-		Wui::Label(ctx, { hx, hy + 3.0f }, mod.Name, mod.Enabled ? theme.Text : theme.TextMuted, 10.5f);
+		std::string localizedModName = LocalizeModuleName(mod.Id, mod.Name);
+Wui::Label(ctx, { hx, hy + 3.0f }, localizedModName, mod.Enabled ? theme.Text : theme.TextMuted, 10.5f);
 
 		float rx = cardRect.X + cardRect.W - 22.0f;
 
@@ -5283,7 +5387,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 
 		const Wui::WuiRect srcBtn { rx - 20.0f, hy, 38.0f, 20.0f };
 		Wui::Tooltip(ctx, srcBtn, isSourceExpanded ? "Slang" : "Slang");
-		if (Wui::Button(ctx, Wui::HashId((std::string("vfx.mod.src_") + std::to_string(modIdx)).c_str()), srcBtn, isSourceExpanded ? "Collapse" : "Source", theme))
+		if (Wui::Button(ctx, Wui::HashId((std::string("vfx.mod.src_") + std::to_string(modIdx)).c_str()), srcBtn, isSourceExpanded ? VfxTr("btn_collapse", "收起") : VfxTr("btn_source", "源码"), theme))
 		{
 			m_ModuleSourceExpanded[modKey] = !isSourceExpanded;
 		}
@@ -5320,7 +5424,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			const float clrBtnW = 18.0f;
 			const float comboW = ctrlW - locBtnW - clrBtnW - 8.0f;
 
-			Wui::Label(ctx, { cardRect.X + 10.0f, fieldY + 3.0f }, "(Material):", theme.TextMuted, 10.0f);
+			Wui::Label(ctx, { cardRect.X + 10.0f, fieldY + 3.0f }, VfxTr("lbl_material", "材质资产:"), theme.TextMuted, 10.0f);
 			const Wui::WuiRect matComboRect { cardRect.X + 110.0f, fieldY, comboW, 20.0f };
 
 			std::vector<std::string> matLabels;
@@ -5406,7 +5510,7 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 			}
 			fieldY += 24.0f;
 
-			Wui::Label(ctx, { cardRect.X + 10.0f, fieldY + 3.0f }, "(Texture):", theme.TextMuted, 10.0f);
+			Wui::Label(ctx, { cardRect.X + 10.0f, fieldY + 3.0f }, VfxTr("lbl_texture", "主纹理贴图:"), theme.TextMuted, 10.0f);
 			const Wui::WuiRect texComboRect { cardRect.X + 110.0f, fieldY, comboW, 20.0f };
 
 			std::vector<std::string> texLabels;
@@ -5635,13 +5739,13 @@ void ParticleEditorPanel::RenderTimeline(Wui::WuiContext& ctx, const Wui::WuiRec
 
 					const Wui::WuiRect labelRect { cardRect.X + 28.0f, fieldY, 80.0f, 20.0f };
 					Wui::Tooltip(ctx, labelRect, param.Tooltip.empty() ? param.Name : param.Tooltip);
-					Wui::Label(ctx, { cardRect.X + 28.0f, fieldY + 3.0f }, param.Name + ":", theme.Text, 10.0f);
+					Wui::Label(ctx, { cardRect.X + 28.0f, fieldY + 3.0f }, LocalizeParamName(param.Name) + ":", theme.Text, 10.0f);
 				}
 				else
 				{
 					const Wui::WuiRect labelRect { cardRect.X + 28.0f, fieldY, 80.0f, 20.0f };
 					Wui::Tooltip(ctx, labelRect, param.Tooltip.empty() ? param.Name : param.Tooltip);
-					Wui::Label(ctx, { cardRect.X + 28.0f, fieldY + 3.0f }, param.Name + ":", theme.TextMuted, 10.0f);
+					Wui::Label(ctx, { cardRect.X + 28.0f, fieldY + 3.0f }, LocalizeParamName(param.Name) + ":", theme.TextMuted, 10.0f);
 				}
 
 				const Wui::WuiRect expBtn { cardRect.X + cardRect.W - 28.0f, fieldY, 22.0f, 20.0f };
