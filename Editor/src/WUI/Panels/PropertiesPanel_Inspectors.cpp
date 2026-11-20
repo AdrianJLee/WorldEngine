@@ -10,6 +10,8 @@
 #include "World/Renderer/MeshLODGenerator.h"
 #include "World/Renderer/ParticleSystem.h"
 #include "World/Renderer/ParticleAsset.h"
+#include "World/Renderer/GIProbeSolver.h"
+#include "World/WUI/WuiWidget.h"
 #include "World/Scene/Components.h"
 #include "World/Scene/Hierarchy.h"
 #include <unordered_set>
@@ -2480,6 +2482,1743 @@ static uint32_t s_LODGenEntityId = 0;
 		return curY - rect.Y;
 	}
 
+	static float DrawGIProbeVolumeInspector(
+		PanelHost& host,
+		Wui::WuiContext& ctx,
+		const Wui::WuiRect& rect,
+		Entity entity,
+		void* instance,
+		const Schema::TypeSchema& schema,
+		const Wui::WuiRect& visibleRect,
+		std::vector<std::string>* changedFields)
+	{
+		(void)entity;
+		(void)schema;
+		(void)visibleRect;
+
+		const Wui::WuiTheme& theme = host.Theme();
+		auto* comp = static_cast<GIProbeVolumeComponent*>(instance);
+		if (!comp)
+			return 0.0f;
+
+		const float pad = theme.Pad;
+		const float startX = rect.X + pad;
+		const float contentW = std::max(120.0f, rect.W - pad * 2.0f);
+		float curY = rect.Y + 4.0f;
+
+		const Wui::WuiRect badgeRect { startX, curY, std::min(contentW, 252.0f), 20.0f };
+		const Wui::WuiColor badgeBg { 0.72f, 0.50f, 0.12f, 0.28f };
+		const Wui::WuiColor badgeBorder { 0.98f, 0.78f, 0.30f, 0.95f };
+		Wui::Badge(ctx, badgeRect,
+			Wui::Tr("panel.properties.giprobe.badge", "GLOBAL ILLUMINATION PROBE VOLUME"),
+			badgeBg, badgeBorder, theme, 10.5f, true, 3.0f);
+		if (ctx.IsHovered(badgeRect))
+		{
+			ctx.SetTooltip(Wui::Tr("panel.properties.giprobe.badge.tip",
+				"GI Probe Volume: 3D spherical-harmonics irradiance probe grid with sky/ground bounce color bleeding and OBB transition blending. Updates live."));
+		}
+		curY += 28.0f;
+
+		const float fieldLabelW = std::min(148.0f, contentW * 0.48f);
+		const float fieldControlW = std::max(64.0f, contentW - fieldLabelW);
+		const float subGap = 4.0f;
+		const float subW = std::max(36.0f, (contentW - subGap * 2.0f) / 3.0f);
+
+		const Wui::WuiRect enabledRect { startX, curY, contentW, 20.0f };
+		bool enabled = comp->IsEnabled();
+		if (Wui::Checkbox(ctx, Wui::HashId("inspect.giprobe.enabled"), enabledRect,
+			Wui::Tr("panel.properties.giprobe.enabled", "Enable GI Probe Volume"), enabled, theme))
+		{
+			comp->SetEnabled(enabled);
+			if (changedFields) changedFields->push_back("Flags");
+			host.MarkDocumentDirty();
+		}
+		if (ctx.IsHovered(enabledRect))
+		{
+			ctx.SetTooltip(Wui::Tr("panel.properties.giprobe.enabled.tip",
+				"Enable GI Probe Volume: toggles indirect GI contribution and viewport gizmos for this volume. Default: On. Updates live."));
+		}
+		curY += 24.0f;
+
+		const Wui::WuiRect showGizmoRect { startX, curY, contentW, 20.0f };
+		bool showGizmo = comp->ShowProbesGizmo();
+		if (Wui::Checkbox(ctx, Wui::HashId("inspect.giprobe.show_gizmo"), showGizmoRect,
+			Wui::Tr("panel.properties.giprobe.show_gizmo", "Show 3D Probes Gizmo"), showGizmo, theme))
+		{
+			comp->SetShowProbesGizmo(showGizmo);
+			if (changedFields) changedFields->push_back("Flags");
+			host.MarkDocumentDirty();
+		}
+		if (ctx.IsHovered(showGizmoRect))
+		{
+			ctx.SetTooltip(Wui::Tr("panel.properties.giprobe.show_gizmo.tip",
+				"Show 3D Probes Gizmo: renders depth-occluded 3D irradiance probe spheres inside the viewport volume. Default: On. Updates live."));
+		}
+		curY += 24.0f;
+
+		const Wui::WuiRect autoWeatherRect { startX, curY, contentW, 20.0f };
+		bool autoWeather = comp->AutoSyncWeather();
+		if (Wui::Checkbox(ctx, Wui::HashId("inspect.giprobe.auto_weather"), autoWeatherRect,
+			Wui::Tr("panel.properties.giprobe.auto_weather", "Auto Sync With Weather"), autoWeather, theme))
+		{
+			comp->SetAutoSyncWeather(autoWeather);
+			if (changedFields) changedFields->push_back("Flags");
+			host.MarkDocumentDirty();
+		}
+		if (ctx.IsHovered(autoWeatherRect))
+		{
+			ctx.SetTooltip(Wui::Tr("panel.properties.giprobe.auto_weather.tip",
+				"Auto Sync With Weather: modulates probe sky and ground bounce irradiance using the active weather atmosphere and sun elevation. Default: On. Updates live."));
+		}
+		curY += 28.0f;
+
+		const Wui::WuiRect extGroupRect { startX, curY, contentW, 44.0f };
+		Wui::Label(ctx, { startX, curY + 2.0f },
+			Wui::Tr("panel.properties.giprobe.extents", "Extents (m) [X / Y / Z]:"), theme.Text, theme.FontSizeSmall);
+		curY += 20.0f;
+		if (Wui::DragFloat(ctx, Wui::HashId("inspect.giprobe.ext_x"),
+			{ startX, curY, subW, 24.0f }, comp->Extents.x, 0.5f, 0.5f, 2000.0f, theme))
+		{
+			comp->Extents.x = std::clamp(comp->Extents.x, 0.5f, 2000.0f);
+			if (changedFields) changedFields->push_back("Extents");
+			host.MarkDocumentDirty();
+		}
+		if (Wui::DragFloat(ctx, Wui::HashId("inspect.giprobe.ext_y"),
+			{ startX + subW + subGap, curY, subW, 24.0f }, comp->Extents.y, 0.5f, 0.5f, 2000.0f, theme))
+		{
+			comp->Extents.y = std::clamp(comp->Extents.y, 0.5f, 2000.0f);
+			if (changedFields) changedFields->push_back("Extents");
+			host.MarkDocumentDirty();
+		}
+		if (Wui::DragFloat(ctx, Wui::HashId("inspect.giprobe.ext_z"),
+			{ startX + (subW + subGap) * 2.0f, curY, subW, 24.0f }, comp->Extents.z, 0.5f, 0.5f, 2000.0f, theme))
+		{
+			comp->Extents.z = std::clamp(comp->Extents.z, 0.5f, 2000.0f);
+			if (changedFields) changedFields->push_back("Extents");
+			host.MarkDocumentDirty();
+		}
+		if (ctx.IsHovered(extGroupRect))
+		{
+			ctx.SetTooltip(Wui::Tr("panel.properties.giprobe.extents.tip",
+				"Extents (m): local half-extents of the GI probe volume along X, Y, Z (multiplied by Transform Scale). Range: 0.5..2000 m, Default: (20, 10, 20). Updates live."));
+		}
+		curY += 28.0f;
+
+		const Wui::WuiRect blendRowRect { startX, curY, contentW, 24.0f };
+		Wui::Label(ctx, { startX, curY + 4.0f },
+			Wui::Tr("panel.properties.giprobe.blend_dist", "Blend Distance (m):"), theme.Text, theme.FontSizeSmall);
+		if (Wui::DragFloat(ctx, Wui::HashId("inspect.giprobe.blend_dist"),
+			{ startX + fieldLabelW, curY, fieldControlW, 24.0f }, comp->BlendDistance, 0.25f, 0.1f, 200.0f, theme))
+		{
+			comp->BlendDistance = std::clamp(comp->BlendDistance, 0.1f, 200.0f);
+			if (changedFields) changedFields->push_back("BlendDistance");
+			host.MarkDocumentDirty();
+		}
+		if (ctx.IsHovered(blendRowRect))
+		{
+			ctx.SetTooltip(Wui::Tr("panel.properties.giprobe.blend_dist.tip",
+				"Blend Distance (m): world-space transition margin around the OBB over which probe irradiance blends into global sky GI. Range: 0.1..200 m, Default: 4.0 m. Updates live."));
+		}
+		curY += 32.0f;
+
+		const Wui::WuiRect bounceRowRect { startX, curY, contentW, 24.0f };
+		Wui::Label(ctx, { startX, curY + 4.0f },
+			Wui::Tr("panel.properties.giprobe.bounce_intensity", "Bounce Intensity:"), theme.Text, theme.FontSizeSmall);
+		if (Wui::DragFloat(ctx, Wui::HashId("inspect.giprobe.bounce_intensity"),
+			{ startX + fieldLabelW, curY, fieldControlW, 24.0f }, comp->BounceIntensity, 0.05f, 0.0f, 10.0f, theme))
+		{
+			comp->BounceIntensity = std::clamp(comp->BounceIntensity, 0.0f, 10.0f);
+			if (changedFields) changedFields->push_back("BounceIntensity");
+			host.MarkDocumentDirty();
+		}
+		if (ctx.IsHovered(bounceRowRect))
+		{
+			ctx.SetTooltip(Wui::Tr("panel.properties.giprobe.bounce_intensity.tip",
+				"Bounce Intensity: indirect diffuse and specular bounce radiance multiplier. Range: 0.0..10.0, Default: 1.0 (preset 1.2). Updates live."));
+		}
+		curY += 28.0f;
+
+		const Wui::WuiRect skyGroupRect { startX, curY, contentW, 44.0f };
+		Wui::Label(ctx, { startX, curY + 2.0f },
+			Wui::Tr("panel.properties.giprobe.sky_tint", "Sky Bounce Tint (RGB):"), theme.Text, theme.FontSizeSmall);
+		curY += 20.0f;
+		if (Wui::DragFloat(ctx, Wui::HashId("inspect.giprobe.sky_r"),
+			{ startX, curY, subW, 24.0f }, comp->SkyBounceTint.r, 0.02f, 0.0f, 2.0f, theme))
+		{
+			comp->SkyBounceTint.r = std::clamp(comp->SkyBounceTint.r, 0.0f, 2.0f);
+			if (changedFields) changedFields->push_back("SkyBounceTint");
+			host.MarkDocumentDirty();
+		}
+		if (Wui::DragFloat(ctx, Wui::HashId("inspect.giprobe.sky_g"),
+			{ startX + subW + subGap, curY, subW, 24.0f }, comp->SkyBounceTint.g, 0.02f, 0.0f, 2.0f, theme))
+		{
+			comp->SkyBounceTint.g = std::clamp(comp->SkyBounceTint.g, 0.0f, 2.0f);
+			if (changedFields) changedFields->push_back("SkyBounceTint");
+			host.MarkDocumentDirty();
+		}
+		if (Wui::DragFloat(ctx, Wui::HashId("inspect.giprobe.sky_b"),
+			{ startX + (subW + subGap) * 2.0f, curY, subW, 24.0f }, comp->SkyBounceTint.b, 0.02f, 0.0f, 2.0f, theme))
+		{
+			comp->SkyBounceTint.b = std::clamp(comp->SkyBounceTint.b, 0.0f, 2.0f);
+			if (changedFields) changedFields->push_back("SkyBounceTint");
+			host.MarkDocumentDirty();
+		}
+		if (ctx.IsHovered(skyGroupRect))
+		{
+			ctx.SetTooltip(Wui::Tr("panel.properties.giprobe.sky_tint.tip",
+				"Sky Bounce Tint (RGB): upper hemisphere sky diffuse irradiance tint inside the volume. Range: 0.0..2.0, Default: (0.85, 0.92, 1.00). Updates live."));
+		}
+		curY += 28.0f;
+
+		const Wui::WuiRect groundGroupRect { startX, curY, contentW, 44.0f };
+		Wui::Label(ctx, { startX, curY + 2.0f },
+			Wui::Tr("panel.properties.giprobe.ground_color", "Ground Bounce Color (RGB):"), theme.Text, theme.FontSizeSmall);
+		curY += 20.0f;
+		if (Wui::DragFloat(ctx, Wui::HashId("inspect.giprobe.ground_r"),
+			{ startX, curY, subW, 24.0f }, comp->GroundBounceColor.r, 0.02f, 0.0f, 2.0f, theme))
+		{
+			comp->GroundBounceColor.r = std::clamp(comp->GroundBounceColor.r, 0.0f, 2.0f);
+			if (changedFields) changedFields->push_back("GroundBounceColor");
+			host.MarkDocumentDirty();
+		}
+		if (Wui::DragFloat(ctx, Wui::HashId("inspect.giprobe.ground_g"),
+			{ startX + subW + subGap, curY, subW, 24.0f }, comp->GroundBounceColor.g, 0.02f, 0.0f, 2.0f, theme))
+		{
+			comp->GroundBounceColor.g = std::clamp(comp->GroundBounceColor.g, 0.0f, 2.0f);
+			if (changedFields) changedFields->push_back("GroundBounceColor");
+			host.MarkDocumentDirty();
+		}
+		if (Wui::DragFloat(ctx, Wui::HashId("inspect.giprobe.ground_b"),
+			{ startX + (subW + subGap) * 2.0f, curY, subW, 24.0f }, comp->GroundBounceColor.b, 0.02f, 0.0f, 2.0f, theme))
+		{
+			comp->GroundBounceColor.b = std::clamp(comp->GroundBounceColor.b, 0.0f, 2.0f);
+			if (changedFields) changedFields->push_back("GroundBounceColor");
+			host.MarkDocumentDirty();
+		}
+		if (ctx.IsHovered(groundGroupRect))
+		{
+			ctx.SetTooltip(Wui::Tr("panel.properties.giprobe.ground_color.tip",
+				"Ground Bounce Color (RGB): lower hemisphere ground and wall color bleeding into shadowed/downward surfaces. Range: 0.0..2.0, Default: (0.32, 0.28, 0.22). Updates live."));
+		}
+		curY += 32.0f;
+
+		const Wui::WuiRect gridGroupRect { startX, curY, contentW, 44.0f };
+		Wui::Label(ctx, { startX, curY + 2.0f },
+			Wui::Tr("panel.properties.giprobe.grid", "Probe Grid (X / Y / Z) [1..16]:"), theme.Text, theme.FontSizeSmall);
+		curY += 20.0f;
+		int64_t gridX = static_cast<int64_t>(comp->GridCountX);
+		if (Wui::DragInt(ctx, Wui::HashId("inspect.giprobe.grid_x"),
+			{ startX, curY, subW, 24.0f }, gridX, 1, 16, theme))
+		{
+			comp->GridCountX = static_cast<uint8_t>(std::clamp<int64_t>(gridX, 1, 16));
+			if (changedFields) changedFields->push_back("GridCountX");
+			host.MarkDocumentDirty();
+		}
+		int64_t gridY = static_cast<int64_t>(comp->GridCountY);
+		if (Wui::DragInt(ctx, Wui::HashId("inspect.giprobe.grid_y"),
+			{ startX + subW + subGap, curY, subW, 24.0f }, gridY, 1, 16, theme))
+		{
+			comp->GridCountY = static_cast<uint8_t>(std::clamp<int64_t>(gridY, 1, 16));
+			if (changedFields) changedFields->push_back("GridCountY");
+			host.MarkDocumentDirty();
+		}
+		int64_t gridZ = static_cast<int64_t>(comp->GridCountZ);
+		if (Wui::DragInt(ctx, Wui::HashId("inspect.giprobe.grid_z"),
+			{ startX + (subW + subGap) * 2.0f, curY, subW, 24.0f }, gridZ, 1, 16, theme))
+		{
+			comp->GridCountZ = static_cast<uint8_t>(std::clamp<int64_t>(gridZ, 1, 16));
+			if (changedFields) changedFields->push_back("GridCountZ");
+			host.MarkDocumentDirty();
+		}
+		if (ctx.IsHovered(gridGroupRect))
+		{
+			ctx.SetTooltip(Wui::Tr("panel.properties.giprobe.grid.tip",
+				"Probe Grid (X / Y / Z): subdivision count of 3D irradiance probes along each local axis. Range: 1..16, Default: 4 x 2 x 4. Updates live."));
+		}
+		curY += 32.0f;
+
+		const GIBakeStatus bakeStatus = GIProbeSolver::GetBakeStatus();
+		{
+			if (bakeStatus.IsBaking)
+			{
+				const int pct = static_cast<int>(std::round(std::clamp(bakeStatus.Progress, 0.0f, 1.0f) * 100.0f));
+				const std::string bakingText = Wui::TrFormat(
+					"panel.properties.giprobe.baking",
+					"Baking GI probes asynchronously ({pct}%, {rays} rays)...",
+					{ { "pct", std::to_string(pct) }, { "rays", std::to_string(bakeStatus.RaysPerProbe) } });
+				Wui::Label(ctx, { startX, curY + 2.0f }, bakingText, theme.Accent, theme.FontSizeSmall);
+				curY += 18.0f;
+
+				const Wui::WuiRect progressRect { startX, curY, contentW, 10.0f };
+				Wui::WuiProgress progressBar;
+				progressBar.Fraction = std::clamp(bakeStatus.Progress, 0.0f, 1.0f);
+				progressBar.TrackColor = theme.ContentBg;
+				progressBar.FillColor = theme.Accent;
+				progressBar.Arrange(progressRect);
+				Wui::WuiPaintContext paintCtx(ctx);
+				progressBar.Paint(paintCtx);
+				curY += 16.0f;
+			}
+			else
+			{
+				const float avgSkyVisPct = std::clamp(bakeStatus.AverageSkyVisibility, 0.0f, 1.0f) * 100.0f;
+				char skyVisBuf[32] = {};
+				char msBuf[32] = {};
+				std::snprintf(skyVisBuf, sizeof(skyVisBuf), "%.1f", avgSkyVisPct);
+				std::snprintf(msBuf, sizeof(msBuf), "%.1f", bakeStatus.LastDurationMs);
+				const std::string bakedStatus = Wui::TrFormat(
+					"panel.properties.giprobe.baked_status_full",
+					"Baked: {probes} probes | Sky: {sky}% | #{gen} ({ms} ms)",
+					{
+						{ "probes", std::to_string(bakeStatus.ProbeCount) },
+						{ "sky", skyVisBuf },
+						{ "gen", std::to_string(bakeStatus.Generation) },
+						{ "ms", msBuf }
+					});
+				Wui::Label(ctx, { startX, curY + 2.0f }, bakedStatus, theme.TextMuted, theme.FontSizeSmall);
+				curY += 20.0f;
+			}
+		}
+
+		const Wui::WuiRect rebuildRect { startX, curY, contentW, 24.0f };
+		const std::string rebuildLabel = bakeStatus.IsBaking
+			? Wui::Tr("panel.properties.giprobe.rebuilding_btn", "Baking GI Probes...")
+			: Wui::Tr("panel.properties.giprobe.rebuild", "Rebuild GI Probes Now");
+		if (Wui::Button(ctx, Wui::HashId("inspect.giprobe.rebuild"), rebuildRect, rebuildLabel, theme))
+		{
+			GIProbeSolver::RequestForceRebuild();
+			host.Notify(Wui::Tr("notice.giprobe.rebuild_started",
+				"Rebuilding GI probes asynchronously (128 rays, 2 bounces)..."));
+		}
+		if (ctx.IsHovered(rebuildRect))
+		{
+			ctx.SetTooltip(Wui::Tr("panel.properties.giprobe.rebuild.tip",
+				"Rebuild GI Probes Now: triggers an immediate 2-bounce raytraced world-space probe bake with shadow rays and hemisphere sky occlusion on the next frame."));
+		}
+		curY += 28.0f;
+
+		return curY - rect.Y;
+	}
+
+	static float DrawLightingSettingsInspector(
+		PanelHost& host,
+		Wui::WuiContext& ctx,
+		const Wui::WuiRect& rect,
+		Entity entity,
+		void* instance,
+		const Schema::TypeSchema& schema,
+		const Wui::WuiRect& visibleRect,
+		std::vector<std::string>* changedFields)
+	{
+		(void)entity;
+		(void)schema;
+		(void)visibleRect;
+
+		const Wui::WuiTheme& theme = host.Theme();
+		auto* comp = static_cast<LightingSettingsComponent*>(instance);
+		if (!comp)
+			return 0.0f;
+
+		const float pad = theme.Pad;
+		const float startX = rect.X + pad;
+		const float contentW = std::max(120.0f, rect.W - pad * 2.0f);
+		float curY = rect.Y + 4.0f;
+
+		const auto markChanged = [&host, changedFields](const char* fieldName)
+		{
+			if (changedFields && fieldName)
+				changedFields->push_back(fieldName);
+			host.MarkDocumentDirty();
+		};
+
+		const Wui::WuiRect badgeRect { startX, curY, std::min(contentW, 252.0f), 20.0f };
+		const Wui::WuiColor badgeBg { 0.16f, 0.36f, 0.56f, 0.30f };
+		const Wui::WuiColor badgeBorder { 0.44f, 0.78f, 0.98f, 0.95f };
+		Wui::Badge(ctx, badgeRect,
+			Wui::Tr("panel.properties.lighting_settings.badge", "HDR LIGHTING & POST-PROCESS"),
+			badgeBg, badgeBorder, theme, 10.5f, true, 3.0f);
+		if (ctx.IsHovered(badgeRect))
+		{
+			ctx.SetTooltip(Wui::Tr("panel.properties.lighting_settings.badge.tip",
+				"Lighting & Post-Process: configures HDR exposure, filmic tonemapping, GTAO, screen-space contact shadows, Dual-Kawase bloom, indirect GI/SSR, color grading, and buffer visualization. Updates live."));
+		}
+		curY += 28.0f;
+
+		const float fieldLabelW = std::clamp(contentW * 0.44f, 72.0f, 144.0f);
+		const float fieldControlW = std::max(60.0f, contentW - fieldLabelW);
+		const float subGap = 4.0f;
+		const float presetBtnW = std::max(56.0f, (contentW - subGap * 2.0f) / 3.0f);
+
+		const auto drawSection = [&](const char* key, const char* fallback)
+		{
+			curY += 8.0f;
+			Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr(key, fallback), theme.Accent, theme.FontSizeSmall);
+			curY += 20.0f;
+		};
+
+		const auto drawToggle = [&](const char* widgetId, const char* labelKey, const char* labelFallback,
+			const char* tipKey, const char* tipFallback, bool currentVal, auto&& setter)
+		{
+			const Wui::WuiRect rowRect { startX, curY, contentW, 20.0f };
+			bool checked = currentVal;
+			if (Wui::Checkbox(ctx, Wui::HashId(widgetId), rowRect, Wui::Tr(labelKey, labelFallback), checked, theme))
+			{
+				setter(checked);
+				markChanged("Flags");
+			}
+			if (ctx.IsHovered(rowRect))
+				ctx.SetTooltip(Wui::Tr(tipKey, tipFallback));
+			curY += 24.0f;
+		};
+
+		const auto drawFloat = [&](const char* widgetId, const char* fieldName, const char* labelKey,
+			const char* labelFallback, const char* tipKey, const char* tipFallback,
+			float& value, float minVal, float maxVal, const char* unit, int decimals, float valueWidth)
+		{
+			const Wui::WuiRect rowRect { startX, curY, contentW, 24.0f };
+			Wui::Label(ctx, { startX, curY + 4.0f }, Wui::Tr(labelKey, labelFallback), theme.Text, theme.FontSizeSmall);
+			Wui::WuiNumberStyle style;
+			style.Unit = unit;
+			style.Decimals = decimals;
+			style.ValueWidth = valueWidth;
+			if (Wui::DragBarFloat(ctx, Wui::HashId(widgetId),
+				{ startX + fieldLabelW, curY, fieldControlW, 24.0f }, value, minVal, maxVal, theme, style))
+			{
+				value = std::clamp(value, minVal, maxVal);
+				markChanged(fieldName);
+			}
+			if (ctx.IsHovered(rowRect))
+				ctx.SetTooltip(Wui::Tr(tipKey, tipFallback));
+			curY += 28.0f;
+		};
+
+		const auto drawCombo = [&](const char* widgetId, const char* fieldName, const char* labelKey,
+			const char* labelFallback, const char* tipKey, const char* tipFallback,
+			const std::vector<std::string>& options, uint8_t& value)
+		{
+			const Wui::WuiRect rowRect { startX, curY, contentW, 24.0f };
+			const std::string labelText = Wui::Tr(labelKey, labelFallback);
+			Wui::Label(ctx, { startX, curY + 4.0f }, labelText, theme.Text, theme.FontSizeSmall);
+			const int maxIdx = static_cast<int>(options.size()) - 1;
+			int selected = std::clamp<int>(static_cast<int>(value), 0, maxIdx);
+			const int before = selected;
+			if (Wui::Combo(ctx, Wui::HashId(widgetId),
+				{ startX + fieldLabelW, curY, fieldControlW, 24.0f }, labelText, options, selected, theme)
+				&& selected != before)
+			{
+				value = static_cast<uint8_t>(std::clamp<int>(selected, 0, maxIdx));
+				markChanged(fieldName);
+			}
+			if (ctx.IsHovered(rowRect))
+				ctx.SetTooltip(Wui::Tr(tipKey, tipFallback));
+			curY += 28.0f;
+		};
+
+		drawToggle("inspect.lighting_settings.enabled",
+			"panel.properties.lighting_settings.enabled", "Enable Lighting & Post-Process",
+			"panel.properties.lighting_settings.enabled.tip",
+			"Enable Lighting & Post-Process: master switch for the HDR post-lighting pipeline. Default: On. Updates live.",
+			comp->IsEnabled(), [comp](bool enabled) { comp->SetEnabled(enabled); });
+
+		const std::vector<std::string> qualityOptions {
+			Wui::Tr("panel.properties.lighting_settings.quality.low", "Low"),
+			Wui::Tr("panel.properties.lighting_settings.quality.medium", "Medium"),
+			Wui::Tr("panel.properties.lighting_settings.quality.high", "High"),
+			Wui::Tr("panel.properties.lighting_settings.quality.ultra", "Ultra")
+		};
+		drawCombo("inspect.lighting_settings.quality_preset", "QualityPreset",
+			"panel.properties.lighting_settings.quality", "Quality Preset:",
+			"panel.properties.lighting_settings.quality.tip",
+			"Quality Preset: scales GTAO sampling count, denoise kernel, and bloom mip resolution. Default: High. Updates live.",
+			qualityOptions, comp->QualityPreset);
+
+		const std::vector<std::string> debugViewOptions {
+			Wui::Tr("panel.properties.lighting_settings.debug.final_lit", "Final Lit"),
+			Wui::Tr("panel.properties.lighting_settings.debug.gtao", "GTAO Occlusion"),
+			Wui::Tr("panel.properties.lighting_settings.debug.contact_shadows", "Contact Shadows"),
+			Wui::Tr("panel.properties.lighting_settings.debug.world_normals", "World Normals"),
+			Wui::Tr("panel.properties.lighting_settings.debug.roughness", "Roughness"),
+			Wui::Tr("panel.properties.lighting_settings.debug.bloom", "HDR Bloom"),
+			Wui::Tr("panel.properties.lighting_settings.debug.indirect_gi", "Indirect GI"),
+			Wui::Tr("panel.properties.lighting_settings.debug.metallic", "Metallic")
+		};
+		drawCombo("inspect.lighting_settings.debug_view", "DebugView",
+			"panel.properties.lighting_settings.debug_view", "Debug View:",
+			"panel.properties.lighting_settings.debug_view.tip",
+			"Debug View: isolates individual lighting or G-Buffer render targets in the viewport for inspection. Default: Final Lit. Updates live.",
+			debugViewOptions, comp->DebugView);
+
+		Wui::Label(ctx, { startX, curY + 2.0f },
+			Wui::Tr("panel.properties.lighting_settings.presets", "Quick Presets:"), theme.Text, theme.FontSizeSmall);
+		curY += 20.0f;
+
+		const auto applyPresetChangedFields = [&]()
+		{
+			if (changedFields)
+			{
+				changedFields->push_back("TonemapMode");
+				changedFields->push_back("ExposureEV");
+				changedFields->push_back("AoIntensity");
+				changedFields->push_back("AoRadius");
+				changedFields->push_back("ContactShadowLength");
+				changedFields->push_back("ContactShadowIntensity");
+				changedFields->push_back("BloomIntensity");
+				changedFields->push_back("BloomThreshold");
+				changedFields->push_back("BloomKnee");
+				changedFields->push_back("Saturation");
+				changedFields->push_back("Contrast");
+				changedFields->push_back("Temperature");
+				changedFields->push_back("Tint");
+				changedFields->push_back("Flags");
+			}
+			host.MarkDocumentDirty();
+		};
+
+		const Wui::WuiRect agxPresetRect { startX, curY, presetBtnW, 24.0f };
+		if (Wui::Button(ctx, Wui::HashId("inspect.lighting_settings.preset_agx"), agxPresetRect,
+			Wui::Tr("panel.properties.lighting_settings.preset.cinematic_agx", "Cinematic AgX"), theme))
+		{
+			comp->TonemapMode = 0;
+			comp->ExposureEV = 0.0f;
+			comp->AoIntensity = 1.0f;
+			comp->AoRadius = 0.85f;
+			comp->ContactShadowLength = 0.35f;
+			comp->ContactShadowIntensity = 0.70f;
+			comp->BloomIntensity = 0.14f;
+			comp->BloomThreshold = 1.15f;
+			comp->BloomKnee = 0.50f;
+			comp->Saturation = 1.06f;
+			comp->Contrast = 1.04f;
+			comp->Temperature = 0.04f;
+			comp->Tint = 0.0f;
+			comp->SetEnabled(true);
+			comp->SetGtaoEnabled(true);
+			comp->SetContactShadowsEnabled(true);
+			comp->SetBloomEnabled(true);
+			applyPresetChangedFields();
+		}
+		if (ctx.IsHovered(agxPresetRect))
+		{
+			ctx.SetTooltip(Wui::Tr("panel.properties.lighting_settings.preset.cinematic_agx.tip",
+				"Cinematic AgX: applies AgX filmic tonemapping with rich contrast, subtle warm balance, and balanced GTAO/bloom. Updates live."));
+		}
+
+		const Wui::WuiRect acesPresetRect { startX + presetBtnW + subGap, curY, presetBtnW, 24.0f };
+		if (Wui::Button(ctx, Wui::HashId("inspect.lighting_settings.preset_aces"), acesPresetRect,
+			Wui::Tr("panel.properties.lighting_settings.preset.studio_aces", "Studio ACES"), theme))
+		{
+			comp->TonemapMode = 1;
+			comp->ExposureEV = 0.10f;
+			comp->AoIntensity = 0.85f;
+			comp->AoRadius = 0.75f;
+			comp->ContactShadowLength = 0.30f;
+			comp->ContactShadowIntensity = 0.60f;
+			comp->BloomIntensity = 0.10f;
+			comp->BloomThreshold = 1.25f;
+			comp->BloomKnee = 0.45f;
+			comp->Saturation = 1.02f;
+			comp->Contrast = 1.03f;
+			comp->Temperature = 0.0f;
+			comp->Tint = 0.0f;
+			comp->SetEnabled(true);
+			comp->SetGtaoEnabled(true);
+			comp->SetContactShadowsEnabled(true);
+			comp->SetBloomEnabled(true);
+			applyPresetChangedFields();
+		}
+		if (ctx.IsHovered(acesPresetRect))
+		{
+			ctx.SetTooltip(Wui::Tr("panel.properties.lighting_settings.preset.studio_aces.tip",
+				"Studio ACES: applies ACES filmic tonemapping with crisp highlights and controlled studio bloom. Updates live."));
+		}
+
+		const Wui::WuiRect neutralPresetRect { startX + (presetBtnW + subGap) * 2.0f, curY, presetBtnW, 24.0f };
+		if (Wui::Button(ctx, Wui::HashId("inspect.lighting_settings.preset_neutral"), neutralPresetRect,
+			Wui::Tr("panel.properties.lighting_settings.preset.neutral_pbr", "Neutral PBR"), theme))
+		{
+			comp->TonemapMode = 2;
+			comp->ExposureEV = 0.0f;
+			comp->AoIntensity = 0.90f;
+			comp->AoRadius = 0.80f;
+			comp->ContactShadowLength = 0.30f;
+			comp->ContactShadowIntensity = 0.55f;
+			comp->BloomIntensity = 0.08f;
+			comp->BloomThreshold = 1.40f;
+			comp->BloomKnee = 0.50f;
+			comp->Saturation = 1.00f;
+			comp->Contrast = 1.00f;
+			comp->Temperature = 0.0f;
+			comp->Tint = 0.0f;
+			comp->SetEnabled(true);
+			comp->SetGtaoEnabled(true);
+			comp->SetContactShadowsEnabled(true);
+			comp->SetBloomEnabled(true);
+			applyPresetChangedFields();
+		}
+		if (ctx.IsHovered(neutralPresetRect))
+		{
+			ctx.SetTooltip(Wui::Tr("panel.properties.lighting_settings.preset.neutral_pbr.tip",
+				"Neutral PBR: applies hue-preserving PBR Neutral tonemapping with unit contrast and saturation for accurate material look-dev. Updates live."));
+		}
+		curY += 28.0f;
+
+		drawSection("panel.properties.lighting_settings.section.tonemapping", "Exposure & Tonemapping");
+		const std::vector<std::string> tonemapOptions {
+			Wui::Tr("panel.properties.lighting_settings.tonemap.agx", "AgX Filmic"),
+			Wui::Tr("panel.properties.lighting_settings.tonemap.aces", "ACES Filmic"),
+			Wui::Tr("panel.properties.lighting_settings.tonemap.pbr_neutral", "PBR Neutral"),
+			Wui::Tr("panel.properties.lighting_settings.tonemap.reinhard", "Reinhard"),
+			Wui::Tr("panel.properties.lighting_settings.tonemap.none", "None")
+		};
+		drawCombo("inspect.lighting_settings.tonemap_mode", "TonemapMode",
+			"panel.properties.lighting_settings.tonemap_mode", "Tonemapper:",
+			"panel.properties.lighting_settings.tonemap_mode.tip",
+			"Tonemapper: selects the HDR-to-display filmic tone reproduction curve. Default: AgX Filmic. Updates live.",
+			tonemapOptions, comp->TonemapMode);
+		drawFloat("inspect.lighting_settings.exposure_ev", "ExposureEV",
+			"panel.properties.lighting_settings.exposure_ev", "Exposure (EV):",
+			"panel.properties.lighting_settings.exposure_ev.tip",
+			"Exposure (EV): manual exposure compensation in photographic stops. Range: -6.0..6.0 EV, Default: 0.0 EV. Updates live.",
+			comp->ExposureEV, -6.0f, 6.0f, "EV", 2, 64.0f);
+		drawToggle("inspect.lighting_settings.auto_exposure",
+			"panel.properties.lighting_settings.auto_exposure", "Enable Auto Exposure",
+			"panel.properties.lighting_settings.auto_exposure.tip",
+			"Enable Auto Exposure: enables luminance histogram eye adaptation on top of Exposure EV. Default: Off. Updates live.",
+			comp->IsAutoExposureEnabled(), [comp](bool enabled) { comp->SetAutoExposureEnabled(enabled); });
+		drawFloat("inspect.lighting_settings.auto_exposure_speed", "AutoExposureSpeed",
+			"panel.properties.lighting_settings.auto_exposure_speed", "Adaptation Speed:",
+			"panel.properties.lighting_settings.auto_exposure_speed.tip",
+			"Adaptation Speed: rate at which auto exposure adapts to scene luminance changes (0 uses manual EV). Range: 0.0..10.0, Default: 0.0. Updates live.",
+			comp->AutoExposureSpeed, 0.0f, 10.0f, "", 2, 52.0f);
+
+		drawSection("panel.properties.lighting_settings.section.ao", "Ambient Occlusion & Contact Shadows");
+		drawToggle("inspect.lighting_settings.gtao",
+			"panel.properties.lighting_settings.gtao", "Enable GTAO",
+			"panel.properties.lighting_settings.gtao.tip",
+			"Enable GTAO: toggles screen-space Ground-Truth Ambient Occlusion with multi-bounce albedo preservation. Default: On. Updates live.",
+			comp->IsGtaoEnabled(), [comp](bool enabled) { comp->SetGtaoEnabled(enabled); });
+		drawFloat("inspect.lighting_settings.ao_intensity", "AoIntensity",
+			"panel.properties.lighting_settings.ao_intensity", "AO Intensity:",
+			"panel.properties.lighting_settings.ao_intensity.tip",
+			"AO Intensity: strength multiplier for GTAO crevice darkening. Range: 0.0..2.0, Default: 1.0. Updates live.",
+			comp->AoIntensity, 0.0f, 2.0f, "", 2, 52.0f);
+		drawFloat("inspect.lighting_settings.ao_radius", "AoRadius",
+			"panel.properties.lighting_settings.ao_radius", "AO Radius (m):",
+			"panel.properties.lighting_settings.ao_radius.tip",
+			"AO Radius (m): world-space horizon search radius for ambient occlusion. Range: 0.1..5.0 m, Default: 0.85 m. Updates live.",
+			comp->AoRadius, 0.1f, 5.0f, "m", 2, 58.0f);
+		drawToggle("inspect.lighting_settings.contact_shadows",
+			"panel.properties.lighting_settings.contact_shadows", "Enable Contact Shadows",
+			"panel.properties.lighting_settings.contact_shadows.tip",
+			"Enable Contact Shadows: toggles fine-scale screen-space raymarched shadows along the primary directional light. Default: On. Updates live.",
+			comp->IsContactShadowsEnabled(), [comp](bool enabled) { comp->SetContactShadowsEnabled(enabled); });
+		drawFloat("inspect.lighting_settings.contact_shadow_length", "ContactShadowLength",
+			"panel.properties.lighting_settings.contact_shadow_length", "Ray Length (m):",
+			"panel.properties.lighting_settings.contact_shadow_length.tip",
+			"Ray Length (m): maximum world-space screen-space raymarch distance for contact shadows. Range: 0.0..2.0 m, Default: 0.35 m. Updates live.",
+			comp->ContactShadowLength, 0.0f, 2.0f, "m", 2, 58.0f);
+		drawFloat("inspect.lighting_settings.contact_shadow_intensity", "ContactShadowIntensity",
+			"panel.properties.lighting_settings.contact_shadow_intensity", "Shadow Intensity:",
+			"panel.properties.lighting_settings.contact_shadow_intensity.tip",
+			"Shadow Intensity: opacity of screen-space contact shadow darkening. Range: 0.0..1.0, Default: 0.70. Updates live.",
+			comp->ContactShadowIntensity, 0.0f, 1.0f, "", 2, 52.0f);
+
+		drawSection("panel.properties.lighting_settings.section.bloom", "HDR Bloom");
+		drawToggle("inspect.lighting_settings.bloom",
+			"panel.properties.lighting_settings.bloom", "Enable HDR Bloom",
+			"panel.properties.lighting_settings.bloom.tip",
+			"Enable HDR Bloom: toggles physically-based 5-mip Dual-Kawase bloom with Karis anti-firefly weighting. Default: On. Updates live.",
+			comp->IsBloomEnabled(), [comp](bool enabled) { comp->SetBloomEnabled(enabled); });
+		drawFloat("inspect.lighting_settings.bloom_intensity", "BloomIntensity",
+			"panel.properties.lighting_settings.bloom_intensity", "Bloom Intensity:",
+			"panel.properties.lighting_settings.bloom_intensity.tip",
+			"Bloom Intensity: energy-conserving additive scatter weight of HDR bloom. Range: 0.0..4.0, Default: 0.14. Updates live.",
+			comp->BloomIntensity, 0.0f, 4.0f, "", 2, 52.0f);
+		drawFloat("inspect.lighting_settings.bloom_threshold", "BloomThreshold",
+			"panel.properties.lighting_settings.bloom_threshold", "Bloom Threshold:",
+			"panel.properties.lighting_settings.bloom_threshold.tip",
+			"Bloom Threshold: linear HDR luminance threshold above which highlights emit bloom. Range: 0.0..10.0, Default: 1.15. Updates live.",
+			comp->BloomThreshold, 0.0f, 10.0f, "", 2, 52.0f);
+		drawFloat("inspect.lighting_settings.bloom_knee", "BloomKnee",
+			"panel.properties.lighting_settings.bloom_knee", "Bloom Soft Knee:",
+			"panel.properties.lighting_settings.bloom_knee.tip",
+			"Bloom Soft Knee: smooth transition width around the luminance threshold to avoid harsh bloom cutoffs. Range: 0.0..1.0, Default: 0.50. Updates live.",
+			comp->BloomKnee, 0.0f, 1.0f, "", 2, 52.0f);
+
+		drawSection("panel.properties.lighting_settings.section.indirect", "Screen-Space Indirect Lighting");
+		drawToggle("inspect.lighting_settings.ssgi",
+			"panel.properties.lighting_settings.ssgi", "Enable SSGI",
+			"panel.properties.lighting_settings.ssgi.tip",
+			"Enable SSGI: toggles screen-space global illumination diffuse color bounce. Default: On. Updates live.",
+			comp->IsSsgiEnabled(), [comp](bool enabled) { comp->SetSsgiEnabled(enabled); });
+		drawFloat("inspect.lighting_settings.ssgi_intensity", "SsgiIntensity",
+			"panel.properties.lighting_settings.ssgi_intensity", "SSGI Intensity:",
+			"panel.properties.lighting_settings.ssgi_intensity.tip",
+			"SSGI Intensity: multiplier for screen-space diffuse bounce illumination. Range: 0.0..3.0, Default: 1.0. Updates live.",
+			comp->SsgiIntensity, 0.0f, 3.0f, "", 2, 52.0f);
+		drawToggle("inspect.lighting_settings.ssr",
+			"panel.properties.lighting_settings.ssr", "Enable SSR",
+			"panel.properties.lighting_settings.ssr.tip",
+			"Enable SSR: toggles screen-space glossy and mirror reflections. Default: On. Updates live.",
+			comp->IsSsrEnabled(), [comp](bool enabled) { comp->SetSsrEnabled(enabled); });
+		drawFloat("inspect.lighting_settings.ssr_intensity", "SsrIntensity",
+			"panel.properties.lighting_settings.ssr_intensity", "SSR Intensity:",
+			"panel.properties.lighting_settings.ssr_intensity.tip",
+			"SSR Intensity: intensity multiplier for screen-space reflections. Range: 0.0..2.0, Default: 1.0. Updates live.",
+			comp->SsrIntensity, 0.0f, 2.0f, "", 2, 52.0f);
+
+		drawSection("panel.properties.lighting_settings.section.grading", "Color Grading");
+		drawFloat("inspect.lighting_settings.saturation", "Saturation",
+			"panel.properties.lighting_settings.saturation", "Saturation:",
+			"panel.properties.lighting_settings.saturation.tip",
+			"Saturation: post-tonemap chroma multiplier (0 = grayscale, 1 = neutral). Range: 0.0..2.0, Default: 1.04. Updates live.",
+			comp->Saturation, 0.0f, 2.0f, "", 2, 52.0f);
+		drawFloat("inspect.lighting_settings.contrast", "Contrast",
+			"panel.properties.lighting_settings.contrast", "Contrast:",
+			"panel.properties.lighting_settings.contrast.tip",
+			"Contrast: post-tonemap tonal contrast around middle gray. Range: 0.5..2.0, Default: 1.02. Updates live.",
+			comp->Contrast, 0.5f, 2.0f, "", 2, 52.0f);
+		drawFloat("inspect.lighting_settings.temperature", "Temperature",
+			"panel.properties.lighting_settings.temperature", "Temperature:",
+			"panel.properties.lighting_settings.temperature.tip",
+			"Temperature: white balance warm (+) / cool (-) shift. Range: -1.0..1.0, Default: 0.0. Updates live.",
+			comp->Temperature, -1.0f, 1.0f, "", 2, 52.0f);
+		drawFloat("inspect.lighting_settings.tint", "Tint",
+			"panel.properties.lighting_settings.tint", "Tint:",
+			"panel.properties.lighting_settings.tint.tip",
+			"Tint: white balance magenta (+) / green (-) shift. Range: -1.0..1.0, Default: 0.0. Updates live.",
+			comp->Tint, -1.0f, 1.0f, "", 2, 52.0f);
+
+		return curY - rect.Y;
+	}
+
+	static float DrawReflectionProbeInspector(
+		PanelHost& host,
+		Wui::WuiContext& ctx,
+		const Wui::WuiRect& rect,
+		Entity entity,
+		void* instance,
+		const Schema::TypeSchema& schema,
+		const Wui::WuiRect& visibleRect,
+		std::vector<std::string>* changedFields)
+	{
+		(void)entity;
+		(void)schema;
+		(void)visibleRect;
+
+		const Wui::WuiTheme& theme = host.Theme();
+		auto* comp = static_cast<ReflectionProbeComponent*>(instance);
+		if (!comp)
+			return 0.0f;
+
+		const float pad = theme.Pad;
+		const float startX = rect.X + pad;
+		const float contentW = std::max(120.0f, rect.W - pad * 2.0f);
+		float curY = rect.Y + 4.0f;
+
+		const auto markChanged = [&host, changedFields](const char* fieldName)
+		{
+			if (changedFields && fieldName)
+				changedFields->push_back(fieldName);
+			host.MarkDocumentDirty();
+		};
+
+		const Wui::WuiRect badgeRect { startX, curY, std::min(contentW, 252.0f), 20.0f };
+		const Wui::WuiColor badgeBg { 0.14f, 0.38f, 0.48f, 0.30f };
+		const Wui::WuiColor badgeBorder { 0.49f, 0.83f, 0.99f, 0.95f };
+		Wui::Badge(ctx, badgeRect,
+			Wui::Tr("panel.properties.reflection_probe.badge", "REFLECTION PROBE VOLUME"),
+			badgeBg, badgeBorder, theme, 10.5f, true, 3.0f);
+		if (ctx.IsHovered(badgeRect))
+		{
+			ctx.SetTooltip(Wui::Tr("panel.properties.reflection_probe.badge.tip",
+				"Reflection Probe Volume: local box-parallax environment reflection volume for PBR specular IBL and screen-space reflection fallback. Updates live."));
+		}
+		curY += 28.0f;
+
+		const float fieldLabelW = std::clamp(contentW * 0.44f, 72.0f, 144.0f);
+		const float fieldControlW = std::max(60.0f, contentW - fieldLabelW);
+		const float subGap = 4.0f;
+		const float subW = std::max(36.0f, (contentW - subGap * 2.0f) / 3.0f);
+		const float presetBtnW = std::max(56.0f, (contentW - subGap * 2.0f) / 3.0f);
+
+		const auto drawSection = [&](const char* key, const char* fallback)
+		{
+			curY += 8.0f;
+			Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr(key, fallback), theme.Accent, theme.FontSizeSmall);
+			curY += 20.0f;
+		};
+
+		const auto drawToggle = [&](const char* widgetId, const char* labelKey, const char* labelFallback,
+			const char* tipKey, const char* tipFallback, bool currentVal, auto&& setter)
+		{
+			const Wui::WuiRect rowRect { startX, curY, contentW, 20.0f };
+			bool checked = currentVal;
+			if (Wui::Checkbox(ctx, Wui::HashId(widgetId), rowRect, Wui::Tr(labelKey, labelFallback), checked, theme))
+			{
+				setter(checked);
+				markChanged("Flags");
+			}
+			if (ctx.IsHovered(rowRect))
+				ctx.SetTooltip(Wui::Tr(tipKey, tipFallback));
+			curY += 24.0f;
+		};
+
+		const auto drawFloat = [&](const char* widgetId, const char* fieldName, const char* labelKey,
+			const char* labelFallback, const char* tipKey, const char* tipFallback,
+			float& value, float minVal, float maxVal, const char* unit, int decimals, float valueWidth)
+		{
+			const Wui::WuiRect rowRect { startX, curY, contentW, 24.0f };
+			Wui::Label(ctx, { startX, curY + 4.0f }, Wui::Tr(labelKey, labelFallback), theme.Text, theme.FontSizeSmall);
+			Wui::WuiNumberStyle style;
+			style.Unit = unit;
+			style.Decimals = decimals;
+			style.ValueWidth = valueWidth;
+			bool changed = false;
+			if (Wui::DragBarFloat(ctx, Wui::HashId(widgetId),
+				{ startX + fieldLabelW, curY, fieldControlW, 24.0f }, value, minVal, maxVal, theme, style))
+			{
+				value = std::clamp(value, minVal, maxVal);
+				markChanged(fieldName);
+				changed = true;
+			}
+			if (ctx.IsHovered(rowRect))
+				ctx.SetTooltip(Wui::Tr(tipKey, tipFallback));
+			curY += 28.0f;
+			return changed;
+		};
+
+		const auto drawColor3 = [&](const char* widgetId, const char* fieldName, const char* labelKey,
+			const char* labelFallback, const char* tipKey, const char* tipFallback, glm::vec3& color)
+		{
+			const Wui::WuiRect rowRect { startX, curY, contentW, 24.0f };
+			Wui::Label(ctx, { startX, curY + 4.0f }, Wui::Tr(labelKey, labelFallback), theme.Text, theme.FontSizeSmall);
+			glm::vec4 rgba(color.r, color.g, color.b, 1.0f);
+			if (Wui::ColorField(ctx, Wui::HashId(widgetId),
+				{ startX + fieldLabelW, curY, fieldControlW, 24.0f }, rgba, theme))
+			{
+				color = glm::clamp(glm::vec3(rgba.r, rgba.g, rgba.b), glm::vec3(0.0f), glm::vec3(1.0f));
+				markChanged(fieldName);
+			}
+			if (ctx.IsHovered(rowRect))
+				ctx.SetTooltip(Wui::Tr(tipKey, tipFallback));
+			curY += 28.0f;
+		};
+
+		drawToggle("inspect.reflection_probe.enabled",
+			"panel.properties.reflection_probe.enabled", "Enable Reflection Probe",
+			"panel.properties.reflection_probe.enabled.tip",
+			"Enable Reflection Probe: toggles local specular IBL reflection contribution and viewport volume gizmos. Default: On. Updates live.",
+			comp->IsEnabled(), [comp](bool enabled) { comp->SetEnabled(enabled); });
+
+		drawToggle("inspect.reflection_probe.show_gizmo",
+			"panel.properties.reflection_probe.show_gizmo", "Show 3D Volume Gizmo",
+			"panel.properties.reflection_probe.show_gizmo.tip",
+			"Show 3D Volume Gizmo: draws depth-occluded OBB extents, blend margin, and center chrome meridian sphere in the viewport. Default: On. Updates live.",
+			comp->ShowGizmo(), [comp](bool show) { comp->SetShowGizmo(show); });
+
+		drawToggle("inspect.reflection_probe.use_box_projection",
+			"panel.properties.reflection_probe.use_box_projection", "Use Box Parallax Projection",
+			"panel.properties.reflection_probe.use_box_projection.tip",
+			"Use Box Parallax Projection: applies finite box parallax correction so local reflections align with room walls and floors. Default: On. Updates live.",
+			comp->UseBoxProjection(), [comp](bool enabled) { comp->SetBoxProjection(enabled); });
+
+		drawToggle("inspect.reflection_probe.realtime_update",
+			"panel.properties.reflection_probe.realtime_update", "Realtime Cubemap Update",
+			"panel.properties.reflection_probe.realtime_update.tip",
+			"Realtime Cubemap Update: refreshes the probe cubemap dynamically when scene lighting or moving objects change. Default: Off. Updates live.",
+			comp->IsRealtimeUpdate(), [comp](bool enabled) { comp->SetRealtimeUpdate(enabled); });
+
+		curY += 4.0f;
+		Wui::Label(ctx, { startX, curY + 2.0f },
+			Wui::Tr("panel.properties.reflection_probe.presets", "Quick Presets:"), theme.Text, theme.FontSizeSmall);
+		curY += 20.0f;
+
+		const auto applyPresetChangedFields = [&]()
+		{
+			if (changedFields)
+			{
+				changedFields->push_back("Extents");
+				changedFields->push_back("BlendDistance");
+				changedFields->push_back("BoxProjectionWeight");
+				changedFields->push_back("Intensity");
+				changedFields->push_back("Tint");
+				changedFields->push_back("SkyTint");
+				changedFields->push_back("Resolution");
+				changedFields->push_back("Flags");
+			}
+			host.MarkDocumentDirty();
+		};
+
+		const Wui::WuiRect interiorRect { startX, curY, presetBtnW, 24.0f };
+		if (Wui::Button(ctx, Wui::HashId("inspect.reflection_probe.preset_interior"), interiorRect,
+			Wui::Tr("panel.properties.reflection_probe.preset.interior_room", "Interior Room"), theme))
+		{
+			comp->Extents = glm::vec3(10.0f, 5.0f, 10.0f);
+			comp->BlendDistance = 1.5f;
+			comp->BoxProjectionWeight = 1.0f;
+			comp->Intensity = 1.1f;
+			comp->Tint = glm::vec3(1.0f, 1.0f, 1.0f);
+			comp->SkyTint = glm::vec3(0.90f, 0.93f, 0.98f);
+			comp->Resolution = 256u;
+			comp->SetEnabled(true);
+			comp->SetShowGizmo(true);
+			comp->SetBoxProjection(true);
+			applyPresetChangedFields();
+		}
+		if (ctx.IsHovered(interiorRect))
+		{
+			ctx.SetTooltip(Wui::Tr("panel.properties.reflection_probe.preset.interior_room.tip",
+				"Interior Room: configures a 10x5x10 m room box with full parallax correction (1.0) and 1.1 intensity. Updates live."));
+		}
+
+		const Wui::WuiRect exteriorRect { startX + presetBtnW + subGap, curY, presetBtnW, 24.0f };
+		if (Wui::Button(ctx, Wui::HashId("inspect.reflection_probe.preset_exterior"), exteriorRect,
+			Wui::Tr("panel.properties.reflection_probe.preset.exterior_courtyard", "Exterior Courtyard"), theme))
+		{
+			comp->Extents = glm::vec3(25.0f, 12.0f, 25.0f);
+			comp->BlendDistance = 4.0f;
+			comp->BoxProjectionWeight = 0.65f;
+			comp->Intensity = 1.0f;
+			comp->Tint = glm::vec3(1.0f, 1.0f, 1.0f);
+			comp->SkyTint = glm::vec3(0.85f, 0.92f, 1.0f);
+			comp->Resolution = 256u;
+			comp->SetEnabled(true);
+			comp->SetShowGizmo(true);
+			comp->SetBoxProjection(true);
+			applyPresetChangedFields();
+		}
+		if (ctx.IsHovered(exteriorRect))
+		{
+			ctx.SetTooltip(Wui::Tr("panel.properties.reflection_probe.preset.exterior_courtyard.tip",
+				"Exterior Courtyard: configures a wide 25x12x25 m volume with balanced 0.65 box projection and 1.0 intensity. Updates live."));
+		}
+
+		const Wui::WuiRect studioRect { startX + (presetBtnW + subGap) * 2.0f, curY, presetBtnW, 24.0f };
+		if (Wui::Button(ctx, Wui::HashId("inspect.reflection_probe.preset_studio"), studioRect,
+			Wui::Tr("panel.properties.reflection_probe.preset.hero_studio", "Hero Metal Studio"), theme))
+		{
+			comp->Extents = glm::vec3(6.0f, 4.0f, 6.0f);
+			comp->BlendDistance = 1.0f;
+			comp->BoxProjectionWeight = 1.0f;
+			comp->Intensity = 1.35f;
+			comp->Tint = glm::vec3(1.0f, 1.0f, 1.0f);
+			comp->SkyTint = glm::vec3(0.92f, 0.96f, 1.0f);
+			comp->Resolution = 512u;
+			comp->SetEnabled(true);
+			comp->SetShowGizmo(true);
+			comp->SetBoxProjection(true);
+			applyPresetChangedFields();
+		}
+		if (ctx.IsHovered(studioRect))
+		{
+			ctx.SetTooltip(Wui::Tr("panel.properties.reflection_probe.preset.hero_studio.tip",
+				"Hero Metal Studio: tight 6x4x6 m showcase box at crisp 512 px cubemap resolution and 1.35 specular intensity. Updates live."));
+		}
+		curY += 28.0f;
+
+		drawSection("panel.properties.reflection_probe.section.volume", "Volume & Blending");
+
+		const Wui::WuiRect extGroupRect { startX, curY, contentW, 44.0f };
+		Wui::Label(ctx, { startX, curY + 2.0f },
+			Wui::Tr("panel.properties.reflection_probe.extents", "Extents (m) [X / Y / Z]:"), theme.Text, theme.FontSizeSmall);
+		curY += 20.0f;
+		if (Wui::DragFloat(ctx, Wui::HashId("inspect.reflection_probe.ext_x"),
+			{ startX, curY, subW, 24.0f }, comp->Extents.x, 0.25f, 0.25f, 2000.0f, theme))
+		{
+			comp->Extents.x = std::clamp(comp->Extents.x, 0.25f, 2000.0f);
+			markChanged("Extents");
+		}
+		if (Wui::DragFloat(ctx, Wui::HashId("inspect.reflection_probe.ext_y"),
+			{ startX + subW + subGap, curY, subW, 24.0f }, comp->Extents.y, 0.25f, 0.25f, 2000.0f, theme))
+		{
+			comp->Extents.y = std::clamp(comp->Extents.y, 0.25f, 2000.0f);
+			markChanged("Extents");
+		}
+		if (Wui::DragFloat(ctx, Wui::HashId("inspect.reflection_probe.ext_z"),
+			{ startX + (subW + subGap) * 2.0f, curY, subW, 24.0f }, comp->Extents.z, 0.25f, 0.25f, 2000.0f, theme))
+		{
+			comp->Extents.z = std::clamp(comp->Extents.z, 0.25f, 2000.0f);
+			markChanged("Extents");
+		}
+		if (ctx.IsHovered(extGroupRect))
+		{
+			ctx.SetTooltip(Wui::Tr("panel.properties.reflection_probe.extents.tip",
+				"Extents (m): local half-extents of the reflection probe box along X, Y, Z (scaled by Transform Scale). Range: 0.25..2000 m, Default: (12, 6, 12). Updates live."));
+		}
+		curY += 28.0f;
+
+		drawFloat("inspect.reflection_probe.blend_distance", "BlendDistance",
+			"panel.properties.reflection_probe.blend_distance", "Blend Distance:",
+			"panel.properties.reflection_probe.blend_distance.tip",
+			"Blend Distance: smooth world-space falloff margin around the probe box boundary. Range: 0.1..100.0 m, Default: 2.5 m. Updates live.",
+			comp->BlendDistance, 0.1f, 100.0f, "m", 2, 56.0f);
+
+		{
+			const Wui::WuiRect priorityRect { startX, curY, contentW, 24.0f };
+			Wui::Label(ctx, { startX, curY + 4.0f },
+				Wui::Tr("panel.properties.reflection_probe.priority", "Priority [0..255]:"), theme.Text, theme.FontSizeSmall);
+			int64_t priorityVal = static_cast<int64_t>(comp->Priority);
+			if (Wui::DragInt(ctx, Wui::HashId("inspect.reflection_probe.priority"),
+				{ startX + fieldLabelW, curY, fieldControlW, 24.0f }, priorityVal, 0, 255, theme))
+			{
+				comp->Priority = static_cast<uint8_t>(std::clamp<int64_t>(priorityVal, 0, 255));
+				markChanged("Priority");
+			}
+			if (ctx.IsHovered(priorityRect))
+			{
+				ctx.SetTooltip(Wui::Tr("panel.properties.reflection_probe.priority.tip",
+					"Priority: overlap selection weight when multiple reflection probes cover the same surface (higher wins). Range: 0..255, Default: 1. Updates live."));
+			}
+			curY += 28.0f;
+		}
+
+		drawSection("panel.properties.reflection_probe.section.reflection", "Reflection Shading");
+
+		drawFloat("inspect.reflection_probe.intensity", "Intensity",
+			"panel.properties.reflection_probe.intensity", "Intensity:",
+			"panel.properties.reflection_probe.intensity.tip",
+			"Intensity: specular environment reflection radiance multiplier inside the volume. Range: 0.0..8.0, Default: 1.0. Updates live.",
+			comp->Intensity, 0.0f, 8.0f, "", 2, 52.0f);
+
+		drawFloat("inspect.reflection_probe.box_projection_weight", "BoxProjectionWeight",
+			"panel.properties.reflection_probe.box_projection_weight", "Box Projection:",
+			"panel.properties.reflection_probe.box_projection_weight.tip",
+			"Box Projection: blend weight between infinite environment lookup (0) and finite box parallax projection (1). Range: 0.0..1.0, Default: 1.0. Updates live.",
+			comp->BoxProjectionWeight, 0.0f, 1.0f, "", 2, 52.0f);
+
+		drawColor3("inspect.reflection_probe.tint", "Tint",
+			"panel.properties.reflection_probe.tint", "Reflection Tint:",
+			"panel.properties.reflection_probe.tint.tip",
+			"Reflection Tint: RGB color tint applied to local environment specular reflections. Default: (1.00, 1.00, 1.00). Updates live.",
+			comp->Tint);
+
+		drawColor3("inspect.reflection_probe.sky_tint", "SkyTint",
+			"panel.properties.reflection_probe.sky_tint", "Sky Reflection Tint:",
+			"panel.properties.reflection_probe.sky_tint.tip",
+			"Sky Reflection Tint: upper-hemisphere reflection tint for glossy and metallic surfaces. Default: (0.85, 0.92, 1.00). Updates live.",
+			comp->SkyTint);
+
+		drawSection("panel.properties.reflection_probe.section.capture", "Cubemap Capture");
+
+		{
+			static constexpr uint16_t kResolutions[4] = { 64u, 128u, 256u, 512u };
+			const std::vector<std::string> resOptions {
+				Wui::Tr("panel.properties.reflection_probe.resolution.64", "64 px"),
+				Wui::Tr("panel.properties.reflection_probe.resolution.128", "128 px"),
+				Wui::Tr("panel.properties.reflection_probe.resolution.256", "256 px"),
+				Wui::Tr("panel.properties.reflection_probe.resolution.512", "512 px")
+			};
+			int resIndex = 2;
+			if (comp->Resolution <= 64u)
+				resIndex = 0;
+			else if (comp->Resolution <= 128u)
+				resIndex = 1;
+			else if (comp->Resolution <= 256u)
+				resIndex = 2;
+			else
+				resIndex = 3;
+
+			const Wui::WuiRect resRect { startX, curY, contentW, 24.0f };
+			const std::string resLabel = Wui::Tr("panel.properties.reflection_probe.resolution", "Resolution:");
+			Wui::Label(ctx, { startX, curY + 4.0f }, resLabel, theme.Text, theme.FontSizeSmall);
+			const int before = resIndex;
+			if (Wui::Combo(ctx, Wui::HashId("inspect.reflection_probe.resolution"),
+				{ startX + fieldLabelW, curY, fieldControlW, 24.0f }, resLabel, resOptions, resIndex, theme)
+				&& resIndex != before)
+			{
+				comp->Resolution = kResolutions[std::clamp(resIndex, 0, 3)];
+				markChanged("Resolution");
+			}
+			if (ctx.IsHovered(resRect))
+			{
+				ctx.SetTooltip(Wui::Tr("panel.properties.reflection_probe.resolution.tip",
+					"Resolution: cubemap face resolution in pixels (64, 128, 256, or 512 px). Higher values sharpen mirror reflections. Default: 256 px. Updates live."));
+			}
+			curY += 28.0f;
+		}
+
+		if (drawFloat("inspect.reflection_probe.near_clip", "NearClip",
+			"panel.properties.reflection_probe.near_clip", "Near Clip:",
+			"panel.properties.reflection_probe.near_clip.tip",
+			"Near Clip: cubemap capture near plane distance in meters. Range: 0.01..10.0 m, Default: 0.10 m. Updates live.",
+			comp->NearClip, 0.01f, 10.0f, "m", 2, 56.0f))
+		{
+			if (comp->FarClip < comp->NearClip + 0.5f)
+			{
+				comp->FarClip = std::clamp(comp->NearClip + 0.5f, 1.0f, 2000.0f);
+				markChanged("FarClip");
+			}
+		}
+
+		if (drawFloat("inspect.reflection_probe.far_clip", "FarClip",
+			"panel.properties.reflection_probe.far_clip", "Far Clip:",
+			"panel.properties.reflection_probe.far_clip.tip",
+			"Far Clip: cubemap capture far plane distance in meters. Range: 1.0..2000.0 m, Default: 100.0 m. Updates live.",
+			comp->FarClip, 1.0f, 2000.0f, "m", 1, 60.0f))
+		{
+			if (comp->FarClip < comp->NearClip + 0.5f)
+			{
+				comp->FarClip = std::clamp(comp->NearClip + 0.5f, 1.0f, 2000.0f);
+			}
+		}
+
+		return curY - rect.Y;
+	}
+
+	static float DrawAreaLightInspector(
+		PanelHost& host,
+		Wui::WuiContext& ctx,
+		const Wui::WuiRect& rect,
+		Entity entity,
+		void* instance,
+		const Schema::TypeSchema& schema,
+		const Wui::WuiRect& visibleRect,
+		std::vector<std::string>* changedFields)
+	{
+		(void)entity;
+		(void)schema;
+		(void)visibleRect;
+
+		const Wui::WuiTheme& theme = host.Theme();
+		auto* comp = static_cast<AreaLightComponent*>(instance);
+		if (!comp)
+			return 0.0f;
+
+		const float pad = theme.Pad;
+		const float startX = rect.X + pad;
+		const float contentW = std::max(120.0f, rect.W - pad * 2.0f);
+		float curY = rect.Y + 4.0f;
+
+		const auto markChanged = [&host, changedFields](const char* fieldName)
+		{
+			if (changedFields && fieldName)
+				changedFields->push_back(fieldName);
+			host.MarkDocumentDirty();
+		};
+
+		const Wui::WuiRect badgeRect { startX, curY, std::min(contentW, 252.0f), 20.0f };
+		const Wui::WuiColor badgeBg { 0.56f, 0.40f, 0.12f, 0.30f };
+		const Wui::WuiColor badgeBorder { 1.0f, 0.84f, 0.42f, 0.95f };
+		Wui::Badge(ctx, badgeRect,
+			Wui::Tr("panel.properties.area_light.badge", "AREA LIGHT"),
+			badgeBg, badgeBorder, theme, 10.5f, true, 3.0f);
+		if (ctx.IsHovered(badgeRect))
+		{
+			ctx.SetTooltip(Wui::Tr("panel.properties.area_light.badge.tip",
+				"Area Light: physically-based 3D emitter (Rectangle softbox, Circular Disk, or Linear Tube) with energy-normalized GGX specular and solid-angle diffuse shading. Updates live."));
+		}
+		curY += 28.0f;
+
+		const float fieldLabelW = std::clamp(contentW * 0.44f, 72.0f, 144.0f);
+		const float fieldControlW = std::max(60.0f, contentW - fieldLabelW);
+		const float subGap = 4.0f;
+		const float presetBtnW = std::max(56.0f, (contentW - subGap * 2.0f) / 3.0f);
+
+		const auto drawSection = [&](const char* key, const char* fallback)
+		{
+			curY += 8.0f;
+			Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr(key, fallback), theme.Accent, theme.FontSizeSmall);
+			curY += 20.0f;
+		};
+
+		const auto drawToggle = [&](const char* widgetId, const char* labelKey, const char* labelFallback,
+			const char* tipKey, const char* tipFallback, bool currentVal, auto&& setter)
+		{
+			const Wui::WuiRect rowRect { startX, curY, contentW, 20.0f };
+			bool checked = currentVal;
+			if (Wui::Checkbox(ctx, Wui::HashId(widgetId), rowRect, Wui::Tr(labelKey, labelFallback), checked, theme))
+			{
+				setter(checked);
+				markChanged("Flags");
+			}
+			if (ctx.IsHovered(rowRect))
+				ctx.SetTooltip(Wui::Tr(tipKey, tipFallback));
+			curY += 24.0f;
+		};
+
+		const auto drawFloat = [&](const char* widgetId, const char* fieldName, const char* labelKey,
+			const char* labelFallback, const char* tipKey, const char* tipFallback,
+			float& value, float minVal, float maxVal, const char* unit, int decimals, float valueWidth)
+		{
+			const Wui::WuiRect rowRect { startX, curY, contentW, 24.0f };
+			Wui::Label(ctx, { startX, curY + 4.0f }, Wui::Tr(labelKey, labelFallback), theme.Text, theme.FontSizeSmall);
+			Wui::WuiNumberStyle style;
+			style.Unit = unit;
+			style.Decimals = decimals;
+			style.ValueWidth = valueWidth;
+			bool changed = false;
+			if (Wui::DragBarFloat(ctx, Wui::HashId(widgetId),
+				{ startX + fieldLabelW, curY, fieldControlW, 24.0f }, value, minVal, maxVal, theme, style))
+			{
+				value = std::clamp(value, minVal, maxVal);
+				markChanged(fieldName);
+				changed = true;
+			}
+			if (ctx.IsHovered(rowRect))
+				ctx.SetTooltip(Wui::Tr(tipKey, tipFallback));
+			curY += 28.0f;
+			return changed;
+		};
+
+		const auto drawColor3 = [&](const char* widgetId, const char* fieldName, const char* labelKey,
+			const char* labelFallback, const char* tipKey, const char* tipFallback, glm::vec3& color)
+		{
+			const Wui::WuiRect rowRect { startX, curY, contentW, 24.0f };
+			Wui::Label(ctx, { startX, curY + 4.0f }, Wui::Tr(labelKey, labelFallback), theme.Text, theme.FontSizeSmall);
+			glm::vec4 rgba(color.r, color.g, color.b, 1.0f);
+			if (Wui::ColorField(ctx, Wui::HashId(widgetId),
+				{ startX + fieldLabelW, curY, fieldControlW, 24.0f }, rgba, theme))
+			{
+				color = glm::clamp(glm::vec3(rgba.r, rgba.g, rgba.b), glm::vec3(0.0f), glm::vec3(1.0f));
+				markChanged(fieldName);
+			}
+			if (ctx.IsHovered(rowRect))
+				ctx.SetTooltip(Wui::Tr(tipKey, tipFallback));
+			curY += 28.0f;
+		};
+
+		drawToggle("inspect.area_light.enabled",
+			"panel.properties.area_light.enabled", "Enable Area Light",
+			"panel.properties.area_light.enabled.tip",
+			"Enable Area Light: toggles direct area-light illumination and viewport light gizmos. Default: On. Updates live.",
+			comp->IsEnabled(), [comp](bool enabled) { comp->SetEnabled(enabled); });
+
+		drawToggle("inspect.area_light.two_sided",
+			"panel.properties.area_light.two_sided", "Two-Sided Emission",
+			"panel.properties.area_light.two_sided.tip",
+			"Two-Sided Emission: emits light from both the front (-Z) and back (+Z) faces of the panel or disk. Default: Off. Updates live.",
+			comp->IsTwoSided(), [comp](bool twoSided) { comp->SetTwoSided(twoSided); });
+
+		drawToggle("inspect.area_light.show_gizmo",
+			"panel.properties.area_light.show_gizmo", "Show 3D Light Gizmo",
+			"panel.properties.area_light.show_gizmo.tip",
+			"Show 3D Light Gizmo: draws depth-occluded 3D shape outline and emission direction rays in the viewport. Default: On. Updates live.",
+			comp->ShowGizmo(), [comp](bool show) { comp->SetShowGizmo(show); });
+
+		drawToggle("inspect.area_light.cast_shadow",
+			"panel.properties.area_light.cast_shadow", "Cast Shadow",
+			"panel.properties.area_light.cast_shadow.tip",
+			"Cast Shadow: enables shadow casting for this area light when shadow maps are active. Default: Off. Updates live.",
+			comp->CastsShadow(), [comp](bool castShadow) { comp->SetCastShadow(castShadow); });
+
+		curY += 4.0f;
+		Wui::Label(ctx, { startX, curY + 2.0f },
+			Wui::Tr("panel.properties.area_light.presets", "Quick Studio Presets:"), theme.Text, theme.FontSizeSmall);
+		curY += 20.0f;
+
+		const auto applyPresetChangedFields = [&]()
+		{
+			if (changedFields)
+			{
+				changedFields->push_back("Color");
+				changedFields->push_back("Intensity");
+				changedFields->push_back("Width");
+				changedFields->push_back("Height");
+				changedFields->push_back("Range");
+				changedFields->push_back("SpecularScale");
+				changedFields->push_back("Softness");
+				changedFields->push_back("Shape");
+				changedFields->push_back("Flags");
+			}
+			host.MarkDocumentDirty();
+		};
+
+		const Wui::WuiRect softboxRect { startX, curY, presetBtnW, 24.0f };
+		if (Wui::Button(ctx, Wui::HashId("inspect.area_light.preset_studio_softbox"), softboxRect,
+			Wui::Tr("panel.properties.area_light.preset.studio_softbox", "Studio Softbox"), theme))
+		{
+			comp->Shape = 0u;
+			comp->Width = 3.0f;
+			comp->Height = 1.5f;
+			comp->Intensity = 5.0f;
+			comp->Range = 22.0f;
+			comp->SpecularScale = 1.0f;
+			comp->Softness = 0.65f;
+			comp->Color = glm::vec3(1.0f, 0.95f, 0.88f);
+			comp->SetEnabled(true);
+			comp->SetTwoSided(false);
+			comp->SetShowGizmo(true);
+			comp->SetCastShadow(false);
+			applyPresetChangedFields();
+		}
+		if (ctx.IsHovered(softboxRect))
+		{
+			ctx.SetTooltip(Wui::Tr("panel.properties.area_light.preset.studio_softbox.tip",
+				"Studio Softbox: configures a warm-white 3.0x1.5 m rectangular softbox at intensity 5.0 for key and portrait lighting. Updates live."));
+		}
+
+		const Wui::WuiRect skylightRect { startX + presetBtnW + subGap, curY, presetBtnW, 24.0f };
+		if (Wui::Button(ctx, Wui::HashId("inspect.area_light.preset_overhead_skylight"), skylightRect,
+			Wui::Tr("panel.properties.area_light.preset.overhead_skylight", "Overhead Skylight"), theme))
+		{
+			comp->Shape = 0u;
+			comp->Width = 6.0f;
+			comp->Height = 4.0f;
+			comp->Intensity = 3.5f;
+			comp->Range = 35.0f;
+			comp->SpecularScale = 0.85f;
+			comp->Softness = 0.85f;
+			comp->Color = glm::vec3(0.82f, 0.91f, 1.0f);
+			comp->SetEnabled(true);
+			comp->SetTwoSided(false);
+			comp->SetShowGizmo(true);
+			comp->SetCastShadow(false);
+			applyPresetChangedFields();
+		}
+		if (ctx.IsHovered(skylightRect))
+		{
+			ctx.SetTooltip(Wui::Tr("panel.properties.area_light.preset.overhead_skylight.tip",
+				"Overhead Skylight: configures a cool-sky 6.0x4.0 m rectangular panel at intensity 3.5 for broad overhead ambient fill. Updates live."));
+		}
+
+		const Wui::WuiRect neonRect { startX + (presetBtnW + subGap) * 2.0f, curY, presetBtnW, 24.0f };
+		if (Wui::Button(ctx, Wui::HashId("inspect.area_light.preset_neon_rim_strip"), neonRect,
+			Wui::Tr("panel.properties.area_light.preset.neon_rim_strip", "Neon Rim Strip"), theme))
+		{
+			comp->Shape = 2u;
+			comp->Width = 4.0f;
+			comp->Height = 0.25f;
+			comp->Intensity = 8.0f;
+			comp->Range = 18.0f;
+			comp->SpecularScale = 1.6f;
+			comp->Softness = 0.35f;
+			comp->Color = glm::vec3(0.22f, 0.88f, 1.0f);
+			comp->SetEnabled(true);
+			comp->SetTwoSided(true);
+			comp->SetShowGizmo(true);
+			comp->SetCastShadow(false);
+			applyPresetChangedFields();
+		}
+		if (ctx.IsHovered(neonRect))
+		{
+			ctx.SetTooltip(Wui::Tr("panel.properties.area_light.preset.neon_rim_strip.tip",
+				"Neon Rim Strip: configures a cyan-blue 4.0x0.25 m linear tube light at intensity 8.0 for crisp specular rim accents. Updates live."));
+		}
+		curY += 32.0f;
+
+		drawSection("panel.properties.area_light.section.geometry", "Emitter Shape & Dimensions");
+
+		{
+			const std::vector<std::string> shapeOptions {
+				Wui::Tr("panel.properties.area_light.shape.rectangle", "Rectangle Softbox"),
+				Wui::Tr("panel.properties.area_light.shape.disk", "Circular Disk"),
+				Wui::Tr("panel.properties.area_light.shape.tube", "Linear Tube")
+			};
+			int shapeIndex = std::clamp(static_cast<int>(comp->Shape), 0, 2);
+			const Wui::WuiRect shapeRect { startX, curY, contentW, 24.0f };
+			const std::string shapeLabel = Wui::Tr("panel.properties.area_light.shape", "Shape:");
+			Wui::Label(ctx, { startX, curY + 4.0f }, shapeLabel, theme.Text, theme.FontSizeSmall);
+			const int before = shapeIndex;
+			if (Wui::Combo(ctx, Wui::HashId("inspect.area_light.shape"),
+				{ startX + fieldLabelW, curY, fieldControlW, 24.0f }, shapeLabel, shapeOptions, shapeIndex, theme)
+				&& shapeIndex != before)
+			{
+				comp->Shape = static_cast<uint8_t>(std::clamp(shapeIndex, 0, 2));
+				markChanged("Shape");
+			}
+			if (ctx.IsHovered(shapeRect))
+			{
+				ctx.SetTooltip(Wui::Tr("panel.properties.area_light.shape.tip",
+					"Shape: geometric emitter profile (Rectangle Softbox, Circular Disk, or Linear Tube). Default: Rectangle Softbox. Updates live."));
+			}
+			curY += 28.0f;
+		}
+
+		drawFloat("inspect.area_light.width", "Width",
+			"panel.properties.area_light.width", "Width:",
+			"panel.properties.area_light.width.tip",
+			"Width: emitter panel width (Rectangle), diameter (Disk), or length (Tube) in meters (scaled by Transform Scale X). Range: 0.05..100.0 m, Default: 3.00 m. Updates live.",
+			comp->Width, 0.05f, 100.0f, "m", 2, 56.0f);
+
+		drawFloat("inspect.area_light.height", "Height",
+			"panel.properties.area_light.height", "Height:",
+			"panel.properties.area_light.height.tip",
+			"Height: emitter panel height (Rectangle) or cross-section thickness (Tube) in meters (scaled by Transform Scale Y). Range: 0.05..100.0 m, Default: 1.50 m. Updates live.",
+			comp->Height, 0.05f, 100.0f, "m", 2, 56.0f);
+
+		drawSection("panel.properties.area_light.section.emission", "Emission & Shading");
+
+		drawColor3("inspect.area_light.color", "Color",
+			"panel.properties.area_light.color", "Light Color:",
+			"panel.properties.area_light.color.tip",
+			"Light Color: linear RGB emissive color of the area light surface. Default: (1.00, 0.96, 0.90). Updates live.",
+			comp->Color);
+
+		drawFloat("inspect.area_light.intensity", "Intensity",
+			"panel.properties.area_light.intensity", "Intensity:",
+			"panel.properties.area_light.intensity.tip",
+			"Intensity: luminous radiance multiplier of the area light surface. Range: 0.0..100.0, Default: 4.00. Updates live.",
+			comp->Intensity, 0.0f, 100.0f, "", 2, 56.0f);
+
+		drawFloat("inspect.area_light.range", "Range",
+			"panel.properties.area_light.range", "Range:",
+			"panel.properties.area_light.range.tip",
+			"Range: maximum illumination attenuation radius in meters. Range: 0.1..500.0 m, Default: 20.0 m. Updates live.",
+			comp->Range, 0.1f, 500.0f, "m", 1, 60.0f);
+
+		drawFloat("inspect.area_light.specular_scale", "SpecularScale",
+			"panel.properties.area_light.specular_scale", "Specular Scale:",
+			"panel.properties.area_light.specular_scale.tip",
+			"Specular Scale: specular highlight radiance multiplier on glossy and metallic materials. Range: 0.0..4.0, Default: 1.00. Updates live.",
+			comp->SpecularScale, 0.0f, 4.0f, "", 2, 52.0f);
+
+		drawFloat("inspect.area_light.softness", "Softness",
+			"panel.properties.area_light.softness", "Softness:",
+			"panel.properties.area_light.softness.tip",
+			"Softness: angular edge falloff softness from crisp barn-door beam (0.0) to broad softbox diffusion (1.0). Range: 0.0..1.0, Default: 0.50. Updates live.",
+			comp->Softness, 0.0f, 1.0f, "", 2, 52.0f);
+
+		return curY - rect.Y;
+	}
+
+	static float DrawVolumetricFogInspector(
+		PanelHost& host,
+		Wui::WuiContext& ctx,
+		const Wui::WuiRect& rect,
+		Entity entity,
+		void* instance,
+		const Schema::TypeSchema& schema,
+		const Wui::WuiRect& visibleRect,
+		std::vector<std::string>* changedFields)
+	{
+		(void)entity;
+		(void)schema;
+		(void)visibleRect;
+
+		const Wui::WuiTheme& theme = host.Theme();
+		auto* comp = static_cast<VolumetricFogComponent*>(instance);
+		if (!comp)
+			return 0.0f;
+
+		const float pad = theme.Pad;
+		const float startX = rect.X + pad;
+		const float contentW = std::max(120.0f, rect.W - pad * 2.0f);
+		float curY = rect.Y + 4.0f;
+
+		const auto markChanged = [&host, changedFields](const char* fieldName)
+		{
+			if (changedFields && fieldName)
+				changedFields->push_back(fieldName);
+			host.MarkDocumentDirty();
+		};
+
+		const Wui::WuiRect badgeRect { startX, curY, std::min(contentW, 252.0f), 20.0f };
+		const Wui::WuiColor badgeBg { 0.16f, 0.36f, 0.54f, 0.30f };
+		const Wui::WuiColor badgeBorder { 0.54f, 0.82f, 1.0f, 0.95f };
+		Wui::Badge(ctx, badgeRect,
+			Wui::Tr("panel.properties.volumetric_fog.badge", "VOLUMETRIC FOG"),
+			badgeBg, badgeBorder, theme, 10.5f, true, 3.0f);
+		if (ctx.IsHovered(badgeRect))
+		{
+			ctx.SetTooltip(Wui::Tr("panel.properties.volumetric_fog.badge.tip",
+				"Volumetric Fog: physically-based raymarched atmospheric fog with Henyey-Greenstein scattering, CSM sun god rays, and spotlight volumetric cones. Updates live."));
+		}
+		curY += 28.0f;
+
+		const float fieldLabelW = std::clamp(contentW * 0.44f, 72.0f, 148.0f);
+		const float fieldControlW = std::max(60.0f, contentW - fieldLabelW);
+		const float subGap = 4.0f;
+		const float presetBtnW = std::max(56.0f, (contentW - subGap * 2.0f) / 3.0f);
+
+		const auto drawSection = [&](const char* key, const char* fallback)
+		{
+			curY += 8.0f;
+			Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr(key, fallback), theme.Accent, theme.FontSizeSmall);
+			curY += 20.0f;
+		};
+
+		const auto drawToggle = [&](const char* widgetId, const char* labelKey, const char* labelFallback,
+			const char* tipKey, const char* tipFallback, bool currentVal, auto&& setter)
+		{
+			const Wui::WuiRect rowRect { startX, curY, contentW, 20.0f };
+			bool checked = currentVal;
+			if (Wui::Checkbox(ctx, Wui::HashId(widgetId), rowRect, Wui::Tr(labelKey, labelFallback), checked, theme))
+			{
+				setter(checked);
+				markChanged("Flags");
+			}
+			if (ctx.IsHovered(rowRect))
+				ctx.SetTooltip(Wui::Tr(tipKey, tipFallback));
+			curY += 24.0f;
+		};
+
+		const auto drawFloat = [&](const char* widgetId, const char* fieldName, const char* labelKey,
+			const char* labelFallback, const char* tipKey, const char* tipFallback,
+			float& value, float minVal, float maxVal, const char* unit, int decimals, float valueWidth)
+		{
+			const Wui::WuiRect rowRect { startX, curY, contentW, 24.0f };
+			Wui::Label(ctx, { startX, curY + 4.0f }, Wui::Tr(labelKey, labelFallback), theme.Text, theme.FontSizeSmall);
+			Wui::WuiNumberStyle style;
+			style.Unit = unit;
+			style.Decimals = decimals;
+			style.ValueWidth = valueWidth;
+			bool changed = false;
+			if (Wui::DragBarFloat(ctx, Wui::HashId(widgetId),
+				{ startX + fieldLabelW, curY, fieldControlW, 24.0f }, value, minVal, maxVal, theme, style))
+			{
+				value = std::clamp(value, minVal, maxVal);
+				markChanged(fieldName);
+				changed = true;
+			}
+			if (ctx.IsHovered(rowRect))
+				ctx.SetTooltip(Wui::Tr(tipKey, tipFallback));
+			curY += 28.0f;
+			return changed;
+		};
+
+		const auto drawColor3 = [&](const char* widgetId, const char* fieldName, const char* labelKey,
+			const char* labelFallback, const char* tipKey, const char* tipFallback, glm::vec3& color)
+		{
+			const Wui::WuiRect rowRect { startX, curY, contentW, 24.0f };
+			Wui::Label(ctx, { startX, curY + 4.0f }, Wui::Tr(labelKey, labelFallback), theme.Text, theme.FontSizeSmall);
+			glm::vec4 rgba(color.r, color.g, color.b, 1.0f);
+			if (Wui::ColorField(ctx, Wui::HashId(widgetId),
+				{ startX + fieldLabelW, curY, fieldControlW, 24.0f }, rgba, theme))
+			{
+				color = glm::clamp(glm::vec3(rgba.r, rgba.g, rgba.b), glm::vec3(0.0f), glm::vec3(1.0f));
+				markChanged(fieldName);
+			}
+			if (ctx.IsHovered(rowRect))
+				ctx.SetTooltip(Wui::Tr(tipKey, tipFallback));
+			curY += 28.0f;
+		};
+
+		drawToggle("inspect.volumetric_fog.enabled",
+			"panel.properties.volumetric_fog.enabled", "Enable Volumetric Fog",
+			"panel.properties.volumetric_fog.enabled.tip",
+			"Enable Volumetric Fog: toggles full-screen raymarched volumetric fog and atmospheric light shafts. Default: On. Updates live.",
+			comp->IsEnabled(), [comp](bool enabled) { comp->SetEnabled(enabled); });
+
+		drawToggle("inspect.volumetric_fog.sun_god_rays",
+			"panel.properties.volumetric_fog.sun_god_rays", "Directional Sun God Rays",
+			"panel.properties.volumetric_fog.sun_god_rays.tip",
+			"Directional Sun God Rays: samples cascaded shadow maps along each view ray to carve volumetric sunlight shafts. Default: On. Updates live.",
+			comp->IsSunGodRaysEnabled(), [comp](bool enabled) { comp->SetSunGodRaysEnabled(enabled); });
+
+		drawToggle("inspect.volumetric_fog.local_light_shafts",
+			"panel.properties.volumetric_fog.local_light_shafts", "Local Light Volumetric Shafts",
+			"panel.properties.volumetric_fog.local_light_shafts.tip",
+			"Local Light Volumetric Shafts: accumulates volumetric scattering cones from spotlights and local light sources. Default: On. Updates live.",
+			comp->IsLocalLightShaftsEnabled(), [comp](bool enabled) { comp->SetLocalLightShaftsEnabled(enabled); });
+
+		drawToggle("inspect.volumetric_fog.height_fog",
+			"panel.properties.volumetric_fog.height_fog", "Exponential Height Fog",
+			"panel.properties.volumetric_fog.height_fog.tip",
+			"Exponential Height Fog: decays fog density exponentially with elevation above Base Height for low-lying ground mist. Default: On. Updates live.",
+			comp->IsHeightFogEnabled(), [comp](bool enabled) { comp->SetHeightFogEnabled(enabled); });
+
+		curY += 4.0f;
+		Wui::Label(ctx, { startX, curY + 2.0f },
+			Wui::Tr("panel.properties.volumetric_fog.presets", "Quick Atmosphere Presets:"), theme.Text, theme.FontSizeSmall);
+		curY += 20.0f;
+
+		const auto applyPresetChangedFields = [&]()
+		{
+			if (changedFields)
+			{
+				changedFields->push_back("ScatteringColor");
+				changedFields->push_back("Density");
+				changedFields->push_back("EmissiveAmbient");
+				changedFields->push_back("HeightFalloff");
+				changedFields->push_back("Anisotropy");
+				changedFields->push_back("SunShaftIntensity");
+				changedFields->push_back("LocalLightScattering");
+				changedFields->push_back("StartDistance");
+				changedFields->push_back("MaxDistance");
+				changedFields->push_back("ExtinctionScale");
+				changedFields->push_back("Flags");
+			}
+			host.MarkDocumentDirty();
+		};
+
+		const Wui::WuiRect morningRect { startX, curY, presetBtnW, 24.0f };
+		if (Wui::Button(ctx, Wui::HashId("inspect.volumetric_fog.preset_morning_sunbeams"), morningRect,
+			Wui::Tr("panel.properties.volumetric_fog.preset.morning_sunbeams", "Morning Sunbeams"), theme))
+		{
+			comp->ScatteringColor = glm::vec3(1.0f, 0.94f, 0.84f);
+			comp->Density = 0.014f;
+			comp->EmissiveAmbient = glm::vec3(0.11f, 0.09f, 0.07f);
+			comp->HeightFalloff = 0.14f;
+			comp->Anisotropy = 0.74f;
+			comp->SunShaftIntensity = 1.8f;
+			comp->LocalLightScattering = 1.0f;
+			comp->StartDistance = 1.5f;
+			comp->MaxDistance = 140.0f;
+			comp->ExtinctionScale = 1.0f;
+			comp->SetEnabled(true);
+			comp->SetSunGodRaysEnabled(true);
+			comp->SetLocalLightShaftsEnabled(true);
+			comp->SetHeightFogEnabled(true);
+			applyPresetChangedFields();
+		}
+		if (ctx.IsHovered(morningRect))
+		{
+			ctx.SetTooltip(Wui::Tr("panel.properties.volumetric_fog.preset.morning_sunbeams.tip",
+				"Morning Sunbeams: warm golden scattering (1.00, 0.94, 0.84), Density 0.014, Height Falloff 0.14, Anisotropy 0.74, Sun Shafts 1.8 for crisp morning god rays. Updates live."));
+		}
+
+		const Wui::WuiRect cathedralRect { startX + presetBtnW + subGap, curY, presetBtnW, 24.0f };
+		if (Wui::Button(ctx, Wui::HashId("inspect.volumetric_fog.preset_moody_cathedral"), cathedralRect,
+			Wui::Tr("panel.properties.volumetric_fog.preset.moody_cathedral", "Moody Cathedral"), theme))
+		{
+			comp->ScatteringColor = glm::vec3(0.76f, 0.85f, 0.98f);
+			comp->Density = 0.026f;
+			comp->EmissiveAmbient = glm::vec3(0.05f, 0.07f, 0.11f);
+			comp->HeightFalloff = 0.08f;
+			comp->Anisotropy = 0.65f;
+			comp->SunShaftIntensity = 2.2f;
+			comp->LocalLightScattering = 1.8f;
+			comp->StartDistance = 0.8f;
+			comp->MaxDistance = 90.0f;
+			comp->ExtinctionScale = 1.15f;
+			comp->SetEnabled(true);
+			comp->SetSunGodRaysEnabled(true);
+			comp->SetLocalLightShaftsEnabled(true);
+			comp->SetHeightFogEnabled(true);
+			applyPresetChangedFields();
+		}
+		if (ctx.IsHovered(cathedralRect))
+		{
+			ctx.SetTooltip(Wui::Tr("panel.properties.volumetric_fog.preset.moody_cathedral.tip",
+				"Moody Cathedral: cool slate haze (0.76, 0.85, 0.98), Density 0.026, Height Falloff 0.08, Anisotropy 0.65, Sun Shafts 2.2, Local Scattering 1.8 for dramatic interior shafts. Updates live."));
+		}
+
+		const Wui::WuiRect alpineRect { startX + (presetBtnW + subGap) * 2.0f, curY, presetBtnW, 24.0f };
+		if (Wui::Button(ctx, Wui::HashId("inspect.volumetric_fog.preset_alpine_mist"), alpineRect,
+			Wui::Tr("panel.properties.volumetric_fog.preset.alpine_mist", "Alpine Mist"), theme))
+		{
+			comp->ScatteringColor = glm::vec3(0.88f, 0.93f, 1.0f);
+			comp->Density = 0.032f;
+			comp->EmissiveAmbient = glm::vec3(0.10f, 0.13f, 0.18f);
+			comp->HeightFalloff = 0.22f;
+			comp->Anisotropy = 0.45f;
+			comp->SunShaftIntensity = 1.0f;
+			comp->LocalLightScattering = 0.90f;
+			comp->StartDistance = 1.0f;
+			comp->MaxDistance = 160.0f;
+			comp->ExtinctionScale = 1.0f;
+			comp->SetEnabled(true);
+			comp->SetSunGodRaysEnabled(true);
+			comp->SetLocalLightShaftsEnabled(true);
+			comp->SetHeightFogEnabled(true);
+			applyPresetChangedFields();
+		}
+		if (ctx.IsHovered(alpineRect))
+		{
+			ctx.SetTooltip(Wui::Tr("panel.properties.volumetric_fog.preset.alpine_mist.tip",
+				"Alpine Mist: crisp white-blue mist (0.88, 0.93, 1.00), Density 0.032, Height Falloff 0.22, Anisotropy 0.45, Sun Shafts 1.0 hugging low mountain terrain. Updates live."));
+		}
+		curY += 32.0f;
+
+		drawSection("panel.properties.volumetric_fog.section.atmosphere", "Atmosphere & Density");
+
+		drawColor3("inspect.volumetric_fog.scattering_color", "ScatteringColor",
+			"panel.properties.volumetric_fog.scattering_color", "Scattering Color:",
+			"panel.properties.volumetric_fog.scattering_color.tip",
+			"Scattering Color: aerosol in-scattering RGB color tint for volumetric fog and light shafts. Default: (0.90, 0.93, 0.98). Updates live.",
+			comp->ScatteringColor);
+
+		drawColor3("inspect.volumetric_fog.emissive_ambient", "EmissiveAmbient",
+			"panel.properties.volumetric_fog.emissive_ambient", "Ambient In-Scattering:",
+			"panel.properties.volumetric_fog.emissive_ambient.tip",
+			"Ambient In-Scattering: ambient sky radiance scattered inside shadowed fog volumes. Default: (0.07, 0.09, 0.14). Updates live.",
+			comp->EmissiveAmbient);
+
+		drawFloat("inspect.volumetric_fog.density", "Density",
+			"panel.properties.volumetric_fog.density", "Fog Density:",
+			"panel.properties.volumetric_fog.density.tip",
+			"Fog Density: base volumetric extinction density controlling overall fog thickness. Range: 0.000..0.500, Default: 0.016. Updates live.",
+			comp->Density, 0.0f, 0.5f, "", 3, 56.0f);
+
+		drawFloat("inspect.volumetric_fog.extinction_scale", "ExtinctionScale",
+			"panel.properties.volumetric_fog.extinction_scale", "Extinction Scale:",
+			"panel.properties.volumetric_fog.extinction_scale.tip",
+			"Extinction Scale: Beer-Lambert optical depth transmittance multiplier controlling scene attenuation through fog. Range: 0.00..4.00, Default: 1.00. Updates live.",
+			comp->ExtinctionScale, 0.0f, 4.0f, "", 2, 52.0f);
+
+		drawFloat("inspect.volumetric_fog.height_falloff", "HeightFalloff",
+			"panel.properties.volumetric_fog.height_falloff", "Height Falloff:",
+			"panel.properties.volumetric_fog.height_falloff.tip",
+			"Height Falloff: exponential vertical density decay rate above Base Height. Range: 0.00..2.00, Default: 0.14. Updates live.",
+			comp->HeightFalloff, 0.0f, 2.0f, "", 2, 52.0f);
+
+		drawFloat("inspect.volumetric_fog.base_height", "BaseHeight",
+			"panel.properties.volumetric_fog.base_height", "Base Height:",
+			"panel.properties.volumetric_fog.base_height.tip",
+			"Base Height: reference ground elevation in meters where exponential height fog reaches base density. Range: -500.0..500.0 m, Default: 0.0 m. Updates live.",
+			comp->BaseHeight, -500.0f, 500.0f, "m", 1, 60.0f);
+
+		drawSection("panel.properties.volumetric_fog.section.scattering", "Scattering & Light Shafts");
+
+		drawFloat("inspect.volumetric_fog.anisotropy", "Anisotropy",
+			"panel.properties.volumetric_fog.anisotropy", "Anisotropy (g):",
+			"panel.properties.volumetric_fog.anisotropy.tip",
+			"Anisotropy (g): Henyey-Greenstein phase function anisotropy controlling forward god-ray glow vs back-scatter. Range: -0.80..0.95, Default: 0.70. Updates live.",
+			comp->Anisotropy, -0.8f, 0.95f, "", 2, 52.0f);
+
+		drawFloat("inspect.volumetric_fog.sun_shaft_intensity", "SunShaftIntensity",
+			"panel.properties.volumetric_fog.sun_shaft_intensity", "Sun Shaft Intensity:",
+			"panel.properties.volumetric_fog.sun_shaft_intensity.tip",
+			"Sun Shaft Intensity: directional sunlight volumetric god-ray multiplier sampled against CSM shadows. Range: 0.00..8.00, Default: 1.40. Updates live.",
+			comp->SunShaftIntensity, 0.0f, 8.0f, "", 2, 52.0f);
+
+		drawFloat("inspect.volumetric_fog.local_light_scattering", "LocalLightScattering",
+			"panel.properties.volumetric_fog.local_light_scattering", "Local Light Scattering:",
+			"panel.properties.volumetric_fog.local_light_scattering.tip",
+			"Local Light Scattering: volumetric scattering intensity multiplier for spotlight cones and local light shadows. Range: 0.00..4.00, Default: 1.15. Updates live.",
+			comp->LocalLightScattering, 0.0f, 4.0f, "", 2, 52.0f);
+
+		drawSection("panel.properties.volumetric_fog.section.range_quality", "Range & Raymarch Quality");
+
+		if (drawFloat("inspect.volumetric_fog.start_distance", "StartDistance",
+			"panel.properties.volumetric_fog.start_distance", "Start Distance:",
+			"panel.properties.volumetric_fog.start_distance.tip",
+			"Start Distance: camera distance in meters before volumetric fog begins accumulating. Range: 0.0..100.0 m, Default: 1.2 m. Updates live.",
+			comp->StartDistance, 0.0f, 100.0f, "m", 1, 60.0f))
+		{
+			if (comp->MaxDistance < comp->StartDistance + 1.0f)
+			{
+				comp->MaxDistance = std::clamp(comp->StartDistance + 1.0f, 5.0f, 500.0f);
+				markChanged("MaxDistance");
+			}
+		}
+
+		if (drawFloat("inspect.volumetric_fog.max_distance", "MaxDistance",
+			"panel.properties.volumetric_fog.max_distance", "Max Distance:",
+			"panel.properties.volumetric_fog.max_distance.tip",
+			"Max Distance: maximum volumetric raymarch distance in meters from the camera. Range: 5.0..500.0 m, Default: 110.0 m. Updates live.",
+			comp->MaxDistance, 5.0f, 500.0f, "m", 1, 60.0f))
+		{
+			if (comp->MaxDistance < comp->StartDistance + 1.0f)
+			{
+				comp->StartDistance = std::clamp(comp->MaxDistance - 1.0f, 0.0f, 100.0f);
+				markChanged("StartDistance");
+			}
+		}
+
+		{
+			const Wui::WuiRect stepsRect { startX, curY, contentW, 24.0f };
+			Wui::Label(ctx, { startX, curY + 4.0f },
+				Wui::Tr("panel.properties.volumetric_fog.ray_steps", "Raymarch Steps:"), theme.Text, theme.FontSizeSmall);
+			int64_t rayStepsVal = static_cast<int64_t>(comp->RaySteps);
+			if (Wui::DragInt(ctx, Wui::HashId("inspect.volumetric_fog.ray_steps"),
+				{ startX + fieldLabelW, curY, fieldControlW, 24.0f }, rayStepsVal, 12, 64, theme))
+			{
+				comp->RaySteps = static_cast<uint8_t>(std::clamp<int64_t>(rayStepsVal, 12, 64));
+				markChanged("RaySteps");
+			}
+			if (ctx.IsHovered(stepsRect))
+			{
+				ctx.SetTooltip(Wui::Tr("panel.properties.volumetric_fog.ray_steps.tip",
+					"Raymarch Steps: number of volumetric raymarch samples per pixel (higher values reduce banding at higher GPU cost). Range: 12..64, Default: 32. Updates live."));
+			}
+			curY += 28.0f;
+		}
+
+		return curY - rect.Y;
+	}
+
 	static float DrawMeshletInspector(
 		PanelHost& host,
 		Wui::WuiContext& ctx,
@@ -3473,6 +5212,16 @@ float PropertiesPanel::DrawComponentInspector(Wui::WuiContext& ctx, const Wui::W
 			height = DrawWeatherSystemInspector(m_Host, ctx, rect, entity, instance, schema, visibleRect, &changedFields);
 		else if (schema.Id.Name == "World::WeatherVolumeComponent")
 			height = DrawWeatherVolumeInspector(m_Host, ctx, rect, entity, instance, schema, visibleRect, &changedFields);
+		else if (schema.Id.Name == "World::GIProbeVolumeComponent")
+			height = DrawGIProbeVolumeInspector(m_Host, ctx, rect, entity, instance, schema, visibleRect, &changedFields);
+		else if (schema.Id.Name == "World::LightingSettingsComponent")
+			height = DrawLightingSettingsInspector(m_Host, ctx, rect, entity, instance, schema, visibleRect, &changedFields);
+		else if (schema.Id.Name == "World::ReflectionProbeComponent")
+			height = DrawReflectionProbeInspector(m_Host, ctx, rect, entity, instance, schema, visibleRect, &changedFields);
+		else if (schema.Id.Name == "World::AreaLightComponent")
+			height = DrawAreaLightInspector(m_Host, ctx, rect, entity, instance, schema, visibleRect, &changedFields);
+		else if (schema.Id.Name == "World::VolumetricFogComponent")
+			height = DrawVolumetricFogInspector(m_Host, ctx, rect, entity, instance, schema, visibleRect, &changedFields);
 		else if (schema.Id.Name == "World::MeshletComponent")
 			height = DrawMeshletInspector(m_Host, ctx, rect, entity, instance, schema, visibleRect, &changedFields);
 		else if (schema.Id.Name == "World::BiomePCGComponent")

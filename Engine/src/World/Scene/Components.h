@@ -3282,6 +3282,369 @@ namespace World
 	static_assert(sizeof(EditorOnlyComponent) == 4, "EditorOnlyComponent must be exactly 4 bytes");
 	static_assert(std::is_trivially_copyable_v<EditorOnlyComponent>, "EditorOnlyComponent must be trivially copyable");
 	static_assert(offsetof(EditorOnlyComponent, IncludeChildren) == 0, "IncludeChildren offset mismatch");
+
+	struct GIProbeVolumeComponent
+	{
+		glm::vec3 Extents { 20.0f, 10.0f, 20.0f };           // 12B (offset 0: Local half-extents in meters)
+		float BlendDistance { 4.0f };                        // 4B  (offset 12: Boundary smooth falloff margin in meters)
+		glm::vec3 SkyBounceTint { 0.85f, 0.92f, 1.0f };      // 12B (offset 16: Upper hemisphere sky irradiance tint)
+		float BounceIntensity { 1.0f };                      // 4B  (offset 28: Indirect bounce radiance multiplier)
+		glm::vec3 GroundBounceColor { 0.32f, 0.28f, 0.22f }; // 12B (offset 32: Lower hemisphere ground/wall color bleeding)
+		uint8_t GridCountX { 4 };                            // 1B  (offset 44: Probe grid subdivision along X [1..16])
+		uint8_t GridCountY { 2 };                            // 1B  (offset 45: Probe grid subdivision along Y [1..16])
+		uint8_t GridCountZ { 4 };                            // 1B  (offset 46: Probe grid subdivision along Z [1..16])
+		uint8_t Flags { 7 };                                 // 1B  (offset 47: bit0=Enabled, bit1=ShowProbesGizmo, bit2=AutoSyncWeather)
+
+		GIProbeVolumeComponent() = default;
+
+		bool IsEnabled() const { return (Flags & 0x01u) != 0u; }
+		void SetEnabled(bool enabled) { if (enabled) Flags |= 0x01u; else Flags &= static_cast<uint8_t>(~0x01u); }
+
+		bool ShowProbesGizmo() const { return (Flags & 0x02u) != 0u; }
+		void SetShowProbesGizmo(bool show) { if (show) Flags |= 0x02u; else Flags &= static_cast<uint8_t>(~0x02u); }
+
+		bool AutoSyncWeather() const { return (Flags & 0x04u) != 0u; }
+		void SetAutoSyncWeather(bool sync) { if (sync) Flags |= 0x04u; else Flags &= static_cast<uint8_t>(~0x04u); }
+
+		WE_SCHEMA_BODY(World, GIProbeVolumeComponent, Component)
+			WE_SCHEMA_META(Category("Lighting"),
+				Doc("3D Global Illumination irradiance probe grid volume with spherical harmonics sky/ground color bleeding and OBB distance blending."))
+			WE_FIELD(Extents, Vec3, Group("Volume"),
+				Doc("Local half-extents of the GI probe volume in meters (scaled by entity TransformComponent.Scale)."));
+			WE_FIELD(BlendDistance, Float, Group("Volume"), Range(0.1f, 200.0f), Default(4.0f),
+				Doc("Boundary transition distance in meters over which probe irradiance blends into global sky GI."));
+			WE_FIELD(SkyBounceTint, Vec3, Group("Irradiance"), Color(),
+				Doc("Sky hemisphere diffuse irradiance tint inside the probe volume."));
+			WE_FIELD(BounceIntensity, Float, Group("Irradiance"), Range(0.0f, 10.0f), Default(1.0f),
+				Doc("Indirect diffuse and specular bounce radiance multiplier."));
+			WE_FIELD(GroundBounceColor, Vec3, Group("Irradiance"), Color(),
+				Doc("Ground and surrounding surface bounce color bleeding into shadowed/downward surfaces."));
+			WE_FIELD(GridCountX, UInt8, Group("Probes"), Default(4),
+				Doc("Number of irradiance probes along local X axis [1..16]."));
+			WE_FIELD(GridCountY, UInt8, Group("Probes"), Default(2),
+				Doc("Number of irradiance probes along local Y axis [1..16]."));
+			WE_FIELD(GridCountZ, UInt8, Group("Probes"), Default(4),
+				Doc("Number of irradiance probes along local Z axis [1..16]."));
+			WE_FIELD(Flags, UInt8, Group("Probes"), Default(7),
+				Doc("Bitmask flags: bit0=Enabled(1), bit1=ShowProbesGizmo(2), bit2=AutoSyncWeather(4)."));
+		WE_SCHEMA_END
+	};
+	static_assert(sizeof(GIProbeVolumeComponent) == 48, "GIProbeVolumeComponent must be exactly 48 bytes");
+	static_assert(std::is_trivially_copyable_v<GIProbeVolumeComponent>, "GIProbeVolumeComponent must be trivially copyable");
+	static_assert(offsetof(GIProbeVolumeComponent, Extents) == 0, "Extents offset mismatch");
+	static_assert(offsetof(GIProbeVolumeComponent, BlendDistance) == 12, "BlendDistance offset mismatch");
+	static_assert(offsetof(GIProbeVolumeComponent, SkyBounceTint) == 16, "SkyBounceTint offset mismatch");
+	static_assert(offsetof(GIProbeVolumeComponent, BounceIntensity) == 28, "BounceIntensity offset mismatch");
+	static_assert(offsetof(GIProbeVolumeComponent, GroundBounceColor) == 32, "GroundBounceColor offset mismatch");
+	static_assert(offsetof(GIProbeVolumeComponent, GridCountX) == 44, "GridCountX offset mismatch");
+	static_assert(offsetof(GIProbeVolumeComponent, GridCountY) == 45, "GridCountY offset mismatch");
+	static_assert(offsetof(GIProbeVolumeComponent, GridCountZ) == 46, "GridCountZ offset mismatch");
+	static_assert(offsetof(GIProbeVolumeComponent, Flags) == 47, "Flags offset mismatch");
+
+	struct LightingSettingsComponent
+	{
+		float ExposureEV { 0.0f };                    // 4B  (offset 0: Exposure value compensation in stops [-6..6])
+		float AoIntensity { 1.0f };                   // 4B  (offset 4: Screen-space GTAO occlusion strength [0..2])
+		float AoRadius { 0.85f };                     // 4B  (offset 8: GTAO world-space sampling radius in meters [0.1..5])
+		float ContactShadowLength { 0.35f };          // 4B  (offset 12: Screen-space contact shadow ray length in meters [0..2])
+		float ContactShadowIntensity { 0.70f };       // 4B  (offset 16: Screen-space contact shadow darkening [0..1])
+		float BloomIntensity { 0.14f };               // 4B  (offset 20: Physically-based Dual-Kawase HDR bloom intensity [0..4])
+		float BloomThreshold { 1.15f };               // 4B  (offset 24: Linear HDR luminance threshold for bloom [0..10])
+		float BloomKnee { 0.50f };                    // 4B  (offset 28: Soft threshold knee transition [0..1])
+		float SsgiIntensity { 1.0f };                 // 4B  (offset 32: Screen-space global illumination bounce strength [0..3])
+		float SsrIntensity { 1.0f };                  // 4B  (offset 36: Screen-space reflection intensity [0..2])
+		float Saturation { 1.04f };                   // 4B  (offset 40: Filmic color grading saturation [0..2])
+		float Contrast { 1.02f };                     // 4B  (offset 44: Filmic color grading contrast [0.5..2])
+		float Temperature { 0.0f };                   // 4B  (offset 48: White balance temperature [-1..1])
+		float Tint { 0.0f };                          // 4B  (offset 52: White balance green-magenta tint [-1..1])
+		float AutoExposureSpeed { 0.0f };             // 4B  (offset 56: Eye adaptation speed [0=manual EV, >0=auto])
+		uint8_t TonemapMode { 0 };                    // 1B  (offset 60: 0=AgX, 1=ACES, 2=Neutral, 3=Reinhard, 4=None)
+		uint8_t QualityPreset { 2 };                  // 1B  (offset 61: 0=Low, 1=Medium, 2=High, 3=Ultra)
+		uint8_t Flags { 0x3Fu };                      // 1B  (offset 62: bit0=Enabled, bit1=GTAO, bit2=ContactShadows, bit3=Bloom, bit4=SSGI, bit5=SSR, bit6=AutoExposure)
+		uint8_t DebugView { 0 };                      // 1B  (offset 63: 0=FinalLit, 1=GTAO, 2=ContactShadows, 3=WorldNormals, 4=Roughness, 5=Bloom, 6=SSGI, 7=SSR)
+
+		LightingSettingsComponent() = default;
+
+		bool IsEnabled() const { return (Flags & 0x01u) != 0u; }
+		void SetEnabled(bool enabled) { if (enabled) Flags |= 0x01u; else Flags &= static_cast<uint8_t>(~0x01u); }
+		bool IsGtaoEnabled() const { return (Flags & 0x02u) != 0u; }
+		void SetGtaoEnabled(bool enabled) { if (enabled) Flags |= 0x02u; else Flags &= static_cast<uint8_t>(~0x02u); }
+		bool IsContactShadowsEnabled() const { return (Flags & 0x04u) != 0u; }
+		void SetContactShadowsEnabled(bool enabled) { if (enabled) Flags |= 0x04u; else Flags &= static_cast<uint8_t>(~0x04u); }
+		bool IsBloomEnabled() const { return (Flags & 0x08u) != 0u; }
+		void SetBloomEnabled(bool enabled) { if (enabled) Flags |= 0x08u; else Flags &= static_cast<uint8_t>(~0x08u); }
+		bool IsSsgiEnabled() const { return (Flags & 0x10u) != 0u; }
+		void SetSsgiEnabled(bool enabled) { if (enabled) Flags |= 0x10u; else Flags &= static_cast<uint8_t>(~0x10u); }
+		bool IsSsrEnabled() const { return (Flags & 0x20u) != 0u; }
+		void SetSsrEnabled(bool enabled) { if (enabled) Flags |= 0x20u; else Flags &= static_cast<uint8_t>(~0x20u); }
+		bool IsAutoExposureEnabled() const { return (Flags & 0x40u) != 0u; }
+		void SetAutoExposureEnabled(bool enabled) { if (enabled) Flags |= 0x40u; else Flags &= static_cast<uint8_t>(~0x40u); }
+
+		WE_SCHEMA_BODY(World, LightingSettingsComponent, Component)
+			WE_SCHEMA_META(Category("Lighting"),
+				Doc("HDR cinematic lighting and post-processing settings: GTAO, contact shadows, Dual-Kawase bloom, AgX/ACES tonemapping, color grading, and buffer visualization."))
+			WE_FIELD(ExposureEV, Float, Group("Exposure"), Default(0.0f),
+				Doc("Manual exposure compensation in stops (EV)."));
+			WE_FIELD(AoIntensity, Float, Group("AmbientOcclusion"), Range(0.0f, 2.0f), Default(1.0f),
+				Doc("Ground-Truth Ambient Occlusion (GTAO) multi-bounce darkening intensity."));
+			WE_FIELD(AoRadius, Float, Group("AmbientOcclusion"), Range(0.1f, 5.0f), Default(0.85f),
+				Doc("GTAO world-space horizon search radius in meters."));
+			WE_FIELD(ContactShadowLength, Float, Group("AmbientOcclusion"), Range(0.0f, 2.0f), Default(0.35f),
+				Doc("Screen-space contact shadow raymarch distance in meters."));
+			WE_FIELD(ContactShadowIntensity, Float, Group("AmbientOcclusion"), Range(0.0f, 1.0f), Default(0.70f),
+				Doc("Opacity of fine-scale screen-space contact shadows."));
+			WE_FIELD(BloomIntensity, Float, Group("Bloom"), Range(0.0f, 4.0f), Default(0.14f),
+				Doc("Physically-based 5-mip Dual-Kawase HDR bloom intensity."));
+			WE_FIELD(BloomThreshold, Float, Group("Bloom"), Range(0.0f, 10.0f), Default(1.15f),
+				Doc("Linear HDR luminance threshold above which highlights bloom."));
+			WE_FIELD(BloomKnee, Float, Group("Bloom"), Range(0.0f, 1.0f), Default(0.50f),
+				Doc("Soft-knee curve smoothness around the bloom threshold."));
+			WE_FIELD(SsgiIntensity, Float, Group("Indirect"), Range(0.0f, 3.0f), Default(1.0f),
+				Doc("Screen-space global illumination geometric color bounce multiplier."));
+			WE_FIELD(SsrIntensity, Float, Group("Indirect"), Range(0.0f, 2.0f), Default(1.0f),
+				Doc("Screen-space glossy and mirror reflection intensity."));
+			WE_FIELD(Saturation, Float, Group("ColorGrading"), Range(0.0f, 2.0f), Default(1.04f),
+				Doc("Post-tonemap color saturation multiplier."));
+			WE_FIELD(Contrast, Float, Group("ColorGrading"), Range(0.5f, 2.0f), Default(1.02f),
+				Doc("Post-tonemap filmic contrast around middle gray."));
+			WE_FIELD(Temperature, Float, Group("ColorGrading"), Default(0.0f),
+				Doc("White balance warm/cool temperature shift."));
+			WE_FIELD(Tint, Float, Group("ColorGrading"), Default(0.0f),
+				Doc("White balance green/magenta tint shift."));
+			WE_FIELD(AutoExposureSpeed, Float, Group("Exposure"), Range(0.0f, 10.0f), Default(0.0f),
+				Doc("Eye adaptation speed (0 uses manual ExposureEV)."));
+			WE_FIELD(TonemapMode, UInt8, Group("Tonemapping"), Default(0),
+				Doc("Filmic tonemapper: 0=AgX, 1=ACES Filmic, 2=PBR Neutral, 3=Reinhard, 4=None."));
+			WE_FIELD(QualityPreset, UInt8, Group("Quality"), Default(2),
+				Doc("Lighting quality preset: 0=Low, 1=Medium, 2=High, 3=Ultra."));
+			WE_FIELD(Flags, UInt8, Group("Quality"), Default(63),
+				Doc("Feature bitmask: 1=Enabled, 2=GTAO, 4=ContactShadows, 8=Bloom, 16=SSGI, 32=SSR, 64=AutoExposure."));
+			WE_FIELD(DebugView, UInt8, Group("Debug"), Default(0),
+				Doc("Viewport lighting buffer visualization: 0=FinalLit, 1=GTAO, 2=ContactShadows, 3=WorldNormals, 4=Roughness, 5=Bloom, 6=SSGI, 7=SSR."));
+		WE_SCHEMA_END
+	};
+	static_assert(sizeof(LightingSettingsComponent) == 64, "LightingSettingsComponent must be exactly 64 bytes");
+	static_assert(std::is_trivially_copyable_v<LightingSettingsComponent>, "LightingSettingsComponent must be trivially copyable");
+	static_assert(offsetof(LightingSettingsComponent, ExposureEV) == 0, "ExposureEV offset mismatch");
+	static_assert(offsetof(LightingSettingsComponent, AoIntensity) == 4, "AoIntensity offset mismatch");
+	static_assert(offsetof(LightingSettingsComponent, AoRadius) == 8, "AoRadius offset mismatch");
+	static_assert(offsetof(LightingSettingsComponent, ContactShadowLength) == 12, "ContactShadowLength offset mismatch");
+	static_assert(offsetof(LightingSettingsComponent, ContactShadowIntensity) == 16, "ContactShadowIntensity offset mismatch");
+	static_assert(offsetof(LightingSettingsComponent, BloomIntensity) == 20, "BloomIntensity offset mismatch");
+	static_assert(offsetof(LightingSettingsComponent, BloomThreshold) == 24, "BloomThreshold offset mismatch");
+	static_assert(offsetof(LightingSettingsComponent, BloomKnee) == 28, "BloomKnee offset mismatch");
+	static_assert(offsetof(LightingSettingsComponent, SsgiIntensity) == 32, "SsgiIntensity offset mismatch");
+	static_assert(offsetof(LightingSettingsComponent, SsrIntensity) == 36, "SsrIntensity offset mismatch");
+	static_assert(offsetof(LightingSettingsComponent, Saturation) == 40, "Saturation offset mismatch");
+	static_assert(offsetof(LightingSettingsComponent, Contrast) == 44, "Contrast offset mismatch");
+	static_assert(offsetof(LightingSettingsComponent, Temperature) == 48, "Temperature offset mismatch");
+	static_assert(offsetof(LightingSettingsComponent, Tint) == 52, "Tint offset mismatch");
+	static_assert(offsetof(LightingSettingsComponent, AutoExposureSpeed) == 56, "AutoExposureSpeed offset mismatch");
+	static_assert(offsetof(LightingSettingsComponent, TonemapMode) == 60, "TonemapMode offset mismatch");
+	static_assert(offsetof(LightingSettingsComponent, QualityPreset) == 61, "QualityPreset offset mismatch");
+	static_assert(offsetof(LightingSettingsComponent, Flags) == 62, "Flags offset mismatch");
+	static_assert(offsetof(LightingSettingsComponent, DebugView) == 63, "DebugView offset mismatch");
+
+	struct ReflectionProbeComponent
+	{
+		glm::vec3 Extents { 12.0f, 6.0f, 12.0f };       // 12B (offset 0: Local half-extents in meters, scaled by Transform)
+		float BlendDistance { 2.5f };                   // 4B  (offset 12: Smooth transition margin in meters)
+		glm::vec3 Tint { 1.0f, 1.0f, 1.0f };            // 12B (offset 16: Local specular environment tint)
+		float Intensity { 1.0f };                       // 4B  (offset 28: Specular IBL reflection strength multiplier)
+		glm::vec3 SkyTint { 0.85f, 0.92f, 1.0f };       // 12B (offset 32: Local upper-hemisphere reflection tint)
+		float NearClip { 0.1f };                        // 4B  (offset 44: Probe capture near clip plane in meters)
+		float FarClip { 100.0f };                       // 4B  (offset 48: Probe capture far clip plane in meters)
+		float BoxProjectionWeight { 1.0f };             // 4B  (offset 52: Box parallax correction blend weight [0..1])
+		uint16_t Resolution { 256 };                    // 2B  (offset 56: Cubemap face resolution [64..512])
+		uint8_t Priority { 1 };                         // 1B  (offset 58: Probe overlap selection priority [0..255])
+		uint8_t Flags { 7 };                            // 1B  (offset 59: bit0=Enabled, bit1=ShowGizmo, bit2=BoxProjection, bit3=RealtimeUpdate)
+		uint8_t Reserved[4] { 0, 0, 0, 0 };             // 4B  (offset 60..63: alignment padding)
+
+		ReflectionProbeComponent() = default;
+
+		bool IsEnabled() const { return (Flags & 0x01u) != 0u; }
+		void SetEnabled(bool enabled) { if (enabled) Flags |= 0x01u; else Flags &= static_cast<uint8_t>(~0x01u); }
+		bool ShowGizmo() const { return (Flags & 0x02u) != 0u; }
+		void SetShowGizmo(bool show) { if (show) Flags |= 0x02u; else Flags &= static_cast<uint8_t>(~0x02u); }
+		bool UseBoxProjection() const { return (Flags & 0x04u) != 0u; }
+		void SetBoxProjection(bool enabled) { if (enabled) Flags |= 0x04u; else Flags &= static_cast<uint8_t>(~0x04u); }
+		bool IsRealtimeUpdate() const { return (Flags & 0x08u) != 0u; }
+		void SetRealtimeUpdate(bool enabled) { if (enabled) Flags |= 0x08u; else Flags &= static_cast<uint8_t>(~0x08u); }
+
+		WE_SCHEMA_BODY(World, ReflectionProbeComponent, Component)
+			WE_SCHEMA_META(Category("Lighting"),
+				Doc("Local box-parallax reflection probe volume for PBR specular IBL and screen-space reflection fallback."))
+			WE_FIELD(Extents, Vec3, Group("Volume"),
+				Doc("Local half-extents of the reflection probe box in meters (scaled by TransformComponent.Scale)."));
+			WE_FIELD(BlendDistance, Float, Group("Volume"), Range(0.1f, 100.0f), Default(2.5f),
+				Doc("Smooth falloff distance in meters at the probe boundary."));
+			WE_FIELD(Tint, Vec3, Group("Reflection"), Color(),
+				Doc("Color tint applied to local environment reflections inside the volume."));
+			WE_FIELD(Intensity, Float, Group("Reflection"), Range(0.0f, 8.0f), Default(1.0f),
+				Doc("Specular environment reflection radiance multiplier."));
+			WE_FIELD(SkyTint, Vec3, Group("Reflection"), Color(),
+				Doc("Upper-hemisphere reflection tint for glossy and metallic surfaces."));
+			WE_FIELD(NearClip, Float, Group("Capture"), Range(0.01f, 10.0f), Default(0.1f),
+				Doc("Cubemap capture near clip plane in meters."));
+			WE_FIELD(FarClip, Float, Group("Capture"), Range(1.0f, 2000.0f), Default(100.0f),
+				Doc("Cubemap capture far clip plane in meters."));
+			WE_FIELD(BoxProjectionWeight, Float, Group("Reflection"), Range(0.0f, 1.0f), Default(1.0f),
+				Doc("Parallax box-projection correction weight [0=infinite, 1=local room box]."));
+			WE_FIELD(Resolution, UInt16, Group("Capture"), Default(256),
+				Doc("Environment cubemap face resolution in pixels (64, 128, 256, or 512)."));
+			WE_FIELD(Priority, UInt8, Group("Volume"), Default(1),
+				Doc("Selection priority when multiple reflection probe volumes overlap."));
+			WE_FIELD(Flags, UInt8, Group("Volume"), Default(7),
+				Doc("Bitmask flags: 1=Enabled, 2=ShowGizmo, 4=BoxProjection, 8=RealtimeUpdate."));
+		WE_SCHEMA_END
+	};
+	static_assert(sizeof(ReflectionProbeComponent) == 64, "ReflectionProbeComponent must be exactly 64 bytes");
+	static_assert(std::is_trivially_copyable_v<ReflectionProbeComponent>, "ReflectionProbeComponent must be trivially copyable");
+	static_assert(offsetof(ReflectionProbeComponent, Extents) == 0, "Extents offset mismatch");
+	static_assert(offsetof(ReflectionProbeComponent, BlendDistance) == 12, "BlendDistance offset mismatch");
+	static_assert(offsetof(ReflectionProbeComponent, Tint) == 16, "Tint offset mismatch");
+	static_assert(offsetof(ReflectionProbeComponent, Intensity) == 28, "Intensity offset mismatch");
+	static_assert(offsetof(ReflectionProbeComponent, SkyTint) == 32, "SkyTint offset mismatch");
+	static_assert(offsetof(ReflectionProbeComponent, NearClip) == 44, "NearClip offset mismatch");
+	static_assert(offsetof(ReflectionProbeComponent, FarClip) == 48, "FarClip offset mismatch");
+	static_assert(offsetof(ReflectionProbeComponent, BoxProjectionWeight) == 52, "BoxProjectionWeight offset mismatch");
+	static_assert(offsetof(ReflectionProbeComponent, Resolution) == 56, "Resolution offset mismatch");
+	static_assert(offsetof(ReflectionProbeComponent, Priority) == 58, "Priority offset mismatch");
+	static_assert(offsetof(ReflectionProbeComponent, Flags) == 59, "Flags offset mismatch");
+
+	struct AreaLightComponent
+	{
+		glm::vec3 Color { 1.0f, 0.96f, 0.90f };         // 12B (offset 0: Linear emissive panel color)
+		float Intensity { 4.0f };                       // 4B  (offset 12: Luminous radiance multiplier)
+		float Width { 3.0f };                           // 4B  (offset 16: Rectangle width / Disk diameter / Tube length in meters)
+		float Height { 1.5f };                          // 4B  (offset 20: Rectangle height / Tube radius in meters)
+		float Range { 20.0f };                          // 4B  (offset 24: Maximum illumination range in meters)
+		float SpecularScale { 1.0f };                   // 4B  (offset 28: Specular lobe radiance multiplier)
+		float Softness { 0.5f };                        // 4B  (offset 32: Angular edge falloff softness [0..1])
+		uint8_t Shape { 0 };                            // 1B  (offset 36: 0=Rectangle, 1=Disk, 2=Tube)
+		uint8_t Flags { 5 };                            // 1B  (offset 37: bit0=Enabled, bit1=TwoSided, bit2=ShowGizmo, bit3=CastShadow)
+		uint8_t Reserved[10] { 0 };                     // 10B (offset 38..47: alignment padding to 48B)
+
+		AreaLightComponent() = default;
+
+		bool IsEnabled() const { return (Flags & 0x01u) != 0u; }
+		void SetEnabled(bool enabled) { if (enabled) Flags |= 0x01u; else Flags &= static_cast<uint8_t>(~0x01u); }
+		bool IsTwoSided() const { return (Flags & 0x02u) != 0u; }
+		void SetTwoSided(bool twoSided) { if (twoSided) Flags |= 0x02u; else Flags &= static_cast<uint8_t>(~0x02u); }
+		bool ShowGizmo() const { return (Flags & 0x04u) != 0u; }
+		void SetShowGizmo(bool show) { if (show) Flags |= 0x04u; else Flags &= static_cast<uint8_t>(~0x04u); }
+		bool CastsShadow() const { return (Flags & 0x08u) != 0u; }
+		void SetCastShadow(bool cast) { if (cast) Flags |= 0x08u; else Flags &= static_cast<uint8_t>(~0x08u); }
+
+		WE_SCHEMA_BODY(World, AreaLightComponent, Component)
+			WE_SCHEMA_META(Category("Lighting"),
+				Doc("Physically-based 3D Area Light (Rectangle softbox, Disk, or Tube) with energy-normalized representative-point GGX specular and solid-angle diffuse."))
+			WE_FIELD(Color, Vec3, Group("Light"), Color(),
+				Doc("Linear emissive color of the area light surface."));
+			WE_FIELD(Intensity, Float, Group("Light"), Range(0.0f, 100.0f), Default(4.0f),
+				Doc("Luminous radiance intensity multiplier."));
+			WE_FIELD(Width, Float, Group("Geometry"), Range(0.05f, 100.0f), Default(3.0f),
+				Doc("Panel width (Rectangle), diameter (Disk), or length (Tube) in meters."));
+			WE_FIELD(Height, Float, Group("Geometry"), Range(0.05f, 100.0f), Default(1.5f),
+				Doc("Panel height (Rectangle) or radius (Tube) in meters."));
+			WE_FIELD(Range, Float, Group("Light"), Range(0.1f, 500.0f), Default(20.0f),
+				Doc("Maximum illumination distance in meters."));
+			WE_FIELD(SpecularScale, Float, Group("Light"), Range(0.0f, 4.0f), Default(1.0f),
+				Doc("Specular highlight radiance scale on glossy and metallic surfaces."));
+			WE_FIELD(Softness, Float, Group("Light"), Range(0.0f, 1.0f), Default(0.5f),
+				Doc("Emitter angular falloff softness [0=crisp barn-door, 1=broad softbox]."));
+			WE_FIELD(Shape, UInt8, Group("Geometry"), Default(0),
+				Doc("Emitter shape: 0=Rectangle, 1=Disk, 2=Tube."));
+			WE_FIELD(Flags, UInt8, Group("Light"), Default(5),
+				Doc("Bitmask flags: 1=Enabled, 2=TwoSided, 4=ShowGizmo, 8=CastShadow."));
+		WE_SCHEMA_END
+	};
+	static_assert(sizeof(AreaLightComponent) == 48, "AreaLightComponent must be exactly 48 bytes");
+	static_assert(std::is_trivially_copyable_v<AreaLightComponent>, "AreaLightComponent must be trivially copyable");
+	static_assert(offsetof(AreaLightComponent, Color) == 0, "Color offset mismatch");
+	static_assert(offsetof(AreaLightComponent, Intensity) == 12, "Intensity offset mismatch");
+	static_assert(offsetof(AreaLightComponent, Width) == 16, "Width offset mismatch");
+	static_assert(offsetof(AreaLightComponent, Height) == 20, "Height offset mismatch");
+	static_assert(offsetof(AreaLightComponent, Range) == 24, "Range offset mismatch");
+	static_assert(offsetof(AreaLightComponent, SpecularScale) == 28, "SpecularScale offset mismatch");
+	static_assert(offsetof(AreaLightComponent, Softness) == 32, "Softness offset mismatch");
+	static_assert(offsetof(AreaLightComponent, Shape) == 36, "Shape offset mismatch");
+	static_assert(offsetof(AreaLightComponent, Flags) == 37, "Flags offset mismatch");
+
+	struct VolumetricFogComponent
+	{
+		glm::vec3 ScatteringColor { 0.90f, 0.93f, 0.98f }; // 12B (offset 0: Aerosol in-scattering tint)
+		float Density { 0.016f };                          // 4B  (offset 12: Base volumetric fog density [0..0.5])
+		glm::vec3 EmissiveAmbient { 0.07f, 0.09f, 0.14f }; // 12B (offset 16: Ambient sky in-scattering inside fog)
+		float HeightFalloff { 0.14f };                     // 4B  (offset 28: Exponential height density decay [0..2])
+		float BaseHeight { 0.0f };                         // 4B  (offset 32: Ground elevation reference in meters)
+		float Anisotropy { 0.70f };                        // 4B  (offset 36: Henyey-Greenstein forward scatter g [-0.8..0.95])
+		float SunShaftIntensity { 1.40f };                 // 4B  (offset 40: Directional volumetric sun god-ray multiplier [0..8])
+		float LocalLightScattering { 1.15f };              // 4B  (offset 44: Volumetric SpotLight cone scattering multiplier [0..4])
+		float StartDistance { 1.2f };                      // 4B  (offset 48: Near distance before fog accumulation starts in meters)
+		float MaxDistance { 110.0f };                      // 4B  (offset 52: Maximum volumetric raymarch distance in meters)
+		float ExtinctionScale { 1.0f };                    // 4B  (offset 56: Beer-Lambert transmittance optical depth multiplier)
+		uint8_t RaySteps { 32 };                           // 1B  (offset 60: Raymarch sample steps per pixel [12..64])
+		uint8_t Flags { 15 };                              // 1B  (offset 61: bit0=Enabled, bit1=SunGodRays, bit2=LocalLightShafts, bit3=HeightFog)
+		uint8_t Reserved[2] { 0, 0 };                      // 2B  (offset 62..63: alignment padding to 64B)
+
+		VolumetricFogComponent() = default;
+
+		bool IsEnabled() const { return (Flags & 0x01u) != 0u; }
+		void SetEnabled(bool enabled) { if (enabled) Flags |= 0x01u; else Flags &= static_cast<uint8_t>(~0x01u); }
+		bool IsSunGodRaysEnabled() const { return (Flags & 0x02u) != 0u; }
+		void SetSunGodRaysEnabled(bool enabled) { if (enabled) Flags |= 0x02u; else Flags &= static_cast<uint8_t>(~0x02u); }
+		bool IsLocalLightShaftsEnabled() const { return (Flags & 0x04u) != 0u; }
+		void SetLocalLightShaftsEnabled(bool enabled) { if (enabled) Flags |= 0x04u; else Flags &= static_cast<uint8_t>(~0x04u); }
+		bool IsHeightFogEnabled() const { return (Flags & 0x08u) != 0u; }
+		void SetHeightFogEnabled(bool enabled) { if (enabled) Flags |= 0x08u; else Flags &= static_cast<uint8_t>(~0x08u); }
+
+		WE_SCHEMA_BODY(World, VolumetricFogComponent, Component)
+			WE_SCHEMA_META(Category("Lighting"),
+				Doc("Physically-based raymarched volumetric fog with Henyey-Greenstein scattering, CSM sun god rays, and spotlight volumetric cones."))
+			WE_FIELD(ScatteringColor, Vec3, Group("Atmosphere"), Color(),
+				Doc("In-scattering aerosol color tint for volumetric fog and light shafts."));
+			WE_FIELD(Density, Float, Group("Atmosphere"), Range(0.0f, 0.5f), Default(0.016f),
+				Doc("Base volumetric fog extinction density."));
+			WE_FIELD(EmissiveAmbient, Vec3, Group("Atmosphere"), Color(),
+				Doc("Ambient sky in-scattering radiance inside shadowed fog volumes."));
+			WE_FIELD(HeightFalloff, Float, Group("Atmosphere"), Range(0.0f, 2.0f), Default(0.14f),
+				Doc("Exponential vertical density falloff rate above BaseHeight."));
+			WE_FIELD(BaseHeight, Float, Group("Atmosphere"), Default(0.0f),
+				Doc("Reference ground elevation in meters where fog reaches base density."));
+			WE_FIELD(Anisotropy, Float, Group("Scattering"), Default(0.70f),
+				Doc("Henyey-Greenstein phase function anisotropy g [-0.8..0.95] controlling forward god-ray glow."));
+			WE_FIELD(SunShaftIntensity, Float, Group("Scattering"), Range(0.0f, 8.0f), Default(1.40f),
+				Doc("Directional sunlight volumetric god-ray intensity sampled against CSM shadows."));
+			WE_FIELD(LocalLightScattering, Float, Group("Scattering"), Range(0.0f, 4.0f), Default(1.15f),
+				Doc("Volumetric scattering intensity for spotlight cones and local shadows."));
+			WE_FIELD(StartDistance, Float, Group("Range"), Range(0.0f, 100.0f), Default(1.2f),
+				Doc("Camera distance in meters before volumetric fog begins accumulating."));
+			WE_FIELD(MaxDistance, Float, Group("Range"), Range(5.0f, 500.0f), Default(110.0f),
+				Doc("Maximum volumetric raymarch distance in meters."));
+			WE_FIELD(ExtinctionScale, Float, Group("Atmosphere"), Range(0.0f, 4.0f), Default(1.0f),
+				Doc("Beer-Lambert optical depth transmittance multiplier."));
+			WE_FIELD(RaySteps, UInt8, Group("Quality"), Default(32),
+				Doc("Number of volumetric raymarch steps per pixel [12..64]."));
+			WE_FIELD(Flags, UInt8, Group("Quality"), Default(15),
+				Doc("Bitmask flags: 1=Enabled, 2=SunGodRays, 4=LocalLightShafts, 8=HeightFog."));
+		WE_SCHEMA_END
+	};
+	static_assert(sizeof(VolumetricFogComponent) == 64, "VolumetricFogComponent must be exactly 64 bytes");
+	static_assert(std::is_trivially_copyable_v<VolumetricFogComponent>, "VolumetricFogComponent must be trivially copyable");
+	static_assert(offsetof(VolumetricFogComponent, ScatteringColor) == 0, "ScatteringColor offset mismatch");
+	static_assert(offsetof(VolumetricFogComponent, Density) == 12, "Density offset mismatch");
+	static_assert(offsetof(VolumetricFogComponent, EmissiveAmbient) == 16, "EmissiveAmbient offset mismatch");
+	static_assert(offsetof(VolumetricFogComponent, HeightFalloff) == 28, "HeightFalloff offset mismatch");
+	static_assert(offsetof(VolumetricFogComponent, BaseHeight) == 32, "BaseHeight offset mismatch");
+	static_assert(offsetof(VolumetricFogComponent, Anisotropy) == 36, "Anisotropy offset mismatch");
+	static_assert(offsetof(VolumetricFogComponent, SunShaftIntensity) == 40, "SunShaftIntensity offset mismatch");
+	static_assert(offsetof(VolumetricFogComponent, LocalLightScattering) == 44, "LocalLightScattering offset mismatch");
+	static_assert(offsetof(VolumetricFogComponent, StartDistance) == 48, "StartDistance offset mismatch");
+	static_assert(offsetof(VolumetricFogComponent, MaxDistance) == 52, "MaxDistance offset mismatch");
+	static_assert(offsetof(VolumetricFogComponent, ExtinctionScale) == 56, "ExtinctionScale offset mismatch");
+	static_assert(offsetof(VolumetricFogComponent, RaySteps) == 60, "RaySteps offset mismatch");
+	static_assert(offsetof(VolumetricFogComponent, Flags) == 61, "Flags offset mismatch");
 }
 
 

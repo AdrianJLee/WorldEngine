@@ -1,0 +1,21 @@
+ChunkID: 0
+Entity:
+  World::UUIDComponent:
+    ID:
+      m_UUID: 940000000000000009
+  World::TagComponent:
+    Tag: "LightingTest GI Probe Volume"
+  World::TransformComponent:
+    Location: [0.0, 0.5, 0.0]
+    Rotation: [0, 0, 0, 1]
+    Scale: [1.0, 1.0, 1.0]
+  World::GIProbeVolumeComponent:
+    Extents: [14.0, 6.0, 14.0]
+    BlendDistance: 4.0
+    SkyBounceTint: [0.85, 0.92, 1.0]
+    BounceIntensity: 1.45
+    GroundBounceColor: [0.55, 0.36, 0.24]
+    GridCountX: 4
+    GridCountY: 2
+    GridCountZ: 4
+    Flags: 7

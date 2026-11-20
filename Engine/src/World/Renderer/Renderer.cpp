@@ -588,6 +588,16 @@ namespace World
 				Rhi::ShaderStageFlag(Rhi::ShaderStage::Vertex) | Rhi::ShaderStageFlag(Rhi::ShaderStage::Fragment), 1 });
 			desc.Bindings.push_back({ 3, Rhi::DescriptorType::CombinedImageSampler,
 				Rhi::ShaderStageFlag(Rhi::ShaderStage::Fragment), 1 });
+			desc.Bindings.push_back({ 6, Rhi::DescriptorType::UniformBuffer,
+				Rhi::ShaderStageFlag(Rhi::ShaderStage::Vertex) | Rhi::ShaderStageFlag(Rhi::ShaderStage::Fragment), 1 });
+			desc.Bindings.push_back({ 12, Rhi::DescriptorType::StorageBuffer,
+				Rhi::ShaderStageFlag(Rhi::ShaderStage::Fragment), 1 });
+			desc.Bindings.push_back({ 13, Rhi::DescriptorType::CombinedImageSampler,
+				Rhi::ShaderStageFlag(Rhi::ShaderStage::Fragment), 1 });
+			desc.Bindings.push_back({ 14, Rhi::DescriptorType::StorageBuffer,
+				Rhi::ShaderStageFlag(Rhi::ShaderStage::Fragment), 1 });
+			desc.Bindings.push_back({ 15, Rhi::DescriptorType::StorageBuffer,
+				Rhi::ShaderStageFlag(Rhi::ShaderStage::Fragment), 1 });
 			desc.DebugName = "Global.Set0";
 			s_GlobalDescriptorSetLayout = m_Device->CreateDescriptorSetLayout(desc);
 		}

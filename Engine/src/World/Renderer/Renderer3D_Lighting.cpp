@@ -72,7 +72,12 @@ void Renderer3D::ReportLighting(const LightRig& rig, double shadowPassMillisecon
 	}
 
 
-std::vector<Rhi::DescriptorWrite> Renderer3D::MakeGlobalLightingWrites( const Rhi::Handle<Rhi::Buffer>& lightUniformBuffer){
+std::vector<Rhi::DescriptorWrite> Renderer3D::MakeGlobalLightingWrites(
+		const Rhi::Handle<Rhi::Buffer>& lightUniformBuffer,
+		const Rhi::Handle<Rhi::Buffer>& dynamicLightStorageBuffer,
+		const Rhi::Handle<Rhi::Buffer>& localShadowUniformBuffer,
+		const Rhi::Handle<Rhi::Buffer>& giProbeVolumesBuffer,
+		const Rhi::Handle<Rhi::Buffer>& giProbeGridBuffer){
 		State& state = GetState();
 		std::vector<Rhi::DescriptorWrite> writes;
 		const Rhi::Handle<Rhi::Buffer> buffer = lightUniformBuffer ? lightUniformBuffer : state.DefaultLightBuffer;
@@ -93,7 +98,65 @@ std::vector<Rhi::DescriptorWrite> Renderer3D::MakeGlobalLightingWrites( const Rh
 			shadow.Sampler = state.ShadowSampler;
 			writes.push_back(shadow);
 		}
+		const Rhi::Handle<Rhi::Buffer> localShadowBuf = localShadowUniformBuffer ? localShadowUniformBuffer : state.DefaultLocalShadowBuffer;
+		if (localShadowBuf)
+		{
+			Rhi::DescriptorWrite localShadowWrite;
+			localShadowWrite.Binding = 6;
+			localShadowWrite.Type = Rhi::DescriptorType::UniformBuffer;
+			localShadowWrite.Buffer = localShadowBuf;
+			writes.push_back(localShadowWrite);
+		}
+		const Rhi::Handle<Rhi::Buffer> ssboBuf = dynamicLightStorageBuffer ? dynamicLightStorageBuffer : state.DefaultDynamicLightsBuffer;
+		if (ssboBuf)
+		{
+			Rhi::DescriptorWrite ssboWrite;
+			ssboWrite.Binding = 12;
+			ssboWrite.Type = Rhi::DescriptorType::StorageBuffer;
+			ssboWrite.Buffer = ssboBuf;
+			writes.push_back(ssboWrite);
+		}
+		const Rhi::Handle<Rhi::Texture> localAtlas = state.LocalShadowMapTexture ? state.LocalShadowMapTexture : state.ShadowMapTexture;
+		if (localAtlas)
+		{
+			Rhi::DescriptorWrite localAtlasWrite;
+			localAtlasWrite.Binding = 13;
+			localAtlasWrite.Type = Rhi::DescriptorType::CombinedImageSampler;
+			localAtlasWrite.Texture = localAtlas;
+			localAtlasWrite.Sampler = state.ShadowSampler;
+			writes.push_back(localAtlasWrite);
+		}
+		const Rhi::Handle<Rhi::Buffer> giVolBuf = giProbeVolumesBuffer ? giProbeVolumesBuffer : state.DefaultGIProbeVolumesBuffer;
+		if (giVolBuf)
+		{
+			Rhi::DescriptorWrite giVolWrite;
+			giVolWrite.Binding = 14;
+			giVolWrite.Type = Rhi::DescriptorType::StorageBuffer;
+			giVolWrite.Buffer = giVolBuf;
+			writes.push_back(giVolWrite);
+		}
+		const Rhi::Handle<Rhi::Buffer> giGridBuf = giProbeGridBuffer ? giProbeGridBuffer : state.DefaultGIProbeGridBuffer;
+		if (giGridBuf)
+		{
+			Rhi::DescriptorWrite giGridWrite;
+			giGridWrite.Binding = 15;
+			giGridWrite.Type = Rhi::DescriptorType::StorageBuffer;
+			giGridWrite.Buffer = giGridBuf;
+			writes.push_back(giGridWrite);
+		}
 		return writes;
+	}
+
+Rhi::Handle<Rhi::Framebuffer> Renderer3D::GetLocalShadowFramebuffer(){
+		return GetState().LocalShadowFramebuffer;
+	}
+
+Rhi::Handle<Rhi::Texture> Renderer3D::GetLocalShadowAtlasTexture(){
+		return GetState().LocalShadowMapTexture;
+	}
+
+uint32_t Renderer3D::GetLocalShadowMapSize(){
+		return GetState().ShadowMapSize;
 	}
 
 

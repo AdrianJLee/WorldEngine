@@ -2493,6 +2493,18 @@ function ui:trail2D(pointsTable, width, colorHex) end
 ---@field ForceMagnitude number
 ---@field LinearDrag number
 
+-- Component fields are exposed through Entity:GetComponent("AreaLightComponent"); there is no runtime global named AreaLightComponent.
+---@class AreaLightComponent
+---@field Range number
+---@field Intensity number
+---@field Flags number
+---@field Softness number
+---@field SpecularScale number
+---@field Shape number
+---@field Height number
+---@field Width number
+---@field Color vec3
+
 -- Component fields are exposed through Entity:GetComponent("AudioListenerComponent"); there is no runtime global named AudioListenerComponent.
 ---@class AudioListenerComponent
 ---@field VolumeScale number
@@ -2709,6 +2721,18 @@ function ui:trail2D(pointsTable, width, colorHex) end
 ---@field Color vec4
 ---@field TargetSortingLayer number
 
+-- Component fields are exposed through Entity:GetComponent("GIProbeVolumeComponent"); there is no runtime global named GIProbeVolumeComponent.
+---@class GIProbeVolumeComponent
+---@field BounceIntensity number
+---@field SkyBounceTint vec3
+---@field Flags number
+---@field BlendDistance number
+---@field GroundBounceColor vec3
+---@field Extents vec3
+---@field GridCountY number
+---@field GridCountX number
+---@field GridCountZ number
+
 -- Component fields are exposed through Entity:GetComponent("GlobalLight2DComponent"); there is no runtime global named GlobalLight2DComponent.
 ---@class GlobalLight2DComponent
 ---@field Enabled boolean
@@ -2756,6 +2780,28 @@ function ui:trail2D(pointsTable, width, colorHex) end
 -- Component fields are exposed through Entity:GetComponent("LevelEntityComponent"); there is no runtime global named LevelEntityComponent.
 ---@class LevelEntityComponent
 ---@field DataLayerMask number
+
+-- Component fields are exposed through Entity:GetComponent("LightingSettingsComponent"); there is no runtime global named LightingSettingsComponent.
+---@class LightingSettingsComponent
+---@field TonemapMode number
+---@field Tint number
+---@field Temperature number
+---@field BloomKnee number
+---@field BloomThreshold number
+---@field ExposureEV number
+---@field Saturation number
+---@field Flags number
+---@field AutoExposureSpeed number
+---@field SsgiIntensity number
+---@field BloomIntensity number
+---@field DebugView number
+---@field Contrast number
+---@field ContactShadowLength number
+---@field AoIntensity number
+---@field SsrIntensity number
+---@field ContactShadowIntensity number
+---@field AoRadius number
+---@field QualityPreset number
 
 -- Component fields are exposed through Entity:GetComponent("LocalWindComponent"); there is no runtime global named LocalWindComponent.
 ---@class LocalWindComponent
@@ -2949,6 +2995,20 @@ function ui:trail2D(pointsTable, width, colorHex) end
 ---@field WriteNormal number
 ---@field WriteAlbedo number
 ---@field VirtualTexture string
+
+-- Component fields are exposed through Entity:GetComponent("ReflectionProbeComponent"); there is no runtime global named ReflectionProbeComponent.
+---@class ReflectionProbeComponent
+---@field Tint vec3
+---@field NearClip number
+---@field Intensity number
+---@field Priority number
+---@field SkyTint vec3
+---@field BlendDistance number
+---@field Extents vec3
+---@field Resolution number
+---@field Flags number
+---@field BoxProjectionWeight number
+---@field FarClip number
 
 -- Component fields are exposed through Entity:GetComponent("RevoluteJoint2DComponent"); there is no runtime global named RevoluteJoint2DComponent.
 ---@class RevoluteJoint2DComponent
@@ -3162,6 +3222,22 @@ function ui:trail2D(pointsTable, width, colorHex) end
 ---@field Priority number
 ---@field ScreenShakeFrequency number
 
+-- Component fields are exposed through Entity:GetComponent("VolumetricFogComponent"); there is no runtime global named VolumetricFogComponent.
+---@class VolumetricFogComponent
+---@field Density number
+---@field MaxDistance number
+---@field Flags number
+---@field ScatteringColor vec3
+---@field LocalLightScattering number
+---@field HeightFalloff number
+---@field EmissiveAmbient vec3
+---@field BaseHeight number
+---@field StartDistance number
+---@field ExtinctionScale number
+---@field RaySteps number
+---@field Anisotropy number
+---@field SunShaftIntensity number
+
 -- Component fields are exposed through Entity:GetComponent("WaterBodyComponent"); there is no runtime global named WaterBodyComponent.
 ---@class WaterBodyComponent
 ---@field WaveSteepness number
@@ -3243,6 +3319,8 @@ function ui:trail2D(pointsTable, width, colorHex) end
 ---@field AnimationPlayer string Short alias for "AnimationPlayerComponent".
 ---@field AreaEffector2DComponent string Registered component type name "AreaEffector2DComponent".
 ---@field AreaEffector2D string Short alias for "AreaEffector2DComponent".
+---@field AreaLightComponent string Registered component type name "AreaLightComponent".
+---@field AreaLight string Short alias for "AreaLightComponent".
 ---@field AudioListenerComponent string Registered component type name "AudioListenerComponent".
 ---@field AudioListener string Short alias for "AudioListenerComponent".
 ---@field AudioSourceComponent string Registered component type name "AudioSourceComponent".
@@ -3291,6 +3369,8 @@ function ui:trail2D(pointsTable, width, colorHex) end
 ---@field FootIk string Short alias for "FootIkComponent".
 ---@field FreeformLight2DComponent string Registered component type name "FreeformLight2DComponent".
 ---@field FreeformLight2D string Short alias for "FreeformLight2DComponent".
+---@field GIProbeVolumeComponent string Registered component type name "GIProbeVolumeComponent".
+---@field GIProbeVolume string Short alias for "GIProbeVolumeComponent".
 ---@field GlobalLight2DComponent string Registered component type name "GlobalLight2DComponent".
 ---@field GlobalLight2D string Short alias for "GlobalLight2DComponent".
 ---@field HLODComponent string Registered component type name "HLODComponent".
@@ -3303,6 +3383,8 @@ function ui:trail2D(pointsTable, width, colorHex) end
 ---@field Joint string Short alias for "JointComponent".
 ---@field LevelEntityComponent string Registered component type name "LevelEntityComponent".
 ---@field LevelEntity string Short alias for "LevelEntityComponent".
+---@field LightingSettingsComponent string Registered component type name "LightingSettingsComponent".
+---@field LightingSettings string Short alias for "LightingSettingsComponent".
 ---@field LocalWindComponent string Registered component type name "LocalWindComponent".
 ---@field LocalWind string Short alias for "LocalWindComponent".
 ---@field MeshCollider3DComponent string Registered component type name "MeshCollider3DComponent".
@@ -3343,6 +3425,8 @@ function ui:trail2D(pointsTable, width, colorHex) end
 ---@field PrismaticJoint2D string Short alias for "PrismaticJoint2DComponent".
 ---@field RVTComponent string Registered component type name "RVTComponent".
 ---@field RVT string Short alias for "RVTComponent".
+---@field ReflectionProbeComponent string Registered component type name "ReflectionProbeComponent".
+---@field ReflectionProbe string Short alias for "ReflectionProbeComponent".
 ---@field RevoluteJoint2DComponent string Registered component type name "RevoluteJoint2DComponent".
 ---@field RevoluteJoint2D string Short alias for "RevoluteJoint2DComponent".
 ---@field RigidBody2DComponent string Registered component type name "RigidBody2DComponent".
@@ -3387,6 +3471,8 @@ function ui:trail2D(pointsTable, width, colorHex) end
 ---@field Vfx string Short alias for "VfxComponent".
 ---@field VirtualCameraComponent string Registered component type name "VirtualCameraComponent".
 ---@field VirtualCamera string Short alias for "VirtualCameraComponent".
+---@field VolumetricFogComponent string Registered component type name "VolumetricFogComponent".
+---@field VolumetricFog string Short alias for "VolumetricFogComponent".
 ---@field WaterBodyComponent string Registered component type name "WaterBodyComponent".
 ---@field WaterBody string Short alias for "WaterBodyComponent".
 ---@field WeatherSystemComponent string Registered component type name "WeatherSystemComponent".

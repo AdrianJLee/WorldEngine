@@ -156,13 +156,17 @@ namespace
 	void LightUniformsLayoutMatchesShader()
 	{
 		CHECK(sizeof(LightUniforms::Light) == 64u);
-		CHECK(sizeof(LightUniforms) == 832u);
+		CHECK(sizeof(LightUniforms) == 960u);
 		CHECK(offsetof(LightUniforms, ShadowViewProjections) == 0u);
 		CHECK(offsetof(LightUniforms, CascadeSplits) == 256u);
 		CHECK(offsetof(LightUniforms, ShadowParams) == 272u);
 		CHECK(offsetof(LightUniforms, Ambient) == 288u);
 		CHECK(offsetof(LightUniforms, LightCounts) == 304u);
 		CHECK(offsetof(LightUniforms, Lights) == 320u);
+		CHECK(offsetof(LightUniforms, CameraPositionAO) == 832u);
+		CHECK(offsetof(LightUniforms, SkyIrradianceSH) == 848u);
+		CHECK(offsetof(LightUniforms, GIProbeVolumeBounds) == 896u);
+		CHECK(offsetof(LightUniforms, GIProbeBounceColor) == 928u);
 
 		const LightUniforms defaults;
 		CHECK(defaults.ShadowParams.x == 0.0f);
@@ -241,6 +245,27 @@ namespace
 			auto& ambientLight = registry.emplace<AmbientLightComponent>(handle);
 			ambientLight.Color = { 0.2f, 0.3f, 0.4f };
 			ambientLight.Intensity = 0.5f;
+
+			const Schema::TypeSchema* giSchema = context.Schemas().Find("World::GIProbeVolumeComponent");
+			CHECK(giSchema != nullptr);
+			CHECK(giSchema->Category == Schema::TypeCategory::Component);
+			CHECK(giSchema->Size == 48u);
+			auto& giProbe = registry.emplace<GIProbeVolumeComponent>(handle);
+			const Schema::FieldSchema* bounceField = FindField(*giSchema, "BounceIntensity");
+			const Schema::FieldSchema* blendField = FindField(*giSchema, "BlendDistance");
+			const Schema::FieldSchema* extentsField = FindField(*giSchema, "Extents");
+			CHECK(bounceField != nullptr && blendField != nullptr && extentsField != nullptr);
+			bounceField->Set(&giProbe, Schema::Value(2.75f));
+			blendField->Set(&giProbe, Schema::Value(8.5f));
+			extentsField->Set(&giProbe, Schema::Value(glm::vec3(30.0f, 12.0f, 24.0f)));
+			CHECK(NearlyEqual(giProbe.BounceIntensity, 2.75f));
+			CHECK(NearlyEqual(std::get<float>(bounceField->Get(&giProbe)), 2.75f));
+			CHECK(NearlyEqual(giProbe.BlendDistance, 8.5f));
+			giProbe.SkyBounceTint = { 0.75f, 0.85f, 0.98f };
+			giProbe.GroundBounceColor = { 0.62f, 0.24f, 0.15f };
+			giProbe.GridCountX = 6;
+			giProbe.GridCountY = 3;
+			giProbe.GridCountZ = 5;
 		}
 		{
 			SceneSerializer serializer(source);
@@ -277,6 +302,19 @@ namespace
 			const AmbientLightComponent& restoredAmbient = registry.get<AmbientLightComponent>(*ambientView.begin());
 			CHECK(NearlyEqual(restoredAmbient.Intensity, 0.5f));
 			CHECK(NearlyEqual(restoredAmbient.Color.g, 0.3f));
+
+			const auto giView = registry.view<GIProbeVolumeComponent>();
+			CHECK(giView.size() == 1u);
+			const GIProbeVolumeComponent& restoredGI = registry.get<GIProbeVolumeComponent>(*giView.begin());
+			CHECK(NearlyEqual(restoredGI.BounceIntensity, 2.75f));
+			CHECK(NearlyEqual(restoredGI.BlendDistance, 8.5f));
+			CHECK(NearlyEqual(restoredGI.Extents.x, 30.0f));
+			CHECK(NearlyEqual(restoredGI.Extents.y, 12.0f));
+			CHECK(NearlyEqual(restoredGI.Extents.z, 24.0f));
+			CHECK(NearlyEqual(restoredGI.GroundBounceColor.r, 0.62f));
+			CHECK(restoredGI.GridCountX == 6u);
+			CHECK(restoredGI.GridCountY == 3u);
+			CHECK(restoredGI.GridCountZ == 5u);
 		}
 		std::filesystem::remove_all(root);
 	}
@@ -293,7 +331,7 @@ int main()
 			{ "default ambient light is 0.25 gray without components", DefaultAmbientWithoutLights },
 			{ "light limits truncate in registry order (1 directional + 7 point)", LightLimitsTruncateInOrder },
 			{ "directional direction is normalized", DirectionalDirectionIsNormalized },
-			{ "LightUniforms std140 layout is 496 bytes", LightUniformsLayoutMatchesShader },
+			{ "LightUniforms std140 layout is 960 bytes", LightUniformsLayoutMatchesShader },
 			{ "CastShadow enables the shadow matrix", ShadowCasterEnablesShadowMatrix },
 			{ "light component schema round-trips", ComponentSchemaRoundTrip },
 		};

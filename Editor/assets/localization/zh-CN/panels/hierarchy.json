@@ -60,5 +60,10 @@
   "panel.hierarchy.create_prefab.cancel": "取消",
   "panel.hierarchy.create_prefab.cancel.tooltip": "关闭对话框,不写任何文件(Esc)",
   "panel.hierarchy.create_prefab.ok.disabled": "名称不合法,改好后才能创建",
-  "panel.hierarchy.create_prefab.blocked": "Play/Simulate 运行中不能创建预制体"
+  "panel.hierarchy.create_prefab.blocked": "Play/Simulate 运行中不能创建预制体",
+  "panel.hierarchy.create_gi_probe_volume": "创建光照 > 全局光照探针体积",
+  "panel.hierarchy.create_lighting_settings": "创建光照 > 光照与后期处理体积",
+  "panel.hierarchy.create_reflection_probe": "创建光照 > 反射探针",
+  "panel.hierarchy.create_area_light": "创建光照 > 面光源",
+  "panel.hierarchy.create_volumetric_fog": "创建光照 > 体积雾"
 }

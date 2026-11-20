@@ -221,7 +221,10 @@ namespace World
 				blend.AlphaOp = Rhi::BlendOp::Add;
 				Rhi::BlendAttachmentState idBlend;
 				idBlend.BlendEnable = false;
-				desc.Blends = { blend, idBlend };
+				Rhi::BlendAttachmentState gbufferBlend;
+				gbufferBlend.BlendEnable = false;
+				gbufferBlend.ColorWriteMask = 0;
+				desc.Blends = { blend, idBlend, gbufferBlend, gbufferBlend };
 			}
 			desc.DebugName = std::string("SurfaceMaterial.") + VariantName(variant);
 			return Renderer::GetDevice()->CreatePipeline(desc);

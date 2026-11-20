@@ -1,0 +1,23 @@
+ChunkID: 0
+Entity:
+  World::UUIDComponent:
+    ID:
+      m_UUID: 992000000000000017
+  World::TagComponent:
+    Tag: "Studio Softbox Overhead Area Light"
+  World::TransformComponent:
+    Location: [0.0, 5.2, 2.2]
+    Rotation: [-0.5735764, 0.0, 0.0, 0.819152]
+    Scale: [1, 1, 1]
+  World::AreaLightComponent:
+    Color: [1.0, 0.96, 0.90]
+    Intensity: 3.2
+    Width: 5.5
+    Height: 1.4
+    Range: 18.0
+    SpecularScale: 1.25
+    Softness: 0.65
+    Shape: 0
+    Flags: 5
+  World::LevelEntityComponent:
+    DataLayerMask: 8

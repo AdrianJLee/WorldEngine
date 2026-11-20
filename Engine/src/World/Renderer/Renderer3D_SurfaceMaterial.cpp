@@ -1,4 +1,5 @@
 #include "Renderer3D_Internal.h"
+#include "World/Renderer/GIProbeSolver.h"
 
 namespace World
 {
@@ -650,7 +651,7 @@ void Renderer3D::Init(){
 
 		Rhi::RenderPassDesc passDesc;
 		Rhi::RenderPassAttachment color;
-		color.Format = Rhi::Format::R8G8B8A8_UNORM;
+		color.Format = Rhi::Format::R16G16B16A16_SFLOAT;
 		color.Samples = sceneSamples;
 		color.Load = Rhi::LoadOp::Clear;
 		color.Store = Rhi::StoreOp::Store;
@@ -663,6 +664,13 @@ void Renderer3D::Init(){
 		entityId.Store = Rhi::StoreOp::Store;
 		entityId.InitialLayout = Rhi::AttachmentLayout::ColorAttachment;
 		entityId.FinalLayout = Rhi::AttachmentLayout::ColorAttachment;
+		Rhi::RenderPassAttachment gbuffer;
+		gbuffer.Format = Rhi::Format::R16G16B16A16_SFLOAT;
+		gbuffer.Samples = sceneSamples;
+		gbuffer.Load = Rhi::LoadOp::Clear;
+		gbuffer.Store = Rhi::StoreOp::Store;
+		gbuffer.InitialLayout = Rhi::AttachmentLayout::ColorAttachment;
+		gbuffer.FinalLayout = Rhi::AttachmentLayout::ColorAttachment;
 		Rhi::RenderPassAttachment depth;
 		depth.Format = Rhi::Format::D24_UNORM_S8_UINT;
 		depth.Samples = sceneSamples;
@@ -670,17 +678,26 @@ void Renderer3D::Init(){
 		depth.Store = Rhi::StoreOp::Store;
 		depth.InitialLayout = Rhi::AttachmentLayout::DepthStencilAttachment;
 		depth.FinalLayout = Rhi::AttachmentLayout::DepthStencilAttachment;
-		passDesc.Attachments = { color, entityId, depth };
+		Rhi::RenderPassAttachment albedoAtt;
+		albedoAtt.Format = Rhi::Format::R8G8B8A8_UNORM;
+		albedoAtt.Samples = sceneSamples;
+		albedoAtt.Load = Rhi::LoadOp::Clear;
+		albedoAtt.Store = Rhi::StoreOp::Store;
+		albedoAtt.InitialLayout = Rhi::AttachmentLayout::ColorAttachment;
+		albedoAtt.FinalLayout = Rhi::AttachmentLayout::ColorAttachment;
+		passDesc.Attachments = { color, entityId, gbuffer, albedoAtt, depth };
 		Rhi::SubpassDesc subpass;
 		subpass.ColorAttachments = {
 			{ 0, Rhi::AttachmentLayout::ColorAttachment },
 			{ 1, Rhi::AttachmentLayout::ColorAttachment },
+			{ 2, Rhi::AttachmentLayout::ColorAttachment },
+			{ 3, Rhi::AttachmentLayout::ColorAttachment },
 		};
-		subpass.DepthStencilAttachment = { 2, Rhi::AttachmentLayout::DepthStencilAttachment };
+		subpass.DepthStencilAttachment = { 4, Rhi::AttachmentLayout::DepthStencilAttachment };
 		if (multisampled)
 		{
 			Rhi::RenderPassAttachment colorResolve;
-			colorResolve.Format = Rhi::Format::R8G8B8A8_UNORM;
+			colorResolve.Format = Rhi::Format::R16G16B16A16_SFLOAT;
 			colorResolve.Samples = Rhi::SampleCount::Count1;
 			colorResolve.Load = Rhi::LoadOp::DontCare;
 			colorResolve.Store = Rhi::StoreOp::Store;
@@ -693,9 +710,25 @@ void Renderer3D::Init(){
 			entityResolve.Store = Rhi::StoreOp::Store;
 			entityResolve.InitialLayout = Rhi::AttachmentLayout::ColorAttachment;
 			entityResolve.FinalLayout = Rhi::AttachmentLayout::ColorAttachment;
+			Rhi::RenderPassAttachment gbufferResolve;
+			gbufferResolve.Format = Rhi::Format::R16G16B16A16_SFLOAT;
+			gbufferResolve.Samples = Rhi::SampleCount::Count1;
+			gbufferResolve.Load = Rhi::LoadOp::DontCare;
+			gbufferResolve.Store = Rhi::StoreOp::Store;
+			gbufferResolve.InitialLayout = Rhi::AttachmentLayout::ColorAttachment;
+			gbufferResolve.FinalLayout = Rhi::AttachmentLayout::ColorAttachment;
+			Rhi::RenderPassAttachment albedoResolve;
+			albedoResolve.Format = Rhi::Format::R8G8B8A8_UNORM;
+			albedoResolve.Samples = Rhi::SampleCount::Count1;
+			albedoResolve.Load = Rhi::LoadOp::DontCare;
+			albedoResolve.Store = Rhi::StoreOp::Store;
+			albedoResolve.InitialLayout = Rhi::AttachmentLayout::ColorAttachment;
+			albedoResolve.FinalLayout = Rhi::AttachmentLayout::ColorAttachment;
 			passDesc.Attachments.push_back(colorResolve);
 			passDesc.Attachments.push_back(entityResolve);
-			subpass.ResolveAttachments = { 3, 4 };
+			passDesc.Attachments.push_back(gbufferResolve);
+			passDesc.Attachments.push_back(albedoResolve);
+			subpass.ResolveAttachments = { 5, 6, 7, 8 };
 		}
 		passDesc.Subpasses = { subpass };
 		state.RenderPass = Renderer::GetDevice()->CreateRenderPass(passDesc);
@@ -760,6 +793,22 @@ void Renderer3D::Init(){
 		shadowFramebufferDesc.DebugName = "Renderer3D.ShadowFramebuffer";
 		state.ShadowFramebuffer = Renderer::GetDevice()->CreateFramebuffer(shadowFramebufferDesc);
 
+		// 2048x2048 2x2 Local Shadow Atlas (4x 1024x1024 real-time SpotLight shadow tiles)
+		Rhi::TextureDesc localShadowColorDesc = shadowColorDesc;
+		localShadowColorDesc.DebugName = "Renderer3D.LocalShadowColor";
+		state.LocalShadowColorTexture = Renderer::GetDevice()->CreateTexture(localShadowColorDesc);
+
+		Rhi::TextureDesc localShadowDepthDesc = shadowDepthDesc;
+		localShadowDepthDesc.DebugName = "Renderer3D.LocalShadowAtlas";
+		state.LocalShadowMapTexture = Renderer::GetDevice()->CreateTexture(localShadowDepthDesc);
+
+		Rhi::FramebufferDesc localShadowFbDesc;
+		localShadowFbDesc.RenderPass = state.ShadowPass;
+		localShadowFbDesc.Extent = { state.ShadowMapSize, state.ShadowMapSize };
+		localShadowFbDesc.Attachments = { state.LocalShadowColorTexture, state.LocalShadowMapTexture };
+		localShadowFbDesc.DebugName = "Renderer3D.LocalShadowFramebuffer";
+		state.LocalShadowFramebuffer = Renderer::GetDevice()->CreateFramebuffer(localShadowFbDesc);
+
 		const Rhi::FrontFace frontFace = Renderer::GetBackendName() == "vulkan"
 			? Rhi::FrontFace::Clockwise : Rhi::FrontFace::CounterClockwise;
 		EnginePipelineSet pipelines;
@@ -789,6 +838,51 @@ void Renderer3D::Init(){
 			state.DefaultLightBuffer = Renderer::GetDevice()->CreateBuffer(lightDesc);
 			if (state.DefaultLightBuffer)
 				state.DefaultLightBuffer->SetData(&previewRig.Uniforms, sizeof(previewRig.Uniforms));
+
+			Rhi::BufferDesc ssboDesc;
+			ssboDesc.Size = sizeof(GpuLightEx) * MaxDynamicLights;
+			ssboDesc.Usage = Rhi::BufferUsageStorage;
+			ssboDesc.Memory = Rhi::MemoryHint::HostVisible;
+			ssboDesc.DebugName = "Renderer3D.DefaultDynamicLightsSSBO";
+			state.DefaultDynamicLightsBuffer = Renderer::GetDevice()->CreateBuffer(ssboDesc);
+			if (state.DefaultDynamicLightsBuffer && !previewRig.DynamicLights.empty())
+			{
+				state.DefaultDynamicLightsBuffer->SetData(previewRig.DynamicLights.data(),
+					previewRig.DynamicLights.size() * sizeof(GpuLightEx));
+			}
+
+			Rhi::BufferDesc localShadowUboDesc;
+			localShadowUboDesc.Size = sizeof(LocalShadowUniforms);
+			localShadowUboDesc.Usage = Rhi::BufferUsageUniform;
+			localShadowUboDesc.Memory = Rhi::MemoryHint::HostVisible;
+			localShadowUboDesc.DebugName = "Renderer3D.DefaultLocalShadowUBO";
+			state.DefaultLocalShadowBuffer = Renderer::GetDevice()->CreateBuffer(localShadowUboDesc);
+			if (state.DefaultLocalShadowBuffer)
+				state.DefaultLocalShadowBuffer->SetData(&previewRig.LocalShadows, sizeof(LocalShadowUniforms));
+
+			Rhi::BufferDesc giVolDesc;
+			giVolDesc.Size = sizeof(GpuGIProbeVolume) * GIProbeSolver::MaxProbeVolumes;
+			giVolDesc.Usage = Rhi::BufferUsageStorage;
+			giVolDesc.Memory = Rhi::MemoryHint::HostVisible;
+			giVolDesc.DebugName = "Renderer3D.DefaultGIProbeVolumesSSBO";
+			state.DefaultGIProbeVolumesBuffer = Renderer::GetDevice()->CreateBuffer(giVolDesc);
+			if (state.DefaultGIProbeVolumesBuffer)
+			{
+				std::vector<GpuGIProbeVolume> zeroVols(GIProbeSolver::MaxProbeVolumes);
+				state.DefaultGIProbeVolumesBuffer->SetData(zeroVols.data(), zeroVols.size() * sizeof(GpuGIProbeVolume));
+			}
+
+			Rhi::BufferDesc giGridDesc;
+			giGridDesc.Size = sizeof(GpuGIProbeIrradiance) * 64u;
+			giGridDesc.Usage = Rhi::BufferUsageStorage;
+			giGridDesc.Memory = Rhi::MemoryHint::HostVisible;
+			giGridDesc.DebugName = "Renderer3D.DefaultGIProbeGridSSBO";
+			state.DefaultGIProbeGridBuffer = Renderer::GetDevice()->CreateBuffer(giGridDesc);
+			if (state.DefaultGIProbeGridBuffer)
+			{
+				std::vector<GpuGIProbeIrradiance> zeroProbes(64u);
+				state.DefaultGIProbeGridBuffer->SetData(zeroProbes.data(), zeroProbes.size() * sizeof(GpuGIProbeIrradiance));
+			}
 		}
 
 		{

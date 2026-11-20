@@ -1,0 +1,32 @@
+ChunkID: 0
+Entity:
+  World::UUIDComponent:
+    ID:
+      m_UUID: 992000000000000013
+  World::TagComponent:
+    Tag: "Golden Hour Sun (CSM Shadow Caster)"
+  World::TransformComponent:
+    Location: [0.0, 18.0, 0.0]
+    Rotation: [0, 0, 0, 1]
+    Scale: [1, 1, 1]
+  World::DirectionalLightComponent:
+    Color: [1.0, 0.95, 0.86]
+    Intensity: 2.1
+    Direction: [0.42, -0.78, -0.46]
+    CastShadow: true
+  World::WeatherSystemComponent:
+    CurrentWeather: 0
+    PrecipitationIntensity: 0.0
+    CloudCoverage: 0.22
+    CloudDensity: 0.9
+    Wetness: 0.0
+    WindSpeed: 5.0
+    WindDirection: [1.0, 0.0, 0.0]
+    TimeOfDay: 15.2
+    FogDensity: 0.0005
+    DayCycleSpeed: 0.02
+    AutoCycleTime: 0
+    EnableVolumetricCloud: 1
+    EnablePuddles: 0
+  World::LevelEntityComponent:
+    DataLayerMask: 8

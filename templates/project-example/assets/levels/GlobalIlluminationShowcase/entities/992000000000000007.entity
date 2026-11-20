@@ -1,0 +1,23 @@
+ChunkID: 0
+Entity:
+  World::UUIDComponent:
+    ID:
+      m_UUID: 992000000000000007
+  World::TagComponent:
+    Tag: "Main Courtyard GI Probe Volume"
+  World::TransformComponent:
+    Location: [0.0, 3.0, -1.5]
+    Rotation: [0, 0, 0, 1]
+    Scale: [1.0, 1.0, 1.0]
+  World::GIProbeVolumeComponent:
+    Extents: [8.5, 4.0, 6.5]
+    BlendDistance: 4.0
+    SkyBounceTint: [0.80, 0.88, 1.0]
+    BounceIntensity: 1.15
+    GroundBounceColor: [0.68, 0.28, 0.16]
+    GridCountX: 5
+    GridCountY: 3
+    GridCountZ: 4
+    Flags: 7
+  World::LevelEntityComponent:
+    DataLayerMask: 2

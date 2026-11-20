@@ -13,7 +13,8 @@
 
 namespace World
 {
-		struct LightUniforms
+		class Scene;
+	struct LightUniforms
 	{
 		struct Light
 		{
@@ -29,14 +30,32 @@ namespace World
 		glm::vec4 Ambient { 0.25f, 0.25f, 0.25f, 1.0f };
 		glm::uvec4 LightCounts { 0u, 0u, 0u, 0u };
 		Light Lights[8];
+		glm::vec4 CameraPositionAO { 0.0f, 0.0f, 10.0f, 0.55f };
+		glm::vec4 SkyIrradianceSH[3] {
+			glm::vec4(0.28f, 0.34f, 0.45f, 1.0f),
+			glm::vec4(0.32f, 0.35f, 0.40f, 0.35f),
+			glm::vec4(0.18f, 0.16f, 0.14f, 1.0f)
+		};
+		glm::vec4 GIProbeVolumeBounds[2] {
+			glm::vec4(0.0f, 0.0f, 0.0f, 4.0f),
+			glm::vec4(20.0f, 10.0f, 20.0f, 0.0f)
+		};
+		glm::vec4 GIProbeBounceColor[2] {
+			glm::vec4(0.85f, 0.92f, 1.0f, 4.0f),
+			glm::vec4(0.32f, 0.28f, 0.22f, 0.0f)
+		};
 	};
-	static_assert(sizeof(LightUniforms) == 832, "LightUniforms must match Renderer3D_Solid.slang (std140, 832 bytes)");
+	static_assert(sizeof(LightUniforms) == 960, "LightUniforms must match Renderer3D_Solid.slang (std140, 960 bytes)");
 	static_assert(offsetof(LightUniforms, ShadowViewProjections) == 0, "std140: ShadowViewProjections at 0 (256B)");
 	static_assert(offsetof(LightUniforms, CascadeSplits) == 256, "std140: CascadeSplits at 256");
 	static_assert(offsetof(LightUniforms, ShadowParams) == 272, "std140: ShadowParams at 272");
 	static_assert(offsetof(LightUniforms, Ambient) == 288, "std140: Ambient at 288");
 	static_assert(offsetof(LightUniforms, LightCounts) == 304, "std140: LightCounts at 304");
 	static_assert(offsetof(LightUniforms, Lights) == 320, "std140: Lights[8] at 320 (8 x 64 = 512B)");
+	static_assert(offsetof(LightUniforms, CameraPositionAO) == 832, "std140: CameraPositionAO at 832");
+	static_assert(offsetof(LightUniforms, SkyIrradianceSH) == 848, "std140: SkyIrradianceSH at 848 (48B)");
+	static_assert(offsetof(LightUniforms, GIProbeVolumeBounds) == 896, "std140: GIProbeVolumeBounds at 896 (32B)");
+	static_assert(offsetof(LightUniforms, GIProbeBounceColor) == 928, "std140: GIProbeBounceColor at 928 (32B)");
 	static_assert(sizeof(LightUniforms::Light) == 64, "std140: one Light is 64 bytes (4 x vec4)");
 	static_assert(offsetof(LightUniforms::Light, PositionType) == 0, "std140: Light.PositionType at 0");
 	static_assert(offsetof(LightUniforms::Light, ColorIntensity) == 16, "std140: Light.ColorIntensity at 16");
@@ -70,18 +89,79 @@ namespace World
 		float OuterConeAngle = 45.0f;
 		bool CastShadow = false;
 	};
+	struct AreaLightData
+	{
+		glm::vec3 Color { 1.0f, 0.96f, 0.90f };
+		float Intensity = 4.0f;
+		glm::vec3 Position { 0.0f, 3.0f, 0.0f };
+		glm::vec3 Direction { 0.0f, -1.0f, 0.0f };
+		glm::vec3 Right { 1.0f, 0.0f, 0.0f };
+		float Width = 3.0f;
+		float Height = 1.5f;
+		float Range = 20.0f;
+		float SpecularScale = 1.0f;
+		float Softness = 0.5f;
+		uint8_t Shape = 0; // 0=Rectangle, 1=Disk, 2=Tube
+		bool TwoSided = false;
+		bool CastShadow = false;
+	};
+
+	struct GpuLightEx
+	{
+		glm::vec4 PositionType { 0.0f, 0.0f, 0.0f, 0.0f };    // xyz=worldPos, w=type (0=Point,1=Dir,2=Spot,3=AreaRect,4=AreaDisk,5=AreaTube)
+		glm::vec4 ColorIntensity { 1.0f, 1.0f, 1.0f, 1.0f };  // rgb=linearColor, a=intensity
+		glm::vec4 DirectionRange { 0.0f, -1.0f, 0.0f, 10.0f };// xyz=worldForwardDir, w=range
+		glm::vec4 Extra0 { 0.0f, 0.0f, -1.0f, 0.002f };       // Spot:(cosInner,cosOuter,shadowSlot,bias) | Area:(halfW,halfH,twoSided,softness)
+		glm::vec4 Extra1 { 1.0f, 0.0f, 0.0f, 1.0f };          // Area:(rightAxis.xyz, specScale) | Point/Spot:(sourceRadius,0,0,0)
+	};
+	static_assert(sizeof(GpuLightEx) == 80, "GpuLightEx must be exactly 80 bytes for std430 SSBO parity");
+	static_assert(offsetof(GpuLightEx, PositionType) == 0, "GpuLightEx.PositionType offset mismatch");
+	static_assert(offsetof(GpuLightEx, ColorIntensity) == 16, "GpuLightEx.ColorIntensity offset mismatch");
+	static_assert(offsetof(GpuLightEx, DirectionRange) == 32, "GpuLightEx.DirectionRange offset mismatch");
+	static_assert(offsetof(GpuLightEx, Extra0) == 48, "GpuLightEx.Extra0 offset mismatch");
+	static_assert(offsetof(GpuLightEx, Extra1) == 64, "GpuLightEx.Extra1 offset mismatch");
+
+	struct LocalShadowUniforms
+	{
+		glm::mat4 LocalShadowViewProjections[4] { glm::mat4(1.0f), glm::mat4(1.0f), glm::mat4(1.0f), glm::mat4(1.0f) };
+		glm::vec4 LocalShadowParams[4] { glm::vec4(0.0f), glm::vec4(0.0f), glm::vec4(0.0f), glm::vec4(0.0f) };
+	};
+	static_assert(sizeof(LocalShadowUniforms) == 320, "LocalShadowUniforms must be exactly 320 bytes (std140)");
+	static_assert(offsetof(LocalShadowUniforms, LocalShadowViewProjections) == 0, "LocalShadowViewProjections offset mismatch");
+	static_assert(offsetof(LocalShadowUniforms, LocalShadowParams) == 256, "LocalShadowParams offset mismatch");
+
 	struct AmbientLightData
 	{
 		glm::vec3 Color { 1.0f, 1.0f, 1.0f };
 		float Intensity = 0.25f;
 	};
 
+	struct GIProbeVolumeData
+	{
+		glm::vec3 Center { 0.0f, 0.0f, 0.0f };
+		glm::vec3 WorldHalfExtents { 20.0f, 10.0f, 20.0f };
+		glm::mat3 Rotation { 1.0f };
+		float BlendDistance = 4.0f;
+		glm::vec3 SkyBounceTint { 0.85f, 0.92f, 1.0f };
+		float BounceIntensity = 1.0f;
+		glm::vec3 GroundBounceColor { 0.32f, 0.28f, 0.22f };
+		uint8_t GridCountX = 4;
+		uint8_t GridCountY = 2;
+		uint8_t GridCountZ = 4;
+		bool Enabled = true;
+		bool AutoSyncWeather = true;
+	};
+
 	struct LightRig
 	{
 		LightUniforms Uniforms;
+		LocalShadowUniforms LocalShadows;
+		std::vector<GpuLightEx> DynamicLights;
 		uint32_t DirectionalLights = 0;
 		uint32_t PointLights = 0;
 		uint32_t SpotLights = 0;
+		uint32_t AreaLights = 0;
+		uint32_t SpotShadowCount = 0;
 		uint32_t TotalLights = 0;
 		uint32_t DroppedLights = 0;
 		bool ShadowCaster = false;
@@ -99,6 +179,8 @@ namespace World
 		static constexpr uint32_t MaxDirectionalLightCapacity = 2;
 		static constexpr uint32_t MaxPointLightCapacity = 7;
 		static constexpr uint32_t MaxLights = 8;
+		static constexpr uint32_t MaxDynamicLights = 256;
+		static constexpr uint32_t MaxLocalShadowCasters = 4;
 		static constexpr uint32_t DefaultShadowMapSize = 2048;
 		static constexpr uint32_t MaxBonePalette = 128;
 		static constexpr uint32_t MaxSkinnedDrawsPerFrame = 256;
@@ -112,8 +194,38 @@ namespace World
 		static LightRig BuildLightRig(const std::vector<DirectionalLightData>& directionalLights,
 			const std::vector<PointLightData>& pointLights, const std::vector<SpotLightData>& spotLights, const AmbientLightData* ambient,
 			bool glDepthConvention);
+		static LightRig BuildLightRig(const std::vector<DirectionalLightData>& directionalLights,
+			const std::vector<PointLightData>& pointLights, const std::vector<SpotLightData>& spotLights,
+			const std::vector<AreaLightData>& areaLights, const AmbientLightData* ambient,
+			bool glDepthConvention);
 		static void ApplyShadowCaster(LightRig& rig, const glm::mat4& lightViewProjection);
 		static void ApplyShadowCascades(LightRig& rig, const glm::mat4 cascades[4], const glm::vec4& splits);
+		static void ExtractSceneLighting(const Scene& scene, LightRig& outLights, std::vector<GIProbeVolumeData>* outProbeVolumes = nullptr);
+		static void ConfigureGlobalIllumination(
+			LightRig& rig,
+			const glm::vec3& cameraPosition,
+			float aoIntensity,
+			const glm::vec3& skyZenithColor,
+			const glm::vec3& skyHorizonColor,
+			const glm::vec3& skyGroundColor,
+			const std::vector<GIProbeVolumeData>& probeVolumes,
+			float iblSpecularIntensity = 1.0f,
+			float tonemapMode = 1.0f);
+		static float ComputeGIProbeVolumeWeight(const GIProbeVolumeData& volume, const glm::vec3& worldPosition);
+		static glm::vec3 EvaluateGIIrradianceAt(
+			const LightUniforms& uniforms,
+			const glm::vec3& worldPosition,
+			const glm::vec3& worldNormal,
+			const std::vector<GIProbeVolumeData>* activeVolumes = nullptr);
+		static glm::vec3 EvaluatePBRSurfaceLighting(
+			const LightUniforms& uniforms,
+			const glm::vec3& worldPosition,
+			const glm::vec3& worldNormal,
+			const glm::vec3& albedo,
+			float metallic,
+			float roughness,
+			float shadowVisibility = 1.0f,
+			float surfaceAO = 1.0f);
 		static void SetShadowCascade(uint32_t cascade);
 		static uint32_t GetShadowCascade();
 		static void SetCascadeDebugVisualization(bool enabled);
@@ -124,13 +236,20 @@ namespace World
 		static Rhi::Handle<Rhi::Framebuffer> GetShadowFramebuffer();
 		static Rhi::Handle<Rhi::Texture> GetShadowMapTexture();
 		static Rhi::Handle<Rhi::Sampler> GetShadowMapSampler();
+		static Rhi::Handle<Rhi::Framebuffer> GetLocalShadowFramebuffer();
+		static Rhi::Handle<Rhi::Texture> GetLocalShadowAtlasTexture();
+		static uint32_t GetLocalShadowMapSize();
 		static void BeginShadowPass(const Rhi::Handle<Rhi::CommandBuffer>& commandBuffer);
 		static uint32_t SubmitShadow(const Ref<Mesh>& mesh, const glm::mat4& transform);
 		static void EndShadowPass();
 		static void PurgeMeshGpu(const Mesh* mesh);
 
 		static std::vector<Rhi::DescriptorWrite> MakeGlobalLightingWrites(
-			const Rhi::Handle<Rhi::Buffer>& lightUniformBuffer = nullptr);
+			const Rhi::Handle<Rhi::Buffer>& lightUniformBuffer = nullptr,
+			const Rhi::Handle<Rhi::Buffer>& dynamicLightStorageBuffer = nullptr,
+			const Rhi::Handle<Rhi::Buffer>& localShadowUniformBuffer = nullptr,
+			const Rhi::Handle<Rhi::Buffer>& giProbeVolumesBuffer = nullptr,
+			const Rhi::Handle<Rhi::Buffer>& giProbeGridBuffer = nullptr);
 
 		static void BeginScene(const glm::mat4& viewProjection, const Rhi::Handle<Rhi::CommandBuffer>& commandBuffer);
 		static void BindPipelineForCurrentPass();

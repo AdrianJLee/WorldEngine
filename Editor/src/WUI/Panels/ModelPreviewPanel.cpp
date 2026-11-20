@@ -718,12 +718,13 @@ namespace World
 
 		Rhi::RenderPassDesc passDesc;
 		Rhi::RenderPassAttachment color;
-		color.Format = Rhi::Format::R8G8B8A8_UNORM;
+		color.Format = Rhi::Format::R16G16B16A16_SFLOAT;
 		color.Samples = previewSamples;
 		color.Load = Rhi::LoadOp::Clear;
 		color.Store = Rhi::StoreOp::Store;
 		color.InitialLayout = Rhi::AttachmentLayout::Undefined;
-		color.FinalLayout = Rhi::AttachmentLayout::ShaderReadOnly;
+		color.FinalLayout = multisampled ? Rhi::AttachmentLayout::ColorAttachment
+			: Rhi::AttachmentLayout::ShaderReadOnly;
 		color.Clear.Color = { 0.12f, 0.13f, 0.15f, 1.0f };
 
 		Rhi::RenderPassAttachment entityId;
@@ -736,6 +737,24 @@ namespace World
 		const int minusOne = -1;
 		std::memcpy(&entityId.Clear.Color, &minusOne, sizeof(int));
 
+		Rhi::RenderPassAttachment gbuffer;
+		gbuffer.Format = Rhi::Format::R16G16B16A16_SFLOAT;
+		gbuffer.Samples = previewSamples;
+		gbuffer.Load = Rhi::LoadOp::Clear;
+		gbuffer.Store = Rhi::StoreOp::Store;
+		gbuffer.InitialLayout = Rhi::AttachmentLayout::Undefined;
+		gbuffer.FinalLayout = Rhi::AttachmentLayout::ColorAttachment;
+		gbuffer.Clear.Color = { 0.0f, 0.0f, 0.0f, -1.0f };
+
+		Rhi::RenderPassAttachment albedo;
+		albedo.Format = Rhi::Format::R8G8B8A8_UNORM;
+		albedo.Samples = previewSamples;
+		albedo.Load = Rhi::LoadOp::Clear;
+		albedo.Store = Rhi::StoreOp::Store;
+		albedo.InitialLayout = Rhi::AttachmentLayout::Undefined;
+		albedo.FinalLayout = Rhi::AttachmentLayout::ColorAttachment;
+		albedo.Clear.Color = { 0.0f, 0.0f, 0.0f, 0.0f };
+
 		Rhi::RenderPassAttachment depth;
 		depth.Format = Rhi::Format::D24_UNORM_S8_UINT;
 		depth.Samples = previewSamples;
@@ -746,17 +765,19 @@ namespace World
 		depth.Clear.IsDepthStencil = true;
 		depth.Clear.DepthStencil.Depth = 1.0f;
 
-		passDesc.Attachments = { color, entityId, depth };
+		passDesc.Attachments = { color, entityId, gbuffer, albedo, depth };
 		Rhi::SubpassDesc subpass;
 		subpass.ColorAttachments = {
 			{ 0, Rhi::AttachmentLayout::ColorAttachment },
 			{ 1, Rhi::AttachmentLayout::ColorAttachment },
+			{ 2, Rhi::AttachmentLayout::ColorAttachment },
+			{ 3, Rhi::AttachmentLayout::ColorAttachment },
 		};
-		subpass.DepthStencilAttachment = { 2, Rhi::AttachmentLayout::DepthStencilAttachment };
+		subpass.DepthStencilAttachment = { 4, Rhi::AttachmentLayout::DepthStencilAttachment };
 		if (multisampled)
 		{
 			Rhi::RenderPassAttachment colorResolve;
-			colorResolve.Format = Rhi::Format::R8G8B8A8_UNORM;
+			colorResolve.Format = Rhi::Format::R16G16B16A16_SFLOAT;
 			colorResolve.Samples = Rhi::SampleCount::Count1;
 			colorResolve.Load = Rhi::LoadOp::DontCare;
 			colorResolve.Store = Rhi::StoreOp::Store;
@@ -769,9 +790,25 @@ namespace World
 			entityResolve.Store = Rhi::StoreOp::Store;
 			entityResolve.InitialLayout = Rhi::AttachmentLayout::Undefined;
 			entityResolve.FinalLayout = Rhi::AttachmentLayout::ColorAttachment;
-			passDesc.Attachments.push_back(colorResolve);    // 3
-			passDesc.Attachments.push_back(entityResolve);   // 4
-			subpass.ResolveAttachments = { 3, 4 };
+			Rhi::RenderPassAttachment gbufferResolve;
+			gbufferResolve.Format = Rhi::Format::R16G16B16A16_SFLOAT;
+			gbufferResolve.Samples = Rhi::SampleCount::Count1;
+			gbufferResolve.Load = Rhi::LoadOp::DontCare;
+			gbufferResolve.Store = Rhi::StoreOp::Store;
+			gbufferResolve.InitialLayout = Rhi::AttachmentLayout::Undefined;
+			gbufferResolve.FinalLayout = Rhi::AttachmentLayout::ColorAttachment;
+			Rhi::RenderPassAttachment albedoResolve;
+			albedoResolve.Format = Rhi::Format::R8G8B8A8_UNORM;
+			albedoResolve.Samples = Rhi::SampleCount::Count1;
+			albedoResolve.Load = Rhi::LoadOp::DontCare;
+			albedoResolve.Store = Rhi::StoreOp::Store;
+			albedoResolve.InitialLayout = Rhi::AttachmentLayout::Undefined;
+			albedoResolve.FinalLayout = Rhi::AttachmentLayout::ColorAttachment;
+			passDesc.Attachments.push_back(colorResolve);    // 5
+			passDesc.Attachments.push_back(entityResolve);   // 6
+			passDesc.Attachments.push_back(gbufferResolve);  // 7
+			passDesc.Attachments.push_back(albedoResolve);   // 8
+			subpass.ResolveAttachments = { 5, 6, 7, 8 };
 		}
 		passDesc.Subpasses = { subpass };
 		passDesc.DebugName = "Model.PreviewPass";
@@ -779,7 +816,7 @@ namespace World
 
 		Rhi::TextureDesc colorDesc;
 		colorDesc.Type = Rhi::TextureType::Texture2D;
-		colorDesc.Format = Rhi::Format::R8G8B8A8_UNORM;
+		colorDesc.Format = Rhi::Format::R16G16B16A16_SFLOAT;
 		colorDesc.Extent = { m_PreviewWidth, m_PreviewHeight, 1 };
 		colorDesc.Usage = Rhi::TextureUsageColorAttachment | Rhi::TextureUsageSampled;
 		colorDesc.DebugName = "Model.PreviewColor";
@@ -792,6 +829,22 @@ namespace World
 		entityDesc.Usage = Rhi::TextureUsageColorAttachment;
 		entityDesc.DebugName = "Model.PreviewEntityId";
 		m_PreviewEntityId = device->CreateTexture(entityDesc);
+
+		Rhi::TextureDesc gbufferDesc;
+		gbufferDesc.Type = Rhi::TextureType::Texture2D;
+		gbufferDesc.Format = Rhi::Format::R16G16B16A16_SFLOAT;
+		gbufferDesc.Extent = { m_PreviewWidth, m_PreviewHeight, 1 };
+		gbufferDesc.Usage = Rhi::TextureUsageColorAttachment;
+		gbufferDesc.DebugName = "Model.PreviewGBuffer";
+		m_PreviewGBuffer = device->CreateTexture(gbufferDesc);
+
+		Rhi::TextureDesc albedoDesc;
+		albedoDesc.Type = Rhi::TextureType::Texture2D;
+		albedoDesc.Format = Rhi::Format::R8G8B8A8_UNORM;
+		albedoDesc.Extent = { m_PreviewWidth, m_PreviewHeight, 1 };
+		albedoDesc.Usage = Rhi::TextureUsageColorAttachment;
+		albedoDesc.DebugName = "Model.PreviewAlbedo";
+		m_PreviewAlbedo = device->CreateTexture(albedoDesc);
 
 		Rhi::TextureDesc depthDesc;
 		depthDesc.Type = Rhi::TextureType::Texture2D;
@@ -810,6 +863,14 @@ namespace World
 			msaaEntityDesc.Format = Rhi::Format::R32_SINT;
 			msaaEntityDesc.DebugName = "Model.PreviewEntityIdMSAA";
 			m_PreviewEntityMsaa = device->CreateTexture(msaaEntityDesc);
+			Rhi::TextureDesc msaaGbufferDesc = msaaColorDesc;
+			msaaGbufferDesc.Format = Rhi::Format::R16G16B16A16_SFLOAT;
+			msaaGbufferDesc.DebugName = "Model.PreviewGBufferMSAA";
+			m_PreviewGBufferMsaa = device->CreateTexture(msaaGbufferDesc);
+			Rhi::TextureDesc msaaAlbedoDesc = msaaColorDesc;
+			msaaAlbedoDesc.Format = Rhi::Format::R8G8B8A8_UNORM;
+			msaaAlbedoDesc.DebugName = "Model.PreviewAlbedoMSAA";
+			m_PreviewAlbedoMsaa = device->CreateTexture(msaaAlbedoDesc);
 			Rhi::TextureDesc msaaDepthDesc = msaaColorDesc;
 			msaaDepthDesc.Format = Rhi::Format::D24_UNORM_S8_UINT;
 			msaaDepthDesc.Usage = Rhi::TextureUsageDepthStencilAttachment;
@@ -825,10 +886,12 @@ namespace World
 		framebufferDesc.RenderPass = m_PreviewPass;
 		framebufferDesc.Extent = { m_PreviewWidth, m_PreviewHeight };
 		if (multisampled)
-			framebufferDesc.Attachments = { m_PreviewColorMsaa, m_PreviewEntityMsaa, m_PreviewDepthMsaa,
-				m_PreviewColor, m_PreviewEntityId };
+			framebufferDesc.Attachments = { m_PreviewColorMsaa, m_PreviewEntityMsaa, m_PreviewGBufferMsaa,
+				m_PreviewAlbedoMsaa, m_PreviewDepthMsaa, m_PreviewColor, m_PreviewEntityId, m_PreviewGBuffer,
+				m_PreviewAlbedo };
 		else
-			framebufferDesc.Attachments = { m_PreviewColor, m_PreviewEntityId, m_PreviewDepth };
+			framebufferDesc.Attachments = { m_PreviewColor, m_PreviewEntityId, m_PreviewGBuffer,
+				m_PreviewAlbedo, m_PreviewDepth };
 		framebufferDesc.DebugName = "Model.PreviewFramebuffer";
 		m_PreviewFramebuffer = device->CreateFramebuffer(framebufferDesc);
 
@@ -862,9 +925,13 @@ namespace World
 		m_PreviewFramebuffer = nullptr;
 		m_PreviewColor = nullptr;
 		m_PreviewEntityId = nullptr;
+		m_PreviewGBuffer = nullptr;
+		m_PreviewAlbedo = nullptr;
 		m_PreviewDepth = nullptr;
 		m_PreviewColorMsaa = nullptr;
 		m_PreviewEntityMsaa = nullptr;
+		m_PreviewGBufferMsaa = nullptr;
+		m_PreviewAlbedoMsaa = nullptr;
 		m_PreviewDepthMsaa = nullptr;
 		for (Rhi::Handle<Rhi::CommandBuffer>& command : m_PreviewCommands)
 			command = nullptr;
@@ -946,12 +1013,14 @@ namespace World
 			Renderer::GetBackendName() == "vulkan");
 		m_PreviewCameraBuffer->SetData(&viewProjection, sizeof(glm::mat4));
 
-		std::vector<Rhi::ClearValue> clears(3);
+		std::vector<Rhi::ClearValue> clears(5);
 		clears[0].Color = { 0.12f, 0.13f, 0.15f, 1.0f };
 		const int minusOne = -1;
 		std::memcpy(&clears[1].Color, &minusOne, sizeof(int));
-		clears[2].IsDepthStencil = true;
-		clears[2].DepthStencil.Depth = 1.0f;
+		clears[2].Color = { 0.0f, 0.0f, 0.0f, -1.0f };
+		clears[3].Color = { 0.0f, 0.0f, 0.0f, 0.0f };
+		clears[4].IsDepthStencil = true;
+		clears[4].DepthStencil.Depth = 1.0f;
 
 		command->Begin();
 		command->BeginRenderPass(m_PreviewPass, m_PreviewFramebuffer, clears);

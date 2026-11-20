@@ -1,0 +1,33 @@
+ChunkID: 0
+Entity:
+  World::UUIDComponent:
+    ID:
+      m_UUID: 992000000000000015
+  World::TagComponent:
+    Tag: "HDR Cinematic Lighting & Post-Process"
+  World::TransformComponent:
+    Location: [0.0, 2.0, 0.0]
+    Rotation: [0, 0, 0, 1]
+    Scale: [1, 1, 1]
+  World::LightingSettingsComponent:
+    ExposureEV: 0.0
+    AoIntensity: 1.0
+    AoRadius: 0.9
+    ContactShadowLength: 0.4
+    ContactShadowIntensity: 0.72
+    BloomIntensity: 0.16
+    BloomThreshold: 1.1
+    BloomKnee: 0.5
+    SsgiIntensity: 1.0
+    SsrIntensity: 1.0
+    Saturation: 1.04
+    Contrast: 1.02
+    Temperature: 0.0
+    Tint: 0.0
+    AutoExposureSpeed: 0.0
+    TonemapMode: 0
+    QualityPreset: 3
+    Flags: 63
+    DebugView: 0
+  World::LevelEntityComponent:
+    DataLayerMask: 8

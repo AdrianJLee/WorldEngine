@@ -1,0 +1,19 @@
+ChunkID: 0
+Entity:
+  World::UUIDComponent:
+    ID:
+      m_UUID: 992000000000000006
+  World::TagComponent:
+    Tag: "Sanctuary Back Wall"
+  World::TransformComponent:
+    Location: [0.0, 2.8, -6.5]
+    Rotation: [0, 0, 0, 1]
+    Scale: [16.4, 6.0, 0.8]
+  World::MeshRendererComponent:
+    Primitive: 0
+    Color: [0.76, 0.78, 0.82, 1]
+    Mesh: ""
+    Material: ""
+    MeshIndex: 0
+  World::LevelEntityComponent:
+    DataLayerMask: 1

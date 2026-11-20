@@ -1,0 +1,19 @@
+ChunkID: 0
+Entity:
+  World::UUIDComponent:
+    ID:
+      m_UUID: 992000000000000010
+  World::TagComponent:
+    Tag: "PBR Polished Gold Sphere (IBL Mirror)"
+  World::TransformComponent:
+    Location: [-1.4, 0.9, -0.6]
+    Rotation: [0, 0, 0, 1]
+    Scale: [1.8, 1.8, 1.8]
+  World::MeshRendererComponent:
+    Primitive: 1
+    Color: [1, 1, 1, 1]
+    Mesh: ""
+    Material: "materials/pbr_gold_mirror.wmat"
+    MeshIndex: 0
+  World::LevelEntityComponent:
+    DataLayerMask: 4

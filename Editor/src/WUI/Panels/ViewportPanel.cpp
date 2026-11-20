@@ -6,6 +6,7 @@
 
 #include "World/WUI/WuiGizmo.h"
 #include "World/Renderer/Tilemap.h"
+#include "World/Renderer/GIProbeSolver.h"
 #include "World/Renderer/Renderer3D.h"
 #include "World/WUI/WuiWidget.h"
 #include "World/WUI/WuiAccessibility.h"
@@ -3601,8 +3602,421 @@ namespace World
 							}
 							drew = true;
 						}
+						if (const auto* giVol = registry.try_get<GIProbeVolumeComponent>(handle))
+						{
+							if (giVol->IsEnabled())
+							{
+								const glm::mat4 giWorld = WorldMatrixOf(registry, handle);
+								const glm::vec3 ext = glm::max(glm::abs(giVol->Extents), glm::vec3(0.1f));
+
+								const glm::vec3 col0 = glm::vec3(giWorld[0]);
+								const glm::vec3 col1 = glm::vec3(giWorld[1]);
+								const glm::vec3 col2 = glm::vec3(giWorld[2]);
+								const float scaleX = glm::length(col0);
+								const float scaleY = glm::length(col1);
+								const float scaleZ = glm::length(col2);
+								const glm::vec3 worldScale(
+									scaleX > 1e-4f ? scaleX : 1.0f,
+									scaleY > 1e-4f ? scaleY : 1.0f,
+									scaleZ > 1e-4f ? scaleZ : 1.0f);
+
+								const Wui::WuiColor innerColor = isSelected
+									? Wui::WuiColor { 1.0f, 0.80f, 0.22f, 0.96f }
+									: Wui::WuiColor { 0.95f, 0.72f, 0.20f, 0.55f };
+								const Wui::WuiColor outerColor { 1.0f, 0.86f, 0.42f, 0.36f };
+								const float innerThick = isSelected ? thickness * 1.45f : thickness;
+
+								auto drawGIProbeBoxEdges = [&](const glm::vec3& halfExtents, const Wui::WuiColor& edgeColor, float edgeThick)
+								{
+									glm::vec3 worldCorners[8];
+									for (int cornerIdx = 0; cornerIdx < 8; ++cornerIdx)
+									{
+										const glm::vec3 localCorner {
+											(cornerIdx & 1) ? halfExtents.x : -halfExtents.x,
+											(cornerIdx & 2) ? halfExtents.y : -halfExtents.y,
+											(cornerIdx & 4) ? halfExtents.z : -halfExtents.z
+										};
+										worldCorners[cornerIdx] = glm::vec3(giWorld * glm::vec4(localCorner, 1.0f));
+									}
+									const int cubeEdges[12][2] = {
+										{ 0, 1 }, { 2, 3 }, { 4, 5 }, { 6, 7 },
+										{ 0, 2 }, { 1, 3 }, { 4, 6 }, { 5, 7 },
+										{ 0, 4 }, { 1, 5 }, { 2, 6 }, { 3, 7 }
+									};
+									for (const auto& edge : cubeEdges)
+									{
+										PushOccludedWorldSegment(worldCorners[edge[0]], worldCorners[edge[1]],
+											edgeColor, edgeThick, handle);
+									}
+								};
+
+								drawGIProbeBoxEdges(ext, innerColor, innerThick);
+
+								if (isSelected && giVol->BlendDistance > 0.05f)
+								{
+									const glm::vec3 localBlend = glm::vec3(giVol->BlendDistance) / worldScale;
+									drawGIProbeBoxEdges(ext + localBlend, outerColor, thickness * 0.9f);
+								}
+
+								if (isSelected && giVol->ShowProbesGizmo())
+								{
+									const int nx = std::clamp<int>(giVol->GridCountX, 1, 6);
+									const int ny = std::clamp<int>(giVol->GridCountY, 1, 4);
+									const int nz = std::clamp<int>(giVol->GridCountZ, 1, 6);
+
+									const glm::vec3 worldHalfExt = ext * worldScale;
+									const float cellSpanX = worldHalfExt.x / static_cast<float>(nx);
+									const float cellSpanY = worldHalfExt.y / static_cast<float>(ny);
+									const float cellSpanZ = worldHalfExt.z / static_cast<float>(nz);
+									const float minWorldSpan = std::min(cellSpanX, std::min(cellSpanY, cellSpanZ));
+									const float probeWorldRadius = std::clamp(minWorldSpan * 0.16f, 0.12f, 0.85f);
+
+									const float bounce = std::max(0.0f, giVol->BounceIntensity);
+									const glm::vec3 skyBounce = giVol->SkyBounceTint * bounce;
+									const glm::vec3 groundBounce = giVol->GroundBounceColor;
+									const float probeAlpha = isSelected ? 0.92f : 0.62f;
+									const float probeThick = isSelected ? 1.35f : 1.0f;
+
+									glm::mat4 probeBasis(1.0f);
+									probeBasis[0] = glm::vec4(scaleX > 1e-4f ? (col0 / scaleX) : glm::vec3(1.0f, 0.0f, 0.0f), 0.0f);
+									probeBasis[1] = glm::vec4(scaleY > 1e-4f ? (col1 / scaleY) : glm::vec3(0.0f, 1.0f, 0.0f), 0.0f);
+									probeBasis[2] = glm::vec4(scaleZ > 1e-4f ? (col2 / scaleZ) : glm::vec3(0.0f, 0.0f, 1.0f), 0.0f);
+
+									for (int iy = 0; iy < ny; ++iy)
+									{
+										const float heightT = (ny > 1)
+											? (static_cast<float>(iy) / static_cast<float>(ny - 1))
+											: 0.5f;
+										const float fracY = (ny > 1) ? (-1.0f + 2.0f * heightT) : 0.0f;
+										const glm::vec3 rawIrr = glm::mix(groundBounce, skyBounce, heightT);
+										const float maxChan = std::max(rawIrr.r, std::max(rawIrr.g, rawIrr.b));
+										const glm::vec3 displayIrr = (maxChan > 1.0f) ? (rawIrr / maxChan) : rawIrr;
+										const glm::vec3 clampedIrr = glm::clamp(displayIrr, glm::vec3(0.08f), glm::vec3(1.0f));
+										const Wui::WuiColor probeColor { clampedIrr.r, clampedIrr.g, clampedIrr.b, probeAlpha };
+
+										for (int ix = 0; ix < nx; ++ix)
+										{
+											const float fracX = (nx > 1)
+												? (-1.0f + 2.0f * static_cast<float>(ix) / static_cast<float>(nx - 1))
+												: 0.0f;
+											for (int iz = 0; iz < nz; ++iz)
+											{
+												const float fracZ = (nz > 1)
+													? (-1.0f + 2.0f * static_cast<float>(iz) / static_cast<float>(nz - 1))
+													: 0.0f;
+												const glm::vec3 localProbePos {
+													fracX * ext.x * 0.8f,
+													fracY * ext.y * 0.8f,
+													fracZ * ext.z * 0.8f
+												};
+												const glm::vec3 worldProbePos = glm::vec3(giWorld * glm::vec4(localProbePos, 1.0f));
+												if (isOccluded(worldProbePos, false, 0.0f, handle))
+													continue;
+
+												Wui::WuiColor drawProbeColor = probeColor;
+												glm::vec3 bakedLinear(0.0f);
+												if (GIProbeSolver::TrySampleLiveProbeColor(worldProbePos, bakedLinear))
+												{
+													const glm::vec3 mapped = bakedLinear / (bakedLinear + glm::vec3(0.55f));
+													const glm::vec3 srgb(
+														std::pow(std::clamp(mapped.r, 0.0f, 1.0f), 1.0f / 2.2f),
+														std::pow(std::clamp(mapped.g, 0.0f, 1.0f), 1.0f / 2.2f),
+														std::pow(std::clamp(mapped.b, 0.0f, 1.0f), 1.0f / 2.2f));
+													const glm::vec3 vis = glm::clamp(srgb, glm::vec3(0.08f), glm::vec3(1.0f));
+													drawProbeColor = Wui::WuiColor { vis.r, vis.g, vis.b, probeAlpha };
+												}
+												probeBasis[3] = glm::vec4(worldProbePos, 1.0f);
+												for (int axis = 0; axis < 3; ++axis)
+												{
+													PushOccludedWorldCircle(probeBasis, glm::vec3(0.0f), probeWorldRadius,
+														axis, drawProbeColor, probeThick, handle, 10);
+												}
+											}
+										}
+									}
+								}
+								drew = true;
+							}
+						}
+						if (const auto* reflProbe = registry.try_get<ReflectionProbeComponent>(handle))
+						{
+							if (reflProbe->IsEnabled() && reflProbe->ShowGizmo())
+							{
+								const glm::mat4 probeWorld = WorldMatrixOf(registry, handle);
+								const glm::vec3 ext = glm::max(glm::abs(reflProbe->Extents), glm::vec3(0.1f));
+
+								const glm::vec3 col0 = glm::vec3(probeWorld[0]);
+								const glm::vec3 col1 = glm::vec3(probeWorld[1]);
+								const glm::vec3 col2 = glm::vec3(probeWorld[2]);
+								const float scaleX = glm::length(col0);
+								const float scaleY = glm::length(col1);
+								const float scaleZ = glm::length(col2);
+								const glm::vec3 worldScale(
+									scaleX > 1e-4f ? scaleX : 1.0f,
+									scaleY > 1e-4f ? scaleY : 1.0f,
+									scaleZ > 1e-4f ? scaleZ : 1.0f);
+
+								const Wui::WuiColor innerColor = isSelected
+									? Wui::WuiColor { 0.490f, 0.827f, 0.988f, 0.96f }
+									: Wui::WuiColor { 0.490f, 0.827f, 0.988f, 0.56f };
+								const Wui::WuiColor outerColor { 0.56f, 0.88f, 1.0f, isSelected ? 0.44f : 0.24f };
+								const float innerThick = isSelected ? thickness * 1.45f : thickness;
+
+								auto drawReflProbeBoxEdges = [&](const glm::vec3& halfExtents, const Wui::WuiColor& edgeColor,
+									float edgeThick, bool dashed)
+								{
+									glm::vec3 worldCorners[8];
+									for (int cornerIdx = 0; cornerIdx < 8; ++cornerIdx)
+									{
+										const glm::vec3 localCorner {
+											(cornerIdx & 1) ? halfExtents.x : -halfExtents.x,
+											(cornerIdx & 2) ? halfExtents.y : -halfExtents.y,
+											(cornerIdx & 4) ? halfExtents.z : -halfExtents.z
+										};
+										worldCorners[cornerIdx] = glm::vec3(probeWorld * glm::vec4(localCorner, 1.0f));
+									}
+									const int cubeEdges[12][2] = {
+										{ 0, 1 }, { 2, 3 }, { 4, 5 }, { 6, 7 },
+										{ 0, 2 }, { 1, 3 }, { 4, 6 }, { 5, 7 },
+										{ 0, 4 }, { 1, 5 }, { 2, 6 }, { 3, 7 }
+									};
+									for (const auto& edge : cubeEdges)
+									{
+										const glm::vec3& edgeStart = worldCorners[edge[0]];
+										const glm::vec3& edgeEnd = worldCorners[edge[1]];
+										if (!dashed)
+										{
+											PushOccludedWorldSegment(edgeStart, edgeEnd, edgeColor, edgeThick, handle);
+										}
+										else
+										{
+											constexpr int kDashCount = 6;
+											for (int dash = 0; dash < kDashCount; ++dash)
+											{
+												const float t0 = static_cast<float>(dash) / static_cast<float>(kDashCount);
+												const float t1 = (static_cast<float>(dash) + 0.58f) / static_cast<float>(kDashCount);
+												PushOccludedWorldSegment(glm::mix(edgeStart, edgeEnd, t0),
+													glm::mix(edgeStart, edgeEnd, t1), edgeColor, edgeThick, handle);
+											}
+										}
+									}
+								};
+
+								drawReflProbeBoxEdges(ext, innerColor, innerThick, false);
+
+								if (reflProbe->BlendDistance > 0.05f)
+								{
+									const glm::vec3 localBlend = glm::vec3(reflProbe->BlendDistance) / worldScale;
+									drawReflProbeBoxEdges(ext + localBlend, outerColor, thickness * 0.9f, true);
+								}
+
+								glm::mat4 probeBasis(1.0f);
+								probeBasis[0] = glm::vec4(scaleX > 1e-4f ? (col0 / scaleX) : glm::vec3(1.0f, 0.0f, 0.0f), 0.0f);
+								probeBasis[1] = glm::vec4(scaleY > 1e-4f ? (col1 / scaleY) : glm::vec3(0.0f, 1.0f, 0.0f), 0.0f);
+								probeBasis[2] = glm::vec4(scaleZ > 1e-4f ? (col2 / scaleZ) : glm::vec3(0.0f, 0.0f, 1.0f), 0.0f);
+								probeBasis[3] = glm::vec4(glm::vec3(probeWorld[3]), 1.0f);
+
+								constexpr float kChromeSphereRadius = 0.45f;
+								const glm::vec3 clampedTint = glm::clamp(reflProbe->Tint, glm::vec3(0.25f), glm::vec3(1.0f));
+								const glm::vec3 sphereRgb = glm::mix(glm::vec3(0.80f, 0.94f, 1.0f), clampedTint, 0.30f);
+								const Wui::WuiColor sphereColor { sphereRgb.r, sphereRgb.g, sphereRgb.b,
+									isSelected ? 0.96f : 0.68f };
+								const float sphereThick = isSelected ? 1.50f : 1.10f;
+								for (int axis = 0; axis < 3; ++axis)
+								{
+									PushOccludedWorldCircle(probeBasis, glm::vec3(0.0f), kChromeSphereRadius,
+										axis, sphereColor, sphereThick, handle, 20);
+								}
+								drew = true;
+							}
+						}
 						if (drew)
 							++colliderCount;
+					}
+
+// ----------------------------------------------------------------------------
+					for (const entt::entity handle : registry.view<TransformComponent, AreaLightComponent>())
+					{
+						const auto& areaLight = registry.get<AreaLightComponent>(handle);
+						if (!areaLight.IsEnabled() || !areaLight.ShowGizmo())
+							continue;
+						const bool isSelected = (handle == selectedHandle);
+						if (!isSelected && !showAllLights && !showAllColliders)
+							continue;
+
+						const glm::mat4 lightWorld = WorldMatrixOf(registry, handle);
+						const glm::vec3 center = glm::vec3(lightWorld[3]);
+						const glm::vec3 col0 = glm::vec3(lightWorld[0]);
+						const glm::vec3 col1 = glm::vec3(lightWorld[1]);
+						const glm::vec3 col2 = glm::vec3(lightWorld[2]);
+						const float scaleX = glm::length(col0);
+						const float scaleY = glm::length(col1);
+						const float scaleZ = glm::length(col2);
+						const float safeScaleX = scaleX > 1e-4f ? scaleX : 1.0f;
+						const float safeScaleY = scaleY > 1e-4f ? scaleY : 1.0f;
+
+						const glm::vec3 right = scaleX > 1e-4f ? (col0 / scaleX) : glm::vec3(1.0f, 0.0f, 0.0f);
+						const glm::vec3 up = scaleY > 1e-4f ? (col1 / scaleY) : glm::vec3(0.0f, 1.0f, 0.0f);
+						const glm::vec3 back = scaleZ > 1e-4f ? (col2 / scaleZ) : glm::vec3(0.0f, 0.0f, 1.0f);
+						const glm::vec3 forward = -back;
+
+						const float worldW = std::max(0.05f, areaLight.Width * safeScaleX);
+						const float worldH = std::max(0.05f, areaLight.Height * safeScaleY);
+						const float safeRange = std::max(0.1f, areaLight.Range);
+						const float rayLen = std::max(0.15f, std::min(safeRange * 0.25f, 2.0f));
+						const float backRayLen = rayLen * 0.55f;
+
+						const glm::vec3 rawRgb = glm::clamp(areaLight.Color, glm::vec3(0.0f), glm::vec3(1.0f));
+						const float maxCh = std::max(rawRgb.r, std::max(rawRgb.g, rawRgb.b));
+						const glm::vec3 visRgb = (maxCh < 0.35f)
+							? glm::clamp(rawRgb + glm::vec3(0.35f - maxCh), glm::vec3(0.35f), glm::vec3(1.0f))
+							: rawRgb;
+
+						const Wui::WuiColor frameColor { visRgb.r, visRgb.g, visRgb.b, isSelected ? 0.96f : 0.58f };
+						const Wui::WuiColor innerColor { visRgb.r, visRgb.g, visRgb.b, isSelected ? 0.62f : 0.34f };
+						const Wui::WuiColor rayColor {
+							std::min(1.0f, visRgb.r * 0.85f + 0.15f),
+							std::min(1.0f, visRgb.g * 0.85f + 0.15f),
+							std::min(1.0f, visRgb.b * 0.85f + 0.15f),
+							isSelected ? 0.86f : 0.45f
+						};
+						const Wui::WuiColor backRayColor { rayColor.R, rayColor.G, rayColor.B, isSelected ? 0.48f : 0.26f };
+						const float baseThick = isSelected ? 1.8f : 1.1f;
+						const float frameThick = isSelected ? baseThick * 1.45f : baseThick;
+						const float detailThick = isSelected ? 1.25f : 0.95f;
+
+						glm::mat4 lightBasis(1.0f);
+						lightBasis[0] = glm::vec4(right, 0.0f);
+						lightBasis[1] = glm::vec4(up, 0.0f);
+						lightBasis[2] = glm::vec4(back, 0.0f);
+						lightBasis[3] = glm::vec4(center, 1.0f);
+
+						auto drawEmissionRay = [&](const glm::vec3& origin, const glm::vec3& dir, float len,
+							const Wui::WuiColor& col, float thick, bool withArrowHead)
+						{
+							const glm::vec3 tip = origin + dir * len;
+							PushOccludedWorldSegment(origin, tip, col, thick, handle);
+							if (withArrowHead && len > 0.20f)
+							{
+								const float headLen = std::min(len * 0.22f, 0.24f);
+								const float headHalfW = headLen * 0.55f;
+								const glm::vec3 headBase = tip - dir * headLen;
+								PushOccludedWorldSegment(tip, headBase + right * headHalfW, col, thick, handle);
+								PushOccludedWorldSegment(tip, headBase - right * headHalfW, col, thick, handle);
+							}
+						};
+
+						if (areaLight.Shape == 1u)
+						{
+							const float radius = worldW * 0.5f;
+							PushOccludedWorldCircle(lightBasis, glm::vec3(0.0f), radius, 0, frameColor, frameThick, handle, 24);
+							PushOccludedWorldSegment(center - right * radius, center + right * radius, innerColor, detailThick, handle);
+							PushOccludedWorldSegment(center - up * radius, center + up * radius, innerColor, detailThick, handle);
+
+							drawEmissionRay(center, forward, rayLen, rayColor, detailThick * 1.2f, true);
+							const glm::vec3 rimOrigins[4] = {
+								center + right * radius,
+								center - right * radius,
+								center + up * radius,
+								center - up * radius
+							};
+							for (const glm::vec3& rimPt : rimOrigins)
+							{
+								drawEmissionRay(rimPt, forward, rayLen * 0.85f, rayColor, detailThick, false);
+							}
+							if (areaLight.IsTwoSided())
+							{
+								drawEmissionRay(center, back, backRayLen, backRayColor, detailThick, true);
+								for (const glm::vec3& rimPt : rimOrigins)
+								{
+									drawEmissionRay(rimPt, back, backRayLen * 0.85f, backRayColor, detailThick * 0.9f, false);
+								}
+							}
+						}
+						else if (areaLight.Shape == 2u)
+						{
+							const float halfLen = worldW * 0.5f;
+							const float tubeRadius = std::max(0.05f, worldH * 0.5f);
+							const glm::vec3 leftCap = center - right * halfLen;
+							const glm::vec3 rightCap = center + right * halfLen;
+
+							PushOccludedWorldCircle(lightBasis, glm::vec3(-halfLen, 0.0f, 0.0f), tubeRadius, 2, frameColor, frameThick, handle, 16);
+							PushOccludedWorldCircle(lightBasis, glm::vec3(halfLen, 0.0f, 0.0f), tubeRadius, 2, frameColor, frameThick, handle, 16);
+							PushOccludedWorldCircle(lightBasis, glm::vec3(0.0f), tubeRadius, 2, innerColor, detailThick, handle, 16);
+
+							const glm::vec3 radialAxes[4] = { up, -up, forward, back };
+							for (const glm::vec3& radial : radialAxes)
+							{
+								PushOccludedWorldSegment(leftCap + radial * tubeRadius, rightCap + radial * tubeRadius, frameColor, frameThick, handle);
+							}
+							PushOccludedWorldSegment(leftCap, rightCap, innerColor, detailThick, handle);
+
+							constexpr int kCapArcSegs = 8;
+							constexpr float kHalfPi = 1.57079632679f;
+							auto drawCapArc = [&](const glm::vec3& capCenter, const glm::vec3& outAxis, const glm::vec3& orthoAxis)
+							{
+								glm::vec3 prevPt(0.0f);
+								for (int seg = 0; seg <= kCapArcSegs; ++seg)
+								{
+									const float angle = -kHalfPi + (2.0f * kHalfPi) * (static_cast<float>(seg) / static_cast<float>(kCapArcSegs));
+									const glm::vec3 curPt = capCenter
+										+ outAxis * (std::cos(angle) * tubeRadius)
+										+ orthoAxis * (std::sin(angle) * tubeRadius);
+									if (seg > 0)
+										PushOccludedWorldSegment(prevPt, curPt, frameColor, detailThick, handle);
+									prevPt = curPt;
+								}
+							};
+							drawCapArc(leftCap, -right, up);
+							drawCapArc(leftCap, -right, forward);
+							drawCapArc(rightCap, right, up);
+							drawCapArc(rightCap, right, forward);
+
+							const float tickLen = std::clamp(rayLen * 0.40f, 0.20f, 0.85f);
+							const float stationOffsets[3] = { -halfLen * 0.6f, 0.0f, halfLen * 0.6f };
+							for (const float offsetX : stationOffsets)
+							{
+								const glm::vec3 station = center + right * offsetX;
+								for (const glm::vec3& radial : radialAxes)
+								{
+									PushOccludedWorldSegment(station + radial * tubeRadius,
+										station + radial * (tubeRadius + tickLen), rayColor, detailThick, handle);
+								}
+							}
+						}
+						else
+						{
+							const float halfW = worldW * 0.5f;
+							const float halfH = worldH * 0.5f;
+							const glm::vec3 c0 = center - right * halfW - up * halfH;
+							const glm::vec3 c1 = center + right * halfW - up * halfH;
+							const glm::vec3 c2 = center + right * halfW + up * halfH;
+							const glm::vec3 c3 = center - right * halfW + up * halfH;
+
+							PushOccludedWorldSegment(c0, c1, frameColor, frameThick, handle);
+							PushOccludedWorldSegment(c1, c2, frameColor, frameThick, handle);
+							PushOccludedWorldSegment(c2, c3, frameColor, frameThick, handle);
+							PushOccludedWorldSegment(c3, c0, frameColor, frameThick, handle);
+
+							PushOccludedWorldSegment(c0, c2, innerColor, detailThick, handle);
+							PushOccludedWorldSegment(c1, c3, innerColor, detailThick, handle);
+
+							drawEmissionRay(center, forward, rayLen, rayColor, detailThick * 1.2f, true);
+							const glm::vec3 cornerOrigins[4] = { c0, c1, c2, c3 };
+							for (const glm::vec3& cornerPt : cornerOrigins)
+							{
+								drawEmissionRay(cornerPt, forward, rayLen, rayColor, detailThick, false);
+							}
+							if (areaLight.IsTwoSided())
+							{
+								drawEmissionRay(center, back, backRayLen, backRayColor, detailThick, true);
+								for (const glm::vec3& cornerPt : cornerOrigins)
+								{
+									drawEmissionRay(cornerPt, back, backRayLen, backRayColor, detailThick * 0.9f, false);
+								}
+							}
+						}
+						++lightCount;
 					}
 
 // ----------------------------------------------------------------------------

@@ -1,0 +1,24 @@
+ChunkID: 0
+Entity:
+  World::UUIDComponent:
+    ID:
+      m_UUID: 992000000000000014
+  World::TagComponent:
+    Tag: "Colonnade Accent SpotLight & Alcove PointLight"
+  World::TransformComponent:
+    Location: [-3.5, 5.2, 1.0]
+    Rotation: [-0.5, 0.0, 0.0, 0.8660254]
+    Scale: [1, 1, 1]
+  World::SpotLight3DComponent:
+    Color: [1.0, 0.78, 0.48]
+    Intensity: 4.5
+    Range: 16.0
+    InnerConeAngle: 24.0
+    OuterConeAngle: 42.0
+    CastShadow: 1
+  World::PointLightComponent:
+    Color: [1.0, 0.55, 0.28]
+    Intensity: 3.2
+    Range: 9.0
+  World::LevelEntityComponent:
+    DataLayerMask: 8

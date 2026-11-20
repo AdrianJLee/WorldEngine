@@ -1,0 +1,19 @@
+ChunkID: 0
+Entity:
+  World::UUIDComponent:
+    ID:
+      m_UUID: 992000000000000009
+  World::TagComponent:
+    Tag: "PBR Ceramic White Sphere (Shadow GI Receiver)"
+  World::TransformComponent:
+    Location: [-4.2, 0.9, -2.2]
+    Rotation: [0, 0, 0, 1]
+    Scale: [1.8, 1.8, 1.8]
+  World::MeshRendererComponent:
+    Primitive: 1
+    Color: [1, 1, 1, 1]
+    Mesh: ""
+    Material: "materials/pbr_ceramic_white.wmat"
+    MeshIndex: 0
+  World::LevelEntityComponent:
+    DataLayerMask: 4

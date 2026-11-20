@@ -78,6 +78,11 @@ struct World::BehaviorTreeComponent
 struct World::FoliageInteractionComponent
 struct World::LocalWindComponent
 struct World::EditorOnlyComponent
+struct World::GIProbeVolumeComponent
+struct World::LightingSettingsComponent
+struct World::ReflectionProbeComponent
+struct World::AreaLightComponent
+struct World::VolumetricFogComponent
 struct World::UUID
 struct World::CameraSettings
 enum World::MeshRendererComponent::PrimitiveShape

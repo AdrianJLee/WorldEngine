@@ -515,7 +515,7 @@ namespace World
 		{
 			const entt::entity contextHandle = static_cast<entt::entity>(m_Context);
 			const Gameplay::PrefabInstanceRecord* contextRecord = OwningRecord(*scene, contextHandle);
-			const size_t itemCount = 20u + (contextRecord ? 4u : 0u);
+			const size_t itemCount = 26u + (contextRecord ? 4u : 0u);
 			Wui::WuiRect panel;
 			if (Wui::BeginContextMenu(ctx, popup, m_MenuPos, 260.0f, itemCount, &panel, theme))
 			{
@@ -797,6 +797,103 @@ namespace World
 					}
 					ctx.CloseAllPopups();
 				}
+				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.creategiprobe_ent"), nextItem(), Wui::Tr("panel.hierarchy.create_gi_probe_volume", "Create Lighting > GI Probe Volume ").c_str(), theme))
+				{
+					Entity created;
+					if (scene->DeferStructuralChange([&created](Scene& targetScene)
+						{
+							created = Entity::CreateEntity(&targetScene, "GI Probe Volume");
+							auto& tc = created.AddComponent<TransformComponent>();
+							tc.Location = glm::vec3(0.0f, 5.0f, 0.0f);
+							auto& probe = created.AddComponent<GIProbeVolumeComponent>();
+							probe.Extents = glm::vec3(20.0f, 10.0f, 20.0f);
+							probe.BlendDistance = 4.0f;
+							probe.BounceIntensity = 1.2f;
+							probe.GridCountX = 4;
+							probe.GridCountY = 2;
+							probe.GridCountZ = 4;
+							probe.Flags = 7;
+						}) && created.IsValid())
+					{
+						host.SetSelectedEntity(created);
+						host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create GI Probe Volume"));
+						host.MarkDocumentDirty();
+					}
+					ctx.CloseAllPopups();
+				}
+				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createlightingsettings_ent"), nextItem(),
+					Wui::Tr("panel.hierarchy.create_lighting_settings", "Create Lighting > Lighting & Post-Process Volume ").c_str(), theme))
+				{
+					Entity created;
+					if (scene->DeferStructuralChange([&created](Scene& targetScene)
+						{
+							created = Entity::CreateEntity(&targetScene, "Lighting Settings");
+							auto& tc = created.AddComponent<TransformComponent>();
+							tc.Location = glm::vec3(0.0f, 0.0f, 0.0f);
+							created.AddComponent<LightingSettingsComponent>();
+						}) && created.IsValid())
+					{
+						host.SetSelectedEntity(created);
+						host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Lighting Settings"));
+						host.MarkDocumentDirty();
+					}
+					ctx.CloseAllPopups();
+				}
+				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createreflectionprobe_ent"), nextItem(),
+					Wui::Tr("panel.hierarchy.create_reflection_probe", "Create Lighting > Reflection Probe").c_str(), theme))
+				{
+					Entity created;
+					if (scene->DeferStructuralChange([&created](Scene& targetScene)
+						{
+							created = Entity::CreateEntity(&targetScene, "Reflection Probe");
+							auto& tc = created.AddComponent<TransformComponent>();
+							tc.Location = glm::vec3(0.0f, 2.0f, 0.0f);
+							created.AddComponent<ReflectionProbeComponent>();
+						}) && created.IsValid())
+					{
+						host.SetSelectedEntity(created);
+						host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Reflection Probe"));
+						host.MarkDocumentDirty();
+					}
+					ctx.CloseAllPopups();
+				}
+				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createarealight_ent"), nextItem(),
+					Wui::Tr("panel.hierarchy.create_area_light", "Create Lighting > Area Light").c_str(), theme))
+				{
+					Entity created;
+					if (scene->DeferStructuralChange([&created](Scene& targetScene)
+						{
+							created = Entity::CreateEntity(&targetScene, "Area Light");
+							auto& tc = created.AddComponent<TransformComponent>();
+							tc.SetLocation(glm::vec3(0.0f, 3.5f, 0.0f));
+							tc.SetRotation(glm::vec3(glm::radians(-35.0f), 0.0f, 0.0f));
+							created.AddComponent<AreaLightComponent>();
+						}) && created.IsValid())
+					{
+						host.SetSelectedEntity(created);
+						host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Area Light"));
+						host.MarkDocumentDirty();
+					}
+					ctx.CloseAllPopups();
+				}
+				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createvolumetricfog_ent"), nextItem(),
+					Wui::Tr("panel.hierarchy.create_volumetric_fog", "Create Lighting > Volumetric Fog").c_str(), theme))
+				{
+					Entity created;
+					if (scene->DeferStructuralChange([&created](Scene& targetScene)
+						{
+							created = Entity::CreateEntity(&targetScene, "Volumetric Fog");
+							auto& tc = created.AddComponent<TransformComponent>();
+							tc.SetLocation(glm::vec3(0.0f, 0.0f, 0.0f));
+							created.AddComponent<VolumetricFogComponent>();
+						}) && created.IsValid())
+					{
+						host.SetSelectedEntity(created);
+						host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Volumetric Fog"));
+						host.MarkDocumentDirty();
+					}
+					ctx.CloseAllPopups();
+				}
 				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createpcg_ent"), nextItem(), "Create PCG Biome Entity ", theme))
 				{
 					const auto gizmoCam = host.GetGizmoCamera();
@@ -975,7 +1072,7 @@ namespace World
 		if (ctx.IsPopupOpen(blankPopup))
 		{
 			Wui::WuiRect panel;
-			if (Wui::BeginContextMenu(ctx, blankPopup, m_BlankMenuPos, 260.0f, 20u, &panel, theme))
+			if (Wui::BeginContextMenu(ctx, blankPopup, m_BlankMenuPos, 260.0f, 25u, &panel, theme))
 			{
 			float itemY = panel.Y + 4.0f;
 			const auto nextBlankItem = [&itemY, &panel]()
@@ -1224,6 +1321,103 @@ namespace World
 				{
 					host.SetSelectedEntity(created);
 					host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Weather Volume"));
+					host.MarkDocumentDirty();
+				}
+				ctx.CloseAllPopups();
+			}
+			if (MenuItem(ctx, Wui::HashId("hierarchy.creategiprobe_child"), nextBlankItem(), Wui::Tr("panel.hierarchy.create_gi_probe_volume", "Create Lighting > GI Probe Volume ").c_str(), true, theme))
+			{
+				Entity created;
+				if (scene->DeferStructuralChange([&created](Scene& targetScene)
+					{
+						created = Entity::CreateEntity(&targetScene, "GI Probe Volume");
+						auto& tc = created.AddComponent<TransformComponent>();
+						tc.Location = glm::vec3(0.0f, 5.0f, 0.0f);
+						auto& probe = created.AddComponent<GIProbeVolumeComponent>();
+						probe.Extents = glm::vec3(20.0f, 10.0f, 20.0f);
+						probe.BlendDistance = 4.0f;
+						probe.BounceIntensity = 1.2f;
+						probe.GridCountX = 4;
+						probe.GridCountY = 2;
+						probe.GridCountZ = 4;
+						probe.Flags = 7;
+					}) && created.IsValid())
+				{
+					host.SetSelectedEntity(created);
+					host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create GI Probe Volume"));
+					host.MarkDocumentDirty();
+				}
+				ctx.CloseAllPopups();
+			}
+			if (MenuItem(ctx, Wui::HashId("hierarchy.createlightingsettings_child"), nextBlankItem(),
+				Wui::Tr("panel.hierarchy.create_lighting_settings", "Create Lighting > Lighting & Post-Process Volume ").c_str(), true, theme))
+			{
+				Entity created;
+				if (scene->DeferStructuralChange([&created](Scene& targetScene)
+					{
+						created = Entity::CreateEntity(&targetScene, "Lighting Settings");
+						auto& tc = created.AddComponent<TransformComponent>();
+						tc.Location = glm::vec3(0.0f, 0.0f, 0.0f);
+						created.AddComponent<LightingSettingsComponent>();
+					}) && created.IsValid())
+				{
+					host.SetSelectedEntity(created);
+					host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Lighting Settings"));
+					host.MarkDocumentDirty();
+				}
+				ctx.CloseAllPopups();
+			}
+			if (MenuItem(ctx, Wui::HashId("hierarchy.createreflectionprobe_child"), nextBlankItem(),
+				Wui::Tr("panel.hierarchy.create_reflection_probe", "Create Lighting > Reflection Probe").c_str(), true, theme))
+			{
+				Entity created;
+				if (scene->DeferStructuralChange([&created](Scene& targetScene)
+					{
+						created = Entity::CreateEntity(&targetScene, "Reflection Probe");
+						auto& tc = created.AddComponent<TransformComponent>();
+						tc.Location = glm::vec3(0.0f, 2.0f, 0.0f);
+						created.AddComponent<ReflectionProbeComponent>();
+					}) && created.IsValid())
+				{
+					host.SetSelectedEntity(created);
+					host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Reflection Probe"));
+					host.MarkDocumentDirty();
+				}
+				ctx.CloseAllPopups();
+			}
+			if (MenuItem(ctx, Wui::HashId("hierarchy.createarealight_child"), nextBlankItem(),
+				Wui::Tr("panel.hierarchy.create_area_light", "Create Lighting > Area Light").c_str(), true, theme))
+			{
+				Entity created;
+				if (scene->DeferStructuralChange([&created](Scene& targetScene)
+					{
+						created = Entity::CreateEntity(&targetScene, "Area Light");
+						auto& tc = created.AddComponent<TransformComponent>();
+						tc.SetLocation(glm::vec3(0.0f, 3.5f, 0.0f));
+						tc.SetRotation(glm::vec3(glm::radians(-35.0f), 0.0f, 0.0f));
+						created.AddComponent<AreaLightComponent>();
+					}) && created.IsValid())
+				{
+					host.SetSelectedEntity(created);
+					host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Area Light"));
+					host.MarkDocumentDirty();
+				}
+				ctx.CloseAllPopups();
+			}
+			if (MenuItem(ctx, Wui::HashId("hierarchy.createvolumetricfog_child"), nextBlankItem(),
+				Wui::Tr("panel.hierarchy.create_volumetric_fog", "Create Lighting > Volumetric Fog").c_str(), true, theme))
+			{
+				Entity created;
+				if (scene->DeferStructuralChange([&created](Scene& targetScene)
+					{
+						created = Entity::CreateEntity(&targetScene, "Volumetric Fog");
+						auto& tc = created.AddComponent<TransformComponent>();
+						tc.SetLocation(glm::vec3(0.0f, 0.0f, 0.0f));
+						created.AddComponent<VolumetricFogComponent>();
+					}) && created.IsValid())
+				{
+					host.SetSelectedEntity(created);
+					host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Volumetric Fog"));
 					host.MarkDocumentDirty();
 				}
 				ctx.CloseAllPopups();

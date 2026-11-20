@@ -88,6 +88,11 @@ const TypeSchema& WeSchemaOf_BehaviorTreeComponent();
 const TypeSchema& WeSchemaOf_FoliageInteractionComponent();
 const TypeSchema& WeSchemaOf_LocalWindComponent();
 const TypeSchema& WeSchemaOf_EditorOnlyComponent();
+const TypeSchema& WeSchemaOf_GIProbeVolumeComponent();
+const TypeSchema& WeSchemaOf_LightingSettingsComponent();
+const TypeSchema& WeSchemaOf_ReflectionProbeComponent();
+const TypeSchema& WeSchemaOf_AreaLightComponent();
+const TypeSchema& WeSchemaOf_VolumetricFogComponent();
 const TypeSchema& WeSchemaOf_UUID();
 const TypeSchema& WeSchemaOf_CameraSettings();
 const EnumSchema& WeEnumSchemaOf_PrimitiveShape();
@@ -17966,6 +17971,1915 @@ struct GeneratedAccess<World::EditorOnlyComponent>
 };
 
 template <>
+struct GeneratedAccess<World::GIProbeVolumeComponent>
+{
+    static Value Get_Extents(const void* instance)
+    {
+        const World::GIProbeVolumeComponent* self = static_cast<const World::GIProbeVolumeComponent*>(instance);
+        return Value(self->Extents);
+    }
+    static void Set_Extents(void* instance, const Value& value)
+    {
+        World::GIProbeVolumeComponent* self = static_cast<World::GIProbeVolumeComponent*>(instance);
+        self->Extents = std::get<glm::vec3>(value);
+    }
+    static Value Get_BlendDistance(const void* instance)
+    {
+        const World::GIProbeVolumeComponent* self = static_cast<const World::GIProbeVolumeComponent*>(instance);
+        return Value(self->BlendDistance);
+    }
+    static void Set_BlendDistance(void* instance, const Value& value)
+    {
+        World::GIProbeVolumeComponent* self = static_cast<World::GIProbeVolumeComponent*>(instance);
+        self->BlendDistance = std::get<float>(value);
+    }
+    static Value Get_SkyBounceTint(const void* instance)
+    {
+        const World::GIProbeVolumeComponent* self = static_cast<const World::GIProbeVolumeComponent*>(instance);
+        return Value(self->SkyBounceTint);
+    }
+    static void Set_SkyBounceTint(void* instance, const Value& value)
+    {
+        World::GIProbeVolumeComponent* self = static_cast<World::GIProbeVolumeComponent*>(instance);
+        self->SkyBounceTint = std::get<glm::vec3>(value);
+    }
+    static Value Get_BounceIntensity(const void* instance)
+    {
+        const World::GIProbeVolumeComponent* self = static_cast<const World::GIProbeVolumeComponent*>(instance);
+        return Value(self->BounceIntensity);
+    }
+    static void Set_BounceIntensity(void* instance, const Value& value)
+    {
+        World::GIProbeVolumeComponent* self = static_cast<World::GIProbeVolumeComponent*>(instance);
+        self->BounceIntensity = std::get<float>(value);
+    }
+    static Value Get_GroundBounceColor(const void* instance)
+    {
+        const World::GIProbeVolumeComponent* self = static_cast<const World::GIProbeVolumeComponent*>(instance);
+        return Value(self->GroundBounceColor);
+    }
+    static void Set_GroundBounceColor(void* instance, const Value& value)
+    {
+        World::GIProbeVolumeComponent* self = static_cast<World::GIProbeVolumeComponent*>(instance);
+        self->GroundBounceColor = std::get<glm::vec3>(value);
+    }
+    static Value Get_GridCountX(const void* instance)
+    {
+        const World::GIProbeVolumeComponent* self = static_cast<const World::GIProbeVolumeComponent*>(instance);
+        return Value(self->GridCountX);
+    }
+    static void Set_GridCountX(void* instance, const Value& value)
+    {
+        World::GIProbeVolumeComponent* self = static_cast<World::GIProbeVolumeComponent*>(instance);
+        self->GridCountX = std::get<uint8_t>(value);
+    }
+    static Value Get_GridCountY(const void* instance)
+    {
+        const World::GIProbeVolumeComponent* self = static_cast<const World::GIProbeVolumeComponent*>(instance);
+        return Value(self->GridCountY);
+    }
+    static void Set_GridCountY(void* instance, const Value& value)
+    {
+        World::GIProbeVolumeComponent* self = static_cast<World::GIProbeVolumeComponent*>(instance);
+        self->GridCountY = std::get<uint8_t>(value);
+    }
+    static Value Get_GridCountZ(const void* instance)
+    {
+        const World::GIProbeVolumeComponent* self = static_cast<const World::GIProbeVolumeComponent*>(instance);
+        return Value(self->GridCountZ);
+    }
+    static void Set_GridCountZ(void* instance, const Value& value)
+    {
+        World::GIProbeVolumeComponent* self = static_cast<World::GIProbeVolumeComponent*>(instance);
+        self->GridCountZ = std::get<uint8_t>(value);
+    }
+    static Value Get_Flags(const void* instance)
+    {
+        const World::GIProbeVolumeComponent* self = static_cast<const World::GIProbeVolumeComponent*>(instance);
+        return Value(self->Flags);
+    }
+    static void Set_Flags(void* instance, const Value& value)
+    {
+        World::GIProbeVolumeComponent* self = static_cast<World::GIProbeVolumeComponent*>(instance);
+        self->Flags = std::get<uint8_t>(value);
+    }
+    static const FieldSchema& Field_Extents()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xD70DAAE77C5E9C8Full },
+            "Extents",
+            Kind::Vec3,
+            &Get_Extents,
+            &Set_Extents,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Volume", std::nullopt, std::nullopt, false, false, "Local half-extents of the GI probe volume in meters (scaled by entity TransformComponent.Scale).", false, "", {  }, "", std::nullopt },
+            Value(glm::vec3(0.0f)),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_BlendDistance()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x98C2ACD5F878DD0Eull },
+            "BlendDistance",
+            Kind::Float,
+            &Get_BlendDistance,
+            &Set_BlendDistance,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Volume", std::optional<float>(0.100000f), std::optional<float>(200.000000f), false, false, "Boundary transition distance in meters over which probe irradiance blends into global sky GI.", false, "", {  }, "", std::nullopt },
+            Value(4.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_SkyBounceTint()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x6EB28533D3DB4BDEull },
+            "SkyBounceTint",
+            Kind::Vec3,
+            &Get_SkyBounceTint,
+            &Set_SkyBounceTint,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Irradiance", std::nullopt, std::nullopt, false, false, "Sky hemisphere diffuse irradiance tint inside the probe volume.", true, "", {  }, "", std::nullopt },
+            Value(glm::vec3(0.0f)),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_BounceIntensity()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x6AE42ADD7CC991BBull },
+            "BounceIntensity",
+            Kind::Float,
+            &Get_BounceIntensity,
+            &Set_BounceIntensity,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Irradiance", std::optional<float>(0.000000f), std::optional<float>(10.000000f), false, false, "Indirect diffuse and specular bounce radiance multiplier.", false, "", {  }, "", std::nullopt },
+            Value(1.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_GroundBounceColor()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xD14908F4B8EE1A10ull },
+            "GroundBounceColor",
+            Kind::Vec3,
+            &Get_GroundBounceColor,
+            &Set_GroundBounceColor,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Irradiance", std::nullopt, std::nullopt, false, false, "Ground and surrounding surface bounce color bleeding into shadowed/downward surfaces.", true, "", {  }, "", std::nullopt },
+            Value(glm::vec3(0.0f)),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_GridCountX()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xF653DD35F15F75D3ull },
+            "GridCountX",
+            Kind::UInt8,
+            &Get_GridCountX,
+            &Set_GridCountX,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Probes", std::nullopt, std::nullopt, false, false, "Number of irradiance probes along local X axis [1..16].", false, "", {  }, "", std::nullopt },
+            Value(4),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_GridCountY()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xF653DC35F15F7420ull },
+            "GridCountY",
+            Kind::UInt8,
+            &Get_GridCountY,
+            &Set_GridCountY,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Probes", std::nullopt, std::nullopt, false, false, "Number of irradiance probes along local Y axis [1..16].", false, "", {  }, "", std::nullopt },
+            Value(2),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_GridCountZ()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xF653DF35F15F7939ull },
+            "GridCountZ",
+            Kind::UInt8,
+            &Get_GridCountZ,
+            &Set_GridCountZ,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Probes", std::nullopt, std::nullopt, false, false, "Number of irradiance probes along local Z axis [1..16].", false, "", {  }, "", std::nullopt },
+            Value(4),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Flags()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x8903A21125942225ull },
+            "Flags",
+            Kind::UInt8,
+            &Get_Flags,
+            &Set_Flags,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Probes", std::nullopt, std::nullopt, false, false, "Bitmask flags: bit0=Enabled(1), bit1=ShowProbesGizmo(2), bit2=AutoSyncWeather(4).", false, "", {  }, "", std::nullopt },
+            Value(7),
+        };
+        return schema;
+    }
+    static const StorageBinding& StorageBindingOf()
+    {
+        static const StorageBinding binding = MakeComponentStorage<World::GIProbeVolumeComponent>();
+        return binding;
+    }
+    static const TypeSchema& WeSchema()
+    {
+        static const TypeSchema schema = {
+            TypeId{ "World::GIProbeVolumeComponent" },
+            "GIProbeVolumeComponent",
+            WE_SCHEMA_ABI_VERSION,
+            sizeof(World::GIProbeVolumeComponent),
+            TypeCategory::Component,
+            {
+                Field_Extents(),
+                Field_BlendDistance(),
+                Field_SkyBounceTint(),
+                Field_BounceIntensity(),
+                Field_GroundBounceColor(),
+                Field_GridCountX(),
+                Field_GridCountY(),
+                Field_GridCountZ(),
+                Field_Flags(),
+            },
+            &StorageBindingOf(),
+            "Lighting",
+            "3D Global Illumination irradiance probe grid volume with spherical harmonics sky/ground color bleeding and OBB distance blending.",
+            false,
+            false,
+        };
+        return schema;
+    }
+};
+
+template <>
+struct GeneratedAccess<World::LightingSettingsComponent>
+{
+    static Value Get_ExposureEV(const void* instance)
+    {
+        const World::LightingSettingsComponent* self = static_cast<const World::LightingSettingsComponent*>(instance);
+        return Value(self->ExposureEV);
+    }
+    static void Set_ExposureEV(void* instance, const Value& value)
+    {
+        World::LightingSettingsComponent* self = static_cast<World::LightingSettingsComponent*>(instance);
+        self->ExposureEV = std::get<float>(value);
+    }
+    static Value Get_AoIntensity(const void* instance)
+    {
+        const World::LightingSettingsComponent* self = static_cast<const World::LightingSettingsComponent*>(instance);
+        return Value(self->AoIntensity);
+    }
+    static void Set_AoIntensity(void* instance, const Value& value)
+    {
+        World::LightingSettingsComponent* self = static_cast<World::LightingSettingsComponent*>(instance);
+        self->AoIntensity = std::get<float>(value);
+    }
+    static Value Get_AoRadius(const void* instance)
+    {
+        const World::LightingSettingsComponent* self = static_cast<const World::LightingSettingsComponent*>(instance);
+        return Value(self->AoRadius);
+    }
+    static void Set_AoRadius(void* instance, const Value& value)
+    {
+        World::LightingSettingsComponent* self = static_cast<World::LightingSettingsComponent*>(instance);
+        self->AoRadius = std::get<float>(value);
+    }
+    static Value Get_ContactShadowLength(const void* instance)
+    {
+        const World::LightingSettingsComponent* self = static_cast<const World::LightingSettingsComponent*>(instance);
+        return Value(self->ContactShadowLength);
+    }
+    static void Set_ContactShadowLength(void* instance, const Value& value)
+    {
+        World::LightingSettingsComponent* self = static_cast<World::LightingSettingsComponent*>(instance);
+        self->ContactShadowLength = std::get<float>(value);
+    }
+    static Value Get_ContactShadowIntensity(const void* instance)
+    {
+        const World::LightingSettingsComponent* self = static_cast<const World::LightingSettingsComponent*>(instance);
+        return Value(self->ContactShadowIntensity);
+    }
+    static void Set_ContactShadowIntensity(void* instance, const Value& value)
+    {
+        World::LightingSettingsComponent* self = static_cast<World::LightingSettingsComponent*>(instance);
+        self->ContactShadowIntensity = std::get<float>(value);
+    }
+    static Value Get_BloomIntensity(const void* instance)
+    {
+        const World::LightingSettingsComponent* self = static_cast<const World::LightingSettingsComponent*>(instance);
+        return Value(self->BloomIntensity);
+    }
+    static void Set_BloomIntensity(void* instance, const Value& value)
+    {
+        World::LightingSettingsComponent* self = static_cast<World::LightingSettingsComponent*>(instance);
+        self->BloomIntensity = std::get<float>(value);
+    }
+    static Value Get_BloomThreshold(const void* instance)
+    {
+        const World::LightingSettingsComponent* self = static_cast<const World::LightingSettingsComponent*>(instance);
+        return Value(self->BloomThreshold);
+    }
+    static void Set_BloomThreshold(void* instance, const Value& value)
+    {
+        World::LightingSettingsComponent* self = static_cast<World::LightingSettingsComponent*>(instance);
+        self->BloomThreshold = std::get<float>(value);
+    }
+    static Value Get_BloomKnee(const void* instance)
+    {
+        const World::LightingSettingsComponent* self = static_cast<const World::LightingSettingsComponent*>(instance);
+        return Value(self->BloomKnee);
+    }
+    static void Set_BloomKnee(void* instance, const Value& value)
+    {
+        World::LightingSettingsComponent* self = static_cast<World::LightingSettingsComponent*>(instance);
+        self->BloomKnee = std::get<float>(value);
+    }
+    static Value Get_SsgiIntensity(const void* instance)
+    {
+        const World::LightingSettingsComponent* self = static_cast<const World::LightingSettingsComponent*>(instance);
+        return Value(self->SsgiIntensity);
+    }
+    static void Set_SsgiIntensity(void* instance, const Value& value)
+    {
+        World::LightingSettingsComponent* self = static_cast<World::LightingSettingsComponent*>(instance);
+        self->SsgiIntensity = std::get<float>(value);
+    }
+    static Value Get_SsrIntensity(const void* instance)
+    {
+        const World::LightingSettingsComponent* self = static_cast<const World::LightingSettingsComponent*>(instance);
+        return Value(self->SsrIntensity);
+    }
+    static void Set_SsrIntensity(void* instance, const Value& value)
+    {
+        World::LightingSettingsComponent* self = static_cast<World::LightingSettingsComponent*>(instance);
+        self->SsrIntensity = std::get<float>(value);
+    }
+    static Value Get_Saturation(const void* instance)
+    {
+        const World::LightingSettingsComponent* self = static_cast<const World::LightingSettingsComponent*>(instance);
+        return Value(self->Saturation);
+    }
+    static void Set_Saturation(void* instance, const Value& value)
+    {
+        World::LightingSettingsComponent* self = static_cast<World::LightingSettingsComponent*>(instance);
+        self->Saturation = std::get<float>(value);
+    }
+    static Value Get_Contrast(const void* instance)
+    {
+        const World::LightingSettingsComponent* self = static_cast<const World::LightingSettingsComponent*>(instance);
+        return Value(self->Contrast);
+    }
+    static void Set_Contrast(void* instance, const Value& value)
+    {
+        World::LightingSettingsComponent* self = static_cast<World::LightingSettingsComponent*>(instance);
+        self->Contrast = std::get<float>(value);
+    }
+    static Value Get_Temperature(const void* instance)
+    {
+        const World::LightingSettingsComponent* self = static_cast<const World::LightingSettingsComponent*>(instance);
+        return Value(self->Temperature);
+    }
+    static void Set_Temperature(void* instance, const Value& value)
+    {
+        World::LightingSettingsComponent* self = static_cast<World::LightingSettingsComponent*>(instance);
+        self->Temperature = std::get<float>(value);
+    }
+    static Value Get_Tint(const void* instance)
+    {
+        const World::LightingSettingsComponent* self = static_cast<const World::LightingSettingsComponent*>(instance);
+        return Value(self->Tint);
+    }
+    static void Set_Tint(void* instance, const Value& value)
+    {
+        World::LightingSettingsComponent* self = static_cast<World::LightingSettingsComponent*>(instance);
+        self->Tint = std::get<float>(value);
+    }
+    static Value Get_AutoExposureSpeed(const void* instance)
+    {
+        const World::LightingSettingsComponent* self = static_cast<const World::LightingSettingsComponent*>(instance);
+        return Value(self->AutoExposureSpeed);
+    }
+    static void Set_AutoExposureSpeed(void* instance, const Value& value)
+    {
+        World::LightingSettingsComponent* self = static_cast<World::LightingSettingsComponent*>(instance);
+        self->AutoExposureSpeed = std::get<float>(value);
+    }
+    static Value Get_TonemapMode(const void* instance)
+    {
+        const World::LightingSettingsComponent* self = static_cast<const World::LightingSettingsComponent*>(instance);
+        return Value(self->TonemapMode);
+    }
+    static void Set_TonemapMode(void* instance, const Value& value)
+    {
+        World::LightingSettingsComponent* self = static_cast<World::LightingSettingsComponent*>(instance);
+        self->TonemapMode = std::get<uint8_t>(value);
+    }
+    static Value Get_QualityPreset(const void* instance)
+    {
+        const World::LightingSettingsComponent* self = static_cast<const World::LightingSettingsComponent*>(instance);
+        return Value(self->QualityPreset);
+    }
+    static void Set_QualityPreset(void* instance, const Value& value)
+    {
+        World::LightingSettingsComponent* self = static_cast<World::LightingSettingsComponent*>(instance);
+        self->QualityPreset = std::get<uint8_t>(value);
+    }
+    static Value Get_Flags(const void* instance)
+    {
+        const World::LightingSettingsComponent* self = static_cast<const World::LightingSettingsComponent*>(instance);
+        return Value(self->Flags);
+    }
+    static void Set_Flags(void* instance, const Value& value)
+    {
+        World::LightingSettingsComponent* self = static_cast<World::LightingSettingsComponent*>(instance);
+        self->Flags = std::get<uint8_t>(value);
+    }
+    static Value Get_DebugView(const void* instance)
+    {
+        const World::LightingSettingsComponent* self = static_cast<const World::LightingSettingsComponent*>(instance);
+        return Value(self->DebugView);
+    }
+    static void Set_DebugView(void* instance, const Value& value)
+    {
+        World::LightingSettingsComponent* self = static_cast<World::LightingSettingsComponent*>(instance);
+        self->DebugView = std::get<uint8_t>(value);
+    }
+    static const FieldSchema& Field_ExposureEV()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x2DCB178922AB32DFull },
+            "ExposureEV",
+            Kind::Float,
+            &Get_ExposureEV,
+            &Set_ExposureEV,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Exposure", std::nullopt, std::nullopt, false, false, "Manual exposure compensation in stops (EV).", false, "", {  }, "", std::nullopt },
+            Value(0.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_AoIntensity()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x93D7A10FBE05776Aull },
+            "AoIntensity",
+            Kind::Float,
+            &Get_AoIntensity,
+            &Set_AoIntensity,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "AmbientOcclusion", std::optional<float>(0.000000f), std::optional<float>(2.000000f), false, false, "Ground-Truth Ambient Occlusion (GTAO) multi-bounce darkening intensity.", false, "", {  }, "", std::nullopt },
+            Value(1.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_AoRadius()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xF1C6275F725CF3B3ull },
+            "AoRadius",
+            Kind::Float,
+            &Get_AoRadius,
+            &Set_AoRadius,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "AmbientOcclusion", std::optional<float>(0.100000f), std::optional<float>(5.000000f), false, false, "GTAO world-space horizon search radius in meters.", false, "", {  }, "", std::nullopt },
+            Value(0.85f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_ContactShadowLength()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x739FD9246C8B1777ull },
+            "ContactShadowLength",
+            Kind::Float,
+            &Get_ContactShadowLength,
+            &Set_ContactShadowLength,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "AmbientOcclusion", std::optional<float>(0.000000f), std::optional<float>(2.000000f), false, false, "Screen-space contact shadow raymarch distance in meters.", false, "", {  }, "", std::nullopt },
+            Value(0.35f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_ContactShadowIntensity()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xCB79DE7D904CBB54ull },
+            "ContactShadowIntensity",
+            Kind::Float,
+            &Get_ContactShadowIntensity,
+            &Set_ContactShadowIntensity,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "AmbientOcclusion", std::optional<float>(0.000000f), std::optional<float>(1.000000f), false, false, "Opacity of fine-scale screen-space contact shadows.", false, "", {  }, "", std::nullopt },
+            Value(0.70f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_BloomIntensity()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x558819EDA2DC08B9ull },
+            "BloomIntensity",
+            Kind::Float,
+            &Get_BloomIntensity,
+            &Set_BloomIntensity,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Bloom", std::optional<float>(0.000000f), std::optional<float>(4.000000f), false, false, "Physically-based 5-mip Dual-Kawase HDR bloom intensity.", false, "", {  }, "", std::nullopt },
+            Value(0.14f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_BloomThreshold()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x2A23C90FF2B932BBull },
+            "BloomThreshold",
+            Kind::Float,
+            &Get_BloomThreshold,
+            &Set_BloomThreshold,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Bloom", std::optional<float>(0.000000f), std::optional<float>(10.000000f), false, false, "Linear HDR luminance threshold above which highlights bloom.", false, "", {  }, "", std::nullopt },
+            Value(1.15f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_BloomKnee()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x25D4F91F95F7A63Full },
+            "BloomKnee",
+            Kind::Float,
+            &Get_BloomKnee,
+            &Set_BloomKnee,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Bloom", std::optional<float>(0.000000f), std::optional<float>(1.000000f), false, false, "Soft-knee curve smoothness around the bloom threshold.", false, "", {  }, "", std::nullopt },
+            Value(0.50f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_SsgiIntensity()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x506E36339C4038F8ull },
+            "SsgiIntensity",
+            Kind::Float,
+            &Get_SsgiIntensity,
+            &Set_SsgiIntensity,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Indirect", std::optional<float>(0.000000f), std::optional<float>(3.000000f), false, false, "Screen-space global illumination geometric color bounce multiplier.", false, "", {  }, "", std::nullopt },
+            Value(1.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_SsrIntensity()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xC6AC504DB199563Cull },
+            "SsrIntensity",
+            Kind::Float,
+            &Get_SsrIntensity,
+            &Set_SsrIntensity,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Indirect", std::optional<float>(0.000000f), std::optional<float>(2.000000f), false, false, "Screen-space glossy and mirror reflection intensity.", false, "", {  }, "", std::nullopt },
+            Value(1.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Saturation()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x2F2EE8980EBE95B5ull },
+            "Saturation",
+            Kind::Float,
+            &Get_Saturation,
+            &Set_Saturation,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "ColorGrading", std::optional<float>(0.000000f), std::optional<float>(2.000000f), false, false, "Post-tonemap color saturation multiplier.", false, "", {  }, "", std::nullopt },
+            Value(1.04f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Contrast()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x639727231B11AA07ull },
+            "Contrast",
+            Kind::Float,
+            &Get_Contrast,
+            &Set_Contrast,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "ColorGrading", std::optional<float>(0.500000f), std::optional<float>(2.000000f), false, false, "Post-tonemap filmic contrast around middle gray.", false, "", {  }, "", std::nullopt },
+            Value(1.02f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Temperature()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x124248D53DBC96B9ull },
+            "Temperature",
+            Kind::Float,
+            &Get_Temperature,
+            &Set_Temperature,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "ColorGrading", std::nullopt, std::nullopt, false, false, "White balance warm/cool temperature shift.", false, "", {  }, "", std::nullopt },
+            Value(0.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Tint()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xBF621D63A4740B8ull },
+            "Tint",
+            Kind::Float,
+            &Get_Tint,
+            &Set_Tint,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "ColorGrading", std::nullopt, std::nullopt, false, false, "White balance green/magenta tint shift.", false, "", {  }, "", std::nullopt },
+            Value(0.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_AutoExposureSpeed()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4D4B67AD07292886ull },
+            "AutoExposureSpeed",
+            Kind::Float,
+            &Get_AutoExposureSpeed,
+            &Set_AutoExposureSpeed,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Exposure", std::optional<float>(0.000000f), std::optional<float>(10.000000f), false, false, "Eye adaptation speed (0 uses manual ExposureEV).", false, "", {  }, "", std::nullopt },
+            Value(0.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_TonemapMode()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xB32A93637884A3Eull },
+            "TonemapMode",
+            Kind::UInt8,
+            &Get_TonemapMode,
+            &Set_TonemapMode,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Tonemapping", std::nullopt, std::nullopt, false, false, "Filmic tonemapper: 0=AgX, 1=ACES Filmic, 2=PBR Neutral, 3=Reinhard, 4=None.", false, "", {  }, "", std::nullopt },
+            Value(0),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_QualityPreset()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xF6BB498532DD4961ull },
+            "QualityPreset",
+            Kind::UInt8,
+            &Get_QualityPreset,
+            &Set_QualityPreset,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Quality", std::nullopt, std::nullopt, false, false, "Lighting quality preset: 0=Low, 1=Medium, 2=High, 3=Ultra.", false, "", {  }, "", std::nullopt },
+            Value(2),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Flags()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4CE8F74A4DF15250ull },
+            "Flags",
+            Kind::UInt8,
+            &Get_Flags,
+            &Set_Flags,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Quality", std::nullopt, std::nullopt, false, false, "Feature bitmask: 1=Enabled, 2=GTAO, 4=ContactShadows, 8=Bloom, 16=SSGI, 32=SSR, 64=AutoExposure.", false, "", {  }, "", std::nullopt },
+            Value(63),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_DebugView()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x5D8CF44A951F010Dull },
+            "DebugView",
+            Kind::UInt8,
+            &Get_DebugView,
+            &Set_DebugView,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Debug", std::nullopt, std::nullopt, false, false, "Viewport lighting buffer visualization: 0=FinalLit, 1=GTAO, 2=ContactShadows, 3=WorldNormals, 4=Roughness, 5=Bloom, 6=SSGI, 7=SSR.", false, "", {  }, "", std::nullopt },
+            Value(0),
+        };
+        return schema;
+    }
+    static const StorageBinding& StorageBindingOf()
+    {
+        static const StorageBinding binding = MakeComponentStorage<World::LightingSettingsComponent>();
+        return binding;
+    }
+    static const TypeSchema& WeSchema()
+    {
+        static const TypeSchema schema = {
+            TypeId{ "World::LightingSettingsComponent" },
+            "LightingSettingsComponent",
+            WE_SCHEMA_ABI_VERSION,
+            sizeof(World::LightingSettingsComponent),
+            TypeCategory::Component,
+            {
+                Field_ExposureEV(),
+                Field_AoIntensity(),
+                Field_AoRadius(),
+                Field_ContactShadowLength(),
+                Field_ContactShadowIntensity(),
+                Field_BloomIntensity(),
+                Field_BloomThreshold(),
+                Field_BloomKnee(),
+                Field_SsgiIntensity(),
+                Field_SsrIntensity(),
+                Field_Saturation(),
+                Field_Contrast(),
+                Field_Temperature(),
+                Field_Tint(),
+                Field_AutoExposureSpeed(),
+                Field_TonemapMode(),
+                Field_QualityPreset(),
+                Field_Flags(),
+                Field_DebugView(),
+            },
+            &StorageBindingOf(),
+            "Lighting",
+            "HDR cinematic lighting and post-processing settings: GTAO, contact shadows, Dual-Kawase bloom, AgX/ACES tonemapping, color grading, and buffer visualization.",
+            false,
+            false,
+        };
+        return schema;
+    }
+};
+
+template <>
+struct GeneratedAccess<World::ReflectionProbeComponent>
+{
+    static Value Get_Extents(const void* instance)
+    {
+        const World::ReflectionProbeComponent* self = static_cast<const World::ReflectionProbeComponent*>(instance);
+        return Value(self->Extents);
+    }
+    static void Set_Extents(void* instance, const Value& value)
+    {
+        World::ReflectionProbeComponent* self = static_cast<World::ReflectionProbeComponent*>(instance);
+        self->Extents = std::get<glm::vec3>(value);
+    }
+    static Value Get_BlendDistance(const void* instance)
+    {
+        const World::ReflectionProbeComponent* self = static_cast<const World::ReflectionProbeComponent*>(instance);
+        return Value(self->BlendDistance);
+    }
+    static void Set_BlendDistance(void* instance, const Value& value)
+    {
+        World::ReflectionProbeComponent* self = static_cast<World::ReflectionProbeComponent*>(instance);
+        self->BlendDistance = std::get<float>(value);
+    }
+    static Value Get_Tint(const void* instance)
+    {
+        const World::ReflectionProbeComponent* self = static_cast<const World::ReflectionProbeComponent*>(instance);
+        return Value(self->Tint);
+    }
+    static void Set_Tint(void* instance, const Value& value)
+    {
+        World::ReflectionProbeComponent* self = static_cast<World::ReflectionProbeComponent*>(instance);
+        self->Tint = std::get<glm::vec3>(value);
+    }
+    static Value Get_Intensity(const void* instance)
+    {
+        const World::ReflectionProbeComponent* self = static_cast<const World::ReflectionProbeComponent*>(instance);
+        return Value(self->Intensity);
+    }
+    static void Set_Intensity(void* instance, const Value& value)
+    {
+        World::ReflectionProbeComponent* self = static_cast<World::ReflectionProbeComponent*>(instance);
+        self->Intensity = std::get<float>(value);
+    }
+    static Value Get_SkyTint(const void* instance)
+    {
+        const World::ReflectionProbeComponent* self = static_cast<const World::ReflectionProbeComponent*>(instance);
+        return Value(self->SkyTint);
+    }
+    static void Set_SkyTint(void* instance, const Value& value)
+    {
+        World::ReflectionProbeComponent* self = static_cast<World::ReflectionProbeComponent*>(instance);
+        self->SkyTint = std::get<glm::vec3>(value);
+    }
+    static Value Get_NearClip(const void* instance)
+    {
+        const World::ReflectionProbeComponent* self = static_cast<const World::ReflectionProbeComponent*>(instance);
+        return Value(self->NearClip);
+    }
+    static void Set_NearClip(void* instance, const Value& value)
+    {
+        World::ReflectionProbeComponent* self = static_cast<World::ReflectionProbeComponent*>(instance);
+        self->NearClip = std::get<float>(value);
+    }
+    static Value Get_FarClip(const void* instance)
+    {
+        const World::ReflectionProbeComponent* self = static_cast<const World::ReflectionProbeComponent*>(instance);
+        return Value(self->FarClip);
+    }
+    static void Set_FarClip(void* instance, const Value& value)
+    {
+        World::ReflectionProbeComponent* self = static_cast<World::ReflectionProbeComponent*>(instance);
+        self->FarClip = std::get<float>(value);
+    }
+    static Value Get_BoxProjectionWeight(const void* instance)
+    {
+        const World::ReflectionProbeComponent* self = static_cast<const World::ReflectionProbeComponent*>(instance);
+        return Value(self->BoxProjectionWeight);
+    }
+    static void Set_BoxProjectionWeight(void* instance, const Value& value)
+    {
+        World::ReflectionProbeComponent* self = static_cast<World::ReflectionProbeComponent*>(instance);
+        self->BoxProjectionWeight = std::get<float>(value);
+    }
+    static Value Get_Resolution(const void* instance)
+    {
+        const World::ReflectionProbeComponent* self = static_cast<const World::ReflectionProbeComponent*>(instance);
+        return Value(self->Resolution);
+    }
+    static void Set_Resolution(void* instance, const Value& value)
+    {
+        World::ReflectionProbeComponent* self = static_cast<World::ReflectionProbeComponent*>(instance);
+        self->Resolution = std::get<uint16_t>(value);
+    }
+    static Value Get_Priority(const void* instance)
+    {
+        const World::ReflectionProbeComponent* self = static_cast<const World::ReflectionProbeComponent*>(instance);
+        return Value(self->Priority);
+    }
+    static void Set_Priority(void* instance, const Value& value)
+    {
+        World::ReflectionProbeComponent* self = static_cast<World::ReflectionProbeComponent*>(instance);
+        self->Priority = std::get<uint8_t>(value);
+    }
+    static Value Get_Flags(const void* instance)
+    {
+        const World::ReflectionProbeComponent* self = static_cast<const World::ReflectionProbeComponent*>(instance);
+        return Value(self->Flags);
+    }
+    static void Set_Flags(void* instance, const Value& value)
+    {
+        World::ReflectionProbeComponent* self = static_cast<World::ReflectionProbeComponent*>(instance);
+        self->Flags = std::get<uint8_t>(value);
+    }
+    static const FieldSchema& Field_Extents()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x7732A4CDF583DF60ull },
+            "Extents",
+            Kind::Vec3,
+            &Get_Extents,
+            &Set_Extents,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Volume", std::nullopt, std::nullopt, false, false, "Local half-extents of the reflection probe box in meters (scaled by TransformComponent.Scale).", false, "", {  }, "", std::nullopt },
+            Value(glm::vec3(0.0f)),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_BlendDistance()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x2205E81FFB55FA91ull },
+            "BlendDistance",
+            Kind::Float,
+            &Get_BlendDistance,
+            &Set_BlendDistance,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Volume", std::optional<float>(0.100000f), std::optional<float>(100.000000f), false, false, "Smooth falloff distance in meters at the probe boundary.", false, "", {  }, "", std::nullopt },
+            Value(2.5f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Tint()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x49AC2619B5B716ull },
+            "Tint",
+            Kind::Vec3,
+            &Get_Tint,
+            &Set_Tint,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Reflection", std::nullopt, std::nullopt, false, false, "Color tint applied to local environment reflections inside the volume.", true, "", {  }, "", std::nullopt },
+            Value(glm::vec3(0.0f)),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Intensity()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xC285C30FB785E28ull },
+            "Intensity",
+            Kind::Float,
+            &Get_Intensity,
+            &Set_Intensity,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Reflection", std::optional<float>(0.000000f), std::optional<float>(8.000000f), false, false, "Specular environment reflection radiance multiplier.", false, "", {  }, "", std::nullopt },
+            Value(1.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_SkyTint()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x18B1A980B99B6645ull },
+            "SkyTint",
+            Kind::Vec3,
+            &Get_SkyTint,
+            &Set_SkyTint,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Reflection", std::nullopt, std::nullopt, false, false, "Upper-hemisphere reflection tint for glossy and metallic surfaces.", true, "", {  }, "", std::nullopt },
+            Value(glm::vec3(0.0f)),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_NearClip()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xBD01769ECB8BC33ull },
+            "NearClip",
+            Kind::Float,
+            &Get_NearClip,
+            &Set_NearClip,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Capture", std::optional<float>(0.010000f), std::optional<float>(10.000000f), false, false, "Cubemap capture near clip plane in meters.", false, "", {  }, "", std::nullopt },
+            Value(0.1f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_FarClip()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xD30C4559EB8CD796ull },
+            "FarClip",
+            Kind::Float,
+            &Get_FarClip,
+            &Set_FarClip,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Capture", std::optional<float>(1.000000f), std::optional<float>(2000.000000f), false, false, "Cubemap capture far clip plane in meters.", false, "", {  }, "", std::nullopt },
+            Value(100.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_BoxProjectionWeight()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xD18C0691F1542445ull },
+            "BoxProjectionWeight",
+            Kind::Float,
+            &Get_BoxProjectionWeight,
+            &Set_BoxProjectionWeight,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Reflection", std::optional<float>(0.000000f), std::optional<float>(1.000000f), false, false, "Parallax box-projection correction weight [0=infinite, 1=local room box].", false, "", {  }, "", std::nullopt },
+            Value(1.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Resolution()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x9CAABE6AE2B5F721ull },
+            "Resolution",
+            Kind::UInt16,
+            &Get_Resolution,
+            &Set_Resolution,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Capture", std::nullopt, std::nullopt, false, false, "Environment cubemap face resolution in pixels (64, 128, 256, or 512).", false, "", {  }, "", std::nullopt },
+            Value(256),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Priority()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x1010A7D844D6A333ull },
+            "Priority",
+            Kind::UInt8,
+            &Get_Priority,
+            &Set_Priority,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Volume", std::nullopt, std::nullopt, false, false, "Selection priority when multiple reflection probe volumes overlap.", false, "", {  }, "", std::nullopt },
+            Value(1),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Flags()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xC2C59DECC6E26902ull },
+            "Flags",
+            Kind::UInt8,
+            &Get_Flags,
+            &Set_Flags,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Volume", std::nullopt, std::nullopt, false, false, "Bitmask flags: 1=Enabled, 2=ShowGizmo, 4=BoxProjection, 8=RealtimeUpdate.", false, "", {  }, "", std::nullopt },
+            Value(7),
+        };
+        return schema;
+    }
+    static const StorageBinding& StorageBindingOf()
+    {
+        static const StorageBinding binding = MakeComponentStorage<World::ReflectionProbeComponent>();
+        return binding;
+    }
+    static const TypeSchema& WeSchema()
+    {
+        static const TypeSchema schema = {
+            TypeId{ "World::ReflectionProbeComponent" },
+            "ReflectionProbeComponent",
+            WE_SCHEMA_ABI_VERSION,
+            sizeof(World::ReflectionProbeComponent),
+            TypeCategory::Component,
+            {
+                Field_Extents(),
+                Field_BlendDistance(),
+                Field_Tint(),
+                Field_Intensity(),
+                Field_SkyTint(),
+                Field_NearClip(),
+                Field_FarClip(),
+                Field_BoxProjectionWeight(),
+                Field_Resolution(),
+                Field_Priority(),
+                Field_Flags(),
+            },
+            &StorageBindingOf(),
+            "Lighting",
+            "Local box-parallax reflection probe volume for PBR specular IBL and screen-space reflection fallback.",
+            false,
+            false,
+        };
+        return schema;
+    }
+};
+
+template <>
+struct GeneratedAccess<World::AreaLightComponent>
+{
+    static Value Get_Color(const void* instance)
+    {
+        const World::AreaLightComponent* self = static_cast<const World::AreaLightComponent*>(instance);
+        return Value(self->Color);
+    }
+    static void Set_Color(void* instance, const Value& value)
+    {
+        World::AreaLightComponent* self = static_cast<World::AreaLightComponent*>(instance);
+        self->Color = std::get<glm::vec3>(value);
+    }
+    static Value Get_Intensity(const void* instance)
+    {
+        const World::AreaLightComponent* self = static_cast<const World::AreaLightComponent*>(instance);
+        return Value(self->Intensity);
+    }
+    static void Set_Intensity(void* instance, const Value& value)
+    {
+        World::AreaLightComponent* self = static_cast<World::AreaLightComponent*>(instance);
+        self->Intensity = std::get<float>(value);
+    }
+    static Value Get_Width(const void* instance)
+    {
+        const World::AreaLightComponent* self = static_cast<const World::AreaLightComponent*>(instance);
+        return Value(self->Width);
+    }
+    static void Set_Width(void* instance, const Value& value)
+    {
+        World::AreaLightComponent* self = static_cast<World::AreaLightComponent*>(instance);
+        self->Width = std::get<float>(value);
+    }
+    static Value Get_Height(const void* instance)
+    {
+        const World::AreaLightComponent* self = static_cast<const World::AreaLightComponent*>(instance);
+        return Value(self->Height);
+    }
+    static void Set_Height(void* instance, const Value& value)
+    {
+        World::AreaLightComponent* self = static_cast<World::AreaLightComponent*>(instance);
+        self->Height = std::get<float>(value);
+    }
+    static Value Get_Range(const void* instance)
+    {
+        const World::AreaLightComponent* self = static_cast<const World::AreaLightComponent*>(instance);
+        return Value(self->Range);
+    }
+    static void Set_Range(void* instance, const Value& value)
+    {
+        World::AreaLightComponent* self = static_cast<World::AreaLightComponent*>(instance);
+        self->Range = std::get<float>(value);
+    }
+    static Value Get_SpecularScale(const void* instance)
+    {
+        const World::AreaLightComponent* self = static_cast<const World::AreaLightComponent*>(instance);
+        return Value(self->SpecularScale);
+    }
+    static void Set_SpecularScale(void* instance, const Value& value)
+    {
+        World::AreaLightComponent* self = static_cast<World::AreaLightComponent*>(instance);
+        self->SpecularScale = std::get<float>(value);
+    }
+    static Value Get_Softness(const void* instance)
+    {
+        const World::AreaLightComponent* self = static_cast<const World::AreaLightComponent*>(instance);
+        return Value(self->Softness);
+    }
+    static void Set_Softness(void* instance, const Value& value)
+    {
+        World::AreaLightComponent* self = static_cast<World::AreaLightComponent*>(instance);
+        self->Softness = std::get<float>(value);
+    }
+    static Value Get_Shape(const void* instance)
+    {
+        const World::AreaLightComponent* self = static_cast<const World::AreaLightComponent*>(instance);
+        return Value(self->Shape);
+    }
+    static void Set_Shape(void* instance, const Value& value)
+    {
+        World::AreaLightComponent* self = static_cast<World::AreaLightComponent*>(instance);
+        self->Shape = std::get<uint8_t>(value);
+    }
+    static Value Get_Flags(const void* instance)
+    {
+        const World::AreaLightComponent* self = static_cast<const World::AreaLightComponent*>(instance);
+        return Value(self->Flags);
+    }
+    static void Set_Flags(void* instance, const Value& value)
+    {
+        World::AreaLightComponent* self = static_cast<World::AreaLightComponent*>(instance);
+        self->Flags = std::get<uint8_t>(value);
+    }
+    static const FieldSchema& Field_Color()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xF223CD6E800BC200ull },
+            "Color",
+            Kind::Vec3,
+            &Get_Color,
+            &Set_Color,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Light", std::nullopt, std::nullopt, false, false, "Linear emissive color of the area light surface.", true, "", {  }, "", std::nullopt },
+            Value(glm::vec3(0.0f)),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Intensity()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x1B15E4AFAD25CDD2ull },
+            "Intensity",
+            Kind::Float,
+            &Get_Intensity,
+            &Set_Intensity,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Light", std::optional<float>(0.000000f), std::optional<float>(100.000000f), false, false, "Luminous radiance intensity multiplier.", false, "", {  }, "", std::nullopt },
+            Value(4.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Width()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xB6E53972A07CA517ull },
+            "Width",
+            Kind::Float,
+            &Get_Width,
+            &Set_Width,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Geometry", std::optional<float>(0.050000f), std::optional<float>(100.000000f), false, false, "Panel width (Rectangle), diameter (Disk), or length (Tube) in meters.", false, "", {  }, "", std::nullopt },
+            Value(3.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Height()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xB231F09920D9541Aull },
+            "Height",
+            Kind::Float,
+            &Get_Height,
+            &Set_Height,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Geometry", std::optional<float>(0.050000f), std::optional<float>(100.000000f), false, false, "Panel height (Rectangle) or radius (Tube) in meters.", false, "", {  }, "", std::nullopt },
+            Value(1.5f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Range()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xE99C4794AE2B2BAull },
+            "Range",
+            Kind::Float,
+            &Get_Range,
+            &Set_Range,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Light", std::optional<float>(0.100000f), std::optional<float>(500.000000f), false, false, "Maximum illumination distance in meters.", false, "", {  }, "", std::nullopt },
+            Value(20.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_SpecularScale()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x6454982181949E5Aull },
+            "SpecularScale",
+            Kind::Float,
+            &Get_SpecularScale,
+            &Set_SpecularScale,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Light", std::optional<float>(0.000000f), std::optional<float>(4.000000f), false, false, "Specular highlight radiance scale on glossy and metallic surfaces.", false, "", {  }, "", std::nullopt },
+            Value(1.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Softness()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x2A4EF32F9835C782ull },
+            "Softness",
+            Kind::Float,
+            &Get_Softness,
+            &Set_Softness,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Light", std::optional<float>(0.000000f), std::optional<float>(1.000000f), false, false, "Emitter angular falloff softness [0=crisp barn-door, 1=broad softbox].", false, "", {  }, "", std::nullopt },
+            Value(0.5f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Shape()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xA3A417EA7894B8EEull },
+            "Shape",
+            Kind::UInt8,
+            &Get_Shape,
+            &Set_Shape,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Geometry", std::nullopt, std::nullopt, false, false, "Emitter shape: 0=Rectangle, 1=Disk, 2=Tube.", false, "", {  }, "", std::nullopt },
+            Value(0),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Flags()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x1DA91E94F86F7734ull },
+            "Flags",
+            Kind::UInt8,
+            &Get_Flags,
+            &Set_Flags,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Light", std::nullopt, std::nullopt, false, false, "Bitmask flags: 1=Enabled, 2=TwoSided, 4=ShowGizmo, 8=CastShadow.", false, "", {  }, "", std::nullopt },
+            Value(5),
+        };
+        return schema;
+    }
+    static const StorageBinding& StorageBindingOf()
+    {
+        static const StorageBinding binding = MakeComponentStorage<World::AreaLightComponent>();
+        return binding;
+    }
+    static const TypeSchema& WeSchema()
+    {
+        static const TypeSchema schema = {
+            TypeId{ "World::AreaLightComponent" },
+            "AreaLightComponent",
+            WE_SCHEMA_ABI_VERSION,
+            sizeof(World::AreaLightComponent),
+            TypeCategory::Component,
+            {
+                Field_Color(),
+                Field_Intensity(),
+                Field_Width(),
+                Field_Height(),
+                Field_Range(),
+                Field_SpecularScale(),
+                Field_Softness(),
+                Field_Shape(),
+                Field_Flags(),
+            },
+            &StorageBindingOf(),
+            "Lighting",
+            "Physically-based 3D Area Light (Rectangle softbox, Disk, or Tube) with energy-normalized representative-point GGX specular and solid-angle diffuse.",
+            false,
+            false,
+        };
+        return schema;
+    }
+};
+
+template <>
+struct GeneratedAccess<World::VolumetricFogComponent>
+{
+    static Value Get_ScatteringColor(const void* instance)
+    {
+        const World::VolumetricFogComponent* self = static_cast<const World::VolumetricFogComponent*>(instance);
+        return Value(self->ScatteringColor);
+    }
+    static void Set_ScatteringColor(void* instance, const Value& value)
+    {
+        World::VolumetricFogComponent* self = static_cast<World::VolumetricFogComponent*>(instance);
+        self->ScatteringColor = std::get<glm::vec3>(value);
+    }
+    static Value Get_Density(const void* instance)
+    {
+        const World::VolumetricFogComponent* self = static_cast<const World::VolumetricFogComponent*>(instance);
+        return Value(self->Density);
+    }
+    static void Set_Density(void* instance, const Value& value)
+    {
+        World::VolumetricFogComponent* self = static_cast<World::VolumetricFogComponent*>(instance);
+        self->Density = std::get<float>(value);
+    }
+    static Value Get_EmissiveAmbient(const void* instance)
+    {
+        const World::VolumetricFogComponent* self = static_cast<const World::VolumetricFogComponent*>(instance);
+        return Value(self->EmissiveAmbient);
+    }
+    static void Set_EmissiveAmbient(void* instance, const Value& value)
+    {
+        World::VolumetricFogComponent* self = static_cast<World::VolumetricFogComponent*>(instance);
+        self->EmissiveAmbient = std::get<glm::vec3>(value);
+    }
+    static Value Get_HeightFalloff(const void* instance)
+    {
+        const World::VolumetricFogComponent* self = static_cast<const World::VolumetricFogComponent*>(instance);
+        return Value(self->HeightFalloff);
+    }
+    static void Set_HeightFalloff(void* instance, const Value& value)
+    {
+        World::VolumetricFogComponent* self = static_cast<World::VolumetricFogComponent*>(instance);
+        self->HeightFalloff = std::get<float>(value);
+    }
+    static Value Get_BaseHeight(const void* instance)
+    {
+        const World::VolumetricFogComponent* self = static_cast<const World::VolumetricFogComponent*>(instance);
+        return Value(self->BaseHeight);
+    }
+    static void Set_BaseHeight(void* instance, const Value& value)
+    {
+        World::VolumetricFogComponent* self = static_cast<World::VolumetricFogComponent*>(instance);
+        self->BaseHeight = std::get<float>(value);
+    }
+    static Value Get_Anisotropy(const void* instance)
+    {
+        const World::VolumetricFogComponent* self = static_cast<const World::VolumetricFogComponent*>(instance);
+        return Value(self->Anisotropy);
+    }
+    static void Set_Anisotropy(void* instance, const Value& value)
+    {
+        World::VolumetricFogComponent* self = static_cast<World::VolumetricFogComponent*>(instance);
+        self->Anisotropy = std::get<float>(value);
+    }
+    static Value Get_SunShaftIntensity(const void* instance)
+    {
+        const World::VolumetricFogComponent* self = static_cast<const World::VolumetricFogComponent*>(instance);
+        return Value(self->SunShaftIntensity);
+    }
+    static void Set_SunShaftIntensity(void* instance, const Value& value)
+    {
+        World::VolumetricFogComponent* self = static_cast<World::VolumetricFogComponent*>(instance);
+        self->SunShaftIntensity = std::get<float>(value);
+    }
+    static Value Get_LocalLightScattering(const void* instance)
+    {
+        const World::VolumetricFogComponent* self = static_cast<const World::VolumetricFogComponent*>(instance);
+        return Value(self->LocalLightScattering);
+    }
+    static void Set_LocalLightScattering(void* instance, const Value& value)
+    {
+        World::VolumetricFogComponent* self = static_cast<World::VolumetricFogComponent*>(instance);
+        self->LocalLightScattering = std::get<float>(value);
+    }
+    static Value Get_StartDistance(const void* instance)
+    {
+        const World::VolumetricFogComponent* self = static_cast<const World::VolumetricFogComponent*>(instance);
+        return Value(self->StartDistance);
+    }
+    static void Set_StartDistance(void* instance, const Value& value)
+    {
+        World::VolumetricFogComponent* self = static_cast<World::VolumetricFogComponent*>(instance);
+        self->StartDistance = std::get<float>(value);
+    }
+    static Value Get_MaxDistance(const void* instance)
+    {
+        const World::VolumetricFogComponent* self = static_cast<const World::VolumetricFogComponent*>(instance);
+        return Value(self->MaxDistance);
+    }
+    static void Set_MaxDistance(void* instance, const Value& value)
+    {
+        World::VolumetricFogComponent* self = static_cast<World::VolumetricFogComponent*>(instance);
+        self->MaxDistance = std::get<float>(value);
+    }
+    static Value Get_ExtinctionScale(const void* instance)
+    {
+        const World::VolumetricFogComponent* self = static_cast<const World::VolumetricFogComponent*>(instance);
+        return Value(self->ExtinctionScale);
+    }
+    static void Set_ExtinctionScale(void* instance, const Value& value)
+    {
+        World::VolumetricFogComponent* self = static_cast<World::VolumetricFogComponent*>(instance);
+        self->ExtinctionScale = std::get<float>(value);
+    }
+    static Value Get_RaySteps(const void* instance)
+    {
+        const World::VolumetricFogComponent* self = static_cast<const World::VolumetricFogComponent*>(instance);
+        return Value(self->RaySteps);
+    }
+    static void Set_RaySteps(void* instance, const Value& value)
+    {
+        World::VolumetricFogComponent* self = static_cast<World::VolumetricFogComponent*>(instance);
+        self->RaySteps = std::get<uint8_t>(value);
+    }
+    static Value Get_Flags(const void* instance)
+    {
+        const World::VolumetricFogComponent* self = static_cast<const World::VolumetricFogComponent*>(instance);
+        return Value(self->Flags);
+    }
+    static void Set_Flags(void* instance, const Value& value)
+    {
+        World::VolumetricFogComponent* self = static_cast<World::VolumetricFogComponent*>(instance);
+        self->Flags = std::get<uint8_t>(value);
+    }
+    static const FieldSchema& Field_ScatteringColor()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x61D966A33A1B31CBull },
+            "ScatteringColor",
+            Kind::Vec3,
+            &Get_ScatteringColor,
+            &Set_ScatteringColor,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Atmosphere", std::nullopt, std::nullopt, false, false, "In-scattering aerosol color tint for volumetric fog and light shafts.", true, "", {  }, "", std::nullopt },
+            Value(glm::vec3(0.0f)),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Density()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x3BE761EC618BAF02ull },
+            "Density",
+            Kind::Float,
+            &Get_Density,
+            &Set_Density,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Atmosphere", std::optional<float>(0.000000f), std::optional<float>(0.500000f), false, false, "Base volumetric fog extinction density.", false, "", {  }, "", std::nullopt },
+            Value(0.016f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_EmissiveAmbient()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x6DC36F3CCC5932F7ull },
+            "EmissiveAmbient",
+            Kind::Vec3,
+            &Get_EmissiveAmbient,
+            &Set_EmissiveAmbient,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Atmosphere", std::nullopt, std::nullopt, false, false, "Ambient sky in-scattering radiance inside shadowed fog volumes.", true, "", {  }, "", std::nullopt },
+            Value(glm::vec3(0.0f)),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_HeightFalloff()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x66EA5E2009CB59CDull },
+            "HeightFalloff",
+            Kind::Float,
+            &Get_HeightFalloff,
+            &Set_HeightFalloff,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Atmosphere", std::optional<float>(0.000000f), std::optional<float>(2.000000f), false, false, "Exponential vertical density falloff rate above BaseHeight.", false, "", {  }, "", std::nullopt },
+            Value(0.14f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_BaseHeight()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x7A872B9BF4901F84ull },
+            "BaseHeight",
+            Kind::Float,
+            &Get_BaseHeight,
+            &Set_BaseHeight,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Atmosphere", std::nullopt, std::nullopt, false, false, "Reference ground elevation in meters where fog reaches base density.", false, "", {  }, "", std::nullopt },
+            Value(0.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Anisotropy()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xF6AE069E6C2013D2ull },
+            "Anisotropy",
+            Kind::Float,
+            &Get_Anisotropy,
+            &Set_Anisotropy,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Scattering", std::nullopt, std::nullopt, false, false, "Henyey-Greenstein phase function anisotropy g [-0.8..0.95] controlling forward god-ray glow.", false, "", {  }, "", std::nullopt },
+            Value(0.70f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_SunShaftIntensity()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xFD20ED6133153AFDull },
+            "SunShaftIntensity",
+            Kind::Float,
+            &Get_SunShaftIntensity,
+            &Set_SunShaftIntensity,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Scattering", std::optional<float>(0.000000f), std::optional<float>(8.000000f), false, false, "Directional sunlight volumetric god-ray intensity sampled against CSM shadows.", false, "", {  }, "", std::nullopt },
+            Value(1.40f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_LocalLightScattering()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x62F9CC73BF3EECADull },
+            "LocalLightScattering",
+            Kind::Float,
+            &Get_LocalLightScattering,
+            &Set_LocalLightScattering,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Scattering", std::optional<float>(0.000000f), std::optional<float>(4.000000f), false, false, "Volumetric scattering intensity for spotlight cones and local shadows.", false, "", {  }, "", std::nullopt },
+            Value(1.15f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_StartDistance()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x7C16E8F411BF298Dull },
+            "StartDistance",
+            Kind::Float,
+            &Get_StartDistance,
+            &Set_StartDistance,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Range", std::optional<float>(0.000000f), std::optional<float>(100.000000f), false, false, "Camera distance in meters before volumetric fog begins accumulating.", false, "", {  }, "", std::nullopt },
+            Value(1.2f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_MaxDistance()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4921913972D82E73ull },
+            "MaxDistance",
+            Kind::Float,
+            &Get_MaxDistance,
+            &Set_MaxDistance,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Range", std::optional<float>(5.000000f), std::optional<float>(500.000000f), false, false, "Maximum volumetric raymarch distance in meters.", false, "", {  }, "", std::nullopt },
+            Value(110.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_ExtinctionScale()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xD959DA6C5AFFDC9Dull },
+            "ExtinctionScale",
+            Kind::Float,
+            &Get_ExtinctionScale,
+            &Set_ExtinctionScale,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Atmosphere", std::optional<float>(0.000000f), std::optional<float>(4.000000f), false, false, "Beer-Lambert optical depth transmittance multiplier.", false, "", {  }, "", std::nullopt },
+            Value(1.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_RaySteps()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xF058928841F344B1ull },
+            "RaySteps",
+            Kind::UInt8,
+            &Get_RaySteps,
+            &Set_RaySteps,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Quality", std::nullopt, std::nullopt, false, false, "Number of volumetric raymarch steps per pixel [12..64].", false, "", {  }, "", std::nullopt },
+            Value(32),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Flags()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x5F84021ABE4A9FC1ull },
+            "Flags",
+            Kind::UInt8,
+            &Get_Flags,
+            &Set_Flags,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Quality", std::nullopt, std::nullopt, false, false, "Bitmask flags: 1=Enabled, 2=SunGodRays, 4=LocalLightShafts, 8=HeightFog.", false, "", {  }, "", std::nullopt },
+            Value(15),
+        };
+        return schema;
+    }
+    static const StorageBinding& StorageBindingOf()
+    {
+        static const StorageBinding binding = MakeComponentStorage<World::VolumetricFogComponent>();
+        return binding;
+    }
+    static const TypeSchema& WeSchema()
+    {
+        static const TypeSchema schema = {
+            TypeId{ "World::VolumetricFogComponent" },
+            "VolumetricFogComponent",
+            WE_SCHEMA_ABI_VERSION,
+            sizeof(World::VolumetricFogComponent),
+            TypeCategory::Component,
+            {
+                Field_ScatteringColor(),
+                Field_Density(),
+                Field_EmissiveAmbient(),
+                Field_HeightFalloff(),
+                Field_BaseHeight(),
+                Field_Anisotropy(),
+                Field_SunShaftIntensity(),
+                Field_LocalLightScattering(),
+                Field_StartDistance(),
+                Field_MaxDistance(),
+                Field_ExtinctionScale(),
+                Field_RaySteps(),
+                Field_Flags(),
+            },
+            &StorageBindingOf(),
+            "Lighting",
+            "Physically-based raymarched volumetric fog with Henyey-Greenstein scattering, CSM sun god rays, and spotlight volumetric cones.",
+            false,
+            false,
+        };
+        return schema;
+    }
+};
+
+template <>
 struct GeneratedAccess<World::UUID>
 {
     static Value Get_m_UUID(const void* instance)
@@ -18669,6 +20583,11 @@ const TypeSchema& WeSchemaOf_BehaviorTreeComponent() { return GeneratedAccess<Wo
 const TypeSchema& WeSchemaOf_FoliageInteractionComponent() { return GeneratedAccess<World::FoliageInteractionComponent>::WeSchema(); }
 const TypeSchema& WeSchemaOf_LocalWindComponent() { return GeneratedAccess<World::LocalWindComponent>::WeSchema(); }
 const TypeSchema& WeSchemaOf_EditorOnlyComponent() { return GeneratedAccess<World::EditorOnlyComponent>::WeSchema(); }
+const TypeSchema& WeSchemaOf_GIProbeVolumeComponent() { return GeneratedAccess<World::GIProbeVolumeComponent>::WeSchema(); }
+const TypeSchema& WeSchemaOf_LightingSettingsComponent() { return GeneratedAccess<World::LightingSettingsComponent>::WeSchema(); }
+const TypeSchema& WeSchemaOf_ReflectionProbeComponent() { return GeneratedAccess<World::ReflectionProbeComponent>::WeSchema(); }
+const TypeSchema& WeSchemaOf_AreaLightComponent() { return GeneratedAccess<World::AreaLightComponent>::WeSchema(); }
+const TypeSchema& WeSchemaOf_VolumetricFogComponent() { return GeneratedAccess<World::VolumetricFogComponent>::WeSchema(); }
 const TypeSchema& WeSchemaOf_UUID() { return GeneratedAccess<World::UUID>::WeSchema(); }
 const TypeSchema& WeSchemaOf_CameraSettings() { return GeneratedAccess<World::CameraSettings>::WeSchema(); }
 const EnumSchema& WeEnumSchemaOf_PrimitiveShape() { return GeneratedEnum<World::MeshRendererComponent::PrimitiveShape>::WeEnumSchema(); }
@@ -18788,6 +20707,11 @@ const EnumSchema& WeEnumSchemaOf_WeatherType() { return GeneratedEnum<World::Wea
 			WeSchemaOf_FoliageInteractionComponent(),
 			WeSchemaOf_LocalWindComponent(),
 			WeSchemaOf_EditorOnlyComponent(),
+			WeSchemaOf_GIProbeVolumeComponent(),
+			WeSchemaOf_LightingSettingsComponent(),
+			WeSchemaOf_ReflectionProbeComponent(),
+			WeSchemaOf_AreaLightComponent(),
+			WeSchemaOf_VolumetricFogComponent(),
 			WeSchemaOf_UUID(),
 			WeSchemaOf_CameraSettings(),
 		};

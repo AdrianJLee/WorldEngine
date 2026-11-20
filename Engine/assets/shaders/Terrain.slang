@@ -29,6 +29,8 @@ struct PS_OUTPUT
 {
     [[vk::location(0)]] float4 Color : SV_Target0;
     [[vk::location(1)]] int EntityID : SV_Target1;
+    [[vk::location(2)]] float4 GBuffer : SV_Target2;
+    [[vk::location(3)]] float4 Albedo : SV_Target3;
 };
 
 // ==========================================
@@ -54,6 +56,10 @@ struct GpuLight
     float4 u_Ambient;
     uint4 u_LightCounts;
     GpuLight u_Lights[8];
+    float4 u_CameraPositionAO;
+    float4 u_SkyIrradianceSH[3];
+    float4 u_GIProbeVolumeBounds[2];
+    float4 u_GIProbeBounceColor[2];
 };
 
 [[vk::binding(3, 0)]] Sampler2D u_ShadowMap;
@@ -137,6 +143,83 @@ float SampleDirectionalShadow(float3 worldPosition, float3 normal, float3 toLigh
         }
     }
     return visible / 9.0f;
+}
+
+float Pow5(float value)
+{
+    const float clamped = saturate(value);
+    const float sq = clamped * clamped;
+    return sq * sq * clamped;
+}
+
+float3 EvaluateEngineGIIrradiance(float3 worldPos, float3 worldNormal)
+{
+    const float3 N = dot(worldNormal, worldNormal) > 1e-10f
+        ? normalize(worldNormal)
+        : float3(0.0f, 1.0f, 0.0f);
+
+    const float upHemisphere = saturate(N.y * 0.5f + 0.5f);
+    const float horizonWeight = 1.0f - abs(N.y);
+    float3 skyIrr = lerp(u_SkyIrradianceSH[2].rgb, u_SkyIrradianceSH[0].rgb, upHemisphere)
+        + u_SkyIrradianceSH[1].rgb * (horizonWeight * 0.45f);
+
+    if (u_LightCounts.x > 0u)
+    {
+        const float3 rawSunDir = u_Lights[0].DirectionRange.xyz;
+        const float3 sunDir = dot(rawSunDir, rawSunDir) > 1e-10f
+            ? normalize(rawSunDir)
+            : float3(0.0f, -1.0f, 0.0f);
+        const float3 toSun = -sunDir;
+        const float forwardScatter = saturate(dot(N, toSun) * 0.5f + 0.5f);
+        const float bounceLobe = saturate(dot(N, float3(-toSun.x, abs(toSun.y), -toSun.z)));
+        const float3 sunCol = u_Lights[0].ColorIntensity.rgb * min(u_Lights[0].ColorIntensity.a, 4.0f);
+        skyIrr += sunCol * (forwardScatter * 0.06f + bounceLobe * 0.04f) * u_SkyIrradianceSH[1].w;
+    }
+
+    if (u_GIProbeBounceColor[1].w > 0.5f && u_GIProbeVolumeBounds[1].w > 0.0f)
+    {
+        const float3 center = u_GIProbeVolumeBounds[0].xyz;
+        const float blendDist = max(u_GIProbeVolumeBounds[0].w, 1e-4f);
+        const float3 halfExt = max(u_GIProbeVolumeBounds[1].xyz, float3(1e-4f, 1e-4f, 1e-4f));
+        const float bounceIntensity = u_GIProbeVolumeBounds[1].w;
+
+        const float3 localOffset = worldPos - center;
+        const float3 excess = max(abs(localOffset) - halfExt, float3(0.0f, 0.0f, 0.0f));
+        const float outsideDist = length(excess);
+        if (outsideDist < blendDist)
+        {
+            const float t = saturate(outsideDist / blendDist);
+            const float w = (outsideDist <= 1e-5f) ? 1.0f : (1.0f - t * t * (3.0f - 2.0f * t));
+            const float normY = saturate(localOffset.y / halfExt.y * 0.5f + 0.5f);
+            const float verticalBlend = saturate(lerp(upHemisphere, normY, 0.35f));
+            const float3 probeIrr = lerp(u_GIProbeBounceColor[1].rgb, u_GIProbeBounceColor[0].rgb, verticalBlend) * bounceIntensity;
+            skyIrr = lerp(skyIrr, skyIrr * 0.35f + probeIrr, w);
+        }
+    }
+
+    return max(skyIrr, float3(0.0f, 0.0f, 0.0f));
+}
+
+float2 OctWrap(float2 v)
+{
+    return (1.0f - abs(v.yx)) * float2(v.x >= 0.0f ? 1.0f : -1.0f, v.y >= 0.0f ? 1.0f : -1.0f);
+}
+
+float2 OctEncodeNormal(float3 n)
+{
+    float3 v = dot(n, n) > 1e-10f ? normalize(n) : float3(0.0f, 1.0f, 0.0f);
+    float invL1 = 1.0f / max(abs(v.x) + abs(v.y) + abs(v.z), 1e-6f);
+    v *= invL1;
+    if (v.z < 0.0f)
+        v.xy = OctWrap(v.xy);
+    return v.xy;
+}
+
+float3 ApplyAcesTonemap(float3 color)
+{
+    const float3 x = max(color, float3(0.0f, 0.0f, 0.0f));
+    return saturate((x * (2.51f * x + float3(0.03f, 0.03f, 0.03f)))
+        / (x * (2.43f * x + float3(0.59f, 0.59f, 0.59f)) + float3(0.14f, 0.14f, 0.14f)));
 }
 
 // ==========================================
@@ -264,35 +347,65 @@ PS_OUTPUT PSMain(VS_OUTPUT input)
     float3 blendedTangentNormal = normalize(n0 * weights.x + n1 * weights.y + n2 * weights.z + n3 * weights.w);
     float3 worldNormal = normalize(mul(blendedTangentNormal, TBN));
 
-    float3 viewDirection = normalize(u_CameraPosition.xyz - input.v_WorldPosition);
-    if (dot(viewDirection, viewDirection) < 1e-4f)
-        viewDirection = float3(0.0f, 1.0f, 0.0f);
+    const float kPi = 3.14159265f;
+    const float3 worldPos = input.v_WorldPosition;
+    const float3 N = dot(worldNormal, worldNormal) > 1e-10f ? normalize(worldNormal) : float3(0.0f, 1.0f, 0.0f);
+    const float3 camPos = (u_CameraPosition.w > 0.5f) ? u_CameraPosition.xyz : u_CameraPositionAO.xyz;
+    const float3 toCam = camPos - worldPos;
+    const float3 viewDirection = dot(toCam, toCam) > 1e-8f ? normalize(toCam) : float3(0.0f, 1.0f, 0.0f);
 
-    float3 skyLight = u_Ambient.rgb * (worldNormal.y * 0.35f + 0.65f) * u_Ambient.a;
-    float3 litColor = albedo * skyLight;
+    const float clampedRoughness = clamp(roughness, 0.04f, 1.0f);
+    const float3 cleanAlbedo = max(albedo, float3(0.0f, 0.0f, 0.0f));
+    const float3 F0 = lerp(float3(0.04f, 0.04f, 0.04f), cleanAlbedo, metallic);
+    const float NdotV = max(dot(N, viewDirection), 1e-4f);
+
+    const float3 diffuseIrradiance = EvaluateEngineGIIrradiance(worldPos, N);
+    const float3 oneMinusRough = float3(1.0f - clampedRoughness, 1.0f - clampedRoughness, 1.0f - clampedRoughness);
+    const float3 F_ibl = F0 + (max(oneMinusRough, F0) - F0) * Pow5(1.0f - NdotV);
+    const float3 kD_ibl = (float3(1.0f, 1.0f, 1.0f) - F_ibl) * (1.0f - metallic);
+
+    const float aoStrength = saturate(u_CameraPositionAO.w);
+    const float hemiCavityAO = clamp(N.y * 0.35f + 0.65f, 0.25f, 1.0f);
+    const float3 dNdx = ddx(N);
+    const float3 dNdy = ddy(N);
+    const float curvature = saturate((length(dNdx) + length(dNdy)) * 0.60f);
+    const float curvatureAO = 1.0f - curvature * 0.25f;
+    const float rawAO = clamp(lerp(1.0f, hemiCavityAO * curvatureAO, aoStrength * 0.65f), 0.05f, 1.0f);
+    const float3 multiBounceAO = float3(rawAO, rawAO, rawAO) + (1.0f - rawAO) * rawAO * cleanAlbedo * 0.45f;
+
+    const float3 R = reflect(-viewDirection, N);
+    const float3 reflEnvIrr = EvaluateEngineGIIrradiance(worldPos, R);
+    const float specOcclusion = saturate(pow(max(NdotV + rawAO, 1e-4f), clampedRoughness * clampedRoughness) - 1.0f + rawAO);
+    const float envMipAtten = 1.0f - clampedRoughness * 0.72f;
+    const float3 specularIBL = reflEnvIrr * F_ibl * envMipAtten * specOcclusion * max(0.0f, u_SkyIrradianceSH[0].w);
+
+    float3 litColor = kD_ibl * cleanAlbedo * diffuseIrradiance * multiBounceAO + specularIBL;
 
     int cascadeIndex = -1;
-    const uint lightCount = u_LightCounts.x + u_LightCounts.y + u_LightCounts.w;
-    for (uint lightIndex = 0; lightIndex < lightCount && lightIndex < 8; ++lightIndex)
+    const uint lightCount = min(u_LightCounts.x + u_LightCounts.y + u_LightCounts.w, 8u);
+    for (uint lightIndex = 0u; lightIndex < lightCount; ++lightIndex)
     {
         const GpuLight light = u_Lights[lightIndex];
         const float lightType = light.PositionType.w;
-        float3 toLight;
+        float3 toLight = float3(0.0f, 1.0f, 0.0f);
         float attenuation = 1.0f;
         if (lightType > 0.5f && lightType < 1.5f)
         {
-            toLight = -normalize(light.DirectionRange.xyz);
+            const float3 rawDir = light.DirectionRange.xyz;
+            toLight = dot(rawDir, rawDir) > 1e-10f ? -normalize(rawDir) : float3(0.0f, 1.0f, 0.0f);
         }
         else if (lightType > 1.5f)
         {
-            const float3 offset = light.PositionType.xyz - input.v_WorldPosition;
+            const float3 offset = light.PositionType.xyz - worldPos;
             const float distanceToLight = length(offset);
             toLight = distanceToLight > 1e-5f ? offset / distanceToLight : float3(0.0f, 0.0f, 0.0f);
             const float range = max(light.DirectionRange.w, 1e-4f);
             const float falloff = saturate(1.0f - distanceToLight / range);
             attenuation = falloff * falloff;
 
-            const float3 spotDir = normalize(light.DirectionRange.xyz);
+            const float3 rawSpotDir = light.DirectionRange.xyz;
+            const float3 spotDir = dot(rawSpotDir, rawSpotDir) > 1e-10f
+                ? normalize(rawSpotDir) : float3(0.0f, -1.0f, 0.0f);
             const float cosAngle = dot(spotDir, -toLight);
             const float cosInner = light.SpotAngles.x;
             const float cosOuter = light.SpotAngles.y;
@@ -301,51 +414,59 @@ PS_OUTPUT PSMain(VS_OUTPUT input)
         }
         else
         {
-            const float3 offset = light.PositionType.xyz - input.v_WorldPosition;
+            const float3 offset = light.PositionType.xyz - worldPos;
             const float distanceToLight = length(offset);
             toLight = distanceToLight > 1e-5f ? offset / distanceToLight : float3(0.0f, 0.0f, 0.0f);
             const float falloff = saturate(1.0f - distanceToLight / max(light.DirectionRange.x, 1e-4f));
             attenuation = falloff * falloff;
         }
 
-        const float NdotL = max(dot(worldNormal, toLight), 0.0f);
+        const float NdotL = max(dot(N, toLight), 0.0f);
         float visibility = 1.0f;
         if (lightType > 0.5f && lightType < 1.5f && ((u_ShadowParams.x > 0.5f && u_TerrainParams.x > 0.5f) || (u_LightCounts.z & 0x100u) != 0u))
         {
             int cIndex = -1;
-            const float shadowVis = SampleDirectionalShadow(input.v_WorldPosition, worldNormal, toLight, cIndex);
+            const float shadowVis = SampleDirectionalShadow(worldPos, N, toLight, cIndex);
             if (u_ShadowParams.x > 0.5f && u_TerrainParams.x > 0.5f)
                 visibility = shadowVis;
             if (cIndex >= 0)
                 cascadeIndex = cIndex;
         }
 
-        const float3 radiance = light.ColorIntensity.rgb * light.ColorIntensity.a * attenuation * visibility;
-        
-        const float3 diffuse = albedo * (NdotL * (1.0f - metallic));
+        if (NdotL > 0.0f && attenuation > 0.0f)
+        {
+            const float3 radiance = light.ColorIntensity.rgb * light.ColorIntensity.a * attenuation * visibility;
+            const float3 halfRaw = viewDirection + toLight;
+            const float3 H = dot(halfRaw, halfRaw) > 1e-10f ? normalize(halfRaw) : N;
+            const float NdotH = max(dot(N, H), 0.0f);
+            const float HdotV = max(dot(H, viewDirection), 0.0f);
 
-        float3 H = normalize(toLight + viewDirection);
-        float NdotH = max(dot(worldNormal, H), 0.0f);
-        float VdotH = max(dot(viewDirection, H), 0.0f);
-        float NdotV = max(dot(worldNormal, viewDirection), 0.0f);
+            const float alpha = clampedRoughness * clampedRoughness;
+            const float alpha2 = alpha * alpha;
+            const float denomD = NdotH * NdotH * (alpha2 - 1.0f) + 1.0f;
+            const float D = alpha2 / max(kPi * denomD * denomD, 1e-6f);
 
-        float alpha = max(roughness * roughness, 0.001f);
-        float alpha2 = alpha * alpha;
-        float denom = (NdotH * NdotH * (alpha2 - 1.0f) + 1.0f);
-        float D = alpha2 / (3.14159265f * denom * denom + 1e-5f);
+            const float rPlusOne = clampedRoughness + 1.0f;
+            const float kGeom = (rPlusOne * rPlusOne) / 8.0f;
+            const float g1V = NdotV / max(NdotV * (1.0f - kGeom) + kGeom, 1e-5f);
+            const float g1L = NdotL / max(NdotL * (1.0f - kGeom) + kGeom, 1e-5f);
+            const float G = g1V * g1L;
 
-        float F0 = lerp(0.04f, 0.95f, metallic);
-        float F = F0 + (1.0f - F0) * pow(1.0f - VdotH, 5.0f);
-        float specular = (D * F) / (4.0f * max(NdotV, 0.05f) * max(NdotL, 0.05f) + 0.05f);
+            const float3 F = F0 + (float3(1.0f, 1.0f, 1.0f) - F0) * Pow5(1.0f - HdotV);
 
-        litColor += (diffuse + specular * radiance) * radiance;
+            const float3 specular = (D * G * F) / max(4.0f * NdotV * NdotL, 1e-4f);
+            const float3 kD = (float3(1.0f, 1.0f, 1.0f) - F) * (1.0f - metallic);
+            const float3 diffuse = kD * cleanAlbedo / kPi;
+
+            litColor += (diffuse + specular) * radiance * NdotL;
+        }
     }
 
     if ((u_LightCounts.z & 0x100u) != 0u && cascadeIndex < 0)
     {
         [unroll] for (int c = 0; c < 4; ++c)
         {
-            float4 sp = mul(u_ShadowViewProjections[c], float4(input.v_WorldPosition, 1.0f));
+            float4 sp = mul(u_ShadowViewProjections[c], float4(worldPos, 1.0f));
             float3 pr = sp.xyz / max(sp.w, 1e-5f);
             float2 uv = pr.xy * 0.5f + 0.5f;
             if (uv.x >= 0.0f && uv.x <= 1.0f && uv.y >= 0.0f && uv.y <= 1.0f
@@ -368,8 +489,19 @@ PS_OUTPUT PSMain(VS_OUTPUT input)
         litColor *= cascadeTints[clamp(cascadeIndex, 0, 3)];
     }
 
-    output.Color = float4(pow(saturate(litColor), 1.0f / 2.2f), 1.0f);
+    if (u_SkyIrradianceSH[2].w > 1.5f)
+    {
+        output.Color = float4(max(litColor, float3(0.0f, 0.0f, 0.0f)), 1.0f);
+    }
+    else
+    {
+        if (u_SkyIrradianceSH[2].w > 0.5f)
+            litColor = ApplyAcesTonemap(litColor);
+        output.Color = float4(pow(saturate(litColor), 1.0f / 2.2f), 1.0f);
+    }
     output.EntityID = (int)round(input.v_EntityId);
+    output.GBuffer = float4(OctEncodeNormal(N), clampedRoughness, metallic);
+    output.Albedo = float4(sqrt(saturate(cleanAlbedo)), 1.0f);
     return output;
 }
 

@@ -1,0 +1,12 @@
+# WorldEngine material asset (D3). Colors are in sRGB space.
+FormatVersion: 3
+AssetId: 0x61A0F10126750001
+Name: "PBR Polished Gold"
+BaseColor: [1.0, 0.82, 0.32, 1]
+Metallic: 0.96
+Roughness: 0.12
+Emissive: [0, 0, 0]
+AlbedoTexture: ""
+NormalTexture: ""
+BlendMode: Opaque
+DoubleSided: false

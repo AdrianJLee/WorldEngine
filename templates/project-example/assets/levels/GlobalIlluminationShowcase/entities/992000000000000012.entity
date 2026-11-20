@@ -1,0 +1,19 @@
+ChunkID: 0
+Entity:
+  World::UUIDComponent:
+    ID:
+      m_UUID: 992000000000000012
+  World::TagComponent:
+    Tag: "PBR Satin Blue Sphere (Dielectric Specular)"
+  World::TransformComponent:
+    Location: [4.2, 0.9, -2.2]
+    Rotation: [0, 0, 0, 1]
+    Scale: [1.8, 1.8, 1.8]
+  World::MeshRendererComponent:
+    Primitive: 1
+    Color: [1, 1, 1, 1]
+    Mesh: ""
+    Material: "materials/satin_blue.wmat"
+    MeshIndex: 0
+  World::LevelEntityComponent:
+    DataLayerMask: 4

@@ -281,9 +281,13 @@ namespace World
 		Rhi::Handle<Rhi::Framebuffer> m_PreviewFramebuffer;
 		Rhi::Handle<Rhi::Texture> m_PreviewColor;
 		Rhi::Handle<Rhi::Texture> m_PreviewEntityId;
+		Rhi::Handle<Rhi::Texture> m_PreviewGBuffer;
+		Rhi::Handle<Rhi::Texture> m_PreviewAlbedo;
 		Rhi::Handle<Rhi::Texture> m_PreviewDepth;
 		Rhi::Handle<Rhi::Texture> m_PreviewColorMsaa;
 		Rhi::Handle<Rhi::Texture> m_PreviewEntityMsaa;
+		Rhi::Handle<Rhi::Texture> m_PreviewGBufferMsaa;
+		Rhi::Handle<Rhi::Texture> m_PreviewAlbedoMsaa;
 		Rhi::Handle<Rhi::Texture> m_PreviewDepthMsaa;
 		// VUID-vkBeginCommandBuffer-00049 / VUID-vkQueueSubmit-pCommandBuffers-00071,
 		Rhi::Handle<Rhi::CommandBuffer> m_PreviewCommands[Renderer::FramesInFlight];

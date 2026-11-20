@@ -6,11 +6,16 @@
 #include "World/Renderer/Renderer.h"
 #include "World/Renderer/Mesh.h"
 #include "World/Renderer/AssetRegistry.h"
+#include "World/Renderer/GIProbeSolver.h"
+#include "World/Renderer/PostProcess/LightingPostProcess.h"
 #include "World/Scene/Scene.h"
 
 #include <glm/glm.hpp>
 
 #include <unordered_set>
+#include <atomic>
+#include <chrono>
+#include <future>
 #include <unordered_map>
 
 namespace World
@@ -88,6 +93,15 @@ namespace World
 		Rhi::Handle<Rhi::Device> m_Device;
 		static constexpr uint32_t kFramesInFlight = Renderer::FramesInFlight;
 		Rhi::Handle<Rhi::CommandBuffer> m_CommandBuffers[kFramesInFlight];
+		Rhi::Handle<Rhi::RenderPass> m_HdrRenderPass;
+		Rhi::Handle<Rhi::Framebuffer> m_HdrFramebuffer;
+		Rhi::Handle<Rhi::Texture> m_HdrColorTexture;
+		Rhi::Handle<Rhi::Texture> m_GBufferTexture;
+		Rhi::Handle<Rhi::Texture> m_AlbedoTexture;
+		Rhi::Handle<Rhi::Texture> m_HdrColorMsaaTexture;
+		Rhi::Handle<Rhi::Texture> m_GBufferMsaaTexture;
+		Rhi::Handle<Rhi::Texture> m_AlbedoMsaaTexture;
+
 		Rhi::Handle<Rhi::RenderPass> m_RenderPass;
 		Rhi::Handle<Rhi::Framebuffer> m_Framebuffer;
 		Rhi::Handle<Rhi::Texture> m_ColorTexture;
@@ -97,9 +111,24 @@ namespace World
 		Rhi::Handle<Rhi::Texture> m_ColorMsaaTexture;
 		Rhi::Handle<Rhi::Texture> m_EntityMsaaTexture;
 		Rhi::Handle<Rhi::Texture> m_DepthMsaaTexture;
+		LightingPostProcessGraph m_LightingPostProcess;
+		uint32_t m_FrameCounter = 0;
 		Rhi::Handle<Rhi::Buffer> m_CameraBuffers[kFramesInFlight];
 		Rhi::Handle<Rhi::Buffer> m_LightBuffers[kFramesInFlight];
+		Rhi::Handle<Rhi::Buffer> m_DynamicLightBuffers[kFramesInFlight];
+		Rhi::Handle<Rhi::Buffer> m_LocalShadowBuffers[kFramesInFlight];
+		Rhi::Handle<Rhi::Buffer> m_GIProbeVolumesBuffers[kFramesInFlight];
+		Rhi::Handle<Rhi::Buffer> m_GIProbeGridBuffers[kFramesInFlight];
 		Rhi::Handle<Rhi::DescriptorSet> m_GlobalDescriptorSets[kFramesInFlight];
+		GIBakeResult m_LastGIBake;
+		uint64_t m_LastGISceneHash = 0;
+		bool m_GIBakeUploaded[kFramesInFlight] = {};
+		std::future<GIBakeResult> m_AsyncGIBakeFuture;
+		std::shared_ptr<std::atomic<float>> m_AsyncGIProgress;
+		bool m_AsyncGIBakeRunning = false;
+		bool m_AsyncGIBakeManual = false;
+		uint32_t m_AsyncGIRays = 64u;
+		uint64_t m_AsyncGITargetHash = 0;
 
 		uint32_t FrameSlot() const;
 

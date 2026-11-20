@@ -244,18 +244,23 @@ void MaterialEditorPanel::ReleaseGpuResources(bool defer){
 			for (uint32_t slot = 0; slot < Renderer::FramesInFlight; ++slot)
 				commands[slot] = m_PreviewCommands[slot];
 			Renderer::QueueRelease([pass = m_PreviewPass, framebuffer = m_PreviewFramebuffer,
-				color = m_PreviewColor, entityId = m_PreviewEntityId, depth = m_PreviewDepth,
-				colorMsaa = m_PreviewColorMsaa, entityMsaa = m_PreviewEntityMsaa,
-				depthMsaa = m_PreviewDepthMsaa, commands, cameraBuffer = m_PreviewCameraBuffer,
+				color = m_PreviewColor, entityId = m_PreviewEntityId, gbuffer = m_PreviewGBuffer,
+				albedo = m_PreviewAlbedo, depth = m_PreviewDepth, colorMsaa = m_PreviewColorMsaa,
+				entityMsaa = m_PreviewEntityMsaa, gbufferMsaa = m_PreviewGBufferMsaa,
+				albedoMsaa = m_PreviewAlbedoMsaa, depthMsaa = m_PreviewDepthMsaa, commands, cameraBuffer = m_PreviewCameraBuffer,
 				lightBuffer = m_PreviewLightBuffer, cameraSet = m_PreviewCameraSet]() {});
 		}
 		m_PreviewPass = nullptr;
 		m_PreviewFramebuffer = nullptr;
 		m_PreviewColor = nullptr;
 		m_PreviewEntityId = nullptr;
+		m_PreviewGBuffer = nullptr;
+		m_PreviewAlbedo = nullptr;
 		m_PreviewDepth = nullptr;
 		m_PreviewColorMsaa = nullptr;
 		m_PreviewEntityMsaa = nullptr;
+		m_PreviewGBufferMsaa = nullptr;
+		m_PreviewAlbedoMsaa = nullptr;
 		m_PreviewDepthMsaa = nullptr;
 		for (Rhi::Handle<Rhi::CommandBuffer>& command : m_PreviewCommands)
 			command = nullptr;
@@ -287,7 +292,7 @@ void MaterialEditorPanel::EnsureGpuResources(){
 
 		Rhi::TextureDesc colorDesc;
 		colorDesc.Type = Rhi::TextureType::Texture2D;
-		colorDesc.Format = Rhi::Format::R8G8B8A8_UNORM;
+		colorDesc.Format = Rhi::Format::R16G16B16A16_SFLOAT;
 		colorDesc.Extent = { m_PreviewTargetW, m_PreviewTargetH, 1 };
 		colorDesc.Usage = Rhi::TextureUsageColorAttachment | Rhi::TextureUsageSampled;
 		colorDesc.DebugName = "Material.Preview.Color";
@@ -298,6 +303,18 @@ void MaterialEditorPanel::EnsureGpuResources(){
 		entityDesc.Usage = Rhi::TextureUsageColorAttachment;
 		entityDesc.DebugName = "Material.Preview.EntityId";
 		m_PreviewEntityId = device->CreateTexture(entityDesc);
+
+		Rhi::TextureDesc gbufferDesc = colorDesc;
+		gbufferDesc.Format = Rhi::Format::R16G16B16A16_SFLOAT;
+		gbufferDesc.Usage = Rhi::TextureUsageColorAttachment;
+		gbufferDesc.DebugName = "Material.Preview.GBuffer";
+		m_PreviewGBuffer = device->CreateTexture(gbufferDesc);
+
+		Rhi::TextureDesc albedoDesc = colorDesc;
+		albedoDesc.Format = Rhi::Format::R8G8B8A8_UNORM;
+		albedoDesc.Usage = Rhi::TextureUsageColorAttachment;
+		albedoDesc.DebugName = "Material.Preview.Albedo";
+		m_PreviewAlbedo = device->CreateTexture(albedoDesc);
 
 		Rhi::TextureDesc depthDesc = colorDesc;
 		depthDesc.Format = Rhi::Format::D24_UNORM_S8_UINT;
@@ -314,6 +331,14 @@ void MaterialEditorPanel::EnsureGpuResources(){
 			msaaEntityDesc.Format = Rhi::Format::R32_SINT;
 			msaaEntityDesc.DebugName = "Material.Preview.EntityIdMSAA";
 			m_PreviewEntityMsaa = device->CreateTexture(msaaEntityDesc);
+			Rhi::TextureDesc msaaGbufferDesc = msaaColorDesc;
+			msaaGbufferDesc.Format = Rhi::Format::R16G16B16A16_SFLOAT;
+			msaaGbufferDesc.DebugName = "Material.Preview.GBufferMSAA";
+			m_PreviewGBufferMsaa = device->CreateTexture(msaaGbufferDesc);
+			Rhi::TextureDesc msaaAlbedoDesc = msaaColorDesc;
+			msaaAlbedoDesc.Format = Rhi::Format::R8G8B8A8_UNORM;
+			msaaAlbedoDesc.DebugName = "Material.Preview.AlbedoMSAA";
+			m_PreviewAlbedoMsaa = device->CreateTexture(msaaAlbedoDesc);
 			Rhi::TextureDesc msaaDepthDesc = msaaColorDesc;
 			msaaDepthDesc.Format = Rhi::Format::D24_UNORM_S8_UINT;
 			msaaDepthDesc.Usage = Rhi::TextureUsageDepthStencilAttachment;
@@ -327,7 +352,7 @@ void MaterialEditorPanel::EnsureGpuResources(){
 
 		Rhi::RenderPassDesc passDesc;
 		Rhi::RenderPassAttachment color;
-		color.Format = Rhi::Format::R8G8B8A8_UNORM;
+		color.Format = Rhi::Format::R16G16B16A16_SFLOAT;
 		color.Samples = previewSamples;
 		color.Load = Rhi::LoadOp::Clear;
 		color.Store = Rhi::StoreOp::Store;
@@ -344,6 +369,22 @@ void MaterialEditorPanel::EnsureGpuResources(){
 		entityId.FinalLayout = Rhi::AttachmentLayout::ColorAttachment;
 		const int minusOne = -1;
 		std::memcpy(&entityId.Clear.Color, &minusOne, sizeof(int));
+		Rhi::RenderPassAttachment gbuffer;
+		gbuffer.Format = Rhi::Format::R16G16B16A16_SFLOAT;
+		gbuffer.Samples = previewSamples;
+		gbuffer.Load = Rhi::LoadOp::Clear;
+		gbuffer.Store = Rhi::StoreOp::Store;
+		gbuffer.InitialLayout = Rhi::AttachmentLayout::Undefined;
+		gbuffer.FinalLayout = Rhi::AttachmentLayout::ColorAttachment;
+		gbuffer.Clear.Color = { 0.0f, 0.0f, 0.0f, -1.0f };
+		Rhi::RenderPassAttachment albedo;
+		albedo.Format = Rhi::Format::R8G8B8A8_UNORM;
+		albedo.Samples = previewSamples;
+		albedo.Load = Rhi::LoadOp::Clear;
+		albedo.Store = Rhi::StoreOp::Store;
+		albedo.InitialLayout = Rhi::AttachmentLayout::Undefined;
+		albedo.FinalLayout = Rhi::AttachmentLayout::ColorAttachment;
+		albedo.Clear.Color = { 0.0f, 0.0f, 0.0f, 0.0f };
 		Rhi::RenderPassAttachment depth;
 		depth.Format = Rhi::Format::D24_UNORM_S8_UINT;
 		depth.Samples = previewSamples;
@@ -353,15 +394,17 @@ void MaterialEditorPanel::EnsureGpuResources(){
 		depth.FinalLayout = Rhi::AttachmentLayout::DepthStencilAttachment;
 		depth.Clear.IsDepthStencil = true;
 		depth.Clear.DepthStencil.Depth = 1.0f;
-		passDesc.Attachments = { color, entityId, depth };
+		passDesc.Attachments = { color, entityId, gbuffer, albedo, depth };
 		Rhi::SubpassDesc subpass;
 		subpass.ColorAttachments = { { 0, Rhi::AttachmentLayout::ColorAttachment },
-			{ 1, Rhi::AttachmentLayout::ColorAttachment } };
-		subpass.DepthStencilAttachment = { 2, Rhi::AttachmentLayout::DepthStencilAttachment };
+			{ 1, Rhi::AttachmentLayout::ColorAttachment },
+			{ 2, Rhi::AttachmentLayout::ColorAttachment },
+			{ 3, Rhi::AttachmentLayout::ColorAttachment } };
+		subpass.DepthStencilAttachment = { 4, Rhi::AttachmentLayout::DepthStencilAttachment };
 		if (multisampled)
 		{
 			Rhi::RenderPassAttachment colorResolve;
-			colorResolve.Format = Rhi::Format::R8G8B8A8_UNORM;
+			colorResolve.Format = Rhi::Format::R16G16B16A16_SFLOAT;
 			colorResolve.Samples = Rhi::SampleCount::Count1;
 			colorResolve.Load = Rhi::LoadOp::DontCare;
 			colorResolve.Store = Rhi::StoreOp::Store;
@@ -374,9 +417,25 @@ void MaterialEditorPanel::EnsureGpuResources(){
 			entityResolve.Store = Rhi::StoreOp::Store;
 			entityResolve.InitialLayout = Rhi::AttachmentLayout::Undefined;
 			entityResolve.FinalLayout = Rhi::AttachmentLayout::ColorAttachment;
-			passDesc.Attachments.push_back(colorResolve);    // 3
-			passDesc.Attachments.push_back(entityResolve);   // 4
-			subpass.ResolveAttachments = { 3, 4 };
+			Rhi::RenderPassAttachment gbufferResolve;
+			gbufferResolve.Format = Rhi::Format::R16G16B16A16_SFLOAT;
+			gbufferResolve.Samples = Rhi::SampleCount::Count1;
+			gbufferResolve.Load = Rhi::LoadOp::DontCare;
+			gbufferResolve.Store = Rhi::StoreOp::Store;
+			gbufferResolve.InitialLayout = Rhi::AttachmentLayout::Undefined;
+			gbufferResolve.FinalLayout = Rhi::AttachmentLayout::ColorAttachment;
+			Rhi::RenderPassAttachment albedoResolve;
+			albedoResolve.Format = Rhi::Format::R8G8B8A8_UNORM;
+			albedoResolve.Samples = Rhi::SampleCount::Count1;
+			albedoResolve.Load = Rhi::LoadOp::DontCare;
+			albedoResolve.Store = Rhi::StoreOp::Store;
+			albedoResolve.InitialLayout = Rhi::AttachmentLayout::Undefined;
+			albedoResolve.FinalLayout = Rhi::AttachmentLayout::ColorAttachment;
+			passDesc.Attachments.push_back(colorResolve);    // 5
+			passDesc.Attachments.push_back(entityResolve);   // 6
+			passDesc.Attachments.push_back(gbufferResolve);  // 7
+			passDesc.Attachments.push_back(albedoResolve);   // 8
+			subpass.ResolveAttachments = { 5, 6, 7, 8 };
 		}
 		passDesc.Subpasses = { subpass };
 		passDesc.DebugName = "Material.PreviewPass";
@@ -386,10 +445,12 @@ void MaterialEditorPanel::EnsureGpuResources(){
 		framebufferDesc.RenderPass = m_PreviewPass;
 		framebufferDesc.Extent = { m_PreviewTargetW, m_PreviewTargetH };
 		if (multisampled)
-			framebufferDesc.Attachments = { m_PreviewColorMsaa, m_PreviewEntityMsaa, m_PreviewDepthMsaa,
-				m_PreviewColor, m_PreviewEntityId };
+			framebufferDesc.Attachments = { m_PreviewColorMsaa, m_PreviewEntityMsaa, m_PreviewGBufferMsaa,
+				m_PreviewAlbedoMsaa, m_PreviewDepthMsaa, m_PreviewColor, m_PreviewEntityId, m_PreviewGBuffer,
+				m_PreviewAlbedo };
 		else
-			framebufferDesc.Attachments = { m_PreviewColor, m_PreviewEntityId, m_PreviewDepth };
+			framebufferDesc.Attachments = { m_PreviewColor, m_PreviewEntityId, m_PreviewGBuffer,
+				m_PreviewAlbedo, m_PreviewDepth };
 		framebufferDesc.DebugName = "Material.PreviewFramebuffer";
 		m_PreviewFramebuffer = device->CreateFramebuffer(framebufferDesc);
 
@@ -555,7 +616,7 @@ uint64_t MaterialEditorPanel::RenderPreview(){
 		if (m_PreviewLightBuffer)
 			m_PreviewLightBuffer->SetData(&lights, sizeof(lights));
 
-		std::vector<Rhi::ClearValue> clears(3);
+		std::vector<Rhi::ClearValue> clears(5);
 		const bool gradientBackground = m_PreviewBackground == PreviewBackground::Gradient;
 		if (gradientBackground)
 			clears[0].Color = { 0.0f, 0.0f, 0.0f, 0.0f };
@@ -563,8 +624,10 @@ uint64_t MaterialEditorPanel::RenderPreview(){
 			clears[0].Color = { 0.12f, 0.13f, 0.15f, 1.0f };
 		const int minusOne = -1;
 		std::memcpy(&clears[1].Color, &minusOne, sizeof(int));
-		clears[2].IsDepthStencil = true;
-		clears[2].DepthStencil.Depth = 1.0f;
+		clears[2].Color = { 0.0f, 0.0f, 0.0f, -1.0f };
+		clears[3].Color = { 0.0f, 0.0f, 0.0f, 0.0f };
+		clears[4].IsDepthStencil = true;
+		clears[4].DepthStencil.Depth = 1.0f;
 
 		command->Begin();
 		command->BeginRenderPass(m_PreviewPass, m_PreviewFramebuffer, clears);

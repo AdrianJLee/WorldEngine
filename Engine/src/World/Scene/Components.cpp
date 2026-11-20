@@ -94,4 +94,24 @@ namespace World
 		"EditorOnlyComponent must stay trivially copyable");
 	static_assert(sizeof(EditorOnlyComponent) <= 64,
 		"EditorOnlyComponent must stay within one cache line");
+	static_assert(std::is_trivially_copyable_v<GIProbeVolumeComponent>,
+		"GIProbeVolumeComponent must stay trivially copyable");
+	static_assert(sizeof(GIProbeVolumeComponent) <= 64,
+		"GIProbeVolumeComponent must stay within one cache line");
+	static_assert(std::is_trivially_copyable_v<LightingSettingsComponent>,
+		"LightingSettingsComponent must stay trivially copyable");
+	static_assert(sizeof(LightingSettingsComponent) <= 64,
+		"LightingSettingsComponent must stay within one cache line");
+	static_assert(std::is_trivially_copyable_v<ReflectionProbeComponent>,
+		"ReflectionProbeComponent must stay trivially copyable");
+	static_assert(sizeof(ReflectionProbeComponent) <= 64,
+		"ReflectionProbeComponent must stay within one cache line");
+	static_assert(std::is_trivially_copyable_v<AreaLightComponent>,
+		"AreaLightComponent must stay trivially copyable");
+	static_assert(sizeof(AreaLightComponent) <= 64,
+		"AreaLightComponent must stay within one cache line");
+	static_assert(std::is_trivially_copyable_v<VolumetricFogComponent>,
+		"VolumetricFogComponent must stay trivially copyable");
+	static_assert(sizeof(VolumetricFogComponent) <= 64,
+		"VolumetricFogComponent must stay within one cache line");
 }

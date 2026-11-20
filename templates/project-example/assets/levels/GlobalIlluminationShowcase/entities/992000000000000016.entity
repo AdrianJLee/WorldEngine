@@ -1,0 +1,25 @@
+ChunkID: 0
+Entity:
+  World::UUIDComponent:
+    ID:
+      m_UUID: 992000000000000016
+  World::TagComponent:
+    Tag: "Courtyard Studio Reflection Probe"
+  World::TransformComponent:
+    Location: [0.0, 2.2, -1.0]
+    Rotation: [0, 0, 0, 1]
+    Scale: [1, 1, 1]
+  World::ReflectionProbeComponent:
+    Extents: [8.5, 4.5, 7.5]
+    BlendDistance: 2.5
+    Tint: [1.0, 0.99, 0.96]
+    Intensity: 1.15
+    SkyTint: [0.85, 0.92, 1.0]
+    NearClip: 0.1
+    FarClip: 100.0
+    BoxProjectionWeight: 1.0
+    Resolution: 256
+    Priority: 2
+    Flags: 7
+  World::LevelEntityComponent:
+    DataLayerMask: 2

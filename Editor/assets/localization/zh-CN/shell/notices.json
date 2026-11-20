@@ -70,5 +70,7 @@
   "notice.tools.mcp_launch_failed": "无法启动 MCP 配置脚本(错误 {code})。",
   "notice.tools.mcp_log_failed": "无法写入 MCP 配置日志:{path}。",
   "notice.tools.mcp_pref_failed": "无法保存编辑器偏好:{error}。",
-  "notice.tools.mcp_restart_required": "已开启 8089 AI 控制端口。请重启编辑器后生效。"
+  "notice.tools.mcp_restart_required": "已开启 8089 AI 控制端口。请重启编辑器后生效。",
+  "notice.giprobe.rebuild_started": "正在后台异步重建 GI 探针（128 条光线 · 2 次反弹）...",
+  "notice.giprobe.rebuild_done": "GI 探针重建完成（第 #{gen} 次）：共 {probes} 颗探针（{rays} 光线），天空可见度 {sky}%，耗时 {ms} ms"
 }

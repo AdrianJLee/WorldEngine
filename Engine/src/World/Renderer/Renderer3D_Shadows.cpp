@@ -186,6 +186,10 @@ void Renderer3D::Shutdown(){
 				set = nullptr;
 		state.ShadowObjectIndex = 0;
 		state.DefaultLightBuffer = nullptr;
+		state.DefaultDynamicLightsBuffer = nullptr;
+		state.DefaultLocalShadowBuffer = nullptr;
+		state.DefaultGIProbeVolumesBuffer = nullptr;
+		state.DefaultGIProbeGridBuffer = nullptr;
 		for (Rhi::Handle<Rhi::DescriptorSet>& set : state.DefaultMaterialSets)
 			set = nullptr;
 		state.MeshCache.clear();
@@ -207,6 +211,9 @@ void Renderer3D::Shutdown(){
 		state.PaletteCursor = 0;
 		state.ShadowPipeline = nullptr;
 		state.ShadowFramebuffer = nullptr;
+		state.LocalShadowFramebuffer = nullptr;
+		state.LocalShadowMapTexture = nullptr;
+		state.LocalShadowColorTexture = nullptr;
 		state.ShadowMapTexture = nullptr;
 		state.ShadowColorTexture = nullptr;
 		state.ShadowSampler = nullptr;

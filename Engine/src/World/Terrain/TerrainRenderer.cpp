@@ -63,7 +63,7 @@ namespace World
 
 			Rhi::RenderPassDesc passDesc;
 			Rhi::RenderPassAttachment color;
-			color.Format = Rhi::Format::R8G8B8A8_UNORM;
+			color.Format = Rhi::Format::R16G16B16A16_SFLOAT;
 			color.Samples = sceneSamples;
 			color.Load = Rhi::LoadOp::Load;
 			color.Store = Rhi::StoreOp::Store;
@@ -78,6 +78,14 @@ namespace World
 			entityId.InitialLayout = Rhi::AttachmentLayout::ColorAttachment;
 			entityId.FinalLayout = Rhi::AttachmentLayout::ColorAttachment;
 
+			Rhi::RenderPassAttachment gbuffer;
+			gbuffer.Format = Rhi::Format::R16G16B16A16_SFLOAT;
+			gbuffer.Samples = sceneSamples;
+			gbuffer.Load = Rhi::LoadOp::Load;
+			gbuffer.Store = Rhi::StoreOp::Store;
+			gbuffer.InitialLayout = Rhi::AttachmentLayout::ColorAttachment;
+			gbuffer.FinalLayout = Rhi::AttachmentLayout::ColorAttachment;
+
 			Rhi::RenderPassAttachment depth;
 			depth.Format = Rhi::Format::D24_UNORM_S8_UINT;
 			depth.Samples = sceneSamples;
@@ -86,18 +94,28 @@ namespace World
 			depth.InitialLayout = Rhi::AttachmentLayout::DepthStencilAttachment;
 			depth.FinalLayout = Rhi::AttachmentLayout::DepthStencilAttachment;
 
-			passDesc.Attachments = { color, entityId, depth };
+			Rhi::RenderPassAttachment albedoAtt;
+			albedoAtt.Format = Rhi::Format::R8G8B8A8_UNORM;
+			albedoAtt.Samples = sceneSamples;
+			albedoAtt.Load = Rhi::LoadOp::Load;
+			albedoAtt.Store = Rhi::StoreOp::Store;
+			albedoAtt.InitialLayout = Rhi::AttachmentLayout::ColorAttachment;
+			albedoAtt.FinalLayout = Rhi::AttachmentLayout::ColorAttachment;
+
+			passDesc.Attachments = { color, entityId, gbuffer, albedoAtt, depth };
 			Rhi::SubpassDesc subpass;
 			subpass.ColorAttachments = {
 				{ 0, Rhi::AttachmentLayout::ColorAttachment },
-				{ 1, Rhi::AttachmentLayout::ColorAttachment }
+				{ 1, Rhi::AttachmentLayout::ColorAttachment },
+				{ 2, Rhi::AttachmentLayout::ColorAttachment },
+				{ 3, Rhi::AttachmentLayout::ColorAttachment }
 			};
-			subpass.DepthStencilAttachment = { 2, Rhi::AttachmentLayout::DepthStencilAttachment };
+			subpass.DepthStencilAttachment = { 4, Rhi::AttachmentLayout::DepthStencilAttachment };
 
 			if (multisampled)
 			{
 				Rhi::RenderPassAttachment colorResolve;
-				colorResolve.Format = Rhi::Format::R8G8B8A8_UNORM;
+				colorResolve.Format = Rhi::Format::R16G16B16A16_SFLOAT;
 				colorResolve.Samples = Rhi::SampleCount::Count1;
 				colorResolve.Load = Rhi::LoadOp::DontCare;
 				colorResolve.Store = Rhi::StoreOp::Store;
@@ -112,9 +130,27 @@ namespace World
 				entityResolve.InitialLayout = Rhi::AttachmentLayout::ColorAttachment;
 				entityResolve.FinalLayout = Rhi::AttachmentLayout::ColorAttachment;
 
+				Rhi::RenderPassAttachment gbufferResolve;
+				gbufferResolve.Format = Rhi::Format::R16G16B16A16_SFLOAT;
+				gbufferResolve.Samples = Rhi::SampleCount::Count1;
+				gbufferResolve.Load = Rhi::LoadOp::DontCare;
+				gbufferResolve.Store = Rhi::StoreOp::Store;
+				gbufferResolve.InitialLayout = Rhi::AttachmentLayout::ColorAttachment;
+				gbufferResolve.FinalLayout = Rhi::AttachmentLayout::ColorAttachment;
+
+				Rhi::RenderPassAttachment albedoResolve;
+				albedoResolve.Format = Rhi::Format::R8G8B8A8_UNORM;
+				albedoResolve.Samples = Rhi::SampleCount::Count1;
+				albedoResolve.Load = Rhi::LoadOp::DontCare;
+				albedoResolve.Store = Rhi::StoreOp::Store;
+				albedoResolve.InitialLayout = Rhi::AttachmentLayout::ColorAttachment;
+				albedoResolve.FinalLayout = Rhi::AttachmentLayout::ColorAttachment;
+
 				passDesc.Attachments.push_back(colorResolve);
 				passDesc.Attachments.push_back(entityResolve);
-				subpass.ResolveAttachments = { 3, 4 };
+				passDesc.Attachments.push_back(gbufferResolve);
+				passDesc.Attachments.push_back(albedoResolve);
+				subpass.ResolveAttachments = { 5, 6, 7, 8 };
 			}
 
 			passDesc.Subpasses = { subpass };

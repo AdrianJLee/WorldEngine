@@ -1,0 +1,23 @@
+ChunkID: 0
+Entity:
+  World::UUIDComponent:
+    ID:
+      m_UUID: 992000000000000008
+  World::TagComponent:
+    Tag: "East Alcove Cool GI Probe Volume"
+  World::TransformComponent:
+    Location: [13.5, 2.5, -1.5]
+    Rotation: [0, 0, 0, 1]
+    Scale: [1.0, 1.0, 1.0]
+  World::GIProbeVolumeComponent:
+    Extents: [4.0, 3.5, 5.0]
+    BlendDistance: 3.0
+    SkyBounceTint: [0.72, 0.88, 1.0]
+    BounceIntensity: 1.10
+    GroundBounceColor: [0.18, 0.58, 0.30]
+    GridCountX: 3
+    GridCountY: 2
+    GridCountZ: 3
+    Flags: 7
+  World::LevelEntityComponent:
+    DataLayerMask: 2

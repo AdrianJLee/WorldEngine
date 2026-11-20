@@ -1,0 +1,16 @@
+Id: GlobalIlluminationShowcase
+Name: 3D Global Illumination (Sky SH + GI Probes) & GGX PBR Showcase
+GridCellSize: 64
+DataLayers:
+  - Mask: 1
+    Name: Architecture_And_Cornell_Walls
+    DefaultActive: true
+  - Mask: 2
+    Name: GI_Irradiance_Probe_Volumes
+    DefaultActive: true
+  - Mask: 4
+    Name: GGX_PBR_Material_Gallery
+    DefaultActive: true
+  - Mask: 8
+    Name: Dynamic_Lights_And_Atmosphere
+    DefaultActive: true

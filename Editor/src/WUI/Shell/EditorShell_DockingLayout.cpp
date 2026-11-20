@@ -1,4 +1,5 @@
 #include "EditorShell_Internal.h"
+#include "World/Renderer/GIProbeSolver.h"
 #include "World/Core/Utf8.h"
 
 namespace World
@@ -248,6 +249,26 @@ void EditorShell::ResetLayout(Wui::WuiContext& ctx){
 
 void EditorShell::OnRender(Wui::WuiContext& ctx){
 		PollMcpSetup();
+		{
+			GIBakeStatus giStatus;
+			if (GIProbeSolver::ConsumeCompletedManualNotification(giStatus))
+			{
+				char skyBuf[32] = {};
+				char msBuf[32] = {};
+				std::snprintf(skyBuf, sizeof(skyBuf), "%.1f", std::clamp(giStatus.AverageSkyVisibility, 0.0f, 1.0f) * 100.0f);
+				std::snprintf(msBuf, sizeof(msBuf), "%.1f", giStatus.LastDurationMs);
+				PushNotice(Wui::TrFormat(
+					"notice.giprobe.rebuild_done",
+					"GI probes rebuilt (#{gen}): {probes} probes ({rays} rays), sky visibility {sky}%, {ms} ms",
+					{
+						{ "gen", std::to_string(giStatus.Generation) },
+						{ "probes", std::to_string(giStatus.ProbeCount) },
+						{ "rays", std::to_string(giStatus.RaysPerProbe) },
+						{ "sky", skyBuf },
+						{ "ms", msBuf }
+					}));
+			}
+		}
 		m_Ctx = &ctx;
 		const glm::vec2 shellViewport = ctx.ViewportSize();
 		if (shellViewport.x <= 0.0f || shellViewport.y <= 0.0f)

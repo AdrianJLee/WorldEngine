@@ -111,6 +111,11 @@ namespace
 		{ "World::BiomePCGComponent",              48 },
 		{ "World::BehaviorTreeComponent",            64 },
 		{ "World::FoliageInteractionComponent",     32 },
+		{ "World::GIProbeVolumeComponent",          48 },
+		{ "World::LightingSettingsComponent",       64 },
+		{ "World::ReflectionProbeComponent",        64 },
+		{ "World::AreaLightComponent",              48 },
+		{ "World::VolumetricFogComponent",          64 },
 	};
 
 

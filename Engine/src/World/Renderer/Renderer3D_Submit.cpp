@@ -96,7 +96,10 @@ bool CreateEnginePipelines(State& state, Rhi::FrontFace frontFace, Rhi::SampleCo
 			blend.AlphaOp = Rhi::BlendOp::Add;
 			Rhi::BlendAttachmentState idBlend;
 			idBlend.BlendEnable = false;
-			transparentDesc.Blends = { blend, idBlend };
+			Rhi::BlendAttachmentState gbufferBlend;
+			gbufferBlend.BlendEnable = false;
+			gbufferBlend.ColorWriteMask = 0;
+			transparentDesc.Blends = { blend, idBlend, gbufferBlend, gbufferBlend };
 
 			Rhi::PipelineDesc shadowPipelineDesc = pipelineDesc;
 			shadowPipelineDesc.Shader = createShader("assets/shaders/Renderer3D_Shadow.slang",

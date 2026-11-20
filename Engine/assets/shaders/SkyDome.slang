@@ -1,4 +1,4 @@
-﻿// ============================================================================
+// ============================================================================
 // WorldEngine Sky Dome & Celestial Atmosphere Shader (SkyDome.slang)
 // High-Fidelity Celestial Atmosphere, Physically-Proportioned Sun Disc & Focused Corona,
 // Dual-Layer Multi-Octave Fluffy Cumulus & Cirrus Clouds with Silver-Lining & Optical Scattering.
@@ -21,6 +21,8 @@ struct PS_OUTPUT
 {
     [[vk::location(0)]] float4 Color : SV_Target0;
     [[vk::location(1)]] int EntityID : SV_Target1;
+    [[vk::location(2)]] float4 GBuffer : SV_Target2;
+    [[vk::location(3)]] float4 Albedo : SV_Target3;
 };
 
 [[vk::binding(0, 0)]] cbuffer CameraUniforms
@@ -28,7 +30,7 @@ struct PS_OUTPUT
     float4x4 u_ViewProjection;
 };
 
-[[vk::binding(0, 1)]] cbuffer SkyUniforms
+[[vk::binding(5, 1)]] cbuffer SkyUniforms
 {
     float4x4 u_InvViewProjection;
     float4 u_SkyZenithColor;
@@ -230,7 +232,19 @@ PS_OUTPUT PSMain(VS_OUTPUT input)
         }
     }
     
-    output.Color = float4(skyColor, 1.0f);
+    if (u_CameraPosition.w > 1.5f)
+    {
+        // Convert sRGB-authored atmospheric palette to linear HDR radiance while preserving bright sun disc bloom energy
+        float3 safeSky = max(skyColor, float3(0.0f, 0.0f, 0.0f));
+        float3 linearSky = pow(min(safeSky, float3(1.0f, 1.0f, 1.0f)), 2.2f) + max(safeSky - float3(1.0f, 1.0f, 1.0f), float3(0.0f, 0.0f, 0.0f)) * 2.2f;
+        output.Color = float4(linearSky, 1.0f);
+    }
+    else
+    {
+        output.Color = float4(skyColor, 1.0f);
+    }
     output.EntityID = -1;
+    output.GBuffer = float4(0.0f, 0.0f, 0.0f, -1.0f);
+    output.Albedo = float4(0.0f, 0.0f, 0.0f, 0.0f);
     return output;
 }
