@@ -38,7 +38,8 @@ To streamline level creation and eliminate 3~5 granular tool roundtrips per enti
   - Parameters: `name`, `texture`, `location` (`x,y,z`), `scale` (`sx,sy,1`), `color` (hex), `sorting_order` (int), `collider` (`true`|`false`).
 - **`scene.spawn_tilemap2d`**: Creates an instant 2D tilemap chunk entity with TilemapComponent and auto-synthesized collision.
   - Parameters: `name`, `width`, `height`, `cell_size`, `atlas`, `fill_tile`, `border_tile`.
-- **`scene.spawn_light`**: Creates an instant 3D or 2D lighting entity.
+- **`scene.spawn_light`**: Creates an instant 3D or 2D lighting/environment entity in one step:
+  - `type`: `"directional"` (sun light with `direction` & `cast_shadow`), `"point"` (omnidirectional with `radius`), `"spot"` (cone with `angles` "inner,outer" & `radius`), `"area"` (emissive panel with `dimensions` "w,h" & `shape` rect/disk/tube), `"reflection_probe"` (PMREM specular with `extents` "x,y,z" & `blend_distance`), `"gi_probe"` (3D DDGI volume with `extents`, `blend_distance`, `grid` "x,y,z"), `"volumetric_fog"` (3D Froxel fog with `density`, `anisotropy`, `radius`), `"lighting_settings"` (HDR exposure, GTAO, bloom), `"point2d"`, `"global2d"`, or `"ambient"`.
   - Parameters: `name`, `type` (`point`|`directional`|`spot`|`point2d`|`global2d`), `location` (`x,y,z`), `color` (hex), `intensity`, `radius`.
 
 ## 4. Dynamic Tool Groups (`manage_tools`)

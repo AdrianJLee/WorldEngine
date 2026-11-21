@@ -201,6 +201,20 @@ int main()
 			{ { "name", "DungeonGrid" }, { "width", "12" }, { "height", "8" }, { "cell_size", "1.0" }, { "fill_tile", "1" }, { "border_tile", "2" } }, out));
 		CHECK(dispatch("scene.spawn_light",
 			{ { "name", "Torch2D" }, { "type", "point2d" }, { "location", "2,3,0" }, { "color", "#F59E0BFF" }, { "intensity", "2.5" }, { "radius", "8.0" } }, out));
+		CHECK(dispatch("scene.spawn_light",
+			{ { "name", "Sun3D" }, { "type", "directional" }, { "color", "#FFF8E7FF" }, { "intensity", "1.5" }, { "direction", "-0.4,-0.9,0.3" }, { "cast_shadow", "true" } }, out));
+		CHECK(dispatch("scene.spawn_light",
+			{ { "name", "StreetSpot" }, { "type", "spot" }, { "location", "0,6,2" }, { "color", "#FED7AAFF" }, { "intensity", "3.0" }, { "radius", "18.0" }, { "angles", "25,45" }, { "cast_shadow", "true" } }, out));
+		CHECK(dispatch("scene.spawn_light",
+			{ { "name", "WindowSoftbox" }, { "type", "area" }, { "location", "3,2,0" }, { "color", "#E0F2FEFF" }, { "intensity", "6.0" }, { "dimensions", "3.5,2.0" }, { "shape", "rect" }, { "cast_shadow", "true" } }, out));
+		CHECK(dispatch("scene.spawn_light",
+			{ { "name", "CourtyardReflection" }, { "type", "reflection_probe" }, { "location", "0,3,0" }, { "extents", "16,8,16" }, { "blend_distance", "3.0" }, { "intensity", "1.0" } }, out));
+		CHECK(dispatch("scene.spawn_light",
+			{ { "name", "IndoorGI" }, { "type", "gi_probe" }, { "location", "0,4,0" }, { "extents", "24,10,24" }, { "blend_distance", "4.0" }, { "grid", "8,4,8" }, { "intensity", "1.25" } }, out));
+		CHECK(dispatch("scene.spawn_light",
+			{ { "name", "AtmosphereFog" }, { "type", "volumetric_fog" }, { "location", "0,0,0" }, { "color", "#E2E8F0FF" }, { "density", "0.02" }, { "radius", "90.0" }, { "anisotropy", "0.65" } }, out));
+		CHECK(dispatch("scene.spawn_light",
+			{ { "name", "CinematicTone" }, { "type", "lighting_settings" }, { "exposure", "0.2" }, { "ao_intensity", "1.2" }, { "bloom_intensity", "0.08" } }, out));
 
 		CHECK(dispatch("scene.save", {}, out));
 		CHECK(fs::exists(tempProj / "assets" / "tilemaps" / "DungeonGrid.wtilemap"));
@@ -221,6 +235,27 @@ int main()
 
 		CHECK(dispatch("scene.get", { { "name", "Torch2D" } }, out));
 		CHECK(out.find("World::PointLight2DComponent") != std::string::npos);
+
+		CHECK(dispatch("scene.get", { { "name", "Sun3D" } }, out));
+		CHECK(out.find("World::DirectionalLightComponent") != std::string::npos);
+
+		CHECK(dispatch("scene.get", { { "name", "StreetSpot" } }, out));
+		CHECK(out.find("World::SpotLight3DComponent") != std::string::npos);
+
+		CHECK(dispatch("scene.get", { { "name", "WindowSoftbox" } }, out));
+		CHECK(out.find("World::AreaLightComponent") != std::string::npos);
+
+		CHECK(dispatch("scene.get", { { "name", "CourtyardReflection" } }, out));
+		CHECK(out.find("World::ReflectionProbeComponent") != std::string::npos);
+
+		CHECK(dispatch("scene.get", { { "name", "IndoorGI" } }, out));
+		CHECK(out.find("World::GIProbeVolumeComponent") != std::string::npos);
+
+		CHECK(dispatch("scene.get", { { "name", "AtmosphereFog" } }, out));
+		CHECK(out.find("World::VolumetricFogComponent") != std::string::npos);
+
+		CHECK(dispatch("scene.get", { { "name", "CinematicTone" } }, out));
+		CHECK(out.find("World::LightingSettingsComponent") != std::string::npos);
 	}
 
 	SceneAuthoring::Get().Close();

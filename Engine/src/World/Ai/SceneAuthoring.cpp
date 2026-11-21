@@ -1045,8 +1045,8 @@ namespace World::Ai
 				return true;
 			});
 
-		addWrite("scene.spawn_light", "Create a 2D or 3D light entity ('directional', 'point', 'ambient', 'point2d', 'global2d') in one step.",
-			R"raw({"type":"object","properties":{"name":{"type":"string"},"type":{"type":"string"},"location":{"type":"string"},"color":{"type":"string"},"intensity":{"type":"string"},"radius":{"type":"string"}}})raw",
+				addWrite("scene.spawn_light", "Create a 2D or 3D light or environment entity ('directional', 'point', 'spot', 'area', 'reflection_probe', 'gi_probe', 'volumetric_fog', 'lighting_settings', 'point2d', 'global2d', 'ambient') in one step.",
+			R"raw({"type":"object","properties":{"name":{"type":"string"},"type":{"type":"string","description":"directional, point, spot, area, reflection_probe, gi_probe, volumetric_fog, lighting_settings, point2d, global2d, ambient"},"location":{"type":"string","description":"Position 'x,y,z'"},"direction":{"type":"string","description":"Orientation 'x,y,z' for directional or spot light"},"color":{"type":"string","description":"Hex or rgba color"},"intensity":{"type":"string","description":"Radiance, bounce, or intensity multiplier"},"radius":{"type":"string","description":"Radius or range in meters"},"cast_shadow":{"type":"string","description":"Whether to cast shadows ('true'/'false')"},"angles":{"type":"string","description":"inner,outer cone angles in degrees for spot light"},"dimensions":{"type":"string","description":"width,height in meters for area light"},"shape":{"type":"string","description":"rect, disk, or tube for area light"},"extents":{"type":"string","description":"x,y,z half-extents in meters for reflection or GI probe"},"blend_distance":{"type":"string","description":"Boundary smooth falloff margin in meters for probes"},"grid":{"type":"string","description":"grid resolution 'x,y,z' for GI probe volume"},"density":{"type":"string","description":"Base density for volumetric fog"},"anisotropy":{"type":"string","description":"Phase anisotropy [-1..1] for volumetric fog"},"exposure":{"type":"string","description":"EV compensation in stops [-6..6] for lighting settings"}}})raw",
 			[parseHexColorVec4](const std::map<std::string, std::string>& args, std::string& result, std::string& error)
 			{
 				auto& self = SceneAuthoring::Get();
@@ -1064,6 +1064,14 @@ namespace World::Ai
 				float radius = 10.0f;
 				if (!Arg(args, "intensity").empty()) { try { intensity = std::stof(Arg(args, "intensity")); } catch (...) {} }
 				if (!Arg(args, "radius").empty()) { try { radius = std::stof(Arg(args, "radius")); } catch (...) {} }
+
+				auto parseBool = [](const std::string& val, bool defaultVal) -> bool {
+					if (val.empty()) return defaultVal;
+					std::string s = val;
+					for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+					return s == "true" || s == "1" || s == "yes" || s == "on";
+				};
+				const std::string shadowArg = Arg(args, "cast_shadow");
 
 				Scene* scene = self.GetScene();
 				Entity entity = scene->CreateEntityShell(name);
@@ -1087,6 +1095,87 @@ namespace World::Ai
 					pl.Color = glm::vec3(col);
 					pl.Intensity = intensity;
 					pl.Range = radius;
+					if (!shadowArg.empty()) pl.CastShadow = parseBool(shadowArg, pl.CastShadow);
+				}
+				else if (type == "spot")
+				{
+					auto& sl = entity.AddComponent<SpotLight3DComponent>();
+					sl.Color = glm::vec3(col);
+					sl.Intensity = intensity;
+					if (!Arg(args, "radius").empty()) sl.Range = radius;
+					if (!shadowArg.empty()) sl.CastShadow = parseBool(shadowArg, sl.CastShadow);
+					if (!Arg(args, "angles").empty())
+					{
+						float inner = 20.0f, outer = 35.0f;
+						if (std::sscanf(Arg(args, "angles").c_str(), "%f,%f", &inner, &outer) >= 1)
+						{
+							sl.InnerConeAngle = inner;
+							sl.OuterConeAngle = (outer > inner ? outer : inner + 5.0f);
+						}
+					}
+				}
+				else if (type == "area")
+				{
+					auto& al = entity.AddComponent<AreaLightComponent>();
+					al.Color = glm::vec3(col);
+					al.Intensity = (!Arg(args, "intensity").empty() ? intensity : 4.0f);
+					if (!Arg(args, "radius").empty()) al.Range = radius;
+					if (!shadowArg.empty()) al.SetCastShadow(parseBool(shadowArg, al.CastsShadow()));
+					if (!Arg(args, "dimensions").empty())
+					{
+						float w = 2.0f, h = 2.0f;
+						if (std::sscanf(Arg(args, "dimensions").c_str(), "%f,%f", &w, &h) >= 2)
+						{
+							al.Width = w;
+							al.Height = h;
+						}
+					}
+					std::string shape = Arg(args, "shape");
+					for (char& c : shape) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+					if (shape == "disk") al.Shape = 1;
+					else if (shape == "tube") al.Shape = 2;
+					else al.Shape = 0;
+				}
+				else if (type == "reflection_probe" || type == "probe")
+				{
+					auto& rp = entity.AddComponent<ReflectionProbeComponent>();
+					rp.Intensity = intensity;
+					if (!Arg(args, "extents").empty()) ParseVec3(Arg(args, "extents"), rp.Extents);
+					if (!Arg(args, "radius").empty()) rp.Extents = glm::vec3(radius);
+					if (!Arg(args, "blend_distance").empty()) { try { rp.BlendDistance = std::stof(Arg(args, "blend_distance")); } catch (...) {} }
+				}
+				else if (type == "gi_probe" || type == "ddgi")
+				{
+					auto& gp = entity.AddComponent<GIProbeVolumeComponent>();
+					gp.BounceIntensity = intensity;
+					if (!Arg(args, "extents").empty()) ParseVec3(Arg(args, "extents"), gp.Extents);
+					if (!Arg(args, "radius").empty()) gp.Extents = glm::vec3(radius);
+					if (!Arg(args, "blend_distance").empty()) { try { gp.BlendDistance = std::stof(Arg(args, "blend_distance")); } catch (...) {} }
+					if (!Arg(args, "grid").empty())
+					{
+						float gx = 6, gy = 4, gz = 6;
+						if (std::sscanf(Arg(args, "grid").c_str(), "%f,%f,%f", &gx, &gy, &gz) >= 3)
+						{
+							gp.GridCountX = static_cast<uint8_t>(std::clamp(static_cast<int>(gx), 2, 16));
+							gp.GridCountY = static_cast<uint8_t>(std::clamp(static_cast<int>(gy), 2, 16));
+							gp.GridCountZ = static_cast<uint8_t>(std::clamp(static_cast<int>(gz), 2, 16));
+						}
+					}
+				}
+				else if (type == "volumetric_fog" || type == "fog")
+				{
+					auto& vf = entity.AddComponent<VolumetricFogComponent>();
+					vf.ScatteringColor = glm::vec3(col);
+					if (!Arg(args, "density").empty()) { try { vf.Density = std::stof(Arg(args, "density")); } catch (...) {} }
+					if (!Arg(args, "radius").empty()) vf.MaxDistance = radius;
+					if (!Arg(args, "anisotropy").empty()) { try { vf.Anisotropy = std::stof(Arg(args, "anisotropy")); } catch (...) {} }
+				}
+				else if (type == "lighting_settings" || type == "hdr" || type == "postprocess")
+				{
+					auto& ls = entity.AddComponent<LightingSettingsComponent>();
+					if (!Arg(args, "exposure").empty()) { try { ls.ExposureEV = std::stof(Arg(args, "exposure")); } catch (...) {} }
+					if (!Arg(args, "ao_intensity").empty()) { try { ls.AoIntensity = std::stof(Arg(args, "ao_intensity")); } catch (...) {} }
+					if (!Arg(args, "bloom_intensity").empty()) { try { ls.BloomIntensity = std::stof(Arg(args, "bloom_intensity")); } catch (...) {} }
 				}
 				else if (type == "ambient")
 				{
@@ -1099,6 +1188,15 @@ namespace World::Ai
 					auto& dl = entity.AddComponent<DirectionalLightComponent>();
 					dl.Color = glm::vec3(col);
 					dl.Intensity = intensity;
+					if (!shadowArg.empty()) dl.CastShadow = parseBool(shadowArg, dl.CastShadow);
+					if (!Arg(args, "direction").empty())
+					{
+						glm::vec3 dir { -0.85f, -0.15f, -0.5f };
+						if (ParseVec3(Arg(args, "direction"), dir) && glm::length(dir) > 1e-4f)
+						{
+							dl.Direction = glm::normalize(dir);
+						}
+					}
 				}
 				self.MarkDirty();
 				result = EntitySummary(*scene, static_cast<entt::entity>(entity)).Dump();

@@ -120,4 +120,4 @@ Available groups: `core`, `scene`, `asset`, `playtest`, `vfx`, `audio`, `navmesh
 - `scene.spawn_whitebox`: Transform, MeshRenderer, material color, and collider for cube/sphere/cylinder/capsule/plane.
 - `scene.spawn_sprite2d`: sprite, sorting order, and optional Box2D collider.
 - `scene.spawn_tilemap2d`: tilemap chunk with atlas mapping and synthesized collision.
-- `scene.spawn_light`: point, directional, spot, point2d, and global2d lights.
+- `scene.spawn_light`: Next-gen 3D and 2D lights/environment: `directional`, `point`, `spot` (cone angles & PCSS), `area` (Rect/Disk/Tube softbox), `reflection_probe` (PMREM box projection), `gi_probe` (DDGI irradiance volume), `volumetric_fog` (3D Froxel media & god rays), `lighting_settings` (HDR AgX/ACES, GTAO, TAA), `point2d`, and `global2d`.
