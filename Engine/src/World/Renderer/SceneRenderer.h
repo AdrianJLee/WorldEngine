@@ -113,12 +113,23 @@ namespace World
 		Rhi::Handle<Rhi::Texture> m_DepthMsaaTexture;
 		LightingPostProcessGraph m_LightingPostProcess;
 		uint32_t m_FrameCounter = 0;
+		glm::mat4 m_PrevUnjitteredViewProj { 1.0f };
+		glm::vec3 m_PrevCameraPos { 0.0f };
+		glm::vec3 m_PrevCameraForward { 0.0f, 0.0f, -1.0f };
+		glm::vec2 m_PrevJitterNdc { 0.0f, 0.0f };
+		bool m_HasPrevCameraState = false;
+		const Scene* m_LastTemporalScene = nullptr;
 		Rhi::Handle<Rhi::Buffer> m_CameraBuffers[kFramesInFlight];
 		Rhi::Handle<Rhi::Buffer> m_LightBuffers[kFramesInFlight];
 		Rhi::Handle<Rhi::Buffer> m_DynamicLightBuffers[kFramesInFlight];
 		Rhi::Handle<Rhi::Buffer> m_LocalShadowBuffers[kFramesInFlight];
 		Rhi::Handle<Rhi::Buffer> m_GIProbeVolumesBuffers[kFramesInFlight];
 		Rhi::Handle<Rhi::Buffer> m_GIProbeGridBuffers[kFramesInFlight];
+		Rhi::Handle<Rhi::Buffer> m_ClusterGridBuffers[kFramesInFlight];
+		Rhi::Handle<Rhi::DescriptorSetLayout> m_ClusterCullLayout;
+		Rhi::Handle<Rhi::Pipeline> m_ClusterCullPipeline;
+		Rhi::Handle<Rhi::Buffer> m_ClusterCullUbos[kFramesInFlight];
+		Rhi::Handle<Rhi::DescriptorSet> m_ClusterCullSets[kFramesInFlight];
 		Rhi::Handle<Rhi::DescriptorSet> m_GlobalDescriptorSets[kFramesInFlight];
 		GIBakeResult m_LastGIBake;
 		uint64_t m_LastGISceneHash = 0;
@@ -221,10 +232,35 @@ namespace World
 			glm::vec4 CloudColor;
 			glm::vec4 WindDriftTime;
 			glm::vec4 CameraPosition;
+			glm::vec4 PhysicalSkyParams;
 		};
 
 		void EnsureSkyDomeResources();
 		void RenderSkyDome(uint32_t slot, const glm::mat4& viewProjection, const glm::vec3& cameraPos, const struct WeatherAtmosphereParams& weather);
+		void RenderSkyDomeCustom(uint32_t slot, const glm::mat4& viewProjection, const glm::vec3& cameraPos,
+			const struct WeatherAtmosphereParams& weather,
+			const Rhi::Handle<Rhi::DescriptorSet>& globalSet,
+			const Rhi::Handle<Rhi::Buffer>& skyUbo,
+			const Rhi::Handle<Rhi::DescriptorSet>& skySet);
+		void EnsureProbeCaptureResources();
+		void DestroyProbeCaptureResources();
+
+		static constexpr uint32_t kProbeCaptureRes = 128;
+		std::array<Rhi::Handle<Rhi::Texture>, 6> m_ProbeFaceHdr;
+		Rhi::Handle<Rhi::Texture> m_ProbeCaptureEntity;
+		Rhi::Handle<Rhi::Texture> m_ProbeCaptureGBuffer;
+		Rhi::Handle<Rhi::Texture> m_ProbeCaptureAlbedo;
+		Rhi::Handle<Rhi::Texture> m_ProbeCaptureDepth;
+		std::array<Rhi::Handle<Rhi::Framebuffer>, 6> m_ProbeCaptureFbs;
+		Rhi::Handle<Rhi::Buffer> m_ProbeCameraBuffers[kFramesInFlight][6];
+		Rhi::Handle<Rhi::Buffer> m_ProbeLightBuffers[kFramesInFlight];
+		Rhi::Handle<Rhi::DescriptorSet> m_ProbeGlobalDescriptorSets[kFramesInFlight][6];
+		Rhi::Handle<Rhi::Buffer> m_ProbeSkyUniformBuffers[kFramesInFlight][6];
+		Rhi::Handle<Rhi::DescriptorSet> m_ProbeSkyDescriptorSets[kFramesInFlight][6];
+		uint64_t m_LastProbeCaptureHash = 0;
+		bool m_ProbeFacesReady = false;
+		uint32_t m_ProbeRealtimeFaceCursor = 0;
+		const Scene* m_LastProbeScene = nullptr;
 
 		Rhi::Handle<Rhi::Pipeline> m_SkyDomePipeline;
 		Rhi::Handle<Rhi::DescriptorSetLayout> m_SkyDescriptorSetLayout;
@@ -232,6 +268,7 @@ namespace World
 		Rhi::Handle<Rhi::Buffer> m_SkyUniformBuffers[kFramesInFlight];
 		Rhi::Handle<Rhi::Buffer> m_SkyVertexBuffer;
 		Rhi::Handle<Rhi::Buffer> m_SkyIndexBuffer;
+		Rhi::Handle<Rhi::Sampler> m_SkyLutSampler;
 	};
 }
 

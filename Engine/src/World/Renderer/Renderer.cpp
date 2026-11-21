@@ -1,4 +1,4 @@
-﻿#include "wldpch.h"
+#include "wldpch.h"
 #include "World/Renderer/Renderer.h"
 
 #include "World/Asset/ProjectManifest.h"
@@ -590,6 +590,8 @@ namespace World
 				Rhi::ShaderStageFlag(Rhi::ShaderStage::Fragment), 1 });
 			desc.Bindings.push_back({ 6, Rhi::DescriptorType::UniformBuffer,
 				Rhi::ShaderStageFlag(Rhi::ShaderStage::Vertex) | Rhi::ShaderStageFlag(Rhi::ShaderStage::Fragment), 1 });
+			desc.Bindings.push_back({ 7, Rhi::DescriptorType::StorageBuffer,
+				Rhi::ShaderStageFlag(Rhi::ShaderStage::Fragment), 1 });
 			desc.Bindings.push_back({ 12, Rhi::DescriptorType::StorageBuffer,
 				Rhi::ShaderStageFlag(Rhi::ShaderStage::Fragment), 1 });
 			desc.Bindings.push_back({ 13, Rhi::DescriptorType::CombinedImageSampler,

@@ -34,8 +34,8 @@ struct GpuLight
 
 [[vk::binding(6, 0)]] cbuffer LocalShadowUniforms
 {
-    float4x4 u_LocalShadowVPs[4];
-    float4 u_LocalShadowParams[4];
+    float4x4 u_LocalShadowVPs[16];
+    float4 u_LocalShadowParams[16];
 };
 
 [[vk::binding(1, 1)]] cbuffer ObjectUniforms
@@ -56,7 +56,7 @@ struct GpuLight
 float4x4 ResolveShadowVP(int slotIndex)
 {
     if (slotIndex >= 4)
-        return u_LocalShadowVPs[(uint)clamp(slotIndex - 4, 0, 3)];
+        return u_LocalShadowVPs[(uint)clamp(slotIndex - 4, 0, 15)];
     return u_ShadowViewProjections[(uint)clamp(slotIndex, 0, 3)];
 }
 

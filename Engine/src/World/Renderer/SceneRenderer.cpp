@@ -434,6 +434,50 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 		giGridDesc.DebugName = "SceneRenderer.GIProbeGridSSBO";
 
 		std::vector<GpuGIProbeVolume> zeroGiVols(GIProbeSolver::MaxProbeVolumes);
+		std::vector<glm::uvec4> zeroClusterGrid(Renderer3D::ClusterGridTotalUvec4, glm::uvec4(0u));
+
+		Rhi::BufferDesc clusterGridDesc;
+		clusterGridDesc.Size = Renderer3D::ClusterGridTotalBytes;
+		clusterGridDesc.Usage = Rhi::BufferUsageStorage;
+		clusterGridDesc.Memory = Rhi::MemoryHint::HostVisible;
+		clusterGridDesc.DebugName = "SceneRenderer.ClusterLightGridSSBO";
+
+		Rhi::BufferDesc clusterUboDesc;
+		clusterUboDesc.Size = sizeof(ClusterCullUniforms);
+		clusterUboDesc.Usage = Rhi::BufferUsageUniform;
+		clusterUboDesc.Memory = Rhi::MemoryHint::HostVisible;
+		clusterUboDesc.DebugName = "SceneRenderer.ClusterCullUBO";
+
+		{
+			Rhi::DescriptorSetLayoutDesc clDsl;
+			clDsl.Bindings.push_back({ 0, Rhi::DescriptorType::UniformBuffer, Rhi::ShaderStageFlag(Rhi::ShaderStage::Compute), 1 });
+			clDsl.Bindings.push_back({ 1, Rhi::DescriptorType::StorageBuffer, Rhi::ShaderStageFlag(Rhi::ShaderStage::Compute), 1 });
+			clDsl.Bindings.push_back({ 2, Rhi::DescriptorType::StorageBuffer, Rhi::ShaderStageFlag(Rhi::ShaderStage::Compute), 1 });
+			clDsl.DebugName = "SceneRenderer.ClusterCullLayout";
+			m_ClusterCullLayout = m_Device->CreateDescriptorSetLayout(clDsl);
+
+			Rhi::ShaderStageSource cs;
+			std::string csErr;
+			if (m_ClusterCullLayout && ShaderCompiler::TryCompileStage(Rhi::ShaderStage::Compute,
+				"assets/shaders/PostProcess/LightingClusterCull.slang", "CSMain", "cs_6_0", cs, &csErr))
+			{
+				Rhi::ShaderDesc sd;
+				sd.DebugName = "SceneRenderer.ClusterCullShader";
+				sd.Stages = { std::move(cs) };
+				if (auto shader = m_Device->CreateShader(sd))
+				{
+					Rhi::PipelineDesc pd;
+					pd.DebugName = "SceneRenderer.ClusterCullPipeline";
+					pd.Shader = shader;
+					pd.DescriptorSetLayouts = { m_ClusterCullLayout };
+					m_ClusterCullPipeline = m_Device->CreatePipeline(pd);
+				}
+			}
+			else if (!csErr.empty())
+			{
+				WLD_CORE_WARN("[SceneRenderer] ClusterCull compute shader unavailable (falling back to linear SSBO loop): {0}", csErr);
+			}
+		}
 
 		for (uint32_t slot = 0; slot < kFramesInFlight; ++slot)
 		{
@@ -443,9 +487,23 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 			m_LocalShadowBuffers[slot] = m_Device->CreateBuffer(localShadowDesc);
 			m_GIProbeVolumesBuffers[slot] = m_Device->CreateBuffer(giVolDesc);
 			m_GIProbeGridBuffers[slot] = m_Device->CreateBuffer(giGridDesc);
+			m_ClusterGridBuffers[slot] = m_Device->CreateBuffer(clusterGridDesc);
 			if (m_GIProbeVolumesBuffers[slot])
 				m_GIProbeVolumesBuffers[slot]->SetData(zeroGiVols.data(), zeroGiVols.size() * sizeof(GpuGIProbeVolume));
+			if (m_ClusterGridBuffers[slot])
+				m_ClusterGridBuffers[slot]->SetData(zeroClusterGrid.data(), zeroClusterGrid.size() * sizeof(glm::uvec4));
 			m_GIBakeUploaded[slot] = false;
+
+			if (m_ClusterCullLayout)
+			{
+				m_ClusterCullUbos[slot] = m_Device->CreateBuffer(clusterUboDesc);
+				m_ClusterCullSets[slot] = m_Device->CreateDescriptorSet(m_ClusterCullLayout);
+				std::vector<Rhi::DescriptorWrite> cWrites(3);
+				cWrites[0] = { 0, 0, Rhi::DescriptorType::UniformBuffer, m_ClusterCullUbos[slot], 0, 0, nullptr, nullptr };
+				cWrites[1] = { 1, 0, Rhi::DescriptorType::StorageBuffer, m_DynamicLightBuffers[slot], 0, 0, nullptr, nullptr };
+				cWrites[2] = { 2, 0, Rhi::DescriptorType::StorageBuffer, m_ClusterGridBuffers[slot], 0, 0, nullptr, nullptr };
+				m_ClusterCullSets[slot]->Update(cWrites);
+			}
 
 			m_GlobalDescriptorSets[slot] = m_Device->CreateDescriptorSet(
 				Renderer::GetGlobalDescriptorSetLayout());
@@ -457,7 +515,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 			writes.push_back(cameraWrite);
 			for (const Rhi::DescriptorWrite& extra : Renderer3D::MakeGlobalLightingWrites(
 				m_LightBuffers[slot], m_DynamicLightBuffers[slot], m_LocalShadowBuffers[slot],
-				m_GIProbeVolumesBuffers[slot], m_GIProbeGridBuffers[slot]))
+				m_GIProbeVolumesBuffers[slot], m_GIProbeGridBuffers[slot], m_ClusterGridBuffers[slot]))
 				writes.push_back(extra);
 			m_GlobalDescriptorSets[slot]->Update(writes);
 		}
@@ -485,6 +543,9 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 		m_WaterMeshCache.clear();
 		m_WaterModelMatrices.clear();
 		m_SkyDomePipeline = nullptr;
+		m_SkyLutSampler = nullptr;
+		m_ClusterCullPipeline = nullptr;
+		m_ClusterCullLayout = nullptr;
 		m_SkyVertexBuffer = nullptr;
 		m_SkyIndexBuffer = nullptr;
 		m_SkyDescriptorSetLayout = nullptr;
@@ -499,7 +560,10 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 			m_AsyncGIBakeRunning = false;
 			GIProbeSolver::SetBakingState(false, 1.0f);
 		}
+		DestroyProbeCaptureResources();
 		m_LightingPostProcess.Shutdown();
+		m_HasPrevCameraState = false;
+		m_LastTemporalScene = nullptr;
 		m_ActiveScene = nullptr;
 		m_HdrFramebuffer = nullptr;
 		m_HdrColorTexture = nullptr;
@@ -527,6 +591,9 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 			m_LocalShadowBuffers[slot] = nullptr;
 			m_GIProbeVolumesBuffers[slot] = nullptr;
 			m_GIProbeGridBuffers[slot] = nullptr;
+			m_ClusterGridBuffers[slot] = nullptr;
+			m_ClusterCullUbos[slot] = nullptr;
+			m_ClusterCullSets[slot] = nullptr;
 			m_GIBakeUploaded[slot] = false;
 			m_GlobalDescriptorSets[slot] = nullptr;
 			m_TimestampPools[slot] = nullptr;
@@ -1225,7 +1292,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 				position = glm::vec3(world->Matrix[3]);
 			else if (const auto* transform = reg.try_get<TransformComponent>(entity))
 				position = transform->Location;
-			pointLights.push_back({ light.Color, light.Intensity, position, light.Range });
+			pointLights.push_back({ light.Color, light.Intensity, position, light.Range, light.CastShadow });
 		}
 		std::vector<SpotLightData> spotLights;
 		for (auto entity : reg.view<SpotLight3DComponent>())
@@ -1441,10 +1508,29 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 		WLD_TRACE_SCOPE("Scene.Submit");
 		WLD_MEM_TAG("Renderer");
 		const auto sceneStart = std::chrono::steady_clock::now();
-		glm::mat4 viewProjection = camera.GetProjectionMatrix() * glm::inverse(cameraTransform);
+		const bool isVulkanBackend = (Renderer::GetBackendName() == "vulkan");
+		const LightingSettingsComponent lightingSettings = LightingPostProcessMath::ResolveActiveSettings(m_ActiveScene);
+		const glm::mat4 viewMat = glm::inverse(cameraTransform);
+		const glm::mat4 unjitteredAdaptedProj = AdaptViewProjectionForOffscreen(camera.GetProjectionMatrix(), isVulkanBackend);
+		const glm::mat4 unjitteredVP = unjitteredAdaptedProj * viewMat;
+
+		const bool applyTaaJitter = lightingSettings.IsEnabled() && lightingSettings.IsTaaEnabled() && (m_Samples == 1);
+		const glm::vec2 currJitterNdc = applyTaaJitter
+			? LightingPostProcessMath::ComputeHaltonJitter(m_FrameCounter, m_Width, m_Height)
+			: glm::vec2(0.0f);
+
+		glm::mat4 jitteredRawProj = camera.GetProjectionMatrix();
+		if (applyTaaJitter)
+		{
+			jitteredRawProj[2][0] += currJitterNdc.x;
+			jitteredRawProj[2][1] += currJitterNdc.y;
+		}
+		const Camera sceneCamera3D(jitteredRawProj);
+		const glm::mat4 jitteredAdaptedProj = AdaptViewProjectionForOffscreen(jitteredRawProj, isVulkanBackend);
+		glm::mat4 viewProjection = jitteredAdaptedProj * viewMat;
+
 		m_ActiveScene->EnsureWorldTransforms();
 		m_ActiveScene->EnsureAnimationAdvanced(Timestep(m_DeltaSeconds));
-		viewProjection = AdaptViewProjectionForOffscreen(viewProjection, Renderer::GetBackendName() == "vulkan");
 		const uint32_t slot = FrameSlot();
 		const double gpuMilliseconds = ReadGpuTiming(slot);
 		m_CameraBuffers[slot]->SetData(&viewProjection, sizeof(glm::mat4));
@@ -1715,7 +1801,6 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 			Renderer3D::ApplyShadowCascades(lightRig, cascadeVP, splits);
 		}
 
-		const LightingSettingsComponent lightingSettings = LightingPostProcessMath::ResolveActiveSettings(m_ActiveScene);
 		lightRig.Uniforms.CameraPositionAO.x = cameraPos.x;
 		lightRig.Uniforms.CameraPositionAO.y = cameraPos.y;
 		lightRig.Uniforms.CameraPositionAO.z = cameraPos.z;
@@ -1995,8 +2080,8 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 			shadowPassMilliseconds = std::chrono::duration<double, std::milli>(
 				std::chrono::steady_clock::now() - shadowStart).count();
 		}
-		// Real-Time SpotLight Shadow Atlas Pass (up to 4 x 1024x1024 shadow tiles in 2048x2048 atlas)
-		if (RenderSettings::ShadowsEnabled() && lightRig.SpotShadowCount > 0u && !draws.empty() && Renderer3D::GetLocalShadowFramebuffer())
+		// P2.3: Unified 4x4 (16-Tile) Real-Time Local Shadow Atlas Pass (SpotLights + 6-Face Omnidirectional PointLights)
+		if (RenderSettings::ShadowsEnabled() && lightRig.TotalLocalShadowTiles > 0u && !draws.empty() && Renderer3D::GetLocalShadowFramebuffer())
 		{
 			std::vector<Rhi::ClearValue> localClears(2);
 			localClears[1].IsDepthStencil = true;
@@ -2004,15 +2089,18 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 			m_CommandBuffers[slot]->BeginRenderPass(Renderer3D::GetShadowRenderPass(),
 				Renderer3D::GetLocalShadowFramebuffer(), localClears);
 			m_CommandBuffers[slot]->BindDescriptorSet(m_GlobalDescriptorSets[slot], 0);
-			Renderer3D::BeginShadowPass(m_CommandBuffers[slot]);
+			if (lightRig.ShadowCaster)
+				Renderer3D::BeginShadowSubPass(m_CommandBuffers[slot]);
+			else
+				Renderer3D::BeginShadowPass(m_CommandBuffers[slot]);
 
 			const float atlasFull = static_cast<float>(Renderer3D::GetLocalShadowMapSize());
-			const float tileSz = atlasFull * 0.5f;
-			const uint32_t spotCount = std::min(lightRig.SpotShadowCount, Renderer3D::MaxLocalShadowCasters);
-			for (uint32_t s = 0; s < spotCount; ++s)
+			const float tileSz = atlasFull * 0.25f;
+			const uint32_t tileCount = std::min(lightRig.TotalLocalShadowTiles, Renderer3D::MaxLocalShadowCasters);
+			for (uint32_t s = 0; s < tileCount; ++s)
 			{
-				const float qx = static_cast<float>(s % 2) * tileSz;
-				const float qy = static_cast<float>(s / 2) * tileSz;
+				const float qx = static_cast<float>(s % 4u) * tileSz;
+				const float qy = static_cast<float>(s / 4u) * tileSz;
 				m_CommandBuffers[slot]->SetViewport({ qx, qy, tileSz, tileSz, 0.0f, 1.0f });
 				m_CommandBuffers[slot]->SetScissor({ static_cast<int32_t>(qx), static_cast<int32_t>(qy),
 					static_cast<uint32_t>(tileSz), static_cast<uint32_t>(tileSz) });
@@ -2072,6 +2160,240 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 		hdrClears[4].IsDepthStencil = true;
 		hdrClears[4].DepthStencil.Depth = 1.0f;
 
+		// P2.4: Update Hillaire (2020) Physically-Based Multi-Scattering Sky Atmosphere LUTs
+		{
+			glm::vec3 physSunDir(0.3f, 0.7f, 0.5f);
+			glm::vec3 physSunCol(1.0f, 0.96f, 0.90f);
+			float physSunInt = 1.8f;
+			if (lightRig.Uniforms.LightCounts.x > 0u)
+			{
+				const glm::vec3 d(lightRig.Uniforms.Lights[0].DirectionRange);
+				if (glm::length(d) > 1e-5f)
+					physSunDir = -glm::normalize(d);
+				physSunCol = glm::vec3(lightRig.Uniforms.Lights[0].ColorIntensity);
+				physSunInt = std::max(0.15f, lightRig.Uniforms.Lights[0].ColorIntensity.a);
+			}
+			m_LightingPostProcess.UpdatePhysicalSkyAtmosphere(
+				m_CommandBuffers[slot], slot, physSunDir, physSunCol, physSunInt,
+				std::max(0.05f, cameraPos.y * 0.001f + 0.08f));
+		}
+
+		// P2.2: True 6-Face Linear HDR Reflection Probe Capture + GPU GGX PMREM Prefiltering
+		ResolvedReflectionProbe resolvedProbe;
+		const bool hasExplicitProbe = LightingPostProcessMath::ResolveDominantReflectionProbeEx(m_ActiveScene, cameraPos, resolvedProbe);
+		if (!hasExplicitProbe)
+		{
+			resolvedProbe.Center = cameraPos + glm::vec3(0.0f, 1.5f, 0.0f);
+			resolvedProbe.HalfExtents = glm::vec3(500.0f);
+			resolvedProbe.Rotation = glm::mat3(1.0f);
+			resolvedProbe.Tint = glm::vec3(1.0f);
+			resolvedProbe.SkyTint = glm::vec3(0.85f, 0.92f, 1.0f);
+			resolvedProbe.Intensity = 1.0f;
+			resolvedProbe.BoxProjectionWeight = 0.0f;
+			resolvedProbe.BlendWeight = 1.0f;
+			resolvedProbe.NearClip = 0.15f;
+			resolvedProbe.FarClip = 250.0f;
+			resolvedProbe.Resolution = static_cast<uint16_t>(kProbeCaptureRes);
+			resolvedProbe.RealtimeUpdate = false;
+			resolvedProbe.HasExplicitProbe = false;
+		}
+
+		bool capturedProbeThisFrame = false;
+		if (m_Samples == 1 && m_HdrRenderPass && lightingSettings.IsEnabled())
+		{
+			uint64_t probeHash = 14695981039346656037ull;
+			auto mixHash = [&](uint64_t v) { probeHash ^= v; probeHash *= 1099511628211ull; };
+			mixHash(static_cast<uint64_t>(draws.size()));
+			mixHash(static_cast<uint64_t>(lightRig.DynamicLights.size()));
+			mixHash(static_cast<uint64_t>(m_LastGISceneHash));
+			mixHash(static_cast<uint64_t>(std::llround(resolvedProbe.Center.x * 10.0f)));
+			mixHash(static_cast<uint64_t>(std::llround(resolvedProbe.Center.y * 10.0f)));
+			mixHash(static_cast<uint64_t>(std::llround(resolvedProbe.Center.z * 10.0f)));
+			if (lightRig.Uniforms.LightCounts.x > 0u)
+			{
+				mixHash(static_cast<uint64_t>(std::llround(lightRig.Uniforms.Lights[0].DirectionRange.x * 100.0f)));
+				mixHash(static_cast<uint64_t>(std::llround(lightRig.Uniforms.Lights[0].DirectionRange.y * 100.0f)));
+				mixHash(static_cast<uint64_t>(std::llround(lightRig.Uniforms.Lights[0].DirectionRange.z * 100.0f)));
+				mixHash(static_cast<uint64_t>(std::llround(lightRig.Uniforms.Lights[0].ColorIntensity.a * 100.0f)));
+			}
+
+			const bool manualRecapture = LightingPostProcessMath::ConsumeReflectionProbeRecaptureRequest();
+			const bool needFullCapture = !m_ProbeFacesReady || (m_LastProbeScene != m_ActiveScene) ||
+				(probeHash != m_LastProbeCaptureHash) || manualRecapture || !m_LightingPostProcess.HasPrefilteredEnv();
+			const bool needRealtimeFace = !needFullCapture && resolvedProbe.RealtimeUpdate;
+
+			if (needFullCapture || needRealtimeFace)
+			{
+				EnsureProbeCaptureResources();
+				if (m_ProbeCaptureFbs[0] && m_ProbeLightBuffers[slot])
+				{
+					// Probe capture uses SkyIrradianceSH[2].w = 2.0f so captured metallic surfaces keep first-bounce specular
+					LightUniforms probeLight = lightRig.Uniforms;
+					probeLight.CameraPositionAO.x = resolvedProbe.Center.x;
+					probeLight.CameraPositionAO.y = resolvedProbe.Center.y;
+					probeLight.CameraPositionAO.z = resolvedProbe.Center.z;
+					probeLight.SkyIrradianceSH[2].w = 2.0f;
+					m_ProbeLightBuffers[slot]->SetData(&probeLight, sizeof(LightUniforms));
+
+					// Gather up to 96 closest opaque draws to keep 6-face capture fast and within per-frame UBO budget
+					std::vector<uint32_t> probeDrawIndices;
+					probeDrawIndices.reserve(std::min<size_t>(draws.size(), 96u));
+					struct ProbeDrawCandidate { uint32_t Index; float DistSq; };
+					std::vector<ProbeDrawCandidate> candidates;
+					candidates.reserve(draws.size());
+					for (uint32_t di = 0; di < static_cast<uint32_t>(draws.size()); ++di)
+					{
+						const FrameMeshDraw& d = draws[di];
+						if (!d.MeshAsset || !d.Model || d.Transparent || d.Color.a < 0.99f)
+							continue;
+						const glm::vec3 pos = glm::vec3((*d.Model)[3]);
+						const glm::vec3 diff = pos - resolvedProbe.Center;
+						const float distSq = glm::dot(diff, diff);
+						// Skip tiny objects placed right on top of the probe eye
+						if (distSq < 0.04f)
+							continue;
+						candidates.push_back({ di, distSq });
+					}
+					if (candidates.size() > 96u)
+					{
+						std::nth_element(candidates.begin(), candidates.begin() + 96, candidates.end(),
+							[](const ProbeDrawCandidate& a, const ProbeDrawCandidate& b) { return a.DistSq < b.DistSq; });
+						candidates.resize(96u);
+					}
+					for (const auto& c : candidates)
+						probeDrawIndices.push_back(c.Index);
+
+					WeatherAtmosphereParams probeWeather {};
+					bool hasWeatherSky = false;
+					if (m_ActiveScene)
+					{
+						for (auto wEnt : m_ActiveScene->m_Registry.view<WeatherSystemComponent>())
+						{
+							(void)wEnt;
+							probeWeather = WeatherSystem::GetAtmosphereAt(*m_ActiveScene, resolvedProbe.Center);
+							hasWeatherSky = true;
+							break;
+						}
+					}
+
+					const glm::mat4 faceProj = glm::perspective(glm::radians(90.0f), 1.0f,
+						std::clamp(resolvedProbe.NearClip, 0.05f, 2.0f),
+						std::clamp(resolvedProbe.FarClip, 10.0f, 1000.0f));
+					const uint32_t faceStart = needFullCapture ? 0u : (m_ProbeRealtimeFaceCursor % 6u);
+					const uint32_t faceCount = needFullCapture ? 6u : 1u;
+
+					bool beganRenderer3D = false;
+					for (uint32_t fi = 0; fi < faceCount; ++fi)
+					{
+						const uint32_t face = (faceStart + fi) % 6u;
+						glm::vec3 fwd, up, right;
+						LightingPostProcessMath::GetReflectionProbeFaceBasis(face, fwd, up, right);
+						const glm::mat4 faceView = glm::lookAt(resolvedProbe.Center, resolvedProbe.Center + fwd, up);
+						const glm::mat4 faceVP = AdaptViewProjectionForOffscreen(faceProj * faceView, isVulkanBackend);
+
+						m_ProbeCameraBuffers[slot][face]->SetData(&faceVP, sizeof(glm::mat4));
+						m_CommandBuffers[slot]->BeginRenderPass(m_HdrRenderPass, m_ProbeCaptureFbs[face], hdrClears);
+						m_CommandBuffers[slot]->SetViewport({ 0.0f, 0.0f, static_cast<float>(kProbeCaptureRes), static_cast<float>(kProbeCaptureRes), 0.0f, 1.0f });
+						m_CommandBuffers[slot]->SetScissor({ 0, 0, kProbeCaptureRes, kProbeCaptureRes });
+						m_CommandBuffers[slot]->BindDescriptorSet(m_ProbeGlobalDescriptorSets[slot][face], 0);
+
+						if (hasWeatherSky)
+						{
+							RenderSkyDomeCustom(slot, faceVP, resolvedProbe.Center, probeWeather,
+								m_ProbeGlobalDescriptorSets[slot][face],
+								m_ProbeSkyUniformBuffers[slot][face],
+								m_ProbeSkyDescriptorSets[slot][face]);
+						}
+
+						if (!probeDrawIndices.empty())
+						{
+							if (!beganRenderer3D)
+							{
+								Renderer3D::BeginScene(faceVP, m_CommandBuffers[slot]);
+								beganRenderer3D = true;
+							}
+							else
+							{
+								Renderer3D::BeginSubPass(m_CommandBuffers[slot]);
+							}
+							for (uint32_t di : probeDrawIndices)
+							{
+								const FrameMeshDraw& draw = draws[di];
+								if (draw.SubmeshIndex == UINT32_MAX)
+								{
+									if (draw.MaterialAsset)
+										Renderer3D::Submit(draw.MeshAsset, draw.MaterialAsset, *draw.Model, -1);
+									else
+										Renderer3D::Submit(draw.MeshAsset, *draw.Model, draw.Color, -1);
+								}
+								else if (draw.MaterialAsset)
+									Renderer3D::SubmitSubmesh(draw.MeshAsset, draw.SubmeshIndex, draw.MaterialAsset, *draw.Model, -1);
+								else
+									Renderer3D::SubmitSubmesh(draw.MeshAsset, draw.SubmeshIndex, draw.Color, *draw.Model, -1);
+							}
+							Renderer3D::EndScene();
+						}
+
+						m_CommandBuffers[slot]->EndRenderPass();
+
+						Rhi::ResourceBarrier faceBarrier;
+						faceBarrier.Texture = m_ProbeFaceHdr[face];
+						faceBarrier.Before = Rhi::ResourceState::ColorAttachment;
+						faceBarrier.After = Rhi::ResourceState::ShaderReadOnly;
+						m_CommandBuffers[slot]->PipelineBarrier({ faceBarrier });
+					}
+
+					if (m_LightingPostProcess.PrefilterEnvironmentFaces(m_CommandBuffers[slot], slot, m_ProbeFaceHdr, kProbeCaptureRes))
+					{
+						m_ProbeFacesReady = true;
+						m_LastProbeCaptureHash = probeHash;
+						m_LastProbeScene = m_ActiveScene;
+						if (needRealtimeFace)
+							m_ProbeRealtimeFaceCursor = (m_ProbeRealtimeFaceCursor + 1u) % 6u;
+						LightingPostProcessMath::ReportReflectionProbeCaptured(kProbeCaptureRes);
+					}
+					capturedProbeThisFrame = beganRenderer3D;
+				}
+			}
+
+			// Signal 3D scene shaders to defer specular IBL to PostProcess PMREM + SSR (zero double-counting!)
+			if (m_LightingPostProcess.HasPrefilteredEnv())
+			{
+				lightRig.Uniforms.SkyIrradianceSH[2].w = 3.0f;
+				m_LightBuffers[slot]->SetData(&lightRig.Uniforms, sizeof(lightRig.Uniforms));
+			}
+		}
+
+		// P2.3: GPU Compute Clustered Forward+ 16x9x16 3D Frustum Light Culling
+		if (m_ClusterCullPipeline && m_ClusterCullSets[slot] && m_ClusterCullUbos[slot] && m_ClusterGridBuffers[slot] && !lightRig.DynamicLights.empty())
+		{
+			const glm::vec3 camFwdCluster = glm::length(glm::vec3(cameraTransform[2])) > 1e-5f
+				? -glm::normalize(glm::vec3(cameraTransform[2]))
+				: glm::vec3(0.0f, 0.0f, -1.0f);
+			ClusterCullUniforms cUbo;
+			cUbo.InvProjection = glm::inverse(unjitteredAdaptedProj);
+			cUbo.View = viewMat;
+			const float cNear = 0.1f;
+			const float cFar = 250.0f;
+			cUbo.DepthParams = glm::vec4(cNear, cFar, 1.0f / std::log(cFar / cNear), static_cast<float>(lightRig.DynamicLights.size()));
+			cUbo.ScreenParams = glm::vec4(
+				static_cast<float>(std::max(1u, m_Width)), static_cast<float>(std::max(1u, m_Height)),
+				1.0f / static_cast<float>(std::max(1u, m_Width)), 1.0f / static_cast<float>(std::max(1u, m_Height)));
+			cUbo.GridParams = glm::uvec4(Renderer3D::ClusterGridX, Renderer3D::ClusterGridY, Renderer3D::ClusterGridZ, 1u);
+			cUbo.CamForward = glm::vec4(camFwdCluster, 0.0f);
+			m_ClusterCullUbos[slot]->SetData(&cUbo, sizeof(ClusterCullUniforms));
+
+			m_CommandBuffers[slot]->BindPipeline(m_ClusterCullPipeline);
+			m_CommandBuffers[slot]->BindDescriptorSet(m_ClusterCullSets[slot], 0);
+			m_CommandBuffers[slot]->Dispatch(Renderer3D::ClusterGridX / 4u, Renderer3D::ClusterGridY / 3u, Renderer3D::ClusterGridZ / 4u);
+
+			Rhi::ResourceBarrier clBarrier;
+			clBarrier.Buffer = m_ClusterGridBuffers[slot];
+			clBarrier.Before = Rhi::ResourceState::General;
+			clBarrier.After = Rhi::ResourceState::ShaderReadOnly;
+			m_CommandBuffers[slot]->PipelineBarrier({ clBarrier });
+		}
+
 		m_CommandBuffers[slot]->BeginRenderPass(m_HdrRenderPass, m_HdrFramebuffer, hdrClears);
 		m_CommandBuffers[slot]->SetViewport({ 0, 0, static_cast<float>(m_Width), static_cast<float>(m_Height) });
 		m_CommandBuffers[slot]->SetScissor({ 0, 0, m_Width, m_Height });
@@ -2095,7 +2417,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 				m_DebugCube = Mesh::CreateUnitCube(1.0f);
 			if (m_DebugCube)
 			{
-				Renderer3D::BeginScene(viewProjection, m_CommandBuffers[slot]);
+				if (capturedProbeThisFrame) Renderer3D::BeginSubPass(m_CommandBuffers[slot]); else Renderer3D::BeginScene(viewProjection, m_CommandBuffers[slot]);
 				const glm::mat4 model = glm::translate(glm::mat4(1.0f), glm::vec3(0.78f, 0.62f, 0.0f))
 					* glm::rotate(glm::mat4(1.0f), glm::radians(35.0f), glm::vec3(0.0f, 1.0f, 0.0f))
 					* glm::rotate(glm::mat4(1.0f), glm::radians(22.0f), glm::vec3(1.0f, 0.0f, 0.0f))
@@ -2109,7 +2431,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 			if (!draws.empty())
 			{
 
-				Renderer3D::BeginScene(viewProjection, m_CommandBuffers[slot]);
+				if (capturedProbeThisFrame) Renderer3D::BeginSubPass(m_CommandBuffers[slot]); else Renderer3D::BeginScene(viewProjection, m_CommandBuffers[slot]);
 				struct BatchKey
 				{
 					const Mesh* MeshPtr = nullptr;
@@ -2270,21 +2592,35 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 		}
 
 		// 3D Terrain and Foliage render inside the Linear HDR + GBuffer Scene Pass
-		RenderTerrain(camera, cameraTransform);
-		RenderFoliage(camera, cameraTransform);
+		RenderTerrain(sceneCamera3D, cameraTransform);
+		RenderFoliage(sceneCamera3D, cameraTransform);
 		m_CommandBuffers[slot]->EndRenderPass();
 
 		// Execute Post-Lighting HDR Render Graph: GTAO + Contact Shadows -> Bilateral Denoise -> 5-Mip Dual-Kawase Bloom -> AgX/ACES Composite
 		{
-			const bool isVulkan = (Renderer::GetBackendName() == "vulkan");
-			const glm::mat4 adaptedProj = AdaptViewProjectionForOffscreen(camera.GetProjectionMatrix(), isVulkan);
-			const glm::mat4 viewMat = glm::inverse(cameraTransform);
+			const bool isVulkan = isVulkanBackend;
+			const glm::vec3 camForward = glm::length(glm::vec3(cameraTransform[2])) > 1e-5f
+				? -glm::normalize(glm::vec3(cameraTransform[2]))
+				: glm::vec3(0.0f, 0.0f, -1.0f);
+			const bool cameraTeleported = !m_HasPrevCameraState ||
+				(m_LastTemporalScene != m_ActiveScene) ||
+				(glm::distance(cameraPos, m_PrevCameraPos) > 5.0f) ||
+				(glm::dot(camForward, m_PrevCameraForward) < 0.70f);
+			const glm::mat4 prevVP = cameraTeleported ? unjitteredVP : m_PrevUnjitteredViewProj;
 
 			PostLightingUniforms postUbo;
-			postUbo.Projection = adaptedProj;
-			postUbo.InvProjection = glm::inverse(adaptedProj);
+			postUbo.Projection = jitteredAdaptedProj;
+			postUbo.InvProjection = glm::inverse(jitteredAdaptedProj);
 			postUbo.View = viewMat;
 			postUbo.InvView = cameraTransform;
+			postUbo.PrevViewProj = prevVP;
+			postUbo.UnjitteredViewProj = unjitteredVP;
+			postUbo.TemporalParams = glm::vec4(currJitterNdc.x, currJitterNdc.y, m_PrevJitterNdc.x, m_PrevJitterNdc.y);
+			postUbo.ExposureTemporalCtrl = glm::vec4(
+				lightingSettings.AutoExposureSpeed,
+				std::clamp(m_DeltaSeconds > 0.0f ? m_DeltaSeconds : 0.016f, 0.001f, 0.25f),
+				0.10f,
+				cameraTeleported ? 0.0f : 1.0f);
 			postUbo.ScreenParams = glm::vec4(
 				static_cast<float>(m_Width), static_cast<float>(m_Height),
 				1.0f / static_cast<float>(std::max(1u, m_Width)),
@@ -2338,8 +2674,13 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 				static_cast<uint32_t>(lightingSettings.Flags),
 				static_cast<uint32_t>(lightingSettings.DebugView));
 
-			LightingPostProcessMath::ResolveDominantReflectionProbe(
-				m_ActiveScene, cameraPos, postUbo.ProbeTintIntensity, postUbo.ProbeSkyParams);
+			postUbo.ProbeTintIntensity = glm::vec4(resolvedProbe.Tint, resolvedProbe.Intensity);
+			postUbo.ProbeSkyParams = glm::vec4(resolvedProbe.SkyTint, resolvedProbe.BoxProjectionWeight);
+			postUbo.ProbePosAndFlags = glm::vec4(resolvedProbe.Center, m_LightingPostProcess.HasPrefilteredEnv() ? 1.0f : 0.0f);
+			postUbo.ProbeBoxExtents = glm::vec4(resolvedProbe.HalfExtents, resolvedProbe.BoxProjectionWeight);
+			postUbo.ProbeBoxAxisX = glm::vec4(resolvedProbe.Rotation[0], resolvedProbe.BlendWeight);
+			postUbo.ProbeBoxAxisY = glm::vec4(resolvedProbe.Rotation[1], lightRig.Uniforms.SkyIrradianceSH[0].w);
+			postUbo.ProbeBoxAxisZ = glm::vec4(resolvedProbe.Rotation[2], 0.0f);
 
 			LightingPostProcessInputs ppInputs;
 			ppInputs.HdrColor = m_HdrColorTexture;
@@ -2349,10 +2690,48 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 			ppInputs.OutputLdrColor = m_ColorTexture;
 			ppInputs.CsmShadowMap = Renderer3D::GetShadowMapTexture();
 			ppInputs.LocalShadowAtlas = Renderer3D::GetLocalShadowAtlasTexture();
+			ppInputs.DynamicLightsBuffer = m_DynamicLightBuffers[slot];
+			ppInputs.AerialPerspectiveColor = glm::vec4(0.42f, 0.60f, 0.88f, 0.20f);
+			if (lightRig.Uniforms.LightCounts.x > 0u)
+			{
+				const glm::vec3 d(lightRig.Uniforms.Lights[0].DirectionRange);
+				const glm::vec3 toSun = glm::length(d) > 1e-5f ? -glm::normalize(d) : glm::vec3(0.0f, 1.0f, 0.0f);
+				const glm::vec3 horizSky = LightingPostProcessMath::EvaluatePhysicalSkyAtmosphere(
+					glm::normalize(glm::vec3(camForward.x, 0.08f, camForward.z)), toSun,
+					glm::vec3(lightRig.Uniforms.Lights[0].ColorIntensity),
+					std::max(0.2f, lightRig.Uniforms.Lights[0].ColorIntensity.a * 0.35f), 0.1f);
+				ppInputs.AerialPerspectiveColor = glm::vec4(glm::clamp(horizSky, glm::vec3(0.05f), glm::vec3(2.5f)), 0.18f);
+			}
 			VolumetricFogComponent activeFog;
 			if (LightingPostProcessMath::ResolveActiveVolumetricFog(m_ActiveScene, activeFog))
 			{
 				ppInputs.VolumetricEnabled = true;
+				FroxelVolumetricUniforms& fu = ppInputs.FroxelUniforms;
+				fu.InvProjection = postUbo.InvProjection;
+				fu.InvView = cameraTransform;
+				fu.PrevViewProj = prevVP;
+				for (int c = 0; c < 4; ++c)
+					fu.ShadowVPs[c] = lightRig.Uniforms.ShadowViewProjections[c];
+				for (int ls = 0; ls < 16; ++ls)
+				{
+					fu.LocalShadowVPs[ls] = lightRig.LocalShadows.LocalShadowViewProjections[ls];
+					fu.LocalShadowParams[ls] = lightRig.LocalShadows.LocalShadowParams[ls];
+				}
+				if (lightRig.Uniforms.LightCounts.x > 0u)
+				{
+					const glm::vec3 d(lightRig.Uniforms.Lights[0].DirectionRange);
+					const glm::vec3 toSun = glm::length(d) > 1e-5f ? -glm::normalize(d) : glm::vec3(0.0f, 1.0f, 0.0f);
+					fu.SunDirIntensity = glm::vec4(toSun, lightRig.Uniforms.Lights[0].ColorIntensity.a);
+					fu.SunColorShaft = glm::vec4(glm::vec3(lightRig.Uniforms.Lights[0].ColorIntensity), activeFog.SunShaftIntensity);
+				}
+				fu.FogScatterDensity = glm::vec4(activeFog.ScatteringColor, activeFog.Density);
+				fu.FogAmbientFalloff = glm::vec4(activeFog.EmissiveAmbient, activeFog.HeightFalloff);
+				fu.FogRangeParams = glm::vec4(activeFog.BaseHeight, activeFog.Anisotropy, activeFog.StartDistance, activeFog.MaxDistance);
+				fu.FogQualityParams = glm::vec4(activeFog.ExtinctionScale, activeFog.LocalLightScattering,
+					static_cast<float>(lightRig.DynamicLights.size()), static_cast<float>(activeFog.Flags));
+				fu.CameraPosFrame = glm::vec4(cameraPos, isVulkan ? 0.0f : 1.0f);
+				fu.TemporalParams = glm::vec4(postUbo.IndirectParams.z, cameraTeleported ? 0.0f : 1.0f, activeFog.StartDistance, activeFog.MaxDistance);
+
 				VolumetricFogUniforms& vu = ppInputs.VolumetricUniforms;
 				vu.InvProjection = postUbo.InvProjection;
 				vu.InvView = cameraTransform;
@@ -2392,7 +2771,14 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 			ppInputs.Height = m_Height;
 			ppInputs.FrameSlot = slot;
 			ppInputs.DepthSampleable = (m_Samples == 1);
+			ppInputs.ResetTemporalHistory = cameraTeleported;
 			m_LightingPostProcess.Execute(m_CommandBuffers[slot], ppInputs, postUbo);
+			m_PrevUnjitteredViewProj = unjitteredVP;
+			m_PrevCameraPos = cameraPos;
+			m_PrevCameraForward = camForward;
+			m_PrevJitterNdc = currJitterNdc;
+			m_HasPrevCameraState = true;
+			m_LastTemporalScene = m_ActiveScene;
 		}
 
 		// Pass 5: LDR Overlay & 2D Pass (loads tonemapped LDR color, entity IDs, and 3D depth)
@@ -4438,6 +4824,8 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 			Rhi::DescriptorSetLayoutDesc skyLayoutDesc;
 			skyLayoutDesc.Bindings.push_back({ 5, Rhi::DescriptorType::UniformBuffer,
 				Rhi::ShaderStageFlag(Rhi::ShaderStage::Vertex) | Rhi::ShaderStageFlag(Rhi::ShaderStage::Fragment), 1 });
+			skyLayoutDesc.Bindings.push_back({ 6, Rhi::DescriptorType::CombinedImageSampler,
+				Rhi::ShaderStageFlag(Rhi::ShaderStage::Fragment), 1 });
 			skyLayoutDesc.DebugName = "SceneRenderer.SkyDomeLayout";
 			m_SkyDescriptorSetLayout = m_Device->CreateDescriptorSetLayout(skyLayoutDesc);
 
@@ -4456,7 +4844,9 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 				write.Binding = 5;
 				write.Type = Rhi::DescriptorType::UniformBuffer;
 				write.Buffer = m_SkyUniformBuffers[s];
-				m_SkyDescriptorSets[s]->Update({ write });
+				if (!m_SkyLutSampler) { Rhi::SamplerDesc sd; sd.MinFilter = Rhi::Filter::Linear; sd.MagFilter = Rhi::Filter::Linear; sd.MipmapMode = Rhi::SamplerMipmapMode::Nearest; sd.AddressU = Rhi::SamplerAddressMode::ClampToEdge; sd.AddressV = Rhi::SamplerAddressMode::ClampToEdge; sd.AddressW = Rhi::SamplerAddressMode::ClampToEdge; sd.DebugName = "SceneRenderer.SkyLutSampler"; m_SkyLutSampler = m_Device->CreateSampler(sd); }
+				Rhi::DescriptorWrite lutWrite; lutWrite.Binding = 6; lutWrite.Type = Rhi::DescriptorType::CombinedImageSampler; lutWrite.Texture = m_LightingPostProcess.GetSkyViewLutTexture(); lutWrite.Sampler = m_SkyLutSampler;
+				m_SkyDescriptorSets[s]->Update({ write, lutWrite });
 			}
 		}
 
@@ -4513,7 +4903,8 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 		uniforms.CloudColor = weather.CloudColor;
 		uniforms.WindDriftTime = glm::vec4(weather.CloudDriftOffset, m_WaterAccumulatedTime, weather.StarVisibility);
 		uniforms.CameraPosition = glm::vec4(cameraPos, 2.0f);
-
+		uniforms.PhysicalSkyParams = glm::vec4(m_LightingPostProcess.HasSkyViewLut() ? 0.82f : 0.0f, 1.0f, 0.0f, 0.0f);
+		if (m_SkyLutSampler && m_SkyDescriptorSets[slot]) { Rhi::DescriptorWrite uw; uw.Binding = 5; uw.Type = Rhi::DescriptorType::UniformBuffer; uw.Buffer = m_SkyUniformBuffers[slot]; Rhi::DescriptorWrite lw; lw.Binding = 6; lw.Type = Rhi::DescriptorType::CombinedImageSampler; lw.Texture = m_LightingPostProcess.GetSkyViewLutTexture(); lw.Sampler = m_SkyLutSampler; m_SkyDescriptorSets[slot]->Update({ uw, lw }); }
 		m_SkyUniformBuffers[slot]->SetData(&uniforms, sizeof(SkyDomeUniforms));
 
 		m_CommandBuffers[slot]->BindPipeline(m_SkyDomePipeline);
@@ -4521,8 +4912,178 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 		m_CommandBuffers[slot]->BindDescriptorSet(m_SkyDescriptorSets[slot], 1);
 		m_CommandBuffers[slot]->BindVertexBuffer(0, m_SkyVertexBuffer);
 		m_CommandBuffers[slot]->BindIndexBuffer(m_SkyIndexBuffer);
+				m_CommandBuffers[slot]->DrawIndexed(6, 1, 0);
+	}
+
+	void SceneRenderer::RenderSkyDomeCustom(uint32_t slot, const glm::mat4& viewProjection, const glm::vec3& cameraPos,
+		const WeatherAtmosphereParams& weather,
+		const Rhi::Handle<Rhi::DescriptorSet>& globalSet,
+		const Rhi::Handle<Rhi::Buffer>& skyUbo,
+		const Rhi::Handle<Rhi::DescriptorSet>& skySet)
+	{
+		EnsureSkyDomeResources();
+		if (!m_SkyDomePipeline || !m_SkyVertexBuffer || !m_SkyIndexBuffer || !globalSet || !skyUbo || !skySet)
+			return;
+
+		SkyDomeUniforms uniforms;
+		uniforms.InvViewProjection = glm::inverse(viewProjection);
+		uniforms.SkyZenithColor = weather.SkyZenithColor;
+		uniforms.SkyHorizonColor = weather.SkyHorizonColor;
+		uniforms.SkyGroundColor = weather.SkyGroundColor;
+		uniforms.SunDirectionIntensity = glm::vec4(weather.SunDirection, weather.SunLightIntensity);
+		uniforms.SunColorDisc = glm::vec4(weather.SunLightColor, weather.SunDiscSize);
+		uniforms.MoonDirectionIntensity = glm::vec4(weather.MoonDirection, weather.MoonLightIntensity);
+		uniforms.MoonColorDisc = glm::vec4(weather.MoonLightColor, weather.MoonDiscSize);
+		uniforms.CloudParams = glm::vec4(weather.CloudCoverage, weather.CloudDensity, weather.CloudScale, weather.CloudSoftness);
+		uniforms.CloudColor = weather.CloudColor;
+		uniforms.WindDriftTime = glm::vec4(weather.CloudDriftOffset, m_WaterAccumulatedTime, weather.StarVisibility);
+		uniforms.CameraPosition = glm::vec4(cameraPos, 2.0f);
+		uniforms.PhysicalSkyParams = glm::vec4(m_LightingPostProcess.HasSkyViewLut() ? 0.82f : 0.0f, 1.0f, 0.0f, 0.0f);
+		if (m_SkyLutSampler) { Rhi::DescriptorWrite uw; uw.Binding = 5; uw.Type = Rhi::DescriptorType::UniformBuffer; uw.Buffer = skyUbo; Rhi::DescriptorWrite lw; lw.Binding = 6; lw.Type = Rhi::DescriptorType::CombinedImageSampler; lw.Texture = m_LightingPostProcess.GetSkyViewLutTexture(); lw.Sampler = m_SkyLutSampler; skySet->Update({ uw, lw }); }
+		skyUbo->SetData(&uniforms, sizeof(SkyDomeUniforms));
+
+		m_CommandBuffers[slot]->BindPipeline(m_SkyDomePipeline);
+		m_CommandBuffers[slot]->BindDescriptorSet(globalSet, 0);
+		m_CommandBuffers[slot]->BindDescriptorSet(skySet, 1);
+		m_CommandBuffers[slot]->BindVertexBuffer(0, m_SkyVertexBuffer);
+		m_CommandBuffers[slot]->BindIndexBuffer(m_SkyIndexBuffer);
 		m_CommandBuffers[slot]->DrawIndexed(6, 1, 0);
-		m_CommandBuffers[slot]->BindDescriptorSet(m_GlobalDescriptorSets[slot], 0);
+	}
+
+	void SceneRenderer::EnsureProbeCaptureResources()
+	{
+		if (m_ProbeCaptureFbs[0] || !m_Device || !m_HdrRenderPass)
+			return;
+
+		EnsureSkyDomeResources();
+
+		Rhi::TextureDesc faceDesc;
+		faceDesc.Type = Rhi::TextureType::Texture2D;
+		faceDesc.Format = Rhi::Format::R16G16B16A16_SFLOAT;
+		faceDesc.Extent = { kProbeCaptureRes, kProbeCaptureRes, 1 };
+		faceDesc.Usage = Rhi::TextureUsageColorAttachment | Rhi::TextureUsageSampled;
+
+		Rhi::TextureDesc entDesc;
+		entDesc.Type = Rhi::TextureType::Texture2D;
+		entDesc.Format = Rhi::Format::R32_SINT;
+		entDesc.Extent = { kProbeCaptureRes, kProbeCaptureRes, 1 };
+		entDesc.Usage = Rhi::TextureUsageColorAttachment;
+		entDesc.DebugName = "SceneRenderer.ProbeEntity";
+		m_ProbeCaptureEntity = m_Device->CreateTexture(entDesc);
+
+		Rhi::TextureDesc gbufDesc = faceDesc;
+		gbufDesc.Usage = Rhi::TextureUsageColorAttachment;
+		gbufDesc.DebugName = "SceneRenderer.ProbeGBuffer";
+		m_ProbeCaptureGBuffer = m_Device->CreateTexture(gbufDesc);
+
+		Rhi::TextureDesc albDesc;
+		albDesc.Type = Rhi::TextureType::Texture2D;
+		albDesc.Format = Rhi::Format::R8G8B8A8_UNORM;
+		albDesc.Extent = { kProbeCaptureRes, kProbeCaptureRes, 1 };
+		albDesc.Usage = Rhi::TextureUsageColorAttachment;
+		albDesc.DebugName = "SceneRenderer.ProbeAlbedo";
+		m_ProbeCaptureAlbedo = m_Device->CreateTexture(albDesc);
+
+		Rhi::TextureDesc depthDesc;
+		depthDesc.Type = Rhi::TextureType::Texture2D;
+		depthDesc.Format = Rhi::Format::D24_UNORM_S8_UINT;
+		depthDesc.Extent = { kProbeCaptureRes, kProbeCaptureRes, 1 };
+		depthDesc.Usage = Rhi::TextureUsageDepthStencilAttachment;
+		depthDesc.DebugName = "SceneRenderer.ProbeDepth";
+		m_ProbeCaptureDepth = m_Device->CreateTexture(depthDesc);
+
+		for (uint32_t f = 0; f < 6; ++f)
+		{
+			faceDesc.DebugName = "SceneRenderer.ProbeFaceHdr" + std::to_string(f);
+			m_ProbeFaceHdr[f] = m_Device->CreateTexture(faceDesc);
+
+			Rhi::FramebufferDesc fbDesc;
+			fbDesc.RenderPass = m_HdrRenderPass;
+			fbDesc.Extent = { kProbeCaptureRes, kProbeCaptureRes };
+			fbDesc.Attachments = { m_ProbeFaceHdr[f], m_ProbeCaptureEntity, m_ProbeCaptureGBuffer, m_ProbeCaptureAlbedo, m_ProbeCaptureDepth };
+			fbDesc.DebugName = "SceneRenderer.ProbeCaptureFB" + std::to_string(f);
+			m_ProbeCaptureFbs[f] = m_Device->CreateFramebuffer(fbDesc);
+		}
+
+		Rhi::BufferDesc camDesc;
+		camDesc.Size = sizeof(glm::mat4);
+		camDesc.Usage = Rhi::BufferUsageUniform;
+		camDesc.Memory = Rhi::MemoryHint::HostVisible;
+		camDesc.DebugName = "SceneRenderer.ProbeCameraUBO";
+
+		Rhi::BufferDesc lightDesc;
+		lightDesc.Size = sizeof(LightUniforms);
+		lightDesc.Usage = Rhi::BufferUsageUniform;
+		lightDesc.Memory = Rhi::MemoryHint::HostVisible;
+		lightDesc.DebugName = "SceneRenderer.ProbeLightUBO";
+
+		Rhi::BufferDesc skyUboDesc;
+		skyUboDesc.Size = sizeof(SkyDomeUniforms);
+		skyUboDesc.Usage = Rhi::BufferUsageUniform;
+		skyUboDesc.Memory = Rhi::MemoryHint::HostVisible;
+		skyUboDesc.DebugName = "SceneRenderer.ProbeSkyUBO";
+
+		for (uint32_t s = 0; s < kFramesInFlight; ++s)
+		{
+			m_ProbeLightBuffers[s] = m_Device->CreateBuffer(lightDesc);
+			for (uint32_t f = 0; f < 6; ++f)
+			{
+				m_ProbeCameraBuffers[s][f] = m_Device->CreateBuffer(camDesc);
+				m_ProbeGlobalDescriptorSets[s][f] = m_Device->CreateDescriptorSet(Renderer::GetGlobalDescriptorSetLayout());
+				std::vector<Rhi::DescriptorWrite> writes;
+				Rhi::DescriptorWrite camWrite;
+				camWrite.Binding = 0;
+				camWrite.Type = Rhi::DescriptorType::UniformBuffer;
+				camWrite.Buffer = m_ProbeCameraBuffers[s][f];
+				writes.push_back(camWrite);
+				for (const Rhi::DescriptorWrite& extra : Renderer3D::MakeGlobalLightingWrites(
+					m_ProbeLightBuffers[s], m_DynamicLightBuffers[s], m_LocalShadowBuffers[s],
+					m_GIProbeVolumesBuffers[s], m_GIProbeGridBuffers[s]))
+				{
+					writes.push_back(extra);
+				}
+				m_ProbeGlobalDescriptorSets[s][f]->Update(writes);
+
+				if (m_SkyDescriptorSetLayout)
+				{
+					m_ProbeSkyUniformBuffers[s][f] = m_Device->CreateBuffer(skyUboDesc);
+					m_ProbeSkyDescriptorSets[s][f] = m_Device->CreateDescriptorSet(m_SkyDescriptorSetLayout);
+					Rhi::DescriptorWrite sw;
+					sw.Binding = 5;
+					sw.Type = Rhi::DescriptorType::UniformBuffer;
+					sw.Buffer = m_ProbeSkyUniformBuffers[s][f];
+					Rhi::DescriptorWrite lutWrite; lutWrite.Binding = 6; lutWrite.Type = Rhi::DescriptorType::CombinedImageSampler; lutWrite.Texture = m_LightingPostProcess.GetSkyViewLutTexture(); lutWrite.Sampler = m_SkyLutSampler;
+					m_ProbeSkyDescriptorSets[s][f]->Update({ sw, lutWrite });
+				}
+			}
+		}
+	}
+
+	void SceneRenderer::DestroyProbeCaptureResources()
+	{
+		for (uint32_t f = 0; f < 6; ++f)
+		{
+			m_ProbeCaptureFbs[f] = nullptr;
+			m_ProbeFaceHdr[f] = nullptr;
+		}
+		m_ProbeCaptureEntity = nullptr;
+		m_ProbeCaptureGBuffer = nullptr;
+		m_ProbeCaptureAlbedo = nullptr;
+		m_ProbeCaptureDepth = nullptr;
+		for (uint32_t s = 0; s < kFramesInFlight; ++s)
+		{
+			m_ProbeLightBuffers[s] = nullptr;
+			for (uint32_t f = 0; f < 6; ++f)
+			{
+				m_ProbeCameraBuffers[s][f] = nullptr;
+				m_ProbeGlobalDescriptorSets[s][f] = nullptr;
+				m_ProbeSkyUniformBuffers[s][f] = nullptr;
+				m_ProbeSkyDescriptorSets[s][f] = nullptr;
+			}
+		}
+		m_ProbeFacesReady = false;
+		m_LastProbeCaptureHash = 0;
+		m_LastProbeScene = nullptr;
 	}
 
 

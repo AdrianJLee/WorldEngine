@@ -22,5 +22,6 @@ namespace World::Rhi::OpenGL
 		PipelineDesc m_Desc;
 		GLuint m_Program = 0;
 		GLuint m_VertexArray = 0;
+		bool m_IsCompute = false;
 	};
 }

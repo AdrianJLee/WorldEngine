@@ -2803,6 +2803,16 @@ struct GeneratedAccess<World::PointLightComponent>
         World::PointLightComponent* self = static_cast<World::PointLightComponent*>(instance);
         self->Range = std::get<float>(value);
     }
+    static Value Get_CastShadow(const void* instance)
+    {
+        const World::PointLightComponent* self = static_cast<const World::PointLightComponent*>(instance);
+        return Value(static_cast<bool>(self->CastShadow));
+    }
+    static void Set_CastShadow(void* instance, const Value& value)
+    {
+        World::PointLightComponent* self = static_cast<World::PointLightComponent*>(instance);
+        self->CastShadow = static_cast<decltype(self->CastShadow)>(std::get<bool>(value));
+    }
     static const FieldSchema& Field_Color()
     {
         static const FieldSchema schema = {
@@ -2852,8 +2862,26 @@ struct GeneratedAccess<World::PointLightComponent>
             nullptr,
             nullptr,
             nullptr,
-            FieldMetadata{ "", "Light", std::optional<float>(0.000000f), std::optional<float>(1000.000000f), false, false, "Falloff radius in world units: attenuation is (1 - d/Range)² and reaches zero at Range.", false, "", {  }, "", std::nullopt },
+            FieldMetadata{ "", "Light", std::optional<float>(0.000000f), std::optional<float>(1000.000000f), false, false, "Falloff radius in world units: attenuation is (1 - d/Range)^2 and reaches zero at Range.", false, "", {  }, "", std::nullopt },
             Value(0.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_CastShadow()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xD55885868DDB2B4Dull },
+            "CastShadow",
+            Kind::Bool,
+            &Get_CastShadow,
+            &Set_CastShadow,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Light", std::nullopt, std::nullopt, false, false, "Render 6-face omnidirectional soft PCF shadows into the unified local shadow atlas.", false, "", {  }, "", std::nullopt },
+            Value(false),
         };
         return schema;
     }
@@ -2874,10 +2902,11 @@ struct GeneratedAccess<World::PointLightComponent>
                 Field_Color(),
                 Field_Intensity(),
                 Field_Range(),
+                Field_CastShadow(),
             },
             &StorageBindingOf(),
             "Lighting",
-            "Local light with distance falloff: Range is the falloff radius in world units, attenuation saturates as (1 - d/Range)^2, and at most 7 point lights reach the shader.",
+            "Omnidirectional local point light with smooth distance falloff and optional 6-face real-time soft shadows.",
             false,
             false,
         };
@@ -18771,8 +18800,8 @@ struct GeneratedAccess<World::LightingSettingsComponent>
             nullptr,
             nullptr,
             nullptr,
-            FieldMetadata{ "", "Quality", std::nullopt, std::nullopt, false, false, "Feature bitmask: 1=Enabled, 2=GTAO, 4=ContactShadows, 8=Bloom, 16=SSGI, 32=SSR, 64=AutoExposure.", false, "", {  }, "", std::nullopt },
-            Value(63),
+            FieldMetadata{ "", "Quality", std::nullopt, std::nullopt, false, false, "Feature bitmask: 1=Enabled, 2=GTAO, 4=ContactShadows, 8=Bloom, 16=SSGI, 32=SSR, 64=AutoExposure, 128=TAA.", false, "", {  }, "", std::nullopt },
+            Value(191),
         };
         return schema;
     }
@@ -18789,7 +18818,7 @@ struct GeneratedAccess<World::LightingSettingsComponent>
             nullptr,
             nullptr,
             nullptr,
-            FieldMetadata{ "", "Debug", std::nullopt, std::nullopt, false, false, "Viewport lighting buffer visualization: 0=FinalLit, 1=GTAO, 2=ContactShadows, 3=WorldNormals, 4=Roughness, 5=Bloom, 6=SSGI, 7=SSR.", false, "", {  }, "", std::nullopt },
+            FieldMetadata{ "", "Debug", std::nullopt, std::nullopt, false, false, "Viewport lighting buffer visualization: 0=FinalLit, 1=GTAO, 2=ContactShadows, 3=WorldNormals, 4=Roughness, 5=Bloom, 6=SSGI, 7=SSR, 8=VolumetricFog, 9=HiZDepth, 10=TemporalVelocity, 11=AutoExposure.", false, "", {  }, "", std::nullopt },
             Value(0),
         };
         return schema;

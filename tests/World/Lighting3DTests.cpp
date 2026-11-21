@@ -394,7 +394,8 @@ static void TestM1HdrPostLightingMathAndSettingsRoundTrip()
 	CHECK(settings.IsAutoExposureEnabled());
 
 	// 2. PostLightingUniforms std140 parity
-	CHECK(sizeof(PostLightingUniforms) == 416);
+	CHECK(sizeof(PostLightingUniforms) == 656);
+	CHECK(sizeof(VolumetricFogUniforms) == 944);
 
 	// 3. Octahedral normal encode/decode precision across 512 Fibonacci sphere directions
 	constexpr int kDirs = 512;
@@ -581,7 +582,7 @@ static void TestM3MultiLightSsboSpotShadowAtlasAndAreaLightInvariants()
 
 	// 2. GPU SSBO & LocalShadowUniforms parity
 	CHECK(sizeof(GpuLightEx) == 80);
-	CHECK(sizeof(LocalShadowUniforms) == 320);
+	CHECK(sizeof(LocalShadowUniforms) == 1280);
 
 	// 3. Breaking the 8-light barrier: 1 Dir + 32 Point + 6 Spot (4 shadow casters) + 4 Area = 43 dynamic lights
 	std::vector<DirectionalLightData> dirs = { { { 1.0f, 0.95f, 0.85f }, 2.0f, { 0.3f, -0.8f, -0.4f }, true } };
@@ -602,7 +603,7 @@ static void TestM3MultiLightSsboSpotShadowAtlasAndAreaLightInvariants()
 	CHECK(rig.DynamicLights.size() == 43u);
 	CHECK(rig.DynamicLights.size() == 43u);
 	CHECK(((rig.Uniforms.LightCounts.z >> 16u) & 0x1FFu) == 43u);
-	CHECK(rig.SpotShadowCount == 4u);
+	CHECK(rig.SpotShadowCount == 5u);
 	CHECK(rig.AreaLights == 4u);
 	for (uint32_t s = 0; s < 4u; ++s)
 	{
@@ -636,7 +637,7 @@ static void TestM4RaytracedWorldGIBakeAndM5VolumetricFogInvariants()
 {
 	// 1. M4 GPU SSBO struct layout parity
 	CHECK(sizeof(GpuGIProbeVolume) == 128);
-	CHECK(sizeof(GpuGIProbeIrradiance) == 96);
+	CHECK(sizeof(GpuGIProbeIrradiance) == 144);
 
 	// 2. Real-scene Cornell Box 2-bounce raytraced GI color bleeding & indoor sky occlusion
 	WorldContext ctx;
@@ -692,7 +693,7 @@ static void TestM4RaytracedWorldGIBakeAndM5VolumetricFogInvariants()
 	VolumetricFogComponent fog;
 	CHECK(sizeof(VolumetricFogComponent) == 64);
 	CHECK(std::is_trivially_copyable_v<VolumetricFogComponent>);
-	CHECK(sizeof(VolumetricFogUniforms) == 928);
+	CHECK(sizeof(VolumetricFogUniforms) == 944);
 	CHECK(fog.IsEnabled() && fog.IsSunGodRaysEnabled() && fog.IsLocalLightShaftsEnabled() && fog.IsHeightFogEnabled());
 	fog.SetSunGodRaysEnabled(false);
 	CHECK(!fog.IsSunGodRaysEnabled());
@@ -728,6 +729,380 @@ static void TestM4RaytracedWorldGIBakeAndM5VolumetricFogInvariants()
 	std::cout << "[PASS] TestM4RaytracedWorldGIBakeAndM5VolumetricFogInvariants\n";
 }
 
+
+static void TestP21TemporalHiZAndAutoExposureInvariants()
+{
+	// 1. TAA flag defaults ON in LightingSettingsComponent while staying strict 64B C1 POD
+	LightingSettingsComponent settings;
+	CHECK(sizeof(LightingSettingsComponent) == 64);
+	CHECK(settings.IsTaaEnabled());
+	settings.SetTaaEnabled(false);
+	CHECK(!settings.IsTaaEnabled());
+	settings.SetTaaEnabled(true);
+	CHECK(settings.IsTaaEnabled());
+
+	// 2. Halton(2,3) sub-pixel projection jitter bounds, zero-bias distribution & 16-frame periodicity
+	const uint32_t w = 1280u;
+	const uint32_t h = 720u;
+	glm::vec2 jitterSum(0.0f);
+	for (uint32_t f = 0; f < 16u; ++f)
+	{
+		const glm::vec2 j = LightingPostProcessMath::ComputeHaltonJitter(f, w, h);
+		CHECK(std::abs(j.x) <= (1.0f / static_cast<float>(w)) + 1e-6f);
+		CHECK(std::abs(j.y) <= (1.0f / static_cast<float>(h)) + 1e-6f);
+		jitterSum += j;
+	}
+	// Periodicity: frame 0 == frame 16
+	const glm::vec2 j0 = LightingPostProcessMath::ComputeHaltonJitter(0u, w, h);
+	const glm::vec2 j16 = LightingPostProcessMath::ComputeHaltonJitter(16u, w, h);
+	CHECK(glm::length(j0 - j16) < 1e-7f);
+	// Low discrepancy: mean jitter over 16 frames stays near sub-pixel center
+	CHECK(std::abs(jitterSum.x / 16.0f) < (0.25f / static_cast<float>(w)));
+	CHECK(std::abs(jitterSum.y / 16.0f) < (0.25f / static_cast<float>(h)));
+
+	// 3. Auto-Exposure physical multiplier & asymmetric eye adaptation convergence
+	const float midGrayExp = LightingPostProcessMath::ComputeAutoExposureMultiplier(std::log2(0.18f));
+	CHECK(std::abs(midGrayExp - 1.0f) < 1e-4f);
+	const float darkRoomExp = LightingPostProcessMath::ComputeAutoExposureMultiplier(std::log2(0.02f));
+	const float brightSunExp = LightingPostProcessMath::ComputeAutoExposureMultiplier(std::log2(4.0f));
+	CHECK(darkRoomExp > 2.5f && darkRoomExp <= 16.0f);
+	CHECK(brightSunExp < 0.25f && brightSunExp >= 0.0625f);
+
+	// Asymmetric adaptation: dark->bright must adapt strictly faster than bright->dark over equal dt
+	const float startLog = 0.0f;
+	const float brightTarget = 3.0f;
+	const float darkTarget = -3.0f;
+	const float stepToBright = LightingPostProcessMath::StepEyeAdaptation(startLog, brightTarget, 2.0f, 0.05f);
+	const float stepToDark = LightingPostProcessMath::StepEyeAdaptation(startLog, darkTarget, 2.0f, 0.05f);
+	CHECK(std::abs(stepToBright - startLog) > std::abs(stepToDark - startLog));
+	CHECK(stepToBright > startLog && stepToBright < brightTarget);
+	CHECK(stepToDark < startLog && stepToDark > darkTarget);
+
+	// Multi-frame convergence approaches target monotonically
+	float adapted = -3.0f;
+	for (int f = 0; f < 120; ++f)
+		adapted = LightingPostProcessMath::StepEyeAdaptation(adapted, 2.0f, 2.0f, 0.016f);
+	CHECK(std::abs(adapted - 2.0f) < 0.05f);
+
+	std::cout << "[PASS] TestP21TemporalHiZAndAutoExposureInvariants\n";
+}
+
+static void TestP22ReflectionProbePmremAndMultiScatterInvariants()
+{
+	// 1. All 6 cubemap face bases must be strictly right-handed orthonormal AND match glm::perspective(90)*glm::lookAt UV projection
+	const glm::mat4 proj90 = glm::perspective(glm::radians(90.0f), 1.0f, 0.1f, 100.0f);
+	for (uint32_t face = 0u; face < 6u; ++face)
+	{
+		glm::vec3 fwd, up, right;
+		LightingPostProcessMath::GetReflectionProbeFaceBasis(face, fwd, up, right);
+		CHECK(std::abs(glm::length(fwd) - 1.0f) < 1e-5f);
+		CHECK(std::abs(glm::length(up) - 1.0f) < 1e-5f);
+		CHECK(std::abs(glm::length(right) - 1.0f) < 1e-5f);
+		CHECK(std::abs(glm::dot(fwd, up)) < 1e-5f);
+		CHECK(glm::length(glm::cross(fwd, up) - right) < 1e-5f);
+
+		const glm::mat4 view = glm::lookAt(glm::vec3(0.0f), fwd, up);
+		const glm::mat4 vp = proj90 * view;
+		for (int sy = -1; sy <= 1; ++sy)
+		{
+			for (int sx = -1; sx <= 1; ++sx)
+			{
+				const glm::vec3 dir = glm::normalize(fwd + right * (0.45f * static_cast<float>(sx)) + up * (0.45f * static_cast<float>(sy)));
+				const glm::vec4 clip = vp * glm::vec4(dir, 1.0f);
+				CHECK(clip.w > 0.0f);
+				const glm::vec2 projectedUV = (glm::vec2(clip.x, clip.y) / clip.w) * 0.5f + 0.5f;
+				const float denom = glm::dot(dir, fwd);
+				const glm::vec2 analyticUV(
+					(glm::dot(dir, right) / denom) * 0.5f + 0.5f,
+					(glm::dot(dir, up) / denom) * 0.5f + 0.5f);
+				CHECK(glm::length(projectedUV - analyticUV) < 1e-4f);
+			}
+		}
+	}
+
+	// 2. OBB Parallax Box Projection aligns reflected rays to exact room wall intersection
+	// Room box [-5,+5]^3 centered at origin; shading point at (0, -4, 0) reflecting along (1, 1, 0)/sqrt(2)
+	// Ray hits +X wall at t=5 -> hit point (5, 1, 0) -> parallax direction from center is normalize(5, 1, 0)
+	{
+		const glm::vec3 hitDir = LightingPostProcessMath::EvaluateParallaxBoxProjection(
+			glm::vec3(0.0f, -4.0f, 0.0f),
+			glm::normalize(glm::vec3(1.0f, 1.0f, 0.0f)),
+			glm::vec3(0.0f),
+			glm::vec3(5.0f, 5.0f, 5.0f),
+			glm::mat3(1.0f),
+			1.0f);
+		const glm::vec3 expected = glm::normalize(glm::vec3(5.0f, 1.0f, 0.0f));
+		CHECK(glm::length(hitDir - expected) < 1e-4f);
+
+		// With boxWeight=0, direction remains pure unprojected infinite reflection
+		const glm::vec3 infDir = LightingPostProcessMath::EvaluateParallaxBoxProjection(
+			glm::vec3(0.0f, -4.0f, 0.0f),
+			glm::normalize(glm::vec3(1.0f, 1.0f, 0.0f)),
+			glm::vec3(0.0f),
+			glm::vec3(5.0f, 5.0f, 5.0f),
+			glm::mat3(1.0f),
+			0.0f);
+		CHECK(glm::length(infDir - glm::normalize(glm::vec3(1.0f, 1.0f, 0.0f))) < 1e-4f);
+	}
+
+	// 3. Fdez-Aguera / Kulla-Conty Multi-Scattering GGX strictly recovers rough-metal energy loss while conserving energy <= 1
+	{
+		const glm::vec3 goldF0(1.0f, 0.76f, 0.33f);
+		const glm::vec2 roughBrdf = LightingPostProcessMath::IntegrateBrdfLutSample(0.6f, 0.75f, 128u);
+		const glm::vec3 singleScatter = goldF0 * roughBrdf.x + glm::vec3(roughBrdf.y);
+		const glm::vec3 multiScatter = LightingPostProcessMath::EvaluateMultiScatterBrdf(goldF0, roughBrdf);
+		CHECK(multiScatter.r > singleScatter.r + 0.05f);
+		CHECK(multiScatter.g > singleScatter.g + 0.03f);
+		CHECK(multiScatter.r <= 1.0f && multiScatter.g <= 1.0f && multiScatter.b <= 1.0f);
+		// Pure mirror white metal approaches unit energy reflectance across all roughnesses
+		const glm::vec3 whiteMirror = LightingPostProcessMath::EvaluateMultiScatterBrdf(glm::vec3(1.0f), roughBrdf);
+		CHECK(whiteMirror.r > 0.92f && whiteMirror.r <= 1.0f);
+	}
+
+	// 4. Reflection Probe Recapture request/consume/status state machine
+	LightingPostProcessMath::RequestReflectionProbeRecapture();
+	CHECK(LightingPostProcessMath::ConsumeReflectionProbeRecaptureRequest());
+	CHECK(!LightingPostProcessMath::ConsumeReflectionProbeRecaptureRequest());
+	uint32_t genBefore = 0u, resBefore = 0u;
+	bool readyBefore = false;
+	LightingPostProcessMath::GetReflectionProbeStatus(genBefore, resBefore, readyBefore);
+	LightingPostProcessMath::ReportReflectionProbeCaptured(128u);
+	uint32_t genAfter = 0u, resAfter = 0u;
+	bool readyAfter = false;
+	LightingPostProcessMath::GetReflectionProbeStatus(genAfter, resAfter, readyAfter);
+	CHECK(readyAfter);
+	CHECK(resAfter == 128u);
+	CHECK(genAfter == genBefore + 1u);
+
+	std::cout << "[PASS] TestP22ReflectionProbePmremAndMultiScatterInvariants\n";
+}
+
+static void TestP23PointLightShadowsAtlasAndClusteredForwardInvariants()
+{
+	// 1. PointLightComponent 24B C1 POD layout & CastShadow flag
+	PointLightComponent ptComp;
+	CHECK(sizeof(PointLightComponent) == 24);
+	CHECK(std::is_trivially_copyable_v<PointLightComponent>);
+	CHECK(!ptComp.CastShadow);
+	ptComp.CastShadow = true;
+	CHECK(ptComp.CastShadow);
+
+	// 2. Unified 4x4 (16-tile) Shadow Atlas: 2 SpotLights (2 tiles) + 2 PointLights (12 tiles) = 14 tiles, zero overlap
+	std::vector<DirectionalLightData> dirs { { {1,1,1}, 3.0f, {0.3f,-0.8f,0.4f}, true } };
+	std::vector<SpotLightData> spots {
+		{ {1,0.9f,0.7f}, 5.0f, {-4,4,0}, 16.0f, {0,-1,0}, 20.0f, 35.0f, true },
+		{ {0.7f,0.9f,1}, 5.0f, { 4,4,0}, 16.0f, {0,-1,0}, 20.0f, 35.0f, true }
+	};
+	std::vector<PointLightData> points {
+		{ {1,0.5f,0.2f}, 8.0f, {0,2.5f,-3}, 14.0f, true },
+		{ {0.2f,0.8f,1}, 6.0f, {3,2.5f, 3}, 12.0f, true },
+		{ {1,1,1},       4.0f, {-3,2.5f,3}, 10.0f, true } // 3rd point light needs 6 tiles (14+6 > 16) -> safely stays unshadowed (-1)
+	};
+	const LightRig rig = Renderer3D::BuildLightRig(dirs, points, spots, {}, nullptr, true);
+	CHECK(rig.SpotShadowCount == 2u);
+	CHECK(rig.PointShadowCount == 2u);
+	CHECK(rig.TotalLocalShadowTiles == 14u);
+	for (uint32_t t = 0u; t < 14u; ++t)
+	{
+		const glm::vec4& p = rig.LocalShadows.LocalShadowParams[t];
+		CHECK(p.w == 1.0f);
+		CHECK(std::abs(p.z - 0.25f) < 1e-5f);
+		CHECK(p.x >= 0.0f && p.x <= 0.75f + 1e-5f);
+		CHECK(p.y >= 0.0f && p.y <= 0.75f + 1e-5f);
+	}
+	// Verify PointLight #0 got baseSlot=2, PointLight #1 got baseSlot=8, PointLight #2 got -1
+	CHECK(std::abs(rig.DynamicLights[1].Extra0.z - 2.0f) < 1e-4f);
+	CHECK(std::abs(rig.DynamicLights[2].Extra0.z - 8.0f) < 1e-4f);
+	CHECK(rig.DynamicLights[3].Extra0.z < -0.5f);
+
+	// 3. Clustered Forward+ 16x9x16 Light Culling across 128 dynamic lights
+	std::vector<PointLightData> manyPoints;
+	for (int i = 0; i < 127; ++i)
+	{
+		const float angle = static_cast<float>(i) * 0.61803399f * 6.2831853f;
+		const float radius = 8.0f + static_cast<float>(i % 20) * 6.0f;
+		manyPoints.push_back({ {1,1,1}, 3.0f, { std::cos(angle) * radius, 2.0f, -std::abs(std::sin(angle) * radius) - 4.0f }, 5.0f, false });
+	}
+	const LightRig bigRig = Renderer3D::BuildLightRig(dirs, manyPoints, {}, {}, nullptr, true);
+	CHECK(bigRig.DynamicLights.size() == 128u);
+
+	const glm::mat4 proj = glm::perspective(glm::radians(60.0f), 16.0f / 9.0f, 0.1f, 250.0f);
+	const glm::mat4 view = glm::lookAt(glm::vec3(0, 3, 10), glm::vec3(0, 3, 0), glm::vec3(0, 1, 0));
+	ClusterCullUniforms cu;
+	cu.InvProjection = glm::inverse(proj);
+	cu.View = view;
+	cu.DepthParams = glm::vec4(0.1f, 250.0f, 1.0f / std::log(250.0f / 0.1f), static_cast<float>(bigRig.DynamicLights.size()));
+	cu.ScreenParams = glm::vec4(1280.0f, 720.0f, 1.0f / 1280.0f, 1.0f / 720.0f);
+	cu.GridParams = glm::uvec4(16u, 9u, 16u, 1u);
+	cu.CamForward = glm::vec4(0.0f, 0.0f, -1.0f, 0.0f);
+
+	std::vector<glm::uvec4> grid;
+	Renderer3D::BuildClusteredLightGridCpu(cu, bigRig.DynamicLights, grid);
+	CHECK(grid.size() == Renderer3D::ClusterGridTotalUvec4);
+	CHECK(grid[0].x == 16u && grid[0].y == 9u && grid[0].z == 16u && grid[0].w == 1u);
+
+	uint64_t totalAssigned = 0;
+	uint32_t clustersWithDirLight = 0;
+	for (uint32_t c = 0; c < Renderer3D::ClusterGridCellCount; ++c)
+	{
+		const glm::uvec4 w0 = grid[4u + c * 2u];
+		const uint32_t count = w0.x & 0xFFu;
+		CHECK(count >= 1u && count <= 31u);
+		totalAssigned += count;
+		// Index 0 is the directional sun light -> must be present in slot 0 of every cluster
+		const uint32_t firstIdx = (w0.x >> 8u) & 0xFFu;
+		if (firstIdx == 0u)
+			++clustersWithDirLight;
+	}
+	CHECK(clustersWithDirLight == Renderer3D::ClusterGridCellCount);
+	const double avgLightsPerCluster = static_cast<double>(totalAssigned) / static_cast<double>(Renderer3D::ClusterGridCellCount);
+	// Must aggressively cull 128 lights down to a tiny fraction per cluster!
+	CHECK(avgLightsPerCluster < 16.0);
+
+	std::cout << "[PASS] TestP23PointLightShadowsAtlasAndClusteredForwardInvariants (avgLights/cluster=" << avgLightsPerCluster << " vs 128)\n";
+}
+
+static void TestP24PhysicalSkyAtmosphereAndFroxelVolumetricInvariants()
+{
+	// 1. std140 UBO size parity for SkyAtmosphere & 3D Froxel Volumetrics
+	CHECK(sizeof(SkyAtmosphereUniforms) == 64);
+	CHECK(sizeof(FroxelVolumetricUniforms) == 1856);
+	CHECK(sizeof(FroxelResolveUniforms) == 96);
+
+	// 2. Hillaire (2020) Physical Sky Atmosphere invariants:
+	//    a) Noon zenith sky must exhibit strong Rayleigh blue dominance (B > G > R)
+	//    b) Transmittance strictly in (0, 1] and strictly lower near horizon than at zenith
+	//    c) Sunset/Golden-hour sun transmittance must redden strongly (T.r > T.g > T.b)
+	glm::vec3 transZenith(0.0f), transHorizon(0.0f), transSunset(0.0f);
+	const glm::vec3 noonSun = glm::normalize(glm::vec3(0.2f, 0.92f, 0.33f));
+	const glm::vec3 zenithSky = LightingPostProcessMath::EvaluatePhysicalSkyAtmosphere(
+		glm::vec3(0.0f, 1.0f, 0.0f), noonSun, glm::vec3(1.0f), 20.0f, 0.1f, &transZenith);
+	const glm::vec3 horizonSky = LightingPostProcessMath::EvaluatePhysicalSkyAtmosphere(
+		glm::normalize(glm::vec3(0.99f, 0.06f, 0.0f)), noonSun, glm::vec3(1.0f), 20.0f, 0.1f, &transHorizon);
+	CHECK(zenithSky.b > zenithSky.g && zenithSky.g > zenithSky.r);
+	CHECK(transZenith.r > 0.0f && transZenith.r <= 1.0f && transZenith.b > 0.0f && transZenith.b <= 1.0f);
+	CHECK(transHorizon.b < transZenith.b);
+	CHECK(horizonSky.r + horizonSky.g + horizonSky.b > 0.05f);
+
+	const glm::vec3 sunsetSun = glm::normalize(glm::vec3(0.995f, 0.08f, 0.0f));
+	const glm::vec3 sunsetLook = LightingPostProcessMath::EvaluatePhysicalSkyAtmosphere(
+		sunsetSun, sunsetSun, glm::vec3(1.0f), 20.0f, 0.1f, &transSunset);
+	CHECK(transSunset.r > transSunset.g && transSunset.g > transSunset.b);
+	CHECK(sunsetLook.r > sunsetLook.b);
+
+	// 3. 3D Froxel exponential slice <-> linear depth exact invertibility & monotonic slice thickness
+	const float sDist = 1.2f;
+	const float mDist = 120.0f;
+	float prevD = sDist;
+	float prevThick = 0.0f;
+	for (uint32_t z = 1u; z <= 64u; ++z)
+	{
+		const float frac = static_cast<float>(z) / 64.0f;
+		const float d = LightingPostProcessMath::FroxelSliceToDepth(frac, sDist, mDist);
+		const float backFrac = LightingPostProcessMath::DepthToFroxelSlice(d, sDist, mDist);
+		CHECK(std::abs(backFrac - frac) < 1e-4f);
+		const float thick = d - prevD;
+		CHECK(thick > prevThick - 1e-5f);
+		prevD = d;
+		prevThick = thick;
+	}
+	CHECK(std::abs(prevD - mDist) < 1e-3f);
+
+	std::cout << "[PASS] TestP24PhysicalSkyAtmosphereAndFroxelVolumetricInvariants\n";
+}
+
+static void TestP25TriangleBvhDdgiChebyshevLtcAndBentNormals()
+{
+	// 1. DDGI 144B GpuGIProbeIrradiance layout parity
+	CHECK(sizeof(GpuGIProbeIrradiance) == 144);
+
+	// 2. True Triangle-Mesh SAH-BVH + Chebyshev Visibility Anti-Light-Leak test:
+	//    Construct a thin 0.2m dividing wall at x=0 (made of real GITriangles!) separating
+	//    a pitch-black enclosed room (x in [-4, 0], with roof/walls/floor) from an open sunlit courtyard (x in [0, +4]).
+	std::vector<GIProxySurface> proxies;
+	auto addTriBox = [&](const glm::vec3& c, const glm::vec3& h, const glm::vec3& albedo)
+	{
+		GIProxySurface s;
+		s.Center = c;
+		s.HalfExtents = h;
+		s.AlbedoLinear = albedo;
+		// 12 world-space triangles forming an exact closed box (exercises SAH-BVH + Moller-Trumbore!)
+		const glm::vec3 v[8] = {
+			c + glm::vec3(-h.x, -h.y, -h.z), c + glm::vec3( h.x, -h.y, -h.z),
+			c + glm::vec3( h.x,  h.y, -h.z), c + glm::vec3(-h.x,  h.y, -h.z),
+			c + glm::vec3(-h.x, -h.y,  h.z), c + glm::vec3( h.x, -h.y,  h.z),
+			c + glm::vec3( h.x,  h.y,  h.z), c + glm::vec3(-h.x,  h.y,  h.z)
+		};
+		const int idx[12][3] = {
+			{0,2,1},{0,3,2}, {4,5,6},{4,6,7},
+			{0,1,5},{0,5,4}, {2,3,7},{2,7,6},
+			{0,4,7},{0,7,3}, {1,2,6},{1,6,5}
+		};
+		for (int f = 0; f < 12; ++f)
+		{
+			GITriangle tri;
+			tri.V0 = v[idx[f][0]];
+			tri.V1 = v[idx[f][1]];
+			tri.V2 = v[idx[f][2]];
+			tri.Normal = glm::normalize(glm::cross(tri.V1 - tri.V0, tri.V2 - tri.V0));
+			s.Triangles.push_back(tri);
+		}
+		proxies.push_back(std::move(s));
+	};
+	// Enclosed dark alcove on x in [-4, 0] separated by thin 0.2m wall at x=0
+	addTriBox({  0.0f, 2.0f,  0.0f }, { 0.1f, 2.2f, 4.0f }, { 0.45f, 0.45f, 0.45f }); // Thin center wall
+	addTriBox({ -4.0f, 2.0f,  0.0f }, { 0.2f, 2.2f, 4.0f }, { 0.45f, 0.45f, 0.45f }); // West wall
+	addTriBox({ -2.0f, 2.0f, -4.0f }, { 2.2f, 2.2f, 0.2f }, { 0.45f, 0.45f, 0.45f }); // North wall
+	addTriBox({ -2.0f, 2.0f,  4.0f }, { 2.2f, 2.2f, 0.2f }, { 0.45f, 0.45f, 0.45f }); // South wall
+	addTriBox({ -2.0f, 4.1f,  0.0f }, { 2.2f, 0.15f, 4.2f }, { 0.45f, 0.45f, 0.45f }); // Roof over dark room ONLY
+	addTriBox({  0.0f,-0.15f, 0.0f }, { 6.0f, 0.15f, 5.0f }, { 0.70f, 0.68f, 0.62f }); // Floor across both
+
+	GIProbeVolumeData vol;
+	vol.Center = { 0.0f, 2.0f, 0.0f };
+	vol.WorldHalfExtents = { 3.5f, 1.8f, 3.0f };
+	vol.GridCountX = 4; vol.GridCountY = 2; vol.GridCountZ = 2;
+	vol.BounceIntensity = 1.0f;
+
+	std::vector<DirectionalLightData> dirs { { { 1.0f, 0.96f, 0.90f }, 4.5f, { -0.35f, -0.85f, 0.25f }, true } };
+	LightRig rig = Renderer3D::BuildLightRig(dirs, {}, {}, {}, nullptr, true);
+	Renderer3D::ConfigureGlobalIllumination(rig, { 0, 2, 6 }, 1.0f, { 0.35f, 0.58f, 0.95f }, { 0.75f, 0.85f, 0.98f }, { 0.25f, 0.22f, 0.18f }, { vol });
+
+	const GIBakeResult baked = GIProbeSolver::BakeProbes(proxies, { vol }, rig, 64u, true);
+	CHECK(baked.TriangleCount == 72u);
+	CHECK(baked.TotalProbeCount == 16u);
+	CHECK(baked.Probes[0].DepthVar.w > 0.5f);
+
+	float darkSkyVis = 1.0f, sunlitSkyVis = 0.0f;
+	const glm::vec3 darkSide = GIProbeSolver::SampleBakedIrradiance(baked, { -0.45f, 1.6f, 0.0f }, { -1.0f, 0.0f, 0.0f }, &darkSkyVis);
+	const glm::vec3 sunlitSide = GIProbeSolver::SampleBakedIrradiance(baked, { 1.8f, 1.6f, 0.0f }, { 1.0f, 0.0f, 0.0f }, &sunlitSkyVis);
+	const float darkLuma = glm::dot(darkSide, glm::vec3(0.2126f, 0.7152f, 0.0722f));
+	const float sunlitLuma = glm::dot(sunlitSide, glm::vec3(0.2126f, 0.7152f, 0.0722f));
+	// Chebyshev visibility must crush thin-wall light leak so dark alcove stays dramatically darker than sunlit courtyard!
+	CHECK(sunlitLuma > 0.4f);
+	CHECK(darkLuma < sunlitLuma * 0.25f);
+	CHECK(darkSkyVis < 0.25f && sunlitSkyVis > 0.55f);
+
+	// 3. Heitz (2016) LTC Horizon-Clipped Polygonal Area Light Solid Angle invariants
+	const float smallQuad = LightingPostProcessMath::EvaluateLtcRectSolidAngle(
+		{ -0.5f, -0.5f, 2.0f }, {  0.5f, -0.5f, 2.0f }, {  0.5f,  0.5f, 2.0f }, { -0.5f,  0.5f, 2.0f });
+	const float largeQuad = LightingPostProcessMath::EvaluateLtcRectSolidAngle(
+		{ -2.0f, -2.0f, 2.0f }, {  2.0f, -2.0f, 2.0f }, {  2.0f,  2.0f, 2.0f }, { -2.0f,  2.0f, 2.0f });
+	const float horizonStraddle = LightingPostProcessMath::EvaluateLtcRectSolidAngle(
+		{ -1.0f, -1.0f, -1.0f }, {  1.0f, -1.0f, -1.0f }, {  1.0f,  1.0f,  1.0f }, { -1.0f,  1.0f,  1.0f });
+	const float belowHorizon = LightingPostProcessMath::EvaluateLtcRectSolidAngle(
+		{ -1.0f, -1.0f, -2.0f }, {  1.0f, -1.0f, -2.0f }, {  1.0f,  1.0f, -2.0f }, { -1.0f,  1.0f, -2.0f });
+	CHECK(smallQuad > 0.01f && smallQuad < largeQuad && largeQuad <= 1.0f);
+	CHECK(horizonStraddle > 0.0f && horizonStraddle < 1.0f);
+	CHECK(belowHorizon == 0.0f);
+
+	// 4. GTAO Bent-Normal Cone-Intersection Specular Occlusion invariants
+	const float alignedOpen = LightingPostProcessMath::ComputeBentNormalSpecAO({ 0, 1, 0 }, { 0, 1, 0 }, 0.6f, 0.15f);
+	const float occludedCorner = LightingPostProcessMath::ComputeBentNormalSpecAO({ 1, 0, 0 }, { 0, 1, 0 }, 0.3f, 0.15f);
+	CHECK(alignedOpen > occludedCorner + 0.25f);
+	CHECK(occludedCorner >= 0.0f && alignedOpen <= 1.0f);
+
+	std::cout << "[PASS] TestP25TriangleBvhDdgiChebyshevLtcAndBentNormals (darkLuma=" << darkLuma << ", sunlitLuma=" << sunlitLuma << ", tris=" << baked.TriangleCount << ")\n";
+}
 int main()
 {
 	try
@@ -742,6 +1117,11 @@ int main()
 		TestRealLevelAssetGIIntegration();
 		TestGIShowcaseLevelAndPanelLocalization();
 		TestM1HdrPostLightingMathAndSettingsRoundTrip();
+	TestP21TemporalHiZAndAutoExposureInvariants();
+	TestP22ReflectionProbePmremAndMultiScatterInvariants();
+	TestP23PointLightShadowsAtlasAndClusteredForwardInvariants();
+	TestP24PhysicalSkyAtmosphereAndFroxelVolumetricInvariants();
+	TestP25TriangleBvhDdgiChebyshevLtcAndBentNormals();
 		TestM2SsgiSsrBrdfLutAndReflectionProbeInvariants();
 		TestM3MultiLightSsboSpotShadowAtlasAndAreaLightInvariants();
 		TestM4RaytracedWorldGIBakeAndM5VolumetricFogInvariants();

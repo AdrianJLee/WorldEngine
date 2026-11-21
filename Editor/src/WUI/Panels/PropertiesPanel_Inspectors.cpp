@@ -11,6 +11,7 @@
 #include "World/Renderer/ParticleSystem.h"
 #include "World/Renderer/ParticleAsset.h"
 #include "World/Renderer/GIProbeSolver.h"
+#include "World/Renderer/PostProcess/LightingPostProcess.h"
 #include "World/WUI/WuiWidget.h"
 #include "World/Scene/Components.h"
 #include "World/Scene/Hierarchy.h"
@@ -2920,6 +2921,12 @@ static uint32_t s_LODGenEntityId = 0;
 			"Enable Lighting & Post-Process: master switch for the HDR post-lighting pipeline. Default: On. Updates live.",
 			comp->IsEnabled(), [comp](bool enabled) { comp->SetEnabled(enabled); });
 
+		drawToggle("inspect.lighting_settings.taa",
+			"panel.properties.lighting_settings.taa", "Enable TAA & Temporal Accumulation",
+			"panel.properties.lighting_settings.taa.tip",
+			"Enable TAA & Temporal Accumulation: activates Halton(2,3) sub-pixel filmic TAA with Catmull-Rom YCoCg clipping and temporal denoising for SSGI, SSR, and Volumetric Fog. Default: On. Updates live.",
+			comp->IsTaaEnabled(), [comp](bool enabled) { comp->SetTaaEnabled(enabled); });
+
 		const std::vector<std::string> qualityOptions {
 			Wui::Tr("panel.properties.lighting_settings.quality.low", "Low"),
 			Wui::Tr("panel.properties.lighting_settings.quality.medium", "Medium"),
@@ -2940,7 +2947,12 @@ static uint32_t s_LODGenEntityId = 0;
 			Wui::Tr("panel.properties.lighting_settings.debug.roughness", "Roughness"),
 			Wui::Tr("panel.properties.lighting_settings.debug.bloom", "HDR Bloom"),
 			Wui::Tr("panel.properties.lighting_settings.debug.indirect_gi", "Indirect GI"),
-			Wui::Tr("panel.properties.lighting_settings.debug.metallic", "Metallic")
+			Wui::Tr("panel.properties.lighting_settings.debug.ssr", "Screen-Space Reflections (SSR)"),
+			Wui::Tr("panel.properties.lighting_settings.debug.volumetric", "Volumetric Fog & God Rays"),
+			Wui::Tr("panel.properties.lighting_settings.debug.hiz_depth", "Hi-Z Depth Pyramid"),
+			Wui::Tr("panel.properties.lighting_settings.debug.velocity", "Temporal Motion Vectors"),
+			Wui::Tr("panel.properties.lighting_settings.debug.auto_exposure", "Auto-Exposure Meter"),
+			Wui::Tr("panel.properties.lighting_settings.debug.pmrem_ibl", "Prefiltered Reflection Probe (PMREM)")
 		};
 		drawCombo("inspect.lighting_settings.debug_view", "DebugView",
 			"panel.properties.lighting_settings.debug_view", "Debug View:",
@@ -3084,7 +3096,7 @@ static uint32_t s_LODGenEntityId = 0;
 			"panel.properties.lighting_settings.auto_exposure", "Enable Auto Exposure",
 			"panel.properties.lighting_settings.auto_exposure.tip",
 			"Enable Auto Exposure: enables luminance histogram eye adaptation on top of Exposure EV. Default: Off. Updates live.",
-			comp->IsAutoExposureEnabled(), [comp](bool enabled) { comp->SetAutoExposureEnabled(enabled); });
+			comp->IsAutoExposureEnabled(), [comp, &markChanged](bool enabled) { comp->SetAutoExposureEnabled(enabled); if (enabled && comp->AutoExposureSpeed <= 0.01f) { comp->AutoExposureSpeed = 2.0f; markChanged("AutoExposureSpeed"); } });
 		drawFloat("inspect.lighting_settings.auto_exposure_speed", "AutoExposureSpeed",
 			"panel.properties.lighting_settings.auto_exposure_speed", "Adaptation Speed:",
 			"panel.properties.lighting_settings.auto_exposure_speed.tip",
@@ -3561,6 +3573,35 @@ static uint32_t s_LODGenEntityId = 0;
 			{
 				comp->FarClip = std::clamp(comp->NearClip + 0.5f, 1.0f, 2000.0f);
 			}
+		}
+
+		curY += 4.0f;
+		{
+			uint32_t probeGen = 0u;
+			uint32_t probeRes = 0u;
+			bool probeReady = false;
+			LightingPostProcessMath::GetReflectionProbeStatus(probeGen, probeRes, probeReady);
+			const std::string statusText = probeReady
+				? (Wui::Tr("panel.properties.reflection_probe.status.ready", "PMREM Ready") + " | #" +
+				   std::to_string(probeGen) + " | " + std::to_string(probeRes) + "px x 6")
+				: Wui::Tr("panel.properties.reflection_probe.status.pending", "PMREM Pending Capture");
+			Wui::Label(ctx, { startX, curY + 2.0f }, statusText, theme.TextMuted, theme.FontSizeSmall);
+			curY += 20.0f;
+
+			const Wui::WuiRect recaptureRect { startX, curY, contentW, 24.0f };
+			if (Wui::Button(ctx, Wui::HashId("inspect.reflection_probe.recapture"), recaptureRect,
+				Wui::Tr("panel.properties.reflection_probe.recapture", "Recapture Reflection Probe Now"), theme))
+			{
+				LightingPostProcessMath::RequestReflectionProbeRecapture();
+				host.Notify(Wui::Tr("panel.properties.reflection_probe.recapture_notice",
+					"Recapturing 6-face HDR reflection probe and GGX PMREM atlas..."));
+			}
+			if (ctx.IsHovered(recaptureRect))
+			{
+				ctx.SetTooltip(Wui::Tr("panel.properties.reflection_probe.recapture.tip",
+					"Recapture Reflection Probe Now: renders all 6 linear HDR cubemap faces from this probe and runs GPU GGX PMREM prefiltering immediately."));
+			}
+			curY += 28.0f;
 		}
 
 		return curY - rect.Y;

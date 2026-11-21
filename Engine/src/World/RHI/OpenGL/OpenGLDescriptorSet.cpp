@@ -3,6 +3,7 @@
 #include "World/RHI/OpenGL/OpenGLBuffer.h"
 #include "World/RHI/OpenGL/OpenGLTexture.h"
 #include "World/RHI/OpenGL/OpenGLSampler.h"
+#include "World/RHI/OpenGL/OpenGLHelpers.h"
 
 namespace World::Rhi::OpenGL
 {
@@ -57,7 +58,7 @@ namespace World::Rhi::OpenGL
 					const auto texture = std::dynamic_pointer_cast<OpenGLTexture>(write.Texture);
 					if (texture)
 						glBindImageTexture(unit, texture->GetID(), write.BaseMipLevel, GL_TRUE,
-							write.BaseArrayLayer, GL_READ_WRITE, GL_RGBA8);
+							write.BaseArrayLayer, GL_READ_WRITE, ToGLInternalFormat(texture->GetDesc().Format));
 					break;
 				}
 			}

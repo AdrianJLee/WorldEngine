@@ -190,6 +190,7 @@ void Renderer3D::Shutdown(){
 		state.DefaultLocalShadowBuffer = nullptr;
 		state.DefaultGIProbeVolumesBuffer = nullptr;
 		state.DefaultGIProbeGridBuffer = nullptr;
+		state.DefaultClusterGridBuffer = nullptr;
 		for (Rhi::Handle<Rhi::DescriptorSet>& set : state.DefaultMaterialSets)
 			set = nullptr;
 		state.MeshCache.clear();
@@ -258,6 +259,12 @@ void Renderer3D::BeginScene(const glm::mat4&, const Rhi::Handle<Rhi::CommandBuff
 	}
 
 
+void Renderer3D::BeginSubPass(const Rhi::Handle<Rhi::CommandBuffer>& commandBuffer){
+		State& state = GetState();
+		FlushMaterialUpdates(state);
+		FlushSurfaceUpdates(state);
+		state.CommandBuffer = commandBuffer;
+	}
 void Renderer3D::BindPipelineForCurrentPass(){
 		State& state = GetState();
 		if (state.CommandBuffer && state.Pipeline)

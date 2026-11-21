@@ -3,10 +3,10 @@
 #include "World/Core/Export.h"
 #include "World/Renderer/Renderer3D.h"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <glm/glm.hpp>
-#include <atomic>
 #include <vector>
 
 namespace World
@@ -35,16 +35,34 @@ namespace World
 	static_assert(offsetof(GpuGIProbeVolume, GroundFlags) == 96, "GroundFlags offset mismatch");
 	static_assert(offsetof(GpuGIProbeVolume, Meta) == 112, "Meta offset mismatch");
 
-	// GPU std430 6-Face Directional Ambient Cube per 3D probe (96 bytes = 6 x vec4)
-	// Faces: 0=+X, 1=-X, 2=+Y, 3=-Y, 4=+Z, 5=-Z; .rgb = linear irradiance, .a = skyVisibility [0..1]
+	// GPU std430 DDGI 6-Face Directional Ambient Cube + Chebyshev Depth Visibility Moments (144 bytes = 9 x vec4)
+	// Faces[0..5]: +X, -X, +Y, -Y, +Z, -Z (.rgb = linear irradiance, .a = skyVisibility [0..1])
+	// DepthPos   : xyz = mean ray hit distance along (+X,+Y,+Z), w = backfaceRatio [0..1] (wall-embedded detection)
+	// DepthNeg   : xyz = mean ray hit distance along (-X,-Y,-Z), w = minHitDist
+	// DepthVar   : xyz = directional distance variance along (X,Y,Z), w = hasDepthMoments (1.0=active)
 	struct WLD_API GpuGIProbeIrradiance
 	{
 		glm::vec4 Faces[6] {
 			glm::vec4(0.0f), glm::vec4(0.0f), glm::vec4(0.0f),
 			glm::vec4(0.0f), glm::vec4(0.0f), glm::vec4(0.0f)
 		};
+		glm::vec4 DepthPos { 45.0f, 45.0f, 45.0f, 0.0f };
+		glm::vec4 DepthNeg { 45.0f, 45.0f, 45.0f, 45.0f };
+		glm::vec4 DepthVar { 1.0f, 1.0f, 1.0f, 0.0f };
 	};
-	static_assert(sizeof(GpuGIProbeIrradiance) == 96, "GpuGIProbeIrradiance must be 96 bytes for std430 parity");
+	static_assert(sizeof(GpuGIProbeIrradiance) == 144, "GpuGIProbeIrradiance must be 144 bytes for std430 DDGI parity");
+	static_assert(offsetof(GpuGIProbeIrradiance, Faces) == 0, "Faces offset mismatch");
+	static_assert(offsetof(GpuGIProbeIrradiance, DepthPos) == 96, "DepthPos offset mismatch");
+	static_assert(offsetof(GpuGIProbeIrradiance, DepthNeg) == 112, "DepthNeg offset mismatch");
+	static_assert(offsetof(GpuGIProbeIrradiance, DepthVar) == 128, "DepthVar offset mismatch");
+
+	struct GITriangle
+	{
+		glm::vec3 V0 { 0.0f };
+		glm::vec3 V1 { 0.0f };
+		glm::vec3 V2 { 0.0f };
+		glm::vec3 Normal { 0.0f, 1.0f, 0.0f };
+	};
 
 	struct GIProxySurface
 	{
@@ -55,6 +73,8 @@ namespace World
 		glm::vec3 AlbedoLinear { 0.7f };
 		glm::vec3 EmissiveLinear { 0.0f };
 		bool IsSphere = false;
+		// Optional world-space triangle soup (populated for loaded .wmodel/custom meshes & terrain)
+		std::vector<GITriangle> Triangles;
 	};
 
 	struct GIBakeResult
@@ -64,6 +84,7 @@ namespace World
 		uint64_t SceneHash = 0;
 		uint32_t TotalProbeCount = 0;
 		uint32_t RaysPerProbe = 64u;
+		uint32_t TriangleCount = 0u;
 		float AverageSkyVisibility = 1.0f;
 		float BakeDurationMs = 0.0f;
 	};
@@ -86,17 +107,17 @@ namespace World
 		static constexpr uint32_t MaxProbeVolumes = 16;
 		static constexpr uint32_t MaxTotalProbes = 4096;
 
-		// Extracts opaque scene geometry proxies (OBBs & spheres with linear albedo/emissive).
+		// Extracts opaque scene geometry (real triangle meshes + OBB/sphere primitives with linear albedo/emissive).
 		static std::vector<GIProxySurface> ExtractSceneProxies(const Scene& scene);
 
-		// Computes a fast structural hash of proxies, probe volumes, and lighting to skip redundant bakes.
+		// Computes a fast structural hash of geometry, probe volumes, and lighting to skip redundant bakes.
 		static uint64_t ComputeSceneHash(
 			const std::vector<GIProxySurface>& proxies,
 			const std::vector<GIProbeVolumeData>& volumes,
 			const LightRig& rig);
 
-		// Traces 64 Fibonacci hemisphere rays per 3D probe with shadow rays + 2nd-bounce radiosity,
-		// populating multi-volume OBB metadata and 6-face directional Ambient Cube irradiance.
+		// Builds a Binned SAH-BVH over triangles + primitives and traces Fibonacci sphere rays with shadow rays,
+		// 2nd-bounce radiosity, Chebyshev directional depth moments, and backface probe classification.
 		static GIBakeResult BakeProbes(
 			const std::vector<GIProxySurface>& proxies,
 			const std::vector<GIProbeVolumeData>& volumes,
@@ -105,21 +126,19 @@ namespace World
 			bool enableSecondBounce = true,
 			std::atomic<float>* outProgress = nullptr);
 
-		// Reference CPU trilinear multi-volume evaluation (matches shader bit-for-bit, used for tests).
+		// Reference CPU DDGI Chebyshev-weighted multi-volume evaluation (matches shader bit-for-bit).
 		static glm::vec3 SampleBakedIrradiance(
 			const GIBakeResult& baked,
 			const glm::vec3& worldPosition,
 			const glm::vec3& worldNormal,
 			float* outSkyVisibility = nullptr);
 
-		// Request a manual rebuild on the next frame (wired to Editor "Rebuild GI Probes" button).
 		static void RequestForceRebuild();
 		static bool ConsumeForceRebuild();
 		static uint32_t GetLastBakedProbeCount();
 		static float GetLastAverageSkyVisibility();
 		static void ReportBakeStats(uint32_t probeCount, float avgSkyVis);
 
-		// Async bake status, completion notification, and thread-safe live probe gizmo sampling
 		static void SetBakingState(bool isBaking, float progress, uint32_t raysPerProbe = 64u);
 		static void ReportBakeCompleted(uint32_t probeCount, uint32_t raysPerProbe,
 			float avgSkyVis, float durationMs, bool wasManual);

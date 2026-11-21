@@ -90,6 +90,17 @@ namespace World::Rhi::Vulkan
 		layoutInfo.pSetLayouts = setLayouts.empty() ? nullptr : setLayouts.data();
 		vkCreatePipelineLayout(device.GetNativeDevice(), &layoutInfo, nullptr, &m_Layout);
 
+		if (stages.size() == 1 && stages[0].stage == VK_SHADER_STAGE_COMPUTE_BIT)
+		{
+			m_IsCompute = true;
+			VkComputePipelineCreateInfo compInfo{};
+			compInfo.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+			compInfo.stage = stages[0];
+			compInfo.layout = m_Layout;
+			vkCreateComputePipelines(device.GetNativeDevice(), VK_NULL_HANDLE, 1, &compInfo, nullptr, &m_Pipeline);
+			return;
+		}
+
 		std::vector<VkVertexInputBindingDescription> bindings;
 		for (const VertexBinding& binding : desc.VertexBindings)
 			bindings.push_back({ binding.Binding, binding.Stride,

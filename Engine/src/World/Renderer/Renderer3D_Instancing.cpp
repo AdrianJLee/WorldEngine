@@ -1,5 +1,6 @@
 #include "Renderer3D_Internal.h"
 #include "World/Renderer/ProjectionConventions.h"
+#include "World/Renderer/PostProcess/LightingPostProcess.h"
 #include <glm/gtc/matrix_transform.hpp>
 
 namespace World
@@ -332,30 +333,22 @@ LightRig Renderer3D::BuildLightRig(const std::vector<DirectionalLightData>& dire
 			pushDynamicLight(ex);
 		}
 
-		for (const PointLightData& src : pointLights)
-		{
-			GpuLightEx ex;
-			ex.PositionType = { src.Position.x, src.Position.y, src.Position.z, 0.0f };
-			ex.ColorIntensity = { src.Color.r, src.Color.g, src.Color.b, src.Intensity };
-			ex.DirectionRange = { std::max(src.Range, 0.01f), 0.0f, 0.0f, std::max(src.Range, 0.01f) };
-			ex.Extra0 = { 0.0f, 0.0f, -1.0f, 0.002f };
-			ex.Extra1 = { 0.05f, 0.0f, 0.0f, 1.0f };
-			pushDynamicLight(ex);
-		}
-
 		uint32_t localShadowSlot = 0;
-		for (const SpotLightData& src : spotLights)
-		{
-			const glm::vec3 dir = glm::length(src.Direction) > 1e-5f
-				? glm::normalize(src.Direction) : glm::vec3(0.0f, -1.0f, 0.0f);
-			const float innerDeg = std::clamp(src.InnerConeAngle, 0.0f, 89.0f);
-			const float outerDeg = std::clamp(src.OuterConeAngle, innerDeg + 0.1f, 89.5f);
-			const float cosInner = std::cos(glm::radians(innerDeg));
-			const float cosOuter = std::cos(glm::radians(outerDeg));
+		uint32_t spotShadowCount = 0;
+		uint32_t pointShadowCount = 0;
+		constexpr float kTileScaleUV = 0.25f;
 
-			float assignedShadowSlot = -1.0f;
+		// Allocate SpotLight shadow tiles first (1 tile per SpotLight in 4x4 16-tile atlas)
+		std::vector<float> spotAssignedSlots(spotLights.size(), -1.0f);
+		for (size_t si = 0; si < spotLights.size(); ++si)
+		{
+			const SpotLightData& src = spotLights[si];
 			if (src.CastShadow && localShadowSlot < MaxLocalShadowCasters && src.Range > 0.25f)
 			{
+				const glm::vec3 dir = glm::length(src.Direction) > 1e-5f
+					? glm::normalize(src.Direction) : glm::vec3(0.0f, -1.0f, 0.0f);
+				const float innerDeg = std::clamp(src.InnerConeAngle, 0.0f, 89.0f);
+				const float outerDeg = std::clamp(src.OuterConeAngle, innerDeg + 0.1f, 89.5f);
 				const float fovYRad = glm::radians(std::clamp(outerDeg * 2.0f + 2.0f, 10.0f, 165.0f));
 				const float nearClip = 0.15f;
 				const float farClip = std::max(nearClip + 1.0f, src.Range);
@@ -365,13 +358,64 @@ LightRig Renderer3D::BuildLightRig(const std::vector<DirectionalLightData>& dire
 				rig.LocalShadows.LocalShadowViewProjections[localShadowSlot] =
 					AdaptViewProjectionForOffscreen(spotProj * spotView, !glDepthConvention);
 				rig.LocalShadows.LocalShadowParams[localShadowSlot] = glm::vec4(
-					static_cast<float>(localShadowSlot % 2) * 0.5f,
-					static_cast<float>(localShadowSlot / 2) * 0.5f,
-					0.0018f,
+					static_cast<float>(localShadowSlot % 4u) * kTileScaleUV,
+					static_cast<float>(localShadowSlot / 4u) * kTileScaleUV,
+					kTileScaleUV,
 					1.0f);
-				assignedShadowSlot = static_cast<float>(localShadowSlot);
+				spotAssignedSlots[si] = static_cast<float>(localShadowSlot);
 				++localShadowSlot;
+				++spotShadowCount;
 			}
+		}
+
+		// Allocate 6 contiguous omnidirectional cubemap face tiles per shadow-casting PointLight
+		for (const PointLightData& src : pointLights)
+		{
+			float assignedBaseSlot = -1.0f;
+			if (src.CastShadow && (localShadowSlot + 6u) <= MaxLocalShadowCasters && src.Range > 0.25f)
+			{
+				const uint32_t baseSlot = localShadowSlot;
+				const float nearClip = 0.08f;
+				const float farClip = std::max(nearClip + 0.5f, src.Range);
+				const glm::mat4 faceProj = glm::perspective(glm::radians(90.0f), 1.0f, nearClip, farClip);
+				for (uint32_t face = 0u; face < 6u; ++face)
+				{
+					glm::vec3 fwd, up, right;
+					LightingPostProcessMath::GetReflectionProbeFaceBasis(face, fwd, up, right);
+					const glm::mat4 faceView = glm::lookAt(src.Position, src.Position + fwd, up);
+					const uint32_t tile = baseSlot + face;
+					rig.LocalShadows.LocalShadowViewProjections[tile] =
+						AdaptViewProjectionForOffscreen(faceProj * faceView, !glDepthConvention);
+					rig.LocalShadows.LocalShadowParams[tile] = glm::vec4(
+						static_cast<float>(tile % 4u) * kTileScaleUV,
+						static_cast<float>(tile / 4u) * kTileScaleUV,
+						kTileScaleUV,
+						1.0f);
+				}
+				assignedBaseSlot = static_cast<float>(baseSlot);
+				localShadowSlot += 6u;
+				++pointShadowCount;
+			}
+
+			GpuLightEx ex;
+			ex.PositionType = { src.Position.x, src.Position.y, src.Position.z, 0.0f };
+			ex.ColorIntensity = { src.Color.r, src.Color.g, src.Color.b, src.Intensity };
+			ex.DirectionRange = { std::max(src.Range, 0.01f), 0.0f, 0.0f, std::max(src.Range, 0.01f) };
+			ex.Extra0 = { 0.0f, 0.0f, assignedBaseSlot, 0.0022f };
+			ex.Extra1 = { 0.05f, 0.0f, 0.0f, 1.0f };
+			pushDynamicLight(ex);
+		}
+
+		for (size_t si = 0; si < spotLights.size(); ++si)
+		{
+			const SpotLightData& src = spotLights[si];
+			const glm::vec3 dir = glm::length(src.Direction) > 1e-5f
+				? glm::normalize(src.Direction) : glm::vec3(0.0f, -1.0f, 0.0f);
+			const float innerDeg = std::clamp(src.InnerConeAngle, 0.0f, 89.0f);
+			const float outerDeg = std::clamp(src.OuterConeAngle, innerDeg + 0.1f, 89.5f);
+			const float cosInner = std::cos(glm::radians(innerDeg));
+			const float cosOuter = std::cos(glm::radians(outerDeg));
+			const float assignedShadowSlot = spotAssignedSlots[si];
 
 			GpuLightEx ex;
 			ex.PositionType = { src.Position.x, src.Position.y, src.Position.z, 2.0f };
@@ -404,7 +448,9 @@ LightRig Renderer3D::BuildLightRig(const std::vector<DirectionalLightData>& dire
 				++areaPacked;
 		}
 
-		rig.SpotShadowCount = localShadowSlot;
+		rig.SpotShadowCount = spotShadowCount;
+		rig.PointShadowCount = pointShadowCount;
+		rig.TotalLocalShadowTiles = localShadowSlot;
 		rig.AreaLights = areaPacked;
 		rig.DirectionalLights = directionalCount;
 		rig.PointLights = pointCount;
@@ -768,5 +814,101 @@ LightRig Renderer3D::BuildLightRig(const std::vector<DirectionalLightData>& dire
 		return glm::max(litColor, glm::vec3(0.0f));
 	}
 
-}
 
+void Renderer3D::BuildClusteredLightGridCpu(const ClusterCullUniforms& uniforms, const std::vector<GpuLightEx>& lights, std::vector<glm::uvec4>& outGrid)
+{
+	outGrid.assign(ClusterGridTotalUvec4, glm::uvec4(0u));
+	const float nearZ = std::max(uniforms.DepthParams.x, 0.05f);
+	const float farZ = std::max(uniforms.DepthParams.y, nearZ + 1.0f);
+	const float invLogRange = 1.0f / std::max(std::log(farZ / nearZ), 1e-4f);
+	const uint32_t totalLights = static_cast<uint32_t>(std::min<size_t>(lights.size(), MaxDynamicLights));
+
+	auto f2u = [](float f) -> uint32_t { uint32_t u = 0; std::memcpy(&u, &f, sizeof(uint32_t)); return u; };
+	outGrid[0] = glm::uvec4(ClusterGridX, ClusterGridY, ClusterGridZ, uniforms.GridParams.w);
+	outGrid[1] = glm::uvec4(f2u(nearZ), f2u(farZ), f2u(invLogRange), totalLights);
+	outGrid[2] = glm::uvec4(f2u(uniforms.ScreenParams.x), f2u(uniforms.ScreenParams.y), f2u(uniforms.ScreenParams.z), f2u(uniforms.ScreenParams.w));
+	outGrid[3] = glm::uvec4(f2u(uniforms.CamForward.x), f2u(uniforms.CamForward.y), f2u(uniforms.CamForward.z), 0u);
+
+	auto screenToViewNear = [&](const glm::vec2& uv) -> glm::vec3
+	{
+		const glm::vec4 clip(uv.x * 2.0f - 1.0f, uv.y * 2.0f - 1.0f, 0.0f, 1.0f);
+		const glm::vec4 vp = uniforms.InvProjection * clip;
+		return glm::vec3(vp) / std::max(std::abs(vp.w), 1e-5f);
+	};
+	auto intersectZ = [](const glm::vec3& rayDir, float zNeg) -> glm::vec3
+	{
+		return rayDir * (zNeg / std::min(rayDir.z, -1e-5f));
+	};
+
+	std::vector<glm::vec3> lightViewPos(totalLights, glm::vec3(0.0f));
+	std::vector<float> lightRadius(totalLights, 0.0f);
+	std::vector<bool> lightIsDir(totalLights, false);
+	for (uint32_t li = 0; li < totalLights; ++li)
+	{
+		const GpuLightEx& l = lights[li];
+		if (l.PositionType.w > 0.5f && l.PositionType.w < 1.5f)
+		{
+			lightIsDir[li] = true;
+		}
+		else
+		{
+			lightViewPos[li] = glm::vec3(uniforms.View * glm::vec4(glm::vec3(l.PositionType), 1.0f));
+			float r = std::max(l.DirectionRange.w, 0.25f);
+			if (l.PositionType.w > 2.5f)
+				r += glm::length(glm::vec2(l.Extra0.x, l.Extra0.y));
+			lightRadius[li] = r;
+		}
+	}
+
+	for (uint32_t cz = 0; cz < ClusterGridZ; ++cz)
+	{
+		const float zNearSlice = -nearZ * std::pow(farZ / nearZ, static_cast<float>(cz) / static_cast<float>(ClusterGridZ));
+		const float zFarSlice  = -nearZ * std::pow(farZ / nearZ, static_cast<float>(cz + 1u) / static_cast<float>(ClusterGridZ));
+		for (uint32_t cy = 0; cy < ClusterGridY; ++cy)
+		{
+			const float vMin = static_cast<float>(cy) / static_cast<float>(ClusterGridY);
+			const float vMax = static_cast<float>(cy + 1u) / static_cast<float>(ClusterGridY);
+			for (uint32_t cx = 0; cx < ClusterGridX; ++cx)
+			{
+				const float uMin = static_cast<float>(cx) / static_cast<float>(ClusterGridX);
+				const float uMax = static_cast<float>(cx + 1u) / static_cast<float>(ClusterGridX);
+				const glm::vec3 r00 = screenToViewNear({ uMin, vMin });
+				const glm::vec3 r10 = screenToViewNear({ uMax, vMin });
+				const glm::vec3 r01 = screenToViewNear({ uMin, vMax });
+				const glm::vec3 r11 = screenToViewNear({ uMax, vMax });
+				const glm::vec3 corners[8] = {
+					intersectZ(r00, zNearSlice), intersectZ(r10, zNearSlice),
+					intersectZ(r01, zNearSlice), intersectZ(r11, zNearSlice),
+					intersectZ(r00, zFarSlice),  intersectZ(r10, zFarSlice),
+					intersectZ(r01, zFarSlice),  intersectZ(r11, zFarSlice)
+				};
+				glm::vec3 bMin = corners[0], bMax = corners[0];
+				for (int k = 1; k < 8; ++k) { bMin = glm::min(bMin, corners[k]); bMax = glm::max(bMax, corners[k]); }
+
+				uint32_t words[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
+				uint32_t hits = 0;
+				for (uint32_t li = 0; li < totalLights && hits < 31u; ++li)
+				{
+					bool inter = lightIsDir[li];
+					if (!inter)
+					{
+						const glm::vec3 closest = glm::clamp(lightViewPos[li], bMin, bMax);
+						const glm::vec3 diff = lightViewPos[li] - closest;
+						inter = glm::dot(diff, diff) <= (lightRadius[li] * lightRadius[li]);
+					}
+					if (inter)
+					{
+						const uint32_t byteSlot = 1u + hits;
+						words[byteSlot >> 2u] |= ((li & 0xFFu) << ((byteSlot & 3u) * 8u));
+						++hits;
+					}
+				}
+				words[0] |= (hits & 0xFFu);
+				const uint32_t baseU4 = 4u + ((cz * ClusterGridY + cy) * ClusterGridX + cx) * 2u;
+				outGrid[baseU4 + 0u] = glm::uvec4(words[0], words[1], words[2], words[3]);
+				outGrid[baseU4 + 1u] = glm::uvec4(words[4], words[5], words[6], words[7]);
+			}
+		}
+	}
+}
+}

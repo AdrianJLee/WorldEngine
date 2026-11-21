@@ -730,18 +730,24 @@ namespace World
 		glm::vec3 Color { 1.0f, 1.0f, 1.0f };
 		float Intensity = 1.0f;
 		float Range = 10.0f;
+		bool CastShadow = false;
+		uint8_t _Padding[3] { 0, 0, 0 };
 
 		WE_SCHEMA_BODY(World, PointLightComponent, Component)
 			WE_SCHEMA_META(Category("Lighting"),
-				Doc("Local light with distance falloff: Range is the falloff radius in world units, attenuation saturates as (1 - d/Range)^2, and at most 7 point lights reach the shader."))
+				Doc("Omnidirectional local point light with smooth distance falloff and optional 6-face real-time soft shadows."))
 			WE_FIELD(Color, Vec3, Group("Light"), Color(),
 				Doc("Linear color of the light (decoded with pow 2.2 by the shader)."));
 			WE_FIELD(Intensity, Float, Group("Light"), Range(0.0f, 100.0f),
 				Doc("Brightness multiplier applied to Color."));
 			WE_FIELD(Range, Float, Group("Light"), Range(0.0f, 1000.0f),
-				Doc("Falloff radius in world units: attenuation is (1 - d/Range)² and reaches zero at Range."));
+				Doc("Falloff radius in world units: attenuation is (1 - d/Range)^2 and reaches zero at Range."));
+			WE_FIELD(CastShadow, Bool, Group("Light"),
+				Doc("Render 6-face omnidirectional soft PCF shadows into the unified local shadow atlas."));
 		WE_SCHEMA_END
 	};
+	static_assert(sizeof(PointLightComponent) == 24, "PointLightComponent must be exactly 24 bytes");
+	static_assert(std::is_trivially_copyable_v<PointLightComponent>, "PointLightComponent must be trivially copyable");
 
 
 	struct SpotLight3DComponent
@@ -3360,8 +3366,8 @@ namespace World
 		float AutoExposureSpeed { 0.0f };             // 4B  (offset 56: Eye adaptation speed [0=manual EV, >0=auto])
 		uint8_t TonemapMode { 0 };                    // 1B  (offset 60: 0=AgX, 1=ACES, 2=Neutral, 3=Reinhard, 4=None)
 		uint8_t QualityPreset { 2 };                  // 1B  (offset 61: 0=Low, 1=Medium, 2=High, 3=Ultra)
-		uint8_t Flags { 0x3Fu };                      // 1B  (offset 62: bit0=Enabled, bit1=GTAO, bit2=ContactShadows, bit3=Bloom, bit4=SSGI, bit5=SSR, bit6=AutoExposure)
-		uint8_t DebugView { 0 };                      // 1B  (offset 63: 0=FinalLit, 1=GTAO, 2=ContactShadows, 3=WorldNormals, 4=Roughness, 5=Bloom, 6=SSGI, 7=SSR)
+		uint8_t Flags { 0xBFu };                      // 1B  (offset 62: bit0=Enabled, bit1=GTAO, bit2=ContactShadows, bit3=Bloom, bit4=SSGI, bit5=SSR, bit6=AutoExposure, bit7=TAA)
+		uint8_t DebugView { 0 };                      // 1B  (offset 63: 0=FinalLit, 1=GTAO, 2=ContactShadows, 3=WorldNormals, 4=Roughness, 5=Bloom, 6=SSGI, 7=SSR, 8=VolumetricFog, 9=HiZDepth, 10=TemporalVelocity, 11=AutoExposure)
 
 		LightingSettingsComponent() = default;
 
@@ -3379,6 +3385,8 @@ namespace World
 		void SetSsrEnabled(bool enabled) { if (enabled) Flags |= 0x20u; else Flags &= static_cast<uint8_t>(~0x20u); }
 		bool IsAutoExposureEnabled() const { return (Flags & 0x40u) != 0u; }
 		void SetAutoExposureEnabled(bool enabled) { if (enabled) Flags |= 0x40u; else Flags &= static_cast<uint8_t>(~0x40u); }
+		bool IsTaaEnabled() const { return (Flags & 0x80u) != 0u; }
+		void SetTaaEnabled(bool enabled) { if (enabled) Flags |= 0x80u; else Flags &= static_cast<uint8_t>(~0x80u); }
 
 		WE_SCHEMA_BODY(World, LightingSettingsComponent, Component)
 			WE_SCHEMA_META(Category("Lighting"),
@@ -3417,10 +3425,10 @@ namespace World
 				Doc("Filmic tonemapper: 0=AgX, 1=ACES Filmic, 2=PBR Neutral, 3=Reinhard, 4=None."));
 			WE_FIELD(QualityPreset, UInt8, Group("Quality"), Default(2),
 				Doc("Lighting quality preset: 0=Low, 1=Medium, 2=High, 3=Ultra."));
-			WE_FIELD(Flags, UInt8, Group("Quality"), Default(63),
-				Doc("Feature bitmask: 1=Enabled, 2=GTAO, 4=ContactShadows, 8=Bloom, 16=SSGI, 32=SSR, 64=AutoExposure."));
+			WE_FIELD(Flags, UInt8, Group("Quality"), Default(191),
+				Doc("Feature bitmask: 1=Enabled, 2=GTAO, 4=ContactShadows, 8=Bloom, 16=SSGI, 32=SSR, 64=AutoExposure, 128=TAA."));
 			WE_FIELD(DebugView, UInt8, Group("Debug"), Default(0),
-				Doc("Viewport lighting buffer visualization: 0=FinalLit, 1=GTAO, 2=ContactShadows, 3=WorldNormals, 4=Roughness, 5=Bloom, 6=SSGI, 7=SSR."));
+				Doc("Viewport lighting buffer visualization: 0=FinalLit, 1=GTAO, 2=ContactShadows, 3=WorldNormals, 4=Roughness, 5=Bloom, 6=SSGI, 7=SSR, 8=VolumetricFog, 9=HiZDepth, 10=TemporalVelocity, 11=AutoExposure."));
 		WE_SCHEMA_END
 	};
 	static_assert(sizeof(LightingSettingsComponent) == 64, "LightingSettingsComponent must be exactly 64 bytes");

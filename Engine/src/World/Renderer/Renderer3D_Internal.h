@@ -29,7 +29,7 @@ using namespace Renderer3DDetail;
 	{
 		//
 		//
-		constexpr uint32_t kObjectsPerFrame = 1024;
+		constexpr uint32_t kObjectsPerFrame = 2048;
 
 		constexpr uint32_t kDefaultParamBlockBytes = 1024;
 
@@ -129,6 +129,7 @@ using namespace Renderer3DDetail;
 			Rhi::Handle<Rhi::Buffer> DefaultLocalShadowBuffer;
 			Rhi::Handle<Rhi::Buffer> DefaultGIProbeVolumesBuffer;
 			Rhi::Handle<Rhi::Buffer> DefaultGIProbeGridBuffer;
+			Rhi::Handle<Rhi::Buffer> DefaultClusterGridBuffer;
 			uint32_t LastLoggedDirectional = UINT32_MAX;
 			uint32_t LastLoggedPoint = UINT32_MAX;
 			uint32_t LastLoggedDropped = UINT32_MAX;

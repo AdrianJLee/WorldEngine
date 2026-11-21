@@ -377,7 +377,7 @@ PS_OUTPUT PSMain(VS_OUTPUT input)
     const float3 reflEnvIrr = EvaluateEngineGIIrradiance(worldPos, R);
     const float specOcclusion = saturate(pow(max(NdotV + rawAO, 1e-4f), clampedRoughness * clampedRoughness) - 1.0f + rawAO);
     const float envMipAtten = 1.0f - clampedRoughness * 0.72f;
-    const float3 specularIBL = reflEnvIrr * F_ibl * envMipAtten * specOcclusion * max(0.0f, u_SkyIrradianceSH[0].w);
+    const float3 specularIBL = (u_SkyIrradianceSH[2].w > 2.5f) ? float3(0.0f, 0.0f, 0.0f) : (reflEnvIrr * F_ibl * envMipAtten * specOcclusion * max(0.0f, u_SkyIrradianceSH[0].w));
 
     float3 litColor = kD_ibl * cleanAlbedo * diffuseIrradiance * multiBounceAO + specularIBL;
 

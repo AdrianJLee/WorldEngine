@@ -71,6 +71,7 @@ namespace World::Rhi::Vulkan
 		VkCommandBuffer m_CommandBuffer = VK_NULL_HANDLE;
 		VkCommandPool m_Pool = VK_NULL_HANDLE;
 		VkPipelineLayout m_LastPipelineLayout = VK_NULL_HANDLE;
+		VkPipelineBindPoint m_LastBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
 		std::vector<std::pair<uint32_t, Handle<DescriptorSet>>> m_PendingDescriptorSets;
 		std::vector<Handle<Buffer>> m_TransientBuffers;
 		Handle<RenderPass> m_ActivePass;

@@ -27,7 +27,7 @@ Entity:
     AutoExposureSpeed: 0.0
     TonemapMode: 0
     QualityPreset: 3
-    Flags: 63
+    Flags: 191
     DebugView: 0
   World::LevelEntityComponent:
     DataLayerMask: 8

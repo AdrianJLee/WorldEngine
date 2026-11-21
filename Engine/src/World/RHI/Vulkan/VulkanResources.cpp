@@ -854,7 +854,8 @@ namespace World::Rhi::Vulkan
 					continue;
 				const auto sampler = std::dynamic_pointer_cast<VulkanSampler>(write.Sampler);
 				VkDescriptorImageInfo info{ sampler ? sampler->GetSampler() : VK_NULL_HANDLE,
-					texture->GetView(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+					texture->GetView(),
+					write.Type == DescriptorType::StorageImage ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
 				images.push_back(info);
 				entry.descriptorType = write.Type == DescriptorType::SampledImage
 					? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE

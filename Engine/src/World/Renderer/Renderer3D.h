@@ -76,6 +76,7 @@ namespace World
 		float Intensity = 1.0f;
 		glm::vec3 Position { 0.0f, 0.0f, 0.0f };
 		float Range = 10.0f;
+		bool CastShadow = false;
 	};
 
 	struct SpotLightData
@@ -123,12 +124,33 @@ namespace World
 
 	struct LocalShadowUniforms
 	{
-		glm::mat4 LocalShadowViewProjections[4] { glm::mat4(1.0f), glm::mat4(1.0f), glm::mat4(1.0f), glm::mat4(1.0f) };
-		glm::vec4 LocalShadowParams[4] { glm::vec4(0.0f), glm::vec4(0.0f), glm::vec4(0.0f), glm::vec4(0.0f) };
+		glm::mat4 LocalShadowViewProjections[16] {
+			glm::mat4(1.0f), glm::mat4(1.0f), glm::mat4(1.0f), glm::mat4(1.0f),
+			glm::mat4(1.0f), glm::mat4(1.0f), glm::mat4(1.0f), glm::mat4(1.0f),
+			glm::mat4(1.0f), glm::mat4(1.0f), glm::mat4(1.0f), glm::mat4(1.0f),
+			glm::mat4(1.0f), glm::mat4(1.0f), glm::mat4(1.0f), glm::mat4(1.0f)
+		};
+		glm::vec4 LocalShadowParams[16] {
+			glm::vec4(0.0f), glm::vec4(0.0f), glm::vec4(0.0f), glm::vec4(0.0f),
+			glm::vec4(0.0f), glm::vec4(0.0f), glm::vec4(0.0f), glm::vec4(0.0f),
+			glm::vec4(0.0f), glm::vec4(0.0f), glm::vec4(0.0f), glm::vec4(0.0f),
+			glm::vec4(0.0f), glm::vec4(0.0f), glm::vec4(0.0f), glm::vec4(0.0f)
+		};
 	};
-	static_assert(sizeof(LocalShadowUniforms) == 320, "LocalShadowUniforms must be exactly 320 bytes (std140)");
+	static_assert(sizeof(LocalShadowUniforms) == 1280, "LocalShadowUniforms must be exactly 1280 bytes (std140)");
 	static_assert(offsetof(LocalShadowUniforms, LocalShadowViewProjections) == 0, "LocalShadowViewProjections offset mismatch");
-	static_assert(offsetof(LocalShadowUniforms, LocalShadowParams) == 256, "LocalShadowParams offset mismatch");
+	static_assert(offsetof(LocalShadowUniforms, LocalShadowParams) == 1024, "LocalShadowParams offset mismatch");
+
+	struct ClusterCullUniforms
+	{
+		glm::mat4 InvProjection { 1.0f };                                          // offset 0   (64B)
+		glm::mat4 View { 1.0f };                                                   // offset 64  (64B)
+		glm::vec4 DepthParams { 0.1f, 250.0f, 1.0f / 7.824046f, 0.0f };            // offset 128 (16B): nearZ, farZ, invLogRange, lightCount
+		glm::vec4 ScreenParams { 1280.0f, 720.0f, 1.0f / 1280.0f, 1.0f / 720.0f }; // offset 144 (16B)
+		glm::uvec4 GridParams { 16u, 9u, 16u, 1u };                                // offset 160 (16B)
+		glm::vec4 CamForward { 0.0f, 0.0f, -1.0f, 0.0f };                          // offset 176 (16B)
+	};
+	static_assert(sizeof(ClusterCullUniforms) == 192, "ClusterCullUniforms must be exactly 192 bytes (std140)");
 
 	struct AmbientLightData
 	{
@@ -162,6 +184,8 @@ namespace World
 		uint32_t SpotLights = 0;
 		uint32_t AreaLights = 0;
 		uint32_t SpotShadowCount = 0;
+		uint32_t PointShadowCount = 0;
+		uint32_t TotalLocalShadowTiles = 0;
 		uint32_t TotalLights = 0;
 		uint32_t DroppedLights = 0;
 		bool ShadowCaster = false;
@@ -180,7 +204,13 @@ namespace World
 		static constexpr uint32_t MaxPointLightCapacity = 7;
 		static constexpr uint32_t MaxLights = 8;
 		static constexpr uint32_t MaxDynamicLights = 256;
-		static constexpr uint32_t MaxLocalShadowCasters = 4;
+		static constexpr uint32_t MaxLocalShadowCasters = 16;
+		static constexpr uint32_t ClusterGridX = 16;
+		static constexpr uint32_t ClusterGridY = 9;
+		static constexpr uint32_t ClusterGridZ = 16;
+		static constexpr uint32_t ClusterGridCellCount = ClusterGridX * ClusterGridY * ClusterGridZ;
+		static constexpr uint32_t ClusterGridTotalUvec4 = 4u + ClusterGridCellCount * 2u;
+		static constexpr uint32_t ClusterGridTotalBytes = ClusterGridTotalUvec4 * 16u;
 		static constexpr uint32_t DefaultShadowMapSize = 2048;
 		static constexpr uint32_t MaxBonePalette = 128;
 		static constexpr uint32_t MaxSkinnedDrawsPerFrame = 256;
@@ -240,6 +270,8 @@ namespace World
 		static Rhi::Handle<Rhi::Texture> GetLocalShadowAtlasTexture();
 		static uint32_t GetLocalShadowMapSize();
 		static void BeginShadowPass(const Rhi::Handle<Rhi::CommandBuffer>& commandBuffer);
+		static void BeginShadowSubPass(const Rhi::Handle<Rhi::CommandBuffer>& commandBuffer);
+		static void BuildClusteredLightGridCpu(const ClusterCullUniforms& uniforms, const std::vector<GpuLightEx>& lights, std::vector<glm::uvec4>& outGrid);
 		static uint32_t SubmitShadow(const Ref<Mesh>& mesh, const glm::mat4& transform);
 		static void EndShadowPass();
 		static void PurgeMeshGpu(const Mesh* mesh);
@@ -249,9 +281,11 @@ namespace World
 			const Rhi::Handle<Rhi::Buffer>& dynamicLightStorageBuffer = nullptr,
 			const Rhi::Handle<Rhi::Buffer>& localShadowUniformBuffer = nullptr,
 			const Rhi::Handle<Rhi::Buffer>& giProbeVolumesBuffer = nullptr,
-			const Rhi::Handle<Rhi::Buffer>& giProbeGridBuffer = nullptr);
+			const Rhi::Handle<Rhi::Buffer>& giProbeGridBuffer = nullptr,
+			const Rhi::Handle<Rhi::Buffer>& clusterGridBuffer = nullptr);
 
 		static void BeginScene(const glm::mat4& viewProjection, const Rhi::Handle<Rhi::CommandBuffer>& commandBuffer);
+		static void BeginSubPass(const Rhi::Handle<Rhi::CommandBuffer>& commandBuffer);
 		static void BindPipelineForCurrentPass();
 		static void SetGlobalDescriptorSet(const Rhi::Handle<Rhi::DescriptorSet>& set);
 		static uint32_t Submit(const Ref<Mesh>& mesh, const glm::mat4& transform,

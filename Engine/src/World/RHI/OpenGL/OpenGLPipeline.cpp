@@ -146,6 +146,8 @@ namespace World::Rhi::OpenGL
 		for (GLuint stage : stages)
 			glDeleteShader(stage);
 
+		m_IsCompute = (desc.Shader && desc.Shader->GetDesc().Stages.size() == 1 && desc.Shader->GetDesc().Stages[0].Stage == ShaderStage::Compute);
+		if (m_IsCompute) return;
 		glCreateVertexArrays(1, &m_VertexArray);
 		for (const auto& attribute : desc.VertexAttributes)
 		{
@@ -174,6 +176,7 @@ namespace World::Rhi::OpenGL
 	void OpenGLPipeline::Bind() const
 	{
 		glUseProgram(m_Program);
+		if (m_IsCompute) return;
 		glBindVertexArray(m_VertexArray);
 
 		if (m_Desc.DepthStencil.DepthTest) glEnable(GL_DEPTH_TEST);

@@ -33,6 +33,7 @@ struct VS_OUTPUT
     float4 u_SpotPosRange[2];       // xyz=spotPos, w=range
     float4 u_SpotDirOuter[2];       // xyz=spotDir, w=cosOuter
     float4 u_SpotColorInner[2];     // rgb=color*intensity, w=cosInner (negative if unused)
+    float4 u_TemporalParams;
 };
 
 [[vk::binding(1, 0)]] Sampler2D u_DepthTexture;
@@ -93,7 +94,7 @@ float SampleSpotShadowFast(int slotIndex, float3 worldPos)
     const float2 uv = pr.xy * 0.5f + 0.5f;
     const float d = (u_CameraPosFrame.w > 0.5f) ? (pr.z * 0.5f + 0.5f) : pr.z;
     if (uv.x <= 0.01f || uv.x >= 0.99f || uv.y <= 0.01f || uv.y >= 0.99f || d <= 0.0f || d >= 1.0f) return 1.0f;
-    const float sd = u_LocalShadowAtlas.Sample(params.xy + uv * 0.5f).r;
+    const float tileScale = (params.z > 0.05f) ? params.z : 0.25f; const float sd = u_LocalShadowAtlas.Sample(params.xy + uv * tileScale).r;
     return (d - 0.003f <= sd) ? 1.0f : 0.0f;
 }
 
@@ -130,7 +131,8 @@ float4 PSMain(VS_OUTPUT input) : SV_Target0
     const int steps = clamp((int)round(u_FogQualityParams.z), 12, 64);
     const float marchLen = maxDist - startDist;
     const float stepLen = marchLen / float(steps);
-    const float jitter = VolumetricIGN(uv * u_ScreenParams.xy);
+    const float volPhase = (u_TemporalParams.y > 0.5f) ? frac(fmod(u_TemporalParams.x, 64.0f) * 0.61803399f) : 0.0f;
+    const float jitter = frac(VolumetricIGN(uv * u_ScreenParams.xy) + volPhase);
 
     const float3 toSun = dot(u_SunDirIntensity.xyz, u_SunDirIntensity.xyz) > 1e-6f
         ? normalize(u_SunDirIntensity.xyz) : float3(0.0f, 1.0f, 0.0f);

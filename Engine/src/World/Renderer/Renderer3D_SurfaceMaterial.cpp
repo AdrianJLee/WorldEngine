@@ -860,6 +860,17 @@ void Renderer3D::Init(){
 			if (state.DefaultLocalShadowBuffer)
 				state.DefaultLocalShadowBuffer->SetData(&previewRig.LocalShadows, sizeof(LocalShadowUniforms));
 
+						Rhi::BufferDesc clusterBufDesc;
+			clusterBufDesc.Size = Renderer3D::ClusterGridTotalBytes;
+			clusterBufDesc.Usage = Rhi::BufferUsageStorage;
+			clusterBufDesc.Memory = Rhi::MemoryHint::HostVisible;
+			clusterBufDesc.DebugName = "Renderer3D.DefaultClusterGridSSBO";
+			state.DefaultClusterGridBuffer = Renderer::GetDevice()->CreateBuffer(clusterBufDesc);
+			if (state.DefaultClusterGridBuffer)
+			{
+				const std::vector<glm::uvec4> zeroCluster(Renderer3D::ClusterGridTotalUvec4, glm::uvec4(0u));
+				state.DefaultClusterGridBuffer->SetData(zeroCluster.data(), zeroCluster.size() * sizeof(glm::uvec4));
+			}
 			Rhi::BufferDesc giVolDesc;
 			giVolDesc.Size = sizeof(GpuGIProbeVolume) * GIProbeSolver::MaxProbeVolumes;
 			giVolDesc.Usage = Rhi::BufferUsageStorage;

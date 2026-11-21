@@ -16,10 +16,12 @@ namespace World::Rhi::Vulkan
 		const PipelineDesc& GetDesc() const override { return m_Desc; }
 		VkPipeline GetPipeline() const { return m_Pipeline; }
 		VkPipelineLayout GetLayout() const { return m_Layout; }
+		bool IsCompute() const { return m_IsCompute; }
 	private:
 		VulkanDevice& m_Device;
 		PipelineDesc m_Desc;
 		VkPipeline m_Pipeline = VK_NULL_HANDLE;
 		VkPipelineLayout m_Layout = VK_NULL_HANDLE;
+		bool m_IsCompute = false;
 	};
 }

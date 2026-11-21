@@ -22,8 +22,17 @@ struct VS_OUTPUT
     float4 u_SunDirView;     // xyz=view-space dir TO primary sun, w=hasDirectionalSun
     float4 u_IndirectParams; // x=ssgiIntensity, y=ssrIntensity, z=frameIndex, w=glDepthConvention(1=GL,0=VK)
     uint4 u_ModeFlags;
-    float4 u_ProbeTintIntensity;
-    float4 u_ProbeSkyParams;       // x=tonemapMode, y=qualityPreset, z=flags, w=debugView
+        float4 u_ProbeTintIntensity;
+    float4 u_ProbeSkyParams;
+    float4x4 u_PrevViewProj;
+    float4x4 u_UnjitteredViewProj;
+    float4 u_TemporalParams;
+    float4 u_ExposureTemporalCtrl;
+    float4 u_ProbePosAndFlags;      // xyz=probeWorldPos, w=hasCapturedPmrem(1/0)
+    float4 u_ProbeBoxExtents;       // xyz=probeHalfExtents, w=boxProjectionWeight
+    float4 u_ProbeBoxAxisX;         // xyz=obbAxisX, w=probeSpatialBlendWeight
+    float4 u_ProbeBoxAxisY;         // xyz=obbAxisY, w=skyIblScale
+    float4 u_ProbeBoxAxisZ;         // xyz=obbAxisZ, w=0
 };
 
 [[vk::binding(1, 0)]] Sampler2D u_SourceColor;
@@ -36,6 +45,8 @@ struct VS_OUTPUT
 [[vk::binding(8, 0)]] Sampler2D u_AlbedoTexture;
 [[vk::binding(9, 0)]] Sampler2D u_BrdfLutTexture;
 [[vk::binding(10, 0)]] Sampler2D u_VolumetricTexture;
+[[vk::binding(11, 0)]] Sampler2D u_AuxTexture0;
+[[vk::binding(12, 0)]] Sampler2D u_AuxTexture1;
 
 static const float kPi = 3.14159265f;
 static const float kHalfPi = 1.57079633f;
@@ -53,6 +64,15 @@ VS_OUTPUT VSMain(VS_INPUT input)
     output.Position = float4(input.a_Position, 0.0f, 1.0f);
     output.v_TexCoord = input.a_TexCoord;
     return output;
+}
+
+float2 OctEncodeNormal(float3 n)
+{
+    float3 v = dot(n, n) > 1e-10f ? normalize(n) : float3(0.0f, 1.0f, 0.0f);
+    v /= max(abs(v.x) + abs(v.y) + abs(v.z), 1e-6f);
+    if (v.z < 0.0f)
+        v.xy = (1.0f - abs(v.yx)) * float2(v.x >= 0.0f ? 1.0f : -1.0f, v.y >= 0.0f ? 1.0f : -1.0f);
+    return v.xy;
 }
 
 float3 OctDecodeNormal(float2 f)
@@ -106,11 +126,13 @@ float4 PSMain(VS_OUTPUT input) : SV_Target0
     const float3 viewDir = normalize(-viewPos);
 
     const float2 pixelCoord = uv * u_ScreenParams.xy;
-    const float noiseAngle = InterleavedGradientNoise(pixelCoord);
-    const float noiseStep = InterleavedGradientNoise(pixelCoord + float2(17.3f, 31.7f));
+    const float temporalPhase = ((u_ModeFlags.z & 128u) != 0u) ? frac(fmod(u_IndirectParams.z, 64.0f) * 0.61803399f) : 0.0f;
+    const float noiseAngle = frac(InterleavedGradientNoise(pixelCoord) + temporalPhase);
+    const float noiseStep = frac(InterleavedGradientNoise(pixelCoord + float2(17.3f, 31.7f)) + frac(temporalPhase * 1.61803399f));
 
     // 1. Ground-Truth Ambient Occlusion (GTAO)
     float visibility = 1.0f;
+    float3 bentNormalView = viewN;
     if ((u_ModeFlags.z & 2u) != 0u && (u_AoParams.x > 0.001f || u_ModeFlags.w == 1u))
     {
         const float worldRadius = clamp(u_AoParams.y, 0.1f, 5.0f);
@@ -122,6 +144,7 @@ float4 PSMain(VS_OUTPUT input) : SV_Target0
         const float invRadiusSq = 1.0f / max(worldRadius * worldRadius, 1e-4f);
 
         float visibilitySum = 0.0f;
+        float3 bentSum = float3(0.0f, 0.0f, 0.0f);
         for (int slice = 0; slice < sliceCount; ++slice)
         {
             const float phi = (kPi / float(sliceCount)) * (float(slice) + noiseAngle);
@@ -201,9 +224,13 @@ float4 PSMain(VS_OUTPUT input) : SV_Target0
             h2 = nAngle + min(h2 - nAngle,  kHalfPi);
 
             visibilitySum += projNLen * IntegrateHorizonArc(h1, h2, nAngle);
+            const float bentAngle = 0.5f * (h1 + h2);
+            const float3 orthoDirN = dot(orthoSliceDir, orthoSliceDir) > 1e-8f ? normalize(orthoSliceDir) : float3(1.0f, 0.0f, 0.0f);
+            bentSum += projNLen * (orthoDirN * sin(bentAngle) + viewDir * cos(bentAngle));
         }
 
         visibility = saturate(visibilitySum / float(sliceCount));
+        bentNormalView = dot(bentSum, bentSum) > 1e-6f ? normalize(bentSum) : viewN;
     }
 
     // 2. Screen-Space Contact Shadows (millimeter-scale grounding toward primary sun)
@@ -252,5 +279,8 @@ float4 PSMain(VS_OUTPUT input) : SV_Target0
         }
     }
 
-    return float4(visibility, contactShadow, 0.0f, 1.0f);
+    const float3 rawBentW = mul((float3x3)u_InvView, bentNormalView);
+    const float3 worldBentN = dot(rawBentW, rawBentW) > 1e-8f ? normalize(rawBentW) : worldN;
+    const float2 bentOct = OctEncodeNormal(worldBentN);
+    return float4(visibility, contactShadow, bentOct.x, bentOct.y);
 }

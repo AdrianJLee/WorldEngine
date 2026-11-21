@@ -30,6 +30,7 @@ struct PS_OUTPUT
     float4x4 u_ViewProjection;
 };
 
+[[vk::binding(6, 1)]] Sampler2D u_SkyViewLut;
 [[vk::binding(5, 1)]] cbuffer SkyUniforms
 {
     float4x4 u_InvViewProjection;
@@ -44,6 +45,7 @@ struct PS_OUTPUT
     float4 u_CloudColor;
     float4 u_WindDriftTime;
     float4 u_CameraPosition;
+    float4 u_PhysicalSkyParams;
 };
 
 // ----------------------------------------------------------------------------
@@ -145,6 +147,22 @@ PS_OUTPUT PSMain(VS_OUTPUT input)
         skyColor += sunsetColor * sunsetFactor * 1.5f;
     }
     
+    if (u_PhysicalSkyParams.x > 0.01f)
+    {
+        const float kSkyPi = 3.14159265f;
+        const float az = atan2(dir.z, dir.x);
+        const float uLut = az / (2.0f * kSkyPi) + 0.5f;
+        const float el = asin(clamp(dir.y, -1.0f, 1.0f));
+        const float vLut = (el >= 0.0f)
+            ? (0.5f + 0.5f * sqrt(saturate(el / (kSkyPi * 0.5f))))
+            : (0.5f - 0.5f * sqrt(saturate(-el / (kSkyPi * 0.5f))));
+        const float3 physLin = max(u_SkyViewLut.Sample(float2(uLut, vLut)).rgb, float3(0.0f, 0.0f, 0.0f));
+        const float3 physExposed = physLin * 0.85f;
+        const float3 physMapped = physExposed / (1.0f + physExposed * 0.55f);
+        const float3 physSrgb = pow(saturate(physMapped), 1.0f / 2.2f);
+        skyColor = lerp(skyColor, physSrgb, saturate(u_PhysicalSkyParams.x) * saturate((elev + 0.08f) * 5.0f));
+    }
+
     if (sunDir.y < 0.15f)
     {
         float cosSun = dot(dir, -sunDir);

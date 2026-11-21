@@ -21,8 +21,17 @@ struct VS_OUTPUT
     float4 u_SunDirView;
     float4 u_IndirectParams;
     uint4 u_ModeFlags;
-    float4 u_ProbeTintIntensity;
+        float4 u_ProbeTintIntensity;
     float4 u_ProbeSkyParams;
+    float4x4 u_PrevViewProj;
+    float4x4 u_UnjitteredViewProj;
+    float4 u_TemporalParams;
+    float4 u_ExposureTemporalCtrl;
+    float4 u_ProbePosAndFlags;      // xyz=probeWorldPos, w=hasCapturedPmrem(1/0)
+    float4 u_ProbeBoxExtents;       // xyz=probeHalfExtents, w=boxProjectionWeight
+    float4 u_ProbeBoxAxisX;         // xyz=obbAxisX, w=probeSpatialBlendWeight
+    float4 u_ProbeBoxAxisY;         // xyz=obbAxisY, w=skyIblScale
+    float4 u_ProbeBoxAxisZ;         // xyz=obbAxisZ, w=0
 };
 
 [[vk::binding(1, 0)]] Sampler2D u_SourceColor;
@@ -35,6 +44,8 @@ struct VS_OUTPUT
 [[vk::binding(8, 0)]] Sampler2D u_AlbedoTexture;
 [[vk::binding(9, 0)]] Sampler2D u_BrdfLutTexture;
 [[vk::binding(10, 0)]] Sampler2D u_VolumetricTexture;
+[[vk::binding(11, 0)]] Sampler2D u_AuxTexture0;
+[[vk::binding(12, 0)]] Sampler2D u_AuxTexture1;
 
 struct VS_INPUT
 {
@@ -49,6 +60,15 @@ VS_OUTPUT VSMain(VS_INPUT input)
     output.Position = float4(input.a_Position, 0.0f, 1.0f);
     output.v_TexCoord = input.a_TexCoord;
     return output;
+}
+
+float2 OctEncodeNormal(float3 n)
+{
+    float3 v = dot(n, n) > 1e-10f ? normalize(n) : float3(0.0f, 1.0f, 0.0f);
+    v /= max(abs(v.x) + abs(v.y) + abs(v.z), 1e-6f);
+    if (v.z < 0.0f)
+        v.xy = (1.0f - abs(v.yx)) * float2(v.x >= 0.0f ? 1.0f : -1.0f, v.y >= 0.0f ? 1.0f : -1.0f);
+    return v.xy;
 }
 
 float3 OctDecodeNormal(float2 f)
@@ -87,6 +107,7 @@ float4 PSMain(VS_OUTPUT input) : SV_Target0
     static const float kGauss[5] = { 0.0625f, 0.25f, 0.375f, 0.25f, 0.0625f };
 
     float2 accum = float2(0.0f, 0.0f);
+    float3 bentAccum = float3(0.0f, 0.0f, 0.0f);
     float weightSum = 0.0f;
 
     [unroll] for (int dy = -2; dy <= 2; ++dy)
@@ -107,11 +128,15 @@ float4 PSMain(VS_OUTPUT input) : SV_Target0
             const float normalW = pow(saturate(dot(centerN, sN)), 8.0f);
             const float w = spatialW * depthW * normalW;
 
-            accum += u_AoTexture.Sample(sampleUV).rg * w;
+            const float4 aoS = u_AoTexture.Sample(sampleUV);
+            accum += aoS.rg * w;
+            bentAccum += OctDecodeNormal(aoS.ba) * w;
             weightSum += w;
         }
     }
 
     const float2 result = weightSum > 1e-5f ? (accum / weightSum) : u_AoTexture.Sample(uv).rg;
-    return float4(saturate(result.x), saturate(result.y), 0.0f, 1.0f);
+    const float3 bentOut = dot(bentAccum, bentAccum) > 1e-6f ? normalize(bentAccum) : centerN;
+    const float2 bentOct = OctEncodeNormal(bentOut);
+    return float4(saturate(result.x), saturate(result.y), bentOct.x, bentOct.y);
 }

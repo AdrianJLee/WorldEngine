@@ -47,7 +47,7 @@ namespace
 		{ "World::PixelPerfectCameraComponent",   24 },
 		{ "World::ParallaxLayerComponent",        32 },
 		{ "World::DirectionalLightComponent",    32 },
-		{ "World::PointLightComponent",          20 },
+		{ "World::PointLightComponent",          24 },
 		{ "World::SpotLight3DComponent",          32 },
 		{ "World::AmbientLightComponent",        16 },
 		{ "World::PointLight2DComponent",        48 },

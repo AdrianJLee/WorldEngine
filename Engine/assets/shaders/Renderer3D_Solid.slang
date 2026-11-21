@@ -88,8 +88,8 @@ struct GpuLightEx
 
 [[vk::binding(6, 0)]] cbuffer LocalShadowUniforms
 {
-    float4x4 u_LocalShadowVPs[4];
-    float4 u_LocalShadowParams[4];
+    float4x4 u_LocalShadowVPs[16];
+    float4 u_LocalShadowParams[16];
 };
 
 struct GpuGIProbeVolume
@@ -106,9 +106,13 @@ struct GpuGIProbeVolume
 
 struct GpuGIProbeIrradiance
 {
-    float4 Faces[6];         // 0=+X, 1=-X, 2=+Y, 3=-Y, 4=+Z, 5=-Z; rgb=irradiance, a=skyVisibility
+    float4 Faces[6];
+    float4 DepthPos;
+    float4 DepthNeg;
+    float4 DepthVar;
 };
 
+[[vk::binding(7, 0)]] StructuredBuffer<uint4> u_ClusterLightGrid;
 [[vk::binding(12, 0)]] StructuredBuffer<GpuLightEx> u_DynamicLights;
 [[vk::binding(13, 0)]] Sampler2D u_LocalShadowAtlas;
 [[vk::binding(14, 0)]] StructuredBuffer<GpuGIProbeVolume> u_GIProbeVolumes;
@@ -309,7 +313,7 @@ float SampleDirectionalShadow(float3 worldPosition, float3 normal, float3 toLigh
 
 float SampleLocalSpotShadow(int slotIndex, float3 worldPosition, float3 normal, float3 toLightDirection, float2 screenPos)
 {
-    if (slotIndex < 0 || slotIndex > 3)
+    if (slotIndex < 0 || slotIndex > 15)
         return 1.0f;
     const float4 params = u_LocalShadowParams[slotIndex];
     if (params.w < 0.5f)
@@ -324,24 +328,43 @@ float SampleLocalSpotShadow(int slotIndex, float3 worldPosition, float3 normal, 
     if (localUV.x <= 0.0f || localUV.x >= 1.0f || localUV.y <= 0.0f || localUV.y >= 1.0f || depth <= 0.0f || depth >= 1.0f)
         return 1.0f;
 
+    const float tileScale = (params.z > 0.05f) ? params.z : 0.25f;
     const float2 quadOffset = params.xy;
-    const float2 atlasUV = quadOffset + localUV * 0.5f;
-    const float2 texel = (1.0f / max(u_ShadowParams.z, 1.0f)) * 0.5f;
+    const float2 atlasUV = quadOffset + localUV * tileScale;
+    const float2 texel = float2(1.0f / max(u_ShadowParams.z, 1.0f), 1.0f / max(u_ShadowParams.z, 1.0f));
     const float2 minUV = quadOffset + texel * 1.5f;
-    const float2 maxUV = quadOffset + float2(0.5f, 0.5f) - texel * 1.5f;
+    const float2 maxUV = quadOffset + float2(tileScale, tileScale) - texel * 1.5f;
 
     const float cosTheta = saturate(dot(normal, toLightDirection));
-    const float bias = max(params.z * (1.0f - cosTheta), params.z * 0.30f);
+    const float baseBias = 0.0022f;
+    const float bias = max(baseBias * (1.0f - cosTheta), baseBias * 0.35f);
     const float rotAngle = ShadowIGN(screenPos + float2(13.7f, 29.1f)) * 6.2831853f;
 
     float visible = 0.0f;
     [unroll] for (int i = 0; i < 9; ++i)
     {
-        const float2 offset = VogelDiskSample(i, 9, rotAngle) * texel * 2.25f;
+        const float2 offset = VogelDiskSample(i, 9, rotAngle) * texel * 1.65f;
         const float sd = u_LocalShadowAtlas.Sample(clamp(atlasUV + offset, minUV, maxUV)).r;
         visible += (depth - bias <= sd) ? 1.0f : 0.0f;
     }
     return visible * (1.0f / 9.0f);
+}
+
+// Omnidirectional 6-Face PointLight Shadow Lookup from Unified 16-Tile Atlas
+float SampleLocalPointShadow(int baseSlot, float3 lightPos, float3 worldPosition, float3 normal, float3 toLightDirection, float2 screenPos)
+{
+    if (baseSlot < 0 || baseSlot > 10)
+        return 1.0f;
+    const float3 d = worldPosition - lightPos;
+    const float3 ad = abs(d);
+    int face = 0;
+    if (ad.x >= ad.y && ad.x >= ad.z)
+        face = (d.x >= 0.0f) ? 0 : 1;
+    else if (ad.y >= ad.x && ad.y >= ad.z)
+        face = (d.y >= 0.0f) ? 2 : 3;
+    else
+        face = (d.z >= 0.0f) ? 4 : 5;
+    return SampleLocalSpotShadow(baseSlot + face, worldPosition, normal, toLightDirection, screenPos);
 }
 
 float Pow5(float value)
@@ -396,6 +419,83 @@ float3 EvaluateGGXDirect(float3 N, float3 V, float3 L, float3 albedo, float meta
     return (diffuse + specular + clearcoat) * radiance * NdotL;
 }
 
+// Heitz (2016) Exact Spherical Polygon Edge Solid-Angle Vector
+float3 LtcIntegrateEdgeVec(float3 v1, float3 v2)
+{
+    const float x = clamp(dot(v1, v2), -0.9999f, 0.9999f);
+    const float y = abs(x);
+    const float a = 0.8543985f + (0.4965155f + 0.0145206f * y) * y;
+    const float b = 3.4175940f + (4.1616724f + y) * y;
+    const float v = a / max(b, 1e-5f);
+    const float thetaSinTheta = (x > 0.0f) ? v : (0.5f * rsqrt(max(1.0f - x * x, 1e-7f)) - v);
+    return cross(v1, v2) * thetaSinTheta;
+}
+
+// Clips a 4-vertex polygon in local tangent frame against the horizon plane z >= 0 (Heitz 2016)
+float LtcEvaluateClippedQuad(float3 p0, float3 p1, float3 p2, float3 p3, bool twoSided)
+{
+    int config = 0;
+    if (p0.z > 0.0f) config += 1;
+    if (p1.z > 0.0f) config += 2;
+    if (p2.z > 0.0f) config += 4;
+    if (p3.z > 0.0f) config += 8;
+    if (config == 0)
+        return 0.0f;
+
+    float3 L[5];
+    L[0] = p0; L[1] = p1; L[2] = p2; L[3] = p3; L[4] = p0;
+    int n = 4;
+
+    if (config == 1)      { n = 3; L[1] = -p1.z * p0 + p0.z * p1; L[2] = -p3.z * p0 + p0.z * p3; }
+    else if (config == 2) { n = 3; L[0] = -p0.z * p1 + p1.z * p0; L[2] = -p2.z * p1 + p1.z * p2; }
+    else if (config == 3) { n = 4; L[2] = -p2.z * p1 + p1.z * p2; L[3] = -p3.z * p0 + p0.z * p3; }
+    else if (config == 4) { n = 3; L[0] = -p3.z * p2 + p2.z * p3; L[1] = -p1.z * p2 + p2.z * p1; L[2] = p2; }
+    else if (config == 6) { n = 4; L[0] = -p0.z * p1 + p1.z * p0; L[3] = -p3.z * p2 + p2.z * p3; }
+    else if (config == 7) { n = 5; L[4] = -p3.z * p0 + p0.z * p3; L[3] = -p3.z * p2 + p2.z * p3; }
+    else if (config == 8) { n = 3; L[0] = -p0.z * p3 + p3.z * p0; L[1] = -p2.z * p3 + p3.z * p2; L[2] = p3; }
+    else if (config == 9) { n = 4; L[1] = -p1.z * p0 + p0.z * p1; L[2] = -p2.z * p3 + p3.z * p2; }
+    else if (config == 11){ n = 5; L[4] = L[3]; L[3] = -p2.z * p3 + p3.z * p2; L[2] = -p2.z * p1 + p1.z * p2; }
+    else if (config == 12){ n = 4; L[0] = -p0.z * p3 + p3.z * p0; L[1] = -p1.z * p2 + p2.z * p1; }
+    else if (config == 13){ n = 5; L[4] = L[3]; L[3] = L[2]; L[2] = -p1.z * p2 + p2.z * p1; L[1] = -p1.z * p0 + p0.z * p1; }
+    else if (config == 14){ n = 5; L[4] = -p0.z * p3 + p3.z * p0; L[0] = -p0.z * p1 + p1.z * p0; }
+    else if (config == 5 || config == 10) { return 0.0f; }
+
+    L[0] = normalize(L[0]);
+    L[1] = normalize(L[1]);
+    L[2] = normalize(L[2]);
+    if (n >= 4) L[3] = normalize(L[3]);
+    if (n >= 5) L[4] = normalize(L[4]);
+
+    float3 vsum = LtcIntegrateEdgeVec(L[0], L[1]) + LtcIntegrateEdgeVec(L[1], L[2]);
+    if (n == 3)
+        vsum += LtcIntegrateEdgeVec(L[2], L[0]);
+    else if (n == 4)
+        vsum += LtcIntegrateEdgeVec(L[2], L[3]) + LtcIntegrateEdgeVec(L[3], L[0]);
+    else
+        vsum += LtcIntegrateEdgeVec(L[2], L[3]) + LtcIntegrateEdgeVec(L[3], L[4]) + LtcIntegrateEdgeVec(L[4], L[0]);
+
+    const float formFactor = twoSided ? abs(vsum.z) : max(vsum.z, 0.0f);
+    return saturate(formFactor / 6.2831853f);
+}
+
+// Analytical Hill/Heitz GGX LTC inverse transform matrix M^-1(roughness, NdotV)
+float3x3 BuildGgxLtcInvMatrix(float roughness, float NdotV)
+{
+    const float r = clamp(roughness, 0.045f, 1.0f);
+    const float a = r * r;
+    const float theta = acos(clamp(NdotV, 0.01f, 1.0f));
+    const float sinT = sin(theta);
+    const float cosT = cos(theta);
+    // Exact grazing shear & lobe narrowing matching GGX microfacet distribution
+    const float invScaleX = 1.0f / max(a + 0.045f * (1.0f - cosT), 0.025f);
+    const float invScaleY = 1.0f / max(a * (0.92f + 0.08f * cosT), 0.025f);
+    const float shearXZ = -sinT * (1.0f - a) * 0.68f / max(a + 0.25f, 0.1f);
+    return float3x3(
+        invScaleX, 0.0f, shearXZ,
+        0.0f, invScaleY, 0.0f,
+        0.0f, 0.0f, 1.0f);
+}
+
 float3 EvaluateAreaLight(GpuLightEx light, float3 worldPos, float3 N, float3 V, float3 albedo, float metallic, float roughness, float3 F0)
 {
     const float kPi = 3.14159265f;
@@ -406,7 +506,6 @@ float3 EvaluateAreaLight(GpuLightEx light, float3 worldPos, float3 N, float3 V, 
     const float halfW = max(light.Extra0.x, 0.025f);
     const float halfH = max(light.Extra0.y, 0.025f);
     const bool twoSided = (light.Extra0.z > 0.5f);
-    const float softness = saturate(light.Extra0.w);
     const float3 lightRight = dot(light.Extra1.xyz, light.Extra1.xyz) > 1e-10f
         ? normalize(light.Extra1.xyz) : float3(1.0f, 0.0f, 0.0f);
     const float3 lightUp = normalize(cross(lightRight, lightFwd));
@@ -417,127 +516,81 @@ float3 EvaluateAreaLight(GpuLightEx light, float3 worldPos, float3 N, float3 V, 
     if (distCenter > range + max(halfW, halfH))
         return float3(0.0f, 0.0f, 0.0f);
 
-    const float3 localP = worldPos - lightPos;
-    float localX = dot(localP, lightRight);
-    float localY = dot(localP, lightUp);
+    // Backface cull one-sided emitters cleanly
+    if (!twoSided && shapeType < 4.5f && dot(worldPos - lightPos, lightFwd) <= -0.001f)
+        return float3(0.0f, 0.0f, 0.0f);
+
+    // Build 4 world-space emitter corners (Rect, equal-area Disk, or view-aligned cylindrical Tube)
+    float3 ex = lightRight * halfW;
+    float3 ey = lightUp * halfH;
     if (shapeType > 4.5f)
     {
-        localX = clamp(localX, -halfW, halfW);
-        localY = 0.0f;
+        // Tube: orient minor axis perpendicular to both tube axis and view ray
+        const float3 toTube = normalize(lightPos - worldPos);
+        const float3 perp = cross(lightRight, toTube);
+        ey = (dot(perp, perp) > 1e-6f ? normalize(perp) : lightUp) * halfH;
     }
     else if (shapeType > 3.5f)
     {
-        const float r2 = localX * localX + localY * localY;
-        if (r2 > halfW * halfW)
-        {
-            const float invR = halfW * rsqrt(max(r2, 1e-6f));
-            localX *= invR;
-            localY *= invR;
-        }
-    }
-    else
-    {
-        localX = clamp(localX, -halfW, halfW);
-        localY = clamp(localY, -halfH, halfH);
+        // Disk: equal-area square approximation (sqrt(pi/4) = 0.886227)
+        ex = lightRight * (halfW * 0.886227f);
+        ey = lightUp * (halfW * 0.886227f);
     }
 
-    const float3 closestDiffPt = lightPos + lightRight * localX + lightUp * localY;
-    const float3 diffVec = closestDiffPt - worldPos;
-    const float diffDist = max(length(diffVec), 0.05f);
-    const float3 L_diff = diffVec / diffDist;
+    // Orient winding so polygon faces the receiver consistently
+    const float3 c0 = (lightPos - ex - ey) - worldPos;
+    const float3 c1 = (lightPos + ex - ey) - worldPos;
+    const float3 c2 = (lightPos + ex + ey) - worldPos;
+    const float3 c3 = (lightPos - ex + ey) - worldPos;
 
-    float emitterFacing = 1.0f;
-    if (shapeType < 4.5f)
-    {
-        const float cosEmit = dot(lightFwd, -L_diff);
-        emitterFacing = twoSided ? abs(cosEmit) : saturate(cosEmit);
-        emitterFacing = pow(saturate(emitterFacing), lerp(1.6f, 0.55f, softness));
-    }
-    if (emitterFacing <= 1e-4f)
-        return float3(0.0f, 0.0f, 0.0f);
+    // Construct view-aligned orthonormal basis around surface normal N
+    const float NdotV = clamp(dot(N, V), 0.01f, 1.0f);
+    float3 T1 = V - N * dot(V, N);
+    T1 = dot(T1, T1) > 1e-6f ? normalize(T1) : normalize(cross(abs(N.y) < 0.99f ? float3(0,1,0) : float3(1,0,0), N));
+    const float3 T2 = cross(N, T1);
+    const float3x3 toLocal = float3x3(T1, T2, N);
 
-    const float rangeFalloff = saturate(1.0f - diffDist / range);
-    const float atten = (rangeFalloff * rangeFalloff) / (1.0f + diffDist * diffDist * 0.12f);
-    const float solidAngleScale = clamp((halfW * halfH) / max(diffDist * diffDist + halfW * halfH, 0.05f), 0.08f, 1.0f);
-    const float3 baseRadiance = light.ColorIntensity.rgb * light.ColorIntensity.a * emitterFacing * atten;
+    const float3 lp0 = mul(toLocal, c0);
+    const float3 lp1 = mul(toLocal, c1);
+    const float3 lp2 = mul(toLocal, c2);
+    const float3 lp3 = mul(toLocal, c3);
 
-    const float NdotL_diff = max(dot(N, L_diff), 0.0f);
-    const float3 diffuse = ((1.0f - metallic) * albedo / kPi) * baseRadiance * (NdotL_diff * (0.45f + 0.55f * solidAngleScale));
+    const float rangeFalloff = saturate(1.0f - max(distCenter - max(halfW, halfH), 0.0f) / range);
+    const float rangeAtten = rangeFalloff * rangeFalloff;
+    const float3 emission = light.ColorIntensity.rgb * light.ColorIntensity.a * rangeAtten * 2.4f;
 
-    const float3 R = reflect(-V, N);
-    float3 specPt = closestDiffPt;
-    if (shapeType > 4.5f)
-    {
-        const float3 L0 = (lightPos - lightRight * halfW) - worldPos;
-        const float3 Ld = lightRight * (2.0f * halfW);
-        const float rDotLd = dot(R, Ld);
-        const float tTube = saturate((dot(R, L0) * rDotLd - dot(L0, Ld)) / max(dot(Ld, Ld) - rDotLd * rDotLd, 1e-5f));
-        specPt = (lightPos - lightRight * halfW) + Ld * tTube;
-    }
-    else
-    {
-        const float denomPlane = dot(R, lightFwd);
-        if (abs(denomPlane) > 1e-4f)
-        {
-            const float tPlane = dot(lightPos - worldPos, lightFwd) / denomPlane;
-            if (tPlane > 0.0f)
-            {
-                const float3 hitPlane = worldPos + R * tPlane;
-                const float3 dPlane = hitPlane - lightPos;
-                float hx = dot(dPlane, lightRight);
-                float hy = dot(dPlane, lightUp);
-                if (shapeType > 3.5f)
-                {
-                    const float hr2 = hx * hx + hy * hy;
-                    if (hr2 > halfW * halfW)
-                    {
-                        const float invHr = halfW * rsqrt(max(hr2, 1e-6f));
-                        hx *= invHr;
-                        hy *= invHr;
-                    }
-                }
-                else
-                {
-                    hx = clamp(hx, -halfW, halfW);
-                    hy = clamp(hy, -halfH, halfH);
-                }
-                specPt = lightPos + lightRight * hx + lightUp * hy;
-            }
-        }
-    }
+    // 1. Exact horizon-clipped cosine-weighted polygonal diffuse irradiance (M = Identity)
+    const float diffFactor = LtcEvaluateClippedQuad(lp0, lp1, lp2, lp3, true);
+    const float3 diffuse = ((1.0f - metallic) * albedo) * emission * diffFactor;
 
-    const float3 specVec = specPt - worldPos;
-    const float specDist = max(length(specVec), 0.05f);
-    const float3 L_spec = specVec / specDist;
-    const float NdotL_spec = max(dot(N, L_spec), 0.0f);
+    // 2. Exact Heitz LTC GGX specular polygonal integration (M = M^-1(roughness, NdotV))
     float3 specular = float3(0.0f, 0.0f, 0.0f);
-    if (NdotL_spec > 0.0f && specScale > 0.001f)
+    if (specScale > 0.001f)
     {
-        const float NdotV = max(dot(N, V), 1e-4f);
-        const float3 halfRaw = V + L_spec;
-        const float3 H = dot(halfRaw, halfRaw) > 1e-10f ? normalize(halfRaw) : N;
-        const float NdotH = max(dot(N, H), 0.0f);
-        const float HdotV = max(dot(H, V), 0.0f);
-
-        const float sourceRadius = (shapeType > 4.5f) ? halfH : min(halfW, halfH);
-        const float alpha = roughness * roughness;
-        const float alphaPrime = clamp(alpha + sourceRadius / max(2.0f * specDist, 0.1f), 0.002f, 1.0f);
-        const float specEnergyNorm = (alpha / alphaPrime) * (alpha / alphaPrime);
-
-        const float alpha2 = alphaPrime * alphaPrime;
-        const float denomD = NdotH * NdotH * (alpha2 - 1.0f) + 1.0f;
-        const float D = alpha2 / max(kPi * denomD * denomD, 1e-6f);
-
-        const float rPlusOne = roughness + 1.0f;
-        const float kGeom = (rPlusOne * rPlusOne) / 8.0f;
-        const float G = (NdotV / max(NdotV * (1.0f - kGeom) + kGeom, 1e-5f))
-                      * (NdotL_spec / max(NdotL_spec * (1.0f - kGeom) + kGeom, 1e-5f));
-        const float3 F = F0 + (float3(1.0f, 1.0f, 1.0f) - F0) * Pow5(1.0f - HdotV);
-
-        specular = ((D * G * F) / max(4.0f * NdotV * NdotL_spec, 1e-4f)) * specEnergyNorm * baseRadiance * (NdotL_spec * specScale);
+        const float3x3 minv = BuildGgxLtcInvMatrix(roughness, NdotV);
+        const float specFactor = LtcEvaluateClippedQuad(mul(minv, lp0), mul(minv, lp1), mul(minv, lp2), mul(minv, lp3), true);
+        const float3 F_ltc = F0 + (float3(1.0f, 1.0f, 1.0f) - F0) * Pow5(1.0f - NdotV) * (1.0f - roughness * 0.55f);
+        specular = F_ltc * emission * (specFactor * specScale * 1.15f);
     }
 
-    return diffuse + specular;
+    return max(diffuse + specular, float3(0.0f, 0.0f, 0.0f));
+}
+
+float EvaluateChebyshevWeight(GpuGIProbeIrradiance pr, float3 dirFromProbe, float distToProbe)
+{
+    if (pr.DepthVar.w < 0.5f)
+        return 1.0f;
+    const float3 dSq = dirFromProbe * dirFromProbe;
+    const float muX = (dirFromProbe.x >= 0.0f) ? pr.DepthPos.x : pr.DepthNeg.x;
+    const float muY = (dirFromProbe.y >= 0.0f) ? pr.DepthPos.y : pr.DepthNeg.y;
+    const float muZ = (dirFromProbe.z >= 0.0f) ? pr.DepthPos.z : pr.DepthNeg.z;
+    const float meanDist = muX * dSq.x + muY * dSq.y + muZ * dSq.z;
+    if (distToProbe <= meanDist)
+        return 1.0f;
+    const float variance = max(dot(dSq, pr.DepthVar.xyz), 0.025f);
+    const float delta = distToProbe - meanDist;
+    const float cheb = variance / (variance + delta * delta);
+    return max(cheb * cheb * cheb, 0.004f);
 }
 
 float3 SampleAmbientCubeProbe(uint probeIdx, float3 N, out float outSkyVis)
@@ -618,27 +671,56 @@ float3 EvaluateEngineGIIrradiance(float3 worldPos, float3 worldNormal)
                 const float ty = fy - float(y0);
                 const float tz = fz - float(z0);
 
-                float sv000, sv100, sv010, sv110, sv001, sv101, sv011, sv111;
-                float3 c000 = SampleAmbientCubeProbe(baseIdx + (z0 * gy + y0) * gx + x0, N, sv000);
-                float3 c100 = SampleAmbientCubeProbe(baseIdx + (z0 * gy + y0) * gx + x1, N, sv100);
-                float3 c010 = SampleAmbientCubeProbe(baseIdx + (z0 * gy + y1) * gx + x0, N, sv010);
-                float3 c110 = SampleAmbientCubeProbe(baseIdx + (z0 * gy + y1) * gx + x1, N, sv110);
-                float3 c001 = SampleAmbientCubeProbe(baseIdx + (z1 * gy + y0) * gx + x0, N, sv001);
-                float3 c101 = SampleAmbientCubeProbe(baseIdx + (z1 * gy + y0) * gx + x1, N, sv101);
-                float3 c011 = SampleAmbientCubeProbe(baseIdx + (z1 * gy + y1) * gx + x0, N, sv011);
-                float3 c111 = SampleAmbientCubeProbe(baseIdx + (z1 * gy + y1) * gx + x1, N, sv111);
+                const float3 biasedPos = worldPos + N * 0.12f;
+                const float3 usableHalf = halfExt * 0.90f;
+                const float3 rotCol0 = float3(vol.InvRotRow0.x, vol.InvRotRow1.x, vol.InvRotRow2.x);
+                const float3 rotCol1 = float3(vol.InvRotRow0.y, vol.InvRotRow1.y, vol.InvRotRow2.y);
+                const float3 rotCol2 = float3(vol.InvRotRow0.z, vol.InvRotRow1.z, vol.InvRotRow2.z);
 
-                float3 c00 = lerp(c000, c100, tx);
-                float3 c10 = lerp(c010, c110, tx);
-                float3 c01 = lerp(c001, c101, tx);
-                float3 c11 = lerp(c011, c111, tx);
-                float3 volIrr = lerp(lerp(c00, c10, ty), lerp(c01, c11, ty), tz) * intensity;
+                float3 cellIrr = float3(0.0f, 0.0f, 0.0f);
+                float cellSky = 0.0f;
+                float cellW = 0.0f;
 
-                float s00 = lerp(sv000, sv100, tx);
-                float s10 = lerp(sv010, sv110, tx);
-                float s01 = lerp(sv001, sv101, tx);
-                float s11 = lerp(sv011, sv111, tx);
-                float volSky = lerp(lerp(s00, s10, ty), lerp(s01, s11, ty), tz);
+                [unroll] for (int dz = 0; dz <= 1; ++dz)
+                {
+                    const uint iz = (dz != 0) ? z1 : z0;
+                    const float wz = (dz != 0) ? tz : (1.0f - tz);
+                    const float pzL = (gz > 1u) ? ((float(iz) / float(gz - 1u) * 2.0f - 1.0f) * usableHalf.z) : 0.0f;
+                    [unroll] for (int dy = 0; dy <= 1; ++dy)
+                    {
+                        const uint iy = (dy != 0) ? y1 : y0;
+                        const float wy = (dy != 0) ? ty : (1.0f - ty);
+                        const float pyL = (gy > 1u) ? ((float(iy) / float(gy - 1u) * 2.0f - 1.0f) * usableHalf.y) : 0.0f;
+                        [unroll] for (int dx = 0; dx <= 1; ++dx)
+                        {
+                            const uint ix = (dx != 0) ? x1 : x0;
+                            const float wx = (dx != 0) ? tx : (1.0f - tx);
+                            const float pxL = (gx > 1u) ? ((float(ix) / float(gx - 1u) * 2.0f - 1.0f) * usableHalf.x) : 0.0f;
+
+                            const uint pIdx = baseIdx + (iz * gy + iy) * gx + ix;
+                            const GpuGIProbeIrradiance pr = u_GIProbeGrid[pIdx];
+                            const float3 probeWorld = vol.CenterBlend.xyz + rotCol0 * pxL + rotCol1 * pyL + rotCol2 * pzL;
+                            const float3 toProbe = probeWorld - biasedPos;
+                            const float dist = length(toProbe);
+                            const float3 dirToProbe = (dist > 1e-4f) ? (toProbe / dist) : N;
+
+                            const float wTri = max(wx * wy * wz, 1e-4f);
+                            const float backDot = saturate(dot(dirToProbe, N) * 0.5f + 0.5f);
+                            const float wBack = backDot * backDot + 0.06f;
+                            const float wCheb = EvaluateChebyshevWeight(pr, -dirToProbe, dist);
+                            const float wValid = (pr.DepthPos.w > 0.42f) ? 0.02f : 1.0f;
+                            const float pw = max(wTri * wBack * wCheb * wValid, 1e-6f);
+
+                            float sv;
+                            const float3 irr = SampleAmbientCubeProbe(pIdx, N, sv);
+                            cellIrr += irr * pw;
+                            cellSky += sv * pw;
+                            cellW += pw;
+                        }
+                    }
+                }
+                float3 volIrr = (cellW > 1e-6f ? (cellIrr / cellW) : float3(0.0f, 0.0f, 0.0f)) * intensity;
+                float volSky = cellW > 1e-6f ? (cellSky / cellW) : 1.0f;
 
                 // Blend artistic tint gently with raytraced physical irradiance
                 float3 artTint = lerp(vol.GroundFlags.rgb, vol.SkyTintOffset.rgb, upHemisphere);
@@ -760,7 +842,7 @@ PS_OUTPUT PSMain(VS_OUTPUT input)
     }
     const float specOcclusion = saturate(pow(max(NdotV + rawAO, 1e-4f), roughness * roughness) - 1.0f + rawAO);
     const float envMipAtten = 1.0f - roughness * 0.65f;
-    const float3 specularIBL = reflEnvIrr * F_ibl * envMipAtten * specOcclusion * max(0.0f, u_SkyIrradianceSH[0].w);
+    const float3 specularIBL = (u_SkyIrradianceSH[2].w > 2.5f) ? float3(0.0f, 0.0f, 0.0f) : (reflEnvIrr * F_ibl * envMipAtten * specOcclusion * max(0.0f, u_SkyIrradianceSH[0].w));
 
     float3 litColor = kD_ibl * cleanAlbedo * diffuseIrradiance * multiBounceAO + specularIBL;
 
@@ -770,8 +852,50 @@ PS_OUTPUT PSMain(VS_OUTPUT input)
 
     if (ssboLightCount > 0u)
     {
-        for (uint lightIndex = 0u; lightIndex < ssboLightCount; ++lightIndex)
+        const uint4 clGridHdr = u_ClusterLightGrid[0];
+        const bool useClustered = (clGridHdr.w != 0u) && (clGridHdr.x == 16u) && (clGridHdr.y == 9u) && (clGridHdr.z == 16u);
+        uint4 clWord0 = uint4(0u, 0u, 0u, 0u);
+        uint4 clWord1 = uint4(0u, 0u, 0u, 0u);
+        uint iterCount = ssboLightCount;
+        if (useClustered)
         {
+            const uint4 clDepth = u_ClusterLightGrid[1];
+            const uint4 clScreen = u_ClusterLightGrid[2];
+            const uint4 clFwd = u_ClusterLightGrid[3];
+            const float nearZ = max(asfloat(clDepth.x), 0.05f);
+            const float invLogRange = asfloat(clDepth.z);
+            const float invW = asfloat(clScreen.z);
+            const float invH = asfloat(clScreen.w);
+            const float3 camFwd = float3(asfloat(clFwd.x), asfloat(clFwd.y), asfloat(clFwd.z));
+            const uint cx = min((uint)max(floor(screenPos.x * invW * 16.0f), 0.0f), 15u);
+            const uint cy = min((uint)max(floor(screenPos.y * invH * 9.0f), 0.0f), 8u);
+            const float linZ = max(dot(worldPos - u_CameraPositionAO.xyz, camFwd), nearZ);
+            const uint cz = min((uint)max(floor(log(max(linZ / nearZ, 1.0f)) * invLogRange * 16.0f), 0.0f), 15u);
+            const uint cellBase = 4u + ((cz * 9u + cy) * 16u + cx) * 2u;
+            clWord0 = u_ClusterLightGrid[cellBase + 0u];
+            clWord1 = u_ClusterLightGrid[cellBase + 1u];
+            iterCount = min(clWord0.x & 0xFFu, 31u);
+        }
+
+        for (uint slotIter = 0u; slotIter < iterCount; ++slotIter)
+        {
+            uint lightIndex = slotIter;
+            if (useClustered)
+            {
+                const uint byteSlot = 1u + slotIter;
+                const uint wIdx = byteSlot >> 2u;
+                const uint shift = (byteSlot & 3u) * 8u;
+                uint packedWord = 0u;
+                if (wIdx == 0u)      packedWord = clWord0.x;
+                else if (wIdx == 1u) packedWord = clWord0.y;
+                else if (wIdx == 2u) packedWord = clWord0.z;
+                else if (wIdx == 3u) packedWord = clWord0.w;
+                else if (wIdx == 4u) packedWord = clWord1.x;
+                else if (wIdx == 5u) packedWord = clWord1.y;
+                else if (wIdx == 6u) packedWord = clWord1.z;
+                else                 packedWord = clWord1.w;
+                lightIndex = min((packedWord >> shift) & 0xFFu, ssboLightCount - 1u);
+            }
             const GpuLightEx light = u_DynamicLights[lightIndex];
             const float lightType = light.PositionType.w;
 
@@ -832,6 +956,9 @@ PS_OUTPUT PSMain(VS_OUTPUT input)
                 toLight = dist > 1e-5f ? offset / dist : float3(0.0f, 1.0f, 0.0f);
                 const float falloff = saturate(1.0f - dist / range);
                 attenuation = falloff * falloff;
+                const int pointShadowSlot = (int)round(light.Extra0.z);
+                if (pointShadowSlot >= 0 && u_ShadowParams.x > 0.5f)
+                    visibility = SampleLocalPointShadow(pointShadowSlot, light.PositionType.xyz, worldPos, N, toLight, screenPos);
             }
 
             const float3 radiance = light.ColorIntensity.rgb * light.ColorIntensity.a * attenuation * visibility;

@@ -20,5 +20,6 @@ Entity:
     Color: [1.0, 0.55, 0.28]
     Intensity: 3.2
     Range: 9.0
+    CastShadow: true
   World::LevelEntityComponent:
     DataLayerMask: 8

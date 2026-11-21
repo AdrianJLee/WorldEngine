@@ -211,7 +211,8 @@ namespace World::Rhi::Vulkan
 	{
 		if (const auto vulkan = std::dynamic_pointer_cast<VulkanPipeline>(pipeline))
 		{
-			vkCmdBindPipeline(m_CommandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, vulkan->GetPipeline());
+			m_LastBindPoint = vulkan->IsCompute() ? VK_PIPELINE_BIND_POINT_COMPUTE : VK_PIPELINE_BIND_POINT_GRAPHICS;
+			vkCmdBindPipeline(m_CommandBuffer, m_LastBindPoint, vulkan->GetPipeline());
 			m_LastPipelineLayout = vulkan->GetLayout();
 			for (const auto& [firstSet, descriptorSet] : m_PendingDescriptorSets)
 			{
@@ -219,7 +220,7 @@ namespace World::Rhi::Vulkan
 				if (!pendingVulkan)
 					continue;
 				const VkDescriptorSet set = pendingVulkan->GetSet();
-				vkCmdBindDescriptorSets(m_CommandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
+				vkCmdBindDescriptorSets(m_CommandBuffer, m_LastBindPoint,
 					vulkan->GetLayout(), firstSet, 1, &set, 0, nullptr);
 			}
 			m_PendingDescriptorSets.clear();
@@ -237,7 +238,7 @@ namespace World::Rhi::Vulkan
 			return;
 		}
 		const VkDescriptorSet descriptorSet = vulkan->GetSet();
-		vkCmdBindDescriptorSets(m_CommandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
+		vkCmdBindDescriptorSets(m_CommandBuffer, m_LastBindPoint,
 			m_LastPipelineLayout, firstSet, 1, &descriptorSet, 0, nullptr);
 	}
 
@@ -301,12 +302,27 @@ namespace World::Rhi::Vulkan
 	{
 		for (const ResourceBarrier& barrier : barriers)
 		{
+			if (const auto buffer = std::dynamic_pointer_cast<VulkanBuffer>(barrier.Buffer))
+			{
+				VkBufferMemoryBarrier bufBarrier{};
+				bufBarrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+				bufBarrier.srcAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+				bufBarrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+				bufBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+				bufBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+				bufBarrier.buffer = buffer->GetBuffer();
+				bufBarrier.offset = 0;
+				bufBarrier.size = VK_WHOLE_SIZE;
+				vkCmdPipelineBarrier(m_CommandBuffer, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+					VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 1, &bufBarrier, 0, nullptr);
+				continue;
+			}
 			const auto texture = std::dynamic_pointer_cast<VulkanTexture>(barrier.Texture);
 			if (!texture)
 				continue;
 			const VkImageLayout oldLayout = texture->GetLayout();
 			const VkImageLayout newLayout = ResourceStateToVk(barrier.After);
-			if (oldLayout == newLayout)
+			if (oldLayout == newLayout && newLayout != VK_IMAGE_LAYOUT_GENERAL)
 				continue;
 			VkImageMemoryBarrier out{};
 			out.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;

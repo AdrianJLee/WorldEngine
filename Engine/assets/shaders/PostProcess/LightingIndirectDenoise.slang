@@ -26,8 +26,17 @@ struct VS_OUTPUT
     float4 u_SunDirView;
     float4 u_IndirectParams;
     uint4 u_ModeFlags;
-    float4 u_ProbeTintIntensity;
+        float4 u_ProbeTintIntensity;
     float4 u_ProbeSkyParams;
+    float4x4 u_PrevViewProj;
+    float4x4 u_UnjitteredViewProj;
+    float4 u_TemporalParams;
+    float4 u_ExposureTemporalCtrl;
+    float4 u_ProbePosAndFlags;      // xyz=probeWorldPos, w=hasCapturedPmrem(1/0)
+    float4 u_ProbeBoxExtents;       // xyz=probeHalfExtents, w=boxProjectionWeight
+    float4 u_ProbeBoxAxisX;         // xyz=obbAxisX, w=probeSpatialBlendWeight
+    float4 u_ProbeBoxAxisY;         // xyz=obbAxisY, w=skyIblScale
+    float4 u_ProbeBoxAxisZ;         // xyz=obbAxisZ, w=0
 };
 
 [[vk::binding(1, 0)]] Sampler2D u_SourceColor;
@@ -40,6 +49,8 @@ struct VS_OUTPUT
 [[vk::binding(8, 0)]] Sampler2D u_AlbedoTexture;
 [[vk::binding(9, 0)]] Sampler2D u_BrdfLutTexture;
 [[vk::binding(10, 0)]] Sampler2D u_VolumetricTexture;
+[[vk::binding(11, 0)]] Sampler2D u_AuxTexture0;
+[[vk::binding(12, 0)]] Sampler2D u_AuxTexture1;
 
 [shader("vertex")]
 VS_OUTPUT VSMain(VS_INPUT input)

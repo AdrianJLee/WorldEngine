@@ -202,7 +202,7 @@ namespace
 		CHECK(point->Category == Schema::TypeCategory::Component);
 		CHECK(ambient->Category == Schema::TypeCategory::Component);
 		CHECK(directional->Fields.size() == 4u);   // Color / Intensity / Direction / CastShadow
-		CHECK(point->Fields.size() == 3u);         // Color / Intensity / Range
+		CHECK(point->Fields.size() == 4u);         // Color / Intensity / Range / CastShadow
 		CHECK(ambient->Fields.size() == 2u);       // Color / Intensity
 		CHECK(FindField(*directional, "Color")->K == Schema::Kind::Vec3);
 		CHECK(FindField(*directional, "Intensity")->K == Schema::Kind::Float);

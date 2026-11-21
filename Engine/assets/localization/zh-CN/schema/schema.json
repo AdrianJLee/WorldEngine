@@ -160,6 +160,7 @@
   "schema.field.PointLightComponent.Color.doc": "光的线性颜色(着色器按 pow 2.2 解码)。",
   "schema.field.PointLightComponent.Intensity.doc": "亮度倍率,乘到 Color 上。",
   "schema.field.PointLightComponent.Range.doc": "衰减半径(世界单位):衰减系数 = (1 - d/Range)²,到 Range 处归零。",
+  "schema.field.PointLightComponent.CastShadow.doc": "是否在统一局部阴影图集中为此点光源渲染 6 面全向软阴影。",
   "schema.field.AmbientLightComponent.Color.doc": "加到所有表面的线性环境色(按 pow 2.2 解码)。",
   "schema.field.AmbientLightComponent.Intensity.doc": "环境光强度:0 = 无环境光;场景里没有该组件时引擎用 0.25。",
   "schema.field.RigidBody2DComponent.Type.doc": "Static 不动,Dynamic 受力/重力,Kinematic 只由代码驱动。",

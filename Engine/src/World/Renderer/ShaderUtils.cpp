@@ -277,6 +277,7 @@ namespace World
 
 		std::vector<std::string> DiscoverEntryPoints(const std::string& sourceText)
 		{
+			if (sourceText.find("CSMain") != std::string::npos && sourceText.find("VSMain") == std::string::npos) return { "CSMain" };
 			std::vector<std::string> entries { "VSMain", "PSMain" };
 			if (sourceText.find("VSMainInstanced") != std::string::npos)
 				entries.push_back("VSMainInstanced");
@@ -287,7 +288,7 @@ namespace World
 
 		const char* ProfileForEntry(const std::string& entryPoint)
 		{
-			return entryPoint.rfind("VS", 0) == 0 ? "vs_6_0" : "ps_6_0";
+			if (entryPoint.rfind("CS", 0) == 0) return "cs_6_0"; return entryPoint.rfind("VS", 0) == 0 ? "vs_6_0" : "ps_6_0";
 		}
 
 		bool IsShaderSourceExtension(const std::filesystem::path& path)

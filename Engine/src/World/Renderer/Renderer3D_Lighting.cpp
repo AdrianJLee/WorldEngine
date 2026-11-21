@@ -77,7 +77,8 @@ std::vector<Rhi::DescriptorWrite> Renderer3D::MakeGlobalLightingWrites(
 		const Rhi::Handle<Rhi::Buffer>& dynamicLightStorageBuffer,
 		const Rhi::Handle<Rhi::Buffer>& localShadowUniformBuffer,
 		const Rhi::Handle<Rhi::Buffer>& giProbeVolumesBuffer,
-		const Rhi::Handle<Rhi::Buffer>& giProbeGridBuffer){
+		const Rhi::Handle<Rhi::Buffer>& giProbeGridBuffer,
+		const Rhi::Handle<Rhi::Buffer>& clusterGridBuffer){
 		State& state = GetState();
 		std::vector<Rhi::DescriptorWrite> writes;
 		const Rhi::Handle<Rhi::Buffer> buffer = lightUniformBuffer ? lightUniformBuffer : state.DefaultLightBuffer;
@@ -106,6 +107,15 @@ std::vector<Rhi::DescriptorWrite> Renderer3D::MakeGlobalLightingWrites(
 			localShadowWrite.Type = Rhi::DescriptorType::UniformBuffer;
 			localShadowWrite.Buffer = localShadowBuf;
 			writes.push_back(localShadowWrite);
+		}
+		const Rhi::Handle<Rhi::Buffer> clusterBuf = clusterGridBuffer ? clusterGridBuffer : state.DefaultClusterGridBuffer;
+		if (clusterBuf)
+		{
+			Rhi::DescriptorWrite clusterWrite;
+			clusterWrite.Binding = 7;
+			clusterWrite.Type = Rhi::DescriptorType::StorageBuffer;
+			clusterWrite.Buffer = clusterBuf;
+			writes.push_back(clusterWrite);
 		}
 		const Rhi::Handle<Rhi::Buffer> ssboBuf = dynamicLightStorageBuffer ? dynamicLightStorageBuffer : state.DefaultDynamicLightsBuffer;
 		if (ssboBuf)
@@ -179,6 +189,18 @@ Rhi::Handle<Rhi::Sampler> Renderer3D::GetShadowMapSampler(){
 		return GetState().ShadowSampler;
 	}
 
+
+void Renderer3D::BeginShadowSubPass(const Rhi::Handle<Rhi::CommandBuffer>& commandBuffer){
+		State& state = GetState();
+		state.CommandBuffer = commandBuffer;
+		if (!commandBuffer)
+			return;
+		commandBuffer->SetViewport({ 0.0f, 0.0f, static_cast<float>(state.ShadowMapSize),
+			static_cast<float>(state.ShadowMapSize) });
+		commandBuffer->SetScissor({ 0, 0, state.ShadowMapSize, state.ShadowMapSize });
+		if (state.ShadowPipeline)
+			commandBuffer->BindPipeline(state.ShadowPipeline);
+	}
 
 void Renderer3D::BeginShadowPass(const Rhi::Handle<Rhi::CommandBuffer>& commandBuffer){
 		State& state = GetState();

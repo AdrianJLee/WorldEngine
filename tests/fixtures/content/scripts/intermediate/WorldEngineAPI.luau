@@ -2950,6 +2950,7 @@ function ui:trail2D(pointsTable, width, colorHex) end
 ---@class PointLightComponent
 ---@field Range number
 ---@field Intensity number
+---@field CastShadow boolean
 ---@field Color vec3
 
 -- Component fields are exposed through Entity:GetComponent("PolygonCollider2DComponent"); there is no runtime global named PolygonCollider2DComponent.
