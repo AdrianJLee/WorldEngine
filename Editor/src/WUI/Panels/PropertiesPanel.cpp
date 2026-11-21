@@ -210,14 +210,29 @@ std::string HumanizeIdentifier(const std::string& name){
 					continue;
 				}
 				const bool upper = std::isupper(static_cast<unsigned char>(c)) != 0;
+				const bool digit = std::isdigit(static_cast<unsigned char>(c)) != 0;
 				const char prev = out.empty() ? '\0' : out.back();
-				const bool prevLowerOrDigit = prev != '\0' && prev != ' '
-					&& (std::islower(static_cast<unsigned char>(prev)) || std::isdigit(static_cast<unsigned char>(prev)));
-				if (upper && prevLowerOrDigit)
+				const bool prevLower = prev != '\0' && prev != ' ' && std::islower(static_cast<unsigned char>(prev));
+				const bool prevDigit = prev != '\0' && prev != ' ' && std::isdigit(static_cast<unsigned char>(prev));
+
+				if (digit && prevLower)
+				{
 					out.push_back(' ');
+				}
+				else if (upper && prevLower)
+				{
+					out.push_back(' ');
+				}
+				else if (upper && prevDigit)
+				{
+					if (!((prev >= '1' && prev <= '4') && (c == 'D' || c == 'd')))
+						out.push_back(' ');
+				}
 				else if (upper && previousUpper && i + 1 < text.size()
 					&& std::islower(static_cast<unsigned char>(text[i + 1])))
+				{
 					out.push_back(' ');
+				}
 				out.push_back(c);
 				previousUpper = upper;
 			}
@@ -233,7 +248,10 @@ std::string TermText(const Wui::LocalizedLabel& label){
 
 
 Wui::LocalizedLabel SchemaComponentLabel(const Schema::TypeSchema& schema){
-			return Wui::TrLabel("schema.component." + SchemaTypeKeyName(schema), schema.DisplayName);
+			std::string term = schema.DisplayName.empty() ? SchemaTypeKeyName(schema) : schema.DisplayName;
+			if (term.size() > 9 && term.rfind("Component") == term.size() - 9)
+				term = term.substr(0, term.size() - 9);
+			return Wui::TrLabel("schema.component." + SchemaTypeKeyName(schema), HumanizeIdentifier(term));
 		}
 
 

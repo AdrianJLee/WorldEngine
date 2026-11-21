@@ -670,8 +670,36 @@ namespace World::Wui
 		label.Text = Tr(key, englishTerm);
 		const std::string& language = GetLanguage();
 		const bool englishUi = language.empty() || language.rfind("en", 0) == 0;
-		if (!englishUi && ShowTermHints() && !englishTerm.empty() && label.Text != englishTerm)
-			label.Term = std::string(englishTerm);
+		if (!englishUi)
+		{
+			std::string resolvedTerm(englishTerm);
+			if (label.Text.size() > 3 && label.Text.back() == ')')
+			{
+				const size_t paren = label.Text.rfind(" (");
+				if (paren != std::string::npos && paren > 0)
+				{
+					const std::string candidateTerm = label.Text.substr(paren + 2, label.Text.size() - paren - 3);
+					bool isAscii = true;
+					for (char c : candidateTerm)
+					{
+						if (static_cast<unsigned char>(c) >= 128)
+						{
+							isAscii = false;
+							break;
+						}
+					}
+					if (isAscii && !candidateTerm.empty())
+					{
+						label.Text = label.Text.substr(0, paren);
+						if (resolvedTerm.empty())
+							resolvedTerm = candidateTerm;
+					}
+				}
+			}
+
+			if (ShowTermHints() && !resolvedTerm.empty() && label.Text != resolvedTerm)
+				label.Term = std::move(resolvedTerm);
+		}
 		return label;
 	}
 

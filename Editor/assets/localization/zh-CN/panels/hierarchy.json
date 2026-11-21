@@ -65,5 +65,9 @@
   "panel.hierarchy.create_lighting_settings": "创建光照 > 光照与后期处理体积",
   "panel.hierarchy.create_reflection_probe": "创建光照 > 反射探针",
   "panel.hierarchy.create_area_light": "创建光照 > 面光源",
-  "panel.hierarchy.create_volumetric_fog": "创建光照 > 体积雾"
+  "panel.hierarchy.create_volumetric_fog": "创建光照 > 体积雾",
+  "panel.hierarchy.create_spot_light": "创建光照 > 聚光灯",
+  "panel.hierarchy.create_weather": "创建环境 > 天气控制器",
+  "panel.hierarchy.create_weather_volume": "创建环境 > 天气体积",
+  "panel.hierarchy.create_ocean_water": "创建环境 > 海洋水体"
 }

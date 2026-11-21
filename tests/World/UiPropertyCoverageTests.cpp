@@ -278,6 +278,23 @@ namespace
 		CHECK(World::Wui::HasLocalizationKey("ui.panel.title"));
 		CHECK(World::Wui::Tr("ui.panel.title", "fallback") == "Panel");
 		CHECK(!World::Wui::HasLocalizationKey("ui.generic"));
+		World::Wui::SetLanguage("zh-CN");
+		World::Wui::SetShowTermHints(true);
+		CHECK(World::Wui::TrLabel("ui.panel.title", "Panel Title").Term == "Panel Title");
+		World::Wui::SetShowTermHints(false);
+		CHECK(World::Wui::TrLabel("ui.panel.title", "Panel Title").Term.empty());
+
+		WriteTextFile(root / "layer" / "zh-CN" / "legacy.json", "{ \"ui.legacy\": \"\u5b9a\u5411\u5149 (Directional Light)\" }");
+		World::Wui::ReloadLocalization();
+		World::Wui::SetShowTermHints(true);
+		const auto leg1 = World::Wui::TrLabel("ui.legacy", "Directional Light");
+		CHECK(leg1.Text == "\u5b9a\u5411\u5149");
+		CHECK(leg1.Term == "Directional Light");
+		World::Wui::SetShowTermHints(false);
+		const auto leg2 = World::Wui::TrLabel("ui.legacy", "Directional Light");
+		CHECK(leg2.Text == "\u5b9a\u5411\u5149");
+		CHECK(leg2.Term.empty());
+		World::Wui::SetShowTermHints(true);
 
 		WriteTextFile(root / "layer" / "zh" / "ui.json", "{ \"ui.generic\": \"generic\" }");
 		WriteTextFile(root / "layer" / "glossary" / "terms.json", "{ \"ui.generic\": \"x\" }");

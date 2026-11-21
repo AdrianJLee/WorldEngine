@@ -2171,10 +2171,20 @@ static uint32_t s_LODGenEntityId = 0;
 		return curY - rect.Y;
 	}
 
-	static float DrawWeatherSystemInspector(PanelHost& host, Wui::WuiContext& ctx, const Wui::WuiRect& rect,
-		Entity entity, void* instance, const Schema::TypeSchema&, const Wui::WuiRect&,
+	static float DrawWeatherSystemInspector(
+		PanelHost& host,
+		Wui::WuiContext& ctx,
+		const Wui::WuiRect& rect,
+		Entity entity,
+		void* instance,
+		const Schema::TypeSchema& schema,
+		const Wui::WuiRect& visibleRect,
 		std::vector<std::string>* changedFields)
 	{
+		(void)entity;
+		(void)schema;
+		(void)visibleRect;
+
 		const Wui::WuiTheme& theme = host.Theme();
 		auto* comp = static_cast<WeatherSystemComponent*>(instance);
 		if (!comp)
@@ -2182,205 +2192,214 @@ static uint32_t s_LODGenEntityId = 0;
 
 		const float pad = theme.Pad;
 		const float startX = rect.X + pad;
-		const float contentW = rect.W - pad * 2.0f;
+		const float contentW = std::max(120.0f, rect.W - pad * 2.0f);
 		float curY = rect.Y + 4.0f;
 
-		const Wui::WuiRect badgeRect { startX, curY, 170.0f, 18.0f };
+		const auto markChanged = [&host, changedFields](const char* fieldName)
+		{
+			if (changedFields && fieldName)
+				changedFields->push_back(fieldName);
+			host.MarkDocumentDirty();
+		};
+
+		const Wui::WuiRect badgeRect { startX, curY, std::min(contentW, 252.0f), 20.0f };
 		const Wui::WuiColor badgeBg { 0.55f, 0.40f, 0.10f, 0.28f };
 		const Wui::WuiColor badgeBorder { 0.95f, 0.75f, 0.20f, 0.90f };
-		Wui::Badge(ctx, badgeRect, "ATMOSPHERIC WEATHER", badgeBg, badgeBorder, theme, 10.5f, true, 3.0f);
+		const Wui::LocalizedLabel badge = Wui::TrLabel("panel.properties.weather.badge", "WEATHER SYSTEM");
+		const std::string badgeText = badge.Term.empty() ? badge.Text : (badge.Text + " (" + badge.Term + ")");
+		Wui::Badge(ctx, badgeRect, badgeText,
+			badgeBg, badgeBorder, theme, 10.5f, true, 3.0f);
+		if (ctx.IsHovered(badgeRect))
+		{
+			ctx.SetTooltip(Wui::Tr("panel.properties.weather.badge.tip",
+				"Weather System: global dynamic atmospheric weather controller driving time of day, cloud cover, precipitation, ground wetness, and wind. Updates live."));
+		}
 
 		int hour = static_cast<int>(comp->TimeOfDay);
 		int minute = static_cast<int>((comp->TimeOfDay - static_cast<float>(hour)) * 60.0f);
-		const char* periodStr = (hour >= 5 && hour < 8) ? "Sunrise " :
-			((hour >= 8 && hour < 17) ? "Daytime " :
-			((hour >= 17 && hour < 20) ? "Sunset " : "Night "));
+		const std::string periodStr = (hour >= 5 && hour < 8) ? Wui::Tr("panel.properties.weather.period.sunrise", "Sunrise") :
+			((hour >= 8 && hour < 17) ? Wui::Tr("panel.properties.weather.period.daytime", "Daytime") :
+			((hour >= 17 && hour < 20) ? Wui::Tr("panel.properties.weather.period.sunset", "Sunset") :
+			Wui::Tr("panel.properties.weather.period.night", "Night")));
 
 		char todClock[64];
-		std::snprintf(todClock, sizeof(todClock), "%02d:%02d  %s", hour, minute, periodStr);
+		std::snprintf(todClock, sizeof(todClock), "%02d:%02d  %s", hour, minute, periodStr.c_str());
 		Wui::Label(ctx, { startX + 178.0f, curY + 2.0f }, todClock, theme.Accent, theme.FontSizeSmall);
-		curY += 26.0f;
+		curY += 28.0f;
 
-		const float fieldLabelW = 150.0f;
-		const float fieldControlW = contentW - fieldLabelW;
+		const float fieldLabelW = std::clamp(contentW * 0.44f, 72.0f, 150.0f);
+		const float fieldControlW = std::max(60.0f, contentW - fieldLabelW);
 
-		Wui::Label(ctx, { startX, curY + 2.0f }, "(Celestial Sun & Cycle):", theme.Accent, theme.FontSizeSmall);
-		curY += 20.0f;
-
-		// Time of Day Slider
-		Wui::Label(ctx, { startX, curY + 3.0f }, "Time of Day (24h):", theme.Text, theme.FontSizeSmall);
-		float tod = comp->TimeOfDay;
-		if (Wui::DragFloat(ctx, Wui::HashId("inspect.weather.time_of_day"),
-			{ startX + fieldLabelW, curY, fieldControlW, 22.0f }, tod, 0.05f, 0.0f, 24.0f, theme))
+		const auto drawSection = [&](const char* key, const char* fallback)
 		{
-			comp->TimeOfDay = std::clamp(tod, 0.0f, 24.0f);
-			if (changedFields) changedFields->push_back("TimeOfDay");
-			host.MarkDocumentDirty();
-		}
-		Wui::Tooltip(ctx, { startX, curY, contentW, 22.0f }, "Solar time over 24 hours [0.0, 24.0]; elevation and blackbody color are solved continuously");
-		curY += 26.0f;
+			curY += 8.0f;
+			const Wui::LocalizedLabel label = Wui::TrLabel(key, fallback);
+			Wui::LabelWithTerm(ctx, { startX, curY + 2.0f }, label.Text, label.Term, theme.Accent, theme.FontSizeSmall, theme, contentW);
+			curY += 20.0f;
+		};
 
-		// Auto Day/Night Cycle
+		const auto drawToggle = [&](const char* widgetId, const char* labelKey, const char* labelFallback,
+			const char* tipKey, const char* tipFallback, bool currentVal, auto&& setter)
+		{
+			const Wui::WuiRect rowRect { startX, curY, contentW, 20.0f };
+			bool checked = currentVal;
+			const Wui::LocalizedLabel label = Wui::TrLabel(labelKey, labelFallback);
+			if (Wui::Checkbox(ctx, Wui::HashId(widgetId), rowRect, label.Text, label.Term, checked, theme))
+			{
+				setter(checked);
+				markChanged("Flags");
+			}
+			if (ctx.IsHovered(rowRect))
+				ctx.SetTooltip(Wui::Tr(tipKey, tipFallback));
+			curY += 24.0f;
+		};
+
+		const auto drawFloat = [&](const char* widgetId, const char* fieldName, const char* labelKey,
+			const char* labelFallback, const char* tipKey, const char* tipFallback,
+			float& value, float minVal, float maxVal, const char* unit, int decimals, float valueWidth)
+		{
+			const Wui::WuiRect rowRect { startX, curY, contentW, 24.0f };
+			const Wui::LocalizedLabel label = Wui::TrLabel(labelKey, labelFallback);
+			Wui::LabelWithTerm(ctx, { startX, curY + 4.0f }, label.Text, label.Term, theme.Text, theme.FontSizeSmall, theme, fieldLabelW - 4.0f);
+			Wui::WuiNumberStyle style;
+			style.Unit = unit;
+			style.Decimals = decimals;
+			style.ValueWidth = valueWidth;
+			bool changed = false;
+			if (Wui::DragBarFloat(ctx, Wui::HashId(widgetId),
+				{ startX + fieldLabelW, curY, fieldControlW, 24.0f }, value, minVal, maxVal, theme, style))
+			{
+				value = std::clamp(value, minVal, maxVal);
+				markChanged(fieldName);
+				changed = true;
+			}
+			if (ctx.IsHovered(rowRect))
+				ctx.SetTooltip(Wui::Tr(tipKey, tipFallback));
+			curY += 28.0f;
+			return changed;
+		};
+
+		drawSection("panel.properties.weather.section.sun_cycle", "Sun & Cycle");
+
+		drawFloat("inspect.weather.time_of_day", "TimeOfDay",
+			"panel.properties.weather.time_of_day", "Time of Day (24h):",
+			"panel.properties.weather.time_of_day.tip",
+			"Solar time over 24 hours [0.0, 24.0]; elevation and blackbody color are solved continuously.",
+			comp->TimeOfDay, 0.0f, 24.0f, "h", 2, 56.0f);
+
 		bool autoCycle = comp->AutoCycleTime != 0;
+		const Wui::WuiRect autoCycleRect { startX, curY, contentW, 20.0f };
 		if (Wui::Checkbox(ctx, Wui::HashId("inspect.weather.chk_auto_cycle"),
-			{ startX, curY, 180.0f, 20.0f }, "Auto Cycle", autoCycle, theme))
+			autoCycleRect, Wui::Tr("panel.properties.weather.auto_cycle", "Auto Cycle Time"), autoCycle, theme))
 		{
 			comp->AutoCycleTime = autoCycle ? 1 : 0;
-			if (changedFields) changedFields->push_back("AutoCycleTime");
-			host.MarkDocumentDirty();
+			markChanged("AutoCycleTime");
 		}
-
-		// Cycle Speed
-		float cycleSpeed = comp->DayCycleSpeed;
-		if (Wui::DragFloat(ctx, Wui::HashId("inspect.weather.cycle_speed"),
-			{ startX + 190.0f, curY - 1.0f, contentW - 190.0f, 22.0f }, cycleSpeed, 0.01f, 0.001f, 5.0f, theme))
-		{
-			comp->DayCycleSpeed = std::clamp(cycleSpeed, 0.001f, 10.0f);
-			if (changedFields) changedFields->push_back("DayCycleSpeed");
-			host.MarkDocumentDirty();
-		}
-		Wui::Tooltip(ctx, { startX + 190.0f, curY - 1.0f, contentW - 190.0f, 22.0f }, "Day/night advance speed (hours per real second)");
-		curY += 28.0f;
-
-		Wui::Label(ctx, { startX, curY + 2.0f }, "(Atmosphere & Precipitation):", theme.Accent, theme.FontSizeSmall);
-		curY += 20.0f;
-
-		// Cloud Coverage
-		Wui::Label(ctx, { startX, curY + 3.0f }, "(Cloud Cover):", theme.Text, theme.FontSizeSmall);
-		float cloudCover = comp->CloudCoverage;
-		if (Wui::DragFloat(ctx, Wui::HashId("inspect.weather.cloud_cov"),
-			{ startX + fieldLabelW, curY, fieldControlW, 22.0f }, cloudCover, 0.01f, 0.0f, 1.0f, theme))
-		{
-			comp->CloudCoverage = std::clamp(cloudCover, 0.0f, 1.0f);
-			if (changedFields) changedFields->push_back("CloudCoverage");
-			host.MarkDocumentDirty();
-		}
-		Wui::Tooltip(ctx, { startX, curY, contentW, 22.0f }, "Cloud coverage [0.0, 1.0]; attenuates direct light and boosts scattered ambient light");
-		curY += 26.0f;
-
-		// Cloud Density
-		Wui::Label(ctx, { startX, curY + 3.0f }, "(Cloud Density):", theme.Text, theme.FontSizeSmall);
-		float cloudDensity = comp->CloudDensity;
-		if (Wui::DragFloat(ctx, Wui::HashId("inspect.weather.cloud_dense"),
-			{ startX + fieldLabelW, curY, fieldControlW, 22.0f }, cloudDensity, 0.05f, 0.1f, 10.0f, theme))
-		{
-			comp->CloudDensity = std::clamp(cloudDensity, 0.1f, 10.0f);
-			if (changedFields) changedFields->push_back("CloudDensity");
-			host.MarkDocumentDirty();
-		}
-		curY += 26.0f;
-
-		// Precipitation Intensity
-		Wui::Label(ctx, { startX, curY + 3.0f }, "(Precipitation):", theme.Text, theme.FontSizeSmall);
-		float precip = comp->PrecipitationIntensity;
-		if (Wui::DragFloat(ctx, Wui::HashId("inspect.weather.precip"),
-			{ startX + fieldLabelW, curY, fieldControlW, 22.0f }, precip, 0.01f, 0.0f, 1.0f, theme))
-		{
-			comp->PrecipitationIntensity = std::clamp(precip, 0.0f, 1.0f);
-			if (changedFields) changedFields->push_back("PrecipitationIntensity");
-			host.MarkDocumentDirty();
-		}
-		Wui::Tooltip(ctx, { startX, curY, contentW, 22.0f }, "Precipitation intensity [0.0, 1.0]; drives ground wetness and humidity integration");
-		curY += 26.0f;
-
-		// Ground Wetness
-		Wui::Label(ctx, { startX, curY + 3.0f }, "(Ground Wetness):", theme.Text, theme.FontSizeSmall);
-		float wetness = comp->Wetness;
-		if (Wui::DragFloat(ctx, Wui::HashId("inspect.weather.wetness"),
-			{ startX + fieldLabelW, curY, fieldControlW, 22.0f }, wetness, 0.01f, 0.0f, 1.0f, theme))
-		{
-			comp->Wetness = std::clamp(wetness, 0.0f, 1.0f);
-			if (changedFields) changedFields->push_back("Wetness");
-			host.MarkDocumentDirty();
-		}
-		Wui::Tooltip(ctx, { startX, curY, contentW, 22.0f }, "Ground wetness; accumulates during rain and evaporates with wind and sunlight");
-		curY += 28.0f;
-
-		Wui::Label(ctx, { startX, curY + 2.0f }, "(Atmospheric Fog):", theme.Accent, theme.FontSizeSmall);
-		curY += 20.0f;
-
-		Wui::Label(ctx, { startX, curY + 3.0f }, "(Fog Density):", theme.Text, theme.FontSizeSmall);
-		float fogDensity = comp->FogDensity;
-		if (Wui::DragFloat(ctx, Wui::HashId("inspect.weather.fog_density"),
-			{ startX + fieldLabelW, curY, fieldControlW, 22.0f }, fogDensity, 0.0002f, 0.0001f, 0.05f, theme))
-		{
-			comp->FogDensity = std::clamp(fogDensity, 0.0001f, 0.05f);
-			if (changedFields) changedFields->push_back("FogDensity");
-			host.MarkDocumentDirty();
-		}
-		Wui::Tooltip(ctx, { startX, curY, contentW, 22.0f }, "Atmospheric height fog density [0.0001, 0.05]");
-		curY += 28.0f;
-
-		Wui::Label(ctx, { startX, curY + 2.0f }, "(Global Wind Field):", theme.Accent, theme.FontSizeSmall);
-		curY += 20.0f;
-
-		// Wind Speed
-		Wui::Label(ctx, { startX, curY + 3.0f }, "(Wind Speed m/s):", theme.Text, theme.FontSizeSmall);
-		float windSpeed = comp->WindSpeed;
-		if (Wui::DragFloat(ctx, Wui::HashId("inspect.weather.wind_speed"),
-			{ startX + fieldLabelW, curY, fieldControlW, 22.0f }, windSpeed, 0.2f, 0.0f, 50.0f, theme))
-		{
-			comp->WindSpeed = std::clamp(windSpeed, 0.0f, 50.0f);
-			if (changedFields) changedFields->push_back("WindSpeed");
-			host.MarkDocumentDirty();
-		}
-
-		const char* beaufortDesc = (comp->WindSpeed < 0.3f) ? "Calm" :
-			((comp->WindSpeed < 3.4f) ? "Light Breeze" :
-			((comp->WindSpeed < 7.9f) ? "Moderate Breeze" :
-			((comp->WindSpeed < 13.8f) ? "Strong Breeze" :
-			((comp->WindSpeed < 20.7f) ? "Gale" : "Violent Storm"))));
+		if (ctx.IsHovered(autoCycleRect))
+			ctx.SetTooltip(Wui::Tr("panel.properties.weather.auto_cycle.tip",
+				"Auto Cycle: advances solar time continuously frame-by-frame. Default: On. Updates live."));
 		curY += 24.0f;
-		Wui::Label(ctx, { startX + fieldLabelW, curY }, beaufortDesc, theme.Info, 11.5f);
+
+		drawFloat("inspect.weather.cycle_speed", "DayCycleSpeed",
+			"panel.properties.weather.cycle_speed", "Cycle Speed:",
+			"panel.properties.weather.cycle_speed.tip",
+			"Day/night advance speed (hours per real second). Range: 0.001..10.0 h/s. Updates live.",
+			comp->DayCycleSpeed, 0.001f, 10.0f, "h/s", 3, 60.0f);
+
+		drawSection("panel.properties.weather.section.atmosphere", "Atmosphere & Precipitation");
+
+		drawFloat("inspect.weather.cloud_cov", "CloudCoverage",
+			"panel.properties.weather.cloud_cov", "Cloud Cover:",
+			"panel.properties.weather.cloud_cov.tip",
+			"Cloud coverage [0.0, 1.0]; attenuates direct light and boosts scattered ambient light.",
+			comp->CloudCoverage, 0.0f, 1.0f, "", 2, 52.0f);
+
+		drawFloat("inspect.weather.cloud_dense", "CloudDensity",
+			"panel.properties.weather.cloud_dense", "Cloud Density:",
+			"panel.properties.weather.cloud_dense.tip",
+			"Cloud extinction density and optical thickness [0.1, 10.0]. Updates live.",
+			comp->CloudDensity, 0.1f, 10.0f, "", 2, 52.0f);
+
+		drawFloat("inspect.weather.precip", "PrecipitationIntensity",
+			"panel.properties.weather.precip", "Precipitation:",
+			"panel.properties.weather.precip.tip",
+			"Precipitation intensity [0.0, 1.0]; drives ground wetness and humidity integration.",
+			comp->PrecipitationIntensity, 0.0f, 1.0f, "", 2, 52.0f);
+
+		drawFloat("inspect.weather.wetness", "Wetness",
+			"panel.properties.weather.wetness", "Ground Wetness:",
+			"panel.properties.weather.wetness.tip",
+			"Ground wetness; accumulates during rain and evaporates with wind and sunlight.",
+			comp->Wetness, 0.0f, 1.0f, "", 2, 52.0f);
+
+		drawSection("panel.properties.weather.section.fog", "Atmospheric Fog");
+
+		drawFloat("inspect.weather.fog_density", "FogDensity",
+			"panel.properties.weather.fog_density", "Fog Density:",
+			"panel.properties.weather.fog_density.tip",
+			"Atmospheric height fog density [0.0001, 0.05]. Updates live.",
+			comp->FogDensity, 0.0001f, 0.05f, "", 4, 64.0f);
+
+		drawSection("panel.properties.weather.section.wind", "Global Wind Field");
+
+		drawFloat("inspect.weather.wind_speed", "WindSpeed",
+			"panel.properties.weather.wind_speed", "Wind Speed:",
+			"panel.properties.weather.wind_speed.tip",
+			"Atmospheric horizontal wind speed (m/s), driving vegetation sway and wave heading.",
+			comp->WindSpeed, 0.0f, 50.0f, "m/s", 1, 60.0f);
+
+		const std::string beaufortDesc = (comp->WindSpeed < 0.3f) ? Wui::Tr("panel.properties.weather.wind_scale.calm", "0 Calm") :
+			((comp->WindSpeed < 3.4f) ? Wui::Tr("panel.properties.weather.wind_scale.light", "1-2 Light Breeze") :
+			((comp->WindSpeed < 7.9f) ? Wui::Tr("panel.properties.weather.wind_scale.moderate", "3-4 Moderate Breeze") :
+			((comp->WindSpeed < 13.8f) ? Wui::Tr("panel.properties.weather.wind_scale.strong", "5-6 Strong Breeze") :
+			((comp->WindSpeed < 20.7f) ? Wui::Tr("panel.properties.weather.wind_scale.gale", "7-8 Gale") :
+			Wui::Tr("panel.properties.weather.wind_scale.storm", "9+ Violent Storm")))));
+		Wui::Label(ctx, { startX + fieldLabelW, curY - 4.0f }, beaufortDesc, theme.Info, 11.5f);
 		curY += 20.0f;
 
-		// Wind Direction X / Z
-		Wui::Label(ctx, { startX, curY + 3.0f }, "(Dir X / Z):", theme.Text, theme.FontSizeSmall);
-		const float halfControlW = (fieldControlW - 4.0f) * 0.5f;
-		float dirX = comp->WindDirection.x;
-		float dirZ = comp->WindDirection.z;
-		bool dirChanged = false;
-		if (Wui::DragFloat(ctx, Wui::HashId("inspect.weather.wind_dir_x"),
-			{ startX + fieldLabelW, curY, halfControlW, 22.0f }, dirX, 0.05f, -1.0f, 1.0f, theme))
 		{
-			comp->WindDirection.x = dirX;
-			dirChanged = true;
+			const Wui::WuiRect dirRowRect { startX, curY, contentW, 24.0f };
+			const Wui::LocalizedLabel dirLabel = Wui::TrLabel("panel.properties.weather.wind_dir", "Wind Direction (X/Z):");
+			Wui::LabelWithTerm(ctx, { startX, curY + 4.0f }, dirLabel.Text, dirLabel.Term, theme.Text, theme.FontSizeSmall, theme, fieldLabelW - 4.0f);
+			const float halfControlW = (fieldControlW - 4.0f) * 0.5f;
+			float dirX = comp->WindDirection.x;
+			float dirZ = comp->WindDirection.z;
+			bool dirChanged = false;
+			if (Wui::DragFloat(ctx, Wui::HashId("inspect.weather.wind_dir_x"),
+				{ startX + fieldLabelW, curY, halfControlW, 24.0f }, dirX, 0.05f, -1.0f, 1.0f, theme))
+			{
+				comp->WindDirection.x = dirX;
+				dirChanged = true;
+			}
+			if (Wui::DragFloat(ctx, Wui::HashId("inspect.weather.wind_dir_z"),
+				{ startX + fieldLabelW + halfControlW + 4.0f, curY, halfControlW, 24.0f }, dirZ, 0.05f, -1.0f, 1.0f, theme))
+			{
+				comp->WindDirection.z = dirZ;
+				dirChanged = true;
+			}
+			if (dirChanged)
+			{
+				if (glm::length(comp->WindDirection) > 1e-4f)
+					comp->WindDirection = glm::normalize(comp->WindDirection);
+				markChanged("WindDirection");
+			}
+			if (ctx.IsHovered(dirRowRect))
+				ctx.SetTooltip(Wui::Tr("panel.properties.weather.wind_dir.tip",
+					"Atmospheric horizontal wind vector (X/Z), directly driving wave heading. Updates live."));
+			curY += 28.0f;
 		}
-		if (Wui::DragFloat(ctx, Wui::HashId("inspect.weather.wind_dir_z"),
-			{ startX + fieldLabelW + halfControlW + 4.0f, curY, halfControlW, 22.0f }, dirZ, 0.05f, -1.0f, 1.0f, theme))
-		{
-			comp->WindDirection.z = dirZ;
-			dirChanged = true;
-		}
-		if (dirChanged)
-		{
-			if (glm::length(comp->WindDirection) > 1e-4f)
-				comp->WindDirection = glm::normalize(comp->WindDirection);
-			if (changedFields) changedFields->push_back("WindDirection");
-			host.MarkDocumentDirty();
-		}
-		Wui::Tooltip(ctx, { startX, curY, contentW, 22.0f }, "Atmospheric horizontal wind vector (X/Z), directly driving wave heading");
-		curY += 28.0f;
 
-		bool volCloud = comp->EnableVolumetricCloud != 0;
-		if (Wui::Checkbox(ctx, Wui::HashId("inspect.weather.chk_vol_cloud"),
-			{ startX, curY, contentW, 20.0f }, "Volumetric Clouds", volCloud, theme))
-		{
-			comp->EnableVolumetricCloud = volCloud ? 1 : 0;
-			if (changedFields) changedFields->push_back("EnableVolumetricCloud");
-			host.MarkDocumentDirty();
-		}
-		curY += 22.0f;
+		drawToggle("inspect.weather.chk_vol_cloud",
+			"panel.properties.weather.vol_clouds", "Enable Volumetric Clouds",
+			"panel.properties.weather.vol_clouds.tip",
+			"Enable Volumetric Clouds: activates full-scale 3D raymarched volumetric cloud rendering. Default: On. Updates live.",
+			comp->EnableVolumetricCloud != 0, [comp](bool enabled) { comp->EnableVolumetricCloud = enabled ? 1 : 0; });
 
-		bool puddles = comp->EnablePuddles != 0;
-		if (Wui::Checkbox(ctx, Wui::HashId("inspect.weather.chk_puddles"),
-			{ startX, curY, contentW, 20.0f }, "Puddles Reflection", puddles, theme))
-		{
-			comp->EnablePuddles = puddles ? 1 : 0;
-			if (changedFields) changedFields->push_back("EnablePuddles");
-			host.MarkDocumentDirty();
-		}
-		curY += 28.0f;
+		drawToggle("inspect.weather.chk_puddles",
+			"panel.properties.weather.puddles", "Enable Puddles Reflection",
+			"panel.properties.weather.puddles.tip",
+			"Enable Puddles Reflection: blends screen-space puddle specular highlights on low ground. Default: On. Updates live.",
+			comp->EnablePuddles != 0, [comp](bool enabled) { comp->EnablePuddles = enabled ? 1 : 0; });
 
 		return curY - rect.Y;
 	}
@@ -2396,6 +2415,10 @@ static uint32_t s_LODGenEntityId = 0;
 		const Wui::WuiRect& visibleRect,
 		std::vector<std::string>* changedFields)
 	{
+		(void)entity;
+		(void)schema;
+		(void)visibleRect;
+
 		const Wui::WuiTheme& theme = host.Theme();
 		auto* comp = static_cast<WeatherVolumeComponent*>(instance);
 		if (!comp)
@@ -2403,82 +2426,148 @@ static uint32_t s_LODGenEntityId = 0;
 
 		const float pad = theme.Pad;
 		const float startX = rect.X + pad;
-		const float contentW = rect.W - pad * 2.0f;
+		const float contentW = std::max(120.0f, rect.W - pad * 2.0f);
 		float curY = rect.Y + 4.0f;
 
-		const Wui::WuiRect badgeRect { startX, curY, 190.0f, 18.0f };
+		const auto markChanged = [&host, changedFields](const char* fieldName)
+		{
+			if (changedFields && fieldName)
+				changedFields->push_back(fieldName);
+			host.MarkDocumentDirty();
+		};
+
+		const Wui::WuiRect badgeRect { startX, curY, std::min(contentW, 252.0f), 20.0f };
 		const Wui::WuiColor badgeBg { 0.20f, 0.45f, 0.65f, 0.28f };
 		const Wui::WuiColor badgeBorder { 0.40f, 0.75f, 0.95f, 0.90f };
-		Wui::Badge(ctx, badgeRect, "BIOME WEATHER VOLUME", badgeBg, badgeBorder, theme, 10.5f, true, 3.0f);
-		curY += 26.0f;
+		const Wui::LocalizedLabel badge = Wui::TrLabel("panel.properties.weathervol.badge", "BIOME WEATHER VOLUME");
+		const std::string badgeText = badge.Term.empty() ? badge.Text : (badge.Text + " (" + badge.Term + ")");
+		Wui::Badge(ctx, badgeRect, badgeText,
+			badgeBg, badgeBorder, theme, 10.5f, true, 3.0f);
+		if (ctx.IsHovered(badgeRect))
+		{
+			ctx.SetTooltip(Wui::Tr("panel.properties.weathervol.badge.tip",
+				"Biome Weather Volume: local trigger and smooth blend volume for regional weather transitions. Updates live."));
+		}
+		curY += 28.0f;
 
-		const float fieldLabelW = 140.0f;
-		const float fieldControlW = contentW - fieldLabelW;
+		const float fieldLabelW = std::clamp(contentW * 0.44f, 72.0f, 150.0f);
+		const float fieldControlW = std::max(60.0f, contentW - fieldLabelW);
+		const float subGap = 4.0f;
+		const float subW = std::max(36.0f, (contentW - subGap * 2.0f) / 3.0f);
 
-		bool enabled = comp->Enabled != 0;
-		if (Wui::Checkbox(ctx, Wui::HashId("inspect.weathervol.enabled"),
-			{ startX, curY, contentW, 20.0f }, "Enable Volume", enabled, theme))
+		const auto drawToggle = [&](const char* widgetId, const char* labelKey, const char* labelFallback,
+			const char* tipKey, const char* tipFallback, bool currentVal, auto&& setter)
 		{
-			comp->Enabled = enabled ? 1 : 0;
-			if (changedFields) changedFields->push_back("Enabled");
-			host.MarkDocumentDirty();
-		}
-		curY += 24.0f;
+			const Wui::WuiRect rowRect { startX, curY, contentW, 20.0f };
+			bool checked = currentVal;
+			if (Wui::Checkbox(ctx, Wui::HashId(widgetId), rowRect, Wui::Tr(labelKey, labelFallback), checked, theme))
+			{
+				setter(checked);
+				markChanged("Enabled");
+			}
+			if (ctx.IsHovered(rowRect))
+				ctx.SetTooltip(Wui::Tr(tipKey, tipFallback));
+			curY += 24.0f;
+		};
 
-		const char* weatherNames[] = { "Clear ", "Overcast ", "Rain ", "Storm ", "Snow ", "Custom" };
-		int weatherIdx = std::clamp(static_cast<int>(comp->TargetWeather), 0, 5);
-		Wui::Label(ctx, { startX, curY + 3.0f }, "Target biome weather:", theme.Text, theme.FontSizeSmall);
-		if (Wui::Button(ctx, Wui::HashId("inspect.weathervol.target_btn"),
-			{ startX + fieldLabelW, curY, fieldControlW, 22.0f }, weatherNames[weatherIdx], theme))
+		const auto drawFloat = [&](const char* widgetId, const char* fieldName, const char* labelKey,
+			const char* labelFallback, const char* tipKey, const char* tipFallback,
+			float& value, float minVal, float maxVal, const char* unit, int decimals, float valueWidth)
 		{
-			comp->TargetWeather = static_cast<WeatherSystemComponent::WeatherType>((weatherIdx + 1) % 5);
-			if (changedFields) changedFields->push_back("TargetWeather");
-			host.MarkDocumentDirty();
-		}
-		curY += 26.0f;
+			const Wui::WuiRect rowRect { startX, curY, contentW, 24.0f };
+			const Wui::LocalizedLabel label = Wui::TrLabel(labelKey, labelFallback);
+			Wui::LabelWithTerm(ctx, { startX, curY + 4.0f }, label.Text, label.Term, theme.Text, theme.FontSizeSmall, theme, fieldLabelW - 4.0f);
+			Wui::WuiNumberStyle style;
+			style.Unit = unit;
+			style.Decimals = decimals;
+			style.ValueWidth = valueWidth;
+			bool changed = false;
+			if (Wui::DragBarFloat(ctx, Wui::HashId(widgetId),
+				{ startX + fieldLabelW, curY, fieldControlW, 24.0f }, value, minVal, maxVal, theme, style))
+			{
+				value = std::clamp(value, minVal, maxVal);
+				markChanged(fieldName);
+				changed = true;
+			}
+			if (ctx.IsHovered(rowRect))
+				ctx.SetTooltip(Wui::Tr(tipKey, tipFallback));
+			curY += 28.0f;
+			return changed;
+		};
 
-		Wui::Label(ctx, { startX, curY + 3.0f }, "(Extents):", theme.Text, theme.FontSizeSmall);
-		curY += 20.0f;
-		const float subW = (contentW - 8.0f) / 3.0f;
-		if (Wui::DragFloat(ctx, Wui::HashId("inspect.weathervol.ext_x"), { startX, curY, subW, 22.0f }, comp->Extents.x, 1.0f, 1.0f, 5000.0f, theme))
-		{
-			comp->Extents.x = std::max(1.0f, comp->Extents.x);
-			if (changedFields) changedFields->push_back("Extents");
-			host.MarkDocumentDirty();
-		}
-		if (Wui::DragFloat(ctx, Wui::HashId("inspect.weathervol.ext_y"), { startX + subW + 4.0f, curY, subW, 22.0f }, comp->Extents.y, 1.0f, 1.0f, 5000.0f, theme))
-		{
-			comp->Extents.y = std::max(1.0f, comp->Extents.y);
-			if (changedFields) changedFields->push_back("Extents");
-			host.MarkDocumentDirty();
-		}
-		if (Wui::DragFloat(ctx, Wui::HashId("inspect.weathervol.ext_z"), { startX + (subW + 4.0f) * 2.0f, curY, subW, 22.0f }, comp->Extents.z, 1.0f, 1.0f, 5000.0f, theme))
-		{
-			comp->Extents.z = std::max(1.0f, comp->Extents.z);
-			if (changedFields) changedFields->push_back("Extents");
-			host.MarkDocumentDirty();
-		}
-		curY += 26.0f;
+		drawToggle("inspect.weathervol.enabled",
+			"panel.properties.weathervol.enabled", "Enable Weather Volume",
+			"panel.properties.weathervol.enabled.tip",
+			"Enable Weather Volume: toggles this local weather zone. Default: On. Updates live.",
+			comp->Enabled != 0, [comp](bool enabled) { comp->Enabled = enabled ? 1 : 0; });
 
-		Wui::Label(ctx, { startX, curY + 3.0f }, "Edge blend distance:", theme.Text, theme.FontSizeSmall);
-		if (Wui::DragFloat(ctx, Wui::HashId("inspect.weathervol.blend_dist"),
-			{ startX + fieldLabelW, curY, fieldControlW, 22.0f }, comp->BlendDistance, 0.5f, 0.1f, 500.0f, theme))
 		{
-			comp->BlendDistance = std::max(0.1f, comp->BlendDistance);
-			if (changedFields) changedFields->push_back("BlendDistance");
-			host.MarkDocumentDirty();
+			const std::vector<std::string> weatherNames {
+				Wui::Tr("panel.properties.weathervol.weather.clear", "Clear"),
+				Wui::Tr("panel.properties.weathervol.weather.overcast", "Overcast"),
+				Wui::Tr("panel.properties.weathervol.weather.rain", "Rain"),
+				Wui::Tr("panel.properties.weathervol.weather.storm", "Storm"),
+				Wui::Tr("panel.properties.weathervol.weather.snow", "Snow"),
+				Wui::Tr("panel.properties.weathervol.weather.custom", "Custom")
+			};
+			int weatherIdx = std::clamp(static_cast<int>(comp->TargetWeather), 0, 5);
+			const Wui::WuiRect weatherRowRect { startX, curY, contentW, 24.0f };
+			const Wui::LocalizedLabel weatherLabel = Wui::TrLabel("panel.properties.weathervol.target_weather", "Target Weather:");
+			Wui::LabelWithTerm(ctx, { startX, curY + 4.0f }, weatherLabel.Text, weatherLabel.Term, theme.Text, theme.FontSizeSmall, theme, fieldLabelW - 4.0f);
+			const int before = weatherIdx;
+			if (Wui::Combo(ctx, Wui::HashId("inspect.weathervol.target_weather"),
+				{ startX + fieldLabelW, curY, fieldControlW, 24.0f }, weatherLabel.Text, weatherNames, weatherIdx, theme)
+				&& weatherIdx != before)
+			{
+				comp->TargetWeather = static_cast<WeatherSystemComponent::WeatherType>(std::clamp(weatherIdx, 0, 5));
+				markChanged("TargetWeather");
+			}
+			if (ctx.IsHovered(weatherRowRect))
+				ctx.SetTooltip(Wui::Tr("panel.properties.weathervol.target_weather.tip",
+					"Target Weather: biome atmospheric weather state triggered when entering this volume. Updates live."));
+			curY += 28.0f;
 		}
-		curY += 26.0f;
 
-		Wui::Label(ctx, { startX, curY + 3.0f }, "(Weight):", theme.Text, theme.FontSizeSmall);
-		if (Wui::DragFloat(ctx, Wui::HashId("inspect.weathervol.weight"),
-			{ startX + fieldLabelW, curY, fieldControlW, 22.0f }, comp->Weight, 0.05f, 0.0f, 1.0f, theme))
 		{
-			comp->Weight = std::clamp(comp->Weight, 0.0f, 1.0f);
-			if (changedFields) changedFields->push_back("Weight");
-			host.MarkDocumentDirty();
+			const Wui::WuiRect extGroupRect { startX, curY, contentW, 44.0f };
+			const Wui::LocalizedLabel extLabel = Wui::TrLabel("panel.properties.weathervol.extents", "Extents (m) [X / Y / Z]:");
+			Wui::LabelWithTerm(ctx, { startX, curY + 2.0f }, extLabel.Text, extLabel.Term, theme.Text, theme.FontSizeSmall, theme, contentW);
+			curY += 20.0f;
+			if (Wui::DragFloat(ctx, Wui::HashId("inspect.weathervol.ext_x"),
+				{ startX, curY, subW, 24.0f }, comp->Extents.x, 1.0f, 1.0f, 5000.0f, theme))
+			{
+				comp->Extents.x = std::max(1.0f, comp->Extents.x);
+				markChanged("Extents");
+			}
+			if (Wui::DragFloat(ctx, Wui::HashId("inspect.weathervol.ext_y"),
+				{ startX + subW + subGap, curY, subW, 24.0f }, comp->Extents.y, 1.0f, 1.0f, 5000.0f, theme))
+			{
+				comp->Extents.y = std::max(1.0f, comp->Extents.y);
+				markChanged("Extents");
+			}
+			if (Wui::DragFloat(ctx, Wui::HashId("inspect.weathervol.ext_z"),
+				{ startX + (subW + subGap) * 2.0f, curY, subW, 24.0f }, comp->Extents.z, 1.0f, 1.0f, 5000.0f, theme))
+			{
+				comp->Extents.z = std::max(1.0f, comp->Extents.z);
+				markChanged("Extents");
+			}
+			if (ctx.IsHovered(extGroupRect))
+				ctx.SetTooltip(Wui::Tr("panel.properties.weathervol.extents.tip",
+					"Extents (m): local half-extents of the weather volume box along X, Y, Z. Range: 1..5000 m. Updates live."));
+			curY += 28.0f;
 		}
-		curY += 26.0f;
+
+		drawFloat("inspect.weathervol.blend_dist", "BlendDistance",
+			"panel.properties.weathervol.blend_distance", "Blend Distance:",
+			"panel.properties.weathervol.blend_distance.tip",
+			"Edge blend distance: transition margin around the boundary over which biome weather blends into global weather. Range: 0.1..500.0 m. Updates live.",
+			comp->BlendDistance, 0.1f, 500.0f, "m", 1, 60.0f);
+
+		drawFloat("inspect.weathervol.weight", "Weight",
+			"panel.properties.weathervol.weight", "Weight:",
+			"panel.properties.weathervol.weight.tip",
+			"Weight: maximum blend influence factor of this volume [0.0, 1.0]. Range: 0.0..1.0, Default: 1.0. Updates live.",
+			comp->Weight, 0.0f, 1.0f, "", 2, 52.0f);
 
 		return curY - rect.Y;
 	}
@@ -2510,8 +2599,9 @@ static uint32_t s_LODGenEntityId = 0;
 		const Wui::WuiRect badgeRect { startX, curY, std::min(contentW, 252.0f), 20.0f };
 		const Wui::WuiColor badgeBg { 0.72f, 0.50f, 0.12f, 0.28f };
 		const Wui::WuiColor badgeBorder { 0.98f, 0.78f, 0.30f, 0.95f };
-		Wui::Badge(ctx, badgeRect,
-			Wui::Tr("panel.properties.giprobe.badge", "GLOBAL ILLUMINATION PROBE VOLUME"),
+		const Wui::LocalizedLabel badge = Wui::TrLabel("panel.properties.giprobe.badge", "GLOBAL ILLUMINATION PROBE VOLUME");
+		const std::string badgeText = badge.Term.empty() ? badge.Text : (badge.Text + " (" + badge.Term + ")");
+		Wui::Badge(ctx, badgeRect, badgeText,
 			badgeBg, badgeBorder, theme, 10.5f, true, 3.0f);
 		if (ctx.IsHovered(badgeRect))
 		{
@@ -2527,8 +2617,8 @@ static uint32_t s_LODGenEntityId = 0;
 
 		const Wui::WuiRect enabledRect { startX, curY, contentW, 20.0f };
 		bool enabled = comp->IsEnabled();
-		if (Wui::Checkbox(ctx, Wui::HashId("inspect.giprobe.enabled"), enabledRect,
-			Wui::Tr("panel.properties.giprobe.enabled", "Enable GI Probe Volume"), enabled, theme))
+		const Wui::LocalizedLabel enabledLabel = Wui::TrLabel("panel.properties.giprobe.enabled", "Enable GI Probe Volume");
+		if (Wui::Checkbox(ctx, Wui::HashId("inspect.giprobe.enabled"), enabledRect, enabledLabel.Text, enabledLabel.Term, enabled, theme))
 		{
 			comp->SetEnabled(enabled);
 			if (changedFields) changedFields->push_back("Flags");
@@ -2543,8 +2633,8 @@ static uint32_t s_LODGenEntityId = 0;
 
 		const Wui::WuiRect showGizmoRect { startX, curY, contentW, 20.0f };
 		bool showGizmo = comp->ShowProbesGizmo();
-		if (Wui::Checkbox(ctx, Wui::HashId("inspect.giprobe.show_gizmo"), showGizmoRect,
-			Wui::Tr("panel.properties.giprobe.show_gizmo", "Show 3D Probes Gizmo"), showGizmo, theme))
+		const Wui::LocalizedLabel showGizmoLabel = Wui::TrLabel("panel.properties.giprobe.show_gizmo", "Show 3D Probes Gizmo");
+		if (Wui::Checkbox(ctx, Wui::HashId("inspect.giprobe.show_gizmo"), showGizmoRect, showGizmoLabel.Text, showGizmoLabel.Term, showGizmo, theme))
 		{
 			comp->SetShowProbesGizmo(showGizmo);
 			if (changedFields) changedFields->push_back("Flags");
@@ -2559,8 +2649,8 @@ static uint32_t s_LODGenEntityId = 0;
 
 		const Wui::WuiRect autoWeatherRect { startX, curY, contentW, 20.0f };
 		bool autoWeather = comp->AutoSyncWeather();
-		if (Wui::Checkbox(ctx, Wui::HashId("inspect.giprobe.auto_weather"), autoWeatherRect,
-			Wui::Tr("panel.properties.giprobe.auto_weather", "Auto Sync With Weather"), autoWeather, theme))
+		const Wui::LocalizedLabel autoWeatherLabel = Wui::TrLabel("panel.properties.giprobe.auto_weather", "Auto Sync With Weather");
+		if (Wui::Checkbox(ctx, Wui::HashId("inspect.giprobe.auto_weather"), autoWeatherRect, autoWeatherLabel.Text, autoWeatherLabel.Term, autoWeather, theme))
 		{
 			comp->SetAutoSyncWeather(autoWeather);
 			if (changedFields) changedFields->push_back("Flags");
@@ -2574,8 +2664,8 @@ static uint32_t s_LODGenEntityId = 0;
 		curY += 28.0f;
 
 		const Wui::WuiRect extGroupRect { startX, curY, contentW, 44.0f };
-		Wui::Label(ctx, { startX, curY + 2.0f },
-			Wui::Tr("panel.properties.giprobe.extents", "Extents (m) [X / Y / Z]:"), theme.Text, theme.FontSizeSmall);
+		const Wui::LocalizedLabel extLabel = Wui::TrLabel("panel.properties.giprobe.extents", "Extents (m) [X / Y / Z]:");
+		Wui::LabelWithTerm(ctx, { startX, curY + 2.0f }, extLabel.Text, extLabel.Term, theme.Text, theme.FontSizeSmall, theme, contentW);
 		curY += 20.0f;
 		if (Wui::DragFloat(ctx, Wui::HashId("inspect.giprobe.ext_x"),
 			{ startX, curY, subW, 24.0f }, comp->Extents.x, 0.5f, 0.5f, 2000.0f, theme))
@@ -2606,8 +2696,8 @@ static uint32_t s_LODGenEntityId = 0;
 		curY += 28.0f;
 
 		const Wui::WuiRect blendRowRect { startX, curY, contentW, 24.0f };
-		Wui::Label(ctx, { startX, curY + 4.0f },
-			Wui::Tr("panel.properties.giprobe.blend_dist", "Blend Distance (m):"), theme.Text, theme.FontSizeSmall);
+		const Wui::LocalizedLabel blendDistLabel = Wui::TrLabel("panel.properties.giprobe.blend_dist", "Blend Distance (m):");
+		Wui::LabelWithTerm(ctx, { startX, curY + 4.0f }, blendDistLabel.Text, blendDistLabel.Term, theme.Text, theme.FontSizeSmall, theme, fieldLabelW - 4.0f);
 		if (Wui::DragFloat(ctx, Wui::HashId("inspect.giprobe.blend_dist"),
 			{ startX + fieldLabelW, curY, fieldControlW, 24.0f }, comp->BlendDistance, 0.25f, 0.1f, 200.0f, theme))
 		{
@@ -2623,8 +2713,8 @@ static uint32_t s_LODGenEntityId = 0;
 		curY += 32.0f;
 
 		const Wui::WuiRect bounceRowRect { startX, curY, contentW, 24.0f };
-		Wui::Label(ctx, { startX, curY + 4.0f },
-			Wui::Tr("panel.properties.giprobe.bounce_intensity", "Bounce Intensity:"), theme.Text, theme.FontSizeSmall);
+		const Wui::LocalizedLabel bounceLabel = Wui::TrLabel("panel.properties.giprobe.bounce_intensity", "Bounce Intensity:");
+		Wui::LabelWithTerm(ctx, { startX, curY + 4.0f }, bounceLabel.Text, bounceLabel.Term, theme.Text, theme.FontSizeSmall, theme, fieldLabelW - 4.0f);
 		if (Wui::DragFloat(ctx, Wui::HashId("inspect.giprobe.bounce_intensity"),
 			{ startX + fieldLabelW, curY, fieldControlW, 24.0f }, comp->BounceIntensity, 0.05f, 0.0f, 10.0f, theme))
 		{
@@ -2640,8 +2730,8 @@ static uint32_t s_LODGenEntityId = 0;
 		curY += 28.0f;
 
 		const Wui::WuiRect skyGroupRect { startX, curY, contentW, 44.0f };
-		Wui::Label(ctx, { startX, curY + 2.0f },
-			Wui::Tr("panel.properties.giprobe.sky_tint", "Sky Bounce Tint (RGB):"), theme.Text, theme.FontSizeSmall);
+		const Wui::LocalizedLabel skyLabel = Wui::TrLabel("panel.properties.giprobe.sky_tint", "Sky Bounce Tint (RGB):");
+		Wui::LabelWithTerm(ctx, { startX, curY + 2.0f }, skyLabel.Text, skyLabel.Term, theme.Text, theme.FontSizeSmall, theme, contentW);
 		curY += 20.0f;
 		if (Wui::DragFloat(ctx, Wui::HashId("inspect.giprobe.sky_r"),
 			{ startX, curY, subW, 24.0f }, comp->SkyBounceTint.r, 0.02f, 0.0f, 2.0f, theme))
@@ -2672,8 +2762,8 @@ static uint32_t s_LODGenEntityId = 0;
 		curY += 28.0f;
 
 		const Wui::WuiRect groundGroupRect { startX, curY, contentW, 44.0f };
-		Wui::Label(ctx, { startX, curY + 2.0f },
-			Wui::Tr("panel.properties.giprobe.ground_color", "Ground Bounce Color (RGB):"), theme.Text, theme.FontSizeSmall);
+		const Wui::LocalizedLabel groundLabel = Wui::TrLabel("panel.properties.giprobe.ground_color", "Ground Bounce Color (RGB):");
+		Wui::LabelWithTerm(ctx, { startX, curY + 2.0f }, groundLabel.Text, groundLabel.Term, theme.Text, theme.FontSizeSmall, theme, contentW);
 		curY += 20.0f;
 		if (Wui::DragFloat(ctx, Wui::HashId("inspect.giprobe.ground_r"),
 			{ startX, curY, subW, 24.0f }, comp->GroundBounceColor.r, 0.02f, 0.0f, 2.0f, theme))
@@ -2704,8 +2794,8 @@ static uint32_t s_LODGenEntityId = 0;
 		curY += 32.0f;
 
 		const Wui::WuiRect gridGroupRect { startX, curY, contentW, 44.0f };
-		Wui::Label(ctx, { startX, curY + 2.0f },
-			Wui::Tr("panel.properties.giprobe.grid", "Probe Grid (X / Y / Z) [1..16]:"), theme.Text, theme.FontSizeSmall);
+		const Wui::LocalizedLabel gridLabel = Wui::TrLabel("panel.properties.giprobe.grid", "Probe Grid (X / Y / Z) [1..16]:");
+		Wui::LabelWithTerm(ctx, { startX, curY + 2.0f }, gridLabel.Text, gridLabel.Term, theme.Text, theme.FontSizeSmall, theme, contentW);
 		curY += 20.0f;
 		int64_t gridX = static_cast<int64_t>(comp->GridCountX);
 		if (Wui::DragInt(ctx, Wui::HashId("inspect.giprobe.grid_x"),
@@ -2782,10 +2872,11 @@ static uint32_t s_LODGenEntityId = 0;
 		}
 
 		const Wui::WuiRect rebuildRect { startX, curY, contentW, 24.0f };
-		const std::string rebuildLabel = bakeStatus.IsBaking
-			? Wui::Tr("panel.properties.giprobe.rebuilding_btn", "Baking GI Probes...")
-			: Wui::Tr("panel.properties.giprobe.rebuild", "Rebuild GI Probes Now");
-		if (Wui::Button(ctx, Wui::HashId("inspect.giprobe.rebuild"), rebuildRect, rebuildLabel, theme))
+		const Wui::LocalizedLabel rebuildLabel = Wui::TrLabel(
+			bakeStatus.IsBaking ? "panel.properties.giprobe.rebuilding_btn" : "panel.properties.giprobe.rebuild",
+			bakeStatus.IsBaking ? "Baking GI Probes..." : "Rebuild GI Probes Now");
+		const std::string rebuildBtnText = rebuildLabel.Term.empty() ? rebuildLabel.Text : (rebuildLabel.Text + " (" + rebuildLabel.Term + ")");
+		if (Wui::Button(ctx, Wui::HashId("inspect.giprobe.rebuild"), rebuildRect, rebuildBtnText, theme))
 		{
 			GIProbeSolver::RequestForceRebuild();
 			host.Notify(Wui::Tr("notice.giprobe.rebuild_started",
@@ -2835,8 +2926,9 @@ static uint32_t s_LODGenEntityId = 0;
 		const Wui::WuiRect badgeRect { startX, curY, std::min(contentW, 252.0f), 20.0f };
 		const Wui::WuiColor badgeBg { 0.16f, 0.36f, 0.56f, 0.30f };
 		const Wui::WuiColor badgeBorder { 0.44f, 0.78f, 0.98f, 0.95f };
-		Wui::Badge(ctx, badgeRect,
-			Wui::Tr("panel.properties.lighting_settings.badge", "HDR LIGHTING & POST-PROCESS"),
+		const Wui::LocalizedLabel badge = Wui::TrLabel("panel.properties.lighting_settings.badge", "HDR LIGHTING & POST-PROCESS");
+		const std::string badgeText = badge.Term.empty() ? badge.Text : (badge.Text + " (" + badge.Term + ")");
+		Wui::Badge(ctx, badgeRect, badgeText,
 			badgeBg, badgeBorder, theme, 10.5f, true, 3.0f);
 		if (ctx.IsHovered(badgeRect))
 		{
@@ -2848,12 +2940,12 @@ static uint32_t s_LODGenEntityId = 0;
 		const float fieldLabelW = std::clamp(contentW * 0.44f, 72.0f, 144.0f);
 		const float fieldControlW = std::max(60.0f, contentW - fieldLabelW);
 		const float subGap = 4.0f;
-		const float presetBtnW = std::max(56.0f, (contentW - subGap * 2.0f) / 3.0f);
 
 		const auto drawSection = [&](const char* key, const char* fallback)
 		{
 			curY += 8.0f;
-			Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr(key, fallback), theme.Accent, theme.FontSizeSmall);
+			const Wui::LocalizedLabel label = Wui::TrLabel(key, fallback);
+			Wui::LabelWithTerm(ctx, { startX, curY + 2.0f }, label.Text, label.Term, theme.Accent, theme.FontSizeSmall, theme, contentW);
 			curY += 20.0f;
 		};
 
@@ -2862,7 +2954,8 @@ static uint32_t s_LODGenEntityId = 0;
 		{
 			const Wui::WuiRect rowRect { startX, curY, contentW, 20.0f };
 			bool checked = currentVal;
-			if (Wui::Checkbox(ctx, Wui::HashId(widgetId), rowRect, Wui::Tr(labelKey, labelFallback), checked, theme))
+			const Wui::LocalizedLabel label = Wui::TrLabel(labelKey, labelFallback);
+			if (Wui::Checkbox(ctx, Wui::HashId(widgetId), rowRect, label.Text, label.Term, checked, theme))
 			{
 				setter(checked);
 				markChanged("Flags");
@@ -2877,7 +2970,8 @@ static uint32_t s_LODGenEntityId = 0;
 			float& value, float minVal, float maxVal, const char* unit, int decimals, float valueWidth)
 		{
 			const Wui::WuiRect rowRect { startX, curY, contentW, 24.0f };
-			Wui::Label(ctx, { startX, curY + 4.0f }, Wui::Tr(labelKey, labelFallback), theme.Text, theme.FontSizeSmall);
+			const Wui::LocalizedLabel label = Wui::TrLabel(labelKey, labelFallback);
+			Wui::LabelWithTerm(ctx, { startX, curY + 4.0f }, label.Text, label.Term, theme.Text, theme.FontSizeSmall, theme, fieldLabelW - 4.0f);
 			Wui::WuiNumberStyle style;
 			style.Unit = unit;
 			style.Decimals = decimals;
@@ -2898,13 +2992,13 @@ static uint32_t s_LODGenEntityId = 0;
 			const std::vector<std::string>& options, uint8_t& value)
 		{
 			const Wui::WuiRect rowRect { startX, curY, contentW, 24.0f };
-			const std::string labelText = Wui::Tr(labelKey, labelFallback);
-			Wui::Label(ctx, { startX, curY + 4.0f }, labelText, theme.Text, theme.FontSizeSmall);
+			const Wui::LocalizedLabel label = Wui::TrLabel(labelKey, labelFallback);
+			Wui::LabelWithTerm(ctx, { startX, curY + 4.0f }, label.Text, label.Term, theme.Text, theme.FontSizeSmall, theme, fieldLabelW - 4.0f);
 			const int maxIdx = static_cast<int>(options.size()) - 1;
 			int selected = std::clamp<int>(static_cast<int>(value), 0, maxIdx);
 			const int before = selected;
 			if (Wui::Combo(ctx, Wui::HashId(widgetId),
-				{ startX + fieldLabelW, curY, fieldControlW, 24.0f }, labelText, options, selected, theme)
+				{ startX + fieldLabelW, curY, fieldControlW, 24.0f }, label.Text, options, selected, theme)
 				&& selected != before)
 			{
 				value = static_cast<uint8_t>(std::clamp<int>(selected, 0, maxIdx));
@@ -2960,119 +3054,6 @@ static uint32_t s_LODGenEntityId = 0;
 			"Debug View: isolates individual lighting or G-Buffer render targets in the viewport for inspection. Default: Final Lit. Updates live.",
 			debugViewOptions, comp->DebugView);
 
-		Wui::Label(ctx, { startX, curY + 2.0f },
-			Wui::Tr("panel.properties.lighting_settings.presets", "Quick Presets:"), theme.Text, theme.FontSizeSmall);
-		curY += 20.0f;
-
-		const auto applyPresetChangedFields = [&]()
-		{
-			if (changedFields)
-			{
-				changedFields->push_back("TonemapMode");
-				changedFields->push_back("ExposureEV");
-				changedFields->push_back("AoIntensity");
-				changedFields->push_back("AoRadius");
-				changedFields->push_back("ContactShadowLength");
-				changedFields->push_back("ContactShadowIntensity");
-				changedFields->push_back("BloomIntensity");
-				changedFields->push_back("BloomThreshold");
-				changedFields->push_back("BloomKnee");
-				changedFields->push_back("Saturation");
-				changedFields->push_back("Contrast");
-				changedFields->push_back("Temperature");
-				changedFields->push_back("Tint");
-				changedFields->push_back("Flags");
-			}
-			host.MarkDocumentDirty();
-		};
-
-		const Wui::WuiRect agxPresetRect { startX, curY, presetBtnW, 24.0f };
-		if (Wui::Button(ctx, Wui::HashId("inspect.lighting_settings.preset_agx"), agxPresetRect,
-			Wui::Tr("panel.properties.lighting_settings.preset.cinematic_agx", "Cinematic AgX"), theme))
-		{
-			comp->TonemapMode = 0;
-			comp->ExposureEV = 0.0f;
-			comp->AoIntensity = 1.0f;
-			comp->AoRadius = 0.85f;
-			comp->ContactShadowLength = 0.35f;
-			comp->ContactShadowIntensity = 0.70f;
-			comp->BloomIntensity = 0.14f;
-			comp->BloomThreshold = 1.15f;
-			comp->BloomKnee = 0.50f;
-			comp->Saturation = 1.06f;
-			comp->Contrast = 1.04f;
-			comp->Temperature = 0.04f;
-			comp->Tint = 0.0f;
-			comp->SetEnabled(true);
-			comp->SetGtaoEnabled(true);
-			comp->SetContactShadowsEnabled(true);
-			comp->SetBloomEnabled(true);
-			applyPresetChangedFields();
-		}
-		if (ctx.IsHovered(agxPresetRect))
-		{
-			ctx.SetTooltip(Wui::Tr("panel.properties.lighting_settings.preset.cinematic_agx.tip",
-				"Cinematic AgX: applies AgX filmic tonemapping with rich contrast, subtle warm balance, and balanced GTAO/bloom. Updates live."));
-		}
-
-		const Wui::WuiRect acesPresetRect { startX + presetBtnW + subGap, curY, presetBtnW, 24.0f };
-		if (Wui::Button(ctx, Wui::HashId("inspect.lighting_settings.preset_aces"), acesPresetRect,
-			Wui::Tr("panel.properties.lighting_settings.preset.studio_aces", "Studio ACES"), theme))
-		{
-			comp->TonemapMode = 1;
-			comp->ExposureEV = 0.10f;
-			comp->AoIntensity = 0.85f;
-			comp->AoRadius = 0.75f;
-			comp->ContactShadowLength = 0.30f;
-			comp->ContactShadowIntensity = 0.60f;
-			comp->BloomIntensity = 0.10f;
-			comp->BloomThreshold = 1.25f;
-			comp->BloomKnee = 0.45f;
-			comp->Saturation = 1.02f;
-			comp->Contrast = 1.03f;
-			comp->Temperature = 0.0f;
-			comp->Tint = 0.0f;
-			comp->SetEnabled(true);
-			comp->SetGtaoEnabled(true);
-			comp->SetContactShadowsEnabled(true);
-			comp->SetBloomEnabled(true);
-			applyPresetChangedFields();
-		}
-		if (ctx.IsHovered(acesPresetRect))
-		{
-			ctx.SetTooltip(Wui::Tr("panel.properties.lighting_settings.preset.studio_aces.tip",
-				"Studio ACES: applies ACES filmic tonemapping with crisp highlights and controlled studio bloom. Updates live."));
-		}
-
-		const Wui::WuiRect neutralPresetRect { startX + (presetBtnW + subGap) * 2.0f, curY, presetBtnW, 24.0f };
-		if (Wui::Button(ctx, Wui::HashId("inspect.lighting_settings.preset_neutral"), neutralPresetRect,
-			Wui::Tr("panel.properties.lighting_settings.preset.neutral_pbr", "Neutral PBR"), theme))
-		{
-			comp->TonemapMode = 2;
-			comp->ExposureEV = 0.0f;
-			comp->AoIntensity = 0.90f;
-			comp->AoRadius = 0.80f;
-			comp->ContactShadowLength = 0.30f;
-			comp->ContactShadowIntensity = 0.55f;
-			comp->BloomIntensity = 0.08f;
-			comp->BloomThreshold = 1.40f;
-			comp->BloomKnee = 0.50f;
-			comp->Saturation = 1.00f;
-			comp->Contrast = 1.00f;
-			comp->Temperature = 0.0f;
-			comp->Tint = 0.0f;
-			comp->SetEnabled(true);
-			comp->SetGtaoEnabled(true);
-			comp->SetContactShadowsEnabled(true);
-			comp->SetBloomEnabled(true);
-			applyPresetChangedFields();
-		}
-		if (ctx.IsHovered(neutralPresetRect))
-		{
-			ctx.SetTooltip(Wui::Tr("panel.properties.lighting_settings.preset.neutral_pbr.tip",
-				"Neutral PBR: applies hue-preserving PBR Neutral tonemapping with unit contrast and saturation for accurate material look-dev. Updates live."));
-		}
-		curY += 28.0f;
 
 		drawSection("panel.properties.lighting_settings.section.tonemapping", "Exposure & Tonemapping");
 		const std::vector<std::string> tonemapOptions {
@@ -3238,8 +3219,9 @@ static uint32_t s_LODGenEntityId = 0;
 		const Wui::WuiRect badgeRect { startX, curY, std::min(contentW, 252.0f), 20.0f };
 		const Wui::WuiColor badgeBg { 0.14f, 0.38f, 0.48f, 0.30f };
 		const Wui::WuiColor badgeBorder { 0.49f, 0.83f, 0.99f, 0.95f };
-		Wui::Badge(ctx, badgeRect,
-			Wui::Tr("panel.properties.reflection_probe.badge", "REFLECTION PROBE VOLUME"),
+		const Wui::LocalizedLabel badge = Wui::TrLabel("panel.properties.reflection_probe.badge", "REFLECTION PROBE VOLUME");
+		const std::string badgeText = badge.Term.empty() ? badge.Text : (badge.Text + " (" + badge.Term + ")");
+		Wui::Badge(ctx, badgeRect, badgeText,
 			badgeBg, badgeBorder, theme, 10.5f, true, 3.0f);
 		if (ctx.IsHovered(badgeRect))
 		{
@@ -3252,12 +3234,12 @@ static uint32_t s_LODGenEntityId = 0;
 		const float fieldControlW = std::max(60.0f, contentW - fieldLabelW);
 		const float subGap = 4.0f;
 		const float subW = std::max(36.0f, (contentW - subGap * 2.0f) / 3.0f);
-		const float presetBtnW = std::max(56.0f, (contentW - subGap * 2.0f) / 3.0f);
 
 		const auto drawSection = [&](const char* key, const char* fallback)
 		{
 			curY += 8.0f;
-			Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr(key, fallback), theme.Accent, theme.FontSizeSmall);
+			const Wui::LocalizedLabel label = Wui::TrLabel(key, fallback);
+			Wui::LabelWithTerm(ctx, { startX, curY + 2.0f }, label.Text, label.Term, theme.Accent, theme.FontSizeSmall, theme, contentW);
 			curY += 20.0f;
 		};
 
@@ -3266,7 +3248,8 @@ static uint32_t s_LODGenEntityId = 0;
 		{
 			const Wui::WuiRect rowRect { startX, curY, contentW, 20.0f };
 			bool checked = currentVal;
-			if (Wui::Checkbox(ctx, Wui::HashId(widgetId), rowRect, Wui::Tr(labelKey, labelFallback), checked, theme))
+			const Wui::LocalizedLabel label = Wui::TrLabel(labelKey, labelFallback);
+			if (Wui::Checkbox(ctx, Wui::HashId(widgetId), rowRect, label.Text, label.Term, checked, theme))
 			{
 				setter(checked);
 				markChanged("Flags");
@@ -3281,7 +3264,8 @@ static uint32_t s_LODGenEntityId = 0;
 			float& value, float minVal, float maxVal, const char* unit, int decimals, float valueWidth)
 		{
 			const Wui::WuiRect rowRect { startX, curY, contentW, 24.0f };
-			Wui::Label(ctx, { startX, curY + 4.0f }, Wui::Tr(labelKey, labelFallback), theme.Text, theme.FontSizeSmall);
+			const Wui::LocalizedLabel label = Wui::TrLabel(labelKey, labelFallback);
+			Wui::LabelWithTerm(ctx, { startX, curY + 4.0f }, label.Text, label.Term, theme.Text, theme.FontSizeSmall, theme, fieldLabelW - 4.0f);
 			Wui::WuiNumberStyle style;
 			style.Unit = unit;
 			style.Decimals = decimals;
@@ -3304,7 +3288,8 @@ static uint32_t s_LODGenEntityId = 0;
 			const char* labelFallback, const char* tipKey, const char* tipFallback, glm::vec3& color)
 		{
 			const Wui::WuiRect rowRect { startX, curY, contentW, 24.0f };
-			Wui::Label(ctx, { startX, curY + 4.0f }, Wui::Tr(labelKey, labelFallback), theme.Text, theme.FontSizeSmall);
+			const Wui::LocalizedLabel label = Wui::TrLabel(labelKey, labelFallback);
+			Wui::LabelWithTerm(ctx, { startX, curY + 4.0f }, label.Text, label.Term, theme.Text, theme.FontSizeSmall, theme, fieldLabelW - 4.0f);
 			glm::vec4 rgba(color.r, color.g, color.b, 1.0f);
 			if (Wui::ColorField(ctx, Wui::HashId(widgetId),
 				{ startX + fieldLabelW, curY, fieldControlW, 24.0f }, rgba, theme))
@@ -3341,99 +3326,12 @@ static uint32_t s_LODGenEntityId = 0;
 			"Realtime Cubemap Update: refreshes the probe cubemap dynamically when scene lighting or moving objects change. Default: Off. Updates live.",
 			comp->IsRealtimeUpdate(), [comp](bool enabled) { comp->SetRealtimeUpdate(enabled); });
 
-		curY += 4.0f;
-		Wui::Label(ctx, { startX, curY + 2.0f },
-			Wui::Tr("panel.properties.reflection_probe.presets", "Quick Presets:"), theme.Text, theme.FontSizeSmall);
-		curY += 20.0f;
-
-		const auto applyPresetChangedFields = [&]()
-		{
-			if (changedFields)
-			{
-				changedFields->push_back("Extents");
-				changedFields->push_back("BlendDistance");
-				changedFields->push_back("BoxProjectionWeight");
-				changedFields->push_back("Intensity");
-				changedFields->push_back("Tint");
-				changedFields->push_back("SkyTint");
-				changedFields->push_back("Resolution");
-				changedFields->push_back("Flags");
-			}
-			host.MarkDocumentDirty();
-		};
-
-		const Wui::WuiRect interiorRect { startX, curY, presetBtnW, 24.0f };
-		if (Wui::Button(ctx, Wui::HashId("inspect.reflection_probe.preset_interior"), interiorRect,
-			Wui::Tr("panel.properties.reflection_probe.preset.interior_room", "Interior Room"), theme))
-		{
-			comp->Extents = glm::vec3(10.0f, 5.0f, 10.0f);
-			comp->BlendDistance = 1.5f;
-			comp->BoxProjectionWeight = 1.0f;
-			comp->Intensity = 1.1f;
-			comp->Tint = glm::vec3(1.0f, 1.0f, 1.0f);
-			comp->SkyTint = glm::vec3(0.90f, 0.93f, 0.98f);
-			comp->Resolution = 256u;
-			comp->SetEnabled(true);
-			comp->SetShowGizmo(true);
-			comp->SetBoxProjection(true);
-			applyPresetChangedFields();
-		}
-		if (ctx.IsHovered(interiorRect))
-		{
-			ctx.SetTooltip(Wui::Tr("panel.properties.reflection_probe.preset.interior_room.tip",
-				"Interior Room: configures a 10x5x10 m room box with full parallax correction (1.0) and 1.1 intensity. Updates live."));
-		}
-
-		const Wui::WuiRect exteriorRect { startX + presetBtnW + subGap, curY, presetBtnW, 24.0f };
-		if (Wui::Button(ctx, Wui::HashId("inspect.reflection_probe.preset_exterior"), exteriorRect,
-			Wui::Tr("panel.properties.reflection_probe.preset.exterior_courtyard", "Exterior Courtyard"), theme))
-		{
-			comp->Extents = glm::vec3(25.0f, 12.0f, 25.0f);
-			comp->BlendDistance = 4.0f;
-			comp->BoxProjectionWeight = 0.65f;
-			comp->Intensity = 1.0f;
-			comp->Tint = glm::vec3(1.0f, 1.0f, 1.0f);
-			comp->SkyTint = glm::vec3(0.85f, 0.92f, 1.0f);
-			comp->Resolution = 256u;
-			comp->SetEnabled(true);
-			comp->SetShowGizmo(true);
-			comp->SetBoxProjection(true);
-			applyPresetChangedFields();
-		}
-		if (ctx.IsHovered(exteriorRect))
-		{
-			ctx.SetTooltip(Wui::Tr("panel.properties.reflection_probe.preset.exterior_courtyard.tip",
-				"Exterior Courtyard: configures a wide 25x12x25 m volume with balanced 0.65 box projection and 1.0 intensity. Updates live."));
-		}
-
-		const Wui::WuiRect studioRect { startX + (presetBtnW + subGap) * 2.0f, curY, presetBtnW, 24.0f };
-		if (Wui::Button(ctx, Wui::HashId("inspect.reflection_probe.preset_studio"), studioRect,
-			Wui::Tr("panel.properties.reflection_probe.preset.hero_studio", "Hero Metal Studio"), theme))
-		{
-			comp->Extents = glm::vec3(6.0f, 4.0f, 6.0f);
-			comp->BlendDistance = 1.0f;
-			comp->BoxProjectionWeight = 1.0f;
-			comp->Intensity = 1.35f;
-			comp->Tint = glm::vec3(1.0f, 1.0f, 1.0f);
-			comp->SkyTint = glm::vec3(0.92f, 0.96f, 1.0f);
-			comp->Resolution = 512u;
-			comp->SetEnabled(true);
-			comp->SetShowGizmo(true);
-			comp->SetBoxProjection(true);
-			applyPresetChangedFields();
-		}
-		if (ctx.IsHovered(studioRect))
-		{
-			ctx.SetTooltip(Wui::Tr("panel.properties.reflection_probe.preset.hero_studio.tip",
-				"Hero Metal Studio: tight 6x4x6 m showcase box at crisp 512 px cubemap resolution and 1.35 specular intensity. Updates live."));
-		}
-		curY += 28.0f;
 
 		drawSection("panel.properties.reflection_probe.section.volume", "Volume & Blending");
 
 		const Wui::WuiRect extGroupRect { startX, curY, contentW, 44.0f };
-		Wui::Label(ctx, { startX, curY + 2.0f },
-			Wui::Tr("panel.properties.reflection_probe.extents", "Extents (m) [X / Y / Z]:"), theme.Text, theme.FontSizeSmall);
+		const Wui::LocalizedLabel extLabel = Wui::TrLabel("panel.properties.reflection_probe.extents", "Extents (m) [X / Y / Z]:");
+		Wui::LabelWithTerm(ctx, { startX, curY + 2.0f }, extLabel.Text, extLabel.Term, theme.Text, theme.FontSizeSmall, theme, contentW);
 		curY += 20.0f;
 		if (Wui::DragFloat(ctx, Wui::HashId("inspect.reflection_probe.ext_x"),
 			{ startX, curY, subW, 24.0f }, comp->Extents.x, 0.25f, 0.25f, 2000.0f, theme))
@@ -3468,8 +3366,8 @@ static uint32_t s_LODGenEntityId = 0;
 
 		{
 			const Wui::WuiRect priorityRect { startX, curY, contentW, 24.0f };
-			Wui::Label(ctx, { startX, curY + 4.0f },
-				Wui::Tr("panel.properties.reflection_probe.priority", "Priority [0..255]:"), theme.Text, theme.FontSizeSmall);
+			const Wui::LocalizedLabel prioLabel = Wui::TrLabel("panel.properties.reflection_probe.priority", "Priority [0..255]:");
+			Wui::LabelWithTerm(ctx, { startX, curY + 4.0f }, prioLabel.Text, prioLabel.Term, theme.Text, theme.FontSizeSmall, theme, fieldLabelW - 4.0f);
 			int64_t priorityVal = static_cast<int64_t>(comp->Priority);
 			if (Wui::DragInt(ctx, Wui::HashId("inspect.reflection_probe.priority"),
 				{ startX + fieldLabelW, curY, fieldControlW, 24.0f }, priorityVal, 0, 255, theme))
@@ -3532,11 +3430,11 @@ static uint32_t s_LODGenEntityId = 0;
 				resIndex = 3;
 
 			const Wui::WuiRect resRect { startX, curY, contentW, 24.0f };
-			const std::string resLabel = Wui::Tr("panel.properties.reflection_probe.resolution", "Resolution:");
-			Wui::Label(ctx, { startX, curY + 4.0f }, resLabel, theme.Text, theme.FontSizeSmall);
+			const Wui::LocalizedLabel resLabel = Wui::TrLabel("panel.properties.reflection_probe.resolution", "Resolution:");
+			Wui::LabelWithTerm(ctx, { startX, curY + 4.0f }, resLabel.Text, resLabel.Term, theme.Text, theme.FontSizeSmall, theme, fieldLabelW - 4.0f);
 			const int before = resIndex;
 			if (Wui::Combo(ctx, Wui::HashId("inspect.reflection_probe.resolution"),
-				{ startX + fieldLabelW, curY, fieldControlW, 24.0f }, resLabel, resOptions, resIndex, theme)
+				{ startX + fieldLabelW, curY, fieldControlW, 24.0f }, resLabel.Text, resOptions, resIndex, theme)
 				&& resIndex != before)
 			{
 				comp->Resolution = kResolutions[std::clamp(resIndex, 0, 3)];
@@ -3589,8 +3487,10 @@ static uint32_t s_LODGenEntityId = 0;
 			curY += 20.0f;
 
 			const Wui::WuiRect recaptureRect { startX, curY, contentW, 24.0f };
+			const Wui::LocalizedLabel recapLabel = Wui::TrLabel("panel.properties.reflection_probe.recapture", "Recapture Reflection Probe Now");
+			const std::string recapBtnText = recapLabel.Term.empty() ? recapLabel.Text : (recapLabel.Text + " (" + recapLabel.Term + ")");
 			if (Wui::Button(ctx, Wui::HashId("inspect.reflection_probe.recapture"), recaptureRect,
-				Wui::Tr("panel.properties.reflection_probe.recapture", "Recapture Reflection Probe Now"), theme))
+				recapBtnText, theme))
 			{
 				LightingPostProcessMath::RequestReflectionProbeRecapture();
 				host.Notify(Wui::Tr("panel.properties.reflection_probe.recapture_notice",
@@ -3602,6 +3502,165 @@ static uint32_t s_LODGenEntityId = 0;
 					"Recapture Reflection Probe Now: renders all 6 linear HDR cubemap faces from this probe and runs GPU GGX PMREM prefiltering immediately."));
 			}
 			curY += 28.0f;
+		}
+
+		return curY - rect.Y;
+	}
+
+	static float DrawSpotLight3DInspector(
+		PanelHost& host,
+		Wui::WuiContext& ctx,
+		const Wui::WuiRect& rect,
+		Entity entity,
+		void* instance,
+		const Schema::TypeSchema& schema,
+		const Wui::WuiRect& visibleRect,
+		std::vector<std::string>* changedFields)
+	{
+		(void)entity;
+		(void)schema;
+		(void)visibleRect;
+
+		const Wui::WuiTheme& theme = host.Theme();
+		auto* comp = static_cast<SpotLight3DComponent*>(instance);
+		if (!comp)
+			return 0.0f;
+
+		const float pad = theme.Pad;
+		const float startX = rect.X + pad;
+		const float contentW = std::max(120.0f, rect.W - pad * 2.0f);
+		float curY = rect.Y + 4.0f;
+
+		const auto markChanged = [&host, changedFields](const char* fieldName)
+		{
+			if (changedFields && fieldName)
+				changedFields->push_back(fieldName);
+			host.MarkDocumentDirty();
+		};
+
+		const Wui::WuiRect badgeRect { startX, curY, std::min(contentW, 252.0f), 20.0f };
+		const Wui::WuiColor badgeBg { 0.56f, 0.44f, 0.12f, 0.30f };
+		const Wui::WuiColor badgeBorder { 1.0f, 0.86f, 0.38f, 0.95f };
+		const Wui::LocalizedLabel badge = Wui::TrLabel("panel.properties.spot_light.badge", "SPOT LIGHT 3D");
+		const std::string badgeText = badge.Term.empty() ? badge.Text : (badge.Text + " (" + badge.Term + ")");
+		Wui::Badge(ctx, badgeRect, badgeText,
+			badgeBg, badgeBorder, theme, 10.5f, true, 3.0f);
+		if (ctx.IsHovered(badgeRect))
+		{
+			ctx.SetTooltip(Wui::Tr("panel.properties.spot_light.badge.tip",
+				"Spot Light 3D: directional cone light with distance range, penumbra angles, and local shadow atlas support. Updates live."));
+		}
+		curY += 28.0f;
+
+		const float fieldLabelW = std::clamp(contentW * 0.44f, 72.0f, 144.0f);
+		const float fieldControlW = std::max(60.0f, contentW - fieldLabelW);
+
+		const auto drawToggle = [&](const char* widgetId, const char* labelKey, const char* labelFallback,
+			const char* tipKey, const char* tipFallback, bool currentVal, auto&& setter)
+		{
+			const Wui::WuiRect rowRect { startX, curY, contentW, 20.0f };
+			bool checked = currentVal;
+			if (Wui::Checkbox(ctx, Wui::HashId(widgetId), rowRect, Wui::Tr(labelKey, labelFallback), checked, theme))
+			{
+				setter(checked);
+				markChanged("CastShadow");
+			}
+			if (ctx.IsHovered(rowRect))
+				ctx.SetTooltip(Wui::Tr(tipKey, tipFallback));
+			curY += 24.0f;
+		};
+
+		const auto drawFloat = [&](const char* widgetId, const char* fieldName, const char* labelKey,
+			const char* labelFallback, const char* tipKey, const char* tipFallback,
+			float& value, float minVal, float maxVal, const char* unit, int decimals, float valueWidth)
+		{
+			const Wui::WuiRect rowRect { startX, curY, contentW, 24.0f };
+			const Wui::LocalizedLabel label = Wui::TrLabel(labelKey, labelFallback);
+			Wui::LabelWithTerm(ctx, { startX, curY + 4.0f }, label.Text, label.Term, theme.Text, theme.FontSizeSmall, theme, fieldLabelW - 4.0f);
+			Wui::WuiNumberStyle style;
+			style.Unit = unit;
+			style.Decimals = decimals;
+			style.ValueWidth = valueWidth;
+			bool changed = false;
+			if (Wui::DragBarFloat(ctx, Wui::HashId(widgetId),
+				{ startX + fieldLabelW, curY, fieldControlW, 24.0f }, value, minVal, maxVal, theme, style))
+			{
+				value = std::clamp(value, minVal, maxVal);
+				markChanged(fieldName);
+				changed = true;
+			}
+			if (ctx.IsHovered(rowRect))
+				ctx.SetTooltip(Wui::Tr(tipKey, tipFallback));
+			curY += 28.0f;
+			return changed;
+		};
+
+		const auto drawColor3 = [&](const char* widgetId, const char* fieldName, const char* labelKey,
+			const char* labelFallback, const char* tipKey, const char* tipFallback, glm::vec3& color)
+		{
+			const Wui::WuiRect rowRect { startX, curY, contentW, 24.0f };
+			const Wui::LocalizedLabel label = Wui::TrLabel(labelKey, labelFallback);
+			Wui::LabelWithTerm(ctx, { startX, curY + 4.0f }, label.Text, label.Term, theme.Text, theme.FontSizeSmall, theme, fieldLabelW - 4.0f);
+			glm::vec4 rgba(color.r, color.g, color.b, 1.0f);
+			if (Wui::ColorField(ctx, Wui::HashId(widgetId),
+				{ startX + fieldLabelW, curY, fieldControlW, 24.0f }, rgba, theme))
+			{
+				color = glm::clamp(glm::vec3(rgba.r, rgba.g, rgba.b), glm::vec3(0.0f), glm::vec3(1.0f));
+				markChanged(fieldName);
+			}
+			if (ctx.IsHovered(rowRect))
+				ctx.SetTooltip(Wui::Tr(tipKey, tipFallback));
+			curY += 28.0f;
+		};
+
+		drawToggle("inspect.spot_light.cast_shadow",
+			"panel.properties.spot_light.cast_shadow", "Cast Shadow",
+			"panel.properties.spot_light.cast_shadow.tip",
+			"Cast Shadow: enables real-time perspective shadow tile allocation in the local shadow atlas. Default: Off. Updates live.",
+			comp->CastShadow != 0, [comp](bool shadow) { comp->CastShadow = shadow ? 1 : 0; });
+
+		drawColor3("inspect.spot_light.color", "Color",
+			"panel.properties.spot_light.color", "Light Color:",
+			"panel.properties.spot_light.color.tip",
+			"Light Color: linear RGB color emission of the spot light. Default: (1.00, 1.00, 1.00). Updates live.",
+			comp->Color);
+
+		drawFloat("inspect.spot_light.intensity", "Intensity",
+			"panel.properties.spot_light.intensity", "Intensity:",
+			"panel.properties.spot_light.intensity.tip",
+			"Intensity: brightness multiplier of the spot light. Range: 0.0..100.0, Default: 1.0. Updates live.",
+			comp->Intensity, 0.0f, 100.0f, "", 2, 52.0f);
+
+		drawFloat("inspect.spot_light.range", "Range",
+			"panel.properties.spot_light.range", "Range:",
+			"panel.properties.spot_light.range.tip",
+			"Range: maximum illumination range along the cone axis in meters. Range: 0.1..1000.0 m, Default: 20.0 m. Updates live.",
+			comp->Range, 0.1f, 1000.0f, "m", 1, 60.0f);
+
+		if (drawFloat("inspect.spot_light.inner_cone", "InnerConeAngle",
+			"panel.properties.spot_light.inner_cone", "Inner Cone:",
+			"panel.properties.spot_light.inner_cone.tip",
+			"Inner Cone: inner cone half-angle in degrees where light is at full intensity. Range: 0.0..89.0 deg, Default: 30.0 deg. Updates live.",
+			comp->InnerConeAngle, 0.0f, 89.0f, " deg", 1, 60.0f))
+		{
+			if (comp->OuterConeAngle < comp->InnerConeAngle + 0.1f)
+			{
+				comp->OuterConeAngle = std::clamp(comp->InnerConeAngle + 0.1f, 0.1f, 90.0f);
+				markChanged("OuterConeAngle");
+			}
+		}
+
+		if (drawFloat("inspect.spot_light.outer_cone", "OuterConeAngle",
+			"panel.properties.spot_light.outer_cone", "Outer Cone:",
+			"panel.properties.spot_light.outer_cone.tip",
+			"Outer Cone: outer cone half-angle in degrees where light attenuates to zero. Range: 0.1..90.0 deg, Default: 45.0 deg. Updates live.",
+			comp->OuterConeAngle, 0.1f, 90.0f, " deg", 1, 60.0f))
+		{
+			if (comp->InnerConeAngle > comp->OuterConeAngle - 0.1f)
+			{
+				comp->InnerConeAngle = std::clamp(comp->OuterConeAngle - 0.1f, 0.0f, 89.0f);
+				markChanged("InnerConeAngle");
+			}
 		}
 
 		return curY - rect.Y;
@@ -3641,8 +3700,9 @@ static uint32_t s_LODGenEntityId = 0;
 		const Wui::WuiRect badgeRect { startX, curY, std::min(contentW, 252.0f), 20.0f };
 		const Wui::WuiColor badgeBg { 0.56f, 0.40f, 0.12f, 0.30f };
 		const Wui::WuiColor badgeBorder { 1.0f, 0.84f, 0.42f, 0.95f };
-		Wui::Badge(ctx, badgeRect,
-			Wui::Tr("panel.properties.area_light.badge", "AREA LIGHT"),
+		const Wui::LocalizedLabel badge = Wui::TrLabel("panel.properties.area_light.badge", "AREA LIGHT");
+		const std::string badgeText = badge.Term.empty() ? badge.Text : (badge.Text + " (" + badge.Term + ")");
+		Wui::Badge(ctx, badgeRect, badgeText,
 			badgeBg, badgeBorder, theme, 10.5f, true, 3.0f);
 		if (ctx.IsHovered(badgeRect))
 		{
@@ -3653,13 +3713,13 @@ static uint32_t s_LODGenEntityId = 0;
 
 		const float fieldLabelW = std::clamp(contentW * 0.44f, 72.0f, 144.0f);
 		const float fieldControlW = std::max(60.0f, contentW - fieldLabelW);
-		const float subGap = 4.0f;
-		const float presetBtnW = std::max(56.0f, (contentW - subGap * 2.0f) / 3.0f);
+
 
 		const auto drawSection = [&](const char* key, const char* fallback)
 		{
 			curY += 8.0f;
-			Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr(key, fallback), theme.Accent, theme.FontSizeSmall);
+			const Wui::LocalizedLabel label = Wui::TrLabel(key, fallback);
+			Wui::LabelWithTerm(ctx, { startX, curY + 2.0f }, label.Text, label.Term, theme.Accent, theme.FontSizeSmall, theme, contentW);
 			curY += 20.0f;
 		};
 
@@ -3668,7 +3728,8 @@ static uint32_t s_LODGenEntityId = 0;
 		{
 			const Wui::WuiRect rowRect { startX, curY, contentW, 20.0f };
 			bool checked = currentVal;
-			if (Wui::Checkbox(ctx, Wui::HashId(widgetId), rowRect, Wui::Tr(labelKey, labelFallback), checked, theme))
+			const Wui::LocalizedLabel label = Wui::TrLabel(labelKey, labelFallback);
+			if (Wui::Checkbox(ctx, Wui::HashId(widgetId), rowRect, label.Text, label.Term, checked, theme))
 			{
 				setter(checked);
 				markChanged("Flags");
@@ -3683,7 +3744,8 @@ static uint32_t s_LODGenEntityId = 0;
 			float& value, float minVal, float maxVal, const char* unit, int decimals, float valueWidth)
 		{
 			const Wui::WuiRect rowRect { startX, curY, contentW, 24.0f };
-			Wui::Label(ctx, { startX, curY + 4.0f }, Wui::Tr(labelKey, labelFallback), theme.Text, theme.FontSizeSmall);
+			const Wui::LocalizedLabel label = Wui::TrLabel(labelKey, labelFallback);
+			Wui::LabelWithTerm(ctx, { startX, curY + 4.0f }, label.Text, label.Term, theme.Text, theme.FontSizeSmall, theme, fieldLabelW - 4.0f);
 			Wui::WuiNumberStyle style;
 			style.Unit = unit;
 			style.Decimals = decimals;
@@ -3706,7 +3768,8 @@ static uint32_t s_LODGenEntityId = 0;
 			const char* labelFallback, const char* tipKey, const char* tipFallback, glm::vec3& color)
 		{
 			const Wui::WuiRect rowRect { startX, curY, contentW, 24.0f };
-			Wui::Label(ctx, { startX, curY + 4.0f }, Wui::Tr(labelKey, labelFallback), theme.Text, theme.FontSizeSmall);
+			const Wui::LocalizedLabel label = Wui::TrLabel(labelKey, labelFallback);
+			Wui::LabelWithTerm(ctx, { startX, curY + 4.0f }, label.Text, label.Term, theme.Text, theme.FontSizeSmall, theme, fieldLabelW - 4.0f);
 			glm::vec4 rgba(color.r, color.g, color.b, 1.0f);
 			if (Wui::ColorField(ctx, Wui::HashId(widgetId),
 				{ startX + fieldLabelW, curY, fieldControlW, 24.0f }, rgba, theme))
@@ -3743,100 +3806,6 @@ static uint32_t s_LODGenEntityId = 0;
 			"Cast Shadow: enables shadow casting for this area light when shadow maps are active. Default: Off. Updates live.",
 			comp->CastsShadow(), [comp](bool castShadow) { comp->SetCastShadow(castShadow); });
 
-		curY += 4.0f;
-		Wui::Label(ctx, { startX, curY + 2.0f },
-			Wui::Tr("panel.properties.area_light.presets", "Quick Studio Presets:"), theme.Text, theme.FontSizeSmall);
-		curY += 20.0f;
-
-		const auto applyPresetChangedFields = [&]()
-		{
-			if (changedFields)
-			{
-				changedFields->push_back("Color");
-				changedFields->push_back("Intensity");
-				changedFields->push_back("Width");
-				changedFields->push_back("Height");
-				changedFields->push_back("Range");
-				changedFields->push_back("SpecularScale");
-				changedFields->push_back("Softness");
-				changedFields->push_back("Shape");
-				changedFields->push_back("Flags");
-			}
-			host.MarkDocumentDirty();
-		};
-
-		const Wui::WuiRect softboxRect { startX, curY, presetBtnW, 24.0f };
-		if (Wui::Button(ctx, Wui::HashId("inspect.area_light.preset_studio_softbox"), softboxRect,
-			Wui::Tr("panel.properties.area_light.preset.studio_softbox", "Studio Softbox"), theme))
-		{
-			comp->Shape = 0u;
-			comp->Width = 3.0f;
-			comp->Height = 1.5f;
-			comp->Intensity = 5.0f;
-			comp->Range = 22.0f;
-			comp->SpecularScale = 1.0f;
-			comp->Softness = 0.65f;
-			comp->Color = glm::vec3(1.0f, 0.95f, 0.88f);
-			comp->SetEnabled(true);
-			comp->SetTwoSided(false);
-			comp->SetShowGizmo(true);
-			comp->SetCastShadow(false);
-			applyPresetChangedFields();
-		}
-		if (ctx.IsHovered(softboxRect))
-		{
-			ctx.SetTooltip(Wui::Tr("panel.properties.area_light.preset.studio_softbox.tip",
-				"Studio Softbox: configures a warm-white 3.0x1.5 m rectangular softbox at intensity 5.0 for key and portrait lighting. Updates live."));
-		}
-
-		const Wui::WuiRect skylightRect { startX + presetBtnW + subGap, curY, presetBtnW, 24.0f };
-		if (Wui::Button(ctx, Wui::HashId("inspect.area_light.preset_overhead_skylight"), skylightRect,
-			Wui::Tr("panel.properties.area_light.preset.overhead_skylight", "Overhead Skylight"), theme))
-		{
-			comp->Shape = 0u;
-			comp->Width = 6.0f;
-			comp->Height = 4.0f;
-			comp->Intensity = 3.5f;
-			comp->Range = 35.0f;
-			comp->SpecularScale = 0.85f;
-			comp->Softness = 0.85f;
-			comp->Color = glm::vec3(0.82f, 0.91f, 1.0f);
-			comp->SetEnabled(true);
-			comp->SetTwoSided(false);
-			comp->SetShowGizmo(true);
-			comp->SetCastShadow(false);
-			applyPresetChangedFields();
-		}
-		if (ctx.IsHovered(skylightRect))
-		{
-			ctx.SetTooltip(Wui::Tr("panel.properties.area_light.preset.overhead_skylight.tip",
-				"Overhead Skylight: configures a cool-sky 6.0x4.0 m rectangular panel at intensity 3.5 for broad overhead ambient fill. Updates live."));
-		}
-
-		const Wui::WuiRect neonRect { startX + (presetBtnW + subGap) * 2.0f, curY, presetBtnW, 24.0f };
-		if (Wui::Button(ctx, Wui::HashId("inspect.area_light.preset_neon_rim_strip"), neonRect,
-			Wui::Tr("panel.properties.area_light.preset.neon_rim_strip", "Neon Rim Strip"), theme))
-		{
-			comp->Shape = 2u;
-			comp->Width = 4.0f;
-			comp->Height = 0.25f;
-			comp->Intensity = 8.0f;
-			comp->Range = 18.0f;
-			comp->SpecularScale = 1.6f;
-			comp->Softness = 0.35f;
-			comp->Color = glm::vec3(0.22f, 0.88f, 1.0f);
-			comp->SetEnabled(true);
-			comp->SetTwoSided(true);
-			comp->SetShowGizmo(true);
-			comp->SetCastShadow(false);
-			applyPresetChangedFields();
-		}
-		if (ctx.IsHovered(neonRect))
-		{
-			ctx.SetTooltip(Wui::Tr("panel.properties.area_light.preset.neon_rim_strip.tip",
-				"Neon Rim Strip: configures a cyan-blue 4.0x0.25 m linear tube light at intensity 8.0 for crisp specular rim accents. Updates live."));
-		}
-		curY += 32.0f;
 
 		drawSection("panel.properties.area_light.section.geometry", "Emitter Shape & Dimensions");
 
@@ -3848,11 +3817,11 @@ static uint32_t s_LODGenEntityId = 0;
 			};
 			int shapeIndex = std::clamp(static_cast<int>(comp->Shape), 0, 2);
 			const Wui::WuiRect shapeRect { startX, curY, contentW, 24.0f };
-			const std::string shapeLabel = Wui::Tr("panel.properties.area_light.shape", "Shape:");
-			Wui::Label(ctx, { startX, curY + 4.0f }, shapeLabel, theme.Text, theme.FontSizeSmall);
+			const Wui::LocalizedLabel shapeLabel = Wui::TrLabel("panel.properties.area_light.shape", "Shape:");
+			Wui::LabelWithTerm(ctx, { startX, curY + 4.0f }, shapeLabel.Text, shapeLabel.Term, theme.Text, theme.FontSizeSmall, theme, fieldLabelW - 4.0f);
 			const int before = shapeIndex;
 			if (Wui::Combo(ctx, Wui::HashId("inspect.area_light.shape"),
-				{ startX + fieldLabelW, curY, fieldControlW, 24.0f }, shapeLabel, shapeOptions, shapeIndex, theme)
+				{ startX + fieldLabelW, curY, fieldControlW, 24.0f }, shapeLabel.Text, shapeOptions, shapeIndex, theme)
 				&& shapeIndex != before)
 			{
 				comp->Shape = static_cast<uint8_t>(std::clamp(shapeIndex, 0, 2));
@@ -3947,8 +3916,9 @@ static uint32_t s_LODGenEntityId = 0;
 		const Wui::WuiRect badgeRect { startX, curY, std::min(contentW, 252.0f), 20.0f };
 		const Wui::WuiColor badgeBg { 0.16f, 0.36f, 0.54f, 0.30f };
 		const Wui::WuiColor badgeBorder { 0.54f, 0.82f, 1.0f, 0.95f };
-		Wui::Badge(ctx, badgeRect,
-			Wui::Tr("panel.properties.volumetric_fog.badge", "VOLUMETRIC FOG"),
+		const Wui::LocalizedLabel badge = Wui::TrLabel("panel.properties.volumetric_fog.badge", "VOLUMETRIC FOG");
+		const std::string badgeText = badge.Term.empty() ? badge.Text : (badge.Text + " (" + badge.Term + ")");
+		Wui::Badge(ctx, badgeRect, badgeText,
 			badgeBg, badgeBorder, theme, 10.5f, true, 3.0f);
 		if (ctx.IsHovered(badgeRect))
 		{
@@ -3959,13 +3929,12 @@ static uint32_t s_LODGenEntityId = 0;
 
 		const float fieldLabelW = std::clamp(contentW * 0.44f, 72.0f, 148.0f);
 		const float fieldControlW = std::max(60.0f, contentW - fieldLabelW);
-		const float subGap = 4.0f;
-		const float presetBtnW = std::max(56.0f, (contentW - subGap * 2.0f) / 3.0f);
 
 		const auto drawSection = [&](const char* key, const char* fallback)
 		{
 			curY += 8.0f;
-			Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr(key, fallback), theme.Accent, theme.FontSizeSmall);
+			const Wui::LocalizedLabel label = Wui::TrLabel(key, fallback);
+			Wui::LabelWithTerm(ctx, { startX, curY + 2.0f }, label.Text, label.Term, theme.Accent, theme.FontSizeSmall, theme, contentW);
 			curY += 20.0f;
 		};
 
@@ -3974,7 +3943,8 @@ static uint32_t s_LODGenEntityId = 0;
 		{
 			const Wui::WuiRect rowRect { startX, curY, contentW, 20.0f };
 			bool checked = currentVal;
-			if (Wui::Checkbox(ctx, Wui::HashId(widgetId), rowRect, Wui::Tr(labelKey, labelFallback), checked, theme))
+			const Wui::LocalizedLabel label = Wui::TrLabel(labelKey, labelFallback);
+			if (Wui::Checkbox(ctx, Wui::HashId(widgetId), rowRect, label.Text, label.Term, checked, theme))
 			{
 				setter(checked);
 				markChanged("Flags");
@@ -3989,7 +3959,8 @@ static uint32_t s_LODGenEntityId = 0;
 			float& value, float minVal, float maxVal, const char* unit, int decimals, float valueWidth)
 		{
 			const Wui::WuiRect rowRect { startX, curY, contentW, 24.0f };
-			Wui::Label(ctx, { startX, curY + 4.0f }, Wui::Tr(labelKey, labelFallback), theme.Text, theme.FontSizeSmall);
+			const Wui::LocalizedLabel label = Wui::TrLabel(labelKey, labelFallback);
+			Wui::LabelWithTerm(ctx, { startX, curY + 4.0f }, label.Text, label.Term, theme.Text, theme.FontSizeSmall, theme, fieldLabelW - 4.0f);
 			Wui::WuiNumberStyle style;
 			style.Unit = unit;
 			style.Decimals = decimals;
@@ -4012,7 +3983,8 @@ static uint32_t s_LODGenEntityId = 0;
 			const char* labelFallback, const char* tipKey, const char* tipFallback, glm::vec3& color)
 		{
 			const Wui::WuiRect rowRect { startX, curY, contentW, 24.0f };
-			Wui::Label(ctx, { startX, curY + 4.0f }, Wui::Tr(labelKey, labelFallback), theme.Text, theme.FontSizeSmall);
+			const Wui::LocalizedLabel label = Wui::TrLabel(labelKey, labelFallback);
+			Wui::LabelWithTerm(ctx, { startX, curY + 4.0f }, label.Text, label.Term, theme.Text, theme.FontSizeSmall, theme, fieldLabelW - 4.0f);
 			glm::vec4 rgba(color.r, color.g, color.b, 1.0f);
 			if (Wui::ColorField(ctx, Wui::HashId(widgetId),
 				{ startX + fieldLabelW, curY, fieldControlW, 24.0f }, rgba, theme))
@@ -4049,108 +4021,6 @@ static uint32_t s_LODGenEntityId = 0;
 			"Exponential Height Fog: decays fog density exponentially with elevation above Base Height for low-lying ground mist. Default: On. Updates live.",
 			comp->IsHeightFogEnabled(), [comp](bool enabled) { comp->SetHeightFogEnabled(enabled); });
 
-		curY += 4.0f;
-		Wui::Label(ctx, { startX, curY + 2.0f },
-			Wui::Tr("panel.properties.volumetric_fog.presets", "Quick Atmosphere Presets:"), theme.Text, theme.FontSizeSmall);
-		curY += 20.0f;
-
-		const auto applyPresetChangedFields = [&]()
-		{
-			if (changedFields)
-			{
-				changedFields->push_back("ScatteringColor");
-				changedFields->push_back("Density");
-				changedFields->push_back("EmissiveAmbient");
-				changedFields->push_back("HeightFalloff");
-				changedFields->push_back("Anisotropy");
-				changedFields->push_back("SunShaftIntensity");
-				changedFields->push_back("LocalLightScattering");
-				changedFields->push_back("StartDistance");
-				changedFields->push_back("MaxDistance");
-				changedFields->push_back("ExtinctionScale");
-				changedFields->push_back("Flags");
-			}
-			host.MarkDocumentDirty();
-		};
-
-		const Wui::WuiRect morningRect { startX, curY, presetBtnW, 24.0f };
-		if (Wui::Button(ctx, Wui::HashId("inspect.volumetric_fog.preset_morning_sunbeams"), morningRect,
-			Wui::Tr("panel.properties.volumetric_fog.preset.morning_sunbeams", "Morning Sunbeams"), theme))
-		{
-			comp->ScatteringColor = glm::vec3(1.0f, 0.94f, 0.84f);
-			comp->Density = 0.014f;
-			comp->EmissiveAmbient = glm::vec3(0.11f, 0.09f, 0.07f);
-			comp->HeightFalloff = 0.14f;
-			comp->Anisotropy = 0.74f;
-			comp->SunShaftIntensity = 1.8f;
-			comp->LocalLightScattering = 1.0f;
-			comp->StartDistance = 1.5f;
-			comp->MaxDistance = 140.0f;
-			comp->ExtinctionScale = 1.0f;
-			comp->SetEnabled(true);
-			comp->SetSunGodRaysEnabled(true);
-			comp->SetLocalLightShaftsEnabled(true);
-			comp->SetHeightFogEnabled(true);
-			applyPresetChangedFields();
-		}
-		if (ctx.IsHovered(morningRect))
-		{
-			ctx.SetTooltip(Wui::Tr("panel.properties.volumetric_fog.preset.morning_sunbeams.tip",
-				"Morning Sunbeams: warm golden scattering (1.00, 0.94, 0.84), Density 0.014, Height Falloff 0.14, Anisotropy 0.74, Sun Shafts 1.8 for crisp morning god rays. Updates live."));
-		}
-
-		const Wui::WuiRect cathedralRect { startX + presetBtnW + subGap, curY, presetBtnW, 24.0f };
-		if (Wui::Button(ctx, Wui::HashId("inspect.volumetric_fog.preset_moody_cathedral"), cathedralRect,
-			Wui::Tr("panel.properties.volumetric_fog.preset.moody_cathedral", "Moody Cathedral"), theme))
-		{
-			comp->ScatteringColor = glm::vec3(0.76f, 0.85f, 0.98f);
-			comp->Density = 0.026f;
-			comp->EmissiveAmbient = glm::vec3(0.05f, 0.07f, 0.11f);
-			comp->HeightFalloff = 0.08f;
-			comp->Anisotropy = 0.65f;
-			comp->SunShaftIntensity = 2.2f;
-			comp->LocalLightScattering = 1.8f;
-			comp->StartDistance = 0.8f;
-			comp->MaxDistance = 90.0f;
-			comp->ExtinctionScale = 1.15f;
-			comp->SetEnabled(true);
-			comp->SetSunGodRaysEnabled(true);
-			comp->SetLocalLightShaftsEnabled(true);
-			comp->SetHeightFogEnabled(true);
-			applyPresetChangedFields();
-		}
-		if (ctx.IsHovered(cathedralRect))
-		{
-			ctx.SetTooltip(Wui::Tr("panel.properties.volumetric_fog.preset.moody_cathedral.tip",
-				"Moody Cathedral: cool slate haze (0.76, 0.85, 0.98), Density 0.026, Height Falloff 0.08, Anisotropy 0.65, Sun Shafts 2.2, Local Scattering 1.8 for dramatic interior shafts. Updates live."));
-		}
-
-		const Wui::WuiRect alpineRect { startX + (presetBtnW + subGap) * 2.0f, curY, presetBtnW, 24.0f };
-		if (Wui::Button(ctx, Wui::HashId("inspect.volumetric_fog.preset_alpine_mist"), alpineRect,
-			Wui::Tr("panel.properties.volumetric_fog.preset.alpine_mist", "Alpine Mist"), theme))
-		{
-			comp->ScatteringColor = glm::vec3(0.88f, 0.93f, 1.0f);
-			comp->Density = 0.032f;
-			comp->EmissiveAmbient = glm::vec3(0.10f, 0.13f, 0.18f);
-			comp->HeightFalloff = 0.22f;
-			comp->Anisotropy = 0.45f;
-			comp->SunShaftIntensity = 1.0f;
-			comp->LocalLightScattering = 0.90f;
-			comp->StartDistance = 1.0f;
-			comp->MaxDistance = 160.0f;
-			comp->ExtinctionScale = 1.0f;
-			comp->SetEnabled(true);
-			comp->SetSunGodRaysEnabled(true);
-			comp->SetLocalLightShaftsEnabled(true);
-			comp->SetHeightFogEnabled(true);
-			applyPresetChangedFields();
-		}
-		if (ctx.IsHovered(alpineRect))
-		{
-			ctx.SetTooltip(Wui::Tr("panel.properties.volumetric_fog.preset.alpine_mist.tip",
-				"Alpine Mist: crisp white-blue mist (0.88, 0.93, 1.00), Density 0.032, Height Falloff 0.22, Anisotropy 0.45, Sun Shafts 1.0 hugging low mountain terrain. Updates live."));
-		}
-		curY += 32.0f;
 
 		drawSection("panel.properties.volumetric_fog.section.atmosphere", "Atmosphere & Density");
 
@@ -4240,8 +4110,8 @@ static uint32_t s_LODGenEntityId = 0;
 
 		{
 			const Wui::WuiRect stepsRect { startX, curY, contentW, 24.0f };
-			Wui::Label(ctx, { startX, curY + 4.0f },
-				Wui::Tr("panel.properties.volumetric_fog.ray_steps", "Raymarch Steps:"), theme.Text, theme.FontSizeSmall);
+			const Wui::LocalizedLabel stepsLabel = Wui::TrLabel("panel.properties.volumetric_fog.ray_steps", "Raymarch Steps:");
+			Wui::LabelWithTerm(ctx, { startX, curY + 4.0f }, stepsLabel.Text, stepsLabel.Term, theme.Text, theme.FontSizeSmall, theme, fieldLabelW - 4.0f);
 			int64_t rayStepsVal = static_cast<int64_t>(comp->RaySteps);
 			if (Wui::DragInt(ctx, Wui::HashId("inspect.volumetric_fog.ray_steps"),
 				{ startX + fieldLabelW, curY, fieldControlW, 24.0f }, rayStepsVal, 12, 64, theme))
@@ -5259,6 +5129,8 @@ float PropertiesPanel::DrawComponentInspector(Wui::WuiContext& ctx, const Wui::W
 			height = DrawLightingSettingsInspector(m_Host, ctx, rect, entity, instance, schema, visibleRect, &changedFields);
 		else if (schema.Id.Name == "World::ReflectionProbeComponent")
 			height = DrawReflectionProbeInspector(m_Host, ctx, rect, entity, instance, schema, visibleRect, &changedFields);
+		else if (schema.Id.Name == "World::SpotLight3DComponent")
+			height = DrawSpotLight3DInspector(m_Host, ctx, rect, entity, instance, schema, visibleRect, &changedFields);
 		else if (schema.Id.Name == "World::AreaLightComponent")
 			height = DrawAreaLightInspector(m_Host, ctx, rect, entity, instance, schema, visibleRect, &changedFields);
 		else if (schema.Id.Name == "World::VolumetricFogComponent")

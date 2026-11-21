@@ -735,7 +735,7 @@ namespace World
 					createWhiteboxEnt(WhiteboxComponent::ShapeType::Wedge, "Whitebox Wedge", glm::vec3(2.0f, 2.0f, 4.0f));
 				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createspline_ent"), nextItem(), "Create 3D Spline Road ", theme))
 					createSplineRoadEnt();
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createwater_ent"), nextItem(), "Create Environment > Ocean Water Surface ", theme))
+				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createwater_ent"), nextItem(), Wui::Tr("panel.hierarchy.create_ocean_water", "Create Environment > Ocean Water Surface ").c_str(), theme))
 				{
 					Entity created;
 					if (scene->DeferStructuralChange([&created](Scene& s)
@@ -759,7 +759,7 @@ namespace World
 					}
 					ctx.CloseAllPopups();
 				}
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createweather_ent"), nextItem(), "Create Environment > Weather Controller ", theme))
+				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createweather_ent"), nextItem(), Wui::Tr("panel.hierarchy.create_weather", "Create Environment > Weather Controller ").c_str(), theme))
 				{
 					Entity created;
 					if (scene->DeferStructuralChange([&created](Scene& s)
@@ -777,7 +777,7 @@ namespace World
 					}
 					ctx.CloseAllPopups();
 				}
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createweathervol_ent"), nextItem(), "Create Environment > Weather Volume ", theme))
+				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createweathervol_ent"), nextItem(), Wui::Tr("panel.hierarchy.create_weather_volume", "Create Environment > Weather Volume ").c_str(), theme))
 				{
 					Entity created;
 					if (scene->DeferStructuralChange([&created](Scene& s)
@@ -872,6 +872,29 @@ namespace World
 					{
 						host.SetSelectedEntity(created);
 						host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Area Light"));
+						host.MarkDocumentDirty();
+					}
+					ctx.CloseAllPopups();
+				}
+				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createspotlight_ent"), nextItem(),
+					Wui::Tr("panel.hierarchy.create_spot_light", "Create Lighting > Spot Light 3D").c_str(), theme))
+				{
+					Entity created;
+					if (scene->DeferStructuralChange([&created](Scene& targetScene)
+						{
+							created = Entity::CreateEntity(&targetScene, "Spot Light 3D");
+							auto& tc = created.AddComponent<TransformComponent>();
+							tc.SetLocation(glm::vec3(0.0f, 3.5f, 0.0f));
+							tc.SetRotation(glm::vec3(glm::radians(-45.0f), 0.0f, 0.0f));
+							auto& spot = created.AddComponent<SpotLight3DComponent>();
+							spot.Range = 25.0f;
+							spot.InnerConeAngle = 25.0f;
+							spot.OuterConeAngle = 40.0f;
+							spot.Intensity = 2.0f;
+						}) && created.IsValid())
+					{
+						host.SetSelectedEntity(created);
+						host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Spot Light 3D"));
 						host.MarkDocumentDirty();
 					}
 					ctx.CloseAllPopups();
@@ -1263,7 +1286,7 @@ namespace World
 				createWhiteboxBlank(WhiteboxComponent::ShapeType::Wedge, "Whitebox Wedge", glm::vec3(2.0f, 2.0f, 4.0f));
 			if (MenuItem(ctx, Wui::HashId("hierarchy.createspline"), nextBlankItem(), "Create 3D Spline Road ", true, theme))
 				createSplineRoadBlank();
-			if (MenuItem(ctx, Wui::HashId("hierarchy.createwater"), nextBlankItem(), "Create Environment > Ocean Water Surface ", true, theme))
+			if (MenuItem(ctx, Wui::HashId("hierarchy.createwater"), nextBlankItem(), Wui::Tr("panel.hierarchy.create_ocean_water", "Create Environment > Ocean Water Surface ").c_str(), true, theme))
 			{
 				Entity created;
 				if (scene->DeferStructuralChange([&created](Scene& s)
@@ -1287,7 +1310,7 @@ namespace World
 				}
 				ctx.CloseAllPopups();
 			}
-			if (MenuItem(ctx, Wui::HashId("hierarchy.createweather"), nextBlankItem(), "Create Environment > Weather Controller ", true, theme))
+			if (MenuItem(ctx, Wui::HashId("hierarchy.createweather"), nextBlankItem(), Wui::Tr("panel.hierarchy.create_weather", "Create Environment > Weather Controller ").c_str(), true, theme))
 			{
 				Entity created;
 				if (scene->DeferStructuralChange([&created](Scene& s)
@@ -1305,7 +1328,7 @@ namespace World
 				}
 				ctx.CloseAllPopups();
 			}
-			if (MenuItem(ctx, Wui::HashId("hierarchy.createweathervol"), nextBlankItem(), "Create Environment > Weather Volume ", true, theme))
+			if (MenuItem(ctx, Wui::HashId("hierarchy.createweathervol"), nextBlankItem(), Wui::Tr("panel.hierarchy.create_weather_volume", "Create Environment > Weather Volume ").c_str(), true, theme))
 			{
 				Entity created;
 				if (scene->DeferStructuralChange([&created](Scene& s)
@@ -1400,6 +1423,29 @@ namespace World
 				{
 					host.SetSelectedEntity(created);
 					host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Area Light"));
+					host.MarkDocumentDirty();
+				}
+				ctx.CloseAllPopups();
+			}
+			if (MenuItem(ctx, Wui::HashId("hierarchy.createspotlight_child"), nextBlankItem(),
+				Wui::Tr("panel.hierarchy.create_spot_light", "Create Lighting > Spot Light 3D").c_str(), true, theme))
+			{
+				Entity created;
+				if (scene->DeferStructuralChange([&created](Scene& targetScene)
+					{
+						created = Entity::CreateEntity(&targetScene, "Spot Light 3D");
+						auto& tc = created.AddComponent<TransformComponent>();
+						tc.SetLocation(glm::vec3(0.0f, 3.5f, 0.0f));
+						tc.SetRotation(glm::vec3(glm::radians(-45.0f), 0.0f, 0.0f));
+						auto& spot = created.AddComponent<SpotLight3DComponent>();
+						spot.Range = 25.0f;
+						spot.InnerConeAngle = 25.0f;
+						spot.OuterConeAngle = 40.0f;
+						spot.Intensity = 2.0f;
+					}) && created.IsValid())
+				{
+					host.SetSelectedEntity(created);
+					host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Spot Light 3D"));
 					host.MarkDocumentDirty();
 				}
 				ctx.CloseAllPopups();

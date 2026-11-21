@@ -346,7 +346,7 @@ bool Checkbox(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string&
 
 bool Checkbox(WuiContext& ctx, WuiId id, const WuiRect& rect, const std::string& label, const std::string& term, bool& value, const WuiTheme& theme){
 		const std::string localizedLabel = LocalizeLiteral(label);
-		const std::string localizedTerm = LocalizeLiteral(term);
+		const std::string& localizedTerm = term;
 		bool changed = false;
 		const bool focused = ctx.Focus() == id;
 		const bool keyActivated = focused
