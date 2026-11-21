@@ -2,6 +2,7 @@
 #include "World/Renderer/PostProcess/LightingPostProcess.h"
 
 #include "World/Core/Log.h"
+#include "World/Renderer/GIProbeSolver.h"
 #include "World/Renderer/PostProcess/PostProcessPasses.h"
 #include "World/Renderer/Renderer.h"
 #include "World/Renderer/ShaderUtils.h"
@@ -904,6 +905,58 @@ namespace World
 		return worldPos + N * (sinTheta * std::max(baseOffsetScale, 0.0f) * cascadeScale);
 	}
 
+	glm::vec2 LightingPostProcessMath::ComputeDilatedTaaReprojectionUV(
+		const glm::vec2& centerUV, const glm::vec2& closestUV, float closestDepth,
+		const glm::mat4& unjitteredInvProj, const glm::mat4& invView,
+		const glm::mat4& prevUnjitteredViewProj, bool glDepthConvention)
+	{
+		const float safeDepth = std::min(std::max(closestDepth, 0.0f), 0.9999f);
+		const float ndcZ = glDepthConvention ? (safeDepth * 2.0f - 1.0f) : safeDepth;
+		const glm::vec4 clip(closestUV.x * 2.0f - 1.0f, closestUV.y * 2.0f - 1.0f, ndcZ, 1.0f);
+		const glm::vec4 vp = unjitteredInvProj * clip;
+		const glm::vec3 viewPos = glm::vec3(vp) / std::max(std::abs(vp.w), 1e-6f);
+		const glm::vec3 worldPos = glm::vec3(invView * glm::vec4(viewPos, 1.0f));
+		const glm::vec4 prevClip = prevUnjitteredViewProj * glm::vec4(worldPos, 1.0f);
+		if (prevClip.w <= 1e-4f)
+			return glm::vec2(-10.0f, -10.0f);
+		const glm::vec2 prevClosestUV = (glm::vec2(prevClip) / prevClip.w) * 0.5f + 0.5f;
+		const glm::vec2 velocityUV = closestUV - prevClosestUV;
+		return centerUV - velocityUV;
+	}
+
+	glm::vec3 LightingPostProcessMath::EvaluateFroxelDDGIInScattering(
+		const glm::vec3& worldPos, const glm::vec3& baseAmbientFog,
+		const GIBakeResult& bakedGI, float* outSkyVisibility)
+	{
+		float skyVis = 1.0f;
+		glm::vec3 giIrr(0.0f);
+		if (!bakedGI.Volumes.empty() && !bakedGI.Probes.empty())
+		{
+			// Sample isotropic 6-axis average irradiance and sky visibility from the baked DDGI grid
+			const glm::vec3 dirs[6] = {
+				{ 1.0f, 0.0f, 0.0f }, { -1.0f, 0.0f, 0.0f },
+				{ 0.0f, 1.0f, 0.0f }, {  0.0f,-1.0f, 0.0f },
+				{ 0.0f, 0.0f, 1.0f }, {  0.0f, 0.0f,-1.0f }
+			};
+			float skySum = 0.0f;
+			float upSky = 1.0f;
+			for (int d = 0; d < 6; ++d)
+			{
+				float dirSky = 1.0f;
+				giIrr += GIProbeSolver::SampleBakedIrradiance(bakedGI, worldPos, dirs[d], &dirSky);
+				skySum += dirSky;
+				if (d == 2)
+					upSky = dirSky;
+			}
+			giIrr *= (1.0f / 6.0f);
+			skyVis = std::clamp(0.55f * upSky + 0.45f * (skySum * (1.0f / 6.0f)), 0.0f, 1.0f);
+		}
+		if (outSkyVisibility)
+			*outSkyVisibility = skyVis;
+		const glm::vec3 safeAmbient = glm::max(baseAmbientFog, glm::vec3(0.0f));
+		return safeAmbient * glm::mix(0.18f, 1.0f, skyVis) + glm::max(giIrr, glm::vec3(0.0f)) * 0.42f;
+	}
+
 	void LightingPostProcessMath::GetReflectionProbeFaceBasis(uint32_t faceIndex, glm::vec3& outForward, glm::vec3& outUp, glm::vec3& outRight)
 	{
 		switch (faceIndex % 6u)
@@ -1238,8 +1291,34 @@ namespace World
 			fCompDsl.Bindings.push_back({ 3, Rhi::DescriptorType::CombinedImageSampler, Rhi::ShaderStageFlag(Rhi::ShaderStage::Compute), 1 });
 			fCompDsl.Bindings.push_back({ 4, Rhi::DescriptorType::CombinedImageSampler, Rhi::ShaderStageFlag(Rhi::ShaderStage::Compute), 1 });
 			fCompDsl.Bindings.push_back({ 5, Rhi::DescriptorType::StorageBuffer, Rhi::ShaderStageFlag(Rhi::ShaderStage::Compute), 1 });
+			fCompDsl.Bindings.push_back({ 6, Rhi::DescriptorType::StorageBuffer, Rhi::ShaderStageFlag(Rhi::ShaderStage::Compute), 1 });
+			fCompDsl.Bindings.push_back({ 7, Rhi::DescriptorType::StorageBuffer, Rhi::ShaderStageFlag(Rhi::ShaderStage::Compute), 1 });
 			fCompDsl.DebugName = "LightingPostProcess.FroxelComputeLayout";
 			m_FroxelComputeLayout = m_Device->CreateDescriptorSetLayout(fCompDsl);
+
+			Rhi::BufferDesc defGiVolDesc;
+			defGiVolDesc.Size = sizeof(GpuGIProbeVolume);
+			defGiVolDesc.Usage = Rhi::BufferUsageStorage;
+			defGiVolDesc.Memory = Rhi::MemoryHint::HostVisible;
+			defGiVolDesc.DebugName = "LightingPostProcess.DefaultGIProbeVolumes";
+			m_DefaultGIProbeVolumesBuffer = m_Device->CreateBuffer(defGiVolDesc);
+			if (m_DefaultGIProbeVolumesBuffer)
+			{
+				const GpuGIProbeVolume zeroVol {};
+				m_DefaultGIProbeVolumesBuffer->SetData(&zeroVol, sizeof(zeroVol));
+			}
+
+			Rhi::BufferDesc defGiGridDesc;
+			defGiGridDesc.Size = sizeof(GpuGIProbeIrradiance);
+			defGiGridDesc.Usage = Rhi::BufferUsageStorage;
+			defGiGridDesc.Memory = Rhi::MemoryHint::HostVisible;
+			defGiGridDesc.DebugName = "LightingPostProcess.DefaultGIProbeGrid";
+			m_DefaultGIProbeGridBuffer = m_Device->CreateBuffer(defGiGridDesc);
+			if (m_DefaultGIProbeGridBuffer)
+			{
+				const GpuGIProbeIrradiance zeroProbe {};
+				m_DefaultGIProbeGridBuffer->SetData(&zeroProbe, sizeof(zeroProbe));
+			}
 
 			Rhi::DescriptorSetLayoutDesc fResDsl;
 			fResDsl.Bindings.push_back({ 0, Rhi::DescriptorType::UniformBuffer,
@@ -2354,13 +2433,17 @@ namespace World
 			// Transition target 3D storage volume to General for Compute write
 			transitionTexture(currScatter3D, Rhi::ResourceState::ShaderReadOnly, Rhi::ResourceState::General);
 
-			std::vector<Rhi::DescriptorWrite> injWrites(6);
+			const Rhi::Handle<Rhi::Buffer> giVolBuf = inputs.GIProbeVolumesBuffer ? inputs.GIProbeVolumesBuffer : m_DefaultGIProbeVolumesBuffer;
+			const Rhi::Handle<Rhi::Buffer> giGridBuf = inputs.GIProbeGridBuffer ? inputs.GIProbeGridBuffer : m_DefaultGIProbeGridBuffer;
+			std::vector<Rhi::DescriptorWrite> injWrites(8);
 			injWrites[0] = { 0, 0, Rhi::DescriptorType::UniformBuffer, m_FroxelUniformBuffers[slot], 0, 0, nullptr, nullptr };
 			injWrites[1] = { 1, 0, Rhi::DescriptorType::StorageImage, nullptr, 0, 0, currScatter3D, nullptr };
 			injWrites[2] = { 2, 0, Rhi::DescriptorType::CombinedImageSampler, nullptr, 0, 0, prevScatter3D, m_LinearClampSampler };
 			injWrites[3] = { 3, 0, Rhi::DescriptorType::CombinedImageSampler, nullptr, 0, 0, inputs.CsmShadowMap ? inputs.CsmShadowMap : m_BlackDummyTexture, m_NearestClampSampler };
 			injWrites[4] = { 4, 0, Rhi::DescriptorType::CombinedImageSampler, nullptr, 0, 0, inputs.LocalShadowAtlas ? inputs.LocalShadowAtlas : m_BlackDummyTexture, m_NearestClampSampler };
 			injWrites[5] = { 5, 0, Rhi::DescriptorType::StorageBuffer, inputs.DynamicLightsBuffer, 0, 0, nullptr, nullptr };
+			injWrites[6] = { 6, 0, Rhi::DescriptorType::StorageBuffer, giVolBuf, 0, 0, nullptr, nullptr };
+			injWrites[7] = { 7, 0, Rhi::DescriptorType::StorageBuffer, giGridBuf, 0, 0, nullptr, nullptr };
 			m_FroxelInjectSets[slot]->Update(injWrites);
 
 			cmd->BindPipeline(m_FroxelInjectPipeline);
@@ -2370,13 +2453,15 @@ namespace World
 			transitionTexture(currScatter3D, Rhi::ResourceState::General, Rhi::ResourceState::ShaderReadOnly);
 			transitionTexture(m_FroxelIntegratedVolume, Rhi::ResourceState::ShaderReadOnly, Rhi::ResourceState::General);
 
-			std::vector<Rhi::DescriptorWrite> intWrites(6);
+			std::vector<Rhi::DescriptorWrite> intWrites(8);
 			intWrites[0] = { 0, 0, Rhi::DescriptorType::UniformBuffer, m_FroxelUniformBuffers[slot], 0, 0, nullptr, nullptr };
 			intWrites[1] = { 1, 0, Rhi::DescriptorType::StorageImage, nullptr, 0, 0, m_FroxelIntegratedVolume, nullptr };
 			intWrites[2] = { 2, 0, Rhi::DescriptorType::CombinedImageSampler, nullptr, 0, 0, currScatter3D, m_LinearClampSampler };
 			intWrites[3] = { 3, 0, Rhi::DescriptorType::CombinedImageSampler, nullptr, 0, 0, m_BlackDummyTexture, m_NearestClampSampler };
 			intWrites[4] = { 4, 0, Rhi::DescriptorType::CombinedImageSampler, nullptr, 0, 0, m_BlackDummyTexture, m_NearestClampSampler };
 			intWrites[5] = { 5, 0, Rhi::DescriptorType::StorageBuffer, inputs.DynamicLightsBuffer, 0, 0, nullptr, nullptr };
+			intWrites[6] = { 6, 0, Rhi::DescriptorType::StorageBuffer, giVolBuf, 0, 0, nullptr, nullptr };
+			intWrites[7] = { 7, 0, Rhi::DescriptorType::StorageBuffer, giGridBuf, 0, 0, nullptr, nullptr };
 			m_FroxelIntegrateSets[slot]->Update(intWrites);
 
 			cmd->BindPipeline(m_FroxelIntegratePipeline);
@@ -2660,5 +2745,7 @@ namespace World
 		return true;
 	}
 }
+
+
 
 

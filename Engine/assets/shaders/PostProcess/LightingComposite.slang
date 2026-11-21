@@ -159,6 +159,28 @@ float3 ApplyParallaxBoxProjection(float3 worldPos, float3 reflDir)
     return dot(blended, blended) > 1e-8f ? normalize(blended) : corrDir;
 }
 
+// Physical hemispherical sky reflection fallback for smooth indoor-to-outdoor probe transitions
+float3 EvaluateSkyReflectionFallback(float3 reflDir, float roughness, float3 skyEnvTint, float probeInt)
+{
+    const float upT = saturate(reflDir.y);
+    const float downT = saturate(-reflDir.y);
+    const float horizonBand = pow(1.0f - abs(reflDir.y), 3.0f);
+
+    const float skyLuma = dot(skyEnvTint, float3(0.2126f, 0.7152f, 0.0722f));
+    const float3 groundBounce = skyEnvTint * float3(0.24f, 0.22f, 0.19f);
+    const float3 horizonScatter = lerp(skyEnvTint, float3(skyLuma, skyLuma, skyLuma) * float3(1.04f, 1.02f, 0.98f), 0.38f) * 0.92f;
+    const float3 zenithSky = skyEnvTint * 1.15f;
+
+    const float3 upperHemi = lerp(horizonScatter, zenithSky, pow(upT, 0.65f));
+    const float3 lowerHemi = lerp(horizonScatter, groundBounce, smoothstep(0.0f, 0.65f, downT));
+    const float3 sharpEnv = ((reflDir.y >= 0.0f) ? upperHemi : lowerHemi) + horizonScatter * (horizonBand * 0.18f);
+
+    const float3 roughEnv = groundBounce * 0.32f + horizonScatter * 0.38f + zenithSky * 0.30f;
+    const float roughSq = roughness * roughness;
+    const float roughAtten = saturate(1.0f - roughSq * 0.45f);
+    return max(lerp(sharpEnv, roughEnv, roughSq) * roughAtten * probeInt, float3(0.0f, 0.0f, 0.0f));
+}
+
 float3 ReconstructViewPos(float2 uv, float depth)
 {
     const float ndcZ = (u_IndirectParams.w > 0.5f) ? (depth * 2.0f - 1.0f) : depth;
@@ -371,11 +393,16 @@ float4 PSResolveHdr(VS_OUTPUT input) : SV_Target0
         const float ssrConf = ssrEnabled ? (saturate(ssrSample.a) * saturate(u_IndirectParams.y)) : 0.0f;
         const float3 ssrRad = max(ssrSample.rgb, float3(0.0f, 0.0f, 0.0f)) * probeTint * probeInt;
 
+        const float probeSpatialWeight = (u_ProbeBoxAxisX.w > 0.001f) ? saturate(u_ProbeBoxAxisX.w) : 1.0f;
+        const float3 skyEnvTint = max(u_ProbeSkyParams.rgb, float3(0.05f, 0.05f, 0.05f)) * max(u_ProbeBoxAxisY.w, 0.0f);
+        const float3 skyFallbackRad = EvaluateSkyReflectionFallback(worldR, roughness, skyEnvTint, probeInt);
+
         if (hasCapturedPmrem)
         {
             const float3 parallaxR = ApplyParallaxBoxProjection(worldPos, worldR);
             const float3 pmremRad = SamplePmremOctAtlas(parallaxR, roughness) * probeTint * probeInt;
-            const float3 finalEnvRad = lerp(pmremRad, ssrRad, ssrConf);
+            const float3 envProbeRad = lerp(skyFallbackRad, pmremRad, probeSpatialWeight);
+            const float3 finalEnvRad = lerp(envProbeRad, ssrRad, ssrConf);
             hdr += finalEnvRad * totalSpecWeight * specAO;
         }
         else if (ssrConf > 0.001f)

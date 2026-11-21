@@ -1273,6 +1273,99 @@ static void TestT3UltimateCsmSnappingMultiModelBsdfAndMultiProbeBlending()
 
 	std::cout << "[PASS] TestT3UltimateCsmSnappingMultiModelBsdfAndMultiProbeBlending\n";
 }
+static void TestT4ViewportZeroJitterVelocityDilationAndFroxelGiInjectionInvariants()
+{
+	// 1. Viewport Zero-Jitter Closest-Depth Velocity Dilation Invariant:
+	//    On any sloped surface (terrain, floor, wall), closestDepth in a 3x3 window is at a 1-texel neighbor
+	//    closestUV = centerUV + (dx, dy) * texel. Under a stationary camera, dilated reprojection MUST map
+	//    centerUV -> centerUV (0.000 px shift), never crawling toward closestUV!
+	const glm::mat4 proj = glm::perspective(glm::radians(60.0f), 16.0f / 9.0f, 0.1f, 200.0f);
+	const glm::mat4 invProj = glm::inverse(proj);
+	const glm::mat4 camWorld = glm::translate(glm::mat4(1.0f), glm::vec3(2.5f, 4.0f, 8.0f));
+	const glm::mat4 view = glm::inverse(camWorld);
+	const glm::mat4 unjitteredVP = proj * view;
+
+	const glm::vec2 centerUV(0.37f, 0.62f);
+	const glm::vec2 texel(1.0f / 1920.0f, 1.0f / 1080.0f);
+	const glm::vec2 closestNeighborUV = centerUV + glm::vec2(texel.x, -texel.y);
+
+	for (float depthSample : { 0.25f, 0.65f, 0.92f })
+	{
+		const glm::vec2 stationaryPrevUV = LightingPostProcessMath::ComputeDilatedTaaReprojectionUV(
+			centerUV, closestNeighborUV, depthSample, invProj, camWorld, unjitteredVP, true);
+		const glm::vec2 pixelDrift = (stationaryPrevUV - centerUV) * glm::vec2(1920.0f, 1080.0f);
+		CHECK(glm::length(pixelDrift) < 1e-3f);
+	}
+
+	// Verify moving camera produces accurate dilated foreground velocity applied to centerUV
+	const glm::mat4 prevCamWorld = glm::translate(glm::mat4(1.0f), glm::vec3(1.5f, 4.0f, 8.0f));
+	const glm::mat4 prevUnjitteredVP = proj * glm::inverse(prevCamWorld);
+	const glm::vec2 movingPrevUV = LightingPostProcessMath::ComputeDilatedTaaReprojectionUV(
+		centerUV, closestNeighborUV, 0.50f, invProj, camWorld, prevUnjitteredVP, true);
+	CHECK(movingPrevUV.x > centerUV.x + 0.01f);
+
+	// 2. 3D Froxel Volumetric Fog DDGI Probe Irradiance & Sky Occlusion Injection Invariant
+	std::vector<GIProxySurface> proxies;
+	auto addBox = [&](const glm::vec3& c, const glm::vec3& h, const glm::vec3& albedo, const glm::vec3& emissive = glm::vec3(0.0f))
+	{
+		GIProxySurface s;
+		s.Center = c;
+		s.HalfExtents = h;
+		s.AlbedoLinear = albedo;
+		s.EmissiveLinear = emissive;
+		const glm::vec3 v[8] = {
+			c + glm::vec3(-h.x, -h.y, -h.z), c + glm::vec3( h.x, -h.y, -h.z),
+			c + glm::vec3( h.x,  h.y, -h.z), c + glm::vec3(-h.x,  h.y, -h.z),
+			c + glm::vec3(-h.x, -h.y,  h.z), c + glm::vec3( h.x, -h.y,  h.z),
+			c + glm::vec3( h.x,  h.y,  h.z), c + glm::vec3(-h.x,  h.y,  h.z)
+		};
+		const int idx[12][3] = {
+			{0,2,1},{0,3,2}, {4,5,6},{4,6,7},
+			{0,1,5},{0,5,4}, {2,3,7},{2,7,6},
+			{0,4,7},{0,7,3}, {1,2,6},{1,6,5}
+		};
+		for (int f = 0; f < 12; ++f)
+		{
+			GITriangle tri;
+			tri.V0 = v[idx[f][0]];
+			tri.V1 = v[idx[f][1]];
+			tri.V2 = v[idx[f][2]];
+			tri.Normal = glm::normalize(glm::cross(tri.V1 - tri.V0, tri.V2 - tri.V0));
+			s.Triangles.push_back(tri);
+		}
+		proxies.push_back(std::move(s));
+	};
+	// Enclosed dark cave on x in [-4, 0] with warm red-orange glowing wall, open sunlit courtyard on x in [0, +4]
+	addBox({  0.0f, 2.0f,  0.0f }, { 0.15f, 2.2f, 4.0f }, { 0.35f, 0.35f, 0.35f });
+	addBox({ -4.0f, 2.0f,  0.0f }, { 0.20f, 2.2f, 4.0f }, { 0.90f, 0.15f, 0.08f }, { 1.6f, 0.20f, 0.05f });
+	addBox({ -2.0f, 2.0f, -4.0f }, { 2.2f,  2.2f, 0.2f }, { 0.35f, 0.35f, 0.35f });
+	addBox({ -2.0f, 2.0f,  4.0f }, { 2.2f,  2.2f, 0.2f }, { 0.35f, 0.35f, 0.35f });
+	addBox({ -2.0f, 4.1f,  0.0f }, { 2.2f, 0.15f, 4.2f }, { 0.35f, 0.35f, 0.35f });
+	addBox({  0.0f,-0.15f, 0.0f }, { 6.0f, 0.15f, 5.0f }, { 0.65f, 0.65f, 0.65f });
+
+	GIProbeVolumeData vol;
+	vol.Center = { 0.0f, 2.0f, 0.0f };
+	vol.WorldHalfExtents = { 3.6f, 1.8f, 3.0f };
+	vol.GridCountX = 4; vol.GridCountY = 2; vol.GridCountZ = 2;
+	vol.BounceIntensity = 1.0f;
+
+	std::vector<DirectionalLightData> dirs { { { 1.0f, 0.96f, 0.90f }, 4.0f, { -0.30f, -0.88f, 0.20f }, true } };
+	LightRig rig = Renderer3D::BuildLightRig(dirs, {}, {}, {}, nullptr, true);
+	Renderer3D::ConfigureGlobalIllumination(rig, { 0, 2, 6 }, 1.0f, { 0.35f, 0.58f, 0.95f }, { 0.75f, 0.85f, 0.98f }, { 0.25f, 0.22f, 0.18f }, { vol });
+	const GIBakeResult baked = GIProbeSolver::BakeProbes(proxies, { vol }, rig, 64u, true);
+
+	const glm::vec3 baseSkyFog(0.20f, 0.28f, 0.42f);
+	float caveSkyVis = 1.0f, outdoorSkyVis = 0.0f;
+	const glm::vec3 caveFog = LightingPostProcessMath::EvaluateFroxelDDGIInScattering({ -2.2f, 1.8f, 0.0f }, baseSkyFog, baked, &caveSkyVis);
+	const glm::vec3 outdoorFog = LightingPostProcessMath::EvaluateFroxelDDGIInScattering({ 2.2f, 1.8f, 0.0f }, baseSkyFog, baked, &outdoorSkyVis);
+
+	CHECK(caveSkyVis < 0.25f && outdoorSkyVis > 0.55f);
+	// Inside the red-lit cave, red GI bounce dominates blue sky ambient, whereas outdoors blue sky + sun bounce is much brighter
+	CHECK(caveFog.r > caveFog.b * 1.15f);
+	CHECK(outdoorFog.b > caveFog.b * 2.0f);
+
+	std::cout << "[PASS] TestT4ViewportZeroJitterVelocityDilationAndFroxelGiInjectionInvariants (caveSky=" << caveSkyVis << ", outdoorSky=" << outdoorSkyVis << ")\n";
+}
 int main()
 {
 	try
@@ -1293,6 +1386,7 @@ int main()
 	TestP24PhysicalSkyAtmosphereAndFroxelVolumetricInvariants();
 	TestP25TriangleBvhDdgiChebyshevLtcAndBentNormals();
 	TestT3UltimateCsmSnappingMultiModelBsdfAndMultiProbeBlending();
+	TestT4ViewportZeroJitterVelocityDilationAndFroxelGiInjectionInvariants();
 		TestM2SsgiSsrBrdfLutAndReflectionProbeInvariants();
 		TestM3MultiLightSsboSpotShadowAtlasAndAreaLightInvariants();
 		TestM4RaytracedWorldGIBakeAndM5VolumetricFogInvariants();
@@ -1305,6 +1399,8 @@ int main()
 		return 1;
 	}
 }
+
+
 
 
 

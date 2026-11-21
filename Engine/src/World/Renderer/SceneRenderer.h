@@ -118,8 +118,10 @@ namespace World
 		glm::vec3 m_PrevCameraForward { 0.0f, 0.0f, -1.0f };
 		glm::vec2 m_PrevJitterNdc { 0.0f, 0.0f };
 		bool m_HasPrevCameraState = false;
+		uint32_t m_StationaryFrameCount = 0;
 		const Scene* m_LastTemporalScene = nullptr;
 		Rhi::Handle<Rhi::Buffer> m_CameraBuffers[kFramesInFlight];
+		Rhi::Handle<Rhi::Buffer> m_UnjitteredCameraBuffers[kFramesInFlight];
 		Rhi::Handle<Rhi::Buffer> m_LightBuffers[kFramesInFlight];
 		Rhi::Handle<Rhi::Buffer> m_DynamicLightBuffers[kFramesInFlight];
 		Rhi::Handle<Rhi::Buffer> m_LocalShadowBuffers[kFramesInFlight];
@@ -131,6 +133,7 @@ namespace World
 		Rhi::Handle<Rhi::Buffer> m_ClusterCullUbos[kFramesInFlight];
 		Rhi::Handle<Rhi::DescriptorSet> m_ClusterCullSets[kFramesInFlight];
 		Rhi::Handle<Rhi::DescriptorSet> m_GlobalDescriptorSets[kFramesInFlight];
+		Rhi::Handle<Rhi::DescriptorSet> m_UnjitteredGlobalDescriptorSets[kFramesInFlight];
 		GIBakeResult m_LastGIBake;
 		uint64_t m_LastGISceneHash = 0;
 		bool m_GIBakeUploaded[kFramesInFlight] = {};
@@ -271,4 +274,6 @@ namespace World
 		Rhi::Handle<Rhi::Sampler> m_SkyLutSampler;
 	};
 }
+
+
 

@@ -262,21 +262,39 @@ float4 PSTaaResolve(VS_OUTPUT input) : SV_Target0
         }
     }
 
-    // Reproject closest surface point to previous frame
+    // Evaluate dilated foreground velocity at closestUV and apply that velocity to center pixel uv!
     const float reprojectDepth = min(closestDepth, 0.9999f);
     float expectedPrevZ = 1.0f;
-    const float2 prevUV = ReprojectToPrevUV(closestUV, reprojectDepth, expectedPrevZ);
+    const float2 prevClosestUV = ReprojectToPrevUV(closestUV, reprojectDepth, expectedPrevZ);
+    if (prevClosestUV.x < -0.5f || prevClosestUV.x > 1.5f || prevClosestUV.y < -0.5f || prevClosestUV.y > 1.5f)
+        return float4(currCenter, 1.0f);
+
+    const float2 velocityUV = closestUV - prevClosestUV;
+    const float2 prevUV = uv - velocityUV;
 
     if (prevUV.x < 0.0f || prevUV.x > 1.0f || prevUV.y < 0.0f || prevUV.y > 1.0f)
         return float4(currCenter, 1.0f);
 
-    // Sample sharp Catmull-Rom history and apply Karis tone-compressed YCoCg variance clipping
+    const float motionPx = length(velocityUV * u_ScreenParams.xy);
+
+    // Adaptive depth disocclusion check
+    float disocclusion = 0.0f;
+    if (closestDepth < 0.99995f)
+    {
+        const float prevLinearZ = u_AuxTexture1.Sample(prevUV).g;
+        const float relDiff = abs(prevLinearZ - expectedPrevZ) / max(expectedPrevZ, 0.35f);
+        disocclusion = smoothstep(0.05f, 0.16f, relDiff);
+    }
+
+    // Sample sharp Catmull-Rom history and apply motion-adaptive Karis YCoCg variance clipping
+    // Wider variance box at rest (2.15 sigma) prevents sub-pixel Halton jitter from shaking static edges
     const float3 histHdr = SampleHistoryCatmullRom(prevUV, u_ScreenParams.xy).rgb;
     const float3 histY = RgbToYCoCg(ToneCompress(histHdr));
 
     const float3 meanY = m1 * (1.0f / 9.0f);
     const float3 sigmaY = sqrt(max(m2 * (1.0f / 9.0f) - meanY * meanY, float3(0.0f, 0.0f, 0.0f)));
-    const float varianceGamma = 1.25f;
+    const float motionGammaT = smoothstep(0.05f, 2.85f, motionPx);
+    const float varianceGamma = lerp(2.15f, 1.20f, saturate(motionGammaT + disocclusion));
     const float3 aabbMin = meanY - sigmaY * varianceGamma;
     const float3 aabbMax = meanY + sigmaY * varianceGamma;
 
@@ -290,30 +308,34 @@ float4 PSTaaResolve(VS_OUTPUT input) : SV_Target0
     const float3 currTone = ToneCompress(currCenter);
     const float3 clippedTone = saturate(YCoCgToRgb(clippedY));
 
-    // Adaptive blend weight: super stable at rest, responsive on fast camera motion or disocclusion
-    float disocclusion = 0.0f;
-    if (closestDepth < 0.99995f)
-    {
-        const float prevLinearZ = u_AuxTexture1.Sample(prevUV).g;
-        const float relDiff = abs(prevLinearZ - expectedPrevZ) / max(expectedPrevZ, 0.35f);
-        disocclusion = smoothstep(0.04f, 0.14f, relDiff);
-    }
+    // Perceptual luma-difference anti-ghosting reactive mask for dynamic objects and rapid motion
+    // Strictly preserves restAlpha and varianceGamma=2.15 when stationary (motionPx < 0.05)
+    const float lumaDiff = abs(LuminanceRec709(currTone) - LuminanceRec709(clippedTone));
+    const float motionMask = smoothstep(0.05f, 0.15f, motionPx);
+    const float motionReact = smoothstep(0.15f, 2.50f, motionPx);
+    const float lumaReact = smoothstep(0.25f, 0.65f, lumaDiff);
 
-    const float motionPx = length((closestUV - prevUV) * u_ScreenParams.xy);
-    const float alpha = saturate(max(0.08f + saturate(motionPx * 0.02f) * 0.24f, disocclusion * 0.85f));
-    const float3 blendedTone = lerp(clippedTone, currTone, alpha);
-
-    // Subtle Contrast-Adaptive Sharpening (CAS) in perceptual tone space keeps textures crisp
+    // Apply Contrast-Adaptive Sharpening (CAS) inside the bounded current sample BEFORE temporal blending
+    // so raw un-accumulated jittered high-frequency edges are never injected post-TAA!
     const float3 north = ToneCompress(u_SourceColor.Sample(clamp(uv + float2(0.0f,  texel.y), 0.0f, 1.0f)).rgb);
     const float3 south = ToneCompress(u_SourceColor.Sample(clamp(uv + float2(0.0f, -texel.y), 0.0f, 1.0f)).rgb);
     const float3 east  = ToneCompress(u_SourceColor.Sample(clamp(uv + float2( texel.x, 0.0f), 0.0f, 1.0f)).rgb);
     const float3 west  = ToneCompress(u_SourceColor.Sample(clamp(uv + float2(-texel.x, 0.0f), 0.0f, 1.0f)).rgb);
     const float3 crossAvg = 0.25f * (north + south + east + west);
-    const float casWeight = 0.14f * (1.0f - saturate(motionPx * 0.05f));
-    const float3 sharpenedTone = clamp(blendedTone + (blendedTone - crossAvg) * casWeight,
-        min(minNeighbor, blendedTone), max(maxNeighbor, blendedTone));
+    const float casWeight = 0.16f * (1.0f - saturate(motionPx * 0.05f)) * (1.0f - disocclusion) * (1.0f - lumaReact * 0.65f);
+    const float3 sharpenedCurrTone = clamp(currTone + (currTone - crossAvg) * casWeight, minNeighbor, maxNeighbor);
 
-    return float4(max(ToneDecompress(sharpenedTone), float3(0.0f, 0.0f, 0.0f)), 1.0f);
+    // Blackman-Harris sub-pixel jitter distance weight keeps stationary convergence rock-solid
+    const float2 jitterPx = u_TemporalParams.xy * u_ScreenParams.xy * 0.5f;
+    const float jitterWeight = exp(-2.29f * dot(jitterPx, jitterPx));
+    const float restAlpha = 0.055f * jitterWeight;
+    const float stationaryJitterGuard = (1.0f - motionMask) * saturate(length(jitterPx) * 2.5f);
+    const float reactiveAlpha = max(motionReact * 0.45f, lumaReact * lerp(0.55f, 0.18f, stationaryJitterGuard));
+    const float baseAlpha = restAlpha + motionMask * saturate(motionPx * 0.025f) * 0.24f;
+    const float alpha = saturate(max(max(baseAlpha, reactiveAlpha), disocclusion * 0.85f));
+    const float3 finalTone = saturate(lerp(clippedTone, sharpenedCurrTone, alpha));
+
+    return float4(max(ToneDecompress(finalTone), float3(0.0f, 0.0f, 0.0f)), 1.0f);
 }
 
 // 3. Snapshot Current Depth + Linear View Depth into R32G32_SFLOAT for Next-Frame Reprojection

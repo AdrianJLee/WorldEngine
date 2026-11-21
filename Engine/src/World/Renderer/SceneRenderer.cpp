@@ -482,6 +482,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 		for (uint32_t slot = 0; slot < kFramesInFlight; ++slot)
 		{
 			m_CameraBuffers[slot] = m_Device->CreateBuffer(cameraDesc);
+			m_UnjitteredCameraBuffers[slot] = m_Device->CreateBuffer(cameraDesc);
 			m_LightBuffers[slot] = m_Device->CreateBuffer(lightDesc);
 			m_DynamicLightBuffers[slot] = m_Device->CreateBuffer(dynamicLightDesc);
 			m_LocalShadowBuffers[slot] = m_Device->CreateBuffer(localShadowDesc);
@@ -518,6 +519,15 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 				m_GIProbeVolumesBuffers[slot], m_GIProbeGridBuffers[slot], m_ClusterGridBuffers[slot]))
 				writes.push_back(extra);
 			m_GlobalDescriptorSets[slot]->Update(writes);
+
+			m_UnjitteredGlobalDescriptorSets[slot] = m_Device->CreateDescriptorSet(
+				Renderer::GetGlobalDescriptorSetLayout());
+			if (m_UnjitteredGlobalDescriptorSets[slot])
+			{
+				std::vector<Rhi::DescriptorWrite> unjitteredWrites = writes;
+				unjitteredWrites[0].Buffer = m_UnjitteredCameraBuffers[slot];
+				m_UnjitteredGlobalDescriptorSets[slot]->Update(unjitteredWrites);
+			}
 		}
 
 		m_FramebufferView = CreateRef<RhiFramebufferAdapter>();
@@ -586,6 +596,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 		{
 			m_CommandBuffers[slot] = nullptr;
 			m_CameraBuffers[slot] = nullptr;
+			m_UnjitteredCameraBuffers[slot] = nullptr;
 			m_LightBuffers[slot] = nullptr;
 			m_DynamicLightBuffers[slot] = nullptr;
 			m_LocalShadowBuffers[slot] = nullptr;
@@ -596,6 +607,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 			m_ClusterCullSets[slot] = nullptr;
 			m_GIBakeUploaded[slot] = false;
 			m_GlobalDescriptorSets[slot] = nullptr;
+			m_UnjitteredGlobalDescriptorSets[slot] = nullptr;
 			m_TimestampPools[slot] = nullptr;
 			m_TimestampBuffers[slot] = nullptr;
 			m_TimestampPending[slot] = false;
@@ -1514,9 +1526,28 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 		const glm::mat4 unjitteredAdaptedProj = AdaptViewProjectionForOffscreen(camera.GetProjectionMatrix(), isVulkanBackend);
 		const glm::mat4 unjitteredVP = unjitteredAdaptedProj * viewMat;
 
+		const glm::vec3 currCamPos = glm::vec3(cameraTransform[3]);
+		const glm::vec3 currCamFwd = glm::length(glm::vec3(cameraTransform[2])) > 1e-5f
+			? -glm::normalize(glm::vec3(cameraTransform[2]))
+			: glm::vec3(0.0f, 0.0f, -1.0f);
+		const bool cameraStationary = m_HasPrevCameraState &&
+			(m_LastTemporalScene == m_ActiveScene) &&
+			(glm::distance(currCamPos, m_PrevCameraPos) < 1e-4f) &&
+			(glm::dot(currCamFwd, m_PrevCameraForward) > 0.999995f);
+		if (cameraStationary)
+		{
+			if (m_StationaryFrameCount < 1000u)
+				++m_StationaryFrameCount;
+		}
+		else
+		{
+			m_StationaryFrameCount = 0u;
+		}
+
 		const bool applyTaaJitter = lightingSettings.IsEnabled() && lightingSettings.IsTaaEnabled() && (m_Samples == 1);
-		const glm::vec2 currJitterNdc = applyTaaJitter
-			? LightingPostProcessMath::ComputeHaltonJitter(m_FrameCounter, m_Width, m_Height)
+		const float jitterConvergenceScale = 1.0f - glm::smoothstep(8.0f, 20.0f, static_cast<float>(m_StationaryFrameCount));
+		const glm::vec2 currJitterNdc = (applyTaaJitter && jitterConvergenceScale > 1e-4f)
+			? (LightingPostProcessMath::ComputeHaltonJitter(m_FrameCounter, m_Width, m_Height) * jitterConvergenceScale)
 			: glm::vec2(0.0f);
 
 		glm::mat4 jitteredRawProj = camera.GetProjectionMatrix();
@@ -1534,6 +1565,8 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 		const uint32_t slot = FrameSlot();
 		const double gpuMilliseconds = ReadGpuTiming(slot);
 		m_CameraBuffers[slot]->SetData(&viewProjection, sizeof(glm::mat4));
+		if (m_UnjitteredCameraBuffers[slot])
+			m_UnjitteredCameraBuffers[slot]->SetData(&unjitteredVP, sizeof(glm::mat4));
 
 		m_ActiveScene->EnsureRenderExtract(m_DeltaSeconds);
 		FrameExtract& extract = m_ActiveScene->RenderExtract();
@@ -2609,8 +2642,8 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 			const glm::mat4 prevVP = cameraTeleported ? unjitteredVP : m_PrevUnjitteredViewProj;
 
 			PostLightingUniforms postUbo;
-			postUbo.Projection = jitteredAdaptedProj;
-			postUbo.InvProjection = glm::inverse(jitteredAdaptedProj);
+			postUbo.Projection = unjitteredAdaptedProj;
+			postUbo.InvProjection = glm::inverse(unjitteredAdaptedProj);
 			postUbo.View = viewMat;
 			postUbo.InvView = cameraTransform;
 			postUbo.PrevViewProj = prevVP;
@@ -2663,10 +2696,11 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 				postUbo.SunDirView = glm::vec4(0.0f, 1.0f, 0.0f, 0.0f);
 			}
 
+			const uint32_t activeTemporalFrame = (m_StationaryFrameCount < 20u) ? (m_FrameCounter++) : m_FrameCounter;
 			postUbo.IndirectParams = glm::vec4(
 				lightingSettings.SsgiIntensity,
 				lightingSettings.SsrIntensity,
-				static_cast<float>(m_FrameCounter++ & 0xFFFFu),
+				static_cast<float>(activeTemporalFrame & 0xFFFFu),
 				isVulkan ? 0.0f : 1.0f);
 			postUbo.ModeFlags = glm::uvec4(
 				static_cast<uint32_t>(lightingSettings.TonemapMode),
@@ -2691,6 +2725,8 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 			ppInputs.CsmShadowMap = Renderer3D::GetShadowMapTexture();
 			ppInputs.LocalShadowAtlas = Renderer3D::GetLocalShadowAtlasTexture();
 			ppInputs.DynamicLightsBuffer = m_DynamicLightBuffers[slot];
+			ppInputs.GIProbeVolumesBuffer = m_GIProbeVolumesBuffers[slot];
+			ppInputs.GIProbeGridBuffer = m_GIProbeGridBuffers[slot];
 			ppInputs.AerialPerspectiveColor = glm::vec4(0.42f, 0.60f, 0.88f, 0.20f);
 			if (lightRig.Uniforms.LightCounts.x > 0u)
 			{
@@ -2782,10 +2818,12 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 		}
 
 		// Pass 5: LDR Overlay & 2D Pass (loads tonemapped LDR color, entity IDs, and 3D depth)
+		// Bind unjittered camera buffer so post-TAA overlays (Ground Grid, Axes, Gizmos, Decals, Particles, NavMesh) never jitter!
 		m_CommandBuffers[slot]->BeginRenderPass(m_RenderPass, m_Framebuffer, {});
 		m_CommandBuffers[slot]->SetViewport({ 0, 0, static_cast<float>(m_Width), static_cast<float>(m_Height) });
 		m_CommandBuffers[slot]->SetScissor({ 0, 0, m_Width, m_Height });
-		m_CommandBuffers[slot]->BindDescriptorSet(m_GlobalDescriptorSets[slot], 0);
+		m_CommandBuffers[slot]->BindDescriptorSet(
+			m_UnjitteredGlobalDescriptorSets[slot] ? m_UnjitteredGlobalDescriptorSets[slot] : m_GlobalDescriptorSets[slot], 0);
 
 		const Lighting2D::Light2DUniforms light2D = Lighting2D::BuildSceneLight2DUniforms(m_ActiveScene);
 		Renderer2D::SetLight2DUniforms(&light2D, sizeof(light2D));
@@ -5335,3 +5373,6 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 	}
 
 }
+
+
+

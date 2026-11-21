@@ -233,23 +233,25 @@ float4 PSMain(VS_OUTPUT input) : SV_Target0
         bentNormalView = dot(bentSum, bentSum) > 1e-6f ? normalize(bentSum) : viewN;
     }
 
-    // 2. Screen-Space Contact Shadows (millimeter-scale grounding toward primary sun)
+    // 2. Screen-Space Contact Shadows (16-step adaptive depth-gradient grounding toward primary sun)
     float contactShadow = 1.0f;
     if ((u_ModeFlags.z & 4u) != 0u && u_SunDirView.w > 0.5f &&
         u_AoParams.z > 0.001f && (u_AoParams.w > 0.001f || u_ModeFlags.w == 2u))
     {
         const float3 sunDirV = normalize(u_SunDirView.xyz);
-        if (dot(viewN, sunDirV) > 0.02f)
+        const float ndotl = dot(viewN, sunDirV);
+        if (ndotl > 0.02f)
         {
-            const int kContactSteps = 12;
+            const int kContactSteps = 16;
             const float rayLen = clamp(u_AoParams.z, 0.05f, 2.0f);
             const float stepLen = rayLen / float(kContactSteps);
-            const float3 rayOrigin = viewPos + viewN * (0.012f + 0.002f * viewDepth);
-            const float thickness = 0.07f + 0.035f * viewDepth;
+            const float3 rayOrigin = viewPos + viewN * (0.010f + 0.0018f * viewDepth);
+            const float ndotlFade = smoothstep(0.02f, 0.12f, ndotl);
 
             float occluded = 0.0f;
             for (int i = 1; i <= kContactSteps; ++i)
             {
+                const float s = float(i) / float(kContactSteps);
                 const float t = (float(i) - 0.5f + (noiseStep - 0.5f) * 0.5f) * stepLen;
                 const float3 rayPos = rayOrigin + sunDirV * t;
                 const float4 proj = mul(u_Projection, float4(rayPos, 1.0f));
@@ -266,16 +268,21 @@ float4 PSMain(VS_OUTPUT input) : SV_Target0
                 const float3 samplePos = ReconstructViewPos(rayUV, sampleDepth);
                 // Camera looks along -Z, so an occluder closer to camera has samplePos.z > rayPos.z
                 const float depthDiff = samplePos.z - rayPos.z;
-                if (depthDiff > 0.012f && depthDiff < thickness)
+                const float stepThickness = (0.045f + 0.025f * viewDepth) * lerp(0.55f, 1.25f, s);
+                const float minBias = (0.008f + 0.0015f * viewDepth) * lerp(0.75f, 1.35f, s);
+                if (depthDiff > minBias && depthDiff < stepThickness)
                 {
-                    const float fadeDist = 1.0f - float(i) / float(kContactSteps + 1);
+                    const float nearEnvelope = smoothstep(minBias, minBias + stepThickness * 0.22f, depthDiff);
+                    const float farEnvelope = 1.0f - smoothstep(stepThickness * 0.65f, stepThickness, depthDiff);
+                    const float contactEnvelope = nearEnvelope * farEnvelope;
+                    const float fadeDist = 1.0f - s * 0.90f;
                     const float edgeFade = saturate(min(min(rayUV.x, 1.0f - rayUV.x), min(rayUV.y, 1.0f - rayUV.y)) * 12.0f);
-                    occluded = max(occluded, fadeDist * edgeFade);
+                    occluded = max(occluded, contactEnvelope * fadeDist * edgeFade);
                     if (occluded > 0.95f)
                         break;
                 }
             }
-            contactShadow = 1.0f - occluded;
+            contactShadow = 1.0f - occluded * ndotlFade;
         }
     }
 

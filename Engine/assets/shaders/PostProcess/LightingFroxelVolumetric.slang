@@ -14,6 +14,26 @@ struct GpuLightEx
     float4 Extra1;
 };
 
+struct GpuGIProbeVolume
+{
+    float4 CenterBlend;      // xyz=center, w=blendDistance
+    float4 HalfExtentsInt;   // xyz=halfExtents, w=bounceIntensity
+    float4 InvRotRow0;       // xyz=worldToLocal row0, w=gridX
+    float4 InvRotRow1;       // xyz=worldToLocal row1, w=gridY
+    float4 InvRotRow2;       // xyz=worldToLocal row2, w=gridZ
+    float4 SkyTintOffset;    // rgb=skyBounceTint, w=probeBaseIndex
+    float4 GroundFlags;      // rgb=groundBounceColor, w=hasBakedGrid
+    float4 Meta;             // x=activeVolumeCount (slot 0)
+};
+
+struct GpuGIProbeIrradiance
+{
+    float4 Faces[6];
+    float4 DepthPos;
+    float4 DepthNeg;
+    float4 DepthVar;
+};
+
 [[vk::binding(0, 0)]] cbuffer FroxelVolumetricUniforms
 {
     float4x4 u_InvProjection;
@@ -37,6 +57,8 @@ struct GpuLightEx
 [[vk::binding(3, 0)]] Sampler2D u_ShadowMap;
 [[vk::binding(4, 0)]] Sampler2D u_LocalShadowAtlas;
 [[vk::binding(5, 0)]] StructuredBuffer<GpuLightEx> u_DynamicLights;
+[[vk::binding(6, 0)]] StructuredBuffer<GpuGIProbeVolume> u_GIProbeVolumes;
+[[vk::binding(7, 0)]] StructuredBuffer<GpuGIProbeIrradiance> u_GIProbeGrid;
 
 static const uint kFroxelX = 160u;
 static const uint kFroxelY = 90u;
@@ -118,6 +140,164 @@ float SamplePointShadowVis(int baseSlot, float3 lightPos, float3 worldPos)
     return SampleLocalTileVis(baseSlot + face, worldPos);
 }
 
+float EvaluateFroxelChebyshevWeight(GpuGIProbeIrradiance pr, float3 dirFromProbe, float distToProbe)
+{
+    if (pr.DepthVar.w < 0.5f)
+        return 1.0f;
+    const float3 dSq = dirFromProbe * dirFromProbe;
+    const float muX = (dirFromProbe.x >= 0.0f) ? pr.DepthPos.x : pr.DepthNeg.x;
+    const float muY = (dirFromProbe.y >= 0.0f) ? pr.DepthPos.y : pr.DepthNeg.y;
+    const float muZ = (dirFromProbe.z >= 0.0f) ? pr.DepthPos.z : pr.DepthNeg.z;
+    const float meanDist = muX * dSq.x + muY * dSq.y + muZ * dSq.z;
+    if (distToProbe <= meanDist)
+        return 1.0f;
+    const float variance = max(dot(dSq, pr.DepthVar.xyz), 0.025f);
+    const float delta = distToProbe - meanDist;
+    const float cheb = variance / (variance + delta * delta);
+    return max(cheb * cheb * cheb, 0.004f);
+}
+
+float3 EvaluateFroxelGIIrradiance(float3 worldPos, out float outSkyVis)
+{
+    outSkyVis = 1.0f;
+    const uint volCount = min((uint)round(max(u_GIProbeVolumes[0].Meta.x, 0.0f)), 16u);
+    if (volCount == 0u)
+        return float3(0.0f, 0.0f, 0.0f);
+
+    float3 bakedAccum = float3(0.0f, 0.0f, 0.0f);
+    float skyVisAccum = 0.0f;
+    float weightSum = 0.0f;
+
+    for (uint v = 0u; v < volCount; ++v)
+    {
+        const GpuGIProbeVolume vol = u_GIProbeVolumes[v];
+        const float intensity = vol.HalfExtentsInt.w;
+        if (intensity <= 0.0f)
+            continue;
+
+        const float3 rel = worldPos - vol.CenterBlend.xyz;
+        const float3 localPos = float3(
+            dot(vol.InvRotRow0.xyz, rel),
+            dot(vol.InvRotRow1.xyz, rel),
+            dot(vol.InvRotRow2.xyz, rel));
+        const float3 halfExt = max(vol.HalfExtentsInt.xyz, float3(0.1f, 0.1f, 0.1f));
+        const float blendDist = max(vol.CenterBlend.w, 0.05f);
+        const float outsideDist = length(max(abs(localPos) - halfExt, float3(0.0f, 0.0f, 0.0f)));
+        if (outsideDist >= blendDist)
+            continue;
+
+        const float t = saturate(outsideDist / blendDist);
+        const float w = (outsideDist <= 1e-5f) ? 1.0f : (1.0f - t * t * (3.0f - 2.0f * t));
+
+        if (vol.GroundFlags.w > 0.5f)
+        {
+            const uint gx = max(1u, (uint)round(vol.InvRotRow0.w));
+            const uint gy = max(1u, (uint)round(vol.InvRotRow1.w));
+            const uint gz = max(1u, (uint)round(vol.InvRotRow2.w));
+            const uint baseIdx = (uint)round(max(vol.SkyTintOffset.w, 0.0f));
+
+            const float3 usableHalf = halfExt * 0.90f;
+            const float3 uvw = saturate((localPos / usableHalf) * 0.5f + 0.5f);
+            const float fx = uvw.x * float(gx - 1u);
+            const float fy = uvw.y * float(gy - 1u);
+            const float fz = uvw.z * float(gz - 1u);
+            const uint x0 = min((uint)fx, gx - 1u);
+            const uint y0 = min((uint)fy, gy - 1u);
+            const uint z0 = min((uint)fz, gz - 1u);
+            const uint x1 = min(x0 + 1u, gx - 1u);
+            const uint y1 = min(y0 + 1u, gy - 1u);
+            const uint z1 = min(z0 + 1u, gz - 1u);
+            const float tx = fx - float(x0);
+            const float ty = fy - float(y0);
+            const float tz = fz - float(z0);
+
+            float3 cellIrr = float3(0.0f, 0.0f, 0.0f);
+            float cellSky = 0.0f;
+            float cellW = 0.0f;
+
+            [unroll] for (int dz = 0; dz <= 1; ++dz)
+            {
+                const uint iz = (dz != 0) ? z1 : z0;
+                const float wz = (gz > 1u) ? ((dz != 0) ? tz : (1.0f - tz)) : ((dz != 0) ? 0.0f : 1.0f);
+                const float pzL = (gz > 1u) ? ((float(iz) / float(gz - 1u) * 2.0f - 1.0f) * usableHalf.z) : 0.0f;
+                [unroll] for (int dy = 0; dy <= 1; ++dy)
+                {
+                    const uint iy = (dy != 0) ? y1 : y0;
+                    const float wy = (gy > 1u) ? ((dy != 0) ? ty : (1.0f - ty)) : ((dy != 0) ? 0.0f : 1.0f);
+                    const float pyL = (gy > 1u) ? ((float(iy) / float(gy - 1u) * 2.0f - 1.0f) * usableHalf.y) : 0.0f;
+                    [unroll] for (int dx = 0; dx <= 1; ++dx)
+                    {
+                        const uint ix = (dx != 0) ? x1 : x0;
+                        const float wx = (gx > 1u) ? ((dx != 0) ? tx : (1.0f - tx)) : ((dx != 0) ? 0.0f : 1.0f);
+                        const float pxL = (gx > 1u) ? ((float(ix) / float(gx - 1u) * 2.0f - 1.0f) * usableHalf.x) : 0.0f;
+
+                        const float wTri = wx * wy * wz;
+                        if (wTri <= 1e-6f)
+                            continue;
+
+                        const uint pIdx = baseIdx + (iz * gy + iy) * gx + ix;
+                        const GpuGIProbeIrradiance pr = u_GIProbeGrid[pIdx];
+                        if (pr.DepthPos.w > 0.45f)
+                            continue;
+
+                        const float3 probeWorld = vol.CenterBlend.xyz
+                            + vol.InvRotRow0.xyz * pxL
+                            + vol.InvRotRow1.xyz * pyL
+                            + vol.InvRotRow2.xyz * pzL;
+                        const float3 fromProbe = worldPos - probeWorld;
+                        const float dist = length(fromProbe);
+                        const float3 dirFromProbe = (dist > 1e-4f) ? (fromProbe / dist) : float3(0.0f, 1.0f, 0.0f);
+
+                        const float wCheb = EvaluateFroxelChebyshevWeight(pr, dirFromProbe, dist);
+                        const float pw = max(wTri * wCheb, 1e-6f);
+
+                        const float4 avgFace = (pr.Faces[0] + pr.Faces[1] + pr.Faces[2] + pr.Faces[3] + pr.Faces[4] + pr.Faces[5]) * (1.0f / 6.0f);
+                        cellIrr += max(avgFace.rgb, float3(0.0f, 0.0f, 0.0f)) * pw;
+                        cellSky += saturate(avgFace.a) * pw;
+                        cellW += pw;
+                    }
+                }
+            }
+
+            if (cellW > 1e-6f)
+            {
+                float3 volIrr = (cellIrr / cellW) * intensity;
+                const float volSky = saturate(cellSky / cellW);
+                const float normY = saturate(localPos.y / halfExt.y * 0.5f + 0.5f);
+                const float3 artTint = lerp(vol.GroundFlags.rgb, vol.SkyTintOffset.rgb, normY);
+                volIrr *= lerp(float3(1.0f, 1.0f, 1.0f), clamp(artTint * 1.4f, float3(0.5f, 0.5f, 0.5f), float3(1.5f, 1.5f, 1.5f)), 0.20f);
+                bakedAccum += volIrr * w;
+                skyVisAccum += volSky * w;
+                weightSum += w;
+            }
+            else
+            {
+                // All neighboring probes are embedded inside solid geometry: suppress outdoor sky leak
+                weightSum += w;
+            }
+        }
+        else
+        {
+            const float normY = saturate(localPos.y / halfExt.y * 0.5f + 0.5f);
+            const float3 probeIrr = lerp(vol.GroundFlags.rgb, vol.SkyTintOffset.rgb, normY) * intensity;
+            bakedAccum += probeIrr * w;
+            skyVisAccum += 0.65f * w;
+            weightSum += w;
+        }
+    }
+
+    if (weightSum > 1e-4f)
+    {
+        const float volWeight = saturate(weightSum);
+        const float3 avgBounce = bakedAccum / weightSum;
+        const float avgSkyVis = saturate(skyVisAccum / weightSum);
+        outSkyVis = lerp(1.0f, avgSkyVis, volWeight);
+        return max(avgBounce * volWeight, float3(0.0f, 0.0f, 0.0f));
+    }
+
+    return float3(0.0f, 0.0f, 0.0f);
+}
+
 [shader("compute")]
 [numthreads(8, 8, 4)]
 void CSInjectAndReproject(uint3 tid : SV_DispatchThreadID)
@@ -170,7 +350,9 @@ void CSInjectAndReproject(uint3 tid : SV_DispatchThreadID)
     float3 scatterRadiance = float3(0.0f, 0.0f, 0.0f);
     if (density > 1e-5f)
     {
-        float3 totalLight = max(u_FogAmbientFalloff.rgb, float3(0.0f, 0.0f, 0.0f));
+        float froxelSkyVis = 1.0f;
+        const float3 giBounceIrr = EvaluateFroxelGIIrradiance(worldPos, froxelSkyVis);
+        float3 totalLight = max(u_FogAmbientFalloff.rgb, float3(0.0f, 0.0f, 0.0f)) * lerp(0.18f, 1.0f, froxelSkyVis) + giBounceIrr * 0.42f;
         const float g = u_FogRangeParams.y;
 
         if ((flags & 2u) != 0u && u_SunDirIntensity.w > 0.001f && u_SunColorShaft.w > 0.001f)

@@ -12,6 +12,7 @@
 namespace World
 {
 	class Scene;
+	struct GIBakeResult;
 
 	// Unified std140 UBO shared across all fullscreen post-lighting passes
 	// (Hi-Z, GTAO + Contact Shadows, SSGI, SSR, Denoisers, Temporal Accumulation,
@@ -204,6 +205,11 @@ namespace World
 			const glm::vec3& radiance, float* outTotalReflectance = nullptr);
 		static glm::vec3 ComputeNormalOffsetShadowPosition(const glm::vec3& worldPos, const glm::vec3& worldNormal,
 			const glm::vec3& toLightDir, uint32_t cascadeIndex, float baseOffsetScale = 0.018f);
+		static glm::vec2 ComputeDilatedTaaReprojectionUV(const glm::vec2& centerUV, const glm::vec2& closestUV,
+			float closestDepth, const glm::mat4& unjitteredInvProj, const glm::mat4& invView,
+			const glm::mat4& prevUnjitteredViewProj, bool glDepthConvention = true);
+		static glm::vec3 EvaluateFroxelDDGIInScattering(const glm::vec3& worldPos, const glm::vec3& baseAmbientFog,
+			const GIBakeResult& bakedGI, float* outSkyVisibility = nullptr);
 		static void GetReflectionProbeFaceBasis(uint32_t faceIndex, glm::vec3& outForward, glm::vec3& outUp, glm::vec3& outRight);
 		static void RequestReflectionProbeRecapture();
 		static bool ConsumeReflectionProbeRecaptureRequest();
@@ -228,6 +234,8 @@ namespace World
 		bool DepthSampleable = true;
 		bool ResetTemporalHistory = false;
 		Rhi::Handle<Rhi::Buffer> DynamicLightsBuffer;
+		Rhi::Handle<Rhi::Buffer> GIProbeVolumesBuffer;
+		Rhi::Handle<Rhi::Buffer> GIProbeGridBuffer;
 		FroxelVolumetricUniforms FroxelUniforms;
 		glm::vec4 AerialPerspectiveColor { 0.45f, 0.62f, 0.88f, 0.22f };
 	};
@@ -422,6 +430,8 @@ namespace World
 		std::array<Rhi::Handle<Rhi::Texture>, 2> m_FroxelScatterVolumes;
 		Rhi::Handle<Rhi::Texture> m_FroxelIntegratedVolume;
 		Rhi::Handle<Rhi::Texture> m_BlackDummy3D;
+		Rhi::Handle<Rhi::Buffer> m_DefaultGIProbeVolumesBuffer;
+		Rhi::Handle<Rhi::Buffer> m_DefaultGIProbeGridBuffer;
 		Rhi::Handle<Rhi::Texture> m_VolumetricFullResTexture;
 		Rhi::Handle<Rhi::Framebuffer> m_VolumetricFullResFb;
 		std::array<Rhi::Handle<Rhi::Buffer>, kFramesInFlight> m_FroxelUniformBuffers;
@@ -452,3 +462,5 @@ namespace World
 		std::array<std::array<Rhi::Handle<Rhi::DescriptorSet>, kMaxPassUbosPerFrame>, kFramesInFlight> m_DescriptorSets;
 	};
 }
+
+
