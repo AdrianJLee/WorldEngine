@@ -1,7 +1,8 @@
 // WorldEngine True 3D Froxel Volumetric Fog Compute Shader (160 x 90 x 64)
 // Entry points:
-//   - CSInjectAndReproject : Height-exponential fog + CSM sun god rays + ALL dynamic Spot & Point lights
-//     (with 16-tile unified shadows incl. 6-face PointLight shadows!) + 3D temporal history reprojection.
+//   - CSInjectAndReproject : Height-exponential fog + CSM sun god rays + ALL dynamic Spot, Point,
+//     and directional Area lights (with 16-tile unified shadows incl. 6-face PointLight shadows)
+//     + decoupled voxel-center 3D temporal history reprojection with sub-voxel jitter supersampling.
 //   - CSIntegrateSlices    : Front-to-back analytical Beer-Lambert optical integration along Z slices 0..63.
 
 struct GpuLightEx
@@ -64,9 +65,10 @@ float DepthToFroxelSlice(float dist, float startDist, float maxDist)
     return saturate(log(max(dist, s) / s) / max(log(m / s), 1e-4f));
 }
 
-float Hash31(float3 p)
+float FroxelIGN(uint3 tid, float temporalPhase)
 {
-    return frac(sin(dot(p, float3(12.9898f, 78.233f, 37.719f))) * 43758.5453f);
+    const float ignXY = frac(52.9829189f * frac(dot(float2(tid.xy), float2(0.06711056f, 0.00583715f))));
+    return frac(ignXY + float(tid.z) * 0.38196601f + temporalPhase);
 }
 
 float SampleCsmVis(float3 worldPos)
@@ -135,18 +137,28 @@ void CSInjectAndReproject(uint3 tid : SV_DispatchThreadID)
     const float startDist = max(u_FogRangeParams.z, 0.1f);
     const float maxDist = max(u_FogRangeParams.w, startDist + 1.0f);
 
-    const float phase = frac(fmod(u_TemporalParams.x, 64.0f) * 0.61803399f);
-    const float jitter = frac(Hash31(float3(tid)) + phase);
-    const float sliceFrac = (float(tid.z) + jitter) / float(kFroxelZ);
-    const float viewDist = FroxelSliceToDepth(sliceFrac, startDist, maxDist);
-
     const float4 clipFar = float4(uv * 2.0f - 1.0f, 1.0f, 1.0f);
     const float4 viewFar = mul(u_InvProjection, clipFar);
     const float3 viewRay = normalize(viewFar.xyz / max(abs(viewFar.w), 1e-5f));
-    const float3 viewPos = viewRay * (viewDist / max(-viewRay.z, 0.15f));
+    const float invNegRayZ = 1.0f / max(-viewRay.z, 0.15f);
+
+    // Unjittered geometric voxel center for drift-free temporal reprojection
+    const float sliceFracCenter = (float(tid.z) + 0.5f) / float(kFroxelZ);
+    const float viewDistCenter = FroxelSliceToDepth(sliceFracCenter, startDist, maxDist);
+    const float3 viewPosCenter = viewRay * (viewDistCenter * invNegRayZ);
+    const float3 worldPosCenter = mul(u_InvView, float4(viewPosCenter, 1.0f)).xyz;
+
+    // Sub-voxel temporally jittered sample position for volumetric shadow supersampling
+    const float phase = frac(fmod(u_TemporalParams.x, 64.0f) * 0.61803399f);
+    const float jitter = FroxelIGN(tid, phase);
+    const float sliceFrac = (float(tid.z) + jitter) / float(kFroxelZ);
+    const float viewDist = FroxelSliceToDepth(sliceFrac, startDist, maxDist);
+    const float3 viewPos = viewRay * (viewDist * invNegRayZ);
     const float3 worldPos = mul(u_InvView, float4(viewPos, 1.0f)).xyz;
+
     const float3 camPos = u_CameraPosFrame.xyz;
-    const float3 rayDir = normalize(worldPos - camPos);
+    const float3 rayVec = worldPos - camPos;
+    const float3 rayDir = dot(rayVec, rayVec) > 1e-10f ? normalize(rayVec) : float3(0.0f, 0.0f, -1.0f);
 
     float density = baseDensity;
     if ((flags & 8u) != 0u)
@@ -184,39 +196,61 @@ void CSInjectAndReproject(uint3 tid : SV_DispatchThreadID)
                 const float3 toL = l.PositionType.xyz - worldPos;
                 const float dist = length(toL);
                 const float range = max(l.DirectionRange.w, 0.25f);
-                if (dist >= range)
+                const float panelRadius = (lType > 2.5f) ? max(max(l.Extra0.x, l.Extra0.y), 0.05f) : 0.0f;
+                if (dist >= range + panelRadius)
                     continue;
 
-                const float3 lDir = toL / max(dist, 1e-4f);
-                const float falloff = saturate(1.0f - dist / range);
-                float atten = falloff * falloff;
+                const float3 lDir = (dist > 1e-4f) ? (toL / dist) : float3(0.0f, 1.0f, 0.0f);
+                float atten = 1.0f;
                 float vis = 1.0f;
 
-                if (lType > 1.5f && lType < 2.5f)
+                if (lType > 2.5f)
                 {
-                    const float3 spotFwd = normalize(l.DirectionRange.xyz);
-                    const float cosA = dot(spotFwd, -lDir);
-                    const float sf = saturate((cosA - l.Extra0.y) / max(l.Extra0.x - l.Extra0.y, 1e-4f));
-                    atten *= sf * sf;
+                    // Area Light (Rect/Disk/Tube): directional half-space culling and panel-sized near-field smoothing
+                    const float3 areaFwd = dot(l.DirectionRange.xyz, l.DirectionRange.xyz) > 1e-10f
+                        ? normalize(l.DirectionRange.xyz) : float3(0.0f, -1.0f, 0.0f);
+                    const float frontDot = dot(areaFwd, -lDir);
+                    const bool twoSided = (l.Extra0.z >= 0.5f) || (lType > 4.5f);
+                    if (!twoSided && frontDot <= 0.0f)
+                        continue;
+
+                    const float dirEmission = twoSided
+                        ? ((lType > 4.5f) ? lerp(0.55f, 1.0f, abs(frontDot)) : max(abs(frontDot), 0.12f))
+                        : saturate(frontDot);
+                    const float smoothDist = max(sqrt(dist * dist + panelRadius * panelRadius) - panelRadius, 0.0f);
+                    const float areaFalloff = saturate(1.0f - smoothDist / range);
+                    atten = areaFalloff * areaFalloff * dirEmission * 0.72f;
                     if (atten <= 1e-4f)
                         continue;
-                    const int sSlot = (int)round(l.Extra0.z);
-                    if (sSlot >= 0)
-                        vis = SampleLocalTileVis(sSlot, worldPos);
-                }
-                else if (lType < 0.5f)
-                {
-                    const int pSlot = (int)round(l.Extra0.z);
-                    if (pSlot >= 0)
-                        vis = SamplePointShadowVis(pSlot, l.PositionType.xyz, worldPos);
                 }
                 else
                 {
-                    atten *= 0.65f;
+                    const float falloff = saturate(1.0f - dist / range);
+                    atten = falloff * falloff;
+
+                    if (lType > 1.5f)
+                    {
+                        const float3 spotFwd = dot(l.DirectionRange.xyz, l.DirectionRange.xyz) > 1e-10f
+                            ? normalize(l.DirectionRange.xyz) : float3(0.0f, -1.0f, 0.0f);
+                        const float cosA = dot(spotFwd, -lDir);
+                        const float sf = saturate((cosA - l.Extra0.y) / max(l.Extra0.x - l.Extra0.y, 1e-4f));
+                        atten *= sf * sf;
+                        if (atten <= 1e-4f)
+                            continue;
+                        const int sSlot = (int)round(l.Extra0.z);
+                        if (sSlot >= 0)
+                            vis = SampleLocalTileVis(sSlot, worldPos);
+                    }
+                    else
+                    {
+                        const int pSlot = (int)round(l.Extra0.z);
+                        if (pSlot >= 0)
+                            vis = SamplePointShadowVis(pSlot, l.PositionType.xyz, worldPos);
+                    }
                 }
 
-                const float phase = HenyeyGreenstein(dot(rayDir, lDir), g * 0.72f);
-                totalLight += l.ColorIntensity.rgb * l.ColorIntensity.a * (atten * vis * phase * localMult * 1.45f);
+                const float phaseVal = HenyeyGreenstein(dot(rayDir, lDir), g * 0.72f);
+                totalLight += l.ColorIntensity.rgb * l.ColorIntensity.a * (atten * vis * phaseVal * localMult * 1.45f);
             }
         }
 
@@ -228,7 +262,8 @@ void CSInjectAndReproject(uint3 tid : SV_DispatchThreadID)
 
     if (u_TemporalParams.y > 0.5f)
     {
-        const float4 prevClip = mul(u_PrevViewProj, float4(worldPos, 1.0f));
+        // Reproject unjittered geometric voxel center to eliminate longitudinal Z-jitter drift
+        const float4 prevClip = mul(u_PrevViewProj, float4(worldPosCenter, 1.0f));
         if (prevClip.w > 0.05f)
         {
             const float2 prevUV = (prevClip.xy / prevClip.w) * 0.5f + 0.5f;

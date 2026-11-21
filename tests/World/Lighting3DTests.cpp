@@ -674,7 +674,7 @@ static void TestM4RaytracedWorldGIBakeAndM5VolumetricFogInvariants()
 	CHECK(baked.AverageSkyVisibility > 0.05f && baked.AverageSkyVisibility < 0.99f);
 
 	// Objective Cornell color bleeding invariant: near left crimson wall (-X) red dominates;
-	// near right emerald wall (+X) green dominates — computed purely from real raytraced geometry!
+	// near right emerald wall (+X) green dominates -- computed purely from real raytraced geometry!
 	float leftSkyVis = 1.0f;
 	const glm::vec3 leftIrr = GIProbeSolver::SampleBakedIrradiance(
 		baked, glm::vec3(-4.5f, 1.8f, -1.0f), glm::vec3(-1.0f, 0.0f, 0.0f), &leftSkyVis);
@@ -1103,6 +1103,176 @@ static void TestP25TriangleBvhDdgiChebyshevLtcAndBentNormals()
 
 	std::cout << "[PASS] TestP25TriangleBvhDdgiChebyshevLtcAndBentNormals (darkLuma=" << darkLuma << ", sunlitLuma=" << sunlitLuma << ", tris=" << baked.TriangleCount << ")\n";
 }
+static void TestT3UltimateCsmSnappingMultiModelBsdfAndMultiProbeBlending()
+{
+	// 1. Rotational & Translational Invariance + Exact Texel-Grid Snapping of CSM Cascades
+	CSMConfig csmCfg;
+	csmCfg.CascadeCount = 4;
+	csmCfg.MaxShadowDistance = 200.0f;
+	csmCfg.SplitLambda = 0.85f;
+	csmCfg.ShadowResolution = 1024;
+	const glm::vec3 sunDir = glm::normalize(glm::vec3(-0.38f, -0.82f, 0.42f));
+
+	std::array<CSMCascade, kMaxShadowCascades> baseCascades;
+	const glm::mat4 baseCam = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 5.0f, 0.0f));
+	CSM::BuildCascades(glm::radians(60.0f), 16.0f / 9.0f, 0.1f, baseCam, sunDir, csmCfg, baseCascades);
+
+	const glm::vec3 staticWorldAnchor(7.31f, 1.42f, -11.85f);
+	auto projectToTexelUV = [&](const glm::mat4& vp, uint32_t res) -> glm::vec2
+	{
+		const glm::vec4 clip = vp * glm::vec4(staticWorldAnchor, 1.0f);
+		const glm::vec2 uv = (glm::vec2(clip) / clip.w) * 0.5f + 0.5f;
+		return uv * static_cast<float>(res);
+	};
+	const glm::vec2 baseTexel0 = projectToTexelUV(baseCascades[0].ViewProjection, csmCfg.ShadowResolution);
+
+	for (int step = 1; step <= 8; ++step)
+	{
+		const float angleYaw = static_cast<float>(step) * 0.41f;
+		const float anglePitch = std::sin(static_cast<float>(step) * 0.73f) * 0.35f;
+		const glm::vec3 camOffset(static_cast<float>(step) * 1.37f, 5.0f + static_cast<float>(step) * 0.29f, -static_cast<float>(step) * 0.91f);
+		glm::mat4 movedCam = glm::translate(glm::mat4(1.0f), camOffset);
+		movedCam = glm::rotate(movedCam, angleYaw, glm::vec3(0.0f, 1.0f, 0.0f));
+		movedCam = glm::rotate(movedCam, anglePitch, glm::vec3(1.0f, 0.0f, 0.0f));
+
+		std::array<CSMCascade, kMaxShadowCascades> movedCascades;
+		CSM::BuildCascades(glm::radians(60.0f), 16.0f / 9.0f, 0.1f, movedCam, sunDir, csmCfg, movedCascades);
+
+		for (uint32_t c = 0; c < 4; ++c)
+		{
+			// Bounding sphere radius must be bit-for-bit invariant under arbitrary 3D camera rotation & translation
+			CHECK(std::abs(movedCascades[c].FrustumSphere.w - baseCascades[c].FrustumSphere.w) < 1e-6f);
+		}
+
+		// Static world points must shift by exact integer texels in light space (zero sub-texel shadow edge swimming)
+		const glm::vec2 movedTexel0 = projectToTexelUV(movedCascades[0].ViewProjection, csmCfg.ShadowResolution);
+		const glm::vec2 deltaTexels = movedTexel0 - baseTexel0;
+		const float fracErrX = std::abs(deltaTexels.x - std::round(deltaTexels.x));
+		const float fracErrY = std::abs(deltaTexels.y - std::round(deltaTexels.y));
+		CHECK(fracErrX < 1e-3f);
+		CHECK(fracErrY < 1e-3f);
+	}
+
+	// 2. Holbert Normal Offset Shadow Bias Invariants
+	const glm::vec3 basePos(10.0f, 2.0f, -4.0f);
+	const glm::vec3 upNormal(0.0f, 1.0f, 0.0f);
+	const glm::vec3 parallelOffset = LightingPostProcessMath::ComputeNormalOffsetShadowPosition(basePos, upNormal, upNormal, 0u);
+	CHECK(glm::distance(parallelOffset, basePos) < 1e-6f);
+	const glm::vec3 grazingLight(1.0f, 0.0f, 0.0f);
+	const float offC0 = glm::distance(LightingPostProcessMath::ComputeNormalOffsetShadowPosition(basePos, upNormal, grazingLight, 0u), basePos);
+	const float offC2 = glm::distance(LightingPostProcessMath::ComputeNormalOffsetShadowPosition(basePos, upNormal, grazingLight, 2u), basePos);
+	CHECK(offC0 > 0.01f && offC2 > offC0 * 2.0f);
+
+	// 3. 4 Major AAA Surface Shading Models Physical Invariants
+	const glm::vec3 N(0.0f, 1.0f, 0.0f);
+	const glm::vec3 T(1.0f, 0.0f, 0.0f);
+	const glm::vec3 B(0.0f, 0.0f, 1.0f);
+	const glm::vec3 V = glm::normalize(glm::vec3(0.0f, 0.85f, 0.52f));
+	const glm::vec3 L_T = glm::normalize(glm::vec3(0.65f, 0.70f, -0.30f));
+	const glm::vec3 L_B = glm::normalize(glm::vec3(0.0f, 0.70f, 0.15f));
+	const glm::vec3 rad(3.0f);
+
+	// 3a. Anisotropic GGX: stretching along Tangent widens specular lobe along T vs isotropic symmetry
+	const glm::vec3 isoT = LightingPostProcessMath::EvaluateAnisotropicGGXDirect(N, T, B, glm::vec3(0, 1, 0), glm::normalize(glm::vec3(0.45f, 0.85f, 0.0f)), glm::vec3(0.9f), 1.0f, 0.25f, 0.0f, rad);
+	const glm::vec3 isoB = LightingPostProcessMath::EvaluateAnisotropicGGXDirect(N, T, B, glm::vec3(0, 1, 0), glm::normalize(glm::vec3(0.0f, 0.85f, 0.45f)), glm::vec3(0.9f), 1.0f, 0.25f, 0.0f, rad);
+	CHECK(glm::distance(isoT, isoB) < 1e-5f);
+
+	const glm::vec3 anisoAlongT = LightingPostProcessMath::EvaluateAnisotropicGGXDirect(N, T, B, glm::vec3(0, 1, 0), glm::normalize(glm::vec3(0.45f, 0.85f, 0.0f)), glm::vec3(0.9f), 1.0f, 0.25f, 0.75f, rad);
+	const glm::vec3 anisoAlongB = LightingPostProcessMath::EvaluateAnisotropicGGXDirect(N, T, B, glm::vec3(0, 1, 0), glm::normalize(glm::vec3(0.0f, 0.85f, 0.45f)), glm::vec3(0.9f), 1.0f, 0.25f, 0.75f, rad);
+	CHECK(anisoAlongT.r > anisoAlongB.r * 2.5f);
+
+	// 3b. Charlie Cloth Sheen: grazing angle produces strong microfiber retro-reflection boost
+	const glm::vec3 V_grazing = glm::normalize(glm::vec3(0.96f, 0.28f, 0.0f));
+	const glm::vec3 L_grazing = glm::normalize(glm::vec3(0.88f, 0.26f, 0.40f));
+	const glm::vec3 clothNoSheen = LightingPostProcessMath::EvaluateClothSheenDirect(N, V_grazing, L_grazing, glm::vec3(0.2f, 0.1f, 0.4f), 0.5f, 0.0f, glm::vec3(1.0f), rad);
+	const glm::vec3 clothFullSheen = LightingPostProcessMath::EvaluateClothSheenDirect(N, V_grazing, L_grazing, glm::vec3(0.2f, 0.1f, 0.4f), 0.5f, 1.0f, glm::vec3(1.0f), rad);
+	CHECK(glm::length(clothFullSheen) > glm::length(clothNoSheen) * 1.35f);
+
+	// 3c. Subsurface Scattering & Back-Lit Foliage Transmission: back-lit surface (NdotL < 0) transmits light
+	const glm::vec3 L_back = glm::normalize(glm::vec3(0.0f, -0.45f, -0.89f));
+	const glm::vec3 V_front = glm::normalize(glm::vec3(0.0f, 0.25f, 0.96f));
+	const glm::vec3 noSssBack = LightingPostProcessMath::EvaluateSubsurfaceTransmissionDirect(N, V_front, L_back, glm::vec3(0.35f, 0.65f, 0.20f), glm::vec3(0.9f, 1.0f, 0.3f), 0.5f, 0.0f, rad);
+	const glm::vec3 foliageSssBack = LightingPostProcessMath::EvaluateSubsurfaceTransmissionDirect(N, V_front, L_back, glm::vec3(0.35f, 0.65f, 0.20f), glm::vec3(0.9f, 1.0f, 0.3f), 0.5f, 0.90f, rad);
+	CHECK(glm::length(noSssBack) < 1e-6f);
+	CHECK(foliageSssBack.g > 0.15f);
+
+	// 3d. Clearcoat Energy Conservation across parameter grid
+	for (float coat : { 0.0f, 0.5f, 1.0f })
+	{
+		for (float metal : { 0.0f, 0.5f, 1.0f })
+		{
+			float totalRefl = 0.0f;
+			const glm::vec3 lit = LightingPostProcessMath::EvaluateClearcoatEnergyConservingDirect(
+				N, V, L_T, glm::vec3(0.85f), metal, 0.25f, coat, 0.06f, glm::vec3(1.0f), &totalRefl);
+			CHECK(totalRefl >= 0.0f && totalRefl <= 1.0001f);
+			CHECK(lit.r >= 0.0f && lit.g >= 0.0f && lit.b >= 0.0f);
+		}
+	}
+
+	// 4. Multi-Reflection Probe Priority-Weighted Spatial Blending
+	WorldContext probeCtx;
+	Ref<Scene> probeScene = CreateRef<Scene>(probeCtx);
+	Entity eProbeA = Entity::CreateEntity(probeScene.get(), "WarmHallProbe");
+	auto& tcA = eProbeA.AddComponent<TransformComponent>();
+	tcA.SetLocation({ 0.0f, 2.0f, 0.0f });
+	auto& rpA = eProbeA.AddComponent<ReflectionProbeComponent>();
+	rpA.Extents = { 5.0f, 4.0f, 5.0f };
+	rpA.BlendDistance = 4.0f;
+	rpA.Tint = { 1.0f, 0.50f, 0.20f };
+	rpA.Intensity = 1.5f;
+	rpA.Priority = 1;
+
+	Entity eProbeB = Entity::CreateEntity(probeScene.get(), "CoolAtriumProbe");
+	auto& tcB = eProbeB.AddComponent<TransformComponent>();
+	tcB.SetLocation({ 6.0f, 2.0f, 0.0f });
+	auto& rpB = eProbeB.AddComponent<ReflectionProbeComponent>();
+	rpB.Extents = { 5.0f, 4.0f, 5.0f };
+	rpB.BlendDistance = 4.0f;
+	rpB.Tint = { 0.20f, 0.60f, 1.0f };
+	rpB.Intensity = 3.5f;
+	rpB.Priority = 1;
+
+	probeScene->EnsureWorldTransforms();
+	ResolvedReflectionProbe resA, resMid, resB;
+	CHECK(LightingPostProcessMath::ResolveDominantReflectionProbeEx(probeScene.get(), { -4.5f, 2.0f, 0.0f }, resA));
+	CHECK(LightingPostProcessMath::ResolveDominantReflectionProbeEx(probeScene.get(), {  3.0f, 2.0f, 0.0f }, resMid));
+	CHECK(LightingPostProcessMath::ResolveDominantReflectionProbeEx(probeScene.get(), { 10.5f, 2.0f, 0.0f }, resB));
+
+	CHECK(resMid.OverlappingProbeCount == 2u);
+	CHECK(resMid.Tint.r < resA.Tint.r && resMid.Tint.r > resB.Tint.r);
+	CHECK(resMid.Tint.b > resA.Tint.b && resMid.Tint.b < resB.Tint.b);
+	CHECK(resMid.Intensity > resA.Intensity && resMid.Intensity < resB.Intensity);
+
+	// Low-roughness (0.06) peak highlight & Anisotropy=0->0.002 C0 continuity check (1e-12 denominator floor)
+	const glm::vec3 peakAniso0 = LightingPostProcessMath::EvaluateAnisotropicGGXDirect(N, T, B, N, N, glm::vec3(0.95f), 1.0f, 0.06f, 0.0f, glm::vec3(1.0f));
+	const glm::vec3 peakAnisoEps = LightingPostProcessMath::EvaluateAnisotropicGGXDirect(N, T, B, N, N, glm::vec3(0.95f), 1.0f, 0.06f, 0.002f, glm::vec3(1.0f));
+	CHECK(peakAniso0.r > 100.0f);
+	CHECK(std::abs(peakAniso0.r - peakAnisoEps.r) / peakAniso0.r < 0.01f);
+
+	const glm::vec3 peakCoat = LightingPostProcessMath::EvaluateClearcoatEnergyConservingDirect(N, N, N, glm::vec3(0.2f), 0.0f, 0.5f, 1.0f, 0.06f, glm::vec3(1.0f));
+	CHECK(peakCoat.r > 2.0f);
+
+	// 3-Tier Reflection Probe Priority Alpha-Over C0 boundary continuity
+	Entity eProbeC = Entity::CreateEntity(probeScene.get(), "TopPriorityAccentProbe");
+	auto& tcC = eProbeC.AddComponent<TransformComponent>();
+	tcC.SetLocation({ 0.0f, 2.0f, 0.0f });
+	auto& rpC = eProbeC.AddComponent<ReflectionProbeComponent>();
+	rpC.Extents = { 1.0f, 2.0f, 2.0f };
+	rpC.BlendDistance = 2.0f;
+	rpC.Tint = { 0.10f, 1.0f, 0.10f };
+	rpC.Intensity = 6.0f;
+	rpC.Priority = 3;
+	rpB.Priority = 2; // Now A=P1, B=P2, C=P3
+	probeScene->EnsureWorldTransforms();
+
+	ResolvedReflectionProbe resBeforeEdge, resAfterEdge;
+	// C outer boundary is at x = 1.0 + 2.0 = 3.0m
+	CHECK(LightingPostProcessMath::ResolveDominantReflectionProbeEx(probeScene.get(), { 3.01f, 2.0f, 0.0f }, resBeforeEdge));
+	CHECK(LightingPostProcessMath::ResolveDominantReflectionProbeEx(probeScene.get(), { 2.95f, 2.0f, 0.0f }, resAfterEdge));
+	CHECK(std::abs(resBeforeEdge.Intensity - resAfterEdge.Intensity) < 0.05f);
+
+	std::cout << "[PASS] TestT3UltimateCsmSnappingMultiModelBsdfAndMultiProbeBlending\n";
+}
 int main()
 {
 	try
@@ -1122,6 +1292,7 @@ int main()
 	TestP23PointLightShadowsAtlasAndClusteredForwardInvariants();
 	TestP24PhysicalSkyAtmosphereAndFroxelVolumetricInvariants();
 	TestP25TriangleBvhDdgiChebyshevLtcAndBentNormals();
+	TestT3UltimateCsmSnappingMultiModelBsdfAndMultiProbeBlending();
 		TestM2SsgiSsrBrdfLutAndReflectionProbeInvariants();
 		TestM3MultiLightSsboSpotShadowAtlasAndAreaLightInvariants();
 		TestM4RaytracedWorldGIBakeAndM5VolumetricFogInvariants();
@@ -1134,3 +1305,6 @@ int main()
 		return 1;
 	}
 }
+
+
+

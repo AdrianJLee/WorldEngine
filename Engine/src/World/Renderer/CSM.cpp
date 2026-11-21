@@ -30,8 +30,6 @@ namespace World
 		float splitNear, float splitFar,
 		glm::vec3 outCorners[8])
 	{
-		const glm::mat4 invView = glm::inverse(view);
-
 		const glm::mat4 sliceProj = glm::perspective(glm::radians(60.0f), 16.0f / 9.0f, splitNear, splitFar);
 		const glm::mat4 invSlice = glm::inverse(sliceProj * view);
 
@@ -62,63 +60,53 @@ namespace World
 		std::array<CSMCascade, kMaxShadowCascades>& outCascades)
 	{
 		const uint32_t count = std::min(config.CascadeCount, kMaxShadowCascades);
+		const float safeNear = std::max(nearClip, 0.01f);
+		const float safeMaxDist = std::max(config.MaxShadowDistance, safeNear + 1.0f);
+		const float safeFov = std::clamp(fovYRad, 0.05f, 2.80f);
+		const float safeAspect = std::clamp(aspectRatio, 0.05f, 20.0f);
 		float splits[kMaxShadowCascades] = { 0.0f };
-		CalculateSplits(nearClip, config.MaxShadowDistance, config.SplitLambda, count, splits);
+		CalculateSplits(safeNear, safeMaxDist, config.SplitLambda, count, splits);
 
-		const glm::vec3 lightDir = glm::normalize(lightDirection);
-		const glm::vec3 up(0.0f, 1.0f, 0.0f);
-		const glm::vec3 camPos = glm::vec3(cameraTransform[3]);
-		const glm::mat4 view = glm::inverse(cameraTransform);
+		const float lightLen = glm::length(lightDirection);
+		const glm::vec3 lightDir = (lightLen > 1e-6f) ? (lightDirection / lightLen) : glm::vec3(0.0f, -1.0f, 0.0f);
+		const glm::vec3 safeUp = (std::abs(lightDir.y) > 0.99f) ? glm::vec3(0.0f, 0.0f, 1.0f) : glm::vec3(0.0f, 1.0f, 0.0f);
+
+		// World-origin-anchored light rotation basis (zero floating-point cancellation under camera motion)
+		const glm::mat4 lightRot = glm::lookAt(glm::vec3(0.0f), lightDir, safeUp);
+		const uint32_t safeRes = std::max(config.ShadowResolution, 64u);
+		const float tanHalfFov = std::tan(safeFov * 0.5f);
 
 		for (uint32_t i = 0; i < count; ++i)
 		{
-			const float prevSplit = (i == 0) ? nearClip : splits[i - 1];
+			const float prevSplit = (i == 0) ? safeNear : splits[i - 1];
 			const float curSplit = splits[i];
 
 			outCascades[i].SplitDistance = curSplit;
 
-			const float tanHalfFov = std::tan(fovYRad * 0.5f);
-			const float nearH = tanHalfFov * prevSplit;
-			const float nearW = nearH * aspectRatio;
+			// Compute bounding sphere radius analytically in camera-local space so radius is 100% invariant
+			// to camera world translation and 3D rotation (eliminating cascade scale shimmering).
 			const float farH = tanHalfFov * curSplit;
 			const float farW = farH * aspectRatio;
+			const float halfSliceDepth = 0.5f * (curSplit - prevSplit);
+			const float midZ = -0.5f * (prevSplit + curSplit);
 
-			glm::vec3 corners[8] = {
-				// Near plane corners in camera space
-				cameraTransform * glm::vec4(-nearW,  nearH, -prevSplit, 1.0f),
-				cameraTransform * glm::vec4( nearW,  nearH, -prevSplit, 1.0f),
-				cameraTransform * glm::vec4( nearW, -nearH, -prevSplit, 1.0f),
-				cameraTransform * glm::vec4(-nearW, -nearH, -prevSplit, 1.0f),
-				// Far plane corners in camera space
-				cameraTransform * glm::vec4(-farW,  farH, -curSplit, 1.0f),
-				cameraTransform * glm::vec4( farW,  farH, -curSplit, 1.0f),
-				cameraTransform * glm::vec4( farW, -farH, -curSplit, 1.0f),
-				cameraTransform * glm::vec4(-farW, -farH, -curSplit, 1.0f)
-			};
+			float sphereRadius = std::sqrt(halfSliceDepth * halfSliceDepth + farW * farW + farH * farH);
+			sphereRadius = std::max(std::ceil(sphereRadius * 16.0f) / 16.0f, 0.0625f);
 
-			glm::vec3 frustumCenter(0.0f);
-			for (int k = 0; k < 8; ++k)
-				frustumCenter += corners[k];
-			frustumCenter /= 8.0f;
-
-			float sphereRadius = 0.0f;
-			for (int k = 0; k < 8; ++k)
-				sphereRadius = std::max(sphereRadius, glm::distance(corners[k], frustumCenter));
-
-			sphereRadius = std::ceil(sphereRadius * 16.0f) / 16.0f;
-
+			const glm::vec3 frustumCenter = glm::vec3(cameraTransform * glm::vec4(0.0f, 0.0f, midZ, 1.0f));
 			outCascades[i].FrustumSphere = glm::vec4(frustumCenter, sphereRadius);
 
-			const glm::vec3 lightEye = frustumCenter - lightDir * (sphereRadius + 100.0f);
-			glm::mat4 lightView = glm::lookAt(lightEye, frustumCenter, std::abs(lightDir.y) > 0.99f ? glm::vec3(0, 0, 1) : up);
+			// Transform frustum sphere center into fixed light-rotation space and quantize to exact shadow texel grid
+			const float worldUnitsPerTexel = std::max((sphereRadius * 2.0f) / static_cast<float>(safeRes), 1e-5f);
+			const glm::vec3 centerLightSpace = glm::vec3(lightRot * glm::vec4(frustumCenter, 1.0f));
+			const float snappedX = std::round(centerLightSpace.x / worldUnitsPerTexel) * worldUnitsPerTexel;
+			const float snappedY = std::round(centerLightSpace.y / worldUnitsPerTexel) * worldUnitsPerTexel;
+			const float snappedZ = std::round(centerLightSpace.z / worldUnitsPerTexel) * worldUnitsPerTexel;
 
-			const float worldUnitsPerTexel = (sphereRadius * 2.0f) / static_cast<float>(config.ShadowResolution);
-			glm::vec4 shadowOrigin = lightView * glm::vec4(0.0f, 0.0f, 0.0f, 1.0f);
-			shadowOrigin.x = std::round(shadowOrigin.x / worldUnitsPerTexel) * worldUnitsPerTexel;
-			shadowOrigin.y = std::round(shadowOrigin.y / worldUnitsPerTexel) * worldUnitsPerTexel;
-			glm::vec4 diff = shadowOrigin - (lightView * glm::vec4(0.0f, 0.0f, 0.0f, 1.0f));
-			lightView[3][0] += diff.x;
-			lightView[3][1] += diff.y;
+			glm::mat4 lightView = lightRot;
+			lightView[3][0] = -snappedX;
+			lightView[3][1] = -snappedY;
+			lightView[3][2] = -snappedZ - (sphereRadius + 100.0f);
 
 			const glm::mat4 lightOrtho = glm::ortho(
 				-sphereRadius, sphereRadius,
@@ -130,3 +118,4 @@ namespace World
 		}
 	}
 }
+

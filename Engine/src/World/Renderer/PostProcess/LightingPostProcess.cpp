@@ -510,58 +510,12 @@ namespace World
 	{
 		outTintIntensity = glm::vec4(1.0f, 1.0f, 1.0f, 1.0f);
 		outSkyParams = glm::vec4(0.85f, 0.92f, 1.0f, 0.0f);
-		if (!scene)
+		ResolvedReflectionProbe resolved;
+		if (!ResolveDominantReflectionProbeEx(scene, cameraPos, resolved))
 			return false;
-
-		const auto& reg = scene->GetRegistry();
-		float bestScore = -1.0e9f;
-		bool found = false;
-
-		for (auto entity : reg.view<ReflectionProbeComponent>())
-		{
-			if (!scene->IsEntityInActiveDataLayers(entity))
-				continue;
-			const auto& probe = reg.get<ReflectionProbeComponent>(entity);
-			if (!probe.IsEnabled() || probe.Intensity <= 0.0f)
-				continue;
-
-			glm::mat4 worldMat(1.0f);
-			if (const auto* world = reg.try_get<WorldTransformComponent>(entity))
-				worldMat = world->Matrix;
-			else if (const auto* tr = reg.try_get<TransformComponent>(entity))
-				worldMat = tr->GetTransform();
-
-			const glm::vec3 center = glm::vec3(worldMat[3]);
-			const glm::vec3 scale(
-				std::max(glm::length(glm::vec3(worldMat[0])), 1e-4f),
-				std::max(glm::length(glm::vec3(worldMat[1])), 1e-4f),
-				std::max(glm::length(glm::vec3(worldMat[2])), 1e-4f));
-			const glm::mat3 rot(
-				glm::vec3(worldMat[0]) / scale.x,
-				glm::vec3(worldMat[1]) / scale.y,
-				glm::vec3(worldMat[2]) / scale.z);
-			const glm::vec3 halfExt = glm::max(glm::abs(probe.Extents) * scale, glm::vec3(0.1f));
-			const glm::vec3 localPos = glm::transpose(rot) * (cameraPos - center);
-			const glm::vec3 excess = glm::max(glm::abs(localPos) - halfExt, glm::vec3(0.0f));
-			const float outsideDist = glm::length(excess);
-			const float blend = std::max(0.05f, probe.BlendDistance);
-			float weight = 0.0f;
-			if (outsideDist < blend)
-			{
-				const float t = glm::clamp(outsideDist / blend, 0.0f, 1.0f);
-				weight = 1.0f - t * t * (3.0f - 2.0f * t);
-			}
-			const float dist = glm::distance(cameraPos, center);
-			const float score = static_cast<float>(probe.Priority) * 100.0f + weight * 1000.0f - dist * 0.1f;
-			if (score > bestScore)
-			{
-				bestScore = score;
-				found = true;
-				outTintIntensity = glm::vec4(probe.Tint, std::max(0.0f, probe.Intensity));
-				outSkyParams = glm::vec4(probe.SkyTint, probe.UseBoxProjection() ? glm::clamp(probe.BoxProjectionWeight, 0.0f, 1.0f) : 0.0f);
-			}
-		}
-		return found;
+		outTintIntensity = glm::vec4(resolved.Tint, resolved.Intensity);
+		outSkyParams = glm::vec4(resolved.SkyTint, resolved.BoxProjectionWeight);
+		return true;
 	}
 
 	namespace
@@ -583,6 +537,18 @@ namespace World
 		float bestScore = -1.0e9f;
 		bool found = false;
 
+		struct ActiveProbeSample
+		{
+			glm::vec3 Tint { 1.0f };
+			glm::vec3 SkyTint { 1.0f };
+			float Intensity = 1.0f;
+			float BoxWeight = 0.0f;
+			float Weight = 0.0f;
+			uint8_t Priority = 1;
+		};
+		std::vector<ActiveProbeSample> overlapping;
+		uint8_t maxActivePriority = 0;
+
 		for (auto entity : reg.view<ReflectionProbeComponent>())
 		{
 			if (!scene->IsEntityInActiveDataLayers(entity))
@@ -617,6 +583,19 @@ namespace World
 				const float t = glm::clamp(outsideDist / blend, 0.0f, 1.0f);
 				weight = 1.0f - t * t * (3.0f - 2.0f * t);
 			}
+
+			const glm::vec3 pTint = glm::max(probe.Tint, glm::vec3(0.0f));
+			const glm::vec3 pSky = glm::max(probe.SkyTint, glm::vec3(0.0f));
+			const float pInt = std::clamp(probe.Intensity, 0.0f, 8.0f);
+			const float pBox = probe.UseBoxProjection() ? glm::clamp(probe.BoxProjectionWeight, 0.0f, 1.0f) : 0.0f;
+
+			if (weight > 1e-4f)
+			{
+				overlapping.push_back({ pTint, pSky, pInt, pBox, weight, probe.Priority });
+				if (probe.Priority > maxActivePriority)
+					maxActivePriority = probe.Priority;
+			}
+
 			const float dist = glm::distance(cameraPos, center);
 			const float score = static_cast<float>(probe.Priority) * 100.0f + weight * 1000.0f - dist * 0.1f;
 			if (score > bestScore)
@@ -625,10 +604,10 @@ namespace World
 				outProbe.Center = center;
 				outProbe.HalfExtents = halfExt;
 				outProbe.Rotation = rot;
-				outProbe.Tint = glm::max(probe.Tint, glm::vec3(0.0f));
-				outProbe.SkyTint = glm::max(probe.SkyTint, glm::vec3(0.0f));
-				outProbe.Intensity = std::clamp(probe.Intensity, 0.0f, 8.0f);
-				outProbe.BoxProjectionWeight = probe.UseBoxProjection() ? std::clamp(probe.BoxProjectionWeight, 0.0f, 1.0f) : 0.0f;
+				outProbe.Tint = pTint;
+				outProbe.SkyTint = pSky;
+				outProbe.Intensity = pInt;
+				outProbe.BoxProjectionWeight = pBox;
 				outProbe.BlendWeight = std::max(weight, 0.35f);
 				outProbe.NearClip = std::clamp(probe.NearClip, 0.02f, 5.0f);
 				outProbe.FarClip = std::clamp(probe.FarClip, 5.0f, 2000.0f);
@@ -636,6 +615,62 @@ namespace World
 				outProbe.RealtimeUpdate = probe.IsRealtimeUpdate();
 				outProbe.HasExplicitProbe = true;
 				found = true;
+			}
+		}
+
+		if (found)
+		{
+			outProbe.OverlappingProbeCount = static_cast<uint16_t>(std::min<size_t>(overlapping.size(), 65535u));
+			if (overlapping.size() > 1u)
+			{
+				// Descending Priority-Tier Alpha-Over Compositing (C0 continuous across N overlapping priority tiers):
+				std::sort(overlapping.begin(), overlapping.end(),
+					[](const ActiveProbeSample& a, const ActiveProbeSample& b) { return a.Priority > b.Priority; });
+
+				glm::vec3 accumTint(0.0f), accumSky(0.0f);
+				float accumInt = 0.0f, accumBox = 0.0f;
+				float remaining = 1.0f;
+				float totalAlpha = 0.0f;
+
+				size_t idx = 0;
+				while (idx < overlapping.size() && remaining > 1e-5f)
+				{
+					const uint8_t tierPrio = overlapping[idx].Priority;
+					glm::vec3 tierTint(0.0f), tierSky(0.0f);
+					float tierInt = 0.0f, tierBox = 0.0f, tierW = 0.0f, tierMaxW = 0.0f;
+					while (idx < overlapping.size() && overlapping[idx].Priority == tierPrio)
+					{
+						const auto& s = overlapping[idx];
+						tierTint += s.Tint * s.Weight;
+						tierSky += s.SkyTint * s.Weight;
+						tierInt += s.Intensity * s.Weight;
+						tierBox += s.BoxWeight * s.Weight;
+						tierW += s.Weight;
+						tierMaxW = std::max(tierMaxW, s.Weight);
+						++idx;
+					}
+					if (tierW > 1e-5f)
+					{
+						const float invTierW = 1.0f / tierW;
+						const float tierCov = std::clamp(tierMaxW, 0.0f, 1.0f);
+						const float alpha = remaining * tierCov;
+						accumTint += (tierTint * invTierW) * alpha;
+						accumSky += (tierSky * invTierW) * alpha;
+						accumInt += (tierInt * invTierW) * alpha;
+						accumBox += (tierBox * invTierW) * alpha;
+						totalAlpha += alpha;
+						remaining *= (1.0f - tierCov);
+					}
+				}
+
+				if (totalAlpha > 1e-5f)
+				{
+					const float invAlpha = 1.0f / totalAlpha;
+					outProbe.Tint = accumTint * invAlpha;
+					outProbe.SkyTint = accumSky * invAlpha;
+					outProbe.Intensity = std::clamp(accumInt * invAlpha, 0.0f, 8.0f);
+					outProbe.BoxProjectionWeight = std::clamp(accumBox * invAlpha, 0.0f, 1.0f);
+				}
 			}
 		}
 		return found;
@@ -687,6 +722,186 @@ namespace World
 		const glm::vec3 fAvg = safeF0 + (glm::vec3(1.0f) - safeF0) * (1.0f / 21.0f);
 		const glm::vec3 fmsEms = (fssEss * fAvg * ems) / glm::max(glm::vec3(1.0f) - fAvg * ems, glm::vec3(1e-4f));
 		return glm::clamp(fssEss + fmsEms, glm::vec3(0.0f), glm::vec3(1.0f));
+	}
+
+	glm::vec3 LightingPostProcessMath::EvaluateAnisotropicGGXDirect(
+		const glm::vec3& N, const glm::vec3& T, const glm::vec3& B,
+		const glm::vec3& V, const glm::vec3& L, const glm::vec3& albedo,
+		float metallic, float roughness, float anisotropy, const glm::vec3& radiance)
+	{
+		const float nDotL = std::max(glm::dot(N, L), 0.0f);
+		const float nDotV = std::max(glm::dot(N, V), 1e-4f);
+		if (nDotL <= 0.0f)
+			return glm::vec3(0.0f);
+
+		const glm::vec3 halfRaw = V + L;
+		const glm::vec3 H = glm::dot(halfRaw, halfRaw) > 1e-10f ? glm::normalize(halfRaw) : N;
+		const float nDotH = std::max(glm::dot(N, H), 0.0f);
+		const float hDotV = std::max(glm::dot(H, V), 0.0f);
+		const float tDotH = glm::dot(T, H);
+		const float bDotH = glm::dot(B, H);
+		const float tDotV = glm::dot(T, V);
+		const float bDotV = glm::dot(B, V);
+		const float tDotL = glm::dot(T, L);
+		const float bDotL = glm::dot(B, L);
+
+		const float clampedRough = std::clamp(roughness, 0.04f, 1.0f);
+		const float clampedMetal = std::clamp(metallic, 0.0f, 1.0f);
+		const float aniso = std::clamp(anisotropy, -0.95f, 0.95f);
+		const float alpha = clampedRough * clampedRough;
+		const float at = std::max(alpha * (1.0f + aniso), 0.002f);
+		const float ab = std::max(alpha * (1.0f - aniso), 0.002f);
+
+		const float a2 = at * ab;
+		const glm::vec3 vAniso(ab * tDotH, at * bDotH, a2 * nDotH);
+		const float v2 = glm::dot(vAniso, vAniso);
+		const float w2 = a2 / std::max(v2, 1e-12f);
+		const float D = a2 * w2 * w2 * (1.0f / kPi);
+
+		const float lambdaV = nDotL * glm::length(glm::vec3(at * tDotV, ab * bDotV, nDotV));
+		const float lambdaL = nDotV * glm::length(glm::vec3(at * tDotL, ab * bDotL, nDotL));
+		const float Vis = 0.5f / std::max(lambdaV + lambdaL, 1e-5f);
+
+		const glm::vec3 cleanAlbedo = glm::clamp(albedo, glm::vec3(0.0f), glm::vec3(1.0f));
+		const glm::vec3 F0 = glm::mix(glm::vec3(0.04f), cleanAlbedo, clampedMetal);
+		const float omv = std::clamp(1.0f - hDotV, 0.0f, 1.0f);
+		const float omv5 = omv * omv * omv * omv * omv;
+		const glm::vec3 F = F0 + (glm::vec3(1.0f) - F0) * omv5;
+
+		const glm::vec3 specular = (D * Vis) * F;
+		const glm::vec3 kD = (glm::vec3(1.0f) - F) * (1.0f - clampedMetal);
+		const glm::vec3 diffuse = kD * cleanAlbedo * (1.0f / kPi);
+		return (diffuse + specular) * glm::max(radiance, glm::vec3(0.0f)) * nDotL;
+	}
+
+	glm::vec3 LightingPostProcessMath::EvaluateClothSheenDirect(
+		const glm::vec3& N, const glm::vec3& V, const glm::vec3& L,
+		const glm::vec3& albedo, float roughness, float sheen,
+		const glm::vec3& sheenColor, const glm::vec3& radiance)
+	{
+		const float nDotL = std::max(glm::dot(N, L), 0.0f);
+		const float nDotV = std::max(glm::dot(N, V), 1e-4f);
+		if (nDotL <= 0.0f)
+			return glm::vec3(0.0f);
+
+		const glm::vec3 halfRaw = V + L;
+		const glm::vec3 H = glm::dot(halfRaw, halfRaw) > 1e-10f ? glm::normalize(halfRaw) : N;
+		const float nDotH = std::clamp(glm::dot(N, H), 0.0f, 1.0f);
+
+		const float r = std::clamp(roughness, 0.04f, 1.0f);
+		const float sheenWeight = std::clamp(sheen, 0.0f, 1.0f);
+		const float invR = 1.0f / r;
+		const float sin2h = std::max(1.0f - nDotH * nDotH, 1e-5f);
+		const float dCharlie = (2.0f + invR) * std::pow(sin2h, 0.5f * invR) / (2.0f * kPi);
+		const float vAshikhmin = 1.0f / std::max(4.0f * (nDotL + nDotV - nDotL * nDotV), 1e-4f);
+
+		const glm::vec3 cleanSheenCol = glm::clamp(sheenColor, glm::vec3(0.0f), glm::vec3(1.0f));
+		const glm::vec3 sheenSpec = cleanSheenCol * (sheenWeight * dCharlie * vAshikhmin);
+		const float maxSheen = std::max({ cleanSheenCol.r, cleanSheenCol.g, cleanSheenCol.b }) * sheenWeight;
+		const float diffuseScale = std::clamp(1.0f - maxSheen * 0.25f, 0.2f, 1.0f);
+		const glm::vec3 cleanAlbedo = glm::clamp(albedo, glm::vec3(0.0f), glm::vec3(1.0f));
+		const glm::vec3 diffuse = cleanAlbedo * (diffuseScale / kPi);
+		return (diffuse + sheenSpec) * glm::max(radiance, glm::vec3(0.0f)) * nDotL;
+	}
+
+	glm::vec3 LightingPostProcessMath::EvaluateSubsurfaceTransmissionDirect(
+		const glm::vec3& N, const glm::vec3& V, const glm::vec3& L,
+		const glm::vec3& albedo, const glm::vec3& subsurfaceColor,
+		float roughness, float subsurface, const glm::vec3& radiance)
+	{
+		(void)roughness;
+		const float sss = std::clamp(subsurface, 0.0f, 1.0f);
+		const float rawNdotL = glm::dot(N, L);
+		const float wrap = 0.45f * sss;
+		const float wrapNdotL = std::max((rawNdotL + wrap) / ((1.0f + wrap) * (1.0f + wrap)), 0.0f);
+		const float stdNdotL = std::max(rawNdotL, 0.0f);
+		const float effNdotL = glm::mix(stdNdotL, wrapNdotL, sss);
+
+		const glm::vec3 cleanAlbedo = glm::clamp(albedo, glm::vec3(0.0f), glm::vec3(1.0f));
+		const glm::vec3 cleanSssCol = glm::clamp(subsurfaceColor, glm::vec3(0.0f), glm::vec3(1.0f));
+		const glm::vec3 rawTrans = L + N * 0.40f; const glm::vec3 transHalf = glm::dot(rawTrans, rawTrans) > 1e-10f ? glm::normalize(rawTrans) : N;
+		const float backDot = std::clamp(glm::dot(V, -transHalf), 0.0f, 1.0f);
+		const float backLobe = backDot * backDot * backDot * 0.55f * sss;
+
+		const glm::vec3 bodyTint = glm::mix(cleanAlbedo, cleanAlbedo * cleanSssCol, 0.5f * sss);
+		const glm::vec3 diffuseTerm = bodyTint * (effNdotL / kPi);
+		const glm::vec3 transTerm = cleanAlbedo * cleanSssCol * (backLobe / kPi);
+		return (diffuseTerm + transTerm) * glm::max(radiance, glm::vec3(0.0f));
+	}
+
+	glm::vec3 LightingPostProcessMath::EvaluateClearcoatEnergyConservingDirect(
+		const glm::vec3& N, const glm::vec3& V, const glm::vec3& L,
+		const glm::vec3& albedo, float metallic, float roughness,
+		float clearCoat, float clearCoatRoughness, const glm::vec3& radiance,
+		float* outTotalReflectance)
+	{
+		const float nDotL = std::max(glm::dot(N, L), 0.0f);
+		const float nDotV = std::max(glm::dot(N, V), 1e-4f);
+		if (nDotL <= 0.0f)
+		{
+			if (outTotalReflectance) *outTotalReflectance = 0.0f;
+			return glm::vec3(0.0f);
+		}
+
+		const glm::vec3 halfRaw = V + L;
+		const glm::vec3 H = glm::dot(halfRaw, halfRaw) > 1e-10f ? glm::normalize(halfRaw) : N;
+		const float nDotH = std::max(glm::dot(N, H), 0.0f);
+		const float hDotV = std::max(glm::dot(H, V), 0.0f);
+
+		const float clampedRough = std::clamp(roughness, 0.04f, 1.0f);
+		const float clampedMetal = std::clamp(metallic, 0.0f, 1.0f);
+		const float coatWeight = std::clamp(clearCoat, 0.0f, 1.0f);
+		const float coatRough = std::clamp(clearCoatRoughness, 0.04f, 1.0f);
+
+		const float omv = std::clamp(1.0f - hDotV, 0.0f, 1.0f);
+		const float omv5 = omv * omv * omv * omv * omv;
+		const float Fc = (0.04f + 0.96f * omv5) * coatWeight;
+
+		const float coatAlpha = coatRough * coatRough;
+		const float coatA2 = coatAlpha * coatAlpha;
+		const float cDenom = nDotH * nDotH * (coatA2 - 1.0f) + 1.0f;
+		const float Dc = coatA2 / std::max(kPi * cDenom * cDenom, 1e-12f);
+		const float Gc = 0.25f / std::max(hDotV * hDotV, 0.05f);
+		const glm::vec3 coatSpec = glm::vec3(Dc * Gc * Fc);
+
+		const float alpha = clampedRough * clampedRough;
+		const float alpha2 = alpha * alpha;
+		const float denomD = nDotH * nDotH * (alpha2 - 1.0f) + 1.0f;
+		const float D = alpha2 / std::max(kPi * denomD * denomD, 1e-12f);
+		const float rPlusOne = clampedRough + 1.0f;
+		const float kGeom = (rPlusOne * rPlusOne) / 8.0f;
+		const float g1V = nDotV / std::max(nDotV * (1.0f - kGeom) + kGeom, 1e-5f);
+		const float g1L = nDotL / std::max(nDotL * (1.0f - kGeom) + kGeom, 1e-5f);
+		const float G = g1V * g1L;
+
+		const glm::vec3 cleanAlbedo = glm::clamp(albedo, glm::vec3(0.0f), glm::vec3(1.0f));
+		const glm::vec3 F0 = glm::mix(glm::vec3(0.04f), cleanAlbedo, clampedMetal);
+		const glm::vec3 F = F0 + (glm::vec3(1.0f) - F0) * omv5;
+		const float baseTransmission = std::clamp(1.0f - Fc, 0.0f, 1.0f);
+
+		const glm::vec3 baseSpec = ((D * G * F) / std::max(4.0f * nDotV * nDotL, 1e-4f)) * baseTransmission;
+		const glm::vec3 kD = (glm::vec3(1.0f) - F) * (1.0f - clampedMetal) * baseTransmission;
+		const glm::vec3 baseDiff = kD * cleanAlbedo * (1.0f / kPi);
+
+		if (outTotalReflectance)
+		{
+			const float maxBaseF = std::max({ F.r, F.g, F.b });
+			const float baseRefl = (maxBaseF + (1.0f - maxBaseF) * (1.0f - clampedMetal)) * baseTransmission;
+			*outTotalReflectance = Fc + baseRefl;
+		}
+		return (baseDiff + baseSpec + coatSpec) * glm::max(radiance, glm::vec3(0.0f)) * nDotL;
+	}
+
+	glm::vec3 LightingPostProcessMath::ComputeNormalOffsetShadowPosition(
+		const glm::vec3& worldPos, const glm::vec3& worldNormal,
+		const glm::vec3& toLightDir, uint32_t cascadeIndex, float baseOffsetScale)
+	{
+		const glm::vec3 N = glm::length(worldNormal) > 1e-6f ? glm::normalize(worldNormal) : glm::vec3(0.0f, 1.0f, 0.0f);
+		const glm::vec3 L = glm::length(toLightDir) > 1e-6f ? glm::normalize(toLightDir) : glm::vec3(0.0f, 1.0f, 0.0f);
+		const float cosTheta = std::clamp(glm::dot(N, L), 0.0f, 1.0f);
+		const float sinTheta = std::sqrt(std::max(0.0f, 1.0f - cosTheta * cosTheta));
+		const float cascadeScale = 1.0f + static_cast<float>(std::min(cascadeIndex, 3u)) * 0.85f;
+		return worldPos + N * (sinTheta * std::max(baseOffsetScale, 0.0f) * cascadeScale);
 	}
 
 	void LightingPostProcessMath::GetReflectionProbeFaceBasis(uint32_t faceIndex, glm::vec3& outForward, glm::vec3& outUp, glm::vec3& outRight)
@@ -2445,3 +2660,5 @@ namespace World
 		return true;
 	}
 }
+
+

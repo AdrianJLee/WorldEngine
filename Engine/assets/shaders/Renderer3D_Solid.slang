@@ -224,24 +224,40 @@ float2 VogelDiskSample(int index, int count, float angleOffset)
 
 float SampleCascadePCSS(int cascade, float3 worldPosition, float3 normal, float3 toLightDirection, float2 screenPos)
 {
-    const float4 shadowPosition = mul(u_ShadowViewProjections[cascade], float4(worldPosition, 1.0f));
+    const float4x4 shadowVP = u_ShadowViewProjections[cascade];
+    const float clipScaleX = length(shadowVP[0].xyz);
+    const float clipScaleY = length(shadowVP[1].xyz);
+    const float avgClipScale = max(0.5f * (clipScaleX + clipScaleY), 1e-4f);
+    const float cascadeRes = max(u_ShadowParams.z * 0.5f, 1.0f);
+    const float worldTexelSize = clamp(2.0f / (avgClipScale * cascadeRes), 0.001f, 2.0f);
+
+    const float cosTheta = saturate(dot(normal, toLightDirection));
+    const float sinTheta = sqrt(max(0.0f, 1.0f - cosTheta * cosTheta));
+    // Holbert normal-offset shadow bias: eliminates curved-surface acne across spheres and cylinders.
+    const float normalOffsetScale = worldTexelSize * (1.35f + 1.85f * sinTheta);
+    const float3 normalOffsetPos = worldPosition + normal * normalOffsetScale;
+
+    const float4 shadowPosition = mul(shadowVP, float4(normalOffsetPos, 1.0f));
     const float3 projected = shadowPosition.xyz / max(shadowPosition.w, 1e-5f);
     const float2 localUV = projected.xy * 0.5f + 0.5f;
-    const float depth = ((u_LightCounts.z & 1u) > 0u) ? (projected.z * 0.5f + 0.5f) : projected.z;
+    const bool isOpenGLDepth = ((u_LightCounts.z & 1u) > 0u);
+    const float depth = isOpenGLDepth ? (projected.z * 0.5f + 0.5f) : projected.z;
+    if (localUV.x < 0.0f || localUV.x > 1.0f || localUV.y < 0.0f || localUV.y > 1.0f || depth <= 0.0f || depth >= 1.0f)
+        return 1.0f;
 
     const float2 quadOffset = float2(float(cascade % 2) * 0.5f, float(cascade / 2) * 0.5f);
     const float2 atlasUV = quadOffset + localUV * 0.5f;
-    const float2 texel = (u_ShadowParams.w / max(u_ShadowParams.z, 1.0f)) * 0.5f;
+    const float texelStep = u_ShadowParams.w / max(u_ShadowParams.z, 1.0f);
+    const float2 texel = float2(texelStep, texelStep);
     const float2 minUV = quadOffset + texel * 1.5f;
     const float2 maxUV = quadOffset + float2(0.5f, 0.5f) - texel * 1.5f;
 
-    const float cosTheta = saturate(dot(normal, toLightDirection));
-    const float cascadeBiasScale = 1.0f + float(cascade) * 0.45f;
-    const float biasBase = max(u_ShadowParams.y, 0.0018f) * cascadeBiasScale;
-    const float bias = max(biasBase * (1.0f - cosTheta), biasBase * 0.25f);
+    const float biasBase = max(u_ShadowParams.y, 0.0010f) * (0.45f + float(cascade) * 0.20f);
+    const float bias = max(biasBase * (1.0f - cosTheta), biasBase * 0.18f);
 
     const float rotAngle = ShadowIGN(screenPos) * 6.2831853f;
-    const float searchRadiusTexels = lerp(5.5f, 2.2f, float(cascade) / 3.0f);
+    // Cross-cascade world-space search and penumbra normalization.
+    const float searchRadiusTexels = clamp(0.32f / worldTexelSize, 1.75f, 5.5f);
 
     float blockerDepthSum = 0.0f;
     float blockerCount = 0.0f;
@@ -260,8 +276,11 @@ float SampleCascadePCSS(int cascade, float3 worldPosition, float3 normal, float3
         return 1.0f;
 
     const float avgBlockerDepth = blockerDepthSum / blockerCount;
-    const float blockerDist = saturate(depth - avgBlockerDepth);
-    const float penumbraTexels = clamp(0.85f + blockerDist * 95.0f / (1.0f + float(cascade) * 0.65f), 0.85f, 5.5f);
+    const float zNormFactor = isOpenGLDepth ? 0.5f : 1.0f;
+    const float depthPerMeter = max(length(shadowVP[2].xyz) * zNormFactor, 1e-5f);
+    const float worldBlockerDist = max(depth - avgBlockerDepth, 0.0f) / depthPerMeter;
+    const float penumbraWorld = 0.018f + worldBlockerDist * 0.035f;
+    const float penumbraTexels = clamp(penumbraWorld / worldTexelSize, 0.75f, 4.5f);
 
     float visible = 0.0f;
     [unroll] for (int i = 0; i < 16; ++i)
@@ -374,49 +393,162 @@ float Pow5(float value)
     return sq * sq * clamped;
 }
 
-float3 EvaluateGGXDirect(float3 N, float3 V, float3 L, float3 albedo, float metallic, float roughness, float3 F0, float3 radiance)
+struct SurfaceBSDF
+{
+    float3 Albedo;
+    float  Metallic;
+    float  Roughness;
+    float3 F0;
+    float3 SubsurfaceColor;
+    float  Subsurface;
+    float  Anisotropy;
+    float  Sheen;
+    float  ClearCoat;
+    float  ClearCoatRoughness;
+};
+
+float SheenDirectionalAlbedo(float NdotX, float sheenRoughness)
+{
+    const float t = 1.0f - saturate(NdotX);
+    const float grazing = t * t * t;
+    const float r = saturate(sheenRoughness);
+    const float base = lerp(0.08f, 0.24f, r);
+    return saturate(base + (0.68f - 0.28f * r) * grazing);
+}
+
+float ResolveEffectiveClearCoat(float clearCoat, float clearCoatRoughness, float metallic, float roughness, float sheen, out float outCoatRoughness)
+{
+    float coat = saturate(clearCoat);
+    outCoatRoughness = clamp(clearCoatRoughness, 0.04f, 1.0f);
+    if (coat <= 1e-3f && sheen <= 1e-3f && metallic < 0.25f && roughness < 0.38f)
+    {
+        coat = saturate((0.38f - roughness) / 0.25f) * (1.0f - metallic * 4.0f) * 0.45f;
+        outCoatRoughness = 0.07f;
+    }
+    return coat;
+}
+
+float3 EvaluateDirectBSDF(float3 N, float3 T, float3 B, float3 V, float3 L, SurfaceBSDF bsdf, float3 radiance)
 {
     const float kPi = 3.14159265f;
     const float NdotV = max(dot(N, V), 1e-4f);
-    const float NdotL = max(dot(N, L), 0.0f);
-    if (NdotL <= 0.0f)
+    const float rawNdotL = dot(N, L);
+    const float NdotL = max(rawNdotL, 0.0f);
+    const bool hasSubsurface = (bsdf.Subsurface > 1e-3f);
+    if (NdotL <= 0.0f && !hasSubsurface)
         return float3(0.0f, 0.0f, 0.0f);
 
     const float3 halfRaw = V + L;
     const float3 H = dot(halfRaw, halfRaw) > 1e-10f ? normalize(halfRaw) : N;
     const float NdotH = max(dot(N, H), 0.0f);
     const float HdotV = max(dot(H, V), 0.0f);
+    const float3 F = bsdf.F0 + (float3(1.0f, 1.0f, 1.0f) - bsdf.F0) * Pow5(1.0f - HdotV);
 
-    const float alpha = roughness * roughness;
-    const float alpha2 = alpha * alpha;
-    const float denomD = NdotH * NdotH * (alpha2 - 1.0f) + 1.0f;
-    const float D = alpha2 / max(kPi * denomD * denomD, 1e-6f);
+    float3 baseSpecular = float3(0.0f, 0.0f, 0.0f);
+    float3 sheenBrdf = float3(0.0f, 0.0f, 0.0f);
+    float sheenBaseAtten = 1.0f;
+    float clearcoatSpec = 0.0f;
 
-    const float rPlusOne = roughness + 1.0f;
-    const float kGeom = (rPlusOne * rPlusOne) / 8.0f;
-    const float g1V = NdotV / max(NdotV * (1.0f - kGeom) + kGeom, 1e-5f);
-    const float g1L = NdotL / max(NdotL * (1.0f - kGeom) + kGeom, 1e-5f);
-    const float G = g1V * g1L;
+    float effectiveCoatRoughness = 0.08f;
+    const float effectiveCoat = ResolveEffectiveClearCoat(
+        bsdf.ClearCoat, bsdf.ClearCoatRoughness, bsdf.Metallic, bsdf.Roughness, bsdf.Sheen, effectiveCoatRoughness);
+    const float Fc = 0.04f + 0.96f * Pow5(1.0f - HdotV);
+    const float coatAtten = saturate(1.0f - Fc * effectiveCoat);
 
-    const float3 F = F0 + (float3(1.0f, 1.0f, 1.0f) - F0) * Pow5(1.0f - HdotV);
-    const float3 specular = (D * G * F) / max(4.0f * NdotV * NdotL, 1e-4f);
-    const float3 kD = (float3(1.0f, 1.0f, 1.0f) - F) * (1.0f - metallic);
-    const float3 diffuse = kD * albedo / kPi;
-
-    // M5 Dual-Lobe Clearcoat (IOR 1.5 lacquer coat on glazed/satin glossy dielectrics)
-    float3 clearcoat = float3(0.0f, 0.0f, 0.0f);
-    if (metallic < 0.25f && roughness < 0.38f)
+    if (NdotL > 0.0f)
     {
-        const float coatWeight = saturate((0.38f - roughness) / 0.25f) * (1.0f - metallic * 4.0f) * 0.45f;
-        const float coatAlpha = 0.07f * 0.07f;
-        const float coatA2 = coatAlpha * coatAlpha;
-        const float cDenom = NdotH * NdotH * (coatA2 - 1.0f) + 1.0f;
-        const float Dc = coatA2 / max(kPi * cDenom * cDenom, 1e-6f);
-        const float Fc = 0.04f + 0.96f * Pow5(1.0f - HdotV);
-        const float Gc = 0.25f / max(HdotV * HdotV, 0.05f);
-        clearcoat = float3(1.0f, 1.0f, 1.0f) * (Dc * Gc * Fc * coatWeight);
+        // 1. Anisotropic or Isotropic GGX Microfacet Specular (Heitz 2014)
+        const float alpha = bsdf.Roughness * bsdf.Roughness;
+        if (abs(bsdf.Anisotropy) > 1e-3f)
+        {
+            const float alphaT = max(alpha * (1.0f + bsdf.Anisotropy), 0.002f);
+            const float alphaB = max(alpha * (1.0f - bsdf.Anisotropy), 0.002f);
+            const float TdotH = dot(T, H);
+            const float BdotH = dot(B, H);
+            const float a2 = alphaT * alphaB;
+            const float3 vVec = float3(alphaB * TdotH, alphaT * BdotH, a2 * NdotH);
+            const float v2 = max(dot(vVec, vVec), 1e-12f);
+            const float w2 = a2 / v2;
+            const float dAniso = a2 * w2 * w2 / kPi;
+
+            const float TdotV = dot(T, V);
+            const float BdotV = dot(B, V);
+            const float TdotL = dot(T, L);
+            const float BdotL = dot(B, L);
+            const float lambdaV = NdotL * length(float3(alphaT * TdotV, alphaB * BdotV, NdotV));
+            const float lambdaL = NdotV * length(float3(alphaT * TdotL, alphaB * BdotL, NdotL));
+            const float vAniso = 0.5f / max(lambdaV + lambdaL, 1e-5f);
+            baseSpecular = (dAniso * vAniso) * F;
+        }
+        else
+        {
+            const float alpha2 = alpha * alpha;
+            const float denomD = NdotH * NdotH * (alpha2 - 1.0f) + 1.0f;
+            const float D = alpha2 / max(kPi * denomD * denomD, 1e-12f);
+
+            const float rPlusOne = bsdf.Roughness + 1.0f;
+            const float kGeom = (rPlusOne * rPlusOne) / 8.0f;
+            const float g1V = NdotV / max(NdotV * (1.0f - kGeom) + kGeom, 1e-5f);
+            const float g1L = NdotL / max(NdotL * (1.0f - kGeom) + kGeom, 1e-5f);
+            baseSpecular = (D * g1V * g1L * F) / max(4.0f * NdotV * NdotL, 1e-4f);
+        }
+
+        // 2. Estevez/Conty Charlie Cloth Sheen BRDF with Ashikhmin grazing visibility
+        if (bsdf.Sheen > 1e-3f)
+        {
+            const float sheenR = clamp(bsdf.Roughness, 0.08f, 1.0f);
+            const float invR = 1.0f / sheenR;
+            const float sin2H = max(1.0f - NdotH * NdotH, 0.0f);
+            const float dCharlie = (2.0f + invR) * pow(max(sin2H, 1e-6f), invR * 0.5f) / (2.0f * kPi);
+            const float vSheen = 1.0f / max(4.0f * (NdotL + NdotV - NdotL * NdotV), 1e-4f);
+            const float3 sheenColor = lerp(float3(1.0f, 1.0f, 1.0f),
+                saturate(bsdf.Albedo * 1.15f + float3(0.08f, 0.08f, 0.08f)), 0.35f);
+            sheenBrdf = sheenColor * (dCharlie * vSheen * bsdf.Sheen);
+            const float sheenMax = max(sheenColor.r, max(sheenColor.g, sheenColor.b)) * bsdf.Sheen;
+            const float sheenE = max(SheenDirectionalAlbedo(NdotV, sheenR), SheenDirectionalAlbedo(NdotL, sheenR));
+            sheenBaseAtten = saturate(1.0f - sheenMax * sheenE);
+        }
+
+        // 4. Energy-Conserving Physical Clearcoat (IOR 1.5, Smith GGX visibility)
+        if (effectiveCoat > 1e-3f)
+        {
+            const float coatAlpha = effectiveCoatRoughness * effectiveCoatRoughness;
+            const float coatA2 = coatAlpha * coatAlpha;
+            const float cDenom = NdotH * NdotH * (coatA2 - 1.0f) + 1.0f;
+            const float Dc = coatA2 / max(kPi * cDenom * cDenom, 1e-12f);
+            const float coatVisV = NdotL * sqrt(NdotV * NdotV * (1.0f - coatA2) + coatA2);
+            const float coatVisL = NdotV * sqrt(NdotL * NdotL * (1.0f - coatA2) + coatA2);
+            const float Vc = 0.5f / max(coatVisV + coatVisL, 1e-5f);
+            clearcoatSpec = Dc * Vc * Fc * effectiveCoat;
+        }
     }
-    return (diffuse + specular + clearcoat) * radiance * NdotL;
+
+    // 3. Diffuse + Burley Subsurface Scattering & View-Dependent Back-Lit Transmission
+    const float3 kD = (float3(1.0f, 1.0f, 1.0f) - F) * (1.0f - bsdf.Metallic) * sheenBaseAtten;
+    float3 diffuseTerm = kD * bsdf.Albedo * (NdotL / kPi);
+    float3 transmission = float3(0.0f, 0.0f, 0.0f);
+    if (hasSubsurface)
+    {
+        const float wrap = 0.5f * bsdf.Subsurface;
+        const float wrapFactor = saturate((rawNdotL + wrap) / (1.0f + wrap));
+        const float wrapNorm = wrapFactor / (kPi * (1.0f + wrap));
+        const float scatterBand = saturate(1.0f - abs(rawNdotL)) * wrapFactor;
+        const float3 sssTint = lerp(float3(1.0f, 1.0f, 1.0f), bsdf.SubsurfaceColor, saturate(0.35f + 0.65f * scatterBand));
+        const float3 sssDiffuse = kD * bsdf.Albedo * sssTint * wrapNorm;
+        diffuseTerm = lerp(diffuseTerm, sssDiffuse, bsdf.Subsurface);
+
+        const float3 backVec = L + N * 0.4f;
+        const float backLenSq = dot(backVec, backVec);
+        const float3 backDir = backLenSq > 1e-8f ? -normalize(backVec) : -L;
+        const float backLit = pow(saturate(dot(V, backDir)), 3.0f);
+        const float3 transColor = bsdf.SubsurfaceColor * (0.35f + 0.65f * bsdf.Albedo);
+        transmission = transColor * ((1.0f - bsdf.Metallic) * bsdf.Subsurface * (backLit * 0.45f / kPi));
+    }
+
+    const float coatExitAtten = saturate(1.0f - (0.04f + 0.96f * Pow5(1.0f - NdotV)) * effectiveCoat);
+    const float3 baseSurface = (diffuseTerm + (baseSpecular * sheenBaseAtten + sheenBrdf) * NdotL) * coatAtten + transmission * coatExitAtten;
+    const float3 directColor = baseSurface + float3(clearcoatSpec, clearcoatSpec, clearcoatSpec) * NdotL;
+    return max(directColor * radiance, float3(0.0f, 0.0f, 0.0f));
 }
 
 // Heitz (2016) Exact Spherical Polygon Edge Solid-Angle Vector
@@ -478,27 +610,23 @@ float LtcEvaluateClippedQuad(float3 p0, float3 p1, float3 p2, float3 p3, bool tw
     return saturate(formFactor / 6.2831853f);
 }
 
-// Analytical Hill/Heitz GGX LTC inverse transform matrix M^-1(roughness, NdotV)
-float3x3 BuildGgxLtcInvMatrix(float roughness, float NdotV)
+// Analytical Hill/Heitz GGX LTC inverse transform matrix M^-1(aX, aY, NdotV)
+float3x3 BuildGgxLtcInvMatrix(float aX, float aY, float NdotV)
 {
-    const float r = clamp(roughness, 0.045f, 1.0f);
-    const float a = r * r;
     const float theta = acos(clamp(NdotV, 0.01f, 1.0f));
     const float sinT = sin(theta);
     const float cosT = cos(theta);
-    // Exact grazing shear & lobe narrowing matching GGX microfacet distribution
-    const float invScaleX = 1.0f / max(a + 0.045f * (1.0f - cosT), 0.025f);
-    const float invScaleY = 1.0f / max(a * (0.92f + 0.08f * cosT), 0.025f);
-    const float shearXZ = -sinT * (1.0f - a) * 0.68f / max(a + 0.25f, 0.1f);
+    const float invScaleX = 1.0f / max(aX + 0.045f * (1.0f - cosT), 0.025f);
+    const float invScaleY = 1.0f / max(aY * (0.92f + 0.08f * cosT), 0.025f);
+    const float shearXZ = -sinT * (1.0f - aX) * 0.68f / max(aX + 0.25f, 0.1f);
     return float3x3(
         invScaleX, 0.0f, shearXZ,
         0.0f, invScaleY, 0.0f,
         0.0f, 0.0f, 1.0f);
 }
 
-float3 EvaluateAreaLight(GpuLightEx light, float3 worldPos, float3 N, float3 V, float3 albedo, float metallic, float roughness, float3 F0)
+float3 EvaluateAreaLight(GpuLightEx light, float3 worldPos, float3 N, float3 T, float3 B, float3 V, SurfaceBSDF bsdf)
 {
-    const float kPi = 3.14159265f;
     const float3 lightPos = light.PositionType.xyz;
     const float3 lightFwd = dot(light.DirectionRange.xyz, light.DirectionRange.xyz) > 1e-10f
         ? normalize(light.DirectionRange.xyz) : float3(0.0f, -1.0f, 0.0f);
@@ -516,37 +644,31 @@ float3 EvaluateAreaLight(GpuLightEx light, float3 worldPos, float3 N, float3 V, 
     if (distCenter > range + max(halfW, halfH))
         return float3(0.0f, 0.0f, 0.0f);
 
-    // Backface cull one-sided emitters cleanly
     if (!twoSided && shapeType < 4.5f && dot(worldPos - lightPos, lightFwd) <= -0.001f)
         return float3(0.0f, 0.0f, 0.0f);
 
-    // Build 4 world-space emitter corners (Rect, equal-area Disk, or view-aligned cylindrical Tube)
     float3 ex = lightRight * halfW;
     float3 ey = lightUp * halfH;
     if (shapeType > 4.5f)
     {
-        // Tube: orient minor axis perpendicular to both tube axis and view ray
         const float3 toTube = normalize(lightPos - worldPos);
         const float3 perp = cross(lightRight, toTube);
         ey = (dot(perp, perp) > 1e-6f ? normalize(perp) : lightUp) * halfH;
     }
     else if (shapeType > 3.5f)
     {
-        // Disk: equal-area square approximation (sqrt(pi/4) = 0.886227)
         ex = lightRight * (halfW * 0.886227f);
         ey = lightUp * (halfW * 0.886227f);
     }
 
-    // Orient winding so polygon faces the receiver consistently
     const float3 c0 = (lightPos - ex - ey) - worldPos;
     const float3 c1 = (lightPos + ex - ey) - worldPos;
     const float3 c2 = (lightPos + ex + ey) - worldPos;
     const float3 c3 = (lightPos - ex + ey) - worldPos;
 
-    // Construct view-aligned orthonormal basis around surface normal N
     const float NdotV = clamp(dot(N, V), 0.01f, 1.0f);
     float3 T1 = V - N * dot(V, N);
-    T1 = dot(T1, T1) > 1e-6f ? normalize(T1) : normalize(cross(abs(N.y) < 0.99f ? float3(0,1,0) : float3(1,0,0), N));
+    T1 = dot(T1, T1) > 1e-6f ? normalize(T1) : normalize(cross(abs(N.y) < 0.99f ? float3(0.0f, 1.0f, 0.0f) : float3(1.0f, 0.0f, 0.0f), N));
     const float3 T2 = cross(N, T1);
     const float3x3 toLocal = float3x3(T1, T2, N);
 
@@ -559,21 +681,73 @@ float3 EvaluateAreaLight(GpuLightEx light, float3 worldPos, float3 N, float3 V, 
     const float rangeAtten = rangeFalloff * rangeFalloff;
     const float3 emission = light.ColorIntensity.rgb * light.ColorIntensity.a * rangeAtten * 2.4f;
 
-    // 1. Exact horizon-clipped cosine-weighted polygonal diffuse irradiance (M = Identity)
-    const float diffFactor = LtcEvaluateClippedQuad(lp0, lp1, lp2, lp3, true);
-    const float3 diffuse = ((1.0f - metallic) * albedo) * emission * diffFactor;
+    float effectiveCoatRoughness = 0.08f;
+    const float effectiveCoat = ResolveEffectiveClearCoat(
+        bsdf.ClearCoat, bsdf.ClearCoatRoughness, bsdf.Metallic, bsdf.Roughness, bsdf.Sheen, effectiveCoatRoughness);
+    const float Fc_area = 0.04f + 0.96f * Pow5(1.0f - NdotV);
+    const float coatAtten = saturate(1.0f - Fc_area * effectiveCoat);
 
-    // 2. Exact Heitz LTC GGX specular polygonal integration (M = M^-1(roughness, NdotV))
+    const float diffFactor = LtcEvaluateClippedQuad(lp0, lp1, lp2, lp3, true);
+    float sheenBaseAtten = 1.0f;
+    float3 sheenArea = float3(0.0f, 0.0f, 0.0f);
+    if (bsdf.Sheen > 1e-3f)
+    {
+        const float sheenR = clamp(bsdf.Roughness, 0.08f, 1.0f);
+        const float sheenE = SheenDirectionalAlbedo(NdotV, sheenR);
+        const float3 sheenColor = lerp(float3(1.0f, 1.0f, 1.0f),
+            saturate(bsdf.Albedo * 1.15f + float3(0.08f, 0.08f, 0.08f)), 0.35f);
+        sheenArea = sheenColor * emission * (diffFactor * bsdf.Sheen * sheenE * 0.75f);
+        const float sheenMax = max(sheenColor.r, max(sheenColor.g, sheenColor.b)) * bsdf.Sheen;
+        sheenBaseAtten = saturate(1.0f - sheenMax * sheenE);
+    }
+    const float3 diffuse = ((1.0f - bsdf.Metallic) * sheenBaseAtten * bsdf.Albedo) * emission * diffFactor;
+
     float3 specular = float3(0.0f, 0.0f, 0.0f);
+    float3 clearcoatArea = float3(0.0f, 0.0f, 0.0f);
     if (specScale > 0.001f)
     {
-        const float3x3 minv = BuildGgxLtcInvMatrix(roughness, NdotV);
+        const float r = clamp(bsdf.Roughness, 0.045f, 1.0f);
+        const float a = r * r;
+        float aX = a;
+        float aY = a;
+        if (abs(bsdf.Anisotropy) > 1e-3f)
+        {
+            const float alphaT = max(a * (1.0f + bsdf.Anisotropy), 0.004f);
+            const float alphaB = max(a * (1.0f - bsdf.Anisotropy), 0.004f);
+            const float cosPhi = dot(T, T1);
+            const float cos2Phi = cosPhi * cosPhi;
+            const float sin2Phi = saturate(1.0f - cos2Phi);
+            aX = alphaT * cos2Phi + alphaB * sin2Phi;
+            aY = alphaB * cos2Phi + alphaT * sin2Phi;
+        }
+        const float3x3 minv = BuildGgxLtcInvMatrix(aX, aY, NdotV);
         const float specFactor = LtcEvaluateClippedQuad(mul(minv, lp0), mul(minv, lp1), mul(minv, lp2), mul(minv, lp3), true);
-        const float3 F_ltc = F0 + (float3(1.0f, 1.0f, 1.0f) - F0) * Pow5(1.0f - NdotV) * (1.0f - roughness * 0.55f);
+        const float3 F_ltc = bsdf.F0 + (float3(1.0f, 1.0f, 1.0f) - bsdf.F0) * Pow5(1.0f - NdotV) * (1.0f - bsdf.Roughness * 0.55f);
         specular = F_ltc * emission * (specFactor * specScale * 1.15f);
+
+        if (effectiveCoat > 1e-3f)
+        {
+            const float coatR = clamp(effectiveCoatRoughness, 0.045f, 1.0f);
+            const float coatA = coatR * coatR;
+            const float3x3 coatMinv = BuildGgxLtcInvMatrix(coatA, coatA, NdotV);
+            const float coatFactor = LtcEvaluateClippedQuad(mul(coatMinv, lp0), mul(coatMinv, lp1), mul(coatMinv, lp2), mul(coatMinv, lp3), true);
+            clearcoatArea = emission * (Fc_area * effectiveCoat * coatFactor * specScale * 1.15f);
+        }
     }
 
-    return max(diffuse + specular, float3(0.0f, 0.0f, 0.0f));
+    float3 sssArea = float3(0.0f, 0.0f, 0.0f);
+    if (bsdf.Subsurface > 1e-3f)
+    {
+        const float3 toCenter = distCenter > 1e-5f ? (lightPos - worldPos) / distCenter : float3(0.0f, 1.0f, 0.0f);
+        const float3 backVec = toCenter + N * 0.4f;
+        const float backLenSq = dot(backVec, backVec);
+        const float3 backDir = backLenSq > 1e-8f ? -normalize(backVec) : -toCenter;
+        const float backLit = pow(saturate(dot(V, backDir)), 3.0f);
+        const float3 transColor = bsdf.SubsurfaceColor * (0.35f + 0.65f * bsdf.Albedo);
+        sssArea = transColor * emission * ((1.0f - bsdf.Metallic) * bsdf.Subsurface * backLit * 0.16f);
+    }
+
+    return max((diffuse + specular * sheenBaseAtten + sheenArea + sssArea) * coatAtten + clearcoatArea, float3(0.0f, 0.0f, 0.0f));
 }
 
 float EvaluateChebyshevWeight(GpuGIProbeIrradiance pr, float3 dirFromProbe, float distToProbe)
@@ -788,24 +962,47 @@ PS_OUTPUT PSMain(VS_OUTPUT input)
     if (u_Flags.x > 0.5f)
         albedo *= u_AlbedoTexture.Sample(input.v_TexCoord).rgb;
 
-    float3 normal = normalize(input.v_Normal);
+    const float3 worldPos = input.v_WorldPosition;
+    const float3 geomNormal = dot(input.v_Normal, input.v_Normal) > 1e-10f
+        ? normalize(input.v_Normal) : float3(0.0f, 1.0f, 0.0f);
+
+    // Unconditional screen-space derivatives for tangent frame construction (used by normal mapping and anisotropic GGX).
+    const float3 dpdx = ddx(worldPos);
+    const float3 dpdy = ddy(worldPos);
+    const float2 duvdx = ddx(input.v_TexCoord);
+    const float2 duvdy = ddy(input.v_TexCoord);
+    float3 rawTangent = dpdx * duvdy.y - dpdy * duvdx.y;
+    rawTangent = rawTangent - geomNormal * dot(rawTangent, geomNormal);
+    if (dot(rawTangent, rawTangent) < 1e-12f)
+    {
+        const float3 axis = abs(geomNormal.y) < 0.99f
+            ? float3(0.0f, 1.0f, 0.0f) : float3(1.0f, 0.0f, 0.0f);
+        rawTangent = cross(axis, geomNormal);
+    }
+    const float3 geomTangent = normalize(rawTangent);
+    const float3 geomBitangent = normalize(cross(geomNormal, geomTangent));
+
+    float3 normal = geomNormal;
     if (u_Flags.y > 0.5f)
     {
-        const float3 dpdx = ddx(input.v_WorldPosition);
-        const float3 dpdy = ddy(input.v_WorldPosition);
-        const float2 duvdx = ddx(input.v_TexCoord);
-        const float2 duvdy = ddy(input.v_TexCoord);
-        const float3 tangent = normalize(dpdx * duvdy.y - dpdy * duvdx.y + 1e-6f);
-        const float3 bitangent = normalize(cross(normal, tangent));
         const float3 sampled = u_NormalTexture.Sample(input.v_TexCoord).xyz * 2.0f - 1.0f;
         const float3 tangentNormal = u_Flags.w > 0.5f
             ? float3(sampled.xy, sqrt(saturate(1.0f - dot(sampled.xy, sampled.xy))))
             : sampled;
-        normal = normalize(tangent * tangentNormal.x + bitangent * tangentNormal.y + normal * tangentNormal.z);
+        normal = geomTangent * tangentNormal.x + geomBitangent * tangentNormal.y + geomNormal * tangentNormal.z;
     }
 
-    const float3 worldPos = input.v_WorldPosition;
     const float3 N = dot(normal, normal) > 1e-10f ? normalize(normal) : float3(0.0f, 1.0f, 0.0f);
+    float3 T = geomTangent - N * dot(geomTangent, N);
+    if (dot(T, T) < 1e-8f)
+    {
+        const float3 axis = abs(N.y) < 0.99f
+            ? float3(0.0f, 1.0f, 0.0f) : float3(1.0f, 0.0f, 0.0f);
+        T = cross(axis, N);
+    }
+    T = normalize(T);
+    const float3 B = normalize(cross(N, T));
+
     const float3 toCam = u_CameraPositionAO.xyz - worldPos;
     const float3 viewDirection = dot(toCam, toCam) > 1e-8f ? normalize(toCam) : float3(0.0f, 0.0f, 1.0f);
 
@@ -813,9 +1010,37 @@ PS_OUTPUT PSMain(VS_OUTPUT input)
     const float roughness = clamp(u_MetallicRoughness.y, 0.04f, 1.0f);
     const float3 cleanAlbedo = max(albedo, float3(0.0f, 0.0f, 0.0f));
     const float3 F0 = lerp(float3(0.04f, 0.04f, 0.04f), cleanAlbedo, metallic);
+
+    // Optional BSDF channels packed in ObjectUniforms:
+    //   u_MetallicRoughness.z = Subsurface/Transmission [0..1]
+    //   u_MetallicRoughness.w = Anisotropy [-1..1]
+    //   u_Emissive.w > 0      = explicit ClearCoat [0..1]
+    //   u_Emissive.w < 0      = explicit Charlie Cloth Sheen [-u_Emissive.w in 0..1]
+    //   all zero              = preserves default PBR + gentle automatic low-roughness clearcoat.
+    SurfaceBSDF bsdf;
+    bsdf.Albedo = cleanAlbedo;
+    bsdf.Metallic = metallic;
+    bsdf.Roughness = roughness;
+    bsdf.F0 = F0;
+    bsdf.SubsurfaceColor = float3(1.0f, 0.86f, 0.72f);
+    bsdf.Subsurface = saturate(u_MetallicRoughness.z);
+    bsdf.Anisotropy = clamp(u_MetallicRoughness.w, -0.95f, 0.95f);
+    bsdf.Sheen = saturate(-u_Emissive.w);
+    bsdf.ClearCoat = saturate(u_Emissive.w);
+    bsdf.ClearCoatRoughness = 0.08f;
+
     const float NdotV = max(dot(N, viewDirection), 1e-4f);
 
     const float3 diffuseIrradiance = EvaluateEngineGIIrradiance(worldPos, N);
+    float3 sssDiffuseIrr = diffuseIrradiance;
+    if (bsdf.Subsurface > 1e-3f)
+    {
+        const float3 backIrradiance = EvaluateEngineGIIrradiance(worldPos, -N);
+        sssDiffuseIrr = lerp(diffuseIrradiance,
+            diffuseIrradiance * 0.65f + backIrradiance * bsdf.SubsurfaceColor * 0.35f,
+            bsdf.Subsurface * (1.0f - metallic));
+    }
+
     const float3 oneMinusRough = float3(1.0f - roughness, 1.0f - roughness, 1.0f - roughness);
     const float3 F_ibl = F0 + (max(oneMinusRough, F0) - F0) * Pow5(1.0f - NdotV);
     const float3 kD_ibl = (float3(1.0f, 1.0f, 1.0f) - F_ibl) * (1.0f - metallic);
@@ -828,7 +1053,20 @@ PS_OUTPUT PSMain(VS_OUTPUT input)
     const float rawAO = clamp(lerp(1.0f, hemiCavityAO * (1.0f - curvature * 0.30f), aoStrength * 0.65f), 0.05f, 1.0f);
     const float3 multiBounceAO = float3(rawAO, rawAO, rawAO) + (1.0f - rawAO) * rawAO * cleanAlbedo * 0.45f;
 
-    const float3 R = reflect(-viewDirection, N);
+    float3 reflN = N;
+    if (abs(bsdf.Anisotropy) > 1e-3f)
+    {
+        const float3 anisoDir = bsdf.Anisotropy >= 0.0f ? B : T;
+        const float3 anisoTangent = cross(anisoDir, viewDirection);
+        const float3 anisoNormal = cross(anisoTangent, anisoDir);
+        const float anisoLenSq = dot(anisoNormal, anisoNormal);
+        if (anisoLenSq > 1e-8f)
+        {
+            const float bendFactor = abs(bsdf.Anisotropy) * saturate(5.0f * roughness);
+            reflN = normalize(lerp(N, anisoNormal * rsqrt(anisoLenSq), bendFactor * 0.55f));
+        }
+    }
+    const float3 R = reflect(-viewDirection, reflN);
     float3 reflEnvIrr = EvaluateEngineGIIrradiance(worldPos, R);
     const float horizonBand = pow(saturate(1.0f - abs(R.y)), lerp(6.0f, 1.5f, roughness));
     reflEnvIrr += u_SkyIrradianceSH[1].rgb * (horizonBand * (1.0f - roughness) * 0.45f);
@@ -844,7 +1082,47 @@ PS_OUTPUT PSMain(VS_OUTPUT input)
     const float envMipAtten = 1.0f - roughness * 0.65f;
     const float3 specularIBL = (u_SkyIrradianceSH[2].w > 2.5f) ? float3(0.0f, 0.0f, 0.0f) : (reflEnvIrr * F_ibl * envMipAtten * specOcclusion * max(0.0f, u_SkyIrradianceSH[0].w));
 
-    float3 litColor = kD_ibl * cleanAlbedo * diffuseIrradiance * multiBounceAO + specularIBL;
+    float sheenBaseAttenIBL = 1.0f;
+    float3 sheenIBL = float3(0.0f, 0.0f, 0.0f);
+    if (bsdf.Sheen > 1e-3f)
+    {
+        const float sheenR = clamp(roughness, 0.08f, 1.0f);
+        const float sheenE = SheenDirectionalAlbedo(NdotV, sheenR);
+        const float3 sheenColor = lerp(float3(1.0f, 1.0f, 1.0f),
+            saturate(cleanAlbedo * 1.15f + float3(0.08f, 0.08f, 0.08f)), 0.35f);
+        sheenIBL = diffuseIrradiance * sheenColor * (bsdf.Sheen * sheenE * 0.85f) * multiBounceAO;
+        const float sheenMax = max(sheenColor.r, max(sheenColor.g, sheenColor.b)) * bsdf.Sheen;
+        sheenBaseAttenIBL = saturate(1.0f - sheenMax * sheenE);
+    }
+
+    float effectiveCoatRoughness = 0.08f;
+    const float effectiveCoat = ResolveEffectiveClearCoat(
+        bsdf.ClearCoat, bsdf.ClearCoatRoughness, metallic, roughness, bsdf.Sheen, effectiveCoatRoughness);
+    const float Fc_ibl = 0.04f + 0.96f * Pow5(1.0f - NdotV);
+    const float coatAttenIBL = saturate(1.0f - Fc_ibl * effectiveCoat);
+    float3 clearcoatIBL = float3(0.0f, 0.0f, 0.0f);
+    if (effectiveCoat > 1e-3f && u_SkyIrradianceSH[2].w <= 2.5f)
+    {
+        const float3 R_coat = reflect(-viewDirection, N);
+        float3 coatEnvIrr = EvaluateEngineGIIrradiance(worldPos, R_coat);
+        const float coatHorizon = pow(saturate(1.0f - abs(R_coat.y)), lerp(6.0f, 1.5f, effectiveCoatRoughness));
+        coatEnvIrr += u_SkyIrradianceSH[1].rgb * (coatHorizon * (1.0f - effectiveCoatRoughness) * 0.45f);
+        if (u_LightCounts.x > 0u)
+        {
+            const float3 sunDirCoat = dot(u_Lights[0].DirectionRange.xyz, u_Lights[0].DirectionRange.xyz) > 1e-10f
+                ? -normalize(u_Lights[0].DirectionRange.xyz) : float3(0.0f, 1.0f, 0.0f);
+            const float coatSunExp = lerp(128.0f, 8.0f, effectiveCoatRoughness * effectiveCoatRoughness);
+            const float coatSunGlint = pow(saturate(dot(R_coat, sunDirCoat)), coatSunExp) * (1.0f - effectiveCoatRoughness * 0.85f);
+            coatEnvIrr += u_Lights[0].ColorIntensity.rgb * min(u_Lights[0].ColorIntensity.a, 4.0f) * (coatSunGlint * 0.65f);
+        }
+        const float coatEnvAtten = 1.0f - effectiveCoatRoughness * 0.65f;
+        const float coatSpecOcc = saturate(pow(max(NdotV + rawAO, 1e-4f), effectiveCoatRoughness * effectiveCoatRoughness) - 1.0f + rawAO);
+        clearcoatIBL = coatEnvIrr * (Fc_ibl * effectiveCoat * coatEnvAtten * coatSpecOcc * max(0.0f, u_SkyIrradianceSH[0].w));
+    }
+
+    float3 litColor = (kD_ibl * sheenBaseAttenIBL * cleanAlbedo * sssDiffuseIrr * multiBounceAO
+        + specularIBL * sheenBaseAttenIBL
+        + sheenIBL) * coatAttenIBL + clearcoatIBL;
 
     int cascadeIndex = -1;
     const uint ssboLightCount = min((u_LightCounts.z >> 16u) & 0x1FFu, 256u);
@@ -901,7 +1179,7 @@ PS_OUTPUT PSMain(VS_OUTPUT input)
 
             if (lightType > 2.5f)
             {
-                litColor += EvaluateAreaLight(light, worldPos, N, viewDirection, cleanAlbedo, metallic, roughness, F0);
+                litColor += EvaluateAreaLight(light, worldPos, N, T, B, viewDirection, bsdf);
                 continue;
             }
 
@@ -962,7 +1240,7 @@ PS_OUTPUT PSMain(VS_OUTPUT input)
             }
 
             const float3 radiance = light.ColorIntensity.rgb * light.ColorIntensity.a * attenuation * visibility;
-            litColor += EvaluateGGXDirect(N, viewDirection, toLight, cleanAlbedo, metallic, roughness, F0, radiance);
+            litColor += EvaluateDirectBSDF(N, T, B, viewDirection, toLight, bsdf, radiance);
         }
     }
     else
@@ -1012,7 +1290,7 @@ PS_OUTPUT PSMain(VS_OUTPUT input)
             }
 
             const float3 radiance = light.ColorIntensity.rgb * light.ColorIntensity.a * attenuation * visibility;
-            litColor += EvaluateGGXDirect(N, viewDirection, toLight, cleanAlbedo, metallic, roughness, F0, radiance);
+            litColor += EvaluateDirectBSDF(N, T, B, viewDirection, toLight, bsdf, radiance);
         }
     }
 
@@ -1046,3 +1324,4 @@ PS_OUTPUT PSMain(VS_OUTPUT input)
     output.Albedo = float4(sqrt(saturate(cleanAlbedo)), 1.0f);
     return output;
 }
+

@@ -15,11 +15,12 @@
 //   - MaterialInputs only exposes values the engine can currently supply (vertex/pixel stages of
 //     Renderer3D_Solid.slang). There is no camera-position uniform, no vertex color and no per-vertex
 //     tangent, so those fields are not present here.
-//   - Surface.BaseColor / Surface.Emissive are linear RGB; display-space encoding is handled by the
-//     engine wrapper layer.
+//   - Surface.BaseColor / Surface.Emissive / Surface.SubsurfaceColor are linear RGB; display-space
+//     encoding is handled by the engine wrapper layer.
 //   - Surface.Normal is a tangent-space perturbation. The default (0,0,1) preserves the normal sampled
 //     by the engine (the geometric normal when no normal map is present).
-//   - Scalar Surface fields use the [0,1] range; the wrapper saturates them before lighting.
+//   - Scalar Surface fields use [0,1] except Anisotropy ([-1,1], clamped to [-0.95,0.95]) and
+//     ClearCoatRoughness ([0.04,1]); the wrapper clamps all shading inputs before lighting.
 #ifndef WORLD_MATERIAL_SURFACE_CONTRACT_HLSLI
 #define WORLD_MATERIAL_SURFACE_CONTRACT_HLSLI
 
@@ -42,7 +43,13 @@
     X(Emissive, float3, linear RGB emissive, WeLinearizeColor(u_Emissive.rgb)) \
     X(Normal, float3, tangent-space normal perturbation, WeDefaultNormal()) \
     X(Opacity, float, opacity in 0..1, saturate(u_BaseColor.a)) \
-    X(AmbientOcclusion, float, ambient occlusion in 0..1, 1.0f)
+    X(AmbientOcclusion, float, ambient occlusion in 0..1, 1.0f) \
+    X(SubsurfaceColor, float3, linear RGB subsurface transmission tint, WeDefaultSubsurfaceColor()) \
+    X(Subsurface, float, subsurface scattering and transmission in 0..1, 0.0f) \
+    X(Anisotropy, float, tangent-frame specular anisotropy in -1..1, 0.0f) \
+    X(Sheen, float, cloth microfiber grazing sheen in 0..1, 0.0f) \
+    X(ClearCoat, float, dielectric clearcoat layer weight in 0..1, 0.0f) \
+    X(ClearCoatRoughness, float, dielectric clearcoat roughness in 0.04..1, 0.08f)
 
 #ifdef __cplusplus
 namespace World::MaterialSurfaceContract

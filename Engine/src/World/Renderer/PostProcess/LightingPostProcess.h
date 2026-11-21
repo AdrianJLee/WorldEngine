@@ -153,6 +153,7 @@ namespace World
 		float NearClip = 0.1f;
 		float FarClip = 120.0f;
 		uint16_t Resolution = 128;
+		uint16_t OverlappingProbeCount = 0;
 		bool RealtimeUpdate = false;
 		bool HasExplicitProbe = false;
 	};
@@ -191,6 +192,18 @@ namespace World
 		static glm::vec3 EvaluateParallaxBoxProjection(const glm::vec3& worldPos, const glm::vec3& reflDir,
 			const glm::vec3& probeCenter, const glm::vec3& halfExtents, const glm::mat3& rotation, float boxWeight);
 		static glm::vec3 EvaluateMultiScatterBrdf(const glm::vec3& f0, const glm::vec2& brdfLut);
+		static glm::vec3 EvaluateAnisotropicGGXDirect(const glm::vec3& N, const glm::vec3& T, const glm::vec3& B,
+			const glm::vec3& V, const glm::vec3& L, const glm::vec3& albedo, float metallic, float roughness,
+			float anisotropy, const glm::vec3& radiance);
+		static glm::vec3 EvaluateClothSheenDirect(const glm::vec3& N, const glm::vec3& V, const glm::vec3& L,
+			const glm::vec3& albedo, float roughness, float sheen, const glm::vec3& sheenColor, const glm::vec3& radiance);
+		static glm::vec3 EvaluateSubsurfaceTransmissionDirect(const glm::vec3& N, const glm::vec3& V, const glm::vec3& L,
+			const glm::vec3& albedo, const glm::vec3& subsurfaceColor, float roughness, float subsurface, const glm::vec3& radiance);
+		static glm::vec3 EvaluateClearcoatEnergyConservingDirect(const glm::vec3& N, const glm::vec3& V, const glm::vec3& L,
+			const glm::vec3& albedo, float metallic, float roughness, float clearCoat, float clearCoatRoughness,
+			const glm::vec3& radiance, float* outTotalReflectance = nullptr);
+		static glm::vec3 ComputeNormalOffsetShadowPosition(const glm::vec3& worldPos, const glm::vec3& worldNormal,
+			const glm::vec3& toLightDir, uint32_t cascadeIndex, float baseOffsetScale = 0.018f);
 		static void GetReflectionProbeFaceBasis(uint32_t faceIndex, glm::vec3& outForward, glm::vec3& outUp, glm::vec3& outRight);
 		static void RequestReflectionProbeRecapture();
 		static bool ConsumeReflectionProbeRecaptureRequest();
