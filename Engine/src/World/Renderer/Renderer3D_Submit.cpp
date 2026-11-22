@@ -106,7 +106,7 @@ bool CreateEnginePipelines(State& state, Rhi::FrontFace frontFace, Rhi::SampleCo
 				"Renderer3D-Shadow", "VSMain");
 			shadowPipelineDesc.RenderPass = state.ShadowPass;
 			shadowPipelineDesc.Samples = Rhi::SampleCount::Count1;
-			shadowPipelineDesc.DescriptorSetLayouts = { Renderer::GetGlobalDescriptorSetLayout(), state.ObjectLayout };
+			shadowPipelineDesc.DescriptorSetLayouts = { Renderer::GetGlobalDescriptorSetLayout(), state.ObjectLayout, state.MaterialLayout };
 			shadowPipelineDesc.Blends = { Rhi::BlendAttachmentState {} };
 			shadowPipelineDesc.Cull = Rhi::CullMode::Front;
 			shadowPipelineDesc.DebugName = "Renderer3D.ShadowPipeline";
@@ -125,6 +125,12 @@ bool CreateEnginePipelines(State& state, Rhi::FrontFace frontFace, Rhi::SampleCo
 			skinnedDesc.VertexBindings = skinnedLayout.Bindings;
 			skinnedDesc.VertexAttributes = skinnedLayout.Attributes;
 			skinnedDesc.DebugName = "Renderer3D.SolidPipeline.Skinned";
+
+			Rhi::PipelineDesc skinnedTransparentDesc = transparentDesc;
+			skinnedTransparentDesc.Shader = skinnedDesc.Shader;
+			skinnedTransparentDesc.VertexBindings = skinnedLayout.Bindings;
+			skinnedTransparentDesc.VertexAttributes = skinnedLayout.Attributes;
+			skinnedTransparentDesc.DebugName = "Renderer3D.SolidPipeline.SkinnedTransparent";
 
 			Rhi::PipelineDesc skinnedShadowDesc = shadowPipelineDesc;
 			skinnedShadowDesc.Shader = createShader("assets/shaders/Renderer3D_Shadow.slang",
@@ -147,9 +153,33 @@ bool CreateEnginePipelines(State& state, Rhi::FrontFace frontFace, Rhi::SampleCo
 			out.Shadow = Renderer::GetDevice()->CreatePipeline(shadowPipelineDesc);
 			out.InstancedShadow = Renderer::GetDevice()->CreatePipeline(instancedShadowDesc);
 			out.Skinned = Renderer::GetDevice()->CreatePipeline(skinnedDesc);
+			out.SkinnedTransparent = Renderer::GetDevice()->CreatePipeline(skinnedTransparentDesc);
 			out.SkinnedShadow = Renderer::GetDevice()->CreatePipeline(skinnedShadowDesc);
+			if (state.VelocityPass && state.VelocityCameraLayout)
+			{
+				Rhi::PipelineDesc velDesc = pipelineDesc;
+				velDesc.Shader = createShader("assets/shaders/Renderer3D_Velocity.slang", "Renderer3D-Velocity", "VSMain");
+				velDesc.RenderPass = state.VelocityPass;
+				velDesc.Samples = Rhi::SampleCount::Count1;
+				velDesc.DescriptorSetLayouts = { state.VelocityCameraLayout, state.ObjectLayout };
+				velDesc.Blends = { Rhi::BlendAttachmentState {} };
+				velDesc.DepthStencil.DepthTest = true;
+				velDesc.DepthStencil.DepthWrite = false;
+				velDesc.DepthStencil.DepthCompare = Rhi::CompareOp::LessOrEqual;
+				velDesc.DebugName = "Renderer3D.VelocityPipeline";
+				if (velDesc.Shader)
+					out.Velocity = Renderer::GetDevice()->CreatePipeline(velDesc);
+
+				Rhi::PipelineDesc velSkinDesc = velDesc;
+				velSkinDesc.Shader = createShader("assets/shaders/Renderer3D_Velocity.slang", "Renderer3D-Velocity-Skinned", "VSMainSkinned");
+				velSkinDesc.VertexBindings = skinnedLayout.Bindings;
+				velSkinDesc.VertexAttributes = skinnedLayout.Attributes;
+				velSkinDesc.DebugName = "Renderer3D.VelocityPipeline.Skinned";
+				if (velSkinDesc.Shader)
+					out.VelocitySkinned = Renderer::GetDevice()->CreatePipeline(velSkinDesc);
+			}
 			if (!out.Solid || !out.Instanced || !out.Transparent || !out.Shadow
-				|| !out.InstancedShadow || !out.Skinned || !out.SkinnedShadow)
+				|| !out.InstancedShadow || !out.Skinned || !out.SkinnedTransparent || !out.SkinnedShadow)
 			{
 				if (error && error->empty())
 					*error = "pipeline creation failed (Renderer3D)";

@@ -367,7 +367,9 @@ void MaterialEditorPanel::DrawParameterRow(Wui::WuiContext& ctx, PanelHost& host
 		const RowControl control = RowControlFor(row.Key);
 		const bool hasResetSlot = row.HasReset && !row.ReadOnly && control != RowControl::Button;
 		const bool reserveResetSlot = hasResetSlot || (gridCell && row.ReadOnly);
-		const bool textureRow = row.Key == std::string("albedo") || row.Key == std::string("normal");
+		const bool textureRow = row.Key == std::string("albedo") || row.Key == std::string("normal")
+			|| row.Key == std::string("mr_tex") || row.Key == std::string("occ_tex")
+			|| row.Key == std::string("emissive_tex") || row.Key == std::string("height_tex");
 		const float controlX = stacked ? x : x + labelWidth + 8.0f;
 		const float reserved = reserveResetSlot ? kResetWidth + 6.0f : 0.0f;
 		const float controlWidth = std::max(60.0f, width - (controlX - x) - reserved);
@@ -385,10 +387,18 @@ void MaterialEditorPanel::DrawParameterRow(Wui::WuiContext& ctx, PanelHost& host
 			: row.Doc;
 		if (!stateDoc.empty())
 			rowDoc += "\n" + stateDoc;
+		const auto resolveTexSlot = [&](const std::string& k) -> const std::string&
+		{
+			if (k == "normal") return desc.NormalTexture;
+			if (k == "mr_tex") return desc.MetallicRoughnessTexture;
+			if (k == "occ_tex") return desc.OcclusionTexture;
+			if (k == "emissive_tex") return desc.EmissiveTexture;
+			if (k == "height_tex") return desc.HeightTexture;
+			return desc.AlbedoTexture;
+		};
 		if (textureRow)
 		{
-			const std::string& referenced = row.Key == std::string("normal")
-				? desc.NormalTexture : desc.AlbedoTexture;
+			const std::string& referenced = resolveTexSlot(row.Key);
 			const std::string textureDoc = Editor::TextureRefDoc(referenced);
 			if (!textureDoc.empty())
 				rowDoc += "\n" + textureDoc;
@@ -462,16 +472,94 @@ void MaterialEditorPanel::DrawParameterRow(Wui::WuiContext& ctx, PanelHost& host
 			if (Wui::Vec3Field(ctx, controlId, controlRect, value, 0.02f, 0.0f, 8.0f, theme, 0))
 				applyEdit([&] { m_Material->SetEmissive(QuantizeMaterialValue(value)); });
 		}
+		else if (row.Key == std::string("occ_strength"))
+		{
+			float value = desc.OcclusionStrength;
+			Wui::DragBarFloat(ctx, controlId, controlRect, value, 0.0f, 1.0f, theme);
+			if (value != desc.OcclusionStrength)
+				applyEdit([&] { m_Material->SetOcclusionStrength(QuantizeMaterialValue(value)); });
+		}
+		else if (row.Key == std::string("alpha_cutoff"))
+		{
+			float value = desc.AlphaCutoff;
+			Wui::DragBarFloat(ctx, controlId, controlRect, value, 0.0f, 1.0f, theme);
+			if (value != desc.AlphaCutoff)
+				applyEdit([&] { m_Material->SetAlphaCutoff(QuantizeMaterialValue(value)); });
+		}
+		else if (row.Key == std::string("height_scale"))
+		{
+			float value = desc.HeightScale;
+			Wui::DragBarFloat(ctx, controlId, controlRect, value, 0.0f, 0.25f, theme);
+			if (value != desc.HeightScale)
+				applyEdit([&] { m_Material->SetHeightScale(QuantizeMaterialValue(value)); });
+		}
+		else if (row.Key == std::string("subsurface"))
+		{
+			float value = desc.Subsurface;
+			Wui::DragBarFloat(ctx, controlId, controlRect, value, 0.0f, 1.0f, theme);
+			if (value != desc.Subsurface)
+				applyEdit([&] { m_Material->SetSubsurface(QuantizeMaterialValue(value)); });
+		}
+		else if (row.Key == std::string("subsurface_color"))
+		{
+			glm::vec3 value = desc.SubsurfaceColor;
+			if (Wui::Vec3Field(ctx, controlId, controlRect, value, 0.01f, 0.0f, 1.0f, theme, 0))
+				applyEdit([&] { m_Material->SetSubsurfaceColor(QuantizeMaterialValue(value)); });
+		}
+		else if (row.Key == std::string("anisotropy"))
+		{
+			float value = desc.Anisotropy;
+			Wui::DragBarFloat(ctx, controlId, controlRect, value, -0.95f, 0.95f, theme);
+			if (value != desc.Anisotropy)
+				applyEdit([&] { m_Material->SetAnisotropy(QuantizeMaterialValue(value)); });
+		}
+		else if (row.Key == std::string("sheen"))
+		{
+			float value = desc.Sheen;
+			Wui::DragBarFloat(ctx, controlId, controlRect, value, 0.0f, 1.0f, theme);
+			if (value != desc.Sheen)
+				applyEdit([&] { m_Material->SetSheen(QuantizeMaterialValue(value)); });
+		}
+		else if (row.Key == std::string("clearcoat"))
+		{
+			float value = desc.ClearCoat;
+			Wui::DragBarFloat(ctx, controlId, controlRect, value, 0.0f, 1.0f, theme);
+			if (value != desc.ClearCoat)
+				applyEdit([&] { m_Material->SetClearCoat(QuantizeMaterialValue(value)); });
+		}
+		else if (row.Key == std::string("clearcoat_roughness"))
+		{
+			float value = desc.ClearCoatRoughness;
+			Wui::DragBarFloat(ctx, controlId, controlRect, value, 0.04f, 1.0f, theme);
+			if (value != desc.ClearCoatRoughness)
+				applyEdit([&] { m_Material->SetClearCoatRoughness(QuantizeMaterialValue(value)); });
+		}
+		else if (row.Key == std::string("shading_model"))
+		{
+			std::vector<std::string> options {
+				Wui::Tr("material.shading.default", "Default Lit"),
+				Wui::Tr("material.shading.skin", "Subsurface Skin"),
+				Wui::Tr("material.shading.eye", "Realistic Eye"),
+				Wui::Tr("material.shading.hair", "Hair Strands") };
+			int selected = static_cast<int>(desc.ShadingModel);
+			if (selected < 0 || selected > 3) selected = 0;
+			if (Wui::Combo(ctx, controlId, controlRect, row.Label, options, selected, theme))
+				applyEdit([&] { m_Material->SetShadingModel(static_cast<MaterialShadingModel>(selected)); });
+		}
 		else if (row.Key == std::string("blend"))
 		{
-			std::vector<std::string> options { Wui::Tr("material.blend.opaque", "Opaque"),
-				Wui::Tr("material.blend.transparent", "Transparent") };
-			int selected = desc.BlendMode == MaterialBlendMode::Transparent ? 1 : 0;
+			std::vector<std::string> options {
+				Wui::Tr("material.blend.opaque", "Opaque"),
+				Wui::Tr("material.blend.transparent", "Transparent"),
+				Wui::Tr("material.blend.masked", "Masked (Alpha Cutoff)") };
+			int selected = desc.BlendMode == MaterialBlendMode::Transparent ? 1
+				: (desc.BlendMode == MaterialBlendMode::Masked ? 2 : 0);
 			if (Wui::Combo(ctx, controlId, controlRect, row.Label, options, selected, theme))
 				applyEdit([&]
 				{
-					m_Material->SetBlendMode(selected == 1 ? MaterialBlendMode::Transparent
-						: MaterialBlendMode::Opaque);
+					const MaterialBlendMode mode = selected == 1 ? MaterialBlendMode::Transparent
+						: (selected == 2 ? MaterialBlendMode::Masked : MaterialBlendMode::Opaque);
+					m_Material->SetBlendMode(mode);
 				});
 		}
 		else if (row.Key == std::string("doublesided"))
@@ -482,8 +570,7 @@ void MaterialEditorPanel::DrawParameterRow(Wui::WuiContext& ctx, PanelHost& host
 		}
 		else if (textureRow)
 		{
-			const bool isNormal = row.Key == std::string("normal");
-			const std::string current = isNormal ? desc.NormalTexture : desc.AlbedoTexture;
+			const std::string current = resolveTexSlot(row.Key);
 			RegisterSlotDrop(ctx, host, row.Key, controlRect);
 			std::string dropped;
 			const bool consumedDrop = TakeSlotDrop(host, row.Key, &dropped);
@@ -502,10 +589,12 @@ void MaterialEditorPanel::DrawParameterRow(Wui::WuiContext& ctx, PanelHost& host
 				{
 					applyEdit([&]
 					{
-						if (isNormal)
-							m_Material->SetNormalTexture(chosen);
-						else
-							m_Material->SetAlbedoTexture(chosen);
+						if (row.Key == "normal") m_Material->SetNormalTexture(chosen);
+						else if (row.Key == "mr_tex") m_Material->SetMetallicRoughnessTexture(chosen);
+						else if (row.Key == "occ_tex") m_Material->SetOcclusionTexture(chosen);
+						else if (row.Key == "emissive_tex") m_Material->SetEmissiveTexture(chosen);
+						else if (row.Key == "height_tex") m_Material->SetHeightTexture(chosen);
+						else m_Material->SetAlbedoTexture(chosen);
 					});
 					Editor::InvalidateTextureRefCatalog();
 					m_ValidationRevision = 0;
@@ -666,7 +755,12 @@ void MaterialEditorPanel::DrawParameterRow(Wui::WuiContext& ctx, PanelHost& host
 bool MaterialEditorPanel::RowSpansFullWidth(const RowPlan& row){
 		return row.Key == "albedo"
 			|| row.Key == "normal"
+			|| row.Key == "mr_tex"
+			|| row.Key == "occ_tex"
+			|| row.Key == "emissive_tex"
+			|| row.Key == "height_tex"
 			|| row.Key == "emissive"
+			|| row.Key == "subsurface_color"
 			|| row.Key == "name"
 			|| row.Key == "reset_all";
 	}

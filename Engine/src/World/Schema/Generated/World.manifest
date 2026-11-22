@@ -88,6 +88,11 @@ struct World::VehicleComponent
 struct World::RagdollComponent
 struct World::SoftBodyComponent
 struct World::DestructibleComponent
+struct World::MorphTargetComponent
+struct World::BoneSocketAttachmentComponent
+struct World::SpringBoneComponent
+struct World::AimIkComponent
+struct World::SequencerComponent
 struct World::UUID
 struct World::CameraSettings
 enum World::MeshRendererComponent::PrimitiveShape

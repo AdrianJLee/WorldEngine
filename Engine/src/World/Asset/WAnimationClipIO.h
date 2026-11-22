@@ -56,6 +56,36 @@ namespace World::Asset
 		std::string Payload;
 	};
 
+	struct WLD_API AnimationNotifyState
+	{
+		float StartTime = 0.0f;
+		float EndTime = 0.0f;
+		NameId Name;
+		std::string NameStr;
+		std::string Payload;
+	};
+
+	struct WLD_API AnimationSyncMarker
+	{
+		float Time = 0.0f;
+		NameId Name;
+		std::string NameStr;
+	};
+
+	enum class NotifyStatePhase : uint8_t
+	{
+		Begin = 0,
+		Tick = 1,
+		End = 2,
+	};
+
+	struct WLD_API TriggeredNotifyState
+	{
+		const AnimationNotifyState* State = nullptr;
+		NotifyStatePhase Phase = NotifyStatePhase::Tick;
+		float NormalizedProgress = 0.0f;
+	};
+
 	struct WLD_API WAnimationClipData
 	{
 		AssetId Identity;
@@ -70,6 +100,8 @@ namespace World::Asset
 		std::vector<AnimationKeyQuat> RootRotation;
 		std::vector<AnimationChannel> Channels;
 		std::vector<AnimationEvent> Events;
+		std::vector<AnimationNotifyState> NotifyStates;
+		std::vector<AnimationSyncMarker> SyncMarkers;
 
 		const AnimationChannel* FindChannel(NameId boneName) const;
 		const AnimationChannel* FindChannel(const std::string& boneName) const;
@@ -89,5 +121,13 @@ namespace World::Asset
 			std::vector<JointTransform>& outPose,
 			glm::vec3* outRootPos = nullptr,
 			glm::quat* outRootRot = nullptr);
+
+		WLD_API void CollectTriggeredEvents(const WAnimationClipData& clip,
+			float prevTime, float currTime, bool loop,
+			std::vector<const AnimationEvent*>& outEvents);
+
+		WLD_API void CollectActiveNotifyStates(const WAnimationClipData& clip,
+			float prevTime, float currTime, bool loop,
+			std::vector<TriggeredNotifyState>& outStates);
 	}
 }

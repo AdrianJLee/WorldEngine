@@ -41,6 +41,20 @@ namespace World
 		"SkinnedMeshRendererComponent must stay trivially copyable");
 	static_assert(sizeof(SkinnedMeshRendererComponent) <= 64,
 		"SkinnedMeshRendererComponent must fit one cache line");
+	static_assert(sizeof(MorphTargetComponent) == 64,
+		"MorphTargetComponent must be 64B (fits one cache line)");
+	static_assert(std::is_trivially_copyable_v<MorphTargetComponent>,
+		"MorphTargetComponent must stay trivially copyable");
+	static_assert(sizeof(BoneSocketAttachmentComponent) == 64,
+		"BoneSocketAttachmentComponent must be 64B (fits one cache line)");
+	static_assert(std::is_trivially_copyable_v<BoneSocketAttachmentComponent>,
+		"BoneSocketAttachmentComponent must stay trivially copyable");
+	static_assert(sizeof(SpringBoneComponent) == 64 && std::is_trivially_copyable_v<SpringBoneComponent>,
+		"SpringBoneComponent must be 64B trivially copyable");
+	static_assert(sizeof(AimIkComponent) == 64 && std::is_trivially_copyable_v<AimIkComponent>,
+		"AimIkComponent must be 64B trivially copyable");
+	static_assert(sizeof(SequencerComponent) == 64 && std::is_trivially_copyable_v<SequencerComponent>,
+		"SequencerComponent must be 64B trivially copyable");
 
 	static_assert(sizeof(AnimationPlayerComponent) == 32, "AnimationPlayerComponent must be 32 bytes");
 	static_assert(std::is_trivially_copyable_v<AnimationPlayerComponent>, "AnimationPlayerComponent must stay trivially copyable");

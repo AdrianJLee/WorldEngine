@@ -96,6 +96,10 @@ namespace World
 		Rhi::Handle<Rhi::RenderPass> m_HdrRenderPass;
 		Rhi::Handle<Rhi::Framebuffer> m_HdrFramebuffer;
 		Rhi::Handle<Rhi::Texture> m_HdrColorTexture;
+		Rhi::Handle<Rhi::Texture> m_VelocityTexture;
+		Rhi::Handle<Rhi::Framebuffer> m_VelocityFramebuffer;
+		std::unordered_map<uint32_t, glm::mat4> m_PrevEntityModels;
+		std::unordered_map<uint32_t, std::vector<glm::mat4>> m_PrevEntityPalettes;
 		Rhi::Handle<Rhi::Texture> m_GBufferTexture;
 		Rhi::Handle<Rhi::Texture> m_AlbedoTexture;
 		Rhi::Handle<Rhi::Texture> m_HdrColorMsaaTexture;
@@ -219,6 +223,7 @@ namespace World
 
 		float m_WaterAccumulatedTime = 0.0f;
 		std::unordered_map<uint32_t, Ref<Mesh>> m_WaterMeshCache;
+		std::unordered_map<uint32_t, Ref<Mesh>> m_SoftBodyMeshCache;
 		std::unordered_map<uint32_t, glm::mat4> m_WaterModelMatrices;
 
 		struct SkyDomeUniforms

@@ -138,15 +138,29 @@ namespace World
 		return bounds;
 	}
 
-	Mesh::Mesh(MeshDesc desc, MeshBounds bounds) : m_Desc(std::move(desc)), m_Bounds(bounds) {}
+	Mesh::Mesh(MeshDesc desc, MeshBounds bounds, std::vector<GpuVertexExt> vertexExt)
+		: m_Desc(std::move(desc)), m_Bounds(bounds), m_VertexExt(std::move(vertexExt)) {}
 
 	Mesh::Mesh(MeshDesc desc, MeshBounds bounds, std::vector<MeshSubmesh> submeshes,
 		std::vector<MeshRange> meshes, std::vector<MeshNode> nodes, std::vector<std::string> materialSlots,
-		Ref<const Asset::WModelData> skinSource)
+		Ref<const Asset::WModelData> skinSource, std::vector<GpuVertexExt> vertexExt,
+		bool hasSkin8, std::vector<std::string> morphTargetNames,
+		std::vector<float> defaultMorphWeights, std::vector<GpuMorphDelta> packedMorphDeltas)
 		: m_Desc(std::move(desc)), m_Bounds(bounds), m_Submeshes(std::move(submeshes)),
 		m_Meshes(std::move(meshes)), m_Nodes(std::move(nodes)), m_MaterialSlots(std::move(materialSlots)),
-		m_SkinSource(std::move(skinSource))
+		m_SkinSource(std::move(skinSource)), m_VertexExt(std::move(vertexExt)), m_HasSkin8(hasSkin8),
+		m_MorphTargetNames(std::move(morphTargetNames)),
+		m_DefaultMorphWeights(std::move(defaultMorphWeights)),
+		m_PackedMorphDeltas(std::move(packedMorphDeltas))
 	{
+	}
+
+	int32_t Mesh::FindMorphTargetIndex(const std::string& name) const
+	{
+		for (size_t i = 0; i < m_MorphTargetNames.size(); ++i)
+			if (m_MorphTargetNames[i] == name)
+				return static_cast<int32_t>(i);
+		return -1;
 	}
 
 	Ref<Mesh> Mesh::BuildFromWModel(Asset::WModelData data, const std::string& debugPath, std::string* error)
@@ -196,17 +210,68 @@ namespace World
 			desc.VertexData.resize(data.Vertices.size() * sizeof(StandardVertex));
 			std::memcpy(desc.VertexData.data(), data.Vertices.data(), desc.VertexData.size());
 		}
-		const bool keepSource = data.VertexLayoutId == kVertexLayoutSkinned;
-		if (keepSource)
-			desc.Indices = data.Indices;
-		else
-			desc.Indices = std::move(data.Indices);
+		const bool keepSource = data.VertexLayoutId == kVertexLayoutSkinned || !data.MorphTargets.empty();
+		desc.Indices = data.Indices;
 
 		Ref<Mesh> mesh = Create(desc);
 		if (!mesh)
 		{
 			if (error) *error = ".wmodel geometry is invalid (index out of range)";
 			return nullptr;
+		}
+
+		const size_t vCount = data.Vertices.size();
+		std::vector<glm::vec4> tangents = data.Tangents;
+		if (tangents.size() != vCount)
+		{
+			tangents = Asset::WModelIO::ComputeTangentsFromArrays(
+				data.Vertices.data(), vCount, data.Indices.data(), data.Indices.size());
+		}
+		const bool hasUv1 = data.TexCoords1.size() == vCount;
+		const bool hasColors = data.Colors.size() == vCount;
+		const bool hasSkin8 = (data.VertexLayoutId == kVertexLayoutSkinned)
+			&& (data.SkinVertices1.size() == vCount) && !data.SkinVertices1.empty();
+		std::vector<GpuVertexExt> vertexExt(vCount);
+		for (size_t v = 0; v < vCount; ++v)
+		{
+			GpuVertexExt& ext = vertexExt[v];
+			ext.Tangent = tangents[v];
+			ext.Color = hasColors ? data.Colors[v] : glm::vec4(1.0f);
+			if (hasSkin8)
+			{
+				ext.Joints1 = data.SkinVertices1[v].Joints;
+				ext.Weights1 = data.SkinVertices1[v].Weights;
+			}
+			const glm::vec2 uv1 = hasUv1 ? data.TexCoords1[v] : data.Vertices[v].TexCoord;
+			ext.TexCoord1AndPad = glm::vec4(uv1.x, uv1.y, 0.0f, 0.0f);
+		}
+
+		std::vector<std::string> morphNames;
+		std::vector<float> defaultMorphWeights;
+		std::vector<GpuMorphDelta> packedMorphDeltas;
+		if (!data.MorphTargets.empty() && vCount > 0u)
+		{
+			const size_t tCount = std::min<size_t>(data.MorphTargets.size(), Asset::WModelIO::kMaxMorphTargets);
+			morphNames.reserve(tCount);
+			defaultMorphWeights.resize(tCount, 0.0f);
+			packedMorphDeltas.resize(tCount * vCount);
+			for (size_t t = 0; t < tCount; ++t)
+			{
+				const Asset::WModelMorphTarget& mt = data.MorphTargets[t];
+				morphNames.push_back(mt.Name.empty() ? ("MorphTarget_" + std::to_string(t)) : mt.Name);
+				if (t < data.DefaultMorphWeights.size())
+					defaultMorphWeights[t] = data.DefaultMorphWeights[t];
+				const bool hasP = mt.PositionDeltas.size() == vCount;
+				const bool hasN = mt.NormalDeltas.size() == vCount;
+				const bool hasT = mt.TangentDeltas.size() == vCount;
+				for (size_t v = 0; v < vCount; ++v)
+				{
+					GpuMorphDelta& dst = packedMorphDeltas[t * vCount + v];
+					if (hasP) dst.DeltaPos = glm::vec4(mt.PositionDeltas[v], 0.0f);
+					if (hasN) dst.DeltaNormal = glm::vec4(mt.NormalDeltas[v], 0.0f);
+					if (hasT) dst.DeltaTangent = glm::vec4(mt.TangentDeltas[v], 0.0f);
+				}
+			}
 		}
 
 		std::vector<MeshSubmesh> submeshes;
@@ -233,7 +298,8 @@ namespace World
 		if (error) error->clear();
 		return Ref<Mesh>(new Mesh(std::move(desc), bounds,
 			std::move(submeshes), std::move(ranges), std::move(nodes), std::move(materialSlots),
-			std::move(skinSource)));
+			std::move(skinSource), std::move(vertexExt), hasSkin8,
+			std::move(morphNames), std::move(defaultMorphWeights), std::move(packedMorphDeltas)));
 	}
 
 	bool Mesh::AdoptWModel(PathId path, Ref<Mesh> mesh)
@@ -330,7 +396,21 @@ namespace World
 			if (index >= vertexCount)
 				return nullptr;
 
-		return Ref<Mesh>(new Mesh(desc, ComputeBounds(desc.Layout, desc.VertexData)));
+		std::vector<GpuVertexExt> vertexExt;
+		if (stride == sizeof(StandardVertex) && desc.Layout.Attributes.size() >= 3 && !desc.Indices.empty())
+		{
+			const auto* verts = reinterpret_cast<const Asset::WModelVertex*>(desc.VertexData.data());
+			const std::vector<glm::vec4> tangents = Asset::WModelIO::ComputeTangentsFromArrays(
+				verts, vertexCount, desc.Indices.data(), desc.Indices.size());
+			vertexExt.resize(vertexCount);
+			for (uint32_t v = 0; v < vertexCount; ++v)
+			{
+				vertexExt[v].Tangent = tangents[v];
+				vertexExt[v].Color = glm::vec4(1.0f);
+				vertexExt[v].TexCoord1AndPad = glm::vec4(verts[v].TexCoord.x, verts[v].TexCoord.y, 0.0f, 0.0f);
+			}
+		}
+		return Ref<Mesh>(new Mesh(desc, ComputeBounds(desc.Layout, desc.VertexData), std::move(vertexExt)));
 	}
 
 	uint32_t Mesh::GetVertexCount() const

@@ -459,6 +459,187 @@ namespace World
 		return out;
 	}
 
+	AnimPose AnimPose::MakeAdditive(const AnimPose& targetPose, const AnimPose& referencePose)
+	{
+		AnimPose out;
+		const size_t count = std::min(targetPose.Joints.size(), referencePose.Joints.size());
+		out.Joints.resize(count);
+		for (size_t i = 0; i < count; ++i)
+		{
+			const JointTransform& tgt = targetPose.Joints[i];
+			const JointTransform& ref = referencePose.Joints[i];
+			out.Joints[i].Translation = tgt.Translation - ref.Translation;
+			const glm::quat refRot = SafeNormalize(ref.Rotation);
+			const glm::quat tgtRot = SafeNormalize(tgt.Rotation);
+			glm::quat deltaRot = SafeNormalize(glm::conjugate(refRot) * tgtRot);
+			if (deltaRot.w < 0.0f) deltaRot = -deltaRot;
+			out.Joints[i].Rotation = deltaRot;
+			out.Joints[i].Scale = glm::vec3(
+				std::fabs(ref.Scale.x) > 1e-5f ? (tgt.Scale.x / ref.Scale.x) : 1.0f,
+				std::fabs(ref.Scale.y) > 1e-5f ? (tgt.Scale.y / ref.Scale.y) : 1.0f,
+				std::fabs(ref.Scale.z) > 1e-5f ? (tgt.Scale.z / ref.Scale.z) : 1.0f);
+		}
+		return out;
+	}
+
+	AnimPose AnimPose::ApplyAdditive(const AnimPose& basePose, const AnimPose& additivePose,
+		float weight, const std::vector<float>* boneMask)
+	{
+		AnimPose out = basePose;
+		const size_t count = std::min(basePose.Joints.size(), additivePose.Joints.size());
+		const glm::quat kIdentity(1.0f, 0.0f, 0.0f, 0.0f);
+		for (size_t i = 0; i < count; ++i)
+		{
+			const float mask = (boneMask && i < boneMask->size()) ? (*boneMask)[i] : 1.0f;
+			const float w = std::clamp(weight * mask, 0.0f, 1.0f);
+			if (w <= 1e-5f)
+				continue;
+			const JointTransform& base = basePose.Joints[i];
+			const JointTransform& add = additivePose.Joints[i];
+			out.Joints[i].Translation = base.Translation + add.Translation * w;
+			glm::quat addRot = SafeNormalize(add.Rotation);
+			if (addRot.w < 0.0f) addRot = -addRot;
+			const glm::quat scaledDelta = SafeNormalize(glm::slerp(kIdentity, addRot, w));
+			out.Joints[i].Rotation = SafeNormalize(SafeNormalize(base.Rotation) * scaledDelta);
+			out.Joints[i].Scale = base.Scale * glm::mix(glm::vec3(1.0f), add.Scale, w);
+		}
+		return out;
+	}
+
+	float PoseInertializer::EvaluateQuinticDecay(float x0, float v0, float duration, float t)
+	{
+		if (duration <= 1e-5f || t >= duration || std::fabs(x0) <= 1e-7f)
+			return 0.0f;
+		if (t <= 0.0f)
+			return x0;
+		// Bollo (GDC 2018 / UE5) C2-continuous zero-overshoot quintic decay
+		float effT = duration;
+		if (x0 > 0.0f && v0 < 0.0f)
+		{
+			// Moving toward zero: clamp effective duration so curve reaches 0 smoothly without overshooting negative
+			effT = std::min(effT, -5.0f * x0 / v0);
+		}
+		if (t >= effT)
+			return 0.0f;
+		const float T = std::max(effT, 1e-5f);
+		const float T2 = T * T;
+		const float T3 = T2 * T;
+		const float T4 = T3 * T;
+		const float T5 = T4 * T;
+		float a0 = (-8.0f * v0 * T - 20.0f * x0) / T2;
+		if (x0 > 0.0f && a0 > 0.0f) a0 = 0.0f;
+		if (x0 < 0.0f && a0 < 0.0f) a0 = 0.0f;
+		const float A = -(a0 * T2 + 6.0f * v0 * T + 12.0f * x0) / (2.0f * T5);
+		const float B = (3.0f * a0 * T2 + 16.0f * v0 * T + 30.0f * x0) / (2.0f * T4);
+		const float C = -(3.0f * a0 * T2 + 12.0f * v0 * T + 20.0f * x0) / (2.0f * T3);
+		const float t2 = t * t;
+		const float t3 = t2 * t;
+		const float t4 = t3 * t;
+		const float t5 = t4 * t;
+		return A * t5 + B * t4 + C * t3 + 0.5f * a0 * t2 + v0 * t + x0;
+	}
+
+	void PoseInertializer::Capture(const AnimPose& prevPose, const AnimPose& prevPrevPose, float prevDt,
+		const AnimPose& targetPose, float duration)
+	{
+		Reset();
+		const size_t count = std::min(prevPose.Joints.size(), targetPose.Joints.size());
+		if (count == 0u || duration <= 1e-4f)
+			return;
+		const float invDt = (prevDt > 1e-4f) ? (1.0f / prevDt) : 0.0f;
+		const bool hasPrevPrev = (prevPrevPose.Joints.size() == prevPose.Joints.size()) && (invDt > 0.0f);
+
+		m_Offsets.resize(count);
+		m_Duration = duration;
+		m_Elapsed = 0.0f;
+		m_Active = true;
+
+		for (size_t i = 0; i < count; ++i)
+		{
+			JointOffset& off = m_Offsets[i];
+			const JointTransform& tgt = targetPose.Joints[i];
+			const JointTransform& p1 = prevPose.Joints[i];
+
+			const glm::vec3 xVec = p1.Translation - tgt.Translation;
+			const float xLen = glm::length(xVec);
+			if (xLen > 1e-6f)
+			{
+				off.PosDir = xVec / xLen;
+				off.PosX0 = xLen;
+				if (hasPrevPrev)
+				{
+					const glm::vec3 xPrev = prevPrevPose.Joints[i].Translation - tgt.Translation;
+					const float xPrevProj = glm::dot(xPrev, off.PosDir);
+					off.PosV0 = std::min((xLen - xPrevProj) * invDt, 0.0f);
+				}
+				off.PosDuration = duration;
+			}
+
+			const glm::quat qTgt = SafeNormalize(tgt.Rotation);
+			const glm::quat q1 = SafeNormalize(p1.Rotation);
+			glm::quat qDiff = SafeNormalize(q1 * glm::conjugate(qTgt));
+			if (qDiff.w < 0.0f) qDiff = -qDiff;
+			const glm::vec3 qVec(qDiff.x, qDiff.y, qDiff.z);
+			const float sinHalf = glm::length(qVec);
+			if (sinHalf > 1e-6f)
+			{
+				off.RotAxis = qVec / sinHalf;
+				off.RotAngle0 = 2.0f * std::atan2(sinHalf, std::clamp(qDiff.w, -1.0f, 1.0f));
+				if (hasPrevPrev)
+				{
+					const glm::quat q0 = SafeNormalize(prevPrevPose.Joints[i].Rotation);
+					glm::quat qPrevDiff = SafeNormalize(q0 * glm::conjugate(qTgt));
+					if (qPrevDiff.w < 0.0f) qPrevDiff = -qPrevDiff;
+					const float prevAngle = 2.0f * std::atan2(
+						glm::dot(glm::vec3(qPrevDiff.x, qPrevDiff.y, qPrevDiff.z), off.RotAxis),
+						std::clamp(qPrevDiff.w, -1.0f, 1.0f));
+					off.RotVel0 = std::min((off.RotAngle0 - prevAngle) * invDt, 0.0f);
+				}
+				off.RotDuration = duration;
+			}
+			off.ScaleOffset = p1.Scale - tgt.Scale;
+		}
+	}
+
+	void PoseInertializer::Apply(AnimPose& inOutTargetPose, float deltaSeconds)
+	{
+		if (!m_Active)
+			return;
+		m_Elapsed += std::max(0.0f, deltaSeconds);
+		if (m_Elapsed >= m_Duration)
+		{
+			Reset();
+			return;
+		}
+		const size_t count = std::min(inOutTargetPose.Joints.size(), m_Offsets.size());
+		const float scaleDecay = EvaluateQuinticDecay(1.0f, 0.0f, m_Duration, m_Elapsed);
+		for (size_t i = 0; i < count; ++i)
+		{
+			const JointOffset& off = m_Offsets[i];
+			JointTransform& j = inOutTargetPose.Joints[i];
+			if (off.PosX0 > 1e-6f)
+			{
+				const float x = EvaluateQuinticDecay(off.PosX0, off.PosV0, off.PosDuration, m_Elapsed);
+				j.Translation += off.PosDir * x;
+			}
+			if (off.RotAngle0 > 1e-6f)
+			{
+				const float angle = EvaluateQuinticDecay(off.RotAngle0, off.RotVel0, off.RotDuration, m_Elapsed);
+				const glm::quat deltaQ = glm::angleAxis(angle, off.RotAxis);
+				j.Rotation = SafeNormalize(deltaQ * SafeNormalize(j.Rotation));
+			}
+			j.Scale += off.ScaleOffset * scaleDecay;
+		}
+	}
+
+	void PoseInertializer::Reset()
+	{
+		m_Offsets.clear();
+		m_Elapsed = 0.0f;
+		m_Duration = 0.0f;
+		m_Active = false;
+	}
+
 	bool TwoBoneIK::Solve(
 		const glm::vec3& rootPos,
 		const glm::vec3& midPos,
@@ -1101,19 +1282,74 @@ namespace World
 		if (itState == m_States.end())
 			return;
 
+		m_LastDeltaSeconds = deltaSeconds;
 		const float prevTime = m_StateTime;
 		m_StateTime += deltaSeconds * itState->second.Speed;
 		m_LoopWrappedThisFrame = false;
 
+		auto collectClipEvents = [&](const Asset::WAnimationClipData* wclip, float t0, float t1, bool loop)
+		{
+			if (!wclip || wclip->Duration <= 1e-4f || deltaSeconds <= 0.0f) return;
+			const float wt0 = loop ? std::fmod(std::max(0.0f, t0), wclip->Duration) : std::clamp(t0, 0.0f, wclip->Duration);
+			const float wt1 = loop ? std::fmod(std::max(0.0f, t1), wclip->Duration) : std::clamp(t1, 0.0f, wclip->Duration);
+			const uint32_t frameIdx = static_cast<uint32_t>(std::max(0.0f, wt1 * std::max(1.0f, wclip->SampleRate)));
+			std::vector<const Asset::AnimationEvent*> evs;
+			Asset::WAnimationClipIO::CollectTriggeredEvents(*wclip, wt0, wt1, loop, evs);
+			for (const Asset::AnimationEvent* ev : evs)
+				if (!ev->NameStr.empty()) m_PendingEvents.emplace_back(ev->NameStr, frameIdx);
+			std::vector<Asset::TriggeredNotifyState> nss;
+			Asset::WAnimationClipIO::CollectActiveNotifyStates(*wclip, wt0, wt1, loop, nss);
+			for (const auto& ns : nss)
+			{
+				if (!ns.State || ns.State->NameStr.empty()) continue;
+				const char* suf = (ns.Phase == Asset::NotifyStatePhase::Begin) ? ":begin"
+					: ((ns.Phase == Asset::NotifyStatePhase::End) ? ":end" : ":tick");
+				m_PendingEvents.emplace_back(ns.State->NameStr + suf, frameIdx);
+			}
+		};
+
 		const AnimState& curState = itState->second;
+		float curClipDuration = 0.0f;
 		if (curState.Kind == AnimStateKind::SingleClip)
 		{
 			if (const Asset::WAnimationClipData* wclip = ResolveClipAsset(curState.ClipName))
 			{
+				curClipDuration = wclip->Duration;
 				if (wclip->Duration > 1e-4f && std::floor(m_StateTime / wclip->Duration) > std::floor(prevTime / wclip->Duration))
 					m_LoopWrappedThisFrame = true;
 				if (wclip->RootTranslation.size() >= 2)
 					m_TotalCycleDisplacement = wclip->RootTranslation.back().Value - wclip->RootTranslation.front().Value;
+				collectClipEvents(wclip, prevTime, m_StateTime, curState.Loop);
+			}
+		}
+		if (!curState.SyncGroup.empty() && curClipDuration > 1e-4f)
+		{
+			float phase = std::fmod(m_StateTime, curClipDuration) / curClipDuration;
+			if (phase < 0.0f) phase += 1.0f;
+			m_SyncGroupPhases[curState.SyncGroup] = phase;
+		}
+
+		if (m_MontageActive)
+		{
+			const float prevM = m_MontageTime;
+			m_MontageTime += deltaSeconds * std::max(0.0f, m_Montage.PlayRate);
+			if (const Asset::WAnimationClipData* mClip = ResolveClipAsset(m_Montage.ClipName))
+			{
+				if (m_MontageDuration <= 1e-4f) m_MontageDuration = mClip->Duration;
+				collectClipEvents(mClip, prevM, m_MontageTime, false);
+			}
+			if (m_MontageStopping)
+			{
+				m_MontageStopElapsed += deltaSeconds;
+				if (m_MontageStopElapsed >= m_MontageStopDuration)
+				{
+					m_MontageActive = false;
+					m_MontageStopping = false;
+				}
+			}
+			else if (m_MontageDuration > 1e-4f && m_MontageTime >= m_MontageDuration)
+			{
+				m_MontageActive = false;
 			}
 		}
 
@@ -1143,13 +1379,38 @@ namespace World
 				if (transition.TargetState.empty() || m_States.find(transition.TargetState) == m_States.end())
 					continue;
 				const auto itTarget = m_States.find(transition.TargetState);
-				const float targetSpeed = (itTarget != m_States.end()) ? itTarget->second.Speed : 1.0f;
-				m_InTransition = true;
-				m_TransitionTargetState = transition.TargetState;
-				m_TransitionDuration = std::max(transition.Duration, 0.001f);
-				m_TransitionElapsed = deltaSeconds;
-				m_TransitionTargetTime = deltaSeconds * targetSpeed;
-				m_TransitionProgress = std::clamp(m_TransitionElapsed / m_TransitionDuration, 0.0f, 1.0f);
+				const AnimState& targetState = itTarget->second;
+				const float targetSpeed = targetState.Speed;
+
+				float syncedStartTime = deltaSeconds * targetSpeed;
+				if (!targetState.SyncGroup.empty())
+				{
+					const auto phIt = m_SyncGroupPhases.find(targetState.SyncGroup);
+					if (phIt != m_SyncGroupPhases.end() && targetState.Kind == AnimStateKind::SingleClip)
+					{
+						if (const Asset::WAnimationClipData* twc = ResolveClipAsset(targetState.ClipName); twc && twc->Duration > 1e-4f)
+							syncedStartTime = phIt->second * twc->Duration + deltaSeconds * targetSpeed;
+					}
+				}
+
+				if (transition.UseInertialization)
+				{
+					m_CurrentStateName = transition.TargetState;
+					m_StateTime = syncedStartTime;
+					m_InTransition = false;
+					m_TransitionProgress = 0.0f;
+					m_PendingInertialCapture = true;
+					m_PendingInertialDuration = std::max(transition.Duration, 0.01f);
+				}
+				else
+				{
+					m_InTransition = true;
+					m_TransitionTargetState = transition.TargetState;
+					m_TransitionDuration = std::max(transition.Duration, 0.001f);
+					m_TransitionElapsed = deltaSeconds;
+					m_TransitionTargetTime = syncedStartTime;
+					m_TransitionProgress = std::clamp(m_TransitionElapsed / m_TransitionDuration, 0.0f, 1.0f);
+				}
 				break;
 			}
 		}
@@ -1345,7 +1606,18 @@ namespace World
 		SampleStatePose(*state, m_StateTime, model, basePose);
 
 		AnimPose finalPose = basePose;
-		if (m_InTransition)
+		if (m_PendingInertialCapture)
+		{
+			m_PendingInertialCapture = false;
+			if (m_HasPrevEvaluatedPose)
+				m_Inertializer.Capture(m_PrevEvaluatedPose, m_PrevPrevEvaluatedPose,
+					m_LastDeltaSeconds, finalPose, m_PendingInertialDuration);
+		}
+		if (m_Inertializer.IsActive())
+		{
+			m_Inertializer.Apply(finalPose, m_LastDeltaSeconds);
+		}
+		else if (m_InTransition)
 		{
 			if (const AnimState* target = FindState(m_TransitionTargetState))
 			{
@@ -1356,26 +1628,18 @@ namespace World
 			}
 		}
 
-		for (const AnimLayer& layer : m_Layers)
+		auto buildMask = [&](const std::vector<BoneMaskEntry>& entries, bool recursive, size_t jointCount)
 		{
-			const float weight = layer.WeightParameter.empty()
-				? 1.0f
-				: std::clamp(GetFloat(layer.WeightParameter, 0.0f), 0.0f, 1.0f);
-			if (weight <= 0.0f)
-				continue;
-			AnimPose layerPose;
-			SampleClipStep(model, layer.ClipName, m_StateTime, true, layerPose);
-			std::vector<float> mask(finalPose.Joints.size(), 0.0f);
-			for (const BoneMaskEntry& entry : layer.BoneMask)
+			std::vector<float> mask(jointCount, entries.empty() ? 1.0f : 0.0f);
+			for (const BoneMaskEntry& entry : entries)
 			{
 				const int32_t index = FindNodeIndex(model, { entry.BoneName });
 				if (index >= 0 && static_cast<size_t>(index) < mask.size())
 				{
 					mask[static_cast<size_t>(index)] = std::clamp(entry.Weight, 0.0f, 1.0f);
-					if (layer.RecursiveMask)
+					if (recursive)
 					{
-						std::vector<size_t> stack;
-						stack.push_back(static_cast<size_t>(index));
+						std::vector<size_t> stack { static_cast<size_t>(index) };
 						while (!stack.empty())
 						{
 							const size_t cur = stack.back();
@@ -1385,7 +1649,7 @@ namespace World
 								if (model.Nodes[child].Parent == static_cast<int32_t>(cur) && child != cur)
 								{
 									bool explicitOverride = false;
-									for (const BoneMaskEntry& e : layer.BoneMask)
+									for (const BoneMaskEntry& e : entries)
 									{
 										if (FindNodeIndex(model, { e.BoneName }) == static_cast<int32_t>(child))
 										{
@@ -1402,8 +1666,79 @@ namespace World
 					}
 				}
 			}
-			finalPose = AnimPose::LayeredBlend(finalPose, layerPose, mask, weight);
+			return mask;
+		};
+
+		for (const AnimLayer& layer : m_Layers)
+		{
+			const float weight = layer.WeightParameter.empty()
+				? 1.0f
+				: std::clamp(GetFloat(layer.WeightParameter, 0.0f), 0.0f, 1.0f);
+			if (weight <= 0.0f)
+				continue;
+			AnimPose layerPose;
+			SampleClipStep(model, layer.ClipName, m_StateTime, true, layerPose);
+			const std::vector<float> mask = layer.BoneMask.empty() && !layer.IsAdditive
+				? std::vector<float>(finalPose.Joints.size(), 0.0f)
+				: buildMask(layer.BoneMask, layer.RecursiveMask, finalPose.Joints.size());
+			if (layer.IsAdditive)
+			{
+				AnimPose refPose;
+				const std::string& refClip = layer.ReferenceClipName.empty() ? layer.ClipName : layer.ReferenceClipName;
+				SampleClipStep(model, refClip, 0.0f, false, refPose);
+				const AnimPose additive = AnimPose::MakeAdditive(layerPose, refPose);
+				finalPose = AnimPose::ApplyAdditive(finalPose, additive, weight, &mask);
+			}
+			else
+			{
+				finalPose = AnimPose::LayeredBlend(finalPose, layerPose, mask, weight);
+			}
 		}
+
+		// Apply active AnimMontage dynamic one-shot overlay (BlendIn -> Hold -> BlendOut)
+		if (m_MontageActive && !m_Montage.ClipName.empty())
+		{
+			if (m_MontageDuration <= 1e-4f)
+			{
+				if (const Asset::WAnimationClipData* wc = ResolveClipAsset(m_Montage.ClipName))
+					m_MontageDuration = wc->Duration;
+				else if (const Asset::WModelAnimation* mc = FindClip(model, m_Montage.ClipName))
+					m_MontageDuration = mc->Duration;
+			}
+			float env = 1.0f;
+			if (m_Montage.BlendIn > 1e-4f && m_MontageTime < m_Montage.BlendIn)
+				env *= SmoothStep(0.0f, m_Montage.BlendIn, m_MontageTime);
+			if (m_MontageDuration > 1e-4f && m_Montage.BlendOut > 1e-4f)
+			{
+				const float rem = m_MontageDuration - m_MontageTime;
+				if (rem < m_Montage.BlendOut)
+					env *= SmoothStep(0.0f, m_Montage.BlendOut, std::max(0.0f, rem));
+			}
+			if (m_MontageStopping)
+				env *= (1.0f - SmoothStep(0.0f, std::max(m_MontageStopDuration, 1e-4f), m_MontageStopElapsed));
+			const float mWeight = std::clamp(m_Montage.Weight * env, 0.0f, 1.0f);
+			if (mWeight > 1e-4f)
+			{
+				AnimPose montagePose;
+				SampleClipStep(model, m_Montage.ClipName, m_MontageTime, false, montagePose);
+				const std::vector<float> mask = buildMask(m_Montage.BoneMask, m_Montage.RecursiveMask, finalPose.Joints.size());
+				if (m_Montage.IsAdditive)
+				{
+					AnimPose refPose;
+					const std::string& refClip = m_Montage.ReferenceClipName.empty() ? m_Montage.ClipName : m_Montage.ReferenceClipName;
+					SampleClipStep(model, refClip, 0.0f, false, refPose);
+					finalPose = AnimPose::ApplyAdditive(finalPose, AnimPose::MakeAdditive(montagePose, refPose), mWeight, &mask);
+				}
+				else
+				{
+					finalPose = AnimPose::LayeredBlend(finalPose, montagePose, mask, mWeight);
+				}
+			}
+		}
+
+		m_PrevPrevEvaluatedPose = m_PrevEvaluatedPose;
+		m_PrevEvaluatedPose = finalPose;
+		m_HasPrevEvaluatedPose = true;
 
 		outPose = std::move(finalPose);
 
@@ -1462,7 +1797,16 @@ namespace World
 	bool AnimGraph::BuildPalette(const Asset::WModelData& model, uint32_t skinIndex,
 		const AnimPose& pose, std::vector<glm::mat4>& outPalette) const
 	{
+		std::vector<glm::mat4> dummyNodeWorld;
+		return BuildPaletteAndNodeWorld(model, skinIndex, pose, outPalette, dummyNodeWorld);
+	}
+
+	bool AnimGraph::BuildPaletteAndNodeWorld(const Asset::WModelData& model, uint32_t skinIndex,
+		const AnimPose& pose, std::vector<glm::mat4>& outPalette,
+		std::vector<glm::mat4>& outNodeWorld) const
+	{
 		outPalette.clear();
+		outNodeWorld.clear();
 		if (static_cast<size_t>(skinIndex) >= model.Skins.size())
 			return false;
 		const Asset::WModelSkin& skin = model.Skins[skinIndex];
@@ -1470,7 +1814,7 @@ namespace World
 			return false;
 
 		const size_t nodeCount = model.Nodes.size();
-		const std::vector<glm::mat4> nodeWorld = ComputeNodeWorld(model, pose);
+		outNodeWorld = ComputeNodeWorld(model, pose);
 
 		glm::mat4 meshWorld(1.0f);
 		for (size_t index = 0; index < nodeCount; ++index)
@@ -1480,12 +1824,47 @@ namespace World
 				continue;
 			if (model.Meshes[static_cast<size_t>(meshIndex)].SkinIndex != static_cast<int32_t>(skinIndex))
 				continue;
-			meshWorld = nodeWorld[index];
+			meshWorld = outNodeWorld[index];
 			break;
 		}
 
-		outPalette = BuildJointMatrices(skin, nodeWorld, meshWorld);
+		outPalette = BuildJointMatrices(skin, outNodeWorld, meshWorld);
 		return !outPalette.empty();
+	}
+
+	void AnimGraph::PlayMontage(const AnimMontageRequest& request)
+	{
+		if (request.ClipName.empty())
+			return;
+		m_Montage = request;
+		m_MontageActive = true;
+		m_MontageStopping = false;
+		m_MontageTime = 0.0f;
+		m_MontageDuration = 0.0f;
+		if (const Asset::WAnimationClipData* wc = ResolveClipAsset(request.ClipName))
+			m_MontageDuration = wc->Duration;
+		m_MontageStopElapsed = 0.0f;
+	}
+
+	void AnimGraph::StopMontage(float blendOut)
+	{
+		if (!m_MontageActive)
+			return;
+		if (blendOut <= 1e-4f)
+		{
+			m_MontageActive = false;
+			m_MontageStopping = false;
+			return;
+		}
+		m_MontageStopping = true;
+		m_MontageStopElapsed = 0.0f;
+		m_MontageStopDuration = blendOut;
+	}
+
+	void AnimGraph::ConsumeTriggeredEvents(std::vector<std::pair<std::string, uint32_t>>& outEvents)
+	{
+		outEvents.swap(m_PendingEvents);
+		m_PendingEvents.clear();
 	}
 
 	bool AnimGraph::EvaluatePalette(const Asset::WModelData& model, uint32_t skinIndex,
@@ -1571,10 +1950,13 @@ namespace World
 					stream << "  sample: " << FormatFloat(sample.Point.x) << " " << FormatFloat(sample.Point.y)
 						<< " " << sample.ClipName << "\n";
 			}
+			if (!state.SyncGroup.empty())
+				stream << "  sync_group: " << state.SyncGroup << "\n";
 			for (const AnimTransition& transition : state.Transitions)
 			{
 				const std::string expression = Trim(transition.ConditionExpression);
-				stream << "  transition: " << transition.TargetState << " " << FormatFloat(transition.Duration)
+				stream << "  " << (transition.UseInertialization ? "transition_inertial: " : "transition: ")
+					<< transition.TargetState << " " << FormatFloat(transition.Duration)
 					<< (expression.empty() ? "\n" : " " + expression + "\n");
 			}
 		}
@@ -1592,6 +1974,10 @@ namespace World
 			stream << "\nlayer " << layer.Name << "\n";
 			stream << "  clip: " << layer.ClipName << "\n";
 			stream << "  weight: " << layer.WeightParameter << "\n";
+			if (layer.IsAdditive)
+				stream << "  additive: true\n";
+			if (!layer.ReferenceClipName.empty())
+				stream << "  reference: " << layer.ReferenceClipName << "\n";
 			stream << "  " << (layer.RecursiveMask ? "mask_recursive:" : "mask:");
 			for (size_t i = 0; i < layer.BoneMask.size(); ++i)
 			{
@@ -1752,7 +2138,9 @@ namespace World
 						WarnOnce("animgraph-bad-sample:" + value, "AnimGraph sample :" + value);
 					}
 				}
-				else if (key == "transition")
+				else if (key == "sync_group")
+					currentState->SyncGroup = value;
+				else if (key == "transition" || key == "transition_inertial")
 				{
 					const size_t firstSpace = value.find_first_of(" \t");
 					const size_t secondSpace = (firstSpace == std::string::npos)
@@ -1771,6 +2159,7 @@ namespace World
 						if (!ParseFloat(durationText, duration))
 							duration = 0.2f;
 						transition.Duration = duration;
+						transition.UseInertialization = (key == "transition_inertial");
 						if (secondSpace != std::string::npos)
 							transition.ConditionExpression = Trim(value.substr(secondSpace + 1));
 						currentState->Transitions.push_back(transition);
@@ -1789,6 +2178,14 @@ namespace World
 					currentLayer->ClipName = value;
 				else if (key == "weight")
 					currentLayer->WeightParameter = value;
+				else if (key == "additive")
+				{
+					bool addFlag = false;
+					if (ParseBool(value, addFlag))
+						currentLayer->IsAdditive = addFlag;
+				}
+				else if (key == "reference")
+					currentLayer->ReferenceClipName = value;
 				else if (key == "mask" || key == "mask_recursive")
 				{
 					if (key == "mask_recursive")

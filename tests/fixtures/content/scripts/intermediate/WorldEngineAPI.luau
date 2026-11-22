@@ -2506,6 +2506,18 @@ function ui:floatingText2D(worldX, worldY, text, colorHex, duration, fontSize) e
 ---@return boolean
 function ui:trail2D(pointsTable, width, colorHex) end
 
+-- Component fields are exposed through Entity:GetComponent("AimIkComponent"); there is no runtime global named AimIkComponent.
+---@class AimIkComponent
+---@field AimBone string
+---@field SpineChainLength number
+---@field Enabled number
+---@field MaxPitchDeg number
+---@field SmoothSpeed number
+---@field TargetEntityUuid number
+---@field TargetWorldPos vec3
+---@field Weight number
+---@field MaxYawDeg number
+
 -- Component fields are exposed through Entity:GetComponent("AmbientLightComponent"); there is no runtime global named AmbientLightComponent.
 ---@class AmbientLightComponent
 ---@field Intensity number
@@ -2592,6 +2604,18 @@ function ui:trail2D(pointsTable, width, colorHex) end
 ---@field AutoDeformTerrain number
 ---@field BoundsHeight number
 ---@field GenerateOnPlay number
+
+-- Component fields are exposed through Entity:GetComponent("BoneSocketAttachmentComponent"); there is no runtime global named BoneSocketAttachmentComponent.
+---@class BoneSocketAttachmentComponent
+---@field Enabled number
+---@field InheritScale number
+---@field SocketOrBoneName string
+---@field LocalPositionOffset vec3
+---@field LocalRotationEulerDeg vec3
+---@field LocalScale vec3
+---@field TargetEntityUuid number
+---@field AttachedValid number
+---@field BlendWeight number
 
 -- Component fields are exposed through Entity:GetComponent("BoxCollider2DComponent"); there is no runtime global named BoxCollider2DComponent.
 ---@class BoxCollider2DComponent
@@ -2932,6 +2956,19 @@ function ui:trail2D(pointsTable, width, colorHex) end
 ---@field ShowBoundingSpheres number
 ---@field TriangleCount number read-only
 
+-- Component fields are exposed through Entity:GetComponent("MorphTargetComponent"); there is no runtime global named MorphTargetComponent.
+---@class MorphTargetComponent
+---@field ActiveChannelCount number
+---@field Enabled number
+---@field PackedIndices0 number
+---@field PackedIndices1 number
+---@field OverrideAnimation number
+---@field GlobalWeightScale number
+---@field ApplyToShadow number
+---@field BlendSpeed number
+---@field Weights0 vec4
+---@field Weights1 vec4
+
 -- Component fields are exposed through Entity:GetComponent("NavMeshAgentComponent"); there is no runtime global named NavMeshAgentComponent.
 ---@class NavMeshAgentComponent
 ---@field StoppingDistance number
@@ -3148,6 +3185,18 @@ function ui:trail2D(pointsTable, width, colorHex) end
 ---@field Speed number
 ---@field DisplayName string read-only
 
+-- Component fields are exposed through Entity:GetComponent("SequencerComponent"); there is no runtime global named SequencerComponent.
+---@class SequencerComponent
+---@field SequenceAsset string
+---@field AutoPlay number
+---@field Duration number
+---@field Loaded number
+---@field Loop number
+---@field Playing number
+---@field PlaybackSpeed number
+---@field CurrentTime number
+---@field ActiveTrackCount number
+
 -- Component fields are exposed through Entity:GetComponent("ShadowCaster2DComponent"); there is no runtime global named ShadowCaster2DComponent.
 ---@class ShadowCaster2DComponent
 ---@field ShapeType number
@@ -3166,6 +3215,7 @@ function ui:trail2D(pointsTable, width, colorHex) end
 ---@field Material string
 ---@field MeshIndex number
 ---@field Mesh string
+---@field SkinningMode number
 
 -- Component fields are exposed through Entity:GetComponent("SmartObjectComponent"); there is no runtime global named SmartObjectComponent.
 ---@class SmartObjectComponent
@@ -3215,6 +3265,22 @@ function ui:trail2D(pointsTable, width, colorHex) end
 ---@field Intensity number
 ---@field CastShadow number
 ---@field Range number
+
+-- Component fields are exposed through Entity:GetComponent("SpringBoneComponent"); there is no runtime global named SpringBoneComponent.
+---@class SpringBoneComponent
+---@field ActiveBoneCount number
+---@field MaxAngleDeg number
+---@field CollideWithBody number
+---@field ColliderRadius number
+---@field Damping number
+---@field ChainDepth number
+---@field Enabled number
+---@field GravityDir vec3
+---@field GravityScale number
+---@field RootBone string
+---@field LastTipSpeed number
+---@field Stiffness number
+---@field WindInfluence number
 
 -- Component fields are exposed through Entity:GetComponent("SpriteAnimatorComponent"); there is no runtime global named SpriteAnimatorComponent.
 ---@class SpriteAnimatorComponent
@@ -3440,6 +3506,8 @@ function ui:trail2D(pointsTable, width, colorHex) end
 
 ---Pure-ECS component name lookup table; provides autocomplete for ecs:Query / entity:GetComponent.
 ---@class Comp
+---@field AimIkComponent string Registered component type name "AimIkComponent".
+---@field AimIk string Short alias for "AimIkComponent".
 ---@field AmbientLightComponent string Registered component type name "AmbientLightComponent".
 ---@field AmbientLight string Short alias for "AmbientLightComponent".
 ---@field AnimGraphComponent string Registered component type name "AnimGraphComponent".
@@ -3458,6 +3526,8 @@ function ui:trail2D(pointsTable, width, colorHex) end
 ---@field BehaviorTree string Short alias for "BehaviorTreeComponent".
 ---@field BiomePCGComponent string Registered component type name "BiomePCGComponent".
 ---@field BiomePCG string Short alias for "BiomePCGComponent".
+---@field BoneSocketAttachmentComponent string Registered component type name "BoneSocketAttachmentComponent".
+---@field BoneSocketAttachment string Short alias for "BoneSocketAttachmentComponent".
 ---@field BoxCollider2DComponent string Registered component type name "BoxCollider2DComponent".
 ---@field BoxCollider2D string Short alias for "BoxCollider2DComponent".
 ---@field BoxCollider3DComponent string Registered component type name "BoxCollider3DComponent".
@@ -3528,6 +3598,8 @@ function ui:trail2D(pointsTable, width, colorHex) end
 ---@field MeshRenderer string Short alias for "MeshRendererComponent".
 ---@field MeshletComponent string Registered component type name "MeshletComponent".
 ---@field Meshlet string Short alias for "MeshletComponent".
+---@field MorphTargetComponent string Registered component type name "MorphTargetComponent".
+---@field MorphTarget string Short alias for "MorphTargetComponent".
 ---@field NavMeshAgentComponent string Registered component type name "NavMeshAgentComponent".
 ---@field NavMeshAgent string Short alias for "NavMeshAgentComponent".
 ---@field NavMeshAreaModifierComponent string Registered component type name "NavMeshAreaModifierComponent".
@@ -3570,6 +3642,8 @@ function ui:trail2D(pointsTable, width, colorHex) end
 ---@field RigidBody3D string Short alias for "RigidBody3DComponent".
 ---@field SampleDataComponent string Registered component type name "SampleDataComponent".
 ---@field SampleData string Short alias for "SampleDataComponent".
+---@field SequencerComponent string Registered component type name "SequencerComponent".
+---@field Sequencer string Short alias for "SequencerComponent".
 ---@field ShadowCaster2DComponent string Registered component type name "ShadowCaster2DComponent".
 ---@field ShadowCaster2D string Short alias for "ShadowCaster2DComponent".
 ---@field SkinnedMeshRendererComponent string Registered component type name "SkinnedMeshRendererComponent".
@@ -3584,6 +3658,8 @@ function ui:trail2D(pointsTable, width, colorHex) end
 ---@field Spline string Short alias for "SplineComponent".
 ---@field SpotLight3DComponent string Registered component type name "SpotLight3DComponent".
 ---@field SpotLight3D string Short alias for "SpotLight3DComponent".
+---@field SpringBoneComponent string Registered component type name "SpringBoneComponent".
+---@field SpringBone string Short alias for "SpringBoneComponent".
 ---@field SpriteAnimatorComponent string Registered component type name "SpriteAnimatorComponent".
 ---@field SpriteAnimator string Short alias for "SpriteAnimatorComponent".
 ---@field SpriteComponent string Registered component type name "SpriteComponent".

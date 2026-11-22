@@ -204,6 +204,78 @@ namespace
 		Asset::WModelSkin noJoints;
 		CHECK(BuildJointMatrices(noJoints, {}, identity).empty());
 	}
+
+	void DualQuaternionMatchesLBSForRigidBone()
+	{
+		using namespace World;
+		const glm::mat4 rot = glm::rotate(glm::mat4(1.0f), glm::radians(63.0f), glm::normalize(glm::vec3(0.3f, 0.8f, -0.5f)));
+		const glm::mat4 m = glm::translate(glm::mat4(1.0f), glm::vec3(1.5f, -2.25f, 4.0f)) * rot;
+		const GpuSkinBone bone = BuildGpuSkinBone(m, m);
+		const uint32_t joints[1] = { 0u };
+		const float weights[1] = { 1.0f };
+		const glm::vec3 pts[] = { { 0.0f, 0.0f, 0.0f }, { 1.0f, 0.25f, -0.75f }, { -0.4f, 2.0f, 0.8f } };
+		for (const glm::vec3& p : pts)
+		{
+			const glm::vec3 expected = glm::vec3(m * glm::vec4(p, 1.0f));
+			const glm::vec3 actual = SkinPointDualQuaternion(p, &bone, 1u, joints, weights, 1u);
+			CHECK(glm::length(actual - expected) < 1e-4f);
+		}
+	}
+
+	void DualQuaternionPreservesVolumeUnder180DegTwist()
+	{
+		using namespace World;
+		// Bone 0 at rest, Bone 1 twisted 180 degrees around X axis (classic candy-wrapper stress test)
+		const glm::mat4 m0(1.0f);
+		const glm::mat4 m1 = glm::rotate(glm::mat4(1.0f), glm::radians(180.0f), glm::vec3(1.0f, 0.0f, 0.0f));
+		const GpuSkinBone bones[2] = { BuildGpuSkinBone(m0, m0), BuildGpuSkinBone(m1, m1) };
+		const uint32_t joints[2] = { 0u, 1u };
+		const float weights[2] = { 0.5f, 0.5f };
+
+		const float radius = 0.25f;
+		const glm::vec3 p(0.5f, radius, 0.0f);
+
+		// Prove LBS collapses cross-section radius to 0
+		const glm::vec3 lbs = glm::vec3((m0 * 0.5f + m1 * 0.5f) * glm::vec4(p, 1.0f));
+		const float lbsRadius = std::hypot(lbs.y, lbs.z);
+		CHECK(lbsRadius < 1e-3f);
+
+		// Prove DQS strictly preserves cylindrical arm radius without volume collapse
+		const glm::vec3 dqs = SkinPointDualQuaternion(p, bones, 2u, joints, weights, 2u);
+		const float dqsRadius = std::hypot(dqs.y, dqs.z);
+		CHECK(std::fabs(dqsRadius - radius) < 1e-4f);
+		CHECK(std::fabs(dqs.x - p.x) < 1e-4f);
+	}
+
+	void MorphWeightAnimationSamplingIsAccurate()
+	{
+		using namespace World;
+		Asset::WModelAnimation anim;
+		anim.Name = "FacialTest";
+		anim.Duration = 2.0f;
+		Asset::WModelMorphAnimationChannel ch;
+		ch.TargetNode = 0u;
+		ch.TargetCount = 3u;
+		ch.Times = { 0.0f, 1.0f, 2.0f };
+		ch.Weights = {
+			0.0f, 0.0f, 0.2f,
+			1.0f, 0.5f, 0.8f,
+			0.2f, 1.0f, 0.0f
+		};
+		anim.MorphChannels.push_back(ch);
+
+		const std::vector<float> mid = SampleMorphWeights(anim, 0.5f, 3u);
+		CHECK(mid.size() == 3u);
+		CHECK(std::fabs(mid[0] - 0.5f) < 1e-5f);
+		CHECK(std::fabs(mid[1] - 0.25f) < 1e-5f);
+		CHECK(std::fabs(mid[2] - 0.5f) < 1e-5f);
+
+		const std::vector<float> end = SampleMorphWeights(anim, 2.5f, 3u);
+		CHECK(std::fabs(end[0] - 0.2f) < 1e-5f);
+		CHECK(std::fabs(end[1] - 1.0f) < 1e-5f);
+		CHECK(std::fabs(end[2] - 0.0f) < 1e-5f);
+	}
+
 }
 
 int main()
@@ -220,6 +292,9 @@ int main()
 				BuildJointMatricesAppliesMeshInverseAndBindPose },
 			{ "BuildJointMatrices follows JointNodes indirection + rejects out-of-range",
 				BuildJointMatricesUsesJointNodesIndirection },
+			{ "DualQuaternion matches LBS on rigid bone transform", DualQuaternionMatchesLBSForRigidBone },
+			{ "DualQuaternion preserves volume under 180-deg candy-wrapper twist", DualQuaternionPreservesVolumeUnder180DegTwist },
+			{ "SampleMorphWeights interpolates multi-target morph channels accurately", MorphWeightAnimationSamplingIsAccurate },
 		};
 		int failures = 0;
 		for (const auto& [name, test] : tests)

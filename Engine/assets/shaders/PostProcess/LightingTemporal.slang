@@ -55,6 +55,7 @@ struct VS_OUTPUT
 [[vk::binding(10, 0)]] Sampler2D u_VolumetricTexture;
 [[vk::binding(11, 0)]] Sampler2D u_AuxTexture0;   // History color
 [[vk::binding(12, 0)]] Sampler2D u_AuxTexture1;   // Previous depth (raw, linearZ)
+[[vk::binding(13, 0)]] Sampler2D u_VelocityTexture; // Dynamic/skinned per-pixel UV velocity (sentinel < -5 = static)
 
 [shader("vertex")]
 VS_OUTPUT VSMain(VS_INPUT input)
@@ -177,7 +178,10 @@ float4 PSTemporalIndirect(VS_OUTPUT input) : SV_Target0
     // Allow volumetric sky pixels (depth >= 0.99999) to reproject using far direction
     const float reprojectDepth = min(depth, 0.9999f);
     float expectedPrevZ = 1.0f;
-    const float2 prevUV = ReprojectToPrevUV(uv, reprojectDepth, expectedPrevZ);
+    const float2 staticPrevUV = ReprojectToPrevUV(uv, reprojectDepth, expectedPrevZ);
+    const float2 dynVel = u_VelocityTexture.Sample(uv).rg;
+    const bool hasDynVel = (dynVel.x > -5.0f && dynVel.y > -5.0f);
+    const float2 prevUV = hasDynVel ? (uv - dynVel) : staticPrevUV;
 
     if (prevUV.x < 0.0f || prevUV.x > 1.0f || prevUV.y < 0.0f || prevUV.y > 1.0f)
         return curr;
@@ -269,7 +273,9 @@ float4 PSTaaResolve(VS_OUTPUT input) : SV_Target0
     if (prevClosestUV.x < -0.5f || prevClosestUV.x > 1.5f || prevClosestUV.y < -0.5f || prevClosestUV.y > 1.5f)
         return float4(currCenter, 1.0f);
 
-    const float2 velocityUV = closestUV - prevClosestUV;
+    const float2 dynClosestVel = u_VelocityTexture.Sample(closestUV).rg;
+    const bool hasDynVel = (dynClosestVel.x > -5.0f && dynClosestVel.y > -5.0f);
+    const float2 velocityUV = hasDynVel ? dynClosestVel : (closestUV - prevClosestUV);
     const float2 prevUV = uv - velocityUV;
 
     if (prevUV.x < 0.0f || prevUV.x > 1.0f || prevUV.y < 0.0f || prevUV.y > 1.0f)

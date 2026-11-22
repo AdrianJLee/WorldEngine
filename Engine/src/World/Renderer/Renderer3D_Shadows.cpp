@@ -8,38 +8,135 @@ using namespace Renderer3DDetail;
 namespace Renderer3DDetail
 {
 
+void FillMaterialObjectUniforms(ObjectUniforms& uniforms, const MaterialDesc* desc,
+	const glm::vec4* fallbackColor, const MeshGpu& meshGpu, bool useDqs, uint8_t lodFadeByte)
+{
+	int32_t meshFlags = 0;
+	if (meshGpu.VertexExtBuffer && meshGpu.VertexCount > 0u)
+		meshFlags |= 1;
+	if (useDqs)
+		meshFlags |= 2;
+	if (meshGpu.HasSkin8)
+		meshFlags |= 4;
+	meshFlags |= (static_cast<int32_t>(lodFadeByte) << 8);
+
+	if (desc)
+	{
+		if (desc->BlendMode == MaterialBlendMode::Masked)
+			meshFlags |= 8;
+		meshFlags |= (static_cast<int32_t>(static_cast<uint8_t>(desc->ShadingModel) & 3u) << 4);
+		uniforms.BaseColor = desc->BaseColor;
+		uniforms.MetallicRoughness = {
+			desc->Metallic, desc->Roughness, desc->Subsurface, desc->Anisotropy };
+		uniforms.Emissive = {
+			desc->Emissive.x, desc->Emissive.y, desc->Emissive.z, desc->Sheen };
+		uniforms.Flags = {
+			desc->AlbedoTexture.empty() ? 0.0f : 1.0f,
+			desc->NormalTexture.empty() ? 0.0f : 1.0f,
+			desc->DoubleSided ? 1.0f : 0.0f,
+			NormalBc5Flag(desc) };
+		uniforms.MaterialEx0 = {
+			desc->ClearCoat, desc->ClearCoatRoughness, desc->HeightScale, desc->AlphaCutoff };
+		uniforms.SubsurfaceColor = {
+			desc->SubsurfaceColor.x, desc->SubsurfaceColor.y, desc->SubsurfaceColor.z, desc->OcclusionStrength };
+		uniforms.TexFlagsEx = {
+			desc->MetallicRoughnessTexture.empty() ? 0.0f : 1.0f,
+			desc->OcclusionTexture.empty() ? 0.0f : 1.0f,
+			desc->EmissiveTexture.empty() ? 0.0f : 1.0f,
+			desc->HeightTexture.empty() ? 0.0f : 1.0f };
+	}
+	else
+	{
+		uniforms.BaseColor = fallbackColor ? *fallbackColor : glm::vec4(1.0f);
+		uniforms.MetallicRoughness = { 0.0f, 0.5f, 0.0f, 0.0f };
+		uniforms.Emissive = { 0.0f, 0.0f, 0.0f, 0.0f };
+		uniforms.Flags = { 0.0f, 0.0f, fallbackColor ? 1.0f : 0.0f, 0.0f };
+		uniforms.MaterialEx0 = { 0.0f, 0.08f, 0.0f, 0.5f };
+		uniforms.SubsurfaceColor = { 1.0f, 0.86f, 0.72f, 1.0f };
+		uniforms.TexFlagsEx = { 0.0f, 0.0f, 0.0f, 0.0f };
+	}
+	uniforms.EntityId.z = meshFlags;
+	uniforms.EntityId.w = static_cast<int32_t>(meshGpu.VertexCount);
+}
+
+void WriteObjectUniformsEx(State& state, uint32_t slot, uint32_t index, const ObjectUniforms& uniforms,
+	Rhi::Handle<Rhi::Buffer>& buffer, Rhi::Handle<Rhi::DescriptorSet>& set,
+	const Rhi::Handle<Rhi::Buffer>& boneBuffer, const Rhi::Handle<Rhi::Buffer>& paramBuffer,
+	const MeshGpu* meshGpu, const MorphUniforms* morphUniforms)
+{
+	if (!buffer)
+	{
+		Rhi::BufferDesc uniformDesc;
+		uniformDesc.Size = sizeof(ObjectUniforms);
+		uniformDesc.Usage = Rhi::BufferUsageUniform;
+		uniformDesc.Memory = Rhi::MemoryHint::HostVisible;
+		uniformDesc.DebugName = "Renderer3D.ObjectUBO";
+		buffer = Renderer::GetDevice()->CreateBuffer(uniformDesc);
+	}
+	if (!set)
+		set = Renderer::GetDevice()->CreateDescriptorSet(state.ObjectLayout);
+	ObjectUniforms copy = uniforms;
+	if (&buffer >= &state.ShadowUniformBuffers[0][0] && &buffer <= &state.ShadowUniformBuffers[Renderer::FramesInFlight - 1][kObjectsPerFrame - 1])
+	{
+		copy.EntityId.y = static_cast<int32_t>(state.CurrentShadowCascade);
+	}
+	buffer->SetData(&copy, sizeof(copy));
+
+	Rhi::Handle<Rhi::Buffer> morphUbo = state.DefaultMorphUniformBuffer;
+	if (morphUniforms && morphUniforms->MorphInfo.x > 0u && index < kObjectsPerFrame)
+	{
+		Rhi::Handle<Rhi::Buffer>& slotMorphBuf = state.MorphUniformBuffers[slot % Renderer::FramesInFlight][index];
+		if (!slotMorphBuf)
+		{
+			Rhi::BufferDesc md;
+			md.Size = sizeof(MorphUniforms);
+			md.Usage = Rhi::BufferUsageUniform;
+			md.Memory = Rhi::MemoryHint::HostVisible;
+			md.DebugName = "Renderer3D.MorphUBO";
+			slotMorphBuf = Renderer::GetDevice()->CreateBuffer(md);
+		}
+		if (slotMorphBuf)
+		{
+			slotMorphBuf->SetData(morphUniforms, sizeof(MorphUniforms));
+			morphUbo = slotMorphBuf;
+		}
+	}
+
+	Rhi::DescriptorWrite write;
+	write.Binding = 1;
+	write.Type = Rhi::DescriptorType::UniformBuffer;
+	write.Buffer = buffer;
+
+	Rhi::DescriptorWrite bones;
+	bones.Binding = 3;
+	bones.Type = Rhi::DescriptorType::StorageBuffer;
+	bones.Buffer = boneBuffer ? boneBuffer : state.DefaultPaletteBuffer;
+
+	Rhi::DescriptorWrite params;
+	params.Binding = 4;
+	params.Type = Rhi::DescriptorType::UniformBuffer;
+	params.Buffer = paramBuffer ? paramBuffer : state.SurfaceDefaultParamBuffer;
+
+	Rhi::DescriptorWrite vertExt;
+	vertExt.Binding = 8;
+	vertExt.Type = Rhi::DescriptorType::StorageBuffer;
+	vertExt.Buffer = (meshGpu && meshGpu->VertexExtBuffer) ? meshGpu->VertexExtBuffer : state.DefaultVertexExtBuffer;
+
+	Rhi::DescriptorWrite morphDeltas;
+	morphDeltas.Binding = 9;
+	morphDeltas.Type = Rhi::DescriptorType::StorageBuffer;
+	morphDeltas.Buffer = (meshGpu && meshGpu->MorphDeltaBuffer) ? meshGpu->MorphDeltaBuffer : state.DefaultMorphDeltaBuffer;
+
+	Rhi::DescriptorWrite morphUboWrite;
+	morphUboWrite.Binding = 10;
+	morphUboWrite.Type = Rhi::DescriptorType::UniformBuffer;
+	morphUboWrite.Buffer = morphUbo;
+
+	set->Update({ write, bones, params, vertExt, morphDeltas, morphUboWrite });
+}
+
 void WriteObjectUniforms(State& state, uint32_t slot, uint32_t index, const ObjectUniforms& uniforms, Rhi::Handle<Rhi::Buffer>& buffer, Rhi::Handle<Rhi::DescriptorSet>& set, Rhi::Handle<Rhi::Buffer>& boneBuffer, const Rhi::Handle<Rhi::Buffer>& paramBuffer){
-			if (!buffer)
-			{
-				Rhi::BufferDesc uniformDesc;
-				uniformDesc.Size = sizeof(ObjectUniforms);
-				uniformDesc.Usage = Rhi::BufferUsageUniform;
-				uniformDesc.Memory = Rhi::MemoryHint::HostVisible;
-				uniformDesc.DebugName = "Renderer3D.ObjectUBO";
-				buffer = Renderer::GetDevice()->CreateBuffer(uniformDesc);
-			}
-			if (!set)
-				set = Renderer::GetDevice()->CreateDescriptorSet(state.ObjectLayout);
-			ObjectUniforms copy = uniforms;
-			if (&buffer >= &state.ShadowUniformBuffers[0][0] && &buffer <= &state.ShadowUniformBuffers[Renderer::FramesInFlight - 1][kObjectsPerFrame - 1])
-			{
-				copy.EntityId.y = static_cast<int32_t>(state.CurrentShadowCascade);
-			}
-			buffer->SetData(&copy, sizeof(copy));
-			Rhi::DescriptorWrite write;
-			write.Binding = 1;
-			write.Type = Rhi::DescriptorType::UniformBuffer;
-			write.Buffer = buffer;
-			Rhi::DescriptorWrite bones;
-			bones.Binding = 3;
-			bones.Type = Rhi::DescriptorType::UniformBuffer;
-			bones.Buffer = boneBuffer ? boneBuffer : state.DefaultPaletteBuffer;
-			Rhi::DescriptorWrite params;
-			params.Binding = 4;
-			params.Type = Rhi::DescriptorType::UniformBuffer;
-			params.Buffer = paramBuffer ? paramBuffer : state.SurfaceDefaultParamBuffer;
-			set->Update({ write, bones, params });
-			(void)slot; (void)index;
+			WriteObjectUniformsEx(state, slot, index, uniforms, buffer, set, boneBuffer, paramBuffer, nullptr, nullptr);
 		}
 
 
@@ -55,24 +152,29 @@ void WriteObjectUniforms(State& state, uint32_t slot, uint32_t index, const Obje
 		}
 
 
-void WriteBoneUniforms(State& state, uint32_t slot, const glm::mat4* palette, uint32_t paletteCount, Rhi::Handle<Rhi::Buffer>& buffer){
+void WriteBoneUniforms(State& state, uint32_t slot, const glm::mat4* palette, uint32_t paletteCount, Rhi::Handle<Rhi::Buffer>& buffer, const glm::mat4* prevPalette, uint32_t prevPaletteCount){
 			if (!buffer)
 			{
 				Rhi::BufferDesc desc;
 				desc.Size = sizeof(BoneUniforms);
-				desc.Usage = Rhi::BufferUsageUniform;
+				desc.Usage = Rhi::BufferUsageStorage;
 				desc.Memory = Rhi::MemoryHint::HostVisible;
-				desc.DebugName = "Renderer3D.BoneUBO";
+				desc.DebugName = "Renderer3D.BoneSSBO";
 				buffer = Renderer::GetDevice()->CreateBuffer(desc);
 			}
-			if (!buffer)
+			if (!buffer || !palette || paletteCount == 0u)
 				return;
-			BoneUniforms padded;
-			std::memcpy(padded.Bones, palette, static_cast<size_t>(paletteCount) * sizeof(glm::mat4));
-			const glm::mat4& last = palette[paletteCount - 1];
-			for (uint32_t bone = paletteCount; bone < Renderer3D::MaxBonePalette; ++bone)
-				padded.Bones[bone] = last;
-			buffer->SetData(&padded, sizeof(padded));
+			static thread_local std::vector<GpuSkinBone> packed(Renderer3D::MaxBonePalette);
+			const uint32_t clampedCount = std::min(paletteCount, Renderer3D::MaxBonePalette);
+			for (uint32_t bone = 0; bone < clampedCount; ++bone)
+			{
+				const glm::mat4& prevM = (prevPalette && bone < prevPaletteCount) ? prevPalette[bone] : palette[bone];
+				packed[bone] = BuildGpuSkinBone(palette[bone], prevM);
+			}
+			const GpuSkinBone& lastBone = packed[clampedCount - 1];
+			for (uint32_t bone = clampedCount; bone < Renderer3D::MaxBonePalette; ++bone)
+				packed[bone] = lastBone;
+			buffer->SetData(packed.data(), packed.size() * sizeof(GpuSkinBone));
 			(void)state; (void)slot;
 		}
 
@@ -137,17 +239,23 @@ uint32_t Renderer3D::ReloadShaders(std::string* error){
 		const Rhi::Handle<Rhi::Pipeline> oldShadow = state.ShadowPipeline;
 		const Rhi::Handle<Rhi::Pipeline> oldInstancedShadow = state.InstancedShadowPipeline;
 		const Rhi::Handle<Rhi::Pipeline> oldSkinned = state.SkinnedPipeline;
+		const Rhi::Handle<Rhi::Pipeline> oldSkinnedTransparent = state.SkinnedTransparentPipeline;
 		const Rhi::Handle<Rhi::Pipeline> oldSkinnedShadow = state.SkinnedShadowPipeline;
+		const Rhi::Handle<Rhi::Pipeline> oldVel = state.VelocityPipeline;
+		const Rhi::Handle<Rhi::Pipeline> oldVelSkinned = state.VelocitySkinnedPipeline;
 		state.Pipeline = pipelines.Solid;
 		state.InstancedPipeline = pipelines.Instanced;
 		state.TransparentPipeline = pipelines.Transparent;
 		state.ShadowPipeline = pipelines.Shadow;
 		state.InstancedShadowPipeline = pipelines.InstancedShadow;
 		state.SkinnedPipeline = pipelines.Skinned;
+		state.SkinnedTransparentPipeline = pipelines.SkinnedTransparent;
 		state.SkinnedShadowPipeline = pipelines.SkinnedShadow;
+		if (pipelines.Velocity) state.VelocityPipeline = pipelines.Velocity;
+		if (pipelines.VelocitySkinned) state.VelocitySkinnedPipeline = pipelines.VelocitySkinned;
 		Renderer::QueueRelease([oldSolid, oldInstanced, oldTransparent, oldShadow, oldInstancedShadow,
-			oldSkinned, oldSkinnedShadow]() {});
-		return 7;
+			oldSkinned, oldSkinnedTransparent, oldSkinnedShadow, oldVel, oldVelSkinned]() {});
+		return 8;
 	}
 
 
@@ -166,6 +274,8 @@ void Renderer3D::PurgeMeshGpu(const Mesh* mesh)
 	{
 		gpu.VertexBuffer = nullptr;
 		gpu.IndexBuffer = nullptr;
+		gpu.VertexExtBuffer = nullptr;
+		gpu.MorphDeltaBuffer = nullptr;
 		gpu.Owner.reset();
 	});
 }
@@ -204,8 +314,27 @@ void Renderer3D::Shutdown(){
 			buffer = nullptr;
 		state.InstanceCursor = 0;
 		state.SkinnedPipeline = nullptr;
+		state.SkinnedTransparentPipeline = nullptr;
 		state.SkinnedShadowPipeline = nullptr;
+		state.VelocityPipeline = nullptr;
+		state.VelocitySkinnedPipeline = nullptr;
+		state.VelocityPass = nullptr;
+		state.VelocityCameraLayout = nullptr;
+		for (auto& b : state.VelocityCameraBuffers) b = nullptr;
+		for (auto& ds : state.VelocityCameraSets) ds = nullptr;
+		for (auto& slot : state.VelocityUniformBuffers)
+			for (auto& b : slot) b = nullptr;
+		for (auto& slot : state.VelocityObjectSets)
+			for (auto& ds : slot) ds = nullptr;
+		state.VelocityObjectIndex = 0;
 		state.DefaultPaletteBuffer = nullptr;
+		state.DefaultVertexExtBuffer = nullptr;
+		state.DefaultMorphDeltaBuffer = nullptr;
+		state.DefaultMorphUniformBuffer = nullptr;
+		for (auto& slot : state.MorphUniformBuffers)
+			for (Rhi::Handle<Rhi::Buffer>& buffer : slot)
+				buffer = nullptr;
+		state.NextDraw = {};
 		for (auto& slot : state.PaletteBuffers)
 			for (Rhi::Handle<Rhi::Buffer>& buffer : slot)
 				buffer = nullptr;

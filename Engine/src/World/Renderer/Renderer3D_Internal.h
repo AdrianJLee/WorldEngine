@@ -9,6 +9,7 @@
 #include "World/Renderer/MaterialSurfaceRuntimeInternal.h"
 #include "World/RHI/Vulkan/VulkanResources.h"
 #include "World/Renderer/ShaderUtils.h"
+#include "World/Renderer/Skinning.h"
 
 #include <cstddef>
 #include <cstdlib>
@@ -44,16 +45,28 @@ using namespace Renderer3DDetail;
 			glm::vec4 Emissive { 0.0f };
 			glm::vec4 Flags { 0.0f };
 			glm::ivec4 EntityId { -1, 0, 0, 0 };
+			glm::vec4 MaterialEx0 { 0.0f, 0.08f, 0.0f, 0.5f };
+			glm::vec4 SubsurfaceColor { 1.0f, 0.86f, 0.72f, 1.0f };
+			glm::vec4 TexFlagsEx { 0.0f };
+			glm::mat4 PrevModel { 1.0f };
 		};
-		static_assert(sizeof(ObjectUniforms) == 144, "ObjectUniforms must match Renderer3D_Solid.slang");
+		static_assert(sizeof(ObjectUniforms) == 256, "ObjectUniforms must match Renderer3D_Solid.slang (256B)");
+
+		struct MorphUniforms
+		{
+			glm::uvec4 MorphInfo { 0u, 0u, 0u, 0u };
+			glm::vec4 Weights[16] {};
+		};
+		static_assert(sizeof(MorphUniforms) == 272, "MorphUniforms must be 272 bytes (std140)");
+		static_assert(offsetof(MorphUniforms, MorphInfo) == 0, "MorphUniforms.MorphInfo at 0");
+		static_assert(offsetof(MorphUniforms, Weights) == 16, "MorphUniforms.Weights at 16");
 
 		struct BoneUniforms
 		{
-			glm::mat4 Bones[Renderer3D::MaxBonePalette];
+			GpuSkinBone Bones[Renderer3D::MaxBonePalette];
 		};
-		static_assert(sizeof(BoneUniforms) == Renderer3D::MaxBonePalette * 64,
-			"BoneUniforms must be MaxBonePalette × mat4 (8KB)");
-		static_assert(sizeof(BoneUniforms) == 8192, "u_Bones[128] must be 8192 bytes");
+		static_assert(sizeof(BoneUniforms) == Renderer3D::MaxBonePalette * sizeof(GpuSkinBone),
+			"BoneUniforms SSBO must be MaxBonePalette x GpuSkinBone");
 
 		struct InstanceData
 		{
@@ -72,6 +85,10 @@ using namespace Renderer3DDetail;
 		static_assert(offsetof(ObjectUniforms, Emissive) == 96, "ObjectUniforms.Emissive at 96");
 		static_assert(offsetof(ObjectUniforms, Flags) == 112, "ObjectUniforms.Flags at 112 (x=albedo,y=normal,z=doubleSided,w=BC5)");
 		static_assert(offsetof(ObjectUniforms, EntityId) == 128, "ObjectUniforms.EntityId at 128 (SV_Target1 picking)");
+		static_assert(offsetof(ObjectUniforms, MaterialEx0) == 144, "ObjectUniforms.MaterialEx0 at 144");
+		static_assert(offsetof(ObjectUniforms, SubsurfaceColor) == 160, "ObjectUniforms.SubsurfaceColor at 160");
+		static_assert(offsetof(ObjectUniforms, TexFlagsEx) == 176, "ObjectUniforms.TexFlagsEx at 176");
+		static_assert(offsetof(ObjectUniforms, PrevModel) == 192, "ObjectUniforms.PrevModel at 192");
 
 		static_assert(offsetof(BoneUniforms, Bones) == 0, "BoneUniforms.Bones must start at 0 (set1 b3)");
 
@@ -88,8 +105,26 @@ using namespace Renderer3DDetail;
 		{
 			Rhi::Handle<Rhi::Buffer> VertexBuffer;
 			Rhi::Handle<Rhi::Buffer> IndexBuffer;
+			Rhi::Handle<Rhi::Buffer> VertexExtBuffer;
+			Rhi::Handle<Rhi::Buffer> MorphDeltaBuffer;
 			uint32_t IndexCount = 0;
+			uint32_t VertexCount = 0;
+			uint32_t MorphTargetCount = 0;
+			bool HasSkin8 = false;
 			Ref<Mesh> Owner;
+		};
+
+		struct NextDrawOptionsState
+		{
+			bool Active = false;
+			uint8_t SkinningMode = 0;
+			uint8_t LodFadeByte = 0;
+			uint32_t MorphWeightCount = 0;
+			float MorphWeights[Renderer3D::MaxMorphTargets] {};
+			bool HasPrevModel = false;
+			glm::mat4 PrevModel { 1.0f };
+			const glm::mat4* PrevPalette = nullptr;
+			uint32_t PrevPaletteCount = 0;
 		};
 
 		struct State
@@ -117,7 +152,22 @@ using namespace Renderer3DDetail;
 			Rhi::Handle<Rhi::Texture> LocalShadowColorTexture;
 			Rhi::Handle<Rhi::Pipeline> ShadowPipeline;
 			Rhi::Handle<Rhi::Pipeline> SkinnedPipeline;
+			Rhi::Handle<Rhi::Pipeline> SkinnedTransparentPipeline;
 			Rhi::Handle<Rhi::Pipeline> SkinnedShadowPipeline;
+			Rhi::Handle<Rhi::RenderPass> VelocityPass;
+			Rhi::Handle<Rhi::DescriptorSetLayout> VelocityCameraLayout;
+			Rhi::Handle<Rhi::Buffer> VelocityCameraBuffers[Renderer::FramesInFlight];
+			Rhi::Handle<Rhi::DescriptorSet> VelocityCameraSets[Renderer::FramesInFlight];
+			Rhi::Handle<Rhi::Pipeline> VelocityPipeline;
+			Rhi::Handle<Rhi::Pipeline> VelocitySkinnedPipeline;
+			Rhi::Handle<Rhi::Buffer> VelocityUniformBuffers[Renderer::FramesInFlight][kObjectsPerFrame];
+			Rhi::Handle<Rhi::DescriptorSet> VelocityObjectSets[Renderer::FramesInFlight][kObjectsPerFrame];
+			uint32_t VelocityObjectIndex = 0;
+			Rhi::Handle<Rhi::Buffer> DefaultVertexExtBuffer;
+			Rhi::Handle<Rhi::Buffer> DefaultMorphDeltaBuffer;
+			Rhi::Handle<Rhi::Buffer> DefaultMorphUniformBuffer;
+			Rhi::Handle<Rhi::Buffer> MorphUniformBuffers[Renderer::FramesInFlight][kObjectsPerFrame];
+			NextDrawOptionsState NextDraw;
 			Rhi::Handle<Rhi::Buffer> ShadowUniformBuffers[Renderer::FramesInFlight][kObjectsPerFrame];
 			Rhi::Handle<Rhi::DescriptorSet> ShadowObjectSets[Renderer::FramesInFlight][kObjectsPerFrame];
 			uint32_t ShadowObjectIndex = 0;
@@ -190,7 +240,10 @@ MeshVertexLayout WithInstanceBinding(const MeshVertexLayout& layout);
 			Rhi::Handle<Rhi::Pipeline> Shadow;
 			Rhi::Handle<Rhi::Pipeline> InstancedShadow;
 			Rhi::Handle<Rhi::Pipeline> Skinned;
+			Rhi::Handle<Rhi::Pipeline> SkinnedTransparent;
 			Rhi::Handle<Rhi::Pipeline> SkinnedShadow;
+			Rhi::Handle<Rhi::Pipeline> Velocity;
+			Rhi::Handle<Rhi::Pipeline> VelocitySkinned;
 		};
 bool CreateEnginePipelines(State& state, Rhi::FrontFace frontFace, Rhi::SampleCount sceneSamples, bool reload, EnginePipelineSet& out, std::string* error);
 
@@ -210,7 +263,16 @@ void WriteObjectUniforms(State& state, uint32_t slot, uint32_t index, const Obje
 
 void WriteObjectUniforms(State& state, uint32_t slot, uint32_t index, const ObjectUniforms& uniforms, Rhi::Handle<Rhi::Buffer>& buffer, Rhi::Handle<Rhi::DescriptorSet>& set);
 
-void WriteBoneUniforms(State& state, uint32_t slot, const glm::mat4* palette, uint32_t paletteCount, Rhi::Handle<Rhi::Buffer>& buffer);
+void WriteObjectUniformsEx(State& state, uint32_t slot, uint32_t index, const ObjectUniforms& uniforms,
+	Rhi::Handle<Rhi::Buffer>& buffer, Rhi::Handle<Rhi::DescriptorSet>& set,
+	const Rhi::Handle<Rhi::Buffer>& boneBuffer, const Rhi::Handle<Rhi::Buffer>& paramBuffer,
+	const MeshGpu* meshGpu, const MorphUniforms* morphUniforms);
+
+void FillMaterialObjectUniforms(ObjectUniforms& uniforms, const MaterialDesc* desc,
+	const glm::vec4* fallbackColor, const MeshGpu& meshGpu, bool useDqs, uint8_t lodFadeByte = 0);
+
+void WriteBoneUniforms(State& state, uint32_t slot, const glm::mat4* palette, uint32_t paletteCount,
+	Rhi::Handle<Rhi::Buffer>& buffer, const glm::mat4* prevPalette = nullptr, uint32_t prevPaletteCount = 0);
 
 void BindObject(State& state, uint32_t slot, uint32_t index, const MeshGpu& mesh, const Rhi::Handle<Rhi::Pipeline>& pipeline, const Rhi::Handle<Rhi::DescriptorSet>& objectSet, const Rhi::Handle<Rhi::DescriptorSet>& materialSet, uint32_t indexCount, uint32_t firstIndex);
 
@@ -241,6 +303,8 @@ float NormalBc5Flag(const MaterialDesc* desc);
 Rhi::Handle<Rhi::Sampler> TextureSamplerFor(const std::string& path, bool srgb, const Rhi::Handle<Rhi::Sampler>& shared);
 
 void FlushSurfaceUpdates(State& state);
+
+bool BuildMorphUniformsForDraw(const State& state, const MeshGpu& mesh, MorphUniforms& outMorph);
 
 void DrawSkinnedObject(State& state, const MeshGpu& mesh, const glm::mat4& transform, int32_t entityId, const glm::vec4* baseColor, const glm::mat4* palette, uint32_t paletteCount, uint32_t objectIndex, uint32_t paletteSlot, uint32_t indexCount, uint32_t firstIndex, const Rhi::Handle<Rhi::Pipeline>& pipeline, const Ref<Material>& material, uint32_t slot, bool shadow);
 

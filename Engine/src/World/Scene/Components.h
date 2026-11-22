@@ -569,11 +569,12 @@ namespace World
 		AssetRef Material;
 		int32_t MeshIndex = 0;
 		uint8_t CastShadow = 1;
-		uint8_t _Padding[11] { 0 };
+		uint8_t SkinningMode = 0; // 0 = Linear Blend Skinning (LBS), 1 = Dual Quaternion Skinning (DQS)
+		uint8_t _Padding[10] { 0 };
 
 		WE_SCHEMA_BODY(World, SkinnedMeshRendererComponent, Component)
 			WE_SCHEMA_META(Category("Rendering"),
-				Doc("Dynamic skinned mesh renderer driven by skeletal bone palette."))
+				Doc("Dynamic skinned mesh renderer driven by skeletal bone palette (up to 256 bones, LBS/DQS, 8 weights)."))
 			WE_FIELD(Mesh, Asset, Id(0x534B4D4553485041), Of("Model"),
 				Doc("Skinned model asset (.wmodel); required — this component draws nothing without it."));
 			WE_FIELD(MeshIndex, Int32, Id(0x534B4D4553484958), Default(0));
@@ -581,8 +582,301 @@ namespace World
 				Doc("Material asset (.wmat); empty = the model's own material slots."));
 			WE_FIELD(CastShadow, UInt8, Id(0x534B435354534844), Default(1),
 				Doc("Whether this skinned mesh casts dynamic shadows."));
+			WE_FIELD(SkinningMode, UInt8, Id(0x534B534B4E4D4F44), Range(0, 1), Default(0),
+				Doc("Skinning algorithm: 0 = Linear Blend (LBS), 1 = Dual Quaternion (DQS, preserves joint volume)."));
 		WE_SCHEMA_END
 	};
+
+	struct MorphTargetComponent
+	{
+		glm::vec4 Weights0 { 0.0f };             // 16B (offset 0: morph channels 0..3)
+		glm::vec4 Weights1 { 0.0f };             // 16B (offset 16: morph channels 4..7)
+		uint32_t PackedIndices0 { 0x03020100u }; // 4B  (offset 32: target indices for slots 0..3)
+		uint32_t PackedIndices1 { 0x07060504u }; // 4B  (offset 36: target indices for slots 4..7)
+		float GlobalWeightScale { 1.0f };        // 4B  (offset 40: multiplier on all morph target weights)
+		float BlendSpeed { 12.0f };              // 4B  (offset 44: smoothing speed 1/s, 0 = immediate)
+		uint8_t Enabled { 1 };                   // 1B  (offset 48)
+		uint8_t OverrideAnimation { 0 };         // 1B  (offset 49: 0=additive/fallback, 1=override clip weights)
+		uint8_t ApplyToShadow { 1 };             // 1B  (offset 50: deform shadow caster pass)
+		uint8_t ActiveChannelCount { 0 };        // 1B  (offset 51: runtime readback of active morph channels)
+		uint8_t _Padding[12] { 0 };              // 12B (offset 52..64)
+
+		float GetChannelWeight(uint32_t slot) const
+		{
+			if (slot < 4u) return Weights0[static_cast<int>(slot)];
+			if (slot < 8u) return Weights1[static_cast<int>(slot - 4u)];
+			return 0.0f;
+		}
+		void SetChannelWeight(uint32_t slot, float value)
+		{
+			if (slot < 4u) Weights0[static_cast<int>(slot)] = value;
+			else if (slot < 8u) Weights1[static_cast<int>(slot - 4u)] = value;
+		}
+		uint8_t GetChannelTargetIndex(uint32_t slot) const
+		{
+			if (slot < 4u) return static_cast<uint8_t>((PackedIndices0 >> (slot * 8u)) & 0xFFu);
+			if (slot < 8u) return static_cast<uint8_t>((PackedIndices1 >> ((slot - 4u) * 8u)) & 0xFFu);
+			return 0u;
+		}
+		void SetChannelTargetIndex(uint32_t slot, uint8_t targetIndex)
+		{
+			if (slot < 4u)
+			{
+				const uint32_t shift = slot * 8u;
+				PackedIndices0 = (PackedIndices0 & ~(0xFFu << shift)) | (static_cast<uint32_t>(targetIndex) << shift);
+			}
+			else if (slot < 8u)
+			{
+				const uint32_t shift = (slot - 4u) * 8u;
+				PackedIndices1 = (PackedIndices1 & ~(0xFFu << shift)) | (static_cast<uint32_t>(targetIndex) << shift);
+			}
+		}
+
+		WE_SCHEMA_BODY(World, MorphTargetComponent, Component)
+			WE_SCHEMA_META(Category("Animation"),
+				Doc("Real-time GPU Morph Target / BlendShape controller for facial expressions, lip-sync, and corrective shapes."))
+			WE_FIELD(Weights0, Vec4, Id(0x4D52504857475430),
+				Doc("Morph target weights for slots 0..3."));
+			WE_FIELD(Weights1, Vec4, Id(0x4D52504857475431),
+				Doc("Morph target weights for slots 4..7."));
+			WE_FIELD(PackedIndices0, UInt32, Id(0x4D52504849445830), Default(0x03020100u),
+				Doc("Packed uint8 morph target indices for slots 0..3."));
+			WE_FIELD(PackedIndices1, UInt32, Id(0x4D52504849445831), Default(0x07060504u),
+				Doc("Packed uint8 morph target indices for slots 4..7."));
+			WE_FIELD(GlobalWeightScale, Float, Id(0x4D5250485343414C), Range(0.0f, 4.0f), Default(1.0f),
+				Doc("Global multiplier applied to all morph target weights."));
+			WE_FIELD(BlendSpeed, Float, Id(0x4D52504853504544), Range(0.0f, 60.0f), Default(12.0f),
+				Doc("Weight smoothing speed (1/s); 0 = immediate snapping."));
+			WE_FIELD(Enabled, UInt8, Id(0x4D525048454E4142), Default(1),
+				Doc("Enable or disable morph target deformation."));
+			WE_FIELD(OverrideAnimation, UInt8, Id(0x4D5250484F565244), Default(0),
+				Doc("0 = combine with animated morph tracks, 1 = override animated morph tracks."));
+			WE_FIELD(ApplyToShadow, UInt8, Id(0x4D52504853484144), Default(1),
+				Doc("Whether morph deformation also applies during shadow depth passes."));
+			WE_FIELD(ActiveChannelCount, UInt8, Id(0x4D52504841435456), Default(0),
+				Doc("Runtime readback: number of non-zero morph targets active this frame."));
+		WE_SCHEMA_END
+	};
+	static_assert(sizeof(MorphTargetComponent) == 64, "MorphTargetComponent must be exactly 64 bytes");
+	static_assert(std::is_trivially_copyable_v<MorphTargetComponent>, "MorphTargetComponent must be trivially copyable");
+	static_assert(offsetof(MorphTargetComponent, Weights0) == 0, "MorphTargetComponent.Weights0 at 0");
+	static_assert(offsetof(MorphTargetComponent, Weights1) == 16, "MorphTargetComponent.Weights1 at 16");
+	static_assert(offsetof(MorphTargetComponent, PackedIndices0) == 32, "MorphTargetComponent.PackedIndices0 at 32");
+	static_assert(offsetof(MorphTargetComponent, PackedIndices1) == 36, "MorphTargetComponent.PackedIndices1 at 36");
+	static_assert(offsetof(MorphTargetComponent, GlobalWeightScale) == 40, "MorphTargetComponent.GlobalWeightScale at 40");
+	static_assert(offsetof(MorphTargetComponent, BlendSpeed) == 44, "MorphTargetComponent.BlendSpeed at 44");
+	static_assert(offsetof(MorphTargetComponent, Enabled) == 48, "MorphTargetComponent.Enabled at 48");
+	static_assert(offsetof(MorphTargetComponent, OverrideAnimation) == 49, "MorphTargetComponent.OverrideAnimation at 49");
+	static_assert(offsetof(MorphTargetComponent, ApplyToShadow) == 50, "MorphTargetComponent.ApplyToShadow at 50");
+	static_assert(offsetof(MorphTargetComponent, ActiveChannelCount) == 51, "MorphTargetComponent.ActiveChannelCount at 51");
+
+	struct BoneSocketAttachmentComponent
+	{
+		uint64_t TargetEntityUuid { 0 };            // 8B  (offset 0: target animated character entity UUID; 0 = parent entity)
+		NameId SocketOrBoneName;                    // 4B  (offset 8: skeleton socket name or bone node name, e.g. "Hand.R")
+		glm::vec3 LocalPositionOffset { 0.0f };     // 12B (offset 12: local translation offset in socket space)
+		glm::vec3 LocalRotationEulerDeg { 0.0f };   // 12B (offset 24: local Euler rotation offset in degrees)
+		glm::vec3 LocalScale { 1.0f };              // 12B (offset 36: local scale applied on attachment)
+		float BlendWeight { 1.0f };                 // 4B  (offset 48: blend weight [0..1] for smooth equip/drop)
+		uint8_t Enabled { 1 };                      // 1B  (offset 52)
+		uint8_t InheritScale { 1 };                 // 1B  (offset 53: whether to inherit bone/character scale)
+		uint8_t AttachedValid { 0 };                // 1B  (offset 54: runtime readback: 1 if bone/socket resolved)
+		uint8_t _Padding[9] { 0 };                  // 9B  (offset 55..64)
+
+		WE_SCHEMA_BODY(World, BoneSocketAttachmentComponent, Component)
+			WE_SCHEMA_META(Category("Animation"),
+				Doc("Attaches this entity (weapon, prop, VFX, camera) to a named SkeletonSocket or bone on an animated character."))
+			WE_FIELD(TargetEntityUuid, UInt64, Id(0x4253434B54475455), Default(0),
+				Doc("UUID of the target skinned entity (0 = use parent entity)."));
+			WE_FIELD(SocketOrBoneName, Name, Id(0x4253434B4E414D45),
+				Doc("SkeletonSocket name or bone node name on the target rig (e.g. Hand.R, Head, WeaponSocket)."));
+			WE_FIELD(LocalPositionOffset, Vec3, Id(0x4253434B504F534F),
+				Doc("Local position offset in socket/bone space (meters)."));
+			WE_FIELD(LocalRotationEulerDeg, Vec3, Id(0x4253434B524F544F),
+				Doc("Local Euler rotation offset in socket/bone space (degrees)."));
+			WE_FIELD(LocalScale, Vec3, Id(0x4253434B53434C4F),
+				Doc("Local scale applied to the attached entity."));
+			WE_FIELD(BlendWeight, Float, Id(0x4253434B57474854), Range(0.0f, 1.0f), Default(1.0f),
+				Doc("Attachment blend weight [0..1] for smooth weapon equip or release."));
+			WE_FIELD(Enabled, UInt8, Id(0x4253434B454E4142), Default(1),
+				Doc("Whether socket attachment tracking is active."));
+			WE_FIELD(InheritScale, UInt8, Id(0x4253434B494E4853), Default(1),
+				Doc("Whether to inherit the target bone/entity scale."));
+			WE_FIELD(AttachedValid, UInt8, Id(0x4253434B56414C44), Default(0),
+				Doc("Runtime readback: 1 when target bone/socket was resolved and applied."));
+		WE_SCHEMA_END
+	};
+	static_assert(sizeof(BoneSocketAttachmentComponent) == 64, "BoneSocketAttachmentComponent must be exactly 64 bytes");
+	static_assert(std::is_trivially_copyable_v<BoneSocketAttachmentComponent>, "BoneSocketAttachmentComponent must be trivially copyable");
+	static_assert(offsetof(BoneSocketAttachmentComponent, TargetEntityUuid) == 0, "BoneSocketAttachmentComponent.TargetEntityUuid at 0");
+	static_assert(offsetof(BoneSocketAttachmentComponent, SocketOrBoneName) == 8, "BoneSocketAttachmentComponent.SocketOrBoneName at 8");
+	static_assert(offsetof(BoneSocketAttachmentComponent, LocalPositionOffset) == 12, "BoneSocketAttachmentComponent.LocalPositionOffset at 12");
+	static_assert(offsetof(BoneSocketAttachmentComponent, LocalRotationEulerDeg) == 24, "BoneSocketAttachmentComponent.LocalRotationEulerDeg at 24");
+	static_assert(offsetof(BoneSocketAttachmentComponent, LocalScale) == 36, "BoneSocketAttachmentComponent.LocalScale at 36");
+	static_assert(offsetof(BoneSocketAttachmentComponent, BlendWeight) == 48, "BoneSocketAttachmentComponent.BlendWeight at 48");
+	static_assert(offsetof(BoneSocketAttachmentComponent, Enabled) == 52, "BoneSocketAttachmentComponent.Enabled at 52");
+	static_assert(offsetof(BoneSocketAttachmentComponent, InheritScale) == 53, "BoneSocketAttachmentComponent.InheritScale at 53");
+	static_assert(offsetof(BoneSocketAttachmentComponent, AttachedValid) == 54, "BoneSocketAttachmentComponent.AttachedValid at 54");
+
+	struct SpringBoneComponent
+	{
+		NameId RootBone;                            // 4B  (offset 0: root bone of secondary dynamics chain)
+		float Stiffness { 18.0f };                  // 4B  (offset 4: Hooke return stiffness)
+		float Damping { 0.85f };                    // 4B  (offset 8: velocity damping [0..1])
+		float GravityScale { 1.0f };                // 4B  (offset 12: gravity sag multiplier)
+		float WindInfluence { 0.6f };               // 4B  (offset 16: coupling to scene LocalWindComponent)
+		float MaxAngleDeg { 45.0f };                // 4B  (offset 20: cone angle limit per bone in degrees)
+		float ColliderRadius { 0.12f };             // 4B  (offset 24: body self-collision sphere radius in meters)
+		glm::vec3 GravityDir { 0.0f, -9.81f, 0.0f };// 12B (offset 28: world gravity vector)
+		uint8_t Enabled { 1 };                      // 1B  (offset 40)
+		uint8_t ChainDepth { 4 };                   // 1B  (offset 41: max child chain depth 1..16)
+		uint8_t ActiveBoneCount { 0 };              // 1B  (offset 42: runtime readback controlled bone count)
+		uint8_t CollideWithBody { 1 };              // 1B  (offset 43: prevent penetration through torso sphere)
+		float LastTipSpeed { 0.0f };                // 4B  (offset 44: runtime readback tip speed m/s)
+		uint8_t _Padding[16] { 0 };                 // 16B (offset 48..64)
+
+		WE_SCHEMA_BODY(World, SpringBoneComponent, Component)
+			WE_SCHEMA_META(Category("Animation"),
+				Doc("Secondary skeletal spring-chain physics (hair, cape, skirt, accessories) with gravity, wind coupling, and body collision."))
+			WE_FIELD(RootBone, Name, Id(0x53505242524F4F54),
+				Doc("Root bone name of the dynamic spring chain (e.g. Head, Cape_01, Ponytail)."));
+			WE_FIELD(Stiffness, Float, Id(0x5350524253544946), Range(0.0f, 200.0f), Default(18.0f),
+				Doc("Spring return stiffness pulling bones toward animated pose."));
+			WE_FIELD(Damping, Float, Id(0x5350524244414D50), Range(0.0f, 1.0f), Default(0.85f),
+				Doc("Velocity damping ratio [0..1] preventing endless oscillation."));
+			WE_FIELD(GravityScale, Float, Id(0x5350524247524156), Range(0.0f, 5.0f), Default(1.0f),
+				Doc("Gravity droop multiplier."));
+			WE_FIELD(WindInfluence, Float, Id(0x5350524257494E44), Range(0.0f, 5.0f), Default(0.6f),
+				Doc("Coupling weight to scene LocalWindComponent wind fields."));
+			WE_FIELD(MaxAngleDeg, Float, Id(0x53505242414E474C), Range(1.0f, 120.0f), Default(45.0f),
+				Doc("Maximum deflection angle from rest/animated direction per bone (degrees)."));
+			WE_FIELD(ColliderRadius, Float, Id(0x5350524243524144), Range(0.0f, 1.0f), Default(0.12f),
+				Doc("Collision avoidance sphere radius around character torso (meters)."));
+			WE_FIELD(GravityDir, Vec3, Id(0x5350524247444952),
+				Doc("World-space gravity acceleration vector (m/s^2)."));
+			WE_FIELD(Enabled, UInt8, Id(0x53505242454E4142), Default(1),
+				Doc("Enable or disable spring bone simulation."));
+			WE_FIELD(ChainDepth, UInt8, Id(0x5350524244505448), Range(1, 16), Default(4),
+				Doc("Maximum recursive bone chain depth below RootBone."));
+			WE_FIELD(ActiveBoneCount, UInt8, Id(0x5350524241435456), Default(0),
+				Doc("Runtime readback: number of simulated spring bones."));
+			WE_FIELD(CollideWithBody, UInt8, Id(0x53505242434F4C4C), Default(1),
+				Doc("Prevent spring chain tips from penetrating character torso collider."));
+			WE_FIELD(LastTipSpeed, Float, Id(0x5350524253504544), Default(0.0f),
+				Doc("Runtime readback: current tip velocity magnitude (m/s)."));
+		WE_SCHEMA_END
+	};
+	static_assert(sizeof(SpringBoneComponent) == 64, "SpringBoneComponent must be exactly 64 bytes");
+	static_assert(std::is_trivially_copyable_v<SpringBoneComponent>, "SpringBoneComponent must be trivially copyable");
+	static_assert(offsetof(SpringBoneComponent, RootBone) == 0, "SpringBoneComponent.RootBone at 0");
+	static_assert(offsetof(SpringBoneComponent, Stiffness) == 4, "SpringBoneComponent.Stiffness at 4");
+	static_assert(offsetof(SpringBoneComponent, Damping) == 8, "SpringBoneComponent.Damping at 8");
+	static_assert(offsetof(SpringBoneComponent, GravityScale) == 12, "SpringBoneComponent.GravityScale at 12");
+	static_assert(offsetof(SpringBoneComponent, WindInfluence) == 16, "SpringBoneComponent.WindInfluence at 16");
+	static_assert(offsetof(SpringBoneComponent, MaxAngleDeg) == 20, "SpringBoneComponent.MaxAngleDeg at 20");
+	static_assert(offsetof(SpringBoneComponent, ColliderRadius) == 24, "SpringBoneComponent.ColliderRadius at 24");
+	static_assert(offsetof(SpringBoneComponent, GravityDir) == 28, "SpringBoneComponent.GravityDir at 28");
+	static_assert(offsetof(SpringBoneComponent, Enabled) == 40, "SpringBoneComponent.Enabled at 40");
+	static_assert(offsetof(SpringBoneComponent, ChainDepth) == 41, "SpringBoneComponent.ChainDepth at 41");
+	static_assert(offsetof(SpringBoneComponent, ActiveBoneCount) == 42, "SpringBoneComponent.ActiveBoneCount at 42");
+	static_assert(offsetof(SpringBoneComponent, CollideWithBody) == 43, "SpringBoneComponent.CollideWithBody at 43");
+	static_assert(offsetof(SpringBoneComponent, LastTipSpeed) == 44, "SpringBoneComponent.LastTipSpeed at 44");
+
+	struct AimIkComponent
+	{
+		uint64_t TargetEntityUuid { 0 };            // 8B  (offset 0: optional look-at/aim target entity UUID)
+		glm::vec3 TargetWorldPos { 0.0f, 1.5f, 5.0f }; // 12B (offset 8: world target position when TargetEntityUuid==0)
+		NameId AimBone;                             // 4B  (offset 20: primary aim bone, e.g. Head or Spine2)
+		float Weight { 1.0f };                      // 4B  (offset 24: overall IK blend weight [0..1])
+		float MaxYawDeg { 70.0f };                  // 4B  (offset 28: anatomical horizontal yaw limit in degrees)
+		float MaxPitchDeg { 45.0f };                // 4B  (offset 32: anatomical vertical pitch limit in degrees)
+		float SmoothSpeed { 10.0f };                // 4B  (offset 36: exponential smoothing rate 1/s)
+		uint8_t Enabled { 1 };                      // 1B  (offset 40)
+		uint8_t SpineChainLength { 3 };             // 1B  (offset 41: hierarchical bone distribution count 1..5)
+		uint8_t _Padding[22] { 0 };                 // 22B (offset 42..64)
+
+		WE_SCHEMA_BODY(World, AimIkComponent, Component)
+			WE_SCHEMA_META(Category("Animation"),
+				Doc("Hierarchical Look-At / Aim IK solver distributing yaw/pitch across head, neck, and spine within anatomical limits."))
+			WE_FIELD(TargetEntityUuid, UInt64, Id(0x41494D4954475455), Default(0),
+				Doc("Optional target entity UUID to look/aim at (0 = use TargetWorldPos)."));
+			WE_FIELD(TargetWorldPos, Vec3, Id(0x41494D4954504F53),
+				Doc("World-space look-at/aim target point used when TargetEntityUuid is 0."));
+			WE_FIELD(AimBone, Name, Id(0x41494D49424F4E45),
+				Doc("Primary aiming bone (default Head if empty); parent spine bones share distributed rotation."));
+			WE_FIELD(Weight, Float, Id(0x41494D4957474854), Range(0.0f, 1.0f), Default(1.0f),
+				Doc("Overall Aim IK blend weight [0..1]."));
+			WE_FIELD(MaxYawDeg, Float, Id(0x41494D495941574C), Range(0.0f, 150.0f), Default(70.0f),
+				Doc("Maximum horizontal yaw rotation limit (degrees)."));
+			WE_FIELD(MaxPitchDeg, Float, Id(0x41494D4950544348), Range(0.0f, 89.0f), Default(45.0f),
+				Doc("Maximum vertical pitch rotation limit (degrees)."));
+			WE_FIELD(SmoothSpeed, Float, Id(0x41494D49534D5448), Range(0.0f, 60.0f), Default(10.0f),
+				Doc("Angular tracking smoothing speed (1/s; 0 = instant)."));
+			WE_FIELD(Enabled, UInt8, Id(0x41494D49454E4142), Default(1),
+				Doc("Enable or disable Aim/Look-At IK."));
+			WE_FIELD(SpineChainLength, UInt8, Id(0x41494D4943484E4C), Range(1, 5), Default(3),
+				Doc("Number of parent bones sharing the aim rotation (e.g. 3 = Head + Neck + Chest)."));
+		WE_SCHEMA_END
+	};
+	static_assert(sizeof(AimIkComponent) == 64, "AimIkComponent must be exactly 64 bytes");
+	static_assert(std::is_trivially_copyable_v<AimIkComponent>, "AimIkComponent must be trivially copyable");
+	static_assert(offsetof(AimIkComponent, TargetEntityUuid) == 0, "AimIkComponent.TargetEntityUuid at 0");
+	static_assert(offsetof(AimIkComponent, TargetWorldPos) == 8, "AimIkComponent.TargetWorldPos at 8");
+	static_assert(offsetof(AimIkComponent, AimBone) == 20, "AimIkComponent.AimBone at 20");
+	static_assert(offsetof(AimIkComponent, Weight) == 24, "AimIkComponent.Weight at 24");
+	static_assert(offsetof(AimIkComponent, MaxYawDeg) == 28, "AimIkComponent.MaxYawDeg at 28");
+	static_assert(offsetof(AimIkComponent, MaxPitchDeg) == 32, "AimIkComponent.MaxPitchDeg at 32");
+	static_assert(offsetof(AimIkComponent, SmoothSpeed) == 36, "AimIkComponent.SmoothSpeed at 36");
+	static_assert(offsetof(AimIkComponent, Enabled) == 40, "AimIkComponent.Enabled at 40");
+	static_assert(offsetof(AimIkComponent, SpineChainLength) == 41, "AimIkComponent.SpineChainLength at 41");
+
+	struct SequencerComponent
+	{
+		AssetRef SequenceAsset;                  // 16B (offset 0: .wseq cinematic timeline asset)
+		float CurrentTime { 0.0f };              // 4B  (offset 16: current timeline playhead in seconds)
+		float PlaybackSpeed { 1.0f };            // 4B  (offset 20: playback speed multiplier)
+		float Duration { 0.0f };                 // 4B  (offset 24: runtime readback sequence duration in seconds)
+		uint32_t ActiveTrackCount { 0 };         // 4B  (offset 28: runtime readback number of active tracks)
+		uint8_t Playing { 0 };                   // 1B  (offset 32: 1 = playing, 0 = paused/stopped)
+		uint8_t Loop { 0 };                      // 1B  (offset 33: loop sequence upon reaching Duration)
+		uint8_t AutoPlay { 1 };                  // 1B  (offset 34: auto-start when entering Play/Runtime)
+		uint8_t Loaded { 0 };                    // 1B  (offset 35: runtime readback: 1 if .wseq loaded)
+		uint8_t _Padding[28] { 0 };              // 28B (offset 36..64)
+
+		WE_SCHEMA_BODY(World, SequencerComponent, Component)
+			WE_SCHEMA_META(Category("Animation"),
+				Doc("Cinematic non-linear Sequencer player driving multi-track transforms, skeletal clips, morph targets, cameras, lights, and events (.wseq)."))
+			WE_FIELD(SequenceAsset, Asset, Id(0x5345515541535354), Of("Sequence"),
+				Doc("Reference to the .wseq cinematic sequence asset."));
+			WE_FIELD(CurrentTime, Float, Id(0x5345515554494D45), Range(0.0f, 3600.0f), Default(0.0f),
+				Doc("Current playhead time along the timeline (seconds)."));
+			WE_FIELD(PlaybackSpeed, Float, Id(0x5345515553504544), Range(0.0f, 10.0f), Default(1.0f),
+				Doc("Playback speed multiplier."));
+			WE_FIELD(Duration, Float, Id(0x5345515544555241), Default(0.0f),
+				Doc("Runtime readback: total duration of loaded sequence (seconds)."));
+			WE_FIELD(ActiveTrackCount, UInt32, Id(0x5345515554524B43), Default(0),
+				Doc("Runtime readback: count of active timeline tracks."));
+			WE_FIELD(Playing, UInt8, Id(0x53455155504C4159), Default(0),
+				Doc("Whether the sequence playhead is advancing."));
+			WE_FIELD(Loop, UInt8, Id(0x534551554C4F4F50), Default(0),
+				Doc("Loop playback when reaching the end."));
+			WE_FIELD(AutoPlay, UInt8, Id(0x534551554155544F), Default(1),
+				Doc("Automatically start playback on Runtime/Play start."));
+			WE_FIELD(Loaded, UInt8, Id(0x534551554C4F4144), Default(0),
+				Doc("Runtime readback: 1 when the .wseq asset is successfully loaded."));
+		WE_SCHEMA_END
+	};
+	static_assert(sizeof(SequencerComponent) == 64, "SequencerComponent must be exactly 64 bytes");
+	static_assert(std::is_trivially_copyable_v<SequencerComponent>, "SequencerComponent must be trivially copyable");
+	static_assert(offsetof(SequencerComponent, SequenceAsset) == 0, "SequencerComponent.SequenceAsset at 0");
+	static_assert(offsetof(SequencerComponent, CurrentTime) == 16, "SequencerComponent.CurrentTime at 16");
+	static_assert(offsetof(SequencerComponent, PlaybackSpeed) == 20, "SequencerComponent.PlaybackSpeed at 20");
+	static_assert(offsetof(SequencerComponent, Duration) == 24, "SequencerComponent.Duration at 24");
+	static_assert(offsetof(SequencerComponent, ActiveTrackCount) == 28, "SequencerComponent.ActiveTrackCount at 28");
+	static_assert(offsetof(SequencerComponent, Playing) == 32, "SequencerComponent.Playing at 32");
+	static_assert(offsetof(SequencerComponent, Loop) == 33, "SequencerComponent.Loop at 33");
+	static_assert(offsetof(SequencerComponent, AutoPlay) == 34, "SequencerComponent.AutoPlay at 34");
+	static_assert(offsetof(SequencerComponent, Loaded) == 35, "SequencerComponent.Loaded at 35");
 
 	struct AnimationPlayerComponent
 	{

@@ -1,7 +1,9 @@
 #pragma once
 
 #include "World/Core/Export.h"
+#include "World/RHI/Rhi.h"
 #include <glm/glm.hpp>
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
@@ -20,7 +22,27 @@ namespace World
 		glm::vec3 BoundingCenter { 0.0f };
 		float BoundingRadius { 0.0f };
 		glm::vec3 ConeAxis { 0.0f, 1.0f, 0.0f };
-		float ConeCutoff { 1.0f };
+		float ConeCutoff { 1.0f }; // min cos(angle) between face normals and ConeAxis
+	};
+
+	// std430 GPU Meshlet cluster descriptor matching Engine/assets/shaders/MeshletCull.slang (48 bytes)
+	struct GpuMeshlet
+	{
+		glm::vec4 BoundingSphere { 0.0f }; // xyz=local center, w=local radius
+		glm::vec4 NormalCone { 0.0f, 1.0f, 0.0f, 1.0f }; // xyz=axis, w=sin(halfAngle) (>=1 disables backface cull)
+		glm::uvec4 Ranges { 0u }; // x=indexOffset, y=indexCount, z=vertexOffset, w=vertexCount
+	};
+	static_assert(sizeof(GpuMeshlet) == 48, "GpuMeshlet must be 48 bytes (std430 SSBO parity)");
+	static_assert(offsetof(GpuMeshlet, BoundingSphere) == 0, "GpuMeshlet.BoundingSphere at 0");
+	static_assert(offsetof(GpuMeshlet, NormalCone) == 16, "GpuMeshlet.NormalCone at 16");
+	static_assert(offsetof(GpuMeshlet, Ranges) == 32, "GpuMeshlet.Ranges at 32");
+
+	struct MeshletCullStats
+	{
+		uint32_t TotalClusters = 0;
+		uint32_t VisibleClusters = 0;
+		uint32_t FrustumCulledClusters = 0;
+		uint32_t ConeCulledClusters = 0;
 	};
 
 	class WLD_API MeshletBuilder
@@ -35,6 +57,50 @@ namespace World
 			uint32_t maxVertices = kMaxMeshletVertices,
 			uint32_t maxTriangles = kMaxMeshletTriangles);
 
+		static void BuildGpuMeshlets(
+			const std::vector<glm::vec3>& inVertices,
+			const std::vector<uint32_t>& inIndices,
+			std::vector<GpuMeshlet>& outGpuMeshlets,
+			std::vector<uint32_t>& outClusteredIndices,
+			uint32_t maxVertices = kMaxMeshletVertices,
+			uint32_t maxTriangles = kMaxMeshletTriangles);
+
+		static MeshletCullStats CullMeshletsCpu(
+			const std::vector<GpuMeshlet>& meshlets,
+			const glm::mat4& modelMatrix,
+			const glm::vec4 frustumPlanes[6],
+			const glm::vec3& cameraWorldPos,
+			std::vector<uint32_t>& outVisibleIndices,
+			bool enableFrustumCull = true,
+			bool enableConeCull = true);
+
 		static glm::vec4 GetMeshletDebugColor(uint32_t meshletIndex);
+	};
+
+	class WLD_API GpuMeshletCuller
+	{
+	public:
+		bool Init(const Rhi::Handle<Rhi::Device>& device);
+		void Shutdown();
+		bool IsReady() const { return m_Pipeline != nullptr; }
+
+		bool Dispatch(
+			const Rhi::Handle<Rhi::CommandBuffer>& cmd,
+			const Rhi::Handle<Rhi::Buffer>& meshletSsbo,
+			uint32_t meshletCount,
+			const glm::mat4& modelMatrix,
+			const glm::vec4 frustumPlanes[6],
+			const glm::vec3& cameraWorldPos,
+			const Rhi::Handle<Rhi::Buffer>& outVisibleIndicesSsbo,
+			const Rhi::Handle<Rhi::Buffer>& outStatsSsbo,
+			bool enableFrustumCull = true,
+			bool enableConeCull = true);
+
+	private:
+		Rhi::Handle<Rhi::Device> m_Device;
+		Rhi::Handle<Rhi::DescriptorSetLayout> m_Layout;
+		Rhi::Handle<Rhi::Pipeline> m_Pipeline;
+		Rhi::Handle<Rhi::Buffer> m_UniformBuffer;
+		Rhi::Handle<Rhi::DescriptorSet> m_DescriptorSet;
 	};
 }

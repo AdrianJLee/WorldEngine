@@ -1,5 +1,6 @@
 #include "wldpch.h"
 #include "World/Renderer/MeshletBuilder.h"
+#include "World/Renderer/ShaderUtils.h"
 
 #include <algorithm>
 #include <cmath>
@@ -27,13 +28,58 @@ namespace World
 		const uint32_t maxV = std::clamp(maxVertices, 8u, kMaxMeshletVertices);
 		const uint32_t maxT = std::clamp(maxTriangles, 4u, kMaxMeshletTriangles);
 
+		// Precompute per-triangle centroid, unit face normal, and vertex->triangle CSR adjacency
+		std::vector<glm::vec3> triCenters(totalTriangles, glm::vec3(0.0f));
+		std::vector<glm::vec3> triNormals(totalTriangles, glm::vec3(0.0f, 1.0f, 0.0f));
+		std::vector<uint32_t> vertTriCount(inVertices.size(), 0u);
+		for (size_t t = 0; t < totalTriangles; ++t)
+		{
+			const uint32_t i0 = inIndices[t * 3 + 0];
+			const uint32_t i1 = inIndices[t * 3 + 1];
+			const uint32_t i2 = inIndices[t * 3 + 2];
+			if (i0 >= inVertices.size() || i1 >= inVertices.size() || i2 >= inVertices.size())
+				continue;
+			const glm::vec3& p0 = inVertices[i0];
+			const glm::vec3& p1 = inVertices[i1];
+			const glm::vec3& p2 = inVertices[i2];
+			triCenters[t] = (p0 + p1 + p2) * (1.0f / 3.0f);
+			const glm::vec3 fn = glm::cross(p1 - p0, p2 - p0);
+			const float fnLen = glm::length(fn);
+			triNormals[t] = fnLen > 1e-6f ? (fn / fnLen) : glm::vec3(0.0f, 1.0f, 0.0f);
+			++vertTriCount[i0];
+			++vertTriCount[i1];
+			++vertTriCount[i2];
+		}
+
+		std::vector<uint32_t> vertTriOffset(inVertices.size() + 1u, 0u);
+		for (size_t v = 0; v < inVertices.size(); ++v)
+			vertTriOffset[v + 1u] = vertTriOffset[v] + vertTriCount[v];
+		std::vector<uint32_t> vertTris(vertTriOffset.back(), 0u);
+		std::vector<uint32_t> writeCursor = vertTriOffset;
+		for (size_t t = 0; t < totalTriangles; ++t)
+		{
+			const uint32_t i0 = inIndices[t * 3 + 0];
+			const uint32_t i1 = inIndices[t * 3 + 1];
+			const uint32_t i2 = inIndices[t * 3 + 2];
+			if (i0 >= inVertices.size() || i1 >= inVertices.size() || i2 >= inVertices.size())
+				continue;
+			vertTris[writeCursor[i0]++] = static_cast<uint32_t>(t);
+			vertTris[writeCursor[i1]++] = static_cast<uint32_t>(t);
+			vertTris[writeCursor[i2]++] = static_cast<uint32_t>(t);
+		}
+
+		std::vector<uint8_t> emitted(totalTriangles, 0u);
+		std::vector<int32_t> vertInCluster(inVertices.size(), -1);
+		std::vector<uint32_t> currentVerts;
+		std::vector<uint8_t> currentTris;
+		std::vector<uint32_t> frontier;
+		std::vector<uint8_t> inFrontier(totalTriangles, 0u);
+		currentVerts.reserve(maxV);
+		currentTris.reserve(maxT * 3u);
+
 		Meshlet currentMeshlet;
 		currentMeshlet.VertexOffset = 0;
 		currentMeshlet.TriangleOffset = 0;
-
-		std::unordered_map<uint32_t, uint8_t> localVertexMap;
-		std::vector<uint32_t> currentVerts;
-		std::vector<uint8_t> currentTris;
 
 		auto FlushMeshlet = [&]()
 		{
@@ -41,7 +87,7 @@ namespace World
 				return;
 
 			currentMeshlet.VertexCount = static_cast<uint32_t>(currentVerts.size());
-			currentMeshlet.TriangleCount = static_cast<uint32_t>(currentTris.size() / 3);
+			currentMeshlet.TriangleCount = static_cast<uint32_t>(currentTris.size() / 3u);
 
 			glm::vec3 center(0.0f);
 			for (uint32_t vi : currentVerts)
@@ -52,91 +98,151 @@ namespace World
 			float radius = 0.0f;
 			for (uint32_t vi : currentVerts)
 				radius = std::max(radius, glm::distance(inVertices[vi], center));
-
 			currentMeshlet.BoundingCenter = center;
 			currentMeshlet.BoundingRadius = radius;
 
 			glm::vec3 avgNormal(0.0f);
-			for (size_t t = 0; t < currentTris.size(); t += 3)
+			for (size_t t = 0; t < currentTris.size(); t += 3u)
 			{
 				const glm::vec3& v0 = inVertices[currentVerts[currentTris[t]]];
-				const glm::vec3& v1 = inVertices[currentVerts[currentTris[t + 1]]];
-				const glm::vec3& v2 = inVertices[currentVerts[currentTris[t + 2]]];
+				const glm::vec3& v1 = inVertices[currentVerts[currentTris[t + 1u]]];
+				const glm::vec3& v2 = inVertices[currentVerts[currentTris[t + 2u]]];
 				const glm::vec3 fn = glm::cross(v1 - v0, v2 - v0);
-				if (glm::length(fn) > 1e-4f)
-					avgNormal += glm::normalize(fn);
+				const float len = glm::length(fn);
+				if (len > 1e-6f)
+					avgNormal += fn / len;
 			}
-
-			if (glm::length(avgNormal) > 1e-4f)
-				currentMeshlet.ConeAxis = glm::normalize(avgNormal);
-			else
-				currentMeshlet.ConeAxis = glm::vec3(0.0f, 1.0f, 0.0f);
+			const float avgLen = glm::length(avgNormal);
+			currentMeshlet.ConeAxis = (avgLen > 1e-6f) ? (avgNormal / avgLen) : glm::vec3(0.0f, 1.0f, 0.0f);
 
 			float minCos = 1.0f;
-			for (size_t t = 0; t < currentTris.size(); t += 3)
+			for (size_t t = 0; t < currentTris.size(); t += 3u)
 			{
 				const glm::vec3& v0 = inVertices[currentVerts[currentTris[t]]];
-				const glm::vec3& v1 = inVertices[currentVerts[currentTris[t + 1]]];
-				const glm::vec3& v2 = inVertices[currentVerts[currentTris[t + 2]]];
+				const glm::vec3& v1 = inVertices[currentVerts[currentTris[t + 1u]]];
+				const glm::vec3& v2 = inVertices[currentVerts[currentTris[t + 2u]]];
 				const glm::vec3 fn = glm::cross(v1 - v0, v2 - v0);
-				if (glm::length(fn) > 1e-4f)
-					minCos = std::min(minCos, glm::dot(glm::normalize(fn), currentMeshlet.ConeAxis));
+				const float len = glm::length(fn);
+				if (len > 1e-6f)
+					minCos = std::min(minCos, glm::dot(fn / len, currentMeshlet.ConeAxis));
 			}
 			currentMeshlet.ConeCutoff = std::clamp(minCos, -1.0f, 1.0f);
 
 			outMeshlets.push_back(currentMeshlet);
-
 			currentMeshlet.VertexOffset += static_cast<uint32_t>(currentVerts.size());
 			currentMeshlet.TriangleOffset += static_cast<uint32_t>(currentTris.size());
 
+			for (uint32_t vi : currentVerts)
+				vertInCluster[vi] = -1;
+			for (uint32_t ft : frontier)
+				inFrontier[ft] = 0u;
 			currentVerts.clear();
 			currentTris.clear();
-			localVertexMap.clear();
+			frontier.clear();
 		};
 
-		for (size_t t = 0; t < totalTriangles; ++t)
+		size_t seedCursor = 0;
+		size_t emittedCount = 0;
+		while (emittedCount < totalTriangles)
 		{
-			const uint32_t i0 = inIndices[t * 3 + 0];
-			const uint32_t i1 = inIndices[t * 3 + 1];
-			const uint32_t i2 = inIndices[t * 3 + 2];
+			while (seedCursor < totalTriangles && emitted[seedCursor])
+				++seedCursor;
+			if (seedCursor >= totalTriangles)
+				break;
 
-			uint32_t extraVertices = 0;
-			if (localVertexMap.find(i0) == localVertexMap.end()) ++extraVertices;
-			if (localVertexMap.find(i1) == localVertexMap.end()) ++extraVertices;
-			if (localVertexMap.find(i2) == localVertexMap.end()) ++extraVertices;
+			glm::vec3 clusterCenterSum(0.0f);
+			glm::vec3 clusterNormalSum(0.0f);
+			uint32_t clusterTriCount = 0;
 
-			if (currentVerts.size() + extraVertices > maxV || (currentTris.size() / 3) + 1 > maxT)
+			auto addTriangle = [&](uint32_t triIdx)
 			{
-				FlushMeshlet();
-			}
-
-			auto GetOrAdd = [&](uint32_t globalIdx) -> uint8_t
-			{
-				auto it = localVertexMap.find(globalIdx);
-				if (it != localVertexMap.end())
-					return it->second;
-
-				const uint8_t localIdx = static_cast<uint8_t>(currentVerts.size());
-				localVertexMap[globalIdx] = localIdx;
-				currentVerts.push_back(globalIdx);
-				outMeshletVertices.push_back(globalIdx);
-				return localIdx;
+				emitted[triIdx] = 1u;
+				++emittedCount;
+				const uint32_t idx[3] = {
+					inIndices[triIdx * 3u + 0u],
+					inIndices[triIdx * 3u + 1u],
+					inIndices[triIdx * 3u + 2u]
+				};
+				for (int k = 0; k < 3; ++k)
+				{
+					const uint32_t gv = idx[k];
+					if (vertInCluster[gv] < 0)
+					{
+						const uint8_t lv = static_cast<uint8_t>(currentVerts.size());
+						vertInCluster[gv] = static_cast<int32_t>(lv);
+						currentVerts.push_back(gv);
+						outMeshletVertices.push_back(gv);
+						for (uint32_t a = vertTriOffset[gv]; a < vertTriOffset[gv + 1u]; ++a)
+						{
+							const uint32_t nb = vertTris[a];
+							if (!emitted[nb] && !inFrontier[nb])
+							{
+								inFrontier[nb] = 1u;
+								frontier.push_back(nb);
+							}
+						}
+					}
+					const uint8_t lv = static_cast<uint8_t>(vertInCluster[gv]);
+					currentTris.push_back(lv);
+					outMeshletTriangles.push_back(lv);
+				}
+				clusterCenterSum += triCenters[triIdx];
+				clusterNormalSum += triNormals[triIdx];
+				++clusterTriCount;
 			};
 
-			const uint8_t l0 = GetOrAdd(i0);
-			const uint8_t l1 = GetOrAdd(i1);
-			const uint8_t l2 = GetOrAdd(i2);
+			addTriangle(static_cast<uint32_t>(seedCursor));
 
-			currentTris.push_back(l0);
-			currentTris.push_back(l1);
-			currentTris.push_back(l2);
+			while (clusterTriCount < maxT && !frontier.empty())
+			{
+				const glm::vec3 curCenter = clusterCenterSum / static_cast<float>(clusterTriCount);
+				const float nLen = glm::length(clusterNormalSum);
+				const glm::vec3 curNormal = nLen > 1e-6f ? (clusterNormalSum / nLen) : glm::vec3(0.0f, 1.0f, 0.0f);
 
-			outMeshletTriangles.push_back(l0);
-			outMeshletTriangles.push_back(l1);
-			outMeshletTriangles.push_back(l2);
+				int32_t bestFrontierSlot = -1;
+				float bestScore = -1e30f;
+
+				for (size_t fi = 0; fi < frontier.size(); ++fi)
+				{
+					const uint32_t cand = frontier[fi];
+					if (emitted[cand]) continue;
+					const uint32_t c0 = inIndices[cand * 3u + 0u];
+					const uint32_t c1 = inIndices[cand * 3u + 1u];
+					const uint32_t c2 = inIndices[cand * 3u + 2u];
+					uint32_t extraV = 0u;
+					if (vertInCluster[c0] < 0) ++extraV;
+					if (vertInCluster[c1] < 0) ++extraV;
+					if (vertInCluster[c2] < 0) ++extraV;
+					if (currentVerts.size() + extraV > maxV)
+						continue;
+
+					const float normalDot = glm::dot(triNormals[cand], curNormal);
+					// Keep normal cone tight for hardware backface culling (~60 deg cone threshold once patch forms)
+					if (clusterTriCount >= 4u && normalDot < 0.35f)
+						continue;
+
+					const uint32_t sharedV = 3u - extraV;
+					const float dist = glm::distance(triCenters[cand], curCenter);
+					const float score = static_cast<float>(sharedV) * 2.5f + normalDot * 3.0f - dist * 1.5f;
+					if (score > bestScore)
+					{
+						bestScore = score;
+						bestFrontierSlot = static_cast<int32_t>(fi);
+					}
+				}
+
+				if (bestFrontierSlot < 0)
+					break;
+
+				const uint32_t chosen = frontier[static_cast<size_t>(bestFrontierSlot)];
+				frontier[static_cast<size_t>(bestFrontierSlot)] = frontier.back();
+				frontier.pop_back();
+				inFrontier[chosen] = 0u;
+				addTriangle(chosen);
+			}
+
+			FlushMeshlet();
 		}
-
-		FlushMeshlet();
 	}
 
 	glm::vec4 MeshletBuilder::GetMeshletDebugColor(uint32_t meshletIndex)
@@ -173,5 +279,227 @@ namespace World
 			std::clamp(g + m, 0.0f, 1.0f),
 			std::clamp(b + m, 0.0f, 1.0f),
 			1.0f);
+	}
+
+	void MeshletBuilder::BuildGpuMeshlets(
+		const std::vector<glm::vec3>& inVertices,
+		const std::vector<uint32_t>& inIndices,
+		std::vector<GpuMeshlet>& outGpuMeshlets,
+		std::vector<uint32_t>& outClusteredIndices,
+		uint32_t maxVertices,
+		uint32_t maxTriangles)
+	{
+		outGpuMeshlets.clear();
+		outClusteredIndices.clear();
+		std::vector<Meshlet> meshlets;
+		std::vector<uint32_t> mVerts;
+		std::vector<uint8_t> mTris;
+		BuildMeshlets(inVertices, inIndices, meshlets, mVerts, mTris, maxVertices, maxTriangles);
+		outGpuMeshlets.reserve(meshlets.size());
+		outClusteredIndices.reserve(inIndices.size());
+
+		for (const Meshlet& m : meshlets)
+		{
+			const uint32_t idxStart = static_cast<uint32_t>(outClusteredIndices.size());
+			const uint32_t idxCount = m.TriangleCount * 3u;
+			for (uint32_t i = 0; i < idxCount; ++i)
+			{
+				const uint8_t localV = mTris[m.TriangleOffset + i];
+				outClusteredIndices.push_back(mVerts[m.VertexOffset + localV]);
+			}
+			// Exact backface cone sin(halfAngle): if minCos <= 0 (spans > 90 deg), disable backface culling (>= 1.0)
+			float sinHalfAngle = 1.0f;
+			if (m.ConeCutoff > 1e-4f)
+			{
+				const float c = std::clamp(m.ConeCutoff, 0.0f, 1.0f);
+				sinHalfAngle = std::sqrt(std::max(0.0f, 1.0f - c * c));
+			}
+			GpuMeshlet gm;
+			gm.BoundingSphere = glm::vec4(m.BoundingCenter, m.BoundingRadius);
+			gm.NormalCone = glm::vec4(m.ConeAxis, sinHalfAngle);
+			gm.Ranges = glm::uvec4(idxStart, idxCount, m.VertexOffset, m.VertexCount);
+			outGpuMeshlets.push_back(gm);
+		}
+	}
+
+	MeshletCullStats MeshletBuilder::CullMeshletsCpu(
+		const std::vector<GpuMeshlet>& meshlets,
+		const glm::mat4& modelMatrix,
+		const glm::vec4 frustumPlanes[6],
+		const glm::vec3& cameraWorldPos,
+		std::vector<uint32_t>& outVisibleIndices,
+		bool enableFrustumCull,
+		bool enableConeCull)
+	{
+		outVisibleIndices.clear();
+		outVisibleIndices.reserve(meshlets.size());
+		MeshletCullStats stats;
+		stats.TotalClusters = static_cast<uint32_t>(meshlets.size());
+
+		const float sx = glm::length(glm::vec3(modelMatrix[0]));
+		const float sy = glm::length(glm::vec3(modelMatrix[1]));
+		const float sz = glm::length(glm::vec3(modelMatrix[2]));
+		const float maxScale = std::max({ sx, sy, sz, 1e-4f });
+		const glm::mat3 rotScale(modelMatrix);
+
+		for (uint32_t idx = 0; idx < stats.TotalClusters; ++idx)
+		{
+			const GpuMeshlet& m = meshlets[idx];
+			const glm::vec3 worldCenter = glm::vec3(modelMatrix * glm::vec4(glm::vec3(m.BoundingSphere), 1.0f));
+			const float worldRadius = m.BoundingSphere.w * maxScale;
+
+			if (enableFrustumCull && frustumPlanes)
+			{
+				bool outside = false;
+				for (int p = 0; p < 6; ++p)
+				{
+					if (glm::dot(glm::vec3(frustumPlanes[p]), worldCenter) + frustumPlanes[p].w < -worldRadius)
+					{
+						outside = true;
+						break;
+					}
+				}
+				if (outside)
+				{
+					++stats.FrustumCulledClusters;
+					continue;
+				}
+			}
+
+			if (enableConeCull && m.NormalCone.w < 0.999f)
+			{
+				const glm::vec3 axisRaw = rotScale * glm::vec3(m.NormalCone);
+				const float axisLen = glm::length(axisRaw);
+				if (axisLen > 1e-6f)
+				{
+					const glm::vec3 worldAxis = axisRaw / axisLen;
+					const glm::vec3 camToCenter = worldCenter - cameraWorldPos;
+					const float dist = glm::length(camToCenter);
+					if (glm::dot(camToCenter, worldAxis) >= m.NormalCone.w * dist + worldRadius)
+					{
+						++stats.ConeCulledClusters;
+						continue;
+					}
+				}
+			}
+
+			++stats.VisibleClusters;
+			outVisibleIndices.push_back(idx);
+		}
+		return stats;
+	}
+
+	namespace
+	{
+		struct MeshletCullUniforms
+		{
+			glm::mat4 Model { 1.0f };
+			glm::vec4 FrustumPlanes[6] {};
+			glm::vec4 CameraPosScale { 0.0f, 0.0f, 0.0f, 1.0f };
+			glm::uvec4 CountsFlags { 0u, 1u, 1u, 0u };
+		};
+		static_assert(sizeof(MeshletCullUniforms) == 192, "MeshletCullUniforms must match MeshletCull.slang (192B)");
+	}
+
+	bool GpuMeshletCuller::Init(const Rhi::Handle<Rhi::Device>& device)
+	{
+		Shutdown();
+		if (!device || !device->GetCapabilities().Compute)
+			return false;
+		m_Device = device;
+
+		Rhi::DescriptorSetLayoutDesc dsl;
+		dsl.Bindings = {
+			{ 0, Rhi::DescriptorType::UniformBuffer, Rhi::ShaderStageFlag(Rhi::ShaderStage::Compute), 1 },
+			{ 1, Rhi::DescriptorType::StorageBuffer, Rhi::ShaderStageFlag(Rhi::ShaderStage::Compute), 1 },
+			{ 2, Rhi::DescriptorType::StorageBuffer, Rhi::ShaderStageFlag(Rhi::ShaderStage::Compute), 1 },
+			{ 3, Rhi::DescriptorType::StorageBuffer, Rhi::ShaderStageFlag(Rhi::ShaderStage::Compute), 1 },
+		};
+		dsl.DebugName = "MeshletCull.Layout";
+		m_Layout = m_Device->CreateDescriptorSetLayout(dsl);
+		if (!m_Layout) return false;
+
+		Rhi::ShaderStageSource csStage;
+		std::string err;
+		if (!ShaderCompiler::TryCompileStage(Rhi::ShaderStage::Compute,
+			"assets/shaders/MeshletCull.slang", "CSMain", "cs_6_0", csStage, &err))
+			return false;
+
+		Rhi::ShaderDesc sd;
+		sd.DebugName = "MeshletCull.CS";
+		sd.Stages.push_back(std::move(csStage));
+		Rhi::Handle<Rhi::Shader> shader = m_Device->CreateShader(sd);
+		if (!shader) return false;
+
+		Rhi::PipelineDesc cpd;
+		cpd.Shader = shader;
+		cpd.DescriptorSetLayouts = { m_Layout };
+		cpd.DebugName = "MeshletCull.Pipeline";
+		m_Pipeline = m_Device->CreatePipeline(cpd);
+		if (!m_Pipeline) return false;
+
+		Rhi::BufferDesc uboDesc;
+		uboDesc.Size = sizeof(MeshletCullUniforms);
+		uboDesc.Usage = Rhi::BufferUsageUniform;
+		uboDesc.Memory = Rhi::MemoryHint::HostVisible;
+		uboDesc.DebugName = "MeshletCull.UBO";
+		m_UniformBuffer = m_Device->CreateBuffer(uboDesc);
+		m_DescriptorSet = m_Device->CreateDescriptorSet(m_Layout);
+		return m_UniformBuffer != nullptr && m_DescriptorSet != nullptr;
+	}
+
+	void GpuMeshletCuller::Shutdown()
+	{
+		m_DescriptorSet = nullptr;
+		m_UniformBuffer = nullptr;
+		m_Pipeline = nullptr;
+		m_Layout = nullptr;
+		m_Device = nullptr;
+	}
+
+	bool GpuMeshletCuller::Dispatch(
+		const Rhi::Handle<Rhi::CommandBuffer>& cmd,
+		const Rhi::Handle<Rhi::Buffer>& meshletSsbo,
+		uint32_t meshletCount,
+		const glm::mat4& modelMatrix,
+		const glm::vec4 frustumPlanes[6],
+		const glm::vec3& cameraWorldPos,
+		const Rhi::Handle<Rhi::Buffer>& outVisibleIndicesSsbo,
+		const Rhi::Handle<Rhi::Buffer>& outStatsSsbo,
+		bool enableFrustumCull,
+		bool enableConeCull)
+	{
+		if (!cmd || !m_Pipeline || !m_UniformBuffer || !m_DescriptorSet || !meshletSsbo
+			|| !outVisibleIndicesSsbo || !outStatsSsbo || meshletCount == 0u)
+			return false;
+
+		MeshletCullUniforms u;
+		u.Model = modelMatrix;
+		if (frustumPlanes)
+			for (int i = 0; i < 6; ++i) u.FrustumPlanes[i] = frustumPlanes[i];
+		const float maxScale = std::max({
+			glm::length(glm::vec3(modelMatrix[0])),
+			glm::length(glm::vec3(modelMatrix[1])),
+			glm::length(glm::vec3(modelMatrix[2])),
+			1e-4f });
+		u.CameraPosScale = glm::vec4(cameraWorldPos, maxScale);
+		u.CountsFlags = glm::uvec4(meshletCount, enableFrustumCull ? 1u : 0u, enableConeCull ? 1u : 0u, 0u);
+		m_UniformBuffer->SetData(&u, sizeof(u));
+
+		const uint32_t zeroStats[4] = { 0u, 0u, 0u, 0u };
+		outStatsSsbo->SetData(zeroStats, sizeof(zeroStats));
+
+		m_DescriptorSet->Update({
+			{ 0, 0, Rhi::DescriptorType::UniformBuffer, m_UniformBuffer, 0, 0, nullptr, nullptr },
+			{ 1, 0, Rhi::DescriptorType::StorageBuffer, meshletSsbo, 0, 0, nullptr, nullptr },
+			{ 2, 0, Rhi::DescriptorType::StorageBuffer, outVisibleIndicesSsbo, 0, 0, nullptr, nullptr },
+			{ 3, 0, Rhi::DescriptorType::StorageBuffer, outStatsSsbo, 0, 0, nullptr, nullptr },
+		});
+
+		cmd->BindPipeline(m_Pipeline);
+		cmd->BindDescriptorSet(m_DescriptorSet, 0);
+		const uint32_t groups = (meshletCount + 63u) / 64u;
+		cmd->Dispatch(groups, 1u, 1u);
+		return true;
 	}
 }

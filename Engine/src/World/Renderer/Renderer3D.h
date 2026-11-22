@@ -212,8 +212,9 @@ namespace World
 		static constexpr uint32_t ClusterGridTotalUvec4 = 4u + ClusterGridCellCount * 2u;
 		static constexpr uint32_t ClusterGridTotalBytes = ClusterGridTotalUvec4 * 16u;
 		static constexpr uint32_t DefaultShadowMapSize = 2048;
-		static constexpr uint32_t MaxBonePalette = 128;
-		static constexpr uint32_t MaxSkinnedDrawsPerFrame = 256;
+		static constexpr uint32_t MaxBonePalette = 256;
+		static constexpr uint32_t MaxSkinnedDrawsPerFrame = 1024;
+		static constexpr uint32_t MaxMorphTargets = 64;
 		static uint32_t GetShadowMapSize();
 		static uint32_t GetMaxDirectionalLights();
 		static uint32_t GetMaxPointLights();
@@ -272,7 +273,30 @@ namespace World
 		static void BeginShadowPass(const Rhi::Handle<Rhi::CommandBuffer>& commandBuffer);
 		static void BeginShadowSubPass(const Rhi::Handle<Rhi::CommandBuffer>& commandBuffer);
 		static void BuildClusteredLightGridCpu(const ClusterCullUniforms& uniforms, const std::vector<GpuLightEx>& lights, std::vector<glm::uvec4>& outGrid);
+		static void SetNextDrawOptions(uint8_t skinningMode,
+			const float* morphWeights = nullptr, uint32_t morphWeightCount = 0,
+			const glm::mat4* prevModel = nullptr,
+			const glm::mat4* prevPalette = nullptr, uint32_t prevPaletteCount = 0);
+		static void ClearNextDrawOptions();
+		static void SetNextDrawLodFade(uint8_t lodFadeByte);
+
+		static Rhi::Handle<Rhi::RenderPass> GetVelocityRenderPass();
+		static void BeginVelocityPass(const glm::mat4& currJitteredVP,
+			const glm::mat4& currUnjitteredVP, const glm::mat4& prevUnjitteredVP,
+			const Rhi::Handle<Rhi::Framebuffer>& framebuffer,
+			const Rhi::Handle<Rhi::CommandBuffer>& commandBuffer,
+			uint32_t width, uint32_t height);
+		static void SubmitVelocity(const Ref<Mesh>& mesh, uint32_t submeshIndex,
+			const glm::mat4& currModel, const glm::mat4& prevModel,
+			const float* morphWeights = nullptr, uint32_t morphWeightCount = 0);
+		static void SubmitVelocitySkinned(const Ref<Mesh>& mesh, uint32_t submeshIndex,
+			const glm::mat4& currModel, const glm::mat4& prevModel,
+			const glm::mat4* currPalette, uint32_t currPaletteCount,
+			const glm::mat4* prevPalette, uint32_t prevPaletteCount,
+			const float* morphWeights = nullptr, uint32_t morphWeightCount = 0);
+		static void EndVelocityPass();
 		static uint32_t SubmitShadow(const Ref<Mesh>& mesh, const glm::mat4& transform);
+		static uint32_t SubmitShadow(const Ref<Mesh>& mesh, const Ref<Material>& material, const glm::mat4& transform);
 		static void EndShadowPass();
 		static void PurgeMeshGpu(const Mesh* mesh);
 
@@ -298,12 +322,15 @@ namespace World
 		static uint32_t SubmitSubmesh(const Ref<Mesh>& mesh, uint32_t submeshIndex, const glm::vec4& baseColor,
 			const glm::mat4& transform, int32_t entityId = -1);
 		static uint32_t SubmitShadowSubmesh(const Ref<Mesh>& mesh, uint32_t submeshIndex, const glm::mat4& transform);
+		static uint32_t SubmitShadowSubmesh(const Ref<Mesh>& mesh, uint32_t submeshIndex, const Ref<Material>& material, const glm::mat4& transform);
 
 		static uint32_t SubmitSkinned(const Ref<Mesh>& mesh, uint32_t submeshIndex, const Ref<Material>& material,
 			const glm::mat4& transform, const glm::mat4* palette, uint32_t paletteCount, int32_t entityId = -1);
 		static uint32_t SubmitSkinned(const Ref<Mesh>& mesh, uint32_t submeshIndex, const glm::vec4& baseColor,
 			const glm::mat4& transform, const glm::mat4* palette, uint32_t paletteCount, int32_t entityId = -1);
 		static uint32_t SubmitShadowSkinned(const Ref<Mesh>& mesh, uint32_t submeshIndex,
+			const glm::mat4& transform, const glm::mat4* palette, uint32_t paletteCount);
+		static uint32_t SubmitShadowSkinned(const Ref<Mesh>& mesh, uint32_t submeshIndex, const Ref<Material>& material,
 			const glm::mat4& transform, const glm::mat4* palette, uint32_t paletteCount);
 		static uint32_t SubmitAtSlot(uint32_t slotBase, const Ref<Mesh>& mesh, const Ref<Material>& material,
 			const glm::mat4& transform, int32_t entityId = -1);

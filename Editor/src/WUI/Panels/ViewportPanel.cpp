@@ -3412,6 +3412,32 @@ namespace World
 							}
 							drew = true;
 						}
+						if (const auto* aim = registry.try_get<AimIkComponent>(handle))
+						{
+							if (aim->Enabled != 0 && aim->Weight > 0.01f)
+							{
+								const glm::vec3 eyePos = glm::vec3(world * glm::vec4(0.0f, 1.55f, 0.0f, 1.0f));
+								const glm::vec3 tgt = aim->TargetWorldPos;
+								const Wui::WuiColor aimCol { 0.25f, 0.90f, 1.0f, isSelected ? 0.95f : 0.55f };
+								PushOccludedWorldSegment(eyePos, tgt, aimCol, thickness, handle);
+								const float cs = 0.14f;
+								PushOccludedWorldSegment(tgt - glm::vec3(cs, 0, 0), tgt + glm::vec3(cs, 0, 0), aimCol, thickness, handle);
+								PushOccludedWorldSegment(tgt - glm::vec3(0, cs, 0), tgt + glm::vec3(0, cs, 0), aimCol, thickness, handle);
+								PushOccludedWorldSegment(tgt - glm::vec3(0, 0, cs), tgt + glm::vec3(0, 0, cs), aimCol, thickness, handle);
+								drew = true;
+							}
+						}
+						if (const auto* sock = registry.try_get<BoneSocketAttachmentComponent>(handle))
+						{
+							if (sock->Enabled != 0)
+							{
+								const float axisLen = 0.22f;
+								PushOccludedWorldSegmentLocal(world, glm::vec3(0.0f), glm::vec3(axisLen, 0.0f, 0.0f), { 0.95f, 0.28f, 0.28f, isSelected ? 0.95f : 0.65f }, thickness, handle);
+								PushOccludedWorldSegmentLocal(world, glm::vec3(0.0f), glm::vec3(0.0f, axisLen, 0.0f), { 0.30f, 0.92f, 0.42f, isSelected ? 0.95f : 0.65f }, thickness, handle);
+								PushOccludedWorldSegmentLocal(world, glm::vec3(0.0f), glm::vec3(0.0f, 0.0f, axisLen), { 0.32f, 0.62f, 0.98f, isSelected ? 0.95f : 0.65f }, thickness, handle);
+								drew = true;
+							}
+						}
 						if (const auto* rag = registry.try_get<RagdollComponent>(handle))
 						{
 							const Wui::WuiColor ragColor { 1.0f, 0.65f, 0.20f, isSelected ? 0.95f : 0.60f };

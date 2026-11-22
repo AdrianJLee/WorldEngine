@@ -1,6 +1,8 @@
 #include "wldpch.h"
 
 #include "World/Animation/IkSystem.h"
+#include "World/Physics/Physics3D.h"
+#include "World/Core/StringPool.h"
 #include "World/Core/StringPool.h"
 #include "World/Core/UUID.h"
 #include "World/Core/WorldContext.h"
@@ -324,6 +326,217 @@ namespace
 
 		(void)target;
 	}
+
+	void Require(bool cond, const char* msg) { if (!cond) throw std::runtime_error(msg); }
+
+	void RunFabrikMultiBoneChainInvariant()
+	{
+		// Build a 4-node 3-segment arm chain along +Y: lengths 0.40, 0.35, 0.30 (total 1.05m)
+		Asset::WModelData model;
+		model.Nodes.resize(4);
+		model.Nodes[0] = { -1, -1, { 0.0f, 0.0f, 0.0f }, glm::quat(1,0,0,0), glm::vec3(1.0f), "B0" };
+		model.Nodes[1] = {  0, -1, { 0.0f, 0.40f, 0.0f }, glm::quat(1,0,0,0), glm::vec3(1.0f), "B1" };
+		model.Nodes[2] = {  1, -1, { 0.0f, 0.35f, 0.0f }, glm::quat(1,0,0,0), glm::vec3(1.0f), "B2" };
+		model.Nodes[3] = {  2, -1, { 0.0f, 0.30f, 0.0f }, glm::quat(1,0,0,0), glm::vec3(1.0f), "B3" };
+
+		AnimPose pose;
+		pose.Joints.resize(4);
+		for (size_t i = 0; i < 4; ++i)
+		{
+			pose.Joints[i].Translation = model.Nodes[i].Translation;
+			pose.Joints[i].Rotation = model.Nodes[i].Rotation;
+			pose.Joints[i].Scale = model.Nodes[i].Scale;
+		}
+
+		const glm::vec3 target(0.55f, 0.55f, 0.25f);
+		const std::vector<int32_t> chain { 0, 1, 2, 3 };
+		Require(IkSystem::SolveFabrik(model, pose, chain, target, 1.0f, 20u, 1e-4f), "FABRIK solve failed");
+
+		// Compute FK world positions and verify end effector accuracy & bone length conservation
+		std::vector<glm::mat4> world(4, glm::mat4(1.0f));
+		for (size_t i = 0; i < 4; ++i)
+		{
+			const glm::mat4 loc = pose.Joints[i].ToMatrix();
+			world[i] = (i == 0) ? loc : (world[i - 1] * loc);
+		}
+		const glm::vec3 endPos(world[3][3]);
+		Require(glm::distance(endPos, target) < 0.015f, "FABRIK end effector did not reach target");
+		Require(std::fabs(glm::distance(glm::vec3(world[0][3]), glm::vec3(world[1][3])) - 0.40f) < 1e-4f, "FABRIK bone 0 length drift");
+		Require(std::fabs(glm::distance(glm::vec3(world[1][3]), glm::vec3(world[2][3])) - 0.35f) < 1e-4f, "FABRIK bone 1 length drift");
+		Require(std::fabs(glm::distance(glm::vec3(world[2][3]), glm::vec3(world[3][3])) - 0.30f) < 1e-4f, "FABRIK bone 2 length drift");
+	}
+
+	void RunAimIkAndSpringBoneRealMannequinInvariants()
+	{
+		Asset::WModelData model;
+		std::string err;
+		Require(Asset::WModelIO::ReadFile("Engine/content/models/characters/mannequin.wmodel", model, &err), "mannequin load failed");
+
+		auto makeBindPose = [&]()
+		{
+			AnimPose p;
+			p.Joints.resize(model.Nodes.size());
+			for (size_t i = 0; i < model.Nodes.size(); ++i)
+			{
+				p.Joints[i].Translation = model.Nodes[i].Translation;
+				p.Joints[i].Rotation = glm::normalize(model.Nodes[i].Rotation);
+				p.Joints[i].Scale = model.Nodes[i].Scale;
+			}
+			return p;
+		};
+
+		WorldContext ctx;
+		Scene scene(ctx);
+		const entt::entity hero = scene.GetRegistry().create();
+		scene.GetRegistry().emplace<TransformComponent>(hero);
+		AimIkComponent aim;
+		aim.AimBone = StringPool::Get().InternName("Head");
+		aim.TargetWorldPos = glm::vec3(3.0f, 1.6f, 3.0f); // 45 deg right-front
+		aim.MaxYawDeg = 60.0f;
+		aim.MaxPitchDeg = 40.0f;
+		aim.SpineChainLength = 3;
+		aim.Weight = 1.0f;
+		scene.GetRegistry().emplace<AimIkComponent>(hero, aim);
+
+		AnimPose pose = makeBindPose();
+		const AnimPose origPose = pose;
+		IkSystem::BeginFrame(scene);
+		IkSystem::ApplyToPose(scene, hero, model, glm::mat4(1.0f), pose, true, 1.0f / 60.0f);
+		IkSystem::EndFrame();
+
+		int headIdx = -1;
+		for (size_t i = 0; i < model.Nodes.size(); ++i)
+			if (model.Nodes[i].Name == "Head") { headIdx = static_cast<int>(i); break; }
+		Require(headIdx >= 0, "mannequin missing Head bone");
+		const float headDot = std::fabs(glm::dot(pose.Joints[headIdx].Rotation, origPose.Joints[headIdx].Rotation));
+		Require(headDot < 0.999f, "AimIK did not rotate Head toward target");
+
+		// SpringBone + LocalWind coupling + damped convergence
+		IkSystem::ClearSpringBoneCache();
+		scene.GetRegistry().remove<AimIkComponent>(hero);
+		SpringBoneComponent sb;
+		sb.RootBone = StringPool::Get().InternName("UpperArm.R");
+		sb.Stiffness = 25.0f;
+		sb.Damping = 0.85f;
+		sb.GravityScale = 1.0f;
+		sb.WindInfluence = 2.0f;
+		sb.ChainDepth = 3;
+		scene.GetRegistry().emplace<SpringBoneComponent>(hero, sb);
+
+		const entt::entity windEnt = scene.GetRegistry().create();
+		TransformComponent wxf;
+		wxf.Location = glm::vec3(0.0f, 1.0f, 0.0f);
+		scene.GetRegistry().emplace<TransformComponent>(windEnt, wxf);
+		LocalWindComponent wind;
+		wind.Strength = 18.0f;
+		wind.Radius = 20.0f;
+		wind.Direction = glm::vec3(1.0f, 0.0f, 0.0f);
+		scene.GetRegistry().emplace<LocalWindComponent>(windEnt, wind);
+
+		for (int f = 0; f < 30; ++f)
+		{
+			AnimPose sp = makeBindPose();
+			IkSystem::BeginFrame(scene);
+			IkSystem::ApplyToPose(scene, hero, model, glm::mat4(1.0f), sp, true, 1.0f / 60.0f);
+			IkSystem::EndFrame();
+		}
+		const auto& liveSb = scene.GetRegistry().get<SpringBoneComponent>(hero);
+		Require(liveSb.ActiveBoneCount >= 2u, "SpringBone must simulate >= 2 chain bones on mannequin arm");
+
+		// Turn off wind & let spring bone damp toward equilibrium
+		scene.GetRegistry().get<LocalWindComponent>(windEnt).Strength = 0.0f;
+		for (int f = 0; f < 90; ++f)
+		{
+			AnimPose sp = makeBindPose();
+			IkSystem::BeginFrame(scene);
+			IkSystem::ApplyToPose(scene, hero, model, glm::mat4(1.0f), sp, true, 1.0f / 60.0f);
+			IkSystem::EndFrame();
+		}
+		Require(scene.GetRegistry().get<SpringBoneComponent>(hero).LastTipSpeed < 0.25f, "SpringBone failed to damp toward equilibrium");
+	}
+
+	void RunPhysicsRagdollWritebackAndSoftBodyRenderMeshInvariants()
+	{
+		Asset::WModelData model;
+		std::string err;
+		Require(Asset::WModelIO::ReadFile("Engine/content/models/characters/mannequin.wmodel", model, &err), "mannequin load failed");
+
+		WorldContext ctx;
+		Scene scene(ctx);
+
+		// Ground floor collider at y = 0
+		const entt::entity floor = scene.GetRegistry().create();
+		TransformComponent fxf;
+		fxf.Location = { 0.0f, -0.5f, 0.0f };
+		scene.GetRegistry().emplace<TransformComponent>(floor, fxf);
+		RigidBody3DComponent frb;
+		frb.Type = RigidBody3DComponent::MotionType::Static;
+		scene.GetRegistry().emplace<RigidBody3DComponent>(floor, frb);
+		BoxCollider3DComponent fbox;
+		fbox.HalfExtents = { 20.0f, 0.5f, 20.0f };
+		scene.GetRegistry().emplace<BoxCollider3DComponent>(floor, fbox);
+
+		// Character with RagdollComponent
+		const entt::entity hero = scene.GetRegistry().create();
+		TransformComponent hxf;
+		hxf.Location = { 0.0f, 1.2f, 0.0f };
+		scene.GetRegistry().emplace<TransformComponent>(hero, hxf);
+		RagdollComponent rag;
+		rag.State = 1; // Dynamic ragdoll
+		rag.Preset = 0; // 11-bone humanoid
+		rag.PelvisImpulse = { 4.5f, 1.2f, 2.0f };
+		scene.GetRegistry().emplace<RagdollComponent>(hero, rag);
+
+		// SoftBody entity
+		const entt::entity sbEnt = scene.GetRegistry().create();
+		TransformComponent sbxf;
+		sbxf.Location = { 4.0f, 2.0f, 0.0f };
+		scene.GetRegistry().emplace<TransformComponent>(sbEnt, sbxf);
+		SoftBodyComponent sbComp;
+		sbComp.GridResolution = 5;
+		scene.GetRegistry().emplace<SoftBodyComponent>(sbEnt, sbComp);
+
+		scene.OnRuntimeStart();
+		Require(scene.IsPhysics3DRunning() && scene.GetPhysics3DWorld() != nullptr, "Physics3D failed to start");
+		scene.GetPhysics3DWorld()->ActivateRagdoll(hero, rag.PelvisImpulse);
+
+		for (int step = 0; step < 25; ++step)
+			scene.GetPhysics3DWorld()->Step(1.0f / 60.0f);
+
+		// Verify Ragdoll physics pose writes back into mannequin AnimPose
+		AnimPose pose;
+		pose.Joints.resize(model.Nodes.size());
+		for (size_t i = 0; i < model.Nodes.size(); ++i)
+		{
+			pose.Joints[i].Translation = model.Nodes[i].Translation;
+			pose.Joints[i].Rotation = glm::normalize(model.Nodes[i].Rotation);
+			pose.Joints[i].Scale = model.Nodes[i].Scale;
+		}
+		const AnimPose beforeRag = pose;
+		IkSystem::BeginFrame(scene);
+		IkSystem::ApplyToPose(scene, hero, model, glm::translate(glm::mat4(1.0f), hxf.Location), pose, true, 1.0f / 60.0f);
+		IkSystem::EndFrame();
+
+		int changedJoints = 0;
+		for (size_t i = 0; i < pose.Joints.size(); ++i)
+		{
+			if (std::fabs(glm::dot(pose.Joints[i].Rotation, beforeRag.Joints[i].Rotation)) < 0.9995f
+				|| glm::distance(pose.Joints[i].Translation, beforeRag.Joints[i].Translation) > 1e-3f)
+				++changedJoints;
+		}
+		Require(changedJoints >= 4, "Ragdoll physics did not write back deformed poses into mannequin skeleton");
+
+		// Verify SoftBody real-time deformed 3D render mesh data (valid triangles + unit normals)
+		std::vector<Asset::WModelVertex> sbVerts;
+		std::vector<uint32_t> sbIndices;
+		Require(scene.GetPhysics3DWorld()->GetSoftBodyRenderMeshData(sbEnt, sbVerts, sbIndices), "SoftBody render mesh export failed");
+		Require(sbVerts.size() >= 16u && sbIndices.size() >= 30u && (sbIndices.size() % 3u == 0u), "SoftBody topology invalid");
+		for (const auto& v : sbVerts)
+			Require(std::fabs(glm::length(v.Normal) - 1.0f) < 1e-3f, "SoftBody vertex normal not unit length");
+
+		scene.OnRuntimeStop();
+	}
+
 }
 
 int main()
@@ -343,6 +556,9 @@ int main()
 		{ "Invalid chain returns false without modifying pose", RunInvalidChain },
 		{ "Foot IK example on flat and slope (legacy + component)", [&]() { RunFootIkExamples(root); } },
 		{ "Generic chain via TwoBoneIkComponent proxy", RunGenericChainViaProxy },
+		{ "Multi-bone FABRIK reaches target with bone length conservation", RunFabrikMultiBoneChainInvariant },
+		{ "AimIK anatomical clamp + SpringBone wind & damped convergence on real mannequin", RunAimIkAndSpringBoneRealMannequinInvariants },
+		{ "Jolt 3D Ragdoll pose writeback to mannequin + SoftBody deformed PBR mesh export", RunPhysicsRagdollWritebackAndSoftBodyRenderMeshInvariants },
 	};
 
 	int failures = 0;

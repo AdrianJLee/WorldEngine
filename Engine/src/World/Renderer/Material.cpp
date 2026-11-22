@@ -113,7 +113,25 @@ namespace World
 
 		const char* BlendModeName(MaterialBlendMode mode)
 		{
-			return mode == MaterialBlendMode::Transparent ? "Transparent" : "Opaque";
+			switch (mode)
+			{
+			case MaterialBlendMode::Transparent: return "Transparent";
+			case MaterialBlendMode::Masked: return "Masked";
+			case MaterialBlendMode::Opaque:
+			default: return "Opaque";
+			}
+		}
+
+		const char* ShadingModelName(MaterialShadingModel model)
+		{
+			switch (model)
+			{
+			case MaterialShadingModel::SubsurfaceSkin: return "SubsurfaceSkin";
+			case MaterialShadingModel::Eye: return "Eye";
+			case MaterialShadingModel::Hair: return "Hair";
+			case MaterialShadingModel::DefaultLit:
+			default: return "DefaultLit";
+			}
 		}
 
 		std::string FormatFloat(float value)
@@ -248,6 +266,20 @@ namespace World
 			case MaterialField::Emissive: target.Emissive = source.Emissive; break;
 			case MaterialField::AlbedoTexture: target.AlbedoTexture = source.AlbedoTexture; break;
 			case MaterialField::NormalTexture: target.NormalTexture = source.NormalTexture; break;
+			case MaterialField::MetallicRoughnessTexture: target.MetallicRoughnessTexture = source.MetallicRoughnessTexture; break;
+			case MaterialField::OcclusionTexture: target.OcclusionTexture = source.OcclusionTexture; break;
+			case MaterialField::EmissiveTexture: target.EmissiveTexture = source.EmissiveTexture; break;
+			case MaterialField::HeightTexture: target.HeightTexture = source.HeightTexture; break;
+			case MaterialField::OcclusionStrength: target.OcclusionStrength = source.OcclusionStrength; break;
+			case MaterialField::AlphaCutoff: target.AlphaCutoff = source.AlphaCutoff; break;
+			case MaterialField::HeightScale: target.HeightScale = source.HeightScale; break;
+			case MaterialField::Subsurface: target.Subsurface = source.Subsurface; break;
+			case MaterialField::SubsurfaceColor: target.SubsurfaceColor = source.SubsurfaceColor; break;
+			case MaterialField::Anisotropy: target.Anisotropy = source.Anisotropy; break;
+			case MaterialField::Sheen: target.Sheen = source.Sheen; break;
+			case MaterialField::ClearCoat: target.ClearCoat = source.ClearCoat; break;
+			case MaterialField::ClearCoatRoughness: target.ClearCoatRoughness = source.ClearCoatRoughness; break;
+			case MaterialField::ShadingModel: target.ShadingModel = source.ShadingModel; break;
 			case MaterialField::BlendMode: target.BlendMode = source.BlendMode; break;
 			case MaterialField::DoubleSided: target.DoubleSided = source.DoubleSided; break;
 			case MaterialField::Count: break;
@@ -265,6 +297,20 @@ namespace World
 			case MaterialField::Emissive: return a.Emissive == b.Emissive;
 			case MaterialField::AlbedoTexture: return a.AlbedoTexture == b.AlbedoTexture;
 			case MaterialField::NormalTexture: return a.NormalTexture == b.NormalTexture;
+			case MaterialField::MetallicRoughnessTexture: return a.MetallicRoughnessTexture == b.MetallicRoughnessTexture;
+			case MaterialField::OcclusionTexture: return a.OcclusionTexture == b.OcclusionTexture;
+			case MaterialField::EmissiveTexture: return a.EmissiveTexture == b.EmissiveTexture;
+			case MaterialField::HeightTexture: return a.HeightTexture == b.HeightTexture;
+			case MaterialField::OcclusionStrength: return a.OcclusionStrength == b.OcclusionStrength;
+			case MaterialField::AlphaCutoff: return a.AlphaCutoff == b.AlphaCutoff;
+			case MaterialField::HeightScale: return a.HeightScale == b.HeightScale;
+			case MaterialField::Subsurface: return a.Subsurface == b.Subsurface;
+			case MaterialField::SubsurfaceColor: return a.SubsurfaceColor == b.SubsurfaceColor;
+			case MaterialField::Anisotropy: return a.Anisotropy == b.Anisotropy;
+			case MaterialField::Sheen: return a.Sheen == b.Sheen;
+			case MaterialField::ClearCoat: return a.ClearCoat == b.ClearCoat;
+			case MaterialField::ClearCoatRoughness: return a.ClearCoatRoughness == b.ClearCoatRoughness;
+			case MaterialField::ShadingModel: return a.ShadingModel == b.ShadingModel;
 			case MaterialField::BlendMode: return a.BlendMode == b.BlendMode;
 			case MaterialField::DoubleSided: return a.DoubleSided == b.DoubleSided;
 			case MaterialField::Count: break;
@@ -486,6 +532,20 @@ namespace World
 			case MaterialField::Emissive: return "Emissive";
 			case MaterialField::AlbedoTexture: return "AlbedoTexture";
 			case MaterialField::NormalTexture: return "NormalTexture";
+			case MaterialField::MetallicRoughnessTexture: return "MetallicRoughnessTexture";
+			case MaterialField::OcclusionTexture: return "OcclusionTexture";
+			case MaterialField::EmissiveTexture: return "EmissiveTexture";
+			case MaterialField::HeightTexture: return "HeightTexture";
+			case MaterialField::OcclusionStrength: return "OcclusionStrength";
+			case MaterialField::AlphaCutoff: return "AlphaCutoff";
+			case MaterialField::HeightScale: return "HeightScale";
+			case MaterialField::Subsurface: return "Subsurface";
+			case MaterialField::SubsurfaceColor: return "SubsurfaceColor";
+			case MaterialField::Anisotropy: return "Anisotropy";
+			case MaterialField::Sheen: return "Sheen";
+			case MaterialField::ClearCoat: return "ClearCoat";
+			case MaterialField::ClearCoatRoughness: return "ClearCoatRoughness";
+			case MaterialField::ShadingModel: return "ShadingModel";
 			case MaterialField::BlendMode: return "BlendMode";
 			case MaterialField::DoubleSided: return "DoubleSided";
 			case MaterialField::Count: break;
@@ -504,6 +564,20 @@ namespace World
 			case MaterialField::Emissive: return FormatVec(desc.Emissive);
 			case MaterialField::AlbedoTexture: return desc.AlbedoTexture.empty() ? "(none)" : desc.AlbedoTexture;
 			case MaterialField::NormalTexture: return desc.NormalTexture.empty() ? "(none)" : desc.NormalTexture;
+			case MaterialField::MetallicRoughnessTexture: return desc.MetallicRoughnessTexture.empty() ? "(none)" : desc.MetallicRoughnessTexture;
+			case MaterialField::OcclusionTexture: return desc.OcclusionTexture.empty() ? "(none)" : desc.OcclusionTexture;
+			case MaterialField::EmissiveTexture: return desc.EmissiveTexture.empty() ? "(none)" : desc.EmissiveTexture;
+			case MaterialField::HeightTexture: return desc.HeightTexture.empty() ? "(none)" : desc.HeightTexture;
+			case MaterialField::OcclusionStrength: return FormatFloat(desc.OcclusionStrength);
+			case MaterialField::AlphaCutoff: return FormatFloat(desc.AlphaCutoff);
+			case MaterialField::HeightScale: return FormatFloat(desc.HeightScale);
+			case MaterialField::Subsurface: return FormatFloat(desc.Subsurface);
+			case MaterialField::SubsurfaceColor: return FormatVec(desc.SubsurfaceColor);
+			case MaterialField::Anisotropy: return FormatFloat(desc.Anisotropy);
+			case MaterialField::Sheen: return FormatFloat(desc.Sheen);
+			case MaterialField::ClearCoat: return FormatFloat(desc.ClearCoat);
+			case MaterialField::ClearCoatRoughness: return FormatFloat(desc.ClearCoatRoughness);
+			case MaterialField::ShadingModel: return ShadingModelName(desc.ShadingModel);
 			case MaterialField::BlendMode: return BlendModeName(desc.BlendMode);
 			case MaterialField::DoubleSided: return desc.DoubleSided ? "true" : "false";
 			case MaterialField::Count: break;
@@ -652,11 +726,86 @@ namespace World
 					out.Values.NormalTexture = root["NormalTexture"].as<std::string>();
 					out.Overridden.Set(MaterialField::NormalTexture);
 				}
+				if (root["MetallicRoughnessTexture"])
+				{
+					out.Values.MetallicRoughnessTexture = root["MetallicRoughnessTexture"].as<std::string>();
+					out.Overridden.Set(MaterialField::MetallicRoughnessTexture);
+				}
+				if (root["OcclusionTexture"])
+				{
+					out.Values.OcclusionTexture = root["OcclusionTexture"].as<std::string>();
+					out.Overridden.Set(MaterialField::OcclusionTexture);
+				}
+				if (root["EmissiveTexture"])
+				{
+					out.Values.EmissiveTexture = root["EmissiveTexture"].as<std::string>();
+					out.Overridden.Set(MaterialField::EmissiveTexture);
+				}
+				if (root["HeightTexture"])
+				{
+					out.Values.HeightTexture = root["HeightTexture"].as<std::string>();
+					out.Overridden.Set(MaterialField::HeightTexture);
+				}
+				if (root["OcclusionStrength"])
+				{
+					out.Values.OcclusionStrength = root["OcclusionStrength"].as<float>();
+					out.Overridden.Set(MaterialField::OcclusionStrength);
+				}
+				if (root["AlphaCutoff"])
+				{
+					out.Values.AlphaCutoff = root["AlphaCutoff"].as<float>();
+					out.Overridden.Set(MaterialField::AlphaCutoff);
+				}
+				if (root["HeightScale"])
+				{
+					out.Values.HeightScale = root["HeightScale"].as<float>();
+					out.Overridden.Set(MaterialField::HeightScale);
+				}
+				if (root["Subsurface"])
+				{
+					out.Values.Subsurface = root["Subsurface"].as<float>();
+					out.Overridden.Set(MaterialField::Subsurface);
+				}
+				if (root["SubsurfaceColor"])
+				{
+					out.Values.SubsurfaceColor = ReadVec3(root["SubsurfaceColor"], out.Values.SubsurfaceColor, "SubsurfaceColor", &warning);
+					out.Overridden.Set(MaterialField::SubsurfaceColor);
+				}
+				if (root["Anisotropy"])
+				{
+					out.Values.Anisotropy = root["Anisotropy"].as<float>();
+					out.Overridden.Set(MaterialField::Anisotropy);
+				}
+				if (root["Sheen"])
+				{
+					out.Values.Sheen = root["Sheen"].as<float>();
+					out.Overridden.Set(MaterialField::Sheen);
+				}
+				if (root["ClearCoat"])
+				{
+					out.Values.ClearCoat = root["ClearCoat"].as<float>();
+					out.Overridden.Set(MaterialField::ClearCoat);
+				}
+				if (root["ClearCoatRoughness"])
+				{
+					out.Values.ClearCoatRoughness = root["ClearCoatRoughness"].as<float>();
+					out.Overridden.Set(MaterialField::ClearCoatRoughness);
+				}
+				if (root["ShadingModel"])
+				{
+					const std::string sm = root["ShadingModel"].as<std::string>();
+					if (sm == "SubsurfaceSkin" || sm == "Skin") out.Values.ShadingModel = MaterialShadingModel::SubsurfaceSkin;
+					else if (sm == "Eye") out.Values.ShadingModel = MaterialShadingModel::Eye;
+					else if (sm == "Hair") out.Values.ShadingModel = MaterialShadingModel::Hair;
+					else out.Values.ShadingModel = MaterialShadingModel::DefaultLit;
+					out.Overridden.Set(MaterialField::ShadingModel);
+				}
 				if (root["BlendMode"])
 				{
 					const std::string mode = root["BlendMode"].as<std::string>();
 					if (mode == "Opaque") out.Values.BlendMode = MaterialBlendMode::Opaque;
 					else if (mode == "Transparent") out.Values.BlendMode = MaterialBlendMode::Transparent;
+					else if (mode == "Masked" || mode == "Mask") out.Values.BlendMode = MaterialBlendMode::Masked;
 					else
 					{
 						if (!warning.empty()) warning.append("; ");
@@ -680,12 +829,21 @@ namespace World
 
 			ClampWarn(out.Values.Metallic, 0.0f, 1.0f, "Metallic", &warning);
 			ClampWarn(out.Values.Roughness, 0.02f, 1.0f, "Roughness", &warning);
+			ClampWarn(out.Values.OcclusionStrength, 0.0f, 1.0f, "OcclusionStrength", &warning);
+			ClampWarn(out.Values.AlphaCutoff, 0.0f, 1.0f, "AlphaCutoff", &warning);
+			ClampWarn(out.Values.HeightScale, 0.0f, 0.25f, "HeightScale", &warning);
+			ClampWarn(out.Values.Subsurface, 0.0f, 1.0f, "Subsurface", &warning);
+			ClampWarn(out.Values.Anisotropy, -0.95f, 0.95f, "Anisotropy", &warning);
+			ClampWarn(out.Values.Sheen, 0.0f, 1.0f, "Sheen", &warning);
+			ClampWarn(out.Values.ClearCoat, 0.0f, 1.0f, "ClearCoat", &warning);
+			ClampWarn(out.Values.ClearCoatRoughness, 0.04f, 1.0f, "ClearCoatRoughness", &warning);
 			for (int i = 0; i < 3; ++i)
 			{
 				if (out.Values.BaseColor[i] < 0.0f || out.Values.BaseColor[i] > 1.0f)
 					out.Values.BaseColor[i] = std::clamp(out.Values.BaseColor[i], 0.0f, 1.0f);
 				if (out.Values.Emissive[i] < 0.0f)
 					out.Values.Emissive[i] = 0.0f;
+				out.Values.SubsurfaceColor[i] = std::clamp(out.Values.SubsurfaceColor[i], 0.0f, 1.0f);
 			}
 			out.Values.BaseColor.w = std::clamp(out.Values.BaseColor.w, 0.0f, 1.0f);
 
@@ -762,6 +920,34 @@ namespace World
 				out << "AlbedoTexture: " << Quote(document.Values.AlbedoTexture) << "\n";
 			if (document.Overridden.Has(MaterialField::NormalTexture))
 				out << "NormalTexture: " << Quote(document.Values.NormalTexture) << "\n";
+			if (document.Overridden.Has(MaterialField::MetallicRoughnessTexture))
+				out << "MetallicRoughnessTexture: " << Quote(document.Values.MetallicRoughnessTexture) << "\n";
+			if (document.Overridden.Has(MaterialField::OcclusionTexture))
+				out << "OcclusionTexture: " << Quote(document.Values.OcclusionTexture) << "\n";
+			if (document.Overridden.Has(MaterialField::EmissiveTexture))
+				out << "EmissiveTexture: " << Quote(document.Values.EmissiveTexture) << "\n";
+			if (document.Overridden.Has(MaterialField::HeightTexture))
+				out << "HeightTexture: " << Quote(document.Values.HeightTexture) << "\n";
+			if (document.Overridden.Has(MaterialField::OcclusionStrength))
+				out << "OcclusionStrength: " << FormatFloat(document.Values.OcclusionStrength) << "\n";
+			if (document.Overridden.Has(MaterialField::AlphaCutoff))
+				out << "AlphaCutoff: " << FormatFloat(document.Values.AlphaCutoff) << "\n";
+			if (document.Overridden.Has(MaterialField::HeightScale))
+				out << "HeightScale: " << FormatFloat(document.Values.HeightScale) << "\n";
+			if (document.Overridden.Has(MaterialField::Subsurface))
+				out << "Subsurface: " << FormatFloat(document.Values.Subsurface) << "\n";
+			if (document.Overridden.Has(MaterialField::SubsurfaceColor))
+				out << "SubsurfaceColor: " << FormatVec(document.Values.SubsurfaceColor) << "\n";
+			if (document.Overridden.Has(MaterialField::Anisotropy))
+				out << "Anisotropy: " << FormatFloat(document.Values.Anisotropy) << "\n";
+			if (document.Overridden.Has(MaterialField::Sheen))
+				out << "Sheen: " << FormatFloat(document.Values.Sheen) << "\n";
+			if (document.Overridden.Has(MaterialField::ClearCoat))
+				out << "ClearCoat: " << FormatFloat(document.Values.ClearCoat) << "\n";
+			if (document.Overridden.Has(MaterialField::ClearCoatRoughness))
+				out << "ClearCoatRoughness: " << FormatFloat(document.Values.ClearCoatRoughness) << "\n";
+			if (document.Overridden.Has(MaterialField::ShadingModel))
+				out << "ShadingModel: " << ShadingModelName(document.Values.ShadingModel) << "\n";
 			if (document.Overridden.Has(MaterialField::BlendMode))
 				out << "BlendMode: " << BlendModeName(document.Values.BlendMode) << "\n";
 			if (document.Overridden.Has(MaterialField::DoubleSided))
@@ -806,6 +992,20 @@ namespace World
 				&& nearVec3(actual.Emissive, expected.Emissive)
 				&& actual.AlbedoTexture == expected.AlbedoTexture
 				&& actual.NormalTexture == expected.NormalTexture
+				&& actual.MetallicRoughnessTexture == expected.MetallicRoughnessTexture
+				&& actual.OcclusionTexture == expected.OcclusionTexture
+				&& actual.EmissiveTexture == expected.EmissiveTexture
+				&& actual.HeightTexture == expected.HeightTexture
+				&& closeEnough(actual.OcclusionStrength, expected.OcclusionStrength)
+				&& closeEnough(actual.AlphaCutoff, expected.AlphaCutoff)
+				&& closeEnough(actual.HeightScale, expected.HeightScale)
+				&& closeEnough(actual.Subsurface, expected.Subsurface)
+				&& nearVec3(actual.SubsurfaceColor, expected.SubsurfaceColor)
+				&& closeEnough(actual.Anisotropy, expected.Anisotropy)
+				&& closeEnough(actual.Sheen, expected.Sheen)
+				&& closeEnough(actual.ClearCoat, expected.ClearCoat)
+				&& closeEnough(actual.ClearCoatRoughness, expected.ClearCoatRoughness)
+				&& actual.ShadingModel == expected.ShadingModel
 				&& actual.BlendMode == expected.BlendMode
 				&& actual.DoubleSided == expected.DoubleSided;
 		}

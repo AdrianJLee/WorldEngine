@@ -1,4 +1,10 @@
 #include "World/Renderer/MeshletBuilder.h"
+#include "World/Renderer/Mesh.h"
+#include <cstring>
+#include "World/Renderer/Material.h"
+#include "World/Renderer/PostProcess/LightingPostProcess.h"
+#include "World/Asset/WModelIO.h"
+#include <glm/gtc/matrix_transform.hpp>
 #include "World/Level/WhiteboxBuilder.h"
 #include "World/Environment/WaterSimulation.h"
 #include "World/Environment/WeatherSimulation.h"
@@ -384,6 +390,127 @@ static void TestNextGenComponentLayout()
 	std::cout << "[PASS] TestNextGenComponentLayout\n";
 }
 
+static void TestGpuMeshletFrustumAndConeCullingInvariants()
+{
+	// 1. High-resolution unit sphere via Mesh::CreateUnitSphere: prove backface cone culling culls 15%..65% with 0 frustum cull
+	const Ref<Mesh> sphere = Mesh::CreateUnitSphere(2.0f, 32, 24);
+	assert(sphere != nullptr);
+	const auto& desc = sphere->GetDesc();
+	const uint32_t vCount = sphere->GetVertexCount();
+	const uint32_t stride = desc.Layout.GetStride(0);
+	std::vector<glm::vec3> spherePos(vCount);
+	for (uint32_t i = 0; i < vCount; ++i)
+		std::memcpy(&spherePos[i], desc.VertexData.data() + i * stride, sizeof(glm::vec3));
+
+	std::vector<GpuMeshlet> gpuMeshlets;
+	std::vector<uint32_t> clusteredIndices;
+	MeshletBuilder::BuildGpuMeshlets(spherePos, desc.Indices, gpuMeshlets, clusteredIndices, 64, 126);
+	assert(!gpuMeshlets.empty());
+	assert(clusteredIndices.size() == desc.Indices.size());
+
+	const glm::vec3 camPos(0.0f, 0.0f, 10.0f);
+	const glm::mat4 view = glm::lookAt(camPos, glm::vec3(0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+	const glm::mat4 proj = glm::perspective(glm::radians(60.0f), 16.0f / 9.0f, 0.1f, 100.0f);
+	const glm::mat4 vp = proj * view;
+
+	auto extractPlanes = [](const glm::mat4& m, glm::vec4 out[6])
+	{
+		const glm::vec4 r0(m[0][0], m[1][0], m[2][0], m[3][0]);
+		const glm::vec4 r1(m[0][1], m[1][1], m[2][1], m[3][1]);
+		const glm::vec4 r2(m[0][2], m[1][2], m[2][2], m[3][2]);
+		const glm::vec4 r3(m[0][3], m[1][3], m[2][3], m[3][3]);
+		out[0] = r3 + r0;
+		out[1] = r3 - r0;
+		out[2] = r3 + r1;
+		out[3] = r3 - r1;
+		out[4] = r3 + r2;
+		out[5] = r3 - r2;
+		for (int i = 0; i < 6; ++i)
+		{
+			const float len = glm::length(glm::vec3(out[i]));
+			if (len > 1e-6f) out[i] /= len;
+		}
+	};
+	glm::vec4 planes[6];
+	extractPlanes(vp, planes);
+
+	std::vector<uint32_t> visible;
+	const MeshletCullStats statsFront = MeshletBuilder::CullMeshletsCpu(
+		gpuMeshlets, glm::mat4(1.0f), planes, camPos, visible, true, true);
+	assert(statsFront.FrustumCulledClusters == 0u);
+	assert(statsFront.ConeCulledClusters > 0u);
+	assert(statsFront.VisibleClusters > 0u);
+	assert(statsFront.VisibleClusters + statsFront.ConeCulledClusters == statsFront.TotalClusters);
+	const float coneRatio = static_cast<float>(statsFront.ConeCulledClusters) / static_cast<float>(statsFront.TotalClusters);
+	std::cout << "  [diag] sphere total=" << statsFront.TotalClusters << " vis=" << statsFront.VisibleClusters
+	          << " coneCulled=" << statsFront.ConeCulledClusters << " ratio=" << coneRatio << "\n";
+	if (!(coneRatio >= 0.15f && coneRatio <= 0.65f)) { std::cerr << "FAIL coneRatio=" << coneRatio << "\n"; std::exit(1); }
+
+	// 2. Move sphere completely behind camera: prove 100% frustum culling
+	const glm::mat4 behindModel = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 0.0f, 30.0f));
+	const MeshletCullStats statsBehind = MeshletBuilder::CullMeshletsCpu(
+		gpuMeshlets, behindModel, planes, camPos, visible, true, true);
+	assert(statsBehind.VisibleClusters == 0u);
+	assert(statsBehind.FrustumCulledClusters == statsBehind.TotalClusters);
+
+	// 3. Real engine character asset (mannequin.wmodel): build GPU meshlets and verify lossless clustering + culling
+	Asset::WModelData mannequin;
+	std::string err;
+	assert(Asset::WModelIO::ReadFile("Engine/content/models/characters/mannequin.wmodel", mannequin, &err));
+	std::vector<glm::vec3> mPositions;
+	mPositions.reserve(mannequin.Vertices.size());
+	for (const auto& v : mannequin.Vertices) mPositions.push_back(v.Position);
+	std::vector<GpuMeshlet> manMeshlets;
+	std::vector<uint32_t> manClusterIdx;
+	MeshletBuilder::BuildGpuMeshlets(mPositions, mannequin.Indices, manMeshlets, manClusterIdx, 64, 126);
+	assert(manMeshlets.size() >= 10u);
+	assert(manClusterIdx.size() == mannequin.Indices.size());
+	const MeshletCullStats manStats = MeshletBuilder::CullMeshletsCpu(
+		manMeshlets, glm::mat4(1.0f), planes, camPos, visible, true, true);
+	assert(manStats.VisibleClusters > 0u && manStats.VisibleClusters < manStats.TotalClusters);
+	std::cout << "[PASS] TestGpuMeshletFrustumAndConeCullingInvariants (sphere cone cull="
+	          << (coneRatio * 100.0f) << "%, mannequin clusters=" << manMeshlets.size()
+	          << ", culled=" << manStats.ConeCulledClusters << ")\n";
+}
+
+static void TestDynamicMotionVectorAndCharacterShadingRoundTrip()
+{
+	const glm::mat4 view = glm::lookAt(glm::vec3(0.0f, 1.5f, 6.0f), glm::vec3(0.0f, 1.0f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+	const glm::mat4 proj = glm::perspective(glm::radians(50.0f), 16.0f / 9.0f, 0.1f, 100.0f);
+	const glm::mat4 vp = proj * view;
+
+	const glm::vec3 pPrev(0.0f, 1.0f, 0.0f);
+	const glm::vec2 zeroVel = LightingPostProcessMath::ComputeDynamicMotionVectorUV(pPrev, pPrev, vp, vp);
+	assert(glm::length(zeroVel) < 1e-6f);
+
+	const glm::vec3 pCurr(0.6f, 1.0f, 0.0f);
+	const glm::vec2 dynVel = LightingPostProcessMath::ComputeDynamicMotionVectorUV(pCurr, pPrev, vp, vp);
+	assert(dynVel.x > 0.02f && std::fabs(dynVel.y) < 1e-4f);
+
+	const MaterialShadingModel models[4] = {
+		MaterialShadingModel::DefaultLit,
+		MaterialShadingModel::SubsurfaceSkin,
+		MaterialShadingModel::Eye,
+		MaterialShadingModel::Hair,
+	};
+	for (MaterialShadingModel sm : models)
+	{
+		MaterialDesc m;
+		m.Name = "CharacterModelCheck";
+		m.ShadingModel = sm;
+		m.BlendMode = MaterialBlendMode::Masked;
+		m.AlphaCutoff = 0.42f;
+		const std::string yaml = MaterialIO::Serialize(m, AssetId { 0xCAFEBABE12345678ull });
+		MaterialDesc reloaded;
+		std::string err;
+		assert(MaterialIO::Parse(yaml, reloaded, &err).Success);
+		assert(reloaded.ShadingModel == sm);
+		assert(reloaded.BlendMode == MaterialBlendMode::Masked);
+		assert(std::fabs(reloaded.AlphaCutoff - 0.42f) < 1e-5f);
+	}
+	std::cout << "[PASS] TestDynamicMotionVectorAndCharacterShadingRoundTrip\n";
+}
+
 int main()
 {
 	std::cout << "Starting World.NextGen3D tests...\n";
@@ -398,6 +525,8 @@ int main()
 	TestInfiniteOceanCameraSnap();
 	TestWeatherVolumeBiomeBlending();
 	TestNextGenComponentLayout();
+	TestGpuMeshletFrustumAndConeCullingInvariants();
+	TestDynamicMotionVectorAndCharacterShadingRoundTrip();
 	std::cout << "All World.NextGen3D tests passed successfully!\n";
 	return 0;
 }

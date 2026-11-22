@@ -385,7 +385,7 @@ namespace World
 
 			const TransformComponent* transformPtr = registry.try_get<TransformComponent>(entity);
 			IkSystem::ApplyToPose(scene, entity, model, EntityWorldMatrix(registry, entity), pose,
-				instance.Grounded && transformPtr != nullptr);
+				instance.Grounded && transformPtr != nullptr, deltaSeconds);
 			if (transformPtr)
 			{
 				TransformComponent& transform = const_cast<TransformComponent&>(*transformPtr);
@@ -406,7 +406,13 @@ namespace World
 				}
 			}
 
-			if (!instance.Graph.BuildPalette(model, static_cast<uint32_t>(skinIndex), pose, instance.Palette))
+			std::vector<std::pair<std::string, uint32_t>> firedEvents;
+			instance.Graph.ConsumeTriggeredEvents(firedEvents);
+			for (const auto& [tag, frameIdx] : firedEvents)
+				scene.PostAnimationEvent(entity, tag, frameIdx);
+
+			std::vector<glm::mat4> nodeWorld;
+			if (!instance.Graph.BuildPaletteAndNodeWorld(model, static_cast<uint32_t>(skinIndex), pose, instance.Palette, nodeWorld))
 			{
 				instance.Palette.clear();
 				AnimationSystem::SetPalette(entity, {});
@@ -414,6 +420,7 @@ namespace World
 				continue;
 			}
 
+			AnimationSystem::SetBoneModelMatrices(entity, std::move(nodeWorld));
 			AnimationSystem::SetPalette(entity, instance.Palette);
 			component.CurrentStateHash = Fnv1a32(instance.Graph.GetCurrentStateName());
 			instance.Error.clear();
@@ -428,6 +435,32 @@ namespace World
 		if (found == Instances().end() || found->second.Palette.empty() || found->second.Owner == nullptr)
 			return nullptr;
 		return &found->second.Palette;
+	}
+
+	bool AnimGraphSystem::PlayMontage(Scene& scene, entt::entity entity, const AnimMontageRequest& request)
+	{
+		auto& table = Instances();
+		auto it = table.find(entity);
+		if (it == table.end() || it->second.Owner != &scene || !it->second.Loaded)
+			return false;
+		it->second.Graph.PlayMontage(request);
+		return true;
+	}
+
+	void AnimGraphSystem::StopMontage(Scene& scene, entt::entity entity, float blendOut)
+	{
+		auto& table = Instances();
+		auto it = table.find(entity);
+		if (it == table.end() || it->second.Owner != &scene)
+			return;
+		it->second.Graph.StopMontage(blendOut);
+	}
+
+	bool AnimGraphSystem::IsMontagePlaying(entt::entity entity)
+	{
+		const auto& table = Instances();
+		const auto it = table.find(entity);
+		return (it != table.end() && it->second.Owner != nullptr) && it->second.Graph.IsMontagePlaying();
 	}
 
 	bool AnimGraphSystem::SetParameter(entt::entity entity, const std::string& name, float value)

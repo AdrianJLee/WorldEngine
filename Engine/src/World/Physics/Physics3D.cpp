@@ -3223,6 +3223,66 @@ namespace World
 			}
 			return !outWorldEdges.empty();
 		}
+
+		bool GetSoftBodyRenderMeshData(entt::entity entity, std::vector<Asset::WModelVertex>& outWorldVertices, std::vector<uint32_t>& outIndices) const
+		{
+			outWorldVertices.clear();
+			outIndices.clear();
+			const auto it = m_SoftBodies.find(entity);
+			if (it == m_SoftBodies.end()) return false;
+
+			JPH::BodyLockRead lock(m_System.GetBodyLockInterface(), it->second.BodyId);
+			if (!lock.Succeeded()) return false;
+			const JPH::Body& body = lock.GetBody();
+			const auto* mp = static_cast<const JPH::SoftBodyMotionProperties*>(body.GetMotionProperties());
+			if (!mp || !mp->GetSettings()) return false;
+
+			const JPH::RMat44 comTransform = body.GetCenterOfMassTransform();
+			const auto& verts = mp->GetVertices();
+			const auto& faces = mp->GetSettings()->mFaces;
+			if (verts.empty() || faces.empty()) return false;
+
+			outWorldVertices.resize(verts.size());
+			glm::vec3 minP(1e30f), maxP(-1e30f);
+			for (size_t i = 0; i < verts.size(); ++i)
+			{
+				const glm::vec3 wp = ToGlm(comTransform * verts[i].mPosition);
+				outWorldVertices[i].Position = wp;
+				outWorldVertices[i].Normal = glm::vec3(0.0f);
+				minP = glm::min(minP, wp);
+				maxP = glm::max(maxP, wp);
+			}
+			const glm::vec3 span = glm::max(maxP - minP, glm::vec3(1e-4f));
+			for (size_t i = 0; i < verts.size(); ++i)
+			{
+				const glm::vec3 rel = (outWorldVertices[i].Position - minP) / span;
+				outWorldVertices[i].TexCoord = glm::vec2(rel.x, rel.y > rel.z ? rel.y : rel.z);
+			}
+			outIndices.reserve(faces.size() * 3u);
+			for (const auto& f : faces)
+			{
+				if (f.mVertex[0] >= verts.size() || f.mVertex[1] >= verts.size() || f.mVertex[2] >= verts.size())
+					continue;
+				const uint32_t i0 = f.mVertex[0];
+				const uint32_t i1 = f.mVertex[1];
+				const uint32_t i2 = f.mVertex[2];
+				outIndices.push_back(i0);
+				outIndices.push_back(i1);
+				outIndices.push_back(i2);
+				const glm::vec3 fn = glm::cross(
+					outWorldVertices[i1].Position - outWorldVertices[i0].Position,
+					outWorldVertices[i2].Position - outWorldVertices[i0].Position);
+				outWorldVertices[i0].Normal += fn;
+				outWorldVertices[i1].Normal += fn;
+				outWorldVertices[i2].Normal += fn;
+			}
+			for (auto& v : outWorldVertices)
+			{
+				const float len = glm::length(v.Normal);
+				v.Normal = (std::isfinite(len) && len > 1e-6f) ? (v.Normal / len) : glm::vec3(0.0f, 1.0f, 0.0f);
+			}
+			return !outIndices.empty();
+		}
 	};
 
 	Physics3DWorld::Physics3DWorld() = default;
@@ -3670,6 +3730,12 @@ namespace World
 	{
 		if (!m_Impl) return false;
 		return m_Impl->GetSoftBodyDeformedWireframe(entity, outWorldEdges);
+	}
+
+	bool Physics3DWorld::GetSoftBodyRenderMeshData(entt::entity entity, std::vector<Asset::WModelVertex>& outWorldVertices, std::vector<uint32_t>& outIndices) const
+	{
+		if (!m_Impl) return false;
+		return m_Impl->GetSoftBodyRenderMeshData(entity, outWorldVertices, outIndices);
 	}
 
 	bool Physics3DWorld::GetRagdollBoneTransforms(entt::entity entity, std::vector<glm::vec3>& outPositions, std::vector<glm::quat>& outRotations, std::vector<glm::vec3>& outHalfExtents) const

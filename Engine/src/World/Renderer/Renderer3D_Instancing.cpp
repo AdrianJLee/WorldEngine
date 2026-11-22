@@ -104,28 +104,12 @@ uint32_t Renderer3D::SubmitInstanced(const Ref<Mesh>& mesh, uint32_t submeshInde
 			surface = PrepareSurfaceDraw(state, material, SurfacePipelineVariant::Instanced, slot);
 		ObjectUniforms uniforms;
 		uniforms.Model = glm::mat4(1.0f);
+		uniforms.PrevModel = glm::mat4(1.0f);
 		uniforms.EntityId = { -1, 0, 0, 0 };
-		if (desc)
-		{
-			uniforms.BaseColor = desc->BaseColor;
-			uniforms.MetallicRoughness = { desc->Metallic, desc->Roughness, 0.0f, 0.0f };
-			uniforms.Emissive = { desc->Emissive.x, desc->Emissive.y, desc->Emissive.z, 0.0f };
-			uniforms.Flags = {
-				desc->AlbedoTexture.empty() ? 0.0f : 1.0f,
-				desc->NormalTexture.empty() ? 0.0f : 1.0f,
-				desc->DoubleSided ? 1.0f : 0.0f,
-				NormalBc5Flag(desc) };
-		}
-		else
-		{
-			uniforms.BaseColor = glm::vec4(1.0f);
-			uniforms.MetallicRoughness = { 0.0f, 0.5f, 0.0f, 0.0f };
-			uniforms.Emissive = { 0.0f, 0.0f, 0.0f, 0.0f };
-			uniforms.Flags = { 0.0f, 0.0f, 0.0f, 0.0f };
-		}
-		WriteObjectUniforms(state, slot, index, uniforms,
+		FillMaterialObjectUniforms(uniforms, desc, nullptr, cached->second, false);
+		WriteObjectUniformsEx(state, slot, index, uniforms,
 			state.ObjectUniformBuffers[slot][index], state.ObjectSets[slot][index],
-			state.DefaultPaletteBuffer, surface.ParamBuffer);
+			state.DefaultPaletteBuffer, surface.ParamBuffer, &cached->second, nullptr);
 
 		Rhi::Handle<Rhi::DescriptorSet> materialSet;
 		const Rhi::Handle<Rhi::Pipeline>& batchPipeline =
@@ -169,12 +153,15 @@ uint32_t Renderer3D::SubmitShadowInstanced(const Ref<Mesh>& mesh, uint32_t subme
 		const uint32_t shadowIndex = state.ShadowObjectIndex++;
 		ObjectUniforms uniforms;
 		uniforms.Model = glm::mat4(1.0f);
+		uniforms.PrevModel = glm::mat4(1.0f);
 		uniforms.EntityId.y = static_cast<int32_t>(state.CurrentShadowCascade);
-		WriteObjectUniforms(state, slot, shadowIndex, uniforms,
-			state.ShadowUniformBuffers[slot][shadowIndex], state.ShadowObjectSets[slot][shadowIndex]);
+		FillMaterialObjectUniforms(uniforms, nullptr, nullptr, cached->second, false);
+		WriteObjectUniformsEx(state, slot, shadowIndex, uniforms,
+			state.ShadowUniformBuffers[slot][shadowIndex], state.ShadowObjectSets[slot][shadowIndex],
+			state.DefaultPaletteBuffer, state.SurfaceDefaultParamBuffer, &cached->second, nullptr);
 		DrawInstancedBatch(state, cached->second, indexCount, firstIndex,
 			state.InstanceBuffers[slot], instanceOffset, count, state.InstancedShadowPipeline,
-			state.ShadowObjectSets[slot][shadowIndex], nullptr, slot, false);
+			state.ShadowObjectSets[slot][shadowIndex], nullptr, slot, true);
 		return count;
 	}
 

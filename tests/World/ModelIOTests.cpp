@@ -4,6 +4,7 @@
 #include "World/Asset/BuiltinImporters.h"
 #include "World/Asset/CookPipeline.h"
 #include "World/Asset/GltfImporter.h"
+#include "World/Asset/ObjImporter.h"
 #include "World/Asset/ModelImportSettings.h"
 #include "World/Asset/ProjectManifest.h"
 #include "World/Asset/WModelIO.h"
@@ -11,6 +12,8 @@
 #include "World/Gameplay/Prefab/ModelInstance.h"
 #include "World/Renderer/Material.h"
 #include "World/Renderer/Mesh.h"
+#include "World/Renderer/AnimationSystem.h"
+#include "World/Scene/Entity.h"
 #include "World/Scene/Components.h"
 #include "World/Scene/Scene.h"
 #include "World/Scene/SceneSerializer.h"
@@ -1226,13 +1229,13 @@ namespace
 			const size_t jointCountOffset = nameOffset + std::strlen("SkinJointLimitProbe");
 			CHECK(jointCountOffset + 4u <= bytes.size());
 			std::vector<uint8_t> tooManyJoints = bytes;
-			tooManyJoints[jointCountOffset] = 129;
-			tooManyJoints[jointCountOffset + 1u] = 0;
+			tooManyJoints[jointCountOffset] = 1;
+			tooManyJoints[jointCountOffset + 1u] = 1; // 257 > 256
 			tooManyJoints[jointCountOffset + 2u] = 0;
 			tooManyJoints[jointCountOffset + 3u] = 0;
 			const std::string error = parseFailure(tooManyJoints);
 			CHECK(Contains(error, "jointCount"));
-			CHECK(Contains(error, "128"));
+			CHECK(Contains(error, "256"));
 		}
 		{
 			Asset::WModelData missingSkinVertices = MakeSkinnedModel();
@@ -1480,6 +1483,237 @@ namespace
 
 		fs::remove_all(root);
 	}
+
+	void RealMannequinV6LoadsAndGeneratesOrthogonalTangents()
+	{
+		// Verify historical v6 real engine character asset loads seamlessly and generates orthogonal MikkTSpace tangents.
+		const fs::path mannequinPath = fs::path("Engine/content/models/characters/mannequin.wmodel");
+		CHECK(fs::exists(mannequinPath));
+		Asset::WModelData data;
+		std::string error;
+		CHECK(Asset::WModelIO::ReadFile(mannequinPath.string(), data, &error));
+		CHECK(!data.Vertices.empty());
+		CHECK(!data.Skins.empty());
+
+		const Ref<Mesh> mesh = Mesh::BuildFromWModel(data, mannequinPath.string(), &error);
+		CHECK(mesh != nullptr);
+		CHECK(mesh->HasVertexExt());
+		const auto& ext = mesh->GetVertexExt();
+		CHECK(ext.size() == data.Vertices.size());
+		for (size_t i = 0; i < ext.size(); ++i)
+		{
+			const glm::vec3 t(ext[i].Tangent);
+			const float w = ext[i].Tangent.w;
+			const glm::vec3 n = glm::normalize(data.Vertices[i].Normal);
+			CHECK(std::fabs(glm::length(t) - 1.0f) < 1e-3f);
+			CHECK(std::fabs(glm::dot(n, t)) < 1e-2f);
+			CHECK(std::fabs(std::fabs(w) - 1.0f) < 1e-5f);
+		}
+
+		// Verify mirrored UV flips tangent handedness sign
+		Asset::WModelVertex quadPos[4] = {
+			{ { 0, 0, 0 }, { 0, 0, 1 }, { 0, 0 } },
+			{ { 1, 0, 0 }, { 0, 0, 1 }, { 1, 0 } },
+			{ { 1, 1, 0 }, { 0, 0, 1 }, { 1, 1 } },
+			{ { 0, 1, 0 }, { 0, 0, 1 }, { 0, 1 } },
+		};
+		Asset::WModelVertex quadMir[4] = {
+			{ { 0, 0, 0 }, { 0, 0, 1 }, { 1, 0 } },
+			{ { 1, 0, 0 }, { 0, 0, 1 }, { 0, 0 } },
+			{ { 1, 1, 0 }, { 0, 0, 1 }, { 0, 1 } },
+			{ { 0, 1, 0 }, { 0, 0, 1 }, { 1, 1 } },
+		};
+		const uint32_t idx[6] = { 0, 1, 2, 0, 2, 3 };
+		const auto tanPos = Asset::WModelIO::ComputeTangentsFromArrays(quadPos, 4, idx, 6);
+		const auto tanMir = Asset::WModelIO::ComputeTangentsFromArrays(quadMir, 4, idx, 6);
+		CHECK(tanPos[0].w * tanMir[0].w < -0.5f);
+	}
+
+	void WModelV7ExtendedStreams200BonesAndMorphTargetsRoundTrip()
+	{
+		Asset::WModelData data = MakeSkinnedModel();
+		// Expand skin to 200 joints (proving breach of legacy 128-bone ceiling)
+		const uint32_t jointCount = 200u;
+		data.Nodes.resize(jointCount + 1u);
+		for (uint32_t i = 0; i <= jointCount; ++i)
+		{
+			data.Nodes[i].Name = "Bone_" + std::to_string(i);
+			data.Nodes[i].Parent = (i == 0u) ? -1 : static_cast<int32_t>(i - 1u);
+			data.Nodes[i].MeshIndex = (i == 0u) ? 0 : -1;
+		}
+		Asset::WModelSkin& skin = data.Skins[0];
+		skin.JointNames.resize(jointCount);
+		skin.JointNodes.resize(jointCount);
+		skin.JointParents.resize(jointCount);
+		skin.InverseBindMatrices.assign(jointCount, glm::mat4(1.0f));
+		skin.BindTranslations.assign(jointCount, glm::vec3(0.0f));
+		skin.BindRotations.assign(jointCount, glm::quat(1.0f, 0.0f, 0.0f, 0.0f));
+		skin.BindScales.assign(jointCount, glm::vec3(1.0f));
+		for (uint32_t j = 0; j < jointCount; ++j)
+		{
+			skin.JointNames[j] = "Bone_" + std::to_string(j + 1u);
+			skin.JointNodes[j] = j + 1u;
+			skin.JointParents[j] = (j == 0u) ? -1 : static_cast<int32_t>(j - 1u);
+		}
+
+		// Populate EXTV streams (Tangents, UV1, VertexColors, 8-bone SkinVertices1 referencing bone #199)
+		const size_t vCount = data.Vertices.size();
+		Asset::WModelIO::ComputeTangents(data);
+		data.TexCoords1.resize(vCount);
+		data.Colors.resize(vCount);
+		data.SkinVertices1.resize(vCount);
+		for (size_t v = 0; v < vCount; ++v)
+		{
+			data.TexCoords1[v] = glm::vec2(0.25f * static_cast<float>(v), 0.75f);
+			data.Colors[v] = glm::vec4(0.8f, 0.4f, 0.2f, 1.0f);
+			data.SkinVertices[v].Weights = glm::vec4(0.5f, 0.0f, 0.0f, 0.0f);
+			data.SkinVertices1[v].Joints = glm::vec4(199.0f, 150.0f, 0.0f, 0.0f);
+			data.SkinVertices1[v].Weights = glm::vec4(0.3f, 0.2f, 0.0f, 0.0f);
+		}
+
+		// Populate 3 Morph Targets + Morph Weight Animation track
+		data.DefaultMorphWeights = { 0.15f, 0.0f, 0.4f };
+		const char* morphNames[3] = { "Smile", "Blink_L", "JawOpen" };
+		for (int t = 0; t < 3; ++t)
+		{
+			Asset::WModelMorphTarget mt;
+			mt.Name = morphNames[t];
+			mt.PositionDeltas.assign(vCount, glm::vec3(0.01f * (t + 1), 0.02f * (t + 1), 0.0f));
+			mt.NormalDeltas.assign(vCount, glm::vec3(0.0f, 0.05f, 0.0f));
+			mt.TangentDeltas.assign(vCount, glm::vec3(0.03f, 0.0f, 0.0f));
+			data.MorphTargets.push_back(std::move(mt));
+		}
+		Asset::WModelMorphAnimationChannel mc;
+		mc.TargetNode = 0u;
+		mc.TargetCount = 3u;
+		mc.Times = { 0.0f, 1.0f };
+		mc.Weights = { 0.0f, 0.0f, 0.0f, 1.0f, 0.5f, 0.75f };
+		data.Animations[0].MorphChannels.push_back(mc);
+
+		const fs::path filePath = TestRoot() / "v7_200bones_skin8_morph.wmodel";
+		std::string error;
+		CHECK(Asset::WModelIO::WriteFile(filePath.string(), data, &error));
+
+		// Independent reload round-trip verification
+		Asset::WModelData reloaded;
+		CHECK(Asset::WModelIO::ReadFile(filePath.string(), reloaded, &error));
+		CHECK(reloaded.Skins.size() == 1u);
+		CHECK(reloaded.Skins[0].JointNodes.size() == 200u);
+		CHECK(reloaded.Tangents.size() == vCount);
+		CHECK(reloaded.TexCoords1.size() == vCount);
+		CHECK(reloaded.Colors.size() == vCount);
+		CHECK(reloaded.SkinVertices1.size() == vCount);
+		CHECK(std::fabs(reloaded.SkinVertices1[0].Joints.x - 199.0f) < 1e-5f);
+		CHECK(std::fabs(reloaded.SkinVertices1[0].Weights.x - 0.3f) < 1e-5f);
+		CHECK(reloaded.MorphTargets.size() == 3u);
+		CHECK(reloaded.MorphTargets[0].Name == "Smile");
+		CHECK(std::fabs(reloaded.DefaultMorphWeights[2] - 0.4f) < 1e-5f);
+		CHECK(reloaded.Animations[0].MorphChannels.size() == 1u);
+		CHECK(std::fabs(reloaded.Animations[0].MorphChannels[0].Weights[5] - 0.75f) < 1e-5f);
+
+		const Ref<Mesh> mesh = Mesh::BuildFromWModel(reloaded, filePath.string(), &error);
+		CHECK(mesh != nullptr);
+		CHECK(mesh->HasSkin8());
+		CHECK(mesh->HasMorphTargets());
+		CHECK(mesh->GetMorphTargetCount() == 3u);
+		CHECK(mesh->FindMorphTargetIndex("JawOpen") == 2);
+		CHECK(mesh->GetPackedMorphDeltas().size() == 3u * vCount);
+
+		// Also verify MaterialDesc v3 extended PBR channels round-trip
+		MaterialDesc mat;
+		mat.Name = "AAA_CharacterSkin";
+		mat.AlbedoTexture = "textures/skin_albedo.wtex";
+		mat.NormalTexture = "textures/skin_normal.wtex";
+		mat.MetallicRoughnessTexture = "textures/skin_orm.wtex";
+		mat.OcclusionTexture = "textures/skin_ao.wtex";
+		mat.EmissiveTexture = "textures/skin_emissive.wtex";
+		mat.HeightTexture = "textures/skin_height.wtex";
+		mat.OcclusionStrength = 0.85f;
+		mat.BlendMode = MaterialBlendMode::Masked;
+		mat.AlphaCutoff = 0.35f;
+		mat.HeightScale = 0.04f;
+		mat.Subsurface = 0.65f;
+		mat.SubsurfaceColor = { 0.95f, 0.42f, 0.31f };
+		mat.Anisotropy = -0.45f;
+		mat.Sheen = 0.25f;
+		mat.ClearCoat = 0.40f;
+		mat.ClearCoatRoughness = 0.12f;
+		const AssetId matId { 0x123456789ABCDEF0ull };
+		const std::string matYaml = MaterialIO::Serialize(mat, matId);
+		MaterialDesc matReloaded;
+		CHECK(MaterialIO::Parse(matYaml, matReloaded, &error).Success);
+		CHECK(matReloaded == mat);
+
+		// Verify MorphTargetComponent + AnimationSystem multi-frame convergence invariant
+		WorldContext ctx;
+		Scene scene(ctx);
+		const entt::entity ent = scene.GetRegistry().create();
+		MeshRendererComponent mr;
+		mr.Mesh = AssetRef { StringPool::Get().InternPath(filePath.string()), AssetId {} };
+		scene.GetRegistry().emplace<MeshRendererComponent>(ent, mr);
+		MorphTargetComponent mcComp;
+		mcComp.OverrideAnimation = 1;
+		mcComp.BlendSpeed = 10.0f;
+		mcComp.GlobalWeightScale = 1.0f;
+		mcComp.SetChannelWeight(0, 0.8f);
+		mcComp.SetChannelWeight(2, 0.5f);
+		scene.GetRegistry().emplace<MorphTargetComponent>(ent, mcComp);
+
+		AnimationSystem::ClearCache();
+		for (int frame = 0; frame < 30; ++frame)
+			AnimationSystem::Update(scene, 1.0f / 60.0f);
+		const auto* liveWeights = AnimationSystem::GetMorphWeights(ent);
+		CHECK(liveWeights != nullptr);
+		CHECK(liveWeights->size() == 3u);
+		CHECK(std::fabs((*liveWeights)[0] - 0.8f) < 0.02f);
+		CHECK(std::fabs((*liveWeights)[2] - 0.5f) < 0.02f);
+		CHECK(scene.GetRegistry().get<MorphTargetComponent>(ent).ActiveChannelCount == 2u);
+	}
+
+
+	void ObjWithMtlImportsMultiSubmeshAndOrthogonalTangents()
+	{
+		const fs::path root = TestRoot() / "obj_import";
+		fs::create_directories(root);
+		const fs::path mtlPath = root / "props.mtl";
+		const fs::path objPath = root / "crate.obj";
+		{
+			std::ofstream mf(mtlPath);
+			mf << "newmtl Wood\nKd 0.6 0.4 0.2\nPr 0.65\nPm 0.0\n"
+			   << "newmtl Steel\nKd 0.8 0.8 0.85\nPr 0.25\nPm 1.0\n";
+		}
+		{
+			std::ofstream of(objPath);
+			of << "mtllib props.mtl\n"
+			   << "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nv 1 0 1\nv 1 1 1\n"
+			   << "vt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\n"
+			   << "usemtl Wood\nf 1/1 2/2 3/3 4/4\n"
+			   << "usemtl Steel\nf 2/1 5/2 6/3 3/4\n";
+		}
+		Asset::GltfImportResult res;
+		std::string err;
+		const Asset::ModelImportSettings settings = Asset::ModelImportSettings::Default();
+		CHECK(Asset::ObjImporter::ImportFile(objPath.string(), (root / "out").string(), settings, &res, &err, "models/props"));
+		CHECK(res.SubmeshCount == 2u);
+		CHECK(res.MaterialPaths.size() == 2u);
+		CHECK(res.IndexCount == 12u); // 2 quads triangulated -> 4 tris -> 12 indices
+
+		// Reload .wmodel v7 & .wmat v3 independently from disk
+		Asset::WModelData loaded;
+		CHECK(Asset::WModelIO::ReadFile((root / "out" / res.WModelPath).string(), loaded, &err));
+		CHECK(loaded.Submeshes.size() == 2u);
+		CHECK(loaded.Tangents.size() == loaded.Vertices.size());
+		for (size_t i = 0; i < loaded.Tangents.size(); ++i)
+			CHECK(std::fabs(glm::length(glm::vec3(loaded.Tangents[i])) - 1.0f) < 1e-3f);
+
+		MaterialDesc steelMat;
+		std::ifstream sf(root / "out" / res.MaterialPaths[1]);
+		std::ostringstream ss; ss << sf.rdbuf();
+		CHECK(MaterialIO::Parse(ss.str(), steelMat, &err).Success);
+		CHECK(std::fabs(steelMat.Metallic - 1.0f) < 1e-4f);
+		CHECK(std::fabs(steelMat.Roughness - 0.25f) < 1e-4f);
+	}
+
 }
 
 int main(int argc, char** argv)
@@ -1554,6 +1788,9 @@ int main(int argc, char** argv)
 			{ "D5c-2 glTF skin fixture imports (skin/joints/weights/inverse bind + baked animation)", GltfSkinFixtureImports },
 			{ "D5c-2 importSkins=false keeps the static layout + 1 warning", GltfSkinImportCanBeDisabled },
 			{ "D5c-2 animationSampleRate participates in settingsHash and drives baked keys", GltfAnimationSampleRateIsBaked },
+			{ "Real mannequin.wmodel v6 loads backward-compatibly with orthogonal MikkTSpace tangents", RealMannequinV6LoadsAndGeneratesOrthogonalTangents },
+			{ "WModel v7 200-bone + 8-weight + MorphTargets + Material PBR + MorphTargetComponent round-trip", WModelV7ExtendedStreams200BonesAndMorphTargetsRoundTrip },
+			{ "Wavefront OBJ + MTL imports multi-submesh PBR materials & MikkTSpace tangents round-trip", ObjWithMtlImportsMultiSubmeshAndOrthogonalTangents },
 		};
 		int failures = 0;
 		for (const auto& [name, test] : tests)

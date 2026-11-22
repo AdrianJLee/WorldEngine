@@ -80,11 +80,36 @@ namespace World
 			}
 
 			const float duration = haveWClip ? clipData.Duration : (modelAnim ? modelAnim->Duration : 0.0f);
+			const float prevTime = player.CurrentTime;
 			if (player.Playing)
 			{
 				player.CurrentTime = AnimationSystem::AdvanceTime(
 					player.CurrentTime, deltaSeconds, player.PlaybackSpeed,
 					player.Playing != 0, player.Loop != 0, duration);
+			}
+			if (haveWClip && player.Playing && deltaSeconds > 0.0f)
+			{
+				std::vector<const Asset::AnimationEvent*> firedEvents;
+				Asset::WAnimationClipIO::CollectTriggeredEvents(
+					clipData, prevTime, player.CurrentTime, player.Loop != 0, firedEvents);
+				const uint32_t frameIdx = static_cast<uint32_t>(
+					std::max(0.0f, player.CurrentTime * std::max(1.0f, clipData.SampleRate)));
+				for (const Asset::AnimationEvent* ev : firedEvents)
+				{
+					const std::string tag = !ev->NameStr.empty() ? ev->NameStr : StringPool::Get().NameOf(ev->Name);
+					if (!tag.empty()) scene.PostAnimationEvent(entity, tag, frameIdx);
+				}
+				std::vector<Asset::TriggeredNotifyState> activeStates;
+				Asset::WAnimationClipIO::CollectActiveNotifyStates(
+					clipData, prevTime, player.CurrentTime, player.Loop != 0, activeStates);
+				for (const Asset::TriggeredNotifyState& st : activeStates)
+				{
+					const std::string baseName = !st.State->NameStr.empty() ? st.State->NameStr : StringPool::Get().NameOf(st.State->Name);
+					if (baseName.empty()) continue;
+					const char* suffix = (st.Phase == Asset::NotifyStatePhase::Begin) ? ":begin"
+						: ((st.Phase == Asset::NotifyStatePhase::End) ? ":end" : ":tick");
+					scene.PostAnimationEvent(entity, baseName + suffix, frameIdx);
+				}
 			}
 
 			if (haveWClip)
@@ -172,18 +197,23 @@ namespace World
 					}
 				}
 
+				AnimationSystem::SetBoneModelMatrices(entity, nodeWorld);
 				AnimationSystem::SetPalette(entity, BuildJointMatrices(skin, nodeWorld, meshWorld));
 			}
 			else if (modelAnim)
 			{
-				AnimationSystem::SetPalette(entity, AnimationSystem::ComputePalette(
-					model, static_cast<uint32_t>(skinIndex), *modelAnim, player.CurrentTime));
+				std::vector<glm::mat4> nodeWorld;
+				AnimationSystem::SetPalette(entity, AnimationSystem::ComputePaletteAndNodeWorld(
+					model, static_cast<uint32_t>(skinIndex), *modelAnim, player.CurrentTime, nodeWorld));
+				AnimationSystem::SetBoneModelMatrices(entity, std::move(nodeWorld));
 			}
 			else
 			{
 				static const Asset::WModelAnimation kBindPoseAnim;
-				AnimationSystem::SetPalette(entity, AnimationSystem::ComputePalette(
-					model, static_cast<uint32_t>(skinIndex), kBindPoseAnim, 0.0f));
+				std::vector<glm::mat4> nodeWorld;
+				AnimationSystem::SetPalette(entity, AnimationSystem::ComputePaletteAndNodeWorld(
+					model, static_cast<uint32_t>(skinIndex), kBindPoseAnim, 0.0f, nodeWorld));
+				AnimationSystem::SetBoneModelMatrices(entity, std::move(nodeWorld));
 			}
 		}
 	}

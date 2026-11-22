@@ -2,6 +2,7 @@
 #include "World/Asset/BuiltinImporters.h"
 
 #include "World/Asset/GltfImporter.h"
+#include "World/Asset/ObjImporter.h"
 #include "World/Asset/ModelImportSettings.h"
 #include "World/Asset/ScriptArtifact.h"
 #include "World/Core/Log.h"
@@ -134,7 +135,7 @@ namespace World::Asset
 			bool Matches(const std::filesystem::path& source) const override
 			{
 				const std::filesystem::path extension = source.extension();
-				return extension == ".gltf" || extension == ".glb";
+				return extension == ".gltf" || extension == ".glb" || extension == ".obj";
 			}
 
 			uint64_t SettingsFingerprint(const std::filesystem::path& source) const override
@@ -174,8 +175,11 @@ namespace World::Asset
 
 				GltfImportBytesResult bytes;
 				std::string importError;
-				if (!GltfImporter::ImportAsBytes(request.Source.string(), settings, metadata,
-					&bytes, &importError))
+				const bool isObj = request.Source.extension() == ".obj";
+				const bool imported = isObj
+					? ObjImporter::ImportAsBytes(request.Source.string(), settings, metadata, &bytes, &importError)
+					: GltfImporter::ImportAsBytes(request.Source.string(), settings, metadata, &bytes, &importError);
+				if (!imported)
 				{
 					result.Error = importError.empty() ? "glTF import failed" : importError;
 					ec = std::make_error_code(std::errc::invalid_argument);

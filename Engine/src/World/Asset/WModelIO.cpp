@@ -18,6 +18,8 @@ namespace World::Asset::WModelIO
 	{
 		constexpr char kMagic[4] = { 'W', 'M', 'D', 'L' };
 		constexpr char kCollisionMagic[4] = { 'C', 'O', 'L', 'L' };
+		constexpr char kExtVertexMagic[4] = { 'E', 'X', 'T', 'V' };
+		constexpr char kMorphMagic[4] = { 'M', 'R', 'P', 'H' };
 		constexpr uint64_t kHeaderSize = 4u + 12u * 4u;
 		// meta: sourceFingerprint(u64) + importerVersion(u32) + settingsHash(u64) +
 		constexpr uint64_t kMetaSize = 8u + 4u + 8u + 1u + 4u + 4u + 8u;
@@ -57,6 +59,12 @@ namespace World::Asset::WModelIO
 			AppendU32(out, static_cast<uint32_t>((value >> 32) & 0xFFFFFFFFu));
 		}
 
+		void AppendVec2(std::vector<uint8_t>& out, const glm::vec2& value)
+		{
+			AppendF32(out, value.x);
+			AppendF32(out, value.y);
+		}
+
 		void AppendVec3(std::vector<uint8_t>& out, const glm::vec3& value)
 		{
 			AppendF32(out, value.x);
@@ -91,6 +99,11 @@ namespace World::Asset::WModelIO
 		{
 			AppendU32(out, static_cast<uint32_t>(value.size()));
 			out.insert(out.end(), value.begin(), value.end());
+		}
+
+		bool IsFiniteVec2(const glm::vec2& value)
+		{
+			return std::isfinite(value.x) && std::isfinite(value.y);
 		}
 
 		bool IsFiniteVec3(const glm::vec3& value)
@@ -195,6 +208,11 @@ namespace World::Asset::WModelIO
 				out = Data[Offset];
 				++Offset;
 				return true;
+			}
+
+			bool ReadVec2(glm::vec2& out, const char* what)
+			{
+				return ReadF32(out.x, what) && ReadF32(out.y, what);
 			}
 
 			bool ReadVec3(glm::vec3& out, const char* what)
@@ -357,10 +375,11 @@ namespace World::Asset::WModelIO
 
 			uint32_t version = 0;
 			reader.ReadU32(version, "version");
-			if (version != kFormatVersion)
+			if (version < kMinSupportedVersion || version > kFormatVersion)
 			{
 				error = "unsupported .wmodel version " + std::to_string(version)
-					+ " (this build reads version " + std::to_string(kFormatVersion)
+					+ " (this build reads versions " + std::to_string(kMinSupportedVersion)
+					+ ".." + std::to_string(kFormatVersion)
 					+ "); please re-import the source asset ";
 				return false;
 			}
@@ -850,15 +869,15 @@ namespace World::Asset::WModelIO
 			}
 
 			out.Collision = ModelCollisionData{};
-			if (reader.Remaining() >= sizeof(kCollisionMagic))
+			while (reader.Remaining() >= 4u)
 			{
-				char collMagic[4] = { 0, 0, 0, 0 };
-				if (!reader.ReadRaw(collMagic, sizeof(collMagic), "collision magic"))
+				char blockMagic[4] = { 0, 0, 0, 0 };
+				if (!reader.ReadRaw(blockMagic, sizeof(blockMagic), "block magic"))
 				{
 					error = reader.Error;
 					return false;
 				}
-				if (std::memcmp(collMagic, kCollisionMagic, sizeof(kCollisionMagic)) == 0)
+				if (std::memcmp(blockMagic, kCollisionMagic, sizeof(kCollisionMagic)) == 0)
 				{
 					if (!reader.ReadU8(out.Collision.CollisionType, "collision.type")
 						|| !reader.ReadU32(out.Collision.HullCount, "collision.hullCount")
@@ -897,20 +916,20 @@ namespace World::Asset::WModelIO
 							error = reader.Error;
 							return false;
 						}
-						uint32_t vertexCount = 0;
-						if (!reader.ReadU32(vertexCount, "collision.hull.vertexCount"))
+						uint32_t hullVertCount = 0;
+						if (!reader.ReadU32(hullVertCount, "collision.hull.vertexCount"))
 						{
 							error = reader.Error;
 							return false;
 						}
-						if (static_cast<uint64_t>(vertexCount) * 12u > reader.Remaining())
+						if (static_cast<uint64_t>(hullVertCount) * 12u > reader.Remaining())
 						{
-							error = "collision hull declares vertexCount " + std::to_string(vertexCount)
+							error = "collision hull declares vertexCount " + std::to_string(hullVertCount)
 								+ ": larger than remaining file";
 							return false;
 						}
-						hull.Vertices.resize(vertexCount);
-						for (uint32_t v = 0; v < vertexCount; ++v)
+						hull.Vertices.resize(hullVertCount);
+						for (uint32_t v = 0; v < hullVertCount; ++v)
 						{
 							if (!reader.ReadVec3(hull.Vertices[v], "collision.hull.vertex"))
 							{
@@ -940,13 +959,223 @@ namespace World::Asset::WModelIO
 						}
 					}
 				}
+				else if (std::memcmp(blockMagic, kExtVertexMagic, sizeof(kExtVertexMagic)) == 0)
+				{
+					uint32_t extFlags = 0;
+					if (!reader.ReadU32(extFlags, "extv.flags"))
+					{
+						error = reader.Error;
+						return false;
+					}
+					if ((extFlags & 1u) != 0u)
+					{
+						if (static_cast<uint64_t>(vertexCount) * sizeof(glm::vec4) > reader.Remaining())
+						{
+							error = "extv.tangents exceeds remaining file size";
+							return false;
+						}
+						out.Tangents.resize(vertexCount);
+						for (uint32_t v = 0; v < vertexCount; ++v)
+						{
+							if (!reader.ReadVec4(out.Tangents[v], "extv.tangent") || !IsFiniteVec4(out.Tangents[v]))
+							{
+								error = reader.Failed() ? reader.Error : "extv.tangent contains non-finite value";
+								return false;
+							}
+						}
+					}
+					if ((extFlags & 2u) != 0u)
+					{
+						if (static_cast<uint64_t>(vertexCount) * sizeof(glm::vec2) > reader.Remaining())
+						{
+							error = "extv.texCoords1 exceeds remaining file size";
+							return false;
+						}
+						out.TexCoords1.resize(vertexCount);
+						for (uint32_t v = 0; v < vertexCount; ++v)
+						{
+							if (!reader.ReadVec2(out.TexCoords1[v], "extv.uv1") || !IsFiniteVec2(out.TexCoords1[v]))
+							{
+								error = reader.Failed() ? reader.Error : "extv.uv1 contains non-finite value";
+								return false;
+							}
+						}
+					}
+					if ((extFlags & 4u) != 0u)
+					{
+						if (static_cast<uint64_t>(vertexCount) * sizeof(glm::vec4) > reader.Remaining())
+						{
+							error = "extv.colors exceeds remaining file size";
+							return false;
+						}
+						out.Colors.resize(vertexCount);
+						for (uint32_t v = 0; v < vertexCount; ++v)
+						{
+							if (!reader.ReadVec4(out.Colors[v], "extv.color") || !IsFiniteVec4(out.Colors[v]))
+							{
+								error = reader.Failed() ? reader.Error : "extv.color contains non-finite value";
+								return false;
+							}
+						}
+					}
+					if ((extFlags & 8u) != 0u)
+					{
+						if (static_cast<uint64_t>(vertexCount) * sizeof(WModelSkinVertex) > reader.Remaining())
+						{
+							error = "extv.skinVertices1 exceeds remaining file size";
+							return false;
+						}
+						out.SkinVertices1.resize(vertexCount);
+						for (uint32_t v = 0; v < vertexCount; ++v)
+						{
+							if (!reader.ReadRaw(&out.SkinVertices1[v], sizeof(WModelSkinVertex), "extv.skin1"))
+							{
+								error = reader.Error;
+								return false;
+							}
+							for (int c = 0; c < 4; ++c)
+							{
+								const float j = out.SkinVertices1[v].Joints[c];
+								if (!std::isfinite(j) || j < 0.0f || j > static_cast<float>(kMaxJointsPerSkin - 1u)
+									|| std::floor(j) != j || !std::isfinite(out.SkinVertices1[v].Weights[c]))
+								{
+									error = "extv.skin1 contains invalid joint/weight";
+									return false;
+								}
+							}
+						}
+					}
+				}
+				else if (std::memcmp(blockMagic, kMorphMagic, sizeof(kMorphMagic)) == 0)
+				{
+					uint32_t targetCount = 0;
+					if (!reader.ReadU32(targetCount, "morph.targetCount"))
+					{
+						error = reader.Error;
+						return false;
+					}
+					if (targetCount > kMaxMorphTargets)
+					{
+						error = "morph.targetCount " + std::to_string(targetCount)
+							+ " exceeds limit " + std::to_string(kMaxMorphTargets);
+						return false;
+					}
+					out.DefaultMorphWeights.resize(targetCount, 0.0f);
+					for (uint32_t t = 0; t < targetCount; ++t)
+					{
+						if (!reader.ReadF32(out.DefaultMorphWeights[t], "morph.defaultWeight")
+							|| !std::isfinite(out.DefaultMorphWeights[t]))
+						{
+							error = reader.Failed() ? reader.Error : "morph.defaultWeight is non-finite";
+							return false;
+						}
+					}
+					out.MorphTargets.resize(targetCount);
+					for (uint32_t t = 0; t < targetCount; ++t)
+					{
+						WModelMorphTarget& mt = out.MorphTargets[t];
+						uint32_t nameLen = 0;
+						uint32_t mask = 0;
+						if (!reader.ReadU32(nameLen, "morph.nameLen")
+							|| !reader.ReadString(mt.Name, nameLen, "morph.name")
+							|| !reader.ReadU32(mask, "morph.mask"))
+						{
+							error = reader.Error;
+							return false;
+						}
+						const auto readDeltas = [&](std::vector<glm::vec3>& dst, const char* what) -> bool
+						{
+							if (static_cast<uint64_t>(vertexCount) * sizeof(glm::vec3) > reader.Remaining())
+							{
+								error = std::string(what) + " exceeds remaining file size";
+								return false;
+							}
+							dst.resize(vertexCount);
+							for (uint32_t v = 0; v < vertexCount; ++v)
+							{
+								if (!reader.ReadVec3(dst[v], what) || !IsFiniteVec3(dst[v]))
+								{
+									error = reader.Failed() ? reader.Error : std::string(what) + " is non-finite";
+									return false;
+								}
+							}
+							return true;
+						};
+						if ((mask & 1u) != 0u && !readDeltas(mt.PositionDeltas, "morph.posDeltas"))
+							return false;
+						if ((mask & 2u) != 0u && !readDeltas(mt.NormalDeltas, "morph.normalDeltas"))
+							return false;
+						if ((mask & 4u) != 0u && !readDeltas(mt.TangentDeltas, "morph.tangentDeltas"))
+							return false;
+					}
+					uint32_t animBlockCount = 0;
+					if (!reader.ReadU32(animBlockCount, "morph.animBlockCount"))
+					{
+						error = reader.Error;
+						return false;
+					}
+					for (uint32_t b = 0; b < animBlockCount; ++b)
+					{
+						uint32_t animIndex = 0;
+						uint32_t channelCount = 0;
+						if (!reader.ReadU32(animIndex, "morph.animIndex")
+							|| !reader.ReadU32(channelCount, "morph.channelCount"))
+						{
+							error = reader.Error;
+							return false;
+						}
+						if (animIndex >= out.Animations.size())
+						{
+							error = "morph.animIndex out of range";
+							return false;
+						}
+						auto& channels = out.Animations[animIndex].MorphChannels;
+						channels.resize(channelCount);
+						for (uint32_t c = 0; c < channelCount; ++c)
+						{
+							WModelMorphAnimationChannel& ch = channels[c];
+							uint32_t keyCount = 0;
+							if (!reader.ReadU32(ch.TargetNode, "morph.ch.node")
+								|| !reader.ReadU32(ch.TargetCount, "morph.ch.targetCount")
+								|| !reader.ReadU32(keyCount, "morph.ch.keyCount"))
+							{
+								error = reader.Error;
+								return false;
+							}
+							if (ch.TargetCount > kMaxMorphTargets
+								|| static_cast<uint64_t>(keyCount) * (1u + ch.TargetCount) * 4u > reader.Remaining())
+							{
+								error = "morph animation channel size exceeds remaining file";
+								return false;
+							}
+							ch.Times.resize(keyCount);
+							for (uint32_t k = 0; k < keyCount; ++k)
+							{
+								if (!reader.ReadF32(ch.Times[k], "morph.ch.time") || !std::isfinite(ch.Times[k]))
+								{
+									error = reader.Failed() ? reader.Error : "morph.ch.time is non-finite";
+									return false;
+								}
+							}
+							ch.Weights.resize(static_cast<size_t>(keyCount) * ch.TargetCount);
+							for (size_t wi = 0; wi < ch.Weights.size(); ++wi)
+							{
+								if (!reader.ReadF32(ch.Weights[wi], "morph.ch.weight") || !std::isfinite(ch.Weights[wi]))
+								{
+									error = reader.Failed() ? reader.Error : "morph.ch.weight is non-finite";
+									return false;
+								}
+							}
+						}
+					}
+				}
 				else
 				{
 					error = "unknown trailing block or invalid collision magic";
 					return false;
 				}
 			}
-			else if (reader.Remaining() > 0)
+			if (reader.Remaining() > 0)
 			{
 				error = "trailing bytes after .wmodel payload (" + std::to_string(reader.Remaining())
 					+ " unexpected byte(s))";
@@ -980,10 +1209,11 @@ namespace World::Asset::WModelIO
 			}
 			uint32_t version = 0;
 			reader.ReadU32(version, "version");
-			if (version != kFormatVersion)
+			if (version < kMinSupportedVersion || version > kFormatVersion)
 			{
 				error = "unsupported .wmodel version " + std::to_string(version)
-					+ " (this build reads version " + std::to_string(kFormatVersion)
+					+ " (this build reads versions " + std::to_string(kMinSupportedVersion)
+					+ ".." + std::to_string(kFormatVersion)
 					+ "); please re-import the source asset ";
 				return false;
 			}
@@ -1249,7 +1479,162 @@ namespace World::Asset::WModelIO
 			}
 		}
 
+		const size_t vCount = data.Vertices.size();
+		uint32_t extFlags = 0u;
+		if (!data.Tangents.empty() && data.Tangents.size() == vCount) extFlags |= 1u;
+		if (!data.TexCoords1.empty() && data.TexCoords1.size() == vCount) extFlags |= 2u;
+		if (!data.Colors.empty() && data.Colors.size() == vCount) extFlags |= 4u;
+		if (!data.SkinVertices1.empty() && data.SkinVertices1.size() == vCount) extFlags |= 8u;
+		if (extFlags != 0u)
+		{
+			out.insert(out.end(), kExtVertexMagic, kExtVertexMagic + sizeof(kExtVertexMagic));
+			AppendU32(out, extFlags);
+			if ((extFlags & 1u) != 0u)
+				for (const glm::vec4& t : data.Tangents) AppendVec4(out, t);
+			if ((extFlags & 2u) != 0u)
+				for (const glm::vec2& uv1 : data.TexCoords1) AppendVec2(out, uv1);
+			if ((extFlags & 4u) != 0u)
+				for (const glm::vec4& c : data.Colors) AppendVec4(out, c);
+			if ((extFlags & 8u) != 0u)
+			{
+				const auto* raw = reinterpret_cast<const uint8_t*>(data.SkinVertices1.data());
+				out.insert(out.end(), raw, raw + vCount * sizeof(WModelSkinVertex));
+			}
+		}
+
+		uint32_t animMorphBlocks = 0u;
+		for (const WModelAnimation& animation : data.Animations)
+			if (!animation.MorphChannels.empty()) ++animMorphBlocks;
+		if (!data.MorphTargets.empty() || animMorphBlocks > 0u)
+		{
+			out.insert(out.end(), kMorphMagic, kMorphMagic + sizeof(kMorphMagic));
+			const uint32_t targetCount = static_cast<uint32_t>(
+				std::min<size_t>(data.MorphTargets.size(), kMaxMorphTargets));
+			AppendU32(out, targetCount);
+			for (uint32_t t = 0; t < targetCount; ++t)
+			{
+				const float w = t < data.DefaultMorphWeights.size() ? data.DefaultMorphWeights[t] : 0.0f;
+				AppendF32(out, w);
+			}
+			for (uint32_t t = 0; t < targetCount; ++t)
+			{
+				const WModelMorphTarget& mt = data.MorphTargets[t];
+				AppendString(out, mt.Name);
+				uint32_t mask = 0u;
+				if (mt.PositionDeltas.size() == vCount && vCount > 0u) mask |= 1u;
+				if (mt.NormalDeltas.size() == vCount && vCount > 0u) mask |= 2u;
+				if (mt.TangentDeltas.size() == vCount && vCount > 0u) mask |= 4u;
+				AppendU32(out, mask);
+				if ((mask & 1u) != 0u)
+					for (const glm::vec3& d : mt.PositionDeltas) AppendVec3(out, d);
+				if ((mask & 2u) != 0u)
+					for (const glm::vec3& d : mt.NormalDeltas) AppendVec3(out, d);
+				if ((mask & 4u) != 0u)
+					for (const glm::vec3& d : mt.TangentDeltas) AppendVec3(out, d);
+			}
+			AppendU32(out, animMorphBlocks);
+			for (uint32_t a = 0; a < static_cast<uint32_t>(data.Animations.size()); ++a)
+			{
+				const auto& mcs = data.Animations[a].MorphChannels;
+				if (mcs.empty()) continue;
+				AppendU32(out, a);
+				AppendU32(out, static_cast<uint32_t>(mcs.size()));
+				for (const WModelMorphAnimationChannel& ch : mcs)
+				{
+					const uint32_t keyCount = static_cast<uint32_t>(ch.Times.size());
+					AppendU32(out, ch.TargetNode);
+					AppendU32(out, ch.TargetCount);
+					AppendU32(out, keyCount);
+					for (float tm : ch.Times) AppendF32(out, tm);
+					const size_t expectedWeights = static_cast<size_t>(keyCount) * ch.TargetCount;
+					for (size_t wi = 0; wi < expectedWeights; ++wi)
+						AppendF32(out, wi < ch.Weights.size() ? ch.Weights[wi] : 0.0f);
+				}
+			}
+		}
+
 		return out;
+	}
+
+	std::vector<glm::vec4> ComputeTangentsFromArrays(
+		const WModelVertex* vertices, size_t vertexCount,
+		const uint32_t* indices, size_t indexCount)
+	{
+		std::vector<glm::vec4> tangents(vertexCount, glm::vec4(1.0f, 0.0f, 0.0f, 1.0f));
+		if (!vertices || vertexCount == 0u)
+			return tangents;
+
+		std::vector<glm::vec3> tan1(vertexCount, glm::vec3(0.0f));
+		std::vector<glm::vec3> tan2(vertexCount, glm::vec3(0.0f));
+
+		if (indices && indexCount >= 3u)
+		{
+			for (size_t i = 0; i + 2u < indexCount; i += 3u)
+			{
+				const uint32_t i0 = indices[i];
+				const uint32_t i1 = indices[i + 1u];
+				const uint32_t i2 = indices[i + 2u];
+				if (i0 >= vertexCount || i1 >= vertexCount || i2 >= vertexCount)
+					continue;
+				const glm::vec3& p0 = vertices[i0].Position;
+				const glm::vec3& p1 = vertices[i1].Position;
+				const glm::vec3& p2 = vertices[i2].Position;
+				const glm::vec2& uv0 = vertices[i0].TexCoord;
+				const glm::vec2& uv1 = vertices[i1].TexCoord;
+				const glm::vec2& uv2 = vertices[i2].TexCoord;
+
+				const glm::vec3 e1 = p1 - p0;
+				const glm::vec3 e2 = p2 - p0;
+				const float du1 = uv1.x - uv0.x;
+				const float dv1 = uv1.y - uv0.y;
+				const float du2 = uv2.x - uv0.x;
+				const float dv2 = uv2.y - uv0.y;
+
+				const float det = du1 * dv2 - du2 * dv1;
+				if (std::fabs(det) <= 1e-12f)
+					continue;
+				const float invDet = 1.0f / det;
+				const glm::vec3 sdir = (e1 * dv2 - e2 * dv1) * invDet;
+				const glm::vec3 tdir = (e2 * du1 - e1 * du2) * invDet;
+
+				const float areaWeight = glm::length(glm::cross(e1, e2));
+				const float w = (std::isfinite(areaWeight) && areaWeight > 1e-12f) ? areaWeight : 1.0f;
+				tan1[i0] += sdir * w; tan1[i1] += sdir * w; tan1[i2] += sdir * w;
+				tan2[i0] += tdir * w; tan2[i1] += tdir * w; tan2[i2] += tdir * w;
+			}
+		}
+
+		for (size_t v = 0; v < vertexCount; ++v)
+		{
+			glm::vec3 n = vertices[v].Normal;
+			const float nLen = glm::length(n);
+			n = (std::isfinite(nLen) && nLen > 1e-6f) ? (n / nLen) : glm::vec3(0.0f, 1.0f, 0.0f);
+
+			glm::vec3 t = tan1[v];
+			t = t - n * glm::dot(n, t);
+			const float tLen = glm::length(t);
+			if (std::isfinite(tLen) && tLen > 1e-6f)
+			{
+				t /= tLen;
+				const float handedness = (glm::dot(glm::cross(n, t), tan2[v]) < 0.0f) ? -1.0f : 1.0f;
+				tangents[v] = glm::vec4(t, handedness);
+			}
+			else
+			{
+				const glm::vec3 axis = std::fabs(n.y) < 0.999f
+					? glm::vec3(0.0f, 1.0f, 0.0f) : glm::vec3(1.0f, 0.0f, 0.0f);
+				const glm::vec3 fallbackT = glm::normalize(glm::cross(axis, n));
+				tangents[v] = glm::vec4(fallbackT, 1.0f);
+			}
+		}
+		return tangents;
+	}
+
+	void ComputeTangents(WModelData& model)
+	{
+		model.Tangents = ComputeTangentsFromArrays(
+			model.Vertices.data(), model.Vertices.size(),
+			model.Indices.data(), model.Indices.size());
 	}
 
 	bool Parse(const uint8_t* bytes, size_t size, WModelData& out, std::string* error)
@@ -1418,7 +1803,7 @@ namespace World::Asset::WModelIO
 		}
 		uint32_t version = 0;
 		reader.ReadU32(version, "version");
-		if (version != kFormatVersion)
+		if (version < kMinSupportedVersion || version > kFormatVersion)
 		{
 			error = "unsupported .wmodel version " + std::to_string(version);
 			return false;

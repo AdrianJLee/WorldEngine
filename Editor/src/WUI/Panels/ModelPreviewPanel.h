@@ -259,6 +259,8 @@ namespace World
 		};
 		bool m_ShowCollisionWireframe = true;
 		bool m_PreviewRestPose = false;
+		uint8_t m_PreviewSkinningMode = 0; // 0=LBS, 1=DQS
+		std::vector<float> m_PreviewMorphWeights;
 		uint8_t m_SelectedCollisionChannel = 0;
 		uint32_t m_BakeHullCount = 4;
 		float m_BakeConcavityThreshold = 0.05f;

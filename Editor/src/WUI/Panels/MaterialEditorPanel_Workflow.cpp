@@ -654,10 +654,12 @@ std::string MaterialEditorPanel::ResolvedTextureRefFor(const std::string& key) c
 		if (!m_Material)
 			return {};
 		const MaterialDesc& desc = m_Material->GetDesc();
-		if (key == "normal")
-			return desc.NormalTexture;
-		if (key == "albedo")
-			return desc.AlbedoTexture;
+		if (key == "normal") return desc.NormalTexture;
+		if (key == "albedo") return desc.AlbedoTexture;
+		if (key == "mr_tex") return desc.MetallicRoughnessTexture;
+		if (key == "occ_tex") return desc.OcclusionTexture;
+		if (key == "emissive_tex") return desc.EmissiveTexture;
+		if (key == "height_tex") return desc.HeightTexture;
 		return m_Material->ResolvedParamValue(key);
 	}
 

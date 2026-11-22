@@ -219,9 +219,23 @@ namespace World::Asset
 			return false;
 		}
 
+		const char* kKnownOptionalExtensions[] = {
+			"KHR_materials_clearcoat",
+			"KHR_materials_sheen",
+			"KHR_materials_anisotropy",
+			"KHR_materials_transmission",
+			"KHR_materials_volume",
+			"KHR_materials_emissive_strength",
+		};
+
 		bool IsKnownExtension(const char* name)
 		{
-			return IsSupportedRequiredExtension(name);
+			if (IsSupportedRequiredExtension(name))
+				return true;
+			for (const char* known : kKnownOptionalExtensions)
+				if (std::strcmp(name, known) == 0)
+					return true;
+			return false;
 		}
 
 		WModelBounds ComputeBounds(const std::vector<glm::vec3>& positions)
@@ -306,6 +320,25 @@ namespace World::Asset
 				return false;
 			out = { values[0], values[1] };
 			return true;
+		}
+
+		bool ReadVec4(const cgltf_accessor& accessor, cgltf_size index, glm::vec4& out)
+		{
+			cgltf_float values[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+			const cgltf_size comps = accessor.type == cgltf_type_vec3 ? 3u : 4u;
+			if (!cgltf_accessor_read_float(&accessor, index, values, comps))
+				return false;
+			out = { values[0], values[1], values[2], comps == 3u ? 1.0f : values[3] };
+			return true;
+		}
+
+		const cgltf_accessor* FindMorphAttribute(const cgltf_morph_target& target,
+			cgltf_attribute_type type, cgltf_int index = 0)
+		{
+			for (cgltf_size i = 0; i < target.attributes_count; ++i)
+				if (target.attributes[i].type == type && target.attributes[i].index == index)
+					return target.attributes[i].data;
+			return nullptr;
 		}
 
 		uint64_t Fnv1a64(const void* data, size_t size)
@@ -426,15 +459,9 @@ namespace World::Asset
 				return fail("glTF import failed: unsupported feature: sparse accessor #" + std::to_string(index));
 		for (cgltf_size index = 0; index < data->meshes_count; ++index)
 		{
-			if (data->meshes[index].weights_count > 0)
-				return fail("glTF import failed: unsupported feature: morph targets (mesh #"
-					+ std::to_string(index) + " weights)");
 			for (cgltf_size primitive = 0; primitive < data->meshes[index].primitives_count; ++primitive)
 			{
 				const cgltf_primitive& source = data->meshes[index].primitives[primitive];
-				if (source.targets_count > 0)
-					return fail("glTF import failed: unsupported feature: morph targets (mesh #"
-						+ std::to_string(index) + " primitive #" + std::to_string(primitive) + ")");
 				if (source.has_draco_mesh_compression)
 					return fail("glTF import failed: unsupported feature: Draco compression (mesh #"
 						+ std::to_string(index) + " primitive #" + std::to_string(primitive) + ")");
@@ -465,6 +492,9 @@ namespace World::Asset
 		{
 			std::vector<glm::vec4> Joints;
 			std::vector<glm::vec4> Weights;
+			std::vector<glm::vec4> Joints1;
+			std::vector<glm::vec4> Weights1;
+			bool HasSkin8 = false;
 		};
 		const auto readSkinVertices = [&fail, &warn](const cgltf_primitive& primitive,
 			const std::string& label, SkinVertexData& out,
@@ -521,6 +551,42 @@ namespace World::Asset
 				if (std::fabs(weightSum - 1.0f) > 0.01f)
 					++nonCanonicalWeights;
 			}
+			const cgltf_accessor* joints1 = FindAttribute(primitive, cgltf_attribute_type_joints, 1);
+			const cgltf_accessor* weights1 = FindAttribute(primitive, cgltf_attribute_type_weights, 1);
+			if (joints1 != nullptr && weights1 != nullptr
+				&& joints1->count == joints->count && weights1->count == weights->count
+				&& joints1->type == cgltf_type_vec4 && weights1->type == cgltf_type_vec4)
+			{
+				out.HasSkin8 = true;
+				out.Joints1.assign(static_cast<size_t>(joints1->count), glm::vec4(0.0f));
+				out.Weights1.assign(static_cast<size_t>(weights1->count), glm::vec4(0.0f));
+				for (cgltf_size vertex = 0; vertex < joints1->count; ++vertex)
+				{
+					cgltf_float j1[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+					cgltf_float w1[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+					if (!cgltf_accessor_read_float(joints1, vertex, j1, 4)
+						|| !cgltf_accessor_read_float(weights1, vertex, w1, 4))
+						return fail("glTF import failed: cannot read JOINTS_1/WEIGHTS_1 (" + label + ")");
+					out.Joints1[static_cast<size_t>(vertex)] = { j1[0], j1[1], j1[2], j1[3] };
+					out.Weights1[static_cast<size_t>(vertex)] = { w1[0], w1[1], w1[2], w1[3] };
+					for (int c = 0; c < 4; ++c)
+					{
+						const float jv = out.Joints1[static_cast<size_t>(vertex)][c];
+						if (jv < 0.0f || jv > static_cast<float>(WModelIO::kMaxJointsPerSkin - 1u)
+							|| std::floor(jv) != jv)
+							return fail("glTF import failed: " + label + " JOINTS_1 out of range");
+					}
+				}
+				nonCanonicalWeights = 0;
+				for (size_t vertex = 0; vertex < out.Weights.size(); ++vertex)
+				{
+					const glm::vec4& w0 = out.Weights[vertex];
+					const glm::vec4& w1 = out.Weights1[vertex];
+					const float sum = w0.x + w0.y + w0.z + w0.w + w1.x + w1.y + w1.z + w1.w;
+					if (std::fabs(sum - 1.0f) > 0.01f)
+						++nonCanonicalWeights;
+				}
+			}
 			if (nonCanonicalWeights > 0)
 				warn(warnings, label + ": " + std::to_string(nonCanonicalWeights)
 					+ " vertex/vertices have weights summing to != 1 (>0.01 off); "
@@ -565,12 +631,48 @@ namespace World::Asset
 							+ " has no target node; channel was skipped");
 						continue;
 					}
+					if (sourceChannel.target_path == cgltf_animation_path_type_weights)
+					{
+						const cgltf_animation_sampler& sampler = *sourceChannel.sampler;
+						if (sampler.input == nullptr || sampler.output == nullptr || sampler.input->count == 0)
+							continue;
+						const cgltf_size keyCount = sampler.input->count;
+						const bool cubic = sampler.interpolation == cgltf_interpolation_type_cubic_spline;
+						const cgltf_size strideFactor = cubic ? 3u : 1u;
+						const cgltf_size rawTargetCount = sampler.output->count / (keyCount * strideFactor);
+						if (rawTargetCount == 0)
+							continue;
+						const uint32_t targetCount = static_cast<uint32_t>(
+							std::min<cgltf_size>(rawTargetCount, WModelIO::kMaxMorphTargets));
+						WModelMorphAnimationChannel morphChannel;
+						morphChannel.TargetNode = static_cast<uint32_t>(sourceChannel.target_node - source.nodes);
+						morphChannel.TargetCount = targetCount;
+						morphChannel.Times.resize(static_cast<size_t>(keyCount), 0.0f);
+						morphChannel.Weights.resize(static_cast<size_t>(keyCount) * targetCount, 0.0f);
+						for (cgltf_size key = 0; key < keyCount; ++key)
+						{
+							cgltf_float t = 0.0f;
+							if (!cgltf_accessor_read_float(sampler.input, key, &t, 1))
+								return fail("glTF import failed: cannot read morph weight key time");
+							morphChannel.Times[static_cast<size_t>(key)] = t;
+							duration = std::max(duration, t);
+							const cgltf_size baseOut = cubic ? (key * 3u + 1u) * rawTargetCount : key * rawTargetCount;
+							for (uint32_t mt = 0; mt < targetCount; ++mt)
+							{
+								cgltf_float w = 0.0f;
+								cgltf_accessor_read_float(sampler.output, baseOut + mt, &w, 1);
+								morphChannel.Weights[static_cast<size_t>(key) * targetCount + mt] = w;
+							}
+						}
+						animation.MorphChannels.push_back(std::move(morphChannel));
+						continue;
+					}
 					if (sourceChannel.target_path != cgltf_animation_path_type_translation
 						&& sourceChannel.target_path != cgltf_animation_path_type_rotation
 						&& sourceChannel.target_path != cgltf_animation_path_type_scale)
 					{
 						warn(warnings, label + " channel " + std::to_string(channelIndex)
-							+ " targets an unsupported path (morph weights); channel was skipped");
+							+ " targets an unsupported path; channel was skipped");
 						continue;
 					}
 					const cgltf_animation_sampler& sampler = *sourceChannel.sampler;
@@ -703,7 +805,7 @@ namespace World::Asset
 					animation.Channels.push_back(std::move(channel));
 				}
 				animation.Duration = duration;
-				if (animation.Channels.empty())
+				if (animation.Channels.empty() && animation.MorphChannels.empty())
 					warn(warnings, label + " has no importable channels");
 				outAnimations.push_back(std::move(animation));
 			}
@@ -838,22 +940,40 @@ namespace World::Asset
 				desc.BaseColor = LinearToSrgb4(pbr.base_color_factor);
 				desc.Metallic = pbr.metallic_factor;
 				desc.Roughness = pbr.roughness_factor;
-				if (pbr.metallic_roughness_texture.texture != nullptr)
-					warn(warnings, "material '" + desc.Name
-						+ "': metallicRoughness texture is not supported by MaterialDesc and was ignored");
-				std::string texturePath;
-				std::string reason;
-				if (!resolveImage(pbr.base_color_texture.texture, "baseColorTexture", texturePath, reason))
-					return fail("glTF import failed: " + reason);
-				desc.AlbedoTexture = texturePath;
+				{
+					std::string texturePath;
+					std::string reason;
+					if (!resolveImage(pbr.base_color_texture.texture, "baseColorTexture", texturePath, reason))
+						return fail("glTF import failed: " + reason);
+					desc.AlbedoTexture = texturePath;
+				}
+				{
+					std::string texturePath;
+					std::string reason;
+					if (!resolveImage(pbr.metallic_roughness_texture.texture, "metallicRoughnessTexture", texturePath, reason))
+						return fail("glTF import failed: " + reason);
+					desc.MetallicRoughnessTexture = texturePath;
+				}
 			}
 			desc.Emissive = LinearToSrgb3(source.emissive_factor);
-			if (source.emissive_texture.texture != nullptr)
-				warn(warnings, "material '" + desc.Name
-					+ "': emissive texture is not supported by MaterialDesc and was ignored");
-			if (source.occlusion_texture.texture != nullptr)
-				warn(warnings, "material '" + desc.Name
-					+ "': occlusion texture is not supported by MaterialDesc and was ignored");
+			if (source.has_emissive_strength && source.emissive_strength.emissive_strength > 0.0f)
+				desc.Emissive *= source.emissive_strength.emissive_strength;
+			{
+				std::string texturePath;
+				std::string reason;
+				if (!resolveImage(source.emissive_texture.texture, "emissiveTexture", texturePath, reason))
+					return fail("glTF import failed: " + reason);
+				desc.EmissiveTexture = texturePath;
+			}
+			{
+				std::string texturePath;
+				std::string reason;
+				if (!resolveImage(source.occlusion_texture.texture, "occlusionTexture", texturePath, reason))
+					return fail("glTF import failed: " + reason);
+				desc.OcclusionTexture = texturePath;
+				if (source.occlusion_texture.texture != nullptr)
+					desc.OcclusionStrength = std::clamp(source.occlusion_texture.scale, 0.0f, 1.0f);
+			}
 			{
 				std::string texturePath;
 				std::string reason;
@@ -861,17 +981,48 @@ namespace World::Asset
 					return fail("glTF import failed: " + reason);
 				desc.NormalTexture = texturePath;
 			}
-			desc.BlendMode = source.alpha_mode == cgltf_alpha_mode_blend
-				? MaterialBlendMode::Transparent : MaterialBlendMode::Opaque;
-			if (source.alpha_mode == cgltf_alpha_mode_mask && source.alpha_cutoff < 1.0f)
-				warn(warnings, "material '" + desc.Name
-					+ "': alphaMode MASK with alphaCutoff is imported as Opaque (D5 does no alpha test)");
+			if (source.alpha_mode == cgltf_alpha_mode_blend)
+				desc.BlendMode = MaterialBlendMode::Transparent;
+			else if (source.alpha_mode == cgltf_alpha_mode_mask)
+			{
+				desc.BlendMode = MaterialBlendMode::Masked;
+				desc.AlphaCutoff = std::clamp(source.alpha_cutoff, 0.0f, 1.0f);
+			}
+			else
+				desc.BlendMode = MaterialBlendMode::Opaque;
 			desc.DoubleSided = source.double_sided != 0;
-			if (source.has_pbr_specular_glossiness || source.has_clearcoat || source.has_transmission
-				|| source.has_volume || source.has_ior || source.has_specular || source.has_sheen
-				|| source.has_emissive_strength || source.has_iridescence || source.has_diffuse_transmission
-				|| source.has_anisotropy || source.has_dispersion)
-				warn(warnings, "material '" + desc.Name + "': KHR material extensions are not supported and were ignored");
+			if (source.has_clearcoat)
+			{
+				desc.ClearCoat = std::clamp(source.clearcoat.clearcoat_factor, 0.0f, 1.0f);
+				desc.ClearCoatRoughness = std::clamp(source.clearcoat.clearcoat_roughness_factor, 0.04f, 1.0f);
+			}
+			if (source.has_sheen)
+			{
+				desc.Sheen = std::clamp(std::max({
+					source.sheen.sheen_color_factor[0],
+					source.sheen.sheen_color_factor[1],
+					source.sheen.sheen_color_factor[2] }), 0.0f, 1.0f);
+			}
+			if (source.has_anisotropy)
+			{
+				desc.Anisotropy = std::clamp(source.anisotropy.anisotropy_strength, -0.95f, 0.95f);
+			}
+			if (source.has_transmission || source.has_volume)
+			{
+				float sss = 0.0f;
+				if (source.has_transmission) sss = std::max(sss, source.transmission.transmission_factor);
+				if (source.has_volume)
+				{
+					sss = std::max(sss, std::min(1.0f, source.volume.thickness_factor));
+					desc.SubsurfaceColor = {
+						std::clamp(source.volume.attenuation_color[0], 0.0f, 1.0f),
+						std::clamp(source.volume.attenuation_color[1], 0.0f, 1.0f),
+						std::clamp(source.volume.attenuation_color[2], 0.0f, 1.0f) };
+				}
+				desc.Subsurface = std::clamp(sss, 0.0f, 1.0f);
+			}
+			if (source.has_pbr_specular_glossiness || source.has_iridescence || source.has_dispersion)
+				warn(warnings, "material '" + desc.Name + "': some niche KHR material extensions were ignored");
 
 			const std::string baseName = SanitizeName(desc.Name, "material_" + std::to_string(index));
 			uint32_t& count = materialNameCounts[baseName];
@@ -926,6 +1077,26 @@ namespace World::Asset
 		}
 		uint32_t primitivesMissingNormals = 0;
 		uint32_t primitivesMissingUv = 0;
+		std::vector<uint8_t> hasExplicitTangent;
+		bool anyTexCoord1 = false;
+		bool anyColor0 = false;
+		bool anySkin8 = false;
+		struct PendingMorphTarget
+		{
+			std::string Name;
+			float DefaultWeight = 0.0f;
+			bool HasNormal = false;
+			bool HasTangent = false;
+			struct Range
+			{
+				uint32_t VertexBase = 0;
+				std::vector<glm::vec3> Pos;
+				std::vector<glm::vec3> Norm;
+				std::vector<glm::vec3> Tan;
+			};
+			std::vector<Range> Ranges;
+		};
+		std::vector<PendingMorphTarget> pendingMorphs;
 		for (cgltf_size meshIndex = 0; meshIndex < data->meshes_count; ++meshIndex)
 		{
 			const cgltf_mesh& sourceMesh = data->meshes[meshIndex];
@@ -1016,14 +1187,106 @@ namespace World::Asset
 						return fail("glTF import failed: " + label
 							+ " JOINTS_0 vertex count does not match POSITION");
 				}
+				const cgltf_accessor* tangentsAcc = FindAttribute(primitive, cgltf_attribute_type_tangent, 0);
+				const cgltf_accessor* uv1Acc = FindAttribute(primitive, cgltf_attribute_type_texcoord, 1);
+				const cgltf_accessor* color0Acc = FindAttribute(primitive, cgltf_attribute_type_color, 0);
+				if (uv1Acc != nullptr) anyTexCoord1 = true;
+				if (color0Acc != nullptr) anyColor0 = true;
+				if (skinVertices.HasSkin8) anySkin8 = true;
+
 				model.Vertices.reserve(model.Vertices.size() + localPositions.size());
+				model.Tangents.reserve(model.Tangents.size() + localPositions.size());
+				hasExplicitTangent.reserve(hasExplicitTangent.size() + localPositions.size());
+				model.TexCoords1.reserve(model.TexCoords1.size() + localPositions.size());
+				model.Colors.reserve(model.Colors.size() + localPositions.size());
 				for (size_t vertex = 0; vertex < localPositions.size(); ++vertex)
+				{
 					model.Vertices.push_back({ localPositions[vertex], localNormals[vertex], localUvs[vertex] });
+					glm::vec4 tangentValue(0.0f);
+					bool explicitTan = false;
+					if (tangentsAcc != nullptr && vertex < tangentsAcc->count
+						&& ReadVec4(*tangentsAcc, vertex, tangentValue))
+					{
+						explicitTan = true;
+						tangentValue.w = tangentValue.w < 0.0f ? -1.0f : 1.0f;
+					}
+					model.Tangents.push_back(tangentValue);
+					hasExplicitTangent.push_back(explicitTan ? 1u : 0u);
+
+					glm::vec2 uv1Val = localUvs[vertex];
+					if (uv1Acc != nullptr && vertex < uv1Acc->count)
+						ReadVec2(*uv1Acc, vertex, uv1Val);
+					model.TexCoords1.push_back(uv1Val);
+
+					glm::vec4 colVal(1.0f);
+					if (color0Acc != nullptr && vertex < color0Acc->count)
+						ReadVec4(*color0Acc, vertex, colVal);
+					model.Colors.push_back(colVal);
+				}
 				if (range.SkinIndex >= 0)
 				{
 					model.SkinVertices.reserve(model.SkinVertices.size() + skinVertices.Joints.size());
 					for (size_t vertex = 0; vertex < skinVertices.Joints.size(); ++vertex)
 						model.SkinVertices.push_back({ skinVertices.Joints[vertex], skinVertices.Weights[vertex] });
+					if (anySkin8)
+					{
+						model.SkinVertices1.resize(vertexBase, WModelSkinVertex{});
+						model.SkinVertices1.reserve(model.SkinVertices1.size() + localPositions.size());
+						for (size_t vertex = 0; vertex < localPositions.size(); ++vertex)
+						{
+							if (skinVertices.HasSkin8)
+								model.SkinVertices1.push_back({ skinVertices.Joints1[vertex], skinVertices.Weights1[vertex] });
+							else
+								model.SkinVertices1.push_back(WModelSkinVertex{});
+						}
+					}
+				}
+				if (primitive.targets_count > 0)
+				{
+					const cgltf_mesh& srcMesh = data->meshes[meshIndex];
+					const uint32_t tCount = static_cast<uint32_t>(
+						std::min<cgltf_size>(primitive.targets_count, WModelIO::kMaxMorphTargets));
+					if (pendingMorphs.size() < tCount)
+					{
+						const size_t oldSz = pendingMorphs.size();
+						pendingMorphs.resize(tCount);
+						for (size_t ti = oldSz; ti < tCount; ++ti)
+						{
+							if (srcMesh.target_names && ti < srcMesh.target_names_count && srcMesh.target_names[ti])
+								pendingMorphs[ti].Name = srcMesh.target_names[ti];
+							else
+								pendingMorphs[ti].Name = "MorphTarget_" + std::to_string(ti);
+							if (srcMesh.weights && ti < srcMesh.weights_count)
+								pendingMorphs[ti].DefaultWeight = srcMesh.weights[ti];
+						}
+					}
+					for (uint32_t ti = 0; ti < tCount; ++ti)
+					{
+						const cgltf_morph_target& srcTarget = primitive.targets[ti];
+						PendingMorphTarget::Range mr;
+						mr.VertexBase = vertexBase;
+						if (const cgltf_accessor* pAcc = FindMorphAttribute(srcTarget, cgltf_attribute_type_position, 0))
+						{
+							mr.Pos.resize(localPositions.size(), glm::vec3(0.0f));
+							for (size_t v = 0; v < localPositions.size() && v < pAcc->count; ++v)
+								ReadVec3(*pAcc, v, mr.Pos[v]);
+						}
+						if (const cgltf_accessor* nAcc = FindMorphAttribute(srcTarget, cgltf_attribute_type_normal, 0))
+						{
+							pendingMorphs[ti].HasNormal = true;
+							mr.Norm.resize(localPositions.size(), glm::vec3(0.0f));
+							for (size_t v = 0; v < localPositions.size() && v < nAcc->count; ++v)
+								ReadVec3(*nAcc, v, mr.Norm[v]);
+						}
+						if (const cgltf_accessor* tAcc = FindMorphAttribute(srcTarget, cgltf_attribute_type_tangent, 0))
+						{
+							pendingMorphs[ti].HasTangent = true;
+							mr.Tan.resize(localPositions.size(), glm::vec3(0.0f));
+							for (size_t v = 0; v < localPositions.size() && v < tAcc->count; ++v)
+								ReadVec3(*tAcc, v, mr.Tan[v]);
+						}
+						pendingMorphs[ti].Ranges.push_back(std::move(mr));
+					}
 				}
 				model.Indices.reserve(model.Indices.size() + localIndices.size());
 				for (const uint32_t index : localIndices)
@@ -1075,6 +1338,58 @@ namespace World::Asset
 			{
 				vertex.Position = transformVec(vertex.Position);
 				vertex.Normal = glm::vec3(axisMatrix * glm::vec4(vertex.Normal, 0.0f));
+			}
+			for (size_t v = 0; v < model.Tangents.size(); ++v)
+			{
+				if (v < hasExplicitTangent.size() && hasExplicitTangent[v])
+				{
+					const glm::vec3 rotT = glm::vec3(axisMatrix * glm::vec4(glm::vec3(model.Tangents[v]), 0.0f));
+					const float len = glm::length(rotT);
+					model.Tangents[v] = glm::vec4(len > 1e-6f ? rotT / len : glm::vec3(1.0f, 0.0f, 0.0f), model.Tangents[v].w);
+				}
+			}
+			bool needsTangentGen = false;
+			for (uint8_t flag : hasExplicitTangent)
+				if (flag == 0u) { needsTangentGen = true; break; }
+			if (needsTangentGen && !model.Vertices.empty())
+			{
+				const std::vector<glm::vec4> generated = WModelIO::ComputeTangentsFromArrays(
+					model.Vertices.data(), model.Vertices.size(),
+					model.Indices.data(), model.Indices.size());
+				for (size_t v = 0; v < model.Vertices.size(); ++v)
+					if (v >= hasExplicitTangent.size() || !hasExplicitTangent[v])
+						model.Tangents[v] = generated[v];
+			}
+			if (!anyTexCoord1) model.TexCoords1.clear();
+			if (!anyColor0) model.Colors.clear();
+			if (!anySkin8) model.SkinVertices1.clear();
+			else if (model.SkinVertices1.size() < model.Vertices.size())
+				model.SkinVertices1.resize(model.Vertices.size(), WModelSkinVertex{});
+
+			if (!pendingMorphs.empty() && !model.Vertices.empty())
+			{
+				const size_t totalVerts = model.Vertices.size();
+				model.MorphTargets.reserve(pendingMorphs.size());
+				model.DefaultMorphWeights.reserve(pendingMorphs.size());
+				for (const PendingMorphTarget& pm : pendingMorphs)
+				{
+					WModelMorphTarget mt;
+					mt.Name = pm.Name;
+					mt.PositionDeltas.assign(totalVerts, glm::vec3(0.0f));
+					if (pm.HasNormal) mt.NormalDeltas.assign(totalVerts, glm::vec3(0.0f));
+					if (pm.HasTangent) mt.TangentDeltas.assign(totalVerts, glm::vec3(0.0f));
+					for (const auto& rng : pm.Ranges)
+					{
+						for (size_t i = 0; i < rng.Pos.size() && rng.VertexBase + i < totalVerts; ++i)
+							mt.PositionDeltas[rng.VertexBase + i] = transformVec(rng.Pos[i]);
+						for (size_t i = 0; i < rng.Norm.size() && rng.VertexBase + i < totalVerts; ++i)
+							mt.NormalDeltas[rng.VertexBase + i] = glm::vec3(axisMatrix * glm::vec4(rng.Norm[i], 0.0f));
+						for (size_t i = 0; i < rng.Tan.size() && rng.VertexBase + i < totalVerts; ++i)
+							mt.TangentDeltas[rng.VertexBase + i] = glm::vec3(axisMatrix * glm::vec4(rng.Tan[i], 0.0f));
+					}
+					model.MorphTargets.push_back(std::move(mt));
+					model.DefaultMorphWeights.push_back(pm.DefaultWeight);
+				}
 			}
 			for (WModelSubmesh& submesh : model.Submeshes)
 				transformBounds(submesh.Bounds);

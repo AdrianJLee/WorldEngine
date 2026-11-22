@@ -905,6 +905,21 @@ namespace World
 		return worldPos + N * (sinTheta * std::max(baseOffsetScale, 0.0f) * cascadeScale);
 	}
 
+	glm::vec2 LightingPostProcessMath::ComputeDynamicMotionVectorUV(
+		const glm::vec3& currWorldPos,
+		const glm::vec3& prevWorldPos,
+		const glm::mat4& currUnjitteredVP,
+		const glm::mat4& prevUnjitteredVP)
+	{
+		const glm::vec4 currClip = currUnjitteredVP * glm::vec4(currWorldPos, 1.0f);
+		const glm::vec4 prevClip = prevUnjitteredVP * glm::vec4(prevWorldPos, 1.0f);
+		if (currClip.w <= 1e-5f || prevClip.w <= 1e-5f)
+			return glm::vec2(0.0f);
+		const glm::vec2 currUV = (glm::vec2(currClip.x, currClip.y) / currClip.w) * 0.5f + 0.5f;
+		const glm::vec2 prevUV = (glm::vec2(prevClip.x, prevClip.y) / prevClip.w) * 0.5f + 0.5f;
+		return currUV - prevUV;
+	}
+
 	glm::vec2 LightingPostProcessMath::ComputeDilatedTaaReprojectionUV(
 		const glm::vec2& centerUV, const glm::vec2& closestUV, float closestDepth,
 		const glm::mat4& unjitteredInvProj, const glm::mat4& invView,
@@ -1095,6 +1110,15 @@ namespace World
 			m_NeutralExposureDummy->SetData(neutralExp, sizeof(neutralExp));
 		}
 
+		Rhi::TextureDesc noVelDesc = neutralExpDesc;
+		noVelDesc.DebugName = "LightingPostProcess.NoVelocityDummy";
+		m_NoVelocityDummyTexture = m_Device->CreateTexture(noVelDesc);
+		if (m_NoVelocityDummyTexture)
+		{
+			const float sentinel[2] = { -10.0f, -10.0f };
+			m_NoVelocityDummyTexture->SetData(sentinel, sizeof(sentinel));
+		}
+
 		{
 			struct QuadVertex { float Pos[2]; float UV[2]; };
 			const QuadVertex verts[4] = {
@@ -1124,7 +1148,7 @@ namespace World
 		Rhi::DescriptorSetLayoutDesc dslDesc;
 		dslDesc.Bindings.push_back({ 0, Rhi::DescriptorType::UniformBuffer,
 			Rhi::ShaderStageFlag(Rhi::ShaderStage::Vertex) | Rhi::ShaderStageFlag(Rhi::ShaderStage::Fragment), 1 });
-		for (uint32_t b = 1; b <= 12; ++b)
+		for (uint32_t b = 1; b <= 13; ++b)
 		{
 			dslDesc.Bindings.push_back({ b, Rhi::DescriptorType::CombinedImageSampler,
 				Rhi::ShaderStageFlag(Rhi::ShaderStage::Fragment), 1 });
@@ -1455,6 +1479,7 @@ namespace World
 		m_BrdfLutTexture = nullptr;
 		m_NeutralVolumetricDummy = nullptr;
 		m_NeutralExposureDummy = nullptr;
+		m_NoVelocityDummyTexture = nullptr;
 		m_QuadVertexBuffer = nullptr;
 		m_QuadIndexBuffer = nullptr;
 		for (uint32_t f = 0; f < kFramesInFlight; ++f)
@@ -2183,7 +2208,7 @@ namespace World
 			const uint32_t idx = std::min(passIndex++, kMaxPassUbosPerFrame - 1u);
 			m_UniformBuffers[slot][idx]->SetData(&u, sizeof(PostLightingUniforms));
 
-			std::vector<Rhi::DescriptorWrite> writes(13);
+			std::vector<Rhi::DescriptorWrite> writes(14);
 			writes[0] = { 0, 0, Rhi::DescriptorType::UniformBuffer, m_UniformBuffers[slot][idx], 0, 0, nullptr, nullptr };
 			writes[1] = { 1, 0, Rhi::DescriptorType::CombinedImageSampler, nullptr, 0, 0, srcColor ? srcColor : m_BlackDummyTexture, m_LinearClampSampler };
 			writes[2] = { 2, 0, Rhi::DescriptorType::CombinedImageSampler, nullptr, 0, 0, depthTex, m_NearestClampSampler };
@@ -2197,6 +2222,9 @@ namespace World
 			writes[10] = { 10, 0, Rhi::DescriptorType::CombinedImageSampler, nullptr, 0, 0, activeVolumetricTexture, m_LinearClampSampler };
 			writes[11] = { 11, 0, Rhi::DescriptorType::CombinedImageSampler, nullptr, 0, 0, aux0 ? aux0 : m_BlackDummyTexture, aux0Nearest ? m_NearestClampSampler : m_LinearClampSampler };
 			writes[12] = { 12, 0, Rhi::DescriptorType::CombinedImageSampler, nullptr, 0, 0, aux1 ? aux1 : m_BlackDummyTexture, aux1Nearest ? m_NearestClampSampler : m_LinearClampSampler };
+			writes[13] = { 13, 0, Rhi::DescriptorType::CombinedImageSampler, nullptr, 0, 0,
+				inputs.VelocityTexture ? inputs.VelocityTexture : (m_NoVelocityDummyTexture ? m_NoVelocityDummyTexture : m_BlackDummyTexture),
+				m_NearestClampSampler };
 			m_DescriptorSets[slot][idx]->Update(writes);
 			return m_DescriptorSets[slot][idx];
 		};

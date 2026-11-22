@@ -19,6 +19,15 @@ namespace World
 	{
 		Opaque = 0,
 		Transparent = 1,
+		Masked = 2,
+	};
+
+	enum class MaterialShadingModel : uint8_t
+	{
+		DefaultLit = 0,
+		SubsurfaceSkin = 1,
+		Eye = 2,
+		Hair = 3,
 	};
 
 	//
@@ -31,6 +40,20 @@ namespace World
 		glm::vec3 Emissive { 0.0f };
 		std::string AlbedoTexture;
 		std::string NormalTexture;
+		std::string MetallicRoughnessTexture;
+		std::string OcclusionTexture;
+		std::string EmissiveTexture;
+		std::string HeightTexture;
+		float OcclusionStrength = 1.0f;
+		float AlphaCutoff = 0.5f;
+		float HeightScale = 0.0f;
+		float Subsurface = 0.0f;
+		glm::vec3 SubsurfaceColor { 1.0f, 0.86f, 0.72f };
+		float Anisotropy = 0.0f;
+		float Sheen = 0.0f;
+		float ClearCoat = 0.0f;
+		float ClearCoatRoughness = 0.08f;
+		MaterialShadingModel ShadingModel = MaterialShadingModel::DefaultLit;
 		MaterialBlendMode BlendMode = MaterialBlendMode::Opaque;
 		bool DoubleSided = false;
 		std::string ShaderPath;
@@ -44,6 +67,20 @@ namespace World
 				&& Emissive == other.Emissive
 				&& AlbedoTexture == other.AlbedoTexture
 				&& NormalTexture == other.NormalTexture
+				&& MetallicRoughnessTexture == other.MetallicRoughnessTexture
+				&& OcclusionTexture == other.OcclusionTexture
+				&& EmissiveTexture == other.EmissiveTexture
+				&& HeightTexture == other.HeightTexture
+				&& OcclusionStrength == other.OcclusionStrength
+				&& AlphaCutoff == other.AlphaCutoff
+				&& HeightScale == other.HeightScale
+				&& Subsurface == other.Subsurface
+				&& SubsurfaceColor == other.SubsurfaceColor
+				&& Anisotropy == other.Anisotropy
+				&& Sheen == other.Sheen
+				&& ClearCoat == other.ClearCoat
+				&& ClearCoatRoughness == other.ClearCoatRoughness
+				&& ShadingModel == other.ShadingModel
 				&& BlendMode == other.BlendMode
 				&& DoubleSided == other.DoubleSided
 				&& ShaderPath == other.ShaderPath;
@@ -63,6 +100,20 @@ namespace World
 		Emissive,
 		AlbedoTexture,
 		NormalTexture,
+		MetallicRoughnessTexture,
+		OcclusionTexture,
+		EmissiveTexture,
+		HeightTexture,
+		OcclusionStrength,
+		AlphaCutoff,
+		HeightScale,
+		Subsurface,
+		SubsurfaceColor,
+		Anisotropy,
+		Sheen,
+		ClearCoat,
+		ClearCoatRoughness,
+		ShadingModel,
 		BlendMode,
 		DoubleSided,
 		Count,
@@ -70,25 +121,25 @@ namespace World
 
 	constexpr size_t kMaterialFieldCount = static_cast<size_t>(MaterialField::Count);
 
-	constexpr uint16_t MaterialFieldBit(MaterialField field)
+	constexpr uint32_t MaterialFieldBit(MaterialField field)
 	{
-		return static_cast<uint16_t>(1u << static_cast<uint8_t>(field));
+		return static_cast<uint32_t>(1u << static_cast<uint8_t>(field));
 	}
 
 	struct WLD_API MaterialFieldSet
 	{
-		uint16_t Bits = 0;
+		uint32_t Bits = 0;
 
 		bool Has(MaterialField field) const { return (Bits & MaterialFieldBit(field)) != 0; }
 		void Set(MaterialField field) { Bits |= MaterialFieldBit(field); }
-		void Clear(MaterialField field) { Bits &= static_cast<uint16_t>(~MaterialFieldBit(field)); }
+		void Clear(MaterialField field) { Bits &= ~MaterialFieldBit(field); }
 		bool Empty() const { return Bits == 0; }
 		bool All() const { return Bits == Everything().Bits; }
 		int Count() const;
 		static MaterialFieldSet Everything()
 		{
 			MaterialFieldSet set;
-			set.Bits = static_cast<uint16_t>((1u << kMaterialFieldCount) - 1u);
+			set.Bits = static_cast<uint32_t>((1u << kMaterialFieldCount) - 1u);
 			return set;
 		}
 		bool operator==(const MaterialFieldSet& other) const { return Bits == other.Bits; }
@@ -125,6 +176,20 @@ namespace World
 		void SetEmissive(const glm::vec3& emissive) { if (m_Desc.Emissive != emissive) { m_Desc.Emissive = emissive; m_Overrides.Set(MaterialField::Emissive); BumpRevision(); } }
 		void SetAlbedoTexture(const std::string& path) { if (m_Desc.AlbedoTexture != path) { m_Desc.AlbedoTexture = path; m_Overrides.Set(MaterialField::AlbedoTexture); BumpRevision(); } }
 		void SetNormalTexture(const std::string& path) { if (m_Desc.NormalTexture != path) { m_Desc.NormalTexture = path; m_Overrides.Set(MaterialField::NormalTexture); BumpRevision(); } }
+		void SetMetallicRoughnessTexture(const std::string& path) { if (m_Desc.MetallicRoughnessTexture != path) { m_Desc.MetallicRoughnessTexture = path; m_Overrides.Set(MaterialField::MetallicRoughnessTexture); BumpRevision(); } }
+		void SetOcclusionTexture(const std::string& path) { if (m_Desc.OcclusionTexture != path) { m_Desc.OcclusionTexture = path; m_Overrides.Set(MaterialField::OcclusionTexture); BumpRevision(); } }
+		void SetEmissiveTexture(const std::string& path) { if (m_Desc.EmissiveTexture != path) { m_Desc.EmissiveTexture = path; m_Overrides.Set(MaterialField::EmissiveTexture); BumpRevision(); } }
+		void SetHeightTexture(const std::string& path) { if (m_Desc.HeightTexture != path) { m_Desc.HeightTexture = path; m_Overrides.Set(MaterialField::HeightTexture); BumpRevision(); } }
+		void SetOcclusionStrength(float value) { if (m_Desc.OcclusionStrength != value) { m_Desc.OcclusionStrength = value; m_Overrides.Set(MaterialField::OcclusionStrength); BumpRevision(); } }
+		void SetAlphaCutoff(float value) { if (m_Desc.AlphaCutoff != value) { m_Desc.AlphaCutoff = value; m_Overrides.Set(MaterialField::AlphaCutoff); BumpRevision(); } }
+		void SetHeightScale(float value) { if (m_Desc.HeightScale != value) { m_Desc.HeightScale = value; m_Overrides.Set(MaterialField::HeightScale); BumpRevision(); } }
+		void SetSubsurface(float value) { if (m_Desc.Subsurface != value) { m_Desc.Subsurface = value; m_Overrides.Set(MaterialField::Subsurface); BumpRevision(); } }
+		void SetSubsurfaceColor(const glm::vec3& color) { if (m_Desc.SubsurfaceColor != color) { m_Desc.SubsurfaceColor = color; m_Overrides.Set(MaterialField::SubsurfaceColor); BumpRevision(); } }
+		void SetAnisotropy(float value) { if (m_Desc.Anisotropy != value) { m_Desc.Anisotropy = value; m_Overrides.Set(MaterialField::Anisotropy); BumpRevision(); } }
+		void SetSheen(float value) { if (m_Desc.Sheen != value) { m_Desc.Sheen = value; m_Overrides.Set(MaterialField::Sheen); BumpRevision(); } }
+		void SetClearCoat(float value) { if (m_Desc.ClearCoat != value) { m_Desc.ClearCoat = value; m_Overrides.Set(MaterialField::ClearCoat); BumpRevision(); } }
+		void SetClearCoatRoughness(float value) { if (m_Desc.ClearCoatRoughness != value) { m_Desc.ClearCoatRoughness = value; m_Overrides.Set(MaterialField::ClearCoatRoughness); BumpRevision(); } }
+		void SetShadingModel(MaterialShadingModel model) { if (m_Desc.ShadingModel != model) { m_Desc.ShadingModel = model; m_Overrides.Set(MaterialField::ShadingModel); BumpRevision(); } }
 		void SetBlendMode(MaterialBlendMode mode) { if (m_Desc.BlendMode != mode) { m_Desc.BlendMode = mode; m_Overrides.Set(MaterialField::BlendMode); BumpRevision(); } }
 		void SetDoubleSided(bool value) { if (m_Desc.DoubleSided != value) { m_Desc.DoubleSided = value; m_Overrides.Set(MaterialField::DoubleSided); BumpRevision(); } }
 

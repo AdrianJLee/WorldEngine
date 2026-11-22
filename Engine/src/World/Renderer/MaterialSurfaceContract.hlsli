@@ -27,10 +27,12 @@
 // Name, HLSL type, semantic (stringified on the C++ side; ignored on the HLSL side)
 #define WE_MATERIAL_INPUT_FIELDS(X) \
     X(UV, float2, mesh UV0 from the vertex stream) \
+    X(UV1, float2, secondary mesh UV1 from the extended vertex stream) \
+    X(VertexColor, float4, linear RGBA per-vertex color from the extended vertex stream) \
     X(WorldPosition, float3, interpolated world-space position) \
     X(WorldNormal, float3, normalized world-space geometric normal) \
-    X(WorldTangent, float3, world-space tangent built from screen-space derivatives) \
-    X(WorldBitangent, float3, world-space bitangent = cross(WorldNormal, WorldTangent))
+    X(WorldTangent, float3, world-space MikkTSpace tangent with screen-derivative fallback) \
+    X(WorldBitangent, float3, world-space bitangent respecting tangent handedness)
 
 // Name, HLSL type, semantic, default expression (used only by the generated MakeDefaultSurface()).
 // Note: default expressions must not contain commas. MSVC's traditional preprocessor re-splits
@@ -44,12 +46,12 @@
     X(Normal, float3, tangent-space normal perturbation, WeDefaultNormal()) \
     X(Opacity, float, opacity in 0..1, saturate(u_BaseColor.a)) \
     X(AmbientOcclusion, float, ambient occlusion in 0..1, 1.0f) \
-    X(SubsurfaceColor, float3, linear RGB subsurface transmission tint, WeDefaultSubsurfaceColor()) \
-    X(Subsurface, float, subsurface scattering and transmission in 0..1, 0.0f) \
-    X(Anisotropy, float, tangent-frame specular anisotropy in -1..1, 0.0f) \
-    X(Sheen, float, cloth microfiber grazing sheen in 0..1, 0.0f) \
-    X(ClearCoat, float, dielectric clearcoat layer weight in 0..1, 0.0f) \
-    X(ClearCoatRoughness, float, dielectric clearcoat roughness in 0.04..1, 0.08f)
+    X(SubsurfaceColor, float3, linear RGB subsurface transmission tint, WeLinearizeColor(u_SubsurfaceColor.rgb)) \
+    X(Subsurface, float, subsurface scattering and transmission in 0..1, saturate(u_MetallicRoughness.z)) \
+    X(Anisotropy, float, tangent-frame specular anisotropy in -1..1, clamp(u_MetallicRoughness.w, -0.95f, 0.95f)) \
+    X(Sheen, float, cloth microfiber grazing sheen in 0..1, saturate(u_Emissive.w)) \
+    X(ClearCoat, float, dielectric clearcoat layer weight in 0..1, saturate(u_MaterialEx0.x)) \
+    X(ClearCoatRoughness, float, dielectric clearcoat roughness in 0.04..1, clamp(u_MaterialEx0.y, 0.04f, 1.0f))
 
 #ifdef __cplusplus
 namespace World::MaterialSurfaceContract

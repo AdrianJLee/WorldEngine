@@ -617,7 +617,7 @@ int main()
 					&& items[kCommonCount + i].Kind == LuauCompletionItem::KindType::Class);
 			for (std::size_t i = 0; i < kOtherCount; ++i)
 				CHECK(items[kCommonCount + kEngineCount + i].Name == other[i]);
-			CHECK(items[kCommonCount + kEngineCount + kOtherCount].Name == "AmbientLightComponent");
+			CHECK(items[kCommonCount + kEngineCount + kOtherCount].Name == "AimIkComponent");
 
 			for (const char* name : engine)
 			{

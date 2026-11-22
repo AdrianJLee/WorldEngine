@@ -1074,28 +1074,17 @@ namespace World
 				(slot >= 0 && static_cast<size_t>(slot) < m_SlotMaterials.size())
 					? m_SlotMaterials[static_cast<size_t>(slot)] : nullptr;
 			const bool isSkinnedLayout = activeMesh && (activeMesh->GetVertexLayoutId() == Mesh::kVertexLayoutSkinned);
+			const float* previewMorphPtr = !m_PreviewMorphWeights.empty() ? m_PreviewMorphWeights.data() : nullptr;
+			const uint32_t previewMorphCount = static_cast<uint32_t>(m_PreviewMorphWeights.size());
 			if (isSkinnedLayout)
 			{
-				static const std::vector<glm::mat4> s_PreviewIdentityPalette(128, glm::mat4(1.0f));
+				static const std::vector<glm::mat4> s_PreviewIdentityPalette(Renderer3D::MaxBonePalette, glm::mat4(1.0f));
 				const bool hasPalette = meshIndex >= 0 && static_cast<size_t>(meshIndex) < skinPalettes.size()
 					&& !skinPalettes[static_cast<size_t>(meshIndex)].empty();
 				const std::vector<glm::mat4>& palette = hasPalette
 					? skinPalettes[static_cast<size_t>(meshIndex)] : s_PreviewIdentityPalette;
 
-				if (material && material->GetDesc().BlendMode == MaterialBlendMode::Transparent)
-				{
-					if (!m_TransparentSkipWarned)
-					{
-						m_TransparentSkipWarned = true;
-						const std::string materialPath =
-							(slot >= 0 && static_cast<size_t>(slot) < materialSlots.size())
-								? materialSlots[static_cast<size_t>(slot)] : std::string("(unknown)");
-						WLD_CORE_WARN("[model] preview skips transparent skinned submesh in '{0}' (material '{1}'):"
-							"Skinned mesh pipeline does not support transparent materials", m_LogicalPath, materialPath);
-					}
-					++drawIndex;
-					return;
-				}
+				Renderer3D::SetNextDrawOptions(m_PreviewSkinningMode, previewMorphPtr, previewMorphCount);
 				const uint32_t result = Renderer3D::SubmitSkinnedAtSlot(slotBase + drawIndex, activeMesh,
 					submeshIndex, material, transform, palette.data(),
 					static_cast<uint32_t>(palette.size()), -1);
@@ -1109,6 +1098,8 @@ namespace World
 				++drawIndex;
 				return;
 			}
+			if (previewMorphPtr)
+				Renderer3D::SetNextDrawOptions(0, previewMorphPtr, previewMorphCount);
 			Renderer3D::SubmitSubmeshAtSlot(slotBase + drawIndex, activeMesh, submeshIndex, material, transform, -1);
 			++drawIndex;
 		};
@@ -3684,6 +3675,50 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 				theme.FontSizeCaption);
 
 		y += srcCard.H + 12.0f;
+
+		// Extended geometry / skinning / morph target live preview controls
+		const uint32_t morphCount = m_Mesh->GetMorphTargetCount();
+		if (m_PreviewMorphWeights.size() != morphCount)
+			m_PreviewMorphWeights = m_Mesh->GetDefaultMorphWeights();
+		const uint32_t shownMorphs = std::min<uint32_t>(morphCount, 8u);
+		const float extCardH = 72.0f + (isSkinned ? 32.0f : 0.0f) + static_cast<float>(shownMorphs) * 28.0f;
+		const Wui::WuiRect extCard { x, y, width, extCardH };
+		Wui::PanelBackground(ctx, extCard, theme.CardBg, 4.0f);
+		Wui::HighlightOutline(ctx, extCard, Alpha(theme.Border, 0.6f), 4.0f, 1.0f);
+		float ey = y + 8.0f;
+		const std::string extSummary = std::string("Streams: MikkTSpace Tangents")
+			+ (m_DataValid && !m_Data.TexCoords1.empty() ? " + UV1" : "")
+			+ (m_DataValid && !m_Data.Colors.empty() ? " + VertexColor" : "")
+			+ (m_Mesh->HasSkin8() ? " + 8-Bone Weights" : "")
+			+ "  |  Morph Targets: " + std::to_string(morphCount);
+		Wui::Label(ctx, { x + 10.0f, ey }, extSummary, theme.Text, theme.FontSizeSmall);
+		ey += 24.0f;
+		if (isSkinned)
+		{
+			const float bw = std::max(60.0f, (width - 28.0f) * 0.5f);
+			if (Wui::Button(ctx, Wui::HashId("model.preview.skin.lbs"), { x + 10.0f, ey, bw, 24.0f },
+				m_PreviewSkinningMode == 0 ? "[Active] LBS Skinning" : "LBS Skinning", theme))
+				m_PreviewSkinningMode = 0;
+			if (Wui::Button(ctx, Wui::HashId("model.preview.skin.dqs"), { x + 18.0f + bw, ey, bw, 24.0f },
+				m_PreviewSkinningMode == 1 ? "[Active] DQS Skinning" : "DQS Skinning", theme))
+				m_PreviewSkinningMode = 1;
+			ey += 32.0f;
+		}
+		if (shownMorphs > 0u)
+		{
+			const auto& names = m_Mesh->GetMorphTargetNames();
+			const float lw = std::min(120.0f, width * 0.4f);
+			const float sw = std::max(60.0f, width - lw - 28.0f);
+			for (uint32_t mi = 0; mi < shownMorphs; ++mi)
+			{
+				Wui::Label(ctx, { x + 10.0f, ey + 3.0f }, mi < names.size() ? names[mi] : ("Morph " + std::to_string(mi)), theme.TextMuted, 12.0f);
+				const std::string sid = "model.preview.morph." + std::to_string(mi);
+				Wui::DragBarFloat(ctx, Wui::HashId(sid.c_str()), { x + 14.0f + lw, ey, sw, 22.0f },
+					m_PreviewMorphWeights[mi], 0.0f, 1.0f, theme);
+				ey += 28.0f;
+			}
+		}
+		y += extCard.H + 12.0f;
 		return y - rect.Y;
 	}
 

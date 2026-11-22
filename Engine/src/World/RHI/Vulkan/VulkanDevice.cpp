@@ -207,14 +207,21 @@ namespace World::Rhi::Vulkan
 		if (supportedFeatures.samplerAnisotropy)
 			enabledFeatures.samplerAnisotropy = VK_TRUE;
 		deviceInfo.pEnabledFeatures = &enabledFeatures;
+		VkPhysicalDeviceShaderDrawParametersFeatures supportedDrawParams{};
+		supportedDrawParams.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES;
 		VkPhysicalDeviceDescriptorIndexingFeatures supportedIndexing{};
 		supportedIndexing.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES;
+		supportedIndexing.pNext = &supportedDrawParams;
 		VkPhysicalDeviceFeatures2 supportedFeatures2{};
 		supportedFeatures2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
 		supportedFeatures2.pNext = &supportedIndexing;
 		vkGetPhysicalDeviceFeatures2(m_PhysicalDevice, &supportedFeatures2);
+		VkPhysicalDeviceShaderDrawParametersFeatures enabledDrawParams{};
+		enabledDrawParams.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES;
+		enabledDrawParams.shaderDrawParameters = supportedDrawParams.shaderDrawParameters;
 		VkPhysicalDeviceDescriptorIndexingFeatures enabledIndexing{};
 		enabledIndexing.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES;
+		enabledIndexing.pNext = &enabledDrawParams;
 		enabledIndexing.descriptorBindingUniformBufferUpdateAfterBind =
 			supportedIndexing.descriptorBindingUniformBufferUpdateAfterBind;
 		enabledIndexing.descriptorBindingSampledImageUpdateAfterBind =

@@ -720,6 +720,9 @@ struct SurfaceVSOutput
     [[vk::location(1)]] float3 WorldPosition : POSITION1;
     [[vk::location(2)]] float2 UV : TEXCOORD0;
     [[vk::location(3)]] nointerpolation float EntityId : ENTITYID;
+    [[vk::location(4)]] float4 WorldTangent : TANGENT;
+    [[vk::location(5)]] float4 VertexColor : COLOR0;
+    [[vk::location(6)]] float2 UV1 : TEXCOORD1;
 };
 
 struct SurfaceInstancedInput
@@ -829,12 +832,45 @@ struct GpuGIProbeIrradiance
     float4 u_MetallicRoughness;
     float4 u_Emissive;
     float4 u_Flags;
-    int4 u_EntityId;
+    int4   u_EntityId;
+    float4 u_MaterialEx0;
+    float4 u_SubsurfaceColor;
+    float4 u_TexFlagsEx;
+    float4x4 u_PrevModel;
 };
 
-[[vk::binding(3, 1)]] cbuffer BoneUniforms
+struct WeGpuSkinBone
 {
-    float4x4 u_Bones[128];
+    float4x4 CurrentMatrix;
+    float4   DqReal;
+    float4   DqDual;
+    float4   ScaleAndValid;
+    float4x4 PrevMatrix;
+};
+
+struct WeGpuVertexExt
+{
+    float4 Tangent;
+    float4 Color;
+    float4 Joints1;
+    float4 Weights1;
+    float4 TexCoord1AndPad;
+};
+
+struct WeGpuMorphDelta
+{
+    float4 DeltaPos;
+    float4 DeltaNormal;
+    float4 DeltaTangent;
+};
+
+[[vk::binding(3, 1)]] StructuredBuffer<WeGpuSkinBone> u_Bones;
+[[vk::binding(8, 1)]] StructuredBuffer<WeGpuVertexExt> u_VertexExt;
+[[vk::binding(9, 1)]] StructuredBuffer<WeGpuMorphDelta> u_MorphDeltas;
+[[vk::binding(10, 1)]] cbuffer MorphUniforms
+{
+    uint4  u_MorphInfo;
+    float4 u_MorphWeights[16];
 };
 
 [[vk::binding(1, 2)]] Sampler2D u_AlbedoTexture;
@@ -855,16 +891,141 @@ float3 WeDefaultSubsurfaceColor()
     return float3(1.0f, 0.86f, 0.72f);
 }
 
-float4x4 ComputeSkinPalette(SurfaceSkinnedInput input)
+float WeReadMorphWeight(uint targetIndex)
+{
+    const float4 packed = u_MorphWeights[targetIndex >> 2u];
+    const uint lane = targetIndex & 3u;
+    if (lane == 0u) return packed.x;
+    if (lane == 1u) return packed.y;
+    if (lane == 2u) return packed.z;
+    return packed.w;
+}
+
+WeGpuVertexExt WeFetchVertexExt(uint vertexId, float2 uv0)
+{
+    if ((u_EntityId.z & 1) != 0 && u_EntityId.w > 0 && vertexId < (uint)u_EntityId.w)
+        return u_VertexExt[vertexId];
+    WeGpuVertexExt fallback;
+    fallback.Tangent = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    fallback.Color = float4(1.0f, 1.0f, 1.0f, 1.0f);
+    fallback.Joints1 = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    fallback.Weights1 = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    fallback.TexCoord1AndPad = float4(uv0.x, uv0.y, 0.0f, 0.0f);
+    return fallback;
+}
+
+void WeApplyMorphTargets(uint vertexId, inout float3 pos, inout float3 normal, inout float4 tangent)
+{
+    const uint targetCount = min(u_MorphInfo.x, 64u);
+    const uint vertexCount = u_MorphInfo.y;
+    if (targetCount == 0u || vertexCount == 0u || vertexId >= vertexCount)
+        return;
+    for (uint t = 0u; t < targetCount; ++t)
+    {
+        const float w = WeReadMorphWeight(t);
+        if (abs(w) <= 1e-5f) continue;
+        const WeGpuMorphDelta delta = u_MorphDeltas[t * vertexCount + vertexId];
+        pos += delta.DeltaPos.xyz * w;
+        normal += delta.DeltaNormal.xyz * w;
+        if (abs(tangent.w) > 0.5f)
+            tangent.xyz += delta.DeltaTangent.xyz * w;
+    }
+    if (dot(normal, normal) > 1e-12f) normal = normalize(normal);
+    if (abs(tangent.w) > 0.5f && dot(tangent.xyz, tangent.xyz) > 1e-12f)
+        tangent.xyz = normalize(tangent.xyz);
+}
+
+float3 WeTransformNormal(float4x4 m, float3 n, out float outDetSign)
+{
+    const float3 c0 = float3(m[0][0], m[1][0], m[2][0]);
+    const float3 c1 = float3(m[0][1], m[1][1], m[2][1]);
+    const float3 c2 = float3(m[0][2], m[1][2], m[2][2]);
+    const float3 adj0 = cross(c1, c2);
+    const float3 adj1 = cross(c2, c0);
+    const float3 adj2 = cross(c0, c1);
+    const float det = dot(c0, adj0);
+    outDetSign = (det < 0.0f) ? -1.0f : 1.0f;
+    const float3 transformed = (adj0 * n.x + adj1 * n.y + adj2 * n.z) * outDetSign;
+    return dot(transformed, transformed) > 1e-12f ? normalize(transformed) : float3(0.0f, 1.0f, 0.0f);
+}
+
+float4 WeTransformTangent(float4x4 m, float4 t, float detSign)
+{
+    if (abs(t.w) < 0.5f) return float4(0.0f, 0.0f, 0.0f, 0.0f);
+    const float3 wt = mul((float3x3)m, t.xyz);
+    if (dot(wt, wt) <= 1e-12f) return float4(0.0f, 0.0f, 0.0f, 0.0f);
+    return float4(normalize(wt), t.w * detSign);
+}
+
+float4x4 ComputeSkinPalette(SurfaceSkinnedInput input, float4 j1, float4 w1, bool hasSkin8)
 {
     const int4 joints = (int4)round(input.Joints);
     float4x4 blended = (float4x4)0;
     [unroll] for (int index = 0; index < 4; ++index)
+        blended += u_Bones[(uint)clamp(joints[index], 0, 255)].CurrentMatrix * input.Weights[index];
+    if (hasSkin8)
     {
-        const uint boneIndex = (uint)clamp(joints[index], 0, 127);
-        blended += u_Bones[boneIndex] * input.Weights[index];
+        const int4 joints1 = (int4)round(j1);
+        [unroll] for (int index = 0; index < 4; ++index)
+            blended += u_Bones[(uint)clamp(joints1[index], 0, 255)].CurrentMatrix * w1[index];
     }
     return blended;
+}
+
+void WeAccumulateDq(uint boneIndex, float weight, inout bool hasRef, inout float4 refReal,
+    inout float4 bReal, inout float4 bDual, inout float3 bScale, inout float totalW)
+{
+    if (weight <= 0.0f) return;
+    const WeGpuSkinBone b = u_Bones[boneIndex];
+    float sign = 1.0f;
+    if (!hasRef) { refReal = b.DqReal; hasRef = true; }
+    else if (dot(refReal, b.DqReal) < 0.0f) { sign = -1.0f; }
+    bReal += b.DqReal * (weight * sign);
+    bDual += b.DqDual * (weight * sign);
+    bScale += b.ScaleAndValid.xyz * weight;
+    totalW += weight;
+}
+
+void WeApplyDqs(float4 j0, float4 w0, float4 j1, float4 w1, bool hasSkin8,
+    inout float3 pos, inout float3 normal, inout float4 tangent)
+{
+    bool hasRef = false;
+    float4 refReal = float4(0.0f, 0.0f, 0.0f, 1.0f);
+    float4 bReal = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    float4 bDual = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    float3 bScale = float3(0.0f, 0.0f, 0.0f);
+    float totalW = 0.0f;
+    const int4 joints0 = (int4)round(j0);
+    [unroll] for (int i = 0; i < 4; ++i)
+        WeAccumulateDq((uint)clamp(joints0[i], 0, 255), w0[i], hasRef, refReal, bReal, bDual, bScale, totalW);
+    if (hasSkin8)
+    {
+        const int4 joints1 = (int4)round(j1);
+        [unroll] for (int i = 0; i < 4; ++i)
+            WeAccumulateDq((uint)clamp(joints1[i], 0, 255), w1[i], hasRef, refReal, bReal, bDual, bScale, totalW);
+    }
+    const float normLen = length(bReal);
+    if (totalW <= 1e-6f || normLen <= 1e-6f) return;
+    const float4 qr = bReal / normLen;
+    const float4 qd = bDual / normLen;
+    const float3 avgScale = bScale / totalW;
+    const float3 scaledPos = pos * avgScale;
+    const float3 rotPos = scaledPos + 2.0f * cross(qr.xyz, cross(qr.xyz, scaledPos) + qr.w * scaledPos);
+    const float3 trans = 2.0f * (qr.w * qd.xyz - qd.w * qr.xyz + cross(qr.xyz, qd.xyz));
+    pos = rotPos + trans;
+    const float3 invScale = float3(
+        abs(avgScale.x) > 1e-5f ? (1.0f / avgScale.x) : 1.0f,
+        abs(avgScale.y) > 1e-5f ? (1.0f / avgScale.y) : 1.0f,
+        abs(avgScale.z) > 1e-5f ? (1.0f / avgScale.z) : 1.0f);
+    const float3 sn = normal * invScale;
+    const float3 rotN = sn + 2.0f * cross(qr.xyz, cross(qr.xyz, sn) + qr.w * sn);
+    if (dot(rotN, rotN) > 1e-12f) normal = normalize(rotN);
+    if (abs(tangent.w) > 0.5f)
+    {
+        const float3 st = tangent.xyz * avgScale;
+        const float3 rotT = st + 2.0f * cross(qr.xyz, cross(qr.xyz, st) + qr.w * st);
+        if (dot(rotT, rotT) > 1e-12f) tangent.xyz = normalize(rotT);
+    }
 }
 
 float WeShadowIGN(float2 p)
@@ -991,7 +1152,8 @@ float SampleDirectionalShadow(float3 worldPosition, float3 normal, float3 toLigh
     return SampleDirectionalShadow(worldPosition, normal, toLightDirection, float2(0.0f, 0.0f));
 }
 
-SurfaceVSOutput BuildVSOutput(float4 worldPosition, float3 worldNormal, float2 uv, float entityId)
+SurfaceVSOutput BuildVSOutput(float4 worldPosition, float3 worldNormal, float4 worldTangent,
+    float2 uv, float2 uv1, float4 vertexColor, float entityId)
 {
     SurfaceVSOutput output;
     output.Position = mul(u_ViewProjection, worldPosition);
@@ -999,106 +1161,114 @@ SurfaceVSOutput BuildVSOutput(float4 worldPosition, float3 worldNormal, float2 u
     output.WorldPosition = worldPosition.xyz;
     output.UV = uv;
     output.EntityId = entityId;
+    output.WorldTangent = worldTangent;
+    output.VertexColor = vertexColor;
+    output.UV1 = uv1;
     return output;
 }
 
-interface IVertexSource
+[shader("vertex")]
+SurfaceVSOutput VSMain(SurfaceVSInput input, uint vertexId : SV_VertexID)
 {
-    float3 Position();
-    float3 Normal();
-    float2 UV();
-    float4x4 LocalPalette();
-};
-
-float4x4 WeIdentityMatrix()
-{
-    return float4x4(1.0f, 0.0f, 0.0f, 0.0f,
-                    0.0f, 1.0f, 0.0f, 0.0f,
-                    0.0f, 0.0f, 1.0f, 0.0f,
-                    0.0f, 0.0f, 0.0f, 1.0f);
-}
-
-struct PlainVertexSource : IVertexSource
-{
-    SurfaceVSInput Attributes;
-    float3 Position() { return Attributes.Position; }
-    float3 Normal() { return Attributes.Normal; }
-    float2 UV() { return Attributes.UV; }
-    float4x4 LocalPalette() { return WeIdentityMatrix(); }
-};
-
-struct SkinnedVertexSource : IVertexSource
-{
-    SurfaceSkinnedInput Attributes;
-    float3 Position() { return Attributes.Position; }
-    float3 Normal() { return Attributes.Normal; }
-    float2 UV() { return Attributes.UV; }
-    float4x4 LocalPalette()
-    {
-        if (!any(Attributes.Weights != 0.0f))
-            return WeIdentityMatrix();
-        const float4x4 blended = ComputeSkinPalette(Attributes);
-        const float4 skinnedPosition = mul(blended, float4(Attributes.Position, 1.0f));
-        return all(isfinite(skinnedPosition)) ? blended : WeIdentityMatrix();
-    }
-};
-
-SurfaceVSOutput TransformVertex<T : IVertexSource>(T source, float4x4 model, float entityId)
-{
-    const float4x4 palette = source.LocalPalette();
-    const float4 localPosition = mul(palette, float4(source.Position(), 1.0f));
-    const float3 localNormal = mul((float3x3)palette, source.Normal());
-    const float4 worldPosition = mul(model, localPosition);
-    const float3x3 normalMatrix = (float3x3)transpose((float3x3)model);
-    return BuildVSOutput(worldPosition, mul(normalMatrix, localNormal), source.UV(), entityId);
+    const WeGpuVertexExt ext = WeFetchVertexExt(vertexId, input.UV);
+    float3 localPos = input.Position;
+    float3 localNormal = input.Normal;
+    float4 localTangent = ext.Tangent;
+    WeApplyMorphTargets(vertexId, localPos, localNormal, localTangent);
+    const float4 worldPosition = mul(u_Model, float4(localPos, 1.0f));
+    float detSign = 1.0f;
+    const float3 worldNormal = WeTransformNormal(u_Model, localNormal, detSign);
+    const float4 worldTangent = WeTransformTangent(u_Model, localTangent, detSign);
+    return BuildVSOutput(worldPosition, worldNormal, worldTangent, input.UV, ext.TexCoord1AndPad.xy, ext.Color, (float)u_EntityId.x);
 }
 
 [shader("vertex")]
-SurfaceVSOutput VSMain(SurfaceVSInput input)
+SurfaceVSOutput VSMainInstanced(SurfaceInstancedInput input, uint vertexId : SV_VertexID)
 {
-    PlainVertexSource source;
-    source.Attributes = input;
-    return TransformVertex(source, u_Model, (float)u_EntityId.x);
-}
-
-[shader("vertex")]
-SurfaceVSOutput VSMainInstanced(SurfaceInstancedInput input)
-{
-    PlainVertexSource source;
-    source.Attributes.Position = input.Position;
-    source.Attributes.Normal = input.Normal;
-    source.Attributes.UV = input.UV;
+    const WeGpuVertexExt ext = WeFetchVertexExt(vertexId, input.UV);
     const float4x4 model = float4x4(input.Row0, input.Row1, input.Row2, input.Row3);
-    return TransformVertex(source, model, input.EntityId.x);
+    const float4 worldPosition = mul(model, float4(input.Position, 1.0f));
+    float detSign = 1.0f;
+    const float3 worldNormal = WeTransformNormal(model, input.Normal, detSign);
+    const float4 worldTangent = WeTransformTangent(model, ext.Tangent, detSign);
+    return BuildVSOutput(worldPosition, worldNormal, worldTangent, input.UV, ext.TexCoord1AndPad.xy, ext.Color * input.Color, input.EntityId.x);
 }
 
 [shader("vertex")]
-SurfaceVSOutput VSMainSkinned(SurfaceSkinnedInput input)
+SurfaceVSOutput VSMainSkinned(SurfaceSkinnedInput input, uint vertexId : SV_VertexID)
 {
-    SkinnedVertexSource source;
-    source.Attributes = input;
-    return TransformVertex(source, u_Model, (float)u_EntityId.x);
+    const WeGpuVertexExt ext = WeFetchVertexExt(vertexId, input.UV);
+    float3 localPos = input.Position;
+    float3 localNormal = input.Normal;
+    float4 localTangent = ext.Tangent;
+    WeApplyMorphTargets(vertexId, localPos, localNormal, localTangent);
+    const bool useDqs = (u_EntityId.z & 2) != 0;
+    const bool hasSkin8 = (u_EntityId.z & 4) != 0;
+    if (useDqs)
+    {
+        WeApplyDqs(input.Joints, input.Weights, ext.Joints1, ext.Weights1, hasSkin8, localPos, localNormal, localTangent);
+    }
+    else if (any(input.Weights != 0.0f) || (hasSkin8 && any(ext.Weights1 != 0.0f)))
+    {
+        const float4x4 palette = ComputeSkinPalette(input, ext.Joints1, ext.Weights1, hasSkin8);
+        const float4 skinnedPos = mul(palette, float4(localPos, 1.0f));
+        if (all(isfinite(skinnedPos)))
+        {
+            float skinDetSign = 1.0f;
+            localPos = skinnedPos.xyz;
+            localNormal = WeTransformNormal(palette, localNormal, skinDetSign);
+            localTangent = WeTransformTangent(palette, localTangent, skinDetSign);
+        }
+    }
+    const float4 worldPosition = mul(u_Model, float4(localPos, 1.0f));
+    float detSign = 1.0f;
+    const float3 worldNormal = WeTransformNormal(u_Model, localNormal, detSign);
+    const float4 worldTangent = WeTransformTangent(u_Model, localTangent, detSign);
+    return BuildVSOutput(worldPosition, worldNormal, worldTangent, input.UV, ext.TexCoord1AndPad.xy, ext.Color, (float)u_EntityId.x);
 }
 
 MaterialInputs BuildMaterialInputs(SurfaceVSOutput input)
 {
     MaterialInputs materialInputs;
     materialInputs.UV = input.UV;
+    materialInputs.UV1 = input.UV1;
+    materialInputs.VertexColor = input.VertexColor;
     materialInputs.WorldPosition = input.WorldPosition;
-    materialInputs.WorldNormal = normalize(input.WorldNormal);
-    const float3 dpdx = ddx(input.WorldPosition);
-    const float3 dpdy = ddy(input.WorldPosition);
-    const float2 duvdx = ddx(input.UV);
-    const float2 duvdy = ddy(input.UV);
-    float3 tangent = dpdx * duvdy.y - dpdy * duvdx.y;
-    if (dot(tangent, tangent) < 1e-12f)
+    materialInputs.WorldNormal = dot(input.WorldNormal, input.WorldNormal) > 1e-10f
+        ? normalize(input.WorldNormal) : float3(0.0f, 1.0f, 0.0f);
+    float handedness = 1.0f;
+    if (abs(input.WorldTangent.w) > 0.5f && dot(input.WorldTangent.xyz, input.WorldTangent.xyz) > 1e-8f)
     {
-        const float3 axis = abs(materialInputs.WorldNormal.y) < 0.99f
-            ? float3(0.0f, 1.0f, 0.0f) : float3(1.0f, 0.0f, 0.0f);
-        tangent = cross(axis, materialInputs.WorldNormal);
+        float3 orthoT = input.WorldTangent.xyz - materialInputs.WorldNormal * dot(input.WorldTangent.xyz, materialInputs.WorldNormal);
+        if (dot(orthoT, orthoT) > 1e-8f)
+        {
+            materialInputs.WorldTangent = normalize(orthoT);
+            handedness = input.WorldTangent.w < 0.0f ? -1.0f : 1.0f;
+        }
+        else
+        {
+            const float3 axis = abs(materialInputs.WorldNormal.y) < 0.99f
+                ? float3(0.0f, 1.0f, 0.0f) : float3(1.0f, 0.0f, 0.0f);
+            materialInputs.WorldTangent = normalize(cross(axis, materialInputs.WorldNormal));
+        }
     }
-    materialInputs.WorldTangent = normalize(tangent);
-    const float3 bitangent = cross(materialInputs.WorldNormal, materialInputs.WorldTangent);
+    else
+    {
+        const float3 dpdx = ddx(input.WorldPosition);
+        const float3 dpdy = ddy(input.WorldPosition);
+        const float2 duvdx = ddx(input.UV);
+        const float2 duvdy = ddy(input.UV);
+        float3 tangent = dpdx * duvdy.y - dpdy * duvdx.y;
+        tangent = tangent - materialInputs.WorldNormal * dot(tangent, materialInputs.WorldNormal);
+        if (dot(tangent, tangent) < 1e-12f)
+        {
+            const float3 axis = abs(materialInputs.WorldNormal.y) < 0.99f
+                ? float3(0.0f, 1.0f, 0.0f) : float3(1.0f, 0.0f, 0.0f);
+            tangent = cross(axis, materialInputs.WorldNormal);
+        }
+        materialInputs.WorldTangent = normalize(tangent);
+    }
+    const float3 bitangent = cross(materialInputs.WorldNormal, materialInputs.WorldTangent) * handedness;
     materialInputs.WorldBitangent = dot(bitangent, bitangent) > 1e-12f
         ? normalize(bitangent) : float3(0.0f, 0.0f, 0.0f);
     return materialInputs;
@@ -1966,6 +2136,8 @@ SurfacePSOutput PSMain(SurfaceVSOutput input)
     SurfacePSOutput output;
     const MaterialInputs materialInputs = BuildMaterialInputs(input);
     Surface surface = Evaluate(materialInputs);
+    if ((u_EntityId.z & 8) != 0 && saturate(surface.Opacity) < u_MaterialEx0.w)
+        discard;
     const float3 shadingNormal = ResolveShadingNormal(input, materialInputs, surface);
     float3 litColor = EvaluateEngineLighting(materialInputs, surface, shadingNormal, input.Position.xy);
     litColor = ApplyEngineFog(litColor, materialInputs);

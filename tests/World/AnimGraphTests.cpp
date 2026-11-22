@@ -1,4 +1,10 @@
 #include "World/Animation/AnimGraph.h"
+#include "World/Animation/SkeletonRetargeter.h"
+#include "World/Animation/MotionMatching.h"
+#include "World/Animation/Sequencer.h"
+#include "World/Renderer/AnimationSystem.h"
+#include "World/Scene/Scene.h"
+#include "World/Core/WorldContext.h" 
 #include "World/Asset/WSkeletonIO.h"
 #include "World/Asset/WAnimationClipIO.h"
 #include "World/Animation/AnimGraphCondition.h"
@@ -1001,6 +1007,377 @@ static void TestRecursiveMask()
 	std::cout << "[PASS] TestRecursiveMask\n";
 }
 
+#define CHECK_P3(cond) do { if (!(cond)) { std::cerr << "FAIL line " << __LINE__ << ": " #cond "\n"; std::exit(1); } } while(0)
+
+static void Test3DAnimationEventsAndNotifyStatesWrapAround()
+{
+	Asset::WAnimationClipData clip;
+	clip.Identity = AssetId { 0xABCD1234567890EFULL };
+	clip.Name = "SwordCombo";
+	clip.Duration = 1.0f;
+	clip.SampleRate = 30.0f;
+	clip.Loop = true;
+	clip.Events.push_back({ 0.25f, StringPool::Get().InternName("Footstep_L"), "Footstep_L", "stone" });
+	clip.Events.push_back({ 0.90f, StringPool::Get().InternName("Footstep_R"), "Footstep_R", "stone" });
+	clip.NotifyStates.push_back({ 0.30f, 0.65f, StringPool::Get().InternName("HitWindow"), "HitWindow", "sword_arc" });
+	clip.SyncMarkers.push_back({ 0.25f, StringPool::Get().InternName("LeftFootDown"), "LeftFootDown" });
+
+	// Round-trip persistence of NotifyStates & SyncMarkers
+	const std::vector<uint8_t> bytes = Asset::WAnimationClipIO::Serialize(clip);
+	Asset::WAnimationClipData reloaded;
+	std::string err;
+	CHECK_P3(Asset::WAnimationClipIO::Parse(bytes.data(), bytes.size(), reloaded, &err));
+	CHECK_P3(reloaded.Events.size() == 2u);
+	CHECK_P3(reloaded.NotifyStates.size() == 1u);
+	CHECK_P3(reloaded.NotifyStates[0].NameStr == "HitWindow");
+	CHECK_P3(std::fabs(reloaded.NotifyStates[0].StartTime - 0.30f) < 1e-5f);
+	CHECK_P3(reloaded.SyncMarkers.size() == 1u);
+
+	// Step across 0.20 -> 0.40: triggers Footstep_L and HitWindow Begin
+	std::vector<const Asset::AnimationEvent*> evs;
+	Asset::WAnimationClipIO::CollectTriggeredEvents(reloaded, 0.20f, 0.40f, true, evs);
+	CHECK_P3(evs.size() == 1u && evs[0]->NameStr == "Footstep_L");
+
+	std::vector<Asset::TriggeredNotifyState> nss;
+	Asset::WAnimationClipIO::CollectActiveNotifyStates(reloaded, 0.20f, 0.40f, true, nss);
+	CHECK_P3(nss.size() == 1u && nss[0].Phase == Asset::NotifyStatePhase::Begin);
+
+	// Step inside window 0.40 -> 0.55: Tick
+	Asset::WAnimationClipIO::CollectActiveNotifyStates(reloaded, 0.40f, 0.55f, true, nss);
+	CHECK_P3(nss.size() == 1u && nss[0].Phase == Asset::NotifyStatePhase::Tick);
+
+	// Step out of window 0.55 -> 0.75: End
+	Asset::WAnimationClipIO::CollectActiveNotifyStates(reloaded, 0.55f, 0.75f, true, nss);
+	CHECK_P3(nss.size() == 1u && nss[0].Phase == Asset::NotifyStatePhase::End);
+
+	// Loop wrap 0.85 -> 0.30: triggers BOTH Footstep_R (0.90) AND Footstep_L (0.25) without dropping either!
+	Asset::WAnimationClipIO::CollectTriggeredEvents(reloaded, 0.85f, 0.30f, true, evs);
+	CHECK_P3(evs.size() == 2u);
+	std::cout << "[PASS] Test3DAnimationEventsAndNotifyStatesWrapAround\n";
+}
+
+static void TestAdditiveInertializationSyncGroupAndMontageInvariants()
+{
+	// 1. Additive exact inverse invariant: ApplyAdditive(base, MakeAdditive(target, base), 1.0) == target
+	AnimPose basePose;
+	basePose.Joints.resize(2);
+	basePose.Joints[0].Translation = { 0.0f, 1.0f, 0.0f };
+	basePose.Joints[0].Rotation = glm::angleAxis(glm::radians(25.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+	basePose.Joints[1].Translation = { 0.3f, 0.5f, 0.0f };
+	basePose.Joints[1].Rotation = glm::angleAxis(glm::radians(-15.0f), glm::vec3(1.0f, 0.0f, 0.0f));
+
+	AnimPose targetPose = basePose;
+	targetPose.Joints[0].Translation = { 0.25f, 1.35f, -0.4f };
+	targetPose.Joints[0].Rotation = glm::angleAxis(glm::radians(70.0f), glm::normalize(glm::vec3(0.2f, 0.9f, 0.3f)));
+	targetPose.Joints[1].Translation = { 0.5f, 0.9f, 0.2f };
+	targetPose.Joints[1].Rotation = glm::angleAxis(glm::radians(40.0f), glm::vec3(0.0f, 0.0f, 1.0f));
+
+	const AnimPose additive = AnimPose::MakeAdditive(targetPose, basePose);
+	const AnimPose reconstructed = AnimPose::ApplyAdditive(basePose, additive, 1.0f);
+	for (size_t i = 0; i < 2; ++i)
+	{
+		CHECK_P3(glm::length(reconstructed.Joints[i].Translation - targetPose.Joints[i].Translation) < 1e-4f);
+		const float dotQ = std::fabs(glm::dot(reconstructed.Joints[i].Rotation, targetPose.Joints[i].Rotation));
+		CHECK_P3(dotQ > 0.9999f);
+	}
+
+	// 2. Quintic Inertialization C2 zero-overshoot mathematical invariant
+	const float x0 = 1.25f;
+	const float v0 = -0.8f;
+	const float dur = 0.30f;
+	CHECK_P3(std::fabs(PoseInertializer::EvaluateQuinticDecay(x0, v0, dur, 0.0f) - x0) < 1e-5f);
+	CHECK_P3(std::fabs(PoseInertializer::EvaluateQuinticDecay(x0, v0, dur, dur)) < 1e-6f);
+	float prevVal = x0;
+	for (int s = 1; s <= 30; ++s)
+	{
+		const float t = dur * static_cast<float>(s) / 30.0f;
+		const float val = PoseInertializer::EvaluateQuinticDecay(x0, v0, dur, t);
+		CHECK_P3(val >= -1e-5f && val <= prevVal + 1e-5f); // strictly non-negative (zero overshoot) & monotonic decay
+		prevVal = val;
+	}
+
+	// 3. Full PoseInertializer transition + Montage BlendIn/Out + .wanimgraph round-trip
+	const Asset::WModelData model = MakePoseModel();
+	AnimGraph graph;
+	AnimState stA;
+	stA.Name = "Walk";
+	stA.ClipName = "A";
+	stA.SyncGroup = "Locomotion";
+	AnimTransition tr;
+	tr.TargetState = "Run";
+	tr.Duration = 0.25f;
+	tr.UseInertialization = true;
+	tr.ConditionExpression = "Speed > 3.0";
+	stA.Transitions.push_back(tr);
+
+	AnimState stB;
+	stB.Name = "Run";
+	stB.ClipName = "Aim";
+	stB.SyncGroup = "Locomotion";
+
+	AnimLayer addLayer;
+	addLayer.Name = "Breathing";
+	addLayer.ClipName = "Aim";
+	addLayer.WeightParameter = "BreathWeight";
+	addLayer.IsAdditive = true;
+	addLayer.ReferenceClipName = "A";
+	addLayer.BoneMask = { { "Spine", 1.0f } };
+
+	graph.AddState(stA);
+	graph.AddState(stB);
+	graph.AddLayer(addLayer);
+	graph.SetInitialState("Walk");
+
+	AnimPose p0, p1;
+	graph.Update(0.016f);
+	CHECK_P3(graph.EvaluatePose(model, p0));
+	graph.SetFloat("Speed", 5.0f);
+	graph.Update(0.016f);
+	CHECK_P3(graph.GetCurrentStateName() == "Run");
+	CHECK_P3(graph.EvaluatePose(model, p1));
+	CHECK_P3(graph.IsInertializing());
+	for (int f = 0; f < 25; ++f)
+	{
+		graph.Update(0.016f);
+		graph.EvaluatePose(model, p1);
+	}
+	CHECK_P3(!graph.IsInertializing());
+
+	// Montage dynamic playback & auto-completion
+	AnimMontageRequest mreq;
+	mreq.ClipName = "Aim";
+	mreq.BlendIn = 0.1f;
+	mreq.BlendOut = 0.1f;
+	mreq.Weight = 1.0f;
+	graph.PlayMontage(mreq);
+	CHECK_P3(graph.IsMontagePlaying());
+	AnimPose pm;
+	graph.Update(0.2f);
+	CHECK_P3(graph.EvaluatePose(model, pm));
+	graph.StopMontage(0.1f);
+	graph.Update(0.15f);
+	CHECK_P3(!graph.IsMontagePlaying());
+
+	// .wanimgraph round-trip for sync_group, transition_inertial, additive, reference
+	const std::string gPath = "tmp/p3_animgraph_roundtrip.wanimgraph";
+	std::filesystem::create_directories("tmp");
+	std::string err;
+	CHECK_P3(graph.SaveToFile(gPath, &err));
+	AnimGraph reloaded;
+	CHECK_P3(reloaded.LoadFromFile(gPath, &err));
+	const AnimState* rWalk = reloaded.FindState("Walk");
+	CHECK_P3(rWalk != nullptr && rWalk->SyncGroup == "Locomotion");
+	CHECK_P3(rWalk->Transitions.size() == 1u && rWalk->Transitions[0].UseInertialization);
+	CHECK_P3(reloaded.GetLayers().size() == 1u && reloaded.GetLayers()[0].IsAdditive && reloaded.GetLayers()[0].ReferenceClipName == "A");
+	std::error_code ec;
+	std::filesystem::remove(gPath, ec);
+	std::cout << "[PASS] TestAdditiveInertializationSyncGroupAndMontageInvariants\n";
+}
+
+static void TestRealMannequinBoneSocketAttachmentAndRetargeter()
+{
+	// 1. Real mannequin.wmodel bone socket tracking invariant
+	const std::string manPath = "Engine/content/models/characters/mannequin.wmodel";
+	WorldContext ctx;
+	Scene scene(ctx);
+	AnimationSystem::ClearCache();
+
+	const entt::entity hero = scene.GetRegistry().create();
+	UUIDComponent heroId;
+	heroId.ID = UUID(0x1122334455667788ULL);
+	scene.GetRegistry().emplace<UUIDComponent>(hero, heroId);
+	TransformComponent heroXf;
+	heroXf.Location = { 3.0f, 0.5f, -2.0f };
+	scene.GetRegistry().emplace<TransformComponent>(hero, heroXf);
+	SkinnedMeshRendererComponent smr;
+	smr.Mesh = AssetRef::FromPath(manPath);
+	scene.GetRegistry().emplace<SkinnedMeshRendererComponent>(hero, smr);
+
+	const entt::entity sword = scene.GetRegistry().create();
+	TransformComponent swordXf;
+	scene.GetRegistry().emplace<TransformComponent>(sword, swordXf);
+	BoneSocketAttachmentComponent attach;
+	attach.TargetEntityUuid = 0x1122334455667788ULL;
+	attach.SocketOrBoneName = StringPool::Get().InternName("Hand.R");
+	attach.LocalPositionOffset = { 0.0f, 0.15f, 0.0f };
+	scene.GetRegistry().emplace<BoneSocketAttachmentComponent>(sword, attach);
+
+	AnimationSystem::Update(scene, 0.016f);
+	AnimationSystem::UpdateSocketAttachments(scene);
+
+	const auto& resolvedAttach = scene.GetRegistry().get<BoneSocketAttachmentComponent>(sword);
+	CHECK_P3(resolvedAttach.AttachedValid == 1u);
+	glm::mat4 expectedHandWorld(1.0f);
+	CHECK_P3(AnimationSystem::TryGetBoneOrSocketWorldMatrix(scene, hero, "Hand.R", expectedHandWorld));
+	const glm::vec3 handWorldPos(expectedHandWorld[3]);
+	const glm::vec3 swordWorldPos = scene.GetRegistry().get<TransformComponent>(sword).Location;
+	// Sword must sit strictly 0.15m from Hand.R along its local Y axis, near hero world origin (3.0, 0.5, -2.0)
+	CHECK_P3(std::fabs(glm::distance(swordWorldPos, handWorldPos) - 0.15f) < 1e-3f);
+	CHECK_P3(glm::distance(handWorldPos, heroXf.Location) < 2.5f);
+
+	// 2. Cross-skeleton humanoid retargeter invariant (Mixamo 1.8m -> Giant 2.25m, 1.25x pelvis scale)
+	Asset::WSkeletonData srcSkel, dstSkel;
+	auto addBone = [](Asset::WSkeletonData& sk, const char* name, int32_t parent, glm::vec3 t)
+	{
+		Asset::SkeletonBone b;
+		b.NameStr = name;
+		b.Name = StringPool::Get().InternName(name);
+		b.ParentIndex = parent;
+		b.BindPoseLocal.Translation = t;
+		sk.Bones.push_back(b);
+	};
+	addBone(srcSkel, "mixamorig:Hips", -1, { 0.0f, 1.00f, 0.0f });
+	addBone(srcSkel, "mixamorig:Spine", 0, { 0.0f, 0.15f, 0.0f });
+	addBone(srcSkel, "mixamorig:LeftUpLeg", 0, { -0.10f, -0.05f, 0.0f });
+	addBone(srcSkel, "mixamorig:LeftFoot", 2, { 0.0f, -0.95f, 0.0f });
+	addBone(srcSkel, "mixamorig:RightHand", 1, { 0.50f, 0.30f, 0.0f });
+
+	addBone(dstSkel, "Pelvis", -1, { 0.0f, 1.25f, 0.0f });
+	addBone(dstSkel, "Spine01", 0, { 0.0f, 0.20f, 0.0f });
+	addBone(dstSkel, "Thigh.L", 0, { -0.13f, -0.06f, 0.0f });
+	addBone(dstSkel, "Foot.L", 2, { 0.0f, -1.19f, 0.0f });
+	addBone(dstSkel, "Hand.R", 1, { 0.65f, 0.38f, 0.0f });
+
+	const SkeletonRetargetMap rmap = SkeletonRetargeter::BuildAutoHumanoidMap(srcSkel, dstSkel);
+	CHECK_P3(rmap.MappedBoneCount() == 5u);
+	CHECK_P3(std::fabs(rmap.RootHeightScale - 1.25f) < 0.05f);
+
+	std::vector<JointTransform> srcPose(5);
+	for (size_t i = 0; i < 5; ++i) srcPose[i] = srcSkel.Bones[i].BindPoseLocal;
+	srcPose[0].Translation.y += 0.20f; // jump +0.20m on source
+	srcPose[4].Rotation = glm::angleAxis(glm::radians(45.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+
+	std::vector<JointTransform> dstPose;
+	CHECK_P3(SkeletonRetargeter::RetargetPose(srcSkel, dstSkel, rmap, srcPose, dstPose));
+	CHECK_P3(dstPose.size() == 5u);
+	// Giant jump height scales proportionally (~0.20 * 1.25 = 0.25m above 1.25m bind -> ~1.50m)
+	CHECK_P3(std::fabs((dstPose[0].Translation.y - 1.25f) - 0.20f * rmap.RootHeightScale) < 1e-4f);
+	CHECK_P3(std::fabs(glm::dot(dstPose[4].Rotation, srcPose[4].Rotation)) > 0.9999f);
+	std::cout << "[PASS] TestRealMannequinBoneSocketAttachmentAndRetargeter (scale=" << rmap.RootHeightScale << "x)\n";
+}
+
+static void TestMotionMatchingOnRealMannequinClips()
+{
+	Asset::WSkeletonData skel;
+	std::string err;
+	CHECK_P3(Asset::WSkeletonIO::ReadFile("Engine/content/models/characters/mannequin.wskeleton", skel, &err));
+
+	const char* clipPaths[4] = {
+		"Engine/content/animation/mannequin_idle.wclip",
+		"Engine/content/animation/mannequin_walk.wclip",
+		"Engine/content/animation/mannequin_run.wclip",
+		"Engine/content/animation/mannequin_strafeleft.wclip",
+	};
+	MotionMatchingDatabase db;
+	for (const char* cp : clipPaths)
+	{
+		Asset::WAnimationClipData clip;
+		CHECK_P3(Asset::WAnimationClipIO::ReadFile(cp, clip, &err));
+		db.AddClip(clip);
+	}
+	CHECK_P3(db.Build(skel, 30.0f));
+	CHECK_P3(db.GetCandidateCount() >= 40u);
+
+	// Query stationary trajectory -> must match Idle (index 0)
+	MotionMatchingQuery idleQ;
+	idleQ.RootVelXZ = { 0.0f, 0.0f };
+	idleQ.FutureLocalPosXZ = { glm::vec2(0,0), glm::vec2(0,0), glm::vec2(0,0) };
+	const MotionMatchingResult rIdle = db.Query(idleQ);
+	CHECK_P3(rIdle.ClipIndex == 0);
+
+	// Query fast forward sprint trajectory -> must match Run or Walk (non-idle forward locomotion)
+	MotionMatchingQuery runQ;
+	runQ.RootVelXZ = { 0.0f, 5.5f };
+	runQ.FutureLocalPosXZ = { glm::vec2(0.0f, 1.1f), glm::vec2(0.0f, 2.2f), glm::vec2(0.0f, 3.3f) };
+	const MotionMatchingResult rRun = db.Query(runQ);
+	CHECK_P3(rRun.ClipIndex == 1 || rRun.ClipIndex == 2);
+
+	// Controller updates smoothly across Idle -> Run transition with inertialization
+	MotionMatchingController ctrl;
+	ctrl.SetDatabase(&db, &skel);
+	ctrl.SetSearchInterval(0.05f);
+	AnimPose pose;
+	CHECK_P3(ctrl.Update(0.033f, idleQ, MotionMatchingWeights{}, pose));
+	CHECK_P3(pose.Joints.size() == skel.Bones.size());
+	CHECK_P3(ctrl.GetCurrentClipIndex() == 0);
+	for (int f = 0; f < 10; ++f)
+		CHECK_P3(ctrl.Update(0.033f, runQ, MotionMatchingWeights{}, pose));
+	CHECK_P3(ctrl.GetCurrentClipIndex() == 1 || ctrl.GetCurrentClipIndex() == 2);
+	CHECK_P3(ctrl.GetSwitchCount() >= 1u);
+	std::cout << "[PASS] TestMotionMatchingOnRealMannequinClips (candidates=" << db.GetCandidateCount()
+	          << ", idleClip=" << rIdle.ClipIndex << ", runClip=" << rRun.ClipIndex << ")\n";
+}
+
+static void TestCinematicSequencerSixTracksRoundTrip()
+{
+	SequenceAssetData seq;
+	seq.Identity = AssetId { 0x5E01020304050607ULL };
+	seq.Name = "BossIntroCutscene";
+	seq.Duration = 2.0f;
+	seq.FrameRate = 30.0f;
+	seq.Loop = false;
+
+	seq.TransformTracks.push_back({ "Hero", {
+		{ 0.0f, { 0.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 0.0f }, { 1.0f, 1.0f, 1.0f } },
+		{ 2.0f, { 4.0f, 0.0f, 2.0f }, { 0.0f, 90.0f, 0.0f }, { 1.0f, 1.0f, 1.0f } }
+	}});
+	seq.MorphTracks.push_back({ "Hero", 0u, { { 0.0f, 0.0f }, { 2.0f, 1.0f } } });
+	seq.CameraTracks.push_back({ "CineCam", { { 0.0f, 60.0f }, { 2.0f, 36.0f } } });
+	seq.LightTracks.push_back({ "KeyLight", { { 0.0f, 1.0f, { 1.0f, 1.0f, 1.0f } }, { 2.0f, 5.0f, { 1.0f, 0.6f, 0.4f } } } });
+	seq.Events.push_back({ 0.5f, "RoarCue", "boss_01" });
+
+	// Disk write & independent reload round-trip
+	const std::string seqPath = "tmp/p5_boss_intro.wseq";
+	std::filesystem::create_directories("tmp");
+	std::string err;
+	CHECK_P3(SequenceIO::WriteFile(seqPath, seq, &err));
+	SequenceAssetData reloaded;
+	CHECK_P3(SequenceIO::ReadFile(seqPath, reloaded, &err));
+	CHECK_P3(reloaded.Name == "BossIntroCutscene");
+	CHECK_P3(reloaded.TotalTrackCount() == 5u);
+
+	// Drive real Scene entities through SequencerSystem::Update
+	WorldContext ctx;
+	Scene scene(ctx);
+	SequencerSystem::ClearCache();
+
+	const entt::entity hero = scene.GetRegistry().create();
+	scene.GetRegistry().emplace<TagComponent>(hero, TagComponent("Hero"));
+	scene.GetRegistry().emplace<TransformComponent>(hero);
+	scene.GetRegistry().emplace<MorphTargetComponent>(hero);
+
+	const entt::entity cam = scene.GetRegistry().create();
+	scene.GetRegistry().emplace<TagComponent>(cam, TagComponent("CineCam"));
+	scene.GetRegistry().emplace<CameraComponent>(cam);
+
+	const entt::entity light = scene.GetRegistry().create();
+	scene.GetRegistry().emplace<TagComponent>(light, TagComponent("KeyLight"));
+	scene.GetRegistry().emplace<PointLightComponent>(light);
+
+	const entt::entity director = scene.GetRegistry().create();
+	SequencerComponent sc;
+	sc.SequenceAsset = AssetRef::FromPath(seqPath);
+	sc.Playing = 1;
+	scene.GetRegistry().emplace<SequencerComponent>(director, sc);
+
+	scene.ClearAnimationEvents();
+	SequencerSystem::Update(scene, 1.0f); // advance to midpoint t = 1.0s
+
+	const auto& heroXf = scene.GetRegistry().get<TransformComponent>(hero);
+	CHECK_P3(std::fabs(heroXf.Location.x - 2.0f) < 1e-3f && std::fabs(heroXf.Location.z - 1.0f) < 1e-3f);
+	CHECK_P3(std::fabs(scene.GetRegistry().get<MorphTargetComponent>(hero).GetChannelWeight(0) - 0.5f) < 1e-3f);
+	CHECK_P3(std::fabs(scene.GetRegistry().get<CameraComponent>(cam).Camera.m_PerspectiveFOV - 48.0f) < 1e-3f);
+	CHECK_P3(std::fabs(scene.GetRegistry().get<PointLightComponent>(light).Intensity - 3.0f) < 1e-3f);
+	CHECK_P3(scene.GetAnimationEvents().size() == 1u && scene.GetAnimationEvents()[0].EventTag == "seq:RoarCue");
+
+	const auto& liveSc = scene.GetRegistry().get<SequencerComponent>(director);
+	CHECK_P3(liveSc.Loaded == 1u && liveSc.ActiveTrackCount == 5u && std::fabs(liveSc.Duration - 2.0f) < 1e-4f);
+
+	std::error_code ec;
+	std::filesystem::remove(seqPath, ec);
+	std::cout << "[PASS] TestCinematicSequencerSixTracksRoundTrip\n";
+}
+
 int main()
 {
 	std::cout << "Starting World.AnimGraph tests...\n";
@@ -1022,6 +1399,11 @@ int main()
 	TestEmptyTransitionRoundTrip();
 	TestSkeletonAndAnimationClipIO();
 	TestRecursiveMask();
+	Test3DAnimationEventsAndNotifyStatesWrapAround();
+	TestAdditiveInertializationSyncGroupAndMontageInvariants();
+	TestRealMannequinBoneSocketAttachmentAndRetargeter();
+	TestMotionMatchingOnRealMannequinClips();
+	TestCinematicSequencerSixTracksRoundTrip();
 	std::cout << "All World.AnimGraph tests passed successfully!\n";
 	return 0;
 }

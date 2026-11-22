@@ -1,6 +1,7 @@
 #pragma once
 
 #include "World/Core/Export.h"
+#include "World/Asset/WModelIO.h"
 #include "World/Physics/PhysicsEvents.h"
 
 #include <entt.hpp>
@@ -112,6 +113,7 @@ namespace World
 			const glm::vec3& impactNormal, float impulseMagnitude);
 		bool GetSoftBodyDeformedVertices(entt::entity entity, std::vector<glm::vec3>& outWorldVertices) const;
 		bool GetSoftBodyDeformedWireframe(entt::entity entity, std::vector<std::pair<glm::vec3, glm::vec3>>& outWorldEdges) const;
+		bool GetSoftBodyRenderMeshData(entt::entity entity, std::vector<Asset::WModelVertex>& outWorldVertices, std::vector<uint32_t>& outIndices) const;
 		bool GetRagdollBoneTransforms(entt::entity entity, std::vector<glm::vec3>& outPositions, std::vector<glm::quat>& outRotations, std::vector<glm::vec3>& outHalfExtents) const;
 
 	private:

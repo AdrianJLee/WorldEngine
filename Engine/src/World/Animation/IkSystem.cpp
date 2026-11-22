@@ -1,6 +1,9 @@
 #include "wldpch.h"
 
 #include "World/Animation/IkSystem.h"
+#include "World/Animation/SkeletonRetargeter.h"
+#include "World/Physics/Physics3D.h"
+#include "World/Physics/PhysicsQuery.h" 
 
 #include "World/Core/StringPool.h"
 #include "World/Scene/Components.h"
@@ -451,11 +454,12 @@ namespace World
 			}
 		}
 
-		void ApplyFootExample(const entt::registry& registry, entt::entity owner,
+		void ApplyFootExample(Scene& scene, const entt::registry& registry, entt::entity owner,
 			const Asset::WModelData& model, const glm::mat4& characterWorld, AnimPose& pose, bool grounded)
 		{
 			const TerrainBinding& terrainBinding = State().Terrain;
-			if (!terrainBinding.Data || !grounded)
+			const bool hasPhysics = scene.IsPhysics3DRunning() && scene.GetPhysics3DWorld() != nullptr;
+			if ((!terrainBinding.Data && !hasPhysics) || !grounded)
 				return;
 
 			const FootIkComponent* footComponent = registry.try_get<FootIkComponent>(owner);
@@ -482,8 +486,8 @@ namespace World
 				return;
 
 			const glm::mat4 inverseCharacter = glm::inverse(characterWorld);
-			const glm::mat4 inverseTerrain = glm::inverse(terrainBinding.WorldMatrix);
-			if (!IsFinite(inverseCharacter) || !IsFinite(inverseTerrain))
+			const glm::mat4 inverseTerrain = terrainBinding.Data ? glm::inverse(terrainBinding.WorldMatrix) : glm::mat4(1.0f);
+			if (!IsFinite(inverseCharacter) || (terrainBinding.Data && !IsFinite(inverseTerrain)))
 				return;
 
 			AnimPose bindPose;
@@ -514,15 +518,41 @@ namespace World
 				FootTarget target;
 				const glm::vec3 footModel = glm::vec3(world[static_cast<size_t>(footIndex)][3]);
 				const glm::vec3 footWorld = glm::vec3(characterWorld * glm::vec4(footModel, 1.0f));
+				target.ModelTarget = footModel;
+				target.CurrentY = footModel.y;
 
-				const glm::vec3 footTerrainLocal = glm::vec3(inverseTerrain * glm::vec4(footWorld, 1.0f));
-				const float groundLocalY = terrainBinding.Data->SampleHeight(footTerrainLocal.x, footTerrainLocal.z);
-				const glm::vec3 groundWorld = glm::vec3(terrainBinding.WorldMatrix
-					* glm::vec4(footTerrainLocal.x, groundLocalY, footTerrainLocal.z, 1.0f));
-				const glm::vec3 normalTerrainLocal = terrainBinding.Data->SampleNormal(footTerrainLocal.x, footTerrainLocal.z);
-				glm::vec3 normalWorld = terrainNormalMatrix * normalTerrainLocal;
-				normalWorld = (glm::length(normalWorld) > 1e-5f)
-					? glm::normalize(normalWorld) : glm::vec3(0.0f, 1.0f, 0.0f);
+				bool sampledGround = false;
+				glm::vec3 groundWorld = footWorld;
+				glm::vec3 normalWorld(0.0f, 1.0f, 0.0f);
+
+				// 1. Prefer Jolt 3D BVH raycast so feet plant accurately on stairs, crates, rocks, slopes, and terrain
+				if (hasPhysics)
+				{
+					const glm::vec3 rayOrigin(footWorld.x, footWorld.y + 0.75f, footWorld.z);
+					const Physics::RaycastHit hit = Physics::PhysicsQuerySystem::Raycast(
+						scene, rayOrigin, glm::vec3(0.0f, -1.0f, 0.0f), 1.65f);
+					if (hit.Hit && hit.Entity != owner && hit.Normal.y > 0.35f)
+					{
+						groundWorld = hit.Point;
+						normalWorld = glm::normalize(hit.Normal);
+						sampledGround = true;
+					}
+				}
+				// 2. Fallback to TerrainData heightfield when outside physics or in edit preview
+				if (!sampledGround && terrainBinding.Data)
+				{
+					const glm::vec3 footTerrainLocal = glm::vec3(inverseTerrain * glm::vec4(footWorld, 1.0f));
+					const float groundLocalY = terrainBinding.Data->SampleHeight(footTerrainLocal.x, footTerrainLocal.z);
+					groundWorld = glm::vec3(terrainBinding.WorldMatrix
+						* glm::vec4(footTerrainLocal.x, groundLocalY, footTerrainLocal.z, 1.0f));
+					const glm::vec3 normalTerrainLocal = terrainBinding.Data->SampleNormal(footTerrainLocal.x, footTerrainLocal.z);
+					normalWorld = terrainNormalMatrix * normalTerrainLocal;
+					normalWorld = (glm::length(normalWorld) > 1e-5f)
+						? glm::normalize(normalWorld) : glm::vec3(0.0f, 1.0f, 0.0f);
+					sampledGround = true;
+				}
+				if (!sampledGround)
+					return target;
 
 				const glm::vec3 targetWorld(groundWorld.x,
 					groundWorld.y + restHeight * characterScaleY + footOffset, groundWorld.z);
@@ -530,7 +560,6 @@ namespace World
 				const glm::vec3 normalModel = characterNormalMatrix * normalWorld;
 				target.ModelNormal = (glm::length(normalModel) > 1e-5f)
 					? glm::normalize(normalModel) : glm::vec3(0.0f, 1.0f, 0.0f);
-				target.CurrentY = footModel.y;
 				return target;
 			};
 
@@ -566,6 +595,411 @@ namespace World
 			solveLeg(thighLeft, shinLeft, footLeft, leftTarget);
 			solveLeg(thighRight, shinRight, footRight, rightTarget);
 		}
+		struct SpringBoneVerletState
+		{
+			glm::vec3 CurrTipWorld { 0.0f };
+			glm::vec3 PrevTipWorld { 0.0f };
+			bool Initialized = false;
+		};
+
+		std::unordered_map<uint64_t, SpringBoneVerletState>& SpringStates()
+		{
+			static std::unordered_map<uint64_t, SpringBoneVerletState> states;
+			return states;
+		}
+
+		uint64_t SpringKey(entt::entity owner, int32_t nodeIdx)
+		{
+			return (static_cast<uint64_t>(static_cast<uint32_t>(owner)) << 32u) | static_cast<uint32_t>(nodeIdx);
+		}
+
+		glm::vec3 SampleSceneWindAt(const entt::registry& registry, const glm::vec3& worldPos)
+		{
+			glm::vec3 wind(0.0f);
+			for (const entt::entity e : registry.view<LocalWindComponent, TransformComponent>())
+			{
+				const auto& lw = registry.get<LocalWindComponent>(e);
+				if (lw.Strength <= 1e-4f) continue;
+				const auto& xf = registry.get<TransformComponent>(e);
+				const float dist = glm::distance(worldPos, xf.Location);
+				const float rad = std::max(lw.Radius, 0.1f);
+				if (dist > rad) continue;
+				const float falloff = 1.0f - std::clamp(dist / rad, 0.0f, 1.0f);
+				glm::vec3 dir = lw.Direction;
+				if (lw.Type == LocalWindType::Radial)
+					dir = (dist > 1e-4f) ? ((worldPos - xf.Location) / dist) : glm::vec3(0.0f, 1.0f, 0.0f);
+				else
+					dir = (glm::length(dir) > 1e-5f) ? glm::normalize(xf.Rotation * dir) : glm::vec3(1.0f, 0.0f, 0.0f);
+				wind += dir * (lw.Strength * falloff);
+			}
+			return wind;
+		}
+
+		void ApplyAimIk(const entt::registry& registry, entt::entity owner,
+			const Asset::WModelData& model, const glm::mat4& characterWorld,
+			const glm::mat4& inverseCharacter, AnimPose& pose)
+		{
+			const AimIkComponent* aim = registry.try_get<AimIkComponent>(owner);
+			if (!aim || aim->Enabled == 0 || aim->Weight <= 1e-4f)
+				return;
+
+			int32_t aimNode = FindBoneNode(model, aim->AimBone);
+			if (aimNode < 0)
+				aimNode = FindNode(model, { "Head", "head", "Neck", "Spine2" });
+			if (aimNode < 0 || static_cast<size_t>(aimNode) >= pose.Joints.size())
+				return;
+
+			glm::vec3 targetWorld = aim->TargetWorldPos;
+			if (aim->TargetEntityUuid != 0)
+			{
+				const entt::entity tEnt = FindEntityByUuid(registry, aim->TargetEntityUuid);
+				if (tEnt != entt::null)
+					targetWorld = glm::vec3(EntityWorldMatrix(registry, tEnt)[3]);
+			}
+
+			const uint32_t chainLen = std::clamp<uint32_t>(aim->SpineChainLength, 1u, 5u);
+			std::vector<int32_t> chain;
+			int32_t cur = aimNode;
+			while (cur >= 0 && chain.size() < chainLen && static_cast<size_t>(cur) < model.Nodes.size())
+			{
+				chain.push_back(cur);
+				cur = model.Nodes[static_cast<size_t>(cur)].Parent;
+			}
+			std::reverse(chain.begin(), chain.end()); // root-most spine -> head
+
+			const glm::vec3 targetModel = glm::vec3(inverseCharacter * glm::vec4(targetWorld, 1.0f));
+			const float maxYawRad = glm::radians(std::clamp(aim->MaxYawDeg, 0.0f, 150.0f));
+			const float maxPitchRad = glm::radians(std::clamp(aim->MaxPitchDeg, 0.0f, 89.0f));
+			const float totalWeight = std::clamp(aim->Weight, 0.0f, 1.0f);
+
+			// Compute model-space clamped target direction from head bone relative to character forward (+Z)
+			std::vector<glm::mat4> world = ComputeNodeWorld(model, pose);
+			const glm::vec3 headPos = glm::vec3(world[static_cast<size_t>(aimNode)][3]);
+			const glm::vec3 toTarget = targetModel - headPos;
+			const float dist = glm::length(toTarget);
+			if (!std::isfinite(dist) || dist <= 1e-4f)
+				return;
+			const glm::vec3 dir = toTarget / dist;
+			const float rawYaw = std::atan2(dir.x, dir.z);
+			const float rawPitch = std::asin(std::clamp(dir.y, -1.0f, 1.0f));
+			const float clampedYaw = std::clamp(rawYaw, -maxYawRad, maxYawRad);
+			const float clampedPitch = std::clamp(rawPitch, -maxPitchRad, maxPitchRad);
+			const glm::quat desiredAimDelta = glm::angleAxis(clampedYaw, glm::vec3(0.0f, 1.0f, 0.0f))
+				* glm::angleAxis(-clampedPitch, glm::vec3(1.0f, 0.0f, 0.0f));
+
+			// Distribute rotation monotonically along spine -> neck -> head
+			float weightSum = 0.0f;
+			std::vector<float> share(chain.size(), 1.0f);
+			for (size_t i = 0; i < chain.size(); ++i)
+			{
+				share[i] = static_cast<float>(i + 1u);
+				weightSum += share[i];
+			}
+			const glm::quat kId(1.0f, 0.0f, 0.0f, 0.0f);
+			for (size_t i = 0; i < chain.size(); ++i)
+			{
+				const int32_t nodeIdx = chain[i];
+				const float frac = totalWeight * (share[i] / std::max(weightSum, 1e-5f));
+				const glm::quat stepRot = SafeNormalize(glm::slerp(kId, desiredAimDelta, frac));
+				const glm::quat curWorldRot = MatrixRotation(world[static_cast<size_t>(nodeIdx)]);
+				const int32_t pIdx = model.Nodes[static_cast<size_t>(nodeIdx)].Parent;
+				const glm::quat parentWorldRot = (pIdx >= 0 && static_cast<size_t>(pIdx) < world.size())
+					? MatrixRotation(world[static_cast<size_t>(pIdx)]) : kId;
+				const glm::quat newWorldRot = SafeNormalize(stepRot * curWorldRot);
+				pose.Joints[static_cast<size_t>(nodeIdx)].Rotation = SafeNormalize(glm::inverse(parentWorldRot) * newWorldRot);
+				world = ComputeNodeWorld(model, pose);
+			}
+			(void)characterWorld;
+		}
+
+		void ApplySpringBones(const entt::registry& registry, entt::entity owner,
+			const Asset::WModelData& model, const glm::mat4& characterWorld,
+			AnimPose& pose, float deltaSeconds)
+		{
+			const SpringBoneComponent* sbProbe = registry.try_get<SpringBoneComponent>(owner);
+			if (!sbProbe || sbProbe->Enabled == 0)
+				return;
+			auto& sb = const_cast<SpringBoneComponent&>(*sbProbe);
+			const float dt = std::clamp(deltaSeconds, 1e-4f, 0.05f);
+
+			int32_t rootNode = FindBoneNode(model, sb.RootBone);
+			if (rootNode < 0)
+				rootNode = FindNode(model, { "Head", "head", "Spine2", "UpperArm.R" });
+			if (rootNode < 0 || static_cast<size_t>(rootNode) >= model.Nodes.size())
+			{
+				sb.ActiveBoneCount = 0;
+				return;
+			}
+
+			// Collect chain up to ChainDepth via BFS
+			const uint32_t maxDepth = std::clamp<uint32_t>(sb.ChainDepth, 1u, 16u);
+			std::vector<std::pair<int32_t, uint32_t>> chain;
+			chain.push_back({ rootNode, 0u });
+			for (size_t q = 0; q < chain.size(); ++q)
+			{
+				const int32_t cur = chain[q].first;
+				const uint32_t depth = chain[q].second;
+				if (depth + 1u >= maxDepth) continue;
+				for (size_t c = 0; c < model.Nodes.size(); ++c)
+				{
+					if (model.Nodes[c].Parent == cur && static_cast<int32_t>(c) != cur)
+						chain.push_back({ static_cast<int32_t>(c), depth + 1u });
+				}
+			}
+
+			const glm::quat charRot = MatrixRotation(characterWorld);
+			const glm::vec3 torsoWorld = glm::vec3(characterWorld * glm::vec4(0.0f, 1.0f, 0.0f, 1.0f));
+			const glm::vec3 windAccel = SampleSceneWindAt(registry, torsoWorld) * sb.WindInfluence;
+			const float maxAngleRad = glm::radians(std::clamp(sb.MaxAngleDeg, 1.0f, 120.0f));
+			const float damping = std::clamp(sb.Damping, 0.0f, 0.99f);
+			const float stiffness = std::clamp(sb.Stiffness, 0.0f, 200.0f);
+
+			std::vector<glm::mat4> world = ComputeNodeWorld(model, pose);
+			auto& states = SpringStates();
+			uint8_t activeCount = 0;
+			float maxTipSpeed = 0.0f;
+
+			for (const auto& [nodeIdx, depth] : chain)
+			{
+				(void)depth;
+				// Find a representative child to define bone axis, or use local +Y virtual tip (0.2m)
+				int32_t childIdx = -1;
+				for (size_t c = 0; c < model.Nodes.size(); ++c)
+					if (model.Nodes[c].Parent == nodeIdx) { childIdx = static_cast<int32_t>(c); break; }
+
+				const glm::vec3 bonePosModel = glm::vec3(world[static_cast<size_t>(nodeIdx)][3]);
+				const glm::quat boneRotModel = MatrixRotation(world[static_cast<size_t>(nodeIdx)]);
+				const glm::vec3 bonePosWorld = glm::vec3(characterWorld * glm::vec4(bonePosModel, 1.0f));
+				glm::vec3 restTipWorld = bonePosWorld + (charRot * boneRotModel) * glm::vec3(0.0f, 0.20f, 0.0f);
+				if (childIdx >= 0)
+					restTipWorld = glm::vec3(characterWorld * glm::vec4(glm::vec3(world[static_cast<size_t>(childIdx)][3]), 1.0f));
+
+				const glm::vec3 restVec = restTipWorld - bonePosWorld;
+				const float boneLen = glm::length(restVec);
+				if (!std::isfinite(boneLen) || boneLen < 1e-4f) continue;
+				const glm::vec3 restDir = restVec / boneLen;
+
+				auto& st = states[SpringKey(owner, nodeIdx)];
+				if (!st.Initialized)
+				{
+					st.CurrTipWorld = restTipWorld;
+					st.PrevTipWorld = restTipWorld;
+					st.Initialized = true;
+				}
+
+				const glm::vec3 vel = (st.CurrTipWorld - st.PrevTipWorld) * (1.0f - damping * 0.25f);
+				const glm::vec3 accel = sb.GravityDir * sb.GravityScale + windAccel + (restTipWorld - st.CurrTipWorld) * stiffness;
+				glm::vec3 nextTip = st.CurrTipWorld + vel + accel * (dt * dt);
+
+				// Length constraint
+				glm::vec3 dir = nextTip - bonePosWorld;
+				const float dLen = glm::length(dir);
+				dir = (std::isfinite(dLen) && dLen > 1e-5f) ? (dir / dLen) : restDir;
+
+				// Cone angle constraint relative to animated rest direction
+				const float cosA = std::clamp(glm::dot(restDir, dir), -1.0f, 1.0f);
+				const float angle = std::acos(cosA);
+				if (angle > maxAngleRad && angle > 1e-5f)
+				{
+					const glm::quat clampQ = SafeNormalize(glm::slerp(glm::quat(1.0f, 0.0f, 0.0f, 0.0f),
+						RotationBetween(restDir, dir), maxAngleRad / angle));
+					dir = glm::normalize(clampQ * restDir);
+				}
+				nextTip = bonePosWorld + dir * boneLen;
+
+				// Torso sphere collision avoidance
+				if (sb.CollideWithBody != 0 && sb.ColliderRadius > 1e-4f)
+				{
+					const glm::vec3 fromTorso = nextTip - torsoWorld;
+					const float td = glm::length(fromTorso);
+					if (td < sb.ColliderRadius && td > 1e-5f)
+					{
+						const glm::vec3 pushed = torsoWorld + (fromTorso / td) * sb.ColliderRadius;
+						const glm::vec3 pDir = pushed - bonePosWorld;
+						if (glm::length(pDir) > 1e-5f)
+						{
+							dir = glm::normalize(pDir);
+							nextTip = bonePosWorld + dir * boneLen;
+						}
+					}
+				}
+
+				const float speed = glm::distance(nextTip, st.CurrTipWorld) / dt;
+				maxTipSpeed = std::max(maxTipSpeed, speed);
+				st.PrevTipWorld = st.CurrTipWorld;
+				st.CurrTipWorld = nextTip;
+
+				// Convert world rotation delta back to parent bone local rotation
+				const glm::quat worldDelta = RotationBetween(restDir, dir);
+				const glm::quat modelDelta = SafeNormalize(glm::conjugate(charRot) * worldDelta * charRot);
+				const glm::quat newModelRot = SafeNormalize(modelDelta * boneRotModel);
+				const int32_t pIdx = model.Nodes[static_cast<size_t>(nodeIdx)].Parent;
+				const glm::quat parentModelRot = (pIdx >= 0 && static_cast<size_t>(pIdx) < world.size())
+					? MatrixRotation(world[static_cast<size_t>(pIdx)]) : glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+				pose.Joints[static_cast<size_t>(nodeIdx)].Rotation = SafeNormalize(glm::inverse(parentModelRot) * newModelRot);
+				world = ComputeNodeWorld(model, pose);
+				++activeCount;
+			}
+			sb.ActiveBoneCount = activeCount;
+			sb.LastTipSpeed = maxTipSpeed;
+		}
+
+		void ApplyRagdollToPose(Scene& scene, const entt::registry& registry, entt::entity owner,
+			const Asset::WModelData& model, const glm::mat4& characterWorld,
+			const glm::mat4& inverseCharacter, AnimPose& pose)
+		{
+			const RagdollComponent* rag = registry.try_get<RagdollComponent>(owner);
+			if (!rag || rag->State == 0 || !scene.IsPhysics3DRunning() || !scene.GetPhysics3DWorld())
+				return;
+
+			std::vector<glm::vec3> ragPos, ragHe;
+			std::vector<glm::quat> ragRot;
+			if (!scene.GetPhysics3DWorld()->GetRagdollBoneTransforms(owner, ragPos, ragRot, ragHe) || ragPos.empty())
+				return;
+
+			// 11-bone humanoid preset canonical mapping matching Physics3D.cpp CreateRagdollForEntity
+			static constexpr const char* kHumanoidCanon[11] = {
+				"hips", "chest", "head",
+				"upperarm_l", "lowerarm_l", "upperarm_r", "lowerarm_r",
+				"thigh_l", "shin_l", "thigh_r", "shin_r"
+			};
+			const float blendWeight = (rag->State == 1)
+				? 1.0f
+				: std::clamp(1.0f - (rag->PoseStiffness / 600.0f), 0.25f, 0.85f);
+
+			std::unordered_map<std::string, size_t> canonToRagIdx;
+			for (size_t i = 0; i < ragRot.size() && i < 11u; ++i)
+				canonToRagIdx[kHumanoidCanon[i]] = i;
+
+			// Sort matched nodes parent-before-child by hierarchy depth
+			struct Match { int32_t NodeIdx; size_t RagIdx; int Depth; bool IsRoot; };
+			std::vector<Match> matches;
+			for (size_t n = 0; n < model.Nodes.size() && n < pose.Joints.size(); ++n)
+			{
+				const std::string canon = SkeletonRetargeter::CanonicalizeHumanoidBoneName(model.Nodes[n].Name);
+				const auto it = canonToRagIdx.find(canon);
+				if (it == canonToRagIdx.end()) continue;
+				int depth = 0;
+				int32_t cur = model.Nodes[n].Parent;
+				while (cur >= 0 && static_cast<size_t>(cur) < model.Nodes.size() && depth < 64)
+				{
+					++depth;
+					cur = model.Nodes[static_cast<size_t>(cur)].Parent;
+				}
+				matches.push_back({ static_cast<int32_t>(n), it->second, depth, canon == "hips" });
+			}
+			std::sort(matches.begin(), matches.end(), [](const Match& a, const Match& b) { return a.Depth < b.Depth; });
+
+			const glm::quat charRot = MatrixRotation(characterWorld);
+			const glm::quat invCharRot = glm::conjugate(charRot);
+			std::vector<glm::mat4> world = ComputeNodeWorld(model, pose);
+			for (const Match& m : matches)
+			{
+				const glm::quat ragModelRot = SafeNormalize(invCharRot * SafeNormalize(ragRot[m.RagIdx]));
+				const int32_t pIdx = model.Nodes[static_cast<size_t>(m.NodeIdx)].Parent;
+				const glm::quat parentModelRot = (pIdx >= 0 && static_cast<size_t>(pIdx) < world.size())
+					? MatrixRotation(world[static_cast<size_t>(pIdx)]) : glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+				const glm::quat targetLocalRot = SafeNormalize(glm::inverse(parentModelRot) * ragModelRot);
+				pose.Joints[static_cast<size_t>(m.NodeIdx)].Rotation = SafeNormalize(
+					glm::slerp(SafeNormalize(pose.Joints[static_cast<size_t>(m.NodeIdx)].Rotation), targetLocalRot, blendWeight));
+				if (m.IsRoot)
+				{
+					const glm::vec3 ragModelPos = glm::vec3(inverseCharacter * glm::vec4(ragPos[m.RagIdx], 1.0f));
+					pose.Joints[static_cast<size_t>(m.NodeIdx)].Translation = glm::mix(
+						pose.Joints[static_cast<size_t>(m.NodeIdx)].Translation, ragModelPos, blendWeight);
+				}
+				world = ComputeNodeWorld(model, pose);
+			}
+		}
+	}
+
+	bool IkSystem::SolveFabrik(const Asset::WModelData& model, AnimPose& pose,
+		const std::vector<int32_t>& chainNodes, const glm::vec3& targetModel,
+		float weight, uint32_t maxIterations, float tolerance)
+	{
+		const size_t n = chainNodes.size();
+		if (n < 2u || !IsFinite(targetModel)) return false;
+		const float w = std::clamp(weight, 0.0f, 1.0f);
+		if (w <= 1e-5f) return false;
+		for (int32_t idx : chainNodes)
+			if (idx < 0 || static_cast<size_t>(idx) >= pose.Joints.size() || static_cast<size_t>(idx) >= model.Nodes.size())
+				return false;
+
+		std::vector<glm::mat4> world = ComputeNodeWorld(model, pose);
+		std::vector<glm::vec3> positions(n);
+		std::vector<float> lengths(n - 1u, 0.0f);
+		float totalLength = 0.0f;
+		for (size_t i = 0; i < n; ++i)
+			positions[i] = glm::vec3(world[static_cast<size_t>(chainNodes[i])][3]);
+		for (size_t i = 0; i + 1u < n; ++i)
+		{
+			lengths[i] = glm::distance(positions[i], positions[i + 1u]);
+			if (lengths[i] <= 1e-5f) return false;
+			totalLength += lengths[i];
+		}
+
+		const glm::vec3 origin = positions[0];
+		const float distToTarget = glm::distance(origin, targetModel);
+		if (distToTarget >= totalLength - 1e-4f)
+		{
+			const glm::vec3 dir = glm::normalize(targetModel - origin);
+			for (size_t i = 0; i + 1u < n; ++i)
+				positions[i + 1u] = positions[i] + dir * lengths[i];
+		}
+		else
+		{
+			const uint32_t iters = std::max(1u, maxIterations);
+			for (uint32_t iter = 0; iter < iters; ++iter)
+			{
+				if (glm::distance(positions.back(), targetModel) <= tolerance)
+					break;
+				// Forward reaching: place end effector at target
+				positions.back() = targetModel;
+				for (size_t i = n - 1u; i > 0u; --i)
+				{
+					const glm::vec3 d = positions[i - 1u] - positions[i];
+					const float dl = glm::length(d);
+					positions[i - 1u] = positions[i] + ((dl > 1e-6f) ? (d / dl) : glm::vec3(0.0f, 1.0f, 0.0f)) * lengths[i - 1u];
+				}
+				// Backward reaching: anchor root at origin
+				positions[0] = origin;
+				for (size_t i = 0; i + 1u < n; ++i)
+				{
+					const glm::vec3 d = positions[i + 1u] - positions[i];
+					const float dl = glm::length(d);
+					positions[i + 1u] = positions[i] + ((dl > 1e-6f) ? (d / dl) : glm::vec3(0.0f, 1.0f, 0.0f)) * lengths[i];
+				}
+			}
+		}
+
+		// Reconstruct local bone rotations along the chain
+		for (size_t i = 0; i + 1u < n; ++i)
+		{
+			const int32_t curNode = chainNodes[i];
+			const int32_t nextNode = chainNodes[i + 1u];
+			const glm::vec3 curPos = glm::vec3(world[static_cast<size_t>(curNode)][3]);
+			const glm::vec3 oldNextPos = glm::vec3(world[static_cast<size_t>(nextNode)][3]);
+			const glm::vec3 oldDir = oldNextPos - curPos;
+			const glm::vec3 newDir = positions[i + 1u] - positions[i];
+			if (glm::length(oldDir) <= 1e-6f || glm::length(newDir) <= 1e-6f) continue;
+
+			const glm::quat deltaWorld = RotationBetween(oldDir, newDir);
+			const glm::quat oldWorldRot = MatrixRotation(world[static_cast<size_t>(curNode)]);
+			const glm::quat newWorldRot = SafeNormalize(deltaWorld * oldWorldRot);
+			const int32_t pIdx = model.Nodes[static_cast<size_t>(curNode)].Parent;
+			const glm::quat parentWorldRot = (pIdx >= 0 && static_cast<size_t>(pIdx) < world.size())
+				? MatrixRotation(world[static_cast<size_t>(pIdx)]) : glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+			const glm::quat targetLocal = SafeNormalize(glm::inverse(parentWorldRot) * newWorldRot);
+			pose.Joints[static_cast<size_t>(curNode)].Rotation = SafeNormalize(
+				glm::slerp(SafeNormalize(pose.Joints[static_cast<size_t>(curNode)].Rotation), targetLocal, w));
+			world = ComputeNodeWorld(model, pose);
+		}
+		return true;
+	}
+
+	void IkSystem::ClearSpringBoneCache()
+	{
+		SpringStates().clear();
 	}
 
 	void IkSystem::BeginFrame(Scene& scene)
@@ -607,7 +1041,7 @@ namespace World
 	}
 
 	void IkSystem::ApplyToPose(Scene& scene, entt::entity owner, const Asset::WModelData& model,
-		const glm::mat4& characterWorld, AnimPose& pose, bool grounded)
+		const glm::mat4& characterWorld, AnimPose& pose, bool grounded, float deltaSeconds)
 	{
 		FrameState& state = State();
 		if (state.Owner != &scene)
@@ -620,7 +1054,10 @@ namespace World
 		const entt::registry& registry = static_cast<const Scene&>(scene).GetRegistry();
 		const uint64_t ownerUuid = EntityUuid(registry, owner);
 		ApplyGenericChains(registry, owner, ownerUuid, model, inverseCharacter, pose);
-		ApplyFootExample(registry, owner, model, characterWorld, pose, grounded);
+		ApplyFootExample(scene, registry, owner, model, characterWorld, pose, grounded);
+		ApplyAimIk(registry, owner, model, characterWorld, inverseCharacter, pose);
+		ApplySpringBones(registry, owner, model, characterWorld, pose, deltaSeconds);
+		ApplyRagdollToPose(scene, registry, owner, model, characterWorld, inverseCharacter, pose);
 	}
 
 	void IkSystem::EndFrame()

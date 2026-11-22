@@ -16,6 +16,9 @@ struct VS_OUTPUT
     [[vk::location(2)]] float2 v_TexCoord : TEXCOORD0;
     [[vk::location(3)]] nointerpolation float4 v_BaseColor : BASECOLOR;
     [[vk::location(4)]] nointerpolation float v_EntityId : ENTITYID;
+    [[vk::location(5)]] float4 v_Tangent : TANGENT;
+    [[vk::location(6)]] float4 v_Color : COLOR0;
+    [[vk::location(7)]] float2 v_TexCoord1 : TEXCOORD1;
 };
 
 struct VS_INSTANCED_INPUT
@@ -123,73 +126,277 @@ struct GpuGIProbeIrradiance
     float4x4 u_Model;
     float4 u_BaseColor;
     float4 u_MetallicRoughness;
-    float4 u_Emissive;
-    float4 u_Flags;
-    int4 u_EntityId;
+    float4 u_Emissive;           // rgb=emissive sRGB, w=Sheen
+    float4 u_Flags;              // x=albedoTex, y=normalTex, z=doubleSided, w=isBC5Normal
+    int4   u_EntityId;           // x=entityId, y=cascade, z=meshFlags(b0=ext,b1=dqs,b2=skin8,b3=masked), w=vertexCount
+    float4 u_MaterialEx0;        // x=ClearCoat, y=ClearCoatRoughness, z=HeightScale, w=AlphaCutoff
+    float4 u_SubsurfaceColor;    // rgb=subsurfaceTint sRGB, a=OcclusionStrength
+    float4 u_TexFlagsEx;         // x=hasMRTex, y=hasOccTex, z=hasEmissiveTex, w=hasHeightTex
+    float4x4 u_PrevModel;
 };
 
-[[vk::binding(3, 1)]] cbuffer BoneUniforms
+struct GpuSkinBone
 {
-    float4x4 u_Bones[128];
+    float4x4 CurrentMatrix;
+    float4   DqReal;
+    float4   DqDual;
+    float4   ScaleAndValid;
+    float4x4 PrevMatrix;
+};
+
+struct GpuVertexExt
+{
+    float4 Tangent;
+    float4 Color;
+    float4 Joints1;
+    float4 Weights1;
+    float4 TexCoord1AndPad;
+};
+
+struct GpuMorphDelta
+{
+    float4 DeltaPos;
+    float4 DeltaNormal;
+    float4 DeltaTangent;
+};
+
+[[vk::binding(3, 1)]] StructuredBuffer<GpuSkinBone> u_Bones;
+[[vk::binding(8, 1)]] StructuredBuffer<GpuVertexExt> u_VertexExt;
+[[vk::binding(9, 1)]] StructuredBuffer<GpuMorphDelta> u_MorphDeltas;
+[[vk::binding(10, 1)]] cbuffer MorphUniforms
+{
+    uint4  u_MorphInfo;
+    float4 u_MorphWeights[16];
 };
 
 [[vk::binding(1, 2)]] Sampler2D u_AlbedoTexture;
 [[vk::binding(2, 2)]] Sampler2D u_NormalTexture;
+[[vk::binding(5, 2)]] Sampler2D u_MetallicRoughnessTexture;
+[[vk::binding(6, 2)]] Sampler2D u_OcclusionTexture;
+[[vk::binding(7, 2)]] Sampler2D u_EmissiveTexture;
+[[vk::binding(8, 2)]] Sampler2D u_HeightTexture;
 
-VS_OUTPUT VSMain(VS_INPUT input)
+float ReadMorphWeight(uint targetIndex)
+{
+    const float4 packed = u_MorphWeights[targetIndex >> 2u];
+    const uint lane = targetIndex & 3u;
+    if (lane == 0u) return packed.x;
+    if (lane == 1u) return packed.y;
+    if (lane == 2u) return packed.z;
+    return packed.w;
+}
+
+GpuVertexExt FetchVertexExt(uint vertexId, float2 uv0)
+{
+    if ((u_EntityId.z & 1) != 0 && u_EntityId.w > 0 && vertexId < (uint)u_EntityId.w)
+        return u_VertexExt[vertexId];
+    GpuVertexExt fallback;
+    fallback.Tangent = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    fallback.Color = float4(1.0f, 1.0f, 1.0f, 1.0f);
+    fallback.Joints1 = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    fallback.Weights1 = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    fallback.TexCoord1AndPad = float4(uv0.x, uv0.y, 0.0f, 0.0f);
+    return fallback;
+}
+
+void ApplyMorphTargets(uint vertexId, inout float3 pos, inout float3 normal, inout float4 tangent)
+{
+    const uint targetCount = min(u_MorphInfo.x, 64u);
+    const uint vertexCount = u_MorphInfo.y;
+    if (targetCount == 0u || vertexCount == 0u || vertexId >= vertexCount)
+        return;
+    for (uint t = 0u; t < targetCount; ++t)
+    {
+        const float w = ReadMorphWeight(t);
+        if (abs(w) <= 1e-5f)
+            continue;
+        const GpuMorphDelta delta = u_MorphDeltas[t * vertexCount + vertexId];
+        pos += delta.DeltaPos.xyz * w;
+        normal += delta.DeltaNormal.xyz * w;
+        if (abs(tangent.w) > 0.5f)
+            tangent.xyz += delta.DeltaTangent.xyz * w;
+    }
+    if (dot(normal, normal) > 1e-12f)
+        normal = normalize(normal);
+    if (abs(tangent.w) > 0.5f && dot(tangent.xyz, tangent.xyz) > 1e-12f)
+        tangent.xyz = normalize(tangent.xyz);
+}
+
+float3 TransformNormalByModel(float4x4 m, float3 n, out float outDetSign)
+{
+    const float3 c0 = float3(m[0][0], m[1][0], m[2][0]);
+    const float3 c1 = float3(m[0][1], m[1][1], m[2][1]);
+    const float3 c2 = float3(m[0][2], m[1][2], m[2][2]);
+    const float3 adj0 = cross(c1, c2);
+    const float3 adj1 = cross(c2, c0);
+    const float3 adj2 = cross(c0, c1);
+    const float det = dot(c0, adj0);
+    outDetSign = (det < 0.0f) ? -1.0f : 1.0f;
+    const float3 transformed = (adj0 * n.x + adj1 * n.y + adj2 * n.z) * outDetSign;
+    return dot(transformed, transformed) > 1e-12f ? normalize(transformed) : float3(0.0f, 1.0f, 0.0f);
+}
+
+float4 TransformTangentByModel(float4x4 m, float4 t, float detSign)
+{
+    if (abs(t.w) < 0.5f)
+        return float4(0.0f, 0.0f, 0.0f, 0.0f);
+    const float3 wt = mul((float3x3)m, t.xyz);
+    if (dot(wt, wt) <= 1e-12f)
+        return float4(0.0f, 0.0f, 0.0f, 0.0f);
+    return float4(normalize(wt), t.w * detSign);
+}
+
+VS_OUTPUT VSMain(VS_INPUT input, uint vertexId : SV_VertexID)
 {
     VS_OUTPUT output;
-    const float4 worldPosition = mul(u_Model, float4(input.a_Position, 1.0f));
+    const GpuVertexExt ext = FetchVertexExt(vertexId, input.a_TexCoord);
+    float3 localPos = input.a_Position;
+    float3 localNormal = input.a_Normal;
+    float4 localTangent = ext.Tangent;
+    ApplyMorphTargets(vertexId, localPos, localNormal, localTangent);
+    const float4 worldPosition = mul(u_Model, float4(localPos, 1.0f));
+    float detSign = 1.0f;
     output.Position = mul(u_ViewProjection, worldPosition);
-    const float3x3 normalMatrix = (float3x3)transpose((float3x3)u_Model);
-    output.v_Normal = normalize(mul(normalMatrix, input.a_Normal));
+    output.v_Normal = TransformNormalByModel(u_Model, localNormal, detSign);
+    output.v_Tangent = TransformTangentByModel(u_Model, localTangent, detSign);
     output.v_WorldPosition = worldPosition.xyz;
     output.v_TexCoord = input.a_TexCoord;
+    output.v_TexCoord1 = ext.TexCoord1AndPad.xy;
+    output.v_Color = ext.Color;
     output.v_BaseColor = u_BaseColor;
     output.v_EntityId = (float)u_EntityId.x;
     return output;
 }
 
-VS_OUTPUT VSMainInstanced(VS_INSTANCED_INPUT input)
+VS_OUTPUT VSMainInstanced(VS_INSTANCED_INPUT input, uint vertexId : SV_VertexID)
 {
     VS_OUTPUT output;
+    const GpuVertexExt ext = FetchVertexExt(vertexId, input.a_TexCoord);
     const float4x4 model = float4x4(input.i_Row0, input.i_Row1, input.i_Row2, input.i_Row3);
     const float4 worldPosition = mul(model, float4(input.a_Position, 1.0f));
+    float detSign = 1.0f;
     output.Position = mul(u_ViewProjection, worldPosition);
-    const float3x3 normalMatrix = (float3x3)transpose((float3x3)model);
-    output.v_Normal = normalize(mul(normalMatrix, input.a_Normal));
+    output.v_Normal = TransformNormalByModel(model, input.a_Normal, detSign);
+    output.v_Tangent = TransformTangentByModel(model, ext.Tangent, detSign);
     output.v_WorldPosition = worldPosition.xyz;
     output.v_TexCoord = input.a_TexCoord;
+    output.v_TexCoord1 = ext.TexCoord1AndPad.xy;
+    output.v_Color = ext.Color;
     output.v_BaseColor = input.i_Color * u_BaseColor;
     output.v_EntityId = input.i_EntityId.x;
     return output;
 }
 
-float4x4 ComputeSkinPalette(VS_SKINNED_INPUT input)
+float4x4 ComputeSkinPaletteLBS(float4 j0, float4 w0, float4 j1, float4 w1, bool hasSkin8)
 {
-    const int4 joints = (int4)round(input.a_Joints);
+    const int4 joints0 = (int4)round(j0);
     float4x4 blended = (float4x4)0;
     [unroll] for (int index = 0; index < 4; ++index)
+        blended += u_Bones[(uint)clamp(joints0[index], 0, 255)].CurrentMatrix * w0[index];
+    if (hasSkin8)
     {
-        const uint boneIndex = (uint)clamp(joints[index], 0, 127);
-        blended += u_Bones[boneIndex] * input.a_Weights[index];
+        const int4 joints1 = (int4)round(j1);
+        [unroll] for (int index = 0; index < 4; ++index)
+            blended += u_Bones[(uint)clamp(joints1[index], 0, 255)].CurrentMatrix * w1[index];
     }
     return blended;
 }
 
-VS_OUTPUT VSMainSkinned(VS_SKINNED_INPUT input)
+void AccumulateDqBone(uint boneIndex, float weight, inout bool hasRef, inout float4 refReal,
+    inout float4 bReal, inout float4 bDual, inout float3 bScale, inout float totalW)
+{
+    if (weight <= 0.0f) return;
+    const GpuSkinBone b = u_Bones[boneIndex];
+    float sign = 1.0f;
+    if (!hasRef) { refReal = b.DqReal; hasRef = true; }
+    else if (dot(refReal, b.DqReal) < 0.0f) { sign = -1.0f; }
+    bReal += b.DqReal * (weight * sign);
+    bDual += b.DqDual * (weight * sign);
+    bScale += b.ScaleAndValid.xyz * weight;
+    totalW += weight;
+}
+
+void ApplyDualQuaternionSkinning(float4 j0, float4 w0, float4 j1, float4 w1, bool hasSkin8,
+    inout float3 pos, inout float3 normal, inout float4 tangent)
+{
+    bool hasRef = false;
+    float4 refReal = float4(0.0f, 0.0f, 0.0f, 1.0f);
+    float4 bReal = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    float4 bDual = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    float3 bScale = float3(0.0f, 0.0f, 0.0f);
+    float totalW = 0.0f;
+    const int4 joints0 = (int4)round(j0);
+    [unroll] for (int i = 0; i < 4; ++i)
+        AccumulateDqBone((uint)clamp(joints0[i], 0, 255), w0[i], hasRef, refReal, bReal, bDual, bScale, totalW);
+    if (hasSkin8)
+    {
+        const int4 joints1 = (int4)round(j1);
+        [unroll] for (int i = 0; i < 4; ++i)
+            AccumulateDqBone((uint)clamp(joints1[i], 0, 255), w1[i], hasRef, refReal, bReal, bDual, bScale, totalW);
+    }
+    const float normLen = length(bReal);
+    if (totalW <= 1e-6f || normLen <= 1e-6f) return;
+    const float4 qr = bReal / normLen;
+    const float4 qd = bDual / normLen;
+    const float3 rVec = qr.xyz;
+    const float3 dVec = qd.xyz;
+    const float3 avgScale = bScale / totalW;
+    const float3 scaledPos = pos * avgScale;
+    const float3 rotatedPos = scaledPos + 2.0f * cross(rVec, cross(rVec, scaledPos) + qr.w * scaledPos);
+    const float3 translation = 2.0f * (qr.w * dVec - qd.w * rVec + cross(rVec, dVec));
+    pos = rotatedPos + translation;
+    const float3 invScale = float3(
+        abs(avgScale.x) > 1e-5f ? (1.0f / avgScale.x) : 1.0f,
+        abs(avgScale.y) > 1e-5f ? (1.0f / avgScale.y) : 1.0f,
+        abs(avgScale.z) > 1e-5f ? (1.0f / avgScale.z) : 1.0f);
+    const float3 sn = normal * invScale;
+    const float3 rotN = sn + 2.0f * cross(rVec, cross(rVec, sn) + qr.w * sn);
+    if (dot(rotN, rotN) > 1e-12f) normal = normalize(rotN);
+    if (abs(tangent.w) > 0.5f)
+    {
+        const float3 st = tangent.xyz * avgScale;
+        const float3 rotT = st + 2.0f * cross(rVec, cross(rVec, st) + qr.w * st);
+        if (dot(rotT, rotT) > 1e-12f) tangent.xyz = normalize(rotT);
+    }
+}
+
+VS_OUTPUT VSMainSkinned(VS_SKINNED_INPUT input, uint vertexId : SV_VertexID)
 {
     VS_OUTPUT output;
-    const float4x4 palette = ComputeSkinPalette(input);
-    const float4 skinnedPosition = mul(palette, float4(input.a_Position, 1.0f));
-    const float3 skinnedNormal = mul((float3x3)palette, input.a_Normal);
-    const float3 localNormal = dot(skinnedNormal, skinnedNormal) > 1e-12f ? normalize(skinnedNormal) : input.a_Normal;
-    const float4 worldPosition = mul(u_Model, skinnedPosition);
+    const GpuVertexExt ext = FetchVertexExt(vertexId, input.a_TexCoord);
+    float3 localPos = input.a_Position;
+    float3 localNormal = input.a_Normal;
+    float4 localTangent = ext.Tangent;
+    ApplyMorphTargets(vertexId, localPos, localNormal, localTangent);
+    const bool useDqs = (u_EntityId.z & 2) != 0;
+    const bool hasSkin8 = (u_EntityId.z & 4) != 0;
+    if (useDqs)
+    {
+        ApplyDualQuaternionSkinning(input.a_Joints, input.a_Weights, ext.Joints1, ext.Weights1,
+            hasSkin8, localPos, localNormal, localTangent);
+    }
+    else
+    {
+        const float4x4 palette = ComputeSkinPaletteLBS(
+            input.a_Joints, input.a_Weights, ext.Joints1, ext.Weights1, hasSkin8);
+        const float4 skinnedPos = mul(palette, float4(localPos, 1.0f));
+        float skinDetSign = 1.0f;
+        if (all(isfinite(skinnedPos)))
+        {
+            localPos = skinnedPos.xyz;
+            localNormal = TransformNormalByModel(palette, localNormal, skinDetSign);
+            localTangent = TransformTangentByModel(palette, localTangent, skinDetSign);
+        }
+    }
+    const float4 worldPosition = mul(u_Model, float4(localPos, 1.0f));
+    float detSign = 1.0f;
     output.Position = mul(u_ViewProjection, worldPosition);
-    const float3x3 normalMatrix = (float3x3)transpose((float3x3)u_Model);
-    output.v_Normal = normalize(mul(normalMatrix, localNormal));
+    output.v_Normal = TransformNormalByModel(u_Model, localNormal, detSign);
+    output.v_Tangent = TransformTangentByModel(u_Model, localTangent, detSign);
     output.v_WorldPosition = worldPosition.xyz;
     output.v_TexCoord = input.a_TexCoord;
+    output.v_TexCoord1 = ext.TexCoord1AndPad.xy;
+    output.v_Color = ext.Color;
     output.v_BaseColor = u_BaseColor;
     output.v_EntityId = (float)u_EntityId.x;
     return output;
@@ -405,7 +612,31 @@ struct SurfaceBSDF
     float  Sheen;
     float  ClearCoat;
     float  ClearCoatRoughness;
+    uint   ShadingModel; // 0=DefaultLit, 1=SubsurfaceSkin, 2=Eye, 3=Hair
 };
+
+float Bayer4x4Threshold(float2 screenPos)
+{
+    const uint x = ((uint)floor(screenPos.x)) & 3u;
+    const uint y = ((uint)floor(screenPos.y)) & 3u;
+    const uint idx = (y << 2u) | x;
+    const float kBayer[16] = {
+         0.5f / 16.0f,  8.5f / 16.0f,  2.5f / 16.0f, 10.5f / 16.0f,
+        12.5f / 16.0f,  4.5f / 16.0f, 14.5f / 16.0f,  6.5f / 16.0f,
+         3.5f / 16.0f, 11.5f / 16.0f,  1.5f / 16.0f,  9.5f / 16.0f,
+        15.5f / 16.0f,  7.5f / 16.0f, 13.5f / 16.0f,  5.5f / 16.0f
+    };
+    return kBayer[idx];
+}
+
+float KajiyaKayStrandSpec(float3 T, float3 V, float3 L, float exponent)
+{
+    const float3 H = normalize(V + L);
+    const float TdotH = dot(T, H);
+    const float sinTH = sqrt(max(0.0f, 1.0f - TdotH * TdotH));
+    const float dirAtten = smoothstep(-1.0f, 0.0f, TdotH);
+    return dirAtten * pow(sinTH, exponent);
+}
 
 float SheenDirectionalAlbedo(float NdotX, float sheenRoughness)
 {
@@ -543,6 +774,54 @@ float3 EvaluateDirectBSDF(float3 N, float3 T, float3 B, float3 V, float3 L, Surf
         const float backLit = pow(saturate(dot(V, backDir)), 3.0f);
         const float3 transColor = bsdf.SubsurfaceColor * (0.35f + 0.65f * bsdf.Albedo);
         transmission = transColor * ((1.0f - bsdf.Metallic) * bsdf.Subsurface * (backLit * 0.45f / kPi));
+    }
+
+    // Specialized AAA Character Shading Models (SubsurfaceSkin, Realistic Eye, Hair Strands)
+    if (bsdf.ShadingModel == 1u)
+    {
+        // Dual-lobe human skin specular (85% narrow epidermis + 15% broad oily dermis lobe) + red blood-hemoglobin terminator shift
+        const float broadR = clamp(bsdf.Roughness * 1.85f + 0.15f, 0.20f, 1.0f);
+        const float bA = broadR * broadR;
+        const float bA2 = bA * bA;
+        const float bDen = NdotH * NdotH * (bA2 - 1.0f) + 1.0f;
+        const float bD = bA2 / max(kPi * bDen * bDen, 1e-12f);
+        const float bVis = 0.25f / max(NdotL * NdotV, 0.05f);
+        baseSpecular = baseSpecular * 0.85f + F * (bD * bVis * 0.15f);
+
+        const float skinWrap = 0.45f;
+        const float skinNdotL = saturate((rawNdotL + skinWrap) / (1.0f + skinWrap));
+        const float terminator = pow(saturate(1.0f - abs(rawNdotL)), 2.2f);
+        const float3 hemoglobinTint = lerp(float3(1.0f, 1.0f, 1.0f),
+            bsdf.SubsurfaceColor * float3(1.15f, 0.58f, 0.45f), terminator * 0.65f);
+        diffuseTerm = kD * bsdf.Albedo * hemoglobinTint * (skinNdotL / (kPi * (1.0f + skinWrap)));
+    }
+    else if (bsdf.ShadingModel == 2u)
+    {
+        // Realistic Eye: wet cornea high-IOR sharp reflection + opposite-side iris caustic scattering
+        const float corneaR = 0.045f;
+        const float cA2 = (corneaR * corneaR) * (corneaR * corneaR);
+        const float cDen = NdotH * NdotH * (cA2 - 1.0f) + 1.0f;
+        const float cD = cA2 / max(kPi * cDen * cDen, 1e-12f);
+        const float cF = 0.025f + 0.975f * Pow5(1.0f - HdotV); // IOR ~1.376 cornea
+        clearcoatSpec = max(clearcoatSpec, cD * 0.25f * cF);
+        // Iris caustic: light entering one side of cornea focuses on opposite side of iris bowl
+        const float caustic = saturate(dot(-N, L) * 0.35f + 0.65f) * saturate(1.0f - NdotL * 0.5f);
+        diffuseTerm += bsdf.Albedo * (caustic * 0.22f / kPi);
+    }
+    else if (bsdf.ShadingModel == 3u)
+    {
+        // Hair Strands (Kajiya-Kay / Marschner dual-shifted tangent highlight lobes + anisotropic multi-scatter)
+        const float3 hairStrand = B;
+        const float3 tPrimary = normalize(hairStrand + N * 0.08f);
+        const float3 tSecondary = normalize(hairStrand - N * 0.14f);
+        const float primExp = lerp(180.0f, 24.0f, bsdf.Roughness);
+        const float secExp = lerp(64.0f, 12.0f, bsdf.Roughness);
+        const float rLobe = KajiyaKayStrandSpec(tPrimary, V, L, primExp) * 0.35f;
+        const float trtLobe = KajiyaKayStrandSpec(tSecondary, V, L, secExp) * 0.55f;
+        const float3 hairSpec = float3(rLobe, rLobe, rLobe) + bsdf.Albedo * trtLobe;
+        const float hairWrap = saturate(rawNdotL * 0.75f + 0.25f);
+        const float3 hairDiff = bsdf.Albedo * (hairWrap / kPi) * 0.85f;
+        return max((hairDiff + hairSpec * saturate(rawNdotL + 0.25f)) * radiance, float3(0.0f, 0.0f, 0.0f));
     }
 
     const float coatExitAtten = saturate(1.0f - (0.04f + 0.96f * Pow5(1.0f - NdotV)) * effectiveCoat);
@@ -953,39 +1232,121 @@ float3 ApplyAcesTonemap(float3 color)
     return saturate((x * (2.51f * x + 0.03f)) / (x * (2.43f * x + 0.59f) + 0.14f));
 }
 
+float2 ComputeParallaxOcclusionUV(float2 uv, float2 duvdx, float2 duvdy, float3 viewDirTS, float heightScale)
+{
+    const float vz = max(abs(viewDirTS.z), 0.15f);
+    const float numLayers = lerp(24.0f, 8.0f, saturate(vz));
+    const float layerDepth = 1.0f / numLayers;
+    const float2 deltaUV = (viewDirTS.xy / vz) * heightScale * layerDepth;
+    float2 currentUV = uv;
+    float currentLayerDepth = 0.0f;
+    float currentMapDepth = 1.0f - u_HeightTexture.SampleGrad(currentUV, duvdx, duvdy).r;
+    for (int step = 0; step < 24; ++step)
+    {
+        if (currentLayerDepth >= currentMapDepth)
+            break;
+        currentUV -= deltaUV;
+        currentMapDepth = 1.0f - u_HeightTexture.SampleGrad(currentUV, duvdx, duvdy).r;
+        currentLayerDepth += layerDepth;
+    }
+    const float2 prevUV = currentUV + deltaUV;
+    const float afterDepth = currentMapDepth - currentLayerDepth;
+    const float beforeDepth = (1.0f - u_HeightTexture.SampleGrad(prevUV, duvdx, duvdy).r) - (currentLayerDepth - layerDepth);
+    const float denom = afterDepth - beforeDepth;
+    const float weight = (abs(denom) > 1e-5f) ? saturate(afterDepth / denom) : 0.0f;
+    return lerp(currentUV, prevUV, weight);
+}
+
 PS_OUTPUT PSMain(VS_OUTPUT input)
 {
     PS_OUTPUT output;
 
-    const float3 baseColorLinear = pow(saturate(input.v_BaseColor.rgb), 2.2f);
-    float3 albedo = baseColorLinear;
-    if (u_Flags.x > 0.5f)
-        albedo *= u_AlbedoTexture.Sample(input.v_TexCoord).rgb;
+    // Bayer 4x4 Dithered LOD Cross-Fade (1..127 = fading out old LOD, 128..255 = fading in new LOD, complementary)
+    const int lodFadeByte = (u_EntityId.z >> 8) & 255;
+    if (lodFadeByte != 0)
+    {
+        const float bayer = Bayer4x4Threshold(input.Position.xy);
+        if (lodFadeByte < 128)
+        {
+            const float keepRatio = float(lodFadeByte) / 127.0f;
+            if (bayer > keepRatio) discard;
+        }
+        else
+        {
+            const float fadeInRatio = float(lodFadeByte - 128) / 127.0f;
+            if (bayer <= (1.0f - fadeInRatio)) discard;
+        }
+    }
 
     const float3 worldPos = input.v_WorldPosition;
     const float3 geomNormal = dot(input.v_Normal, input.v_Normal) > 1e-10f
         ? normalize(input.v_Normal) : float3(0.0f, 1.0f, 0.0f);
 
-    // Unconditional screen-space derivatives for tangent frame construction (used by normal mapping and anisotropic GGX).
     const float3 dpdx = ddx(worldPos);
     const float3 dpdy = ddy(worldPos);
     const float2 duvdx = ddx(input.v_TexCoord);
     const float2 duvdy = ddy(input.v_TexCoord);
-    float3 rawTangent = dpdx * duvdy.y - dpdy * duvdx.y;
-    rawTangent = rawTangent - geomNormal * dot(rawTangent, geomNormal);
-    if (dot(rawTangent, rawTangent) < 1e-12f)
+
+    float3 geomTangent;
+    float tangentHandedness = 1.0f;
+    if (abs(input.v_Tangent.w) > 0.5f && dot(input.v_Tangent.xyz, input.v_Tangent.xyz) > 1e-8f)
     {
-        const float3 axis = abs(geomNormal.y) < 0.99f
-            ? float3(0.0f, 1.0f, 0.0f) : float3(1.0f, 0.0f, 0.0f);
-        rawTangent = cross(axis, geomNormal);
+        float3 orthoT = input.v_Tangent.xyz - geomNormal * dot(input.v_Tangent.xyz, geomNormal);
+        if (dot(orthoT, orthoT) > 1e-8f)
+        {
+            geomTangent = normalize(orthoT);
+            tangentHandedness = input.v_Tangent.w < 0.0f ? -1.0f : 1.0f;
+        }
+        else
+        {
+            const float3 axis = abs(geomNormal.y) < 0.99f
+                ? float3(0.0f, 1.0f, 0.0f) : float3(1.0f, 0.0f, 0.0f);
+            geomTangent = normalize(cross(axis, geomNormal));
+        }
     }
-    const float3 geomTangent = normalize(rawTangent);
-    const float3 geomBitangent = normalize(cross(geomNormal, geomTangent));
+    else
+    {
+        float3 rawTangent = dpdx * duvdy.y - dpdy * duvdx.y;
+        rawTangent = rawTangent - geomNormal * dot(rawTangent, geomNormal);
+        if (dot(rawTangent, rawTangent) < 1e-12f)
+        {
+            const float3 axis = abs(geomNormal.y) < 0.99f
+                ? float3(0.0f, 1.0f, 0.0f) : float3(1.0f, 0.0f, 0.0f);
+            rawTangent = cross(axis, geomNormal);
+        }
+        geomTangent = normalize(rawTangent);
+    }
+    const float3 geomBitangent = normalize(cross(geomNormal, geomTangent)) * tangentHandedness;
+
+    const float3 toCam = u_CameraPositionAO.xyz - worldPos;
+    const float3 viewDirection = dot(toCam, toCam) > 1e-8f ? normalize(toCam) : float3(0.0f, 0.0f, 1.0f);
+
+    float2 sampleUV = input.v_TexCoord;
+    if (u_TexFlagsEx.w > 0.5f && u_MaterialEx0.z > 1e-4f)
+    {
+        const float3 viewTS = float3(
+            dot(viewDirection, geomTangent),
+            dot(viewDirection, geomBitangent),
+            dot(viewDirection, geomNormal));
+        sampleUV = ComputeParallaxOcclusionUV(sampleUV, duvdx, duvdy, viewTS, clamp(u_MaterialEx0.z, 0.0f, 0.25f));
+    }
+
+    const float3 baseColorLinear = pow(saturate(input.v_BaseColor.rgb), 2.2f);
+    float3 albedo = baseColorLinear * saturate(input.v_Color.rgb);
+    float alpha = saturate(input.v_BaseColor.a) * saturate(input.v_Color.a);
+    if (u_Flags.x > 0.5f)
+    {
+        const float4 texAlbedo = u_AlbedoTexture.SampleGrad(sampleUV, duvdx, duvdy);
+        albedo *= texAlbedo.rgb;
+        alpha *= texAlbedo.a;
+    }
+    if ((u_EntityId.z & 8) != 0 && alpha < u_MaterialEx0.w)
+        discard;
 
     float3 normal = geomNormal;
     if (u_Flags.y > 0.5f)
     {
-        const float3 sampled = u_NormalTexture.Sample(input.v_TexCoord).xyz * 2.0f - 1.0f;
+        const float3 sampled = u_NormalTexture.SampleGrad(sampleUV, duvdx, duvdy).xyz * 2.0f - 1.0f;
         const float3 tangentNormal = u_Flags.w > 0.5f
             ? float3(sampled.xy, sqrt(saturate(1.0f - dot(sampled.xy, sampled.xy))))
             : sampled;
@@ -1001,33 +1362,40 @@ PS_OUTPUT PSMain(VS_OUTPUT input)
         T = cross(axis, N);
     }
     T = normalize(T);
-    const float3 B = normalize(cross(N, T));
+    const float3 B = normalize(cross(N, T)) * tangentHandedness;
 
-    const float3 toCam = u_CameraPositionAO.xyz - worldPos;
-    const float3 viewDirection = dot(toCam, toCam) > 1e-8f ? normalize(toCam) : float3(0.0f, 0.0f, 1.0f);
+    float metallic = saturate(u_MetallicRoughness.x);
+    float roughness = clamp(u_MetallicRoughness.y, 0.04f, 1.0f);
+    if (u_TexFlagsEx.x > 0.5f)
+    {
+        const float4 mrSample = u_MetallicRoughnessTexture.SampleGrad(sampleUV, duvdx, duvdy);
+        roughness = clamp(roughness * mrSample.g, 0.04f, 1.0f);
+        metallic = saturate(metallic * mrSample.b);
+    }
+    float materialAO = 1.0f;
+    if (u_TexFlagsEx.y > 0.5f)
+    {
+        const float occ = u_OcclusionTexture.SampleGrad(sampleUV, duvdx, duvdy).r;
+        materialAO = lerp(1.0f, occ, saturate(u_SubsurfaceColor.a));
+    }
 
-    const float metallic = saturate(u_MetallicRoughness.x);
-    const float roughness = clamp(u_MetallicRoughness.y, 0.04f, 1.0f);
     const float3 cleanAlbedo = max(albedo, float3(0.0f, 0.0f, 0.0f));
     const float3 F0 = lerp(float3(0.04f, 0.04f, 0.04f), cleanAlbedo, metallic);
 
-    // Optional BSDF channels packed in ObjectUniforms:
-    //   u_MetallicRoughness.z = Subsurface/Transmission [0..1]
-    //   u_MetallicRoughness.w = Anisotropy [-1..1]
-    //   u_Emissive.w > 0      = explicit ClearCoat [0..1]
-    //   u_Emissive.w < 0      = explicit Charlie Cloth Sheen [-u_Emissive.w in 0..1]
-    //   all zero              = preserves default PBR + gentle automatic low-roughness clearcoat.
     SurfaceBSDF bsdf;
     bsdf.Albedo = cleanAlbedo;
     bsdf.Metallic = metallic;
     bsdf.Roughness = roughness;
     bsdf.F0 = F0;
-    bsdf.SubsurfaceColor = float3(1.0f, 0.86f, 0.72f);
+    bsdf.SubsurfaceColor = pow(saturate(u_SubsurfaceColor.rgb), 2.2f);
     bsdf.Subsurface = saturate(u_MetallicRoughness.z);
     bsdf.Anisotropy = clamp(u_MetallicRoughness.w, -0.95f, 0.95f);
-    bsdf.Sheen = saturate(-u_Emissive.w);
-    bsdf.ClearCoat = saturate(u_Emissive.w);
-    bsdf.ClearCoatRoughness = 0.08f;
+    bsdf.Sheen = saturate(u_Emissive.w);
+    bsdf.ClearCoat = saturate(u_MaterialEx0.x);
+    bsdf.ClearCoatRoughness = clamp(u_MaterialEx0.y, 0.04f, 1.0f);
+    bsdf.ShadingModel = (uint)((u_EntityId.z >> 4) & 3);
+    if (bsdf.ShadingModel == 1u && bsdf.Subsurface < 0.25f)
+        bsdf.Subsurface = 0.55f;
 
     const float NdotV = max(dot(N, viewDirection), 1e-4f);
 
@@ -1050,7 +1418,7 @@ PS_OUTPUT PSMain(VS_OUTPUT input)
     const float3 dNdx = ddx(N);
     const float3 dNdy = ddy(N);
     const float curvature = saturate((length(dNdx) + length(dNdy)) * 0.75f);
-    const float rawAO = clamp(lerp(1.0f, hemiCavityAO * (1.0f - curvature * 0.30f), aoStrength * 0.65f), 0.05f, 1.0f);
+    const float rawAO = clamp(lerp(1.0f, hemiCavityAO * (1.0f - curvature * 0.30f), aoStrength * 0.65f) * materialAO, 0.05f, 1.0f);
     const float3 multiBounceAO = float3(rawAO, rawAO, rawAO) + (1.0f - rawAO) * rawAO * cleanAlbedo * 0.45f;
 
     float3 reflN = N;
@@ -1306,17 +1674,20 @@ PS_OUTPUT PSMain(VS_OUTPUT input)
     }
 
     const float3 rawEmissive = max(u_Emissive.rgb, float3(0.0f, 0.0f, 0.0f));
-    litColor += pow(rawEmissive, 2.2f);
+    float3 emissiveLinear = pow(rawEmissive, 2.2f);
+    if (u_TexFlagsEx.z > 0.5f)
+        emissiveLinear *= u_EmissiveTexture.SampleGrad(sampleUV, duvdx, duvdy).rgb;
+    litColor += emissiveLinear;
 
     if (u_SkyIrradianceSH[2].w > 1.5f)
     {
-        output.Color = float4(max(litColor, float3(0.0f, 0.0f, 0.0f)), input.v_BaseColor.a);
+        output.Color = float4(max(litColor, float3(0.0f, 0.0f, 0.0f)), alpha);
     }
     else
     {
         if (u_SkyIrradianceSH[2].w > 0.5f)
             litColor = ApplyAcesTonemap(litColor);
-        output.Color = float4(pow(saturate(litColor), 1.0f / 2.2f), input.v_BaseColor.a);
+        output.Color = float4(pow(saturate(litColor), 1.0f / 2.2f), alpha);
     }
 
     output.EntityID = (int)round(input.v_EntityId);

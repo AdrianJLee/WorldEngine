@@ -18,16 +18,19 @@ namespace World::Asset
 	//
 	namespace WModelIO
 	{
-		constexpr uint32_t kFormatVersion = 6;
+		constexpr uint32_t kFormatVersion = 7;
+		constexpr uint32_t kMinSupportedVersion = 6;
 		constexpr uint32_t kVertexLayoutStandard = 1;
 		constexpr uint32_t kVertexLayoutSkinned = 2;
-		constexpr uint32_t kMaxJointsPerSkin = 128;
+		constexpr uint32_t kMaxJointsPerSkin = 256;
+		constexpr uint32_t kMaxMorphTargets = 64;
 
 		enum class WModelAnimationPath : uint8_t
 		{
 			Translation = 0,
 			Rotation = 1,
 			Scale = 2,
+			Weights = 3,
 		};
 	}
 
@@ -107,11 +110,28 @@ namespace World::Asset
 		std::vector<WModelAnimationKey> Keys;
 	};
 
+	struct WModelMorphTarget
+	{
+		std::string Name;
+		std::vector<glm::vec3> PositionDeltas;
+		std::vector<glm::vec3> NormalDeltas;
+		std::vector<glm::vec3> TangentDeltas;
+	};
+
+	struct WModelMorphAnimationChannel
+	{
+		uint32_t TargetNode = 0;
+		uint32_t TargetCount = 0;
+		std::vector<float> Times;
+		std::vector<float> Weights; // flattened [key * TargetCount + target]
+	};
+
 	struct WModelAnimation
 	{
 		std::string Name;
 		float Duration = 0.0f;
 		std::vector<WModelAnimationChannel> Channels;
+		std::vector<WModelMorphAnimationChannel> MorphChannels;
 	};
 
 	struct ModelCollisionData
@@ -145,6 +165,12 @@ namespace World::Asset
 		uint32_t VertexLayoutId = WModelIO::kVertexLayoutStandard;
 		std::vector<WModelVertex> Vertices;
 		std::vector<WModelSkinVertex> SkinVertices;
+		std::vector<WModelSkinVertex> SkinVertices1;  // Optional second 4-bone influence (8-bone skinning)
+		std::vector<glm::vec4> Tangents;             // Optional MikkTSpace/Lengyel tangent (xyz) + handedness (w=+-1)
+		std::vector<glm::vec2> TexCoords1;           // Optional secondary UV1
+		std::vector<glm::vec4> Colors;               // Optional linear RGBA vertex color
+		std::vector<WModelMorphTarget> MorphTargets; // Optional blend shapes / morph targets
+		std::vector<float> DefaultMorphWeights;      // Default morph weights per target
 		std::vector<uint32_t> Indices;
 		WModelBounds Bounds;
 		std::vector<WModelSubmesh> Submeshes;
@@ -175,6 +201,10 @@ namespace World::Asset
 	namespace WModelIO
 	{
 		WLD_API uint32_t GetVertexStride(uint32_t vertexLayoutId);
+		WLD_API void ComputeTangents(WModelData& model);
+		WLD_API std::vector<glm::vec4> ComputeTangentsFromArrays(
+			const WModelVertex* vertices, size_t vertexCount,
+			const uint32_t* indices, size_t indexCount);
 
 		WLD_API std::vector<uint8_t> Serialize(const WModelData& data);
 		WLD_API bool Parse(const uint8_t* bytes, size_t size, WModelData& out, std::string* error);

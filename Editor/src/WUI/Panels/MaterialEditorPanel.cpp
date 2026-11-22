@@ -271,19 +271,23 @@ RowControl RowControlFor(const std::string& key){
 				return RowControl::Button;
 			if (key == "base")
 				return RowControl::Color;
-			if (key == "emissive")
+			if (key == "emissive" || key == "subsurface_color")
 				return RowControl::Vec3;
-			if (key == "metallic" || key == "roughness" || key == "preview.light.intensity"
+			if (key == "metallic" || key == "roughness" || key == "occ_strength" || key == "alpha_cutoff"
+				|| key == "height_scale" || key == "subsurface" || key == "anisotropy" || key == "sheen"
+				|| key == "clearcoat" || key == "clearcoat_roughness"
+				|| key == "preview.light.intensity"
 				|| key == "preview.light.azimuth" || key == "preview.light.elevation")
 				return RowControl::DragBar;
-			if (key == "blend")
+			if (key == "blend" || key == "shading_model")
 				return RowControl::Combo;
 			if (key == "preview.mesh" || key == "preview.bg" || key == "preview.light")
 				return RowControl::Segmented;
 			if (key == "doublesided" || key == "preview.wireframe" || key == "preview.normals"
 				|| key == "preview.uvchecker")
 				return RowControl::Checkbox;
-			if (key == "albedo" || key == "normal")
+			if (key == "albedo" || key == "normal" || key == "mr_tex"
+				|| key == "occ_tex" || key == "emissive_tex" || key == "height_tex")
 				return RowControl::Asset;
 			if (key == "name")
 				return RowControl::Text;
@@ -306,8 +310,21 @@ bool FieldDiffersFromDefault(const std::string& key, const MaterialDesc& desc, c
 				return desc.DoubleSided != defaults.DoubleSided;
 			if (key == "albedo")
 				return desc.AlbedoTexture != defaults.AlbedoTexture;
-			if (key == "normal")
-				return desc.NormalTexture != defaults.NormalTexture;
+			if (key == "normal") return desc.NormalTexture != defaults.NormalTexture;
+			if (key == "mr_tex") return desc.MetallicRoughnessTexture != defaults.MetallicRoughnessTexture;
+			if (key == "occ_tex") return desc.OcclusionTexture != defaults.OcclusionTexture;
+			if (key == "emissive_tex") return desc.EmissiveTexture != defaults.EmissiveTexture;
+			if (key == "height_tex") return desc.HeightTexture != defaults.HeightTexture;
+			if (key == "occ_strength") return desc.OcclusionStrength != defaults.OcclusionStrength;
+			if (key == "alpha_cutoff") return desc.AlphaCutoff != defaults.AlphaCutoff;
+			if (key == "height_scale") return desc.HeightScale != defaults.HeightScale;
+			if (key == "subsurface") return desc.Subsurface != defaults.Subsurface;
+			if (key == "subsurface_color") return desc.SubsurfaceColor != defaults.SubsurfaceColor;
+			if (key == "anisotropy") return desc.Anisotropy != defaults.Anisotropy;
+			if (key == "sheen") return desc.Sheen != defaults.Sheen;
+			if (key == "clearcoat") return desc.ClearCoat != defaults.ClearCoat;
+			if (key == "clearcoat_roughness") return desc.ClearCoatRoughness != defaults.ClearCoatRoughness;
+			if (key == "shading_model") return desc.ShadingModel != defaults.ShadingModel;
 			return false;
 		}
 

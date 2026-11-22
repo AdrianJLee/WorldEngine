@@ -8,6 +8,7 @@
 #include <glm/glm.hpp>
 
 #include <cstdint>
+#include <vector>
 
 namespace World
 {
@@ -30,9 +31,16 @@ namespace World
 
 		static bool SolveTwoBone(const Asset::WModelData& model, AnimPose& pose, const IkChainRequest& request);
 
-		static void ApplyToPose(Scene& scene, entt::entity owner, const Asset::WModelData& model,
-			const glm::mat4& characterWorld, AnimPose& pose, bool grounded);
+		// Multi-bone FABRIK (Forward And Backward Reaching Inverse Kinematics) solver for arbitrary N>=2 chains.
+		static bool SolveFabrik(const Asset::WModelData& model, AnimPose& pose,
+			const std::vector<int32_t>& chainNodes, const glm::vec3& targetModel,
+			float weight = 1.0f, uint32_t maxIterations = 12u, float tolerance = 1e-3f);
 
+		static void ApplyToPose(Scene& scene, entt::entity owner, const Asset::WModelData& model,
+			const glm::mat4& characterWorld, AnimPose& pose, bool grounded,
+			float deltaSeconds = 1.0f / 60.0f);
+
+		static void ClearSpringBoneCache();
 		static void EndFrame();
 	};
 }

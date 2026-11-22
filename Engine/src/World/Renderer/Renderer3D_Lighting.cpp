@@ -216,63 +216,116 @@ void Renderer3D::BeginShadowPass(const Rhi::Handle<Rhi::CommandBuffer>& commandB
 
 
 uint32_t Renderer3D::SubmitShadow(const Ref<Mesh>& mesh, const glm::mat4& transform){
+		return SubmitShadow(mesh, nullptr, transform);
+	}
+
+uint32_t Renderer3D::SubmitShadow(const Ref<Mesh>& mesh, const Ref<Material>& material, const glm::mat4& transform){
 		State& state = GetState();
 		if (!mesh || !state.CommandBuffer || !state.ShadowPipeline)
+		{
+			state.NextDraw = {};
 			return UINT32_MAX;
+		}
 		if (state.ShadowObjectIndex >= kObjectsPerFrame)
+		{
+			state.NextDraw = {};
 			return UINT32_MAX;
+		}
 
 		EnsureMeshBuffers(mesh);
 		const auto cached = state.MeshCache.find(mesh.get());
 		if (cached == state.MeshCache.end() || !cached->second.VertexBuffer)
+		{
+			state.NextDraw = {};
 			return UINT32_MAX;
+		}
 
 		const uint32_t slot = Renderer::FrameSlot() % Renderer::FramesInFlight;
 		const uint32_t index = state.ShadowObjectIndex++;
 
 		ObjectUniforms uniforms;
 		uniforms.Model = transform;
+		uniforms.PrevModel = transform;
 		uniforms.EntityId.y = static_cast<int32_t>(state.CurrentShadowCascade);
-		WriteObjectUniforms(state, slot, index, uniforms,
-			state.ShadowUniformBuffers[slot][index], state.ShadowObjectSets[slot][index]);
+		const MaterialDesc* desc = material ? &material->GetDesc() : nullptr;
+		FillMaterialObjectUniforms(uniforms, desc, nullptr, cached->second, false);
+		MorphUniforms morphUniforms;
+		const bool hasMorph = BuildMorphUniformsForDraw(state, cached->second, morphUniforms);
+		state.NextDraw = {};
+		WriteObjectUniformsEx(state, slot, index, uniforms,
+			state.ShadowUniformBuffers[slot][index], state.ShadowObjectSets[slot][index],
+			state.DefaultPaletteBuffer, state.SurfaceDefaultParamBuffer, &cached->second,
+			hasMorph ? &morphUniforms : nullptr);
 
+		Rhi::Handle<Rhi::DescriptorSet> matSet = material ? MaterialSetFor(state, material, slot) : nullptr;
 		state.CommandBuffer->BindPipeline(state.ShadowPipeline);
 		state.CommandBuffer->BindDescriptorSet(state.ShadowObjectSets[slot][index], 1);
+		if (matSet) state.CommandBuffer->BindDescriptorSet(matSet, 2);
+		else if (state.DefaultMaterialSets[slot]) state.CommandBuffer->BindDescriptorSet(state.DefaultMaterialSets[slot], 2);
 		state.CommandBuffer->BindVertexBuffer(0, cached->second.VertexBuffer);
 		state.CommandBuffer->BindIndexBuffer(cached->second.IndexBuffer);
 		state.CommandBuffer->DrawIndexed(cached->second.IndexCount);
 		return index;
 	}
 
-
 uint32_t Renderer3D::SubmitShadowSubmesh(const Ref<Mesh>& mesh, uint32_t submeshIndex, const glm::mat4& transform){
+		return SubmitShadowSubmesh(mesh, submeshIndex, nullptr, transform);
+	}
+
+uint32_t Renderer3D::SubmitShadowSubmesh(const Ref<Mesh>& mesh, uint32_t submeshIndex, const Ref<Material>& material, const glm::mat4& transform){
 		State& state = GetState();
 		if (!mesh || !state.CommandBuffer || !state.ShadowPipeline)
+		{
+			state.NextDraw = {};
 			return UINT32_MAX;
+		}
 		if (submeshIndex >= mesh->GetSubmeshes().size())
+		{
+			state.NextDraw = {};
 			return UINT32_MAX;
+		}
 		if (state.ShadowObjectIndex >= kObjectsPerFrame)
+		{
+			state.NextDraw = {};
 			return UINT32_MAX;
+		}
 		const MeshSubmesh& submesh = mesh->GetSubmeshes()[submeshIndex];
 		if (submesh.IndexCount == 0)
+		{
+			state.NextDraw = {};
 			return UINT32_MAX;
+		}
 
 		EnsureMeshBuffers(mesh);
 		const auto cached = state.MeshCache.find(mesh.get());
 		if (cached == state.MeshCache.end() || !cached->second.VertexBuffer)
+		{
+			state.NextDraw = {};
 			return UINT32_MAX;
+		}
 
 		const uint32_t slot = Renderer::FrameSlot() % Renderer::FramesInFlight;
 		const uint32_t index = state.ShadowObjectIndex++;
 
 		ObjectUniforms uniforms;
 		uniforms.Model = transform;
+		uniforms.PrevModel = transform;
 		uniforms.EntityId.y = static_cast<int32_t>(state.CurrentShadowCascade);
-		WriteObjectUniforms(state, slot, index, uniforms,
-			state.ShadowUniformBuffers[slot][index], state.ShadowObjectSets[slot][index]);
+		const MaterialDesc* desc = material ? &material->GetDesc() : nullptr;
+		FillMaterialObjectUniforms(uniforms, desc, nullptr, cached->second, false);
+		MorphUniforms morphUniforms;
+		const bool hasMorph = BuildMorphUniformsForDraw(state, cached->second, morphUniforms);
+		state.NextDraw = {};
+		WriteObjectUniformsEx(state, slot, index, uniforms,
+			state.ShadowUniformBuffers[slot][index], state.ShadowObjectSets[slot][index],
+			state.DefaultPaletteBuffer, state.SurfaceDefaultParamBuffer, &cached->second,
+			hasMorph ? &morphUniforms : nullptr);
 
+		Rhi::Handle<Rhi::DescriptorSet> matSet = material ? MaterialSetFor(state, material, slot) : nullptr;
 		state.CommandBuffer->BindPipeline(state.ShadowPipeline);
 		state.CommandBuffer->BindDescriptorSet(state.ShadowObjectSets[slot][index], 1);
+		if (matSet) state.CommandBuffer->BindDescriptorSet(matSet, 2);
+		else if (state.DefaultMaterialSets[slot]) state.CommandBuffer->BindDescriptorSet(state.DefaultMaterialSets[slot], 2);
 		state.CommandBuffer->BindVertexBuffer(0, cached->second.VertexBuffer);
 		state.CommandBuffer->BindIndexBuffer(cached->second.IndexBuffer);
 		state.CommandBuffer->DrawIndexed(submesh.IndexCount, 1, submesh.IndexOffset);

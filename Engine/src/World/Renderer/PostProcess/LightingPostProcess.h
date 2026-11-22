@@ -205,6 +205,12 @@ namespace World
 			const glm::vec3& radiance, float* outTotalReflectance = nullptr);
 		static glm::vec3 ComputeNormalOffsetShadowPosition(const glm::vec3& worldPos, const glm::vec3& worldNormal,
 			const glm::vec3& toLightDir, uint32_t cascadeIndex, float baseOffsetScale = 0.018f);
+		static glm::vec2 ComputeDynamicMotionVectorUV(
+			const glm::vec3& currWorldPos,
+			const glm::vec3& prevWorldPos,
+			const glm::mat4& currUnjitteredVP,
+			const glm::mat4& prevUnjitteredVP);
+
 		static glm::vec2 ComputeDilatedTaaReprojectionUV(const glm::vec2& centerUV, const glm::vec2& closestUV,
 			float closestDepth, const glm::mat4& unjitteredInvProj, const glm::mat4& invView,
 			const glm::mat4& prevUnjitteredViewProj, bool glDepthConvention = true);
@@ -223,6 +229,7 @@ namespace World
 		Rhi::Handle<Rhi::Texture> GBuffer;
 		Rhi::Handle<Rhi::Texture> Albedo;
 		Rhi::Handle<Rhi::Texture> Depth;
+		Rhi::Handle<Rhi::Texture> VelocityTexture;
 		Rhi::Handle<Rhi::Texture> OutputLdrColor;
 		Rhi::Handle<Rhi::Texture> CsmShadowMap;
 		Rhi::Handle<Rhi::Texture> LocalShadowAtlas;
@@ -299,6 +306,7 @@ namespace World
 		Rhi::Handle<Rhi::Texture> m_BrdfLutTexture;
 		Rhi::Handle<Rhi::Texture> m_NeutralVolumetricDummy;
 		Rhi::Handle<Rhi::Texture> m_NeutralExposureDummy;
+		Rhi::Handle<Rhi::Texture> m_NoVelocityDummyTexture;
 		Rhi::Handle<Rhi::Buffer> m_QuadVertexBuffer;
 		Rhi::Handle<Rhi::Buffer> m_QuadIndexBuffer;
 

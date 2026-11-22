@@ -22,8 +22,13 @@ namespace World
 		Ref<Material> MaterialAsset;
 		glm::vec4 Color { 1.0f };
 		bool Transparent = false;
+		bool AlphaMasked = false;
 		bool Skinned = false;
+		uint8_t SkinningMode = 0;
+		uint8_t LodFadeByte = 0;
+		bool ApplyMorphToShadow = true;
 		const std::vector<glm::mat4>* Palette = nullptr;
+		const std::vector<float>* MorphWeights = nullptr;
 		glm::vec3 WorldMin { 0.0f };
 		glm::vec3 WorldMax { 0.0f };
 	};

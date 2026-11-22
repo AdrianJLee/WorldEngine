@@ -47,6 +47,43 @@ namespace World
 		static AnimPose Blend(const AnimPose& a, const AnimPose& b, float factor);
 		static AnimPose LayeredBlend(const AnimPose& basePose, const AnimPose& layerPose,
 			const std::vector<float>& boneMask, float weight);
+		static AnimPose MakeAdditive(const AnimPose& targetPose, const AnimPose& referencePose);
+		static AnimPose ApplyAdditive(const AnimPose& basePose, const AnimPose& additivePose,
+			float weight, const std::vector<float>* boneMask = nullptr);
+	};
+
+	// Quintic polynomial C2-continuous critically-damped pose inertialization (Bollo / UE5 algorithm).
+	class WLD_API PoseInertializer
+	{
+	public:
+		struct JointOffset
+		{
+			glm::vec3 PosDir { 0.0f };
+			float PosX0 = 0.0f;
+			float PosV0 = 0.0f;
+			float PosDuration = 0.0f;
+			glm::vec3 RotAxis { 0.0f, 1.0f, 0.0f };
+			float RotAngle0 = 0.0f;
+			float RotVel0 = 0.0f;
+			float RotDuration = 0.0f;
+			glm::vec3 ScaleOffset { 0.0f };
+		};
+
+		void Capture(const AnimPose& prevPose, const AnimPose& prevPrevPose, float prevDt,
+			const AnimPose& targetPose, float duration);
+		void Apply(AnimPose& inOutTargetPose, float deltaSeconds);
+		void Reset();
+		bool IsActive() const { return m_Active; }
+		float GetElapsed() const { return m_Elapsed; }
+		float GetDuration() const { return m_Duration; }
+
+		static float EvaluateQuinticDecay(float x0, float v0, float duration, float t);
+
+	private:
+		std::vector<JointOffset> m_Offsets;
+		float m_Elapsed = 0.0f;
+		float m_Duration = 0.0f;
+		bool m_Active = false;
 	};
 
 	class WLD_API TwoBoneIK
@@ -149,6 +186,21 @@ namespace World
 		std::string ClipName;
 		std::string WeightParameter;
 		bool RecursiveMask { false };
+		bool IsAdditive { false };
+		std::string ReferenceClipName;
+		std::vector<BoneMaskEntry> BoneMask;
+	};
+
+	struct WLD_API AnimMontageRequest
+	{
+		std::string ClipName;
+		float BlendIn { 0.15f };
+		float BlendOut { 0.20f };
+		float PlayRate { 1.0f };
+		float Weight { 1.0f };
+		bool IsAdditive { false };
+		bool RecursiveMask { true };
+		std::string ReferenceClipName;
 		std::vector<BoneMaskEntry> BoneMask;
 	};
 
@@ -156,6 +208,7 @@ namespace World
 	{
 		std::string TargetState;
 		float Duration { 0.2f };
+		bool UseInertialization { false };
 		std::string ConditionExpression;
 		std::function<bool(const std::unordered_map<std::string, float>&)> Condition;
 	};
@@ -169,6 +222,7 @@ namespace World
 		BlendSpace2D Blend2D;
 		std::string ParameterX { "Speed" };   // blend1d / blend2d
 		std::string ParameterY { "Direction" }; // blend2d
+		std::string SyncGroup;
 		float Speed { 1.0f };
 		bool Loop { true };
 
@@ -199,6 +253,18 @@ namespace World
 
 		bool BuildPalette(const Asset::WModelData& model, uint32_t skinIndex,
 			const AnimPose& pose, std::vector<glm::mat4>& outPalette) const;
+
+		bool BuildPaletteAndNodeWorld(const Asset::WModelData& model, uint32_t skinIndex,
+			const AnimPose& pose, std::vector<glm::mat4>& outPalette,
+			std::vector<glm::mat4>& outNodeWorld) const;
+
+		void PlayMontage(const AnimMontageRequest& request);
+		void StopMontage(float blendOut = 0.15f);
+		bool IsMontagePlaying() const { return m_MontageActive; }
+		float GetMontageTime() const { return m_MontageTime; }
+		const std::string& GetMontageClipName() const { return m_Montage.ClipName; }
+		bool IsInertializing() const { return m_Inertializer.IsActive(); }
+		void ConsumeTriggeredEvents(std::vector<std::pair<std::string, uint32_t>>& outEvents);
 
 		const std::string& GetCurrentStateName() const { return m_CurrentStateName; }
 		float GetTransitionProgress() const { return m_TransitionProgress; }
@@ -298,5 +364,24 @@ namespace World
 		glm::vec3 m_LastRootPos { 0.0f };
 		glm::quat m_LastRootRot { 1.0f, 0.0f, 0.0f, 0.0f };
 		bool m_HaveRootSample { false };
+
+		float m_LastDeltaSeconds { 1.0f / 60.0f };
+		AnimPose m_PrevEvaluatedPose;
+		AnimPose m_PrevPrevEvaluatedPose;
+		bool m_HasPrevEvaluatedPose { false };
+		bool m_PendingInertialCapture { false };
+		float m_PendingInertialDuration { 0.2f };
+		PoseInertializer m_Inertializer;
+
+		AnimMontageRequest m_Montage;
+		bool m_MontageActive { false };
+		bool m_MontageStopping { false };
+		float m_MontageTime { 0.0f };
+		float m_MontageDuration { 0.0f };
+		float m_MontageStopElapsed { 0.0f };
+		float m_MontageStopDuration { 0.15f };
+
+		std::unordered_map<std::string, float> m_SyncGroupPhases;
+		std::vector<std::pair<std::string, uint32_t>> m_PendingEvents;
 	};
 }

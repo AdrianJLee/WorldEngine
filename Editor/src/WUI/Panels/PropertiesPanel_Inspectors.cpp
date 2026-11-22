@@ -4374,6 +4374,440 @@ static uint32_t s_LODGenEntityId = 0;
 		return cardH + gap * 3.0f;
 	}
 
+	static float DrawSkinnedMeshInspectorCard(
+		PanelHost& host,
+		Wui::WuiContext& ctx,
+		const Wui::WuiRect& rect,
+		Entity entity,
+		SkinnedMeshRendererComponent& comp,
+		std::vector<std::string>* changedFields)
+	{
+		const Wui::WuiTheme& theme = host.Theme();
+		const float pad = theme.Pad;
+		const float gap = theme.PadSmall;
+		const float btnH = theme.ControlHeight;
+		const float cardH = 88.0f;
+		const Wui::WuiRect cardRect { rect.X + pad, rect.Y + gap, std::max(140.0f, rect.W - pad * 2.0f), cardH };
+
+		uint32_t jointCount = 0;
+		uint32_t morphCount = 0;
+		bool hasSkin8 = false;
+		if (comp.Mesh.HasPath())
+		{
+			if (Ref<Mesh> mesh = Mesh::LoadWModel(comp.Mesh.Path))
+			{
+				morphCount = mesh->GetMorphTargetCount();
+				hasSkin8 = mesh->HasSkin8();
+				if (const Asset::WModelData* data = mesh->GetSkinSourceData(); data && !data->Skins.empty())
+					jointCount = static_cast<uint32_t>(data->Skins[0].JointNodes.size());
+			}
+		}
+		const char* modeLabel = (comp.SkinningMode == 1) ? "DQS (Dual Quaternion)" : "LBS (Linear Blend)";
+		char telemetryBuf[160] = {};
+		std::snprintf(telemetryBuf, sizeof(telemetryBuf),
+			"Mode: %s | Bones: %u/256 | %s | Morphs: %u",
+			modeLabel, static_cast<unsigned>(jointCount), hasSkin8 ? "8-Weight" : "4-Weight",
+			static_cast<unsigned>(morphCount));
+
+		float innerX = 0.0f, innerW = 0.0f, y = 0.0f;
+		BeginPhysicsInspectorCard(ctx, cardRect, theme.Accent,
+			Wui::Tr("panel.properties.skinned.badge", "GPU SKINNED MESH (256-BONE SSBO)"),
+			Wui::Tr("panel.properties.skinned.badge.tip",
+				"GPU SSBO skeletal skinning supporting up to 256 bones, 8 influences/vertex, MikkTSpace tangents, and LBS/DQS modes."),
+			telemetryBuf,
+			Wui::Tr("panel.properties.skinned.telemetry.tip",
+				"Current skinning algorithm, skeleton joint count, per-vertex influence count, and attached morph target count."),
+			theme, innerX, innerW, y);
+
+		const float btnW = std::max(48.0f, (innerW - gap) * 0.5f);
+		const Wui::WuiRect b0 { innerX, y, btnW, btnH };
+		const Wui::WuiRect b1 { innerX + btnW + gap, y, btnW, btnH };
+		if (Wui::Button(ctx, Wui::HashId("inspect.skinned.mode.lbs"), b0,
+			Wui::Tr("panel.properties.skinned.mode.lbs", "Linear Blend (LBS)"), theme))
+		{
+			if (comp.SkinningMode != 0)
+			{
+				comp.SkinningMode = 0;
+				if (changedFields) changedFields->push_back("SkinningMode");
+				if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
+			}
+		}
+		Wui::Tooltip(ctx, b0, Wui::Tr("panel.properties.skinned.mode.lbs.tip",
+			"Classic Linear Blend Skinning (fast matrix blend, supports non-uniform bone scaling)."));
+
+		if (Wui::Button(ctx, Wui::HashId("inspect.skinned.mode.dqs"), b1,
+			Wui::Tr("panel.properties.skinned.mode.dqs", "Dual Quaternion (DQS)"), theme))
+		{
+			if (comp.SkinningMode != 1)
+			{
+				comp.SkinningMode = 1;
+				if (changedFields) changedFields->push_back("SkinningMode");
+				if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
+			}
+		}
+		Wui::Tooltip(ctx, b1, Wui::Tr("panel.properties.skinned.mode.dqs.tip",
+			"Dual Quaternion Skinning: preserves shoulder/wrist/elbow volume under extreme twisting with zero candy-wrapper collapse."));
+
+		(void)entity;
+		return cardH + gap * 3.0f;
+	}
+
+	static float DrawMorphTargetInspectorCard(
+		PanelHost& host,
+		Wui::WuiContext& ctx,
+		const Wui::WuiRect& rect,
+		Entity entity,
+		MorphTargetComponent& comp,
+		std::vector<std::string>* changedFields)
+	{
+		const Wui::WuiTheme& theme = host.Theme();
+		const float pad = theme.Pad;
+		const float gap = theme.PadSmall;
+		const float rowH = theme.ControlHeight;
+
+		Ref<Mesh> boundMesh;
+		if (entity.IsValid())
+		{
+			if (entity.HasComponent<SkinnedMeshRendererComponent>())
+			{
+				const auto& smr = entity.GetComponent<SkinnedMeshRendererComponent>();
+				if (smr.Mesh.HasPath()) boundMesh = Mesh::LoadWModel(smr.Mesh.Path);
+			}
+			else if (entity.HasComponent<MeshRendererComponent>())
+			{
+				const auto& mr = entity.GetComponent<MeshRendererComponent>();
+				if (mr.Mesh.HasPath()) boundMesh = Mesh::LoadWModel(mr.Mesh.Path);
+			}
+		}
+		const uint32_t modelTargets = boundMesh ? boundMesh->GetMorphTargetCount() : 0u;
+		const uint32_t shownSlots = modelTargets > 0u ? std::min<uint32_t>(modelTargets, 8u) : 4u;
+		const float cardH = 88.0f + static_cast<float>(shownSlots) * (rowH + gap);
+		const Wui::WuiRect cardRect { rect.X + pad, rect.Y + gap, std::max(140.0f, rect.W - pad * 2.0f), cardH };
+
+		char telemetryBuf[160] = {};
+		std::snprintf(telemetryBuf, sizeof(telemetryBuf),
+			"Model Targets: %u | Active: %u | Scale: %.2fx",
+			static_cast<unsigned>(modelTargets), static_cast<unsigned>(comp.ActiveChannelCount),
+			comp.GlobalWeightScale);
+
+		float innerX = 0.0f, innerW = 0.0f, y = 0.0f;
+		BeginPhysicsInspectorCard(ctx, cardRect, theme.Accent,
+			Wui::Tr("panel.properties.morph.badge", "MORPH TARGETS / BLENDSHAPES"),
+			Wui::Tr("panel.properties.morph.badge.tip",
+				"GPU vertex morph target controller (Morph -> Skin pipeline) for facial expressions, lip-sync, and corrective shapes."),
+			telemetryBuf,
+			Wui::Tr("panel.properties.morph.telemetry.tip",
+				"Number of morph targets in the bound .wmodel, active non-zero channels, and global weight multiplier."),
+			theme, innerX, innerW, y);
+
+		const float btnW = std::max(48.0f, (innerW - gap) * 0.5f);
+		const Wui::WuiRect b0 { innerX, y, btnW, rowH };
+		const Wui::WuiRect b1 { innerX + btnW + gap, y, btnW, rowH };
+		if (Wui::Button(ctx, Wui::HashId("inspect.morph.action.zero"), b0,
+			Wui::Tr("panel.properties.morph.zero", "Zero All"), theme))
+		{
+			comp.Weights0 = glm::vec4(0.0f);
+			comp.Weights1 = glm::vec4(0.0f);
+			if (changedFields) { changedFields->push_back("Weights0"); changedFields->push_back("Weights1"); }
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
+		}
+		Wui::Tooltip(ctx, b0, Wui::Tr("panel.properties.morph.zero.tip", "Reset all 8 morph target slot weights to 0."));
+
+		if (Wui::Button(ctx, Wui::HashId("inspect.morph.action.defaults"), b1,
+			Wui::Tr("panel.properties.morph.defaults", "Load Model Defaults"), theme))
+		{
+			comp.Weights0 = glm::vec4(0.0f);
+			comp.Weights1 = glm::vec4(0.0f);
+			if (boundMesh)
+			{
+				const auto& defs = boundMesh->GetDefaultMorphWeights();
+				for (uint32_t i = 0; i < 8u; ++i)
+				{
+					const uint8_t ti = comp.GetChannelTargetIndex(i);
+					if (ti < defs.size()) comp.SetChannelWeight(i, defs[ti]);
+				}
+			}
+			if (changedFields) { changedFields->push_back("Weights0"); changedFields->push_back("Weights1"); }
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
+		}
+		Wui::Tooltip(ctx, b1, Wui::Tr("panel.properties.morph.defaults.tip", "Populate slots from the bound .wmodel default morph weights."));
+		y += rowH + gap;
+
+		const float labelW = std::min(120.0f, innerW * 0.42f);
+		const float sliderW = std::max(60.0f, innerW - labelW - gap);
+		for (uint32_t slot = 0; slot < shownSlots; ++slot)
+		{
+			const uint8_t tIdx = comp.GetChannelTargetIndex(slot);
+			std::string slotLabel = "Slot " + std::to_string(slot);
+			if (boundMesh && tIdx < boundMesh->GetMorphTargetNames().size())
+				slotLabel = boundMesh->GetMorphTargetNames()[tIdx];
+			Wui::Label(ctx, { innerX, y + 3.0f }, slotLabel, theme.Text, 12.0f);
+			const Wui::WuiRect sRect { innerX + labelW + gap, y, sliderW, rowH };
+			float wVal = comp.GetChannelWeight(slot);
+			const std::string cid = "inspect.morph.slot." + std::to_string(slot);
+			Wui::DragBarFloat(ctx, Wui::HashId(cid.c_str()), sRect, wVal, 0.0f, 1.0f, theme);
+			if (std::fabs(wVal - comp.GetChannelWeight(slot)) > 1e-5f)
+			{
+				comp.SetChannelWeight(slot, wVal);
+				if (changedFields) changedFields->push_back(slot < 4u ? "Weights0" : "Weights1");
+				if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
+			}
+			y += rowH + gap;
+		}
+		return cardH + gap * 3.0f;
+	}
+
+	static float DrawBoneSocketInspectorCard(
+		PanelHost& host,
+		Wui::WuiContext& ctx,
+		const Wui::WuiRect& rect,
+		Entity entity,
+		BoneSocketAttachmentComponent& comp,
+		std::vector<std::string>* changedFields)
+	{
+		const Wui::WuiTheme& theme = host.Theme();
+		const float pad = theme.Pad;
+		const float gap = theme.PadSmall;
+		const float rowH = theme.ControlHeight;
+		const float cardH = 116.0f;
+		const Wui::WuiRect cardRect { rect.X + pad, rect.Y + gap, std::max(140.0f, rect.W - pad * 2.0f), cardH };
+
+		const std::string sockName = comp.SocketOrBoneName.IsValid()
+			? StringPool::Get().NameOf(comp.SocketOrBoneName) : std::string("(unset)");
+		char telemetryBuf[160] = {};
+		std::snprintf(telemetryBuf, sizeof(telemetryBuf),
+			"Socket: %s | Status: %s | Weight: %.0f%%",
+			sockName.c_str(), comp.AttachedValid ? "LOCKED" : "Unbound",
+			static_cast<double>(comp.BlendWeight * 100.0f));
+
+		float innerX = 0.0f, innerW = 0.0f, y = 0.0f;
+		BeginPhysicsInspectorCard(ctx, cardRect, comp.AttachedValid ? theme.Success : theme.Accent,
+			Wui::Tr("panel.properties.socket.badge", "BONE / SOCKET ATTACHMENT"),
+			Wui::Tr("panel.properties.socket.badge.tip",
+				"Real-time skeletal bone/socket attachment for weapons, props, VFX, and cameras following animated & IK rigs."),
+			telemetryBuf,
+			Wui::Tr("panel.properties.socket.telemetry.tip",
+				"Bound socket/bone name, live resolution status, and attachment blend weight."),
+			theme, innerX, innerW, y);
+
+		const char* kQuickBones[4] = { "Hand.R", "Hand.L", "Head", "Spine2" };
+		const float bw = std::max(32.0f, (innerW - gap * 3.0f) * 0.25f);
+		for (int i = 0; i < 4; ++i)
+		{
+			const Wui::WuiRect bRect { innerX + (bw + gap) * static_cast<float>(i), y, bw, rowH };
+			const std::string bid = std::string("inspect.socket.bone.") + kQuickBones[i];
+			if (Wui::Button(ctx, Wui::HashId(bid.c_str()), bRect, kQuickBones[i], theme))
+			{
+				comp.SocketOrBoneName = StringPool::Get().InternName(kQuickBones[i]);
+				comp.Enabled = 1;
+				if (changedFields) { changedFields->push_back("SocketOrBoneName"); changedFields->push_back("Enabled"); }
+				if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
+			}
+			Wui::Tooltip(ctx, bRect, std::string("Bind attachment to skeleton bone '") + kQuickBones[i] + "'.");
+		}
+		y += rowH + gap;
+
+		const float actW = std::max(48.0f, (innerW - gap) * 0.5f);
+		const Wui::WuiRect a0 { innerX, y, actW, rowH };
+		const Wui::WuiRect a1 { innerX + actW + gap, y, actW, rowH };
+		if (Wui::Button(ctx, Wui::HashId("inspect.socket.action.zero"), a0,
+			Wui::Tr("panel.properties.socket.zero", "Zero Offsets"), theme))
+		{
+			comp.LocalPositionOffset = glm::vec3(0.0f);
+			comp.LocalRotationEulerDeg = glm::vec3(0.0f);
+			comp.LocalScale = glm::vec3(1.0f);
+			if (changedFields) { changedFields->push_back("LocalPositionOffset"); changedFields->push_back("LocalRotationEulerDeg"); changedFields->push_back("LocalScale"); }
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
+		}
+		Wui::Tooltip(ctx, a0, Wui::Tr("panel.properties.socket.zero.tip", "Reset local position, rotation, and scale offsets."));
+
+		if (Wui::Button(ctx, Wui::HashId("inspect.socket.action.toggle"), a1,
+			comp.Enabled ? Wui::Tr("panel.properties.socket.detach", "Detach") : Wui::Tr("panel.properties.socket.attach", "Attach"), theme))
+		{
+			comp.Enabled = comp.Enabled ? 0 : 1;
+			if (changedFields) changedFields->push_back("Enabled");
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
+		}
+		Wui::Tooltip(ctx, a1, Wui::Tr("panel.properties.socket.toggle.tip", "Toggle active bone socket tracking."));
+
+		(void)entity;
+		return cardH + gap * 3.0f;
+	}
+
+	static float DrawSpringBoneInspectorCard(
+		PanelHost& host,
+		Wui::WuiContext& ctx,
+		const Wui::WuiRect& rect,
+		Entity entity,
+		SpringBoneComponent& comp,
+		std::vector<std::string>* changedFields)
+	{
+		const Wui::WuiTheme& theme = host.Theme();
+		const float pad = theme.Pad;
+		const float gap = theme.PadSmall;
+		const float rowH = theme.ControlHeight;
+		const float cardH = 88.0f;
+		const Wui::WuiRect cardRect { rect.X + pad, rect.Y + gap, std::max(140.0f, rect.W - pad * 2.0f), cardH };
+
+		const std::string rootName = comp.RootBone.IsValid() ? StringPool::Get().NameOf(comp.RootBone) : std::string("Head");
+		char telemetryBuf[160] = {};
+		std::snprintf(telemetryBuf, sizeof(telemetryBuf),
+			"Chain: %s | Bones: %u | Tip Speed: %.2fm/s",
+			rootName.c_str(), static_cast<unsigned>(comp.ActiveBoneCount), comp.LastTipSpeed);
+
+		float innerX = 0.0f, innerW = 0.0f, y = 0.0f;
+		BeginPhysicsInspectorCard(ctx, cardRect, theme.Accent,
+			Wui::Tr("panel.properties.springbone.badge", "SPRING BONE SECONDARY PHYSICS"),
+			Wui::Tr("panel.properties.springbone.badge.tip",
+				"Verlet secondary dynamics chain for hair, capes, skirts, and accessories with gravity, wind coupling, and torso collision."),
+			telemetryBuf,
+			Wui::Tr("panel.properties.springbone.telemetry.tip",
+				"Root bone, active simulated bone count, and real-time tip velocity in m/s."),
+			theme, innerX, innerW, y);
+
+		const float bw = std::max(40.0f, (innerW - gap * 2.0f) / 3.0f);
+		const Wui::WuiRect b0 { innerX, y, bw, rowH };
+		const Wui::WuiRect b1 { innerX + bw + gap, y, bw, rowH };
+		const Wui::WuiRect b2 { innerX + (bw + gap) * 2.0f, y, bw, rowH };
+		if (Wui::Button(ctx, Wui::HashId("inspect.spring.preset.hair"), b0, "Hair / Ponytail", theme))
+		{
+			comp.Stiffness = 22.0f; comp.Damping = 0.85f; comp.GravityScale = 1.0f; comp.WindInfluence = 0.8f; comp.MaxAngleDeg = 45.0f;
+			if (changedFields) for (const char* f : { "Stiffness", "Damping", "GravityScale", "WindInfluence", "MaxAngleDeg" }) changedFields->push_back(f);
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
+		}
+		if (Wui::Button(ctx, Wui::HashId("inspect.spring.preset.cape"), b1, "Cape / Cloth", theme))
+		{
+			comp.Stiffness = 8.0f; comp.Damping = 0.75f; comp.GravityScale = 1.4f; comp.WindInfluence = 1.5f; comp.MaxAngleDeg = 75.0f;
+			if (changedFields) for (const char* f : { "Stiffness", "Damping", "GravityScale", "WindInfluence", "MaxAngleDeg" }) changedFields->push_back(f);
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
+		}
+		if (Wui::Button(ctx, Wui::HashId("inspect.spring.preset.rigid"), b2, "Stiff Gear", theme))
+		{
+			comp.Stiffness = 65.0f; comp.Damping = 0.92f; comp.GravityScale = 0.5f; comp.WindInfluence = 0.15f; comp.MaxAngleDeg = 20.0f;
+			if (changedFields) for (const char* f : { "Stiffness", "Damping", "GravityScale", "WindInfluence", "MaxAngleDeg" }) changedFields->push_back(f);
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
+		}
+		(void)entity;
+		return cardH + gap * 3.0f;
+	}
+
+	static float DrawAimIkInspectorCard(
+		PanelHost& host,
+		Wui::WuiContext& ctx,
+		const Wui::WuiRect& rect,
+		Entity entity,
+		AimIkComponent& comp,
+		std::vector<std::string>* changedFields)
+	{
+		const Wui::WuiTheme& theme = host.Theme();
+		const float pad = theme.Pad;
+		const float gap = theme.PadSmall;
+		const float rowH = theme.ControlHeight;
+		const float cardH = 88.0f;
+		const Wui::WuiRect cardRect { rect.X + pad, rect.Y + gap, std::max(140.0f, rect.W - pad * 2.0f), cardH };
+
+		const std::string boneName = comp.AimBone.IsValid() ? StringPool::Get().NameOf(comp.AimBone) : std::string("Head (auto)");
+		char telemetryBuf[160] = {};
+		std::snprintf(telemetryBuf, sizeof(telemetryBuf),
+			"Bone: %s | Spine Chain: %u | Limits: +/-%.0f / +/-%.0f deg",
+			boneName.c_str(), static_cast<unsigned>(comp.SpineChainLength), comp.MaxYawDeg, comp.MaxPitchDeg);
+
+		float innerX = 0.0f, innerW = 0.0f, y = 0.0f;
+		BeginPhysicsInspectorCard(ctx, cardRect, theme.Accent,
+			Wui::Tr("panel.properties.aimik.badge", "HIERARCHICAL AIM / LOOK-AT IK"),
+			Wui::Tr("panel.properties.aimik.badge.tip",
+				"Distributes anatomical yaw/pitch tracking across Head, Neck, and Spine toward a world point or target entity."),
+			telemetryBuf,
+			Wui::Tr("panel.properties.aimik.telemetry.tip",
+				"Primary aim bone, distributed spine depth, and yaw/pitch anatomical limits."),
+			theme, innerX, innerW, y);
+
+		const float bw = std::max(48.0f, (innerW - gap) * 0.5f);
+		const Wui::WuiRect b0 { innerX, y, bw, rowH };
+		const Wui::WuiRect b1 { innerX + bw + gap, y, bw, rowH };
+		if (Wui::Button(ctx, Wui::HashId("inspect.aimik.preset.head"), b0, "Head Look-At", theme))
+		{
+			comp.AimBone = StringPool::Get().InternName("Head");
+			comp.SpineChainLength = 3; comp.MaxYawDeg = 70.0f; comp.MaxPitchDeg = 45.0f; comp.Weight = 1.0f; comp.Enabled = 1;
+			if (changedFields) for (const char* f : { "AimBone", "SpineChainLength", "MaxYawDeg", "MaxPitchDeg", "Weight", "Enabled" }) changedFields->push_back(f);
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
+		}
+		if (Wui::Button(ctx, Wui::HashId("inspect.aimik.preset.weapon"), b1, "Upper Body Aim", theme))
+		{
+			comp.AimBone = StringPool::Get().InternName("Spine2");
+			comp.SpineChainLength = 2; comp.MaxYawDeg = 55.0f; comp.MaxPitchDeg = 35.0f; comp.Weight = 1.0f; comp.Enabled = 1;
+			if (changedFields) for (const char* f : { "AimBone", "SpineChainLength", "MaxYawDeg", "MaxPitchDeg", "Weight", "Enabled" }) changedFields->push_back(f);
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
+		}
+		(void)entity;
+		return cardH + gap * 3.0f;
+	}
+
+	static float DrawSequencerInspectorCard(
+		PanelHost& host,
+		Wui::WuiContext& ctx,
+		const Wui::WuiRect& rect,
+		Entity entity,
+		SequencerComponent& comp,
+		std::vector<std::string>* changedFields)
+	{
+		const Wui::WuiTheme& theme = host.Theme();
+		const float pad = theme.Pad;
+		const float gap = theme.PadSmall;
+		const float rowH = theme.ControlHeight;
+		const float cardH = 116.0f;
+		const Wui::WuiRect cardRect { rect.X + pad, rect.Y + gap, std::max(140.0f, rect.W - pad * 2.0f), cardH };
+
+		char telemetryBuf[160] = {};
+		std::snprintf(telemetryBuf, sizeof(telemetryBuf),
+			"Time: %.2fs / %.2fs | Tracks: %u | %s",
+			comp.CurrentTime, comp.Duration, static_cast<unsigned>(comp.ActiveTrackCount),
+			comp.Playing ? "PLAYING" : (comp.Loaded ? "READY" : "Unloaded"));
+
+		float innerX = 0.0f, innerW = 0.0f, y = 0.0f;
+		BeginPhysicsInspectorCard(ctx, cardRect, comp.Playing ? theme.Success : theme.Accent,
+			Wui::Tr("panel.properties.sequencer.badge", "CINEMATIC SEQUENCER (.WSEQ)"),
+			Wui::Tr("panel.properties.sequencer.badge.tip",
+				"Non-linear cinematic timeline driving transforms, skeletal clips, morph targets, camera FOV, lights, and events."),
+			telemetryBuf,
+			Wui::Tr("panel.properties.sequencer.telemetry.tip",
+				"Live sequence playhead, total duration, active track count, and playback state."),
+			theme, innerX, innerW, y);
+
+		const float bw = std::max(40.0f, (innerW - gap * 2.0f) / 3.0f);
+		if (Wui::Button(ctx, Wui::HashId("inspect.seq.play"), { innerX, y, bw, rowH }, comp.Playing ? "Pause" : "Play", theme))
+		{
+			comp.Playing = comp.Playing ? 0 : 1;
+			if (changedFields) changedFields->push_back("Playing");
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
+		}
+		if (Wui::Button(ctx, Wui::HashId("inspect.seq.stop"), { innerX + bw + gap, y, bw, rowH }, "Stop / Rewind", theme))
+		{
+			comp.Playing = 0; comp.CurrentTime = 0.0f;
+			if (changedFields) { changedFields->push_back("Playing"); changedFields->push_back("CurrentTime"); }
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
+		}
+		if (Wui::Button(ctx, Wui::HashId("inspect.seq.loop"), { innerX + (bw + gap) * 2.0f, y, bw, rowH }, comp.Loop ? "Loop: ON" : "Loop: OFF", theme))
+		{
+			comp.Loop = comp.Loop ? 0 : 1;
+			if (changedFields) changedFields->push_back("Loop");
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
+		}
+		y += rowH + gap;
+
+		const float maxT = std::max(comp.Duration, 0.1f);
+		float scrubT = comp.CurrentTime;
+		Wui::DragBarFloat(ctx, Wui::HashId("inspect.seq.scrub"), { innerX, y, innerW, rowH }, scrubT, 0.0f, maxT, theme);
+		if (std::fabs(scrubT - comp.CurrentTime) > 1e-4f)
+		{
+			comp.CurrentTime = scrubT;
+			if (changedFields) changedFields->push_back("CurrentTime");
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
+		}
+		(void)entity;
+		return cardH + gap * 3.0f;
+	}
+
 	static float DrawRagdollInspectorCard(
 		PanelHost& host,
 		Wui::WuiContext& ctx,
@@ -5853,6 +6287,54 @@ float PropertiesPanel::DrawComponentInspector(Wui::WuiContext& ctx, const Wui::W
 		{
 			const float cardH = DrawVehicleInspectorCard(m_Host, ctx, rect, entity,
 				*static_cast<VehicleComponent*>(instance), &changedFields);
+			const Wui::WuiRect fieldsRect { rect.X, rect.Y + cardH, rect.W, std::max(0.0f, rect.H - cardH) };
+			height = cardH + DrawSchemaFields(ctx, base, fieldsRect, instance, schema.DisplayName, schema,
+				visibleRect, &changedFields);
+		}
+		else if (schema.Id.Name == "World::SkinnedMeshRendererComponent")
+		{
+			const float cardH = DrawSkinnedMeshInspectorCard(m_Host, ctx, rect, entity,
+				*static_cast<SkinnedMeshRendererComponent*>(instance), &changedFields);
+			const Wui::WuiRect fieldsRect { rect.X, rect.Y + cardH, rect.W, std::max(0.0f, rect.H - cardH) };
+			height = cardH + DrawSchemaFields(ctx, base, fieldsRect, instance, schema.DisplayName, schema,
+				visibleRect, &changedFields);
+		}
+		else if (schema.Id.Name == "World::MorphTargetComponent")
+		{
+			const float cardH = DrawMorphTargetInspectorCard(m_Host, ctx, rect, entity,
+				*static_cast<MorphTargetComponent*>(instance), &changedFields);
+			const Wui::WuiRect fieldsRect { rect.X, rect.Y + cardH, rect.W, std::max(0.0f, rect.H - cardH) };
+			height = cardH + DrawSchemaFields(ctx, base, fieldsRect, instance, schema.DisplayName, schema,
+				visibleRect, &changedFields);
+		}
+		else if (schema.Id.Name == "World::BoneSocketAttachmentComponent")
+		{
+			const float cardH = DrawBoneSocketInspectorCard(m_Host, ctx, rect, entity,
+				*static_cast<BoneSocketAttachmentComponent*>(instance), &changedFields);
+			const Wui::WuiRect fieldsRect { rect.X, rect.Y + cardH, rect.W, std::max(0.0f, rect.H - cardH) };
+			height = cardH + DrawSchemaFields(ctx, base, fieldsRect, instance, schema.DisplayName, schema,
+				visibleRect, &changedFields);
+		}
+		else if (schema.Id.Name == "World::SpringBoneComponent")
+		{
+			const float cardH = DrawSpringBoneInspectorCard(m_Host, ctx, rect, entity,
+				*static_cast<SpringBoneComponent*>(instance), &changedFields);
+			const Wui::WuiRect fieldsRect { rect.X, rect.Y + cardH, rect.W, std::max(0.0f, rect.H - cardH) };
+			height = cardH + DrawSchemaFields(ctx, base, fieldsRect, instance, schema.DisplayName, schema,
+				visibleRect, &changedFields);
+		}
+		else if (schema.Id.Name == "World::AimIkComponent")
+		{
+			const float cardH = DrawAimIkInspectorCard(m_Host, ctx, rect, entity,
+				*static_cast<AimIkComponent*>(instance), &changedFields);
+			const Wui::WuiRect fieldsRect { rect.X, rect.Y + cardH, rect.W, std::max(0.0f, rect.H - cardH) };
+			height = cardH + DrawSchemaFields(ctx, base, fieldsRect, instance, schema.DisplayName, schema,
+				visibleRect, &changedFields);
+		}
+		else if (schema.Id.Name == "World::SequencerComponent")
+		{
+			const float cardH = DrawSequencerInspectorCard(m_Host, ctx, rect, entity,
+				*static_cast<SequencerComponent*>(instance), &changedFields);
 			const Wui::WuiRect fieldsRect { rect.X, rect.Y + cardH, rect.W, std::max(0.0f, rect.H - cardH) };
 			height = cardH + DrawSchemaFields(ctx, base, fieldsRect, instance, schema.DisplayName, schema,
 				visibleRect, &changedFields);

@@ -335,6 +335,30 @@ namespace World::Asset
 				WriteStr(bytes, ev.Payload);
 			}
 
+			if (!data.NotifyStates.empty() || !data.SyncMarkers.empty())
+			{
+				constexpr uint32_t kNotifyMagic = 0x5946544Eu; // 'NTFY'
+				WriteU32(bytes, kNotifyMagic);
+				WriteU32(bytes, static_cast<uint32_t>(data.NotifyStates.size()));
+				for (const auto& ns : data.NotifyStates)
+				{
+					WriteF32(bytes, ns.StartTime);
+					WriteF32(bytes, ns.EndTime);
+					const std::string nsName = ns.NameStr.empty()
+						? StringPool::Get().NameOf(ns.Name) : ns.NameStr;
+					WriteStr(bytes, nsName);
+					WriteStr(bytes, ns.Payload);
+				}
+				WriteU32(bytes, static_cast<uint32_t>(data.SyncMarkers.size()));
+				for (const auto& mk : data.SyncMarkers)
+				{
+					WriteF32(bytes, mk.Time);
+					const std::string mkName = mk.NameStr.empty()
+						? StringPool::Get().NameOf(mk.Name) : mk.NameStr;
+					WriteStr(bytes, mkName);
+				}
+			}
+
 			return bytes;
 		}
 
@@ -445,6 +469,38 @@ namespace World::Asset
 				if (!ReadStr(bytes, size, offset, ev.Payload)) return false;
 			}
 
+			out.NotifyStates.clear();
+			out.SyncMarkers.clear();
+			if (offset + 4u <= size)
+			{
+				uint32_t extMagic = 0u;
+				if (ReadU32(bytes, size, offset, extMagic) && extMagic == 0x5946544Eu)
+				{
+					uint32_t nsCount = 0u;
+					if (!ReadU32(bytes, size, offset, nsCount)) return false;
+					out.NotifyStates.resize(nsCount);
+					for (uint32_t i = 0; i < nsCount; ++i)
+					{
+						AnimationNotifyState& ns = out.NotifyStates[i];
+						if (!ReadF32(bytes, size, offset, ns.StartTime)) return false;
+						if (!ReadF32(bytes, size, offset, ns.EndTime)) return false;
+						if (!ReadStr(bytes, size, offset, ns.NameStr)) return false;
+						ns.Name = StringPool::Get().InternName(ns.NameStr);
+						if (!ReadStr(bytes, size, offset, ns.Payload)) return false;
+					}
+					uint32_t mkCount = 0u;
+					if (!ReadU32(bytes, size, offset, mkCount)) return false;
+					out.SyncMarkers.resize(mkCount);
+					for (uint32_t i = 0; i < mkCount; ++i)
+					{
+						AnimationSyncMarker& mk = out.SyncMarkers[i];
+						if (!ReadF32(bytes, size, offset, mk.Time)) return false;
+						if (!ReadStr(bytes, size, offset, mk.NameStr)) return false;
+						mk.Name = StringPool::Get().InternName(mk.NameStr);
+					}
+				}
+			}
+
 			if (error) error->clear();
 			return true;
 		}
@@ -553,6 +609,79 @@ namespace World::Asset
 			}
 
 			return true;
+		}
+	
+		void CollectTriggeredEvents(const WAnimationClipData& clip,
+			float prevTime, float currTime, bool loop,
+			std::vector<const AnimationEvent*>& outEvents)
+		{
+			outEvents.clear();
+			if (clip.Events.empty() || clip.Duration <= 0.0f)
+				return;
+			const bool wrapped = loop && (currTime < prevTime);
+			for (const AnimationEvent& ev : clip.Events)
+			{
+				const float t = std::clamp(ev.Time, 0.0f, clip.Duration);
+				bool hit = false;
+				if (!wrapped)
+				{
+					hit = (t > prevTime && t <= currTime) || (prevTime == 0.0f && t == 0.0f && currTime > 0.0f);
+				}
+				else
+				{
+					hit = (t > prevTime && t <= clip.Duration) || (t >= 0.0f && t <= currTime);
+				}
+				if (hit)
+					outEvents.push_back(&ev);
+			}
+		}
+
+		void CollectActiveNotifyStates(const WAnimationClipData& clip,
+			float prevTime, float currTime, bool loop,
+			std::vector<TriggeredNotifyState>& outStates)
+		{
+			outStates.clear();
+			if (clip.NotifyStates.empty() || clip.Duration <= 0.0f)
+				return;
+			const bool wrapped = loop && (currTime < prevTime);
+			for (const AnimationNotifyState& ns : clip.NotifyStates)
+			{
+				const float startT = std::clamp(ns.StartTime, 0.0f, clip.Duration);
+				const float endT = std::clamp(std::max(ns.EndTime, startT), 0.0f, clip.Duration);
+				const float span = std::max(endT - startT, 1e-5f);
+
+				const bool wasInside = (prevTime >= startT && prevTime < endT);
+				const bool isInside = (currTime >= startT && currTime < endT);
+
+				if (!wrapped)
+				{
+					if (!wasInside && isInside)
+					{
+						outStates.push_back({ &ns, NotifyStatePhase::Begin, std::clamp((currTime - startT) / span, 0.0f, 1.0f) });
+					}
+					else if (wasInside && isInside)
+					{
+						outStates.push_back({ &ns, NotifyStatePhase::Tick, std::clamp((currTime - startT) / span, 0.0f, 1.0f) });
+					}
+					else if (wasInside && !isInside)
+					{
+						outStates.push_back({ &ns, NotifyStatePhase::End, 1.0f });
+					}
+					else if (prevTime < startT && currTime >= endT)
+					{
+						// Fast step jumped completely over window: emit Begin then End so listeners never miss state
+						outStates.push_back({ &ns, NotifyStatePhase::Begin, 0.0f });
+						outStates.push_back({ &ns, NotifyStatePhase::End, 1.0f });
+					}
+				}
+				else
+				{
+					if (wasInside)
+						outStates.push_back({ &ns, NotifyStatePhase::End, 1.0f });
+					if (isInside)
+						outStates.push_back({ &ns, NotifyStatePhase::Begin, std::clamp((currTime - startT) / span, 0.0f, 1.0f) });
+				}
+			}
 		}
 	}
 }

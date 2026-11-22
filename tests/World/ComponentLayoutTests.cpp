@@ -119,6 +119,11 @@ namespace
 		{ "World::BuoyancyComponent",               32 },
 		{ "World::VehicleComponent",                64 },
 		{ "World::RagdollComponent",                48 },
+		{ "World::MorphTargetComponent",            64 },
+		{ "World::BoneSocketAttachmentComponent",   64 },
+		{ "World::SpringBoneComponent",             64 },
+		{ "World::AimIkComponent",                  64 },
+		{ "World::SequencerComponent",              64 },
 		{ "World::SoftBodyComponent",               48 },
 		{ "World::DestructibleComponent",           48 },
 	};
