@@ -15,6 +15,7 @@
 #include "World/WUI/WuiJson.h"
 
 #include <algorithm>
+#include <cctype>
 #include <functional>
 #include <cmath>
 #include <cstdlib>
@@ -255,18 +256,38 @@ namespace World::Ai
 			}
 		}
 
+		std::string ResolveComponentAlias(const std::string& name)
+		{
+			std::string lower = name;
+			for (char& ch : lower)
+				ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+
+			if (lower == "buoyancy" || lower == "buoyancycomponent")
+				return "BuoyancyComponent";
+			if (lower == "vehicle" || lower == "vehiclecomponent")
+				return "VehicleComponent";
+			if (lower == "ragdoll" || lower == "ragdollcomponent")
+				return "RagdollComponent";
+			if (lower == "softbody" || lower == "soft_body" || lower == "softbodycomponent")
+				return "SoftBodyComponent";
+			if (lower == "destructible" || lower == "destructiblecomponent")
+				return "DestructibleComponent";
+			return name;
+		}
+
 		const Schema::TypeSchema* FindSchema(Schema::SchemaRegistry& schemas, const std::string& name)
 		{
-			if (const auto* found = schemas.Find(name))
+			const std::string resolved = ResolveComponentAlias(name);
+			if (const auto* found = schemas.Find(resolved))
 				return found;
 			for (const auto* schema : schemas.List(Schema::TypeCategory::Component))
 			{
 				if (!schema)
 					continue;
-				if (schema->Id.Name == name || schema->DisplayName == name)
+				if (schema->Id.Name == resolved || schema->DisplayName == resolved)
 					return schema;
 				const size_t sep = schema->Id.Name.rfind("::");
-				if (sep != std::string::npos && schema->Id.Name.substr(sep + 2) == name)
+				if (sep != std::string::npos && schema->Id.Name.substr(sep + 2) == resolved)
 					return schema;
 			}
 			return nullptr;
@@ -1198,6 +1219,200 @@ namespace World::Ai
 						}
 					}
 				}
+				self.MarkDirty();
+				result = EntitySummary(*scene, static_cast<entt::entity>(entity)).Dump();
+				return true;
+			});
+
+		addWrite("scene.spawn_physics", "Create a 3D advanced physics entity ('Buoyancy', 'Vehicle', 'Ragdoll', 'SoftBody', 'Destructible') in one step.",
+			R"raw({"type":"object","properties":{"name":{"type":"string"},"type":{"type":"string","description":"Buoyancy, Vehicle, Ragdoll, SoftBody, or Destructible (Component suffix optional)"},"location":{"type":"string","description":"Position 'x,y,z'"},"scale":{"type":"string","description":"Dimensions or scale 'x,y,z'"},"mass":{"type":"string","description":"Rigid body or ragdoll mass in kg"},"fluid_density":{"type":"string"},"buoyancy_scale":{"type":"string"},"linear_drag":{"type":"string"},"angular_drag":{"type":"string"},"water_level_y":{"type":"string"},"flow_velocity":{"type":"string"},"wheelbase":{"type":"string"},"track_width":{"type":"string"},"wheel_radius":{"type":"string"},"suspension_rest_length":{"type":"string"},"suspension_frequency":{"type":"string"},"suspension_damping":{"type":"string"},"max_engine_torque":{"type":"string"},"max_brake_torque":{"type":"string"},"max_steer_angle":{"type":"string"},"drive_mode":{"type":"string"},"height":{"type":"string"},"shoulder_width":{"type":"string"},"swing_limit":{"type":"string"},"twist_limit":{"type":"string"},"pose_stiffness":{"type":"string"},"joint_damping":{"type":"string"},"preset":{"type":"string"},"state":{"type":"string"},"self_collision":{"type":"string"},"pelvis_impulse":{"type":"string"},"pressure":{"type":"string"},"edge_compliance":{"type":"string"},"bend_compliance":{"type":"string"},"vertex_mass":{"type":"string"},"linear_damping":{"type":"string"},"restitution":{"type":"string"},"friction":{"type":"string"},"wind_force":{"type":"string"},"shape":{"type":"string"},"grid_resolution":{"type":"string"},"solver_iterations":{"type":"string"},"pin_top_corners":{"type":"string"},"damage_threshold":{"type":"string"},"explosion_impulse":{"type":"string"},"debris_lifetime":{"type":"string"},"chunk_mass_scale":{"type":"string"},"inherit_velocity_scale":{"type":"string"},"fracture_radius":{"type":"string"},"fracture_seed":{"type":"string"},"chunk_count":{"type":"string"},"trigger_on_impact":{"type":"string"}},"required":["type"]})raw",
+			[](const std::map<std::string, std::string>& args, std::string& result, std::string& error)
+			{
+				auto& self = SceneAuthoring::Get();
+				if (!self.IsOpen()) { error = "no active level; call scene.open first"; return false; }
+
+				std::string type = Arg(args, "type");
+				for (char& ch : type)
+					ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+
+				const bool isBuoyancy = (type == "buoyancy" || type == "buoyancycomponent");
+				const bool isVehicle = (type == "vehicle" || type == "vehiclecomponent");
+				const bool isRagdoll = (type == "ragdoll" || type == "ragdollcomponent");
+				const bool isSoftBody = (type == "softbody" || type == "soft_body" || type == "softbodycomponent");
+				const bool isDestructible = (type == "destructible" || type == "destructiblecomponent");
+				if (!isBuoyancy && !isVehicle && !isRagdoll && !isSoftBody && !isDestructible)
+				{
+					error = "unknown physics type: '" + Arg(args, "type") + "' (expected Buoyancy, Vehicle, Ragdoll, SoftBody, or Destructible)";
+					return false;
+				}
+
+				glm::vec3 loc { 0.0f, 1.0f, 0.0f };
+				glm::vec3 scale { 1.0f, 1.0f, 1.0f };
+				const bool hasScale = !Arg(args, "scale").empty();
+				if (!Arg(args, "location").empty() && !ParseVec3(Arg(args, "location"), loc)) { error = "location must be 'x,y,z'"; return false; }
+				if (hasScale && !ParseVec3(Arg(args, "scale"), scale)) { error = "scale must be 'x,y,z'"; return false; }
+				scale = glm::max(scale, glm::vec3(0.05f));
+
+				auto tryParseFloat = [&](const char* key, float& target, float minVal, float maxVal)
+				{
+					const std::string raw = Arg(args, key);
+					if (raw.empty()) return;
+					try { target = std::clamp(std::stof(raw), minVal, maxVal); } catch (...) {}
+				};
+				auto parseBoolFlag = [](const std::string& raw, uint8_t fallback) -> uint8_t
+				{
+					if (raw.empty()) return fallback;
+					std::string lower = raw;
+					for (char& ch : lower)
+						ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+					if (lower == "true" || lower == "1" || lower == "yes" || lower == "on") return 1u;
+					if (lower == "false" || lower == "0" || lower == "no" || lower == "off") return 0u;
+					return fallback;
+				};
+
+				std::string name = Arg(args, "name");
+				if (name.empty())
+				{
+					if (isBuoyancy) name = "BuoyancyBody";
+					else if (isVehicle) name = "Vehicle";
+					else if (isRagdoll) name = "Ragdoll";
+					else if (isSoftBody) name = "SoftBody";
+					else name = "Destructible";
+				}
+
+				Scene* scene = self.GetScene();
+				Entity entity = scene->CreateEntityShell(name);
+				if (isBuoyancy)
+				{
+					entity.AddComponent<TransformComponent>(loc, glm::vec3(0.0f), scale);
+					auto& rb = entity.AddComponent<RigidBody3DComponent>();
+					rb.Type = RigidBody3DComponent::MotionType::Dynamic;
+					rb.Mass = 10.0f;
+					tryParseFloat("mass", rb.Mass, 0.01f, 100000.0f);
+					auto& bc = entity.AddComponent<BoxCollider3DComponent>();
+					bc.HalfExtents = glm::vec3(0.5f);
+
+					auto& buoyancy = entity.AddComponent<BuoyancyComponent>();
+					tryParseFloat("fluid_density", buoyancy.FluidDensity, 10.0f, 10000.0f);
+					tryParseFloat("buoyancy_scale", buoyancy.BuoyancyScale, 0.0f, 10.0f);
+					tryParseFloat("linear_drag", buoyancy.LinearDrag, 0.0f, 50.0f);
+					tryParseFloat("angular_drag", buoyancy.AngularDrag, 0.0f, 50.0f);
+					tryParseFloat("water_level_y", buoyancy.WaterLevelY, -10000.0f, 10000.0f);
+					if (!Arg(args, "flow_velocity").empty())
+						ParseVec3(Arg(args, "flow_velocity"), buoyancy.FlowVelocity);
+				}
+				else if (isVehicle)
+				{
+					entity.AddComponent<TransformComponent>(loc);
+					auto& rb = entity.AddComponent<RigidBody3DComponent>();
+					rb.Type = RigidBody3DComponent::MotionType::Dynamic;
+					rb.Mass = 1200.0f;
+					tryParseFloat("mass", rb.Mass, 1.0f, 100000.0f);
+					auto& bc = entity.AddComponent<BoxCollider3DComponent>();
+					bc.HalfExtents = hasScale ? (scale * 0.5f) : glm::vec3(0.9f, 0.45f, 2.1f);
+
+					auto& vehicle = entity.AddComponent<VehicleComponent>();
+					tryParseFloat("wheelbase", vehicle.Wheelbase, 0.5f, 20.0f);
+					tryParseFloat("track_width", vehicle.TrackWidth, 0.5f, 10.0f);
+					tryParseFloat("wheel_radius", vehicle.WheelRadius, 0.1f, 3.0f);
+					tryParseFloat("suspension_rest_length", vehicle.SuspensionRestLength, 0.05f, 2.0f);
+					tryParseFloat("suspension_frequency", vehicle.SuspensionFrequency, 0.5f, 10.0f);
+					tryParseFloat("suspension_damping", vehicle.SuspensionDamping, 0.1f, 2.0f);
+					tryParseFloat("max_engine_torque", vehicle.MaxEngineTorque, 0.0f, 10000.0f);
+					tryParseFloat("max_brake_torque", vehicle.MaxBrakeTorque, 0.0f, 20000.0f);
+					tryParseFloat("max_steer_angle", vehicle.MaxSteerAngleDeg, 5.0f, 60.0f);
+					std::string driveMode = Arg(args, "drive_mode");
+					for (char& ch : driveMode)
+						ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+					if (driveMode == "rwd" || driveMode == "1") vehicle.DriveMode = 1u;
+					else if (driveMode == "fwd" || driveMode == "2") vehicle.DriveMode = 2u;
+					else if (driveMode == "awd" || driveMode == "0") vehicle.DriveMode = 0u;
+				}
+				else if (isRagdoll)
+				{
+					entity.AddComponent<TransformComponent>(loc);
+					auto& ragdoll = entity.AddComponent<RagdollComponent>();
+					tryParseFloat("mass", ragdoll.TotalMass, 5.0f, 500.0f);
+					tryParseFloat("height", ragdoll.Height, 0.4f, 5.0f);
+					tryParseFloat("shoulder_width", ragdoll.ShoulderWidth, 0.15f, 2.0f);
+					tryParseFloat("swing_limit", ragdoll.SwingLimitDeg, 5.0f, 120.0f);
+					tryParseFloat("twist_limit", ragdoll.TwistLimitDeg, 5.0f, 90.0f);
+					tryParseFloat("pose_stiffness", ragdoll.PoseStiffness, 0.0f, 1000.0f);
+					tryParseFloat("joint_damping", ragdoll.JointDamping, 0.0f, 50.0f);
+					if (!Arg(args, "pelvis_impulse").empty())
+						ParseVec3(Arg(args, "pelvis_impulse"), ragdoll.PelvisImpulse);
+					std::string preset = Arg(args, "preset");
+					for (char& ch : preset)
+						ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+					if (preset == "quadruped" || preset == "1") ragdoll.Preset = 1u;
+					else if (preset == "chain" || preset == "articulatedchain" || preset == "2") ragdoll.Preset = 2u;
+					else if (preset == "humanoid" || preset == "0") ragdoll.Preset = 0u;
+					std::string state = Arg(args, "state");
+					for (char& ch : state)
+						ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+					if (state == "kinematic" || state == "inactive" || state == "0") ragdoll.State = 0u;
+					else if (state == "powered" || state == "poweredragdoll" || state == "2") ragdoll.State = 2u;
+					else if (state == "dynamic" || state == "dynamicragdoll" || state == "1") ragdoll.State = 1u;
+					ragdoll.SelfCollision = parseBoolFlag(Arg(args, "self_collision"), ragdoll.SelfCollision);
+				}
+				else if (isSoftBody)
+				{
+					entity.AddComponent<TransformComponent>(loc, glm::vec3(0.0f), scale);
+					auto& softBody = entity.AddComponent<SoftBodyComponent>();
+					tryParseFloat("pressure", softBody.Pressure, 0.0f, 50000.0f);
+					tryParseFloat("edge_compliance", softBody.EdgeCompliance, 0.0f, 1.0f);
+					tryParseFloat("bend_compliance", softBody.BendCompliance, 0.0f, 1.0f);
+					tryParseFloat("vertex_mass", softBody.VertexMass, 0.01f, 50.0f);
+					tryParseFloat("linear_drag", softBody.LinearDamping, 0.0f, 10.0f);
+					tryParseFloat("linear_damping", softBody.LinearDamping, 0.0f, 10.0f);
+					tryParseFloat("restitution", softBody.Restitution, 0.0f, 1.0f);
+					tryParseFloat("friction", softBody.Friction, 0.0f, 1.0f);
+					if (!Arg(args, "wind_force").empty())
+						ParseVec3(Arg(args, "wind_force"), softBody.WindForce);
+					std::string shape = Arg(args, "shape");
+					for (char& ch : shape)
+						ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+					if (shape == "cube" || shape == "lattice" || shape == "1") softBody.ShapePreset = 1u;
+					else if (shape == "cloth" || shape == "patch" || shape == "2") softBody.ShapePreset = 2u;
+					else if (shape == "sphere" || shape == "0") softBody.ShapePreset = 0u;
+					if (!Arg(args, "grid_resolution").empty())
+					{
+						try { softBody.GridResolution = static_cast<uint8_t>(std::clamp(std::stoi(Arg(args, "grid_resolution")), 3, 12)); } catch (...) {}
+					}
+					if (!Arg(args, "solver_iterations").empty())
+					{
+						try { softBody.SolverIterations = static_cast<uint8_t>(std::clamp(std::stoi(Arg(args, "solver_iterations")), 1, 20)); } catch (...) {}
+					}
+					softBody.PinTopCorners = parseBoolFlag(Arg(args, "pin_top_corners"), softBody.PinTopCorners);
+				}
+				else
+				{
+					entity.AddComponent<TransformComponent>(loc, glm::vec3(0.0f), scale);
+					auto& rb = entity.AddComponent<RigidBody3DComponent>();
+					rb.Type = RigidBody3DComponent::MotionType::Dynamic;
+					rb.Mass = 10.0f;
+					tryParseFloat("mass", rb.Mass, 0.01f, 100000.0f);
+					auto& bc = entity.AddComponent<BoxCollider3DComponent>();
+					bc.HalfExtents = glm::vec3(0.5f);
+
+					auto& destructible = entity.AddComponent<DestructibleComponent>();
+					tryParseFloat("damage_threshold", destructible.DamageThreshold, 0.1f, 10000.0f);
+					tryParseFloat("explosion_impulse", destructible.ExplosionImpulse, 0.0f, 500.0f);
+					tryParseFloat("debris_lifetime", destructible.DebrisLifetime, 0.0f, 300.0f);
+					tryParseFloat("chunk_mass_scale", destructible.ChunkMassScale, 0.1f, 10.0f);
+					tryParseFloat("inherit_velocity_scale", destructible.InheritVelocityScale, 0.0f, 2.0f);
+					tryParseFloat("fracture_radius", destructible.FractureRadius, 0.1f, 50.0f);
+					if (!Arg(args, "fracture_seed").empty())
+					{
+						try { destructible.FractureSeed = static_cast<uint32_t>(std::stoul(Arg(args, "fracture_seed"))); } catch (...) {}
+					}
+					if (!Arg(args, "chunk_count").empty())
+					{
+						try { destructible.ChunkCount = static_cast<uint8_t>(std::clamp(std::stoi(Arg(args, "chunk_count")), 4, 32)); } catch (...) {}
+					}
+					destructible.TriggerOnImpact = parseBoolFlag(Arg(args, "trigger_on_impact"), destructible.TriggerOnImpact);
+				}
+
 				self.MarkDirty();
 				result = EntitySummary(*scene, static_cast<entt::entity>(entity)).Dump();
 				return true;

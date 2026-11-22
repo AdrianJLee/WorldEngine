@@ -1,5 +1,6 @@
 #include "wldpch.h"
 #include "World/Physics/PhysicsQuery.h"
+#include "World/Physics/Physics3D.h"
 #include "World/Scene/Scene.h"
 #include "box2d/box2d.h"
 #include "World/Physics/PhysicsSettings.h"
@@ -12,6 +13,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <unordered_set>
 #include <vector>
 
 namespace World::Physics
@@ -241,13 +243,17 @@ namespace World::Physics
 			float HalfHeight = 0.5f;
 		};
 
-		std::vector<ColliderInfo> CollectColliders(Scene& scene, uint32_t layerMask)
+		std::vector<ColliderInfo> CollectColliders(Scene& scene, uint32_t layerMask, bool skipJoltManagedBodies = false)
 		{
 			std::vector<ColliderInfo> colliders;
 			const auto& reg = static_cast<const Scene&>(scene).GetRegistry();
+			const Physics3DWorld* phys3d = scene.GetPhysics3DWorld();
+			const bool skipAll3DViews = skipJoltManagedBodies && phys3d != nullptr && phys3d->HasAll3DCollidersInBVH();
 
+			if (!skipAll3DViews)
 			for (auto entity : reg.view<BoxCollider3DComponent>())
 			{
+				if (skipJoltManagedBodies && reg.all_of<RigidBody3DComponent>(entity)) continue;
 				uint32_t layer = GetEntityLayer(reg, entity);
 				if ((layer & layerMask) == 0) continue;
 				const auto& box = reg.get<BoxCollider3DComponent>(entity);
@@ -264,8 +270,10 @@ namespace World::Physics
 				colliders.push_back(info);
 			}
 
+			if (!skipAll3DViews)
 			for (auto entity : reg.view<SphereCollider3DComponent>())
 			{
+				if (skipJoltManagedBodies && reg.all_of<RigidBody3DComponent>(entity)) continue;
 				uint32_t layer = GetEntityLayer(reg, entity);
 				if ((layer & layerMask) == 0) continue;
 				const auto& sphere = reg.get<SphereCollider3DComponent>(entity);
@@ -282,8 +290,10 @@ namespace World::Physics
 				colliders.push_back(info);
 			}
 
+			if (!skipAll3DViews)
 			for (auto entity : reg.view<CapsuleCollider3DComponent>())
 			{
+				if (skipJoltManagedBodies && reg.all_of<RigidBody3DComponent>(entity)) continue;
 				uint32_t layer = GetEntityLayer(reg, entity);
 				if ((layer & layerMask) == 0) continue;
 				const auto& cap = reg.get<CapsuleCollider3DComponent>(entity);
@@ -431,12 +441,32 @@ namespace World::Physics
 			return RaycastHit {};
 
 		glm::vec3 normDir = direction / dirLen;
-		auto colliders = CollectColliders(scene, layerMask);
+		const Physics3DWorld* phys3d = scene.GetPhysics3DWorld();
+		const bool useJoltBvh = (phys3d != nullptr && phys3d->IsStarted());
 
 		RaycastHit bestHit;
 		bestHit.Distance = maxDistance + 1.0f;
 
+		if (useJoltBvh)
+		{
+			entt::entity bvhEntity = entt::null;
+			glm::vec3 bvhPoint(0.0f);
+			glm::vec3 bvhNormal(0.0f, 1.0f, 0.0f);
+			float bvhDist = 0.0f;
+			if (phys3d->RaycastBVH(origin, normDir, maxDistance, layerMask, &bvhEntity, &bvhPoint, &bvhNormal, &bvhDist))
+			{
+				bestHit.Hit = true;
+				bestHit.Entity = bvhEntity;
+				bestHit.Point = bvhPoint;
+				bestHit.Normal = bvhNormal;
+				bestHit.Distance = bvhDist;
+			}
+		}
+
+		auto colliders = CollectColliders(scene, layerMask, useJoltBvh);
+
 		const auto& reg = static_cast<const Scene&>(scene).GetRegistry();
+		if (!useJoltBvh || phys3d->GetTerrainHeightFieldCount() == 0)
 		for (auto entity : reg.view<TransformComponent, TerrainComponent>())
 		{
 			uint32_t layer = GetEntityLayer(reg, entity);
@@ -636,10 +666,29 @@ namespace World::Physics
 			return ShapeCastHit {};
 
 		glm::vec3 normDir = direction / dirLen;
-		auto colliders = CollectColliders(scene, layerMask);
+		const Physics3DWorld* phys3d = scene.GetPhysics3DWorld();
+		const bool useJoltBvh = (phys3d != nullptr && phys3d->IsStarted());
 
 		ShapeCastHit bestHit;
 		bestHit.Distance = maxDistance + 1.0f;
+
+		if (useJoltBvh)
+		{
+			entt::entity bvhEntity = entt::null;
+			glm::vec3 bvhPoint(0.0f), bvhNormal(0.0f, 1.0f, 0.0f);
+			float bvhDist = 0.0f, bvhPen = 0.0f;
+			if (phys3d->SphereCastBVH(origin, radius, normDir, maxDistance, layerMask, &bvhEntity, &bvhPoint, &bvhNormal, &bvhDist, &bvhPen))
+			{
+				bestHit.Hit = true;
+				bestHit.Entity = bvhEntity;
+				bestHit.Point = bvhPoint;
+				bestHit.Normal = bvhNormal;
+				bestHit.Distance = bvhDist;
+				bestHit.PenetrationDepth = bvhPen;
+			}
+		}
+
+		auto colliders = CollectColliders(scene, layerMask, useJoltBvh);
 
 		for (const auto& col : colliders)
 		{
@@ -720,13 +769,73 @@ namespace World::Physics
 	ShapeCastHit PhysicsQuerySystem::CapsuleCast(Scene& scene, const glm::vec3& origin, float radius, float halfHeight,
 	                                            const glm::vec3& direction, float maxDistance, uint32_t layerMask)
 	{
-		// A capsule sweep is represented by swept spheres along the capsule spine
+		ShapeCastHit bestHit;
+		bestHit.Distance = maxDistance + 1.0f;
+
+		const float dirLen = glm::length(direction);
+		if (dirLen < 1e-6f || maxDistance <= 0.0f)
+			return ShapeCastHit {};
+
+		const Physics3DWorld* phys3d = scene.GetPhysics3DWorld();
+		const bool useJoltBvh = (phys3d != nullptr && phys3d->IsStarted());
+		if (useJoltBvh)
+		{
+			entt::entity bvhEntity = entt::null;
+			glm::vec3 bvhPoint(0.0f), bvhNormal(0.0f, 1.0f, 0.0f);
+			float bvhDist = 0.0f, bvhPen = 0.0f;
+			if (phys3d->CapsuleCastBVH(origin, radius, halfHeight, direction / dirLen, maxDistance, layerMask, &bvhEntity, &bvhPoint, &bvhNormal, &bvhDist, &bvhPen))
+			{
+				bestHit.Hit = true;
+				bestHit.Entity = bvhEntity;
+				bestHit.Point = bvhPoint;
+				bestHit.Normal = bvhNormal;
+				bestHit.Distance = bvhDist;
+				bestHit.PenetrationDepth = bvhPen;
+			}
+			auto nonJolt = CollectColliders(scene, layerMask, true);
+			if (!nonJolt.empty())
+			{
+				const glm::vec3 normDir = direction / dirLen;
+				const glm::vec3 origins[3] = {
+					origin,
+					origin - glm::vec3(0.0f, halfHeight, 0.0f),
+					origin + glm::vec3(0.0f, halfHeight, 0.0f)
+				};
+				for (const glm::vec3& sampleOrigin : origins)
+				{
+					for (const auto& col : nonJolt)
+					{
+						float dist = 0.0f;
+						glm::vec3 normal(0.0f, 1.0f, 0.0f);
+						glm::vec3 hitPoint(0.0f);
+						bool hit = false;
+						float penetration = 0.0f;
+						if (col.Type == ColliderType::Box)
+							hit = IntersectRayRoundedBox(sampleOrigin, normDir, col.Center, col.HalfExtents, col.Orientation, radius, maxDistance, dist, normal, hitPoint);
+						else if (col.Type == ColliderType::Sphere)
+							hit = IntersectRaySphere(sampleOrigin, normDir, col.Center, col.Radius + radius, maxDistance, dist, normal, hitPoint);
+						else if (col.Type == ColliderType::Capsule)
+							hit = IntersectRayCapsule(sampleOrigin, normDir, col.Center, col.Radius + radius, col.HalfHeight, col.Orientation, maxDistance, dist, normal, hitPoint);
+						if (hit && dist < bestHit.Distance)
+						{
+							bestHit.Entity = col.Entity;
+							bestHit.Point = hitPoint;
+							bestHit.Normal = normal;
+							bestHit.Distance = dist;
+							bestHit.PenetrationDepth = penetration;
+							bestHit.Hit = true;
+						}
+					}
+				}
+			}
+			if (!bestHit.Hit) { bestHit.Distance = 0.0f; bestHit.Entity = entt::null; }
+			return bestHit;
+		}
+
+		// Edit-mode fallback: swept spheres along the capsule spine
 		ShapeCastHit hitCenter = SphereCast(scene, origin, radius, direction, maxDistance, layerMask);
 		ShapeCastHit hitBottom = SphereCast(scene, origin - glm::vec3(0.0f, halfHeight, 0.0f), radius, direction, maxDistance, layerMask);
 		ShapeCastHit hitTop    = SphereCast(scene, origin + glm::vec3(0.0f, halfHeight, 0.0f), radius, direction, maxDistance, layerMask);
-
-		ShapeCastHit bestHit;
-		bestHit.Distance = maxDistance + 1.0f;
 
 		const ShapeCastHit* candidates[] = { &hitCenter, &hitBottom, &hitTop };
 		for (const auto* c : candidates)
@@ -753,10 +862,29 @@ namespace World::Physics
 			return ShapeCastHit {};
 
 		glm::vec3 normDir = direction / dirLen;
-		auto colliders = CollectColliders(scene, layerMask);
+		const Physics3DWorld* phys3d = scene.GetPhysics3DWorld();
+		const bool useJoltBvh = (phys3d != nullptr && phys3d->IsStarted());
 
 		ShapeCastHit bestHit;
 		bestHit.Distance = maxDistance + 1.0f;
+
+		if (useJoltBvh)
+		{
+			entt::entity bvhEntity = entt::null;
+			glm::vec3 bvhPoint(0.0f), bvhNormal(0.0f, 1.0f, 0.0f);
+			float bvhDist = 0.0f, bvhPen = 0.0f;
+			if (phys3d->BoxCastBVH(origin, halfExtents, normDir, maxDistance, layerMask, &bvhEntity, &bvhPoint, &bvhNormal, &bvhDist, &bvhPen))
+			{
+				bestHit.Hit = true;
+				bestHit.Entity = bvhEntity;
+				bestHit.Point = bvhPoint;
+				bestHit.Normal = bvhNormal;
+				bestHit.Distance = bvhDist;
+				bestHit.PenetrationDepth = bvhPen;
+			}
+		}
+
+		auto colliders = CollectColliders(scene, layerMask, useJoltBvh);
 
 		for (const auto& col : colliders)
 		{
@@ -822,7 +950,11 @@ namespace World::Physics
 	                                                           uint32_t layerMask)
 	{
 		std::vector<entt::entity> results;
-		auto colliders = CollectColliders(scene, layerMask);
+		const Physics3DWorld* phys3d = scene.GetPhysics3DWorld();
+		const bool useJoltBvh = (phys3d != nullptr && phys3d->IsStarted());
+		if (useJoltBvh)
+			phys3d->OverlapSphereBVH(center, radius, layerMask, results);
+		auto colliders = CollectColliders(scene, layerMask, useJoltBvh);
 
 		for (const auto& col : colliders)
 		{
@@ -868,7 +1000,11 @@ namespace World::Physics
 	                                                        uint32_t layerMask)
 	{
 		std::vector<entt::entity> results;
-		auto colliders = CollectColliders(scene, layerMask);
+		const Physics3DWorld* phys3d = scene.GetPhysics3DWorld();
+		const bool useJoltBvh = (phys3d != nullptr && phys3d->IsStarted());
+		if (useJoltBvh)
+			phys3d->OverlapBoxBVH(center, halfExtents, layerMask, results);
+		auto colliders = CollectColliders(scene, layerMask, useJoltBvh);
 
 		for (const auto& col : colliders)
 		{

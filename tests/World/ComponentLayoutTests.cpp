@@ -73,7 +73,7 @@ namespace
 		{ "World::BoxCollider3DComponent",       24 },
 		{ "World::SphereCollider3DComponent",    16 },
 		{ "World::CapsuleCollider3DComponent",   20 },
-		{ "World::JointComponent",               56 },
+		{ "World::JointComponent",               64 },
 		{ "World::MeshCollider3DComponent",      24 },
 		{ "World::PartitionVolumeComponent",     24 },
 		{ "World::LevelEntityComponent",          4 },
@@ -116,6 +116,11 @@ namespace
 		{ "World::ReflectionProbeComponent",        64 },
 		{ "World::AreaLightComponent",              48 },
 		{ "World::VolumetricFogComponent",          64 },
+		{ "World::BuoyancyComponent",               32 },
+		{ "World::VehicleComponent",                64 },
+		{ "World::RagdollComponent",                48 },
+		{ "World::SoftBodyComponent",               48 },
+		{ "World::DestructibleComponent",           48 },
 	};
 
 

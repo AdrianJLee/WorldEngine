@@ -212,6 +212,13 @@ namespace World
 			[this] { return m_Physics.Gravity == physicsDefaults.Gravity; },
 			[this] { m_Physics.Gravity = physicsDefaults.Gravity; return true; });
 
+		addBool("physics.multithreaded", "Physics", "Multithreaded Physics",
+			"Multithreaded Physics\nDispatch Jolt broadphase, narrowphase, and constraint solver jobs across engine worker threads.\nDefault: off (project.we.yaml). Takes effect on the next physics step.",
+			[this] { return BoolText(m_Physics.Multithreaded); },
+			[this](const std::string& value, std::string*) { m_Physics.Multithreaded = value == "true"; return true; },
+			[this] { return m_Physics.Multithreaded == physicsDefaults.Multithreaded; },
+			[this] { m_Physics.Multithreaded = physicsDefaults.Multithreaded; return true; });
+
 		addEnum("streaming.cell_size", "Streaming", SettingApply::Immediate, "Default Cell Size",
 			"Default chunk size\nDefault world-partition chunk edge length in meters.\n"
 			"Dense city/interior: 16m/32m; open world: 64m/128m; huge plains: 256m.",

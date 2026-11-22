@@ -93,6 +93,11 @@ const TypeSchema& WeSchemaOf_LightingSettingsComponent();
 const TypeSchema& WeSchemaOf_ReflectionProbeComponent();
 const TypeSchema& WeSchemaOf_AreaLightComponent();
 const TypeSchema& WeSchemaOf_VolumetricFogComponent();
+const TypeSchema& WeSchemaOf_BuoyancyComponent();
+const TypeSchema& WeSchemaOf_VehicleComponent();
+const TypeSchema& WeSchemaOf_RagdollComponent();
+const TypeSchema& WeSchemaOf_SoftBodyComponent();
+const TypeSchema& WeSchemaOf_DestructibleComponent();
 const TypeSchema& WeSchemaOf_UUID();
 const TypeSchema& WeSchemaOf_CameraSettings();
 const EnumSchema& WeEnumSchemaOf_PrimitiveShape();
@@ -8621,6 +8626,36 @@ struct GeneratedAccess<World::JointComponent>
         World::JointComponent* self = static_cast<World::JointComponent*>(instance);
         self->EnableCollision = static_cast<decltype(self->EnableCollision)>(std::get<bool>(value));
     }
+    static Value Get_EnableMotor(const void* instance)
+    {
+        const World::JointComponent* self = static_cast<const World::JointComponent*>(instance);
+        return Value(static_cast<bool>(self->EnableMotor));
+    }
+    static void Set_EnableMotor(void* instance, const Value& value)
+    {
+        World::JointComponent* self = static_cast<World::JointComponent*>(instance);
+        self->EnableMotor = static_cast<decltype(self->EnableMotor)>(std::get<bool>(value));
+    }
+    static Value Get_MotorTargetVelocity(const void* instance)
+    {
+        const World::JointComponent* self = static_cast<const World::JointComponent*>(instance);
+        return Value(self->MotorTargetVelocity);
+    }
+    static void Set_MotorTargetVelocity(void* instance, const Value& value)
+    {
+        World::JointComponent* self = static_cast<World::JointComponent*>(instance);
+        self->MotorTargetVelocity = std::get<float>(value);
+    }
+    static Value Get_MotorMaxForce(const void* instance)
+    {
+        const World::JointComponent* self = static_cast<const World::JointComponent*>(instance);
+        return Value(self->MotorMaxForce);
+    }
+    static void Set_MotorMaxForce(void* instance, const Value& value)
+    {
+        World::JointComponent* self = static_cast<World::JointComponent*>(instance);
+        self->MotorMaxForce = std::get<float>(value);
+    }
     static const FieldSchema& Field_Connected()
     {
         static const FieldSchema schema = {
@@ -8652,7 +8687,7 @@ struct GeneratedAccess<World::JointComponent>
             nullptr,
             &GetEnum_Type,
             nullptr,
-            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Fixed = rigid weld, Distance = keep a distance range, Hinge = rotation around Axis only.", false, "", {  }, "", std::nullopt },
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Fixed = weld, Distance = distance range, Hinge = 1D revolute, Slider = 1D prismatic, Cone = cone limit, SwingTwist = anatomical ragdoll cone+twist, SixDOF = 6-DOF constraint.", false, "", {  }, "", std::nullopt },
             Value(static_cast<int64_t>(0)),
         };
         return schema;
@@ -8706,7 +8741,7 @@ struct GeneratedAccess<World::JointComponent>
             nullptr,
             nullptr,
             nullptr,
-            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Hinge rotation axis in this entity's local space (ignored by Fixed and Distance).", false, "", {  }, "", std::nullopt },
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Primary rotation or sliding axis in this entity's local space.", false, "", {  }, "", std::nullopt },
             Value(glm::vec3(0.0f)),
         };
         return schema;
@@ -8724,7 +8759,7 @@ struct GeneratedAccess<World::JointComponent>
             nullptr,
             nullptr,
             nullptr,
-            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Distance joints: minimum allowed separation; negative = derived from the anchors at start.", false, "", {  }, "", std::nullopt },
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Distance/Slider: min separation (m); Hinge/Cone/SwingTwist/SixDOF: min angle or swing cone half-angle (deg).", false, "", {  }, "", std::nullopt },
             Value(0.0f),
         };
         return schema;
@@ -8742,7 +8777,7 @@ struct GeneratedAccess<World::JointComponent>
             nullptr,
             nullptr,
             nullptr,
-            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Distance joints: maximum allowed separation; negative = derived from the anchors at start.", false, "", {  }, "", std::nullopt },
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Distance/Slider: max separation (m); Hinge/Cone/SwingTwist/SixDOF: max angle or twist half-angle (deg).", false, "", {  }, "", std::nullopt },
             Value(0.0f),
         };
         return schema;
@@ -8762,6 +8797,60 @@ struct GeneratedAccess<World::JointComponent>
             nullptr,
             FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Allow the two connected bodies to collide with each other (off by default).", false, "", {  }, "", std::nullopt },
             Value(false),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_EnableMotor()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xA840D00EF6BA6EAEull },
+            "EnableMotor",
+            Kind::Bool,
+            &Get_EnableMotor,
+            &Set_EnableMotor,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Enable powered angular or linear motor drive on Hinge, Slider, SwingTwist, or SixDOF joints.", false, "", {  }, "", std::nullopt },
+            Value(false),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_MotorTargetVelocity()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x42F723CFA75B1485ull },
+            "MotorTargetVelocity",
+            Kind::Float,
+            &Get_MotorTargetVelocity,
+            &Set_MotorTargetVelocity,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Target motor angular velocity (rad/s) for Hinge/SwingTwist/SixDOF or linear velocity (m/s) for Slider.", false, "", {  }, "", std::nullopt },
+            Value(0.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_MotorMaxForce()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4CB73ABBA92A3006ull },
+            "MotorMaxForce",
+            Kind::Float,
+            &Get_MotorMaxForce,
+            &Set_MotorMaxForce,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(0.000000f), std::optional<float>(1000000.000000f), false, false, "Maximum motor torque (N*m) or linear force (N) applied to reach target velocity.", false, "", {  }, "", std::nullopt },
+            Value(100.0f),
         };
         return schema;
     }
@@ -8787,10 +8876,13 @@ struct GeneratedAccess<World::JointComponent>
                 Field_MinDistance(),
                 Field_MaxDistance(),
                 Field_EnableCollision(),
+                Field_EnableMotor(),
+                Field_MotorTargetVelocity(),
+                Field_MotorMaxForce(),
             },
             &StorageBindingOf(),
             "Physics/3D",
-            "Constraint between this entity and another body. Fixed welds the two frames, Distance keeps them within a range, Hinge allows rotation around Axis only.",
+            "Constraint between this entity and another body. Supports Fixed, Distance, Hinge, Slider, Cone, SwingTwist, and SixDOF with optional motor drive.",
             false,
             false,
         };
@@ -19909,6 +20001,1973 @@ struct GeneratedAccess<World::VolumetricFogComponent>
 };
 
 template <>
+struct GeneratedAccess<World::BuoyancyComponent>
+{
+    static Value Get_FlowVelocity(const void* instance)
+    {
+        const World::BuoyancyComponent* self = static_cast<const World::BuoyancyComponent*>(instance);
+        return Value(self->FlowVelocity);
+    }
+    static void Set_FlowVelocity(void* instance, const Value& value)
+    {
+        World::BuoyancyComponent* self = static_cast<World::BuoyancyComponent*>(instance);
+        self->FlowVelocity = std::get<glm::vec3>(value);
+    }
+    static Value Get_FluidDensity(const void* instance)
+    {
+        const World::BuoyancyComponent* self = static_cast<const World::BuoyancyComponent*>(instance);
+        return Value(self->FluidDensity);
+    }
+    static void Set_FluidDensity(void* instance, const Value& value)
+    {
+        World::BuoyancyComponent* self = static_cast<World::BuoyancyComponent*>(instance);
+        self->FluidDensity = std::get<float>(value);
+    }
+    static Value Get_BuoyancyScale(const void* instance)
+    {
+        const World::BuoyancyComponent* self = static_cast<const World::BuoyancyComponent*>(instance);
+        return Value(self->BuoyancyScale);
+    }
+    static void Set_BuoyancyScale(void* instance, const Value& value)
+    {
+        World::BuoyancyComponent* self = static_cast<World::BuoyancyComponent*>(instance);
+        self->BuoyancyScale = std::get<float>(value);
+    }
+    static Value Get_LinearDrag(const void* instance)
+    {
+        const World::BuoyancyComponent* self = static_cast<const World::BuoyancyComponent*>(instance);
+        return Value(self->LinearDrag);
+    }
+    static void Set_LinearDrag(void* instance, const Value& value)
+    {
+        World::BuoyancyComponent* self = static_cast<World::BuoyancyComponent*>(instance);
+        self->LinearDrag = std::get<float>(value);
+    }
+    static Value Get_AngularDrag(const void* instance)
+    {
+        const World::BuoyancyComponent* self = static_cast<const World::BuoyancyComponent*>(instance);
+        return Value(self->AngularDrag);
+    }
+    static void Set_AngularDrag(void* instance, const Value& value)
+    {
+        World::BuoyancyComponent* self = static_cast<World::BuoyancyComponent*>(instance);
+        self->AngularDrag = std::get<float>(value);
+    }
+    static Value Get_WaterLevelY(const void* instance)
+    {
+        const World::BuoyancyComponent* self = static_cast<const World::BuoyancyComponent*>(instance);
+        return Value(self->WaterLevelY);
+    }
+    static void Set_WaterLevelY(void* instance, const Value& value)
+    {
+        World::BuoyancyComponent* self = static_cast<World::BuoyancyComponent*>(instance);
+        self->WaterLevelY = std::get<float>(value);
+    }
+    static const FieldSchema& Field_FlowVelocity()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x9B533D0E956D0661ull },
+            "FlowVelocity",
+            Kind::Vec3,
+            &Get_FlowVelocity,
+            &Set_FlowVelocity,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Hydrodynamics", std::nullopt, std::nullopt, false, false, "Ambient water current velocity vector (m/s) pushing submerged rigid bodies.", false, "", {  }, "", std::nullopt },
+            Value(glm::vec3(0.0f)),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_FluidDensity()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xEF65A2CFF396F4A2ull },
+            "FluidDensity",
+            Kind::Float,
+            &Get_FluidDensity,
+            &Set_FluidDensity,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Fluid", std::optional<float>(10.000000f), std::optional<float>(10000.000000f), false, false, "Fluid density in kg/m^3 (fresh water = 1000, sea water = 1025, mud = 1500).", false, "", {  }, "", std::nullopt },
+            Value(1000.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_BuoyancyScale()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xCC6219396B5AD61Eull },
+            "BuoyancyScale",
+            Kind::Float,
+            &Get_BuoyancyScale,
+            &Set_BuoyancyScale,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Fluid", std::optional<float>(0.000000f), std::optional<float>(10.000000f), false, false, "Archimedes buoyancy ratio (>1 floats above surface, <1 sinks).", false, "", {  }, "", std::nullopt },
+            Value(1.2f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_LinearDrag()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xA585393D1FE207E5ull },
+            "LinearDrag",
+            Kind::Float,
+            &Get_LinearDrag,
+            &Set_LinearDrag,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Hydrodynamics", std::optional<float>(0.000000f), std::optional<float>(50.000000f), false, false, "Hydrodynamic linear velocity damping applied while submerged.", false, "", {  }, "", std::nullopt },
+            Value(3.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_AngularDrag()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x83200A81F65FF01Eull },
+            "AngularDrag",
+            Kind::Float,
+            &Get_AngularDrag,
+            &Set_AngularDrag,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Hydrodynamics", std::optional<float>(0.000000f), std::optional<float>(50.000000f), false, false, "Hydrodynamic angular velocity damping applied while submerged.", false, "", {  }, "", std::nullopt },
+            Value(1.5f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_WaterLevelY()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x719431D81F721D58ull },
+            "WaterLevelY",
+            Kind::Float,
+            &Get_WaterLevelY,
+            &Set_WaterLevelY,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Fluid", std::nullopt, std::nullopt, false, false, "Reference water plane elevation Y (m) used when no WaterBodyComponent volume encloses the entity.", false, "", {  }, "", std::nullopt },
+            Value(0.0f),
+        };
+        return schema;
+    }
+    static const StorageBinding& StorageBindingOf()
+    {
+        static const StorageBinding binding = MakeComponentStorage<World::BuoyancyComponent>();
+        return binding;
+    }
+    static const TypeSchema& WeSchema()
+    {
+        static const TypeSchema schema = {
+            TypeId{ "World::BuoyancyComponent" },
+            "BuoyancyComponent",
+            WE_SCHEMA_ABI_VERSION,
+            sizeof(World::BuoyancyComponent),
+            TypeCategory::Component,
+            {
+                Field_FlowVelocity(),
+                Field_FluidDensity(),
+                Field_BuoyancyScale(),
+                Field_LinearDrag(),
+                Field_AngularDrag(),
+                Field_WaterLevelY(),
+            },
+            &StorageBindingOf(),
+            "Physics/3D",
+            "3D Archimedes submerged volume buoyancy and hydrodynamic drag interacting with WaterBody Gerstner waves or local water level.",
+            false,
+            false,
+        };
+        return schema;
+    }
+};
+
+template <>
+struct GeneratedAccess<World::VehicleComponent>
+{
+    static Value Get_Wheelbase(const void* instance)
+    {
+        const World::VehicleComponent* self = static_cast<const World::VehicleComponent*>(instance);
+        return Value(self->Wheelbase);
+    }
+    static void Set_Wheelbase(void* instance, const Value& value)
+    {
+        World::VehicleComponent* self = static_cast<World::VehicleComponent*>(instance);
+        self->Wheelbase = std::get<float>(value);
+    }
+    static Value Get_TrackWidth(const void* instance)
+    {
+        const World::VehicleComponent* self = static_cast<const World::VehicleComponent*>(instance);
+        return Value(self->TrackWidth);
+    }
+    static void Set_TrackWidth(void* instance, const Value& value)
+    {
+        World::VehicleComponent* self = static_cast<World::VehicleComponent*>(instance);
+        self->TrackWidth = std::get<float>(value);
+    }
+    static Value Get_WheelRadius(const void* instance)
+    {
+        const World::VehicleComponent* self = static_cast<const World::VehicleComponent*>(instance);
+        return Value(self->WheelRadius);
+    }
+    static void Set_WheelRadius(void* instance, const Value& value)
+    {
+        World::VehicleComponent* self = static_cast<World::VehicleComponent*>(instance);
+        self->WheelRadius = std::get<float>(value);
+    }
+    static Value Get_SuspensionRestLength(const void* instance)
+    {
+        const World::VehicleComponent* self = static_cast<const World::VehicleComponent*>(instance);
+        return Value(self->SuspensionRestLength);
+    }
+    static void Set_SuspensionRestLength(void* instance, const Value& value)
+    {
+        World::VehicleComponent* self = static_cast<World::VehicleComponent*>(instance);
+        self->SuspensionRestLength = std::get<float>(value);
+    }
+    static Value Get_SuspensionFrequency(const void* instance)
+    {
+        const World::VehicleComponent* self = static_cast<const World::VehicleComponent*>(instance);
+        return Value(self->SuspensionFrequency);
+    }
+    static void Set_SuspensionFrequency(void* instance, const Value& value)
+    {
+        World::VehicleComponent* self = static_cast<World::VehicleComponent*>(instance);
+        self->SuspensionFrequency = std::get<float>(value);
+    }
+    static Value Get_SuspensionDamping(const void* instance)
+    {
+        const World::VehicleComponent* self = static_cast<const World::VehicleComponent*>(instance);
+        return Value(self->SuspensionDamping);
+    }
+    static void Set_SuspensionDamping(void* instance, const Value& value)
+    {
+        World::VehicleComponent* self = static_cast<World::VehicleComponent*>(instance);
+        self->SuspensionDamping = std::get<float>(value);
+    }
+    static Value Get_MaxEngineTorque(const void* instance)
+    {
+        const World::VehicleComponent* self = static_cast<const World::VehicleComponent*>(instance);
+        return Value(self->MaxEngineTorque);
+    }
+    static void Set_MaxEngineTorque(void* instance, const Value& value)
+    {
+        World::VehicleComponent* self = static_cast<World::VehicleComponent*>(instance);
+        self->MaxEngineTorque = std::get<float>(value);
+    }
+    static Value Get_MaxBrakeTorque(const void* instance)
+    {
+        const World::VehicleComponent* self = static_cast<const World::VehicleComponent*>(instance);
+        return Value(self->MaxBrakeTorque);
+    }
+    static void Set_MaxBrakeTorque(void* instance, const Value& value)
+    {
+        World::VehicleComponent* self = static_cast<World::VehicleComponent*>(instance);
+        self->MaxBrakeTorque = std::get<float>(value);
+    }
+    static Value Get_MaxSteerAngleDeg(const void* instance)
+    {
+        const World::VehicleComponent* self = static_cast<const World::VehicleComponent*>(instance);
+        return Value(self->MaxSteerAngleDeg);
+    }
+    static void Set_MaxSteerAngleDeg(void* instance, const Value& value)
+    {
+        World::VehicleComponent* self = static_cast<World::VehicleComponent*>(instance);
+        self->MaxSteerAngleDeg = std::get<float>(value);
+    }
+    static Value Get_TireLateralGrip(const void* instance)
+    {
+        const World::VehicleComponent* self = static_cast<const World::VehicleComponent*>(instance);
+        return Value(self->TireLateralGrip);
+    }
+    static void Set_TireLateralGrip(void* instance, const Value& value)
+    {
+        World::VehicleComponent* self = static_cast<World::VehicleComponent*>(instance);
+        self->TireLateralGrip = std::get<float>(value);
+    }
+    static Value Get_TireLongitudinalGrip(const void* instance)
+    {
+        const World::VehicleComponent* self = static_cast<const World::VehicleComponent*>(instance);
+        return Value(self->TireLongitudinalGrip);
+    }
+    static void Set_TireLongitudinalGrip(void* instance, const Value& value)
+    {
+        World::VehicleComponent* self = static_cast<World::VehicleComponent*>(instance);
+        self->TireLongitudinalGrip = std::get<float>(value);
+    }
+    static Value Get_ThrottleInput(const void* instance)
+    {
+        const World::VehicleComponent* self = static_cast<const World::VehicleComponent*>(instance);
+        return Value(self->ThrottleInput);
+    }
+    static void Set_ThrottleInput(void* instance, const Value& value)
+    {
+        World::VehicleComponent* self = static_cast<World::VehicleComponent*>(instance);
+        self->ThrottleInput = std::get<float>(value);
+    }
+    static Value Get_SteerInput(const void* instance)
+    {
+        const World::VehicleComponent* self = static_cast<const World::VehicleComponent*>(instance);
+        return Value(self->SteerInput);
+    }
+    static void Set_SteerInput(void* instance, const Value& value)
+    {
+        World::VehicleComponent* self = static_cast<World::VehicleComponent*>(instance);
+        self->SteerInput = std::get<float>(value);
+    }
+    static Value Get_BrakeInput(const void* instance)
+    {
+        const World::VehicleComponent* self = static_cast<const World::VehicleComponent*>(instance);
+        return Value(self->BrakeInput);
+    }
+    static void Set_BrakeInput(void* instance, const Value& value)
+    {
+        World::VehicleComponent* self = static_cast<World::VehicleComponent*>(instance);
+        self->BrakeInput = std::get<float>(value);
+    }
+    static Value Get_CurrentSpeedKmh(const void* instance)
+    {
+        const World::VehicleComponent* self = static_cast<const World::VehicleComponent*>(instance);
+        return Value(self->CurrentSpeedKmh);
+    }
+    static void Set_CurrentSpeedKmh(void* instance, const Value& value)
+    {
+        World::VehicleComponent* self = static_cast<World::VehicleComponent*>(instance);
+        self->CurrentSpeedKmh = std::get<float>(value);
+    }
+    static Value Get_GroundedWheels(const void* instance)
+    {
+        const World::VehicleComponent* self = static_cast<const World::VehicleComponent*>(instance);
+        return Value(self->GroundedWheels);
+    }
+    static void Set_GroundedWheels(void* instance, const Value& value)
+    {
+        World::VehicleComponent* self = static_cast<World::VehicleComponent*>(instance);
+        self->GroundedWheels = std::get<uint8_t>(value);
+    }
+    static Value Get_DriveMode(const void* instance)
+    {
+        const World::VehicleComponent* self = static_cast<const World::VehicleComponent*>(instance);
+        return Value(self->DriveMode);
+    }
+    static void Set_DriveMode(void* instance, const Value& value)
+    {
+        World::VehicleComponent* self = static_cast<World::VehicleComponent*>(instance);
+        self->DriveMode = std::get<uint8_t>(value);
+    }
+    static Value Get_Enabled(const void* instance)
+    {
+        const World::VehicleComponent* self = static_cast<const World::VehicleComponent*>(instance);
+        return Value(self->Enabled);
+    }
+    static void Set_Enabled(void* instance, const Value& value)
+    {
+        World::VehicleComponent* self = static_cast<World::VehicleComponent*>(instance);
+        self->Enabled = std::get<uint8_t>(value);
+    }
+    static const FieldSchema& Field_Wheelbase()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x26E32270D32900A8ull },
+            "Wheelbase",
+            Kind::Float,
+            &Get_Wheelbase,
+            &Set_Wheelbase,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Chassis", std::optional<float>(0.500000f), std::optional<float>(20.000000f), false, false, "Longitudinal distance between front and rear axles in meters.", false, "", {  }, "", std::nullopt },
+            Value(2.6f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_TrackWidth()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xBEAF65577897F2EFull },
+            "TrackWidth",
+            Kind::Float,
+            &Get_TrackWidth,
+            &Set_TrackWidth,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Chassis", std::optional<float>(0.500000f), std::optional<float>(10.000000f), false, false, "Lateral distance between left and right wheels in meters.", false, "", {  }, "", std::nullopt },
+            Value(1.6f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_WheelRadius()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x45F5D3469B384503ull },
+            "WheelRadius",
+            Kind::Float,
+            &Get_WheelRadius,
+            &Set_WheelRadius,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Chassis", std::optional<float>(0.100000f), std::optional<float>(3.000000f), false, false, "Wheel radius in meters.", false, "", {  }, "", std::nullopt },
+            Value(0.35f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_SuspensionRestLength()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x890D39E500490FE9ull },
+            "SuspensionRestLength",
+            Kind::Float,
+            &Get_SuspensionRestLength,
+            &Set_SuspensionRestLength,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Suspension", std::optional<float>(0.050000f), std::optional<float>(2.000000f), false, false, "Uncompressed suspension strut length in meters.", false, "", {  }, "", std::nullopt },
+            Value(0.45f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_SuspensionFrequency()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x9D651F5AB2BA4E47ull },
+            "SuspensionFrequency",
+            Kind::Float,
+            &Get_SuspensionFrequency,
+            &Set_SuspensionFrequency,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Suspension", std::optional<float>(0.500000f), std::optional<float>(10.000000f), false, false, "Suspension spring natural frequency in Hz (higher = stiffer spring).", false, "", {  }, "", std::nullopt },
+            Value(2.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_SuspensionDamping()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x984BAE85A83621BBull },
+            "SuspensionDamping",
+            Kind::Float,
+            &Get_SuspensionDamping,
+            &Set_SuspensionDamping,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Suspension", std::optional<float>(0.100000f), std::optional<float>(2.000000f), false, false, "Suspension damping ratio (1.0 = critically damped without overshoot).", false, "", {  }, "", std::nullopt },
+            Value(0.7f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_MaxEngineTorque()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x1A1094106349B6E0ull },
+            "MaxEngineTorque",
+            Kind::Float,
+            &Get_MaxEngineTorque,
+            &Set_MaxEngineTorque,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Powertrain", std::optional<float>(0.000000f), std::optional<float>(10000.000000f), false, false, "Maximum engine drive torque in N*m.", false, "", {  }, "", std::nullopt },
+            Value(450.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_MaxBrakeTorque()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x877C594B1123DD99ull },
+            "MaxBrakeTorque",
+            Kind::Float,
+            &Get_MaxBrakeTorque,
+            &Set_MaxBrakeTorque,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Powertrain", std::optional<float>(0.000000f), std::optional<float>(20000.000000f), false, false, "Maximum braking torque in N*m.", false, "", {  }, "", std::nullopt },
+            Value(1200.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_MaxSteerAngleDeg()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x9E63AB07A750B7B8ull },
+            "MaxSteerAngleDeg",
+            Kind::Float,
+            &Get_MaxSteerAngleDeg,
+            &Set_MaxSteerAngleDeg,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Steering", std::optional<float>(5.000000f), std::optional<float>(60.000000f), false, false, "Maximum front wheel steering angle in degrees.", false, "", {  }, "", std::nullopt },
+            Value(35.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_TireLateralGrip()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4AB91849BC3E143Full },
+            "TireLateralGrip",
+            Kind::Float,
+            &Get_TireLateralGrip,
+            &Set_TireLateralGrip,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Tires", std::optional<float>(0.100000f), std::optional<float>(10.000000f), false, false, "Lateral tire cornering grip coefficient.", false, "", {  }, "", std::nullopt },
+            Value(2.2f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_TireLongitudinalGrip()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xB0C15DA7D9367B0Cull },
+            "TireLongitudinalGrip",
+            Kind::Float,
+            &Get_TireLongitudinalGrip,
+            &Set_TireLongitudinalGrip,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Tires", std::optional<float>(0.100000f), std::optional<float>(10.000000f), false, false, "Longitudinal tire acceleration and braking grip coefficient.", false, "", {  }, "", std::nullopt },
+            Value(1.8f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_ThrottleInput()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xBA4CD785044F095Eull },
+            "ThrottleInput",
+            Kind::Float,
+            &Get_ThrottleInput,
+            &Set_ThrottleInput,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Controls", std::nullopt, std::nullopt, false, false, "Normalized throttle input [-1..1] (positive = forward, negative = reverse).", false, "", {  }, "", std::nullopt },
+            Value(0.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_SteerInput()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x3D3ACCE6F0F3CA09ull },
+            "SteerInput",
+            Kind::Float,
+            &Get_SteerInput,
+            &Set_SteerInput,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Controls", std::nullopt, std::nullopt, false, false, "Normalized steering input [-1..1] (negative = left, positive = right).", false, "", {  }, "", std::nullopt },
+            Value(0.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_BrakeInput()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x983BF6D334FFF097ull },
+            "BrakeInput",
+            Kind::Float,
+            &Get_BrakeInput,
+            &Set_BrakeInput,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Controls", std::optional<float>(0.000000f), std::optional<float>(1.000000f), false, false, "Normalized brake input [0..1].", false, "", {  }, "", std::nullopt },
+            Value(0.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_CurrentSpeedKmh()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x9F9E6B0EAC25AF66ull },
+            "CurrentSpeedKmh",
+            Kind::Float,
+            &Get_CurrentSpeedKmh,
+            &Set_CurrentSpeedKmh,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Telemetry", std::nullopt, std::nullopt, true, false, "Current vehicle chassis speed in km/h.", false, "", {  }, "", std::nullopt },
+            Value(0.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_GroundedWheels()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x734399D316B872C4ull },
+            "GroundedWheels",
+            Kind::UInt8,
+            &Get_GroundedWheels,
+            &Set_GroundedWheels,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Telemetry", std::nullopt, std::nullopt, true, false, "Number of wheels currently in contact with the ground [0..4].", false, "", {  }, "", std::nullopt },
+            Value(0),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_DriveMode()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x80B89F3BFC9AEB01ull },
+            "DriveMode",
+            Kind::UInt8,
+            &Get_DriveMode,
+            &Set_DriveMode,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Powertrain", std::nullopt, std::nullopt, false, false, "Drivetrain layout: 0 = AWD (All-Wheel Drive), 1 = RWD (Rear-Wheel Drive), 2 = FWD (Front-Wheel Drive).", false, "", {  }, "", std::nullopt },
+            Value(0),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Enabled()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x91C7804BB0E20C53ull },
+            "Enabled",
+            Kind::UInt8,
+            &Get_Enabled,
+            &Set_Enabled,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Controls", std::nullopt, std::nullopt, false, false, "Enable 4-wheel suspension and powertrain physics step.", false, "", {  }, "", std::nullopt },
+            Value(1),
+        };
+        return schema;
+    }
+    static const StorageBinding& StorageBindingOf()
+    {
+        static const StorageBinding binding = MakeComponentStorage<World::VehicleComponent>();
+        return binding;
+    }
+    static const TypeSchema& WeSchema()
+    {
+        static const TypeSchema schema = {
+            TypeId{ "World::VehicleComponent" },
+            "VehicleComponent",
+            WE_SCHEMA_ABI_VERSION,
+            sizeof(World::VehicleComponent),
+            TypeCategory::Component,
+            {
+                Field_Wheelbase(),
+                Field_TrackWidth(),
+                Field_WheelRadius(),
+                Field_SuspensionRestLength(),
+                Field_SuspensionFrequency(),
+                Field_SuspensionDamping(),
+                Field_MaxEngineTorque(),
+                Field_MaxBrakeTorque(),
+                Field_MaxSteerAngleDeg(),
+                Field_TireLateralGrip(),
+                Field_TireLongitudinalGrip(),
+                Field_ThrottleInput(),
+                Field_SteerInput(),
+                Field_BrakeInput(),
+                Field_CurrentSpeedKmh(),
+                Field_GroundedWheels(),
+                Field_DriveMode(),
+                Field_Enabled(),
+            },
+            &StorageBindingOf(),
+            "Physics/3D",
+            "4-wheel vehicle dynamics with second-order spring-damper suspension, Ackermann steering, engine torque, and tire friction.",
+            false,
+            false,
+        };
+        return schema;
+    }
+};
+
+template <>
+struct GeneratedAccess<World::RagdollComponent>
+{
+    static Value Get_PelvisImpulse(const void* instance)
+    {
+        const World::RagdollComponent* self = static_cast<const World::RagdollComponent*>(instance);
+        return Value(self->PelvisImpulse);
+    }
+    static void Set_PelvisImpulse(void* instance, const Value& value)
+    {
+        World::RagdollComponent* self = static_cast<World::RagdollComponent*>(instance);
+        self->PelvisImpulse = std::get<glm::vec3>(value);
+    }
+    static Value Get_TotalMass(const void* instance)
+    {
+        const World::RagdollComponent* self = static_cast<const World::RagdollComponent*>(instance);
+        return Value(self->TotalMass);
+    }
+    static void Set_TotalMass(void* instance, const Value& value)
+    {
+        World::RagdollComponent* self = static_cast<World::RagdollComponent*>(instance);
+        self->TotalMass = std::get<float>(value);
+    }
+    static Value Get_Height(const void* instance)
+    {
+        const World::RagdollComponent* self = static_cast<const World::RagdollComponent*>(instance);
+        return Value(self->Height);
+    }
+    static void Set_Height(void* instance, const Value& value)
+    {
+        World::RagdollComponent* self = static_cast<World::RagdollComponent*>(instance);
+        self->Height = std::get<float>(value);
+    }
+    static Value Get_ShoulderWidth(const void* instance)
+    {
+        const World::RagdollComponent* self = static_cast<const World::RagdollComponent*>(instance);
+        return Value(self->ShoulderWidth);
+    }
+    static void Set_ShoulderWidth(void* instance, const Value& value)
+    {
+        World::RagdollComponent* self = static_cast<World::RagdollComponent*>(instance);
+        self->ShoulderWidth = std::get<float>(value);
+    }
+    static Value Get_SwingLimitDeg(const void* instance)
+    {
+        const World::RagdollComponent* self = static_cast<const World::RagdollComponent*>(instance);
+        return Value(self->SwingLimitDeg);
+    }
+    static void Set_SwingLimitDeg(void* instance, const Value& value)
+    {
+        World::RagdollComponent* self = static_cast<World::RagdollComponent*>(instance);
+        self->SwingLimitDeg = std::get<float>(value);
+    }
+    static Value Get_TwistLimitDeg(const void* instance)
+    {
+        const World::RagdollComponent* self = static_cast<const World::RagdollComponent*>(instance);
+        return Value(self->TwistLimitDeg);
+    }
+    static void Set_TwistLimitDeg(void* instance, const Value& value)
+    {
+        World::RagdollComponent* self = static_cast<World::RagdollComponent*>(instance);
+        self->TwistLimitDeg = std::get<float>(value);
+    }
+    static Value Get_PoseStiffness(const void* instance)
+    {
+        const World::RagdollComponent* self = static_cast<const World::RagdollComponent*>(instance);
+        return Value(self->PoseStiffness);
+    }
+    static void Set_PoseStiffness(void* instance, const Value& value)
+    {
+        World::RagdollComponent* self = static_cast<World::RagdollComponent*>(instance);
+        self->PoseStiffness = std::get<float>(value);
+    }
+    static Value Get_JointDamping(const void* instance)
+    {
+        const World::RagdollComponent* self = static_cast<const World::RagdollComponent*>(instance);
+        return Value(self->JointDamping);
+    }
+    static void Set_JointDamping(void* instance, const Value& value)
+    {
+        World::RagdollComponent* self = static_cast<World::RagdollComponent*>(instance);
+        self->JointDamping = std::get<float>(value);
+    }
+    static Value Get_CurrentMaxSeparation(const void* instance)
+    {
+        const World::RagdollComponent* self = static_cast<const World::RagdollComponent*>(instance);
+        return Value(self->CurrentMaxSeparation);
+    }
+    static void Set_CurrentMaxSeparation(void* instance, const Value& value)
+    {
+        World::RagdollComponent* self = static_cast<World::RagdollComponent*>(instance);
+        self->CurrentMaxSeparation = std::get<float>(value);
+    }
+    static Value Get_Preset(const void* instance)
+    {
+        const World::RagdollComponent* self = static_cast<const World::RagdollComponent*>(instance);
+        return Value(self->Preset);
+    }
+    static void Set_Preset(void* instance, const Value& value)
+    {
+        World::RagdollComponent* self = static_cast<World::RagdollComponent*>(instance);
+        self->Preset = std::get<uint8_t>(value);
+    }
+    static Value Get_State(const void* instance)
+    {
+        const World::RagdollComponent* self = static_cast<const World::RagdollComponent*>(instance);
+        return Value(self->State);
+    }
+    static void Set_State(void* instance, const Value& value)
+    {
+        World::RagdollComponent* self = static_cast<World::RagdollComponent*>(instance);
+        self->State = std::get<uint8_t>(value);
+    }
+    static Value Get_SelfCollision(const void* instance)
+    {
+        const World::RagdollComponent* self = static_cast<const World::RagdollComponent*>(instance);
+        return Value(self->SelfCollision);
+    }
+    static void Set_SelfCollision(void* instance, const Value& value)
+    {
+        World::RagdollComponent* self = static_cast<World::RagdollComponent*>(instance);
+        self->SelfCollision = std::get<uint8_t>(value);
+    }
+    static Value Get_ActiveBoneCount(const void* instance)
+    {
+        const World::RagdollComponent* self = static_cast<const World::RagdollComponent*>(instance);
+        return Value(self->ActiveBoneCount);
+    }
+    static void Set_ActiveBoneCount(void* instance, const Value& value)
+    {
+        World::RagdollComponent* self = static_cast<World::RagdollComponent*>(instance);
+        self->ActiveBoneCount = std::get<uint8_t>(value);
+    }
+    static const FieldSchema& Field_PelvisImpulse()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xBB2D0A32FD318D0Full },
+            "PelvisImpulse",
+            Kind::Vec3,
+            &Get_PelvisImpulse,
+            &Set_PelvisImpulse,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Activation", std::nullopt, std::nullopt, false, false, "Initial or pending impulse vector (N*s) applied to the ragdoll pelvis.", false, "", {  }, "", std::nullopt },
+            Value(glm::vec3(0.0f)),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_TotalMass()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x263D3599316A13FDull },
+            "TotalMass",
+            Kind::Float,
+            &Get_TotalMass,
+            &Set_TotalMass,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Anatomy", std::optional<float>(5.000000f), std::optional<float>(500.000000f), false, false, "Total ragdoll body mass in kilograms distributed across articulated limbs.", false, "", {  }, "", std::nullopt },
+            Value(75.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Height()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x9E9F23BA2CA4C3AEull },
+            "Height",
+            Kind::Float,
+            &Get_Height,
+            &Set_Height,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Anatomy", std::optional<float>(0.400000f), std::optional<float>(5.000000f), false, false, "Total ragdoll stature height in meters.", false, "", {  }, "", std::nullopt },
+            Value(1.75f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_ShoulderWidth()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xFCC001FDBFC98AD3ull },
+            "ShoulderWidth",
+            Kind::Float,
+            &Get_ShoulderWidth,
+            &Set_ShoulderWidth,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Anatomy", std::optional<float>(0.150000f), std::optional<float>(2.000000f), false, false, "Shoulder span width in meters.", false, "", {  }, "", std::nullopt },
+            Value(0.45f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_SwingLimitDeg()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xD723A482C6B596C0ull },
+            "SwingLimitDeg",
+            Kind::Float,
+            &Get_SwingLimitDeg,
+            &Set_SwingLimitDeg,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Limits", std::optional<float>(5.000000f), std::optional<float>(120.000000f), false, false, "Anatomical SwingTwist cone limit half-angle in degrees.", false, "", {  }, "", std::nullopt },
+            Value(45.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_TwistLimitDeg()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x6DFE69D826E42509ull },
+            "TwistLimitDeg",
+            Kind::Float,
+            &Get_TwistLimitDeg,
+            &Set_TwistLimitDeg,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Limits", std::optional<float>(5.000000f), std::optional<float>(90.000000f), false, false, "Anatomical SwingTwist twist limit half-angle in degrees.", false, "", {  }, "", std::nullopt },
+            Value(30.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_PoseStiffness()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x21649414DE5032A5ull },
+            "PoseStiffness",
+            Kind::Float,
+            &Get_PoseStiffness,
+            &Set_PoseStiffness,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Motor", std::optional<float>(0.000000f), std::optional<float>(1000.000000f), false, false, "Physical animation PD motor stiffness driving limbs toward upright target pose (0 = limp ragdoll).", false, "", {  }, "", std::nullopt },
+            Value(0.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_JointDamping()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x849930B2D98A854Full },
+            "JointDamping",
+            Kind::Float,
+            &Get_JointDamping,
+            &Set_JointDamping,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Motor", std::optional<float>(0.000000f), std::optional<float>(50.000000f), false, false, "Angular velocity damping across articulated ragdoll limbs.", false, "", {  }, "", std::nullopt },
+            Value(2.5f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_CurrentMaxSeparation()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x616067B5D9E20A2Cull },
+            "CurrentMaxSeparation",
+            Kind::Float,
+            &Get_CurrentMaxSeparation,
+            &Set_CurrentMaxSeparation,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Telemetry", std::nullopt, std::nullopt, true, false, "Maximum joint anchor separation error in meters across all ragdoll constraints.", false, "", {  }, "", std::nullopt },
+            Value(0.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Preset()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x6C1185A756F551DAull },
+            "Preset",
+            Kind::UInt8,
+            &Get_Preset,
+            &Set_Preset,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Anatomy", std::nullopt, std::nullopt, false, false, "Skeleton preset: 0 = Humanoid (10 bones), 1 = Quadruped (8 bones), 2 = Pendulum Chain (5 bones).", false, "", {  }, "", std::nullopt },
+            Value(0),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_State()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x1C0130C27515257Aull },
+            "State",
+            Kind::UInt8,
+            &Get_State,
+            &Set_State,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Activation", std::nullopt, std::nullopt, false, false, "Ragdoll state: 0 = Kinematic/Inactive, 1 = Dynamic Ragdoll, 2 = Powered Active Ragdoll.", false, "", {  }, "", std::nullopt },
+            Value(1),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_SelfCollision()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xAB0180CB48983165ull },
+            "SelfCollision",
+            Kind::UInt8,
+            &Get_SelfCollision,
+            &Set_SelfCollision,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Limits", std::nullopt, std::nullopt, false, false, "Enable collision between non-adjacent ragdoll limbs.", false, "", {  }, "", std::nullopt },
+            Value(0),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_ActiveBoneCount()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xC4DCCD1ABCDF6C90ull },
+            "ActiveBoneCount",
+            Kind::UInt8,
+            &Get_ActiveBoneCount,
+            &Set_ActiveBoneCount,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Telemetry", std::nullopt, std::nullopt, true, false, "Number of articulated Jolt rigid bodies currently active for this ragdoll.", false, "", {  }, "", std::nullopt },
+            Value(0),
+        };
+        return schema;
+    }
+    static const StorageBinding& StorageBindingOf()
+    {
+        static const StorageBinding binding = MakeComponentStorage<World::RagdollComponent>();
+        return binding;
+    }
+    static const TypeSchema& WeSchema()
+    {
+        static const TypeSchema schema = {
+            TypeId{ "World::RagdollComponent" },
+            "RagdollComponent",
+            WE_SCHEMA_ABI_VERSION,
+            sizeof(World::RagdollComponent),
+            TypeCategory::Component,
+            {
+                Field_PelvisImpulse(),
+                Field_TotalMass(),
+                Field_Height(),
+                Field_ShoulderWidth(),
+                Field_SwingLimitDeg(),
+                Field_TwistLimitDeg(),
+                Field_PoseStiffness(),
+                Field_JointDamping(),
+                Field_CurrentMaxSeparation(),
+                Field_Preset(),
+                Field_State(),
+                Field_SelfCollision(),
+                Field_ActiveBoneCount(),
+            },
+            &StorageBindingOf(),
+            "Physics/3D",
+            "Articulated multi-bone physical ragdoll using Jolt SwingTwist and Hinge constraints with PD physical animation pose drive.",
+            false,
+            false,
+        };
+        return schema;
+    }
+};
+
+template <>
+struct GeneratedAccess<World::SoftBodyComponent>
+{
+    static Value Get_WindForce(const void* instance)
+    {
+        const World::SoftBodyComponent* self = static_cast<const World::SoftBodyComponent*>(instance);
+        return Value(self->WindForce);
+    }
+    static void Set_WindForce(void* instance, const Value& value)
+    {
+        World::SoftBodyComponent* self = static_cast<World::SoftBodyComponent*>(instance);
+        self->WindForce = std::get<glm::vec3>(value);
+    }
+    static Value Get_Pressure(const void* instance)
+    {
+        const World::SoftBodyComponent* self = static_cast<const World::SoftBodyComponent*>(instance);
+        return Value(self->Pressure);
+    }
+    static void Set_Pressure(void* instance, const Value& value)
+    {
+        World::SoftBodyComponent* self = static_cast<World::SoftBodyComponent*>(instance);
+        self->Pressure = std::get<float>(value);
+    }
+    static Value Get_EdgeCompliance(const void* instance)
+    {
+        const World::SoftBodyComponent* self = static_cast<const World::SoftBodyComponent*>(instance);
+        return Value(self->EdgeCompliance);
+    }
+    static void Set_EdgeCompliance(void* instance, const Value& value)
+    {
+        World::SoftBodyComponent* self = static_cast<World::SoftBodyComponent*>(instance);
+        self->EdgeCompliance = std::get<float>(value);
+    }
+    static Value Get_BendCompliance(const void* instance)
+    {
+        const World::SoftBodyComponent* self = static_cast<const World::SoftBodyComponent*>(instance);
+        return Value(self->BendCompliance);
+    }
+    static void Set_BendCompliance(void* instance, const Value& value)
+    {
+        World::SoftBodyComponent* self = static_cast<World::SoftBodyComponent*>(instance);
+        self->BendCompliance = std::get<float>(value);
+    }
+    static Value Get_VertexMass(const void* instance)
+    {
+        const World::SoftBodyComponent* self = static_cast<const World::SoftBodyComponent*>(instance);
+        return Value(self->VertexMass);
+    }
+    static void Set_VertexMass(void* instance, const Value& value)
+    {
+        World::SoftBodyComponent* self = static_cast<World::SoftBodyComponent*>(instance);
+        self->VertexMass = std::get<float>(value);
+    }
+    static Value Get_LinearDamping(const void* instance)
+    {
+        const World::SoftBodyComponent* self = static_cast<const World::SoftBodyComponent*>(instance);
+        return Value(self->LinearDamping);
+    }
+    static void Set_LinearDamping(void* instance, const Value& value)
+    {
+        World::SoftBodyComponent* self = static_cast<World::SoftBodyComponent*>(instance);
+        self->LinearDamping = std::get<float>(value);
+    }
+    static Value Get_Restitution(const void* instance)
+    {
+        const World::SoftBodyComponent* self = static_cast<const World::SoftBodyComponent*>(instance);
+        return Value(self->Restitution);
+    }
+    static void Set_Restitution(void* instance, const Value& value)
+    {
+        World::SoftBodyComponent* self = static_cast<World::SoftBodyComponent*>(instance);
+        self->Restitution = std::get<float>(value);
+    }
+    static Value Get_Friction(const void* instance)
+    {
+        const World::SoftBodyComponent* self = static_cast<const World::SoftBodyComponent*>(instance);
+        return Value(self->Friction);
+    }
+    static void Set_Friction(void* instance, const Value& value)
+    {
+        World::SoftBodyComponent* self = static_cast<World::SoftBodyComponent*>(instance);
+        self->Friction = std::get<float>(value);
+    }
+    static Value Get_CurrentVolumeRatio(const void* instance)
+    {
+        const World::SoftBodyComponent* self = static_cast<const World::SoftBodyComponent*>(instance);
+        return Value(self->CurrentVolumeRatio);
+    }
+    static void Set_CurrentVolumeRatio(void* instance, const Value& value)
+    {
+        World::SoftBodyComponent* self = static_cast<World::SoftBodyComponent*>(instance);
+        self->CurrentVolumeRatio = std::get<float>(value);
+    }
+    static Value Get_ShapePreset(const void* instance)
+    {
+        const World::SoftBodyComponent* self = static_cast<const World::SoftBodyComponent*>(instance);
+        return Value(self->ShapePreset);
+    }
+    static void Set_ShapePreset(void* instance, const Value& value)
+    {
+        World::SoftBodyComponent* self = static_cast<World::SoftBodyComponent*>(instance);
+        self->ShapePreset = std::get<uint8_t>(value);
+    }
+    static Value Get_GridResolution(const void* instance)
+    {
+        const World::SoftBodyComponent* self = static_cast<const World::SoftBodyComponent*>(instance);
+        return Value(self->GridResolution);
+    }
+    static void Set_GridResolution(void* instance, const Value& value)
+    {
+        World::SoftBodyComponent* self = static_cast<World::SoftBodyComponent*>(instance);
+        self->GridResolution = std::get<uint8_t>(value);
+    }
+    static Value Get_SolverIterations(const void* instance)
+    {
+        const World::SoftBodyComponent* self = static_cast<const World::SoftBodyComponent*>(instance);
+        return Value(self->SolverIterations);
+    }
+    static void Set_SolverIterations(void* instance, const Value& value)
+    {
+        World::SoftBodyComponent* self = static_cast<World::SoftBodyComponent*>(instance);
+        self->SolverIterations = std::get<uint8_t>(value);
+    }
+    static Value Get_PinTopCorners(const void* instance)
+    {
+        const World::SoftBodyComponent* self = static_cast<const World::SoftBodyComponent*>(instance);
+        return Value(self->PinTopCorners);
+    }
+    static void Set_PinTopCorners(void* instance, const Value& value)
+    {
+        World::SoftBodyComponent* self = static_cast<World::SoftBodyComponent*>(instance);
+        self->PinTopCorners = std::get<uint8_t>(value);
+    }
+    static const FieldSchema& Field_WindForce()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x535162DC3A459741ull },
+            "WindForce",
+            Kind::Vec3,
+            &Get_WindForce,
+            &Set_WindForce,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Forces", std::nullopt, std::nullopt, false, false, "External aerodynamic wind force vector (N) acting on soft body faces.", false, "", {  }, "", std::nullopt },
+            Value(glm::vec3(0.0f)),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Pressure()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xF51AC6AF8A54C407ull },
+            "Pressure",
+            Kind::Float,
+            &Get_Pressure,
+            &Set_Pressure,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "XPBD", std::optional<float>(0.000000f), std::optional<float>(50000.000000f), false, false, "Internal gas pressure coefficient (0 = unpressurized cloth/lattice, >0 = inflated deformable ball).", false, "", {  }, "", std::nullopt },
+            Value(2500.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_EdgeCompliance()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xBCB60F04FCDAF6C6ull },
+            "EdgeCompliance",
+            Kind::Float,
+            &Get_EdgeCompliance,
+            &Set_EdgeCompliance,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "XPBD", std::optional<float>(0.000000f), std::optional<float>(1.000000f), false, false, "XPBD edge stretch compliance (0 = inextensible, higher = softer elastic stretch).", false, "", {  }, "", std::nullopt },
+            Value(0.0001f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_BendCompliance()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xBB4AA03508F6E484ull },
+            "BendCompliance",
+            Kind::Float,
+            &Get_BendCompliance,
+            &Set_BendCompliance,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "XPBD", std::optional<float>(0.000000f), std::optional<float>(1.000000f), false, false, "XPBD shear and bending compliance.", false, "", {  }, "", std::nullopt },
+            Value(0.001f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_VertexMass()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xBE3E1762CE0F1CA2ull },
+            "VertexMass",
+            Kind::Float,
+            &Get_VertexMass,
+            &Set_VertexMass,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Mass", std::optional<float>(0.010000f), std::optional<float>(50.000000f), false, false, "Mass per deformable vertex particle in kilograms.", false, "", {  }, "", std::nullopt },
+            Value(0.25f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_LinearDamping()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xAA6B4187570A03E5ull },
+            "LinearDamping",
+            Kind::Float,
+            &Get_LinearDamping,
+            &Set_LinearDamping,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Mass", std::optional<float>(0.000000f), std::optional<float>(10.000000f), false, false, "Linear velocity damping per second.", false, "", {  }, "", std::nullopt },
+            Value(0.1f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Restitution()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x3B97FE80898BDA70ull },
+            "Restitution",
+            Kind::Float,
+            &Get_Restitution,
+            &Set_Restitution,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Surface", std::optional<float>(0.000000f), std::optional<float>(1.000000f), false, false, "Collision restitution against rigid bodies and terrain.", false, "", {  }, "", std::nullopt },
+            Value(0.3f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Friction()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4C434EE4BAE70F86ull },
+            "Friction",
+            Kind::Float,
+            &Get_Friction,
+            &Set_Friction,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Surface", std::optional<float>(0.000000f), std::optional<float>(1.000000f), false, false, "Collision friction against rigid bodies and terrain.", false, "", {  }, "", std::nullopt },
+            Value(0.5f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_CurrentVolumeRatio()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xE75C6360535E5E6Eull },
+            "CurrentVolumeRatio",
+            Kind::Float,
+            &Get_CurrentVolumeRatio,
+            &Set_CurrentVolumeRatio,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Telemetry", std::nullopt, std::nullopt, true, false, "Ratio of current deformed volume to initial rest volume.", false, "", {  }, "", std::nullopt },
+            Value(1.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_ShapePreset()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x610AD5CF665D09AAull },
+            "ShapePreset",
+            Kind::UInt8,
+            &Get_ShapePreset,
+            &Set_ShapePreset,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Topology", std::nullopt, std::nullopt, false, false, "Topology preset: 0 = Pressurized Sphere, 1 = Deformable Cube, 2 = Cloth Patch.", false, "", {  }, "", std::nullopt },
+            Value(0),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_GridResolution()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x5960F59634B82B2Eull },
+            "GridResolution",
+            Kind::UInt8,
+            &Get_GridResolution,
+            &Set_GridResolution,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Topology", std::nullopt, std::nullopt, false, false, "Subdivision resolution of the soft body lattice [3..12].", false, "", {  }, "", std::nullopt },
+            Value(5),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_SolverIterations()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xE52D6114CAA5A16Full },
+            "SolverIterations",
+            Kind::UInt8,
+            &Get_SolverIterations,
+            &Set_SolverIterations,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "XPBD", std::nullopt, std::nullopt, false, false, "Number of XPBD constraint solver sub-iterations per step [1..20].", false, "", {  }, "", std::nullopt },
+            Value(5),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_PinTopCorners()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xA1E4E3EBC757658ull },
+            "PinTopCorners",
+            Kind::UInt8,
+            &Get_PinTopCorners,
+            &Set_PinTopCorners,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Topology", std::nullopt, std::nullopt, false, false, "Pin top corner vertices as static world anchors (useful for hanging cloth or punching bag).", false, "", {  }, "", std::nullopt },
+            Value(0),
+        };
+        return schema;
+    }
+    static const StorageBinding& StorageBindingOf()
+    {
+        static const StorageBinding binding = MakeComponentStorage<World::SoftBodyComponent>();
+        return binding;
+    }
+    static const TypeSchema& WeSchema()
+    {
+        static const TypeSchema schema = {
+            TypeId{ "World::SoftBodyComponent" },
+            "SoftBodyComponent",
+            WE_SCHEMA_ABI_VERSION,
+            sizeof(World::SoftBodyComponent),
+            TypeCategory::Component,
+            {
+                Field_WindForce(),
+                Field_Pressure(),
+                Field_EdgeCompliance(),
+                Field_BendCompliance(),
+                Field_VertexMass(),
+                Field_LinearDamping(),
+                Field_Restitution(),
+                Field_Friction(),
+                Field_CurrentVolumeRatio(),
+                Field_ShapePreset(),
+                Field_GridResolution(),
+                Field_SolverIterations(),
+                Field_PinTopCorners(),
+            },
+            &StorageBindingOf(),
+            "Physics/3D",
+            "Jolt XPBD deformable 3D soft body and physical cloth lattice with internal gas pressure, edge/bend compliance, and rigid body collision.",
+            false,
+            false,
+        };
+        return schema;
+    }
+};
+
+template <>
+struct GeneratedAccess<World::DestructibleComponent>
+{
+    static Value Get_LastImpactNormal(const void* instance)
+    {
+        const World::DestructibleComponent* self = static_cast<const World::DestructibleComponent*>(instance);
+        return Value(self->LastImpactNormal);
+    }
+    static void Set_LastImpactNormal(void* instance, const Value& value)
+    {
+        World::DestructibleComponent* self = static_cast<World::DestructibleComponent*>(instance);
+        self->LastImpactNormal = std::get<glm::vec3>(value);
+    }
+    static Value Get_DamageThreshold(const void* instance)
+    {
+        const World::DestructibleComponent* self = static_cast<const World::DestructibleComponent*>(instance);
+        return Value(self->DamageThreshold);
+    }
+    static void Set_DamageThreshold(void* instance, const Value& value)
+    {
+        World::DestructibleComponent* self = static_cast<World::DestructibleComponent*>(instance);
+        self->DamageThreshold = std::get<float>(value);
+    }
+    static Value Get_AccumulatedDamage(const void* instance)
+    {
+        const World::DestructibleComponent* self = static_cast<const World::DestructibleComponent*>(instance);
+        return Value(self->AccumulatedDamage);
+    }
+    static void Set_AccumulatedDamage(void* instance, const Value& value)
+    {
+        World::DestructibleComponent* self = static_cast<World::DestructibleComponent*>(instance);
+        self->AccumulatedDamage = std::get<float>(value);
+    }
+    static Value Get_ExplosionImpulse(const void* instance)
+    {
+        const World::DestructibleComponent* self = static_cast<const World::DestructibleComponent*>(instance);
+        return Value(self->ExplosionImpulse);
+    }
+    static void Set_ExplosionImpulse(void* instance, const Value& value)
+    {
+        World::DestructibleComponent* self = static_cast<World::DestructibleComponent*>(instance);
+        self->ExplosionImpulse = std::get<float>(value);
+    }
+    static Value Get_DebrisLifetime(const void* instance)
+    {
+        const World::DestructibleComponent* self = static_cast<const World::DestructibleComponent*>(instance);
+        return Value(self->DebrisLifetime);
+    }
+    static void Set_DebrisLifetime(void* instance, const Value& value)
+    {
+        World::DestructibleComponent* self = static_cast<World::DestructibleComponent*>(instance);
+        self->DebrisLifetime = std::get<float>(value);
+    }
+    static Value Get_ChunkMassScale(const void* instance)
+    {
+        const World::DestructibleComponent* self = static_cast<const World::DestructibleComponent*>(instance);
+        return Value(self->ChunkMassScale);
+    }
+    static void Set_ChunkMassScale(void* instance, const Value& value)
+    {
+        World::DestructibleComponent* self = static_cast<World::DestructibleComponent*>(instance);
+        self->ChunkMassScale = std::get<float>(value);
+    }
+    static Value Get_InheritVelocityScale(const void* instance)
+    {
+        const World::DestructibleComponent* self = static_cast<const World::DestructibleComponent*>(instance);
+        return Value(self->InheritVelocityScale);
+    }
+    static void Set_InheritVelocityScale(void* instance, const Value& value)
+    {
+        World::DestructibleComponent* self = static_cast<World::DestructibleComponent*>(instance);
+        self->InheritVelocityScale = std::get<float>(value);
+    }
+    static Value Get_FractureRadius(const void* instance)
+    {
+        const World::DestructibleComponent* self = static_cast<const World::DestructibleComponent*>(instance);
+        return Value(self->FractureRadius);
+    }
+    static void Set_FractureRadius(void* instance, const Value& value)
+    {
+        World::DestructibleComponent* self = static_cast<World::DestructibleComponent*>(instance);
+        self->FractureRadius = std::get<float>(value);
+    }
+    static Value Get_FractureSeed(const void* instance)
+    {
+        const World::DestructibleComponent* self = static_cast<const World::DestructibleComponent*>(instance);
+        return Value(self->FractureSeed);
+    }
+    static void Set_FractureSeed(void* instance, const Value& value)
+    {
+        World::DestructibleComponent* self = static_cast<World::DestructibleComponent*>(instance);
+        self->FractureSeed = std::get<uint32_t>(value);
+    }
+    static Value Get_ChunkCount(const void* instance)
+    {
+        const World::DestructibleComponent* self = static_cast<const World::DestructibleComponent*>(instance);
+        return Value(self->ChunkCount);
+    }
+    static void Set_ChunkCount(void* instance, const Value& value)
+    {
+        World::DestructibleComponent* self = static_cast<World::DestructibleComponent*>(instance);
+        self->ChunkCount = std::get<uint8_t>(value);
+    }
+    static Value Get_IsFractured(const void* instance)
+    {
+        const World::DestructibleComponent* self = static_cast<const World::DestructibleComponent*>(instance);
+        return Value(self->IsFractured);
+    }
+    static void Set_IsFractured(void* instance, const Value& value)
+    {
+        World::DestructibleComponent* self = static_cast<World::DestructibleComponent*>(instance);
+        self->IsFractured = std::get<uint8_t>(value);
+    }
+    static Value Get_TriggerOnImpact(const void* instance)
+    {
+        const World::DestructibleComponent* self = static_cast<const World::DestructibleComponent*>(instance);
+        return Value(self->TriggerOnImpact);
+    }
+    static void Set_TriggerOnImpact(void* instance, const Value& value)
+    {
+        World::DestructibleComponent* self = static_cast<World::DestructibleComponent*>(instance);
+        self->TriggerOnImpact = std::get<uint8_t>(value);
+    }
+    static Value Get_SpawnedDebrisCount(const void* instance)
+    {
+        const World::DestructibleComponent* self = static_cast<const World::DestructibleComponent*>(instance);
+        return Value(self->SpawnedDebrisCount);
+    }
+    static void Set_SpawnedDebrisCount(void* instance, const Value& value)
+    {
+        World::DestructibleComponent* self = static_cast<World::DestructibleComponent*>(instance);
+        self->SpawnedDebrisCount = std::get<uint8_t>(value);
+    }
+    static const FieldSchema& Field_LastImpactNormal()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x52A7D7F09F0BD6A3ull },
+            "LastImpactNormal",
+            Kind::Vec3,
+            &Get_LastImpactNormal,
+            &Set_LastImpactNormal,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Telemetry", std::nullopt, std::nullopt, true, false, "World-space normal of the most recent fracturing collision or blast.", false, "", {  }, "", std::nullopt },
+            Value(glm::vec3(0.0f)),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_DamageThreshold()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x829F5AE99B5D652Eull },
+            "DamageThreshold",
+            Kind::Float,
+            &Get_DamageThreshold,
+            &Set_DamageThreshold,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Fracture", std::optional<float>(0.100000f), std::optional<float>(10000.000000f), false, false, "Collision impulse or damage threshold required to shatter this body.", false, "", {  }, "", std::nullopt },
+            Value(25.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_AccumulatedDamage()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xFCB0E54310AAD991ull },
+            "AccumulatedDamage",
+            Kind::Float,
+            &Get_AccumulatedDamage,
+            &Set_AccumulatedDamage,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Fracture", std::optional<float>(0.000000f), std::optional<float>(100000.000000f), false, false, "Current accumulated structural damage.", false, "", {  }, "", std::nullopt },
+            Value(0.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_ExplosionImpulse()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xD0847E683BAB1580ull },
+            "ExplosionImpulse",
+            Kind::Float,
+            &Get_ExplosionImpulse,
+            &Set_ExplosionImpulse,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Debris", std::optional<float>(0.000000f), std::optional<float>(500.000000f), false, false, "Outward radial blast speed/impulse imparted to debris chunks upon fracture.", false, "", {  }, "", std::nullopt },
+            Value(6.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_DebrisLifetime()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x50CE60DB3D4A322ull },
+            "DebrisLifetime",
+            Kind::Float,
+            &Get_DebrisLifetime,
+            &Set_DebrisLifetime,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Debris", std::optional<float>(0.000000f), std::optional<float>(300.000000f), false, false, "Lifetime in seconds before spawned debris chunks despawn (0 = permanent).", false, "", {  }, "", std::nullopt },
+            Value(10.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_ChunkMassScale()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x7D36FC5922AF847Full },
+            "ChunkMassScale",
+            Kind::Float,
+            &Get_ChunkMassScale,
+            &Set_ChunkMassScale,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Debris", std::optional<float>(0.100000f), std::optional<float>(10.000000f), false, false, "Multiplier applied to each debris chunk's conserved share of parent mass.", false, "", {  }, "", std::nullopt },
+            Value(1.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_InheritVelocityScale()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x58EC5BF100223C20ull },
+            "InheritVelocityScale",
+            Kind::Float,
+            &Get_InheritVelocityScale,
+            &Set_InheritVelocityScale,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Debris", std::optional<float>(0.000000f), std::optional<float>(2.000000f), false, false, "Fraction of parent linear velocity inherited by spawned debris chunks.", false, "", {  }, "", std::nullopt },
+            Value(0.85f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_FractureRadius()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x2CA81BD658859866ull },
+            "FractureRadius",
+            Kind::Float,
+            &Get_FractureRadius,
+            &Set_FractureRadius,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Fracture", std::optional<float>(0.100000f), std::optional<float>(50.000000f), false, false, "Characteristic radius of the Voronoi fracture pattern in meters.", false, "", {  }, "", std::nullopt },
+            Value(1.5f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_FractureSeed()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x5D5D1EB522516D35ull },
+            "FractureSeed",
+            Kind::UInt32,
+            &Get_FractureSeed,
+            &Set_FractureSeed,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Fracture", std::nullopt, std::nullopt, false, false, "Deterministic random seed for Voronoi sub-chunk generation.", false, "", {  }, "", std::nullopt },
+            Value(1337),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_ChunkCount()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xECD23F67D6625592ull },
+            "ChunkCount",
+            Kind::UInt8,
+            &Get_ChunkCount,
+            &Set_ChunkCount,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Fracture", std::nullopt, std::nullopt, false, false, "Number of 3D convex debris sub-entities spawned on fracture [4..32].", false, "", {  }, "", std::nullopt },
+            Value(8),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_IsFractured()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x41CDFD396AF21740ull },
+            "IsFractured",
+            Kind::UInt8,
+            &Get_IsFractured,
+            &Set_IsFractured,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Telemetry", std::nullopt, std::nullopt, true, false, "Whether this body has already fractured into debris (0 = Intact, 1 = Shattered).", false, "", {  }, "", std::nullopt },
+            Value(0),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_TriggerOnImpact()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xC7D38F097ACEAEADull },
+            "TriggerOnImpact",
+            Kind::UInt8,
+            &Get_TriggerOnImpact,
+            &Set_TriggerOnImpact,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Fracture", std::nullopt, std::nullopt, false, false, "Automatically trigger fracture when physical contact impulse exceeds DamageThreshold.", false, "", {  }, "", std::nullopt },
+            Value(1),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_SpawnedDebrisCount()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0xE56158A71AD82DDAull },
+            "SpawnedDebrisCount",
+            Kind::UInt8,
+            &Get_SpawnedDebrisCount,
+            &Set_SpawnedDebrisCount,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "Telemetry", std::nullopt, std::nullopt, true, false, "Number of live debris entities spawned by the last fracture event.", false, "", {  }, "", std::nullopt },
+            Value(0),
+        };
+        return schema;
+    }
+    static const StorageBinding& StorageBindingOf()
+    {
+        static const StorageBinding binding = MakeComponentStorage<World::DestructibleComponent>();
+        return binding;
+    }
+    static const TypeSchema& WeSchema()
+    {
+        static const TypeSchema schema = {
+            TypeId{ "World::DestructibleComponent" },
+            "DestructibleComponent",
+            WE_SCHEMA_ABI_VERSION,
+            sizeof(World::DestructibleComponent),
+            TypeCategory::Component,
+            {
+                Field_LastImpactNormal(),
+                Field_DamageThreshold(),
+                Field_AccumulatedDamage(),
+                Field_ExplosionImpulse(),
+                Field_DebrisLifetime(),
+                Field_ChunkMassScale(),
+                Field_InheritVelocityScale(),
+                Field_FractureRadius(),
+                Field_FractureSeed(),
+                Field_ChunkCount(),
+                Field_IsFractured(),
+                Field_TriggerOnImpact(),
+                Field_SpawnedDebrisCount(),
+            },
+            &StorageBindingOf(),
+            "Physics/3D",
+            "Real-time Voronoi/convex rigid body destruction system that fractures into momentum-conserving 3D debris chunks upon high-impulse impact.",
+            false,
+            false,
+        };
+        return schema;
+    }
+};
+
+template <>
 struct GeneratedAccess<World::UUID>
 {
     static Value Get_m_UUID(const void* instance)
@@ -20270,6 +22329,10 @@ struct GeneratedEnum<World::JointComponent::JointKind>
                 { "Fixed", static_cast<int64_t>(World::JointComponent::JointKind::Fixed) },
                 { "Distance", static_cast<int64_t>(World::JointComponent::JointKind::Distance) },
                 { "Hinge", static_cast<int64_t>(World::JointComponent::JointKind::Hinge) },
+                { "Slider", static_cast<int64_t>(World::JointComponent::JointKind::Slider) },
+                { "Cone", static_cast<int64_t>(World::JointComponent::JointKind::Cone) },
+                { "SwingTwist", static_cast<int64_t>(World::JointComponent::JointKind::SwingTwist) },
+                { "SixDOF", static_cast<int64_t>(World::JointComponent::JointKind::SixDOF) },
             },
         };
         return schema;
@@ -20617,6 +22680,11 @@ const TypeSchema& WeSchemaOf_LightingSettingsComponent() { return GeneratedAcces
 const TypeSchema& WeSchemaOf_ReflectionProbeComponent() { return GeneratedAccess<World::ReflectionProbeComponent>::WeSchema(); }
 const TypeSchema& WeSchemaOf_AreaLightComponent() { return GeneratedAccess<World::AreaLightComponent>::WeSchema(); }
 const TypeSchema& WeSchemaOf_VolumetricFogComponent() { return GeneratedAccess<World::VolumetricFogComponent>::WeSchema(); }
+const TypeSchema& WeSchemaOf_BuoyancyComponent() { return GeneratedAccess<World::BuoyancyComponent>::WeSchema(); }
+const TypeSchema& WeSchemaOf_VehicleComponent() { return GeneratedAccess<World::VehicleComponent>::WeSchema(); }
+const TypeSchema& WeSchemaOf_RagdollComponent() { return GeneratedAccess<World::RagdollComponent>::WeSchema(); }
+const TypeSchema& WeSchemaOf_SoftBodyComponent() { return GeneratedAccess<World::SoftBodyComponent>::WeSchema(); }
+const TypeSchema& WeSchemaOf_DestructibleComponent() { return GeneratedAccess<World::DestructibleComponent>::WeSchema(); }
 const TypeSchema& WeSchemaOf_UUID() { return GeneratedAccess<World::UUID>::WeSchema(); }
 const TypeSchema& WeSchemaOf_CameraSettings() { return GeneratedAccess<World::CameraSettings>::WeSchema(); }
 const EnumSchema& WeEnumSchemaOf_PrimitiveShape() { return GeneratedEnum<World::MeshRendererComponent::PrimitiveShape>::WeEnumSchema(); }
@@ -20741,6 +22809,11 @@ const EnumSchema& WeEnumSchemaOf_WeatherType() { return GeneratedEnum<World::Wea
 			WeSchemaOf_ReflectionProbeComponent(),
 			WeSchemaOf_AreaLightComponent(),
 			WeSchemaOf_VolumetricFogComponent(),
+			WeSchemaOf_BuoyancyComponent(),
+			WeSchemaOf_VehicleComponent(),
+			WeSchemaOf_RagdollComponent(),
+			WeSchemaOf_SoftBodyComponent(),
+			WeSchemaOf_DestructibleComponent(),
 			WeSchemaOf_UUID(),
 			WeSchemaOf_CameraSettings(),
 		};

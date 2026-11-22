@@ -1836,7 +1836,8 @@ namespace World
 			if (!m_Registry.all_of<RigidBody3DComponent>(other)) return;
 			m_Physics3D->CreateJoint(entity, other, static_cast<int>(joint->Type),
 				joint->AnchorSelf, joint->AnchorOther, joint->Axis,
-				joint->MinDistance, joint->MaxDistance, joint->EnableCollision);
+				joint->MinDistance, joint->MaxDistance, joint->EnableCollision,
+				joint->EnableMotor, joint->MotorTargetVelocity, joint->MotorMaxForce);
 			return;
 		}
 
@@ -2828,7 +2829,7 @@ namespace World
 		RegisterFrameSystem({ "movement-system", false, [this](Timestep ts) { MovementSystem().Update(*this, ts); },
 			Gameplay::SystemPhase::Fixed, { "physics-2d", "physics-3d" } });
 		RegisterFrameSystem({ "water-buoyancy-system", false, [this](Timestep ts) {
-			SimulateSceneWaterBuoyancy(m_Registry, ts.GetSeconds(), static_cast<float>(m_TimeService.ElapsedSeconds));
+			if (!m_Physics3D || !m_Physics3D->IsStarted()) SimulateSceneWaterBuoyancy(m_Registry, ts.GetSeconds(), static_cast<float>(m_TimeService.ElapsedSeconds));
 		}, Gameplay::SystemPhase::Fixed, { "physics-3d" } });
 		RegisterFrameSystem({ "weather-system", false, [this](Timestep ts) {
 			WeatherSystem().Update(*this, ts);
@@ -2905,7 +2906,6 @@ namespace World
 		EnsureDefaultFrameSystems();
 		RunFrameSystems(ts);
 		SimulateSceneVfx(const_cast<entt::registry&>(static_cast<const Scene&>(*this).GetRegistry()), ts.GetSeconds());
-		SimulateSceneWaterBuoyancy(const_cast<entt::registry&>(static_cast<const Scene&>(*this).GetRegistry()), ts.GetSeconds(), static_cast<float>(m_TimeService.ElapsedSeconds));
 	}
 
 	void Scene::OnRuntimeStart()
@@ -2938,7 +2938,8 @@ namespace World
 				if (!m_Registry.all_of<PhysicsInterpolationState>(entity))
 					m_Registry.emplace<PhysicsInterpolationState>(entity);
 			for (const auto entity : m_Registry.view<RigidBody3DComponent>())
-				if (!m_Registry.all_of<PhysicsInterpolationState>(entity))
+				if (m_Registry.get<RigidBody3DComponent>(entity).Type != RigidBody3DComponent::MotionType::Static &&
+					!m_Registry.all_of<PhysicsInterpolationState>(entity))
 					m_Registry.emplace<PhysicsInterpolationState>(entity);
 		}
 		for (const auto entity : m_Registry.view<CameraComponent>())
@@ -3360,8 +3361,7 @@ namespace World
 	{
 		if (!m_Physics3D) return;
 		RecordPhysicsInterpolationState();
-		for (const auto entity : m_Registry.view<RigidBody3DComponent>())
-			m_Physics3D->RefreshBodyFilter(entity);
+		m_Physics3D->RefreshAllBodyFilters();
 		m_Physics3D->Step(ts.GetSeconds());
 		m_Physics3D->SyncTransforms();
 	}

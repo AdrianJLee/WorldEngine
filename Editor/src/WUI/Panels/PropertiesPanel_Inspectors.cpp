@@ -2,6 +2,7 @@
 #include "World/Foliage/Foliage.h"
 #include "World/Command/CommandHistory.h"
 #include "World/Physics/PhysicsMaterial.h"
+#include "World/Physics/Physics3D.h"
 #include "World/Audio/AudioSystem.h"
 #include "World/Renderer/Tilemap.h"
 #include "World/Renderer/Mesh.h"
@@ -4130,6 +4131,711 @@ static uint32_t s_LODGenEntityId = 0;
 		return curY - rect.Y;
 	}
 
+	static void BeginPhysicsInspectorCard(
+		Wui::WuiContext& ctx,
+		const Wui::WuiRect& cardRect,
+		const Wui::WuiColor& accent,
+		const std::string& badgeText,
+		const std::string& badgeTooltip,
+		const std::string& telemetryText,
+		const std::string& telemetryTooltip,
+		const Wui::WuiTheme& theme,
+		float& outInnerX,
+		float& outInnerW,
+		float& outNextY)
+	{
+		const float pad = theme.Pad;
+		const float radius = theme.Radius;
+		const Wui::WuiColor borderColor { accent.R, accent.G, accent.B, 0.55f };
+		const Wui::WuiColor badgeBg { accent.R, accent.G, accent.B, 0.22f };
+
+		Wui::PanelBackground(ctx, cardRect, theme.CardBg, radius);
+		Wui::HighlightOutline(ctx, cardRect, borderColor, radius, 1.0f);
+
+		outInnerX = cardRect.X + pad;
+		outInnerW = std::max(120.0f, cardRect.W - pad * 2.0f);
+		float y = cardRect.Y + pad;
+
+		const Wui::WuiRect badgeRect { outInnerX, y, std::min(outInnerW, 240.0f), 20.0f };
+		Wui::Badge(ctx, badgeRect, badgeText, badgeBg, accent, theme, 10.5f, true, 3.0f);
+		Wui::Tooltip(ctx, badgeRect, badgeTooltip);
+		y += 24.0f;
+
+		const Wui::WuiRect telemetryRect { outInnerX, y, outInnerW, 18.0f };
+		const std::string clipped = Wui::EllipsizeMiddleToWidth(ctx, telemetryText, outInnerW, theme.FontSizeCaption);
+		Wui::Label(ctx, { outInnerX, y + 2.0f }, clipped, theme.TextMuted, theme.FontSizeCaption);
+		Wui::Tooltip(ctx, telemetryRect, telemetryTooltip);
+		y += 24.0f;
+
+		outNextY = y;
+	}
+
+	static float DrawBuoyancyInspectorCard(
+		PanelHost& host,
+		Wui::WuiContext& ctx,
+		const Wui::WuiRect& rect,
+		Entity entity,
+		BuoyancyComponent& comp,
+		std::vector<std::string>* changedFields)
+	{
+		(void)entity;
+		const Wui::WuiTheme& theme = host.Theme();
+		const float pad = theme.Pad;
+		const float gap = theme.PadSmall;
+		const float btnH = theme.ControlHeight;
+		const float cardH = 88.0f;
+		const Wui::WuiRect cardRect { rect.X + pad, rect.Y + gap, std::max(140.0f, rect.W - pad * 2.0f), cardH };
+
+		const float flowSpeed = glm::length(comp.FlowVelocity);
+		const char* regime = (comp.BuoyancyScale >= 1.0f) ? "Floating" : "Sinking";
+		char telemetryBuf[160] = {};
+		std::snprintf(telemetryBuf, sizeof(telemetryBuf),
+			"%s | Density: %.0f kg/m3 | Water Y: %.2fm | Flow: %.1f m/s",
+			regime, comp.FluidDensity, comp.WaterLevelY, flowSpeed);
+
+		float innerX = 0.0f, innerW = 0.0f, y = 0.0f;
+		BeginPhysicsInspectorCard(ctx, cardRect, theme.Info,
+			Wui::Tr("panel.properties.buoyancy.badge", "BUOYANCY / HYDRODYNAMICS"),
+			Wui::Tr("panel.properties.buoyancy.badge.tip",
+				"Archimedes 3D submerged-volume buoyancy with Gerstner WaterBody interaction, current push, and hydrodynamic drag. Updates live."),
+			telemetryBuf,
+			Wui::Tr("panel.properties.buoyancy.telemetry.tip",
+				"Live buoyancy summary: regime (>1 floats, <1 sinks), fluid density, reference water Y, and current speed."),
+			theme, innerX, innerW, y);
+
+		const auto markPreset = [&host, changedFields]()
+		{
+			if (changedFields)
+			{
+				changedFields->push_back("FluidDensity");
+				changedFields->push_back("BuoyancyScale");
+				changedFields->push_back("LinearDrag");
+				changedFields->push_back("AngularDrag");
+			}
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
+		};
+
+		const float btnW = std::max(36.0f, (innerW - gap * 2.0f) / 3.0f);
+		const Wui::WuiRect b0 { innerX, y, btnW, btnH };
+		const Wui::WuiRect b1 { innerX + btnW + gap, y, btnW, btnH };
+		const Wui::WuiRect b2 { innerX + (btnW + gap) * 2.0f, y, btnW, btnH };
+
+		if (Wui::Button(ctx, Wui::HashId("inspect.buoyancy.preset.fresh"), b0,
+			Wui::Tr("panel.properties.buoyancy.preset.fresh", "Fresh Water"), theme))
+		{
+			comp.FluidDensity = 1000.0f; comp.BuoyancyScale = 1.25f; comp.LinearDrag = 3.0f; comp.AngularDrag = 1.5f;
+			markPreset();
+		}
+		Wui::Tooltip(ctx, b0, Wui::Tr("panel.properties.buoyancy.preset.fresh.tip",
+			"Preset: Fresh Water (1000 kg/m3, Buoyancy 1.25, Drag 3.0/1.5). Default floating timber or crate."));
+
+		if (Wui::Button(ctx, Wui::HashId("inspect.buoyancy.preset.sea"), b1,
+			Wui::Tr("panel.properties.buoyancy.preset.sea", "Sea Water"), theme))
+		{
+			comp.FluidDensity = 1025.0f; comp.BuoyancyScale = 1.35f; comp.LinearDrag = 3.5f; comp.AngularDrag = 1.8f;
+			markPreset();
+		}
+		Wui::Tooltip(ctx, b1, Wui::Tr("panel.properties.buoyancy.preset.sea.tip",
+			"Preset: Sea Water (1025 kg/m3, Buoyancy 1.35, Drag 3.5/1.8). Higher lift for ocean hulls and buoys."));
+
+		if (Wui::Button(ctx, Wui::HashId("inspect.buoyancy.preset.sink"), b2,
+			Wui::Tr("panel.properties.buoyancy.preset.sink", "Heavy Sink"), theme))
+		{
+			comp.FluidDensity = 1000.0f; comp.BuoyancyScale = 0.55f; comp.LinearDrag = 5.0f; comp.AngularDrag = 2.5f;
+			markPreset();
+		}
+		Wui::Tooltip(ctx, b2, Wui::Tr("panel.properties.buoyancy.preset.sink.tip",
+			"Preset: Heavy Sink (1000 kg/m3, Buoyancy 0.55, Drag 5.0/2.5). Submerges slowly with strong water resistance."));
+
+		return cardH + gap * 3.0f;
+	}
+
+	static float DrawVehicleInspectorCard(
+		PanelHost& host,
+		Wui::WuiContext& ctx,
+		const Wui::WuiRect& rect,
+		Entity entity,
+		VehicleComponent& comp,
+		std::vector<std::string>* changedFields)
+	{
+		(void)entity;
+		const Wui::WuiTheme& theme = host.Theme();
+		const float pad = theme.Pad;
+		const float gap = theme.PadSmall;
+		const float btnH = theme.ControlHeight;
+		const float cardH = 116.0f;
+		const Wui::WuiRect cardRect { rect.X + pad, rect.Y + gap, std::max(140.0f, rect.W - pad * 2.0f), cardH };
+
+		const char* driveLabel = (comp.DriveMode == 1) ? "RWD" : ((comp.DriveMode == 2) ? "FWD" : "AWD");
+		const char* stateLabel = (comp.Enabled != 0) ? "Active" : "Disabled";
+		char telemetryBuf[160] = {};
+		std::snprintf(telemetryBuf, sizeof(telemetryBuf),
+			"Speed: %.1f km/h | Wheels: %u/4 | %s | %s",
+			comp.CurrentSpeedKmh, static_cast<unsigned>(comp.GroundedWheels), driveLabel, stateLabel);
+
+		float innerX = 0.0f, innerW = 0.0f, y = 0.0f;
+		BeginPhysicsInspectorCard(ctx, cardRect, theme.Accent,
+			Wui::Tr("panel.properties.vehicle.badge", "4-WHEEL VEHICLE"),
+			Wui::Tr("panel.properties.vehicle.badge.tip",
+				"4-wheel physical vehicle with spring-damper raycast suspension, Ackermann steering, engine/brake torque, and tire grip."),
+			telemetryBuf,
+			Wui::Tr("panel.properties.vehicle.telemetry.tip",
+				"Live read-only vehicle telemetry: chassis speed (km/h), grounded wheels [0..4], drivetrain mode, and simulation status."),
+			theme, innerX, innerW, y);
+
+		const auto markChassisPreset = [&host, changedFields]()
+		{
+			if (changedFields)
+			{
+				for (const char* fieldName : { "Wheelbase", "TrackWidth", "WheelRadius", "SuspensionRestLength",
+					"SuspensionFrequency", "SuspensionDamping", "MaxEngineTorque", "MaxBrakeTorque",
+					"MaxSteerAngleDeg", "TireLateralGrip", "TireLongitudinalGrip", "DriveMode" })
+					changedFields->push_back(fieldName);
+			}
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
+		};
+
+		const float btnW = std::max(36.0f, (innerW - gap * 2.0f) / 3.0f);
+		const Wui::WuiRect p0 { innerX, y, btnW, btnH };
+		const Wui::WuiRect p1 { innerX + btnW + gap, y, btnW, btnH };
+		const Wui::WuiRect p2 { innerX + (btnW + gap) * 2.0f, y, btnW, btnH };
+
+		if (Wui::Button(ctx, Wui::HashId("inspect.vehicle.preset.sedan"), p0,
+			Wui::Tr("panel.properties.vehicle.preset.sedan", "Sedan FWD"), theme))
+		{
+			comp.Wheelbase = 2.65f; comp.TrackWidth = 1.58f; comp.WheelRadius = 0.34f;
+			comp.SuspensionRestLength = 0.42f; comp.SuspensionFrequency = 2.0f; comp.SuspensionDamping = 0.72f;
+			comp.MaxEngineTorque = 420.0f; comp.MaxBrakeTorque = 1200.0f; comp.MaxSteerAngleDeg = 35.0f;
+			comp.TireLateralGrip = 2.2f; comp.TireLongitudinalGrip = 1.8f; comp.DriveMode = 2;
+			markChassisPreset();
+		}
+		Wui::Tooltip(ctx, p0, Wui::Tr("panel.properties.vehicle.preset.sedan.tip",
+			"Preset: Balanced FWD Sedan (Wheelbase 2.65m, 420 N*m, 2.0 Hz suspension)."));
+
+		if (Wui::Button(ctx, Wui::HashId("inspect.vehicle.preset.sport"), p1,
+			Wui::Tr("panel.properties.vehicle.preset.sport", "Sport RWD"), theme))
+		{
+			comp.Wheelbase = 2.55f; comp.TrackWidth = 1.72f; comp.WheelRadius = 0.33f;
+			comp.SuspensionRestLength = 0.32f; comp.SuspensionFrequency = 2.8f; comp.SuspensionDamping = 0.85f;
+			comp.MaxEngineTorque = 680.0f; comp.MaxBrakeTorque = 1800.0f; comp.MaxSteerAngleDeg = 32.0f;
+			comp.TireLateralGrip = 3.1f; comp.TireLongitudinalGrip = 2.6f; comp.DriveMode = 1;
+			markChassisPreset();
+		}
+		Wui::Tooltip(ctx, p1, Wui::Tr("panel.properties.vehicle.preset.sport.tip",
+			"Preset: Stiff RWD Sport Coupe (680 N*m, 2.8 Hz suspension, high lateral cornering grip)."));
+
+		if (Wui::Button(ctx, Wui::HashId("inspect.vehicle.preset.offroad"), p2,
+			Wui::Tr("panel.properties.vehicle.preset.offroad", "Offroad AWD"), theme))
+		{
+			comp.Wheelbase = 2.90f; comp.TrackWidth = 1.85f; comp.WheelRadius = 0.45f;
+			comp.SuspensionRestLength = 0.65f; comp.SuspensionFrequency = 1.5f; comp.SuspensionDamping = 0.65f;
+			comp.MaxEngineTorque = 780.0f; comp.MaxBrakeTorque = 1600.0f; comp.MaxSteerAngleDeg = 38.0f;
+			comp.TireLateralGrip = 2.0f; comp.TireLongitudinalGrip = 2.4f; comp.DriveMode = 0;
+			markChassisPreset();
+		}
+		Wui::Tooltip(ctx, p2, Wui::Tr("panel.properties.vehicle.preset.offroad.tip",
+			"Preset: Long-travel AWD Offroad 4x4 (0.65m strut travel, 0.45m wheels, 780 N*m torque)."));
+
+		y += btnH + gap;
+		const float actW = std::max(48.0f, (innerW - gap) * 0.5f);
+		const Wui::WuiRect a0 { innerX, y, actW, btnH };
+		const Wui::WuiRect a1 { innerX + actW + gap, y, actW, btnH };
+
+		if (Wui::Button(ctx, Wui::HashId("inspect.vehicle.action.throttle"), a0,
+			Wui::Tr("panel.properties.vehicle.action.throttle", "Test Throttle"), theme))
+		{
+			comp.Enabled = 1; comp.ThrottleInput = 0.65f; comp.BrakeInput = 0.0f;
+			if (changedFields)
+			{
+				changedFields->push_back("Enabled");
+				changedFields->push_back("ThrottleInput");
+				changedFields->push_back("BrakeInput");
+			}
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
+		}
+		Wui::Tooltip(ctx, a0, Wui::Tr("panel.properties.vehicle.action.throttle.tip",
+			"Set ThrottleInput = 0.65 and release brake to test forward acceleration in Play mode."));
+
+		if (Wui::Button(ctx, Wui::HashId("inspect.vehicle.action.neutral"), a1,
+			Wui::Tr("panel.properties.vehicle.action.neutral", "Neutral / Stop"), theme))
+		{
+			comp.ThrottleInput = 0.0f; comp.SteerInput = 0.0f; comp.BrakeInput = 0.0f;
+			if (changedFields)
+			{
+				changedFields->push_back("ThrottleInput");
+				changedFields->push_back("SteerInput");
+				changedFields->push_back("BrakeInput");
+			}
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
+		}
+		Wui::Tooltip(ctx, a1, Wui::Tr("panel.properties.vehicle.action.neutral.tip",
+			"Zero ThrottleInput, SteerInput, and BrakeInput controls."));
+
+		return cardH + gap * 3.0f;
+	}
+
+	static float DrawRagdollInspectorCard(
+		PanelHost& host,
+		Wui::WuiContext& ctx,
+		const Wui::WuiRect& rect,
+		Entity entity,
+		RagdollComponent& comp,
+		std::vector<std::string>* changedFields)
+	{
+		const Wui::WuiTheme& theme = host.Theme();
+		const float pad = theme.Pad;
+		const float gap = theme.PadSmall;
+		const float btnH = theme.ControlHeight;
+		const float cardH = 116.0f;
+		const Wui::WuiRect cardRect { rect.X + pad, rect.Y + gap, std::max(140.0f, rect.W - pad * 2.0f), cardH };
+
+		const char* stateLabel = (comp.State == 0) ? "Kinematic" : ((comp.State == 2) ? "Powered" : "Dynamic");
+		const char* presetLabel = (comp.Preset == 1) ? "Quadruped" : ((comp.Preset == 2) ? "Chain" : "Humanoid");
+		char telemetryBuf[160] = {};
+		std::snprintf(telemetryBuf, sizeof(telemetryBuf),
+			"State: %s | Bones: %u | Max Sep: %.4fm | %s",
+			stateLabel, static_cast<unsigned>(comp.ActiveBoneCount), comp.CurrentMaxSeparation, presetLabel);
+
+		float innerX = 0.0f, innerW = 0.0f, y = 0.0f;
+		BeginPhysicsInspectorCard(ctx, cardRect, theme.Warning,
+			Wui::Tr("panel.properties.ragdoll.badge", "ARTICULATED RAGDOLL"),
+			Wui::Tr("panel.properties.ragdoll.badge.tip",
+				"Articulated multi-bone ragdoll using Jolt SwingTwist/Hinge constraints with optional PD physical animation pose drive."),
+			telemetryBuf,
+			Wui::Tr("panel.properties.ragdoll.telemetry.tip",
+				"Live read-only ragdoll telemetry: active mode, Jolt limb body count, max joint anchor separation (m), and anatomy preset."),
+			theme, innerX, innerW, y);
+
+		const float btnW = std::max(36.0f, (innerW - gap * 2.0f) / 3.0f);
+		const Wui::WuiRect p0 { innerX, y, btnW, btnH };
+		const Wui::WuiRect p1 { innerX + btnW + gap, y, btnW, btnH };
+		const Wui::WuiRect p2 { innerX + (btnW + gap) * 2.0f, y, btnW, btnH };
+
+		if (Wui::Button(ctx, Wui::HashId("inspect.ragdoll.preset.humanoid"), p0,
+			Wui::Tr("panel.properties.ragdoll.preset.humanoid", "Humanoid"), theme))
+		{
+			comp.Preset = 0; comp.TotalMass = 75.0f; comp.Height = 1.75f; comp.ShoulderWidth = 0.45f;
+			comp.SwingLimitDeg = 45.0f; comp.TwistLimitDeg = 30.0f; comp.PoseStiffness = 0.0f; comp.JointDamping = 2.5f;
+			if (changedFields)
+				for (const char* fieldName : { "Preset", "TotalMass", "Height", "ShoulderWidth", "SwingLimitDeg", "TwistLimitDeg", "PoseStiffness", "JointDamping" })
+					changedFields->push_back(fieldName);
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
+		}
+		Wui::Tooltip(ctx, p0, Wui::Tr("panel.properties.ragdoll.preset.humanoid.tip",
+			"Preset: 10-bone Humanoid (75 kg, 1.75m height, 45 deg swing / 30 deg twist anatomical limits)."));
+
+		if (Wui::Button(ctx, Wui::HashId("inspect.ragdoll.preset.quadruped"), p1,
+			Wui::Tr("panel.properties.ragdoll.preset.quadruped", "Quadruped"), theme))
+		{
+			comp.Preset = 1; comp.TotalMass = 55.0f; comp.Height = 1.05f; comp.ShoulderWidth = 0.40f;
+			comp.SwingLimitDeg = 50.0f; comp.TwistLimitDeg = 25.0f; comp.PoseStiffness = 0.0f; comp.JointDamping = 2.2f;
+			if (changedFields)
+				for (const char* fieldName : { "Preset", "TotalMass", "Height", "ShoulderWidth", "SwingLimitDeg", "TwistLimitDeg", "PoseStiffness", "JointDamping" })
+					changedFields->push_back(fieldName);
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
+		}
+		Wui::Tooltip(ctx, p1, Wui::Tr("panel.properties.ragdoll.preset.quadruped.tip",
+			"Preset: 8-bone Quadruped creature (55 kg, 1.05m stature)."));
+
+		if (Wui::Button(ctx, Wui::HashId("inspect.ragdoll.preset.powered"), p2,
+			Wui::Tr("panel.properties.ragdoll.preset.powered", "Powered PD"), theme))
+		{
+			comp.State = 2; comp.PoseStiffness = 220.0f; comp.JointDamping = 6.0f;
+			if (changedFields)
+				for (const char* fieldName : { "State", "PoseStiffness", "JointDamping" })
+					changedFields->push_back(fieldName);
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
+		}
+		Wui::Tooltip(ctx, p2, Wui::Tr("panel.properties.ragdoll.preset.powered.tip",
+			"Preset: Powered Active Ragdoll (State = 2, PoseStiffness = 220, JointDamping = 6.0)."));
+
+		y += btnH + gap;
+		const float actW = std::max(48.0f, (innerW - gap) * 0.5f);
+		const Wui::WuiRect a0 { innerX, y, actW, btnH };
+		const Wui::WuiRect a1 { innerX + actW + gap, y, actW, btnH };
+
+		if (Wui::Button(ctx, Wui::HashId("inspect.ragdoll.action.activate"), a0,
+			Wui::Tr("panel.properties.ragdoll.action.activate", "Activate Ragdoll"), theme))
+		{
+			comp.State = 1;
+			if (changedFields)
+				changedFields->push_back("State");
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
+			Scene* targetScene = entity.IsValid() ? entity.GetScene() : nullptr;
+			if (targetScene && targetScene->IsPhysics3DRunning() && targetScene->GetPhysics3DWorld())
+			{
+				const glm::vec3 imp = (glm::dot(comp.PelvisImpulse, comp.PelvisImpulse) > 1e-6f)
+					? comp.PelvisImpulse : glm::vec3(0.0f, 1.5f, 3.0f);
+				if (targetScene->GetPhysics3DWorld()->ActivateRagdoll(static_cast<entt::entity>(entity), imp))
+					host.Notify(Wui::Tr("panel.properties.ragdoll.notify.activated", "Ragdoll activated in 3D physics world."));
+				else
+					host.Notify(Wui::Tr("panel.properties.ragdoll.notify.armed", "Ragdoll state set to Dynamic."));
+			}
+			else
+			{
+				host.Notify(Wui::Tr("panel.properties.ragdoll.notify.edit_armed",
+					"Ragdoll armed (State = Dynamic) - enter Play mode to simulate."));
+			}
+		}
+		Wui::Tooltip(ctx, a0, Wui::Tr("panel.properties.ragdoll.action.activate.tip",
+			"Switch ragdoll to Dynamic state and trigger Physics3DWorld::ActivateRagdoll with PelvisImpulse during Play."));
+
+		if (Wui::Button(ctx, Wui::HashId("inspect.ragdoll.action.kinematic"), a1,
+			Wui::Tr("panel.properties.ragdoll.action.kinematic", "Reset Kinematic"), theme))
+		{
+			comp.State = 0; comp.PelvisImpulse = glm::vec3(0.0f);
+			if (changedFields)
+			{
+				changedFields->push_back("State");
+				changedFields->push_back("PelvisImpulse");
+			}
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
+		}
+		Wui::Tooltip(ctx, a1, Wui::Tr("panel.properties.ragdoll.action.kinematic.tip",
+			"Return ragdoll to State = 0 (Kinematic/Inactive) and clear pending PelvisImpulse."));
+
+		return cardH + gap * 3.0f;
+	}
+
+	static float DrawSoftBodyInspectorCard(
+		PanelHost& host,
+		Wui::WuiContext& ctx,
+		const Wui::WuiRect& rect,
+		Entity entity,
+		SoftBodyComponent& comp,
+		std::vector<std::string>* changedFields)
+	{
+		(void)entity;
+		const Wui::WuiTheme& theme = host.Theme();
+		const float pad = theme.Pad;
+		const float gap = theme.PadSmall;
+		const float btnH = theme.ControlHeight;
+		const float cardH = 88.0f;
+		const Wui::WuiRect cardRect { rect.X + pad, rect.Y + gap, std::max(140.0f, rect.W - pad * 2.0f), cardH };
+
+		const char* shapeLabel = (comp.ShapePreset == 1) ? "Cube" : ((comp.ShapePreset == 2) ? "Cloth" : "Sphere");
+		char telemetryBuf[160] = {};
+		std::snprintf(telemetryBuf, sizeof(telemetryBuf),
+			"Shape: %s | Grid: %u | Vol: %.2fx | Iters: %u",
+			shapeLabel, static_cast<unsigned>(comp.GridResolution), comp.CurrentVolumeRatio,
+			static_cast<unsigned>(comp.SolverIterations));
+
+		float innerX = 0.0f, innerW = 0.0f, rowY = 0.0f;
+		BeginPhysicsInspectorCard(ctx, cardRect, theme.Success,
+			Wui::Tr("panel.properties.softbody.badge", "XPBD SOFT BODY"),
+			Wui::Tr("panel.properties.softbody.badge.tip",
+				"Jolt XPBD deformable soft body and physical cloth lattice with internal gas pressure, edge/bend compliance, and wind forces."),
+			telemetryBuf,
+			Wui::Tr("panel.properties.softbody.telemetry.tip",
+				"Live read-only soft body telemetry: topology preset, lattice resolution, deformed/rest volume ratio, and XPBD iterations."),
+			theme, innerX, innerW, rowY);
+
+		const auto markSoftPreset = [&host, changedFields]()
+		{
+			if (changedFields)
+			{
+				for (const char* fieldName : { "ShapePreset", "Pressure", "EdgeCompliance", "BendCompliance",
+					"GridResolution", "SolverIterations", "PinTopCorners" })
+					changedFields->push_back(fieldName);
+			}
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
+		};
+
+		const float btnW = std::max(36.0f, (innerW - gap * 2.0f) / 3.0f);
+		const Wui::WuiRect btn0 { innerX, rowY, btnW, btnH };
+		const Wui::WuiRect btn1 { innerX + btnW + gap, rowY, btnW, btnH };
+		const Wui::WuiRect btn2 { innerX + (btnW + gap) * 2.0f, rowY, btnW, btnH };
+
+		if (Wui::Button(ctx, Wui::HashId("inspect.softbody.preset.ball"), btn0,
+			Wui::Tr("panel.properties.softbody.preset.ball", "Inflated Ball"), theme))
+		{
+			comp.ShapePreset = 0; comp.Pressure = 3500.0f; comp.EdgeCompliance = 0.0001f;
+			comp.BendCompliance = 0.001f; comp.GridResolution = 5; comp.SolverIterations = 6; comp.PinTopCorners = 0;
+			markSoftPreset();
+		}
+		Wui::Tooltip(ctx, btn0, Wui::Tr("panel.properties.softbody.preset.ball.tip",
+			"Preset: Pressurized Sphere (Pressure 3500 Pa, Grid 5, 6 XPBD iterations). Bouncy inflated ball."));
+
+		if (Wui::Button(ctx, Wui::HashId("inspect.softbody.preset.cube"), btn1,
+			Wui::Tr("panel.properties.softbody.preset.cube", "Gel Cube"), theme))
+		{
+			comp.ShapePreset = 1; comp.Pressure = 800.0f; comp.EdgeCompliance = 0.002f;
+			comp.BendCompliance = 0.005f; comp.GridResolution = 4; comp.SolverIterations = 6; comp.PinTopCorners = 0;
+			markSoftPreset();
+		}
+		Wui::Tooltip(ctx, btn1, Wui::Tr("panel.properties.softbody.preset.cube.tip",
+			"Preset: Elastic Gel Cube (Soft Cube Lattice, Pressure 800 Pa, higher stretch/bend compliance)."));
+
+		if (Wui::Button(ctx, Wui::HashId("inspect.softbody.preset.cloth"), btn2,
+			Wui::Tr("panel.properties.softbody.preset.cloth", "Hanging Cloth"), theme))
+		{
+			comp.ShapePreset = 2; comp.Pressure = 0.0f; comp.EdgeCompliance = 0.00005f;
+			comp.BendCompliance = 0.004f; comp.GridResolution = 8; comp.SolverIterations = 8; comp.PinTopCorners = 1;
+			markSoftPreset();
+		}
+		Wui::Tooltip(ctx, btn2, Wui::Tr("panel.properties.softbody.preset.cloth.tip",
+			"Preset: Hanging Cloth Patch (Grid 8, PinTopCorners = 1, inextensible fibers with soft bending)."));
+
+		return cardH + gap * 3.0f;
+	}
+
+	static float DrawDestructibleInspectorCard(
+		PanelHost& host,
+		Wui::WuiContext& ctx,
+		const Wui::WuiRect& rect,
+		Entity entity,
+		DestructibleComponent& comp,
+		std::vector<std::string>* changedFields)
+	{
+		const Wui::WuiTheme& theme = host.Theme();
+		const float pad = theme.Pad;
+		const float gap = theme.PadSmall;
+		const float btnH = theme.ControlHeight;
+		const float cardH = 116.0f;
+		const Wui::WuiRect cardRect { rect.X + pad, rect.Y + gap, std::max(140.0f, rect.W - pad * 2.0f), cardH };
+
+		const char* statusLabel = (comp.IsFractured != 0) ? "Shattered" : "Intact";
+		char telemetryBuf[160] = {};
+		std::snprintf(telemetryBuf, sizeof(telemetryBuf),
+			"Status: %s | Damage: %.1f / %.1f | Debris: %u / %u",
+			statusLabel, comp.AccumulatedDamage, comp.DamageThreshold,
+			static_cast<unsigned>(comp.SpawnedDebrisCount), static_cast<unsigned>(comp.ChunkCount));
+
+		float innerX = 0.0f, innerW = 0.0f, rowY = 0.0f;
+		BeginPhysicsInspectorCard(ctx, cardRect, theme.Danger,
+			Wui::Tr("panel.properties.destructible.badge", "VORONOI DESTRUCTIBLE"),
+			Wui::Tr("panel.properties.destructible.badge.tip",
+				"Real-time Voronoi/convex rigid body destruction that splits into momentum-conserving 3D debris chunks on impact or trigger."),
+			telemetryBuf,
+			Wui::Tr("panel.properties.destructible.telemetry.tip",
+				"Live read-only fracture telemetry: intact/shattered state, accumulated vs threshold damage, and spawned debris count."),
+			theme, innerX, innerW, rowY);
+
+		const auto markDestructPreset = [&host, changedFields]()
+		{
+			if (changedFields)
+			{
+				for (const char* fieldName : { "DamageThreshold", "ExplosionImpulse", "ChunkCount",
+					"ChunkMassScale", "FractureRadius", "DebrisLifetime" })
+					changedFields->push_back(fieldName);
+			}
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
+		};
+
+		const float btnW = std::max(36.0f, (innerW - gap * 2.0f) / 3.0f);
+		const Wui::WuiRect btn0 { innerX, rowY, btnW, btnH };
+		const Wui::WuiRect btn1 { innerX + btnW + gap, rowY, btnW, btnH };
+		const Wui::WuiRect btn2 { innerX + (btnW + gap) * 2.0f, rowY, btnW, btnH };
+
+		if (Wui::Button(ctx, Wui::HashId("inspect.destructible.preset.glass"), btn0,
+			Wui::Tr("panel.properties.destructible.preset.glass", "Brittle Glass"), theme))
+		{
+			comp.DamageThreshold = 8.0f; comp.ExplosionImpulse = 4.5f; comp.ChunkCount = 16;
+			comp.ChunkMassScale = 0.7f; comp.FractureRadius = 1.2f; comp.DebrisLifetime = 8.0f;
+			markDestructPreset();
+		}
+		Wui::Tooltip(ctx, btn0, Wui::Tr("panel.properties.destructible.preset.glass.tip",
+			"Preset: Brittle Glass (Low threshold 8, 16 fine shards, moderate blast impulse)."));
+
+		if (Wui::Button(ctx, Wui::HashId("inspect.destructible.preset.stone"), btn1,
+			Wui::Tr("panel.properties.destructible.preset.stone", "Stone Block"), theme))
+		{
+			comp.DamageThreshold = 45.0f; comp.ExplosionImpulse = 7.5f; comp.ChunkCount = 10;
+			comp.ChunkMassScale = 1.0f; comp.FractureRadius = 1.6f; comp.DebrisLifetime = 12.0f;
+			markDestructPreset();
+		}
+		Wui::Tooltip(ctx, btn1, Wui::Tr("panel.properties.destructible.preset.stone.tip",
+			"Preset: Heavy Stone Block (Threshold 45, 10 medium chunks, 7.5 impulse)."));
+
+		if (Wui::Button(ctx, Wui::HashId("inspect.destructible.preset.crate"), btn2,
+			Wui::Tr("panel.properties.destructible.preset.crate", "Reinforced"), theme))
+		{
+			comp.DamageThreshold = 80.0f; comp.ExplosionImpulse = 10.0f; comp.ChunkCount = 8;
+			comp.ChunkMassScale = 1.1f; comp.FractureRadius = 1.8f; comp.DebrisLifetime = 15.0f;
+			markDestructPreset();
+		}
+		Wui::Tooltip(ctx, btn2, Wui::Tr("panel.properties.destructible.preset.crate.tip",
+			"Preset: Reinforced Crate/Wall (High threshold 80, 8 heavy chunks, strong radial blast)."));
+
+		rowY += btnH + gap;
+		const float actW = std::max(48.0f, (innerW - gap) * 0.5f);
+		const Wui::WuiRect act0 { innerX, rowY, actW, btnH };
+		const Wui::WuiRect act1 { innerX + actW + gap, rowY, actW, btnH };
+
+		if (Wui::Button(ctx, Wui::HashId("inspect.destructible.action.fracture"), act0,
+			Wui::Tr("panel.properties.destructible.action.fracture", "Trigger Fracture"), theme))
+		{
+			Scene* targetScene = entity.IsValid() ? entity.GetScene() : nullptr;
+			if (targetScene && targetScene->IsPhysics3DRunning() && targetScene->GetPhysics3DWorld())
+			{
+				const glm::vec3 impactPos = entity.HasComponent<TransformComponent>()
+					? entity.GetComponent<TransformComponent>().Location : glm::vec3(0.0f);
+				const float impulse = std::max(comp.DamageThreshold * 1.5f, 10.0f);
+				if (targetScene->GetPhysics3DWorld()->TriggerFracture(
+					static_cast<entt::entity>(entity), impactPos, glm::vec3(0.0f, 1.0f, 0.0f), impulse))
+				{
+					host.Notify(Wui::Tr("panel.properties.destructible.notify.shattered",
+						"Fracture triggered - spawned physical debris chunks."));
+				}
+				else
+				{
+					host.Notify(Wui::Tr("panel.properties.destructible.notify.already",
+						"Entity already fractured or missing active 3D rigid body."));
+				}
+			}
+			else
+			{
+				comp.AccumulatedDamage = comp.DamageThreshold;
+				if (changedFields)
+					changedFields->push_back("AccumulatedDamage");
+				if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
+				host.Notify(Wui::Tr("panel.properties.destructible.notify.primed",
+					"Damage primed at threshold - enter Play mode to fracture into debris."));
+			}
+		}
+		Wui::Tooltip(ctx, act0, Wui::Tr("panel.properties.destructible.action.fracture.tip",
+			"Immediately shatter this body via Physics3DWorld::TriggerFracture during Play, or prime damage to threshold in Edit mode."));
+
+		if (Wui::Button(ctx, Wui::HashId("inspect.destructible.action.reset"), act1,
+			Wui::Tr("panel.properties.destructible.action.reset", "Reset Intact"), theme))
+		{
+			comp.AccumulatedDamage = 0.0f; comp.IsFractured = 0; comp.SpawnedDebrisCount = 0;
+			comp.LastImpactNormal = glm::vec3(0.0f, 1.0f, 0.0f);
+			if (changedFields)
+			{
+				changedFields->push_back("AccumulatedDamage");
+				changedFields->push_back("IsFractured");
+				changedFields->push_back("SpawnedDebrisCount");
+			}
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
+		}
+		Wui::Tooltip(ctx, act1, Wui::Tr("panel.properties.destructible.action.reset.tip",
+			"Clear accumulated damage and reset fracture telemetry back to Intact."));
+
+		return cardH + gap * 3.0f;
+	}
+
+	static float DrawJointInspectorCard(
+		PanelHost& host,
+		Wui::WuiContext& ctx,
+		const Wui::WuiRect& rect,
+		Entity entity,
+		JointComponent& comp,
+		std::vector<std::string>* changedFields)
+	{
+		(void)entity;
+		const Wui::WuiTheme& theme = host.Theme();
+		const float pad = theme.Pad;
+		const float gap = theme.PadSmall;
+		const float btnH = theme.ControlHeight;
+		const float cardH = 116.0f;
+		const Wui::WuiRect cardRect { rect.X + pad, rect.Y + gap, std::max(140.0f, rect.W - pad * 2.0f), cardH };
+
+		const char* kindName = "Fixed";
+		switch (comp.Type)
+		{
+		case JointComponent::JointKind::Distance: kindName = "Distance"; break;
+		case JointComponent::JointKind::Hinge: kindName = "Hinge"; break;
+		case JointComponent::JointKind::Slider: kindName = "Slider"; break;
+		case JointComponent::JointKind::Cone: kindName = "Cone"; break;
+		case JointComponent::JointKind::SwingTwist: kindName = "SwingTwist"; break;
+		case JointComponent::JointKind::SixDOF: kindName = "SixDOF"; break;
+		default: break;
+		}
+		const char* linkState = (comp.Connected != entt::null) ? "Linked" : "World Anchor";
+		char telemetryBuf[160] = {};
+		std::snprintf(telemetryBuf, sizeof(telemetryBuf),
+			"%s | %s | Motor: %s (v=%.1f, F=%.0f)",
+			kindName, linkState, comp.EnableMotor ? "ON" : "OFF",
+			comp.MotorTargetVelocity, comp.MotorMaxForce);
+
+		float innerX = 0.0f, innerW = 0.0f, rowY = 0.0f;
+		BeginPhysicsInspectorCard(ctx, cardRect, theme.Accent,
+			Wui::Tr("panel.properties.joint.badge", "3D PHYSICS CONSTRAINT"),
+			Wui::Tr("panel.properties.joint.badge.tip",
+				"Jolt 3D constraint supporting Fixed, Distance, Hinge, Slider, Cone, SwingTwist, and SixDOF with optional powered motor drive."),
+			telemetryBuf,
+			Wui::Tr("panel.properties.joint.telemetry.tip",
+				"Live constraint summary: joint type, connected anchor target, motor drive status, target speed, and max force/torque."),
+			theme, innerX, innerW, rowY);
+
+		const float btnW = std::max(36.0f, (innerW - gap * 2.0f) / 3.0f);
+		const Wui::WuiRect btn0 { innerX, rowY, btnW, btnH };
+		const Wui::WuiRect btn1 { innerX + btnW + gap, rowY, btnW, btnH };
+		const Wui::WuiRect btn2 { innerX + (btnW + gap) * 2.0f, rowY, btnW, btnH };
+
+		if (Wui::Button(ctx, Wui::HashId("inspect.joint.preset.hinge_motor"), btn0,
+			Wui::Tr("panel.properties.joint.preset.hinge_motor", "Motor Hinge"), theme))
+		{
+			comp.Type = JointComponent::JointKind::Hinge; comp.Axis = glm::vec3(0.0f, 1.0f, 0.0f);
+			comp.EnableMotor = true; comp.MotorTargetVelocity = 3.14159f; comp.MotorMaxForce = 250.0f;
+			if (changedFields)
+				for (const char* fieldName : { "Type", "Axis", "EnableMotor", "MotorTargetVelocity", "MotorMaxForce" })
+					changedFields->push_back(fieldName);
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
+		}
+		Wui::Tooltip(ctx, btn0, Wui::Tr("panel.properties.joint.preset.hinge_motor.tip",
+			"Preset: Powered Hinge rotating around Y axis at pi rad/s (250 N*m max torque)."));
+
+		if (Wui::Button(ctx, Wui::HashId("inspect.joint.preset.slider"), btn1,
+			Wui::Tr("panel.properties.joint.preset.slider", "Linear Piston"), theme))
+		{
+			comp.Type = JointComponent::JointKind::Slider; comp.Axis = glm::vec3(1.0f, 0.0f, 0.0f);
+			comp.MinDistance = -1.5f; comp.MaxDistance = 1.5f;
+			comp.EnableMotor = true; comp.MotorTargetVelocity = 2.0f; comp.MotorMaxForce = 500.0f;
+			if (changedFields)
+				for (const char* fieldName : { "Type", "Axis", "MinDistance", "MaxDistance", "EnableMotor", "MotorTargetVelocity", "MotorMaxForce" })
+					changedFields->push_back(fieldName);
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
+		}
+		Wui::Tooltip(ctx, btn1, Wui::Tr("panel.properties.joint.preset.slider.tip",
+			"Preset: Motorized Slider Piston along X [-1.5m .. +1.5m] at 2.0 m/s (500 N max force)."));
+
+		if (Wui::Button(ctx, Wui::HashId("inspect.joint.preset.swingtwist"), btn2,
+			Wui::Tr("panel.properties.joint.preset.swingtwist", "SwingTwist"), theme))
+		{
+			comp.Type = JointComponent::JointKind::SwingTwist; comp.Axis = glm::vec3(0.0f, -1.0f, 0.0f);
+			comp.MinDistance = 45.0f; comp.MaxDistance = 30.0f; comp.EnableMotor = false;
+			if (changedFields)
+				for (const char* fieldName : { "Type", "Axis", "MinDistance", "MaxDistance", "EnableMotor" })
+					changedFields->push_back(fieldName);
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
+		}
+		Wui::Tooltip(ctx, btn2, Wui::Tr("panel.properties.joint.preset.swingtwist.tip",
+			"Preset: Anatomical SwingTwist Joint (45 deg swing cone, 30 deg twist half-angle)."));
+
+		rowY += btnH + gap;
+		const float actW = std::max(48.0f, (innerW - gap) * 0.5f);
+		const Wui::WuiRect act0 { innerX, rowY, actW, btnH };
+		const Wui::WuiRect act1 { innerX + actW + gap, rowY, actW, btnH };
+
+		if (Wui::Button(ctx, Wui::HashId("inspect.joint.action.toggle_motor"), act0,
+			comp.EnableMotor
+				? Wui::Tr("panel.properties.joint.action.motor_off", "Disable Motor")
+				: Wui::Tr("panel.properties.joint.action.motor_on", "Enable Motor"), theme))
+		{
+			comp.EnableMotor = !comp.EnableMotor;
+			if (changedFields)
+				changedFields->push_back("EnableMotor");
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
+		}
+		Wui::Tooltip(ctx, act0, Wui::Tr("panel.properties.joint.action.toggle_motor.tip",
+			"Toggle powered motor drive (EnableMotor) on this joint."));
+
+		if (Wui::Button(ctx, Wui::HashId("inspect.joint.action.reverse_motor"), act1,
+			Wui::Tr("panel.properties.joint.action.reverse_motor", "Reverse Velocity"), theme))
+		{
+			comp.MotorTargetVelocity = -comp.MotorTargetVelocity;
+			if (changedFields)
+				changedFields->push_back("MotorTargetVelocity");
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
+		}
+		Wui::Tooltip(ctx, act1, Wui::Tr("panel.properties.joint.action.reverse_motor.tip",
+			"Invert MotorTargetVelocity direction for bidirectional motor actuation."));
+
+		return cardH + gap * 3.0f;
+	}
+
 	static float DrawMeshletInspector(
 		PanelHost& host,
 		Wui::WuiContext& ctx,
@@ -4157,7 +4863,7 @@ static uint32_t s_LODGenEntityId = 0;
 		{
 			comp->MaxVertices = static_cast<uint8_t>(std::clamp(maxV, int64_t(8), int64_t(64)));
 			if (changedFields) changedFields->push_back("MaxVertices");
-			host.MarkDocumentDirty();
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
 		}
 		Wui::Tooltip(ctx, { startX, curY, contentW, 22.0f }, "Meshlet");
 		curY += 26.0f;
@@ -4168,7 +4874,7 @@ static uint32_t s_LODGenEntityId = 0;
 		{
 			comp->MaxTriangles = static_cast<uint8_t>(std::clamp(maxT, int64_t(4), int64_t(126)));
 			if (changedFields) changedFields->push_back("MaxTriangles");
-			host.MarkDocumentDirty();
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
 		}
 		Wui::Tooltip(ctx, { startX, curY, contentW, 22.0f }, "Meshlet");
 		curY += 28.0f;
@@ -4182,7 +4888,7 @@ static uint32_t s_LODGenEntityId = 0;
 		{
 			comp->ShowClusters = showClusters ? 1 : 0;
 			if (changedFields) changedFields->push_back("ShowClusters");
-			host.MarkDocumentDirty();
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
 		}
 		curY += 24.0f;
 
@@ -4192,7 +4898,7 @@ static uint32_t s_LODGenEntityId = 0;
 		{
 			comp->ShowNormalCones = showCones ? 1 : 0;
 			if (changedFields) changedFields->push_back("ShowNormalCones");
-			host.MarkDocumentDirty();
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
 		}
 		curY += 28.0f;
 
@@ -4321,7 +5027,7 @@ static uint32_t s_LODGenEntityId = 0;
 				comp->RuleAsset = AssetRef::FromPath(ruleGraphOptions[curRuleIdx]);
 			}
 			if (changedFields) changedFields->push_back("RuleAsset");
-			host.MarkDocumentDirty();
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
 		}
 
 		if (Wui::Button(ctx, Wui::HashId("inspect.pcg.btn_pick_asset"), { startX + contentW - 170.0f, curY, 80.0f, 22.0f }, "Select asset...", theme))
@@ -4329,7 +5035,7 @@ static uint32_t s_LODGenEntityId = 0;
 			host.OpenAssetPicker("PCG (PCG Graph)", AssetCategory::Unknown, [comp, changedFields, &host](const std::string& picked) {
 				comp->RuleAsset = picked.empty() ? AssetRef{} : AssetRef::FromPath(picked);
 				if (changedFields) changedFields->push_back("RuleAsset");
-				host.MarkDocumentDirty();
+				if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
 			});
 		}
 
@@ -4348,7 +5054,7 @@ static uint32_t s_LODGenEntityId = 0;
 				comp->RuleAsset = AssetRef::FromPath(newPath);
 				if (changedFields) changedFields->push_back("RuleAsset");
 				s_CachedPcgGraphs.clear();
-				host.MarkDocumentDirty();
+				if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
 			}
 		}
 		curY += 28.0f;
@@ -4363,7 +5069,7 @@ static uint32_t s_LODGenEntityId = 0;
 		{
 			comp->BoundsRadius = std::clamp(comp->BoundsRadius, 1.0f, 2000.0f);
 			if (changedFields) changedFields->push_back("BoundsRadius");
-			host.MarkDocumentDirty();
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
 		}
 
 		Wui::Label(ctx, { startX + halfW + theme.PadSmall, curY + 2.0f }, "(Height m):", theme.TextMuted, theme.FontSizeSmall);
@@ -4372,7 +5078,7 @@ static uint32_t s_LODGenEntityId = 0;
 		{
 			comp->BoundsHeight = std::clamp(comp->BoundsHeight, 1.0f, 1000.0f);
 			if (changedFields) changedFields->push_back("BoundsHeight");
-			host.MarkDocumentDirty();
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
 		}
 		curY += 26.0f;
 
@@ -4382,7 +5088,7 @@ static uint32_t s_LODGenEntityId = 0;
 		{
 			comp->DensityMultiplier = std::clamp(comp->DensityMultiplier, 0.05f, 10.0f);
 			if (changedFields) changedFields->push_back("DensityMultiplier");
-			host.MarkDocumentDirty();
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
 		}
 
 		Wui::Label(ctx, { startX + halfW + theme.PadSmall, curY + 2.0f }, "Road clearance (m):", theme.TextMuted, theme.FontSizeSmall);
@@ -4391,7 +5097,7 @@ static uint32_t s_LODGenEntityId = 0;
 		{
 			comp->ClearanceMargin = std::clamp(comp->ClearanceMargin, 0.0f, 50.0f);
 			if (changedFields) changedFields->push_back("ClearanceMargin");
-			host.MarkDocumentDirty();
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
 		}
 		curY += 28.0f;
 
@@ -4402,13 +5108,13 @@ static uint32_t s_LODGenEntityId = 0;
 		{
 			comp->Seed = static_cast<uint32_t>(seedVal);
 			if (changedFields) changedFields->push_back("Seed");
-			host.MarkDocumentDirty();
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
 		}
 		if (Wui::Button(ctx, Wui::HashId("inspect.pcg.btn_rand_seed"), { startX + contentW - 80.0f, curY, 80.0f, 22.0f }, "Random seed", theme))
 		{
 			comp->Seed = static_cast<uint32_t>(rand() % 900000 + 10000);
 			if (changedFields) changedFields->push_back("Seed");
-			host.MarkDocumentDirty();
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
 		}
 		curY += 26.0f;
 
@@ -4418,7 +5124,7 @@ static uint32_t s_LODGenEntityId = 0;
 		{
 			comp->GenerateOnPlay = genOnPlay ? 1 : 0;
 			if (changedFields) changedFields->push_back("GenerateOnPlay");
-			host.MarkDocumentDirty();
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
 		}
 
 		bool livePreview = comp->LivePreview != 0;
@@ -4427,7 +5133,7 @@ static uint32_t s_LODGenEntityId = 0;
 		{
 			comp->LivePreview = livePreview ? 1 : 0;
 			if (changedFields) changedFields->push_back("LivePreview");
-			host.MarkDocumentDirty();
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
 		}
 		curY += 24.0f;
 
@@ -4437,7 +5143,7 @@ static uint32_t s_LODGenEntityId = 0;
 		{
 			comp->AutoDeformTerrain = autoDeform ? 1 : 0;
 			if (changedFields) changedFields->push_back("AutoDeformTerrain");
-			host.MarkDocumentDirty();
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
 		}
 		curY += 28.0f;
 
@@ -4465,7 +5171,7 @@ static uint32_t s_LODGenEntityId = 0;
 				PCGBiomeGenerator::GenerateBiomePoints(*terrainData, *comp, g_PCGPreviewState.Points, terrainWorld);
 				g_PCGPreviewState.Active = true;
 			}
-			host.MarkDocumentDirty();
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
 		}
 
 		if (Wui::Button(ctx, Wui::HashId("inspect.pcg.btn_bake_instances"),
@@ -4515,7 +5221,7 @@ static uint32_t s_LODGenEntityId = 0;
 					PCGBiomeGenerator::PopulateFoliageFromBiomePoints(g_PCGPreviewState.Points, *foliageData);
 				}
 			}
-			host.MarkDocumentDirty();
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
 		}
 		curY += 30.0f;
 
@@ -4560,7 +5266,7 @@ static uint32_t s_LODGenEntityId = 0;
 					}
 				}
 			}
-			host.MarkDocumentDirty();
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
 		}
 		curY += 28.0f;
 
@@ -4923,7 +5629,7 @@ void LoadEQSPreset(uint8_t mode, EQSPreviewState& state)
 		{
 			comp->PushRadius = std::clamp(comp->PushRadius, 0.2f, 10.0f);
 			if (changedFields) changedFields->push_back("PushRadius");
-			host.MarkDocumentDirty();
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
 		}
 		Wui::Tooltip(ctx, { startX + fieldLabelW, curY, fieldControlW, 22.0f }, "Displacement bend radius (0.2~10.0 m)");
 		curY += 26.0f;
@@ -4934,7 +5640,7 @@ void LoadEQSPreset(uint8_t mode, EQSPreviewState& state)
 		{
 			comp->PushStrength = std::clamp(comp->PushStrength, 0.1f, 5.0f);
 			if (changedFields) changedFields->push_back("PushStrength");
-			host.MarkDocumentDirty();
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
 		}
 		Wui::Tooltip(ctx, { startX + fieldLabelW, curY, fieldControlW, 22.0f }, "Displacement strength (0.1~5.0)");
 		curY += 26.0f;
@@ -4945,7 +5651,7 @@ void LoadEQSPreset(uint8_t mode, EQSPreviewState& state)
 		{
 			comp->RecoverySpeed = std::clamp(comp->RecoverySpeed, 0.5f, 20.0f);
 			if (changedFields) changedFields->push_back("RecoverySpeed");
-			host.MarkDocumentDirty();
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
 		}
 		Wui::Tooltip(ctx, { startX + fieldLabelW, curY, fieldControlW, 22.0f }, "Spring recovery rate (0.5~20.0 /s)");
 		curY += 26.0f;
@@ -4956,7 +5662,7 @@ void LoadEQSPreset(uint8_t mode, EQSPreviewState& state)
 		{
 			comp->LeaveTracks = leaveTracks ? 1 : 0;
 			if (changedFields) changedFields->push_back("LeaveTracks");
-			host.MarkDocumentDirty();
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
 		}
 		curY += 26.0f;
 
@@ -4979,7 +5685,7 @@ void LoadEQSPreset(uint8_t mode, EQSPreviewState& state)
 			g_FoliagePreviewState.PushMagnitude = glm::length(disp);
 			g_FoliagePreviewState.PushDirection = (g_FoliagePreviewState.PushMagnitude > 0.001f)
 				? glm::normalize(disp) : glm::vec3(1.0f, 0.0f, 0.0f);
-			host.MarkDocumentDirty();
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
 		}
 		curY += 28.0f;
 
@@ -4991,7 +5697,7 @@ void LoadEQSPreset(uint8_t mode, EQSPreviewState& state)
 			FoliageInteractionSystem::TriggerImpulse(entPos, comp->PushRadius * 1.5f, comp->PushStrength * 2.0f, comp->RecoverySpeed);
 			FoliageRenderer::AddLocalWind(entPos, comp->PushRadius, comp->PushStrength * 3.0f,
 				comp->RecoverySpeed * 0.5f, 1.5f, LocalWindType::Radial, glm::vec3(0.0f, 1.0f, 0.0f));
-			host.MarkDocumentDirty();
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
 		}
 		curY += 28.0f;
 
@@ -5135,6 +5841,54 @@ float PropertiesPanel::DrawComponentInspector(Wui::WuiContext& ctx, const Wui::W
 			height = DrawAreaLightInspector(m_Host, ctx, rect, entity, instance, schema, visibleRect, &changedFields);
 		else if (schema.Id.Name == "World::VolumetricFogComponent")
 			height = DrawVolumetricFogInspector(m_Host, ctx, rect, entity, instance, schema, visibleRect, &changedFields);
+		else if (schema.Id.Name == "World::BuoyancyComponent")
+		{
+			const float cardH = DrawBuoyancyInspectorCard(m_Host, ctx, rect, entity,
+				*static_cast<BuoyancyComponent*>(instance), &changedFields);
+			const Wui::WuiRect fieldsRect { rect.X, rect.Y + cardH, rect.W, std::max(0.0f, rect.H - cardH) };
+			height = cardH + DrawSchemaFields(ctx, base, fieldsRect, instance, schema.DisplayName, schema,
+				visibleRect, &changedFields);
+		}
+		else if (schema.Id.Name == "World::VehicleComponent")
+		{
+			const float cardH = DrawVehicleInspectorCard(m_Host, ctx, rect, entity,
+				*static_cast<VehicleComponent*>(instance), &changedFields);
+			const Wui::WuiRect fieldsRect { rect.X, rect.Y + cardH, rect.W, std::max(0.0f, rect.H - cardH) };
+			height = cardH + DrawSchemaFields(ctx, base, fieldsRect, instance, schema.DisplayName, schema,
+				visibleRect, &changedFields);
+		}
+		else if (schema.Id.Name == "World::RagdollComponent")
+		{
+			const float cardH = DrawRagdollInspectorCard(m_Host, ctx, rect, entity,
+				*static_cast<RagdollComponent*>(instance), &changedFields);
+			const Wui::WuiRect fieldsRect { rect.X, rect.Y + cardH, rect.W, std::max(0.0f, rect.H - cardH) };
+			height = cardH + DrawSchemaFields(ctx, base, fieldsRect, instance, schema.DisplayName, schema,
+				visibleRect, &changedFields);
+		}
+		else if (schema.Id.Name == "World::SoftBodyComponent")
+		{
+			const float cardH = DrawSoftBodyInspectorCard(m_Host, ctx, rect, entity,
+				*static_cast<SoftBodyComponent*>(instance), &changedFields);
+			const Wui::WuiRect fieldsRect { rect.X, rect.Y + cardH, rect.W, std::max(0.0f, rect.H - cardH) };
+			height = cardH + DrawSchemaFields(ctx, base, fieldsRect, instance, schema.DisplayName, schema,
+				visibleRect, &changedFields);
+		}
+		else if (schema.Id.Name == "World::DestructibleComponent")
+		{
+			const float cardH = DrawDestructibleInspectorCard(m_Host, ctx, rect, entity,
+				*static_cast<DestructibleComponent*>(instance), &changedFields);
+			const Wui::WuiRect fieldsRect { rect.X, rect.Y + cardH, rect.W, std::max(0.0f, rect.H - cardH) };
+			height = cardH + DrawSchemaFields(ctx, base, fieldsRect, instance, schema.DisplayName, schema,
+				visibleRect, &changedFields);
+		}
+		else if (schema.Id.Name == "World::JointComponent")
+		{
+			const float cardH = DrawJointInspectorCard(m_Host, ctx, rect, entity,
+				*static_cast<JointComponent*>(instance), &changedFields);
+			const Wui::WuiRect fieldsRect { rect.X, rect.Y + cardH, rect.W, std::max(0.0f, rect.H - cardH) };
+			height = cardH + DrawSchemaFields(ctx, base, fieldsRect, instance, schema.DisplayName, schema,
+				visibleRect, &changedFields);
+		}
 		else if (schema.Id.Name == "World::MeshletComponent")
 			height = DrawMeshletInspector(m_Host, ctx, rect, entity, instance, schema, visibleRect, &changedFields);
 		else if (schema.Id.Name == "World::BiomePCGComponent")

@@ -83,6 +83,11 @@ struct World::LightingSettingsComponent
 struct World::ReflectionProbeComponent
 struct World::AreaLightComponent
 struct World::VolumetricFogComponent
+struct World::BuoyancyComponent
+struct World::VehicleComponent
+struct World::RagdollComponent
+struct World::SoftBodyComponent
+struct World::DestructibleComponent
 struct World::UUID
 struct World::CameraSettings
 enum World::MeshRendererComponent::PrimitiveShape

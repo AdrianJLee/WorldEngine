@@ -3365,6 +3365,279 @@ namespace World
 							}
 							drew = true;
 						}
+						if (const auto* veh = registry.try_get<VehicleComponent>(handle))
+						{
+							const Wui::WuiColor vehColor { 0.25f, 0.80f, 1.0f, isSelected ? 0.95f : 0.60f };
+							const float halfWb = std::max(0.25f, veh->Wheelbase * 0.5f);
+							const float halfTr = std::max(0.25f, veh->TrackWidth * 0.5f);
+							const float susp = std::max(0.05f, veh->SuspensionRestLength);
+							const float wr = std::max(0.08f, veh->WheelRadius);
+							const float steerRad = glm::radians(std::clamp(veh->MaxSteerAngleDeg, 5.0f, 60.0f)) *
+								std::clamp(veh->SteerInput, -1.0f, 1.0f);
+
+							const auto* vehTr = registry.try_get<TransformComponent>(handle);
+							const glm::mat4 vehWorld = vehTr
+								? (glm::translate(glm::mat4(1.0f), vehTr->Location) * glm::mat4_cast(glm::normalize(vehTr->Rotation)))
+								: world;
+
+							// Chassis spine and axles (metric world coordinates matching StepVehicles)
+							PushOccludedWorldSegmentLocal(vehWorld, { 0.0f, 0.0f, -halfWb }, { 0.0f, 0.0f, halfWb }, vehColor, thickness, handle);
+							PushOccludedWorldSegmentLocal(vehWorld, { -halfTr, 0.0f,  halfWb }, { halfTr, 0.0f,  halfWb }, vehColor, thickness, handle);
+							PushOccludedWorldSegmentLocal(vehWorld, { -halfTr, 0.0f, -halfWb }, { halfTr, 0.0f, -halfWb }, vehColor, thickness, handle);
+
+							const glm::vec3 wheelHubs[4] = {
+								{ -halfTr, 0.0f,  halfWb }, { halfTr, 0.0f,  halfWb },
+								{ -halfTr, 0.0f, -halfWb }, { halfTr, 0.0f, -halfWb }
+							};
+							constexpr int kWheelSegs = 16;
+							for (int w = 0; w < 4; ++w)
+							{
+								const glm::vec3 topPt = wheelHubs[w];
+								const glm::vec3 wheelCenter = topPt - glm::vec3(0.0f, susp, 0.0f);
+								PushOccludedWorldSegmentLocal(vehWorld, topPt, wheelCenter, vehColor, thickness * 1.15f, handle);
+
+								const float yaw = (w < 2) ? steerRad : 0.0f;
+								const float cy = std::cos(yaw);
+								const float sy = std::sin(yaw);
+								const glm::vec3 wFwd(sy, 0.0f, cy);
+								const glm::vec3 wUp(0.0f, 1.0f, 0.0f);
+								for (int s = 0; s < kWheelSegs; ++s)
+								{
+									const float a0 = 6.2831853f * static_cast<float>(s) / static_cast<float>(kWheelSegs);
+									const float a1 = 6.2831853f * static_cast<float>(s + 1) / static_cast<float>(kWheelSegs);
+									const glm::vec3 p0 = wheelCenter + (wFwd * std::cos(a0) + wUp * std::sin(a0)) * wr;
+									const glm::vec3 p1 = wheelCenter + (wFwd * std::cos(a1) + wUp * std::sin(a1)) * wr;
+									PushOccludedWorldSegmentLocal(vehWorld, p0, p1, vehColor, thickness, handle);
+								}
+							}
+							drew = true;
+						}
+						if (const auto* rag = registry.try_get<RagdollComponent>(handle))
+						{
+							const Wui::WuiColor ragColor { 1.0f, 0.65f, 0.20f, isSelected ? 0.95f : 0.60f };
+							bool drewLiveRagdoll = false;
+							if (overlayScene && overlayScene->GetPhysics3DWorld() && overlayScene->GetPhysics3DWorld()->IsStarted())
+							{
+								std::vector<glm::vec3> bPos, bHe;
+								std::vector<glm::quat> bRot;
+								if (overlayScene->GetPhysics3DWorld()->GetRagdollBoneTransforms(handle, bPos, bRot, bHe) && !bPos.empty())
+								{
+									for (size_t bi = 0; bi < bPos.size(); ++bi)
+									{
+										const glm::vec3 p = bPos[bi];
+										const glm::quat q = bRot[bi];
+										const glm::vec3 he = bHe[bi];
+										glm::vec3 c8[8];
+										for (int ci = 0; ci < 8; ++ci)
+											c8[ci] = p + q * glm::vec3((ci & 1) ? he.x : -he.x, (ci & 2) ? he.y : -he.y, (ci & 4) ? he.z : -he.z);
+										static constexpr int kE[12][2] = {{0,1},{2,3},{4,5},{6,7},{0,2},{1,3},{4,6},{5,7},{0,4},{1,5},{2,6},{3,7}};
+										for (const auto& e : kE)
+											PushOccludedWorldSegment(c8[e[0]], c8[e[1]], ragColor, thickness, handle);
+									}
+									drewLiveRagdoll = true;
+								}
+							}
+							const float h = std::clamp(rag->Height, 0.4f, 5.0f);
+							if (!drewLiveRagdoll)
+							{
+							const float sw = std::clamp(rag->ShoulderWidth, 0.15f, 2.0f);
+							if (rag->Preset == 2)
+							{
+								const float seg = h / 5.0f;
+								for (int i = 0; i < 4; ++i)
+								{
+									PushOccludedWorldSegmentLocal(world,
+										{ 0.0f, (2.0f - static_cast<float>(i)) * seg, 0.0f },
+										{ 0.0f, (1.0f - static_cast<float>(i)) * seg, 0.0f },
+										ragColor, thickness, handle);
+								}
+							}
+							else if (rag->Preset == 1)
+							{
+								// Quadruped skeleton wireframe
+								const glm::vec3 bodyF(0.0f, 0.0f,  h * 0.32f);
+								const glm::vec3 bodyB(0.0f, 0.0f, -h * 0.32f);
+								const glm::vec3 headQ(0.0f, h * 0.12f, h * 0.50f);
+								const glm::vec3 tailQ(0.0f, -h * 0.05f, -h * 0.72f);
+								PushOccludedWorldSegmentLocal(world, bodyB, bodyF, ragColor, thickness, handle);
+								PushOccludedWorldSegmentLocal(world, bodyF, headQ, ragColor, thickness, handle);
+								PushOccludedWorldSegmentLocal(world, bodyB, tailQ, ragColor, thickness, handle);
+								PushOccludedWorldCircle(world, headQ, h * 0.10f, 0, ragColor, thickness, handle);
+								const float legX = sw * 0.4f;
+								const float legZ = h * 0.25f;
+								for (int lx = -1; lx <= 1; lx += 2)
+									for (int lz = -1; lz <= 1; lz += 2)
+										PushOccludedWorldSegmentLocal(world,
+											{ lx * legX, -h * 0.05f, lz * legZ },
+											{ lx * legX, -h * 0.42f, lz * legZ },
+											ragColor, thickness, handle);
+							}
+							else
+							{
+								const glm::vec3 pelvis(0.0f, 0.0f, 0.0f);
+								const glm::vec3 chest(0.0f, h * 0.28f, 0.0f);
+								const glm::vec3 head(0.0f, h * 0.44f, 0.0f);
+								const glm::vec3 lShoulder(-sw * 0.48f, h * 0.28f, 0.0f);
+								const glm::vec3 rShoulder( sw * 0.48f, h * 0.28f, 0.0f);
+								const glm::vec3 lHand(-sw * 0.98f, h * 0.28f, 0.0f);
+								const glm::vec3 rHand( sw * 0.98f, h * 0.28f, 0.0f);
+								const glm::vec3 lHip(-sw * 0.24f, -h * 0.06f, 0.0f);
+								const glm::vec3 rHip( sw * 0.24f, -h * 0.06f, 0.0f);
+								const glm::vec3 lFoot(-sw * 0.24f, -h * 0.48f, 0.0f);
+								const glm::vec3 rFoot( sw * 0.24f, -h * 0.48f, 0.0f);
+
+								PushOccludedWorldSegmentLocal(world, pelvis, chest, ragColor, thickness, handle);
+								PushOccludedWorldSegmentLocal(world, chest, head, ragColor, thickness, handle);
+								PushOccludedWorldCircle(world, head, h * 0.08f, 0, ragColor, thickness, handle);
+								PushOccludedWorldCircle(world, head, h * 0.08f, 1, ragColor, thickness, handle);
+								PushOccludedWorldSegmentLocal(world, lShoulder, rShoulder, ragColor, thickness, handle);
+								PushOccludedWorldSegmentLocal(world, lShoulder, lHand, ragColor, thickness, handle);
+								PushOccludedWorldSegmentLocal(world, rShoulder, rHand, ragColor, thickness, handle);
+								PushOccludedWorldSegmentLocal(world, lHip, rHip, ragColor, thickness, handle);
+								PushOccludedWorldSegmentLocal(world, lHip, lFoot, ragColor, thickness, handle);
+								PushOccludedWorldSegmentLocal(world, rHip, rFoot, ragColor, thickness, handle);
+
+								// Swing cone indicator around torso spine
+								const float coneR = h * 0.14f * std::tan(glm::radians(std::clamp(rag->SwingLimitDeg, 5.0f, 80.0f)));
+								PushOccludedWorldCircle(world, chest + glm::vec3(0.0f, h * 0.10f, 0.0f), coneR, 1, ragColor, thickness * 0.85f, handle);
+							}
+							}
+							drew = true;
+						}
+						if (const auto* buoy = registry.try_get<BuoyancyComponent>(handle))
+						{
+							const Wui::WuiColor buoyColor { 0.15f, 0.88f, 0.95f, isSelected ? 0.95f : 0.60f };
+							const glm::vec3 worldPos = glm::vec3(world[3]);
+							const float waterY = buoy->WaterLevelY;
+							const float planeHalf = 1.25f;
+							const glm::vec3 wCorners[4] = {
+								{ worldPos.x - planeHalf, waterY, worldPos.z - planeHalf },
+								{ worldPos.x + planeHalf, waterY, worldPos.z - planeHalf },
+								{ worldPos.x + planeHalf, waterY, worldPos.z + planeHalf },
+								{ worldPos.x - planeHalf, waterY, worldPos.z + planeHalf }
+							};
+							for (int i = 0; i < 4; ++i)
+								PushOccludedWorldSegment(wCorners[i], wCorners[(i + 1) % 4], buoyColor, thickness, handle);
+							PushOccludedWorldSegment(worldPos, { worldPos.x, waterY, worldPos.z }, buoyColor, thickness * 0.9f, handle);
+							if (glm::length(buoy->FlowVelocity) > 0.05f)
+							{
+								const glm::vec3 flowEnd = glm::vec3(worldPos.x, waterY, worldPos.z) + glm::normalize(buoy->FlowVelocity) * std::min(2.0f, glm::length(buoy->FlowVelocity));
+								PushOccludedWorldSegment({ worldPos.x, waterY, worldPos.z }, flowEnd, buoyColor, thickness * 1.2f, handle);
+							}
+							drew = true;
+						}
+						if (const auto* soft = registry.try_get<SoftBodyComponent>(handle))
+						{
+							const Wui::WuiColor softColor { 0.85f, 0.45f, 1.0f, isSelected ? 0.95f : 0.60f };
+							bool drewLiveSoft = false;
+							if (overlayScene && overlayScene->GetPhysics3DWorld() && overlayScene->GetPhysics3DWorld()->IsStarted())
+							{
+								std::vector<std::pair<glm::vec3, glm::vec3>> edges;
+								if (overlayScene->GetPhysics3DWorld()->GetSoftBodyDeformedWireframe(handle, edges))
+								{
+									for (const auto& edge : edges)
+										PushOccludedWorldSegment(edge.first, edge.second, softColor, thickness, handle);
+									drewLiveSoft = true;
+								}
+							}
+							if (drewLiveSoft) {}
+							else if (soft->ShapePreset == 2)
+							{
+								const int n = std::clamp(static_cast<int>(soft->GridResolution), 3, 8);
+								for (int i = 0; i < n; ++i)
+								{
+									const float t = -0.5f + static_cast<float>(i) / static_cast<float>(n - 1);
+									PushOccludedWorldSegmentLocal(world, { -0.5f, t, 0.0f }, { 0.5f, t, 0.0f }, softColor, thickness, handle);
+									PushOccludedWorldSegmentLocal(world, { t, -0.5f, 0.0f }, { t, 0.5f, 0.0f }, softColor, thickness, handle);
+								}
+							}
+							else if (soft->ShapePreset == 1)
+							{
+								for (int s = -1; s <= 1; s += 2)
+								{
+									const float v = 0.5f * static_cast<float>(s);
+									PushOccludedWorldSegmentLocal(world, { -0.5f, v, -0.5f }, {  0.5f, v, -0.5f }, softColor, thickness, handle);
+									PushOccludedWorldSegmentLocal(world, {  0.5f, v, -0.5f }, {  0.5f, v,  0.5f }, softColor, thickness, handle);
+									PushOccludedWorldSegmentLocal(world, {  0.5f, v,  0.5f }, { -0.5f, v,  0.5f }, softColor, thickness, handle);
+									PushOccludedWorldSegmentLocal(world, { -0.5f, v,  0.5f }, { -0.5f, v, -0.5f }, softColor, thickness, handle);
+									PushOccludedWorldSegmentLocal(world, { v, -0.5f, -0.5f }, { v,  0.5f, -0.5f }, softColor, thickness, handle);
+									PushOccludedWorldSegmentLocal(world, { v, -0.5f,  0.5f }, { v,  0.5f,  0.5f }, softColor, thickness, handle);
+								}
+								PushOccludedWorldSegmentLocal(world, { -0.5f, -0.5f, -0.5f }, { 0.5f, 0.5f, 0.5f }, softColor, thickness * 0.75f, handle);
+								PushOccludedWorldSegmentLocal(world, {  0.5f, -0.5f, -0.5f }, {-0.5f, 0.5f, 0.5f }, softColor, thickness * 0.75f, handle);
+							}
+							else
+							{
+								for (int axis = 0; axis < 3; ++axis)
+									PushOccludedWorldCircle(world, glm::vec3(0.0f), 0.5f, axis, softColor, thickness, handle);
+							}
+							drew = true;
+						}
+						if (const auto* dest = registry.try_get<DestructibleComponent>(handle); dest && dest->IsFractured == 0)
+						{
+							const Wui::WuiColor destColor { 1.0f, 0.35f, 0.30f, isSelected ? 0.95f : 0.60f };
+							const glm::vec3 he = registry.all_of<BoxCollider3DComponent>(handle)
+								? glm::abs(registry.get<BoxCollider3DComponent>(handle).HalfExtents)
+								: glm::vec3(0.5f);
+							const int chunks = std::clamp(static_cast<int>(dest->ChunkCount), 4, 16);
+							uint32_t seed = dest->FractureSeed ? dest->FractureSeed : 1337u;
+							auto nextF = [&seed]() -> float {
+								seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
+								return (static_cast<float>(seed & 0xFFFFu) / 32768.0f) - 1.0f;
+							};
+							for (int i = 0; i < chunks; ++i)
+							{
+								const glm::vec3 crackEnd(nextF() * he.x, nextF() * he.y, nextF() * he.z);
+								PushOccludedWorldSegmentLocal(world, glm::vec3(0.0f), crackEnd, destColor, thickness, handle);
+							}
+							drew = true;
+						}
+						if (const auto* joint = registry.try_get<JointComponent>(handle))
+						{
+							const Wui::WuiColor jointColor { 1.0f, 0.90f, 0.25f, isSelected ? 0.95f : 0.65f };
+							const auto* jTr = registry.try_get<TransformComponent>(handle);
+							const glm::quat jRot = jTr ? glm::normalize(jTr->Rotation) : glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+							const glm::vec3 jPos = jTr ? jTr->Location : glm::vec3(world[3]);
+							const glm::vec3 anchorA = jPos + jRot * joint->AnchorSelf;
+							const glm::vec3 axisNorm = glm::length(joint->Axis) > 1e-4f ? glm::normalize(joint->Axis) : glm::vec3(0.0f, 1.0f, 0.0f);
+							const glm::vec3 rawWorldAxis = jRot * axisNorm;
+							const glm::vec3 worldAxis = glm::length(rawWorldAxis) > 1e-4f ? glm::normalize(rawWorldAxis) : glm::vec3(0.0f, 1.0f, 0.0f);
+							PushOccludedWorldSegment(anchorA - worldAxis * 0.45f, anchorA + worldAxis * 0.45f, jointColor, thickness * 1.15f, handle);
+
+							if (joint->Connected != entt::null && registry.valid(joint->Connected))
+							{
+								if (const auto* otherTr = registry.try_get<TransformComponent>(joint->Connected))
+								{
+									const glm::vec3 anchorB = otherTr->Location + glm::normalize(otherTr->Rotation) * joint->AnchorOther;
+									PushOccludedWorldSegment(anchorA, anchorB, jointColor, thickness, handle);
+								}
+							}
+							if (joint->Type == JointComponent::JointKind::Slider)
+							{
+								const float lo = (joint->MinDistance < joint->MaxDistance) ? joint->MinDistance : -1.0f;
+								const float hi = (joint->MinDistance < joint->MaxDistance) ? joint->MaxDistance : 1.0f;
+								PushOccludedWorldSegment(anchorA + worldAxis * lo, anchorA + worldAxis * hi, jointColor, thickness * 1.25f, handle);
+							}
+							else if (joint->Type == JointComponent::JointKind::Cone || joint->Type == JointComponent::JointKind::SwingTwist)
+							{
+								const float rawDeg = (joint->Type == JointComponent::JointKind::Cone) ? joint->MaxDistance : joint->MinDistance;
+								const float deg = (rawDeg > 0.0f) ? std::clamp(rawDeg, 5.0f, 80.0f) : 45.0f;
+								const float coneR = 0.5f * std::tan(glm::radians(deg));
+								const glm::vec3 refVec = std::fabs(worldAxis.x) < 0.9f ? glm::vec3(1,0,0) : glm::vec3(0,1,0);
+								const glm::vec3 crossU = glm::cross(worldAxis, refVec);
+								const glm::vec3 u = glm::length(crossU) > 1e-4f ? glm::normalize(crossU) : glm::vec3(1,0,0);
+								const glm::vec3 crossV = glm::cross(worldAxis, u);
+								const glm::vec3 v = glm::length(crossV) > 1e-4f ? glm::normalize(crossV) : glm::vec3(0,0,1);
+								const glm::vec3 tip = anchorA + worldAxis * 0.5f;
+								for (int k = 0; k < 4; ++k)
+								{
+									const float a = 1.5707963f * static_cast<float>(k);
+									const glm::vec3 rim = tip + (u * std::cos(a) + v * std::sin(a)) * coneR;
+									PushOccludedWorldSegment(anchorA, rim, jointColor, thickness, handle);
+								}
+							}
+							drew = true;
+						}
 						if (const auto* cap2d = registry.try_get<CapsuleCollider2DComponent>(handle))
 						{
 							const float r = std::max(0.01f, cap2d->Radius);

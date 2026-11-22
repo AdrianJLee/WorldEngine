@@ -1,4 +1,4 @@
-﻿#include "wldpch.h"
+#include "wldpch.h"
 #include "World/Core/StringPool.h"
 #include "WUI/Panels/HierarchyPanel.h"
 #include "WUI/Common/EditorAssetCatalog.h"
@@ -515,7 +515,7 @@ namespace World
 		{
 			const entt::entity contextHandle = static_cast<entt::entity>(m_Context);
 			const Gameplay::PrefabInstanceRecord* contextRecord = OwningRecord(*scene, contextHandle);
-			const size_t itemCount = 26u + (contextRecord ? 4u : 0u);
+			const size_t itemCount = 32u + (contextRecord ? 4u : 0u);
 			Wui::WuiRect panel;
 			if (Wui::BeginContextMenu(ctx, popup, m_MenuPos, 260.0f, itemCount, &panel, theme))
 			{
@@ -917,6 +917,130 @@ namespace World
 					}
 					ctx.CloseAllPopups();
 				}
+				const auto computePhysicsSpawnPos = [&host]()
+				{
+					const auto cam = host.GetGizmoCamera();
+					const float d = (cam.Distance > 0.1f && cam.Distance < 50.0f) ? cam.Distance * 0.5f : 3.0f;
+					return cam.Position + cam.Forward * d;
+				};
+				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.create_physics_vehicle_ent"), nextItem(),
+					Wui::Tr("panel.hierarchy.create_physics_vehicle", "Create Physics > Physics Vehicle").c_str(), theme))
+				{
+					const glm::vec3 physSpawnPos = computePhysicsSpawnPos();
+					Entity created;
+					if (scene->DeferStructuralChange([&created, physSpawnPos](Scene& targetScene)
+						{
+							created = Entity::CreateEntity(&targetScene, "Physics Vehicle");
+							auto& tc = created.AddComponent<TransformComponent>();
+							tc.SetLocation(physSpawnPos);
+							auto& rb = created.AddComponent<RigidBody3DComponent>();
+							rb.Type = RigidBody3DComponent::MotionType::Dynamic;
+							rb.Mass = 1200.0f;
+							auto& box = created.AddComponent<BoxCollider3DComponent>();
+							tc.Scale = glm::vec3(1.8f, 0.9f, 4.2f);
+							box.HalfExtents = glm::vec3(0.5f, 0.5f, 0.5f);
+							auto& mr = created.AddComponent<MeshRendererComponent>();
+							mr.Primitive = MeshRendererComponent::PrimitiveShape::Cube;
+							mr.Color = glm::vec4(0.22f, 0.55f, 0.85f, 1.0f);
+							created.AddComponent<VehicleComponent>();
+						}) && created.IsValid())
+					{
+						host.SetSelectedEntity(created);
+						host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Physics Vehicle"));
+						host.MarkDocumentDirty();
+					}
+					ctx.CloseAllPopups();
+				}
+				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.create_physics_ragdoll_ent"), nextItem(),
+					Wui::Tr("panel.hierarchy.create_physics_ragdoll", "Create Physics > Physics Ragdoll").c_str(), theme))
+				{
+					const glm::vec3 physSpawnPos = computePhysicsSpawnPos();
+					Entity created;
+					if (scene->DeferStructuralChange([&created, physSpawnPos](Scene& targetScene)
+						{
+							created = Entity::CreateEntity(&targetScene, "Physics Ragdoll");
+							auto& tc = created.AddComponent<TransformComponent>();
+							tc.SetLocation(physSpawnPos);
+							created.AddComponent<RagdollComponent>();
+						}) && created.IsValid())
+					{
+						host.SetSelectedEntity(created);
+						host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Physics Ragdoll"));
+						host.MarkDocumentDirty();
+					}
+					ctx.CloseAllPopups();
+				}
+				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.create_buoyant_body_ent"), nextItem(),
+					Wui::Tr("panel.hierarchy.create_buoyant_body", "Create Physics > Buoyant RigidBody").c_str(), theme))
+				{
+					const glm::vec3 physSpawnPos = computePhysicsSpawnPos();
+					Entity created;
+					if (scene->DeferStructuralChange([&created, physSpawnPos](Scene& targetScene)
+						{
+							created = Entity::CreateEntity(&targetScene, "Buoyant RigidBody");
+							auto& tc = created.AddComponent<TransformComponent>();
+							tc.SetLocation(physSpawnPos);
+							auto& rb = created.AddComponent<RigidBody3DComponent>();
+							rb.Type = RigidBody3DComponent::MotionType::Dynamic;
+							rb.Mass = 25.0f;
+							created.AddComponent<BoxCollider3DComponent>();
+							auto& mr = created.AddComponent<MeshRendererComponent>();
+							mr.Primitive = MeshRendererComponent::PrimitiveShape::Cube;
+							mr.Color = glm::vec4(0.18f, 0.75f, 0.85f, 1.0f);
+							created.AddComponent<BuoyancyComponent>();
+						}) && created.IsValid())
+					{
+						host.SetSelectedEntity(created);
+						host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Buoyant RigidBody"));
+						host.MarkDocumentDirty();
+					}
+					ctx.CloseAllPopups();
+				}
+				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.create_soft_body_ent"), nextItem(),
+					Wui::Tr("panel.hierarchy.create_soft_body", "Create Physics > XPBD Soft Body").c_str(), theme))
+				{
+					const glm::vec3 physSpawnPos = computePhysicsSpawnPos();
+					Entity created;
+					if (scene->DeferStructuralChange([&created, physSpawnPos](Scene& targetScene)
+						{
+							created = Entity::CreateEntity(&targetScene, "XPBD Soft Body");
+							auto& tc = created.AddComponent<TransformComponent>();
+							tc.SetLocation(physSpawnPos);
+							created.AddComponent<SoftBodyComponent>();
+						}) && created.IsValid())
+					{
+						host.SetSelectedEntity(created);
+						host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create XPBD Soft Body"));
+						host.MarkDocumentDirty();
+					}
+					ctx.CloseAllPopups();
+				}
+				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.create_destructible_body_ent"), nextItem(),
+					Wui::Tr("panel.hierarchy.create_destructible_body", "Create Physics > Destructible Body").c_str(), theme))
+				{
+					const glm::vec3 physSpawnPos = computePhysicsSpawnPos();
+					Entity created;
+					if (scene->DeferStructuralChange([&created, physSpawnPos](Scene& targetScene)
+						{
+							created = Entity::CreateEntity(&targetScene, "Destructible Body");
+							auto& tc = created.AddComponent<TransformComponent>();
+							tc.SetLocation(physSpawnPos);
+							auto& rb = created.AddComponent<RigidBody3DComponent>();
+							rb.Type = RigidBody3DComponent::MotionType::Dynamic;
+							rb.Mass = 15.0f;
+							created.AddComponent<BoxCollider3DComponent>();
+							auto& mr = created.AddComponent<MeshRendererComponent>();
+							mr.Primitive = MeshRendererComponent::PrimitiveShape::Cube;
+							mr.Color = glm::vec4(0.85f, 0.35f, 0.25f, 1.0f);
+							created.AddComponent<DestructibleComponent>();
+						}) && created.IsValid())
+					{
+						host.SetSelectedEntity(created);
+						host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Destructible Body"));
+						host.MarkDocumentDirty();
+					}
+					ctx.CloseAllPopups();
+				}
 				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createpcg_ent"), nextItem(), "Create PCG Biome Entity ", theme))
 				{
 					const auto gizmoCam = host.GetGizmoCamera();
@@ -1095,7 +1219,7 @@ namespace World
 		if (ctx.IsPopupOpen(blankPopup))
 		{
 			Wui::WuiRect panel;
-			if (Wui::BeginContextMenu(ctx, blankPopup, m_BlankMenuPos, 260.0f, 25u, &panel, theme))
+			if (Wui::BeginContextMenu(ctx, blankPopup, m_BlankMenuPos, 260.0f, 31u, &panel, theme))
 			{
 			float itemY = panel.Y + 4.0f;
 			const auto nextBlankItem = [&itemY, &panel]()
@@ -1464,6 +1588,119 @@ namespace World
 				{
 					host.SetSelectedEntity(created);
 					host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Volumetric Fog"));
+					host.MarkDocumentDirty();
+				}
+				ctx.CloseAllPopups();
+			}
+			if (MenuItem(ctx, Wui::HashId("hierarchy.create_physics_vehicle"), nextBlankItem(),
+				Wui::Tr("panel.hierarchy.create_physics_vehicle", "Create Physics > Physics Vehicle").c_str(), true, theme))
+			{
+				Entity created;
+				if (scene->DeferStructuralChange([&created, spawnPos](Scene& targetScene)
+					{
+						created = Entity::CreateEntity(&targetScene, "Physics Vehicle");
+						auto& tc = created.AddComponent<TransformComponent>();
+						tc.SetLocation(spawnPos);
+						auto& rb = created.AddComponent<RigidBody3DComponent>();
+						rb.Type = RigidBody3DComponent::MotionType::Dynamic;
+						rb.Mass = 1200.0f;
+						auto& box = created.AddComponent<BoxCollider3DComponent>();
+						tc.Scale = glm::vec3(1.8f, 0.9f, 4.2f);
+						box.HalfExtents = glm::vec3(0.5f, 0.5f, 0.5f);
+						auto& mr = created.AddComponent<MeshRendererComponent>();
+						mr.Primitive = MeshRendererComponent::PrimitiveShape::Cube;
+						mr.Color = glm::vec4(0.22f, 0.55f, 0.85f, 1.0f);
+						created.AddComponent<VehicleComponent>();
+					}) && created.IsValid())
+				{
+					host.SetSelectedEntity(created);
+					host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Physics Vehicle"));
+					host.MarkDocumentDirty();
+				}
+				ctx.CloseAllPopups();
+			}
+			if (MenuItem(ctx, Wui::HashId("hierarchy.create_physics_ragdoll"), nextBlankItem(),
+				Wui::Tr("panel.hierarchy.create_physics_ragdoll", "Create Physics > Physics Ragdoll").c_str(), true, theme))
+			{
+				Entity created;
+				if (scene->DeferStructuralChange([&created, spawnPos](Scene& targetScene)
+					{
+						created = Entity::CreateEntity(&targetScene, "Physics Ragdoll");
+						auto& tc = created.AddComponent<TransformComponent>();
+						tc.SetLocation(spawnPos);
+						created.AddComponent<RagdollComponent>();
+					}) && created.IsValid())
+				{
+					host.SetSelectedEntity(created);
+					host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Physics Ragdoll"));
+					host.MarkDocumentDirty();
+				}
+				ctx.CloseAllPopups();
+			}
+			if (MenuItem(ctx, Wui::HashId("hierarchy.create_buoyant_body"), nextBlankItem(),
+				Wui::Tr("panel.hierarchy.create_buoyant_body", "Create Physics > Buoyant RigidBody").c_str(), true, theme))
+			{
+				Entity created;
+				if (scene->DeferStructuralChange([&created, spawnPos](Scene& targetScene)
+					{
+						created = Entity::CreateEntity(&targetScene, "Buoyant RigidBody");
+						auto& tc = created.AddComponent<TransformComponent>();
+						tc.SetLocation(spawnPos);
+						auto& rb = created.AddComponent<RigidBody3DComponent>();
+						rb.Type = RigidBody3DComponent::MotionType::Dynamic;
+						rb.Mass = 25.0f;
+						created.AddComponent<BoxCollider3DComponent>();
+						auto& mr = created.AddComponent<MeshRendererComponent>();
+						mr.Primitive = MeshRendererComponent::PrimitiveShape::Cube;
+						mr.Color = glm::vec4(0.18f, 0.75f, 0.85f, 1.0f);
+						created.AddComponent<BuoyancyComponent>();
+					}) && created.IsValid())
+				{
+					host.SetSelectedEntity(created);
+					host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Buoyant RigidBody"));
+					host.MarkDocumentDirty();
+				}
+				ctx.CloseAllPopups();
+			}
+			if (MenuItem(ctx, Wui::HashId("hierarchy.create_soft_body"), nextBlankItem(),
+				Wui::Tr("panel.hierarchy.create_soft_body", "Create Physics > XPBD Soft Body").c_str(), true, theme))
+			{
+				Entity created;
+				if (scene->DeferStructuralChange([&created, spawnPos](Scene& targetScene)
+					{
+						created = Entity::CreateEntity(&targetScene, "XPBD Soft Body");
+						auto& tc = created.AddComponent<TransformComponent>();
+						tc.SetLocation(spawnPos);
+						created.AddComponent<SoftBodyComponent>();
+					}) && created.IsValid())
+				{
+					host.SetSelectedEntity(created);
+					host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create XPBD Soft Body"));
+					host.MarkDocumentDirty();
+				}
+				ctx.CloseAllPopups();
+			}
+			if (MenuItem(ctx, Wui::HashId("hierarchy.create_destructible_body"), nextBlankItem(),
+				Wui::Tr("panel.hierarchy.create_destructible_body", "Create Physics > Destructible Body").c_str(), true, theme))
+			{
+				Entity created;
+				if (scene->DeferStructuralChange([&created, spawnPos](Scene& targetScene)
+					{
+						created = Entity::CreateEntity(&targetScene, "Destructible Body");
+						auto& tc = created.AddComponent<TransformComponent>();
+						tc.SetLocation(spawnPos);
+						auto& rb = created.AddComponent<RigidBody3DComponent>();
+						rb.Type = RigidBody3DComponent::MotionType::Dynamic;
+						rb.Mass = 15.0f;
+						created.AddComponent<BoxCollider3DComponent>();
+						auto& mr = created.AddComponent<MeshRendererComponent>();
+						mr.Primitive = MeshRendererComponent::PrimitiveShape::Cube;
+						mr.Color = glm::vec4(0.85f, 0.35f, 0.25f, 1.0f);
+						created.AddComponent<DestructibleComponent>();
+					}) && created.IsValid())
+				{
+					host.SetSelectedEntity(created);
+					host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Destructible Body"));
 					host.MarkDocumentDirty();
 				}
 				ctx.CloseAllPopups();

@@ -1194,6 +1194,53 @@ function Physics:OverlapCircleByTag(centerX, centerY, radius, tag) end
 ---@return table
 function Physics:OverlapSphereByTag(centerX, centerY, centerZ, radius, tag) end
 
+---Apply a world-space linear impulse (ix, iy, iz) to a 3D rigid body. Returns boolean success.
+---@param entityId number Target 3D rigid body entity ID or Entity object.
+---@param ix number Linear impulse X component (N*s).
+---@param iy number Linear impulse Y component (N*s).
+---@param iz number Linear impulse Z component (N*s).
+---@return boolean
+function Physics:ApplyImpulse(entityId, ix, iy, iz) end
+
+---Set the world-space linear velocity (vx, vy, vz) of a 3D rigid body. Returns boolean success.
+---@param entityId number Target 3D rigid body entity ID or Entity object.
+---@param vx number Linear velocity X component (m/s).
+---@param vy number Linear velocity Y component (m/s).
+---@param vz number Linear velocity Z component (m/s).
+---@return boolean
+function Physics:SetLinearVelocity(entityId, vx, vy, vz) end
+
+---Get the world-space linear velocity of a 3D rigid body. Returns { x, y, z }.
+---@param entityId number Target 3D rigid body entity ID or Entity object.
+---@return table
+function Physics:GetLinearVelocity(entityId) end
+
+---Update throttle, steering, and optional brake inputs on an entity's VehicleComponent. Returns boolean success.
+---@param entityId number Target vehicle entity ID or Entity object.
+---@param throttle number Normalized throttle input [-1..1].
+---@param steer number Normalized steering input [-1..1].
+---@param brake number? Normalized brake input [0..1] (default 0.0).
+---@return boolean
+function Physics:SetVehicleInput(entityId, throttle, steer, brake) end
+
+---Activate an entity's RagdollComponent with an optional pelvis impulse. Returns boolean success.
+---@param entityId number Target ragdoll entity ID or Entity object.
+---@param ix number? Optional pelvis impulse X component (N*s).
+---@param iy number? Optional pelvis impulse Y component (N*s).
+---@param iz number? Optional pelvis impulse Z component (N*s).
+---@return boolean
+function Physics:ActivateRagdoll(entityId, ix, iy, iz) end
+
+---Trigger real-time fracture on an entity's DestructibleComponent. Returns boolean success.
+---@param entityId number Target destructible entity ID or Entity object.
+---@param impulse number? Optional fracture impulse magnitude (defaults to DamageThreshold).
+---@return boolean
+function Physics:TriggerFracture(entityId, impulse) end
+
+---Return the number of active simulated 3D rigid bodies in the current scene.
+---@return number
+function Physics:GetActiveBodyCount() end
+
 -- Global service table 'Camera': read-only; there is no runtime constructor.
 ---Read-only camera service table for virtual camera tracking, damping, deadzone, screen shake, and position queries.
 ---@class Camera
@@ -2561,6 +2608,15 @@ function ui:trail2D(pointsTable, width, colorHex) end
 ---@field HalfExtents vec3
 ---@field Offset vec3
 
+-- Component fields are exposed through Entity:GetComponent("BuoyancyComponent"); there is no runtime global named BuoyancyComponent.
+---@class BuoyancyComponent
+---@field WaterLevelY number
+---@field AngularDrag number
+---@field FlowVelocity vec3
+---@field LinearDrag number
+---@field BuoyancyScale number
+---@field FluidDensity number
+
 -- Component fields are exposed through Entity:GetComponent("BuoyancyEffector2DComponent"); there is no runtime global named BuoyancyEffector2DComponent.
 ---@class BuoyancyEffector2DComponent
 ---@field AngularDrag number
@@ -2658,6 +2714,22 @@ function ui:trail2D(pointsTable, width, colorHex) end
 ---@field DecalMaterial string
 ---@field AffectMeshes number
 ---@field FadeFactor number
+
+-- Component fields are exposed through Entity:GetComponent("DestructibleComponent"); there is no runtime global named DestructibleComponent.
+---@class DestructibleComponent
+---@field DebrisLifetime number
+---@field FractureRadius number
+---@field IsFractured number read-only
+---@field LastImpactNormal vec3 read-only
+---@field InheritVelocityScale number
+---@field FractureSeed number
+---@field ChunkMassScale number
+---@field DamageThreshold number
+---@field TriggerOnImpact number
+---@field ExplosionImpulse number
+---@field SpawnedDebrisCount number read-only
+---@field ChunkCount number
+---@field AccumulatedDamage number
 
 -- Component fields are exposed through Entity:GetComponent("DirectionalLightComponent"); there is no runtime global named DirectionalLightComponent.
 ---@class DirectionalLightComponent
@@ -2770,8 +2842,11 @@ function ui:trail2D(pointsTable, width, colorHex) end
 ---@class JointComponent
 ---@field MaxDistance number
 ---@field MinDistance number
+---@field MotorTargetVelocity number
 ---@field AnchorOther vec3
+---@field MotorMaxForce number
 ---@field EnableCollision boolean
+---@field EnableMotor boolean
 ---@field Connected number
 ---@field Type number
 ---@field Axis vec3
@@ -2997,6 +3072,22 @@ function ui:trail2D(pointsTable, width, colorHex) end
 ---@field WriteAlbedo number
 ---@field VirtualTexture string
 
+-- Component fields are exposed through Entity:GetComponent("RagdollComponent"); there is no runtime global named RagdollComponent.
+---@class RagdollComponent
+---@field State number
+---@field PoseStiffness number
+---@field TotalMass number
+---@field CurrentMaxSeparation number read-only
+---@field Preset number
+---@field TwistLimitDeg number
+---@field JointDamping number
+---@field Height number
+---@field SelfCollision number
+---@field PelvisImpulse vec3
+---@field ActiveBoneCount number read-only
+---@field SwingLimitDeg number
+---@field ShoulderWidth number
+
 -- Component fields are exposed through Entity:GetComponent("ReflectionProbeComponent"); there is no runtime global named ReflectionProbeComponent.
 ---@class ReflectionProbeComponent
 ---@field Tint vec3
@@ -3084,6 +3175,22 @@ function ui:trail2D(pointsTable, width, colorHex) end
 ---@field FacingAngleDeg number
 ---@field SlotOffset vec3
 ---@field InteractionDistance number
+
+-- Component fields are exposed through Entity:GetComponent("SoftBodyComponent"); there is no runtime global named SoftBodyComponent.
+---@class SoftBodyComponent
+---@field PinTopCorners number
+---@field Restitution number
+---@field Friction number
+---@field WindForce vec3
+---@field GridResolution number
+---@field ShapePreset number
+---@field LinearDamping number
+---@field BendCompliance number
+---@field EdgeCompliance number
+---@field VertexMass number
+---@field SolverIterations number
+---@field CurrentVolumeRatio number read-only
+---@field Pressure number
 
 -- Component fields are exposed through Entity:GetComponent("SphereCollider3DComponent"); there is no runtime global named SphereCollider3DComponent.
 ---@class SphereCollider3DComponent
@@ -3192,6 +3299,27 @@ function ui:trail2D(pointsTable, width, colorHex) end
 -- Component fields are exposed through Entity:GetComponent("UUIDComponent"); there is no runtime global named UUIDComponent.
 ---@class UUIDComponent
 ---@field ID string read-only
+
+-- Component fields are exposed through Entity:GetComponent("VehicleComponent"); there is no runtime global named VehicleComponent.
+---@class VehicleComponent
+---@field MaxEngineTorque number
+---@field Wheelbase number
+---@field SteerInput number
+---@field WheelRadius number
+---@field TireLateralGrip number
+---@field GroundedWheels number read-only
+---@field DriveMode number
+---@field MaxBrakeTorque number
+---@field SuspensionRestLength number
+---@field Enabled number
+---@field BrakeInput number
+---@field SuspensionDamping number
+---@field SuspensionFrequency number
+---@field MaxSteerAngleDeg number
+---@field CurrentSpeedKmh number read-only
+---@field TireLongitudinalGrip number
+---@field ThrottleInput number
+---@field TrackWidth number
 
 -- Component fields are exposed through Entity:GetComponent("VelocityComponent"); there is no runtime global named VelocityComponent.
 ---@class VelocityComponent
@@ -3334,6 +3462,8 @@ function ui:trail2D(pointsTable, width, colorHex) end
 ---@field BoxCollider2D string Short alias for "BoxCollider2DComponent".
 ---@field BoxCollider3DComponent string Registered component type name "BoxCollider3DComponent".
 ---@field BoxCollider3D string Short alias for "BoxCollider3DComponent".
+---@field BuoyancyComponent string Registered component type name "BuoyancyComponent".
+---@field Buoyancy string Short alias for "BuoyancyComponent".
 ---@field BuoyancyEffector2DComponent string Registered component type name "BuoyancyEffector2DComponent".
 ---@field BuoyancyEffector2D string Short alias for "BuoyancyEffector2DComponent".
 ---@field CameraComponent string Registered component type name "CameraComponent".
@@ -3356,6 +3486,8 @@ function ui:trail2D(pointsTable, width, colorHex) end
 ---@field ConvexCollider3D string Short alias for "ConvexCollider3DComponent".
 ---@field DecalComponent string Registered component type name "DecalComponent".
 ---@field Decal string Short alias for "DecalComponent".
+---@field DestructibleComponent string Registered component type name "DestructibleComponent".
+---@field Destructible string Short alias for "DestructibleComponent".
 ---@field DirectionalLightComponent string Registered component type name "DirectionalLightComponent".
 ---@field DirectionalLight string Short alias for "DirectionalLightComponent".
 ---@field DistanceJoint2DComponent string Registered component type name "DistanceJoint2DComponent".
@@ -3426,6 +3558,8 @@ function ui:trail2D(pointsTable, width, colorHex) end
 ---@field PrismaticJoint2D string Short alias for "PrismaticJoint2DComponent".
 ---@field RVTComponent string Registered component type name "RVTComponent".
 ---@field RVT string Short alias for "RVTComponent".
+---@field RagdollComponent string Registered component type name "RagdollComponent".
+---@field Ragdoll string Short alias for "RagdollComponent".
 ---@field ReflectionProbeComponent string Registered component type name "ReflectionProbeComponent".
 ---@field ReflectionProbe string Short alias for "ReflectionProbeComponent".
 ---@field RevoluteJoint2DComponent string Registered component type name "RevoluteJoint2DComponent".
@@ -3442,6 +3576,8 @@ function ui:trail2D(pointsTable, width, colorHex) end
 ---@field SkinnedMeshRenderer string Short alias for "SkinnedMeshRendererComponent".
 ---@field SmartObjectComponent string Registered component type name "SmartObjectComponent".
 ---@field SmartObject string Short alias for "SmartObjectComponent".
+---@field SoftBodyComponent string Registered component type name "SoftBodyComponent".
+---@field SoftBody string Short alias for "SoftBodyComponent".
 ---@field SphereCollider3DComponent string Registered component type name "SphereCollider3DComponent".
 ---@field SphereCollider3D string Short alias for "SphereCollider3DComponent".
 ---@field SplineComponent string Registered component type name "SplineComponent".
@@ -3466,6 +3602,8 @@ function ui:trail2D(pointsTable, width, colorHex) end
 ---@field TwoBoneIk string Short alias for "TwoBoneIkComponent".
 ---@field UUIDComponent string Registered component type name "UUIDComponent".
 ---@field UUID string Short alias for "UUIDComponent".
+---@field VehicleComponent string Registered component type name "VehicleComponent".
+---@field Vehicle string Short alias for "VehicleComponent".
 ---@field VelocityComponent string Registered component type name "VelocityComponent".
 ---@field Velocity string Short alias for "VelocityComponent".
 ---@field VfxComponent string Registered component type name "VfxComponent".

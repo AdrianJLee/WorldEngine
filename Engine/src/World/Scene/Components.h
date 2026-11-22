@@ -1682,46 +1682,73 @@ namespace World
 	{
 		enum class JointKind
 		{
-			Fixed = 0, Distance, Hinge
+			Fixed = 0, Distance, Hinge, Slider, Cone, SwingTwist, SixDOF
 		};
 		WE_ENUM_SCHEMA(World, JointKind, Int32)
 			WE_ENUM_VALUE(Fixed);
 			WE_ENUM_VALUE(Distance);
 			WE_ENUM_VALUE(Hinge);
+			WE_ENUM_VALUE(Slider);
+			WE_ENUM_VALUE(Cone);
+			WE_ENUM_VALUE(SwingTwist);
+			WE_ENUM_VALUE(SixDOF);
 		WE_ENUM_END
 
-		entt::entity Connected = entt::null;
-		JointKind Type = JointKind::Fixed;
-		glm::vec3 AnchorSelf { 0.0f };
-		glm::vec3 AnchorOther { 0.0f };
-		glm::vec3 Axis { 0.0f, 1.0f, 0.0f };
-		float MinDistance = -1.0f;
-		float MaxDistance = -1.0f;
+		entt::entity Connected = entt::null;   // 4B (offset 0)
+		JointKind Type = JointKind::Fixed;     // 4B (offset 4)
+		glm::vec3 AnchorSelf { 0.0f };         // 12B (offset 8)
+		glm::vec3 AnchorOther { 0.0f };        // 12B (offset 20)
+		glm::vec3 Axis { 0.0f, 1.0f, 0.0f };   // 12B (offset 32)
+		float MinDistance = -1.0f;             // 4B (offset 44)
+		float MaxDistance = -1.0f;             // 4B (offset 48)
 		// Whether collision between connected rigid bodies is permitted (defaults to false).
-		bool EnableCollision = false;
+		bool EnableCollision = false;          // 1B (offset 52)
+		bool EnableMotor = false;              // 1B (offset 53)
+		uint16_t ReservedFlags = 0;            // 2B (offset 54..55)
+		float MotorTargetVelocity = 0.0f;      // 4B (offset 56)
+		float MotorMaxForce = 100.0f;          // 4B (offset 60)
 		// WP3:the 2D b2JointId lives in the Scene-internal table; the component keeps only schema fields.
 
 		WE_SCHEMA_BODY(World, JointComponent, Component)
 			WE_SCHEMA_META(Category("Physics/3D"),
-				Doc("Constraint between this entity and another body. Fixed welds the two frames, Distance keeps them within a range, Hinge allows rotation around Axis only."))
+				Doc("Constraint between this entity and another body. Supports Fixed, Distance, Hinge, Slider, Cone, SwingTwist, and SixDOF with optional motor drive."))
 			WE_FIELD(Connected, UInt64, Entity32,
 				Doc("The other body of the joint. Both entities must use the same physics backend (2D or 3D)."));
 			WE_FIELD(Type, Enum, Of(JointKind),
-				Doc("Fixed = rigid weld, Distance = keep a distance range, Hinge = rotation around Axis only."));
+				Doc("Fixed = weld, Distance = distance range, Hinge = 1D revolute, Slider = 1D prismatic, Cone = cone limit, SwingTwist = anatomical ragdoll cone+twist, SixDOF = 6-DOF constraint."));
 			WE_FIELD(AnchorSelf, Vec3,
 				Doc("Joint anchor in this entity's local space."));
 			WE_FIELD(AnchorOther, Vec3,
 				Doc("Joint anchor in the connected entity's local space."));
 			WE_FIELD(Axis, Vec3,
-				Doc("Hinge rotation axis in this entity's local space (ignored by Fixed and Distance)."));
+				Doc("Primary rotation or sliding axis in this entity's local space."));
 			WE_FIELD(MinDistance, Float,
-				Doc("Distance joints: minimum allowed separation; negative = derived from the anchors at start."));
+				Doc("Distance/Slider: min separation (m); Hinge/Cone/SwingTwist/SixDOF: min angle or swing cone half-angle (deg)."));
 			WE_FIELD(MaxDistance, Float,
-				Doc("Distance joints: maximum allowed separation; negative = derived from the anchors at start."));
+				Doc("Distance/Slider: max separation (m); Hinge/Cone/SwingTwist/SixDOF: max angle or twist half-angle (deg)."));
 			WE_FIELD(EnableCollision, Bool,
 				Doc("Allow the two connected bodies to collide with each other (off by default)."));
+			WE_FIELD(EnableMotor, Bool,
+				Doc("Enable powered angular or linear motor drive on Hinge, Slider, SwingTwist, or SixDOF joints."));
+			WE_FIELD(MotorTargetVelocity, Float,
+				Doc("Target motor angular velocity (rad/s) for Hinge/SwingTwist/SixDOF or linear velocity (m/s) for Slider."));
+			WE_FIELD(MotorMaxForce, Float, Range(0.0f, 1000000.0f), Default(100.0f),
+				Doc("Maximum motor torque (N*m) or linear force (N) applied to reach target velocity."));
 		WE_SCHEMA_END
 	};
+	static_assert(sizeof(JointComponent) == 64, "JointComponent must be exactly 64 bytes");
+	static_assert(std::is_trivially_copyable_v<JointComponent>, "JointComponent must be trivially copyable");
+	static_assert(offsetof(JointComponent, Connected) == 0, "Connected offset mismatch");
+	static_assert(offsetof(JointComponent, Type) == 4, "Type offset mismatch");
+	static_assert(offsetof(JointComponent, AnchorSelf) == 8, "AnchorSelf offset mismatch");
+	static_assert(offsetof(JointComponent, AnchorOther) == 20, "AnchorOther offset mismatch");
+	static_assert(offsetof(JointComponent, Axis) == 32, "Axis offset mismatch");
+	static_assert(offsetof(JointComponent, MinDistance) == 44, "MinDistance offset mismatch");
+	static_assert(offsetof(JointComponent, MaxDistance) == 48, "MaxDistance offset mismatch");
+	static_assert(offsetof(JointComponent, EnableCollision) == 52, "EnableCollision offset mismatch");
+	static_assert(offsetof(JointComponent, EnableMotor) == 53, "EnableMotor offset mismatch");
+	static_assert(offsetof(JointComponent, MotorTargetVelocity) == 56, "MotorTargetVelocity offset mismatch");
+	static_assert(offsetof(JointComponent, MotorMaxForce) == 60, "MotorMaxForce offset mismatch");
 
 	struct MeshCollider3DComponent
 	{
@@ -3653,6 +3680,324 @@ namespace World
 	static_assert(offsetof(VolumetricFogComponent, ExtinctionScale) == 56, "ExtinctionScale offset mismatch");
 	static_assert(offsetof(VolumetricFogComponent, RaySteps) == 60, "RaySteps offset mismatch");
 	static_assert(offsetof(VolumetricFogComponent, Flags) == 61, "Flags offset mismatch");
+
+	struct BuoyancyComponent
+	{
+		glm::vec3 FlowVelocity { 0.0f, 0.0f, 0.0f }; // 12B (offset 0: Water current flow velocity in m/s)
+		float FluidDensity { 1000.0f };              // 4B  (offset 12: Fluid density in kg/m^3, water = 1000)
+		float BuoyancyScale { 1.2f };                // 4B  (offset 16: Archimedes displaced volume buoyancy multiplier)
+		float LinearDrag { 3.0f };                   // 4B  (offset 20: Hydrodynamic linear drag coefficient in water)
+		float AngularDrag { 1.5f };                  // 4B  (offset 24: Hydrodynamic angular drag coefficient in water)
+		float WaterLevelY { 0.0f };                  // 4B  (offset 28: Fallback water surface elevation Y in meters)
+
+		BuoyancyComponent() = default;
+
+		WE_SCHEMA_BODY(World, BuoyancyComponent, Component)
+			WE_SCHEMA_META(Category("Physics/3D"),
+				Doc("3D Archimedes submerged volume buoyancy and hydrodynamic drag interacting with WaterBody Gerstner waves or local water level."))
+			WE_FIELD(FlowVelocity, Vec3, Group("Hydrodynamics"),
+				Doc("Ambient water current velocity vector (m/s) pushing submerged rigid bodies."));
+			WE_FIELD(FluidDensity, Float, Group("Fluid"), Range(10.0f, 10000.0f), Default(1000.0f),
+				Doc("Fluid density in kg/m^3 (fresh water = 1000, sea water = 1025, mud = 1500)."));
+			WE_FIELD(BuoyancyScale, Float, Group("Fluid"), Range(0.0f, 10.0f), Default(1.2f),
+				Doc("Archimedes buoyancy ratio (>1 floats above surface, <1 sinks)."));
+			WE_FIELD(LinearDrag, Float, Group("Hydrodynamics"), Range(0.0f, 50.0f), Default(3.0f),
+				Doc("Hydrodynamic linear velocity damping applied while submerged."));
+			WE_FIELD(AngularDrag, Float, Group("Hydrodynamics"), Range(0.0f, 50.0f), Default(1.5f),
+				Doc("Hydrodynamic angular velocity damping applied while submerged."));
+			WE_FIELD(WaterLevelY, Float, Group("Fluid"), Default(0.0f),
+				Doc("Reference water plane elevation Y (m) used when no WaterBodyComponent volume encloses the entity."));
+		WE_SCHEMA_END
+	};
+	static_assert(sizeof(BuoyancyComponent) == 32, "BuoyancyComponent must be exactly 32 bytes");
+	static_assert(std::is_trivially_copyable_v<BuoyancyComponent>, "BuoyancyComponent must be trivially copyable");
+	static_assert(offsetof(BuoyancyComponent, FlowVelocity) == 0, "FlowVelocity offset mismatch");
+	static_assert(offsetof(BuoyancyComponent, FluidDensity) == 12, "FluidDensity offset mismatch");
+	static_assert(offsetof(BuoyancyComponent, BuoyancyScale) == 16, "BuoyancyScale offset mismatch");
+	static_assert(offsetof(BuoyancyComponent, LinearDrag) == 20, "LinearDrag offset mismatch");
+	static_assert(offsetof(BuoyancyComponent, AngularDrag) == 24, "AngularDrag offset mismatch");
+	static_assert(offsetof(BuoyancyComponent, WaterLevelY) == 28, "WaterLevelY offset mismatch");
+
+	struct VehicleComponent
+	{
+		float Wheelbase { 2.6f };             // 4B (offset 0: Front-to-rear axle distance in meters)
+		float TrackWidth { 1.6f };            // 4B (offset 4: Left-to-right wheel track width in meters)
+		float WheelRadius { 0.35f };          // 4B (offset 8: Wheel tire radius in meters)
+		float SuspensionRestLength { 0.45f }; // 4B (offset 12: Uncompressed suspension strut travel length in meters)
+		float SuspensionFrequency { 2.0f };   // 4B (offset 16: Spring natural oscillation frequency in Hz)
+		float SuspensionDamping { 0.7f };     // 4B (offset 20: Spring damping ratio zeta, 1.0 = critical damping)
+		float MaxEngineTorque { 450.0f };     // 4B (offset 24: Peak engine drive torque in N*m)
+		float MaxBrakeTorque { 1200.0f };     // 4B (offset 28: Peak wheel braking torque in N*m)
+		float MaxSteerAngleDeg { 35.0f };     // 4B (offset 32: Maximum front wheel Ackermann steering angle in degrees)
+		float TireLateralGrip { 2.2f };       // 4B (offset 36: Lateral cornering friction multiplier)
+		float TireLongitudinalGrip { 1.8f };  // 4B (offset 40: Longitudinal traction multiplier)
+		float ThrottleInput { 0.0f };         // 4B (offset 44: Driver throttle command [-1..1])
+		float SteerInput { 0.0f };            // 4B (offset 48: Driver steering command [-1..1])
+		float BrakeInput { 0.0f };            // 4B (offset 52: Driver brake command [0..1])
+		float CurrentSpeedKmh { 0.0f };       // 4B (offset 56: Telemetry forward speed in km/h)
+		uint8_t GroundedWheels { 0 };         // 1B (offset 60: Telemetry count of grounded wheels [0..4])
+		uint8_t DriveMode { 0 };              // 1B (offset 61: 0=AWD, 1=RWD, 2=FWD)
+		uint8_t Enabled { 1 };                // 1B (offset 62: Vehicle simulation active flag)
+		uint8_t Reserved { 0 };               // 1B (offset 63: Alignment padding to 64B)
+
+		VehicleComponent() = default;
+
+		WE_SCHEMA_BODY(World, VehicleComponent, Component)
+			WE_SCHEMA_META(Category("Physics/3D"),
+				Doc("4-wheel vehicle dynamics with second-order spring-damper suspension, Ackermann steering, engine torque, and tire friction."))
+			WE_FIELD(Wheelbase, Float, Group("Chassis"), Range(0.5f, 20.0f), Default(2.6f),
+				Doc("Longitudinal distance between front and rear axles in meters."));
+			WE_FIELD(TrackWidth, Float, Group("Chassis"), Range(0.5f, 10.0f), Default(1.6f),
+				Doc("Lateral distance between left and right wheels in meters."));
+			WE_FIELD(WheelRadius, Float, Group("Chassis"), Range(0.1f, 3.0f), Default(0.35f),
+				Doc("Wheel radius in meters."));
+			WE_FIELD(SuspensionRestLength, Float, Group("Suspension"), Range(0.05f, 2.0f), Default(0.45f),
+				Doc("Uncompressed suspension strut length in meters."));
+			WE_FIELD(SuspensionFrequency, Float, Group("Suspension"), Range(0.5f, 10.0f), Default(2.0f),
+				Doc("Suspension spring natural frequency in Hz (higher = stiffer spring)."));
+			WE_FIELD(SuspensionDamping, Float, Group("Suspension"), Range(0.1f, 2.0f), Default(0.7f),
+				Doc("Suspension damping ratio (1.0 = critically damped without overshoot)."));
+			WE_FIELD(MaxEngineTorque, Float, Group("Powertrain"), Range(0.0f, 10000.0f), Default(450.0f),
+				Doc("Maximum engine drive torque in N*m."));
+			WE_FIELD(MaxBrakeTorque, Float, Group("Powertrain"), Range(0.0f, 20000.0f), Default(1200.0f),
+				Doc("Maximum braking torque in N*m."));
+			WE_FIELD(MaxSteerAngleDeg, Float, Group("Steering"), Range(5.0f, 60.0f), Default(35.0f),
+				Doc("Maximum front wheel steering angle in degrees."));
+			WE_FIELD(TireLateralGrip, Float, Group("Tires"), Range(0.1f, 10.0f), Default(2.2f),
+				Doc("Lateral tire cornering grip coefficient."));
+			WE_FIELD(TireLongitudinalGrip, Float, Group("Tires"), Range(0.1f, 10.0f), Default(1.8f),
+				Doc("Longitudinal tire acceleration and braking grip coefficient."));
+			WE_FIELD(ThrottleInput, Float, Group("Controls"), Default(0.0f),
+				Doc("Normalized throttle input [-1..1] (positive = forward, negative = reverse)."));
+			WE_FIELD(SteerInput, Float, Group("Controls"), Default(0.0f),
+				Doc("Normalized steering input [-1..1] (negative = left, positive = right)."));
+			WE_FIELD(BrakeInput, Float, Group("Controls"), Range(0.0f, 1.0f), Default(0.0f),
+				Doc("Normalized brake input [0..1]."));
+			WE_FIELD(CurrentSpeedKmh, Float, Group("Telemetry"), ReadOnly(), Default(0.0f),
+				Doc("Current vehicle chassis speed in km/h."));
+			WE_FIELD(GroundedWheels, UInt8, Group("Telemetry"), ReadOnly(), Default(0),
+				Doc("Number of wheels currently in contact with the ground [0..4]."));
+			WE_FIELD(DriveMode, UInt8, Group("Powertrain"), Default(0),
+				Doc("Drivetrain layout: 0 = AWD (All-Wheel Drive), 1 = RWD (Rear-Wheel Drive), 2 = FWD (Front-Wheel Drive)."));
+			WE_FIELD(Enabled, UInt8, Group("Controls"), Default(1),
+				Doc("Enable 4-wheel suspension and powertrain physics step."));
+		WE_SCHEMA_END
+	};
+	static_assert(sizeof(VehicleComponent) == 64, "VehicleComponent must be exactly 64 bytes");
+	static_assert(std::is_trivially_copyable_v<VehicleComponent>, "VehicleComponent must be trivially copyable");
+	static_assert(offsetof(VehicleComponent, Wheelbase) == 0, "Wheelbase offset mismatch");
+	static_assert(offsetof(VehicleComponent, TrackWidth) == 4, "TrackWidth offset mismatch");
+	static_assert(offsetof(VehicleComponent, WheelRadius) == 8, "WheelRadius offset mismatch");
+	static_assert(offsetof(VehicleComponent, SuspensionRestLength) == 12, "SuspensionRestLength offset mismatch");
+	static_assert(offsetof(VehicleComponent, SuspensionFrequency) == 16, "SuspensionFrequency offset mismatch");
+	static_assert(offsetof(VehicleComponent, SuspensionDamping) == 20, "SuspensionDamping offset mismatch");
+	static_assert(offsetof(VehicleComponent, MaxEngineTorque) == 24, "MaxEngineTorque offset mismatch");
+	static_assert(offsetof(VehicleComponent, MaxBrakeTorque) == 28, "MaxBrakeTorque offset mismatch");
+	static_assert(offsetof(VehicleComponent, MaxSteerAngleDeg) == 32, "MaxSteerAngleDeg offset mismatch");
+	static_assert(offsetof(VehicleComponent, TireLateralGrip) == 36, "TireLateralGrip offset mismatch");
+	static_assert(offsetof(VehicleComponent, TireLongitudinalGrip) == 40, "TireLongitudinalGrip offset mismatch");
+	static_assert(offsetof(VehicleComponent, ThrottleInput) == 44, "ThrottleInput offset mismatch");
+	static_assert(offsetof(VehicleComponent, SteerInput) == 48, "SteerInput offset mismatch");
+	static_assert(offsetof(VehicleComponent, BrakeInput) == 52, "BrakeInput offset mismatch");
+	static_assert(offsetof(VehicleComponent, CurrentSpeedKmh) == 56, "CurrentSpeedKmh offset mismatch");
+	static_assert(offsetof(VehicleComponent, GroundedWheels) == 60, "GroundedWheels offset mismatch");
+	static_assert(offsetof(VehicleComponent, DriveMode) == 61, "DriveMode offset mismatch");
+	static_assert(offsetof(VehicleComponent, Enabled) == 62, "Enabled offset mismatch");
+
+	struct RagdollComponent
+	{
+		glm::vec3 PelvisImpulse { 0.0f, 0.0f, 0.0f }; // 12B (offset 0: World impulse applied to pelvis)
+		float TotalMass { 75.0f };                    // 4B  (offset 12: Total articulated ragdoll mass in kg)
+		float Height { 1.75f };                       // 4B  (offset 16: Articulated skeleton height in meters)
+		float ShoulderWidth { 0.45f };                // 4B  (offset 20: Bi-deltoid shoulder span in meters)
+		float SwingLimitDeg { 45.0f };                // 4B  (offset 24: SwingTwist cone limit angle in degrees)
+		float TwistLimitDeg { 30.0f };                // 4B  (offset 28: SwingTwist twist limit angle in degrees)
+		float PoseStiffness { 0.0f };                 // 4B  (offset 32: Physical animation PD motor stiffness)
+		float JointDamping { 2.5f };                  // 4B  (offset 36: Limb angular damping coefficient)
+		float CurrentMaxSeparation { 0.0f };          // 4B  (offset 40: Telemetry max joint anchor separation in meters)
+		uint8_t Preset { 0 };                         // 1B  (offset 44: 0=Humanoid10Bone, 1=Quadruped, 2=ArticulatedChain)
+		uint8_t State { 1 };                          // 1B  (offset 45: 0=Kinematic, 1=DynamicRagdoll, 2=PoweredRagdoll)
+		uint8_t SelfCollision { 0 };                  // 1B  (offset 46: Allow collision between non-adjacent limbs)
+		uint8_t ActiveBoneCount { 0 };                // 1B  (offset 47: Telemetry count of active Jolt limb bodies)
+
+		RagdollComponent() = default;
+
+		WE_SCHEMA_BODY(World, RagdollComponent, Component)
+			WE_SCHEMA_META(Category("Physics/3D"),
+				Doc("Articulated multi-bone physical ragdoll using Jolt SwingTwist and Hinge constraints with PD physical animation pose drive."))
+			WE_FIELD(PelvisImpulse, Vec3, Group("Activation"),
+				Doc("Initial or pending impulse vector (N*s) applied to the ragdoll pelvis."));
+			WE_FIELD(TotalMass, Float, Group("Anatomy"), Range(5.0f, 500.0f), Default(75.0f),
+				Doc("Total ragdoll body mass in kilograms distributed across articulated limbs."));
+			WE_FIELD(Height, Float, Group("Anatomy"), Range(0.4f, 5.0f), Default(1.75f),
+				Doc("Total ragdoll stature height in meters."));
+			WE_FIELD(ShoulderWidth, Float, Group("Anatomy"), Range(0.15f, 2.0f), Default(0.45f),
+				Doc("Shoulder span width in meters."));
+			WE_FIELD(SwingLimitDeg, Float, Group("Limits"), Range(5.0f, 120.0f), Default(45.0f),
+				Doc("Anatomical SwingTwist cone limit half-angle in degrees."));
+			WE_FIELD(TwistLimitDeg, Float, Group("Limits"), Range(5.0f, 90.0f), Default(30.0f),
+				Doc("Anatomical SwingTwist twist limit half-angle in degrees."));
+			WE_FIELD(PoseStiffness, Float, Group("Motor"), Range(0.0f, 1000.0f), Default(0.0f),
+				Doc("Physical animation PD motor stiffness driving limbs toward upright target pose (0 = limp ragdoll)."));
+			WE_FIELD(JointDamping, Float, Group("Motor"), Range(0.0f, 50.0f), Default(2.5f),
+				Doc("Angular velocity damping across articulated ragdoll limbs."));
+			WE_FIELD(CurrentMaxSeparation, Float, Group("Telemetry"), ReadOnly(), Default(0.0f),
+				Doc("Maximum joint anchor separation error in meters across all ragdoll constraints."));
+			WE_FIELD(Preset, UInt8, Group("Anatomy"), Default(0),
+				Doc("Skeleton preset: 0 = Humanoid (10 bones), 1 = Quadruped (8 bones), 2 = Pendulum Chain (5 bones)."));
+			WE_FIELD(State, UInt8, Group("Activation"), Default(1),
+				Doc("Ragdoll state: 0 = Kinematic/Inactive, 1 = Dynamic Ragdoll, 2 = Powered Active Ragdoll."));
+			WE_FIELD(SelfCollision, UInt8, Group("Limits"), Default(0),
+				Doc("Enable collision between non-adjacent ragdoll limbs."));
+			WE_FIELD(ActiveBoneCount, UInt8, Group("Telemetry"), ReadOnly(), Default(0),
+				Doc("Number of articulated Jolt rigid bodies currently active for this ragdoll."));
+		WE_SCHEMA_END
+	};
+	static_assert(sizeof(RagdollComponent) == 48, "RagdollComponent must be exactly 48 bytes");
+	static_assert(std::is_trivially_copyable_v<RagdollComponent>, "RagdollComponent must be trivially copyable");
+	static_assert(offsetof(RagdollComponent, PelvisImpulse) == 0, "PelvisImpulse offset mismatch");
+	static_assert(offsetof(RagdollComponent, TotalMass) == 12, "TotalMass offset mismatch");
+	static_assert(offsetof(RagdollComponent, Height) == 16, "Height offset mismatch");
+	static_assert(offsetof(RagdollComponent, ShoulderWidth) == 20, "ShoulderWidth offset mismatch");
+	static_assert(offsetof(RagdollComponent, SwingLimitDeg) == 24, "SwingLimitDeg offset mismatch");
+	static_assert(offsetof(RagdollComponent, TwistLimitDeg) == 28, "TwistLimitDeg offset mismatch");
+	static_assert(offsetof(RagdollComponent, PoseStiffness) == 32, "PoseStiffness offset mismatch");
+	static_assert(offsetof(RagdollComponent, JointDamping) == 36, "JointDamping offset mismatch");
+	static_assert(offsetof(RagdollComponent, CurrentMaxSeparation) == 40, "CurrentMaxSeparation offset mismatch");
+	static_assert(offsetof(RagdollComponent, Preset) == 44, "Preset offset mismatch");
+	static_assert(offsetof(RagdollComponent, State) == 45, "State offset mismatch");
+	static_assert(offsetof(RagdollComponent, SelfCollision) == 46, "SelfCollision offset mismatch");
+	static_assert(offsetof(RagdollComponent, ActiveBoneCount) == 47, "ActiveBoneCount offset mismatch");
+
+	struct SoftBodyComponent
+	{
+		glm::vec3 WindForce { 0.0f, 0.0f, 0.0f }; // 12B (offset 0: External aerodynamic wind force in N)
+		float Pressure { 2500.0f };               // 4B  (offset 12: Internal volume pressure coefficient in Pa)
+		float EdgeCompliance { 0.0001f };         // 4B  (offset 16: XPBD edge distance compliance)
+		float BendCompliance { 0.001f };          // 4B  (offset 20: XPBD shear/bend compliance)
+		float VertexMass { 0.25f };               // 4B  (offset 24: Mass per XPBD vertex in kg)
+		float LinearDamping { 0.1f };             // 4B  (offset 28: Velocity damping)
+		float Restitution { 0.3f };               // 4B  (offset 32: Collision bounce restitution)
+		float Friction { 0.5f };                  // 4B  (offset 36: Collision surface friction)
+		float CurrentVolumeRatio { 1.0f };        // 4B  (offset 40: Telemetry deformed volume / initial rest volume)
+		uint8_t ShapePreset { 0 };                // 1B  (offset 44: 0=PressurizedSphere, 1=SoftCubeLattice, 2=ClothPatch)
+		uint8_t GridResolution { 5 };             // 1B  (offset 45: Subdivision resolution [3..12])
+		uint8_t SolverIterations { 5 };           // 1B  (offset 46: XPBD constraint solver iterations per step [1..20])
+		uint8_t PinTopCorners { 0 };              // 1B  (offset 47: Pin top vertices in world space)
+
+		SoftBodyComponent() = default;
+
+		WE_SCHEMA_BODY(World, SoftBodyComponent, Component)
+			WE_SCHEMA_META(Category("Physics/3D"),
+				Doc("Jolt XPBD deformable 3D soft body and physical cloth lattice with internal gas pressure, edge/bend compliance, and rigid body collision."))
+			WE_FIELD(WindForce, Vec3, Group("Forces"),
+				Doc("External aerodynamic wind force vector (N) acting on soft body faces."));
+			WE_FIELD(Pressure, Float, Group("XPBD"), Range(0.0f, 50000.0f), Default(2500.0f),
+				Doc("Internal gas pressure coefficient (0 = unpressurized cloth/lattice, >0 = inflated deformable ball)."));
+			WE_FIELD(EdgeCompliance, Float, Group("XPBD"), Range(0.0f, 1.0f), Default(0.0001f),
+				Doc("XPBD edge stretch compliance (0 = inextensible, higher = softer elastic stretch)."));
+			WE_FIELD(BendCompliance, Float, Group("XPBD"), Range(0.0f, 1.0f), Default(0.001f),
+				Doc("XPBD shear and bending compliance."));
+			WE_FIELD(VertexMass, Float, Group("Mass"), Range(0.01f, 50.0f), Default(0.25f),
+				Doc("Mass per deformable vertex particle in kilograms."));
+			WE_FIELD(LinearDamping, Float, Group("Mass"), Range(0.0f, 10.0f), Default(0.1f),
+				Doc("Linear velocity damping per second."));
+			WE_FIELD(Restitution, Float, Group("Surface"), Range(0.0f, 1.0f), Default(0.3f),
+				Doc("Collision restitution against rigid bodies and terrain."));
+			WE_FIELD(Friction, Float, Group("Surface"), Range(0.0f, 1.0f), Default(0.5f),
+				Doc("Collision friction against rigid bodies and terrain."));
+			WE_FIELD(CurrentVolumeRatio, Float, Group("Telemetry"), ReadOnly(), Default(1.0f),
+				Doc("Ratio of current deformed volume to initial rest volume."));
+			WE_FIELD(ShapePreset, UInt8, Group("Topology"), Default(0),
+				Doc("Topology preset: 0 = Pressurized Sphere, 1 = Deformable Cube, 2 = Cloth Patch."));
+			WE_FIELD(GridResolution, UInt8, Group("Topology"), Default(5),
+				Doc("Subdivision resolution of the soft body lattice [3..12]."));
+			WE_FIELD(SolverIterations, UInt8, Group("XPBD"), Default(5),
+				Doc("Number of XPBD constraint solver sub-iterations per step [1..20]."));
+			WE_FIELD(PinTopCorners, UInt8, Group("Topology"), Default(0),
+				Doc("Pin top corner vertices as static world anchors (useful for hanging cloth or punching bag)."));
+		WE_SCHEMA_END
+	};
+	static_assert(sizeof(SoftBodyComponent) == 48, "SoftBodyComponent must be exactly 48 bytes");
+	static_assert(std::is_trivially_copyable_v<SoftBodyComponent>, "SoftBodyComponent must be trivially copyable");
+	static_assert(offsetof(SoftBodyComponent, WindForce) == 0, "WindForce offset mismatch");
+	static_assert(offsetof(SoftBodyComponent, Pressure) == 12, "Pressure offset mismatch");
+	static_assert(offsetof(SoftBodyComponent, EdgeCompliance) == 16, "EdgeCompliance offset mismatch");
+	static_assert(offsetof(SoftBodyComponent, BendCompliance) == 20, "BendCompliance offset mismatch");
+	static_assert(offsetof(SoftBodyComponent, VertexMass) == 24, "VertexMass offset mismatch");
+	static_assert(offsetof(SoftBodyComponent, LinearDamping) == 28, "LinearDamping offset mismatch");
+	static_assert(offsetof(SoftBodyComponent, Restitution) == 32, "Restitution offset mismatch");
+	static_assert(offsetof(SoftBodyComponent, Friction) == 36, "Friction offset mismatch");
+	static_assert(offsetof(SoftBodyComponent, CurrentVolumeRatio) == 40, "CurrentVolumeRatio offset mismatch");
+	static_assert(offsetof(SoftBodyComponent, ShapePreset) == 44, "ShapePreset offset mismatch");
+	static_assert(offsetof(SoftBodyComponent, GridResolution) == 45, "GridResolution offset mismatch");
+	static_assert(offsetof(SoftBodyComponent, SolverIterations) == 46, "SolverIterations offset mismatch");
+	static_assert(offsetof(SoftBodyComponent, PinTopCorners) == 47, "PinTopCorners offset mismatch");
+
+	struct DestructibleComponent
+	{
+		glm::vec3 LastImpactNormal { 0.0f, 1.0f, 0.0f }; // 12B (offset 0: World normal of fracturing impact)
+		float DamageThreshold { 25.0f };                 // 4B  (offset 12: Impact impulse threshold to trigger fracture)
+		float AccumulatedDamage { 0.0f };                // 4B  (offset 16: Current accumulated impact damage)
+		float ExplosionImpulse { 6.0f };                 // 4B  (offset 20: Outward radial impulse applied to debris chunks)
+		float DebrisLifetime { 10.0f };                  // 4B  (offset 24: Lifetime of spawned debris entities in seconds)
+		float ChunkMassScale { 1.0f };                   // 4B  (offset 28: Mass conservation scale across chunks)
+		float InheritVelocityScale { 0.85f };            // 4B  (offset 32: Fraction of parent velocity inherited by chunks)
+		float FractureRadius { 1.5f };                   // 4B  (offset 36: Spatial spread radius of Voronoi fracture cells)
+		uint32_t FractureSeed { 1337u };                 // 4B  (offset 40: Deterministic Voronoi cell generator seed)
+		uint8_t ChunkCount { 8 };                        // 1B  (offset 44: Number of convex debris chunks to spawn [4..32])
+		uint8_t IsFractured { 0 };                       // 1B  (offset 45: Runtime state 0=Intact, 1=Fractured)
+		uint8_t TriggerOnImpact { 1 };                   // 1B  (offset 46: Automatically fracture when collision exceeds threshold)
+		uint8_t SpawnedDebrisCount { 0 };                // 1B  (offset 47: Telemetry count of spawned debris entities)
+
+		DestructibleComponent() = default;
+
+		WE_SCHEMA_BODY(World, DestructibleComponent, Component)
+			WE_SCHEMA_META(Category("Physics/3D"),
+				Doc("Real-time Voronoi/convex rigid body destruction system that fractures into momentum-conserving 3D debris chunks upon high-impulse impact."))
+			WE_FIELD(LastImpactNormal, Vec3, Group("Telemetry"), ReadOnly(),
+				Doc("World-space normal of the most recent fracturing collision or blast."));
+			WE_FIELD(DamageThreshold, Float, Group("Fracture"), Range(0.1f, 10000.0f), Default(25.0f),
+				Doc("Collision impulse or damage threshold required to shatter this body."));
+			WE_FIELD(AccumulatedDamage, Float, Group("Fracture"), Range(0.0f, 100000.0f), Default(0.0f),
+				Doc("Current accumulated structural damage."));
+			WE_FIELD(ExplosionImpulse, Float, Group("Debris"), Range(0.0f, 500.0f), Default(6.0f),
+				Doc("Outward radial blast speed/impulse imparted to debris chunks upon fracture."));
+			WE_FIELD(DebrisLifetime, Float, Group("Debris"), Range(0.0f, 300.0f), Default(10.0f),
+				Doc("Lifetime in seconds before spawned debris chunks despawn (0 = permanent)."));
+			WE_FIELD(ChunkMassScale, Float, Group("Debris"), Range(0.1f, 10.0f), Default(1.0f),
+				Doc("Multiplier applied to each debris chunk's conserved share of parent mass."));
+			WE_FIELD(InheritVelocityScale, Float, Group("Debris"), Range(0.0f, 2.0f), Default(0.85f),
+				Doc("Fraction of parent linear velocity inherited by spawned debris chunks."));
+			WE_FIELD(FractureRadius, Float, Group("Fracture"), Range(0.1f, 50.0f), Default(1.5f),
+				Doc("Characteristic radius of the Voronoi fracture pattern in meters."));
+			WE_FIELD(FractureSeed, UInt32, Group("Fracture"), Default(1337),
+				Doc("Deterministic random seed for Voronoi sub-chunk generation."));
+			WE_FIELD(ChunkCount, UInt8, Group("Fracture"), Default(8),
+				Doc("Number of 3D convex debris sub-entities spawned on fracture [4..32]."));
+			WE_FIELD(IsFractured, UInt8, Group("Telemetry"), ReadOnly(), Default(0),
+				Doc("Whether this body has already fractured into debris (0 = Intact, 1 = Shattered)."));
+			WE_FIELD(TriggerOnImpact, UInt8, Group("Fracture"), Default(1),
+				Doc("Automatically trigger fracture when physical contact impulse exceeds DamageThreshold."));
+			WE_FIELD(SpawnedDebrisCount, UInt8, Group("Telemetry"), ReadOnly(), Default(0),
+				Doc("Number of live debris entities spawned by the last fracture event."));
+		WE_SCHEMA_END
+	};
+	static_assert(sizeof(DestructibleComponent) == 48, "DestructibleComponent must be exactly 48 bytes");
+	static_assert(std::is_trivially_copyable_v<DestructibleComponent>, "DestructibleComponent must be trivially copyable");
+	static_assert(offsetof(DestructibleComponent, LastImpactNormal) == 0, "LastImpactNormal offset mismatch");
+	static_assert(offsetof(DestructibleComponent, DamageThreshold) == 12, "DamageThreshold offset mismatch");
+	static_assert(offsetof(DestructibleComponent, AccumulatedDamage) == 16, "AccumulatedDamage offset mismatch");
+	static_assert(offsetof(DestructibleComponent, ExplosionImpulse) == 20, "ExplosionImpulse offset mismatch");
+	static_assert(offsetof(DestructibleComponent, DebrisLifetime) == 24, "DebrisLifetime offset mismatch");
+	static_assert(offsetof(DestructibleComponent, ChunkMassScale) == 28, "ChunkMassScale offset mismatch");
+	static_assert(offsetof(DestructibleComponent, InheritVelocityScale) == 32, "InheritVelocityScale offset mismatch");
+	static_assert(offsetof(DestructibleComponent, FractureRadius) == 36, "FractureRadius offset mismatch");
+	static_assert(offsetof(DestructibleComponent, FractureSeed) == 40, "FractureSeed offset mismatch");
+	static_assert(offsetof(DestructibleComponent, ChunkCount) == 44, "ChunkCount offset mismatch");
+	static_assert(offsetof(DestructibleComponent, IsFractured) == 45, "IsFractured offset mismatch");
+	static_assert(offsetof(DestructibleComponent, TriggerOnImpact) == 46, "TriggerOnImpact offset mismatch");
+	static_assert(offsetof(DestructibleComponent, SpawnedDebrisCount) == 47, "SpawnedDebrisCount offset mismatch");
 }
 
 

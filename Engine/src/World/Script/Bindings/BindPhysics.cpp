@@ -2,6 +2,7 @@
 #include "World/Script/Bindings/BindPhysics.h"
 
 #include "World/Physics/CharacterController.h"
+#include "World/Physics/Physics3D.h"
 #include "World/Physics/PhysicsQuery.h"
 #include "World/Physics/PhysicsSettings.h"
 #include "World/Physics/PhysicsMaterial.h"
@@ -20,6 +21,7 @@
 #include <glm/vec3.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
@@ -968,6 +970,245 @@ namespace World
 			return arr.ToValue();
 		}
 
+		ScriptValue PhysicsApplyImpulseImpl(const ScriptValue* args, std::size_t count)
+		{
+			NormalizeArgs(args, count);
+			const ScriptServiceMethod& method = PhysicsServiceBindings(nullptr)[0].Methods[24];
+			CheckArgumentCount("Physics", method, count, 4);
+			Scene* scene = ScriptEngine::GetActiveScene();
+			if (!scene)
+				throw std::logic_error("Physics.ApplyImpulse requires an active scene");
+
+			const entt::entity ent = RequireEntityId("Physics", method, args, count, 0);
+			const float ix = static_cast<float>(RequireNumber("Physics", method, args, count, 1));
+			const float iy = static_cast<float>(RequireNumber("Physics", method, args, count, 2));
+			const float iz = static_cast<float>(RequireNumber("Physics", method, args, count, 3));
+			if (!std::isfinite(ix) || !std::isfinite(iy) || !std::isfinite(iz))
+				return ScriptValue::Boolean(false);
+
+			const auto& reg = static_cast<const Scene*>(scene)->GetRegistry();
+			if (!reg.valid(ent))
+				return ScriptValue::Boolean(false);
+
+			Physics3DWorld* phys = scene->GetPhysics3DWorld();
+			if (!phys || !phys->IsStarted())
+				return ScriptValue::Boolean(false);
+
+			if (!phys->TryGetBodyTransform(ent, nullptr, nullptr))
+			{
+				if (!reg.all_of<RigidBody3DComponent>(ent) || !phys->EnsureBody(ent))
+					return ScriptValue::Boolean(false);
+			}
+
+			return ScriptValue::Boolean(phys->ApplyLinearImpulse(ent, glm::vec3(ix, iy, iz)));
+		}
+
+		ScriptValue PhysicsSetLinearVelocityImpl(const ScriptValue* args, std::size_t count)
+		{
+			NormalizeArgs(args, count);
+			const ScriptServiceMethod& method = PhysicsServiceBindings(nullptr)[0].Methods[25];
+			CheckArgumentCount("Physics", method, count, 4);
+			Scene* scene = ScriptEngine::GetActiveScene();
+			if (!scene)
+				throw std::logic_error("Physics.SetLinearVelocity requires an active scene");
+
+			const entt::entity ent = RequireEntityId("Physics", method, args, count, 0);
+			const float vx = static_cast<float>(RequireNumber("Physics", method, args, count, 1));
+			const float vy = static_cast<float>(RequireNumber("Physics", method, args, count, 2));
+			const float vz = static_cast<float>(RequireNumber("Physics", method, args, count, 3));
+			if (!std::isfinite(vx) || !std::isfinite(vy) || !std::isfinite(vz))
+				return ScriptValue::Boolean(false);
+
+			const auto& reg = static_cast<const Scene*>(scene)->GetRegistry();
+			if (!reg.valid(ent))
+				return ScriptValue::Boolean(false);
+
+			Physics3DWorld* phys = scene->GetPhysics3DWorld();
+			if (!phys || !phys->IsStarted())
+				return ScriptValue::Boolean(false);
+
+			if (!phys->TryGetBodyTransform(ent, nullptr, nullptr))
+			{
+				if (!reg.all_of<RigidBody3DComponent>(ent) || !phys->EnsureBody(ent))
+					return ScriptValue::Boolean(false);
+			}
+
+			return ScriptValue::Boolean(phys->SetLinearVelocity(ent, glm::vec3(vx, vy, vz)));
+		}
+
+		ScriptValue PhysicsGetLinearVelocityImpl(const ScriptValue* args, std::size_t count)
+		{
+			NormalizeArgs(args, count);
+			const ScriptServiceMethod& method = PhysicsServiceBindings(nullptr)[0].Methods[26];
+			CheckArgumentCount("Physics", method, count, 1);
+			Scene* scene = ScriptEngine::GetActiveScene();
+			if (!scene)
+				throw std::logic_error("Physics.GetLinearVelocity requires an active scene");
+
+			const entt::entity ent = RequireEntityId("Physics", method, args, count, 0);
+			glm::vec3 velocity { 0.0f, 0.0f, 0.0f };
+
+			const auto& reg = static_cast<const Scene*>(scene)->GetRegistry();
+			const Physics3DWorld* phys = scene->GetPhysics3DWorld();
+			if (reg.valid(ent) && phys && phys->IsStarted())
+				velocity = phys->GetLinearVelocity(ent);
+
+			ScriptTableRef result = ScriptEngine::GetState().CreateTable();
+			result.SetField("x", ScriptValue::Number(static_cast<double>(velocity.x)));
+			result.SetField("y", ScriptValue::Number(static_cast<double>(velocity.y)));
+			result.SetField("z", ScriptValue::Number(static_cast<double>(velocity.z)));
+			result.SetArrayElement(1, ScriptValue::Number(static_cast<double>(velocity.x)));
+			result.SetArrayElement(2, ScriptValue::Number(static_cast<double>(velocity.y)));
+			result.SetArrayElement(3, ScriptValue::Number(static_cast<double>(velocity.z)));
+			return result.ToValue();
+		}
+
+		ScriptValue PhysicsSetVehicleInputImpl(const ScriptValue* args, std::size_t count)
+		{
+			NormalizeArgs(args, count);
+			const ScriptServiceMethod& method = PhysicsServiceBindings(nullptr)[0].Methods[27];
+			CheckArgumentCount("Physics", method, count, 3);
+			Scene* scene = ScriptEngine::GetActiveScene();
+			if (!scene)
+				throw std::logic_error("Physics.SetVehicleInput requires an active scene");
+
+			const entt::entity ent = RequireEntityId("Physics", method, args, count, 0);
+			const float throttle = static_cast<float>(RequireNumber("Physics", method, args, count, 1));
+			const float steer = static_cast<float>(RequireNumber("Physics", method, args, count, 2));
+			const float brake = static_cast<float>(OptionalNumber("Physics", method, args, count, 3, 0.0));
+			if (!std::isfinite(throttle) || !std::isfinite(steer) || !std::isfinite(brake))
+				return ScriptValue::Boolean(false);
+
+			auto& reg = const_cast<entt::registry&>(static_cast<const Scene*>(scene)->GetRegistry());
+			if (!reg.valid(ent))
+				return ScriptValue::Boolean(false);
+
+			auto* vehicle = reg.try_get<VehicleComponent>(ent);
+			if (!vehicle)
+				return ScriptValue::Boolean(false);
+
+			vehicle->ThrottleInput = std::clamp(throttle, -1.0f, 1.0f);
+			vehicle->SteerInput = std::clamp(steer, -1.0f, 1.0f);
+			vehicle->BrakeInput = std::clamp(brake, 0.0f, 1.0f);
+			return ScriptValue::Boolean(true);
+		}
+
+		ScriptValue PhysicsActivateRagdollImpl(const ScriptValue* args, std::size_t count)
+		{
+			NormalizeArgs(args, count);
+			const ScriptServiceMethod& method = PhysicsServiceBindings(nullptr)[0].Methods[28];
+			CheckArgumentCount("Physics", method, count, 1);
+			Scene* scene = ScriptEngine::GetActiveScene();
+			if (!scene)
+				throw std::logic_error("Physics.ActivateRagdoll requires an active scene");
+
+			const entt::entity ent = RequireEntityId("Physics", method, args, count, 0);
+			const bool hasExplicitImpulse = (count >= 2 && !args[1].IsNil()) ||
+				(count >= 3 && !args[2].IsNil()) ||
+				(count >= 4 && !args[3].IsNil());
+			const float ix = static_cast<float>(OptionalNumber("Physics", method, args, count, 1, 0.0));
+			const float iy = static_cast<float>(OptionalNumber("Physics", method, args, count, 2, 0.0));
+			const float iz = static_cast<float>(OptionalNumber("Physics", method, args, count, 3, 0.0));
+			if (!std::isfinite(ix) || !std::isfinite(iy) || !std::isfinite(iz))
+				return ScriptValue::Boolean(false);
+
+			auto& reg = const_cast<entt::registry&>(static_cast<const Scene*>(scene)->GetRegistry());
+			if (!reg.valid(ent))
+				return ScriptValue::Boolean(false);
+
+			auto* ragdoll = reg.try_get<RagdollComponent>(ent);
+			if (!ragdoll)
+				return ScriptValue::Boolean(false);
+
+			if (ragdoll->State == 0u)
+				ragdoll->State = 1u;
+
+			glm::vec3 effectiveImpulse = ragdoll->PelvisImpulse;
+			if (hasExplicitImpulse)
+			{
+				effectiveImpulse = glm::vec3(ix, iy, iz);
+				ragdoll->PelvisImpulse = effectiveImpulse;
+			}
+
+			Physics3DWorld* phys = scene->GetPhysics3DWorld();
+			if (phys && phys->IsStarted())
+				return ScriptValue::Boolean(phys->ActivateRagdoll(ent, effectiveImpulse));
+
+			return ScriptValue::Boolean(true);
+		}
+
+		ScriptValue PhysicsTriggerFractureImpl(const ScriptValue* args, std::size_t count)
+		{
+			NormalizeArgs(args, count);
+			const ScriptServiceMethod& method = PhysicsServiceBindings(nullptr)[0].Methods[29];
+			CheckArgumentCount("Physics", method, count, 1);
+			Scene* scene = ScriptEngine::GetActiveScene();
+			if (!scene)
+				throw std::logic_error("Physics.TriggerFracture requires an active scene");
+
+			const entt::entity ent = RequireEntityId("Physics", method, args, count, 0);
+			auto& reg = const_cast<entt::registry&>(static_cast<const Scene*>(scene)->GetRegistry());
+			if (!reg.valid(ent))
+				return ScriptValue::Boolean(false);
+
+			auto* destructible = reg.try_get<DestructibleComponent>(ent);
+			if (!destructible)
+				return ScriptValue::Boolean(false);
+
+			const float defaultImpulse = std::max(destructible->DamageThreshold, 1.0f);
+			const float rawImpulse = static_cast<float>(OptionalNumber("Physics", method, args, count, 1, static_cast<double>(defaultImpulse)));
+			if (!std::isfinite(rawImpulse))
+				return ScriptValue::Boolean(false);
+			const float impulseMagnitude = std::max(0.0f, rawImpulse);
+
+			glm::vec3 impactPoint { 0.0f, 0.0f, 0.0f };
+			if (const auto* tr = reg.try_get<TransformComponent>(ent))
+				impactPoint = tr->Location;
+
+			glm::vec3 impactNormal = destructible->LastImpactNormal;
+			const float normalLenSq = impactNormal.x * impactNormal.x + impactNormal.y * impactNormal.y + impactNormal.z * impactNormal.z;
+			if (normalLenSq > 1e-6f)
+			{
+				const float invLen = 1.0f / std::sqrt(normalLenSq);
+				impactNormal *= invLen;
+			}
+			else
+			{
+				impactNormal = glm::vec3(0.0f, 1.0f, 0.0f);
+			}
+
+			Physics3DWorld* phys = scene->GetPhysics3DWorld();
+			if (phys && phys->IsStarted())
+			{
+				glm::vec3 bodyPos { 0.0f };
+				if (phys->TryGetBodyTransform(ent, &bodyPos, nullptr))
+					impactPoint = bodyPos;
+				return ScriptValue::Boolean(phys->TriggerFracture(ent, impactPoint, impactNormal, impulseMagnitude));
+			}
+
+			if (destructible->IsFractured != 0u)
+				return ScriptValue::Boolean(false);
+
+			destructible->IsFractured = 1u;
+			destructible->AccumulatedDamage = std::max(destructible->AccumulatedDamage, impulseMagnitude);
+			destructible->LastImpactNormal = impactNormal;
+			return ScriptValue::Boolean(true);
+		}
+
+		ScriptValue PhysicsGetActiveBodyCountImpl(const ScriptValue* args, std::size_t count)
+		{
+			NormalizeArgs(args, count);
+			const ScriptServiceMethod& method = PhysicsServiceBindings(nullptr)[0].Methods[30];
+			CheckArgumentCount("Physics", method, count, 0);
+			Scene* scene = ScriptEngine::GetActiveScene();
+			if (!scene)
+				throw std::logic_error("Physics.GetActiveBodyCount requires an active scene");
+
+			const Physics3DWorld* phys = scene->GetPhysics3DWorld();
+			const uint32_t activeCount = (phys && phys->IsStarted()) ? phys->GetActiveBodyCount() : 0u;
+			return ScriptValue::Number(static_cast<double>(activeCount));
+		}
+
 		ScriptValue PhysicsOverlapSphereByTagImpl(const ScriptValue* args, std::size_t count)
 		{
 			NormalizeArgs(args, count);
@@ -1182,6 +1423,43 @@ namespace World
 			{ "tag", "string", ScriptServiceArgType::String, false, "Optional tag name or substring filter." },
 		};
 
+		static const ScriptServiceParam physicsApplyImpulseParams[] = {
+			{ "entityId", "number", ScriptServiceArgType::Number, true, "Target 3D rigid body entity ID or Entity object." },
+			{ "ix", "number", ScriptServiceArgType::Number, true, "Linear impulse X component (N*s)." },
+			{ "iy", "number", ScriptServiceArgType::Number, true, "Linear impulse Y component (N*s)." },
+			{ "iz", "number", ScriptServiceArgType::Number, true, "Linear impulse Z component (N*s)." },
+		};
+
+		static const ScriptServiceParam physicsSetLinearVelocityParams[] = {
+			{ "entityId", "number", ScriptServiceArgType::Number, true, "Target 3D rigid body entity ID or Entity object." },
+			{ "vx", "number", ScriptServiceArgType::Number, true, "Linear velocity X component (m/s)." },
+			{ "vy", "number", ScriptServiceArgType::Number, true, "Linear velocity Y component (m/s)." },
+			{ "vz", "number", ScriptServiceArgType::Number, true, "Linear velocity Z component (m/s)." },
+		};
+
+		static const ScriptServiceParam physicsGetLinearVelocityParams[] = {
+			{ "entityId", "number", ScriptServiceArgType::Number, true, "Target 3D rigid body entity ID or Entity object." },
+		};
+
+		static const ScriptServiceParam physicsSetVehicleInputParams[] = {
+			{ "entityId", "number", ScriptServiceArgType::Number, true, "Target vehicle entity ID or Entity object." },
+			{ "throttle", "number", ScriptServiceArgType::Number, true, "Normalized throttle input [-1..1]." },
+			{ "steer", "number", ScriptServiceArgType::Number, true, "Normalized steering input [-1..1]." },
+			{ "brake", "number", ScriptServiceArgType::Number, false, "Normalized brake input [0..1] (default 0.0)." },
+		};
+
+		static const ScriptServiceParam physicsActivateRagdollParams[] = {
+			{ "entityId", "number", ScriptServiceArgType::Number, true, "Target ragdoll entity ID or Entity object." },
+			{ "ix", "number", ScriptServiceArgType::Number, false, "Optional pelvis impulse X component (N*s)." },
+			{ "iy", "number", ScriptServiceArgType::Number, false, "Optional pelvis impulse Y component (N*s)." },
+			{ "iz", "number", ScriptServiceArgType::Number, false, "Optional pelvis impulse Z component (N*s)." },
+		};
+
+		static const ScriptServiceParam physicsTriggerFractureParams[] = {
+			{ "entityId", "number", ScriptServiceArgType::Number, true, "Target destructible entity ID or Entity object." },
+			{ "impulse", "number", ScriptServiceArgType::Number, false, "Optional fracture impulse magnitude (defaults to DamageThreshold)." },
+		};
+
 		static const ScriptServiceMethod physicsMethods[] = {
 			{ "Raycast", [](const ScriptValue* args, std::size_t count) -> ScriptValue
 			{
@@ -1326,6 +1604,48 @@ namespace World
 				return PhysicsOverlapSphereByTagImpl(args, count);
 			}, physicsOverlapSphereByTagParams, 5, 5, "table",
 				"Return an array of 3D Entity handles within radius of (centerX, centerY, centerZ) matching the optional tag." },
+
+			{ "ApplyImpulse", [](const ScriptValue* args, std::size_t count) -> ScriptValue
+			{
+				return PhysicsApplyImpulseImpl(args, count);
+			}, physicsApplyImpulseParams, 4, 4, "boolean",
+				"Apply a world-space linear impulse (ix, iy, iz) to a 3D rigid body. Returns boolean success." },
+
+			{ "SetLinearVelocity", [](const ScriptValue* args, std::size_t count) -> ScriptValue
+			{
+				return PhysicsSetLinearVelocityImpl(args, count);
+			}, physicsSetLinearVelocityParams, 4, 4, "boolean",
+				"Set the world-space linear velocity (vx, vy, vz) of a 3D rigid body. Returns boolean success." },
+
+			{ "GetLinearVelocity", [](const ScriptValue* args, std::size_t count) -> ScriptValue
+			{
+				return PhysicsGetLinearVelocityImpl(args, count);
+			}, physicsGetLinearVelocityParams, 1, 1, "table",
+				"Get the world-space linear velocity of a 3D rigid body. Returns { x, y, z }." },
+
+			{ "SetVehicleInput", [](const ScriptValue* args, std::size_t count) -> ScriptValue
+			{
+				return PhysicsSetVehicleInputImpl(args, count);
+			}, physicsSetVehicleInputParams, 4, 4, "boolean",
+				"Update throttle, steering, and optional brake inputs on an entity's VehicleComponent. Returns boolean success." },
+
+			{ "ActivateRagdoll", [](const ScriptValue* args, std::size_t count) -> ScriptValue
+			{
+				return PhysicsActivateRagdollImpl(args, count);
+			}, physicsActivateRagdollParams, 4, 4, "boolean",
+				"Activate an entity's RagdollComponent with an optional pelvis impulse. Returns boolean success." },
+
+			{ "TriggerFracture", [](const ScriptValue* args, std::size_t count) -> ScriptValue
+			{
+				return PhysicsTriggerFractureImpl(args, count);
+			}, physicsTriggerFractureParams, 2, 2, "boolean",
+				"Trigger real-time fracture on an entity's DestructibleComponent. Returns boolean success." },
+
+			{ "GetActiveBodyCount", [](const ScriptValue* args, std::size_t count) -> ScriptValue
+			{
+				return PhysicsGetActiveBodyCountImpl(args, count);
+			}, nullptr, 0, 0, "number",
+				"Return the number of active simulated 3D rigid bodies in the current scene." },
 		};
 
 		static const ScriptServiceBinding physicsServiceBindingsTable[] = {

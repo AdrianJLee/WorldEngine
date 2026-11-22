@@ -114,4 +114,24 @@ namespace World
 		"VolumetricFogComponent must stay trivially copyable");
 	static_assert(sizeof(VolumetricFogComponent) <= 64,
 		"VolumetricFogComponent must stay within one cache line");
+	static_assert(std::is_trivially_copyable_v<BuoyancyComponent>,
+		"BuoyancyComponent must stay trivially copyable");
+	static_assert(sizeof(BuoyancyComponent) <= 64,
+		"BuoyancyComponent must stay within one cache line");
+	static_assert(std::is_trivially_copyable_v<VehicleComponent>,
+		"VehicleComponent must stay trivially copyable");
+	static_assert(sizeof(VehicleComponent) <= 64,
+		"VehicleComponent must stay within one cache line");
+	static_assert(std::is_trivially_copyable_v<RagdollComponent>,
+		"RagdollComponent must stay trivially copyable");
+	static_assert(sizeof(RagdollComponent) <= 64,
+		"RagdollComponent must stay within one cache line");
+	static_assert(std::is_trivially_copyable_v<SoftBodyComponent>,
+		"SoftBodyComponent must stay trivially copyable");
+	static_assert(sizeof(SoftBodyComponent) <= 64,
+		"SoftBodyComponent must stay within one cache line");
+	static_assert(std::is_trivially_copyable_v<DestructibleComponent>,
+		"DestructibleComponent must stay trivially copyable");
+	static_assert(sizeof(DestructibleComponent) <= 64,
+		"DestructibleComponent must stay within one cache line");
 }
