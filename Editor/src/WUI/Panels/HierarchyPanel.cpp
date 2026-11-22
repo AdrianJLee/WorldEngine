@@ -1072,12 +1072,12 @@ namespace World
 		if (key == "3d_object")
 		{
 			return {
-				{ Wui::HashId("hierarchy.sub.wb_cube"), "Whitebox Cube", [=] { createWhitebox(WhiteboxComponent::ShapeType::Box, "Whitebox Cube", glm::vec3(2.0f)); } },
-				{ Wui::HashId("hierarchy.sub.wb_cyl"), "Whitebox Cylinder", [=] { createWhitebox(WhiteboxComponent::ShapeType::Cylinder, "Whitebox Cylinder", glm::vec3(2.0f), 8, 16); } },
-				{ Wui::HashId("hierarchy.sub.wb_sph"), "Whitebox Sphere", [=] { createWhitebox(WhiteboxComponent::ShapeType::Arch, "Whitebox Sphere", glm::vec3(2.0f), 8, 16); } },
-				{ Wui::HashId("hierarchy.sub.wb_stairs"), "Whitebox Stairs", [=] { createWhitebox(WhiteboxComponent::ShapeType::Stairs, "Whitebox Stairs", glm::vec3(2.0f, 2.0f, 3.0f), 8); } },
-				{ Wui::HashId("hierarchy.sub.wb_wedge"), "Whitebox Wedge", [=] { createWhitebox(WhiteboxComponent::ShapeType::Wedge, "Whitebox Wedge", glm::vec3(2.0f, 2.0f, 4.0f)); } },
-				{ Wui::HashId("hierarchy.sub.spline"), "3D Spline Road", [=] { createSplineRoad(); } },
+				{ Wui::HashId("hierarchy.sub.wb_cube"), Wui::Tr("panel.hierarchy.create_whitebox_cube", "Whitebox Cube"), [=] { createWhitebox(WhiteboxComponent::ShapeType::Box, "Whitebox Cube", glm::vec3(2.0f)); } },
+				{ Wui::HashId("hierarchy.sub.wb_cyl"), Wui::Tr("panel.hierarchy.create_whitebox_cylinder", "Whitebox Cylinder"), [=] { createWhitebox(WhiteboxComponent::ShapeType::Cylinder, "Whitebox Cylinder", glm::vec3(2.0f), 8, 16); } },
+				{ Wui::HashId("hierarchy.sub.wb_sph"), Wui::Tr("panel.hierarchy.create_whitebox_sphere", "Whitebox Sphere"), [=] { createWhitebox(WhiteboxComponent::ShapeType::Arch, "Whitebox Sphere", glm::vec3(2.0f), 8, 16); } },
+				{ Wui::HashId("hierarchy.sub.wb_stairs"), Wui::Tr("panel.hierarchy.create_whitebox_stairs", "Whitebox Stairs"), [=] { createWhitebox(WhiteboxComponent::ShapeType::Stairs, "Whitebox Stairs", glm::vec3(2.0f, 2.0f, 3.0f), 8); } },
+				{ Wui::HashId("hierarchy.sub.wb_wedge"), Wui::Tr("panel.hierarchy.create_whitebox_wedge", "Whitebox Wedge"), [=] { createWhitebox(WhiteboxComponent::ShapeType::Wedge, "Whitebox Wedge", glm::vec3(2.0f, 2.0f, 4.0f)); } },
+				{ Wui::HashId("hierarchy.sub.spline"), Wui::Tr("panel.hierarchy.create_spline_road", "3D Spline Road"), [=] { createSplineRoad(); } },
 			};
 		}
 		if (key == "environment")
@@ -1237,8 +1237,8 @@ namespace World
 						m_ActiveSubmenuParentRow = row;
 					}
 
-					const float arrowW = ctx.MeasureTextWidth("â¶", 11.0f);
-					Wui::Label(ctx, { row.X + row.W - arrowW - 6.0f, row.Y + (row.H - 11.0f) * 0.5f }, "â¶",
+					const float arrowW = ctx.MeasureTextWidth("▶", 11.0f);
+					Wui::Label(ctx, { row.X + row.W - arrowW - 6.0f, row.Y + (row.H - 11.0f) * 0.5f }, "▶",
 						(currentActive || hov) ? theme.Accent : theme.TextMuted, 11.0f);
 					ctx.RegisterOverlayRect(row);
 				}
