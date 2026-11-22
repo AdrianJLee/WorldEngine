@@ -506,702 +506,934 @@ namespace World
 				host.SetSelectedEntity(m_RowEntities[i]);
 				m_Context = m_RowEntities[i];
 				m_MenuPos = ctx.Input().MousePos;
+				m_ActiveSubmenuKey.clear();
 				ctx.OpenPopup(Wui::HashId("hierarchy.context"));
 			}
 		}
+
+				struct HierarchySubItem
+	{
+		Wui::WuiId Id = 0;
+		std::string Label;
+		std::function<void()> Action;
+		bool Enabled = true;
+		bool IsSeparator = false;
+	};
+
+		const auto computeSpawnPos = [&host]()
+	{
+		const auto gizmoCam = host.GetGizmoCamera();
+		const float dist = (gizmoCam.Distance > 0.1f && gizmoCam.Distance < 50.0f) ? gizmoCam.Distance * 0.5f : 3.0f;
+		return gizmoCam.Position + gizmoCam.Forward * dist;
+	};
+
+		const auto createEmpty = [&](Entity parent = Entity())
+	{
+		Entity created;
+		if (scene->DeferStructuralChange([&created, parent](Scene& s)
+			{
+				created = Entity::CreateEntity(&s, parent.IsValid() ? "Empty Child" : "Empty Entity");
+				created.AddComponent<TransformComponent>();
+				if (parent.IsValid())
+					Hierarchy::SetParent(s.GetRegistry(), static_cast<entt::entity>(created), static_cast<entt::entity>(parent));
+			}) && created.IsValid())
+		{
+			host.SetSelectedEntity(created);
+			host.PushCommand(std::make_unique<EntityCreateCommand>(created, parent.IsValid() ? "Create Child Entity" : "Create Entity"));
+			host.MarkDocumentDirty();
+		}
+	};
+
+		const auto createCamera = [&]()
+	{
+		Entity created;
+		if (scene->DeferStructuralChange([&created](Scene& s)
+			{
+				created = Entity::CreateEntity(&s, "Camera");
+				created.AddComponent<TransformComponent>();
+			auto& camera = created.AddComponent<CameraComponent>();
+				camera.Primary = true;
+			}) && created.IsValid())
+	{
+			host.SetSelectedEntity(created);
+			host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Camera"));
+			host.MarkDocumentDirty();
+		}
+	};
+
+		const auto createWhitebox = [&](WhiteboxComponent::ShapeType shape, const std::string& name, const glm::vec3& dim, uint8_t steps = 8, uint8_t subdivs = 16)
+	{
+		const glm::vec3 spawnPos = computeSpawnPos();
+		Entity created;
+		if (scene->DeferStructuralChange([&created, spawnPos, shape, name, dim, steps, subdivs](Scene& s)
+			{
+				created = Entity::CreateEntity(&s, name);
+				auto& xf = created.AddComponent<TransformComponent>();
+				xf.SetLocation(spawnPos);
+				auto& wb = created.AddComponent<WhiteboxComponent>();
+				wb.Shape = static_cast<uint8_t>(shape);
+				wb.Dimensions = dim;
+				wb.Steps = steps;
+				wb.Subdivisions = subdivs;
+				wb.GenerateCollision = 1;
+			}) && created.IsValid())
+		{
+			host.SetSelectedEntity(created);
+			host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create " + name));
+			host.MarkDocumentDirty();
+		}
+	};
+
+		const auto createSplineRoad = [&]()
+	{
+		const glm::vec3 spawnPos = computeSpawnPos();
+		Entity created;
+		if (scene->DeferStructuralChange([&created, spawnPos](Scene& s)
+			{
+				created = Entity::CreateEntity(&s, "Spline Road");
+				auto& xf = created.AddComponent<TransformComponent>();
+				xf.SetLocation(spawnPos);
+				auto& sp = created.AddComponent<SplineComponent>();
+				sp.MeshSpacing = 2.0f;
+				sp.RoadWidth = 4.0f;
+				sp.ClosedLoop = 0;
+				sp.ExtrudeRoad = 1;
+				sp.GenerateCollision = 1;
+				const glm::vec3 knotOffsets[4] = {
+					{  0.0f, 0.0f,  0.0f },
+					{ 10.0f, 0.0f,  5.0f },
+					{ 20.0f, 0.0f, 15.0f },
+				{ 30.0f, 0.0f, 10.0f }
+				};
+				for (int i = 0; i < 4; ++i)
+				{
+					Entity knot = Entity::CreateEntity(&s, "Knot_" + std::to_string(i));
+					auto& kxf = knot.AddComponent<TransformComponent>();
+					kxf.SetLocation(knotOffsets[i]);
+					Hierarchy::SetParent(s.GetRegistry(), static_cast<entt::entity>(knot), static_cast<entt::entity>(created));
+				}
+			}) && created.IsValid())
+		{
+			host.SetSelectedEntity(created);
+			host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create 3D Spline Road"));
+				host.MarkDocumentDirty();
+		}
+	};
+
+		const auto createLandscape = [&]()
+	{
+		Entity created;
+		if (scene->DeferStructuralChange([&created](Scene& s)
+			{
+				created = Entity::CreateEntity(&s, "Landscape");
+				created.AddComponent<TransformComponent>();
+			auto& comp = created.AddComponent<TerrainComponent>();
+				comp.CellSize = 1.0f;
+				comp.HeightScale = 50.0f;
+				comp.ChunkResolution = 64;
+			}) && created.IsValid())
+		{
+			host.SetSelectedEntity(created);
+			host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Landscape"));
+			host.SetEditorToolMode(EditorToolMode::Landscape);
+			host.MarkDocumentDirty();
+		}
+	};
+
+		const auto createOceanWater = [&]()
+	{
+		Entity created;
+		if (scene->DeferStructuralChange([&created](Scene& s)
+			{
+				created = Entity::CreateEntity(&s, "Ocean Water");
+			auto& xf = created.AddComponent<TransformComponent>();
+				xf.SetLocation({ 0.0f, 0.0f, 0.0f });
+				xf.SetScale({ 100.0f, 1.0f, 100.0f });
+				auto& water = created.AddComponent<WaterBodyComponent>();
+				water.Type = WaterBodyComponent::WaterType::Ocean;
+				water.WaveSteepness = 0.5f;
+				water.WaveLength = 25.0f;
+				water.WaveSpeed = 3.0f;
+				water.WaterColor = glm::vec3(0.1f, 0.35f, 0.65f);
+				water.EnableBuoyancy = 1;
+			}) && created.IsValid())
+	{
+			host.SetSelectedEntity(created);
+			host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Ocean Water"));
+				host.MarkDocumentDirty();
+		}
+	};
+
+		const auto createWeatherController = [&]()
+	{
+		Entity created;
+		if (scene->DeferStructuralChange([&created](Scene& s)
+			{
+				created = Entity::CreateEntity(&s, "Weather Controller");
+				created.AddComponent<TransformComponent>();
+				auto& weather = created.AddComponent<WeatherSystemComponent>();
+				weather.CurrentWeather = WeatherSystemComponent::WeatherType::Clear;
+				weather.WindSpeed = 8.0f;
+			}) && created.IsValid())
+		{
+			host.SetSelectedEntity(created);
+			host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Weather Controller"));
+				host.MarkDocumentDirty();
+		}
+	};
+
+		const auto createWeatherVolume = [&]()
+	{
+		Entity created;
+		if (scene->DeferStructuralChange([&created](Scene& s)
+			{
+				created = Entity::CreateEntity(&s, "Weather Volume");
+			auto& tc = created.AddComponent<TransformComponent>();
+				tc.Location = glm::vec3(0.0f, 10.0f, 0.0f);
+				auto& vol = created.AddComponent<WeatherVolumeComponent>();
+				vol.Extents = glm::vec3(120.0f, 60.0f, 120.0f);
+				vol.BlendDistance = 30.0f;
+							vol.TargetWeather = WeatherSystemComponent::WeatherType::Rain;
+			}) && created.IsValid())
+	{
+			host.SetSelectedEntity(created);
+			host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Weather Volume"));
+				host.MarkDocumentDirty();
+		}
+	};
+
+		const auto createFoliage = [&]()
+	{
+		const glm::vec3 spawnPos = computeSpawnPos();
+		Entity created;
+		if (scene->DeferStructuralChange([&created, spawnPos](Scene& s)
+			{
+				created = Entity::CreateEntity(&s, "Foliage Interaction Entity");
+				auto& tc = created.AddComponent<TransformComponent>();
+			tc.Location = spawnPos;
+			auto& fol = created.AddComponent<FoliageInteractionComponent>();
+				fol.PushRadius = 1.5f;
+				fol.PushStrength = 1.0f;
+				fol.RecoverySpeed = 3.0f;
+				fol.LeaveTracks = 1;
+			}) && created.IsValid())
+	{
+			host.SetSelectedEntity(created);
+			host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Foliage Interaction Entity"));
+				host.MarkDocumentDirty();
+		}
+	};
+
+		const auto createAreaLight = [&]()
+	{
+		const glm::vec3 spawnPos = computeSpawnPos();
+		Entity created;
+		if (scene->DeferStructuralChange([&created, spawnPos](Scene& targetScene)
+			{
+				created = Entity::CreateEntity(&targetScene, "Area Light");
+				auto& tc = created.AddComponent<TransformComponent>();
+				tc.SetLocation(spawnPos);
+				tc.SetRotation(glm::vec3(glm::radians(-35.0f), 0.0f, 0.0f));
+				created.AddComponent<AreaLightComponent>();
+			}) && created.IsValid())
+		{
+			host.SetSelectedEntity(created);
+			host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Area Light"));
+			host.MarkDocumentDirty();
+		}
+	};
+
+		const auto createSpotLight = [&]()
+	{
+		const glm::vec3 spawnPos = computeSpawnPos();
+		Entity created;
+		if (scene->DeferStructuralChange([&created, spawnPos](Scene& targetScene)
+			{
+				created = Entity::CreateEntity(&targetScene, "Spot Light");
+				auto& tc = created.AddComponent<TransformComponent>();
+				tc.SetLocation(spawnPos);
+				tc.SetRotation(glm::vec3(glm::radians(-45.0f), 0.0f, 0.0f));
+				created.AddComponent<SpotLight3DComponent>();
+			}) && created.IsValid())
+	{
+			host.SetSelectedEntity(created);
+			host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Spot Light"));
+			host.MarkDocumentDirty();
+		}
+	};
+
+		const auto createGIProbe = [&]()
+	{
+		const glm::vec3 spawnPos = computeSpawnPos();
+		Entity created;
+		if (scene->DeferStructuralChange([&created, spawnPos](Scene& targetScene)
+			{
+				created = Entity::CreateEntity(&targetScene, "GI Probe Volume");
+				auto& tc = created.AddComponent<TransformComponent>();
+				tc.Location = spawnPos;
+				auto& probe = created.AddComponent<GIProbeVolumeComponent>();
+				probe.Extents = glm::vec3(20.0f, 10.0f, 20.0f);
+				probe.BlendDistance = 4.0f;
+				probe.BounceIntensity = 1.2f;
+				probe.GridCountX = 4;
+				probe.GridCountY = 2;
+				probe.GridCountZ = 4;
+				probe.Flags = 7;
+			}) && created.IsValid())
+	{
+			host.SetSelectedEntity(created);
+			host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create GI Probe Volume"));
+			host.MarkDocumentDirty();
+		}
+	};
+
+		const auto createReflectionProbe = [&]()
+	{
+		const glm::vec3 spawnPos = computeSpawnPos();
+		Entity created;
+		if (scene->DeferStructuralChange([&created, spawnPos](Scene& targetScene)
+			{
+				created = Entity::CreateEntity(&targetScene, "Reflection Probe");
+				auto& tc = created.AddComponent<TransformComponent>();
+				tc.Location = spawnPos;
+				created.AddComponent<ReflectionProbeComponent>();
+			}) && created.IsValid())
+		{
+			host.SetSelectedEntity(created);
+			host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Reflection Probe"));
+			host.MarkDocumentDirty();
+		}
+	};
+
+		const auto createLightingSettings = [&]()
+	{
+		Entity created;
+		if (scene->DeferStructuralChange([&created](Scene& targetScene)
+			{
+				created = Entity::CreateEntity(&targetScene, "Lighting Settings");
+				auto& tc = created.AddComponent<TransformComponent>();
+				tc.Location = glm::vec3(0.0f, 0.0f, 0.0f);
+				created.AddComponent<LightingSettingsComponent>();
+			}) && created.IsValid())
+		{
+			host.SetSelectedEntity(created);
+			host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Lighting Settings"));
+			host.MarkDocumentDirty();
+		}
+	};
+
+		const auto createVolumetricFog = [&]()
+	{
+		const glm::vec3 spawnPos = computeSpawnPos();
+		Entity created;
+		if (scene->DeferStructuralChange([&created, spawnPos](Scene& targetScene)
+			{
+				created = Entity::CreateEntity(&targetScene, "Volumetric Fog Volume");
+				auto& tc = created.AddComponent<TransformComponent>();
+				tc.Location = spawnPos;
+				auto& fog = created.AddComponent<VolumetricFogComponent>();
+				fog.Density = 0.08f;
+				fog.ScatteringColor = glm::vec3(0.85f, 0.9f, 1.0f);
+			}) && created.IsValid())
+	{
+			host.SetSelectedEntity(created);
+			host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Volumetric Fog Volume"));
+			host.MarkDocumentDirty();
+		}
+	};
+
+		const auto createPhysicsVehicle = [&]()
+	{
+		const glm::vec3 spawnPos = computeSpawnPos();
+		Entity created;
+		if (scene->DeferStructuralChange([&created, spawnPos](Scene& targetScene)
+			{
+				created = Entity::CreateEntity(&targetScene, "Physics Vehicle");
+				auto& tc = created.AddComponent<TransformComponent>();
+				tc.SetLocation(spawnPos);
+				auto& rb = created.AddComponent<RigidBody3DComponent>();
+				rb.Type = RigidBody3DComponent::MotionType::Dynamic;
+				rb.Mass = 1200.0f;
+				auto& box = created.AddComponent<BoxCollider3DComponent>();
+				tc.Scale = glm::vec3(1.8f, 0.9f, 4.2f);
+				box.HalfExtents = glm::vec3(0.5f, 0.5f, 0.5f);
+				auto& mr = created.AddComponent<MeshRendererComponent>();
+				mr.Primitive = MeshRendererComponent::PrimitiveShape::Cube;
+				mr.Color = glm::vec4(0.22f, 0.55f, 0.85f, 1.0f);
+				created.AddComponent<VehicleComponent>();
+			}) && created.IsValid())
+		{
+			host.SetSelectedEntity(created);
+			host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Physics Vehicle"));
+				host.MarkDocumentDirty();
+		}
+	};
+
+		const auto createPhysicsRagdoll = [&]()
+	{
+		const glm::vec3 spawnPos = computeSpawnPos();
+		Entity created;
+		if (scene->DeferStructuralChange([&created, spawnPos](Scene& targetScene)
+			{
+				created = Entity::CreateEntity(&targetScene, "Physics Ragdoll");
+				auto& tc = created.AddComponent<TransformComponent>();
+				tc.SetLocation(spawnPos);
+				created.AddComponent<RagdollComponent>();
+			}) && created.IsValid())
+		{
+			host.SetSelectedEntity(created);
+			host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Physics Ragdoll"));
+			host.MarkDocumentDirty();
+		}
+	};
+
+		const auto createBuoyantBody = [&]()
+	{
+		const glm::vec3 spawnPos = computeSpawnPos();
+		Entity created;
+		if (scene->DeferStructuralChange([&created, spawnPos](Scene& targetScene)
+			{
+				created = Entity::CreateEntity(&targetScene, "Buoyant RigidBody");
+				auto& tc = created.AddComponent<TransformComponent>();
+				tc.SetLocation(spawnPos);
+				auto& rb = created.AddComponent<RigidBody3DComponent>();
+				rb.Type = RigidBody3DComponent::MotionType::Dynamic;
+				rb.Mass = 25.0f;
+				created.AddComponent<BoxCollider3DComponent>();
+				auto& mr = created.AddComponent<MeshRendererComponent>();
+				mr.Primitive = MeshRendererComponent::PrimitiveShape::Cube;
+				mr.Color = glm::vec4(0.18f, 0.75f, 0.85f, 1.0f);
+				created.AddComponent<BuoyancyComponent>();
+			}) && created.IsValid())
+	{
+			host.SetSelectedEntity(created);
+			host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Buoyant RigidBody"));
+				host.MarkDocumentDirty();
+		}
+	};
+
+		const auto createSoftBody = [&]()
+	{
+		const glm::vec3 spawnPos = computeSpawnPos();
+		Entity created;
+		if (scene->DeferStructuralChange([&created, spawnPos](Scene& targetScene)
+			{
+				created = Entity::CreateEntity(&targetScene, "XPBD Soft Body");
+				auto& tc = created.AddComponent<TransformComponent>();
+				tc.SetLocation(spawnPos);
+				created.AddComponent<SoftBodyComponent>();
+			}) && created.IsValid())
+		{
+			host.SetSelectedEntity(created);
+			host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create XPBD Soft Body"));
+				host.MarkDocumentDirty();
+		}
+	};
+
+		const auto createDestructibleBody = [&]()
+	{
+		const glm::vec3 spawnPos = computeSpawnPos();
+		Entity created;
+		if (scene->DeferStructuralChange([&created, spawnPos](Scene& targetScene)
+			{
+				created = Entity::CreateEntity(&targetScene, "Destructible Body");
+			auto& tc = created.AddComponent<TransformComponent>();
+				tc.SetLocation(spawnPos);
+				auto& rb = created.AddComponent<RigidBody3DComponent>();
+				rb.Type = RigidBody3DComponent::MotionType::Dynamic;
+				rb.Mass = 15.0f;
+				created.AddComponent<BoxCollider3DComponent>();
+				auto& mr = created.AddComponent<MeshRendererComponent>();
+				mr.Primitive = MeshRendererComponent::PrimitiveShape::Cube;
+				mr.Color = glm::vec4(0.85f, 0.35f, 0.25f, 1.0f);
+				created.AddComponent<DestructibleComponent>();
+			}) && created.IsValid())
+	{
+			host.SetSelectedEntity(created);
+			host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Destructible Body"));
+				host.MarkDocumentDirty();
+		}
+	};
+
+		const auto createConvexCollider = [&]()
+	{
+		const glm::vec3 spawnPos = computeSpawnPos();
+		Entity created;
+		if (scene->DeferStructuralChange([&created, spawnPos](Scene& s)
+			{
+				created = Entity::CreateEntity(&s, "Convex Collider 3D");
+			auto& xf = created.AddComponent<TransformComponent>();
+				xf.SetLocation(spawnPos);
+				auto& convex = created.AddComponent<ConvexCollider3DComponent>();
+				convex.HullCount = 1;
+				convex.MaxVerticesPerHull = 32;
+				convex.ConcavityThreshold = 0.05f;
+				convex.IsTrigger = 0;
+			}) && created.IsValid())
+		{
+			host.SetSelectedEntity(created);
+			host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Convex Collider 3D"));
+				host.MarkDocumentDirty();
+		}
+	};
+
+		const auto createDecal = [&]()
+	{
+		const glm::vec3 spawnPos = computeSpawnPos();
+		Entity created;
+		if (scene->DeferStructuralChange([&created, spawnPos](Scene& s)
+			{
+				created = Entity::CreateEntity(&s, "Decal Projector");
+				auto& xf = created.AddComponent<TransformComponent>();
+				xf.SetLocation(spawnPos);
+				auto& decal = created.AddComponent<DecalComponent>();
+				decal.Extents = { 0.5f, 0.25f, 0.5f };
+				decal.FadeFactor = 1.0f;
+				decal.NormalAngleCutoff = 60.0f;
+				decal.AffectTerrain = 1;
+				decal.AffectMeshes = 1;
+			}) && created.IsValid())
+		{
+			host.SetSelectedEntity(created);
+			host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Decal Projector"));
+				host.MarkDocumentDirty();
+		}
+	};
+
+		const auto createAIAgent = [&]()
+	{
+		const glm::vec3 spawnPos = computeSpawnPos();
+		Entity created;
+		if (scene->DeferStructuralChange([&created, spawnPos](Scene& s)
+			{
+				created = Entity::CreateEntity(&s, "AI Agent (BT Controller)");
+				auto& tc = created.AddComponent<TransformComponent>();
+				tc.Location = spawnPos;
+				auto& nav = created.AddComponent<NavMeshAgentComponent>();
+				nav.Speed = 3.5f;
+				nav.AgentRadius = 0.35f;
+				nav.AgentHeight = 1.8f;
+			auto& bt = created.AddComponent<BehaviorTreeComponent>();
+				bt.TreeAssetId = 1;
+				bt.Enabled = 1;
+			}) && created.IsValid())
+		{
+			host.SetSelectedEntity(created);
+			host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create AI Agent"));
+			host.MarkDocumentDirty();
+		}
+	};
+
+		const auto createPCGBiome = [&]()
+	{
+		const glm::vec3 spawnPos = computeSpawnPos();
+		Entity created;
+		if (scene->DeferStructuralChange([&created, spawnPos](Scene& s)
+			{
+				created = Entity::CreateEntity(&s, "PCG Biome Generator");
+				auto& tc = created.AddComponent<TransformComponent>();
+				tc.Location = spawnPos;
+				auto& pcg = created.AddComponent<BiomePCGComponent>();
+				pcg.BoundsRadius = 50.0f;
+				pcg.BoundsHeight = 40.0f;
+				pcg.DensityMultiplier = 1.0f;
+				pcg.ClearanceMargin = 0.0f;
+				pcg.Seed = 1337;
+				pcg.GenerateOnPlay = 1;
+				pcg.AutoDeformTerrain = 0;
+				pcg.LivePreview = 1;
+			}) && created.IsValid())
+		{
+			host.SetSelectedEntity(created);
+			host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create PCG Biome Entity"));
+			host.OpenPcgEditor();
+			host.MarkDocumentDirty();
+		}
+	};
+
+		const auto createVFX = [&]()
+	{
+		Entity created;
+		if (scene->DeferStructuralChange([&created](Scene& s)
+			{
+				created = Entity::CreateEntity(&s, "VFX Entity");
+				created.AddComponent<TransformComponent>();
+				created.AddComponent<VfxComponent>();
+			}) && created.IsValid())
+		{
+			host.SetSelectedEntity(created);
+			host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create VFX Entity"));
+			host.MarkDocumentDirty();
+		}
+	};
+
+		const auto getSubmenuItems = [&](const std::string& key, const Gameplay::PrefabInstanceRecord* record) -> std::vector<HierarchySubItem>
+	{
+		if (key == "3d_object")
+		{
+			return {
+				{ Wui::HashId("hierarchy.sub.wb_cube"), "Whitebox Cube", [=] { createWhitebox(WhiteboxComponent::ShapeType::Box, "Whitebox Cube", glm::vec3(2.0f)); } },
+				{ Wui::HashId("hierarchy.sub.wb_cyl"), "Whitebox Cylinder", [=] { createWhitebox(WhiteboxComponent::ShapeType::Cylinder, "Whitebox Cylinder", glm::vec3(2.0f), 8, 16); } },
+				{ Wui::HashId("hierarchy.sub.wb_sph"), "Whitebox Sphere", [=] { createWhitebox(WhiteboxComponent::ShapeType::Arch, "Whitebox Sphere", glm::vec3(2.0f), 8, 16); } },
+				{ Wui::HashId("hierarchy.sub.wb_stairs"), "Whitebox Stairs", [=] { createWhitebox(WhiteboxComponent::ShapeType::Stairs, "Whitebox Stairs", glm::vec3(2.0f, 2.0f, 3.0f), 8); } },
+				{ Wui::HashId("hierarchy.sub.wb_wedge"), "Whitebox Wedge", [=] { createWhitebox(WhiteboxComponent::ShapeType::Wedge, "Whitebox Wedge", glm::vec3(2.0f, 2.0f, 4.0f)); } },
+				{ Wui::HashId("hierarchy.sub.spline"), "3D Spline Road", [=] { createSplineRoad(); } },
+			};
+		}
+		if (key == "environment")
+		{
+			return {
+				{ Wui::HashId("hierarchy.sub.landscape"), Wui::Tr("panel.hierarchy.create_landscape", "3D Landscape"), [=] { createLandscape(); } },
+				{ Wui::HashId("hierarchy.sub.ocean"), Wui::Tr("panel.hierarchy.create_ocean_water", "Ocean Water Surface"), [=] { createOceanWater(); } },
+				{ Wui::HashId("hierarchy.sub.weather"), Wui::Tr("panel.hierarchy.create_weather", "Weather Controller"), [=] { createWeatherController(); } },
+				{ Wui::HashId("hierarchy.sub.weathervol"), Wui::Tr("panel.hierarchy.create_weather_volume", "Weather Volume"), [=] { createWeatherVolume(); } },
+				{ Wui::HashId("hierarchy.sub.foliage"), Wui::Tr("panel.hierarchy.create_foliage", "Foliage Interaction Entity"), [=] { createFoliage(); } },
+			};
+		}
+		if (key == "lighting")
+		{
+			return {
+				{ Wui::HashId("hierarchy.sub.arealight"), Wui::Tr("panel.hierarchy.create_area_light", "Area Light"), [=] { createAreaLight(); } },
+				{ Wui::HashId("hierarchy.sub.spotlight"), Wui::Tr("panel.hierarchy.create_spot_light", "Spot Light"), [=] { createSpotLight(); } },
+				{ Wui::HashId("hierarchy.sub.giprobe"), Wui::Tr("panel.hierarchy.create_gi_probe_volume", "GI Probe Volume"), [=] { createGIProbe(); } },
+				{ Wui::HashId("hierarchy.sub.reflectionprobe"), Wui::Tr("panel.hierarchy.create_reflection_probe", "Reflection Probe"), [=] { createReflectionProbe(); } },
+				{ Wui::HashId("hierarchy.sub.lightsettings"), Wui::Tr("panel.hierarchy.create_lighting_settings", "Lighting & Post-Process Volume"), [=] { createLightingSettings(); } },
+				{ Wui::HashId("hierarchy.sub.volfog"), Wui::Tr("panel.hierarchy.create_volumetric_fog", "Volumetric Fog Volume"), [=] { createVolumetricFog(); } },
+			};
+		}
+		if (key == "physics")
+		{
+			return {
+				{ Wui::HashId("hierarchy.sub.vehicle"), Wui::Tr("panel.hierarchy.create_physics_vehicle", "Physics Vehicle"), [=] { createPhysicsVehicle(); } },
+				{ Wui::HashId("hierarchy.sub.ragdoll"), Wui::Tr("panel.hierarchy.create_physics_ragdoll", "Physics Ragdoll"), [=] { createPhysicsRagdoll(); } },
+				{ Wui::HashId("hierarchy.sub.buoyant"), Wui::Tr("panel.hierarchy.create_buoyant_body", "Buoyant RigidBody"), [=] { createBuoyantBody(); } },
+				{ Wui::HashId("hierarchy.sub.softbody"), Wui::Tr("panel.hierarchy.create_soft_body", "XPBD Soft Body"), [=] { createSoftBody(); } },
+				{ Wui::HashId("hierarchy.sub.destructible"), Wui::Tr("panel.hierarchy.create_destructible_body", "Destructible Body"), [=] { createDestructibleBody(); } },
+				{ Wui::HashId("hierarchy.sub.convex"), Wui::Tr("panel.hierarchy.create_convex_collider", "Convex Collider 3D"), [=] { createConvexCollider(); } },
+			};
+		}
+		if (key == "gameplay")
+		{
+			return {
+				{ Wui::HashId("hierarchy.sub.ai"), Wui::Tr("panel.hierarchy.create_ai_agent", "AI Agent (BT Controller)"), [=] { createAIAgent(); } },
+				{ Wui::HashId("hierarchy.sub.pcg"), Wui::Tr("panel.hierarchy.create_pcg", "PCG Biome Generator"), [=] { createPCGBiome(); } },
+				{ Wui::HashId("hierarchy.sub.decal"), Wui::Tr("panel.hierarchy.create_decal", "Decal Projector"), [=] { createDecal(); } },
+				{ Wui::HashId("hierarchy.sub.vfx"), Wui::Tr("panel.hierarchy.create_vfx", "VFX Entity"), [=] { createVFX(); } },
+			};
+		}
+		if (key == "prefab" && record)
+		{
+			const Entity instanceRoot(scene.get(), record->Root);
+			const bool sourceMissing = record->PrefabPath.empty();
+			const bool canRevert = !sourceMissing && Gameplay::CanRevert(*record, *scene);
+			return {
+				{ Wui::HashId("hierarchy.prefabrevert"), Wui::Tr("panel.hierarchy.prefab.revert", "Revert to Asset"),
+					[&host, instanceRoot] {
+						std::string message;
+						if (!host.PrefabInstanceRevert(instanceRoot, &message))
+							host.Notify(message);
+					}, canRevert },
+				{ Wui::HashId("hierarchy.prefabapply"), Wui::Tr("panel.hierarchy.prefab.apply", "Apply to Asset"),
+					[this, &ctx, &host, instanceRoot, record] {
+						OpenPrefabConfirm(ctx, host, PrefabConfirmAction::Apply, instanceRoot, record->PrefabPath);
+					}, !sourceMissing },
+				{ Wui::HashId("hierarchy.prefabunpack"), Wui::Tr("panel.hierarchy.prefab.unpack", "Unpack (break link)"),
+					[this, &ctx, &host, instanceRoot, record] {
+					OpenPrefabConfirm(ctx, host, PrefabConfirmAction::Unpack, instanceRoot, record->PrefabPath);
+					}, true },
+			};
+		}
+		return {};
+	};
+
+		struct HierarchyMenuEntry
+		{
+			enum class Kind { Action, Submenu, Separator };
+			Kind Type = Kind::Action;
+			Wui::WuiId Id = 0;
+			std::string Label;
+			std::string SubKey;
+			std::function<void()> Action;
+			bool Enabled = true;
+			std::string Tooltip;
+		};
+
+		const auto renderHierarchyMenu = [&](Wui::WuiId popupId, const glm::vec2& menuPos,
+			const std::vector<HierarchyMenuEntry>& entries, const Gameplay::PrefabInstanceRecord* record)
+		{
+			if (!ctx.IsPopupOpen(popupId))
+				return;
+
+			const glm::vec2 vSize = ctx.ViewportSize();
+			const glm::vec2 mousePos = ctx.Input().MousePos;
+
+			float totalW = 230.0f;
+			float totalH = 8.0f;
+			for (const auto& entry : entries)
+			{
+				if (entry.Type == HierarchyMenuEntry::Kind::Separator)
+					totalH += 8.0f;
+				else
+				{
+					totalH += 22.0f;
+					totalW = std::max(totalW, ctx.MeasureTextWidth(entry.Label, 15.0f) + 36.0f);
+				}
+			}
+			totalW = std::min(totalW, std::max(200.0f, vSize.x - 16.0f));
+
+			float panelX = menuPos.x;
+			float panelY = menuPos.y;
+			if (panelX + totalW > vSize.x - 8.0f)
+				panelX = std::max(4.0f, vSize.x - totalW - 8.0f);
+			if (panelY + totalH > vSize.y - 8.0f)
+				panelY = std::max(4.0f, vSize.y - totalH - 8.0f);
+			const Wui::WuiRect panel { panelX, panelY, totalW, totalH };
+
+			ctx.PushOverlay();
+			Wui::DrawPanelSurface(ctx, panel, theme);
+			ctx.RegisterOverlayRect(panel);
+
+			const bool inSubmenu = (m_SubmenuPanel.W > 0.0f && m_SubmenuPanel.H > 0.0f && ctx.HitTestRaw(m_SubmenuPanel, mousePos));
+
+			float curY = panel.Y + 4.0f;
+			for (size_t i = 0; i < entries.size(); ++i)
+			{
+				const auto& entry = entries[i];
+				if (entry.Type == HierarchyMenuEntry::Kind::Separator)
+				{
+					const Wui::WuiRect sepRect { panel.X + 4.0f, curY, panel.W - 8.0f, 8.0f };
+					curY += 8.0f;
+					Wui::ContextMenuSeparator(ctx, sepRect, theme);
+					continue;
+				}
+
+				const Wui::WuiRect row { panel.X + 4.0f, curY, panel.W - 8.0f, 22.0f };
+				curY += 22.0f;
+
+				if (entry.Type == HierarchyMenuEntry::Kind::Submenu)
+				{
+					const bool hov = ctx.IsHovered(row);
+
+					if (!inSubmenu && (hov || (ctx.IsHovered(row) && ctx.Input().MouseClicked[0])))
+					{
+						m_ActiveSubmenuKey = entry.SubKey;
+						m_ActiveSubmenuParentRow = row;
+					}
+					else if (m_ActiveSubmenuKey == entry.SubKey)
+					{
+						m_ActiveSubmenuParentRow = row;
+					}
+
+					const bool currentActive = (m_ActiveSubmenuKey == entry.SubKey);
+					if (currentActive || hov)
+					{
+						Wui::PanelBackground(ctx, row, theme.ButtonHover, 2.0f);
+					}
+
+					const bool clicked = Wui::MenuItem(ctx, entry.Id, row, entry.Label, entry.Enabled, theme);
+					if (clicked && !inSubmenu)
+					{
+						m_ActiveSubmenuKey = entry.SubKey;
+						m_ActiveSubmenuParentRow = row;
+					}
+
+					const float arrowW = ctx.MeasureTextWidth("â¶", 11.0f);
+					Wui::Label(ctx, { row.X + row.W - arrowW - 6.0f, row.Y + (row.H - 11.0f) * 0.5f }, "â¶",
+						(currentActive || hov) ? theme.Accent : theme.TextMuted, 11.0f);
+					ctx.RegisterOverlayRect(row);
+				}
+				else // Action
+				{
+					if (!inSubmenu && ctx.IsHovered(row) && mousePos.x < panel.X + panel.W - 10.0f)
+					{
+						m_ActiveSubmenuKey.clear();
+						m_ActiveSubmenuParentRow = {};
+						m_SubmenuPanel = {};
+					}
+
+					const bool clicked = Wui::MenuItem(ctx, entry.Id, row, entry.Label, entry.Enabled, theme);
+					const bool directClicked = (entry.Enabled && ctx.IsHovered(row) && (ctx.Input().MouseClicked[0] || ctx.Input().MouseReleased[0]));
+					if (clicked || directClicked)
+					{
+						if (entry.Action)
+							entry.Action();
+						ctx.CloseAllPopups();
+						m_ActiveSubmenuKey.clear();
+						m_ActiveSubmenuParentRow = {};
+						m_SubmenuPanel = {};
+						break;
+					}
+					if (!entry.Tooltip.empty() && ctx.IsHovered(row))
+						ctx.SetTooltip(entry.Tooltip);
+					ctx.RegisterOverlayRect(row);
+				}
+			}
+
+			if (!m_ActiveSubmenuKey.empty() && m_ActiveSubmenuParentRow.W > 0.0f)
+			{
+				const std::vector<HierarchySubItem> subItems = getSubmenuItems(m_ActiveSubmenuKey, record);
+				if (!subItems.empty())
+				{
+					float subW = 230.0f;
+					for (const auto& sit : subItems)
+					{
+						if (sit.IsSeparator) continue;
+						subW = std::max(subW, ctx.MeasureTextWidth(sit.Label, 15.0f) + 36.0f);
+					}
+					subW = std::min(subW, std::max(200.0f, vSize.x - 16.0f));
+					const float subH = static_cast<float>(subItems.size()) * 22.0f + 8.0f;
+
+					float subX = panel.X + panel.W - 2.0f;
+					if (subX + subW > vSize.x - 8.0f)
+						subX = std::max(4.0f, panel.X - subW + 2.0f);
+					float subY = std::max(4.0f, std::min(m_ActiveSubmenuParentRow.Y - 2.0f, vSize.y - subH - 8.0f));
+
+					const Wui::WuiRect subPanel { subX, subY, subW, subH };
+					m_SubmenuPanel = subPanel;
+
+					Wui::DrawPanelSurface(ctx, subPanel, theme);
+					ctx.RegisterOverlayRect(subPanel);
+
+					float sY = subPanel.Y + 4.0f;
+					for (const auto& sit : subItems)
+					{
+						const Wui::WuiRect sRect { subPanel.X + 4.0f, sY, subPanel.W - 8.0f, 22.0f };
+						sY += 22.0f;
+						if (sit.IsSeparator)
+						{
+							Wui::ContextMenuSeparator(ctx, sRect, theme);
+							continue;
+						}
+
+						const bool sClicked = Wui::MenuItem(ctx, sit.Id, sRect, sit.Label, sit.Enabled, theme);
+						const bool sDirect = (sit.Enabled && ctx.IsHovered(sRect) && (ctx.Input().MouseClicked[0] || ctx.Input().MouseReleased[0]));
+						if (sClicked || sDirect)
+						{
+							if (sit.Action)
+								sit.Action();
+							ctx.CloseAllPopups();
+							m_ActiveSubmenuKey.clear();
+							m_ActiveSubmenuParentRow = {};
+							m_SubmenuPanel = {};
+							break;
+						}
+						ctx.RegisterOverlayRect(sRect);
+					}
+				}
+			}
+			else
+			{
+				m_SubmenuPanel = {};
+			}
+
+			const bool inSub = (m_SubmenuPanel.W > 0.0f && ctx.HitTestRaw(m_SubmenuPanel, mousePos));
+			const bool inMain = ctx.HitTestRaw(panel, mousePos);
+			if (!inSub && !inMain)
+			{
+				ctx.ClosePopupsOnOutsideClick({ popupId }, panel);
+			}
+			if (ctx.IsKeyPressed(KeyCodes::Escape))
+			{
+				ctx.ClosePopup(popupId);
+				m_ActiveSubmenuKey.clear();
+				m_ActiveSubmenuParentRow = {};
+				m_SubmenuPanel = {};
+			}
+
+			ctx.PopOverlay();
+		};
 
 		const Wui::WuiId popup = Wui::HashId("hierarchy.context");
 		if (ctx.IsPopupOpen(popup) && m_Context.IsValid())
 		{
 			const entt::entity contextHandle = static_cast<entt::entity>(m_Context);
 			const Gameplay::PrefabInstanceRecord* contextRecord = OwningRecord(*scene, contextHandle);
-			const size_t itemCount = 32u + (contextRecord ? 4u : 0u);
-			Wui::WuiRect panel;
-			if (Wui::BeginContextMenu(ctx, popup, m_MenuPos, 260.0f, itemCount, &panel, theme))
-			{
-				float itemY = panel.Y + 4.0f;
-				const auto nextItem = [&itemY, &panel]()
+
+			std::vector<HierarchyMenuEntry> contextEntries;
+			contextEntries.push_back({ HierarchyMenuEntry::Kind::Action, Wui::HashId("hierarchy.duplicate"), "Duplicate", "", [&] {
+				host.DuplicateSelectedEntity();
+				host.MarkDocumentDirty();
+			} });
+			contextEntries.push_back({ HierarchyMenuEntry::Kind::Action, Wui::HashId("hierarchy.delete"), "Delete", "", [&] {
+				Entity toDelete = m_Context;
+				if (toDelete.IsValid() && toDelete.GetScene() == scene.get())
 				{
-					const Wui::WuiRect item { panel.X + 4.0f, itemY, panel.W - 8.0f, 22.0f };
-					itemY += 22.0f;
-					return item;
-				};
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.duplicate"),
-					nextItem(), "Duplicate", theme))
-				{
-					host.DuplicateSelectedEntity();
+					host.GetCommandHistory().PushAndExecute(
+						std::make_unique<EntityDestroyCommand>(toDelete, "Destroy Entity"));
+					if (host.GetSelectedEntity() == toDelete)
+						host.SetSelectedEntity({});
 					host.MarkDocumentDirty();
-					ctx.CloseAllPopups();
 				}
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.delete"),
-					nextItem(), "Delete", theme))
-				{
-					Entity toDelete = m_Context;
-					if (toDelete.IsValid() && toDelete.GetScene() == scene.get())
-					{
-						host.GetCommandHistory().PushAndExecute(
-							std::make_unique<EntityDestroyCommand>(toDelete, "Destroy Entity"));
-						if (host.GetSelectedEntity() == toDelete)
-							host.SetSelectedEntity({});
-						host.MarkDocumentDirty();
-					}
-					ctx.CloseAllPopups();
-				}
-				const bool isEditorOnly = m_Context.HasComponent<EditorOnlyComponent>();
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.toggle_editor_only"),
-					nextItem(), isEditorOnly ? "Unmark Editor-Only " : "Mark as Editor-Only ", theme))
-				{
-					if (isEditorOnly)
-						m_Context.RemoveComponent<EditorOnlyComponent>();
-					else
-						m_Context.AddComponent<EditorOnlyComponent>();
-					host.MarkDocumentDirty();
-					ctx.CloseAllPopups();
-				}
-				const Entity selected = host.GetSelectedEntity();
-				const bool canParent = selected.IsValid() && selected.GetScene() == scene.get() &&
-					static_cast<entt::entity>(selected) != static_cast<entt::entity>(m_Context);
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.setparent"),
-					nextItem(),
-					canParent ? "Set Parent (Selected)" : "Set Parent (select another first)", theme))
-				{
-					if (canParent)
-					{
-						const entt::entity child = m_Context;
-						const entt::entity parent = selected;
-						scene->DeferStructuralChange([child, parent](Scene& s)
-							{
-								if (Hierarchy::SetParent(s.GetRegistry(), child, parent))
-									WLD_CORE_INFO("Hierarchy: '{0}' is now a child of '{1}'",
-										static_cast<uint32_t>(child), static_cast<uint32_t>(parent));
-							});
-						host.MarkDocumentDirty();
-					}
-					ctx.CloseAllPopups();
-				}
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.unparent"),
-					nextItem(), "Unparent", theme))
+			} });
+
+			const bool isEditorOnly = m_Context.HasComponent<EditorOnlyComponent>();
+			contextEntries.push_back({ HierarchyMenuEntry::Kind::Action, Wui::HashId("hierarchy.toggle_editor_only"),
+				isEditorOnly ? "Unmark Editor-Only" : "Mark as Editor-Only", "", [&, isEditorOnly] {
+				if (isEditorOnly)
+					m_Context.RemoveComponent<EditorOnlyComponent>();
+				else
+					m_Context.AddComponent<EditorOnlyComponent>();
+				host.MarkDocumentDirty();
+			} });
+
+			const Entity selected = host.GetSelectedEntity();
+			const bool canParent = selected.IsValid() && selected.GetScene() == scene.get() &&
+				static_cast<entt::entity>(selected) != static_cast<entt::entity>(m_Context);
+			contextEntries.push_back({ HierarchyMenuEntry::Kind::Action, Wui::HashId("hierarchy.setparent"),
+				canParent ? "Set Parent (Selected)" : "Set Parent (select another first)", "", [&, canParent, selected] {
+				if (canParent)
 				{
 					const entt::entity child = m_Context;
-					scene->DeferStructuralChange([child](Scene& s) { Hierarchy::ClearParent(s.GetRegistry(), child); });
+					const entt::entity parent = selected;
+					scene->DeferStructuralChange([child, parent](Scene& s)
+						{
+							if (Hierarchy::SetParent(s.GetRegistry(), child, parent))
+								WLD_CORE_INFO("Hierarchy: '{0}' is now a child of '{1}'",
+									static_cast<uint32_t>(child), static_cast<uint32_t>(parent));
+						});
 					host.MarkDocumentDirty();
-					ctx.CloseAllPopups();
 				}
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createterrain_ent"),
-					nextItem(), "Create 3D Landscape ", theme))
-				{
-					Entity created;
-					if (scene->DeferStructuralChange([&created](Scene& s)
-						{
-							created = Entity::CreateEntity(&s, "Landscape");
-							created.AddComponent<TransformComponent>();
-							auto& comp = created.AddComponent<TerrainComponent>();
-							comp.CellSize = 1.0f;
-							comp.HeightScale = 50.0f;
-							comp.ChunkResolution = 64;
-						}) && created.IsValid())
-					{
-						host.SetSelectedEntity(created);
-						host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Landscape"));
-						host.SetEditorToolMode(EditorToolMode::Landscape);
-						host.MarkDocumentDirty();
-					}
-					ctx.CloseAllPopups();
-				}
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createdecal_ent"),
-					nextItem(), "Create Decal Projector ", theme))
-				{
-					const auto gizmoCam = host.GetGizmoCamera();
-					const float dist = (gizmoCam.Distance > 0.1f && gizmoCam.Distance < 50.0f) ? gizmoCam.Distance * 0.5f : 3.0f;
-					const glm::vec3 spawnPos = gizmoCam.Position + gizmoCam.Forward * dist;
-					Entity created;
-					if (scene->DeferStructuralChange([&created, spawnPos](Scene& s)
-						{
-							created = Entity::CreateEntity(&s, "Decal Projector");
-							auto& xf = created.AddComponent<TransformComponent>();
-							xf.SetLocation(spawnPos);
-							auto& decal = created.AddComponent<DecalComponent>();
-							decal.Extents = { 0.5f, 0.25f, 0.5f };
-							decal.FadeFactor = 1.0f;
-							decal.NormalAngleCutoff = 60.0f;
-							decal.AffectTerrain = 1;
-							decal.AffectMeshes = 1;
-						}) && created.IsValid())
-					{
-						host.SetSelectedEntity(created);
-						host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Decal Projector"));
-						host.MarkDocumentDirty();
-					}
-					ctx.CloseAllPopups();
-				}
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createconvex_ent"),
-					nextItem(), "Create Convex Collider 3D ", theme))
-				{
-					const auto gizmoCam = host.GetGizmoCamera();
-					const float dist = (gizmoCam.Distance > 0.1f && gizmoCam.Distance < 50.0f) ? gizmoCam.Distance * 0.5f : 3.0f;
-					const glm::vec3 spawnPos = gizmoCam.Position + gizmoCam.Forward * dist;
-					Entity created;
-					if (scene->DeferStructuralChange([&created, spawnPos](Scene& s)
-						{
-							created = Entity::CreateEntity(&s, "Convex Collider 3D");
-							auto& xf = created.AddComponent<TransformComponent>();
-							xf.SetLocation(spawnPos);
-							auto& convex = created.AddComponent<ConvexCollider3DComponent>();
-							convex.HullCount = 1;
-							convex.MaxVerticesPerHull = 32;
-							convex.ConcavityThreshold = 0.05f;
-							convex.IsTrigger = 0;
-						}) && created.IsValid())
-					{
-						host.SetSelectedEntity(created);
-						host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Convex Collider 3D"));
-						host.MarkDocumentDirty();
-					}
-					ctx.CloseAllPopups();
-				}
-				auto createWhiteboxEnt = [&](WhiteboxComponent::ShapeType shape, const std::string& name, const glm::vec3& dim, uint8_t steps = 8, uint8_t subdivs = 16)
-				{
-					const auto gizmoCam = host.GetGizmoCamera();
-					const float dist = (gizmoCam.Distance > 0.1f && gizmoCam.Distance < 50.0f) ? gizmoCam.Distance * 0.5f : 3.0f;
-					const glm::vec3 spawnPos = gizmoCam.Position + gizmoCam.Forward * dist;
-					Entity created;
-					if (scene->DeferStructuralChange([&created, spawnPos, shape, name, dim, steps, subdivs](Scene& s)
-						{
-							created = Entity::CreateEntity(&s, name);
-							auto& xf = created.AddComponent<TransformComponent>();
-							xf.SetLocation(spawnPos);
-							auto& wb = created.AddComponent<WhiteboxComponent>();
-							wb.Shape = static_cast<uint8_t>(shape);
-							wb.Dimensions = dim;
-							wb.Steps = steps;
-							wb.Subdivisions = subdivs;
-							wb.GenerateCollision = 1;
-						}) && created.IsValid())
-					{
-						host.SetSelectedEntity(created);
-						host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create " + name));
-						host.MarkDocumentDirty();
-					}
-					ctx.CloseAllPopups();
-				};
-				auto createSplineRoadEnt = [&]()
-				{
-					const auto gizmoCam = host.GetGizmoCamera();
-					const float dist = (gizmoCam.Distance > 0.1f && gizmoCam.Distance < 50.0f) ? gizmoCam.Distance * 0.5f : 3.0f;
-					const glm::vec3 spawnPos = gizmoCam.Position + gizmoCam.Forward * dist;
-					Entity created;
-					if (scene->DeferStructuralChange([&created, spawnPos](Scene& s)
-						{
-							created = Entity::CreateEntity(&s, "Spline Road");
-							auto& xf = created.AddComponent<TransformComponent>();
-							xf.SetLocation(spawnPos);
-							auto& sp = created.AddComponent<SplineComponent>();
-							sp.MeshSpacing = 2.0f;
-							sp.RoadWidth = 4.0f;
-							sp.ClosedLoop = 0;
-							sp.ExtrudeRoad = 1;
-							sp.GenerateCollision = 1;
+			}, canParent });
 
-							const glm::vec3 knotOffsets[4] = {
-								{  0.0f, 0.0f,  0.0f },
-								{ 10.0f, 0.0f,  5.0f },
-								{ 20.0f, 0.0f, 15.0f },
-								{ 30.0f, 0.0f, 10.0f }
-							};
-							for (int i = 0; i < 4; ++i)
-							{
-								Entity knot = Entity::CreateEntity(&s, "Knot_" + std::to_string(i));
-								auto& kxf = knot.AddComponent<TransformComponent>();
-								kxf.SetLocation(knotOffsets[i]);
-								Hierarchy::SetParent(s.GetRegistry(), static_cast<entt::entity>(knot), static_cast<entt::entity>(created));
-							}
-						}) && created.IsValid())
-					{
-						host.SetSelectedEntity(created);
-						host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create 3D Spline Road"));
-						host.MarkDocumentDirty();
-					}
-					ctx.CloseAllPopups();
-				};
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createwb_cube_ent"), nextItem(), "Create Whitebox > Cube ", theme))
-					createWhiteboxEnt(WhiteboxComponent::ShapeType::Box, "Whitebox Cube", glm::vec3(2.0f));
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createwb_cyl_ent"), nextItem(), "Create Whitebox > Cylinder ", theme))
-					createWhiteboxEnt(WhiteboxComponent::ShapeType::Cylinder, "Whitebox Cylinder", glm::vec3(2.0f), 8, 16);
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createwb_sph_ent"), nextItem(), "Create Whitebox > Sphere ", theme))
-					createWhiteboxEnt(WhiteboxComponent::ShapeType::Arch, "Whitebox Sphere", glm::vec3(2.0f), 8, 16);
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createwb_stairs_ent"), nextItem(), "Create Whitebox > Stairs ", theme))
-					createWhiteboxEnt(WhiteboxComponent::ShapeType::Stairs, "Whitebox Stairs", glm::vec3(2.0f, 2.0f, 3.0f), 8);
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createwb_wedge_ent"), nextItem(), "Create Whitebox > Wedge ", theme))
-					createWhiteboxEnt(WhiteboxComponent::ShapeType::Wedge, "Whitebox Wedge", glm::vec3(2.0f, 2.0f, 4.0f));
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createspline_ent"), nextItem(), "Create 3D Spline Road ", theme))
-					createSplineRoadEnt();
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createwater_ent"), nextItem(), Wui::Tr("panel.hierarchy.create_ocean_water", "Create Environment > Ocean Water Surface ").c_str(), theme))
-				{
-					Entity created;
-					if (scene->DeferStructuralChange([&created](Scene& s)
-						{
-							created = Entity::CreateEntity(&s, "Ocean Water");
-							auto& xf = created.AddComponent<TransformComponent>();
-							xf.SetLocation({ 0.0f, 0.0f, 0.0f });
-							xf.SetScale({ 100.0f, 1.0f, 100.0f });
-							auto& water = created.AddComponent<WaterBodyComponent>();
-							water.Type = WaterBodyComponent::WaterType::Ocean;
-							water.WaveSteepness = 0.5f;
-							water.WaveLength = 25.0f;
-							water.WaveSpeed = 3.0f;
-							water.WaterColor = glm::vec3(0.1f, 0.35f, 0.65f);
-							water.EnableBuoyancy = 1;
-						}) && created.IsValid())
-					{
-						host.SetSelectedEntity(created);
-						host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Ocean Water"));
-						host.MarkDocumentDirty();
-					}
-					ctx.CloseAllPopups();
-				}
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createweather_ent"), nextItem(), Wui::Tr("panel.hierarchy.create_weather", "Create Environment > Weather Controller ").c_str(), theme))
-				{
-					Entity created;
-					if (scene->DeferStructuralChange([&created](Scene& s)
-						{
-							created = Entity::CreateEntity(&s, "Weather Controller");
-							created.AddComponent<TransformComponent>();
-							auto& weather = created.AddComponent<WeatherSystemComponent>();
-							weather.CurrentWeather = WeatherSystemComponent::WeatherType::Clear;
-							weather.WindSpeed = 8.0f;
-						}) && created.IsValid())
-					{
-						host.SetSelectedEntity(created);
-						host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Weather Controller"));
-						host.MarkDocumentDirty();
-					}
-					ctx.CloseAllPopups();
-				}
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createweathervol_ent"), nextItem(), Wui::Tr("panel.hierarchy.create_weather_volume", "Create Environment > Weather Volume ").c_str(), theme))
-				{
-					Entity created;
-					if (scene->DeferStructuralChange([&created](Scene& s)
-						{
-							created = Entity::CreateEntity(&s, "Weather Volume (Rain)");
-							auto& tc = created.AddComponent<TransformComponent>();
-							tc.Location = glm::vec3(0.0f, 10.0f, 0.0f);
-							auto& vol = created.AddComponent<WeatherVolumeComponent>();
-							vol.Extents = glm::vec3(120.0f, 60.0f, 120.0f);
-							vol.BlendDistance = 30.0f;
-							vol.TargetWeather = WeatherSystemComponent::WeatherType::Rain;
-						}) && created.IsValid())
-					{
-						host.SetSelectedEntity(created);
-						host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Weather Volume"));
-						host.MarkDocumentDirty();
-					}
-					ctx.CloseAllPopups();
-				}
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.creategiprobe_ent"), nextItem(), Wui::Tr("panel.hierarchy.create_gi_probe_volume", "Create Lighting > GI Probe Volume ").c_str(), theme))
-				{
-					Entity created;
-					if (scene->DeferStructuralChange([&created](Scene& targetScene)
-						{
-							created = Entity::CreateEntity(&targetScene, "GI Probe Volume");
-							auto& tc = created.AddComponent<TransformComponent>();
-							tc.Location = glm::vec3(0.0f, 5.0f, 0.0f);
-							auto& probe = created.AddComponent<GIProbeVolumeComponent>();
-							probe.Extents = glm::vec3(20.0f, 10.0f, 20.0f);
-							probe.BlendDistance = 4.0f;
-							probe.BounceIntensity = 1.2f;
-							probe.GridCountX = 4;
-							probe.GridCountY = 2;
-							probe.GridCountZ = 4;
-							probe.Flags = 7;
-						}) && created.IsValid())
-					{
-						host.SetSelectedEntity(created);
-						host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create GI Probe Volume"));
-						host.MarkDocumentDirty();
-					}
-					ctx.CloseAllPopups();
-				}
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createlightingsettings_ent"), nextItem(),
-					Wui::Tr("panel.hierarchy.create_lighting_settings", "Create Lighting > Lighting & Post-Process Volume ").c_str(), theme))
-				{
-					Entity created;
-					if (scene->DeferStructuralChange([&created](Scene& targetScene)
-						{
-							created = Entity::CreateEntity(&targetScene, "Lighting Settings");
-							auto& tc = created.AddComponent<TransformComponent>();
-							tc.Location = glm::vec3(0.0f, 0.0f, 0.0f);
-							created.AddComponent<LightingSettingsComponent>();
-						}) && created.IsValid())
-					{
-						host.SetSelectedEntity(created);
-						host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Lighting Settings"));
-						host.MarkDocumentDirty();
-					}
-					ctx.CloseAllPopups();
-				}
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createreflectionprobe_ent"), nextItem(),
-					Wui::Tr("panel.hierarchy.create_reflection_probe", "Create Lighting > Reflection Probe").c_str(), theme))
-				{
-					Entity created;
-					if (scene->DeferStructuralChange([&created](Scene& targetScene)
-						{
-							created = Entity::CreateEntity(&targetScene, "Reflection Probe");
-							auto& tc = created.AddComponent<TransformComponent>();
-							tc.Location = glm::vec3(0.0f, 2.0f, 0.0f);
-							created.AddComponent<ReflectionProbeComponent>();
-						}) && created.IsValid())
-					{
-						host.SetSelectedEntity(created);
-						host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Reflection Probe"));
-						host.MarkDocumentDirty();
-					}
-					ctx.CloseAllPopups();
-				}
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createarealight_ent"), nextItem(),
-					Wui::Tr("panel.hierarchy.create_area_light", "Create Lighting > Area Light").c_str(), theme))
-				{
-					Entity created;
-					if (scene->DeferStructuralChange([&created](Scene& targetScene)
-						{
-							created = Entity::CreateEntity(&targetScene, "Area Light");
-							auto& tc = created.AddComponent<TransformComponent>();
-							tc.SetLocation(glm::vec3(0.0f, 3.5f, 0.0f));
-							tc.SetRotation(glm::vec3(glm::radians(-35.0f), 0.0f, 0.0f));
-							created.AddComponent<AreaLightComponent>();
-						}) && created.IsValid())
-					{
-						host.SetSelectedEntity(created);
-						host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Area Light"));
-						host.MarkDocumentDirty();
-					}
-					ctx.CloseAllPopups();
-				}
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createspotlight_ent"), nextItem(),
-					Wui::Tr("panel.hierarchy.create_spot_light", "Create Lighting > Spot Light 3D").c_str(), theme))
-				{
-					Entity created;
-					if (scene->DeferStructuralChange([&created](Scene& targetScene)
-						{
-							created = Entity::CreateEntity(&targetScene, "Spot Light 3D");
-							auto& tc = created.AddComponent<TransformComponent>();
-							tc.SetLocation(glm::vec3(0.0f, 3.5f, 0.0f));
-							tc.SetRotation(glm::vec3(glm::radians(-45.0f), 0.0f, 0.0f));
-							auto& spot = created.AddComponent<SpotLight3DComponent>();
-							spot.Range = 25.0f;
-							spot.InnerConeAngle = 25.0f;
-							spot.OuterConeAngle = 40.0f;
-							spot.Intensity = 2.0f;
-						}) && created.IsValid())
-					{
-						host.SetSelectedEntity(created);
-						host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Spot Light 3D"));
-						host.MarkDocumentDirty();
-					}
-					ctx.CloseAllPopups();
-				}
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createvolumetricfog_ent"), nextItem(),
-					Wui::Tr("panel.hierarchy.create_volumetric_fog", "Create Lighting > Volumetric Fog").c_str(), theme))
-				{
-					Entity created;
-					if (scene->DeferStructuralChange([&created](Scene& targetScene)
-						{
-							created = Entity::CreateEntity(&targetScene, "Volumetric Fog");
-							auto& tc = created.AddComponent<TransformComponent>();
-							tc.SetLocation(glm::vec3(0.0f, 0.0f, 0.0f));
-							created.AddComponent<VolumetricFogComponent>();
-						}) && created.IsValid())
-					{
-						host.SetSelectedEntity(created);
-						host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Volumetric Fog"));
-						host.MarkDocumentDirty();
-					}
-					ctx.CloseAllPopups();
-				}
-				const auto computePhysicsSpawnPos = [&host]()
-				{
-					const auto cam = host.GetGizmoCamera();
-					const float d = (cam.Distance > 0.1f && cam.Distance < 50.0f) ? cam.Distance * 0.5f : 3.0f;
-					return cam.Position + cam.Forward * d;
-				};
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.create_physics_vehicle_ent"), nextItem(),
-					Wui::Tr("panel.hierarchy.create_physics_vehicle", "Create Physics > Physics Vehicle").c_str(), theme))
-				{
-					const glm::vec3 physSpawnPos = computePhysicsSpawnPos();
-					Entity created;
-					if (scene->DeferStructuralChange([&created, physSpawnPos](Scene& targetScene)
-						{
-							created = Entity::CreateEntity(&targetScene, "Physics Vehicle");
-							auto& tc = created.AddComponent<TransformComponent>();
-							tc.SetLocation(physSpawnPos);
-							auto& rb = created.AddComponent<RigidBody3DComponent>();
-							rb.Type = RigidBody3DComponent::MotionType::Dynamic;
-							rb.Mass = 1200.0f;
-							auto& box = created.AddComponent<BoxCollider3DComponent>();
-							tc.Scale = glm::vec3(1.8f, 0.9f, 4.2f);
-							box.HalfExtents = glm::vec3(0.5f, 0.5f, 0.5f);
-							auto& mr = created.AddComponent<MeshRendererComponent>();
-							mr.Primitive = MeshRendererComponent::PrimitiveShape::Cube;
-							mr.Color = glm::vec4(0.22f, 0.55f, 0.85f, 1.0f);
-							created.AddComponent<VehicleComponent>();
-						}) && created.IsValid())
-					{
-						host.SetSelectedEntity(created);
-						host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Physics Vehicle"));
-						host.MarkDocumentDirty();
-					}
-					ctx.CloseAllPopups();
-				}
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.create_physics_ragdoll_ent"), nextItem(),
-					Wui::Tr("panel.hierarchy.create_physics_ragdoll", "Create Physics > Physics Ragdoll").c_str(), theme))
-				{
-					const glm::vec3 physSpawnPos = computePhysicsSpawnPos();
-					Entity created;
-					if (scene->DeferStructuralChange([&created, physSpawnPos](Scene& targetScene)
-						{
-							created = Entity::CreateEntity(&targetScene, "Physics Ragdoll");
-							auto& tc = created.AddComponent<TransformComponent>();
-							tc.SetLocation(physSpawnPos);
-							created.AddComponent<RagdollComponent>();
-						}) && created.IsValid())
-					{
-						host.SetSelectedEntity(created);
-						host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Physics Ragdoll"));
-						host.MarkDocumentDirty();
-					}
-					ctx.CloseAllPopups();
-				}
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.create_buoyant_body_ent"), nextItem(),
-					Wui::Tr("panel.hierarchy.create_buoyant_body", "Create Physics > Buoyant RigidBody").c_str(), theme))
-				{
-					const glm::vec3 physSpawnPos = computePhysicsSpawnPos();
-					Entity created;
-					if (scene->DeferStructuralChange([&created, physSpawnPos](Scene& targetScene)
-						{
-							created = Entity::CreateEntity(&targetScene, "Buoyant RigidBody");
-							auto& tc = created.AddComponent<TransformComponent>();
-							tc.SetLocation(physSpawnPos);
-							auto& rb = created.AddComponent<RigidBody3DComponent>();
-							rb.Type = RigidBody3DComponent::MotionType::Dynamic;
-							rb.Mass = 25.0f;
-							created.AddComponent<BoxCollider3DComponent>();
-							auto& mr = created.AddComponent<MeshRendererComponent>();
-							mr.Primitive = MeshRendererComponent::PrimitiveShape::Cube;
-							mr.Color = glm::vec4(0.18f, 0.75f, 0.85f, 1.0f);
-							created.AddComponent<BuoyancyComponent>();
-						}) && created.IsValid())
-					{
-						host.SetSelectedEntity(created);
-						host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Buoyant RigidBody"));
-						host.MarkDocumentDirty();
-					}
-					ctx.CloseAllPopups();
-				}
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.create_soft_body_ent"), nextItem(),
-					Wui::Tr("panel.hierarchy.create_soft_body", "Create Physics > XPBD Soft Body").c_str(), theme))
-				{
-					const glm::vec3 physSpawnPos = computePhysicsSpawnPos();
-					Entity created;
-					if (scene->DeferStructuralChange([&created, physSpawnPos](Scene& targetScene)
-						{
-							created = Entity::CreateEntity(&targetScene, "XPBD Soft Body");
-							auto& tc = created.AddComponent<TransformComponent>();
-							tc.SetLocation(physSpawnPos);
-							created.AddComponent<SoftBodyComponent>();
-						}) && created.IsValid())
-					{
-						host.SetSelectedEntity(created);
-						host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create XPBD Soft Body"));
-						host.MarkDocumentDirty();
-					}
-					ctx.CloseAllPopups();
-				}
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.create_destructible_body_ent"), nextItem(),
-					Wui::Tr("panel.hierarchy.create_destructible_body", "Create Physics > Destructible Body").c_str(), theme))
-				{
-					const glm::vec3 physSpawnPos = computePhysicsSpawnPos();
-					Entity created;
-					if (scene->DeferStructuralChange([&created, physSpawnPos](Scene& targetScene)
-						{
-							created = Entity::CreateEntity(&targetScene, "Destructible Body");
-							auto& tc = created.AddComponent<TransformComponent>();
-							tc.SetLocation(physSpawnPos);
-							auto& rb = created.AddComponent<RigidBody3DComponent>();
-							rb.Type = RigidBody3DComponent::MotionType::Dynamic;
-							rb.Mass = 15.0f;
-							created.AddComponent<BoxCollider3DComponent>();
-							auto& mr = created.AddComponent<MeshRendererComponent>();
-							mr.Primitive = MeshRendererComponent::PrimitiveShape::Cube;
-							mr.Color = glm::vec4(0.85f, 0.35f, 0.25f, 1.0f);
-							created.AddComponent<DestructibleComponent>();
-						}) && created.IsValid())
-					{
-						host.SetSelectedEntity(created);
-						host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Destructible Body"));
-						host.MarkDocumentDirty();
-					}
-					ctx.CloseAllPopups();
-				}
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createpcg_ent"), nextItem(), "Create PCG Biome Entity ", theme))
-				{
-					const auto gizmoCam = host.GetGizmoCamera();
-					const float dist = (gizmoCam.Distance > 0.1f && gizmoCam.Distance < 50.0f) ? gizmoCam.Distance * 0.5f : 3.0f;
-					const glm::vec3 spawnPos = gizmoCam.Position + gizmoCam.Forward * dist;
-					Entity created;
-					if (scene->DeferStructuralChange([&created, spawnPos](Scene& s)
-						{
-							created = Entity::CreateEntity(&s, "PCG Biome Generator");
-							auto& tc = created.AddComponent<TransformComponent>();
-							tc.Location = spawnPos;
-							auto& pcg = created.AddComponent<BiomePCGComponent>();
-							pcg.BoundsRadius = 50.0f;
-							pcg.BoundsHeight = 40.0f;
-							pcg.DensityMultiplier = 1.0f;
-							pcg.ClearanceMargin = 0.0f;
-							pcg.Seed = 1337;
-							pcg.GenerateOnPlay = 1;
-							pcg.AutoDeformTerrain = 0;
-							pcg.LivePreview = 1;
-						}) && created.IsValid())
-					{
-						host.SetSelectedEntity(created);
-						host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create PCG Biome Entity"));
-						host.OpenPcgEditorForEntity(created);
-						host.MarkDocumentDirty();
-					}
-					ctx.CloseAllPopups();
-				}
+			contextEntries.push_back({ HierarchyMenuEntry::Kind::Action, Wui::HashId("hierarchy.unparent"), "Unparent", "", [&] {
+				const entt::entity child = m_Context;
+				scene->DeferStructuralChange([child](Scene& s) { Hierarchy::ClearParent(s.GetRegistry(), child); });
+				host.MarkDocumentDirty();
+			} });
 
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.create_ai_agent"), nextItem(), "Create AI Agent ", theme))
-				{
-					const auto gizmoCam = host.GetGizmoCamera();
-					const float dist = (gizmoCam.Distance > 0.1f && gizmoCam.Distance < 50.0f) ? gizmoCam.Distance * 0.5f : 3.0f;
-					const glm::vec3 spawnPos = gizmoCam.Position + gizmoCam.Forward * dist;
-					Entity created;
-					if (scene->DeferStructuralChange([&created, spawnPos](Scene& s)
-						{
-							created = Entity::CreateEntity(&s, "AI Agent (BT Controller)");
-							auto& tc = created.AddComponent<TransformComponent>();
-							tc.Location = spawnPos;
-							auto& nav = created.AddComponent<NavMeshAgentComponent>();
-							nav.Speed = 3.5f;
-							nav.AgentRadius = 0.35f;
-							nav.AgentHeight = 1.8f;
-							auto& bt = created.AddComponent<BehaviorTreeComponent>();
-							bt.TreeAssetId = 1;
-							bt.Enabled = 1;
-						}) && created.IsValid())
-					{
-						host.SetSelectedEntity(created);
-						host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create AI Agent"));
-						host.MarkDocumentDirty();
-					}
-					ctx.CloseAllPopups();
-				}
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.createfoliage_ent"), nextItem(), "Create Foliage Interaction Entity ", theme))
-				{
-					const auto gizmoCam = host.GetGizmoCamera();
-					const float dist = (gizmoCam.Distance > 0.1f && gizmoCam.Distance < 50.0f) ? gizmoCam.Distance * 0.5f : 3.0f;
-					const glm::vec3 spawnPos = gizmoCam.Position + gizmoCam.Forward * dist;
-					Entity created;
-					if (scene->DeferStructuralChange([&created, spawnPos](Scene& s)
-						{
-							created = Entity::CreateEntity(&s, "Foliage Interaction Entity");
-							auto& tc = created.AddComponent<TransformComponent>();
-							tc.Location = spawnPos;
-							auto& fol = created.AddComponent<FoliageInteractionComponent>();
-							fol.PushRadius = 1.5f;
-							fol.PushStrength = 1.0f;
-							fol.RecoverySpeed = 3.0f;
-							fol.LeaveTracks = 1;
-						}) && created.IsValid())
-					{
-						host.SetSelectedEntity(created);
-						host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Foliage Interaction Entity"));
-						host.MarkDocumentDirty();
-					}
-					ctx.CloseAllPopups();
-				}
-				const Wui::WuiRect exportItem = nextItem();
-				const bool canCreatePrefab = !host.IsReadOnlyMode();
-				if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.exportprefab"), exportItem,
-					Wui::Tr("panel.hierarchy.create_prefab.menu", "Create Prefab from Selection…"),
-					theme, canCreatePrefab))
-				{
-					OpenCreatePrefabModal(ctx, host, m_Context);
-					ctx.CloseAllPopups();
-				}
-				else if (!canCreatePrefab && ctx.IsHovered(exportItem))
-					ctx.SetTooltip(Wui::Tr("panel.hierarchy.create_prefab.blocked",
-						"Unavailable while Play/Simulate is running"));
-				if (contextRecord)
-				{
-					const Wui::WuiRect infoItem = nextItem();
-					const std::string source = std::filesystem::path(contextRecord->PrefabPath).filename().string();
-					const std::string infoText = Wui::Tr("panel.hierarchy.prefab.menu.source", "Prefab instance: ")
-						+ (source.empty() ? Wui::Tr("panel.hierarchy.prefab.menu.nosource", "(no source)") : source)
-						+ " · " + std::to_string(Gameplay::GetOverrideCount(*contextRecord)) + " "
-						+ Wui::Tr("panel.hierarchy.prefab.overrides", "override(s)");
-					Wui::Label(ctx, { infoItem.X + 8.0f, infoItem.Y + 3.0f },
-						infoText, theme.TextMuted, 12.0f);
-					RegisterAccessNode(Wui::HashId("hierarchy.prefab.menu.source"), "text", infoItem,
-						infoText, std::string(), false, infoText, false);
-
-					const Entity instanceRoot(scene.get(), contextRecord->Root);
-					const bool sourceMissing = contextRecord->PrefabPath.empty();
-					const bool canRevert = !sourceMissing && Gameplay::CanRevert(*contextRecord, *scene);
-					const std::string revertHint = canRevert
-						? Wui::Tr("panel.hierarchy.prefab.revert.tooltip",
-							"Discard overrides and restore this subtree from the prefab asset")
-						: Wui::Tr("panel.hierarchy.prefab.revert.blocked",
-							"Unavailable: the source asset path is missing or the instance root is gone");
-					const Wui::WuiRect revertItem = nextItem();
-					if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.prefabrevert"), revertItem,
-						canRevert ? Wui::Tr("panel.hierarchy.prefab.revert", "Revert to Asset")
-							: Wui::Tr("panel.hierarchy.prefab.revert", "Revert to Asset") + " — "
-								+ Wui::Tr("panel.hierarchy.prefab.blocked_short", "unavailable"),
-						theme, canRevert))
-					{
-						std::string message;
-						if (!host.PrefabInstanceRevert(instanceRoot, &message))
-							host.Notify(message);
-						ctx.CloseAllPopups();
-					}
-					else if (!canRevert && ctx.IsHovered(revertItem))
-						ctx.SetTooltip(revertHint);
-
-					const std::string applyHint = sourceMissing
-						? Wui::Tr("panel.hierarchy.prefab.apply.blocked",
-							"Unavailable: the instance has no source asset path")
-						: Wui::Tr("panel.hierarchy.prefab.apply.tooltip",
-							"Write this subtree back to the prefab asset (overwrites the asset)");
-					const Wui::WuiRect applyItem = nextItem();
-					if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.prefabapply"), applyItem,
-						Wui::Tr("panel.hierarchy.prefab.apply", "Apply to Asset"), theme, !sourceMissing))
-					{
-						OpenPrefabConfirm(ctx, host, PrefabConfirmAction::Apply, instanceRoot,
-							contextRecord->PrefabPath);
-						ctx.CloseAllPopups();
-					}
-					else if (sourceMissing && ctx.IsHovered(applyItem))
-						ctx.SetTooltip(applyHint);
-
-					const Wui::WuiRect unpackItem = nextItem();
-					if (Wui::ContextMenuItem(ctx, Wui::HashId("hierarchy.prefabunpack"), unpackItem,
-						Wui::Tr("panel.hierarchy.prefab.unpack", "Unpack (break link)"), theme))
-					{
-						OpenPrefabConfirm(ctx, host, PrefabConfirmAction::Unpack, instanceRoot,
-							contextRecord->PrefabPath);
-						ctx.CloseAllPopups();
-					}
-					else if (ctx.IsHovered(unpackItem))
-						ctx.SetTooltip(Wui::Tr("panel.hierarchy.prefab.unpack.tooltip",
-							"Turn this subtree into plain entities: it no longer follows the asset "
-							"(existing values stay)"));
-				}
-				if (ctx.IsKeyPressed(KeyCodes::Escape))
-					ctx.ClosePopup(popup);
-				Wui::EndContextMenu(ctx, popup, panel, theme);
+			if (contextRecord)
+			{
+				contextEntries.push_back({ HierarchyMenuEntry::Kind::Submenu, Wui::HashId("hierarchy.cat.prefab"),
+					Wui::Tr("panel.hierarchy.cat_prefab", "Prefab"), "prefab" });
 			}
+
+			contextEntries.push_back({ HierarchyMenuEntry::Kind::Separator });
+
+			contextEntries.push_back({ HierarchyMenuEntry::Kind::Action, Wui::HashId("hierarchy.create_empty_child"),
+				Wui::Tr("panel.hierarchy.create_empty_child", "Create Empty Child"), "", [&] {
+				createEmpty(m_Context);
+			} });
+
+			contextEntries.push_back({ HierarchyMenuEntry::Kind::Submenu, Wui::HashId("hierarchy.cat.3d"),
+				Wui::Tr("panel.hierarchy.cat_3d_object", "Create 3D Object"), "3d_object" });
+			contextEntries.push_back({ HierarchyMenuEntry::Kind::Submenu, Wui::HashId("hierarchy.cat.env"),
+				Wui::Tr("panel.hierarchy.cat_environment", "Create Environment"), "environment" });
+			contextEntries.push_back({ HierarchyMenuEntry::Kind::Submenu, Wui::HashId("hierarchy.cat.light"),
+				Wui::Tr("panel.hierarchy.cat_lighting", "Create Lighting"), "lighting" });
+			contextEntries.push_back({ HierarchyMenuEntry::Kind::Submenu, Wui::HashId("hierarchy.cat.phys"),
+				Wui::Tr("panel.hierarchy.cat_physics", "Create Physics"), "physics" });
+			contextEntries.push_back({ HierarchyMenuEntry::Kind::Submenu, Wui::HashId("hierarchy.cat.game"),
+				Wui::Tr("panel.hierarchy.cat_gameplay", "Create Gameplay & AI"), "gameplay" });
+
+			contextEntries.push_back({ HierarchyMenuEntry::Kind::Separator });
+
+			const bool canCreatePrefab = !host.IsReadOnlyMode();
+			contextEntries.push_back({ HierarchyMenuEntry::Kind::Action, Wui::HashId("hierarchy.exportprefab"),
+				Wui::Tr("panel.hierarchy.create_prefab.menu", "Create Prefab from Selection..."), "", [&] {
+				OpenCreatePrefabModal(ctx, host, m_Context);
+			}, canCreatePrefab, canCreatePrefab ? "" : Wui::Tr("panel.hierarchy.create_prefab.blocked", "Unavailable while Play/Simulate is running") });
+
+			renderHierarchyMenu(popup, m_MenuPos, contextEntries, contextRecord);
 		}
 		else
 		{
@@ -1213,591 +1445,45 @@ namespace World
 		if (ctx.Input().MouseClicked[1] && ctx.IsHovered(rect) && !itemRightClicked)
 		{
 			m_BlankMenuPos = ctx.Input().MousePos;
+			m_ActiveSubmenuKey.clear();
+			m_ActiveSubmenuParentRow = {};
+			m_SubmenuPanel = {};
 			ctx.OpenPopup(Wui::HashId("hierarchy.blankcontext"));
 		}
+
 		const Wui::WuiId blankPopup = Wui::HashId("hierarchy.blankcontext");
 		if (ctx.IsPopupOpen(blankPopup))
 		{
-			Wui::WuiRect panel;
-			if (Wui::BeginContextMenu(ctx, blankPopup, m_BlankMenuPos, 260.0f, 31u, &panel, theme))
-			{
-			float itemY = panel.Y + 4.0f;
-			const auto nextBlankItem = [&itemY, &panel]()
-			{
-				const Wui::WuiRect item { panel.X + 4.0f, itemY, panel.W - 8.0f, 22.0f };
-				itemY += 22.0f;
-				return item;
-			};
+			std::vector<HierarchyMenuEntry> blankEntries;
+			blankEntries.push_back({ HierarchyMenuEntry::Kind::Action, Wui::HashId("hierarchy.create"), "Create Empty Entity", "", [&] {
+				createEmpty();
+			} });
+			blankEntries.push_back({ HierarchyMenuEntry::Kind::Action, Wui::HashId("hierarchy.createcamera"), "Create Camera", "", [&] {
+				createCamera();
+			} });
+
+			blankEntries.push_back({ HierarchyMenuEntry::Kind::Separator });
+
+			blankEntries.push_back({ HierarchyMenuEntry::Kind::Submenu, Wui::HashId("hierarchy.blank.cat.3d"),
+				Wui::Tr("panel.hierarchy.cat_3d_object", "Create 3D Object"), "3d_object" });
+			blankEntries.push_back({ HierarchyMenuEntry::Kind::Submenu, Wui::HashId("hierarchy.blank.cat.env"),
+				Wui::Tr("panel.hierarchy.cat_environment", "Create Environment"), "environment" });
+			blankEntries.push_back({ HierarchyMenuEntry::Kind::Submenu, Wui::HashId("hierarchy.blank.cat.light"),
+				Wui::Tr("panel.hierarchy.cat_lighting", "Create Lighting"), "lighting" });
+			blankEntries.push_back({ HierarchyMenuEntry::Kind::Submenu, Wui::HashId("hierarchy.blank.cat.phys"),
+				Wui::Tr("panel.hierarchy.cat_physics", "Create Physics"), "physics" });
+			blankEntries.push_back({ HierarchyMenuEntry::Kind::Submenu, Wui::HashId("hierarchy.blank.cat.game"),
+				Wui::Tr("panel.hierarchy.cat_gameplay", "Create Gameplay & AI"), "gameplay" });
+
 			const bool hasSelection = host.GetSelectedEntity().IsValid() && host.GetSelectedEntity().GetScene() == scene.get();
-			const auto gizmoCam = host.GetGizmoCamera();
-			const float dist = (gizmoCam.Distance > 0.1f && gizmoCam.Distance < 50.0f) ? gizmoCam.Distance * 0.5f : 3.0f;
-			const glm::vec3 spawnPos = gizmoCam.Position + gizmoCam.Forward * dist;
-
-			if (MenuItem(ctx, Wui::HashId("hierarchy.create"), nextBlankItem(), "Create Empty Entity", true, theme))
+			if (hasSelection)
 			{
-				Entity created;
-				if (scene->DeferStructuralChange([&created](Scene& s) { created = Entity::CreateEntity(&s, "Empty Entity"); }) && created.IsValid())
-				{
-					host.SetSelectedEntity(created);
-					host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Entity"));
-					host.MarkDocumentDirty();
-				}
-				ctx.CloseAllPopups();
-			}
-			if (MenuItem(ctx, Wui::HashId("hierarchy.createcamera"), nextBlankItem(), "Create Camera", true, theme))
-			{
-				Entity created;
-				if (scene->DeferStructuralChange([&created](Scene& s)
-					{
-						created = Entity::CreateEntity(&s, "Camera");
-						created.AddComponent<TransformComponent>();
-						auto& camera = created.AddComponent<CameraComponent>();
-						camera.Primary = true;
-					}) && created.IsValid())
-				{
-					host.SetSelectedEntity(created);
-					host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Camera"));
-					host.MarkDocumentDirty();
-				}
-				ctx.CloseAllPopups();
-			}
-			if (MenuItem(ctx, Wui::HashId("hierarchy.createvfx"), nextBlankItem(), "Create VFX Entity", true, theme))
-			{
-				Entity created;
-				if (scene->DeferStructuralChange([&created](Scene& s)
-					{
-						created = Entity::CreateEntity(&s, "VFX Entity");
-						created.AddComponent<TransformComponent>();
-						created.AddComponent<VfxComponent>();
-					}) && created.IsValid())
-				{
-					host.SetSelectedEntity(created);
-					host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create VFX Entity"));
-					host.MarkDocumentDirty();
-				}
-				ctx.CloseAllPopups();
-			}
-			if (MenuItem(ctx, Wui::HashId("hierarchy.createterrain"), nextBlankItem(), "Create 3D Landscape ", true, theme))
-			{
-				Entity created;
-				if (scene->DeferStructuralChange([&created](Scene& s)
-					{
-						created = Entity::CreateEntity(&s, "Landscape");
-						created.AddComponent<TransformComponent>();
-						auto& comp = created.AddComponent<TerrainComponent>();
-						comp.CellSize = 1.0f;
-							comp.HeightScale = 50.0f;
-						comp.ChunkResolution = 64;
-					}) && created.IsValid())
-				{
-					host.SetSelectedEntity(created);
-					host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Landscape"));
-					host.SetEditorToolMode(EditorToolMode::Landscape);
-					host.MarkDocumentDirty();
-				}
-				ctx.CloseAllPopups();
-			}
-			if (MenuItem(ctx, Wui::HashId("hierarchy.createdecal"), nextBlankItem(), "Create Decal Projector ", true, theme))
-			{
-				Entity created;
-				if (scene->DeferStructuralChange([&created, spawnPos](Scene& s)
-					{
-						created = Entity::CreateEntity(&s, "Decal Projector");
-						auto& xf = created.AddComponent<TransformComponent>();
-						xf.SetLocation(spawnPos);
-						auto& decal = created.AddComponent<DecalComponent>();
-						decal.Extents = { 0.5f, 0.25f, 0.5f };
-						decal.FadeFactor = 1.0f;
-						decal.NormalAngleCutoff = 60.0f;
-						decal.AffectTerrain = 1;
-						decal.AffectMeshes = 1;
-					}) && created.IsValid())
-				{
-					host.SetSelectedEntity(created);
-					host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Decal Projector"));
-					host.MarkDocumentDirty();
-				}
-				ctx.CloseAllPopups();
-			}
-			if (MenuItem(ctx, Wui::HashId("hierarchy.createconvex"), nextBlankItem(), "Create Convex Collider 3D ", true, theme))
-			{
-				Entity created;
-				if (scene->DeferStructuralChange([&created, spawnPos](Scene& s)
-					{
-						created = Entity::CreateEntity(&s, "Convex Collider 3D");
-						auto& xf = created.AddComponent<TransformComponent>();
-						xf.SetLocation(spawnPos);
-						auto& convex = created.AddComponent<ConvexCollider3DComponent>();
-						convex.HullCount = 1;
-						convex.MaxVerticesPerHull = 32;
-						convex.ConcavityThreshold = 0.05f;
-						convex.IsTrigger = 0;
-					}) && created.IsValid())
-				{
-					host.SetSelectedEntity(created);
-					host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Convex Collider 3D"));
-					host.MarkDocumentDirty();
-				}
-				ctx.CloseAllPopups();
-			}
-			auto createWhiteboxBlank = [&](WhiteboxComponent::ShapeType shape, const std::string& name, const glm::vec3& dim, uint8_t steps = 8, uint8_t subdivs = 16)
-			{
-				Entity created;
-				if (scene->DeferStructuralChange([&created, spawnPos, shape, name, dim, steps, subdivs](Scene& s)
-					{
-						created = Entity::CreateEntity(&s, name);
-						auto& xf = created.AddComponent<TransformComponent>();
-						xf.SetLocation(spawnPos);
-						auto& wb = created.AddComponent<WhiteboxComponent>();
-						wb.Shape = static_cast<uint8_t>(shape);
-						wb.Dimensions = dim;
-						wb.Steps = steps;
-						wb.Subdivisions = subdivs;
-						wb.GenerateCollision = 1;
-					}) && created.IsValid())
-				{
-					host.SetSelectedEntity(created);
-					host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create " + name));
-					host.MarkDocumentDirty();
-				}
-				ctx.CloseAllPopups();
-			};
-			auto createSplineRoadBlank = [&]()
-			{
-				Entity created;
-				if (scene->DeferStructuralChange([&created, spawnPos](Scene& s)
-					{
-						created = Entity::CreateEntity(&s, "Spline Road");
-						auto& xf = created.AddComponent<TransformComponent>();
-						xf.SetLocation(spawnPos);
-						auto& sp = created.AddComponent<SplineComponent>();
-						sp.MeshSpacing = 2.0f;
-						sp.RoadWidth = 4.0f;
-						sp.ClosedLoop = 0;
-						sp.ExtrudeRoad = 1;
-						sp.GenerateCollision = 1;
-
-						const glm::vec3 knotOffsets[4] = {
-							{  0.0f, 0.0f,  0.0f },
-							{ 10.0f, 0.0f,  5.0f },
-							{ 20.0f, 0.0f, 15.0f },
-							{ 30.0f, 0.0f, 10.0f }
-						};
-						for (int i = 0; i < 4; ++i)
-						{
-							Entity knot = Entity::CreateEntity(&s, "Knot_" + std::to_string(i));
-							auto& kxf = knot.AddComponent<TransformComponent>();
-							kxf.SetLocation(knotOffsets[i]);
-							Hierarchy::SetParent(s.GetRegistry(), static_cast<entt::entity>(knot), static_cast<entt::entity>(created));
-						}
-					}) && created.IsValid())
-				{
-					host.SetSelectedEntity(created);
-					host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create 3D Spline Road"));
-					host.MarkDocumentDirty();
-				}
-				ctx.CloseAllPopups();
-			};
-			if (MenuItem(ctx, Wui::HashId("hierarchy.createwb_cube"), nextBlankItem(), "Create Whitebox > Cube ", true, theme))
-				createWhiteboxBlank(WhiteboxComponent::ShapeType::Box, "Whitebox Cube", glm::vec3(2.0f));
-			if (MenuItem(ctx, Wui::HashId("hierarchy.createwb_cyl"), nextBlankItem(), "Create Whitebox > Cylinder ", true, theme))
-				createWhiteboxBlank(WhiteboxComponent::ShapeType::Cylinder, "Whitebox Cylinder", glm::vec3(2.0f), 8, 16);
-			if (MenuItem(ctx, Wui::HashId("hierarchy.createwb_sph"), nextBlankItem(), "Create Whitebox > Sphere ", true, theme))
-				createWhiteboxBlank(WhiteboxComponent::ShapeType::Arch, "Whitebox Sphere", glm::vec3(2.0f), 8, 16);
-			if (MenuItem(ctx, Wui::HashId("hierarchy.createwb_stairs"), nextBlankItem(), "Create Whitebox > Stairs ", true, theme))
-				createWhiteboxBlank(WhiteboxComponent::ShapeType::Stairs, "Whitebox Stairs", glm::vec3(2.0f, 2.0f, 3.0f), 8);
-			if (MenuItem(ctx, Wui::HashId("hierarchy.createwb_wedge"), nextBlankItem(), "Create Whitebox > Wedge ", true, theme))
-				createWhiteboxBlank(WhiteboxComponent::ShapeType::Wedge, "Whitebox Wedge", glm::vec3(2.0f, 2.0f, 4.0f));
-			if (MenuItem(ctx, Wui::HashId("hierarchy.createspline"), nextBlankItem(), "Create 3D Spline Road ", true, theme))
-				createSplineRoadBlank();
-			if (MenuItem(ctx, Wui::HashId("hierarchy.createwater"), nextBlankItem(), Wui::Tr("panel.hierarchy.create_ocean_water", "Create Environment > Ocean Water Surface ").c_str(), true, theme))
-			{
-				Entity created;
-				if (scene->DeferStructuralChange([&created](Scene& s)
-					{
-						created = Entity::CreateEntity(&s, "Ocean Water");
-						auto& xf = created.AddComponent<TransformComponent>();
-						xf.SetLocation({ 0.0f, 0.0f, 0.0f });
-						xf.SetScale({ 100.0f, 1.0f, 100.0f });
-						auto& water = created.AddComponent<WaterBodyComponent>();
-						water.Type = WaterBodyComponent::WaterType::Ocean;
-						water.WaveSteepness = 0.5f;
-						water.WaveLength = 25.0f;
-						water.WaveSpeed = 3.0f;
-						water.WaterColor = glm::vec3(0.1f, 0.35f, 0.65f);
-						water.EnableBuoyancy = 1;
-					}) && created.IsValid())
-				{
-					host.SetSelectedEntity(created);
-					host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Ocean Water"));
-					host.MarkDocumentDirty();
-				}
-				ctx.CloseAllPopups();
-			}
-			if (MenuItem(ctx, Wui::HashId("hierarchy.createweather"), nextBlankItem(), Wui::Tr("panel.hierarchy.create_weather", "Create Environment > Weather Controller ").c_str(), true, theme))
-			{
-				Entity created;
-				if (scene->DeferStructuralChange([&created](Scene& s)
-					{
-						created = Entity::CreateEntity(&s, "Weather Controller");
-						created.AddComponent<TransformComponent>();
-						auto& weather = created.AddComponent<WeatherSystemComponent>();
-						weather.CurrentWeather = WeatherSystemComponent::WeatherType::Clear;
-						weather.WindSpeed = 8.0f;
-					}) && created.IsValid())
-				{
-					host.SetSelectedEntity(created);
-					host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Weather Controller"));
-					host.MarkDocumentDirty();
-				}
-				ctx.CloseAllPopups();
-			}
-			if (MenuItem(ctx, Wui::HashId("hierarchy.createweathervol"), nextBlankItem(), Wui::Tr("panel.hierarchy.create_weather_volume", "Create Environment > Weather Volume ").c_str(), true, theme))
-			{
-				Entity created;
-				if (scene->DeferStructuralChange([&created](Scene& s)
-					{
-						created = Entity::CreateEntity(&s, "Weather Volume (Rain)");
-						auto& tc = created.AddComponent<TransformComponent>();
-						tc.Location = glm::vec3(0.0f, 10.0f, 0.0f);
-						auto& vol = created.AddComponent<WeatherVolumeComponent>();
-						vol.Extents = glm::vec3(120.0f, 60.0f, 120.0f);
-						vol.BlendDistance = 30.0f;
-						vol.TargetWeather = WeatherSystemComponent::WeatherType::Rain;
-					}) && created.IsValid())
-				{
-					host.SetSelectedEntity(created);
-					host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Weather Volume"));
-					host.MarkDocumentDirty();
-				}
-				ctx.CloseAllPopups();
-			}
-			if (MenuItem(ctx, Wui::HashId("hierarchy.creategiprobe_child"), nextBlankItem(), Wui::Tr("panel.hierarchy.create_gi_probe_volume", "Create Lighting > GI Probe Volume ").c_str(), true, theme))
-			{
-				Entity created;
-				if (scene->DeferStructuralChange([&created](Scene& targetScene)
-					{
-						created = Entity::CreateEntity(&targetScene, "GI Probe Volume");
-						auto& tc = created.AddComponent<TransformComponent>();
-						tc.Location = glm::vec3(0.0f, 5.0f, 0.0f);
-						auto& probe = created.AddComponent<GIProbeVolumeComponent>();
-						probe.Extents = glm::vec3(20.0f, 10.0f, 20.0f);
-						probe.BlendDistance = 4.0f;
-						probe.BounceIntensity = 1.2f;
-						probe.GridCountX = 4;
-						probe.GridCountY = 2;
-						probe.GridCountZ = 4;
-						probe.Flags = 7;
-					}) && created.IsValid())
-				{
-					host.SetSelectedEntity(created);
-					host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create GI Probe Volume"));
-					host.MarkDocumentDirty();
-				}
-				ctx.CloseAllPopups();
-			}
-			if (MenuItem(ctx, Wui::HashId("hierarchy.createlightingsettings_child"), nextBlankItem(),
-				Wui::Tr("panel.hierarchy.create_lighting_settings", "Create Lighting > Lighting & Post-Process Volume ").c_str(), true, theme))
-			{
-				Entity created;
-				if (scene->DeferStructuralChange([&created](Scene& targetScene)
-					{
-						created = Entity::CreateEntity(&targetScene, "Lighting Settings");
-						auto& tc = created.AddComponent<TransformComponent>();
-						tc.Location = glm::vec3(0.0f, 0.0f, 0.0f);
-						created.AddComponent<LightingSettingsComponent>();
-					}) && created.IsValid())
-				{
-					host.SetSelectedEntity(created);
-					host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Lighting Settings"));
-					host.MarkDocumentDirty();
-				}
-				ctx.CloseAllPopups();
-			}
-			if (MenuItem(ctx, Wui::HashId("hierarchy.createreflectionprobe_child"), nextBlankItem(),
-				Wui::Tr("panel.hierarchy.create_reflection_probe", "Create Lighting > Reflection Probe").c_str(), true, theme))
-			{
-				Entity created;
-				if (scene->DeferStructuralChange([&created](Scene& targetScene)
-					{
-						created = Entity::CreateEntity(&targetScene, "Reflection Probe");
-						auto& tc = created.AddComponent<TransformComponent>();
-						tc.Location = glm::vec3(0.0f, 2.0f, 0.0f);
-						created.AddComponent<ReflectionProbeComponent>();
-					}) && created.IsValid())
-				{
-					host.SetSelectedEntity(created);
-					host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Reflection Probe"));
-					host.MarkDocumentDirty();
-				}
-				ctx.CloseAllPopups();
-			}
-			if (MenuItem(ctx, Wui::HashId("hierarchy.createarealight_child"), nextBlankItem(),
-				Wui::Tr("panel.hierarchy.create_area_light", "Create Lighting > Area Light").c_str(), true, theme))
-			{
-				Entity created;
-				if (scene->DeferStructuralChange([&created](Scene& targetScene)
-					{
-						created = Entity::CreateEntity(&targetScene, "Area Light");
-						auto& tc = created.AddComponent<TransformComponent>();
-						tc.SetLocation(glm::vec3(0.0f, 3.5f, 0.0f));
-						tc.SetRotation(glm::vec3(glm::radians(-35.0f), 0.0f, 0.0f));
-						created.AddComponent<AreaLightComponent>();
-					}) && created.IsValid())
-				{
-					host.SetSelectedEntity(created);
-					host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Area Light"));
-					host.MarkDocumentDirty();
-				}
-				ctx.CloseAllPopups();
-			}
-			if (MenuItem(ctx, Wui::HashId("hierarchy.createspotlight_child"), nextBlankItem(),
-				Wui::Tr("panel.hierarchy.create_spot_light", "Create Lighting > Spot Light 3D").c_str(), true, theme))
-			{
-				Entity created;
-				if (scene->DeferStructuralChange([&created](Scene& targetScene)
-					{
-						created = Entity::CreateEntity(&targetScene, "Spot Light 3D");
-						auto& tc = created.AddComponent<TransformComponent>();
-						tc.SetLocation(glm::vec3(0.0f, 3.5f, 0.0f));
-						tc.SetRotation(glm::vec3(glm::radians(-45.0f), 0.0f, 0.0f));
-						auto& spot = created.AddComponent<SpotLight3DComponent>();
-						spot.Range = 25.0f;
-						spot.InnerConeAngle = 25.0f;
-						spot.OuterConeAngle = 40.0f;
-						spot.Intensity = 2.0f;
-					}) && created.IsValid())
-				{
-					host.SetSelectedEntity(created);
-					host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Spot Light 3D"));
-					host.MarkDocumentDirty();
-				}
-				ctx.CloseAllPopups();
-			}
-			if (MenuItem(ctx, Wui::HashId("hierarchy.createvolumetricfog_child"), nextBlankItem(),
-				Wui::Tr("panel.hierarchy.create_volumetric_fog", "Create Lighting > Volumetric Fog").c_str(), true, theme))
-			{
-				Entity created;
-				if (scene->DeferStructuralChange([&created](Scene& targetScene)
-					{
-						created = Entity::CreateEntity(&targetScene, "Volumetric Fog");
-						auto& tc = created.AddComponent<TransformComponent>();
-						tc.SetLocation(glm::vec3(0.0f, 0.0f, 0.0f));
-						created.AddComponent<VolumetricFogComponent>();
-					}) && created.IsValid())
-				{
-					host.SetSelectedEntity(created);
-					host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Volumetric Fog"));
-					host.MarkDocumentDirty();
-				}
-				ctx.CloseAllPopups();
-			}
-			if (MenuItem(ctx, Wui::HashId("hierarchy.create_physics_vehicle"), nextBlankItem(),
-				Wui::Tr("panel.hierarchy.create_physics_vehicle", "Create Physics > Physics Vehicle").c_str(), true, theme))
-			{
-				Entity created;
-				if (scene->DeferStructuralChange([&created, spawnPos](Scene& targetScene)
-					{
-						created = Entity::CreateEntity(&targetScene, "Physics Vehicle");
-						auto& tc = created.AddComponent<TransformComponent>();
-						tc.SetLocation(spawnPos);
-						auto& rb = created.AddComponent<RigidBody3DComponent>();
-						rb.Type = RigidBody3DComponent::MotionType::Dynamic;
-						rb.Mass = 1200.0f;
-						auto& box = created.AddComponent<BoxCollider3DComponent>();
-						tc.Scale = glm::vec3(1.8f, 0.9f, 4.2f);
-						box.HalfExtents = glm::vec3(0.5f, 0.5f, 0.5f);
-						auto& mr = created.AddComponent<MeshRendererComponent>();
-						mr.Primitive = MeshRendererComponent::PrimitiveShape::Cube;
-						mr.Color = glm::vec4(0.22f, 0.55f, 0.85f, 1.0f);
-						created.AddComponent<VehicleComponent>();
-					}) && created.IsValid())
-				{
-					host.SetSelectedEntity(created);
-					host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Physics Vehicle"));
-					host.MarkDocumentDirty();
-				}
-				ctx.CloseAllPopups();
-			}
-			if (MenuItem(ctx, Wui::HashId("hierarchy.create_physics_ragdoll"), nextBlankItem(),
-				Wui::Tr("panel.hierarchy.create_physics_ragdoll", "Create Physics > Physics Ragdoll").c_str(), true, theme))
-			{
-				Entity created;
-				if (scene->DeferStructuralChange([&created, spawnPos](Scene& targetScene)
-					{
-						created = Entity::CreateEntity(&targetScene, "Physics Ragdoll");
-						auto& tc = created.AddComponent<TransformComponent>();
-						tc.SetLocation(spawnPos);
-						created.AddComponent<RagdollComponent>();
-					}) && created.IsValid())
-				{
-					host.SetSelectedEntity(created);
-					host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Physics Ragdoll"));
-					host.MarkDocumentDirty();
-				}
-				ctx.CloseAllPopups();
-			}
-			if (MenuItem(ctx, Wui::HashId("hierarchy.create_buoyant_body"), nextBlankItem(),
-				Wui::Tr("panel.hierarchy.create_buoyant_body", "Create Physics > Buoyant RigidBody").c_str(), true, theme))
-			{
-				Entity created;
-				if (scene->DeferStructuralChange([&created, spawnPos](Scene& targetScene)
-					{
-						created = Entity::CreateEntity(&targetScene, "Buoyant RigidBody");
-						auto& tc = created.AddComponent<TransformComponent>();
-						tc.SetLocation(spawnPos);
-						auto& rb = created.AddComponent<RigidBody3DComponent>();
-						rb.Type = RigidBody3DComponent::MotionType::Dynamic;
-						rb.Mass = 25.0f;
-						created.AddComponent<BoxCollider3DComponent>();
-						auto& mr = created.AddComponent<MeshRendererComponent>();
-						mr.Primitive = MeshRendererComponent::PrimitiveShape::Cube;
-						mr.Color = glm::vec4(0.18f, 0.75f, 0.85f, 1.0f);
-						created.AddComponent<BuoyancyComponent>();
-					}) && created.IsValid())
-				{
-					host.SetSelectedEntity(created);
-					host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Buoyant RigidBody"));
-					host.MarkDocumentDirty();
-				}
-				ctx.CloseAllPopups();
-			}
-			if (MenuItem(ctx, Wui::HashId("hierarchy.create_soft_body"), nextBlankItem(),
-				Wui::Tr("panel.hierarchy.create_soft_body", "Create Physics > XPBD Soft Body").c_str(), true, theme))
-			{
-				Entity created;
-				if (scene->DeferStructuralChange([&created, spawnPos](Scene& targetScene)
-					{
-						created = Entity::CreateEntity(&targetScene, "XPBD Soft Body");
-						auto& tc = created.AddComponent<TransformComponent>();
-						tc.SetLocation(spawnPos);
-						created.AddComponent<SoftBodyComponent>();
-					}) && created.IsValid())
-				{
-					host.SetSelectedEntity(created);
-					host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create XPBD Soft Body"));
-					host.MarkDocumentDirty();
-				}
-				ctx.CloseAllPopups();
-			}
-			if (MenuItem(ctx, Wui::HashId("hierarchy.create_destructible_body"), nextBlankItem(),
-				Wui::Tr("panel.hierarchy.create_destructible_body", "Create Physics > Destructible Body").c_str(), true, theme))
-			{
-				Entity created;
-				if (scene->DeferStructuralChange([&created, spawnPos](Scene& targetScene)
-					{
-						created = Entity::CreateEntity(&targetScene, "Destructible Body");
-						auto& tc = created.AddComponent<TransformComponent>();
-						tc.SetLocation(spawnPos);
-						auto& rb = created.AddComponent<RigidBody3DComponent>();
-						rb.Type = RigidBody3DComponent::MotionType::Dynamic;
-						rb.Mass = 15.0f;
-						created.AddComponent<BoxCollider3DComponent>();
-						auto& mr = created.AddComponent<MeshRendererComponent>();
-						mr.Primitive = MeshRendererComponent::PrimitiveShape::Cube;
-						mr.Color = glm::vec4(0.85f, 0.35f, 0.25f, 1.0f);
-						created.AddComponent<DestructibleComponent>();
-					}) && created.IsValid())
-				{
-					host.SetSelectedEntity(created);
-					host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Destructible Body"));
-					host.MarkDocumentDirty();
-				}
-				ctx.CloseAllPopups();
-			}
-			if (MenuItem(ctx, Wui::HashId("hierarchy.createpcg"), nextBlankItem(), "Create PCG Biome Entity ", true, theme))
-			{
-				const auto gizmoCam = host.GetGizmoCamera();
-				const float dist = (gizmoCam.Distance > 0.1f && gizmoCam.Distance < 50.0f) ? gizmoCam.Distance * 0.5f : 3.0f;
-				const glm::vec3 spawnPos = gizmoCam.Position + gizmoCam.Forward * dist;
-				Entity created;
-				if (scene->DeferStructuralChange([&created, spawnPos](Scene& s)
-					{
-						created = Entity::CreateEntity(&s, "PCG Biome Generator");
-						auto& tc = created.AddComponent<TransformComponent>();
-						tc.Location = spawnPos;
-						auto& pcg = created.AddComponent<BiomePCGComponent>();
-						pcg.BoundsRadius = 50.0f;
-						pcg.BoundsHeight = 40.0f;
-						pcg.DensityMultiplier = 1.0f;
-						pcg.ClearanceMargin = 0.0f;
-						pcg.Seed = 1337;
-						pcg.GenerateOnPlay = 1;
-						pcg.AutoDeformTerrain = 0;
-						pcg.LivePreview = 1;
-					}) && created.IsValid())
-				{
-					host.SetSelectedEntity(created);
-					host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create PCG Biome Entity"));
-					host.OpenPcgEditor();
-					host.MarkDocumentDirty();
-				}
-				ctx.CloseAllPopups();
-			}
-
-			if (MenuItem(ctx, Wui::HashId("hierarchy.create_ai_agent_blank"), nextBlankItem(), "Create AI Agent ", true, theme))
-			{
-				const auto gizmoCam = host.GetGizmoCamera();
-				const float dist = (gizmoCam.Distance > 0.1f && gizmoCam.Distance < 50.0f) ? gizmoCam.Distance * 0.5f : 3.0f;
-				const glm::vec3 spawnPos = gizmoCam.Position + gizmoCam.Forward * dist;
-				Entity created;
-				if (scene->DeferStructuralChange([&created, spawnPos](Scene& s)
-					{
-						created = Entity::CreateEntity(&s, "AI Agent (BT Controller)");
-						auto& tc = created.AddComponent<TransformComponent>();
-						tc.Location = spawnPos;
-						auto& nav = created.AddComponent<NavMeshAgentComponent>();
-						nav.Speed = 3.5f;
-						nav.AgentRadius = 0.35f;
-						nav.AgentHeight = 1.8f;
-						auto& bt = created.AddComponent<BehaviorTreeComponent>();
-						bt.TreeAssetId = 1;
-						bt.Enabled = 1;
-					}) && created.IsValid())
-				{
-					host.SetSelectedEntity(created);
-					host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create AI Agent"));
-					host.MarkDocumentDirty();
-				}
-				ctx.CloseAllPopups();
-			}
-			if (MenuItem(ctx, Wui::HashId("hierarchy.createfoliage"), nextBlankItem(), "Create Foliage Interaction Entity ", true, theme))
-			{
-				const auto gizmoCam = host.GetGizmoCamera();
-				const float dist = (gizmoCam.Distance > 0.1f && gizmoCam.Distance < 50.0f) ? gizmoCam.Distance * 0.5f : 3.0f;
-				const glm::vec3 spawnPos = gizmoCam.Position + gizmoCam.Forward * dist;
-				Entity created;
-				if (scene->DeferStructuralChange([&created, spawnPos](Scene& s)
-					{
-						created = Entity::CreateEntity(&s, "Foliage Interaction Entity");
-						auto& tc = created.AddComponent<TransformComponent>();
-						tc.Location = spawnPos;
-						auto& fol = created.AddComponent<FoliageInteractionComponent>();
-						fol.PushRadius = 1.5f;
-						fol.PushStrength = 1.0f;
-						fol.RecoverySpeed = 3.0f;
-						fol.LeaveTracks = 1;
-					}) && created.IsValid())
-				{
-					host.SetSelectedEntity(created);
-					host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Foliage Interaction Entity"));
-					host.MarkDocumentDirty();
-				}
-				ctx.CloseAllPopups();
-			}
-			if (MenuItem(ctx, Wui::HashId("hierarchy.duplicatesel"), nextBlankItem(), "Duplicate Selected", hasSelection, theme))
-			{
-				if (hasSelection)
-				{
+				blankEntries.push_back({ HierarchyMenuEntry::Kind::Separator });
+				blankEntries.push_back({ HierarchyMenuEntry::Kind::Action, Wui::HashId("hierarchy.duplicatesel"), "Duplicate Selected", "", [&] {
 					host.DuplicateSelectedEntity();
 					host.MarkDocumentDirty();
-				}
-				ctx.CloseAllPopups();
-			}
-			if (MenuItem(ctx, Wui::HashId("hierarchy.deletesel"), nextBlankItem(), "Delete Selected", hasSelection, theme))
-			{
-				if (hasSelection)
-				{
+				} });
+				blankEntries.push_back({ HierarchyMenuEntry::Kind::Action, Wui::HashId("hierarchy.deletesel"), "Delete Selected", "", [&] {
 					Entity toDelete = host.GetSelectedEntity();
 					if (toDelete.IsValid() && toDelete.GetScene() == scene.get())
 					{
@@ -1806,15 +1492,18 @@ namespace World
 						host.SetSelectedEntity({});
 						host.MarkDocumentDirty();
 					}
-				}
-				ctx.CloseAllPopups();
+				} });
 			}
-			if (ctx.IsKeyPressed(KeyCodes::Escape))
-				ctx.ClosePopup(blankPopup);
-			Wui::EndContextMenu(ctx, blankPopup, panel, theme);
-			}
+
+			renderHierarchyMenu(blankPopup, m_BlankMenuPos, blankEntries, nullptr);
 		}
 
+		if (!ctx.IsPopupOpen(popup) && !ctx.IsPopupOpen(blankPopup))
+		{
+			m_ActiveSubmenuKey.clear();
+			m_ActiveSubmenuParentRow = {};
+			m_SubmenuPanel = {};
+		}
 		if (m_PrefabConfirm != PrefabConfirmAction::None)
 			DrawPrefabConfirm(ctx, host);
 

@@ -57,5 +57,8 @@ namespace World
 		void DrawPrefabConfirm(Wui::WuiContext& ctx, PanelHost& host);
 		glm::vec2 m_MenuPos {};
 		glm::vec2 m_BlankMenuPos {};
+		std::string m_ActiveSubmenuKey;
+		Wui::WuiRect m_ActiveSubmenuParentRow {};
+		Wui::WuiRect m_SubmenuPanel {};
 	};
 }
