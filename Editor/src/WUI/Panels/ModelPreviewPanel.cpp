@@ -22,6 +22,7 @@ namespace
 #include "World/Renderer/AnimationSystem.h"
 #include "World/Renderer/AssetHotReload.h"
 #include "World/Asset/GltfImporter.h"
+#include "World/Asset/ObjImporter.h"
 #include "World/Asset/WSkeletonIO.h"
 #include "World/Asset/WAnimationClipIO.h"
 #include "World/Core/KeyCodes.h"
@@ -644,7 +645,7 @@ namespace World
 		if (!m_SourceExists)
 		{
 			const std::string text = Wui::Tr("panel.model.reimport.source_missing",
-				"Reimport failed: source file not found (same name .gltf/.glb next to ")
+				"Reimport failed: source file not found (same name .gltf/.glb/.obj next to ")
 				+ m_LogicalPath + ")";
 			if (message) *message = text;
 			m_Status = text;
@@ -656,8 +657,11 @@ namespace World
 			: (World::Paths::AssetRoot() / m_SourceLogical);
 		Asset::GltfImportResult imported;
 		std::string error;
-		if (!Asset::GltfImporter::ImportFileWithSettings(source.string(),
-			World::Paths::AssetRoot().string(), m_Settings, &imported, &error))
+		const bool isObj = source.extension() == ".obj" || source.extension() == ".OBJ";
+		const bool importOk = isObj
+			? Asset::ObjImporter::ImportFile(source.string(), World::Paths::AssetRoot().string(), m_Settings, &imported, &error)
+			: Asset::GltfImporter::ImportFileWithSettings(source.string(), World::Paths::AssetRoot().string(), m_Settings, &imported, &error);
+		if (!importOk)
 		{
 			const std::string text = Wui::Tr("panel.model.reimport.failed", "Reimport failed: ")
 				+ (error.empty() ? Wui::Tr("panel.model.reimport.unknown_error", "unknown error") : error);

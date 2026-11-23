@@ -60,6 +60,7 @@ namespace World
 			case AssetCategory::Shader:   return theme.Accent;
 			case AssetCategory::UI:       return theme.Accent;
 			case AssetCategory::VFX:      return theme.Warning;
+			case AssetCategory::Sequence: return theme.Accent;
 			default:                      return theme.TextMuted;
 			}
 		}
@@ -79,6 +80,7 @@ namespace World
 			case AssetCategory::Shader:   return "SHADER";
 			case AssetCategory::UI:       return "UI";
 			case AssetCategory::VFX:      return "VFX";
+			case AssetCategory::Sequence: return "SEQ";
 			default:                      return "MISC";
 			}
 		}

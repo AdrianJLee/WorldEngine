@@ -1,0 +1,13 @@
+# WorldEngine material asset (D3). Colors are in sRGB space.
+FormatVersion: 3
+AssetId: 0x61A0F10126750011
+Name: "Character Subsurface Skin"
+BaseColor: [0.92, 0.78, 0.70, 1]
+Metallic: 0.02
+Roughness: 0.42
+Emissive: [0, 0, 0]
+Subsurface: 0.85
+SubsurfaceColor: [0.95, 0.42, 0.32]
+ShadingModel: SubsurfaceSkin
+BlendMode: Opaque
+DoubleSided: false

@@ -1,0 +1,16 @@
+Id: ModelAnimationShowcase
+Name: 3D Model & AAA Animation Pipeline Showcase
+GridCellSize: 64
+DataLayers:
+  - Mask: 1
+    Name: Architecture_And_Stage
+    DefaultActive: true
+  - Mask: 2
+    Name: Animated_Character_And_Sockets
+    DefaultActive: true
+  - Mask: 4
+    Name: AAA_Character_BSDF_Gallery
+    DefaultActive: true
+  - Mask: 8
+    Name: Cinematic_Lighting_And_Sequencer
+    DefaultActive: true

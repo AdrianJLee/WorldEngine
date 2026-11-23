@@ -620,6 +620,7 @@ float PropertiesPanel::DrawSchemaFields(Wui::WuiContext& ctx, Wui::WuiId base, c
 						else if (assetType == "Scene" || assetType == "Level") cat = AssetCategory::Level;
 						else if (assetType == "Curve") cat = AssetCategory::Curve;
 						else if (assetType == "VFX") cat = AssetCategory::VFX;
+						else if (assetType == "Sequence" || assetType == "LevelSequence") cat = AssetCategory::Sequence;
 
 						const bool hasVisualThumb = (cat == AssetCategory::Material || cat == AssetCategory::Mesh || cat == AssetCategory::Texture || cat == AssetCategory::Prefab);
 						const float thumbSize = hasVisualThumb ? ctrl.H : 0.0f;

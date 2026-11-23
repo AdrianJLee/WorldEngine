@@ -215,6 +215,7 @@ EditorShell::EditorShell(EditorLayer& editor, bool launcherMode) : m_Editor(edit
 		m_PanelRegistry.emplace("scripts", std::make_unique<ScriptsPanel>());
 		m_PanelRegistry.emplace("ui_designer", std::make_unique<UiDesignerPanel>());
 		m_PanelRegistry.emplace("physics_material_editor", std::make_unique<PhysicsMaterialEditorPanel>());
+		m_PanelRegistry.emplace("sequencer_panel", std::make_unique<SequencerPanel>());
 		m_PanelRegistry.emplace("sound_event_editor", std::make_unique<SoundEventEditorPanel>());
 m_PanelRegistry.emplace("curve_editor", std::make_unique<CurveEditorPanel>());
 m_PanelRegistry.emplace("animgraph", std::make_unique<AnimGraphPanel>());
@@ -1324,6 +1325,7 @@ std::string EditorShell::PanelTitle(const std::string& id) const{
 			{ "plugins",         { "panel.plugins.title", "Plugins" } },
 			{ "texture_settings", { "panel.texture_settings", "Texture Settings" } },
 			{ "physics_material_editor", { "panel.physics_material_editor", "Physics Material Editor" } },
+			{ "sequencer_panel", { "panel.sequencer", "Sequencer 时序动画编辑器" } },
 			{ "sound_event_editor", { "panel.sound_event_editor", "Sound Event Editor" } },
 			{ "curve_editor",    { "panel.curve_editor", "Curve Editor" } },
 			{ "animgraph",       { "panel.animgraph", "Animation Graph" } },

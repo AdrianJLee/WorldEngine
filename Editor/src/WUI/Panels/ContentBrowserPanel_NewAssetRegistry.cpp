@@ -3,6 +3,7 @@
 
 #include "World/Math/Curve/CubicBezierCurve.h"
 #include "World/Animation/AnimGraph.h"
+#include "World/Animation/Sequencer.h"
 #include "World/Asset/WAnimationClipIO.h"
 #include "World/Asset/WSkeletonIO.h"
 #include "World/Physics/PhysicsMaterial.h"
@@ -234,6 +235,27 @@ void ContentBrowserPanel::RegisterDefaultAssetTypes(){
 				NotifyAssetWritten(target);
 				SelectCreated(target, "new-clip");
 				m_Host.OpenModelPreview(target.string());
+				return true;
+			});
+				add("sequence", "Level Sequence", ".wseq", 33, false,
+			[this](const std::filesystem::path& dir, std::string* error)
+			{
+				const std::filesystem::path target = MakeUniqueAssetPath(dir, "new_sequence", ".wseq");
+				SequenceAssetData data;
+				data.Identity = GenerateAssetId();
+				data.Name = target.stem().string();
+				data.Duration = 5.0f;
+				data.FrameRate = 30.0f;
+				data.Loop = true;
+
+				std::string saveErr;
+				if (!SequenceIO::WriteFile(target.string(), data, &saveErr))
+				{
+					if (error) *error = "could not write " + target.string() + ": " + saveErr;
+					return false;
+				}
+				NotifyAssetWritten(target);
+				SelectCreated(target, "new-sequence");
 				return true;
 			});
 		add("skeleton", "Skeleton", ".wskeleton", 32, false,

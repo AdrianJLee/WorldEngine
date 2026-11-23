@@ -36,6 +36,7 @@ namespace World
 		Skeleton,
 		AnimationClip,
 		Folder,
+		Sequence,
 		Texture = TextureSource,
 	};
 
@@ -105,6 +106,8 @@ namespace World
 			return { EditorAssetKind::Curve, "Curve", "asset.file.curve" };
 		if (extension == ".wphysmat")
 			return { EditorAssetKind::PhysicsMaterial, "Physics Material", "asset.file.physics_material" };
+		if (extension == ".wseq")
+			return { EditorAssetKind::Sequence, "Level Sequence", "asset.file.sequence" };
 		if (extension == ".wanimgraph")
 			return { EditorAssetKind::AnimGraph, "Animation Graph", "asset.file.animgraph" };
 		if (extension == ".wskeleton")

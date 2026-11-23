@@ -2,6 +2,7 @@
 
 #include "wldpch.h"
 #include "World/Asset/GltfImporter.h"
+#include "World/Asset/ObjImporter.h"
 
 #include "World/Asset/ModelImportSettings.h"
 #include "World/Asset/WModelIO.h"
@@ -1727,6 +1728,13 @@ namespace World::Asset
 	bool ImportFile(const std::filesystem::path& sourcePath, const std::filesystem::path& outputRoot,
 		GltfImportResult* result, std::string* error, const std::string& destinationLogicalDir)
 	{
+		const std::string ext = sourcePath.extension().string();
+		if (ext == ".obj" || ext == ".OBJ")
+		{
+			std::string warning;
+			const ModelImportSettings settings = ModelImportSettings::ResolveForImport("", &warning);
+			return ObjImporter::ImportFile(sourcePath.string(), outputRoot.string(), settings, result, error, destinationLogicalDir);
+		}
 		return GltfImporter::ImportFile(sourcePath.string(), outputRoot.string(), result, error,
 			destinationLogicalDir);
 	}

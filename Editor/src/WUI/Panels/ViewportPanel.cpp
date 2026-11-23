@@ -3438,6 +3438,33 @@ namespace World
 								drew = true;
 							}
 						}
+						if (const auto* sb = registry.try_get<SpringBoneComponent>(handle))
+						{
+							if (sb->Enabled != 0)
+							{
+								const float colRad = std::max(0.04f, sb->ColliderRadius);
+								const Wui::WuiColor sbCol { 0.98f, 0.45f, 0.85f, isSelected ? 0.95f : 0.60f };
+								const float chainLen = 0.30f * static_cast<float>(std::max<uint8_t>(static_cast<uint8_t>(1), sb->ChainDepth));
+								const glm::vec3 boneEndLocal(0.0f, -chainLen, 0.0f);
+								PushOccludedWorldSegmentLocal(world, glm::vec3(0.0f), boneEndLocal, sbCol, thickness * 1.5f, handle);
+								constexpr int kSteps = 12;
+								constexpr float pi2 = 6.2831853f;
+								for (int s = 0; s < kSteps; ++s)
+								{
+									const float a0 = (static_cast<float>(s) / static_cast<float>(kSteps)) * pi2;
+									const float a1 = (static_cast<float>(s + 1) / static_cast<float>(kSteps)) * pi2;
+									PushOccludedWorldSegmentLocal(world,
+										boneEndLocal + glm::vec3(std::cos(a0) * colRad, std::sin(a0) * colRad, 0.0f),
+										boneEndLocal + glm::vec3(std::cos(a1) * colRad, std::sin(a1) * colRad, 0.0f),
+										sbCol, thickness, handle);
+									PushOccludedWorldSegmentLocal(world,
+										boneEndLocal + glm::vec3(std::cos(a0) * colRad, 0.0f, std::sin(a0) * colRad),
+										boneEndLocal + glm::vec3(std::cos(a1) * colRad, 0.0f, std::sin(a1) * colRad),
+										sbCol, thickness, handle);
+								}
+								drew = true;
+							}
+						}
 						if (const auto* rag = registry.try_get<RagdollComponent>(handle))
 						{
 							const Wui::WuiColor ragColor { 1.0f, 0.65f, 0.20f, isSelected ? 0.95f : 0.60f };

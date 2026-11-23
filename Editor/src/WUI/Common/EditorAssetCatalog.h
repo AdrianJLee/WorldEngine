@@ -23,6 +23,7 @@ namespace World
 			if (assetType == "Tilemap" || assetType == "TileMap") return EditorAssetKind::Tilemap;
 			if (assetType == "RuleTile" || assetType == "Rule" || assetType == "AutoTile" || assetType == "Rule Tile") return EditorAssetKind::RuleTile;
 			if (assetType == "Curve" || assetType == "BezierCurve") return EditorAssetKind::Curve;
+			if (assetType == "Sequence" || assetType == "LevelSequence" || assetType == "Level Sequence" || assetType == "WSequence") return EditorAssetKind::Sequence;
 			if (assetType == "AnimGraph" || assetType == "AnimationGraph" || assetType == "Animation Graph")
 				return EditorAssetKind::AnimGraph;
 			if (assetType == "Skeleton" || assetType == "WSkeleton") return EditorAssetKind::Skeleton;
@@ -82,6 +83,7 @@ namespace World
 				case EditorAssetKind::Tilemap: return LowerExtension(path) == ".wtilemap";
 				case EditorAssetKind::RuleTile: return LowerExtension(path) == ".wruletile";
 				case EditorAssetKind::Curve: return LowerExtension(path) == ".wcurve";
+				case EditorAssetKind::Sequence: return LowerExtension(path) == ".wseq";
 				case EditorAssetKind::AnimGraph: return LowerExtension(path) == ".wanimgraph";
 				case EditorAssetKind::Skeleton: return LowerExtension(path) == ".wskeleton";
 				case EditorAssetKind::AnimationClip: return LowerExtension(path) == ".wclip";

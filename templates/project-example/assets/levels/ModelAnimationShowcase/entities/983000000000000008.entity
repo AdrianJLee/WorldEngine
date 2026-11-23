@@ -1,0 +1,19 @@
+ChunkID: 0
+Entity:
+  World::UUIDComponent:
+    ID:
+      m_UUID: 983000000000000008
+  World::TagComponent:
+    Tag: "BSDF Subsurface Skin Sphere"
+  World::TransformComponent:
+    Location: [-4.2, 1.6, 0.8]
+    Rotation: [0, 0, 0, 1]
+    Scale: [0.8, 0.8, 0.8]
+  World::MeshRendererComponent:
+    Primitive: 1
+    MeshIndex: 0
+    Color: [1, 1, 1, 1]
+    Mesh: "engine/models/primitives/sphere.wmodel"
+    Material: "materials/char_skin_subsurface.wmat"
+  World::LevelEntityComponent:
+    DataLayerMask: 4

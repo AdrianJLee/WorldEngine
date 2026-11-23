@@ -526,7 +526,7 @@ bool EditorLayer::ImportModelFile(const std::string& sourcePath, std::string* me
 
 void EditorLayer::ImportModelDialog(){
 		std::string path = FileDialogs::OpenFile(
-			"glTF Model (*.gltf;*.glb)\0*.gltf;*.glb\0All Files (*.*)\0*.*\0");
+			"3D Models (*.gltf;*.glb;*.obj)\0*.gltf;*.glb;*.obj\0glTF Model (*.gltf;*.glb)\0*.gltf;*.glb\0Wavefront OBJ (*.obj)\0*.obj\0All Files (*.*)\0*.*\0");
 		if (path.empty())
 			return;
 		m_Shell.RequestImportDestination(path);

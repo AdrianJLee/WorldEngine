@@ -1,0 +1,27 @@
+ChunkID: 0
+Entity:
+  World::UUIDComponent:
+    ID:
+      m_UUID: 983000000000000019
+  World::TagComponent:
+    Tag: "Cinematic Volumetric Fog"
+  World::TransformComponent:
+    Location: [0, 2.0, 0]
+    Rotation: [0, 0, 0, 1]
+    Scale: [1, 1, 1]
+  World::VolumetricFogComponent:
+    ScatteringColor: [0.95, 0.92, 0.88]
+    Density: 0.006
+    EmissiveAmbient: [0.04, 0.06, 0.09]
+    HeightFalloff: 0.25
+    BaseHeight: 0.0
+    Anisotropy: 0.75
+    SunShaftIntensity: 1.5
+    LocalLightScattering: 1.6
+    StartDistance: 1.0
+    MaxDistance: 45.0
+    ExtinctionScale: 0.8
+    RaySteps: 32
+    Flags: 15
+  World::LevelEntityComponent:
+    DataLayerMask: 8

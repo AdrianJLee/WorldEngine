@@ -1402,9 +1402,9 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 		// 4. Assets & Packaging Submenu
 		{
 			std::vector<MenuEntry> assetSubs;
-			assetSubs.push_back({ Wui::Tr("menu.file.import", "Import glTF..."), false,
+			assetSubs.push_back({ Wui::Tr("menu.file.import", "Import 3D Model (glTF / OBJ)..."), false,
 				[this] { m_Editor.ImportModelDialog(); }, false,
-				Wui::Tr("menu.file.import.tooltip", "Import glTF 2D/3D model assets into the project."),
+				Wui::Tr("menu.file.import.tooltip", "Import glTF / Wavefront OBJ 3D model assets into the project."),
 				Wui::HashId("menu.file.import") });
 
 			assetSubs.push_back({ Wui::Tr("menu.file.cooking", "Cooking & Packaging"), false,
@@ -1566,7 +1566,7 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 				worldSubs.push_back(makePanelEntry(pid));
 
 		const std::vector<std::string> kLogicPanels = {
-			"animgraph", "behaviortree", "curve_editor", "scripts", "input"
+			"animgraph", "behaviortree", "sequencer_panel", "curve_editor", "scripts", "input"
 		};
 		std::vector<MenuEntry> logicSubs;
 		for (const auto& pid : kLogicPanels)

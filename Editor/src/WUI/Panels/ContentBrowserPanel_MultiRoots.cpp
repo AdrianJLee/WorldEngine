@@ -486,6 +486,13 @@ void ContentBrowserPanel::OpenItem(const std::filesystem::path& path){
 					"Animation Graph is not available in this editor session."));
 			}
 		}
+		else if (LowerExtension(path) == ".wseq")
+		{
+			m_Host.OpenSequencer(logical);
+			WLD_CORE_INFO("[sequencer] editor opened: {0}", logical);
+			if (m_Ctx)
+				m_Ctx->RecordOp("browser", "open-sequencer", path.filename().generic_string(), logical);
+		}
 		else if (LowerExtension(path) == ".wcurve")
 		{
 			m_Host.OpenCurveEditor(logical);

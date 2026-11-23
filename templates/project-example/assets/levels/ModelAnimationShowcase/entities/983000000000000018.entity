@@ -1,0 +1,18 @@
+ChunkID: 0
+Entity:
+  World::UUIDComponent:
+    ID:
+      m_UUID: 983000000000000018
+  World::TagComponent:
+    Tag: "Showcase Ambient Sun"
+  World::TransformComponent:
+    Location: [0, 10, 0]
+    Rotation: [-0.65, 0.25, -0.22, 0.68]
+    Scale: [1, 1, 1]
+  World::DirectionalLightComponent:
+    Color: [1.0, 0.96, 0.90]
+    Intensity: 2.5
+    CastShadow: 1
+    Cascades: 4
+  World::LevelEntityComponent:
+    DataLayerMask: 8

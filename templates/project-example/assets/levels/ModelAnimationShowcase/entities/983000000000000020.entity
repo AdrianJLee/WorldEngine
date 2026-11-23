@@ -1,0 +1,24 @@
+ChunkID: 0
+Entity:
+  World::UUIDComponent:
+    ID:
+      m_UUID: 983000000000000020
+  World::TagComponent:
+    Tag: "Showcase Cinematic Camera"
+  World::TransformComponent:
+    Location: [0, 1.7, 4.6]
+    Rotation: [-0.08, 0, 0, 0.996]
+    Scale: [1, 1, 1]
+  World::CameraComponent:
+    Camera:
+      m_ProjectionType: 0
+      m_PerspectiveFOV: 45.0
+      m_PerspectiveNear: 0.1
+      m_PerspectiveFar: 200.0
+      m_OrthographicSize: 10.0
+      m_OrthographicNear: -1.0
+      m_OrthographicFar: 1.0
+    Primary: 1
+    FixedAspectRatio: 0
+  World::LevelEntityComponent:
+    DataLayerMask: 8

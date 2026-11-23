@@ -31,6 +31,7 @@
 #include "WUI/Panels/FoliagePanel.h"
 #include "WUI/Panels/NavMeshPanel.h"
 #include "WUI/Panels/PhysicsPainterPanel.h"
+#include "WUI/Panels/SequencerPanel.h"
 #include "World/WUI/WuiLocalization.h"
 
 #include <algorithm>
@@ -111,6 +112,7 @@ void RegisterAttachNode(const std::string& panel, const Wui::WuiRect& rect, cons
 			{ "plugins",         EditorShell::PanelForm::Independent, { 200.0f, 120.0f, 760.0f, 500.0f } },
 			{ "ui_designer",     EditorShell::PanelForm::Independent, { 140.0f, 120.0f, 1000.0f, 640.0f } },
 			{ "physics_material_editor", EditorShell::PanelForm::Independent, { 220.0f, 150.0f, 740.0f, 540.0f } },
+			{ "sequencer_panel", EditorShell::PanelForm::Independent, { 200.0f, 160.0f, 860.0f, 560.0f } },
 			{ "sound_event_editor",     EditorShell::PanelForm::Independent, { 180.0f, 140.0f, 840.0f, 600.0f } },
 			{ "curve_editor",    EditorShell::PanelForm::Independent, { 180.0f, 180.0f, 760.0f, 480.0f } },
 			{ "animgraph",       EditorShell::PanelForm::Independent, { 80.0f, 40.0f, 1120.0f, 680.0f } },

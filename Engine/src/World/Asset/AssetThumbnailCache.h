@@ -22,7 +22,8 @@ namespace World
 		Curve = 8,
 		Shader = 9,
 		UI = 10,
-		VFX = 11
+		VFX = 11,
+		Sequence = 12
 	};
 
 	struct ThumbnailInfo

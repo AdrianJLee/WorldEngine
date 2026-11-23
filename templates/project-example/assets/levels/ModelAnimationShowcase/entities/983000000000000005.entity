@@ -1,0 +1,29 @@
+ChunkID: 0
+Entity:
+  World::UUIDComponent:
+    ID:
+      m_UUID: 983000000000000005
+  World::TagComponent:
+    Tag: "Energy Blade Prop"
+  World::TransformComponent:
+    Location: [0, 0, 0]
+    Rotation: [0, 0, 0, 1]
+    Scale: [0.06, 0.75, 0.06]
+  World::MeshRendererComponent:
+    Primitive: 0
+    MeshIndex: 0
+    Color: [0.2, 0.9, 1.0, 1.0]
+    Mesh: "engine/models/primitives/cube.wmodel"
+    Material: "materials/char_energy_blade.wmat"
+  World::BoneSocketAttachmentComponent:
+    TargetEntityUuid: 983000000000000004
+    SocketOrBoneName: "Hand.R"
+    LocalPositionOffset: [0.04, 0.15, 0.0]
+    LocalRotationEulerDeg: [0, 0, 90]
+    LocalScale: [1, 1, 1]
+    BlendWeight: 1.0
+    Enabled: 1
+    InheritScale: 1
+    AttachedValid: 1
+  World::LevelEntityComponent:
+    DataLayerMask: 2

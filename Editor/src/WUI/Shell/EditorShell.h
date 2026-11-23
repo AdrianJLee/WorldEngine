@@ -142,6 +142,7 @@ namespace World
 		void EnsureRuleTilePanelFromId(const std::string& panelId);
 		RuleTileEditorPanel* FindRuleTilePanel(const std::string& logicalPath);
 		void OpenPhysicsMaterialEditor(const std::string& logicalPath) override;
+		void OpenSequencer(const std::string& logicalPath = "") override;
 		void OpenParticleEditor(const std::string& logicalPath) override;
 		void OpenSoundEventEditor(const std::string& logicalPath = "") override;
 		void OpenCurveEditor(const std::string& logicalPath) override;

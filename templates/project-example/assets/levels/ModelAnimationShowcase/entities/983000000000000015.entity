@@ -1,0 +1,22 @@
+ChunkID: 0
+Entity:
+  World::UUIDComponent:
+    ID:
+      m_UUID: 983000000000000015
+  World::TagComponent:
+    Tag: "Showcase Key SpotLight"
+  World::TransformComponent:
+    Location: [2.5, 4.8, 3.8]
+    Rotation: [-0.45, 0.25, 0.12, 0.85]
+    Scale: [1, 1, 1]
+  World::SpotLight3DComponent:
+    Color: [1.0, 0.94, 0.85]
+    Intensity: 18.0
+    Range: 16.0
+    InnerConeAngleDeg: 28.0
+    OuterConeAngleDeg: 42.0
+    CastShadow: 1
+    VolumetricScattering: 1.5
+    AttenuationRadius: 16.0
+  World::LevelEntityComponent:
+    DataLayerMask: 8

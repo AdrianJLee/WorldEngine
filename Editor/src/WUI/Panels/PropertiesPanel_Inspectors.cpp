@@ -1,3 +1,4 @@
+#include "World/Animation/Sequencer.h"
 #include "World/Foliage/FoliageRenderer.h"
 #include "World/Foliage/Foliage.h"
 #include "World/Command/CommandHistory.h"
@@ -4755,7 +4756,7 @@ static uint32_t s_LODGenEntityId = 0;
 		const float pad = theme.Pad;
 		const float gap = theme.PadSmall;
 		const float rowH = theme.ControlHeight;
-		const float cardH = 116.0f;
+		const float cardH = 152.0f;
 		const Wui::WuiRect cardRect { rect.X + pad, rect.Y + gap, std::max(140.0f, rect.W - pad * 2.0f), cardH };
 
 		char telemetryBuf[160] = {};
@@ -4774,6 +4775,69 @@ static uint32_t s_LODGenEntityId = 0;
 				"Live sequence playhead, total duration, active track count, and playback state."),
 			theme, innerX, innerW, y);
 
+		// Line 1: Primary Action [Open in Sequencer Editor] & [+ Key Pose]
+		const float editBtnW = std::max(80.0f, innerW * 0.65f);
+		const float keyBtnW = std::max(50.0f, innerW - editBtnW - gap);
+		const std::string seqPath = comp.SequenceAsset.HasPath()
+			? StringPool::Get().PathOf(comp.SequenceAsset.Path) : "";
+
+		if (Wui::Button(ctx, Wui::HashId("inspect.seq.openeditor"), { innerX, y, editBtnW, rowH },
+			Wui::Tr("panel.properties.sequencer.open_editor", "Open Sequencer Editor"), theme))
+		{
+			host.OpenSequencer(seqPath);
+		}
+		Wui::Tooltip(ctx, { innerX, y, editBtnW, rowH },
+			"打开时序动画全功能编辑器面板，进行多轨道编辑、打关键帧与镜头编排");
+
+		if (Wui::Button(ctx, Wui::HashId("inspect.seq.keypose"), { innerX + editBtnW + gap, y, keyBtnW, rowH },
+			Wui::Tr("panel.properties.sequencer.key_pose", "+ Key Pose"), theme))
+		{
+			if (!seqPath.empty() && entity.IsValid() && entity.HasComponent<TransformComponent>())
+			{
+				std::filesystem::path phys(seqPath);
+				if (!phys.is_absolute() && !Paths::AssetRoot().empty())
+					phys = Paths::AssetRoot() / phys;
+
+				SequenceAssetData seqData;
+				std::string err;
+				if (SequenceIO::ReadFile(phys.string(), seqData, &err))
+				{
+					const auto& tc = entity.GetComponent<TransformComponent>();
+					const std::string entName = entity.HasComponent<TagComponent>()
+						? StringPool::Get().NameOf(entity.GetComponent<TagComponent>().Tag) : "Entity";
+
+					bool found = false;
+					for (auto& tr : seqData.TransformTracks)
+					{
+						if (tr.TargetEntityName == entName)
+						{
+							tr.Keys.push_back({ comp.CurrentTime, tc.Location,
+								glm::degrees(glm::eulerAngles(tc.Rotation)), tc.Scale });
+							std::sort(tr.Keys.begin(), tr.Keys.end(), [](const auto& a, const auto& b) { return a.Time < b.Time; });
+							found = true;
+							break;
+						}
+					}
+					if (!found)
+					{
+						SeqTransformTrack tr;
+						tr.TargetEntityName = entName;
+						tr.Keys.push_back({ comp.CurrentTime, tc.Location,
+							glm::degrees(glm::eulerAngles(tc.Rotation)), tc.Scale });
+						seqData.TransformTracks.push_back(std::move(tr));
+					}
+					SequenceIO::WriteFile(phys.string(), seqData);
+					comp.ActiveTrackCount = seqData.TotalTrackCount();
+					comp.Duration = seqData.Duration;
+					host.Notify("Keyframe recorded to sequence: " + entName);
+				}
+			}
+		}
+		Wui::Tooltip(ctx, { innerX + editBtnW + gap, y, keyBtnW, rowH },
+			"将当前实体的实时 Transform 空间变换作为新关键帧打入该序列资产并保存");
+		y += rowH + gap;
+
+		// Line 2: Play, Stop, Loop
 		const float bw = std::max(40.0f, (innerW - gap * 2.0f) / 3.0f);
 		if (Wui::Button(ctx, Wui::HashId("inspect.seq.play"), { innerX, y, bw, rowH }, comp.Playing ? "Pause" : "Play", theme))
 		{
@@ -4795,6 +4859,7 @@ static uint32_t s_LODGenEntityId = 0;
 		}
 		y += rowH + gap;
 
+		// Line 3: Scrub Timeline
 		const float maxT = std::max(comp.Duration, 0.1f);
 		float scrubT = comp.CurrentTime;
 		Wui::DragBarFloat(ctx, Wui::HashId("inspect.seq.scrub"), { innerX, y, innerW, rowH }, scrubT, 0.0f, maxT, theme);

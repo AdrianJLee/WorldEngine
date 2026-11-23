@@ -1,0 +1,11 @@
+# WorldEngine material asset (D3). Colors are in sRGB space.
+FormatVersion: 3
+AssetId: 0x61A0F10126750016
+Name: "Showcase White Marble"
+BaseColor: [0.88, 0.89, 0.92, 1]
+Metallic: 0.0
+Roughness: 0.22
+Emissive: [0, 0, 0]
+ShadingModel: DefaultLit
+BlendMode: Opaque
+DoubleSided: false

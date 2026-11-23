@@ -1,6 +1,7 @@
 #include "World/Audio/AudioSystem.h"
 #include "EditorShell_Internal.h"
 #include "WUI/Panels/PhysicsMaterialEditorPanel.h"
+#include "WUI/Panels/SequencerPanel.h"
 #include "WUI/Panels/ParticleEditorPanel.h"
 #include "WUI/Panels/SoundEventEditorPanel.h"
 #include "WUI/Panels/TextureSettingsPanel.h"
@@ -831,6 +832,11 @@ void EditorShell::OpenAsset(const std::string& rawPath)
 		OpenBehaviorTreeEditor(logical);
 		Notify("Opened in the EQS Query Editor: " + logical);
 	}
+	else if (ext == ".wseq")
+	{
+		OpenSequencer(logical);
+		Notify("Opened in the Sequencer: " + logical);
+	}
 	else if (ext == ".wanimgraph")
 	{
 		OpenAnimGraph(logical);
@@ -924,6 +930,17 @@ void EditorShell::OpenPhysicsMaterialEditor(const std::string& logicalPath)
 		PhysicsMaterialEditorPanel::RequestOpenAsset(path);
 	}
 	OpenOrFocusIndependentWindow("physics_material_editor");
+}
+
+void EditorShell::OpenSequencer(const std::string& logicalPath)
+{
+	std::string path = logicalPath;
+	std::replace(path.begin(), path.end(), '\\', '/');
+	if (!path.empty())
+	{
+		SequencerPanel::RequestOpenAsset(path);
+	}
+	OpenOrFocusIndependentWindow("sequencer_panel");
 }
 
 void EditorShell::OpenParticleEditor(const std::string& logicalPath)

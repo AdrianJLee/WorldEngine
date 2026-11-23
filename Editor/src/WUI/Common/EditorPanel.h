@@ -125,6 +125,7 @@ namespace World
 		virtual void OpenTilemapEditor(const std::string& logicalPath) { (void)logicalPath; }
 		virtual void OpenRuleTileEditor(const std::string& logicalPath) { (void)logicalPath; }
 		virtual void OpenPhysicsMaterialEditor(const std::string& logicalPath) { (void)logicalPath; }
+		virtual void OpenSequencer(const std::string& logicalPath) { (void)logicalPath; }
 		virtual void OpenParticleEditor(const std::string& logicalPath) { (void)logicalPath; }
 		virtual void OpenSoundEventEditor(const std::string& logicalPath = "") { (void)logicalPath; }
 		virtual void OpenCurveEditor(const std::string& logicalPath) { (void)logicalPath; }

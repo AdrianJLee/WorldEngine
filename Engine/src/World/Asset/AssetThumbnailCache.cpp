@@ -77,6 +77,11 @@ namespace World
 			return AssetCategory::UI;
 		}
 
+		if (ext == ".wseq")
+		{
+			return AssetCategory::Sequence;
+		}
+
 		if (ext == ".wvfx" || ext == ".wparticle")
 		{
 			return AssetCategory::VFX;

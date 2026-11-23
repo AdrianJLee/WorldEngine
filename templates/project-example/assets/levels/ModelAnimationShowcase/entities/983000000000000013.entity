@@ -1,0 +1,19 @@
+ChunkID: 0
+Entity:
+  World::UUIDComponent:
+    ID:
+      m_UUID: 983000000000000013
+  World::TagComponent:
+    Tag: "Pedestal Tactical Cloth"
+  World::TransformComponent:
+    Location: [4.2, 0.5, 0.8]
+    Rotation: [0, 0, 0, 1]
+    Scale: [1.2, 1.0, 1.2]
+  World::MeshRendererComponent:
+    Primitive: 0
+    MeshIndex: 0
+    Color: [0.2, 0.22, 0.26, 1]
+    Mesh: "engine/models/primitives/cube.wmodel"
+    Material: "materials/showcase_dark_pedestal.wmat"
+  World::LevelEntityComponent:
+    DataLayerMask: 4

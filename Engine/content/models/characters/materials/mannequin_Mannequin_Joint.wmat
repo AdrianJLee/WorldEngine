@@ -8,5 +8,19 @@ Roughness: 0.8
 Emissive: [0, 0, 0]
 AlbedoTexture: ""
 NormalTexture: ""
+MetallicRoughnessTexture: ""
+OcclusionTexture: ""
+EmissiveTexture: ""
+HeightTexture: ""
+OcclusionStrength: 1
+AlphaCutoff: 0.5
+HeightScale: 0
+Subsurface: 0
+SubsurfaceColor: [1, 0.86, 0.72]
+Anisotropy: 0
+Sheen: 0
+ClearCoat: 0
+ClearCoatRoughness: 0.08
+ShadingModel: DefaultLit
 BlendMode: Opaque
 DoubleSided: false

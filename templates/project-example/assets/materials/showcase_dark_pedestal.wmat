@@ -1,0 +1,11 @@
+# WorldEngine material asset (D3). Colors are in sRGB space.
+FormatVersion: 3
+AssetId: 0x61A0F10126750017
+Name: "Showcase Dark Pedestal"
+BaseColor: [0.16, 0.18, 0.22, 1]
+Metallic: 0.85
+Roughness: 0.32
+Emissive: [0, 0, 0]
+ShadingModel: DefaultLit
+BlendMode: Opaque
+DoubleSided: false

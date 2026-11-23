@@ -82,6 +82,36 @@ int main()
 
 
 		const std::filesystem::path tempDir = std::filesystem::temp_directory_path() / "worldengine-level-tests";
+
+		{
+			// Verify ModelAnimationShowcase real project asset on disk
+			const std::filesystem::path showcasePath = "templates/project-example/assets/scenes/ModelAnimationShowcase.wlevel";
+			if (std::filesystem::exists(showcasePath))
+			{
+				std::string error;
+				LevelPackage showcaseLevel;
+				CHECK(showcaseLevel.Load(showcasePath, &error));
+				CHECK(showcaseLevel.GetId() == "ModelAnimationShowcase");
+				CHECK(showcaseLevel.GetDataLayers().size() == 4);
+				CHECK(showcaseLevel.GetEntityCount() == 21);
+
+				// Find Skinned Character and assert components
+				const EntityDescriptor* charEnt = showcaseLevel.FindEntity(983000000000000004ull);
+				CHECK(charEnt != nullptr);
+				CHECK(charEnt->Name == "AAA Skinned Character");
+
+				// Find Bone Socket Weapon
+				const EntityDescriptor* weaponEnt = showcaseLevel.FindEntity(983000000000000005ull);
+				CHECK(weaponEnt != nullptr);
+				CHECK(weaponEnt->Name == "Energy Blade Prop");
+
+				// Find Sequencer
+				const EntityDescriptor* seqEnt = showcaseLevel.FindEntity(983000000000000021ull);
+				CHECK(seqEnt != nullptr);
+				CHECK(seqEnt->Name == "Cinematic Showcase Sequencer");
+			}
+		}
+
 		std::filesystem::remove_all(tempDir);
 		std::filesystem::create_directories(tempDir);
 
@@ -503,6 +533,36 @@ int main()
 			CHECK(legacyLoaded.GetGridCellSize() == 128);
 			CHECK(legacyLoaded.GetPartitionSettings().GridCellSize == 128);
 			CHECK(legacyLoaded.GetPartitionSettings().GridPlane == PartitionGridPlane::HorizontalXZ);
+		}
+
+
+		{
+			// Verify ModelAnimationShowcase real project asset on disk
+			const std::filesystem::path showcasePath = "templates/project-example/assets/scenes/ModelAnimationShowcase.wlevel";
+			if (std::filesystem::exists(showcasePath))
+			{
+				std::string error;
+				LevelPackage showcaseLevel;
+				CHECK(showcaseLevel.Load(showcasePath, &error));
+				CHECK(showcaseLevel.GetId() == "ModelAnimationShowcase");
+				CHECK(showcaseLevel.GetDataLayers().size() == 4);
+				CHECK(showcaseLevel.GetEntityCount() == 21);
+
+				// Find Skinned Character and assert components
+				const EntityDescriptor* charEnt = showcaseLevel.FindEntity(983000000000000004ull);
+				CHECK(charEnt != nullptr);
+				CHECK(charEnt->Name == "AAA Skinned Character");
+
+				// Find Bone Socket Weapon
+				const EntityDescriptor* weaponEnt = showcaseLevel.FindEntity(983000000000000005ull);
+				CHECK(weaponEnt != nullptr);
+				CHECK(weaponEnt->Name == "Energy Blade Prop");
+
+				// Find Sequencer
+				const EntityDescriptor* seqEnt = showcaseLevel.FindEntity(983000000000000021ull);
+				CHECK(seqEnt != nullptr);
+				CHECK(seqEnt->Name == "Cinematic Showcase Sequencer");
+			}
 		}
 
 		std::filesystem::remove_all(tempDir);

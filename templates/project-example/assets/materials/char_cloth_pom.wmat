@@ -1,0 +1,12 @@
+# WorldEngine material asset (D3). Colors are in sRGB space.
+FormatVersion: 3
+AssetId: 0x61A0F10126750014
+Name: "Tactical Fabric POM"
+BaseColor: [0.35, 0.38, 0.42, 1]
+Metallic: 0.05
+Roughness: 0.65
+HeightScale: 0.08
+AlphaCutoff: 0.50
+ShadingModel: DefaultLit
+BlendMode: Opaque
+DoubleSided: false

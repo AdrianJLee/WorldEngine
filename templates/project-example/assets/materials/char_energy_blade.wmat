@@ -1,0 +1,11 @@
+# WorldEngine material asset (D3). Colors are in sRGB space.
+FormatVersion: 3
+AssetId: 0x61A0F10126750015
+Name: "Energy Blade Glow"
+BaseColor: [0.15, 0.85, 1.0, 1]
+Metallic: 0.1
+Roughness: 0.15
+Emissive: [0.5, 3.2, 5.0]
+ShadingModel: DefaultLit
+BlendMode: Opaque
+DoubleSided: false

@@ -1,0 +1,55 @@
+FormatVersion: 1
+AssetId: 0x61A0F10126750099
+Name: "ShowcaseCinematic"
+Duration: 5.0
+FrameRate: 30.0
+Loop: true
+TransformTracks:
+  - Target: "Aim LookAt Target Orb"
+    Keys:
+      - Time: 0.0
+        Location: [-1.4, 1.75, 3.2]
+        Rotation: [0, 0, 0]
+        Scale: [0.25, 0.25, 0.25]
+      - Time: 2.5
+        Location: [1.4, 1.85, 3.2]
+        Rotation: [0, 90, 0]
+        Scale: [0.25, 0.25, 0.25]
+      - Time: 5.0
+        Location: [-1.4, 1.75, 3.2]
+        Rotation: [0, 180, 0]
+        Scale: [0.25, 0.25, 0.25]
+MorphTracks:
+  - Target: "AAA Skinned Character"
+    Slot: 0
+    Keys:
+      - [0.0, 0.1]
+      - [1.5, 0.85]
+      - [3.0, 0.2]
+      - [5.0, 0.1]
+  - Target: "AAA Skinned Character"
+    Slot: 1
+    Keys:
+      - [0.0, 0.0]
+      - [2.0, 0.75]
+      - [3.5, 0.1]
+      - [5.0, 0.0]
+CameraTracks:
+  - Target: "Showcase Cinematic Camera"
+    Keys:
+      - [0.0, 48.0]
+      - [2.5, 38.0]
+      - [5.0, 48.0]
+LightTracks:
+  - Target: "Showcase Key SpotLight"
+    Keys:
+      - [0.0, 16.0, 1.0, 0.92, 0.82]
+      - [2.5, 22.0, 1.0, 0.98, 0.90]
+      - [5.0, 16.0, 1.0, 0.92, 0.82]
+Events:
+  - Time: 1.0
+    Name: "PlayHeadTurnAudio"
+    Payload: "footstep_wood"
+  - Time: 3.5
+    Name: "ResetAimBlend"
+    Payload: "aim_peak"

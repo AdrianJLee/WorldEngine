@@ -1,0 +1,76 @@
+ChunkID: 0
+Entity:
+  World::UUIDComponent:
+    ID:
+      m_UUID: 983000000000000004
+  World::TagComponent:
+    Tag: "AAA Skinned Character"
+  World::TransformComponent:
+    Location: [0, 0.30, 0]
+    Rotation: [0, 0, 0, 1]
+    Scale: [1, 1, 1]
+  World::SkinnedMeshRendererComponent:
+    Mesh: "engine/models/characters/mannequin.wmodel"
+    MeshIndex: 0
+    Material: ""
+    CastShadow: 1
+    SkinningMode: 0
+  World::AnimGraphComponent:
+    AnimGraphAsset: "engine/animation/mannequin_locomotion.wanimgraph"
+    PlaybackSpeed: 1.0
+    RootMotion: 0
+    EnableRootMotion: 0
+    RootMotionScale: 1.0
+    CurrentStateHash: 0
+  World::MorphTargetComponent:
+    Weights0: [0.35, 0.65, 0.0, 0.0]
+    Weights1: [0.0, 0.0, 0.0, 0.0]
+    PackedIndices0: 0x03020100
+    PackedIndices1: 0x07060504
+    GlobalWeightScale: 1.0
+    BlendSpeed: 12.0
+    Enabled: 1
+    OverrideAnimation: 0
+    ApplyToShadow: 1
+    ActiveChannelCount: 2
+  World::FootIkComponent:
+    Weight: 1.0
+    FootOffset: 0.0
+    MaxPelvisDrop: 0.35
+    Enabled: 1
+  World::AimIkComponent:
+    TargetEntityUuid: 983000000000000006
+    TargetWorldPos: [0.0, 1.8, 3.2]
+    AimBone: Head
+    Weight: 0.90
+    MaxYawDeg: 70.0
+    MaxPitchDeg: 45.0
+    SmoothSpeed: 10.0
+    Enabled: 1
+    SpineChainLength: 3
+  World::SpringBoneComponent:
+    RootBone: Hair_Tail_01
+    Stiffness: 22.0
+    Damping: 0.85
+    GravityScale: 1.0
+    WindInfluence: 0.65
+    MaxAngleDeg: 45.0
+    ColliderRadius: 0.12
+    GravityDir: [0, -9.81, 0]
+    Enabled: 1
+    ChainDepth: 4
+    ActiveBoneCount: 4
+    CollideWithBody: 1
+  World::CharacterControllerComponent:
+    Velocity: [0, 0, 0]
+    StepOffset: 0.35
+    SlopeLimitDeg: 50.0
+    SkinWidth: 0.02
+    CoyoteDuration: 0.12
+    JumpBufferDuration: 0.10
+    GravityScale: 1.0
+    Grounded: true
+    IsSliding: false
+    LockZPlane: false
+  World::LevelEntityComponent:
+    DataLayerMask: 2

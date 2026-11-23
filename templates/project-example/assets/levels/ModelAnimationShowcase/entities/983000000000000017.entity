@@ -1,0 +1,22 @@
+ChunkID: 0
+Entity:
+  World::UUIDComponent:
+    ID:
+      m_UUID: 983000000000000017
+  World::TagComponent:
+    Tag: "Showcase Rim SpotLight"
+  World::TransformComponent:
+    Location: [0, 4.2, -3.8]
+    Rotation: [0.55, 0.0, 0.0, 0.83]
+    Scale: [1, 1, 1]
+  World::SpotLight3DComponent:
+    Color: [0.65, 0.88, 1.0]
+    Intensity: 15.0
+    Range: 14.0
+    InnerConeAngleDeg: 35.0
+    OuterConeAngleDeg: 55.0
+    CastShadow: 1
+    VolumetricScattering: 1.2
+    AttenuationRadius: 14.0
+  World::LevelEntityComponent:
+    DataLayerMask: 8

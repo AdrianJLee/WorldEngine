@@ -1,0 +1,22 @@
+ChunkID: 0
+Entity:
+  World::UUIDComponent:
+    ID:
+      m_UUID: 983000000000000021
+  World::TagComponent:
+    Tag: "Cinematic Showcase Sequencer"
+  World::TransformComponent:
+    Location: [0, 0, 0]
+    Rotation: [0, 0, 0, 1]
+    Scale: [1, 1, 1]
+  World::SequencerComponent:
+    SequenceAsset: "sequences/showcase_cinematic.wseq"
+    Playing: 1
+    Loop: 1
+    PlaybackSpeed: 1.0
+    CurrentTime: 0.0
+    Duration: 5.0
+    ActiveTrackCount: 5
+    Loaded: 1
+  World::LevelEntityComponent:
+    DataLayerMask: 8

@@ -2,6 +2,7 @@
 #include "Asset/ModelImportWatch.h"
 
 #include "World/Asset/GltfImporter.h"
+#include "World/Asset/ObjImporter.h"
 #include "World/Asset/WModelIO.h"
 #include "World/Core/Sha256.h"
 #include "World/Renderer/AnimationSystem.h"
@@ -23,7 +24,7 @@ namespace World
 {
 	namespace
 	{
-		const char* const kSourceCandidates[] = { ".gltf", ".glb" };
+		const char* const kSourceCandidates[] = { ".gltf", ".glb", ".obj" };
 		constexpr double kNegativeSourceRetrySeconds = 30.0;
 
 		double WallClockSeconds()
@@ -659,10 +660,14 @@ namespace World
 
 					Asset::GltfImportBytesResult bytes;
 					std::string importError;
-					if (!Asset::GltfImporter::ImportAsBytes(request.SourceAbsolute, request.Settings,
-						metadata, &bytes, &importError))
+					const bool isObj = std::filesystem::path(request.SourceAbsolute).extension() == ".obj"
+						|| std::filesystem::path(request.SourceAbsolute).extension() == ".OBJ";
+					const bool importSuccess = isObj
+						? Asset::ObjImporter::ImportAsBytes(request.SourceAbsolute, request.Settings, metadata, &bytes, &importError)
+						: Asset::GltfImporter::ImportAsBytes(request.SourceAbsolute, request.Settings, metadata, &bytes, &importError);
+					if (!importSuccess)
 					{
-						outcome.Error = importError.empty() ? "glTF import failed" : importError;
+						outcome.Error = importError.empty() ? (isObj ? "OBJ import failed" : "glTF import failed") : importError;
 					}
 					else
 					{

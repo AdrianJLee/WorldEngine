@@ -94,5 +94,11 @@
   "panel.hierarchy.create_whitebox_sphere": "白模球体",
   "panel.hierarchy.create_whitebox_stairs": "白模楼梯",
   "panel.hierarchy.create_whitebox_wedge": "白模楔形",
+  "panel.hierarchy.create_static_model": "3D 静态模型",
+  "panel.hierarchy.create_skinned_character": "蒙皮骨骼角色 (动画)",
+  "panel.hierarchy.create_bone_socket": "骨骼挂载点",
+  "panel.hierarchy.create_sequencer": "关卡音序器 (时序动画)",
+  "panel.hierarchy.create_aim_ik": "瞄准 IK 控制器",
+  "panel.hierarchy.create_spring_bone": "弹簧骨骼动力学链",
   "panel.hierarchy.create_spline_road": "3D 样条线道路"
 }
