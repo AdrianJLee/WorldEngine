@@ -1040,6 +1040,12 @@ namespace World
 				const std::filesystem::path candidate = World::Paths::AssetRoot() / path;
 				if (std::filesystem::exists(candidate, ec))
 					return candidate;
+				if (!World::Paths::EngineContentRoot().empty())
+				{
+					const std::filesystem::path engFallback = World::Paths::EngineContentRoot() / norm;
+					if (std::filesystem::exists(engFallback, ec))
+						return engFallback;
+				}
 				return {};
 			}
 		}

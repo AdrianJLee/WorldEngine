@@ -3,6 +3,7 @@
 
 #include "World/Asset/WModelIO.h"
 #include "World/Core/StringPool.h"
+#include "World/Utils/Paths.h"
 #include "World/Renderer/Renderer3D.h"
 
 #include <glm/glm.hpp>
@@ -291,6 +292,26 @@ namespace World
 
 		const MeshBounds bounds { data.Bounds.Min, data.Bounds.Max };
 		std::vector<std::string> materialSlots = std::move(data.MaterialSlots);
+		{
+			std::string normModelPath = debugPath;
+			std::replace(normModelPath.begin(), normModelPath.end(), '\\', '/');
+			const bool isEngineModel = normModelPath.rfind("engine/", 0) == 0
+				|| normModelPath.rfind("Engine/", 0) == 0;
+			if (isEngineModel && !World::Paths::EngineContentRoot().empty())
+			{
+				std::error_code ec;
+				for (std::string& slot : materialSlots)
+				{
+					if (slot.empty()) continue;
+					std::replace(slot.begin(), slot.end(), '\\', '/');
+					if (slot.rfind("engine/", 0) != 0 && slot.rfind("Engine/", 0) != 0
+						&& std::filesystem::exists(World::Paths::EngineContentRoot() / slot, ec))
+					{
+						slot = "engine/" + slot;
+					}
+				}
+			}
+		}
 		Ref<const Asset::WModelData> skinSource;
 		if (keepSource)
 			skinSource = CreateRef<const Asset::WModelData>(std::move(data));

@@ -11,6 +11,8 @@
 #include "World/Core/WorldContext.h"
 #include "World/Gameplay/Prefab/ModelInstance.h"
 #include "World/Renderer/Material.h"
+#include "World/Renderer/MaterialLibrary.h"
+#include "World/Utils/Paths.h"
 #include "World/Renderer/Mesh.h"
 #include "World/Renderer/AnimationSystem.h"
 #include "World/Scene/Entity.h"
@@ -1671,6 +1673,45 @@ namespace
 	}
 
 
+	void DefaultMannequinMaterialSlotsResolveInExternalProject()
+	{
+		const fs::path emptyProjectAssets = fs::temp_directory_path() / "we_mannequin_mat_verify";
+		std::error_code ec;
+		fs::remove_all(emptyProjectAssets, ec);
+		fs::create_directories(emptyProjectAssets, ec);
+
+		const fs::path prevAssetRoot = Paths::AssetRoot();
+		Paths::SetAssetRootOverride(emptyProjectAssets);
+		Mesh::EvictWModel(StringPool::Get().InternPath("engine/models/characters/mannequin.wmodel"));
+
+		std::string err;
+		Ref<Mesh> mesh = Mesh::LoadWModel("engine/models/characters/mannequin.wmodel", &err);
+		CHECK(mesh != nullptr);
+		const auto& slots = mesh->GetMaterialSlots();
+		CHECK(slots.size() == 5u);
+
+		int nonDefaultColors = 0;
+		for (const std::string& slotPath : slots)
+		{
+			CHECK(slotPath.rfind("engine/models/characters/materials/mannequin_Mannequin_", 0) == 0);
+			std::string matErr;
+			Ref<Material> mat = MaterialLibrary::Get().Load(slotPath, &matErr);
+			CHECK(mat != nullptr);
+			const MaterialDesc& desc = mat->GetDesc();
+			if (desc.BaseColor.r < 0.95f || desc.BaseColor.g < 0.95f || desc.BaseColor.b < 0.95f || glm::length(desc.Emissive) > 0.05f)
+				++nonDefaultColors;
+		}
+		CHECK(nonDefaultColors == 5);
+
+		// Also verify legacy unprefixed slot path resolves via EngineContentRoot fallback
+		std::string legacyErr;
+		Ref<Material> legacyMat = MaterialLibrary::Get().Load("models/characters/materials/mannequin_Mannequin_Armor.wmat", &legacyErr);
+		CHECK(legacyMat != nullptr && legacyMat->GetDesc().Name == "Mannequin Armor");
+
+		Paths::SetAssetRootOverride(prevAssetRoot);
+		fs::remove_all(emptyProjectAssets, ec);
+	}
+
 	void ObjWithMtlImportsMultiSubmeshAndOrthogonalTangents()
 	{
 		const fs::path root = TestRoot() / "obj_import";
@@ -1791,6 +1832,7 @@ int main(int argc, char** argv)
 			{ "Real mannequin.wmodel v6 loads backward-compatibly with orthogonal MikkTSpace tangents", RealMannequinV6LoadsAndGeneratesOrthogonalTangents },
 			{ "WModel v7 200-bone + 8-weight + MorphTargets + Material PBR + MorphTargetComponent round-trip", WModelV7ExtendedStreams200BonesAndMorphTargetsRoundTrip },
 			{ "Wavefront OBJ + MTL imports multi-submesh PBR materials & MikkTSpace tangents round-trip", ObjWithMtlImportsMultiSubmeshAndOrthogonalTangents },
+			{ "Default mannequin.wmodel 5 material slots resolve in external project without fallback", DefaultMannequinMaterialSlotsResolveInExternalProject },
 		};
 		int failures = 0;
 		for (const auto& [name, test] : tests)

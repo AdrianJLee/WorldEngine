@@ -3833,8 +3833,16 @@ void ModelPreviewPanel::ApplySlotChange(size_t index, const std::string& newPath
 				if (m_Mesh)
 					m_Mesh->SetMaterialSlot(i, m_MaterialSlotBuffers[i]);
 			}
+			std::filesystem::path saveDiskPath(m_LogicalPath);
+			if (!saveDiskPath.is_absolute())
+			{
+				if (m_LogicalPath.rfind("engine/", 0) == 0 || m_LogicalPath.rfind("Engine/", 0) == 0)
+					saveDiskPath = World::Paths::EngineContentRoot() / m_LogicalPath.substr(7);
+				else if (!World::Paths::AssetRoot().empty())
+					saveDiskPath = World::Paths::AssetRoot() / m_LogicalPath;
+			}
 			std::string err;
-			if (Asset::WModelIO::WriteFile(m_LogicalPath, m_Data, &err))
+			if (Asset::WModelIO::WriteFile(saveDiskPath.string(), m_Data, &err))
 			{
 				m_Status = Wui::Tr("panel.model.materials.saved_ok", "Saved material slots to .wmodel");
 				m_StatusIsError = false;
