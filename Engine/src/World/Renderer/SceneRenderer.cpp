@@ -17,6 +17,8 @@
 #include "World/Renderer/Renderer3D.h"
 #include "World/Renderer/AnimationSystem.h"
 #include "World/Animation/AnimGraphSystem.h"
+#include "World/Animation/MotionMatching.h"
+#include "World/Asset/WModelIO.h"
 #include "World/Renderer/MaterialLibrary.h"
 #include "World/Renderer/Mesh.h"
 #include "World/Renderer/Texture/TextureLibrary.h"
@@ -221,6 +223,22 @@ WLD_CORE_WARN("rendering.gpu_timing enabled but device does not support timestam
 
 			void ClearAttachment(uint32_t, int) override {}
 		};
+	}
+
+	namespace
+	{
+		MeshletCullStats s_LastMeshletStats {};
+		bool s_GpuMeshletCullingActive = false;
+	}
+
+	MeshletCullStats SceneRenderer::GetLastMeshletStats()
+	{
+		return s_LastMeshletStats;
+	}
+
+	bool SceneRenderer::IsGpuMeshletCullingActive()
+	{
+		return s_GpuMeshletCullingActive;
 	}
 
 	void SceneRenderer::Init()
@@ -479,6 +497,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 				WLD_CORE_WARN("[SceneRenderer] ClusterCull compute shader unavailable (falling back to linear SSBO loop): {0}", csErr);
 			}
 		}
+		m_GpuMeshletCuller.Init(m_Device);
 
 		for (uint32_t slot = 0; slot < kFramesInFlight; ++slot)
 		{
@@ -557,6 +576,8 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 		m_SkyLutSampler = nullptr;
 		m_ClusterCullPipeline = nullptr;
 		m_ClusterCullLayout = nullptr;
+		m_GpuMeshletCuller.Shutdown();
+		m_MeshletGpuCache.clear();
 		m_SkyVertexBuffer = nullptr;
 		m_SkyIndexBuffer = nullptr;
 		m_SkyDescriptorSetLayout = nullptr;
@@ -1045,7 +1066,9 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 				else
 					modelMatrix = &scene.m_Registry.get_or_emplace<WorldTransformComponent>(entity, transform.GetLocalMatrix()).Matrix;
 				const std::vector<glm::mat4>* palette = nullptr;
-				if (const auto* graphPalette = AnimGraphSystem::GetPalette(entity))
+				if (const auto* mmPalette = MotionMatchingSystem::GetPalette(entity))
+					palette = mmPalette;
+				else if (const auto* graphPalette = AnimGraphSystem::GetPalette(entity))
 					palette = graphPalette;
 				else
 					palette = AnimationSystem::GetPalette(entity);
@@ -2574,6 +2597,104 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 			clBarrier.Before = Rhi::ResourceState::General;
 			clBarrier.After = Rhi::ResourceState::ShaderReadOnly;
 			m_CommandBuffers[slot]->PipelineBarrier({ clBarrier });
+		}
+
+		// GPU-Driven Meshlet Frustum + Normal-Cone Culling (MeshletCull.slang) & live telemetry
+		if (m_ActiveScene)
+		{
+			const glm::vec3 camWorldPos = glm::vec3(cameraTransform[3]);
+			const FrustumPlanes meshletFrustum = ExtractFrustumPlanes(viewProjection);
+			glm::vec4 planesArr[6];
+			for (int p = 0; p < 6; ++p) planesArr[p] = meshletFrustum.Planes[p];
+
+			m_GpuMeshletCuller.BeginFrame(slot);
+			MeshletCullStats frameMeshletStats = MeshletBuilder::EvaluateSceneMeshlets(*m_ActiveScene, planesArr, camWorldPos);
+			bool dispatchedGpu = false;
+			if (m_GpuMeshletCuller.IsReady() && m_Device)
+			{
+				const entt::registry& reg = m_ActiveScene->m_Registry;
+				for (const entt::entity e : reg.view<TransformComponent, MeshletComponent>())
+				{
+					const auto& mc = reg.get<MeshletComponent>(e);
+					if (mc.Enabled == 0 || mc.UseGpuCulling == 0 || mc.ClusterCount == 0u)
+						continue;
+					const uint32_t eid = static_cast<uint32_t>(e);
+					auto& entry = m_MeshletGpuCache[eid];
+					const uint32_t maxV = std::clamp<uint32_t>(mc.MaxVertices, 8u, 64u);
+					const uint32_t maxT = std::clamp<uint32_t>(mc.MaxTriangles, 4u, 126u);
+					if (entry.Clusters.empty() || entry.MaxV != maxV || entry.MaxT != maxT || entry.Clusters.size() != mc.ClusterCount)
+					{
+						std::vector<glm::vec3> verts;
+						std::vector<uint32_t> idxs;
+						if (const auto* mr = reg.try_get<MeshRendererComponent>(e); mr && mr->Mesh.HasPath())
+						{
+							Asset::WModelData wd;
+							std::string wdErr;
+							if (Asset::WModelIO::ReadFile(StringPool::Get().PathOf(mr->Mesh.Path), wd, &wdErr) && !wd.Vertices.empty())
+							{
+								verts.reserve(wd.Vertices.size());
+								for (const auto& v : wd.Vertices) verts.push_back(v.Position);
+								idxs = wd.Indices;
+							}
+						}
+						else if (const auto* wb = reg.try_get<WhiteboxComponent>(e))
+						{
+							WhiteboxMesh wm;
+							WhiteboxBuilder::BuildMesh(*wb, wm);
+							verts = std::move(wm.Vertices);
+							idxs = std::move(wm.Indices);
+						}
+						if (!verts.empty() && idxs.size() >= 3u)
+						{
+							std::vector<uint32_t> clusteredIdx;
+							MeshletBuilder::BuildGpuMeshlets(verts, idxs, entry.Clusters, clusteredIdx, maxV, maxT);
+							entry.MaxV = maxV;
+							entry.MaxT = maxT;
+							entry.VertexCount = static_cast<uint32_t>(verts.size());
+							entry.TriangleCount = static_cast<uint32_t>(idxs.size() / 3u);
+							if (!entry.Clusters.empty())
+							{
+								Rhi::BufferDesc ssboDesc;
+								ssboDesc.Size = entry.Clusters.size() * sizeof(GpuMeshlet);
+								ssboDesc.Usage = Rhi::BufferUsageStorage;
+								ssboDesc.Memory = Rhi::MemoryHint::HostVisible;
+								ssboDesc.DebugName = "Meshlet.Clusters";
+								entry.ClusterSsbo = m_Device->CreateBuffer(ssboDesc);
+								if (entry.ClusterSsbo)
+									entry.ClusterSsbo->SetData(entry.Clusters.data(), ssboDesc.Size);
+
+								Rhi::BufferDesc visDesc;
+								visDesc.Size = std::max<size_t>(entry.Clusters.size(), 1u) * sizeof(uint32_t);
+								visDesc.Usage = Rhi::BufferUsageStorage;
+								visDesc.Memory = Rhi::MemoryHint::HostVisible;
+								visDesc.DebugName = "Meshlet.Visible";
+								entry.VisibleSsbo = m_Device->CreateBuffer(visDesc);
+
+								Rhi::BufferDesc statDesc;
+								statDesc.Size = 16u;
+								statDesc.Usage = Rhi::BufferUsageStorage;
+								statDesc.Memory = Rhi::MemoryHint::HostVisible;
+								statDesc.DebugName = "Meshlet.Stats";
+								entry.StatsSsbo = m_Device->CreateBuffer(statDesc);
+							}
+						}
+					}
+					if (entry.ClusterSsbo && entry.VisibleSsbo && entry.StatsSsbo && !entry.Clusters.empty())
+					{
+						const glm::mat4 world = reg.all_of<WorldTransformComponent>(e)
+							? reg.get<WorldTransformComponent>(e).Matrix
+							: reg.get<TransformComponent>(e).GetLocalMatrix();
+						if (m_GpuMeshletCuller.Dispatch(m_CommandBuffers[slot], entry.ClusterSsbo,
+							static_cast<uint32_t>(entry.Clusters.size()), world, planesArr, camWorldPos,
+							entry.VisibleSsbo, entry.StatsSsbo, true, true))
+						{
+							dispatchedGpu = true;
+						}
+					}
+				}
+			}
+			s_LastMeshletStats = frameMeshletStats;
+			s_GpuMeshletCullingActive = m_GpuMeshletCuller.IsReady() && dispatchedGpu;
 		}
 
 		m_CommandBuffers[slot]->BeginRenderPass(m_HdrRenderPass, m_HdrFramebuffer, hdrClears);

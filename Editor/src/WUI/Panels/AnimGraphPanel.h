@@ -200,6 +200,13 @@ namespace World
 		bool m_SimGraphReady = false;
 		AnimGraph m_SimGraph;
 
+		std::string m_SyncGroupBuffer;
+		std::string m_SyncGroupKey;
+		std::string m_MontageClipBuffer { "engine/animation/mannequin_aim.wclip" };
+		float m_MontageBlendIn = 0.12f;
+		float m_MontageBlendOut = 0.18f;
+		bool m_MontageAdditive = true;
+
 		std::string m_TransitionEditKey;
 		std::string m_TransitionExprBuffer;
 		std::string m_TransitionValueBuffer;

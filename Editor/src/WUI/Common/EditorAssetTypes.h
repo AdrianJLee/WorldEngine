@@ -37,6 +37,7 @@ namespace World
 		AnimationClip,
 		Folder,
 		Sequence,
+		MotionMatching,
 		Texture = TextureSource,
 	};
 
@@ -108,6 +109,8 @@ namespace World
 			return { EditorAssetKind::PhysicsMaterial, "Physics Material", "asset.file.physics_material" };
 		if (extension == ".wseq")
 			return { EditorAssetKind::Sequence, "Level Sequence", "asset.file.sequence" };
+		if (extension == ".wmm")
+			return { EditorAssetKind::MotionMatching, "Motion Matching DB", "asset.file.motion_matching" };
 		if (extension == ".wanimgraph")
 			return { EditorAssetKind::AnimGraph, "Animation Graph", "asset.file.animgraph" };
 		if (extension == ".wskeleton")

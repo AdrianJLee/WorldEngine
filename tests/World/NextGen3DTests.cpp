@@ -511,6 +511,57 @@ static void TestDynamicMotionVectorAndCharacterShadingRoundTrip()
 	std::cout << "[PASS] TestDynamicMotionVectorAndCharacterShadingRoundTrip\n";
 }
 
+static void TestSceneMeshletComponentCullingTelemetry()
+{
+	WorldContext ctx;
+	Scene scene(ctx);
+	Entity e = Entity::CreateEntity(&scene, "MeshletMannequin");
+	auto& xf = e.AddComponent<TransformComponent>();
+	xf.SetLocation(glm::vec3(0.0f, 0.0f, 0.0f));
+	auto& mr = e.AddComponent<MeshRendererComponent>();
+	mr.Mesh = AssetRef::FromPath("Engine/content/models/characters/mannequin.wmodel");
+	auto& mc = e.AddComponent<MeshletComponent>();
+	mc.Enabled = 1;
+	mc.UseGpuCulling = 1;
+	mc.MaxVertices = 64;
+	mc.MaxTriangles = 126;
+
+	const glm::vec3 camPos(0.0f, 1.0f, 5.0f);
+	const glm::mat4 view = glm::lookAt(camPos, glm::vec3(0.0f, 1.0f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+	const glm::mat4 proj = glm::perspective(glm::radians(55.0f), 16.0f / 9.0f, 0.1f, 100.0f);
+	const glm::mat4 vp = proj * view;
+	glm::vec4 planes[6];
+	{
+		const glm::vec4 r0(vp[0][0], vp[1][0], vp[2][0], vp[3][0]);
+		const glm::vec4 r1(vp[0][1], vp[1][1], vp[2][1], vp[3][1]);
+		const glm::vec4 r2(vp[0][2], vp[1][2], vp[2][2], vp[3][2]);
+		const glm::vec4 r3(vp[0][3], vp[1][3], vp[2][3], vp[3][3]);
+		planes[0] = r3 + r0; planes[1] = r3 - r0;
+		planes[2] = r3 + r1; planes[3] = r3 - r1;
+		planes[4] = r3 + r2; planes[5] = r3 - r2;
+		for (int i = 0; i < 6; ++i)
+		{
+			const float len = glm::length(glm::vec3(planes[i]));
+			if (len > 1e-6f) planes[i] /= len;
+		}
+	}
+
+	const MeshletCullStats frontStats = MeshletBuilder::EvaluateSceneMeshlets(scene, planes, camPos);
+	assert(frontStats.TotalClusters >= 10u);
+	assert(frontStats.VisibleClusters > 0u && frontStats.VisibleClusters < frontStats.TotalClusters);
+	const auto& liveMc = scene.GetRegistry().get<MeshletComponent>(e);
+	assert(liveMc.ClusterCount == frontStats.TotalClusters);
+	assert(liveMc.VisibleClusterCount == frontStats.VisibleClusters);
+	assert(liveMc.CulledClusterCount == frontStats.FrustumCulledClusters + frontStats.ConeCulledClusters);
+
+	xf.SetLocation(glm::vec3(0.0f, 0.0f, 35.0f));
+	const MeshletCullStats behindStats = MeshletBuilder::EvaluateSceneMeshlets(scene, planes, camPos);
+	assert(behindStats.VisibleClusters == 0u);
+	assert(behindStats.FrustumCulledClusters == behindStats.TotalClusters);
+	assert(liveMc.VisibleClusterCount == 0u && liveMc.CulledClusterCount == liveMc.ClusterCount);
+	std::cout << "[PASS] TestSceneMeshletComponentCullingTelemetry (clusters=" << liveMc.ClusterCount << ")\n";
+}
+
 int main()
 {
 	std::cout << "Starting World.NextGen3D tests...\n";
@@ -527,6 +578,7 @@ int main()
 	TestNextGenComponentLayout();
 	TestGpuMeshletFrustumAndConeCullingInvariants();
 	TestDynamicMotionVectorAndCharacterShadingRoundTrip();
+	TestSceneMeshletComponentCullingTelemetry();
 	std::cout << "All World.NextGen3D tests passed successfully!\n";
 	return 0;
 }

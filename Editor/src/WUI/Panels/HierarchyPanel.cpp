@@ -955,6 +955,37 @@ namespace World
 		}
 	};
 
+		const auto createPhysicsJoint = [&]()
+	{
+		const glm::vec3 spawnPos = computeSpawnPos() + glm::vec3(0.0f, 1.5f, 0.0f);
+		Entity created;
+		if (scene->DeferStructuralChange([&created, spawnPos](Scene& s)
+			{
+				created = Entity::CreateEntity(&s, "Physics Joint");
+				auto& xf = created.AddComponent<TransformComponent>();
+				xf.SetLocation(spawnPos);
+				auto& mr = created.AddComponent<MeshRendererComponent>();
+				mr.Primitive = MeshRendererComponent::PrimitiveShape::Cube;
+				mr.Color = glm::vec4(0.32f, 0.72f, 0.95f, 1.0f);
+				auto& rb = created.AddComponent<RigidBody3DComponent>();
+				rb.Type = RigidBody3DComponent::MotionType::Dynamic;
+				rb.Mass = 5.0f;
+				auto& col = created.AddComponent<BoxCollider3DComponent>();
+				col.HalfExtents = glm::vec3(0.5f);
+				auto& jt = created.AddComponent<JointComponent>();
+				jt.Type = JointComponent::JointKind::Hinge;
+				jt.Axis = glm::vec3(0.0f, 1.0f, 0.0f);
+				jt.EnableMotor = true;
+				jt.MotorTargetVelocity = 2.0f;
+				jt.MotorMaxForce = 200.0f;
+			}) && created.IsValid())
+		{
+			host.SetSelectedEntity(created);
+			host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Physics Joint"));
+			host.MarkDocumentDirty();
+		}
+	};
+
 		const auto createConvexCollider = [&]()
 	{
 		const glm::vec3 spawnPos = computeSpawnPos();
@@ -1115,13 +1146,22 @@ namespace World
 		const auto createBoneSocket = [&]()
 	{
 		const glm::vec3 spawnPos = computeSpawnPos();
+		uint64_t targetUuid = 0;
+		Entity sel = host.GetSelectedEntity();
+		if (sel.IsValid() && sel.GetScene() == scene.get() && sel.HasComponent<SkinnedMeshRendererComponent>() && sel.HasComponent<UUIDComponent>())
+			targetUuid = static_cast<uint64_t>(sel.GetComponent<UUIDComponent>().ID);
 		Entity created;
-		if (scene->DeferStructuralChange([&created, spawnPos](Scene& s)
+		if (scene->DeferStructuralChange([&created, spawnPos, targetUuid](Scene& s)
 			{
 				created = Entity::CreateEntity(&s, "Bone Socket Attachment");
 				auto& tc = created.AddComponent<TransformComponent>();
 				tc.SetLocation(spawnPos);
+				tc.SetScale(glm::vec3(0.18f));
+				auto& mr = created.AddComponent<MeshRendererComponent>();
+				mr.Primitive = MeshRendererComponent::PrimitiveShape::Cube;
+				mr.Color = glm::vec4(0.95f, 0.72f, 0.20f, 1.0f);
 				auto& bsa = created.AddComponent<BoneSocketAttachmentComponent>();
+				bsa.TargetEntityUuid = targetUuid;
 				bsa.SocketOrBoneName = StringPool::Get().InternName("Hand.R");
 				bsa.Enabled = 1;
 			}) && created.IsValid())
@@ -1157,9 +1197,15 @@ namespace World
 		Entity created;
 		if (scene->DeferStructuralChange([&created, spawnPos](Scene& s)
 			{
-				created = Entity::CreateEntity(&s, "Aim IK Controller");
+				created = Entity::CreateEntity(&s, "Aim IK Character");
 				auto& tc = created.AddComponent<TransformComponent>();
 				tc.SetLocation(spawnPos);
+				auto& smr = created.AddComponent<SkinnedMeshRendererComponent>();
+				smr.Mesh = AssetRef::FromPath("engine/models/characters/mannequin.wmodel");
+				smr.CastShadow = 1;
+				auto& ag = created.AddComponent<AnimGraphComponent>();
+				ag.AnimGraphAsset = AssetRef::FromPath("engine/animation/mannequin_locomotion.wanimgraph");
+				ag.PlaybackSpeed = 1.0f;
 				auto& aim = created.AddComponent<AimIkComponent>();
 				aim.TargetWorldPos = spawnPos + glm::vec3(0.0f, 1.55f, 3.0f);
 				aim.AimBone = StringPool::Get().InternName("Head");
@@ -1181,21 +1227,82 @@ namespace World
 		Entity created;
 		if (scene->DeferStructuralChange([&created, spawnPos](Scene& s)
 			{
-				created = Entity::CreateEntity(&s, "Spring Bone Chain");
+				created = Entity::CreateEntity(&s, "Spring Bone Character");
 				auto& tc = created.AddComponent<TransformComponent>();
 				tc.SetLocation(spawnPos);
+				auto& smr = created.AddComponent<SkinnedMeshRendererComponent>();
+				smr.Mesh = AssetRef::FromPath("engine/models/characters/mannequin.wmodel");
+				smr.CastShadow = 1;
+				auto& ag = created.AddComponent<AnimGraphComponent>();
+				ag.AnimGraphAsset = AssetRef::FromPath("engine/animation/mannequin_locomotion.wanimgraph");
+				ag.PlaybackSpeed = 1.0f;
 				auto& sb = created.AddComponent<SpringBoneComponent>();
-				sb.RootBone = StringPool::Get().InternName("Hair_Tail_01");
+				sb.RootBone = StringPool::Get().InternName("Head");
 				sb.Stiffness = 18.0f;
 				sb.Damping = 0.85f;
 				sb.ColliderRadius = 0.12f;
 				sb.WindInfluence = 0.6f;
-				sb.ChainDepth = 4;
+				sb.ChainDepth = 3;
 				sb.Enabled = 1;
 			}) && created.IsValid())
 		{
 			host.SetSelectedEntity(created);
 			host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Spring Bone Chain"));
+			host.MarkDocumentDirty();
+		}
+	};
+
+		const auto createFabrikIK = [&]()
+	{
+		const glm::vec3 spawnPos = computeSpawnPos();
+		Entity created;
+		if (scene->DeferStructuralChange([&created, spawnPos](Scene& s)
+			{
+				created = Entity::CreateEntity(&s, "FABRIK IK Character");
+				auto& tc = created.AddComponent<TransformComponent>();
+				tc.SetLocation(spawnPos);
+				auto& smr = created.AddComponent<SkinnedMeshRendererComponent>();
+				smr.Mesh = AssetRef::FromPath("engine/models/characters/mannequin.wmodel");
+				smr.CastShadow = 1;
+				auto& ag = created.AddComponent<AnimGraphComponent>();
+				ag.AnimGraphAsset = AssetRef::FromPath("engine/animation/mannequin_locomotion.wanimgraph");
+				ag.PlaybackSpeed = 1.0f;
+				auto& fb = created.AddComponent<FabrikIkComponent>();
+				fb.RootBone = StringPool::Get().InternName("UpperArm.R");
+				fb.TipBone = StringPool::Get().InternName("Hand.R");
+				fb.TargetWorldPos = spawnPos + glm::vec3(-0.22f, 1.42f, 0.35f);
+				fb.Weight = 1.0f;
+				fb.Tolerance = 0.005f;
+				fb.MaxIterations = 12;
+				fb.Enabled = 1;
+			}) && created.IsValid())
+		{
+			host.SetSelectedEntity(created);
+			host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create FABRIK IK Character"));
+			host.MarkDocumentDirty();
+		}
+	};
+
+		const auto createMotionMatchingCharacter = [&]()
+	{
+		const glm::vec3 spawnPos = computeSpawnPos();
+		Entity created;
+		if (scene->DeferStructuralChange([&created, spawnPos](Scene& s)
+			{
+				created = Entity::CreateEntity(&s, "Motion Matching Character");
+				auto& tc = created.AddComponent<TransformComponent>();
+				tc.SetLocation(spawnPos);
+				auto& smr = created.AddComponent<SkinnedMeshRendererComponent>();
+				smr.Mesh = AssetRef::FromPath("engine/models/characters/mannequin.wmodel");
+				smr.CastShadow = 1;
+				auto& mm = created.AddComponent<MotionMatchingComponent>();
+				mm.DatabaseAsset = AssetRef::FromPath("engine/animation/mannequin_locomotion.wmm");
+				mm.DesiredVelocity = glm::vec3(0.0f, 0.0f, 1.6f);
+				mm.Enabled = 1;
+			}) && created.IsValid())
+		{
+			host.SetSelectedEntity(created);
+			host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Motion Matching Character"));
 			host.MarkDocumentDirty();
 		}
 	};
@@ -1246,6 +1353,7 @@ namespace World
 				{ Wui::HashId("hierarchy.sub.softbody"), Wui::Tr("panel.hierarchy.create_soft_body", "XPBD Soft Body"), [=] { createSoftBody(); } },
 				{ Wui::HashId("hierarchy.sub.destructible"), Wui::Tr("panel.hierarchy.create_destructible_body", "Destructible Body"), [=] { createDestructibleBody(); } },
 				{ Wui::HashId("hierarchy.sub.convex"), Wui::Tr("panel.hierarchy.create_convex_collider", "Convex Collider 3D"), [=] { createConvexCollider(); } },
+				{ Wui::HashId("hierarchy.sub.joint"), Wui::Tr("panel.hierarchy.create_physics_joint", "Physics Joint Constraint"), [=] { createPhysicsJoint(); } },
 			};
 		}
 		if (key == "gameplay")
@@ -1258,6 +1366,8 @@ namespace World
 				{ Wui::HashId("hierarchy.sub.sequencer"), Wui::Tr("panel.hierarchy.create_sequencer", "Level Sequencer"), [=] { createSequencer(); } },
 				{ Wui::HashId("hierarchy.sub.aim_ik"), Wui::Tr("panel.hierarchy.create_aim_ik", "Aim IK Controller"), [=] { createAimIK(); } },
 				{ Wui::HashId("hierarchy.sub.spring_bone"), Wui::Tr("panel.hierarchy.create_spring_bone", "Spring Bone Chain"), [=] { createSpringBone(); } },
+				{ Wui::HashId("hierarchy.sub.fabrik_ik"), Wui::Tr("panel.hierarchy.create_fabrik_ik", "FABRIK Multi-Bone IK Character"), [=] { createFabrikIK(); } },
+				{ Wui::HashId("hierarchy.sub.motion_matching"), Wui::Tr("panel.hierarchy.create_motion_matching", "Motion Matching Character"), [=] { createMotionMatchingCharacter(); } },
 			};
 		}
 		if (key == "prefab" && record)

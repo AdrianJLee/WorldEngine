@@ -327,7 +327,9 @@ int main()
 
 			index.Query("for i = 1, ", 100, items);
 			CHECK(!items.empty());
-			CHECK(items.front().Name == "App");
+			CHECK(items.front().Name == "AnimGraph");
+			CHECK(HasName(items, "App"));
+			CHECK(HasName(items, "MotionMatching"));
 			CHECK(SortedByRules(items));
 
 			index.Query("ui.anel", 100, items);

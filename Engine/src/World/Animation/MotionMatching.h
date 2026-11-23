@@ -3,7 +3,9 @@
 #include "World/Animation/AnimGraph.h"
 #include "World/Asset/WAnimationClipIO.h"
 #include "World/Asset/WSkeletonIO.h"
+#include "World/Core/AssetId.h"
 #include "World/Core/Export.h"
+#include <entt.hpp>
 
 #include <glm/glm.hpp>
 #include <array>
@@ -102,6 +104,7 @@ namespace World
 		int32_t GetCurrentClipIndex() const { return m_CurrentClip; }
 		float GetCurrentTime() const { return m_CurrentTime; }
 		uint32_t GetSwitchCount() const { return m_SwitchCount; }
+		float GetLastMatchCost() const { return m_LastMatchCost; }
 
 	private:
 		const MotionMatchingDatabase* m_Database = nullptr;
@@ -112,9 +115,38 @@ namespace World
 		float m_SearchInterval = 0.10f;
 		float m_InertialDuration = 0.22f;
 		uint32_t m_SwitchCount = 0;
+		float m_LastMatchCost = 0.0f;
 		AnimPose m_PrevPose;
 		AnimPose m_PrevPrevPose;
 		bool m_HasPrevPose = false;
 		PoseInertializer m_Inertializer;
+	};
+
+	struct MotionMatchingAssetData
+	{
+		AssetId Identity;
+		std::string Name { "MotionMatchingDB" };
+		std::string SkeletonPath { "engine/models/characters/mannequin.wskeleton" };
+		float SampleRate = 30.0f;
+		MotionMatchingWeights Weights;
+		std::vector<std::string> ClipPaths;
+	};
+
+	class WLD_API MotionMatchingIO
+	{
+	public:
+		static bool ReadFile(const std::string& path, MotionMatchingAssetData& out, std::string* error = nullptr);
+		static bool WriteFile(const std::string& path, const MotionMatchingAssetData& data, std::string* error = nullptr);
+	};
+
+	class Scene;
+
+	class WLD_API MotionMatchingSystem
+	{
+	public:
+		static void Update(Scene& scene, float deltaSeconds);
+		static const std::vector<glm::mat4>* GetPalette(entt::entity entity);
+		static std::string GetActiveClipName(entt::entity entity);
+		static void ClearCache();
 	};
 }

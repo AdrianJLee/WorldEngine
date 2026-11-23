@@ -12,6 +12,7 @@
 #include "World/WUI/WuiLocalization.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -68,14 +69,84 @@ namespace World
 		m_StatusFeedback = "Loaded sequence: " + m_LoadedPath + " (" + std::to_string(m_Sequence.TotalTrackCount()) + " tracks)";
 	}
 
+	void SequencerPanel::NewSequence(PanelHost& host)
+	{
+		const std::filesystem::path root = Paths::AssetRoot();
+		if (root.empty())
+		{
+			m_StatusFeedback = "No active project asset root to create sequence.";
+			return;
+		}
+		const std::filesystem::path seqDir = root / "sequences";
+		std::error_code ec;
+		std::filesystem::create_directories(seqDir, ec);
+		std::filesystem::path target = seqDir / "new_sequence.wseq";
+		for (int idx = 1; std::filesystem::exists(target, ec); ++idx)
+			target = seqDir / ("new_sequence_" + std::to_string(idx) + ".wseq");
+
+		SequenceAssetData fresh;
+		fresh.Identity = GenerateAssetId();
+		fresh.Name = target.stem().string();
+		fresh.Duration = 5.0f;
+		fresh.FrameRate = 30.0f;
+		fresh.Loop = true;
+
+		std::string err;
+		if (!SequenceIO::WriteFile(target.string(), fresh, &err))
+		{
+			m_StatusFeedback = "Failed to create sequence: " + (err.empty() ? "file error" : err);
+			return;
+		}
+		const std::string logical = std::filesystem::relative(target, root, ec).generic_string();
+		LoadAsset(logical.empty() ? target.generic_string() : logical);
+		host.Notify("Created Level Sequence: " + m_LoadedPath);
+	}
+
+	void SequencerPanel::OpenSequencePicker(PanelHost& host)
+	{
+		host.OpenAssetPicker("Open Level Sequence (.wseq)", AssetCategory::Sequence,
+			[this](const std::string& picked)
+			{
+				if (!picked.empty())
+					LoadAsset(picked);
+			});
+	}
+
 	void SequencerPanel::SaveAsset()
 	{
 		if (m_LoadedPath.empty())
-			return;
+		{
+			const std::filesystem::path root = Paths::AssetRoot();
+			if (root.empty())
+			{
+				m_StatusFeedback = "No active project asset root to save sequence.";
+				return;
+			}
+			const std::filesystem::path seqDir = root / "sequences";
+			std::error_code ec;
+			std::filesystem::create_directories(seqDir, ec);
+			std::string baseName = m_Sequence.Name.empty() ? "new_sequence" : m_Sequence.Name;
+			for (char& ch : baseName)
+				if (!(std::isalnum(static_cast<unsigned char>(ch)) || ch == '_' || ch == '-')) ch = '_';
+			std::filesystem::path target = seqDir / (baseName + ".wseq");
+			for (int idx = 1; std::filesystem::exists(target, ec); ++idx)
+				target = seqDir / (baseName + "_" + std::to_string(idx) + ".wseq");
+			if (!m_Sequence.Identity.IsValid())
+				m_Sequence.Identity = GenerateAssetId();
+			if (m_Sequence.Name.empty())
+				m_Sequence.Name = target.stem().string();
+			const std::string rel = std::filesystem::relative(target, root, ec).generic_string();
+			m_LoadedPath = rel.empty() ? target.generic_string() : rel;
+			m_PanelTitle = "Sequencer - " + m_Sequence.Name;
+		}
 
 		std::filesystem::path phys(m_LoadedPath);
 		if (!phys.is_absolute() && !Paths::AssetRoot().empty())
 			phys = Paths::AssetRoot() / phys;
+
+		std::error_code dirEc;
+		if (phys.has_parent_path())
+			std::filesystem::create_directories(phys.parent_path(), dirEc);
 
 		std::string err;
 		if (!SequenceIO::WriteFile(phys.string(), m_Sequence, &err))
@@ -85,6 +156,7 @@ namespace World
 		}
 
 		m_Dirty = false;
+		SequencerSystem::ClearCache();
 		m_StatusFeedback = "Saved sequence to disk: " + m_LoadedPath;
 	}
 
@@ -100,8 +172,8 @@ namespace World
 	{
 		if (m_LoadedPath.empty())
 		{
-			m_StatusFeedback = "No sequence loaded to bind.";
-			return;
+			SaveAsset();
+			if (m_LoadedPath.empty()) return;
 		}
 
 		Entity sel = host.GetSelectedEntity();
@@ -141,8 +213,8 @@ namespace World
 	{
 		if (m_LoadedPath.empty())
 		{
-			m_StatusFeedback = "No sequence loaded to spawn player.";
-			return;
+			SaveAsset();
+			if (m_LoadedPath.empty()) return;
 		}
 
 		const Ref<Scene> scene = host.GetActiveScene();
@@ -301,24 +373,44 @@ namespace World
 		Wui::Label(ctx, { hx + 10.0f, hy + (rowH - 12.0f) * 0.5f }, "[SEQ] SEQUENCER", { 1.0f, 1.0f, 1.0f, 1.0f }, theme.FontSizeSmall);
 		hx += 130.0f + gap;
 
-		const std::string pathLabel = m_LoadedPath.empty() ? "(未加载序列资产 - 在内容浏览器双击 .wseq 文件)" : m_LoadedPath;
-		Wui::Label(ctx, { hx, hy + (rowH - 12.0f) * 0.5f }, pathLabel, m_LoadedPath.empty() ? theme.TextMuted : theme.Text, theme.FontSizeSmall);
+		const float newW = 54.0f;
+		const float openW = 58.0f;
+		const float bindW = 72.0f;
+		const float spawnW = 88.0f;
+		const float saveW = 68.0f;
+		const float rightClusterW = newW + openW + bindW + spawnW + saveW + gap * 5.0f;
+		float rbtnX = std::max(hx + 80.0f, hdrRect.X + hdrRect.W - rightClusterW);
 
-		const float btnW = 88.0f;
-		float rbtnX = hdrRect.X + hdrRect.W - (btnW * 3.0f + gap * 3.0f);
+		const std::string pathLabel = m_LoadedPath.empty() ? "(未保存序列 - 点击 New/Open 或直接编辑后 Save)" : m_LoadedPath;
+		const float availPathW = std::max(40.0f, rbtnX - hx - gap);
+		{
+			Wui::ClipScope pathClip(ctx, { hx, hy, availPathW, rowH });
+			Wui::Label(ctx, { hx, hy + (rowH - 12.0f) * 0.5f }, pathLabel, m_LoadedPath.empty() ? theme.TextMuted : theme.Text, theme.FontSizeSmall);
+		}
 
-		if (Wui::Button(ctx, Wui::HashId("seq.btn.bind"), { rbtnX, hy, btnW, rowH }, "Bind Sel", theme))
+		if (Wui::Button(ctx, Wui::HashId("seq.btn.new"), { rbtnX, hy, newW, rowH }, "New", theme))
+			NewSequence(host);
+		Wui::Tooltip(ctx, { rbtnX, hy, newW, rowH }, "在 assets/sequences/ 下新建一个 .wseq 关卡序列资产并打开");
+
+		rbtnX += newW + gap;
+		if (Wui::Button(ctx, Wui::HashId("seq.btn.open"), { rbtnX, hy, openW, rowH }, "Open…", theme))
+			OpenSequencePicker(host);
+		Wui::Tooltip(ctx, { rbtnX, hy, openW, rowH }, "打开资产选择器加载已有 .wseq 关卡序列资产");
+
+		rbtnX += openW + gap;
+		if (Wui::Button(ctx, Wui::HashId("seq.btn.bind"), { rbtnX, hy, bindW, rowH }, "Bind Sel", theme))
 			BindToSceneEntity(host);
-		Wui::Tooltip(ctx, { rbtnX, hy, btnW, rowH }, "将当前序列绑定到场景中选中的实体 (SequencerComponent)");
+		Wui::Tooltip(ctx, { rbtnX, hy, bindW, rowH }, "将当前序列绑定到场景中选中的实体 (若未保存将自动落盘 .wseq)");
 
-		rbtnX += btnW + gap;
-		if (Wui::Button(ctx, Wui::HashId("seq.btn.spawn"), { rbtnX, hy, btnW, rowH }, "Spawn Player", theme))
+		rbtnX += bindW + gap;
+		if (Wui::Button(ctx, Wui::HashId("seq.btn.spawn"), { rbtnX, hy, spawnW, rowH }, "Spawn Player", theme))
 			SpawnPlayerInScene(host);
-		Wui::Tooltip(ctx, { rbtnX, hy, btnW, rowH }, "在当前场景新建一个关卡序列播放器实体");
+		Wui::Tooltip(ctx, { rbtnX, hy, spawnW, rowH }, "在当前场景新建一个关卡序列播放器实体 (若未保存将自动落盘 .wseq)");
 
-		rbtnX += btnW + gap;
-		const bool canSave = !m_LoadedPath.empty() && m_Dirty;
-		if (Wui::ButtonEx(ctx, Wui::HashId("seq.btn.save"), { rbtnX, hy, btnW, rowH }, m_Dirty ? "Save*" : "Saved", theme, !m_LoadedPath.empty(), canSave, "保存序列修改到 .wseq 文件 (Ctrl+S)"))
+		rbtnX += spawnW + gap;
+		const bool canSave = m_Dirty || m_LoadedPath.empty();
+		const char* saveLbl = m_LoadedPath.empty() ? "Save As" : (m_Dirty ? "Save*" : "Saved");
+		if (Wui::ButtonEx(ctx, Wui::HashId("seq.btn.save"), { rbtnX, hy, saveW, rowH }, saveLbl, theme, true, canSave, "保存序列修改到 .wseq 文件 (Ctrl+S)；新建序列时自动落盘到 sequences/"))
 			SaveAsset();
 
 		// Line 2: Sequence Properties (Name, Duration, FrameRate, Loop, + Add Track)
@@ -870,7 +962,7 @@ namespace World
 
 					Wui::Label(ctx, { clBox.X + 586.0f, clBox.Y + 4.0f }, "Speed:", theme.TextMuted, theme.FontSizeCaption);
 					float spd = cl.PlaybackSpeed;
-					if (Wui::DragFloat(ctx, SeqId("seq.cl.s", ci), { clBox.X + 626.0f, clBox.Y + 2.0f, 44.0f, 20.0f }, spd, 0.05f, 0.1f, 10.0f, theme))
+					if (Wui::DragFloat(ctx, SeqId("seq.cl.spd", ci), { clBox.X + 626.0f, clBox.Y + 2.0f, 44.0f, 20.0f }, spd, 0.05f, 0.1f, 10.0f, theme))
 					{
 						cl.PlaybackSpeed = spd;
 						m_Dirty = true;

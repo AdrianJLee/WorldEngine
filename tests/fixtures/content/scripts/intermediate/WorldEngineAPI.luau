@@ -1686,6 +1686,63 @@ function Spline:SampleAtDistance(splineEntity, distance) end
 ---@return table
 function Spline:MoveAlong(followerEntity, splineEntity, distance, alignRotation) end
 
+-- Global service table 'AnimGraph': read-only; there is no runtime constructor.
+---3D skeletal AnimGraph parameter, state query, and one-shot AnimMontage overlay service.
+---@class AnimGraph
+AnimGraph = {}
+
+---Play a one-shot AnimMontage overlay on a character's AnimGraph.
+---@param entity Entity Target character entity with AnimGraphComponent.
+---@param clipName string Clip name or .wclip path to play as montage.
+---@param blendIn number? Blend-in duration in seconds (default 0.12).
+---@param blendOut number? Blend-out duration in seconds (default 0.18).
+---@param weight number? Overlay blend weight [0..1] (default 1.0).
+---@param isAdditive boolean? Apply as additive delta over base pose (default false).
+---@return boolean
+function AnimGraph:PlayMontage(entity, clipName, blendIn, blendOut, weight, isAdditive) end
+
+---Fade out and stop the active AnimMontage on a character.
+---@param entity Entity Target character entity.
+---@param blendOut number? Blend-out duration in seconds (default 0.15).
+---@return boolean
+function AnimGraph:StopMontage(entity, blendOut) end
+
+---Return true if a Montage is currently active on the character.
+---@param entity Entity Target character entity.
+---@return boolean
+function AnimGraph:IsMontagePlaying(entity) end
+
+---Set a float parameter on a character's live AnimGraph.
+---@param entity Entity Target character entity.
+---@param name string Graph parameter name.
+---@param value number Float parameter value.
+---@return boolean
+function AnimGraph:SetParameter(entity, name, value) end
+
+---Return the name of the currently active AnimGraph state.
+---@param entity Entity Target character entity.
+---@return string
+function AnimGraph:GetState(entity) end
+
+-- Global service table 'MotionMatching': read-only; there is no runtime constructor.
+---27-dim Z-score Motion Matching locomotion trajectory steering and runtime query service.
+---@class MotionMatching
+MotionMatching = {}
+
+---Drive desired locomotion velocity and optional facing yaw for Motion Matching.
+---@param entity Entity Target character entity with MotionMatchingComponent.
+---@param vx number Desired world velocity X (m/s).
+---@param vy number Desired world velocity Y (m/s).
+---@param vz number Desired world velocity Z (m/s).
+---@param facingDeg number? Optional desired facing yaw in degrees.
+---@return boolean
+function MotionMatching:SetDesiredVelocity(entity, vx, vy, vz, facingDeg) end
+
+---Return {loaded, clipIndex, clipName, clipTime, matchCost, poseCount} for the MotionMatching entity.
+---@param entity Entity Target character entity.
+---@return table
+function MotionMatching:GetState(entity) end
+
 -- Global service table 'Streaming': read-only; there is no runtime constructor.
 ---World spatial hash chunk streaming service.
 ---@class Streaming
@@ -2779,6 +2836,20 @@ function ui:trail2D(pointsTable, width, colorHex) end
 ---@class EditorOnlyComponent
 ---@field IncludeChildren number
 
+-- Component fields are exposed through Entity:GetComponent("FabrikIkComponent"); there is no runtime global named FabrikIkComponent.
+---@class FabrikIkComponent
+---@field ActiveChainBones number read-only
+---@field Enabled number
+---@field LastErrorDist number read-only
+---@field MaxIterations number
+---@field ReachedTarget number read-only
+---@field RootBone string
+---@field TargetEntityUuid number
+---@field TipBone string
+---@field Tolerance number
+---@field TargetWorldPos vec3
+---@field Weight number
+
 -- Component fields are exposed through Entity:GetComponent("FoliageComponent"); there is no runtime global named FoliageComponent.
 ---@class FoliageComponent
 ---@field ReceiveShadow number
@@ -2949,6 +3020,9 @@ function ui:trail2D(pointsTable, width, colorHex) end
 ---@field Enabled number
 ---@field ClusterCount number read-only
 ---@field MaxTriangles number
+---@field CulledClusterCount number read-only
+---@field UseGpuCulling number
+---@field VisibleClusterCount number read-only
 ---@field MaxVertices number
 ---@field ShowClusters number
 ---@field ShowNormalCones number
@@ -2968,6 +3042,22 @@ function ui:trail2D(pointsTable, width, colorHex) end
 ---@field BlendSpeed number
 ---@field Weights0 vec4
 ---@field Weights1 vec4
+
+-- Component fields are exposed through Entity:GetComponent("MotionMatchingComponent"); there is no runtime global named MotionMatchingComponent.
+---@class MotionMatchingComponent
+---@field AutoFromVelocity number
+---@field ActiveClipIndex number read-only
+---@field LastMatchCost number read-only
+---@field CurrentClipTime number read-only
+---@field DatabaseAsset string
+---@field DesiredVelocity vec3
+---@field Enabled number
+---@field DesiredFacingDeg number
+---@field InertialBlendDuration number
+---@field DatabaseLoaded number read-only
+---@field TotalPoseCount number read-only
+---@field PoseWeight number
+---@field TrajectoryWeight number
 
 -- Component fields are exposed through Entity:GetComponent("NavMeshAgentComponent"); there is no runtime global named NavMeshAgentComponent.
 ---@class NavMeshAgentComponent
@@ -3564,6 +3654,8 @@ function ui:trail2D(pointsTable, width, colorHex) end
 ---@field DistanceJoint2D string Short alias for "DistanceJoint2DComponent".
 ---@field EditorOnlyComponent string Registered component type name "EditorOnlyComponent".
 ---@field EditorOnly string Short alias for "EditorOnlyComponent".
+---@field FabrikIkComponent string Registered component type name "FabrikIkComponent".
+---@field FabrikIk string Short alias for "FabrikIkComponent".
 ---@field FoliageComponent string Registered component type name "FoliageComponent".
 ---@field Foliage string Short alias for "FoliageComponent".
 ---@field FoliageInteractionComponent string Registered component type name "FoliageInteractionComponent".
@@ -3600,6 +3692,8 @@ function ui:trail2D(pointsTable, width, colorHex) end
 ---@field Meshlet string Short alias for "MeshletComponent".
 ---@field MorphTargetComponent string Registered component type name "MorphTargetComponent".
 ---@field MorphTarget string Short alias for "MorphTargetComponent".
+---@field MotionMatchingComponent string Registered component type name "MotionMatchingComponent".
+---@field MotionMatching string Short alias for "MotionMatchingComponent".
 ---@field NavMeshAgentComponent string Registered component type name "NavMeshAgentComponent".
 ---@field NavMeshAgent string Short alias for "NavMeshAgentComponent".
 ---@field NavMeshAreaModifierComponent string Registered component type name "NavMeshAreaModifierComponent".

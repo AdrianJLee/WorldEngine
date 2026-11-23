@@ -7,6 +7,7 @@
 #include "World/Renderer/Mesh.h"
 #include "World/Renderer/AssetRegistry.h"
 #include "World/Renderer/GIProbeSolver.h"
+#include "World/Renderer/MeshletBuilder.h"
 #include "World/Renderer/PostProcess/LightingPostProcess.h"
 #include "World/Scene/Scene.h"
 
@@ -63,6 +64,9 @@ namespace World
 		uint32_t GetRequestedHeight() const { return m_RequestedHeight; }
 		uint32_t GetWidth() const { return m_Width; }
 		uint32_t GetHeight() const { return m_Height; }
+
+		static MeshletCullStats GetLastMeshletStats();
+		static bool IsGpuMeshletCullingActive();
 		int32_t ReadEntityIdAt(int32_t x, int32_t y);
 		bool ReadEntityIdBuffer(std::vector<int32_t>& outIds);
 		void CaptureFrame(const std::filesystem::path& path) const;
@@ -136,6 +140,19 @@ namespace World
 		Rhi::Handle<Rhi::Pipeline> m_ClusterCullPipeline;
 		Rhi::Handle<Rhi::Buffer> m_ClusterCullUbos[kFramesInFlight];
 		Rhi::Handle<Rhi::DescriptorSet> m_ClusterCullSets[kFramesInFlight];
+		GpuMeshletCuller m_GpuMeshletCuller;
+		struct MeshletGpuCacheEntry
+		{
+			uint32_t MaxV = 64u;
+			uint32_t MaxT = 126u;
+			uint32_t VertexCount = 0u;
+			uint32_t TriangleCount = 0u;
+			std::vector<GpuMeshlet> Clusters;
+			Rhi::Handle<Rhi::Buffer> ClusterSsbo;
+			Rhi::Handle<Rhi::Buffer> VisibleSsbo;
+			Rhi::Handle<Rhi::Buffer> StatsSsbo;
+		};
+		std::unordered_map<uint32_t, MeshletGpuCacheEntry> m_MeshletGpuCache;
 		Rhi::Handle<Rhi::DescriptorSet> m_GlobalDescriptorSets[kFramesInFlight];
 		Rhi::Handle<Rhi::DescriptorSet> m_UnjitteredGlobalDescriptorSets[kFramesInFlight];
 		GIBakeResult m_LastGIBake;

@@ -4,6 +4,7 @@
 #include "World/Math/Curve/CubicBezierCurve.h"
 #include "World/Animation/AnimGraph.h"
 #include "World/Animation/Sequencer.h"
+#include "World/Animation/MotionMatching.h"
 #include "World/Asset/WAnimationClipIO.h"
 #include "World/Asset/WSkeletonIO.h"
 #include "World/Physics/PhysicsMaterial.h"
@@ -256,6 +257,32 @@ void ContentBrowserPanel::RegisterDefaultAssetTypes(){
 				}
 				NotifyAssetWritten(target);
 				SelectCreated(target, "new-sequence");
+				return true;
+			});
+		add("motion_matching", "Motion Matching DB", ".wmm", 34, false,
+			[this](const std::filesystem::path& dir, std::string* error)
+			{
+				const std::filesystem::path target = MakeUniqueAssetPath(dir, "motion_matching_db", ".wmm");
+				MotionMatchingAssetData data;
+				data.Identity = GenerateAssetId();
+				data.Name = target.stem().string();
+				data.SkeletonPath = "engine/models/characters/mannequin.wskeleton";
+				data.SampleRate = 30.0f;
+				data.ClipPaths = {
+					"engine/animation/mannequin_idle.wclip",
+					"engine/animation/mannequin_walk.wclip",
+					"engine/animation/mannequin_run.wclip",
+					"engine/animation/mannequin_strafeleft.wclip",
+					"engine/animation/mannequin_straferight.wclip"
+				};
+				std::string saveErr;
+				if (!MotionMatchingIO::WriteFile(target.string(), data, &saveErr))
+				{
+					if (error) *error = "could not write " + target.string() + ": " + saveErr;
+					return false;
+				}
+				NotifyAssetWritten(target);
+				SelectCreated(target, "new-motion-matching");
 				return true;
 			});
 		add("skeleton", "Skeleton", ".wskeleton", 32, false,

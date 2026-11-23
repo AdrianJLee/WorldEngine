@@ -80,6 +80,7 @@
   "panel.hierarchy.create_landscape": "3D 景观地形",
   "panel.hierarchy.create_foliage": "植被交互实体",
   "panel.hierarchy.create_convex_collider": "凸包碰撞体 3D",
+  "panel.hierarchy.create_physics_joint": "物理关节约束 (Joint)",
   "panel.hierarchy.create_ai_agent": "AI 代理 (行为树)",
   "panel.hierarchy.create_pcg": "PCG 生态群落生成器",
   "panel.hierarchy.create_decal": "贴花投影器",
@@ -100,5 +101,7 @@
   "panel.hierarchy.create_sequencer": "关卡音序器 (时序动画)",
   "panel.hierarchy.create_aim_ik": "瞄准 IK 控制器",
   "panel.hierarchy.create_spring_bone": "弹簧骨骼动力学链",
+  "panel.hierarchy.create_fabrik_ik": "FABRIK 多骨骼 IK 角色",
+  "panel.hierarchy.create_motion_matching": "运动匹配角色 (Motion Matching)",
   "panel.hierarchy.create_spline_road": "3D 样条线道路"
 }

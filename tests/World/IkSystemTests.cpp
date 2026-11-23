@@ -537,6 +537,65 @@ namespace
 		scene.OnRuntimeStop();
 	}
 
+	void RunFabrikComponentScenePipelineInvariant()
+	{
+		Asset::WModelData model;
+		std::string err;
+		Require(Asset::WModelIO::ReadFile("Engine/content/models/characters/mannequin.wmodel", model, &err),
+			"Failed to load mannequin.wmodel for FabrikIkComponent test");
+
+		WorldContext ctx;
+		Scene scene(ctx);
+		Entity ent = Entity::CreateEntity(&scene, "FabrikHero");
+		ent.AddComponent<TransformComponent>();
+		AnimPose pose;
+		pose.Joints.resize(model.Nodes.size());
+		std::vector<glm::mat4> bindWorld(model.Nodes.size(), glm::mat4(1.0f));
+		int32_t rootIdx = -1, tipIdx = -1;
+		for (size_t i = 0; i < model.Nodes.size(); ++i)
+		{
+			pose.Joints[i].Translation = model.Nodes[i].Translation;
+			pose.Joints[i].Rotation = glm::normalize(model.Nodes[i].Rotation);
+			pose.Joints[i].Scale = model.Nodes[i].Scale;
+			if (model.Nodes[i].Name == "UpperArm.R") rootIdx = static_cast<int32_t>(i);
+			if (model.Nodes[i].Name == "Hand.R") tipIdx = static_cast<int32_t>(i);
+		}
+		Require(rootIdx >= 0 && tipIdx >= 0, "mannequin.wmodel missing UpperArm.R or Hand.R");
+		for (size_t i = 0; i < model.Nodes.size(); ++i)
+		{
+			const int32_t par = model.Nodes[i].Parent;
+			bindWorld[i] = (par >= 0 && static_cast<size_t>(par) < i)
+				? (bindWorld[static_cast<size_t>(par)] * pose.Joints[i].ToMatrix())
+				: pose.Joints[i].ToMatrix();
+		}
+		const glm::vec3 shoulderPos(bindWorld[static_cast<size_t>(rootIdx)][3]);
+		const glm::vec3 bindHandPos(bindWorld[static_cast<size_t>(tipIdx)][3]);
+		const float armReach = glm::distance(shoulderPos, bindHandPos);
+		const glm::vec3 reachableTarget = shoulderPos + glm::vec3(0.0f, -0.05f, armReach * 0.72f);
+
+		auto& fb = ent.AddComponent<FabrikIkComponent>();
+		fb.RootBone = StringPool::Get().InternName("UpperArm.R");
+		fb.TipBone = StringPool::Get().InternName("Hand.R");
+		fb.TargetWorldPos = reachableTarget;
+		fb.Weight = 1.0f;
+		fb.Tolerance = 0.005f;
+		fb.MaxIterations = 16;
+		fb.Enabled = 1;
+
+		IkSystem::BeginFrame(scene);
+		IkSystem::ApplyToPose(scene, ent, model, glm::mat4(1.0f), pose, true, 0.016f);
+		IkSystem::EndFrame();
+
+		const auto& solvedFb = scene.GetRegistry().get<FabrikIkComponent>(ent);
+		std::printf("  [FABRIK mannequin] shoulder=(%.2f,%.2f,%.2f) bindHand=(%.2f,%.2f,%.2f) reach=%.2fm target=(%.2f,%.2f,%.2f) err=%.4fm bones=%u\n",
+			shoulderPos.x, shoulderPos.y, shoulderPos.z, bindHandPos.x, bindHandPos.y, bindHandPos.z,
+			armReach, reachableTarget.x, reachableTarget.y, reachableTarget.z,
+			solvedFb.LastErrorDist, static_cast<unsigned>(solvedFb.ActiveChainBones));
+		Require(solvedFb.ActiveChainBones >= 3u, "FabrikIkComponent should resolve UpperArm->ForeArm->Hand chain");
+		Require(solvedFb.LastErrorDist < 0.02f, "FabrikIkComponent end-effector did not converge within 2cm of reachable target");
+		Require(solvedFb.ReachedTarget == 1u, "FabrikIkComponent ReachedTarget telemetry should be 1");
+	}
+
 }
 
 int main()
@@ -559,6 +618,7 @@ int main()
 		{ "Multi-bone FABRIK reaches target with bone length conservation", RunFabrikMultiBoneChainInvariant },
 		{ "AimIK anatomical clamp + SpringBone wind & damped convergence on real mannequin", RunAimIkAndSpringBoneRealMannequinInvariants },
 		{ "Jolt 3D Ragdoll pose writeback to mannequin + SoftBody deformed PBR mesh export", RunPhysicsRagdollWritebackAndSoftBodyRenderMeshInvariants },
+		{ "FabrikIkComponent scene pipeline reaches target on real mannequin arm chain", RunFabrikComponentScenePipelineInvariant },
 	};
 
 	int failures = 0;

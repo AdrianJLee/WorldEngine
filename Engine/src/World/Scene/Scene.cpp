@@ -19,6 +19,7 @@
 #include "World/Renderer/AnimationSystem.h"
 #include "World/Animation/AnimGraphSystem.h"
 #include "World/Animation/Sequencer.h"
+#include "World/Animation/MotionMatching.h"
 #include "World/Scene/Systems/AnimationPlayerSystem.h"
 #include "World/Renderer/FrameExtract.h"
 #include "World/Core/Thread/JobSystem.h"
@@ -2105,6 +2106,7 @@ namespace World
 			return;
 		m_AnimationDone = true;
 		SequencerSystem::Update(*this, dt.GetSeconds());
+		MotionMatchingSystem::Update(*this, dt.GetSeconds());
 		AnimGraphSystem::Update(*this, dt.GetSeconds());
 		AnimationPlayerSystem::Update(*this, dt.GetSeconds());
 		AnimationSystem::UpdateSocketAttachments(*this);

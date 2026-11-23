@@ -33,6 +33,7 @@
 #include "World/NavMesh/NavMesh.h"
 #include "World/Renderer/MeshLOD.h"
 #include "World/Renderer/MeshletBuilder.h"
+#include "World/Renderer/SceneRenderer.h"
 #include <glm/gtc/matrix_inverse.hpp>
 #include "World/Scene/SceneOcclusion.h"
 #include "World/Scene/SceneOctree.h"
@@ -1143,6 +1144,7 @@ namespace World
 			catRow("viewport.show.cat.gizmos", Wui::Tr("viewport.menu.gizmos", "Helper Gizmos & Ranges"), "gizmos");
 			catRow("viewport.show.cat.lod", Wui::Tr("viewport.menu.lod_octree", "LOD Meshlet"), "lod");
 			catRow("viewport.show.cat.navmesh", Wui::Tr("viewport.menu.navigation", "3D Navigation & Pathfinding"), "navmesh");
+			catRow("viewport.show.cat.lighting_debug", Wui::Tr("viewport.menu.lighting_debug", "Lighting Buffer Debug"), "lighting_debug");
 
 			Wui::PanelBackground(ctx, { parentPanel.X + 8.0f, rowY, parentPanel.W - 16.0f, 1.0f }, theme.Border, 0.0f);
 			rowY += 6.0f;
@@ -1252,6 +1254,61 @@ namespace World
 					addSub("viewport.view.lod_hud", Wui::Tr("viewport.view.lod_hud", "LOD & (LOD & Octree HUD)"),
 						s_ShowLODHud, ", Octree / LOD",
 						[] { s_ShowLODHud = !s_ShowLODHud; });
+				}
+				else if (m_ActiveViewSubmenu == "lighting_debug")
+				{
+					uint8_t curDebugView = 0;
+					Ref<Scene> dbgScene = m_Host.GetActiveScene();
+					if (dbgScene)
+					{
+						const auto& constReg = static_cast<const Scene&>(*dbgScene).GetRegistry();
+						for (const entt::entity le : constReg.view<LightingSettingsComponent>())
+						{
+							curDebugView = constReg.get<LightingSettingsComponent>(le).DebugView;
+							break;
+						}
+					}
+					static constexpr const char* kDebugIds[13] = {
+						"viewport.view.light_dbg.0", "viewport.view.light_dbg.1", "viewport.view.light_dbg.2",
+						"viewport.view.light_dbg.3", "viewport.view.light_dbg.4", "viewport.view.light_dbg.5",
+						"viewport.view.light_dbg.6", "viewport.view.light_dbg.7", "viewport.view.light_dbg.8",
+						"viewport.view.light_dbg.9", "viewport.view.light_dbg.10", "viewport.view.light_dbg.11",
+						"viewport.view.light_dbg.12"
+					};
+					static constexpr const char* kDebugNames[13] = {
+						"0: Final Lit", "1: GTAO Occlusion", "2: Contact Shadows", "3: World Normals",
+						"4: Roughness", "5: HDR Bloom", "6: Indirect GI", "7: Screen-Space Reflections (SSR)",
+						"8: Volumetric Fog", "9: Hi-Z Depth Pyramid", "10: Motion Vectors (Velocity)",
+						"11: Auto-Exposure Meter", "12: Prefiltered PMREM IBL"
+					};
+					for (uint8_t dIdx = 0; dIdx < 13; ++dIdx)
+					{
+						addSub(kDebugIds[dIdx], kDebugNames[dIdx], curDebugView == dIdx,
+							"Switch active LightingSettingsComponent::DebugView buffer visualization.",
+							[this, dIdx] {
+								if (Ref<Scene> sc = m_Host.GetActiveScene())
+								{
+									auto view = sc->GetRegistry().view<LightingSettingsComponent>();
+									bool applied = false;
+									for (const entt::entity le : view)
+									{
+										sc->GetRegistry().get<LightingSettingsComponent>(le).DebugView = dIdx;
+										applied = true;
+									}
+									if (!applied)
+									{
+										sc->DeferStructuralChange([dIdx](Scene& s)
+										{
+											Entity created = Entity::CreateEntity(&s, "Lighting & Post-Process Volume");
+											created.AddComponent<TransformComponent>();
+											auto& ls = created.AddComponent<LightingSettingsComponent>();
+											ls.DebugView = dIdx;
+										});
+									}
+									m_Host.MarkDocumentDirty();
+								}
+							});
+					}
 				}
 				else if (m_ActiveViewSubmenu == "navmesh")
 				{
@@ -3411,6 +3468,44 @@ namespace World
 								}
 							}
 							drew = true;
+						}
+						if (const auto* fb = registry.try_get<FabrikIkComponent>(handle))
+						{
+							if (fb->Enabled != 0 && fb->Weight > 0.01f)
+							{
+								const glm::vec3 shoulderPos = glm::vec3(world * glm::vec4(0.0f, 1.35f, 0.0f, 1.0f));
+								const glm::vec3 tgt = fb->TargetWorldPos;
+								const Wui::WuiColor fbCol = fb->ReachedTarget
+									? Wui::WuiColor { 0.25f, 0.96f, 0.45f, isSelected ? 0.95f : 0.65f }
+									: Wui::WuiColor { 0.98f, 0.72f, 0.20f, isSelected ? 0.95f : 0.65f };
+								PushOccludedWorldSegment(shoulderPos, tgt, fbCol, thickness * 1.4f, handle);
+								const float cs = 0.14f;
+								PushOccludedWorldSegment(tgt - glm::vec3(cs, 0, 0), tgt + glm::vec3(cs, 0, 0), fbCol, thickness, handle);
+								PushOccludedWorldSegment(tgt - glm::vec3(0, cs, 0), tgt + glm::vec3(0, cs, 0), fbCol, thickness, handle);
+								PushOccludedWorldSegment(tgt - glm::vec3(0, 0, cs), tgt + glm::vec3(0, 0, cs), fbCol, thickness, handle);
+								drew = true;
+							}
+						}
+						if (const auto* mm = registry.try_get<MotionMatchingComponent>(handle))
+						{
+							if (mm->Enabled != 0)
+							{
+								const glm::vec3 basePos = glm::vec3(world[3]) + glm::vec3(0.0f, 0.08f, 0.0f);
+								const glm::vec3 vel = mm->DesiredVelocity;
+								const Wui::WuiColor mmCol { 0.20f, 0.85f, 1.0f, isSelected ? 0.95f : 0.60f };
+								glm::vec3 prevPt = basePos;
+								constexpr float kHorizons[3] = { 0.2f, 0.4f, 0.6f };
+								for (int h = 0; h < 3; ++h)
+								{
+									const glm::vec3 pt = basePos + glm::vec3(vel.x, 0.0f, vel.z) * kHorizons[h];
+									PushOccludedWorldSegment(prevPt, pt, mmCol, thickness * 1.4f, handle);
+									const float mk = 0.07f;
+									PushOccludedWorldSegment(pt - glm::vec3(mk, 0, 0), pt + glm::vec3(mk, 0, 0), mmCol, thickness, handle);
+									PushOccludedWorldSegment(pt - glm::vec3(0, 0, mk), pt + glm::vec3(0, 0, mk), mmCol, thickness, handle);
+									prevPt = pt;
+								}
+								drew = true;
+							}
 						}
 						if (const auto* aim = registry.try_get<AimIkComponent>(handle))
 						{
@@ -6609,7 +6704,10 @@ namespace World
 			char line2[128];
 			if (IsMeshletClustersVisible())
 			{
-				std::snprintf(line2, sizeof(line2), "Meshlets: GPU (≤64V/126T) |", lodStats.CulledCount);
+				const MeshletCullStats ms = SceneRenderer::GetLastMeshletStats();
+				std::snprintf(line2, sizeof(line2), "Meshlets (%s): %u vis / %u culled / %u total",
+					SceneRenderer::IsGpuMeshletCullingActive() ? "GPU" : "CPU",
+					ms.VisibleClusters, ms.FrustumCulledClusters + ms.ConeCulledClusters, ms.TotalClusters);
 			}
 			else
 			{

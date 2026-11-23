@@ -4,6 +4,8 @@
 #include "World/Core/StringPool.h"
 #include "World/Gameplay/Framework/DamageSystem.h"
 #include "World/Gameplay/Framework/SmartObjectSystem.h"
+#include "World/Animation/AnimGraphSystem.h"
+#include "World/Animation/MotionMatching.h"
 #include "World/Level/Spline3D.h"
 #include "World/NavMesh/NavMesh.h"
 #include "World/Scene/Components.h"
@@ -1436,13 +1438,170 @@ namespace World
 			{ "MoveAlong", [](const ScriptValue* args, std::size_t count) { return SplineMoveAlongImpl(args, count); }, splineMoveAlongParams, 4, 3, "table", "Move an entity to arc-length distance along a 3D spline and optionally align its rotation; returns {x, y, z, dirX, dirY, dirZ}." }
 		};
 
+		// ---- AnimGraph (PlayMontage / StopMontage / IsMontagePlaying / Parameters) ----
+		ScriptValue AnimGraphPlayMontageImpl(const ScriptValue* args, std::size_t count)
+		{
+			NormalizeArgs(args, count);
+			if (count < 2) throw std::logic_error("AnimGraph.PlayMontage expects (entity, clipName, blendIn?, blendOut?, weight?, isAdditive?)");
+			Scene* scene = ScriptEngine::GetActiveScene();
+			if (!scene) return ScriptValue::Boolean(false);
+			double entNum = 0.0;
+			if (!args[0].AsNumber(&entNum)) return ScriptValue::Boolean(false);
+			const entt::entity e = static_cast<entt::entity>(static_cast<uint32_t>(entNum));
+			std::string clipName;
+			if (!args[1].AsString(&clipName) || clipName.empty()) return ScriptValue::Boolean(false);
+
+			AnimMontageRequest req;
+			req.ClipName = clipName;
+			double d = 0.0;
+			bool b = false;
+			if (count >= 3 && args[2].AsNumber(&d)) req.BlendIn = static_cast<float>(d);
+			if (count >= 4 && args[3].AsNumber(&d)) req.BlendOut = static_cast<float>(d);
+			if (count >= 5 && args[4].AsNumber(&d)) req.Weight = static_cast<float>(d);
+			if (count >= 6 && args[5].AsBool(&b)) req.IsAdditive = b;
+			return ScriptValue::Boolean(AnimGraphSystem::PlayMontage(*scene, e, req));
+		}
+
+		ScriptValue AnimGraphStopMontageImpl(const ScriptValue* args, std::size_t count)
+		{
+			NormalizeArgs(args, count);
+			if (count < 1) throw std::logic_error("AnimGraph.StopMontage expects (entity, blendOut?)");
+			double entNum = 0.0;
+			if (!args[0].AsNumber(&entNum)) return ScriptValue::Boolean(false);
+			float blendOut = 0.15f;
+			double d = 0.0;
+			if (count >= 2 && args[1].AsNumber(&d)) blendOut = static_cast<float>(d);
+			Scene* scene = ScriptEngine::GetActiveScene();
+			if (!scene) return ScriptValue::Boolean(false);
+			AnimGraphSystem::StopMontage(*scene, static_cast<entt::entity>(static_cast<uint32_t>(entNum)), blendOut);
+			return ScriptValue::Boolean(true);
+		}
+
+		ScriptValue AnimGraphIsMontagePlayingImpl(const ScriptValue* args, std::size_t count)
+		{
+			NormalizeArgs(args, count);
+			if (count < 1) throw std::logic_error("AnimGraph.IsMontagePlaying expects (entity)");
+			double entNum = 0.0;
+			if (!args[0].AsNumber(&entNum)) return ScriptValue::Boolean(false);
+			return ScriptValue::Boolean(AnimGraphSystem::IsMontagePlaying(static_cast<entt::entity>(static_cast<uint32_t>(entNum))));
+		}
+
+		ScriptValue AnimGraphSetParameterImpl(const ScriptValue* args, std::size_t count)
+		{
+			NormalizeArgs(args, count);
+			if (count < 3) throw std::logic_error("AnimGraph.SetParameter expects (entity, name, value)");
+			double entNum = 0.0, val = 0.0;
+			std::string name;
+			if (!args[0].AsNumber(&entNum) || !args[1].AsString(&name) || !args[2].AsNumber(&val))
+				return ScriptValue::Boolean(false);
+			return ScriptValue::Boolean(AnimGraphSystem::SetParameter(
+				static_cast<entt::entity>(static_cast<uint32_t>(entNum)), name, static_cast<float>(val)));
+		}
+
+		ScriptValue AnimGraphGetStateImpl(const ScriptValue* args, std::size_t count)
+		{
+			NormalizeArgs(args, count);
+			if (count < 1) throw std::logic_error("AnimGraph.GetState expects (entity)");
+			double entNum = 0.0;
+			if (!args[0].AsNumber(&entNum)) return ScriptValue::String("");
+			AnimGraphRuntimeInfo info;
+			if (!AnimGraphSystem::GetRuntimeInfo(static_cast<entt::entity>(static_cast<uint32_t>(entNum)), info))
+				return ScriptValue::String("");
+			return ScriptValue::String(info.CurrentState);
+		}
+
+		// ---- MotionMatching (SetDesiredVelocity / GetState) ----
+		ScriptValue MotionMatchingSetDesiredVelocityImpl(const ScriptValue* args, std::size_t count)
+		{
+			NormalizeArgs(args, count);
+			if (count < 4) throw std::logic_error("MotionMatching.SetDesiredVelocity expects (entity, vx, vy, vz, facingDeg?)");
+			Scene* scene = ScriptEngine::GetActiveScene();
+			if (!scene) return ScriptValue::Boolean(false);
+			double entNum = 0.0, vx = 0.0, vy = 0.0, vz = 0.0;
+			if (!args[0].AsNumber(&entNum) || !args[1].AsNumber(&vx) || !args[2].AsNumber(&vy) || !args[3].AsNumber(&vz))
+				return ScriptValue::Boolean(false);
+			const entt::entity e = static_cast<entt::entity>(static_cast<uint32_t>(entNum));
+			auto& reg = scene->GetRegistry();
+			if (!reg.valid(e) || !reg.all_of<MotionMatchingComponent>(e))
+				return ScriptValue::Boolean(false);
+			auto& mm = reg.get<MotionMatchingComponent>(e);
+			mm.DesiredVelocity = glm::vec3(static_cast<float>(vx), static_cast<float>(vy), static_cast<float>(vz));
+			double fDeg = 0.0;
+			if (count >= 5 && args[4].AsNumber(&fDeg))
+				mm.DesiredFacingDeg = static_cast<float>(fDeg);
+			return ScriptValue::Boolean(true);
+		}
+
+		ScriptValue MotionMatchingGetStateImpl(const ScriptValue* args, std::size_t count)
+		{
+			NormalizeArgs(args, count);
+			if (count < 1) throw std::logic_error("MotionMatching.GetState expects (entity)");
+			Scene* scene = ScriptEngine::GetActiveScene();
+			ScriptTableRef tbl = ScriptEngine::GetState().CreateTable();
+			double entNum = 0.0;
+			if (!scene || !args[0].AsNumber(&entNum)) return tbl.ToValue();
+			const entt::entity e = static_cast<entt::entity>(static_cast<uint32_t>(entNum));
+			const auto& reg = static_cast<const Scene&>(*scene).GetRegistry();
+			if (!reg.valid(e) || !reg.all_of<MotionMatchingComponent>(e)) return tbl.ToValue();
+			const auto& mm = reg.get<MotionMatchingComponent>(e);
+			tbl.SetField("loaded", ScriptValue::Boolean(mm.DatabaseLoaded != 0));
+			tbl.SetField("clipIndex", ScriptValue::Number(static_cast<double>(mm.ActiveClipIndex)));
+			tbl.SetField("clipName", ScriptValue::String(MotionMatchingSystem::GetActiveClipName(e)));
+			tbl.SetField("clipTime", ScriptValue::Number(static_cast<double>(mm.CurrentClipTime)));
+			tbl.SetField("matchCost", ScriptValue::Number(static_cast<double>(mm.LastMatchCost)));
+			tbl.SetField("poseCount", ScriptValue::Number(static_cast<double>(mm.TotalPoseCount)));
+			return tbl.ToValue();
+		}
+
+		static const ScriptServiceParam animPlayMontageParams[] = {
+			{ "entity", "Entity", ScriptServiceArgType::Number, true, "Target character entity with AnimGraphComponent." },
+			{ "clipName", "string", ScriptServiceArgType::String, true, "Clip name or .wclip path to play as montage." },
+			{ "blendIn", "number", ScriptServiceArgType::Number, false, "Blend-in duration in seconds (default 0.12)." },
+			{ "blendOut", "number", ScriptServiceArgType::Number, false, "Blend-out duration in seconds (default 0.18)." },
+			{ "weight", "number", ScriptServiceArgType::Number, false, "Overlay blend weight [0..1] (default 1.0)." },
+			{ "isAdditive", "boolean", ScriptServiceArgType::Boolean, false, "Apply as additive delta over base pose (default false)." }
+		};
+		static const ScriptServiceParam animStopMontageParams[] = {
+			{ "entity", "Entity", ScriptServiceArgType::Number, true, "Target character entity." },
+			{ "blendOut", "number", ScriptServiceArgType::Number, false, "Blend-out duration in seconds (default 0.15)." }
+		};
+		static const ScriptServiceParam animEntityOnlyParams[] = {
+			{ "entity", "Entity", ScriptServiceArgType::Number, true, "Target character entity." }
+		};
+		static const ScriptServiceParam animSetParamParams[] = {
+			{ "entity", "Entity", ScriptServiceArgType::Number, true, "Target character entity." },
+			{ "name", "string", ScriptServiceArgType::String, true, "Graph parameter name." },
+			{ "value", "number", ScriptServiceArgType::Number, true, "Float parameter value." }
+		};
+		static const ScriptServiceMethod animGraphMethods[] = {
+			{ "PlayMontage", [](const ScriptValue* args, std::size_t count) { return AnimGraphPlayMontageImpl(args, count); }, animPlayMontageParams, 6, 2, "boolean", "Play a one-shot AnimMontage overlay on a character's AnimGraph." },
+			{ "StopMontage", [](const ScriptValue* args, std::size_t count) { return AnimGraphStopMontageImpl(args, count); }, animStopMontageParams, 2, 1, "boolean", "Fade out and stop the active AnimMontage on a character." },
+			{ "IsMontagePlaying", [](const ScriptValue* args, std::size_t count) { return AnimGraphIsMontagePlayingImpl(args, count); }, animEntityOnlyParams, 1, 1, "boolean", "Return true if a Montage is currently active on the character." },
+			{ "SetParameter", [](const ScriptValue* args, std::size_t count) { return AnimGraphSetParameterImpl(args, count); }, animSetParamParams, 3, 3, "boolean", "Set a float parameter on a character's live AnimGraph." },
+			{ "GetState", [](const ScriptValue* args, std::size_t count) { return AnimGraphGetStateImpl(args, count); }, animEntityOnlyParams, 1, 1, "string", "Return the name of the currently active AnimGraph state." }
+		};
+
+		static const ScriptServiceParam mmSetVelParams[] = {
+			{ "entity", "Entity", ScriptServiceArgType::Number, true, "Target character entity with MotionMatchingComponent." },
+			{ "vx", "number", ScriptServiceArgType::Number, true, "Desired world velocity X (m/s)." },
+			{ "vy", "number", ScriptServiceArgType::Number, true, "Desired world velocity Y (m/s)." },
+			{ "vz", "number", ScriptServiceArgType::Number, true, "Desired world velocity Z (m/s)." },
+			{ "facingDeg", "number", ScriptServiceArgType::Number, false, "Optional desired facing yaw in degrees." }
+		};
+		static const ScriptServiceMethod motionMatchingMethods[] = {
+			{ "SetDesiredVelocity", [](const ScriptValue* args, std::size_t count) { return MotionMatchingSetDesiredVelocityImpl(args, count); }, mmSetVelParams, 5, 4, "boolean", "Drive desired locomotion velocity and optional facing yaw for Motion Matching." },
+			{ "GetState", [](const ScriptValue* args, std::size_t count) { return MotionMatchingGetStateImpl(args, count); }, animEntityOnlyParams, 1, 1, "table", "Return {loaded, clipIndex, clipName, clipTime, matchCost, poseCount} for the MotionMatching entity." }
+		};
+
 		static const ScriptServiceBinding gameplayBindingsTable[] = {
 			{ "Health", "Generic gameplay health, damage mitigation, and healing service.", healthMethods, sizeof(healthMethods) / sizeof(healthMethods[0]) },
 			{ "SmartObject", "Smart Object interaction slot reservation and querying service.", soMethods, sizeof(soMethods) / sizeof(soMethods[0]) },
 			{ "Tween", "WorldEngine ECS property tweening, squash-and-stretch punch scale, hit color flash, and declarative UI animation service.", tweenMethods, sizeof(tweenMethods) / sizeof(tweenMethods[0]) },
 			{ "Sprite", "2D Sprite tint, flip, spritesheet UV grid slicing, and flipbook animation service.", spriteMethods, sizeof(spriteMethods) / sizeof(spriteMethods[0]) },
 			{ "Nav", "3D NavMesh baking, A* + Funnel pathfinding, and agent movement service.", navMethods, sizeof(navMethods) / sizeof(navMethods[0]) },
-			{ "Spline", "3D parametric spline path authoring, arc-length sampling, and rail/patrol follower service.", splineMethods, sizeof(splineMethods) / sizeof(splineMethods[0]) }
+			{ "Spline", "3D parametric spline path authoring, arc-length sampling, and rail/patrol follower service.", splineMethods, sizeof(splineMethods) / sizeof(splineMethods[0]) },
+			{ "AnimGraph", "3D skeletal AnimGraph parameter, state query, and one-shot AnimMontage overlay service.", animGraphMethods, sizeof(animGraphMethods) / sizeof(animGraphMethods[0]) },
+			{ "MotionMatching", "27-dim Z-score Motion Matching locomotion trajectory steering and runtime query service.", motionMatchingMethods, sizeof(motionMatchingMethods) / sizeof(motionMatchingMethods[0]) }
 		};
 
 		bool RegisterServiceTable(ScriptBindingContext& bindings, const ScriptServiceBinding& service, std::string* error)

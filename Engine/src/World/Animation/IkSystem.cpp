@@ -635,6 +635,74 @@ namespace World
 			return wind;
 		}
 
+		void ApplyFabrikIk(const entt::registry& registry, entt::entity owner,
+			const Asset::WModelData& model, const glm::mat4& characterWorld,
+			const glm::mat4& inverseCharacter, AnimPose& pose)
+		{
+			const FabrikIkComponent* fabrikProbe = registry.try_get<FabrikIkComponent>(owner);
+			if (!fabrikProbe || fabrikProbe->Enabled == 0 || fabrikProbe->Weight <= 1e-4f)
+				return;
+			auto& fabrik = const_cast<FabrikIkComponent&>(*fabrikProbe);
+
+			int32_t tipNode = FindBoneNode(model, fabrik.TipBone);
+			if (tipNode < 0)
+				tipNode = FindNode(model, { "Hand.R", "RightHand", "Hand_R", "hand_r", "Head" });
+			if (tipNode < 0 || static_cast<size_t>(tipNode) >= model.Nodes.size())
+			{
+				fabrik.ActiveChainBones = 0;
+				fabrik.ReachedTarget = 0;
+				return;
+			}
+			int32_t rootNode = FindBoneNode(model, fabrik.RootBone);
+
+			std::vector<int32_t> chain;
+			int32_t cur = tipNode;
+			constexpr size_t kMaxChain = 8u;
+			while (cur >= 0 && chain.size() < kMaxChain && static_cast<size_t>(cur) < model.Nodes.size())
+			{
+				chain.push_back(cur);
+				if (rootNode >= 0 && cur == rootNode)
+					break;
+				cur = model.Nodes[static_cast<size_t>(cur)].Parent;
+			}
+			if (chain.size() < 2u)
+			{
+				fabrik.ActiveChainBones = static_cast<uint8_t>(chain.size());
+				fabrik.ReachedTarget = 0;
+				return;
+			}
+			std::reverse(chain.begin(), chain.end());
+
+			glm::vec3 targetWorld = fabrik.TargetWorldPos;
+			if (fabrik.TargetEntityUuid != 0)
+			{
+				const entt::entity tEnt = FindEntityByUuid(registry, fabrik.TargetEntityUuid);
+				if (tEnt != entt::null)
+					targetWorld = glm::vec3(EntityWorldMatrix(registry, tEnt)[3]);
+			}
+
+			const glm::vec3 targetModel = glm::vec3(inverseCharacter * glm::vec4(targetWorld, 1.0f));
+			const uint32_t maxIter = std::clamp<uint32_t>(fabrik.MaxIterations, 1u, 32u);
+			const float tol = std::clamp(fabrik.Tolerance, 0.0005f, 0.25f);
+			const float weight = std::clamp(fabrik.Weight, 0.0f, 1.0f);
+
+			const bool solved = IkSystem::SolveFabrik(model, pose, chain, targetModel, weight, maxIter, tol);
+			fabrik.ActiveChainBones = static_cast<uint8_t>(chain.size());
+			if (solved)
+			{
+				const std::vector<glm::mat4> postWorld = ComputeNodeWorld(model, pose);
+				const glm::vec3 tipPosModel = glm::vec3(postWorld[static_cast<size_t>(tipNode)][3]);
+				const glm::vec3 tipPosWorld = glm::vec3(characterWorld * glm::vec4(tipPosModel, 1.0f));
+				const float err = glm::length(tipPosWorld - targetWorld);
+				fabrik.LastErrorDist = std::isfinite(err) ? err : 0.0f;
+				fabrik.ReachedTarget = (fabrik.LastErrorDist <= std::max(tol * 2.0f, 0.02f)) ? 1 : 0;
+			}
+			else
+			{
+				fabrik.ReachedTarget = 0;
+			}
+		}
+
 		void ApplyAimIk(const entt::registry& registry, entt::entity owner,
 			const Asset::WModelData& model, const glm::mat4& characterWorld,
 			const glm::mat4& inverseCharacter, AnimPose& pose)
@@ -1056,6 +1124,7 @@ namespace World
 		ApplyGenericChains(registry, owner, ownerUuid, model, inverseCharacter, pose);
 		ApplyFootExample(scene, registry, owner, model, characterWorld, pose, grounded);
 		ApplyAimIk(registry, owner, model, characterWorld, inverseCharacter, pose);
+		ApplyFabrikIk(registry, owner, model, characterWorld, inverseCharacter, pose);
 		ApplySpringBones(registry, owner, model, characterWorld, pose, deltaSeconds);
 		ApplyRagdollToPose(scene, registry, owner, model, characterWorld, inverseCharacter, pose);
 	}

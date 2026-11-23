@@ -572,7 +572,7 @@ namespace World
 			return 0.0f;
 
 		const float ctrlH = 22.0f;
-		const float viewH = std::clamp(area.H * 0.32f, 128.0f, 200.0f);
+		const float viewH = std::clamp(area.H * 0.28f, 96.0f, 188.0f);
 		const float totalH = ctrlH + 4.0f + viewH;
 
 		float bx = area.X;

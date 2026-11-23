@@ -21,6 +21,7 @@ static void TestCategoryDetection()
 	assert(AssetThumbnailCache::DetectCategory("assets/vfx/flame_tornado.wvfx") == AssetCategory::VFX);
 	assert(AssetThumbnailCache::DetectCategory("assets/vfx/sparks.wparticle") == AssetCategory::VFX);
 	assert(AssetThumbnailCache::DetectCategory("assets/sequences/cinematic.wseq") == AssetCategory::Sequence);
+	assert(AssetThumbnailCache::DetectCategory("engine/animation/mannequin_locomotion.wmm") == AssetCategory::MotionMatching);
 	assert(AssetThumbnailCache::DetectCategory("engine/materials/foliage/bush_leaves.wmat") == AssetCategory::Material);
 	assert(AssetThumbnailCache::DetectCategory("engine/models/characters/mannequin.wmodel") == AssetCategory::Mesh);
 	assert(AssetThumbnailCache::DetectCategory("engine/vfx/campfire.wvfx") == AssetCategory::VFX);

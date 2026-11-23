@@ -1,0 +1,19 @@
+format: worldengine-motion-matching/1
+uuid: 9a440000-0000-4000-8000-000000000001
+name: MannequinLocomotionMM
+skeleton: engine/models/characters/mannequin.wskeleton
+sample_rate: 30
+weights:
+  trajectory_pos: 1.4
+  trajectory_facing: 1.0
+  foot_pos: 0.85
+  foot_vel: 0.7
+  root_vel: 1.25
+  continuing_pose_bias: 0.85
+clips:
+  - engine/animation/mannequin_idle.wclip
+  - engine/animation/mannequin_walk.wclip
+  - engine/animation/mannequin_walkback.wclip
+  - engine/animation/mannequin_run.wclip
+  - engine/animation/mannequin_strafeleft.wclip
+  - engine/animation/mannequin_straferight.wclip

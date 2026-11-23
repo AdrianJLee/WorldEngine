@@ -3,6 +3,8 @@
 #include "WUI/Common/EditorPanel.h"
 #include "World/Asset/ModelImportSettings.h"
 #include "World/Asset/WModelIO.h"
+#include "World/Asset/WAnimationClipIO.h"
+#include "World/Animation/SkeletonRetargeter.h"
 #include "World/Physics/ConvexDecomposition.h"
 #include "World/Renderer/Material.h"
 #include "World/Renderer/Mesh.h"
@@ -97,6 +99,8 @@ namespace World
 		void RecordKeyframeForAllNodes(float time);
 		void SaveCurrentClipToFile();
 		void ExportActiveClipToWClip(PanelHost& host);
+		void DrawClipNotifiesAndMarkersCard(Wui::WuiContext& ctx, float x, float& y, float width, PanelHost& host, const Wui::WuiTheme& theme);
+		void DrawSkeletonRetargetCard(Wui::WuiContext& ctx, float x, float& y, float width, PanelHost& host, const Wui::WuiTheme& theme);
 		void CreateNewClipAsset(PanelHost& host);
 
 		float DrawImportSettings(Wui::WuiContext& ctx, const Wui::WuiRect& rect, const Wui::WuiTheme& theme)
@@ -248,6 +252,21 @@ namespace World
 		float m_SplitEnd = 1.0f;
 		std::string m_ClipRenameBuffer;
 		int m_ClipRenameIndex = -1;
+
+		bool m_IsWClipMode = false;
+		std::vector<Asset::AnimationNotifyState> m_EditingNotifyStates;
+		std::vector<Asset::AnimationSyncMarker> m_EditingSyncMarkers;
+		std::string m_NewNotifyName { "AttackWindow" };
+		std::string m_NewNotifyPayload { "hitbox" };
+		std::string m_NewMarkerName { "FootL" };
+		bool m_ClipMetaDirty = false;
+
+		std::string m_RetargetTargetSkelPath { "engine/models/characters/mannequin.wskeleton" };
+		SkeletonRetargetMap m_RetargetMap;
+		bool m_RetargetMapComputed = false;
+		std::string m_RetargetStatus;
+		bool m_RetargetStatusError = false;
+		std::string m_LastRetargetedClipPath;
 
 		bool m_TransparentSkipWarned = false;
 		bool m_SkinnedSubmitWarned = false;

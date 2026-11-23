@@ -11,6 +11,10 @@
 #include "World/Script/Bindings/BindEvents.h"
 #include "World/Script/Bindings/BindServices.h"
 #include "World/Script/Bindings/BindAudio.h"
+#include "World/Script/Bindings/BindGameplay.h"
+#include "World/Scene/Components.h"
+#include "World/Scene/Entity.h"
+#include "World/Scene/Scene.h"
 #include "World/Script/Bindings/BindUI.h"
 #include "World/Script/Bindings/BindPhysics.h"
 #include "World/Script/Bindings/BindCamera.h"
@@ -709,6 +713,52 @@ namespace
 		CHECK(std::abs(GetVoiceAudioParameter(1001, "Cutoff") - 0.0f) < 0.001f);
 	}
 
+	void AnimGraphAndMotionMatchingLuauBindingsWork()
+	{
+		std::size_t count = 0;
+		const ScriptServiceBinding* bindings = GameplayCoreServiceBindings(&count);
+		const ScriptServiceBinding* animSvc = nullptr;
+		const ScriptServiceBinding* mmSvc = nullptr;
+		for (std::size_t i = 0; i < count; ++i)
+		{
+			if (std::string(bindings[i].Name) == "AnimGraph") animSvc = &bindings[i];
+			if (std::string(bindings[i].Name) == "MotionMatching") mmSvc = &bindings[i];
+		}
+		CHECK(animSvc != nullptr && animSvc->MethodCount >= 5u);
+		CHECK(mmSvc != nullptr && mmSvc->MethodCount >= 2u);
+
+		auto findMethod = [](const ScriptServiceBinding* svc, const char* name) -> const ScriptServiceMethod*
+		{
+			for (std::size_t i = 0; i < svc->MethodCount; ++i)
+				if (std::string(svc->Methods[i].Name) == name) return &svc->Methods[i];
+			return nullptr;
+		};
+		const ScriptServiceMethod* setVel = findMethod(mmSvc, "SetDesiredVelocity");
+		const ScriptServiceMethod* getState = findMethod(mmSvc, "GetState");
+		const ScriptServiceMethod* playMontage = findMethod(animSvc, "PlayMontage");
+		const ScriptServiceMethod* isMontage = findMethod(animSvc, "IsMontagePlaying");
+		CHECK(setVel && getState && playMontage && isMontage);
+
+		Scene scene(TestContext());
+		ScriptEngine::SetActiveScene(&scene);
+		Entity ent = Entity::CreateEntity(&scene, "LuauMMTest");
+		ent.AddComponent<TransformComponent>();
+		ent.AddComponent<MotionMatchingComponent>();
+		const double entNum = static_cast<double>(static_cast<uint32_t>(static_cast<entt::entity>(ent)));
+
+		const ScriptValue args[5] = {
+			ScriptValue::Number(entNum), ScriptValue::Number(1.2), ScriptValue::Number(0.0),
+			ScriptValue::Number(3.4), ScriptValue::Number(45.0)
+		};
+		bool ok = false;
+		CHECK(setVel->Function(args, 5).AsBool(&ok) && ok);
+		const auto& liveMm = scene.GetRegistry().get<MotionMatchingComponent>(ent);
+		CHECK(std::abs(liveMm.DesiredVelocity.x - 1.2f) < 1e-4f);
+		CHECK(std::abs(liveMm.DesiredVelocity.z - 3.4f) < 1e-4f);
+		CHECK(std::abs(liveMm.DesiredFacingDeg - 45.0f) < 1e-4f);
+		ScriptEngine::SetActiveScene(nullptr);
+	}
+
 	int RunAll()
 	{
 		const std::pair<const char*, void(*)()> tests[] = {
@@ -725,6 +775,7 @@ namespace
 			{ "ResolveScriptDiskPath rejects package-sourced scripts", ResolveDiskPathRejectsPackageSource },
 			{ "LSP scaffold is created if missing and never overwritten", ScaffoldCreateIfMissing },
 			{ "committed WorldEngineAPI.luau matches the editor renderer", CommittedStubMatchesEditorRendering },
+			{ "AnimGraph & MotionMatching Luau service bindings execute on real Scene entity", AnimGraphAndMotionMatchingLuauBindingsWork },
 			{ "CheckLuauSyntax flags the error line", LuauSyntaxFlagsErrors },
 			{ "FormatLuauSource reindents/trims but keeps long strings", LuauFormatterReindentsAndTrims },
 			{ "WuiTextBuffer::ReplaceAll is a single undo step", ReplaceAllIsSingleUndo },

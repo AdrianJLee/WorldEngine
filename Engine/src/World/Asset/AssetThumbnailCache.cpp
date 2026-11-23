@@ -81,6 +81,10 @@ namespace World
 		{
 			return AssetCategory::Sequence;
 		}
+		if (ext == ".wmm")
+		{
+			return AssetCategory::MotionMatching;
+		}
 
 		if (ext == ".wvfx" || ext == ".wparticle")
 		{

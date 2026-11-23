@@ -873,6 +873,126 @@ namespace World
 	static_assert(offsetof(SequencerComponent, PlaybackSpeed) == 20, "SequencerComponent.PlaybackSpeed at 20");
 	static_assert(offsetof(SequencerComponent, Duration) == 24, "SequencerComponent.Duration at 24");
 	static_assert(offsetof(SequencerComponent, ActiveTrackCount) == 28, "SequencerComponent.ActiveTrackCount at 28");
+
+	struct FabrikIkComponent
+	{
+		uint64_t TargetEntityUuid { 0 };                 // 8B  (offset 0: optional target entity UUID; 0 = use TargetWorldPos)
+		glm::vec3 TargetWorldPos { 0.0f, 1.25f, 0.75f }; // 12B (offset 8: world reach target when TargetEntityUuid==0)
+		NameId RootBone;                                 // 4B  (offset 20: root bone of multi-bone FABRIK chain, e.g. UpperArm.R)
+		NameId TipBone;                                  // 4B  (offset 24: end-effector tip bone, e.g. Hand.R)
+		float Weight { 1.0f };                           // 4B  (offset 28: blend weight [0..1])
+		float Tolerance { 0.005f };                      // 4B  (offset 32: convergence distance tolerance in meters)
+		float LastErrorDist { 0.0f };                    // 4B  (offset 36: runtime readback end-effector error in meters)
+		uint8_t MaxIterations { 12 };                    // 1B  (offset 40: FABRIK iteration budget [1..32])
+		uint8_t Enabled { 1 };                           // 1B  (offset 41: enable toggle)
+		uint8_t ReachedTarget { 0 };                     // 1B  (offset 42: runtime readback 1 if within Tolerance)
+		uint8_t ActiveChainBones { 0 };                  // 1B  (offset 43: runtime readback bone count in solved chain)
+		uint8_t _Padding[20] { 0 };                      // 20B (offset 44..64)
+
+		WE_SCHEMA_BODY(World, FabrikIkComponent, Component)
+			WE_SCHEMA_META(Category("Animation"),
+				Doc("Multi-bone Forward And Backward Reaching Inverse Kinematics (FABRIK) solver preserving bone lengths along arbitrary chains."))
+			WE_FIELD(TargetEntityUuid, UInt64, Id(0x4641425254475455), Default(0),
+				Doc("Optional target entity UUID to reach toward (0 uses TargetWorldPos)."));
+			WE_FIELD(TargetWorldPos, Vec3, Id(0x4641425254504F53),
+				Doc("World-space reach target position when TargetEntityUuid is 0."));
+			WE_FIELD(RootBone, Name, Id(0x46414252524F4F54),
+				Doc("Root bone name of the FABRIK chain (e.g. UpperArm.R or Spine1)."));
+			WE_FIELD(TipBone, Name, Id(0x4641425254495042),
+				Doc("End-effector tip bone name (e.g. Hand.R or Head)."));
+			WE_FIELD(Weight, Float, Id(0x4641425257474854), Range(0.0f, 1.0f), Default(1.0f),
+				Doc("Blend weight between animated pose and FABRIK solved pose [0..1]."));
+			WE_FIELD(Tolerance, Float, Id(0x46414252544F4C45), Range(0.0005f, 0.25f), Default(0.005f),
+				Doc("Convergence tolerance distance in meters."));
+			WE_FIELD(LastErrorDist, Float, Id(0x4641425245525244), ReadOnly, Default(0.0f),
+				Doc("Runtime readback: post-solve distance from tip bone to target (meters)."));
+			WE_FIELD(MaxIterations, UInt8, Id(0x4641425249544552), Range(1, 32), Default(12),
+				Doc("Maximum forward/backward FABRIK iterations per frame."));
+			WE_FIELD(Enabled, UInt8, Id(0x46414252454E4142), Default(1),
+				Doc("Enable or disable FABRIK chain solving."));
+			WE_FIELD(ReachedTarget, UInt8, Id(0x4641425252434844), ReadOnly, Default(0),
+				Doc("Runtime readback: 1 when end-effector is within Tolerance of target."));
+			WE_FIELD(ActiveChainBones, UInt8, Id(0x4641425243484E43), ReadOnly, Default(0),
+				Doc("Runtime readback: number of bones in the resolved FABRIK chain."));
+		WE_SCHEMA_END
+	};
+	static_assert(sizeof(FabrikIkComponent) == 64, "FabrikIkComponent must be exactly 64 bytes");
+	static_assert(std::is_trivially_copyable_v<FabrikIkComponent>, "FabrikIkComponent must be trivially copyable");
+	static_assert(offsetof(FabrikIkComponent, TargetEntityUuid) == 0, "FabrikIkComponent.TargetEntityUuid at 0");
+	static_assert(offsetof(FabrikIkComponent, TargetWorldPos) == 8, "FabrikIkComponent.TargetWorldPos at 8");
+	static_assert(offsetof(FabrikIkComponent, RootBone) == 20, "FabrikIkComponent.RootBone at 20");
+	static_assert(offsetof(FabrikIkComponent, TipBone) == 24, "FabrikIkComponent.TipBone at 24");
+	static_assert(offsetof(FabrikIkComponent, Weight) == 28, "FabrikIkComponent.Weight at 28");
+	static_assert(offsetof(FabrikIkComponent, Tolerance) == 32, "FabrikIkComponent.Tolerance at 32");
+	static_assert(offsetof(FabrikIkComponent, LastErrorDist) == 36, "FabrikIkComponent.LastErrorDist at 36");
+	static_assert(offsetof(FabrikIkComponent, MaxIterations) == 40, "FabrikIkComponent.MaxIterations at 40");
+	static_assert(offsetof(FabrikIkComponent, Enabled) == 41, "FabrikIkComponent.Enabled at 41");
+	static_assert(offsetof(FabrikIkComponent, ReachedTarget) == 42, "FabrikIkComponent.ReachedTarget at 42");
+	static_assert(offsetof(FabrikIkComponent, ActiveChainBones) == 43, "FabrikIkComponent.ActiveChainBones at 43");
+
+	struct MotionMatchingComponent
+	{
+		AssetRef DatabaseAsset;                         // 16B (offset 0: .wmm motion matching database asset)
+		glm::vec3 DesiredVelocity { 0.0f, 0.0f, 0.0f }; // 12B (offset 16: desired world-space locomotion velocity in m/s)
+		float DesiredFacingDeg { 0.0f };                // 4B  (offset 28: desired facing yaw in degrees)
+		float InertialBlendDuration { 0.20f };          // 4B  (offset 32: C2 quintic inertialization duration in seconds)
+		float TrajectoryWeight { 1.4f };                // 4B  (offset 36: future trajectory matching cost weight)
+		float PoseWeight { 0.85f };                     // 4B  (offset 40: foot pose/velocity continuity weight)
+		float LastMatchCost { 0.0f };                   // 4B  (offset 44: runtime readback normalized Z-score match cost)
+		float CurrentClipTime { 0.0f };                 // 4B  (offset 48: runtime readback active clip time in seconds)
+		int32_t ActiveClipIndex { -1 };                 // 4B  (offset 52: runtime readback matched clip index in database)
+		uint32_t TotalPoseCount { 0 };                  // 4B  (offset 56: runtime readback total indexed poses in database)
+		uint8_t Enabled { 1 };                          // 1B  (offset 60: enable motion matching)
+		uint8_t AutoFromVelocity { 1 };                 // 1B  (offset 61: read VelocityComponent/RigidBody when DesiredVelocity is 0)
+		uint8_t DatabaseLoaded { 0 };                   // 1B  (offset 62: runtime readback 1 when .wmm database is built)
+		uint8_t _Padding { 0 };                         // 1B  (offset 63)
+
+		WE_SCHEMA_BODY(World, MotionMatchingComponent, Component)
+			WE_SCHEMA_META(Category("Animation"),
+				Doc("27-dim Z-score Motion Matching locomotion controller driving skeletal poses from a .wmm clip database with quintic PoseInertializer blending."))
+			WE_FIELD(DatabaseAsset, Asset, Id(0x4D4D415444424153), Of("MotionMatching"),
+				Doc("Reference to the .wmm motion matching database asset."));
+			WE_FIELD(DesiredVelocity, Vec3, Id(0x4D4D41544456454C),
+				Doc("Desired world-space locomotion velocity in m/s (drives predicted trajectory)."));
+			WE_FIELD(DesiredFacingDeg, Float, Id(0x4D4D415446414345), Range(0.0f, 360.0f), Default(0.0f),
+				Doc("Desired character facing yaw angle in degrees."));
+			WE_FIELD(InertialBlendDuration, Float, Id(0x4D4D4154494E5254), Range(0.05f, 0.8f), Default(0.20f),
+				Doc("PoseInertializer quintic transition duration when switching clips (seconds)."));
+			WE_FIELD(TrajectoryWeight, Float, Id(0x4D4D41545452414A), Range(0.0f, 5.0f), Default(1.4f),
+				Doc("Weight of future trajectory position matching in the 27-dim feature search."));
+			WE_FIELD(PoseWeight, Float, Id(0x4D4D4154504F5345), Range(0.0f, 5.0f), Default(0.85f),
+				Doc("Weight of foot position/velocity pose continuity matching."));
+			WE_FIELD(LastMatchCost, Float, Id(0x4D4D4154434F5354), ReadOnly, Default(0.0f),
+				Doc("Runtime readback: best candidate normalized matching cost."));
+			WE_FIELD(CurrentClipTime, Float, Id(0x4D4D41544354494D), ReadOnly, Default(0.0f),
+				Doc("Runtime readback: current playback time inside matched clip (seconds)."));
+			WE_FIELD(ActiveClipIndex, Int32, Id(0x4D4D4154434C4950), ReadOnly, Default(-1),
+				Doc("Runtime readback: active matched clip index inside database."));
+			WE_FIELD(TotalPoseCount, UInt32, Id(0x4D4D415450434E54), ReadOnly, Default(0),
+				Doc("Runtime readback: total indexed motion candidate poses in database."));
+			WE_FIELD(Enabled, UInt8, Id(0x4D4D4154454E4142), Default(1),
+				Doc("Enable or disable Motion Matching pose evaluation."));
+			WE_FIELD(AutoFromVelocity, UInt8, Id(0x4D4D41544155544F), Default(1),
+				Doc("When 1 and DesiredVelocity is zero, read velocity from VelocityComponent or RigidBody3DComponent."));
+			WE_FIELD(DatabaseLoaded, UInt8, Id(0x4D4D41544C4F4144), ReadOnly, Default(0),
+				Doc("Runtime readback: 1 when the .wmm database is built and ready."));
+		WE_SCHEMA_END
+	};
+	static_assert(sizeof(MotionMatchingComponent) == 64, "MotionMatchingComponent must be exactly 64 bytes");
+	static_assert(std::is_trivially_copyable_v<MotionMatchingComponent>, "MotionMatchingComponent must be trivially copyable");
+	static_assert(offsetof(MotionMatchingComponent, DatabaseAsset) == 0, "MotionMatchingComponent.DatabaseAsset at 0");
+	static_assert(offsetof(MotionMatchingComponent, DesiredVelocity) == 16, "MotionMatchingComponent.DesiredVelocity at 16");
+	static_assert(offsetof(MotionMatchingComponent, DesiredFacingDeg) == 28, "MotionMatchingComponent.DesiredFacingDeg at 28");
+	static_assert(offsetof(MotionMatchingComponent, InertialBlendDuration) == 32, "MotionMatchingComponent.InertialBlendDuration at 32");
+	static_assert(offsetof(MotionMatchingComponent, TrajectoryWeight) == 36, "MotionMatchingComponent.TrajectoryWeight at 36");
+	static_assert(offsetof(MotionMatchingComponent, PoseWeight) == 40, "MotionMatchingComponent.PoseWeight at 40");
+	static_assert(offsetof(MotionMatchingComponent, LastMatchCost) == 44, "MotionMatchingComponent.LastMatchCost at 44");
+	static_assert(offsetof(MotionMatchingComponent, CurrentClipTime) == 48, "MotionMatchingComponent.CurrentClipTime at 48");
+	static_assert(offsetof(MotionMatchingComponent, ActiveClipIndex) == 52, "MotionMatchingComponent.ActiveClipIndex at 52");
+	static_assert(offsetof(MotionMatchingComponent, TotalPoseCount) == 56, "MotionMatchingComponent.TotalPoseCount at 56");
+	static_assert(offsetof(MotionMatchingComponent, Enabled) == 60, "MotionMatchingComponent.Enabled at 60");
+	static_assert(offsetof(MotionMatchingComponent, AutoFromVelocity) == 61, "MotionMatchingComponent.AutoFromVelocity at 61");
+	static_assert(offsetof(MotionMatchingComponent, DatabaseLoaded) == 62, "MotionMatchingComponent.DatabaseLoaded at 62");
 	static_assert(offsetof(SequencerComponent, Playing) == 32, "SequencerComponent.Playing at 32");
 	static_assert(offsetof(SequencerComponent, Loop) == 33, "SequencerComponent.Loop at 33");
 	static_assert(offsetof(SequencerComponent, AutoPlay) == 34, "SequencerComponent.AutoPlay at 34");
@@ -2889,12 +3009,14 @@ namespace World
 		uint8_t ShowNormalCones { 1 };                    // 1B  (offset 3)
 		uint8_t ShowBoundingSpheres { 0 };                // 1B  (offset 4)
 		uint8_t Enabled { 1 };                            // 1B  (offset 5)
-		uint8_t _Padding0[2] { 0, 0 };                    // 2B  (offset 6)
+		uint8_t UseGpuCulling { 1 };                      // 1B  (offset 6)
+		uint8_t _Padding0 { 0 };                          // 1B  (offset 7)
 		uint32_t ClusterCount { 0 };                      // 4B  (offset 8)
 		uint32_t TriangleCount { 0 };                     // 4B  (offset 12)
 		uint32_t VertexCount { 0 };                       // 4B  (offset 16)
 		float ConeAngleCutoff { 0.0f };                   // 4B  (offset 20)
-		uint8_t _Padding1[8] { 0 };                       // 8B  (offset 24)
+		uint32_t VisibleClusterCount { 0 };               // 4B  (offset 24)
+		uint32_t CulledClusterCount { 0 };                // 4B  (offset 28)
 
 		MeshletComponent() = default;
 
@@ -2919,6 +3041,12 @@ namespace World
 				Doc("Telemetry: total geometric triangle count."));
 			WE_FIELD(VertexCount, UInt32, ReadOnly,
 				Doc("Telemetry: total geometric vertex count."));
+			WE_FIELD(UseGpuCulling, UInt8, Id(0x4D53484C47505543), Default(1),
+				Doc("Dispatch GPU compute frustum + normal-cone Meshlet culling (MeshletCull.slang)."));
+			WE_FIELD(VisibleClusterCount, UInt32, Id(0x4D53484C56495343), ReadOnly,
+				Doc("Telemetry: Meshlet clusters surviving frustum & normal-cone culling this frame."));
+			WE_FIELD(CulledClusterCount, UInt32, Id(0x4D53484C43554C43), ReadOnly,
+				Doc("Telemetry: Meshlet clusters rejected by frustum or backface normal-cone culling."));
 		WE_SCHEMA_END
 	};
 	static_assert(sizeof(MeshletComponent) == 32, "MeshletComponent must be exactly 32 bytes");
@@ -2933,6 +3061,9 @@ namespace World
 	static_assert(offsetof(MeshletComponent, TriangleCount) == 12, "TriangleCount offset mismatch");
 	static_assert(offsetof(MeshletComponent, VertexCount) == 16, "VertexCount offset mismatch");
 	static_assert(offsetof(MeshletComponent, ConeAngleCutoff) == 20, "ConeAngleCutoff offset mismatch");
+	static_assert(offsetof(MeshletComponent, UseGpuCulling) == 6, "UseGpuCulling offset mismatch");
+	static_assert(offsetof(MeshletComponent, VisibleClusterCount) == 24, "VisibleClusterCount offset mismatch");
+	static_assert(offsetof(MeshletComponent, CulledClusterCount) == 28, "CulledClusterCount offset mismatch");
 
 	struct DecalComponent
 	{

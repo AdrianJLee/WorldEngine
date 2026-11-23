@@ -877,7 +877,38 @@ void EditorShell::OpenAsset(const std::string& rawPath)
 		OpenScriptEditor(logical);
 		Notify("Opened in the Script Editor: " + logical);
 	}
-	else if (ext == ".wmodel" || ext == ".obj" || ext == ".gltf" || ext == ".glb" || ext == ".wskeleton" || ext == ".wclip")
+	else if (ext == ".obj" || ext == ".gltf" || ext == ".glb")
+	{
+		std::filesystem::path wmodelCandidate = std::filesystem::path(logical);
+		wmodelCandidate.replace_extension(".wmodel");
+		const std::string siblingLogical = wmodelCandidate.generic_string();
+		std::error_code ec;
+		const bool siblingInAssets = !Paths::AssetRoot().empty() && std::filesystem::exists(Paths::AssetRoot() / wmodelCandidate, ec);
+		const bool siblingInEngine = siblingLogical.rfind("engine/", 0) == 0 && !Paths::EngineContentRoot().empty()
+			&& std::filesystem::exists(Paths::EngineContentRoot() / siblingLogical.substr(7), ec);
+		if (siblingInAssets || siblingInEngine)
+		{
+			OpenModelPreview(siblingLogical);
+			Notify("Opened imported 3D model preview: " + siblingLogical);
+		}
+		else
+		{
+			const std::filesystem::path sourcePhys = physPath.empty() ? (Paths::AssetRoot() / std::filesystem::path(logical)) : physPath;
+			std::string destDir = std::filesystem::path(logical).parent_path().generic_string();
+			std::string message;
+			std::string logicalModel;
+			if (m_Editor.ImportModelFile(sourcePhys.string(), &message, &logicalModel, destDir) && !logicalModel.empty())
+			{
+				OpenModelPreview(logicalModel);
+				Notify(message);
+			}
+			else
+			{
+				Notify(message.empty() ? ("Model import failed: " + logical) : message);
+			}
+		}
+	}
+	else if (ext == ".wmodel" || ext == ".wskeleton" || ext == ".wclip")
 	{
 		OpenModelPreview(logical);
 		if (ext == ".wskeleton")

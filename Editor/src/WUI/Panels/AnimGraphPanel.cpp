@@ -40,9 +40,9 @@ namespace World
 		constexpr float kToolbarH = 40.0f;
 		constexpr float kStatusH = 24.0f;
 		constexpr float kRowH = 24.0f;
-		constexpr float kStateCardH = 204.0f;
+		constexpr float kStateCardH = 236.0f;
 		constexpr float kBlendCardH = 356.0f;
-		constexpr float kLayerCardH = 620.0f;
+		constexpr float kLayerCardH = 652.0f;
 		constexpr float kPoseCardH = 196.0f;
 		constexpr float kGap = 8.0f;
 		constexpr float kSampleRowH = 28.0f;
@@ -2435,7 +2435,28 @@ namespace World
 		const Wui::WuiRect speedLabel { speedRect.X + speedRect.W + theme.PadSmall, y + 4.0f, 120.0f, kRowH };
 		Wui::Label(ctx, { speedLabel.X, speedLabel.Y }, AGTr("state.speed_label", "Speed (x)"), theme.TextMuted, theme.FontSizeSmall);
 
-		y += kRowH + 6.0f;
+		y += kRowH + 4.0f;
+
+		state = SelectedState();
+		if (state != nullptr)
+		{
+			if (m_SyncGroupKey != stateName)
+			{
+				m_SyncGroupKey = stateName;
+				m_SyncGroupBuffer = state->SyncGroup;
+			}
+			const float syncLblW = 86.0f;
+			Wui::Label(ctx, { area.X + theme.Pad, y + 4.0f }, AGTr("state.sync_group", "Sync Group"), theme.TextMuted, theme.FontSizeSmall);
+			const Wui::WuiRect syncRect { area.X + theme.Pad + syncLblW, y, std::max(80.0f, area.W - theme.Pad * 2.0f - syncLblW), kRowH };
+			if (Wui::TextField(ctx, Wui::HashId("animgraph.state.sync_group"), syncRect, m_SyncGroupBuffer, theme))
+			{
+				AnimState updated = *state;
+				updated.SyncGroup = TrimAscii(m_SyncGroupBuffer);
+				ReplaceState(stateName, updated, false);
+			}
+			Wui::Tooltip(ctx, syncRect, AGTr("state.sync_group.tooltip", "Optional locomotion sync group name (e.g. Locomotion). States in the same group preserve normalized phase across transitions."));
+			y += kRowH + 6.0f;
+		}
 
 		const std::string modelHint = m_ModelKey.empty() ? m_Graph.GetModelHint() : m_ModelKey;
 		if (!modelHint.empty())
@@ -2593,12 +2614,14 @@ namespace World
 			const bool doubleClickedHeader = ctx.IsDoubleClicked(headerRow);
 
 			const float deleteW = kRowH;
-			const float durationW = 88.0f;
-			const float editW = row.W >= 560.0f ? 96.0f : 30.0f;
-			const float targetW = std::max(60.0f, row.W - deleteW - durationW - editW - theme.PadSmall * 3.0f);
+			const float durationW = 72.0f;
+			const float inertW = row.W >= 480.0f ? 84.0f : 62.0f;
+			const float editW = row.W >= 620.0f ? 92.0f : 30.0f;
+			const float targetW = std::max(56.0f, row.W - deleteW - durationW - inertW - editW - theme.PadSmall * 4.0f);
 			const Wui::WuiRect targetRect { row.X, row.Y, targetW, kRowH };
 			const Wui::WuiRect durationRect { targetRect.X + targetW + theme.PadSmall, row.Y, durationW, kRowH };
-			const Wui::WuiRect deleteRect { durationRect.X + durationW + theme.PadSmall, row.Y, deleteW, kRowH };
+			const Wui::WuiRect inertRect { durationRect.X + durationW + theme.PadSmall, row.Y, inertW, kRowH };
+			const Wui::WuiRect deleteRect { inertRect.X + inertW + theme.PadSmall, row.Y, deleteW, kRowH };
 			const Wui::WuiRect editRect { deleteRect.X + deleteW + theme.PadSmall, row.Y, editW, kRowH };
 
 			if (!expanded && doubleClickedHeader)
@@ -2641,7 +2664,18 @@ namespace World
 					updated.Transitions[i].Duration = duration;
 				ReplaceState(stateName, updated, false);
 			}
-			Wui::Tooltip(ctx, durationRect, AGTr("transitions.duration.tooltip", "Cross-fade duration in seconds (0..2, default 0.20)."));
+			Wui::Tooltip(ctx, durationRect, AGTr("transitions.duration.tooltip", "Cross-fade / Inertialization duration in seconds (0..2, default 0.20)."));
+
+			bool useInert = transition.UseInertialization;
+			if (Wui::Checkbox(ctx, Wui::HashId(("animgraph.transition.inertial." + std::to_string(i)).c_str()),
+				inertRect, inertW >= 80.0f ? AGTr("transitions.inertial", "Inertial") : "Inert", useInert, theme))
+			{
+				AnimState updated = copyState();
+				if (i < updated.Transitions.size())
+					updated.Transitions[i].UseInertialization = useInert;
+				ReplaceState(stateName, updated);
+			}
+			Wui::Tooltip(ctx, inertRect, AGTr("transitions.inertial.tooltip", "Use C2 quintic PoseInertializer transition instead of linear cross-fade for zero-pop blend interruption."));
 
 			if (Wui::ActionButton(ctx,
 				Wui::HashId(("animgraph.transition.delete." + std::to_string(i)).c_str()), deleteRect, "-", theme,
@@ -3177,6 +3211,28 @@ namespace World
 				}
 				y += kRowH + 4.0f;
 			}
+		}
+
+		layer = findLayer();
+		if (layer == nullptr)
+			return;
+		{
+			bool isAdditive = layer->IsAdditive;
+			const Wui::WuiRect addRect { controlX, y, controlW, kRowH };
+			Wui::Label(ctx, { area.X + theme.Pad, y + 4.0f }, AGTr("layer.blend_mode", "Blend"), theme.TextMuted, theme.FontSizeSmall);
+			if (Wui::Checkbox(ctx, Wui::HashId("animgraph.layer.is_additive"), addRect,
+				AGTr("layer.is_additive", "Additive Delta (Subtract Base Ref Pose)"), isAdditive, theme))
+			{
+				PushUndo();
+				std::vector<AnimLayer> updated = m_Graph.GetLayers();
+				for (AnimLayer& candidate : updated)
+					if (candidate.Name == m_SelectedLayer)
+						candidate.IsAdditive = isAdditive;
+				m_Graph.SetLayers(std::move(updated));
+				MarkDirty();
+			}
+			Wui::Tooltip(ctx, addRect, AGTr("layer.is_additive.tooltip", "When enabled, extracts additive delta relative to frame-0 reference pose and stacks it onto the base state machine."));
+			y += kRowH + 4.0f;
 		}
 
 		layer = findLayer();
@@ -3971,10 +4027,11 @@ namespace World
 			{ { "count", std::to_string(liveDefinitions.size()) } }), theme.TextMuted, theme.FontSizeCaption);
 		y += 18.0f;
 		const float listReserve = kRowH + theme.PadSmall;
-		const float readoutReserve = compact ? 54.0f : 96.0f;
-		const float maxParamSpace = std::max(44.0f, bottomLimit - y - listReserve - readoutReserve);
-		float parameterViewportH = std::min(maxParamSpace, std::max(44.0f, area.H * 0.28f));
-		parameterViewportH = std::min(parameterViewportH, std::max(24.0f, bottomLimit - y - listReserve));
+		const float montageReserve = 76.0f;
+		const float readoutReserve = compact ? 54.0f : 92.0f;
+		const float maxParamSpace = std::max(40.0f, bottomLimit - y - listReserve - readoutReserve - montageReserve);
+		float parameterViewportH = std::min(maxParamSpace, std::max(40.0f, area.H * 0.22f));
+		parameterViewportH = std::min(parameterViewportH, std::max(24.0f, bottomLimit - y - listReserve - montageReserve));
 		const Wui::WuiRect parameterViewport { innerX, y, innerW, std::max(24.0f, parameterViewportH) };
 		float listContentH = static_cast<float>(liveDefinitions.size()) * (kRowH + 4.0f);
 		if (!undefinedParameters.empty())
@@ -4153,7 +4210,72 @@ namespace World
 			writable->RootMotion = planar ? RootMotionMode::Planar : RootMotionMode::Full;
 		};
 
+		if (y + kRowH + 14.0f <= bottomLimit)
+		{
+			const bool montageOn = m_SimGraph.IsMontagePlaying() || (m_BoundEntity != entt::null && AnimGraphSystem::IsMontagePlaying(m_BoundEntity));
+			const std::string montageHdr = montageOn
+				? (std::string("MONTAGE [PLAYING: ") + m_SimGraph.GetMontageClipName() + "]")
+				: std::string("MONTAGE ONE-SHOT PREVIEW");
+			Wui::Label(ctx, { innerX, y + 1.0f }, montageHdr, montageOn ? theme.Success : theme.TextMuted, theme.FontSizeCaption);
+			y += 16.0f;
+
+			const std::vector<std::string> mClips = ClipOptionsForCombo(m_MontageClipBuffer);
+			int mClipIdx = 0;
+			for (size_t ci = 0; ci < mClips.size(); ++ci)
+				if (mClips[ci] == m_MontageClipBuffer) { mClipIdx = static_cast<int>(ci); break; }
+			const bool twoRows = (y + kRowH * 2.0f + 6.0f <= bottomLimit);
+			Wui::WuiRect clipRect, addRect, playRect, stopRect;
+			if (twoRows)
+			{
+				const float addChkW = 68.0f;
+				const float clipW = std::max(72.0f, innerW - addChkW - theme.PadSmall);
+				clipRect = { innerX, y, clipW, kRowH };
+				addRect = { innerX + clipW + theme.PadSmall, y, addChkW, kRowH };
+				y += kRowH + 4.0f;
+				const float halfW = std::max(48.0f, (innerW - theme.PadSmall) * 0.5f);
+				playRect = { innerX, y, halfW, kRowH };
+				stopRect = { innerX + halfW + theme.PadSmall, y, halfW, kRowH };
+				y += kRowH + 4.0f;
+			}
+			else
+			{
+				const float addChkW = 48.0f, playW = 52.0f, stopW = 48.0f;
+				const float clipW = std::max(60.0f, innerW - addChkW - playW - stopW - theme.PadSmall * 3.0f);
+				clipRect = { innerX, y, clipW, kRowH };
+				addRect = { clipRect.X + clipW + theme.PadSmall, y, addChkW, kRowH };
+				playRect = { addRect.X + addChkW + theme.PadSmall, y, playW, kRowH };
+				stopRect = { playRect.X + playW + theme.PadSmall, y, stopW, kRowH };
+				y += kRowH + 4.0f;
+			}
+			if (Wui::SearchableCombo(ctx, Wui::HashId("animgraph.montage.clip"), clipRect, "", mClips, mClipIdx, theme, "", true))
+				m_MontageClipBuffer = mClips[static_cast<size_t>(mClipIdx)];
+			Wui::Checkbox(ctx, Wui::HashId("animgraph.montage.additive"), addRect, "Add", m_MontageAdditive, theme);
+			Wui::Tooltip(ctx, addRect, "Play montage as an additive delta overlay.");
+			if (Wui::Button(ctx, Wui::HashId("animgraph.montage.play"), playRect, twoRows ? "Play Montage" : "Play", theme))
+			{
+				EnsureSimulationGraph();
+				AnimMontageRequest req;
+				req.ClipName = m_MontageClipBuffer;
+				req.BlendIn = m_MontageBlendIn;
+				req.BlendOut = m_MontageBlendOut;
+				req.Weight = 1.0f;
+				req.IsAdditive = m_MontageAdditive;
+				m_SimGraph.PlayMontage(req);
+				if (m_BoundScene && m_BoundEntity != entt::null)
+					AnimGraphSystem::PlayMontage(*m_BoundScene, m_BoundEntity, req);
+				SetStatus("Triggered montage: " + req.ClipName, false);
+			}
+			Wui::Tooltip(ctx, playRect, "Trigger a one-shot AnimMontage overlay (BlendIn -> Hold -> BlendOut) on preview & bound entity.");
+			if (Wui::Button(ctx, Wui::HashId("animgraph.montage.stop"), stopRect, twoRows ? "Stop Montage" : "Stop", theme))
+			{
+				m_SimGraph.StopMontage(m_MontageBlendOut);
+				if (m_BoundScene && m_BoundEntity != entt::null)
+					AnimGraphSystem::StopMontage(*m_BoundScene, m_BoundEntity, m_MontageBlendOut);
+			}
+		}
+
 		runtimeParams = buildRuntimeLine();
+		const bool hasBoundToggles = (component != nullptr && m_BoundScene != nullptr);
 		if (compact)
 		{
 			if (y + 50.0f <= bottomLimit)
@@ -4174,7 +4296,7 @@ namespace World
 				y += 16.0f;
 			}
 
-			if (y + kRowH <= bottomLimit)
+			if (hasBoundToggles && y + kRowH <= bottomLimit)
 			{
 				drawToggles(innerX, y, innerW, true);
 				y += kRowH;
@@ -4182,16 +4304,30 @@ namespace World
 		}
 		else
 		{
-			if (y + 90.0f <= bottomLimit)
+			if (y + 76.0f <= bottomLimit)
 			{
-				const Wui::WuiRect readout { innerX, y, innerW, 90.0f };
+				const Wui::WuiRect readout { innerX, y, innerW, 76.0f };
 				drawReadout(readout, false);
 				y += readout.H + kGap;
 			}
-			if (y + (kRowH + 2.0f) * 3.0f <= bottomLimit)
+			else if (y + 50.0f <= bottomLimit)
 			{
-				drawToggles(innerX, y, innerW, false);
-				y += (kRowH + 2.0f) * 3.0f;
+				const Wui::WuiRect readout { innerX, y, innerW, 50.0f };
+				drawReadout(readout, true);
+				y += readout.H + 4.0f;
+			}
+			if (hasBoundToggles)
+			{
+				if (y + (kRowH + 2.0f) * 3.0f <= bottomLimit)
+				{
+					drawToggles(innerX, y, innerW, false);
+					y += (kRowH + 2.0f) * 3.0f;
+				}
+				else if (y + kRowH <= bottomLimit)
+				{
+					drawToggles(innerX, y, innerW, true);
+					y += kRowH + 2.0f;
+				}
 			}
 		}
 		drawErrorLines();

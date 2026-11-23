@@ -103,6 +103,8 @@ const TypeSchema& WeSchemaOf_BoneSocketAttachmentComponent();
 const TypeSchema& WeSchemaOf_SpringBoneComponent();
 const TypeSchema& WeSchemaOf_AimIkComponent();
 const TypeSchema& WeSchemaOf_SequencerComponent();
+const TypeSchema& WeSchemaOf_FabrikIkComponent();
+const TypeSchema& WeSchemaOf_MotionMatchingComponent();
 const TypeSchema& WeSchemaOf_UUID();
 const TypeSchema& WeSchemaOf_CameraSettings();
 const EnumSchema& WeEnumSchemaOf_PrimitiveShape();
@@ -14490,6 +14492,36 @@ struct GeneratedAccess<World::MeshletComponent>
         World::MeshletComponent* self = static_cast<World::MeshletComponent*>(instance);
         self->VertexCount = std::get<uint32_t>(value);
     }
+    static Value Get_UseGpuCulling(const void* instance)
+    {
+        const World::MeshletComponent* self = static_cast<const World::MeshletComponent*>(instance);
+        return Value(self->UseGpuCulling);
+    }
+    static void Set_UseGpuCulling(void* instance, const Value& value)
+    {
+        World::MeshletComponent* self = static_cast<World::MeshletComponent*>(instance);
+        self->UseGpuCulling = std::get<uint8_t>(value);
+    }
+    static Value Get_VisibleClusterCount(const void* instance)
+    {
+        const World::MeshletComponent* self = static_cast<const World::MeshletComponent*>(instance);
+        return Value(self->VisibleClusterCount);
+    }
+    static void Set_VisibleClusterCount(void* instance, const Value& value)
+    {
+        World::MeshletComponent* self = static_cast<World::MeshletComponent*>(instance);
+        self->VisibleClusterCount = std::get<uint32_t>(value);
+    }
+    static Value Get_CulledClusterCount(const void* instance)
+    {
+        const World::MeshletComponent* self = static_cast<const World::MeshletComponent*>(instance);
+        return Value(self->CulledClusterCount);
+    }
+    static void Set_CulledClusterCount(void* instance, const Value& value)
+    {
+        World::MeshletComponent* self = static_cast<World::MeshletComponent*>(instance);
+        self->CulledClusterCount = std::get<uint32_t>(value);
+    }
     static const FieldSchema& Field_MaxVertices()
     {
         static const FieldSchema schema = {
@@ -14652,6 +14684,60 @@ struct GeneratedAccess<World::MeshletComponent>
         };
         return schema;
     }
+    static const FieldSchema& Field_UseGpuCulling()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4D53484C47505543ull },
+            "UseGpuCulling",
+            Kind::UInt8,
+            &Get_UseGpuCulling,
+            &Set_UseGpuCulling,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Dispatch GPU compute frustum + normal-cone Meshlet culling (MeshletCull.slang).", false, "", {  }, "", std::nullopt },
+            Value(1),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_VisibleClusterCount()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4D53484C56495343ull },
+            "VisibleClusterCount",
+            Kind::UInt32,
+            &Get_VisibleClusterCount,
+            &Set_VisibleClusterCount,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, true, false, "Telemetry: Meshlet clusters surviving frustum & normal-cone culling this frame.", false, "", {  }, "", std::nullopt },
+            Value(static_cast<uint32_t>(0)),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_CulledClusterCount()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4D53484C43554C43ull },
+            "CulledClusterCount",
+            Kind::UInt32,
+            &Get_CulledClusterCount,
+            &Set_CulledClusterCount,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, true, false, "Telemetry: Meshlet clusters rejected by frustum or backface normal-cone culling.", false, "", {  }, "", std::nullopt },
+            Value(static_cast<uint32_t>(0)),
+        };
+        return schema;
+    }
     static const StorageBinding& StorageBindingOf()
     {
         static const StorageBinding binding = MakeComponentStorage<World::MeshletComponent>();
@@ -14675,6 +14761,9 @@ struct GeneratedAccess<World::MeshletComponent>
                 Field_ClusterCount(),
                 Field_TriangleCount(),
                 Field_VertexCount(),
+                Field_UseGpuCulling(),
+                Field_VisibleClusterCount(),
+                Field_CulledClusterCount(),
             },
             &StorageBindingOf(),
             "Rendering",
@@ -23609,6 +23698,775 @@ struct GeneratedAccess<World::SequencerComponent>
 };
 
 template <>
+struct GeneratedAccess<World::FabrikIkComponent>
+{
+    static Value Get_TargetEntityUuid(const void* instance)
+    {
+        const World::FabrikIkComponent* self = static_cast<const World::FabrikIkComponent*>(instance);
+        return Value(self->TargetEntityUuid);
+    }
+    static void Set_TargetEntityUuid(void* instance, const Value& value)
+    {
+        World::FabrikIkComponent* self = static_cast<World::FabrikIkComponent*>(instance);
+        self->TargetEntityUuid = std::get<uint64_t>(value);
+    }
+    static Value Get_TargetWorldPos(const void* instance)
+    {
+        const World::FabrikIkComponent* self = static_cast<const World::FabrikIkComponent*>(instance);
+        return Value(self->TargetWorldPos);
+    }
+    static void Set_TargetWorldPos(void* instance, const Value& value)
+    {
+        World::FabrikIkComponent* self = static_cast<World::FabrikIkComponent*>(instance);
+        self->TargetWorldPos = std::get<glm::vec3>(value);
+    }
+    static Value Get_RootBone(const void* instance)
+    {
+        const World::FabrikIkComponent* self = static_cast<const World::FabrikIkComponent*>(instance);
+        return Value(NameOps<std::remove_reference_t<decltype(self->RootBone)>>::GetName(self->RootBone));
+    }
+    static void Set_RootBone(void* instance, const Value& value)
+    {
+        World::FabrikIkComponent* self = static_cast<World::FabrikIkComponent*>(instance);
+        NameOps<std::remove_reference_t<decltype(self->RootBone)>>::SetName(self->RootBone, std::get<std::string>(value));
+    }
+    static Value Get_TipBone(const void* instance)
+    {
+        const World::FabrikIkComponent* self = static_cast<const World::FabrikIkComponent*>(instance);
+        return Value(NameOps<std::remove_reference_t<decltype(self->TipBone)>>::GetName(self->TipBone));
+    }
+    static void Set_TipBone(void* instance, const Value& value)
+    {
+        World::FabrikIkComponent* self = static_cast<World::FabrikIkComponent*>(instance);
+        NameOps<std::remove_reference_t<decltype(self->TipBone)>>::SetName(self->TipBone, std::get<std::string>(value));
+    }
+    static Value Get_Weight(const void* instance)
+    {
+        const World::FabrikIkComponent* self = static_cast<const World::FabrikIkComponent*>(instance);
+        return Value(self->Weight);
+    }
+    static void Set_Weight(void* instance, const Value& value)
+    {
+        World::FabrikIkComponent* self = static_cast<World::FabrikIkComponent*>(instance);
+        self->Weight = std::get<float>(value);
+    }
+    static Value Get_Tolerance(const void* instance)
+    {
+        const World::FabrikIkComponent* self = static_cast<const World::FabrikIkComponent*>(instance);
+        return Value(self->Tolerance);
+    }
+    static void Set_Tolerance(void* instance, const Value& value)
+    {
+        World::FabrikIkComponent* self = static_cast<World::FabrikIkComponent*>(instance);
+        self->Tolerance = std::get<float>(value);
+    }
+    static Value Get_LastErrorDist(const void* instance)
+    {
+        const World::FabrikIkComponent* self = static_cast<const World::FabrikIkComponent*>(instance);
+        return Value(self->LastErrorDist);
+    }
+    static void Set_LastErrorDist(void* instance, const Value& value)
+    {
+        World::FabrikIkComponent* self = static_cast<World::FabrikIkComponent*>(instance);
+        self->LastErrorDist = std::get<float>(value);
+    }
+    static Value Get_MaxIterations(const void* instance)
+    {
+        const World::FabrikIkComponent* self = static_cast<const World::FabrikIkComponent*>(instance);
+        return Value(self->MaxIterations);
+    }
+    static void Set_MaxIterations(void* instance, const Value& value)
+    {
+        World::FabrikIkComponent* self = static_cast<World::FabrikIkComponent*>(instance);
+        self->MaxIterations = std::get<uint8_t>(value);
+    }
+    static Value Get_Enabled(const void* instance)
+    {
+        const World::FabrikIkComponent* self = static_cast<const World::FabrikIkComponent*>(instance);
+        return Value(self->Enabled);
+    }
+    static void Set_Enabled(void* instance, const Value& value)
+    {
+        World::FabrikIkComponent* self = static_cast<World::FabrikIkComponent*>(instance);
+        self->Enabled = std::get<uint8_t>(value);
+    }
+    static Value Get_ReachedTarget(const void* instance)
+    {
+        const World::FabrikIkComponent* self = static_cast<const World::FabrikIkComponent*>(instance);
+        return Value(self->ReachedTarget);
+    }
+    static void Set_ReachedTarget(void* instance, const Value& value)
+    {
+        World::FabrikIkComponent* self = static_cast<World::FabrikIkComponent*>(instance);
+        self->ReachedTarget = std::get<uint8_t>(value);
+    }
+    static Value Get_ActiveChainBones(const void* instance)
+    {
+        const World::FabrikIkComponent* self = static_cast<const World::FabrikIkComponent*>(instance);
+        return Value(self->ActiveChainBones);
+    }
+    static void Set_ActiveChainBones(void* instance, const Value& value)
+    {
+        World::FabrikIkComponent* self = static_cast<World::FabrikIkComponent*>(instance);
+        self->ActiveChainBones = std::get<uint8_t>(value);
+    }
+    static const FieldSchema& Field_TargetEntityUuid()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4641425254475455ull },
+            "TargetEntityUuid",
+            Kind::UInt64,
+            &Get_TargetEntityUuid,
+            &Set_TargetEntityUuid,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Optional target entity UUID to reach toward (0 uses TargetWorldPos).", false, "", {  }, "", std::nullopt },
+            Value(0),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_TargetWorldPos()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4641425254504F53ull },
+            "TargetWorldPos",
+            Kind::Vec3,
+            &Get_TargetWorldPos,
+            &Set_TargetWorldPos,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "World-space reach target position when TargetEntityUuid is 0.", false, "", {  }, "", std::nullopt },
+            Value(glm::vec3(0.0f)),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_RootBone()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x46414252524F4F54ull },
+            "RootBone",
+            Kind::Name,
+            &Get_RootBone,
+            &Set_RootBone,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Root bone name of the FABRIK chain (e.g. UpperArm.R or Spine1).", false, "", {  }, "", std::nullopt },
+            Value(),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_TipBone()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4641425254495042ull },
+            "TipBone",
+            Kind::Name,
+            &Get_TipBone,
+            &Set_TipBone,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "End-effector tip bone name (e.g. Hand.R or Head).", false, "", {  }, "", std::nullopt },
+            Value(),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Weight()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4641425257474854ull },
+            "Weight",
+            Kind::Float,
+            &Get_Weight,
+            &Set_Weight,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(0.000000f), std::optional<float>(1.000000f), false, false, "Blend weight between animated pose and FABRIK solved pose [0..1].", false, "", {  }, "", std::nullopt },
+            Value(1.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Tolerance()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x46414252544F4C45ull },
+            "Tolerance",
+            Kind::Float,
+            &Get_Tolerance,
+            &Set_Tolerance,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(0.000500f), std::optional<float>(0.250000f), false, false, "Convergence tolerance distance in meters.", false, "", {  }, "", std::nullopt },
+            Value(0.005f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_LastErrorDist()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4641425245525244ull },
+            "LastErrorDist",
+            Kind::Float,
+            &Get_LastErrorDist,
+            &Set_LastErrorDist,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, true, false, "Runtime readback: post-solve distance from tip bone to target (meters).", false, "", {  }, "", std::nullopt },
+            Value(0.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_MaxIterations()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4641425249544552ull },
+            "MaxIterations",
+            Kind::UInt8,
+            &Get_MaxIterations,
+            &Set_MaxIterations,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(1.000000f), std::optional<float>(32.000000f), false, false, "Maximum forward/backward FABRIK iterations per frame.", false, "", {  }, "", std::nullopt },
+            Value(12),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Enabled()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x46414252454E4142ull },
+            "Enabled",
+            Kind::UInt8,
+            &Get_Enabled,
+            &Set_Enabled,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Enable or disable FABRIK chain solving.", false, "", {  }, "", std::nullopt },
+            Value(1),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_ReachedTarget()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4641425252434844ull },
+            "ReachedTarget",
+            Kind::UInt8,
+            &Get_ReachedTarget,
+            &Set_ReachedTarget,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, true, false, "Runtime readback: 1 when end-effector is within Tolerance of target.", false, "", {  }, "", std::nullopt },
+            Value(0),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_ActiveChainBones()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4641425243484E43ull },
+            "ActiveChainBones",
+            Kind::UInt8,
+            &Get_ActiveChainBones,
+            &Set_ActiveChainBones,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, true, false, "Runtime readback: number of bones in the resolved FABRIK chain.", false, "", {  }, "", std::nullopt },
+            Value(0),
+        };
+        return schema;
+    }
+    static const StorageBinding& StorageBindingOf()
+    {
+        static const StorageBinding binding = MakeComponentStorage<World::FabrikIkComponent>();
+        return binding;
+    }
+    static const TypeSchema& WeSchema()
+    {
+        static const TypeSchema schema = {
+            TypeId{ "World::FabrikIkComponent" },
+            "FabrikIkComponent",
+            WE_SCHEMA_ABI_VERSION,
+            sizeof(World::FabrikIkComponent),
+            TypeCategory::Component,
+            {
+                Field_TargetEntityUuid(),
+                Field_TargetWorldPos(),
+                Field_RootBone(),
+                Field_TipBone(),
+                Field_Weight(),
+                Field_Tolerance(),
+                Field_LastErrorDist(),
+                Field_MaxIterations(),
+                Field_Enabled(),
+                Field_ReachedTarget(),
+                Field_ActiveChainBones(),
+            },
+            &StorageBindingOf(),
+            "Animation",
+            "Multi-bone Forward And Backward Reaching Inverse Kinematics (FABRIK) solver preserving bone lengths along arbitrary chains.",
+            false,
+            false,
+        };
+        return schema;
+    }
+};
+
+template <>
+struct GeneratedAccess<World::MotionMatchingComponent>
+{
+    static Value Get_DatabaseAsset(const void* instance)
+    {
+        const World::MotionMatchingComponent* self = static_cast<const World::MotionMatchingComponent*>(instance);
+        return Value(AssetOps<std::remove_reference_t<decltype(self->DatabaseAsset)>>::GetPath(self->DatabaseAsset));
+    }
+    static void Set_DatabaseAsset(void* instance, const Value& value)
+    {
+        World::MotionMatchingComponent* self = static_cast<World::MotionMatchingComponent*>(instance);
+        AssetOps<std::remove_reference_t<decltype(self->DatabaseAsset)>>::SetPath(self->DatabaseAsset, std::get<std::string>(value));
+    }
+    static uint64_t GetAssetIdentity_DatabaseAsset(const void* instance)
+    {
+        const World::MotionMatchingComponent* self = static_cast<const World::MotionMatchingComponent*>(instance);
+        return AssetOps<std::remove_reference_t<decltype(self->DatabaseAsset)>>::GetIdentity(self->DatabaseAsset);
+    }
+    static void SetAssetIdentity_DatabaseAsset(void* instance, uint64_t identity)
+    {
+        World::MotionMatchingComponent* self = static_cast<World::MotionMatchingComponent*>(instance);
+        AssetOps<std::remove_reference_t<decltype(self->DatabaseAsset)>>::SetIdentity(self->DatabaseAsset, identity);
+    }
+    static Value Get_DesiredVelocity(const void* instance)
+    {
+        const World::MotionMatchingComponent* self = static_cast<const World::MotionMatchingComponent*>(instance);
+        return Value(self->DesiredVelocity);
+    }
+    static void Set_DesiredVelocity(void* instance, const Value& value)
+    {
+        World::MotionMatchingComponent* self = static_cast<World::MotionMatchingComponent*>(instance);
+        self->DesiredVelocity = std::get<glm::vec3>(value);
+    }
+    static Value Get_DesiredFacingDeg(const void* instance)
+    {
+        const World::MotionMatchingComponent* self = static_cast<const World::MotionMatchingComponent*>(instance);
+        return Value(self->DesiredFacingDeg);
+    }
+    static void Set_DesiredFacingDeg(void* instance, const Value& value)
+    {
+        World::MotionMatchingComponent* self = static_cast<World::MotionMatchingComponent*>(instance);
+        self->DesiredFacingDeg = std::get<float>(value);
+    }
+    static Value Get_InertialBlendDuration(const void* instance)
+    {
+        const World::MotionMatchingComponent* self = static_cast<const World::MotionMatchingComponent*>(instance);
+        return Value(self->InertialBlendDuration);
+    }
+    static void Set_InertialBlendDuration(void* instance, const Value& value)
+    {
+        World::MotionMatchingComponent* self = static_cast<World::MotionMatchingComponent*>(instance);
+        self->InertialBlendDuration = std::get<float>(value);
+    }
+    static Value Get_TrajectoryWeight(const void* instance)
+    {
+        const World::MotionMatchingComponent* self = static_cast<const World::MotionMatchingComponent*>(instance);
+        return Value(self->TrajectoryWeight);
+    }
+    static void Set_TrajectoryWeight(void* instance, const Value& value)
+    {
+        World::MotionMatchingComponent* self = static_cast<World::MotionMatchingComponent*>(instance);
+        self->TrajectoryWeight = std::get<float>(value);
+    }
+    static Value Get_PoseWeight(const void* instance)
+    {
+        const World::MotionMatchingComponent* self = static_cast<const World::MotionMatchingComponent*>(instance);
+        return Value(self->PoseWeight);
+    }
+    static void Set_PoseWeight(void* instance, const Value& value)
+    {
+        World::MotionMatchingComponent* self = static_cast<World::MotionMatchingComponent*>(instance);
+        self->PoseWeight = std::get<float>(value);
+    }
+    static Value Get_LastMatchCost(const void* instance)
+    {
+        const World::MotionMatchingComponent* self = static_cast<const World::MotionMatchingComponent*>(instance);
+        return Value(self->LastMatchCost);
+    }
+    static void Set_LastMatchCost(void* instance, const Value& value)
+    {
+        World::MotionMatchingComponent* self = static_cast<World::MotionMatchingComponent*>(instance);
+        self->LastMatchCost = std::get<float>(value);
+    }
+    static Value Get_CurrentClipTime(const void* instance)
+    {
+        const World::MotionMatchingComponent* self = static_cast<const World::MotionMatchingComponent*>(instance);
+        return Value(self->CurrentClipTime);
+    }
+    static void Set_CurrentClipTime(void* instance, const Value& value)
+    {
+        World::MotionMatchingComponent* self = static_cast<World::MotionMatchingComponent*>(instance);
+        self->CurrentClipTime = std::get<float>(value);
+    }
+    static Value Get_ActiveClipIndex(const void* instance)
+    {
+        const World::MotionMatchingComponent* self = static_cast<const World::MotionMatchingComponent*>(instance);
+        return Value(self->ActiveClipIndex);
+    }
+    static void Set_ActiveClipIndex(void* instance, const Value& value)
+    {
+        World::MotionMatchingComponent* self = static_cast<World::MotionMatchingComponent*>(instance);
+        self->ActiveClipIndex = std::get<int32_t>(value);
+    }
+    static Value Get_TotalPoseCount(const void* instance)
+    {
+        const World::MotionMatchingComponent* self = static_cast<const World::MotionMatchingComponent*>(instance);
+        return Value(self->TotalPoseCount);
+    }
+    static void Set_TotalPoseCount(void* instance, const Value& value)
+    {
+        World::MotionMatchingComponent* self = static_cast<World::MotionMatchingComponent*>(instance);
+        self->TotalPoseCount = std::get<uint32_t>(value);
+    }
+    static Value Get_Enabled(const void* instance)
+    {
+        const World::MotionMatchingComponent* self = static_cast<const World::MotionMatchingComponent*>(instance);
+        return Value(self->Enabled);
+    }
+    static void Set_Enabled(void* instance, const Value& value)
+    {
+        World::MotionMatchingComponent* self = static_cast<World::MotionMatchingComponent*>(instance);
+        self->Enabled = std::get<uint8_t>(value);
+    }
+    static Value Get_AutoFromVelocity(const void* instance)
+    {
+        const World::MotionMatchingComponent* self = static_cast<const World::MotionMatchingComponent*>(instance);
+        return Value(self->AutoFromVelocity);
+    }
+    static void Set_AutoFromVelocity(void* instance, const Value& value)
+    {
+        World::MotionMatchingComponent* self = static_cast<World::MotionMatchingComponent*>(instance);
+        self->AutoFromVelocity = std::get<uint8_t>(value);
+    }
+    static Value Get_DatabaseLoaded(const void* instance)
+    {
+        const World::MotionMatchingComponent* self = static_cast<const World::MotionMatchingComponent*>(instance);
+        return Value(self->DatabaseLoaded);
+    }
+    static void Set_DatabaseLoaded(void* instance, const Value& value)
+    {
+        World::MotionMatchingComponent* self = static_cast<World::MotionMatchingComponent*>(instance);
+        self->DatabaseLoaded = std::get<uint8_t>(value);
+    }
+    static const FieldSchema& Field_DatabaseAsset()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4D4D415444424153ull },
+            "DatabaseAsset",
+            Kind::Asset,
+            &Get_DatabaseAsset,
+            &Set_DatabaseAsset,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            "MotionMatching",
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Reference to the .wmm motion matching database asset.", false, "", {  }, "", std::nullopt },
+            Value(),
+            CollectionKind::None,
+            Kind::None,
+            Kind::String,
+            nullptr,
+            nullptr,
+            &GetAssetIdentity_DatabaseAsset,
+            &SetAssetIdentity_DatabaseAsset,
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_DesiredVelocity()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4D4D41544456454Cull },
+            "DesiredVelocity",
+            Kind::Vec3,
+            &Get_DesiredVelocity,
+            &Set_DesiredVelocity,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Desired world-space locomotion velocity in m/s (drives predicted trajectory).", false, "", {  }, "", std::nullopt },
+            Value(glm::vec3(0.0f)),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_DesiredFacingDeg()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4D4D415446414345ull },
+            "DesiredFacingDeg",
+            Kind::Float,
+            &Get_DesiredFacingDeg,
+            &Set_DesiredFacingDeg,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(0.000000f), std::optional<float>(360.000000f), false, false, "Desired character facing yaw angle in degrees.", false, "", {  }, "", std::nullopt },
+            Value(0.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_InertialBlendDuration()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4D4D4154494E5254ull },
+            "InertialBlendDuration",
+            Kind::Float,
+            &Get_InertialBlendDuration,
+            &Set_InertialBlendDuration,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(0.050000f), std::optional<float>(0.800000f), false, false, "PoseInertializer quintic transition duration when switching clips (seconds).", false, "", {  }, "", std::nullopt },
+            Value(0.20f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_TrajectoryWeight()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4D4D41545452414Aull },
+            "TrajectoryWeight",
+            Kind::Float,
+            &Get_TrajectoryWeight,
+            &Set_TrajectoryWeight,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(0.000000f), std::optional<float>(5.000000f), false, false, "Weight of future trajectory position matching in the 27-dim feature search.", false, "", {  }, "", std::nullopt },
+            Value(1.4f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_PoseWeight()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4D4D4154504F5345ull },
+            "PoseWeight",
+            Kind::Float,
+            &Get_PoseWeight,
+            &Set_PoseWeight,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(0.000000f), std::optional<float>(5.000000f), false, false, "Weight of foot position/velocity pose continuity matching.", false, "", {  }, "", std::nullopt },
+            Value(0.85f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_LastMatchCost()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4D4D4154434F5354ull },
+            "LastMatchCost",
+            Kind::Float,
+            &Get_LastMatchCost,
+            &Set_LastMatchCost,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, true, false, "Runtime readback: best candidate normalized matching cost.", false, "", {  }, "", std::nullopt },
+            Value(0.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_CurrentClipTime()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4D4D41544354494Dull },
+            "CurrentClipTime",
+            Kind::Float,
+            &Get_CurrentClipTime,
+            &Set_CurrentClipTime,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, true, false, "Runtime readback: current playback time inside matched clip (seconds).", false, "", {  }, "", std::nullopt },
+            Value(0.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_ActiveClipIndex()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4D4D4154434C4950ull },
+            "ActiveClipIndex",
+            Kind::Int32,
+            &Get_ActiveClipIndex,
+            &Set_ActiveClipIndex,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, true, false, "Runtime readback: active matched clip index inside database.", false, "", {  }, "", std::nullopt },
+            Value(-1),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_TotalPoseCount()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4D4D415450434E54ull },
+            "TotalPoseCount",
+            Kind::UInt32,
+            &Get_TotalPoseCount,
+            &Set_TotalPoseCount,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, true, false, "Runtime readback: total indexed motion candidate poses in database.", false, "", {  }, "", std::nullopt },
+            Value(0),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Enabled()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4D4D4154454E4142ull },
+            "Enabled",
+            Kind::UInt8,
+            &Get_Enabled,
+            &Set_Enabled,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Enable or disable Motion Matching pose evaluation.", false, "", {  }, "", std::nullopt },
+            Value(1),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_AutoFromVelocity()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4D4D41544155544Full },
+            "AutoFromVelocity",
+            Kind::UInt8,
+            &Get_AutoFromVelocity,
+            &Set_AutoFromVelocity,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "When 1 and DesiredVelocity is zero, read velocity from VelocityComponent or RigidBody3DComponent.", false, "", {  }, "", std::nullopt },
+            Value(1),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_DatabaseLoaded()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4D4D41544C4F4144ull },
+            "DatabaseLoaded",
+            Kind::UInt8,
+            &Get_DatabaseLoaded,
+            &Set_DatabaseLoaded,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, true, false, "Runtime readback: 1 when the .wmm database is built and ready.", false, "", {  }, "", std::nullopt },
+            Value(0),
+        };
+        return schema;
+    }
+    static const StorageBinding& StorageBindingOf()
+    {
+        static const StorageBinding binding = MakeComponentStorage<World::MotionMatchingComponent>();
+        return binding;
+    }
+    static const TypeSchema& WeSchema()
+    {
+        static const TypeSchema schema = {
+            TypeId{ "World::MotionMatchingComponent" },
+            "MotionMatchingComponent",
+            WE_SCHEMA_ABI_VERSION,
+            sizeof(World::MotionMatchingComponent),
+            TypeCategory::Component,
+            {
+                Field_DatabaseAsset(),
+                Field_DesiredVelocity(),
+                Field_DesiredFacingDeg(),
+                Field_InertialBlendDuration(),
+                Field_TrajectoryWeight(),
+                Field_PoseWeight(),
+                Field_LastMatchCost(),
+                Field_CurrentClipTime(),
+                Field_ActiveClipIndex(),
+                Field_TotalPoseCount(),
+                Field_Enabled(),
+                Field_AutoFromVelocity(),
+                Field_DatabaseLoaded(),
+            },
+            &StorageBindingOf(),
+            "Animation",
+            "27-dim Z-score Motion Matching locomotion controller driving skeletal poses from a .wmm clip database with quintic PoseInertializer blending.",
+            false,
+            false,
+        };
+        return schema;
+    }
+};
+
+template <>
 struct GeneratedAccess<World::UUID>
 {
     static Value Get_m_UUID(const void* instance)
@@ -24331,6 +25189,8 @@ const TypeSchema& WeSchemaOf_BoneSocketAttachmentComponent() { return GeneratedA
 const TypeSchema& WeSchemaOf_SpringBoneComponent() { return GeneratedAccess<World::SpringBoneComponent>::WeSchema(); }
 const TypeSchema& WeSchemaOf_AimIkComponent() { return GeneratedAccess<World::AimIkComponent>::WeSchema(); }
 const TypeSchema& WeSchemaOf_SequencerComponent() { return GeneratedAccess<World::SequencerComponent>::WeSchema(); }
+const TypeSchema& WeSchemaOf_FabrikIkComponent() { return GeneratedAccess<World::FabrikIkComponent>::WeSchema(); }
+const TypeSchema& WeSchemaOf_MotionMatchingComponent() { return GeneratedAccess<World::MotionMatchingComponent>::WeSchema(); }
 const TypeSchema& WeSchemaOf_UUID() { return GeneratedAccess<World::UUID>::WeSchema(); }
 const TypeSchema& WeSchemaOf_CameraSettings() { return GeneratedAccess<World::CameraSettings>::WeSchema(); }
 const EnumSchema& WeEnumSchemaOf_PrimitiveShape() { return GeneratedEnum<World::MeshRendererComponent::PrimitiveShape>::WeEnumSchema(); }
@@ -24465,6 +25325,8 @@ const EnumSchema& WeEnumSchemaOf_WeatherType() { return GeneratedEnum<World::Wea
 			WeSchemaOf_SpringBoneComponent(),
 			WeSchemaOf_AimIkComponent(),
 			WeSchemaOf_SequencerComponent(),
+			WeSchemaOf_FabrikIkComponent(),
+			WeSchemaOf_MotionMatchingComponent(),
 			WeSchemaOf_UUID(),
 			WeSchemaOf_CameraSettings(),
 		};

@@ -20,6 +20,8 @@ namespace World
 		static void RequestOpenAsset(const std::string& path);
 		void LoadAsset(const std::string& path);
 		void SaveAsset();
+		void NewSequence(PanelHost& host);
+		void OpenSequencePicker(PanelHost& host);
 
 		const std::string& GetLoadedPath() const noexcept { return m_LoadedPath; }
 		const SequenceAssetData& GetSequence() const noexcept { return m_Sequence; }

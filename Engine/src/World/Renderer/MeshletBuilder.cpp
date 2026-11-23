@@ -1,5 +1,11 @@
 #include "wldpch.h"
 #include "World/Renderer/MeshletBuilder.h"
+#include "World/Asset/WModelIO.h"
+#include "World/Core/StringPool.h"
+#include "World/Level/WhiteboxBuilder.h"
+#include "World/Scene/Components.h"
+#include "World/Scene/Scene.h"
+#include <unordered_map>
 #include "World/Renderer/ShaderUtils.h"
 
 #include <algorithm>
@@ -443,18 +449,38 @@ namespace World
 		uboDesc.Usage = Rhi::BufferUsageUniform;
 		uboDesc.Memory = Rhi::MemoryHint::HostVisible;
 		uboDesc.DebugName = "MeshletCull.UBO";
-		m_UniformBuffer = m_Device->CreateBuffer(uboDesc);
-		m_DescriptorSet = m_Device->CreateDescriptorSet(m_Layout);
-		return m_UniformBuffer != nullptr && m_DescriptorSet != nullptr;
+		for (uint32_t f = 0; f < kFrameSlots; ++f)
+		{
+			for (uint32_t d = 0; d < kMaxDispatchesPerFrame; ++d)
+			{
+				m_UniformBuffers[f][d] = m_Device->CreateBuffer(uboDesc);
+				m_DescriptorSets[f][d] = m_Device->CreateDescriptorSet(m_Layout);
+				if (!m_UniformBuffers[f][d] || !m_DescriptorSets[f][d])
+				{
+					Shutdown();
+					return false;
+				}
+			}
+		}
+		m_FrameSlot = 0u;
+		m_DispatchCursor = 0u;
+		return true;
 	}
 
 	void GpuMeshletCuller::Shutdown()
 	{
-		m_DescriptorSet = nullptr;
-		m_UniformBuffer = nullptr;
+		for (uint32_t f = 0; f < kFrameSlots; ++f)
+		{
+			for (uint32_t d = 0; d < kMaxDispatchesPerFrame; ++d)
+			{
+				m_DescriptorSets[f][d] = nullptr;
+				m_UniformBuffers[f][d] = nullptr;
+			}
+		}
 		m_Pipeline = nullptr;
 		m_Layout = nullptr;
 		m_Device = nullptr;
+		m_DispatchCursor = 0u;
 	}
 
 	bool GpuMeshletCuller::Dispatch(
@@ -469,8 +495,16 @@ namespace World
 		bool enableFrustumCull,
 		bool enableConeCull)
 	{
-		if (!cmd || !m_Pipeline || !m_UniformBuffer || !m_DescriptorSet || !meshletSsbo
-			|| !outVisibleIndicesSsbo || !outStatsSsbo || meshletCount == 0u)
+		if (!cmd || !m_Pipeline || !meshletSsbo || !outVisibleIndicesSsbo || !outStatsSsbo || meshletCount == 0u)
+			return false;
+		if (m_DispatchCursor >= kMaxDispatchesPerFrame)
+			return false;
+
+		const uint32_t slot = m_FrameSlot % kFrameSlots;
+		const uint32_t idx = m_DispatchCursor++;
+		auto& ubo = m_UniformBuffers[slot][idx];
+		auto& dset = m_DescriptorSets[slot][idx];
+		if (!ubo || !dset)
 			return false;
 
 		MeshletCullUniforms u;
@@ -484,22 +518,118 @@ namespace World
 			1e-4f });
 		u.CameraPosScale = glm::vec4(cameraWorldPos, maxScale);
 		u.CountsFlags = glm::uvec4(meshletCount, enableFrustumCull ? 1u : 0u, enableConeCull ? 1u : 0u, 0u);
-		m_UniformBuffer->SetData(&u, sizeof(u));
+		ubo->SetData(&u, sizeof(u));
 
 		const uint32_t zeroStats[4] = { 0u, 0u, 0u, 0u };
 		outStatsSsbo->SetData(zeroStats, sizeof(zeroStats));
 
-		m_DescriptorSet->Update({
-			{ 0, 0, Rhi::DescriptorType::UniformBuffer, m_UniformBuffer, 0, 0, nullptr, nullptr },
+		dset->Update({
+			{ 0, 0, Rhi::DescriptorType::UniformBuffer, ubo, 0, 0, nullptr, nullptr },
 			{ 1, 0, Rhi::DescriptorType::StorageBuffer, meshletSsbo, 0, 0, nullptr, nullptr },
 			{ 2, 0, Rhi::DescriptorType::StorageBuffer, outVisibleIndicesSsbo, 0, 0, nullptr, nullptr },
 			{ 3, 0, Rhi::DescriptorType::StorageBuffer, outStatsSsbo, 0, 0, nullptr, nullptr },
 		});
 
 		cmd->BindPipeline(m_Pipeline);
-		cmd->BindDescriptorSet(m_DescriptorSet, 0);
+		cmd->BindDescriptorSet(dset, 0);
 		const uint32_t groups = (meshletCount + 63u) / 64u;
 		cmd->Dispatch(groups, 1u, 1u);
 		return true;
+	}
+
+	MeshletCullStats MeshletBuilder::EvaluateSceneMeshlets(
+		Scene& scene,
+		const glm::vec4 frustumPlanes[6],
+		const glm::vec3& cameraWorldPos)
+	{
+		MeshletCullStats total;
+		const entt::registry& registry = static_cast<const Scene&>(scene).GetRegistry();
+		static std::unordered_map<std::string, std::pair<std::vector<glm::vec3>, std::vector<uint32_t>>> s_WModelGeomCache;
+
+		for (const entt::entity entity : registry.view<TransformComponent, MeshletComponent>())
+		{
+			auto& mc = const_cast<MeshletComponent&>(registry.get<MeshletComponent>(entity));
+			if (mc.Enabled == 0)
+				continue;
+
+			glm::mat4 world(1.0f);
+			if (const auto* wt = registry.try_get<WorldTransformComponent>(entity))
+				world = wt->Matrix;
+			else
+				world = registry.get<TransformComponent>(entity).GetLocalMatrix();
+
+			std::vector<glm::vec3> vertices;
+			std::vector<uint32_t> indices;
+
+			std::string modelPath;
+			if (const auto* mr = registry.try_get<MeshRendererComponent>(entity); mr && mr->Mesh.HasPath())
+				modelPath = StringPool::Get().PathOf(mr->Mesh.Path);
+			else if (const auto* smr = registry.try_get<SkinnedMeshRendererComponent>(entity); smr && smr->Mesh.HasPath())
+				modelPath = StringPool::Get().PathOf(smr->Mesh.Path);
+
+			if (!modelPath.empty())
+			{
+				auto it = s_WModelGeomCache.find(modelPath);
+				if (it == s_WModelGeomCache.end())
+				{
+					Asset::WModelData data;
+					std::string err;
+					std::vector<glm::vec3> cachedV;
+					std::vector<uint32_t> cachedI;
+					if (Asset::WModelIO::ReadFile(modelPath, data, &err) && !data.Vertices.empty())
+					{
+						cachedV.reserve(data.Vertices.size());
+						for (const auto& v : data.Vertices) cachedV.push_back(v.Position);
+						cachedI = data.Indices;
+					}
+					it = s_WModelGeomCache.emplace(modelPath, std::make_pair(std::move(cachedV), std::move(cachedI))).first;
+				}
+				vertices = it->second.first;
+				indices = it->second.second;
+			}
+			else if (const auto* wb = registry.try_get<WhiteboxComponent>(entity))
+			{
+				WhiteboxMesh wbMesh;
+				WhiteboxBuilder::BuildMesh(*wb, wbMesh);
+				vertices = std::move(wbMesh.Vertices);
+				indices = std::move(wbMesh.Indices);
+			}
+			else if (const auto* mr = registry.try_get<MeshRendererComponent>(entity))
+			{
+				WhiteboxComponent dummyWb;
+				dummyWb.Dimensions = glm::vec3(1.0f);
+				dummyWb.Subdivisions = 4;
+				dummyWb.Shape = (mr->Primitive == MeshRendererComponent::PrimitiveShape::Sphere)
+					? static_cast<uint8_t>(WhiteboxComponent::ShapeType::Sphere)
+					: static_cast<uint8_t>(WhiteboxComponent::ShapeType::Box);
+				WhiteboxMesh wbMesh;
+				WhiteboxBuilder::BuildMesh(dummyWb, wbMesh);
+				vertices = std::move(wbMesh.Vertices);
+				indices = std::move(wbMesh.Indices);
+			}
+
+			if (vertices.empty() || indices.size() < 3u)
+				continue;
+
+			const uint32_t maxV = std::clamp<uint32_t>(mc.MaxVertices, 8u, 64u);
+			const uint32_t maxT = std::clamp<uint32_t>(mc.MaxTriangles, 4u, 126u);
+			std::vector<GpuMeshlet> gpuClusters;
+			std::vector<uint32_t> clusteredIdx;
+			BuildGpuMeshlets(vertices, indices, gpuClusters, clusteredIdx, maxV, maxT);
+
+			std::vector<uint32_t> visible;
+			const MeshletCullStats st = CullMeshletsCpu(gpuClusters, world, frustumPlanes, cameraWorldPos, visible, true, true);
+			mc.ClusterCount = st.TotalClusters;
+			mc.VisibleClusterCount = st.VisibleClusters;
+			mc.CulledClusterCount = st.FrustumCulledClusters + st.ConeCulledClusters;
+			mc.VertexCount = static_cast<uint32_t>(vertices.size());
+			mc.TriangleCount = static_cast<uint32_t>(indices.size() / 3u);
+
+			total.TotalClusters += st.TotalClusters;
+			total.VisibleClusters += st.VisibleClusters;
+			total.FrustumCulledClusters += st.FrustumCulledClusters;
+			total.ConeCulledClusters += st.ConeCulledClusters;
+		}
+		return total;
 	}
 }

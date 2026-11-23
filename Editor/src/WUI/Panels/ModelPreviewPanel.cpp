@@ -25,6 +25,8 @@ namespace
 #include "World/Asset/ObjImporter.h"
 #include "World/Asset/WSkeletonIO.h"
 #include "World/Asset/WAnimationClipIO.h"
+#include "World/Animation/AnimGraphSystem.h"
+#include "World/Animation/SkeletonRetargeter.h"
 #include "World/Core/KeyCodes.h"
 #include "World/Utils/Paths.h"
 #include "World/Physics/PhysicsSettings.h"
@@ -259,6 +261,14 @@ namespace World
 		m_Mesh.reset();
 		m_Data = Asset::WModelData();
 		m_DataValid = false;
+		m_IsWClipMode = false;
+		m_EditingNotifyStates.clear();
+		m_EditingSyncMarkers.clear();
+		m_ClipMetaDirty = false;
+		m_RetargetMapComputed = false;
+		m_RetargetMap = SkeletonRetargetMap();
+		m_RetargetStatus.clear();
+		m_LastRetargetedClipPath.clear();
 
 		const std::string ext = LowerExtension(std::filesystem::path(m_LogicalPath));
 		const std::string name = std::filesystem::path(m_LogicalPath).filename().string();
@@ -339,6 +349,10 @@ namespace World
 			Asset::WAnimationClipData clipData;
 			if (Asset::WAnimationClipIO::ReadFile(m_LogicalPath, clipData, &error))
 			{
+				m_IsWClipMode = true;
+				m_EditingNotifyStates = clipData.NotifyStates;
+				m_EditingSyncMarkers = clipData.SyncMarkers;
+				m_ClipMetaDirty = false;
 				std::string previewPath = m_PreviewMeshPath;
 				if (previewPath.empty())
 				{
@@ -562,7 +576,7 @@ namespace World
 			}
 		}
 		std::filesystem::path modelPath(m_LogicalPath);
-		for (const char* extension : { ".gltf", ".glb" })
+		for (const char* extension : { ".gltf", ".glb", ".obj" })
 		{
 			if (m_SourceExists)
 				break;
@@ -4508,6 +4522,9 @@ void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, float x, float& 
 			DrawNodeInspector(ctx, x, y, width, theme);
 		}
 
+		y += 12.0f;
+		DrawSkeletonRetargetCard(ctx, x, y, width, host, theme);
+
 		return y - rect.Y;
 	}
 
@@ -5013,8 +5030,329 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 			}
 		}
 
+		y += 10.0f;
+		DrawClipNotifiesAndMarkersCard(ctx, x, y, width, host, theme);
+		y += 10.0f;
+		DrawSkeletonRetargetCard(ctx, x, y, width, host, theme);
+
 		m_TabContentHeight[4] = std::max(500.0f, y - rect.Y + 60.0f);
 		return y - rect.Y;
+	}
+
+	void ModelPreviewPanel::DrawClipNotifiesAndMarkersCard(Wui::WuiContext& ctx, float x, float& y, float width, PanelHost& host, const Wui::WuiTheme& theme)
+	{
+		const float pad = theme.Pad;
+		const float gap = theme.PadSmall;
+		const float rowH = 22.0f;
+		const float duration = (m_AnimClipIndex >= 0 && static_cast<size_t>(m_AnimClipIndex) < m_Data.Animations.size())
+			? std::max(0.05f, m_Data.Animations[static_cast<size_t>(m_AnimClipIndex)].Duration) : 1.0f;
+
+		const float cardStart = y;
+		const float approxH = 128.0f + static_cast<float>(m_EditingNotifyStates.size()) * 54.0f
+			+ static_cast<float>(m_EditingSyncMarkers.size()) * 28.0f;
+		Wui::PanelBackground(ctx, { x, cardStart, width, approxH }, theme.CardBg, 4.0f);
+		Wui::HighlightOutline(ctx, { x, cardStart, width, approxH }, Alpha(theme.Border, 0.7f), 4.0f, 1.0f);
+
+		float cy = cardStart + pad;
+		const float ix = x + pad;
+		const float iw = std::max(120.0f, width - pad * 2.0f);
+
+		char hdr[128] = {};
+		std::snprintf(hdr, sizeof(hdr), "Notify States (%zu) & Sync Markers (%zu)",
+			m_EditingNotifyStates.size(), m_EditingSyncMarkers.size());
+		Wui::Label(ctx, { ix, cy + 3.0f }, hdr, theme.Accent, theme.FontSizeSmall);
+
+		const float saveW = 104.0f;
+		const Wui::WuiRect saveRect { ix + iw - saveW, cy, saveW, rowH };
+		if (Wui::ButtonEx(ctx, Wui::HashId("model.clip.save_meta"), saveRect,
+			m_ClipMetaDirty ? "Save .wclip*" : "Save .wclip", theme, m_IsWClipMode, m_ClipMetaDirty,
+			m_IsWClipMode ? "Persist NotifyStates & SyncMarkers to this .wclip asset and hot-reload runtime caches."
+				: "Export this embedded clip to a standalone .wclip first to save NotifyStates & SyncMarkers."))
+		{
+			SaveCurrentClipToFile();
+			m_ClipMetaDirty = false;
+			AnimationSystem::ClearCache();
+			AnimGraphSystem::ClearCache();
+			host.Notify("Saved clip notifies/markers: " + m_LogicalPath);
+		}
+		cy += rowH + gap;
+
+		const float addBtnW = 124.0f;
+		const float halfInp = std::max(40.0f, (iw - addBtnW - gap * 2.0f) * 0.5f);
+		Wui::TextField(ctx, Wui::HashId("model.clip.new_ns_name"), { ix, cy, halfInp, rowH }, m_NewNotifyName, theme);
+		Wui::TextField(ctx, Wui::HashId("model.clip.new_ns_payload"), { ix + halfInp + gap, cy, halfInp, rowH }, m_NewNotifyPayload, theme);
+		if (Wui::Button(ctx, Wui::HashId("model.clip.add_ns"), { ix + iw - addBtnW, cy, addBtnW, rowH }, "+ Notify @ T", theme))
+		{
+			Asset::AnimationNotifyState ns;
+			ns.NameStr = m_NewNotifyName.empty() ? "NotifyState" : m_NewNotifyName;
+			ns.Name = StringPool::Get().InternName(ns.NameStr);
+			ns.Payload = m_NewNotifyPayload;
+			ns.StartTime = std::clamp(m_AnimTime, 0.0f, duration);
+			ns.EndTime = std::clamp(ns.StartTime + std::min(0.25f, duration * 0.25f), ns.StartTime, duration);
+			m_EditingNotifyStates.push_back(std::move(ns));
+			m_ClipMetaDirty = true;
+		}
+		Wui::Tooltip(ctx, { ix + iw - addBtnW, cy, addBtnW, rowH }, "Add a timed AnimationNotifyState window starting at the current preview playhead.");
+		cy += rowH + gap;
+
+		for (size_t i = 0; i < m_EditingNotifyStates.size(); ++i)
+		{
+			auto& ns = m_EditingNotifyStates[i];
+			const float delW = 34.0f;
+			const float nameW = std::max(60.0f, (iw - delW - gap * 2.0f) * 0.5f);
+			if (Wui::TextField(ctx, Wui::HashId(("model.clip.ns.name." + std::to_string(i)).c_str()), { ix, cy, nameW, rowH }, ns.NameStr, theme))
+			{
+				ns.Name = StringPool::Get().InternName(ns.NameStr);
+				m_ClipMetaDirty = true;
+			}
+			if (Wui::TextField(ctx, Wui::HashId(("model.clip.ns.pay." + std::to_string(i)).c_str()), { ix + nameW + gap, cy, nameW, rowH }, ns.Payload, theme))
+				m_ClipMetaDirty = true;
+			if (Wui::Button(ctx, Wui::HashId(("model.clip.ns.del." + std::to_string(i)).c_str()), { ix + iw - delW, cy, delW, rowH }, "X", theme))
+			{
+				m_EditingNotifyStates.erase(m_EditingNotifyStates.begin() + static_cast<std::ptrdiff_t>(i));
+				m_ClipMetaDirty = true;
+				break;
+			}
+			cy += rowH + 2.0f;
+
+			const float tW = std::max(54.0f, (iw - 76.0f - gap * 2.0f) * 0.5f);
+			Wui::Label(ctx, { ix, cy + 3.0f }, "Start:", theme.TextMuted, theme.FontSizeCaption);
+			if (Wui::DragFloat(ctx, Wui::HashId(("model.clip.ns.st." + std::to_string(i)).c_str()), { ix + 38.0f, cy, tW, rowH }, ns.StartTime, 0.01f, 0.0f, duration, theme))
+			{
+				ns.EndTime = std::max(ns.EndTime, ns.StartTime);
+				m_ClipMetaDirty = true;
+			}
+			Wui::Label(ctx, { ix + 44.0f + tW, cy + 3.0f }, "End:", theme.TextMuted, theme.FontSizeCaption);
+			if (Wui::DragFloat(ctx, Wui::HashId(("model.clip.ns.et." + std::to_string(i)).c_str()), { ix + 74.0f + tW, cy, tW, rowH }, ns.EndTime, 0.01f, ns.StartTime, duration, theme))
+				m_ClipMetaDirty = true;
+			cy += rowH + gap;
+		}
+
+		const float mkBtnW = 124.0f;
+		const float mkInpW = std::max(60.0f, iw - mkBtnW - gap);
+		Wui::TextField(ctx, Wui::HashId("model.clip.new_mk_name"), { ix, cy, mkInpW, rowH }, m_NewMarkerName, theme);
+		if (Wui::Button(ctx, Wui::HashId("model.clip.add_mk"), { ix + iw - mkBtnW, cy, mkBtnW, rowH }, "+ Marker @ T", theme))
+		{
+			Asset::AnimationSyncMarker mk;
+			mk.NameStr = m_NewMarkerName.empty() ? "FootL" : m_NewMarkerName;
+			mk.Name = StringPool::Get().InternName(mk.NameStr);
+			mk.Time = std::clamp(m_AnimTime, 0.0f, duration);
+			m_EditingSyncMarkers.push_back(std::move(mk));
+			m_ClipMetaDirty = true;
+		}
+		Wui::Tooltip(ctx, { ix + iw - mkBtnW, cy, mkBtnW, rowH }, "Add a SyncGroup phase marker (e.g. FootL / FootR) at the current playhead.");
+		cy += rowH + gap;
+
+		for (size_t i = 0; i < m_EditingSyncMarkers.size(); ++i)
+		{
+			auto& mk = m_EditingSyncMarkers[i];
+			const float delW = 34.0f;
+			const float tW = 72.0f;
+			const float nameW = std::max(60.0f, iw - delW - tW - gap * 2.0f);
+			if (Wui::TextField(ctx, Wui::HashId(("model.clip.mk.name." + std::to_string(i)).c_str()), { ix, cy, nameW, rowH }, mk.NameStr, theme))
+			{
+				mk.Name = StringPool::Get().InternName(mk.NameStr);
+				m_ClipMetaDirty = true;
+			}
+			if (Wui::DragFloat(ctx, Wui::HashId(("model.clip.mk.t." + std::to_string(i)).c_str()), { ix + nameW + gap, cy, tW, rowH }, mk.Time, 0.01f, 0.0f, duration, theme))
+				m_ClipMetaDirty = true;
+			if (Wui::Button(ctx, Wui::HashId(("model.clip.mk.del." + std::to_string(i)).c_str()), { ix + iw - delW, cy, delW, rowH }, "X", theme))
+			{
+				m_EditingSyncMarkers.erase(m_EditingSyncMarkers.begin() + static_cast<std::ptrdiff_t>(i));
+				m_ClipMetaDirty = true;
+				break;
+			}
+			cy += rowH + gap;
+		}
+
+		y = std::max(cardStart + approxH, cy + pad);
+	}
+
+	void ModelPreviewPanel::DrawSkeletonRetargetCard(Wui::WuiContext& ctx, float x, float& y, float width, PanelHost& host, const Wui::WuiTheme& theme)
+	{
+		const float pad = theme.Pad;
+		const float gap = theme.PadSmall;
+		const float rowH = 22.0f;
+		const size_t shownPairs = m_RetargetMapComputed ? std::min<size_t>(m_RetargetMap.Mappings.size(), 8u) : 0u;
+		const float cardH = 124.0f + static_cast<float>(shownPairs) * 16.0f + (m_LastRetargetedClipPath.empty() ? 0.0f : 28.0f);
+		const float cardStart = y;
+		Wui::PanelBackground(ctx, { x, cardStart, width, cardH }, theme.CardBg, 4.0f);
+		Wui::HighlightOutline(ctx, { x, cardStart, width, cardH }, Alpha(theme.Accent, 0.55f), 4.0f, 1.0f);
+
+		float cy = cardStart + pad;
+		const float ix = x + pad;
+		const float iw = std::max(120.0f, width - pad * 2.0f);
+
+		Wui::Label(ctx, { ix, cy + 2.0f }, "SKELETON RETARGETING (HUMANOID AUTO-MAP)", theme.Accent, theme.FontSizeSmall);
+		cy += 20.0f;
+
+		const float pickW = 72.0f;
+		const float pathW = std::max(80.0f, iw - pickW - gap);
+		Wui::TextField(ctx, Wui::HashId("model.retarget.target_skel"), { ix, cy, pathW, rowH }, m_RetargetTargetSkelPath, theme);
+		Wui::Tooltip(ctx, { ix, cy, pathW, rowH }, "Target .wskeleton logical path (e.g. engine/models/characters/mannequin.wskeleton).");
+		if (Wui::Button(ctx, Wui::HashId("model.retarget.pick_skel"), { ix + pathW + gap, cy, pickW, rowH }, "Pick…", theme))
+		{
+			host.OpenAssetPicker("Select Target Skeleton (.wskeleton)", AssetCategory::Unknown,
+				[this](const std::string& picked)
+				{
+					if (!picked.empty())
+					{
+						m_RetargetTargetSkelPath = picked;
+						m_RetargetMapComputed = false;
+					}
+				});
+		}
+		cy += rowH + gap;
+
+		const auto resolveSourceSkeleton = [&](Asset::WSkeletonData& outSkel, std::string& outErr) -> bool
+		{
+			const std::string ext = LowerExtension(std::filesystem::path(m_LogicalPath));
+			if (ext == ".wskeleton")
+				return Asset::WSkeletonIO::ReadFile(m_LogicalPath, outSkel, &outErr);
+			if (ext == ".wclip")
+			{
+				Asset::WAnimationClipData cd;
+				if (Asset::WAnimationClipIO::ReadFile(m_LogicalPath, cd, &outErr) && !cd.SkeletonPath.empty())
+					if (Asset::WSkeletonIO::ReadFile(cd.SkeletonPath, outSkel, &outErr))
+						return true;
+			}
+			if (m_DataValid)
+			{
+				std::vector<Asset::WAnimationClipData> dummyClips;
+				Asset::WSkeletonIO::ExtractSkeletonAndClips(m_Data, outSkel, dummyClips);
+				if (!outSkel.Bones.empty())
+					return true;
+			}
+			outErr = "Could not extract source skeleton.";
+			return false;
+		};
+
+		const float halfW = std::max(60.0f, (iw - gap) * 0.5f);
+		if (Wui::Button(ctx, Wui::HashId("model.retarget.automap"), { ix, cy, halfW, rowH }, "Auto-Map Bones", theme))
+		{
+			Asset::WSkeletonData srcSkel, dstSkel;
+			std::string err;
+			if (!resolveSourceSkeleton(srcSkel, err))
+			{
+				m_RetargetStatus = "Auto-Map failed: " + err;
+				m_RetargetStatusError = true;
+			}
+			else if (!Asset::WSkeletonIO::ReadFile(m_RetargetTargetSkelPath, dstSkel, &err))
+			{
+				m_RetargetStatus = "Target skeleton read failed: " + err;
+				m_RetargetStatusError = true;
+			}
+			else
+			{
+				m_RetargetMap = SkeletonRetargeter::BuildAutoHumanoidMap(srcSkel, dstSkel);
+				m_RetargetMapComputed = true;
+				const float cov = dstSkel.Bones.empty() ? 0.0f : (100.0f * static_cast<float>(m_RetargetMap.Mappings.size()) / static_cast<float>(dstSkel.Bones.size()));
+				char buf[160] = {};
+				std::snprintf(buf, sizeof(buf), "Mapped %zu / %zu bones (%.0f%% coverage)",
+					m_RetargetMap.Mappings.size(), dstSkel.Bones.size(), cov);
+				m_RetargetStatus = buf;
+				m_RetargetStatusError = m_RetargetMap.Mappings.empty();
+			}
+		}
+		Wui::Tooltip(ctx, { ix, cy, halfW, rowH }, "Run SkeletonRetargeter::BuildAutoHumanoidMap between current skeleton and target .wskeleton.");
+
+		const bool hasClip = (m_AnimClipIndex >= 0 && static_cast<size_t>(m_AnimClipIndex) < m_Data.Animations.size());
+		if (Wui::ButtonEx(ctx, Wui::HashId("model.retarget.export"), { ix + halfW + gap, cy, halfW, rowH },
+			"Retarget & Save .wclip", theme, hasClip, false,
+			hasClip ? "Retarget active animation clip onto target skeleton and write a new .wclip asset."
+				: "Select an animation clip (or open a .wclip) to retarget."))
+		{
+			Asset::WSkeletonData srcSkel, dstSkel;
+			std::string err;
+			if (!resolveSourceSkeleton(srcSkel, err) || !Asset::WSkeletonIO::ReadFile(m_RetargetTargetSkelPath, dstSkel, &err))
+			{
+				m_RetargetStatus = "Retarget failed: " + err;
+				m_RetargetStatusError = true;
+			}
+			else
+			{
+				if (!m_RetargetMapComputed)
+				{
+					m_RetargetMap = SkeletonRetargeter::BuildAutoHumanoidMap(srcSkel, dstSkel);
+					m_RetargetMapComputed = true;
+				}
+				Asset::WAnimationClipData srcClip;
+				bool gotSrcClip = false;
+				if (m_IsWClipMode)
+				{
+					gotSrcClip = Asset::WAnimationClipIO::ReadFile(m_LogicalPath, srcClip, &err);
+					srcClip.NotifyStates = m_EditingNotifyStates;
+					srcClip.SyncMarkers = m_EditingSyncMarkers;
+				}
+				else if (hasClip)
+				{
+					Asset::WSkeletonData dummySkel;
+					std::vector<Asset::WAnimationClipData> extracted;
+					Asset::WSkeletonIO::ExtractSkeletonAndClips(m_Data, dummySkel, extracted);
+					const std::string& targetName = m_Data.Animations[static_cast<size_t>(m_AnimClipIndex)].Name;
+					for (auto& c : extracted)
+						if (c.Name == targetName) { srcClip = std::move(c); gotSrcClip = true; break; }
+				}
+				Asset::WAnimationClipData outClip;
+				if (!gotSrcClip || !SkeletonRetargeter::RetargetClip(srcClip, srcSkel, dstSkel, m_RetargetMap, outClip))
+				{
+					m_RetargetStatus = "RetargetClip failed (check bone mapping).";
+					m_RetargetStatusError = true;
+				}
+				else
+				{
+					outClip.SkeletonPath = m_RetargetTargetSkelPath;
+					std::filesystem::path outDir = World::Paths::AssetRoot() / "animation";
+					std::error_code ec;
+					std::filesystem::create_directories(outDir, ec);
+					std::string stem = outClip.Name.empty() ? "retargeted_clip" : (outClip.Name + "_retargeted");
+					for (char& ch : stem)
+						if (!(std::isalnum(static_cast<unsigned char>(ch)) || ch == '_' || ch == '-')) ch = '_';
+					std::filesystem::path outPath = outDir / (stem + ".wclip");
+					if (Asset::WAnimationClipIO::WriteFile(outPath.string(), outClip, &err))
+					{
+						const std::string rel = std::filesystem::relative(outPath, World::Paths::AssetRoot(), ec).generic_string();
+						m_LastRetargetedClipPath = rel.empty() ? outPath.generic_string() : rel;
+						host.RefreshAssetCatalog(m_LastRetargetedClipPath);
+						m_RetargetStatus = "Saved retargeted clip: " + m_LastRetargetedClipPath;
+						m_RetargetStatusError = false;
+						host.Notify(m_RetargetStatus);
+					}
+					else
+					{
+						m_RetargetStatus = "Write failed: " + err;
+						m_RetargetStatusError = true;
+					}
+				}
+			}
+		}
+		cy += rowH + gap;
+
+		if (!m_RetargetStatus.empty())
+		{
+			Wui::Label(ctx, { ix, cy + 2.0f }, m_RetargetStatus, m_RetargetStatusError ? theme.Danger : theme.Success, theme.FontSizeCaption);
+			cy += 18.0f;
+		}
+		if (m_RetargetMapComputed && shownPairs > 0u)
+		{
+			size_t drawn = 0;
+			for (const auto& m : m_RetargetMap.Mappings)
+			{
+				if (drawn >= shownPairs) break;
+				char pairBuf[160] = {};
+				std::snprintf(pairBuf, sizeof(pairBuf), "  %s -> %s", m.SourceBoneName.c_str(), m.TargetBoneName.c_str());
+				Wui::Label(ctx, { ix, cy }, pairBuf, theme.TextMuted, theme.FontSizeCaption);
+				cy += 16.0f;
+				++drawn;
+			}
+		}
+		if (!m_LastRetargetedClipPath.empty())
+		{
+			if (Wui::Button(ctx, Wui::HashId("model.retarget.open_out"), { ix, cy, iw, rowH }, "Open Retargeted Clip", theme))
+				host.OpenModelPreview(m_LastRetargetedClipPath);
+			cy += rowH + gap;
+		}
+		y = std::max(cardStart + cardH, cy + pad);
 	}
 
 	void ModelPreviewPanel::SaveCurrentClipToFile()
@@ -5036,6 +5374,8 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 			clipData.RootRotation = existing.RootRotation;
 			clipData.Events = existing.Events;
 		}
+		clipData.NotifyStates = m_EditingNotifyStates;
+		clipData.SyncMarkers = m_EditingSyncMarkers;
 
 		clipData.Channels.reserve(anim.Channels.size());
 		for (const auto& ch : anim.Channels)

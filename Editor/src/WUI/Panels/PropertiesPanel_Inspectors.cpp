@@ -1,4 +1,6 @@
 #include "World/Animation/Sequencer.h"
+#include "World/Animation/AnimGraphSystem.h"
+#include "World/Animation/MotionMatching.h"
 #include "World/Foliage/FoliageRenderer.h"
 #include "World/Foliage/Foliage.h"
 #include "World/Command/CommandHistory.h"
@@ -4744,6 +4746,240 @@ static uint32_t s_LODGenEntityId = 0;
 		return cardH + gap * 3.0f;
 	}
 
+	static float DrawAnimGraphInspectorCard(
+		PanelHost& host,
+		Wui::WuiContext& ctx,
+		const Wui::WuiRect& rect,
+		Entity entity,
+		AnimGraphComponent& comp,
+		std::vector<std::string>* changedFields)
+	{
+		(void)changedFields;
+		const Wui::WuiTheme& theme = host.Theme();
+		const float pad = theme.Pad;
+		const float gap = theme.PadSmall;
+		const float rowH = theme.ControlHeight;
+		const float cardH = 116.0f;
+		const Wui::WuiRect cardRect { rect.X + pad, rect.Y + gap, std::max(140.0f, rect.W - pad * 2.0f), cardH };
+
+		AnimGraphRuntimeInfo rtInfo;
+		const bool hasRt = entity.IsValid() && AnimGraphSystem::GetRuntimeInfo(static_cast<entt::entity>(entity), rtInfo);
+		const bool montagePlaying = entity.IsValid() && AnimGraphSystem::IsMontagePlaying(static_cast<entt::entity>(entity));
+		char telemetryBuf[192] = {};
+		std::snprintf(telemetryBuf, sizeof(telemetryBuf),
+			"State: %s | Montage: %s | Speed: %.2fx",
+			(hasRt && !rtInfo.CurrentState.empty()) ? rtInfo.CurrentState.c_str() : "(idle)",
+			montagePlaying ? "ACTIVE" : "Off",
+			comp.PlaybackSpeed);
+
+		float innerX = 0.0f, innerW = 0.0f, y = 0.0f;
+		BeginPhysicsInspectorCard(ctx, cardRect, montagePlaying ? theme.Success : theme.Accent,
+			Wui::Tr("panel.properties.animgraph.badge", "ANIMATION STATE MACHINE (.WANIMGRAPH)"),
+			Wui::Tr("panel.properties.animgraph.badge.tip",
+				"Drives skeletal state machine, BlendSpaces, additive layers, SyncGroups, quintic PoseInertializer, and one-shot Montages."),
+			telemetryBuf,
+			Wui::Tr("panel.properties.animgraph.telemetry.tip", "Live active state, montage overlay state, and playback speed."),
+			theme, innerX, innerW, y);
+
+		const std::string agPath = comp.AnimGraphAsset.HasPath()
+			? StringPool::Get().PathOf(comp.AnimGraphAsset.Path) : "";
+		if (Wui::Button(ctx, Wui::HashId("inspect.animgraph.open"), { innerX, y, innerW, rowH },
+			Wui::Tr("panel.properties.animgraph.open_editor", "Open Animation Graph Editor"), theme))
+		{
+			host.OpenAnimGraph(agPath);
+		}
+		Wui::Tooltip(ctx, { innerX, y, innerW, rowH }, "打开动画状态机编辑器（编辑状态、SyncGroup、Additive 层、Inertialization 与 Montage）");
+		y += rowH + gap;
+
+		const float bw = std::max(48.0f, (innerW - gap) * 0.5f);
+		if (Wui::Button(ctx, Wui::HashId("inspect.animgraph.montage.play"), { innerX, y, bw, rowH }, "Test Aim Montage", theme))
+		{
+			if (entity.IsValid() && entity.GetScene())
+			{
+				AnimMontageRequest req;
+				req.ClipName = "engine/animation/mannequin_aim.wclip";
+				req.BlendIn = 0.12f;
+				req.BlendOut = 0.18f;
+				req.Weight = 1.0f;
+				req.IsAdditive = true;
+				if (AnimGraphSystem::PlayMontage(*entity.GetScene(), static_cast<entt::entity>(entity), req))
+					host.Notify("Playing test AnimMontage: mannequin_aim.wclip");
+			}
+		}
+		Wui::Tooltip(ctx, { innerX, y, bw, rowH }, "触发一次性叠加 Montage 测试（BlendIn -> Hold -> BlendOut）");
+		if (Wui::Button(ctx, Wui::HashId("inspect.animgraph.montage.stop"), { innerX + bw + gap, y, bw, rowH }, "Stop Montage", theme))
+		{
+			if (entity.IsValid() && entity.GetScene())
+				AnimGraphSystem::StopMontage(*entity.GetScene(), static_cast<entt::entity>(entity), 0.15f);
+		}
+		return cardH + gap * 3.0f;
+	}
+
+	static float DrawFabrikIkInspectorCard(
+		PanelHost& host,
+		Wui::WuiContext& ctx,
+		const Wui::WuiRect& rect,
+		Entity entity,
+		FabrikIkComponent& comp,
+		std::vector<std::string>* changedFields)
+	{
+		const Wui::WuiTheme& theme = host.Theme();
+		const float pad = theme.Pad;
+		const float gap = theme.PadSmall;
+		const float rowH = theme.ControlHeight;
+		const float cardH = 88.0f;
+		const Wui::WuiRect cardRect { rect.X + pad, rect.Y + gap, std::max(140.0f, rect.W - pad * 2.0f), cardH };
+
+		const std::string rootName = comp.RootBone.IsValid() ? StringPool::Get().NameOf(comp.RootBone) : std::string("(auto)");
+		const std::string tipName = comp.TipBone.IsValid() ? StringPool::Get().NameOf(comp.TipBone) : std::string("Hand.R");
+		char telemetryBuf[192] = {};
+		std::snprintf(telemetryBuf, sizeof(telemetryBuf),
+			"Chain: %s -> %s (%u) | Err: %.3fm | %s",
+			rootName.c_str(), tipName.c_str(), static_cast<unsigned>(comp.ActiveChainBones),
+			comp.LastErrorDist, comp.ReachedTarget ? "REACHED" : "Stretching");
+
+		float innerX = 0.0f, innerW = 0.0f, y = 0.0f;
+		BeginPhysicsInspectorCard(ctx, cardRect, comp.ReachedTarget ? theme.Success : theme.Accent,
+			Wui::Tr("panel.properties.fabrik.badge", "MULTI-BONE FABRIK IK SOLVER"),
+			Wui::Tr("panel.properties.fabrik.badge.tip",
+				"Forward And Backward Reaching Inverse Kinematics preserving exact bone segment lengths across arbitrary skeletal chains."),
+			telemetryBuf,
+			Wui::Tr("panel.properties.fabrik.telemetry.tip",
+				"Resolved bone chain, bone count, post-solve end-effector error in meters, and convergence state."),
+			theme, innerX, innerW, y);
+
+		glm::vec3 basePos(0.0f);
+		if (entity.IsValid() && entity.HasComponent<TransformComponent>())
+			basePos = entity.GetComponent<TransformComponent>().Location;
+
+		const float bw = std::max(40.0f, (innerW - gap * 2.0f) / 3.0f);
+		if (Wui::Button(ctx, Wui::HashId("inspect.fabrik.preset.rarm"), { innerX, y, bw, rowH }, "Right Arm", theme))
+		{
+			comp.RootBone = StringPool::Get().InternName("UpperArm.R");
+			comp.TipBone = StringPool::Get().InternName("Hand.R");
+			comp.TargetWorldPos = basePos + glm::vec3(-0.22f, 1.42f, 0.35f);
+			comp.Weight = 1.0f; comp.Enabled = 1;
+			if (changedFields) for (const char* f : { "RootBone", "TipBone", "TargetWorldPos", "Weight", "Enabled" }) changedFields->push_back(f);
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
+		}
+		if (Wui::Button(ctx, Wui::HashId("inspect.fabrik.preset.larm"), { innerX + bw + gap, y, bw, rowH }, "Left Arm", theme))
+		{
+			comp.RootBone = StringPool::Get().InternName("UpperArm.L");
+			comp.TipBone = StringPool::Get().InternName("Hand.L");
+			comp.TargetWorldPos = basePos + glm::vec3(0.22f, 1.42f, 0.35f);
+			comp.Weight = 1.0f; comp.Enabled = 1;
+			if (changedFields) for (const char* f : { "RootBone", "TipBone", "TargetWorldPos", "Weight", "Enabled" }) changedFields->push_back(f);
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
+		}
+		if (Wui::Button(ctx, Wui::HashId("inspect.fabrik.preset.spine"), { innerX + (bw + gap) * 2.0f, y, bw, rowH }, "Spine+Head", theme))
+		{
+			comp.RootBone = StringPool::Get().InternName("Spine");
+			comp.TipBone = StringPool::Get().InternName("Head");
+			comp.TargetWorldPos = basePos + glm::vec3(0.15f, 1.68f, 0.25f);
+			comp.Weight = 1.0f; comp.Enabled = 1;
+			if (changedFields) for (const char* f : { "RootBone", "TipBone", "TargetWorldPos", "Weight", "Enabled" }) changedFields->push_back(f);
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
+		}
+		return cardH + gap * 3.0f;
+	}
+
+	static float DrawMotionMatchingInspectorCard(
+		PanelHost& host,
+		Wui::WuiContext& ctx,
+		const Wui::WuiRect& rect,
+		Entity entity,
+		MotionMatchingComponent& comp,
+		std::vector<std::string>* changedFields)
+	{
+		const Wui::WuiTheme& theme = host.Theme();
+		const float pad = theme.Pad;
+		const float gap = theme.PadSmall;
+		const float rowH = theme.ControlHeight;
+		const float cardH = 116.0f;
+		const Wui::WuiRect cardRect { rect.X + pad, rect.Y + gap, std::max(140.0f, rect.W - pad * 2.0f), cardH };
+
+		const std::string activeClip = entity.IsValid() ? MotionMatchingSystem::GetActiveClipName(static_cast<entt::entity>(entity)) : "";
+		char telemetryBuf[192] = {};
+		std::snprintf(telemetryBuf, sizeof(telemetryBuf),
+			"Poses: %u | Clip: %s @ %.2fs | Cost: %.2f",
+			static_cast<unsigned>(comp.TotalPoseCount),
+			activeClip.empty() ? (comp.DatabaseLoaded ? "searching" : "unloaded") : activeClip.c_str(),
+			comp.CurrentClipTime, comp.LastMatchCost);
+
+		float innerX = 0.0f, innerW = 0.0f, y = 0.0f;
+		BeginPhysicsInspectorCard(ctx, cardRect, comp.DatabaseLoaded ? theme.Success : theme.Accent,
+			Wui::Tr("panel.properties.mm.badge", "MOTION MATCHING LOCOMOTION (.WMM)"),
+			Wui::Tr("panel.properties.mm.badge.tip",
+				"27-dim Z-score feature search matching future trajectory & foot kinematics with quintic PoseInertializer transitions."),
+			telemetryBuf,
+			Wui::Tr("panel.properties.mm.telemetry.tip",
+				"Indexed pose count, currently matched animation clip, playback timestamp, and Z-score matching cost."),
+			theme, innerX, innerW, y);
+
+		// Row 1: 4 live velocity steering presets
+		const float vw = std::max(32.0f, (innerW - gap * 3.0f) * 0.25f);
+		struct VelPreset { const char* Id; const char* Label; glm::vec3 Vel; };
+		const VelPreset presets[4] = {
+			{ "inspect.mm.vel.idle",   "Idle",   { 0.0f, 0.0f, 0.0f } },
+			{ "inspect.mm.vel.walk",   "Walk",   { 0.0f, 0.0f, 1.6f } },
+			{ "inspect.mm.vel.run",    "Run",    { 0.0f, 0.0f, 4.5f } },
+			{ "inspect.mm.vel.strafe", "Strafe", { 1.6f, 0.0f, 0.0f } },
+		};
+		for (int i = 0; i < 4; ++i)
+		{
+			const Wui::WuiRect br { innerX + (vw + gap) * static_cast<float>(i), y, vw, rowH };
+			if (Wui::Button(ctx, Wui::HashId(presets[i].Id), br, presets[i].Label, theme))
+			{
+				comp.DesiredVelocity = presets[i].Vel;
+				comp.Enabled = 1;
+				if (changedFields) { changedFields->push_back("DesiredVelocity"); changedFields->push_back("Enabled"); }
+				if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
+			}
+		}
+		y += rowH + gap;
+
+		// Row 2: Add Clip to .wmm & Rebuild Cache
+		const float aw = std::max(48.0f, (innerW - gap) * 0.5f);
+		const std::string dbPath = comp.DatabaseAsset.HasPath() ? StringPool::Get().PathOf(comp.DatabaseAsset.Path) : "";
+		if (Wui::Button(ctx, Wui::HashId("inspect.mm.add_clip"), { innerX, y, aw, rowH }, "+ Add Clip (.wclip)", theme))
+		{
+			if (!dbPath.empty())
+			{
+				host.OpenAssetPicker("Add Animation Clip to Motion Matching DB", AssetCategory::Unknown,
+					[&host, dbPath](const std::string& picked)
+					{
+						if (picked.empty()) return;
+						MotionMatchingAssetData data;
+						std::string err;
+						if (MotionMatchingIO::ReadFile(dbPath, data, &err))
+						{
+							if (std::find(data.ClipPaths.begin(), data.ClipPaths.end(), picked) == data.ClipPaths.end())
+								data.ClipPaths.push_back(picked);
+							if (MotionMatchingIO::WriteFile(dbPath, data, &err))
+							{
+								MotionMatchingSystem::ClearCache();
+								host.Notify("Added clip & rebuilt Motion Matching DB: " + picked);
+							}
+						}
+					});
+			}
+			else
+			{
+				host.Notify("Assign a .wmm DatabaseAsset first (or create one in Content Browser).");
+			}
+		}
+		Wui::Tooltip(ctx, { innerX, y, aw, rowH }, "Append a .wclip asset into the bound .wmm database file and rebuild feature index.");
+
+		if (Wui::Button(ctx, Wui::HashId("inspect.mm.rebuild"), { innerX + aw + gap, y, aw, rowH }, "Rebuild DB", theme))
+		{
+			MotionMatchingSystem::ClearCache();
+			host.Notify("Motion Matching feature database cache rebuilt.");
+		}
+		Wui::Tooltip(ctx, { innerX + aw + gap, y, aw, rowH }, "Reload .wmm & .wclip assets from disk and recompute 27-dim Z-score feature tables.");
+
+		return cardH + gap * 3.0f;
+	}
+
 	static float DrawSequencerInspectorCard(
 		PanelHost& host,
 		Wui::WuiContext& ctx,
@@ -5399,19 +5635,31 @@ static uint32_t s_LODGenEntityId = 0;
 			if (changedFields) changedFields->push_back("ShowNormalCones");
 			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
 		}
+		curY += 24.0f;
+
+		bool gpuCull = (comp->UseGpuCulling != 0);
+		if (Wui::Checkbox(ctx, Wui::HashId("inspect.meshlet.gpu_cull"),
+			{ startX, curY, contentW, 22.0f }, "GPU Compute Culling (MeshletCull.slang)", gpuCull, theme))
+		{
+			comp->UseGpuCulling = gpuCull ? 1 : 0;
+			if (changedFields) changedFields->push_back("UseGpuCulling");
+			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
+		}
 		curY += 28.0f;
 
-		const Wui::WuiRect cardRect { startX, curY, contentW, 64.0f };
+		const Wui::WuiRect cardRect { startX, curY, contentW, 82.0f };
 		Wui::PanelBackground(ctx, cardRect, Wui::WuiColor{ 0.08f, 0.12f, 0.18f, 0.85f }, 4.0f);
 		Wui::HighlightOutline(ctx, cardRect, Wui::WuiColor{ 0.25f, 0.65f, 0.95f, 0.50f }, 4.0f, 1.0f);
 
-		char line1[64], line2[64];
-		std::snprintf(line1, sizeof(line1), "Compiled clusters: %u", comp->ClusterCount);
+		char line1[96], line2[96], line3[96];
+		std::snprintf(line1, sizeof(line1), "Clusters: %u  (Visible: %u | Culled: %u)", comp->ClusterCount, comp->VisibleClusterCount, comp->CulledClusterCount);
 		std::snprintf(line2, sizeof(line2), "Vertices: %u  |  Triangles: %u", comp->VertexCount, comp->TriangleCount);
+		std::snprintf(line3, sizeof(line3), "Pipeline: %s", comp->UseGpuCulling ? "GPU Compute + Frustum/Cone" : "CPU Frustum/Cone");
 
-		Wui::Label(ctx, { startX + 8.0f, curY + 8.0f }, line1, theme.Accent, theme.FontSizeBody);
-		Wui::Label(ctx, { startX + 8.0f, curY + 34.0f }, line2, theme.TextMuted, theme.FontSizeSmall);
-		curY += 72.0f;
+		Wui::Label(ctx, { startX + 8.0f, curY + 8.0f }, line1, theme.Accent, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX + 8.0f, curY + 32.0f }, line2, theme.TextMuted, theme.FontSizeCaption);
+		Wui::Label(ctx, { startX + 8.0f, curY + 54.0f }, line3, theme.Success, theme.FontSizeCaption);
+		curY += 90.0f;
 
 		return curY - rect.Y;
 	}
@@ -6392,6 +6640,30 @@ float PropertiesPanel::DrawComponentInspector(Wui::WuiContext& ctx, const Wui::W
 		{
 			const float cardH = DrawAimIkInspectorCard(m_Host, ctx, rect, entity,
 				*static_cast<AimIkComponent*>(instance), &changedFields);
+			const Wui::WuiRect fieldsRect { rect.X, rect.Y + cardH, rect.W, std::max(0.0f, rect.H - cardH) };
+			height = cardH + DrawSchemaFields(ctx, base, fieldsRect, instance, schema.DisplayName, schema,
+				visibleRect, &changedFields);
+		}
+		else if (schema.Id.Name == "World::FabrikIkComponent")
+		{
+			const float cardH = DrawFabrikIkInspectorCard(m_Host, ctx, rect, entity,
+				*static_cast<FabrikIkComponent*>(instance), &changedFields);
+			const Wui::WuiRect fieldsRect { rect.X, rect.Y + cardH, rect.W, std::max(0.0f, rect.H - cardH) };
+			height = cardH + DrawSchemaFields(ctx, base, fieldsRect, instance, schema.DisplayName, schema,
+				visibleRect, &changedFields);
+		}
+		else if (schema.Id.Name == "World::MotionMatchingComponent")
+		{
+			const float cardH = DrawMotionMatchingInspectorCard(m_Host, ctx, rect, entity,
+				*static_cast<MotionMatchingComponent*>(instance), &changedFields);
+			const Wui::WuiRect fieldsRect { rect.X, rect.Y + cardH, rect.W, std::max(0.0f, rect.H - cardH) };
+			height = cardH + DrawSchemaFields(ctx, base, fieldsRect, instance, schema.DisplayName, schema,
+				visibleRect, &changedFields);
+		}
+		else if (schema.Id.Name == "World::AnimGraphComponent")
+		{
+			const float cardH = DrawAnimGraphInspectorCard(m_Host, ctx, rect, entity,
+				*static_cast<AnimGraphComponent*>(instance), &changedFields);
 			const Wui::WuiRect fieldsRect { rect.X, rect.Y + cardH, rect.W, std::max(0.0f, rect.H - cardH) };
 			height = cardH + DrawSchemaFields(ctx, base, fieldsRect, instance, schema.DisplayName, schema,
 				visibleRect, &changedFields);

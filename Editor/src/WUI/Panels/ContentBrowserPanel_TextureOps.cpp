@@ -335,7 +335,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			{
 				const std::filesystem::path source(droppedPath);
 				const std::string extension = LowerExtension(source);
-				if (extension == ".gltf" || extension == ".glb")
+				if (extension == ".gltf" || extension == ".glb" || extension == ".obj")
 				{
 					std::error_code destError;
 					const std::filesystem::path destRelative =
@@ -374,7 +374,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 					const std::string message = Wui::Tr("panel.content_browser.drop.unsupported",
 						"Unsupported file type: ") + extension
 						+ Wui::Tr("panel.content_browser.drop.unsupported_hint",
-							"(drop .gltf / .glb to import a model, or .png / .jpg / .jpeg / .tga / .bmp "
+							"(drop .gltf / .glb / .obj to import a model, or .png / .jpg / .jpeg / .tga / .bmp "
 							"to import a texture)");
 					WLD_CORE_WARN("[drop] {0}", message);
 					if (m_Ctx) m_Ctx->RecordOp("browser", "drop-rejected",
@@ -1147,7 +1147,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			if (hovered && !isDir)
 			{
 				const std::string extension = LowerExtension(path);
-				if (extension == ".gltf" || extension == ".glb")
+				if (extension == ".gltf" || extension == ".glb" || extension == ".obj")
 					Wui::Tooltip(ctx, itemRect, Wui::Tr("panel.content_browser.source_hint",
 						"Import source (not referenceable): import it, then reference the produced .wmodel")
 						+ "  →  " + path.stem().string() + ".wmodel");

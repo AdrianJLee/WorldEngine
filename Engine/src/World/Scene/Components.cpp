@@ -55,6 +55,10 @@ namespace World
 		"AimIkComponent must be 64B trivially copyable");
 	static_assert(sizeof(SequencerComponent) == 64 && std::is_trivially_copyable_v<SequencerComponent>,
 		"SequencerComponent must be 64B trivially copyable");
+	static_assert(sizeof(FabrikIkComponent) == 64 && std::is_trivially_copyable_v<FabrikIkComponent>,
+		"FabrikIkComponent must be 64B trivially copyable");
+	static_assert(sizeof(MotionMatchingComponent) == 64 && std::is_trivially_copyable_v<MotionMatchingComponent>,
+		"MotionMatchingComponent must be 64B trivially copyable");
 
 	static_assert(sizeof(AnimationPlayerComponent) == 32, "AnimationPlayerComponent must be 32 bytes");
 	static_assert(std::is_trivially_copyable_v<AnimationPlayerComponent>, "AnimationPlayerComponent must stay trivially copyable");

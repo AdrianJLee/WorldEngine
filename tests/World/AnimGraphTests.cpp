@@ -1378,6 +1378,89 @@ static void TestCinematicSequencerSixTracksRoundTrip()
 	std::cout << "[PASS] TestCinematicSequencerSixTracksRoundTrip\n";
 }
 
+static void TestMotionMatchingWmmRoundTripAndSceneSystem()
+{
+	const std::filesystem::path tmpDir = std::filesystem::temp_directory_path() / "we_motionmatch_roundtrip";
+	std::error_code ec;
+	std::filesystem::create_directories(tmpDir, ec);
+	const std::filesystem::path wmmFile = tmpDir / "test_locomotion.wmm";
+
+	MotionMatchingAssetData src;
+	src.Identity = GenerateAssetId();
+	src.Name = "TestLocomotionMM";
+	src.SkeletonPath = "Engine/content/models/characters/mannequin.wskeleton";
+	src.SampleRate = 30.0f;
+	src.ClipPaths = {
+		"Engine/content/animation/mannequin_idle.wclip",
+		"Engine/content/animation/mannequin_walk.wclip",
+		"Engine/content/animation/mannequin_run.wclip",
+	};
+	std::string err;
+	CHECK_P3(MotionMatchingIO::WriteFile(wmmFile.string(), src, &err));
+
+	MotionMatchingAssetData reloaded;
+	CHECK_P3(MotionMatchingIO::ReadFile(wmmFile.string(), reloaded, &err));
+	CHECK_P3(reloaded.Name == src.Name);
+	CHECK_P3(reloaded.Identity == src.Identity);
+	CHECK_P3(reloaded.ClipPaths.size() == 3u);
+	CHECK_P3(reloaded.SkeletonPath == src.SkeletonPath);
+
+	// Step real Scene with MotionMatchingComponent on real mannequin model
+	MotionMatchingSystem::ClearCache();
+	WorldContext ctx;
+	Scene scene(ctx);
+	Entity ent = Entity::CreateEntity(&scene, "MMHero");
+	ent.AddComponent<TransformComponent>();
+	auto& smr = ent.AddComponent<SkinnedMeshRendererComponent>();
+	smr.Mesh = AssetRef::FromPath("Engine/content/models/characters/mannequin.wmodel");
+	auto& mm = ent.AddComponent<MotionMatchingComponent>();
+	mm.DatabaseAsset = AssetRef::FromPath(wmmFile.string());
+	mm.DesiredVelocity = glm::vec3(0.0f, 0.0f, 4.5f);
+	mm.Enabled = 1;
+
+	for (int f = 0; f < 10; ++f)
+		MotionMatchingSystem::Update(scene, 0.033f);
+
+	const auto& liveMm = scene.GetRegistry().get<MotionMatchingComponent>(ent);
+	CHECK_P3(liveMm.DatabaseLoaded == 1u);
+	CHECK_P3(liveMm.TotalPoseCount >= 20u);
+	CHECK_P3(liveMm.ActiveClipIndex >= 0 && liveMm.ActiveClipIndex < 3);
+	CHECK_P3(MotionMatchingSystem::GetPalette(ent) != nullptr && !MotionMatchingSystem::GetPalette(ent)->empty());
+
+	// Also verify .wclip NotifyStates & SyncMarkers save + independent reload + RetargetClip save + reload
+	Asset::WAnimationClipData origClip;
+	CHECK_P3(Asset::WAnimationClipIO::ReadFile("Engine/content/animation/mannequin_walk.wclip", origClip, &err));
+	Asset::AnimationNotifyState ns;
+	ns.StartTime = 0.10f; ns.EndTime = 0.35f;
+	ns.NameStr = "FootstepWindow"; ns.Name = StringPool::Get().InternName(ns.NameStr); ns.Payload = "dirt";
+	origClip.NotifyStates.push_back(ns);
+	Asset::AnimationSyncMarker mk;
+	mk.Time = 0.20f; mk.NameStr = "FootL"; mk.Name = StringPool::Get().InternName(mk.NameStr);
+	origClip.SyncMarkers.push_back(mk);
+	const std::filesystem::path editedClipPath = tmpDir / "walk_with_notifies.wclip";
+	CHECK_P3(Asset::WAnimationClipIO::WriteFile(editedClipPath.string(), origClip, &err));
+	Asset::WAnimationClipData reloadedClip;
+	CHECK_P3(Asset::WAnimationClipIO::ReadFile(editedClipPath.string(), reloadedClip, &err));
+	CHECK_P3(reloadedClip.NotifyStates.size() >= 1u && reloadedClip.NotifyStates.back().NameStr == "FootstepWindow");
+	CHECK_P3(reloadedClip.SyncMarkers.size() >= 1u && reloadedClip.SyncMarkers.back().NameStr == "FootL");
+
+	Asset::WSkeletonData skel;
+	CHECK_P3(Asset::WSkeletonIO::ReadFile("Engine/content/models/characters/mannequin.wskeleton", skel, &err));
+	const SkeletonRetargetMap rmap = SkeletonRetargeter::BuildAutoHumanoidMap(skel, skel);
+	CHECK_P3(rmap.Mappings.size() >= 10u);
+	Asset::WAnimationClipData retargeted;
+	CHECK_P3(SkeletonRetargeter::RetargetClip(reloadedClip, skel, skel, rmap, retargeted));
+	const std::filesystem::path retargetPath = tmpDir / "walk_retargeted.wclip";
+	CHECK_P3(Asset::WAnimationClipIO::WriteFile(retargetPath.string(), retargeted, &err));
+	Asset::WAnimationClipData reloadedRetarget;
+	CHECK_P3(Asset::WAnimationClipIO::ReadFile(retargetPath.string(), reloadedRetarget, &err));
+	CHECK_P3(reloadedRetarget.Channels.size() >= 10u);
+	CHECK_P3(reloadedRetarget.NotifyStates.size() == reloadedClip.NotifyStates.size());
+
+	std::filesystem::remove_all(tmpDir, ec);
+	std::cout << "[PASS] TestMotionMatchingWmmRoundTripAndSceneSystem\n";
+}
+
 int main()
 {
 	std::cout << "Starting World.AnimGraph tests...\n";
@@ -1404,6 +1487,7 @@ int main()
 	TestRealMannequinBoneSocketAttachmentAndRetargeter();
 	TestMotionMatchingOnRealMannequinClips();
 	TestCinematicSequencerSixTracksRoundTrip();
+	TestMotionMatchingWmmRoundTripAndSceneSystem();
 	std::cout << "All World.AnimGraph tests passed successfully!\n";
 	return 0;
 }

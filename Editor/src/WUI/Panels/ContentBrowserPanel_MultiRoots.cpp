@@ -518,7 +518,7 @@ void ContentBrowserPanel::OpenItem(const std::filesystem::path& path){
 			m_Host.OpenParticleEditor(logical);
 			WLD_CORE_INFO("[vfx] particle editor opened: {0}", logical);
 		}
-		else if (path.extension() == ".gltf" || path.extension() == ".glb")
+		else if (LowerExtension(path) == ".gltf" || LowerExtension(path) == ".glb" || LowerExtension(path) == ".obj")
 		{
 			std::string message;
 			std::string logicalModel;

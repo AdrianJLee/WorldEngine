@@ -61,6 +61,7 @@ namespace World
 			case AssetCategory::UI:       return theme.Accent;
 			case AssetCategory::VFX:      return theme.Warning;
 			case AssetCategory::Sequence: return theme.Accent;
+			case AssetCategory::MotionMatching: return theme.Info;
 			default:                      return theme.TextMuted;
 			}
 		}
@@ -81,6 +82,7 @@ namespace World
 			case AssetCategory::UI:       return "UI";
 			case AssetCategory::VFX:      return "VFX";
 			case AssetCategory::Sequence: return "SEQ";
+			case AssetCategory::MotionMatching: return "MM";
 			default:                      return "MISC";
 			}
 		}
@@ -99,7 +101,9 @@ namespace World
 			"(Curve)",
 			"(Shader)",
 			"(UI)",
-			"(VFX)"
+			"(VFX)",
+			"(Sequence)",
+			"(MotionMatch)"
 		})
 	{
 		PopulateProjectAssets();
@@ -187,7 +191,8 @@ namespace World
 
 		if (m_FilterCategory != AssetCategory::Unknown)
 		{
-			m_SelectedCategoryIndex = static_cast<int>(m_FilterCategory);
+			const int idx = static_cast<int>(m_FilterCategory);
+			m_SelectedCategoryIndex = (idx >= 0 && idx < static_cast<int>(m_CategoryNames.size())) ? idx : 0;
 		}
 		else
 		{
@@ -303,12 +308,13 @@ namespace World
 		curY += 28.0f;
 
 		const char* shortLabels[] = {
-			"All", "Texture", "Material", "Mesh", "Prefab", "Script", "Audio", "Level", "Curve", "Shader", "UI", "VFX"
+			"All", "Tex", "Mat", "Mesh", "Prefab", "Lua", "Audio", "Level", "Curve", "Shader", "UI", "VFX", "Seq", "MM"
 		};
-		const float btnPad = 4.0f;
+		constexpr int kCatCount = static_cast<int>(sizeof(shortLabels) / sizeof(shortLabels[0]));
+		const float btnPad = 3.0f;
 		const float totalW = modalRect.W - 32.0f;
-		const float pillW = (totalW - btnPad * 11.0f) / 12.0f;
-		for (int i = 0; i < 12; ++i)
+		const float pillW = (totalW - btnPad * static_cast<float>(kCatCount - 1)) / static_cast<float>(kCatCount);
+		for (int i = 0; i < kCatCount; ++i)
 		{
 			const Wui::WuiRect pillRect { modalRect.X + 16.0f + static_cast<float>(i) * (pillW + btnPad), curY, pillW, 22.0f };
 			const bool isSelected = (m_SelectedCategoryIndex == i);

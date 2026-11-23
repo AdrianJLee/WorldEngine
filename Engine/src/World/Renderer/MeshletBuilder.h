@@ -9,6 +9,8 @@
 
 namespace World
 {
+	class Scene;
+
 	constexpr uint32_t kMaxMeshletVertices = 64;
 	constexpr uint32_t kMaxMeshletTriangles = 126;
 
@@ -75,14 +77,23 @@ namespace World
 			bool enableConeCull = true);
 
 		static glm::vec4 GetMeshletDebugColor(uint32_t meshletIndex);
+
+		static MeshletCullStats EvaluateSceneMeshlets(
+			Scene& scene,
+			const glm::vec4 frustumPlanes[6],
+			const glm::vec3& cameraWorldPos);
 	};
 
 	class WLD_API GpuMeshletCuller
 	{
 	public:
+		static constexpr uint32_t kFrameSlots = 3u;
+		static constexpr uint32_t kMaxDispatchesPerFrame = 32u;
+
 		bool Init(const Rhi::Handle<Rhi::Device>& device);
 		void Shutdown();
 		bool IsReady() const { return m_Pipeline != nullptr; }
+		void BeginFrame(uint32_t frameSlot) { m_FrameSlot = frameSlot % kFrameSlots; m_DispatchCursor = 0u; }
 
 		bool Dispatch(
 			const Rhi::Handle<Rhi::CommandBuffer>& cmd,
@@ -100,7 +111,9 @@ namespace World
 		Rhi::Handle<Rhi::Device> m_Device;
 		Rhi::Handle<Rhi::DescriptorSetLayout> m_Layout;
 		Rhi::Handle<Rhi::Pipeline> m_Pipeline;
-		Rhi::Handle<Rhi::Buffer> m_UniformBuffer;
-		Rhi::Handle<Rhi::DescriptorSet> m_DescriptorSet;
+		Rhi::Handle<Rhi::Buffer> m_UniformBuffers[kFrameSlots][kMaxDispatchesPerFrame];
+		Rhi::Handle<Rhi::DescriptorSet> m_DescriptorSets[kFrameSlots][kMaxDispatchesPerFrame];
+		uint32_t m_FrameSlot = 0u;
+		uint32_t m_DispatchCursor = 0u;
 	};
 }

@@ -93,6 +93,8 @@ struct World::BoneSocketAttachmentComponent
 struct World::SpringBoneComponent
 struct World::AimIkComponent
 struct World::SequencerComponent
+struct World::FabrikIkComponent
+struct World::MotionMatchingComponent
 struct World::UUID
 struct World::CameraSettings
 enum World::MeshRendererComponent::PrimitiveShape
