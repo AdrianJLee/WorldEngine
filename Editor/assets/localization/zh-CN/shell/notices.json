@@ -72,5 +72,12 @@
   "notice.tools.mcp_pref_failed": "无法保存编辑器偏好:{error}。",
   "notice.tools.mcp_restart_required": "已开启 8089 AI 控制端口。请重启编辑器后生效。",
   "notice.giprobe.rebuild_started": "正在后台异步重建 GI 探针（128 条光线 · 2 次反弹）...",
-  "notice.giprobe.rebuild_done": "GI 探针重建完成（第 #{gen} 次）：共 {probes} 颗探针（{rays} 光线），天空可见度 {sky}%，耗时 {ms} ms"
+  "notice.giprobe.rebuild_done": "GI 探针重建完成（第 #{gen} 次）：共 {probes} 颗探针（{rays} 光线），天空可见度 {sky}%，耗时 {ms} ms",
+  "notice.asset.opened_sequencer": "已在时序动画编辑器中打开：{path}",
+  "notice.asset.opened_model_preview": "已打开 3D 模型预览：{path}",
+  "notice.asset.import_failed": "模型导入失败：{path}",
+  "notice.asset.opened_animgraph": "已在动画图编辑器中打开：{path}",
+  "notice.asset.opened_skeleton_preview": "已打开 3D 骨架预览：{path}",
+  "notice.asset.opened_clip_preview": "已打开 3D 动画片段预览：{path}",
+  "notice.asset.opened_material_editor": "已在材质编辑器中打开：{path}"
 }

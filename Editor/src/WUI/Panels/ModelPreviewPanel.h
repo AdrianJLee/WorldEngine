@@ -36,6 +36,21 @@ namespace World
 			Collision = 6,
 			Count = 7
 		};
+
+		enum class Domain : int
+		{
+			Mesh = 0,
+			Animation = 1,
+			Physics = 2,
+			Count = 3
+		};
+
+		static int GetDomainForTab(int tab)
+		{
+			if (tab == 2 || tab == 4) return 1;
+			if (tab == 6) return 2;
+			return 0;
+		}
 		explicit ModelPreviewPanel(std::string logicalPath);
 		~ModelPreviewPanel() override;
 
@@ -182,6 +197,9 @@ namespace World
 		int m_ActiveTab = 0;
 		float m_TabScroll[7] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
 		float m_TabContentHeight[7] = { 400.0f, 400.0f, 400.0f, 400.0f, 400.0f, 400.0f, 400.0f };
+		float m_RightPanelWidth = 440.0f;
+		int m_ActiveDomain = 0;
+		int m_DomainSubTabs[3] = { 0, 2, 6 };
 		std::string m_SkeletonFilter;
 		std::unordered_set<std::string> m_SkeletonCollapsed;
 		std::unordered_set<int> m_SkeletonCollapsedNodes;

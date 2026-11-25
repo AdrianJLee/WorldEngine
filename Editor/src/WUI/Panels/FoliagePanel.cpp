@@ -38,7 +38,7 @@ namespace World
 			}
 
 			FoliageType grass;
-			grass.Name = Wui::Tr("panel.foliage.preset.grass", "野生草丛");
+			grass.Name = Wui::Tr("panel.foliage.preset.grass", "Wild Grass");
 			grass.MeshAsset.Path = StringPool::Get().InternPath("engine/models/foliage/grass_cluster.wmodel");
 			grass.MaterialAsset.Path = StringPool::Get().InternPath("engine/textures/foliage/grass_tuft.png");
 			grass.Density = 3.0f;
@@ -55,7 +55,7 @@ namespace World
 			m_Foliage->AddType(grass);
 
 			FoliageType flower;
-			flower.Name = Wui::Tr("panel.foliage.preset.flowers", "野花丛");
+			flower.Name = Wui::Tr("panel.foliage.preset.flowers", "Wildflowers");
 			flower.MeshAsset.Path = StringPool::Get().InternPath("engine/models/foliage/wild_flower.wmodel");
 			flower.MaterialAsset.Path = StringPool::Get().InternPath("engine/textures/foliage/wild_flower.png");
 			flower.Density = 1.0f;
@@ -72,7 +72,7 @@ namespace World
 			m_Foliage->AddType(flower);
 
 			FoliageType shrub;
-			shrub.Name = Wui::Tr("panel.foliage.preset.shrub", "灌木矮树");
+			shrub.Name = Wui::Tr("panel.foliage.preset.shrub", "Low Shrub");
 			shrub.MeshAsset.Path = StringPool::Get().InternPath("engine/models/foliage/bush_cluster.wmodel");
 			shrub.MaterialAsset.Path = StringPool::Get().InternPath("engine/textures/foliage/bush_leaves.png");
 			shrub.Density = 0.6f;
@@ -89,7 +89,7 @@ namespace World
 			m_Foliage->AddType(shrub);
 
 			FoliageType rock;
-			rock.Name = Wui::Tr("panel.foliage.preset.rocks", "散落碎石");
+			rock.Name = Wui::Tr("panel.foliage.preset.rocks", "Scattered Rocks");
 			rock.MeshAsset.Path = StringPool::Get().InternPath("engine/models/foliage/scatter_pebble.wmodel");
 			rock.MaterialAsset.Path = StringPool::Get().InternPath("engine/textures/terrain/rock_albedo.png");
 			rock.Density = 0.4f;
@@ -107,7 +107,7 @@ namespace World
 		}
 		m_ActiveTypeIdx = 0;
 		m_CachedTypeIdx = -1;
-		m_StatusFeedback = Wui::Tr("panel.foliage.status.init", "植被图谱已就绪，已载入4种自然生态植被。");
+		m_StatusFeedback = Wui::Tr("panel.foliage.status.init", "Foliage palette ready (4 natural species loaded).");
 	}
 
 	bool FoliagePanel::LoadFoliageAsset(const std::string& path)
@@ -154,7 +154,7 @@ namespace World
 		if (m_ReadOnly || !m_Foliage)
 		{
 			if (m_ReadOnly)
-				m_StatusFeedback = Wui::Tr("panel.foliage.status.read_only", "运行模式下植被资产为只读状态。");
+				m_StatusFeedback = Wui::Tr("panel.foliage.status.read_only", "Foliage assets are read-only in Play mode.");
 			return false;
 		}
 
@@ -400,7 +400,7 @@ namespace World
 		if (Wui::Button(ctx, Wui::HashId("foliage.btn.add"), { startX, curY, halfBtnW, btnH }, Wui::Tr("panel.foliage.palette.add", "添加植物种类"), theme))
 		{
 			FoliageType newType;
-			newType.Name = Wui::Tr("panel.foliage.preset.new_plant", "新植物") + " " + std::to_string(typeCount + 1);
+			newType.Name = Wui::Tr("panel.foliage.preset.new_plant", "New Plant") + " " + std::to_string(typeCount + 1);
 			newType.Density = 1.0f;
 			newType.ScaleMinMax = glm::vec2(0.8f, 1.2f);
 			newType.RandomYaw = 360.0f;
@@ -442,7 +442,7 @@ namespace World
 		{
 			for (size_t i = 0; i < typeCount; ++i)
 				m_Foliage->GetType(i).PaintingActive = true;
-			m_StatusFeedback = Wui::Tr("panel.foliage.status.mixed", "已启用多品类混合散布模式。");
+			m_StatusFeedback = Wui::Tr("panel.foliage.status.mixed", "Enabled mixed multi-species scatter mode.");
 			host.MarkDocumentDirty();
 		}
 		Wui::Tooltip(ctx, { startX, curY, halfBtnW, btnH }, Wui::Tr("panel.foliage.palette.select_all_tip", "勾选全部植物，视口笔刷将混合散布多种植物"));
@@ -451,7 +451,7 @@ namespace World
 		{
 			for (size_t i = 0; i < typeCount; ++i)
 				m_Foliage->GetType(i).PaintingActive = (static_cast<int>(i) == m_ActiveTypeIdx);
-			m_StatusFeedback = Wui::Tr("panel.foliage.status.single", "已切换为单一种类散布模式。");
+			m_StatusFeedback = Wui::Tr("panel.foliage.status.single", "Switched to single-species scatter mode.");
 			host.MarkDocumentDirty();
 		}
 		Wui::Tooltip(ctx, { startX + halfBtnW + theme.PadSmall, curY, halfBtnW, btnH }, Wui::Tr("panel.foliage.palette.select_single_tip", "仅当前选中的植物参与笔刷散布，取消其他种类的勾选"));
@@ -938,7 +938,7 @@ namespace World
 			if (m_Foliage)
 			{
 				m_Foliage->Clear();
-				m_StatusFeedback = Wui::Tr("panel.foliage.status.cleared_all", "已清空场景中的所有植被实例。");
+				m_StatusFeedback = Wui::Tr("panel.foliage.status.cleared_all", "Cleared all foliage instances in the scene.");
 				host.MarkDocumentDirty();
 			}
 		}
@@ -963,14 +963,14 @@ namespace World
 		{
 			FoliageInteractionSystem::TriggerImpulse(glm::vec3(0.0f, 0.0f, 0.0f), 18.0f, 4.5f, 3.5f);
 			FoliageRenderer::AddLocalWind(glm::vec3(0.0f, 0.0f, 0.0f), 18.0f, 4.5f, 3.5f, 1.2f, LocalWindType::Radial, glm::vec3(0.0f, 1.0f, 0.0f));
-			m_StatusFeedback = Wui::Tr("panel.foliage.status.radial_triggered", "已触发局域径向冲击波 (半径 18m, 强度 4.5)。");
+			m_StatusFeedback = Wui::Tr("panel.foliage.status.radial_triggered", "Triggered local radial shockwave (radius 18m, strength 4.5).");
 		}
 		Wui::Tooltip(ctx, { startX, curY, halfW, 28.0f }, Wui::Tr("panel.foliage.wind.radial_tip", "触发球形冲击波以观察植被径向弯曲与阻尼回弹").c_str());
 
 		if (Wui::Button(ctx, Wui::HashId("foliage.btn.test_vortex"), { startX + halfW + theme.PadSmall, curY, halfW, 28.0f }, Wui::Tr("panel.foliage.wind.vortex", "触发旋涡风场"), theme))
 		{
 			FoliageRenderer::AddLocalWind(glm::vec3(0.0f, 0.0f, 0.0f), 15.0f, 3.8f, 5.0f, 1.5f, LocalWindType::Vortex, glm::vec3(0.0f, 1.0f, 0.0f));
-			m_StatusFeedback = Wui::Tr("panel.foliage.status.vortex_triggered", "已触发局域旋涡风场 (半径 15m, 强度 3.8)。");
+			m_StatusFeedback = Wui::Tr("panel.foliage.status.vortex_triggered", "Triggered local vortex wind field (radius 15m, strength 3.8).");
 		}
 		Wui::Tooltip(ctx, { startX + halfW + theme.PadSmall, curY, halfW, 28.0f }, Wui::Tr("panel.foliage.wind.vortex_tip", "触发切向旋涡风场以观察植被螺旋扭曲动态").c_str());
 		curY += 32.0f;
@@ -978,7 +978,7 @@ namespace World
 		if (Wui::Button(ctx, Wui::HashId("foliage.btn.clear_winds"), { startX, curY, contentW, 24.0f }, Wui::Tr("panel.foliage.wind.clear", "清空所有测试风源"), theme))
 		{
 			FoliageRenderer::ClearLocalWinds();
-			m_StatusFeedback = Wui::Tr("panel.foliage.status.winds_cleared", "已清空所有测试风源。");
+			m_StatusFeedback = Wui::Tr("panel.foliage.status.winds_cleared", "Cleared all test wind sources.");
 		}
 		curY += 32.0f;
 	}
@@ -1002,20 +1002,20 @@ namespace World
 		{
 			FoliageInteractionSystem::TriggerImpulse(glm::vec3(0.0f, 0.0f, 0.0f), m_InteractRadius * 3.0f, m_InteractStrength * 2.0f, 3.5f);
 			FoliageRenderer::AddLocalWind(glm::vec3(0.0f, 0.0f, 0.0f), m_InteractRadius * 3.0f, m_InteractStrength * 2.0f, 3.5f, 1.2f, LocalWindType::Radial, glm::vec3(0.0f, 1.0f, 0.0f));
-			m_StatusFeedback = Wui::Tr("panel.foliage.status.interact_radial", "已触发物理交互冲击波 (FoliageInteractionSystem)。");
+			m_StatusFeedback = Wui::Tr("panel.foliage.status.interact_radial", "Triggered physical interaction shockwave (FoliageInteractionSystem).");
 		}
 		if (Wui::Button(ctx, Wui::HashId("foliage.interact.btn_vortex"), { startX + halfW + theme.PadSmall, curY, halfW, 26.0f }, Wui::Tr("panel.foliage.wind.vortex", "触发旋涡风场"), theme))
 		{
 			FoliageInteractionSystem::TriggerImpulse(glm::vec3(0.0f, 0.0f, 0.0f), m_InteractRadius * 2.5f, m_InteractStrength * 1.8f, 5.0f);
 			FoliageRenderer::AddLocalWind(glm::vec3(0.0f, 0.0f, 0.0f), m_InteractRadius * 2.5f, m_InteractStrength * 1.8f, 5.0f, 1.5f, LocalWindType::Vortex, glm::vec3(0.0f, 1.0f, 0.0f));
-			m_StatusFeedback = Wui::Tr("panel.foliage.status.interact_vortex", "已触发物理交互旋涡 (FoliageInteractionSystem)。");
+			m_StatusFeedback = Wui::Tr("panel.foliage.status.interact_vortex", "Triggered physical interaction vortex (FoliageInteractionSystem).");
 		}
 		curY += 32.0f;
 
 		if (Wui::Button(ctx, Wui::HashId("foliage.interact.btn_clear"), { startX, curY, contentW, 24.0f }, Wui::Tr("panel.foliage.wind.clear", "清空所有测试风源"), theme))
 		{
 			FoliageRenderer::ClearLocalWinds();
-			m_StatusFeedback = Wui::Tr("panel.foliage.status.interact_cleared", "已清空所有测试风场。");
+			m_StatusFeedback = Wui::Tr("panel.foliage.status.interact_cleared", "Cleared all test interaction wind fields.");
 		}
 		curY += 32.0f;
 
@@ -1100,7 +1100,7 @@ namespace World
 			if (m_Foliage && m_ActiveTypeIdx >= 0 && static_cast<size_t>(m_ActiveTypeIdx) < m_Foliage->GetTypeCount())
 			{
 				m_Foliage->EraseFoliage(glm::vec3(0.0f), 100000.0f, static_cast<int32_t>(m_ActiveTypeIdx));
-				m_StatusFeedback = Wui::Tr("panel.foliage.status.cleared_species", "已清空所选种类的全部实例。");
+				m_StatusFeedback = Wui::Tr("panel.foliage.status.cleared_species", "Cleared all instances of the selected species.");
 				host.MarkDocumentDirty();
 			}
 		}
@@ -1110,7 +1110,7 @@ namespace World
 			if (m_Foliage)
 			{
 				m_Foliage->Clear();
-				m_StatusFeedback = Wui::Tr("panel.foliage.status.cleared_all", "已清空场景中的所有植被实例。");
+				m_StatusFeedback = Wui::Tr("panel.foliage.status.cleared_all", "Cleared all foliage instances in the scene.");
 				host.MarkDocumentDirty();
 			}
 		}

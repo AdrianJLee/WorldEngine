@@ -30,6 +30,7 @@ namespace World
 	class TerrainPanel;
 	class FoliagePanel;
 	class PCGEditorPanel;
+	class SequencerPanel;
 	namespace Gameplay { class SaveService; }
 
 	//
@@ -111,6 +112,7 @@ namespace World
 		virtual TerrainPanel* GetTerrainPanel() { return nullptr; }
 		virtual FoliagePanel* GetFoliagePanel() { return nullptr; }
 		virtual PCGEditorPanel* GetPcgEditorPanel() { return nullptr; }
+		virtual SequencerPanel* GetSequencerPanel() { return nullptr; }
 		virtual bool IsReferenceGridEnabled() const { return true; }
 		virtual void SetReferenceGridEnabled(bool enabled) {}
 		virtual World::ViewportProjection GetViewportProjection() const { return World::ViewportProjection::Perspective; }

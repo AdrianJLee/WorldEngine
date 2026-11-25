@@ -1338,5 +1338,6 @@
   "Raymarch Steps:": "光线步进数:",
   "Raymarch Steps: number of volumetric raymarch samples per pixel (higher values reduce banding at higher GPU cost). Range: 12..64, Default: 32. Updates live.": "光线步进数：每像素体积光线步进采样次数（更高数值可减少带状条纹，但会增加 GPU 开销）。范围：12..64，默认：32。实时生效。",
   "Baking GI Probes...": "正在异步烘焙 GI 探针...",
-  "Rebuilding GI probes asynchronously (128 rays, 2 bounces)...": "正在后台异步重建 GI 探针（128 条光线 · 2 次反弹）..."
+  "Rebuilding GI probes asynchronously (128 rays, 2 bounces)...": "正在后台异步重建 GI 探针（128 条光线 · 2 次反弹）...",
+  "More tabs...": "更多标签页..."
 }

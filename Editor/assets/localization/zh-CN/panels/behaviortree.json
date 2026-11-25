@@ -382,5 +382,7 @@
   "panel.behaviortree.eqs.breakdown_row": "- {name}: 读数 {raw} | 得分 +{score}",
   "panel.behaviortree.status.clean_bt": "已初始化空白行为树",
   "panel.behaviortree.status.loaded_bb": "已成功加载黑板资产 (.wbb)：",
-  "panel.behaviortree.status.loaded_bt": "已成功加载行为树资产 (.wbt)："
+  "panel.behaviortree.status.loaded_bt": "已成功加载行为树资产 (.wbt)：",
+  "panel.behaviortree.inspect.tip_open_bb": "在黑板编辑器中打开 (.wbb)",
+  "panel.behaviortree.inspect.tip_open_eqs": "在 EQS 查询编辑器中打开 (.weqs)"
 }

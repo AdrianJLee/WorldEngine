@@ -7,11 +7,11 @@
     "asset."
   ],
   "panel.content_browser.drop.unsupported": "不支持该类型: ",
-  "panel.content_browser.drop.unsupported_hint": "(拖入 .gltf / .glb 导入模型,或拖入 .png / .jpg / .jpeg / .tga / .bmp 导入纹理)",
+  "panel.content_browser.drop.unsupported_hint": "（拖入 .gltf / .glb / .obj 导入模型，或拖入 .png / .jpg / .jpeg / .tga / .bmp 导入纹理）",
   "panel.content_browser.drop.texture_dir_failed": "创建导入目录失败:{detail}",
   "panel.content_browser.drop.texture_copy_failed": "复制拖入的图片失败:{detail}",
   "panel.content_browser.empty.title": "文件夹为空",
-  "panel.content_browser.empty.hint": "在这里新建文件夹,或把 .gltf / .glb 模型拖进窗口导入。",
+  "panel.content_browser.empty.hint": "在这里新建文件夹，或把 .gltf / .glb / .obj 模型拖进窗口导入。",
   "panel.content_browser.empty.action": "新建文件夹",
   "panel.content_browser.search.empty_title": "没有搜索结果",
   "panel.content_browser.search.empty_hint": "当前文件夹及其子目录里没有匹配项。换个关键词,或清除搜索。",
@@ -205,7 +205,7 @@
   "panel.content_browser.new.cat.vfx": "视觉特效",
   "panel.content_browser.new.cat.2d": "2D 精灵与瓦片",
   "panel.content_browser.new.cat.audio": "音频系统",
-    "panel.content_browser.new.cat.physics": "物理与数学",
+  "panel.content_browser.new.cat.physics": "物理与数学",
   "panel.content_browser.new.cat.animation": "3D 动画与骨骼",
   "panel.content_browser.new.cat.pcg": "PCG 程序化生成",
   "panel.content_browser.new.cat.ai": "AI 与行为树",
@@ -229,5 +229,7 @@
   "asset.type.tilemap": "2D 瓦片地图",
   "asset.type.ruletile": "2D 规则瓦片",
   "panel.content_browser.delete_modal.yes": "确定",
-  "panel.content_browser.delete_modal.no": "取消"
+  "panel.content_browser.delete_modal.no": "取消",
+  "asset.type.sequence": "关卡序列",
+  "asset.type.motion_matching": "运动匹配数据库"
 }

@@ -1326,28 +1326,28 @@ namespace World
 		float startX = rect.X + 16.0f;
 		float curY = rect.Y + 38.0f;
 		float fieldW = rect.W - 32.0f;
-		float labelW = 105.0f;
+		float labelW = std::clamp(fieldW * 0.35f, 105.0f, 140.0f);
 		float inputW = fieldW - labelW;
 
 		std::string idText = BTFmt("details.id_format", "Node ID: #{id} | Parent ID: #{parentId}", {{"id", std::to_string(node->Id)}, {"parentId", std::to_string(node->ParentId)}});
 		Wui::Label(ctx, { startX, curY }, idText.c_str(), theme.Accent, theme.FontSizeSmall);
 		curY += 24.0f;
 
-		Wui::Label(ctx, { startX, curY + 2.0f }, BTTr("details.label_title", "Title:"), theme.Text, theme.FontSizeSmall);
+		Wui::LabelWithTerm(ctx, { startX, curY + 2.0f }, BTTr("details.label_title", "Title:"), "", theme.Text, theme.FontSizeSmall, theme, labelW - 6.0f);
 		if (Wui::TextField(ctx, Wui::HashId((std::string("bt.det.title.") + std::to_string(node->Id)).c_str()), { startX + labelW, curY, inputW, 24.0f }, node->Title, theme))
 		{
 			m_Dirty = true;
 		}
 		curY += 28.0f;
 
-		Wui::Label(ctx, { startX, curY + 2.0f }, BTTr("details.label_desc", "Description:"), theme.Text, theme.FontSizeSmall);
+		Wui::LabelWithTerm(ctx, { startX, curY + 2.0f }, BTTr("details.label_desc", "Description:"), "", theme.Text, theme.FontSizeSmall, theme, labelW - 6.0f);
 		if (Wui::TextField(ctx, Wui::HashId((std::string("bt.det.desc.") + std::to_string(node->Id)).c_str()), { startX + labelW, curY, inputW, 24.0f }, node->Description, theme))
 		{
 			m_Dirty = true;
 		}
 		curY += 32.0f;
 
-		Wui::Label(ctx, { startX, curY + 2.0f }, BTTr("details.label_kind", "Kind:"), theme.Text, theme.FontSizeSmall);
+		Wui::LabelWithTerm(ctx, { startX, curY + 2.0f }, BTTr("details.label_kind", "Kind:"), "", theme.Text, theme.FontSizeSmall, theme, labelW - 6.0f);
 		float kindBtnW = (inputW - 12.0f) / 4.0f;
 		float kindX = startX + labelW;
 

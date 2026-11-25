@@ -154,9 +154,27 @@ void EditorShell::TogglePanel(Wui::WuiContext& ctx, const std::string& panel){
 		}
 		{
 			std::string anchor;
+			Wui::DropZone dropZone = Wui::DropZone::Center;
 			if (const auto remembered = m_LastDockAnchors.find(panel); remembered != m_LastDockAnchors.end() &&
 				m_Layout.Contains(remembered->second))
+			{
 				anchor = remembered->second;
+			}
+			else if (panel == "sequencer_panel")
+			{
+				if (m_Layout.Contains("view"))
+				{
+					anchor = "view";
+					dropZone = Wui::DropZone::Bottom;
+				}
+				else if (m_Layout.Contains("content_browser"))
+				{
+					anchor = "content_browser";
+					dropZone = Wui::DropZone::Center;
+				}
+				else
+					anchor = m_Layout.FirstPanel();
+			}
 			else
 				anchor = m_Layout.FirstPanel();
 			if (anchor.empty())
@@ -171,8 +189,9 @@ void EditorShell::TogglePanel(Wui::WuiContext& ctx, const std::string& panel){
 				else if (panel == "foliage_editor")
 					SetEditorToolMode(EditorToolMode::Foliage);
 			}
-			else if (m_Layout.AddTab(panel, anchor, Wui::DropZone::Center))
+			else if (m_Layout.AddTab(panel, anchor, dropZone))
 			{
+				m_LastDockAnchors[panel] = anchor;
 				RecordDockChange(ctx, "show", panel, before);
 				if (panel == "terrain_editor")
 					SetEditorToolMode(EditorToolMode::Landscape);
@@ -195,9 +214,19 @@ bool EditorShell::DockPanelBackToTree(const std::string& panel){
 		}
 		if (m_Layout.Contains(panel))
 			return changed;
-		const Wui::PanelId anchor = m_Layout.FirstPanel();
+		Wui::PanelId anchor;
+		Wui::DropZone zone = Wui::DropZone::Center;
+		if (panel == "sequencer_panel" && m_Layout.Contains("view"))
+		{
+			anchor = "view";
+			zone = Wui::DropZone::Bottom;
+		}
+		else
+		{
+			anchor = m_Layout.FirstPanel();
+		}
 		if (!anchor.empty())
-			return m_Layout.AddTab(panel, anchor, Wui::DropZone::Center) || changed;
+			return m_Layout.AddTab(panel, anchor, zone) || changed;
 		const std::vector<Wui::DockFloat> floating = std::move(m_Layout.Floating);
 		const std::vector<Wui::DockFloat> memory = std::move(m_Layout.FloatMemory);
 		Wui::DockLayout fresh;
@@ -1212,6 +1241,9 @@ void EditorShell::RenderPanelContent(Wui::WuiContext& ctx, const std::string& id
 
 
 void EditorShell::DrawAttachBar(Wui::WuiContext& ctx){
+		m_AttachedPanels.erase(std::remove_if(m_AttachedPanels.begin(), m_AttachedPanels.end(),
+			[this](const std::string& p) { return !IsIndependentPanel(p); }), m_AttachedPanels.end());
+
 		const glm::vec2 viewport = ctx.ViewportSize();
 		const Wui::WuiRect bar { 0, 0.0f, viewport.x, m_AttachBarHeight };
 		const Wui::WuiColor fill = m_AttachSlotHighlight
@@ -1254,38 +1286,227 @@ void EditorShell::DrawAttachBar(Wui::WuiContext& ctx){
 		std::string closeRequest;
 		struct AttachTagHit { std::string Panel; Wui::WuiRect Rect; };
 		std::vector<AttachTagHit> tagHits;
-		for (const std::string& panel : m_AttachedPanels)
+
+		const float maxRight = bar.X + bar.W - 106.0f;
+		const float overflowBtnW = 28.0f;
+
+		struct PanelTabInfo
 		{
-			const bool active = m_ActiveWindowTag == panel;
-			const std::string title = PanelTitle(panel);
-			const float textWidth = ctx.MeasureTextWidth(title, 12.5f);
-			const float tabW = std::clamp(textWidth + 26.0f, 68.0f, 160.0f);
-			const Wui::WuiRect tab { x, bar.Y + 3.0f, tabW, bar.H - 6.0f };
-			const Wui::AttachTagResult tag = Wui::AttachTag(ctx, tab, title, active, true, m_Theme);
-			RegisterAttachNode(panel, tab, "attached", title, true);
+			std::string Panel;
+			std::string Title;
+			float Width = 0.0f;
+			bool Active = false;
+		};
+
+		std::vector<PanelTabInfo> allTabs;
+		allTabs.reserve(m_AttachedPanels.size());
+		float totalPanelsW = 0.0f;
+		int activePanelIdx = -1;
+		for (size_t i = 0; i < m_AttachedPanels.size(); ++i)
+		{
+			const std::string& p = m_AttachedPanels[i];
+			const std::string title = PanelTitle(p);
+			const float tw = ctx.MeasureTextWidth(title, 12.5f);
+			const float w = std::clamp(tw + 26.0f, 68.0f, 160.0f);
+			const bool act = (m_ActiveWindowTag == p);
+			if (act)
+				activePanelIdx = static_cast<int>(i);
+			allTabs.push_back({ p, title, w, act });
+			totalPanelsW += w + 4.0f;
+		}
+
+		int startIdx = 0;
+		int endIdx = static_cast<int>(allTabs.size());
+		bool hasOverflow = false;
+
+		if (x + totalPanelsW > maxRight && !allTabs.empty())
+		{
+			hasOverflow = true;
+			const float availW = std::max(68.0f, maxRight - x - overflowBtnW - 4.0f);
+			if (activePanelIdx < 0)
+			{
+				startIdx = 0;
+				float curW = 0.0f;
+				endIdx = 0;
+				for (size_t i = 0; i < allTabs.size(); ++i)
+				{
+					if (curW + allTabs[i].Width + 4.0f > availW && endIdx > 0)
+						break;
+					curW += allTabs[i].Width + 4.0f;
+					endIdx = static_cast<int>(i) + 1;
+				}
+			}
+			else
+			{
+				startIdx = activePanelIdx;
+				endIdx = activePanelIdx + 1;
+				float curW = allTabs[static_cast<size_t>(activePanelIdx)].Width + 4.0f;
+
+				while (startIdx > 0)
+				{
+					const float prevW = allTabs[static_cast<size_t>(startIdx - 1)].Width + 4.0f;
+					if (curW + prevW > availW)
+						break;
+					curW += prevW;
+					--startIdx;
+				}
+				while (endIdx < static_cast<int>(allTabs.size()))
+				{
+					const float nextW = allTabs[static_cast<size_t>(endIdx)].Width + 4.0f;
+					if (curW + nextW > availW)
+						break;
+					curW += nextW;
+					++endIdx;
+				}
+			}
+		}
+
+		std::vector<size_t> overflowPanels;
+		if (hasOverflow)
+		{
+			for (int i = 0; i < startIdx; ++i)
+				overflowPanels.push_back(static_cast<size_t>(i));
+			for (int i = endIdx; i < static_cast<int>(allTabs.size()); ++i)
+				overflowPanels.push_back(static_cast<size_t>(i));
+		}
+
+		for (int i = startIdx; i < endIdx; ++i)
+		{
+			const PanelTabInfo& tabInfo = allTabs[static_cast<size_t>(i)];
+			const Wui::WuiRect tab { x, bar.Y + 3.0f, tabInfo.Width, bar.H - 6.0f };
+			const Wui::AttachTagResult tag = Wui::AttachTag(ctx, tab, tabInfo.Title, tabInfo.Active, true, m_Theme);
+			RegisterAttachNode(tabInfo.Panel, tab, "attached", tabInfo.Title, true);
 			if (tag.CloseClicked)
-				closeRequest = panel;
+				closeRequest = tabInfo.Panel;
 			if (ctx.Input().MouseDown[0] && tag.Hovered && !tag.CloseHovered
 				&& m_AttachTagDrag.empty())
 			{
-				m_AttachTagPress = panel;
+				m_AttachTagPress = tabInfo.Panel;
 				m_AttachTagPressPos = ctx.Input().MousePos;
 			}
-			if (m_AttachTagPress == panel && m_AttachTagDrag.empty() && ctx.Input().MouseDown[0]
+			if (m_AttachTagPress == tabInfo.Panel && m_AttachTagDrag.empty() && ctx.Input().MouseDown[0]
 				&& glm::length(ctx.Input().MousePos - m_AttachTagPressPos) > 3.0f)
-				m_AttachTagDrag = panel;
-			if (m_AttachTagDrag == panel)
+				m_AttachTagDrag = tabInfo.Panel;
+			if (m_AttachTagDrag == tabInfo.Panel)
 			{
 				Wui::HighlightOutline(ctx, tab, m_Theme.Accent, 2.0f, 2.0f);
 				const bool outside = !ctx.IsHovered(bar);
 				ctx.PushOverlay();
 				Label(ctx, { ctx.Input().MousePos.x + 14.0f, ctx.Input().MousePos.y + 14.0f },
-					outside ? title + " -> Floating Window" : title,
+					outside ? tabInfo.Title + " -> Floating Window" : tabInfo.Title,
 					m_Theme.Text, 13.0f);
 				ctx.PopOverlay();
 			}
-			tagHits.push_back({ panel, tab });
-			x += tabW + 4.0f;
+			tagHits.push_back({ tabInfo.Panel, tab });
+			x += tabInfo.Width + 4.0f;
+		}
+
+		if (!overflowPanels.empty())
+		{
+			const Wui::WuiRect overflowBtnRect { x, bar.Y + 3.0f, overflowBtnW, bar.H - 6.0f };
+			x += overflowBtnW + 4.0f;
+
+			const Wui::WuiId overflowPopupId = Wui::HashId("attachbar.overflow.menu");
+			const bool popupOpen = ctx.IsPopupOpen(overflowPopupId);
+			const bool btnHovered = ctx.IsHovered(overflowBtnRect);
+
+			if (popupOpen)
+				ctx.Commands().push_back({ Wui::WuiDrawKind::Rect, overflowBtnRect, m_Theme.ActiveBg, 3.0f });
+			else if (btnHovered)
+				ctx.Commands().push_back({ Wui::WuiDrawKind::Rect, overflowBtnRect, m_Theme.HoverBg, 3.0f });
+			else
+				ctx.Commands().push_back({ Wui::WuiDrawKind::Rect, overflowBtnRect,
+					Wui::WuiColor { m_Theme.PanelHeader.R * 0.75f, m_Theme.PanelHeader.G * 0.75f, m_Theme.PanelHeader.B * 0.75f, 0.45f }, 3.0f });
+			ctx.Commands().push_back({ Wui::WuiDrawKind::RectOutline, overflowBtnRect,
+				popupOpen ? m_Theme.BorderStrong : m_Theme.Border, 3.0f, 1.0f });
+
+			if (btnHovered)
+			{
+				ctx.SetCursor(Wui::WuiCursor::Hand);
+				Wui::Tooltip(ctx, overflowBtnRect, Wui::LocalizeLiteral("More tabs...") + " (" + std::to_string(overflowPanels.size()) + ")");
+			}
+
+			Label(ctx, { overflowBtnRect.X + (overflowBtnRect.W - 12.0f) * 0.5f, overflowBtnRect.Y + 4.0f },
+				"...", m_Theme.Text, 13.0f);
+
+			if (ctx.IsClicked(overflowBtnRect))
+			{
+				if (popupOpen)
+					ctx.CloseAllPopups();
+				else
+					ctx.OpenPopup(overflowPopupId);
+			}
+
+			for (size_t oIdx : overflowPanels)
+			{
+				RegisterAttachNode(allTabs[oIdx].Panel, overflowBtnRect, "overflow", allTabs[oIdx].Title, false);
+			}
+
+			if (popupOpen)
+			{
+				Wui::WuiRect menuPanel;
+				float maxTextW = 100.0f;
+				for (size_t oIdx : overflowPanels)
+				{
+					const float tw = ctx.MeasureTextWidth(allTabs[oIdx].Title, 13.0f);
+					maxTextW = std::max(maxTextW, tw);
+				}
+				const float menuW = std::clamp(maxTextW + 54.0f, 160.0f, 320.0f);
+				const glm::vec2 pinnedPos { overflowBtnRect.X + overflowBtnRect.W - menuW, overflowBtnRect.Y + overflowBtnRect.H + 2.0f };
+
+				if (Wui::BeginContextMenu(ctx, overflowPopupId, pinnedPos, menuW, overflowPanels.size(), &menuPanel, m_Theme))
+				{
+					for (size_t oIdx : overflowPanels)
+					{
+						const PanelTabInfo& oTab = allTabs[oIdx];
+						const Wui::WuiRect itemRect = Wui::ContextMenuNextItem(ctx, 24.0f);
+						const Wui::WuiRect itemCloseRect { itemRect.X + itemRect.W - 20.0f, itemRect.Y + 4.0f, 16.0f, 16.0f };
+						const bool itemHovered = ctx.IsHovered(itemRect);
+						const bool closeHovered = ctx.IsHovered(itemCloseRect);
+
+						if (itemHovered && !closeHovered)
+							ctx.Commands().push_back({ Wui::WuiDrawKind::Rect, itemRect, m_Theme.HoverBg, 2.0f });
+
+						if (oTab.Active)
+						{
+							const float boxSize = 12.0f;
+							const Wui::WuiRect indicatorBox { itemRect.X + 6.0f, itemRect.Y + (itemRect.H - boxSize) * 0.5f, boxSize, boxSize };
+							ctx.Commands().push_back({ Wui::WuiDrawKind::Rect, indicatorBox, m_Theme.Accent, 2.0f });
+							const Wui::WuiColor checkCol = m_Theme.WindowBg;
+							Wui::LineSegment(ctx, { indicatorBox.X + 2.5f, indicatorBox.Y + 6.0f },
+								{ indicatorBox.X + 5.0f, indicatorBox.Y + 8.5f }, checkCol, 1.4f);
+							Wui::LineSegment(ctx, { indicatorBox.X + 5.0f, indicatorBox.Y + 8.5f },
+								{ indicatorBox.X + 9.5f, indicatorBox.Y + 3.0f }, checkCol, 1.4f);
+						}
+
+						const float textX = itemRect.X + (oTab.Active ? 22.0f : 8.0f);
+						const float textMaxW = std::max(0.0f, itemCloseRect.X - textX - 4.0f);
+						const std::string text = Wui::EllipsizeMiddleToWidth(ctx, oTab.Title, textMaxW, 13.0f);
+						Label(ctx, { textX, itemRect.Y + 4.0f }, text,
+							oTab.Active ? m_Theme.Text : m_Theme.TextMuted, 13.0f);
+
+						if (closeHovered)
+						{
+							ctx.Commands().push_back({ Wui::WuiDrawKind::Rect, itemCloseRect, m_Theme.Danger, 2.0f });
+							ctx.SetCursor(Wui::WuiCursor::Hand);
+						}
+						Label(ctx, { itemCloseRect.X + 4.0f, itemCloseRect.Y + 1.0f }, "x",
+							closeHovered ? m_Theme.TextBright : m_Theme.TextMuted, 12.0f);
+
+						if (ctx.IsClicked(itemCloseRect))
+						{
+							closeRequest = oTab.Panel;
+							ctx.CloseAllPopups();
+						}
+						else if (ctx.IsClicked(itemRect))
+						{
+							m_ActiveWindowTag = oTab.Panel;
+							ctx.CloseAllPopups();
+						}
+					}
+					Wui::EndContextMenu(ctx, overflowPopupId, menuPanel, m_Theme);
+				}
+			}
 		}
 
 		for (const AttachTagHit& hit : tagHits)
@@ -1548,24 +1769,61 @@ void EditorShell::RenderFloatWindow(Wui::WuiContext& ctx, Wui::DockFloat& window
 		}
 
 		const Wui::WuiRect grip { rect.X + rect.W - 16.0f, rect.Y + rect.H - 16.0f, 16.0f, 16.0f };
-		if (ctx.IsHovered(grip))
+		const Wui::WuiRect rightEdge { rect.X + rect.W - 5.0f, rect.Y + titleH, 5.0f, std::max(0.0f, rect.H - titleH - 16.0f) };
+		const Wui::WuiRect bottomEdge { rect.X, rect.Y + rect.H - 5.0f, std::max(0.0f, rect.W - 16.0f), 5.0f };
+		const bool gripHover = ctx.IsHovered(grip);
+		const bool rightHover = !gripHover && ctx.IsHovered(rightEdge);
+		const bool bottomHover = !gripHover && !rightHover && ctx.IsHovered(bottomEdge);
+
+		if (gripHover)
 		{
 			ctx.Commands().push_back({ Wui::WuiDrawKind::Rect, grip, m_Theme.ButtonHover, 3.0f });
+			ctx.SetCursor(Wui::WuiCursor::ResizeNWSE);
+		}
+		else if (rightHover)
+		{
 			ctx.SetCursor(Wui::WuiCursor::ResizeEW);
 		}
+		else if (bottomHover)
+		{
+			ctx.SetCursor(Wui::WuiCursor::ResizeNS);
+		}
+
 		if (ctx.IsClicked(grip))
 		{
 			m_BringFloatFront = window.Panel;
 			m_FloatResize = window.Panel;
+			m_FloatResizeAxis = 0;
 			m_FloatResizeStart = ctx.Input().MousePos;
 			m_FloatResizeRect = rect;
 			m_FloatChangeBefore = m_Layout.Serialize();
 		}
+		else if (ctx.IsClicked(rightEdge))
+		{
+			m_BringFloatFront = window.Panel;
+			m_FloatResize = window.Panel;
+			m_FloatResizeAxis = 1;
+			m_FloatResizeStart = ctx.Input().MousePos;
+			m_FloatResizeRect = rect;
+			m_FloatChangeBefore = m_Layout.Serialize();
+		}
+		else if (ctx.IsClicked(bottomEdge))
+		{
+			m_BringFloatFront = window.Panel;
+			m_FloatResize = window.Panel;
+			m_FloatResizeAxis = 2;
+			m_FloatResizeStart = ctx.Input().MousePos;
+			m_FloatResizeRect = rect;
+			m_FloatChangeBefore = m_Layout.Serialize();
+		}
+
 		if (m_FloatResize == window.Panel && ctx.Input().MouseDown[0])
 		{
 			const glm::vec2 delta = ctx.Input().MousePos - m_FloatResizeStart;
-			rect.W = std::max(240.0f, m_FloatResizeRect.W + delta.x);
-			rect.H = std::max(160.0f, m_FloatResizeRect.H + delta.y);
+			if (m_FloatResizeAxis == 0 || m_FloatResizeAxis == 1)
+				rect.W = std::max(240.0f, m_FloatResizeRect.W + delta.x);
+			if (m_FloatResizeAxis == 0 || m_FloatResizeAxis == 2)
+				rect.H = std::max(160.0f, m_FloatResizeRect.H + delta.y);
 		}
 		if (m_FloatResize == window.Panel && ctx.Input().MouseReleased[0])
 		{

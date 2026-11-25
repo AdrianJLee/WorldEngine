@@ -5,7 +5,8 @@
   "$owns": [
     "panel.plugins.",
     "panel.plugin.",
-    "plugin.command."
+    "plugin.command.",
+    "panel.plugins"
   ],
   "panel.plugins.title": "插件",
   "panel.plugins.scope.engine": "引擎",
@@ -82,5 +83,6 @@
   "panel.plugins.notice.save_failed": "写入 local/plugins.json 失败:{reason}",
   "panel.plugins.notice.restart_required": "已写入 local/plugins.json —— 重启编辑器后生效。",
   "panel.plugin.unavailable": "该插件面板已不可用(插件已卸载或禁用)。",
-  "plugin.command.unavailable": "当前没有插件编辑器命令面。"
+  "plugin.command.unavailable": "当前没有插件编辑器命令面。",
+  "panel.plugins": "插件"
 }

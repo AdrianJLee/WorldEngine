@@ -1314,15 +1314,25 @@ namespace World
 
 		if (twoColumn)
 		{
-			const float colGap = 12.0f;
-			const float minInfoW = 380.0f;
-			infoW = (width >= minInfoW + 240.0f + colGap)
-				? std::clamp(width * 0.35f, minInfoW, 480.0f)
-				: std::max(240.0f, width * 0.5f);
-			previewW = std::max(180.0f, width - infoW - colGap);
+			const float kSplitterW = 6.0f;
+			const float minPreviewW = 200.0f;
+			const float minInfoW = 340.0f;
+			const float maxInfoW = std::max(minInfoW, width - minPreviewW - kSplitterW);
+
+			m_RightPanelWidth = std::clamp(m_RightPanelWidth, minInfoW, maxInfoW);
+			previewW = std::max(minPreviewW, width - m_RightPanelWidth - kSplitterW);
 			previewH = std::max(160.0f, bodyH - animBarH);
-			infoX = x + previewW + colGap;
-			infoW = std::max(160.0f, rect.X + rect.W - pad - infoX);
+
+			const float splitterX = x + previewW;
+			const Wui::WuiRect splitterRect { splitterX, bodyTop, kSplitterW, bodyH };
+
+			infoX = splitterX + kSplitterW;
+			infoW = m_RightPanelWidth;
+			infoTop = bodyTop;
+			infoH = bodyH;
+
+			Wui::Splitter(ctx, Wui::HashId("model.split.right"), splitterRect, true,
+				m_RightPanelWidth, minInfoW, maxInfoW, theme, true);
 		}
 		else
 		{
@@ -2022,10 +2032,17 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 		}
 		else
 		{
-			const float dispBtnW = 104.0f;
-			const float camBtnW = 76.0f;
-			const float lodBtnW = 60.0f;
-			const float frameBtnW = 50.0f;
+			const std::string dispLbl = Wui::Tr("panel.model.overlay.display_modes", "Display v");
+			const std::string camLbl = Wui::Tr("panel.model.overlay.camera", "Camera v");
+			std::string lodPillText = Wui::Tr("panel.model.overlay.lod_base", "LOD 0");
+			if (m_PreviewLODIndex >= 1 && m_PreviewLODIndex <= 8)
+				lodPillText = "LOD " + std::to_string(m_PreviewLODIndex);
+			const std::string frameLbl = Wui::Tr("panel.model.frame", "Frame");
+
+			const float dispBtnW = std::max(84.0f, std::ceil((ctx.MeasureTextWidth(dispLbl, theme.FontSizeSmall) + 18.0f) / 4.0f) * 4.0f);
+			const float camBtnW = std::max(72.0f, std::ceil((ctx.MeasureTextWidth(camLbl, theme.FontSizeSmall) + 18.0f) / 4.0f) * 4.0f);
+			const float lodBtnW = std::max(60.0f, std::ceil((ctx.MeasureTextWidth(lodPillText, theme.FontSizeSmall) + 18.0f) / 4.0f) * 4.0f);
+			const float frameBtnW = std::max(52.0f, std::ceil((ctx.MeasureTextWidth(frameLbl, theme.FontSizeSmall) + 16.0f) / 4.0f) * 4.0f);
 			const float colBtnW = 24.0f;
 			const float toolW = dispBtnW + camBtnW + lodBtnW + frameBtnW + colBtnW + gap * 6.0f;
 			const float toolH = btnH + 6.0f;
@@ -2038,62 +2055,46 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			const float by = pill.Y + 3.0f;
 
 			const Wui::WuiRect dispRect { bx, by, dispBtnW, btnH };
-			if (m_DisplayModesOpen)
-				Wui::PanelBackground(ctx, dispRect, Alpha(theme.Accent, 0.28f), 3.0f);
-			if (Wui::Button(ctx, Wui::HashId("model.overlay.display_modes"), dispRect,
-				Wui::Tr("panel.model.overlay.display_modes", "Display v"), theme))
+			if (Wui::ButtonEx(ctx, Wui::HashId("model.overlay.display_modes"), dispRect, dispLbl, theme, true, m_DisplayModesOpen,
+				Wui::Tr("panel.model.overlay.display_modes.tip", "Toggle viewport visual overlays and shading modes.")))
 			{
 				m_DisplayModesOpen = !m_DisplayModesOpen;
 				m_CameraMenuOpen = false;
 			}
-			Wui::Tooltip(ctx, dispRect, "Toggle viewport visual elements and display modes");
 			bx += dispBtnW + gap;
 
 			const Wui::WuiRect camRect { bx, by, camBtnW, btnH };
-			if (m_CameraMenuOpen)
-				Wui::PanelBackground(ctx, camRect, Alpha(theme.Accent, 0.28f), 3.0f);
-			if (Wui::Button(ctx, Wui::HashId("model.overlay.camera"), camRect,
-				Wui::Tr("panel.model.overlay.camera", "Camera v"), theme))
+			if (Wui::ButtonEx(ctx, Wui::HashId("model.overlay.camera"), camRect, camLbl, theme, true, m_CameraMenuOpen,
+				Wui::Tr("panel.model.overlay.camera.tip", "Select camera perspective or standard orthographic angles.")))
 			{
 				m_CameraMenuOpen = !m_CameraMenuOpen;
 				m_DisplayModesOpen = false;
 			}
-			Wui::Tooltip(ctx, camRect, "Select camera perspective or view angles");
 			bx += camBtnW + gap;
 
-			std::string lodPillText = "Base (LOD 0)";
-			if (m_PreviewLODIndex >= 1 && m_PreviewLODIndex <= 8)
-				lodPillText = "LOD " + std::to_string(m_PreviewLODIndex);
-
 			const Wui::WuiRect lodPillRect { bx, by, lodBtnW, btnH };
-			auto lodPillTheme = theme;
-			if (m_PreviewLODIndex > 0)
-			{
-				lodPillTheme.ButtonBg = Alpha(theme.Accent, 0.28f);
-				lodPillTheme.Border = theme.Accent;
-			}
-			if (Wui::Button(ctx, Wui::HashId("model.overlay.lod_toggle"), lodPillRect, lodPillText, lodPillTheme))
+			if (Wui::ButtonEx(ctx, Wui::HashId("model.overlay.lod_toggle"), lodPillRect, lodPillText, theme, true, m_PreviewLODIndex > 0,
+				Wui::Tr("panel.model.overlay.lod_toggle.tip", "Cycle active preview LOD level (Base -> LOD 1 -> ...).")))
 			{
 				const int maxLOD = std::clamp(static_cast<int>(m_LODConfigs.size()), 1, 8);
 				m_PreviewLODIndex = (m_PreviewLODIndex + 1) % (maxLOD + 1);
 			}
-			Wui::Tooltip(ctx, lodPillRect, "LOD (Base -> LOD 1 -> ...)");
 			bx += lodBtnW + gap;
 
 			const Wui::WuiRect frameRect { bx, by, frameBtnW, btnH };
-			if (Wui::Button(ctx, Wui::HashId("model.overlay.frame"), frameRect, "Frame", theme))
+			if (Wui::ButtonEx(ctx, Wui::HashId("model.overlay.frame"), frameRect, frameLbl, theme, true, false,
+				Wui::Tr("panel.model.overlay.frame", "Frame camera to model bounds (F).")))
 				FramePreview();
-			Wui::Tooltip(ctx, frameRect, Wui::Tr("panel.model.overlay.frame", "Frame camera to model bounds (F)."));
 			bx += frameBtnW + gap;
 
 			const Wui::WuiRect colRect { bx, by, colBtnW, btnH };
-			if (Wui::Button(ctx, Wui::HashId("model.overlay.collapse"), colRect, "<", theme))
+			if (Wui::ButtonEx(ctx, Wui::HashId("model.overlay.collapse"), colRect, "<", theme, true, false,
+				Wui::Tr("panel.model.overlay.collapse.tip", "Collapse viewport overlay controls.")))
 			{
 				m_ToolbarCollapsed = true;
 				m_DisplayModesOpen = false;
 				m_CameraMenuOpen = false;
 			}
-			Wui::Tooltip(ctx, colRect, "Collapse viewport controls toolbar");
 
 			if (m_DisplayModesOpen)
 			{
@@ -2318,7 +2319,7 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 
 		float bx = x + trackPad;
 		const float btnH = 22.0f;
-		const float miniW = 28.0f;
+		const float miniW = 24.0f;
 
 		if (Wui::Button(ctx, Wui::HashId("model.anim.first"), { bx, curY, miniW, btnH }, "|<", theme))
 			m_AnimTime = 0.0f;
@@ -2331,7 +2332,7 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 		bx += miniW + 4.0f;
 
 		// Play / Pause (Accent)
-		const float playW = 56.0f;
+		const float playW = 48.0f;
 		const std::string playLabel = m_AnimPlaying
 			? Wui::Tr("panel.model.anim.pause", "Pause")
 			: Wui::Tr("panel.model.anim.play", "Play");
@@ -2379,38 +2380,56 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 		}
 		if (ctx.IsClicked(timeClickRect))
 			m_TimelineShowFrames = !m_TimelineShowFrames;
-		bx += timeTextW + 16.0f;
+		bx += timeTextW + 10.0f;
 
-		const float keySelW = 90.0f;
-		const float keyAllW = 105.0f;
-		const bool canKeySel = m_SelectedNode >= 0 && static_cast<size_t>(m_SelectedNode) < m_Data.Nodes.size();
-
-		const Wui::WuiRect keySelRect { bx, curY, keySelW, btnH };
-		if (Wui::Button(ctx, Wui::HashId("model.anim.key_selected"), keySelRect,
-			Wui::Tr("panel.model.anim.key_selected", "Key Bone (K)"), theme))
 		{
-			if (canKeySel)
-				RecordKeyframeForNode(static_cast<uint32_t>(m_SelectedNode), m_AnimTime);
-		}
-		Wui::Tooltip(ctx, keySelRect, Wui::Tr("panel.model.anim.key_selected_tip", "Record keyframe for selected bone at current time (K)"));
-		bx += keySelW + 4.0f;
+			const float rightLimit = x + width - trackPad;
+			Wui::ClipScope tlClip(ctx, { x + trackPad, curY - 2.0f, std::max(0.0f, width - trackPad * 2.0f), btnH + 4.0f });
+			const bool canKeySel = m_SelectedNode >= 0 && static_cast<size_t>(m_SelectedNode) < m_Data.Nodes.size();
+			const std::string keySelFull = Wui::Tr("panel.model.anim.key_selected", "Key Bone (K)");
+			const std::string keyAllFull = Wui::Tr("panel.model.anim.key_all", "Key All (Shift+K)");
+			const std::string keySelShort = Wui::Tr("panel.model.anim.key_selected_short", "Key (K)");
+			const std::string keyAllShort = Wui::Tr("panel.model.anim.key_all_short", "Key All");
 
-		const Wui::WuiRect keyAllRect { bx, curY, keyAllW, btnH };
-		if (Wui::Button(ctx, Wui::HashId("model.anim.key_all"), keyAllRect,
-			Wui::Tr("panel.model.anim.key_all", "Key All (Shift+K)"), theme))
-		{
-			RecordKeyframeForAllNodes(m_AnimTime);
-		}
-		Wui::Tooltip(ctx, keyAllRect, Wui::Tr("panel.model.anim.key_all_tip", "Record keyframe for all skeleton nodes at current time (Shift+K)"));
-		bx += keyAllW + 12.0f;
+			const float availW = rightLimit - bx;
+			const float fullNeed = ctx.MeasureTextWidth(keySelFull, theme.FontSizeSmall) + ctx.MeasureTextWidth(keyAllFull, theme.FontSizeSmall) + 40.0f;
+			const std::string& keySelLbl = (availW >= fullNeed) ? keySelFull : keySelShort;
+			const std::string& keyAllLbl = (availW >= fullNeed) ? keyAllFull : keyAllShort;
+			const float keySelW = std::min(std::max(56.0f, std::ceil((ctx.MeasureTextWidth(keySelLbl, theme.FontSizeSmall) + 16.0f) / 4.0f) * 4.0f), std::max(0.0f, rightLimit - bx));
+			if (keySelW >= 48.0f)
+			{
+				const Wui::WuiRect keySelRect { bx, curY, keySelW, btnH };
+				if (Wui::ButtonEx(ctx, Wui::HashId("model.anim.key_selected"), keySelRect, keySelLbl, theme, canKeySel, false,
+					canKeySel ? Wui::Tr("panel.model.anim.key_selected_tip", "Record keyframe for selected bone at current time (K)")
+						: Wui::Tr("panel.model.anim.key_selected_disabled", "Select a skeleton node in the Rig or Clips tab first.")))
+				{
+					RecordKeyframeForNode(static_cast<uint32_t>(m_SelectedNode), m_AnimTime);
+				}
+				bx += keySelW + 4.0f;
+			}
 
-		const float speedW = 72.0f;
-		const float speedX = x + width - trackPad - speedW;
-		if (speedX > bx)
-		{
-			Wui::Label(ctx, { speedX - 42.0f, curY + 4.0f }, "Speed", theme.TextMuted, theme.FontSizeCaption);
-			Wui::DragFloat(ctx, Wui::HashId("model.anim.speed"), { speedX, curY, speedW, btnH },
-				m_AnimSpeed, 0.05f, 0.1f, 4.0f, theme);
+			const float keyAllW = std::min(std::max(56.0f, std::ceil((ctx.MeasureTextWidth(keyAllLbl, theme.FontSizeSmall) + 16.0f) / 4.0f) * 4.0f), std::max(0.0f, rightLimit - bx));
+			if (keyAllW >= 48.0f)
+			{
+				const Wui::WuiRect keyAllRect { bx, curY, keyAllW, btnH };
+				if (Wui::ButtonEx(ctx, Wui::HashId("model.anim.key_all"), keyAllRect, keyAllLbl, theme, true, false,
+					Wui::Tr("panel.model.anim.key_all_tip", "Record keyframe for all skeleton nodes at current time (Shift+K)")))
+				{
+					RecordKeyframeForAllNodes(m_AnimTime);
+				}
+				bx += keyAllW + 8.0f;
+			}
+
+			const float speedW = 64.0f;
+			const std::string spdLbl = Wui::Tr("panel.model.anim.speed", "Speed");
+			const float spdLblW = ctx.MeasureTextWidth(spdLbl, theme.FontSizeCaption) + 6.0f;
+			const float speedX = rightLimit - speedW;
+			if (speedX - spdLblW > bx)
+			{
+				Wui::Label(ctx, { speedX - spdLblW, curY + 4.0f }, spdLbl, theme.TextMuted, theme.FontSizeCaption);
+				Wui::DragFloat(ctx, Wui::HashId("model.anim.speed"), { speedX, curY, speedW, btnH },
+					m_AnimSpeed, 0.05f, 0.1f, 4.0f, theme);
+			}
 		}
 
 		return totalH + 8.0f;
@@ -2419,23 +2438,103 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 	void ModelPreviewPanel::DrawModuleTabs(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host,
 		const Wui::WuiTheme& theme)
 	{
-		const float tabH = 26.0f;
-		const Wui::WuiRect tabArea { rect.X, rect.Y, rect.W, tabH };
+		// 1. Primary Domain Bar (Segmented Control)
+		const float domainH = 26.0f;
+		const Wui::WuiRect domainArea { rect.X, rect.Y, rect.W, domainH };
 
-		std::vector<std::string> tabLabels = {
-			Wui::Tr("panel.model.tab.overview", "Overview"),
-			Wui::Tr("panel.model.tab.materials", "Materials") + (m_Mesh ? " (" + std::to_string(m_Mesh->GetMaterialSlots().size()) + ")" : ""),
-			Wui::Tr("panel.model.tab.skeleton", "Skeleton") + (m_DataValid && !m_Data.Skins.empty() ? " (" + std::to_string(m_Data.Skins[0].JointNodes.size()) + ")" : ""),
-			Wui::Tr("panel.model.tab.settings", "Import Settings") + (m_SettingsDirty ? " *" : ""),
-			Wui::Tr("panel.model.tab.clips", "Clips") + (m_DataValid && !m_Data.Animations.empty() ? " (" + std::to_string(m_Data.Animations.size()) + ")" : ""),
-			"LOD" + (m_GeneratedLODs.empty() ? "" : " (" + std::to_string(m_GeneratedLODs.size()) + ")"),
-			"Collision" + (m_CollisionHulls.empty() ? "" : " (" + std::to_string(m_CollisionHulls.size()) + ")")
+		const std::vector<std::string> domainLabels = {
+			Wui::Tr("panel.model.domain.mesh", "Mesh"),
+			Wui::Tr("panel.model.domain.animation", "Rig & Anim"),
+			Wui::Tr("panel.model.domain.physics", "Physics")
 		};
 
-		Wui::TabBar(ctx, Wui::HashId("model.tabs"), tabArea, tabLabels, m_ActiveTab, theme);
+		const int targetDomain = GetDomainForTab(m_ActiveTab);
+		if (m_ActiveDomain != targetDomain)
+		{
+			m_ActiveDomain = targetDomain;
+			m_DomainSubTabs[m_ActiveDomain] = m_ActiveTab;
+		}
 
-		const float contentY = rect.Y + tabH + 6.0f;
-		const float contentH = std::max(20.0f, rect.H - tabH - 6.0f);
+		int selectedDomain = m_ActiveDomain;
+		if (Wui::Segmented(ctx, Wui::HashId("model.domain.segmented"), domainArea, domainLabels, selectedDomain, theme))
+		{
+			if (selectedDomain >= 0 && selectedDomain < 3 && selectedDomain != m_ActiveDomain)
+			{
+				m_ActiveDomain = selectedDomain;
+				m_ActiveTab = m_DomainSubTabs[m_ActiveDomain];
+			}
+		}
+
+		// 2. Secondary Sub-Tab Bar
+		const float subTabH = 24.0f;
+		const float subTabGap = 4.0f;
+		const float subTabY = rect.Y + domainH + subTabGap;
+		const Wui::WuiRect subTabArea { rect.X, subTabY, rect.W, subTabH };
+
+		if (m_ActiveDomain == 0) // Mesh Domain: Overview, Materials, LOD, ImportSettings
+		{
+			const std::vector<int> meshTabs = { 0, 1, 5, 3 };
+			int subIdx = 0;
+			for (size_t i = 0; i < meshTabs.size(); ++i)
+			{
+				if (meshTabs[i] == m_ActiveTab)
+				{
+					subIdx = static_cast<int>(i);
+					break;
+				}
+			}
+
+			const std::vector<std::string> subLabels = {
+				Wui::Tr("panel.model.tab.overview", "Overview"),
+				Wui::Tr("panel.model.tab.materials", "Materials") + (m_Mesh ? " (" + std::to_string(m_Mesh->GetMaterialSlots().size()) + ")" : ""),
+				Wui::Tr("panel.model.tab.lod", "LOD") + (m_GeneratedLODs.empty() ? "" : " (" + std::to_string(m_GeneratedLODs.size()) + ")"),
+				Wui::Tr("panel.model.tab.settings", "Import Settings") + (m_SettingsDirty ? " *" : "")
+			};
+
+			if (Wui::TabBar(ctx, Wui::HashId("model.subtabs.mesh"), subTabArea, subLabels, subIdx, theme))
+			{
+				if (subIdx >= 0 && subIdx < static_cast<int>(meshTabs.size()))
+				{
+					m_ActiveTab = meshTabs[static_cast<size_t>(subIdx)];
+					m_DomainSubTabs[0] = m_ActiveTab;
+				}
+			}
+		}
+		else if (m_ActiveDomain == 1) // Animation Domain: Skeleton, Clips
+		{
+			const std::vector<int> animTabs = { 2, 4 };
+			int subIdx = (m_ActiveTab == 4) ? 1 : 0;
+
+			const std::vector<std::string> subLabels = {
+				Wui::Tr("panel.model.tab.skeleton", "Skeleton") + (m_DataValid && !m_Data.Skins.empty() ? " (" + std::to_string(m_Data.Skins[0].JointNodes.size()) + ")" : ""),
+				Wui::Tr("panel.model.tab.clips", "Clips") + (m_DataValid && !m_Data.Animations.empty() ? " (" + std::to_string(m_Data.Animations.size()) + ")" : "")
+			};
+
+			if (Wui::TabBar(ctx, Wui::HashId("model.subtabs.anim"), subTabArea, subLabels, subIdx, theme))
+			{
+				if (subIdx >= 0 && subIdx < static_cast<int>(animTabs.size()))
+				{
+					m_ActiveTab = animTabs[static_cast<size_t>(subIdx)];
+					m_DomainSubTabs[1] = m_ActiveTab;
+				}
+			}
+		}
+		else // Physics Domain: Collision
+		{
+			int subIdx = 0;
+			const std::vector<std::string> subLabels = {
+				Wui::Tr("panel.model.tab.collision", "Collision") + (m_CollisionHulls.empty() ? "" : " (" + std::to_string(m_CollisionHulls.size()) + ")")
+			};
+
+			Wui::TabBar(ctx, Wui::HashId("model.subtabs.phys"), subTabArea, subLabels, subIdx, theme);
+			m_ActiveTab = 6;
+			m_DomainSubTabs[2] = 6;
+		}
+
+		// 3. Content Scroll Area
+		const float headerTotalH = domainH + subTabGap + subTabH + 6.0f;
+		const float contentY = rect.Y + headerTotalH;
+		const float contentH = std::max(20.0f, rect.H - headerTotalH);
 		const Wui::WuiRect contentRect { rect.X, contentY, rect.W, contentH };
 
 		const float scrollContentH = m_TabContentHeight[m_ActiveTab];
@@ -2496,17 +2595,19 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 							m_GeneratedLODs[i].Level, m_GeneratedLODs[i].TriangleCount, m_GeneratedLODs[i].ActualRatio * 100.0f);
 						summary += b;
 					}
-					m_LODStatusMessage = "Auto-generation complete: " + summary;
+					m_LODStatusMessage = Wui::TrFormat("panel.model.lod.status.gen_done",
+						"LOD auto-generation complete: {summary}", { { "summary", summary } });
 					m_LODStatusIsError = false;
 					m_Status = m_LODStatusMessage;
 					m_StatusIsError = false;
 					if (!m_GeneratedLODs.empty())
 						m_PreviewLODIndex = 1;
-					host.Notify("LOD , LOD1");
+					host.Notify(Wui::Tr("panel.model.lod.notify.gen_done", "LOD generation complete, switched viewport to LOD1 preview."));
 				}
 				else
 				{
-					m_LODStatusMessage = "Auto-generation failed: " + res.Error;
+					m_LODStatusMessage = Wui::TrFormat("panel.model.lod.status.gen_failed",
+						"LOD generation failed: {error}", { { "error", res.Error } });
 					m_LODStatusIsError = true;
 					m_Status = m_LODStatusMessage;
 					m_StatusIsError = true;
@@ -2523,13 +2624,15 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 				m_AsyncSaveRunning = false;
 				if (res.Success)
 				{
-					std::string msg = "LOD :";
+					std::string paths;
 					for (size_t i = 0; i < res.SavedPaths.size(); ++i)
 					{
-						if (i > 0) msg += ", ";
-						msg += res.SavedPaths[i];
+						if (i > 0) paths += ", ";
+						paths += res.SavedPaths[i];
 						host.RefreshAssetCatalog(res.SavedPaths[i]);
 					}
+					std::string msg = Wui::TrFormat("panel.model.lod.status.save_done",
+						"Successfully saved LOD assets: {paths}", { { "paths", paths } });
 					m_LODStatusMessage = msg;
 					m_LODStatusIsError = false;
 					m_Status = msg;
@@ -2538,7 +2641,9 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 				}
 				else
 				{
-					m_LODStatusMessage = "LOD :" + res.Error;
+					std::string msg = Wui::TrFormat("panel.model.lod.status.save_failed",
+						"Failed to save LOD assets: {error}", { { "error", res.Error } });
+					m_LODStatusMessage = msg;
 					m_LODStatusIsError = true;
 					m_Status = m_LODStatusMessage;
 					m_StatusIsError = true;
@@ -2559,7 +2664,7 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 
 		if (!m_Mesh)
 		{
-			Wui::Label(ctx, { x, y }, "No mesh loaded.", theme.TextMuted, theme.FontSizeBody);
+			Wui::Label(ctx, { x, y }, Wui::Tr("panel.model.overview.no_mesh", "No mesh loaded."), theme.TextMuted, theme.FontSizeBody);
 			return 24.0f;
 		}
 
@@ -2570,9 +2675,11 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			Wui::HighlightOutline(ctx, bannerRect, theme.Accent, 3.0f, 1.0f);
 			const auto now = std::chrono::high_resolution_clock::now();
 			const double elapsed = std::chrono::duration<double>(now - m_AsyncGenStartTime).count();
-			char b[128];
-			std::snprintf(b, sizeof(b), "QEM (%.1fs,UI 60+ FPS)", elapsed);
-			Wui::Label(ctx, { bannerRect.X + 8.0f, bannerRect.Y + 5.0f }, b, theme.Accent, theme.FontSizeSmall);
+			char secBuf[32];
+			std::snprintf(secBuf, sizeof(secBuf), "%.1f", elapsed);
+			const std::string bannerText = Wui::TrFormat("panel.model.lod.status.gen_running",
+				"QEM decimating ({sec}s, UI 60+ FPS)...", { { "sec", secBuf } });
+			Wui::Label(ctx, { bannerRect.X + 8.0f, bannerRect.Y + 5.0f }, bannerText, theme.Accent, theme.FontSizeSmall);
 			y += 32.0f;
 		}
 		else if (m_AsyncSaveRunning)
@@ -2582,9 +2689,11 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			Wui::HighlightOutline(ctx, bannerRect, theme.Accent, 3.0f, 1.0f);
 			const auto now = std::chrono::high_resolution_clock::now();
 			const double elapsed = std::chrono::duration<double>(now - m_AsyncSaveStartTime).count();
-			char b[128];
-			std::snprintf(b, sizeof(b), "LOD (%.1fs,UI 60+ FPS)", elapsed);
-			Wui::Label(ctx, { bannerRect.X + 8.0f, bannerRect.Y + 5.0f }, b, theme.Accent, theme.FontSizeSmall);
+			char secBuf[32];
+			std::snprintf(secBuf, sizeof(secBuf), "%.1f", elapsed);
+			const std::string bannerText = Wui::TrFormat("panel.model.lod.status.save_running",
+				"Saving LOD assets ({sec}s, UI 60+ FPS)...", { { "sec", secBuf } });
+			Wui::Label(ctx, { bannerRect.X + 8.0f, bannerRect.Y + 5.0f }, bannerText, theme.Accent, theme.FontSizeSmall);
 			y += 32.0f;
 		}
 		else if (!m_LODStatusMessage.empty())
@@ -2610,27 +2719,31 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 		const float colW = std::max(60.0f, (width - colGap * 3.0f) * 0.25f);
 		const float cardH = 48.0f;
 
-		auto drawStatCard = [&](float cx, const std::string& label, const std::string& val, const Wui::WuiColor& valCol)
+		auto drawStatCard = [&](float cx, const std::string& label, const std::string& term, const std::string& val, const Wui::WuiColor& valCol)
 		{
 			const Wui::WuiRect cRect { cx, y, colW, cardH };
 			Wui::PanelBackground(ctx, cRect, theme.CardBg, 4.0f);
 			Wui::HighlightOutline(ctx, cRect, theme.Border, 4.0f, 1.0f);
-			Wui::Label(ctx, { cRect.X + 8.0f, cRect.Y + 6.0f }, label, theme.TextMuted, theme.FontSizeCaption);
+			Wui::LabelWithTerm(ctx, { cRect.X + 8.0f, cRect.Y + 6.0f }, label, term, theme.TextMuted, theme.FontSizeCaption, theme, colW - 16.0f);
 			Wui::Label(ctx, { cRect.X + 8.0f, cRect.Y + 22.0f }, val, valCol, theme.FontSizeHeading);
 		};
 
-		drawStatCard(x, "Submeshes", std::to_string(m_Mesh->GetSubmeshes().size()), theme.Text);
-		drawStatCard(x + (colW + colGap), "Base Vertices", FormatNumber(m_Mesh->GetVertexCount()), theme.Text);
-		drawStatCard(x + (colW + colGap) * 2.0f, "Base Triangles", FormatNumber(m_Mesh->GetIndexCount() / 3), theme.Text);
+		drawStatCard(x, Wui::Tr("panel.model.overview.submeshes", "Submeshes"), "Submeshes",
+			std::to_string(m_Mesh->GetSubmeshes().size()), theme.Text);
+		drawStatCard(x + (colW + colGap), Wui::Tr("panel.model.lod.base_vertices", "Base Vertices"), "Base Vertices",
+			FormatNumber(m_Mesh->GetVertexCount()), theme.Text);
+		drawStatCard(x + (colW + colGap) * 2.0f, Wui::Tr("panel.model.lod.base_triangles", "Base Triangles"), "Base Triangles",
+			FormatNumber(m_Mesh->GetIndexCount() / 3), theme.Text);
 
-		std::string previewName = "LOD 0 (Base)";
+		std::string previewName = Wui::Tr("panel.model.lod.preview_base", "Base (LOD 0)");
 		Wui::WuiColor previewCol = theme.Success;
 		if (m_PreviewLODIndex >= 1 && m_PreviewLODIndex <= 8)
 		{
 			previewName = "LOD " + std::to_string(m_PreviewLODIndex);
 			previewCol = Wui::WuiColor{ 0.95f, std::max(0.2f, 0.85f - m_PreviewLODIndex * 0.08f), 0.10f + m_PreviewLODIndex * 0.08f, 1.0f };
 		}
-		drawStatCard(x + (colW + colGap) * 3.0f, "Active Preview", previewName, previewCol);
+		drawStatCard(x + (colW + colGap) * 3.0f, Wui::Tr("panel.model.lod.active_preview", "Active Preview"), "Active Preview",
+			previewName, previewCol);
 
 		y += cardH + 14.0f;
 
@@ -2638,7 +2751,8 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			Wui::Tr("panel.model.lod.preview_section", "Interactive 3D Viewport Preview Level"), theme.Accent, theme);
 		y += 24.0f;
 
-		Wui::Label(ctx, { x, y + 4.0f }, "(Preview LOD):", theme.Text, theme.FontSizeSmall);
+		Wui::LabelWithTerm(ctx, { x, y + 4.0f },
+			Wui::Tr("panel.model.lod.preview_label", "Preview Level"), "Preview LOD", theme.Text, theme.FontSizeSmall, theme);
 		y += 22.0f;
 
 		const int totalPreviewCount = 1 + static_cast<int>(m_LODConfigs.size());
@@ -2664,7 +2778,7 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			std::string label;
 			if (i == 0)
 			{
-				label = "Base (LOD 0)";
+				label = Wui::Tr("panel.model.lod.preview_base", "Base (LOD 0)");
 			}
 			else
 			{
@@ -2672,7 +2786,7 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 				if (i <= 8 && m_LODMeshes[i])
 					label += " [" + FormatNumber(m_LODMeshes[i]->GetIndexCount() / 3) + "t]";
 				else
-					label += " ";
+					label += " [" + Wui::Tr("panel.model.lod.not_generated", "Not generated") + "]";
 			}
 
 			if (Wui::Button(ctx, Wui::HashId(("model.lod.preview_sel." + std::to_string(i)).c_str()),
@@ -2684,19 +2798,21 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			if (selected)
 				Wui::HighlightOutline(ctx, bRect, theme.Accent, 3.0f, 1.5f);
 
-			Wui::Tooltip(ctx, bRect, i == 0 ? "Switch back to the high-precision source mesh" : ("3D LOD" + std::to_string(i) + " decimated mesh and topology"));
+			Wui::Tooltip(ctx, bRect, i == 0
+				? Wui::Tr("panel.model.lod.preview_tip_base", "Switch back to the high-precision source mesh")
+				: Wui::TrFormat("panel.model.lod.preview_tip_level", "3D LOD {lvl} decimated mesh and topology", { { "lvl", std::to_string(i) } }));
 		}
 
 		const int totalRows = (totalPreviewCount + cols - 1) / cols;
 		y += (lodBtnH + 6.0f) * totalRows + 10.0f;
 
 		Wui::SectionHeader(ctx, { x, y, width, 18.0f },
-			"LOD (LOD Level Count & Presets)", theme.Accent, theme);
+			Wui::Tr("panel.model.lod.section_levels", "LOD Level Count & Presets"), theme.Accent, theme);
 		y += 24.0f;
 
-		std::string countLabel = "Configured LOD levels: " + std::to_string(m_LODConfigs.size()) +
-			"(LOD 1 ~ LOD" + std::to_string(m_LODConfigs.size()) + ", Base" +
-			std::to_string(m_LODConfigs.size() + 1) + " levels, max 8)";
+		std::string countLabel = Wui::TrFormat("panel.model.lod.levels_summary",
+			"Configured LOD levels: {count} (Total {total} levels including Base, max 8)",
+			{ { "count", std::to_string(m_LODConfigs.size()) }, { "total", std::to_string(m_LODConfigs.size() + 1) } });
 		Wui::Label(ctx, { x, y + 2.0f }, countLabel, theme.Text, theme.FontSizeSmall);
 		y += 22.0f;
 
@@ -2708,7 +2824,8 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 		const bool canAdd = (m_LODConfigs.size() < 8);
 		auto addTheme = theme;
 		if (!canAdd) addTheme.ButtonBg = Alpha(theme.ButtonBg, 0.4f);
-		if (Wui::Button(ctx, Wui::HashId("model.lod.add_level"), addRect, "[+ Add Level]", addTheme))
+		if (Wui::Button(ctx, Wui::HashId("model.lod.add_level"), addRect,
+			Wui::Tr("panel.model.lod.btn_add", "+ Add Level"), addTheme))
 		{
 			if (canAdd)
 			{
@@ -2719,13 +2836,16 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 				m_LODConfigs.push_back({ newRatio, newDist });
 			}
 		}
-		Wui::Tooltip(ctx, addRect, canAdd ? "Append a decimation level (max 8)" : "Maximum of 8 levels reached");
+		Wui::Tooltip(ctx, addRect, canAdd
+			? Wui::Tr("panel.model.lod.btn_add_tip", "Append a decimation level (max 8)")
+			: Wui::Tr("panel.model.lod.btn_add_max", "Maximum of 8 levels reached"));
 
 		const Wui::WuiRect removeRect { x + countBtnW + gapSmall, y, countBtnW, rowBtnH };
 		const bool canRemove = (m_LODConfigs.size() > 1);
 		auto remTheme = theme;
 		if (!canRemove) remTheme.ButtonBg = Alpha(theme.ButtonBg, 0.4f);
-		if (Wui::Button(ctx, Wui::HashId("model.lod.remove_level"), removeRect, "[-] Remove Last Level", remTheme))
+		if (Wui::Button(ctx, Wui::HashId("model.lod.remove_level"), removeRect,
+			Wui::Tr("panel.model.lod.btn_remove", "- Remove Level"), remTheme))
 		{
 			if (canRemove)
 			{
@@ -2737,38 +2857,44 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 					m_PreviewLODIndex = static_cast<int>(m_LODConfigs.size());
 			}
 		}
-		Wui::Tooltip(ctx, removeRect, canRemove ? "Remove the last decimation level (minimum 1)" : "At least 1 level is required");
+		Wui::Tooltip(ctx, removeRect, canRemove
+			? Wui::Tr("panel.model.lod.btn_remove_tip", "Remove the last decimation level (minimum 1)")
+			: Wui::Tr("panel.model.lod.btn_remove_min", "At least 1 level is required"));
 
 		y += rowBtnH + 8.0f;
 
-		Wui::Label(ctx, { x, y + 2.0f }, "(Presets):", theme.TextMuted, theme.FontSizeCaption);
+		Wui::LabelWithTerm(ctx, { x, y + 2.0f },
+			Wui::Tr("panel.model.lod.presets_label", "Presets"), "Presets", theme.TextMuted, theme.FontSizeCaption, theme);
 		y += 18.0f;
 
 		const float pBtnW = std::max(70.0f, (width - gapSmall * 3.0f) * 0.25f);
 		const Wui::WuiRect p3Rect { x, y, pBtnW, rowBtnH };
-		if (Wui::Button(ctx, Wui::HashId("model.lod.preset_3"), p3Rect, "[Common 3 Levels]", theme))
+		if (Wui::Button(ctx, Wui::HashId("model.lod.preset_3"), p3Rect,
+			Wui::Tr("panel.model.lod.preset_3", "Common 3 Levels"), theme))
 		{
 			m_LODConfigs = { { 0.50f, 25.0f }, { 0.25f, 60.0f } };
 			for (int k = 3; k <= 8; ++k) m_LODMeshes[k].reset();
 			if (m_PreviewLODIndex > 2) m_PreviewLODIndex = 2;
-			m_LODStatusMessage = "3 (LOD1: 50%, LOD2: 25%)";
+			m_LODStatusMessage = Wui::Tr("panel.model.lod.status_preset_3", "Applied common 3-level profile: Base (100%), LOD1 (50% 25m), LOD2 (25% 60m)");
 			m_LODStatusIsError = false;
 		}
-		Wui::Tooltip(ctx, p3Rect, "Apply the common 3-level profile: Base (100%), LOD1 (50% 25m), LOD2 (25% 60m).");
+		Wui::Tooltip(ctx, p3Rect, Wui::Tr("panel.model.lod.preset_3_tip", "Apply the common 3-level profile: Base (100%), LOD1 (50% 25m), LOD2 (25% 60m)."));
 
 		const Wui::WuiRect p4Rect { x + (pBtnW + gapSmall), y, pBtnW, rowBtnH };
-		if (Wui::Button(ctx, Wui::HashId("model.lod.preset_4"), p4Rect, "[Detailed 4 Levels]", theme))
+		if (Wui::Button(ctx, Wui::HashId("model.lod.preset_4"), p4Rect,
+			Wui::Tr("panel.model.lod.preset_4", "Detailed 4 Levels"), theme))
 		{
 			m_LODConfigs = { { 0.60f, 20.0f }, { 0.35f, 45.0f }, { 0.15f, 80.0f } };
 			for (int k = 4; k <= 8; ++k) m_LODMeshes[k].reset();
 			if (m_PreviewLODIndex > 3) m_PreviewLODIndex = 3;
-			m_LODStatusMessage = "Applied the detailed 4-level preset (60% / 35% / 15%)";
+			m_LODStatusMessage = Wui::Tr("panel.model.lod.status_preset_4", "Applied detailed 4-level preset (60% / 35% / 15%)");
 			m_LODStatusIsError = false;
 		}
-		Wui::Tooltip(ctx, p4Rect, "Apply the detailed 4-level profile: Base, LOD1 (60% 20m), LOD2 (35% 45m), LOD3 (15% 80m).");
+		Wui::Tooltip(ctx, p4Rect, Wui::Tr("panel.model.lod.preset_4_tip", "Apply the detailed 4-level profile: Base, LOD1 (60% 20m), LOD2 (35% 45m), LOD3 (15% 80m)."));
 
 		const Wui::WuiRect p6Rect { x + (pBtnW + gapSmall) * 2.0f, y, pBtnW, rowBtnH };
-		if (Wui::Button(ctx, Wui::HashId("model.lod.preset_6"), p6Rect, "[Next-Gen 6 Levels]", theme))
+		if (Wui::Button(ctx, Wui::HashId("model.lod.preset_6"), p6Rect,
+			Wui::Tr("panel.model.lod.preset_6", "Next-Gen 6 Levels"), theme))
 		{
 			m_LODConfigs = {
 				{ 0.75f, 15.0f },
@@ -2779,13 +2905,14 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			};
 			for (int k = 6; k <= 8; ++k) m_LODMeshes[k].reset();
 			if (m_PreviewLODIndex > 5) m_PreviewLODIndex = 5;
-			m_LODStatusMessage = "Applied the next-gen 6-level preset (75% / 50% / 30% / 15% / 5%)";
+			m_LODStatusMessage = Wui::Tr("panel.model.lod.status_preset_6", "Applied next-gen 6-level preset (75% / 50% / 30% / 15% / 5%)");
 			m_LODStatusIsError = false;
 		}
-		Wui::Tooltip(ctx, p6Rect, "6 :Base LOD5");
+		Wui::Tooltip(ctx, p6Rect, Wui::Tr("panel.model.lod.preset_6_tip", "Apply next-gen 6-level preset: Base through LOD5."));
 
 		const Wui::WuiRect p8Rect { x + (pBtnW + gapSmall) * 3.0f, y, pBtnW, rowBtnH };
-		if (Wui::Button(ctx, Wui::HashId("model.lod.preset_8"), p8Rect, "[Full 8 Levels]", theme))
+		if (Wui::Button(ctx, Wui::HashId("model.lod.preset_8"), p8Rect,
+			Wui::Tr("panel.model.lod.preset_8", "Full 8 Levels"), theme))
 		{
 			m_LODConfigs = {
 				{ 0.75f, 15.0f },
@@ -2797,10 +2924,10 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 				{ 0.04f, 180.0f },
 				{ 0.02f, 220.0f }
 			};
-			m_LODStatusMessage = "8 LOD";
+			m_LODStatusMessage = Wui::Tr("panel.model.lod.status_preset_8", "Applied full 8-level preset: Base through LOD8");
 			m_LODStatusIsError = false;
 		}
-		Wui::Tooltip(ctx, p8Rect, "Apply all 8 LOD levels: Base through LOD8");
+		Wui::Tooltip(ctx, p8Rect, Wui::Tr("panel.model.lod.preset_8_tip", "Apply all 8 LOD levels: Base through LOD8."));
 
 		y += rowBtnH + 16.0f;
 
@@ -2808,8 +2935,8 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			Wui::Tr("panel.model.lod.config_section", "LOD Generation Settings & Distance Ladders"), theme.Accent, theme);
 		y += 24.0f;
 
-		const float paramLabelW = 140.0f;
-		const float paramFieldW = std::max(100.0f, width - paramLabelW - 60.0f);
+		const float paramLabelW = std::clamp(width * 0.40f, 120.0f, 150.0f);
+		const float paramFieldW = std::max(60.0f, width - paramLabelW - 60.0f);
 
 		for (size_t idx = 0; idx < m_LODConfigs.size(); ++idx)
 		{
@@ -2830,19 +2957,21 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 				const uint32_t baseTri = m_Mesh->GetIndexCount() / 3;
 				const float pct = (baseTri > 0) ? (static_cast<float>(tri) / static_cast<float>(baseTri) * 100.0f) : 0.0f;
 				char statBuf[128];
-				std::snprintf(statBuf, sizeof(statBuf), ": %s tris (%.1f%%)", FormatNumber(tri).c_str(), pct);
+				std::snprintf(statBuf, sizeof(statBuf), "%s: %s tris (%.1f%%)",
+					Wui::Tr("panel.model.overview.triangles", "Triangles").c_str(), FormatNumber(tri).c_str(), pct);
 				const float statW = ctx.MeasureTextWidth(statBuf, theme.FontSizeSmall);
 				Wui::Label(ctx, { cRect.X + cRect.W - statW - 10.0f, cRect.Y + 7.0f }, statBuf, theme.Success, theme.FontSizeSmall);
 			}
 			else
 			{
-				const char* notGen = "Not generated";
+				const std::string notGen = Wui::Tr("panel.model.lod.not_generated", "Not generated");
 				const float statW = ctx.MeasureTextWidth(notGen, theme.FontSizeSmall);
 				Wui::Label(ctx, { cRect.X + cRect.W - statW - 10.0f, cRect.Y + 7.0f }, notGen, theme.TextDisabled, theme.FontSizeSmall);
 			}
 
 			const float innerY1 = cRect.Y + 24.0f;
-			Wui::Label(ctx, { cRect.X + 10.0f, innerY1 + 2.0f }, "(Ratio):", theme.Text, theme.FontSizeSmall);
+			Wui::LabelWithTerm(ctx, { cRect.X + 10.0f, innerY1 + 2.0f },
+				Wui::Tr("panel.model.lod.ratio_label", "Target Ratio"), "Ratio", theme.Text, theme.FontSizeSmall, theme, paramLabelW - 14.0f);
 			Wui::SliderFloat(ctx, Wui::HashId(("model.lod.ratio." + std::to_string(lvl)).c_str()),
 				{ cRect.X + paramLabelW, innerY1, paramFieldW, 18.0f }, item.Ratio, 0.05f, 0.95f, theme);
 			char ratioStr[32];
@@ -2850,18 +2979,19 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			Wui::Label(ctx, { cRect.X + paramLabelW + paramFieldW + 8.0f, innerY1 + 2.0f }, ratioStr, theme.Accent, theme.FontSizeSmall);
 
 			const float innerY2 = cRect.Y + 44.0f;
-			Wui::Label(ctx, { cRect.X + 10.0f, innerY2 + 2.0f }, "Recommended view distance (m):", theme.Text, theme.FontSizeSmall);
+			Wui::LabelWithTerm(ctx, { cRect.X + 10.0f, innerY2 + 2.0f },
+				Wui::Tr("panel.model.lod.dist_label", "View Distance (m)"), "Distance (m)", theme.Text, theme.FontSizeSmall, theme, paramLabelW - 14.0f);
 			Wui::DragFloat(ctx, Wui::HashId(("model.lod.dist." + std::to_string(lvl)).c_str()),
 				{ cRect.X + paramLabelW, innerY2, paramFieldW, 18.0f }, item.Distance, 0.5f, 1.0f, 2000.0f, theme);
 
 			y += cardHeight + 8.0f;
 		}
 
-		if (Wui::Checkbox(ctx, Wui::HashId("model.lod.preserve_borders"),
-			{ x, y, width, 22.0f }, "(Preserve Borders)", m_LODPreserveBorders, theme))
-		{
-		}
-		Wui::Tooltip(ctx, { x, y, width, 22.0f }, "Penalize open boundaries referenced by a single triangle to prevent hole deformation or boundary tearing");
+		Wui::Checkbox(ctx, Wui::HashId("model.lod.preserve_borders"),
+			{ x, y, width, 22.0f }, Wui::Tr("panel.model.lod.preserve_borders", "Preserve Borders"),
+			"Preserve Borders", m_LODPreserveBorders, theme);
+		Wui::Tooltip(ctx, { x, y, width, 22.0f }, Wui::Tr("panel.model.lod.preserve_borders.tip",
+			"Penalize open boundaries referenced by a single triangle to prevent hole deformation or boundary tearing"));
 		y += 30.0f;
 
 		Wui::SectionHeader(ctx, { x, y, width, 18.0f },
@@ -2876,14 +3006,15 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 		genTheme.ButtonBg = theme.ActiveBg;
 		genTheme.Border = theme.Accent;
 
-		std::string genBtnText = "[Auto-Generate LODs]" + std::to_string(m_LODConfigs.size()) + "LOD";
+		std::string genBtnText = Wui::Tr("panel.model.lod.btn_autogen", "Auto-Generate LODs")
+			+ " (" + std::to_string(m_LODConfigs.size()) + ")";
 		if (m_AsyncGenRunning)
 		{
 			const auto now = std::chrono::high_resolution_clock::now();
 			const double elapsed = std::chrono::duration<double>(now - m_AsyncGenStartTime).count();
 			char buf[64];
 			std::snprintf(buf, sizeof(buf), " (%.1fs)", elapsed);
-			genBtnText = buf;
+			genBtnText += buf;
 			genTheme.ButtonBg = Alpha(theme.ActiveBg, 0.5f);
 		}
 
@@ -2932,16 +3063,17 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 						}
 						return result;
 					});
-					m_LODStatusMessage = "QEM ...";
+					m_LODStatusMessage = Wui::Tr("panel.model.lod.notify.gen_started", "Background QEM decimation task started...");
 					m_LODStatusIsError = false;
-					host.Notify("LOD ...");
+					host.Notify(m_LODStatusMessage);
 				}
 			}
 		}
-		Wui::Tooltip(ctx, genBtnRect, "QEM decimation levels 1-8; UI target 60+ FPS");
+		Wui::Tooltip(ctx, genBtnRect, Wui::Tr("panel.model.lod.btn_autogen_tip", "QEM decimation levels 1-8; UI target 60+ FPS"));
 
 		const Wui::WuiRect saveBtnRect { x + actionBtnW + 8.0f, y, actionBtnW, actionBtnH };
-		std::string saveBtnText = "[Save LOD Files]" + std::to_string(m_LODConfigs.size()) + "LOD";
+		std::string saveBtnText = Wui::Tr("panel.model.lod.btn_save_files", "Save LOD Files")
+			+ " (" + std::to_string(m_LODConfigs.size()) + ")";
 		auto saveTheme = theme;
 		if (m_AsyncSaveRunning)
 		{
@@ -2949,7 +3081,7 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			const double elapsed = std::chrono::duration<double>(now - m_AsyncSaveStartTime).count();
 			char buf[64];
 			std::snprintf(buf, sizeof(buf), " (%.1fs)", elapsed);
-			saveBtnText = buf;
+			saveBtnText += buf;
 			saveTheme.ButtonBg = Alpha(theme.ButtonBg, 0.5f);
 		}
 
@@ -2983,17 +3115,19 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 					}
 					return result;
 				});
-				m_LODStatusMessage = "LOD ...";
+				m_LODStatusMessage = Wui::Tr("panel.model.lod.notify.save_started", "Background LOD asset save task started...");
 				m_LODStatusIsError = false;
-				host.Notify("LOD ...");
+				host.Notify(m_LODStatusMessage);
 			}
 		}
-		Wui::Tooltip(ctx, saveBtnRect, "<ModelStem>_LOD1.wmodel <ModelStem>_LODN.wmodel");
+		Wui::Tooltip(ctx, saveBtnRect, Wui::Tr("panel.model.lod.btn_save_files_tip",
+			"Save all decimation levels to standalone asset files (<ModelStem>_LOD1.wmodel ~ <ModelStem>_LODN.wmodel)."));
 		y += actionBtnH + 16.0f;
 
 		if (!m_GeneratedLODs.empty())
 		{
-			Wui::SectionHeader(ctx, { x, y, width, 18.0f }, "Generated LOD Details", theme.Accent, theme);
+			Wui::SectionHeader(ctx, { x, y, width, 18.0f },
+				Wui::Tr("panel.model.lod.details_section", "Generated LOD Details"), theme.Accent, theme);
 			y += 24.0f;
 
 			const float rowH = 22.0f;
@@ -3013,7 +3147,6 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 		y += 24.0f;
 		return y - rect.Y;
 	}
-
 	float ModelPreviewPanel::DrawTabCollision(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host,
 		const Wui::WuiTheme& theme)
 	{
@@ -3023,7 +3156,7 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 
 		if (!m_Mesh && !m_DataValid)
 		{
-			Wui::Label(ctx, { x, y }, "No model loaded.", theme.TextMuted, theme.FontSizeBody);
+			Wui::Label(ctx, { x, y }, Wui::Tr("panel.model.overview.no_mesh", "No model loaded."), theme.TextMuted, theme.FontSizeBody);
 			return 24.0f;
 		}
 
@@ -3043,19 +3176,22 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 		}
 
 		Wui::SectionHeader(ctx, { x, y, width, 18.0f },
-			"(Collision Statistics)", theme.Accent, theme);
+			Wui::Tr("panel.model.col.section_stats", "Collision Statistics"), theme.Accent, theme);
 		y += 24.0f;
 
 		const float colGap = 8.0f;
-		const float colW = std::max(60.0f, (width - colGap * 3.0f) * 0.25f);
+		const bool narrow = width < 440.0f;
 		const float cardH = 48.0f;
+		const float colW = narrow
+			? std::max(60.0f, (width - colGap) * 0.5f)
+			: std::max(60.0f, (width - colGap * 3.0f) * 0.25f);
 
-		auto drawStatCard = [&](float cx, const std::string& label, const std::string& val, const Wui::WuiColor& valCol)
+		auto drawStatCard = [&](float cx, float cy, const std::string& label, const std::string& term, const std::string& val, const Wui::WuiColor& valCol)
 		{
-			const Wui::WuiRect cRect { cx, y, colW, cardH };
+			const Wui::WuiRect cRect { cx, cy, colW, cardH };
 			Wui::PanelBackground(ctx, cRect, theme.CardBg, 4.0f);
 			Wui::HighlightOutline(ctx, cRect, theme.Border, 4.0f, 1.0f);
-			Wui::Label(ctx, { cRect.X + 8.0f, cRect.Y + 6.0f }, label, theme.TextMuted, theme.FontSizeCaption);
+			Wui::LabelWithTerm(ctx, { cRect.X + 8.0f, cRect.Y + 6.0f }, label, term, theme.TextMuted, theme.FontSizeCaption, theme, colW - 16.0f);
 			Wui::Label(ctx, { cRect.X + 8.0f, cRect.Y + 22.0f }, val, valCol, theme.FontSizeHeading);
 		};
 
@@ -3063,24 +3199,41 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 		for (const auto& h : m_CollisionHulls)
 			totalVertices += static_cast<uint32_t>(h.Vertices.size());
 
-		drawStatCard(x, "Convex Hulls", std::to_string(m_CollisionHulls.size()),
-			m_CollisionHulls.empty() ? theme.Text : theme.Success);
-		drawStatCard(x + (colW + colGap), "Total Vertices", std::to_string(totalVertices), theme.Text);
-
 		char bakeTimeBuf[32];
 		std::snprintf(bakeTimeBuf, sizeof(bakeTimeBuf), "%.2f ms", m_CollisionBakeTimeMs);
-		drawStatCard(x + (colW + colGap) * 2.0f, "Bake Time", bakeTimeBuf, theme.Accent);
-		drawStatCard(x + (colW + colGap) * 3.0f, "Profile", m_SelectedCollisionProfile, theme.Text);
 
-		y += cardH + 16.0f;
+		const std::string lblHulls = Wui::Tr("panel.model.col.convex_hulls", "Convex Hulls");
+		const std::string lblVerts = Wui::Tr("panel.model.col.total_vertices", "Total Vertices");
+		const std::string lblBake = Wui::Tr("panel.model.col.bake_time", "Bake Time");
+		const std::string lblProf = Wui::Tr("panel.model.col.profile", "Profile");
+
+		if (!narrow)
+		{
+			drawStatCard(x, y, lblHulls, "Convex Hulls", std::to_string(m_CollisionHulls.size()),
+				m_CollisionHulls.empty() ? theme.Text : theme.Success);
+			drawStatCard(x + (colW + colGap), y, lblVerts, "Total Vertices", std::to_string(totalVertices), theme.Text);
+			drawStatCard(x + (colW + colGap) * 2.0f, y, lblBake, "Bake Time", bakeTimeBuf, theme.Accent);
+			drawStatCard(x + (colW + colGap) * 3.0f, y, lblProf, "Profile", m_SelectedCollisionProfile, theme.Text);
+			y += cardH + 16.0f;
+		}
+		else
+		{
+			drawStatCard(x, y, lblHulls, "Convex Hulls", std::to_string(m_CollisionHulls.size()),
+				m_CollisionHulls.empty() ? theme.Text : theme.Success);
+			drawStatCard(x + colW + colGap, y, lblVerts, "Total Vertices", std::to_string(totalVertices), theme.Text);
+			y += cardH + 6.0f;
+			drawStatCard(x, y, lblBake, "Bake Time", bakeTimeBuf, theme.Accent);
+			drawStatCard(x + colW + colGap, y, lblProf, "Profile", m_SelectedCollisionProfile, theme.Text);
+			y += cardH + 16.0f;
+		}
 
 		Wui::SectionHeader(ctx, { x, y, width, 18.0f },
-			"(Collision Type)", theme.Accent, theme);
+			Wui::Tr("panel.model.col.section_type", "Collision Type"), theme.Accent, theme);
 		y += 24.0f;
 
 		const float segGap = 4.0f;
 		const float segBtnW = (width - segGap * 2.0f) / 3.0f;
-		auto drawTypeSegment = [&](uint8_t type, const char* label, const char* tip, float bx)
+		auto drawTypeSegment = [&](uint8_t type, const std::string& label, const std::string& tip, float bx)
 		{
 			const Wui::WuiRect btnR { bx, y, segBtnW, 24.0f };
 			const bool isSel = (m_SelectedCollisionType == type);
@@ -3099,13 +3252,16 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 				Wui::HighlightOutline(ctx, btnR, theme.Border, 4.0f, 1.0f);
 			Wui::Tooltip(ctx, btnR, tip);
 		};
-		drawTypeSegment(0, "None", "None:", x);
-		drawTypeSegment(1, "Auto Convex", "Auto Convex: 3D", x + segBtnW + segGap);
-		drawTypeSegment(2, "Bounding Box", "Bounding Box: (AABB)", x + (segBtnW + segGap) * 2.0f);
+		drawTypeSegment(0, Wui::Tr("panel.model.col.type_none", "None"),
+			Wui::Tr("panel.model.col.type_none.tip", "None: Do not generate physical collision for this model."), x);
+		drawTypeSegment(1, Wui::Tr("panel.model.col.type_auto", "Auto Convex"),
+			Wui::Tr("panel.model.col.type_auto.tip", "Auto Convex: Automatically perform voxel-based convex decomposition on 3D mesh."), x + segBtnW + segGap);
+		drawTypeSegment(2, Wui::Tr("panel.model.col.type_box", "Bounding Box"),
+			Wui::Tr("panel.model.col.type_box.tip", "Bounding Box: Generate a single bounding box (AABB) convex hull."), x + (segBtnW + segGap) * 2.0f);
 		y += 32.0f;
 
 		Wui::SectionHeader(ctx, { x, y, width, 18.0f },
-			"Collision Channels & Presets (aligned with Project Settings)", theme.Accent, theme);
+			Wui::Tr("panel.model.col.section_channels", "Collision Channels & Presets"), theme.Accent, theme);
 		y += 24.0f;
 
 		const auto& channelConfig = World::PhysicsSettings::GetChannels();
@@ -3140,9 +3296,10 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			}
 		}
 
-		const float labelW = 96.0f;
-		const float fieldW = width - labelW;
-		Wui::Label(ctx, { x, y + 3.0f }, "Object Channel:", theme.Text, theme.FontSizeSmall);
+		const float labelW = std::clamp(width * 0.42f, 130.0f, 160.0f);
+		const float fieldW = std::max(60.0f, width - labelW);
+		Wui::LabelWithTerm(ctx, { x, y + 3.0f },
+			Wui::Tr("panel.model.col.obj_channel", "Object Channel:"), "Object Channel", theme.Text, theme.FontSizeSmall, theme, labelW - 6.0f);
 
 		if (Wui::Combo(ctx, Wui::HashId("model.col.channel_combo"), { x + labelW, y, fieldW, 24.0f },
 			"", objectChannelLabels, curChannelIdx, theme))
@@ -3169,7 +3326,7 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			}
 		}
 		Wui::Tooltip(ctx, { x + labelW, y, fieldW, 24.0f },
-			"Select the physics collision channel category for this model (Project Settings > Collision > Object Channels)");
+			Wui::Tr("panel.model.col.obj_channel.tip", "Select the physics collision channel category for this model (Project Settings > Collision > Object Channels)"));
 		y += 28.0f;
 
 		std::vector<std::string> profileNames;
@@ -3189,7 +3346,8 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			}
 		}
 
-		Wui::Label(ctx, { x, y + 3.0f }, "Preset Profile:", theme.Text, theme.FontSizeSmall);
+		Wui::LabelWithTerm(ctx, { x, y + 3.0f },
+			Wui::Tr("panel.model.col.preset_profile", "Preset Profile:"), "Profile", theme.Text, theme.FontSizeSmall, theme, labelW - 6.0f);
 
 		if (Wui::Combo(ctx, Wui::HashId("model.col.profile_combo"), { x + labelW, y, fieldW, 24.0f },
 			"", profileNames, curProfileIdx, theme))
@@ -3203,15 +3361,14 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			}
 		}
 		Wui::Tooltip(ctx, { x + labelW, y, fieldW, 24.0f },
-			"Select the physics channel response preset (kept in sync with Project Settings profiles)");
+			Wui::Tr("panel.model.col.preset_profile.tip", "Select the physics channel response preset (kept in sync with Project Settings profiles)"));
 		y += 28.0f;
 
 		const World::Asset::CollisionProfile* selectedProf = World::PhysicsSettings::FindProfile(m_SelectedCollisionProfile);
 
-		const float descCardH = 68.0f;
-		const Wui::WuiRect descRect { x, y, width, descCardH };
-		Wui::PanelBackground(ctx, descRect, Alpha(theme.Border, 0.20f), 4.0f);
-		Wui::HighlightOutline(ctx, descRect, Alpha(theme.Accent, 0.35f), 4.0f, 1.0f);
+		const float padX = 8.0f;
+		const float padY = 8.0f;
+		const float innerW = std::max(60.0f, width - padX * 2.0f);
 
 		const std::string selChName = std::string(channelConfig.GetChannelName(m_SelectedCollisionChannel));
 		char line1Buf[192];
@@ -3219,11 +3376,14 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			static_cast<unsigned>(m_SelectedCollisionChannel),
 			selChName.empty() ? "Default" : selChName.c_str(),
 			m_SelectedCollisionProfile.c_str());
-		Wui::Label(ctx, { descRect.X + 8.0f, descRect.Y + 6.0f }, line1Buf, theme.Accent, theme.FontSizeSmall);
 
-		std::string matrixPreview = "Project settings matrix interaction: ";
-		int shownTags = 0;
-		for (size_t c = 0; c < objectChannelIndices.size() && shownTags < 6; ++c)
+		struct ChannelTag {
+			std::string Tag;
+			std::string Name;
+			Wui::WuiColor Color;
+		};
+		std::vector<ChannelTag> channelTags;
+		for (size_t c = 0; c < objectChannelIndices.size() && channelTags.size() < 6; ++c)
 		{
 			const uint8_t otherCh = objectChannelIndices[c];
 			if (otherCh == m_SelectedCollisionChannel) continue;
@@ -3232,64 +3392,119 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 				: channelConfig.EvaluateInteraction(m_SelectedCollisionChannel, otherCh);
 			const char* tag = (resp == World::Asset::CollisionResponse::Block) ? "[B]"
 				: (resp == World::Asset::CollisionResponse::Overlap ? "[O]" : "[-]");
+			const Wui::WuiColor col = (resp == World::Asset::CollisionResponse::Block) ? theme.Danger
+				: (resp == World::Asset::CollisionResponse::Overlap ? theme.Warning : theme.TextMuted);
 			const std::string_view otherName = channelConfig.GetChannelName(otherCh);
-			matrixPreview += std::string(tag) + " " + std::string(otherName) + "  ";
-			++shownTags;
+			channelTags.push_back({ tag, std::string(otherName), col });
 		}
-		Wui::Label(ctx, { descRect.X + 8.0f, descRect.Y + 26.0f }, matrixPreview, theme.Text, theme.FontSizeCaption);
+
+		std::string matrixTitle = Wui::Tr("panel.model.col.matrix_preview", "Project settings matrix interaction: ");
 
 		std::string ruleSummary;
 		if (m_SelectedCollisionProfile == "BlockAll")
-			ruleSummary = "(BlockAll)";
+			ruleSummary = Wui::Tr("panel.model.col.prof_blockall", "BlockAll: Block all physical actors and query channels.");
 		else if (m_SelectedCollisionProfile == "OverlapAll")
-			ruleSummary = ", (OverlapAll)";
+			ruleSummary = Wui::Tr("panel.model.col.prof_overlapall", "OverlapAll: Trigger overlap events on all channels without blocking motion.");
 		else if (m_SelectedCollisionProfile == "NoCollision")
-			ruleSummary = ", (NoCollision)";
+			ruleSummary = Wui::Tr("panel.model.col.prof_nocollision", "NoCollision: Completely ignore all physics and collision queries.");
 		else if (m_SelectedCollisionProfile == "Pawn")
-			ruleSummary = "Character preset: block world and entities, overlap triggers and foliage, ignore camera";
+			ruleSummary = Wui::Tr("panel.model.col.prof_pawn", "Pawn: Block world and entities, overlap triggers and foliage, ignore camera.");
 		else if (m_SelectedCollisionProfile == "Glass")
-			ruleSummary = ": , Visibility";
+			ruleSummary = Wui::Tr("panel.model.col.prof_glass", "Glass: Block physical objects, allow line-of-sight and Visibility queries to pass.");
 		else if (m_SelectedCollisionProfile == "InvisibleWall")
-			ruleSummary = ": Pawn Vehicle,";
+			ruleSummary = Wui::Tr("panel.model.col.prof_invisiblewall", "InvisibleWall: Block Pawn and Vehicle actors only, pass through other channels.");
 		else if (m_SelectedCollisionProfile == "TriggerOnly")
-			ruleSummary = ": Pawn/Vehicle ,";
+			ruleSummary = Wui::Tr("panel.model.col.prof_triggeronly", "TriggerOnly: Overlap with Pawn and Vehicle actors only, no blocking.");
 		else
-			ruleSummary = "Apply per-channel physics responses from the Project Settings collision matrix";
+			ruleSummary = Wui::Tr("panel.model.col.prof_default", "Apply per-channel physics responses from the Project Settings collision matrix.");
 
-		Wui::Label(ctx, { descRect.X + 8.0f, descRect.Y + 46.0f }, ruleSummary, theme.TextMuted, theme.FontSizeCaption);
+		// Calculate total card height
+		const float tagRowH = 18.0f;
+		const float tagGap = 6.0f;
+		float simTagX = 0.0f;
+		float simTagH = channelTags.empty() ? 0.0f : tagRowH;
+		for (const auto& tagItem : channelTags)
+		{
+			const std::string text = tagItem.Tag + " " + tagItem.Name;
+			const float pillW = ctx.MeasureTextWidth(text, theme.FontSizeCaption) + 8.0f;
+			if (simTagX > 0.0f && simTagX + pillW > innerW)
+			{
+				simTagX = 0.0f;
+				simTagH += tagRowH + 4.0f;
+			}
+			simTagX += pillW + tagGap;
+		}
+
+		const float summaryH = Wui::MeasureWrappedTextHeight(ruleSummary, innerW, theme.FontSizeCaption);
+		const float descCardH = padY + 18.0f + 6.0f + 16.0f + 4.0f + simTagH + 8.0f + summaryH + padY;
+
+		const Wui::WuiRect descRect { x, y, width, descCardH };
+		Wui::PanelBackground(ctx, descRect, Alpha(theme.Border, 0.20f), 4.0f);
+		Wui::HighlightOutline(ctx, descRect, Alpha(theme.Accent, 0.35f), 4.0f, 1.0f);
+
+		float cardCurY = y + padY;
+		Wui::Label(ctx, { x + padX, cardCurY }, line1Buf, theme.Accent, theme.FontSizeSmall);
+		cardCurY += 24.0f;
+
+		Wui::Label(ctx, { x + padX, cardCurY }, matrixTitle, theme.Text, theme.FontSizeCaption);
+		cardCurY += 18.0f;
+
+		float tagX = x + padX;
+		for (const auto& tagItem : channelTags)
+		{
+			const std::string text = tagItem.Tag + " " + tagItem.Name;
+			const float textW = ctx.MeasureTextWidth(text, theme.FontSizeCaption);
+			const float pillW = textW + 8.0f;
+			if (tagX > x + padX && tagX + pillW > x + padX + innerW)
+			{
+				tagX = x + padX;
+				cardCurY += tagRowH + 4.0f;
+			}
+			const Wui::WuiRect pillRect { tagX, cardCurY, pillW, tagRowH };
+			Wui::PanelBackground(ctx, pillRect, Alpha(tagItem.Color, 0.15f), 3.0f);
+			Wui::HighlightOutline(ctx, pillRect, Alpha(tagItem.Color, 0.40f), 3.0f, 1.0f);
+			Wui::Label(ctx, { pillRect.X + 4.0f, pillRect.Y + 1.0f }, text, tagItem.Color, theme.FontSizeCaption);
+		tagX += pillW + tagGap;
+		}
+		if (!channelTags.empty())
+			cardCurY += tagRowH + 8.0f;
+
+		Wui::LabelWrapped(ctx, { x + padX, cardCurY }, ruleSummary, innerW, theme.TextMuted, theme.FontSizeCaption, theme);
 		y += descCardH + 10.0f;
 
 		if (m_DataValid && !m_Data.Skins.empty())
 		{
 			Wui::SectionHeader(ctx, { x, y, width, 18.0f },
-				"(Skinned Pose & Joint Follow)", theme.Accent, theme);
+				Wui::Tr("panel.model.col.section_skinned", "Skinned Pose & Joint Follow"), theme.Accent, theme);
 			y += 24.0f;
 
 			const Wui::WuiRect restRect { x, y, width, 22.0f };
 			Wui::Checkbox(ctx, Wui::HashId("model.col.rest_pose_chk"), restRect,
-				"Rest Pose /", m_PreviewRestPose, theme);
-			Wui::Tooltip(ctx, restRect, "When enabled, force the standard T-pose bind pose; compound hulls stay aligned with the mesh. When disabled, play skeletal animation in the viewport and let compound hull limbs follow joints.");
+				Wui::Tr("panel.model.col.rest_pose", "Rest Pose / Bind Pose"), "Rest Pose", m_PreviewRestPose, theme);
+			Wui::Tooltip(ctx, restRect, Wui::Tr("panel.model.col.rest_pose.tip",
+				"When enabled, force the standard T-pose bind pose; compound hulls stay aligned with the mesh. When disabled, play skeletal animation in the viewport and let compound hull limbs follow joints."));
 			y += 28.0f;
 
-			const float skinCardH = 44.0f;
+			const std::string skinTitle = Wui::Tr("panel.model.col.skin_note_title", "Skeletal mesh collision notes:");
+			const std::string skinBody = Wui::Tr("panel.model.col.skin_note_body", "Rigid body simulation and ragdoll physics require bone constraint bodies in the skeleton asset.");
+			const float skinInnerW = std::max(60.0f, width - 16.0f);
+			const float skinBodyH = Wui::MeasureWrappedTextHeight(skinBody, skinInnerW, theme.FontSizeCaption);
+			const float skinCardH = 6.0f + 16.0f + 4.0f + skinBodyH + 6.0f;
 			const Wui::WuiRect skinCard { x, y, width, skinCardH };
 			Wui::PanelBackground(ctx, skinCard, Alpha(theme.Accent, 0.12f), 4.0f);
 			Wui::HighlightOutline(ctx, skinCard, Alpha(theme.Accent, 0.30f), 4.0f, 1.0f);
-			Wui::Label(ctx, { skinCard.X + 8.0f, skinCard.Y + 5.0f },
-				"ℹ️ Skeletal mesh collision notes:", theme.Accent, theme.FontSizeSmall);
-			Wui::Label(ctx, { skinCard.X + 8.0f, skinCard.Y + 22.0f },
-				"; (Ragdoll)",
-				theme.TextMuted, theme.FontSizeCaption);
+			Wui::Label(ctx, { skinCard.X + 8.0f, skinCard.Y + 6.0f }, skinTitle, theme.Accent, theme.FontSizeSmall);
+			Wui::LabelWrapped(ctx, { skinCard.X + 8.0f, skinCard.Y + 24.0f }, skinBody, skinInnerW, theme.TextMuted, theme.FontSizeCaption, theme);
 			y += skinCardH + 10.0f;
 		}
 
 		Wui::SectionHeader(ctx, { x, y, width, 18.0f },
-			"(Decomposition Settings)", theme.Accent, theme);
+			Wui::Tr("panel.model.col.section_decomp", "Decomposition Settings"), theme.Accent, theme);
 		y += 24.0f;
 
 		const float capsGap = 4.0f;
 		const float capsW = (width - capsGap * 3.0f) * 0.25f;
-		auto drawCapsulePreset = [&](const char* tag, uint32_t hulls, float concav, uint32_t verts, float bx, const char* tip)
+		auto drawCapsulePreset = [&](const std::string& tag, uint32_t hulls, float concav, uint32_t verts, float bx, const std::string& tip)
 		{
 			const Wui::WuiRect cBtnR { bx, y, capsW, 24.0f };
 			const bool isCur = (m_BakeHullCount == hulls && std::abs(m_BakeConcavityThreshold - concav) < 0.005f);
@@ -3298,7 +3513,7 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			else
 				Wui::PanelBackground(ctx, cBtnR, theme.CardBg, 12.0f);
 
-			if (Wui::Button(ctx, Wui::HashId(("model.col.capsule_" + std::string(tag)).c_str()), cBtnR, tag, theme))
+			if (Wui::Button(ctx, Wui::HashId(("model.col.capsule_" + std::to_string(hulls)).c_str()), cBtnR, tag, theme))
 			{
 				m_BakeHullCount = hulls;
 				m_BakeConcavityThreshold = concav;
@@ -3311,26 +3526,34 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 				Wui::HighlightOutline(ctx, cBtnR, theme.Border, 12.0f, 1.0f);
 			Wui::Tooltip(ctx, cBtnR, tip);
 		};
-		drawCapsulePreset("Low (1)", 1, 0.05f, 32, x, "Low: 1 (QuickHull),");
-		drawCapsulePreset("Medium (4)", 4, 0.05f, 32, x + (capsW + capsGap), "Medium: 4 (0.05m),");
-		drawCapsulePreset("High (8)", 8, 0.02f, 48, x + (capsW + capsGap) * 2.0f, "High: 8 (0.02m),,");
-		drawCapsulePreset("Ultra (16)", 16, 0.01f, 64, x + (capsW + capsGap) * 3.0f, "Ultra: 16 (0.01m),");
+		drawCapsulePreset(Wui::Tr("panel.model.col.preset_low", "Low (1)"), 1, 0.05f, 32, x,
+			Wui::Tr("panel.model.col.preset_low.tip", "Low: 1 hull (QuickHull fast single hull)"));
+		drawCapsulePreset(Wui::Tr("panel.model.col.preset_med", "Medium (4)"), 4, 0.05f, 32, x + (capsW + capsGap),
+			Wui::Tr("panel.model.col.preset_med.tip", "Medium: 4 hulls (0.05m tolerance balance)"));
+		drawCapsulePreset(Wui::Tr("panel.model.col.preset_high", "High (8)"), 8, 0.02f, 48, x + (capsW + capsGap) * 2.0f,
+			Wui::Tr("panel.model.col.preset_high.tip", "High: 8 hulls (0.02m tolerance fine fit)"));
+		drawCapsulePreset(Wui::Tr("panel.model.col.preset_ultra", "Ultra (16)"), 16, 0.01f, 64, x + (capsW + capsGap) * 3.0f,
+			Wui::Tr("panel.model.col.preset_ultra.tip", "Ultra: 16 hulls (0.01m tolerance maximum precision)"));
 		y += 30.0f;
 
-		const float paramLabelW = 160.0f;
-		const float paramFieldW = std::max(100.0f, width - paramLabelW);
+		const float paramLabelW = std::clamp(width * 0.45f, 130.0f, 160.0f);
+		const float paramFieldW = std::max(80.0f, width - paramLabelW);
 
 		// Max Hulls
-		Wui::Label(ctx, { x, y + 2.0f }, "Max Hulls:", theme.Text, theme.FontSizeSmall);
+		Wui::LabelWithTerm(ctx, { x, y + 2.0f },
+			Wui::Tr("panel.model.col.max_hulls", "Max Hulls:"), "Max Hulls", theme.Text, theme.FontSizeSmall, theme, paramLabelW - 6.0f);
 		int64_t hc = static_cast<int64_t>(m_BakeHullCount);
 		if (Wui::DragInt(ctx, Wui::HashId("model.col.hull_count"), { x + paramLabelW, y, paramFieldW, 22.0f }, hc, 1, 16, theme))
 		{
 			m_BakeHullCount = static_cast<uint32_t>(std::clamp(hc, int64_t(1), int64_t(16)));
 		}
-		Wui::Tooltip(ctx, { x + paramLabelW, y, paramFieldW, 22.0f }, ".1 (QuickHull);≥2");
+		Wui::Tooltip(ctx, { x + paramLabelW, y, paramFieldW, 22.0f },
+			Wui::Tr("panel.model.col.max_hulls.tip", "Maximum convex hulls generated. 1 produces a fast QuickHull; >=2 uses voxel decomposition."));
 		y += 26.0f;
 
-		Wui::Label(ctx, { x, y + 2.0f }, "Concavity Threshold (m):", theme.Text, theme.FontSizeSmall);
+		// Concavity Threshold
+		Wui::LabelWithTerm(ctx, { x, y + 2.0f },
+			Wui::Tr("panel.model.col.concavity", "Concavity Threshold (m):"), "Concavity (m)", theme.Text, theme.FontSizeSmall, theme, paramLabelW - 6.0f);
 		Wui::WuiNumberStyle concavStyle;
 		concavStyle.Unit = " m";
 		concavStyle.Decimals = 3;
@@ -3341,21 +3564,23 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			m_BakeConcavityThreshold = std::clamp(m_BakeConcavityThreshold, 0.005f, 0.5f);
 		}
 		Wui::Tooltip(ctx, { x + paramLabelW, y, paramFieldW, 22.0f },
-			"Concavity tolerance (0.005m ~ 0.500m, default 0.050m). Smaller values split more finely; larger values merge more aggressively");
+			Wui::Tr("panel.model.col.concavity.tip", "Concavity tolerance (0.005m ~ 0.500m, default 0.050m). Smaller values split more finely; larger values merge more aggressively."));
 		y += 26.0f;
 
 		// Max Vertices / Hull
-		Wui::Label(ctx, { x, y + 2.0f }, "Max Vertices / Hull:", theme.Text, theme.FontSizeSmall);
+		Wui::LabelWithTerm(ctx, { x, y + 2.0f },
+			Wui::Tr("panel.model.col.max_verts", "Max Vertices / Hull:"), "Max Verts/Hull", theme.Text, theme.FontSizeSmall, theme, paramLabelW - 6.0f);
 		int64_t mv = static_cast<int64_t>(m_BakeMaxVerticesPerHull);
 		if (Wui::DragInt(ctx, Wui::HashId("model.col.max_verts"), { x + paramLabelW, y, paramFieldW, 22.0f }, mv, 8, 128, theme))
 		{
 			m_BakeMaxVerticesPerHull = static_cast<uint32_t>(std::clamp(mv, int64_t(8), int64_t(128)));
 		}
-		Wui::Tooltip(ctx, { x + paramLabelW, y, paramFieldW, 22.0f }, ". Jolt");
+		Wui::Tooltip(ctx, { x + paramLabelW, y, paramFieldW, 22.0f },
+			Wui::Tr("panel.model.col.max_verts.tip", "Maximum vertices allowed per convex hull (default 32, max 128). Larger values may increase Jolt narrowphase cost."));
 		y += 32.0f;
 
 		Wui::SectionHeader(ctx, { x, y, width, 18.0f },
-			"(Viewport Display)", theme.Accent, theme);
+			Wui::Tr("panel.model.col.section_viewport", "Viewport Display"), theme.Accent, theme);
 		y += 24.0f;
 
 		const float dotSize = 8.0f;
@@ -3367,12 +3592,12 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 
 		const Wui::WuiRect chkRect { x + 16.0f, y, width - 16.0f, 22.0f };
 		Wui::Checkbox(ctx, Wui::HashId("model.col.wire_check"), chkRect,
-			"Show Convex Wireframe", m_ShowCollisionWireframe, theme);
-		Wui::Tooltip(ctx, chkRect, "Draw generated convex hulls as bright green wireframes in the 3D viewport");
+			Wui::Tr("panel.model.col.show_wire", "Show Convex Wireframe"), "Wireframe", m_ShowCollisionWireframe, theme);
+		Wui::Tooltip(ctx, chkRect, Wui::Tr("panel.model.col.show_wire.tip", "Draw generated convex hulls as bright green wireframes in the 3D viewport."));
 		y += 32.0f;
 
 		Wui::SectionHeader(ctx, { x, y, width, 18.0f },
-			"(Actions)", theme.Accent, theme);
+			Wui::Tr("panel.model.col.section_actions", "Actions & Baking"), theme.Accent, theme);
 		y += 24.0f;
 
 		const Wui::WuiRect genBtnRect { x, y, width, 28.0f };
@@ -3382,7 +3607,7 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 		genTheme.Border = theme.Accent;
 		genTheme.Text = theme.TextBright;
 		if (Wui::Button(ctx, Wui::HashId("model.col.act_generate"), genBtnRect,
-			"Generate Convex Hulls ", genTheme))
+			Wui::Tr("panel.model.col.btn_generate", "Generate Convex Hulls"), genTheme))
 		{
 			std::vector<glm::vec3> positions;
 			std::vector<uint32_t> indices;
@@ -3466,7 +3691,7 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 				m_CollisionHulls.clear();
 				RebuildCollisionEdgeCache();
 				m_CollisionBakeTimeMs = 0.0;
-				m_CollisionStatusMessage = "None,.";
+				m_CollisionStatusMessage = Wui::Tr("panel.model.col.status.none", "Collision type set to None; cleared viewport hull cache.");
 				m_CollisionStatusIsError = false;
 			}
 			else if (m_SelectedCollisionType == 2) // Bounding Box
@@ -3505,9 +3730,10 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 				RebuildCollisionEdgeCache();
 				auto t1 = std::chrono::high_resolution_clock::now();
 				m_CollisionBakeTimeMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
-				char buf[128];
-				std::snprintf(buf, sizeof(buf), "AABB", m_CollisionBakeTimeMs);
-				m_CollisionStatusMessage = buf;
+				char msBuf[32];
+				std::snprintf(msBuf, sizeof(msBuf), "%.2f", m_CollisionBakeTimeMs);
+				m_CollisionStatusMessage = Wui::TrFormat("panel.model.col.status.box_done",
+					"Generated Bounding Box (AABB) hull ({ms} ms)", { { "ms", msBuf } });
 				m_CollisionStatusIsError = false;
 			}
 			else // Auto Convex (type 1)
@@ -3518,14 +3744,19 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 				auto t1 = std::chrono::high_resolution_clock::now();
 				m_CollisionBakeTimeMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
 
-				char buf[128];
-				std::snprintf(buf, sizeof(buf), "%zu",
-					m_CollisionHulls.size(), m_CollisionBakeTimeMs, m_BakeMaxVerticesPerHull);
-				m_CollisionStatusMessage = buf;
+				char msBuf[32];
+				std::snprintf(msBuf, sizeof(msBuf), "%.2f", m_CollisionBakeTimeMs);
+				m_CollisionStatusMessage = Wui::TrFormat("panel.model.col.status.auto_done",
+					"Auto-convex decomposition complete: generated {count} hulls ({ms} ms, max {maxv} verts/hull)",
+					{
+						{ "count", std::to_string(m_CollisionHulls.size()) },
+						{ "ms", msBuf },
+						{ "maxv", std::to_string(m_BakeMaxVerticesPerHull) }
+					});
 				m_CollisionStatusIsError = false;
 			}
 		}
-		Wui::Tooltip(ctx, genBtnRect, "Compute multi-hull geometry from the current parameters and preview it in the viewport");
+		Wui::Tooltip(ctx, genBtnRect, Wui::Tr("panel.model.col.btn_generate.tip", "Compute multi-hull geometry from the current parameters and preview it in the viewport."));
 		y += 34.0f;
 
 		const float actGap = 8.0f;
@@ -3539,7 +3770,7 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 		saveTheme.Border = theme.Success;
 		saveTheme.Text = theme.TextBright;
 		if (Wui::Button(ctx, Wui::HashId("model.col.act_save"), saveBtnRect,
-			"Save to .wmodel ", saveTheme))
+			Wui::Tr("panel.model.col.btn_save", "Save to .wmodel"), saveTheme))
 		{
 			if constexpr (HasCollisionMember<Asset::WModelData>::value)
 			{
@@ -3554,20 +3785,25 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			std::string saveErr;
 			if (Asset::WModelIO::WriteFile(m_LogicalPath, m_Data, &saveErr))
 			{
-				char buf[256];
-				std::snprintf(buf, sizeof(buf), "%zu %s",
-					m_CollisionHulls.size(), m_LogicalPath.c_str(), m_SelectedCollisionProfile.c_str());
-				m_CollisionStatusMessage = buf;
+				m_CollisionStatusMessage = Wui::TrFormat("panel.model.col.status.saved",
+					"Saved {count} hulls to {path} (default profile: {profile})",
+					{
+						{ "count", std::to_string(m_CollisionHulls.size()) },
+						{ "path", m_LogicalPath },
+						{ "profile", m_SelectedCollisionProfile }
+					});
 				m_CollisionStatusIsError = false;
 				host.RefreshAssetCatalog(m_LogicalPath);
 			}
 			else
 			{
-				m_CollisionStatusMessage = ".wmodel :" + saveErr;
+				m_CollisionStatusMessage = Wui::TrFormat("panel.model.col.status.save_failed",
+					"Failed to save .wmodel collision data: {error}", { { "error", saveErr } });
 				m_CollisionStatusIsError = true;
 			}
 		}
-		Wui::Tooltip(ctx, saveBtnRect, ".wmodel. 0 !");
+		Wui::Tooltip(ctx, saveBtnRect, Wui::Tr("panel.model.col.btn_save.tip",
+			"Write current convex hull geometry and collision profile back to .wmodel asset file (0 hulls clears collision)."));
 
 		const Wui::WuiRect resetBtnRect { x + saveBtnW + actGap, y, resetBtnW, 28.0f };
 		auto resetTheme = theme;
@@ -3575,7 +3811,7 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 		resetTheme.Border = theme.Border;
 		resetTheme.Text = theme.TextMuted;
 		if (Wui::Button(ctx, Wui::HashId("model.col.act_reset"), resetBtnRect,
-			"Reset ", resetTheme))
+			Wui::Tr("panel.model.col.btn_reset", "Reset"), resetTheme))
 		{
 			m_CollisionHulls.clear();
 			RebuildCollisionEdgeCache();
@@ -3585,16 +3821,15 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 				m_Data.Collision.CollisionType = 0;
 				m_Data.Collision.ConvexHulls.clear();
 			}
-			m_CollisionStatusMessage = "Collision data cleared.";
+			m_CollisionStatusMessage = Wui::Tr("panel.model.col.status.cleared", "Collision data cleared.");
 			m_CollisionStatusIsError = false;
 		}
-		Wui::Tooltip(ctx, resetBtnRect, "None");
+		Wui::Tooltip(ctx, resetBtnRect, Wui::Tr("panel.model.col.btn_reset.tip", "Clear all convex hull data and reset collision type to None."));
 		y += 36.0f;
 
 		y += 16.0f;
 		return y - rect.Y;
 	}
-
 	float ModelPreviewPanel::DrawTabOverview(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host,
 		const Wui::WuiTheme& theme)
 	{
@@ -3605,7 +3840,7 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 
 		if (!m_Mesh)
 		{
-			Wui::Label(ctx, { x, y }, "No mesh loaded.", theme.TextMuted, theme.FontSizeBody);
+			Wui::Label(ctx, { x, y }, Wui::Tr("panel.model.overview.no_mesh", "No mesh loaded."), theme.TextMuted, theme.FontSizeBody);
 			return 24.0f;
 		}
 
@@ -3614,23 +3849,43 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 		y += 24.0f;
 
 		const float colGap = 8.0f;
-		const float colW = std::max(60.0f, (width - colGap * 3.0f) * 0.25f);
-		const float cardH = 50.0f;
+		const bool narrow = width < 440.0f;
+		const float cardH = narrow ? 46.0f : 50.0f;
+		const float colW = narrow
+			? std::max(60.0f, (width - colGap) * 0.5f)
+			: std::max(60.0f, (width - colGap * 3.0f) * 0.25f);
 
-		auto drawStatCard = [&](float cx, const std::string& label, const std::string& val)
+		auto drawStatCard = [&](float cx, float cy, const std::string& label, const std::string& term, const std::string& val)
 		{
-			const Wui::WuiRect cRect { cx, y, colW, cardH };
+			const Wui::WuiRect cRect { cx, cy, colW, cardH };
 			Wui::PanelBackground(ctx, cRect, theme.CardBg, 4.0f);
 			Wui::HighlightOutline(ctx, cRect, Alpha(theme.Border, 0.6f), 4.0f, 1.0f);
-			Wui::Label(ctx, { cx + 8.0f, y + 6.0f }, label, theme.TextMuted, theme.FontSizeCaption);
-			Wui::Label(ctx, { cx + 8.0f, y + 24.0f }, val, theme.TextBright, theme.FontSizeTitle);
+			Wui::LabelWithTerm(ctx, { cx + 8.0f, cy + 6.0f }, label, term, theme.TextMuted, theme.FontSizeCaption, theme, colW - 16.0f);
+			Wui::Label(ctx, { cx + 8.0f, cy + 24.0f }, val, theme.TextBright, theme.FontSizeTitle);
 		};
 
-		drawStatCard(x, "Nodes", std::to_string(m_Mesh->GetNodes().size()));
-		drawStatCard(x + (colW + colGap), "Submeshes", std::to_string(m_Mesh->GetSubmeshes().size()));
-		drawStatCard(x + (colW + colGap) * 2.0f, "Vertices", FormatNumber(m_Mesh->GetVertexCount()));
-		drawStatCard(x + (colW + colGap) * 3.0f, "Triangles", FormatNumber(m_Mesh->GetIndexCount() / 3));
-		y += cardH + 14.0f;
+		const std::string lblNodes = Wui::Tr("panel.model.overview.nodes", "Nodes");
+		const std::string lblSubmeshes = Wui::Tr("panel.model.overview.submeshes", "Submeshes");
+		const std::string lblVertices = Wui::Tr("panel.model.overview.vertices", "Vertices");
+		const std::string lblTriangles = Wui::Tr("panel.model.overview.triangles", "Triangles");
+
+		if (!narrow)
+		{
+			drawStatCard(x, y, lblNodes, "Nodes", std::to_string(m_Mesh->GetNodes().size()));
+			drawStatCard(x + (colW + colGap), y, lblSubmeshes, "Submeshes", std::to_string(m_Mesh->GetSubmeshes().size()));
+			drawStatCard(x + (colW + colGap) * 2.0f, y, lblVertices, "Vertices", FormatNumber(m_Mesh->GetVertexCount()));
+			drawStatCard(x + (colW + colGap) * 3.0f, y, lblTriangles, "Triangles", FormatNumber(m_Mesh->GetIndexCount() / 3));
+			y += cardH + 14.0f;
+		}
+		else
+		{
+			drawStatCard(x, y, lblNodes, "Nodes", std::to_string(m_Mesh->GetNodes().size()));
+			drawStatCard(x + colW + colGap, y, lblSubmeshes, "Submeshes", std::to_string(m_Mesh->GetSubmeshes().size()));
+			y += cardH + 6.0f;
+			drawStatCard(x, y, lblVertices, "Vertices", FormatNumber(m_Mesh->GetVertexCount()));
+			drawStatCard(x + colW + colGap, y, lblTriangles, "Triangles", FormatNumber(m_Mesh->GetIndexCount() / 3));
+			y += cardH + 14.0f;
+		}
 
 		Wui::SectionHeader(ctx, { x, y, width, 18.0f },
 			Wui::Tr("panel.model.overview.bounds", "Bounding Box & Dimensions"), theme.Accent, theme);
@@ -3645,17 +3900,20 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 		Wui::HighlightOutline(ctx, bboxCard, Alpha(theme.Border, 0.6f), 4.0f, 1.0f);
 
 		char sizeBuf[128];
-		std::snprintf(sizeBuf, sizeof(sizeBuf), "Size (W x H x D): %.2f m x %.2f m x %.2f m",
+		std::snprintf(sizeBuf, sizeof(sizeBuf), "%s: %.2f m x %.2f m x %.2f m",
+			Wui::Tr("panel.model.overview.size_label", "Size (W x H x D)").c_str(),
 			extents.x, extents.y, extents.z);
 		Wui::Label(ctx, { x + 10.0f, y + 8.0f }, sizeBuf, theme.Text, theme.FontSizeBody);
 
 		char minMaxBuf[192];
-		std::snprintf(minMaxBuf, sizeof(minMaxBuf), "Min: (%.2f, %.2f, %.2f)   Max: (%.2f, %.2f, %.2f)",
-			bounds.Min.x, bounds.Min.y, bounds.Min.z, bounds.Max.x, bounds.Max.y, bounds.Max.z);
+		std::snprintf(minMaxBuf, sizeof(minMaxBuf), "%s: (%.2f, %.2f, %.2f)   %s: (%.2f, %.2f, %.2f)",
+			Wui::Tr("panel.model.overview.min_label", "Min").c_str(), bounds.Min.x, bounds.Min.y, bounds.Min.z,
+			Wui::Tr("panel.model.overview.max_label", "Max").c_str(), bounds.Max.x, bounds.Max.y, bounds.Max.z);
 		Wui::Label(ctx, { x + 10.0f, y + 30.0f }, minMaxBuf, theme.TextMuted, theme.FontSizeCaption);
 
 		char centerBuf[128];
-		std::snprintf(centerBuf, sizeof(centerBuf), "Center: (%.2f, %.2f, %.2f)", center.x, center.y, center.z);
+		std::snprintf(centerBuf, sizeof(centerBuf), "%s: (%.2f, %.2f, %.2f)",
+			Wui::Tr("panel.model.overview.center_label", "Center").c_str(), center.x, center.y, center.z);
 		Wui::Label(ctx, { x + 10.0f, y + 50.0f }, centerBuf, theme.TextDisabled, theme.FontSizeCaption);
 
 		y += bboxCard.H + 14.0f;
@@ -3669,22 +3927,30 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 		Wui::HighlightOutline(ctx, srcCard, Alpha(theme.Border, 0.6f), 4.0f, 1.0f);
 
 		const std::string srcText = m_SourceLogical.empty()
-			? "No glTF/GLB import source found (standalone .wmodel)"
-			: ("Import source: " + m_SourceLogical + (m_SourceExists ? " [Exists]" : " [Missing on disk]"));
+			? Wui::Tr("panel.model.overview.no_source", "No glTF/GLB import source found (standalone .wmodel)")
+			: (Wui::Tr("panel.model.overview.source_label", "Source: ") + m_SourceLogical
+				+ (m_SourceExists ? Wui::Tr("panel.model.overview.source_exists", " [Exists]")
+				                  : Wui::Tr("panel.model.overview.source_missing", " [Missing on disk]")));
 		Wui::Label(ctx, { x + 10.0f, y + 8.0f }, srcText, m_SourceExists ? theme.Text : theme.Warning,
 			theme.FontSizeSmall);
 
 		const bool isSkinned = m_Mesh->GetVertexLayoutId() == Mesh::kVertexLayoutSkinned;
-		std::string rigText = isSkinned ? "Vertex Layout: Skinned (64B/vtx)  |  " : "Vertex Layout: Static (32B/vtx)  |  ";
+		std::string rigText = isSkinned
+			? Wui::Tr("panel.model.overview.layout_skinned", "Vertex Layout: Skinned (64B/vtx)  |  ")
+			: Wui::Tr("panel.model.overview.layout_static", "Vertex Layout: Static (32B/vtx)  |  ");
 		if (m_DataValid && !m_Data.Skins.empty())
 		{
-			rigText += "Skins: " + std::to_string(m_Data.Skins.size())
-				+ "  Joints: " + std::to_string(m_Data.Skins[0].JointNodes.size())
-				+ "  Clips: " + std::to_string(m_Data.Animations.size());
+			rigText += Wui::TrFormat("panel.model.overview.rig_info",
+				"Skins: {skins}  Joints: {joints}  Clips: {clips}",
+				{
+					{ "skins", std::to_string(m_Data.Skins.size()) },
+					{ "joints", std::to_string(m_Data.Skins[0].JointNodes.size()) },
+					{ "clips", std::to_string(m_Data.Animations.size()) }
+				});
 		}
 		else
 		{
-			rigText += "Static model (no skin or animation blocks)";
+			rigText += Wui::Tr("panel.model.overview.static_model", "Static model (no skin or animation blocks)");
 		}
 		Wui::Label(ctx, { x + 10.0f, y + 30.0f }, rigText, theme.TextMuted, theme.FontSizeCaption);
 
@@ -3699,48 +3965,77 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 		if (m_PreviewMorphWeights.size() != morphCount)
 			m_PreviewMorphWeights = m_Mesh->GetDefaultMorphWeights();
 		const uint32_t shownMorphs = std::min<uint32_t>(morphCount, 8u);
-		const float extCardH = 72.0f + (isSkinned ? 32.0f : 0.0f) + static_cast<float>(shownMorphs) * 28.0f;
+		const float pad = theme.Pad;
+		const float gap = theme.PadSmall;
+		const float rowH = theme.ControlHeight;
+		Wui::SectionHeader(ctx, { x, y, width, 20.0f },
+			Wui::Tr("panel.model.preview.ext_section", "Vertex Streams & Deformation"), theme.Text, theme);
+		y += 24.0f;
+
+		const float extCardH = pad * 2.0f + 24.0f
+			+ (isSkinned ? (rowH + gap) : 0.0f)
+			+ static_cast<float>(shownMorphs) * (rowH + gap);
 		const Wui::WuiRect extCard { x, y, width, extCardH };
-		Wui::PanelBackground(ctx, extCard, theme.CardBg, 4.0f);
-		Wui::HighlightOutline(ctx, extCard, Alpha(theme.Border, 0.6f), 4.0f, 1.0f);
-		float ey = y + 8.0f;
-		const std::string extSummary = std::string("Streams: MikkTSpace Tangents")
-			+ (m_DataValid && !m_Data.TexCoords1.empty() ? " + UV1" : "")
-			+ (m_DataValid && !m_Data.Colors.empty() ? " + VertexColor" : "")
-			+ (m_Mesh->HasSkin8() ? " + 8-Bone Weights" : "")
-			+ "  |  Morph Targets: " + std::to_string(morphCount);
-		Wui::Label(ctx, { x + 10.0f, ey }, extSummary, theme.Text, theme.FontSizeSmall);
-		ey += 24.0f;
+		Wui::PanelBackground(ctx, extCard, theme.CardBg, theme.Radius);
+		Wui::HighlightOutline(ctx, extCard, theme.Border, theme.Radius, 1.0f);
+
+		float ey = y + pad;
+		const float innerX = x + pad;
+		const float innerW = std::max(120.0f, width - pad * 2.0f);
+
+		std::string streams = "MikkTSpace";
+		if (m_DataValid && !m_Data.TexCoords1.empty()) streams += " + UV1";
+		if (m_DataValid && !m_Data.Colors.empty()) streams += " + Color";
+		if (m_Mesh->HasSkin8()) streams += " + 8-Bone";
+		const std::string extSummary = Wui::TrFormat("panel.model.preview.streams",
+			"Streams: {streams}  |  Morph Targets: {count}",
+			{ { "streams", streams }, { "count", std::to_string(morphCount) } });
+		Wui::Label(ctx, { innerX, ey + 2.0f },
+			Wui::EllipsizeMiddleToWidth(ctx, extSummary, innerW, theme.FontSizeSmall),
+			theme.TextMuted, theme.FontSizeSmall);
+		ey += 20.0f + gap;
+
 		if (isSkinned)
 		{
-			const float bw = std::max(60.0f, (width - 28.0f) * 0.5f);
-			if (Wui::Button(ctx, Wui::HashId("model.preview.skin.lbs"), { x + 10.0f, ey, bw, 24.0f },
-				m_PreviewSkinningMode == 0 ? "[Active] LBS Skinning" : "LBS Skinning", theme))
-				m_PreviewSkinningMode = 0;
-			if (Wui::Button(ctx, Wui::HashId("model.preview.skin.dqs"), { x + 18.0f + bw, ey, bw, 24.0f },
-				m_PreviewSkinningMode == 1 ? "[Active] DQS Skinning" : "DQS Skinning", theme))
-				m_PreviewSkinningMode = 1;
-			ey += 32.0f;
+			const float skinLblW = std::clamp(innerW * 0.34f, 80.0f, 120.0f);
+			Wui::Label(ctx, { innerX, ey + (rowH - theme.FontSizeSmall) * 0.5f },
+				Wui::Tr("panel.model.preview.skinning_mode", "Skinning"), theme.TextMuted, theme.FontSizeSmall);
+			const Wui::WuiRect segRect { innerX + skinLblW + gap, ey, std::max(80.0f, innerW - skinLblW - gap), rowH };
+			int skinModeIdx = (m_PreviewSkinningMode == 1) ? 1 : 0;
+			const std::vector<std::string> skinOpts = {
+				Wui::Tr("panel.model.preview.skin_lbs", "LBS"),
+				Wui::Tr("panel.model.preview.skin_dqs", "DQS")
+			};
+			if (Wui::Segmented(ctx, Wui::HashId("model.preview.skin.mode"), segRect, skinOpts, skinModeIdx, theme))
+				m_PreviewSkinningMode = static_cast<uint8_t>(skinModeIdx);
+			Wui::Tooltip(ctx, segRect, Wui::Tr("panel.model.preview.skin_mode.tip",
+				"Preview GPU skinning algorithm: LBS (Linear Blend) vs DQS (Dual Quaternion volume-preserving). Default: LBS."));
+			ey += rowH + gap;
 		}
 		if (shownMorphs > 0u)
 		{
 			const auto& names = m_Mesh->GetMorphTargetNames();
-			const float lw = std::min(120.0f, width * 0.4f);
-			const float sw = std::max(60.0f, width - lw - 28.0f);
+			const float lw = std::clamp(innerW * 0.36f, 80.0f, 128.0f);
+			const float sw = std::max(60.0f, innerW - lw - gap);
 			for (uint32_t mi = 0; mi < shownMorphs; ++mi)
 			{
-				Wui::Label(ctx, { x + 10.0f, ey + 3.0f }, mi < names.size() ? names[mi] : ("Morph " + std::to_string(mi)), theme.TextMuted, 12.0f);
+				const std::string mLbl = mi < names.size()
+					? names[mi]
+					: Wui::TrFormat("panel.model.preview.morph_slot", "Morph {idx}", { { "idx", std::to_string(mi) } });
+				Wui::Label(ctx, { innerX, ey + (rowH - theme.FontSizeSmall) * 0.5f },
+					Wui::EllipsizeMiddleToWidth(ctx, mLbl, lw, theme.FontSizeSmall), theme.TextMuted, theme.FontSizeSmall);
 				const std::string sid = "model.preview.morph." + std::to_string(mi);
-				Wui::DragBarFloat(ctx, Wui::HashId(sid.c_str()), { x + 14.0f + lw, ey, sw, 22.0f },
-					m_PreviewMorphWeights[mi], 0.0f, 1.0f, theme);
-				ey += 28.0f;
+				const Wui::WuiRect mr { innerX + lw + gap, ey, sw, rowH };
+				Wui::DragBarFloat(ctx, Wui::HashId(sid.c_str()), mr, m_PreviewMorphWeights[mi], 0.0f, 1.0f, theme);
+				Wui::Tooltip(ctx, mr, Wui::Tr("panel.model.preview.morph_weight.tip", "Live preview morph target blend weight [0..1] (does not modify the .wmodel asset)."));
+				ey += rowH + gap;
 			}
 		}
 		y += extCard.H + 12.0f;
 		return y - rect.Y;
 	}
 
-void ModelPreviewPanel::ApplySlotChange(size_t index, const std::string& newPath)
+	void ModelPreviewPanel::ApplySlotChange(size_t index, const std::string& newPath)
 	{
 		if (m_Mesh)
 			m_Mesh->SetMaterialSlot(index, newPath);
@@ -4828,7 +5123,7 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 			Wui::HighlightOutline(ctx, propCard, Alpha(theme.Accent, 0.45f), 4.0f, 1.0f);
 
 			float py = y + 8.0f;
-			Wui::Label(ctx, { x + 8.0f, py + 3.0f }, "Clip:", theme.TextMuted, theme.FontSizeCaption);
+			Wui::Label(ctx, { x + 8.0f, py + 3.0f }, Wui::Tr("panel.model.clips.clip_label", "Clip:"), theme.TextMuted, theme.FontSizeCaption);
 			const float nameFieldW = std::clamp(width * 0.32f, 100.0f, 180.0f);
 			const Wui::WuiId cNameId = Wui::HashId("model.active_clip.name");
 			Wui::TextFieldA11y ca11y;
@@ -4837,22 +5132,21 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 			if (ctx.Focus() == cNameId) ctx.SetTextInputActive(true);
 
 			float curPx = x + 40.0f + nameFieldW + 8.0f;
-			Wui::Label(ctx, { curPx, py + 3.0f }, "Duration:", theme.TextMuted, theme.FontSizeCaption);
+			Wui::Label(ctx, { curPx, py + 3.0f }, Wui::Tr("panel.model.clips.duration", "Duration:"), theme.TextMuted, theme.FontSizeCaption);
 			curPx += 56.0f;
 			const float durW = 68.0f;
 			Wui::DragFloat(ctx, Wui::HashId("model.active_clip.dur"), { curPx, py, durW, 22.0f }, anim.Duration, 0.05f, 0.1f, 300.0f, theme);
 			curPx += durW + 8.0f;
 
-			Wui::Checkbox(ctx, Wui::HashId("model.active_clip.loop"), { curPx, py + 2.0f, 65.0f, 18.0f }, "Loop", m_AnimLoop, theme);
+			Wui::Checkbox(ctx, Wui::HashId("model.active_clip.loop"), { curPx, py + 2.0f, 65.0f, 18.0f }, Wui::Tr("panel.model.anim.loop", "Loop"), m_AnimLoop, theme);
 
 			py += 28.0f;
 			size_t totalKeys = 0;
 			for (const auto& ch : anim.Channels) totalKeys += ch.Keys.size();
 			const int totalFrames = static_cast<int>(std::round(anim.Duration * 30.0f));
-			char statBuf[128];
-			std::snprintf(statBuf, sizeof(statBuf), "%d frames @ 30 FPS  |  %zu channels  |  %zu total keys",
-				totalFrames, anim.Channels.size(), totalKeys);
-			Wui::Label(ctx, { x + 8.0f, py + 2.0f }, statBuf, theme.TextMuted, theme.FontSizeCaption);
+			const std::string statText = Wui::TrFormat("panel.model.clips.stats", "{frames} frames @ 30 FPS  |  {channels} channels  |  {keys} keys",
+				{ { "frames", std::to_string(totalFrames) }, { "channels", std::to_string(anim.Channels.size()) }, { "keys", std::to_string(totalKeys) } });
+			Wui::Label(ctx, { x + 8.0f, py + 2.0f }, statText, theme.TextMuted, theme.FontSizeCaption);
 
 			y += propCardH + 10.0f;
 
@@ -4862,7 +5156,7 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 			Wui::HighlightOutline(ctx, poseCard, Alpha(theme.BorderStrong, 0.7f), 4.0f, 1.0f);
 
 			float cy = y + 8.0f;
-			Wui::Label(ctx, { x + 8.0f, cy }, "Bone Pose & Keyframes", theme.Accent, theme.FontSizeSmall);
+			Wui::Label(ctx, { x + 8.0f, cy }, Wui::Tr("panel.model.clips.bone_pose", "Bone Pose & Keyframes"), theme.Text, theme.FontSizeSmall);
 
 			std::vector<std::string> boneNames;
 			boneNames.reserve(m_Data.Nodes.size());
@@ -4901,12 +5195,12 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 			if (m_SelectedNode >= 0 && static_cast<size_t>(m_SelectedNode) < m_Data.Nodes.size())
 			{
 				Asset::WModelNode& snode = m_Data.Nodes[static_cast<size_t>(m_SelectedNode)];
-				const float labelW = 86.0f;
-				const float fieldW = width - labelW - 20.0f;
+				const float labelW = std::clamp(width * 0.30f, 90.0f, 120.0f);
+				const float fieldW = std::max(120.0f, width - labelW - 20.0f);
 				const float compW = (fieldW - 8.0f) / 3.0f;
 
 				// Translation
-				Wui::Label(ctx, { x + 8.0f, cy + 3.0f }, "Translation", theme.TextMuted, theme.FontSizeCaption);
+				Wui::LabelWithTerm(ctx, { x + 8.0f, cy + 3.0f }, Wui::Tr("panel.model.clips.translation", "Translation"), "", theme.TextMuted, theme.FontSizeCaption, theme, labelW - 12.0f);
 				if (Wui::DragFloat(ctx, Wui::HashId("model.cpose.tx"), { x + labelW, cy, compW, 20.0f }, snode.Translation.x, 0.01f, -100.0f, 100.0f, theme))
 					m_SelectedNodeTranslation.x = snode.Translation.x;
 				if (Wui::DragFloat(ctx, Wui::HashId("model.cpose.ty"), { x + labelW + compW + 4.0f, cy, compW, 20.0f }, snode.Translation.y, 0.01f, -100.0f, 100.0f, theme))
@@ -4916,7 +5210,7 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 				cy += 24.0f;
 
 				// Rotation
-				Wui::Label(ctx, { x + 8.0f, cy + 3.0f }, "Rotation (°)", theme.TextMuted, theme.FontSizeCaption);
+				Wui::LabelWithTerm(ctx, { x + 8.0f, cy + 3.0f }, Wui::Tr("panel.model.clips.rotation", "Rotation (°)"), "", theme.TextMuted, theme.FontSizeCaption, theme, labelW - 12.0f);
 				bool rch = false;
 				rch |= Wui::DragFloat(ctx, Wui::HashId("model.cpose.ry"), { x + labelW, cy, compW, 20.0f }, m_SelectedNodeRotationEuler.x, 0.5f, -360.0f, 360.0f, theme);
 				rch |= Wui::DragFloat(ctx, Wui::HashId("model.cpose.rp"), { x + labelW + compW + 4.0f, cy, compW, 20.0f }, m_SelectedNodeRotationEuler.y, 0.5f, -360.0f, 360.0f, theme);
@@ -4925,26 +5219,29 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 				cy += 24.0f;
 
 				// Scale
-				Wui::Label(ctx, { x + 8.0f, cy + 3.0f }, "Scale", theme.TextMuted, theme.FontSizeCaption);
+				Wui::LabelWithTerm(ctx, { x + 8.0f, cy + 3.0f }, Wui::Tr("panel.model.clips.scale", "Scale"), "", theme.TextMuted, theme.FontSizeCaption, theme, labelW - 12.0f);
 				Wui::DragFloat(ctx, Wui::HashId("model.cpose.sx"), { x + labelW, cy, compW, 20.0f }, snode.Scale.x, 0.01f, 0.001f, 100.0f, theme);
 				Wui::DragFloat(ctx, Wui::HashId("model.cpose.sy"), { x + labelW + compW + 4.0f, cy, compW, 20.0f }, snode.Scale.y, 0.01f, 0.001f, 100.0f, theme);
 				Wui::DragFloat(ctx, Wui::HashId("model.cpose.sz"), { x + labelW + (compW + 4.0f) * 2.0f, cy, compW, 20.0f }, snode.Scale.z, 0.01f, 0.001f, 100.0f, theme);
 				cy += 26.0f;
 
 				const float kbtnW = (width - 24.0f) / 3.0f;
-				if (Wui::Button(ctx, Wui::HashId("model.cpose.key_bone"), { x + 8.0f, cy, kbtnW, 22.0f }, "Key Bone (K)", theme))
+				if (Wui::Button(ctx, Wui::HashId("model.cpose.key_bone"), { x + 8.0f, cy, kbtnW, 22.0f },
+					Wui::Tr("panel.model.anim.key_selected", "Key Bone (K)"), theme))
 				{
 					RecordKeyframeForNode(static_cast<uint32_t>(m_SelectedNode), m_AnimTime);
 				}
-				Wui::Tooltip(ctx, { x + 8.0f, cy, kbtnW, 22.0f }, "Record keyframe for this bone at current timeline frame (K)");
+				Wui::Tooltip(ctx, { x + 8.0f, cy, kbtnW, 22.0f }, Wui::Tr("panel.model.anim.key_selected_tip", "Record keyframe for selected bone at current time (K)"));
 
-				if (Wui::Button(ctx, Wui::HashId("model.cpose.key_all"), { x + 8.0f + kbtnW + 4.0f, cy, kbtnW, 22.0f }, "Key All (Shift+K)", theme))
+				if (Wui::Button(ctx, Wui::HashId("model.cpose.key_all"), { x + 8.0f + kbtnW + 4.0f, cy, kbtnW, 22.0f },
+					Wui::Tr("panel.model.anim.key_all", "Key All (Shift+K)"), theme))
 				{
 					RecordKeyframeForAllNodes(m_AnimTime);
 				}
-				Wui::Tooltip(ctx, { x + 8.0f + kbtnW + 4.0f, cy, kbtnW, 22.0f }, "Record keyframe for all skeleton bones at current timeline frame (Shift+K)");
+				Wui::Tooltip(ctx, { x + 8.0f + kbtnW + 4.0f, cy, kbtnW, 22.0f }, Wui::Tr("panel.model.anim.key_all_tip", "Record keyframe for all skeleton nodes at current time (Shift+K)"));
 
-				if (Wui::Button(ctx, Wui::HashId("model.cpose.reset_bind"), { x + 8.0f + (kbtnW + 4.0f) * 2.0f, cy, kbtnW, 22.0f }, "Reset Pose", theme))
+				if (Wui::Button(ctx, Wui::HashId("model.cpose.reset_bind"), { x + 8.0f + (kbtnW + 4.0f) * 2.0f, cy, kbtnW, 22.0f },
+					Wui::Tr("panel.model.clips.reset_pose", "Reset Pose"), theme))
 				{
 					if (!m_Data.Skins.empty())
 					{
@@ -4968,7 +5265,7 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 			y += poseCardH + 10.0f;
 
 			Wui::SectionHeader(ctx, { x, y, width, 20.0f },
-				"Animated Channels (" + std::to_string(anim.Channels.size()) + ")", theme.Accent, theme);
+				Wui::TrFormat("panel.model.clips.channels_header", "Animated Channels ({count})", { { "count", std::to_string(anim.Channels.size()) } }), theme.Text, theme);
 			y += 24.0f;
 
 			for (size_t ci = 0; ci < anim.Channels.size(); ++ci)
@@ -4984,12 +5281,11 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 
 				Wui::Label(ctx, { x + 8.0f, y + 4.0f }, bname, isSelectedBone ? theme.Accent : theme.TextBright, theme.FontSizeCaption);
 
-				char kcountBuf[64];
-				std::snprintf(kcountBuf, sizeof(kcountBuf), "%zu keys", ch.Keys.size());
-				Wui::Label(ctx, { x + width - 110.0f, y + 4.0f }, kcountBuf, theme.TextMuted, theme.FontSizeCaption);
+				const std::string kcountText = Wui::TrFormat("panel.model.clips.key_count", "{count} keys", { { "count", std::to_string(ch.Keys.size()) } });
+				Wui::Label(ctx, { x + width - 116.0f, y + 4.0f }, kcountText, theme.TextMuted, theme.FontSizeCaption);
 
 				if (Wui::Button(ctx, Wui::HashId(("model.ch.select." + std::to_string(ci)).c_str()),
-					{ x + width - 44.0f, y + 2.0f, 38.0f, 20.0f }, "Edit", theme))
+					{ x + width - 50.0f, y + 2.0f, 44.0f, 20.0f }, Wui::Tr("panel.model.clips.edit", "Edit"), theme))
 				{
 					m_SelectedNode = static_cast<int>(ch.TargetNode);
 					if (m_SelectedNode < static_cast<int>(m_Data.Nodes.size()))
@@ -5009,7 +5305,7 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 		{
 			y += 10.0f;
 			Wui::SectionHeader(ctx, { x, y, width, 20.0f },
-				"Other Clips (" + std::to_string(m_Data.Animations.size()) + ")", theme.TextMuted, theme);
+				Wui::TrFormat("panel.model.clips.other_header", "Other Clips ({count})", { { "count", std::to_string(m_Data.Animations.size()) } }), theme.TextMuted, theme);
 			y += 24.0f;
 
 			for (size_t index = 0; index < m_Data.Animations.size(); ++index)
@@ -5028,7 +5324,7 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 				Wui::Label(ctx, { x + width - 130.0f, y + 8.0f }, durBuf, theme.TextMuted, theme.FontSizeCaption);
 
 				if (Wui::Button(ctx, Wui::HashId(("model.oclip.switch." + std::to_string(index)).c_str()),
-					{ x + width - 70.0f, y + 5.0f, 60.0f, 22.0f }, "Switch", theme))
+					{ x + width - 70.0f, y + 5.0f, 60.0f, 22.0f }, Wui::Tr("panel.model.clips.switch", "Switch"), theme))
 				{
 					m_AnimClipIndex = static_cast<int>(index);
 					m_AnimTime = 0.0f;
@@ -5051,45 +5347,63 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 	{
 		const float pad = theme.Pad;
 		const float gap = theme.PadSmall;
-		const float rowH = 22.0f;
+		const float rowH = theme.ControlHeight;
 		const float duration = (m_AnimClipIndex >= 0 && static_cast<size_t>(m_AnimClipIndex) < m_Data.Animations.size())
 			? std::max(0.05f, m_Data.Animations[static_cast<size_t>(m_AnimClipIndex)].Duration) : 1.0f;
 
+		const std::string hdr = Wui::TrFormat("panel.model.clip_meta.header", "Notify States ({notifies}) & Sync Markers ({markers})",
+			{ { "notifies", std::to_string(m_EditingNotifyStates.size()) }, { "markers", std::to_string(m_EditingSyncMarkers.size()) } });
+		Wui::SectionHeader(ctx, { x, y, width, 20.0f }, hdr, theme.Text, theme);
+		y += 24.0f;
+
+		const float exactH = pad * 2.0f
+			+ (rowH + gap)
+			+ (rowH + gap)
+			+ static_cast<float>(m_EditingNotifyStates.size()) * ((rowH + gap) * 2.0f + gap)
+			+ (rowH + gap)
+			+ static_cast<float>(m_EditingSyncMarkers.size()) * (rowH + gap);
+
 		const float cardStart = y;
-		const float approxH = 128.0f + static_cast<float>(m_EditingNotifyStates.size()) * 54.0f
-			+ static_cast<float>(m_EditingSyncMarkers.size()) * 28.0f;
-		Wui::PanelBackground(ctx, { x, cardStart, width, approxH }, theme.CardBg, 4.0f);
-		Wui::HighlightOutline(ctx, { x, cardStart, width, approxH }, Alpha(theme.Border, 0.7f), 4.0f, 1.0f);
+		Wui::PanelBackground(ctx, { x, cardStart, width, exactH }, theme.CardBg, theme.Radius);
+		Wui::HighlightOutline(ctx, { x, cardStart, width, exactH }, theme.Border, theme.Radius, 1.0f);
 
 		float cy = cardStart + pad;
 		const float ix = x + pad;
 		const float iw = std::max(120.0f, width - pad * 2.0f);
 
-		char hdr[128] = {};
-		std::snprintf(hdr, sizeof(hdr), "Notify States (%zu) & Sync Markers (%zu)",
-			m_EditingNotifyStates.size(), m_EditingSyncMarkers.size());
-		Wui::Label(ctx, { ix, cy + 3.0f }, hdr, theme.Accent, theme.FontSizeSmall);
-
-		const float saveW = 104.0f;
+		const std::string saveLbl = m_ClipMetaDirty
+			? Wui::Tr("panel.model.clip_meta.save_dirty", "Save .wclip •")
+			: Wui::Tr("panel.model.clip_meta.save", "Save .wclip");
+		const float saveW = std::max(96.0f, std::ceil((ctx.MeasureTextWidth(saveLbl, theme.FontSizeSmall) + 20.0f) / 4.0f) * 4.0f);
+		Wui::Label(ctx, { ix, cy + (rowH - theme.FontSizeSmall) * 0.5f },
+			Wui::EllipsizeMiddleToWidth(ctx, Wui::Tr("panel.model.clip_meta.notifies_sub", "Timed Notify Windows"), std::max(60.0f, iw - saveW - gap), theme.FontSizeSmall),
+			theme.TextMuted, theme.FontSizeSmall);
 		const Wui::WuiRect saveRect { ix + iw - saveW, cy, saveW, rowH };
-		if (Wui::ButtonEx(ctx, Wui::HashId("model.clip.save_meta"), saveRect,
-			m_ClipMetaDirty ? "Save .wclip*" : "Save .wclip", theme, m_IsWClipMode, m_ClipMetaDirty,
-			m_IsWClipMode ? "Persist NotifyStates & SyncMarkers to this .wclip asset and hot-reload runtime caches."
-				: "Export this embedded clip to a standalone .wclip first to save NotifyStates & SyncMarkers."))
+		if (Wui::ButtonEx(ctx, Wui::HashId("model.clip.save_meta"), saveRect, saveLbl, theme, m_IsWClipMode, m_IsWClipMode && m_ClipMetaDirty,
+			m_IsWClipMode ? Wui::Tr("panel.model.clip_meta.save.tip", "Persist NotifyStates and SyncMarkers to this .wclip asset and hot-reload runtime caches.")
+				: Wui::Tr("panel.model.clip_meta.save.disabled", "Export this embedded clip to a standalone .wclip first to persist NotifyStates and SyncMarkers.")))
 		{
 			SaveCurrentClipToFile();
 			m_ClipMetaDirty = false;
 			AnimationSystem::ClearCache();
 			AnimGraphSystem::ClearCache();
-			host.Notify("Saved clip notifies/markers: " + m_LogicalPath);
+			host.Notify(Wui::TrFormat("panel.model.clip_meta.saved_notify", "Saved clip notifies & markers: {path}", { { "path", m_LogicalPath } }));
 		}
 		cy += rowH + gap;
 
-		const float addBtnW = 124.0f;
-		const float halfInp = std::max(40.0f, (iw - addBtnW - gap * 2.0f) * 0.5f);
-		Wui::TextField(ctx, Wui::HashId("model.clip.new_ns_name"), { ix, cy, halfInp, rowH }, m_NewNotifyName, theme);
-		Wui::TextField(ctx, Wui::HashId("model.clip.new_ns_payload"), { ix + halfInp + gap, cy, halfInp, rowH }, m_NewNotifyPayload, theme);
-		if (Wui::Button(ctx, Wui::HashId("model.clip.add_ns"), { ix + iw - addBtnW, cy, addBtnW, rowH }, "+ Notify @ T", theme))
+		const std::string addNsLbl = Wui::Tr("panel.model.clip_meta.add_notify", "+ Notify @ T");
+		const float addBtnW = std::max(96.0f, std::ceil((ctx.MeasureTextWidth(addNsLbl, theme.FontSizeSmall) + 18.0f) / 4.0f) * 4.0f);
+		const float halfInp = std::max(44.0f, (iw - addBtnW - gap * 2.0f) * 0.5f);
+		Wui::TextFieldA11y nsNameA11y { Wui::Tr("panel.model.clip_meta.notify_name", "Notify Name"), Wui::Tr("panel.model.clip_meta.notify_name", "Notify Name") };
+		Wui::TextFieldA11y nsPayA11y { Wui::Tr("panel.model.clip_meta.notify_payload", "Payload"), Wui::Tr("panel.model.clip_meta.notify_payload", "Payload") };
+		const Wui::WuiId newNsNameId = Wui::HashId("model.clip.new_ns_name");
+		const Wui::WuiId newNsPayId = Wui::HashId("model.clip.new_ns_payload");
+		Wui::TextField(ctx, newNsNameId, { ix, cy, halfInp, rowH }, m_NewNotifyName, theme, nullptr, &nsNameA11y);
+		if (ctx.Focus() == newNsNameId) ctx.SetTextInputActive(true);
+		Wui::TextField(ctx, newNsPayId, { ix + halfInp + gap, cy, halfInp, rowH }, m_NewNotifyPayload, theme, nullptr, &nsPayA11y);
+		if (ctx.Focus() == newNsPayId) ctx.SetTextInputActive(true);
+		if (Wui::ButtonEx(ctx, Wui::HashId("model.clip.add_ns"), { ix + iw - addBtnW, cy, addBtnW, rowH }, addNsLbl, theme, true, false,
+			Wui::Tr("panel.model.clip_meta.add_notify.tip", "Add a timed AnimationNotifyState window starting at the current preview playhead.")))
 		{
 			Asset::AnimationNotifyState ns;
 			ns.NameStr = m_NewNotifyName.empty() ? "NotifyState" : m_NewNotifyName;
@@ -5100,46 +5414,60 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 			m_EditingNotifyStates.push_back(std::move(ns));
 			m_ClipMetaDirty = true;
 		}
-		Wui::Tooltip(ctx, { ix + iw - addBtnW, cy, addBtnW, rowH }, "Add a timed AnimationNotifyState window starting at the current preview playhead.");
 		cy += rowH + gap;
 
 		for (size_t i = 0; i < m_EditingNotifyStates.size(); ++i)
 		{
 			auto& ns = m_EditingNotifyStates[i];
-			const float delW = 34.0f;
-			const float nameW = std::max(60.0f, (iw - delW - gap * 2.0f) * 0.5f);
-			if (Wui::TextField(ctx, Wui::HashId(("model.clip.ns.name." + std::to_string(i)).c_str()), { ix, cy, nameW, rowH }, ns.NameStr, theme))
+			const float delW = rowH;
+			const float nameW = std::max(56.0f, (iw - delW - gap * 2.0f) * 0.5f);
+			const Wui::WuiId nId = Wui::HashId(("model.clip.ns.name." + std::to_string(i)).c_str());
+			const Wui::WuiId pId = Wui::HashId(("model.clip.ns.pay." + std::to_string(i)).c_str());
+			if (Wui::TextField(ctx, nId, { ix, cy, nameW, rowH }, ns.NameStr, theme))
 			{
 				ns.Name = StringPool::Get().InternName(ns.NameStr);
 				m_ClipMetaDirty = true;
 			}
-			if (Wui::TextField(ctx, Wui::HashId(("model.clip.ns.pay." + std::to_string(i)).c_str()), { ix + nameW + gap, cy, nameW, rowH }, ns.Payload, theme))
+			if (ctx.Focus() == nId) ctx.SetTextInputActive(true);
+			if (Wui::TextField(ctx, pId, { ix + nameW + gap, cy, nameW, rowH }, ns.Payload, theme))
 				m_ClipMetaDirty = true;
-			if (Wui::Button(ctx, Wui::HashId(("model.clip.ns.del." + std::to_string(i)).c_str()), { ix + iw - delW, cy, delW, rowH }, "X", theme))
+			if (ctx.Focus() == pId) ctx.SetTextInputActive(true);
+			if (Wui::ActionButton(ctx, Wui::HashId(("model.clip.ns.del." + std::to_string(i)).c_str()), { ix + iw - delW, cy, delW, rowH },
+				"×", theme, true, Wui::Tr("panel.model.clip_meta.del_notify.tip", "Remove this NotifyState window."), true))
 			{
 				m_EditingNotifyStates.erase(m_EditingNotifyStates.begin() + static_cast<std::ptrdiff_t>(i));
 				m_ClipMetaDirty = true;
 				break;
 			}
-			cy += rowH + 2.0f;
+			cy += rowH + gap;
 
-			const float tW = std::max(54.0f, (iw - 76.0f - gap * 2.0f) * 0.5f);
-			Wui::Label(ctx, { ix, cy + 3.0f }, "Start:", theme.TextMuted, theme.FontSizeCaption);
-			if (Wui::DragFloat(ctx, Wui::HashId(("model.clip.ns.st." + std::to_string(i)).c_str()), { ix + 38.0f, cy, tW, rowH }, ns.StartTime, 0.01f, 0.0f, duration, theme))
+			const std::string stLbl = Wui::Tr("panel.model.clip_meta.start", "Start (s)");
+			const std::string etLbl = Wui::Tr("panel.model.clip_meta.end", "End (s)");
+			const float stLblW = ctx.MeasureTextWidth(stLbl, theme.FontSizeCaption) + 6.0f;
+			const float etLblW = ctx.MeasureTextWidth(etLbl, theme.FontSizeCaption) + 6.0f;
+			const float tW = std::max(48.0f, (iw - stLblW - etLblW - gap * 2.0f) * 0.5f);
+			Wui::Label(ctx, { ix, cy + (rowH - theme.FontSizeCaption) * 0.5f }, stLbl, theme.TextMuted, theme.FontSizeCaption);
+			if (Wui::DragFloat(ctx, Wui::HashId(("model.clip.ns.st." + std::to_string(i)).c_str()), { ix + stLblW, cy, tW, rowH }, ns.StartTime, 0.01f, 0.0f, duration, theme))
 			{
 				ns.EndTime = std::max(ns.EndTime, ns.StartTime);
 				m_ClipMetaDirty = true;
 			}
-			Wui::Label(ctx, { ix + 44.0f + tW, cy + 3.0f }, "End:", theme.TextMuted, theme.FontSizeCaption);
-			if (Wui::DragFloat(ctx, Wui::HashId(("model.clip.ns.et." + std::to_string(i)).c_str()), { ix + 74.0f + tW, cy, tW, rowH }, ns.EndTime, 0.01f, ns.StartTime, duration, theme))
+			const float etX = ix + stLblW + tW + gap * 2.0f;
+			Wui::Label(ctx, { etX, cy + (rowH - theme.FontSizeCaption) * 0.5f }, etLbl, theme.TextMuted, theme.FontSizeCaption);
+			if (Wui::DragFloat(ctx, Wui::HashId(("model.clip.ns.et." + std::to_string(i)).c_str()), { etX + etLblW, cy, tW, rowH }, ns.EndTime, 0.01f, ns.StartTime, duration, theme))
 				m_ClipMetaDirty = true;
-			cy += rowH + gap;
+			cy += rowH + gap * 2.0f;
 		}
 
-		const float mkBtnW = 124.0f;
+		const std::string addMkLbl = Wui::Tr("panel.model.clip_meta.add_marker", "+ Marker @ T");
+		const float mkBtnW = std::max(96.0f, std::ceil((ctx.MeasureTextWidth(addMkLbl, theme.FontSizeSmall) + 18.0f) / 4.0f) * 4.0f);
 		const float mkInpW = std::max(60.0f, iw - mkBtnW - gap);
-		Wui::TextField(ctx, Wui::HashId("model.clip.new_mk_name"), { ix, cy, mkInpW, rowH }, m_NewMarkerName, theme);
-		if (Wui::Button(ctx, Wui::HashId("model.clip.add_mk"), { ix + iw - mkBtnW, cy, mkBtnW, rowH }, "+ Marker @ T", theme))
+		Wui::TextFieldA11y mkA11y { Wui::Tr("panel.model.clip_meta.marker_name", "Sync Marker Name"), Wui::Tr("panel.model.clip_meta.marker_name", "Sync Marker Name") };
+		const Wui::WuiId newMkId = Wui::HashId("model.clip.new_mk_name");
+		Wui::TextField(ctx, newMkId, { ix, cy, mkInpW, rowH }, m_NewMarkerName, theme, nullptr, &mkA11y);
+		if (ctx.Focus() == newMkId) ctx.SetTextInputActive(true);
+		if (Wui::ButtonEx(ctx, Wui::HashId("model.clip.add_mk"), { ix + iw - mkBtnW, cy, mkBtnW, rowH }, addMkLbl, theme, true, false,
+			Wui::Tr("panel.model.clip_meta.add_marker.tip", "Add a SyncGroup phase marker (e.g. FootL / FootR) at the current preview playhead.")))
 		{
 			Asset::AnimationSyncMarker mk;
 			mk.NameStr = m_NewMarkerName.empty() ? "FootL" : m_NewMarkerName;
@@ -5148,23 +5476,25 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 			m_EditingSyncMarkers.push_back(std::move(mk));
 			m_ClipMetaDirty = true;
 		}
-		Wui::Tooltip(ctx, { ix + iw - mkBtnW, cy, mkBtnW, rowH }, "Add a SyncGroup phase marker (e.g. FootL / FootR) at the current playhead.");
 		cy += rowH + gap;
 
 		for (size_t i = 0; i < m_EditingSyncMarkers.size(); ++i)
 		{
 			auto& mk = m_EditingSyncMarkers[i];
-			const float delW = 34.0f;
+			const float delW = rowH;
 			const float tW = 72.0f;
 			const float nameW = std::max(60.0f, iw - delW - tW - gap * 2.0f);
-			if (Wui::TextField(ctx, Wui::HashId(("model.clip.mk.name." + std::to_string(i)).c_str()), { ix, cy, nameW, rowH }, mk.NameStr, theme))
+			const Wui::WuiId mId = Wui::HashId(("model.clip.mk.name." + std::to_string(i)).c_str());
+			if (Wui::TextField(ctx, mId, { ix, cy, nameW, rowH }, mk.NameStr, theme))
 			{
 				mk.Name = StringPool::Get().InternName(mk.NameStr);
 				m_ClipMetaDirty = true;
 			}
+			if (ctx.Focus() == mId) ctx.SetTextInputActive(true);
 			if (Wui::DragFloat(ctx, Wui::HashId(("model.clip.mk.t." + std::to_string(i)).c_str()), { ix + nameW + gap, cy, tW, rowH }, mk.Time, 0.01f, 0.0f, duration, theme))
 				m_ClipMetaDirty = true;
-			if (Wui::Button(ctx, Wui::HashId(("model.clip.mk.del." + std::to_string(i)).c_str()), { ix + iw - delW, cy, delW, rowH }, "X", theme))
+			if (Wui::ActionButton(ctx, Wui::HashId(("model.clip.mk.del." + std::to_string(i)).c_str()), { ix + iw - delW, cy, delW, rowH },
+				"×", theme, true, Wui::Tr("panel.model.clip_meta.del_marker.tip", "Remove this SyncMarker."), true))
 			{
 				m_EditingSyncMarkers.erase(m_EditingSyncMarkers.begin() + static_cast<std::ptrdiff_t>(i));
 				m_ClipMetaDirty = true;
@@ -5173,34 +5503,47 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 			cy += rowH + gap;
 		}
 
-		y = std::max(cardStart + approxH, cy + pad);
+		y = std::max(cardStart + exactH, cy + pad);
 	}
 
 	void ModelPreviewPanel::DrawSkeletonRetargetCard(Wui::WuiContext& ctx, float x, float& y, float width, PanelHost& host, const Wui::WuiTheme& theme)
 	{
 		const float pad = theme.Pad;
 		const float gap = theme.PadSmall;
-		const float rowH = 22.0f;
+		const float rowH = theme.ControlHeight;
 		const size_t shownPairs = m_RetargetMapComputed ? std::min<size_t>(m_RetargetMap.Mappings.size(), 8u) : 0u;
-		const float cardH = 124.0f + static_cast<float>(shownPairs) * 16.0f + (m_LastRetargetedClipPath.empty() ? 0.0f : 28.0f);
+
+		Wui::SectionHeader(ctx, { x, y, width, 20.0f },
+			Wui::Tr("panel.model.retarget.title", "Skeleton Retargeting"), theme.Text, theme);
+		y += 24.0f;
+
+		const float cardH = pad * 2.0f
+			+ (rowH + gap) * 2.0f
+			+ (m_RetargetStatus.empty() ? 0.0f : 20.0f)
+			+ static_cast<float>(shownPairs) * 16.0f
+			+ (m_LastRetargetedClipPath.empty() ? 0.0f : (rowH + gap));
+
 		const float cardStart = y;
-		Wui::PanelBackground(ctx, { x, cardStart, width, cardH }, theme.CardBg, 4.0f);
-		Wui::HighlightOutline(ctx, { x, cardStart, width, cardH }, Alpha(theme.Accent, 0.55f), 4.0f, 1.0f);
+		Wui::PanelBackground(ctx, { x, cardStart, width, cardH }, theme.CardBg, theme.Radius);
+		Wui::HighlightOutline(ctx, { x, cardStart, width, cardH }, theme.Border, theme.Radius, 1.0f);
 
 		float cy = cardStart + pad;
 		const float ix = x + pad;
 		const float iw = std::max(120.0f, width - pad * 2.0f);
 
-		Wui::Label(ctx, { ix, cy + 2.0f }, "SKELETON RETARGETING (HUMANOID AUTO-MAP)", theme.Accent, theme.FontSizeSmall);
-		cy += 20.0f;
-
-		const float pickW = 72.0f;
+		const std::string pickLbl = Wui::Tr("panel.model.retarget.pick", "Pick…");
+		const float pickW = std::max(64.0f, std::ceil((ctx.MeasureTextWidth(pickLbl, theme.FontSizeSmall) + 20.0f) / 4.0f) * 4.0f);
 		const float pathW = std::max(80.0f, iw - pickW - gap);
-		Wui::TextField(ctx, Wui::HashId("model.retarget.target_skel"), { ix, cy, pathW, rowH }, m_RetargetTargetSkelPath, theme);
-		Wui::Tooltip(ctx, { ix, cy, pathW, rowH }, "Target .wskeleton logical path (e.g. engine/models/characters/mannequin.wskeleton).");
-		if (Wui::Button(ctx, Wui::HashId("model.retarget.pick_skel"), { ix + pathW + gap, cy, pickW, rowH }, "Pick…", theme))
+		const Wui::WuiId skelFieldId = Wui::HashId("model.retarget.target_skel");
+		Wui::TextFieldA11y skelA11y { Wui::Tr("panel.model.retarget.target_skel.label", "Target Skeleton (.wskeleton)"), Wui::Tr("panel.model.retarget.target_skel.label", "Target Skeleton (.wskeleton)") };
+		Wui::TextField(ctx, skelFieldId, { ix, cy, pathW, rowH }, m_RetargetTargetSkelPath, theme, nullptr, &skelA11y);
+		if (ctx.Focus() == skelFieldId) ctx.SetTextInputActive(true);
+		Wui::Tooltip(ctx, { ix, cy, pathW, rowH }, Wui::Tr("panel.model.retarget.target_skel.tip", "Target .wskeleton logical path (e.g. engine/models/characters/mannequin.wskeleton)."));
+
+		if (Wui::ButtonEx(ctx, Wui::HashId("model.retarget.pick_skel"), { ix + pathW + gap, cy, pickW, rowH }, pickLbl, theme, true, false,
+			Wui::Tr("panel.model.retarget.pick.tip", "Open Asset Picker to choose the target .wskeleton asset.")))
 		{
-			host.OpenAssetPicker("Select Target Skeleton (.wskeleton)", AssetCategory::Unknown,
+			host.OpenAssetPicker(Wui::Tr("panel.model.retarget.picker_title", "Select Target Skeleton (.wskeleton)"), AssetCategory::Unknown,
 				[this](const std::string& picked)
 				{
 					if (!picked.empty())
@@ -5231,23 +5574,25 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 				if (!outSkel.Bones.empty())
 					return true;
 			}
-			outErr = "Could not extract source skeleton.";
+			outErr = Wui::Tr("panel.model.retarget.err_no_source", "Could not extract source skeleton.");
 			return false;
 		};
 
 		const float halfW = std::max(60.0f, (iw - gap) * 0.5f);
-		if (Wui::Button(ctx, Wui::HashId("model.retarget.automap"), { ix, cy, halfW, rowH }, "Auto-Map Bones", theme))
+		if (Wui::ButtonEx(ctx, Wui::HashId("model.retarget.automap"), { ix, cy, halfW, rowH },
+			Wui::Tr("panel.model.retarget.automap", "Auto-Map Bones"), theme, true, false,
+			Wui::Tr("panel.model.retarget.automap.tip", "Build an automatic humanoid bone mapping between the current skeleton and the target .wskeleton.")))
 		{
 			Asset::WSkeletonData srcSkel, dstSkel;
 			std::string err;
 			if (!resolveSourceSkeleton(srcSkel, err))
 			{
-				m_RetargetStatus = "Auto-Map failed: " + err;
+				m_RetargetStatus = Wui::TrFormat("panel.model.retarget.status.automap_failed", "Auto-Map failed: {error}", { { "error", err } });
 				m_RetargetStatusError = true;
 			}
 			else if (!Asset::WSkeletonIO::ReadFile(m_RetargetTargetSkelPath, dstSkel, &err))
 			{
-				m_RetargetStatus = "Target skeleton read failed: " + err;
+				m_RetargetStatus = Wui::TrFormat("panel.model.retarget.status.target_read_failed", "Target skeleton read failed: {error}", { { "error", err } });
 				m_RetargetStatusError = true;
 			}
 			else
@@ -5255,26 +5600,25 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 				m_RetargetMap = SkeletonRetargeter::BuildAutoHumanoidMap(srcSkel, dstSkel);
 				m_RetargetMapComputed = true;
 				const float cov = dstSkel.Bones.empty() ? 0.0f : (100.0f * static_cast<float>(m_RetargetMap.Mappings.size()) / static_cast<float>(dstSkel.Bones.size()));
-				char buf[160] = {};
-				std::snprintf(buf, sizeof(buf), "Mapped %zu / %zu bones (%.0f%% coverage)",
-					m_RetargetMap.Mappings.size(), dstSkel.Bones.size(), cov);
-				m_RetargetStatus = buf;
+				char covBuf[32] = {};
+				std::snprintf(covBuf, sizeof(covBuf), "%.0f", cov);
+				m_RetargetStatus = Wui::TrFormat("panel.model.retarget.status.mapped", "Mapped {mapped} / {total} bones ({pct}% coverage)",
+					{ { "mapped", std::to_string(m_RetargetMap.Mappings.size()) }, { "total", std::to_string(dstSkel.Bones.size()) }, { "pct", covBuf } });
 				m_RetargetStatusError = m_RetargetMap.Mappings.empty();
 			}
 		}
-		Wui::Tooltip(ctx, { ix, cy, halfW, rowH }, "Run SkeletonRetargeter::BuildAutoHumanoidMap between current skeleton and target .wskeleton.");
 
 		const bool hasClip = (m_AnimClipIndex >= 0 && static_cast<size_t>(m_AnimClipIndex) < m_Data.Animations.size());
 		if (Wui::ButtonEx(ctx, Wui::HashId("model.retarget.export"), { ix + halfW + gap, cy, halfW, rowH },
-			"Retarget & Save .wclip", theme, hasClip, false,
-			hasClip ? "Retarget active animation clip onto target skeleton and write a new .wclip asset."
-				: "Select an animation clip (or open a .wclip) to retarget."))
+			Wui::Tr("panel.model.retarget.export", "Retarget & Save .wclip"), theme, hasClip, false,
+			hasClip ? Wui::Tr("panel.model.retarget.export.tip", "Retarget the active animation clip onto the target skeleton and write a new .wclip asset.")
+				: Wui::Tr("panel.model.retarget.export.disabled", "Select an animation clip (or open a .wclip) first to retarget.")))
 		{
 			Asset::WSkeletonData srcSkel, dstSkel;
 			std::string err;
 			if (!resolveSourceSkeleton(srcSkel, err) || !Asset::WSkeletonIO::ReadFile(m_RetargetTargetSkelPath, dstSkel, &err))
 			{
-				m_RetargetStatus = "Retarget failed: " + err;
+				m_RetargetStatus = Wui::TrFormat("panel.model.retarget.status.retarget_failed", "Retarget failed: {error}", { { "error", err } });
 				m_RetargetStatusError = true;
 			}
 			else
@@ -5304,7 +5648,7 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 				Asset::WAnimationClipData outClip;
 				if (!gotSrcClip || !SkeletonRetargeter::RetargetClip(srcClip, srcSkel, dstSkel, m_RetargetMap, outClip))
 				{
-					m_RetargetStatus = "RetargetClip failed (check bone mapping).";
+					m_RetargetStatus = Wui::Tr("panel.model.retarget.status.clip_failed", "Retarget failed (check bone mapping).");
 					m_RetargetStatusError = true;
 				}
 				else
@@ -5322,13 +5666,13 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 						const std::string rel = std::filesystem::relative(outPath, World::Paths::AssetRoot(), ec).generic_string();
 						m_LastRetargetedClipPath = rel.empty() ? outPath.generic_string() : rel;
 						host.RefreshAssetCatalog(m_LastRetargetedClipPath);
-						m_RetargetStatus = "Saved retargeted clip: " + m_LastRetargetedClipPath;
+						m_RetargetStatus = Wui::TrFormat("panel.model.retarget.status.saved", "Saved retargeted clip: {path}", { { "path", m_LastRetargetedClipPath } });
 						m_RetargetStatusError = false;
 						host.Notify(m_RetargetStatus);
 					}
 					else
 					{
-						m_RetargetStatus = "Write failed: " + err;
+						m_RetargetStatus = Wui::TrFormat("panel.model.retarget.status.write_failed", "Write failed: {error}", { { "error", err } });
 						m_RetargetStatusError = true;
 					}
 				}
@@ -5338,8 +5682,10 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 
 		if (!m_RetargetStatus.empty())
 		{
-			Wui::Label(ctx, { ix, cy + 2.0f }, m_RetargetStatus, m_RetargetStatusError ? theme.Danger : theme.Success, theme.FontSizeCaption);
-			cy += 18.0f;
+			Wui::Label(ctx, { ix, cy + 2.0f },
+				Wui::EllipsizeMiddleToWidth(ctx, m_RetargetStatus, iw, theme.FontSizeCaption),
+				m_RetargetStatusError ? theme.Danger : theme.Success, theme.FontSizeCaption);
+			cy += 20.0f;
 		}
 		if (m_RetargetMapComputed && shownPairs > 0u)
 		{
@@ -5347,16 +5693,17 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 			for (const auto& m : m_RetargetMap.Mappings)
 			{
 				if (drawn >= shownPairs) break;
-				char pairBuf[160] = {};
-				std::snprintf(pairBuf, sizeof(pairBuf), "  %s -> %s", m.SourceBoneName.c_str(), m.TargetBoneName.c_str());
-				Wui::Label(ctx, { ix, cy }, pairBuf, theme.TextMuted, theme.FontSizeCaption);
+				const std::string pairStr = "  " + m.SourceBoneName + " -> " + m.TargetBoneName;
+				Wui::Label(ctx, { ix, cy }, Wui::EllipsizeMiddleToWidth(ctx, pairStr, iw, theme.FontSizeCaption), theme.TextMuted, theme.FontSizeCaption);
 				cy += 16.0f;
 				++drawn;
 			}
 		}
 		if (!m_LastRetargetedClipPath.empty())
 		{
-			if (Wui::Button(ctx, Wui::HashId("model.retarget.open_out"), { ix, cy, iw, rowH }, "Open Retargeted Clip", theme))
+			if (Wui::ButtonEx(ctx, Wui::HashId("model.retarget.open_out"), { ix, cy, iw, rowH },
+				Wui::Tr("panel.model.retarget.open_out", "Open Retargeted Clip"), theme, true, false,
+				Wui::Tr("panel.model.retarget.open_out.tip", "Open the exported retargeted .wclip asset in Model Preview.")))
 				host.OpenModelPreview(m_LastRetargetedClipPath);
 			cy += rowH + gap;
 		}

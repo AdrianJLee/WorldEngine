@@ -516,6 +516,46 @@ namespace World
 		const Wui::WuiRect content { area.X, tabTop + tabH, area.W, std::max(0.0f, area.H - tabH) };
 		if (!m_Panels.empty() && m_Callbacks.Content)
 			m_Callbacks.Content(ctx, content, ActivePanel());
+
+		if (m_Window && !m_Window->IsMaximized())
+		{
+			const float gripSize = 14.0f;
+			const Wui::WuiRect grip { area.X + area.W - gripSize, area.Y + area.H - gripSize, gripSize, gripSize };
+			const bool gripHovered = ctx.IsHovered(grip);
+			if (gripHovered || m_CornerResizing)
+			{
+				ctx.SetCursor(Wui::WuiCursor::ResizeNWSE);
+				ctx.Commands().push_back({ Wui::WuiDrawKind::Rect, grip, theme.ButtonHover, 2.0f });
+			}
+			const Wui::WuiColor gripCol = (gripHovered || m_CornerResizing) ? theme.Text : theme.BorderStrong;
+			Wui::LineSegment(ctx, { grip.X + 9.0f, grip.Y + 12.0f }, { grip.X + 12.0f, grip.Y + 9.0f }, gripCol, 1.2f);
+			Wui::LineSegment(ctx, { grip.X + 5.0f, grip.Y + 12.0f }, { grip.X + 12.0f, grip.Y + 5.0f }, gripCol, 1.2f);
+			Wui::LineSegment(ctx, { grip.X + 1.0f, grip.Y + 12.0f }, { grip.X + 12.0f, grip.Y + 1.0f }, gripCol, 1.2f);
+
+			if (ctx.Input().MouseClicked[0] && gripHovered)
+			{
+				m_CornerResizing = true;
+				POINT global { 0, 0 };
+				GetCursorPos(&global);
+				m_CornerResizeStartMouse = { static_cast<float>(global.x), static_cast<float>(global.y) };
+				m_CornerResizeStartSize = { static_cast<float>(m_Window->GetWidth()), static_cast<float>(m_Window->GetHeight()) };
+			}
+			if (m_CornerResizing && (GetAsyncKeyState(VK_LBUTTON) & 0x8000))
+			{
+				POINT global { 0, 0 };
+				GetCursorPos(&global);
+				const glm::vec2 curMouse { static_cast<float>(global.x), static_cast<float>(global.y) };
+				const glm::vec2 delta = curMouse - m_CornerResizeStartMouse;
+				const uint32_t newW = static_cast<uint32_t>(std::max(240.0f, m_CornerResizeStartSize.x + delta.x));
+				const uint32_t newH = static_cast<uint32_t>(std::max(160.0f, m_CornerResizeStartSize.y + delta.y));
+				SetClientSize(newW, newH);
+			}
+			if (m_CornerResizing && !(GetAsyncKeyState(VK_LBUTTON) & 0x8000))
+			{
+				m_CornerResizing = false;
+			}
+		}
+
 		if (!closeRequest.empty())
 			m_CloseRequest = closeRequest;
 	}

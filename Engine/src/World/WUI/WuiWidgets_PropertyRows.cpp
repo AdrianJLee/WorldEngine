@@ -448,34 +448,22 @@ bool TextFieldCore(WuiContext& ctx, WuiId id, const WuiRect& rect, std::string& 
 				accessValue, true, true, ctx.Focus() == id);
 			ctx.RegisterFocusable(id, rect);
 			WuiEditState& state = ctx.Persist<WuiEditState>(id, {});
+			constexpr float kTextInsetX = 6.0f;
+			constexpr float kTextFontSize = 15.0f;
+			const float visibleWidth = std::max(8.0f, rect.W - kTextInsetX * 2.0f);
+			const float fullWidthBefore = ctx.MeasureTextWidth(buffer, kTextFontSize);
+			const float maxScrollBefore = std::max(0.0f, fullWidthBefore - visibleWidth);
+			const float prevScrollX = state.WasFocused
+				? std::clamp(state.ScrollX, 0.0f, maxScrollBefore)
+				: 0.0f;
+			const float prevOriginX = ComputeTextBoxOriginX(ctx, buffer, rect.X + kTextInsetX, visibleWidth,
+				kTextFontSize, prevScrollX, false);
 			const bool clickedInField = ctx.Input().MouseClicked[0] && ctx.IsHovered(rect);
 			if (clickedInField)
-			{
 				ctx.SetFocus(id);
-				const int clicked = CursorAtX(buffer, ctx.Input().MousePos.x - (rect.X + 6.0f), 15.0f);
-				state.Cursor = clicked;
-				state.DragAnchor = clicked;
-				state.MouseSelecting = true;
-				state.SelStart = -1;
-				state.SelEnd = -1;
-			}
-			if (state.MouseSelecting && ctx.Input().MouseDown[0])
-			{
-				const int current = CursorAtX(buffer, ctx.Input().MousePos.x - (rect.X + 6.0f), 15.0f);
-				state.Cursor = current;
-				if (current != state.DragAnchor)
-				{
-					state.SelStart = std::min(state.DragAnchor, current);
-					state.SelEnd = std::max(state.DragAnchor, current);
-				}
-				else
-				{
-					state.SelStart = -1;
-					state.SelEnd = -1;
-				}
-			}
-			if (state.MouseSelecting && ctx.Input().MouseReleased[0])
-				state.MouseSelecting = false;
+			HandleTextBoxMouse(ctx, rect, prevOriginX, kTextFontSize, false, buffer,
+				state.Cursor, state.SelStart, state.SelEnd, state.DragAnchor, state.MouseSelecting,
+				state.WasFocused);
 			const bool focused = ctx.Focus() == id;
 			if (focused)
 			{
@@ -492,10 +480,9 @@ bool TextFieldCore(WuiContext& ctx, WuiId id, const WuiRect& rect, std::string& 
 			{
 				state.SelStart = -1;
 				state.SelEnd = -1;
+				state.DragAnchor = -1;
 				state.MouseSelecting = false;
 			}
-			state.WasFocused = focused;
-			if (focused) ctx.SetTextInputActive(true, /*releaseOnTab=*/true);
 			bool submitted = false;
 			if (focused)
 			{
@@ -513,40 +500,44 @@ bool TextFieldCore(WuiContext& ctx, WuiId id, const WuiRect& rect, std::string& 
 				*cancelledOut = false;
 			else if (ctx.IsHovered(rect))
 				ctx.SetCursor(WuiCursor::IBeam);
-			const bool hasSelection = focused && state.SelStart >= 0 && state.SelEnd > state.SelStart;
-			const std::string text = buffer;
-		constexpr float kTextInsetX = 6.0f;
-		const float visibleWidth = std::max(8.0f, rect.W - kTextInsetX * 2.0f);
-		float textShift = 0.0f;
-		const float fullWidth = ctx.MeasureTextWidth(text, 15.0f);
-		if (fullWidth > visibleWidth)
-		{
-			if (focused)
-			{
-				const std::size_t caretByte = Utf8Offset(buffer, state.Cursor < 0 ? 0 : state.Cursor);
-				const float caretWidth = ctx.MeasureTextWidth(
-					std::string_view(buffer).substr(0, std::min(caretByte, buffer.size())), 15.0f);
-				textShift = std::min(0.0f, visibleWidth - caretWidth);
-			}
+			const bool stillFocused = focused && ctx.Focus() == id;
+			if (stillFocused)
+				ctx.SetTextInputActive(true, /*releaseOnTab=*/true);
 			else
-				textShift = 0.0f;
-		}
-		WuiDrawCommand command { WuiDrawKind::Text, { rect.X + kTextInsetX + textShift,
-			rect.Y + (rect.H - 15.0f) * 0.5f, 0, 0 }, theme.Text, 0, 1.0f, text, 15.0f, false };
+			{
+				if (focused && ctx.Focus() == 0)
+					ctx.SetTextInputActive(false);
+				state.SelStart = -1;
+				state.SelEnd = -1;
+				state.DragAnchor = -1;
+				state.MouseSelecting = false;
+			}
+			state.WasFocused = stillFocused;
+			state.ScrollX = UpdateTextBoxScrollX(ctx, buffer, visibleWidth, kTextFontSize,
+				prevScrollX, state.Cursor, stillFocused, false);
+			const bool hasSelection = stillFocused && state.SelStart >= 0 && state.SelEnd > state.SelStart;
+			const std::string text = buffer;
+			const float drawOriginX = ComputeTextBoxOriginX(ctx, text, rect.X + kTextInsetX, visibleWidth,
+				kTextFontSize, state.ScrollX, false);
+			WuiDrawCommand command { WuiDrawKind::Text, { drawOriginX,
+				rect.Y + (rect.H - kTextFontSize) * 0.5f, 0, 0 }, theme.Text, 0, 1.0f, text, kTextFontSize, false };
 			if (hasSelection)
 			{
 				command.TextSelStart = static_cast<int>(Utf8Offset(buffer, state.SelStart));
 				command.TextSelEnd = static_cast<int>(Utf8Offset(buffer, state.SelEnd));
 			}
-			else if (focused)
+			else if (stillFocused)
 				command.TextCursorByte = static_cast<int>(Utf8Offset(buffer, state.Cursor));
 			ctx.Commands().push_back({ WuiDrawKind::Rect, rect, theme.ButtonBg, 3.0f });
 			ctx.Commands().push_back({ WuiDrawKind::RectOutline, rect,
-				error.empty() ? (focused ? theme.Accent : theme.Border) : theme.Danger, 3.0f, focused ? 1.5f : 1.0f });
-		{
-			Wui::ClipScope textClip(ctx, rect);
-			ctx.Commands().push_back(std::move(command));
-		}
+				error.empty() ? (stillFocused ? theme.Accent : theme.Border) : theme.Danger, 3.0f, stillFocused ? 1.5f : 1.0f });
+			{
+				const float clipLeft = std::max(rect.X, rect.X + kTextInsetX - 1.0f);
+				const float clipRight = std::min(rect.X + rect.W, rect.X + rect.W - kTextInsetX + 1.0f);
+				const WuiRect clipRect { clipLeft, rect.Y, std::max(0.0f, clipRight - clipLeft), rect.H };
+				Wui::ClipScope textClip(ctx, clipRect);
+				ctx.Commands().push_back(std::move(command));
+			}
 			DrawFocusRing(ctx, rect, id, theme);
 			return submitted;
 		}

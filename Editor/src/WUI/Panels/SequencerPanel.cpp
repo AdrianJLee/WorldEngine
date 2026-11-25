@@ -1,6 +1,7 @@
 #include "wldpch.h"
 #include "WUI/Panels/SequencerPanel.h"
 
+#include "World/Core/KeyCodes.h"
 #include "World/Scene/Scene.h"
 #include "World/Scene/Entity.h"
 #include "World/Scene/Components.h"
@@ -16,18 +17,81 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <numeric>
 
 namespace World
 {
-	
-	static inline Wui::WuiId SeqId(const char* pfx, size_t a = 0, size_t b = 0, size_t c = 0)
+	namespace
 	{
-		char buf[128] = {};
-		std::snprintf(buf, sizeof(buf), "%s.%zu.%zu.%zu", pfx, a, b, c);
-		return Wui::HashId(buf);
+		Wui::WuiId MakeSeqId(const char* prefix, size_t indexA = 0, size_t indexB = 0, size_t indexC = 0)
+		{
+			char buffer[128] = {};
+			std::snprintf(buffer, sizeof(buffer), "%s.%zu.%zu.%zu", prefix, indexA, indexB, indexC);
+			return Wui::HashId(buffer);
+		}
+
+		Wui::WuiColor WithAlpha(const Wui::WuiColor& color, float alpha)
+		{
+			return { color.R, color.G, color.B, alpha };
+		}
+
+		float Snap4(float value)
+		{
+			return std::ceil(value / 4.0f) * 4.0f;
+		}
+
+		float MeasureButtonWidth(Wui::WuiContext& ctx, const std::string& label, const Wui::WuiTheme& theme, float minWidth = 44.0f, float padding = 18.0f)
+		{
+			(void)theme;
+			const float effectivePadding = std::max(16.0f, padding);
+			return std::max(minWidth, Snap4(ctx.MeasureTextWidth(label, 15.0f) + effectivePadding));
+		}
+
+		std::string FormatFloat(float value, int decimals = 2)
+		{
+			char buffer[32] = {};
+			if (decimals == 1) std::snprintf(buffer, sizeof(buffer), "%.1f", value);
+			else if (decimals == 0) std::snprintf(buffer, sizeof(buffer), "%.0f", value);
+			else std::snprintf(buffer, sizeof(buffer), "%.2f", value);
+			return buffer;
+		}
+
+		float ChooseTickStep(float visibleDuration, float laneWidth)
+		{
+			const float maxTicks = std::max(2.0f, laneWidth / 60.0f);
+			const float rawStep = std::max(0.05f, visibleDuration / maxTicks);
+			static constexpr float kSteps[] = { 0.05f, 0.1f, 0.25f, 0.5f, 1.0f, 2.0f, 5.0f, 10.0f, 30.0f, 60.0f };
+			for (float step : kSteps)
+				if (step >= rawStep) return step;
+			return 60.0f;
+		}
 	}
 
 	std::string SequencerPanel::s_PendingOpenPath;
+
+	const char* SequencerPanel::Title() const
+	{
+		m_CachedTitle = Wui::Tr("panel.sequencer", "Sequencer");
+		if (!m_Sequence.Name.empty())
+			m_CachedTitle += " - " + m_Sequence.Name;
+		if (m_Dirty)
+			m_CachedTitle += " •";
+		return m_CachedTitle.c_str();
+	}
+
+	void SequencerPanel::SetStatus(const std::string& message, bool isError, bool isSuccess)
+	{
+		m_StatusFeedback = message;
+		m_StatusIsError = isError;
+		m_StatusIsSuccess = isSuccess;
+		m_StatusTimestamp = std::chrono::steady_clock::now();
+	}
+
+	void SequencerPanel::ResetViewRange()
+	{
+		m_ViewStart = 0.0f;
+		m_ViewEnd = std::max(0.1f, m_Sequence.Duration);
+	}
 
 	void SequencerPanel::RequestOpenAsset(const std::string& path)
 	{
@@ -42,31 +106,43 @@ namespace World
 		std::string logical = path;
 		std::replace(logical.begin(), logical.end(), '\\', '/');
 
-		std::filesystem::path p(logical);
-		std::filesystem::path phys = p;
-		if (!std::filesystem::exists(phys))
+		std::filesystem::path logicalPath(logical);
+		std::filesystem::path physPath = logicalPath;
+		std::error_code ec;
+		if (!std::filesystem::exists(physPath, ec))
 		{
 			if (logical.rfind("engine/", 0) == 0 && !Paths::EngineContentRoot().empty())
-				phys = Paths::EngineContentRoot() / logical.substr(7);
-			else if (!Paths::AssetRoot().empty() && std::filesystem::exists(Paths::AssetRoot() / p))
-				phys = Paths::AssetRoot() / p;
-			else if (!Paths::ProjectDir().empty() && std::filesystem::exists(Paths::ProjectDir() / p))
-				phys = Paths::ProjectDir() / p;
+				physPath = Paths::EngineContentRoot() / logical.substr(7);
+			else if (!Paths::AssetRoot().empty() && std::filesystem::exists(Paths::AssetRoot() / logicalPath, ec))
+				physPath = Paths::AssetRoot() / logicalPath;
+			else if (!Paths::ProjectDir().empty() && std::filesystem::exists(Paths::ProjectDir() / logicalPath, ec))
+				physPath = Paths::ProjectDir() / logicalPath;
 		}
 
 		std::string err;
-		if (!SequenceIO::ReadFile(phys.string(), m_Sequence, &err))
+		if (!SequenceIO::ReadFile(physPath.string(), m_Sequence, &err))
 		{
-			m_StatusFeedback = "Failed to load sequence: " + (err.empty() ? "unknown error" : err);
+			const std::string detail = err.empty() ? Wui::Tr("panel.sequencer.err.unknown", "unknown error") : err;
+			SetStatus(Wui::TrFormat("panel.sequencer.status.load_failed", "Failed to load sequence: {error}", { { "error", detail } }), true, false);
 			return;
 		}
 
 		m_LoadedPath = logical;
 		m_CurrentTime = 0.0f;
 		m_Playing = false;
+		m_HasPlayTick = false;
 		m_Dirty = false;
-		m_PanelTitle = "Sequencer - " + (m_Sequence.Name.empty() ? p.stem().string() : m_Sequence.Name);
-		m_StatusFeedback = "Loaded sequence: " + m_LoadedPath + " (" + std::to_string(m_Sequence.TotalTrackCount()) + " tracks)";
+		m_YieldedToComponents = false;
+		m_PendingEvaluateOnLoad = true;
+		m_SelectedKind = TrackKind::None;
+		m_SelectedTrackIdx = 0;
+		m_SelectedKeyIdx = 0;
+		ResetViewRange();
+		EnsureValidSelection();
+
+		const std::string trackCount = std::to_string(m_Sequence.TotalTrackCount());
+		SetStatus(Wui::TrFormat("panel.sequencer.status.loaded", "Loaded {path} ({count} tracks)",
+			{ { "path", m_LoadedPath }, { "count", trackCount } }), false, false);
 	}
 
 	void SequencerPanel::NewSequence(PanelHost& host)
@@ -74,7 +150,7 @@ namespace World
 		const std::filesystem::path root = Paths::AssetRoot();
 		if (root.empty())
 		{
-			m_StatusFeedback = "No active project asset root to create sequence.";
+			SetStatus(Wui::Tr("panel.sequencer.status.no_project", "No active project asset root to create sequence."), true, false);
 			return;
 		}
 		const std::filesystem::path seqDir = root / "sequences";
@@ -94,17 +170,19 @@ namespace World
 		std::string err;
 		if (!SequenceIO::WriteFile(target.string(), fresh, &err))
 		{
-			m_StatusFeedback = "Failed to create sequence: " + (err.empty() ? "file error" : err);
+			const std::string detail = err.empty() ? Wui::Tr("panel.sequencer.err.file", "file error") : err;
+			SetStatus(Wui::TrFormat("panel.sequencer.status.create_failed", "Failed to create sequence: {error}", { { "error", detail } }), true, false);
 			return;
 		}
 		const std::string logical = std::filesystem::relative(target, root, ec).generic_string();
 		LoadAsset(logical.empty() ? target.generic_string() : logical);
-		host.Notify("Created Level Sequence: " + m_LoadedPath);
+		host.RefreshAssetCatalog(m_LoadedPath);
+		host.Notify(Wui::TrFormat("panel.sequencer.notify.created", "Created level sequence: {path}", { { "path", m_LoadedPath } }));
 	}
 
 	void SequencerPanel::OpenSequencePicker(PanelHost& host)
 	{
-		host.OpenAssetPicker("Open Level Sequence (.wseq)", AssetCategory::Sequence,
+		host.OpenAssetPicker(Wui::Tr("panel.sequencer.picker.open_title", "Open Level Sequence (.wseq)"), AssetCategory::Sequence,
 			[this](const std::string& picked)
 			{
 				if (!picked.empty())
@@ -119,7 +197,7 @@ namespace World
 			const std::filesystem::path root = Paths::AssetRoot();
 			if (root.empty())
 			{
-				m_StatusFeedback = "No active project asset root to save sequence.";
+				SetStatus(Wui::Tr("panel.sequencer.status.no_project_save", "No active project asset root to save sequence."), true, false);
 				return;
 			}
 			const std::filesystem::path seqDir = root / "sequences";
@@ -131,13 +209,13 @@ namespace World
 			std::filesystem::path target = seqDir / (baseName + ".wseq");
 			for (int idx = 1; std::filesystem::exists(target, ec); ++idx)
 				target = seqDir / (baseName + "_" + std::to_string(idx) + ".wseq");
+
 			if (!m_Sequence.Identity.IsValid())
 				m_Sequence.Identity = GenerateAssetId();
 			if (m_Sequence.Name.empty())
 				m_Sequence.Name = target.stem().string();
 			const std::string rel = std::filesystem::relative(target, root, ec).generic_string();
 			m_LoadedPath = rel.empty() ? target.generic_string() : rel;
-			m_PanelTitle = "Sequencer - " + m_Sequence.Name;
 		}
 
 		std::filesystem::path phys(m_LoadedPath);
@@ -151,21 +229,84 @@ namespace World
 		std::string err;
 		if (!SequenceIO::WriteFile(phys.string(), m_Sequence, &err))
 		{
-			m_StatusFeedback = "Failed to save sequence: " + (err.empty() ? "file error" : err);
+			const std::string detail = err.empty() ? Wui::Tr("panel.sequencer.err.file", "file error") : err;
+			SetStatus(Wui::TrFormat("panel.sequencer.status.save_failed", "Failed to save sequence: {error}", { { "error", detail } }), true, false);
 			return;
 		}
 
 		m_Dirty = false;
 		SequencerSystem::ClearCache();
-		m_StatusFeedback = "Saved sequence to disk: " + m_LoadedPath;
+		SetStatus(Wui::TrFormat("panel.sequencer.status.saved", "Saved sequence: {path}", { { "path", m_LoadedPath } }), false, true);
+	}
+
+	std::vector<SequencerPanel::LevelSequenceEntry> SequencerPanel::CollectLevelSequences(const Ref<Scene>& scene) const
+	{
+		std::vector<LevelSequenceEntry> entries;
+		if (!scene)
+			return entries;
+
+		const entt::registry& registry = static_cast<const Scene&>(*scene).GetRegistry();
+		for (const entt::entity entityHandle : registry.view<SequencerComponent>())
+		{
+			const auto& comp = registry.get<SequencerComponent>(entityHandle);
+			if (!comp.SequenceAsset.HasPath())
+				continue;
+			std::string logicalPath = StringPool::Get().PathOf(comp.SequenceAsset.Path);
+			if (logicalPath.empty())
+				continue;
+			std::replace(logicalPath.begin(), logicalPath.end(), '\\', '/');
+
+			std::string entityName = "Sequencer";
+			if (const auto* tagComp = registry.try_get<TagComponent>(entityHandle))
+			{
+				const std::string resolvedTag = StringPool::Get().NameOf(tagComp->Tag);
+				if (!resolvedTag.empty())
+					entityName = resolvedTag;
+			}
+
+			std::string displayName = std::filesystem::path(logicalPath).stem().string();
+			if (logicalPath == m_LoadedPath && !m_Sequence.Name.empty())
+				displayName = m_Sequence.Name;
+			if (displayName.empty())
+				displayName = logicalPath;
+
+			LevelSequenceEntry entry;
+			entry.SourceEntity = Entity(scene.get(), entityHandle);
+			entry.EntityName = std::move(entityName);
+			entry.LogicalPath = std::move(logicalPath);
+			entry.DisplayName = std::move(displayName);
+			entry.Playing = (comp.Playing != 0);
+			entries.push_back(std::move(entry));
+		}
+
+		std::sort(entries.begin(), entries.end(), [](const LevelSequenceEntry& lhs, const LevelSequenceEntry& rhs)
+		{
+			if (lhs.DisplayName != rhs.DisplayName)
+				return lhs.DisplayName < rhs.DisplayName;
+			if (lhs.EntityName != rhs.EntityName)
+				return lhs.EntityName < rhs.EntityName;
+			return lhs.LogicalPath < rhs.LogicalPath;
+		});
+		return entries;
+	}
+
+	void SequencerPanel::ReclaimEditControl(PanelHost* host)
+	{
+		m_YieldedToComponents = false;
+		if (host && !host->IsReadOnlyMode())
+		{
+			if (const Ref<Scene> scene = host->GetActiveScene())
+				SequencerSystem::SetEditorControlScene(scene.get(), ShouldControlEditScene());
+		}
 	}
 
 	void SequencerPanel::EvaluateScene(PanelHost& host, float prevTime, float currTime, bool isPlaying)
 	{
+		if (host.IsReadOnlyMode())
+			return;
+		ReclaimEditControl(&host);
 		if (const Ref<Scene> scene = host.GetActiveScene())
-		{
 			SequencerSystem::EvaluateAtTime(*scene, m_Sequence, prevTime, currTime, isPlaying);
-		}
 	}
 
 	void SequencerPanel::BindToSceneEntity(PanelHost& host)
@@ -180,15 +321,15 @@ namespace World
 		const Ref<Scene> scene = host.GetActiveScene();
 		if (!sel.IsValid() || !scene)
 		{
-			m_StatusFeedback = "Please select an entity in the Hierarchy to bind this sequence.";
+			SetStatus(Wui::Tr("panel.sequencer.status.select_entity_bind", "Select an entity in the Hierarchy to bind this sequence."), true, false);
 			return;
 		}
 
 		const std::string entName = sel.HasComponent<TagComponent>()
 			? StringPool::Get().NameOf(sel.GetComponent<TagComponent>().Tag)
-			: "Entity";
+			: std::string("Entity");
 
-		scene->DeferStructuralChange([this, sel](Scene& s)
+		scene->DeferStructuralChange([this, sel](Scene&)
 		{
 			Entity ent = sel;
 			if (!ent.HasComponent<SequencerComponent>())
@@ -206,7 +347,7 @@ namespace World
 		});
 
 		host.MarkDocumentDirty();
-		m_StatusFeedback = "Bound sequence to selected entity: " + entName;
+		SetStatus(Wui::TrFormat("panel.sequencer.status.bound", "Bound sequence to {entity}", { { "entity", entName } }), false, true);
 	}
 
 	void SequencerPanel::SpawnPlayerInScene(PanelHost& host)
@@ -220,22 +361,22 @@ namespace World
 		const Ref<Scene> scene = host.GetActiveScene();
 		if (!scene)
 		{
-			m_StatusFeedback = "No active scene to spawn player.";
+			SetStatus(Wui::Tr("panel.sequencer.status.no_scene", "No active scene to spawn a sequence player."), true, false);
 			return;
 		}
 
 		Entity spawned;
 		const std::string name = m_Sequence.Name.empty() ? "Level Sequencer" : (m_Sequence.Name + " Player");
-		if (scene->DeferStructuralChange([this, &spawned, name](Scene& s)
+		if (scene->DeferStructuralChange([this, &spawned, name](Scene& targetScene)
 		{
-			spawned = Entity::CreateEntity(&s, name);
+			spawned = Entity::CreateEntity(&targetScene, name);
 			spawned.AddComponent<TransformComponent>();
 			auto& comp = spawned.AddComponent<SequencerComponent>();
 			comp.SequenceAsset = AssetRef::FromPath(m_LoadedPath);
 			comp.Duration = m_Sequence.Duration;
 			comp.ActiveTrackCount = m_Sequence.TotalTrackCount();
 			comp.Playing = 1;
-			comp.Loop = 1;
+			comp.Loop = m_Sequence.Loop ? 1 : 0;
 			comp.PlaybackSpeed = m_PlaybackSpeed;
 			comp.CurrentTime = 0.0f;
 			comp.Loaded = 1;
@@ -244,7 +385,7 @@ namespace World
 			host.SetSelectedEntity(spawned);
 			host.PushCommand(std::make_unique<EntityCreateCommand>(spawned, "Spawn Sequencer Player"));
 			host.MarkDocumentDirty();
-			m_StatusFeedback = "Spawned sequencer entity in scene: " + name;
+			SetStatus(Wui::TrFormat("panel.sequencer.status.spawned", "Spawned sequence player: {entity}", { { "entity", name } }), false, true);
 		}
 	}
 
@@ -252,9 +393,7 @@ namespace World
 	{
 		SeqTransformTrack tr;
 		tr.TargetEntityName = entityName.empty() ? "Entity" : entityName;
-		glm::vec3 loc(0.0f);
-		glm::vec3 rot(0.0f);
-		glm::vec3 scl(1.0f);
+		glm::vec3 loc(0.0f), rot(0.0f), scl(1.0f);
 		Entity sel = host.GetSelectedEntity();
 		if (sel.IsValid() && sel.HasComponent<TransformComponent>())
 		{
@@ -266,9 +405,13 @@ namespace World
 				tr.TargetEntityName = StringPool::Get().NameOf(sel.GetComponent<TagComponent>().Tag);
 		}
 		tr.Keys.push_back({ m_CurrentTime, loc, rot, scl });
+		const std::string addedName = tr.TargetEntityName;
 		m_Sequence.TransformTracks.push_back(std::move(tr));
+		m_SelectedKind = TrackKind::Transform;
+		m_SelectedTrackIdx = m_Sequence.TransformTracks.size() - 1;
+		m_SelectedKeyIdx = 0;
 		m_Dirty = true;
-		m_StatusFeedback = "Added Transform track for: " + m_Sequence.TransformTracks.back().TargetEntityName;
+		SetStatus(Wui::TrFormat("panel.sequencer.status.added_transform", "Added Transform track for {target}", { { "target", addedName } }), false, false);
 	}
 
 	void SequencerPanel::AddMorphTrack(const std::string& entityName, uint32_t slot)
@@ -278,8 +421,12 @@ namespace World
 		mr.ChannelSlot = slot;
 		mr.Keys.push_back({ m_CurrentTime, 1.0f });
 		m_Sequence.MorphTracks.push_back(std::move(mr));
+		m_SelectedKind = TrackKind::Morph;
+		m_SelectedTrackIdx = m_Sequence.MorphTracks.size() - 1;
+		m_SelectedKeyIdx = 0;
 		m_Dirty = true;
-		m_StatusFeedback = "Added Morph track on slot " + std::to_string(slot);
+		const std::string slotStr = std::to_string(slot);
+		SetStatus(Wui::TrFormat("panel.sequencer.status.added_morph", "Added Morph track (slot {slot})", { { "slot", slotStr } }), false, false);
 	}
 
 	void SequencerPanel::AddClipSpan(const std::string& entityName, const std::string& clipPath, float start, float end)
@@ -290,9 +437,13 @@ namespace World
 		cl.StartTime = start;
 		cl.EndTime = end > start ? end : (start + 1.5f);
 		cl.PlaybackSpeed = 1.0f;
+		const std::string addedPath = cl.ClipPath;
 		m_Sequence.AnimationSpans.push_back(std::move(cl));
+		m_SelectedKind = TrackKind::ClipSpan;
+		m_SelectedTrackIdx = m_Sequence.AnimationSpans.size() - 1;
+		m_SelectedKeyIdx = 0;
 		m_Dirty = true;
-		m_StatusFeedback = "Added Animation Clip span: " + cl.ClipPath;
+		SetStatus(Wui::TrFormat("panel.sequencer.status.added_clip", "Added Animation Clip span: {path}", { { "path", addedPath } }), false, false);
 	}
 
 	void SequencerPanel::AddCameraTrack(const std::string& entityName, float fov)
@@ -300,9 +451,13 @@ namespace World
 		SeqCameraTrack cm;
 		cm.TargetEntityName = entityName.empty() ? "Showcase Camera" : entityName;
 		cm.Keys.push_back({ m_CurrentTime, fov });
+		const std::string addedName = cm.TargetEntityName;
 		m_Sequence.CameraTracks.push_back(std::move(cm));
+		m_SelectedKind = TrackKind::Camera;
+		m_SelectedTrackIdx = m_Sequence.CameraTracks.size() - 1;
+		m_SelectedKeyIdx = 0;
 		m_Dirty = true;
-		m_StatusFeedback = "Added Camera FOV track for: " + cm.TargetEntityName;
+		SetStatus(Wui::TrFormat("panel.sequencer.status.added_camera", "Added Camera FOV track for {target}", { { "target", addedName } }), false, false);
 	}
 
 	void SequencerPanel::AddLightTrack(const std::string& entityName, float intensity, const glm::vec3& color)
@@ -310,9 +465,13 @@ namespace World
 		SeqLightTrack lt;
 		lt.TargetEntityName = entityName.empty() ? "Key Light" : entityName;
 		lt.Keys.push_back({ m_CurrentTime, intensity, color });
+		const std::string addedName = lt.TargetEntityName;
 		m_Sequence.LightTracks.push_back(std::move(lt));
+		m_SelectedKind = TrackKind::Light;
+		m_SelectedTrackIdx = m_Sequence.LightTracks.size() - 1;
+		m_SelectedKeyIdx = 0;
 		m_Dirty = true;
-		m_StatusFeedback = "Added Light track for: " + lt.TargetEntityName;
+		SetStatus(Wui::TrFormat("panel.sequencer.status.added_light", "Added Light track for {target}", { { "target", addedName } }), false, false);
 	}
 
 	void SequencerPanel::AddEventCue(float time, const std::string& name, const std::string& payload)
@@ -321,31 +480,1427 @@ namespace World
 		ev.Time = time;
 		ev.EventName = name.empty() ? "PlaySound" : name;
 		ev.Payload = payload;
+		const std::string addedEvent = ev.EventName;
 		m_Sequence.Events.push_back(std::move(ev));
+		m_SelectedKind = TrackKind::Event;
+		m_SelectedTrackIdx = m_Sequence.Events.size() - 1;
+		m_SelectedKeyIdx = 0;
 		m_Dirty = true;
-		m_StatusFeedback = "Added Event Cue: " + ev.EventName;
+		SetStatus(Wui::TrFormat("panel.sequencer.status.added_event", "Added Event cue: {name}", { { "name", addedEvent } }), false, false);
+	}
+
+	void SequencerPanel::EnsureValidSelection()
+	{
+		auto clampKey = [](size_t& keyIdx, size_t count)
+		{
+			if (count == 0) keyIdx = 0;
+			else if (keyIdx >= count) keyIdx = count - 1;
+		};
+
+		switch (m_SelectedKind)
+		{
+		case TrackKind::Transform:
+			if (m_SelectedTrackIdx < m_Sequence.TransformTracks.size()) { clampKey(m_SelectedKeyIdx, m_Sequence.TransformTracks[m_SelectedTrackIdx].Keys.size()); return; }
+			break;
+		case TrackKind::Morph:
+			if (m_SelectedTrackIdx < m_Sequence.MorphTracks.size()) { clampKey(m_SelectedKeyIdx, m_Sequence.MorphTracks[m_SelectedTrackIdx].Keys.size()); return; }
+			break;
+		case TrackKind::ClipSpan:
+			if (m_SelectedTrackIdx < m_Sequence.AnimationSpans.size()) return;
+			break;
+		case TrackKind::Camera:
+			if (m_SelectedTrackIdx < m_Sequence.CameraTracks.size()) { clampKey(m_SelectedKeyIdx, m_Sequence.CameraTracks[m_SelectedTrackIdx].Keys.size()); return; }
+			break;
+		case TrackKind::Light:
+			if (m_SelectedTrackIdx < m_Sequence.LightTracks.size()) { clampKey(m_SelectedKeyIdx, m_Sequence.LightTracks[m_SelectedTrackIdx].Keys.size()); return; }
+			break;
+		case TrackKind::Event:
+			if (m_SelectedTrackIdx < m_Sequence.Events.size()) return;
+			break;
+		case TrackKind::None:
+			break;
+		}
+
+		if (!m_Sequence.TransformTracks.empty()) { m_SelectedKind = TrackKind::Transform; m_SelectedTrackIdx = 0; m_SelectedKeyIdx = 0; }
+		else if (!m_Sequence.MorphTracks.empty()) { m_SelectedKind = TrackKind::Morph; m_SelectedTrackIdx = 0; m_SelectedKeyIdx = 0; }
+		else if (!m_Sequence.AnimationSpans.empty()) { m_SelectedKind = TrackKind::ClipSpan; m_SelectedTrackIdx = 0; m_SelectedKeyIdx = 0; }
+		else if (!m_Sequence.CameraTracks.empty()) { m_SelectedKind = TrackKind::Camera; m_SelectedTrackIdx = 0; m_SelectedKeyIdx = 0; }
+		else if (!m_Sequence.LightTracks.empty()) { m_SelectedKind = TrackKind::Light; m_SelectedTrackIdx = 0; m_SelectedKeyIdx = 0; }
+		else if (!m_Sequence.Events.empty()) { m_SelectedKind = TrackKind::Event; m_SelectedTrackIdx = 0; m_SelectedKeyIdx = 0; }
+		else { m_SelectedKind = TrackKind::None; m_SelectedTrackIdx = 0; m_SelectedKeyIdx = 0; }
+	}
+
+	template <typename KeyVector>
+	static void SortKeysPreservingIndex(KeyVector& keys, size_t& keyIndex)
+	{
+		if (keys.size() <= 1 || keyIndex >= keys.size())
+			return;
+		std::vector<size_t> order(keys.size());
+		std::iota(order.begin(), order.end(), 0);
+		std::stable_sort(order.begin(), order.end(), [&](size_t leftIdx, size_t rightIdx)
+		{
+			return keys[leftIdx].Time < keys[rightIdx].Time;
+		});
+		KeyVector reordered;
+		reordered.reserve(keys.size());
+		size_t nextSelected = 0;
+		for (size_t pos = 0; pos < order.size(); ++pos)
+		{
+			if (order[pos] == keyIndex)
+				nextSelected = pos;
+			reordered.push_back(std::move(keys[order[pos]]));
+		}
+		keys = std::move(reordered);
+		keyIndex = nextSelected;
+	}
+
+	void SequencerPanel::SortKeysAndFollowSelection(TrackKind kind, size_t trackIndex, size_t& keyIndex)
+	{
+		switch (kind)
+		{
+		case TrackKind::Transform:
+			if (trackIndex < m_Sequence.TransformTracks.size())
+				SortKeysPreservingIndex(m_Sequence.TransformTracks[trackIndex].Keys, keyIndex);
+			break;
+		case TrackKind::Morph:
+			if (trackIndex < m_Sequence.MorphTracks.size())
+				SortKeysPreservingIndex(m_Sequence.MorphTracks[trackIndex].Keys, keyIndex);
+			break;
+		case TrackKind::Camera:
+			if (trackIndex < m_Sequence.CameraTracks.size())
+				SortKeysPreservingIndex(m_Sequence.CameraTracks[trackIndex].Keys, keyIndex);
+			break;
+		case TrackKind::Light:
+			if (trackIndex < m_Sequence.LightTracks.size())
+				SortKeysPreservingIndex(m_Sequence.LightTracks[trackIndex].Keys, keyIndex);
+			break;
+		default:
+			break;
+		}
+	}
+
+	bool SequencerPanel::DeleteSelectedKeyOrItem(bool allowDeleteWholeTrack)
+	{
+		switch (m_SelectedKind)
+		{
+		case TrackKind::Transform:
+			if (m_SelectedTrackIdx < m_Sequence.TransformTracks.size())
+			{
+				auto& track = m_Sequence.TransformTracks[m_SelectedTrackIdx];
+				if (!allowDeleteWholeTrack && m_SelectedKeyIdx < track.Keys.size())
+				{
+					track.Keys.erase(track.Keys.begin() + static_cast<std::ptrdiff_t>(m_SelectedKeyIdx));
+					if (m_SelectedKeyIdx >= track.Keys.size() && !track.Keys.empty())
+						m_SelectedKeyIdx = track.Keys.size() - 1;
+					m_Dirty = true;
+					SetStatus(Wui::Tr("panel.sequencer.status.deleted_key", "Deleted selected keyframe."), false, false);
+					return true;
+				}
+				if (allowDeleteWholeTrack)
+				{
+					m_Sequence.TransformTracks.erase(m_Sequence.TransformTracks.begin() + static_cast<std::ptrdiff_t>(m_SelectedTrackIdx));
+					m_Dirty = true;
+					EnsureValidSelection();
+					SetStatus(Wui::Tr("panel.sequencer.status.deleted_track", "Deleted track."), false, false);
+					return true;
+				}
+			}
+			break;
+		case TrackKind::Morph:
+			if (m_SelectedTrackIdx < m_Sequence.MorphTracks.size())
+			{
+				auto& track = m_Sequence.MorphTracks[m_SelectedTrackIdx];
+				if (!allowDeleteWholeTrack && m_SelectedKeyIdx < track.Keys.size())
+				{
+					track.Keys.erase(track.Keys.begin() + static_cast<std::ptrdiff_t>(m_SelectedKeyIdx));
+					if (m_SelectedKeyIdx >= track.Keys.size() && !track.Keys.empty())
+						m_SelectedKeyIdx = track.Keys.size() - 1;
+					m_Dirty = true;
+					SetStatus(Wui::Tr("panel.sequencer.status.deleted_key", "Deleted selected keyframe."), false, false);
+					return true;
+				}
+				if (allowDeleteWholeTrack)
+				{
+					m_Sequence.MorphTracks.erase(m_Sequence.MorphTracks.begin() + static_cast<std::ptrdiff_t>(m_SelectedTrackIdx));
+					m_Dirty = true;
+					EnsureValidSelection();
+					SetStatus(Wui::Tr("panel.sequencer.status.deleted_track", "Deleted track."), false, false);
+					return true;
+				}
+			}
+			break;
+		case TrackKind::Camera:
+			if (m_SelectedTrackIdx < m_Sequence.CameraTracks.size())
+			{
+				auto& track = m_Sequence.CameraTracks[m_SelectedTrackIdx];
+				if (!allowDeleteWholeTrack && m_SelectedKeyIdx < track.Keys.size())
+				{
+					track.Keys.erase(track.Keys.begin() + static_cast<std::ptrdiff_t>(m_SelectedKeyIdx));
+					if (m_SelectedKeyIdx >= track.Keys.size() && !track.Keys.empty())
+						m_SelectedKeyIdx = track.Keys.size() - 1;
+					m_Dirty = true;
+					SetStatus(Wui::Tr("panel.sequencer.status.deleted_key", "Deleted selected keyframe."), false, false);
+					return true;
+				}
+				if (allowDeleteWholeTrack)
+				{
+					m_Sequence.CameraTracks.erase(m_Sequence.CameraTracks.begin() + static_cast<std::ptrdiff_t>(m_SelectedTrackIdx));
+					m_Dirty = true;
+					EnsureValidSelection();
+					SetStatus(Wui::Tr("panel.sequencer.status.deleted_track", "Deleted track."), false, false);
+					return true;
+				}
+			}
+			break;
+		case TrackKind::Light:
+			if (m_SelectedTrackIdx < m_Sequence.LightTracks.size())
+			{
+				auto& track = m_Sequence.LightTracks[m_SelectedTrackIdx];
+				if (!allowDeleteWholeTrack && m_SelectedKeyIdx < track.Keys.size())
+				{
+					track.Keys.erase(track.Keys.begin() + static_cast<std::ptrdiff_t>(m_SelectedKeyIdx));
+					if (m_SelectedKeyIdx >= track.Keys.size() && !track.Keys.empty())
+						m_SelectedKeyIdx = track.Keys.size() - 1;
+					m_Dirty = true;
+					SetStatus(Wui::Tr("panel.sequencer.status.deleted_key", "Deleted selected keyframe."), false, false);
+					return true;
+				}
+				if (allowDeleteWholeTrack)
+				{
+					m_Sequence.LightTracks.erase(m_Sequence.LightTracks.begin() + static_cast<std::ptrdiff_t>(m_SelectedTrackIdx));
+					m_Dirty = true;
+					EnsureValidSelection();
+					SetStatus(Wui::Tr("panel.sequencer.status.deleted_track", "Deleted track."), false, false);
+					return true;
+				}
+			}
+			break;
+		case TrackKind::ClipSpan:
+			if (m_SelectedTrackIdx < m_Sequence.AnimationSpans.size())
+			{
+				m_Sequence.AnimationSpans.erase(m_Sequence.AnimationSpans.begin() + static_cast<std::ptrdiff_t>(m_SelectedTrackIdx));
+				m_Dirty = true;
+				EnsureValidSelection();
+				SetStatus(Wui::Tr("panel.sequencer.status.deleted_track", "Deleted track."), false, false);
+				return true;
+			}
+			break;
+		case TrackKind::Event:
+			if (m_SelectedTrackIdx < m_Sequence.Events.size())
+			{
+				m_Sequence.Events.erase(m_Sequence.Events.begin() + static_cast<std::ptrdiff_t>(m_SelectedTrackIdx));
+				m_Dirty = true;
+				EnsureValidSelection();
+				SetStatus(Wui::Tr("panel.sequencer.status.deleted_key", "Deleted selected keyframe."), false, false);
+				return true;
+			}
+			break;
+		default:
+			break;
+		}
+		return false;
 	}
 
 	bool SequencerPanel::OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt)
 	{
 		(void)shift; (void)alt;
-		if (keyCode == 32) // Space: Toggle Play/Pause
+		if (m_HostReadOnly)
+			return false;
+		if (keyCode == KeyCodes::Space)
 		{
 			m_Playing = !m_Playing;
+			m_HasPlayTick = false;
+			if (m_Playing)
+				m_YieldedToComponents = false;
 			return true;
 		}
-		if (ctrl && keyCode == 83) // Ctrl+S: Save
+		if (ctrl && keyCode == KeyCodes::S)
 		{
 			SaveAsset();
 			return true;
 		}
+		if (!ctrl && !alt && (keyCode == KeyCodes::Delete || keyCode == KeyCodes::Backspace))
+		{
+			return DeleteSelectedKeyOrItem(false);
+		}
 		return false;
+	}
+
+	void SequencerPanel::SetCurrentTime(float time, PanelHost* host)
+	{
+		if (host && host->IsReadOnlyMode())
+			return;
+		const float maxT = std::max(0.1f, m_Sequence.Duration);
+		const float prev = m_CurrentTime;
+		m_CurrentTime = std::clamp(time, 0.0f, maxT);
+		if (host)
+			EvaluateScene(*host, prev, m_CurrentTime, m_Playing);
+	}
+
+	bool SequencerPanel::RecordTransformKeyForEntity(Entity entity, PanelHost* host)
+	{
+		if (host && host->IsReadOnlyMode())
+			return false;
+		if (!entity.IsValid() || !entity.HasComponent<TransformComponent>())
+			return false;
+		ReclaimEditControl(host);
+
+		if (m_Sequence.Duration <= 0.0f)
+			m_Sequence.Duration = 5.0f;
+		if (m_Sequence.FrameRate <= 0.0f)
+			m_Sequence.FrameRate = 30.0f;
+		if (!m_Sequence.Identity.IsValid())
+			m_Sequence.Identity = GenerateAssetId();
+
+		const auto& tc = entity.GetComponent<TransformComponent>();
+		const glm::vec3 loc = tc.Location;
+		const glm::vec3 rot = glm::degrees(glm::eulerAngles(tc.Rotation));
+		const glm::vec3 scl = tc.Scale;
+
+		std::string entName = entity.HasComponent<TagComponent>()
+			? StringPool::Get().NameOf(entity.GetComponent<TagComponent>().Tag)
+			: std::string("Entity");
+
+		SeqTransformTrack* targetTrack = nullptr;
+		size_t targetIdx = 0;
+		for (size_t idx = 0; idx < m_Sequence.TransformTracks.size(); ++idx)
+		{
+			if (m_Sequence.TransformTracks[idx].TargetEntityName == entName)
+			{
+				targetTrack = &m_Sequence.TransformTracks[idx];
+				targetIdx = idx;
+				break;
+			}
+		}
+
+		if (!targetTrack)
+		{
+			SeqTransformTrack newTr;
+			newTr.TargetEntityName = entName;
+			m_Sequence.TransformTracks.push_back(std::move(newTr));
+			targetTrack = &m_Sequence.TransformTracks.back();
+			targetIdx = m_Sequence.TransformTracks.size() - 1;
+		}
+
+		bool updated = false;
+		for (size_t keyIndex = 0; keyIndex < targetTrack->Keys.size(); ++keyIndex)
+		{
+			if (std::abs(targetTrack->Keys[keyIndex].Time - m_CurrentTime) < 0.02f)
+			{
+				targetTrack->Keys[keyIndex].Location = loc;
+				targetTrack->Keys[keyIndex].RotationEulerDeg = rot;
+				targetTrack->Keys[keyIndex].Scale = scl;
+				m_SelectedKeyIdx = keyIndex;
+				updated = true;
+				break;
+			}
+		}
+
+		if (!updated)
+		{
+			targetTrack->Keys.push_back({ m_CurrentTime, loc, rot, scl });
+			m_SelectedKeyIdx = targetTrack->Keys.size() - 1;
+			SortKeysPreservingIndex(targetTrack->Keys, m_SelectedKeyIdx);
+		}
+
+		m_SelectedKind = TrackKind::Transform;
+		m_SelectedTrackIdx = targetIdx;
+		m_Dirty = true;
+
+		if (host)
+		{
+			host->MarkDocumentDirty();
+			EvaluateScene(*host, m_CurrentTime, m_CurrentTime, m_Playing);
+		}
+
+		SetStatus(Wui::TrFormat("panel.sequencer.status.keyed", "Keyed transform for {entity} @ {time}s",
+			{ { "entity", entName }, { "time", FormatFloat(m_CurrentTime) } }), false, true);
+		return true;
+	}
+
+	void SequencerPanel::SelectTrackForEntity(const std::string& entityName)
+	{
+		if (entityName.empty()) return;
+
+		for (size_t idx = 0; idx < m_Sequence.TransformTracks.size(); ++idx)
+		{
+			if (m_Sequence.TransformTracks[idx].TargetEntityName == entityName)
+			{
+				m_SelectedKind = TrackKind::Transform;
+				m_SelectedTrackIdx = idx;
+				EnsureValidSelection();
+				return;
+			}
+		}
+		for (size_t idx = 0; idx < m_Sequence.CameraTracks.size(); ++idx)
+		{
+			if (m_Sequence.CameraTracks[idx].TargetEntityName == entityName)
+			{
+				m_SelectedKind = TrackKind::Camera;
+				m_SelectedTrackIdx = idx;
+				EnsureValidSelection();
+				return;
+			}
+		}
+		for (size_t idx = 0; idx < m_Sequence.LightTracks.size(); ++idx)
+		{
+			if (m_Sequence.LightTracks[idx].TargetEntityName == entityName)
+			{
+				m_SelectedKind = TrackKind::Light;
+				m_SelectedTrackIdx = idx;
+				EnsureValidSelection();
+				return;
+			}
+		}
+		for (size_t idx = 0; idx < m_Sequence.AnimationSpans.size(); ++idx)
+		{
+			if (m_Sequence.AnimationSpans[idx].TargetEntityName == entityName)
+			{
+				m_SelectedKind = TrackKind::ClipSpan;
+				m_SelectedTrackIdx = idx;
+				EnsureValidSelection();
+				return;
+			}
+		}
+		for (size_t idx = 0; idx < m_Sequence.MorphTracks.size(); ++idx)
+		{
+			if (m_Sequence.MorphTracks[idx].TargetEntityName == entityName)
+			{
+				m_SelectedKind = TrackKind::Morph;
+				m_SelectedTrackIdx = idx;
+				EnsureValidSelection();
+				return;
+			}
+		}
+	}
+
+	std::string SequencerPanel::GetSelectedTrackEntityName() const
+	{
+		switch (m_SelectedKind)
+		{
+		case TrackKind::Transform:
+			if (m_SelectedTrackIdx < m_Sequence.TransformTracks.size())
+				return m_Sequence.TransformTracks[m_SelectedTrackIdx].TargetEntityName;
+			break;
+		case TrackKind::Camera:
+			if (m_SelectedTrackIdx < m_Sequence.CameraTracks.size())
+				return m_Sequence.CameraTracks[m_SelectedTrackIdx].TargetEntityName;
+			break;
+		case TrackKind::Light:
+			if (m_SelectedTrackIdx < m_Sequence.LightTracks.size())
+				return m_Sequence.LightTracks[m_SelectedTrackIdx].TargetEntityName;
+			break;
+		case TrackKind::ClipSpan:
+			if (m_SelectedTrackIdx < m_Sequence.AnimationSpans.size())
+				return m_Sequence.AnimationSpans[m_SelectedTrackIdx].TargetEntityName;
+			break;
+		case TrackKind::Morph:
+			if (m_SelectedTrackIdx < m_Sequence.MorphTracks.size())
+				return m_Sequence.MorphTracks[m_SelectedTrackIdx].TargetEntityName;
+			break;
+		default:
+			break;
+		}
+		return {};
+	}
+
+	void SequencerPanel::SyncTrackSelectionToScene(PanelHost& host, const std::string& targetName)
+	{
+		if (targetName.empty()) return;
+		if (const Ref<Scene> scene = host.GetActiveScene())
+		{
+			auto view = scene->GetRegistry().view<TagComponent>();
+			for (auto [entHandle, tag] : view.each())
+			{
+				if (StringPool::Get().NameOf(tag.Tag) == targetName)
+				{
+					Entity ent(scene.get(), entHandle);
+					if (ent.IsValid() && host.GetSelectedEntity() != ent)
+					{
+						host.SetSelectedEntity(ent);
+						m_LastObservedSelectedEntity = ent;
+					}
+					break;
+				}
+			}
+		}
+	}
+
+	void SequencerPanel::OpenEditPopover(Wui::WuiContext& ctx, const glm::vec2& position, TrackKind kind, size_t trackIndex, size_t keyIndex)
+	{
+		m_SelectedKind = kind;
+		m_SelectedTrackIdx = trackIndex;
+		m_SelectedKeyIdx = keyIndex;
+		m_EditPopoverPos = position;
+		ctx.ClosePopup(Wui::HashId("seq.popup.levelseq"));
+		ctx.ClosePopup(Wui::HashId("seq.popup.addtrack"));
+		ctx.ClosePopup(Wui::HashId("seq.popup.settings"));
+		ctx.ClosePopup(Wui::HashId("seq.popup.more"));
+		ctx.ClosePopup(Wui::HashId("seq.popup.ctx"));
+		ctx.OpenPopup(Wui::HashId("seq.popup.edit"));
+	}
+
+	void SequencerPanel::DrawLevelSequencePopover(Wui::WuiContext& ctx, const Wui::WuiRect& anchorRect, PanelHost& host, const Wui::WuiTheme& theme)
+	{
+		const Wui::WuiId popupId = Wui::HashId("seq.popup.levelseq");
+		Wui::WuiRect panelRect {};
+		if (!Wui::BeginAutoPopup(ctx, popupId, { anchorRect.X, anchorRect.Y + anchorRect.H + 3.0f }, 272.0f, &panelRect, theme, 4.0f, 180.0f))
+			return;
+
+		const float headerH = 18.0f;
+		const float itemH = 22.0f;
+		const Wui::WuiRect headerRow = Wui::AutoPopupNextRow(ctx, headerH, 2.0f);
+		Wui::Label(ctx, { headerRow.X + 4.0f, headerRow.Y + 2.0f },
+			Wui::Tr("panel.sequencer.level_picker.header", "Sequences in Current Level"),
+			theme.TextMuted, theme.FontSizeCaption);
+
+		const std::vector<LevelSequenceEntry> entries = CollectLevelSequences(host.GetActiveScene());
+		if (entries.empty())
+		{
+			Wui::MenuItem(ctx, Wui::HashId("seq.lvl.empty"), Wui::AutoPopupNextRow(ctx, itemH),
+				Wui::Tr("panel.sequencer.level_picker.none", "No SequencerComponent in this level"), false, theme);
+		}
+		else
+		{
+			for (size_t entryIdx = 0; entryIdx < entries.size(); ++entryIdx)
+			{
+				const LevelSequenceEntry& entry = entries[entryIdx];
+				const bool isCurrent = !m_LoadedPath.empty() && (entry.LogicalPath == m_LoadedPath);
+				const std::string rowLabel = entry.DisplayName + " [" + entry.EntityName + "]"
+					+ (entry.Playing ? " •" : "");
+				const Wui::WuiRect itemRect = Wui::AutoPopupNextRow(ctx, itemH);
+				if (Wui::MenuItem(ctx, MakeSeqId("seq.lvl.item", entryIdx), itemRect,
+					Wui::EllipsizeMiddleToWidth(ctx, rowLabel, 240.0f, theme.FontSizeSmall), isCurrent, true, theme))
+				{
+					LoadAsset(entry.LogicalPath);
+					ReclaimEditControl(&host);
+					ctx.ClosePopup(popupId);
+				}
+				const std::string tipText = entry.LogicalPath + " (" + entry.EntityName + ")";
+				Wui::Tooltip(ctx, itemRect, tipText);
+			}
+		}
+
+		Wui::AutoPopupSeparator(ctx, theme, 6.0f);
+		if (Wui::MenuItem(ctx, Wui::HashId("seq.lvl.browse"), Wui::AutoPopupNextRow(ctx, itemH),
+			Wui::Tr("panel.sequencer.level_picker.browse", "Browse Project .wseq…"), true, theme))
+		{
+			OpenSequencePicker(host);
+			ctx.ClosePopup(popupId);
+		}
+		if (Wui::MenuItem(ctx, Wui::HashId("seq.lvl.new"), Wui::AutoPopupNextRow(ctx, itemH),
+			Wui::Tr("panel.sequencer.btn.new", "New Sequence"), !m_HostReadOnly, theme))
+		{
+			NewSequence(host);
+			ctx.ClosePopup(popupId);
+		}
+
+		if (HasLoadedSequence() && !m_HostReadOnly)
+		{
+			Wui::AutoPopupSeparator(ctx, theme, 6.0f);
+			const std::string controlLbl = m_YieldedToComponents
+				? Wui::Tr("panel.sequencer.level_picker.reclaim", "Take Over Scene Playback")
+				: Wui::Tr("panel.sequencer.level_picker.yield", "Pause Takeover (Let Components Play)");
+			if (Wui::MenuItem(ctx, Wui::HashId("seq.lvl.control"), Wui::AutoPopupNextRow(ctx, itemH), controlLbl, true, theme))
+			{
+				if (m_YieldedToComponents)
+				{
+					ReclaimEditControl(&host);
+				}
+				else
+				{
+					SetEditorControlYielded(true);
+					if (const Ref<Scene> scene = host.GetActiveScene())
+						SequencerSystem::SetEditorControlScene(scene.get(), false);
+				}
+				ctx.ClosePopup(popupId);
+			}
+		}
+
+		Wui::EndAutoPopup(ctx, popupId, theme, true, &anchorRect);
+		if (ctx.IsKeyPressed(KeyCodes::Escape))
+			ctx.ClosePopup(popupId);
+	}
+
+	void SequencerPanel::DrawAddTrackPopover(Wui::WuiContext& ctx, const Wui::WuiRect& anchorRect, PanelHost& host, const Wui::WuiTheme& theme)
+	{
+		if (m_HostReadOnly)
+			return;
+		const Wui::WuiId popupId = Wui::HashId("seq.popup.addtrack");
+		Wui::WuiRect panelRect {};
+		if (!Wui::BeginAutoPopup(ctx, popupId, { anchorRect.X, anchorRect.Y + anchorRect.H + 3.0f }, 192.0f, &panelRect, theme, 4.0f, 152.0f))
+			return;
+
+		const std::string itTr = Wui::Tr("panel.sequencer.menu.add_transform", "+ Transform Track");
+		const std::string itMr = Wui::Tr("panel.sequencer.menu.add_morph", "+ Morph Target Track");
+		const std::string itCl = Wui::Tr("panel.sequencer.menu.add_clip", "+ Animation Clip Span");
+		const std::string itCm = Wui::Tr("panel.sequencer.menu.add_camera", "+ Camera FOV Track");
+		const std::string itLt = Wui::Tr("panel.sequencer.menu.add_light", "+ Light Track");
+		const std::string itEv = Wui::Tr("panel.sequencer.menu.add_event", "+ Event Cue");
+
+		std::string selName;
+		Entity curSel = host.GetSelectedEntity();
+		if (curSel.IsValid() && curSel.HasComponent<TagComponent>())
+			selName = StringPool::Get().NameOf(curSel.GetComponent<TagComponent>().Tag);
+
+		const float itemH = 22.0f;
+		const float maxT = std::max(0.1f, m_Sequence.Duration);
+
+		if (Wui::MenuItem(ctx, Wui::HashId("seq.menu.tr"), Wui::AutoPopupNextRow(ctx, itemH), itTr, true, theme))
+		{
+			AddTransformTrack(selName, host);
+			ReclaimEditControl(&host);
+			ctx.ClosePopup(popupId);
+		}
+		if (Wui::MenuItem(ctx, Wui::HashId("seq.menu.mr"), Wui::AutoPopupNextRow(ctx, itemH), itMr, true, theme))
+		{
+			AddMorphTrack(selName.empty() ? "Mannequin" : selName, 0);
+			ReclaimEditControl(&host);
+			ctx.ClosePopup(popupId);
+		}
+		if (Wui::MenuItem(ctx, Wui::HashId("seq.menu.cl"), Wui::AutoPopupNextRow(ctx, itemH), itCl, true, theme))
+		{
+			AddClipSpan(selName.empty() ? "Mannequin" : selName, "engine/animation/mannequin_idle.wclip", 0.0f, std::min(1.5f, maxT));
+			ReclaimEditControl(&host);
+			ctx.ClosePopup(popupId);
+		}
+		if (Wui::MenuItem(ctx, Wui::HashId("seq.menu.cm"), Wui::AutoPopupNextRow(ctx, itemH), itCm, true, theme))
+		{
+			AddCameraTrack(selName.empty() ? "Showcase Camera" : selName, 45.0f);
+			ReclaimEditControl(&host);
+			ctx.ClosePopup(popupId);
+		}
+		if (Wui::MenuItem(ctx, Wui::HashId("seq.menu.lt"), Wui::AutoPopupNextRow(ctx, itemH), itLt, true, theme))
+		{
+			AddLightTrack(selName.empty() ? "Key Light" : selName, 15.0f, glm::vec3(1.0f));
+			ReclaimEditControl(&host);
+			ctx.ClosePopup(popupId);
+		}
+		if (Wui::MenuItem(ctx, Wui::HashId("seq.menu.ev"), Wui::AutoPopupNextRow(ctx, itemH), itEv, true, theme))
+		{
+			AddEventCue(m_CurrentTime, "TriggerAudio", "footstep");
+			ReclaimEditControl(&host);
+			ctx.ClosePopup(popupId);
+		}
+
+		Wui::EndAutoPopup(ctx, popupId, theme, true, &anchorRect);
+		if (ctx.IsKeyPressed(KeyCodes::Escape))
+			ctx.ClosePopup(popupId);
+	}
+
+	void SequencerPanel::DrawSettingsPopover(Wui::WuiContext& ctx, const Wui::WuiRect& anchorRect, const Wui::WuiTheme& theme)
+	{
+		if (m_HostReadOnly)
+			return;
+		const Wui::WuiId popupId = Wui::HashId("seq.popup.settings");
+		Wui::WuiRect panelRect {};
+		if (!Wui::BeginAutoPopup(ctx, popupId, { anchorRect.X, anchorRect.Y + anchorRect.H + 3.0f }, 268.0f, &panelRect, theme, 8.0f, 196.0f))
+			return;
+
+		const float rowH = 24.0f;
+		const float gap = 4.0f;
+		const float labelW = 84.0f;
+
+		auto fieldRow = [&](const std::string& label, const std::string& tip) -> Wui::WuiRect
+		{
+			const Wui::WuiRect row = Wui::AutoPopupNextRow(ctx, rowH, gap);
+			const Wui::WuiRect labelRect { row.X, row.Y, labelW, rowH };
+			Wui::Label(ctx, { labelRect.X, labelRect.Y + (rowH - theme.FontSizeSmall) * 0.5f },
+				Wui::EllipsizeMiddleToWidth(ctx, label, labelW, theme.FontSizeSmall), theme.TextMuted, theme.FontSizeSmall);
+			if (!tip.empty())
+				Wui::Tooltip(ctx, labelRect, tip);
+			return { row.X + labelW + gap, row.Y, std::max(80.0f, row.W - labelW - gap), rowH };
+		};
+
+		{
+			const Wui::WuiRect fieldRect = fieldRow(Wui::Tr("panel.sequencer.prop.name", "Name"), "");
+			const Wui::WuiId nameId = Wui::HashId("seq.set.name");
+			if (Wui::TextField(ctx, nameId, fieldRect, m_Sequence.Name, theme))
+				m_Dirty = true;
+			if (ctx.Focus() == nameId)
+				ctx.SetTextInputActive(true);
+		}
+		{
+			const Wui::WuiRect fieldRect = fieldRow(
+				Wui::Tr("panel.sequencer.prop.duration", "Duration (s)"),
+				Wui::Tr("panel.sequencer.prop.duration.tip", "Total sequence length in seconds."));
+			float durVal = m_Sequence.Duration;
+			if (Wui::DragFloat(ctx, Wui::HashId("seq.set.dur"), fieldRect, durVal, 0.1f, 0.1f, 3600.0f, theme))
+			{
+				const float prevDur = m_Sequence.Duration;
+				m_Sequence.Duration = std::max(0.1f, durVal);
+				if (std::abs(m_ViewEnd - prevDur) < 0.05f)
+					m_ViewEnd = m_Sequence.Duration;
+				SequencerTimeline::NormalizeViewRange(m_Sequence.Duration, m_ViewStart, m_ViewEnd);
+				m_CurrentTime = std::clamp(m_CurrentTime, 0.0f, m_Sequence.Duration);
+				m_Dirty = true;
+			}
+		}
+		{
+			const Wui::WuiRect fieldRect = fieldRow(
+				Wui::Tr("panel.sequencer.prop.fps", "FPS"),
+				Wui::Tr("panel.sequencer.prop.fps.tip", "Reference framerate for frame stepping."));
+			float fpsVal = m_Sequence.FrameRate;
+			if (Wui::DragFloat(ctx, Wui::HashId("seq.set.fps"), fieldRect, fpsVal, 1.0f, 1.0f, 120.0f, theme))
+			{
+				m_Sequence.FrameRate = std::clamp(fpsVal, 1.0f, 120.0f);
+				m_Dirty = true;
+			}
+		}
+		{
+			const Wui::WuiRect fieldRect = fieldRow(
+				Wui::Tr("panel.sequencer.trans.speed", "Speed"),
+				Wui::Tr("panel.sequencer.trans.speed.tip", "Playback speed multiplier (default 1.0x)."));
+			float speedVal = m_PlaybackSpeed;
+			if (Wui::DragFloat(ctx, Wui::HashId("seq.set.speed"), fieldRect, speedVal, 0.05f, 0.1f, 4.0f, theme))
+				m_PlaybackSpeed = std::clamp(speedVal, 0.1f, 4.0f);
+		}
+		{
+			const Wui::WuiRect row = Wui::AutoPopupNextRow(ctx, rowH, gap);
+			bool loopVal = m_Sequence.Loop;
+			if (Wui::Checkbox(ctx, Wui::HashId("seq.set.loop"), row,
+				Wui::Tr("panel.sequencer.prop.loop", "Loop Playback"), loopVal, theme))
+			{
+				m_Sequence.Loop = loopVal;
+				m_Dirty = true;
+			}
+		}
+		{
+			const Wui::WuiRect row = Wui::AutoPopupNextRow(ctx, rowH, 0.0f);
+			if (Wui::ButtonEx(ctx, Wui::HashId("seq.set.resetzoom"), row,
+				Wui::Tr("panel.sequencer.btn.reset_zoom", "Reset Timeline Zoom (100%)"), theme, true, false,
+				Wui::Tr("panel.sequencer.btn.reset_zoom.tip", "Fit the entire sequence duration inside the timeline view.")))
+			{
+				ResetViewRange();
+			}
+		}
+
+		Wui::EndAutoPopup(ctx, popupId, theme, true, &anchorRect);
+		if (ctx.IsKeyPressed(KeyCodes::Escape))
+			ctx.ClosePopup(popupId);
+	}
+
+	void SequencerPanel::DrawMorePopover(Wui::WuiContext& ctx, const Wui::WuiRect& anchorRect, PanelHost& host, const Wui::WuiTheme& theme)
+	{
+		const Wui::WuiId popupId = Wui::HashId("seq.popup.more");
+		Wui::WuiRect panelRect {};
+		if (!Wui::BeginAutoPopup(ctx, popupId, { anchorRect.X, anchorRect.Y + anchorRect.H + 3.0f }, 196.0f, &panelRect, theme, 4.0f, 152.0f))
+			return;
+
+		const float itemH = 22.0f;
+		const bool hasScene = host.GetActiveScene() != nullptr;
+
+		if (Wui::MenuItem(ctx, Wui::HashId("seq.more.save"), Wui::AutoPopupNextRow(ctx, itemH),
+			Wui::Tr("panel.sequencer.menu.save", "Save Sequence (Ctrl+S)"), true, theme))
+		{
+			SaveAsset();
+			ctx.ClosePopup(popupId);
+		}
+		if (Wui::MenuItem(ctx, Wui::HashId("seq.more.saveas"), Wui::AutoPopupNextRow(ctx, itemH),
+			Wui::Tr("panel.sequencer.menu.save_as", "Save As…"), true, theme))
+		{
+			m_LoadedPath.clear();
+			SaveAsset();
+			ctx.ClosePopup(popupId);
+		}
+		Wui::AutoPopupSeparator(ctx, theme, 6.0f);
+		if (Wui::MenuItem(ctx, Wui::HashId("seq.more.new"), Wui::AutoPopupNextRow(ctx, itemH),
+			Wui::Tr("panel.sequencer.btn.new", "New Sequence"), true, theme))
+		{
+			NewSequence(host);
+			ctx.ClosePopup(popupId);
+		}
+		if (Wui::MenuItem(ctx, Wui::HashId("seq.more.open"), Wui::AutoPopupNextRow(ctx, itemH),
+			Wui::Tr("panel.sequencer.btn.open", "Open Sequence…"), true, theme))
+		{
+			OpenSequencePicker(host);
+			ctx.ClosePopup(popupId);
+		}
+		Wui::AutoPopupSeparator(ctx, theme, 6.0f);
+		if (Wui::MenuItem(ctx, Wui::HashId("seq.more.bind"), Wui::AutoPopupNextRow(ctx, itemH),
+			Wui::Tr("panel.sequencer.btn.bind", "Bind to Selected Entity"), hasScene, theme))
+		{
+			BindToSceneEntity(host);
+			ctx.ClosePopup(popupId);
+		}
+		if (Wui::MenuItem(ctx, Wui::HashId("seq.more.spawn"), Wui::AutoPopupNextRow(ctx, itemH),
+			Wui::Tr("panel.sequencer.btn.spawn", "Spawn Sequence Player"), hasScene && !m_HostReadOnly, theme))
+		{
+			SpawnPlayerInScene(host);
+			ctx.ClosePopup(popupId);
+		}
+		if (HasLoadedSequence() && hasScene && !m_HostReadOnly)
+		{
+			Wui::AutoPopupSeparator(ctx, theme, 6.0f);
+			const std::string ctrlLbl = m_YieldedToComponents
+				? Wui::Tr("panel.sequencer.level_picker.reclaim", "Take Over Scene Playback")
+				: Wui::Tr("panel.sequencer.level_picker.yield", "Pause Takeover (Let Components Play)");
+			if (Wui::MenuItem(ctx, Wui::HashId("seq.more.control"), Wui::AutoPopupNextRow(ctx, itemH), ctrlLbl, true, theme))
+			{
+				if (m_YieldedToComponents)
+					ReclaimEditControl(&host);
+				else
+				{
+					SetEditorControlYielded(true);
+					if (const Ref<Scene> scene = host.GetActiveScene())
+						SequencerSystem::SetEditorControlScene(scene.get(), false);
+				}
+				ctx.ClosePopup(popupId);
+			}
+		}
+
+		Wui::EndAutoPopup(ctx, popupId, theme, true, &anchorRect);
+		if (ctx.IsKeyPressed(KeyCodes::Escape))
+			ctx.ClosePopup(popupId);
+	}
+
+	void SequencerPanel::DrawEditPopover(Wui::WuiContext& ctx, PanelHost& host, const Wui::WuiTheme& theme)
+	{
+		if (m_HostReadOnly)
+			return;
+		const Wui::WuiId popupId = Wui::HashId("seq.popup.edit");
+		Wui::WuiRect panelRect {};
+		if (!Wui::BeginAutoPopup(ctx, popupId, m_EditPopoverPos, 336.0f, &panelRect, theme, 8.0f, 212.0f))
+			return;
+
+		EnsureValidSelection();
+		if (m_SelectedKind == TrackKind::None)
+		{
+			Wui::EndAutoPopup(ctx, popupId, theme, true, nullptr);
+			ctx.ClosePopup(popupId);
+			return;
+		}
+
+		const float rowH = 24.0f;
+		const float gap = 4.0f;
+		const float maxT = std::max(0.1f, m_Sequence.Duration);
+		const float labelW = 80.0f;
+		Wui::WuiId nestedColorPopupId = 0;
+
+		auto drawHeader = [&](const std::string& title)
+		{
+			const Wui::WuiRect headerRow = Wui::AutoPopupNextRow(ctx, 20.0f, gap);
+			Wui::Label(ctx, { headerRow.X, headerRow.Y + 2.0f }, title, theme.Accent, theme.FontSizeSmall);
+		};
+
+		auto drawLabelledField = [&](const std::string& label, const std::string& tip = std::string()) -> Wui::WuiRect
+		{
+			const Wui::WuiRect row = Wui::AutoPopupNextRow(ctx, rowH, gap);
+			const Wui::WuiRect labelRect { row.X, row.Y, labelW, rowH };
+			Wui::Label(ctx, { labelRect.X, labelRect.Y + (rowH - theme.FontSizeSmall) * 0.5f },
+				Wui::EllipsizeMiddleToWidth(ctx, label, labelW, theme.FontSizeSmall), theme.TextMuted, theme.FontSizeSmall);
+			if (!tip.empty())
+				Wui::Tooltip(ctx, labelRect, tip);
+			return { row.X + labelW + gap, row.Y, std::max(100.0f, row.W - labelW - gap), rowH };
+		};
+
+		auto drawTargetField = [&](Wui::WuiId fieldId, std::string& targetName)
+		{
+			const Wui::WuiRect fieldArea = drawLabelledField(
+				Wui::Tr("panel.sequencer.field.target", "Target"),
+				Wui::Tr("panel.sequencer.field.target.tip", "Entity tag name bound by this track."));
+			const std::string useLbl = Wui::Tr("panel.sequencer.btn.use_selected", "Sel");
+			const float useW = MeasureButtonWidth(ctx, useLbl, theme, 52.0f, 18.0f);
+			const float textW = std::max(80.0f, fieldArea.W - useW - gap);
+			if (Wui::TextField(ctx, fieldId, { fieldArea.X, fieldArea.Y, textW, rowH }, targetName, theme))
+				m_Dirty = true;
+			if (ctx.Focus() == fieldId)
+				ctx.SetTextInputActive(true);
+
+			Entity sel = host.GetSelectedEntity();
+			const bool hasSel = sel.IsValid() && sel.HasComponent<TagComponent>();
+			if (Wui::ButtonEx(ctx, Wui::HashId("seq.pop.use_sel"), { fieldArea.X + textW + gap, fieldArea.Y, useW, rowH },
+				useLbl, theme, hasSel, false,
+				hasSel ? Wui::Tr("panel.sequencer.btn.use_selected.tip", "Assign the selected Hierarchy entity name to this track.")
+					: Wui::Tr("panel.sequencer.btn.use_selected.disabled", "Select an entity in the Hierarchy first.")))
+			{
+				targetName = StringPool::Get().NameOf(sel.GetComponent<TagComponent>().Tag);
+				m_Dirty = true;
+			}
+		};
+
+		auto drawKeyNav = [&](size_t keyCount, float keyTime, auto onAddKey, auto onDeleteKey)
+		{
+			const Wui::WuiRect navRow = Wui::AutoPopupNextRow(ctx, rowH, gap);
+			const float stepW = 26.0f;
+			const std::string addLbl = Wui::Tr("panel.sequencer.btn.add_key", "+ Key");
+			const float addW = MeasureButtonWidth(ctx, addLbl, theme, 56.0f, 18.0f);
+			const float jumpW = MeasureButtonWidth(ctx, "->", theme, 34.0f, 16.0f);
+			const float delW = 24.0f;
+			const float infoW = std::max(48.0f, navRow.W - stepW * 2.0f - addW - jumpW - delW - gap * 5.0f);
+
+			float cursorX = navRow.X;
+			if (Wui::ButtonEx(ctx, Wui::HashId("seq.pop.kprev"), { cursorX, navRow.Y, stepW, rowH }, "<", theme,
+				keyCount > 1 && m_SelectedKeyIdx > 0, false,
+				Wui::Tr("panel.sequencer.btn.prev_key.tip", "Select previous keyframe on this track.")))
+				--m_SelectedKeyIdx;
+			cursorX += stepW + gap;
+
+			const std::string keyText = keyCount == 0
+				? Wui::Tr("panel.sequencer.inspector.no_keys", "No keys")
+				: Wui::TrFormat("panel.sequencer.inspector.key_index", "Key {idx}/{total}",
+					{ { "idx", std::to_string(m_SelectedKeyIdx + 1) }, { "total", std::to_string(keyCount) } });
+			const Wui::WuiRect badgeRect { cursorX, navRow.Y, infoW, rowH };
+			Wui::PanelBackground(ctx, badgeRect, theme.ContentBg, theme.Radius);
+			const std::string fittedKeyText = Wui::EllipsizeMiddleToWidth(ctx, keyText, std::max(16.0f, infoW - 8.0f), theme.FontSizeSmall);
+			const float keyTextW = ctx.MeasureTextWidth(fittedKeyText, theme.FontSizeSmall);
+			Wui::Label(ctx, { badgeRect.X + std::max(4.0f, (infoW - keyTextW) * 0.5f), badgeRect.Y + (rowH - theme.FontSizeSmall) * 0.5f },
+				fittedKeyText, theme.Text, theme.FontSizeSmall);
+			cursorX += infoW + gap;
+
+			if (Wui::ButtonEx(ctx, Wui::HashId("seq.pop.knext"), { cursorX, navRow.Y, stepW, rowH }, ">", theme,
+				keyCount > 1 && m_SelectedKeyIdx + 1 < keyCount, false,
+				Wui::Tr("panel.sequencer.btn.next_key.tip", "Select next keyframe on this track.")))
+				++m_SelectedKeyIdx;
+			cursorX += stepW + gap;
+
+			if (Wui::ButtonEx(ctx, Wui::HashId("seq.pop.kadd"), { cursorX, navRow.Y, addW, rowH }, addLbl, theme, true, false,
+				Wui::Tr("panel.sequencer.btn.add_key.tip", "Insert a new keyframe at the current playhead time.")))
+				onAddKey();
+			cursorX += addW + gap;
+
+			if (Wui::ButtonEx(ctx, Wui::HashId("seq.pop.kjump"), { cursorX, navRow.Y, jumpW, rowH }, "->", theme, keyCount > 0, false,
+				Wui::Tr("panel.sequencer.btn.jump_key.tip", "Jump playhead to this keyframe time.")))
+				SetCurrentTime(keyTime, &host);
+			cursorX += jumpW + gap;
+
+			if (Wui::CollectionActionButton(ctx, Wui::HashId("seq.pop.kdel"), { cursorX, navRow.Y, delW, rowH }, "×",
+				Wui::Tr("panel.sequencer.btn.delete_key.tip", "Delete this keyframe."), keyCount > 0, theme, true))
+				onDeleteKey();
+		};
+
+		bool closeAfterAction = false;
+
+		if (m_SelectedKind == TrackKind::Transform && m_SelectedTrackIdx < m_Sequence.TransformTracks.size())
+		{
+			auto& tr = m_Sequence.TransformTracks[m_SelectedTrackIdx];
+			drawHeader(Wui::Tr("panel.sequencer.kind.transform", "Transform Track"));
+			drawTargetField(MakeSeqId("seq.pop.tr.name", m_SelectedTrackIdx), tr.TargetEntityName);
+
+			bool deletedKey = false;
+			const float selKeyT = (!tr.Keys.empty() && m_SelectedKeyIdx < tr.Keys.size()) ? tr.Keys[m_SelectedKeyIdx].Time : m_CurrentTime;
+			drawKeyNav(tr.Keys.size(), selKeyT,
+				[&]()
+				{
+					glm::vec3 loc(0.0f), rot(0.0f), scl(1.0f);
+					if (!tr.Keys.empty())
+					{
+						loc = tr.Keys.back().Location;
+						rot = tr.Keys.back().RotationEulerDeg;
+						scl = tr.Keys.back().Scale;
+					}
+					Entity sel = host.GetSelectedEntity();
+					if (sel.IsValid() && sel.HasComponent<TransformComponent>())
+					{
+						const auto& tc = sel.GetComponent<TransformComponent>();
+						loc = tc.Location;
+						rot = glm::degrees(glm::eulerAngles(tc.Rotation));
+						scl = tc.Scale;
+					}
+					tr.Keys.push_back({ m_CurrentTime, loc, rot, scl });
+					m_SelectedKeyIdx = tr.Keys.size() - 1;
+					SortKeysPreservingIndex(tr.Keys, m_SelectedKeyIdx);
+					m_Dirty = true;
+					EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
+				},
+				[&]()
+				{
+					if (m_SelectedKeyIdx < tr.Keys.size())
+					{
+						tr.Keys.erase(tr.Keys.begin() + static_cast<std::ptrdiff_t>(m_SelectedKeyIdx));
+						if (m_SelectedKeyIdx >= tr.Keys.size() && !tr.Keys.empty()) m_SelectedKeyIdx = tr.Keys.size() - 1;
+						m_Dirty = true;
+						deletedKey = true;
+					}
+				});
+
+			if (!deletedKey && m_SelectedKeyIdx < tr.Keys.size())
+			{
+				auto& key = tr.Keys[m_SelectedKeyIdx];
+				float timeVal = key.Time;
+				if (Wui::DragFloat(ctx, MakeSeqId("seq.pop.tr.t", m_SelectedTrackIdx, m_SelectedKeyIdx),
+					drawLabelledField(Wui::Tr("panel.sequencer.field.time", "Time (s)")), timeVal, 0.05f, 0.0f, maxT, theme))
+				{
+					key.Time = std::clamp(timeVal, 0.0f, maxT);
+					SortKeysPreservingIndex(tr.Keys, m_SelectedKeyIdx);
+					m_Dirty = true;
+					EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
+				}
+				glm::vec3 posVal = key.Location;
+				if (Wui::Vec3Field(ctx, MakeSeqId("seq.pop.tr.p", m_SelectedTrackIdx, m_SelectedKeyIdx),
+					drawLabelledField(Wui::Tr("panel.sequencer.field.position", "Position (m)")), posVal, 0.05f, -1000.0f, 1000.0f, theme, 0))
+				{
+					key.Location = posVal;
+					m_Dirty = true;
+					EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
+				}
+				glm::vec3 rotVal = key.RotationEulerDeg;
+				if (Wui::Vec3Field(ctx, MakeSeqId("seq.pop.tr.r", m_SelectedTrackIdx, m_SelectedKeyIdx),
+					drawLabelledField(Wui::Tr("panel.sequencer.field.rotation", "Rotation (°)")), rotVal, 0.5f, -360.0f, 360.0f, theme, 0))
+				{
+					key.RotationEulerDeg = rotVal;
+					m_Dirty = true;
+					EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
+				}
+				glm::vec3 sclVal = key.Scale;
+				if (Wui::Vec3Field(ctx, MakeSeqId("seq.pop.tr.s", m_SelectedTrackIdx, m_SelectedKeyIdx),
+					drawLabelledField(Wui::Tr("panel.sequencer.field.scale", "Scale")), sclVal, 0.02f, 0.001f, 100.0f, theme, 0))
+				{
+					key.Scale = sclVal;
+					m_Dirty = true;
+					EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
+				}
+
+				Entity sel = host.GetSelectedEntity();
+				const bool canCapture = sel.IsValid() && sel.HasComponent<TransformComponent>();
+				if (Wui::ButtonEx(ctx, Wui::HashId("seq.pop.tr.cap"), Wui::AutoPopupNextRow(ctx, rowH, gap),
+					Wui::Tr("panel.sequencer.btn.capture_selected", "Capture Selected Transform"), theme, canCapture, false,
+					canCapture ? Wui::Tr("panel.sequencer.btn.capture_selected.tip", "Copy live transform from selected entity into this keyframe.")
+						: Wui::Tr("panel.sequencer.btn.capture_selected.disabled", "Select an entity with TransformComponent first.")))
+				{
+					const auto& tc = sel.GetComponent<TransformComponent>();
+					key.Location = tc.Location;
+					key.RotationEulerDeg = glm::degrees(glm::eulerAngles(tc.Rotation));
+					key.Scale = tc.Scale;
+					m_Dirty = true;
+				}
+			}
+
+			if (Wui::ActionButton(ctx, MakeSeqId("seq.pop.tr.del", m_SelectedTrackIdx), Wui::AutoPopupNextRow(ctx, rowH, 0.0f),
+				Wui::Tr("panel.sequencer.btn.delete_track", "Delete Track"), theme, true,
+				Wui::Tr("panel.sequencer.btn.delete_track.tip", "Remove this track and all of its keyframes."), true))
+			{
+				DeleteSelectedKeyOrItem(true);
+				closeAfterAction = true;
+			}
+		}
+		else if (m_SelectedKind == TrackKind::Morph && m_SelectedTrackIdx < m_Sequence.MorphTracks.size())
+		{
+			auto& mr = m_Sequence.MorphTracks[m_SelectedTrackIdx];
+			drawHeader(Wui::Tr("panel.sequencer.kind.morph", "Morph Target Track"));
+			drawTargetField(MakeSeqId("seq.pop.mr.name", m_SelectedTrackIdx), mr.TargetEntityName);
+
+			int64_t slotVal = static_cast<int64_t>(mr.ChannelSlot);
+			if (Wui::DragInt(ctx, MakeSeqId("seq.pop.mr.slot", m_SelectedTrackIdx),
+				drawLabelledField(Wui::Tr("panel.sequencer.field.morph_slot", "Channel Slot")), slotVal, 0, 7, theme))
+			{
+				mr.ChannelSlot = static_cast<uint32_t>(std::clamp<int64_t>(slotVal, 0, 7));
+				m_Dirty = true;
+			}
+
+			bool deletedKey = false;
+			const float selKeyT = (!mr.Keys.empty() && m_SelectedKeyIdx < mr.Keys.size()) ? mr.Keys[m_SelectedKeyIdx].Time : m_CurrentTime;
+			drawKeyNav(mr.Keys.size(), selKeyT,
+				[&]()
+				{
+					const float prevW = mr.Keys.empty() ? 1.0f : mr.Keys.back().Weight;
+					mr.Keys.push_back({ m_CurrentTime, prevW });
+					m_SelectedKeyIdx = mr.Keys.size() - 1;
+					SortKeysPreservingIndex(mr.Keys, m_SelectedKeyIdx);
+					m_Dirty = true;
+					EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
+				},
+				[&]()
+				{
+					if (m_SelectedKeyIdx < mr.Keys.size())
+					{
+						mr.Keys.erase(mr.Keys.begin() + static_cast<std::ptrdiff_t>(m_SelectedKeyIdx));
+						if (m_SelectedKeyIdx >= mr.Keys.size() && !mr.Keys.empty()) m_SelectedKeyIdx = mr.Keys.size() - 1;
+						m_Dirty = true;
+						deletedKey = true;
+					}
+				});
+
+			if (!deletedKey && m_SelectedKeyIdx < mr.Keys.size())
+			{
+				auto& key = mr.Keys[m_SelectedKeyIdx];
+				float timeVal = key.Time;
+				if (Wui::DragFloat(ctx, MakeSeqId("seq.pop.mr.t", m_SelectedTrackIdx, m_SelectedKeyIdx),
+					drawLabelledField(Wui::Tr("panel.sequencer.field.time", "Time (s)")), timeVal, 0.05f, 0.0f, maxT, theme))
+				{
+					key.Time = std::clamp(timeVal, 0.0f, maxT);
+					SortKeysPreservingIndex(mr.Keys, m_SelectedKeyIdx);
+					m_Dirty = true;
+					EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
+				}
+				float weightVal = key.Weight;
+				if (Wui::DragFloat(ctx, MakeSeqId("seq.pop.mr.w", m_SelectedTrackIdx, m_SelectedKeyIdx),
+					drawLabelledField(Wui::Tr("panel.sequencer.field.weight", "Weight")), weightVal, 0.02f, 0.0f, 1.0f, theme))
+				{
+					key.Weight = std::clamp(weightVal, 0.0f, 1.0f);
+					m_Dirty = true;
+					EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
+				}
+			}
+
+			if (Wui::ActionButton(ctx, MakeSeqId("seq.pop.mr.del", m_SelectedTrackIdx), Wui::AutoPopupNextRow(ctx, rowH, 0.0f),
+				Wui::Tr("panel.sequencer.btn.delete_track", "Delete Track"), theme, true,
+				Wui::Tr("panel.sequencer.btn.delete_track.tip", "Remove this track."), true))
+			{
+				DeleteSelectedKeyOrItem(true);
+				closeAfterAction = true;
+			}
+		}
+
+		else if (m_SelectedKind == TrackKind::ClipSpan && m_SelectedTrackIdx < m_Sequence.AnimationSpans.size())
+		{
+			auto& cl = m_Sequence.AnimationSpans[m_SelectedTrackIdx];
+			drawHeader(Wui::Tr("panel.sequencer.kind.clip", "Animation Clip Span"));
+			drawTargetField(MakeSeqId("seq.pop.cl.name", m_SelectedTrackIdx), cl.TargetEntityName);
+
+			{
+				const Wui::WuiRect fieldArea = drawLabelledField(Wui::Tr("panel.sequencer.field.clip", "Clip (.wclip)"));
+				const std::string pickLbl = Wui::Tr("panel.sequencer.btn.pick_clip", "…");
+				const float pickW = rowH;
+				const float pathW = std::max(64.0f, fieldArea.W - pickW - gap);
+				const Wui::WuiId clipId = MakeSeqId("seq.pop.cl.path", m_SelectedTrackIdx);
+				if (Wui::TextField(ctx, clipId, { fieldArea.X, fieldArea.Y, pathW, rowH }, cl.ClipPath, theme))
+					m_Dirty = true;
+				if (ctx.Focus() == clipId)
+					ctx.SetTextInputActive(true);
+				const size_t capturedIdx = m_SelectedTrackIdx;
+				if (Wui::CollectionActionButton(ctx, MakeSeqId("seq.pop.cl.pick", m_SelectedTrackIdx), { fieldArea.X + pathW + gap, fieldArea.Y, pickW, rowH },
+					pickLbl, Wui::Tr("panel.sequencer.btn.pick_clip.tip", "Browse for a .wclip animation asset."), true, theme, false))
+				{
+					host.OpenAssetPicker(Wui::Tr("panel.sequencer.picker.clip_title", "Select Animation Clip (.wclip)"), AssetCategory::Unknown,
+						[this, capturedIdx](const std::string& picked)
+						{
+							if (!picked.empty() && capturedIdx < m_Sequence.AnimationSpans.size())
+							{
+								m_Sequence.AnimationSpans[capturedIdx].ClipPath = picked;
+								m_Dirty = true;
+							}
+						});
+				}
+			}
+
+			float startVal = cl.StartTime;
+			if (Wui::DragFloat(ctx, MakeSeqId("seq.pop.cl.s", m_SelectedTrackIdx),
+				drawLabelledField(Wui::Tr("panel.sequencer.field.start", "Start (s)")), startVal, 0.05f, 0.0f, maxT, theme))
+			{
+				SequencerTimeline::ResizeClipSpanStart(cl, startVal, maxT);
+				m_Dirty = true;
+			}
+			float endVal = cl.EndTime;
+			if (Wui::DragFloat(ctx, MakeSeqId("seq.pop.cl.e", m_SelectedTrackIdx),
+				drawLabelledField(Wui::Tr("panel.sequencer.field.end", "End (s)")), endVal, 0.05f, 0.05f, maxT, theme))
+			{
+				SequencerTimeline::ResizeClipSpanEnd(cl, endVal, maxT);
+				m_Dirty = true;
+			}
+			float speedVal = cl.PlaybackSpeed;
+			if (Wui::DragFloat(ctx, MakeSeqId("seq.pop.cl.spd", m_SelectedTrackIdx),
+				drawLabelledField(Wui::Tr("panel.sequencer.field.speed", "Speed (x)")), speedVal, 0.05f, 0.1f, 10.0f, theme))
+			{
+				cl.PlaybackSpeed = std::clamp(speedVal, 0.1f, 10.0f);
+				m_Dirty = true;
+			}
+
+			if (Wui::ActionButton(ctx, MakeSeqId("seq.pop.cl.del", m_SelectedTrackIdx), Wui::AutoPopupNextRow(ctx, rowH, 0.0f),
+				Wui::Tr("panel.sequencer.btn.delete_span", "Delete Clip Span"), theme, true,
+				Wui::Tr("panel.sequencer.btn.delete_span.tip", "Remove this animation clip span."), true))
+			{
+				DeleteSelectedKeyOrItem(true);
+				closeAfterAction = true;
+			}
+		}
+		else if (m_SelectedKind == TrackKind::Camera && m_SelectedTrackIdx < m_Sequence.CameraTracks.size())
+		{
+			auto& cm = m_Sequence.CameraTracks[m_SelectedTrackIdx];
+			drawHeader(Wui::Tr("panel.sequencer.kind.camera", "Camera FOV Track"));
+			drawTargetField(MakeSeqId("seq.pop.cm.name", m_SelectedTrackIdx), cm.TargetEntityName);
+
+			bool deletedKey = false;
+			const float selKeyT = (!cm.Keys.empty() && m_SelectedKeyIdx < cm.Keys.size()) ? cm.Keys[m_SelectedKeyIdx].Time : m_CurrentTime;
+			drawKeyNav(cm.Keys.size(), selKeyT,
+				[&]()
+				{
+					const float fov = cm.Keys.empty() ? 45.0f : cm.Keys.back().FovDeg;
+					cm.Keys.push_back({ m_CurrentTime, fov });
+					m_SelectedKeyIdx = cm.Keys.size() - 1;
+					SortKeysPreservingIndex(cm.Keys, m_SelectedKeyIdx);
+					m_Dirty = true;
+					EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
+				},
+				[&]()
+				{
+					if (m_SelectedKeyIdx < cm.Keys.size())
+					{
+						cm.Keys.erase(cm.Keys.begin() + static_cast<std::ptrdiff_t>(m_SelectedKeyIdx));
+						if (m_SelectedKeyIdx >= cm.Keys.size() && !cm.Keys.empty()) m_SelectedKeyIdx = cm.Keys.size() - 1;
+						m_Dirty = true;
+						deletedKey = true;
+					}
+				});
+
+			if (!deletedKey && m_SelectedKeyIdx < cm.Keys.size())
+			{
+				auto& key = cm.Keys[m_SelectedKeyIdx];
+				float timeVal = key.Time;
+				if (Wui::DragFloat(ctx, MakeSeqId("seq.pop.cm.t", m_SelectedTrackIdx, m_SelectedKeyIdx),
+					drawLabelledField(Wui::Tr("panel.sequencer.field.time", "Time (s)")), timeVal, 0.05f, 0.0f, maxT, theme))
+				{
+					key.Time = std::clamp(timeVal, 0.0f, maxT);
+					SortKeysPreservingIndex(cm.Keys, m_SelectedKeyIdx);
+					m_Dirty = true;
+					EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
+				}
+				float fovVal = key.FovDeg;
+				if (Wui::DragFloat(ctx, MakeSeqId("seq.pop.cm.fov", m_SelectedTrackIdx, m_SelectedKeyIdx),
+					drawLabelledField(Wui::Tr("panel.sequencer.field.fov", "FOV (°)")), fovVal, 0.5f, 10.0f, 150.0f, theme))
+				{
+					key.FovDeg = std::clamp(fovVal, 10.0f, 150.0f);
+					m_Dirty = true;
+					EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
+				}
+			}
+
+			if (Wui::ActionButton(ctx, MakeSeqId("seq.pop.cm.del", m_SelectedTrackIdx), Wui::AutoPopupNextRow(ctx, rowH, 0.0f),
+				Wui::Tr("panel.sequencer.btn.delete_track", "Delete Track"), theme, true,
+				Wui::Tr("panel.sequencer.btn.delete_track.tip", "Remove this track."), true))
+			{
+				DeleteSelectedKeyOrItem(true);
+				closeAfterAction = true;
+			}
+		}
+		else if (m_SelectedKind == TrackKind::Light && m_SelectedTrackIdx < m_Sequence.LightTracks.size())
+		{
+			auto& lt = m_Sequence.LightTracks[m_SelectedTrackIdx];
+			drawHeader(Wui::Tr("panel.sequencer.kind.light", "Light Track"));
+			drawTargetField(MakeSeqId("seq.pop.lt.name", m_SelectedTrackIdx), lt.TargetEntityName);
+
+			bool deletedKey = false;
+			const float selKeyT = (!lt.Keys.empty() && m_SelectedKeyIdx < lt.Keys.size()) ? lt.Keys[m_SelectedKeyIdx].Time : m_CurrentTime;
+			drawKeyNav(lt.Keys.size(), selKeyT,
+				[&]()
+				{
+					const float inten = lt.Keys.empty() ? 15.0f : lt.Keys.back().Intensity;
+					const glm::vec3 col = lt.Keys.empty() ? glm::vec3(1.0f) : lt.Keys.back().Color;
+					lt.Keys.push_back({ m_CurrentTime, inten, col });
+					m_SelectedKeyIdx = lt.Keys.size() - 1;
+					SortKeysPreservingIndex(lt.Keys, m_SelectedKeyIdx);
+					m_Dirty = true;
+					EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
+				},
+				[&]()
+				{
+					if (m_SelectedKeyIdx < lt.Keys.size())
+					{
+						lt.Keys.erase(lt.Keys.begin() + static_cast<std::ptrdiff_t>(m_SelectedKeyIdx));
+						if (m_SelectedKeyIdx >= lt.Keys.size() && !lt.Keys.empty()) m_SelectedKeyIdx = lt.Keys.size() - 1;
+						m_Dirty = true;
+						deletedKey = true;
+					}
+				});
+
+			if (!deletedKey && m_SelectedKeyIdx < lt.Keys.size())
+			{
+				auto& key = lt.Keys[m_SelectedKeyIdx];
+				float timeVal = key.Time;
+				if (Wui::DragFloat(ctx, MakeSeqId("seq.pop.lt.t", m_SelectedTrackIdx, m_SelectedKeyIdx),
+					drawLabelledField(Wui::Tr("panel.sequencer.field.time", "Time (s)")), timeVal, 0.05f, 0.0f, maxT, theme))
+				{
+					key.Time = std::clamp(timeVal, 0.0f, maxT);
+					SortKeysPreservingIndex(lt.Keys, m_SelectedKeyIdx);
+					m_Dirty = true;
+					EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
+				}
+				float intVal = key.Intensity;
+				if (Wui::DragFloat(ctx, MakeSeqId("seq.pop.lt.int", m_SelectedTrackIdx, m_SelectedKeyIdx),
+					drawLabelledField(Wui::Tr("panel.sequencer.field.intensity", "Intensity")), intVal, 0.2f, 0.0f, 1000.0f, theme))
+				{
+					key.Intensity = std::max(0.0f, intVal);
+					m_Dirty = true;
+					EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
+				}
+				glm::vec4 rgba(key.Color, 1.0f);
+				nestedColorPopupId = MakeSeqId("seq.pop.lt.col", m_SelectedTrackIdx, m_SelectedKeyIdx);
+				if (Wui::ColorField(ctx, nestedColorPopupId,
+					drawLabelledField(Wui::Tr("panel.sequencer.field.color", "Color (RGB)")), rgba, theme))
+				{
+					key.Color = glm::clamp(glm::vec3(rgba), glm::vec3(0.0f), glm::vec3(1.0f));
+					m_Dirty = true;
+					EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
+				}
+			}
+
+			if (Wui::ActionButton(ctx, MakeSeqId("seq.pop.lt.del", m_SelectedTrackIdx), Wui::AutoPopupNextRow(ctx, rowH, 0.0f),
+				Wui::Tr("panel.sequencer.btn.delete_track", "Delete Track"), theme, true,
+				Wui::Tr("panel.sequencer.btn.delete_track.tip", "Remove this track."), true))
+			{
+				DeleteSelectedKeyOrItem(true);
+				closeAfterAction = true;
+			}
+		}
+		else if (m_SelectedKind == TrackKind::Event && m_SelectedTrackIdx < m_Sequence.Events.size())
+		{
+			auto& ev = m_Sequence.Events[m_SelectedTrackIdx];
+			drawHeader(Wui::Tr("panel.sequencer.kind.event", "Event Cue"));
+
+			float timeVal = ev.Time;
+			if (Wui::DragFloat(ctx, MakeSeqId("seq.pop.ev.t", m_SelectedTrackIdx),
+				drawLabelledField(Wui::Tr("panel.sequencer.field.time", "Time (s)")), timeVal, 0.05f, 0.0f, maxT, theme))
+			{
+				ev.Time = std::clamp(timeVal, 0.0f, maxT);
+				m_Dirty = true;
+			}
+			const Wui::WuiId evNameId = MakeSeqId("seq.pop.ev.name", m_SelectedTrackIdx);
+			if (Wui::TextField(ctx, evNameId, drawLabelledField(Wui::Tr("panel.sequencer.field.event_name", "Event Name")), ev.EventName, theme))
+				m_Dirty = true;
+			if (ctx.Focus() == evNameId)
+				ctx.SetTextInputActive(true);
+
+			const Wui::WuiId evPayloadId = MakeSeqId("seq.pop.ev.load", m_SelectedTrackIdx);
+			if (Wui::TextField(ctx, evPayloadId, drawLabelledField(Wui::Tr("panel.sequencer.field.payload", "Payload")), ev.Payload, theme))
+				m_Dirty = true;
+			if (ctx.Focus() == evPayloadId)
+				ctx.SetTextInputActive(true);
+
+			if (Wui::ActionButton(ctx, MakeSeqId("seq.pop.ev.del", m_SelectedTrackIdx), Wui::AutoPopupNextRow(ctx, rowH, 0.0f),
+				Wui::Tr("panel.sequencer.btn.delete_event", "Delete Event"), theme, true,
+				Wui::Tr("panel.sequencer.btn.delete_event.tip", "Remove this event cue."), true))
+			{
+				DeleteSelectedKeyOrItem(true);
+				closeAfterAction = true;
+			}
+		}
+
+		const Wui::WuiRect finalRect = Wui::EndAutoPopup(ctx, popupId, theme, false, nullptr);
+		const bool nestedOpen = nestedColorPopupId != 0 && ctx.IsPopupOpen(nestedColorPopupId);
+		if (closeAfterAction || (!nestedOpen && ctx.IsKeyPressed(KeyCodes::Escape)))
+			ctx.ClosePopup(popupId);
+		else if (!nestedOpen)
+			ctx.ClosePopupsOnOutsideClick({ popupId }, finalRect);
+	}
+
+	void SequencerPanel::DrawTimelineContextMenu(Wui::WuiContext& ctx, PanelHost& host, const Wui::WuiTheme& theme)
+	{
+		if (m_HostReadOnly)
+			return;
+		const Wui::WuiId menuId = Wui::HashId("seq.popup.ctx");
+		Wui::WuiRect panelRect {};
+		if (!Wui::BeginContextMenu(ctx, menuId, m_ContextMenuPos, 188.0f, m_ContextHasKey ? 6u : 4u, &panelRect, theme))
+			return;
+
+		const float itemH = 22.0f;
+
+		if (m_ContextHasKey)
+		{
+			if (Wui::ContextMenuItem(ctx, Wui::HashId("seq.ctx.editkey"), Wui::ContextMenuNextItem(ctx, itemH),
+				Wui::Tr("panel.sequencer.ctx.edit_key", "Edit Keyframe…"), theme, true))
+			{
+				OpenEditPopover(ctx, m_ContextMenuPos, m_ContextKind, m_ContextTrackIdx, m_ContextKeyIdx);
+				ctx.ClosePopup(menuId);
+			}
+
+			float keyTime = m_CurrentTime;
+			if (m_ContextKind == TrackKind::Transform && m_ContextTrackIdx < m_Sequence.TransformTracks.size() && m_ContextKeyIdx < m_Sequence.TransformTracks[m_ContextTrackIdx].Keys.size())
+				keyTime = m_Sequence.TransformTracks[m_ContextTrackIdx].Keys[m_ContextKeyIdx].Time;
+			else if (m_ContextKind == TrackKind::Morph && m_ContextTrackIdx < m_Sequence.MorphTracks.size() && m_ContextKeyIdx < m_Sequence.MorphTracks[m_ContextTrackIdx].Keys.size())
+				keyTime = m_Sequence.MorphTracks[m_ContextTrackIdx].Keys[m_ContextKeyIdx].Time;
+			else if (m_ContextKind == TrackKind::Camera && m_ContextTrackIdx < m_Sequence.CameraTracks.size() && m_ContextKeyIdx < m_Sequence.CameraTracks[m_ContextTrackIdx].Keys.size())
+				keyTime = m_Sequence.CameraTracks[m_ContextTrackIdx].Keys[m_ContextKeyIdx].Time;
+			else if (m_ContextKind == TrackKind::Light && m_ContextTrackIdx < m_Sequence.LightTracks.size() && m_ContextKeyIdx < m_Sequence.LightTracks[m_ContextTrackIdx].Keys.size())
+				keyTime = m_Sequence.LightTracks[m_ContextTrackIdx].Keys[m_ContextKeyIdx].Time;
+			else if (m_ContextKind == TrackKind::Event && m_ContextTrackIdx < m_Sequence.Events.size())
+				keyTime = m_Sequence.Events[m_ContextTrackIdx].Time;
+
+			if (Wui::ContextMenuItem(ctx, Wui::HashId("seq.ctx.jumpkey"), Wui::ContextMenuNextItem(ctx, itemH),
+				Wui::Tr("panel.sequencer.ctx.jump_key", "Jump Playhead Here"), theme, true))
+			{
+				SetCurrentTime(keyTime, &host);
+				ctx.ClosePopup(menuId);
+			}
+			if (Wui::ContextMenuItem(ctx, Wui::HashId("seq.ctx.delkey"), Wui::ContextMenuNextItem(ctx, itemH),
+				Wui::Tr("panel.sequencer.ctx.delete_key", "Delete Keyframe (Del)"), theme, true))
+			{
+				m_SelectedKind = m_ContextKind;
+				m_SelectedTrackIdx = m_ContextTrackIdx;
+				m_SelectedKeyIdx = m_ContextKeyIdx;
+				DeleteSelectedKeyOrItem(false);
+				ctx.ClosePopup(menuId);
+			}
+			Wui::ContextMenuSeparator(ctx, Wui::ContextMenuNextItem(ctx, 6.0f), theme);
+		}
+
+		if (Wui::ContextMenuItem(ctx, Wui::HashId("seq.ctx.edittrk"), Wui::ContextMenuNextItem(ctx, itemH),
+			Wui::Tr("panel.sequencer.ctx.edit_track", "Edit Properties…"), theme, m_ContextKind != TrackKind::None))
+		{
+			OpenEditPopover(ctx, m_ContextMenuPos, m_ContextKind, m_ContextTrackIdx, m_ContextKeyIdx);
+			ctx.ClosePopup(menuId);
+		}
+
+		const bool canInsertKey = m_ContextKind == TrackKind::Transform || m_ContextKind == TrackKind::Morph
+			|| m_ContextKind == TrackKind::Camera || m_ContextKind == TrackKind::Light;
+		if (Wui::ContextMenuItem(ctx, Wui::HashId("seq.ctx.addkey"), Wui::ContextMenuNextItem(ctx, itemH),
+			Wui::Tr("panel.sequencer.ctx.insert_key", "Insert Key at Playhead"), theme, canInsertKey))
+		{
+			if (m_ContextKind == TrackKind::Transform && m_ContextTrackIdx < m_Sequence.TransformTracks.size())
+			{
+				auto& tr = m_Sequence.TransformTracks[m_ContextTrackIdx];
+				glm::vec3 loc(0.0f), rot(0.0f), scl(1.0f);
+				if (!tr.Keys.empty()) { loc = tr.Keys.back().Location; rot = tr.Keys.back().RotationEulerDeg; scl = tr.Keys.back().Scale; }
+				tr.Keys.push_back({ m_CurrentTime, loc, rot, scl });
+				m_SelectedKind = TrackKind::Transform;
+				m_SelectedTrackIdx = m_ContextTrackIdx;
+				m_SelectedKeyIdx = tr.Keys.size() - 1;
+				SortKeysPreservingIndex(tr.Keys, m_SelectedKeyIdx);
+				m_Dirty = true;
+			}
+			else if (m_ContextKind == TrackKind::Morph && m_ContextTrackIdx < m_Sequence.MorphTracks.size())
+			{
+				auto& mr = m_Sequence.MorphTracks[m_ContextTrackIdx];
+				mr.Keys.push_back({ m_CurrentTime, mr.Keys.empty() ? 1.0f : mr.Keys.back().Weight });
+				m_SelectedKind = TrackKind::Morph;
+				m_SelectedTrackIdx = m_ContextTrackIdx;
+				m_SelectedKeyIdx = mr.Keys.size() - 1;
+				SortKeysPreservingIndex(mr.Keys, m_SelectedKeyIdx);
+				m_Dirty = true;
+			}
+			else if (m_ContextKind == TrackKind::Camera && m_ContextTrackIdx < m_Sequence.CameraTracks.size())
+			{
+				auto& cm = m_Sequence.CameraTracks[m_ContextTrackIdx];
+				cm.Keys.push_back({ m_CurrentTime, cm.Keys.empty() ? 45.0f : cm.Keys.back().FovDeg });
+				m_SelectedKind = TrackKind::Camera;
+				m_SelectedTrackIdx = m_ContextTrackIdx;
+				m_SelectedKeyIdx = cm.Keys.size() - 1;
+				SortKeysPreservingIndex(cm.Keys, m_SelectedKeyIdx);
+				m_Dirty = true;
+			}
+			else if (m_ContextKind == TrackKind::Light && m_ContextTrackIdx < m_Sequence.LightTracks.size())
+			{
+				auto& lt = m_Sequence.LightTracks[m_ContextTrackIdx];
+				lt.Keys.push_back({ m_CurrentTime, lt.Keys.empty() ? 15.0f : lt.Keys.back().Intensity, lt.Keys.empty() ? glm::vec3(1.0f) : lt.Keys.back().Color });
+				m_SelectedKind = TrackKind::Light;
+				m_SelectedTrackIdx = m_ContextTrackIdx;
+				m_SelectedKeyIdx = lt.Keys.size() - 1;
+				SortKeysPreservingIndex(lt.Keys, m_SelectedKeyIdx);
+				m_Dirty = true;
+			}
+			ctx.ClosePopup(menuId);
+		}
+
+		if (Wui::ContextMenuItem(ctx, Wui::HashId("seq.ctx.deltrk"), Wui::ContextMenuNextItem(ctx, itemH),
+			Wui::Tr("panel.sequencer.ctx.delete_track", "Delete Track"), theme, m_ContextKind != TrackKind::None))
+		{
+			m_SelectedKind = m_ContextKind;
+			m_SelectedTrackIdx = m_ContextTrackIdx;
+			DeleteSelectedKeyOrItem(true);
+			ctx.ClosePopup(menuId);
+		}
+
+		Wui::EndContextMenu(ctx, menuId, panelRect, theme);
+		if (ctx.IsKeyPressed(KeyCodes::Escape))
+			ctx.ClosePopup(menuId);
 	}
 
 	void SequencerPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host)
 	{
 		const Wui::WuiTheme& theme = host.Theme();
 		Wui::PanelBackground(ctx, rect, theme.PanelBg, 0.0f);
+
+		const bool isReadOnly = host.IsReadOnlyMode();
+		m_HostReadOnly = isReadOnly;
 
 		if (!s_PendingOpenPath.empty())
 		{
@@ -354,881 +1909,1093 @@ namespace World
 			LoadAsset(pending);
 		}
 
-		const float pad = theme.Pad;
-		const float gap = theme.PadSmall;
-		const float rowH = theme.ControlHeight;
-		float y = rect.Y + pad;
+		EnsureValidSelection();
 
-		// -------------------------------------------------------------------------
-		// 1. Header & Sequence Properties Toolbar
-		// -------------------------------------------------------------------------
-		const float hdrH = 74.0f;
-		const Wui::WuiRect hdrRect { rect.X + pad, y, std::max(120.0f, rect.W - pad * 2.0f), hdrH };
-		Wui::PanelBackground(ctx, hdrRect, theme.PanelHeader, 4.0f);
-
-		// Line 1: Title, Path, Bind, Spawn, Save
-		float hx = hdrRect.X + 8.0f;
-		float hy = hdrRect.Y + 6.0f;
-		Wui::PanelBackground(ctx, { hx, hy, 130.0f, rowH }, theme.Accent, 3.0f);
-		Wui::Label(ctx, { hx + 10.0f, hy + (rowH - 12.0f) * 0.5f }, "[SEQ] SEQUENCER", { 1.0f, 1.0f, 1.0f, 1.0f }, theme.FontSizeSmall);
-		hx += 130.0f + gap;
-
-		const float newW = 54.0f;
-		const float openW = 58.0f;
-		const float bindW = 72.0f;
-		const float spawnW = 88.0f;
-		const float saveW = 68.0f;
-		const float rightClusterW = newW + openW + bindW + spawnW + saveW + gap * 5.0f;
-		float rbtnX = std::max(hx + 80.0f, hdrRect.X + hdrRect.W - rightClusterW);
-
-		const std::string pathLabel = m_LoadedPath.empty() ? "(未保存序列 - 点击 New/Open 或直接编辑后 Save)" : m_LoadedPath;
-		const float availPathW = std::max(40.0f, rbtnX - hx - gap);
+		Entity curSel = host.GetSelectedEntity();
+		if (curSel != m_LastObservedSelectedEntity)
 		{
-			Wui::ClipScope pathClip(ctx, { hx, hy, availPathW, rowH });
-			Wui::Label(ctx, { hx, hy + (rowH - 12.0f) * 0.5f }, pathLabel, m_LoadedPath.empty() ? theme.TextMuted : theme.Text, theme.FontSizeSmall);
-		}
-
-		if (Wui::Button(ctx, Wui::HashId("seq.btn.new"), { rbtnX, hy, newW, rowH }, "New", theme))
-			NewSequence(host);
-		Wui::Tooltip(ctx, { rbtnX, hy, newW, rowH }, "在 assets/sequences/ 下新建一个 .wseq 关卡序列资产并打开");
-
-		rbtnX += newW + gap;
-		if (Wui::Button(ctx, Wui::HashId("seq.btn.open"), { rbtnX, hy, openW, rowH }, "Open…", theme))
-			OpenSequencePicker(host);
-		Wui::Tooltip(ctx, { rbtnX, hy, openW, rowH }, "打开资产选择器加载已有 .wseq 关卡序列资产");
-
-		rbtnX += openW + gap;
-		if (Wui::Button(ctx, Wui::HashId("seq.btn.bind"), { rbtnX, hy, bindW, rowH }, "Bind Sel", theme))
-			BindToSceneEntity(host);
-		Wui::Tooltip(ctx, { rbtnX, hy, bindW, rowH }, "将当前序列绑定到场景中选中的实体 (若未保存将自动落盘 .wseq)");
-
-		rbtnX += bindW + gap;
-		if (Wui::Button(ctx, Wui::HashId("seq.btn.spawn"), { rbtnX, hy, spawnW, rowH }, "Spawn Player", theme))
-			SpawnPlayerInScene(host);
-		Wui::Tooltip(ctx, { rbtnX, hy, spawnW, rowH }, "在当前场景新建一个关卡序列播放器实体 (若未保存将自动落盘 .wseq)");
-
-		rbtnX += spawnW + gap;
-		const bool canSave = m_Dirty || m_LoadedPath.empty();
-		const char* saveLbl = m_LoadedPath.empty() ? "Save As" : (m_Dirty ? "Save*" : "Saved");
-		if (Wui::ButtonEx(ctx, Wui::HashId("seq.btn.save"), { rbtnX, hy, saveW, rowH }, saveLbl, theme, true, canSave, "保存序列修改到 .wseq 文件 (Ctrl+S)；新建序列时自动落盘到 sequences/"))
-			SaveAsset();
-
-		// Line 2: Sequence Properties (Name, Duration, FrameRate, Loop, + Add Track)
-		hy += rowH + 6.0f;
-		hx = hdrRect.X + 8.0f;
-
-		Wui::Label(ctx, { hx, hy + (rowH - 12.0f) * 0.5f }, "Name:", theme.TextMuted, theme.FontSizeSmall);
-		hx += 44.0f;
-		if (Wui::TextField(ctx, Wui::HashId("seq.prop.name"), { hx, hy, 130.0f, rowH }, m_Sequence.Name, theme))
-			m_Dirty = true;
-		hx += 130.0f + gap * 2.0f;
-
-		Wui::Label(ctx, { hx, hy + (rowH - 12.0f) * 0.5f }, "Duration (s):", theme.TextMuted, theme.FontSizeSmall);
-		hx += 78.0f;
-		float dur = m_Sequence.Duration;
-		if (Wui::DragFloat(ctx, Wui::HashId("seq.prop.dur"), { hx, hy, 64.0f, rowH }, dur, 0.1f, 0.1f, 3600.0f, theme))
-		{
-			m_Sequence.Duration = std::max(0.1f, dur);
-			m_Dirty = true;
-		}
-		hx += 64.0f + gap * 2.0f;
-
-		Wui::Label(ctx, { hx, hy + (rowH - 12.0f) * 0.5f }, "FPS:", theme.TextMuted, theme.FontSizeSmall);
-		hx += 34.0f;
-		std::vector<std::string> fpsOpts { "24 FPS", "30 FPS", "60 FPS", "120 FPS" };
-		int fpsIdx = 1;
-		if (std::abs(m_Sequence.FrameRate - 24.0f) < 1.0f) fpsIdx = 0;
-		else if (std::abs(m_Sequence.FrameRate - 60.0f) < 1.0f) fpsIdx = 2;
-		else if (std::abs(m_Sequence.FrameRate - 120.0f) < 1.0f) fpsIdx = 3;
-		if (Wui::Combo(ctx, Wui::HashId("seq.prop.fps"), { hx, hy, 84.0f, rowH }, "FPS", fpsOpts, fpsIdx, theme))
-		{
-			float rates[] = { 24.0f, 30.0f, 60.0f, 120.0f };
-			m_Sequence.FrameRate = rates[fpsIdx];
-			m_Dirty = true;
-		}
-		hx += 84.0f + gap * 2.0f;
-
-		if (Wui::Checkbox(ctx, Wui::HashId("seq.prop.loop"), { hx, hy, 70.0f, rowH }, "Loop", m_Sequence.Loop, theme))
-			m_Dirty = true;
-		hx += 70.0f + gap * 3.0f;
-
-		// + Add Track Button & Dropdown
-		const float addTrkW = 110.0f;
-		if (Wui::Button(ctx, Wui::HashId("seq.btn.addtrack"), { hx, hy, addTrkW, rowH }, "+ Add Track", theme))
-			m_AddTrackPopupOpen = !m_AddTrackPopupOpen;
-		Wui::Tooltip(ctx, { hx, hy, addTrkW, rowH }, "为时序动画添加新的通道轨道 (Transform, Morph, Animation, Camera, Light, Event)");
-
-		// Add Track Popup Menu
-		if (m_AddTrackPopupOpen)
-		{
-			const float menuW = 190.0f;
-			const float menuH = 150.0f;
-			const Wui::WuiRect menuRect { hx, hy + rowH + 2.0f, menuW, menuH };
-			ctx.PushOverlay();
-			Wui::PanelBackground(ctx, menuRect, theme.CardBg, 4.0f);
-			ctx.RegisterOverlayRect(menuRect);
-
-			float my = menuRect.Y + 4.0f;
-			const float mw = menuW - 8.0f;
-
-			std::string selName = "";
-			Entity curSel = host.GetSelectedEntity();
+			m_LastObservedSelectedEntity = curSel;
 			if (curSel.IsValid() && curSel.HasComponent<TagComponent>())
-				selName = StringPool::Get().NameOf(curSel.GetComponent<TagComponent>().Tag);
-
-			if (Wui::MenuItem(ctx, Wui::HashId("seq.menu.tr"), { menuRect.X + 4.0f, my, mw, 22.0f }, "+ Transform Track", true, theme))
 			{
-				AddTransformTrack(selName, host);
-				m_AddTrackPopupOpen = false;
+				const std::string selName = StringPool::Get().NameOf(curSel.GetComponent<TagComponent>().Tag);
+				SelectTrackForEntity(selName);
 			}
-			my += 24.0f;
-
-			if (Wui::MenuItem(ctx, Wui::HashId("seq.menu.mr"), { menuRect.X + 4.0f, my, mw, 22.0f }, "+ Morph Target Track", true, theme))
-			{
-				AddMorphTrack(selName.empty() ? "Mannequin" : selName, 0);
-				m_AddTrackPopupOpen = false;
-			}
-			my += 24.0f;
-
-			if (Wui::MenuItem(ctx, Wui::HashId("seq.menu.cl"), { menuRect.X + 4.0f, my, mw, 22.0f }, "+ Animation Clip Span", true, theme))
-			{
-				AddClipSpan(selName.empty() ? "Mannequin" : selName, "engine/animation/mannequin_idle.wclip", 0.0f, 1.5f);
-				m_AddTrackPopupOpen = false;
-			}
-			my += 24.0f;
-
-			if (Wui::MenuItem(ctx, Wui::HashId("seq.menu.cm"), { menuRect.X + 4.0f, my, mw, 22.0f }, "+ Camera FOV Track", true, theme))
-			{
-				AddCameraTrack(selName.empty() ? "Showcase Camera" : selName, 45.0f);
-				m_AddTrackPopupOpen = false;
-			}
-			my += 24.0f;
-
-			if (Wui::MenuItem(ctx, Wui::HashId("seq.menu.lt"), { menuRect.X + 4.0f, my, mw, 22.0f }, "+ Light Track", true, theme))
-			{
-				AddLightTrack(selName.empty() ? "Key Light" : selName, 15.0f, glm::vec3(1.0f));
-				m_AddTrackPopupOpen = false;
-			}
-			my += 24.0f;
-
-			if (Wui::MenuItem(ctx, Wui::HashId("seq.menu.ev"), { menuRect.X + 4.0f, my, mw, 22.0f }, "+ Event Cue", true, theme))
-			{
-				AddEventCue(m_CurrentTime, "TriggerAudio", "footstep");
-				m_AddTrackPopupOpen = false;
-			}
-
-			ctx.PopOverlay();
-			if (ctx.Input().MouseClicked[0] && !ctx.HitTestRaw(menuRect, ctx.Input().MousePos))
-				m_AddTrackPopupOpen = false;
 		}
 
-		y += hdrH + gap;
+		if (!isReadOnly && !ctx.IsTextInputActive() && ctx.IsHovered(rect) && ctx.WasKeyPressed(KeyCodes::K))
+		{
+			if (curSel.IsValid() && curSel.HasComponent<TransformComponent>())
+				RecordTransformKeyForEntity(curSel, &host);
+		}
 
-		// -------------------------------------------------------------------------
-		// 2. Transport & Interactive Scrub Timeline
-		// -------------------------------------------------------------------------
-		const float transH = 68.0f;
-		const Wui::WuiRect transRect { rect.X + pad, y, std::max(120.0f, rect.W - pad * 2.0f), transH };
-		Wui::PanelBackground(ctx, transRect, theme.CardBg, 4.0f);
+		const float pad = 4.0f;
+		const float gap = 4.0f;
+		const float btnH = 22.0f;
+		const float toolbarH = 28.0f;
+		const float innerW = std::max(160.0f, rect.W - pad * 2.0f);
+		float cursorY = rect.Y + pad;
 
-		float ty = transRect.Y + 6.0f;
-		const float tbtnW = 68.0f;
-		float tx = transRect.X + 8.0f;
+		const float maxT = std::max(0.1f, m_Sequence.Duration);
+		SequencerTimeline::NormalizeViewRange(maxT, m_ViewStart, m_ViewEnd);
 
-		// Play / Pause
-		if (Wui::Button(ctx, Wui::HashId("seq.trans.play"), { tx, ty, tbtnW, rowH }, m_Playing ? "Pause" : "Play", theme))
-			m_Playing = !m_Playing;
-
-		tx += tbtnW + gap;
-		// Stop / Rewind
-		if (Wui::Button(ctx, Wui::HashId("seq.trans.stop"), { tx, ty, tbtnW, rowH }, "Stop", theme))
+		if (isReadOnly)
 		{
 			m_Playing = false;
-			const float prev = m_CurrentTime;
-			m_CurrentTime = 0.0f;
-			EvaluateScene(host, prev, m_CurrentTime, false);
+			m_HasPlayTick = false;
+			m_PendingEvaluateOnLoad = false;
+			m_DraggingKey = false;
+			m_ClipDragMode = ClipDragMode::None;
+			m_ScrubbingRuler = false;
 		}
-
-		tx += tbtnW + gap;
-		// Step Backward (1 frame)
-		const float frameStep = 1.0f / std::max(1.0f, m_Sequence.FrameRate);
-		if (Wui::Button(ctx, Wui::HashId("seq.trans.stepb"), { tx, ty, 32.0f, rowH }, "<|", theme))
+		else
 		{
-			const float prev = m_CurrentTime;
-			m_CurrentTime = std::max(0.0f, m_CurrentTime - frameStep);
-			EvaluateScene(host, prev, m_CurrentTime, false);
-		}
-		tx += 32.0f + gap;
+			if (const Ref<Scene> scene = host.GetActiveScene())
+				SequencerSystem::SetEditorControlScene(scene.get(), ShouldControlEditScene());
 
-		// Step Forward (1 frame)
-		if (Wui::Button(ctx, Wui::HashId("seq.trans.stepf"), { tx, ty, 32.0f, rowH }, "|>", theme))
-		{
-			const float prev = m_CurrentTime;
-			m_CurrentTime = std::min(m_Sequence.Duration, m_CurrentTime + frameStep);
-			EvaluateScene(host, prev, m_CurrentTime, false);
-		}
-		tx += 32.0f + gap * 2.0f;
-
-		// Playback Speed Combo
-		std::vector<std::string> speedOpts { "0.5x", "1.0x", "1.5x", "2.0x" };
-		int spdIdx = 1;
-		if (std::abs(m_PlaybackSpeed - 0.5f) < 0.1f) spdIdx = 0;
-		else if (std::abs(m_PlaybackSpeed - 1.5f) < 0.1f) spdIdx = 2;
-		else if (std::abs(m_PlaybackSpeed - 2.0f) < 0.1f) spdIdx = 3;
-		if (Wui::Combo(ctx, Wui::HashId("seq.trans.speed"), { tx, ty, 74.0f, rowH }, "Speed", speedOpts, spdIdx, theme))
-		{
-			float spds[] = { 0.5f, 1.0f, 1.5f, 2.0f };
-			m_PlaybackSpeed = spds[spdIdx];
-		}
-		tx += 74.0f + gap * 3.0f;
-
-		// Time and Frame Readout
-		const float maxT = std::max(0.1f, m_Sequence.Duration);
-		const uint32_t currFrame = static_cast<uint32_t>(m_CurrentTime * std::max(1.0f, m_Sequence.FrameRate));
-		const uint32_t totalFrames = static_cast<uint32_t>(maxT * std::max(1.0f, m_Sequence.FrameRate));
-		char timeBuf[128] = {};
-		std::snprintf(timeBuf, sizeof(timeBuf), "Time: %05.2fs / %05.2fs  |  Frame: %u / %u",
-			m_CurrentTime, maxT, currFrame, totalFrames);
-		Wui::Label(ctx, { tx, ty + 4.0f }, timeBuf, theme.Accent, theme.FontSizeSmall);
-
-		// Advancing Playhead when playing
-		if (m_Playing)
-		{
-			const float dt = 1.0f / 60.0f;
-			const float prev = m_CurrentTime;
-			float next = m_CurrentTime + dt * std::max(0.0f, m_PlaybackSpeed);
-			if (next >= maxT)
+			if (m_PendingEvaluateOnLoad)
 			{
-				if (m_Sequence.Loop)
-					next = std::fmod(next, maxT);
+				m_PendingEvaluateOnLoad = false;
+				if (HasLoadedSequence() && !m_YieldedToComponents)
+					EvaluateScene(host, m_CurrentTime, m_CurrentTime, false);
+			}
+
+			if (m_Playing)
+			{
+				const auto now = std::chrono::steady_clock::now();
+				float deltaSec = 1.0f / 60.0f;
+				if (m_HasPlayTick)
+					deltaSec = std::clamp(std::chrono::duration<float>(now - m_LastPlayTick).count(), 0.0f, 0.05f);
+				m_LastPlayTick = now;
+				m_HasPlayTick = true;
+
+				const float prev = m_CurrentTime;
+				float next = m_CurrentTime + deltaSec * std::max(0.0f, m_PlaybackSpeed);
+				if (next >= maxT)
+				{
+					if (m_Sequence.Loop)
+						next = std::fmod(next, maxT);
+					else
+					{
+						next = maxT;
+						m_Playing = false;
+					}
+				}
+				m_CurrentTime = next;
+				EvaluateScene(host, prev, m_CurrentTime, true);
+			}
+		}
+
+		const Wui::WuiRect toolbarRect { rect.X + pad, cursorY, innerW, toolbarH };
+		Wui::PanelBackground(ctx, toolbarRect, theme.PanelHeader, theme.Radius);
+		Wui::HighlightOutline(ctx, toolbarRect, theme.Border, theme.Radius, 1.0f);
+
+		const float btnY = toolbarRect.Y + 3.0f;
+		const float playBtnW = std::max(
+			MeasureButtonWidth(ctx, "▶", theme, 26.0f, 16.0f),
+			MeasureButtonWidth(ctx, "||", theme, 26.0f, 16.0f));
+		const float stopBtnW = MeasureButtonWidth(ctx, "■", theme, 26.0f, 16.0f);
+		const float stepBackBtnW = MeasureButtonWidth(ctx, "<|", theme, 28.0f, 16.0f);
+		const float stepFwdBtnW = MeasureButtonWidth(ctx, "|>", theme, 28.0f, 16.0f);
+		const float transportGap = 2.0f;
+		const float transportW = playBtnW + transportGap + stopBtnW + transportGap + stepBackBtnW + transportGap + stepFwdBtnW;
+
+		const uint32_t currFrame = static_cast<uint32_t>(std::round(m_CurrentTime * std::max(1.0f, m_Sequence.FrameRate)));
+		const uint32_t maxFrames = static_cast<uint32_t>(std::ceil(maxT * std::max(1.0f, m_Sequence.FrameRate)));
+		const std::string maxTimeStr = FormatFloat(maxT);
+		const std::string maxTimeShortStr = FormatFloat(maxT, 1);
+		const std::string fullTimeMask(std::max<size_t>(4, maxTimeStr.size()), '8');
+		const std::string shortTimeMask(std::max<size_t>(3, maxTimeShortStr.size()), '8');
+		const std::string frameMask(std::max<size_t>(2, std::to_string(maxFrames).size()), '8');
+		const std::string fullReadoutMask = fullTimeMask + "/" + fullTimeMask + "s · F" + frameMask;
+		const std::string shortReadoutMask = shortTimeMask + "/" + shortTimeMask + "s";
+		const std::string fullReadout = FormatFloat(m_CurrentTime) + "/" + maxTimeStr + "s · F" + std::to_string(currFrame);
+		const std::string shortReadout = FormatFloat(m_CurrentTime, 1) + "/" + maxTimeShortStr + "s";
+		const float fullReadoutW = Snap4(ctx.MeasureTextWidth(fullReadoutMask, theme.FontSizeSmall) + 8.0f);
+		const float shortReadoutW = Snap4(ctx.MeasureTextWidth(shortReadoutMask, theme.FontSizeSmall) + 6.0f);
+
+		const std::string addTrackFullLbl = Wui::Tr("panel.sequencer.btn.add_track_short", "+ Track");
+		const std::string addTrackCompactLbl = Wui::Tr("panel.sequencer.btn.add_track_icon", "+Trk");
+		const std::string autoOnLbl = Wui::Tr("panel.sequencer.btn.autokey_on", "● Auto");
+		const std::string autoOffLbl = Wui::Tr("panel.sequencer.btn.autokey_off", "○ Auto");
+		const std::string autoFullLbl = m_AutoKey ? autoOnLbl : autoOffLbl;
+		const std::string autoCompactLbl = m_AutoKey ? "●" : "○";
+		const std::string keyLbl = Wui::Tr("panel.sequencer.btn.key_short", "+K");
+
+		const float addTrkFullW = MeasureButtonWidth(ctx, addTrackFullLbl, theme, 58.0f, 18.0f);
+		const float addTrkCompactW = MeasureButtonWidth(ctx, addTrackCompactLbl, theme, 44.0f, 16.0f);
+		const float autoFullW = std::max(
+			MeasureButtonWidth(ctx, autoOnLbl, theme, 58.0f, 18.0f),
+			MeasureButtonWidth(ctx, autoOffLbl, theme, 58.0f, 18.0f));
+		const float autoCompactW = std::max(
+			MeasureButtonWidth(ctx, "●", theme, 28.0f, 16.0f),
+			MeasureButtonWidth(ctx, "○", theme, 28.0f, 16.0f));
+		const float keyBtnW = MeasureButtonWidth(ctx, keyLbl, theme, 34.0f, 16.0f);
+
+		const float fullTrackActionsW = addTrkFullW + gap + autoFullW + gap + keyBtnW;
+		const float compactTrackActionsW = addTrkCompactW + gap + autoCompactW + gap + keyBtnW;
+
+		const std::string settingsLbl = Wui::Tr("panel.sequencer.btn.settings", "Set");
+		const std::string saveDirtyLbl = Wui::Tr("panel.sequencer.btn.save_dirty", "Save •");
+		const std::string savedLbl = Wui::Tr("panel.sequencer.btn.saved", "Saved");
+		const std::string saveLbl = m_Dirty ? saveDirtyLbl : savedLbl;
+		const std::string moreLbl = Wui::Tr("panel.sequencer.btn.more", "More ▼");
+
+		const std::string seqPickerBase = !m_LoadedPath.empty()
+			? (!m_Sequence.Name.empty() ? m_Sequence.Name : std::filesystem::path(m_LoadedPath).stem().string())
+			: (m_Sequence.TotalTrackCount() > 0 && !m_Sequence.Name.empty()
+				? m_Sequence.Name
+				: Wui::Tr("panel.sequencer.btn.level_seq_empty", "Level Seq"));
+		const std::string seqPickerFullLbl = seqPickerBase + " ▼";
+		const float seqPickerFullW = std::clamp(MeasureButtonWidth(ctx, seqPickerFullLbl, theme, 92.0f, 18.0f), 92.0f, 188.0f);
+		const float seqPickerCompactW = 76.0f;
+
+		const float settingsW = MeasureButtonWidth(ctx, settingsLbl, theme, 42.0f, 18.0f);
+		const float saveW = std::max(
+			MeasureButtonWidth(ctx, saveDirtyLbl, theme, 52.0f, 18.0f),
+			MeasureButtonWidth(ctx, savedLbl, theme, 52.0f, 18.0f));
+		const float moreW = MeasureButtonWidth(ctx, moreLbl, theme, 56.0f, 18.0f);
+		const float rightClusterW = settingsW + gap + saveW + gap + moreW;
+
+		const SequencerTimeline::ToolbarLayoutPlan layoutPlan = SequencerTimeline::ComputeToolbarLayout(
+			toolbarRect.X, toolbarRect.W, 4.0f, gap,
+			seqPickerFullW, seqPickerCompactW, transportW,
+			fullReadoutW, shortReadoutW, fullTrackActionsW, compactTrackActionsW, rightClusterW, 64.0f);
+
+		Wui::WuiRect seqPickerRect { toolbarRect.X + 4.0f, btnY, seqPickerCompactW, btnH };
+		if (layoutPlan.ShowSequencePicker)
+		{
+			seqPickerRect = { layoutPlan.SequencePickerX, btnY, layoutPlan.SequencePickerW, btnH };
+			const Wui::WuiId lvlPopupId = Wui::HashId("seq.popup.levelseq");
+			const float arrowSuffixW = ctx.MeasureTextWidth(" ▼", 15.0f);
+			const float textBudget = std::max(24.0f, seqPickerRect.W - arrowSuffixW - 18.0f);
+			const std::string fittedSeqLbl = Wui::EllipsizeMiddleToWidth(ctx, seqPickerBase, textBudget, 15.0f) + " ▼";
+			const std::string seqPickerTip = m_LoadedPath.empty()
+				? Wui::Tr("panel.sequencer.btn.level_seq.tip", "Quickly select a sequence from entities in the current level, or browse project .wseq assets.")
+				: (m_LoadedPath + "\n" + Wui::Tr("panel.sequencer.btn.level_seq.tip", "Quickly select a sequence from entities in the current level, or browse project .wseq assets."));
+			if (Wui::ButtonEx(ctx, Wui::HashId("seq.btn.levelseq"), seqPickerRect, fittedSeqLbl, theme, true,
+				ctx.IsPopupOpen(lvlPopupId), seqPickerTip))
+			{
+				if (ctx.IsPopupOpen(lvlPopupId))
+					ctx.ClosePopup(lvlPopupId);
 				else
 				{
-					next = maxT;
-					m_Playing = false;
+					ctx.ClosePopup(Wui::HashId("seq.popup.addtrack"));
+					ctx.ClosePopup(Wui::HashId("seq.popup.settings"));
+					ctx.ClosePopup(Wui::HashId("seq.popup.more"));
+					ctx.OpenPopup(lvlPopupId);
 				}
 			}
-			m_CurrentTime = next;
-			EvaluateScene(host, prev, m_CurrentTime, true);
 		}
 
-		ty += rowH + 6.0f;
-		// Scrub bar
-		const float scrubW = transRect.W - 16.0f;
-		float scrubT = m_CurrentTime;
-		Wui::DragBarFloat(ctx, Wui::HashId("seq.scrub.bar"), { transRect.X + 8.0f, ty, scrubW, rowH }, scrubT, 0.0f, maxT, theme);
-		if (std::fabs(scrubT - m_CurrentTime) > 1e-4f)
+		float leftX = layoutPlan.TransportX;
+		if (Wui::ButtonEx(ctx, Wui::HashId("seq.trans.play"), { leftX, btnY, playBtnW, btnH },
+			m_Playing ? "||" : "▶", theme, !isReadOnly, m_Playing,
+			isReadOnly
+				? Wui::Tr("panel.sequencer.trans.readonly.tip", "Paused in Play/Simulate mode while scene SequencerComponent runs.")
+				: Wui::Tr("panel.sequencer.trans.play.tip", "Play or pause sequence preview (Space).")))
 		{
-			const float prev = m_CurrentTime;
-			m_CurrentTime = scrubT;
-			EvaluateScene(host, prev, m_CurrentTime, m_Playing);
+			m_Playing = !m_Playing;
+			m_HasPlayTick = false;
+			if (m_Playing)
+				ReclaimEditControl(&host);
+		}
+		leftX += playBtnW + transportGap;
+
+		if (Wui::ButtonEx(ctx, Wui::HashId("seq.trans.stop"), { leftX, btnY, stopBtnW, btnH },
+			"■", theme, !isReadOnly, false,
+			Wui::Tr("panel.sequencer.trans.stop.tip", "Stop playback and rewind playhead to 0.00 s.")))
+		{
+			m_Playing = false;
+			m_HasPlayTick = false;
+			SetCurrentTime(0.0f, &host);
+		}
+		leftX += stopBtnW + transportGap;
+
+		const float frameStep = 1.0f / std::max(1.0f, m_Sequence.FrameRate);
+		if (Wui::ButtonEx(ctx, Wui::HashId("seq.trans.stepb"), { leftX, btnY, stepBackBtnW, btnH },
+			"<|", theme, !isReadOnly, false,
+			Wui::Tr("panel.sequencer.trans.stepb.tip", "Step backward by one frame.")))
+		{
+			m_Playing = false;
+			SetCurrentTime(m_CurrentTime - frameStep, &host);
+		}
+		leftX += stepBackBtnW + transportGap;
+
+		if (Wui::ButtonEx(ctx, Wui::HashId("seq.trans.stepf"), { leftX, btnY, stepFwdBtnW, btnH },
+			"|>", theme, !isReadOnly, false,
+			Wui::Tr("panel.sequencer.trans.stepf.tip", "Step forward by one frame.")))
+		{
+			m_Playing = false;
+			SetCurrentTime(m_CurrentTime + frameStep, &host);
 		}
 
-		y += transH + gap;
-
-		// -------------------------------------------------------------------------
-		// 3. Scrollable Tracks Outline & Detailed Keyframe Table
-		// -------------------------------------------------------------------------
-		const float tracksH = std::max(100.0f, rect.H - (y - rect.Y) - 28.0f);
-		const Wui::WuiRect trkViewport { rect.X + pad, y, std::max(120.0f, rect.W - pad * 2.0f), tracksH };
-		Wui::PanelBackground(ctx, trkViewport, theme.CardBg, 4.0f);
-
-		// Calculate total content height for scrolling
-		float totalContentH = 30.0f;
-		totalContentH += 26.0f;
-		if (m_ExpandTransforms)
-			for (const auto& tr : m_Sequence.TransformTracks)
-				totalContentH += 26.0f + static_cast<float>(tr.Keys.size()) * 48.0f;
-
-		totalContentH += 26.0f;
-		if (m_ExpandMorphs)
-			for (const auto& mr : m_Sequence.MorphTracks)
-				totalContentH += 26.0f + static_cast<float>(mr.Keys.size()) * 26.0f;
-
-		totalContentH += 26.0f;
-		if (m_ExpandClips)
-			totalContentH += static_cast<float>(m_Sequence.AnimationSpans.size()) * 28.0f;
-
-		totalContentH += 26.0f;
-		if (m_ExpandCameras)
-			for (const auto& cm : m_Sequence.CameraTracks)
-				totalContentH += 26.0f + static_cast<float>(cm.Keys.size()) * 26.0f;
-
-		totalContentH += 26.0f;
-		if (m_ExpandLights)
-			for (const auto& lt : m_Sequence.LightTracks)
-				totalContentH += 26.0f + static_cast<float>(lt.Keys.size()) * 28.0f;
-
-		totalContentH += 26.0f;
-		if (m_ExpandEvents)
-			totalContentH += static_cast<float>(m_Sequence.Events.size()) * 26.0f;
-
-		Wui::BeginScrollArea(ctx, trkViewport, totalContentH, m_ScrollY, theme);
-
-		float curY = trkViewport.Y + 6.0f;
-		const float itemW = trkViewport.W - 20.0f;
-
-		char summaryBuf[192] = {};
-		std::snprintf(summaryBuf, sizeof(summaryBuf),
-			"Tracks (%u Total): %zu Transform, %zu Morph, %zu Animation, %zu Camera, %zu Light, %zu Events",
-			m_Sequence.TotalTrackCount(),
-			m_Sequence.TransformTracks.size(),
-			m_Sequence.MorphTracks.size(),
-			m_Sequence.AnimationSpans.size(),
-			m_Sequence.CameraTracks.size(),
-			m_Sequence.LightTracks.size(),
-			m_Sequence.Events.size());
-		Wui::Label(ctx, { trkViewport.X + 10.0f, curY + 2.0f }, summaryBuf, theme.TextMuted, theme.FontSizeCaption);
-		curY += rowH;
-
-		// A. Transform Tracks
+		if (layoutPlan.ShowFullReadout || layoutPlan.ShowShortReadout)
 		{
-			const Wui::WuiRect rowBox { trkViewport.X + 8.0f, curY, itemW, rowH };
-			Wui::PanelBackground(ctx, rowBox, theme.PanelHeader, 2.0f);
-			if (Wui::Button(ctx, Wui::HashId("seq.exp.tr"), { rowBox.X + 4.0f, rowBox.Y + 2.0f, 20.0f, rowH - 4.0f }, m_ExpandTransforms ? "-" : "+", theme))
-				m_ExpandTransforms = !m_ExpandTransforms;
-			char hbuf[128] = {};
-			std::snprintf(hbuf, sizeof(hbuf), "Transform Tracks (%zu)", m_Sequence.TransformTracks.size());
-			Wui::Label(ctx, { rowBox.X + 30.0f, rowBox.Y + 4.0f }, hbuf, theme.Success, theme.FontSizeSmall);
-			curY += rowH + 2.0f;
+			const std::string& readoutText = layoutPlan.ShowFullReadout ? fullReadout : shortReadout;
+			const Wui::WuiRect readoutRect { layoutPlan.ReadoutX, btnY, layoutPlan.ReadoutW, btnH };
+			Wui::Label(ctx, { readoutRect.X + 2.0f, readoutRect.Y + (btnH - theme.FontSizeSmall) * 0.5f },
+				readoutText, theme.Text, theme.FontSizeSmall);
+			Wui::Tooltip(ctx, readoutRect, Wui::Tr("panel.sequencer.trans.readout.tip", "Current playhead time, sequence duration, and frame."));
+		}
 
-			if (m_ExpandTransforms)
+		Wui::WuiRect addTrkRect {};
+		if (layoutPlan.ShowTrackActions)
+		{
+			float actionX = layoutPlan.TrackActionsX;
+			const float addW = layoutPlan.CompactTrackLabels ? addTrkCompactW : addTrkFullW;
+			const float autoW = layoutPlan.CompactTrackLabels ? autoCompactW : autoFullW;
+			addTrkRect = { actionX, btnY, addW, btnH };
+			const Wui::WuiId addPopupId = Wui::HashId("seq.popup.addtrack");
+			if (Wui::ButtonEx(ctx, Wui::HashId("seq.btn.addtrack"), addTrkRect,
+				layoutPlan.CompactTrackLabels ? addTrackCompactLbl : addTrackFullLbl,
+				theme, !isReadOnly, ctx.IsPopupOpen(addPopupId),
+				Wui::Tr("panel.sequencer.btn.add_track.tip", "Add a Transform, Morph, Clip, Camera, Light, or Event track.")))
 			{
-				for (size_t ti = 0; ti < m_Sequence.TransformTracks.size(); ++ti)
+				if (ctx.IsPopupOpen(addPopupId)) ctx.ClosePopup(addPopupId);
+				else
 				{
-					auto& tr = m_Sequence.TransformTracks[ti];
-					const Wui::WuiRect trHead { trkViewport.X + 16.0f, curY, itemW - 16.0f, rowH };
-					Wui::PanelBackground(ctx, trHead, theme.ContentBg, 2.0f);
+					ctx.ClosePopup(Wui::HashId("seq.popup.levelseq"));
+					ctx.ClosePopup(Wui::HashId("seq.popup.settings"));
+					ctx.ClosePopup(Wui::HashId("seq.popup.more"));
+					ctx.OpenPopup(addPopupId);
+				}
+			}
+			actionX += addW + gap;
 
-					Wui::Label(ctx, { trHead.X + 6.0f, trHead.Y + 4.0f }, "Target:", theme.TextMuted, theme.FontSizeSmall);
-					if (Wui::TextField(ctx, SeqId("seq.tr.name", ti), { trHead.X + 54.0f, trHead.Y + 2.0f, 130.0f, rowH - 4.0f }, tr.TargetEntityName, theme))
-						m_Dirty = true;
+			if (Wui::ButtonEx(ctx, Wui::HashId("seq.btn.autokey"), { actionX, btnY, autoW, btnH },
+				layoutPlan.CompactTrackLabels ? autoCompactLbl : autoFullLbl,
+				theme, !isReadOnly, m_AutoKey,
+				Wui::Tr("panel.sequencer.btn.autokey.tip", "Auto-Key: moving Gizmo in 3D Viewport records keyframes automatically.")))
+			{
+				m_AutoKey = !m_AutoKey;
+			}
+			actionX += autoW + gap;
 
-					float trBtnX = trHead.X + trHead.W - 170.0f;
-					if (Wui::Button(ctx, SeqId("seq.tr.addk", ti), { trBtnX, trHead.Y + 2.0f, 80.0f, rowH - 4.0f }, "+ Key @ T", theme))
+			const bool canKeyPose = !isReadOnly && curSel.IsValid() && curSel.HasComponent<TransformComponent>();
+			if (Wui::ButtonEx(ctx, Wui::HashId("seq.btn.keypose"), { actionX, btnY, keyBtnW, btnH }, keyLbl, theme, canKeyPose, false,
+				canKeyPose ? Wui::Tr("panel.sequencer.btn.key_selected.tip", "Record selected entity transform keyframe at current playhead (K).")
+					: Wui::Tr("panel.sequencer.btn.key_selected.disabled", "Select an entity with TransformComponent first.")))
+			{
+				RecordTransformKeyForEntity(curSel, &host);
+			}
+		}
+
+		if (layoutPlan.ShowScrubber)
+		{
+			float scrubT = m_CurrentTime;
+			const Wui::WuiRect scrubRect { layoutPlan.ScrubberX, btnY, layoutPlan.ScrubberW, btnH };
+			Wui::DragBarFloat(ctx, Wui::HashId("seq.scrub.bar"), scrubRect, scrubT, 0.0f, maxT, theme);
+			Wui::Tooltip(ctx, scrubRect, Wui::Tr("panel.sequencer.trans.scrub.tip", "Drag to scrub sequence playhead in seconds."));
+			if (!isReadOnly && std::fabs(scrubT - m_CurrentTime) > 1e-4f)
+				SetCurrentTime(scrubT, &host);
+
+			const float spareX = layoutPlan.ScrubberX + layoutPlan.ScrubberW + gap;
+			const float spareW = layoutPlan.RightClusterX - gap - spareX;
+			if (spareW >= 88.0f)
+			{
+				std::string pillText;
+				Wui::WuiColor pillCol = theme.TextMuted;
+				if (!m_StatusFeedback.empty())
+				{
+					const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - m_StatusTimestamp).count();
+					if (m_StatusIsError || elapsed < 4.5)
 					{
-						glm::vec3 loc(0.0f);
-						glm::vec3 rot(0.0f);
-						glm::vec3 scl(1.0f);
-						if (!tr.Keys.empty())
-						{
-							loc = tr.Keys.back().Location;
-							rot = tr.Keys.back().RotationEulerDeg;
-							scl = tr.Keys.back().Scale;
-						}
+						pillText = m_StatusFeedback;
+						pillCol = m_StatusIsError ? theme.Danger : (m_StatusIsSuccess ? theme.Success : theme.TextMuted);
+					}
+				}
+				if (pillText.empty() && isReadOnly)
+				{
+					pillText = Wui::Tr("panel.sequencer.status.runtime_badge", "Runtime (Component Active)");
+					pillCol = theme.Warning;
+				}
+				else if (pillText.empty() && m_YieldedToComponents && HasLoadedSequence())
+				{
+					pillText = Wui::Tr("panel.sequencer.status.yielded_badge", "Yielded to Component");
+					pillCol = theme.Warning;
+				}
+				if (!pillText.empty())
+				{
+					const Wui::WuiRect statusPill { spareX, btnY, spareW, btnH };
+					Wui::Label(ctx, { spareX + 4.0f, btnY + (btnH - theme.FontSizeCaption) * 0.5f },
+						Wui::EllipsizeMiddleToWidth(ctx, pillText, spareW - 8.0f, theme.FontSizeCaption),
+						pillCol, theme.FontSizeCaption);
+					Wui::Tooltip(ctx, statusPill, pillText);
+				}
+			}
+		}
+
+		float rightX = layoutPlan.RightClusterX;
+		const Wui::WuiRect settingsRect { rightX, btnY, settingsW, btnH };
+		const Wui::WuiId settingsPopupId = Wui::HashId("seq.popup.settings");
+		if (Wui::ButtonEx(ctx, Wui::HashId("seq.btn.settings"), settingsRect, settingsLbl, theme, !isReadOnly, ctx.IsPopupOpen(settingsPopupId),
+			Wui::Tr("panel.sequencer.btn.settings.tip", "Sequence settings (Name, Duration, FPS, Speed, Loop, Reset Zoom).")))
+		{
+			if (ctx.IsPopupOpen(settingsPopupId)) ctx.ClosePopup(settingsPopupId);
+			else
+			{
+				ctx.ClosePopup(Wui::HashId("seq.popup.levelseq"));
+				ctx.ClosePopup(Wui::HashId("seq.popup.addtrack"));
+				ctx.ClosePopup(Wui::HashId("seq.popup.more"));
+				ctx.OpenPopup(settingsPopupId);
+			}
+		}
+		rightX += settingsW + gap;
+
+		const bool canSave = !isReadOnly && (m_Dirty || m_LoadedPath.empty());
+		if (Wui::ButtonEx(ctx, Wui::HashId("seq.btn.save"), { rightX, btnY, saveW, btnH }, saveLbl, theme, canSave, false,
+			Wui::Tr("panel.sequencer.btn.save.tip", "Save changes to disk (Ctrl+S).")))
+		{
+			SaveAsset();
+		}
+		rightX += saveW + gap;
+
+		const Wui::WuiRect moreRect { rightX, btnY, moreW, btnH };
+		const Wui::WuiId morePopupId = Wui::HashId("seq.popup.more");
+		if (Wui::ButtonEx(ctx, Wui::HashId("seq.btn.more"), moreRect, moreLbl, theme, true, ctx.IsPopupOpen(morePopupId),
+			Wui::Tr("panel.sequencer.btn.more.tip", "New, Open, Save As, Bind Selected, and Spawn Player.")))
+		{
+			if (ctx.IsPopupOpen(morePopupId)) ctx.ClosePopup(morePopupId);
+			else
+			{
+				ctx.ClosePopup(Wui::HashId("seq.popup.levelseq"));
+				ctx.ClosePopup(Wui::HashId("seq.popup.addtrack"));
+				ctx.ClosePopup(Wui::HashId("seq.popup.settings"));
+				ctx.OpenPopup(morePopupId);
+			}
+		}
+
+		cursorY += toolbarH + pad;
+
+		const float workH = std::max(80.0f, rect.H - (cursorY - rect.Y) - pad);
+		const Wui::WuiRect timelineBox { rect.X + pad, cursorY, innerW, workH };
+		Wui::PanelBackground(ctx, timelineBox, theme.ContentBg, theme.Radius);
+		Wui::HighlightOutline(ctx, timelineBox, theme.Border, theme.Radius, 1.0f);
+
+		const float minOutlinerW = 110.0f;
+		const float maxOutlinerW = std::clamp(timelineBox.W * 0.40f, minOutlinerW, 280.0f);
+		if (m_OutlinerWidth < minOutlinerW || m_OutlinerWidth > maxOutlinerW)
+			m_OutlinerWidth = std::clamp(timelineBox.W * 0.24f, minOutlinerW, std::min(196.0f, maxOutlinerW));
+		const float outlinerW = m_OutlinerWidth;
+
+		const float rulerH = 20.0f;
+		const float scrollBarReserve = 10.0f;
+		const float lanePadL = 6.0f;
+		const float lanePadR = 10.0f;
+		const float laneX = timelineBox.X + outlinerW + lanePadL;
+		const float laneW = std::max(60.0f, timelineBox.W - outlinerW - scrollBarReserve - lanePadL - lanePadR);
+
+		const Wui::WuiRect outHeaderRect { timelineBox.X, timelineBox.Y, outlinerW, rulerH };
+		const Wui::WuiRect rulerRect { timelineBox.X + outlinerW, timelineBox.Y, timelineBox.W - outlinerW, rulerH };
+		Wui::BarSurface(ctx, { timelineBox.X, timelineBox.Y, timelineBox.W, rulerH }, theme.PanelHeader, theme.Border);
+
+		const std::string tracksHdr = Wui::TrFormat("panel.sequencer.tracks.header", "Tracks ({count})",
+			{ { "count", std::to_string(m_Sequence.TotalTrackCount()) } });
+		Wui::Label(ctx, { outHeaderRect.X + 6.0f, outHeaderRect.Y + (rulerH - theme.FontSizeCaption) * 0.5f },
+			Wui::EllipsizeMiddleToWidth(ctx, tracksHdr, std::max(32.0f, outlinerW - 12.0f), theme.FontSizeCaption),
+			theme.Text, theme.FontSizeCaption);
+
+		const float visibleDuration = std::max(0.1f, m_ViewEnd - m_ViewStart);
+		const float tickStep = ChooseTickStep(visibleDuration, laneW);
+		const float firstTick = std::floor(m_ViewStart / tickStep) * tickStep;
+		{
+			Wui::ClipScope rulerClip(ctx, rulerRect);
+			for (float tickTime = firstTick; tickTime <= m_ViewEnd + tickStep * 0.5f; tickTime += tickStep)
+			{
+				if (tickTime < m_ViewStart - 1e-4f || tickTime > maxT + 1e-4f)
+					continue;
+				const float txPos = SequencerTimeline::TimeToLaneX(tickTime, m_ViewStart, m_ViewEnd, laneX, laneW);
+				Wui::LineSegment(ctx, { txPos, rulerRect.Y + rulerH - 6.0f }, { txPos, rulerRect.Y + rulerH }, theme.BorderStrong, 1.0f);
+				const std::string tLbl = FormatFloat(tickTime, tickStep < 0.25f ? 2 : 1) + "s";
+				const float lblW = ctx.MeasureTextWidth(tLbl, theme.FontSizeCaption);
+				const float lblX = (txPos + 3.0f + lblW > laneX + laneW + lanePadR - 2.0f) ? (txPos - lblW - 3.0f) : (txPos + 3.0f);
+				Wui::Label(ctx, { lblX, rulerRect.Y + 2.0f }, tLbl, theme.TextMuted, theme.FontSizeCaption);
+			}
+		}
+
+		const Wui::WuiRect scrubLaneHit { laneX, rulerRect.Y, laneW, rulerH };
+		if (!isReadOnly && !ctx.Input().Alt && ctx.IsHovered(scrubLaneHit) && ctx.Input().MouseClicked[0])
+			m_ScrubbingRuler = true;
+		if (!ctx.Input().MouseDown[0])
+			m_ScrubbingRuler = false;
+		if (m_ScrubbingRuler && laneW > 1.0f)
+		{
+			float scrubbedTime = SequencerTimeline::LaneXToTime(ctx.Input().MousePos.x, m_ViewStart, m_ViewEnd, laneX, laneW, maxT);
+			if (ctx.Input().Shift)
+				scrubbedTime = SequencerTimeline::SnapTimeToFrame(scrubbedTime, m_Sequence.FrameRate, maxT);
+			SetCurrentTime(scrubbedTime, &host);
+		}
+		Wui::Tooltip(ctx, scrubLaneHit, Wui::Tr("panel.sequencer.ruler.tip", "Drag to scrub playhead; mouse wheel zooms time view."));
+
+		const Wui::WuiRect rowsRect { timelineBox.X, timelineBox.Y + rulerH, timelineBox.W - scrollBarReserve, std::max(32.0f, timelineBox.H - rulerH) };
+		const Wui::WuiRect laneViewport { laneX, rowsRect.Y, laneW, rowsRect.H };
+
+		const bool overRulerZoom = ctx.IsHovered(rulerRect);
+		const bool overCtrlZoom = ctx.IsHovered(timelineBox) && ctx.Input().Ctrl;
+		if (ctx.Input().Wheel != 0.0f && (overRulerZoom || overCtrlZoom))
+		{
+			const float anchorTime = SequencerTimeline::LaneXToTime(ctx.Input().MousePos.x, m_ViewStart, m_ViewEnd, laneX, laneW, maxT);
+			const float zoomFactor = ctx.Input().Wheel > 0.0f ? 0.85f : 1.18f;
+			SequencerTimeline::ZoomViewAtTime(maxT, anchorTime, zoomFactor, m_ViewStart, m_ViewEnd);
+		}
+
+		const bool panStart = (ctx.IsHovered(rulerRect) || ctx.IsHovered(laneViewport))
+			&& (ctx.Input().MouseClicked[2] || (ctx.Input().Alt && ctx.Input().MouseClicked[0]));
+		if (panStart)
+		{
+			m_PanningTimeline = true;
+			m_PanStartMouseX = ctx.Input().MousePos.x;
+			m_PanOrigViewStart = m_ViewStart;
+			m_PanOrigViewEnd = m_ViewEnd;
+		}
+		if (m_PanningTimeline)
+		{
+			if (!ctx.Input().MouseDown[2] && !ctx.Input().MouseDown[0])
+			{
+				m_PanningTimeline = false;
+			}
+			else
+			{
+				const float deltaPixels = ctx.Input().MousePos.x - m_PanStartMouseX;
+				const float origSpan = std::max(0.1f, m_PanOrigViewEnd - m_PanOrigViewStart);
+				const float deltaSeconds = -(deltaPixels / std::max(1.0f, laneW)) * origSpan;
+				m_ViewStart = m_PanOrigViewStart;
+				m_ViewEnd = m_PanOrigViewEnd;
+				SequencerTimeline::PanViewByDelta(maxT, deltaSeconds, m_ViewStart, m_ViewEnd);
+			}
+		}
+
+		const float trackRowH = 22.0f;
+		const float trackRowGap = 1.0f;
+		const float rowStep = trackRowH + trackRowGap;
+
+		if (m_Sequence.TotalTrackCount() == 0)
+		{
+			const std::vector<LevelSequenceEntry> levelSeqs = CollectLevelSequences(host.GetActiveScene());
+			const bool showLevelQuickPick = !levelSeqs.empty() && m_LoadedPath.empty() && !isReadOnly;
+			const std::string levelPickLbl = Wui::TrFormat("panel.sequencer.empty.pick_level", "From Level ({count}) ▼",
+				{ { "count", std::to_string(levelSeqs.size()) } });
+			const float levelPickW = showLevelQuickPick ? MeasureButtonWidth(ctx, levelPickLbl, theme, 96.0f, 16.0f) : 0.0f;
+
+			if (rowsRect.H < 120.0f)
+			{
+				const std::string emptyHint = Wui::Tr("panel.sequencer.empty.compact", "No tracks yet — click '+ Track' or add from Viewport/Hierarchy.");
+				const std::string emptyAddLbl = Wui::Tr("panel.sequencer.btn.add_track_short", "+ Track");
+				const float emptyBtnW = MeasureButtonWidth(ctx, emptyAddLbl, theme, 60.0f, 14.0f);
+				const float extraBtnW = showLevelQuickPick ? (levelPickW + 6.0f) : 0.0f;
+				const float hintW = std::max(0.0f, std::min(rowsRect.W - emptyBtnW - extraBtnW - 24.0f, ctx.MeasureTextWidth(emptyHint, theme.FontSizeSmall)));
+				const float groupW = std::max(80.0f, hintW + 8.0f + emptyBtnW + extraBtnW);
+				const float startX = rowsRect.X + std::max(6.0f, (rowsRect.W - groupW) * 0.5f);
+				const float centerY = rowsRect.Y + std::max(2.0f, (rowsRect.H - btnH) * 0.5f);
+				float emptyCursorX = startX;
+				if (hintW >= 40.0f)
+				{
+					Wui::Label(ctx, { emptyCursorX, centerY + (btnH - theme.FontSizeSmall) * 0.5f },
+						Wui::EllipsizeMiddleToWidth(ctx, emptyHint, hintW, theme.FontSizeSmall),
+						theme.TextMuted, theme.FontSizeSmall);
+					emptyCursorX += hintW + 8.0f;
+				}
+				const Wui::WuiRect emptyBtnRect { emptyCursorX, centerY, emptyBtnW, btnH };
+				if (Wui::ButtonEx(ctx, Wui::HashId("seq.empty.add"), emptyBtnRect, emptyAddLbl, theme, !isReadOnly, false,
+					Wui::Tr("panel.sequencer.btn.add_track.tip", "Add a track to this sequence.")))
+				{
+					ctx.OpenPopup(Wui::HashId("seq.popup.addtrack"));
+				}
+				emptyCursorX += emptyBtnW + 6.0f;
+				if (showLevelQuickPick)
+				{
+					const Wui::WuiRect emptyLvlRect { emptyCursorX, centerY, levelPickW, btnH };
+					if (Wui::ButtonEx(ctx, Wui::HashId("seq.empty.levelpick"), emptyLvlRect, levelPickLbl, theme, true, true,
+						Wui::Tr("panel.sequencer.empty.pick_level.tip", "Load a sequence attached to an entity in the current level.")))
+					{
+						ctx.OpenPopup(Wui::HashId("seq.popup.levelseq"));
+					}
+				}
+			}
+			else
+			{
+				const float footerReserve = (showLevelQuickPick && rowsRect.H >= 152.0f) ? 30.0f : 0.0f;
+				const Wui::WuiRect emptyBox { rowsRect.X, rowsRect.Y, rowsRect.W, rowsRect.H - footerReserve };
+				if (Wui::EmptyState(ctx, emptyBox, "SEQ",
+					Wui::Tr("panel.sequencer.empty.title", "No Tracks in Sequence"),
+					Wui::Tr("panel.sequencer.empty.hint", "Use '+ Track' above to animate transforms, morphs, skeletal clips, cameras, lights, or events."),
+					Wui::Tr("panel.sequencer.btn.add_track_short", "+ Track"),
+					Wui::HashId("seq.empty.add"), theme) && !isReadOnly)
+				{
+					ctx.OpenPopup(Wui::HashId("seq.popup.addtrack"));
+				}
+				if (footerReserve > 0.0f)
+				{
+					const Wui::WuiRect emptyLvlRect {
+						rowsRect.X + std::max(8.0f, (rowsRect.W - levelPickW) * 0.5f),
+						emptyBox.Y + emptyBox.H + 2.0f,
+						levelPickW,
+						btnH
+					};
+					if (Wui::ButtonEx(ctx, Wui::HashId("seq.empty.levelpick"), emptyLvlRect, levelPickLbl, theme, true, true,
+						Wui::Tr("panel.sequencer.empty.pick_level.tip", "Load a sequence attached to an entity in the current level.")))
+					{
+						ctx.OpenPopup(Wui::HashId("seq.popup.levelseq"));
+					}
+				}
+			}
+		}
+		else
+		{
+			const size_t totalRows = m_Sequence.TransformTracks.size() + m_Sequence.MorphTracks.size()
+				+ m_Sequence.AnimationSpans.size() + m_Sequence.CameraTracks.size()
+				+ m_Sequence.LightTracks.size() + m_Sequence.Events.size();
+			const float totalContentH = 4.0f + static_cast<float>(totalRows) * rowStep + 4.0f;
+
+			const float savedScrollY = m_ScrollY;
+			Wui::BeginScrollArea(ctx, rowsRect, totalContentH, m_ScrollY, theme, Wui::HashId("seq.tracks.scroll"));
+			if (overCtrlZoom)
+				m_ScrollY = savedScrollY;
+
+			for (float gridTime = firstTick; gridTime <= m_ViewEnd + tickStep * 0.5f; gridTime += tickStep)
+			{
+				if (gridTime < m_ViewStart - 1e-4f || gridTime > maxT + 1e-4f)
+					continue;
+				const float gridX = SequencerTimeline::TimeToLaneX(gridTime, m_ViewStart, m_ViewEnd, laneX, laneW);
+				Wui::LineSegment(ctx, { gridX, rowsRect.Y }, { gridX, rowsRect.Y + rowsRect.H }, WithAlpha(theme.Border, 0.45f), 1.0f);
+			}
+
+			float curY = rowsRect.Y + 2.0f - m_ScrollY;
+			size_t rowParity = 0;
+
+			auto drawTrackRowChrome = [&](TrackKind kind, size_t trackIndex, const char* badgeText, const Wui::WuiColor& tagCol,
+				const std::string& entityName, const std::string& displayName, bool canAddKey, auto onAddKey, bool& outDeleted) -> Wui::WuiRect
+			{
+				outDeleted = false;
+				const bool isSelected = (m_SelectedKind == kind && m_SelectedTrackIdx == trackIndex);
+				const Wui::WuiRect outRect { rowsRect.X + 2.0f, curY, std::max(40.0f, outlinerW - 6.0f), trackRowH };
+				const Wui::WuiRect laneRect { laneX, curY, laneW, trackRowH };
+
+				const Wui::WuiColor laneBg = isSelected
+					? WithAlpha(theme.Accent, 0.08f)
+					: ((rowParity++ % 2 == 0) ? theme.ContentBg : WithAlpha(theme.PanelBg, 0.7f));
+				Wui::PanelBackground(ctx, laneRect, laneBg, 0.0f);
+				Wui::LineSegment(ctx, { laneRect.X, laneRect.Y + laneRect.H }, { laneRect.X + laneRect.W, laneRect.Y + laneRect.H }, WithAlpha(theme.Border, 0.35f), 1.0f);
+
+				const bool hoveredOut = ctx.IsHovered(outRect);
+				const bool hoveredLane = ctx.IsHovered(laneRect);
+				Wui::HoverRow(ctx, outRect, hoveredOut, isSelected, theme, 2.0f);
+				if (isSelected)
+					Wui::LineSegment(ctx, { outRect.X, outRect.Y + 2.0f }, { outRect.X, outRect.Y + outRect.H - 2.0f }, theme.Accent, 2.0f);
+
+				const float tagW = 32.0f;
+				Wui::Badge(ctx, { outRect.X + 4.0f, outRect.Y + (trackRowH - 15.0f) * 0.5f, tagW, 15.0f },
+					badgeText, WithAlpha(tagCol, 0.18f), tagCol, theme, 9.0f, false, 2.0f);
+
+				const bool showAllActions = hoveredOut || isSelected;
+				const float btnSz = 18.0f;
+				const float btnsTotalW = (canAddKey ? (btnSz + 2.0f) : 0.0f) + (showAllActions ? (btnSz * 2.0f + 4.0f) : 0.0f) + 2.0f;
+				const float nameX = outRect.X + 4.0f + tagW + 5.0f;
+				const float nameW = std::max(24.0f, outRect.X + outRect.W - btnsTotalW - nameX - 2.0f);
+				Wui::Label(ctx, { nameX, outRect.Y + (trackRowH - theme.FontSizeSmall) * 0.5f },
+					Wui::EllipsizeMiddleToWidth(ctx, displayName, nameW, theme.FontSizeSmall),
+					isSelected ? theme.TextBright : theme.Text, theme.FontSizeSmall);
+
+				const Wui::WuiRect selHit { outRect.X, outRect.Y, std::max(16.0f, outRect.W - btnsTotalW), outRect.H };
+				if (ctx.IsClicked(selHit, 0) || (ctx.IsClicked(laneRect, 0) && !ctx.Input().Alt))
+				{
+					m_SelectedKind = kind;
+					m_SelectedTrackIdx = trackIndex;
+					m_SelectedKeyIdx = 0;
+					SyncTrackSelectionToScene(host, entityName);
+				}
+
+				if (!isReadOnly && (ctx.IsClicked(outRect, 1) || ctx.IsClicked(laneRect, 1)))
+				{
+					m_SelectedKind = kind;
+					m_SelectedTrackIdx = trackIndex;
+					SyncTrackSelectionToScene(host, entityName);
+					m_ContextKind = kind;
+					m_ContextTrackIdx = trackIndex;
+					m_ContextKeyIdx = 0;
+					m_ContextHasKey = false;
+					m_ContextMenuPos = ctx.Input().MousePos;
+					ctx.OpenPopup(Wui::HashId("seq.popup.ctx"));
+				}
+
+				float qx = outRect.X + outRect.W - btnsTotalW + 2.0f;
+				const float qy = outRect.Y + (trackRowH - btnSz) * 0.5f;
+				if (canAddKey && !isReadOnly)
+				{
+					const Wui::WuiId quickAddId = MakeSeqId("seq.row.addk", static_cast<size_t>(kind), trackIndex);
+					if (Wui::CollectionActionButton(ctx, quickAddId, { qx, qy, btnSz, btnSz }, "+",
+						Wui::Tr("panel.sequencer.btn.row_add_key.tip", "Add a keyframe at the current playhead time."), true, theme, false))
+					{
+						m_SelectedKind = kind;
+						m_SelectedTrackIdx = trackIndex;
+						onAddKey();
+					}
+					qx += btnSz + 2.0f;
+				}
+
+				if (showAllActions && !isReadOnly)
+				{
+					const Wui::WuiId quickEditId = MakeSeqId("seq.row.edit", static_cast<size_t>(kind), trackIndex);
+					if (Wui::CollectionActionButton(ctx, quickEditId, { qx, qy, btnSz, btnSz }, "…",
+						Wui::Tr("panel.sequencer.btn.edit_track.tip", "Open compact property editor popover for this track."), true, theme, false))
+					{
+						OpenEditPopover(ctx, { qx, qy + btnSz + 4.0f }, kind, trackIndex, m_SelectedKeyIdx);
+					}
+					qx += btnSz + 2.0f;
+
+					const Wui::WuiId quickDelId = MakeSeqId("seq.row.del", static_cast<size_t>(kind), trackIndex);
+					if (Wui::CollectionActionButton(ctx, quickDelId, { qx, qy, btnSz, btnSz }, "×",
+						Wui::Tr("panel.sequencer.btn.delete_track.tip", "Remove this track and all of its keyframes."), true, theme, true))
+					{
+						outDeleted = true;
+					}
+				}
+				else if (hoveredLane)
+				{
+					Wui::Tooltip(ctx, laneRect, displayName);
+				}
+
+				return laneRect;
+			};
+
+			auto drawKeyMarker = [&](TrackKind kind, size_t trackIndex, size_t keyIndex, float timeSec,
+				const Wui::WuiRect& laneRect, const Wui::WuiColor& color, const std::string& entityName, const std::string& detailSummary)
+			{
+				const float centerX = SequencerTimeline::TimeToLaneX(timeSec, m_ViewStart, m_ViewEnd, laneRect.X, laneRect.W);
+				if (centerX < laneRect.X - 8.0f || centerX > laneRect.X + laneRect.W + 8.0f)
+					return;
+
+				const float centerY = laneRect.Y + laneRect.H * 0.5f;
+				const bool keySel = (m_SelectedKind == kind && m_SelectedTrackIdx == trackIndex && m_SelectedKeyIdx == keyIndex);
+				const float size = keySel ? 9.0f : 7.0f;
+				const Wui::WuiRect keyRect { centerX - size * 0.5f, centerY - size * 0.5f, size, size };
+				const Wui::WuiRect hitRect { centerX - 6.0f, laneRect.Y + 1.0f, 12.0f, laneRect.H - 2.0f };
+
+				Wui::PanelBackground(ctx, keyRect, keySel ? theme.Accent : color, 2.0f);
+				if (keySel)
+					Wui::HighlightOutline(ctx, { keyRect.X - 2.0f, keyRect.Y - 2.0f, keyRect.W + 4.0f, keyRect.H + 4.0f }, theme.FocusRing, 3.0f, 1.5f);
+
+				if (ctx.IsClicked(hitRect, 0) && !ctx.Input().Alt)
+				{
+					m_SelectedKind = kind;
+					m_SelectedTrackIdx = trackIndex;
+					m_SelectedKeyIdx = keyIndex;
+					if (!isReadOnly)
+					{
+						m_DraggingKey = true;
+						m_DragKeyKind = kind;
+						m_DragKeyTrackIdx = trackIndex;
+						m_DragKeyIdx = keyIndex;
+					}
+					SyncTrackSelectionToScene(host, entityName);
+				}
+				if (!isReadOnly && ctx.IsDoubleClicked(hitRect, 0))
+				{
+					m_DraggingKey = false;
+					SetCurrentTime(timeSec, &host);
+					OpenEditPopover(ctx, { centerX, hitRect.Y + hitRect.H + 4.0f }, kind, trackIndex, keyIndex);
+				}
+				if (!isReadOnly && ctx.IsClicked(hitRect, 1))
+				{
+					m_SelectedKind = kind;
+					m_SelectedTrackIdx = trackIndex;
+					m_SelectedKeyIdx = keyIndex;
+					SyncTrackSelectionToScene(host, entityName);
+					m_ContextKind = kind;
+					m_ContextTrackIdx = trackIndex;
+					m_ContextKeyIdx = keyIndex;
+					m_ContextHasKey = true;
+					m_ContextMenuPos = ctx.Input().MousePos;
+					ctx.OpenPopup(Wui::HashId("seq.popup.ctx"));
+				}
+
+				Wui::Tooltip(ctx, hitRect, Wui::TrFormat("panel.sequencer.key.tip_compact",
+					"#{idx} @ {time}s{detail} — drag to retime, double-click to edit, right-click for menu",
+					{
+						{ "idx", std::to_string(keyIndex + 1) },
+						{ "time", FormatFloat(timeSec) },
+						{ "detail", detailSummary.empty() ? std::string() : (" (" + detailSummary + ")") }
+					}));
+			};
+
+			for (size_t trackIndex = 0; trackIndex < m_Sequence.TransformTracks.size(); ++trackIndex)
+			{
+				auto& tr = m_Sequence.TransformTracks[trackIndex];
+				bool deleted = false;
+				const Wui::WuiRect lane = drawTrackRowChrome(TrackKind::Transform, trackIndex, "XFM", theme.Success,
+					tr.TargetEntityName, tr.TargetEntityName, true,
+					[&]()
+					{
+						glm::vec3 loc(0.0f), rot(0.0f), scl(1.0f);
+						if (!tr.Keys.empty()) { loc = tr.Keys.back().Location; rot = tr.Keys.back().RotationEulerDeg; scl = tr.Keys.back().Scale; }
 						Entity sel = host.GetSelectedEntity();
 						if (sel.IsValid() && sel.HasComponent<TransformComponent>())
 						{
-							loc = sel.GetComponent<TransformComponent>().Location;
-							rot = glm::degrees(glm::eulerAngles(sel.GetComponent<TransformComponent>().Rotation));
-							scl = sel.GetComponent<TransformComponent>().Scale;
+							const auto& tc = sel.GetComponent<TransformComponent>();
+							loc = tc.Location;
+							rot = glm::degrees(glm::eulerAngles(tc.Rotation));
+							scl = tc.Scale;
 						}
 						tr.Keys.push_back({ m_CurrentTime, loc, rot, scl });
-						std::sort(tr.Keys.begin(), tr.Keys.end(), [](const auto& a, const auto& b) { return a.Time < b.Time; });
+						m_SelectedKeyIdx = tr.Keys.size() - 1;
+						SortKeysPreservingIndex(tr.Keys, m_SelectedKeyIdx);
 						m_Dirty = true;
 						EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
-					}
-					Wui::Tooltip(ctx, { trBtnX, trHead.Y + 2.0f, 80.0f, rowH - 4.0f }, "在当前播放头时间为该实体添加一个关键帧 (若场景已选中则抓取变换)");
-
-					trBtnX += 84.0f;
-					if (Wui::Button(ctx, SeqId("seq.tr.del", ti), { trBtnX, trHead.Y + 2.0f, 80.0f, rowH - 4.0f }, "Del Track", theme))
+					}, deleted);
+				if (deleted)
+				{
+					m_Sequence.TransformTracks.erase(m_Sequence.TransformTracks.begin() + static_cast<std::ptrdiff_t>(trackIndex));
+					m_Dirty = true;
+					EnsureValidSelection();
+					--trackIndex;
+					curY += rowStep;
+					continue;
+				}
+				{
+					Wui::ClipScope laneClip(ctx, lane);
+					for (size_t keyIndex = 0; keyIndex < tr.Keys.size(); ++keyIndex)
 					{
-						m_Sequence.TransformTracks.erase(m_Sequence.TransformTracks.begin() + ti);
-						m_Dirty = true;
-						--ti;
-						curY += rowH + 2.0f;
-						continue;
-					}
-
-					curY += rowH + 2.0f;
-
-					for (size_t ki = 0; ki < tr.Keys.size(); ++ki)
-					{
-						auto& k = tr.Keys[ki];
-						const Wui::WuiRect keyBox { trkViewport.X + 24.0f, curY, itemW - 24.0f, 44.0f };
-						Wui::PanelBackground(ctx, keyBox, theme.HoverBg, 2.0f);
-
-						char kLbl[32] = {};
-						std::snprintf(kLbl, sizeof(kLbl), "K#%zu T:", ki + 1);
-						Wui::Label(ctx, { keyBox.X + 4.0f, keyBox.Y + 4.0f }, kLbl, theme.Accent, theme.FontSizeCaption);
-						float tVal = k.Time;
-						if (Wui::DragFloat(ctx, SeqId("seq.tr.kt", ti, ki),
-							{ keyBox.X + 46.0f, keyBox.Y + 2.0f, 54.0f, 20.0f }, tVal, 0.05f, 0.0f, m_Sequence.Duration, theme))
-						{
-							k.Time = std::clamp(tVal, 0.0f, m_Sequence.Duration);
-							m_Dirty = true;
-						}
-
-						Wui::Label(ctx, { keyBox.X + 106.0f, keyBox.Y + 4.0f }, "Pos:", theme.TextMuted, theme.FontSizeCaption);
-						glm::vec3 posVal = k.Location;
-						if (Wui::Vec3Field(ctx, SeqId("seq.tr.kp", ti, ki),
-							{ keyBox.X + 134.0f, keyBox.Y + 2.0f, 170.0f, 20.0f }, posVal, 0.05f, -1000.0f, 1000.0f, theme, 2))
-						{
-							k.Location = posVal;
-							m_Dirty = true;
-							EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
-						}
-
-						Wui::Label(ctx, { keyBox.X + 310.0f, keyBox.Y + 4.0f }, "Rot:", theme.TextMuted, theme.FontSizeCaption);
-						glm::vec3 rotVal = k.RotationEulerDeg;
-						if (Wui::Vec3Field(ctx, SeqId("seq.tr.kr", ti, ki),
-							{ keyBox.X + 338.0f, keyBox.Y + 2.0f, 170.0f, 20.0f }, rotVal, 0.5f, -360.0f, 360.0f, theme, 1))
-						{
-							k.RotationEulerDeg = rotVal;
-							m_Dirty = true;
-							EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
-						}
-
-						Wui::Label(ctx, { keyBox.X + 514.0f, keyBox.Y + 4.0f }, "Scl:", theme.TextMuted, theme.FontSizeCaption);
-						glm::vec3 sclVal = k.Scale;
-						if (Wui::Vec3Field(ctx, SeqId("seq.tr.ks", ti, ki),
-							{ keyBox.X + 540.0f, keyBox.Y + 2.0f, 150.0f, 20.0f }, sclVal, 0.02f, 0.001f, 100.0f, theme, 2))
-						{
-							k.Scale = sclVal;
-							m_Dirty = true;
-							EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
-						}
-
-						float delX = keyBox.X + keyBox.W - 120.0f;
-						if (Wui::Button(ctx, SeqId("seq.tr.kcap", ti, ki),
-							{ delX, keyBox.Y + 2.0f, 76.0f, 20.0f }, "Capture Sel", theme))
-						{
-							Entity sel = host.GetSelectedEntity();
-							if (sel.IsValid() && sel.HasComponent<TransformComponent>())
-							{
-								k.Location = sel.GetComponent<TransformComponent>().Location;
-								k.RotationEulerDeg = glm::degrees(glm::eulerAngles(sel.GetComponent<TransformComponent>().Rotation));
-								k.Scale = sel.GetComponent<TransformComponent>().Scale;
-								m_Dirty = true;
-								EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
-							}
-						}
-
-						delX += 80.0f;
-						if (Wui::Button(ctx, SeqId("seq.tr.kdel", ti, ki),
-							{ delX, keyBox.Y + 2.0f, 36.0f, 20.0f }, "Del", theme))
-						{
-							tr.Keys.erase(tr.Keys.begin() + ki);
-							m_Dirty = true;
-							--ki;
-							curY += 46.0f;
-							continue;
-						}
-
-						curY += 46.0f;
+						const auto& key = tr.Keys[keyIndex];
+						const std::string detail = FormatFloat(key.Location.x, 1) + "," + FormatFloat(key.Location.y, 1) + "," + FormatFloat(key.Location.z, 1);
+						drawKeyMarker(TrackKind::Transform, trackIndex, keyIndex, key.Time, lane, theme.Success, tr.TargetEntityName, detail);
 					}
 				}
+				curY += rowStep;
 			}
-		}
 
-		// B. Morph Tracks
-		{
-			const Wui::WuiRect rowBox { trkViewport.X + 8.0f, curY, itemW, rowH };
-			Wui::PanelBackground(ctx, rowBox, theme.PanelHeader, 2.0f);
-			if (Wui::Button(ctx, Wui::HashId("seq.exp.mr"), { rowBox.X + 4.0f, rowBox.Y + 2.0f, 20.0f, rowH - 4.0f }, m_ExpandMorphs ? "-" : "+", theme))
-				m_ExpandMorphs = !m_ExpandMorphs;
-			char hbuf[128] = {};
-			std::snprintf(hbuf, sizeof(hbuf), "Morph Tracks (%zu)", m_Sequence.MorphTracks.size());
-			Wui::Label(ctx, { rowBox.X + 30.0f, rowBox.Y + 4.0f }, hbuf, theme.Info, theme.FontSizeSmall);
-			curY += rowH + 2.0f;
-
-			if (m_ExpandMorphs)
+			for (size_t trackIndex = 0; trackIndex < m_Sequence.MorphTracks.size(); ++trackIndex)
 			{
-				for (size_t mi = 0; mi < m_Sequence.MorphTracks.size(); ++mi)
-				{
-					auto& mr = m_Sequence.MorphTracks[mi];
-					const Wui::WuiRect mrHead { trkViewport.X + 16.0f, curY, itemW - 16.0f, rowH };
-					Wui::PanelBackground(ctx, mrHead, theme.ContentBg, 2.0f);
-
-					Wui::Label(ctx, { mrHead.X + 6.0f, mrHead.Y + 4.0f }, "Target:", theme.TextMuted, theme.FontSizeSmall);
-					if (Wui::TextField(ctx, SeqId("seq.mr.name", mi), { mrHead.X + 54.0f, mrHead.Y + 2.0f, 130.0f, rowH - 4.0f }, mr.TargetEntityName, theme))
-						m_Dirty = true;
-
-					Wui::Label(ctx, { mrHead.X + 192.0f, mrHead.Y + 4.0f }, "Slot:", theme.TextMuted, theme.FontSizeSmall);
-					int64_t slotVal = mr.ChannelSlot;
-					if (Wui::DragInt(ctx, SeqId("seq.mr.slot", mi), { mrHead.X + 226.0f, mrHead.Y + 2.0f, 44.0f, rowH - 4.0f }, slotVal, 0, 7, theme))
+				auto& mr = m_Sequence.MorphTracks[trackIndex];
+				bool deleted = false;
+				const std::string display = mr.TargetEntityName + " [" + std::to_string(mr.ChannelSlot) + "]";
+				const Wui::WuiRect lane = drawTrackRowChrome(TrackKind::Morph, trackIndex, "MRP", theme.Info,
+					mr.TargetEntityName, display, true,
+					[&]()
 					{
-						mr.ChannelSlot = static_cast<uint32_t>(std::clamp<int64_t>(slotVal, 0, 7));
-						m_Dirty = true;
-					}
-
-					float mrBtnX = mrHead.X + mrHead.W - 170.0f;
-					if (Wui::Button(ctx, SeqId("seq.mr.addk", mi), { mrBtnX, mrHead.Y + 2.0f, 80.0f, rowH - 4.0f }, "+ Key @ T", theme))
-					{
-						mr.Keys.push_back({ m_CurrentTime, 1.0f });
-						std::sort(mr.Keys.begin(), mr.Keys.end(), [](const auto& a, const auto& b) { return a.Time < b.Time; });
+						mr.Keys.push_back({ m_CurrentTime, mr.Keys.empty() ? 1.0f : mr.Keys.back().Weight });
+						m_SelectedKeyIdx = mr.Keys.size() - 1;
+						SortKeysPreservingIndex(mr.Keys, m_SelectedKeyIdx);
 						m_Dirty = true;
 						EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
-					}
-
-					mrBtnX += 84.0f;
-					if (Wui::Button(ctx, SeqId("seq.mr.del", mi), { mrBtnX, mrHead.Y + 2.0f, 80.0f, rowH - 4.0f }, "Del Track", theme))
+					}, deleted);
+				if (deleted)
+				{
+					m_Sequence.MorphTracks.erase(m_Sequence.MorphTracks.begin() + static_cast<std::ptrdiff_t>(trackIndex));
+					m_Dirty = true;
+					EnsureValidSelection();
+					--trackIndex;
+					curY += rowStep;
+					continue;
+				}
+				{
+					Wui::ClipScope laneClip(ctx, lane);
+					for (size_t keyIndex = 0; keyIndex < mr.Keys.size(); ++keyIndex)
 					{
-						m_Sequence.MorphTracks.erase(m_Sequence.MorphTracks.begin() + mi);
-						m_Dirty = true;
-						--mi;
-						curY += rowH + 2.0f;
-						continue;
-					}
-
-					curY += rowH + 2.0f;
-
-					for (size_t ki = 0; ki < mr.Keys.size(); ++ki)
-					{
-						auto& k = mr.Keys[ki];
-						const Wui::WuiRect keyBox { trkViewport.X + 24.0f, curY, itemW - 24.0f, 24.0f };
-						Wui::PanelBackground(ctx, keyBox, theme.HoverBg, 2.0f);
-
-						char kLbl[32] = {};
-						std::snprintf(kLbl, sizeof(kLbl), "K#%zu T:", ki + 1);
-						Wui::Label(ctx, { keyBox.X + 4.0f, keyBox.Y + 4.0f }, kLbl, theme.Accent, theme.FontSizeCaption);
-						float tVal = k.Time;
-						if (Wui::DragFloat(ctx, SeqId("seq.mr.kt", mi, ki),
-							{ keyBox.X + 46.0f, keyBox.Y + 2.0f, 54.0f, 20.0f }, tVal, 0.05f, 0.0f, m_Sequence.Duration, theme))
-						{
-							k.Time = std::clamp(tVal, 0.0f, m_Sequence.Duration);
-							m_Dirty = true;
-						}
-
-						Wui::Label(ctx, { keyBox.X + 110.0f, keyBox.Y + 4.0f }, "Weight:", theme.TextMuted, theme.FontSizeCaption);
-						float wVal = k.Weight;
-						Wui::DragBarFloat(ctx, SeqId("seq.mr.kw", mi, ki),
-							{ keyBox.X + 158.0f, keyBox.Y + 2.0f, 160.0f, 20.0f }, wVal, 0.0f, 1.0f, theme);
-						if (std::abs(wVal - k.Weight) > 1e-3f)
-						{
-							k.Weight = wVal;
-							m_Dirty = true;
-							EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
-						}
-
-						float delX = keyBox.X + keyBox.W - 44.0f;
-						if (Wui::Button(ctx, SeqId("seq.mr.kdel", mi, ki),
-							{ delX, keyBox.Y + 2.0f, 36.0f, 20.0f }, "Del", theme))
-						{
-							mr.Keys.erase(mr.Keys.begin() + ki);
-							m_Dirty = true;
-							--ki;
-							curY += 26.0f;
-							continue;
-						}
-
-						curY += 26.0f;
+						const auto& key = mr.Keys[keyIndex];
+						drawKeyMarker(TrackKind::Morph, trackIndex, keyIndex, key.Time, lane, theme.Info, mr.TargetEntityName, FormatFloat(key.Weight));
 					}
 				}
+				curY += rowStep;
 			}
-		}
 
-		// C. Animation Clip Spans
-		{
-			const Wui::WuiRect rowBox { trkViewport.X + 8.0f, curY, itemW, rowH };
-			Wui::PanelBackground(ctx, rowBox, theme.PanelHeader, 2.0f);
-			if (Wui::Button(ctx, Wui::HashId("seq.exp.cl"), { rowBox.X + 4.0f, rowBox.Y + 2.0f, 20.0f, rowH - 4.0f }, m_ExpandClips ? "-" : "+", theme))
-				m_ExpandClips = !m_ExpandClips;
-			char hbuf[128] = {};
-			std::snprintf(hbuf, sizeof(hbuf), "Animation Spans (%zu)", m_Sequence.AnimationSpans.size());
-			Wui::Label(ctx, { rowBox.X + 30.0f, rowBox.Y + 4.0f }, hbuf, theme.Accent, theme.FontSizeSmall);
-			curY += rowH + 2.0f;
-
-			if (m_ExpandClips)
+			for (size_t trackIndex = 0; trackIndex < m_Sequence.AnimationSpans.size(); ++trackIndex)
 			{
-				for (size_t ci = 0; ci < m_Sequence.AnimationSpans.size(); ++ci)
+				auto& cl = m_Sequence.AnimationSpans[trackIndex];
+				bool deleted = false;
+				const Wui::WuiRect lane = drawTrackRowChrome(TrackKind::ClipSpan, trackIndex, "CLP", theme.Accent,
+					cl.TargetEntityName, cl.TargetEntityName, false, [] {}, deleted);
+				if (deleted)
 				{
-					auto& cl = m_Sequence.AnimationSpans[ci];
-					const Wui::WuiRect clBox { trkViewport.X + 16.0f, curY, itemW - 16.0f, 26.0f };
-					Wui::PanelBackground(ctx, clBox, theme.ContentBg, 2.0f);
-
-					Wui::Label(ctx, { clBox.X + 4.0f, clBox.Y + 4.0f }, "Target:", theme.TextMuted, theme.FontSizeCaption);
-					if (Wui::TextField(ctx, SeqId("seq.cl.tgt", ci), { clBox.X + 48.0f, clBox.Y + 2.0f, 100.0f, 20.0f }, cl.TargetEntityName, theme))
-						m_Dirty = true;
-
-					Wui::Label(ctx, { clBox.X + 154.0f, clBox.Y + 4.0f }, "Clip:", theme.TextMuted, theme.FontSizeCaption);
-					if (Wui::TextField(ctx, SeqId("seq.cl.path", ci), { clBox.X + 184.0f, clBox.Y + 2.0f, 220.0f, 20.0f }, cl.ClipPath, theme))
-						m_Dirty = true;
-
-					Wui::Label(ctx, { clBox.X + 412.0f, clBox.Y + 4.0f }, "Start:", theme.TextMuted, theme.FontSizeCaption);
-					float sVal = cl.StartTime;
-					if (Wui::DragFloat(ctx, SeqId("seq.cl.s", ci), { clBox.X + 446.0f, clBox.Y + 2.0f, 50.0f, 20.0f }, sVal, 0.05f, 0.0f, m_Sequence.Duration, theme))
-					{
-						cl.StartTime = sVal;
-						m_Dirty = true;
-					}
-
-					Wui::Label(ctx, { clBox.X + 502.0f, clBox.Y + 4.0f }, "End:", theme.TextMuted, theme.FontSizeCaption);
-					float eVal = cl.EndTime;
-					if (Wui::DragFloat(ctx, SeqId("seq.cl.e", ci), { clBox.X + 530.0f, clBox.Y + 2.0f, 50.0f, 20.0f }, eVal, 0.05f, 0.0f, m_Sequence.Duration, theme))
-					{
-						cl.EndTime = eVal;
-						m_Dirty = true;
-					}
-
-					Wui::Label(ctx, { clBox.X + 586.0f, clBox.Y + 4.0f }, "Speed:", theme.TextMuted, theme.FontSizeCaption);
-					float spd = cl.PlaybackSpeed;
-					if (Wui::DragFloat(ctx, SeqId("seq.cl.spd", ci), { clBox.X + 626.0f, clBox.Y + 2.0f, 44.0f, 20.0f }, spd, 0.05f, 0.1f, 10.0f, theme))
-					{
-						cl.PlaybackSpeed = spd;
-						m_Dirty = true;
-					}
-
-					float delX = clBox.X + clBox.W - 44.0f;
-					if (Wui::Button(ctx, SeqId("seq.cl.del", ci), { delX, clBox.Y + 2.0f, 36.0f, 20.0f }, "Del", theme))
-					{
-						m_Sequence.AnimationSpans.erase(m_Sequence.AnimationSpans.begin() + ci);
-						m_Dirty = true;
-						--ci;
-						curY += 28.0f;
-						continue;
-					}
-
-					curY += 28.0f;
+					m_Sequence.AnimationSpans.erase(m_Sequence.AnimationSpans.begin() + static_cast<std::ptrdiff_t>(trackIndex));
+					m_Dirty = true;
+					EnsureValidSelection();
+					--trackIndex;
+					curY += rowStep;
+					continue;
 				}
-			}
-		}
-
-		// D. Camera Tracks
-		{
-			const Wui::WuiRect rowBox { trkViewport.X + 8.0f, curY, itemW, rowH };
-			Wui::PanelBackground(ctx, rowBox, theme.PanelHeader, 2.0f);
-			if (Wui::Button(ctx, Wui::HashId("seq.exp.cm"), { rowBox.X + 4.0f, rowBox.Y + 2.0f, 20.0f, rowH - 4.0f }, m_ExpandCameras ? "-" : "+", theme))
-				m_ExpandCameras = !m_ExpandCameras;
-			char hbuf[128] = {};
-			std::snprintf(hbuf, sizeof(hbuf), "Camera Tracks (%zu)", m_Sequence.CameraTracks.size());
-			Wui::Label(ctx, { rowBox.X + 30.0f, rowBox.Y + 4.0f }, hbuf, theme.Warning, theme.FontSizeSmall);
-			curY += rowH + 2.0f;
-
-			if (m_ExpandCameras)
-			{
-				for (size_t ci = 0; ci < m_Sequence.CameraTracks.size(); ++ci)
 				{
-					auto& cm = m_Sequence.CameraTracks[ci];
-					const Wui::WuiRect cmHead { trkViewport.X + 16.0f, curY, itemW - 16.0f, rowH };
-					Wui::PanelBackground(ctx, cmHead, theme.ContentBg, 2.0f);
+					Wui::ClipScope laneClip(ctx, lane);
+					const float x0 = SequencerTimeline::TimeToLaneX(cl.StartTime, m_ViewStart, m_ViewEnd, lane.X, lane.W);
+					const float x1 = SequencerTimeline::TimeToLaneX(cl.EndTime, m_ViewStart, m_ViewEnd, lane.X, lane.W);
+					const Wui::WuiRect spanRect { x0, lane.Y + 2.0f, std::max(12.0f, x1 - x0), lane.H - 4.0f };
+					const bool spanSel = (m_SelectedKind == TrackKind::ClipSpan && m_SelectedTrackIdx == trackIndex);
+					Wui::PanelBackground(ctx, spanRect, WithAlpha(theme.Accent, spanSel ? 0.38f : 0.24f), 3.0f);
+					Wui::HighlightOutline(ctx, spanRect, spanSel ? theme.Accent : WithAlpha(theme.Accent, 0.7f), 3.0f, 1.0f);
 
-					Wui::Label(ctx, { cmHead.X + 6.0f, cmHead.Y + 4.0f }, "Target:", theme.TextMuted, theme.FontSizeSmall);
-					if (Wui::TextField(ctx, SeqId("seq.cm.name", ci), { cmHead.X + 54.0f, cmHead.Y + 2.0f, 150.0f, rowH - 4.0f }, cm.TargetEntityName, theme))
-						m_Dirty = true;
-
-					float cmBtnX = cmHead.X + cmHead.W - 170.0f;
-					if (Wui::Button(ctx, SeqId("seq.cm.addk", ci), { cmBtnX, cmHead.Y + 2.0f, 80.0f, rowH - 4.0f }, "+ Key @ T", theme))
+					const std::string clipName = std::filesystem::path(cl.ClipPath).filename().string();
+					if (spanRect.W > 24.0f)
 					{
-						cm.Keys.push_back({ m_CurrentTime, 45.0f });
-						std::sort(cm.Keys.begin(), cm.Keys.end(), [](const auto& a, const auto& b) { return a.Time < b.Time; });
+						Wui::ClipScope spanTextClip(ctx, spanRect);
+						Wui::Label(ctx, { spanRect.X + 6.0f, spanRect.Y + (spanRect.H - theme.FontSizeCaption) * 0.5f },
+							Wui::EllipsizeMiddleToWidth(ctx, clipName, spanRect.W - 12.0f, theme.FontSizeCaption),
+							theme.TextBright, theme.FontSizeCaption);
+					}
+
+					const float handleW = std::min(6.0f, spanRect.W * 0.25f);
+					const Wui::WuiRect leftEdge { spanRect.X - 2.0f, spanRect.Y, handleW + 2.0f, spanRect.H };
+					const Wui::WuiRect rightEdge { spanRect.X + spanRect.W - handleW, spanRect.Y, handleW + 2.0f, spanRect.H };
+					if (ctx.IsHovered(leftEdge) || ctx.IsHovered(rightEdge))
+						ctx.SetCursor(Wui::WuiCursor::ResizeEW);
+
+					if (!ctx.Input().Alt && ctx.IsClicked(spanRect, 0))
+					{
+						m_SelectedKind = TrackKind::ClipSpan;
+						m_SelectedTrackIdx = trackIndex;
+						SyncTrackSelectionToScene(host, cl.TargetEntityName);
+						if (!isReadOnly)
+						{
+							m_DragClipIdx = trackIndex;
+							m_ClipDragStartMouseTime = SequencerTimeline::LaneXToTime(ctx.Input().MousePos.x, m_ViewStart, m_ViewEnd, laneX, laneW, maxT);
+							m_ClipDragOrigStart = cl.StartTime;
+							m_ClipDragOrigEnd = cl.EndTime;
+							if (ctx.IsHovered(leftEdge)) m_ClipDragMode = ClipDragMode::ResizeStart;
+							else if (ctx.IsHovered(rightEdge)) m_ClipDragMode = ClipDragMode::ResizeEnd;
+							else m_ClipDragMode = ClipDragMode::Move;
+						}
+					}
+					if (!isReadOnly && ctx.IsDoubleClicked(spanRect, 0))
+					{
+						m_ClipDragMode = ClipDragMode::None;
+						OpenEditPopover(ctx, { spanRect.X, spanRect.Y + spanRect.H + 4.0f }, TrackKind::ClipSpan, trackIndex, 0);
+					}
+					if (!isReadOnly && ctx.IsClicked(spanRect, 1))
+					{
+						m_SelectedKind = TrackKind::ClipSpan;
+						m_SelectedTrackIdx = trackIndex;
+						SyncTrackSelectionToScene(host, cl.TargetEntityName);
+						m_ContextKind = TrackKind::ClipSpan;
+						m_ContextTrackIdx = trackIndex;
+						m_ContextHasKey = false;
+						m_ContextMenuPos = ctx.Input().MousePos;
+						ctx.OpenPopup(Wui::HashId("seq.popup.ctx"));
+					}
+					Wui::Tooltip(ctx, spanRect, clipName + " (" + FormatFloat(cl.StartTime) + "s - " + FormatFloat(cl.EndTime) + "s)");
+				}
+				curY += rowStep;
+			}
+
+			for (size_t trackIndex = 0; trackIndex < m_Sequence.CameraTracks.size(); ++trackIndex)
+			{
+				auto& cm = m_Sequence.CameraTracks[trackIndex];
+				bool deleted = false;
+				const Wui::WuiRect lane = drawTrackRowChrome(TrackKind::Camera, trackIndex, "CAM", theme.Warning,
+					cm.TargetEntityName, cm.TargetEntityName, true,
+					[&]()
+					{
+						const float fov = cm.Keys.empty() ? 45.0f : cm.Keys.back().FovDeg;
+						cm.Keys.push_back({ m_CurrentTime, fov });
+						m_SelectedKeyIdx = cm.Keys.size() - 1;
+						SortKeysPreservingIndex(cm.Keys, m_SelectedKeyIdx);
 						m_Dirty = true;
 						EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
-					}
-
-					cmBtnX += 84.0f;
-					if (Wui::Button(ctx, SeqId("seq.cm.del", ci), { cmBtnX, cmHead.Y + 2.0f, 80.0f, rowH - 4.0f }, "Del Track", theme))
+					}, deleted);
+				if (deleted)
+				{
+					m_Sequence.CameraTracks.erase(m_Sequence.CameraTracks.begin() + static_cast<std::ptrdiff_t>(trackIndex));
+					m_Dirty = true;
+					EnsureValidSelection();
+					--trackIndex;
+					curY += rowStep;
+					continue;
+				}
+				{
+					Wui::ClipScope laneClip(ctx, lane);
+					for (size_t keyIndex = 0; keyIndex < cm.Keys.size(); ++keyIndex)
 					{
-						m_Sequence.CameraTracks.erase(m_Sequence.CameraTracks.begin() + ci);
-						m_Dirty = true;
-						--ci;
-						curY += rowH + 2.0f;
-						continue;
-					}
-
-					curY += rowH + 2.0f;
-
-					for (size_t ki = 0; ki < cm.Keys.size(); ++ki)
-					{
-						auto& k = cm.Keys[ki];
-						const Wui::WuiRect keyBox { trkViewport.X + 24.0f, curY, itemW - 24.0f, 24.0f };
-						Wui::PanelBackground(ctx, keyBox, theme.HoverBg, 2.0f);
-
-						char kLbl[32] = {};
-						std::snprintf(kLbl, sizeof(kLbl), "K#%zu T:", ki + 1);
-						Wui::Label(ctx, { keyBox.X + 4.0f, keyBox.Y + 4.0f }, kLbl, theme.Accent, theme.FontSizeCaption);
-						float tVal = k.Time;
-						if (Wui::DragFloat(ctx, SeqId("seq.cm.kt", ci, ki),
-							{ keyBox.X + 46.0f, keyBox.Y + 2.0f, 54.0f, 20.0f }, tVal, 0.05f, 0.0f, m_Sequence.Duration, theme))
-						{
-							k.Time = std::clamp(tVal, 0.0f, m_Sequence.Duration);
-							m_Dirty = true;
-						}
-
-						Wui::Label(ctx, { keyBox.X + 110.0f, keyBox.Y + 4.0f }, "FOV (deg):", theme.TextMuted, theme.FontSizeCaption);
-						float fovVal = k.FovDeg;
-						if (Wui::DragFloat(ctx, SeqId("seq.cm.kfov", ci, ki),
-							{ keyBox.X + 180.0f, keyBox.Y + 2.0f, 60.0f, 20.0f }, fovVal, 0.5f, 10.0f, 140.0f, theme))
-						{
-							k.FovDeg = fovVal;
-							m_Dirty = true;
-							EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
-						}
-
-						float delX = keyBox.X + keyBox.W - 44.0f;
-						if (Wui::Button(ctx, SeqId("seq.cm.kdel", ci, ki),
-							{ delX, keyBox.Y + 2.0f, 36.0f, 20.0f }, "Del", theme))
-						{
-							cm.Keys.erase(cm.Keys.begin() + ki);
-							m_Dirty = true;
-							--ki;
-							curY += 26.0f;
-							continue;
-						}
-
-						curY += 26.0f;
+						const auto& key = cm.Keys[keyIndex];
+						drawKeyMarker(TrackKind::Camera, trackIndex, keyIndex, key.Time, lane, theme.Warning, cm.TargetEntityName, FormatFloat(key.FovDeg, 1) + "°");
 					}
 				}
+				curY += rowStep;
 			}
-		}
 
-		// E. Light Tracks
-		{
-			const Wui::WuiRect rowBox { trkViewport.X + 8.0f, curY, itemW, rowH };
-			Wui::PanelBackground(ctx, rowBox, theme.PanelHeader, 2.0f);
-			if (Wui::Button(ctx, Wui::HashId("seq.exp.lt"), { rowBox.X + 4.0f, rowBox.Y + 2.0f, 20.0f, rowH - 4.0f }, m_ExpandLights ? "-" : "+", theme))
-				m_ExpandLights = !m_ExpandLights;
-			char hbuf[128] = {};
-			std::snprintf(hbuf, sizeof(hbuf), "Light Tracks (%zu)", m_Sequence.LightTracks.size());
-			Wui::Label(ctx, { rowBox.X + 30.0f, rowBox.Y + 4.0f }, hbuf, theme.Warning, theme.FontSizeSmall);
-			curY += rowH + 2.0f;
-
-			if (m_ExpandLights)
+			for (size_t trackIndex = 0; trackIndex < m_Sequence.LightTracks.size(); ++trackIndex)
 			{
-				for (size_t li = 0; li < m_Sequence.LightTracks.size(); ++li)
-				{
-					auto& lt = m_Sequence.LightTracks[li];
-					const Wui::WuiRect ltHead { trkViewport.X + 16.0f, curY, itemW - 16.0f, rowH };
-					Wui::PanelBackground(ctx, ltHead, theme.ContentBg, 2.0f);
-
-					Wui::Label(ctx, { ltHead.X + 6.0f, ltHead.Y + 4.0f }, "Target:", theme.TextMuted, theme.FontSizeSmall);
-					if (Wui::TextField(ctx, SeqId("seq.lt.name", li), { ltHead.X + 54.0f, ltHead.Y + 2.0f, 150.0f, rowH - 4.0f }, lt.TargetEntityName, theme))
-						m_Dirty = true;
-
-					float ltBtnX = ltHead.X + ltHead.W - 170.0f;
-					if (Wui::Button(ctx, SeqId("seq.lt.addk", li), { ltBtnX, ltHead.Y + 2.0f, 80.0f, rowH - 4.0f }, "+ Key @ T", theme))
+				auto& lt = m_Sequence.LightTracks[trackIndex];
+				bool deleted = false;
+				const Wui::WuiRect lane = drawTrackRowChrome(TrackKind::Light, trackIndex, "LGT", theme.Warning,
+					lt.TargetEntityName, lt.TargetEntityName, true,
+					[&]()
 					{
-						lt.Keys.push_back({ m_CurrentTime, 10.0f, glm::vec3(1.0f) });
-						std::sort(lt.Keys.begin(), lt.Keys.end(), [](const auto& a, const auto& b) { return a.Time < b.Time; });
+						const float inten = lt.Keys.empty() ? 15.0f : lt.Keys.back().Intensity;
+						const glm::vec3 col = lt.Keys.empty() ? glm::vec3(1.0f) : lt.Keys.back().Color;
+						lt.Keys.push_back({ m_CurrentTime, inten, col });
+						m_SelectedKeyIdx = lt.Keys.size() - 1;
+						SortKeysPreservingIndex(lt.Keys, m_SelectedKeyIdx);
 						m_Dirty = true;
 						EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
-					}
-
-					ltBtnX += 84.0f;
-					if (Wui::Button(ctx, SeqId("seq.lt.del", li), { ltBtnX, ltHead.Y + 2.0f, 80.0f, rowH - 4.0f }, "Del Track", theme))
-					{
-						m_Sequence.LightTracks.erase(m_Sequence.LightTracks.begin() + li);
-						m_Dirty = true;
-						--li;
-						curY += rowH + 2.0f;
-						continue;
-					}
-
-					curY += rowH + 2.0f;
-
-					for (size_t ki = 0; ki < lt.Keys.size(); ++ki)
-					{
-						auto& k = lt.Keys[ki];
-						const Wui::WuiRect keyBox { trkViewport.X + 24.0f, curY, itemW - 24.0f, 26.0f };
-						Wui::PanelBackground(ctx, keyBox, theme.HoverBg, 2.0f);
-
-						char kLbl[32] = {};
-						std::snprintf(kLbl, sizeof(kLbl), "K#%zu T:", ki + 1);
-						Wui::Label(ctx, { keyBox.X + 4.0f, keyBox.Y + 4.0f }, kLbl, theme.Accent, theme.FontSizeCaption);
-						float tVal = k.Time;
-						if (Wui::DragFloat(ctx, SeqId("seq.lt.kt", li, ki),
-							{ keyBox.X + 46.0f, keyBox.Y + 2.0f, 54.0f, 20.0f }, tVal, 0.05f, 0.0f, m_Sequence.Duration, theme))
-						{
-							k.Time = std::clamp(tVal, 0.0f, m_Sequence.Duration);
-							m_Dirty = true;
-						}
-
-						Wui::Label(ctx, { keyBox.X + 108.0f, keyBox.Y + 4.0f }, "Intensity:", theme.TextMuted, theme.FontSizeCaption);
-						float intVal = k.Intensity;
-						if (Wui::DragFloat(ctx, SeqId("seq.lt.kint", li, ki),
-							{ keyBox.X + 168.0f, keyBox.Y + 2.0f, 54.0f, 20.0f }, intVal, 0.2f, 0.0f, 1000.0f, theme))
-						{
-							k.Intensity = intVal;
-							m_Dirty = true;
-							EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
-						}
-
-						Wui::Label(ctx, { keyBox.X + 230.0f, keyBox.Y + 4.0f }, "Color:", theme.TextMuted, theme.FontSizeCaption);
-						glm::vec3 colVal = k.Color;
-						if (Wui::Vec3Field(ctx, SeqId("seq.lt.kcol", li, ki),
-							{ keyBox.X + 270.0f, keyBox.Y + 2.0f, 160.0f, 20.0f }, colVal, 0.02f, 0.0f, 1.0f, theme, 2))
-						{
-							k.Color = colVal;
-							m_Dirty = true;
-							EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
-						}
-
-						float delX = keyBox.X + keyBox.W - 44.0f;
-						if (Wui::Button(ctx, SeqId("seq.lt.kdel", li, ki),
-							{ delX, keyBox.Y + 2.0f, 36.0f, 20.0f }, "Del", theme))
-						{
-							lt.Keys.erase(lt.Keys.begin() + ki);
-							m_Dirty = true;
-							--ki;
-							curY += 28.0f;
-							continue;
-						}
-
-						curY += 28.0f;
-					}
-				}
-			}
-		}
-
-		// F. Animation Events & Cue Points
-		{
-			const Wui::WuiRect rowBox { trkViewport.X + 8.0f, curY, itemW, rowH };
-			Wui::PanelBackground(ctx, rowBox, theme.PanelHeader, 2.0f);
-			if (Wui::Button(ctx, Wui::HashId("seq.exp.ev"), { rowBox.X + 4.0f, rowBox.Y + 2.0f, 20.0f, rowH - 4.0f }, m_ExpandEvents ? "-" : "+", theme))
-				m_ExpandEvents = !m_ExpandEvents;
-			char hbuf[128] = {};
-			std::snprintf(hbuf, sizeof(hbuf), "Animation Events (%zu)", m_Sequence.Events.size());
-			Wui::Label(ctx, { rowBox.X + 30.0f, rowBox.Y + 4.0f }, hbuf, theme.Danger, theme.FontSizeSmall);
-			curY += rowH + 2.0f;
-
-			if (m_ExpandEvents)
-			{
-				for (size_t ei = 0; ei < m_Sequence.Events.size(); ++ei)
+					}, deleted);
+				if (deleted)
 				{
-					auto& ev = m_Sequence.Events[ei];
-					const Wui::WuiRect evBox { trkViewport.X + 16.0f, curY, itemW - 16.0f, 24.0f };
-					Wui::PanelBackground(ctx, evBox, theme.HoverBg, 2.0f);
-
-					Wui::Label(ctx, { evBox.X + 4.0f, evBox.Y + 4.0f }, "Time:", theme.TextMuted, theme.FontSizeCaption);
-					float tVal = ev.Time;
-					if (Wui::DragFloat(ctx, SeqId("seq.ev.t", ei), { evBox.X + 40.0f, evBox.Y + 2.0f, 54.0f, 20.0f }, tVal, 0.05f, 0.0f, m_Sequence.Duration, theme))
+					m_Sequence.LightTracks.erase(m_Sequence.LightTracks.begin() + static_cast<std::ptrdiff_t>(trackIndex));
+					m_Dirty = true;
+					EnsureValidSelection();
+					--trackIndex;
+					curY += rowStep;
+					continue;
+				}
+				{
+					Wui::ClipScope laneClip(ctx, lane);
+					for (size_t keyIndex = 0; keyIndex < lt.Keys.size(); ++keyIndex)
 					{
-						ev.Time = std::clamp(tVal, 0.0f, m_Sequence.Duration);
-						m_Dirty = true;
+						const auto& key = lt.Keys[keyIndex];
+						drawKeyMarker(TrackKind::Light, trackIndex, keyIndex, key.Time, lane, theme.Warning, lt.TargetEntityName, FormatFloat(key.Intensity, 1));
 					}
+				}
+				curY += rowStep;
+			}
 
-					Wui::Label(ctx, { evBox.X + 104.0f, evBox.Y + 4.0f }, "Event:", theme.TextMuted, theme.FontSizeCaption);
-					if (Wui::TextField(ctx, SeqId("seq.ev.name", ei), { evBox.X + 148.0f, evBox.Y + 2.0f, 160.0f, 20.0f }, ev.EventName, theme))
-						m_Dirty = true;
+			for (size_t trackIndex = 0; trackIndex < m_Sequence.Events.size(); ++trackIndex)
+			{
+				auto& ev = m_Sequence.Events[trackIndex];
+				bool deleted = false;
+				const Wui::WuiRect lane = drawTrackRowChrome(TrackKind::Event, trackIndex, "EVT", theme.Danger,
+					std::string(), ev.EventName, false, [] {}, deleted);
+				if (deleted)
+				{
+					m_Sequence.Events.erase(m_Sequence.Events.begin() + static_cast<std::ptrdiff_t>(trackIndex));
+					m_Dirty = true;
+					EnsureValidSelection();
+					--trackIndex;
+					curY += rowStep;
+					continue;
+				}
+				{
+					Wui::ClipScope laneClip(ctx, lane);
+					drawKeyMarker(TrackKind::Event, trackIndex, 0, ev.Time, lane, theme.Danger, std::string(), ev.EventName);
+				}
+				curY += rowStep;
+			}
 
-					Wui::Label(ctx, { evBox.X + 316.0f, evBox.Y + 4.0f }, "Payload:", theme.TextMuted, theme.FontSizeCaption);
-					if (Wui::TextField(ctx, SeqId("seq.ev.load", ei), { evBox.X + 372.0f, evBox.Y + 2.0f, 220.0f, 20.0f }, ev.Payload, theme))
-						m_Dirty = true;
+			Wui::EndScrollArea(ctx);
 
-					float delX = evBox.X + evBox.W - 44.0f;
-					if (Wui::Button(ctx, SeqId("seq.ev.del", ei), { delX, evBox.Y + 2.0f, 36.0f, 20.0f }, "Del", theme))
+			if (totalContentH > rowsRect.H)
+			{
+				const Wui::WuiRect sbRect { rowsRect.X + rowsRect.W, rowsRect.Y, scrollBarReserve, rowsRect.H };
+				Wui::ScrollBar(ctx, Wui::HashId("seq.tracks.scrollbar"), sbRect, totalContentH, rowsRect.H, m_ScrollY, theme, false);
+			}
+		}
+
+		if (m_DraggingKey)
+		{
+			if (!ctx.Input().MouseDown[0])
+			{
+				m_DraggingKey = false;
+			}
+			else
+			{
+				float newTime = SequencerTimeline::LaneXToTime(ctx.Input().MousePos.x, m_ViewStart, m_ViewEnd, laneX, laneW, maxT);
+				if (ctx.Input().Shift)
+					newTime = SequencerTimeline::SnapTimeToFrame(newTime, m_Sequence.FrameRate, maxT);
+
+				bool changed = false;
+				switch (m_DragKeyKind)
+				{
+				case TrackKind::Transform:
+					if (m_DragKeyTrackIdx < m_Sequence.TransformTracks.size() && m_DragKeyIdx < m_Sequence.TransformTracks[m_DragKeyTrackIdx].Keys.size())
 					{
-						m_Sequence.Events.erase(m_Sequence.Events.begin() + ei);
-						m_Dirty = true;
-						--ei;
-						curY += 26.0f;
-						continue;
+						m_Sequence.TransformTracks[m_DragKeyTrackIdx].Keys[m_DragKeyIdx].Time = newTime;
+						SortKeysAndFollowSelection(TrackKind::Transform, m_DragKeyTrackIdx, m_DragKeyIdx);
+						changed = true;
 					}
-
-					curY += 26.0f;
+					break;
+				case TrackKind::Morph:
+					if (m_DragKeyTrackIdx < m_Sequence.MorphTracks.size() && m_DragKeyIdx < m_Sequence.MorphTracks[m_DragKeyTrackIdx].Keys.size())
+					{
+						m_Sequence.MorphTracks[m_DragKeyTrackIdx].Keys[m_DragKeyIdx].Time = newTime;
+						SortKeysAndFollowSelection(TrackKind::Morph, m_DragKeyTrackIdx, m_DragKeyIdx);
+						changed = true;
+					}
+					break;
+				case TrackKind::Camera:
+					if (m_DragKeyTrackIdx < m_Sequence.CameraTracks.size() && m_DragKeyIdx < m_Sequence.CameraTracks[m_DragKeyTrackIdx].Keys.size())
+					{
+						m_Sequence.CameraTracks[m_DragKeyTrackIdx].Keys[m_DragKeyIdx].Time = newTime;
+						SortKeysAndFollowSelection(TrackKind::Camera, m_DragKeyTrackIdx, m_DragKeyIdx);
+						changed = true;
+					}
+					break;
+				case TrackKind::Light:
+					if (m_DragKeyTrackIdx < m_Sequence.LightTracks.size() && m_DragKeyIdx < m_Sequence.LightTracks[m_DragKeyTrackIdx].Keys.size())
+					{
+						m_Sequence.LightTracks[m_DragKeyTrackIdx].Keys[m_DragKeyIdx].Time = newTime;
+						SortKeysAndFollowSelection(TrackKind::Light, m_DragKeyTrackIdx, m_DragKeyIdx);
+						changed = true;
+					}
+					break;
+				case TrackKind::Event:
+					if (m_DragKeyTrackIdx < m_Sequence.Events.size())
+					{
+						m_Sequence.Events[m_DragKeyTrackIdx].Time = newTime;
+						changed = true;
+					}
+					break;
+				default:
+					break;
+				}
+				if (changed)
+				{
+					m_SelectedKind = m_DragKeyKind;
+					m_SelectedTrackIdx = m_DragKeyTrackIdx;
+					m_SelectedKeyIdx = m_DragKeyIdx;
+					m_Dirty = true;
+					EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
 				}
 			}
 		}
 
-		Wui::EndScrollArea(ctx);
-
-		y += tracksH + 4.0f;
-
-		// -------------------------------------------------------------------------
-		// 4. Status Bar
-		// -------------------------------------------------------------------------
-		if (!m_StatusFeedback.empty())
+		if (m_ClipDragMode != ClipDragMode::None)
 		{
-			Wui::Label(ctx, { rect.X + pad, y }, m_StatusFeedback, theme.Accent, theme.FontSizeCaption);
+			if (!ctx.Input().MouseDown[0] || m_DragClipIdx >= m_Sequence.AnimationSpans.size())
+			{
+				m_ClipDragMode = ClipDragMode::None;
+			}
+			else
+			{
+				auto& span = m_Sequence.AnimationSpans[m_DragClipIdx];
+				float mouseTime = SequencerTimeline::LaneXToTime(ctx.Input().MousePos.x, m_ViewStart, m_ViewEnd, laneX, laneW, maxT);
+				if (ctx.Input().Shift)
+					mouseTime = SequencerTimeline::SnapTimeToFrame(mouseTime, m_Sequence.FrameRate, maxT);
+				const float delta = mouseTime - m_ClipDragStartMouseTime;
+
+				if (m_ClipDragMode == ClipDragMode::Move)
+				{
+					span.StartTime = m_ClipDragOrigStart;
+					span.EndTime = m_ClipDragOrigEnd;
+					SequencerTimeline::MoveClipSpan(span, delta, maxT);
+				}
+				else if (m_ClipDragMode == ClipDragMode::ResizeStart)
+				{
+					span.EndTime = m_ClipDragOrigEnd;
+					SequencerTimeline::ResizeClipSpanStart(span, m_ClipDragOrigStart + delta, maxT);
+				}
+				else if (m_ClipDragMode == ClipDragMode::ResizeEnd)
+				{
+					span.StartTime = m_ClipDragOrigStart;
+					SequencerTimeline::ResizeClipSpanEnd(span, m_ClipDragOrigEnd + delta, maxT);
+				}
+				m_Dirty = true;
+				EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
+			}
 		}
+
+		Wui::Splitter(ctx, Wui::HashId("seq.outliner.split"),
+			{ timelineBox.X + outlinerW - 2.0f, timelineBox.Y, 4.0f, timelineBox.H },
+			true, m_OutlinerWidth, minOutlinerW, maxOutlinerW, theme);
+
+		if (m_CurrentTime >= m_ViewStart - 1e-4f && m_CurrentTime <= m_ViewEnd + 1e-4f)
+		{
+			const float playheadX = SequencerTimeline::TimeToLaneX(m_CurrentTime, m_ViewStart, m_ViewEnd, laneX, laneW);
+			Wui::LineSegment(ctx, { playheadX, timelineBox.Y }, { playheadX, timelineBox.Y + timelineBox.H }, theme.Accent, 1.5f);
+			Wui::PanelBackground(ctx, { playheadX - 4.0f, timelineBox.Y + 2.0f, 8.0f, 8.0f }, theme.Accent, 2.0f);
+		}
+
+		DrawLevelSequencePopover(ctx, seqPickerRect, host, theme);
+		const Wui::WuiRect addAnchor = addTrkRect.W > 0.0f ? addTrkRect : Wui::WuiRect { toolbarRect.X + 4.0f, toolbarRect.Y, 40.0f, toolbarH };
+		DrawAddTrackPopover(ctx, addAnchor, host, theme);
+		DrawSettingsPopover(ctx, settingsRect, theme);
+		DrawMorePopover(ctx, moreRect, host, theme);
+		DrawEditPopover(ctx, host, theme);
+		DrawTimelineContextMenu(ctx, host, theme);
 	}
 }

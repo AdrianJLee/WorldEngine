@@ -744,6 +744,7 @@ void EditorLayer::OnUpdate(Timestep ts){
 
 		{
 			WLD_TRACE_SCOPE("Renderer Draw");
+			m_Shell.SyncSequencerSceneControl(m_Document.GetScene().get(), m_SceneState == SceneState::Edit);
 			switch (m_SceneState)
 			{
 				case SceneState::Edit:

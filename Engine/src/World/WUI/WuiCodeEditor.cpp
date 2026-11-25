@@ -892,7 +892,7 @@ WuiCodeEditorResult CodeEditor(WuiContext& ctx, WuiId id, const WuiRect& rect, W
 		{
 			contentWidth = gutterWidth + MeasureMaxLineWidth() + hScrollPadRight;
 			maxScrollX = std::max(0.0f, contentWidth - viewWidth);
-			const float margin = digitWidth * kCaretScrollMarginChars;
+			const float margin = state.MouseSelecting ? 0.0f : (digitWidth * kCaretScrollMarginChars);
 			const size_t localCaret = std::min(buffer.Caret(),
 				caretLineStart + caretLineText.size()) - caretLineStart;
 			const float caretX = ctx.MeasureTextWidth(caretLineText.substr(0, localCaret),

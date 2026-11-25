@@ -3,6 +3,7 @@
 #include "WUI/Common/EditorPanel.h"
 #include "World/Animation/Sequencer.h"
 
+#include <chrono>
 #include <string>
 #include <vector>
 
@@ -12,7 +13,7 @@ namespace World
 	{
 	public:
 		const char* Id() const override { return "sequencer_panel"; }
-		const char* Title() const override { return m_PanelTitle.c_str(); }
+		const char* Title() const override;
 
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
 		bool OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt) override;
@@ -23,11 +24,51 @@ namespace World
 		void NewSequence(PanelHost& host);
 		void OpenSequencePicker(PanelHost& host);
 
+		bool IsAutoKeyEnabled() const noexcept { return m_AutoKey; }
+		void SetAutoKeyEnabled(bool enabled) noexcept { m_AutoKey = enabled; }
+		bool IsEditorControlYielded() const noexcept { return m_YieldedToComponents; }
+		void SetEditorControlYielded(bool yielded) noexcept
+		{
+			m_YieldedToComponents = yielded;
+			if (yielded)
+			{
+				m_Playing = false;
+				m_HasPlayTick = false;
+			}
+		}
+		bool HasLoadedSequence() const noexcept { return !m_LoadedPath.empty() || m_Sequence.TotalTrackCount() > 0; }
+		bool ShouldControlEditScene() const noexcept { return HasLoadedSequence() && !m_YieldedToComponents; }
+		float GetCurrentTime() const noexcept { return m_CurrentTime; }
+		void SetCurrentTime(float time, PanelHost* host = nullptr);
+
+		bool RecordTransformKeyForEntity(Entity entity, PanelHost* host = nullptr);
+		void SelectTrackForEntity(const std::string& entityName);
+		std::string GetSelectedTrackEntityName() const;
+
 		const std::string& GetLoadedPath() const noexcept { return m_LoadedPath; }
 		const SequenceAssetData& GetSequence() const noexcept { return m_Sequence; }
 		bool IsDirty() const noexcept { return m_Dirty; }
 
 	private:
+		enum class TrackKind : uint8_t
+		{
+			None = 0,
+			Transform,
+			Morph,
+			ClipSpan,
+			Camera,
+			Light,
+			Event
+		};
+
+		enum class ClipDragMode : uint8_t
+		{
+			None = 0,
+			Move,
+			ResizeStart,
+			ResizeEnd
+		};
+
 		void BindToSceneEntity(PanelHost& host);
 		void SpawnPlayerInScene(PanelHost& host);
 		void EvaluateScene(PanelHost& host, float prevTime, float currTime, bool isPlaying);
@@ -39,26 +80,86 @@ namespace World
 		void AddLightTrack(const std::string& entityName, float intensity, const glm::vec3& color);
 		void AddEventCue(float time, const std::string& name, const std::string& payload);
 
-		std::string m_PanelTitle { "Sequencer 时序动画编辑器" };
+		void EnsureValidSelection();
+		void SyncTrackSelectionToScene(PanelHost& host, const std::string& targetName);
+		void ResetViewRange();
+		void SetStatus(const std::string& message, bool isError, bool isSuccess);
+		bool DeleteSelectedKeyOrItem(bool allowDeleteWholeTrack);
+		void SortKeysAndFollowSelection(TrackKind kind, size_t trackIndex, size_t& keyIndex);
+		void OpenEditPopover(Wui::WuiContext& ctx, const glm::vec2& position, TrackKind kind, size_t trackIndex, size_t keyIndex);
+
+		struct LevelSequenceEntry
+		{
+			Entity SourceEntity;
+			std::string EntityName;
+			std::string LogicalPath;
+			std::string DisplayName;
+			bool Playing = false;
+		};
+
+		std::vector<LevelSequenceEntry> CollectLevelSequences(const Ref<Scene>& scene) const;
+		void ReclaimEditControl(PanelHost* host);
+
+		void DrawLevelSequencePopover(Wui::WuiContext& ctx, const Wui::WuiRect& anchorRect, PanelHost& host, const Wui::WuiTheme& theme);
+		void DrawAddTrackPopover(Wui::WuiContext& ctx, const Wui::WuiRect& anchorRect, PanelHost& host, const Wui::WuiTheme& theme);
+		void DrawSettingsPopover(Wui::WuiContext& ctx, const Wui::WuiRect& anchorRect, const Wui::WuiTheme& theme);
+		void DrawMorePopover(Wui::WuiContext& ctx, const Wui::WuiRect& anchorRect, PanelHost& host, const Wui::WuiTheme& theme);
+		void DrawEditPopover(Wui::WuiContext& ctx, PanelHost& host, const Wui::WuiTheme& theme);
+		void DrawTimelineContextMenu(Wui::WuiContext& ctx, PanelHost& host, const Wui::WuiTheme& theme);
+
+		mutable std::string m_CachedTitle;
 
 		static std::string s_PendingOpenPath;
 		std::string m_LoadedPath;
 		SequenceAssetData m_Sequence;
 		bool m_Dirty = false;
 		bool m_Playing = false;
+		bool m_AutoKey = false;
+		bool m_YieldedToComponents = false;
+		bool m_HostReadOnly = false;
+		bool m_PendingEvaluateOnLoad = false;
 		float m_CurrentTime = 0.0f;
 		float m_PlaybackSpeed = 1.0f;
+		float m_ViewStart = 0.0f;
+		float m_ViewEnd = 5.0f;
+		float m_OutlinerWidth = 164.0f;
 		std::string m_StatusFeedback;
+		bool m_StatusIsError = false;
+		bool m_StatusIsSuccess = false;
+		std::chrono::steady_clock::time_point m_StatusTimestamp {};
+
+		std::chrono::steady_clock::time_point m_LastPlayTick {};
+		bool m_HasPlayTick = false;
 
 		float m_ScrollY = 0.0f;
-		bool m_AddTrackPopupOpen = false;
+		bool m_ScrubbingRuler = false;
+		bool m_PanningTimeline = false;
+		float m_PanStartMouseX = 0.0f;
+		float m_PanOrigViewStart = 0.0f;
+		float m_PanOrigViewEnd = 5.0f;
 
-		// Track expansion state
-		bool m_ExpandTransforms = true;
-		bool m_ExpandMorphs = true;
-		bool m_ExpandClips = true;
-		bool m_ExpandCameras = true;
-		bool m_ExpandLights = true;
-		bool m_ExpandEvents = true;
+		bool m_DraggingKey = false;
+		TrackKind m_DragKeyKind = TrackKind::None;
+		size_t m_DragKeyTrackIdx = 0;
+		size_t m_DragKeyIdx = 0;
+
+		ClipDragMode m_ClipDragMode = ClipDragMode::None;
+		size_t m_DragClipIdx = 0;
+		float m_ClipDragStartMouseTime = 0.0f;
+		float m_ClipDragOrigStart = 0.0f;
+		float m_ClipDragOrigEnd = 0.0f;
+
+		glm::vec2 m_EditPopoverPos { 0.0f, 0.0f };
+		glm::vec2 m_ContextMenuPos { 0.0f, 0.0f };
+		TrackKind m_ContextKind = TrackKind::None;
+		size_t m_ContextTrackIdx = 0;
+		size_t m_ContextKeyIdx = 0;
+		bool m_ContextHasKey = false;
+
+		Entity m_LastObservedSelectedEntity {};
+
+		TrackKind m_SelectedKind = TrackKind::None;
+		size_t m_SelectedTrackIdx = 0;
+		size_t m_SelectedKeyIdx = 0;
 	};
 }

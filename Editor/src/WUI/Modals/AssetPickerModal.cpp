@@ -4,6 +4,7 @@
 #include "WUI/Common/EditorPanel.h"
 #include "World/WUI/WuiWidgets.h"
 #include "World/WUI/Widgets/WuiChrome.h"
+#include "World/WUI/WuiLocalization.h"
 #include "World/Utils/Paths.h"
 #include "World/Core/KeyCodes.h"
 
@@ -180,7 +181,7 @@ namespace World
 	{
 		PopulateProjectAssets();
 		m_IsOpen = true;
-		m_Title = title.empty() ? "Select Asset" : std::string(title);
+		m_Title = title.empty() ? Wui::Tr("modal.asset_picker.title", "Select Asset") : std::string(title);
 		m_FilterCategory = filterCat;
 		m_OnSelect = std::move(onSelect);
 		m_SearchQuery.clear();
@@ -234,20 +235,25 @@ namespace World
 			return;
 
 		const Wui::WuiTheme& theme = host.Theme();
+		const float pad = theme.Pad;
+		const float gap = theme.PadSmall;
+		const float rowH = theme.ControlHeight;
 		Wui::WuiId baseId = 0x530000;
 
-		auto commitSelection = [this, &host]() {
+		auto snap4 = [](float v) { return std::ceil(v / 4.0f) * 4.0f; };
+		auto measureBtn = [&](const std::string& lbl, float minW)
+		{
+			return std::max(minW, snap4(ctx.MeasureTextWidth(lbl, theme.FontSizeSmall) + 24.0f));
+		};
+
+		auto commitSelection = [this, &host]()
+		{
 			if (m_SelectedItem.empty())
 				return;
-
 			if (m_OnSelect)
-			{
 				m_OnSelect(m_SelectedItem);
-			}
 			else
-			{
 				host.OpenAsset(m_SelectedItem);
-			}
 			Close();
 		};
 
@@ -267,8 +273,8 @@ namespace World
 		Wui::PanelBackground(ctx, rect, theme.ModalBackdrop, 0.0f);
 		ctx.RegisterOverlayRect(rect);
 
-		const float modalW = std::min(rect.W - 32.0f, 720.0f);
-		const float modalH = std::min(rect.H - 32.0f, 520.0f);
+		const float modalW = std::min(rect.W - 32.0f, 744.0f);
+		const float modalH = std::min(rect.H - 32.0f, 540.0f);
 		const float modalX = rect.X + (rect.W - modalW) * 0.5f;
 		const float modalY = rect.Y + (rect.H - modalH) * 0.5f;
 		const Wui::WuiRect modalRect { modalX, modalY, modalW, modalH };
@@ -276,12 +282,15 @@ namespace World
 		Wui::DrawPanelSurface(ctx, modalRect, theme);
 		ctx.RegisterOverlayRect(modalRect);
 
-		float curY = modalRect.Y + 8.0f;
+		const float innerX = modalRect.X + 16.0f;
+		const float innerW = modalRect.W - 32.0f;
+		float curY = modalRect.Y + 12.0f;
 
-		Wui::Label(ctx, { modalRect.X + 16.0f, curY + 2.0f }, m_Title, theme.Text, theme.FontSizeTitle);
-
-		const Wui::WuiRect closeBtnRect { modalRect.X + modalRect.W - 32.0f, curY, 24.0f, 22.0f };
-		if (Wui::Button(ctx, baseId++, closeBtnRect, "✕", theme))
+		// Header: Title + Close button
+		Wui::Label(ctx, { innerX, curY + 2.0f }, m_Title, theme.Text, theme.FontSizeTitle);
+		const Wui::WuiRect closeBtnRect { modalRect.X + modalRect.W - 36.0f, curY, 24.0f, 24.0f };
+		if (Wui::ButtonEx(ctx, baseId++, closeBtnRect, "×", theme, true, false,
+			Wui::Tr("modal.asset_picker.close.tip", "Close asset picker (Esc).")))
 		{
 			Close();
 			ctx.PopOverlay();
@@ -289,51 +298,73 @@ namespace World
 		}
 		curY += 32.0f;
 
-		Wui::Label(ctx, { modalRect.X + 16.0f, curY + 4.0f }, "Search:", theme.TextMuted, theme.FontSizeBody);
-		const float catComboW = 160.0f;
-		const float viewToggleW = 86.0f;
-		const float searchW = modalRect.W - 32.0f - 52.0f - catComboW - viewToggleW - 16.0f;
+		// Row 1: Search bar + View mode toggle
+		const std::string viewLbl = m_ViewMode == 0
+			? Wui::Tr("modal.asset_picker.view.grid", "Grid View")
+			: Wui::Tr("modal.asset_picker.view.list", "List View");
+		const float viewToggleW = measureBtn(viewLbl, 88.0f);
+		const float searchW = std::max(140.0f, innerW - viewToggleW - pad);
+		const Wui::WuiRect searchRect { innerX, curY, searchW, rowH };
+		const Wui::WuiId searchId = baseId++;
+		Wui::SearchField(ctx, searchId, searchRect, m_SearchQuery,
+			Wui::Tr("modal.asset_picker.search.placeholder", "Search assets by name or path..."), theme);
+		if (ctx.Focus() == searchId)
+			ctx.SetTextInputActive(true);
 
-		const Wui::WuiRect searchRect { modalRect.X + 56.0f, curY, searchW, 24.0f };
-		Wui::TextField(ctx, baseId++, searchRect, m_SearchQuery, theme);
-
-		const Wui::WuiRect catComboRect { searchRect.X + searchRect.W + 8.0f, curY, catComboW, 24.0f };
-		Wui::Combo(ctx, baseId++, catComboRect, "Categories", m_CategoryNames, m_SelectedCategoryIndex, theme);
-
-		const Wui::WuiRect viewToggleRect { catComboRect.X + catComboRect.W + 8.0f, curY, viewToggleW, 24.0f };
-		if (Wui::Button(ctx, baseId++, viewToggleRect, (m_ViewMode == 0 ? "Grid View" : "List View"), theme))
+		const Wui::WuiRect viewToggleRect { innerX + searchW + pad, curY, viewToggleW, rowH };
+		if (Wui::ButtonEx(ctx, baseId++, viewToggleRect, viewLbl, theme, true, false,
+			Wui::Tr("modal.asset_picker.view.tip", "Switch between thumbnail grid view and detailed list view.")))
 		{
 			m_ViewMode = 1 - m_ViewMode;
 		}
-		curY += 28.0f;
+		curY += rowH + pad;
 
-		const char* shortLabels[] = {
-			"All", "Tex", "Mat", "Mesh", "Prefab", "Lua", "Audio", "Level", "Curve", "Shader", "UI", "VFX", "Seq", "MM"
+		// Rows 2-3: Clean 2x7 Category Filter Pills (zero text clipping, real Accent highlight)
+		const std::vector<std::string> catLabels = {
+			Wui::Tr("modal.asset_picker.cat.all", "All"),
+			Wui::Tr("modal.asset_picker.cat.texture", "Texture"),
+			Wui::Tr("modal.asset_picker.cat.material", "Material"),
+			Wui::Tr("modal.asset_picker.cat.mesh", "Model"),
+			Wui::Tr("modal.asset_picker.cat.prefab", "Prefab"),
+			Wui::Tr("modal.asset_picker.cat.script", "Script"),
+			Wui::Tr("modal.asset_picker.cat.audio", "Audio"),
+			Wui::Tr("modal.asset_picker.cat.level", "Level"),
+			Wui::Tr("modal.asset_picker.cat.curve", "Curve"),
+			Wui::Tr("modal.asset_picker.cat.shader", "Shader"),
+			Wui::Tr("modal.asset_picker.cat.ui", "UI"),
+			Wui::Tr("modal.asset_picker.cat.vfx", "VFX"),
+			Wui::Tr("modal.asset_picker.cat.sequence", "Sequence"),
+			Wui::Tr("modal.asset_picker.cat.motion_matching", "Motion")
 		};
-		constexpr int kCatCount = static_cast<int>(sizeof(shortLabels) / sizeof(shortLabels[0]));
-		const float btnPad = 3.0f;
-		const float totalW = modalRect.W - 32.0f;
-		const float pillW = (totalW - btnPad * static_cast<float>(kCatCount - 1)) / static_cast<float>(kCatCount);
-		for (int i = 0; i < kCatCount; ++i)
+		constexpr int kPerRow = 7;
+		const float pillH = 24.0f;
+		const float pillW = (innerW - gap * static_cast<float>(kPerRow - 1)) / static_cast<float>(kPerRow);
+		for (int i = 0; i < static_cast<int>(catLabels.size()); ++i)
 		{
-			const Wui::WuiRect pillRect { modalRect.X + 16.0f + static_cast<float>(i) * (pillW + btnPad), curY, pillW, 22.0f };
+			const int row = i / kPerRow;
+			const int col = i % kPerRow;
+			const Wui::WuiRect pillRect {
+				innerX + static_cast<float>(col) * (pillW + gap),
+				curY + static_cast<float>(row) * (pillH + gap),
+				pillW,
+				pillH
+			};
 			const bool isSelected = (m_SelectedCategoryIndex == i);
-			if (isSelected)
-			{
-				ctx.Commands().push_back({ Wui::WuiDrawKind::Rect, pillRect, theme.Accent, 3.0f });
-			}
-			if (Wui::Button(ctx, baseId++, pillRect, shortLabels[i], theme))
+			if (Wui::ButtonEx(ctx, baseId++, pillRect, catLabels[static_cast<size_t>(i)], theme, true, isSelected))
 			{
 				m_SelectedCategoryIndex = i;
+				m_ScrollOffset = 0.0f;
 			}
 		}
-		curY += 28.0f;
+		curY += (pillH + gap) * 2.0f + gap;
 
-		const float listAreaHeight = modalRect.H - 146.0f;
-		const Wui::WuiRect listRect { modalRect.X + 16.0f, curY, modalRect.W - 32.0f, listAreaHeight };
+		// Content Area
+		const float footerH = rowH + 20.0f;
+		const float listAreaHeight = std::max(100.0f, modalRect.Y + modalRect.H - footerH - curY - gap);
+		const Wui::WuiRect listRect { innerX, curY, innerW, listAreaHeight };
 
-		Wui::LineSegment(ctx, { listRect.X, listRect.Y }, { listRect.X + listRect.W, listRect.Y }, theme.Border, 1.0f);
-		Wui::LineSegment(ctx, { listRect.X, listRect.Y + listRect.H }, { listRect.X + listRect.W, listRect.Y + listRect.H }, theme.Border, 1.0f);
+		Wui::PanelBackground(ctx, listRect, theme.ContentBg, theme.Radius);
+		Wui::HighlightOutline(ctx, listRect, theme.Border, theme.Radius, 1.0f);
 
 		std::vector<const AssetItem*> visibleAssets;
 		for (const auto& item : m_AllAssets)
@@ -344,14 +375,15 @@ namespace World
 
 		if (visibleAssets.empty())
 		{
-			Wui::Label(ctx, { listRect.X + listRect.W * 0.5f - 110.0f, listRect.Y + listRect.H * 0.5f - 10.0f },
-				"(No assets found)", theme.TextMuted, 13.0f);
+			Wui::EmptyState(ctx, listRect, "DIR",
+				Wui::Tr("modal.asset_picker.empty.title", "No Matching Assets"),
+				Wui::Tr("modal.asset_picker.empty.hint", "Try a different search keyword or switch to the All category."),
+				"", 0, theme);
 		}
 		else if (m_ViewMode == 0)
 		{
 			const float cardW = 96.0f;
 			const float cardH = 92.0f;
-			const float pad = 8.0f;
 			const int cols = std::max(1, static_cast<int>((listRect.W - pad) / (cardW + pad)));
 			const size_t rowCount = (visibleAssets.size() + static_cast<size_t>(cols) - 1) / static_cast<size_t>(cols);
 			const float totalContentH = pad + static_cast<float>(rowCount) * (cardH + pad);
@@ -360,8 +392,6 @@ namespace World
 
 			const float startX = listRect.X + pad;
 			const float startY = listRect.Y + pad;
-			const double now = GetCurrentTimeSeconds();
-			auto& thumbCache = AssetThumbnailCache::Get();
 
 			for (size_t i = 0; i < visibleAssets.size(); ++i)
 			{
@@ -383,15 +413,11 @@ namespace World
 				const Wui::WuiRect imgRect { itemX + 5.0f, itemY + 5.0f, cardW - 10.0f, 56.0f };
 				Editor::AssetThumbnailRenderer::DrawThumbnail(ctx, imgRect, item->Path, item->Category, theme);
 
-				std::string cardLabel = item->Name;
-				if (cardLabel.size() > 11)
-					cardLabel = cardLabel.substr(0, 9) + "..";
-				Wui::Label(ctx, { itemX + 6.0f, itemY + 66.0f }, cardLabel, isSelected ? theme.Text : theme.TextMuted, 11.0f);
+				const std::string cardLabel = Wui::EllipsizeMiddleToWidth(ctx, item->Name, cardW - 12.0f, theme.FontSizeCaption);
+				Wui::Label(ctx, { itemX + 6.0f, itemY + 66.0f }, cardLabel, isSelected ? theme.TextBright : theme.TextMuted, theme.FontSizeCaption);
 
-				if (hovered && ctx.Input().MouseDown[0])
-				{
+				if (hovered && ctx.Input().MouseClicked[0])
 					m_SelectedItem = item->Path;
-				}
 				if (hovered && ctx.Input().MouseDoubleClicked[0])
 				{
 					m_SelectedItem = item->Path;
@@ -409,7 +435,6 @@ namespace World
 
 				Wui::HighlightOutline(ctx, cardRect, isSelected ? theme.Accent : (hovered ? theme.BorderStrong : theme.Border),
 					theme.Radius, isSelected ? 2.0f : 1.0f);
-
 				Wui::Tooltip(ctx, cardRect, item->Path);
 			}
 
@@ -417,19 +442,18 @@ namespace World
 		}
 		else
 		{
-			const float rowH = 26.0f;
-			const float totalContentH = static_cast<float>(visibleAssets.size()) * (rowH + 2.0f) + 4.0f;
+			const float itemRowH = 26.0f;
+			const float totalContentH = static_cast<float>(visibleAssets.size()) * (itemRowH + 2.0f) + 4.0f;
 
 			Wui::BeginScrollArea(ctx, listRect, totalContentH, m_ScrollOffset, theme);
 
 			float rowY = listRect.Y + 4.0f - m_ScrollOffset;
-
 			for (const auto* item : visibleAssets)
 			{
-				if (rowY + rowH >= listRect.Y && rowY <= listRect.Y + listRect.H)
+				if (rowY + itemRowH >= listRect.Y && rowY <= listRect.Y + listRect.H)
 				{
 					const bool isSelected = (m_SelectedItem == item->Path);
-					const Wui::WuiRect rowRect { listRect.X + 4.0f, rowY, listRect.W - 8.0f, rowH };
+					const Wui::WuiRect rowRect { listRect.X + 4.0f, rowY, listRect.W - 8.0f, itemRowH };
 					const bool hovered = ctx.IsHovered(rowRect);
 
 					if (isSelected)
@@ -438,16 +462,18 @@ namespace World
 						Wui::PanelBackground(ctx, rowRect, theme.HoverBg, 2.0f);
 
 					const Wui::WuiColor badgeCol = CategoryColor(item->Category, theme);
-					Wui::Badge(ctx, { rowRect.X + 4.0f, rowY + 3.0f, 50.0f, 20.0f },
+					Wui::Badge(ctx, { rowRect.X + 4.0f, rowY + 3.0f, 52.0f, 20.0f },
 						CategoryShortName(item->Category), badgeCol, theme.TextBright, theme, 10.0f);
 
-					Wui::Label(ctx, { rowRect.X + 62.0f, rowY + 5.0f }, item->Name, isSelected ? theme.Text : theme.TextMuted, 12.0f);
-					Wui::Label(ctx, { rowRect.X + 230.0f, rowY + 5.0f }, item->Path, theme.TextDisabled, 11.0f);
+					Wui::Label(ctx, { rowRect.X + 64.0f, rowY + 5.0f },
+						Wui::EllipsizeMiddleToWidth(ctx, item->Name, 180.0f, theme.FontSizeSmall),
+						isSelected ? theme.TextBright : theme.Text, theme.FontSizeSmall);
+					Wui::Label(ctx, { rowRect.X + 252.0f, rowY + 6.0f },
+						Wui::EllipsizeMiddleToWidth(ctx, item->Path, std::max(80.0f, rowRect.W - 260.0f), theme.FontSizeCaption),
+						theme.TextDisabled, theme.FontSizeCaption);
 
-					if (hovered && ctx.Input().MouseDown[0])
-					{
+					if (hovered && ctx.Input().MouseClicked[0])
 						m_SelectedItem = item->Path;
-					}
 					if (hovered && ctx.Input().MouseDoubleClicked[0])
 					{
 						m_SelectedItem = item->Path;
@@ -458,49 +484,62 @@ namespace World
 					}
 
 					if (isSelected)
-					{
-						Wui::LineSegment(ctx, { rowRect.X, rowY }, { rowRect.X, rowY + rowH }, theme.Accent, 3.0f);
-					}
+						Wui::LineSegment(ctx, { rowRect.X, rowY }, { rowRect.X, rowY + itemRowH }, theme.Accent, 2.0f);
 
 					Wui::Tooltip(ctx, rowRect, item->Path);
 				}
-				rowY += rowH + 2.0f;
+				rowY += itemRowH + 2.0f;
 			}
 
 			Wui::EndScrollArea(ctx);
 		}
 
-		const float footerY = modalRect.Y + modalRect.H - 38.0f;
-		Wui::LineSegment(ctx, { modalRect.X + 12.0f, footerY - 4.0f }, { modalRect.X + modalRect.W - 12.0f, footerY - 4.0f }, theme.Border, 1.0f);
+		// Footer (right-aligned dynamically measured buttons)
+		const float footerY = modalRect.Y + modalRect.H - rowH - 12.0f;
+		Wui::LineSegment(ctx, { innerX, footerY - 8.0f }, { innerX + innerW, footerY - 8.0f }, theme.Border, 1.0f);
 
-		std::string statusText = m_SelectedItem.empty() ? "(Click or double-click to select an asset)" : ("Selected: " + m_SelectedItem);
-		if (statusText.size() > 56)
-			statusText = "Selected: ..." + statusText.substr(statusText.size() - 50);
-		Wui::Label(ctx, { modalRect.X + 16.0f, footerY + 5.0f }, statusText, m_SelectedItem.empty() ? theme.TextMuted : theme.Text, theme.FontSizeSmall);
+		const std::string selectBtnLabel = m_OnSelect
+			? Wui::Tr("modal.asset_picker.confirm", "Select")
+			: Wui::Tr("modal.asset_picker.open", "Open Asset");
+		const std::string cancelBtnLabel = Wui::Tr("modal.asset_picker.cancel", "Cancel");
+		const std::string locateBtnLabel = Wui::Tr("modal.asset_picker.locate", "Locate File");
 
-		const float btnRevealW = 76.0f;
-		const Wui::WuiRect revealRect { modalRect.X + modalRect.W - 270.0f, footerY, btnRevealW, 26.0f };
+		const float selectBtnW = measureBtn(selectBtnLabel, 84.0f);
+		const float cancelBtnW = measureBtn(cancelBtnLabel, 72.0f);
+		const float locateBtnW = measureBtn(locateBtnLabel, 84.0f);
+
+		float rightX = innerX + innerW;
+		const Wui::WuiRect selectRect { rightX - selectBtnW, footerY, selectBtnW, rowH };
+		rightX -= selectBtnW + pad;
+		const Wui::WuiRect cancelRect { rightX - cancelBtnW, footerY, cancelBtnW, rowH };
+		rightX -= cancelBtnW + pad;
+		const Wui::WuiRect revealRect { rightX - locateBtnW, footerY, locateBtnW, rowH };
+
+		const float statusAvailW = std::max(80.0f, (m_SelectedItem.empty() ? cancelRect.X : revealRect.X) - innerX - pad);
+		const std::string statusText = m_SelectedItem.empty()
+			? Wui::Tr("modal.asset_picker.hint", "Click or double-click an asset to select it")
+			: Wui::TrFormat("modal.asset_picker.selected", "Selected: {path}", { { "path", m_SelectedItem } });
+		Wui::Label(ctx, { innerX, footerY + (rowH - theme.FontSizeSmall) * 0.5f },
+			Wui::EllipsizeMiddleToWidth(ctx, statusText, statusAvailW, theme.FontSizeSmall),
+			m_SelectedItem.empty() ? theme.TextMuted : theme.Text, theme.FontSizeSmall);
+
 		if (!m_SelectedItem.empty())
 		{
-			Wui::Tooltip(ctx, revealRect, "Reveal the selected asset folder in the Content Browser or File Explorer");
-			if (Wui::Button(ctx, baseId++, revealRect, "Locate File", theme))
+			if (Wui::ButtonEx(ctx, baseId++, revealRect, locateBtnLabel, theme, true, false,
+				Wui::Tr("modal.asset_picker.locate.tip", "Reveal the selected asset in the Content Browser or File Explorer.")))
 			{
 				if (host.RevealAssetInContentBrowser(m_SelectedItem))
 				{
-					host.Notify("Revealed in Content Browser: " + m_SelectedItem);
+					host.Notify(Wui::TrFormat("modal.asset_picker.notify.revealed_cb", "Revealed in Content Browser: {path}", { { "path", m_SelectedItem } }));
 				}
 				else
 				{
 					std::error_code resolveEc;
 					std::filesystem::path full;
 					if (m_SelectedItem.rfind("engine/", 0) == 0 || m_SelectedItem.rfind("Engine/", 0) == 0)
-					{
 						full = World::Paths::EngineContentRoot() / std::filesystem::path(m_SelectedItem.substr(7));
-					}
 					else if (m_SelectedItem.rfind("Engine/content/", 0) == 0 || m_SelectedItem.rfind("engine/content/", 0) == 0)
-					{
 						full = World::Paths::EngineContentRoot() / std::filesystem::path(m_SelectedItem.substr(15));
-					}
 					else
 					{
 						full = World::Paths::AssetRoot() / std::filesystem::path(m_SelectedItem);
@@ -523,36 +562,27 @@ namespace World
 #else
 					(void)full;
 #endif
-					host.Notify("Revealed in File Explorer: " + m_SelectedItem);
+					host.Notify(Wui::TrFormat("modal.asset_picker.notify.revealed_fs", "Revealed in File Explorer: {path}", { { "path", m_SelectedItem } }));
 				}
 			}
 		}
 
-		const Wui::WuiRect cancelRect { modalRect.X + modalRect.W - 186.0f, footerY, 72.0f, 26.0f };
-		if (Wui::Button(ctx, baseId++, cancelRect, "Cancel", theme))
+		if (Wui::ButtonEx(ctx, baseId++, cancelRect, cancelBtnLabel, theme, true, false,
+			Wui::Tr("modal.asset_picker.cancel.tip", "Cancel without changing the asset reference (Esc).")))
 		{
 			Close();
 			ctx.PopOverlay();
 			return;
 		}
 
-		const float btnSelectW = m_OnSelect ? 76.0f : 100.0f;
-		const Wui::WuiRect selectRect { modalRect.X + modalRect.W - 106.0f, footerY, btnSelectW, 26.0f };
-		auto selectTheme = theme;
-		if (!m_SelectedItem.empty())
+		const bool canCommit = !m_SelectedItem.empty();
+		if (Wui::ButtonEx(ctx, baseId++, selectRect, selectBtnLabel, theme, canCommit, canCommit,
+			canCommit ? Wui::Tr("modal.asset_picker.confirm.tip", "Confirm the selected asset (Enter).")
+				: Wui::Tr("modal.asset_picker.confirm.disabled", "Select an asset from the list first.")))
 		{
-			selectTheme.ButtonBg = theme.ActiveBg;
-			selectTheme.Border = theme.Accent;
-		}
-		const std::string selectBtnLabel = m_OnSelect ? "Confirm Selection" : "Open Asset";
-		if (Wui::Button(ctx, baseId++, selectRect, selectBtnLabel, selectTheme))
-		{
-			if (!m_SelectedItem.empty())
-			{
-				commitSelection();
-				ctx.PopOverlay();
-				return;
-			}
+			commitSelection();
+			ctx.PopOverlay();
+			return;
 		}
 
 		ctx.PopOverlay();

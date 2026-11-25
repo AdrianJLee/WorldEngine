@@ -299,7 +299,7 @@ namespace World::Wui
 
 
 	DockTabBarResult DockTabBar(WuiContext& ctx, const WuiRect& area, const std::vector<DockTab>& tabs,
-		const WuiTheme& theme, float tabHeight, float maxTabWidth)
+		const WuiTheme& theme, float tabHeight, float maxTabWidth, float minTabWidth)
 	{
 		DockTabBarResult result;
 		ctx.Commands().push_back({ WuiDrawKind::Rect, { area.X, area.Y, area.W, tabHeight }, theme.PanelHeader, 0.0f });
@@ -308,16 +308,99 @@ namespace World::Wui
 			return result;
 
 		const float slot = std::max(1.0f, (area.W - 8.0f) / static_cast<float>(tabs.size()));
-		const float width = std::min(maxTabWidth, slot);
-		float x = area.X + 4.0f;
+		if (tabs.size() == 1 || slot >= minTabWidth)
+		{
+			const float width = std::min(maxTabWidth, slot);
+			float x = area.X + 4.0f;
+			for (size_t i = 0; i < tabs.size(); ++i)
+			{
+				const DockTab& tab = tabs[i];
+				const WuiRect tabRect { x, area.Y + 2.0f, width, tabHeight - 2.0f };
+				const WuiRect closeRect { tabRect.X + tabRect.W - 18.0f, tabRect.Y + 4.0f, 14.0f, 14.0f };
+				const bool hovered = ctx.IsHovered(tabRect);
+				if (hovered)
+					result.Hovered = static_cast<int>(i);
+
+				if (tab.Active)
+					ctx.Commands().push_back({ WuiDrawKind::Rect, tabRect, theme.PanelBg, 2.0f });
+				else if (hovered)
+					ctx.Commands().push_back({ WuiDrawKind::Rect, tabRect, theme.ButtonHover, 2.0f });
+				if (hovered)
+					ctx.SetCursor(WuiCursor::Hand);
+
+				const float maxTabTitleWidth = std::max(0.0f, width - 26.0f);
+				const std::string shownTabTitle = EllipsizeToWidth(ctx, tab.Title, maxTabTitleWidth, 14.0f);
+				if (shownTabTitle != tab.Title && hovered)
+					Wui::Tooltip(ctx, tabRect, tab.Title);
+
+				PushText(ctx, { tabRect.X + 6.0f, tabRect.Y + 3.0f }, shownTabTitle, theme.Text, 14.0f, tab.Active);
+
+				if (ctx.IsHovered(closeRect))
+				{
+					ctx.Commands().push_back({ WuiDrawKind::Rect, closeRect, theme.ButtonHover, 2.0f });
+					ctx.SetCursor(WuiCursor::Hand);
+				}
+				PushText(ctx, { closeRect.X + 3.0f, closeRect.Y - 1.0f }, "x", theme.TextMuted, 13.0f);
+
+				if (ctx.IsClicked(closeRect))
+					result.Closed = static_cast<int>(i);
+				else if (ctx.IsClicked(tabRect))
+					result.Clicked = static_cast<int>(i);
+				if (ctx.Input().MouseDown[0] && hovered && !ctx.IsHovered(closeRect))
+					result.DragStart = static_cast<int>(i);
+				x += width;
+			}
+			return result;
+		}
+
+		// Overflow handling
+		const float overflowBtnW = 24.0f;
+		const float availableForTabs = std::max(minTabWidth, area.W - 8.0f - overflowBtnW - 4.0f);
+		const int maxVisible = std::max(1, static_cast<int>(availableForTabs / minTabWidth));
+		const float width = std::min(maxTabWidth, availableForTabs / static_cast<float>(maxVisible));
+
+		int activeIdx = 0;
 		for (size_t i = 0; i < tabs.size(); ++i)
 		{
-			const DockTab& tab = tabs[i];
+			if (tabs[i].Active)
+			{
+				activeIdx = static_cast<int>(i);
+				break;
+			}
+		}
+
+		int startIdx = 0;
+		if (activeIdx < maxVisible)
+		{
+			startIdx = 0;
+		}
+		else
+		{
+			startIdx = activeIdx - maxVisible + 1;
+			if (startIdx + maxVisible > static_cast<int>(tabs.size()))
+				startIdx = static_cast<int>(tabs.size()) - maxVisible;
+			if (startIdx < 0)
+				startIdx = 0;
+		}
+		const int endIdx = std::min(static_cast<int>(tabs.size()), startIdx + maxVisible);
+
+		std::vector<int> overflowIndices;
+		overflowIndices.reserve(tabs.size() - static_cast<size_t>(endIdx - startIdx));
+		for (int i = 0; i < startIdx; ++i)
+			overflowIndices.push_back(i);
+		for (int i = endIdx; i < static_cast<int>(tabs.size()); ++i)
+			overflowIndices.push_back(i);
+		result.OverflowCount = static_cast<int>(overflowIndices.size());
+
+		float x = area.X + 4.0f;
+		for (int i = startIdx; i < endIdx; ++i)
+		{
+			const DockTab& tab = tabs[static_cast<size_t>(i)];
 			const WuiRect tabRect { x, area.Y + 2.0f, width, tabHeight - 2.0f };
 			const WuiRect closeRect { tabRect.X + tabRect.W - 18.0f, tabRect.Y + 4.0f, 14.0f, 14.0f };
 			const bool hovered = ctx.IsHovered(tabRect);
 			if (hovered)
-				result.Hovered = static_cast<int>(i);
+				result.Hovered = i;
 
 			if (tab.Active)
 				ctx.Commands().push_back({ WuiDrawKind::Rect, tabRect, theme.PanelBg, 2.0f });
@@ -341,16 +424,114 @@ namespace World::Wui
 			PushText(ctx, { closeRect.X + 3.0f, closeRect.Y - 1.0f }, "x", theme.TextMuted, 13.0f);
 
 			if (ctx.IsClicked(closeRect))
-				result.Closed = static_cast<int>(i);
+				result.Closed = i;
 			else if (ctx.IsClicked(tabRect))
-				result.Clicked = static_cast<int>(i);
+				result.Clicked = i;
 			if (ctx.Input().MouseDown[0] && hovered && !ctx.IsHovered(closeRect))
-				result.DragStart = static_cast<int>(i);
+				result.DragStart = i;
 			x += width;
 		}
+
+		// Overflow "..." button
+		const WuiRect overflowBtn { area.X + area.W - 4.0f - overflowBtnW, area.Y + 2.0f, overflowBtnW, tabHeight - 2.0f };
+		const WuiId popupId = HashId("dock.tabbar.overflow") ^ (tabs.front().Id ? tabs.front().Id : 0x7A13u);
+		const bool popupOpen = ctx.IsPopupOpen(popupId);
+		const bool btnHovered = ctx.IsHovered(overflowBtn);
+
+		if (popupOpen)
+			ctx.Commands().push_back({ WuiDrawKind::Rect, overflowBtn, theme.ActiveBg, 2.0f });
+		else if (btnHovered)
+			ctx.Commands().push_back({ WuiDrawKind::Rect, overflowBtn, theme.ButtonHover, 2.0f });
+		else
+			ctx.Commands().push_back({ WuiDrawKind::Rect, overflowBtn,
+				WuiColor { theme.PanelHeader.R * 0.75f, theme.PanelHeader.G * 0.75f, theme.PanelHeader.B * 0.75f, 0.45f }, 2.0f });
+		ctx.Commands().push_back({ WuiDrawKind::RectOutline, overflowBtn,
+			popupOpen ? theme.BorderStrong : theme.Border, 2.0f, 1.0f });
+
+		if (btnHovered)
+		{
+			ctx.SetCursor(WuiCursor::Hand);
+			Wui::Tooltip(ctx, overflowBtn, LocalizeLiteral("More tabs...") + " (" + std::to_string(overflowIndices.size()) + ")");
+		}
+
+		PushText(ctx, { overflowBtn.X + (overflowBtn.W - 12.0f) * 0.5f, overflowBtn.Y + 2.0f }, "...", theme.Text, 13.0f);
+
+		if (ctx.IsClicked(overflowBtn))
+		{
+			if (popupOpen)
+				ctx.CloseAllPopups();
+			else
+				ctx.OpenPopup(popupId);
+		}
+
+		if (popupOpen)
+		{
+			WuiRect menuPanel;
+			float maxItemTextW = 100.0f;
+			for (int origIdx : overflowIndices)
+			{
+				const float tw = ctx.MeasureTextWidth(tabs[static_cast<size_t>(origIdx)].Title, 13.0f);
+				maxItemTextW = std::max(maxItemTextW, tw);
+			}
+			const float menuW = std::clamp(maxItemTextW + 54.0f, 160.0f, 320.0f);
+			const glm::vec2 pinnedPos { overflowBtn.X + overflowBtn.W - menuW, overflowBtn.Y + overflowBtn.H + 2.0f };
+
+			if (BeginContextMenu(ctx, popupId, pinnedPos, menuW, overflowIndices.size(), &menuPanel, theme))
+			{
+				for (int origIdx : overflowIndices)
+				{
+					const DockTab& oTab = tabs[static_cast<size_t>(origIdx)];
+					const WuiRect itemRect = ContextMenuNextItem(ctx, 24.0f);
+					const WuiRect itemCloseRect { itemRect.X + itemRect.W - 20.0f, itemRect.Y + 4.0f, 16.0f, 16.0f };
+					const bool itemHovered = ctx.IsHovered(itemRect);
+					const bool closeHovered = ctx.IsHovered(itemCloseRect);
+
+					if (itemHovered && !closeHovered)
+						ctx.Commands().push_back({ WuiDrawKind::Rect, itemRect, theme.HoverBg, 2.0f });
+
+					if (oTab.Active)
+					{
+						const float boxSize = 12.0f;
+						const WuiRect indicatorBox { itemRect.X + 6.0f, itemRect.Y + (itemRect.H - boxSize) * 0.5f, boxSize, boxSize };
+						ctx.Commands().push_back({ WuiDrawKind::Rect, indicatorBox, theme.Accent, 2.0f });
+						const WuiColor checkCol = theme.WindowBg;
+						LineSegment(ctx, { indicatorBox.X + 2.5f, indicatorBox.Y + 6.0f },
+							{ indicatorBox.X + 5.0f, indicatorBox.Y + 8.5f }, checkCol, 1.4f);
+						LineSegment(ctx, { indicatorBox.X + 5.0f, indicatorBox.Y + 8.5f },
+							{ indicatorBox.X + 9.5f, indicatorBox.Y + 3.0f }, checkCol, 1.4f);
+					}
+
+					const float textX = itemRect.X + (oTab.Active ? 22.0f : 8.0f);
+					const float textMaxW = std::max(0.0f, itemCloseRect.X - textX - 4.0f);
+					const std::string text = EllipsizeToWidth(ctx, oTab.Title, textMaxW, 13.0f);
+					PushText(ctx, { textX, itemRect.Y + 4.0f }, text,
+						oTab.Active ? theme.Text : theme.TextMuted, 13.0f);
+
+					if (closeHovered)
+					{
+						ctx.Commands().push_back({ WuiDrawKind::Rect, itemCloseRect, theme.Danger, 2.0f });
+						ctx.SetCursor(WuiCursor::Hand);
+					}
+					PushText(ctx, { itemCloseRect.X + 4.0f, itemCloseRect.Y + 1.0f }, "x",
+						closeHovered ? theme.TextBright : theme.TextMuted, 12.0f);
+
+					if (ctx.IsClicked(itemCloseRect))
+					{
+						result.Closed = origIdx;
+						ctx.CloseAllPopups();
+					}
+					else if (ctx.IsClicked(itemRect))
+					{
+						result.Clicked = origIdx;
+						ctx.CloseAllPopups();
+					}
+				}
+				EndContextMenu(ctx, popupId, menuPanel, theme);
+			}
+		}
+
 		return result;
 	}
-
 
 	SplitterResult Splitter(WuiContext& ctx, const WuiRect& area, bool row, const WuiTheme& theme,
 		bool dragging, float thickness)
@@ -422,6 +603,77 @@ namespace World::Wui
 	{
 		ctx.Commands().push_back({ WuiDrawKind::Rect,
 			{ rect.X + rect.W * 0.5f, rect.Y + 4.0f, 1.0f, std::max(0.0f, rect.H - 8.0f) }, theme.Border, 0.0f });
+	}
+
+	float DropdownButtonWidth(const WuiContext& ctx, const std::string& label,
+		float fontSize, float minWidth)
+	{
+		const std::string localized = LocalizeLiteral(label);
+		const float textW = ctx.MeasureTextWidth(localized, fontSize);
+		constexpr float kExtra = 7.0f + 6.0f + 6.5f + 7.0f; // 26.5f
+		return std::max(minWidth, textW + kExtra);
+	}
+
+	bool DropdownButton(WuiContext& ctx, WuiId id, const WuiRect& rect,
+		const std::string& label, const WuiTheme& theme, bool open, float fontSize)
+	{
+		const std::string localizedLabel = LocalizeLiteral(label);
+		const bool focused = id != 0 && ctx.Focus() == id;
+		if (id != 0)
+		{
+			RegisterAccessNode(id, "button", rect, label, open ? "open" : "closed", true, true, focused);
+			ctx.RegisterFocusable(id, rect);
+		}
+
+		const bool hovered = ctx.IsHovered(rect);
+		const bool pressed = hovered && ctx.Input().MouseDown[0];
+		const bool keyActivated = focused
+			&& (ctx.WasKeyPressed(KeyCodes::Enter) || ctx.WasKeyPressed(KeyCodes::Space));
+
+		if (hovered)
+			ctx.SetCursor(WuiCursor::Hand);
+
+		const WuiColor bg = (open || pressed) ? theme.ActiveBg : (hovered ? theme.ButtonHover : theme.ButtonBg);
+		const WuiColor border = (open || pressed) ? theme.Accent : (hovered ? theme.BorderStrong : theme.Border);
+		ctx.Commands().push_back({ WuiDrawKind::Rect, rect, bg, 3.0f });
+		ctx.Commands().push_back({ WuiDrawKind::RectOutline, rect, border, 3.0f, 1.0f });
+
+		constexpr float kPadLeft = 7.0f;
+		constexpr float kPadRight = 7.0f;
+		constexpr float kArrowW = 6.5f;
+		constexpr float kArrowGap = 5.0f;
+
+		const float maxTextW = std::max(0.0f, rect.W - kPadLeft - kPadRight - kArrowW - kArrowGap);
+		const std::string shownText = EllipsizeToWidth(ctx, localizedLabel, maxTextW, fontSize);
+
+		const WuiColor textCol = (open || pressed) ? theme.TextBright : theme.Text;
+		const float textY = rect.Y + (rect.H - fontSize) * 0.5f;
+		ctx.Commands().push_back({ WuiDrawKind::Text, { rect.X + kPadLeft, textY, 0, 0 },
+			textCol, 0, 1.0f, shownText, fontSize, false });
+
+		const float arrowRight = rect.X + rect.W - kPadRight;
+		const float arrowCenterX = arrowRight - kArrowW * 0.5f;
+		const float arrowCenterY = rect.Y + rect.H * 0.5f;
+		const WuiColor arrowCol = (open || pressed) ? theme.Accent : (hovered ? theme.Text : theme.TextMuted);
+
+		const float halfW = kArrowW * 0.5f;
+		if (open)
+		{
+			LineSegment(ctx, { arrowCenterX - halfW, arrowCenterY + 1.7f },
+				{ arrowCenterX, arrowCenterY - 1.7f }, arrowCol, 1.4f);
+			LineSegment(ctx, { arrowCenterX, arrowCenterY - 1.7f },
+				{ arrowCenterX + halfW, arrowCenterY + 1.7f }, arrowCol, 1.4f);
+		}
+		else
+		{
+			LineSegment(ctx, { arrowCenterX - halfW, arrowCenterY - 1.7f },
+				{ arrowCenterX, arrowCenterY + 1.7f }, arrowCol, 1.4f);
+			LineSegment(ctx, { arrowCenterX, arrowCenterY + 1.7f },
+				{ arrowCenterX + halfW, arrowCenterY - 1.7f }, arrowCol, 1.4f);
+		}
+
+		DrawFocusRing(ctx, rect, id, theme);
+		return (hovered && ctx.Input().MouseClicked[0]) || keyActivated;
 	}
 
 

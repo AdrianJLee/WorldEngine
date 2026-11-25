@@ -1,4 +1,5 @@
 #include "WuiWidgets_Internal.h"
+#include "World/WUI/Widgets/WuiChrome.h"
 
 namespace World::Wui
 {
@@ -56,6 +57,9 @@ void BeginNumericEdit(WuiContext& ctx, WuiNumericState& state, WuiId id, const s
 			state.Cursor = -1;
 			state.SelStart = 0;
 			state.SelEnd = Utf8Count(text);
+			state.DragAnchor = -1;
+			state.ScrollX = 0.0f;
+			state.MouseSelecting = false;
 			state.ErrorFrames = 0;
 			ctx.SetFocus(id);
 			ctx.SetTextInputActive(true);
@@ -69,26 +73,35 @@ void EndNumericEdit(WuiNumericState& state){
 			state.Cursor = -1;
 			state.SelStart = -1;
 			state.SelEnd = -1;
+			state.DragAnchor = -1;
+			state.ScrollX = 0.0f;
+			state.MouseSelecting = false;
 		}
 
 
-void PushNumericTextCommand(WuiContext& ctx, const WuiRect& textRect, const std::string& text, const WuiTheme& theme, const WuiNumericState& state, bool editing, bool rightAlign, const WuiColor& color){
-			const float fontSize = 14.0f;
-			const float x = rightAlign
-				? textRect.X + std::max(0.0f, textRect.W - ctx.MeasureTextWidth(text, fontSize))
-				: textRect.X + 5.0f;
+void PushNumericTextCommand(WuiContext& ctx, const WuiRect& outerRect, const WuiRect& textArea,
+	const std::string& text, const WuiTheme& theme, int cursor, int selStart, int selEnd,
+	float scrollX, bool editing, bool rightAlign, const WuiColor& color){
+			(void)theme;
+			constexpr float fontSize = 14.0f;
+			const float drawX = ComputeTextBoxOriginX(ctx, text, textArea.X, textArea.W, fontSize,
+				editing ? scrollX : 0.0f, rightAlign);
 			WuiDrawCommand command { WuiDrawKind::Text,
-				{ x, textRect.Y + (textRect.H - 15.0f) * 0.5f, 0, 0 }, color, 0, 1.0f, text, fontSize, false };
+				{ drawX, textArea.Y + (textArea.H - 15.0f) * 0.5f, 0, 0 }, color, 0, 1.0f, text, fontSize, false };
 			if (editing)
 			{
-				if (state.SelStart >= 0 && state.SelEnd > state.SelStart)
+				if (selStart >= 0 && selEnd > selStart)
 				{
-					command.TextSelStart = static_cast<int>(Utf8Offset(text, state.SelStart));
-					command.TextSelEnd = static_cast<int>(Utf8Offset(text, state.SelEnd));
+					command.TextSelStart = static_cast<int>(Utf8Offset(text, selStart));
+					command.TextSelEnd = static_cast<int>(Utf8Offset(text, selEnd));
 				}
 				else
-					command.TextCursorByte = static_cast<int>(Utf8Offset(text, state.Cursor));
+					command.TextCursorByte = static_cast<int>(Utf8Offset(text, cursor));
 			}
+			const float clipLeft = std::max(outerRect.X, textArea.X - 1.0f);
+			const float clipRight = std::min(outerRect.X + outerRect.W, textArea.X + textArea.W + 2.0f);
+			const WuiRect clipRect { clipLeft, outerRect.Y, std::max(0.0f, clipRight - clipLeft), outerRect.H };
+			Wui::ClipScope textClip(ctx, clipRect);
 			ctx.Commands().push_back(std::move(command));
 		}
 
@@ -108,9 +121,17 @@ bool DragFloat(WuiContext& ctx, WuiId id, const WuiRect& rect, float& value, flo
 		if (state.ErrorFrames > 0)
 			--state.ErrorFrames;
 
+		const WuiRect textArea { rect.X + 5.0f, rect.Y, std::max(1.0f, rect.W - 10.0f), rect.H };
 		if (state.Editing)
 		{
 			ctx.SetTextInputActive(true, /*releaseOnTab=*/true);
+			constexpr float kNumFontSize = 14.0f;
+			const float fullWidthBefore = ctx.MeasureTextWidth(state.Buffer, kNumFontSize);
+			const float prevScrollX = std::clamp(state.ScrollX, 0.0f, std::max(0.0f, fullWidthBefore - textArea.W));
+			const float prevOriginX = ComputeTextBoxOriginX(ctx, state.Buffer, textArea.X, textArea.W,
+				kNumFontSize, prevScrollX, false);
+			HandleTextBoxMouse(ctx, rect, prevOriginX, kNumFontSize, true, state.Buffer,
+				state.Cursor, state.SelStart, state.SelEnd, state.DragAnchor, state.MouseSelecting, true);
 			bool submitted = false, cancelled = false;
 			if (EditUpdate(ctx, state.Buffer, state.Cursor, state.SelStart, state.SelEnd, submitted, cancelled))
 			{
@@ -145,6 +166,9 @@ bool DragFloat(WuiContext& ctx, WuiId id, const WuiRect& rect, float& value, flo
 					state.ErrorFrames = 90;
 				EndNumericEdit(state);
 			}
+			if (state.Editing)
+				state.ScrollX = UpdateTextBoxScrollX(ctx, state.Buffer, textArea.W, kNumFontSize,
+					prevScrollX, state.Cursor, true, false);
 			if (hovered)
 				ctx.SetCursor(WuiCursor::IBeam);
 		}
@@ -205,8 +229,8 @@ bool DragFloat(WuiContext& ctx, WuiId id, const WuiRect& rect, float& value, flo
 		std::string text;
 		if (state.Editing) text = state.Buffer;
 		else text = FormatFloatDisplay(value, 3);
-		PushNumericTextCommand(ctx, rect, text, theme, state, state.Editing, false,
-			error ? theme.Danger : theme.Text);
+		PushNumericTextCommand(ctx, rect, textArea, text, theme, state.Cursor, state.SelStart, state.SelEnd,
+			state.ScrollX, state.Editing, false, error ? theme.Danger : theme.Text);
 		DrawFocusRing(ctx, rect, id, theme);
 		return changed;
 	}
@@ -227,9 +251,17 @@ bool DragInt(WuiContext& ctx, WuiId id, const WuiRect& rect, int64_t& value, int
 		if (state.ErrorFrames > 0)
 			--state.ErrorFrames;
 
+		const WuiRect textArea { rect.X + 5.0f, rect.Y, std::max(1.0f, rect.W - 10.0f), rect.H };
 		if (state.Editing)
 		{
 			ctx.SetTextInputActive(true, /*releaseOnTab=*/true);
+			constexpr float kNumFontSize = 14.0f;
+			const float fullWidthBefore = ctx.MeasureTextWidth(state.Buffer, kNumFontSize);
+			const float prevScrollX = std::clamp(state.ScrollX, 0.0f, std::max(0.0f, fullWidthBefore - textArea.W));
+			const float prevOriginX = ComputeTextBoxOriginX(ctx, state.Buffer, textArea.X, textArea.W,
+				kNumFontSize, prevScrollX, false);
+			HandleTextBoxMouse(ctx, rect, prevOriginX, kNumFontSize, true, state.Buffer,
+				state.Cursor, state.SelStart, state.SelEnd, state.DragAnchor, state.MouseSelecting, true);
 			bool submitted = false, cancelled = false;
 			if (EditUpdate(ctx, state.Buffer, state.Cursor, state.SelStart, state.SelEnd, submitted, cancelled))
 			{
@@ -262,6 +294,9 @@ bool DragInt(WuiContext& ctx, WuiId id, const WuiRect& rect, int64_t& value, int
 					state.ErrorFrames = 90;
 				EndNumericEdit(state);
 			}
+			if (state.Editing)
+				state.ScrollX = UpdateTextBoxScrollX(ctx, state.Buffer, textArea.W, kNumFontSize,
+					prevScrollX, state.Cursor, true, false);
 			if (hovered)
 				ctx.SetCursor(WuiCursor::IBeam);
 		}
@@ -322,8 +357,8 @@ bool DragInt(WuiContext& ctx, WuiId id, const WuiRect& rect, int64_t& value, int
 		std::string text;
 		if (state.Editing) text = state.Buffer;
 		else text = std::to_string(value);
-		PushNumericTextCommand(ctx, rect, text, theme, state, state.Editing, false,
-			error ? theme.Danger : theme.Text);
+		PushNumericTextCommand(ctx, rect, textArea, text, theme, state.Cursor, state.SelStart, state.SelEnd,
+			state.ScrollX, state.Editing, false, error ? theme.Danger : theme.Text);
 		DrawFocusRing(ctx, rect, id, theme);
 		return changed;
 	}
@@ -375,6 +410,14 @@ bool DragBarFloat(WuiContext& ctx, WuiId id, const WuiRect& rect, float& value, 
 		if (state.Editing)
 		{
 			ctx.SetTextInputActive(true, /*releaseOnTab=*/true);
+			const float fullWidthBefore = ctx.MeasureTextWidth(state.Buffer, fontSize);
+			const float prevScrollX = (fullWidthBefore <= textRect.W)
+				? 0.0f
+				: std::clamp(state.ScrollX, 0.0f, std::max(0.0f, fullWidthBefore - textRect.W));
+			const float prevOriginX = ComputeTextBoxOriginX(ctx, state.Buffer, textRect.X, textRect.W,
+				fontSize, prevScrollX, true);
+			HandleTextBoxMouse(ctx, valueRect, prevOriginX, fontSize, true, state.Buffer,
+				state.Cursor, state.SelStart, state.SelEnd, state.DragAnchor, state.MouseSelecting, true);
 			bool submitted = false, cancelled = false;
 			if (EditUpdate(ctx, state.Buffer, state.Cursor, state.SelStart, state.SelEnd, submitted, cancelled))
 			{
@@ -407,6 +450,9 @@ bool DragBarFloat(WuiContext& ctx, WuiId id, const WuiRect& rect, float& value, 
 					state.ErrorFrames = 90;
 				EndNumericEdit(state);
 			}
+			if (state.Editing)
+				state.ScrollX = UpdateTextBoxScrollX(ctx, state.Buffer, textRect.W, fontSize,
+					prevScrollX, state.Cursor, true, true);
 			if (ctx.IsHovered(valueRect))
 				ctx.SetCursor(WuiCursor::IBeam);
 		}
@@ -478,8 +524,9 @@ bool DragBarFloat(WuiContext& ctx, WuiId id, const WuiRect& rect, float& value, 
 		ctx.Commands().push_back({ WuiDrawKind::RectOutline, valueRect,
 			error ? theme.Danger : ((state.Editing || focused) ? theme.Accent : theme.Border),
 			3.0f, state.Editing ? 1.5f : 1.0f });
-		PushNumericTextCommand(ctx, textRect, state.Editing ? state.Buffer : FormatFloatDisplay(value, style.Decimals),
-			theme, state, state.Editing, true, error ? theme.Danger : theme.Text);
+		PushNumericTextCommand(ctx, valueRect, textRect, state.Editing ? state.Buffer : FormatFloatDisplay(value, style.Decimals),
+			theme, state.Cursor, state.SelStart, state.SelEnd, state.ScrollX, state.Editing, true,
+			error ? theme.Danger : theme.Text);
 		if (!unit.empty())
 		{
 			ctx.Commands().push_back({ WuiDrawKind::Text,

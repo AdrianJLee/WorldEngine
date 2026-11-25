@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include "World/WUI/WuiContext.h"
 
@@ -78,6 +78,12 @@ namespace World::Wui
 		const WuiColor& color, float fontSize, const WuiTheme& theme, float width);
 	WLD_API void LabelWithTerm(WuiContext& ctx, const glm::vec2& pos, const std::string& text, const std::string& term,
 		const WuiColor& color, float fontSize, const WuiTheme& theme);
+
+	WLD_API float LabelWrapped(WuiContext& ctx, const glm::vec2& pos, const std::string& text, float maxWidth,
+		const WuiColor& color, float fontSize, const WuiTheme& theme, float lineSpacing = 3.0f,
+		WuiFontFamily family = WuiFontFamily::Ui);
+	WLD_API float MeasureWrappedTextHeight(const std::string& text, float maxWidth, float fontSize,
+		float lineSpacing = 3.0f, WuiFontFamily family = WuiFontFamily::Ui);
 
 	WLD_API std::string EllipsizeMiddleToWidth(const WuiContext& ctx, std::string_view text, float width, float fontSize);
 

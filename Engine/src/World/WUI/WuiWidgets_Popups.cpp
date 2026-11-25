@@ -451,49 +451,279 @@ void SliderFloat(WuiContext& ctx, WuiId id, const WuiRect& rect, float& value, f
 namespace WuiWidgetsDetail
 {
 
-int Utf8Count(const std::string& text){
+namespace
+{
+	size_t NextUtf8Bytes(std::string_view text, size_t offset)
+	{
+		if (offset >= text.size())
+			return 0;
+		const unsigned char lead = static_cast<unsigned char>(text[offset]);
+		size_t length = 1;
+		if (lead < 0x80u)
+			length = 1;
+		else if ((lead & 0xE0u) == 0xC0u)
+			length = 2;
+		else if ((lead & 0xF0u) == 0xE0u)
+			length = 3;
+		else if ((lead & 0xF8u) == 0xF0u)
+			length = 4;
+		return std::min(length, text.size() - offset);
+	}
+
+	uint32_t DecodeUtf8At(std::string_view text, size_t offset, size_t& length)
+	{
+		length = NextUtf8Bytes(text, offset);
+		if (length == 0)
+			return 0;
+		const unsigned char lead = static_cast<unsigned char>(text[offset]);
+		uint32_t codepoint = lead;
+		if (length == 2)
+			codepoint = lead & 0x1Fu;
+		else if (length == 3)
+			codepoint = lead & 0x0Fu;
+		else if (length == 4)
+			codepoint = lead & 0x07u;
+		for (size_t byteIdx = 1; byteIdx < length; ++byteIdx)
+			codepoint = (codepoint << 6) | (static_cast<unsigned char>(text[offset + byteIdx]) & 0x3Fu);
+		return codepoint;
+	}
+
+	enum class CharTokenKind : uint8_t
+	{
+		Word = 0,
+		Space = 1,
+		Punct = 2
+	};
+
+	CharTokenKind ClassifyCodepoint(uint32_t codepoint)
+	{
+		if (codepoint == ' ' || codepoint == '	' || codepoint == 0x3000u)
+			return CharTokenKind::Space;
+		if ((codepoint >= '0' && codepoint <= '9')
+			|| (codepoint >= 'A' && codepoint <= 'Z')
+			|| (codepoint >= 'a' && codepoint <= 'z')
+			|| codepoint == '_'
+			|| codepoint >= 0x80u)
+			return CharTokenKind::Word;
+		return CharTokenKind::Punct;
+	}
+}
+
+int Utf8Count(std::string_view text){
 			int count = 0;
-			for (size_t i = 0; i < text.size();)
+			size_t offset = 0;
+			while (offset < text.size())
 			{
-				const unsigned char c = static_cast<unsigned char>(text[i]);
-				i += (c & 0x80) ? ((c & 0xE0) == 0xC0 ? 2 : ((c & 0xF0) == 0xE0 ? 3 : 4)) : 1;
+				const size_t step = NextUtf8Bytes(text, offset);
+				offset += step > 0 ? step : 1;
 				++count;
 			}
 			return count;
 		}
 
 
-size_t Utf8Offset(const std::string& text, int cursor){
+size_t Utf8Offset(std::string_view text, int cursor){
 			if (cursor < 0) return text.size();
 			size_t offset = 0;
 			int index = 0;
 			while (offset < text.size() && index < cursor)
 			{
-				const unsigned char c = static_cast<unsigned char>(text[offset]);
-				offset += (c & 0x80) ? ((c & 0xE0) == 0xC0 ? 2 : ((c & 0xF0) == 0xE0 ? 3 : 4)) : 1;
+				const size_t step = NextUtf8Bytes(text, offset);
+				offset += step > 0 ? step : 1;
 				++index;
 			}
 			return offset;
 		}
 
 
-int CursorAtX(const std::string& text, float x, float fontSize){
-			if (x <= 0)
+int CursorAtX(const WuiContext& ctx, std::string_view text, float localX, float fontSize, WuiFontFamily family){
+			if (localX <= 0.0f || text.empty())
 				return 0;
-			float accumulated = 0;
-			int index = 0;
-			for (size_t i = 0; i < text.size();)
+			std::vector<size_t> boundaries;
+			boundaries.reserve(text.size() + 1);
+			boundaries.push_back(0);
+			size_t offset = 0;
+			while (offset < text.size())
 			{
-				const unsigned char c = static_cast<unsigned char>(text[i]);
-				const int length = (c & 0x80) ? ((c & 0xE0) == 0xC0 ? 2 : ((c & 0xF0) == 0xE0 ? 3 : 4)) : 1;
-				const float width = (c < 0x80) ? fontSize * 0.52f : fontSize * 0.95f;
-				if (x < accumulated + width * 0.5f)
-					return index;
-				accumulated += width;
-				i += length;
-				++index;
+				const size_t step = NextUtf8Bytes(text, offset);
+				offset += step > 0 ? step : 1;
+				boundaries.push_back(offset);
 			}
-			return index;
+			const int count = static_cast<int>(boundaries.size()) - 1;
+			if (count <= 0)
+				return 0;
+			const auto prefixWidth = [&](int cpIndex) -> float
+			{
+				if (cpIndex <= 0)
+					return 0.0f;
+				return ctx.MeasureTextWidth(
+					text.substr(0, boundaries[static_cast<size_t>(cpIndex)]), fontSize, family);
+			};
+			const float totalWidth = prefixWidth(count);
+			if (localX >= totalWidth)
+				return count;
+			int low = 0;
+			int high = count;
+			float lowWidth = 0.0f;
+			float highWidth = totalWidth;
+			while (low + 1 < high)
+			{
+				const int mid = low + (high - low) / 2;
+				const float midWidth = prefixWidth(mid);
+				if (midWidth <= localX)
+				{
+					low = mid;
+					lowWidth = midWidth;
+				}
+				else
+				{
+					high = mid;
+					highWidth = midWidth;
+				}
+			}
+			return (localX < (lowWidth + highWidth) * 0.5f) ? low : high;
+		}
+
+
+std::pair<int, int> WordRangeAtCursor(std::string_view text, int cursor){
+			std::vector<CharTokenKind> kinds;
+			kinds.reserve(text.size());
+			size_t offset = 0;
+			while (offset < text.size())
+			{
+				size_t length = 1;
+				const uint32_t codepoint = DecodeUtf8At(text, offset, length);
+				kinds.push_back(ClassifyCodepoint(codepoint));
+				offset += length > 0 ? length : 1;
+			}
+			const int count = static_cast<int>(kinds.size());
+			if (count <= 0)
+				return { 0, 0 };
+			const int clamped = std::clamp(cursor, 0, count);
+			int start = clamped;
+			int end = clamped;
+			while (start > 0 && kinds[static_cast<size_t>(start - 1)] == CharTokenKind::Word)
+				--start;
+			while (end < count && kinds[static_cast<size_t>(end)] == CharTokenKind::Word)
+				++end;
+			if (end > start)
+				return { start, end };
+			const int probe = std::clamp(clamped < count ? clamped : count - 1, 0, count - 1);
+			const CharTokenKind targetKind = kinds[static_cast<size_t>(probe)];
+			start = probe;
+			end = probe + 1;
+			while (start > 0 && kinds[static_cast<size_t>(start - 1)] == targetKind)
+				--start;
+			while (end < count && kinds[static_cast<size_t>(end)] == targetKind)
+				++end;
+			return { start, end };
+		}
+
+
+float ComputeTextBoxOriginX(const WuiContext& ctx, std::string_view text, float areaX, float areaWidth,
+	float fontSize, float scrollX, bool rightAlign){
+			if (rightAlign)
+			{
+				const float fullWidth = ctx.MeasureTextWidth(text, fontSize);
+				if (fullWidth <= areaWidth)
+					return areaX + (areaWidth - fullWidth);
+			}
+			return areaX - scrollX;
+		}
+
+
+void HandleTextBoxMouse(WuiContext& ctx, const WuiRect& hitRect, float textOriginX, float fontSize,
+	bool selectAllOnDoubleClick, std::string_view buffer, int& cursor, int& selStart, int& selEnd,
+	int& dragAnchor, bool& mouseSelecting, bool allowShiftExtend){
+			const bool clickedInBox = ctx.Input().MouseClicked[0] && ctx.IsHovered(hitRect);
+			if (clickedInBox)
+			{
+				const int count = Utf8Count(buffer);
+				const int clicked = CursorAtX(ctx, buffer, ctx.Input().MousePos.x - textOriginX, fontSize);
+				if (ctx.Input().MouseDoubleClicked[0])
+				{
+					if (selectAllOnDoubleClick)
+					{
+						dragAnchor = 0;
+						cursor = count;
+						selStart = count > 0 ? 0 : -1;
+						selEnd = count > 0 ? count : -1;
+					}
+					else
+					{
+						const auto [wordStart, wordEnd] = WordRangeAtCursor(buffer, clicked);
+						dragAnchor = wordStart;
+						cursor = wordEnd;
+						selStart = (wordEnd > wordStart) ? wordStart : -1;
+						selEnd = (wordEnd > wordStart) ? wordEnd : -1;
+					}
+					mouseSelecting = false;
+				}
+				else if (allowShiftExtend && ctx.Input().Shift)
+				{
+					int anchor = (cursor >= 0) ? std::min(cursor, count) : count;
+					if (selStart >= 0 && selEnd > selStart)
+						anchor = (cursor == selStart) ? selEnd : selStart;
+					dragAnchor = anchor;
+					cursor = clicked;
+					if (clicked != anchor)
+					{
+						selStart = std::min(anchor, clicked);
+						selEnd = std::max(anchor, clicked);
+					}
+					else
+					{
+						selStart = -1;
+						selEnd = -1;
+					}
+					mouseSelecting = true;
+				}
+				else
+				{
+					cursor = clicked;
+					dragAnchor = clicked;
+					mouseSelecting = true;
+					selStart = -1;
+					selEnd = -1;
+				}
+			}
+			if (mouseSelecting && ctx.Input().MouseDown[0])
+			{
+				const int current = CursorAtX(ctx, buffer, ctx.Input().MousePos.x - textOriginX, fontSize);
+				cursor = current;
+				if (current != dragAnchor)
+				{
+					selStart = std::min(dragAnchor, current);
+					selEnd = std::max(dragAnchor, current);
+				}
+				else
+				{
+					selStart = -1;
+					selEnd = -1;
+				}
+			}
+			if (mouseSelecting && (ctx.Input().MouseReleased[0] || !ctx.Input().MouseDown[0]))
+				mouseSelecting = false;
+		}
+
+
+float UpdateTextBoxScrollX(const WuiContext& ctx, std::string_view buffer, float areaWidth, float fontSize,
+	float prevScrollX, int cursor, bool focused, bool rightAlign){
+			const float fullWidth = ctx.MeasureTextWidth(buffer, fontSize);
+			if (!focused || areaWidth <= 0.0f || (rightAlign && fullWidth <= areaWidth))
+				return 0.0f;
+			const float maxScrollX = std::max(0.0f, fullWidth - areaWidth);
+			const int count = Utf8Count(buffer);
+			const int clampedCursor = std::clamp(cursor < 0 ? count : cursor, 0, count);
+			const size_t caretByte = Utf8Offset(buffer, clampedCursor);
+			const float caretWidth = ctx.MeasureTextWidth(
+				buffer.substr(0, std::min(caretByte, buffer.size())), fontSize);
+			float nextScrollX = std::clamp(prevScrollX, 0.0f, maxScrollX);
+			if (caretWidth < nextScrollX)
+				nextScrollX = caretWidth;
+			else if (caretWidth > nextScrollX + areaWidth)
+				nextScrollX = caretWidth - areaWidth;
+			return std::clamp(nextScrollX, 0.0f, maxScrollX);
 		}
 
 

@@ -108,6 +108,8 @@ namespace World::Wui
 	//
 	std::vector<std::string> WLD_API WrapTextLines(std::string_view utf8, float fontSize, float maxWidth,
 		WuiFontFamily family, bool keepEmptyLines = false);
+	float WLD_API MeasureWrappedTextHeight(std::string_view utf8, float fontSize, float maxWidth,
+		WuiFontFamily family = WuiFontFamily::Ui, float lineSpacing = 3.0f);
 
 	using WuiTextureResolveFn = std::function<uint64_t(std::string_view path)>;
 	void WLD_API SetTextureResolveHook(void* owner, WuiTextureResolveFn fn);

@@ -12,7 +12,7 @@
   "panel.particle_editor.bar_save_tip": "保存特效资产 (.wvfx) [Ctrl+S]",
   "panel.particle_editor.bar_undo": "撤销",
   "panel.particle_editor.bar_redo": "重做",
-  "panel.particle_editor.bar_scratch_menu": "自定义模块菜单 ▼",
+  "panel.particle_editor.bar_scratch_menu": "自定义模块菜单",
   "panel.particle_editor.bar_scratch_tip": "打开工程 Slang 代码草稿模块清单",
   "panel.particle_editor.mode_visual_active": "[视口与模块栈]",
   "panel.particle_editor.mode_visual": "视口与模块栈",

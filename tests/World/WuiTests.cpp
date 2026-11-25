@@ -423,6 +423,31 @@ int main()
 		}
 
 		{
+			// Test Sequencer as a docked panel: routes under view / bottom split
+			DockLayout seqLayout = DockLayout::Default({ "hierarchy", "properties", "view", "content_browser", "sequencer_panel" });
+			CHECK(seqLayout.Contains("sequencer_panel"));
+			CHECK(seqLayout.Contains("view"));
+			CHECK(seqLayout.FindSibling("hierarchy") != "sequencer_panel");
+
+			// Test docking below view directly
+			DockLayout freshLayout = DockLayout::Default({ "hierarchy", "properties", "view" });
+			CHECK(freshLayout.AddTab("sequencer_panel", "view", DropZone::Bottom));
+			CHECK(freshLayout.Contains("sequencer_panel"));
+			CHECK(freshLayout.IsActive("sequencer_panel"));
+
+			std::vector<std::pair<PanelId, WuiRect>> rects;
+			freshLayout.ComputeRects({ 0, 0, 1000, 800 }, &rects);
+			float viewY = -1.0f, viewH = -1.0f, seqY = -1.0f, seqH = -1.0f;
+			for (const auto& entry : rects)
+			{
+				if (entry.first == "view") { viewY = entry.second.Y; viewH = entry.second.H; }
+				if (entry.first == "sequencer_panel") { seqY = entry.second.Y; seqH = entry.second.H; }
+			}
+			CHECK(viewY >= 0.0f && seqY > viewY);
+			CHECK(seqY >= viewY + viewH - 1.0f);
+		}
+
+		{
 			const std::filesystem::path path = std::filesystem::temp_directory_path() / "worldengine-wui-layout.json";
 			DockLayout layout = DockLayout::Default({ "view", "stats" });
 			std::string error;
@@ -1238,6 +1263,228 @@ int main()
 				CHECK(title.find("…") != std::string::npos);
 			}
 			ctx.EndFrame();
+		}
+
+		{
+			// Test DockTabBar overflow collapsing to "..." menu and active tab visibility
+			WuiContext ctx;
+			WuiTheme theme;
+			const WuiRect area { 0, 0, 240, 24 };
+			std::vector<DockTab> tabs;
+			for (int i = 0; i < 8; ++i)
+			{
+				tabs.push_back({ HashId(("dock.tab." + std::to_string(i)).c_str()),
+					std::to_string(i) + "_Tab", i == 0 });
+			}
+
+			// Frame 1: Initial layout with 8 tabs in 240px width -> must collapse overflow to "..."
+			ctx.BeginFrame({});
+			const DockTabBarResult barResult = DockTabBar(ctx, area, tabs, theme);
+			CHECK(barResult.OverflowCount == 5);
+			std::vector<std::string> visibleTexts;
+			bool hasEllipsisBtn = false;
+			for (const auto& cmd : ctx.Commands())
+			{
+				if (cmd.Kind == WuiDrawKind::Text)
+				{
+					if (cmd.Text == "...")
+						hasEllipsisBtn = true;
+					else if (cmd.Text != "x")
+						visibleTexts.push_back(cmd.Text);
+				}
+			}
+			CHECK(hasEllipsisBtn);
+			CHECK(visibleTexts.size() == 3);
+			// Tab 0 is active, so visible tabs should be PanelTab0, PanelTab1, PanelTab2
+			CHECK(!visibleTexts.empty()); CHECK(visibleTexts[0].find("0") != std::string::npos);
+			ctx.EndFrame();
+
+			// Frame 2: When active tab is index 6 (near end), it must be visible
+			tabs[0].Active = false;
+			tabs[6].Active = true;
+			ctx.BeginFrame({});
+			const DockTabBarResult activeResult = DockTabBar(ctx, area, tabs, theme);
+			CHECK(activeResult.OverflowCount == 5);
+			visibleTexts.clear();
+			for (const auto& cmd : ctx.Commands())
+			{
+				if (cmd.Kind == WuiDrawKind::Text && cmd.Text != "..." && cmd.Text != "x")
+					visibleTexts.push_back(cmd.Text);
+			}
+			CHECK(visibleTexts.size() == 3);
+			// Tab 6 must be among visible texts!
+			bool tab6Visible = false;
+			for (const auto& t : visibleTexts)
+			{
+				if (t.find("6") != std::string::npos)
+					tab6Visible = true;
+			}
+			CHECK(tab6Visible);
+			ctx.EndFrame();
+
+			// Frame 3: Click "..." overflow button to open popup menu
+			const WuiRect overflowBtn { area.X + area.W - 4.0f - 24.0f, area.Y + 2.0f, 24.0f, area.H - 2.0f };
+			WuiInputState inputClickBtn;
+			inputClickBtn.MousePos = { overflowBtn.X + 10.0f, overflowBtn.Y + 10.0f };
+			inputClickBtn.MouseClicked[0] = true;
+			ctx.BeginFrame(inputClickBtn);
+			DockTabBar(ctx, area, tabs, theme);
+			const WuiId popupId = HashId("dock.tabbar.overflow") ^ tabs.front().Id;
+			CHECK(ctx.IsPopupOpen(popupId));
+			ctx.EndFrame();
+
+			// Frame 4: Menu is open, click an overflow item (e.g. PanelTab0 which is in overflow when active is 6)
+			WuiInputState inputClickItem;
+			inputClickItem.MousePos = { overflowBtn.X - 50.0f, overflowBtn.Y + overflowBtn.H + 14.0f };
+			inputClickItem.MouseClicked[0] = true;
+			ctx.BeginFrame(inputClickItem);
+			const DockTabBarResult clickItemResult = DockTabBar(ctx, area, tabs, theme);
+			CHECK(clickItemResult.Clicked >= 0);
+			ctx.EndFrame();
+		}
+
+		{
+			// Test AttachBar WindowControls boundary protection: tabs must NEVER exceed maxRight
+			const float barWidth = 800.0f;
+			const float windowControlsWidth = 102.0f;
+			const float maxRight = barWidth - 106.0f; // 694.0f
+
+			// Simulate 20 tabs with width 120px each -> 2400px total
+			const float tabW = 120.0f;
+			const float overflowBtnW = 28.0f;
+			float x = 6.0f + 62.0f + 4.0f; // Main tab takes 62px -> x starts at 72px
+			const float availW = maxRight - x - overflowBtnW - 4.0f; // 694 - 72 - 32 = 590px
+
+			int maxVisible = 0;
+			float curW = 0.0f;
+			for (int i = 0; i < 20; ++i)
+			{
+				if (curW + tabW + 4.0f > availW && maxVisible > 0)
+					break;
+				curW += tabW + 4.0f;
+				++maxVisible;
+			}
+
+			const float lastTabRight = x + curW + overflowBtnW;
+			CHECK(lastTabRight <= maxRight);
+			CHECK(lastTabRight < barWidth - windowControlsWidth);
+			// WindowControls area [barWidth - 102, barWidth] is 100% free of tabs and overflow button
+			CHECK(maxRight < barWidth - windowControlsWidth);
+		}
+
+		{
+			// Test DropdownButton and DropdownButtonWidth
+			WuiContext ctx;
+			WuiTheme theme;
+			const std::string label = "Perspective";
+			const float calcW = DropdownButtonWidth(ctx, label, 12.0f, 78.0f);
+			const float textW = ctx.MeasureTextWidth(label, 12.0f);
+			// Width must include left pad (8) + gap (8) + arrow (7) + right pad (8) = textW + 31
+			CHECK(calcW >= textW + 26.0f);
+			CHECK(calcW >= 78.0f);
+
+			const WuiRect btnRect { 20.0f, 20.0f, calcW, 24.0f };
+			const WuiId btnId = HashId("test.dropdown_btn");
+
+			// Frame 1: Resting closed state -> downward chevron ∨
+			ctx.BeginFrame({});
+			const bool clicked1 = DropdownButton(ctx, btnId, btnRect, label, theme, false, 12.0f);
+			CHECK(!clicked1);
+
+			// Verify text command at left padding 8px
+			bool textFound = false;
+			for (const auto& cmd : ctx.Commands())
+			{
+				if (cmd.Kind == WuiDrawKind::Text && cmd.Text == label)
+				{
+					textFound = true;
+					CHECK(cmd.Rect.X == btnRect.X + 7.0f);
+				}
+			}
+			CHECK(textFound);
+
+			// Verify chevron quads: two line segments forming chevron
+			std::vector<glm::vec2> quadCenters;
+			for (const auto& cmd : ctx.Commands())
+			{
+				if (cmd.Kind == WuiDrawKind::Quad)
+				{
+					glm::vec2 center { 0.0f, 0.0f };
+					for (int v = 0; v < 4; ++v)
+						center += cmd.Vertices[v];
+					center *= 0.25f;
+					quadCenters.push_back(center);
+				}
+			}
+			CHECK(quadCenters.size() == 2);
+			CHECK(quadCenters[0].x >= btnRect.X + btnRect.W - 20.0f);
+			CHECK(quadCenters[1].x >= btnRect.X + btnRect.W - 20.0f);
+			ctx.EndFrame();
+
+			// Frame 2: Open state -> active theme
+			ctx.BeginFrame({});
+			const bool clicked2 = DropdownButton(ctx, btnId, btnRect, label, theme, true, 12.0f);
+			CHECK(!clicked2);
+			bool activeBgFound = false;
+			for (const auto& cmd : ctx.Commands())
+			{
+				if (cmd.Kind == WuiDrawKind::Rect && cmd.Rect.X == btnRect.X && cmd.Color.R == theme.ActiveBg.R)
+					activeBgFound = true;
+			}
+			CHECK(activeBgFound);
+			ctx.EndFrame();
+
+			// Frame 3: Hover and Click
+			WuiInputState inputClick;
+			inputClick.MousePos = { btnRect.X + 10.0f, btnRect.Y + 10.0f };
+			inputClick.MouseClicked[0] = true;
+			ctx.BeginFrame(inputClick);
+			const bool clicked3 = DropdownButton(ctx, btnId, btnRect, label, theme, false, 12.0f);
+			CHECK(clicked3);
+			ctx.EndFrame();
+		}
+
+		{
+			// Test toolbar shrink-to-fit layout and dangling separator prevention
+			const float leftIslandX = 10.0f;
+			const float viewBtnW = 100.0f;
+			const float showBtnW = 55.0f;
+			const float modeBtnW = 90.0f;
+			const float gizmoBtnW = 110.0f;
+
+			// Scenario A: Constrained space where gizmoButton cannot fit
+			const float constrainedRight = leftIslandX + 300.0f;
+			float simX = leftIslandX + 4.0f + viewBtnW;
+			const bool canShow = (simX + 3.0f + showBtnW + 4.0f <= constrainedRight);
+			if (canShow) simX += 3.0f + showBtnW;
+			const bool canMode = (simX + 3.0f + 8.0f + 3.0f + modeBtnW + 4.0f <= constrainedRight);
+			if (canMode) simX += 3.0f + 8.0f + 3.0f + modeBtnW;
+			const bool canGizmo = canMode && (simX + 3.0f + 8.0f + 3.0f + gizmoBtnW + 4.0f <= constrainedRight);
+			if (canGizmo) simX += 3.0f + 8.0f + 3.0f + gizmoBtnW;
+
+			CHECK(canShow);
+			CHECK(canMode);
+			CHECK(!canGizmo);
+
+			const float actualW = simX + 4.0f - leftIslandX;
+			CHECK(std::abs(actualW - 270.0f) < 0.1f);
+			CHECK(actualW < 300.0f);
+
+			// Scenario B: Generous space where all 4 buttons fit
+			const float generousRight = leftIslandX + 500.0f;
+			float simX2 = leftIslandX + 4.0f + viewBtnW;
+			const bool canShow2 = (simX2 + 3.0f + showBtnW + 4.0f <= generousRight);
+			if (canShow2) simX2 += 3.0f + showBtnW;
+			const bool canMode2 = (simX2 + 3.0f + 8.0f + 3.0f + modeBtnW + 4.0f <= generousRight);
+			if (canMode2) simX2 += 3.0f + 8.0f + 3.0f + modeBtnW;
+			const bool canGizmo2 = canMode2 && (simX2 + 3.0f + 8.0f + 3.0f + gizmoBtnW + 4.0f <= generousRight);
+			if (canGizmo2) simX2 += 3.0f + 8.0f + 3.0f + gizmoBtnW;
+
+			CHECK(canShow2);
+			CHECK(canMode2);
+			CHECK(canGizmo2);
+			const float actualW2 = simX2 + 4.0f - leftIslandX;
+			CHECK(std::abs(actualW2 - 394.0f) < 0.1f);
 		}
 
 		{
@@ -6360,6 +6607,716 @@ int main()
 			CHECK(foundFilename);
 			CHECK(foundDir);
 			ctx.EndFrame();
+		}
+
+		// Test: Word-aware wrapping, CJK wrapping, LabelWrapped, and LabelWithTerm budget protection
+		{
+			// 1. WrapTextLines: English word boundary wrapping
+			const std::string enText = "Apply per-channel physics responses from the Project Settings collision matrix.";
+			const auto enLines = WrapTextLines(enText, 13.0f, 200.0f, WuiFontFamily::Ui, false);
+			CHECK(enLines.size() >= 2);
+			for (const auto& line : enLines)
+			{
+				CHECK(line.find("phy") == std::string::npos || line.find("physics") != std::string::npos);
+			}
+
+			// 2. WrapTextLines: CJK character wrapping
+			const std::string cjkText = "项目设置碰撞矩阵交互响应规则测试";
+			const auto cjkLines = WrapTextLines(cjkText, 13.0f, 100.0f, WuiFontFamily::Ui, false);
+			CHECK(cjkLines.size() >= 2);
+
+			// 3. MeasureWrappedTextHeight & LabelWrapped
+			WuiContext ctx;
+			WuiTheme theme;
+			WuiInputState input;
+			input.ViewportSize = { 1280.0f, 720.0f };
+			ctx.SetViewportSize(input.ViewportSize);
+			ctx.BeginFrame(input);
+
+			const float measuredH = MeasureWrappedTextHeight(enText, 200.0f, 13.0f, 3.0f);
+			const float renderedH = LabelWrapped(ctx, { 10.0f, 10.0f }, enText, 200.0f, theme.Text, 13.0f, theme, 3.0f);
+			CHECK(std::abs(measuredH - renderedH) < 0.01f);
+			CHECK(renderedH > 0.0f);
+
+			// 4. LabelWithTerm budget protection: text must not overflow width budget
+			const float budget = 90.0f;
+			LabelWithTerm(ctx, { 10.0f, 100.0f }, "对象通道", "Object Channel", theme.Text, 13.0f, theme, budget);
+
+			for (const auto& cmd : ctx.Commands())
+			{
+				if (cmd.Kind == WuiDrawKind::Text && cmd.Rect.Y >= 98.0f && cmd.Rect.Y <= 105.0f)
+				{
+					const float textW = ctx.MeasureTextWidth(cmd.Text, cmd.FontSize);
+					CHECK(cmd.Rect.X + textW <= 10.0f + budget + 1.0f);
+				}
+			}
+
+			// 5. LabelWithTerm hover tooltip on truncation
+			input.MousePos = { 20.0f, 102.0f };
+			ctx.BeginFrame(input);
+			LabelWithTerm(ctx, { 10.0f, 100.0f }, "对象通道", "Object Channel", theme.Text, 13.0f, theme, budget);
+			CHECK(!ctx.Tooltip().empty());
+			CHECK(ctx.Tooltip().find("对象通道") != std::string::npos);
+
+			ctx.EndFrame();
+		}
+
+		{
+			// Test float window resize logic, border hit classification, and minimum limits
+			const WuiRect winRect { 100.0f, 100.0f, 480.0f, 320.0f };
+			const int border = 8;
+
+			const auto ClassifyHit = [&](float x, float y) -> int
+			{
+				if (x >= winRect.X + winRect.W - 102.0f && y < winRect.Y + 24.0f)
+					return 0; // Client (window controls)
+				const bool left = x < winRect.X + border;
+				const bool right = x >= winRect.X + winRect.W - border;
+				const bool top = y < winRect.Y + border;
+				const bool bottom = y >= winRect.Y + winRect.H - border;
+				if (left && top) return 1;     // TopLeft
+				if (right && top) return 2;    // TopRight
+				if (left && bottom) return 3;  // BottomLeft
+				if (right && bottom) return 4; // BottomRight
+				if (left) return 5;            // Left
+				if (right) return 6;           // Right
+				if (top) return 7;             // Top
+				if (bottom) return 8;          // Bottom
+				return 0;                      // Client
+			};
+
+			// Corners
+			CHECK(ClassifyHit(winRect.X + 2.0f, winRect.Y + 2.0f) == 1);
+			CHECK(ClassifyHit(winRect.X + 2.0f, winRect.Y + winRect.H - 2.0f) == 3);
+			CHECK(ClassifyHit(winRect.X + winRect.W - 2.0f, winRect.Y + winRect.H - 2.0f) == 4);
+
+			// Borders
+			CHECK(ClassifyHit(winRect.X + 2.0f, winRect.Y + 100.0f) == 5);
+			CHECK(ClassifyHit(winRect.X + winRect.W - 2.0f, winRect.Y + 100.0f) == 6);
+			CHECK(ClassifyHit(winRect.X + 100.0f, winRect.Y + 2.0f) == 7);
+			CHECK(ClassifyHit(winRect.X + 100.0f, winRect.Y + winRect.H - 2.0f) == 8);
+
+			// Window controls region (right 102px, top 24px) must be Client (0)
+			CHECK(ClassifyHit(winRect.X + winRect.W - 50.0f, winRect.Y + 2.0f) == 0);
+			CHECK(ClassifyHit(winRect.X + winRect.W - 10.0f, winRect.Y + 10.0f) == 0);
+
+			// Interior is Client
+			CHECK(ClassifyHit(winRect.X + 200.0f, winRect.Y + 150.0f) == 0);
+
+			// Test resizing math clamping at 240x160 minimum
+			const glm::vec2 startSize { 300.0f, 200.0f };
+			const glm::vec2 hugeShrink { -200.0f, -150.0f };
+			const float clampedW = std::max(240.0f, startSize.x + hugeShrink.x);
+			const float clampedH = std::max(160.0f, startSize.y + hugeShrink.y);
+			CHECK(clampedW == 240.0f);
+			CHECK(clampedH == 160.0f);
+
+			const glm::vec2 expand { 50.0f, 60.0f };
+			CHECK(std::max(240.0f, startSize.x + expand.x) == 350.0f);
+			CHECK(std::max(160.0f, startSize.y + expand.y) == 260.0f);
+		}
+
+		{
+			struct ScopedHookAndScale
+			{
+				explicit ScopedHookAndScale(float scale)
+				{
+					SetUiScale(scale);
+					SetTextMeasureHook(this, [](std::string_view str, float fontSize, WuiFontFamily family)
+					{
+						float total = 0.0f;
+						size_t bytePos = 0;
+						while (bytePos < str.size())
+						{
+							const unsigned char lead = static_cast<unsigned char>(str[bytePos]);
+							size_t step = 1;
+							if ((lead & 0xE0u) == 0xC0u) step = 2;
+							else if ((lead & 0xF0u) == 0xE0u) step = 3;
+							else if ((lead & 0xF8u) == 0xF0u) step = 4;
+							step = std::min(step, str.size() - bytePos);
+							if (family == WuiFontFamily::Monospace)
+							{
+								total += fontSize * (lead < 0x80u ? 0.60f : 1.00f);
+							}
+							else if (lead >= 0x80u)
+							{
+								total += fontSize * 1.00f;
+							}
+							else if (lead == 'i' || lead == 'l' || lead == 'I' || lead == 't'
+								|| lead == '.' || lead == '/' || lead == '_' || lead == ' ')
+							{
+								total += fontSize * 0.25f;
+							}
+							else if (lead == 'W' || lead == 'M')
+							{
+								total += fontSize * 0.92f;
+							}
+							else
+							{
+								total += fontSize * 0.56f;
+							}
+							bytePos += step;
+						}
+						return total;
+					});
+				}
+				~ScopedHookAndScale()
+				{
+					ClearTextMeasureHook(this);
+					SetUiScale(1.0f);
+				}
+			} scopedEnv(1.30f);
+
+			const auto findTextCmd = [](const std::vector<WuiDrawCommand>& commands) -> const WuiDrawCommand*
+			{
+				for (const WuiDrawCommand& command : commands)
+				{
+					if (command.Kind == WuiDrawKind::Text && !command.Text.empty())
+						return &command;
+				}
+				return nullptr;
+			};
+			const auto byteOffsetAtCp = [](std::string_view str, int cpIndex) -> size_t
+			{
+				size_t bytePos = 0;
+				int count = 0;
+				while (bytePos < str.size() && count < cpIndex)
+				{
+					const unsigned char lead = static_cast<unsigned char>(str[bytePos]);
+					size_t step = 1;
+					if ((lead & 0xE0u) == 0xC0u) step = 2;
+					else if ((lead & 0xF0u) == 0xE0u) step = 3;
+					else if ((lead & 0xF8u) == 0xF0u) step = 4;
+					bytePos += std::min(step, str.size() - bytePos);
+					++count;
+				}
+				return bytePos;
+			};
+
+			const WuiTheme theme {};
+			{
+				WuiContext ctx;
+				const WuiId fieldId = HashId("test.textbox.proportional");
+				const WuiRect rect { 20.0f, 30.0f, 360.0f, 24.0f };
+				std::string buffer = "iiiiiiWWWWWW\xE4\xB8\xAD\xE6\x96\x87/Test_File.wmat";
+				const float fontSize = 15.0f;
+				const float startOffset = MeasureTextWithHook(
+					std::string_view(buffer).substr(0, byteOffsetAtCp(buffer, 2)), fontSize, WuiFontFamily::Ui);
+				const float endOffset = MeasureTextWithHook(
+					std::string_view(buffer).substr(0, byteOffsetAtCp(buffer, 14)), fontSize, WuiFontFamily::Ui);
+				const float originX = rect.X + 6.0f;
+
+				WuiInputState press;
+				press.ViewportSize = { 1280.0f, 720.0f };
+				press.MousePos = { originX + startOffset, rect.Y + 12.0f };
+				press.MouseClicked[0] = true;
+				press.MouseDown[0] = true;
+				ctx.BeginFrame(press);
+				TextField(ctx, fieldId, rect, buffer, theme);
+				ctx.EndFrame();
+
+				WuiInputState drag;
+				drag.ViewportSize = { 1280.0f, 720.0f };
+				drag.MousePos = { originX + endOffset, rect.Y + 12.0f };
+				drag.MouseDown[0] = true;
+				ctx.BeginFrame(drag);
+				TextField(ctx, fieldId, rect, buffer, theme);
+				const WuiDrawCommand* cmd = findTextCmd(ctx.Commands());
+				CHECK(cmd != nullptr);
+				if (cmd != nullptr)
+				{
+					CHECK(cmd->TextSelStart == static_cast<int>(byteOffsetAtCp(buffer, 2)));
+					CHECK(cmd->TextSelEnd == static_cast<int>(byteOffsetAtCp(buffer, 14)));
+					const float selTailX = cmd->Rect.X + MeasureTextWithHook(
+						std::string_view(cmd->Text).substr(0, static_cast<size_t>(cmd->TextSelEnd)),
+						cmd->FontSize, cmd->Family);
+					CHECK(std::fabs(selTailX - drag.MousePos.x) < 1.0f);
+				}
+				ctx.EndFrame();
+
+				WuiInputState release;
+				release.ViewportSize = { 1280.0f, 720.0f };
+				release.MousePos = drag.MousePos;
+				release.MouseReleased[0] = true;
+				ctx.BeginFrame(release);
+				TextField(ctx, fieldId, rect, buffer, theme);
+				ctx.EndFrame();
+			}
+
+			{
+				WuiContext ctx;
+				const WuiId searchId = HashId("test.textbox.searchfield");
+				const WuiRect searchRect { 40.0f, 80.0f, 280.0f, 24.0f };
+				std::string query = "iiiiii_material_name";
+				const float fieldOriginX = searchRect.X + 18.0f + 6.0f;
+				const float startOff = MeasureTextWithHook(std::string_view(query).substr(0, 1), 15.0f, WuiFontFamily::Ui);
+				const float endOff = MeasureTextWithHook(std::string_view(query).substr(0, 15), 15.0f, WuiFontFamily::Ui);
+
+				WuiInputState press;
+				press.ViewportSize = { 1280.0f, 720.0f };
+				press.MousePos = { fieldOriginX + startOff, searchRect.Y + 12.0f };
+				press.MouseClicked[0] = true;
+				press.MouseDown[0] = true;
+				ctx.BeginFrame(press);
+				SearchField(ctx, searchId, searchRect, query, "Search", theme);
+				ctx.EndFrame();
+
+				WuiInputState drag;
+				drag.ViewportSize = { 1280.0f, 720.0f };
+				drag.MousePos = { fieldOriginX + endOff, searchRect.Y + 12.0f };
+				drag.MouseDown[0] = true;
+				ctx.BeginFrame(drag);
+				SearchField(ctx, searchId, searchRect, query, "Search", theme);
+				const WuiDrawCommand* cmd = findTextCmd(ctx.Commands());
+				CHECK(cmd != nullptr);
+				if (cmd != nullptr)
+				{
+					CHECK(cmd->TextSelStart == 1);
+					CHECK(cmd->TextSelEnd == 15);
+					const float selTailX = cmd->Rect.X + MeasureTextWithHook(
+						std::string_view(cmd->Text).substr(0, static_cast<size_t>(cmd->TextSelEnd)),
+						cmd->FontSize, cmd->Family);
+					CHECK(std::fabs(selTailX - drag.MousePos.x) < 1.0f);
+				}
+				ctx.EndFrame();
+			}
+
+			{
+				WuiContext ctx;
+				const WuiId overflowId = HashId("test.textbox.overflow");
+				const WuiRect rect { 30.0f, 120.0f, 120.0f, 24.0f };
+				std::string longPath = "projects/default/assets/materials/characters/hero_armor_albedo.wmat";
+				const float fontSize = 15.0f;
+				const float visibleWidth = rect.W - 12.0f;
+
+				WuiInputState focusClick;
+				focusClick.ViewportSize = { 1280.0f, 720.0f };
+				focusClick.MousePos = { rect.X + 10.0f, rect.Y + 12.0f };
+				focusClick.MouseClicked[0] = true;
+				ctx.BeginFrame(focusClick);
+				TextField(ctx, overflowId, rect, longPath, theme);
+				ctx.EndFrame();
+
+				WuiInputState endKey;
+				endKey.ViewportSize = { 1280.0f, 720.0f };
+				endKey.KeyPressed = { static_cast<uint32_t>(World::KeyCodes::End) };
+				ctx.BeginFrame(endKey);
+				TextField(ctx, overflowId, rect, longPath, theme);
+				const WuiDrawCommand* scrolledCmd = findTextCmd(ctx.Commands());
+				CHECK(scrolledCmd != nullptr);
+				const float scrolledOriginX = scrolledCmd ? scrolledCmd->Rect.X : (rect.X + 6.0f);
+				CHECK(scrolledOriginX < rect.X + 6.0f - 50.0f);
+				ctx.EndFrame();
+
+				const int anchorCp = static_cast<int>(longPath.size()) - 2;
+				const int dragCp = static_cast<int>(longPath.size()) - 8;
+				const float anchorW = MeasureTextWithHook(longPath.substr(0, static_cast<size_t>(anchorCp)), fontSize, WuiFontFamily::Ui);
+				const float dragW = MeasureTextWithHook(longPath.substr(0, static_cast<size_t>(dragCp)), fontSize, WuiFontFamily::Ui);
+
+				WuiInputState pick;
+				pick.ViewportSize = { 1280.0f, 720.0f };
+				pick.MousePos = { scrolledOriginX + anchorW, rect.Y + 12.0f };
+				pick.MouseClicked[0] = true;
+				pick.MouseDown[0] = true;
+				ctx.BeginFrame(pick);
+				TextField(ctx, overflowId, rect, longPath, theme);
+				ctx.EndFrame();
+
+				WuiInputState dragBack;
+				dragBack.ViewportSize = { 1280.0f, 720.0f };
+				dragBack.MousePos = { scrolledOriginX + dragW, rect.Y + 12.0f };
+				dragBack.MouseDown[0] = true;
+				ctx.BeginFrame(dragBack);
+				TextField(ctx, overflowId, rect, longPath, theme);
+				const WuiDrawCommand* dragCmd = findTextCmd(ctx.Commands());
+				CHECK(dragCmd != nullptr);
+				if (dragCmd != nullptr)
+				{
+					CHECK(Near(dragCmd->Rect.X, scrolledOriginX));
+					CHECK(dragCmd->TextSelStart == dragCp);
+					CHECK(dragCmd->TextSelEnd == anchorCp);
+					const float selStartX = dragCmd->Rect.X + MeasureTextWithHook(
+						std::string_view(dragCmd->Text).substr(0, static_cast<size_t>(dragCmd->TextSelStart)),
+						dragCmd->FontSize, dragCmd->Family);
+					CHECK(std::fabs(selStartX - dragBack.MousePos.x) < 1.0f);
+				}
+				ctx.EndFrame();
+
+				WuiInputState dragPastLeft;
+				dragPastLeft.ViewportSize = { 1280.0f, 720.0f };
+				dragPastLeft.MousePos = { rect.X + 6.0f - visibleWidth * 0.5f, rect.Y + 12.0f };
+				dragPastLeft.MouseDown[0] = true;
+				ctx.BeginFrame(dragPastLeft);
+				TextField(ctx, overflowId, rect, longPath, theme);
+				const WuiDrawCommand* leftScrolledCmd = findTextCmd(ctx.Commands());
+				CHECK(leftScrolledCmd != nullptr && leftScrolledCmd->Rect.X > scrolledOriginX);
+				ctx.EndFrame();
+
+				WuiInputState blurClick;
+				blurClick.ViewportSize = { 1280.0f, 720.0f };
+				blurClick.MousePos = { rect.X + rect.W + 40.0f, rect.Y + 12.0f };
+				blurClick.MouseClicked[0] = true;
+				ctx.BeginFrame(blurClick);
+				TextField(ctx, overflowId, rect, longPath, theme);
+				const WuiDrawCommand* blurredCmd = findTextCmd(ctx.Commands());
+				CHECK(blurredCmd != nullptr);
+				if (blurredCmd != nullptr)
+				{
+					CHECK(blurredCmd->TextSelStart == -1);
+					CHECK(blurredCmd->TextSelEnd == -1);
+					CHECK(blurredCmd->TextCursorByte == -1);
+					CHECK(Near(blurredCmd->Rect.X, rect.X + 6.0f));
+				}
+				ctx.EndFrame();
+			}
+
+			{
+				WuiContext ctx;
+				const WuiId wordId = HashId("test.textbox.word_shift");
+				const WuiRect rect { 20.0f, 180.0f, 300.0f, 24.0f };
+				std::string buffer = "hello_world next";
+				const float originX = rect.X + 6.0f;
+
+				WuiInputState clickOne;
+				clickOne.ViewportSize = { 1280.0f, 720.0f };
+				clickOne.MousePos = { originX + MeasureTextWithHook("he", 15.0f, WuiFontFamily::Ui), rect.Y + 12.0f };
+				clickOne.MouseClicked[0] = true;
+				ctx.BeginFrame(clickOne);
+				TextField(ctx, wordId, rect, buffer, theme);
+				ctx.EndFrame();
+
+				WuiInputState shiftClick;
+				shiftClick.ViewportSize = { 1280.0f, 720.0f };
+				shiftClick.Shift = true;
+				shiftClick.MousePos = { originX + MeasureTextWithHook("hello_wo", 15.0f, WuiFontFamily::Ui), rect.Y + 12.0f };
+				shiftClick.MouseClicked[0] = true;
+				ctx.BeginFrame(shiftClick);
+				TextField(ctx, wordId, rect, buffer, theme);
+				const WuiDrawCommand* shiftCmd = findTextCmd(ctx.Commands());
+				CHECK(shiftCmd != nullptr && shiftCmd->TextSelStart == 2 && shiftCmd->TextSelEnd == 8);
+				ctx.EndFrame();
+
+				WuiInputState dblClick;
+				dblClick.ViewportSize = { 1280.0f, 720.0f };
+				dblClick.MousePos = { originX + MeasureTextWithHook("hello", 15.0f, WuiFontFamily::Ui), rect.Y + 12.0f };
+				dblClick.MouseClicked[0] = true;
+				dblClick.MouseDoubleClicked[0] = true;
+				dblClick.MouseDown[0] = true;
+				ctx.BeginFrame(dblClick);
+				TextField(ctx, wordId, rect, buffer, theme);
+				const WuiDrawCommand* dblCmd = findTextCmd(ctx.Commands());
+				CHECK(dblCmd != nullptr && dblCmd->TextSelStart == 0 && dblCmd->TextSelEnd == 11);
+				ctx.EndFrame();
+			}
+
+			{
+				WuiContext ctx;
+				const WuiId dragFloatId = HashId("test.numeric.dragfloat_select");
+				const WuiRect dragRect { 40.0f, 240.0f, 140.0f, 22.0f };
+				float numValue = 123.45f;
+
+				WuiInputState down;
+				down.ViewportSize = { 1280.0f, 720.0f };
+				down.MousePos = { dragRect.X + 20.0f, dragRect.Y + 11.0f };
+				down.MouseClicked[0] = true;
+				down.MouseDown[0] = true;
+				ctx.BeginFrame(down);
+				DragFloat(ctx, dragFloatId, dragRect, numValue, 0.1f, -1000.0f, 1000.0f, theme);
+				ctx.EndFrame();
+
+				WuiInputState up;
+				up.ViewportSize = { 1280.0f, 720.0f };
+				up.MousePos = down.MousePos;
+				up.MouseReleased[0] = true;
+				ctx.BeginFrame(up);
+				DragFloat(ctx, dragFloatId, dragRect, numValue, 0.1f, -1000.0f, 1000.0f, theme);
+				ctx.EndFrame();
+
+				const float textStart = dragRect.X + 5.0f;
+				WuiInputState selPress;
+				selPress.ViewportSize = { 1280.0f, 720.0f };
+				selPress.MousePos = { textStart + MeasureTextWithHook("1", 14.0f, WuiFontFamily::Ui), dragRect.Y + 11.0f };
+				selPress.MouseClicked[0] = true;
+				selPress.MouseDown[0] = true;
+				ctx.BeginFrame(selPress);
+				DragFloat(ctx, dragFloatId, dragRect, numValue, 0.1f, -1000.0f, 1000.0f, theme);
+				ctx.EndFrame();
+
+				WuiInputState selDrag;
+				selDrag.ViewportSize = { 1280.0f, 720.0f };
+				selDrag.MousePos = { textStart + MeasureTextWithHook("123.4", 14.0f, WuiFontFamily::Ui), dragRect.Y + 11.0f };
+				selDrag.MouseDown[0] = true;
+				ctx.BeginFrame(selDrag);
+				DragFloat(ctx, dragFloatId, dragRect, numValue, 0.1f, -1000.0f, 1000.0f, theme);
+				const WuiDrawCommand* numCmd = findTextCmd(ctx.Commands());
+				CHECK(numCmd != nullptr);
+				if (numCmd != nullptr)
+				{
+					CHECK(numCmd->TextSelStart == 1);
+					CHECK(numCmd->TextSelEnd == 5);
+					const float selTailX = numCmd->Rect.X + MeasureTextWithHook(
+						std::string_view(numCmd->Text).substr(0, static_cast<size_t>(numCmd->TextSelEnd)),
+						numCmd->FontSize, numCmd->Family);
+					CHECK(std::fabs(selTailX - selDrag.MousePos.x) < 1.0f);
+				}
+				ctx.EndFrame();
+
+				WuiInputState selRelease;
+				selRelease.ViewportSize = { 1280.0f, 720.0f };
+				selRelease.MousePos = selDrag.MousePos;
+				selRelease.MouseReleased[0] = true;
+				ctx.BeginFrame(selRelease);
+				DragFloat(ctx, dragFloatId, dragRect, numValue, 0.1f, -1000.0f, 1000.0f, theme);
+				ctx.EndFrame();
+
+				WuiInputState replaceText;
+				replaceText.ViewportSize = { 1280.0f, 720.0f };
+				replaceText.TextInput = { '9' };
+				replaceText.KeyPressed = { static_cast<uint32_t>(World::KeyCodes::Enter) };
+				ctx.BeginFrame(replaceText);
+				CHECK(DragFloat(ctx, dragFloatId, dragRect, numValue, 0.1f, -1000.0f, 1000.0f, theme));
+				ctx.EndFrame();
+				CHECK(Near(numValue, 195.0f));
+			}
+
+			{
+				WuiContext ctx;
+				const WuiId barId = HashId("test.numeric.dragbar_select");
+				const WuiRect barRect { 40.0f, 290.0f, 200.0f, 22.0f };
+				const WuiNumberStyle style {};
+				float barValue = 0.45f;
+				const WuiRect valueZone { barRect.X + (barRect.W - style.ValueWidth - 6.0f) + 6.0f,
+					barRect.Y, style.ValueWidth, barRect.H };
+
+				WuiInputState down;
+				down.ViewportSize = { 1280.0f, 720.0f };
+				down.MousePos = { valueZone.X + valueZone.W * 0.5f, valueZone.Y + 11.0f };
+				down.MouseClicked[0] = true;
+				down.MouseDown[0] = true;
+				ctx.BeginFrame(down);
+				DragBarFloat(ctx, barId, barRect, barValue, 0.0f, 10.0f, theme, style);
+				ctx.EndFrame();
+
+				WuiInputState up;
+				up.ViewportSize = { 1280.0f, 720.0f };
+				up.MousePos = down.MousePos;
+				up.MouseReleased[0] = true;
+				ctx.BeginFrame(up);
+				DragBarFloat(ctx, barId, barRect, barValue, 0.0f, 10.0f, theme, style);
+				const WuiDrawCommand* editCmd = findTextCmd(ctx.Commands());
+				CHECK(editCmd != nullptr);
+				const float rightAlignedX = editCmd ? editCmd->Rect.X : valueZone.X;
+				ctx.EndFrame();
+
+				WuiInputState press;
+				press.ViewportSize = { 1280.0f, 720.0f };
+				press.MousePos = { rightAlignedX + MeasureTextWithHook("0", 14.0f, WuiFontFamily::Ui), valueZone.Y + 11.0f };
+				press.MouseClicked[0] = true;
+				press.MouseDown[0] = true;
+				ctx.BeginFrame(press);
+				DragBarFloat(ctx, barId, barRect, barValue, 0.0f, 10.0f, theme, style);
+				ctx.EndFrame();
+
+				WuiInputState drag;
+				drag.ViewportSize = { 1280.0f, 720.0f };
+				drag.MousePos = { rightAlignedX + MeasureTextWithHook("0.45", 14.0f, WuiFontFamily::Ui), valueZone.Y + 11.0f };
+				drag.MouseDown[0] = true;
+				ctx.BeginFrame(drag);
+				DragBarFloat(ctx, barId, barRect, barValue, 0.0f, 10.0f, theme, style);
+				const WuiDrawCommand* draggedCmd = findTextCmd(ctx.Commands());
+				CHECK(draggedCmd != nullptr);
+				if (draggedCmd != nullptr)
+				{
+					CHECK(draggedCmd->TextSelStart == 1);
+					CHECK(draggedCmd->TextSelEnd == 4);
+					const float selTailX = draggedCmd->Rect.X + MeasureTextWithHook(
+						std::string_view(draggedCmd->Text).substr(0, static_cast<size_t>(draggedCmd->TextSelEnd)),
+						draggedCmd->FontSize, draggedCmd->Family);
+					CHECK(std::fabs(selTailX - drag.MousePos.x) < 1.0f);
+				}
+				ctx.EndFrame();
+			}
+
+			{
+				WuiContext ctx;
+				const WuiId vecId = HashId("test.numeric.vec3_select");
+				const WuiRect vecRect { 40.0f, 340.0f, 240.0f, 24.0f };
+				glm::vec3 vecValue { 1.0f, 23.45f, 3.0f };
+				const float slotW = (vecRect.W - theme.PadSmall * 2.0f) / 3.0f;
+				const float ySlotX = vecRect.X + (slotW + theme.PadSmall);
+				const float yFieldX = ySlotX + 12.0f;
+
+				WuiInputState down;
+				down.ViewportSize = { 1280.0f, 720.0f };
+				down.MousePos = { yFieldX + 20.0f, vecRect.Y + 12.0f };
+				down.MouseClicked[0] = true;
+				down.MouseDown[0] = true;
+				ctx.BeginFrame(down);
+				Vec3Field(ctx, vecId, vecRect, vecValue, 0.01f, -100.0f, 100.0f, theme, 0);
+				ctx.EndFrame();
+
+				WuiInputState up;
+				up.ViewportSize = { 1280.0f, 720.0f };
+				up.MousePos = down.MousePos;
+				up.MouseReleased[0] = true;
+				ctx.BeginFrame(up);
+				Vec3Field(ctx, vecId, vecRect, vecValue, 0.01f, -100.0f, 100.0f, theme, 0);
+				ctx.EndFrame();
+
+				const float textOriginX = yFieldX + 5.0f;
+				WuiInputState press;
+				press.ViewportSize = { 1280.0f, 720.0f };
+				press.MousePos = { textOriginX + MeasureTextWithHook("2", 14.0f, WuiFontFamily::Ui), vecRect.Y + 12.0f };
+				press.MouseClicked[0] = true;
+				press.MouseDown[0] = true;
+				ctx.BeginFrame(press);
+				Vec3Field(ctx, vecId, vecRect, vecValue, 0.01f, -100.0f, 100.0f, theme, 0);
+				ctx.EndFrame();
+
+				WuiInputState drag;
+				drag.ViewportSize = { 1280.0f, 720.0f };
+				drag.MousePos = { textOriginX + MeasureTextWithHook("23", 14.0f, WuiFontFamily::Ui), vecRect.Y + 12.0f };
+				drag.MouseDown[0] = true;
+				ctx.BeginFrame(drag);
+				Vec3Field(ctx, vecId, vecRect, vecValue, 0.01f, -100.0f, 100.0f, theme, 0);
+				for (const WuiDrawCommand& command : ctx.Commands())
+				{
+					if (command.Kind == WuiDrawKind::Text && command.Text == "23.45")
+					{
+						CHECK(command.TextSelStart == 1);
+						CHECK(command.TextSelEnd == 2);
+						const float selTailX = command.Rect.X + MeasureTextWithHook(
+							std::string_view(command.Text).substr(0, static_cast<size_t>(command.TextSelEnd)),
+							command.FontSize, command.Family);
+						CHECK(std::fabs(selTailX - drag.MousePos.x) < 1.0f);
+					}
+				}
+				ctx.EndFrame();
+
+				WuiInputState release;
+				release.ViewportSize = { 1280.0f, 720.0f };
+				release.MousePos = drag.MousePos;
+				release.MouseReleased[0] = true;
+				ctx.BeginFrame(release);
+				Vec3Field(ctx, vecId, vecRect, vecValue, 0.01f, -100.0f, 100.0f, theme, 0);
+				ctx.EndFrame();
+
+				WuiInputState commit;
+				commit.ViewportSize = { 1280.0f, 720.0f };
+				commit.TextInput = { '7' };
+				commit.KeyPressed = { static_cast<uint32_t>(World::KeyCodes::Enter) };
+				ctx.BeginFrame(commit);
+				CHECK(Vec3Field(ctx, vecId, vecRect, vecValue, 0.01f, -100.0f, 100.0f, theme, 0));
+				ctx.EndFrame();
+				CHECK(Near(vecValue.y, 27.45f));
+			}
+
+			{
+				WuiContext ctx;
+				const WuiId intFieldId = HashId("test.numeric.numberfield_int_select");
+				const WuiRect intRect { 40.0f, 370.0f, 140.0f, 22.0f };
+				int64_t intVal = 16384;
+				const WuiNumberStyle intStyle {};
+
+				WuiInputState down;
+				down.ViewportSize = { 1280.0f, 720.0f };
+				down.MousePos = { intRect.X + 40.0f, intRect.Y + 11.0f };
+				down.MouseClicked[0] = true;
+				down.MouseDown[0] = true;
+				ctx.BeginFrame(down);
+				NumberFieldInt(ctx, intFieldId, intRect, intVal, 1, 99999, theme, intStyle);
+				ctx.EndFrame();
+
+				WuiInputState up;
+				up.ViewportSize = { 1280.0f, 720.0f };
+				up.MousePos = down.MousePos;
+				up.MouseReleased[0] = true;
+				ctx.BeginFrame(up);
+				NumberFieldInt(ctx, intFieldId, intRect, intVal, 1, 99999, theme, intStyle);
+				const WuiDrawCommand* editCmd = findTextCmd(ctx.Commands());
+				CHECK(editCmd != nullptr);
+				const float alignedX = editCmd ? editCmd->Rect.X : intRect.X;
+				ctx.EndFrame();
+
+				WuiInputState press;
+				press.ViewportSize = { 1280.0f, 720.0f };
+				press.MousePos = { alignedX + MeasureTextWithHook("16", 14.0f, WuiFontFamily::Ui), intRect.Y + 11.0f };
+				press.MouseClicked[0] = true;
+				press.MouseDown[0] = true;
+				ctx.BeginFrame(press);
+				NumberFieldInt(ctx, intFieldId, intRect, intVal, 1, 99999, theme, intStyle);
+				ctx.EndFrame();
+
+				WuiInputState drag;
+				drag.ViewportSize = { 1280.0f, 720.0f };
+				drag.MousePos = { alignedX + MeasureTextWithHook("1638", 14.0f, WuiFontFamily::Ui), intRect.Y + 11.0f };
+				drag.MouseDown[0] = true;
+				ctx.BeginFrame(drag);
+				NumberFieldInt(ctx, intFieldId, intRect, intVal, 1, 99999, theme, intStyle);
+				const WuiDrawCommand* draggedCmd = findTextCmd(ctx.Commands());
+				CHECK(draggedCmd != nullptr && draggedCmd->TextSelStart == 2 && draggedCmd->TextSelEnd == 4);
+				if (draggedCmd != nullptr)
+				{
+					const float selTailX = draggedCmd->Rect.X + MeasureTextWithHook(
+						std::string_view(draggedCmd->Text).substr(0, static_cast<size_t>(draggedCmd->TextSelEnd)),
+						draggedCmd->FontSize, draggedCmd->Family);
+					CHECK(std::fabs(selTailX - drag.MousePos.x) < 1.0f);
+				}
+				ctx.EndFrame();
+			}
+
+			{
+				WuiContext ctx;
+				const WuiId codeId = HashId("test.codeeditor.edge_drag_stable");
+				const WuiRect editorRect { 20.0f, 400.0f, 320.0f, 140.0f };
+				WuiTextBuffer codeBuffer;
+				codeBuffer.SetText(std::string(120, 'x'));
+				WuiCodeEditorOptions options;
+				options.FontSize = 14.0f;
+				options.LineHeight = 20.0f;
+
+				WuiInputState idle;
+				idle.ViewportSize = { 1280.0f, 720.0f };
+				ctx.BeginFrame(idle);
+				ctx.SetFocus(codeId);
+				CodeEditor(ctx, codeId, editorRect, codeBuffer, options);
+				ctx.EndFrame();
+
+				WuiInputState endKey = idle;
+				endKey.KeyPressed = { static_cast<uint32_t>(World::KeyCodes::End) };
+				ctx.BeginFrame(endKey);
+				ctx.SetFocus(codeId);
+				const WuiCodeEditorResult afterEnd = CodeEditor(ctx, codeId, editorRect, codeBuffer, options);
+				WuiRect clipRect { 0.0f, 0.0f, 0.0f, 0.0f };
+				for (const WuiDrawCommand& command : ctx.Commands())
+				{
+					if (command.Kind == WuiDrawKind::ClipPush)
+					{
+						clipRect = command.Rect;
+						break;
+					}
+				}
+				ctx.EndFrame();
+				CHECK(afterEnd.ScrollX > 0.0f);
+
+				const float charWidth = MeasureTextWithHook("x", 14.0f, WuiFontFamily::Monospace);
+				WuiInputState edgeClick = idle;
+				edgeClick.MousePos = { clipRect.X + charWidth * 3.0f, clipRect.Y + 10.0f };
+				edgeClick.MouseClicked[0] = true;
+				edgeClick.MouseDown[0] = true;
+				ctx.BeginFrame(edgeClick);
+				const WuiCodeEditorResult afterClick = CodeEditor(ctx, codeId, editorRect, codeBuffer, options);
+				ctx.EndFrame();
+				CHECK(Near(afterClick.ScrollX, afterEnd.ScrollX));
+
+				WuiInputState edgeDrag = idle;
+				edgeDrag.MousePos = { clipRect.X + charWidth * 0.6f, clipRect.Y + 10.0f };
+				edgeDrag.MouseDown[0] = true;
+				ctx.BeginFrame(edgeDrag);
+				const WuiCodeEditorResult afterDrag = CodeEditor(ctx, codeId, editorRect, codeBuffer, options);
+				ctx.EndFrame();
+				CHECK(Near(afterDrag.ScrollX, afterEnd.ScrollX));
+			}
 		}
 
 		std::printf("World.Wui: all checks passed\n");

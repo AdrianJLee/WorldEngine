@@ -59,7 +59,7 @@
   "panel.audio_mixer": "音频混音台",
   "panel.ai_audio_studio": "AI 音频工坊",
   "panel.physics_material_editor": "物理材质编辑器",
-  "panel.sequencer": "时序动画编辑器 (Sequencer)",
+  "panel.sequencer": "时序动画",
   "panel.curve_editor": "曲线编辑器",
   "panel.animgraph": "动画图",
   "panel.navmesh": "3D 导航寻路 (NavMesh)",
@@ -75,8 +75,5 @@
   "panel.physicspainter": "物理画笔",
   "panel.atlas_prefix": "图集: ",
   "panel.animation_prefix": "动画: ",
-  "panel.tilemap_prefix": "瓦片地图: ",
-  "panel.plugins.title": "插件",
-  "panel.plugins": "插件",
-  "panel.texture_settings": "纹理设置"
+  "panel.tilemap_prefix": "瓦片地图: "
 }

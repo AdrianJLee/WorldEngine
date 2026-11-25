@@ -1446,7 +1446,7 @@ void ParticleEditorPanel::NewAsset()
 		const float modMenuBtnW = 152.0f;
 		const Wui::WuiRect modMenuBtn { tbX, barRect.Y + 6.0f, modMenuBtnW, 24.0f };
 		Wui::Tooltip(ctx, modMenuBtn, VfxTr("bar_scratch_tip", "打开工程 Slang 代码草稿模块清单"));
-		if (Wui::Button(ctx, Wui::HashId("vfx.bar.mod_menu"), modMenuBtn, VfxTr("bar_scratch_menu", "自定义模块菜单 ▼"), theme))
+		if (Wui::DropdownButton(ctx, Wui::HashId("vfx.bar.mod_menu"), modMenuBtn, VfxTr("bar_scratch_menu", "自定义模块菜单"), theme, m_CustomModuleMenuOpen, 12.0f))
 		{
 			m_CustomModuleMenuOpen = !m_CustomModuleMenuOpen;
 			if (m_CustomModuleMenuOpen)

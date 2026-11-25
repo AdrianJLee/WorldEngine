@@ -324,14 +324,14 @@ namespace World
 	}
 	void TerrainPanel::RenderBrushSettings(Wui::WuiContext& ctx, float startX, float& currentY, float contentWidth, const Wui::WuiTheme& theme, const char* idPrefix)
 	{
-		const float labelW = 96.0f;
+		const float labelW = std::clamp(contentWidth * 0.40f, 110.0f, 150.0f);
 		const float fieldW = contentWidth - labelW;
 
-		Wui::Label(ctx, { startX, currentY + 3.0f }, TPTr("brush.radius", "笔刷半径 (m):"), theme.Text, theme.FontSizeSmall);
+		Wui::LabelWithTerm(ctx, { startX, currentY + 3.0f }, TPTr("brush.radius", "笔刷半径 (m):"), "", theme.Text, theme.FontSizeSmall, theme, labelW - 4.0f);
 		Wui::DragFloat(ctx, Wui::HashId((std::string(idPrefix) + ".radius").c_str()), { startX + labelW, currentY, fieldW, 22.0f }, m_BrushRadius, 0.5f, 0.5f, 200.0f, theme);
 		currentY += 28.0f;
 
-		Wui::Label(ctx, { startX, currentY + 3.0f }, TPTr("brush.strength", "笔刷强度 (%):"), theme.Text, theme.FontSizeSmall);
+		Wui::LabelWithTerm(ctx, { startX, currentY + 3.0f }, TPTr("brush.strength", "笔刷强度 (%):"), "", theme.Text, theme.FontSizeSmall, theme, labelW - 4.0f);
 		Wui::DragFloat(ctx, Wui::HashId((std::string(idPrefix) + ".strength").c_str()), { startX + labelW, currentY, fieldW, 22.0f }, m_BrushStrength, 0.01f, 0.01f, 1.0f, theme);
 		currentY += 28.0f;
 
@@ -342,7 +342,7 @@ namespace World
 			TPTr("falloff.constant", "恒定印章")
 		};
 		int curFalloffIdx = static_cast<int>(m_Falloff);
-		Wui::Label(ctx, { startX, currentY + 3.0f }, TPTr("brush.falloff", "衰减模式:"), theme.Text, theme.FontSizeSmall);
+		Wui::LabelWithTerm(ctx, { startX, currentY + 3.0f }, TPTr("brush.falloff", "衰减模式:"), "", theme.Text, theme.FontSizeSmall, theme, labelW - 4.0f);
 		if (Wui::Combo(ctx, Wui::HashId((std::string(idPrefix) + ".falloff").c_str()), { startX + labelW, currentY, fieldW, 22.0f }, "", falloffOptions, curFalloffIdx, theme))
 		{
 			SetBrushFalloff(static_cast<TerrainBrushFalloff>(std::clamp(curFalloffIdx, 0, 3)));
@@ -383,13 +383,13 @@ namespace World
 		}
 		currentY += presetH + 12.0f;
 
-		const float labelW = 100.0f;
+		const float labelW = std::clamp(contentWidth * 0.40f, 110.0f, 150.0f);
 		const float dragW = contentWidth - labelW;
-		Wui::Label(ctx, { startX, currentY + 3.0f }, TPTr("wizard.cell_size", "网格间距 (m):"), theme.Text, theme.FontSizeSmall);
+		Wui::LabelWithTerm(ctx, { startX, currentY + 3.0f }, TPTr("wizard.cell_size", "网格间距 (m):"), "", theme.Text, theme.FontSizeSmall, theme, labelW - 4.0f);
 		Wui::DragFloat(ctx, Wui::HashId("terrain.wizard.cell_size"), { startX + labelW, currentY, dragW, 22.0f }, m_WizardCellSize, 0.1f, 0.25f, 10.0f, theme);
 		currentY += 28.0f;
 
-		Wui::Label(ctx, { startX, currentY + 3.0f }, TPTr("wizard.height_scale", "高度缩放:"), theme.Text, theme.FontSizeSmall);
+		Wui::LabelWithTerm(ctx, { startX, currentY + 3.0f }, TPTr("wizard.height_scale", "高度缩放:"), "", theme.Text, theme.FontSizeSmall, theme, labelW - 4.0f);
 		Wui::DragFloat(ctx, Wui::HashId("terrain.wizard.height_scale"), { startX + labelW, currentY, dragW, 22.0f }, m_WizardHeightScale, 1.0f, 1.0f, 500.0f, theme);
 		currentY += 32.0f;
 
@@ -482,9 +482,9 @@ namespace World
 		if (m_SculptMode == TerrainSculptMode::Flatten)
 		{
 			const float btnW = 90.0f;
-			const float labelW = 96.0f;
+			const float labelW = std::clamp(contentWidth * 0.40f, 110.0f, 150.0f);
 			const float dragW = contentWidth - labelW - btnW - theme.PadSmall;
-			Wui::Label(ctx, { startX, currentY + 3.0f }, TPTr("sculpt.target_height", "目标高度 (m):"), theme.Text, theme.FontSizeSmall);
+			Wui::LabelWithTerm(ctx, { startX, currentY + 3.0f }, TPTr("sculpt.target_height", "目标高度 (m):"), "", theme.Text, theme.FontSizeSmall, theme, labelW - 4.0f);
 			Wui::DragFloat(ctx, Wui::HashId("terrain.sculpt.target_h"), { startX + labelW, currentY, dragW, 22.0f }, m_TargetHeight, 0.5f, -100.0f, 1000.0f, theme);
 			if (Wui::Button(ctx, Wui::HashId("terrain.sculpt.pick_center_h"), { startX + labelW + dragW + theme.PadSmall, currentY, btnW, 22.0f }, TPTr("sculpt.pick_center_height", "取中心高度"), theme))
 			{
@@ -1063,17 +1063,17 @@ namespace World
 			}
 			compHeightScale = comp.HeightScale;
 
-			const float labelW = 130.0f;
+			const float labelW = std::clamp(contentWidth * 0.40f, 130.0f, 160.0f);
 			const float fieldW = contentWidth - labelW;
 
-			Wui::Label(ctx, { startX, currentY + 3.0f }, TPTr("manage.lod_ratio", "CDLOD 视距系数:"), theme.Text, theme.FontSizeSmall);
+			Wui::LabelWithTerm(ctx, { startX, currentY + 3.0f }, TPTr("manage.lod_ratio", "CDLOD 视距系数:"), "", theme.Text, theme.FontSizeSmall, theme, labelW - 4.0f);
 			if (Wui::DragFloat(ctx, Wui::HashId("terrain.settings.lod_ratio"), { startX + labelW, currentY, fieldW, 22.0f }, comp.LodDistanceRatio, 0.1f, 0.5f, 10.0f, theme))
 			{
 				host.MarkDocumentDirty();
 			}
 			currentY += 28.0f;
 
-			Wui::Label(ctx, { startX, currentY + 3.0f }, TPTr("manage.height_scale", "垂直高度缩放:"), theme.Text, theme.FontSizeSmall);
+			Wui::LabelWithTerm(ctx, { startX, currentY + 3.0f }, TPTr("manage.height_scale", "垂直高度缩放:"), "", theme.Text, theme.FontSizeSmall, theme, labelW - 4.0f);
 			if (Wui::DragFloat(ctx, Wui::HashId("terrain.settings.hscale"), { startX + labelW, currentY, fieldW, 22.0f }, comp.HeightScale, 0.5f, 0.1f, 500.0f, theme))
 			{
 				if (m_Terrain) m_Terrain->SetHeightScale(comp.HeightScale);

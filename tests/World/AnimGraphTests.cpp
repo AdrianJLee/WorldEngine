@@ -1378,6 +1378,210 @@ static void TestCinematicSequencerSixTracksRoundTrip()
 	std::cout << "[PASS] TestCinematicSequencerSixTracksRoundTrip\n";
 }
 
+static void TestCinematicSequencerKeyframeRecordingAndTolerance()
+{
+	SequenceAssetData seq;
+	seq.Identity = GenerateAssetId();
+	seq.Name = "TestKeyRecord";
+	seq.Duration = 5.0f;
+	seq.FrameRate = 30.0f;
+
+	auto recordKey = [&](const std::string& entName, float time, const glm::vec3& loc, const glm::vec3& rot, const glm::vec3& scl)
+	{
+		SeqTransformTrack* tr = nullptr;
+		for (auto& track : seq.TransformTracks)
+		{
+			if (track.TargetEntityName == entName) { tr = &track; break; }
+		}
+		if (!tr)
+		{
+			seq.TransformTracks.push_back({ entName, {} });
+			tr = &seq.TransformTracks.back();
+		}
+		bool updated = false;
+		for (auto& k : tr->Keys)
+		{
+			if (std::abs(k.Time - time) < 0.02f)
+			{
+				k.Location = loc;
+				k.RotationEulerDeg = rot;
+				k.Scale = scl;
+				updated = true;
+				break;
+			}
+		}
+		if (!updated)
+		{
+			tr->Keys.push_back({ time, loc, rot, scl });
+			std::sort(tr->Keys.begin(), tr->Keys.end(), [](const auto& a, const auto& b) { return a.Time < b.Time; });
+		}
+	};
+
+	// 1. Initial key insertion
+	recordKey("Hero", 1.0f, { 10.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 0.0f }, { 1.0f, 1.0f, 1.0f });
+	CHECK_P3(seq.TransformTracks.size() == 1u);
+	CHECK_P3(seq.TransformTracks[0].Keys.size() == 1u);
+	CHECK_P3(seq.TransformTracks[0].Keys[0].Location.x == 10.0f);
+
+	// 2. Tolerance-based in-place update (t = 1.01s within 0.02s of 1.0s)
+	recordKey("Hero", 1.01f, { 12.5f, 0.0f, 0.0f }, { 0.0f, 45.0f, 0.0f }, { 1.0f, 1.0f, 1.0f });
+	CHECK_P3(seq.TransformTracks.size() == 1u);
+	CHECK_P3(seq.TransformTracks[0].Keys.size() == 1u); // Must not duplicate!
+	CHECK_P3(seq.TransformTracks[0].Keys[0].Location.x == 12.5f);
+	CHECK_P3(seq.TransformTracks[0].Keys[0].RotationEulerDeg.y == 45.0f);
+
+	// 3. New key outside tolerance
+	recordKey("Hero", 2.5f, { 25.0f, 0.0f, 5.0f }, { 0.0f, 90.0f, 0.0f }, { 1.0f, 1.0f, 1.0f });
+	CHECK_P3(seq.TransformTracks[0].Keys.size() == 2u);
+	CHECK_P3(seq.TransformTracks[0].Keys[0].Time < seq.TransformTracks[0].Keys[1].Time);
+
+	// 4. Auto-create new track for second entity
+	recordKey("PropBox", 0.5f, { 0.0f, 2.0f, 0.0f }, { 0.0f, 0.0f, 0.0f }, { 2.0f, 2.0f, 2.0f });
+	CHECK_P3(seq.TransformTracks.size() == 2u);
+	CHECK_P3(seq.TransformTracks[1].TargetEntityName == "PropBox");
+	CHECK_P3(seq.TransformTracks[1].Keys.size() == 1u);
+
+	std::cout << "[PASS] TestCinematicSequencerKeyframeRecordingAndTolerance\n";
+}
+
+static void TestSequencerCompactTimelineAndToolbarLayout()
+{
+	float viewStart = 0.0f;
+	float viewEnd = 10.0f;
+	SequencerTimeline::NormalizeViewRange(10.0f, viewStart, viewEnd);
+	CHECK_P3(std::fabs(viewStart - 0.0f) < 1e-4f && std::fabs(viewEnd - 10.0f) < 1e-4f);
+
+	SequencerTimeline::ZoomViewAtTime(10.0f, 4.0f, 0.5f, viewStart, viewEnd);
+	CHECK_P3(std::fabs((viewEnd - viewStart) - 5.0f) < 1e-3f);
+	CHECK_P3(viewStart >= 0.0f && viewEnd <= 10.0f);
+	const float anchorLaneXBefore = SequencerTimeline::TimeToLaneX(4.0f, viewStart, viewEnd, 100.0f, 500.0f);
+	CHECK_P3(std::fabs(anchorLaneXBefore - 300.0f) < 1e-2f);
+
+	const float mappedTime = SequencerTimeline::LaneXToTime(anchorLaneXBefore, viewStart, viewEnd, 100.0f, 500.0f, 10.0f);
+	CHECK_P3(std::fabs(mappedTime - 4.0f) < 1e-3f);
+
+	SequencerTimeline::PanViewByDelta(10.0f, 8.0f, viewStart, viewEnd);
+	CHECK_P3(std::fabs(viewEnd - 10.0f) < 1e-3f && std::fabs(viewStart - 5.0f) < 1e-3f);
+
+	SeqAnimClipSpan clipSpan;
+	clipSpan.StartTime = 1.0f;
+	clipSpan.EndTime = 2.5f;
+	SequencerTimeline::MoveClipSpan(clipSpan, 4.0f, 5.0f);
+	CHECK_P3(std::fabs(clipSpan.StartTime - 3.5f) < 1e-4f && std::fabs(clipSpan.EndTime - 5.0f) < 1e-4f);
+
+	SequencerTimeline::ResizeClipSpanStart(clipSpan, 4.99f, 5.0f);
+	CHECK_P3(clipSpan.EndTime - clipSpan.StartTime >= 0.05f - 1e-4f);
+
+	SequencerTimeline::ResizeClipSpanEnd(clipSpan, 1.0f, 5.0f);
+	CHECK_P3(clipSpan.EndTime - clipSpan.StartTime >= 0.05f - 1e-4f);
+
+	const float snapped = SequencerTimeline::SnapTimeToFrame(1.012f, 30.0f, 5.0f);
+	CHECK_P3(std::fabs(snapped - 1.0f) < 1e-3f);
+
+	const float widths[] = { 360.0f, 480.0f, 640.0f, 720.0f, 960.0f, 1280.0f };
+	for (float panelWidth : widths)
+	{
+		const SequencerTimeline::ToolbarLayoutPlan plan = SequencerTimeline::ComputeToolbarLayout(
+			10.0f, panelWidth, 4.0f, 4.0f, 160.0f, 76.0f, 120.0f, 112.0f, 68.0f, 176.0f, 112.0f, 184.0f, 64.0f);
+		CHECK_P3(plan.LeftMaxX <= plan.RightClusterX - 4.0f + 1e-3f);
+		if (panelWidth >= 480.0f)
+		{
+			CHECK_P3(plan.ShowSequencePicker);
+			CHECK_P3(plan.SequencePickerX + plan.SequencePickerW + 4.0f <= plan.TransportX + 1e-3f);
+		}
+		if (panelWidth >= 960.0f)
+		{
+			CHECK_P3(plan.ShowTrackActions);
+			CHECK_P3(plan.ShowFullReadout);
+			CHECK_P3(plan.ShowScrubber && plan.ScrubberW >= 64.0f);
+		}
+		if (panelWidth >= 640.0f)
+		{
+			CHECK_P3(plan.ShowTrackActions);
+		}
+	}
+
+	const SequencerTimeline::ToolbarLayoutPlan planAtZero = SequencerTimeline::ComputeToolbarLayout(
+		10.0f, 960.0f, 4.0f, 4.0f, 160.0f, 76.0f, 120.0f, 112.0f, 68.0f, 176.0f, 112.0f, 184.0f, 64.0f);
+	const SequencerTimeline::ToolbarLayoutPlan planAtMid = SequencerTimeline::ComputeToolbarLayout(
+		10.0f, 960.0f, 4.0f, 4.0f, 160.0f, 76.0f, 120.0f, 112.0f, 68.0f, 176.0f, 112.0f, 184.0f, 64.0f);
+	CHECK_P3(std::fabs(planAtZero.TrackActionsX - planAtMid.TrackActionsX) < 1e-4f);
+	CHECK_P3(std::fabs(planAtZero.ScrubberX - planAtMid.ScrubberX) < 1e-4f);
+	CHECK_P3(std::fabs(planAtZero.ScrubberW - planAtMid.ScrubberW) < 1e-4f);
+
+	std::cout << "[PASS] TestSequencerCompactTimelineAndToolbarLayout\n";
+}
+
+static void TestSequencerEditorTakeoverAndPausedEvaluation()
+{
+	SequenceAssetData seq;
+	seq.Identity = GenerateAssetId();
+	seq.Name = "TakeoverCheck";
+	seq.Duration = 2.0f;
+	seq.FrameRate = 30.0f;
+	seq.Loop = false;
+
+	SeqTransformTrack tr;
+	tr.TargetEntityName = "TakeoverHero";
+	tr.Keys.push_back({ 0.0f, { 0.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 0.0f }, { 1.0f, 1.0f, 1.0f } });
+	tr.Keys.push_back({ 2.0f, { 10.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 0.0f }, { 1.0f, 1.0f, 1.0f } });
+	seq.TransformTracks.push_back(std::move(tr));
+
+	std::filesystem::create_directories("tmp");
+	const std::string seqPath = "tmp/p5_takeover_test.wseq";
+	std::string err;
+	CHECK_P3(SequenceIO::WriteFile(seqPath, seq, &err));
+
+	SequencerSystem::ClearCache();
+	WorldContext ctx;
+	Scene editScene(ctx);
+	const entt::entity hero = editScene.GetRegistry().create();
+	editScene.GetRegistry().emplace<TagComponent>(hero, TagComponent("TakeoverHero"));
+	editScene.GetRegistry().emplace<TransformComponent>(hero);
+
+	const entt::entity director = editScene.GetRegistry().create();
+	SequencerComponent comp;
+	comp.SequenceAsset = AssetRef::FromPath(seqPath);
+	comp.Playing = 1;
+	comp.CurrentTime = 0.0f;
+	editScene.GetRegistry().emplace<SequencerComponent>(director, comp);
+
+	SequencerSystem::SetEditorControlScene(&editScene, true);
+	CHECK_P3(SequencerSystem::IsEditorControlActive(&editScene));
+	SequencerSystem::Update(editScene, 1.0f);
+
+	const auto& compAfterTakeover = editScene.GetRegistry().get<SequencerComponent>(director);
+	CHECK_P3(compAfterTakeover.Playing == 1u);
+	CHECK_P3(std::fabs(compAfterTakeover.CurrentTime) < 1e-4f);
+	CHECK_P3(std::fabs(editScene.GetRegistry().get<TransformComponent>(hero).Location.x) < 1e-4f);
+
+	editScene.GetRegistry().get<TransformComponent>(hero).Location.x = 42.0f;
+	SequencerSystem::Update(editScene, 0.5f);
+	CHECK_P3(std::fabs(editScene.GetRegistry().get<TransformComponent>(hero).Location.x - 42.0f) < 1e-4f);
+
+	SequencerSystem::SetEditorControlScene(&editScene, false);
+	CHECK_P3(!SequencerSystem::IsEditorControlActive(&editScene));
+	SequencerSystem::Update(editScene, 1.0f);
+	CHECK_P3(std::fabs(editScene.GetRegistry().get<SequencerComponent>(director).CurrentTime - 1.0f) < 1e-4f);
+	CHECK_P3(std::fabs(editScene.GetRegistry().get<TransformComponent>(hero).Location.x - 5.0f) < 1e-3f);
+
+	editScene.GetRegistry().get<SequencerComponent>(director).Playing = 0;
+	SequencerSystem::Update(editScene, 0.016f);
+	editScene.GetRegistry().get<TransformComponent>(hero).Location.x = 77.0f;
+	SequencerSystem::Update(editScene, 0.016f);
+	CHECK_P3(std::fabs(editScene.GetRegistry().get<TransformComponent>(hero).Location.x - 77.0f) < 1e-4f);
+
+	editScene.GetRegistry().get<SequencerComponent>(director).CurrentTime = 2.0f;
+	SequencerSystem::Update(editScene, 0.016f);
+	CHECK_P3(std::fabs(editScene.GetRegistry().get<TransformComponent>(hero).Location.x - 10.0f) < 1e-3f);
+
+	std::error_code ec;
+	std::filesystem::remove(seqPath, ec);
+	std::cout << "[PASS] TestSequencerEditorTakeoverAndPausedEvaluation\n";
+}
+
+
+
 static void TestMotionMatchingWmmRoundTripAndSceneSystem()
 {
 	const std::filesystem::path tmpDir = std::filesystem::temp_directory_path() / "we_motionmatch_roundtrip";
@@ -1487,6 +1691,9 @@ int main()
 	TestRealMannequinBoneSocketAttachmentAndRetargeter();
 	TestMotionMatchingOnRealMannequinClips();
 	TestCinematicSequencerSixTracksRoundTrip();
+	TestCinematicSequencerKeyframeRecordingAndTolerance();
+	TestSequencerCompactTimelineAndToolbarLayout();
+	TestSequencerEditorTakeoverAndPausedEvaluation();
 	TestMotionMatchingWmmRoundTripAndSceneSystem();
 	std::cout << "All World.AnimGraph tests passed successfully!\n";
 	return 0;

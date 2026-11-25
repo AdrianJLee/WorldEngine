@@ -3,6 +3,7 @@
 #include "World/Scene/SelectionFilter.h"
 #include "wldpch.h"
 #include "WUI/Panels/ViewportPanel.h"
+#include "WUI/Panels/SequencerPanel.h"
 
 #include "World/WUI/WuiGizmo.h"
 #include "World/Renderer/Tilemap.h"
@@ -625,11 +626,25 @@ namespace World
 			const float fullLeftIslandW = 4.0f + viewButtonW + 3.0f + showBtnW + 3.0f + 8.0f + 3.0f + modeBtnW + 3.0f + 8.0f + 3.0f + gizmoBtnW + 4.0f;
 			const float leftIslandX = sceneRect.X + kChromePad;
 			const float leftIslandY = sceneRect.Y + kChromePad;
-			const float minGuaranteedW = viewButtonW + 14.0f + modeBtnW + 12.0f;
-			const float maxLeftIslandW = isWideViewport ? std::max(viewButtonW + 14.0f + modeBtnW + 12.0f, pillLeftBound - leftIslandX) : fullLeftIslandW;
-			const float leftIslandW = std::min(fullLeftIslandW, maxLeftIslandW);
+			const float maxAllowedRight = isWideViewport ? (pillLeftBound - 6.0f) : (sceneRect.X + sceneRect.W - kChromePad);
 
-			leftIslandRect = { leftIslandX, leftIslandY, leftIslandW, kIslandH };
+			// Pre-evaluate exactly which buttons and separators can fit within allowed space
+			float simX = leftIslandX + 4.0f + viewButtonW; // viewButton is always placed
+			const bool canShow = (simX + 3.0f + showBtnW + 4.0f <= maxAllowedRight);
+			if (canShow)
+				simX += 3.0f + showBtnW;
+
+			const bool canMode = (simX + 3.0f + 8.0f + 3.0f + modeBtnW + 4.0f <= maxAllowedRight);
+			if (canMode)
+				simX += 3.0f + 8.0f + 3.0f + modeBtnW;
+
+			const bool canGizmo = canMode && (simX + 3.0f + 8.0f + 3.0f + gizmoBtnW + 4.0f <= maxAllowedRight);
+			if (canGizmo)
+				simX += 3.0f + 8.0f + 3.0f + gizmoBtnW;
+
+			const float actualLeftIslandW = simX + 4.0f - leftIslandX;
+
+			leftIslandRect = { leftIslandX, leftIslandY, actualLeftIslandW, kIslandH };
 			Wui::Toolbar(ctx, leftIslandRect, theme, 6.0f, 0.85f);
 			ctx.RegisterOverlayRect(leftIslandRect);
 
@@ -638,13 +653,7 @@ namespace World
 			const std::string viewHint = Wui::Tr("viewport.view.hint",
 				"Camera view settings: projection (perspective/orthographic), orientation, rotation lock, and view reset.");
 			Wui::Tooltip(ctx, viewButton, viewHint);
-			auto viewBtnTheme = theme;
-			if (ctx.IsPopupOpen(Wui::HashId("viewport.view.popup")))
-			{
-				viewBtnTheme.ButtonBg = theme.ActiveBg;
-				viewBtnTheme.Border = theme.Accent;
-			}
-			if (Wui::Button(ctx, Wui::HashId("viewport.view"), viewButton, viewLabel, viewBtnTheme))
+			if (Wui::DropdownButton(ctx, Wui::HashId("viewport.view"), viewButton, viewLabel, theme, ctx.IsPopupOpen(Wui::HashId("viewport.view.popup")), 12.0f))
 			{
 				if (ctx.IsPopupOpen(Wui::HashId("viewport.view.popup")))
 				{
@@ -666,19 +675,13 @@ namespace World
 			float leftCursor = viewButton.X + viewButton.W + 3.0f;
 
 			// Show overlays dropdown menu
-			if (leftCursor + showBtnW <= leftIslandRect.X + leftIslandRect.W - 4.0f)
+			if (canShow)
 			{
 				showButton = { leftCursor, leftBtnY, showBtnW, kBtnH };
 				const std::string showHint = Wui::Tr("viewport.show.hint",
 					": ,,,,CSM ,3D .");
 				Wui::Tooltip(ctx, showButton, showHint);
-				auto showBtnTheme = theme;
-				if (ctx.IsPopupOpen(Wui::HashId("viewport.show.popup")))
-				{
-					showBtnTheme.ButtonBg = theme.ActiveBg;
-					showBtnTheme.Border = theme.Accent;
-				}
-				if (Wui::Button(ctx, Wui::HashId("viewport.show"), showButton, showLabel, showBtnTheme))
+				if (Wui::DropdownButton(ctx, Wui::HashId("viewport.show"), showButton, showLabel, theme, ctx.IsPopupOpen(Wui::HashId("viewport.show.popup")), 12.0f))
 				{
 					if (ctx.IsPopupOpen(Wui::HashId("viewport.show.popup")))
 					{
@@ -697,26 +700,17 @@ namespace World
 				leftCursor += showBtnW + 3.0f;
 			}
 
-			if (leftCursor + 8.0f + modeBtnW <= leftIslandRect.X + leftIslandRect.W - 4.0f)
+			// Mode dropdown button (Select / Landscape / Foliage / Paint)
+			if (canMode)
 			{
 				const Wui::WuiRect sepRect { leftCursor, leftIslandRect.Y, 8.0f, kIslandH };
 				Wui::ToolbarSeparator(ctx, sepRect, theme);
 				leftCursor += 8.0f + 3.0f;
-			}
 
-			// Mode dropdown button (Select / Landscape / Foliage / Paint)
-			if (leftCursor + modeBtnW <= leftIslandRect.X + leftIslandRect.W - 4.0f)
-			{
 				modeButton = { leftCursor, leftBtnY, modeBtnW, kBtnH };
-				auto modeTheme = theme;
-				if (ctx.IsPopupOpen(Wui::HashId("viewport.mode.popup")) || currentToolMode != EditorToolMode::Select)
-				{
-					modeTheme.ButtonBg = theme.ActiveBg;
-					modeTheme.Border = theme.Accent;
-				}
 				Wui::Tooltip(ctx, modeButton, Wui::Tr("viewport.mode.hint",
 					"Viewport mode (Select & Transform [Shift+1] / Terrain Sculpt [Shift+2] / Foliage Scatter [Shift+3])"));
-				if (Wui::Button(ctx, Wui::HashId("viewport.mode.dropdown_btn"), modeButton, modeLabel, modeTheme))
+				if (Wui::DropdownButton(ctx, Wui::HashId("viewport.mode.dropdown_btn"), modeButton, modeLabel, theme, ctx.IsPopupOpen(Wui::HashId("viewport.mode.popup")) || currentToolMode != EditorToolMode::Select, 12.0f))
 				{
 					if (ctx.IsPopupOpen(Wui::HashId("viewport.mode.popup")))
 					{
@@ -734,26 +728,17 @@ namespace World
 				leftCursor += modeBtnW + 3.0f;
 			}
 
-			if (leftCursor + 8.0f + gizmoBtnW <= leftIslandRect.X + leftIslandRect.W - 4.0f)
+			// Transform tool dropdown button (Translate / Rotate / Scale / Rect)
+			if (canGizmo)
 			{
 				const Wui::WuiRect sepRect { leftCursor, leftIslandRect.Y, 8.0f, kIslandH };
 				Wui::ToolbarSeparator(ctx, sepRect, theme);
 				leftCursor += 8.0f + 3.0f;
-			}
 
-			// Transform tool dropdown button (Translate / Rotate / Scale / Rect)
-			if (leftCursor + gizmoBtnW <= leftIslandRect.X + leftIslandRect.W - 4.0f)
-			{
 				gizmoButton = { leftCursor, leftBtnY, gizmoBtnW, kBtnH };
-				auto gTheme = theme;
-				if (ctx.IsPopupOpen(Wui::HashId("viewport.gizmo.popup")) || activeGizmo != Wui::GizmoOperation::None)
-				{
-					gTheme.ButtonBg = theme.ActiveBg;
-					gTheme.Border = theme.Accent;
-				}
 				Wui::Tooltip(ctx, gizmoButton, Wui::Tr("viewport.gizmo.hint",
 					"Transform tools (Select [Q] / Move [W] / Rotate [E] / Scale [R] / 2D Rect [T])"));
-				if (Wui::Button(ctx, Wui::HashId("viewport.gizmo.dropdown_btn"), gizmoButton, gizmoLabel, gTheme))
+				if (Wui::DropdownButton(ctx, Wui::HashId("viewport.gizmo.dropdown_btn"), gizmoButton, gizmoLabel, theme, ctx.IsPopupOpen(Wui::HashId("viewport.gizmo.popup")) || activeGizmo != Wui::GizmoOperation::None, 12.0f))
 				{
 					if (ctx.IsPopupOpen(Wui::HashId("viewport.gizmo.popup")))
 					{
@@ -832,25 +817,27 @@ namespace World
 			: (simulate ? theme.Accent : (play ? theme.Success : theme.TextDisabled));
 		const float modeWidth = ctx.MeasureTextWidth(modeText, 11.5f) + 18.0f;
 
-		float naturalRightIslandW = 4.0f;
-		naturalRightIslandW += filterBtnW + 3.0f + 8.0f + 3.0f;
-		naturalRightIslandW += layersBtnW + 3.0f + 8.0f + 3.0f;
-		naturalRightIslandW += snapBtnW + 3.0f + 8.0f + 3.0f;
-		naturalRightIslandW += modeWidth + 4.0f;
+		const float maxRightSpace = isWideViewport
+			? std::max(0.0f, (sceneRect.X + sceneRect.W - kChromePad) - (pillRightBound + 6.0f))
+			: std::max(0.0f, sceneRect.W - kChromePad * 2.0f);
 
-		float rightIslandW = naturalRightIslandW;
-		float rightIslandX = sceneRect.X + sceneRect.W - kChromePad - rightIslandW;
+		// Pre-evaluate right island elements that fit
+		float rightSimW = 4.0f + filterBtnW; // filterBtn always fits first
+		const bool canLayers = (rightSimW + 3.0f + 8.0f + 3.0f + layersBtnW + 4.0f <= maxRightSpace);
+		if (canLayers)
+			rightSimW += 3.0f + 8.0f + 3.0f + layersBtnW;
 
-		if (isWideViewport && rightIslandX < pillRightBound)
-		{
-			rightIslandX = pillRightBound;
-			rightIslandW = std::max(0.0f, (sceneRect.X + sceneRect.W - kChromePad) - rightIslandX);
-		}
-		else if (isNarrowViewport && rightIslandX < pillRect.X + pillRect.W + 8.0f)
-		{
-			rightIslandX = pillRect.X + pillRect.W + 8.0f;
-			rightIslandW = std::max(0.0f, (sceneRect.X + sceneRect.W - kChromePad) - rightIslandX);
-		}
+		const bool canSnap = canLayers && (rightSimW + 3.0f + 8.0f + 3.0f + snapBtnW + 4.0f <= maxRightSpace);
+		if (canSnap)
+			rightSimW += 3.0f + 8.0f + 3.0f + snapBtnW;
+
+		const bool canBadge = (rightSimW + 3.0f + (canSnap || canLayers ? (8.0f + 3.0f) : 0.0f) + modeWidth + 4.0f <= maxRightSpace);
+		if (canBadge)
+			rightSimW += 3.0f + (canSnap || canLayers ? (8.0f + 3.0f) : 0.0f) + modeWidth;
+
+		rightSimW += 4.0f; // right padding
+		const float rightIslandW = rightSimW;
+		const float rightIslandX = sceneRect.X + sceneRect.W - kChromePad - rightIslandW;
 
 		const float rightIslandY = isNarrowViewport
 			? (sceneRect.Y + kChromePad + kIslandH + 5.0f)
@@ -864,22 +851,19 @@ namespace World
 
 		float rightCursor = rightIslandRect.X + 4.0f;
 		const float rightBtnY = rightIslandRect.Y + 4.0f;
-		const float rightLimit = rightIslandRect.X + rightIslandRect.W - 4.0f;
 
 		// Block 1: Selection Filter dropdown
 		Wui::WuiRect filterBtnRect {};
-		if (!play && rightCursor + filterBtnW <= rightLimit)
+		if (!play)
 		{
 			filterBtnRect = { rightCursor, rightBtnY, filterBtnW, kBtnH };
 			Wui::Tooltip(ctx, filterBtnRect, Wui::Tr("viewport.filter.hint",
 				"Selection filter: controls which entity layers can be picked in the viewport. Click to expand."));
 			auto filterTheme = theme;
 			if (selectableLayersCount < kTotalFilterLayers || lockedLayersCount > 0)
-			{
-				filterTheme.ButtonBg = theme.ActiveBg;
 				filterTheme.Border = theme.Warning;
-			}
-			if (Wui::Button(ctx, Wui::HashId("viewport.filter_dropdown"), filterBtnRect, filterBtnLabel, filterTheme))
+
+			if (Wui::DropdownButton(ctx, Wui::HashId("viewport.filter_dropdown"), filterBtnRect, filterBtnLabel, filterTheme, ctx.IsPopupOpen(Wui::HashId("viewport.filter.popup")), 12.0f))
 			{
 				if (ctx.IsPopupOpen(Wui::HashId("viewport.filter.popup")))
 					ctx.ClosePopup(Wui::HashId("viewport.filter.popup"));
@@ -892,28 +876,19 @@ namespace World
 			}
 			ctx.RegisterOverlayRect(filterBtnRect);
 			rightCursor += filterBtnW + 3.0f;
-
-			if (rightCursor + 8.0f <= rightLimit)
-			{
-				const Wui::WuiRect sepRect { rightCursor, rightIslandRect.Y, 8.0f, kIslandH };
-				Wui::ToolbarSeparator(ctx, sepRect, theme);
-				rightCursor += 8.0f + 3.0f;
-			}
 		}
 
 		// Block 2: Level Data Layers dropdown
 		Wui::WuiRect layersBtnRect {};
-		if (!play && rightCursor + layersBtnW <= rightLimit)
+		if (!play && canLayers)
 		{
+			const Wui::WuiRect sepRect { rightCursor, rightIslandRect.Y, 8.0f, kIslandH };
+			Wui::ToolbarSeparator(ctx, sepRect, theme);
+			rightCursor += 8.0f + 3.0f;
+
 			layersBtnRect = { rightCursor, rightBtnY, layersBtnW, kBtnH };
 			Wui::Tooltip(ctx, layersBtnRect, Wui::Tr("viewport.layers.hint", "Manage level data-layer streaming and visibility."));
-			auto layersTheme = theme;
-			if (ctx.IsPopupOpen(Wui::HashId("viewport.layers.popup")))
-			{
-				layersTheme.ButtonBg = theme.ActiveBg;
-				layersTheme.Border = theme.Accent;
-			}
-			if (Wui::Button(ctx, Wui::HashId("viewport.layers_dropdown"), layersBtnRect, layersLabel, layersTheme))
+			if (Wui::DropdownButton(ctx, Wui::HashId("viewport.layers_dropdown"), layersBtnRect, layersLabel, theme, ctx.IsPopupOpen(Wui::HashId("viewport.layers.popup")), 12.0f))
 			{
 				if (ctx.IsPopupOpen(Wui::HashId("viewport.layers.popup")))
 					ctx.ClosePopup(Wui::HashId("viewport.layers.popup"));
@@ -926,33 +901,24 @@ namespace World
 			}
 			ctx.RegisterOverlayRect(layersBtnRect);
 			rightCursor += layersBtnW + 3.0f;
-
-			if (rightCursor + 8.0f <= rightLimit)
-			{
-				const Wui::WuiRect sepRect { rightCursor, rightIslandRect.Y, 8.0f, kIslandH };
-				Wui::ToolbarSeparator(ctx, sepRect, theme);
-				rightCursor += 8.0f + 3.0f;
-			}
 		}
 
 		// Block 3: Snapping & Reference Alignment dropdown
 		Wui::WuiRect snapBtnRect {};
-		if (!play && rightCursor + snapBtnW <= rightLimit)
+		if (!play && canSnap)
 		{
+			const Wui::WuiRect sepRect { rightCursor, rightIslandRect.Y, 8.0f, kIslandH };
+			Wui::ToolbarSeparator(ctx, sepRect, theme);
+			rightCursor += 8.0f + 3.0f;
+
 			snapBtnRect = { rightCursor, rightBtnY, snapBtnW, kBtnH };
 			Wui::Tooltip(ctx, snapBtnRect, Wui::Tr("viewport.snap.hint",
 				": ,,2D,CSM."));
-			auto snapTheme = theme;
 			const bool isSnapActive = m_Host.IsPixelSnapEnabled() || m_ShowWorldPartition ||
 				m_Host.Is2DMode() || World::Renderer3D::IsCascadeDebugVisualization() ||
 				IsMeshletClustersVisible() ||
 				ctx.IsPopupOpen(Wui::HashId("viewport.snap.popup"));
-			if (isSnapActive)
-			{
-				snapTheme.ButtonBg = theme.ActiveBg;
-				snapTheme.Border = theme.Accent;
-			}
-			if (Wui::Button(ctx, Wui::HashId("viewport.snap.dropdown_btn"), snapBtnRect, snapLabel, snapTheme))
+			if (Wui::DropdownButton(ctx, Wui::HashId("viewport.snap.dropdown_btn"), snapBtnRect, snapLabel, theme, isSnapActive, 12.0f))
 			{
 				if (ctx.IsPopupOpen(Wui::HashId("viewport.snap.popup")))
 					ctx.ClosePopup(Wui::HashId("viewport.snap.popup"));
@@ -965,18 +931,17 @@ namespace World
 			}
 			ctx.RegisterOverlayRect(snapBtnRect);
 			rightCursor += snapBtnW + 3.0f;
+		}
 
-			if (rightCursor + 8.0f <= rightLimit)
+		// Block 4: Viewport state badge
+		if (!play && canBadge)
+		{
+			if (canSnap || canLayers)
 			{
 				const Wui::WuiRect sepRect { rightCursor, rightIslandRect.Y, 8.0f, kIslandH };
 				Wui::ToolbarSeparator(ctx, sepRect, theme);
 				rightCursor += 8.0f + 3.0f;
 			}
-		}
-
-		// Block 4: Viewport state badge
-		if (!play && rightCursor + modeWidth <= rightIslandRect.X + rightIslandRect.W + 2.0f)
-		{
 			const Wui::WuiRect modeRect { rightCursor, rightBtnY, modeWidth, kBtnH };
 			Wui::WuiColor modeFill = modeColor;
 			modeFill.A = modeKey[0] == 'e' ? 0.12f : 0.22f;
@@ -1901,6 +1866,14 @@ namespace World
 				{
 					m_Host.PushCommand(std::make_unique<EntityTransformCommand>(selected, m_GizmoBefore, after, "Gizmo Transform"));
 					m_Host.MarkDocumentDirty();
+
+					if (auto* seq = m_Host.GetSequencerPanel())
+					{
+						if (seq->IsAutoKeyEnabled() && seq->HasLoadedSequence())
+						{
+							seq->RecordTransformKeyForEntity(selected, &m_Host);
+						}
+					}
 				}
 			}
 		}
@@ -6818,6 +6791,22 @@ namespace World
 
 	bool ViewportPanel::OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt)
 	{
+		if (!ctrl && !shift && !alt && keyCode == KeyCodes::K)
+		{
+			Entity selected = m_Host.GetSelectedEntity();
+			if (selected.IsValid() && selected.HasComponent<TransformComponent>())
+			{
+				if (auto* seq = m_Host.GetSequencerPanel())
+				{
+					if (seq->HasLoadedSequence())
+					{
+						seq->RecordTransformKeyForEntity(selected, &m_Host);
+						return true;
+					}
+				}
+			}
+		}
+
 		if (!ctrl && !shift && !alt && keyCode == KeyCodes::P)
 		{
 			SetNavMeshVisible(!s_ShowNavMesh);

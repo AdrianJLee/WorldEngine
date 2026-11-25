@@ -523,6 +523,13 @@ FloatWindowHost* EditorShell::FindFloatHost(const std::string& panel){
 		return nullptr;
 	}
 
+const FloatWindowHost* EditorShell::FindFloatHost(const std::string& panel) const{
+		for (const std::unique_ptr<FloatWindowHost>& host : m_FloatHosts)
+			if (host->Contains(panel))
+				return host.get();
+		return nullptr;
+	}
+
 
 void EditorShell::EraseFloatHost(FloatWindowHost* host){
 		if (!host)
@@ -810,7 +817,7 @@ void EditorShell::OpenAsset(const std::string& rawPath)
 	else if (ext == ".wmat" || ext == ".slang")
 	{
 		OpenMaterialEditor(logical);
-		Notify("Opened in the Material Editor: " + logical);
+		Notify(Wui::TrFormat("notice.asset.opened_material_editor", "Opened in the Material Editor: {path}", { { "path", logical } }));
 	}
 	else if (ext == ".watlas")
 	{
@@ -835,12 +842,12 @@ void EditorShell::OpenAsset(const std::string& rawPath)
 	else if (ext == ".wseq")
 	{
 		OpenSequencer(logical);
-		Notify("Opened in the Sequencer: " + logical);
+		Notify(Wui::TrFormat("notice.asset.opened_sequencer", "Opened in the Sequencer: {path}", { { "path", logical } }));
 	}
 	else if (ext == ".wanimgraph")
 	{
 		OpenAnimGraph(logical);
-		Notify("Opened in the Animation Graph Editor: " + logical);
+		Notify(Wui::TrFormat("notice.asset.opened_animgraph", "Opened in the Animation Graph Editor: {path}", { { "path", logical } }));
 	}
 	else if (ext == ".wanim")
 	{
@@ -889,7 +896,7 @@ void EditorShell::OpenAsset(const std::string& rawPath)
 		if (siblingInAssets || siblingInEngine)
 		{
 			OpenModelPreview(siblingLogical);
-			Notify("Opened imported 3D model preview: " + siblingLogical);
+			Notify(Wui::TrFormat("notice.asset.opened_model_preview", "Opened 3D model preview: {path}", { { "path", siblingLogical } }));
 		}
 		else
 		{
@@ -904,7 +911,7 @@ void EditorShell::OpenAsset(const std::string& rawPath)
 			}
 			else
 			{
-				Notify(message.empty() ? ("Model import failed: " + logical) : message);
+				Notify(message.empty() ? Wui::TrFormat("notice.asset.import_failed", "Model import failed: {path}", { { "path", logical } }) : message);
 			}
 		}
 	}
@@ -912,11 +919,11 @@ void EditorShell::OpenAsset(const std::string& rawPath)
 	{
 		OpenModelPreview(logical);
 		if (ext == ".wskeleton")
-			Notify("Opened 3D skeleton preview: " + logical);
+			Notify(Wui::TrFormat("notice.asset.opened_skeleton_preview", "Opened 3D skeleton preview: {path}", { { "path", logical } }));
 		else if (ext == ".wclip")
-			Notify("Opened 3D animation clip preview: " + logical);
+			Notify(Wui::TrFormat("notice.asset.opened_clip_preview", "Opened 3D animation clip preview: {path}", { { "path", logical } }));
 		else
-			Notify("Opened 3D model preview: " + logical);
+			Notify(Wui::TrFormat("notice.asset.opened_model_preview", "Opened 3D model preview: {path}", { { "path", logical } }));
 	}
 	else if (ext == ".wprefab")
 	{
@@ -967,11 +974,94 @@ void EditorShell::OpenSequencer(const std::string& logicalPath)
 {
 	std::string path = logicalPath;
 	std::replace(path.begin(), path.end(), '\\', '/');
-	if (!path.empty())
+	if (SequencerPanel* seqPanel = GetSequencerPanel())
+	{
+		seqPanel->SetEditorControlYielded(false);
+		if (!path.empty())
+			seqPanel->LoadAsset(path);
+	}
+	else if (!path.empty())
 	{
 		SequencerPanel::RequestOpenAsset(path);
 	}
-	OpenOrFocusIndependentWindow("sequencer_panel");
+
+	if (m_Layout.Contains("sequencer_panel"))
+	{
+		std::function<bool(Wui::DockNode&)> activateTab = [&](Wui::DockNode& node) -> bool
+		{
+			if (node.IsTabs())
+			{
+				for (size_t i = 0; i < node.Panels.size(); ++i)
+				{
+					if (node.Panels[i] == "sequencer_panel")
+					{
+						node.Active = i;
+						return true;
+					}
+				}
+				return false;
+			}
+			for (Wui::DockNode& child : node.Children)
+				if (activateTab(child))
+					return true;
+			return false;
+		};
+		activateTab(m_Layout.Root);
+		if (m_ActiveWindowTag == "sequencer_panel")
+			m_ActiveWindowTag.clear();
+		SyncSequencerSceneControl(m_Editor.GetDocument().GetScene().get(), !IsReadOnlyMode());
+		SaveLayout();
+		return;
+	}
+
+	if (m_Layout.IsFloating("sequencer_panel"))
+	{
+		if (m_ActiveWindowTag == "sequencer_panel")
+			m_ActiveWindowTag.clear();
+		SyncSequencerSceneControl(m_Editor.GetDocument().GetScene().get(), !IsReadOnlyMode());
+		return;
+	}
+
+	std::string anchor;
+	Wui::DropZone dropZone = Wui::DropZone::Bottom;
+	if (const auto remembered = m_LastDockAnchors.find("sequencer_panel");
+		remembered != m_LastDockAnchors.end() && m_Layout.Contains(remembered->second))
+	{
+		anchor = remembered->second;
+	}
+	else if (m_Layout.Contains("view"))
+	{
+		anchor = "view";
+		dropZone = Wui::DropZone::Bottom;
+	}
+	else if (m_Layout.Contains("content_browser"))
+	{
+		anchor = "content_browser";
+		dropZone = Wui::DropZone::Center;
+	}
+	else
+	{
+		anchor = m_Layout.FirstPanel();
+		dropZone = Wui::DropZone::Bottom;
+	}
+
+	if (anchor.empty())
+	{
+		Wui::DockLayout fresh;
+		fresh.Root.Panels.push_back("sequencer_panel");
+		fresh.Root.Active = 0;
+		m_Layout = std::move(fresh);
+	}
+	else
+	{
+		m_Layout.AddTab("sequencer_panel", anchor, dropZone);
+		m_LastDockAnchors["sequencer_panel"] = anchor;
+	}
+
+	if (m_ActiveWindowTag == "sequencer_panel")
+		m_ActiveWindowTag.clear();
+	SyncSequencerSceneControl(m_Editor.GetDocument().GetScene().get(), !IsReadOnlyMode());
+	SaveLayout();
 }
 
 void EditorShell::OpenParticleEditor(const std::string& logicalPath)

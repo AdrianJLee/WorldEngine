@@ -131,23 +131,62 @@ namespace World::Wui
 			}
 			std::string current;
 			std::size_t index = 0;
+			std::size_t lastBreakInCurrent = std::string::npos;
+			std::size_t lastBreakInParagraph = std::string::npos;
+
 			while (index < paragraph.size())
 			{
 				const unsigned char lead = static_cast<unsigned char>(paragraph[index]);
 				std::size_t length = 1;
-				if ((lead & 0xE0u) == 0xC0u) length = 2;
-				else if ((lead & 0xF0u) == 0xE0u) length = 3;
-				else if ((lead & 0xF8u) == 0xF0u) length = 4;
+				uint32_t codepoint = lead;
+				if ((lead & 0xE0u) == 0xC0u) { length = 2; codepoint = lead & 0x1Fu; }
+				else if ((lead & 0xF0u) == 0xE0u) { length = 3; codepoint = lead & 0x0Fu; }
+				else if ((lead & 0xF8u) == 0xF0u) { length = 4; codepoint = lead & 0x07u; }
 				length = std::min(length, paragraph.size() - index);
+				for (std::size_t bi = 1; bi < length; ++bi)
+					codepoint = (codepoint << 6) | (static_cast<unsigned char>(paragraph[index + bi]) & 0x3Fu);
+
 				std::string candidate = current + std::string(paragraph.substr(index, length));
 				if (!current.empty() && MeasureTextWithHook(candidate, fontSize, family) > maxWidth)
 				{
+					if (lastBreakInCurrent != std::string::npos && lastBreakInCurrent > 0)
+					{
+						std::string lineToPush = current.substr(0, lastBreakInCurrent);
+						while (!lineToPush.empty() && (lineToPush.back() == ' ' || lineToPush.back() == '\t'))
+							lineToPush.pop_back();
+						lines.push_back(std::move(lineToPush));
+						index = lastBreakInParagraph;
+						while (index < paragraph.size() && (paragraph[index] == ' ' || paragraph[index] == '\t'))
+							++index;
+						current.clear();
+						lastBreakInCurrent = std::string::npos;
+						lastBreakInParagraph = std::string::npos;
+						continue;
+					}
 					lines.push_back(current);
 					current.clear();
+					lastBreakInCurrent = std::string::npos;
+					lastBreakInParagraph = std::string::npos;
 					continue;
 				}
 				current = std::move(candidate);
 				index += length;
+
+				if (codepoint == ' ' || codepoint == '\t')
+				{
+					lastBreakInCurrent = current.size();
+					lastBreakInParagraph = index;
+				}
+				else if (codepoint >= 0x2E80)
+				{
+					lastBreakInCurrent = current.size();
+					lastBreakInParagraph = index;
+				}
+				else if (codepoint == '-' || codepoint == '/' || codepoint == ',' || codepoint == ';')
+				{
+					lastBreakInCurrent = current.size();
+					lastBreakInParagraph = index;
+				}
 			}
 			if (keepEmptyLines || !current.empty())
 				lines.push_back(current);
@@ -169,6 +208,16 @@ namespace World::Wui
 		if (lines.empty())
 			lines.emplace_back();
 		return lines;
+	}
+
+	float MeasureWrappedTextHeight(std::string_view utf8, float fontSize, float maxWidth,
+		WuiFontFamily family, float lineSpacing)
+	{
+		const auto lines = WrapTextLines(utf8, fontSize, maxWidth, family, false);
+		if (lines.empty())
+			return 0.0f;
+		const float lineHeight = fontSize + lineSpacing;
+		return static_cast<float>(lines.size()) * lineHeight;
 	}
 
 	float MeasureTextWithHook(std::string_view utf8, float fontSize, WuiFontFamily family)

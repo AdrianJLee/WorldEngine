@@ -88,6 +88,9 @@ namespace World
 		bool m_PressSeenInWindow = false;
 		bool m_TabDragActive = false;
 		bool m_Hidden = false;
+		bool m_CornerResizing = false;
+		glm::vec2 m_CornerResizeStartMouse { 0, 0 };
+		glm::vec2 m_CornerResizeStartSize { 0, 0 };
 		Callbacks m_Callbacks;
 		Window* m_Window = nullptr;
 		PresentTarget* m_Target = nullptr;

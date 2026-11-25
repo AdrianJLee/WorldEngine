@@ -109,7 +109,7 @@ namespace World
 
 	void PluginsPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host)
 	{
-		m_PanelTitle = Wui::Tr("panel.plugins", "插件");
+		m_PanelTitle = Wui::Tr("panel.plugins", "Plugins");
 		const Wui::WuiTheme& theme = host.Theme();
 		Plugins::PluginManager* manager = m_Shell.GetPluginManager();
 		if (!manager)

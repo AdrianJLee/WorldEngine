@@ -1650,9 +1650,9 @@ namespace World
 	{
 		Wui::PanelBackground(ctx, row, theme.ContentBg, theme.Radius);
 
-		const float labelW = 86.0f;
-		Wui::Label(ctx, { row.X + theme.Pad, row.Y + 5.0f },
-			AGTr("target_model.label", "Target Model:"), theme.TextMuted, theme.FontSizeCaption);
+		const float labelW = std::clamp(row.W * 0.28f, 96.0f, 130.0f);
+		Wui::LabelWithTerm(ctx, { row.X + theme.Pad, row.Y + 5.0f },
+			AGTr("target_model.label", "Target Model:"), "", theme.TextMuted, theme.FontSizeCaption, theme, labelW - theme.Pad - 4.0f);
 
 		const float browseW = 28.0f;
 		const float inspectW = 74.0f;
@@ -2241,13 +2241,13 @@ namespace World
 		}
 		const std::string stateName = state->Name;
 
-		const float labelW = 76.0f;
+		const float labelW = std::clamp(area.W * 0.28f, 76.0f, 110.0f);
 		float y = area.Y + kRowH + 6.0f;
 		const float controlX = area.X + theme.Pad + labelW;
 		const float controlW = std::max(40.0f, area.W - theme.Pad * 2.0f - labelW);
 
 		// Name
-		Wui::Label(ctx, { area.X + theme.Pad, y + 4.0f }, AGTr("state.name", "Name"), theme.TextMuted, theme.FontSizeSmall);
+		Wui::LabelWithTerm(ctx, { area.X + theme.Pad, y + 4.0f }, AGTr("state.name", "Name"), "", theme.TextMuted, theme.FontSizeSmall, theme, labelW - 4.0f);
 		if (m_NameBufferKey != stateName)
 		{
 			m_NameBufferKey = stateName;
@@ -2448,12 +2448,15 @@ namespace World
 			const float syncLblW = 86.0f;
 			Wui::Label(ctx, { area.X + theme.Pad, y + 4.0f }, AGTr("state.sync_group", "Sync Group"), theme.TextMuted, theme.FontSizeSmall);
 			const Wui::WuiRect syncRect { area.X + theme.Pad + syncLblW, y, std::max(80.0f, area.W - theme.Pad * 2.0f - syncLblW), kRowH };
-			if (Wui::TextField(ctx, Wui::HashId("animgraph.state.sync_group"), syncRect, m_SyncGroupBuffer, theme))
+			const Wui::WuiId syncId = Wui::HashId("animgraph.state.sync_group");
+			if (Wui::TextField(ctx, syncId, syncRect, m_SyncGroupBuffer, theme))
 			{
 				AnimState updated = *state;
 				updated.SyncGroup = TrimAscii(m_SyncGroupBuffer);
 				ReplaceState(stateName, updated, false);
 			}
+			if (ctx.Focus() == syncId)
+				ctx.SetTextInputActive(true);
 			Wui::Tooltip(ctx, syncRect, AGTr("state.sync_group.tooltip", "Optional locomotion sync group name (e.g. Locomotion). States in the same group preserve normalized phase across transitions."));
 			y += kRowH + 6.0f;
 		}
@@ -2668,7 +2671,7 @@ namespace World
 
 			bool useInert = transition.UseInertialization;
 			if (Wui::Checkbox(ctx, Wui::HashId(("animgraph.transition.inertial." + std::to_string(i)).c_str()),
-				inertRect, inertW >= 80.0f ? AGTr("transitions.inertial", "Inertial") : "Inert", useInert, theme))
+				inertRect, inertW >= 80.0f ? AGTr("transitions.inertial", "Inertial") : AGTr("transitions.inertial_short", "Inert."), useInert, theme))
 			{
 				AnimState updated = copyState();
 				if (i < updated.Transitions.size())
@@ -2738,7 +2741,7 @@ namespace World
 			{
 				const float editorTop = row.Y + kTransitionBaseH + 4.0f;
 				m_ConditionFieldRect = { row.X, editorTop, row.W, std::max(0.0f, rowH - kTransitionBaseH - 4.0f) };
-				const float labelW = 76.0f;
+				const float labelW = std::clamp(row.W * 0.25f, 76.0f, 110.0f);
 				const float controlX = row.X + labelW;
 				const float controlW = std::max(80.0f, row.W - labelW);
 				float ey = editorTop;
@@ -2998,12 +3001,12 @@ namespace World
 		if (layer == nullptr)
 			return;
 
-		const float labelW = 76.0f;
+		const float labelW = std::clamp(area.W * 0.28f, 76.0f, 110.0f);
 		const float controlX = area.X + theme.Pad + labelW;
 		const float controlW = std::max(40.0f, area.W - theme.Pad * 2.0f - labelW);
 		float y = area.Y + kRowH + 6.0f;
 
-		Wui::Label(ctx, { area.X + theme.Pad, y + 4.0f }, AGTr("layer.clip", "Clip"), theme.TextMuted, theme.FontSizeSmall);
+		Wui::LabelWithTerm(ctx, { area.X + theme.Pad, y + 4.0f }, AGTr("layer.clip", "Clip"), "", theme.TextMuted, theme.FontSizeSmall, theme, labelW - 4.0f);
 		{
 			const std::vector<std::string> clips = ClipOptionsForCombo(layer->ClipName);
 			std::vector<std::string> clipLabels;
@@ -4210,48 +4213,94 @@ namespace World
 			writable->RootMotion = planar ? RootMotionMode::Planar : RootMotionMode::Full;
 		};
 
-		if (y + kRowH + 14.0f <= bottomLimit)
+		if (y + kRowH + 18.0f <= bottomLimit)
 		{
 			const bool montageOn = m_SimGraph.IsMontagePlaying() || (m_BoundEntity != entt::null && AnimGraphSystem::IsMontagePlaying(m_BoundEntity));
 			const std::string montageHdr = montageOn
-				? (std::string("MONTAGE [PLAYING: ") + m_SimGraph.GetMontageClipName() + "]")
-				: std::string("MONTAGE ONE-SHOT PREVIEW");
-			Wui::Label(ctx, { innerX, y + 1.0f }, montageHdr, montageOn ? theme.Success : theme.TextMuted, theme.FontSizeCaption);
-			y += 16.0f;
+				? AGFmt("montage.playing", "Montage · Playing ({clip})", { { "clip", m_SimGraph.GetMontageClipName() } })
+				: AGTr("montage.section", "Montage Preview");
+			Wui::Label(ctx, { innerX, y + 1.0f },
+				Wui::EllipsizeMiddleToWidth(ctx, montageHdr, innerW, theme.FontSizeSmall),
+				montageOn ? theme.Success : theme.TextMuted, theme.FontSizeSmall);
+			y += 18.0f;
 
 			const std::vector<std::string> mClips = ClipOptionsForCombo(m_MontageClipBuffer);
 			int mClipIdx = 0;
 			for (size_t ci = 0; ci < mClips.size(); ++ci)
 				if (mClips[ci] == m_MontageClipBuffer) { mClipIdx = static_cast<int>(ci); break; }
-			const bool twoRows = (y + kRowH * 2.0f + 6.0f <= bottomLimit);
+
+			const std::string addLbl = AGTr("montage.additive", "Additive");
+			const std::string playLbl = AGTr("montage.play", "Play");
+			const std::string stopLbl = AGTr("montage.stop", "Stop");
+			const float addChkW = std::clamp(ctx.MeasureTextWidth(addLbl, theme.FontSizeBody) + 32.0f, 64.0f, 108.0f);
+			const float playMinW = std::max(56.0f, ctx.MeasureTextWidth(playLbl, theme.FontSizeBody) + 22.0f);
+			const float stopMinW = std::max(56.0f, ctx.MeasureTextWidth(stopLbl, theme.FontSizeBody) + 22.0f);
+
+			const bool twoRows = (y + kRowH * 2.0f + 8.0f <= bottomLimit);
+			const bool threeRows = (y + kRowH * 3.0f + 12.0f <= bottomLimit);
 			Wui::WuiRect clipRect, addRect, playRect, stopRect;
 			if (twoRows)
 			{
-				const float addChkW = 68.0f;
-				const float clipW = std::max(72.0f, innerW - addChkW - theme.PadSmall);
-				clipRect = { innerX, y, clipW, kRowH };
-				addRect = { innerX + clipW + theme.PadSmall, y, addChkW, kRowH };
+				clipRect = { innerX, y, innerW, kRowH };
 				y += kRowH + 4.0f;
-				const float halfW = std::max(48.0f, (innerW - theme.PadSmall) * 0.5f);
-				playRect = { innerX, y, halfW, kRowH };
-				stopRect = { innerX + halfW + theme.PadSmall, y, halfW, kRowH };
-				y += kRowH + 4.0f;
+				if (threeRows)
+				{
+					const std::string inLbl = AGTr("montage.blend_in", "In");
+					const std::string outLbl = AGTr("montage.blend_out", "Out");
+					const float inLblW = ctx.MeasureTextWidth(inLbl, theme.FontSizeCaption) + 4.0f;
+					const float outLblW = ctx.MeasureTextWidth(outLbl, theme.FontSizeCaption) + 4.0f;
+					const float dragW = std::max(44.0f, (innerW - addChkW - inLblW - outLblW - theme.PadSmall * 4.0f) * 0.5f);
+					float mx = innerX;
+					addRect = { mx, y, addChkW, kRowH };
+					mx += addChkW + theme.PadSmall;
+					Wui::Label(ctx, { mx, y + 4.0f }, inLbl, theme.TextMuted, theme.FontSizeCaption);
+					mx += inLblW;
+					const Wui::WuiRect inRect { mx, y, dragW, kRowH };
+					Wui::DragFloat(ctx, Wui::HashId("animgraph.montage.blend_in"), inRect, m_MontageBlendIn, 0.01f, 0.0f, 2.0f, theme);
+					Wui::Tooltip(ctx, inRect, AGTr("montage.blend_in.tooltip", "Montage blend-in duration in seconds (default 0.12 s)."));
+					mx += dragW + theme.PadSmall;
+					Wui::Label(ctx, { mx, y + 4.0f }, outLbl, theme.TextMuted, theme.FontSizeCaption);
+					mx += outLblW;
+					const Wui::WuiRect outRect { mx, y, dragW, kRowH };
+					Wui::DragFloat(ctx, Wui::HashId("animgraph.montage.blend_out"), outRect, m_MontageBlendOut, 0.01f, 0.0f, 2.0f, theme);
+					Wui::Tooltip(ctx, outRect, AGTr("montage.blend_out.tooltip", "Montage blend-out duration in seconds (default 0.18 s)."));
+					y += kRowH + 4.0f;
+
+					const float halfW = std::max(48.0f, (innerW - theme.PadSmall) * 0.5f);
+					playRect = { innerX, y, halfW, kRowH };
+					stopRect = { innerX + halfW + theme.PadSmall, y, halfW, kRowH };
+					y += kRowH + 4.0f;
+				}
+				else
+				{
+					addRect = { innerX, y, addChkW, kRowH };
+					const float remW = std::max(96.0f, innerW - addChkW - theme.PadSmall * 2.0f);
+					const float halfW = std::max(44.0f, (remW - theme.PadSmall) * 0.5f);
+					playRect = { innerX + addChkW + theme.PadSmall, y, halfW, kRowH };
+					stopRect = { playRect.X + halfW + theme.PadSmall, y, halfW, kRowH };
+					y += kRowH + 4.0f;
+				}
 			}
 			else
 			{
-				const float addChkW = 48.0f, playW = 52.0f, stopW = 48.0f;
-				const float clipW = std::max(60.0f, innerW - addChkW - playW - stopW - theme.PadSmall * 3.0f);
+				const float clipW = std::max(60.0f, innerW - addChkW - playMinW - stopMinW - theme.PadSmall * 3.0f);
 				clipRect = { innerX, y, clipW, kRowH };
 				addRect = { clipRect.X + clipW + theme.PadSmall, y, addChkW, kRowH };
-				playRect = { addRect.X + addChkW + theme.PadSmall, y, playW, kRowH };
-				stopRect = { playRect.X + playW + theme.PadSmall, y, stopW, kRowH };
+				playRect = { addRect.X + addChkW + theme.PadSmall, y, playMinW, kRowH };
+				stopRect = { playRect.X + playMinW + theme.PadSmall, y, stopMinW, kRowH };
 				y += kRowH + 4.0f;
 			}
+
 			if (Wui::SearchableCombo(ctx, Wui::HashId("animgraph.montage.clip"), clipRect, "", mClips, mClipIdx, theme, "", true))
 				m_MontageClipBuffer = mClips[static_cast<size_t>(mClipIdx)];
-			Wui::Checkbox(ctx, Wui::HashId("animgraph.montage.additive"), addRect, "Add", m_MontageAdditive, theme);
-			Wui::Tooltip(ctx, addRect, "Play montage as an additive delta overlay.");
-			if (Wui::Button(ctx, Wui::HashId("animgraph.montage.play"), playRect, twoRows ? "Play Montage" : "Play", theme))
+			Wui::Tooltip(ctx, clipRect, AGTr("montage.clip.tooltip", "One-shot animation clip to overlay on top of the active state machine."));
+
+			Wui::Checkbox(ctx, Wui::HashId("animgraph.montage.additive"), addRect, addLbl, m_MontageAdditive, theme);
+			Wui::Tooltip(ctx, addRect, AGTr("montage.additive.tooltip", "Play montage as an additive delta relative to its frame-0 reference pose (default: on)."));
+
+			if (Wui::ButtonEx(ctx, Wui::HashId("animgraph.montage.play"), playRect,
+				threeRows ? AGTr("montage.play_full", "Play Montage") : playLbl, theme, true, !montageOn,
+				AGTr("montage.play.tooltip", "Trigger a one-shot AnimMontage overlay (BlendIn -> Hold -> BlendOut) on preview and bound entity.")))
 			{
 				EnsureSimulationGraph();
 				AnimMontageRequest req;
@@ -4263,10 +4312,13 @@ namespace World
 				m_SimGraph.PlayMontage(req);
 				if (m_BoundScene && m_BoundEntity != entt::null)
 					AnimGraphSystem::PlayMontage(*m_BoundScene, m_BoundEntity, req);
-				SetStatus("Triggered montage: " + req.ClipName, false);
+				SetStatus(AGFmt("status.montage_triggered", "Triggered montage: {clip}", { { "clip", req.ClipName } }), false);
 			}
-			Wui::Tooltip(ctx, playRect, "Trigger a one-shot AnimMontage overlay (BlendIn -> Hold -> BlendOut) on preview & bound entity.");
-			if (Wui::Button(ctx, Wui::HashId("animgraph.montage.stop"), stopRect, twoRows ? "Stop Montage" : "Stop", theme))
+
+			if (Wui::ButtonEx(ctx, Wui::HashId("animgraph.montage.stop"), stopRect,
+				threeRows ? AGTr("montage.stop_full", "Stop Montage") : stopLbl, theme, montageOn, false,
+				montageOn ? AGTr("montage.stop.tooltip", "Fade out the active AnimMontage over BlendOut duration.")
+					: AGTr("montage.stop.disabled", "No montage is currently playing.")))
 			{
 				m_SimGraph.StopMontage(m_MontageBlendOut);
 				if (m_BoundScene && m_BoundEntity != entt::null)

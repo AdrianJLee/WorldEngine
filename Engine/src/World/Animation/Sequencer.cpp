@@ -15,6 +15,7 @@
 #include <fstream>
 #include <sstream>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace World
 {
@@ -32,10 +33,28 @@ namespace World
 			return entt::null;
 		}
 
+		struct EvalCacheEntry
+		{
+			PathId AssetPathId {};
+			float LastEvaluatedTime = -1.0f;
+		};
+
 		std::unordered_map<std::string, SequenceAssetData>& SeqCache()
 		{
 			static std::unordered_map<std::string, SequenceAssetData> cache;
 			return cache;
+		}
+
+		std::unordered_set<const Scene*>& EditorControlledScenes()
+		{
+			static std::unordered_set<const Scene*> controlled;
+			return controlled;
+		}
+
+		std::unordered_map<const Scene*, std::unordered_map<uint32_t, EvalCacheEntry>>& LastEvalCache()
+		{
+			static std::unordered_map<const Scene*, std::unordered_map<uint32_t, EvalCacheEntry>> evalCache;
+			return evalCache;
 		}
 
 		const SequenceAssetData* LoadCachedSequence(const std::string& logicalPath)
@@ -453,17 +472,43 @@ namespace World
 		}
 	}
 
+	void SequencerSystem::SetEditorControlScene(const Scene* scene, bool active)
+	{
+		if (!scene)
+			return;
+		if (active)
+			EditorControlledScenes().insert(scene);
+		else
+		{
+			EditorControlledScenes().erase(scene);
+			LastEvalCache().erase(scene);
+		}
+	}
+
+	bool SequencerSystem::IsEditorControlActive(const Scene* scene)
+	{
+		if (!scene)
+			return false;
+		return EditorControlledScenes().count(scene) > 0;
+	}
+
 	void SequencerSystem::Update(Scene& scene, float deltaSeconds)
 	{
+		if (!scene.IsActive() && IsEditorControlActive(&scene))
+			return;
+
 		if (!std::isfinite(deltaSeconds) || deltaSeconds < 0.0f)
 			deltaSeconds = 0.0f;
 		const entt::registry& registry = static_cast<const Scene&>(scene).GetRegistry();
-		for (const entt::entity e : registry.view<SequencerComponent>())
+		auto& sceneEvalCache = LastEvalCache()[&scene];
+		for (const entt::entity entityHandle : registry.view<SequencerComponent>())
 		{
-			auto& seqComp = const_cast<SequencerComponent&>(registry.get<SequencerComponent>(e));
+			const uint32_t entityKey = static_cast<uint32_t>(entityHandle);
+			auto& seqComp = const_cast<SequencerComponent&>(registry.get<SequencerComponent>(entityHandle));
 			if (!seqComp.SequenceAsset.HasPath())
 			{
 				seqComp.Loaded = 0;
+				sceneEvalCache.erase(entityKey);
 				continue;
 			}
 			const std::string path = StringPool::Get().PathOf(seqComp.SequenceAsset.Path);
@@ -471,6 +516,7 @@ namespace World
 			if (!seq)
 			{
 				seqComp.Loaded = 0;
+				sceneEvalCache.erase(entityKey);
 				continue;
 			}
 			seqComp.Loaded = 1;
@@ -478,7 +524,8 @@ namespace World
 			seqComp.ActiveTrackCount = seq->TotalTrackCount();
 
 			const float prevTime = seqComp.CurrentTime;
-			if (seqComp.Playing != 0 && deltaSeconds > 0.0f)
+			const bool isPlaying = (seqComp.Playing != 0);
+			if (isPlaying && deltaSeconds > 0.0f)
 			{
 				float next = seqComp.CurrentTime + deltaSeconds * std::max(0.0f, seqComp.PlaybackSpeed);
 				if (seq->Duration > 1e-4f && next >= seq->Duration)
@@ -493,12 +540,22 @@ namespace World
 				}
 				seqComp.CurrentTime = next;
 			}
-			EvaluateAtTime(scene, *seq, prevTime, seqComp.CurrentTime, seqComp.Playing != 0);
+
+			const auto prevIt = sceneEvalCache.find(entityKey);
+			const bool stateChanged = (prevIt == sceneEvalCache.end())
+				|| (prevIt->second.AssetPathId != seqComp.SequenceAsset.Path)
+				|| (std::fabs(prevIt->second.LastEvaluatedTime - seqComp.CurrentTime) > 1e-5f);
+			if (!isPlaying && !stateChanged)
+				continue;
+
+			EvaluateAtTime(scene, *seq, prevTime, seqComp.CurrentTime, isPlaying);
+			sceneEvalCache[entityKey] = { seqComp.SequenceAsset.Path, seqComp.CurrentTime };
 		}
 	}
 
 	void SequencerSystem::ClearCache()
 	{
 		SeqCache().clear();
+		LastEvalCache().clear();
 	}
 }

@@ -1432,23 +1432,28 @@ namespace World::Wui
 				: nullptr);
 		if (!window)
 			return;
-		if (!m_UseLocalInput && Application::HasInstance())
+		if (cursor == WuiCursor::Arrow && glfwGetWindowAttrib(window, GLFW_MAXIMIZED) == GLFW_FALSE)
 		{
-			const int border = Application::Get().GetWindow().ResizeBorderPixels();
+			int border = 8;
+			if (Application::HasInstance())
+				border = Application::Get().GetWindow().ResizeBorderPixels();
 			if (border > 0)
 			{
 				double mouseX = 0.0, mouseY = 0.0;
 				int windowWidth = 0, windowHeight = 0;
 				glfwGetCursorPos(window, &mouseX, &mouseY);
 				glfwGetWindowSize(window, &windowWidth, &windowHeight);
-				const bool left = mouseX < border;
-				const bool right = mouseX >= windowWidth - border;
-				const bool top = mouseY < border;
-				const bool bottom = mouseY >= windowHeight - border;
-				if ((left && top) || (right && bottom)) cursor = WuiCursor::ResizeNWSE;
-				else if ((right && top) || (left && bottom)) cursor = WuiCursor::ResizeNESW;
-				else if (left || right) cursor = WuiCursor::ResizeEW;
-				else if (top || bottom) cursor = WuiCursor::ResizeNS;
+				if (!(mouseX >= windowWidth - 102 && mouseY < 24))
+				{
+					const bool left = mouseX < border;
+					const bool right = mouseX >= windowWidth - border;
+					const bool top = mouseY < border;
+					const bool bottom = mouseY >= windowHeight - border;
+					if ((left && top) || (right && bottom)) cursor = WuiCursor::ResizeNWSE;
+					else if ((right && top) || (left && bottom)) cursor = WuiCursor::ResizeNESW;
+					else if (left || right) cursor = WuiCursor::ResizeEW;
+					else if (top || bottom) cursor = WuiCursor::ResizeNS;
+				}
 			}
 		}
 		int index = 0;

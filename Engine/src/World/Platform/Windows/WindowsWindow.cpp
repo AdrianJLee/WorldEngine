@@ -162,6 +162,8 @@ namespace World
 				Platform::WindowsRawInput::RegisterDevice(hwnd);
 			Platform::WindowsIme::SetImeEnabled(hwnd, false);
 #endif
+			if (m_Frameless)
+				EnsureFramelessResizableStyle();
 		}
 		if (m_HasGLContext)
 		{
@@ -749,10 +751,18 @@ namespace World
 
 	LRESULT WindowsWindow::HitTestNc(LPARAM lParam)
 	{
+		const HWND hwnd = glfwGetWin32Window(m_Window);
+		if (!hwnd || IsZoomed(hwnd))
+			return HTCLIENT;
+
 		const int x = static_cast<int>(static_cast<short>(LOWORD(lParam)));
 		const int y = static_cast<int>(static_cast<short>(HIWORD(lParam)));
 		RECT rect {};
-		GetWindowRect(glfwGetWin32Window(m_Window), &rect);
+		GetWindowRect(hwnd, &rect);
+
+		if (x >= rect.right - 102 && y < rect.top + 24)
+			return HTCLIENT;
+
 		const int border = ResizeBorderPixels();
 		const bool left = x < rect.left + border;
 		const bool right = x >= rect.right - border;

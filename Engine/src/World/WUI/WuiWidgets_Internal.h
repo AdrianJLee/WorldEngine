@@ -8,7 +8,9 @@
 #include <cmath>
 #include <cstdlib>
 #include <string>
+#include <string_view>
 #include <utility>
+#include <vector>
 
 namespace World::Wui
 {
@@ -60,6 +62,12 @@ void Label(WuiContext& ctx, const glm::vec2& pos, const std::string& text, const
 void LabelWithTerm(WuiContext& ctx, const glm::vec2& pos, const std::string& text, const std::string& term, const WuiColor& color, float fontSize, const WuiTheme& theme);
 
 void LabelWithTerm(WuiContext& ctx, const glm::vec2& pos, const std::string& text, const std::string& term, const WuiColor& color, float fontSize, const WuiTheme& theme, float width);
+
+float LabelWrapped(WuiContext& ctx, const glm::vec2& pos, const std::string& text, float maxWidth,
+	const WuiColor& color, float fontSize, const WuiTheme& theme, float lineSpacing,
+	WuiFontFamily family);
+float MeasureWrappedTextHeight(const std::string& text, float maxWidth, float fontSize,
+	float lineSpacing, WuiFontFamily family);
 
 
 	namespace WuiWidgetsDetail
@@ -157,6 +165,7 @@ void SliderFloat(WuiContext& ctx, WuiId id, const WuiRect& rect, float& value, f
 			int SelStart = -1;
 			int SelEnd = -1;
 			int DragAnchor = -1;
+			float ScrollX = 0.0f;
 			bool MouseSelecting = false;
 			bool WasFocused = false;
 		};
@@ -171,14 +180,30 @@ void SliderFloat(WuiContext& ctx, WuiId id, const WuiRect& rect, float& value, f
 			int Cursor = -1;
 			int SelStart = -1;
 			int SelEnd = -1;
+			int DragAnchor = -1;
+			float ScrollX = 0.0f;
+			bool MouseSelecting = false;
 			bool PressOnValue = false;
 			int ErrorFrames = 0;
 		};
-int Utf8Count(const std::string& text);
+int Utf8Count(std::string_view text);
 
-size_t Utf8Offset(const std::string& text, int cursor);
+size_t Utf8Offset(std::string_view text, int cursor);
 
-int CursorAtX(const std::string& text, float x, float fontSize);
+int CursorAtX(const WuiContext& ctx, std::string_view text, float localX, float fontSize,
+	WuiFontFamily family = WuiFontFamily::Ui);
+
+std::pair<int, int> WordRangeAtCursor(std::string_view text, int cursor);
+
+float ComputeTextBoxOriginX(const WuiContext& ctx, std::string_view text, float areaX, float areaWidth,
+	float fontSize, float scrollX, bool rightAlign);
+
+void HandleTextBoxMouse(WuiContext& ctx, const WuiRect& hitRect, float textOriginX, float fontSize,
+	bool selectAllOnDoubleClick, std::string_view buffer, int& cursor, int& selStart, int& selEnd,
+	int& dragAnchor, bool& mouseSelecting, bool allowShiftExtend);
+
+float UpdateTextBoxScrollX(const WuiContext& ctx, std::string_view buffer, float areaWidth, float fontSize,
+	float prevScrollX, int cursor, bool focused, bool rightAlign);
 
 void InsertUtf8At(std::string& text, size_t offset, uint32_t codepoint);
 
@@ -202,7 +227,9 @@ void BeginNumericEdit(WuiContext& ctx, WuiNumericState& state, WuiId id, const s
 
 void EndNumericEdit(WuiNumericState& state);
 
-void PushNumericTextCommand(WuiContext& ctx, const WuiRect& textRect, const std::string& text, const WuiTheme& theme, const WuiNumericState& state, bool editing, bool rightAlign, const WuiColor& color);
+void PushNumericTextCommand(WuiContext& ctx, const WuiRect& outerRect, const WuiRect& textArea,
+	const std::string& text, const WuiTheme& theme, int cursor, int selStart, int selEnd,
+	float scrollX, bool editing, bool rightAlign, const WuiColor& color);
 
 	}
 bool DragFloat(WuiContext& ctx, WuiId id, const WuiRect& rect, float& value, float speed, float min, float max, const WuiTheme& theme);
@@ -418,6 +445,9 @@ bool Splitter(WuiContext& ctx, WuiId id, const WuiRect& rect, bool vertical, flo
 			int Cursor = -1;
 			int SelStart = -1;
 			int SelEnd = -1;
+			int DragAnchor = -1;
+			float ScrollX = 0.0f;
+			bool MouseSelecting = false;
 		};
 
 		constexpr float kVecAxisLabelWidth = 12.0f;

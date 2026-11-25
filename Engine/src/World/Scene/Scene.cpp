@@ -874,6 +874,7 @@ namespace World
 			Report("Scene destruction must run on its owner thread");
 			std::terminate();
 		}
+		SequencerSystem::SetEditorControlScene(this, false);
 		StopScene();
 		ReleaseSceneSlot(m_SceneSlot, this);
 		UnregisterLiveScene(&m_Registry);

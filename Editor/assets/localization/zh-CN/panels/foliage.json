@@ -98,5 +98,22 @@
   "panel.foliage.settings.recv_shadow": "接收场景阴影:",
   "panel.foliage.stat.hand": "手绘实例",
   "panel.foliage.stat.total": "总计",
-  "panel.foliage.stat.chunks": "区块数"
+  "panel.foliage.stat.chunks": "区块数",
+  "panel.foliage.preset.grass": "野生草丛",
+  "panel.foliage.preset.flowers": "野花丛",
+  "panel.foliage.preset.shrub": "灌木矮树",
+  "panel.foliage.preset.rocks": "散落碎石",
+  "panel.foliage.preset.new_plant": "新植物",
+  "panel.foliage.status.init": "植被图谱已就绪，已载入 4 种自然生态植被。",
+  "panel.foliage.status.read_only": "运行模式下植被资产为只读状态。",
+  "panel.foliage.status.mixed": "已启用多品类混合散布模式。",
+  "panel.foliage.status.single": "已切换为单一种类散布模式。",
+  "panel.foliage.status.cleared_all": "已清空场景中的所有植被实例。",
+  "panel.foliage.status.cleared_species": "已清空所选种类的全部实例。",
+  "panel.foliage.status.radial_triggered": "已触发局域径向冲击波（半径 18m，强度 4.5）。",
+  "panel.foliage.status.vortex_triggered": "已触发局域旋涡风场（半径 15m，强度 3.8）。",
+  "panel.foliage.status.winds_cleared": "已清空所有测试风源。",
+  "panel.foliage.status.interact_radial": "已触发物理交互冲击波 (FoliageInteractionSystem)。",
+  "panel.foliage.status.interact_vortex": "已触发物理交互旋涡 (FoliageInteractionSystem)。",
+  "panel.foliage.status.interact_cleared": "已清空所有交互测试风场。"
 }

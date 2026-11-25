@@ -622,13 +622,21 @@ namespace World::Editor
 				break;
 
 			case AssetCategory::UI:
-
 				label = "UI";
-
-				col = { 0.85f, 0.35f, 0.70f, 1.0f };
-
+				col = theme.Accent;
 				break;
-
+			case AssetCategory::VFX:
+				label = "VFX";
+				col = theme.Warning;
+				break;
+			case AssetCategory::Sequence:
+				label = "SEQ";
+				col = theme.Accent;
+				break;
+			case AssetCategory::MotionMatching:
+				label = "MM";
+				col = theme.Info;
+				break;
 			default:
 
 				break;

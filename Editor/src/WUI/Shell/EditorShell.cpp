@@ -283,6 +283,11 @@ m_PanelRegistry.emplace("foliage_editor", std::make_unique<FoliagePanel>());
 
 
 EditorShell::~EditorShell(){
+		if (m_LastSequencerControlScene != nullptr)
+		{
+			SequencerSystem::SetEditorControlScene(m_LastSequencerControlScene, false);
+			m_LastSequencerControlScene = nullptr;
+		}
 		if (m_McpSetupJob.Active && m_McpSetupJob.Process != 0)
 		{
 			// Leave the short-lived setup process running so a configuration write is never truncated.
@@ -1229,6 +1234,38 @@ PCGEditorPanel* EditorShell::GetPcgEditorPanel() {
 	return nullptr;
 }
 
+SequencerPanel* EditorShell::GetSequencerPanel() {
+	auto it = m_PanelRegistry.find("sequencer_panel");
+	if (it != m_PanelRegistry.end())
+		return dynamic_cast<SequencerPanel*>(it->second.get());
+	return nullptr;
+}
+
+bool EditorShell::IsSequencerPanelOpen() const {
+	if (m_Layout.Contains("sequencer_panel"))
+		return true;
+	if (m_Layout.IsFloating("sequencer_panel"))
+		return true;
+	if (const FloatWindowHost* floatHost = FindFloatHost("sequencer_panel"))
+		return !floatHost->IsHidden();
+	return false;
+}
+
+void EditorShell::SyncSequencerSceneControl(const Scene* scene, bool isEditMode) {
+	if (m_LastSequencerControlScene != nullptr && m_LastSequencerControlScene != scene)
+	{
+		SequencerSystem::SetEditorControlScene(m_LastSequencerControlScene, false);
+		m_LastSequencerControlScene = nullptr;
+	}
+	if (!scene)
+		return;
+	SequencerPanel* seqPanel = GetSequencerPanel();
+	const bool shouldControl = isEditMode && !scene->IsActive()
+		&& IsSequencerPanelOpen() && seqPanel != nullptr && seqPanel->ShouldControlEditScene();
+	SequencerSystem::SetEditorControlScene(scene, shouldControl);
+	m_LastSequencerControlScene = shouldControl ? scene : nullptr;
+}
+
 
 const std::vector<Level::DataLayerDefinition>& EditorShell::GetLevelDataLayers() const{
 		return m_Editor.GetDocument().GetDataLayers();
@@ -1325,7 +1362,7 @@ std::string EditorShell::PanelTitle(const std::string& id) const{
 			{ "plugins",         { "panel.plugins.title", "Plugins" } },
 			{ "texture_settings", { "panel.texture_settings", "Texture Settings" } },
 			{ "physics_material_editor", { "panel.physics_material_editor", "Physics Material Editor" } },
-			{ "sequencer_panel", { "panel.sequencer", "Sequencer 时序动画编辑器" } },
+			{ "sequencer_panel", { "panel.sequencer", "Sequencer" } },
 			{ "sound_event_editor", { "panel.sound_event_editor", "Sound Event Editor" } },
 			{ "curve_editor",    { "panel.curve_editor", "Curve Editor" } },
 			{ "animgraph",       { "panel.animgraph", "Animation Graph" } },

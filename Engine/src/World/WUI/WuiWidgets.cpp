@@ -168,6 +168,18 @@ void LabelWithTerm(WuiContext& ctx, const glm::vec2& pos, const std::string& tex
 			return;
 		}
 
+		if (limited)
+		{
+			const WuiRect labelHoverRect { pos.x, pos.y - 2.0f, width, fontSize + 4.0f };
+			if (ctx.IsHovered(labelHoverRect))
+			{
+				std::string tip = text;
+				if (hasTerm)
+					tip += " (" + term + ")";
+				ctx.SetTooltip(tip);
+			}
+		}
+
 		if (textWidth <= width)
 		{
 			Label(ctx, pos, text, color, fontSize);
@@ -190,6 +202,30 @@ void LabelWithTerm(WuiContext& ctx, const glm::vec2& pos, const std::string& tex
 		if (!shownText.empty())
 			Label(ctx, pos, shownText, color, fontSize);
 	}
+
+float LabelWrapped(WuiContext& ctx, const glm::vec2& pos, const std::string& text, float maxWidth,
+	const WuiColor& color, float fontSize, const WuiTheme& theme, float lineSpacing,
+	WuiFontFamily family)
+{
+	(void)theme;
+	const auto lines = Wui::WrapTextLines(text, fontSize, maxWidth, family, false);
+	if (lines.empty())
+		return 0.0f;
+	const float lineHeight = fontSize + lineSpacing;
+	float curY = pos.y;
+	for (const auto& line : lines)
+	{
+		Label(ctx, { pos.x, curY }, line, color, fontSize);
+		curY += lineHeight;
+	}
+	return static_cast<float>(lines.size()) * lineHeight;
+}
+
+float MeasureWrappedTextHeight(const std::string& text, float maxWidth, float fontSize,
+	float lineSpacing, WuiFontFamily family)
+{
+	return Wui::MeasureWrappedTextHeight(text, fontSize, maxWidth, family, lineSpacing);
+}
 
 namespace WuiWidgetsDetail
 {
@@ -264,6 +300,14 @@ bool IntNumberFieldCore(WuiContext& ctx, WuiId id, const WuiRect& rect, int64_t&
 
 			if (state.Editing)
 			{
+				const float fullWidthBefore = ctx.MeasureTextWidth(state.Buffer, fontSize);
+				const float prevScrollX = (fullWidthBefore <= textRect.W)
+					? 0.0f
+					: std::clamp(state.ScrollX, 0.0f, std::max(0.0f, fullWidthBefore - textRect.W));
+				const float prevOriginX = ComputeTextBoxOriginX(ctx, state.Buffer, textRect.X, textRect.W,
+					fontSize, prevScrollX, true);
+				HandleTextBoxMouse(ctx, fieldRect, prevOriginX, fontSize, true, state.Buffer,
+					state.Cursor, state.SelStart, state.SelEnd, state.DragAnchor, state.MouseSelecting, true);
 				bool submitted = false, cancelled = false;
 				if (EditUpdate(ctx, state.Buffer, state.Cursor, state.SelStart, state.SelEnd, submitted, cancelled))
 				{
@@ -296,6 +340,9 @@ bool IntNumberFieldCore(WuiContext& ctx, WuiId id, const WuiRect& rect, int64_t&
 						state.ErrorFrames = 90;
 					EndNumericEdit(state);
 				}
+				if (state.Editing)
+					state.ScrollX = UpdateTextBoxScrollX(ctx, state.Buffer, textRect.W, fontSize,
+						prevScrollX, state.Cursor, true, true);
 				if (ctx.IsHovered(fieldRect))
 					ctx.SetCursor(WuiCursor::IBeam);
 			}
@@ -337,8 +384,9 @@ bool IntNumberFieldCore(WuiContext& ctx, WuiId id, const WuiRect& rect, int64_t&
 			ctx.Commands().push_back({ WuiDrawKind::RectOutline, fieldRect,
 				error ? theme.Danger : ((state.Editing || focused) ? theme.Accent : theme.Border),
 				3.0f, state.Editing ? 1.5f : 1.0f });
-			PushNumericTextCommand(ctx, textRect, state.Editing ? state.Buffer : std::to_string(value),
-				theme, state, state.Editing, true, error ? theme.Danger : theme.Text);
+			PushNumericTextCommand(ctx, fieldRect, textRect, state.Editing ? state.Buffer : std::to_string(value),
+				theme, state.Cursor, state.SelStart, state.SelEnd, state.ScrollX, state.Editing, true,
+				error ? theme.Danger : theme.Text);
 			if (!unit.empty())
 			{
 				ctx.Commands().push_back({ WuiDrawKind::Text,
@@ -1039,9 +1087,29 @@ bool VecFieldCore(WuiContext& ctx, WuiId id, const WuiRect& rect, float* value, 
 
 		const float modifier = ctx.Input().Shift ? 0.1f : (ctx.Input().Ctrl ? 10.0f : 1.0f);
 		const bool activeHovered = ctx.IsHovered(slotRect(state.Axis));
+		const WuiRect activeField = fieldRect(slotRect(state.Axis));
+		const WuiRect activeTextArea { activeField.X + 5.0f, activeField.Y,
+			std::max(1.0f, activeField.W - 10.0f), activeField.H };
+		const auto stopVecEdit = [&]()
+		{
+			state.Editing = false;
+			state.Cursor = -1;
+			state.SelStart = -1;
+			state.SelEnd = -1;
+			state.DragAnchor = -1;
+			state.ScrollX = 0.0f;
+			state.MouseSelecting = false;
+		};
 		if (state.Editing)
 		{
 			ctx.SetTextInputActive(true, /*releaseOnTab=*/true);
+			constexpr float kVecFontSize = 14.0f;
+			const float fullWidthBefore = ctx.MeasureTextWidth(state.Buffer, kVecFontSize);
+			const float prevScrollX = std::clamp(state.ScrollX, 0.0f, std::max(0.0f, fullWidthBefore - activeTextArea.W));
+			const float prevOriginX = ComputeTextBoxOriginX(ctx, state.Buffer, activeTextArea.X, activeTextArea.W,
+				kVecFontSize, prevScrollX, false);
+			HandleTextBoxMouse(ctx, activeField, prevOriginX, kVecFontSize, true, state.Buffer,
+				state.Cursor, state.SelStart, state.SelEnd, state.DragAnchor, state.MouseSelecting, true);
 			bool submitted = false, cancelled = false;
 			if (EditUpdate(ctx, state.Buffer, state.Cursor, state.SelStart, state.SelEnd, submitted, cancelled))
 			{
@@ -1059,10 +1127,7 @@ bool VecFieldCore(WuiContext& ctx, WuiId id, const WuiRect& rect, float* value, 
 						}
 					}
 				}
-				state.Editing = false;
-				state.Cursor = -1;
-				state.SelStart = -1;
-				state.SelEnd = -1;
+				stopVecEdit();
 			}
 			else if (ctx.Input().MouseClicked[0] && !activeHovered)
 			{
@@ -1077,11 +1142,11 @@ bool VecFieldCore(WuiContext& ctx, WuiId id, const WuiRect& rect, float* value, 
 						changed = true;
 					}
 				}
-				state.Editing = false;
-				state.Cursor = -1;
-				state.SelStart = -1;
-				state.SelEnd = -1;
+				stopVecEdit();
 			}
+			if (state.Editing)
+				state.ScrollX = UpdateTextBoxScrollX(ctx, state.Buffer, activeTextArea.W, kVecFontSize,
+					prevScrollX, state.Cursor, true, false);
 		}
 		else
 		{
@@ -1120,10 +1185,13 @@ bool VecFieldCore(WuiContext& ctx, WuiId id, const WuiRect& rect, float* value, 
 					if (!state.Dragging)
 					{
 						state.Editing = true;
-					state.Buffer = VecAxisText(value[state.Axis]);
+						state.Buffer = VecAxisText(value[state.Axis]);
 						state.Cursor = -1;
 						state.SelStart = 0;
 						state.SelEnd = Utf8Count(state.Buffer);
+						state.DragAnchor = -1;
+						state.ScrollX = 0.0f;
+						state.MouseSelecting = false;
 						ctx.SetFocus(id);
 						ctx.SetTextInputActive(true);
 					}
@@ -1149,11 +1217,11 @@ bool VecFieldCore(WuiContext& ctx, WuiId id, const WuiRect& rect, float* value, 
 			}
 		}
 
-		const float textSize = theme.FontSizeBody;
 		for (int axis = 0; axis < count; ++axis)
 		{
 			const WuiRect slot = slotRect(axis);
 			const WuiRect field = fieldRect(slot);
+			const WuiRect axisTextArea { field.X + 5.0f, field.Y, std::max(1.0f, field.W - 10.0f), field.H };
 			const bool axisCurrent = state.Axis == axis;
 			const bool axisDragging = state.Dragging && axisCurrent;
 			const bool axisEditing = state.Editing && axisCurrent;
@@ -1171,17 +1239,9 @@ bool VecFieldCore(WuiContext& ctx, WuiId id, const WuiRect& rect, float* value, 
 			ctx.Commands().push_back({ WuiDrawKind::RectOutline, field,
 				(axisEditing || hovered || axisDragging) ? theme.Accent : theme.Border, theme.Radius, 1.0f });
 			const std::string text = axisEditing ? state.Buffer : VecAxisText(value[axis]);
-			WuiDrawCommand command { WuiDrawKind::Text,
-				{ field.X + 5.0f, field.Y + (field.H - textSize) * 0.5f, 0, 0 },
-				axisDragging ? theme.Accent : theme.Text, 0, 1.0f, text, textSize, false };
-			if (axisEditing && state.SelStart >= 0 && state.SelEnd > state.SelStart)
-			{
-				command.TextSelStart = static_cast<int>(Utf8Offset(state.Buffer, state.SelStart));
-				command.TextSelEnd = static_cast<int>(Utf8Offset(state.Buffer, state.SelEnd));
-			}
-			else if (axisEditing)
-				command.TextCursorByte = static_cast<int>(Utf8Offset(state.Buffer, state.Cursor));
-			ctx.Commands().push_back(std::move(command));
+			PushNumericTextCommand(ctx, field, axisTextArea, text, theme,
+				state.Cursor, state.SelStart, state.SelEnd, state.ScrollX,
+				axisEditing, false, axisDragging ? theme.Accent : theme.Text);
 		}
 		DrawFocusRing(ctx, rect, id, theme);
 		return changed;

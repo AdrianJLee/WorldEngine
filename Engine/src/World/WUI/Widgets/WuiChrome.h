@@ -90,10 +90,11 @@ namespace World::Wui
 		int DragStart = -1;
 		int Hovered = -1;
 		bool BarHovered = false;
+		int OverflowCount = 0;
 	};
 
 	WLD_API DockTabBarResult DockTabBar(WuiContext& ctx, const WuiRect& area, const std::vector<DockTab>& tabs,
-		const WuiTheme& theme, float tabHeight = 24.0f, float maxTabWidth = 150.0f);
+		const WuiTheme& theme, float tabHeight = 24.0f, float maxTabWidth = 150.0f, float minTabWidth = 68.0f);
 
 	struct SplitterResult
 	{
@@ -110,6 +111,10 @@ namespace World::Wui
 	WLD_API bool ToolbarIconButton(WuiContext& ctx, WuiId id, const WuiRect& rect, uint64_t textureId,
 		const WuiRect& uv, const std::string& fallbackLabel, const WuiTheme& theme, bool enabled = true);
 	WLD_API void ToolbarSeparator(WuiContext& ctx, const WuiRect& rect, const WuiTheme& theme);
+	WLD_API bool DropdownButton(WuiContext& ctx, WuiId id, const WuiRect& rect,
+		const std::string& label, const WuiTheme& theme, bool open = false, float fontSize = 12.0f);
+	WLD_API float DropdownButtonWidth(const WuiContext& ctx, const std::string& label,
+		float fontSize = 12.0f, float minWidth = 0.0f);
 
 	WLD_API bool BeginAutoPopup(WuiContext& ctx, WuiId id, const glm::vec2& originPos, float minWidth,
 		WuiRect* panel, const WuiTheme& theme, float padding = 4.0f, float estimatedHeight = 40.0f);

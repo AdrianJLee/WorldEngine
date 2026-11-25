@@ -283,6 +283,9 @@ namespace World
 		TerrainPanel* GetTerrainPanel() override;
 		FoliagePanel* GetFoliagePanel() override;
 		PCGEditorPanel* GetPcgEditorPanel() override;
+		SequencerPanel* GetSequencerPanel() override;
+		bool IsSequencerPanelOpen() const;
+		void SyncSequencerSceneControl(const Scene* scene, bool isEditMode);
 		bool Is2DMode() const override;
 		void Set2DMode(bool enabled) override;
 		bool IsPixelSnapEnabled() const override;
@@ -326,6 +329,7 @@ namespace World
 		void OpenPanelAttached(const std::string& panel);
 		Wui::WuiRect FloatRectFor(const std::string& panel) const;
 		FloatWindowHost* FindFloatHost(const std::string& panel);
+		const FloatWindowHost* FindFloatHost(const std::string& panel) const;
 		void EraseFloatHost(FloatWindowHost* host);
 		void SaveLayout();
 
@@ -569,6 +573,7 @@ namespace World
 		std::string m_MovingFloat;          // Floating panel currently being moved
 		glm::vec2 m_FloatGrabOffset { 0, 0 };
 		std::string m_FloatResize;          // Floating panel currently being resized
+		int m_FloatResizeAxis = 0;          // 0 = both, 1 = X only, 2 = Y only
 		glm::vec2 m_FloatResizeStart { 0, 0 };
 		Wui::WuiRect m_FloatResizeRect;
 		std::string m_FloatChangeBefore;
@@ -604,6 +609,7 @@ namespace World
 		};
 		McpSetupJob m_McpSetupJob;
 		Wui::WuiContext* m_Ctx = nullptr;
+		const Scene* m_LastSequencerControlScene = nullptr;
 
 		struct ImportTreeRow
 		{
