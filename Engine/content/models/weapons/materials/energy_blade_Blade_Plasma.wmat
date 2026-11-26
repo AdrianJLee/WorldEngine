@@ -1,0 +1,26 @@
+# WorldEngine material asset. Colors are in sRGB space.
+FormatVersion: 3
+AssetId: 0xA1C72F572A1E459B
+Name: "Blade_Plasma"
+BaseColor: [1, 1, 1, 1]
+Metallic: 1
+Roughness: 1
+Emissive: [1.8, 1.8, 1.8]
+AlbedoTexture: "models/weapons/textures/energy_blade_2.png"
+NormalTexture: "models/weapons/textures/energy_blade_0.png"
+MetallicRoughnessTexture: "models/weapons/textures/energy_blade_1.png"
+OcclusionTexture: "models/weapons/textures/energy_blade_1.png"
+EmissiveTexture: "models/weapons/textures/energy_blade_3.png"
+HeightTexture: ""
+OcclusionStrength: 1
+AlphaCutoff: 0.5
+HeightScale: 0
+Subsurface: 0
+SubsurfaceColor: [1, 0.86, 0.72]
+Anisotropy: 0
+Sheen: 0
+ClearCoat: 0
+ClearCoatRoughness: 0.08
+ShadingModel: DefaultLit
+BlendMode: Opaque
+DoubleSided: false

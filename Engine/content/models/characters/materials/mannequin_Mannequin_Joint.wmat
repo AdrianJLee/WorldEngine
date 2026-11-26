@@ -2,14 +2,14 @@
 FormatVersion: 3
 AssetId: 0x745BA0AA7B91F13D
 Name: "Mannequin Joint"
-BaseColor: [0.13393702, 0.13889977, 0.15264794, 1]
-Metallic: 0.12
-Roughness: 0.8
+BaseColor: [0.8392043, 0.8558352, 0.8774243, 1]
+Metallic: 1
+Roughness: 1
 Emissive: [0, 0, 0]
-AlbedoTexture: ""
-NormalTexture: ""
-MetallicRoughnessTexture: ""
-OcclusionTexture: ""
+AlbedoTexture: "models/characters/textures/mannequin_2.png"
+NormalTexture: "models/characters/textures/mannequin_0.png"
+MetallicRoughnessTexture: "models/characters/textures/mannequin_1.png"
+OcclusionTexture: "models/characters/textures/mannequin_1.png"
 EmissiveTexture: ""
 HeightTexture: ""
 OcclusionStrength: 1

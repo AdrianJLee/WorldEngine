@@ -278,7 +278,37 @@ namespace World
 			}
 		}
 
-		const MaterialDesc desc = MaterialIO::MergeDocument(document, parent ? &parent->GetDesc() : nullptr);
+		MaterialDesc desc = MaterialIO::MergeDocument(document, parent ? &parent->GetDesc() : nullptr);
+		{
+			const bool isEngineKey = key.rfind("engine/", 0) == 0 || key.rfind("Engine/", 0) == 0;
+			std::error_code ec;
+			const bool resolvedFromEngine = isEngineKey
+				|| (!std::filesystem::exists(World::Paths::AssetRoot() / key, ec)
+					&& !World::Paths::EngineContentRoot().empty()
+					&& std::filesystem::exists(World::Paths::EngineContentRoot() / key, ec));
+			if (resolvedFromEngine && !World::Paths::EngineContentRoot().empty())
+			{
+				const auto normalizeEngineTex = [&ec](std::string& texPath)
+				{
+					if (texPath.empty())
+						return;
+					std::replace(texPath.begin(), texPath.end(), '\\', '/');
+					if (texPath.rfind("engine/", 0) == 0 || texPath.rfind("Engine/", 0) == 0)
+						return;
+					if (!std::filesystem::exists(World::Paths::AssetRoot() / texPath, ec)
+						&& std::filesystem::exists(World::Paths::EngineContentRoot() / texPath, ec))
+					{
+						texPath = "engine/" + texPath;
+					}
+				};
+				normalizeEngineTex(desc.AlbedoTexture);
+				normalizeEngineTex(desc.NormalTexture);
+				normalizeEngineTex(desc.MetallicRoughnessTexture);
+				normalizeEngineTex(desc.OcclusionTexture);
+				normalizeEngineTex(desc.EmissiveTexture);
+				normalizeEngineTex(desc.HeightTexture);
+			}
+		}
 		Ref<Material> material(new Material(desc, key));
 		material->m_ParentPath = document.ParentPath;
 		material->m_Overrides = document.Overridden;

@@ -3,10 +3,13 @@ FormatVersion: 3
 AssetId: 0x0F011A6E00000003
 Name: "Scatter Pebble"
 BaseColor: [1, 1, 1, 1]
-Metallic: 0.0
-Roughness: 0.85
+Metallic: 1.0
+Roughness: 1.0
 Emissive: [0, 0, 0]
-AlbedoTexture: "engine/textures/terrain/rock_albedo.png"
-NormalTexture: "engine/textures/terrain/rock_normal.png"
+AlbedoTexture: "engine/textures/foliage/scatter_pebble_albedo.png"
+NormalTexture: "engine/textures/foliage/scatter_pebble_normal.png"
+MetallicRoughnessTexture: "engine/textures/foliage/scatter_pebble_orm.png"
+OcclusionTexture: "engine/textures/foliage/scatter_pebble_orm.png"
+OcclusionStrength: 1.0
 BlendMode: Opaque
 DoubleSided: false

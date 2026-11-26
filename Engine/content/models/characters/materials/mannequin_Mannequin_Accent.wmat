@@ -2,15 +2,15 @@
 FormatVersion: 3
 AssetId: 0x915082F7C00616A7
 Name: "Mannequin Accent"
-BaseColor: [0.11139332, 0.244244, 0.27836475, 1]
-Metallic: 0
-Roughness: 0.28
-Emissive: [0.3511192, 0.95323753, 1]
-AlbedoTexture: ""
-NormalTexture: ""
-MetallicRoughnessTexture: ""
-OcclusionTexture: ""
-EmissiveTexture: ""
+BaseColor: [0.8046974, 0.90354544, 0.9238075, 1]
+Metallic: 1
+Roughness: 1
+Emissive: [2.6, 2.6, 2.6]
+AlbedoTexture: "models/characters/textures/mannequin_2.png"
+NormalTexture: "models/characters/textures/mannequin_0.png"
+MetallicRoughnessTexture: "models/characters/textures/mannequin_1.png"
+OcclusionTexture: "models/characters/textures/mannequin_1.png"
+EmissiveTexture: "models/characters/textures/mannequin_3.png"
 HeightTexture: ""
 OcclusionStrength: 1
 AlphaCutoff: 0.5

@@ -4,9 +4,10 @@ AssetId: 0x0F011A6E00000002
 Name: "Bush Leaves"
 BaseColor: [1, 1, 1, 1]
 Metallic: 0.0
-Roughness: 0.8
+Roughness: 0.76
 Emissive: [0, 0, 0]
 AlbedoTexture: "engine/textures/foliage/bush_leaves.png"
 NormalTexture: ""
-BlendMode: Opaque
+AlphaCutoff: 0.25
+BlendMode: Masked
 DoubleSided: true

@@ -78,7 +78,46 @@ namespace World
 		if (std::filesystem::exists(requested, ec))
 			return requested;
 
+		if (!World::Paths::EngineContentRoot().empty())
+		{
+			std::string normPath = path;
+			for (char& ch : normPath)
+			{
+				if (ch == '\\')
+					ch = '/';
+			}
+			const std::filesystem::path engFallback = World::Paths::EngineContentRoot() / normPath;
+			if (std::filesystem::exists(engFallback, ec))
+				return engFallback;
+		}
+
 		return diskPath;
+	}
+
+	static bool TryReadTextureVfsBytes(const std::string& path, std::vector<uint8_t>& out)
+	{
+		out.clear();
+		if (!Application::HasInstance())
+			return false;
+		std::error_code vfsError;
+		auto& vfs = Application::Get().GetContext().Vfs();
+		if (vfs.Read(path, out, vfsError) && !out.empty())
+			return true;
+		std::string engineSubpath;
+		if (!TryStripEngineContentPrefix(path, engineSubpath))
+		{
+			std::string normPath = path;
+			for (char& ch : normPath)
+			{
+				if (ch == '\\')
+					ch = '/';
+			}
+			out.clear();
+			if (vfs.Read("engine/" + normPath, out, vfsError) && !out.empty())
+				return true;
+		}
+		out.clear();
+		return false;
 	}
 
 	stbi_uc* LoadPixels(const std::string& path, bool flipVertically, int desiredChannels,
@@ -86,17 +125,13 @@ namespace World
 		{
 			stbi_set_flip_vertically_on_load(flipVertically ? 1 : 0);
 
-			if (Application::HasInstance())
+			std::vector<uint8_t> bytes;
+			if (TryReadTextureVfsBytes(path, bytes))
 			{
-				std::error_code vfsError;
-				std::vector<uint8_t> bytes;
-				if (Application::Get().GetContext().Vfs().Read(path, bytes, vfsError) && !bytes.empty())
-				{
-					stbi_uc* pixels = stbi_load_from_memory(bytes.data(), static_cast<int>(bytes.size()),
-						&width, &height, &channels, desiredChannels);
-					if (pixels)
-						return pixels;
-				}
+				stbi_uc* pixels = stbi_load_from_memory(bytes.data(), static_cast<int>(bytes.size()),
+					&width, &height, &channels, desiredChannels);
+				if (pixels)
+					return pixels;
 			}
 
 			const std::filesystem::path requested(path);
@@ -109,13 +144,8 @@ namespace World
 
 		bool ReadAssetBytes(const std::string& path, std::vector<uint8_t>& out)
 		{
-			out.clear();
-			if (Application::HasInstance())
-			{
-				std::error_code vfsError;
-				if (Application::Get().GetContext().Vfs().Read(path, out, vfsError) && !out.empty())
-					return true;
-			}
+			if (TryReadTextureVfsBytes(path, out))
+				return true;
 
 			std::filesystem::path diskPath = ResolveTextureDiskPath(path);
 
@@ -164,9 +194,7 @@ namespace World
 			if (!EndsWith(path, ".wtex"))
 				return path;
 
-			std::filesystem::path assetFile(path);
-			if (!assetFile.is_absolute())
-				assetFile = World::Paths::AssetRoot() / path;
+			std::filesystem::path assetFile = ResolveTextureDiskPath(path);
 
 		TextureImportSettings settings;
 		std::string settingsError;

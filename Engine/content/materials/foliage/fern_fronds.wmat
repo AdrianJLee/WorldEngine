@@ -4,9 +4,10 @@ AssetId: 0x0F011A6E00000005
 Name: "Fern Fronds"
 BaseColor: [1, 1, 1, 1]
 Metallic: 0.0
-Roughness: 0.78
+Roughness: 0.74
 Emissive: [0, 0, 0]
-AlbedoTexture: "engine/textures/foliage/bush_leaves.png"
+AlbedoTexture: "engine/textures/foliage/fern_fronds.png"
 NormalTexture: ""
-BlendMode: Opaque
+AlphaCutoff: 0.25
+BlendMode: Masked
 DoubleSided: true

@@ -8,18 +8,18 @@ Entity:
   World::TransformComponent:
     Location: [0, 0, 0]
     Rotation: [0, 0, 0, 1]
-    Scale: [0.06, 0.75, 0.06]
+    Scale: [1.0, 1.0, 1.0]
   World::MeshRendererComponent:
     Primitive: 0
     MeshIndex: 0
-    Color: [0.2, 0.9, 1.0, 1.0]
-    Mesh: "engine/models/primitives/cube.wmodel"
-    Material: "materials/char_energy_blade.wmat"
+    Color: [1.0, 1.0, 1.0, 1.0]
+    Mesh: "engine/models/weapons/energy_blade.wmodel"
+    Material: ""
   World::BoneSocketAttachmentComponent:
     TargetEntityUuid: 983000000000000004
     SocketOrBoneName: "Hand.R"
-    LocalPositionOffset: [0.04, 0.15, 0.0]
-    LocalRotationEulerDeg: [0, 0, 90]
+    LocalPositionOffset: [0.0, 0.048, -0.018]
+    LocalRotationEulerDeg: [0, 0, 68]
     LocalScale: [1, 1, 1]
     BlendWeight: 1.0
     Enabled: 1

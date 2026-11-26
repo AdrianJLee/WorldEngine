@@ -2,14 +2,14 @@
 FormatVersion: 3
 AssetId: 0x16DEB1C690C156E5
 Name: "Mannequin Body"
-BaseColor: [0.16104308, 0.17273185, 0.1968624, 1]
-Metallic: 0.22
-Roughness: 0.52
+BaseColor: [0.86129344, 0.8774243, 0.90354544, 1]
+Metallic: 1
+Roughness: 1
 Emissive: [0, 0, 0]
-AlbedoTexture: ""
-NormalTexture: ""
-MetallicRoughnessTexture: ""
-OcclusionTexture: ""
+AlbedoTexture: "models/characters/textures/mannequin_2.png"
+NormalTexture: "models/characters/textures/mannequin_0.png"
+MetallicRoughnessTexture: "models/characters/textures/mannequin_1.png"
+OcclusionTexture: "models/characters/textures/mannequin_1.png"
 EmissiveTexture: ""
 HeightTexture: ""
 OcclusionStrength: 1
