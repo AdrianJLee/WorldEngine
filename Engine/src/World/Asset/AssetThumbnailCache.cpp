@@ -94,6 +94,41 @@ namespace World
 		return AssetCategory::Unknown;
 	}
 
+	bool AssetThumbnailCache::IsLodAssetPath(std::string_view path)
+	{
+		const size_t slash = path.find_last_of("/\\");
+		const std::string_view filename = (slash == std::string_view::npos) ? path : path.substr(slash + 1);
+		if (filename.empty())
+			return false;
+		const size_t dot = filename.rfind('.');
+		if (dot != std::string_view::npos)
+		{
+			const std::string_view ext = filename.substr(dot);
+			if (ext.size() == 4 && ext[0] == '.'
+				&& std::tolower(static_cast<unsigned char>(ext[1])) == 'l'
+				&& std::tolower(static_cast<unsigned char>(ext[2])) == 'o'
+				&& std::tolower(static_cast<unsigned char>(ext[3])) == 'd')
+			{
+				return true;
+			}
+		}
+		const std::string_view stem = (dot == std::string_view::npos) ? filename : filename.substr(0, dot);
+		size_t digitStart = stem.size();
+		while (digitStart > 0 && stem[digitStart - 1] >= '0' && stem[digitStart - 1] <= '9')
+			--digitStart;
+		if (digitStart == stem.size() || digitStart < 3)
+			return false;
+		const bool isLodWord = std::tolower(static_cast<unsigned char>(stem[digitStart - 3])) == 'l'
+			&& std::tolower(static_cast<unsigned char>(stem[digitStart - 2])) == 'o'
+			&& std::tolower(static_cast<unsigned char>(stem[digitStart - 1])) == 'd';
+		if (!isLodWord)
+			return false;
+		if (digitStart == 3)
+			return true;
+		const char sep = stem[digitStart - 4];
+		return sep == '_' || sep == '-' || sep == '.';
+	}
+
 	void AssetThumbnailCache::RegisterThumbnail(const std::string& path, const ThumbnailInfo& info)
 	{
 		ThumbnailInfo stored = info;

@@ -114,8 +114,7 @@ namespace World
 
 		void ApplySlotChange(size_t index, const std::string& newPath);
 		void CreateAndAssignMaterial(size_t index);
-		void DrawNodeInspector(Wui::WuiContext& ctx, float x, float& y, float width,
-			const Wui::WuiTheme& theme);
+		void DrawNodeInspector(Wui::WuiContext& ctx, const Wui::WuiRect& bounds, const Wui::WuiTheme& theme);
 		void RecordKeyframeForNode(uint32_t nodeIndex, float time);
 		void RecordKeyframeForAllNodes(float time);
 		void SaveCurrentClipToFile();
@@ -209,6 +208,9 @@ namespace World
 		std::string m_SkeletonFilter;
 		std::unordered_set<std::string> m_SkeletonCollapsed;
 		std::unordered_set<int> m_SkeletonCollapsedNodes;
+		float m_SkeletonTreeScroll = 0.0f;
+		float m_SkeletonTreeContentHeight = 0.0f;
+		float m_NodeInspectorScroll = 0.0f;
 
 		struct LODConfigItem
 		{
@@ -276,6 +278,7 @@ namespace World
 		float m_SplitEnd = 1.0f;
 		std::string m_ClipRenameBuffer;
 		int m_ClipRenameIndex = -1;
+		bool m_ShowAnimatedChannels = false;
 
 		bool m_IsWClipMode = false;
 		std::vector<Asset::AnimationNotifyState> m_EditingNotifyStates;

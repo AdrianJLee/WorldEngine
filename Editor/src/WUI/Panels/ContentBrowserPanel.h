@@ -79,6 +79,13 @@ namespace World
 		bool ListingDirty = true;
 		std::filesystem::file_time_type ListingStamp {};
 		std::chrono::steady_clock::time_point LastListingCheck {};
+		std::filesystem::path RecursiveListingPath;
+		std::vector<std::filesystem::path> RecursiveListing;
+		bool RecursiveListingDirty = true;
+		std::filesystem::file_time_type RecursiveListingStamp {};
+		std::chrono::steady_clock::time_point LastRecursiveListingCheck {};
+		uint32_t TypeFilterMask = 0u;
+		BrowserLodFilter LodFilter = BrowserLodFilter::All;
 		std::map<std::filesystem::path, std::pair<std::filesystem::file_time_type, uintmax_t>> SizeCache;
 	};
 
@@ -188,6 +195,8 @@ namespace World
 		void SelectAll(const std::vector<std::filesystem::path>& paths);
 		void RefreshTree(bool force);
 		void RefreshListing();
+		void RefreshRecursiveListing();
+		void EnsureItemPassesFilters(const std::filesystem::path& path);
 		uintmax_t FileSize(const std::filesystem::path& path);
 		void InvalidateContents();
 		void SaveState();
@@ -211,6 +220,11 @@ namespace World
 			bool ListingDirty = true;
 			std::filesystem::file_time_type ListingStamp {};
 			std::chrono::steady_clock::time_point LastListingCheck {};
+			std::filesystem::path RecursiveListingPath;
+			std::vector<std::filesystem::path> RecursiveListing;
+			bool RecursiveListingDirty = true;
+			std::filesystem::file_time_type RecursiveListingStamp {};
+			std::chrono::steady_clock::time_point LastRecursiveListingCheck {};
 			std::map<std::filesystem::path, std::pair<std::filesystem::file_time_type, uintmax_t>> SizeCache;
 			std::string SearchEdit;
 			std::vector<std::filesystem::path> SearchResults;

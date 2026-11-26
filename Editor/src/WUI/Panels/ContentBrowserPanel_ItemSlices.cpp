@@ -285,6 +285,35 @@ void ContentBrowserPanel::RefreshListing(){
 		m_Model.ListingDirty = false;
 	}
 
+void ContentBrowserPanel::RefreshRecursiveListing(){
+		const auto now = std::chrono::steady_clock::now();
+		if (!m_Model.RecursiveListingDirty && m_Model.RecursiveListingPath == m_Model.Current && std::chrono::duration<double>(now - m_Model.LastRecursiveListingCheck).count() < 0.5) return;
+		m_Model.LastRecursiveListingCheck = now;
+		std::error_code stampError;
+		const auto stamp = std::filesystem::last_write_time(m_Model.Current, stampError);
+		if (!m_Model.RecursiveListingDirty && m_Model.RecursiveListingPath == m_Model.Current && !stampError && stamp == m_Model.RecursiveListingStamp) return;
+		m_Model.RecursiveListing.clear();
+		std::error_code listError;
+		for (const auto& entry : std::filesystem::recursive_directory_iterator(m_Model.Current, std::filesystem::directory_options::skip_permission_denied, listError)){
+			if (listError) break;
+			if (IsHiddenContentArtifact(entry.path())) continue;
+			m_Model.RecursiveListing.push_back(entry.path());
+		}
+		std::sort(m_Model.RecursiveListing.begin(), m_Model.RecursiveListing.end());
+		m_Model.RecursiveListingPath = m_Model.Current; m_Model.RecursiveListingStamp = stamp; m_Model.RecursiveListingDirty = false;
+	}
+
+void ContentBrowserPanel::EnsureItemPassesFilters(const std::filesystem::path& path){
+		std::error_code ec;
+		if (std::filesystem::is_directory(path, ec)) return;
+		const EditorAssetKind kind = DescribeAssetType(path, false).Kind;
+		if (!MatchesAssetTypeMask(kind, m_Model.TypeFilterMask)) m_Model.TypeFilterMask = 0u;
+		if (m_Model.LodFilter != BrowserLodFilter::All){
+			const bool isLod = AssetThumbnailCache::IsLodAssetPath(path.filename().generic_string());
+			if ((m_Model.LodFilter == BrowserLodFilter::HideLod && isLod) || (m_Model.LodFilter == BrowserLodFilter::OnlyLod && !isLod)) m_Model.LodFilter = BrowserLodFilter::All;
+		}
+	}
+
 
 uintmax_t ContentBrowserPanel::FileSize(const std::filesystem::path& path){
 		std::error_code stampError;
@@ -303,8 +332,10 @@ uintmax_t ContentBrowserPanel::FileSize(const std::filesystem::path& path){
 void ContentBrowserPanel::InvalidateContents(){
 		m_Model.DirTreeDirty = true;
 		m_Model.ListingDirty = true;
+		m_Model.RecursiveListingDirty = true;
 		m_Model.TreeStamp = {};
 		m_Model.ListingStamp = {};
+		m_Model.RecursiveListingStamp = {};
 	}
 
 
@@ -336,9 +367,11 @@ void ContentBrowserPanel::SaveState(){
 			};
 			Wui::JsonValue root;
 			root.type = Wui::JsonValue::Type::Object;
-			root.Object.push_back({ "version", Wui::JsonValue::MakeNumber(3) });
+			root.Object.push_back({ "version", Wui::JsonValue::MakeNumber(4) });
 			root.Object.push_back({ "listMode", Wui::JsonValue::MakeBool(m_Model.ListMode) });
 			root.Object.push_back({ "scope", Wui::JsonValue::MakeString(ScopeKey(m_Model.Scope)) });
+			root.Object.push_back({ "typeFilterMask", Wui::JsonValue::MakeNumber(static_cast<double>(m_Model.TypeFilterMask)) });
+			root.Object.push_back({ "lodFilter", Wui::JsonValue::MakeNumber(static_cast<double>(static_cast<uint8_t>(m_Model.LodFilter))) });
 			Wui::JsonValue roots;
 			roots.type = Wui::JsonValue::Type::Object;
 			roots.Object.push_back({ "content", writeBucket(BrowserRootScope::Content) });
@@ -375,6 +408,12 @@ void ContentBrowserPanel::LoadState(){
 				return;
 			if (const Wui::JsonValue* value = parsed->Find("listMode"))
 				m_Model.ListMode = value->AsBool(false);
+			if (const Wui::JsonValue* value = parsed->Find("typeFilterMask"))
+				m_Model.TypeFilterMask = static_cast<uint32_t>(std::max(0.0, value->AsNumber(0)));
+			if (const Wui::JsonValue* value = parsed->Find("lodFilter")){
+				const int lodVal = static_cast<int>(value->AsNumber(0));
+				if (lodVal >= 0 && lodVal <= 2) m_Model.LodFilter = static_cast<BrowserLodFilter>(lodVal);
+			}
 			const auto readBucket = [this](const Wui::JsonValue& object, BrowserRootScope scope)
 			{
 				const int index = static_cast<int>(scope);

@@ -211,12 +211,34 @@ void EditorShell::DrawNewProjectModal(Wui::WuiContext& ctx){
 		if (!m_NewProjectOpen)
 			return;
 
-		Wui::WuiRect frame;
-		bool escapePressed = false;
-		Wui::ModalFrameDesc frameDesc;
-		frameDesc.Id = modalId;
-		frameDesc.Title = Wui::Tr("modal.newproject.title", "New Project");
-		frameDesc.Size = { 620.0f, 420.0f };
+		RefreshNewProjectTemplates(false);
+		const Editor::ProjectScaffolder::TemplateInfo* preSelectedTemplate = SelectedNewProjectTemplate();
+		const std::string preTemplateError = Editor::ProjectScaffolder::ValidateTemplate(m_NewProjectTemplateId);
+		if (!m_NewProjectFailure.empty() && m_NewProjectFailureFor != NewProjectTargetRoot().u8string())
+		{ m_NewProjectFailure.clear(); m_NewProjectFailureFor.clear(); }
+		const std::string preGeneralError = !preTemplateError.empty() ? preTemplateError : m_NewProjectFailure;
+		constexpr float kModalW = 620.0f, kContentW = kModalW - 32.0f, kFieldW = kModalW - 146.0f - 16.0f;
+		float neededH = 420.0f;
+		if (!m_NewProjectCreated)
+		{
+			float sx = 0.0f; int tplRows = 1;
+			for (size_t ti = 0; ti < m_NewProjectTemplates.size(); ++ti)
+			{ if (sx > 0.0f && sx + 168.0f > kFieldW + 0.5f) { sx = 0.0f; ++tplRows; } sx += 176.0f; }
+			const float descH = (preSelectedTemplate && !preSelectedTemplate->Description.empty())
+				? Wui::MeasureWrappedTextHeight(preSelectedTemplate->Description, kContentW, 12.0f, 3.0f) : 0.0f;
+			const float samplesH = (preSelectedTemplate && preSelectedTemplate->HasSamples)
+				? Wui::MeasureWrappedTextHeight(Wui::Tr("modal.newproject.template.samples",
+					"Brings in the sample scenes, materials and scripts (sample content ships with the template)."), kContentW, 12.0f, 3.0f) : 0.0f;
+			const std::string preFooterNote = !preGeneralError.empty() ? preGeneralError : Wui::Tr("modal.newproject.hint",
+				"Content comes from the selected template (templates/project-<id>/**, copied file by file); the manifest is written by the engine writer; engine C++ stays in Engine/**, project C++ goes to src/**.");
+			const float noteH = Wui::MeasureWrappedTextHeight(preFooterNote, kContentW, 12.0f, 3.0f);
+			neededH = 46.0f + 46.0f + 46.0f + 24.0f + static_cast<float>(tplRows) * 30.0f
+				+ (descH > 0.0f ? descH + 6.0f : 12.0f) + (samplesH > 0.0f ? samplesH + 6.0f : 0.0f)
+				+ 30.0f + noteH + 16.0f + Wui::ModalFooterHeight + Wui::ModalFooterPadding;
+		}
+		Wui::WuiRect frame; bool escapePressed = false; Wui::ModalFrameDesc frameDesc;
+		frameDesc.Id = modalId; frameDesc.Title = Wui::Tr("modal.newproject.title", "New Project");
+		frameDesc.Size = { kModalW, std::max(420.0f, neededH) };
 		if (!Wui::BeginModalFrame(ctx, frameDesc, &frame, &escapePressed, m_Theme))
 		{
 			m_NewProjectOpen = false;
@@ -235,7 +257,9 @@ void EditorShell::DrawNewProjectModal(Wui::WuiContext& ctx){
 				"Created the project (template: {template}):",
 				{ { "template", m_NewProjectCreatedTemplateName } }), m_Theme.TextMuted, 12.0f);
 			cursorY += 20.0f;
-			Wui::Label(ctx, { labelX, cursorY }, m_NewProjectRoot.u8string(), m_Theme.Text, 13.0f);
+			const float createdContentW = frame.W - (labelX - frame.X) - 16.0f;
+			Wui::Label(ctx, { labelX, cursorY }, Wui::EllipsizeMiddleToWidth(ctx, m_NewProjectRoot.u8string(), createdContentW, 13.0f), m_Theme.Text, 13.0f);
+			Wui::Tooltip(ctx, { labelX, cursorY, createdContentW, 18.0f }, m_NewProjectRoot.u8string());
 			cursorY += 24.0f;
 			{
 				Wui::WuiAccessNode templateNode;
@@ -266,56 +290,20 @@ void EditorShell::DrawNewProjectModal(Wui::WuiContext& ctx){
 				Wui::WuiAccessibility::Get().Register(sceneNode);
 			}
 			if (!m_NewProjectCreatedStartScene.empty())
-			{
-				Wui::Label(ctx, { labelX, cursorY },
-					Wui::TrFormat("modal.newproject.created.template_scene",
-						"Start scene: {scene} (ships with the template).",
-						{ { "scene", m_NewProjectCreatedStartScene } }),
-					m_Theme.TextMuted, 12.0f);
-			}
+			{ cursorY += Wui::LabelWrapped(ctx, { labelX, cursorY }, Wui::TrFormat("modal.newproject.created.template_scene", "Start scene: {scene} (ships with the template).", { { "scene", m_NewProjectCreatedStartScene } }), createdContentW, m_Theme.TextMuted, 12.0f, m_Theme, 3.0f) + 6.0f; }
 			else if (m_NewProjectCreatedStarterScene)
-			{
-				Wui::Label(ctx, { labelX, cursorY },
-					Wui::Tr("modal.newproject.created.starter",
-						"assets/scenes/Main.wlevel has a minimal level (camera + directional light) — "
-						"Launch Project shows a picture right away."),
-					m_Theme.TextMuted, 12.0f);
-			}
+			{ cursorY += Wui::LabelWrapped(ctx, { labelX, cursorY }, Wui::Tr("modal.newproject.created.starter", "assets/scenes/Main.wlevel has a minimal level (camera + directional light) — Launch Project shows a picture right away."), createdContentW, m_Theme.TextMuted, 12.0f, m_Theme, 3.0f) + 6.0f; }
 			else
-			{
-				Wui::Label(ctx, { labelX, cursorY },
-					Wui::Tr("modal.newproject.created.empty_scene",
-						"The scene is empty — launching the project shows a blank picture. "
-						"Tick the starter-scene option next time, or add content in the editor."),
-					m_Theme.Danger, 12.0f);
-			}
-			cursorY += 22.0f;
-			Wui::Label(ctx, { labelX, cursorY },
-				m_LauncherMode
-					? Wui::Tr("modal.newproject.created.hint.launcher",
-						"In launcher mode: Open Project (the default action) restarts the editor into "
-						"the new project; Launch Project runs it in a separate Runtime process.")
-					: Wui::Tr("modal.newproject.created.hint",
-						"Launch Project runs it in a separate Runtime process; Open Project restarts the "
-						"editor into it; or keep working here."),
-				m_Theme.TextMuted, 12.0f);
-			cursorY += 22.0f;
+			{ cursorY += Wui::LabelWrapped(ctx, { labelX, cursorY }, Wui::Tr("modal.newproject.created.empty_scene", "The scene is empty — launching the project shows a blank picture. Tick the starter-scene option next time, or add content in the editor."), createdContentW, m_Theme.Danger, 12.0f, m_Theme, 3.0f) + 6.0f; }
+			cursorY += Wui::LabelWrapped(ctx, { labelX, cursorY },
+				m_LauncherMode ? Wui::Tr("modal.newproject.created.hint.launcher", "In launcher mode: Open Project (the default action) restarts the editor into the new project; Launch Project runs it in a separate Runtime process.")
+				: Wui::Tr("modal.newproject.created.hint", "Launch Project runs it in a separate Runtime process; Open Project restarts the editor into it; or keep working here."),
+				createdContentW, m_Theme.TextMuted, 12.0f, m_Theme, 3.0f) + 6.0f;
 			if (!m_NewProjectEntryPoints.empty())
 			{
 				std::string entryList;
-				for (const std::string& entry : m_NewProjectEntryPoints)
-				{
-					if (!entryList.empty())
-						entryList += ", ";
-					entryList += entry;
-				}
-				Wui::Label(ctx, { labelX, cursorY },
-					Wui::TrFormat("modal.newproject.created.entrypoints",
-						"Project root: {files}; build with build.cmd, other entry files live in .we/ "
-						"(engine root record + .cmd fallback), and Visual Studio lists one launch item "
-						"(ProjectRun.exe — opens this project in the editor, from .vs/launch.vs.json).",
-						{ { "files", entryList } }),
-					m_Theme.TextMuted, 12.0f);
+				for (const std::string& entry : m_NewProjectEntryPoints){ if (!entryList.empty()) entryList += ", "; entryList += entry; }
+				Wui::LabelWrapped(ctx, { labelX, cursorY }, Wui::TrFormat("modal.newproject.created.entrypoints", "Project root: {files}; build with build.cmd, other entry files live in .we/ (engine root record + .cmd fallback), and Visual Studio lists one launch item (ProjectRun.exe — opens this project in the editor, from .vs/launch.vs.json).", { { "files", entryList } }), createdContentW, m_Theme.TextMuted, 12.0f, m_Theme, 3.0f);
 			}
 
 			enum class CreateAction { None, Explorer, OpenProject, LaunchProject, Close };
@@ -449,8 +437,9 @@ void EditorShell::DrawNewProjectModal(Wui::WuiContext& ctx){
 		const std::string targetText = target.empty() ? std::string("—") : target.u8string();
 		const std::string targetLabel = Wui::Tr("modal.newproject.target", "Will create");
 		Wui::Label(ctx, { labelX, cursorY + 3.0f }, targetLabel, m_Theme.TextMuted, 12.0f);
-		Wui::Label(ctx, { fieldX, cursorY + 1.0f }, targetText,
-			target.empty() ? m_Theme.TextMuted : m_Theme.Text, 13.0f);
+		const std::string shownTarget = target.empty() ? targetText : Wui::EllipsizeMiddleToWidth(ctx, targetText, fieldW, 13.0f);
+		Wui::Label(ctx, { fieldX, cursorY + 1.0f }, shownTarget, target.empty() ? m_Theme.TextMuted : m_Theme.Text, 13.0f);
+		if (!target.empty()) Wui::Tooltip(ctx, { fieldX, cursorY - 3.0f, fieldW, 20.0f }, targetText);
 		{
 			Wui::WuiAccessNode node;
 			node.Id = Wui::HashId("project.new.target");
@@ -512,43 +501,27 @@ void EditorShell::DrawNewProjectModal(Wui::WuiContext& ctx){
 				segmentX += segmentW + segmentGap;
 			}
 			cursorY += 30.0f;
+			const float contentW = frame.W - (labelX - frame.X) - 16.0f;
 			if (selectedTemplate != nullptr && !selectedTemplate->Description.empty())
 			{
-				Wui::Label(ctx, { labelX, cursorY }, selectedTemplate->Description, m_Theme.TextMuted, 12.0f);
-				Wui::WuiAccessNode node;
-				node.Id = Wui::HashId("project.new.template.description");
-				node.Window = Wui::WuiAccessibility::Get().CurrentWindow();
-				node.Panel = "shell";
-				node.Kind = "text";
-				node.Label = templateLabel;
-				node.Value = selectedTemplate->Description;
-				node.Tooltip = selectedTemplate->Id;
-				node.Rect = { labelX, cursorY - 2.0f, frame.W - (labelX - frame.X) - 16.0f, 18.0f };
-				node.Enabled = true;
-				node.Interactive = false;
-				node.Visible = true;
-				Wui::WuiAccessibility::Get().Register(node);
+				const float descH = Wui::LabelWrapped(ctx, { labelX, cursorY }, selectedTemplate->Description, contentW, m_Theme.TextMuted, 12.0f, m_Theme, 3.0f);
+				Wui::WuiAccessNode node; node.Id = Wui::HashId("project.new.template.description");
+				node.Window = Wui::WuiAccessibility::Get().CurrentWindow(); node.Panel = "shell"; node.Kind = "text";
+				node.Label = templateLabel; node.Value = selectedTemplate->Description; node.Tooltip = selectedTemplate->Id;
+				node.Rect = { labelX, cursorY - 2.0f, contentW, std::max(18.0f, descH) }; node.Enabled = true; node.Interactive = false; node.Visible = true;
+				Wui::WuiAccessibility::Get().Register(node); cursorY += descH + 6.0f;
 			}
-			cursorY += 20.0f;
+			else { cursorY += 12.0f; }
 			if (selectedTemplate != nullptr && selectedTemplate->HasSamples)
 			{
 				const std::string hint = Wui::Tr("modal.newproject.template.samples",
 					"Brings in the sample scenes, materials and scripts (sample content ships with the template).");
-				Wui::Label(ctx, { labelX, cursorY }, hint, m_Theme.Warning, 12.0f);
-				Wui::WuiAccessNode node;
-				node.Id = Wui::HashId("project.new.template.hint");
-				node.Window = Wui::WuiAccessibility::Get().CurrentWindow();
-				node.Panel = "shell";
-				node.Kind = "text";
-				node.Label = templateLabel;
-				node.Value = hint;
-				node.Tooltip = selectedTemplate->Id;
-				node.Rect = { labelX, cursorY - 2.0f, frame.W - (labelX - frame.X) - 16.0f, 18.0f };
-				node.Enabled = true;
-				node.Interactive = false;
-				node.Visible = true;
-				Wui::WuiAccessibility::Get().Register(node);
-				cursorY += 20.0f;
+				const float hintH = Wui::LabelWrapped(ctx, { labelX, cursorY }, hint, contentW, m_Theme.Warning, 12.0f, m_Theme, 3.0f);
+				Wui::WuiAccessNode node; node.Id = Wui::HashId("project.new.template.hint");
+				node.Window = Wui::WuiAccessibility::Get().CurrentWindow(); node.Panel = "shell"; node.Kind = "text";
+				node.Label = templateLabel; node.Value = hint; node.Tooltip = selectedTemplate->Id;
+				node.Rect = { labelX, cursorY - 2.0f, contentW, std::max(18.0f, hintH) }; node.Enabled = true; node.Interactive = false; node.Visible = true;
+				Wui::WuiAccessibility::Get().Register(node); cursorY += hintH + 6.0f;
 			}
 		}
 
@@ -597,31 +570,23 @@ void EditorShell::DrawNewProjectModal(Wui::WuiContext& ctx){
 		cursorY += 30.0f;
 
 // ----------------------------------------------------------------------------
+		const float noteW = frame.W - (labelX - frame.X) - 16.0f;
 		const std::string generalError = !templateError.empty() ? templateError : m_NewProjectFailure;
 		if (!generalError.empty())
 		{
-			Wui::Label(ctx, { labelX, cursorY + 2.0f }, generalError, m_Theme.Danger, 12.0f);
-			Wui::WuiAccessNode errorNode;
-			errorNode.Id = Wui::HashId("project.new.error");
-			errorNode.Window = Wui::WuiAccessibility::Get().CurrentWindow();
-			errorNode.Panel = "shell";
-			errorNode.Kind = "text";
-			errorNode.Label = Wui::Tr("modal.newproject.error.label", "Cannot create");
-			errorNode.Value = generalError;
-			errorNode.Tooltip = generalError;
-			errorNode.Rect = { labelX, cursorY, frame.W - (labelX - frame.X) - 16.0f, 18.0f };
-			errorNode.Enabled = true;
-			errorNode.Interactive = false;
-			errorNode.Visible = true;
+			const float errH = Wui::LabelWrapped(ctx, { labelX, cursorY + 2.0f }, generalError, noteW, m_Theme.Danger, 12.0f, m_Theme, 3.0f);
+			Wui::WuiAccessNode errorNode; errorNode.Id = Wui::HashId("project.new.error");
+			errorNode.Window = Wui::WuiAccessibility::Get().CurrentWindow(); errorNode.Panel = "shell"; errorNode.Kind = "text";
+			errorNode.Label = Wui::Tr("modal.newproject.error.label", "Cannot create"); errorNode.Value = generalError; errorNode.Tooltip = generalError;
+			errorNode.Rect = { labelX, cursorY, noteW, std::max(18.0f, errH) }; errorNode.Enabled = true; errorNode.Interactive = false; errorNode.Visible = true;
 			Wui::WuiAccessibility::Get().Register(errorNode);
 		}
 		else
-			Wui::Label(ctx, { labelX, cursorY + 2.0f },
-				Wui::Tr("modal.newproject.hint",
-					"Content comes from the selected template (templates/project-<id>/**, copied file by "
-					"file); the manifest is written by the engine writer; engine C++ stays in Engine/**, "
-					"project C++ goes to src/**."),
-				m_Theme.TextMuted, 12.0f);
+		{
+			Wui::LabelWrapped(ctx, { labelX, cursorY + 2.0f }, Wui::Tr("modal.newproject.hint",
+				"Content comes from the selected template (templates/project-<id>/**, copied file by file); the manifest is written by the engine writer; engine C++ stays in Engine/**, project C++ goes to src/**."),
+				noteW, m_Theme.TextMuted, 12.0f, m_Theme, 3.0f);
+		}
 
 // ----------------------------------------------------------------------------
 		const bool canCreate = nameError.empty() && locationError.empty() && templateError.empty();
@@ -876,12 +841,22 @@ void EditorShell::DrawNewPluginModal(Wui::WuiContext& ctx){
 		if (!m_NewPluginOpen)
 			return;
 
-		Wui::WuiRect frame;
-		bool escapePressed = false;
-		Wui::ModalFrameDesc frameDesc;
-		frameDesc.Id = modalId;
-		frameDesc.Title = Wui::Tr("modal.newplugin.title", "New Plugin");
-		frameDesc.Size = { 680.0f, 470.0f };
+		RefreshNewPluginTemplates(false);
+		const Editor::PluginScaffolder::PluginTemplateInfo* prePluginTpl = SelectedNewPluginTemplate();
+		constexpr float kPluginModalW = 680.0f, kPluginContentW = kPluginModalW - 32.0f, kPluginFieldW = kPluginModalW - 146.0f - 16.0f;
+		float pluginNeededH = 470.0f;
+		if (!m_NewPluginCreated)
+		{
+			float sx = 0.0f; int tplRows = 1;
+			for (size_t ti = 0; ti < m_NewPluginTemplates.size(); ++ti){ if (sx > 0.0f && sx + 168.0f > kPluginFieldW + 0.5f) { sx = 0.0f; ++tplRows; } sx += 176.0f; }
+			const float descH = (prePluginTpl && !prePluginTpl->Description.empty()) ? Wui::MeasureWrappedTextHeight(prePluginTpl->Description, kPluginContentW, 12.0f, 3.0f) : 0.0f;
+			const float reqH = (prePluginTpl && prePluginTpl->Valid && prePluginTpl->Requires != "none") ? Wui::MeasureWrappedTextHeight(Wui::TrFormat("modal.newplugin.template.requires", "Needs the {surface} registration surface (the generated skeleton compiles today).", { { "surface", PluginRequiresSurface(prePluginTpl->Requires) } }), kPluginContentW, 12.0f, 3.0f) : 0.0f;
+			const float hintH = Wui::MeasureWrappedTextHeight(Wui::Tr("modal.newplugin.hint", "The generated plugin.we.yaml is validated by the plugin loader before anything lands; an existing directory is never overwritten. The plugin DLL is produced by the engine or project build, not by this wizard."), kPluginContentW, 12.0f, 3.0f);
+			pluginNeededH = 46.0f + 34.0f + static_cast<float>(tplRows) * 30.0f + (descH > 0.0f ? descH + 6.0f : 12.0f) + (reqH > 0.0f ? reqH + 6.0f : 0.0f) + 46.0f + 46.0f + 24.0f + hintH + 16.0f + Wui::ModalFooterHeight + Wui::ModalFooterPadding;
+		}
+		Wui::WuiRect frame; bool escapePressed = false; Wui::ModalFrameDesc frameDesc;
+		frameDesc.Id = modalId; frameDesc.Title = Wui::Tr("modal.newplugin.title", "New Plugin");
+		frameDesc.Size = { kPluginModalW, std::max(470.0f, pluginNeededH) };
 		if (!Wui::BeginModalFrame(ctx, frameDesc, &frame, &escapePressed, m_Theme))
 		{
 			m_NewPluginOpen = false;
@@ -937,28 +912,19 @@ void EditorShell::DrawNewPluginModal(Wui::WuiContext& ctx){
 				}
 				if (m_NewPluginFiles.size() > shown)
 					files += ", …";
-				Wui::Label(ctx, { labelX, cursorY }, Wui::Tr("modal.newplugin.created.files", "Files: ")
-						+ files, m_Theme.TextMuted, 12.0f);
-				cursorY += 20.0f;
+				const float pluginCreatedW = frame.W - (labelX - frame.X) - 16.0f;
+				cursorY += Wui::LabelWrapped(ctx, { labelX, cursorY }, Wui::Tr("modal.newplugin.created.files", "Files: ") + files, pluginCreatedW, m_Theme.TextMuted, 12.0f, m_Theme, 3.0f) + 6.0f;
 			}
-			Wui::Label(ctx, { labelX, cursorY }, Wui::Tr("modal.newplugin.created.hint",
-				"Engine plugins: re-run the engine CMake configure and build ALL_BUILD, then restart "
-				"the editor. Project plugins: build the project (build.cmd) — its plugin DLL lands in "
-				"<project>/build/x64-<config>/bin/<config>/plugins/<config>/."),
-				m_Theme.TextMuted, 12.0f);
-			cursorY += 20.0f;
-			const bool canLocate = m_NewPluginCreatedTarget == std::string("project")
-				&& !World::Paths::ProjectDir().empty();
+			const float pluginCreatedW2 = frame.W - (labelX - frame.X) - 16.0f;
+			cursorY += Wui::LabelWrapped(ctx, { labelX, cursorY }, Wui::Tr("modal.newplugin.created.hint",
+				"Engine plugins: re-run the engine CMake configure and build ALL_BUILD, then restart the editor. Project plugins: build the project (build.cmd) — its plugin DLL lands in <project>/build/x64-<config>/bin/<config>/plugins/<config>/."),
+				pluginCreatedW2, m_Theme.TextMuted, 12.0f, m_Theme, 3.0f) + 6.0f;
+			const bool canLocate = m_NewPluginCreatedTarget == std::string("project") && !World::Paths::ProjectDir().empty();
 			if (!canLocate)
 			{
-				const std::string reason = Wui::Tr("modal.newplugin.locate.reason",
-					"Locate is for project plugins: engine plugins live in <engine>/plugins, and the "
-					"content browser only shows <project>/plugins.");
-				Wui::Label(ctx, { labelX, cursorY }, reason, m_Theme.TextMuted, 12.0f);
-				RegisterShellAccessNode(Wui::HashId("plugin.new.locate.reason"), "text",
-					Wui::Tr("modal.newplugin.locate", "Locate in Content Browser"), reason,
-					{ labelX, cursorY - 2.0f, frame.W - (labelX - frame.X) - 16.0f, 18.0f },
-					false, true, reason);
+				const std::string reason = Wui::Tr("modal.newplugin.locate.reason", "Locate is for project plugins: engine plugins live in <engine>/plugins, and the content browser only shows <project>/plugins.");
+				const float rH = Wui::LabelWrapped(ctx, { labelX, cursorY }, reason, pluginCreatedW2, m_Theme.TextMuted, 12.0f, m_Theme, 3.0f);
+				RegisterShellAccessNode(Wui::HashId("plugin.new.locate.reason"), "text", Wui::Tr("modal.newplugin.locate", "Locate in Content Browser"), reason,{ labelX, cursorY - 2.0f, pluginCreatedW2, std::max(18.0f, rH) }, false, true, reason);
 			}
 
 			const Wui::ModalButtonDesc buttons[3] = {
@@ -1125,28 +1091,20 @@ void EditorShell::DrawNewPluginModal(Wui::WuiContext& ctx){
 				segmentX += segmentW + segmentGap;
 			}
 			cursorY = rowY + 30.0f;
+			const float pluginContentW = frame.W - (labelX - frame.X) - 16.0f;
 			if (selectedTemplate != nullptr && !selectedTemplate->Description.empty())
 			{
-				Wui::Label(ctx, { labelX, cursorY }, selectedTemplate->Description,
-					m_Theme.TextMuted, 12.0f);
-				RegisterShellAccessNode(Wui::HashId("plugin.new.template.description"), "text",
-					templateLabel, selectedTemplate->Description,
-					{ labelX, cursorY - 2.0f, frame.W - (labelX - frame.X) - 16.0f, 18.0f },
-					false, true, selectedTemplate->Id);
+				const float descH = Wui::LabelWrapped(ctx, { labelX, cursorY }, selectedTemplate->Description, pluginContentW, m_Theme.TextMuted, 12.0f, m_Theme, 3.0f);
+				RegisterShellAccessNode(Wui::HashId("plugin.new.template.description"), "text", templateLabel, selectedTemplate->Description, { labelX, cursorY - 2.0f, pluginContentW, std::max(18.0f, descH) }, false, true, selectedTemplate->Id);
+				cursorY += descH + 6.0f;
 			}
-			cursorY += 20.0f;
-			if (selectedTemplate != nullptr && selectedTemplate->Valid
-				&& selectedTemplate->Requires != "none")
+			else { cursorY += 12.0f; }
+			if (selectedTemplate != nullptr && selectedTemplate->Valid && selectedTemplate->Requires != "none")
 			{
-				const std::string requiresText = Wui::TrFormat("modal.newplugin.template.requires",
-					"Needs the {surface} registration surface (the generated skeleton compiles today).",
-					{ { "surface", PluginRequiresSurface(selectedTemplate->Requires) } });
-				Wui::Label(ctx, { labelX, cursorY }, requiresText, m_Theme.Warning, 12.0f);
-				RegisterShellAccessNode(Wui::HashId("plugin.new.template.requires"), "text",
-					templateLabel, requiresText,
-					{ labelX, cursorY - 2.0f, frame.W - (labelX - frame.X) - 16.0f, 18.0f },
-					false, true, selectedTemplate->Requires);
-			cursorY += 20.0f;
+				const std::string requiresText = Wui::TrFormat("modal.newplugin.template.requires", "Needs the {surface} registration surface (the generated skeleton compiles today).", { { "surface", PluginRequiresSurface(selectedTemplate->Requires) } });
+				const float reqH = Wui::LabelWrapped(ctx, { labelX, cursorY }, requiresText, pluginContentW, m_Theme.Warning, 12.0f, m_Theme, 3.0f);
+				RegisterShellAccessNode(Wui::HashId("plugin.new.template.requires"), "text", templateLabel, requiresText, { labelX, cursorY - 2.0f, pluginContentW, std::max(18.0f, reqH) }, false, true, selectedTemplate->Requires);
+				cursorY += reqH + 6.0f;
 			}
 		}
 
@@ -1192,8 +1150,9 @@ void EditorShell::DrawNewPluginModal(Wui::WuiContext& ctx){
 			const std::string targetText = target.empty() ? std::string("—") : target.u8string();
 			const std::string locationLabel = Wui::Tr("modal.newplugin.location", "Will create");
 			Wui::Label(ctx, { labelX, cursorY + 3.0f }, locationLabel, m_Theme.TextMuted, 12.0f);
-			Wui::Label(ctx, { fieldX, cursorY + 1.0f }, targetText,
-				target.empty() ? m_Theme.TextMuted : m_Theme.Text, 13.0f);
+			const std::string shownTarget = target.empty() ? targetText : Wui::EllipsizeMiddleToWidth(ctx, targetText, fieldW, 13.0f);
+			Wui::Label(ctx, { fieldX, cursorY + 1.0f }, shownTarget, target.empty() ? m_Theme.TextMuted : m_Theme.Text, 13.0f);
+			if (!target.empty()) Wui::Tooltip(ctx, { fieldX, cursorY - 3.0f, fieldW, 20.0f }, targetText);
 			RegisterShellAccessNode(Wui::HashId("plugin.new.location"), "text", locationLabel,
 				targetText, { fieldX, cursorY - 3.0f, fieldW, 20.0f }, false, true,
 				target.u8string());
@@ -1202,20 +1161,15 @@ void EditorShell::DrawNewPluginModal(Wui::WuiContext& ctx){
 // ----------------------------------------------------------------------------
 			const std::string generalError = !templateError.empty() ? templateError
 				: (!targetError.empty() ? targetError : m_NewPluginFailure);
+			const float pluginNoteW = frame.W - (labelX - frame.X) - 16.0f;
 			if (!generalError.empty())
 			{
-				Wui::Label(ctx, { labelX, cursorY + 2.0f }, generalError, m_Theme.Danger, 12.0f);
-				RegisterShellAccessNode(Wui::HashId("plugin.new.error"), "text",
-					Wui::Tr("modal.newplugin.error.label", "Cannot create"), generalError,
-					{ labelX, cursorY, frame.W - (labelX - frame.X) - 16.0f, 18.0f },
-					false, true, generalError);
+				const float errH = Wui::LabelWrapped(ctx, { labelX, cursorY + 2.0f }, generalError, pluginNoteW, m_Theme.Danger, 12.0f, m_Theme, 3.0f);
+				RegisterShellAccessNode(Wui::HashId("plugin.new.error"), "text", Wui::Tr("modal.newplugin.error.label", "Cannot create"), generalError, { labelX, cursorY, pluginNoteW, std::max(18.0f, errH) }, false, true, generalError);
 			}
 			else
 			{
-				Wui::Label(ctx, { labelX, cursorY + 2.0f }, Wui::Tr("modal.newplugin.hint",
-					"The generated plugin.we.yaml is validated by the plugin loader before anything "
-					"lands; an existing directory is never overwritten. The plugin DLL is produced by "
-					"the engine or project build, not by this wizard."), m_Theme.TextMuted, 12.0f);
+				Wui::LabelWrapped(ctx, { labelX, cursorY + 2.0f }, Wui::Tr("modal.newplugin.hint", "The generated plugin.we.yaml is validated by the plugin loader before anything lands; an existing directory is never overwritten. The plugin DLL is produced by the engine or project build, not by this wizard."), pluginNoteW, m_Theme.TextMuted, 12.0f, m_Theme, 3.0f);
 			}
 
 // ----------------------------------------------------------------------------
@@ -1396,35 +1350,27 @@ void EditorShell::DrawProjectLauncherModal(Wui::WuiContext& ctx){
 				continue;
 			visibleRows.push_back(i);
 		}
+		const std::string launcherHint = Wui::Tr("modal.launcher.hint",
+			"Picking a project restarts the editor into it. New Project lets you choose a template (blank, or the example with scenes, materials and scripts); New Plugin creates an engine plugin package from one of the built-in plugin templates.");
+		const float launcherHintH = Wui::MeasureWrappedTextHeight(launcherHint, rowWidth, 12.0f, 3.0f);
+		const float launcherHintY = frame.Y + frame.H - Wui::ModalFooterPadding - Wui::ModalFooterHeight - 8.0f - launcherHintH;
 		if (m_RecentProjects.empty())
 		{
-			Wui::Label(ctx, { frame.X + pad, cursorY + 4.0f },
-				Wui::Tr("modal.launcher.empty",
-					"No recent projects yet — create a new one, or open a folder that contains project.we.yaml."),
-				m_Theme.TextMuted, 13.0f);
+			Wui::LabelWrapped(ctx, { frame.X + pad, cursorY + 4.0f }, Wui::Tr("modal.launcher.empty", "No recent projects yet — create a new one, or open a folder that contains project.we.yaml."), rowWidth, m_Theme.TextMuted, 13.0f, m_Theme, 3.0f);
 		}
 		else if (visibleRows.empty())
 		{
-			const std::string noMatch = Wui::Tr("modal.launcher.no_match",
-				"No matching projects — try Open Project… to pick a folder.");
-			Wui::Label(ctx, { frame.X + pad, cursorY + 4.0f }, noMatch, m_Theme.TextMuted, 13.0f);
-			Wui::WuiAccessNode node;
-			node.Id = Wui::HashId("modal.launcher.no_match");
-			node.Window = Wui::WuiAccessibility::Get().CurrentWindow();
-			node.Panel = "shell";
-			node.Kind = "text";
-			node.Label = noMatch;
-			node.Value = noMatch;
-			node.Rect = { frame.X + pad, cursorY + 4.0f, rowWidth, 20.0f };
-			node.Enabled = true;
-			node.Interactive = false;
-			node.Visible = true;
+			const std::string noMatch = Wui::Tr("modal.launcher.no_match", "No matching projects — try Open Project… to pick a folder.");
+			const float nmH = Wui::LabelWrapped(ctx, { frame.X + pad, cursorY + 4.0f }, noMatch, rowWidth, m_Theme.TextMuted, 13.0f, m_Theme, 3.0f);
+			Wui::WuiAccessNode node; node.Id = Wui::HashId("modal.launcher.no_match");
+			node.Window = Wui::WuiAccessibility::Get().CurrentWindow(); node.Panel = "shell"; node.Kind = "text";
+			node.Label = noMatch; node.Value = noMatch; node.Rect = { frame.X + pad, cursorY + 4.0f, rowWidth, std::max(20.0f, nmH) };
+			node.Enabled = true; node.Interactive = false; node.Visible = true;
 			Wui::WuiAccessibility::Get().Register(node);
 		}
 		else
 		{
-			const Wui::WuiRect listClip { frame.X + pad, cursorY, rowWidth,
-				std::max(40.0f, frame.Y + frame.H - 82.0f - cursorY) };
+			const Wui::WuiRect listClip { frame.X + pad, cursorY, rowWidth, std::max(40.0f, launcherHintY - 8.0f - cursorY) };
 			const float contentHeight = static_cast<float>(visibleRows.size()) * (rowHeight + 2.0f);
 			Wui::BeginScrollArea(ctx, listClip, contentHeight, m_LauncherScrollY, m_Theme,
 				Wui::HashId("project.launcher.recent.scroll"));
@@ -1498,12 +1444,7 @@ void EditorShell::DrawProjectLauncherModal(Wui::WuiContext& ctx){
 			ctx.RecordOp("project", "delete-ask", deletePendingName, deletePendingPath);
 		}
 
-		Wui::Label(ctx, { frame.X + pad, frame.Y + frame.H - 76.0f },
-			Wui::Tr("modal.launcher.hint",
-				"Picking a project restarts the editor into it. New Project lets you choose a template "
-				"(blank, or the example with scenes, materials and scripts); New Plugin creates an "
-				"engine plugin package from one of the built-in plugin templates."),
-			m_Theme.TextMuted, 12.0f);
+		Wui::LabelWrapped(ctx, { frame.X + pad, launcherHintY }, launcherHint, rowWidth, m_Theme.TextMuted, 12.0f, m_Theme, 3.0f);
 
 		const Wui::ModalButtonDesc buttons[4] = {
 			{ Wui::Tr("modal.launcher.new", "New Project…"), Wui::HashId("project.launcher.new"), true },

@@ -208,14 +208,17 @@ float LabelWrapped(WuiContext& ctx, const glm::vec2& pos, const std::string& tex
 	WuiFontFamily family)
 {
 	(void)theme;
-	const auto lines = Wui::WrapTextLines(text, fontSize, maxWidth, family, false);
+	const std::string localized = LocalizeLiteral(text);
+	const auto lines = Wui::WrapTextLines(localized, fontSize, maxWidth, family, false);
 	if (lines.empty())
 		return 0.0f;
 	const float lineHeight = fontSize + lineSpacing;
 	float curY = pos.y;
 	for (const auto& line : lines)
 	{
-		Label(ctx, { pos.x, curY }, line, color, fontSize);
+		ctx.Commands().push_back({ WuiDrawKind::Text, { pos.x, curY, 0, 0 }, color, 0, 1.0f,
+			line, fontSize, false, 0, { 0, 0, 1, 1 }, -1, -1, -1,
+			{ glm::vec2 { 0, 0 }, glm::vec2 { 0, 0 }, glm::vec2 { 0, 0 }, glm::vec2 { 0, 0 } }, family });
 		curY += lineHeight;
 	}
 	return static_cast<float>(lines.size()) * lineHeight;
@@ -224,7 +227,7 @@ float LabelWrapped(WuiContext& ctx, const glm::vec2& pos, const std::string& tex
 float MeasureWrappedTextHeight(const std::string& text, float maxWidth, float fontSize,
 	float lineSpacing, WuiFontFamily family)
 {
-	return Wui::MeasureWrappedTextHeight(text, fontSize, maxWidth, family, lineSpacing);
+	return Wui::MeasureWrappedTextHeight(LocalizeLiteral(text), fontSize, maxWidth, family, lineSpacing);
 }
 
 namespace WuiWidgetsDetail

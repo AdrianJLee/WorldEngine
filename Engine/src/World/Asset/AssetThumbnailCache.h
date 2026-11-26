@@ -44,6 +44,7 @@ namespace World
 		static AssetThumbnailCache& Get();
 
 		static AssetCategory DetectCategory(std::string_view path);
+		static bool IsLodAssetPath(std::string_view path);
 
 		void RegisterThumbnail(const std::string& path, const ThumbnailInfo& info);
 		bool HasThumbnail(const std::string& path) const;

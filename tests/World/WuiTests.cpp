@@ -7319,6 +7319,38 @@ int main()
 			}
 		}
 
+		{
+			WuiContext ctx;
+			const WuiTheme& theme = CurrentTheme();
+			WuiAccessibility::Get().SetEnabled(true);
+			bool open = false;
+			const WuiId hdrId = HashId("test.model.clips.channels_toggle");
+			const WuiRect hdrRect { 20.0f, 40.0f, 360.0f, 24.0f };
+			WuiInputState idle;
+			idle.ViewportSize = { 1280.0f, 720.0f };
+			WuiAccessibility::Get().BeginFrame("wui-test", idle.ViewportSize);
+			ctx.BeginFrame(idle);
+			CHECK(!CollapsibleHeader(ctx, hdrId, hdrRect, "Animated Channels (237)", open, theme, "", "Expand", "", theme.FontSizeSmall));
+			ctx.EndFrame();
+			CHECK(!open);
+			const WuiAccessNode* closedNode = WuiAccessibility::Get().Find(hdrId);
+			CHECK(closedNode != nullptr && closedNode->Value == "closed");
+
+			WuiInputState click = idle;
+			click.MousePos = { hdrRect.X + 40.0f, hdrRect.Y + 12.0f };
+			click.MouseClicked[0] = true;
+			click.MouseDown[0] = true;
+			WuiAccessibility::Get().BeginFrame("wui-test", click.ViewportSize);
+			ctx.BeginFrame(click);
+			CHECK(CollapsibleHeader(ctx, hdrId, hdrRect, "Animated Channels (237)", open, theme, "", "Expand", "", theme.FontSizeSmall));
+			ctx.EndFrame();
+			CHECK(open);
+			const WuiAccessNode* openNode = WuiAccessibility::Get().Find(hdrId);
+			CHECK(openNode != nullptr && openNode->Value == "open");
+			WuiAccessibility::Get().SetEnabled(false);
+			WuiAccessibility::Get().Clear();
+		}
+
 		std::printf("World.Wui: all checks passed\n");
 		return 0;
 	}

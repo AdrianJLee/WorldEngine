@@ -107,6 +107,11 @@ void ContentBrowserPanel::CaptureRootState(BrowserRootScope scope){
 		state.ListingDirty = m_Model.ListingDirty;
 		state.ListingStamp = m_Model.ListingStamp;
 		state.LastListingCheck = m_Model.LastListingCheck;
+		state.RecursiveListingPath = m_Model.RecursiveListingPath;
+		state.RecursiveListing = m_Model.RecursiveListing;
+		state.RecursiveListingDirty = m_Model.RecursiveListingDirty;
+		state.RecursiveListingStamp = m_Model.RecursiveListingStamp;
+		state.LastRecursiveListingCheck = m_Model.LastRecursiveListingCheck;
 		state.SizeCache = m_Model.SizeCache;
 		state.SearchEdit = m_Model.SearchEdit;
 		state.SearchResults = m_Model.SearchResults;
@@ -133,6 +138,9 @@ void ContentBrowserPanel::ApplyRootState(BrowserRootScope scope){
 			m_Model.SearchEdit.clear();
 			m_Model.Search[0] = '\0';
 			m_Model.SearchResults.clear();
+			m_Model.RecursiveListing.clear();
+			m_Model.RecursiveListingDirty = true;
+			m_Model.RecursiveListingStamp = {};
 			return;
 		}
 		std::error_code dirError;
@@ -154,6 +162,11 @@ void ContentBrowserPanel::ApplyRootState(BrowserRootScope scope){
 		m_Model.ListingDirty = true;
 		m_Model.ListingStamp = {};
 		m_Model.LastListingCheck = {};
+		m_Model.RecursiveListingPath = state.RecursiveListingPath;
+		m_Model.RecursiveListing = state.RecursiveListing;
+		m_Model.RecursiveListingDirty = true;
+		m_Model.RecursiveListingStamp = {};
+		m_Model.LastRecursiveListingCheck = {};
 		m_Model.SizeCache = state.SizeCache;
 		m_Model.SearchEdit = state.SearchEdit;
 		std::snprintf(m_Model.Search, sizeof(m_Model.Search), "%s", state.Search.c_str());
@@ -251,6 +264,7 @@ bool ContentBrowserPanel::RevealPathInRoot(RootScope scope, const std::filesyste
 		m_Model.Selected.insert(normTarget);
 		m_Model.LastSelected = normTarget;
 		Reveal(normTarget);
+		EnsureItemPassesFilters(normTarget);
 
 		m_Model.Search[0] = 0;
 		m_Model.SearchEdit.clear();
@@ -279,6 +293,8 @@ void ContentBrowserPanel::Navigate(const std::filesystem::path& path){
 		Reveal(path);
 		m_Model.ListingDirty = true;
 		m_Model.ListingStamp = {};
+		m_Model.RecursiveListingDirty = true;
+		m_Model.RecursiveListingStamp = {};
 		SaveState();
 		if (m_Model.Search[0])
 			UpdateSearch();
@@ -308,6 +324,8 @@ void ContentBrowserPanel::GoBack(){
 			Reveal(m_Model.Current);
 			m_Model.ListingDirty = true;
 			m_Model.ListingStamp = {};
+			m_Model.RecursiveListingDirty = true;
+			m_Model.RecursiveListingStamp = {};
 			SaveState();
 			if (m_Model.Search[0])
 				UpdateSearch();

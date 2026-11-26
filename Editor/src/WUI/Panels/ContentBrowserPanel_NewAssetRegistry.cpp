@@ -747,6 +747,7 @@ bool ContentBrowserPanel::SelectAsset(const std::string& logicalPath, const char
 		{
 			Navigate(targetAbsolute.parent_path());
 		}
+		EnsureItemPassesFilters(targetAbsolute);
 		SelectCreated(targetAbsolute, op);
 		return true;
 	}

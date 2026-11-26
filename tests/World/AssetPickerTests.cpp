@@ -30,6 +30,26 @@ static void TestCategoryDetection()
 	std::cout << "[PASS] TestCategoryDetection\n";
 }
 
+static void TestLodAssetDetection()
+{
+	assert(AssetThumbnailCache::IsLodAssetPath("engine/models/characters/mannequin_LOD1.wmodel"));
+	assert(AssetThumbnailCache::IsLodAssetPath("engine/models/characters/mannequin_LOD5.wmodel"));
+	assert(AssetThumbnailCache::IsLodAssetPath("engine/models/foliage/bush_cluster_LOD2.wmodel"));
+	assert(AssetThumbnailCache::IsLodAssetPath("assets/models/rock_lod0.gltf"));
+	assert(AssetThumbnailCache::IsLodAssetPath("assets/models/tree-LOD3.obj"));
+	assert(AssetThumbnailCache::IsLodAssetPath("assets/models/mesh.lod1.wmodel"));
+	assert(AssetThumbnailCache::IsLodAssetPath("assets/models/LOD2.wmodel"));
+	assert(AssetThumbnailCache::IsLodAssetPath("assets/models/custom.lod"));
+
+	assert(!AssetThumbnailCache::IsLodAssetPath("engine/models/characters/mannequin.wmodel"));
+	assert(!AssetThumbnailCache::IsLodAssetPath("scenes/MeshLODShowcase.wlevel"));
+	assert(!AssetThumbnailCache::IsLodAssetPath("scripts/systems/MeshLODShowcaseSystem.luau"));
+	assert(!AssetThumbnailCache::IsLodAssetPath("textures/Cloud1.wtex"));
+	assert(!AssetThumbnailCache::IsLodAssetPath("models/flood1.wmodel"));
+	assert(!AssetThumbnailCache::IsLodAssetPath(""));
+	std::cout << "[PASS] TestLodAssetDetection\n";
+}
+
 static void TestThumbnailRegistrationAndCaching()
 {
 	auto& cache = AssetThumbnailCache::Get();
@@ -84,6 +104,7 @@ int main()
 	std::cout << "Running WorldAssetPickerTests...\n";
 
 	TestCategoryDetection();
+	TestLodAssetDetection();
 	TestThumbnailRegistrationAndCaching();
 
 	std::cout << "All WorldAssetPickerTests passed successfully.\n";

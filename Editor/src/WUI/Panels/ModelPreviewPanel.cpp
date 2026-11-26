@@ -273,6 +273,8 @@ namespace World
 		m_RetargetMap = SkeletonRetargetMap();
 		m_RetargetStatus.clear();
 		m_LastRetargetedClipPath.clear();
+		m_SkeletonTreeScroll = 0.0f;
+		m_NodeInspectorScroll = 0.0f;
 
 		const std::string ext = LowerExtension(std::filesystem::path(m_LogicalPath));
 		const std::string name = std::filesystem::path(m_LogicalPath).filename().string();
@@ -2624,6 +2626,12 @@ namespace World
 		const float contentH = std::max(20.0f, rect.H - headerTotalH);
 		const Wui::WuiRect contentRect { rect.X, contentY, rect.W, contentH };
 
+		if (m_ActiveTab == 2)
+		{
+			m_TabContentHeight[2] = DrawTabSkeleton(ctx, contentRect, host, theme);
+			return;
+		}
+
 		const float scrollContentH = m_TabContentHeight[m_ActiveTab];
 
 		Wui::BeginScrollArea(ctx, contentRect, scrollContentH, m_TabScroll[m_ActiveTab], theme);
@@ -2632,7 +2640,6 @@ namespace World
 		float actualH = 0.0f;
 		if (m_ActiveTab == 0) actualH = DrawTabOverview(ctx, scrollSlice, host, theme);
 		else if (m_ActiveTab == 1) actualH = DrawTabMaterials(ctx, scrollSlice, host, theme);
-		else if (m_ActiveTab == 2) actualH = DrawTabSkeleton(ctx, scrollSlice, host, theme);
 		else if (m_ActiveTab == 3) actualH = DrawTabImportSettings(ctx, scrollSlice, theme);
 		else if (m_ActiveTab == 4) actualH = DrawTabClips(ctx, scrollSlice, host, theme);
 		else if (m_ActiveTab == 5) actualH = DrawTabLOD(ctx, scrollSlice, host, theme);
@@ -4363,87 +4370,74 @@ namespace World
 		return y - rect.Y;
 	}
 
-void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, float x, float& y, float width,
-		const Wui::WuiTheme& theme)
+void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, const Wui::WuiRect& bounds, const Wui::WuiTheme& theme)
 	{
-		if (m_SelectedNode < 0 || static_cast<size_t>(m_SelectedNode) >= m_Data.Nodes.size())
+		if (bounds.W <= 20.0f || bounds.H <= 20.0f)
 			return;
+		Wui::PanelBackground(ctx, bounds, theme.CardBg, 4.0f);
+		if (m_SelectedNode < 0 || static_cast<size_t>(m_SelectedNode) >= m_Data.Nodes.size())
+		{
+			Wui::HighlightOutline(ctx, bounds, theme.Border, 4.0f, 1.0f);
+			const std::string emptyMsg = Wui::Tr("panel.model.skeleton.inspector_empty",
+				"Select a skeleton node above or in the viewport to inspect & edit.");
+			Wui::LabelWrapped(ctx, { bounds.X + 10.0f, bounds.Y + 10.0f }, emptyMsg,
+				std::max(40.0f, bounds.W - 20.0f), theme.TextMuted, theme.FontSizeSmall, theme, 2.0f);
+			Wui::WuiAccessNode emptyNode;
+			emptyNode.Id = Wui::HashId("model.node.empty_hint");
+			emptyNode.Window = Wui::WuiAccessibility::Get().CurrentWindow();
+			emptyNode.Panel = Wui::WuiAccessibility::Get().CurrentPanel();
+			emptyNode.Kind = "text";
+			emptyNode.Label = Wui::Tr("panel.model.skeleton.inspector", "Node Inspector");
+			emptyNode.Value = emptyMsg;
+			emptyNode.Rect = bounds;
+			emptyNode.Enabled = true;
+			emptyNode.Interactive = false;
+			emptyNode.Visible = true;
+			Wui::WuiAccessibility::Get().Register(emptyNode);
+			return;
+		}
 
 		Asset::WModelNode& node = m_Data.Nodes[static_cast<size_t>(m_SelectedNode)];
-		const float cardH = 224.0f;
-		const Wui::WuiRect cardRect { x, y, width, cardH };
-		Wui::PanelBackground(ctx, cardRect, theme.CardBg, 4.0f);
-		Wui::HighlightOutline(ctx, cardRect, Alpha(theme.Accent, 0.70f), 4.0f, 1.0f);
+		Wui::HighlightOutline(ctx, bounds, Alpha(theme.Accent, 0.70f), 4.0f, 1.0f);
 
-		float cy = y + 8.0f;
-		std::string headerTitle = Wui::Tr("panel.model.skeleton.inspector", "Node Inspector") + ": "
+		const float x = bounds.X;
+		const float width = bounds.W;
+		float cy = bounds.Y + 8.0f;
+
+		const std::string headerTitle = Wui::Tr("panel.model.skeleton.inspector", "Node Inspector") + ": "
 			+ (node.Name.empty() ? ("node_" + std::to_string(m_SelectedNode)) : node.Name)
 			+ " [#" + std::to_string(m_SelectedNode) + "]";
-		Wui::Label(ctx, { x + 10.0f, cy }, headerTitle, theme.Accent, theme.FontSizeSmall);
+		const std::string shownTitle = EllipsizeToWidthLocal(ctx, headerTitle, std::max(40.0f, width - 20.0f), theme.FontSizeSmall);
+		Wui::Label(ctx, { x + 10.0f, cy }, shownTitle, theme.Accent, theme.FontSizeSmall);
+		cy += 20.0f;
 
-		// Action buttons on top-right: Reset Bind / Save Hierarchy
-		// Action buttons on top-right: Key Bone / Reset Bind / Save Hierarchy
-		const float saveBtnW = 95.0f;
-		const float resetBtnW = 85.0f;
-		const float keyBtnW = 90.0f;
-		const Wui::WuiRect saveBtnRect { x + width - 10.0f - saveBtnW, cy - 2.0f, saveBtnW, 20.0f };
-		if (Wui::Button(ctx, Wui::HashId("model.node.save"), saveBtnRect,
-			Wui::Tr("panel.model.skeleton.save_hierarchy", "Save Asset"), theme))
+		const std::string keyLbl = Wui::Tr("panel.model.anim.key_selected", "Key Bone (K)");
+		const std::string resetLbl = Wui::Tr("panel.model.skeleton.reset_bind", "Reset Bind");
+		const std::string saveLbl = Wui::Tr("panel.model.skeleton.save_hierarchy", "Save Asset");
+		Wui::WuiButtonStyle compactBtnStyle;
+		compactBtnStyle.FontSize = theme.FontSizeSmall;
+		compactBtnStyle.PaddingX = 6.0f;
+		const float availBtnW = std::max(60.0f, width - 20.0f);
+		float keyBtnW = std::ceil((ctx.MeasureTextWidth(keyLbl, theme.FontSizeSmall) + 16.0f) / 4.0f) * 4.0f;
+		float resetBtnW = std::ceil((ctx.MeasureTextWidth(resetLbl, theme.FontSizeSmall) + 16.0f) / 4.0f) * 4.0f;
+		float saveBtnW = std::ceil((ctx.MeasureTextWidth(saveLbl, theme.FontSizeSmall) + 16.0f) / 4.0f) * 4.0f;
+		const float btnGap = 6.0f;
+		const float sumBtnW = keyBtnW + resetBtnW + saveBtnW + btnGap * 2.0f;
+		if (sumBtnW > availBtnW)
 		{
-			const std::string curExt = LowerExtension(std::filesystem::path(m_LogicalPath));
-			if (curExt == ".wclip")
-			{
-				SaveCurrentClipToFile();
-			}
-			else if (curExt == ".wskeleton")
-			{
-				Asset::WSkeletonData skeleton;
-				skeleton.Bones.reserve(m_Data.Nodes.size());
-				for (size_t i = 0; i < m_Data.Nodes.size(); ++i)
-				{
-					const auto& n = m_Data.Nodes[i];
-					Asset::SkeletonBone b;
-					b.Name = StringPool::Get().InternName(n.Name);
-					b.NameStr = n.Name;
-					b.ParentIndex = n.Parent;
-					b.BindPoseLocal.Translation = n.Translation;
-					b.BindPoseLocal.Rotation = n.Rotation;
-					b.BindPoseLocal.Scale = n.Scale;
-					skeleton.Bones.push_back(std::move(b));
-				}
-				std::string err;
-				if (Asset::WSkeletonIO::WriteFile(m_LogicalPath, skeleton, &err))
-				{
-					m_Status = "Skeleton saved to " + m_LogicalPath;
-					m_StatusIsError = false;
-				}
-				else
-				{
-					m_Status = "Failed saving skeleton: " + err;
-					m_StatusIsError = true;
-				}
-			}
-			else
-			{
-				std::string err;
-				if (Asset::WModelIO::WriteFile(m_LogicalPath, m_Data, &err))
-				{
-					Reload();
-					m_Status = "Hierarchy saved to .wmodel";
-					m_StatusIsError = false;
-				}
-				else
-				{
-					m_Status = "Failed saving hierarchy: " + err;
-					m_StatusIsError = true;
-				}
-			}
+			const float scale = (availBtnW - btnGap * 2.0f) / std::max(1.0f, keyBtnW + resetBtnW + saveBtnW);
+			keyBtnW = std::floor(keyBtnW * scale);
+			resetBtnW = std::floor(resetBtnW * scale);
+			saveBtnW = std::max(36.0f, availBtnW - btnGap * 2.0f - keyBtnW - resetBtnW);
 		}
-		Wui::Tooltip(ctx, saveBtnRect, Wui::Tr("panel.model.skeleton.save_hierarchy_tip", "Save hierarchy changes into .wmodel"));
 
-		const Wui::WuiRect resetBtnRect { saveBtnRect.X - 6.0f - resetBtnW, cy - 2.0f, resetBtnW, 20.0f };
-		if (Wui::Button(ctx, Wui::HashId("model.node.reset_bind"), resetBtnRect,
-			Wui::Tr("panel.model.skeleton.reset_bind", "Reset Bind"), theme))
+		const Wui::WuiRect keyBtnRect { x + 10.0f, cy, keyBtnW, 20.0f };
+		if (Wui::Button(ctx, Wui::HashId("model.node.key_bone"), keyBtnRect, keyLbl, theme, &compactBtnStyle))
+			RecordKeyframeForNode(static_cast<uint32_t>(m_SelectedNode), m_AnimTime);
+		Wui::Tooltip(ctx, keyBtnRect, Wui::Tr("panel.model.anim.key_selected_tip", "Record keyframe for this bone at current timeline position (K)"));
+
+		const Wui::WuiRect resetBtnRect { keyBtnRect.X + keyBtnW + btnGap, cy, resetBtnW, 20.0f };
+		if (Wui::Button(ctx, Wui::HashId("model.node.reset_bind"), resetBtnRect, resetLbl, theme, &compactBtnStyle))
 		{
 			if (!m_Data.Skins.empty())
 			{
@@ -4465,162 +4459,148 @@ void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, float x, float& 
 		}
 		Wui::Tooltip(ctx, resetBtnRect, Wui::Tr("panel.model.skeleton.reset_bind_tip", "Reset translation/rotation/scale to bind pose"));
 
-		const Wui::WuiRect keyBtnRect { resetBtnRect.X - 6.0f - keyBtnW, cy - 2.0f, keyBtnW, 20.0f };
-		if (Wui::Button(ctx, Wui::HashId("model.node.key_bone"), keyBtnRect,
-			Wui::Tr("panel.model.anim.key_selected", "Key Bone (K)"), theme))
+		const Wui::WuiRect saveBtnRect { resetBtnRect.X + resetBtnW + btnGap, cy, saveBtnW, 20.0f };
+		if (Wui::Button(ctx, Wui::HashId("model.node.save"), saveBtnRect, saveLbl, theme, &compactBtnStyle))
 		{
-			RecordKeyframeForNode(static_cast<uint32_t>(m_SelectedNode), m_AnimTime);
+			const std::string curExt = LowerExtension(std::filesystem::path(m_LogicalPath));
+			if (curExt == ".wclip")
+				SaveCurrentClipToFile();
+			else if (curExt == ".wskeleton")
+			{
+				Asset::WSkeletonData skeleton;
+				skeleton.Bones.reserve(m_Data.Nodes.size());
+				for (size_t i = 0; i < m_Data.Nodes.size(); ++i)
+				{
+					const auto& n = m_Data.Nodes[i];
+					Asset::SkeletonBone b;
+					b.Name = StringPool::Get().InternName(n.Name);
+					b.NameStr = n.Name;
+					b.ParentIndex = n.Parent;
+					b.BindPoseLocal.Translation = n.Translation;
+					b.BindPoseLocal.Rotation = n.Rotation;
+					b.BindPoseLocal.Scale = n.Scale;
+					skeleton.Bones.push_back(std::move(b));
+				}
+				std::string err;
+				if (Asset::WSkeletonIO::WriteFile(m_LogicalPath, skeleton, &err))
+				{ m_Status = "Skeleton saved to " + m_LogicalPath; m_StatusIsError = false; }
+				else{ m_Status = "Failed saving skeleton: " + err; m_StatusIsError = true; }
+			}
+			else
+			{
+				std::string err;
+				if (Asset::WModelIO::WriteFile(m_LogicalPath, m_Data, &err))
+				{ Reload(); m_Status = "Hierarchy saved to .wmodel"; m_StatusIsError = false; }
+				else{ m_Status = "Failed saving hierarchy: " + err; m_StatusIsError = true; }
+			}
 		}
-		Wui::Tooltip(ctx, keyBtnRect, Wui::Tr("panel.model.anim.key_selected_tip", "Record keyframe for this bone at current timeline position (K)"));
-
+		Wui::Tooltip(ctx, saveBtnRect, Wui::Tr("panel.model.skeleton.save_hierarchy_tip", "Save hierarchy changes into .wmodel"));
 		cy += 24.0f;
 
-		// Row 1: Node Name
-		const float labelW = 90.0f;
-		const float fieldW = width - labelW - 20.0f;
-		Wui::Label(ctx, { x + 10.0f, cy + 3.0f }, Wui::Tr("panel.model.skeleton.node_name", "Name"), theme.TextMuted, theme.FontSizeCaption);
+		Wui::PanelBackground(ctx, { x + 8.0f, cy, std::max(10.0f, width - 16.0f), 1.0f }, theme.Border, 0.0f);
+		cy += 5.0f;
+
+		const Wui::WuiRect bodyViewport { x + 2.0f, cy, std::max(20.0f, width - 4.0f), std::max(16.0f, bounds.Y + bounds.H - cy - 2.0f) };
+		constexpr float kInspectorBodyH = 152.0f;
+		const bool needBodyScroll = (bodyViewport.H + 1.0f < kInspectorBodyH);
+		if (needBodyScroll)
+			Wui::BeginScrollArea(ctx, bodyViewport, kInspectorBodyH, m_NodeInspectorScroll, theme, Wui::HashId("model.node.inspector_scroll"));
+		else
+			m_NodeInspectorScroll = 0.0f;
+
+		const float bodyRightPad = needBodyScroll ? 10.0f : 0.0f;
+		const float bodyWidth = std::max(40.0f, width - bodyRightPad);
+		float rowY = bodyViewport.Y + 2.0f - m_NodeInspectorScroll;
+		const float labelW = std::min(90.0f, bodyWidth * 0.25f);
+		const float fieldW = std::max(40.0f, bodyWidth - labelW - 20.0f);
+
+		Wui::Label(ctx, { x + 10.0f, rowY + 3.0f }, Wui::Tr("panel.model.skeleton.node_name", "Name"), theme.TextMuted, theme.FontSizeCaption);
 		const Wui::WuiId nameId = Wui::HashId("model.node.name_field");
-		Wui::TextFieldA11y nameA11y;
-		nameA11y.Label = "Node Name";
-		nameA11y.Placeholder = "Node Name";
-		if (Wui::TextField(ctx, nameId, { x + labelW + 10.0f, cy, fieldW, 20.0f }, m_SelectedNodeNameBuffer, theme, nullptr, &nameA11y))
+		Wui::TextFieldA11y nameA11y; nameA11y.Label = "Node Name"; nameA11y.Placeholder = "Node Name";
+		if (Wui::TextField(ctx, nameId, { x + labelW + 10.0f, rowY, fieldW, 20.0f }, m_SelectedNodeNameBuffer, theme, nullptr, &nameA11y))
 		{
 			node.Name = m_SelectedNodeNameBuffer;
 			if (!m_Data.Skins.empty())
-			{
 				for (size_t j = 0; j < m_Data.Skins[0].JointNodes.size(); ++j)
-				{
-					if (m_Data.Skins[0].JointNodes[j] == static_cast<uint32_t>(m_SelectedNode)
-						&& j < m_Data.Skins[0].JointNames.size())
-					{
+					if (m_Data.Skins[0].JointNodes[j] == static_cast<uint32_t>(m_SelectedNode) && j < m_Data.Skins[0].JointNames.size())
 						m_Data.Skins[0].JointNames[j] = m_SelectedNodeNameBuffer;
-					}
-				}
-			}
 		}
-		if (ctx.Focus() == nameId)
-			ctx.SetTextInputActive(true);
-		cy += 24.0f;
+		if (ctx.Focus() == nameId) ctx.SetTextInputActive(true);
+		rowY += 24.0f;
 
-		// Row 2: Parent Selector Combo with cycle check
-		Wui::Label(ctx, { x + 10.0f, cy + 3.0f }, Wui::Tr("panel.model.skeleton.parent", "Parent"), theme.TextMuted, theme.FontSizeCaption);
-
+		Wui::Label(ctx, { x + 10.0f, rowY + 3.0f }, Wui::Tr("panel.model.skeleton.parent", "Parent"), theme.TextMuted, theme.FontSizeCaption);
 		auto wouldCauseCycle = [this](int candidateParent) -> bool
 		{
 			if (candidateParent < 0) return false;
 			if (candidateParent == m_SelectedNode) return true;
-			int cur = candidateParent;
-			int depth = 0;
+			int cur = candidateParent; int depth = 0;
 			while (cur >= 0 && depth < 64)
-			{
-				if (cur == m_SelectedNode) return true;
-				if (static_cast<size_t>(cur) >= m_Data.Nodes.size()) break;
-				cur = m_Data.Nodes[static_cast<size_t>(cur)].Parent;
-				++depth;
-			}
+			{ if (cur == m_SelectedNode) return true; if (static_cast<size_t>(cur) >= m_Data.Nodes.size()) break; cur = m_Data.Nodes[static_cast<size_t>(cur)].Parent; ++depth; }
 			return false;
 		};
-
-		std::vector<std::string> parentOptions;
-		std::vector<int> parentIndices;
-		parentOptions.push_back(Wui::Tr("panel.model.skeleton.parent_root", "-1 (Root)"));
-		parentIndices.push_back(-1);
-
+		std::vector<std::string> parentOptions; std::vector<int> parentIndices;
+		parentOptions.push_back(Wui::Tr("panel.model.skeleton.parent_root", "-1 (Root)")); parentIndices.push_back(-1);
 		int curComboIdx = 0;
 		for (size_t idx = 0; idx < m_Data.Nodes.size(); ++idx)
 		{
-			if (static_cast<int>(idx) == m_SelectedNode) continue;
-			if (wouldCauseCycle(static_cast<int>(idx))) continue;
-
+			if (static_cast<int>(idx) == m_SelectedNode || wouldCauseCycle(static_cast<int>(idx))) continue;
 			std::string optName = std::to_string(idx) + ": " + (m_Data.Nodes[idx].Name.empty() ? "node" : m_Data.Nodes[idx].Name);
-			if (node.Parent == static_cast<int32_t>(idx))
-				curComboIdx = static_cast<int>(parentIndices.size());
-			parentIndices.push_back(static_cast<int>(idx));
-			parentOptions.push_back(optName);
+			if (node.Parent == static_cast<int32_t>(idx)) curComboIdx = static_cast<int>(parentIndices.size());
+			parentIndices.push_back(static_cast<int>(idx)); parentOptions.push_back(optName);
 		}
+		if (Wui::Combo(ctx, Wui::HashId("model.node.parent_combo"), { x + labelW + 10.0f, rowY, fieldW, 20.0f }, "", parentOptions, curComboIdx, theme, parentOptions[static_cast<size_t>(curComboIdx)]))
+			if (curComboIdx >= 0 && static_cast<size_t>(curComboIdx) < parentIndices.size()) node.Parent = parentIndices[static_cast<size_t>(curComboIdx)];
+		rowY += 24.0f;
 
-		if (Wui::Combo(ctx, Wui::HashId("model.node.parent_combo"), { x + labelW + 10.0f, cy, fieldW, 20.0f }, "",
-			parentOptions, curComboIdx, theme, parentOptions[static_cast<size_t>(curComboIdx)]))
-		{
-			if (curComboIdx >= 0 && static_cast<size_t>(curComboIdx) < parentIndices.size())
-			{
-				node.Parent = parentIndices[static_cast<size_t>(curComboIdx)];
-			}
-		}
-		cy += 24.0f;
-
-		// Row 3: Translation (X, Y, Z)
-		Wui::Label(ctx, { x + 10.0f, cy + 3.0f }, Wui::Tr("panel.model.skeleton.translation", "Translation"), theme.TextMuted, theme.FontSizeCaption);
+		Wui::Label(ctx, { x + 10.0f, rowY + 3.0f }, Wui::Tr("panel.model.skeleton.translation", "Translation"), theme.TextMuted, theme.FontSizeCaption);
 		const float compW = (fieldW - 8.0f) / 3.0f;
-		if (Wui::DragFloat(ctx, Wui::HashId("model.node.tx"), { x + labelW + 10.0f, cy, compW, 20.0f }, node.Translation.x, 0.01f, -1000.0f, 1000.0f, theme))
-			m_SelectedNodeTranslation.x = node.Translation.x;
-		if (Wui::DragFloat(ctx, Wui::HashId("model.node.ty"), { x + labelW + 10.0f + compW + 4.0f, cy, compW, 20.0f }, node.Translation.y, 0.01f, -1000.0f, 1000.0f, theme))
-			m_SelectedNodeTranslation.y = node.Translation.y;
-		if (Wui::DragFloat(ctx, Wui::HashId("model.node.tz"), { x + labelW + 10.0f + (compW + 4.0f) * 2.0f, cy, compW, 20.0f }, node.Translation.z, 0.01f, -1000.0f, 1000.0f, theme))
-			m_SelectedNodeTranslation.z = node.Translation.z;
-		cy += 24.0f;
+		if (Wui::DragFloat(ctx, Wui::HashId("model.node.tx"), { x + labelW + 10.0f, rowY, compW, 20.0f }, node.Translation.x, 0.01f, -1000.0f, 1000.0f, theme)) m_SelectedNodeTranslation.x = node.Translation.x;
+		if (Wui::DragFloat(ctx, Wui::HashId("model.node.ty"), { x + labelW + 10.0f + compW + 4.0f, rowY, compW, 20.0f }, node.Translation.y, 0.01f, -1000.0f, 1000.0f, theme)) m_SelectedNodeTranslation.y = node.Translation.y;
+		if (Wui::DragFloat(ctx, Wui::HashId("model.node.tz"), { x + labelW + 10.0f + (compW + 4.0f) * 2.0f, rowY, compW, 20.0f }, node.Translation.z, 0.01f, -1000.0f, 1000.0f, theme)) m_SelectedNodeTranslation.z = node.Translation.z;
+		rowY += 24.0f;
 
-		// Row 4: Rotation (Yaw, Pitch, Roll in degrees)
-		Wui::Label(ctx, { x + 10.0f, cy + 3.0f }, Wui::Tr("panel.model.skeleton.rotation", "Rotation (deg)"), theme.TextMuted, theme.FontSizeCaption);
+		Wui::Label(ctx, { x + 10.0f, rowY + 3.0f }, Wui::Tr("panel.model.skeleton.rotation", "Rotation (deg)"), theme.TextMuted, theme.FontSizeCaption);
 		bool rotChanged = false;
-		rotChanged |= Wui::DragFloat(ctx, Wui::HashId("model.node.ry"), { x + labelW + 10.0f, cy, compW, 20.0f }, m_SelectedNodeRotationEuler.x, 0.5f, -360.0f, 360.0f, theme);
-		rotChanged |= Wui::DragFloat(ctx, Wui::HashId("model.node.rp"), { x + labelW + 10.0f + compW + 4.0f, cy, compW, 20.0f }, m_SelectedNodeRotationEuler.y, 0.5f, -360.0f, 360.0f, theme);
-		rotChanged |= Wui::DragFloat(ctx, Wui::HashId("model.node.rr"), { x + labelW + 10.0f + (compW + 4.0f) * 2.0f, cy, compW, 20.0f }, m_SelectedNodeRotationEuler.z, 0.5f, -360.0f, 360.0f, theme);
-		if (rotChanged)
-		{
-			node.Rotation = glm::quat(glm::radians(m_SelectedNodeRotationEuler));
-		}
-		cy += 24.0f;
+		rotChanged |= Wui::DragFloat(ctx, Wui::HashId("model.node.ry"), { x + labelW + 10.0f, rowY, compW, 20.0f }, m_SelectedNodeRotationEuler.x, 0.5f, -360.0f, 360.0f, theme);
+		rotChanged |= Wui::DragFloat(ctx, Wui::HashId("model.node.rp"), { x + labelW + 10.0f + compW + 4.0f, rowY, compW, 20.0f }, m_SelectedNodeRotationEuler.y, 0.5f, -360.0f, 360.0f, theme);
+		rotChanged |= Wui::DragFloat(ctx, Wui::HashId("model.node.rr"), { x + labelW + 10.0f + (compW + 4.0f) * 2.0f, rowY, compW, 20.0f }, m_SelectedNodeRotationEuler.z, 0.5f, -360.0f, 360.0f, theme);
+		if (rotChanged) node.Rotation = glm::quat(glm::radians(m_SelectedNodeRotationEuler));
+		rowY += 24.0f;
 
-		// Row 5: Scale (X, Y, Z)
-		Wui::Label(ctx, { x + 10.0f, cy + 3.0f }, Wui::Tr("panel.model.skeleton.scale", "Scale"), theme.TextMuted, theme.FontSizeCaption);
-		Wui::DragFloat(ctx, Wui::HashId("model.node.sx"), { x + labelW + 10.0f, cy, compW, 20.0f }, node.Scale.x, 0.01f, 0.001f, 100.0f, theme);
-		Wui::DragFloat(ctx, Wui::HashId("model.node.sy"), { x + labelW + 10.0f + compW + 4.0f, cy, compW, 20.0f }, node.Scale.y, 0.01f, 0.001f, 100.0f, theme);
-		Wui::DragFloat(ctx, Wui::HashId("model.node.sz"), { x + labelW + 10.0f + (compW + 4.0f) * 2.0f, cy, compW, 20.0f }, node.Scale.z, 0.01f, 0.001f, 100.0f, theme);
-		cy += 26.0f;
+		Wui::Label(ctx, { x + 10.0f, rowY + 3.0f }, Wui::Tr("panel.model.skeleton.scale", "Scale"), theme.TextMuted, theme.FontSizeCaption);
+		Wui::DragFloat(ctx, Wui::HashId("model.node.sx"), { x + labelW + 10.0f, rowY, compW, 20.0f }, node.Scale.x, 0.01f, 0.001f, 100.0f, theme);
+		Wui::DragFloat(ctx, Wui::HashId("model.node.sy"), { x + labelW + 10.0f + compW + 4.0f, rowY, compW, 20.0f }, node.Scale.y, 0.01f, 0.001f, 100.0f, theme);
+		Wui::DragFloat(ctx, Wui::HashId("model.node.sz"), { x + labelW + 10.0f + (compW + 4.0f) * 2.0f, rowY, compW, 20.0f }, node.Scale.z, 0.01f, 0.001f, 100.0f, theme);
+		rowY += 26.0f;
 
-		// Row 6: Add Child Socket button & Delete Socket button
-		const float actBtnW = 140.0f;
-		const Wui::WuiRect addSocketRect { x + labelW + 10.0f, cy, actBtnW, 22.0f };
-		if (Wui::Button(ctx, Wui::HashId("model.node.add_socket"), addSocketRect,
-			Wui::Tr("panel.model.skeleton.add_socket", "Add Child Socket"), theme))
+		const float actBtnW = std::min(140.0f, (fieldW - 8.0f) * 0.5f);
+		const Wui::WuiRect addSocketRect { x + labelW + 10.0f, rowY, actBtnW, 22.0f };
+		if (Wui::Button(ctx, Wui::HashId("model.node.add_socket"), addSocketRect, Wui::Tr("panel.model.skeleton.add_socket", "Add Child Socket"), theme))
 		{
-			Asset::WModelNode socketNode;
-			socketNode.Parent = m_SelectedNode;
-			socketNode.MeshIndex = -1;
+			Asset::WModelNode socketNode; socketNode.Parent = m_SelectedNode; socketNode.MeshIndex = -1;
 			socketNode.Name = "socket_" + (node.Name.empty() ? std::to_string(m_SelectedNode) : node.Name);
-			socketNode.Translation = glm::vec3(0.0f);
-			socketNode.Rotation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
-			socketNode.Scale = glm::vec3(1.0f);
+			socketNode.Translation = glm::vec3(0.0f); socketNode.Rotation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f); socketNode.Scale = glm::vec3(1.0f);
 			m_Data.Nodes.push_back(socketNode);
 			m_SelectedNode = static_cast<int>(m_Data.Nodes.size() - 1);
-			m_SelectedNodeNameBuffer = socketNode.Name;
-			m_SelectedNodeTranslation = socketNode.Translation;
-			m_SelectedNodeRotationEuler = glm::vec3(0.0f);
-			m_SelectedNodeScale = socketNode.Scale;
+			m_SelectedNodeNameBuffer = socketNode.Name; m_SelectedNodeTranslation = socketNode.Translation;
+			m_SelectedNodeRotationEuler = glm::vec3(0.0f); m_SelectedNodeScale = socketNode.Scale;
 		}
 		Wui::Tooltip(ctx, addSocketRect, Wui::Tr("panel.model.skeleton.add_socket_tip", "Append a new child socket node under this bone."));
 
 		bool isSkinJoint = false;
 		if (!m_Data.Skins.empty())
-		{
-			for (uint32_t jn : m_Data.Skins[0].JointNodes)
-				if (jn == static_cast<uint32_t>(m_SelectedNode)) { isSkinJoint = true; break; }
-		}
+			for (uint32_t jn : m_Data.Skins[0].JointNodes) if (jn == static_cast<uint32_t>(m_SelectedNode)) { isSkinJoint = true; break; }
 		const bool canDelete = node.MeshIndex < 0 && !isSkinJoint;
-		const Wui::WuiRect delSocketRect { addSocketRect.X + actBtnW + 8.0f, cy, actBtnW, 22.0f };
+		const Wui::WuiRect delSocketRect { addSocketRect.X + actBtnW + 8.0f, rowY, actBtnW, 22.0f };
 		if (canDelete)
 		{
-			if (Wui::Button(ctx, Wui::HashId("model.node.delete"), delSocketRect,
-				Wui::Tr("panel.model.skeleton.delete_socket", "Delete Socket"), theme))
+			if (Wui::Button(ctx, Wui::HashId("model.node.delete"), delSocketRect, Wui::Tr("panel.model.skeleton.delete_socket", "Delete Socket"), theme))
 			{
 				int32_t oldParent = node.Parent;
 				for (size_t k = 0; k < m_Data.Nodes.size(); ++k)
 				{
-					if (m_Data.Nodes[k].Parent == m_SelectedNode)
-						m_Data.Nodes[k].Parent = oldParent;
-					else if (m_Data.Nodes[k].Parent > m_SelectedNode)
-						m_Data.Nodes[k].Parent--;
+					if (m_Data.Nodes[k].Parent == m_SelectedNode) m_Data.Nodes[k].Parent = oldParent;
+					else if (m_Data.Nodes[k].Parent > m_SelectedNode) m_Data.Nodes[k].Parent--;
 				}
 				m_Data.Nodes.erase(m_Data.Nodes.begin() + m_SelectedNode);
 				m_SelectedNode = -1;
@@ -4628,7 +4608,12 @@ void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, float x, float& 
 			Wui::Tooltip(ctx, delSocketRect, Wui::Tr("panel.model.skeleton.delete_socket_tip", "Delete this socket node and reparent children to its parent."));
 		}
 
-		y += cardH + 10.0f;
+		if (needBodyScroll)
+		{
+			Wui::EndScrollArea(ctx);
+			const Wui::WuiRect barRect { bounds.X + bounds.W - 10.0f, bodyViewport.Y, 6.0f, bodyViewport.H };
+			Wui::ScrollBar(ctx, Wui::HashId("model.node.inspector_scrollbar"), barRect, kInspectorBodyH, bodyViewport.H, m_NodeInspectorScroll, theme, false);
+		}
 	}
 
 	void ModelPreviewPanel::RecordKeyframeForNode(uint32_t nodeIndex, float time)
@@ -4724,34 +4709,37 @@ void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, float x, float& 
 	{
 		(void)host;
 		const float x = rect.X;
-		const float width = rect.W;
+		const float width = std::max(80.0f, rect.W - 4.0f);
 		float y = rect.Y + 4.0f;
 
 		const bool hasNodes = (m_Mesh && !m_Mesh->GetNodes().empty()) || (m_DataValid && !m_Data.Nodes.empty());
 		if (!hasNodes)
 		{
-			Wui::EmptyState(ctx, { x, y, width, 180.0f }, "SKEL",
+			Wui::EmptyState(ctx, { x, y, width, std::min(180.0f, std::max(80.0f, rect.H - 16.0f)) }, "SKEL",
 				Wui::Tr("panel.model.skeleton.empty_title", "No Skeleton Nodes"),
 				Wui::Tr("panel.model.skeleton.empty_desc", "This model has no transform nodes or skeletal hierarchy."),
 				"", 0, theme);
-			return 200.0f;
+			return rect.H;
 		}
 
 		const float searchH = 22.0f;
 		const float clearW = 22.0f;
-		const Wui::WuiRect searchRect { x, y, width - clearW - 4.0f, searchH };
+		const Wui::WuiRect searchRect { x, y, std::max(40.0f, width - clearW - 4.0f), searchH };
 		const Wui::WuiId searchId = Wui::HashId("model.skeleton.search");
 
 		Wui::TextFieldA11y a11y;
-		a11y.Placeholder = "Search skeleton / joint nodes...";
+		a11y.Label = Wui::Tr("panel.model.skeleton.search_hint", "Search skeleton / joint nodes...");
+		a11y.Placeholder = a11y.Label;
 		Wui::TextField(ctx, searchId, searchRect, m_SkeletonFilter, theme, nullptr, &a11y);
+		if (m_SkeletonFilter.empty() && ctx.Focus() != searchId)
+			Wui::Label(ctx, { searchRect.X + 8.0f, searchRect.Y + 5.0f }, a11y.Placeholder, theme.TextDisabled, theme.FontSizeCaption);
 		if (ctx.Focus() == searchId)
 			ctx.SetTextInputActive(true);
 
 		if (Wui::Button(ctx, Wui::HashId("model.skeleton.clear"), { x + width - clearW, y, clearW, searchH }, "X", theme))
 			m_SkeletonFilter.clear();
 
-		y += searchH + 10.0f;
+		y += searchH + 8.0f;
 
 		std::vector<MeshNode> tempNodes;
 		const std::vector<MeshNode>& nodes = (m_Mesh && !m_Mesh->GetNodes().empty())
@@ -4761,13 +4749,8 @@ void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, float x, float& 
 				r.reserve(m_Data.Nodes.size());
 				for (const auto& dn : m_Data.Nodes)
 				{
-					MeshNode mn;
-					mn.Name = dn.Name;
-					mn.Parent = dn.Parent;
-					mn.MeshIndex = dn.MeshIndex;
-					mn.Translation = dn.Translation;
-					mn.Rotation = dn.Rotation;
-					mn.Scale = dn.Scale;
+					MeshNode mn; mn.Name = dn.Name; mn.Parent = dn.Parent; mn.MeshIndex = dn.MeshIndex;
+					mn.Translation = dn.Translation; mn.Rotation = dn.Rotation; mn.Scale = dn.Scale;
 					r.push_back(mn);
 				}
 				return r;
@@ -4775,15 +4758,6 @@ void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, float x, float& 
 		size_t jointCount = 0;
 		if (m_DataValid && !m_Data.Skins.empty())
 			jointCount = m_Data.Skins[0].JointNodes.size();
-
-		std::string headerText = "Hierarchy (" + std::to_string(nodes.size()) + " nodes";
-		if (jointCount > 0)
-			headerText += ", " + std::to_string(jointCount) + " joints)";
-		else
-			headerText += ")";
-
-		Wui::SectionHeader(ctx, { x, y, width, 18.0f }, headerText, theme.Accent, theme);
-		y += 24.0f;
 
 		std::vector<std::vector<size_t>> children(nodes.size());
 		std::vector<size_t> roots;
@@ -4795,6 +4769,53 @@ void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, float x, float& 
 			else
 				roots.push_back(i);
 		}
+
+		const std::string headerText = jointCount > 0
+			? Wui::TrFormat("panel.model.skeleton.hierarchy_header_joints", "Hierarchy ({nodes} nodes, {joints} joints)",
+				{ { "nodes", std::to_string(nodes.size()) }, { "joints", std::to_string(jointCount) } })
+			: Wui::TrFormat("panel.model.skeleton.hierarchy_header", "Hierarchy ({nodes} nodes)",
+				{ { "nodes", std::to_string(nodes.size()) } });
+
+		const std::string expandAllLbl = Wui::Tr("panel.model.skeleton.expand_all", "Expand All");
+		const std::string collapseAllLbl = Wui::Tr("panel.model.skeleton.collapse_all", "Collapse All");
+		Wui::WuiButtonStyle treeHdrBtnStyle;
+		treeHdrBtnStyle.FontSize = theme.FontSizeSmall;
+		treeHdrBtnStyle.PaddingX = 6.0f;
+		const float expandBtnW = std::ceil((ctx.MeasureTextWidth(expandAllLbl, theme.FontSizeSmall) + 16.0f) / 4.0f) * 4.0f;
+		const float collapseBtnW = std::ceil((ctx.MeasureTextWidth(collapseAllLbl, theme.FontSizeSmall) + 16.0f) / 4.0f) * 4.0f;
+		const float hdrTextMaxW = std::max(40.0f, width - expandBtnW - collapseBtnW - 12.0f);
+		Wui::SectionHeader(ctx, { x, y, hdrTextMaxW, 20.0f }, EllipsizeToWidthLocal(ctx, headerText, hdrTextMaxW, theme.FontSizeSmall), theme.Accent, theme, theme.FontSizeSmall);
+		if (Wui::Button(ctx, Wui::HashId("model.skeleton.expand_all"), { x + width - expandBtnW - collapseBtnW - 4.0f, y, expandBtnW, 20.0f }, expandAllLbl, theme, &treeHdrBtnStyle))
+			m_SkeletonCollapsedNodes.clear();
+		if (Wui::Button(ctx, Wui::HashId("model.skeleton.collapse_all"), { x + width - collapseBtnW, y, collapseBtnW, 20.0f }, collapseAllLbl, theme, &treeHdrBtnStyle))
+		{
+			for (size_t i = 0; i < nodes.size(); ++i)
+				if (!children[i].empty()) m_SkeletonCollapsedNodes.insert(static_cast<int>(i));
+			m_SkeletonTreeScroll = 0.0f;
+		}
+		y += 24.0f;
+
+		const bool hasValidSelection = (m_SelectedNode >= 0 && static_cast<size_t>(m_SelectedNode) < m_Data.Nodes.size());
+		constexpr float kGap = 8.0f;
+		constexpr float kFullInspectorH = 216.0f;
+		constexpr float kEmptyInspectorH = 56.0f;
+		const float availAfterTop = std::max(80.0f, rect.Y + rect.H - y - kGap - 4.0f);
+		float inspectorH = kEmptyInspectorH;
+		if (hasValidSelection)
+		{
+			const float minTreeH = std::min(120.0f, std::max(60.0f, availAfterTop * 0.42f));
+			inspectorH = std::min(kFullInspectorH, std::max(96.0f, availAfterTop - minTreeH));
+		}
+		const float treeH = std::max(48.0f, rect.Y + rect.H - y - kGap - inspectorH - 4.0f);
+		const Wui::WuiRect treeViewport { x, y, width, treeH };
+		const Wui::WuiRect inspectorRect { x, y + treeH + kGap, width, inspectorH };
+
+		const float barW = 6.0f;
+		const bool needsTreeScroll = (m_SkeletonTreeContentHeight > treeViewport.H + 1.0f);
+		const float rowAreaW = std::max(40.0f, treeViewport.W - (needsTreeScroll ? (barW + 4.0f) : 0.0f));
+
+		Wui::PanelBackground(ctx, treeViewport, Alpha(theme.PanelBg, 0.55f), 4.0f);
+		Wui::BeginScrollArea(ctx, treeViewport, m_SkeletonTreeContentHeight, m_SkeletonTreeScroll, theme, Wui::HashId("model.skeleton.tree_scroll"));
 
 		const std::string filterLower = ToLower(m_SkeletonFilter);
 		std::vector<bool> subtreeMatches(nodes.size(), false);
@@ -4814,108 +4835,124 @@ void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, float x, float& 
 			}
 		}
 
+		float treeY = treeViewport.Y + 2.0f - m_SkeletonTreeScroll;
+		const float treeStartY = treeY;
 		std::vector<bool> visited(nodes.size(), false);
 		std::function<void(size_t, int)> drawNodeBranch = [&](size_t index, int depth)
 		{
-			if (index >= nodes.size() || visited[index])
-				return;
+			if (index >= nodes.size() || visited[index]) return;
 			visited[index] = true;
-
-			if (!filterLower.empty() && !subtreeMatches[index])
-				return;
+			if (!filterLower.empty() && !subtreeMatches[index]) return;
 
 			const MeshNode& node = nodes[index];
 			const bool hasChildren = !children[index].empty();
 			const bool isCollapsed = m_SkeletonCollapsedNodes.count(static_cast<int>(index)) > 0;
-
 			const float rowH = 22.0f;
-			const Wui::WuiRect rowRect { x, y, width, rowH };
+			const Wui::WuiRect rowRect { treeViewport.X + 2.0f, treeY, std::max(20.0f, rowAreaW - 4.0f), rowH };
+			const bool rowVisible = !(rowRect.Y + rowRect.H < treeViewport.Y || rowRect.Y > treeViewport.Y + treeViewport.H);
 
-			const bool isSelected = static_cast<int>(index) == m_SelectedNode;
-			Wui::HoverRow(ctx, rowRect, ctx.IsHovered(rowRect), isSelected, theme, 3.0f);
-			if (ctx.IsClicked(rowRect))
+			if (rowVisible)
 			{
-				m_SelectedNode = static_cast<int>(index);
-				m_SelectedNodeNameBuffer = node.Name;
-				m_SelectedNodeParent = node.Parent;
-				m_SelectedNodeTranslation = node.Translation;
-				m_SelectedNodeRotationEuler = glm::degrees(glm::eulerAngles(node.Rotation));
-				m_SelectedNodeScale = node.Scale;
-			}
+				const bool isSelected = static_cast<int>(index) == m_SelectedNode;
+				Wui::HoverRow(ctx, rowRect, ctx.IsHovered(rowRect), isSelected, theme, 3.0f);
 
-			const float indent = static_cast<float>(depth) * 14.0f;
-			float nodeX = x + indent;
-
-			if (hasChildren)
-			{
-				const Wui::WuiRect foldRect { nodeX, y + 2.0f, 16.0f, 18.0f };
-				const char* foldIcon = isCollapsed ? ">" : "v";
-				if (Wui::Button(ctx, Wui::HashId(("model.skel.fold." + std::to_string(index)).c_str()),
-					foldRect, foldIcon, theme))
+				const float indent = static_cast<float>(depth) * 14.0f;
+				float nodeX = rowRect.X + indent;
+				bool foldClicked = false;
+				if (hasChildren)
 				{
-					if (isCollapsed)
-						m_SkeletonCollapsedNodes.erase(static_cast<int>(index));
-					else
-						m_SkeletonCollapsedNodes.insert(static_cast<int>(index));
+					const Wui::WuiRect foldRect { nodeX, rowRect.Y + 2.0f, 16.0f, 18.0f };
+					const char* foldIcon = isCollapsed ? ">" : "v";
+					if (Wui::Button(ctx, Wui::HashId(("model.skel.fold." + std::to_string(index)).c_str()), foldRect, foldIcon, theme))
+					{
+						foldClicked = true;
+						if (isCollapsed) m_SkeletonCollapsedNodes.erase(static_cast<int>(index));
+						else m_SkeletonCollapsedNodes.insert(static_cast<int>(index));
+					}
+				}
+				nodeX += 18.0f;
+
+				const std::string nameText = node.Name.empty() ? ("node_" + std::to_string(index)) : node.Name;
+				
+				Wui::WuiAccessNode rowNode;
+				rowNode.Id = Wui::HashId(("model.skel.node." + std::to_string(index)).c_str());
+				rowNode.Window = Wui::WuiAccessibility::Get().CurrentWindow();
+				rowNode.Panel = Wui::WuiAccessibility::Get().CurrentPanel();
+				rowNode.Kind = "tree-item";
+				rowNode.Label = nameText;
+				rowNode.Value = isSelected ? "selected" : "";
+				rowNode.Rect = rowRect;
+				rowNode.Enabled = true;
+				rowNode.Interactive = true;
+				rowNode.Visible = true;
+				const float rowCenterY = rowRect.Y + rowRect.H * 0.5f;
+				if (rowCenterY >= treeViewport.Y && rowCenterY <= treeViewport.Y + treeViewport.H)
+					Wui::WuiAccessibility::Get().Register(rowNode);
+
+				if (!foldClicked && ctx.IsClicked(rowRect))
+				{
+					m_SelectedNode = static_cast<int>(index);
+					m_SelectedNodeNameBuffer = node.Name;
+					m_SelectedNodeParent = node.Parent;
+					m_SelectedNodeTranslation = node.Translation;
+					m_SelectedNodeRotationEuler = glm::degrees(glm::eulerAngles(node.Rotation));
+					m_SelectedNodeScale = node.Scale;
+				}
+
+				bool isJoint = false;
+				if (m_DataValid && !m_Data.Skins.empty())
+					for (uint32_t jn : m_Data.Skins[0].JointNodes) if (jn == index) { isJoint = true; break; }
+
+				const std::string tag = isJoint ? "[J]" : (node.MeshIndex >= 0 ? "[M]" : "[N]");
+				const Wui::WuiColor tagCol = isJoint ? theme.Accent : (node.MeshIndex >= 0 ? theme.Success : theme.TextDisabled);
+				Wui::Label(ctx, { nodeX, rowRect.Y + 4.0f }, tag, tagCol, theme.FontSizeCaption);
+
+				const float nameBudget = std::max(24.0f, rowRect.X + rowRect.W - (nodeX + 22.0f) - 4.0f);
+				const std::string shownName = EllipsizeToWidthLocal(ctx, nameText, nameBudget, theme.FontSizeSmall);
+				Wui::Label(ctx, { nodeX + 22.0f, rowRect.Y + 3.0f }, shownName, isSelected ? theme.TextBright : theme.Text, theme.FontSizeSmall);
+
+				if (ctx.IsHovered(rowRect))
+				{
+					char transformTip[256];
+					std::snprintf(transformTip, sizeof(transformTip),
+						"Node: %s (Index %zu, Parent %d)\nTrans: (%.2f, %.2f, %.2f)\nScale: (%.2f, %.2f, %.2f)",
+						nameText.c_str(), index, node.Parent,
+						node.Translation.x, node.Translation.y, node.Translation.z,
+						node.Scale.x, node.Scale.y, node.Scale.z);
+					Wui::Tooltip(ctx, rowRect, transformTip);
 				}
 			}
-			nodeX += 18.0f;
 
-			bool isJoint = false;
-			if (m_DataValid && !m_Data.Skins.empty())
-			{
-				for (uint32_t jn : m_Data.Skins[0].JointNodes)
-				{
-					if (jn == index) { isJoint = true; break; }
-				}
-			}
-
-			std::string tag = isJoint ? "[J]" : (node.MeshIndex >= 0 ? "[M]" : "[N]");
-			Wui::WuiColor tagCol = isJoint ? theme.Accent : (node.MeshIndex >= 0 ? theme.Success : theme.TextDisabled);
-			Wui::Label(ctx, { nodeX, y + 4.0f }, tag, tagCol, theme.FontSizeCaption);
-
-			const std::string nameText = node.Name.empty() ? ("node_" + std::to_string(index)) : node.Name;
-			Wui::Label(ctx, { nodeX + 22.0f, y + 3.0f }, nameText, isSelected ? theme.TextBright : theme.Text, theme.FontSizeSmall);
-
-			if (ctx.IsHovered(rowRect))
-			{
-				char transformTip[256];
-				std::snprintf(transformTip, sizeof(transformTip),
-					"Node: %s (Index %zu, Parent %d)\nTrans: (%.2f, %.2f, %.2f)\nScale: (%.2f, %.2f, %.2f)",
-					nameText.c_str(), index, node.Parent,
-					node.Translation.x, node.Translation.y, node.Translation.z,
-					node.Scale.x, node.Scale.y, node.Scale.z);
-				Wui::Tooltip(ctx, rowRect, transformTip);
-			}
-
-			y += rowH;
-
+			treeY += rowH;
 			if (hasChildren && (!isCollapsed || !filterLower.empty()))
+				for (size_t childIdx : children[index]) drawNodeBranch(childIdx, depth + 1);
+			else if (hasChildren)
 			{
-				for (size_t childIdx : children[index])
-					drawNodeBranch(childIdx, depth + 1);
+				std::function<void(size_t)> markSubtreeVisited = [&](size_t subIdx)
+				{
+					if (subIdx >= nodes.size() || visited[subIdx]) return;
+					visited[subIdx] = true;
+					for (size_t c : children[subIdx]) markSubtreeVisited(c);
+				};
+				for (size_t childIdx : children[index]) markSubtreeVisited(childIdx);
 			}
 		};
 
-		for (size_t rootIdx : roots)
-			drawNodeBranch(rootIdx, 0);
+		for (size_t rootIdx : roots) drawNodeBranch(rootIdx, 0);
+		for (size_t i = 0; i < nodes.size(); ++i) if (!visited[i]) drawNodeBranch(i, 0);
 
-		for (size_t i = 0; i < nodes.size(); ++i)
+		m_SkeletonTreeContentHeight = std::max(0.0f, treeY - treeStartY + 4.0f);
+		Wui::EndScrollArea(ctx);
+
+		if (m_SkeletonTreeContentHeight > treeViewport.H + 1.0f)
 		{
-			if (!visited[i])
-				drawNodeBranch(i, 0);
+			const Wui::WuiRect barRect { treeViewport.X + treeViewport.W - barW - 2.0f, treeViewport.Y, barW, treeViewport.H };
+			Wui::ScrollBar(ctx, Wui::HashId("model.skeleton.tree_scrollbar"),
+				barRect, m_SkeletonTreeContentHeight, treeViewport.H, m_SkeletonTreeScroll, theme, false);
 		}
 
-		if (m_SelectedNode >= 0 && static_cast<size_t>(m_SelectedNode) < m_Data.Nodes.size())
-		{
-			y += 12.0f;
-			DrawNodeInspector(ctx, x, y, width, theme);
-		}
-
-		y += 12.0f;
-		DrawSkeletonRetargetCard(ctx, x, y, width, host, theme);
-
-		return y - rect.Y;
+		DrawNodeInspector(ctx, inspectorRect, theme);
+		return rect.H;
 	}
 
 	float ModelPreviewPanel::DrawTabImportSettings(Wui::WuiContext& ctx, const Wui::WuiRect& rect,
@@ -5351,40 +5388,55 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 			}
 			y += poseCardH + 10.0f;
 
-			Wui::SectionHeader(ctx, { x, y, width, 20.0f },
-				Wui::TrFormat("panel.model.clips.channels_header", "Animated Channels ({count})", { { "count", std::to_string(anim.Channels.size()) } }), theme.Text, theme);
-			y += 24.0f;
+			const std::string channelsTitle = Wui::TrFormat("panel.model.clips.channels_header", "Animated Channels ({count})",
+				{ { "count", std::to_string(anim.Channels.size()) } });
+			const std::string channelsTrailing = m_ShowAnimatedChannels
+				? Wui::Tr("panel.model.clips.channels_collapse", "Collapse")
+				: Wui::Tr("panel.model.clips.channels_expand", "Expand");
+			const std::string channelsTip = Wui::Tr("panel.model.clips.channels_toggle.tip",
+				"Show or hide the skeletal animation channel list (collapsed by default so controls below stay easy to reach).");
+			Wui::CollapsibleHeader(ctx, Wui::HashId("model.clips.channels_toggle"), { x, y, width, 24.0f },
+				channelsTitle, m_ShowAnimatedChannels, theme, "", channelsTrailing, channelsTip, theme.FontSizeSmall);
+			y += 28.0f;
 
-			for (size_t ci = 0; ci < anim.Channels.size(); ++ci)
+			if (m_ShowAnimatedChannels)
 			{
-				const auto& ch = anim.Channels[ci];
-				const std::string bname = (ch.TargetNode < m_Data.Nodes.size())
-					? m_Data.Nodes[ch.TargetNode].Name : ("node_" + std::to_string(ch.TargetNode));
-				const bool isSelectedBone = static_cast<int>(ch.TargetNode) == m_SelectedNode;
-
-				const float chRowH = 24.0f;
-				const Wui::WuiRect chRow { x, y, width, chRowH };
-				Wui::PanelBackground(ctx, chRow, isSelectedBone ? Alpha(theme.Accent, 0.22f) : theme.CardBg, 3.0f);
-
-				Wui::Label(ctx, { x + 8.0f, y + 4.0f }, bname, isSelectedBone ? theme.Accent : theme.TextBright, theme.FontSizeCaption);
-
-				const std::string kcountText = Wui::TrFormat("panel.model.clips.key_count", "{count} keys", { { "count", std::to_string(ch.Keys.size()) } });
-				Wui::Label(ctx, { x + width - 116.0f, y + 4.0f }, kcountText, theme.TextMuted, theme.FontSizeCaption);
-
-				if (Wui::Button(ctx, Wui::HashId(("model.ch.select." + std::to_string(ci)).c_str()),
-					{ x + width - 50.0f, y + 2.0f, 44.0f, 20.0f }, Wui::Tr("panel.model.clips.edit", "Edit"), theme))
+				for (size_t ci = 0; ci < anim.Channels.size(); ++ci)
 				{
-					m_SelectedNode = static_cast<int>(ch.TargetNode);
-					if (m_SelectedNode < static_cast<int>(m_Data.Nodes.size()))
-					{
-						const auto& snode = m_Data.Nodes[static_cast<size_t>(m_SelectedNode)];
-						m_SelectedNodeTranslation = snode.Translation;
-						m_SelectedNodeRotationEuler = glm::degrees(glm::eulerAngles(snode.Rotation));
-						m_SelectedNodeScale = snode.Scale;
-					}
-				}
+					const auto& ch = anim.Channels[ci];
+					const std::string bname = (ch.TargetNode < m_Data.Nodes.size())
+						? m_Data.Nodes[ch.TargetNode].Name : ("node_" + std::to_string(ch.TargetNode));
+					const char* pathTag = ch.Path == Asset::WModelIO::WModelAnimationPath::Translation ? " [T]"
+						: (ch.Path == Asset::WModelIO::WModelAnimationPath::Rotation ? " [R]"
+						: (ch.Path == Asset::WModelIO::WModelAnimationPath::Scale ? " [S]" : ""));
+					const std::string shownChannel = EllipsizeToWidthLocal(ctx, bname + pathTag,
+						std::max(40.0f, width - 132.0f), theme.FontSizeCaption);
+					const bool isSelectedBone = static_cast<int>(ch.TargetNode) == m_SelectedNode;
 
-				y += chRowH + 4.0f;
+					const float chRowH = 24.0f;
+					const Wui::WuiRect chRow { x, y, width, chRowH };
+					Wui::PanelBackground(ctx, chRow, isSelectedBone ? Alpha(theme.Accent, 0.22f) : theme.CardBg, 3.0f);
+
+					Wui::Label(ctx, { x + 8.0f, y + 4.0f }, shownChannel, isSelectedBone ? theme.Accent : theme.TextBright, theme.FontSizeCaption);
+
+					const std::string kcountText = Wui::TrFormat("panel.model.clips.key_count", "{count} keys", { { "count", std::to_string(ch.Keys.size()) } });
+					Wui::Label(ctx, { x + width - 116.0f, y + 4.0f }, kcountText, theme.TextMuted, theme.FontSizeCaption);
+
+					if (Wui::Button(ctx, Wui::HashId(("model.ch.select." + std::to_string(ci)).c_str()),
+						{ x + width - 50.0f, y + 2.0f, 44.0f, 20.0f }, Wui::Tr("panel.model.clips.edit", "Edit"), theme))
+					{
+						m_SelectedNode = static_cast<int>(ch.TargetNode);
+						if (m_SelectedNode < static_cast<int>(m_Data.Nodes.size()))
+						{
+							const auto& snode = m_Data.Nodes[static_cast<size_t>(m_SelectedNode)];
+							m_SelectedNodeTranslation = snode.Translation;
+							m_SelectedNodeRotationEuler = glm::degrees(glm::eulerAngles(snode.Rotation));
+							m_SelectedNodeScale = snode.Scale;
+						}
+					}
+
+					y += chRowH + 4.0f;
+				}
 			}
 		}
 
@@ -5426,7 +5478,8 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 		y += 10.0f;
 		DrawSkeletonRetargetCard(ctx, x, y, width, host, theme);
 
-		m_TabContentHeight[4] = std::max(500.0f, y - rect.Y + 60.0f);
+		y += 12.0f;
+		m_TabContentHeight[4] = y - rect.Y;
 		return y - rect.Y;
 	}
 

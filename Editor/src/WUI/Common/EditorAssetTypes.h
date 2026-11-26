@@ -1,7 +1,10 @@
 #pragma once
 
+#include "World/Asset/AssetThumbnailCache.h"
+
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
 #include <filesystem>
 #include <string>
 
@@ -38,6 +41,8 @@ namespace World
 		Folder,
 		Sequence,
 		MotionMatching,
+		Audio,
+		PCG,
 		Texture = TextureSource,
 	};
 
@@ -91,7 +96,7 @@ namespace World
 			return { EditorAssetKind::Shader, "Material Shader" };
 		if (extension == ".wmodel")
 			return { EditorAssetKind::Model, "Model" };
-		if (extension == ".gltf" || extension == ".glb")
+		if (extension == ".gltf" || extension == ".glb" || extension == ".obj")
 			return { EditorAssetKind::ModelSource, "glTF Source" };
 		if (extension == ".wprefab")
 			return { EditorAssetKind::Prefab, "Prefab" };
@@ -127,6 +132,11 @@ namespace World
 			return { EditorAssetKind::Blackboard, "Blackboard", "asset.kind.blackboard" };
 		if (extension == ".weqs" || extension == ".weqsquery")
 			return { EditorAssetKind::EQSQuery, "EQS Query", "asset.kind.eqsquery" };
+		if (extension == ".wpcg" || extension == ".wpcggraph")
+			return { EditorAssetKind::PCG, "PCG Graph", "asset.file.pcg" };
+		if (extension == ".wsound" || extension == ".waudio" || extension == ".wav"
+			|| extension == ".ogg" || extension == ".mp3" || extension == ".flac")
+			return { EditorAssetKind::Audio, "Audio", "asset.file.audio" };
 		if (extension == ".wtex")
 			return { EditorAssetKind::TextureAsset, "Texture" };
 		if (extension == ".png" || extension == ".jpg" || extension == ".jpeg" || extension == ".tga"
@@ -157,6 +167,71 @@ namespace World
 		std::transform(first.begin(), first.end(), first.begin(),
 			[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
 		return first == "generated";
+	}
+
+	enum class BrowserAssetFilterBit : uint32_t
+	{
+		None = 0, Level = 1u << 0, Model = 1u << 1, Material = 1u << 2, Texture = 1u << 3,
+		Shader = 1u << 4, Prefab = 1u << 5, Animation = 1u << 6, VFX = 1u << 7,
+		Audio = 1u << 8, UI = 1u << 9, Script = 1u << 10, Sprite2D = 1u << 11,
+		AIAndPCG = 1u << 12, PhysicsCurve = 1u << 13, Cpp = 1u << 14
+	};
+
+	enum class BrowserLodFilter : uint8_t { All = 0, HideLod = 1, OnlyLod = 2 };
+
+	inline uint32_t AssetFilterBitForKind(EditorAssetKind kind)
+	{
+		switch (kind)
+		{
+			case EditorAssetKind::Scene: return static_cast<uint32_t>(BrowserAssetFilterBit::Level);
+			case EditorAssetKind::Model:
+			case EditorAssetKind::ModelSource: return static_cast<uint32_t>(BrowserAssetFilterBit::Model);
+			case EditorAssetKind::Material: return static_cast<uint32_t>(BrowserAssetFilterBit::Material);
+			case EditorAssetKind::TextureAsset:
+			case EditorAssetKind::TextureSource: return static_cast<uint32_t>(BrowserAssetFilterBit::Texture);
+			case EditorAssetKind::Shader: return static_cast<uint32_t>(BrowserAssetFilterBit::Shader);
+			case EditorAssetKind::Prefab: return static_cast<uint32_t>(BrowserAssetFilterBit::Prefab);
+			case EditorAssetKind::AnimGraph:
+			case EditorAssetKind::Skeleton:
+			case EditorAssetKind::AnimationClip:
+			case EditorAssetKind::Sequence:
+			case EditorAssetKind::MotionMatching: return static_cast<uint32_t>(BrowserAssetFilterBit::Animation);
+			case EditorAssetKind::VFX: return static_cast<uint32_t>(BrowserAssetFilterBit::VFX);
+			case EditorAssetKind::Audio: return static_cast<uint32_t>(BrowserAssetFilterBit::Audio);
+			case EditorAssetKind::UiDocument: return static_cast<uint32_t>(BrowserAssetFilterBit::UI);
+			case EditorAssetKind::Script: return static_cast<uint32_t>(BrowserAssetFilterBit::Script);
+			case EditorAssetKind::SpriteAtlas:
+			case EditorAssetKind::SpriteAnimation:
+			case EditorAssetKind::Tilemap:
+			case EditorAssetKind::RuleTile: return static_cast<uint32_t>(BrowserAssetFilterBit::Sprite2D);
+			case EditorAssetKind::BehaviorTree:
+			case EditorAssetKind::Blackboard:
+			case EditorAssetKind::EQSQuery:
+			case EditorAssetKind::PCG: return static_cast<uint32_t>(BrowserAssetFilterBit::AIAndPCG);
+			case EditorAssetKind::PhysicsMaterial:
+			case EditorAssetKind::Curve: return static_cast<uint32_t>(BrowserAssetFilterBit::PhysicsCurve);
+			case EditorAssetKind::CppHeader:
+			case EditorAssetKind::CppSource: return static_cast<uint32_t>(BrowserAssetFilterBit::Cpp);
+			default: return 0u;
+		}
+	}
+
+	inline bool MatchesAssetTypeMask(EditorAssetKind kind, uint32_t mask)
+	{
+		return mask == 0u || (AssetFilterBitForKind(kind) & mask) != 0u;
+	}
+
+	inline bool MatchesBrowserFilters(const std::filesystem::path& path, bool isDir, EditorAssetKind kind,
+		uint32_t typeMask, BrowserLodFilter lodFilter)
+	{
+		if (isDir)
+			return typeMask == 0u && lodFilter != BrowserLodFilter::OnlyLod;
+		if (!MatchesAssetTypeMask(kind, typeMask))
+			return false;
+		if (lodFilter == BrowserLodFilter::All)
+			return true;
+		const bool isLod = AssetThumbnailCache::IsLodAssetPath(path.filename().generic_string());
+		return lodFilter == BrowserLodFilter::OnlyLod ? isLod : !isLod;
 	}
 }
 

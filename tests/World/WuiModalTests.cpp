@@ -452,6 +452,44 @@ int main()
 			ctx.EndFrame();
 		}
 
+		{
+			WuiContext ctx;
+			ModalFrameDesc longModal = desc;
+			longModal.Size = glm::vec2(620.0f, 420.0f);
+			const float contentW = longModal.Size.x - 32.0f;
+			const std::string exampleDesc =
+				"The standard skeleton plus 18 playable showcase and test levels covering 2D/3D rendering, "
+				"physics, animation, audio, UI, enhanced input, AI/NavMesh, VFX, PCG, terrain, foliage, "
+				"mesh LOD, and large-world streaming, along with sample materials, prefabs, scripts, and Slang shaders.";
+			const std::string cjkHint =
+				"内容来自所选模板(templates/project-<id>/**,逐文件复制);清单由引擎 writer 生成;引擎层 C++ 永远在 Engine/**,项目层 C++ 放在 src/**。";
+			WuiInputState idle;
+			idle.ViewportSize = glm::vec2(1280.0f, 720.0f);
+			WuiAccessibility::Get().BeginFrame(kTestWindow, idle.ViewportSize);
+			ctx.BeginFrame(idle);
+			ctx.SetModal(longModal.Id);
+			WuiRect frame {}; bool esc = false;
+			CHECK(BeginModalFrame(ctx, longModal, &frame, &esc, theme));
+			const float labelX = frame.X + 16.0f;
+			const float descH = LabelWrapped(ctx, { labelX, frame.Y + 180.0f }, exampleDesc, contentW, theme.TextMuted, 12.0f, theme, 3.0f);
+			const float measuredDescH = MeasureWrappedTextHeight(exampleDesc, contentW, 12.0f, 3.0f);
+			CHECK(Near(descH, measuredDescH));
+			CHECK(descH > 30.0f);
+			const float hintH = LabelWrapped(ctx, { labelX, frame.Y + 260.0f }, cjkHint, contentW, theme.TextMuted, 12.0f, theme, 3.0f);
+			CHECK(hintH >= 15.0f);
+			for (const WuiDrawCommand& cmd : ctx.Commands())
+			{
+				if (cmd.Kind == WuiDrawKind::Text && cmd.FontSize <= 12.1f && cmd.Rect.Y >= frame.Y + 175.0f)
+				{
+					const float w = ctx.MeasureTextWidth(cmd.Text, cmd.FontSize, cmd.Family);
+					CHECK(cmd.Rect.X >= frame.X + 16.0f - 0.1f);
+					CHECK(cmd.Rect.X + w <= frame.X + frame.W - 16.0f + 1.0f);
+				}
+			}
+			EndModalFrame(ctx);
+			ctx.EndFrame();
+		}
+
 		WuiAccessibility::Get().SetEnabled(false);
 		WuiAccessibility::Get().Clear();
 

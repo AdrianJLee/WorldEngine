@@ -429,7 +429,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			auto toolbarSpacer = std::make_shared<Wui::WuiSpacer>();
 			m_Toolbar->Add(toolbarSpacer, { 8, 1e30f, 0, 24, 1 });
 
-			m_MoreButton = addButton("…", [this] { m_ToolbarMenuOpen = true; }, 30, true);
+			m_MoreButton = addButton("…", [this] { m_ToolbarMenuOpen = true; if (m_Ctx) { m_Ctx->ClosePopup(Wui::HashId("browser.filter.type.popup")); m_Ctx->ClosePopup(Wui::HashId("browser.filter.lod.popup")); } }, 30, true);
 			m_MoreButton->CenterLabel = true;
 
 			m_SearchField = std::make_shared<Wui::WuiTextField>();
@@ -526,8 +526,94 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 		Wui::LayoutWidgetTree(m_Toolbar, { rect.X + 6, rect.Y + 6, rect.W - 12, 24 });
 		Wui::WuiPaintContext toolbarPaint(ctx);
 		m_Toolbar->Paint(toolbarPaint);
+		struct AssetTypeOption { uint32_t Bit; const char* Id; const char* Key; const char* Fallback; };
+		const AssetTypeOption kTypeOptions[] = {
+			{ static_cast<uint32_t>(BrowserAssetFilterBit::Level),        "level",     "panel.content_browser.filter.type.level",         "Level" },
+			{ static_cast<uint32_t>(BrowserAssetFilterBit::Model),        "model",     "panel.content_browser.filter.type.model",         "Model" },
+			{ static_cast<uint32_t>(BrowserAssetFilterBit::Material),     "material",  "panel.content_browser.filter.type.material",      "Material" },
+			{ static_cast<uint32_t>(BrowserAssetFilterBit::Texture),      "texture",   "panel.content_browser.filter.type.texture",       "Texture" },
+			{ static_cast<uint32_t>(BrowserAssetFilterBit::Shader),       "shader",    "panel.content_browser.filter.type.shader",        "Shader" },
+			{ static_cast<uint32_t>(BrowserAssetFilterBit::Prefab),       "prefab",    "panel.content_browser.filter.type.prefab",        "Prefab" },
+			{ static_cast<uint32_t>(BrowserAssetFilterBit::Animation),    "anim",      "panel.content_browser.filter.type.animation",     "Animation" },
+			{ static_cast<uint32_t>(BrowserAssetFilterBit::VFX),          "vfx",       "panel.content_browser.filter.type.vfx",           "VFX" },
+			{ static_cast<uint32_t>(BrowserAssetFilterBit::Audio),        "audio",     "panel.content_browser.filter.type.audio",         "Audio" },
+			{ static_cast<uint32_t>(BrowserAssetFilterBit::UI),           "ui",        "panel.content_browser.filter.type.ui",            "UI" },
+			{ static_cast<uint32_t>(BrowserAssetFilterBit::Script),       "script",    "panel.content_browser.filter.type.script",        "Script" },
+			{ static_cast<uint32_t>(BrowserAssetFilterBit::Sprite2D),     "2d",        "panel.content_browser.filter.type.sprite2d",      "2D Asset" },
+			{ static_cast<uint32_t>(BrowserAssetFilterBit::AIAndPCG),     "aipc",      "panel.content_browser.filter.type.ai_pcg",        "AI & PCG" },
+			{ static_cast<uint32_t>(BrowserAssetFilterBit::PhysicsCurve), "physcurve", "panel.content_browser.filter.type.physics_curve", "Physics & Curve" },
+			{ static_cast<uint32_t>(BrowserAssetFilterBit::Cpp),          "cpp",       "panel.content_browser.filter.type.cpp",           "C++ Source" },
+		};
+		int activeTypeCount = 0;
+		std::string singleTypeName;
+		for (const auto& opt : kTypeOptions)
 		{
-			const float budgetRight = m_SearchField->Rect().X - 12.0f;
+			if ((m_Model.TypeFilterMask & opt.Bit) != 0u)
+			{
+				++activeTypeCount;
+				singleTypeName = Wui::Tr(opt.Key, opt.Fallback);
+			}
+		}
+		const std::string typeBtnLabel = activeTypeCount == 0
+			? Wui::Tr("panel.content_browser.filter.type_all", "Type: All")
+			: (activeTypeCount == 1
+				? (Wui::Tr("panel.content_browser.filter.type_prefix", "Type: ") + singleTypeName)
+				: Wui::TrFormat("panel.content_browser.filter.type_multi", "Type ({count})", { { "count", std::to_string(activeTypeCount) } }));
+		const std::string lodBtnLabel = m_Model.LodFilter == BrowserLodFilter::All
+			? Wui::Tr("panel.content_browser.filter.lod_all", "LOD: All")
+			: (m_Model.LodFilter == BrowserLodFilter::HideLod
+				? Wui::Tr("panel.content_browser.filter.lod_hide", "LOD: Hide")
+				: Wui::Tr("panel.content_browser.filter.lod_only", "LOD: Only"));
+		const bool hasActiveFilters = m_Model.TypeFilterMask != 0u || m_Model.LodFilter != BrowserLodFilter::All;
+		const Wui::WuiId typeFilterBtnId = Wui::HashId("browser.filter.type");
+		const Wui::WuiId typeFilterPopupId = Wui::HashId("browser.filter.type.popup");
+		const Wui::WuiId lodFilterBtnId = Wui::HashId("browser.filter.lod");
+		const Wui::WuiId lodFilterPopupId = Wui::HashId("browser.filter.lod.popup");
+		const Wui::WuiRect moreOrSearchRef = m_MoreButton ? m_MoreButton->Rect() : m_SearchField->Rect();
+		float toolRight = moreOrSearchRef.X - 16.0f;
+		const float maxFilterSpace = std::max(0.0f, toolRight - (rect.X + 76.0f));
+		const float clearBtnW = hasActiveFilters ? 24.0f : 0.0f;
+		const float clearGap = hasActiveFilters ? 4.0f : 0.0f;
+		float lodBtnW = Wui::DropdownButtonWidth(ctx, lodBtnLabel, 12.0f, 74.0f);
+		float typeBtnW = Wui::DropdownButtonWidth(ctx, typeBtnLabel, 12.0f, 78.0f);
+		const float neededFilterW = typeBtnW + 6.0f + lodBtnW + clearGap + clearBtnW;
+		const bool filtersInSecondRow = maxFilterSpace < 120.0f;
+		const float availFilterRowW = filtersInSecondRow ? std::max(80.0f, rect.W - 12.0f) : maxFilterSpace;
+		if (neededFilterW > availFilterRowW)
+		{
+			const float availTwo = std::max(80.0f, availFilterRowW - 6.0f - clearGap - clearBtnW);
+			const float sumTwo = std::max(1.0f, typeBtnW + lodBtnW);
+			typeBtnW = std::max(40.0f, std::floor(availTwo * (typeBtnW / sumTwo)));
+			lodBtnW = std::max(40.0f, availTwo - typeBtnW);
+		}
+		Wui::WuiRect clearFilterRect {};
+		Wui::WuiRect lodBtnRect {};
+		Wui::WuiRect typeBtnRect {};
+		if (!filtersInSecondRow)
+		{
+			if (hasActiveFilters)
+			{
+				clearFilterRect = { toolRight - clearBtnW, rect.Y + 6.0f, clearBtnW, 24.0f };
+				toolRight -= clearBtnW + clearGap;
+			}
+			lodBtnRect = { toolRight - lodBtnW, rect.Y + 6.0f, lodBtnW, 24.0f };
+			toolRight -= lodBtnW + 6.0f;
+			typeBtnRect = { toolRight - typeBtnW, rect.Y + 6.0f, typeBtnW, 24.0f };
+			toolRight -= typeBtnW + 8.0f;
+		}
+		else
+		{
+			float fx = rect.X + 6.0f;
+			const float fy = rect.Y + 34.0f;
+			typeBtnRect = { fx, fy, typeBtnW, 24.0f };
+			fx += typeBtnW + 6.0f;
+			lodBtnRect = { fx, fy, lodBtnW, 24.0f };
+			fx += lodBtnW + clearGap;
+			if (hasActiveFilters)
+				clearFilterRect = { fx, fy, clearBtnW, 24.0f };
+		}
+		{
+			const float budgetRight = (!filtersInSecondRow ? typeBtnRect.X : moreOrSearchRef.X) - 12.0f;
 			float x = rect.X + 6.0f;
 			for (size_t i = 0; i < m_CrumbLabels.size(); ++i)
 			{
@@ -540,9 +626,11 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 					x += 16.0f;
 					continue;
 				}
-				const Wui::WuiRect crumb { x, rect.Y + 6.0f, width, 24.0f };
+				const float clampedW = std::min(width, std::max(28.0f, budgetRight - x));
+				const Wui::WuiRect crumb { x, rect.Y + 6.0f, clampedW, 24.0f };
+				const std::string shownCrumb = EllipsizeToWidth(ctx, label, std::max(8.0f, clampedW - 14.0f), 13.0f);
 				const Wui::WuiId crumbId = Wui::HashId(("browser.crumb." + std::to_string(i)).c_str());
-				if (Wui::Button(ctx, crumbId, crumb, label, theme) && !last)
+				if (Wui::Button(ctx, crumbId, crumb, shownCrumb.empty() ? label : shownCrumb, theme) && !last)
 					Navigate(m_CrumbDests[i]);
 				Wui::WuiAccessNode node;
 				node.Id = crumbId;
@@ -558,16 +646,41 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 				Wui::WuiAccessibility::Get().Register(node);
 				if (!last)
 					Wui::Label(ctx, { crumb.X + crumb.W + 2.0f, rect.Y + 11.0f }, "›", theme.TextMuted, 12.0f);
-				x += width + 14.0f;
+				x += clampedW + 14.0f;
 			}
 		}
 
+		bool openedTypeFilterThisFrame = false;
+		bool openedLodFilterThisFrame = false;
 		{
 			const auto separator = [&](const Wui::WuiRect& firstOfGroup)
 			{
 				Wui::PanelBackground(ctx, { firstOfGroup.X - 8.0f, rect.Y + 9.0f, 1.0f, 18.0f },
 					theme.Border, 0.0f);
 			};
+			if (typeBtnRect.W > 0.0f)
+			{
+				if (!filtersInSecondRow) separator(typeBtnRect);
+				Wui::Tooltip(ctx, typeBtnRect, Wui::Tr("panel.content_browser.filter.type.tooltip",
+					"Filter assets by type (click entries to toggle multiple asset types)"));
+				if (Wui::DropdownButton(ctx, typeFilterBtnId, typeBtnRect, typeBtnLabel, theme, ctx.IsPopupOpen(typeFilterPopupId), 12.0f))
+				{
+					if (ctx.IsPopupOpen(typeFilterPopupId)) ctx.ClosePopup(typeFilterPopupId);
+					else { ctx.ClosePopup(lodFilterPopupId); ctx.ClosePopup(Wui::HashId("browser.toolbar.menu")); ctx.OpenPopup(typeFilterPopupId); openedTypeFilterThisFrame = true; }
+				}
+				Wui::Tooltip(ctx, lodBtnRect, Wui::Tr("panel.content_browser.filter.lod.tooltip",
+					"Filter LOD assets (*_LOD1, *_LOD2, ...): show all, hide LODs, or show only LODs"));
+				if (Wui::DropdownButton(ctx, lodFilterBtnId, lodBtnRect, lodBtnLabel, theme, ctx.IsPopupOpen(lodFilterPopupId), 12.0f))
+				{
+					if (ctx.IsPopupOpen(lodFilterPopupId)) ctx.ClosePopup(lodFilterPopupId);
+					else { ctx.ClosePopup(typeFilterPopupId); ctx.ClosePopup(Wui::HashId("browser.toolbar.menu")); ctx.OpenPopup(lodFilterPopupId); openedLodFilterThisFrame = true; }
+				}
+				if (clearFilterRect.W > 0.0f && Wui::ActionButton(ctx, Wui::HashId("browser.filter.clear"), clearFilterRect, "×", theme, true,
+					Wui::Tr("panel.content_browser.filter.clear.tooltip", "Clear type and LOD filters")))
+				{
+					m_Model.TypeFilterMask = 0u; m_Model.LodFilter = BrowserLodFilter::All; m_Model.ContentScroll = 0.0f; SaveState();
+				}
+			}
 			separator(m_SearchField->Rect());
 			if (m_MoreButton)
 				separator(m_MoreButton->Rect());
@@ -617,7 +730,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 					Wui::HighlightOutline(ctx, m_CrumbButtons[i]->Rect(), theme.Accent, 2.0f, 2.0f);
 				}
 
-		float y = rect.Y + 38;
+		float y = rect.Y + (filtersInSecondRow ? 66.0f : 38.0f);
 
 		const float treeW = 190;
 		const Wui::WuiRect treeRect { rect.X, y, treeW, rect.H - (y - rect.Y) };
@@ -1024,11 +1137,69 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 				ctx.ClosePopup(treePopup);
 		}
 
+		const glm::vec2 vpSize = ctx.ViewportSize();
+		constexpr float kTypePopupW = 400.0f;
+		constexpr float kTypePopupEstH = 214.0f;
+		const float typeBelowY = typeBtnRect.Y + typeBtnRect.H + 3.0f;
+		const float typeOriginY = (vpSize.y > 0.0f && typeBelowY + kTypePopupEstH > vpSize.y - 4.0f && typeBtnRect.Y - kTypePopupEstH - 3.0f >= 4.0f)
+			? (typeBtnRect.Y - kTypePopupEstH - 3.0f) : typeBelowY;
+		Wui::WuiRect typePopupPanel {};
+		if (!openedTypeFilterThisFrame && Wui::BeginAutoPopup(ctx, typeFilterPopupId, { typeBtnRect.X, typeOriginY }, kTypePopupW, &typePopupPanel, theme, 4.0f, kTypePopupEstH))
+		{
+			if (Wui::ContextMenuToggleItem(ctx, Wui::HashId("browser.filter.type.all"), Wui::AutoPopupNextRow(ctx, 22.0f),
+				Wui::Tr("panel.content_browser.filter.all_types", "All Types"), m_Model.TypeFilterMask == 0u, theme))
+			{ m_Model.TypeFilterMask = 0u; m_Model.ContentScroll = 0.0f; SaveState(); }
+			Wui::AutoPopupSeparator(ctx, theme);
+			constexpr size_t kOptCount = sizeof(kTypeOptions) / sizeof(kTypeOptions[0]);
+			for (size_t idx = 0; idx < kOptCount; idx += 2)
+			{
+				const Wui::WuiRect pairRow = Wui::AutoPopupNextRow(ctx, 22.0f);
+				const float halfW = std::floor((pairRow.W - 4.0f) * 0.5f);
+				const Wui::WuiRect leftCell { pairRow.X, pairRow.Y, halfW, pairRow.H };
+				const auto& leftOpt = kTypeOptions[idx];
+				if (Wui::ContextMenuToggleItem(ctx, Wui::HashId((std::string("browser.filter.type.") + leftOpt.Id).c_str()),
+					leftCell, Wui::Tr(leftOpt.Key, leftOpt.Fallback), (m_Model.TypeFilterMask & leftOpt.Bit) != 0u, theme))
+				{ m_Model.TypeFilterMask ^= leftOpt.Bit; m_Model.ContentScroll = 0.0f; SaveState(); }
+				if (idx + 1 < kOptCount)
+				{
+					const Wui::WuiRect rightCell { pairRow.X + halfW + 4.0f, pairRow.Y, pairRow.W - halfW - 4.0f, pairRow.H };
+					const auto& rightOpt = kTypeOptions[idx + 1];
+					if (Wui::ContextMenuToggleItem(ctx, Wui::HashId((std::string("browser.filter.type.") + rightOpt.Id).c_str()),
+						rightCell, Wui::Tr(rightOpt.Key, rightOpt.Fallback), (m_Model.TypeFilterMask & rightOpt.Bit) != 0u, theme))
+					{ m_Model.TypeFilterMask ^= rightOpt.Bit; m_Model.ContentScroll = 0.0f; SaveState(); }
+				}
+			}
+			if (ctx.IsKeyPressed(KeyCodes::Escape)) ctx.ClosePopup(typeFilterPopupId);
+			Wui::EndAutoPopup(ctx, typeFilterPopupId, theme, true, &typeBtnRect);
+		}
+		constexpr float kLodPopupEstH = 74.0f;
+		const float lodBelowY = lodBtnRect.Y + lodBtnRect.H + 3.0f;
+		const float lodOriginY = (vpSize.y > 0.0f && lodBelowY + kLodPopupEstH > vpSize.y - 4.0f && lodBtnRect.Y - kLodPopupEstH - 3.0f >= 4.0f)
+			? (lodBtnRect.Y - kLodPopupEstH - 3.0f) : lodBelowY;
+		Wui::WuiRect lodPopupPanel {};
+		if (!openedLodFilterThisFrame && Wui::BeginAutoPopup(ctx, lodFilterPopupId, { lodBtnRect.X, lodOriginY }, 188.0f, &lodPopupPanel, theme, 4.0f, kLodPopupEstH))
+		{
+			struct LodMenuOpt { BrowserLodFilter Mode; const char* Id; const char* Key; const char* Fallback; };
+			const LodMenuOpt kLodOpts[] = {
+				{ BrowserLodFilter::All,     "browser.filter.lod.all",  "panel.content_browser.filter.lod.menu_all",  "All (Include LOD)" },
+				{ BrowserLodFilter::HideLod, "browser.filter.lod.hide", "panel.content_browser.filter.lod.menu_hide", "Hide LOD (*_LODn)" },
+				{ BrowserLodFilter::OnlyLod, "browser.filter.lod.only", "panel.content_browser.filter.lod.menu_only", "Only LOD (*_LODn)" },
+			};
+			for (const auto& opt : kLodOpts)
+			{
+				if (Wui::ContextMenuToggleItem(ctx, Wui::HashId(opt.Id), Wui::AutoPopupNextRow(ctx, 22.0f),
+					Wui::Tr(opt.Key, opt.Fallback), m_Model.LodFilter == opt.Mode, theme))
+				{ m_Model.LodFilter = opt.Mode; m_Model.ContentScroll = 0.0f; SaveState(); ctx.ClosePopup(lodFilterPopupId); }
+			}
+			if (ctx.IsKeyPressed(KeyCodes::Escape)) ctx.ClosePopup(lodFilterPopupId);
+			Wui::EndAutoPopup(ctx, lodFilterPopupId, theme, true, &lodBtnRect);
+		}
 		const Wui::WuiRect content { rect.X + treeW + 6, y, rect.W - treeW - 6, rect.H - (y - rect.Y) };
 		const bool searching = m_Model.Search[0] != 0;
-		if (!searching)
-			RefreshListing();
-		const std::vector<std::filesystem::path>& paths = searching ? m_Model.SearchResults : m_Model.Listing;
+		const bool recursiveFilter = !searching && (m_Model.TypeFilterMask != 0u || m_Model.LodFilter == BrowserLodFilter::OnlyLod);
+		if (!searching && !recursiveFilter) RefreshListing();
+		else if (recursiveFilter) RefreshRecursiveListing();
+		const std::vector<std::filesystem::path>& paths = searching ? m_Model.SearchResults : (recursiveFilter ? m_Model.RecursiveListing : m_Model.Listing);
 
 		if (fileDrag && ctx.IsHovered(content))
 		{
@@ -1047,11 +1218,13 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 		for (const std::filesystem::path& path : paths)
 		{
 			std::error_code dirError;
+			const bool isDir = std::filesystem::is_directory(path, dirError);
+			const EditorAssetType type = DescribeAssetType(path, isDir);
+			if (!MatchesBrowserFilters(path, isDir, type.Kind, m_Model.TypeFilterMask, m_Model.LodFilter)) continue;
 			BrowserSlice slice;
 			slice.Path = path;
-			slice.IsDir = std::filesystem::is_directory(path, dirError);
+			slice.IsDir = isDir;
 			slice.Name = path.extension().empty() ? path.filename().string() : path.stem().string();
-			const EditorAssetType type = DescribeAssetType(path, slice.IsDir);
 			slice.Type = type.Name;
 			slice.Kind = type.Kind;
 			slice.Extension = LowerExtension(path);
@@ -1097,9 +1270,18 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 				case EditorAssetKind::CppHeader:
 					slice.TypeLabel = Wui::Tr("asset.file.cpp_header", "C++ Header");
 					break;
-				case EditorAssetKind::CppSource:
-					slice.TypeLabel = Wui::Tr("asset.file.cpp_source", "C++ Source");
-					break;
+				case EditorAssetKind::CppSource: slice.TypeLabel = Wui::Tr("asset.file.cpp_source", "C++ Source"); break;
+				case EditorAssetKind::Audio: slice.TypeLabel = Wui::Tr("asset.file.audio", "Audio"); break;
+				case EditorAssetKind::PCG: slice.TypeLabel = Wui::Tr("asset.file.pcg", "PCG Graph"); break;
+				case EditorAssetKind::VFX: slice.TypeLabel = Wui::Tr("asset.file.vfx", "VFX Effect"); break;
+				case EditorAssetKind::Prefab: slice.TypeLabel = Wui::Tr("asset.type.prefab", "Prefab"); break;
+				case EditorAssetKind::Sequence: slice.TypeLabel = Wui::Tr("asset.file.sequence", "Level Sequence"); break;
+				case EditorAssetKind::MotionMatching: slice.TypeLabel = Wui::Tr("asset.file.motion_matching", "Motion Matching DB"); break;
+				case EditorAssetKind::SpriteAtlas: slice.TypeLabel = Wui::Tr("asset.type.sprite_atlas", "Sprite Atlas"); break;
+				case EditorAssetKind::SpriteAnimation: slice.TypeLabel = Wui::Tr("asset.type.sprite_animation", "Sprite Animation"); break;
+				case EditorAssetKind::BehaviorTree: slice.TypeLabel = Wui::Tr("asset.kind.behaviortree", "BehaviorTree"); break;
+				case EditorAssetKind::Blackboard: slice.TypeLabel = Wui::Tr("asset.kind.blackboard", "Blackboard"); break;
+				case EditorAssetKind::EQSQuery: slice.TypeLabel = Wui::Tr("asset.kind.eqsquery", "EQS Query"); break;
 				default: slice.TypeLabel = type.Name; break;
 			}
 			if (slice.PluginManifest)
@@ -1112,7 +1294,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			slices.push_back(std::move(slice));
 		}
 
-		if (m_Model.ListMode && !searching && sortColumn >= 0 && slices.size() > 1)
+		if (m_Model.ListMode && sortColumn >= 0 && slices.size() > 1)
 		{
 			std::stable_sort(slices.begin(), slices.end(),
 				[&](const BrowserSlice& left, const BrowserSlice& right)
@@ -1215,11 +1397,20 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			return selected || hovered;
 		};
 
-		if (paths.empty())
+		if (slices.empty())
 		{
 			const Wui::WuiRect emptyRect { content.X + 12.0f, content.Y + 12.0f,
 				std::max(0.0f, content.W - 24.0f), std::max(0.0f, content.H - 24.0f) };
-			if (searching)
+			if (!searching && hasActiveFilters)
+			{
+				if (Wui::EmptyState(ctx, emptyRect, std::string(),
+					Wui::Tr("panel.content_browser.filter.empty_title", "No matching assets"),
+					Wui::Tr("panel.content_browser.filter.empty_hint", "No assets in this folder match the active type or LOD filter. Adjust filters or clear them."),
+					Wui::Tr("panel.content_browser.filter.empty_action", "Clear Filters"),
+					Wui::HashId("browser.filter.empty_clear"), theme))
+				{ m_Model.TypeFilterMask = 0u; m_Model.LodFilter = BrowserLodFilter::All; m_Model.ContentScroll = 0.0f; SaveState(); }
+			}
+			else if (searching)
 			{
 				const bool clearRequested = Wui::EmptyState(ctx, emptyRect, std::string(),
 					Wui::Tr("panel.content_browser.search.empty_title", "No search results"),
@@ -1683,8 +1874,9 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 		DrawNewMaterialModal(ctx);
 		DrawNewShaderModal(ctx);
 
-		const std::vector<std::filesystem::path>& shortcutPaths =
-			searching ? m_Model.SearchResults : m_Model.Listing;
+		std::vector<std::filesystem::path> shortcutPaths;
+		shortcutPaths.reserve(slices.size());
+		for (const BrowserSlice& slice : slices) shortcutPaths.push_back(slice.Path);
 		const bool textFocusActive = Wui::WuiTextFocus::Get().Active();
 		if (!textFocusActive && ctx.Input().Ctrl && ctx.WasKeyPressed(KeyCodes::A) && ctx.IsHovered(content))
 			SelectAll(shortcutPaths);
