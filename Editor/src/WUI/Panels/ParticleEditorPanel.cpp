@@ -2495,17 +2495,6 @@ void ParticleEditorPanel::NewAsset()
 		}
 
 		// =========================================================================
-		// =========================================================================
-		// =========================================================================
-		const Wui::WuiColor axisXCol { 0.95f, 0.22f, 0.22f, 0.95f };
-		const Wui::WuiColor axisYCol { 0.22f, 0.90f, 0.32f, 0.95f };
-		const Wui::WuiColor axisZCol { 0.22f, 0.55f, 0.98f, 0.95f };
-
-		drawProjectedSegment(glm::vec3(0.0f), glm::vec3(1.2f, 0.0f, 0.0f), axisXCol, 2.0f);
-		drawProjectedSegment(glm::vec3(0.0f), glm::vec3(0.0f, 1.2f, 0.0f), axisYCol, 2.0f);
-		drawProjectedSegment(glm::vec3(0.0f), glm::vec3(0.0f, 0.0f, 1.2f), axisZCol, 2.0f);
-		
-		// =========================================================================
 		struct ParticleDrawItem
 		{
 			glm::vec3 Position;

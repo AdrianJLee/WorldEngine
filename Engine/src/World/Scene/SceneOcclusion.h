@@ -2,8 +2,12 @@
 
 #include <vector>
 #include <unordered_set>
+#include <unordered_map>
 #include <string>
 #include <cmath>
+#include <cstring>
+#include <cstdint>
+#include <memory>
 #include <algorithm>
 
 #include <glm/glm.hpp>
@@ -11,12 +15,36 @@
 #include <entt.hpp>
 
 #include "World/Scene/Components.h"
+#include "World/Level/WhiteboxBuilder.h"
 #include "World/Renderer/Mesh.h"
 #include "World/Renderer/Tilemap.h"
 #include "World/Renderer/FrustumCull.h"
 
 namespace World
 {
+	struct OccluderTri
+	{
+		glm::vec3 A { 0.0f };
+		glm::vec3 B { 0.0f };
+		glm::vec3 C { 0.0f };
+	};
+
+	struct OccluderBvhNode
+	{
+		glm::vec3 Min { 0.0f };
+		glm::vec3 Max { 0.0f };
+		uint32_t First = 0;
+		uint32_t Count = 0; // 0 = internal node (left = First, right = First + 1)
+	};
+
+	struct OccluderMeshData
+	{
+		std::vector<OccluderTri> Tris;
+		std::vector<OccluderBvhNode> Nodes;
+		glm::vec3 LocalMin { 0.0f };
+		glm::vec3 LocalMax { 0.0f };
+	};
+
 	struct SceneOccluder
 	{
 		glm::vec3 WorldMin { 0.0f };
@@ -24,9 +52,35 @@ namespace World
 		glm::mat4 InvWorldMatrix { 1.0f };
 		glm::vec3 LocalMin { 0.0f };
 		glm::vec3 LocalMax { 0.0f };
+		std::shared_ptr<const OccluderMeshData> MeshData;
 		entt::entity Owner { entt::null };
 		bool HasInvMatrix { false };
 	};
+
+	inline bool RayOverlapsSegmentAABB(const glm::vec3& orig, const glm::vec3& dir, float maxDist,
+		const glm::vec3& bMin, const glm::vec3& bMax)
+	{
+		float tmin = 0.0f;
+		float tmax = maxDist;
+		for (int i = 0; i < 3; ++i)
+		{
+			if (std::abs(dir[i]) < 1e-6f)
+			{
+				if (orig[i] < bMin[i] || orig[i] > bMax[i]) return false;
+			}
+			else
+			{
+				const float ood = 1.0f / dir[i];
+				float t1 = (bMin[i] - orig[i]) * ood;
+				float t2 = (bMax[i] - orig[i]) * ood;
+				if (t1 > t2) std::swap(t1, t2);
+				tmin = std::max(tmin, t1);
+				tmax = std::min(tmax, t2);
+				if (tmin > tmax) return false;
+			}
+		}
+		return tmax > 0.02f && tmin < maxDist - 0.02f;
+	}
 
 	inline bool RayHitsAABB(const glm::vec3& orig, const glm::vec3& dir, float maxDist, const glm::vec3& bMin, const glm::vec3& bMax)
 	{
@@ -49,14 +103,310 @@ namespace World
 				if (tmin > tmax) return false;
 			}
 		}
-		return tmin > 0.05f && tmin < maxDist - 0.05f;
+		return tmin > 0.02f && tmin < maxDist - 0.02f;
+	}
+
+	inline bool RayHitsTriangle(const glm::vec3& orig, const glm::vec3& dir, float maxDist, const OccluderTri& tri)
+	{
+		const glm::vec3 edge1 = tri.B - tri.A;
+		const glm::vec3 edge2 = tri.C - tri.A;
+		const glm::vec3 pvec = glm::cross(dir, edge2);
+		const float det = glm::dot(edge1, pvec);
+		if (std::abs(det) < 1e-8f)
+			return false;
+		const float invDet = 1.0f / det;
+		const glm::vec3 tvec = orig - tri.A;
+		const float u = glm::dot(tvec, pvec) * invDet;
+		constexpr float kTriEps = 1e-5f;
+		if (u < -kTriEps || u > 1.0f + kTriEps)
+			return false;
+		const glm::vec3 qvec = glm::cross(tvec, edge1);
+		const float v = glm::dot(dir, qvec) * invDet;
+		if (v < -kTriEps || u + v > 1.0f + kTriEps)
+			return false;
+		const float t = glm::dot(edge2, qvec) * invDet;
+		return t > 0.02f && t < maxDist - 0.02f;
+	}
+
+	inline void BuildOccluderBvhRange(std::vector<OccluderTri>& tris, std::vector<OccluderBvhNode>& nodes,
+		uint32_t nodeIdx, uint32_t begin, uint32_t end, int depth)
+	{
+		glm::vec3 bMin(1e30f);
+		glm::vec3 bMax(-1e30f);
+		glm::vec3 cMin(1e30f);
+		glm::vec3 cMax(-1e30f);
+		for (uint32_t i = begin; i < end; ++i)
+		{
+			const OccluderTri& t = tris[i];
+			bMin = glm::min(bMin, glm::min(t.A, glm::min(t.B, t.C)));
+			bMax = glm::max(bMax, glm::max(t.A, glm::max(t.B, t.C)));
+			const glm::vec3 centroid = (t.A + t.B + t.C) * (1.0f / 3.0f);
+			cMin = glm::min(cMin, centroid);
+			cMax = glm::max(cMax, centroid);
+		}
+		nodes[nodeIdx].Min = bMin;
+		nodes[nodeIdx].Max = bMax;
+
+		const uint32_t count = end - begin;
+		if (count <= 8 || depth >= 16)
+		{
+			nodes[nodeIdx].First = begin;
+			nodes[nodeIdx].Count = count;
+			return;
+		}
+
+		const glm::vec3 ext = cMax - cMin;
+		int axis = 0;
+		if (ext.y > ext.x && ext.y >= ext.z) axis = 1;
+		else if (ext.z > ext.x && ext.z >= ext.y) axis = 2;
+
+		const uint32_t mid = begin + count / 2;
+		std::nth_element(tris.begin() + begin, tris.begin() + mid, tris.begin() + end,
+			[axis](const OccluderTri& lhs, const OccluderTri& rhs)
+			{
+				const float cl = (lhs.A[axis] + lhs.B[axis] + lhs.C[axis]);
+				const float cr = (rhs.A[axis] + rhs.B[axis] + rhs.C[axis]);
+				return cl < cr;
+			});
+
+		const uint32_t leftIdx = static_cast<uint32_t>(nodes.size());
+		nodes.emplace_back();
+		nodes.emplace_back();
+		nodes[nodeIdx].First = leftIdx;
+		nodes[nodeIdx].Count = 0;
+
+		BuildOccluderBvhRange(tris, nodes, leftIdx, begin, mid, depth + 1);
+		BuildOccluderBvhRange(tris, nodes, leftIdx + 1, mid, end, depth + 1);
+	}
+
+	inline void FinalizeOccluderMeshData(OccluderMeshData& outData)
+	{
+		outData.Nodes.clear();
+		if (outData.Tris.empty())
+			return;
+		outData.Nodes.reserve(outData.Tris.size() * 2);
+		outData.Nodes.emplace_back();
+		BuildOccluderBvhRange(outData.Tris, outData.Nodes, 0, 0,
+			static_cast<uint32_t>(outData.Tris.size()), 0);
+		outData.LocalMin = outData.Nodes[0].Min;
+		outData.LocalMax = outData.Nodes[0].Max;
+	}
+
+	inline bool RayHitsMeshBvh(const OccluderMeshData& meshData,
+		const glm::vec3& localOrig, const glm::vec3& localDir, float maxDist)
+	{
+		if (meshData.Nodes.empty())
+			return false;
+		uint32_t stack[64];
+		int sp = 0;
+		stack[sp++] = 0;
+		while (sp > 0)
+		{
+			const OccluderBvhNode& node = meshData.Nodes[stack[--sp]];
+			if (!RayOverlapsSegmentAABB(localOrig, localDir, maxDist, node.Min, node.Max))
+				continue;
+			if (node.Count > 0)
+			{
+				const uint32_t end = node.First + node.Count;
+				for (uint32_t i = node.First; i < end; ++i)
+				{
+					if (RayHitsTriangle(localOrig, localDir, maxDist, meshData.Tris[i]))
+						return true;
+				}
+			}
+			else if (sp + 2 <= 64)
+			{
+				stack[sp++] = node.First;
+				stack[sp++] = node.First + 1;
+			}
+		}
+		return false;
+	}
+
+	inline std::shared_ptr<const OccluderMeshData> GetOrBuildMeshOccluderData(const Ref<Mesh>& mesh)
+	{
+		if (!mesh)
+			return nullptr;
+
+		static std::unordered_map<const Mesh*, std::pair<std::weak_ptr<const Mesh>, std::shared_ptr<const OccluderMeshData>>> s_Cache;
+		const Mesh* key = mesh.get();
+		if (auto it = s_Cache.find(key); it != s_Cache.end())
+		{
+			if (!it->second.first.expired())
+				return it->second.second;
+			s_Cache.erase(it);
+		}
+		if (s_Cache.size() > 256)
+		{
+			for (auto it = s_Cache.begin(); it != s_Cache.end();)
+			{
+				if (it->second.first.expired())
+					it = s_Cache.erase(it);
+				else
+					++it;
+			}
+			if (s_Cache.size() > 256)
+				s_Cache.clear();
+		}
+
+		const MeshDesc& desc = mesh->GetDesc();
+		const uint32_t stride = desc.Layout.GetStride(0);
+		if (stride < sizeof(float) * 3 || desc.VertexData.empty() || desc.Indices.size() < 3)
+			return nullptr;
+
+		uint32_t posOffset = 0;
+		for (const auto& attr : desc.Layout.Attributes)
+		{
+			if (attr.Location == 0 && attr.Binding == 0)
+			{
+				posOffset = attr.Offset;
+				break;
+			}
+		}
+		if (posOffset + sizeof(float) * 3 > stride)
+			return nullptr;
+
+		const uint32_t vertCount = static_cast<uint32_t>(desc.VertexData.size() / stride);
+		auto readPos = [&](uint32_t idx) -> glm::vec3
+		{
+			glm::vec3 p(0.0f);
+			std::memcpy(&p, desc.VertexData.data() + static_cast<size_t>(idx) * stride + posOffset, sizeof(glm::vec3));
+			return p;
+		};
+
+		auto data = std::make_shared<OccluderMeshData>();
+		const std::vector<MeshNode>& nodes = mesh->GetNodes();
+		const std::vector<MeshRange>& ranges = mesh->GetMeshes();
+		const std::vector<MeshSubmesh>& submeshes = mesh->GetSubmeshes();
+
+		if (!nodes.empty() && !ranges.empty() && !submeshes.empty())
+		{
+			std::vector<glm::mat4> nodeWorld(nodes.size(), glm::mat4(1.0f));
+			for (size_t n = 0; n < nodes.size(); ++n)
+			{
+				const MeshNode& node = nodes[n];
+				const glm::mat4 local = glm::translate(glm::mat4(1.0f), node.Translation)
+					* glm::mat4_cast(node.Rotation)
+					* glm::scale(glm::mat4(1.0f), node.Scale);
+				nodeWorld[n] = (node.Parent >= 0 && static_cast<size_t>(node.Parent) < n)
+					? nodeWorld[static_cast<size_t>(node.Parent)] * local
+					: local;
+				if (node.MeshIndex < 0 || static_cast<size_t>(node.MeshIndex) >= ranges.size())
+					continue;
+				const MeshRange& range = ranges[static_cast<size_t>(node.MeshIndex)];
+				for (uint32_t s = 0; s < range.SubmeshCount; ++s)
+				{
+					const uint32_t subIdx = range.FirstSubmesh + s;
+					if (subIdx >= submeshes.size())
+						break;
+					const MeshSubmesh& sub = submeshes[subIdx];
+					const uint32_t endIdx = std::min<uint32_t>(sub.IndexOffset + sub.IndexCount,
+						static_cast<uint32_t>(desc.Indices.size()));
+					for (uint32_t i = sub.IndexOffset; i + 2 < endIdx; i += 3)
+					{
+						const uint32_t i0 = desc.Indices[i];
+						const uint32_t i1 = desc.Indices[i + 1];
+						const uint32_t i2 = desc.Indices[i + 2];
+						if (i0 >= vertCount || i1 >= vertCount || i2 >= vertCount)
+							continue;
+						const glm::vec3 p0 = glm::vec3(nodeWorld[n] * glm::vec4(readPos(i0), 1.0f));
+						const glm::vec3 p1 = glm::vec3(nodeWorld[n] * glm::vec4(readPos(i1), 1.0f));
+						const glm::vec3 p2 = glm::vec3(nodeWorld[n] * glm::vec4(readPos(i2), 1.0f));
+						data->Tris.push_back({ p0, p1, p2 });
+					}
+				}
+			}
+		}
+
+		if (data->Tris.empty())
+		{
+			data->Tris.reserve(desc.Indices.size() / 3);
+			for (size_t i = 0; i + 2 < desc.Indices.size(); i += 3)
+			{
+				const uint32_t i0 = desc.Indices[i];
+				const uint32_t i1 = desc.Indices[i + 1];
+				const uint32_t i2 = desc.Indices[i + 2];
+				if (i0 >= vertCount || i1 >= vertCount || i2 >= vertCount)
+					continue;
+				data->Tris.push_back({ readPos(i0), readPos(i1), readPos(i2) });
+			}
+		}
+
+		if (data->Tris.empty())
+			return nullptr;
+		FinalizeOccluderMeshData(*data);
+		s_Cache[key] = { std::weak_ptr<const Mesh>(mesh), data };
+		return data;
+	}
+
+	inline std::shared_ptr<const OccluderMeshData> GetOrBuildWhiteboxOccluderData(const WhiteboxComponent& wb)
+	{
+		if (wb.GetShapeType() == WhiteboxComponent::ShapeType::Box && wb.BevelSize <= 0.0f)
+			return nullptr;
+
+		struct WbCacheKey
+		{
+			uint8_t Shape;
+			uint8_t Subdivisions;
+			uint8_t Steps;
+			float Dx, Dy, Dz, Bevel;
+			bool operator==(const WbCacheKey& o) const
+			{
+				return Shape == o.Shape && Subdivisions == o.Subdivisions && Steps == o.Steps
+					&& Dx == o.Dx && Dy == o.Dy && Dz == o.Dz && Bevel == o.Bevel;
+			}
+		};
+		struct WbKeyHash
+		{
+			size_t operator()(const WbCacheKey& k) const
+			{
+				size_t h = std::hash<uint8_t>{}(k.Shape);
+				h ^= std::hash<uint8_t>{}(k.Subdivisions) + 0x9e3779b9u + (h << 6) + (h >> 2);
+				h ^= std::hash<uint8_t>{}(k.Steps) + 0x9e3779b9u + (h << 6) + (h >> 2);
+				h ^= std::hash<float>{}(k.Dx) + 0x9e3779b9u + (h << 6) + (h >> 2);
+				h ^= std::hash<float>{}(k.Dy) + 0x9e3779b9u + (h << 6) + (h >> 2);
+				h ^= std::hash<float>{}(k.Dz) + 0x9e3779b9u + (h << 6) + (h >> 2);
+				h ^= std::hash<float>{}(k.Bevel) + 0x9e3779b9u + (h << 6) + (h >> 2);
+				return h;
+			}
+		};
+
+		static std::unordered_map<WbCacheKey, std::shared_ptr<const OccluderMeshData>, WbKeyHash> s_WbCache;
+		const WbCacheKey key { wb.Shape, wb.Subdivisions, wb.Steps, wb.Dimensions.x, wb.Dimensions.y, wb.Dimensions.z, wb.BevelSize };
+		if (auto it = s_WbCache.find(key); it != s_WbCache.end())
+			return it->second;
+		if (s_WbCache.size() > 256)
+			s_WbCache.clear();
+
+		WhiteboxMesh wbMesh;
+		WhiteboxBuilder::BuildMesh(wb, wbMesh);
+		if (wbMesh.Vertices.empty() || wbMesh.Indices.size() < 3)
+			return nullptr;
+
+		auto data = std::make_shared<OccluderMeshData>();
+		data->Tris.reserve(wbMesh.Indices.size() / 3);
+		const size_t vCount = wbMesh.Vertices.size();
+		for (size_t i = 0; i + 2 < wbMesh.Indices.size(); i += 3)
+		{
+			const uint32_t i0 = wbMesh.Indices[i];
+			const uint32_t i1 = wbMesh.Indices[i + 1];
+			const uint32_t i2 = wbMesh.Indices[i + 2];
+			if (i0 >= vCount || i1 >= vCount || i2 >= vCount)
+				continue;
+			data->Tris.push_back({ wbMesh.Vertices[i0], wbMesh.Vertices[i1], wbMesh.Vertices[i2] });
+		}
+		if (data->Tris.empty())
+			return nullptr;
+		FinalizeOccluderMeshData(*data);
+		s_WbCache.emplace(key, data);
+		return data;
 	}
 
 	inline bool RayHitsSceneOccluders(const std::vector<SceneOccluder>& occluders,
 		const glm::vec3& orig, const glm::vec3& normDir, float maxDist,
 		const glm::vec3& targetPt, entt::entity ignoreEntity = entt::null)
 	{
-		if (occluders.empty() || maxDist < 0.5f)
+		if (occluders.empty() || maxDist < 0.08f)
 			return false;
 
 		for (const auto& occ : occluders)
@@ -64,13 +414,26 @@ namespace World
 			if (ignoreEntity != entt::null && occ.Owner == ignoreEntity)
 				continue;
 
-			if (!RayHitsAABB(orig, normDir, maxDist, occ.WorldMin, occ.WorldMax))
+			if (!RayOverlapsSegmentAABB(orig, normDir, maxDist, occ.WorldMin, occ.WorldMax))
 			{
 				const bool targetInsideWorld = (targetPt.x >= occ.WorldMin.x && targetPt.x <= occ.WorldMax.x &&
 					targetPt.y >= occ.WorldMin.y && targetPt.y <= occ.WorldMax.y &&
 					targetPt.z >= occ.WorldMin.z && targetPt.z <= occ.WorldMax.z);
 				if (!targetInsideWorld)
 					continue;
+			}
+
+			if (occ.MeshData && !occ.MeshData->Nodes.empty())
+			{
+				const glm::vec3 localOrig = occ.HasInvMatrix
+					? glm::vec3(occ.InvWorldMatrix * glm::vec4(orig, 1.0f))
+					: orig;
+				const glm::vec3 localDir = occ.HasInvMatrix
+					? glm::vec3(occ.InvWorldMatrix * glm::vec4(normDir, 0.0f))
+					: normDir;
+				if (RayHitsMeshBvh(*occ.MeshData, localOrig, localDir, maxDist))
+					return true;
+				continue;
 			}
 
 			if (occ.HasInvMatrix)
@@ -115,6 +478,7 @@ namespace World
 
 	inline std::vector<SceneOccluder> CollectSceneOccluders(const entt::registry& registry, entt::entity selectedHandle = entt::null)
 	{
+		(void)selectedHandle;
 		std::vector<SceneOccluder> occluders;
 		std::unordered_set<entt::entity> visited;
 
@@ -134,13 +498,23 @@ namespace World
 			const glm::mat4 world = getWorldMatrix(h, xf);
 			glm::vec3 localMin { -0.5f, -0.5f, -0.5f };
 			glm::vec3 localMax {  0.5f,  0.5f,  0.5f };
+			std::shared_ptr<const OccluderMeshData> meshData;
 			if (mr.Mesh.HasPath() || mr.Mesh.Identity.IsValid())
 			{
 				std::string err;
 				if (auto mesh = Mesh::LoadWModel(mr.Mesh.Path, &err))
 				{
-					localMin = mesh->GetBounds().Min;
-					localMax = mesh->GetBounds().Max;
+					meshData = GetOrBuildMeshOccluderData(mesh);
+					if (meshData)
+					{
+						localMin = meshData->LocalMin;
+						localMax = meshData->LocalMax;
+					}
+					else
+					{
+						localMin = mesh->GetBounds().Min;
+						localMax = mesh->GetBounds().Max;
+					}
 				}
 			}
 
@@ -164,6 +538,7 @@ namespace World
 			occ.WorldMax = worldMax;
 			occ.LocalMin = localMin;
 			occ.LocalMax = localMax;
+			occ.MeshData = std::move(meshData);
 			const float det = glm::determinant(world);
 			if (std::abs(det) > 1e-6f)
 			{
@@ -183,13 +558,23 @@ namespace World
 			const glm::mat4 world = getWorldMatrix(h, xf);
 			glm::vec3 localMin { -0.5f, -0.5f, -0.5f };
 			glm::vec3 localMax {  0.5f,  0.5f,  0.5f };
+			std::shared_ptr<const OccluderMeshData> meshData;
 			if (smr.Mesh.HasPath() || smr.Mesh.Identity.IsValid())
 			{
 				std::string err;
 				if (auto mesh = Mesh::LoadWModel(smr.Mesh.Path, &err))
 				{
-					localMin = mesh->GetBounds().Min;
-					localMax = mesh->GetBounds().Max;
+					meshData = GetOrBuildMeshOccluderData(mesh);
+					if (meshData)
+					{
+						localMin = meshData->LocalMin;
+						localMax = meshData->LocalMax;
+					}
+					else
+					{
+						localMin = mesh->GetBounds().Min;
+						localMax = mesh->GetBounds().Max;
+					}
 				}
 			}
 
@@ -213,6 +598,7 @@ namespace World
 			occ.WorldMax = worldMax;
 			occ.LocalMin = localMin;
 			occ.LocalMax = localMax;
+			occ.MeshData = std::move(meshData);
 			const float det = glm::determinant(world);
 			if (std::abs(det) > 1e-6f)
 			{
@@ -305,8 +691,14 @@ namespace World
 				continue;
 
 			const glm::mat4 world = getWorldMatrix(h, xf);
-			const glm::vec3 localMin = -wb.Dimensions * 0.5f;
-			const glm::vec3 localMax =  wb.Dimensions * 0.5f;
+			std::shared_ptr<const OccluderMeshData> meshData = GetOrBuildWhiteboxOccluderData(wb);
+			glm::vec3 localMin = -wb.Dimensions * 0.5f;
+			glm::vec3 localMax =  wb.Dimensions * 0.5f;
+			if (meshData)
+			{
+				localMin = meshData->LocalMin;
+				localMax = meshData->LocalMax;
+			}
 
 			glm::vec3 worldMin, worldMax;
 			TransformAabb(world, localMin, localMax, worldMin, worldMax);
@@ -321,6 +713,7 @@ namespace World
 			occ.WorldMax = worldMax;
 			occ.LocalMin = localMin;
 			occ.LocalMax = localMax;
+			occ.MeshData = std::move(meshData);
 			const float det = glm::determinant(world);
 			if (std::abs(det) > 1e-6f)
 			{

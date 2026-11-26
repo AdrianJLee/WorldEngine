@@ -19,6 +19,7 @@ namespace
 #include "World/Renderer/Renderer.h"
 #include "World/Renderer/Renderer3D.h"
 #include "World/Renderer/RenderSettings.h"
+#include "World/Renderer/ShaderUtils.h"
 #include "World/Renderer/AnimationSystem.h"
 #include "World/Renderer/AssetHotReload.h"
 #include "World/Asset/GltfImporter.h"
@@ -40,6 +41,9 @@ namespace
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <iomanip>
@@ -935,10 +939,72 @@ namespace World
 				writes.push_back(std::move(lighting));
 			m_PreviewCameraSet->Update(writes);
 		}
+
+		{
+			Rhi::ShaderStageSource vsStage;
+			Rhi::ShaderStageSource psStage;
+			std::string shaderError;
+			if (ShaderCompiler::TryCompileStage(Rhi::ShaderStage::Vertex, "assets/shaders/Preview_Line.slang",
+					"VSMain", "vs_6_0", vsStage, &shaderError)
+				&& ShaderCompiler::TryCompileStage(Rhi::ShaderStage::Fragment, "assets/shaders/Preview_Line.slang",
+					"PSMain", "ps_6_0", psStage, &shaderError))
+			{
+				Rhi::ShaderDesc shaderDesc;
+				shaderDesc.DebugName = "Model.PreviewLineShader";
+				shaderDesc.Stages.push_back(std::move(vsStage));
+				shaderDesc.Stages.push_back(std::move(psStage));
+				m_PreviewLineShader = device->CreateShader(shaderDesc);
+				if (m_PreviewLineShader)
+				{
+					Rhi::PipelineDesc pipeDesc;
+					pipeDesc.Shader = m_PreviewLineShader;
+					pipeDesc.RenderPass = m_PreviewPass;
+					pipeDesc.DescriptorSetLayouts = { Renderer::GetGlobalDescriptorSetLayout() };
+					pipeDesc.Topology = Rhi::PrimitiveTopology::LineList;
+					pipeDesc.LineWidth = 1.5f;
+					pipeDesc.Samples = previewSamples;
+					pipeDesc.Cull = Rhi::CullMode::None;
+					pipeDesc.DepthStencil.DepthTest = true;
+					pipeDesc.DepthStencil.DepthWrite = false;
+					pipeDesc.DepthStencil.DepthCompare = Rhi::CompareOp::LessOrEqual;
+					pipeDesc.VertexBindings.push_back({ 0, sizeof(PreviewLineVertex), false });
+					pipeDesc.VertexAttributes = {
+						{ 0, 0, Rhi::Format::R32G32B32_SFLOAT, static_cast<uint32_t>(offsetof(PreviewLineVertex, Position)) },
+						{ 1, 0, Rhi::Format::R32G32B32A32_SFLOAT, static_cast<uint32_t>(offsetof(PreviewLineVertex, Color)) }
+					};
+					Rhi::BlendAttachmentState colorBlend;
+					colorBlend.BlendEnable = true;
+					colorBlend.SrcColor = Rhi::BlendFactor::SrcAlpha;
+					colorBlend.DstColor = Rhi::BlendFactor::OneMinusSrcAlpha;
+					colorBlend.ColorOp = Rhi::BlendOp::Add;
+					colorBlend.SrcAlpha = Rhi::BlendFactor::SrcAlpha;
+					colorBlend.DstAlpha = Rhi::BlendFactor::OneMinusSrcAlpha;
+					colorBlend.AlphaOp = Rhi::BlendOp::Add;
+					colorBlend.ColorWriteMask = 0xF;
+					Rhi::BlendAttachmentState maskedOff;
+					maskedOff.BlendEnable = false;
+					maskedOff.ColorWriteMask = 0x0;
+					pipeDesc.Blends = { colorBlend, maskedOff, maskedOff, maskedOff };
+					pipeDesc.DebugName = "Model.PreviewLinePipeline";
+					m_PreviewLinePipeline = device->CreatePipeline(pipeDesc);
+				}
+			}
+			else if (!shaderError.empty())
+			{
+				WLD_CORE_WARN("[model] preview line shader unavailable: {0}", shaderError);
+			}
+		}
 	}
 
 	void ModelPreviewPanel::ReleaseGpuResources()
 	{
+		m_PreviewLinePipeline = nullptr;
+		m_PreviewLineShader = nullptr;
+		for (uint32_t slot = 0; slot < Renderer::FramesInFlight; ++slot)
+		{
+			m_PreviewLineBuffers[slot] = nullptr;
+			m_PreviewLineCapacities[slot] = 0;
+		}
 		m_PreviewPass = nullptr;
 		m_PreviewFramebuffer = nullptr;
 		m_PreviewColor = nullptr;
@@ -1001,7 +1067,7 @@ namespace World
 		m_OrbitPitch = 0.25f;
 	}
 
-	uint64_t ModelPreviewPanel::RenderPreview()
+	uint64_t ModelPreviewPanel::RenderPreview(const Wui::WuiTheme& theme)
 	{
 		Ref<Mesh> activeMesh = m_Mesh;
 		if (m_PreviewLODIndex >= 1 && m_PreviewLODIndex <= 8 && m_LODMeshes[m_PreviewLODIndex])
@@ -1010,8 +1076,9 @@ namespace World
 		if (!activeMesh && !(m_DataValid && !m_Data.Nodes.empty()))
 			return 0;
 		EnsureGpuResources();
+		const uint32_t frameSlot = Renderer::FrameSlot() % Renderer::FramesInFlight;
 		Rhi::Handle<Rhi::CommandBuffer>& command =
-			m_PreviewCommands[Renderer::FrameSlot() % Renderer::FramesInFlight];
+			m_PreviewCommands[frameSlot];
 		if (!m_PreviewFramebuffer || !m_PreviewCameraSet || !command)
 			return 0;
 
@@ -1182,6 +1249,46 @@ namespace World
 		}
 		}
 		Renderer3D::EndScene();
+
+		if (m_PreviewLinePipeline)
+		{
+			std::vector<PreviewLineVertex> lineVertices;
+			AppendGroundGridLines(lineVertices, theme);
+			AppendBoundsWireframeLines(lineVertices, eye, theme);
+			AppendCollisionWireframeLines(lineVertices);
+			if (!lineVertices.empty())
+			{
+				const uint32_t neededVerts = static_cast<uint32_t>(lineVertices.size());
+				if (!m_PreviewLineBuffers[frameSlot] || neededVerts > m_PreviewLineCapacities[frameSlot])
+				{
+					if (m_PreviewLineBuffers[frameSlot])
+					{
+						auto oldBuf = m_PreviewLineBuffers[frameSlot];
+						Renderer::QueueRelease([oldBuf]() {});
+					}
+					const uint32_t newCapacity = std::max<uint32_t>(4096u, neededVerts * 2u);
+					Rhi::BufferDesc vbDesc;
+					vbDesc.Size = static_cast<uint64_t>(newCapacity) * sizeof(PreviewLineVertex);
+					vbDesc.Usage = Rhi::BufferUsageVertex;
+					vbDesc.Memory = Rhi::MemoryHint::HostVisible;
+					vbDesc.DebugName = "Model.PreviewLineVB";
+					m_PreviewLineBuffers[frameSlot] = Renderer::GetDevice()->CreateBuffer(vbDesc);
+					m_PreviewLineCapacities[frameSlot] = m_PreviewLineBuffers[frameSlot] ? newCapacity : 0u;
+				}
+				if (m_PreviewLineBuffers[frameSlot])
+				{
+					m_PreviewLineBuffers[frameSlot]->SetData(
+						lineVertices.data(),
+						static_cast<uint64_t>(neededVerts) * sizeof(PreviewLineVertex),
+						0);
+					command->BindPipeline(m_PreviewLinePipeline);
+					command->BindDescriptorSet(m_PreviewCameraSet, 0);
+					command->BindVertexBuffer(0, m_PreviewLineBuffers[frameSlot], 0);
+					command->Draw(neededVerts, 1, 0, 0);
+				}
+			}
+		}
+
 		command->EndRenderPass();
 		command->End();
 		Renderer::SubmitScene(command, m_PreviewColor);
@@ -1344,7 +1451,7 @@ namespace World
 
 		const Wui::WuiRect previewRect { x, bodyTop, previewW, previewH };
 		UpdatePreviewTargetSize(previewRect);
-		const uint64_t textureId = RenderPreview();
+		const uint64_t textureId = RenderPreview(theme);
 		if (textureId != 0)
 		{
 			Wui::Image(ctx, previewRect, textureId, ViewChrome::kPreviewImageUv, theme);
@@ -1566,75 +1673,88 @@ namespace World
 		statusNode.Interactive = false;
 		Wui::WuiAccessibility::Get().Register(statusNode);
 	}
-	void ModelPreviewPanel::DrawGroundGrid(Wui::WuiContext& ctx, const Wui::WuiRect& previewRect,
-		const Wui::WuiTheme& theme)
+	void ModelPreviewPanel::AppendGroundGridLines(std::vector<PreviewLineVertex>& outVertices,
+		const Wui::WuiTheme& theme) const
 	{
 		if (!m_ShowGrid)
 			return;
-		Wui::ClipScope clipScope(ctx, previewRect);
-		const glm::mat4 vp = m_LastCameraProj * m_LastCameraView;
+		const float targetStep = std::max(0.05f, m_CameraDistance * 0.13f);
+		const float exponent = std::floor(std::log10(targetStep));
+		const float baseStep = std::pow(10.0f, exponent);
+		const float fracStep = targetStep / baseStep;
+		const float minorStep = (fracStep >= 5.0f) ? (baseStep * 5.0f)
+			: ((fracStep >= 2.0f) ? (baseStep * 2.0f) : baseStep);
+		constexpr int kHalfCells = 20;
+		constexpr int kMajorEvery = 5;
+		const float majorStep = minorStep * static_cast<float>(kMajorEvery);
+		const float radius = minorStep * static_cast<float>(kHalfCells);
 
-		auto project = [&](const glm::vec3& p, glm::vec2& out) -> bool
+		const float centerX = std::round(m_Focus.x / majorStep) * majorStep;
+		const float centerZ = std::round(m_Focus.z / majorStep) * majorStep;
+		const int64_t baseIx = std::llround(centerX / minorStep);
+		const int64_t baseIz = std::llround(centerZ / minorStep);
+		const float gridY = -std::max(0.002f, m_CameraDistance * 0.0005f);
+
+		const glm::vec4 minorCol { 0.42f, 0.49f, 0.58f, 0.44f };
+		const glm::vec4 majorCol { 0.54f, 0.62f, 0.72f, 0.70f };
+		const glm::vec4 axisXCol { theme.AxisX.R, theme.AxisX.G, theme.AxisX.B, 0.92f };
+		const glm::vec4 axisZCol { theme.AxisZ.R, theme.AxisZ.G, theme.AxisZ.B, 0.92f };
+
+		constexpr int kSegments = 16;
+		const float invRadiusSq = 1.0f / std::max(1e-6f, radius * radius);
+		auto radialFade = [&](float wx, float wz) -> float
 		{
-			const glm::vec4 c = vp * glm::vec4(p, 1.0f);
-			if (c.w <= 0.02f)
-				return false;
-			const float nx = c.x / c.w;
-			const float ny = c.y / c.w;
-			if (std::abs(nx) > 2.5f || std::abs(ny) > 2.5f)
-				return false;
-			out.x = previewRect.X + (nx * 0.5f + 0.5f) * previewRect.W;
-			out.y = previewRect.Y + (0.5f - ny * 0.5f) * previewRect.H;
-			return true;
+			const float dx = wx - centerX;
+			const float dz = wz - centerZ;
+			const float edge = std::clamp(1.0f - (dx * dx + dz * dz) * invRadiusSq, 0.0f, 1.0f);
+			return edge * edge;
+		};
+		auto pushFadedLine = [&](const glm::vec3& startPos, const glm::vec3& endPos, const glm::vec4& baseCol)
+		{
+			for (int seg = 0; seg < kSegments; ++seg)
+			{
+				const float t0 = static_cast<float>(seg) / static_cast<float>(kSegments);
+				const float t1 = static_cast<float>(seg + 1) / static_cast<float>(kSegments);
+				const glm::vec3 p0 = glm::mix(startPos, endPos, t0);
+				const glm::vec3 p1 = glm::mix(startPos, endPos, t1);
+				const float f0 = radialFade(p0.x, p0.z);
+				const float f1 = radialFade(p1.x, p1.z);
+				if (f0 <= 0.001f && f1 <= 0.001f)
+					continue;
+				glm::vec4 c0 = baseCol;
+				glm::vec4 c1 = baseCol;
+				c0.a *= f0;
+				c1.a *= f1;
+				outVertices.push_back({ p0, c0 });
+				outVertices.push_back({ p1, c1 });
+			}
 		};
 
-		const float radius = std::clamp(m_CameraDistance * 0.6f, 1.5f, 18.0f);
-		const float step = radius > 6.0f ? 2.0f : (radius > 2.5f ? 1.0f : 0.5f);
-		const int steps = static_cast<int>(radius / step);
-
-		const Wui::WuiColor gridCol = Alpha(theme.Border, 0.45f);
-		const Wui::WuiColor axisXCol = Alpha(theme.AxisX, 0.80f);
-		const Wui::WuiColor axisZCol = Alpha(theme.AxisZ, 0.80f);
-
-		for (int i = -steps; i <= steps; ++i)
+		for (int i = -kHalfCells; i <= kHalfCells; ++i)
 		{
-			const float offset = static_cast<float>(i) * step;
-			glm::vec2 p0, p1;
-			if (project({ -radius, 0.0f, offset }, p0) && project({ radius, 0.0f, offset }, p1))
-			{
-				const Wui::WuiColor col = (i == 0) ? axisXCol : gridCol;
-				Wui::LineSegment(ctx, p0, p1, col, (i == 0) ? 1.5f : 1.0f);
-			}
-			if (project({ offset, 0.0f, -radius }, p0) && project({ offset, 0.0f, radius }, p1))
-			{
-				const Wui::WuiColor col = (i == 0) ? axisZCol : gridCol;
-				Wui::LineSegment(ctx, p0, p1, col, (i == 0) ? 1.5f : 1.0f);
-			}
+			const int64_t iz = baseIz + i;
+			const float z = static_cast<float>(iz) * minorStep;
+			const bool isAxisX = (iz == 0);
+			const bool isMajor = ((iz % kMajorEvery) == 0);
+			const glm::vec4 colX = isAxisX ? axisXCol : (isMajor ? majorCol : minorCol);
+			pushFadedLine({ centerX - radius, gridY, z }, { centerX + radius, gridY, z }, colX);
+
+			const int64_t ix = baseIx + i;
+			const float x = static_cast<float>(ix) * minorStep;
+			const bool isAxisZ = (ix == 0);
+			const bool isMajorZ = ((ix % kMajorEvery) == 0);
+			const glm::vec4 colZ = isAxisZ ? axisZCol : (isMajorZ ? majorCol : minorCol);
+			pushFadedLine({ x, gridY, centerZ - radius }, { x, gridY, centerZ + radius }, colZ);
 		}
 	}
 
-void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::WuiRect& previewRect,
-		const Wui::WuiTheme& theme)
+	void ModelPreviewPanel::AppendBoundsWireframeLines(std::vector<PreviewLineVertex>& outVertices,
+		const glm::vec3& eye, const Wui::WuiTheme& theme) const
 	{
 		if (!m_ShowBounds && !m_ShowWireframe)
 			return;
 		if (!m_Mesh)
 			return;
-		Wui::ClipScope clipScope(ctx, previewRect);
-		const glm::mat4 vp = m_LastCameraProj * m_LastCameraView;
-
-		auto project = [&](const glm::vec3& p, glm::vec2& out) -> bool
-		{
-			const glm::vec4 c = vp * glm::vec4(p, 1.0f);
-			if (c.w <= 0.02f)
-				return false;
-			const float nx = c.x / c.w;
-			const float ny = c.y / c.w;
-			out.x = previewRect.X + (nx * 0.5f + 0.5f) * previewRect.W;
-			out.y = previewRect.Y + (0.5f - ny * 0.5f) * previewRect.H;
-			return true;
-		};
-
 		const MeshBounds bounds = ComputeWorldBounds();
 		const glm::vec3 bmin = bounds.Min;
 		const glm::vec3 bmax = bounds.Max;
@@ -1648,18 +1768,6 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			{ bmax.x, bmax.y, bmin.z },
 			{ bmax.x, bmax.y, bmax.z },
 			{ bmin.x, bmax.y, bmax.z }
-		};
-
-		glm::vec2 sc[8];
-		bool valid[8];
-		for (int i = 0; i < 8; ++i)
-			valid[i] = project(corners[i], sc[i]);
-
-		const float distance = m_CameraDistance;
-		const glm::vec3 eye {
-			m_Focus.x + distance * std::cos(m_OrbitPitch) * std::sin(m_OrbitYaw),
-			m_Focus.y + distance * std::sin(m_OrbitPitch),
-			m_Focus.z + distance * std::cos(m_OrbitPitch) * std::cos(m_OrbitYaw)
 		};
 
 		struct BoxFace
@@ -1695,20 +1803,23 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 			}
 		}
 
-		const Wui::WuiColor frontCol = Alpha(theme.Accent, 0.85f);
-		const Wui::WuiColor backCol = Alpha(theme.Accent, 0.12f);
+		const glm::vec4 frontCol { theme.Accent.R, theme.Accent.G, theme.Accent.B, 0.85f };
+		const glm::vec4 backCol { theme.Accent.R, theme.Accent.G, theme.Accent.B, 0.12f };
 
 		for (int i = 0; i < 12; ++i)
 		{
 			const int e0 = edges[i][0];
 			const int e1 = edges[i][1];
-			if (!valid[e0] || !valid[e1])
-				continue;
-
 			if (edgeIsFront[i])
-				Wui::LineSegment(ctx, sc[e0], sc[e1], frontCol, 1.5f);
+			{
+				outVertices.push_back({ corners[e0], frontCol });
+				outVertices.push_back({ corners[e1], frontCol });
+			}
 			else if (!m_OccludeBackBounds)
-				Wui::LineSegment(ctx, sc[e0], sc[e1], backCol, 1.0f);
+			{
+				outVertices.push_back({ corners[e0], backCol });
+				outVertices.push_back({ corners[e1], backCol });
+			}
 		}
 	}
 	void ModelPreviewPanel::RebuildCollisionEdgeCache()
@@ -1785,32 +1896,15 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 		}
 	}
 
-	void ModelPreviewPanel::DrawCollisionWireframe(Wui::WuiContext& ctx, const Wui::WuiRect& previewRect,
-		const Wui::WuiTheme& theme)
+	void ModelPreviewPanel::AppendCollisionWireframeLines(std::vector<PreviewLineVertex>& outVertices) const
 	{
-		(void)theme;
 		if (!m_ShowCollisionWireframe)
 			return;
 		if (m_CachedCollisionEdges.empty() && m_CachedCollisionPoints.empty())
 			return;
 
-		Wui::ClipScope clipScope(ctx, previewRect);
-		const glm::mat4 vp = m_LastCameraProj * m_LastCameraView;
-
-		auto project = [&](const glm::vec3& p, glm::vec2& out) -> bool
-		{
-			const glm::vec4 c = vp * glm::vec4(p, 1.0f);
-			if (c.w <= 0.02f)
-				return false;
-			const float nx = c.x / c.w;
-			const float ny = c.y / c.w;
-			out.x = previewRect.X + (nx * 0.5f + 0.5f) * previewRect.W;
-			out.y = previewRect.Y + (0.5f - ny * 0.5f) * previewRect.H;
-			return true;
-		};
-
-		const Wui::WuiColor wireCol { 0.20f, 0.95f, 0.35f, 0.90f };
-		const Wui::WuiColor pointCol { 0.90f, 1.0f, 0.40f, 1.0f };
+		const glm::vec4 wireCol { 0.20f, 0.95f, 0.35f, 0.90f };
+		const glm::vec4 pointCol { 0.90f, 1.0f, 0.40f, 1.0f };
 
 		const bool isSkinned = m_Mesh && (m_Mesh->GetVertexLayoutId() == Mesh::kVertexLayoutSkinned);
 		std::vector<glm::mat4> currentJointPalette;
@@ -1833,14 +1927,11 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 				ep0 = glm::vec3(jmat * glm::vec4(ep0, 1.0f));
 				ep1 = glm::vec3(jmat * glm::vec4(ep1, 1.0f));
 			}
-
-			glm::vec2 p0, p1;
-			if (project(ep0, p0) && project(ep1, p1))
-			{
-				Wui::LineSegment(ctx, p0, p1, wireCol, 1.5f);
-			}
+			outVertices.push_back({ ep0, wireCol });
+			outVertices.push_back({ ep1, wireCol });
 		}
 
+		constexpr float kCrossHalf = 0.015f;
 		for (const auto& ptPair : m_CachedCollisionPoints)
 		{
 			glm::vec3 p = ptPair.first;
@@ -1850,12 +1941,12 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 				const glm::mat4& jmat = currentJointPalette[static_cast<size_t>(ptPair.second)];
 				p = glm::vec3(jmat * glm::vec4(p, 1.0f));
 			}
-			glm::vec2 pt;
-			if (project(p, pt))
-			{
-				Wui::WuiRect r { pt.x - 2.0f, pt.y - 2.0f, 4.0f, 4.0f };
-				Wui::PanelBackground(ctx, r, pointCol, 2.0f);
-			}
+			outVertices.push_back({ p - glm::vec3(kCrossHalf, 0.0f, 0.0f), pointCol });
+			outVertices.push_back({ p + glm::vec3(kCrossHalf, 0.0f, 0.0f), pointCol });
+			outVertices.push_back({ p - glm::vec3(0.0f, kCrossHalf, 0.0f), pointCol });
+			outVertices.push_back({ p + glm::vec3(0.0f, kCrossHalf, 0.0f), pointCol });
+			outVertices.push_back({ p - glm::vec3(0.0f, 0.0f, kCrossHalf), pointCol });
+			outVertices.push_back({ p + glm::vec3(0.0f, 0.0f, kCrossHalf), pointCol });
 		}
 	}
 
@@ -1863,10 +1954,6 @@ void ModelPreviewPanel::DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::Wui
 	void ModelPreviewPanel::DrawViewportOverlay(Wui::WuiContext& ctx, const Wui::WuiRect& previewRect,
 		const Wui::WuiTheme& theme)
 	{
-		DrawGroundGrid(ctx, previewRect, theme);
-		DrawBoundsWireframe(ctx, previewRect, theme);
-		DrawCollisionWireframe(ctx, previewRect, theme);
-
 		const glm::mat4 vp = m_LastCameraProj * m_LastCameraView;
 		auto project = [&](const glm::vec3& p, glm::vec2& out) -> bool
 		{

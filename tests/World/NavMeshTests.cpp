@@ -898,6 +898,75 @@ static void TestNavMeshAndGizmoOcclusionInvariants()
 	assert(testOccluded(camPosBridge, ptUnderBridge) == true && "Point under/behind elevated bridge must be occluded");
 	assert(testOccluded(camPosBridge, ptAboveBridge) == false && "Point above bridge must not be occluded");
 
+	// Concave Whitebox Arch + NavMeshAreaModifier Clearance badge occlusion (Image #2 scenario)
+	const entt::entity archEnt = registry.create();
+	auto& xfArch = registry.emplace<TransformComponent>(archEnt);
+	xfArch.Location = glm::vec3(90.0f, 1.5f, 0.0f);
+	auto& wbArch = registry.emplace<WhiteboxComponent>(archEnt);
+	wbArch.Shape = static_cast<uint8_t>(WhiteboxComponent::ShapeType::Arch);
+	wbArch.Dimensions = glm::vec3(4.0f, 3.0f, 2.0f); // Opening |x-90| < 1.0, y in [0, 2.25); Lintel y in [2.25, 3.0]
+
+	const entt::entity areaModEnt = registry.create();
+	auto& xfArea = registry.emplace<TransformComponent>(areaModEnt);
+	xfArea.Location = glm::vec3(90.0f, 1.1f, 0.0f);
+	xfArea.Scale = glm::vec3(1.0f, 1.0f, 1.0f);
+	auto& areaMod = registry.emplace<NavMeshAreaModifierComponent>(areaModEnt);
+	areaMod.Extents = glm::vec3(0.8f, 1.1f, 0.8f);
+	areaMod.ClearanceHeight = 1.3f;
+
+	auto archOccluders = CollectSceneOccluders(registry);
+	auto testArchOccluded = [&](const glm::vec3& cam, const glm::vec3& target, entt::entity ign = entt::null) -> bool {
+		const glm::vec3 toTarget = target - cam;
+		const float dist = glm::length(toTarget);
+		const glm::vec3 dir = toTarget / dist;
+		return RayHitsSceneOccluders(archOccluders, cam, dir, dist, target, ign);
+	};
+
+	const glm::mat4 areaWorld = xfArea.GetLocalMatrix();
+	const glm::vec3 clearanceBadgeWorld = glm::vec3(areaWorld * glm::vec4(0.0f, areaMod.Extents.y, 0.0f, 1.0f))
+		+ glm::vec3(0.0f, 0.35f, 0.0f); // y = 2.55, behind/inside the arch lintel (y in [2.25, 3.0])
+	const glm::vec3 camAboveArch(90.0f, 3.8f, 5.0f);
+	assert(testArchOccluded(camAboveArch, clearanceBadgeWorld) == true &&
+		"Clearance badge behind/inside archway lintel must be occluded");
+
+	const glm::vec3 camDoorway(90.0f, 1.1f, 5.0f);
+	const glm::vec3 ptThroughDoorway(90.0f, 1.1f, -3.0f);
+	assert(testArchOccluded(camDoorway, ptThroughDoorway) == false &&
+		"Ray passing straight through hollow archway doorway must NOT be falsely occluded by coarse AABB");
+
+	const glm::vec3 ptBehindLeftPillar(88.5f, 1.1f, -3.0f);
+	assert(testArchOccluded(glm::vec3(88.5f, 1.1f, 5.0f), ptBehindLeftPillar) == true &&
+		"Point behind solid left pillar of archway must be occluded");
+
+	// Real shipped .wmodel (mannequin.wmodel) exact BVH triangle occlusion check
+	std::string manErr;
+	auto manMesh = Mesh::LoadWModel("engine/models/characters/mannequin.wmodel", &manErr);
+	assert(manMesh && "mannequin.wmodel must load for BVH triangle occlusion test");
+	{
+		const entt::entity manEnt = registry.create();
+		auto& xfMan = registry.emplace<TransformComponent>(manEnt);
+		xfMan.Location = glm::vec3(110.0f, 0.0f, 0.0f);
+		auto& smrMan = registry.emplace<SkinnedMeshRendererComponent>(manEnt);
+		smrMan.Mesh = AssetRef::FromPath("engine/models/characters/mannequin.wmodel");
+
+		auto manOccluders = CollectSceneOccluders(registry);
+		auto testManOccluded = [&](const glm::vec3& cam, const glm::vec3& target) -> bool {
+			const glm::vec3 toTarget = target - cam;
+			const float dist = glm::length(toTarget);
+			return RayHitsSceneOccluders(manOccluders, cam, toTarget / dist, dist, target, entt::null);
+		};
+
+		const MeshBounds mb = manMesh->GetBounds();
+		const float midY = (mb.Min.y + mb.Max.y) * 0.55f;
+		assert(testManOccluded(glm::vec3(110.0f, midY, 3.0f), glm::vec3(110.0f, midY, -2.0f)) == true &&
+			"Point directly behind mannequin torso must be occluded by .wmodel triangles");
+		// Point in upper corner of coarse AABB beside the head should NOT be occluded by concave silhouette
+		const float sideHeadX = 110.0f + mb.Max.x * 0.92f;
+		const float headY = mb.Min.y + (mb.Max.y - mb.Min.y) * 0.92f;
+		assert(testManOccluded(glm::vec3(sideHeadX, headY, 3.0f), glm::vec3(sideHeadX, headY, -2.0f)) == false &&
+			"Ray beside mannequin head inside coarse AABB corner must NOT be falsely occluded");
+	}
+
 	std::cout << "[PASS] TestNavMeshAndGizmoOcclusionInvariants\n";
 }
 

@@ -4647,48 +4647,42 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 		if (isOrtho && (std::abs(camForward.z) > 0.85f || std::abs(camForward.x) > 0.85f))
 		{
 			const bool isXY = std::abs(camForward.z) > 0.85f;
-			const float viewSpan = std::clamp(orthoHeight * 1.5f, 20.0f, 1500.0f);
+			const float aspect = (m_Height > 0) ? (static_cast<float>(m_Width) / static_cast<float>(m_Height)) : 1.0f;
+			const float viewSpanH = std::clamp(orthoHeight * std::max(1.0f, aspect) * 0.75f, 5.0f, 1500.0f);
+			const float viewSpanV = std::clamp(orthoHeight * 0.75f, 5.0f, 1500.0f);
+			const float worldPerPixel = orthoHeight / std::max(1.0f, static_cast<float>(m_Height));
+			const float targetStep = worldPerPixel * 75.0f;
+			const float exponent = std::floor(std::log10(std::max(1e-4f, targetStep)));
+			const float baseStep = std::pow(10.0f, exponent);
+			const float fracStep = targetStep / baseStep;
+			const float cellSize = (fracStep >= 5.0f) ? (baseStep * 5.0f) : ((fracStep >= 2.0f) ? (baseStep * 2.0f) : baseStep);
+			const float majorSize = cellSize * 5.0f;
+
 			const float centerH = isXY ? camPos.x : camPos.z;
 			const float centerV = camPos.y;
-			const float startH = std::floor((centerH - viewSpan) / 10.0f) * 10.0f;
-			const float endH = std::ceil((centerH + viewSpan) / 10.0f) * 10.0f;
-			const float startV = std::floor((centerV - viewSpan) / 10.0f) * 10.0f;
-			const float endV = std::ceil((centerV + viewSpan) / 10.0f) * 10.0f;
+			const float startH = std::floor((centerH - viewSpanH - cellSize) / cellSize) * cellSize;
+			const float endH = std::ceil((centerH + viewSpanH + cellSize) / cellSize) * cellSize;
+			const float startV = std::floor((centerV - viewSpanV - cellSize) / cellSize) * cellSize;
+			const float endV = std::ceil((centerV + viewSpanV + cellSize) / cellSize) * cellSize;
 
 			const auto pt = [isXY](float h, float v) -> glm::vec3 {
 				return isXY ? glm::vec3(h, v, 0.0f) : glm::vec3(0.0f, v, h);
 			};
 
-			const glm::vec4 majorCol { 0.45f, 0.55f, 0.65f, 0.35f };
-			for (float h = startH; h <= endH + 0.01f; h += 10.0f)
+			const glm::vec4 minorCol { 0.45f, 0.55f, 0.65f, 0.22f };
+			const glm::vec4 majorCol { 0.48f, 0.58f, 0.68f, 0.40f };
+			const float eps = cellSize * 0.25f;
+			for (float h = startH; h <= endH + eps; h += cellSize)
 			{
-				if (std::abs(h) < 0.01f) continue;
-				Renderer2D::DrawLineCore(pt(h, startV), pt(h, endV), majorCol);
+				if (std::abs(h) < eps) continue;
+				const bool isMajor = std::fmod(std::abs(h) + eps * 0.1f, majorSize) < eps;
+				Renderer2D::DrawLineCore(pt(h, startV), pt(h, endV), isMajor ? majorCol : minorCol);
 			}
-			for (float v = startV; v <= endV + 0.01f; v += 10.0f)
+			for (float v = startV; v <= endV + eps; v += cellSize)
 			{
-				if (std::abs(v) < 0.01f) continue;
-				Renderer2D::DrawLineCore(pt(startH, v), pt(endH, v), majorCol);
-			}
-
-			if (orthoHeight < 80.0f)
-			{
-				const float alpha = std::clamp(1.0f - (orthoHeight - 25.0f) / 55.0f, 0.0f, 1.0f) * 0.18f;
-				const glm::vec4 minorCol { 0.45f, 0.55f, 0.65f, alpha };
-				const float mStartH = std::floor((centerH - viewSpan) / 1.0f) * 1.0f;
-				const float mEndH = std::ceil((centerH + viewSpan) / 1.0f) * 1.0f;
-				const float mStartV = std::floor((centerV - viewSpan) / 1.0f) * 1.0f;
-				const float mEndV = std::ceil((centerV + viewSpan) / 1.0f) * 1.0f;
-				for (float h = mStartH; h <= mEndH + 0.01f; h += 1.0f)
-				{
-					if (std::fmod(std::abs(h), 10.0f) < 0.01f) continue;
-					Renderer2D::DrawLineCore(pt(h, mStartV), pt(h, mEndV), minorCol);
-				}
-				for (float v = mStartV; v <= mEndV + 0.01f; v += 1.0f)
-				{
-					if (std::fmod(std::abs(v), 10.0f) < 0.01f) continue;
-					Renderer2D::DrawLineCore(pt(mStartH, v), pt(mEndH, v), minorCol);
-				}
+				if (std::abs(v) < eps) continue;
+				const bool isMajor = std::fmod(std::abs(v) + eps * 0.1f, majorSize) < eps;
+				Renderer2D::DrawLineCore(pt(startH, v), pt(endH, v), isMajor ? majorCol : minorCol);
 			}
 
 			const glm::vec4 hAxisCol = isXY ? glm::vec4(0.78f, 0.32f, 0.32f, 0.70f) : glm::vec4(0.32f, 0.52f, 0.85f, 0.70f);

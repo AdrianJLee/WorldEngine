@@ -14,6 +14,7 @@
 
 #include <glm/glm.hpp>
 
+#include <array>
 #include <chrono>
 #include <future>
 #include <string>
@@ -68,22 +69,27 @@ namespace World
 		void EnsureGpuResources();
 		void ReleaseGpuResources();
 		void UpdatePreviewTargetSize(const Wui::WuiRect& previewRect);
-		uint64_t RenderPreview();
+		uint64_t RenderPreview(const Wui::WuiTheme& theme);
 		void CapturePreviewTextureSequence();
 		MeshBounds ComputeWorldBounds() const;
 		void ResolveSource();
 		void RefreshSyncState();
 
+		struct PreviewLineVertex
+		{
+			glm::vec3 Position { 0.0f };
+			glm::vec4 Color { 1.0f };
+		};
+
 		void DrawTopToolbar(Wui::WuiContext& ctx, const Wui::WuiRect& bar, PanelHost& host,
 			const Wui::WuiTheme& theme);
 		void DrawViewportOverlay(Wui::WuiContext& ctx, const Wui::WuiRect& previewRect,
 			const Wui::WuiTheme& theme);
-		void DrawGroundGrid(Wui::WuiContext& ctx, const Wui::WuiRect& previewRect,
-			const Wui::WuiTheme& theme);
-		void DrawBoundsWireframe(Wui::WuiContext& ctx, const Wui::WuiRect& previewRect,
-			const Wui::WuiTheme& theme);
-		void DrawCollisionWireframe(Wui::WuiContext& ctx, const Wui::WuiRect& previewRect,
-			const Wui::WuiTheme& theme);
+		void AppendGroundGridLines(std::vector<PreviewLineVertex>& outVertices,
+			const Wui::WuiTheme& theme) const;
+		void AppendBoundsWireframeLines(std::vector<PreviewLineVertex>& outVertices,
+			const glm::vec3& eye, const Wui::WuiTheme& theme) const;
+		void AppendCollisionWireframeLines(std::vector<PreviewLineVertex>& outVertices) const;
 		void RebuildCollisionEdgeCache();
 
 		float DrawTransportBar(Wui::WuiContext& ctx, float x, float y, float width,
@@ -327,5 +333,9 @@ namespace World
 		Rhi::Handle<Rhi::CommandBuffer> m_PreviewCommands[Renderer::FramesInFlight];
 		Rhi::Handle<Rhi::Buffer> m_PreviewCameraBuffer;
 		Rhi::Handle<Rhi::DescriptorSet> m_PreviewCameraSet;
+		Rhi::Handle<Rhi::Shader> m_PreviewLineShader;
+		Rhi::Handle<Rhi::Pipeline> m_PreviewLinePipeline;
+		std::array<Rhi::Handle<Rhi::Buffer>, Renderer::FramesInFlight> m_PreviewLineBuffers {};
+		std::array<uint32_t, Renderer::FramesInFlight> m_PreviewLineCapacities {};
 	};
 }
