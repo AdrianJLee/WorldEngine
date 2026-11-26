@@ -21,6 +21,33 @@ namespace World::Level
 			out->y = node[1].as<float>(out->y);
 			out->z = node[2].as<float>(out->z);
 		}
+
+		void PopulateDerivedFromEntityNode(const YAML::Node& entity, EntityDescriptor* descriptor)
+		{
+			if (!descriptor || !entity || !entity.IsMap())
+				return;
+
+			if (const YAML::Node identity = entity[kUuidComponentKey])
+				if (const YAML::Node id = identity["ID"])
+					if (const YAML::Node raw = id["m_UUID"])
+						descriptor->EntityUUID = raw.as<uint64_t>(descriptor->EntityUUID);
+
+			if (const YAML::Node tag = entity[kTagComponentKey])
+				if (const YAML::Node text = tag["Tag"])
+					descriptor->Name = text.as<std::string>(descriptor->Name);
+
+			if (const YAML::Node level = entity["World::LevelEntityComponent"])
+				if (const YAML::Node mask = level["DataLayerMask"])
+					descriptor->DataLayerMask = mask.as<uint32_t>(descriptor->DataLayerMask);
+
+			if (const YAML::Node transform = entity[kTransformComponentKey])
+			{
+				ReadVec3(transform["Location"], &descriptor->Position);
+				ReadVec3(transform["Rotation"], &descriptor->RotationEuler);
+				descriptor->Scale = glm::vec3(1.0f);
+				ReadVec3(transform["Scale"], &descriptor->Scale);
+			}
+		}
 	}
 
 	void EntityDescriptor::RefreshDerivedFromDocument()
@@ -45,26 +72,7 @@ namespace World::Level
 		if (!entity || !entity.IsMap())
 			return;
 
-		if (const YAML::Node identity = entity[kUuidComponentKey])
-			if (const YAML::Node id = identity["ID"])
-				if (const YAML::Node raw = id["m_UUID"])
-					EntityUUID = raw.as<uint64_t>(EntityUUID);
-
-		if (const YAML::Node tag = entity[kTagComponentKey])
-			if (const YAML::Node text = tag["Tag"])
-				Name = text.as<std::string>(Name);
-
-		if (const YAML::Node level = entity["World::LevelEntityComponent"])
-			if (const YAML::Node mask = level["DataLayerMask"])
-				DataLayerMask = mask.as<uint32_t>(DataLayerMask);
-
-		if (const YAML::Node transform = entity[kTransformComponentKey])
-		{
-			ReadVec3(transform["Location"], &Position);
-			ReadVec3(transform["Rotation"], &RotationEuler);
-			Scale = glm::vec3(1.0f);
-			ReadVec3(transform["Scale"], &Scale);
-		}
+		PopulateDerivedFromEntityNode(entity, this);
 	}
 
 	bool EntityDescriptor::Save(const std::filesystem::path& filepath, std::string* outError) const
@@ -143,12 +151,12 @@ namespace World::Level
 			out << YAML::EndMap;
 			DocumentYaml = out.c_str();
 
-			RefreshDerivedFromDocument();
+			PopulateDerivedFromEntityNode(entity, this);
 			return true;
 		}
-		catch (const std::exception& e)
+		catch (const std::exception& error)
 		{
-			if (outError) *outError = e.what();
+			if (outError) *outError = error.what();
 			return false;
 		}
 	}

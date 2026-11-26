@@ -154,7 +154,7 @@ namespace World
 
 		Level::LevelPackage package;
 		std::string packageError;
-		if (!package.Load(m_LevelPackagePath, &packageError))
+		if (!package.LoadEntry(m_LevelPackagePath, &packageError))
 		{
 			if (error) *error = "level manifest could not be reopened: " + packageError;
 			return false;
@@ -180,7 +180,7 @@ namespace World
 
 		Level::LevelPackage package;
 		std::string packageError;
-		if (!package.Load(m_LevelPackagePath, &packageError))
+		if (!package.LoadEntry(m_LevelPackagePath, &packageError))
 		{
 			if (error) *error = "level manifest could not be reopened: " + packageError;
 			return false;

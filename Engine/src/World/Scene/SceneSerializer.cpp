@@ -1113,6 +1113,8 @@ namespace World
 	{
 		if (!out || documentYaml.empty())
 			return false;
+		if (documentYaml.find(kPrefabBlockKey) == std::string::npos)
+			return false;
 		YAML::Node document;
 		try
 		{

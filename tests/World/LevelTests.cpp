@@ -109,7 +109,67 @@ int main()
 				const EntityDescriptor* seqEnt = showcaseLevel.FindEntity(983000000000000021ull);
 				CHECK(seqEnt != nullptr);
 				CHECK(seqEnt->Name == "Cinematic Showcase Sequencer");
+
+				LevelPackage metadataOnly;
+				CHECK(metadataOnly.LoadEntry(showcasePath, &error));
+				CHECK(metadataOnly.GetId() == "ModelAnimationShowcase");
+				CHECK(metadataOnly.GetName() == showcaseLevel.GetName());
+				CHECK(metadataOnly.GetDataLayers().size() == 4);
+				CHECK(metadataOnly.GetEntityCount() == 0);
+
+				const std::vector<LevelInfo> exampleLevels =
+					LevelCatalog::Discover(showcasePath.parent_path().parent_path());
+				CHECK(exampleLevels.size() >= 10);
 			}
+		}
+
+		{
+			const std::filesystem::path entryOnlyRoot = tempDir / "EntryOnlyRoot";
+			WriteLevel(entryOnlyRoot, "FastDiscover", "Fast Discover", 9101);
+			WriteRawFile(entryOnlyRoot / "levels" / "FastDiscover" / "entities" / "broken.entity",
+				"not: [valid: yaml");
+
+			std::string error;
+			LevelPackage entryPkg;
+			CHECK(entryPkg.LoadEntry(LevelCatalog::EntryPathFor(entryOnlyRoot, "FastDiscover"), &error));
+			CHECK(entryPkg.GetId() == "FastDiscover");
+			CHECK(entryPkg.GetName() == "Fast Discover");
+			CHECK(entryPkg.GetEntityCount() == 0);
+			CHECK(entryPkg.GetDataLayers().size() == 1);
+
+			const std::vector<LevelInfo> discovered = LevelCatalog::Discover(entryOnlyRoot);
+			CHECK(discovered.size() == 1);
+			CHECK(discovered[0].Id == "FastDiscover");
+			CHECK(discovered[0].DisplayName == "Fast Discover");
+
+			LevelInfo resolvedInfo;
+			CHECK(LevelCatalog::Resolve(entryOnlyRoot, "FastDiscover", &resolvedInfo, &error));
+			CHECK(resolvedInfo.Id == "FastDiscover");
+
+			LevelPackage fullPkg;
+			CHECK(!fullPkg.Load(LevelCatalog::EntryPathFor(entryOnlyRoot, "FastDiscover"), &error));
+
+			std::filesystem::remove(entryOnlyRoot / "levels" / "FastDiscover" / "entities" / "broken.entity");
+			CHECK(fullPkg.Load(LevelCatalog::EntryPathFor(entryOnlyRoot, "FastDiscover"), &error));
+			CHECK(fullPkg.GetEntityCount() == 1);
+			const EntityDescriptor& ent = fullPkg.GetEntity(0);
+			CHECK(ent.EntityUUID == 9101);
+			CHECK(ent.Name == "Prop");
+			CHECK(ent.DataLayerMask == 1);
+			CHECK(std::fabs(ent.Position.x - 1.0f) < 1e-4f);
+			CHECK(std::fabs(ent.Position.y - 2.0f) < 1e-4f);
+			CHECK(std::fabs(ent.Position.z - 3.0f) < 1e-4f);
+
+			EntityDescriptor derivedCheck;
+			derivedCheck.DocumentYaml = ent.DocumentYaml;
+			derivedCheck.RefreshDerivedFromDocument();
+			CHECK(derivedCheck.EntityUUID == ent.EntityUUID);
+			CHECK(derivedCheck.Name == ent.Name);
+			CHECK(derivedCheck.DataLayerMask == ent.DataLayerMask);
+			CHECK(glm::length(derivedCheck.Position - ent.Position) < 1e-4f);
+
+			Gameplay::PendingPrefabInstanceRecord prefabBlock;
+			CHECK(!SceneSerializer::ReadPrefabBlock(ent.DocumentYaml, &prefabBlock));
 		}
 
 		std::filesystem::remove_all(tempDir);

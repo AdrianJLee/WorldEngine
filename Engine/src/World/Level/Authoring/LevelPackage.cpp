@@ -422,7 +422,7 @@ namespace World::Level
 		}
 	}
 
-	bool LevelPackage::Load(const std::filesystem::path& entryPath, std::string* outError)
+	bool LevelPackage::LoadEntry(const std::filesystem::path& entryPath, std::string* outError)
 	{
 		if (!std::filesystem::is_regular_file(entryPath))
 		{
@@ -491,6 +491,22 @@ namespace World::Level
 			NormalizeDataLayers(m_Impl->DataLayers);
 
 			m_Impl->Entities.clear();
+			return true;
+		}
+		catch (const std::exception& error)
+		{
+			if (outError) *outError = error.what();
+			return false;
+		}
+	}
+
+	bool LevelPackage::Load(const std::filesystem::path& entryPath, std::string* outError)
+	{
+		if (!LoadEntry(entryPath, outError))
+			return false;
+
+		try
+		{
 			const std::filesystem::path entitiesDir = ContentDir() / kEntitiesDirName;
 			if (std::filesystem::exists(entitiesDir))
 			{
@@ -507,9 +523,9 @@ namespace World::Level
 
 			return true;
 		}
-		catch (const std::exception& e)
+		catch (const std::exception& error)
 		{
-			if (outError) *outError = e.what();
+			if (outError) *outError = error.what();
 			return false;
 		}
 	}

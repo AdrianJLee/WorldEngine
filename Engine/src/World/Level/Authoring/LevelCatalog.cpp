@@ -58,7 +58,7 @@ namespace World::Level
 
 			LevelPackage package;
 			std::string loadError;
-			if (!package.Load(entry.path(), &loadError))
+			if (!package.LoadEntry(entry.path(), &loadError))
 			{
 				WLD_CORE_WARN("LevelCatalog: Skipping '{0}': {1}", entry.path().u8string(), loadError);
 				continue;
@@ -115,7 +115,7 @@ namespace World::Level
 
 		LevelPackage package;
 		std::string loadError;
-		if (!package.Load(entryPath, &loadError))
+		if (!package.LoadEntry(entryPath, &loadError))
 		{
 			if (error) *error = "level '" + id + "' rejected: " + loadError;
 			return false;

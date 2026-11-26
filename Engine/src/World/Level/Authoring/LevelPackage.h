@@ -113,6 +113,7 @@ namespace World::Level
 
 		bool Save(const std::filesystem::path& entryPath, std::string* outError = nullptr);
 		bool SaveEntry(std::string* outError = nullptr) const;
+		bool LoadEntry(const std::filesystem::path& entryPath, std::string* outError = nullptr);
 		bool Load(const std::filesystem::path& entryPath, std::string* outError = nullptr);
 
 		static bool CreateEmpty(WorldContext& context, const std::filesystem::path& entryPath,

@@ -10,6 +10,7 @@
 #include "World/WUI/Widgets/WuiChrome.h"
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 
 namespace World
 {
@@ -34,11 +35,18 @@ namespace World
 	{
 		m_Levels.clear();
 		m_ContentRoot.clear();
+		m_ScenesDirDisplay.clear();
 		m_StartScene.clear();
+		m_StartSceneStem.clear();
 		m_ManifestRenderer.clear();
 		m_ManifestContentRoot.clear();
 		m_RenameId.clear();
 		m_RowError.clear();
+		m_ComboItems.clear();
+		m_RowCache.clear();
+		m_FilteredIndices.clear();
+		m_FilterDirty = true;
+		m_OpenDocCacheValid = false;
 
 		std::filesystem::path manifestPath;
 		if (!World::Asset::ProjectManifest::Locate(std::filesystem::current_path(), &manifestPath))
@@ -49,11 +57,71 @@ namespace World
 		if (!World::Asset::ProjectManifest::Load(manifestPath, &manifest, &error))
 			return;
 		m_ContentRoot = manifest.ResolveContentRoot(manifestPath);
+		m_ScenesDirDisplay = (m_ContentRoot / Level::LevelPackage::ScenesDirName).string();
 		m_ManifestRenderer = manifest.Renderer;
 		m_ManifestContentRoot = manifest.ContentRoot.generic_string();
 		m_StartScene = manifest.StartScene;
+		m_StartSceneStem = m_StartScene.empty() ? std::string() : std::filesystem::path(m_StartScene).stem().string();
 
 		m_Levels = Level::LevelCatalog::Discover(m_ContentRoot);
+		RebuildDisplayCaches();
+		RebuildFilterCache();
+	}
+
+	void LevelPanel::RebuildDisplayCaches()
+	{
+		m_ComboItems.clear();
+		m_ComboItems.reserve(m_Levels.size());
+		m_RowCache.clear();
+		m_RowCache.reserve(m_Levels.size());
+
+		auto toLowerCopy = [](const std::string& source)
+		{
+			std::string result = source;
+			std::transform(result.begin(), result.end(), result.begin(),
+				[](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+			return result;
+		};
+
+		for (const Level::LevelInfo& level : m_Levels)
+		{
+			const std::string title = level.DisplayName.empty()
+				? level.Id
+				: (level.DisplayName + "  (" + level.Id + ")");
+			m_ComboItems.push_back(title);
+
+			CachedRowDisplay row;
+			row.FullTitle = title;
+			row.FullPath = std::string(Level::LevelPackage::ScenesDirName) + "/" + level.Id
+				+ Level::LevelPackage::EntryExtension;
+			row.TooltipText = row.FullTitle + "\n" + row.FullPath + "\n(Double-click to open)";
+			row.LowerId = toLowerCopy(level.Id);
+			row.LowerName = toLowerCopy(level.DisplayName);
+			m_RowCache.push_back(std::move(row));
+		}
+		m_OpenDocCacheValid = false;
+	}
+
+	void LevelPanel::RebuildFilterCache()
+	{
+		m_FilteredIndices.clear();
+		m_CachedSearchFilter = m_SearchFilter;
+		m_FilterDirty = false;
+
+		std::string lowerFilter = m_SearchFilter;
+		std::transform(lowerFilter.begin(), lowerFilter.end(), lowerFilter.begin(),
+			[](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+
+		m_FilteredIndices.reserve(m_Levels.size());
+		for (size_t index = 0; index < m_Levels.size(); ++index)
+		{
+			if (lowerFilter.empty()
+				|| m_RowCache[index].LowerId.find(lowerFilter) != std::string::npos
+				|| m_RowCache[index].LowerName.find(lowerFilter) != std::string::npos)
+			{
+				m_FilteredIndices.push_back(index);
+			}
+		}
 	}
 
 	bool LevelPanel::IsCurrentStartScene(const std::string& id) const
@@ -62,7 +130,7 @@ namespace World
 			return false;
 		if (m_StartScene == id || m_StartScene == std::string(Level::LevelPackage::LevelsDirName) + "/" + id)
 			return true;
-		return std::filesystem::path(m_StartScene).stem().string() == id;
+		return m_StartSceneStem == id;
 	}
 
 	bool LevelPanel::RenameLevel(PanelHost& host, const std::string& oldId, const std::string& newId,
@@ -107,7 +175,7 @@ namespace World
 
 		Level::LevelPackage package;
 		std::string manifestError;
-		if (package.Load(newEntry, &manifestError))
+		if (package.LoadEntry(newEntry, &manifestError))
 		{
 			package.SetId(newId);
 			if (!package.SaveEntry(&manifestError))
@@ -127,7 +195,10 @@ namespace World
 			if (!host.SaveProjectStartupSettings(m_ManifestRenderer, newStart, m_ManifestContentRoot, &message))
 				WLD_CORE_WARN("LevelPanel: start_scene could not be updated after rename: {0}", message);
 			else
+			{
 				m_StartScene = newStart;
+				m_StartSceneStem = std::filesystem::path(m_StartScene).stem().string();
+			}
 		}
 
 		const std::string openLogical = host.GetOpenDocumentPath();
@@ -246,24 +317,30 @@ namespace World
 			}
 		}
 
+		const std::string openDocNow = host.GetOpenDocumentPath();
+		if (!m_OpenDocCacheValid || openDocNow != m_CachedOpenDocPath)
 		{
-			std::vector<std::string> comboItems;
-			comboItems.reserve(m_Levels.size());
-			const std::string openDocNow = host.GetOpenDocumentPath();
-			const std::string openDocIdNow = openDocNow.empty() ? std::string() : std::filesystem::path(openDocNow).stem().string();
-			int currentIdx = -1;
-			for (size_t i = 0; i < m_Levels.size(); ++i)
+			m_CachedOpenDocPath = openDocNow;
+			m_CachedOpenDocId = openDocNow.empty() ? std::string() : std::filesystem::path(openDocNow).stem().string();
+			m_CachedOpenLevelIndex = -1;
+			for (size_t index = 0; index < m_Levels.size(); ++index)
 			{
-				const std::string name = m_Levels[i].DisplayName.empty() ? m_Levels[i].Id : (m_Levels[i].DisplayName + "  (" + m_Levels[i].Id + ")");
-				comboItems.push_back(name);
-				if (m_Levels[i].Id == openDocIdNow)
-					currentIdx = static_cast<int>(i);
+				if (m_Levels[index].Id == m_CachedOpenDocId)
+				{
+					m_CachedOpenLevelIndex = static_cast<int>(index);
+					break;
+				}
 			}
+			m_OpenDocCacheValid = true;
+		}
 
+		{
 			const Wui::WuiRect comboRect { rect.X + 8.0f, y, rect.W - 16.0f, 22.0f };
-			const std::string comboDisplayText = currentIdx >= 0 ? ("Current: " + m_Levels[currentIdx].Id) : "Select Level to open...";
-			int selectedIdx = currentIdx;
-			if (Wui::Combo(ctx, Wui::HashId("level.quick.combo"), comboRect, "", comboItems, selectedIdx, theme, comboDisplayText))
+			const std::string comboDisplayText = m_CachedOpenLevelIndex >= 0
+				? ("Current: " + m_Levels[static_cast<size_t>(m_CachedOpenLevelIndex)].Id)
+				: "Select Level to open...";
+			int selectedIdx = m_CachedOpenLevelIndex;
+			if (Wui::Combo(ctx, Wui::HashId("level.quick.combo"), comboRect, "", m_ComboItems, selectedIdx, theme, comboDisplayText))
 			{
 				if (selectedIdx >= 0 && selectedIdx < static_cast<int>(m_Levels.size()))
 				{
@@ -293,32 +370,8 @@ namespace World
 			return;
 		}
 
-		std::vector<const Level::LevelInfo*> filteredLevels;
-		std::string lowerFilter = m_SearchFilter;
-		std::transform(lowerFilter.begin(), lowerFilter.end(), lowerFilter.begin(),
-			[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-
-		for (const auto& lvl : m_Levels)
-		{
-			if (lowerFilter.empty())
-			{
-				filteredLevels.push_back(&lvl);
-				continue;
-			}
-			std::string lowerId = lvl.Id;
-			std::transform(lowerId.begin(), lowerId.end(), lowerId.begin(),
-				[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-			std::string lowerName = lvl.DisplayName;
-			std::transform(lowerName.begin(), lowerName.end(), lowerName.begin(),
-				[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-			if (lowerId.find(lowerFilter) != std::string::npos || lowerName.find(lowerFilter) != std::string::npos)
-			{
-				filteredLevels.push_back(&lvl);
-			}
-		}
-
-		const std::string openDoc = host.GetOpenDocumentPath();
-		const std::string openDocId = openDoc.empty() ? std::string() : std::filesystem::path(openDoc).stem().string();
+		if (m_FilterDirty || m_SearchFilter != m_CachedSearchFilter)
+			RebuildFilterCache();
 
 		const float footerH = 22.0f;
 		const float listTopY = y;
@@ -328,12 +381,12 @@ namespace World
 
 		constexpr float rowH = 46.0f;
 		constexpr float rowGap = 4.0f;
-		const float totalContentHeight = static_cast<float>(filteredLevels.size()) * (rowH + rowGap) + 40.0f;
+		const float totalContentHeight = static_cast<float>(m_FilteredIndices.size()) * (rowH + rowGap) + 40.0f;
 		const bool hasScrollbar = totalContentHeight > listH;
 		constexpr float scrollbarWidth = 10.0f;
 		const float rowWidth = hasScrollbar ? (listRect.W - scrollbarWidth - 4.0f) : (listRect.W - 4.0f);
 
-		if (filteredLevels.empty() && !m_SearchFilter.empty())
+		if (m_FilteredIndices.empty() && !m_SearchFilter.empty())
 		{
 			Label(ctx, { rect.X + 10.0f, y + 8.0f },
 				"No matching levels found.", theme.TextMuted, 13.0f);
@@ -341,10 +394,13 @@ namespace World
 		else
 		{
 			Wui::BeginScrollArea(ctx, listRect, totalContentHeight, m_ScrollY, theme, Wui::HashId("level.scrollarea"));
+			const float uiScale = Wui::UiScale();
 
-			for (size_t index = 0; index < filteredLevels.size(); ++index)
+			for (size_t index = 0; index < m_FilteredIndices.size(); ++index)
 			{
-				const Level::LevelInfo& level = *filteredLevels[index];
+				const size_t levelIndex = m_FilteredIndices[index];
+				const Level::LevelInfo& level = m_Levels[levelIndex];
+				CachedRowDisplay& rowCache = m_RowCache[levelIndex];
 				const float rowY = listRect.Y + 2.0f + static_cast<float>(index) * (rowH + rowGap) - m_ScrollY;
 				const Wui::WuiRect row { listRect.X + 2.0f, rowY, rowWidth, rowH };
 
@@ -352,7 +408,7 @@ namespace World
 					continue;
 
 				const bool isHovered = ctx.IsHovered(row);
-				const bool isCurrentOpen = (level.Id == openDocId) || IsCurrentStartScene(level.Id);
+				const bool isCurrentOpen = (level.Id == m_CachedOpenDocId) || IsCurrentStartScene(level.Id);
 
 				const Wui::WuiColor rowBg = isCurrentOpen
 					? (isHovered ? theme.PanelBg : theme.PanelHeader)
@@ -373,20 +429,23 @@ namespace World
 				const float buttonZoneW = 132.0f;
 				const float maxTextWidth = std::max(30.0f, row.W - buttonZoneW - 14.0f);
 
-				std::string fullTitle = level.DisplayName.empty() ? level.Id : (level.DisplayName + "  (" + level.Id + ")");
-				std::string shownTitle = Wui::EllipsizeMiddleToWidth(ctx, fullTitle, maxTextWidth, 13.0f);
-				Label(ctx, { row.X + 8.0f, row.Y + 4.0f },
-					shownTitle, isCurrentOpen ? theme.TextBright : theme.Text, 13.0f);
+				if (std::abs(rowCache.CachedMaxTextWidth - maxTextWidth) > 0.5f || rowCache.CachedUiScale != uiScale)
+				{
+					rowCache.ShownTitle = Wui::EllipsizeMiddleToWidth(ctx, rowCache.FullTitle, maxTextWidth, 13.0f);
+					rowCache.ShownPath = Wui::EllipsizeMiddleToWidth(ctx, rowCache.FullPath, maxTextWidth, 11.0f);
+					rowCache.CachedMaxTextWidth = maxTextWidth;
+					rowCache.CachedUiScale = uiScale;
+				}
 
-				std::string fullPath = std::string(Level::LevelPackage::ScenesDirName) + "/" + level.Id
-					+ Level::LevelPackage::EntryExtension;
-				std::string shownPath = Wui::EllipsizeMiddleToWidth(ctx, fullPath, maxTextWidth, 11.0f);
+				Label(ctx, { row.X + 8.0f, row.Y + 4.0f },
+					rowCache.ShownTitle, isCurrentOpen ? theme.TextBright : theme.Text, 13.0f);
+
 				Label(ctx, { row.X + 8.0f, row.Y + 22.0f },
-					shownPath, theme.TextMuted, 11.0f);
+					rowCache.ShownPath, theme.TextMuted, 11.0f);
 
 				if (isHovered && m_RenameId != level.Id)
 				{
-					Wui::Tooltip(ctx, row, fullTitle + "\n" + fullPath + "\n(Double-click to open)");
+					Wui::Tooltip(ctx, row, rowCache.TooltipText);
 				}
 
 				if (m_RenameId == level.Id)
@@ -471,7 +530,7 @@ namespace World
 		}
 
 		Label(ctx, { rect.X + 10.0f, rect.Y + rect.H - 18.0f },
-			(m_ContentRoot / Level::LevelPackage::ScenesDirName).string(), theme.TextMuted, 11.0f);
+			m_ScenesDirDisplay, theme.TextMuted, 11.0f);
 	}
 }
 
