@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <future>
 #include <map>
 #include <string>
 #include <vector>
@@ -98,7 +99,8 @@ namespace World
 			}
 		}
 
-		inline std::vector<std::string> Scan(EditorAssetKind kind)
+		inline std::vector<std::string> ScanRoots(EditorAssetKind kind,
+			const std::filesystem::path& primaryRoot, const std::filesystem::path& engineRoot)
 		{
 			std::vector<std::string> paths;
 			if (kind == EditorAssetKind::Unknown || kind == EditorAssetKind::Folder)
@@ -110,11 +112,9 @@ namespace World
 				bool IsEngineContent = false;
 			};
 			std::vector<SearchRoot> searchRoots;
-			const std::filesystem::path primaryRoot = World::Paths::AssetRoot();
 			if (!primaryRoot.empty() && std::filesystem::exists(primaryRoot, ec))
 				searchRoots.push_back({ primaryRoot, false });
 
-			const std::filesystem::path engineRoot = World::Paths::EngineContentRoot();
 			if (!engineRoot.empty() && std::filesystem::exists(engineRoot, ec))
 				searchRoots.push_back({ engineRoot, true });
 
@@ -149,33 +149,100 @@ namespace World
 			return paths;
 		}
 
-		inline const std::vector<std::string>& PathsFor(EditorAssetKind kind, double ttlSeconds = 2.0)
+		inline std::vector<std::string> Scan(EditorAssetKind kind)
 		{
-			using Clock = std::chrono::steady_clock;
-			static std::map<EditorAssetKind, std::pair<Clock::time_point, std::vector<std::string>>> cache;
-			static const Clock::time_point start = Clock::now();
-			const double now = std::chrono::duration<double>(Clock::now() - start).count();
-			auto& entry = cache[kind];
-			const double stamp = std::chrono::duration<double>(entry.first - start).count();
-			if (stamp <= 0.0 || now - stamp > ttlSeconds)
-			{
-				entry.first = Clock::now();
-				entry.second = Scan(kind);
-			}
-			return entry.second;
+			return ScanRoots(kind, World::Paths::AssetRoot(), World::Paths::EngineContentRoot());
 		}
 
-		inline const std::vector<std::string>& PathsForName(const std::string& assetType, double ttlSeconds = 2.0)
+		namespace Detail
+		{
+			struct CatalogCacheEntry
+			{
+				std::chrono::steady_clock::time_point Stamp {};
+				std::vector<std::string> Paths;
+				std::future<std::vector<std::string>> PendingScan;
+				bool Loaded = false;
+				bool Scanning = false;
+				bool Dirty = false;
+			};
+
+			inline std::map<EditorAssetKind, CatalogCacheEntry>& PathsCache()
+			{
+				static std::map<EditorAssetKind, CatalogCacheEntry> cache;
+				return cache;
+			}
+
+			struct DirCacheEntry
+			{
+				std::chrono::steady_clock::time_point Stamp {};
+				std::vector<std::string> Dirs;
+				std::future<std::vector<std::string>> PendingScan;
+				bool Loaded = false;
+				bool Scanning = false;
+				bool Dirty = false;
+			};
+
+			inline DirCacheEntry& DirsCache()
+			{
+				static DirCacheEntry cache;
+				return cache;
+			}
+		}
+
+		inline void InvalidateAll()
+		{
+			for (auto& [kind, entry] : Detail::PathsCache())
+			{
+				(void)kind;
+				entry.Dirty = true;
+			}
+			Detail::DirsCache().Dirty = true;
+		}
+
+		inline const std::vector<std::string>& PathsFor(EditorAssetKind kind, double ttlSeconds = 10.0)
+		{
+			using Clock = std::chrono::steady_clock;
+			auto& entry = Detail::PathsCache()[kind];
+			if (entry.Scanning && entry.PendingScan.valid()
+				&& entry.PendingScan.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready)
+			{
+				entry.Paths = entry.PendingScan.get();
+				entry.Stamp = Clock::now();
+				entry.Scanning = false;
+				entry.Loaded = true;
+			}
+			if (!entry.Loaded)
+			{
+				entry.Paths = Scan(kind);
+				entry.Stamp = Clock::now();
+				entry.Loaded = true;
+				entry.Dirty = false;
+				return entry.Paths;
+			}
+			const double elapsed = std::chrono::duration<double>(Clock::now() - entry.Stamp).count();
+			if ((entry.Dirty || elapsed > ttlSeconds) && !entry.Scanning)
+			{
+				const std::filesystem::path primaryRoot = World::Paths::AssetRoot();
+				const std::filesystem::path engineRoot = World::Paths::EngineContentRoot();
+				entry.Dirty = false;
+				entry.Scanning = true;
+				entry.PendingScan = std::async(std::launch::async, [kind, primaryRoot, engineRoot]() {
+					return ScanRoots(kind, primaryRoot, engineRoot);
+				});
+			}
+			return entry.Paths;
+		}
+
+		inline const std::vector<std::string>& PathsForName(const std::string& assetType, double ttlSeconds = 10.0)
 		{
 			return PathsFor(KindForName(assetType), ttlSeconds);
 		}
 
-		inline std::vector<std::string> ScanDirs()
+		inline std::vector<std::string> ScanDirsInRoot(const std::filesystem::path& root)
 		{
 			std::vector<std::string> dirs;
 			std::error_code ec;
-			const std::filesystem::path root = World::Paths::AssetRoot();
-			if (!std::filesystem::exists(root, ec))
+			if (root.empty() || !std::filesystem::exists(root, ec))
 				return dirs;
 			for (const std::filesystem::directory_entry& entry : std::filesystem::recursive_directory_iterator(root,
 				std::filesystem::directory_options::skip_permission_denied, ec))
@@ -192,19 +259,42 @@ namespace World
 			return dirs;
 		}
 
-		inline const std::vector<std::string>& Dirs(double ttlSeconds = 2.0)
+		inline std::vector<std::string> ScanDirs()
+		{
+			return ScanDirsInRoot(World::Paths::AssetRoot());
+		}
+
+		inline const std::vector<std::string>& Dirs(double ttlSeconds = 10.0)
 		{
 			using Clock = std::chrono::steady_clock;
-			static std::pair<Clock::time_point, std::vector<std::string>> cache;
-			static const Clock::time_point start = Clock::now();
-			const double now = std::chrono::duration<double>(Clock::now() - start).count();
-			const double stamp = std::chrono::duration<double>(cache.first - start).count();
-			if (stamp <= 0.0 || now - stamp > ttlSeconds)
+			auto& cache = Detail::DirsCache();
+			if (cache.Scanning && cache.PendingScan.valid()
+				&& cache.PendingScan.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready)
 			{
-				cache.first = Clock::now();
-				cache.second = ScanDirs();
+				cache.Dirs = cache.PendingScan.get();
+				cache.Stamp = Clock::now();
+				cache.Scanning = false;
+				cache.Loaded = true;
 			}
-			return cache.second;
+			if (!cache.Loaded)
+			{
+				cache.Dirs = ScanDirs();
+				cache.Stamp = Clock::now();
+				cache.Loaded = true;
+				cache.Dirty = false;
+				return cache.Dirs;
+			}
+			const double elapsed = std::chrono::duration<double>(Clock::now() - cache.Stamp).count();
+			if ((cache.Dirty || elapsed > ttlSeconds) && !cache.Scanning)
+			{
+				const std::filesystem::path root = World::Paths::AssetRoot();
+				cache.Dirty = false;
+				cache.Scanning = true;
+				cache.PendingScan = std::async(std::launch::async, [root]() {
+					return ScanDirsInRoot(root);
+				});
+			}
+			return cache.Dirs;
 		}
 	}
 }

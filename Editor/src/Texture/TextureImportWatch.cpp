@@ -63,7 +63,25 @@ namespace World
 				error = "cannot read " + path.generic_string();
 				return false;
 			}
-			out.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+			input.seekg(0, std::ios::end);
+			const std::streamoff size = input.tellg();
+			if (size < 0)
+			{
+				error = "cannot read " + path.generic_string();
+				return false;
+			}
+			input.seekg(0, std::ios::beg);
+			out.resize(static_cast<std::size_t>(size));
+			if (size > 0)
+			{
+				input.read(reinterpret_cast<char*>(out.data()), size);
+				if (!input && input.gcount() != size)
+				{
+					out.clear();
+					error = "cannot read " + path.generic_string();
+					return false;
+				}
+			}
 			return true;
 		}
 
@@ -130,33 +148,57 @@ namespace World
 				m_Files.clear();
 				m_Assets.clear();
 				m_Fingerprints.clear();
+				for (auto& [key, fut] : m_PendingHashes)
+					if (fut.valid()) fut.wait();
+				m_PendingHashes.clear();
 				m_RescanTimer = 0.0;
+				m_FingerprintTimer = 0.0;
 			}
+			PollAsyncRescan();
 			m_RescanTimer -= deltaSeconds;
 			if (m_RescanTimer <= 0.0)
 			{
 				m_RescanTimer = kRescanSeconds;
 				Rescan();
-				if (m_Assets.size() != m_ReportedAssetCount || m_Files.size() != m_ReportedFileCount)
-				{
-					m_ReportedAssetCount = m_Assets.size();
-					m_ReportedFileCount = m_Files.size();
-					WLD_CORE_INFO("[asset-hot-reload] texture watch: {0} asset(s), {1} file(s) under '{2}'",
-						m_Assets.size(), m_Files.size(), m_ContentRoot.generic_string());
-				}
 			}
 
-			std::vector<std::string> stableChanges;
-			for (const WatchFile& file : m_Files)
+			m_FingerprintTimer += deltaSeconds;
+			if (m_FingerprintTimer >= kFingerprintPollSeconds)
 			{
-				std::unordered_map<std::string, Fingerprint>::iterator found =
-					m_Fingerprints.find(file.Absolute.generic_string());
-				if (found == m_Fingerprints.end())
-					continue;
-				UpdateFingerprint(file, found->second, deltaSeconds, stableChanges);
+				const double fpDelta = m_FingerprintTimer;
+				m_FingerprintTimer = 0.0;
+				std::vector<std::string> stableChanges;
+				for (const WatchFile& file : m_Files)
+				{
+					std::unordered_map<std::string, Fingerprint>::iterator found =
+						m_Fingerprints.find(file.Absolute.generic_string());
+					if (found == m_Fingerprints.end())
+						continue;
+					UpdateFingerprint(file, found->second, fpDelta, stableChanges);
+				}
+				for (const std::string& assetLogical : stableChanges)
+					EnqueueBake(assetLogical);
 			}
-			for (const std::string& assetLogical : stableChanges)
-				EnqueueBake(assetLogical);
+		}
+
+		void TextureImportWatch::PollAsyncRescan()
+		{
+			if (!m_RescanRunning || !m_RescanFuture.valid())
+				return;
+			if (m_RescanFuture.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready)
+				return;
+			RescanSnapshot snap = m_RescanFuture.get();
+			m_RescanRunning = false;
+			if (snap.ContentRoot != m_ContentRoot)
+				return;
+			ApplyRescanResult(std::move(snap.Files), std::move(snap.Assets));
+			if (m_Assets.size() != m_ReportedAssetCount || m_Files.size() != m_ReportedFileCount)
+			{
+				m_ReportedAssetCount = m_Assets.size();
+				m_ReportedFileCount = m_Files.size();
+				WLD_CORE_INFO("[asset-hot-reload] texture watch: {0} asset(s), {1} file(s) under '{2}'",
+					m_Assets.size(), m_Files.size(), m_ContentRoot.generic_string());
+			}
 		}
 
 		void TextureImportWatch::Rescan()
@@ -166,81 +208,94 @@ namespace World
 				m_Files.clear();
 				m_Assets.clear();
 				m_Fingerprints.clear();
+				for (auto& [key, fut] : m_PendingHashes)
+					if (fut.valid()) fut.wait();
+				m_PendingHashes.clear();
 				return;
 			}
+			if (m_RescanRunning)
+				return;
 
-			std::vector<std::filesystem::path> found;
-			std::error_code walkError;
-			std::filesystem::recursive_directory_iterator iterator(m_ContentRoot,
-				std::filesystem::directory_options::skip_permission_denied, walkError);
-			const std::filesystem::recursive_directory_iterator end;
-			while (!walkError && iterator != end)
+			const std::filesystem::path root = m_ContentRoot;
+			m_RescanRunning = true;
+			m_RescanFuture = std::async(std::launch::async, [root]() -> RescanSnapshot
 			{
-				std::error_code entryError;
-				const std::filesystem::directory_entry entry = *iterator;
-				if (entry.is_regular_file(entryError) && IsTextureAssetFilePath(entry.path()))
+				RescanSnapshot snap;
+				snap.ContentRoot = root;
+				std::vector<std::filesystem::path> found;
+				std::error_code walkError;
+				std::filesystem::recursive_directory_iterator iterator(root,
+					std::filesystem::directory_options::skip_permission_denied, walkError);
+				const std::filesystem::recursive_directory_iterator end;
+				while (!walkError && iterator != end)
 				{
-					found.push_back(entry.path());
-					if (found.size() >= kMaxWatchedAssets)
-						break;
+					std::error_code entryError;
+					const std::filesystem::directory_entry entry = *iterator;
+					if (entry.is_regular_file(entryError) && IsTextureAssetFilePath(entry.path()))
+					{
+						found.push_back(entry.path());
+						if (found.size() >= kMaxWatchedAssets)
+							break;
+					}
+					iterator.increment(walkError);
 				}
-				iterator.increment(walkError);
-			}
-			std::sort(found.begin(), found.end());
+				std::sort(found.begin(), found.end());
 
-			std::vector<WatchFile> files;
-			std::vector<std::string> assets;
+				for (const std::filesystem::path& absolute : found)
+				{
+					std::error_code relativeError;
+					const std::filesystem::path relative =
+						std::filesystem::relative(absolute, root, relativeError);
+					if (relativeError || relative.empty() || relative.is_absolute())
+						continue;
+					const std::string logical = relative.generic_string();
+					snap.Assets.push_back(logical);
+					snap.Files.push_back(WatchFile { logical, absolute });
+
+					bool container = false;
+					std::string declaredSource;
+					if (!ProbeTextureAssetHeader(absolute, container, declaredSource) || container)
+						continue;
+					std::string sourceLogical = declaredSource;
+					if (sourceLogical.empty())
+					{
+						const std::filesystem::path asset(logical);
+						for (const char* extension : kSourceCandidates)
+						{
+							const std::filesystem::path candidate =
+								asset.parent_path() / (asset.stem().string() + extension);
+							std::error_code existsError;
+							if (std::filesystem::is_regular_file(root / candidate, existsError))
+							{
+								sourceLogical = candidate.generic_string();
+								break;
+							}
+						}
+					}
+					if (sourceLogical.empty())
+						continue;
+					const std::filesystem::path sourceAbsolute = root / sourceLogical;
+					std::error_code existsError;
+					if (!std::filesystem::is_regular_file(sourceAbsolute, existsError))
+						continue;
+					snap.Files.push_back(WatchFile { logical, sourceAbsolute });
+				}
+				return snap;
+			});
+		}
+
+		void TextureImportWatch::ApplyRescanResult(std::vector<WatchFile>&& files,
+			std::vector<std::string>&& assets)
+		{
 			std::unordered_map<std::string, Fingerprint> next;
-			const auto ensureFingerprint = [this, &next](const std::filesystem::path& absolute)
+			for (const WatchFile& file : files)
 			{
-				const std::string key = absolute.generic_string();
+				const std::string key = file.Absolute.generic_string();
 				if (next.find(key) != next.end())
-					return;
+					continue;
 				const auto existing = m_Fingerprints.find(key);
 				next.emplace(key, existing != m_Fingerprints.end() ? existing->second
 					: Fingerprint {});
-			};
-
-			for (const std::filesystem::path& absolute : found)
-			{
-				std::error_code relativeError;
-				const std::filesystem::path relative =
-					std::filesystem::relative(absolute, m_ContentRoot, relativeError);
-				if (relativeError || relative.empty() || relative.is_absolute())
-					continue;
-				const std::string logical = relative.generic_string();
-				assets.push_back(logical);
-				files.push_back(WatchFile { logical, absolute });
-				ensureFingerprint(absolute);
-
-				bool container = false;
-				std::string declaredSource;
-				if (!ProbeTextureAssetHeader(absolute, container, declaredSource) || container)
-					continue;
-				std::string sourceLogical = declaredSource;
-				if (sourceLogical.empty())
-				{
-					const std::filesystem::path asset(logical);
-					for (const char* extension : kSourceCandidates)
-					{
-						const std::filesystem::path candidate =
-							asset.parent_path() / (asset.stem().string() + extension);
-						std::error_code existsError;
-						if (std::filesystem::is_regular_file(m_ContentRoot / candidate, existsError))
-						{
-							sourceLogical = candidate.generic_string();
-							break;
-						}
-					}
-				}
-				if (sourceLogical.empty())
-					continue;
-				const std::filesystem::path sourceAbsolute = m_ContentRoot / sourceLogical;
-				std::error_code existsError;
-				if (!std::filesystem::is_regular_file(sourceAbsolute, existsError))
-					continue;
-				files.push_back(WatchFile { logical, sourceAbsolute });
-				ensureFingerprint(sourceAbsolute);
 			}
 
 			m_Fingerprints.swap(next);
@@ -251,6 +306,48 @@ namespace World
 		void TextureImportWatch::UpdateFingerprint(const WatchFile& file, Fingerprint& state,
 			double deltaSeconds, std::vector<std::string>& outStableChanges)
 		{
+			const std::string key = file.Absolute.generic_string();
+			auto pendingIt = m_PendingHashes.find(key);
+			if (pendingIt != m_PendingHashes.end() && pendingIt->second.valid())
+			{
+				if (pendingIt->second.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready)
+					return;
+				const HashTaskResult res = pendingIt->second.get();
+				m_PendingHashes.erase(pendingIt);
+				if (!res.Ok)
+				{
+					state.Pending = false;
+					state.PendingSeconds = 0.0;
+					return;
+				}
+				if (!state.StampValid)
+				{
+					state.StampValid = true;
+					state.Size = res.Size;
+					state.Mtime = res.Mtime;
+					state.Hash = res.Hash;
+					state.HashKnown = true;
+					state.Pending = false;
+					state.PendingSeconds = 0.0;
+					return;
+				}
+				if (state.HashKnown && res.Hash == state.Hash)
+				{
+					state.Size = res.Size;
+					state.Mtime = res.Mtime;
+					state.Pending = false;
+					state.PendingSeconds = 0.0;
+					return;
+				}
+				if (!state.Pending || state.PendingHash != res.Hash)
+					state.PendingSeconds = 0.0;
+				state.Pending = true;
+				state.PendingHash = res.Hash;
+				state.PendingSize = res.Size;
+				state.PendingMtime = res.Mtime;
+				return;
+			}
+
 			std::error_code statError;
 			if (!std::filesystem::is_regular_file(file.Absolute, statError))
 			{
@@ -267,18 +364,20 @@ namespace World
 
 			if (!state.StampValid)
 			{
-				state.StampValid = true;
-				state.Size = size;
-				state.Mtime = mtime;
-				state.Pending = false;
-				state.PendingSeconds = 0.0;
-				std::vector<uint8_t> bytes;
-				std::string readError;
-				if (ReadFileBytes(file.Absolute, bytes, readError))
-				{
-					state.Hash = Crypto::Sha256Hex(bytes);
-					state.HashKnown = true;
-				}
+				const std::filesystem::path absPath = file.Absolute;
+				m_PendingHashes.emplace(key, std::async(std::launch::async,
+					[absPath, size, mtime]() -> HashTaskResult
+					{
+						HashTaskResult res { size, mtime, false, {} };
+						std::vector<uint8_t> bytes;
+						std::string readError;
+						if (ReadFileBytes(absPath, bytes, readError))
+						{
+							res.Hash = Crypto::Sha256Hex(bytes);
+							res.Ok = true;
+						}
+						return res;
+					}));
 				return;
 			}
 			if (!state.Pending && size == state.Size && mtime == state.Mtime)
@@ -289,29 +388,21 @@ namespace World
 			}
 			else
 			{
-				std::vector<uint8_t> bytes;
-				std::string readError;
-				if (!ReadFileBytes(file.Absolute, bytes, readError))
-				{
-					state.Pending = false;
-					state.PendingSeconds = 0.0;
-					return;
-				}
-				const std::string hash = Crypto::Sha256Hex(bytes);
-				if (state.HashKnown && hash == state.Hash)
-				{
-					state.Size = size;
-					state.Mtime = mtime;
-					state.Pending = false;
-					state.PendingSeconds = 0.0;
-					return;
-				}
-				if (!state.Pending || state.PendingHash != hash)
-					state.PendingSeconds = 0.0;
-				state.Pending = true;
-				state.PendingHash = hash;
-				state.PendingSize = size;
-				state.PendingMtime = mtime;
+				const std::filesystem::path absPath = file.Absolute;
+				m_PendingHashes.emplace(key, std::async(std::launch::async,
+					[absPath, size, mtime]() -> HashTaskResult
+					{
+						HashTaskResult res { size, mtime, false, {} };
+						std::vector<uint8_t> bytes;
+						std::string readError;
+						if (ReadFileBytes(absPath, bytes, readError))
+						{
+							res.Hash = Crypto::Sha256Hex(bytes);
+							res.Ok = true;
+						}
+						return res;
+					}));
+				return;
 			}
 
 			if (!state.Pending)
@@ -434,6 +525,12 @@ namespace World
 
 		void TextureImportWatch::Shutdown()
 		{
+			if (m_RescanFuture.valid())
+				m_RescanFuture.wait();
+			m_RescanRunning = false;
+			for (auto& [key, fut] : m_PendingHashes)
+				if (fut.valid()) fut.wait();
+			m_PendingHashes.clear();
 			{
 				std::lock_guard<std::mutex> lock(m_Mutex);
 				if (m_Shutdown)

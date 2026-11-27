@@ -373,6 +373,7 @@ void EditorShell::OnRender(Wui::WuiContext& ctx){
 		Editor::AssetDropBridge::Get().BeginFrame(ctx.Frame());
 		ctx.SetWindowKey("main");
 		m_ViewportRect = {};
+		m_ViewportRenderedThisFrame = false;
 		ctx.ClearDropTarget();
 		m_DropPreviewActive = false;
 		EditorPanel* const focusPanelAtFrameStart = FocusedPanel();
@@ -695,6 +696,8 @@ void EditorShell::OnRender(Wui::WuiContext& ctx){
 		Wui::DrawTooltip(ctx, m_Theme);
 		RenderIndependentWindows(ctx);
 		m_TextFocusLatched = Wui::WuiTextFocus::Get().Active();
+		m_ViewportRenderedLastFrame = m_ViewportRenderedThisFrame;
+		m_UiRenderedOnce = true;
 	}
 
 

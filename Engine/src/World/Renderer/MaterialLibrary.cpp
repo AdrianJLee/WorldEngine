@@ -5,6 +5,7 @@
 
 #include "World/Core/Application.h"
 #include "World/Core/Log.h"
+#include "World/Profiling/ProfilingMacros.h"
 #include "World/Renderer/MaterialSurface.h"
 #include "World/Renderer/MaterialSurfaceRuntime.h"
 #include "World/Renderer/Texture/TextureLibrary.h"
@@ -184,12 +185,40 @@ namespace World
 		return *instance;
 	}
 
+	MaterialLibrary::~MaterialLibrary()
+	{
+		if (m_AsyncPollFuture.valid())
+			m_AsyncPollFuture.wait();
+	}
+
 	void MaterialLibrary::Shutdown()
 	{
 		MaterialLibrary& library = Get();
+		if (library.m_AsyncPollFuture.valid())
+			library.m_AsyncPollFuture.wait();
+		library.m_AsyncPollRunning = false;
+		library.m_AsyncPollAccum = 0.0;
+		library.m_AsyncMaterialWatch.Clear();
+		library.m_AsyncTextureWatch.Clear();
+		library.m_AsyncShaderWatch.Clear();
 		library.m_Cache.clear();
 		library.m_Warnings.clear();
 		library.m_ResolvingStack.clear();
+		library.m_MaterialWatch.Clear();
+		library.m_TextureWatch.Clear();
+		library.m_ShaderWatch.Clear();
+		library.m_ShaderDepCache.clear();
+		library.m_CachedShaderMaterialDir.clear();
+		library.m_CachedShaderDependencyRoot.clear();
+		library.m_CachedWantedMaterials.clear();
+		library.m_CachedWantedTextures.clear();
+		library.m_CachedWantedShaders.clear();
+		library.m_LastWatchSignature = 0;
+		library.m_HasWatchState = false;
+		library.m_LastSyncWatchSignature = 0;
+		library.m_HasSyncWatchState = false;
+		library.m_LastAsyncWatchSignature = 0;
+		library.m_HasAsyncWatchState = false;
 	}
 
 	std::string MaterialLibrary::NormalizePath(const std::string& path)
@@ -694,43 +723,52 @@ namespace World
 		return false;
 	}
 
-	void MaterialLibrary::PollAssetChanges(double deltaSeconds, AssetHotReloadReport& report)
+	void MaterialLibrary::EnsureWatchTargets(bool forceRebuild)
 	{
-		if (!AssetHotReloadEnabled())
+		uint64_t watchSignature = static_cast<uint64_t>(m_Cache.size()) * 0x9e3779b97f4a7c15ull;
+		for (const auto& [key, material] : m_Cache)
 		{
-			m_MaterialWatch.Clear();
-			m_TextureWatch.Clear();
-			m_ShaderWatch.Clear();
-			return;
+			uint64_t item = std::hash<std::string>{}(key);
+			if (material)
+			{
+				item ^= static_cast<uint64_t>(material->GetRevision()) * 0xbf58476d1ce4e5b9ull;
+				item ^= static_cast<uint64_t>(material->ShaderPath().size()) << 32;
+				item ^= static_cast<uint64_t>(material->GetDesc().AlbedoTexture.size()) << 16;
+				item ^= static_cast<uint64_t>(material->GetDesc().NormalTexture.size());
+			}
+			watchSignature ^= item + 0x9e3779b97f4a7c15ull + (watchSignature << 6) + (watchSignature >> 2);
 		}
 
-		std::vector<std::string> wantedMaterials;
-		wantedMaterials.reserve(m_Cache.size());
-		std::vector<std::string> wantedTextures;
-		const auto addTexture = [&wantedTextures](const std::string& path)
+		if (!forceRebuild && m_HasWatchState && watchSignature == m_LastWatchSignature)
+			return;
+
+		m_CachedWantedMaterials.clear();
+		m_CachedWantedMaterials.reserve(m_Cache.size());
+		m_CachedWantedTextures.clear();
+		const auto addTexture = [this](const std::string& path)
 		{
 			if (path.empty())
 				return;
 			const std::string normalized = MaterialLibrary::NormalizePath(path);
 			if (normalized.empty())
 				return;
-			if (std::find(wantedTextures.begin(), wantedTextures.end(), normalized) == wantedTextures.end())
-				wantedTextures.push_back(normalized);
+			if (std::find(m_CachedWantedTextures.begin(), m_CachedWantedTextures.end(), normalized) == m_CachedWantedTextures.end())
+				m_CachedWantedTextures.push_back(normalized);
 		};
 		for (const auto& [key, material] : m_Cache)
 		{
-			wantedMaterials.push_back(key);
+			m_CachedWantedMaterials.push_back(key);
 			if (!material)
 				continue;
 			addTexture(material->GetDesc().AlbedoTexture);
 			addTexture(material->GetDesc().NormalTexture);
 		}
-		std::sort(wantedMaterials.begin(), wantedMaterials.end());
-		std::sort(wantedTextures.begin(), wantedTextures.end());
+		std::sort(m_CachedWantedMaterials.begin(), m_CachedWantedMaterials.end());
+		std::sort(m_CachedWantedTextures.begin(), m_CachedWantedTextures.end());
 
-		std::vector<std::string> wantedShaders;
-		std::unordered_map<std::string, std::string> shaderMaterialDir;
-		std::unordered_multimap<std::string, std::string> shaderDependencyRoot;
+		m_CachedWantedShaders.clear();
+		m_CachedShaderMaterialDir.clear();
+		m_CachedShaderDependencyRoot.clear();
 		std::unordered_set<std::string> wantedShaderSet;
 		for (const auto& [key, material] : m_Cache)
 		{
@@ -739,53 +777,47 @@ namespace World
 			const std::string shaderPath = MaterialLibrary::NormalizePath(material->ShaderPath());
 			if (shaderPath.empty())
 				continue;
-			shaderMaterialDir.emplace(shaderPath, key);
+			m_CachedShaderMaterialDir.emplace(shaderPath, key);
 			if (wantedShaderSet.insert(shaderPath).second)
-				wantedShaders.push_back(shaderPath);
-			std::string source;
-			if (!ReadShaderReloadSource(shaderPath, source))
-				continue;
-			for (const std::filesystem::path& dependency :
-				MaterialSurfaceCompiler::ResolveDependencies(source, ShaderIncludeRoots(shaderPath)))
+				m_CachedWantedShaders.push_back(shaderPath);
+
+			auto depIt = m_ShaderDepCache.find(shaderPath);
+			if (depIt == m_ShaderDepCache.end())
 			{
-				const std::string dependencyPath =
-					MaterialLibrary::NormalizePath(dependency.generic_string());
-				if (dependencyPath.empty())
-					continue;
+				std::vector<std::string> deps;
+				std::string source;
+				if (ReadShaderReloadSource(shaderPath, source))
+				{
+					for (const std::filesystem::path& dependency :
+						MaterialSurfaceCompiler::ResolveDependencies(source, ShaderIncludeRoots(shaderPath)))
+					{
+						const std::string dependencyPath =
+							MaterialLibrary::NormalizePath(dependency.generic_string());
+						if (!dependencyPath.empty())
+							deps.push_back(dependencyPath);
+					}
+				}
+				depIt = m_ShaderDepCache.emplace(shaderPath, std::move(deps)).first;
+			}
+			for (const std::string& dependencyPath : depIt->second)
+			{
 				if (wantedShaderSet.insert(dependencyPath).second)
-					wantedShaders.push_back(dependencyPath);
-				shaderDependencyRoot.emplace(dependencyPath, shaderPath);
+					m_CachedWantedShaders.push_back(dependencyPath);
+				m_CachedShaderDependencyRoot.emplace(dependencyPath, shaderPath);
 			}
 		}
-		std::sort(wantedShaders.begin(), wantedShaders.end());
+		std::sort(m_CachedWantedShaders.begin(), m_CachedWantedShaders.end());
 
-		const std::vector<std::string> watchedMaterials = m_MaterialWatch.WatchedPaths();
-		for (const std::string& path : wantedMaterials)
-			if (std::find(watchedMaterials.begin(), watchedMaterials.end(), path) == watchedMaterials.end())
-				m_MaterialWatch.Watch(path);
-		for (const std::string& path : watchedMaterials)
-			if (std::find(wantedMaterials.begin(), wantedMaterials.end(), path) == wantedMaterials.end())
-				m_MaterialWatch.Unwatch(path);
+		m_LastWatchSignature = watchSignature;
+		m_HasWatchState = true;
+	}
 
-		const std::vector<std::string> watchedTextures = m_TextureWatch.WatchedPaths();
-		for (const std::string& path : wantedTextures)
-			if (std::find(watchedTextures.begin(), watchedTextures.end(), path) == watchedTextures.end())
-				m_TextureWatch.Watch(path);
-		for (const std::string& path : watchedTextures)
-			if (std::find(wantedTextures.begin(), wantedTextures.end(), path) == wantedTextures.end())
-				m_TextureWatch.Unwatch(path);
-		const std::vector<std::string> watchedShaders = m_ShaderWatch.WatchedPaths();
-		for (const std::string& path : wantedShaders)
-			if (std::find(watchedShaders.begin(), watchedShaders.end(), path) == watchedShaders.end())
-				m_ShaderWatch.Watch(path);
-		for (const std::string& path : watchedShaders)
-			if (std::find(wantedShaders.begin(), wantedShaders.end(), path) == wantedShaders.end())
-				m_ShaderWatch.Unwatch(path);
-		if (AssetHotReloadTraceEnabled())
-			WLD_CORE_INFO("[asset-hot-reload] watching {0} material(s), {1} texture(s), {2} shader(s)",
-				wantedMaterials.size(), wantedTextures.size(), wantedShaders.size());
-
-		std::vector<std::string> changedMaterials = m_MaterialWatch.Poll(deltaSeconds);
+	void MaterialLibrary::ApplyPollResults(const std::vector<std::string>& changedMaterialsIn,
+		const std::vector<std::string>& changedTextures,
+		const std::vector<std::string>& changedShaders,
+		AssetHotReloadReport& report)
+	{
+		std::vector<std::string> changedMaterials = changedMaterialsIn;
 		if (changedMaterials.size() > 1)
 		{
 			const auto depthOf = [this](const std::string& path)
@@ -826,7 +858,6 @@ namespace World
 			}
 		}
 
-		const std::vector<std::string> changedTextures = m_TextureWatch.Poll(deltaSeconds);
 		if (!changedTextures.empty())
 		{
 			std::unordered_set<std::string> changed(changedTextures.begin(), changedTextures.end());
@@ -855,21 +886,25 @@ namespace World
 			}
 		}
 
-		const std::vector<std::string> changedShaders = m_ShaderWatch.Poll(deltaSeconds);
 		if (!changedShaders.empty())
 		{
 			std::unordered_set<std::string> changedRoots;
 			for (const std::string& reported : changedShaders)
 			{
-				if (shaderMaterialDir.count(reported) != 0)
+				if (m_CachedShaderMaterialDir.count(reported) != 0)
 				{
 					changedRoots.insert(reported);
+					m_ShaderDepCache.erase(reported);
 					continue;
 				}
-				const auto range = shaderDependencyRoot.equal_range(reported);
+				const auto range = m_CachedShaderDependencyRoot.equal_range(reported);
 				for (auto it = range.first; it != range.second; ++it)
+				{
 					changedRoots.insert(it->second);
+					m_ShaderDepCache.erase(it->second);
+				}
 			}
+			m_HasWatchState = false;
 			for (const auto& [key, material] : m_Cache)
 			{
 				if (!material)
@@ -888,6 +923,151 @@ namespace World
 				PrintHotReloadTrace("changed shader", normalized);
 			}
 		}
+	}
+
+	void MaterialLibrary::PollAssetChanges(double deltaSeconds, AssetHotReloadReport& report)
+	{
+		WLD_TRACE_FUNCTION();
+		if (!AssetHotReloadEnabled())
+		{
+			m_MaterialWatch.Clear();
+			m_TextureWatch.Clear();
+			m_ShaderWatch.Clear();
+			m_ShaderDepCache.clear();
+			m_CachedShaderMaterialDir.clear();
+			m_CachedShaderDependencyRoot.clear();
+			m_CachedWantedMaterials.clear();
+			m_CachedWantedTextures.clear();
+			m_CachedWantedShaders.clear();
+			m_LastWatchSignature = 0;
+			m_HasWatchState = false;
+			m_LastSyncWatchSignature = 0;
+			m_HasSyncWatchState = false;
+			return;
+		}
+
+		EnsureWatchTargets(false);
+		if (!m_HasSyncWatchState || m_LastSyncWatchSignature != m_LastWatchSignature)
+		{
+			const auto syncWatch = [](AssetFileWatch& watch, const std::vector<std::string>& wanted)
+			{
+				const std::vector<std::string> watched = watch.WatchedPaths();
+				for (const std::string& path : wanted)
+					if (std::find(watched.begin(), watched.end(), path) == watched.end())
+						watch.Watch(path);
+				for (const std::string& path : watched)
+					if (std::find(wanted.begin(), wanted.end(), path) == wanted.end())
+						watch.Unwatch(path);
+			};
+			syncWatch(m_MaterialWatch, m_CachedWantedMaterials);
+			syncWatch(m_TextureWatch, m_CachedWantedTextures);
+			syncWatch(m_ShaderWatch, m_CachedWantedShaders);
+			m_LastSyncWatchSignature = m_LastWatchSignature;
+			m_HasSyncWatchState = true;
+			if (AssetHotReloadTraceEnabled())
+				WLD_CORE_INFO("[asset-hot-reload] watching {0} material(s), {1} texture(s), {2} shader(s)",
+					m_CachedWantedMaterials.size(), m_CachedWantedTextures.size(), m_CachedWantedShaders.size());
+		}
+
+		const std::vector<std::string> changedMaterials = m_MaterialWatch.Poll(deltaSeconds);
+		const std::vector<std::string> changedTextures = m_TextureWatch.Poll(deltaSeconds);
+		const std::vector<std::string> changedShaders = m_ShaderWatch.Poll(deltaSeconds);
+		ApplyPollResults(changedMaterials, changedTextures, changedShaders, report);
+	}
+
+	void MaterialLibrary::PollAssetChangesAsync(double deltaSeconds, AssetHotReloadReport& report)
+	{
+		WLD_TRACE_FUNCTION();
+		if (!AssetHotReloadEnabled())
+		{
+			if (m_AsyncPollFuture.valid())
+				m_AsyncPollFuture.wait();
+			m_AsyncPollRunning = false;
+			m_AsyncPollAccum = 0.0;
+			m_AsyncMaterialWatch.Clear();
+			m_AsyncTextureWatch.Clear();
+			m_AsyncShaderWatch.Clear();
+			m_ShaderDepCache.clear();
+			m_CachedShaderMaterialDir.clear();
+			m_CachedShaderDependencyRoot.clear();
+			m_CachedWantedMaterials.clear();
+			m_CachedWantedTextures.clear();
+			m_CachedWantedShaders.clear();
+			m_LastWatchSignature = 0;
+			m_HasWatchState = false;
+			m_LastAsyncWatchSignature = 0;
+			m_HasAsyncWatchState = false;
+			return;
+		}
+
+		if (m_AsyncPollRunning && m_AsyncPollFuture.valid()
+			&& m_AsyncPollFuture.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready)
+		{
+			AsyncWatchPollResult res = m_AsyncPollFuture.get();
+			m_AsyncMaterialWatch = std::move(res.MaterialWatch);
+			m_AsyncTextureWatch = std::move(res.TextureWatch);
+			m_AsyncShaderWatch = std::move(res.ShaderWatch);
+			m_AsyncPollRunning = false;
+			ApplyPollResults(res.ChangedMaterials, res.ChangedTextures, res.ChangedShaders, report);
+		}
+
+		m_AsyncPollAccum += std::max(0.0, deltaSeconds);
+		if (m_AsyncPollRunning || m_AsyncPollAccum < 0.5)
+			return;
+
+		const double pollDelta = m_AsyncPollAccum;
+		m_AsyncPollAccum = 0.0;
+
+		EnsureWatchTargets(false);
+		const bool targetsChanged = (!m_HasAsyncWatchState || m_LastAsyncWatchSignature != m_LastWatchSignature);
+		m_LastAsyncWatchSignature = m_LastWatchSignature;
+		m_HasAsyncWatchState = true;
+		if (targetsChanged && AssetHotReloadTraceEnabled())
+			WLD_CORE_INFO("[asset-hot-reload] watching {0} material(s), {1} texture(s), {2} shader(s)",
+				m_CachedWantedMaterials.size(), m_CachedWantedTextures.size(), m_CachedWantedShaders.size());
+
+		auto wantedMats = m_CachedWantedMaterials;
+		auto wantedTexs = m_CachedWantedTextures;
+		auto wantedShaders = m_CachedWantedShaders;
+		auto matWatch = std::move(m_AsyncMaterialWatch);
+		auto texWatch = std::move(m_AsyncTextureWatch);
+		auto shdWatch = std::move(m_AsyncShaderWatch);
+
+		m_AsyncPollRunning = true;
+		m_AsyncPollFuture = std::async(std::launch::async,
+			[pollDelta, targetsChanged,
+			 wantedMats = std::move(wantedMats),
+			 wantedTexs = std::move(wantedTexs),
+			 wantedShaders = std::move(wantedShaders),
+			 matWatch = std::move(matWatch),
+			 texWatch = std::move(texWatch),
+			 shdWatch = std::move(shdWatch)]() mutable -> AsyncWatchPollResult
+			{
+				if (targetsChanged)
+				{
+					const auto syncWatch = [](AssetFileWatch& watch, const std::vector<std::string>& wanted)
+					{
+						const std::vector<std::string> watched = watch.WatchedPaths();
+						for (const std::string& path : wanted)
+							if (std::find(watched.begin(), watched.end(), path) == watched.end())
+								watch.Watch(path);
+						for (const std::string& path : watched)
+							if (std::find(wanted.begin(), wanted.end(), path) == wanted.end())
+								watch.Unwatch(path);
+					};
+					syncWatch(matWatch, wantedMats);
+					syncWatch(texWatch, wantedTexs);
+					syncWatch(shdWatch, wantedShaders);
+				}
+				AsyncWatchPollResult out;
+				out.ChangedMaterials = matWatch.Poll(pollDelta);
+				out.ChangedTextures = texWatch.Poll(pollDelta);
+				out.ChangedShaders = shdWatch.Poll(pollDelta);
+				out.MaterialWatch = std::move(matWatch);
+				out.TextureWatch = std::move(texWatch);
+				out.ShaderWatch = std::move(shdWatch);
+				return out;
+			});
 	}
 
 	std::size_t MaterialLibrary::InvalidateTextureDependents(const std::string& texturePath)

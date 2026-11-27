@@ -268,6 +268,38 @@ int main()
 		{
 			std::error_code ec;
 			const std::filesystem::path directory = std::filesystem::path(WLD_TEST_ASSETPATH)
+				/ "material_hotreload_fastpath_tmp";
+			std::filesystem::create_directories(directory, ec);
+			const std::string relative = "material_hotreload_fastpath_tmp/fast_probe.bin";
+			const std::filesystem::path full = std::filesystem::path(WLD_TEST_ASSETPATH) / relative;
+			const auto writePayload = [&full](const std::string& text)
+			{
+				std::ofstream file(full, std::ios::binary | std::ios::trunc);
+				file << text;
+				file.flush();
+			};
+
+			writePayload("fastpath-v1");
+			AssetFileWatch fastWatch(AssetFileWatch::kDefaultDebounceSeconds, true);
+			CHECK(fastWatch.MetadataFastPath());
+			fastWatch.Watch(relative);
+			CHECK(fastWatch.Poll(0.5).empty());
+
+			std::this_thread::sleep_for(std::chrono::milliseconds(30));
+			writePayload("fastpath-v2-modified");
+			CHECK(fastWatch.Poll(0.05).empty());
+			const std::vector<std::string> fastChanged = fastWatch.Poll(0.2);
+			CHECK(fastChanged.size() == 1);
+			CHECK(fastChanged[0] == relative);
+			CHECK(fastWatch.Poll(0.5).empty());
+
+			fastWatch.Clear();
+			std::filesystem::remove_all(directory, ec);
+		}
+
+		{
+			std::error_code ec;
+			const std::filesystem::path directory = std::filesystem::path(WLD_TEST_ASSETPATH)
 				/ "material_hotreload_tmp";
 			std::filesystem::create_directories(directory, ec);
 			const std::string relative = "material_hotreload_tmp/hot_clean.wmat";

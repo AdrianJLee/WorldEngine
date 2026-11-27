@@ -7,6 +7,7 @@
 #include <deque>
 #include <filesystem>
 #include <functional>
+#include <future>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -38,6 +39,7 @@ namespace World
 
 			static constexpr double kRescanSeconds = 2.0;
 			static constexpr double kStableSeconds = 2.0;
+			static constexpr double kFingerprintPollSeconds = 0.5;
 			static constexpr double kDeferredRetrySeconds = 0.5;
 			static constexpr std::size_t kMaxWatchedModels = 4096;
 
@@ -112,6 +114,10 @@ namespace World
 			};
 
 			void Rescan();
+			void PollAsyncRescan();
+			void ApplyRescanResult(std::vector<WatchModel>&& models,
+				std::vector<std::filesystem::path>&& sources,
+				std::unordered_map<std::string, ModelStamp>&& stamps);
 			void UpdateFingerprint(const std::filesystem::path& sourceAbsolute, Fingerprint& state,
 				double deltaSeconds, std::vector<std::filesystem::path>& outStableChanges);
 			void EnqueueForSource(const std::filesystem::path& sourceAbsolute);
@@ -124,6 +130,7 @@ namespace World
 			SkipProbe m_SkipProbe;
 			std::filesystem::path m_ContentRoot;
 			double m_RescanTimer = 0.0;
+			double m_FingerprintTimer = 0.0;
 			double m_DeferredTimer = 0.0;
 			std::vector<WatchModel> m_Models;
 			std::vector<std::filesystem::path> m_Sources;
@@ -131,6 +138,23 @@ namespace World
 			std::size_t m_ReportedModelCount = ~std::size_t { 0 };
 			std::size_t m_ReportedSourceCount = ~std::size_t { 0 };
 			std::unordered_map<std::string, Fingerprint> m_Fingerprints;
+			struct HashTaskResult
+			{
+				std::uintmax_t Size = 0;
+				std::filesystem::file_time_type Mtime {};
+				bool Ok = false;
+				std::string Hash;
+			};
+			struct RescanSnapshot
+			{
+				std::filesystem::path ContentRoot;
+				std::vector<WatchModel> Models;
+				std::vector<std::filesystem::path> Sources;
+				std::unordered_map<std::string, ModelStamp> Stamps;
+			};
+			std::unordered_map<std::string, std::future<HashTaskResult>> m_PendingHashes;
+			std::future<RescanSnapshot> m_RescanFuture;
+			bool m_RescanRunning = false;
 			std::vector<std::string> m_Deferred;
 
 			std::thread m_Worker;

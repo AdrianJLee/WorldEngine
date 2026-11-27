@@ -3,6 +3,7 @@
 
 #include "wldpch.h"
 #include "AiControl/AiControlServer.h"
+#include "World/Profiling/ProfilingMacros.h"
 
 #include <chrono>
 #include <cstdarg>
@@ -417,6 +418,7 @@ namespace World::Editor
 
 	void AiControlServer::Pump()
 	{
+		WLD_TRACE_FUNCTION();
 		for (;;)
 		{
 			std::shared_ptr<Request> request;

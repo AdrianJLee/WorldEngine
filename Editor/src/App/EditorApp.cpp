@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <future>
 #include <memory>
 #include <string>
 #include <vector>
@@ -30,8 +31,31 @@ namespace World
 			{
 			}
 
+			~LocalizationHotReloadLayer() override
+			{
+				if (m_CheckFuture.valid())
+					m_CheckFuture.wait();
+			}
+
 			void OnUpdate(Timestep ts) override
 			{
+				if (m_CheckRunning && m_CheckFuture.valid()
+					&& m_CheckFuture.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready)
+				{
+					const bool changed = m_CheckFuture.get();
+					m_CheckRunning = false;
+					if (changed)
+					{
+						const std::string& language = Wui::GetLanguage();
+						if (!language.empty() && language != "en" && language != "en-US")
+						{
+							Wui::ReloadLocalization();
+							WLD_CORE_INFO("[i18n] Language pack changed; hot reload complete (language {0}; generation {1})",
+								language, Wui::LocalizationGeneration());
+						}
+					}
+				}
+
 				m_Elapsed += ts.GetSeconds();
 				if (m_Elapsed < kInterval)
 					return;
@@ -39,16 +63,20 @@ namespace World
 				const std::string& language = Wui::GetLanguage();
 				if (language.empty() || language == "en" || language == "en-US")
 					return;
-				if (!Wui::LocalizationFilesChanged())
-					return;
-				Wui::ReloadLocalization();
-				WLD_CORE_INFO("[i18n] Language pack changed; hot reload complete (language {0}; generation {1})",
-					language, Wui::LocalizationGeneration());
+				if (!m_CheckRunning)
+				{
+					m_CheckRunning = true;
+					m_CheckFuture = std::async(std::launch::async, []() {
+						return Wui::LocalizationFilesChanged();
+					});
+				}
 			}
 
 		private:
-			static constexpr float kInterval = 0.5f;
+			static constexpr float kInterval = 2.0f;
 			float m_Elapsed = kInterval;
+			std::future<bool> m_CheckFuture;
+			bool m_CheckRunning = false;
 		};
 	}
 

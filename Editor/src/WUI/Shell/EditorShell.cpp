@@ -1,5 +1,6 @@
 #include "WUI/Panels/PCGEditorPanel.h"
 #include "EditorShell_Internal.h"
+#include "WUI/Common/EditorAssetCatalog.h"
 #include "World/Asset/AssetCatalog.h"
 
 namespace World
@@ -622,6 +623,7 @@ void EditorShell::RecreateIndependentWindows(){
 
 void EditorShell::RefreshAssetCatalog(const std::string& logicalPath)
 {
+	Editor::AssetCatalog::InvalidateAll();
 	if (logicalPath.empty())
 		return;
 	if (Ref<Scene> scene = m_Editor.GetActiveScene())
@@ -1116,6 +1118,16 @@ void EditorShell::SetViewportState(bool focused, bool hovered, glm::vec2 size, g
 
 void EditorShell::SetViewportRect(const Wui::WuiRect& rect){
 		m_ViewportRect = rect;
+		if (rect.W > 0.0f && rect.H > 0.0f)
+			m_ViewportRenderedThisFrame = true;
+	}
+
+bool EditorShell::IsModelPreviewPanelOpen(const std::string& assetLogical) const{
+		const std::string panelId = std::string(kModelPanelPrefix) + assetLogical;
+		if (!IsDeclaredPanel(panelId) || !IsIndependentPanel(panelId))
+			return false;
+		const char* state = PanelStateLabel(panelId);
+		return std::strcmp(state, "attached") == 0 || std::strcmp(state, "floating") == 0;
 	}
 
 

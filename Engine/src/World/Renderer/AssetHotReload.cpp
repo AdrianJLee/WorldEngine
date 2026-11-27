@@ -8,10 +8,10 @@
 #include "World/Utils/Paths.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
-#include <sstream>
 #include <system_error>
 #include <utility>
 
@@ -39,6 +39,99 @@ namespace World
 			return World::Paths::AssetRoot() / logicalPath;
 		}
 
+		bool StartsWithCaseInsensitive(std::string_view text, std::string_view prefix)
+		{
+			if (text.size() < prefix.size())
+				return false;
+			for (size_t i = 0; i < prefix.size(); ++i)
+			{
+				if (std::tolower(static_cast<unsigned char>(text[i]))
+					!= std::tolower(static_cast<unsigned char>(prefix[i])))
+					return false;
+			}
+			return true;
+		}
+
+		std::filesystem::path ResolveDiskPathForStat(const std::string& logicalPath)
+		{
+			if (logicalPath.empty())
+				return {};
+			if (StartsWithCaseInsensitive(logicalPath, "engine/content/")
+				|| StartsWithCaseInsensitive(logicalPath, "engine\\content\\"))
+			{
+				const std::filesystem::path& engineRoot = World::Paths::EngineContentRoot();
+				if (!engineRoot.empty())
+					return engineRoot / logicalPath.substr(15);
+			}
+			else if (StartsWithCaseInsensitive(logicalPath, "engine/")
+				|| StartsWithCaseInsensitive(logicalPath, "engine\\"))
+			{
+				const std::filesystem::path& engineRoot = World::Paths::EngineContentRoot();
+				if (!engineRoot.empty())
+					return engineRoot / logicalPath.substr(7);
+			}
+			return DiskPathFor(logicalPath);
+		}
+
+		bool ReadDiskFileBytes(const std::filesystem::path& diskPath, std::vector<uint8_t>& out)
+		{
+			if (diskPath.empty())
+				return false;
+			std::ifstream file(diskPath, std::ios::binary | std::ios::ate);
+			if (!file.is_open())
+				return false;
+			const std::streamoff fileSize = file.tellg();
+			if (fileSize < 0)
+				return false;
+			file.seekg(0, std::ios::beg);
+			out.resize(static_cast<std::size_t>(fileSize));
+			if (fileSize > 0)
+			{
+				file.read(reinterpret_cast<char*>(out.data()), fileSize);
+				if (!file && file.gcount() != fileSize)
+				{
+					out.clear();
+					return false;
+				}
+			}
+			return true;
+		}
+
+		bool StatDiskFile(const std::string& logicalPath, std::uintmax_t& outSize,
+			std::filesystem::file_time_type& outMtime)
+		{
+			std::filesystem::path diskPath = ResolveDiskPathForStat(logicalPath);
+			if (diskPath.empty())
+				return false;
+			std::error_code ec;
+			std::filesystem::directory_entry entry(diskPath, ec);
+			if (ec || !entry.is_regular_file(ec) || ec)
+			{
+				const std::filesystem::path& engineRoot = World::Paths::EngineContentRoot();
+				if (!engineRoot.empty() && !StartsWithCaseInsensitive(logicalPath, "engine/")
+					&& !StartsWithCaseInsensitive(logicalPath, "engine\\"))
+				{
+					diskPath = engineRoot / logicalPath;
+					entry.assign(diskPath, ec);
+					if (ec || !entry.is_regular_file(ec) || ec)
+						return false;
+				}
+				else
+				{
+					return false;
+				}
+			}
+			const std::uintmax_t size = entry.file_size(ec);
+			if (ec)
+				return false;
+			const std::filesystem::file_time_type mtime = entry.last_write_time(ec);
+			if (ec)
+				return false;
+			outSize = size;
+			outMtime = mtime;
+			return true;
+		}
+
 		constexpr int kMaxMaterialParentDepth = 8;
 
 		AssetFingerprint FingerprintAssetInternal(const std::string& logicalPath, std::string* error, int depth);
@@ -63,6 +156,23 @@ namespace World
 			return false;
 		}
 
+		const std::filesystem::path primaryDisk = ResolveDiskPathForStat(logicalPath);
+		if (ReadDiskFileBytes(primaryDisk, out))
+		{
+			if (error) error->clear();
+			return true;
+		}
+		if (!StartsWithCaseInsensitive(logicalPath, "engine/")
+			&& !StartsWithCaseInsensitive(logicalPath, "engine\\"))
+		{
+			const std::filesystem::path& engineRoot = World::Paths::EngineContentRoot();
+			if (!engineRoot.empty() && ReadDiskFileBytes(engineRoot / logicalPath, out))
+			{
+				if (error) error->clear();
+				return true;
+			}
+		}
+
 		if (Application::HasInstance())
 		{
 			std::error_code vfsError;
@@ -75,18 +185,8 @@ namespace World
 			}
 		}
 
-		std::ifstream file(DiskPathFor(logicalPath), std::ios::binary);
-		if (!file.is_open())
-		{
-			if (error) *error = "asset not found: " + logicalPath;
-			return false;
-		}
-		std::stringstream buffer;
-		buffer << file.rdbuf();
-		const std::string text = buffer.str();
-		out.assign(text.begin(), text.end());
-		if (error) error->clear();
-		return true;
+		if (error) *error = "asset not found: " + logicalPath;
+		return false;
 	}
 
 	namespace
@@ -160,7 +260,8 @@ namespace World
 		return FingerprintAssetInternal(logicalPath, error, 0);
 	}
 
-	AssetFileWatch::AssetFileWatch(double debounceSeconds)
+	AssetFileWatch::AssetFileWatch(double debounceSeconds, bool metadataFastPath)
+		: m_MetadataFastPath(metadataFastPath)
 	{
 		if (std::isfinite(debounceSeconds) && debounceSeconds > 0.0)
 			m_DebounceSeconds = debounceSeconds;
@@ -173,6 +274,8 @@ namespace World
 		Entry entry;
 		entry.Stable = FingerprintAsset(logicalPath);
 		entry.Pending = entry.Stable;
+		if (m_MetadataFastPath)
+			entry.HasDiskStamp = StatDiskFile(logicalPath, entry.DiskSize, entry.DiskMtime);
 		m_Entries[logicalPath] = std::move(entry);
 	}
 
@@ -209,7 +312,26 @@ namespace World
 
 		for (auto& [path, entry] : m_Entries)
 		{
+			std::uintmax_t diskSize = 0;
+			std::filesystem::file_time_type diskMtime {};
+			const bool haveDiskStamp = m_MetadataFastPath && StatDiskFile(path, diskSize, diskMtime);
+			if (m_MetadataFastPath && !entry.HasPending && entry.Stable.Exists && entry.Stable.FromContent
+				&& entry.HasDiskStamp && haveDiskStamp
+				&& diskSize == entry.DiskSize && diskMtime == entry.DiskMtime)
+			{
+				continue;
+			}
 			const AssetFingerprint current = FingerprintAsset(path);
+			if (haveDiskStamp)
+			{
+				entry.DiskSize = diskSize;
+				entry.DiskMtime = diskMtime;
+				entry.HasDiskStamp = true;
+			}
+			else
+			{
+				entry.HasDiskStamp = false;
+			}
 			if (current.Exists == entry.Stable.Exists && current.Value == entry.Stable.Value)
 			{
 				entry.HasPending = false;

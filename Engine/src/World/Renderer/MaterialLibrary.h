@@ -6,6 +6,7 @@
 #include "World/Core/StringPool.h"
 
 #include <cstddef>
+#include <future>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -59,6 +60,7 @@ namespace World
 		bool IsFileNewer(const Material& material) const;
 
 		void PollAssetChanges(double deltaSeconds, AssetHotReloadReport& report);
+		void PollAssetChangesAsync(double deltaSeconds, AssetHotReloadReport& report);
 
 		std::size_t InvalidateTextureDependents(const std::string& texturePath);
 
@@ -70,7 +72,23 @@ namespace World
 
 	private:
 		MaterialLibrary() = default;
-		~MaterialLibrary() = default;
+		~MaterialLibrary();
+
+		struct AsyncWatchPollResult
+		{
+			AssetFileWatch MaterialWatch;
+			AssetFileWatch TextureWatch;
+			AssetFileWatch ShaderWatch;
+			std::vector<std::string> ChangedMaterials;
+			std::vector<std::string> ChangedTextures;
+			std::vector<std::string> ChangedShaders;
+		};
+
+		void EnsureWatchTargets(bool forceRebuild = false);
+		void ApplyPollResults(const std::vector<std::string>& changedMaterials,
+			const std::vector<std::string>& changedTextures,
+			const std::vector<std::string>& changedShaders,
+			AssetHotReloadReport& report);
 
 		static constexpr std::size_t kMaxParentDepth = 8;
 
@@ -90,8 +108,27 @@ namespace World
 		static constexpr double kMaterialDebounceSeconds = AssetFileWatch::kDefaultDebounceSeconds;
 		static constexpr double kTextureDebounceSeconds = 0.5;
 		AssetFileWatch m_MaterialWatch { kMaterialDebounceSeconds };
-		AssetFileWatch m_TextureWatch { kTextureDebounceSeconds };
+		AssetFileWatch m_TextureWatch { kTextureDebounceSeconds, true };
 		AssetFileWatch m_ShaderWatch { kMaterialDebounceSeconds };
 		std::unordered_set<std::string> m_CookedSurfaceAttempted;
+		std::unordered_map<std::string, std::vector<std::string>> m_ShaderDepCache;
+		std::unordered_map<std::string, std::string> m_CachedShaderMaterialDir;
+		std::unordered_multimap<std::string, std::string> m_CachedShaderDependencyRoot;
+		std::vector<std::string> m_CachedWantedMaterials;
+		std::vector<std::string> m_CachedWantedTextures;
+		std::vector<std::string> m_CachedWantedShaders;
+		uint64_t m_LastWatchSignature = 0;
+		bool m_HasWatchState = false;
+		uint64_t m_LastSyncWatchSignature = 0;
+		bool m_HasSyncWatchState = false;
+		uint64_t m_LastAsyncWatchSignature = 0;
+		bool m_HasAsyncWatchState = false;
+
+		AssetFileWatch m_AsyncMaterialWatch { kMaterialDebounceSeconds };
+		AssetFileWatch m_AsyncTextureWatch { kTextureDebounceSeconds, true };
+		AssetFileWatch m_AsyncShaderWatch { kMaterialDebounceSeconds };
+		std::future<AsyncWatchPollResult> m_AsyncPollFuture;
+		bool m_AsyncPollRunning = false;
+		double m_AsyncPollAccum = 0.0;
 	};
 }

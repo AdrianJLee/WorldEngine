@@ -8,6 +8,8 @@
 #include "World/RHI/OpenGL/OpenGLRenderPass.h"
 #include "World/RHI/OpenGL/OpenGLTexture.h"
 
+#include <GLFW/glfw3.h>
+
 #include <algorithm>
 
 namespace World::Rhi::OpenGL
@@ -113,72 +115,89 @@ namespace World::Rhi::OpenGL
 			}
 		}
 
-		void BlitResolveTexture(const OpenGLTexture& src, const OpenGLTexture& dst,
-			uint32_t srcMip, uint32_t dstMip)
-		{
-			if (src.GetDesc().Samples != SampleCount::Count1 &&
-				dst.GetDesc().Samples == SampleCount::Count1 &&
-				(src.GetDesc().Format != dst.GetDesc().Format ||
-					src.GetDesc().Extent.Width != dst.GetDesc().Extent.Width ||
-					src.GetDesc().Extent.Height != dst.GetDesc().Extent.Height))
-				WLD_CORE_WARN("[gl-resolve] MSAA resolve needs identical format and extent on both sides "
-					"(src '{0}' {1} {2}x{3} samples={4} -> dst '{5}' {6} {7}x{8} samples={9})",
-					src.GetDesc().DebugName, static_cast<int>(src.GetDesc().Format),
-					src.GetDesc().Extent.Width, src.GetDesc().Extent.Height,
-					static_cast<uint32_t>(src.GetDesc().Samples),
-					dst.GetDesc().DebugName, static_cast<int>(dst.GetDesc().Format),
-					dst.GetDesc().Extent.Width, dst.GetDesc().Extent.Height,
-					static_cast<uint32_t>(dst.GetDesc().Samples));
+	}
 
-			GLuint readFbo = 0;
-			GLuint drawFbo = 0;
-			glCreateFramebuffers(1, &readFbo);
-			glCreateFramebuffers(1, &drawFbo);
-			glNamedFramebufferTexture(readFbo, GL_COLOR_ATTACHMENT0, src.GetID(), srcMip);
-			glNamedFramebufferTexture(drawFbo, GL_COLOR_ATTACHMENT0, dst.GetID(), dstMip);
-			const auto extent = dst.GetDesc().Extent;
-			glBlitNamedFramebuffer(readFbo, drawFbo, 0, 0,
-				static_cast<GLint>(std::max(1u, src.GetDesc().Extent.Width >> srcMip)),
-				static_cast<GLint>(std::max(1u, src.GetDesc().Extent.Height >> srcMip)),
-				0, 0, static_cast<GLint>(std::max(1u, extent.Width >> dstMip)),
-				static_cast<GLint>(std::max(1u, extent.Height >> dstMip)),
-				GL_COLOR_BUFFER_BIT, GL_NEAREST);
-			glDeleteFramebuffers(1, &readFbo);
-			glDeleteFramebuffers(1, &drawFbo);
+	OpenGLCommandBuffer::~OpenGLCommandBuffer()
+	{
+		if (glfwGetCurrentContext() == m_ResolveFboContext)
+		{
+			if (m_ResolveReadFbo)
+				glDeleteFramebuffers(1, &m_ResolveReadFbo);
+			if (m_ResolveDrawFbo)
+				glDeleteFramebuffers(1, &m_ResolveDrawFbo);
 		}
+		m_ResolveReadFbo = 0;
+		m_ResolveDrawFbo = 0;
+		m_ResolveFboContext = nullptr;
+	}
 
-		void ResolvePassAttachments(const RenderPass& pass, const Framebuffer& framebuffer)
+	void OpenGLCommandBuffer::BlitResolveTexture(const OpenGLTexture& src, const OpenGLTexture& dst,
+		uint32_t srcMip, uint32_t dstMip)
+	{
+		if (src.GetDesc().Samples != SampleCount::Count1 &&
+			dst.GetDesc().Samples == SampleCount::Count1 &&
+			(src.GetDesc().Format != dst.GetDesc().Format ||
+				src.GetDesc().Extent.Width != dst.GetDesc().Extent.Width ||
+				src.GetDesc().Extent.Height != dst.GetDesc().Extent.Height))
+			WLD_CORE_WARN("[gl-resolve] MSAA resolve needs identical format and extent on both sides "
+				"(src '{0}' {1} {2}x{3} samples={4} -> dst '{5}' {6} {7}x{8} samples={9})",
+				src.GetDesc().DebugName, static_cast<int>(src.GetDesc().Format),
+				src.GetDesc().Extent.Width, src.GetDesc().Extent.Height,
+				static_cast<uint32_t>(src.GetDesc().Samples),
+				dst.GetDesc().DebugName, static_cast<int>(dst.GetDesc().Format),
+				dst.GetDesc().Extent.Width, dst.GetDesc().Extent.Height,
+				static_cast<uint32_t>(dst.GetDesc().Samples));
+
+		void* ctx = glfwGetCurrentContext();
+		if (m_ResolveFboContext != ctx
+			|| !m_ResolveReadFbo || !m_ResolveDrawFbo
+			|| !glIsFramebuffer(m_ResolveReadFbo) || !glIsFramebuffer(m_ResolveDrawFbo))
 		{
-			const RenderPassDesc& passDesc = pass.GetDesc();
-			const std::vector<Handle<Texture>>& attachments = framebuffer.GetDesc().Attachments;
-			for (const SubpassDesc& subpass : passDesc.Subpasses)
+			glCreateFramebuffers(1, &m_ResolveReadFbo);
+			glCreateFramebuffers(1, &m_ResolveDrawFbo);
+			m_ResolveFboContext = ctx;
+		}
+		glNamedFramebufferTexture(m_ResolveReadFbo, GL_COLOR_ATTACHMENT0, src.GetID(), srcMip);
+		glNamedFramebufferTexture(m_ResolveDrawFbo, GL_COLOR_ATTACHMENT0, dst.GetID(), dstMip);
+		const auto extent = dst.GetDesc().Extent;
+		glBlitNamedFramebuffer(m_ResolveReadFbo, m_ResolveDrawFbo, 0, 0,
+			static_cast<GLint>(std::max(1u, src.GetDesc().Extent.Width >> srcMip)),
+			static_cast<GLint>(std::max(1u, src.GetDesc().Extent.Height >> srcMip)),
+			0, 0, static_cast<GLint>(std::max(1u, extent.Width >> dstMip)),
+			static_cast<GLint>(std::max(1u, extent.Height >> dstMip)),
+			GL_COLOR_BUFFER_BIT, GL_NEAREST);
+	}
+
+	void OpenGLCommandBuffer::ResolvePassAttachments(const RenderPass& pass, const Framebuffer& framebuffer)
+	{
+		const RenderPassDesc& passDesc = pass.GetDesc();
+		const std::vector<Handle<Texture>>& attachments = framebuffer.GetDesc().Attachments;
+		for (const SubpassDesc& subpass : passDesc.Subpasses)
+		{
+			const size_t count = std::min(subpass.ResolveAttachments.size(),
+				subpass.ColorAttachments.size());
+			for (size_t k = 0; k < count; ++k)
 			{
-				const size_t count = std::min(subpass.ResolveAttachments.size(),
-					subpass.ColorAttachments.size());
-				for (size_t k = 0; k < count; ++k)
-				{
-					const uint32_t resolveIndex = subpass.ResolveAttachments[k];
-					const uint32_t colorIndex = subpass.ColorAttachments[k].Index;
-					if (resolveIndex == UINT32_MAX ||
-						resolveIndex >= attachments.size() || colorIndex >= attachments.size())
-						continue;
-					const auto src = std::dynamic_pointer_cast<OpenGLTexture>(attachments[colorIndex]);
-					const auto dst = std::dynamic_pointer_cast<OpenGLTexture>(attachments[resolveIndex]);
-					if (!src || !dst || src.get() == dst.get())
-						continue;
-					if (src->GetDesc().Samples == SampleCount::Count1 ||
-						dst->GetDesc().Samples != SampleCount::Count1)
-						WLD_CORE_WARN("[gl-resolve] pass '{0}' color#{1}->resolve#{2}: expected a multisampled color "
-							"attachment resolved into a single-sampled target (samples {3} -> {4})",
-							passDesc.DebugName, colorIndex, resolveIndex,
-							static_cast<uint32_t>(src->GetDesc().Samples),
-							static_cast<uint32_t>(dst->GetDesc().Samples));
-					BlitResolveTexture(*src, *dst, 0, 0);
-				}
+				const uint32_t resolveIndex = subpass.ResolveAttachments[k];
+				const uint32_t colorIndex = subpass.ColorAttachments[k].Index;
+				if (resolveIndex == UINT32_MAX ||
+					resolveIndex >= attachments.size() || colorIndex >= attachments.size())
+					continue;
+				const auto src = std::dynamic_pointer_cast<OpenGLTexture>(attachments[colorIndex]);
+				const auto dst = std::dynamic_pointer_cast<OpenGLTexture>(attachments[resolveIndex]);
+				if (!src || !dst || src.get() == dst.get())
+					continue;
+				if (src->GetDesc().Samples == SampleCount::Count1 ||
+					dst->GetDesc().Samples != SampleCount::Count1)
+					WLD_CORE_WARN("[gl-resolve] pass '{0}' color#{1}->resolve#{2}: expected a multisampled color "
+						"attachment resolved into a single-sampled target (samples {3} -> {4})",
+						passDesc.DebugName, colorIndex, resolveIndex,
+						static_cast<uint32_t>(src->GetDesc().Samples),
+						static_cast<uint32_t>(dst->GetDesc().Samples));
+				BlitResolveTexture(*src, *dst, 0, 0);
 			}
 		}
 	}
-
 	GLCommand& OpenGLCommandBuffer::Push(GLCommandKind kind)
 	{
 		GLCommand& command = m_Commands.emplace_back();

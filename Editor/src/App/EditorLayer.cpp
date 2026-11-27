@@ -41,25 +41,7 @@ void LayerTimingFlush(){
 
 
 bool IsModelPreviewPanelOpen(const EditorShell& shell, const std::string& assetLogical){
-			const std::string panelId = "model:" + assetLogical;
-			std::string parseError;
-			const std::optional<Wui::JsonValue> state =
-				Wui::JsonValue::Parse(shell.AiDescribeState(), &parseError);
-			if (!state)
-				return false;
-			const Wui::JsonValue* attach = state->Find("attach");
-			if (attach == nullptr || attach->type != Wui::JsonValue::Type::Array)
-				return false;
-			for (const Wui::JsonValue& entry : attach->Array)
-			{
-				const Wui::JsonValue* panel = entry.Find("panel");
-				if (panel == nullptr || panel->AsString() != panelId)
-					continue;
-				const Wui::JsonValue* stateField = entry.Find("state");
-				const std::string value = stateField ? stateField->AsString() : std::string();
-				return value == "attached" || value == "floating";
-			}
-			return false;
+			return shell.IsModelPreviewPanelOpen(assetLogical);
 		}
 
 
@@ -233,6 +215,8 @@ EditorLayer::EditorLayer(bool projectExplicit, bool launcherMode) : Layer("Edito
 		{
 			return IsModelPreviewPanelOpen(m_Shell, assetLogical);
 		});
+		m_SceneWatch.SetMetadataFastPath(true);
+		m_PrefabWatch.SetMetadataFastPath(true);
 	}
 
 

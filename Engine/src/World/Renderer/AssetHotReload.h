@@ -3,6 +3,7 @@
 #include "World/Core/Export.h"
 
 #include <cstdint>
+#include <filesystem>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -28,7 +29,10 @@ namespace World
 		static constexpr double kDefaultDebounceSeconds = 0.15;
 
 		AssetFileWatch() = default;
-		explicit AssetFileWatch(double debounceSeconds);
+		explicit AssetFileWatch(double debounceSeconds, bool metadataFastPath = false);
+
+		void SetMetadataFastPath(bool enabled) { m_MetadataFastPath = enabled; }
+		bool MetadataFastPath() const { return m_MetadataFastPath; }
 
 		void Watch(const std::string& logicalPath);
 		void Unwatch(const std::string& logicalPath);
@@ -48,10 +52,14 @@ namespace World
 			AssetFingerprint Pending;
 			double Elapsed = 0.0;
 			bool HasPending = false;
+			std::uintmax_t DiskSize = 0;
+			std::filesystem::file_time_type DiskMtime {};
+			bool HasDiskStamp = false;
 		};
 
 		std::unordered_map<std::string, Entry> m_Entries;
 		double m_DebounceSeconds = kDefaultDebounceSeconds;
+		bool m_MetadataFastPath = false;
 	};
 
 	struct WLD_API AssetReloadFailure

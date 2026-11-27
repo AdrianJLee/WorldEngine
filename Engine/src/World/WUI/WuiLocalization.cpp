@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cctype>
 #include <fstream>
+#include <mutex>
 #include <sstream>
 #include <unordered_map>
 #include <unordered_set>
@@ -64,6 +65,12 @@ namespace World::Wui
 			size_t LanguageListLayerCount = 0;
 			std::vector<std::string> LanguageList;
 		};
+
+		std::mutex& StampMutex()
+		{
+			static std::mutex mutex;
+			return mutex;
+		}
 
 		constexpr const char* kCatalogFileName = "catalog.json";
 		constexpr const char* kCatalogFormat = "wld-localization-catalog/1";
@@ -430,7 +437,11 @@ namespace World::Wui
 					state.Sources[key] = layerSources[key];
 				}
 			}
-			state.Stamp = CurrentStamp(state);
+			auto stamp = CurrentStamp(state);
+			{
+				std::lock_guard<std::mutex> lock(StampMutex());
+				state.Stamp = std::move(stamp);
+			}
 			state.Missing.clear();
 			++state.Generation;
 			WLD_CORE_INFO("Localization directories loaded: {0} layers/{1} entries (language {2}; duplicates {3}; input files {4})",
@@ -454,6 +465,7 @@ namespace World::Wui
 
 		void InvalidateCatalog(LocalizationState& state)
 		{
+			std::lock_guard<std::mutex> lock(StampMutex());
 			state.Loaded = false;
 			state.Catalog.clear();
 			state.Sources.clear();
@@ -756,7 +768,10 @@ namespace World::Wui
 		LocalizationState& state = State();
 		if (state.Language == code)
 			return;
-		state.Language = code;
+		{
+			std::lock_guard<std::mutex> lock(StampMutex());
+			state.Language = code;
+		}
 		InvalidateCatalog(state);
 		EnsureCatalogLoaded(state);
 	}
@@ -781,7 +796,10 @@ namespace World::Wui
 		layer.Directory = directory;
 		layer.Priority = priority;
 		layer.Order = state.NextLayerOrder++;
-		state.Layers.push_back(std::move(layer));
+		{
+			std::lock_guard<std::mutex> lock(StampMutex());
+			state.Layers.push_back(std::move(layer));
+		}
 		InvalidateCatalog(state);
 		WLD_CORE_INFO("Localization layer registered: {0} -> {1} (priority {2})", std::string(name), directory.string(), priority);
 	}
@@ -789,7 +807,10 @@ namespace World::Wui
 	void ClearLocalizationLayers()
 	{
 		LocalizationState& state = State();
-		state.Layers.clear();
+		{
+			std::lock_guard<std::mutex> lock(StampMutex());
+			state.Layers.clear();
+		}
 		state.NextLayerOrder = 0;
 		InvalidateCatalog(state);
 	}
@@ -869,12 +890,17 @@ namespace World::Wui
 
 	bool LocalizationFilesChanged()
 	{
-		LocalizationState& state = State();
-		if (!state.Loaded)
-			return false;
-		if (IsInlineDefaultLanguage(state.Language))
-			return false;
-		return CurrentStamp(state) != state.Stamp;
+		LocalizationState snapshot;
+		{
+			std::lock_guard<std::mutex> lock(StampMutex());
+			const LocalizationState& state = State();
+			if (!state.Loaded || IsInlineDefaultLanguage(state.Language))
+				return false;
+			snapshot.Language = state.Language;
+			snapshot.Layers = state.Layers;
+			snapshot.Stamp = state.Stamp;
+		}
+		return CurrentStamp(snapshot) != snapshot.Stamp;
 	}
 
 	std::string TrFormat(std::string_view key, std::string_view fallback,

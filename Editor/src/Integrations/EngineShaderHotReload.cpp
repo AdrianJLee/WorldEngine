@@ -61,19 +61,30 @@ namespace World::Editor
 
 	void EngineShaderHotReload::Shutdown()
 	{
+		if (m_ScanFuture.valid())
+			m_ScanFuture.wait();
+		m_ScanRunning = false;
 		m_Stable.clear();
 		m_Pending.clear();
+		m_FileCache.clear();
 		m_PendingElapsed = 0.0;
+		m_ScanElapsed = kScanIntervalSeconds;
 		m_HasBaseline = false;
 		m_HasPending = false;
 	}
 
-	void EngineShaderHotReload::Scan(std::unordered_map<std::string, uint64_t>& out) const
+	EngineShaderHotReload::~EngineShaderHotReload()
 	{
-		out.clear();
+		Shutdown();
+	}
+
+	EngineShaderHotReload::AsyncScanResult EngineShaderHotReload::ScanRoot(const std::filesystem::path& root,
+		const std::unordered_map<std::string, FileStampCache>& priorCache)
+	{
+		AsyncScanResult result;
 		std::error_code error;
 		std::filesystem::recursive_directory_iterator iterator(
-			m_Root, std::filesystem::directory_options::skip_permission_denied, error);
+			root, std::filesystem::directory_options::skip_permission_denied, error);
 		const std::filesystem::recursive_directory_iterator end;
 		while (!error && iterator != end)
 		{
@@ -81,18 +92,48 @@ namespace World::Editor
 			std::error_code entryError;
 			if (entry.is_regular_file(entryError) && entry.path().extension() == ".slang")
 			{
+				const std::filesystem::path relative =
+					std::filesystem::relative(entry.path(), root, entryError);
+				const std::string key = entryError ? entry.path().filename().string()
+					: relative.generic_string();
+
+				std::error_code stampError;
+				const std::uintmax_t size = entry.file_size(stampError);
+				const std::filesystem::file_time_type mtime =
+					stampError ? std::filesystem::file_time_type {} : entry.last_write_time(stampError);
+
 				uint64_t hash = 0;
-				if (HashFile(entry.path(), hash))
+				bool haveHash = false;
+				if (!stampError)
 				{
-					const std::filesystem::path relative =
-						std::filesystem::relative(entry.path(), m_Root, entryError);
-					const std::string key = entryError ? entry.path().filename().string()
-						: relative.generic_string();
-					out[key] = hash;
+					const auto cached = priorCache.find(key);
+					if (cached != priorCache.end()
+						&& cached->second.Size == size && cached->second.Mtime == mtime)
+					{
+						hash = cached->second.Hash;
+						haveHash = true;
+					}
+				}
+				if (!haveHash)
+					haveHash = HashFile(entry.path(), hash);
+
+				if (haveHash)
+				{
+					result.Map[key] = hash;
+					if (!stampError)
+						result.Cache.emplace(key, FileStampCache { size, mtime, hash });
 				}
 			}
 			iterator.increment(error);
 		}
+		return result;
+	}
+
+	void EngineShaderHotReload::Scan(std::unordered_map<std::string, uint64_t>& out) const
+	{
+		AsyncScanResult result = ScanRoot(m_Root, m_FileCache);
+		out = std::move(result.Map);
+		m_FileCache.swap(result.Cache);
 	}
 
 	void EngineShaderHotReload::ReportChanges(const std::unordered_map<std::string, uint64_t>& before,
@@ -125,11 +166,11 @@ namespace World::Editor
 				return false;
 		}
 
-		std::unordered_map<std::string, uint64_t> current;
-		Scan(current);
-
+		const double clampedDelta = std::max(0.0, deltaSeconds);
 		if (!m_HasBaseline)
 		{
+			std::unordered_map<std::string, uint64_t> current;
+			Scan(current);
 			m_Stable = std::move(current);
 			m_Pending.clear();
 			m_PendingElapsed = 0.0;
@@ -137,6 +178,37 @@ namespace World::Editor
 			m_HasPending = false;
 			WLD_CORE_INFO("[shader-hot-reload] engine shader watch baseline: {0} file(s) under {1}",
 				m_Stable.size(), m_Root.string());
+			return false;
+		}
+
+		bool haveCompletedScan = false;
+		std::unordered_map<std::string, uint64_t> current;
+		if (m_ScanRunning && m_ScanFuture.valid()
+			&& m_ScanFuture.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready)
+		{
+			AsyncScanResult res = m_ScanFuture.get();
+			m_ScanRunning = false;
+			current = std::move(res.Map);
+			m_FileCache.swap(res.Cache);
+			haveCompletedScan = true;
+		}
+
+		if (!haveCompletedScan)
+		{
+			m_ScanElapsed += clampedDelta;
+			if (!m_ScanRunning && m_ScanElapsed >= kScanIntervalSeconds)
+			{
+				m_ScanElapsed = 0.0;
+				const std::filesystem::path root = m_Root;
+				auto cacheCopy = m_FileCache;
+				m_ScanRunning = true;
+				m_ScanFuture = std::async(std::launch::async,
+					[root, cacheCopy = std::move(cacheCopy)]() {
+						return ScanRoot(root, cacheCopy);
+					});
+			}
+			if (m_HasPending)
+				m_PendingElapsed += clampedDelta;
 			return false;
 		}
 

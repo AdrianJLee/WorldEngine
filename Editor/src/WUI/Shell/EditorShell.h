@@ -86,6 +86,9 @@ namespace World
 		// Rebuilds all visible floating windows after RHI backend switch.
 		void RecreateIndependentWindows();
 		Wui::WuiRect ViewportRect() const { return m_ViewportRect; }
+		bool HasUiRenderedOnce() const { return m_UiRenderedOnce; }
+		bool IsViewportRendered() const { return m_ViewportRenderedLastFrame; }
+		bool IsModelPreviewPanelOpen(const std::string& assetLogical) const;
 
 		// ---- PanelHost ----
 		Ref<Scene> GetActiveScene() override;
@@ -501,6 +504,9 @@ namespace World
 		uint32_t m_ThemeGeneration = 0;
 		std::unordered_map<std::string, std::unique_ptr<EditorPanel>> m_PanelRegistry;
 		Wui::WuiRect m_ViewportRect;
+		bool m_ViewportRenderedThisFrame = false;
+		bool m_ViewportRenderedLastFrame = false;
+		bool m_UiRenderedOnce = false;
 		std::unique_ptr<PluginEditorHost> m_PluginEditorHost;
 		Wui::WuiRect m_CurrentPluginPanelRect { 0, 0, 0, 0 };
 

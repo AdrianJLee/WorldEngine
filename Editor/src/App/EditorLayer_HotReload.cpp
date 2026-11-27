@@ -540,7 +540,7 @@ void EditorLayer::PollAssetHotReload(float deltaSeconds){
 		m_HotReloadHost.Pump(true);
 
 		AssetHotReloadReport report;
-		MaterialLibrary::Get().PollAssetChanges(static_cast<double>(deltaSeconds), report);
+		MaterialLibrary::Get().PollAssetChangesAsync(static_cast<double>(deltaSeconds), report);
 		for (const std::string& path : report.ReloadedMaterials)
 			WLD_CORE_INFO("[asset-hot-reload] reloaded material '{0}'", path);
 		for (const std::string& path : report.SkippedDirtyMaterials)
@@ -549,14 +549,20 @@ void EditorLayer::PollAssetHotReload(float deltaSeconds){
 			WLD_CORE_WARN("[asset-hot-reload] material reload failed '{0}': {1}", failure.Path, failure.Error);
 		for (const std::string& path : report.InvalidatedTextures)
 			WLD_CORE_INFO("[asset-hot-reload] texture invalidated '{0}'", path);
-
 		for (const std::string& path : report.ChangedShaders)
 			m_HotReloadHost.EnqueueShader(path);
 
-
-		PollPrefabHotReload(static_cast<double>(deltaSeconds));
-
+		constexpr double kAssetHotReloadPollIntervalSeconds = 0.5;
+		m_AssetHotReloadAccum += std::max(0.0, static_cast<double>(deltaSeconds));
 		const std::string logical = CurrentDocumentLogicalPath();
+		const bool sceneChangedPath = !logical.empty() && m_WatchedSceneLogicalPath != logical;
+		if (!sceneChangedPath && m_AssetHotReloadAccum < kAssetHotReloadPollIntervalSeconds)
+			return;
+		const double pollDelta = m_AssetHotReloadAccum;
+		m_AssetHotReloadAccum = 0.0;
+
+		PollPrefabHotReload(static_cast<float>(pollDelta));
+
 		if (logical.empty())
 		{
 			m_SceneWatch.Clear();
@@ -572,7 +578,7 @@ void EditorLayer::PollAssetHotReload(float deltaSeconds){
 			m_ExternalSceneChanged = false;
 			return;
 		}
-		for (const std::string& changed : m_SceneWatch.Poll(static_cast<double>(deltaSeconds)))
+		for (const std::string& changed : m_SceneWatch.Poll(pollDelta))
 		{
 			if (!m_ExternalSceneChanged)
 				WLD_CORE_INFO("[asset-hot-reload] scene changed '{0}' -> reopen prompt (document kept)", changed);
@@ -775,6 +781,7 @@ void EditorLayer::SetSceneState(SceneState state){
 
 void EditorLayer::UpdateSceneContext(Ref<Scene> scene){
 		m_HasRenderedScene = false;
+		m_HasValidSceneImage = false;
 		m_ActiveScene = scene;
 		if (m_ActiveScene && m_ViewportSize.x > 0.0f && m_ViewportSize.y > 0.0f)
 		{

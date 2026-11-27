@@ -523,6 +523,7 @@ void EditorLayer::OnDetach(){
 			m_CookingThread.join();
 		m_ShowCookingProgress = false;
 		m_HasRenderedScene = false;
+		m_HasValidSceneImage = false;
 		m_ProjectBuildRunner.Shutdown();
 		m_PluginBuildPending = false;
 		m_PluginBuildPluginId.clear();
@@ -547,6 +548,7 @@ void EditorLayer::OnDetach(){
 			m_PreviewRenderer.reset();
 		}
 		m_Shell.ReleaseIndependentWindows();
+		MaterialLibrary::Shutdown();
 		ExportOperationLog();
 	}
 
@@ -674,6 +676,7 @@ void EditorLayer::OnUpdate(Timestep ts){
 					const glm::vec2 physical = PhysicalViewportSize(size);
 					if (m_SceneRenderer)
 						m_SceneRenderer->GetTargetFramebuffer()->Resize((uint32_t)physical.x, (uint32_t)physical.y);
+					m_HasValidSceneImage = false;
 					if (m_ActiveScene)
 						m_ActiveScene->OnViewportResize((uint32_t)physical.x, (uint32_t)physical.y);
 				}
@@ -681,13 +684,19 @@ void EditorLayer::OnUpdate(Timestep ts){
 		}
 		const bool assetHotReloadEnabled =
 			m_ActiveScene != nullptr && m_SceneRenderer != nullptr && AssetHotReloadEnabled();
-		m_HotReloadHost.Poll(assetHotReloadEnabled, ts.GetSeconds());
+		{
+			WLD_TRACE_SCOPE("HotReloadHost.Poll");
+			m_HotReloadHost.Poll(assetHotReloadEnabled, ts.GetSeconds());
+		}
 		PollCppModuleBuild();
 		PollPluginBuild();
 		if (!m_ActiveScene || !m_SceneRenderer)
 			return;
 		PollScriptHotReload(ts.GetSeconds());
-		PollAssetHotReload(ts.GetSeconds());
+		{
+			WLD_TRACE_SCOPE("PollAssetHotReload");
+			PollAssetHotReload(ts.GetSeconds());
+		}
 		if (const char* autoPlayFrames = std::getenv("WLD_AUTOPLAY"))
 		{
 			static int devFrame = 0;
@@ -837,6 +846,21 @@ void EditorLayer::OnUpdate(Timestep ts){
 		m_RendererOptions.ShowNavAreaCosts = NavMeshPanel::ShowAreaCosts;
 		m_RendererOptions.FillNavPolygons = NavMeshPanel::FillPolygons;
 
+		static const bool hasAutomatedSceneCaptureOrPick =
+			std::getenv("WLD_HEADLESS") != nullptr
+			|| std::getenv("WLD_CAPTURE_PATH") != nullptr
+			|| std::getenv("WLD_CAPTURE_PREVIEW") != nullptr
+			|| std::getenv("WLD_PICK_AT") != nullptr
+			|| std::getenv("WLD_PICK_SELFTEST") != nullptr
+			|| std::getenv("WLD_SCREEN_CAPTURE_DIR") != nullptr;
+		const bool skipHiddenViewportRender =
+			m_SceneState == SceneState::Edit
+			&& m_HasValidSceneImage
+			&& m_Shell.HasUiRenderedOnce()
+			&& !m_Shell.IsViewportRendered()
+			&& !hasAutomatedSceneCaptureOrPick;
+		if (!skipHiddenViewportRender)
+		{
 		m_SceneRenderer->BeginScene(m_ActiveScene.get(), m_RendererOptions);
 		m_SceneRenderer->SetDeltaSeconds(m_LastDeltaSeconds);
 		const Entity outlineEntity = (m_SceneState != SceneState::Play) ? selectedEntity : Entity {};
@@ -845,6 +869,8 @@ void EditorLayer::OnUpdate(Timestep ts){
 		if (m_CameraPreviewEnabled && m_SceneState != SceneState::Play)
 			RenderCameraPreview();
 		m_HasRenderedScene = true;
+		m_HasValidSceneImage = true;
+		}
 		CaptureFrameIfRequested();
 		RunPickCheck();
 		if (const char* selectEnv = std::getenv("WLD_SELECT_HANDLE"))

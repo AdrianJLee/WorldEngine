@@ -28,7 +28,9 @@ namespace
 #include "World/Asset/WAnimationClipIO.h"
 #include "World/Animation/AnimGraphSystem.h"
 #include "World/Animation/SkeletonRetargeter.h"
+#include "World/Core/Application.h"
 #include "World/Core/KeyCodes.h"
+#include "World/Profiling/ProfilingMacros.h"
 #include "World/Utils/Paths.h"
 #include "World/Physics/PhysicsSettings.h"
 #include "World/WUI/WuiLocalization.h"
@@ -121,6 +123,69 @@ namespace World
 				stem += (std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_') ? c : '_';
 			return stem.empty() ? "model" : stem;
 		}
+
+		std::filesystem::path ResolveModelSourceDiskPath(const std::string& logicalPath)
+		{
+			if (logicalPath.empty())
+				return {};
+			if (logicalPath.rfind("engine/content/", 0) == 0 || logicalPath.rfind("Engine/content/", 0) == 0)
+			{
+				const std::filesystem::path& engRoot = Paths::EngineContentRoot();
+				if (!engRoot.empty())
+					return engRoot / logicalPath.substr(15);
+			}
+			if (logicalPath.rfind("engine/", 0) == 0 || logicalPath.rfind("Engine/", 0) == 0)
+			{
+				const std::filesystem::path& engRoot = Paths::EngineContentRoot();
+				if (!engRoot.empty())
+					return engRoot / logicalPath.substr(7);
+			}
+			const std::filesystem::path assetPath = Paths::AssetRoot() / logicalPath;
+			std::error_code ec;
+			if (std::filesystem::is_regular_file(assetPath, ec))
+				return assetPath;
+			const std::filesystem::path& engRoot = Paths::EngineContentRoot();
+			if (!engRoot.empty())
+			{
+				const std::filesystem::path engPath = engRoot / logicalPath;
+				if (std::filesystem::is_regular_file(engPath, ec))
+					return engPath;
+			}
+			return assetPath;
+		}
+
+		bool ModelSourceExistsFast(const std::string& logicalPath)
+		{
+			if (logicalPath.empty())
+				return false;
+			const std::filesystem::path diskPath = ResolveModelSourceDiskPath(logicalPath);
+			std::error_code ec;
+			if (!diskPath.empty() && std::filesystem::is_regular_file(diskPath, ec))
+				return true;
+			if (Application::HasInstance())
+				return Application::Get().GetContext().Vfs().Exists(logicalPath);
+			return false;
+		}
+
+		bool StatSourceDiskFile(const std::string& logicalPath, std::uintmax_t& outSize,
+			std::filesystem::file_time_type& outMtime)
+		{
+			const std::filesystem::path diskPath = ResolveModelSourceDiskPath(logicalPath);
+			if (diskPath.empty())
+				return false;
+			std::error_code ec;
+			if (!std::filesystem::is_regular_file(diskPath, ec) || ec)
+				return false;
+			const std::uintmax_t size = std::filesystem::file_size(diskPath, ec);
+			if (ec)
+				return false;
+			const std::filesystem::file_time_type mtime = std::filesystem::last_write_time(diskPath, ec);
+			if (ec)
+				return false;
+			outSize = size;
+			outMtime = mtime;
+			return true;
+		}
 	}
 
 	ModelPreviewPanel::ModelPreviewPanel(std::string logicalPath)
@@ -154,12 +219,27 @@ namespace World
 
 	ModelPreviewPanel::~ModelPreviewPanel()
 	{
+		if (m_AsyncSyncFuture.valid())
+			m_AsyncSyncFuture.wait();
+		if (m_AsyncGenFuture.valid())
+			m_AsyncGenFuture.wait();
+		if (m_AsyncSaveFuture.valid())
+			m_AsyncSaveFuture.wait();
 		Renderer::UnregisterDeviceReleaseHook(this);
 		ReleaseGpuResources();
 	}
 
+	void ModelPreviewPanel::InvalidatePoseAndBoundsCache()
+	{
+		m_WorldBoundsValid = false;
+		m_PoseCacheValid = false;
+		++m_PoseRevision;
+	}
+
 	MeshBounds ModelPreviewPanel::ComputeWorldBounds() const
 	{
+		if (m_WorldBoundsValid)
+			return m_CachedWorldBounds;
 		MeshBounds result;
 		if (!m_Mesh)
 		{
@@ -198,13 +278,19 @@ namespace World
 					result.Max = boundsMax;
 				}
 			}
+			m_CachedWorldBounds = result;
+			m_WorldBoundsValid = true;
 			return result;
 		}
 		const std::vector<MeshNode>& nodes = m_Mesh->GetNodes();
 		const std::vector<MeshRange>& meshes = m_Mesh->GetMeshes();
 		const std::vector<MeshSubmesh>& submeshes = m_Mesh->GetSubmeshes();
 		if (nodes.empty() || meshes.empty())
-			return m_Mesh->GetBounds();
+		{
+			m_CachedWorldBounds = m_Mesh->GetBounds();
+			m_WorldBoundsValid = true;
+			return m_CachedWorldBounds;
+		}
 
 		std::vector<glm::mat4> world(nodes.size(), glm::mat4(1.0f));
 		bool any = false;
@@ -248,14 +334,30 @@ namespace World
 			}
 		}
 		if (!any)
-			return m_Mesh->GetBounds();
+		{
+			m_CachedWorldBounds = m_Mesh->GetBounds();
+			m_WorldBoundsValid = true;
+			return m_CachedWorldBounds;
+		}
 		result.Min = boundsMin;
 		result.Max = boundsMax;
+		m_CachedWorldBounds = result;
+		m_WorldBoundsValid = true;
 		return result;
 	}
 
 	void ModelPreviewPanel::Reload()
 	{
+		if (m_AsyncSyncFuture.valid())
+			m_AsyncSyncFuture.wait();
+		m_AsyncSyncRunning = false;
+		m_HasSourceDiskStamp = false;
+		m_HasSourceFingerprint = false;
+		m_CachedSourceFingerprint = {};
+		InvalidatePoseAndBoundsCache();
+		m_CachedSkinPalettes.clear();
+		m_CachedNodeWorld.clear();
+		m_GridCacheValid = false;
 		AnimationSystem::ClearCache();
 		m_AnimTime = 0.0f;
 		m_AnimClockValid = false;
@@ -574,8 +676,7 @@ namespace World
 		m_SettingsLoaded = false;
 		if (m_DataValid && !m_Data.Meta.SourcePath.empty())
 		{
-			const AssetFingerprint fingerprint = FingerprintAsset(m_Data.Meta.SourcePath, nullptr);
-			if (fingerprint.Exists)
+			if (ModelSourceExistsFast(m_Data.Meta.SourcePath))
 			{
 				m_SourceLogical = m_Data.Meta.SourcePath;
 				m_SourceExists = true;
@@ -589,9 +690,7 @@ namespace World
 			std::filesystem::path candidate = modelPath;
 			candidate.replace_extension(extension);
 			const std::string logical = candidate.generic_string();
-			std::string error;
-			const AssetFingerprint fingerprint = FingerprintAsset(logical, &error);
-			if (fingerprint.Exists)
+			if (ModelSourceExistsFast(logical))
 			{
 				m_SourceLogical = logical;
 				m_SourceExists = true;
@@ -614,7 +713,7 @@ namespace World
 		}
 	}
 
-	void ModelPreviewPanel::RefreshSyncState()
+	void ModelPreviewPanel::EvaluateSyncStatus(const AssetFingerprint* fingerprint)
 	{
 		m_NeedsReimport = false;
 		m_SyncDetail.clear();
@@ -630,8 +729,7 @@ namespace World
 				"Source file not found (same name .gltf/.glb in the same folder)");
 			return;
 		}
-		const AssetFingerprint fingerprint = FingerprintAsset(m_SourceLogical, nullptr);
-		if (fingerprint.FromContent && fingerprint.Value != m_Data.Meta.SourceFingerprint)
+		if (fingerprint && fingerprint->FromContent && fingerprint->Value != m_Data.Meta.SourceFingerprint)
 		{
 			m_NeedsReimport = true;
 			m_SyncDetail = Wui::Tr("panel.model.sync.source_changed", "Source file changed");
@@ -658,6 +756,66 @@ namespace World
 			m_NeedsReimport = true;
 			m_SyncDetail = Wui::Tr("panel.model.sync.importer_upgraded", "Importer version upgraded");
 		}
+	}
+
+	void ModelPreviewPanel::PollAsyncSyncCheck()
+	{
+		if (!m_AsyncSyncRunning || !m_AsyncSyncFuture.valid())
+			return;
+		if (m_AsyncSyncFuture.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready)
+			return;
+		const AsyncSyncCheckResult res = m_AsyncSyncFuture.get();
+		m_AsyncSyncRunning = false;
+		if (res.SourceLogical != m_SourceLogical)
+			return;
+		m_CachedSourceFingerprint = res.Fingerprint;
+		m_HasSourceFingerprint = true;
+		if (res.HasDiskStamp)
+		{
+			m_LastSourceDiskSize = res.DiskSize;
+			m_LastSourceDiskMtime = res.DiskMtime;
+			m_HasSourceDiskStamp = true;
+		}
+		else
+		{
+			m_HasSourceDiskStamp = false;
+		}
+		EvaluateSyncStatus(&m_CachedSourceFingerprint);
+	}
+
+	void ModelPreviewPanel::RefreshSyncState()
+	{
+		if (!m_DataValid || !m_SourceExists)
+		{
+			EvaluateSyncStatus(nullptr);
+			return;
+		}
+		std::uintmax_t diskSize = 0;
+		std::filesystem::file_time_type diskMtime {};
+		const bool haveDiskStamp = StatSourceDiskFile(m_SourceLogical, diskSize, diskMtime);
+		if (m_HasSourceFingerprint && m_HasSourceDiskStamp && haveDiskStamp
+			&& diskSize == m_LastSourceDiskSize && diskMtime == m_LastSourceDiskMtime)
+		{
+			EvaluateSyncStatus(&m_CachedSourceFingerprint);
+			return;
+		}
+		if (!m_AsyncSyncRunning)
+		{
+			const std::string sourceLogical = m_SourceLogical;
+			m_AsyncSyncRunning = true;
+			m_AsyncSyncFuture = std::async(std::launch::async,
+				[sourceLogical, diskSize, diskMtime, haveDiskStamp]() -> AsyncSyncCheckResult
+				{
+					AsyncSyncCheckResult res;
+					res.SourceLogical = sourceLogical;
+					res.DiskSize = diskSize;
+					res.DiskMtime = diskMtime;
+					res.HasDiskStamp = haveDiskStamp;
+					res.Fingerprint = FingerprintAsset(sourceLogical, nullptr);
+					return res;
+				});
+		}
+		EvaluateSyncStatus(m_HasSourceFingerprint ? &m_CachedSourceFingerprint : nullptr);
 	}
 
 	bool ModelPreviewPanel::Reimport(std::string* message)
@@ -807,32 +965,8 @@ namespace World
 			colorResolve.Store = Rhi::StoreOp::Store;
 			colorResolve.InitialLayout = Rhi::AttachmentLayout::Undefined;
 			colorResolve.FinalLayout = Rhi::AttachmentLayout::ShaderReadOnly;
-			Rhi::RenderPassAttachment entityResolve;
-			entityResolve.Format = Rhi::Format::R32_SINT;
-			entityResolve.Samples = Rhi::SampleCount::Count1;
-			entityResolve.Load = Rhi::LoadOp::DontCare;
-			entityResolve.Store = Rhi::StoreOp::Store;
-			entityResolve.InitialLayout = Rhi::AttachmentLayout::Undefined;
-			entityResolve.FinalLayout = Rhi::AttachmentLayout::ColorAttachment;
-			Rhi::RenderPassAttachment gbufferResolve;
-			gbufferResolve.Format = Rhi::Format::R16G16B16A16_SFLOAT;
-			gbufferResolve.Samples = Rhi::SampleCount::Count1;
-			gbufferResolve.Load = Rhi::LoadOp::DontCare;
-			gbufferResolve.Store = Rhi::StoreOp::Store;
-			gbufferResolve.InitialLayout = Rhi::AttachmentLayout::Undefined;
-			gbufferResolve.FinalLayout = Rhi::AttachmentLayout::ColorAttachment;
-			Rhi::RenderPassAttachment albedoResolve;
-			albedoResolve.Format = Rhi::Format::R8G8B8A8_UNORM;
-			albedoResolve.Samples = Rhi::SampleCount::Count1;
-			albedoResolve.Load = Rhi::LoadOp::DontCare;
-			albedoResolve.Store = Rhi::StoreOp::Store;
-			albedoResolve.InitialLayout = Rhi::AttachmentLayout::Undefined;
-			albedoResolve.FinalLayout = Rhi::AttachmentLayout::ColorAttachment;
 			passDesc.Attachments.push_back(colorResolve);    // 5
-			passDesc.Attachments.push_back(entityResolve);   // 6
-			passDesc.Attachments.push_back(gbufferResolve);  // 7
-			passDesc.Attachments.push_back(albedoResolve);   // 8
-			subpass.ResolveAttachments = { 5, 6, 7, 8 };
+			subpass.ResolveAttachments = { 5, UINT32_MAX, UINT32_MAX, UINT32_MAX };
 		}
 		passDesc.Subpasses = { subpass };
 		passDesc.DebugName = "Model.PreviewPass";
@@ -845,30 +979,6 @@ namespace World
 		colorDesc.Usage = Rhi::TextureUsageColorAttachment | Rhi::TextureUsageSampled;
 		colorDesc.DebugName = "Model.PreviewColor";
 		m_PreviewColor = device->CreateTexture(colorDesc);
-
-		Rhi::TextureDesc entityDesc;
-		entityDesc.Type = Rhi::TextureType::Texture2D;
-		entityDesc.Format = Rhi::Format::R32_SINT;
-		entityDesc.Extent = { m_PreviewWidth, m_PreviewHeight, 1 };
-		entityDesc.Usage = Rhi::TextureUsageColorAttachment;
-		entityDesc.DebugName = "Model.PreviewEntityId";
-		m_PreviewEntityId = device->CreateTexture(entityDesc);
-
-		Rhi::TextureDesc gbufferDesc;
-		gbufferDesc.Type = Rhi::TextureType::Texture2D;
-		gbufferDesc.Format = Rhi::Format::R16G16B16A16_SFLOAT;
-		gbufferDesc.Extent = { m_PreviewWidth, m_PreviewHeight, 1 };
-		gbufferDesc.Usage = Rhi::TextureUsageColorAttachment;
-		gbufferDesc.DebugName = "Model.PreviewGBuffer";
-		m_PreviewGBuffer = device->CreateTexture(gbufferDesc);
-
-		Rhi::TextureDesc albedoDesc;
-		albedoDesc.Type = Rhi::TextureType::Texture2D;
-		albedoDesc.Format = Rhi::Format::R8G8B8A8_UNORM;
-		albedoDesc.Extent = { m_PreviewWidth, m_PreviewHeight, 1 };
-		albedoDesc.Usage = Rhi::TextureUsageColorAttachment;
-		albedoDesc.DebugName = "Model.PreviewAlbedo";
-		m_PreviewAlbedo = device->CreateTexture(albedoDesc);
 
 		Rhi::TextureDesc depthDesc;
 		depthDesc.Type = Rhi::TextureType::Texture2D;
@@ -903,6 +1013,30 @@ namespace World
 		}
 		else
 		{
+			Rhi::TextureDesc entityDesc;
+			entityDesc.Type = Rhi::TextureType::Texture2D;
+			entityDesc.Format = Rhi::Format::R32_SINT;
+			entityDesc.Extent = { m_PreviewWidth, m_PreviewHeight, 1 };
+			entityDesc.Usage = Rhi::TextureUsageColorAttachment;
+			entityDesc.DebugName = "Model.PreviewEntityId";
+			m_PreviewEntityId = device->CreateTexture(entityDesc);
+
+			Rhi::TextureDesc gbufferDesc;
+			gbufferDesc.Type = Rhi::TextureType::Texture2D;
+			gbufferDesc.Format = Rhi::Format::R16G16B16A16_SFLOAT;
+			gbufferDesc.Extent = { m_PreviewWidth, m_PreviewHeight, 1 };
+			gbufferDesc.Usage = Rhi::TextureUsageColorAttachment;
+			gbufferDesc.DebugName = "Model.PreviewGBuffer";
+			m_PreviewGBuffer = device->CreateTexture(gbufferDesc);
+
+			Rhi::TextureDesc albedoDesc;
+			albedoDesc.Type = Rhi::TextureType::Texture2D;
+			albedoDesc.Format = Rhi::Format::R8G8B8A8_UNORM;
+			albedoDesc.Extent = { m_PreviewWidth, m_PreviewHeight, 1 };
+			albedoDesc.Usage = Rhi::TextureUsageColorAttachment;
+			albedoDesc.DebugName = "Model.PreviewAlbedo";
+			m_PreviewAlbedo = device->CreateTexture(albedoDesc);
+
 			m_PreviewDepth = device->CreateTexture(depthDesc);
 		}
 
@@ -911,8 +1045,7 @@ namespace World
 		framebufferDesc.Extent = { m_PreviewWidth, m_PreviewHeight };
 		if (multisampled)
 			framebufferDesc.Attachments = { m_PreviewColorMsaa, m_PreviewEntityMsaa, m_PreviewGBufferMsaa,
-				m_PreviewAlbedoMsaa, m_PreviewDepthMsaa, m_PreviewColor, m_PreviewEntityId, m_PreviewGBuffer,
-				m_PreviewAlbedo };
+				m_PreviewAlbedoMsaa, m_PreviewDepthMsaa, m_PreviewColor };
 		else
 			framebufferDesc.Attachments = { m_PreviewColor, m_PreviewEntityId, m_PreviewGBuffer,
 				m_PreviewAlbedo, m_PreviewDepth };
@@ -1006,6 +1139,8 @@ namespace World
 		{
 			m_PreviewLineBuffers[slot] = nullptr;
 			m_PreviewLineCapacities[slot] = 0;
+			m_PreviewGridUploadedGen[slot] = 0;
+			m_PreviewGridUploadedVerts[slot] = 0;
 		}
 		m_PreviewPass = nullptr;
 		m_PreviewFramebuffer = nullptr;
@@ -1071,6 +1206,7 @@ namespace World
 
 	uint64_t ModelPreviewPanel::RenderPreview(const Wui::WuiTheme& theme)
 	{
+		WLD_TRACE_FUNCTION();
 		Ref<Mesh> activeMesh = m_Mesh;
 		if (m_PreviewLODIndex >= 1 && m_PreviewLODIndex <= 8 && m_LODMeshes[m_PreviewLODIndex])
 			activeMesh = m_LODMeshes[m_PreviewLODIndex];
@@ -1121,6 +1257,125 @@ namespace World
 		const uint32_t slotBase = activeMesh ? Renderer3D::ReserveSlotBase(
 			static_cast<uint32_t>(Wui::HashId(m_PanelId.c_str()) ^ 0x5F17u),
 			static_cast<uint32_t>(std::max<size_t>(1, activeMesh->GetSubmeshes().size()))) : 0;
+		const bool skinnedLayout = activeMesh && activeMesh->GetVertexLayoutId() == Mesh::kVertexLayoutSkinned;
+		const bool needPoseEval = m_DataValid && ((skinnedLayout && m_ShowMesh) || (m_ShowBones && !m_Data.Nodes.empty()));
+		const bool poseUpToDate = m_PoseCacheValid
+			&& m_PoseCacheClipIndex == m_AnimClipIndex
+			&& m_PoseCacheAnimTime == m_AnimTime
+			&& m_PoseCacheRestPose == m_PreviewRestPose
+			&& m_PoseCacheRevision == m_PoseRevision;
+		if (needPoseEval && !poseUpToDate)
+		{
+			static const Asset::WModelAnimation kEmptyClip;
+			const Asset::WModelAnimation* active = ActiveClip();
+			const Asset::WModelAnimation& clip = (m_PreviewRestPose || !active) ? kEmptyClip : *active;
+			const float evalTime = m_PreviewRestPose ? 0.0f : m_AnimTime;
+			const size_t meshCount = activeMesh ? activeMesh->GetMeshes().size() : 0;
+			m_CachedSkinPalettes.assign(meshCount, {});
+			m_CachedNodeWorld.clear();
+			bool capturedNodeWorld = false;
+			if (skinnedLayout)
+			{
+				for (size_t meshIndex = 0; meshIndex < meshCount && meshIndex < m_Data.Meshes.size(); ++meshIndex)
+				{
+					const int32_t skinIndex = m_Data.Meshes[meshIndex].SkinIndex;
+					if (skinIndex < 0 || static_cast<size_t>(skinIndex) >= m_Data.Skins.size())
+						continue;
+					if (m_PreviewRestPose)
+					{
+						m_CachedSkinPalettes[meshIndex].assign(m_Data.Skins[static_cast<size_t>(skinIndex)].JointNodes.size(), glm::mat4(1.0f));
+					}
+					else if (!capturedNodeWorld)
+					{
+						m_CachedSkinPalettes[meshIndex] = AnimationSystem::ComputePaletteAndNodeWorld(
+							m_Data, static_cast<uint32_t>(skinIndex), clip, evalTime, m_CachedNodeWorld);
+						capturedNodeWorld = !m_CachedNodeWorld.empty();
+					}
+					else
+					{
+						m_CachedSkinPalettes[meshIndex] = AnimationSystem::ComputePalette(
+							m_Data, static_cast<uint32_t>(skinIndex), clip, evalTime);
+					}
+				}
+			}
+			if (!capturedNodeWorld && !m_Data.Nodes.empty() && m_ShowBones)
+			{
+				const size_t nodeCount = m_Data.Nodes.size();
+				std::vector<glm::vec3> translations(nodeCount);
+				std::vector<glm::quat> rotations(nodeCount);
+				std::vector<glm::vec3> scales(nodeCount);
+				for (size_t i = 0; i < nodeCount; ++i)
+				{
+					translations[i] = m_Data.Nodes[i].Translation;
+					rotations[i] = m_Data.Nodes[i].Rotation;
+					scales[i] = m_Data.Nodes[i].Scale;
+				}
+				if (!m_PreviewRestPose && !clip.Channels.empty())
+				{
+					for (const auto& ch : clip.Channels)
+					{
+						if (ch.TargetNode >= nodeCount || ch.Keys.empty()) continue;
+						if (evalTime <= ch.Keys.front().Time)
+						{
+							if (ch.Path == Asset::WModelIO::WModelAnimationPath::Translation) translations[ch.TargetNode] = glm::vec3(ch.Keys.front().Value);
+							else if (ch.Path == Asset::WModelIO::WModelAnimationPath::Rotation) rotations[ch.TargetNode] = glm::normalize(glm::quat(ch.Keys.front().Value.w, ch.Keys.front().Value.x, ch.Keys.front().Value.y, ch.Keys.front().Value.z));
+							else if (ch.Path == Asset::WModelIO::WModelAnimationPath::Scale) scales[ch.TargetNode] = glm::vec3(ch.Keys.front().Value);
+						}
+						else if (evalTime >= ch.Keys.back().Time)
+						{
+							if (ch.Path == Asset::WModelIO::WModelAnimationPath::Translation) translations[ch.TargetNode] = glm::vec3(ch.Keys.back().Value);
+							else if (ch.Path == Asset::WModelIO::WModelAnimationPath::Rotation) rotations[ch.TargetNode] = glm::normalize(glm::quat(ch.Keys.back().Value.w, ch.Keys.back().Value.x, ch.Keys.back().Value.y, ch.Keys.back().Value.z));
+							else if (ch.Path == Asset::WModelIO::WModelAnimationPath::Scale) scales[ch.TargetNode] = glm::vec3(ch.Keys.back().Value);
+						}
+						else
+						{
+							const auto it = std::upper_bound(ch.Keys.begin(), ch.Keys.end(), evalTime,
+								[](float timeVal, const Asset::WModelAnimationKey& k) { return timeVal < k.Time; });
+							const size_t k1 = static_cast<size_t>(std::distance(ch.Keys.begin(), it));
+							const size_t k0 = k1 > 0 ? k1 - 1 : 0;
+							if (k0 + 1 < ch.Keys.size())
+							{
+								const float factor = (evalTime - ch.Keys[k0].Time) / std::max(0.0001f, ch.Keys[k0 + 1].Time - ch.Keys[k0].Time);
+								if (ch.Path == Asset::WModelIO::WModelAnimationPath::Translation)
+									translations[ch.TargetNode] = glm::mix(glm::vec3(ch.Keys[k0].Value), glm::vec3(ch.Keys[k0 + 1].Value), factor);
+								else if (ch.Path == Asset::WModelIO::WModelAnimationPath::Rotation)
+								{
+									const glm::quat q0(ch.Keys[k0].Value.w, ch.Keys[k0].Value.x, ch.Keys[k0].Value.y, ch.Keys[k0].Value.z);
+									const glm::quat q1(ch.Keys[k0 + 1].Value.w, ch.Keys[k0 + 1].Value.x, ch.Keys[k0 + 1].Value.y, ch.Keys[k0 + 1].Value.z);
+									rotations[ch.TargetNode] = glm::slerp(glm::normalize(q0), glm::normalize(q1), factor);
+								}
+								else if (ch.Path == Asset::WModelIO::WModelAnimationPath::Scale)
+									scales[ch.TargetNode] = glm::mix(glm::vec3(ch.Keys[k0].Value), glm::vec3(ch.Keys[k0 + 1].Value), factor);
+							}
+						}
+					}
+				}
+				m_CachedNodeWorld.assign(nodeCount, glm::mat4(1.0f));
+				std::vector<uint8_t> state(nodeCount, 0);
+				std::function<glm::mat4(size_t)> resolve = [&](size_t idx) -> glm::mat4
+				{
+					if (state[idx] == 2) return m_CachedNodeWorld[idx];
+					if (state[idx] == 1) return glm::mat4(1.0f);
+					state[idx] = 1;
+					glm::mat4 parentWorld(1.0f);
+					const int32_t p = m_Data.Nodes[idx].Parent;
+					if (p >= 0 && static_cast<size_t>(p) < nodeCount && static_cast<size_t>(p) != idx)
+						parentWorld = resolve(static_cast<size_t>(p));
+					m_CachedNodeWorld[idx] = parentWorld * glm::translate(glm::mat4(1.0f), translations[idx])
+						* glm::mat4_cast(rotations[idx])
+						* glm::scale(glm::mat4(1.0f), scales[idx]);
+					state[idx] = 2;
+					return m_CachedNodeWorld[idx];
+				};
+				for (size_t i = 0; i < nodeCount; ++i)
+					resolve(i);
+			}
+			m_PoseCacheValid = true;
+			m_PoseCacheClipIndex = m_AnimClipIndex;
+			m_PoseCacheAnimTime = m_AnimTime;
+			m_PoseCacheRestPose = m_PreviewRestPose;
+			m_PoseCacheRevision = m_PoseRevision;
+		}
 		if (activeMesh && m_ShowMesh)
 		{
 		uint32_t drawIndex = 0;
@@ -1128,30 +1383,7 @@ namespace World
 		const std::vector<MeshRange>& meshes = activeMesh->GetMeshes();
 		const std::vector<MeshSubmesh>& submeshes = activeMesh->GetSubmeshes();
 
-		const bool skinnedLayout = activeMesh->GetVertexLayoutId() == Mesh::kVertexLayoutSkinned;
-		std::vector<std::vector<glm::mat4>> skinPalettes;
-		if (skinnedLayout && m_DataValid)
-		{
-			skinPalettes.resize(meshes.size());
-			static const Asset::WModelAnimation kEmptyClip;
-			const Asset::WModelAnimation* active = ActiveClip();
-			const Asset::WModelAnimation& clip = active ? *active : kEmptyClip;
-			for (size_t meshIndex = 0; meshIndex < meshes.size() && meshIndex < m_Data.Meshes.size(); ++meshIndex)
-			{
-				const int32_t skinIndex = m_Data.Meshes[meshIndex].SkinIndex;
-				if (skinIndex < 0 || static_cast<size_t>(skinIndex) >= m_Data.Skins.size())
-					continue;
-				if (m_PreviewRestPose)
-				{
-					skinPalettes[meshIndex].assign(m_Data.Skins[static_cast<size_t>(skinIndex)].JointNodes.size(), glm::mat4(1.0f));
-				}
-				else
-				{
-					skinPalettes[meshIndex] = AnimationSystem::ComputePalette(m_Data,
-						static_cast<uint32_t>(skinIndex), clip, m_AnimTime);
-				}
-			}
-		}
+		const std::vector<std::vector<glm::mat4>>& skinPalettes = m_CachedSkinPalettes;
 
 		const std::vector<std::string>& materialSlots = activeMesh->GetMaterialSlots();
 		const auto submitSubmesh = [&](int32_t meshIndex, uint32_t submeshIndex, const glm::mat4& transform)
@@ -1254,39 +1486,70 @@ namespace World
 
 		if (m_PreviewLinePipeline)
 		{
-			std::vector<PreviewLineVertex> lineVertices;
-			AppendGroundGridLines(lineVertices, theme);
-			AppendBoundsWireframeLines(lineVertices, eye, theme);
-			AppendCollisionWireframeLines(lineVertices);
-			if (!lineVertices.empty())
+			const bool gridOnlyMode = m_ShowGrid && !m_ShowBounds && !m_ShowWireframe
+				&& (!m_ShowCollisionWireframe || (m_CachedCollisionEdges.empty() && m_CachedCollisionPoints.empty()));
+			const glm::vec3 axisXCol3 { theme.AxisX.R, theme.AxisX.G, theme.AxisX.B };
+			const glm::vec3 axisZCol3 { theme.AxisZ.R, theme.AxisZ.G, theme.AxisZ.B };
+			const bool gridCacheMatches = m_GridCacheValid
+				&& m_CachedGridFocus == m_Focus
+				&& m_CachedGridDist == m_CameraDistance
+				&& m_CachedGridAxisX == axisXCol3
+				&& m_CachedGridAxisZ == axisZCol3;
+			if (gridOnlyMode && gridCacheMatches && m_PreviewLineBuffers[frameSlot]
+				&& m_PreviewGridUploadedGen[frameSlot] == m_GridCacheGen
+				&& m_PreviewGridUploadedVerts[frameSlot] > 0)
 			{
-				const uint32_t neededVerts = static_cast<uint32_t>(lineVertices.size());
-				if (!m_PreviewLineBuffers[frameSlot] || neededVerts > m_PreviewLineCapacities[frameSlot])
+				command->BindPipeline(m_PreviewLinePipeline);
+				command->BindDescriptorSet(m_PreviewCameraSet, 0);
+				command->BindVertexBuffer(0, m_PreviewLineBuffers[frameSlot], 0);
+				command->Draw(m_PreviewGridUploadedVerts[frameSlot], 1, 0, 0);
+			}
+			else
+			{
+				std::vector<PreviewLineVertex> lineVertices;
+				AppendGroundGridLines(lineVertices, theme);
+				AppendBoundsWireframeLines(lineVertices, eye, theme);
+				AppendCollisionWireframeLines(lineVertices);
+				if (!lineVertices.empty())
 				{
+					const uint32_t neededVerts = static_cast<uint32_t>(lineVertices.size());
+					if (!m_PreviewLineBuffers[frameSlot] || neededVerts > m_PreviewLineCapacities[frameSlot])
+					{
+						if (m_PreviewLineBuffers[frameSlot])
+						{
+							auto oldBuf = m_PreviewLineBuffers[frameSlot];
+							Renderer::QueueRelease([oldBuf]() {});
+						}
+						const uint32_t newCapacity = std::max<uint32_t>(4096u, neededVerts * 2u);
+						Rhi::BufferDesc vbDesc;
+						vbDesc.Size = static_cast<uint64_t>(newCapacity) * sizeof(PreviewLineVertex);
+						vbDesc.Usage = Rhi::BufferUsageVertex;
+						vbDesc.Memory = Rhi::MemoryHint::HostVisible;
+						vbDesc.DebugName = "Model.PreviewLineVB";
+						m_PreviewLineBuffers[frameSlot] = Renderer::GetDevice()->CreateBuffer(vbDesc);
+						m_PreviewLineCapacities[frameSlot] = m_PreviewLineBuffers[frameSlot] ? newCapacity : 0u;
+						m_PreviewGridUploadedGen[frameSlot] = 0;
+					}
 					if (m_PreviewLineBuffers[frameSlot])
 					{
-						auto oldBuf = m_PreviewLineBuffers[frameSlot];
-						Renderer::QueueRelease([oldBuf]() {});
+						m_PreviewLineBuffers[frameSlot]->SetData(
+							lineVertices.data(),
+							static_cast<uint64_t>(neededVerts) * sizeof(PreviewLineVertex),
+							0);
+						if (gridOnlyMode)
+						{
+							m_PreviewGridUploadedGen[frameSlot] = m_GridCacheGen;
+							m_PreviewGridUploadedVerts[frameSlot] = neededVerts;
+						}
+						else
+						{
+							m_PreviewGridUploadedGen[frameSlot] = 0;
+						}
+						command->BindPipeline(m_PreviewLinePipeline);
+						command->BindDescriptorSet(m_PreviewCameraSet, 0);
+						command->BindVertexBuffer(0, m_PreviewLineBuffers[frameSlot], 0);
+						command->Draw(neededVerts, 1, 0, 0);
 					}
-					const uint32_t newCapacity = std::max<uint32_t>(4096u, neededVerts * 2u);
-					Rhi::BufferDesc vbDesc;
-					vbDesc.Size = static_cast<uint64_t>(newCapacity) * sizeof(PreviewLineVertex);
-					vbDesc.Usage = Rhi::BufferUsageVertex;
-					vbDesc.Memory = Rhi::MemoryHint::HostVisible;
-					vbDesc.DebugName = "Model.PreviewLineVB";
-					m_PreviewLineBuffers[frameSlot] = Renderer::GetDevice()->CreateBuffer(vbDesc);
-					m_PreviewLineCapacities[frameSlot] = m_PreviewLineBuffers[frameSlot] ? newCapacity : 0u;
-				}
-				if (m_PreviewLineBuffers[frameSlot])
-				{
-					m_PreviewLineBuffers[frameSlot]->SetData(
-						lineVertices.data(),
-						static_cast<uint64_t>(neededVerts) * sizeof(PreviewLineVertex),
-						0);
-					command->BindPipeline(m_PreviewLinePipeline);
-					command->BindDescriptorSet(m_PreviewCameraSet, 0);
-					command->BindVertexBuffer(0, m_PreviewLineBuffers[frameSlot], 0);
-					command->Draw(neededVerts, 1, 0, 0);
 				}
 			}
 		}
@@ -1326,7 +1589,11 @@ namespace World
 			m_PreviewTextureHandle = m_PreviewColor.get();
 			m_UiTextureGeneration = registry.Generation();
 		}
-		if (m_PreviewTextureId != 0 && !m_LogicalPath.empty())
+		if (m_PreviewTextureId != 0 && !m_LogicalPath.empty()
+			&& (m_RegisteredThumbnailTexId != m_PreviewTextureId
+				|| m_RegisteredThumbnailW != m_PreviewWidth
+				|| m_RegisteredThumbnailH != m_PreviewHeight
+				|| m_RegisteredThumbnailPath != m_LogicalPath))
 		{
 			ThumbnailInfo info;
 			info.Path = m_LogicalPath;
@@ -1337,6 +1604,10 @@ namespace World
 			info.IsReady = true;
 			info.IsOffscreenRender = true;
 			AssetThumbnailCache::Get().RegisterThumbnail(m_LogicalPath, info);
+			m_RegisteredThumbnailTexId = m_PreviewTextureId;
+			m_RegisteredThumbnailW = m_PreviewWidth;
+			m_RegisteredThumbnailH = m_PreviewHeight;
+			m_RegisteredThumbnailPath = m_LogicalPath;
 		}
 		return m_PreviewTextureId;
 	}
@@ -1362,7 +1633,9 @@ namespace World
 
 	void ModelPreviewPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host)
 	{
+		WLD_TRACE_FUNCTION();
 		PollAsyncLODTasks(host);
+		PollAsyncSyncCheck();
 
 		const Wui::WuiTheme& theme = host.Theme();
 		Wui::PanelBackground(ctx, rect, theme.PanelBg);
@@ -1373,8 +1646,15 @@ namespace World
 		{
 			if (now >= m_NextSyncCheck)
 			{
-				m_NextSyncCheck = now + 1.0;
-				RefreshSyncState();
+				if (m_Orbiting)
+				{
+					m_NextSyncCheck = now + 0.5;
+				}
+				else
+				{
+					m_NextSyncCheck = now + 1.0;
+					RefreshSyncState();
+				}
 			}
 		}
 
@@ -1680,6 +1960,18 @@ namespace World
 	{
 		if (!m_ShowGrid)
 			return;
+		const glm::vec3 axisXCol3 { theme.AxisX.R, theme.AxisX.G, theme.AxisX.B };
+		const glm::vec3 axisZCol3 { theme.AxisZ.R, theme.AxisZ.G, theme.AxisZ.B };
+		if (m_GridCacheValid
+			&& m_CachedGridFocus == m_Focus
+			&& m_CachedGridDist == m_CameraDistance
+			&& m_CachedGridAxisX == axisXCol3
+			&& m_CachedGridAxisZ == axisZCol3)
+		{
+			outVertices.insert(outVertices.end(), m_CachedGridLines.begin(), m_CachedGridLines.end());
+			return;
+		}
+		m_CachedGridLines.clear();
 		const float targetStep = std::max(0.05f, m_CameraDistance * 0.13f);
 		const float exponent = std::floor(std::log10(targetStep));
 		const float baseStep = std::pow(10.0f, exponent);
@@ -1727,8 +2019,8 @@ namespace World
 				glm::vec4 c1 = baseCol;
 				c0.a *= f0;
 				c1.a *= f1;
-				outVertices.push_back({ p0, c0 });
-				outVertices.push_back({ p1, c1 });
+				m_CachedGridLines.push_back({ p0, c0 });
+				m_CachedGridLines.push_back({ p1, c1 });
 			}
 		};
 
@@ -1748,6 +2040,13 @@ namespace World
 			const glm::vec4 colZ = isAxisZ ? axisZCol : (isMajorZ ? majorCol : minorCol);
 			pushFadedLine({ x, gridY, centerZ - radius }, { x, gridY, centerZ + radius }, colZ);
 		}
+		m_CachedGridFocus = m_Focus;
+		m_CachedGridDist = m_CameraDistance;
+		m_CachedGridAxisX = axisXCol3;
+		m_CachedGridAxisZ = axisZCol3;
+		m_GridCacheValid = true;
+		++m_GridCacheGen;
+		outVertices.insert(outVertices.end(), m_CachedGridLines.begin(), m_CachedGridLines.end());
 	}
 
 	void ModelPreviewPanel::AppendBoundsWireframeLines(std::vector<PreviewLineVertex>& outVertices,
@@ -1981,78 +2280,84 @@ namespace World
 		{
 			sc.resize(m_Data.Nodes.size());
 			const size_t nodeCount = m_Data.Nodes.size();
-			std::vector<glm::vec3> translations(nodeCount);
-			std::vector<glm::quat> rotations(nodeCount);
-			std::vector<glm::vec3> scales(nodeCount);
-			for (size_t i = 0; i < nodeCount; ++i)
+			const std::vector<glm::mat4>* nodeWorldPtr =
+				(m_PoseCacheValid && m_CachedNodeWorld.size() == nodeCount) ? &m_CachedNodeWorld : nullptr;
+			std::vector<glm::mat4> fallbackNodeWorld;
+			if (!nodeWorldPtr)
 			{
-				translations[i] = m_Data.Nodes[i].Translation;
-				rotations[i] = m_Data.Nodes[i].Rotation;
-				scales[i] = m_Data.Nodes[i].Scale;
-			}
-
-			const Asset::WModelAnimation* clip = ActiveClip();
-			if (!m_PreviewRestPose && clip != nullptr && !clip->Channels.empty())
-			{
-				const float t = m_AnimTime;
-				for (const auto& ch : clip->Channels)
+				std::vector<glm::vec3> translations(nodeCount);
+				std::vector<glm::quat> rotations(nodeCount);
+				std::vector<glm::vec3> scales(nodeCount);
+				for (size_t i = 0; i < nodeCount; ++i)
 				{
-					if (ch.TargetNode >= nodeCount || ch.Keys.empty()) continue;
-					if (t <= ch.Keys.front().Time)
+					translations[i] = m_Data.Nodes[i].Translation;
+					rotations[i] = m_Data.Nodes[i].Rotation;
+					scales[i] = m_Data.Nodes[i].Scale;
+				}
+				const Asset::WModelAnimation* clip = ActiveClip();
+				if (!m_PreviewRestPose && clip != nullptr && !clip->Channels.empty())
+				{
+					const float t = m_AnimTime;
+					for (const auto& ch : clip->Channels)
 					{
-						if (ch.Path == Asset::WModelIO::WModelAnimationPath::Translation) translations[ch.TargetNode] = glm::vec3(ch.Keys.front().Value);
-						else if (ch.Path == Asset::WModelIO::WModelAnimationPath::Rotation) rotations[ch.TargetNode] = glm::normalize(glm::quat(ch.Keys.front().Value.w, ch.Keys.front().Value.x, ch.Keys.front().Value.y, ch.Keys.front().Value.z));
-						else if (ch.Path == Asset::WModelIO::WModelAnimationPath::Scale) scales[ch.TargetNode] = glm::vec3(ch.Keys.front().Value);
-					}
-					else if (t >= ch.Keys.back().Time)
-					{
-						if (ch.Path == Asset::WModelIO::WModelAnimationPath::Translation) translations[ch.TargetNode] = glm::vec3(ch.Keys.back().Value);
-						else if (ch.Path == Asset::WModelIO::WModelAnimationPath::Rotation) rotations[ch.TargetNode] = glm::normalize(glm::quat(ch.Keys.back().Value.w, ch.Keys.back().Value.x, ch.Keys.back().Value.y, ch.Keys.back().Value.z));
-						else if (ch.Path == Asset::WModelIO::WModelAnimationPath::Scale) scales[ch.TargetNode] = glm::vec3(ch.Keys.back().Value);
-					}
-					else
-					{
-						for (size_t k = 0; k + 1 < ch.Keys.size(); ++k)
+						if (ch.TargetNode >= nodeCount || ch.Keys.empty()) continue;
+						if (t <= ch.Keys.front().Time)
 						{
-							if (t >= ch.Keys[k].Time && t <= ch.Keys[k+1].Time)
+							if (ch.Path == Asset::WModelIO::WModelAnimationPath::Translation) translations[ch.TargetNode] = glm::vec3(ch.Keys.front().Value);
+							else if (ch.Path == Asset::WModelIO::WModelAnimationPath::Rotation) rotations[ch.TargetNode] = glm::normalize(glm::quat(ch.Keys.front().Value.w, ch.Keys.front().Value.x, ch.Keys.front().Value.y, ch.Keys.front().Value.z));
+							else if (ch.Path == Asset::WModelIO::WModelAnimationPath::Scale) scales[ch.TargetNode] = glm::vec3(ch.Keys.front().Value);
+						}
+						else if (t >= ch.Keys.back().Time)
+						{
+							if (ch.Path == Asset::WModelIO::WModelAnimationPath::Translation) translations[ch.TargetNode] = glm::vec3(ch.Keys.back().Value);
+							else if (ch.Path == Asset::WModelIO::WModelAnimationPath::Rotation) rotations[ch.TargetNode] = glm::normalize(glm::quat(ch.Keys.back().Value.w, ch.Keys.back().Value.x, ch.Keys.back().Value.y, ch.Keys.back().Value.z));
+							else if (ch.Path == Asset::WModelIO::WModelAnimationPath::Scale) scales[ch.TargetNode] = glm::vec3(ch.Keys.back().Value);
+						}
+						else
+						{
+							const auto it = std::upper_bound(ch.Keys.begin(), ch.Keys.end(), t,
+								[](float timeVal, const Asset::WModelAnimationKey& k) { return timeVal < k.Time; });
+							const size_t k1 = static_cast<size_t>(std::distance(ch.Keys.begin(), it));
+							const size_t k0 = k1 > 0 ? k1 - 1 : 0;
+							if (k0 + 1 < ch.Keys.size())
 							{
-								const float factor = (t - ch.Keys[k].Time) / std::max(0.0001f, ch.Keys[k+1].Time - ch.Keys[k].Time);
+								const float factor = (t - ch.Keys[k0].Time) / std::max(0.0001f, ch.Keys[k0 + 1].Time - ch.Keys[k0].Time);
 								if (ch.Path == Asset::WModelIO::WModelAnimationPath::Translation)
-									translations[ch.TargetNode] = glm::mix(glm::vec3(ch.Keys[k].Value), glm::vec3(ch.Keys[k+1].Value), factor);
+									translations[ch.TargetNode] = glm::mix(glm::vec3(ch.Keys[k0].Value), glm::vec3(ch.Keys[k0 + 1].Value), factor);
 								else if (ch.Path == Asset::WModelIO::WModelAnimationPath::Rotation)
 								{
-									const glm::quat q0(ch.Keys[k].Value.w, ch.Keys[k].Value.x, ch.Keys[k].Value.y, ch.Keys[k].Value.z);
-									const glm::quat q1(ch.Keys[k+1].Value.w, ch.Keys[k+1].Value.x, ch.Keys[k+1].Value.y, ch.Keys[k+1].Value.z);
+									const glm::quat q0(ch.Keys[k0].Value.w, ch.Keys[k0].Value.x, ch.Keys[k0].Value.y, ch.Keys[k0].Value.z);
+									const glm::quat q1(ch.Keys[k0 + 1].Value.w, ch.Keys[k0 + 1].Value.x, ch.Keys[k0 + 1].Value.y, ch.Keys[k0 + 1].Value.z);
 									rotations[ch.TargetNode] = glm::slerp(glm::normalize(q0), glm::normalize(q1), factor);
 								}
 								else if (ch.Path == Asset::WModelIO::WModelAnimationPath::Scale)
-									scales[ch.TargetNode] = glm::mix(glm::vec3(ch.Keys[k].Value), glm::vec3(ch.Keys[k+1].Value), factor);
-								break;
+									scales[ch.TargetNode] = glm::mix(glm::vec3(ch.Keys[k0].Value), glm::vec3(ch.Keys[k0 + 1].Value), factor);
 							}
 						}
 					}
 				}
+				fallbackNodeWorld.assign(nodeCount, glm::mat4(1.0f));
+				std::vector<uint8_t> state(nodeCount, 0);
+				std::function<glm::mat4(size_t)> resolve = [&](size_t idx) -> glm::mat4
+				{
+					if (state[idx] == 2) return fallbackNodeWorld[idx];
+					if (state[idx] == 1) return glm::mat4(1.0f);
+					state[idx] = 1;
+					glm::mat4 parentWorld(1.0f);
+					int32_t p = m_Data.Nodes[idx].Parent;
+					if (p >= 0 && static_cast<size_t>(p) < nodeCount && static_cast<size_t>(p) != idx)
+						parentWorld = resolve(static_cast<size_t>(p));
+					fallbackNodeWorld[idx] = parentWorld * glm::translate(glm::mat4(1.0f), translations[idx])
+						* glm::mat4_cast(rotations[idx])
+						* glm::scale(glm::mat4(1.0f), scales[idx]);
+					state[idx] = 2;
+					return fallbackNodeWorld[idx];
+				};
+				for (size_t i = 0; i < nodeCount; ++i)
+					resolve(i);
+				nodeWorldPtr = &fallbackNodeWorld;
 			}
-
-			std::vector<glm::mat4> nodeWorld(nodeCount, glm::mat4(1.0f));
-			std::vector<uint8_t> state(nodeCount, 0);
-			std::function<glm::mat4(size_t)> resolve = [&](size_t idx) -> glm::mat4
-			{
-				if (state[idx] == 2) return nodeWorld[idx];
-				if (state[idx] == 1) return glm::mat4(1.0f);
-				state[idx] = 1;
-				glm::mat4 parentWorld(1.0f);
-				int32_t p = m_Data.Nodes[idx].Parent;
-				if (p >= 0 && static_cast<size_t>(p) < nodeCount && static_cast<size_t>(p) != idx)
-					parentWorld = resolve(static_cast<size_t>(p));
-				nodeWorld[idx] = parentWorld * glm::translate(glm::mat4(1.0f), translations[idx])
-					* glm::mat4_cast(rotations[idx])
-					* glm::scale(glm::mat4(1.0f), scales[idx]);
-				state[idx] = 2;
-				return nodeWorld[idx];
-			};
-			for (size_t i = 0; i < nodeCount; ++i)
-				resolve(i);
+			const std::vector<glm::mat4>& nodeWorld = *nodeWorldPtr;
 
 			for (size_t i = 0; i < nodeCount; ++i)
 			{
@@ -4460,6 +4765,7 @@ void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, const Wui::WuiRe
 						m_SelectedNodeTranslation = node.Translation;
 						m_SelectedNodeRotationEuler = glm::degrees(glm::eulerAngles(node.Rotation));
 						m_SelectedNodeScale = node.Scale;
+						InvalidatePoseAndBoundsCache();
 						break;
 					}
 				}
@@ -4562,9 +4868,9 @@ void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, const Wui::WuiRe
 
 		Wui::Label(ctx, { x + 10.0f, rowY + 3.0f }, Wui::Tr("panel.model.skeleton.translation", "Translation"), theme.TextMuted, theme.FontSizeCaption);
 		const float compW = (fieldW - 8.0f) / 3.0f;
-		if (Wui::DragFloat(ctx, Wui::HashId("model.node.tx"), { x + labelW + 10.0f, rowY, compW, 20.0f }, node.Translation.x, 0.01f, -1000.0f, 1000.0f, theme)) m_SelectedNodeTranslation.x = node.Translation.x;
-		if (Wui::DragFloat(ctx, Wui::HashId("model.node.ty"), { x + labelW + 10.0f + compW + 4.0f, rowY, compW, 20.0f }, node.Translation.y, 0.01f, -1000.0f, 1000.0f, theme)) m_SelectedNodeTranslation.y = node.Translation.y;
-		if (Wui::DragFloat(ctx, Wui::HashId("model.node.tz"), { x + labelW + 10.0f + (compW + 4.0f) * 2.0f, rowY, compW, 20.0f }, node.Translation.z, 0.01f, -1000.0f, 1000.0f, theme)) m_SelectedNodeTranslation.z = node.Translation.z;
+		if (Wui::DragFloat(ctx, Wui::HashId("model.node.tx"), { x + labelW + 10.0f, rowY, compW, 20.0f }, node.Translation.x, 0.01f, -1000.0f, 1000.0f, theme)) { m_SelectedNodeTranslation.x = node.Translation.x; InvalidatePoseAndBoundsCache(); }
+		if (Wui::DragFloat(ctx, Wui::HashId("model.node.ty"), { x + labelW + 10.0f + compW + 4.0f, rowY, compW, 20.0f }, node.Translation.y, 0.01f, -1000.0f, 1000.0f, theme)) { m_SelectedNodeTranslation.y = node.Translation.y; InvalidatePoseAndBoundsCache(); }
+		if (Wui::DragFloat(ctx, Wui::HashId("model.node.tz"), { x + labelW + 10.0f + (compW + 4.0f) * 2.0f, rowY, compW, 20.0f }, node.Translation.z, 0.01f, -1000.0f, 1000.0f, theme)) { m_SelectedNodeTranslation.z = node.Translation.z; InvalidatePoseAndBoundsCache(); }
 		rowY += 24.0f;
 
 		Wui::Label(ctx, { x + 10.0f, rowY + 3.0f }, Wui::Tr("panel.model.skeleton.rotation", "Rotation (deg)"), theme.TextMuted, theme.FontSizeCaption);
@@ -4572,13 +4878,15 @@ void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, const Wui::WuiRe
 		rotChanged |= Wui::DragFloat(ctx, Wui::HashId("model.node.ry"), { x + labelW + 10.0f, rowY, compW, 20.0f }, m_SelectedNodeRotationEuler.x, 0.5f, -360.0f, 360.0f, theme);
 		rotChanged |= Wui::DragFloat(ctx, Wui::HashId("model.node.rp"), { x + labelW + 10.0f + compW + 4.0f, rowY, compW, 20.0f }, m_SelectedNodeRotationEuler.y, 0.5f, -360.0f, 360.0f, theme);
 		rotChanged |= Wui::DragFloat(ctx, Wui::HashId("model.node.rr"), { x + labelW + 10.0f + (compW + 4.0f) * 2.0f, rowY, compW, 20.0f }, m_SelectedNodeRotationEuler.z, 0.5f, -360.0f, 360.0f, theme);
-		if (rotChanged) node.Rotation = glm::quat(glm::radians(m_SelectedNodeRotationEuler));
+		if (rotChanged) { node.Rotation = glm::quat(glm::radians(m_SelectedNodeRotationEuler)); InvalidatePoseAndBoundsCache(); }
 		rowY += 24.0f;
 
 		Wui::Label(ctx, { x + 10.0f, rowY + 3.0f }, Wui::Tr("panel.model.skeleton.scale", "Scale"), theme.TextMuted, theme.FontSizeCaption);
-		Wui::DragFloat(ctx, Wui::HashId("model.node.sx"), { x + labelW + 10.0f, rowY, compW, 20.0f }, node.Scale.x, 0.01f, 0.001f, 100.0f, theme);
-		Wui::DragFloat(ctx, Wui::HashId("model.node.sy"), { x + labelW + 10.0f + compW + 4.0f, rowY, compW, 20.0f }, node.Scale.y, 0.01f, 0.001f, 100.0f, theme);
-		Wui::DragFloat(ctx, Wui::HashId("model.node.sz"), { x + labelW + 10.0f + (compW + 4.0f) * 2.0f, rowY, compW, 20.0f }, node.Scale.z, 0.01f, 0.001f, 100.0f, theme);
+		bool scaleChanged = false;
+		scaleChanged |= Wui::DragFloat(ctx, Wui::HashId("model.node.sx"), { x + labelW + 10.0f, rowY, compW, 20.0f }, node.Scale.x, 0.01f, 0.001f, 100.0f, theme);
+		scaleChanged |= Wui::DragFloat(ctx, Wui::HashId("model.node.sy"), { x + labelW + 10.0f + compW + 4.0f, rowY, compW, 20.0f }, node.Scale.y, 0.01f, 0.001f, 100.0f, theme);
+		scaleChanged |= Wui::DragFloat(ctx, Wui::HashId("model.node.sz"), { x + labelW + 10.0f + (compW + 4.0f) * 2.0f, rowY, compW, 20.0f }, node.Scale.z, 0.01f, 0.001f, 100.0f, theme);
+		if (scaleChanged) InvalidatePoseAndBoundsCache();
 		rowY += 26.0f;
 
 		const float actBtnW = std::min(140.0f, (fieldW - 8.0f) * 0.5f);
@@ -4592,6 +4900,7 @@ void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, const Wui::WuiRe
 			m_SelectedNode = static_cast<int>(m_Data.Nodes.size() - 1);
 			m_SelectedNodeNameBuffer = socketNode.Name; m_SelectedNodeTranslation = socketNode.Translation;
 			m_SelectedNodeRotationEuler = glm::vec3(0.0f); m_SelectedNodeScale = socketNode.Scale;
+			InvalidatePoseAndBoundsCache();
 		}
 		Wui::Tooltip(ctx, addSocketRect, Wui::Tr("panel.model.skeleton.add_socket_tip", "Append a new child socket node under this bone."));
 
@@ -4612,6 +4921,7 @@ void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, const Wui::WuiRe
 				}
 				m_Data.Nodes.erase(m_Data.Nodes.begin() + m_SelectedNode);
 				m_SelectedNode = -1;
+				InvalidatePoseAndBoundsCache();
 			}
 			Wui::Tooltip(ctx, delSocketRect, Wui::Tr("panel.model.skeleton.delete_socket_tip", "Delete this socket node and reparent children to its parent."));
 		}
@@ -4688,6 +4998,7 @@ void ModelPreviewPanel::DrawNodeInspector(Wui::WuiContext& ctx, const Wui::WuiRe
 		recordChannel(Asset::WModelIO::WModelAnimationPath::Rotation,
 			glm::vec4(node.Rotation.x, node.Rotation.y, node.Rotation.z, node.Rotation.w));
 		recordChannel(Asset::WModelIO::WModelAnimationPath::Scale, glm::vec4(node.Scale, 0.0f));
+		InvalidatePoseAndBoundsCache();
 
 		const std::string nodeLabel = node.Name.empty() ? ("node_" + std::to_string(nodeIndex)) : node.Name;
 		char buf[128];
@@ -5334,11 +5645,11 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 				// Translation
 				Wui::LabelWithTerm(ctx, { x + 8.0f, cy + 3.0f }, Wui::Tr("panel.model.clips.translation", "Translation"), "", theme.TextMuted, theme.FontSizeCaption, theme, labelW - 12.0f);
 				if (Wui::DragFloat(ctx, Wui::HashId("model.cpose.tx"), { x + labelW, cy, compW, 20.0f }, snode.Translation.x, 0.01f, -100.0f, 100.0f, theme))
-					m_SelectedNodeTranslation.x = snode.Translation.x;
+					{ m_SelectedNodeTranslation.x = snode.Translation.x; InvalidatePoseAndBoundsCache(); }
 				if (Wui::DragFloat(ctx, Wui::HashId("model.cpose.ty"), { x + labelW + compW + 4.0f, cy, compW, 20.0f }, snode.Translation.y, 0.01f, -100.0f, 100.0f, theme))
-					m_SelectedNodeTranslation.y = snode.Translation.y;
+					{ m_SelectedNodeTranslation.y = snode.Translation.y; InvalidatePoseAndBoundsCache(); }
 				if (Wui::DragFloat(ctx, Wui::HashId("model.cpose.tz"), { x + labelW + (compW + 4.0f) * 2.0f, cy, compW, 20.0f }, snode.Translation.z, 0.01f, -100.0f, 100.0f, theme))
-					m_SelectedNodeTranslation.z = snode.Translation.z;
+					{ m_SelectedNodeTranslation.z = snode.Translation.z; InvalidatePoseAndBoundsCache(); }
 				cy += 24.0f;
 
 				// Rotation
@@ -5347,14 +5658,16 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 				rch |= Wui::DragFloat(ctx, Wui::HashId("model.cpose.ry"), { x + labelW, cy, compW, 20.0f }, m_SelectedNodeRotationEuler.x, 0.5f, -360.0f, 360.0f, theme);
 				rch |= Wui::DragFloat(ctx, Wui::HashId("model.cpose.rp"), { x + labelW + compW + 4.0f, cy, compW, 20.0f }, m_SelectedNodeRotationEuler.y, 0.5f, -360.0f, 360.0f, theme);
 				rch |= Wui::DragFloat(ctx, Wui::HashId("model.cpose.rr"), { x + labelW + (compW + 4.0f) * 2.0f, cy, compW, 20.0f }, m_SelectedNodeRotationEuler.z, 0.5f, -360.0f, 360.0f, theme);
-				if (rch) snode.Rotation = glm::quat(glm::radians(m_SelectedNodeRotationEuler));
+				if (rch) { snode.Rotation = glm::quat(glm::radians(m_SelectedNodeRotationEuler)); InvalidatePoseAndBoundsCache(); }
 				cy += 24.0f;
 
 				// Scale
 				Wui::LabelWithTerm(ctx, { x + 8.0f, cy + 3.0f }, Wui::Tr("panel.model.clips.scale", "Scale"), "", theme.TextMuted, theme.FontSizeCaption, theme, labelW - 12.0f);
-				Wui::DragFloat(ctx, Wui::HashId("model.cpose.sx"), { x + labelW, cy, compW, 20.0f }, snode.Scale.x, 0.01f, 0.001f, 100.0f, theme);
-				Wui::DragFloat(ctx, Wui::HashId("model.cpose.sy"), { x + labelW + compW + 4.0f, cy, compW, 20.0f }, snode.Scale.y, 0.01f, 0.001f, 100.0f, theme);
-				Wui::DragFloat(ctx, Wui::HashId("model.cpose.sz"), { x + labelW + (compW + 4.0f) * 2.0f, cy, compW, 20.0f }, snode.Scale.z, 0.01f, 0.001f, 100.0f, theme);
+				bool cscaleChanged = false;
+				cscaleChanged |= Wui::DragFloat(ctx, Wui::HashId("model.cpose.sx"), { x + labelW, cy, compW, 20.0f }, snode.Scale.x, 0.01f, 0.001f, 100.0f, theme);
+				cscaleChanged |= Wui::DragFloat(ctx, Wui::HashId("model.cpose.sy"), { x + labelW + compW + 4.0f, cy, compW, 20.0f }, snode.Scale.y, 0.01f, 0.001f, 100.0f, theme);
+				cscaleChanged |= Wui::DragFloat(ctx, Wui::HashId("model.cpose.sz"), { x + labelW + (compW + 4.0f) * 2.0f, cy, compW, 20.0f }, snode.Scale.z, 0.01f, 0.001f, 100.0f, theme);
+				if (cscaleChanged) InvalidatePoseAndBoundsCache();
 				cy += 26.0f;
 
 				const float kbtnW = (width - 24.0f) / 3.0f;
@@ -5388,6 +5701,7 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 								m_SelectedNodeTranslation = snode.Translation;
 								m_SelectedNodeRotationEuler = glm::degrees(glm::eulerAngles(snode.Rotation));
 								m_SelectedNodeScale = snode.Scale;
+								InvalidatePoseAndBoundsCache();
 								break;
 							}
 						}

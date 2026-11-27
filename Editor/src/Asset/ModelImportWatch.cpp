@@ -87,7 +87,21 @@ namespace World
 			std::ifstream input(path, std::ios::binary);
 			if (!input.is_open())
 				return false;
-			out.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+			input.seekg(0, std::ios::end);
+			const std::streamoff size = input.tellg();
+			if (size < 0)
+				return false;
+			input.seekg(0, std::ios::beg);
+			out.resize(static_cast<std::size_t>(size));
+			if (size > 0)
+			{
+				input.read(reinterpret_cast<char*>(out.data()), size);
+				if (!input && input.gcount() != size)
+				{
+					out.clear();
+					return false;
+				}
+			}
 			return true;
 		}
 
@@ -165,40 +179,64 @@ namespace World
 				m_Sources.clear();
 				m_ModelStamps.clear();
 				m_Fingerprints.clear();
+				for (auto& [key, fut] : m_PendingHashes)
+					if (fut.valid()) fut.wait();
+				m_PendingHashes.clear();
 				m_Deferred.clear();
 				m_RescanTimer = 0.0;
+				m_FingerprintTimer = 0.0;
 			}
+			PollAsyncRescan();
 			m_RescanTimer -= deltaSeconds;
 			if (m_RescanTimer <= 0.0)
 			{
 				m_RescanTimer = kRescanSeconds;
 				Rescan();
-				if (m_Models.size() != m_ReportedModelCount || m_Sources.size() != m_ReportedSourceCount)
-				{
-					m_ReportedModelCount = m_Models.size();
-					m_ReportedSourceCount = m_Sources.size();
-					WLD_CORE_INFO("[asset-hot-reload] model watch: {0} model(s), {1} source(s) under '{2}'",
-						m_Models.size(), m_Sources.size(), m_ContentRoot.generic_string());
-				}
 			}
 
-			std::vector<std::filesystem::path> stableChanges;
-			for (const std::filesystem::path& source : m_Sources)
+			m_FingerprintTimer += deltaSeconds;
+			if (m_FingerprintTimer >= kFingerprintPollSeconds)
 			{
-				std::unordered_map<std::string, Fingerprint>::iterator found =
-					m_Fingerprints.find(source.generic_string());
-				if (found == m_Fingerprints.end())
-					continue;
-				UpdateFingerprint(source, found->second, deltaSeconds, stableChanges);
+				const double fpDelta = m_FingerprintTimer;
+				m_FingerprintTimer = 0.0;
+				std::vector<std::filesystem::path> stableChanges;
+				for (const std::filesystem::path& source : m_Sources)
+				{
+					std::unordered_map<std::string, Fingerprint>::iterator found =
+						m_Fingerprints.find(source.generic_string());
+					if (found == m_Fingerprints.end())
+						continue;
+					UpdateFingerprint(source, found->second, fpDelta, stableChanges);
+				}
+				for (const std::filesystem::path& source : stableChanges)
+					EnqueueForSource(source);
 			}
-			for (const std::filesystem::path& source : stableChanges)
-				EnqueueForSource(source);
 
 			m_DeferredTimer -= deltaSeconds;
 			if (!m_Deferred.empty() && m_DeferredTimer <= 0.0)
 			{
 				m_DeferredTimer = kDeferredRetrySeconds;
 				RetryDeferred();
+			}
+		}
+
+		void ModelImportWatch::PollAsyncRescan()
+		{
+			if (!m_RescanRunning || !m_RescanFuture.valid())
+				return;
+			if (m_RescanFuture.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready)
+				return;
+			RescanSnapshot snap = m_RescanFuture.get();
+			m_RescanRunning = false;
+			if (snap.ContentRoot != m_ContentRoot)
+				return;
+			ApplyRescanResult(std::move(snap.Models), std::move(snap.Sources), std::move(snap.Stamps));
+			if (m_Models.size() != m_ReportedModelCount || m_Sources.size() != m_ReportedSourceCount)
+			{
+				m_ReportedModelCount = m_Models.size();
+				m_ReportedSourceCount = m_Sources.size();
+				WLD_CORE_INFO("[asset-hot-reload] model watch: {0} model(s), {1} source(s) under '{2}'",
+					m_Models.size(), m_Sources.size(), m_ContentRoot.generic_string());
 			}
 		}
 
@@ -210,75 +248,91 @@ namespace World
 				m_Sources.clear();
 				m_ModelStamps.clear();
 				m_Fingerprints.clear();
+				for (auto& [key, fut] : m_PendingHashes)
+					if (fut.valid()) fut.wait();
+				m_PendingHashes.clear();
 				return;
 			}
+			if (m_RescanRunning)
+				return;
 
-			std::vector<std::filesystem::path> found;
-			std::error_code walkError;
-			std::filesystem::recursive_directory_iterator iterator(m_ContentRoot,
-				std::filesystem::directory_options::skip_permission_denied, walkError);
-			const std::filesystem::recursive_directory_iterator end;
-			while (!walkError && iterator != end)
+			const std::filesystem::path root = m_ContentRoot;
+			auto priorStamps = m_ModelStamps;
+			m_RescanRunning = true;
+			m_RescanFuture = std::async(std::launch::async, [root, stampsIn = std::move(priorStamps)]() mutable
 			{
-				std::error_code entryError;
-				const std::filesystem::directory_entry entry = *iterator;
-				if (entry.is_regular_file(entryError) && IsModelAssetFilePath(entry.path()))
+				RescanSnapshot snap;
+				snap.ContentRoot = root;
+				std::vector<std::filesystem::path> found;
+				std::error_code walkError;
+				std::filesystem::recursive_directory_iterator iterator(root,
+					std::filesystem::directory_options::skip_permission_denied, walkError);
+				const std::filesystem::recursive_directory_iterator end;
+				while (!walkError && iterator != end)
 				{
-					found.push_back(entry.path());
-					if (found.size() >= kMaxWatchedModels)
-						break;
+					std::error_code entryError;
+					const std::filesystem::directory_entry entry = *iterator;
+					if (entry.is_regular_file(entryError) && IsModelAssetFilePath(entry.path()))
+					{
+						found.push_back(entry.path());
+						if (found.size() >= kMaxWatchedModels)
+							break;
+					}
+					iterator.increment(walkError);
 				}
-				iterator.increment(walkError);
-			}
-			std::sort(found.begin(), found.end());
+				std::sort(found.begin(), found.end());
 
-			std::vector<WatchModel> models;
-			std::vector<std::filesystem::path> sources;
-			std::unordered_map<std::string, ModelStamp> stamps;
-			for (const std::filesystem::path& absolute : found)
-			{
-				std::error_code relativeError;
-				const std::filesystem::path relative =
-					std::filesystem::relative(absolute, m_ContentRoot, relativeError);
-				if (relativeError || relative.empty() || relative.is_absolute())
-					continue;
-				const std::string assetLogical = relative.generic_string();
-
-				std::uintmax_t size = 0;
-				std::filesystem::file_time_type mtime {};
-				if (!FileStamp(absolute, size, mtime))
-					continue;
-
-				ModelStamp stamp;
-				const auto cached = m_ModelStamps.find(assetLogical);
-				const bool negativeCached = cached != m_ModelStamps.end() && cached->second.Valid
-					&& cached->second.SourceLogical.empty()
-					&& WallClockSeconds() < cached->second.RetryProbeAt;
-				if (cached != m_ModelStamps.end() && cached->second.Valid
-					&& cached->second.Size == size && cached->second.Mtime == mtime
-					&& (!cached->second.SourceLogical.empty() || negativeCached))
+				for (const std::filesystem::path& absolute : found)
 				{
-					stamp = cached->second;
-				}
-				else
-				{
-					stamp.Valid = true;
-					stamp.Size = size;
-					stamp.Mtime = mtime;
-					stamp.SourceLogical = ResolveWatchedSource(m_ContentRoot, assetLogical);
-					stamp.RetryProbeAt = stamp.SourceLogical.empty()
-						? WallClockSeconds() + kNegativeSourceRetrySeconds : 0.0;
-				}
-				stamps.emplace(assetLogical, stamp);
-				if (stamp.SourceLogical.empty())
-					continue;
+					std::error_code relativeError;
+					const std::filesystem::path relative =
+						std::filesystem::relative(absolute, root, relativeError);
+					if (relativeError || relative.empty() || relative.is_absolute())
+						continue;
+					const std::string assetLogical = relative.generic_string();
 
-				const std::filesystem::path sourceAbsolute = m_ContentRoot / stamp.SourceLogical;
-				models.push_back(WatchModel { assetLogical, stamp.SourceLogical, sourceAbsolute });
-				if (std::find(sources.begin(), sources.end(), sourceAbsolute) == sources.end())
-					sources.push_back(sourceAbsolute);
-			}
+					std::uintmax_t size = 0;
+					std::filesystem::file_time_type mtime {};
+					if (!FileStamp(absolute, size, mtime))
+						continue;
 
+					ModelStamp stamp;
+					const auto cached = stampsIn.find(assetLogical);
+					const bool negativeCached = cached != stampsIn.end() && cached->second.Valid
+						&& cached->second.SourceLogical.empty()
+						&& WallClockSeconds() < cached->second.RetryProbeAt;
+					if (cached != stampsIn.end() && cached->second.Valid
+						&& cached->second.Size == size && cached->second.Mtime == mtime
+						&& (!cached->second.SourceLogical.empty() || negativeCached))
+					{
+						stamp = cached->second;
+					}
+					else
+					{
+						stamp.Valid = true;
+						stamp.Size = size;
+						stamp.Mtime = mtime;
+						stamp.SourceLogical = ResolveWatchedSource(root, assetLogical);
+						stamp.RetryProbeAt = stamp.SourceLogical.empty()
+							? WallClockSeconds() + kNegativeSourceRetrySeconds : 0.0;
+					}
+					snap.Stamps.emplace(assetLogical, stamp);
+					if (stamp.SourceLogical.empty())
+						continue;
+
+					const std::filesystem::path sourceAbsolute = root / stamp.SourceLogical;
+					snap.Models.push_back(WatchModel { assetLogical, stamp.SourceLogical, sourceAbsolute });
+					if (std::find(snap.Sources.begin(), snap.Sources.end(), sourceAbsolute) == snap.Sources.end())
+						snap.Sources.push_back(sourceAbsolute);
+				}
+				return snap;
+			});
+		}
+
+		void ModelImportWatch::ApplyRescanResult(std::vector<WatchModel>&& models,
+			std::vector<std::filesystem::path>&& sources,
+			std::unordered_map<std::string, ModelStamp>&& stamps)
+		{
 			m_Models.swap(models);
 			m_Sources.swap(sources);
 			m_ModelStamps.swap(stamps);
@@ -306,6 +360,48 @@ namespace World
 		void ModelImportWatch::UpdateFingerprint(const std::filesystem::path& sourceAbsolute,
 			Fingerprint& state, double deltaSeconds, std::vector<std::filesystem::path>& outStableChanges)
 		{
+			const std::string key = sourceAbsolute.generic_string();
+			auto pendingIt = m_PendingHashes.find(key);
+			if (pendingIt != m_PendingHashes.end() && pendingIt->second.valid())
+			{
+				if (pendingIt->second.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready)
+					return;
+				const HashTaskResult res = pendingIt->second.get();
+				m_PendingHashes.erase(pendingIt);
+				if (!res.Ok)
+				{
+					state.Pending = false;
+					state.PendingSeconds = 0.0;
+					return;
+				}
+				if (!state.StampValid)
+				{
+					state.StampValid = true;
+					state.Size = res.Size;
+					state.Mtime = res.Mtime;
+					state.Hash = res.Hash;
+					state.HashKnown = true;
+					state.Pending = false;
+					state.PendingSeconds = 0.0;
+					return;
+				}
+				if (state.HashKnown && res.Hash == state.Hash)
+				{
+					state.Size = res.Size;
+					state.Mtime = res.Mtime;
+					state.Pending = false;
+					state.PendingSeconds = 0.0;
+					return;
+				}
+				if (!state.Pending || state.PendingHash != res.Hash)
+					state.PendingSeconds = 0.0;
+				state.Pending = true;
+				state.PendingHash = res.Hash;
+				state.PendingSize = res.Size;
+				state.PendingMtime = res.Mtime;
+				return;
+			}
+
 			std::error_code statError;
 			if (!std::filesystem::is_regular_file(sourceAbsolute, statError))
 			{
@@ -322,17 +418,18 @@ namespace World
 
 			if (!state.StampValid)
 			{
-				state.StampValid = true;
-				state.Size = size;
-				state.Mtime = mtime;
-				state.Pending = false;
-				state.PendingSeconds = 0.0;
-				std::vector<uint8_t> bytes;
-				if (ReadFileBytes(sourceAbsolute, bytes))
-				{
-					state.Hash = Crypto::Sha256Hex(bytes);
-					state.HashKnown = true;
-				}
+				m_PendingHashes.emplace(key, std::async(std::launch::async,
+					[sourceAbsolute, size, mtime]() -> HashTaskResult
+					{
+						HashTaskResult res { size, mtime, false, {} };
+						std::vector<uint8_t> bytes;
+						if (ReadFileBytes(sourceAbsolute, bytes))
+						{
+							res.Hash = Crypto::Sha256Hex(bytes);
+							res.Ok = true;
+						}
+						return res;
+					}));
 				return;
 			}
 			if (!state.Pending && size == state.Size && mtime == state.Mtime)
@@ -343,28 +440,19 @@ namespace World
 			}
 			else
 			{
-				std::vector<uint8_t> bytes;
-				if (!ReadFileBytes(sourceAbsolute, bytes))
-				{
-					state.Pending = false;
-					state.PendingSeconds = 0.0;
-					return;
-				}
-				const std::string hash = Crypto::Sha256Hex(bytes);
-				if (state.HashKnown && hash == state.Hash)
-				{
-					state.Size = size;
-					state.Mtime = mtime;
-					state.Pending = false;
-					state.PendingSeconds = 0.0;
-					return;
-				}
-				if (!state.Pending || state.PendingHash != hash)
-					state.PendingSeconds = 0.0;
-				state.Pending = true;
-				state.PendingHash = hash;
-				state.PendingSize = size;
-				state.PendingMtime = mtime;
+				m_PendingHashes.emplace(key, std::async(std::launch::async,
+					[sourceAbsolute, size, mtime]() -> HashTaskResult
+					{
+						HashTaskResult res { size, mtime, false, {} };
+						std::vector<uint8_t> bytes;
+						if (ReadFileBytes(sourceAbsolute, bytes))
+						{
+							res.Hash = Crypto::Sha256Hex(bytes);
+							res.Ok = true;
+						}
+						return res;
+					}));
+				return;
 			}
 
 			if (!state.Pending)
@@ -590,6 +678,12 @@ namespace World
 
 		void ModelImportWatch::Shutdown()
 		{
+			if (m_RescanFuture.valid())
+				m_RescanFuture.wait();
+			m_RescanRunning = false;
+			for (auto& [key, fut] : m_PendingHashes)
+				if (fut.valid()) fut.wait();
+			m_PendingHashes.clear();
 			{
 				std::lock_guard<std::mutex> lock(m_Mutex);
 				if (m_Shutdown)

@@ -356,6 +356,8 @@ namespace World
 		bool m_PendingViewportFocus = false;
 		bool m_PlayPointerEscHeld = false;
 		bool m_HasRenderedScene = false;
+		bool m_HasValidSceneImage = false;
+		double m_AssetHotReloadAccum = 0.0;
 		float m_LastDeltaSeconds = 0.0f;
 
 		// Gizmo operation type

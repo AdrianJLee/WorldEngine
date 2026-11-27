@@ -3,6 +3,7 @@
 #include "World/RHI/OpenGL/OpenGLTexture.h"
 
 #include <glad/glad.h>
+#include <GLFW/glfw3.h>
 
 namespace World::Rhi::OpenGL
 {
@@ -79,6 +80,11 @@ namespace World::Rhi::OpenGL
 
 	OpenGLFramebuffer::~OpenGLFramebuffer()
 	{
+		if (m_BlitReadFbo && glfwGetCurrentContext() == m_BlitReadContext)
+		{
+			glDeleteFramebuffers(1, &m_BlitReadFbo);
+			m_BlitReadFbo = 0;
+		}
 		if (m_ID)
 			glDeleteFramebuffers(1, &m_ID);
 	}
@@ -86,6 +92,23 @@ namespace World::Rhi::OpenGL
 	uint32_t OpenGLFramebuffer::GetAttachmentID(size_t index) const
 	{
 		return index < m_AttachmentIDs.size() ? m_AttachmentIDs[index] : 0;
+	}
+
+	uint32_t OpenGLFramebuffer::GetOrCreateBlitReadFbo(uint32_t colorTexId) const
+	{
+		void* ctx = glfwGetCurrentContext();
+		if (m_BlitReadFbo == 0 || m_BlitReadContext != ctx || !glIsFramebuffer(m_BlitReadFbo))
+		{
+			glCreateFramebuffers(1, &m_BlitReadFbo);
+			m_BlitReadContext = ctx;
+			m_BlitReadTexId = 0;
+		}
+		if (m_BlitReadFbo && m_BlitReadTexId != colorTexId)
+		{
+			glNamedFramebufferTexture(m_BlitReadFbo, GL_COLOR_ATTACHMENT0, colorTexId, 0);
+			m_BlitReadTexId = colorTexId;
+		}
+		return m_BlitReadFbo;
 	}
 
 	int OpenGLFramebuffer::ReadPixel(uint32_t attachmentIndex, int x, int y)

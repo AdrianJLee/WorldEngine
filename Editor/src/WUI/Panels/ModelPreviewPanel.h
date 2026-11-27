@@ -6,6 +6,7 @@
 #include "World/Asset/WAnimationClipIO.h"
 #include "World/Animation/SkeletonRetargeter.h"
 #include "World/Physics/ConvexDecomposition.h"
+#include "World/Renderer/AssetHotReload.h"
 #include "World/Renderer/Material.h"
 #include "World/Renderer/Mesh.h"
 #include "World/Renderer/MeshLODGenerator.h"
@@ -16,6 +17,7 @@
 
 #include <array>
 #include <chrono>
+#include <filesystem>
 #include <future>
 #include <string>
 #include <unordered_set>
@@ -74,6 +76,9 @@ namespace World
 		MeshBounds ComputeWorldBounds() const;
 		void ResolveSource();
 		void RefreshSyncState();
+		void PollAsyncSyncCheck();
+		void EvaluateSyncStatus(const AssetFingerprint* fingerprint);
+		void InvalidatePoseAndBoundsCache();
 
 		struct PreviewLineVertex
 		{
@@ -161,12 +166,31 @@ namespace World
 		bool m_SettingsFromAsset = false;
 		bool m_SettingsDirty = false;
 		double m_NextSyncCheck = 0.0;
+		struct AsyncSyncCheckResult
+		{
+			std::string SourceLogical;
+			std::uintmax_t DiskSize = 0;
+			std::filesystem::file_time_type DiskMtime {};
+			bool HasDiskStamp = false;
+			AssetFingerprint Fingerprint {};
+		};
+		std::future<AsyncSyncCheckResult> m_AsyncSyncFuture;
+		bool m_AsyncSyncRunning = false;
+		std::uintmax_t m_LastSourceDiskSize = 0;
+		std::filesystem::file_time_type m_LastSourceDiskMtime {};
+		bool m_HasSourceDiskStamp = false;
+		AssetFingerprint m_CachedSourceFingerprint {};
+		bool m_HasSourceFingerprint = false;
 
 		uint32_t m_PreviewWidth = 0;
 		uint32_t m_PreviewHeight = 0;
 		void* m_PreviewTextureHandle = nullptr;
 		uint64_t m_PreviewTextureId = 0;
 		uint32_t m_UiTextureGeneration = 0;
+		uint64_t m_RegisteredThumbnailTexId = 0;
+		uint32_t m_RegisteredThumbnailW = 0;
+		uint32_t m_RegisteredThumbnailH = 0;
+		std::string m_RegisteredThumbnailPath;
 		int m_PreviewCaptureFrame = 0;
 		int m_PreviewCaptureWritten = 0;
 		void* m_GpuDevice = nullptr;
@@ -340,5 +364,27 @@ namespace World
 		Rhi::Handle<Rhi::Pipeline> m_PreviewLinePipeline;
 		std::array<Rhi::Handle<Rhi::Buffer>, Renderer::FramesInFlight> m_PreviewLineBuffers {};
 		std::array<uint32_t, Renderer::FramesInFlight> m_PreviewLineCapacities {};
+		std::array<uint64_t, Renderer::FramesInFlight> m_PreviewGridUploadedGen {};
+		std::array<uint32_t, Renderer::FramesInFlight> m_PreviewGridUploadedVerts {};
+
+		mutable MeshBounds m_CachedWorldBounds {};
+		mutable bool m_WorldBoundsValid = false;
+
+		mutable std::vector<PreviewLineVertex> m_CachedGridLines;
+		mutable bool m_GridCacheValid = false;
+		mutable glm::vec3 m_CachedGridFocus { 0.0f };
+		mutable float m_CachedGridDist = -1.0f;
+		mutable glm::vec3 m_CachedGridAxisX { 0.0f };
+		mutable glm::vec3 m_CachedGridAxisZ { 0.0f };
+		mutable uint64_t m_GridCacheGen = 1;
+
+		std::vector<std::vector<glm::mat4>> m_CachedSkinPalettes;
+		std::vector<glm::mat4> m_CachedNodeWorld;
+		bool m_PoseCacheValid = false;
+		int m_PoseCacheClipIndex = -1;
+		float m_PoseCacheAnimTime = -1.0f;
+		bool m_PoseCacheRestPose = false;
+		uint64_t m_PoseRevision = 1;
+		uint64_t m_PoseCacheRevision = 0;
 	};
 }

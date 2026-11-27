@@ -11,6 +11,7 @@
 namespace World::Rhi::OpenGL
 {
 	class OpenGLPipeline;
+	class OpenGLTexture;
 
 	enum class GLCommandKind : uint8_t
 	{
@@ -54,6 +55,7 @@ namespace World::Rhi::OpenGL
 	{
 	public:
 		OpenGLCommandBuffer() = default;
+		~OpenGLCommandBuffer() override;
 
 		void Replay();
 		bool IsRecording() const { return m_Recording; }
@@ -115,9 +117,15 @@ namespace World::Rhi::OpenGL
 
 	private:
 		GLCommand& Push(GLCommandKind kind);
+		void BlitResolveTexture(const OpenGLTexture& src, const OpenGLTexture& dst,
+			uint32_t srcMip, uint32_t dstMip);
+		void ResolvePassAttachments(const RenderPass& pass, const Framebuffer& framebuffer);
 
 		std::vector<GLCommand> m_Commands;
 		bool m_Recording = false;
 		bool m_PushConstantsWarned = false;
+		uint32_t m_ResolveReadFbo = 0;
+		uint32_t m_ResolveDrawFbo = 0;
+		void* m_ResolveFboContext = nullptr;
 	};
 }

@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <deque>
 #include <filesystem>
+#include <future>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -35,6 +36,7 @@ namespace World
 
 			static constexpr double kRescanSeconds = 2.0;
 			static constexpr double kStableSeconds = 2.0;
+			static constexpr double kFingerprintPollSeconds = 0.5;
 			static constexpr std::size_t kHeaderProbeBytes = 256 * 1024;
 			static constexpr std::size_t kMaxWatchedAssets = 4096;
 
@@ -87,6 +89,9 @@ namespace World
 			};
 
 			void Rescan();
+			void PollAsyncRescan();
+			void ApplyRescanResult(std::vector<WatchFile>&& files,
+				std::vector<std::string>&& assets);
 			void UpdateFingerprint(const WatchFile& file, Fingerprint& state, double deltaSeconds,
 				std::vector<std::string>& outStableChanges);
 			void EnqueueBake(const std::string& assetLogical);
@@ -94,10 +99,27 @@ namespace World
 
 			std::filesystem::path m_ContentRoot;
 			double m_RescanTimer = 0.0;
+			double m_FingerprintTimer = 0.0;
 			std::vector<WatchFile> m_Files;
 			std::size_t m_ReportedAssetCount = ~std::size_t { 0 };
 			std::size_t m_ReportedFileCount = ~std::size_t { 0 };
 			std::unordered_map<std::string, Fingerprint> m_Fingerprints;
+			struct HashTaskResult
+			{
+				std::uintmax_t Size = 0;
+				std::filesystem::file_time_type Mtime {};
+				bool Ok = false;
+				std::string Hash;
+			};
+			struct RescanSnapshot
+			{
+				std::filesystem::path ContentRoot;
+				std::vector<WatchFile> Files;
+				std::vector<std::string> Assets;
+			};
+			std::unordered_map<std::string, std::future<HashTaskResult>> m_PendingHashes;
+			std::future<RescanSnapshot> m_RescanFuture;
+			bool m_RescanRunning = false;
 			std::vector<std::string> m_Assets;
 
 			std::thread m_Worker;
