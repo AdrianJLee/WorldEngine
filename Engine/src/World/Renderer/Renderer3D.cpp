@@ -209,9 +209,12 @@ uint32_t Renderer3D::SubmitShadowSkinned(const Ref<Mesh>& mesh, uint32_t submesh
 uint32_t Renderer3D::SubmitSkinnedInternal(const Ref<Mesh>& mesh, uint32_t submeshIndex, const Ref<Material>& material, const glm::vec4* baseColor, const glm::mat4& transform, const glm::mat4* palette, uint32_t paletteCount, int32_t entityId, bool shadow, bool reservedPalette){
 		State& state = GetState();
 		const bool isTransparent = !shadow && material && material->GetDesc().BlendMode == MaterialBlendMode::Transparent;
+		const bool doubleSided = material && material->GetDesc().DoubleSided;
 		const Rhi::Handle<Rhi::Pipeline>& pipeline = shadow
-			? state.SkinnedShadowPipeline
-			: (isTransparent ? state.SkinnedTransparentPipeline : state.SkinnedPipeline);
+			? ((doubleSided && state.SkinnedShadowPipelineDoubleSided) ? state.SkinnedShadowPipelineDoubleSided : state.SkinnedShadowPipeline)
+			: (isTransparent
+				? ((doubleSided && state.SkinnedTransparentPipelineDoubleSided) ? state.SkinnedTransparentPipelineDoubleSided : state.SkinnedTransparentPipeline)
+				: ((doubleSided && state.SkinnedPipelineDoubleSided) ? state.SkinnedPipelineDoubleSided : state.SkinnedPipeline));
 		if (!mesh || !state.CommandBuffer || !pipeline)
 		{
 			state.NextDraw = {};

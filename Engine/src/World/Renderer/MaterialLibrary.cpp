@@ -3,6 +3,7 @@
 #include "World/Renderer/MaterialLibrary.h"
 #include "World/Core/AssetId.h"
 
+#include "World/Core/Application.h"
 #include "World/Core/Log.h"
 #include "World/Renderer/MaterialSurface.h"
 #include "World/Renderer/MaterialSurfaceRuntime.h"
@@ -282,21 +283,31 @@ namespace World
 		{
 			const bool isEngineKey = key.rfind("engine/", 0) == 0 || key.rfind("Engine/", 0) == 0;
 			std::error_code ec;
+			const bool hasVfs = Application::HasInstance();
+			const bool inEngineDisk = !World::Paths::EngineContentRoot().empty()
+				&& std::filesystem::exists(World::Paths::EngineContentRoot() / key, ec);
+			const bool inEngineVfs = hasVfs
+				&& !Application::Get().GetContext().Vfs().Exists(key)
+				&& Application::Get().GetContext().Vfs().Exists("engine/" + key);
 			const bool resolvedFromEngine = isEngineKey
 				|| (!std::filesystem::exists(World::Paths::AssetRoot() / key, ec)
-					&& !World::Paths::EngineContentRoot().empty()
-					&& std::filesystem::exists(World::Paths::EngineContentRoot() / key, ec));
-			if (resolvedFromEngine && !World::Paths::EngineContentRoot().empty())
+					&& (inEngineDisk || inEngineVfs));
+			if (resolvedFromEngine && (!World::Paths::EngineContentRoot().empty() || hasVfs))
 			{
-				const auto normalizeEngineTex = [&ec](std::string& texPath)
+				const auto normalizeEngineTex = [&ec, hasVfs](std::string& texPath)
 				{
 					if (texPath.empty())
 						return;
 					std::replace(texPath.begin(), texPath.end(), '\\', '/');
 					if (texPath.rfind("engine/", 0) == 0 || texPath.rfind("Engine/", 0) == 0)
 						return;
-					if (!std::filesystem::exists(World::Paths::AssetRoot() / texPath, ec)
-						&& std::filesystem::exists(World::Paths::EngineContentRoot() / texPath, ec))
+					const bool onAssetDisk = std::filesystem::exists(World::Paths::AssetRoot() / texPath, ec);
+					const bool onEngineDisk = !World::Paths::EngineContentRoot().empty()
+						&& std::filesystem::exists(World::Paths::EngineContentRoot() / texPath, ec);
+					const bool inEngineTexVfs = hasVfs
+						&& !Application::Get().GetContext().Vfs().Exists(texPath)
+						&& Application::Get().GetContext().Vfs().Exists("engine/" + texPath);
+					if (!onAssetDisk && (onEngineDisk || inEngineTexVfs))
 					{
 						texPath = "engine/" + texPath;
 					}

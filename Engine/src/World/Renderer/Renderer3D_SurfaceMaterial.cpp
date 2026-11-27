@@ -126,7 +126,7 @@ SurfaceDrawState PrepareSurfaceDraw(State& state, const Ref<Material>& material,
 			if (version == 0)
 				return draw;
 			Rhi::Handle<Rhi::Pipeline> pipeline;
-			if (!FetchSurfacePipeline(key, variant, &pipeline))
+			if (!FetchSurfacePipeline(key, variant, &pipeline, material->GetDesc().DoubleSided))
 			{
 				WarnSurfaceFallbackOnce(key, variant,
 					"The vertex stage for this variant did not build a pipeline (keep VSMain/VSMainInstanced/VSMainSkinned when editing the material shader source)");
@@ -533,7 +533,10 @@ uint32_t SubmitObject(State& state, const Ref<Mesh>& mesh, const Ref<Material>& 
 				{
 					materialSet = MaterialSetFor(state, material, slot);
 					if (desc->BlendMode == MaterialBlendMode::Transparent)
-						pipeline = &state.TransparentPipeline;
+						pipeline = (desc->DoubleSided && state.TransparentPipelineDoubleSided)
+							? &state.TransparentPipelineDoubleSided : &state.TransparentPipeline;
+					else if (desc->DoubleSided && state.PipelineDoubleSided)
+						pipeline = &state.PipelineDoubleSided;
 				}
 			}
 			BindObject(state, slot, index, cached->second, *pipeline, state.ObjectSets[slot][index],
@@ -960,13 +963,21 @@ void Renderer3D::Init(){
 			}
 		}
 		state.Pipeline = pipelines.Solid;
+		state.PipelineDoubleSided = pipelines.SolidDoubleSided;
 		state.InstancedPipeline = pipelines.Instanced;
+		state.InstancedPipelineDoubleSided = pipelines.InstancedDoubleSided;
 		state.TransparentPipeline = pipelines.Transparent;
+		state.TransparentPipelineDoubleSided = pipelines.TransparentDoubleSided;
 		state.ShadowPipeline = pipelines.Shadow;
+		state.ShadowPipelineDoubleSided = pipelines.ShadowDoubleSided;
 		state.InstancedShadowPipeline = pipelines.InstancedShadow;
+		state.InstancedShadowPipelineDoubleSided = pipelines.InstancedShadowDoubleSided;
 		state.SkinnedPipeline = pipelines.Skinned;
+		state.SkinnedPipelineDoubleSided = pipelines.SkinnedDoubleSided;
 		state.SkinnedTransparentPipeline = pipelines.SkinnedTransparent;
+		state.SkinnedTransparentPipelineDoubleSided = pipelines.SkinnedTransparentDoubleSided;
 		state.SkinnedShadowPipeline = pipelines.SkinnedShadow;
+		state.SkinnedShadowPipelineDoubleSided = pipelines.SkinnedShadowDoubleSided;
 		state.VelocityPipeline = pipelines.Velocity;
 		state.VelocitySkinnedPipeline = pipelines.VelocitySkinned;
 

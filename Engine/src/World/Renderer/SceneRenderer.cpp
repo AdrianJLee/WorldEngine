@@ -2190,7 +2190,8 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 					for (const uint32_t drawIndex : shadowDraws)
 					{
 						const FrameMeshDraw& draw = draws[drawIndex];
-						if (draw.Skinned || draw.AlphaMasked || (draw.MorphWeights && !draw.MorphWeights->empty()))
+						const bool dsShadow = draw.MaterialAsset && draw.MaterialAsset->GetDesc().DoubleSided;
+						if (draw.Skinned || draw.AlphaMasked || dsShadow || (draw.MorphWeights && !draw.MorphWeights->empty()))
 							continue;
 						shadowBuckets[{ draw.MeshAsset.get(), draw.SubmeshIndex }].push_back(drawIndex);
 					}
@@ -2211,8 +2212,9 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 						Renderer3D::SubmitShadowSkinned(draw.MeshAsset, draw.SubmeshIndex, draw.MaterialAsset, *draw.Model, palData, palCount);
 						continue;
 					}
+					const bool dsShadow = draw.MaterialAsset && draw.MaterialAsset->GetDesc().DoubleSided;
 					const auto found = shadowBuckets.find({ draw.MeshAsset.get(), draw.SubmeshIndex });
-					if (!draw.AlphaMasked && !shMorphPtr && found != shadowBuckets.end() && found->second.size() >= 4)
+					if (!draw.AlphaMasked && !dsShadow && !shMorphPtr && found != shadowBuckets.end() && found->second.size() >= 4)
 						continue;
 					if (shMorphPtr)
 						Renderer3D::SetNextDrawOptions(0, shMorphPtr, shMorphCount);
@@ -2247,6 +2249,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 				{
 					if (m_ActiveScene)
 					{
+						TerrainRenderer::SetContext(m_CommandBuffers[slot], m_GlobalDescriptorSets[slot]);
 						auto terrainView = m_ActiveScene->m_Registry.view<TransformComponent, TerrainComponent>();
 						for (auto entity : terrainView)
 						{
@@ -2626,15 +2629,32 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 					{
 						std::vector<glm::vec3> verts;
 						std::vector<uint32_t> idxs;
-						if (const auto* mr = reg.try_get<MeshRendererComponent>(e); mr && mr->Mesh.HasPath())
+						bool hasDoubleSided = false;
+						if (const auto* mr = reg.try_get<MeshRendererComponent>(e))
 						{
-							Asset::WModelData wd;
-							std::string wdErr;
-							if (Asset::WModelIO::ReadFile(StringPool::Get().PathOf(mr->Mesh.Path), wd, &wdErr) && !wd.Vertices.empty())
+							if (mr->Material.HasPath())
 							{
-								verts.reserve(wd.Vertices.size());
-								for (const auto& v : wd.Vertices) verts.push_back(v.Position);
-								idxs = wd.Indices;
+								if (Ref<Material> m = MaterialLibrary::Get().Load(std::string(StringPool::Get().PathOf(mr->Material.Path))))
+									hasDoubleSided = hasDoubleSided || m->GetDesc().DoubleSided;
+							}
+							if (mr->Mesh.HasPath())
+							{
+								Asset::WModelData wd;
+								std::string wdErr;
+								if (Asset::WModelIO::ReadFile(StringPool::Get().PathOf(mr->Mesh.Path), wd, &wdErr) && !wd.Vertices.empty())
+								{
+									verts.reserve(wd.Vertices.size());
+									for (const auto& v : wd.Vertices) verts.push_back(v.Position);
+									idxs = wd.Indices;
+									for (const std::string& slotMat : wd.MaterialSlots)
+									{
+										if (!slotMat.empty())
+										{
+											if (Ref<Material> sm = MaterialLibrary::Get().Load(slotMat))
+												hasDoubleSided = hasDoubleSided || sm->GetDesc().DoubleSided;
+										}
+									}
+								}
 							}
 						}
 						else if (const auto* wb = reg.try_get<WhiteboxComponent>(e))
@@ -2644,6 +2664,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 							verts = std::move(wm.Vertices);
 							idxs = std::move(wm.Indices);
 						}
+						entry.DoubleSided = hasDoubleSided;
 						if (!verts.empty() && idxs.size() >= 3u)
 						{
 							std::vector<uint32_t> clusteredIdx;
@@ -2686,7 +2707,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 							: reg.get<TransformComponent>(e).GetLocalMatrix();
 						if (m_GpuMeshletCuller.Dispatch(m_CommandBuffers[slot], entry.ClusterSsbo,
 							static_cast<uint32_t>(entry.Clusters.size()), world, planesArr, camWorldPos,
-							entry.VisibleSsbo, entry.StatsSsbo, true, true))
+							entry.VisibleSsbo, entry.StatsSsbo, true, !entry.DoubleSided))
 						{
 							dispatchedGpu = true;
 						}

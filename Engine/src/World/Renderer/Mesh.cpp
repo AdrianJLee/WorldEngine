@@ -2,6 +2,7 @@
 #include "World/Renderer/Mesh.h"
 
 #include "World/Asset/WModelIO.h"
+#include "World/Core/Application.h"
 #include "World/Core/StringPool.h"
 #include "World/Utils/Paths.h"
 #include "World/Renderer/Renderer3D.h"
@@ -297,15 +298,21 @@ namespace World
 			std::replace(normModelPath.begin(), normModelPath.end(), '\\', '/');
 			const bool isEngineModel = normModelPath.rfind("engine/", 0) == 0
 				|| normModelPath.rfind("Engine/", 0) == 0;
-			if (isEngineModel && !World::Paths::EngineContentRoot().empty())
+			if (isEngineModel)
 			{
 				std::error_code ec;
+				const bool hasVfs = Application::HasInstance();
 				for (std::string& slot : materialSlots)
 				{
 					if (slot.empty()) continue;
 					std::replace(slot.begin(), slot.end(), '\\', '/');
-					if (slot.rfind("engine/", 0) != 0 && slot.rfind("Engine/", 0) != 0
-						&& std::filesystem::exists(World::Paths::EngineContentRoot() / slot, ec))
+					if (slot.rfind("engine/", 0) == 0 || slot.rfind("Engine/", 0) == 0)
+						continue;
+					const bool onEngineDisk = !World::Paths::EngineContentRoot().empty()
+						&& std::filesystem::exists(World::Paths::EngineContentRoot() / slot, ec);
+					const bool inEngineVfs = hasVfs
+						&& Application::Get().GetContext().Vfs().Exists("engine/" + slot);
+					if (onEngineDisk || inEngineVfs)
 					{
 						slot = "engine/" + slot;
 					}

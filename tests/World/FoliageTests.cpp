@@ -708,7 +708,7 @@ static void GenerateSampleDefaultFoliageAsset()
 
 	FoliageType flower;
 	flower.Name = "Wild Flowers";
-	flower.MeshAsset.Path = StringPool::Get().InternPath("engine/models/foliage/grass_cluster.wmodel");
+	flower.MeshAsset.Path = StringPool::Get().InternPath("engine/models/foliage/wild_flower.wmodel");
 	flower.MaterialAsset.Path = StringPool::Get().InternPath("engine/textures/foliage/wild_flower.png");
 	flower.Density = 1.0f;
 	flower.ScaleMinMax = glm::vec2(0.6f, 1.0f);
@@ -852,10 +852,10 @@ int main()
 	{
 		struct FoliageLodCheck { const char* Base; int MaxLod; uint32_t MinTris; };
 		const FoliageLodCheck checks[] = {
-			{ "Engine/content/models/foliage/grass_cluster", 2, 300 },
-			{ "Engine/content/models/foliage/bush_cluster", 2, 600 },
-			{ "Engine/content/models/foliage/wild_flower", 2, 300 },
-			{ "Engine/content/models/foliage/fern_cluster", 2, 300 },
+			{ "Engine/content/models/foliage/grass_cluster", 2, 600 },
+			{ "Engine/content/models/foliage/bush_cluster", 2, 1200 },
+			{ "Engine/content/models/foliage/wild_flower", 2, 900 },
+			{ "Engine/content/models/foliage/fern_cluster", 2, 600 },
 			{ "Engine/content/models/foliage/scatter_pebble", 5, 500 },
 		};
 		for (const auto& c : checks)
@@ -866,6 +866,11 @@ int main()
 			const uint32_t tris0 = static_cast<uint32_t>(d0.Indices.size() / 3);
 			assert(tris0 >= c.MinTris);
 			assert(!d0.MaterialSlots.empty() && !d0.MaterialSlots[0].empty());
+			if (std::string(c.Base).find("scatter_pebble") == std::string::npos)
+			{
+				assert(std::abs(d0.Bounds.Min.y) < 0.035f);
+				assert(d0.Bounds.Max.y > 0.25f);
+			}
 			for (const auto& v : d0.Vertices)
 			{
 				const float nlen = glm::length(v.Normal);
@@ -881,7 +886,12 @@ int main()
 				prevTris = trisL;
 			}
 		}
-		std::cout << "[PASS] Built-in botanical foliage .wmodel & monotonic LOD checks passed\n";
+		FoliageData templateFoliage;
+		assert(templateFoliage.LoadFromFile("templates/project-example/assets/foliage/default.wfoliage"));
+		assert(templateFoliage.GetTypeCount() >= 4);
+		const std::string flowerMesh = std::string(StringPool::Get().PathOf(templateFoliage.GetType(1).MeshAsset.Path));
+		assert(flowerMesh.find("wild_flower.wmodel") != std::string::npos);
+		std::cout << "[PASS] Built-in botanical foliage .wmodel, monotonic LOD & default.wfoliage checks passed\n";
 	}
 	std::cout << "All World.Foliage tests passed successfully!\n";
 	return 0;

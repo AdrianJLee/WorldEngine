@@ -147,6 +147,7 @@ namespace World
 			uint32_t MaxT = 126u;
 			uint32_t VertexCount = 0u;
 			uint32_t TriangleCount = 0u;
+			bool DoubleSided = false;
 			std::vector<GpuMeshlet> Clusters;
 			Rhi::Handle<Rhi::Buffer> ClusterSsbo;
 			Rhi::Handle<Rhi::Buffer> VisibleSsbo;

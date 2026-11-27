@@ -258,7 +258,9 @@ uint32_t Renderer3D::SubmitShadow(const Ref<Mesh>& mesh, const Ref<Material>& ma
 			hasMorph ? &morphUniforms : nullptr);
 
 		Rhi::Handle<Rhi::DescriptorSet> matSet = material ? MaterialSetFor(state, material, slot) : nullptr;
-		state.CommandBuffer->BindPipeline(state.ShadowPipeline);
+		const Rhi::Handle<Rhi::Pipeline>& shadowPipe = (desc && desc->DoubleSided && state.ShadowPipelineDoubleSided)
+			? state.ShadowPipelineDoubleSided : state.ShadowPipeline;
+		state.CommandBuffer->BindPipeline(shadowPipe);
 		state.CommandBuffer->BindDescriptorSet(state.ShadowObjectSets[slot][index], 1);
 		if (matSet) state.CommandBuffer->BindDescriptorSet(matSet, 2);
 		else if (state.DefaultMaterialSets[slot]) state.CommandBuffer->BindDescriptorSet(state.DefaultMaterialSets[slot], 2);
@@ -322,7 +324,9 @@ uint32_t Renderer3D::SubmitShadowSubmesh(const Ref<Mesh>& mesh, uint32_t submesh
 			hasMorph ? &morphUniforms : nullptr);
 
 		Rhi::Handle<Rhi::DescriptorSet> matSet = material ? MaterialSetFor(state, material, slot) : nullptr;
-		state.CommandBuffer->BindPipeline(state.ShadowPipeline);
+		const Rhi::Handle<Rhi::Pipeline>& shadowPipe = (desc && desc->DoubleSided && state.ShadowPipelineDoubleSided)
+			? state.ShadowPipelineDoubleSided : state.ShadowPipeline;
+		state.CommandBuffer->BindPipeline(shadowPipe);
 		state.CommandBuffer->BindDescriptorSet(state.ShadowObjectSets[slot][index], 1);
 		if (matSet) state.CommandBuffer->BindDescriptorSet(matSet, 2);
 		else if (state.DefaultMaterialSets[slot]) state.CommandBuffer->BindDescriptorSet(state.DefaultMaterialSets[slot], 2);

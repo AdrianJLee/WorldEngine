@@ -93,6 +93,7 @@ struct FoliageUniforms
 [[vk::binding(1, 1)]] ConstantBuffer<FoliageUniforms> u_Foliage;
 
 [[vk::binding(4, 2)]] Sampler2D u_AlbedoTexture;
+[[vk::binding(5, 2)]] Sampler2D u_NormalTexture;
 
 struct VSInput
 {
@@ -209,11 +210,6 @@ PSInput VSMain(VSInput input)
         input.InstanceTransform1.xyz * input.Normal.y +
         input.InstanceTransform2.xyz * input.Normal.z
     );
-
-    if (!isRock)
-    {
-        worldPos += worldNormal * 0.02f;
-    }
 
     output.WorldPos = worldPos;
     output.Normal = worldNormal;
@@ -935,7 +931,33 @@ PS_OUTPUT PSMain(PSInput input)
     const float3 viewDirection = dot(toCam, toCam) > 1e-8f ? normalize(toCam) : float3(0.0f, 0.0f, 1.0f);
 
     // Orient double-sided vegetation normal toward viewer (backend-independent across GL/VK)
-    const float3 faceN = (!isRock && dot(rawN, viewDirection) < 0.0f) ? -rawN : rawN;
+    const float3 geomN = (!isRock && dot(rawN, viewDirection) < 0.0f) ? -rawN : rawN;
+
+    const float3 dpdx = ddx(worldPos);
+    const float3 dpdy = ddy(worldPos);
+    const float2 duvdx = ddx(input.TexCoord);
+    const float2 duvdy = ddy(input.TexCoord);
+    const float uvDet = duvdx.x * duvdy.y - duvdy.x * duvdx.y;
+    const float uvSign = uvDet < 0.0f ? -1.0f : 1.0f;
+
+    float3 rawTangent = (dpdx * duvdy.y - dpdy * duvdx.y) * uvSign;
+    rawTangent = rawTangent - geomN * dot(rawTangent, geomN);
+    if (dot(rawTangent, rawTangent) < 1e-12f)
+    {
+        const float3 axis = abs(geomN.y) < 0.99f
+            ? float3(0.0f, 1.0f, 0.0f) : float3(1.0f, 0.0f, 0.0f);
+        rawTangent = cross(axis, geomN);
+    }
+    const float3 geomT = normalize(rawTangent);
+    const float3 rawBitangent = (dpdy * duvdx.x - dpdx * duvdy.x) * uvSign;
+    const float bitangentSign = dot(cross(geomN, geomT), rawBitangent) < 0.0f ? -1.0f : 1.0f;
+    const float3 geomB = normalize(cross(geomN, geomT)) * bitangentSign;
+
+    const float3 sampledNormal = u_NormalTexture.Sample(input.TexCoord).xyz * 2.0f - 1.0f;
+    const float3 perturbedN = geomT * sampledNormal.x + geomB * sampledNormal.y + geomN * sampledNormal.z;
+    float3 faceN = dot(perturbedN, perturbedN) > 1e-10f ? normalize(perturbedN) : geomN;
+    if (!isRock && dot(faceN, viewDirection) < 0.0f)
+        faceN = -faceN;
 
     const float rootAO = isRock ? 0.88f : lerp(0.40f, 1.0f, saturate(1.0f - input.TexCoord.y * 0.85f));
     const float leafThinness = isRock ? 0.0f : lerp(0.45f, 1.0f, saturate(1.0f - input.TexCoord.y * 0.80f));

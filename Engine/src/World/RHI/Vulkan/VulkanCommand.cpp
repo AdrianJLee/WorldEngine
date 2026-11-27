@@ -131,6 +131,7 @@ namespace World::Rhi::Vulkan
 		m_ActivePassAttachments.clear();
 		m_ActivePass = nullptr;
 		m_LastPipelineLayout = VK_NULL_HANDLE;
+		m_LastBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
 		VkCommandBufferBeginInfo info{};
 		info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
 		info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -148,15 +149,21 @@ namespace World::Rhi::Vulkan
 	void VulkanCommandBuffer::BeginRenderPass(const Handle<RenderPass>& pass,
 		const Handle<Framebuffer>& framebuffer, const std::vector<ClearValue>& clears)
 	{
+		m_LastPipelineLayout = VK_NULL_HANDLE;
+		m_LastBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+		m_PendingDescriptorSets.clear();
 		const auto vulkanPass = std::static_pointer_cast<VulkanRenderPass>(pass);
 		const auto vulkanFramebuffer = std::static_pointer_cast<VulkanFramebuffer>(framebuffer);
-		std::vector<VkClearValue> clearValues(clears.size());
-		for (size_t i = 0; i < clears.size(); ++i)
+		const RenderPassDesc& passDesc = vulkanPass->GetDesc();
+		const size_t neededClears = std::max(clears.size(), passDesc.Attachments.size());
+		std::vector<VkClearValue> clearValues(neededClears);
+		for (size_t i = 0; i < neededClears; ++i)
 		{
-			if (clears[i].IsDepthStencil)
-				clearValues[i].depthStencil = { clears[i].DepthStencil.Depth, clears[i].DepthStencil.Stencil };
+			const ClearValue& src = (i < clears.size()) ? clears[i] : passDesc.Attachments[i].Clear;
+			if (src.IsDepthStencil)
+				clearValues[i].depthStencil = { src.DepthStencil.Depth, src.DepthStencil.Stencil };
 			else
-				std::memcpy(clearValues[i].color.float32, &clears[i].Color, sizeof(clears[i].Color));
+				std::memcpy(clearValues[i].color.float32, &src.Color, sizeof(src.Color));
 		}
 		VkRenderPassBeginInfo info{};
 		info.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
@@ -193,6 +200,9 @@ namespace World::Rhi::Vulkan
 		}
 		m_ActivePassAttachments.clear();
 		m_ActivePass = nullptr;
+		m_LastPipelineLayout = VK_NULL_HANDLE;
+		m_LastBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+		m_PendingDescriptorSets.clear();
 	}
 
 	void VulkanCommandBuffer::SetViewport(const Viewport& viewport)

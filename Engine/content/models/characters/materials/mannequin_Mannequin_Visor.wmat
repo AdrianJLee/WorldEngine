@@ -2,7 +2,7 @@
 FormatVersion: 3
 AssetId: 0x7FE6996A3765502C
 Name: "Mannequin Visor"
-BaseColor: [0.76831627, 0.8720871, 0.91374385, 1]
+BaseColor: [0.76831627, 0.8720871, 0.90354544, 1]
 Metallic: 1
 Roughness: 1
 Emissive: [1.2, 1.2, 1.2]
@@ -10,7 +10,7 @@ AlbedoTexture: "models/characters/textures/mannequin_2.png"
 NormalTexture: "models/characters/textures/mannequin_0.png"
 MetallicRoughnessTexture: "models/characters/textures/mannequin_1.png"
 OcclusionTexture: "models/characters/textures/mannequin_1.png"
-EmissiveTexture: "models/characters/textures/mannequin_3.png"
+EmissiveTexture: "models/characters/textures/mannequin_6.png"
 HeightTexture: ""
 OcclusionStrength: 1
 AlphaCutoff: 0.5
@@ -20,7 +20,7 @@ SubsurfaceColor: [1, 0.86, 0.72]
 Anisotropy: 0
 Sheen: 0
 ClearCoat: 1
-ClearCoatRoughness: 0.04
+ClearCoatRoughness: 0.08
 ShadingModel: DefaultLit
 BlendMode: Opaque
 DoubleSided: false

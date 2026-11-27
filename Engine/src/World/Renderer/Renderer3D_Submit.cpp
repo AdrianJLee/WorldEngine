@@ -147,14 +147,47 @@ bool CreateEnginePipelines(State& state, Rhi::FrontFace frontFace, Rhi::SampleCo
 				return false;
 			}
 
+			Rhi::PipelineDesc solidDsDesc = pipelineDesc;
+			solidDsDesc.Cull = Rhi::CullMode::None;
+			solidDsDesc.DebugName = "Renderer3D.SolidPipeline.DoubleSided";
+			Rhi::PipelineDesc instancedDsDesc = instancedDesc;
+			instancedDsDesc.Cull = Rhi::CullMode::None;
+			instancedDsDesc.DebugName = "Renderer3D.SolidPipeline.InstancedDoubleSided";
+			Rhi::PipelineDesc transparentDsDesc = transparentDesc;
+			transparentDsDesc.Cull = Rhi::CullMode::None;
+			transparentDsDesc.DebugName = "Renderer3D.SolidPipeline.TransparentDoubleSided";
+			Rhi::PipelineDesc shadowDsDesc = shadowPipelineDesc;
+			shadowDsDesc.Cull = Rhi::CullMode::None;
+			shadowDsDesc.DebugName = "Renderer3D.ShadowPipeline.DoubleSided";
+			Rhi::PipelineDesc instancedShadowDsDesc = instancedShadowDesc;
+			instancedShadowDsDesc.Cull = Rhi::CullMode::None;
+			instancedShadowDsDesc.DebugName = "Renderer3D.ShadowPipeline.InstancedDoubleSided";
+			Rhi::PipelineDesc skinnedDsDesc = skinnedDesc;
+			skinnedDsDesc.Cull = Rhi::CullMode::None;
+			skinnedDsDesc.DebugName = "Renderer3D.SolidPipeline.SkinnedDoubleSided";
+			Rhi::PipelineDesc skinnedTransparentDsDesc = skinnedTransparentDesc;
+			skinnedTransparentDsDesc.Cull = Rhi::CullMode::None;
+			skinnedTransparentDsDesc.DebugName = "Renderer3D.SolidPipeline.SkinnedTransparentDoubleSided";
+			Rhi::PipelineDesc skinnedShadowDsDesc = skinnedShadowDesc;
+			skinnedShadowDsDesc.Cull = Rhi::CullMode::None;
+			skinnedShadowDsDesc.DebugName = "Renderer3D.ShadowPipeline.SkinnedDoubleSided";
+
 			out.Solid = Renderer::GetDevice()->CreatePipeline(pipelineDesc);
+			out.SolidDoubleSided = Renderer::GetDevice()->CreatePipeline(solidDsDesc);
 			out.Instanced = Renderer::GetDevice()->CreatePipeline(instancedDesc);
+			out.InstancedDoubleSided = Renderer::GetDevice()->CreatePipeline(instancedDsDesc);
 			out.Transparent = Renderer::GetDevice()->CreatePipeline(transparentDesc);
+			out.TransparentDoubleSided = Renderer::GetDevice()->CreatePipeline(transparentDsDesc);
 			out.Shadow = Renderer::GetDevice()->CreatePipeline(shadowPipelineDesc);
+			out.ShadowDoubleSided = Renderer::GetDevice()->CreatePipeline(shadowDsDesc);
 			out.InstancedShadow = Renderer::GetDevice()->CreatePipeline(instancedShadowDesc);
+			out.InstancedShadowDoubleSided = Renderer::GetDevice()->CreatePipeline(instancedShadowDsDesc);
 			out.Skinned = Renderer::GetDevice()->CreatePipeline(skinnedDesc);
+			out.SkinnedDoubleSided = Renderer::GetDevice()->CreatePipeline(skinnedDsDesc);
 			out.SkinnedTransparent = Renderer::GetDevice()->CreatePipeline(skinnedTransparentDesc);
+			out.SkinnedTransparentDoubleSided = Renderer::GetDevice()->CreatePipeline(skinnedTransparentDsDesc);
 			out.SkinnedShadow = Renderer::GetDevice()->CreatePipeline(skinnedShadowDesc);
+			out.SkinnedShadowDoubleSided = Renderer::GetDevice()->CreatePipeline(skinnedShadowDsDesc);
 			if (state.VelocityPass && state.VelocityCameraLayout)
 			{
 				Rhi::PipelineDesc velDesc = pipelineDesc;
@@ -178,8 +211,10 @@ bool CreateEnginePipelines(State& state, Rhi::FrontFace frontFace, Rhi::SampleCo
 				if (velSkinDesc.Shader)
 					out.VelocitySkinned = Renderer::GetDevice()->CreatePipeline(velSkinDesc);
 			}
-			if (!out.Solid || !out.Instanced || !out.Transparent || !out.Shadow
-				|| !out.InstancedShadow || !out.Skinned || !out.SkinnedTransparent || !out.SkinnedShadow)
+			if (!out.Solid || !out.SolidDoubleSided || !out.Instanced || !out.InstancedDoubleSided
+				|| !out.Transparent || !out.TransparentDoubleSided || !out.Shadow || !out.ShadowDoubleSided
+				|| !out.InstancedShadow || !out.InstancedShadowDoubleSided || !out.Skinned || !out.SkinnedDoubleSided
+				|| !out.SkinnedTransparent || !out.SkinnedTransparentDoubleSided || !out.SkinnedShadow || !out.SkinnedShadowDoubleSided)
 			{
 				if (error && error->empty())
 					*error = "pipeline creation failed (Renderer3D)";

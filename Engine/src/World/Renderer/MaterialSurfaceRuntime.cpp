@@ -22,6 +22,7 @@ namespace World
 		{
 			size_t Version = 0;
 			Rhi::Handle<Rhi::Pipeline> Pipelines[kSurfacePipelineVariantCount];
+			Rhi::Handle<Rhi::Pipeline> PipelinesDoubleSided[kSurfacePipelineVariantCount];
 			MaterialParamLayout Params;
 		};
 
@@ -167,7 +168,7 @@ namespace World
 		}
 
 		Rhi::Handle<Rhi::Pipeline> CreateVariantPipeline(const SurfacePipelineEnvironment& environment,
-			const SurfaceArtifact& artifact, SurfacePipelineVariant variant)
+			const SurfaceArtifact& artifact, SurfacePipelineVariant variant, bool doubleSided = false)
 		{
 			const char* entryPoint = EntryPointForVariant(variant);
 			if (!entryPoint)
@@ -203,7 +204,7 @@ namespace World
 			desc.VertexBindings = layout.Bindings;
 			desc.VertexAttributes = layout.Attributes;
 			desc.Topology = Rhi::PrimitiveTopology::TriangleList;
-			desc.Cull = Rhi::CullMode::Back;
+			desc.Cull = doubleSided ? Rhi::CullMode::None : Rhi::CullMode::Back;
 			desc.Front = environment.Front;
 			desc.Samples = environment.Samples;
 			desc.DepthStencil.DepthTest = true;
@@ -226,7 +227,7 @@ namespace World
 				gbufferBlend.ColorWriteMask = 0;
 				desc.Blends = { blend, idBlend, gbufferBlend, gbufferBlend };
 			}
-			desc.DebugName = std::string("SurfaceMaterial.") + VariantName(variant);
+			desc.DebugName = std::string("SurfaceMaterial.") + VariantName(variant) + (doubleSided ? ".DoubleSided" : "");
 			return Renderer::GetDevice()->CreatePipeline(desc);
 		}
 	}
@@ -251,7 +252,7 @@ namespace World
 	}
 
 	bool FetchSurfacePipeline(const std::string& key, SurfacePipelineVariant variant,
-		Rhi::Handle<Rhi::Pipeline>* out)
+		Rhi::Handle<Rhi::Pipeline>* out, bool doubleSided)
 	{
 		if (!out)
 			return false;
@@ -262,7 +263,9 @@ namespace World
 		const auto found = s_Entries.find(key);
 		if (found == s_Entries.end())
 			return false;
-		*out = found->second.Pipelines[index];
+		*out = (doubleSided && found->second.PipelinesDoubleSided[index])
+			? found->second.PipelinesDoubleSided[index]
+			: found->second.Pipelines[index];
 		return *out != nullptr;
 	}
 
@@ -370,10 +373,12 @@ namespace World
 			{
 				const SurfacePipelineVariant variant = static_cast<SurfacePipelineVariant>(index);
 				const Rhi::Handle<Rhi::Pipeline> pipeline = CreateVariantPipeline(environment, artifact,
-					variant);
+					variant, /*doubleSided*/ false);
 				if (pipeline)
 				{
 					next.Pipelines[index] = pipeline;
+					next.PipelinesDoubleSided[index] = CreateVariantPipeline(environment, artifact,
+						variant, /*doubleSided*/ true);
 					++result.Pipelines;
 				}
 				else if (variant == SurfacePipelineVariant::Solid)

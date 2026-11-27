@@ -40,6 +40,6 @@ namespace World
 
 	size_t SurfacePublishedVersion(const std::string& key);
 	bool FetchSurfacePipeline(const std::string& key, SurfacePipelineVariant variant,
-		Rhi::Handle<Rhi::Pipeline>* out);
+		Rhi::Handle<Rhi::Pipeline>* out, bool doubleSided = false);
 	bool FetchSurfaceParamLayout(const std::string& key, MaterialParamLayout* out);
 }

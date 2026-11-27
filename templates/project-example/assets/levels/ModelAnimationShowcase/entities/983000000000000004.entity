@@ -6,7 +6,7 @@ Entity:
   World::TagComponent:
     Tag: "AAA Skinned Character"
   World::TransformComponent:
-    Location: [0, 0.30, 0]
+    Location: [0, 0.45, 0]
     Rotation: [0, 0, 0, 1]
     Scale: [1, 1, 1]
   World::SkinnedMeshRendererComponent:

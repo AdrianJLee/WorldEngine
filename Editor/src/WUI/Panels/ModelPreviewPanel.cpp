@@ -4142,8 +4142,16 @@ namespace World
 			m_SlotMaterials.resize(index + 1);
 		m_SlotMaterials[index] = newPath.empty() ? nullptr : MaterialLibrary::Get().Load(newPath);
 
+		std::filesystem::path saveDiskPath(m_LogicalPath);
+		if (!saveDiskPath.is_absolute())
+		{
+			if (m_LogicalPath.rfind("engine/", 0) == 0 || m_LogicalPath.rfind("Engine/", 0) == 0)
+				saveDiskPath = World::Paths::EngineContentRoot() / m_LogicalPath.substr(7);
+			else if (!World::Paths::AssetRoot().empty())
+				saveDiskPath = World::Paths::AssetRoot() / m_LogicalPath;
+		}
 		std::string err;
-		if (Asset::WModelIO::WriteFile(m_LogicalPath, m_Data, &err))
+		if (Asset::WModelIO::WriteFile(saveDiskPath.string(), m_Data, &err))
 		{
 			m_Status = "Slot #" + std::to_string(index) + " updated & saved to .wmodel";
 			m_StatusIsError = false;

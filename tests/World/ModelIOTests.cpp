@@ -1712,6 +1712,57 @@ namespace
 		fs::remove_all(emptyProjectAssets, ec);
 	}
 
+	void BotanicalFoliageGltfImportsWithEmbeddedPbrTextures()
+	{
+		const fs::path tempOut = fs::temp_directory_path() / "we_foliage_gltf_mat_test";
+		std::error_code ec;
+		fs::remove_all(tempOut, ec);
+		fs::create_directories(tempOut, ec);
+
+		const char* kFoliageGltfs[] = {
+			"bush_cluster",
+			"fern_cluster",
+			"grass_cluster",
+			"wild_flower",
+		};
+		const fs::path engineFoliageDir = Paths::EngineContentRoot() / "models" / "foliage";
+		for (const char* stem : kFoliageGltfs)
+		{
+			const fs::path srcGltf = engineFoliageDir / (std::string(stem) + ".gltf");
+			CHECK(fs::exists(srcGltf, ec));
+			const fs::path outDir = tempOut / stem;
+			fs::create_directories(outDir, ec);
+
+			Asset::GltfImportResult res;
+			std::string err;
+			CHECK(Asset::ImportFile(srcGltf, outDir, &res, &err, "models/foliage"));
+			CHECK(res.MaterialPaths.size() == 1u);
+			CHECK(res.TexturePaths.size() == 3u);
+			for (const std::string& texRel : res.TexturePaths)
+			{
+				CHECK(fs::exists(outDir / texRel, ec));
+				CHECK(fs::file_size(outDir / texRel, ec) > 1024u);
+			}
+
+			const fs::path matDisk = outDir / res.MaterialPaths[0];
+			CHECK(fs::exists(matDisk, ec));
+			std::ifstream stream(matDisk, std::ios::binary);
+			CHECK(stream.is_open());
+			const std::string matText((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
+			MaterialDesc desc;
+			CHECK(MaterialIO::Parse(matText, desc, &err).Success);
+			CHECK(desc.DoubleSided);
+			CHECK(desc.BlendMode == MaterialBlendMode::Masked);
+			CHECK(desc.Subsurface > 0.2f);
+			CHECK(!desc.AlbedoTexture.empty());
+			CHECK(!desc.NormalTexture.empty());
+			CHECK(!desc.MetallicRoughnessTexture.empty());
+			CHECK(!desc.OcclusionTexture.empty());
+		}
+
+		fs::remove_all(tempOut, ec);
+	}
+
 	void ObjWithMtlImportsMultiSubmeshAndOrthogonalTangents()
 	{
 		const fs::path root = TestRoot() / "obj_import";
@@ -1833,6 +1884,7 @@ int main(int argc, char** argv)
 			{ "WModel v7 200-bone + 8-weight + MorphTargets + Material PBR + MorphTargetComponent round-trip", WModelV7ExtendedStreams200BonesAndMorphTargetsRoundTrip },
 			{ "Wavefront OBJ + MTL imports multi-submesh PBR materials & MikkTSpace tangents round-trip", ObjWithMtlImportsMultiSubmeshAndOrthogonalTangents },
 			{ "Default mannequin.wmodel 5 material slots resolve in external project without fallback", DefaultMannequinMaterialSlotsResolveInExternalProject },
+			{ "Botanical foliage .gltf files embed & export all 3 PBR textures cleanly", BotanicalFoliageGltfImportsWithEmbeddedPbrTextures },
 		};
 		int failures = 0;
 		for (const auto& [name, test] : tests)

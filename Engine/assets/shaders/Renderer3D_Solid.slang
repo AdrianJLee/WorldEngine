@@ -1279,8 +1279,16 @@ PS_OUTPUT PSMain(VS_OUTPUT input)
     }
 
     const float3 worldPos = input.v_WorldPosition;
-    const float3 geomNormal = dot(input.v_Normal, input.v_Normal) > 1e-10f
+    float3 geomNormal = dot(input.v_Normal, input.v_Normal) > 1e-10f
         ? normalize(input.v_Normal) : float3(0.0f, 1.0f, 0.0f);
+    const float3 toCam = u_CameraPositionAO.xyz - worldPos;
+    const float3 viewDirection = dot(toCam, toCam) > 1e-8f ? normalize(toCam) : float3(0.0f, 0.0f, 1.0f);
+    float doubleSidedFlip = 1.0f;
+    if (u_Flags.z > 0.5f && dot(geomNormal, viewDirection) < 0.0f)
+    {
+        geomNormal = -geomNormal;
+        doubleSidedFlip = -1.0f;
+    }
 
     const float3 dpdx = ddx(worldPos);
     const float3 dpdy = ddy(worldPos);
@@ -1316,10 +1324,8 @@ PS_OUTPUT PSMain(VS_OUTPUT input)
         }
         geomTangent = normalize(rawTangent);
     }
+    tangentHandedness *= doubleSidedFlip;
     const float3 geomBitangent = normalize(cross(geomNormal, geomTangent)) * tangentHandedness;
-
-    const float3 toCam = u_CameraPositionAO.xyz - worldPos;
-    const float3 viewDirection = dot(toCam, toCam) > 1e-8f ? normalize(toCam) : float3(0.0f, 0.0f, 1.0f);
 
     float2 sampleUV = input.v_TexCoord;
     if (u_TexFlagsEx.w > 0.5f && u_MaterialEx0.z > 1e-4f)

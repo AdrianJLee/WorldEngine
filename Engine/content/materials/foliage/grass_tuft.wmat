@@ -4,10 +4,15 @@ AssetId: 0x0F011A6E00000001
 Name: "Grass Tuft"
 BaseColor: [1, 1, 1, 1]
 Metallic: 0.0
-Roughness: 0.80
+Roughness: 1.0
 Emissive: [0, 0, 0]
 AlbedoTexture: "engine/textures/foliage/grass_tuft.png"
-NormalTexture: ""
-AlphaCutoff: 0.25
+NormalTexture: "engine/textures/foliage/grass_tuft_normal.png"
+MetallicRoughnessTexture: "engine/textures/foliage/grass_tuft_orm.png"
+OcclusionTexture: "engine/textures/foliage/grass_tuft_orm.png"
+OcclusionStrength: 0.75
+Subsurface: 0.44
+SubsurfaceColor: [0.52, 0.82, 0.24]
+AlphaCutoff: 0.28
 BlendMode: Masked
 DoubleSided: true

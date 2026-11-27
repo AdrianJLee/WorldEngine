@@ -1700,6 +1700,39 @@ int main()
 			}
 		}
 
+		{
+			const char* kBotanicalMats[] = {
+				"Engine/content/materials/foliage/bush_leaves.wmat",
+				"Engine/content/materials/foliage/fern_fronds.wmat",
+				"Engine/content/materials/foliage/grass_tuft.wmat",
+				"Engine/content/materials/foliage/wild_flower.wmat",
+			};
+			auto checkEngineTexExists = [](const std::string& logical) {
+				CHECK(!logical.empty());
+				const std::string rel = (logical.rfind("engine/", 0) == 0) ? logical.substr(7) : logical;
+				const std::filesystem::path diskPath = std::filesystem::path("Engine/content") / rel;
+				std::error_code ec;
+				CHECK(std::filesystem::exists(diskPath, ec));
+				CHECK(std::filesystem::file_size(diskPath, ec) > 1024u);
+			};
+			for (const char* matFile : kBotanicalMats)
+			{
+				std::ifstream stream(matFile, std::ios::binary);
+				CHECK(stream.is_open());
+				const std::string content((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
+				World::MaterialDesc desc;
+				std::string parseErr;
+				CHECK(World::MaterialIO::Parse(content, desc, &parseErr).Success);
+				CHECK(desc.DoubleSided);
+				CHECK(desc.BlendMode == World::MaterialBlendMode::Masked);
+				CHECK(desc.Subsurface > 0.2f);
+				checkEngineTexExists(desc.AlbedoTexture);
+				checkEngineTexExists(desc.NormalTexture);
+				checkEngineTexExists(desc.MetallicRoughnessTexture);
+				checkEngineTexExists(desc.OcclusionTexture);
+			}
+		}
+
 		std::printf("MaterialTests: all checks passed\n");
 		return 0;
 	}

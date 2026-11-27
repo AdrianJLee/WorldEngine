@@ -122,7 +122,7 @@ namespace World
 			{
 				auto& t = m_Foliage->GetType(ti);
 				if (!t.MeshAsset.Path.IsValid() || StringPool::Get().PathOf(t.MeshAsset.Path).empty())
-					t.MeshAsset.Path = StringPool::Get().InternPath(ti == 2 ? "engine/models/foliage/bush_cluster.wmodel" : (ti == 3 ? "engine/models/foliage/scatter_pebble.wmodel" : "engine/models/foliage/grass_cluster.wmodel"));
+					t.MeshAsset.Path = StringPool::Get().InternPath(ti == 1 ? "engine/models/foliage/wild_flower.wmodel" : (ti == 2 ? "engine/models/foliage/bush_cluster.wmodel" : (ti == 3 ? "engine/models/foliage/scatter_pebble.wmodel" : "engine/models/foliage/grass_cluster.wmodel")));
 				if (!t.MaterialAsset.Path.IsValid() || StringPool::Get().PathOf(t.MaterialAsset.Path).empty())
 					t.MaterialAsset.Path = StringPool::Get().InternPath(ti == 1 ? "engine/textures/foliage/wild_flower.png" : (ti == 3 ? "engine/textures/terrain/rock_albedo.png" : "engine/textures/foliage/grass_tuft.png"));
 			}
@@ -590,7 +590,9 @@ namespace World
 					meshOptions.push_back(opt);
 				};
 				addUniqueMesh("engine/models/foliage/grass_cluster.wmodel");
+				addUniqueMesh("engine/models/foliage/wild_flower.wmodel");
 				addUniqueMesh("engine/models/foliage/bush_cluster.wmodel");
+				addUniqueMesh("engine/models/foliage/fern_cluster.wmodel");
 				addUniqueMesh("engine/models/foliage/scatter_pebble.wmodel");
 				for (const auto& mp : modelAssets) addUniqueMesh(mp);
 				for (const auto& mp : modelSrcs) addUniqueMesh(mp);
@@ -664,6 +666,11 @@ namespace World
 				addUniqueMat("engine/textures/foliage/grass_tuft.png");
 				addUniqueMat("engine/textures/foliage/wild_flower.png");
 				addUniqueMat("engine/textures/foliage/bush_leaves.png");
+				addUniqueMat("engine/textures/foliage/fern_fronds.png");
+				addUniqueMat("engine/materials/foliage/grass_tuft.wmat");
+				addUniqueMat("engine/materials/foliage/wild_flower.wmat");
+				addUniqueMat("engine/materials/foliage/bush_leaves.wmat");
+				addUniqueMat("engine/materials/foliage/fern_fronds.wmat");
 				addUniqueMat("engine/textures/terrain/grass_albedo.png");
 				addUniqueMat("engine/textures/terrain/rock_albedo.png");
 				for (const auto& tp : texAssets) addUniqueMat(tp);

@@ -3,6 +3,7 @@
 #include "World/Asset/WModelIO.h"
 #include "World/Core/StringPool.h"
 #include "World/Level/WhiteboxBuilder.h"
+#include "World/Renderer/MaterialLibrary.h"
 #include "World/Scene/Components.h"
 #include "World/Scene/Scene.h"
 #include <unordered_map>
@@ -561,11 +562,23 @@ namespace World
 			std::vector<glm::vec3> vertices;
 			std::vector<uint32_t> indices;
 
+			static std::unordered_map<std::string, bool> s_WModelDoubleSidedCache;
+			bool isDoubleSided = false;
 			std::string modelPath;
-			if (const auto* mr = registry.try_get<MeshRendererComponent>(entity); mr && mr->Mesh.HasPath())
-				modelPath = StringPool::Get().PathOf(mr->Mesh.Path);
+			if (const auto* mr = registry.try_get<MeshRendererComponent>(entity))
+			{
+				if (mr->Mesh.HasPath())
+					modelPath = StringPool::Get().PathOf(mr->Mesh.Path);
+				if (mr->Material.HasPath())
+				{
+					if (Ref<Material> m = MaterialLibrary::Get().Load(std::string(StringPool::Get().PathOf(mr->Material.Path))))
+						isDoubleSided = isDoubleSided || m->GetDesc().DoubleSided;
+				}
+			}
 			else if (const auto* smr = registry.try_get<SkinnedMeshRendererComponent>(entity); smr && smr->Mesh.HasPath())
+			{
 				modelPath = StringPool::Get().PathOf(smr->Mesh.Path);
+			}
 
 			if (!modelPath.empty())
 			{
@@ -576,16 +589,29 @@ namespace World
 					std::string err;
 					std::vector<glm::vec3> cachedV;
 					std::vector<uint32_t> cachedI;
+					bool modelDs = false;
 					if (Asset::WModelIO::ReadFile(modelPath, data, &err) && !data.Vertices.empty())
 					{
 						cachedV.reserve(data.Vertices.size());
 						for (const auto& v : data.Vertices) cachedV.push_back(v.Position);
 						cachedI = data.Indices;
+						for (const std::string& slotMat : data.MaterialSlots)
+						{
+							if (!slotMat.empty())
+							{
+								if (Ref<Material> sm = MaterialLibrary::Get().Load(slotMat))
+									modelDs = modelDs || sm->GetDesc().DoubleSided;
+							}
+						}
 					}
 					it = s_WModelGeomCache.emplace(modelPath, std::make_pair(std::move(cachedV), std::move(cachedI))).first;
+					s_WModelDoubleSidedCache[modelPath] = modelDs;
 				}
 				vertices = it->second.first;
 				indices = it->second.second;
+				auto dsIt = s_WModelDoubleSidedCache.find(modelPath);
+				if (dsIt != s_WModelDoubleSidedCache.end() && dsIt->second)
+					isDoubleSided = true;
 			}
 			else if (const auto* wb = registry.try_get<WhiteboxComponent>(entity))
 			{
@@ -618,7 +644,7 @@ namespace World
 			BuildGpuMeshlets(vertices, indices, gpuClusters, clusteredIdx, maxV, maxT);
 
 			std::vector<uint32_t> visible;
-			const MeshletCullStats st = CullMeshletsCpu(gpuClusters, world, frustumPlanes, cameraWorldPos, visible, true, true);
+			const MeshletCullStats st = CullMeshletsCpu(gpuClusters, world, frustumPlanes, cameraWorldPos, visible, true, !isDoubleSided);
 			mc.ClusterCount = st.TotalClusters;
 			mc.VisibleClusterCount = st.VisibleClusters;
 			mc.CulledClusterCount = st.FrustumCulledClusters + st.ConeCulledClusters;

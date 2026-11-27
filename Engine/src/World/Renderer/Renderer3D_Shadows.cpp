@@ -234,27 +234,44 @@ uint32_t Renderer3D::ReloadShaders(std::string* error){
 		}
 
 		const Rhi::Handle<Rhi::Pipeline> oldSolid = state.Pipeline;
+		const Rhi::Handle<Rhi::Pipeline> oldSolidDs = state.PipelineDoubleSided;
 		const Rhi::Handle<Rhi::Pipeline> oldInstanced = state.InstancedPipeline;
+		const Rhi::Handle<Rhi::Pipeline> oldInstancedDs = state.InstancedPipelineDoubleSided;
 		const Rhi::Handle<Rhi::Pipeline> oldTransparent = state.TransparentPipeline;
+		const Rhi::Handle<Rhi::Pipeline> oldTransparentDs = state.TransparentPipelineDoubleSided;
 		const Rhi::Handle<Rhi::Pipeline> oldShadow = state.ShadowPipeline;
+		const Rhi::Handle<Rhi::Pipeline> oldShadowDs = state.ShadowPipelineDoubleSided;
 		const Rhi::Handle<Rhi::Pipeline> oldInstancedShadow = state.InstancedShadowPipeline;
+		const Rhi::Handle<Rhi::Pipeline> oldInstancedShadowDs = state.InstancedShadowPipelineDoubleSided;
 		const Rhi::Handle<Rhi::Pipeline> oldSkinned = state.SkinnedPipeline;
+		const Rhi::Handle<Rhi::Pipeline> oldSkinnedDs = state.SkinnedPipelineDoubleSided;
 		const Rhi::Handle<Rhi::Pipeline> oldSkinnedTransparent = state.SkinnedTransparentPipeline;
+		const Rhi::Handle<Rhi::Pipeline> oldSkinnedTransparentDs = state.SkinnedTransparentPipelineDoubleSided;
 		const Rhi::Handle<Rhi::Pipeline> oldSkinnedShadow = state.SkinnedShadowPipeline;
+		const Rhi::Handle<Rhi::Pipeline> oldSkinnedShadowDs = state.SkinnedShadowPipelineDoubleSided;
 		const Rhi::Handle<Rhi::Pipeline> oldVel = state.VelocityPipeline;
 		const Rhi::Handle<Rhi::Pipeline> oldVelSkinned = state.VelocitySkinnedPipeline;
 		state.Pipeline = pipelines.Solid;
+		state.PipelineDoubleSided = pipelines.SolidDoubleSided;
 		state.InstancedPipeline = pipelines.Instanced;
+		state.InstancedPipelineDoubleSided = pipelines.InstancedDoubleSided;
 		state.TransparentPipeline = pipelines.Transparent;
+		state.TransparentPipelineDoubleSided = pipelines.TransparentDoubleSided;
 		state.ShadowPipeline = pipelines.Shadow;
+		state.ShadowPipelineDoubleSided = pipelines.ShadowDoubleSided;
 		state.InstancedShadowPipeline = pipelines.InstancedShadow;
+		state.InstancedShadowPipelineDoubleSided = pipelines.InstancedShadowDoubleSided;
 		state.SkinnedPipeline = pipelines.Skinned;
+		state.SkinnedPipelineDoubleSided = pipelines.SkinnedDoubleSided;
 		state.SkinnedTransparentPipeline = pipelines.SkinnedTransparent;
+		state.SkinnedTransparentPipelineDoubleSided = pipelines.SkinnedTransparentDoubleSided;
 		state.SkinnedShadowPipeline = pipelines.SkinnedShadow;
+		state.SkinnedShadowPipelineDoubleSided = pipelines.SkinnedShadowDoubleSided;
 		if (pipelines.Velocity) state.VelocityPipeline = pipelines.Velocity;
 		if (pipelines.VelocitySkinned) state.VelocitySkinnedPipeline = pipelines.VelocitySkinned;
-		Renderer::QueueRelease([oldSolid, oldInstanced, oldTransparent, oldShadow, oldInstancedShadow,
-			oldSkinned, oldSkinnedTransparent, oldSkinnedShadow, oldVel, oldVelSkinned]() {});
+		Renderer::QueueRelease([oldSolid, oldSolidDs, oldInstanced, oldInstancedDs, oldTransparent, oldTransparentDs,
+			oldShadow, oldShadowDs, oldInstancedShadow, oldInstancedShadowDs, oldSkinned, oldSkinnedDs,
+			oldSkinnedTransparent, oldSkinnedTransparentDs, oldSkinnedShadow, oldSkinnedShadowDs, oldVel, oldVelSkinned]() {});
 		return 8;
 	}
 
@@ -307,15 +324,22 @@ void Renderer3D::Shutdown(){
 		state.MaterialCache.clear();
 		TextureLibrary::Get().Clear();
 		state.Pipeline = nullptr;
+		state.PipelineDoubleSided = nullptr;
 		state.TransparentPipeline = nullptr;
+		state.TransparentPipelineDoubleSided = nullptr;
 		state.InstancedPipeline = nullptr;
+		state.InstancedPipelineDoubleSided = nullptr;
 		state.InstancedShadowPipeline = nullptr;
+		state.InstancedShadowPipelineDoubleSided = nullptr;
 		for (Rhi::Handle<Rhi::Buffer>& buffer : state.InstanceBuffers)
 			buffer = nullptr;
 		state.InstanceCursor = 0;
 		state.SkinnedPipeline = nullptr;
+		state.SkinnedPipelineDoubleSided = nullptr;
 		state.SkinnedTransparentPipeline = nullptr;
+		state.SkinnedTransparentPipelineDoubleSided = nullptr;
 		state.SkinnedShadowPipeline = nullptr;
+		state.SkinnedShadowPipelineDoubleSided = nullptr;
 		state.VelocityPipeline = nullptr;
 		state.VelocitySkinnedPipeline = nullptr;
 		state.VelocityPass = nullptr;
@@ -340,6 +364,7 @@ void Renderer3D::Shutdown(){
 				buffer = nullptr;
 		state.PaletteCursor = 0;
 		state.ShadowPipeline = nullptr;
+		state.ShadowPipelineDoubleSided = nullptr;
 		state.ShadowFramebuffer = nullptr;
 		state.LocalShadowFramebuffer = nullptr;
 		state.LocalShadowMapTexture = nullptr;

@@ -113,7 +113,9 @@ uint32_t Renderer3D::SubmitInstanced(const Ref<Mesh>& mesh, uint32_t submeshInde
 
 		Rhi::Handle<Rhi::DescriptorSet> materialSet;
 		const Rhi::Handle<Rhi::Pipeline>& batchPipeline =
-			surface.Active ? surface.Pipeline : state.InstancedPipeline;
+			surface.Active ? surface.Pipeline
+			: ((desc && desc->DoubleSided && state.InstancedPipelineDoubleSided)
+				? state.InstancedPipelineDoubleSided : state.InstancedPipeline);
 		if (desc)
 			materialSet = surface.Active ? surface.SurfaceSet : MaterialSetFor(state, material, slot);
 		DrawInstancedBatch(state, cached->second, indexCount, firstIndex,

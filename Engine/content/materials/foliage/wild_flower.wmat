@@ -4,10 +4,15 @@ AssetId: 0x0F011A6E00000004
 Name: "Wild Flower"
 BaseColor: [1, 1, 1, 1]
 Metallic: 0.0
-Roughness: 0.78
+Roughness: 1.0
 Emissive: [0, 0, 0]
 AlbedoTexture: "engine/textures/foliage/wild_flower.png"
-NormalTexture: ""
-AlphaCutoff: 0.25
+NormalTexture: "engine/textures/foliage/wild_flower_normal.png"
+MetallicRoughnessTexture: "engine/textures/foliage/wild_flower_orm.png"
+OcclusionTexture: "engine/textures/foliage/wild_flower_orm.png"
+OcclusionStrength: 0.75
+Subsurface: 0.44
+SubsurfaceColor: [0.78, 0.84, 0.42]
+AlphaCutoff: 0.28
 BlendMode: Masked
 DoubleSided: true

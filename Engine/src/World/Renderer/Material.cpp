@@ -1060,10 +1060,28 @@ namespace World
 			{
 				std::error_code vfsError;
 				std::vector<uint8_t> bytes;
-				if (Application::Get().GetContext().Vfs().Read(path, bytes, vfsError) && !bytes.empty())
+				auto& vfs = Application::Get().GetContext().Vfs();
+				if (vfs.Read(path, bytes, vfsError) && !bytes.empty())
 				{
 					out.assign(bytes.begin(), bytes.end());
 					return true;
+				}
+				std::string norm = path;
+				for (char& ch : norm)
+				{
+					if (ch == '\\')
+						ch = '/';
+				}
+				const bool hasEnginePrefix = norm.rfind("engine/", 0) == 0 || norm.rfind("Engine/", 0) == 0
+					|| norm.rfind("engine/content/", 0) == 0 || norm.rfind("Engine/content/", 0) == 0;
+				if (!hasEnginePrefix)
+				{
+					bytes.clear();
+					if (vfs.Read("engine/" + norm, bytes, vfsError) && !bytes.empty())
+					{
+						out.assign(bytes.begin(), bytes.end());
+						return true;
+					}
 				}
 			}
 

@@ -648,7 +648,7 @@ namespace World
 
 			if (!type.MeshAsset.Path.IsValid() || StringPool::Get().PathOf(type.MeshAsset.Path).empty())
 			{
-				type.MeshAsset.Path = StringPool::Get().InternPath(i == 2 ? "engine/models/foliage/bush_cluster.wmodel" : (i == 3 ? "engine/models/foliage/scatter_pebble.wmodel" : "engine/models/foliage/grass_cluster.wmodel"));
+				type.MeshAsset.Path = StringPool::Get().InternPath(i == 1 ? "engine/models/foliage/wild_flower.wmodel" : (i == 2 ? "engine/models/foliage/bush_cluster.wmodel" : (i == 3 ? "engine/models/foliage/scatter_pebble.wmodel" : "engine/models/foliage/grass_cluster.wmodel")));
 			}
 			if (!type.MaterialAsset.Path.IsValid() || StringPool::Get().PathOf(type.MaterialAsset.Path).empty())
 			{

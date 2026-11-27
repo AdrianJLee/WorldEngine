@@ -116,7 +116,9 @@ namespace World
 		};
 
 		addMesh("engine/models/foliage/grass_cluster.wmodel");
+		addMesh("engine/models/foliage/wild_flower.wmodel");
 		addMesh("engine/models/foliage/bush_cluster.wmodel");
+		addMesh("engine/models/foliage/fern_cluster.wmodel");
 		addMesh("engine/models/foliage/scatter_pebble.wmodel");
 		addMesh("engine/models/primitives/sphere.wmodel");
 		addMesh("engine/models/primitives/cube.wmodel");
@@ -135,6 +137,11 @@ namespace World
 		addMat("engine/materials/particles/particle_alpha.wmat");
 		addMat("engine/materials/particles/particle_additive.wmat");
 		addMat("engine/materials/debris_rock.wmat");
+		addMat("engine/materials/foliage/grass_tuft.wmat");
+		addMat("engine/materials/foliage/bush_leaves.wmat");
+		addMat("engine/materials/foliage/fern_fronds.wmat");
+		addMat("engine/materials/foliage/wild_flower.wmat");
+		addMat("engine/materials/foliage/scatter_pebble.wmat");
 
 		m_CachedRuleGraphOptions.clear();
 		m_CachedRuleGraphOptions.push_back(Wui::Tr("panel.pcg.opts.blank_graph", "(空白规则图)"));

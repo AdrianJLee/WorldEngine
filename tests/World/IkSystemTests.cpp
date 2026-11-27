@@ -453,6 +453,62 @@ namespace
 			IkSystem::EndFrame();
 		}
 		Require(scene.GetRegistry().get<SpringBoneComponent>(hero).LastTipSpeed < 0.25f, "SpringBone failed to damp toward equilibrium");
+
+		// Dorsal streamer Hair_Tail_01..04 anti-clipping invariant under strong forward (+Z) wind
+		int tailIdx[4] = { -1, -1, -1, -1 };
+		const char* tailNames[4] = { "Hair_Tail_01", "Hair_Tail_02", "Hair_Tail_03", "Hair_Tail_04" };
+		int spineIdx = -1, hipsIdx = -1;
+		for (size_t i = 0; i < model.Nodes.size(); ++i)
+		{
+			for (int k = 0; k < 4; ++k)
+				if (model.Nodes[i].Name == tailNames[k]) tailIdx[k] = static_cast<int>(i);
+			if (model.Nodes[i].Name == "Spine") spineIdx = static_cast<int>(i);
+			if (model.Nodes[i].Name == "Hips") hipsIdx = static_cast<int>(i);
+		}
+		if (tailIdx[0] >= 0 && tailIdx[3] >= 0 && spineIdx >= 0 && hipsIdx >= 0)
+		{
+			IkSystem::ClearSpringBoneCache();
+			auto& tailSb = scene.GetRegistry().get<SpringBoneComponent>(hero);
+			tailSb.RootBone = StringPool::Get().InternName("Hair_Tail_01");
+			tailSb.ChainDepth = 4;
+			tailSb.Stiffness = 18.0f;
+			tailSb.Damping = 0.80f;
+			tailSb.MaxAngleDeg = 55.0f;
+			tailSb.CollideWithBody = 1;
+			tailSb.ColliderRadius = 0.12f;
+			tailSb.WindInfluence = 2.5f;
+
+			auto& wComp = scene.GetRegistry().get<LocalWindComponent>(windEnt);
+			wComp.Direction = glm::vec3(0.0f, 0.0f, 1.0f);
+			wComp.Strength = 28.0f;
+
+			AnimPose tailPose = makeBindPose();
+			for (int f = 0; f < 45; ++f)
+			{
+				tailPose = makeBindPose();
+				IkSystem::BeginFrame(scene);
+				IkSystem::ApplyToPose(scene, hero, model, glm::mat4(1.0f), tailPose, true, 1.0f / 60.0f);
+				IkSystem::EndFrame();
+			}
+			Require(tailSb.ActiveBoneCount == 4u, "SpringBone must simulate all 4 Hair_Tail bones");
+
+			std::vector<glm::mat4> worldT(model.Nodes.size(), glm::mat4(1.0f));
+			for (size_t i = 0; i < model.Nodes.size(); ++i)
+			{
+				const int32_t pIdx = model.Nodes[i].Parent;
+				const glm::mat4 loc = tailPose.Joints[i].ToMatrix();
+				worldT[i] = (pIdx >= 0 && static_cast<size_t>(pIdx) < i) ? (worldT[pIdx] * loc) : loc;
+			}
+			const glm::vec3 spinePos = glm::vec3(worldT[spineIdx][3]);
+			const glm::vec3 hipsPos = glm::vec3(worldT[hipsIdx][3]);
+			for (int k = 1; k < 4; ++k)
+			{
+				const glm::vec3 tPos = glm::vec3(worldT[tailIdx[k]][3]);
+				Require(tPos.z < -0.125f, "Hair_Tail clipped forward into character back under +Z wind");
+				Require(glm::distance(tPos, spinePos) > 0.130f, "Hair_Tail penetrated Spine collider sphere");
+				Require(glm::distance(tPos, hipsPos) > 0.140f, "Hair_Tail penetrated Hips collider sphere");
+			}
+		}
 	}
 
 	void RunPhysicsRagdollWritebackAndSoftBodyRenderMeshInvariants()

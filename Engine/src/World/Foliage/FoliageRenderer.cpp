@@ -50,7 +50,9 @@ namespace World
 			uint32_t InstanceCapacities[Renderer::FramesInFlight] = {};
 
 			Rhi::Handle<Rhi::Texture> DefaultAlbedo;
+			Rhi::Handle<Rhi::Texture> DefaultNormal;
 			Rhi::Handle<Rhi::Sampler> Sampler;
+			std::unordered_map<uint64_t, Rhi::Handle<Rhi::DescriptorSet>> TypeTextureSets[Renderer::FramesInFlight];
 
 			Rhi::Handle<Rhi::Buffer> DefaultMeshVB;
 			Rhi::Handle<Rhi::Buffer> DefaultMeshIB;
@@ -221,8 +223,23 @@ namespace World
 			Rhi::DescriptorSetLayoutDesc tDesc;
 			tDesc.Bindings.push_back({ 4, Rhi::DescriptorType::CombinedImageSampler,
 				Rhi::ShaderStageFlag(Rhi::ShaderStage::Fragment), 1 });
+			tDesc.Bindings.push_back({ 5, Rhi::DescriptorType::CombinedImageSampler,
+				Rhi::ShaderStageFlag(Rhi::ShaderStage::Fragment), 1 });
 			tDesc.DebugName = "Foliage.TextureLayout";
 			s_State.TextureLayout = device->CreateDescriptorSetLayout(tDesc);
+
+			{
+				const uint8_t flatNorm[4] = { 128u, 128u, 255u, 255u };
+				Rhi::TextureDesc nDesc;
+				nDesc.Type = Rhi::TextureType::Texture2D;
+				nDesc.Format = Rhi::Format::R8G8B8A8_UNORM;
+				nDesc.Extent = { 1, 1, 1 };
+				nDesc.Usage = Rhi::TextureUsageSampled;
+				nDesc.DebugName = "Foliage.DefaultNormal";
+				s_State.DefaultNormal = device->CreateTexture(nDesc);
+				if (s_State.DefaultNormal)
+					s_State.DefaultNormal->SetData(flatNorm, sizeof(flatNorm));
+			}
 
 			Rhi::SamplerDesc sDesc;
 			sDesc.MinFilter = Rhi::Filter::Linear;
@@ -284,19 +301,24 @@ namespace World
 					s_State.DefaultAlbedo->SetData(foliageBuffer.data(), foliageBuffer.size());
 			}
 
-			if (s_State.TextureLayout && s_State.DefaultAlbedo)
+			if (s_State.TextureLayout && s_State.DefaultAlbedo && s_State.DefaultNormal)
 			{
 				for (uint32_t slot = 0; slot < Renderer::FramesInFlight; ++slot)
 				{
 					s_State.TextureSets[slot] = device->CreateDescriptorSet(s_State.TextureLayout);
 					if (s_State.TextureSets[slot])
 					{
-						Rhi::DescriptorWrite w;
-						w.Binding = 4;
-						w.Type = Rhi::DescriptorType::CombinedImageSampler;
-						w.Texture = s_State.DefaultAlbedo;
-						w.Sampler = s_State.Sampler;
-						s_State.TextureSets[slot]->Update({ w });
+						Rhi::DescriptorWrite wAlbedo;
+						wAlbedo.Binding = 4;
+						wAlbedo.Type = Rhi::DescriptorType::CombinedImageSampler;
+						wAlbedo.Texture = s_State.DefaultAlbedo;
+						wAlbedo.Sampler = s_State.Sampler;
+						Rhi::DescriptorWrite wNorm;
+						wNorm.Binding = 5;
+						wNorm.Type = Rhi::DescriptorType::CombinedImageSampler;
+						wNorm.Texture = s_State.DefaultNormal;
+						wNorm.Sampler = s_State.Sampler;
+						s_State.TextureSets[slot]->Update({ wAlbedo, wNorm });
 					}
 				}
 			}
@@ -640,6 +662,7 @@ namespace World
 			s_State.UniformSets[slot] = nullptr;
 			s_State.TextureSets[slot] = nullptr;
 			s_State.BoundTextures[slot] = nullptr;
+			s_State.TypeTextureSets[slot].clear();
 		}
 		s_State = FoliageRenderState {};
 	}
@@ -688,6 +711,8 @@ namespace World
 	void FoliageRenderer::ClearCache()
 	{
 		s_State.FoliageCache.clear();
+		for (uint32_t slot = 0; slot < Renderer::FramesInFlight; ++slot)
+			s_State.TypeTextureSets[slot].clear();
 	}
 
 	void FoliageRenderer::SetContext(const Rhi::Handle<Rhi::CommandBuffer>& cmdBuffer,
@@ -856,16 +881,37 @@ namespace World
 		cmd->BindVertexBuffer(1, s_State.InstanceBuffers[slot], 0);
 		cmd->BindIndexBuffer(s_State.DefaultMeshIB, 0, Rhi::IndexType::UInt32);
 
-		static std::unordered_map<Rhi::Texture*, Rhi::Handle<Rhi::DescriptorSet>> s_TypeTextureSets[Renderer::FramesInFlight];
+		auto tryLoadCompanionNormal = [](const std::string& albedoLogical) -> Rhi::Handle<Rhi::Texture>
+		{
+			if (albedoLogical.size() < 5)
+				return nullptr;
+			std::string cand;
+			if (albedoLogical.size() >= 11 && albedoLogical.compare(albedoLogical.size() - 11, 11, "_albedo.png") == 0)
+				cand = albedoLogical.substr(0, albedoLogical.size() - 11) + "_normal.png";
+			else if (albedoLogical.compare(albedoLogical.size() - 4, 4, ".png") == 0)
+				cand = albedoLogical.substr(0, albedoLogical.size() - 4) + "_normal.png";
+			if (cand.empty())
+				return nullptr;
+			std::error_code ec;
+			bool foundOnDisk = false;
+			if (cand.rfind("engine/", 0) == 0 || cand.rfind("Engine/", 0) == 0)
+				foundOnDisk = std::filesystem::exists(Paths::EngineContentRoot() / cand.substr(7), ec);
+			if (!foundOnDisk)
+				foundOnDisk = std::filesystem::exists(Paths::AssetRoot() / cand, ec)
+					|| std::filesystem::exists(Paths::EngineContentRoot() / cand, ec);
+			return foundOnDisk ? TextureLibrary::Get().Get(cand, /*srgb*/ false) : nullptr;
+		};
 
 		for (const auto& drawInfo : drawInfos)
 		{
 			const FoliageType& curType = (drawInfo.TypeIndex < data.GetTypeCount()) ? data.GetType(drawInfo.TypeIndex) : data.GetType(0);
 			const std::string mPath = curType.MeshAsset.Path.IsValid() ? std::string(StringPool::Get().PathOf(curType.MeshAsset.Path)) : "";
 			const bool isRock = (drawInfo.TypeIndex == 3 || mPath.find("scatter_pebble") != std::string::npos || curType.Name.find("Gravel") != std::string::npos || curType.Name.find("Rock") != std::string::npos);
-			const bool isBush = (drawInfo.TypeIndex == 2 || mPath.find("bush_cluster") != std::string::npos || curType.Name.find("Shrub") != std::string::npos || curType.Name.find("Shrub") != std::string::npos);
+			const bool isBush = (drawInfo.TypeIndex == 2 || mPath.find("bush_cluster") != std::string::npos || curType.Name.find("Shrub") != std::string::npos);
 
 			Rhi::Handle<Rhi::Texture> currentTex = nullptr;
+			Rhi::Handle<Rhi::Texture> currentNormalTex = nullptr;
+			std::string resolvedAlbedoPath;
 			if (drawInfo.TypeIndex < data.GetTypeCount() && data.GetType(drawInfo.TypeIndex).MaterialAsset.Path.IsValid())
 			{
 				const std::string matPath = std::string(StringPool::Get().PathOf(data.GetType(drawInfo.TypeIndex).MaterialAsset.Path));
@@ -876,11 +922,17 @@ namespace World
 						if (Ref<Material> mat = MaterialLibrary::Get().Load(matPath))
 						{
 							if (!mat->GetDesc().AlbedoTexture.empty())
-								currentTex = TextureLibrary::Get().Get(mat->GetDesc().AlbedoTexture, /*srgb*/ true);
+							{
+								resolvedAlbedoPath = mat->GetDesc().AlbedoTexture;
+								currentTex = TextureLibrary::Get().Get(resolvedAlbedoPath, /*srgb*/ true);
+							}
+							if (!mat->GetDesc().NormalTexture.empty())
+								currentNormalTex = TextureLibrary::Get().Get(mat->GetDesc().NormalTexture, /*srgb*/ false);
 						}
 					}
 					else
 					{
+						resolvedAlbedoPath = matPath;
 						currentTex = TextureLibrary::Get().Get(matPath, /*srgb*/ true);
 					}
 				}
@@ -888,35 +940,47 @@ namespace World
 			if (!currentTex)
 			{
 				if (drawInfo.TypeIndex == 1)
-					currentTex = TextureLibrary::Get().Get("engine/textures/foliage/wild_flower.png", true);
+					resolvedAlbedoPath = "engine/textures/foliage/wild_flower.png";
 				else if (drawInfo.TypeIndex == 2 || isBush)
-					currentTex = TextureLibrary::Get().Get("engine/textures/foliage/bush_leaves.png", true);
+					resolvedAlbedoPath = "engine/textures/foliage/bush_leaves.png";
 				else if (drawInfo.TypeIndex == 3 || isRock)
-					currentTex = TextureLibrary::Get().Get("engine/textures/terrain/rock_albedo.png", true);
+					resolvedAlbedoPath = "engine/textures/terrain/rock_albedo.png";
 				else
-					currentTex = TextureLibrary::Get().Get("engine/textures/foliage/grass_tuft.png", true);
+					resolvedAlbedoPath = "engine/textures/foliage/grass_tuft.png";
+				currentTex = TextureLibrary::Get().Get(resolvedAlbedoPath, true);
 			}
+			if (!currentNormalTex && !resolvedAlbedoPath.empty())
+				currentNormalTex = tryLoadCompanionNormal(resolvedAlbedoPath);
 			if (!currentTex)
 				currentTex = s_State.DefaultAlbedo;
+			if (!currentNormalTex)
+				currentNormalTex = s_State.DefaultNormal;
 
+			const uint64_t pairKey = (static_cast<uint64_t>(reinterpret_cast<uintptr_t>(currentTex.get())) * 1099511628211ULL)
+				^ static_cast<uint64_t>(reinterpret_cast<uintptr_t>(currentNormalTex.get()));
 			Rhi::Handle<Rhi::DescriptorSet> targetSet = nullptr;
-			auto it = s_TypeTextureSets[slot].find(currentTex.get());
-			if (it != s_TypeTextureSets[slot].end() && it->second)
+			auto it = s_State.TypeTextureSets[slot].find(pairKey);
+			if (it != s_State.TypeTextureSets[slot].end() && it->second)
 			{
 				targetSet = it->second;
 			}
-			else if (s_State.TextureLayout)
+			else if (s_State.TextureLayout && currentTex && currentNormalTex)
 			{
 				targetSet = device->CreateDescriptorSet(s_State.TextureLayout);
 				if (targetSet)
 				{
-					Rhi::DescriptorWrite w;
-					w.Binding = 4;
-					w.Type = Rhi::DescriptorType::CombinedImageSampler;
-					w.Texture = currentTex;
-					w.Sampler = s_State.Sampler;
-					targetSet->Update({ w });
-					s_TypeTextureSets[slot][currentTex.get()] = targetSet;
+					Rhi::DescriptorWrite wAlbedo;
+					wAlbedo.Binding = 4;
+					wAlbedo.Type = Rhi::DescriptorType::CombinedImageSampler;
+					wAlbedo.Texture = currentTex;
+					wAlbedo.Sampler = s_State.Sampler;
+					Rhi::DescriptorWrite wNorm;
+					wNorm.Binding = 5;
+					wNorm.Type = Rhi::DescriptorType::CombinedImageSampler;
+					wNorm.Texture = currentNormalTex;
+					wNorm.Sampler = s_State.Sampler;
+					targetSet->Update({ wAlbedo, wNorm });
+					s_State.TypeTextureSets[slot][pairKey] = targetSet;
 				}
 			}
 			if (!targetSet)

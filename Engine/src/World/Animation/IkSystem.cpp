@@ -816,6 +816,10 @@ namespace World
 			}
 
 			const glm::quat charRot = MatrixRotation(characterWorld);
+			const float charScale = std::max(0.01f,
+				(glm::length(glm::vec3(characterWorld[0]))
+				+ glm::length(glm::vec3(characterWorld[1]))
+				+ glm::length(glm::vec3(characterWorld[2]))) / 3.0f);
 			const glm::vec3 torsoWorld = glm::vec3(characterWorld * glm::vec4(0.0f, 1.0f, 0.0f, 1.0f));
 			const glm::vec3 windAccel = SampleSceneWindAt(registry, torsoWorld) * sb.WindInfluence;
 			const float maxAngleRad = glm::radians(std::clamp(sb.MaxAngleDeg, 1.0f, 120.0f));
@@ -823,6 +827,69 @@ namespace World
 			const float stiffness = std::clamp(sb.Stiffness, 0.0f, 200.0f);
 
 			std::vector<glm::mat4> world = ComputeNodeWorld(model, pose);
+			struct BodySphere
+			{
+				glm::vec3 Center;
+				float Radius;
+			};
+			std::vector<BodySphere> bodySpheres;
+			if (sb.CollideWithBody != 0 && sb.ColliderRadius > 1e-4f)
+			{
+				const float baseR = sb.ColliderRadius * charScale;
+				auto inChain = [&](int32_t idx) -> bool
+				{
+					for (const auto& [cn, _] : chain)
+						if (cn == idx) return true;
+					return false;
+				};
+				auto addBoneSphere = [&](int32_t idx, const glm::vec3& localOffsetModel, float radius)
+				{
+					if (idx < 0 || static_cast<size_t>(idx) >= world.size() || inChain(idx))
+						return;
+					const glm::vec3 boneModel = glm::vec3(world[static_cast<size_t>(idx)][3]);
+					const glm::quat boneRot = MatrixRotation(world[static_cast<size_t>(idx)]);
+					const glm::vec3 centerModel = boneModel + boneRot * localOffsetModel;
+					bodySpheres.push_back({ glm::vec3(characterWorld * glm::vec4(centerModel, 1.0f)), radius });
+				};
+
+				const int32_t headIdx = FindNode(model, { "Head", "head" });
+				const int32_t neckIdx = FindNode(model, { "Neck", "neck" });
+				const int32_t chestIdx = FindNode(model, { "Chest", "Spine2", "UpperChest" });
+				const int32_t spineMidIdx = FindNode(model, { "Spine_Mid", "Spine1" });
+				const int32_t spineIdx = FindNode(model, { "Spine", "spine" });
+				const int32_t hipsIdx = FindNode(model, { "Hips", "Pelvis", "hips" });
+				const int32_t thighL = FindNode(model, { "Thigh.L", "Thigh_L", "LeftUpLeg" });
+				const int32_t thighR = FindNode(model, { "Thigh.R", "Thigh_R", "RightUpLeg" });
+				const int32_t shinL = FindNode(model, { "Shin.L", "Shin_L", "LeftLeg" });
+				const int32_t shinR = FindNode(model, { "Shin.R", "Shin_R", "RightLeg" });
+
+				addBoneSphere(headIdx, glm::vec3(0.0f, 0.08f, 0.0f), std::max(baseR * 0.95f, 0.105f * charScale));
+				addBoneSphere(neckIdx, glm::vec3(0.0f, 0.03f, 0.0f), std::max(baseR * 0.65f, 0.075f * charScale));
+				addBoneSphere(chestIdx, glm::vec3(0.0f, 0.08f, -0.02f), std::max(baseR * 1.25f, 0.150f * charScale));
+				addBoneSphere(chestIdx, glm::vec3(0.0f, 0.08f, -0.075f), std::max(baseR * 0.95f, 0.112f * charScale));
+				addBoneSphere(spineMidIdx, glm::vec3(0.0f, 0.01f, -0.005f), std::max(baseR * 1.15f, 0.140f * charScale));
+				addBoneSphere(spineIdx, glm::vec3(0.0f, 0.0f, -0.005f), std::max(baseR * 1.15f, 0.140f * charScale));
+				addBoneSphere(hipsIdx, glm::vec3(0.0f, -0.01f, -0.015f), std::max(baseR * 1.25f, 0.152f * charScale));
+
+				auto addLimbMidSphere = [&](int32_t upperIdx, int32_t lowerIdx, float frac, float radius)
+				{
+					if (upperIdx < 0 || lowerIdx < 0
+						|| static_cast<size_t>(upperIdx) >= world.size()
+						|| static_cast<size_t>(lowerIdx) >= world.size()
+						|| inChain(upperIdx) || inChain(lowerIdx))
+						return;
+					const glm::vec3 pA = glm::vec3(world[static_cast<size_t>(upperIdx)][3]);
+					const glm::vec3 pB = glm::vec3(world[static_cast<size_t>(lowerIdx)][3]);
+					const glm::vec3 midModel = glm::mix(pA, pB, frac);
+					bodySpheres.push_back({ glm::vec3(characterWorld * glm::vec4(midModel, 1.0f)), radius });
+				};
+				addLimbMidSphere(thighL, shinL, 0.32f, std::max(baseR * 0.80f, 0.095f * charScale));
+				addLimbMidSphere(thighR, shinR, 0.32f, std::max(baseR * 0.80f, 0.095f * charScale));
+
+				if (bodySpheres.empty())
+					bodySpheres.push_back({ torsoWorld, baseR });
+			}
+
 			auto& states = SpringStates();
 			uint8_t activeCount = 0;
 			float maxTipSpeed = 0.0f;
@@ -875,19 +942,34 @@ namespace World
 				}
 				nextTip = bonePosWorld + dir * boneLen;
 
-				// Torso sphere collision avoidance
-				if (sb.CollideWithBody != 0 && sb.ColliderRadius > 1e-4f)
+				// Multi-sphere anatomical body collision avoidance (segment midpoint + tip)
+				if (!bodySpheres.empty())
 				{
-					const glm::vec3 fromTorso = nextTip - torsoWorld;
-					const float td = glm::length(fromTorso);
-					if (td < sb.ColliderRadius && td > 1e-5f)
+					const glm::vec3 backFallback = glm::normalize(charRot * glm::vec3(0.0f, 0.0f, -1.0f));
+					for (int pass = 0; pass < 2; ++pass)
 					{
-						const glm::vec3 pushed = torsoWorld + (fromTorso / td) * sb.ColliderRadius;
-						const glm::vec3 pDir = pushed - bonePosWorld;
-						if (glm::length(pDir) > 1e-5f)
+						for (const BodySphere& sphere : bodySpheres)
 						{
-							dir = glm::normalize(pDir);
-							nextTip = bonePosWorld + dir * boneLen;
+							const glm::vec3 seg = nextTip - bonePosWorld;
+							const float segLenSq = glm::dot(seg, seg);
+							const float tSeg = (segLenSq > 1e-8f)
+								? std::clamp(glm::dot(sphere.Center - bonePosWorld, seg) / segLenSq, 0.35f, 1.0f)
+								: 1.0f;
+							const glm::vec3 samplePt = bonePosWorld + seg * tSeg;
+							const glm::vec3 fromCenter = samplePt - sphere.Center;
+							const float dist = glm::length(fromCenter);
+							if (dist < sphere.Radius)
+							{
+								const glm::vec3 pushNormal = (dist > 1e-5f) ? (fromCenter / dist) : backFallback;
+								const float pushAmt = (sphere.Radius - dist) / std::max(tSeg, 0.35f);
+								const glm::vec3 pushedTip = nextTip + pushNormal * pushAmt;
+								const glm::vec3 pDir = pushedTip - bonePosWorld;
+								if (glm::length(pDir) > 1e-5f)
+								{
+									dir = glm::normalize(pDir);
+									nextTip = bonePosWorld + dir * boneLen;
+								}
+							}
 						}
 					}
 				}
