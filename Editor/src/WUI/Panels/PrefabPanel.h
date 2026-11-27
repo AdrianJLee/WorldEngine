@@ -5,6 +5,7 @@
 
 #include <glm/glm.hpp>
 
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -112,6 +113,9 @@ namespace World
 		float m_InstancesScroll = 0.0f;
 		float m_DetailsScroll = 0.0f;
 		double m_NextDiskScan = 0.0;
+		std::filesystem::file_time_type m_DiskStamp {};
+		bool m_DiskStampValid = false;
+		bool m_DiskExists = false;
 
 		Ref<SceneRenderer> m_PreviewRenderer;
 		void* m_PreviewGpuDevice = nullptr;

@@ -15,6 +15,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <filesystem>
+#include <future>
 #include <map>
 #include <mutex>
 #include <string>
@@ -380,6 +381,16 @@ namespace World
 		void RevealMaterialOnDisk();
 		// ---- U25-M2 ----
 		void RefreshReferences(double now, bool force);
+		void PollReferencesScan();
+		struct AsyncRefScanResult
+		{
+			std::string Path;
+			std::vector<RefEntry> Refs;
+			std::string Error;
+		};
+		std::future<AsyncRefScanResult> m_RefsFuture;
+		bool m_RefsRunning = false;
+		std::string m_RefsScannedPath;
 		float DrawReferences(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host);
 		void AssignToSelection(PanelHost& host);
 		void UndoAssign(PanelHost& host);
@@ -413,7 +424,10 @@ namespace World
 		void RefreshValidation(double now);
 		void SaveCurrent(PanelHost& host);
 		void RefreshCatalog();
+		void PollCatalogScan();
 		void RefreshMaterialPickIndex();
+		std::future<std::vector<std::string>> m_CatalogScanFuture;
+		bool m_CatalogScanRunning = false;
 		bool TextureFieldHasIssue(const std::string& key) const;
 		void RevealTextureRef(PanelHost& host, const std::string& logical);
 		void ResetFocusAfterPanelBlankClick(Wui::WuiContext& ctx, const Wui::WuiRect& panelRect,

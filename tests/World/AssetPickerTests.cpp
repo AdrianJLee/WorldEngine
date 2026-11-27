@@ -1,5 +1,6 @@
 #include "World/Asset/AssetThumbnailCache.h"
 #include "World/Core/Log.h"
+#include "World/WUI/WuiContext.h"
 
 #include <cassert>
 #include <iostream>
@@ -98,6 +99,56 @@ static void TestThumbnailRegistrationAndCaching()
 	std::cout << "[PASS] TestThumbnailRegistrationAndCaching\n";
 }
 
+static void TestNegativeProbeAndNonRaster2DCache()
+{
+	auto& cache = AssetThumbnailCache::Get();
+	cache.Clear();
+
+	assert(AssetThumbnailCache::DetectCategory("assets/sprites/hero.watlas") == AssetCategory::Texture);
+	assert(AssetThumbnailCache::DetectCategory("assets/maps/world.wtilemap") == AssetCategory::Texture);
+	assert(AssetThumbnailCache::DetectCategory("assets/anim/walk.wanim") == AssetCategory::Texture);
+	assert(AssetThumbnailCache::DetectCategory("assets/tiles/ground.wruletile") == AssetCategory::Texture);
+
+	int hookCalls = 0;
+	bool simulateFailure = false;
+	Wui::SetTextureThumbnailResolveHook(&hookCalls, [&](std::string_view, bool* outFailed) -> uint64_t
+	{
+		++hookCalls;
+		if (outFailed) *outFailed = simulateFailure;
+		return 0;
+	});
+
+	// Non-raster 2D assets should not trigger raster thumbnail decode and should cache negative sidecar miss
+	assert(cache.GetOrCreateTextureId("assets/sprites/__missing_atlas__.watlas") == 0);
+	assert(hookCalls == 0);
+	assert(cache.GetThumbnail("assets/sprites/__missing_atlas__.watlas")->Probed);
+	assert(cache.GetOrCreateTextureId("assets/sprites/__missing_atlas__.watlas") == 0);
+	assert(hookCalls == 0);
+
+	// Missing material sidecar caches negative probe
+	assert(cache.GetOrCreateTextureId("assets/materials/__missing__.wmat") == 0);
+	assert(cache.GetThumbnail("assets/materials/__missing__.wmat")->Probed);
+
+	// Pending raster texture does not mark Probed until failure or texture arrival
+	simulateFailure = false;
+	assert(cache.GetOrCreateTextureId("assets/textures/__pending__.png") == 0);
+	assert(hookCalls == 1);
+	assert(!cache.GetThumbnail("assets/textures/__pending__.png")->Probed);
+	assert(cache.GetOrCreateTextureId("assets/textures/__pending__.png") == 0);
+	assert(hookCalls == 2);
+
+	simulateFailure = true;
+	assert(cache.GetOrCreateTextureId("assets/textures/__pending__.png") == 0);
+	assert(hookCalls == 3);
+	assert(cache.GetThumbnail("assets/textures/__pending__.png")->Probed);
+	assert(cache.GetOrCreateTextureId("assets/textures/__pending__.png") == 0);
+	assert(hookCalls == 3);
+
+	Wui::ClearTextureThumbnailResolveHook(&hookCalls);
+	cache.Clear();
+	std::cout << "[PASS] TestNegativeProbeAndNonRaster2DCache\n";
+}
+
 int main()
 {
 	Log::Init();
@@ -106,6 +157,7 @@ int main()
 	TestCategoryDetection();
 	TestLodAssetDetection();
 	TestThumbnailRegistrationAndCaching();
+	TestNegativeProbeAndNonRaster2DCache();
 
 	std::cout << "All WorldAssetPickerTests passed successfully.\n";
 	return 0;

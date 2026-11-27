@@ -163,6 +163,14 @@ namespace World::Asset::WModelIO
 				return true;
 			}
 
+			bool Skip(uint64_t count, const char* what)
+			{
+				if (!Ensure(count, what))
+					return false;
+				Offset += count;
+				return true;
+			}
+
 			bool ReadU32(uint32_t& out, const char* what)
 			{
 				uint8_t bytes[4] = { 0, 0, 0, 0 };
@@ -354,7 +362,8 @@ namespace World::Asset::WModelIO
 			return true;
 		}
 
-		bool ParseImpl(const uint8_t* bytes, size_t size, WModelData& out, std::string& error)
+		bool ParseImpl(const uint8_t* bytes, size_t size, WModelData& out, std::string& error,
+			bool includeGeometry = true)
 		{
 			out = WModelData {};
 			if (bytes == nullptr || size < kHeaderSize)
@@ -823,49 +832,62 @@ namespace World::Asset::WModelIO
 
 			// VertexData / Indices
 			const bool skinnedVertices = vertexLayoutId == kVertexLayoutSkinned;
-			out.Vertices.resize(vertexCount);
-			if (skinnedVertices)
-				out.SkinVertices.resize(vertexCount);
-			for (uint32_t index = 0; index < vertexCount; ++index)
+			if (!includeGeometry)
 			{
-				if (!reader.ReadRaw(&out.Vertices[index], sizeof(WModelVertex), "vertex data"))
+				const uint64_t vertexBytes = static_cast<uint64_t>(vertexCount) * GetVertexStride(vertexLayoutId);
+				const uint64_t indexBytes = static_cast<uint64_t>(indexCount) * sizeof(uint32_t);
+				if (!reader.Skip(vertexBytes, "vertex data") || !reader.Skip(indexBytes, "index data"))
 				{
 					error = reader.Error;
 					return false;
-				}
-				if (!skinnedVertices)
-					continue;
-				if (!reader.ReadRaw(&out.SkinVertices[index], sizeof(WModelSkinVertex), "vertex skin data"))
-				{
-					error = reader.Error;
-					return false;
-				}
-				const WModelSkinVertex& skinVertex = out.SkinVertices[index];
-				for (int component = 0; component < 4; ++component)
-				{
-					const float joint = skinVertex.Joints[component];
-					if (!std::isfinite(joint) || joint < 0.0f
-						|| joint > static_cast<float>(kMaxJointsPerSkin - 1u) || std::floor(joint) != joint)
-					{
-						error = "vertex " + std::to_string(index) + " has invalid joint index "
-							+ std::to_string(joint) + " (expected an integer in 0.."
-							+ std::to_string(kMaxJointsPerSkin - 1u) + ")";
-						return false;
-					}
-					if (!std::isfinite(skinVertex.Weights[component]))
-					{
-						error = "vertex " + std::to_string(index) + " has a non-finite skin weight";
-						return false;
-					}
 				}
 			}
-			out.Indices.resize(indexCount);
-			if (indexCount > 0
-				&& !reader.ReadRaw(out.Indices.data(), static_cast<uint64_t>(indexCount) * sizeof(uint32_t),
-					"index data"))
+			else
 			{
-				error = reader.Error;
-				return false;
+				out.Vertices.resize(vertexCount);
+				if (skinnedVertices)
+					out.SkinVertices.resize(vertexCount);
+				for (uint32_t index = 0; index < vertexCount; ++index)
+				{
+					if (!reader.ReadRaw(&out.Vertices[index], sizeof(WModelVertex), "vertex data"))
+					{
+						error = reader.Error;
+						return false;
+					}
+					if (!skinnedVertices)
+						continue;
+					if (!reader.ReadRaw(&out.SkinVertices[index], sizeof(WModelSkinVertex), "vertex skin data"))
+					{
+						error = reader.Error;
+						return false;
+					}
+					const WModelSkinVertex& skinVertex = out.SkinVertices[index];
+					for (int component = 0; component < 4; ++component)
+					{
+						const float joint = skinVertex.Joints[component];
+						if (!std::isfinite(joint) || joint < 0.0f
+							|| joint > static_cast<float>(kMaxJointsPerSkin - 1u) || std::floor(joint) != joint)
+						{
+							error = "vertex " + std::to_string(index) + " has invalid joint index "
+								+ std::to_string(joint) + " (expected an integer in 0.."
+								+ std::to_string(kMaxJointsPerSkin - 1u) + ")";
+							return false;
+						}
+						if (!std::isfinite(skinVertex.Weights[component]))
+						{
+							error = "vertex " + std::to_string(index) + " has a non-finite skin weight";
+							return false;
+						}
+					}
+				}
+				out.Indices.resize(indexCount);
+				if (indexCount > 0
+					&& !reader.ReadRaw(out.Indices.data(), static_cast<uint64_t>(indexCount) * sizeof(uint32_t),
+						"index data"))
+				{
+					error = reader.Error;
+					return false;
+				}
 			}
 
 			out.Collision = ModelCollisionData{};
@@ -966,6 +988,23 @@ namespace World::Asset::WModelIO
 					{
 						error = reader.Error;
 						return false;
+					}
+					out.HasUv1 = (extFlags & 2u) != 0u;
+					out.HasColors = (extFlags & 4u) != 0u;
+					out.HasSkin8 = (extFlags & 8u) != 0u;
+					if (!includeGeometry)
+					{
+						uint64_t skipBytes = 0;
+						if ((extFlags & 1u) != 0u) skipBytes += static_cast<uint64_t>(vertexCount) * sizeof(glm::vec4);
+						if ((extFlags & 2u) != 0u) skipBytes += static_cast<uint64_t>(vertexCount) * sizeof(glm::vec2);
+						if ((extFlags & 4u) != 0u) skipBytes += static_cast<uint64_t>(vertexCount) * sizeof(glm::vec4);
+						if ((extFlags & 8u) != 0u) skipBytes += static_cast<uint64_t>(vertexCount) * sizeof(WModelSkinVertex);
+						if (!reader.Skip(skipBytes, "extv.payload"))
+						{
+							error = reader.Error;
+							return false;
+						}
+						continue;
 					}
 					if ((extFlags & 1u) != 0u)
 					{
@@ -1101,12 +1140,27 @@ namespace World::Asset::WModelIO
 							}
 							return true;
 						};
-						if ((mask & 1u) != 0u && !readDeltas(mt.PositionDeltas, "morph.posDeltas"))
-							return false;
-						if ((mask & 2u) != 0u && !readDeltas(mt.NormalDeltas, "morph.normalDeltas"))
-							return false;
-						if ((mask & 4u) != 0u && !readDeltas(mt.TangentDeltas, "morph.tangentDeltas"))
-							return false;
+						if (!includeGeometry)
+						{
+							uint64_t skipDeltas = 0;
+							if ((mask & 1u) != 0u) skipDeltas += static_cast<uint64_t>(vertexCount) * sizeof(glm::vec3);
+							if ((mask & 2u) != 0u) skipDeltas += static_cast<uint64_t>(vertexCount) * sizeof(glm::vec3);
+							if ((mask & 4u) != 0u) skipDeltas += static_cast<uint64_t>(vertexCount) * sizeof(glm::vec3);
+							if (!reader.Skip(skipDeltas, "morph.deltas"))
+							{
+								error = reader.Error;
+								return false;
+							}
+						}
+						else
+						{
+							if ((mask & 1u) != 0u && !readDeltas(mt.PositionDeltas, "morph.posDeltas"))
+								return false;
+							if ((mask & 2u) != 0u && !readDeltas(mt.NormalDeltas, "morph.normalDeltas"))
+								return false;
+							if ((mask & 4u) != 0u && !readDeltas(mt.TangentDeltas, "morph.tangentDeltas"))
+								return false;
+						}
 					}
 					uint32_t animBlockCount = 0;
 					if (!reader.ReadU32(animBlockCount, "morph.animBlockCount"))
@@ -1261,17 +1315,28 @@ namespace World::Asset::WModelIO
 				engineSubpath = norm.substr(7);
 
 			std::error_code directEc;
+			const auto readStream = [maxBytes](std::ifstream& stream, std::vector<uint8_t>& outBytes) -> bool
+			{
+				stream.seekg(0, std::ios::end);
+				const std::streamoff total = stream.tellg();
+				if (total <= 0)
+					return false;
+				stream.seekg(0, std::ios::beg);
+				const size_t targetSize = maxBytes > 0
+					? std::min(static_cast<size_t>(total), maxBytes)
+					: static_cast<size_t>(total);
+				outBytes.resize(targetSize);
+				stream.read(reinterpret_cast<char*>(outBytes.data()), static_cast<std::streamsize>(targetSize));
+				outBytes.resize(static_cast<size_t>(stream.gcount()));
+				return !outBytes.empty();
+			};
 			if (std::filesystem::exists(path, directEc))
 			{
 				std::ifstream directFile(path, std::ios::binary);
-				if (directFile)
+				if (directFile && readStream(directFile, bytes))
 				{
-					if (maxBytes > 0) { bytes.resize(maxBytes); directFile.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(maxBytes)); bytes.resize(static_cast<size_t>(directFile.gcount())); } else { bytes.assign(std::istreambuf_iterator<char>(directFile), std::istreambuf_iterator<char>()); }
-					if (!bytes.empty())
-					{
-						if (error) error->clear();
-						return true;
-					}
+					if (error) error->clear();
+					return true;
 				}
 			}
 			const std::filesystem::path candidates[] = {
@@ -1281,10 +1346,7 @@ namespace World::Asset::WModelIO
 			for (const std::filesystem::path& candidate : candidates)
 			{
 				std::ifstream file(candidate, std::ios::binary);
-				if (!file)
-					continue;
-				if (maxBytes > 0) { bytes.resize(maxBytes); file.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(maxBytes)); bytes.resize(static_cast<size_t>(file.gcount())); } else { bytes.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()); }
-				if (bytes.empty())
+				if (!file || !readStream(file, bytes))
 					continue;
 				if (error) error->clear();
 				return true;
@@ -1640,7 +1702,19 @@ namespace World::Asset::WModelIO
 	bool Parse(const uint8_t* bytes, size_t size, WModelData& out, std::string* error)
 	{
 		std::string localError;
-		if (ParseImpl(bytes, size, out, localError))
+		if (ParseImpl(bytes, size, out, localError, true))
+		{
+			if (error) error->clear();
+			return true;
+		}
+		if (error) *error = localError;
+		return false;
+	}
+
+	bool ParseMetadata(const uint8_t* bytes, size_t size, WModelData& out, std::string* error)
+	{
+		std::string localError;
+		if (ParseImpl(bytes, size, out, localError, false))
 		{
 			if (error) error->clear();
 			return true;
@@ -1782,6 +1856,14 @@ namespace World::Asset::WModelIO
 		if (!ReadBytes(path, bytes, error))
 			return false;
 		return Parse(bytes.data(), bytes.size(), out, error);
+	}
+
+	bool ReadMetadata(const std::string& path, WModelData& out, std::string* error)
+	{
+		std::vector<uint8_t> bytes;
+		if (!ReadBytes(path, bytes, error))
+			return false;
+		return ParseMetadata(bytes.data(), bytes.size(), out, error);
 	}
 
 	bool ParseHeaderAndBoundsImpl(const uint8_t* bytes, size_t size, WModelBounds& outBounds,

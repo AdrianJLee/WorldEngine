@@ -708,29 +708,43 @@ namespace
 		const AssetCategory cat = AssetThumbnailCache::DetectCategory(path);
 		if (cat == AssetCategory::Material)
 		{
+			static std::unordered_map<std::string, WuiColor> s_MiniMatColorCache;
 			WuiColor ballCol = spec.Color;
-			std::filesystem::path fullPath = Paths::AssetRoot() / pathStr;
-			std::ifstream file(fullPath);
-			if (file.is_open())
+			if (const auto cached = s_MiniMatColorCache.find(pathStr); cached != s_MiniMatColorCache.end())
 			{
-				std::string line;
-				while (std::getline(file, line))
+				ballCol = cached->second;
+			}
+			else
+			{
+				std::filesystem::path fullPath = Paths::AssetRoot() / pathStr;
+				if ((pathStr.rfind("engine/", 0) == 0 || pathStr.rfind("Engine/", 0) == 0)
+					&& !Paths::EngineContentRoot().empty())
 				{
-					if (line.rfind("BaseColor:", 0) == 0 || line.find("tint:") != std::string::npos)
+					fullPath = Paths::EngineContentRoot() / pathStr.substr(7);
+				}
+				std::ifstream file(fullPath);
+				if (file.is_open())
+				{
+					std::string line;
+					while (std::getline(file, line))
 					{
-						size_t pos = line.find(':');
-						std::string nums = line.substr(pos + 1);
-						float r = 0, g = 0, b = 0, a = 1;
-						if (std::sscanf(nums.c_str(), " [%f,%f,%f,%f]", &r, &g, &b, &a) >= 3 ||
-						    std::sscanf(nums.c_str(), "%f,%f,%f,%f", &r, &g, &b, &a) >= 3 ||
-						    std::sscanf(nums.c_str(), " [%f %f %f %f]", &r, &g, &b, &a) >= 3 ||
-						    std::sscanf(nums.c_str(), "%f %f %f %f", &r, &g, &b, &a) >= 3)
+						if (line.rfind("BaseColor:", 0) == 0 || line.find("tint:") != std::string::npos)
 						{
-							ballCol = { r, g, b, a };
+							size_t pos = line.find(':');
+							std::string nums = line.substr(pos + 1);
+							float r = 0, g = 0, b = 0, a = 1;
+							if (std::sscanf(nums.c_str(), " [%f,%f,%f,%f]", &r, &g, &b, &a) >= 3 ||
+							    std::sscanf(nums.c_str(), "%f,%f,%f,%f", &r, &g, &b, &a) >= 3 ||
+							    std::sscanf(nums.c_str(), " [%f %f %f %f]", &r, &g, &b, &a) >= 3 ||
+							    std::sscanf(nums.c_str(), "%f %f %f %f", &r, &g, &b, &a) >= 3)
+							{
+								ballCol = { r, g, b, a };
+							}
+							break;
 						}
-						break;
 					}
 				}
+				s_MiniMatColorCache.emplace(pathStr, ballCol);
 			}
 
 			const float cx = rect.X + rect.W * 0.5f;

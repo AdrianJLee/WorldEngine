@@ -1170,6 +1170,8 @@ float MaterialEditorPanel::DrawShaderParams(Wui::WuiContext& ctx, const Wui::Wui
 
 
 void MaterialEditorPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host){
+		PollCatalogScan();
+		PollReferencesScan();
 		if (std::getenv("WLD_TRACE_3D"))
 		{
 			static int tracedPanel = 0;

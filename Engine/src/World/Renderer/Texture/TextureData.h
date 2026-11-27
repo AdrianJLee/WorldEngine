@@ -25,6 +25,8 @@ namespace World
 
 	WLD_API std::string ResolveTextureSourcePath(const std::string& path);
 
+	WLD_API TextureData DownsampleTextureData(const TextureData& source, uint32_t maxEdge);
+
 	//
 	struct WLD_API TextureAsset
 	{

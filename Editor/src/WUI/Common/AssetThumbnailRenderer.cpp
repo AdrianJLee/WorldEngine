@@ -43,22 +43,34 @@ namespace World::Editor
 			{
 				std::filesystem::path cand = Paths::EngineContentRoot() / p.substr(7);
 				if (std::filesystem::exists(cand, ec))
+				{
+					s_ResolvedDiskPathCache[logicalPath] = cand;
 					return cand;
+				}
 			}
 			if (p.rfind("Engine/content/", 0) == 0 || p.rfind("engine/content/", 0) == 0)
 			{
 				std::filesystem::path cand = Paths::EngineContentRoot() / p.substr(15);
 				if (std::filesystem::exists(cand, ec))
+				{
+					s_ResolvedDiskPathCache[logicalPath] = cand;
 					return cand;
+				}
 			}
 
 			std::filesystem::path projectCand = Paths::AssetRoot() / p;
 			if (std::filesystem::exists(projectCand, ec))
+			{
+				s_ResolvedDiskPathCache[logicalPath] = projectCand;
 				return projectCand;
+			}
 
 			std::filesystem::path engineCand = Paths::EngineContentRoot() / p;
 			if (std::filesystem::exists(engineCand, ec))
+			{
+				s_ResolvedDiskPathCache[logicalPath] = engineCand;
 				return engineCand;
+			}
 
 			if (std::filesystem::path(p).is_absolute() && std::filesystem::exists(p, ec))
 			{
@@ -205,7 +217,7 @@ namespace World::Editor
 
 			uint64_t albedoTexId = 0;
 			if (!props.AlbedoTex.empty())
-				albedoTexId = Wui::ResolveTextureWithHook(props.AlbedoTex);
+				albedoTexId = Wui::ResolveTextureThumbnailWithHook(props.AlbedoTex);
 
 			const Wui::WuiRect sphereRect { cx - r, cy - r, r * 2.0f, r * 2.0f };
 
@@ -337,17 +349,17 @@ namespace World::Editor
 				{ 0.20f, 0.28f, 0.35f, 0.30f }, 1.0f);
 
 
-			CubicBezierCurve curve;
-
-			std::filesystem::path fullPath = ResolveAssetDiskPath(logicalPath);
-
-			if (!curve.LoadFromFile(fullPath.string()))
-
+			static std::unordered_map<std::string, CubicBezierCurve> s_CurveThumbCache;
+			auto curveIt = s_CurveThumbCache.find(logicalPath);
+			if (curveIt == s_CurveThumbCache.end())
 			{
-
-				curve = CubicBezierCurve::EaseInOut();
-
+				CubicBezierCurve loaded;
+				const std::filesystem::path fullPath = ResolveAssetDiskPath(logicalPath);
+				if (!loaded.LoadFromFile(fullPath.string()))
+					loaded = CubicBezierCurve::EaseInOut();
+				curveIt = s_CurveThumbCache.emplace(logicalPath, std::move(loaded)).first;
 			}
+			const CubicBezierCurve& curve = curveIt->second;
 
 
 			constexpr int kSteps = 16;
@@ -690,76 +702,57 @@ namespace World::Editor
 
 
 		if (category == AssetCategory::Texture)
-
 		{
-
-			std::string targetTexture = logicalPath;
-
-
-			if (logicalPath.size() > 7 && logicalPath.rfind(".watlas") == logicalPath.size() - 7)
-
+			const bool isAtlas = logicalPath.size() > 7
+				&& logicalPath.rfind(".watlas") == logicalPath.size() - 7;
+			if (isAtlas)
 			{
-
-				std::filesystem::path atlasFull = ResolveAssetDiskPath(logicalPath);
-
-				std::ifstream f(atlasFull);
-
-				if (f.is_open())
-
+				static std::unordered_map<std::string, std::string> s_AtlasTexCache;
+				auto atlasIt = s_AtlasTexCache.find(logicalPath);
+				if (atlasIt == s_AtlasTexCache.end())
 				{
-
-					std::string line;
-
-					while (std::getline(f, line))
-
+					std::string resolved;
+					const std::filesystem::path atlasFull = ResolveAssetDiskPath(logicalPath);
+					std::ifstream f(atlasFull);
+					if (f.is_open())
 					{
-
-						if (line.rfind("TexturePath:", 0) == 0)
-
+						std::string line;
+						while (std::getline(f, line))
 						{
-
-							std::string val = line.substr(12);
-
-							while (!val.empty() && (val.front() == ' ' || val.front() == '"')) val.erase(val.begin());
-
-							while (!val.empty() && (val.back() == ' ' || val.back() == '"' || val.back() == '\r')) val.pop_back();
-
-							if (val.rfind("assets/", 0) == 0 || val.rfind("assets\\", 0) == 0)
-
-								val = val.substr(7);
-
-							targetTexture = val;
-
-							break;
-
+							if (line.rfind("TexturePath:", 0) == 0)
+							{
+								std::string val = line.substr(12);
+								while (!val.empty() && (val.front() == ' ' || val.front() == '"')) val.erase(val.begin());
+								while (!val.empty() && (val.back() == ' ' || val.back() == '"' || val.back() == '\r')) val.pop_back();
+								if (val.rfind("assets/", 0) == 0 || val.rfind("assets\\", 0) == 0)
+									val = val.substr(7);
+								resolved = std::move(val);
+								break;
+							}
 						}
-
 					}
-
+					atlasIt = s_AtlasTexCache.emplace(logicalPath, std::move(resolved)).first;
 				}
-
+				if (!atlasIt->second.empty())
+				{
+					const uint64_t texId = AssetThumbnailCache::Get().GetOrCreateTextureId(atlasIt->second);
+					if (texId != 0)
+					{
+						Wui::PanelBackground(ctx, rect, theme.ContentBg, 3.0f);
+						Wui::Image(ctx, rect, texId, { 0.0f, 0.0f, 1.0f, 1.0f }, theme);
+						Wui::HighlightOutline(ctx, rect, theme.BorderStrong, 3.0f, 1.0f);
+						return;
+					}
+				}
 			}
-
-
-			uint64_t texId = AssetThumbnailCache::Get().GetOrCreateTextureId(targetTexture);
-
-			if (texId != 0)
-
-			{
-
-
-				Wui::PanelBackground(ctx, rect, { 0.12f, 0.14f, 0.18f, 1.0f }, 3.0f);
-
-
-				Wui::Image(ctx, rect, texId, { 0.0f, 0.0f, 1.0f, 1.0f }, theme);
-
-
-				Wui::HighlightOutline(ctx, rect, { 1.0f, 1.0f, 1.0f, 0.15f }, 3.0f, 1.0f);
-
-				return;
-
-			}
-
+			Wui::PanelBackground(ctx, rect, { 0.12f, 0.14f, 0.18f, 1.0f }, 3.0f);
+			Wui::HighlightOutline(ctx, rect, theme.Border, 3.0f, 1.0f);
+			const char* texTag = isAtlas ? "ATLAS" : "TEX";
+			const float bw = 46.0f;
+			const float bh = 20.0f;
+			Wui::Badge(ctx, { rect.X + (rect.W - bw) * 0.5f, rect.Y + (rect.H - bh) * 0.5f, bw, bh },
+				texTag, theme.Info, theme.TextBright, theme, 10.0f);
+			return;
 		}
 
 

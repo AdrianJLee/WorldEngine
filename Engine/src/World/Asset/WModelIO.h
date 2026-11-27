@@ -179,6 +179,9 @@ namespace World::Asset
 		std::vector<std::string> MaterialSlots;
 		std::vector<WModelSkin> Skins;
 		std::vector<WModelAnimation> Animations;
+		bool HasUv1 = false;
+		bool HasColors = false;
+		bool HasSkin8 = false;
 		using ModelCollisionData = World::Asset::ModelCollisionData;
 		ModelCollisionData Collision;
 	};
@@ -208,10 +211,12 @@ namespace World::Asset
 
 		WLD_API std::vector<uint8_t> Serialize(const WModelData& data);
 		WLD_API bool Parse(const uint8_t* bytes, size_t size, WModelData& out, std::string* error);
+		WLD_API bool ParseMetadata(const uint8_t* bytes, size_t size, WModelData& out, std::string* error);
 		WLD_API bool WriteFile(const std::string& path, const WModelData& data, std::string* error);
 		WLD_API bool ReadRawBytes(const std::string& path, std::vector<uint8_t>& out, std::string* error);
 
 		WLD_API bool ReadFile(const std::string& path, WModelData& out, std::string* error);
+		WLD_API bool ReadMetadata(const std::string& path, WModelData& out, std::string* error);
 		WLD_API bool ReadMeta(const std::string& path, WModelData::MetaData& out, std::string* error);
 		WLD_API bool ReadHeaderAndBounds(const std::string& path, WModelBounds& outBounds,
 			WModelData::MetaData* outMeta = nullptr, std::string* error = nullptr);

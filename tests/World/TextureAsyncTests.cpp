@@ -1,5 +1,6 @@
 //
 #include "World/Core/StringPool.h"
+#include "World/Renderer/Texture/TextureData.h"
 #include "World/Renderer/Texture/TextureLibrary.h"
 
 #include <cstdio>
@@ -55,6 +56,43 @@ namespace
 		CHECK(library.PendingCount() == 0u);
 	}
 
+	void ThumbnailDownsampleRespectsMaxEdge()
+	{
+		World::TextureData src;
+		src.Width = 512;
+		src.Height = 256;
+		src.Channels = 4;
+		src.Valid = true;
+		src.Pixels.resize(static_cast<size_t>(512) * 256 * 4u, 0);
+		for (size_t i = 0; i < src.Pixels.size(); i += 4)
+		{
+			src.Pixels[i + 0] = 80;
+			src.Pixels[i + 1] = 160;
+			src.Pixels[i + 2] = 240;
+			src.Pixels[i + 3] = 255;
+		}
+		const World::TextureData down = World::DownsampleTextureData(src, 128);
+		CHECK(down.Valid);
+		CHECK(down.Width == 128);
+		CHECK(down.Height == 64);
+		CHECK(down.Pixels.size() == static_cast<size_t>(128) * 64 * 4u);
+		CHECK(down.Pixels[0] == 80 && down.Pixels[1] == 160 && down.Pixels[2] == 240 && down.Pixels[3] == 255);
+	}
+
+	void ThumbnailAsyncRequestIsIdempotentWithoutDevice()
+	{
+		TextureLibrary& library = TextureLibrary::Get();
+		library.Clear();
+		library.RequestThumbnailAsync("assets/textures/__async_thumb_probe__.png", 128);
+		const std::size_t first = library.PendingThumbnailCount();
+		CHECK(first == 1u);
+		library.RequestThumbnailAsync("textures/__async_thumb_probe__.png", 128);
+		CHECK(library.PendingThumbnailCount() == first);
+		CHECK(library.TryGetOrRequestThumbnailAsync("textures/__async_thumb_probe__.png", 128) == nullptr);
+		library.Clear();
+		CHECK(library.PendingThumbnailCount() == 0u);
+	}
+
 	void DescribeIsStable()
 	{
 		TextureLibrary& library = TextureLibrary::Get();
@@ -75,6 +113,8 @@ int main()
 	{
 		AsyncIsIdempotentAndSafeWithoutDevice();
 		SrgbKeysAreDistinct();
+		ThumbnailDownsampleRespectsMaxEdge();
+		ThumbnailAsyncRequestIsIdempotentWithoutDevice();
 		DescribeIsStable();
 		std::printf("World.TextureAsync: all checks passed\n");
 		return 0;

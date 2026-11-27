@@ -9,6 +9,8 @@
 
 #include <stb_image.h>
 
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -123,7 +125,7 @@ namespace World
 	stbi_uc* LoadPixels(const std::string& path, bool flipVertically, int desiredChannels,
 			int& width, int& height, int& channels)
 		{
-			stbi_set_flip_vertically_on_load(flipVertically ? 1 : 0);
+			stbi_set_flip_vertically_on_load_thread(flipVertically ? 1 : 0);
 
 			std::vector<uint8_t> bytes;
 			if (TryReadTextureVfsBytes(path, bytes))
@@ -229,6 +231,85 @@ namespace World
 		return SourcePathForFallback(path);
 	}
 
+	TextureData DownsampleTextureData(const TextureData& source, uint32_t maxEdge)
+	{
+		if (!source.Valid || maxEdge == 0 || source.Width == 0 || source.Height == 0
+			|| std::max(source.Width, source.Height) <= maxEdge
+			|| source.Pixels.size() < static_cast<size_t>(source.Width) * source.Height * 4u)
+		{
+			return source;
+		}
+
+		const double scale = static_cast<double>(maxEdge)
+			/ static_cast<double>(std::max(source.Width, source.Height));
+		const uint32_t targetW = std::max(1u, static_cast<uint32_t>(std::floor(source.Width * scale)));
+		const uint32_t targetH = std::max(1u, static_cast<uint32_t>(std::floor(source.Height * scale)));
+
+		std::vector<uint8_t> current = source.Pixels;
+		uint32_t curW = source.Width;
+		uint32_t curH = source.Height;
+		while (curW / 2 >= targetW && curH / 2 >= targetH && (curW > 1 || curH > 1))
+		{
+			const uint32_t nextW = std::max(1u, curW / 2);
+			const uint32_t nextH = std::max(1u, curH / 2);
+			std::vector<uint8_t> next(static_cast<size_t>(nextW) * nextH * 4u, 0);
+			for (uint32_t y = 0; y < nextH; ++y)
+			{
+				const uint32_t sy0 = std::min(curH - 1, y * 2);
+				const uint32_t sy1 = std::min(curH - 1, y * 2 + 1);
+				const uint8_t* row0 = current.data() + static_cast<size_t>(sy0) * curW * 4u;
+				const uint8_t* row1 = current.data() + static_cast<size_t>(sy1) * curW * 4u;
+				uint8_t* dstRow = next.data() + static_cast<size_t>(y) * nextW * 4u;
+				for (uint32_t x = 0; x < nextW; ++x)
+				{
+					const size_t sx0 = static_cast<size_t>(std::min(curW - 1, x * 2)) * 4u;
+					const size_t sx1 = static_cast<size_t>(std::min(curW - 1, x * 2 + 1)) * 4u;
+					for (int c = 0; c < 4; ++c)
+					{
+						const uint32_t sum = static_cast<uint32_t>(row0[sx0 + c])
+							+ static_cast<uint32_t>(row0[sx1 + c])
+							+ static_cast<uint32_t>(row1[sx0 + c])
+							+ static_cast<uint32_t>(row1[sx1 + c]);
+						dstRow[static_cast<size_t>(x) * 4u + c] = static_cast<uint8_t>((sum + 2u) / 4u);
+					}
+				}
+			}
+			current.swap(next);
+			curW = nextW;
+			curH = nextH;
+		}
+
+		if (curW != targetW || curH != targetH)
+		{
+			std::vector<uint8_t> resized(static_cast<size_t>(targetW) * targetH * 4u, 0);
+			for (uint32_t y = 0; y < targetH; ++y)
+			{
+				const uint32_t sy = std::min(curH - 1,
+					static_cast<uint32_t>(static_cast<uint64_t>(y) * curH / targetH));
+				const uint8_t* srcRow = current.data() + static_cast<size_t>(sy) * curW * 4u;
+				uint8_t* dstRow = resized.data() + static_cast<size_t>(y) * targetW * 4u;
+				for (uint32_t x = 0; x < targetW; ++x)
+				{
+					const uint32_t sx = std::min(curW - 1,
+						static_cast<uint32_t>(static_cast<uint64_t>(x) * curW / targetW));
+					std::memcpy(dstRow + static_cast<size_t>(x) * 4u,
+						srcRow + static_cast<size_t>(sx) * 4u, 4u);
+				}
+			}
+			current.swap(resized);
+			curW = targetW;
+			curH = targetH;
+		}
+
+		TextureData out;
+		out.Pixels = std::move(current);
+		out.Width = curW;
+		out.Height = curH;
+		out.Channels = source.Channels;
+		out.Valid = true;
+		return out;
+	}
+
 	TextureData LoadTextureData(const std::string& path, bool flipVertically)
 	{
 		if (path.empty())
@@ -296,7 +377,7 @@ namespace World
 	{
 		if (bytes.empty())
 			return MakeWhiteFallback();
-		stbi_set_flip_vertically_on_load(flipVertically ? 1 : 0);
+		stbi_set_flip_vertically_on_load_thread(flipVertically ? 1 : 0);
 		int width = 1;
 		int height = 1;
 		int channels = 4;

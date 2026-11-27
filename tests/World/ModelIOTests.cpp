@@ -1486,6 +1486,36 @@ namespace
 		fs::remove_all(root);
 	}
 
+	void RealMannequinReadMetadataMatchesReadFile()
+	{
+		const fs::path mannequinPath = fs::path("Engine/content/models/characters/mannequin.wmodel");
+		CHECK(fs::exists(mannequinPath));
+		Asset::WModelData full;
+		Asset::WModelData meta;
+		std::string fullErr;
+		std::string metaErr;
+		CHECK(Asset::WModelIO::ReadFile(mannequinPath.string(), full, &fullErr));
+		CHECK(Asset::WModelIO::ReadMetadata(mannequinPath.string(), meta, &metaErr));
+		CHECK(meta.Vertices.empty());
+		CHECK(meta.SkinVertices.empty());
+		CHECK(meta.Indices.empty());
+		CHECK(meta.Bounds.Min == full.Bounds.Min);
+		CHECK(meta.Bounds.Max == full.Bounds.Max);
+		CHECK(meta.MaterialSlots == full.MaterialSlots);
+		CHECK(meta.Submeshes.size() == full.Submeshes.size());
+		CHECK(meta.Meshes.size() == full.Meshes.size());
+		CHECK(meta.Nodes.size() == full.Nodes.size());
+		CHECK(meta.Skins.size() == full.Skins.size());
+		CHECK(meta.Animations.size() == full.Animations.size());
+		CHECK(meta.Meta.Identity == full.Meta.Identity);
+		CHECK(meta.Meta.SourcePath == full.Meta.SourcePath);
+		CHECK(meta.HasUv1 == full.HasUv1);
+		CHECK(meta.HasColors == full.HasColors);
+		CHECK(meta.HasSkin8 == full.HasSkin8);
+		CHECK(meta.Collision.CollisionType == full.Collision.CollisionType);
+		CHECK(meta.Collision.ConvexHulls.size() == full.Collision.ConvexHulls.size());
+	}
+
 	void RealMannequinV6LoadsAndGeneratesOrthogonalTangents()
 	{
 		// Verify historical v6 real engine character asset loads seamlessly and generates orthogonal MikkTSpace tangents.
@@ -1880,6 +1910,7 @@ int main(int argc, char** argv)
 			{ "D5c-2 glTF skin fixture imports (skin/joints/weights/inverse bind + baked animation)", GltfSkinFixtureImports },
 			{ "D5c-2 importSkins=false keeps the static layout + 1 warning", GltfSkinImportCanBeDisabled },
 			{ "D5c-2 animationSampleRate participates in settingsHash and drives baked keys", GltfAnimationSampleRateIsBaked },
+			{ "Real mannequin.wmodel ReadMetadata matches ReadFile without geometry allocations", RealMannequinReadMetadataMatchesReadFile },
 			{ "Real mannequin.wmodel v6 loads backward-compatibly with orthogonal MikkTSpace tangents", RealMannequinV6LoadsAndGeneratesOrthogonalTangents },
 			{ "WModel v7 200-bone + 8-weight + MorphTargets + Material PBR + MorphTargetComponent round-trip", WModelV7ExtendedStreams200BonesAndMorphTargetsRoundTrip },
 			{ "Wavefront OBJ + MTL imports multi-submesh PBR materials & MikkTSpace tangents round-trip", ObjWithMtlImportsMultiSubmeshAndOrthogonalTangents },

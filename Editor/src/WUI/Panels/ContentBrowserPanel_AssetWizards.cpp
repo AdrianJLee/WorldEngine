@@ -942,11 +942,7 @@ void ContentBrowserPanel::DrawNewShaderModal(Wui::WuiContext& ctx){
 
 
 void ContentBrowserPanel::RegisterSliceNode(const BrowserSlice& slice, const Wui::WuiRect& rect){
-		std::error_code relativeError;
-		const std::filesystem::path relative =
-			std::filesystem::relative(slice.Path, m_Model.Root, relativeError);
-		const std::string logical = relativeError ? slice.Path.filename().generic_string()
-			: relative.generic_string();
+		const std::string& logical = slice.LogicalPath;
 		Wui::WuiAccessNode node;
 		node.Id = Wui::HashId(("browser.slice." + logical).c_str());
 		node.Window = Wui::WuiAccessibility::Get().CurrentWindow();

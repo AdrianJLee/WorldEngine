@@ -128,8 +128,27 @@ namespace World
 			Rhi::SamplerDesc Sampler;
 		};
 
+		std::string NormalizeTextureLookupPath(const std::string& path)
+		{
+			std::string normalized = path;
+			std::replace(normalized.begin(), normalized.end(), '\\', '/');
+			if (normalized.rfind("assets/", 0) == 0)
+				normalized = normalized.substr(7);
+			return normalized;
+		}
+
+		std::uint64_t MakeThumbnailKey(PathId path, uint32_t maxEdge)
+		{
+			return (static_cast<std::uint64_t>(path.Value) << 16) | (maxEdge & 0xFFFFu);
+		}
+
+		PathId ThumbnailPathFromKey(std::uint64_t key)
+		{
+			return PathId { static_cast<uint32_t>(key >> 16) };
+		}
+
 		Rhi::Handle<Rhi::Texture> CreateTextureFromArtifact(const std::string& path, const TextureAsset& asset,
-			ArtifactLoadInfo& out)
+			ArtifactLoadInfo& out, uint32_t maxEdge = 0)
 		{
 			const TextureArtifactHeader& header = asset.Header;
 			Rhi::Device* device = Renderer::GetDevice().get();
@@ -156,11 +175,32 @@ namespace World
 				mipLevels = maxMips;
 			}
 
+			uint32_t startMip = 0;
+			uint32_t uploadWidth = header.Width;
+			uint32_t uploadHeight = header.Height;
+			if (maxEdge > 0 && mipLevels > 1)
+			{
+				const bool bc = IsBlockCompressed(header.Format);
+				for (uint32_t m = 0; m < mipLevels; ++m)
+				{
+					uint32_t mw = 0, mh = 0;
+					header.MipExtent(m, mw, mh);
+					if (bc && (mw < 4 || mh < 4))
+						break;
+					startMip = m;
+					uploadWidth = mw;
+					uploadHeight = mh;
+					if (std::max(mw, mh) <= maxEdge)
+						break;
+				}
+			}
+			const uint32_t uploadMips = mipLevels - startMip;
+
 			Rhi::TextureDesc desc;
 			desc.Type = Rhi::TextureType::Texture2D;
 			desc.Format = format;
-			desc.Extent = { header.Width, header.Height, 1 };
-			desc.MipLevels = mipLevels;
+			desc.Extent = { uploadWidth, uploadHeight, 1 };
+			desc.MipLevels = uploadMips;
 			desc.Usage = Rhi::TextureUsageSampled | Rhi::TextureUsageTransferDst;
 			desc.SynchronousUpload = true;
 			desc.DebugName = "Material." + path;
@@ -173,8 +213,8 @@ namespace World
 			}
 
 			std::vector<Rhi::TextureMipUpload> uploads;
-			uploads.reserve(mipLevels);
-			for (uint32_t mip = 0; mip < mipLevels; ++mip)
+			uploads.reserve(uploadMips);
+			for (uint32_t mip = startMip; mip < mipLevels; ++mip)
 			{
 				const uint8_t* data = asset.MipData(mip);
 				const uint64_t size = asset.MipSize(mip);
@@ -184,7 +224,7 @@ namespace World
 						"falling back to the source image", path, mip);
 					return nullptr;
 				}
-				uploads.push_back(Rhi::TextureMipUpload { mip, data, size });
+				uploads.push_back(Rhi::TextureMipUpload { mip - startMip, data, size });
 			}
 			texture->SetDataMips(uploads.data(), uploads.size());
 
@@ -201,9 +241,10 @@ namespace World
 		}
 	}
 
-	TextureLibrary::AsyncResult DecodeTextureNow(const std::string& normalizedPath)
+	TextureLibrary::AsyncResult DecodeTextureNow(const std::string& normalizedPath, uint32_t maxEdge = 0)
 	{
 		TextureLibrary::AsyncResult result;
+		result.MaxEdge = maxEdge;
 		const TextureAsset asset = LoadTextureAsset(normalizedPath, /*flipVertically*/ false);
 		if (asset.FromArtifact)
 		{
@@ -214,7 +255,9 @@ namespace World
 		}
 
 		result.UseSource = true;
-		result.Source = asset.Source;
+		result.Source = (maxEdge > 0 && asset.Source.Valid)
+			? DownsampleTextureData(asset.Source, maxEdge)
+			: asset.Source;
 		if (std::getenv("WLD_TRACE_3D"))
 			WLD_CORE_INFO("[material] decode texture '{0}' valid={1} size={2}x{3}",
 				normalizedPath, static_cast<int>(result.Source.Valid),
@@ -239,6 +282,8 @@ namespace World
 	void TextureLibrary::Clear()
 	{
 		m_Entries.clear();
+		m_ThumbEntries.clear();
+		m_ThumbFailed.clear();
 		m_Samplers.clear();
 		m_Device = nullptr;
 
@@ -247,6 +292,9 @@ namespace World
 			m_AsyncResults.clear();
 			m_AsyncReady.clear();
 			m_AsyncPending.clear();
+			m_ThumbAsyncResults.clear();
+			m_ThumbAsyncReady.clear();
+			m_ThumbAsyncPending.clear();
 		}
 		m_InFlight.Cancel();
 		if (JobSystem::IsRunning())
@@ -266,6 +314,23 @@ namespace World
 				continue;
 			oldHandles.push_back(cached->second.Texture);
 			m_Entries.erase(cached);
+		}
+		for (auto it = m_ThumbEntries.begin(); it != m_ThumbEntries.end(); )
+		{
+			if (ThumbnailPathFromKey(it->first) == path)
+			{
+				oldHandles.push_back(it->second);
+				it = m_ThumbEntries.erase(it);
+			}
+			else
+				++it;
+		}
+		for (auto it = m_ThumbFailed.begin(); it != m_ThumbFailed.end(); )
+		{
+			if (ThumbnailPathFromKey(*it) == path)
+				it = m_ThumbFailed.erase(it);
+			else
+				++it;
 		}
 		if (oldHandles.empty())
 			return;
@@ -290,7 +355,8 @@ namespace World
 		return texture;
 	}
 
-	Rhi::Handle<Rhi::Texture> TextureLibrary::Upload(PathId path, AsyncResult& result, Entry& out)
+	Rhi::Handle<Rhi::Texture> TextureLibrary::Upload(PathId path, AsyncResult& result, Entry& out,
+		uint32_t maxEdge)
 	{
 		const std::string normalized(StringPool::Get().PathOf(path));
 		if (result.UseSource)
@@ -310,7 +376,7 @@ namespace World
 		}
 
 		ArtifactLoadInfo info;
-		Rhi::Handle<Rhi::Texture> texture = CreateTextureFromArtifact(normalized, result.Asset, info);
+		Rhi::Handle<Rhi::Texture> texture = CreateTextureFromArtifact(normalized, result.Asset, info, maxEdge);
 		if (texture)
 		{
 			out.FromArtifact = true;
@@ -324,9 +390,12 @@ namespace World
 		AsyncResult fallback;
 		fallback.Srgb = result.Srgb;
 		fallback.UseSource = true;
-		fallback.Source = LoadTextureData(ResolveTextureSourcePath(normalized), /*flipVertically*/ false);
+		TextureData raw = LoadTextureData(ResolveTextureSourcePath(normalized), /*flipVertically*/ false);
+		fallback.Source = (maxEdge > 0 && raw.Valid) ? DownsampleTextureData(raw, maxEdge) : std::move(raw);
 		fallback.Ok = fallback.Source.Valid;
-		return Upload(path, fallback, out);
+		if (!fallback.Ok && maxEdge > 0)
+			return nullptr;
+		return Upload(path, fallback, out, 0);
 	}
 
 	bool TextureLibrary::IsBc5Artifact(PathId path, bool srgb) const
@@ -392,6 +461,8 @@ namespace World
 		if (m_Device != Renderer::GetDevice().get())
 		{
 			m_Entries.clear();
+			m_ThumbEntries.clear();
+			m_ThumbFailed.clear();
 			m_Samplers.clear();
 			m_Device = Renderer::GetDevice().get();
 		}
@@ -443,6 +514,76 @@ namespace World
 		return texture;
 	}
 
+
+	Rhi::Handle<Rhi::Texture> TextureLibrary::GetOrRequestAsync(PathId path, bool srgb, bool* outPending)
+	{
+		if (outPending) *outPending = false;
+		if (!Renderer::GetDevice())
+			return nullptr;
+
+		if (m_Device != Renderer::GetDevice().get())
+		{
+			m_Entries.clear();
+			m_ThumbEntries.clear();
+			m_ThumbFailed.clear();
+			m_Samplers.clear();
+			m_Device = Renderer::GetDevice().get();
+		}
+
+		std::string normalized = path.IsValid() ? StringPool::Get().PathOf(path) : std::string();
+		if (normalized.rfind("assets/", 0) == 0 || normalized.rfind("assets\\", 0) == 0)
+			normalized = normalized.substr(7);
+		if (normalized.empty())
+			return Get(PathId(), srgb);
+
+		const std::uint64_t key = MakeKey(path, srgb);
+		if (const auto cached = m_Entries.find(key); cached != m_Entries.end())
+			return cached->second.Texture;
+
+		RequestAsync(path, srgb);
+		bool hasReadyResult = false;
+		AsyncResult readyResult;
+		{
+			std::lock_guard<std::mutex> lock(m_AsyncMutex);
+			if (const auto ready = m_AsyncResults.find(key); ready != m_AsyncResults.end())
+			{
+				readyResult = std::move(ready->second);
+				m_AsyncResults.erase(ready);
+				m_AsyncPending.erase(key);
+				m_AsyncReady.erase(std::remove(m_AsyncReady.begin(), m_AsyncReady.end(), path),
+					m_AsyncReady.end());
+				hasReadyResult = true;
+			}
+		}
+		if (hasReadyResult)
+		{
+			Entry entry;
+			entry.Texture = readyResult.Ok ? Upload(path, readyResult, entry) : nullptr;
+			if (!entry.Texture)
+			{
+				entry = Entry {};
+				entry.Texture = CreateWhite();
+				entry.Valid = false;
+			}
+			else
+			{
+				entry.Valid = true;
+			}
+			const Rhi::Handle<Rhi::Texture> texture = entry.Texture;
+			m_Entries.emplace(key, std::move(entry));
+			return texture;
+		}
+
+		if (outPending) *outPending = true;
+		return CreateWhite();
+	}
+
+	Rhi::Handle<Rhi::Texture> TextureLibrary::GetOrRequestAsync(const std::string& logicalPath, bool srgb,
+		bool* outPending)
+	{
+		return GetOrRequestAsync(
+			logicalPath.empty() ? PathId() : StringPool::Get().InternPath(logicalPath), srgb, outPending);
+	}
 
 	void TextureLibrary::RequestAsync(PathId path, bool srgb)
 	{
@@ -504,19 +645,144 @@ namespace World
 		m_AsyncReady.push_back(path);
 	}
 
+	void TextureLibrary::RequestThumbnailAsync(const std::string& logicalPath, uint32_t maxEdge)
+	{
+		const std::string normalized = NormalizeTextureLookupPath(logicalPath);
+		if (normalized.empty())
+			return;
+		const PathId path = StringPool::Get().InternPath(normalized);
+		if (!path.IsValid())
+			return;
+		const uint32_t cappedEdge = std::clamp(maxEdge, 16u, 512u);
+		const std::uint64_t thumbKey = MakeThumbnailKey(path, cappedEdge);
+		{
+			std::lock_guard<std::mutex> lock(m_AsyncMutex);
+			if (m_ThumbAsyncPending.count(thumbKey) || m_ThumbAsyncResults.count(thumbKey))
+				return;
+			m_ThumbAsyncPending.insert(thumbKey);
+		}
+
+		const bool runAsync = JobSystem::IsRunning() && JobSystem::ParallelAllowed();
+		if (!runAsync)
+		{
+			AsyncResult result = DecodeTextureNow(normalized, cappedEdge);
+			result.Srgb = true;
+			PublishThumbnail(path, cappedEdge, std::move(result));
+			return;
+		}
+
+		struct ThumbDecodeJob
+		{
+			TextureLibrary* Self = nullptr;
+			PathId Path;
+			uint32_t MaxEdge = 128;
+			std::string LogicalPath;
+		};
+		JobDecl job;
+		job.Emplace(ThumbDecodeJob { this, path, cappedEdge, normalized });
+		job.Priority = JobPriority::Low;
+		job.Counter = &m_InFlight;
+		job.Entry = [](void* data)
+		{
+			auto* payload = static_cast<ThumbDecodeJob*>(data);
+			AsyncResult result = DecodeTextureNow(payload->LogicalPath, payload->MaxEdge);
+			result.Srgb = true;
+			payload->Self->PublishThumbnail(payload->Path, payload->MaxEdge, std::move(result));
+		};
+		JobSystem::Kick(std::move(job));
+	}
+
+	void TextureLibrary::PublishThumbnail(PathId path, uint32_t maxEdge, AsyncResult result)
+	{
+		std::lock_guard<std::mutex> lock(m_AsyncMutex);
+		const std::uint64_t thumbKey = MakeThumbnailKey(path, maxEdge);
+		if (!m_ThumbAsyncPending.count(thumbKey))
+			return;
+		m_ThumbAsyncResults[thumbKey] = std::move(result);
+		m_ThumbAsyncReady.push_back(thumbKey);
+	}
+
+	Rhi::Handle<Rhi::Texture> TextureLibrary::TryGetOrRequestThumbnailAsync(
+		const std::string& logicalPath, uint32_t maxEdge, bool* outFailed)
+	{
+		if (outFailed) *outFailed = false;
+		if (!Renderer::GetDevice())
+			return nullptr;
+
+		if (m_Device != Renderer::GetDevice().get())
+		{
+			m_Entries.clear();
+			m_ThumbEntries.clear();
+			m_ThumbFailed.clear();
+			m_Samplers.clear();
+			m_Device = Renderer::GetDevice().get();
+		}
+
+		const std::string normalized = NormalizeTextureLookupPath(logicalPath);
+		if (normalized.empty())
+		{
+			if (outFailed) *outFailed = true;
+			return nullptr;
+		}
+		const PathId path = StringPool::Get().InternPath(normalized);
+		if (!path.IsValid())
+		{
+			if (outFailed) *outFailed = true;
+			return nullptr;
+		}
+
+		const PathId rawPath = StringPool::Get().InternPath(logicalPath);
+		for (const PathId candidate : { path, rawPath })
+		{
+			if (!candidate.IsValid()) continue;
+			for (const bool srgb : { true, false })
+			{
+				if (const auto full = m_Entries.find(MakeKey(candidate, srgb));
+					full != m_Entries.end() && full->second.Valid && full->second.Texture)
+				{
+					return full->second.Texture;
+				}
+			}
+		}
+
+		const uint32_t cappedEdge = std::clamp(maxEdge, 16u, 512u);
+		const std::uint64_t thumbKey = MakeThumbnailKey(path, cappedEdge);
+		if (const auto cached = m_ThumbEntries.find(thumbKey); cached != m_ThumbEntries.end())
+			return cached->second;
+		if (m_ThumbFailed.count(thumbKey) != 0)
+		{
+			if (outFailed) *outFailed = true;
+			return nullptr;
+		}
+
+		RequestThumbnailAsync(normalized, cappedEdge);
+		return nullptr;
+	}
+
 	std::size_t TextureLibrary::PumpCompletions()
 	{
+		return PumpCompletions(0);
+	}
+
+	std::size_t TextureLibrary::PumpCompletions(std::size_t maxUploads)
+	{
 		std::vector<PathId> ready;
+		std::vector<std::uint64_t> readyThumbs;
 		{
 			std::lock_guard<std::mutex> lock(m_AsyncMutex);
 			if (!Renderer::GetDevice())
 				return 0;
 			ready.swap(m_AsyncReady);
+			readyThumbs.swap(m_ThumbAsyncReady);
 		}
 
 		std::size_t committed = 0;
-		for (const PathId path : ready)
+		size_t readyIndex = 0;
+		for (; readyIndex < ready.size(); ++readyIndex)
 		{
+			if (maxUploads > 0 && committed >= maxUploads)
+				break;
+			const PathId path = ready[readyIndex];
 			for (const bool srgb : { true, false })
 			{
 				const std::uint64_t key = MakeKey(path, srgb);
@@ -532,17 +798,68 @@ namespace World
 				}
 				if (m_Entries.count(key))
 					continue;
-				if (!result.Ok)
-					continue;
 				Entry entry;
-				entry.Texture = Upload(path, result, entry);
+				if (result.Ok)
+					entry.Texture = Upload(path, result, entry);
 				if (!entry.Texture)
-					continue;
-				entry.Valid = true;
+				{
+					entry = Entry {};
+					entry.Texture = CreateWhite();
+					entry.Valid = false;
+				}
+				else
+				{
+					entry.Valid = true;
+				}
 				m_Entries.emplace(key, std::move(entry));
 				++committed;
 			}
 		}
+
+		size_t thumbIndex = 0;
+		for (; thumbIndex < readyThumbs.size(); ++thumbIndex)
+		{
+			if (maxUploads > 0 && committed >= maxUploads)
+				break;
+			const std::uint64_t thumbKey = readyThumbs[thumbIndex];
+			AsyncResult result;
+			{
+				std::lock_guard<std::mutex> lock(m_AsyncMutex);
+				const auto found = m_ThumbAsyncResults.find(thumbKey);
+				if (found == m_ThumbAsyncResults.end())
+					continue;
+				result = std::move(found->second);
+				m_ThumbAsyncResults.erase(found);
+				m_ThumbAsyncPending.erase(thumbKey);
+			}
+			if (m_ThumbEntries.count(thumbKey))
+				continue;
+			const PathId path = ThumbnailPathFromKey(thumbKey);
+			const uint32_t maxEdge = static_cast<uint32_t>(thumbKey & 0xFFFFu);
+			Entry entry;
+			Rhi::Handle<Rhi::Texture> tex = result.Ok ? Upload(path, result, entry, maxEdge) : nullptr;
+			if (tex)
+			{
+				m_ThumbEntries.emplace(thumbKey, std::move(tex));
+				++committed;
+			}
+			else
+			{
+				m_ThumbFailed.insert(thumbKey);
+			}
+		}
+
+		if (readyIndex < ready.size() || thumbIndex < readyThumbs.size())
+		{
+			std::lock_guard<std::mutex> lock(m_AsyncMutex);
+			if (readyIndex < ready.size())
+				m_AsyncReady.insert(m_AsyncReady.end(),
+					ready.begin() + static_cast<std::ptrdiff_t>(readyIndex), ready.end());
+			if (thumbIndex < readyThumbs.size())
+				m_ThumbAsyncReady.insert(m_ThumbAsyncReady.end(),
+					readyThumbs.begin() + static_cast<std::ptrdiff_t>(thumbIndex), readyThumbs.end());
+		}
+
 		return committed;
 	}
 
@@ -550,6 +867,12 @@ namespace World
 	{
 		std::lock_guard<std::mutex> lock(m_AsyncMutex);
 		return m_AsyncPending.size();
+	}
+
+	std::size_t TextureLibrary::PendingThumbnailCount() const
+	{
+		std::lock_guard<std::mutex> lock(m_AsyncMutex);
+		return m_ThumbAsyncPending.size();
 	}
 
 	std::string TextureLibrary::DescribeLoads() const

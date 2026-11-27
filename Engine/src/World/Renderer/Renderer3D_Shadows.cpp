@@ -430,6 +430,10 @@ void Renderer3D::BindPipelineForCurrentPass(){
 	}
 
 
+void Renderer3D::SetNonBlockingTextures(bool enabled){
+		GetState().NonBlockingTextures = enabled;
+	}
+
 void Renderer3D::SetGlobalDescriptorSet(const Rhi::Handle<Rhi::DescriptorSet>& set){
 		GetState().GlobalSet = set;
 	}

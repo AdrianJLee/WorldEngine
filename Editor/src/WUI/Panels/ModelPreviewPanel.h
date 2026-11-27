@@ -96,6 +96,8 @@ namespace World
 			const glm::vec3& eye, const Wui::WuiTheme& theme) const;
 		void AppendCollisionWireframeLines(std::vector<PreviewLineVertex>& outVertices) const;
 		void RebuildCollisionEdgeCache();
+		bool EnsureFullModelDataLoaded();
+		static void PrefetchMaterialTextures(const Ref<Material>& material);
 
 		float DrawTransportBar(Wui::WuiContext& ctx, float x, float y, float width,
 			const Wui::WuiTheme& theme);

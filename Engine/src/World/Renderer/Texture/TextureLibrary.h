@@ -28,6 +28,9 @@ namespace World
 
 		Rhi::Handle<Rhi::Texture> Get(PathId path, bool srgb);
 		Rhi::Handle<Rhi::Texture> Get(const std::string& logicalPath, bool srgb);
+		Rhi::Handle<Rhi::Texture> GetOrRequestAsync(PathId path, bool srgb, bool* outPending = nullptr);
+		Rhi::Handle<Rhi::Texture> GetOrRequestAsync(const std::string& logicalPath, bool srgb,
+			bool* outPending = nullptr);
 		void Clear();
 
 		void Invalidate(PathId path);
@@ -37,14 +40,20 @@ namespace World
 		//
 		void RequestAsync(PathId path, bool srgb);
 		void RequestAsync(const std::string& logicalPath, bool srgb);
+		void RequestThumbnailAsync(const std::string& logicalPath, uint32_t maxEdge = 128);
+		Rhi::Handle<Rhi::Texture> TryGetOrRequestThumbnailAsync(const std::string& logicalPath,
+			uint32_t maxEdge = 128, bool* outFailed = nullptr);
 		std::size_t PumpCompletions();
+		std::size_t PumpCompletions(std::size_t maxUploads);
 		std::size_t PendingCount() const;
+		std::size_t PendingThumbnailCount() const;
 		std::string DescribeLoads() const;
 
 		struct AsyncResult
 		{
 			bool Srgb = false;
 			bool UseSource = false;
+			uint32_t MaxEdge = 0;
 			TextureAsset Asset;
 			TextureData Source;
 			bool Ok = false;
@@ -80,15 +89,22 @@ namespace World
 		}
 
 		std::unordered_map<std::uint64_t, Entry> m_Entries;
+		std::unordered_map<std::uint64_t, Rhi::Handle<Rhi::Texture>> m_ThumbEntries;
+		std::unordered_set<std::uint64_t> m_ThumbFailed;
 		std::unordered_map<std::string, Rhi::Handle<Rhi::Sampler>> m_Samplers;
 
 		void Publish(PathId path, bool srgb, AsyncResult result);
-		Rhi::Handle<Rhi::Texture> Upload(PathId path, AsyncResult& result, Entry& out);
+		void PublishThumbnail(PathId path, uint32_t maxEdge, AsyncResult result);
+		Rhi::Handle<Rhi::Texture> Upload(PathId path, AsyncResult& result, Entry& out,
+			uint32_t maxEdge = 0);
 
 		mutable std::mutex m_AsyncMutex;
 		std::unordered_map<std::uint64_t, AsyncResult> m_AsyncResults;
 		std::vector<PathId> m_AsyncReady;
 		std::unordered_set<std::uint64_t> m_AsyncPending;
+		std::unordered_map<std::uint64_t, AsyncResult> m_ThumbAsyncResults;
+		std::vector<std::uint64_t> m_ThumbAsyncReady;
+		std::unordered_set<std::uint64_t> m_ThumbAsyncPending;
 		JobCounter m_InFlight;
 		void* m_Device = nullptr;
 	};

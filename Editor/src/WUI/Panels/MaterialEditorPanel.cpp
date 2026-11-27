@@ -624,6 +624,10 @@ void MaterialEditorPanel::SetMaterialPathForPanel(const std::string& path){
 
 
 MaterialEditorPanel::~MaterialEditorPanel(){
+		if (m_CatalogScanFuture.valid())
+			m_CatalogScanFuture.wait();
+		if (m_RefsFuture.valid())
+			m_RefsFuture.wait();
 		{
 			std::lock_guard<std::mutex> lock(m_ShaderCompileMutex);
 			m_ShaderCompileThreadStop = true;
@@ -673,20 +677,56 @@ void MaterialEditorPanel::OpenMaterial(const std::string& path){
 		SetMaterialPathForPanel(m_Path);
 		m_ValidationRevision = 0;
 		m_ValidationPath.clear();
+		if (std::getenv("WLD_HEADLESS") == nullptr && std::getenv("WLD_CAPTURE_PREVIEW") == nullptr)
+		{
+			const MaterialDesc& desc = material->GetDesc();
+			auto& texLib = TextureLibrary::Get();
+			if (!desc.AlbedoTexture.empty()) texLib.RequestAsync(desc.AlbedoTexture, true);
+			if (!desc.NormalTexture.empty()) texLib.RequestAsync(desc.NormalTexture, false);
+			if (!desc.MetallicRoughnessTexture.empty()) texLib.RequestAsync(desc.MetallicRoughnessTexture, false);
+			if (!desc.OcclusionTexture.empty()) texLib.RequestAsync(desc.OcclusionTexture, false);
+			if (!desc.EmissiveTexture.empty()) texLib.RequestAsync(desc.EmissiveTexture, true);
+			if (!desc.HeightTexture.empty()) texLib.RequestAsync(desc.HeightTexture, false);
+			for (const MaterialParamDecl& decl : material->Params())
+			{
+				if (IsTextureParamType(decl.Type))
+				{
+					const std::string val = material->ResolvedParamValue(decl.Name);
+					if (!val.empty())
+						texLib.RequestAsync(val, true);
+				}
+			}
+		}
 		RefreshCatalog();
 		RefreshMaterialPickIndex();
 		WLD_CORE_INFO("[material-ui] opened material '{0}'", m_Path);
 	}
 
 
+void MaterialEditorPanel::PollCatalogScan(){
+		using namespace std::chrono_literals;
+		if (m_CatalogScanFuture.valid()
+			&& m_CatalogScanFuture.wait_for(0ms) == std::future_status::ready)
+		{
+			m_MaterialPaths = m_CatalogScanFuture.get();
+			m_CatalogScanRunning = false;
+			RefreshMaterialPickIndex();
+		}
+	}
+
+
 void MaterialEditorPanel::RefreshCatalog(){
+		PollCatalogScan();
 		const double now = std::chrono::duration<double>(
 			std::chrono::steady_clock::now().time_since_epoch()).count();
-		if (now - m_CatalogRefreshTime < 1.5)
+		if (now - m_CatalogRefreshTime < 1.5 || m_CatalogScanRunning)
 			return;
 		m_CatalogRefreshTime = now;
-		m_MaterialPaths = MaterialLibrary::Get().ScanMaterials();
-		RefreshMaterialPickIndex();
+		m_CatalogScanRunning = true;
+		m_CatalogScanFuture = std::async(std::launch::async, []()
+		{
+			return MaterialLibrary::Get().ScanMaterials();
+		});
 	}
 
 

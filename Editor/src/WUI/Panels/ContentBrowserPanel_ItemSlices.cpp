@@ -1,4 +1,5 @@
 #include "ContentBrowserPanel_Internal.h"
+#include <unordered_set>
 
 namespace World
 {
@@ -179,8 +180,14 @@ ContentBrowserPanel::ContentBrowserPanel(PanelHost& host) : m_Host(host), m_Stat
 
 
 ContentBrowserPanel::~ContentBrowserPanel(){
+		if (m_AsyncTreeFuture.valid())
+			m_AsyncTreeFuture.wait();
+		if (m_AsyncRecursiveFuture.valid())
+			m_AsyncRecursiveFuture.wait();
+		if (m_AsyncBadgeFuture.valid())
+			m_AsyncBadgeFuture.wait();
 		UnregisterDefaultAssetTypes();
-		SaveState();
+		FlushSaveState();
 	}
 
 
@@ -200,6 +207,8 @@ void ContentBrowserPanel::UpdateSearch(){
 			if (name.find(query) != std::string::npos)
 				m_Model.SearchResults.push_back(entry.path());
 		}
+		++m_Model.ListingRevision;
+		m_Model.SlicesDirty = true;
 	}
 
 
@@ -208,53 +217,57 @@ void ContentBrowserPanel::RefreshTree(bool force){
 		if (!force && !m_Model.DirTreeDirty && std::chrono::duration<double>(now - m_Model.LastTreeCheck).count() < 0.5)
 			return;
 		m_Model.LastTreeCheck = now;
+		if (m_AsyncTreeRunning)
+			return;
 
 		std::error_code stampError;
 		const auto stamp = std::filesystem::last_write_time(m_Model.Root, stampError);
-		if (!force && !m_Model.DirTreeDirty && !stampError && stamp == m_Model.TreeStamp)
+		if (!force && !m_Model.DirTreeDirty && !m_Model.DirTree.empty()
+			&& !stampError && stamp == m_Model.TreeStamp)
 			return;
 
-		m_Model.DirTree.clear();
-		std::error_code scanError;
-		std::filesystem::recursive_directory_iterator scanIt(m_Model.Root, std::filesystem::directory_options::skip_permission_denied, scanError);
-		const std::filesystem::recursive_directory_iterator scanEnd;
-		for (; scanIt != scanEnd; scanIt.increment(scanError))
-		{
-			if (scanError)
-				break;
-			const auto& entry = *scanIt;
-			std::error_code dirError;
-			if (!entry.is_directory(dirError))
-				continue;
-			BrowserDirNode node;
-			node.Path = entry.path();
-			node.Depth = scanIt.depth() + 1;
-			node.HasChildren = false;
-			std::error_code childError;
-			for (const auto& child : std::filesystem::directory_iterator(node.Path, std::filesystem::directory_options::skip_permission_denied, childError))
+		const std::filesystem::path targetRoot = m_Model.Root;
+		if (targetRoot.empty())
+			return;
+		m_AsyncTreeTargetRoot = targetRoot;
+		m_AsyncTreeRunning = true;
+		m_AsyncTreeFuture = std::async(std::launch::async,
+			[targetRoot, stamp]() -> AsyncTreeScanResult
 			{
-				if (childError)
-					break;
-				std::error_code childDirError;
-				if (child.is_directory(childDirError)) { node.HasChildren = true; break; }
-			}
-			m_Model.DirTree.push_back(std::move(node));
-		}
-		std::sort(m_Model.DirTree.begin(), m_Model.DirTree.end(), [](const BrowserDirNode& a, const BrowserDirNode& b) { return a.Path < b.Path; });
-		{
-			BrowserDirNode rootNode;
-			rootNode.Path = m_Model.Root;
-			rootNode.Depth = 0;
-			rootNode.HasChildren = false;
-			m_Model.DirTree.insert(m_Model.DirTree.begin(), std::move(rootNode));
-			if (!m_RootRowSeeded)
-			{
-				m_Model.TreeOpen.insert(m_Model.Root);
-				m_RootRowSeeded = true;
-			}
-		}
-		m_Model.TreeStamp = stamp;
-		m_Model.DirTreeDirty = false;
+				AsyncTreeScanResult res;
+				res.Root = targetRoot;
+				res.Stamp = stamp;
+				std::unordered_set<std::string> parentDirs;
+				std::error_code scanError;
+				std::filesystem::recursive_directory_iterator scanIt(
+					targetRoot, std::filesystem::directory_options::skip_permission_denied, scanError);
+				const std::filesystem::recursive_directory_iterator scanEnd;
+				for (; scanIt != scanEnd; scanIt.increment(scanError))
+				{
+					if (scanError)
+						break;
+					const auto& entry = *scanIt;
+					std::error_code dirError;
+					if (!entry.is_directory(dirError))
+						continue;
+					BrowserDirNode node;
+					node.Path = entry.path();
+					node.Depth = scanIt.depth() + 1;
+					node.HasChildren = false;
+					parentDirs.insert(node.Path.parent_path().generic_string());
+					res.Nodes.push_back(std::move(node));
+				}
+				for (BrowserDirNode& node : res.Nodes)
+					node.HasChildren = parentDirs.count(node.Path.generic_string()) != 0;
+				std::sort(res.Nodes.begin(), res.Nodes.end(),
+					[](const BrowserDirNode& a, const BrowserDirNode& b) { return a.Path < b.Path; });
+				BrowserDirNode rootNode;
+				rootNode.Path = targetRoot;
+				rootNode.Depth = 0;
+				rootNode.HasChildren = !res.Nodes.empty();
+				res.Nodes.insert(res.Nodes.begin(), std::move(rootNode));
+				return res;
+			});
 	}
 
 
@@ -283,24 +296,41 @@ void ContentBrowserPanel::RefreshListing(){
 		m_Model.ListingPath = m_Model.Current;
 		m_Model.ListingStamp = stamp;
 		m_Model.ListingDirty = false;
+		++m_Model.ListingRevision;
+		m_Model.SlicesDirty = true;
 	}
 
 void ContentBrowserPanel::RefreshRecursiveListing(){
 		const auto now = std::chrono::steady_clock::now();
 		if (!m_Model.RecursiveListingDirty && m_Model.RecursiveListingPath == m_Model.Current && std::chrono::duration<double>(now - m_Model.LastRecursiveListingCheck).count() < 0.5) return;
 		m_Model.LastRecursiveListingCheck = now;
+		if (m_AsyncRecursiveRunning)
+			return;
 		std::error_code stampError;
 		const auto stamp = std::filesystem::last_write_time(m_Model.Current, stampError);
 		if (!m_Model.RecursiveListingDirty && m_Model.RecursiveListingPath == m_Model.Current && !stampError && stamp == m_Model.RecursiveListingStamp) return;
-		m_Model.RecursiveListing.clear();
-		std::error_code listError;
-		for (const auto& entry : std::filesystem::recursive_directory_iterator(m_Model.Current, std::filesystem::directory_options::skip_permission_denied, listError)){
-			if (listError) break;
-			if (IsHiddenContentArtifact(entry.path())) continue;
-			m_Model.RecursiveListing.push_back(entry.path());
-		}
-		std::sort(m_Model.RecursiveListing.begin(), m_Model.RecursiveListing.end());
-		m_Model.RecursiveListingPath = m_Model.Current; m_Model.RecursiveListingStamp = stamp; m_Model.RecursiveListingDirty = false;
+		const std::filesystem::path targetDir = m_Model.Current;
+		if (targetDir.empty())
+			return;
+		m_AsyncRecursiveTargetDir = targetDir;
+		m_AsyncRecursiveRunning = true;
+		m_AsyncRecursiveFuture = std::async(std::launch::async,
+			[targetDir, stamp]() -> AsyncRecursiveScanResult
+			{
+				AsyncRecursiveScanResult res;
+				res.Dir = targetDir;
+				res.Stamp = stamp;
+				std::error_code listError;
+				for (const auto& entry : std::filesystem::recursive_directory_iterator(
+					targetDir, std::filesystem::directory_options::skip_permission_denied, listError))
+				{
+					if (listError) break;
+					if (IsHiddenContentArtifact(entry.path())) continue;
+					res.Entries.push_back(entry.path());
+				}
+				std::sort(res.Entries.begin(), res.Entries.end());
+				return res;
+			});
 	}
 
 void ContentBrowserPanel::EnsureItemPassesFilters(const std::filesystem::path& path){
@@ -336,10 +366,19 @@ void ContentBrowserPanel::InvalidateContents(){
 		m_Model.TreeStamp = {};
 		m_Model.ListingStamp = {};
 		m_Model.RecursiveListingStamp = {};
+		++m_Model.ListingRevision;
+		m_Model.SlicesDirty = true;
 	}
 
 
 void ContentBrowserPanel::SaveState(){
+		m_StateDirty = true;
+		m_StateDirtyAt = std::chrono::steady_clock::now();
+	}
+
+
+void ContentBrowserPanel::FlushSaveState(){
+		m_StateDirty = false;
 		{
 			std::error_code rootError;
 			if (m_Model.Root.empty() || !std::filesystem::is_directory(m_Model.Root, rootError))
@@ -424,7 +463,9 @@ void ContentBrowserPanel::LoadState(){
 					const std::string relative = value->AsString("");
 					if (!relative.empty())
 					{
-						const std::filesystem::path target = root / std::filesystem::path(relative);
+						const std::filesystem::path target = (relative == ".")
+							? root.lexically_normal()
+							: (root / std::filesystem::path(relative)).lexically_normal();
 						std::error_code dirError;
 						if (std::filesystem::is_directory(target, dirError))
 							state.Current = target;

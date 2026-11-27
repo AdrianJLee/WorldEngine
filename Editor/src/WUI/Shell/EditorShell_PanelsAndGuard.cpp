@@ -265,14 +265,7 @@ void EditorShell::OpenScriptEditorNow(const std::string& logicalPath){
 			}
 		}
 
-		if (std::find(m_AttachedPanels.begin(), m_AttachedPanels.end(), panelId) != m_AttachedPanels.end())
-		{
-			m_ActiveWindowTag = panelId;
-			return;
-		}
-		if (!FindFloatHost(panelId))
-			OpenIndependentPanel(panelId);
-		AttachIndependentWindowToSlot(panelId);
+		OpenPanelAttached(panelId);
 	}
 
 

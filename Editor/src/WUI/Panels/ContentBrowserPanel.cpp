@@ -224,11 +224,8 @@ void ContentBrowserPanel::RenderGridSlices(Wui::WuiContext& ctx, const Wui::WuiR
 					cell.Y + gap - (iconSize - kSliceIconSize) * 0.5f, iconSize, iconSize };
 			if (!slice.IsDir)
 			{
-				std::error_code ec;
-				std::filesystem::path rel = std::filesystem::relative(slice.Path, m_Model.Root, ec);
-				std::string logical = (!ec && !rel.empty()) ? rel.generic_string() : slice.Path.filename().generic_string();
-				AssetCategory cat = AssetThumbnailCache::DetectCategory(logical);
-				Editor::AssetThumbnailRenderer::DrawThumbnail(ctx, thumbRect, logical, cat, theme);
+				Editor::AssetThumbnailRenderer::DrawThumbnail(ctx, thumbRect,
+					slice.ThumbnailPath, slice.ThumbCategory, theme);
 			}
 			else if (m_DirIconId != 0)
 			{

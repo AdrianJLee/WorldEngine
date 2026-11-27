@@ -11,6 +11,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <filesystem>
+#include <future>
 #include <glm/glm.hpp>
 #include <mutex>
 #include <string>
@@ -242,6 +243,38 @@ namespace World
 		PreviewBakeResult m_BakeResult;
 		bool m_BakeResultReady = false;
 
+		struct AsyncSourceDecodeResult
+		{
+			std::string SourceLogical;
+			bool Embedded = false;
+			std::filesystem::file_time_type Stamp {};
+			bool StampValid = false;
+			uint32_t SourceWidth = 0;
+			uint32_t SourceHeight = 0;
+			uint32_t KeptWidth = 0;
+			uint32_t KeptHeight = 0;
+			std::vector<uint8_t> Pixels;
+			bool Valid = false;
+		};
+		struct AsyncArtifactInspectResult
+		{
+			std::string SourceLogical;
+			uint64_t SettingsHash = 0;
+			bool ArtifactExists = false;
+			std::filesystem::file_time_type SourceStamp {};
+			std::filesystem::file_time_type AssetStamp {};
+			std::filesystem::file_time_type ArtifactStamp {};
+			Editor::TextureArtifactStatus Status;
+		};
+		std::future<AsyncSourceDecodeResult> m_AsyncSourceFuture;
+		bool m_AsyncSourceRunning = false;
+		std::string m_AsyncSourceLogical;
+		std::future<AsyncArtifactInspectResult> m_AsyncArtifactFuture;
+		bool m_AsyncArtifactRunning = false;
+		std::string m_AsyncArtifactLogical;
+		double m_NextSyncCheck = 0.0;
+		double m_NextArtifactCheck = 0.0;
+
 		float m_Scroll = 0.0f;
 		bool m_ResetConfirmOpen = false;
 		bool m_PendingResetConfirm = false;
@@ -252,6 +285,7 @@ namespace World
 		void EnsureContentRoot();
 		void SyncWithDisk(const Wui::WuiContext& ctx);
 		void ReloadFromDisk(bool keepStatus);
+		void PollAsyncTextureWork();
 		void RefreshArtifactState(bool force = false);
 		void RefreshPreviewSource();
 		void EnsureDraftPreview();

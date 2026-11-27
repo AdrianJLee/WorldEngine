@@ -274,10 +274,11 @@ bool EditorShell::AiAttachPanel(const std::string& panel, std::string* message){
 			return true;
 		}
 		const std::string before = m_Layout.Serialize();
-		if (!FindFloatHost(panel))
-			OpenIndependentPanel(panel);
-		AttachIndependentWindowToSlot(panel);
-		if (!FindFloatHost(panel) || std::strcmp(PanelStateLabel(panel), "attached") != 0)
+		if (FindFloatHost(panel))
+			AttachIndependentWindowToSlot(panel);
+		else
+			OpenPanelAttached(panel);
+		if (std::strcmp(PanelStateLabel(panel), "attached") != 0)
 			return fail("cannot attach panel '" + panel + "'");
 		if (m_Ctx)
 			RecordDockChange(*m_Ctx, "attach", panel, before);

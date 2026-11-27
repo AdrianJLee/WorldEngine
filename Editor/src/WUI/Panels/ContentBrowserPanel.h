@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <future>
 #include <map>
 #include <set>
 #include <string>
@@ -87,11 +88,26 @@ namespace World
 		uint32_t TypeFilterMask = 0u;
 		BrowserLodFilter LodFilter = BrowserLodFilter::All;
 		std::map<std::filesystem::path, std::pair<std::filesystem::file_time_type, uintmax_t>> SizeCache;
+		uint64_t ListingRevision = 1;
+		bool SlicesDirty = true;
+		std::vector<struct BrowserSlice> CachedSlices;
+		uint64_t CachedSlicesRevision = 0;
+		bool CachedSearching = false;
+		bool CachedRecursiveFilter = false;
+		uint32_t CachedTypeMask = 0u;
+		BrowserLodFilter CachedLodFilter = BrowserLodFilter::All;
+		bool CachedListMode = false;
+		int CachedSortColumn = -1;
+		bool CachedSortAscending = true;
+		BrowserRootScope CachedScope = BrowserRootScope::Content;
 	};
 
 	struct BrowserSlice
 	{
 		std::filesystem::path Path;
+		std::string LogicalPath;
+		std::string ThumbnailPath;
+		AssetCategory ThumbCategory = AssetCategory::Unknown;
 		bool IsDir = false;
 		uintmax_t Size = 0;
 		bool SizeKnown = false;
@@ -184,8 +200,9 @@ namespace World
 		void ReimportTextureAsset(const std::filesystem::path& assetPath);
 		void CreateTextureAssetFor(const std::filesystem::path& sourcePath);
 		void ImportDroppedTexture(const std::filesystem::path& source, const Wui::WuiRect& panelRect);
-		Editor::TextureArtifactState ResolveTextureBadge(const std::filesystem::path& sourcePath,
-			bool* hasAsset);
+		bool ResolveTextureBadge(const std::filesystem::path& sourcePath,
+			Editor::TextureArtifactState* outArtifact, bool* hasAsset);
+		void PollAsyncTasks();
 		bool LogicalPathFor(const std::filesystem::path& path, std::string* outLogical) const;
 		void RegisterTextureBadgeNode(const BrowserSlice& slice, const Wui::WuiRect& rect);
 		void RegisterGeneratedBadgeNode(const BrowserSlice& slice, const Wui::WuiRect& rect);
@@ -200,6 +217,7 @@ namespace World
 		uintmax_t FileSize(const std::filesystem::path& path);
 		void InvalidateContents();
 		void SaveState();
+		void FlushSaveState();
 		void LoadState();
 		struct RootState
 		{
@@ -260,6 +278,20 @@ namespace World
 		struct TextureBadgeEntry
 		{
 			bool Valid = false;
+			bool Pending = false;
+			bool HasAsset = false;
+			bool HasArtifact = false;
+			std::chrono::steady_clock::time_point LastCheck {};
+			std::filesystem::file_time_type SourceStamp {};
+			std::filesystem::file_time_type AssetStamp {};
+			std::filesystem::file_time_type ArtifactStamp {};
+			Editor::TextureArtifactState Artifact = Editor::TextureArtifactState::NoArtifact;
+		};
+		struct PendingBadgeRequest
+		{
+			std::filesystem::path SourcePath;
+			std::filesystem::path Root;
+			std::string Logical;
 			bool HasAsset = false;
 			bool HasArtifact = false;
 			std::filesystem::file_time_type SourceStamp {};
@@ -267,7 +299,30 @@ namespace World
 			std::filesystem::file_time_type ArtifactStamp {};
 			Editor::TextureArtifactState Artifact = Editor::TextureArtifactState::NoArtifact;
 		};
+		struct AsyncTreeScanResult
+		{
+			std::filesystem::path Root;
+			std::filesystem::file_time_type Stamp {};
+			std::vector<BrowserDirNode> Nodes;
+		};
+		struct AsyncRecursiveScanResult
+		{
+			std::filesystem::path Dir;
+			std::filesystem::file_time_type Stamp {};
+			std::vector<std::filesystem::path> Entries;
+		};
 		std::map<std::filesystem::path, TextureBadgeEntry> m_TextureBadges;
+		std::vector<PendingBadgeRequest> m_PendingBadgeQueue;
+		std::future<std::vector<PendingBadgeRequest>> m_AsyncBadgeFuture;
+		bool m_AsyncBadgeRunning = false;
+		std::future<AsyncTreeScanResult> m_AsyncTreeFuture;
+		bool m_AsyncTreeRunning = false;
+		std::filesystem::path m_AsyncTreeTargetRoot;
+		std::future<AsyncRecursiveScanResult> m_AsyncRecursiveFuture;
+		bool m_AsyncRecursiveRunning = false;
+		std::filesystem::path m_AsyncRecursiveTargetDir;
+		bool m_StateDirty = false;
+		std::chrono::steady_clock::time_point m_StateDirtyAt {};
 		bool m_NewMaterialOpen = false;
 		uint32_t m_NewMaterialOpenedFrame = 0;
 		std::string m_NewMaterialName;

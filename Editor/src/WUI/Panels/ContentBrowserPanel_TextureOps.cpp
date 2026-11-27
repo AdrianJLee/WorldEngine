@@ -25,7 +25,19 @@ bool ContentBrowserPanel::LogicalPathFor(const std::filesystem::path& path, std:
 	}
 
 
-Editor::TextureArtifactState ContentBrowserPanel::ResolveTextureBadge( const std::filesystem::path& sourcePath, bool* hasAsset){
+bool ContentBrowserPanel::ResolveTextureBadge(const std::filesystem::path& sourcePath,
+		Editor::TextureArtifactState* outArtifact, bool* hasAsset)
+	{
+		const auto now = std::chrono::steady_clock::now();
+		TextureBadgeEntry& entry = m_TextureBadges[sourcePath];
+		if (entry.Valid && std::chrono::duration<double>(now - entry.LastCheck).count() < 0.5)
+		{
+			if (hasAsset) *hasAsset = entry.HasAsset;
+			if (outArtifact) *outArtifact = entry.Artifact;
+			return true;
+		}
+		entry.LastCheck = now;
+
 		std::error_code stampError;
 		const std::filesystem::file_time_type sourceStamp =
 			std::filesystem::last_write_time(sourcePath, stampError);
@@ -43,33 +55,124 @@ Editor::TextureArtifactState ContentBrowserPanel::ResolveTextureBadge( const std
 		const std::filesystem::file_time_type artifactStamp = artifactExists
 			? std::filesystem::last_write_time(artifactPath, stampError)
 			: std::filesystem::file_time_type {};
-		if (hasAsset)
-			*hasAsset = assetExists;
 
-		TextureBadgeEntry& entry = m_TextureBadges[sourcePath];
 		if (entry.Valid && entry.HasAsset == assetExists && entry.HasArtifact == artifactExists
 			&& entry.SourceStamp == sourceStamp && entry.AssetStamp == assetStamp
 			&& entry.ArtifactStamp == artifactStamp)
-			return entry.Artifact;
+		{
+			if (hasAsset) *hasAsset = entry.HasAsset;
+			if (outArtifact) *outArtifact = entry.Artifact;
+			return true;
+		}
 
-		std::string logical;
-		if (!LogicalPathFor(sourcePath, &logical))
-			logical = sourcePath.filename().generic_string();
-		entry.Artifact = Editor::InspectTextureArtifact(m_Model.Root, logical, nullptr).State;
-		entry.HasAsset = assetExists;
-		entry.HasArtifact = artifactExists;
-		entry.SourceStamp = sourceStamp;
-		entry.AssetStamp = assetStamp;
-		entry.ArtifactStamp = artifactStamp;
-		entry.Valid = true;
-		return entry.Artifact;
+		if (!entry.Pending)
+		{
+			std::string logical;
+			if (!LogicalPathFor(sourcePath, &logical))
+				logical = sourcePath.filename().generic_string();
+			PendingBadgeRequest req;
+			req.SourcePath = sourcePath;
+			req.Root = m_Model.Root;
+			req.Logical = std::move(logical);
+			req.HasAsset = assetExists;
+			req.HasArtifact = artifactExists;
+			req.SourceStamp = sourceStamp;
+			req.AssetStamp = assetStamp;
+			req.ArtifactStamp = artifactStamp;
+			m_PendingBadgeQueue.push_back(std::move(req));
+			entry.Pending = true;
+		}
+		if (entry.Valid)
+		{
+			if (hasAsset) *hasAsset = entry.HasAsset;
+			if (outArtifact) *outArtifact = entry.Artifact;
+			return true;
+		}
+		return false;
+	}
+
+
+void ContentBrowserPanel::PollAsyncTasks(){
+		using namespace std::chrono_literals;
+		if (m_AsyncTreeFuture.valid()
+			&& m_AsyncTreeFuture.wait_for(0ms) == std::future_status::ready)
+		{
+			AsyncTreeScanResult res = m_AsyncTreeFuture.get();
+			m_AsyncTreeRunning = false;
+			if (res.Root == m_Model.Root)
+			{
+				m_Model.DirTree = std::move(res.Nodes);
+				if (!m_RootRowSeeded)
+				{
+					m_Model.TreeOpen.insert(m_Model.Root);
+					m_RootRowSeeded = true;
+				}
+				m_Model.TreeStamp = res.Stamp;
+				m_Model.DirTreeDirty = false;
+			}
+		}
+		if (m_AsyncRecursiveFuture.valid()
+			&& m_AsyncRecursiveFuture.wait_for(0ms) == std::future_status::ready)
+		{
+			AsyncRecursiveScanResult res = m_AsyncRecursiveFuture.get();
+			m_AsyncRecursiveRunning = false;
+			if (res.Dir == m_Model.Current)
+			{
+				m_Model.RecursiveListing = std::move(res.Entries);
+				m_Model.RecursiveListingPath = res.Dir;
+				m_Model.RecursiveListingStamp = res.Stamp;
+				m_Model.RecursiveListingDirty = false;
+				++m_Model.ListingRevision;
+				m_Model.SlicesDirty = true;
+			}
+		}
+		if (m_AsyncBadgeFuture.valid()
+			&& m_AsyncBadgeFuture.wait_for(0ms) == std::future_status::ready)
+		{
+			std::vector<PendingBadgeRequest> completed = m_AsyncBadgeFuture.get();
+			m_AsyncBadgeRunning = false;
+			const auto now = std::chrono::steady_clock::now();
+			for (const PendingBadgeRequest& item : completed)
+			{
+				TextureBadgeEntry& entry = m_TextureBadges[item.SourcePath];
+				entry.Pending = false;
+				entry.Artifact = item.Artifact;
+				entry.HasAsset = item.HasAsset;
+				entry.HasArtifact = item.HasArtifact;
+				entry.SourceStamp = item.SourceStamp;
+				entry.AssetStamp = item.AssetStamp;
+				entry.ArtifactStamp = item.ArtifactStamp;
+				entry.LastCheck = now;
+				entry.Valid = true;
+			}
+			if (!completed.empty())
+				m_Model.SlicesDirty = true;
+		}
+		if (!m_AsyncBadgeRunning && !m_PendingBadgeQueue.empty())
+		{
+			const size_t batchSize = std::min<size_t>(16, m_PendingBadgeQueue.size());
+			std::vector<PendingBadgeRequest> batch(
+				std::make_move_iterator(m_PendingBadgeQueue.begin()),
+				std::make_move_iterator(m_PendingBadgeQueue.begin() + static_cast<std::ptrdiff_t>(batchSize)));
+			m_PendingBadgeQueue.erase(m_PendingBadgeQueue.begin(),
+				m_PendingBadgeQueue.begin() + static_cast<std::ptrdiff_t>(batchSize));
+			m_AsyncBadgeRunning = true;
+			m_AsyncBadgeFuture = std::async(std::launch::async,
+				[batch = std::move(batch)]() mutable -> std::vector<PendingBadgeRequest>
+				{
+					for (PendingBadgeRequest& req : batch)
+						req.Artifact = Editor::InspectTextureArtifact(req.Root, req.Logical, nullptr).State;
+					return batch;
+				});
+		}
+		if (m_StateDirty && std::chrono::duration<double>(std::chrono::steady_clock::now() - m_StateDirtyAt).count() >= 0.5)
+			FlushSaveState();
 	}
 
 
 void ContentBrowserPanel::RegisterTextureBadgeNode(const BrowserSlice& slice, const Wui::WuiRect& rect){
-		std::string logical;
-		if (!LogicalPathFor(slice.Path, &logical))
-			logical = slice.Path.filename().generic_string();
+		const std::string& logical = !slice.ThumbnailPath.empty()
+			? slice.ThumbnailPath : slice.LogicalPath;
 		Wui::WuiAccessNode node;
 		node.Id = Wui::HashId(("browser.texture.badge." + logical).c_str());
 		node.Window = Wui::WuiAccessibility::Get().CurrentWindow();
@@ -93,11 +196,7 @@ void ContentBrowserPanel::RegisterTextureBadgeNode(const BrowserSlice& slice, co
 
 
 void ContentBrowserPanel::RegisterGeneratedBadgeNode(const BrowserSlice& slice, const Wui::WuiRect& rect){
-		std::error_code relativeError;
-		const std::filesystem::path relative =
-			std::filesystem::relative(slice.Path, m_Model.Root, relativeError);
-		const std::string logical = relativeError ? slice.Path.filename().generic_string()
-			: relative.generic_string();
+		const std::string& logical = slice.LogicalPath;
 		Wui::WuiAccessNode node;
 		node.Id = Wui::HashId(("browser.badge.generated." + logical).c_str());
 		node.Window = Wui::WuiAccessibility::Get().CurrentWindow();
@@ -248,6 +347,7 @@ void ContentBrowserPanel::ReimportTextureAsset(const std::filesystem::path& asse
 		}
 		const std::string source = resolution.BytesLogical;
 		m_TextureBadges.clear();
+		m_Model.SlicesDirty = true;
 		m_Host.Notify(Wui::TrFormat("panel.content_browser.notice.texture_reimported",
 			"Re-baked {source}", { { "source", source } }));
 		WLD_CORE_INFO("[texture] reimport ok: {0} (source {1})", logical, source);
@@ -290,6 +390,7 @@ void ContentBrowserPanel::DeliverCrossWindowDrop(Wui::WuiContext& ctx){
 
 void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host){
 		m_Ctx = &ctx;
+		PollAsyncTasks();
 		const Wui::WuiTheme& theme = host.Theme();
 		if (m_NewMaterialPendingOpen)
 		{
@@ -1213,112 +1314,146 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 
 		int& sortColumn = ctx.Persist<int>(Wui::HashId("browser.list.sort"), -1);
 		bool& sortAscending = ctx.Persist<bool>(Wui::HashId("browser.list.sort.asc"), true);
-		std::vector<BrowserSlice> slices;
-		slices.reserve(paths.size());
-		for (const std::filesystem::path& path : paths)
+		const bool needRebuildSlices = m_Model.SlicesDirty
+			|| m_Model.CachedSlicesRevision != m_Model.ListingRevision
+			|| m_Model.CachedSearching != searching
+			|| m_Model.CachedRecursiveFilter != recursiveFilter
+			|| m_Model.CachedTypeMask != m_Model.TypeFilterMask
+			|| m_Model.CachedLodFilter != m_Model.LodFilter
+			|| m_Model.CachedListMode != m_Model.ListMode
+			|| m_Model.CachedSortColumn != sortColumn
+			|| m_Model.CachedSortAscending != sortAscending
+			|| m_Model.CachedScope != m_Model.Scope;
+		if (needRebuildSlices)
 		{
-			std::error_code dirError;
-			const bool isDir = std::filesystem::is_directory(path, dirError);
-			const EditorAssetType type = DescribeAssetType(path, isDir);
-			if (!MatchesBrowserFilters(path, isDir, type.Kind, m_Model.TypeFilterMask, m_Model.LodFilter)) continue;
-			BrowserSlice slice;
-			slice.Path = path;
-			slice.IsDir = isDir;
-			slice.Name = path.extension().empty() ? path.filename().string() : path.stem().string();
-			slice.Type = type.Name;
-			slice.Kind = type.Kind;
-			slice.Extension = LowerExtension(path);
-			slice.GeneratedSource = m_Model.Scope == BrowserRootScope::ProjectSources
-				&& !slice.IsDir && IsGeneratedSourcePath(path.lexically_relative(m_Model.Root));
-			slice.PluginManifest = !slice.IsDir && IsPluginManifestPath(path);
-			if (slice.Kind == EditorAssetKind::TextureSource && !slice.IsDir)
+			std::vector<BrowserSlice>& rebuilt = m_Model.CachedSlices;
+			rebuilt.clear();
+			rebuilt.reserve(paths.size());
+			for (const std::filesystem::path& path : paths)
 			{
-				slice.TextureArtifact = ResolveTextureBadge(path, &slice.HasTextureAsset);
-				slice.TextureArtifactKnown = true;
-			}
-			switch (type.Kind)
-			{
-				case EditorAssetKind::Folder: slice.TypeLabel = Wui::Tr("asset.file.folder", "Folder"); break;
-				case EditorAssetKind::Scene: slice.TypeLabel = Wui::Tr("asset.file.scene", "Scene"); break;
-				case EditorAssetKind::Material: slice.TypeLabel = Wui::Tr("asset.file.material", "Material"); break;
-				case EditorAssetKind::Tilemap: slice.TypeLabel = Wui::Tr("asset.file.tilemap", "Tilemap"); break;
-				case EditorAssetKind::RuleTile: slice.TypeLabel = Wui::Tr("asset.file.rule_tile", "Rule Tile"); break;
-				case EditorAssetKind::Curve: slice.TypeLabel = Wui::Tr("asset.file.curve", "Curve"); break;
-				case EditorAssetKind::AnimGraph: slice.TypeLabel = Wui::Tr("asset.file.animgraph", "Animation Graph"); break;
-				case EditorAssetKind::Skeleton: slice.TypeLabel = Wui::Tr("asset.file.skeleton", "Skeleton"); break;
-				case EditorAssetKind::AnimationClip: slice.TypeLabel = Wui::Tr("asset.file.animation_clip", "Animation Clip"); break;
-				case EditorAssetKind::PhysicsMaterial: slice.TypeLabel = Wui::Tr("asset.file.physics_material", "Physics Material"); break;
-				case EditorAssetKind::Shader:
-					slice.TypeLabel = Wui::Tr("asset.file.shader", "Material Shader");
-					break;
-				case EditorAssetKind::Model: slice.TypeLabel = Wui::Tr("asset.file.model", "Model"); break;
-				case EditorAssetKind::ModelSource:
-					slice.TypeLabel = Wui::Tr("asset.file.model_source", "glTF source (import only)"); break;
-				case EditorAssetKind::UiDocument:
-					slice.TypeLabel = Wui::Tr("asset.file.ui", "UI Document");
-					break;
-				case EditorAssetKind::TextureAsset:
-					slice.TypeLabel = Wui::Tr("asset.file.texture", "Texture");
-					break;
-				case EditorAssetKind::TextureSource:
-					slice.TypeLabel = Wui::Tr("asset.file.texture_source", "Texture source");
-					break;
-				case EditorAssetKind::Script:
-					slice.TypeLabel = Wui::Tr(type.LocalizationKey ? type.LocalizationKey : "asset.file.script",
-						type.Name);
-					break;
-				case EditorAssetKind::CppHeader:
-					slice.TypeLabel = Wui::Tr("asset.file.cpp_header", "C++ Header");
-					break;
-				case EditorAssetKind::CppSource: slice.TypeLabel = Wui::Tr("asset.file.cpp_source", "C++ Source"); break;
-				case EditorAssetKind::Audio: slice.TypeLabel = Wui::Tr("asset.file.audio", "Audio"); break;
-				case EditorAssetKind::PCG: slice.TypeLabel = Wui::Tr("asset.file.pcg", "PCG Graph"); break;
-				case EditorAssetKind::VFX: slice.TypeLabel = Wui::Tr("asset.file.vfx", "VFX Effect"); break;
-				case EditorAssetKind::Prefab: slice.TypeLabel = Wui::Tr("asset.type.prefab", "Prefab"); break;
-				case EditorAssetKind::Sequence: slice.TypeLabel = Wui::Tr("asset.file.sequence", "Level Sequence"); break;
-				case EditorAssetKind::MotionMatching: slice.TypeLabel = Wui::Tr("asset.file.motion_matching", "Motion Matching DB"); break;
-				case EditorAssetKind::SpriteAtlas: slice.TypeLabel = Wui::Tr("asset.type.sprite_atlas", "Sprite Atlas"); break;
-				case EditorAssetKind::SpriteAnimation: slice.TypeLabel = Wui::Tr("asset.type.sprite_animation", "Sprite Animation"); break;
-				case EditorAssetKind::BehaviorTree: slice.TypeLabel = Wui::Tr("asset.kind.behaviortree", "BehaviorTree"); break;
-				case EditorAssetKind::Blackboard: slice.TypeLabel = Wui::Tr("asset.kind.blackboard", "Blackboard"); break;
-				case EditorAssetKind::EQSQuery: slice.TypeLabel = Wui::Tr("asset.kind.eqsquery", "EQS Query"); break;
-				default: slice.TypeLabel = type.Name; break;
-			}
-			if (slice.PluginManifest)
-				slice.TypeLabel = Wui::Tr("panel.content_browser.type.plugin_manifest", "Plugin Manifest");
-			if (m_Model.ListMode)
-			{
-				slice.Size = slice.IsDir ? 0 : FileSize(path);
-				slice.SizeKnown = true;
-			}
-			slices.push_back(std::move(slice));
-		}
-
-		if (m_Model.ListMode && sortColumn >= 0 && slices.size() > 1)
-		{
-			std::stable_sort(slices.begin(), slices.end(),
-				[&](const BrowserSlice& left, const BrowserSlice& right)
+				std::error_code dirError;
+				const bool isDir = std::filesystem::is_directory(path, dirError);
+				const EditorAssetType type = DescribeAssetType(path, isDir);
+				if (!MatchesBrowserFilters(path, isDir, type.Kind, m_Model.TypeFilterMask, m_Model.LodFilter)) continue;
+				BrowserSlice slice;
+				slice.Path = path;
+				slice.IsDir = isDir;
+				const std::filesystem::path rel = path.lexically_relative(m_Model.Root);
+				const std::string relStr = (!rel.empty() && rel.generic_string().rfind("..", 0) != 0)
+					? rel.generic_string() : path.filename().generic_string();
+				slice.LogicalPath = relStr;
+				slice.ThumbnailPath = (m_Model.Scope == BrowserRootScope::EngineContent
+					&& relStr.rfind("engine/", 0) != 0)
+					? ("engine/" + relStr) : relStr;
+				slice.ThumbCategory = isDir ? AssetCategory::Unknown
+					: AssetThumbnailCache::DetectCategory(slice.ThumbnailPath);
+				slice.Name = path.extension().empty() ? path.filename().string() : path.stem().string();
+				slice.Type = type.Name;
+				slice.Kind = type.Kind;
+				slice.Extension = LowerExtension(path);
+				slice.GeneratedSource = m_Model.Scope == BrowserRootScope::ProjectSources
+					&& !slice.IsDir && IsGeneratedSourcePath(rel);
+				slice.PluginManifest = !slice.IsDir && IsPluginManifestPath(path);
+				if (slice.Kind == EditorAssetKind::TextureSource && !slice.IsDir)
 				{
-					if (sortColumn == 2 && left.IsDir != right.IsDir)
-						return left.IsDir;
-					int order = 0;
-					if (sortColumn == 0)
+					slice.TextureArtifactKnown = ResolveTextureBadge(
+						path, &slice.TextureArtifact, &slice.HasTextureAsset);
+				}
+				switch (type.Kind)
+				{
+					case EditorAssetKind::Folder: slice.TypeLabel = Wui::Tr("asset.file.folder", "Folder"); break;
+					case EditorAssetKind::Scene: slice.TypeLabel = Wui::Tr("asset.file.scene", "Scene"); break;
+					case EditorAssetKind::Material: slice.TypeLabel = Wui::Tr("asset.file.material", "Material"); break;
+					case EditorAssetKind::Tilemap: slice.TypeLabel = Wui::Tr("asset.file.tilemap", "Tilemap"); break;
+					case EditorAssetKind::RuleTile: slice.TypeLabel = Wui::Tr("asset.file.rule_tile", "Rule Tile"); break;
+					case EditorAssetKind::Curve: slice.TypeLabel = Wui::Tr("asset.file.curve", "Curve"); break;
+					case EditorAssetKind::AnimGraph: slice.TypeLabel = Wui::Tr("asset.file.animgraph", "Animation Graph"); break;
+					case EditorAssetKind::Skeleton: slice.TypeLabel = Wui::Tr("asset.file.skeleton", "Skeleton"); break;
+					case EditorAssetKind::AnimationClip: slice.TypeLabel = Wui::Tr("asset.file.animation_clip", "Animation Clip"); break;
+					case EditorAssetKind::PhysicsMaterial: slice.TypeLabel = Wui::Tr("asset.file.physics_material", "Physics Material"); break;
+					case EditorAssetKind::Shader:
+						slice.TypeLabel = Wui::Tr("asset.file.shader", "Material Shader");
+						break;
+					case EditorAssetKind::Model: slice.TypeLabel = Wui::Tr("asset.file.model", "Model"); break;
+					case EditorAssetKind::ModelSource:
+						slice.TypeLabel = Wui::Tr("asset.file.model_source", "glTF source (import only)"); break;
+					case EditorAssetKind::UiDocument:
+						slice.TypeLabel = Wui::Tr("asset.file.ui", "UI Document");
+						break;
+					case EditorAssetKind::TextureAsset:
+						slice.TypeLabel = Wui::Tr("asset.file.texture", "Texture");
+						break;
+					case EditorAssetKind::TextureSource:
+						slice.TypeLabel = Wui::Tr("asset.file.texture_source", "Texture source");
+						break;
+					case EditorAssetKind::Script:
+						slice.TypeLabel = Wui::Tr(type.LocalizationKey ? type.LocalizationKey : "asset.file.script",
+							type.Name);
+						break;
+					case EditorAssetKind::CppHeader:
+						slice.TypeLabel = Wui::Tr("asset.file.cpp_header", "C++ Header");
+						break;
+					case EditorAssetKind::CppSource: slice.TypeLabel = Wui::Tr("asset.file.cpp_source", "C++ Source"); break;
+					case EditorAssetKind::Audio: slice.TypeLabel = Wui::Tr("asset.file.audio", "Audio"); break;
+					case EditorAssetKind::PCG: slice.TypeLabel = Wui::Tr("asset.file.pcg", "PCG Graph"); break;
+					case EditorAssetKind::VFX: slice.TypeLabel = Wui::Tr("asset.file.vfx", "VFX Effect"); break;
+					case EditorAssetKind::Prefab: slice.TypeLabel = Wui::Tr("asset.type.prefab", "Prefab"); break;
+					case EditorAssetKind::Sequence: slice.TypeLabel = Wui::Tr("asset.file.sequence", "Level Sequence"); break;
+					case EditorAssetKind::MotionMatching: slice.TypeLabel = Wui::Tr("asset.file.motion_matching", "Motion Matching DB"); break;
+					case EditorAssetKind::SpriteAtlas: slice.TypeLabel = Wui::Tr("asset.type.sprite_atlas", "Sprite Atlas"); break;
+					case EditorAssetKind::SpriteAnimation: slice.TypeLabel = Wui::Tr("asset.type.sprite_animation", "Sprite Animation"); break;
+					case EditorAssetKind::BehaviorTree: slice.TypeLabel = Wui::Tr("asset.kind.behaviortree", "BehaviorTree"); break;
+					case EditorAssetKind::Blackboard: slice.TypeLabel = Wui::Tr("asset.kind.blackboard", "Blackboard"); break;
+					case EditorAssetKind::EQSQuery: slice.TypeLabel = Wui::Tr("asset.kind.eqsquery", "EQS Query"); break;
+					default: slice.TypeLabel = type.Name; break;
+				}
+				if (slice.PluginManifest)
+					slice.TypeLabel = Wui::Tr("panel.content_browser.type.plugin_manifest", "Plugin Manifest");
+				if (m_Model.ListMode)
+				{
+					slice.Size = slice.IsDir ? 0 : FileSize(path);
+					slice.SizeKnown = true;
+				}
+				rebuilt.push_back(std::move(slice));
+			}
+
+			if (m_Model.ListMode && sortColumn >= 0 && rebuilt.size() > 1)
+			{
+				std::stable_sort(rebuilt.begin(), rebuilt.end(),
+					[&](const BrowserSlice& left, const BrowserSlice& right)
 					{
-						order = LowerAscii(left.Name).compare(LowerAscii(right.Name));
+						if (sortColumn == 2 && left.IsDir != right.IsDir)
+							return left.IsDir;
+						int order = 0;
+						if (sortColumn == 0)
+						{
+							order = LowerAscii(left.Name).compare(LowerAscii(right.Name));
+							if (order == 0)
+								order = left.Name.compare(right.Name);
+						}
+						else if (sortColumn == 1)
+							order = left.Extension.compare(right.Extension);
+						else
+							order = left.Size < right.Size ? -1 : (left.Size > right.Size ? 1 : 0);
 						if (order == 0)
-							order = left.Name.compare(right.Name);
-					}
-					else if (sortColumn == 1)
-						order = left.Extension.compare(right.Extension);
-					else
-						order = left.Size < right.Size ? -1 : (left.Size > right.Size ? 1 : 0);
-					if (order == 0)
-						order = LowerAscii(left.Name).compare(LowerAscii(right.Name));
-					if (order == 0)
-						order = left.Path.generic_string().compare(right.Path.generic_string());
-					return sortAscending ? order < 0 : order > 0;
-				});
+							order = LowerAscii(left.Name).compare(LowerAscii(right.Name));
+						if (order == 0)
+							order = left.Path.generic_string().compare(right.Path.generic_string());
+						return sortAscending ? order < 0 : order > 0;
+					});
+			}
+			m_Model.SlicesDirty = false;
+			m_Model.CachedSlicesRevision = m_Model.ListingRevision;
+			m_Model.CachedSearching = searching;
+			m_Model.CachedRecursiveFilter = recursiveFilter;
+			m_Model.CachedTypeMask = m_Model.TypeFilterMask;
+			m_Model.CachedLodFilter = m_Model.LodFilter;
+			m_Model.CachedListMode = m_Model.ListMode;
+			m_Model.CachedSortColumn = sortColumn;
+			m_Model.CachedSortAscending = sortAscending;
+			m_Model.CachedScope = m_Model.Scope;
 		}
+		const std::vector<BrowserSlice>& slices = m_Model.CachedSlices;
 
 		bool itemRightClicked = false;
 		std::optional<std::filesystem::path> pendingOpen;
@@ -1874,12 +2009,14 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 		DrawNewMaterialModal(ctx);
 		DrawNewShaderModal(ctx);
 
-		std::vector<std::filesystem::path> shortcutPaths;
-		shortcutPaths.reserve(slices.size());
-		for (const BrowserSlice& slice : slices) shortcutPaths.push_back(slice.Path);
 		const bool textFocusActive = Wui::WuiTextFocus::Get().Active();
 		if (!textFocusActive && ctx.Input().Ctrl && ctx.WasKeyPressed(KeyCodes::A) && ctx.IsHovered(content))
+		{
+			std::vector<std::filesystem::path> shortcutPaths;
+			shortcutPaths.reserve(slices.size());
+			for (const BrowserSlice& slice : slices) shortcutPaths.push_back(slice.Path);
 			SelectAll(shortcutPaths);
+		}
 		const bool readOnlyScope = m_Model.Scope != BrowserRootScope::Content;
 		if (!textFocusActive && !readOnlyScope
 			&& ctx.WasKeyPressed(KeyCodes::Delete) && !m_Model.Selected.empty() && ctx.IsHovered(content))

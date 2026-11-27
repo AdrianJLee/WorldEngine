@@ -133,6 +133,7 @@ namespace World
 	{
 		ThumbnailInfo stored = info;
 		stored.Path = path;
+		stored.Probed = false;
 		if (stored.Category == AssetCategory::Unknown)
 			stored.Category = DetectCategory(path);
 
@@ -166,22 +167,51 @@ namespace World
 			return 0;
 
 		auto it = m_Thumbnails.find(path);
-		if (it != m_Thumbnails.end() && it->second.TextureId != 0)
-			return it->second.TextureId;
-
-		AssetCategory cat = (it != m_Thumbnails.end() && it->second.Category != AssetCategory::Unknown)
-			? it->second.Category : DetectCategory(path);
-
-		if (cat == AssetCategory::Texture)
+		if (it != m_Thumbnails.end())
 		{
-			uint64_t id = Wui::ResolveTextureWithHook(path);
+			if (it->second.TextureId != 0)
+				return it->second.TextureId;
+			if (it->second.Probed)
+				return 0;
+		}
+
+		ThumbnailInfo& info = (it != m_Thumbnails.end()) ? it->second : GetOrCreateThumbnail(path);
+		AssetCategory cat = info.Category != AssetCategory::Unknown ? info.Category : DetectCategory(path);
+
+		std::string ext = std::filesystem::path(path).extension().string();
+		std::transform(ext.begin(), ext.end(), ext.begin(),
+			[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+		const bool isNonRaster2D = (ext == ".watlas" || ext == ".wanim"
+			|| ext == ".wtilemap" || ext == ".wruletile");
+
+		if (cat == AssetCategory::Texture && !isNonRaster2D)
+		{
+			bool failed = false;
+			const uint64_t id = Wui::ResolveTextureThumbnailWithHook(path, &failed);
 			if (id != 0)
 			{
-				ThumbnailInfo& info = (it != m_Thumbnails.end()) ? it->second : GetOrCreateThumbnail(path);
 				info.TextureId = id;
 				info.IsReady = true;
 				return id;
 			}
+			if (failed)
+				info.Probed = true;
+			return 0;
+		}
+
+		if (!info.SidecarPath.empty())
+		{
+			bool failed = false;
+			const uint64_t id = Wui::ResolveTextureThumbnailWithHook(info.SidecarPath, &failed);
+			if (id != 0)
+			{
+				info.TextureId = id;
+				info.IsReady = true;
+				return id;
+			}
+			if (failed)
+				info.Probed = true;
+			return 0;
 		}
 
 		const std::filesystem::path assetRoot = Paths::AssetRoot();
@@ -220,14 +250,18 @@ namespace World
 				std::filesystem::path fullCand = engineRoot / cand;
 				if (std::filesystem::exists(fullCand, ec))
 				{
-					uint64_t id = Wui::ResolveTextureWithHook(fullCand.generic_string());
+					info.SidecarPath = fullCand.generic_string();
+					bool failed = false;
+					const uint64_t id = Wui::ResolveTextureThumbnailWithHook(info.SidecarPath, &failed);
 					if (id != 0)
 					{
-						ThumbnailInfo& info = (it != m_Thumbnails.end()) ? it->second : GetOrCreateThumbnail(path);
 						info.TextureId = id;
 						info.IsReady = true;
 						return id;
 					}
+					if (failed)
+						info.Probed = true;
+					return 0;
 				}
 			}
 			else
@@ -235,17 +269,22 @@ namespace World
 				std::filesystem::path fullCand = assetRoot / cand;
 				if (std::filesystem::exists(fullCand, ec) || std::filesystem::exists(cand, ec))
 				{
-					uint64_t id = Wui::ResolveTextureWithHook(cand);
+					info.SidecarPath = cand;
+					bool failed = false;
+					const uint64_t id = Wui::ResolveTextureThumbnailWithHook(info.SidecarPath, &failed);
 					if (id != 0)
 					{
-						ThumbnailInfo& info = (it != m_Thumbnails.end()) ? it->second : GetOrCreateThumbnail(path);
 						info.TextureId = id;
 						info.IsReady = true;
 						return id;
 					}
+					if (failed)
+						info.Probed = true;
+					return 0;
 				}
 			}
 		}
+		info.Probed = true;
 		return 0;
 	}
 

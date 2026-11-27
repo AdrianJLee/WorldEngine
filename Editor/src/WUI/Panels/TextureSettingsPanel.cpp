@@ -507,6 +507,10 @@ TextureSettingsPanel::TextureSettingsPanel(){
 
 
 TextureSettingsPanel::~TextureSettingsPanel(){
+		if (m_AsyncSourceFuture.valid())
+			m_AsyncSourceFuture.wait();
+		if (m_AsyncArtifactFuture.valid())
+			m_AsyncArtifactFuture.wait();
 		{
 			std::lock_guard<std::mutex> lock(m_BakeMutex);
 			m_BakeThreadStop = true;
@@ -595,6 +599,9 @@ void TextureSettingsPanel::RequestOpenAsset(const std::string& logicalPath, bool
 			m_PreviewSourceValid = false;
 			m_PreviewSourceStampValid = false;
 			m_PreviewSourceEmbedded = false;
+			m_ArtifactStampsValid = false;
+			m_NextSyncCheck = 0.0;
+			m_NextArtifactCheck = 0.0;
 			m_PreviewRevision = 0;
 			m_BakedRevision = 0;
 			m_BakeDueSeconds = 0.0;
@@ -696,9 +703,62 @@ void TextureSettingsPanel::ReloadFromDisk(bool keepStatus){
 	}
 
 
+void TextureSettingsPanel::PollAsyncTextureWork(){
+		using namespace std::chrono_literals;
+		if (m_AsyncArtifactFuture.valid()
+			&& m_AsyncArtifactFuture.wait_for(0ms) == std::future_status::ready)
+		{
+			AsyncArtifactInspectResult res = m_AsyncArtifactFuture.get();
+			m_AsyncArtifactRunning = false;
+			if (res.SourceLogical == m_SourceLogical && res.SettingsHash == m_Settings.Hash())
+			{
+				m_ArtifactStampsValid = true;
+				m_ArtifactSettingsHash = res.SettingsHash;
+				m_ArtifactArtifactExists = res.ArtifactExists;
+				m_ArtifactSourceStamp = res.SourceStamp;
+				m_ArtifactAssetStamp = res.AssetStamp;
+				m_ArtifactArtifactStamp = res.ArtifactStamp;
+				m_Artifact = std::move(res.Status);
+				if (m_Artifact.State == Editor::TextureArtifactState::Fresh)
+					m_LoadDiskArtifactRequested = true;
+			}
+		}
+		if (m_AsyncSourceFuture.valid()
+			&& m_AsyncSourceFuture.wait_for(0ms) == std::future_status::ready)
+		{
+			AsyncSourceDecodeResult res = m_AsyncSourceFuture.get();
+			m_AsyncSourceRunning = false;
+			const bool currentEmbedded = m_Container && !m_Payload.empty();
+			if (res.SourceLogical == m_SourceLogical && res.Embedded == currentEmbedded)
+			{
+				m_PreviewSourceLogical = res.SourceLogical;
+				m_PreviewSourceEmbedded = res.Embedded;
+				m_PreviewSourceStamp = res.Stamp;
+				m_PreviewSourceStampValid = res.StampValid;
+				m_SourceWidth = res.SourceWidth;
+				m_SourceHeight = res.SourceHeight;
+				m_PreviewSourcePixels = std::move(res.Pixels);
+				m_PreviewSourceWidth = res.KeptWidth;
+				m_PreviewSourceHeight = res.KeptHeight;
+				m_PreviewSourceValid = res.Valid;
+				WLD_CORE_INFO("[tex-preview] source '{0}'{1}: {2}x{3} (decoded async; {4}x{5} kept for the preview)",
+					m_SourceLogical, currentEmbedded ? " (embedded payload)" : "", m_SourceWidth, m_SourceHeight,
+					m_PreviewSourceWidth, m_PreviewSourceHeight);
+				TouchPreviewRevision();
+			}
+		}
+	}
+
+
 void TextureSettingsPanel::RefreshArtifactState(bool force){
-		if (m_SourceLogical.empty())
+		if (m_SourceLogical.empty() || m_AsyncArtifactRunning)
 			return;
+		const double now = WallClockSeconds();
+		if (!force && m_ArtifactStampsValid && now < m_NextArtifactCheck
+			&& m_ArtifactSettingsHash == m_Settings.Hash())
+			return;
+		m_NextArtifactCheck = now + 0.5;
+
 		const std::filesystem::path sourceFile = m_ContentRoot / m_SourceLogical;
 		const std::filesystem::path assetFile =
 			m_ContentRoot / TextureAssetPathForSource(m_SourceLogical);
@@ -721,14 +781,28 @@ void TextureSettingsPanel::RefreshArtifactState(bool force){
 			&& m_ArtifactArtifactExists == artifactExists && m_ArtifactSourceStamp == sourceStamp
 			&& m_ArtifactAssetStamp == assetStamp && m_ArtifactArtifactStamp == artifactStamp)
 			return;
-		m_ArtifactStampsValid = true;
-		m_ArtifactSettingsHash = settingsHash;
-		m_ArtifactArtifactExists = artifactExists;
-		m_ArtifactSourceStamp = sourceStamp;
-		m_ArtifactAssetStamp = assetStamp;
-		m_ArtifactArtifactStamp = artifactStamp;
-		m_Artifact = Editor::InspectTextureArtifact(m_ContentRoot, m_SourceLogical,
-			m_Dirty ? &m_Settings : nullptr);
+
+		m_AsyncArtifactLogical = m_SourceLogical;
+		m_AsyncArtifactRunning = true;
+		const std::filesystem::path contentRoot = m_ContentRoot;
+		const std::string sourceLogical = m_SourceLogical;
+		const bool hasOverride = m_Dirty;
+		const TextureImportSettings settingsCopy = m_Settings;
+		m_AsyncArtifactFuture = std::async(std::launch::async,
+			[contentRoot, sourceLogical, hasOverride, settingsCopy, settingsHash,
+			 artifactExists, sourceStamp, assetStamp, artifactStamp]() -> AsyncArtifactInspectResult
+			{
+				AsyncArtifactInspectResult res;
+				res.SourceLogical = sourceLogical;
+				res.SettingsHash = settingsHash;
+				res.ArtifactExists = artifactExists;
+				res.SourceStamp = sourceStamp;
+				res.AssetStamp = assetStamp;
+				res.ArtifactStamp = artifactStamp;
+				res.Status = Editor::InspectTextureArtifact(contentRoot, sourceLogical,
+					hasOverride ? &settingsCopy : nullptr);
+				return res;
+			});
 	}
 
 
@@ -766,6 +840,8 @@ bool TextureSettingsPanel::CurrentSourceBytes(std::vector<uint8_t>& outBytes, st
 
 
 void TextureSettingsPanel::RefreshPreviewSource(){
+		if (m_AsyncSourceRunning)
+			return;
 		const bool embedded = m_Container && !m_Payload.empty();
 		const std::filesystem::path bytesFile = embedded
 			? m_ContentRoot / m_AssetLogical
@@ -778,40 +854,51 @@ void TextureSettingsPanel::RefreshPreviewSource(){
 			&& m_PreviewSourceEmbedded == embedded && stamp == m_PreviewSourceStamp)
 			return;
 
-		m_PreviewSourceLogical = m_SourceLogical;
-		m_PreviewSourceEmbedded = embedded;
-		m_PreviewSourceStamp = stamp;
-		m_PreviewSourceStampValid = !stampError;
 		m_PreviewSourcePixels.clear();
 		m_PreviewSourceWidth = 0;
 		m_PreviewSourceHeight = 0;
 		m_PreviewSourceValid = false;
 		m_SourceWidth = 0;
 		m_SourceHeight = 0;
-
-		if (!bytesFile.empty())
+		m_PreviewSourceStampValid = false;
+		if (bytesFile.empty())
 		{
-			const TextureData data = embedded
-				? LoadTextureDataFromMemory(m_Payload, /*flipVertically*/ false)
-				: LoadTextureData(bytesFile.string(), /*flipVertically*/ false);
-			if (data.Valid && data.Width > 0 && data.Height > 0 && !data.Pixels.empty())
-			{
-				m_SourceWidth = data.Width;
-				m_SourceHeight = data.Height;
-				uint32_t keptWidth = data.Width;
-				uint32_t keptHeight = data.Height;
-				std::vector<uint8_t> kept = ResampleToMaxEdge(data.Pixels, data.Width, data.Height,
-					kPreviewSourceMaxEdge, m_Settings.EffectiveSrgb(), keptWidth, keptHeight);
-				m_PreviewSourcePixels.swap(kept);
-				m_PreviewSourceWidth = keptWidth;
-				m_PreviewSourceHeight = keptHeight;
-				m_PreviewSourceValid = true;
-			}
-			WLD_CORE_INFO("[tex-preview] source '{0}'{1}: {2}x{3} (decoded once; {4}x{5} kept for the preview)",
-				m_SourceLogical, embedded ? " (embedded payload)" : "", m_SourceWidth, m_SourceHeight,
-				m_PreviewSourceWidth, m_PreviewSourceHeight);
+			m_PreviewSourceLogical = m_SourceLogical;
+			m_PreviewSourceEmbedded = embedded;
+			m_PreviewSourceStamp = stamp;
+			m_PreviewSourceStampValid = !stampError;
+			TouchPreviewRevision();
+			return;
 		}
-		TouchPreviewRevision();
+
+		m_AsyncSourceLogical = m_SourceLogical;
+		m_AsyncSourceRunning = true;
+		const std::string sourceLogical = m_SourceLogical;
+		const bool srgb = m_Settings.EffectiveSrgb();
+		std::vector<uint8_t> payloadCopy = embedded ? m_Payload : std::vector<uint8_t> {};
+		const bool stampValid = !stampError;
+		m_AsyncSourceFuture = std::async(std::launch::async,
+			[sourceLogical, embedded, bytesFile, stamp, stampValid, srgb,
+			 payloadCopy = std::move(payloadCopy)]() -> AsyncSourceDecodeResult
+			{
+				AsyncSourceDecodeResult res;
+				res.SourceLogical = sourceLogical;
+				res.Embedded = embedded;
+				res.Stamp = stamp;
+				res.StampValid = stampValid;
+				const TextureData data = embedded
+					? LoadTextureDataFromMemory(payloadCopy, /*flipVertically*/ false)
+					: LoadTextureData(bytesFile.string(), /*flipVertically*/ false);
+				if (data.Valid && data.Width > 0 && data.Height > 0 && !data.Pixels.empty())
+				{
+					res.SourceWidth = data.Width;
+					res.SourceHeight = data.Height;
+					res.Pixels = ResampleToMaxEdge(data.Pixels, data.Width, data.Height,
+						kPreviewSourceMaxEdge, srgb, res.KeptWidth, res.KeptHeight);
+					res.Valid = true;
+				}
+				return res;
+			});
 	}
 
 
@@ -1111,7 +1198,7 @@ void TextureSettingsPanel::PumpPreviewBake(){
 			m_BakedRevision = 0;
 			m_LoadDiskArtifactRequested = true;
 		}
-		if (m_LoadDiskArtifactRequested)
+		if (m_LoadDiskArtifactRequested && !m_AsyncArtifactRunning && m_ArtifactStampsValid)
 		{
 			m_LoadDiskArtifactRequested = false;
 			if (m_Artifact.State == Editor::TextureArtifactState::Fresh && UploadArtifactFromDisk())
@@ -1159,6 +1246,11 @@ void TextureSettingsPanel::PumpPreviewBake(){
 					}
 				}
 			}
+		}
+		if (m_AsyncSourceRunning || m_AsyncArtifactRunning)
+		{
+			m_PreviewState = PreviewState::Pending;
+			return;
 		}
 		if (m_BakedRevision != m_PreviewRevision && m_BakeDueSeconds == 0.0 && !m_BakeInFlight)
 			m_BakeDueSeconds = now + kPreviewBakeDebounceSeconds;
@@ -1269,7 +1361,16 @@ void TextureSettingsPanel::SyncWithDisk(const Wui::WuiContext& ctx){
 		if (m_AssetLogical.empty())
 			return;
 		EnsureContentRoot();
+		if (!m_Loaded)
+		{
+			ReloadFromDisk(true);
+			return;
+		}
 		const bool visibleGap = m_RenderedOnce && ctx.Frame() > m_LastRenderFrame + 1;
+		const double now = WallClockSeconds();
+		if (!visibleGap && now < m_NextSyncCheck)
+			return;
+		m_NextSyncCheck = now + 0.5;
 		const std::filesystem::path assetFile = AssetAbsolutePath();
 		std::error_code stampError;
 		const bool exists = std::filesystem::is_regular_file(assetFile, stampError);
@@ -1277,21 +1378,12 @@ void TextureSettingsPanel::SyncWithDisk(const Wui::WuiContext& ctx){
 			exists ? std::filesystem::last_write_time(assetFile, stampError) : std::filesystem::file_time_type {};
 		const bool changed = exists != m_AssetFileExists
 			|| (exists && (!m_AssetStampValid || stampError || stamp != m_AssetStamp));
-		if (!m_Loaded)
+		if (changed)
 		{
-			ReloadFromDisk(true);
-			return;
-		}
-		if (changed || visibleGap)
-		{
-			if (m_Dirty && changed)
-			{
+			if (m_Dirty)
 				m_DiskChanged = true;
-			}
 			else
-			{
 				ReloadFromDisk(true);
-			}
 		}
 	}
 
@@ -1317,6 +1409,7 @@ void TextureSettingsPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& re
 			return;
 		}
 
+		PollAsyncTextureWork();
 		RefreshPreviewSource();
 		RefreshArtifactState();
 		PumpPreviewBake();

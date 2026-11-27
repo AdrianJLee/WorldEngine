@@ -30,6 +30,17 @@ namespace World::Wui
 			return hook;
 		}
 
+		struct TextureThumbnailResolveHookState
+		{
+			std::vector<std::pair<void*, WuiTextureThumbnailResolveFn>> Entries;
+		};
+
+		TextureThumbnailResolveHookState& TextureThumbnailHook()
+		{
+			static TextureThumbnailResolveHookState hook;
+			return hook;
+		}
+
 		struct LocateAssetHookState
 		{
 			std::vector<std::pair<void*, WuiLocateAssetFn>> Entries;
@@ -253,6 +264,35 @@ namespace World::Wui
 		if (entries.empty() || !entries.back().second)
 			return 0;
 		return entries.back().second(path);
+	}
+
+	void SetTextureThumbnailResolveHook(void* owner, WuiTextureThumbnailResolveFn fn)
+	{
+		auto& entries = TextureThumbnailHook().Entries;
+		entries.erase(std::remove_if(entries.begin(), entries.end(),
+			[&](const auto& entry) { return entry.first == owner; }), entries.end());
+		entries.emplace_back(owner, std::move(fn));
+	}
+
+	void ClearTextureThumbnailResolveHook(void* owner)
+	{
+		auto& entries = TextureThumbnailHook().Entries;
+		entries.erase(std::remove_if(entries.begin(), entries.end(),
+			[&](const auto& entry) { return entry.first == owner; }), entries.end());
+	}
+
+	uint64_t ResolveTextureThumbnailWithHook(std::string_view path, bool* outFailed)
+	{
+		if (outFailed) *outFailed = false;
+		if (path.empty())
+		{
+			if (outFailed) *outFailed = true;
+			return 0;
+		}
+		const auto& entries = TextureThumbnailHook().Entries;
+		if (!entries.empty() && entries.back().second)
+			return entries.back().second(path, outFailed);
+		return ResolveTextureWithHook(path);
 	}
 
 	void SetLocateAssetHook(void* owner, WuiLocateAssetFn fn)

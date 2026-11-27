@@ -750,6 +750,20 @@ void EditorLayer::RegisterUiTextures(){
 			return Wui::WuiTextureRegistry::Get().Register(texture);
 		});
 
+		Wui::SetTextureThumbnailResolveHook(this, [](std::string_view logicalPath, bool* outFailed) -> uint64_t {
+			if (logicalPath.empty())
+			{
+				if (outFailed) *outFailed = true;
+				return 0;
+			}
+			const Rhi::Handle<Rhi::Texture> texture =
+				World::TextureLibrary::Get().TryGetOrRequestThumbnailAsync(
+					std::string(logicalPath), 128u, outFailed);
+			if (!texture)
+				return 0;
+			return Wui::WuiTextureRegistry::Get().Register(texture);
+		});
+
 		Wui::SetLocateAssetHook(this, [this](std::string_view logicalPath) -> bool {
 			if (logicalPath.empty())
 				return false;

@@ -36,6 +36,8 @@ namespace World
 		uint32_t Height = 64;
 		bool IsReady = false;
 		bool IsOffscreenRender = false;
+		bool Probed = false;
+		std::string SidecarPath;
 	};
 
 	class WLD_API AssetThumbnailCache

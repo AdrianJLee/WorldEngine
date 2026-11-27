@@ -7,13 +7,41 @@ using namespace MaterialEditorPanelDetail;
 
 
 	//
+void MaterialEditorPanel::PollReferencesScan(){
+		using namespace std::chrono_literals;
+		if (m_RefsFuture.valid() && m_RefsFuture.wait_for(0ms) == std::future_status::ready)
+		{
+			AsyncRefScanResult res = m_RefsFuture.get();
+			m_RefsRunning = false;
+			if (res.Path == m_Path)
+			{
+				m_Refs = std::move(res.Refs);
+				m_RefsError = std::move(res.Error);
+				m_RefsScannedPath = res.Path;
+			}
+		}
+	}
+
+
 void MaterialEditorPanel::RefreshReferences(double now, bool force){
-		(void)force;
+		PollReferencesScan();
 		m_RefsTime = now;
-		m_RefsPath = m_Path;
-		m_Refs.clear();
-		m_RefsError.clear();
 		if (m_Path.empty())
+		{
+			m_RefsPath.clear();
+			m_Refs.clear();
+			m_RefsError.clear();
+			return;
+		}
+		if (m_RefsPath != m_Path)
+		{
+			m_RefsPath = m_Path;
+			m_Refs.clear();
+			m_RefsError.clear();
+		}
+		if (!force && !m_RefsOpen && m_RefsScannedPath == m_Path)
+			return;
+		if (m_RefsRunning)
 			return;
 		const std::filesystem::path root = ContentRootPath();
 		std::error_code rootError;
@@ -23,48 +51,82 @@ void MaterialEditorPanel::RefreshReferences(double now, bool force){
 				+ root.generic_string();
 			return;
 		}
-		const std::string needle = ToLowerAscii(m_Path);
-		std::error_code walkError;
-		for (const std::filesystem::directory_entry& entry : std::filesystem::recursive_directory_iterator(root,
-			std::filesystem::directory_options::skip_permission_denied, walkError))
-		{
-			std::error_code typeError;
-			if (!entry.is_regular_file(typeError))
-				continue;
-			const std::string extension = LowerExtension(entry.path().string());
-			const char* type = nullptr;
-			if (extension == ".wlevel")
-				type = "level";
-			else if (extension == ".wprefab")
-				type = "prefab";
-			else if (extension == ".wmodel")
-				type = "model";
-			if (!type)
-				continue;
-			std::error_code sizeError;
-			const uintmax_t size = std::filesystem::file_size(entry.path(), sizeError);
-			if (sizeError || size > 16u * 1024u * 1024u)
-				continue;
-			std::ifstream file(entry.path(), std::ios::binary);
-			if (!file)
-				continue;
-			std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-			if (text.empty())
-				continue;
-			std::replace(text.begin(), text.end(), '\\', '/');
-			if (ToLowerAscii(text).find(needle) == std::string::npos)
-				continue;
-			std::error_code relativeError;
-			const std::filesystem::path relative = std::filesystem::relative(entry.path(), root, relativeError);
-			if (relativeError)
-				continue;
-			m_Refs.push_back({ relative.generic_string(), type });
-		}
-		if (walkError)
-			m_RefsError = Wui::Tr("panel.material.refs.error.scan", "reference scan failed: ")
-				+ walkError.message();
-		std::sort(m_Refs.begin(), m_Refs.end(),
-			[](const RefEntry& left, const RefEntry& right) { return left.Path < right.Path; });
+		const std::string targetPath = m_Path;
+		const std::string needle = ToLowerAscii(targetPath);
+		const std::string scanErrPrefix = Wui::Tr("panel.material.refs.error.scan", "reference scan failed: ");
+		m_RefsRunning = true;
+		m_RefsFuture = std::async(std::launch::async,
+			[root, targetPath, needle, scanErrPrefix]() -> AsyncRefScanResult
+			{
+				AsyncRefScanResult out;
+				out.Path = targetPath;
+				const auto containsIgnoreCasePath = [](const std::string& hay, const std::string& ned) -> bool
+				{
+					if (ned.empty() || hay.size() < ned.size()) return false;
+					auto it = std::search(hay.begin(), hay.end(), ned.begin(), ned.end(),
+						[](char a, char b)
+						{
+							const char ca = (a == '\\') ? '/' : static_cast<char>(std::tolower(static_cast<unsigned char>(a)));
+							const char cb = static_cast<char>(std::tolower(static_cast<unsigned char>(b)));
+							return ca == cb;
+						});
+					return it != hay.end();
+				};
+				std::error_code walkError;
+				for (const std::filesystem::directory_entry& entry : std::filesystem::recursive_directory_iterator(root,
+					std::filesystem::directory_options::skip_permission_denied, walkError))
+				{
+					std::error_code typeError;
+					if (!entry.is_regular_file(typeError))
+						continue;
+					const std::string extension = LowerExtension(entry.path().string());
+					const char* type = nullptr;
+					if (extension == ".wlevel") type = "level";
+					else if (extension == ".wprefab") type = "prefab";
+					else if (extension == ".wmodel") type = "model";
+					if (!type)
+						continue;
+					bool matched = false;
+					if (extension == ".wmodel")
+					{
+						Asset::WModelData meta;
+						std::string metaErr;
+						if (Asset::WModelIO::ReadMetadata(entry.path().string(), meta, &metaErr))
+						{
+							for (const std::string& slot : meta.MaterialSlots)
+							{
+								if (containsIgnoreCasePath(slot, needle)) { matched = true; break; }
+							}
+						}
+					}
+					else
+					{
+						std::error_code sizeError;
+						const uintmax_t size = std::filesystem::file_size(entry.path(), sizeError);
+						if (sizeError || size == 0 || size > 16u * 1024u * 1024u)
+							continue;
+						std::ifstream file(entry.path(), std::ios::binary);
+						if (!file)
+							continue;
+						std::string text(static_cast<size_t>(size), '\0');
+						file.read(text.data(), static_cast<std::streamsize>(size));
+						text.resize(static_cast<size_t>(file.gcount()));
+						matched = containsIgnoreCasePath(text, needle);
+					}
+					if (!matched)
+						continue;
+					std::error_code relativeError;
+					const std::filesystem::path relative = std::filesystem::relative(entry.path(), root, relativeError);
+					if (relativeError)
+						continue;
+					out.Refs.push_back({ relative.generic_string(), type });
+				}
+				if (walkError)
+					out.Error = scanErrPrefix + walkError.message();
+				std::sort(out.Refs.begin(), out.Refs.end(),
+					[](const RefEntry& left, const RefEntry& right) { return left.Path < right.Path; });
+				return out;
+			});
 	}
 
 

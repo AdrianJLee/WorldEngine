@@ -312,24 +312,6 @@ void MaterialEditorPanel::EnsureGpuResources(){
 		colorDesc.DebugName = "Material.Preview.Color";
 		m_PreviewColor = device->CreateTexture(colorDesc);
 
-		Rhi::TextureDesc entityDesc = colorDesc;
-		entityDesc.Format = Rhi::Format::R32_SINT;
-		entityDesc.Usage = Rhi::TextureUsageColorAttachment;
-		entityDesc.DebugName = "Material.Preview.EntityId";
-		m_PreviewEntityId = device->CreateTexture(entityDesc);
-
-		Rhi::TextureDesc gbufferDesc = colorDesc;
-		gbufferDesc.Format = Rhi::Format::R16G16B16A16_SFLOAT;
-		gbufferDesc.Usage = Rhi::TextureUsageColorAttachment;
-		gbufferDesc.DebugName = "Material.Preview.GBuffer";
-		m_PreviewGBuffer = device->CreateTexture(gbufferDesc);
-
-		Rhi::TextureDesc albedoDesc = colorDesc;
-		albedoDesc.Format = Rhi::Format::R8G8B8A8_UNORM;
-		albedoDesc.Usage = Rhi::TextureUsageColorAttachment;
-		albedoDesc.DebugName = "Material.Preview.Albedo";
-		m_PreviewAlbedo = device->CreateTexture(albedoDesc);
-
 		Rhi::TextureDesc depthDesc = colorDesc;
 		depthDesc.Format = Rhi::Format::D24_UNORM_S8_UINT;
 		depthDesc.Usage = Rhi::TextureUsageDepthStencilAttachment;
@@ -361,6 +343,24 @@ void MaterialEditorPanel::EnsureGpuResources(){
 		}
 		else
 		{
+			Rhi::TextureDesc entityDesc = colorDesc;
+			entityDesc.Format = Rhi::Format::R32_SINT;
+			entityDesc.Usage = Rhi::TextureUsageColorAttachment;
+			entityDesc.DebugName = "Material.Preview.EntityId";
+			m_PreviewEntityId = device->CreateTexture(entityDesc);
+
+			Rhi::TextureDesc gbufferDesc = colorDesc;
+			gbufferDesc.Format = Rhi::Format::R16G16B16A16_SFLOAT;
+			gbufferDesc.Usage = Rhi::TextureUsageColorAttachment;
+			gbufferDesc.DebugName = "Material.Preview.GBuffer";
+			m_PreviewGBuffer = device->CreateTexture(gbufferDesc);
+
+			Rhi::TextureDesc albedoDesc = colorDesc;
+			albedoDesc.Format = Rhi::Format::R8G8B8A8_UNORM;
+			albedoDesc.Usage = Rhi::TextureUsageColorAttachment;
+			albedoDesc.DebugName = "Material.Preview.Albedo";
+			m_PreviewAlbedo = device->CreateTexture(albedoDesc);
+
 			m_PreviewDepth = device->CreateTexture(depthDesc);
 		}
 
@@ -424,32 +424,8 @@ void MaterialEditorPanel::EnsureGpuResources(){
 			colorResolve.Store = Rhi::StoreOp::Store;
 			colorResolve.InitialLayout = Rhi::AttachmentLayout::Undefined;
 			colorResolve.FinalLayout = Rhi::AttachmentLayout::ShaderReadOnly;
-			Rhi::RenderPassAttachment entityResolve;
-			entityResolve.Format = Rhi::Format::R32_SINT;
-			entityResolve.Samples = Rhi::SampleCount::Count1;
-			entityResolve.Load = Rhi::LoadOp::DontCare;
-			entityResolve.Store = Rhi::StoreOp::Store;
-			entityResolve.InitialLayout = Rhi::AttachmentLayout::Undefined;
-			entityResolve.FinalLayout = Rhi::AttachmentLayout::ColorAttachment;
-			Rhi::RenderPassAttachment gbufferResolve;
-			gbufferResolve.Format = Rhi::Format::R16G16B16A16_SFLOAT;
-			gbufferResolve.Samples = Rhi::SampleCount::Count1;
-			gbufferResolve.Load = Rhi::LoadOp::DontCare;
-			gbufferResolve.Store = Rhi::StoreOp::Store;
-			gbufferResolve.InitialLayout = Rhi::AttachmentLayout::Undefined;
-			gbufferResolve.FinalLayout = Rhi::AttachmentLayout::ColorAttachment;
-			Rhi::RenderPassAttachment albedoResolve;
-			albedoResolve.Format = Rhi::Format::R8G8B8A8_UNORM;
-			albedoResolve.Samples = Rhi::SampleCount::Count1;
-			albedoResolve.Load = Rhi::LoadOp::DontCare;
-			albedoResolve.Store = Rhi::StoreOp::Store;
-			albedoResolve.InitialLayout = Rhi::AttachmentLayout::Undefined;
-			albedoResolve.FinalLayout = Rhi::AttachmentLayout::ColorAttachment;
 			passDesc.Attachments.push_back(colorResolve);    // 5
-			passDesc.Attachments.push_back(entityResolve);   // 6
-			passDesc.Attachments.push_back(gbufferResolve);  // 7
-			passDesc.Attachments.push_back(albedoResolve);   // 8
-			subpass.ResolveAttachments = { 5, 6, 7, 8 };
+			subpass.ResolveAttachments = { 5, UINT32_MAX, UINT32_MAX, UINT32_MAX };
 		}
 		passDesc.Subpasses = { subpass };
 		passDesc.DebugName = "Material.PreviewPass";
@@ -460,8 +436,7 @@ void MaterialEditorPanel::EnsureGpuResources(){
 		framebufferDesc.Extent = { m_PreviewTargetW, m_PreviewTargetH };
 		if (multisampled)
 			framebufferDesc.Attachments = { m_PreviewColorMsaa, m_PreviewEntityMsaa, m_PreviewGBufferMsaa,
-				m_PreviewAlbedoMsaa, m_PreviewDepthMsaa, m_PreviewColor, m_PreviewEntityId, m_PreviewGBuffer,
-				m_PreviewAlbedo };
+				m_PreviewAlbedoMsaa, m_PreviewDepthMsaa, m_PreviewColor };
 		else
 			framebufferDesc.Attachments = { m_PreviewColor, m_PreviewEntityId, m_PreviewGBuffer,
 				m_PreviewAlbedo, m_PreviewDepth };
@@ -502,43 +477,51 @@ void MaterialEditorPanel::EnsureGpuResources(){
 
 
 const Ref<Mesh>& MaterialEditorPanel::PreviewMeshFor(PreviewMesh kind){
+		static Ref<Mesh> s_SharedPreviewMeshes[3];
 		const int index = std::clamp(static_cast<int>(kind), 0, 2);
-		if (!m_PreviewMeshes[index])
+		if (!s_SharedPreviewMeshes[index])
 		{
 			switch (static_cast<PreviewMesh>(index))
 			{
 				case PreviewMesh::Cube:
-					m_PreviewMeshes[index] = Mesh::CreateUnitCube(1.7f);
+					s_SharedPreviewMeshes[index] = Mesh::CreateUnitCube(1.7f);
 					break;
 				case PreviewMesh::Plane:
-					m_PreviewMeshes[index] = Mesh::CreateUnitPlane(1.8f);
+					s_SharedPreviewMeshes[index] = Mesh::CreateUnitPlane(1.8f);
 					break;
 				case PreviewMesh::Sphere:
 				default:
-					m_PreviewMeshes[index] = Mesh::CreateUnitSphere(2.0f, 48, 24);
+					s_SharedPreviewMeshes[index] = Mesh::CreateUnitSphere(2.0f, 48, 24);
 					break;
 			}
 		}
+		m_PreviewMeshes[index] = s_SharedPreviewMeshes[index];
 		return m_PreviewMeshes[index];
 	}
 
 
 void MaterialEditorPanel::BuildDerivedMeshes(){
-		const int index = std::clamp(static_cast<int>(m_PreviewMesh), 0, 2);
-		if (m_DerivedMeshFor == index && m_WireMesh && m_NormalMesh && m_CheckLightMesh && m_CheckDarkMesh)
+		if (!m_ShowUvChecker && !m_ShowWireframe && !m_ShowNormals)
 			return;
+		const int index = std::clamp(static_cast<int>(m_PreviewMesh), 0, 2);
+		if (m_DerivedMeshFor != index)
+		{
+			m_CheckLightMesh = nullptr;
+			m_CheckDarkMesh = nullptr;
+			m_WireMesh = nullptr;
+			m_NormalMesh = nullptr;
+			m_DerivedMeshFor = index;
+		}
 		const Ref<Mesh>& source = PreviewMeshFor(m_PreviewMesh);
 		if (!source)
 			return;
-		m_CheckLightMesh = nullptr;
-		m_CheckDarkMesh = nullptr;
-		m_WireMesh = nullptr;
-		m_NormalMesh = nullptr;
 		const float radius = std::max(0.2f, source->GetBounds().GetRadius());
-		BuildCheckerMeshes(*source, &m_CheckLightMesh, &m_CheckDarkMesh);
-		m_WireMesh = BuildWireMesh(*source, radius * 0.016f, radius * 0.0025f);
-		m_NormalMesh = BuildNormalMesh(*source, radius * 0.25f, radius * 0.012f, radius * 0.004f);
-		m_DerivedMeshFor = index;
+		if (m_ShowUvChecker && (!m_CheckLightMesh || !m_CheckDarkMesh))
+			BuildCheckerMeshes(*source, &m_CheckLightMesh, &m_CheckDarkMesh);
+		if (m_ShowWireframe && !m_WireMesh)
+			m_WireMesh = BuildWireMesh(*source, radius * 0.016f, radius * 0.0025f);
+		if (m_ShowNormals && !m_NormalMesh)
+			m_NormalMesh = BuildNormalMesh(*source, radius * 0.25f, radius * 0.012f, radius * 0.004f);
 	}
 
 
@@ -608,8 +591,11 @@ uint64_t MaterialEditorPanel::RenderPreview(){
 		if (!m_PreviewFramebuffer || !m_PreviewCameraSet || !mesh || !command)
 			return 0;
 
-		EnsureOverrideMaterials();
-		BuildDerivedMeshes();
+		if (m_ShowUvChecker || m_ShowWireframe || m_ShowNormals)
+		{
+			EnsureOverrideMaterials();
+			BuildDerivedMeshes();
+		}
 
 		const float distance = m_CameraDistance;
 		const glm::vec3 eye {
@@ -649,6 +635,10 @@ uint64_t MaterialEditorPanel::RenderPreview(){
 			static_cast<float>(m_PreviewTargetH) });
 		command->SetScissor({ 0, 0, m_PreviewTargetW, m_PreviewTargetH });
 		command->BindDescriptorSet(m_PreviewCameraSet, 0);
+		const bool nonBlockingPreview = m_PendingPreviewCapture.empty()
+			&& std::getenv("WLD_HEADLESS") == nullptr
+			&& std::getenv("WLD_CAPTURE_PREVIEW") == nullptr;
+		Renderer3D::SetNonBlockingTextures(nonBlockingPreview);
 		Renderer3D::BeginScene(viewProjection, command);
 		const uint32_t slotBase = Renderer3D::ReserveSlotBase(
 			static_cast<uint32_t>(Wui::HashId(m_PanelId.c_str()) ^ 0x9E37u), 5);

@@ -349,6 +349,7 @@ namespace World
 		static uint32_t SubmitShadowInstanced(const Ref<Mesh>& mesh, uint32_t submeshIndex,
 			const glm::mat4* transforms, uint32_t count);
 
+		static void SetNonBlockingTextures(bool enabled);
 		static void InvalidateMaterialCache();
 		static void EndScene();
 

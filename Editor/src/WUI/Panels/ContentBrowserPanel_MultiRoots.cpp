@@ -154,23 +154,25 @@ void ContentBrowserPanel::ApplyRootState(BrowserRootScope scope){
 		m_Model.TreeScroll = state.TreeScroll;
 		m_Model.ContentScroll = state.ContentScroll;
 		m_Model.DirTree = state.DirTree;
-		m_Model.DirTreeDirty = true;
-		m_Model.TreeStamp = {};
+		m_Model.DirTreeDirty = state.DirTree.empty();
+		m_Model.TreeStamp = state.TreeStamp;
 		m_Model.LastTreeCheck = {};
 		m_Model.ListingPath = state.ListingPath;
 		m_Model.Listing = state.Listing;
-		m_Model.ListingDirty = true;
-		m_Model.ListingStamp = {};
+		m_Model.ListingDirty = state.Listing.empty() || state.ListingPath != m_Model.Current;
+		m_Model.ListingStamp = state.ListingStamp;
 		m_Model.LastListingCheck = {};
 		m_Model.RecursiveListingPath = state.RecursiveListingPath;
 		m_Model.RecursiveListing = state.RecursiveListing;
-		m_Model.RecursiveListingDirty = true;
-		m_Model.RecursiveListingStamp = {};
+		m_Model.RecursiveListingDirty = state.RecursiveListing.empty();
+		m_Model.RecursiveListingStamp = state.RecursiveListingStamp;
 		m_Model.LastRecursiveListingCheck = {};
 		m_Model.SizeCache = state.SizeCache;
 		m_Model.SearchEdit = state.SearchEdit;
 		std::snprintf(m_Model.Search, sizeof(m_Model.Search), "%s", state.Search.c_str());
 		m_Model.SearchResults = state.SearchResults;
+		++m_Model.ListingRevision;
+		m_Model.SlicesDirty = true;
 	}
 
 
@@ -208,9 +210,11 @@ bool ContentBrowserPanel::SwitchRoot(RootScope scope){
 		m_Model.PendingDropDest.clear();
 		m_NewMenuOwner = 0;
 		m_TreeMenuPath.clear();
+		const bool hadReadyState = m_RootStatesReady[static_cast<int>(scope)];
 		ApplyRootState(scope);
-		InvalidateContents();
-		RefreshTree(true);
+		if (!hadReadyState)
+			InvalidateContents();
+		RefreshTree(false);
 		if (m_Model.Search[0])
 			UpdateSearch();
 		SaveState();
@@ -295,6 +299,8 @@ void ContentBrowserPanel::Navigate(const std::filesystem::path& path){
 		m_Model.ListingStamp = {};
 		m_Model.RecursiveListingDirty = true;
 		m_Model.RecursiveListingStamp = {};
+		++m_Model.ListingRevision;
+		m_Model.SlicesDirty = true;
 		SaveState();
 		if (m_Model.Search[0])
 			UpdateSearch();
@@ -326,6 +332,8 @@ void ContentBrowserPanel::GoBack(){
 			m_Model.ListingStamp = {};
 			m_Model.RecursiveListingDirty = true;
 			m_Model.RecursiveListingStamp = {};
+			++m_Model.ListingRevision;
+			m_Model.SlicesDirty = true;
 			SaveState();
 			if (m_Model.Search[0])
 				UpdateSearch();

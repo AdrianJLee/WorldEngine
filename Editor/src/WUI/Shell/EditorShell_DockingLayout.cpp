@@ -254,14 +254,29 @@ void EditorShell::OpenPanelAttached(const std::string& panel){
 			m_ActiveWindowTag = panel;
 			return;
 		}
-		if (m_Layout.IsFloating(panel))
+		if (FloatWindowHost* host = FindFloatHost(panel))
 		{
-			FocusIndependentWindow(panel);
+			if (!host->IsHidden())
+			{
+				FocusIndependentWindow(panel);
+				return;
+			}
+			AttachIndependentWindowToSlot(panel);
 			return;
 		}
-		if (!FindFloatHost(panel))
-			OpenIndependentPanel(panel);
-		AttachIndependentWindowToSlot(panel);
+		const Wui::WuiRect rect = FloatRectFor(panel);
+		if (!m_Layout.IsFloating(panel))
+			m_Layout.Floating.push_back({ panel, rect, true });
+		m_LastFloatRects[panel] = rect;
+		m_AttachedPanels.push_back(panel);
+		m_ActiveWindowTag = panel;
+		m_AttachSlotHighlight = false;
+		m_DragPanel.clear();
+		m_MovingFloat.clear();
+		m_TabDragPanel.clear();
+		m_LastDragPos = { 0, 0 };
+		m_AttachCooldownFrames = 45;
+		SaveLayout();
 	}
 
 
@@ -1590,25 +1605,34 @@ void EditorShell::DrawAttachBar(Wui::WuiContext& ctx){
 						+ static_cast<std::ptrdiff_t>(std::min(target, m_AttachedPanels.size())), dragged);
 				}
 			}
-			else if (FloatWindowHost* host = FindFloatHost(dragged))
+			else
 			{
-				const std::vector<std::string> hostPanels = host->Panels();
-				int mainX = 0, mainY = 0;
-				if (Application::HasInstance())
-					Application::Get().GetWindow().GetPosition(&mainX, &mainY);
-				host->SetScreenPosition(static_cast<float>(mainX) + ctx.Input().MousePos.x - 60.0f,
-					static_cast<float>(mainY) + ctx.Input().MousePos.y - 12.0f);
-				host->ActivatePanel(dragged);
-				host->SetHidden(false);
-				for (const std::string& id : hostPanels)
+				FloatWindowHost* host = FindFloatHost(dragged);
+				if (!host)
 				{
-					m_AttachedPanels.erase(std::remove(m_AttachedPanels.begin(), m_AttachedPanels.end(), id),
-						m_AttachedPanels.end());
-					if (m_ActiveWindowTag == id)
-						m_ActiveWindowTag.clear();
+					OpenIndependentPanel(dragged);
+					host = FindFloatHost(dragged);
 				}
-				ctx.RecordOp("float", "detach", dragged, "");
-				SaveLayout();
+				if (host)
+				{
+					const std::vector<std::string> hostPanels = host->Panels();
+					int mainX = 0, mainY = 0;
+					if (Application::HasInstance())
+						Application::Get().GetWindow().GetPosition(&mainX, &mainY);
+					host->SetScreenPosition(static_cast<float>(mainX) + ctx.Input().MousePos.x - 60.0f,
+						static_cast<float>(mainY) + ctx.Input().MousePos.y - 12.0f);
+					host->ActivatePanel(dragged);
+					host->SetHidden(false);
+					for (const std::string& id : hostPanels)
+					{
+						m_AttachedPanels.erase(std::remove(m_AttachedPanels.begin(), m_AttachedPanels.end(), id),
+							m_AttachedPanels.end());
+						if (m_ActiveWindowTag == id)
+							m_ActiveWindowTag.clear();
+					}
+					ctx.RecordOp("float", "detach", dragged, "");
+					SaveLayout();
+				}
 			}
 			m_AttachTagPress.clear();
 			m_AttachTagDrag.clear();
@@ -1989,20 +2013,37 @@ void EditorShell::RestoreIndependentWindows(const std::vector<PendingFloatRestor
 				EnsureTilemapPanelFromId(panel);
 			}
 			const bool attach = forceTabs || item.Attached;
-			AddFloatWindow(item.Panels.front(), item.Rect, "restore", true);
-			FloatWindowHost* host = m_FloatHosts.empty() ? nullptr : m_FloatHosts.back().get();
-			if (!host)
-				continue;
-			for (size_t i = 1; i < item.Panels.size(); ++i)
-				host->AddPanel(item.Panels[i], false);
 			if (attach)
 			{
-				AttachIndependentWindowToSlot(item.Panels.front());
+				for (const std::string& p : item.Panels)
+				{
+					m_LastFloatRects[p] = item.Rect;
+					if (!m_Layout.IsFloating(p))
+						m_Layout.Floating.push_back({ p, item.Rect, true });
+					m_AttachedPanels.erase(std::remove(m_AttachedPanels.begin(), m_AttachedPanels.end(), p),
+						m_AttachedPanels.end());
+					m_AttachedPanels.push_back(p);
+					m_ActiveWindowTag = p;
+				}
 				++asTabs;
 			}
 			else
 			{
-				host->ShowWithoutActivation();
+				AddFloatWindow(item.Panels.front(), item.Rect, "restore", true);
+				FloatWindowHost* host = m_FloatHosts.empty() ? nullptr : m_FloatHosts.back().get();
+				if (!host)
+					continue;
+				for (size_t i = 1; i < item.Panels.size(); ++i)
+					host->AddPanel(item.Panels[i], false);
+				if (attach)
+				{
+					AttachIndependentWindowToSlot(item.Panels.front());
+					++asTabs;
+				}
+				else
+				{
+					host->ShowWithoutActivation();
+				}
 			}
 			++restored;
 		}

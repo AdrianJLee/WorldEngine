@@ -1143,6 +1143,8 @@ void EditorLayer::OnUiFrame(){
 
 		ProcessPluginReloadRequests();
 
+		World::TextureLibrary::Get().PumpCompletions(6);
+
 		Wui::WuiInputState input;
 		if (wuiBackend.BeginFrame(input))
 		{

@@ -116,6 +116,11 @@ namespace World::Wui
 	void WLD_API ClearTextureResolveHook(void* owner);
 	uint64_t WLD_API ResolveTextureWithHook(std::string_view path);
 
+	using WuiTextureThumbnailResolveFn = std::function<uint64_t(std::string_view path, bool* outFailed)>;
+	void WLD_API SetTextureThumbnailResolveHook(void* owner, WuiTextureThumbnailResolveFn fn);
+	void WLD_API ClearTextureThumbnailResolveHook(void* owner);
+	uint64_t WLD_API ResolveTextureThumbnailWithHook(std::string_view path, bool* outFailed = nullptr);
+
 	using WuiLocateAssetFn = std::function<bool(std::string_view path)>;
 	void WLD_API SetLocateAssetHook(void* owner, WuiLocateAssetFn fn);
 	void WLD_API ClearLocateAssetHook(void* owner);

@@ -6,6 +6,7 @@
 #include "WUI/Common/EditorAssetCatalog.h"
 
 #include "World/Core/Application.h"
+#include "World/Asset/ScenePrefetch.h"
 #include "World/Core/KeyCodes.h"
 #include "World/Gameplay/Prefab/Prefab.h"
 #include "World/Gameplay/Prefab/PrefabTypes.h"
@@ -406,7 +407,20 @@ namespace World
 		if (!force && now < m_NextDiskScan)
 			return;
 		m_NextDiskScan = now + kDiskScanInterval;
+		const std::filesystem::path absolute = AbsoluteAssetPath(m_LogicalPath);
+		std::error_code ec;
+		const bool exists = std::filesystem::is_regular_file(absolute, ec);
+		const auto stamp = exists ? std::filesystem::last_write_time(absolute, ec)
+			: std::filesystem::file_time_type {};
+		if (!force && m_Staging && m_DiskStampValid && exists == m_DiskExists
+			&& (!exists || (!ec && stamp == m_DiskStamp)))
+		{
+			return;
+		}
 		LoadStaging(activeScene);
+		m_DiskExists = exists;
+		m_DiskStamp = stamp;
+		m_DiskStampValid = !ec || !exists;
 	}
 
 	void PrefabPanel::LoadStaging(Scene* activeScene)
@@ -446,6 +460,7 @@ namespace World
 		}
 
 		m_DocumentValid = true;
+		PrefetchSceneAssets(*context, *m_Staging);
 		RebuildRows();
 		m_Assets = CollectReferencedAssets();
 		RefreshStatusText();
@@ -1360,8 +1375,11 @@ namespace World
 		if (view.W <= 8.0f || view.H <= 8.0f)
 			return;
 
-		EnsurePreviewResources();
-		UpdatePreviewTargetSize(view);
+		if (m_Staging && !m_Rows.empty())
+		{
+			EnsurePreviewResources();
+			UpdatePreviewTargetSize(view);
+		}
 		const uint64_t textureId = RenderPreview();
 		const std::string reason = textureId != 0 ? std::string() : PreviewUnavailableReason();
 		if (textureId != 0)

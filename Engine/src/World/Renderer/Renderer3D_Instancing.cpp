@@ -215,12 +215,20 @@ uint32_t Renderer3D::SubmitSkinnedAtSlot(uint32_t slotBase, const Ref<Mesh>& mes
 void Renderer3D::EndScene(){
 		State& state = GetState();
 		state.CommandBuffer = nullptr;
+		state.NonBlockingTextures = false;
 	}
 
 
 void Renderer3D::InvalidateMaterialCache(){
-		GetState().MaterialCache.clear();
-		GetState().SurfaceCache.clear();
+		State& state = GetState();
+		state.MaterialCache.clear();
+		state.SurfaceCache.clear();
+		state.PendingMaterialUpdates.clear();
+		state.PendingMaterialSlots.clear();
+		state.PendingMaterialNonBlocking.clear();
+		state.PendingSurfaceUpdates.clear();
+		state.PendingSurfaceSlots.clear();
+		state.PendingSurfaceNonBlocking.clear();
 		TextureLibrary::Get().Clear();
 	}
 

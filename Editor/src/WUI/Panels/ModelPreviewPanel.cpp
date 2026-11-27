@@ -15,6 +15,7 @@ namespace
 #include <glm/gtc/quaternion.hpp>
 
 #include "World/Renderer/MaterialLibrary.h"
+#include "World/Renderer/Texture/TextureLibrary.h"
 #include "World/Renderer/ProjectionConventions.h"
 #include "World/Renderer/Renderer.h"
 #include "World/Renderer/Renderer3D.h"
@@ -401,7 +402,20 @@ namespace World
 
 			std::string meshError;
 			m_Mesh = Mesh::LoadWModel(previewPath, &meshError);
-			if (m_Mesh && Asset::WModelIO::ReadFile(previewPath, m_Data, &meshError))
+			bool previewMetaLoaded = false;
+			if (m_Mesh)
+			{
+				if (const Asset::WModelData* sourceData = m_Mesh->GetSkinSourceData())
+				{
+					m_Data = *sourceData;
+					previewMetaLoaded = true;
+				}
+				else
+				{
+					previewMetaLoaded = Asset::WModelIO::ReadMetadata(previewPath, m_Data, &meshError);
+				}
+			}
+			if (m_Mesh && previewMetaLoaded)
 			{
 				m_DataValid = true;
 				m_SlotMaterials.resize(m_Mesh->GetMaterialSlots().size());
@@ -409,7 +423,10 @@ namespace World
 				{
 					const std::string& slotPath = m_Mesh->GetMaterialSlots()[idx];
 					if (!slotPath.empty())
+					{
 						m_SlotMaterials[idx] = MaterialLibrary::Get().Load(slotPath);
+						PrefetchMaterialTextures(m_SlotMaterials[idx]);
+					}
 				}
 			}
 			else
@@ -484,7 +501,20 @@ namespace World
 
 				std::string meshError;
 				m_Mesh = Mesh::LoadWModel(previewPath, &meshError);
-				if (m_Mesh && Asset::WModelIO::ReadFile(previewPath, m_Data, &meshError))
+				bool previewMetaLoaded = false;
+				if (m_Mesh)
+				{
+					if (const Asset::WModelData* sourceData = m_Mesh->GetSkinSourceData())
+					{
+						m_Data = *sourceData;
+						previewMetaLoaded = true;
+					}
+					else
+					{
+						previewMetaLoaded = Asset::WModelIO::ReadMetadata(previewPath, m_Data, &meshError);
+					}
+				}
+				if (m_Mesh && previewMetaLoaded)
 				{
 					m_DataValid = true;
 					m_SlotMaterials.resize(m_Mesh->GetMaterialSlots().size());
@@ -492,7 +522,10 @@ namespace World
 					{
 						const std::string& slotPath = m_Mesh->GetMaterialSlots()[idx];
 						if (!slotPath.empty())
+						{
 							m_SlotMaterials[idx] = MaterialLibrary::Get().Load(slotPath);
+							PrefetchMaterialTextures(m_SlotMaterials[idx]);
+						}
 					}
 				}
 				else
@@ -604,7 +637,15 @@ namespace World
 
 		std::string error;
 		m_Mesh = Mesh::LoadWModel(m_LogicalPath, &error);
-		m_DataValid = Asset::WModelIO::ReadFile(m_LogicalPath, m_Data, &error);
+		if (const Asset::WModelData* sourceData = m_Mesh ? m_Mesh->GetSkinSourceData() : nullptr)
+		{
+			m_Data = *sourceData;
+			m_DataValid = true;
+		}
+		else
+		{
+			m_DataValid = Asset::WModelIO::ReadMetadata(m_LogicalPath, m_Data, &error);
+		}
 		if constexpr (HasCollisionMember<Asset::WModelData>::value)
 		{
 			if (m_DataValid && m_Data.Collision.CollisionType != 0)
@@ -642,7 +683,10 @@ namespace World
 		{
 			const std::string& slotPath = m_Mesh->GetMaterialSlots()[index];
 			if (!slotPath.empty())
+			{
 				m_SlotMaterials[index] = MaterialLibrary::Get().Load(slotPath);
+				PrefetchMaterialTextures(m_SlotMaterials[index]);
+			}
 		}
 		const MeshBounds bounds = ComputeWorldBounds();
 		m_Focus = bounds.GetCenter();
@@ -667,6 +711,45 @@ namespace World
 		WLD_CORE_INFO("[model] preview '{0}': nodes={1} meshes={2} submeshes={3} vertices={4}",
 			m_LogicalPath, m_Mesh->GetNodes().size(), m_Mesh->GetMeshes().size(),
 			m_Mesh->GetSubmeshes().size(), m_Mesh->GetVertexCount());
+	}
+
+	void ModelPreviewPanel::PrefetchMaterialTextures(const Ref<Material>& material)
+	{
+		if (!material)
+			return;
+		if (std::getenv("WLD_HEADLESS") != nullptr || std::getenv("WLD_CAPTURE_PREVIEW") != nullptr)
+			return;
+		const MaterialDesc& desc = material->GetDesc();
+		auto& lib = TextureLibrary::Get();
+		if (!desc.AlbedoTexture.empty()) lib.RequestAsync(desc.AlbedoTexture, true);
+		if (!desc.NormalTexture.empty()) lib.RequestAsync(desc.NormalTexture, false);
+		if (!desc.MetallicRoughnessTexture.empty()) lib.RequestAsync(desc.MetallicRoughnessTexture, false);
+		if (!desc.OcclusionTexture.empty()) lib.RequestAsync(desc.OcclusionTexture, false);
+		if (!desc.EmissiveTexture.empty()) lib.RequestAsync(desc.EmissiveTexture, true);
+		if (!desc.HeightTexture.empty()) lib.RequestAsync(desc.HeightTexture, false);
+		for (const MaterialParamDecl& decl : material->Params())
+		{
+			if (IsTextureParamType(decl.Type))
+			{
+				const std::string val = material->ResolvedParamValue(decl.Name);
+				if (!val.empty())
+					lib.RequestAsync(val, true);
+			}
+		}
+	}
+
+	bool ModelPreviewPanel::EnsureFullModelDataLoaded()
+	{
+		if (!m_DataValid)
+			return false;
+		if (!m_Data.Vertices.empty())
+			return true;
+		std::string err;
+		Asset::WModelData full;
+		if (!Asset::WModelIO::ReadFile(m_LogicalPath, full, &err))
+			return false;
+		m_Data = std::move(full);
+		return !m_Data.Vertices.empty();
 	}
 
 	void ModelPreviewPanel::ResolveSource()
@@ -1250,6 +1333,10 @@ namespace World
 		command->SetViewport({ 0, 0, static_cast<float>(m_PreviewWidth), static_cast<float>(m_PreviewHeight) });
 		command->SetScissor({ 0, 0, m_PreviewWidth, m_PreviewHeight });
 		command->BindDescriptorSet(m_PreviewCameraSet, 0);
+		const bool nonBlockingPreview = m_PendingPreviewCapture.empty()
+			&& std::getenv("WLD_HEADLESS") == nullptr
+			&& std::getenv("WLD_CAPTURE_PREVIEW") == nullptr;
+		Renderer3D::SetNonBlockingTextures(nonBlockingPreview);
 		Renderer3D::BeginScene(viewProjection, command);
 		Renderer3D::SetGlobalDescriptorSet(m_PreviewCameraSet);
 		Renderer3D::BindPipelineForCurrentPass();
@@ -3421,7 +3508,7 @@ namespace World
 		{
 			if (!m_AsyncGenRunning && !m_AsyncSaveRunning)
 			{
-				if (!m_DataValid || m_Data.Vertices.empty())
+				if (!EnsureFullModelDataLoaded())
 				{
 					m_LODStatusMessage = "Error: model data is not ready or contains no valid vertices";
 					m_LODStatusIsError = true;
@@ -4011,7 +4098,7 @@ namespace World
 			std::vector<glm::vec3> positions;
 			std::vector<uint32_t> indices;
 
-			if (m_DataValid)
+			if (EnsureFullModelDataLoaded())
 			{
 				const bool isSkinned = !m_Data.Skins.empty();
 				if (!m_Data.Nodes.empty() && !isSkinned)
@@ -4383,8 +4470,8 @@ namespace World
 		const float innerW = std::max(120.0f, width - pad * 2.0f);
 
 		std::string streams = "MikkTSpace";
-		if (m_DataValid && !m_Data.TexCoords1.empty()) streams += " + UV1";
-		if (m_DataValid && !m_Data.Colors.empty()) streams += " + Color";
+		if (m_DataValid && (m_Data.HasUv1 || !m_Data.TexCoords1.empty())) streams += " + UV1";
+		if (m_DataValid && (m_Data.HasColors || !m_Data.Colors.empty())) streams += " + Color";
 		if (m_Mesh->HasSkin8()) streams += " + 8-Bone";
 		const std::string extSummary = Wui::TrFormat("panel.model.preview.streams",
 			"Streams: {streams}  |  Morph Targets: {count}",

@@ -107,6 +107,7 @@ void PackSurfaceParamBytes(const Ref<Material>& material, const MaterialParamLay
 void QueueSurfaceUpdate(State& state, const Ref<Material>& material, uint32_t slot){
 			state.PendingSurfaceUpdates.emplace_back(material.get(), material);
 			state.PendingSurfaceSlots.push_back(slot);
+			state.PendingSurfaceNonBlocking.push_back(state.NonBlockingTextures ? 1u : 0u);
 		}
 
 
@@ -193,8 +194,9 @@ SurfaceDrawState PrepareSurfaceDraw(State& state, const Ref<Material>& material,
 				set = Renderer::GetDevice()->CreateDescriptorSet(state.SurfaceMaterialLayout);
 			const uint32_t needed = SurfaceNeededBindings(gpu.Layout, gpu.HasLayout);
 			const bool written = (gpu.WrittenMask[slot] & needed) == needed;
-			if (!written || gpu.DescRevision[slot] != revision)
+			if (!written || gpu.DescRevision[slot] != revision || gpu.PendingTextures[slot])
 			{
+				gpu.PendingTextures[slot] = false;
 				QueueSurfaceUpdate(state, material, slot);
 				gpu.DescRevision[slot] = revision;
 			}
@@ -239,38 +241,51 @@ void FlushSurfaceUpdates(State& state){
 				if (!set)
 					continue;
 
+				const bool nonBlocking = index < state.PendingSurfaceNonBlocking.size()
+					&& state.PendingSurfaceNonBlocking[index] != 0;
+				bool anyPending = false;
+				const auto fetchTex = [&](const std::string& p, bool srgb)
+				{
+					if (!nonBlocking)
+						return TextureLibrary::Get().Get(p, srgb);
+					bool pending = false;
+					Rhi::Handle<Rhi::Texture> tex = TextureLibrary::Get().GetOrRequestAsync(p, srgb, &pending);
+					anyPending |= pending;
+					return tex;
+				};
 				const MaterialDesc& desc = material->GetDesc();
 				std::vector<Rhi::DescriptorWrite> writes;
 				writes.reserve(2 + gpu.Layout.Textures.size());
 				Rhi::DescriptorWrite albedo;
 				albedo.Binding = 1;
 				albedo.Type = Rhi::DescriptorType::CombinedImageSampler;
-				albedo.Texture = TextureLibrary::Get().Get(desc.AlbedoTexture, /*srgb*/ true);
+				albedo.Texture = fetchTex(desc.AlbedoTexture, /*srgb*/ true);
 				albedo.Sampler = TextureSamplerFor(desc.AlbedoTexture, /*srgb*/ true, state.MaterialSampler);
 				writes.push_back(albedo);
 				Rhi::DescriptorWrite normal;
 				normal.Binding = 2;
 				normal.Type = Rhi::DescriptorType::CombinedImageSampler;
-				normal.Texture = TextureLibrary::Get().Get(desc.NormalTexture, /*srgb*/ false);
+				normal.Texture = fetchTex(desc.NormalTexture, /*srgb*/ false);
 				normal.Sampler = TextureSamplerFor(desc.NormalTexture, /*srgb*/ false, state.MaterialSampler);
 				writes.push_back(normal);
 				for (const MaterialParamTextureSlot& texture : gpu.Layout.Textures)
 				{
+					const std::string& tp = material->ResolvedParamValue(texture.Name);
 					Rhi::DescriptorWrite write;
 					write.Binding = texture.Binding;
 					write.Type = Rhi::DescriptorType::CombinedImageSampler;
-					write.Texture = TextureLibrary::Get().Get(material->ResolvedParamValue(texture.Name),
-						/*srgb*/ true);
-					write.Sampler = TextureSamplerFor(material->ResolvedParamValue(texture.Name),
-						/*srgb*/ true, state.MaterialSampler);
+					write.Texture = fetchTex(tp, /*srgb*/ true);
+					write.Sampler = TextureSamplerFor(tp, /*srgb*/ true, state.MaterialSampler);
 					writes.push_back(write);
 				}
 				set->Update(writes);
 				gpu.WrittenMask[slot] |= SurfaceNeededBindings(gpu.Layout, gpu.HasLayout);
 				gpu.DescRevision[slot] = material->GetRevision();
+				gpu.PendingTextures[slot] = anyPending;
 			}
 			state.PendingSurfaceUpdates.clear();
 			state.PendingSurfaceSlots.clear();
+			state.PendingSurfaceNonBlocking.clear();
 		}
 
 
@@ -365,12 +380,15 @@ void DrawSkinnedObject(State& state, const MeshGpu& mesh, const glm::mat4& trans
 Rhi::Handle<Rhi::DescriptorSet> MaterialSetFor(State& state, const Ref<Material>& material, uint32_t slot){
 			const MaterialDesc& desc = material->GetDesc();
 			State::MaterialGpu& gpu = state.MaterialCache[material.get()];
-			if (gpu.Revision[slot] != material->GetRevision() || !gpu.Sets[slot])
+			if (gpu.Revision[slot] != material->GetRevision() || gpu.PendingTextures[slot] || !gpu.Sets[slot])
 			{
 				if (!gpu.Sets[slot])
 					gpu.Sets[slot] = Renderer::GetDevice()->CreateDescriptorSet(state.MaterialLayout);
+				gpu.Revision[slot] = material->GetRevision();
+				gpu.PendingTextures[slot] = false;
 				state.PendingMaterialUpdates.emplace_back(material.get(), material);
 				state.PendingMaterialSlots.push_back(slot);
+				state.PendingMaterialNonBlocking.push_back(state.NonBlockingTextures ? 1u : 0u);
 			}
 			return gpu.Sets[slot];
 		}
@@ -384,13 +402,25 @@ void FlushMaterialUpdates(State& state){
 				State::MaterialGpu& gpu = state.MaterialCache[material.get()];
 				if (!gpu.Sets[slot])
 					continue;
+				const bool nonBlocking = i < state.PendingMaterialNonBlocking.size()
+					&& state.PendingMaterialNonBlocking[i] != 0;
+				bool anyPending = false;
 				const MaterialDesc& desc = material->GetDesc();
 				const auto makeTexWrite = [&](uint32_t binding, const std::string& path, bool srgb)
 				{
 					Rhi::DescriptorWrite w;
 					w.Binding = binding;
 					w.Type = Rhi::DescriptorType::CombinedImageSampler;
-					w.Texture = TextureLibrary::Get().Get(path, srgb);
+					if (nonBlocking)
+					{
+						bool pending = false;
+						w.Texture = TextureLibrary::Get().GetOrRequestAsync(path, srgb, &pending);
+						anyPending |= pending;
+					}
+					else
+					{
+						w.Texture = TextureLibrary::Get().Get(path, srgb);
+					}
 					w.Sampler = TextureSamplerFor(path, srgb, state.MaterialSampler);
 					return w;
 				};
@@ -403,9 +433,11 @@ void FlushMaterialUpdates(State& state){
 					makeTexWrite(8, desc.HeightTexture, false),
 				});
 				gpu.Revision[slot] = material->GetRevision();
+				gpu.PendingTextures[slot] = anyPending;
 			}
 			state.PendingMaterialUpdates.clear();
 			state.PendingMaterialSlots.clear();
+			state.PendingMaterialNonBlocking.clear();
 		}
 
 

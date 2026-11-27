@@ -14,6 +14,8 @@
 #include "World/Renderer/Renderer3D.h"
 #include "World/Renderer/RenderSettings.h"
 #include "World/Renderer/Texture/TextureImportSettings.h"
+#include "World/Renderer/Texture/TextureLibrary.h"
+#include "World/Asset/WModelIO.h"
 #include "World/Renderer/MaterialSurface.h"
 #include "World/Renderer/MaterialSurfaceRuntime.h"
 #include "World/WUI/WuiAccessibility.h"
