@@ -129,6 +129,7 @@ namespace World
 		void RecordKeyframeForAllNodes(float time);
 		void SaveCurrentClipToFile();
 		void ExportActiveClipToWClip(PanelHost& host);
+		void ExportModelDialog(PanelHost& host);
 		void DrawClipNotifiesAndMarkersCard(Wui::WuiContext& ctx, float x, float& y, float width, PanelHost& host, const Wui::WuiTheme& theme);
 		void DrawSkeletonRetargetCard(Wui::WuiContext& ctx, float x, float& y, float width, PanelHost& host, const Wui::WuiTheme& theme);
 		void CreateNewClipAsset(PanelHost& host);

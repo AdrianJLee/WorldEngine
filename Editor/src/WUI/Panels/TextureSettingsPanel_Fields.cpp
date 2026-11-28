@@ -46,17 +46,56 @@ float TextureSettingsPanel::DrawStatusLine(Wui::WuiContext& ctx, const Wui::WuiT
 	}
 
 
+void TextureSettingsPanel::ExportTexture(PanelHost& host){
+		if (m_AssetLogical.empty())
+			return;
+		EnsureContentRoot();
+		const std::filesystem::path assetRel(m_AssetLogical);
+		const std::string defaultName = assetRel.stem().string() + ".png";
+		const std::string picked = FileDialogs::SaveFile(
+			"PNG Image (*.png)\0*.png\0TGA Image (*.tga)\0*.tga\0JPEG Image (*.jpg;*.jpeg)\0*.jpg;*.jpeg\0BMP Image (*.bmp)\0*.bmp\0All Files (*.*)\0*.*\0",
+			defaultName, "png");
+		if (picked.empty())
+			return;
+
+		TextureExportOptions opts;
+		opts.SearchRoots = { m_ContentRoot, World::Paths::AssetRoot(), World::Paths::EngineContentRoot() };
+		TextureExportResult res;
+		std::string exportError;
+		if (!ExportTextureFile(m_AssetLogical, std::filesystem::path(picked), opts, &res, &exportError))
+		{
+			m_Status = Wui::TrFormat("panel.texture.status.export_failed",
+				"Export failed: {detail}", { { "detail", exportError } });
+			m_StatusIsError = true;
+			return;
+		}
+		m_Status = Wui::TrFormat("panel.texture.status.exported",
+			"Exported {width}×{height} -> {path}",
+			{
+				{ "width", std::to_string(res.Width) },
+				{ "height", std::to_string(res.Height) },
+				{ "path", picked }
+			});
+		m_StatusIsError = false;
+		host.Notify(m_Status);
+		if (m_Ctx)
+			m_Ctx->RecordOp("texture", "export", m_AssetLogical, picked);
+	}
+
+
 void TextureSettingsPanel::DrawActions(Wui::WuiContext& ctx, const Wui::WuiTheme& theme, PanelHost& host, const Wui::WuiRect& rect){
-		(void)host;
 		Wui::DrawPanelSurface(ctx, rect, theme);
 		const float gap = theme.PadSmall;
 		const float buttonH = rect.H - theme.Pad * 2.0f;
-		const float buttonW = std::max(70.0f, (rect.W - theme.Pad * 2.0f - gap * 2.0f) / 3.0f);
+		const float availW = std::max(220.0f, rect.W - theme.Pad * 2.0f - gap * 3.0f);
+		const float buttonW = availW / 4.0f;
 		const float buttonY = rect.Y + theme.Pad;
 		const Wui::WuiRect applyRect { rect.X + theme.Pad, buttonY, buttonW, buttonH };
 		const Wui::WuiRect reimportRect { applyRect.X + buttonW + gap, buttonY, buttonW, buttonH };
-		const Wui::WuiRect resetRect { reimportRect.X + buttonW + gap, buttonY,
-			std::max(60.0f, rect.W - theme.Pad * 2.0f - (buttonW + gap) * 2.0f), buttonH };
+		const Wui::WuiRect resetRect { reimportRect.X + buttonW + gap, buttonY, buttonW, buttonH };
+		const Wui::WuiRect exportRect { resetRect.X + buttonW + gap, buttonY,
+			std::max(56.0f, rect.W - theme.Pad * 2.0f - (buttonW + gap) * 3.0f), buttonH };
+		const bool compact = buttonW < 96.0f;
 		if (Wui::ButtonEx(ctx, Wui::HashId("texture.apply"), applyRect,
 				Wui::Tr("panel.texture.apply", "Apply"), theme, true, true,
 				Wui::Tr("panel.texture.apply.tooltip",
@@ -70,7 +109,9 @@ void TextureSettingsPanel::DrawActions(Wui::WuiContext& ctx, const Wui::WuiTheme
 					"short-circuit).")))
 			SaveAndBake(true, host);
 		if (Wui::ButtonEx(ctx, Wui::HashId("texture.reset"), resetRect,
-				Wui::Tr("panel.texture.reset", "Reset to Defaults"), theme, m_AssetFileExists, false,
+				compact ? Wui::Tr("panel.texture.reset.compact", "Reset")
+					: Wui::Tr("panel.texture.reset", "Reset to Defaults"),
+				theme, m_AssetFileExists, false,
 				m_AssetFileExists
 					? (m_Container
 						? Wui::Tr("panel.texture.reset.tooltip.container",
@@ -86,6 +127,13 @@ void TextureSettingsPanel::DrawActions(Wui::WuiContext& ctx, const Wui::WuiTheme
 			host.SetPanelModalOwner(Id());
 			ctx.RecordOp("texture", "reset-ask", m_AssetLogical,
 				m_Container ? "confirm reset container settings" : "confirm delete .wtex");
+		}
+		if (Wui::ButtonEx(ctx, Wui::HashId("texture.export"), exportRect,
+				Wui::Tr("panel.texture.export", "Export…"), theme, !m_AssetLogical.empty(), false,
+				Wui::Tr("panel.texture.export.tooltip",
+					"Export this texture asset to an external image (.png / .tga / .jpg / .bmp).")))
+		{
+			ExportTexture(host);
 		}
 	}
 

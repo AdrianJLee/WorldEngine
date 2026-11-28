@@ -9,6 +9,7 @@
 #include "World/Renderer/Renderer.h"
 #include "World/Renderer/Texture/TextureCompiler.h"
 #include "World/Renderer/Texture/TextureData.h"
+#include "World/Renderer/Texture/TextureExporter.h"
 #include "World/Utils/Paths.h"
 #include "World/Utils/PlatformUtils.h"
 #include "World/WUI/WuiAccessibility.h"

@@ -8,6 +8,8 @@ namespace World
 	public:
 		static std::string OpenFile(const char* filter);
 		static std::string SaveFile(const char* filter);
+		static std::string SaveFile(const char* filter, const std::string& defaultFilename,
+			const char* defaultExtension = nullptr);
 		static std::string SelectFolder(const char* title);
 	};
 

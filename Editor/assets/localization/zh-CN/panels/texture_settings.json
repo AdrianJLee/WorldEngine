@@ -137,5 +137,10 @@
   "panel.texture.reset.body_container": "确定将 {asset} 的导入设置恢复为默认值吗？",
   "panel.texture.reset.body2_container": "将重置用途/压缩/采样等参数为默认（usage = color, BC7），保留内嵌图像字节与 AssetId，随后重烘产物并刷新材质缓存。",
   "panel.texture.reset.confirm_container": "确认恢复默认",
-  "panel.texture.status.reset_container": "已恢复 {asset} 为默认设置并重烘产物。"
+  "panel.texture.status.reset_container": "已恢复 {asset} 为默认设置并重烘产物。",
+  "panel.texture.reset.compact": "重置",
+  "panel.texture.export": "导出…",
+  "panel.texture.export.tooltip": "将此纹理资产导出为外部图片（.png / .tga / .jpg / .bmp）。",
+  "panel.texture.status.exported": "已导出 {width}×{height} -> {path}",
+  "panel.texture.status.export_failed": "导出失败: {detail}"
 }

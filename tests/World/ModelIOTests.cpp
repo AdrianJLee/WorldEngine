@@ -8,6 +8,7 @@
 #include "World/Asset/ModelImportSettings.h"
 #include "World/Asset/ProjectManifest.h"
 #include "World/Asset/WModelIO.h"
+#include "World/Asset/ModelExporter.h"
 #include "World/Core/WorldContext.h"
 #include "World/Gameplay/Prefab/ModelInstance.h"
 #include "World/Renderer/Material.h"
@@ -1876,6 +1877,180 @@ namespace
 		Mesh::ClearWModelCache();
 	}
 
+	void ExportModelGlbAndGltfRoundTripFromRealFixtures()
+	{
+		const fs::path root = TestRoot() / "export-roundtrip-fixtures";
+		std::error_code ec;
+		fs::remove_all(root, ec);
+
+		const fs::path staticSrc = fs::path(WLD_REPO_ROOT) / "tests" / "fixtures" / "content" / "models" / "tests" / "D5Fixture.gltf";
+		CHECK(fs::exists(staticSrc));
+		Asset::GltfImportResult staticImp;
+		std::string err;
+		const fs::path staticProj = root / "static_proj";
+		CHECK(Asset::GltfImporter::ImportFile(staticSrc.string(), staticProj.string(), &staticImp, &err));
+		const fs::path staticWmodel = staticProj / staticImp.WModelPath;
+		Asset::WModelData staticOrig;
+		CHECK(Asset::WModelIO::ReadFile(staticWmodel.string(), staticOrig, &err));
+
+		const fs::path outGlb = root / "exported" / "D5Fixture.glb";
+		Asset::ModelExportResult glbRes;
+		CHECK(Asset::ExportModelFile(staticWmodel.string(), outGlb, {}, &glbRes, &err));
+		CHECK(fs::exists(outGlb));
+		CHECK(glbRes.Format == Asset::ModelExportFormat::Glb);
+		CHECK(glbRes.MaterialCount == staticOrig.MaterialSlots.size());
+		CHECK(glbRes.TextureCount > 0u);
+		const std::vector<uint8_t> glbBytes = ReadBytes(outGlb);
+		CHECK(glbBytes.size() >= 20u);
+		CHECK(glbBytes[0] == 'g' && glbBytes[1] == 'l' && glbBytes[2] == 'T' && glbBytes[3] == 'F');
+
+		Asset::GltfImportResult glbReimp;
+		const fs::path glbReimpProj = root / "reimp_glb";
+		CHECK(Asset::GltfImporter::ImportFile(outGlb.string(), glbReimpProj.string(), &glbReimp, &err));
+		Asset::WModelData glbData;
+		CHECK(Asset::WModelIO::ReadFile((glbReimpProj / glbReimp.WModelPath).string(), glbData, &err));
+		CHECK(glbData.Submeshes.size() == staticOrig.Submeshes.size());
+		CHECK(glbData.Indices.size() == staticOrig.Indices.size());
+		CHECK(glbData.Nodes.size() == staticOrig.Nodes.size());
+		CHECK(glbData.MaterialSlots.size() == staticOrig.MaterialSlots.size());
+		CHECK(!glbReimp.TexturePaths.empty());
+
+		const fs::path outGltf = root / "exported_gltf" / "D5Fixture.gltf";
+		Asset::ModelExportResult gltfRes;
+		CHECK(Asset::ExportModelFile(staticWmodel.string(), outGltf, {}, &gltfRes, &err));
+		CHECK(fs::exists(outGltf));
+		CHECK(fs::exists(root / "exported_gltf" / "D5Fixture.bin"));
+		CHECK(gltfRes.WrittenFiles.size() >= 3u);
+		Asset::GltfImportResult gltfReimp;
+		const fs::path gltfReimpProj = root / "reimp_gltf";
+		CHECK(Asset::GltfImporter::ImportFile(outGltf.string(), gltfReimpProj.string(), &gltfReimp, &err));
+		Asset::WModelData gltfData;
+		CHECK(Asset::WModelIO::ReadFile((gltfReimpProj / gltfReimp.WModelPath).string(), gltfData, &err));
+		CHECK(gltfData.Submeshes.size() == staticOrig.Submeshes.size());
+		CHECK(gltfData.Indices.size() == staticOrig.Indices.size());
+
+		const fs::path skinSrc = fs::path(WLD_REPO_ROOT) / "tests" / "fixtures" / "content" / "models" / "tests" / "D5SkinFixture.gltf";
+		CHECK(fs::exists(skinSrc));
+		Asset::GltfImportResult skinImp;
+		const fs::path skinProj = root / "skin_proj";
+		CHECK(Asset::GltfImporter::ImportFile(skinSrc.string(), skinProj.string(), &skinImp, &err));
+		const fs::path skinWmodel = skinProj / skinImp.WModelPath;
+		Asset::WModelData skinOrig;
+		CHECK(Asset::WModelIO::ReadFile(skinWmodel.string(), skinOrig, &err));
+
+		const fs::path outSkinGlb = root / "exported" / "D5SkinFixture.glb";
+		Asset::ModelExportResult skinExpRes;
+		CHECK(Asset::ExportModelFile(skinWmodel.string(), outSkinGlb, {}, &skinExpRes, &err));
+		CHECK(skinExpRes.SkinCount == skinOrig.Skins.size());
+		CHECK(skinExpRes.AnimationCount == skinOrig.Animations.size());
+
+		Asset::GltfImportResult skinReimp;
+		const fs::path skinReimpProj = root / "reimp_skin";
+		CHECK(Asset::GltfImporter::ImportFile(outSkinGlb.string(), skinReimpProj.string(), &skinReimp, &err));
+		Asset::WModelData skinData;
+		CHECK(Asset::WModelIO::ReadFile((skinReimpProj / skinReimp.WModelPath).string(), skinData, &err));
+		CHECK(skinData.Skins.size() == skinOrig.Skins.size());
+		CHECK(skinData.Skins[0].JointNodes.size() == skinOrig.Skins[0].JointNodes.size());
+		CHECK(skinData.Animations.size() == skinOrig.Animations.size());
+		CHECK(skinData.Animations[0].Channels.size() == skinOrig.Animations[0].Channels.size());
+		CHECK(skinData.Animations[0].Duration > 0.0f);
+	}
+
+	void ExportModelExtendedStreamsMorphAndObjRoundTrip()
+	{
+		const fs::path root = TestRoot() / "export-morph-obj";
+		std::error_code ec;
+		fs::remove_all(root, ec);
+
+		Asset::WModelData model = MakeSmallModel();
+		model.Meta.Valid = true;
+		model.HasUv1 = true;
+		model.HasColors = true;
+		model.TexCoords1.assign(model.Vertices.size(), glm::vec2(0.25f, 0.75f));
+		model.Colors.assign(model.Vertices.size(), glm::vec4(0.8f, 0.4f, 0.2f, 1.0f));
+		Asset::WModelIO::ComputeTangents(model);
+		Asset::WModelMorphTarget morph;
+		morph.Name = "Smile";
+		morph.PositionDeltas.assign(model.Vertices.size(), glm::vec3(0.0f, 0.15f, 0.0f));
+		morph.NormalDeltas.assign(model.Vertices.size(), glm::vec3(0.0f));
+		model.MorphTargets.push_back(std::move(morph));
+		model.DefaultMorphWeights = { 0.35f };
+		Asset::WModelNode rootNode;
+		rootNode.Name = "MorphRoot";
+		rootNode.MeshIndex = 0;
+		model.Nodes.push_back(rootNode);
+		Asset::WModelMeshRange range;
+		range.FirstSubmesh = 0;
+		range.SubmeshCount = static_cast<uint32_t>(model.Submeshes.size());
+		model.Meshes = { range };
+
+		const fs::path glbPath = root / "MorphBox.glb";
+		std::string err;
+		CHECK(Asset::ExportWModelData(model, glbPath, {}, nullptr, &err));
+		Asset::GltfImportResult glbImp;
+		CHECK(Asset::GltfImporter::ImportFile(glbPath.string(), (root / "reimp").string(), &glbImp, &err));
+		Asset::WModelData reloaded;
+		CHECK(Asset::WModelIO::ReadFile((root / "reimp" / glbImp.WModelPath).string(), reloaded, &err));
+		CHECK(reloaded.HasUv1);
+		CHECK(reloaded.HasColors);
+		CHECK(reloaded.MorphTargets.size() == 1u);
+		CHECK(reloaded.MorphTargets[0].Name == "Smile");
+		CHECK(Nearly(reloaded.DefaultMorphWeights[0], 0.35f, 1e-4f));
+
+		const fs::path staticSrc = fs::path(WLD_REPO_ROOT) / "tests" / "fixtures" / "content" / "models" / "tests" / "D5Fixture.gltf";
+		Asset::GltfImportResult staticImp;
+		const fs::path staticProj = root / "obj_src";
+		CHECK(Asset::GltfImporter::ImportFile(staticSrc.string(), staticProj.string(), &staticImp, &err));
+		const fs::path objOut = root / "exported_obj" / "D5Fixture.obj";
+		Asset::ModelExportResult objRes;
+		CHECK(Asset::ExportModelFile((staticProj / staticImp.WModelPath).string(), objOut, {}, &objRes, &err));
+		CHECK(fs::exists(objOut));
+		CHECK(fs::exists(root / "exported_obj" / "D5Fixture.mtl"));
+		CHECK(objRes.TextureCount > 0u);
+
+		CHECK(objRes.MeshCount == 2u);
+		Asset::GltfImportResult objReimp;
+		CHECK(Asset::ObjImporter::ImportFile(objOut.string(), (root / "obj_reimp").string(), {}, &objReimp, &err));
+		CHECK(objReimp.IndexCount == staticImp.IndexCount * 2u);
+		CHECK(objReimp.MaterialSlotCount == staticImp.MaterialSlotCount);
+	}
+
+	void ExportRealMannequinWModelToGlbAndObj()
+	{
+		const fs::path mannequinPath = fs::path(WLD_REPO_ROOT) / "Engine" / "content" / "models" / "characters" / "mannequin.wmodel";
+		CHECK(fs::exists(mannequinPath));
+		const fs::path root = TestRoot() / "export-real-mannequin";
+		std::error_code ec;
+		fs::remove_all(root, ec);
+
+		Asset::ModelExportOptions opts;
+		opts.SearchRoots = { fs::path(WLD_REPO_ROOT) / "Engine" / "content" };
+		Asset::ModelExportResult glbRes;
+		std::string err;
+		const fs::path outGlb = root / "mannequin.glb";
+		CHECK(Asset::ExportModelFile(mannequinPath.string(), outGlb, opts, &glbRes, &err));
+		CHECK(fs::exists(outGlb));
+		CHECK(glbRes.MaterialCount == 5u);
+		CHECK(glbRes.TextureCount > 0u);
+		CHECK(glbRes.SkinCount == 1u);
+
+		Asset::GltfImportResult glbImp;
+		const fs::path reimpProj = root / "reimp";
+		CHECK(Asset::GltfImporter::ImportFile(outGlb.string(), reimpProj.string(), &glbImp, &err));
+		CHECK(glbImp.MaterialSlotCount == 5u);
+		CHECK(!glbImp.TexturePaths.empty());
+		const Ref<Mesh> mesh = Mesh::LoadWModel((reimpProj / glbImp.WModelPath).string(), &err);
+		CHECK(mesh != nullptr);
+		CHECK(mesh->GetVertexCount() > 0u);
+
+		const fs::path outObj = root / "obj" / "mannequin.obj";
+		Asset::ModelExportResult objRes;
+		CHECK(Asset::ExportModelFile(mannequinPath.string(), outObj, opts, &objRes, &err));
+		CHECK(fs::exists(outObj));
+		CHECK(fs::exists(root / "obj" / "mannequin.mtl"));
+		CHECK(objRes.MaterialCount == 5u);
+	}
+
 }
 
 int main(int argc, char** argv)
@@ -1957,6 +2132,9 @@ int main(int argc, char** argv)
 			{ "Default mannequin.wmodel 5 material slots resolve in external project without fallback", DefaultMannequinMaterialSlotsResolveInExternalProject },
 			{ "Botanical foliage .gltf files embed & export all 3 PBR textures cleanly", BotanicalFoliageGltfImportsWithEmbeddedPbrTextures },
 			{ "ParseHeaderAndBounds + Mesh::FindCachedWModel contract on real mannequin.wmodel", ParseHeaderAndBoundsAndFindCachedWModelContract },
+			{ "ModelExporter .glb and .gltf round-trip on real static & skinned fixtures", ExportModelGlbAndGltfRoundTripFromRealFixtures },
+			{ "ModelExporter extended streams (UV1/Color/Morph) & OBJ+MTL round-trip", ExportModelExtendedStreamsMorphAndObjRoundTrip },
+			{ "ModelExporter real Engine/content mannequin.wmodel -> .glb & .obj round-trip", ExportRealMannequinWModelToGlbAndObj },
 		};
 		int failures = 0;
 		for (const auto& [name, test] : tests)

@@ -4,6 +4,8 @@
 #include "World/Renderer/Texture/TextureArtifact.h"
 #include "World/Renderer/Texture/TextureCompiler.h"
 #include "World/Renderer/Texture/TextureImportSettings.h"
+#include "World/Renderer/Texture/TextureData.h"
+#include "World/Renderer/Texture/TextureExporter.h"
 
 #include <chrono>
 #include <cstdint>
@@ -473,6 +475,121 @@ int main()
 					CHECK(ormFile.Settings.EffectiveCompression() == TextureCompression::BC7);
 					CHECK(!ormFile.Settings.EffectiveSrgb());
 				}
+			}
+		}
+
+		{
+			TempDir exportTemp;
+			TextureData sample;
+			sample.Width = 2;
+			sample.Height = 2;
+			sample.Channels = 4;
+			sample.Valid = true;
+			sample.Pixels = {
+				255, 0, 0, 255,   0, 255, 0, 200,
+				0, 0, 255, 128,   240, 200, 10, 255,
+			};
+
+			std::vector<uint8_t> embeddedPng;
+			std::string encErr;
+			CHECK(EncodeTextureDataToMemory(sample, TextureExportFormat::Png, 92, embeddedPng, &encErr));
+			CHECK(!embeddedPng.empty());
+
+			TextureAssetFile container;
+			container.Settings.Usage = TextureUsage::Color;
+			container.Payload = embeddedPng;
+			const std::filesystem::path wtexPath = exportTemp.path / "sample.wtex";
+			std::string saveErr;
+			CHECK(SaveTextureAssetFile(wtexPath, container, saveErr));
+
+			TextureExportResult pngRes;
+			std::string expErr;
+			const std::filesystem::path outPng = exportTemp.path / "out" / "sample.png";
+			CHECK(ExportTextureFile(wtexPath.string(), outPng, {}, &pngRes, &expErr));
+			CHECK(pngRes.PreservedOriginalBytes);
+			CHECK(!pngRes.FromArtifactFallback);
+			CHECK(pngRes.Width == 2 && pngRes.Height == 2);
+			{
+				std::ifstream ifs(outPng, std::ios::binary);
+				std::vector<uint8_t> diskBytes((std::istreambuf_iterator<char>(ifs)), {});
+				CHECK(diskBytes == embeddedPng);
+			}
+
+			const std::filesystem::path outTga = exportTemp.path / "out" / "sample.tga";
+			TextureExportResult tgaRes;
+			CHECK(ExportTextureFile(wtexPath.string(), outTga, {}, &tgaRes, &expErr));
+			CHECK(!tgaRes.PreservedOriginalBytes);
+			CHECK(tgaRes.Width == 2 && tgaRes.Height == 2);
+			const TextureData reloadedTga = LoadTextureData(outTga.string(), false);
+			CHECK(reloadedTga.Valid && reloadedTga.Width == 2 && reloadedTga.Height == 2);
+			CHECK(reloadedTga.Pixels == sample.Pixels);
+
+			const std::filesystem::path outBmp = exportTemp.path / "out" / "sample.bmp";
+			CHECK(ExportTextureFile(wtexPath.string(), outBmp, {}, nullptr, &expErr));
+			const TextureData reloadedBmp = LoadTextureData(outBmp.string(), false);
+			CHECK(reloadedBmp.Valid && reloadedBmp.Width == 2 && reloadedBmp.Height == 2);
+
+			const std::filesystem::path outJpg = exportTemp.path / "out" / "sample.jpg";
+			TextureExportResult jpgRes;
+			CHECK(ExportTextureFile(wtexPath.string(), outJpg, {}, &jpgRes, &expErr));
+			CHECK(jpgRes.Width == 2 && jpgRes.Height == 2);
+			const TextureData reloadedJpg = LoadTextureData(outJpg.string(), false);
+			CHECK(reloadedJpg.Valid && reloadedJpg.Width == 2 && reloadedJpg.Height == 2);
+
+			TextureData grad;
+			grad.Width = 4;
+			grad.Height = 4;
+			grad.Channels = 4;
+			grad.Valid = true;
+			grad.Pixels.assign(4u * 4u * 4u, 180u);
+			std::vector<uint8_t> gradPng;
+			CHECK(EncodeTextureDataToMemory(grad, TextureExportFormat::Png, 92, gradPng, &encErr));
+
+			TextureImportSettings bc5Settings;
+			bc5Settings.Usage = TextureUsage::Normal;
+			bc5Settings.Compression = TextureCompression::BC5;
+			std::vector<uint8_t> bc5Artifact;
+			TextureArtifactHeader bc5Header {};
+			CHECK(TextureCompiler::BakeBytes(gradPng, bc5Settings, bc5Artifact, bc5Header, expErr));
+			const std::filesystem::path bc5OnlyPath = exportTemp.path / "bc5_only.wtexc";
+			{
+				std::ofstream ofs(bc5OnlyPath, std::ios::binary | std::ios::trunc);
+				ofs.write(reinterpret_cast<const char*>(bc5Artifact.data()),
+					static_cast<std::streamsize>(bc5Artifact.size()));
+			}
+			TextureExportResult bc5Res;
+			const std::filesystem::path outBc5 = exportTemp.path / "out" / "bc5.png";
+			CHECK(ExportTextureFile(bc5OnlyPath.string(), outBc5, {}, &bc5Res, &expErr));
+			CHECK(bc5Res.FromArtifactFallback);
+			CHECK(bc5Res.Width == 4 && bc5Res.Height == 4);
+
+			TextureImportSettings bc7Settings;
+			bc7Settings.Usage = TextureUsage::Color;
+			bc7Settings.Compression = TextureCompression::BC7;
+			std::vector<uint8_t> bc7Artifact;
+			TextureArtifactHeader bc7Header {};
+			CHECK(TextureCompiler::BakeBytes(gradPng, bc7Settings, bc7Artifact, bc7Header, expErr));
+			const std::filesystem::path bc7OnlyPath = exportTemp.path / "bc7_only.wtexc";
+			{
+				std::ofstream ofs(bc7OnlyPath, std::ios::binary | std::ios::trunc);
+				ofs.write(reinterpret_cast<const char*>(bc7Artifact.data()),
+					static_cast<std::streamsize>(bc7Artifact.size()));
+			}
+			const std::filesystem::path outBc7Fail = exportTemp.path / "out" / "bc7_fail.png";
+			CHECK(!ExportTextureFile(bc7OnlyPath.string(), outBc7Fail, {}, nullptr, &expErr));
+			CHECK(!expErr.empty());
+			CHECK(!std::filesystem::exists(outBc7Fail));
+
+			const std::filesystem::path engineSample = std::filesystem::path(WLD_REPO_ROOT)
+				/ "Engine" / "content" / "models" / "characters" / "textures" / "mannequin_0.wtex";
+			if (std::filesystem::exists(engineSample))
+			{
+				const std::filesystem::path outEnginePng = exportTemp.path / "out" / "mannequin_0.png";
+				TextureExportResult engRes;
+				CHECK(ExportTextureFile(engineSample.string(), outEnginePng, {}, &engRes, &expErr));
+				CHECK(engRes.Width > 0 && engRes.Height > 0);
+				const TextureData loadedEng = LoadTextureData(outEnginePng.string(), false);
+				CHECK(loadedEng.Valid && loadedEng.Width == engRes.Width && loadedEng.Height == engRes.Height);
 			}
 		}
 

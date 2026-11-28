@@ -278,5 +278,12 @@
   "panel.content_browser.item.import_wtex_keep": "导入为 .wtex（保留源文件）",
   "panel.content_browser.item.import_wmodel_remove": "导入为 .wmodel 并移除源文件",
   "panel.content_browser.item.import_wmodel_keep": "导入为 .wmodel（保留源文件）",
-  "panel.content_browser.menu.import_texture": "导入贴图…"
+  "panel.content_browser.menu.import_texture": "导入贴图…",
+  "panel.content_browser.item.export_texture": "导出贴图…",
+  "panel.content_browser.item.export_model": "导出模型…",
+  "panel.content_browser.item.export_selected": "批量导出选中资产…",
+  "panel.content_browser.export_folder.title": "选择导出目标目录",
+  "panel.content_browser.notice.texture_exported": "已导出贴图 -> {path}",
+  "panel.content_browser.notice.model_exported": "已导出模型（{meshes} 网格 / {materials} 材质 / {textures} 贴图）-> {path}",
+  "panel.content_browser.notice.batch_exported": "已导出 {ok} 项资产至 {folder}（失败 {fail} 项）"
 }

@@ -388,5 +388,10 @@
   "panel.model.col.status.saved": "已将 {count} 个凸包保存至 {path} (默认预设: {profile})",
   "panel.model.col.status.save_failed": "保存 .wmodel 碰撞数据失败: {error}",
   "panel.model.col.status.none": "碰撞类型设为 None，已清空视口凸包缓存。",
-  "panel.model.col.status.cleared": "碰撞数据已清空。"
+  "panel.model.col.status.cleared": "碰撞数据已清空。",
+  "panel.model.export": "导出…",
+  "panel.model.export_tooltip": "将该 .wmodel 资产导出为 .glb / .gltf / .obj。",
+  "panel.model.export_tooltip.disabled": "仅在查看 .wmodel 模型资产时支持导出。",
+  "panel.model.export.done": "已导出模型（{meshes} 网格 / {materials} 材质 / {textures} 贴图）-> {path}",
+  "panel.model.export.failed": "导出失败: {error}"
 }

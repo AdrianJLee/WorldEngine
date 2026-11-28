@@ -9,6 +9,8 @@
 #include "World/Renderer/Renderer3D.h"
 #include "World/Profiling/Telemetry.h"
 #include "World/Renderer/MaterialLibrary.h"
+#include "World/Asset/ModelExporter.h"
+#include "World/Renderer/Texture/TextureExporter.h"
 #include "World/Renderer/TextureAtlas.h"
 #include "World/Renderer/SpriteAnimation.h"
 #include "World/Renderer/Tilemap.h"
@@ -1120,6 +1122,8 @@ namespace World
 		addCmd("asset.open_animgraph", "Open an animation graph in the Anim Graph editor.", CommandEffect::Write, CommandScope::EditorOnly, "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}}}");
 		addCmd("asset.open_physmat", "Open physics material in editor.", CommandEffect::Write, CommandScope::EditorOnly);
 		addCmd("asset.import_gltf", "Import glTF model into project.", CommandEffect::Write, CommandScope::EditorOnly, "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"dest\":{\"type\":\"string\"}},\"required\":[\"path\"]}");
+		addCmd("asset.export_texture", "Export a .wtex texture asset to an external image (.png/.tga/.jpg/.bmp).", CommandEffect::Write, CommandScope::EditorOnly, "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"dest\":{\"type\":\"string\"},\"format\":{\"type\":\"string\"},\"quality\":{\"type\":\"integer\"}},\"required\":[\"path\",\"dest\"]}");
+		addCmd("asset.export_model", "Export a .wmodel asset to .glb, .gltf, or .obj.", CommandEffect::Write, CommandScope::EditorOnly, "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"dest\":{\"type\":\"string\"},\"format\":{\"type\":\"string\"},\"include_materials\":{\"type\":\"boolean\"},\"include_textures\":{\"type\":\"boolean\"},\"include_animations\":{\"type\":\"boolean\"},\"include_skins\":{\"type\":\"boolean\"},\"include_morph_targets\":{\"type\":\"boolean\"}},\"required\":[\"path\",\"dest\"]}");
 		addCmd("asset.create_prefab", "Create prefab asset from entity selection.", CommandEffect::Write, CommandScope::Both);
 		addCmd("asset.open_prefab", "Open prefab asset for inspection.", CommandEffect::Write, CommandScope::EditorOnly);
 		addCmd("asset.edit_prefab", "Edit prefab entity component.", CommandEffect::Write, CommandScope::EditorOnly);
@@ -3706,6 +3710,130 @@ namespace World
 			}
 			m_Shell.OpenAnimGraph(path);
 			result = "opened animation graph " + path;
+			return true;
+		}
+		if (cmd == "asset.export_texture")
+		{
+			const std::string path = arg("path");
+			const std::string dest = arg("dest");
+			if (path.empty() || dest.empty())
+			{
+				error = "asset.export_texture requires path and dest";
+				return false;
+			}
+			std::string pathErr;
+			const std::filesystem::path resolvedDest = ResolveCapturePath(dest, &pathErr);
+			if (resolvedDest.empty())
+			{
+				error = pathErr.empty() ? "invalid export dest path" : pathErr;
+				return false;
+			}
+			std::filesystem::path resolvedSrc = resolveAssetPath(path);
+			std::error_code existsEc;
+			const std::string sourceKey = std::filesystem::exists(resolvedSrc, existsEc)
+				? resolvedSrc.string() : path;
+			TextureExportOptions opts;
+			const std::string fmtArg = arg("format");
+			if (fmtArg == "png") opts.Format = TextureExportFormat::Png;
+			else if (fmtArg == "tga") opts.Format = TextureExportFormat::Tga;
+			else if (fmtArg == "jpg" || fmtArg == "jpeg") opts.Format = TextureExportFormat::Jpg;
+			else if (fmtArg == "bmp") opts.Format = TextureExportFormat::Bmp;
+			else if (!fmtArg.empty() && fmtArg != "auto")
+			{
+				error = "unsupported texture export format: " + fmtArg;
+				return false;
+			}
+			if (args.count("quality"))
+				opts.JpegQuality = std::clamp(std::atoi(arg("quality").c_str()), 1, 100);
+			opts.SearchRoots = { World::Paths::AssetRoot(), World::Paths::EngineContentRoot() };
+			TextureExportResult exportRes;
+			std::string exportErr;
+			if (!ExportTextureFile(sourceKey, resolvedDest, opts, &exportRes, &exportErr))
+			{
+				error = exportErr.empty() ? "texture export failed" : exportErr;
+				return false;
+			}
+			std::ostringstream out;
+			out << "{\"output\":\"" << JsonEscape(exportRes.OutputPath.generic_string())
+				<< "\",\"format\":\"" << (TextureExportFormatExtension(exportRes.Format) + 1)
+				<< "\",\"width\":" << exportRes.Width
+				<< ",\"height\":" << exportRes.Height
+				<< ",\"channels\":" << exportRes.Channels
+				<< ",\"preserved_original\":" << (exportRes.PreservedOriginalBytes ? "true" : "false")
+				<< ",\"from_artifact\":" << (exportRes.FromArtifactFallback ? "true" : "false") << "}";
+			result = out.str();
+			return true;
+		}
+		if (cmd == "asset.export_model")
+		{
+			const std::string path = arg("path");
+			const std::string dest = arg("dest");
+			if (path.empty() || dest.empty())
+			{
+				error = "asset.export_model requires path and dest";
+				return false;
+			}
+			std::string pathErr;
+			const std::filesystem::path resolvedDest = ResolveCapturePath(dest, &pathErr);
+			if (resolvedDest.empty())
+			{
+				error = pathErr.empty() ? "invalid export dest path" : pathErr;
+				return false;
+			}
+			std::filesystem::path resolvedSrc = resolveAssetPath(path);
+			std::error_code existsEc;
+			const std::string sourceKey = std::filesystem::exists(resolvedSrc, existsEc)
+				? resolvedSrc.string() : path;
+			Asset::ModelExportOptions opts;
+			const std::string fmtArg = arg("format");
+			if (fmtArg == "glb") opts.Format = Asset::ModelExportFormat::Glb;
+			else if (fmtArg == "gltf") opts.Format = Asset::ModelExportFormat::Gltf;
+			else if (fmtArg == "obj") opts.Format = Asset::ModelExportFormat::Obj;
+			else if (!fmtArg.empty() && fmtArg != "auto")
+			{
+				error = "unsupported model export format: " + fmtArg;
+				return false;
+			}
+			auto parseBoolOpt = [&args](const char* key, bool fallback) -> bool
+			{
+				if (!args.count(key)) return fallback;
+				const std::string& val = args.at(key);
+				if (val == "0" || val == "false" || val == "no") return false;
+				if (val == "1" || val == "true" || val == "yes") return true;
+				return fallback;
+			};
+			opts.IncludeMaterials = parseBoolOpt("include_materials", true);
+			opts.IncludeTextures = parseBoolOpt("include_textures", true);
+			opts.IncludeAnimations = parseBoolOpt("include_animations", true);
+			opts.IncludeSkins = parseBoolOpt("include_skins", true);
+			opts.IncludeMorphTargets = parseBoolOpt("include_morph_targets", true);
+			opts.SearchRoots = { World::Paths::AssetRoot(), World::Paths::EngineContentRoot() };
+			Asset::ModelExportResult exportRes;
+			std::string exportErr;
+			if (!Asset::ExportModelFile(sourceKey, resolvedDest, opts, &exportRes, &exportErr))
+			{
+				error = exportErr.empty() ? "model export failed" : exportErr;
+				return false;
+			}
+			std::ostringstream out;
+			out << "{\"output\":\"" << JsonEscape(exportRes.OutputPath.generic_string())
+				<< "\",\"format\":\"" << (Asset::ModelExportFormatExtension(exportRes.Format) + 1)
+				<< "\",\"meshes\":" << exportRes.MeshCount
+				<< ",\"submeshes\":" << exportRes.SubmeshCount
+				<< ",\"vertices\":" << exportRes.VertexCount
+				<< ",\"triangles\":" << exportRes.TriangleCount
+				<< ",\"materials\":" << exportRes.MaterialCount
+				<< ",\"textures\":" << exportRes.TextureCount
+				<< ",\"skins\":" << exportRes.SkinCount
+				<< ",\"animations\":" << exportRes.AnimationCount
+				<< ",\"warnings\":[";
+			for (size_t idx = 0; idx < exportRes.Warnings.size(); ++idx)
+			{
+				if (idx > 0u) out << ",";
+				out << "\"" << JsonEscape(exportRes.Warnings[idx]) << "\"";
+			}
+			out << "]}";
+			result = out.str();
 			return true;
 		}
 		if (cmd == "asset.import_gltf")

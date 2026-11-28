@@ -485,6 +485,146 @@ void ContentBrowserPanel::ImportDroppedTexture(const std::filesystem::path& sour
 	}
 
 
+void ContentBrowserPanel::ExportTextureAssetDialog(const std::filesystem::path& assetPath){
+		const std::string defaultName = assetPath.stem().string() + ".png";
+		const std::string picked = FileDialogs::SaveFile(
+			"PNG Image (*.png)\0*.png\0TGA Image (*.tga)\0*.tga\0JPEG Image (*.jpg;*.jpeg)\0*.jpg;*.jpeg\0BMP Image (*.bmp)\0*.bmp\0All Files (*.*)\0*.*\0",
+			defaultName, "png");
+		if (picked.empty())
+			return;
+
+		std::string logical;
+		const std::string sourceKey = LogicalPathFor(assetPath, &logical) ? logical : assetPath.generic_string();
+		TextureExportOptions opts;
+		opts.SearchRoots = { m_Model.Root, TextureToolRoot() };
+		TextureExportResult res;
+		std::string exportError;
+		if (!ExportTextureFile(sourceKey, std::filesystem::path(picked), opts, &res, &exportError))
+		{
+			NotifyAssetFailure(exportError);
+			WLD_CORE_WARN("[texture] export '{0}' failed: {1}", sourceKey, exportError);
+			return;
+		}
+		m_Host.Notify(Wui::TrFormat("panel.content_browser.notice.texture_exported",
+			"Exported texture -> {path}", { { "path", picked } }));
+		WLD_CORE_INFO("[texture] exported '{0}' -> '{1}' ({2}x{3})",
+			sourceKey, picked, res.Width, res.Height);
+		if (m_Ctx)
+			m_Ctx->RecordOp("browser", "export-texture", assetPath.filename().generic_string(), picked);
+	}
+
+
+void ContentBrowserPanel::ExportModelAssetDialog(const std::filesystem::path& assetPath){
+		const std::string defaultName = assetPath.stem().string() + ".glb";
+		const std::string picked = FileDialogs::SaveFile(
+			"glTF Binary (*.glb)\0*.glb\0glTF 2.0 (*.gltf)\0*.gltf\0Wavefront OBJ (*.obj)\0*.obj\0All Files (*.*)\0*.*\0",
+			defaultName, "glb");
+		if (picked.empty())
+			return;
+
+		std::string logical;
+		const std::string sourceKey = LogicalPathFor(assetPath, &logical) ? logical : assetPath.generic_string();
+		Asset::ModelExportOptions opts;
+		opts.SearchRoots = { m_Model.Root, World::Paths::AssetRoot(), World::Paths::EngineContentRoot() };
+		Asset::ModelExportResult res;
+		std::string exportError;
+		if (!Asset::ExportModelFile(sourceKey, std::filesystem::path(picked), opts, &res, &exportError))
+		{
+			NotifyAssetFailure(exportError);
+			WLD_CORE_WARN("[model] export '{0}' failed: {1}", sourceKey, exportError);
+			return;
+		}
+		m_Host.Notify(Wui::TrFormat("panel.content_browser.notice.model_exported",
+			"Exported model ({meshes} mesh, {materials} mat, {textures} tex) -> {path}",
+			{
+				{ "meshes", std::to_string(res.MeshCount) },
+				{ "materials", std::to_string(res.MaterialCount) },
+				{ "textures", std::to_string(res.TextureCount) },
+				{ "path", picked }
+			}));
+		WLD_CORE_INFO("[model] exported '{0}' -> '{1}' (meshes={2}, mats={3}, tex={4})",
+			sourceKey, picked, res.MeshCount, res.MaterialCount, res.TextureCount);
+		if (m_Ctx)
+			m_Ctx->RecordOp("browser", "export-model", assetPath.filename().generic_string(), picked);
+	}
+
+
+void ContentBrowserPanel::ExportSelectedAssetsDialog(){
+		std::vector<std::filesystem::path> exportItems;
+		for (const std::filesystem::path& selectedPath : m_Model.Selected)
+		{
+			const std::string ext = LowerExtension(selectedPath);
+			if (ext == ".wtex" || ext == ".wmodel")
+				exportItems.push_back(selectedPath);
+		}
+		if (exportItems.empty())
+			return;
+
+		const std::string pickedFolder = FileDialogs::SelectFolder(
+			Wui::Tr("panel.content_browser.export_folder.title", "Select Export Output Folder").c_str());
+		if (pickedFolder.empty())
+			return;
+
+		const std::filesystem::path outRoot(pickedFolder);
+		uint32_t okCount = 0;
+		uint32_t failCount = 0;
+		std::string firstError;
+
+		for (const std::filesystem::path& itemPath : exportItems)
+		{
+			std::error_code relEc;
+			std::filesystem::path rel = std::filesystem::relative(itemPath, m_Model.Root, relEc);
+			if (relEc || rel.empty() || rel.generic_string().rfind("..", 0) == 0)
+				rel = itemPath.filename();
+
+			const std::string ext = LowerExtension(itemPath);
+			std::string logical;
+			const std::string sourceKey = LogicalPathFor(itemPath, &logical) ? logical : itemPath.generic_string();
+			std::filesystem::path destFile = outRoot / rel;
+			std::string err;
+			bool ok = false;
+			if (ext == ".wtex")
+			{
+				destFile.replace_extension(".png");
+				TextureExportOptions opts;
+				opts.SearchRoots = { m_Model.Root, TextureToolRoot() };
+				ok = ExportTextureFile(sourceKey, destFile, opts, nullptr, &err);
+			}
+			else
+			{
+				destFile.replace_extension(".glb");
+				Asset::ModelExportOptions opts;
+				opts.SearchRoots = { m_Model.Root, World::Paths::AssetRoot(), World::Paths::EngineContentRoot() };
+				ok = Asset::ExportModelFile(sourceKey, destFile, opts, nullptr, &err);
+			}
+			if (ok)
+				++okCount;
+			else
+			{
+				++failCount;
+				if (firstError.empty())
+					firstError = err;
+				WLD_CORE_WARN("[export] failed for '{0}': {1}", sourceKey, err);
+			}
+		}
+
+		if (okCount == 0u)
+		{
+			NotifyAssetFailure(firstError.empty() ? "Batch export failed" : firstError);
+			return;
+		}
+		m_Host.Notify(Wui::TrFormat("panel.content_browser.notice.batch_exported",
+			"Exported {ok} asset(s) to {folder} ({fail} failed)",
+			{
+				{ "ok", std::to_string(okCount) },
+				{ "fail", std::to_string(failCount) },
+				{ "folder", pickedFolder }
+			}));
+		if (m_Ctx)
+			m_Ctx->RecordOp("browser", "export-selected", std::to_string(okCount), pickedFolder);
+	}
+
+
 void ContentBrowserPanel::ReimportTextureAsset(const std::filesystem::path& assetPath){
 		std::string logical;
 		if (!LogicalPathFor(assetPath, &logical))
@@ -1840,6 +1980,17 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			const bool textureSourceFile = TextureCompiler::IsTextureSourceExtension(contextExtension);
 			const bool modelSourceFile = (contextExtension == ".gltf" || contextExtension == ".glb"
 				|| contextExtension == ".obj");
+			const bool modelAssetFile = contextExtension == ".wmodel";
+			size_t exportableSelectedCount = 0;
+			if (!single)
+			{
+				for (const std::filesystem::path& selectedPath : m_Model.Selected)
+				{
+					const std::string ext = LowerExtension(selectedPath);
+					if (ext == ".wtex" || ext == ".wmodel")
+						++exportableSelectedCount;
+				}
+			}
 			std::vector<BrowserItem> items;
 			if (prefabFile)
 			{
@@ -1898,6 +2049,16 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 					[this] { ReimportTextureAsset(m_Model.ContextMenuPath); } });
 				items.push_back({ Wui::Tr("panel.content_browser.item.texture_reset", "Reset to Defaults"),
 					[this] { OpenTextureSettingsFor(m_Model.ContextMenuPath, true); } });
+				if (single)
+				{
+					items.push_back({ Wui::Tr("panel.content_browser.item.export_texture", "Export Texture…"),
+						[this] { ExportTextureAssetDialog(m_Model.ContextMenuPath); }, true, std::string(), "export-texture" });
+				}
+				else if (exportableSelectedCount > 1u)
+				{
+					items.push_back({ Wui::Tr("panel.content_browser.item.export_selected", "Export Selected Assets…"),
+						[this] { ExportSelectedAssetsDialog(); }, true, std::string(), "export-selected" });
+				}
 				items.push_back({ Wui::Tr("panel.content_browser.item.rename", "Rename"),
 					[this, single] { if (single && m_Ctx) StartRename(*m_Ctx, m_Model.ContextMenuPath); } });
 				items.push_back({ Wui::Tr("panel.content_browser.item.reveal", "Show in Explorer"),
@@ -1944,6 +2105,20 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 						Wui::Tr("panel.content_browser.item.import_wtex_remove", "Import to .wtex & Remove Source"),
 						[this] { ImportSourceToWtex(m_Model.ContextMenuPath, true); },
 						true, std::string(), "import-wtex-remove" });
+				}
+				if (single && modelAssetFile)
+				{
+					items.insert(items.begin() + 1, BrowserItem {
+						Wui::Tr("panel.content_browser.item.export_model", "Export Model…"),
+						[this] { ExportModelAssetDialog(m_Model.ContextMenuPath); },
+						true, std::string(), "export-model" });
+				}
+				else if (!single && exportableSelectedCount > 1u)
+				{
+					items.insert(items.begin() + 1, BrowserItem {
+						Wui::Tr("panel.content_browser.item.export_selected", "Export Selected Assets…"),
+						[this] { ExportSelectedAssetsDialog(); },
+						true, std::string(), "export-selected" });
 				}
 				if (modelSourceFile)
 				{
@@ -2022,7 +2197,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 				}
 			}
 			Wui::WuiRect menuPanel;
-			const float menuW = (textureSourceFile || modelSourceFile) ? 248.0f : 196.0f;
+			const float menuW = (textureSourceFile || modelSourceFile) ? 248.0f : ((textureAssetFile || modelAssetFile || exportableSelectedCount > 1u) ? 216.0f : 196.0f);
 			if (Wui::BeginContextMenu(ctx, popup, m_Model.ContextMenuPos, menuW, items.size(), &menuPanel, theme))
 			{
 				for (size_t i = 0; i < items.size(); ++i)

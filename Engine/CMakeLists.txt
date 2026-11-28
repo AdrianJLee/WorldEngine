@@ -108,6 +108,7 @@ set(LUAU_BUILD_WEB OFF CACHE BOOL "" FORCE)
 add_subdirectory(${WE_THIRD_PARTY}/luau ${CMAKE_BINARY_DIR}/third_party/luau)
 set(WE_TEXTURE_CODEC_SOURCES
     ${WE_THIRD_PARTY}/stb_image/stb_image.cpp
+    ${WE_THIRD_PARTY}/stb_image/stb_image_write.cpp
     ${WE_THIRD_PARTY}/bc7enc16/bc7enc16.c
     ${WE_THIRD_PARTY}/rgbcx/rgbcx.cpp
 )

@@ -16,6 +16,8 @@
 #include "World/Asset/AssetThumbnailCache.h"
 #include "World/Asset/ModelImportSettings.h"
 #include "World/Asset/WModelIO.h"
+#include "World/Asset/ModelExporter.h"
+#include "World/Renderer/Texture/TextureExporter.h"
 #include "World/WUI/Widgets/WuiChrome.h"
 #include "World/WUI/Widgets/WuiModal.h"
 #include "World/RHI/Rhi.h"

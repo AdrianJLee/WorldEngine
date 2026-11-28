@@ -207,6 +207,9 @@ namespace World
 		void ImportSourceToWtex(const std::filesystem::path& sourcePath, bool removeSource);
 		void ImportSourceToWmodel(const std::filesystem::path& sourcePath, bool removeSource);
 		void ImportTextureDialog(const std::filesystem::path& destDir);
+		void ExportTextureAssetDialog(const std::filesystem::path& assetPath);
+		void ExportModelAssetDialog(const std::filesystem::path& assetPath);
+		void ExportSelectedAssetsDialog();
 		void ImportDroppedTexture(const std::filesystem::path& source, const Wui::WuiRect& panelRect);
 		bool ResolveTextureBadge(const std::filesystem::path& sourcePath,
 			Editor::TextureArtifactState* outArtifact, bool* hasAsset);

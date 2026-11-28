@@ -308,6 +308,7 @@ namespace World
 		void TouchPreviewRevision();
 		void MarkSettingsDirty(const char* field);
 		void SaveAndBake(bool force, PanelHost& host);
+		void ExportTexture(PanelHost& host);
 		void ResetAssetToDefaults();
 		std::string ArtifactSummary() const;
 		std::string PreviewSummary() const;

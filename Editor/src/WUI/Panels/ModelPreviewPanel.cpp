@@ -24,6 +24,8 @@ namespace
 #include "World/Renderer/AnimationSystem.h"
 #include "World/Renderer/AssetHotReload.h"
 #include "World/Asset/GltfImporter.h"
+#include "World/Asset/ModelExporter.h"
+#include "World/Utils/PlatformUtils.h"
 #include "World/Asset/ObjImporter.h"
 #include "World/Asset/WSkeletonIO.h"
 #include "World/Asset/WAnimationClipIO.h"
@@ -2057,12 +2059,13 @@ namespace World
 
 		const float btnH = 24.0f;
 		const float gap = 6.0f;
-		const bool compact = bar.W < 780.0f;
-		const float instanceW = compact ? 88.0f : 108.0f;
-		const float reimportW = compact ? 76.0f : 84.0f;
-		const float frameW = compact ? 56.0f : 68.0f;
-		const float resetW = compact ? 56.0f : 74.0f;
-		const float actionsTotalW = instanceW + reimportW + frameW + resetW + gap * 3.0f;
+		const bool compact = bar.W < 840.0f;
+		const float instanceW = compact ? 84.0f : 104.0f;
+		const float reimportW = compact ? 74.0f : 84.0f;
+		const float exportW = compact ? 60.0f : 74.0f;
+		const float frameW = compact ? 52.0f : 64.0f;
+		const float resetW = compact ? 52.0f : 68.0f;
+		const float actionsTotalW = instanceW + reimportW + exportW + frameW + resetW + gap * 4.0f;
 
 		const float pathBudget = std::max(60.0f, bar.W - (x - bar.X) - actionsTotalW - 16.0f);
 		const std::string pathText = ShortenPath(m_LogicalPath);
@@ -2100,6 +2103,17 @@ namespace World
 		Wui::Tooltip(ctx, { ax, y, reimportW, btnH }, Wui::Tr("panel.model.reimport_tooltip",
 			"Apply the current import settings and rebuild this asset from its source (.wmodel is rewritten)."));
 		ax += reimportW + gap;
+
+		const bool isModelAsset = (ext == ".wmodel");
+		if (Wui::ButtonEx(ctx, Wui::HashId("model.export"), { ax, y, exportW, btnH },
+			Wui::Tr("panel.model.export", "Export…"), theme, isModelAsset, false,
+			isModelAsset
+				? Wui::Tr("panel.model.export_tooltip", "Export this .wmodel asset to .glb / .gltf / .obj.")
+				: Wui::Tr("panel.model.export_tooltip.disabled", "Export is only available when viewing a .wmodel asset.")))
+		{
+			ExportModelDialog(host);
+		}
+		ax += exportW + gap;
 
 		// Frame (F)
 		if (Wui::Button(ctx, Wui::HashId("model.frame"), { ax, y, frameW, btnH },
@@ -6435,6 +6449,50 @@ float ModelPreviewPanel::DrawTabClips(Wui::WuiContext& ctx, const Wui::WuiRect& 
 		else
 		{
 			m_Status = "Save failed: " + saveErr;
+			m_StatusIsError = true;
+		}
+	}
+
+	void ModelPreviewPanel::ExportModelDialog(PanelHost& host)
+	{
+		const std::string ext = LowerExtension(std::filesystem::path(m_LogicalPath));
+		if (ext != ".wmodel")
+			return;
+
+		const std::string defaultName = std::filesystem::path(m_LogicalPath).stem().string() + ".glb";
+		const std::string picked = FileDialogs::SaveFile(
+			"glTF Binary (*.glb)\0*.glb\0glTF 2.0 (*.gltf)\0*.gltf\0Wavefront OBJ (*.obj)\0*.obj\0All Files (*.*)\0*.*\0",
+			defaultName, "glb");
+		if (picked.empty())
+			return;
+
+		Asset::ModelExportOptions opts;
+		opts.SearchRoots = { World::Paths::AssetRoot(), World::Paths::EngineContentRoot() };
+		Asset::ModelExportResult res;
+		std::string exportError;
+		bool ok = false;
+		if (EnsureFullModelDataLoaded())
+			ok = Asset::ExportWModelData(m_Data, std::filesystem::path(picked), opts, &res, &exportError);
+		else
+			ok = Asset::ExportModelFile(m_LogicalPath, std::filesystem::path(picked), opts, &res, &exportError);
+
+		if (ok)
+		{
+			m_Status = Wui::TrFormat("panel.model.export.done",
+				"Exported model ({meshes} mesh, {materials} mat, {textures} tex) -> {path}",
+				{
+					{ "meshes", std::to_string(res.MeshCount) },
+					{ "materials", std::to_string(res.MaterialCount) },
+					{ "textures", std::to_string(res.TextureCount) },
+					{ "path", picked }
+				});
+			m_StatusIsError = false;
+			host.Notify(m_Status);
+		}
+		else
+		{
+			m_Status = Wui::TrFormat("panel.model.export.failed",
+				"Export failed: {error}", { { "error", exportError } });
 			m_StatusIsError = true;
 		}
 	}
