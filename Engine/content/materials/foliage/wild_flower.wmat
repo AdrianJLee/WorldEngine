@@ -6,10 +6,10 @@ BaseColor: [1, 1, 1, 1]
 Metallic: 0.0
 Roughness: 1.0
 Emissive: [0, 0, 0]
-AlbedoTexture: "engine/textures/foliage/wild_flower.png"
-NormalTexture: "engine/textures/foliage/wild_flower_normal.png"
-MetallicRoughnessTexture: "engine/textures/foliage/wild_flower_orm.png"
-OcclusionTexture: "engine/textures/foliage/wild_flower_orm.png"
+AlbedoTexture: "engine/textures/foliage/wild_flower.wtex"
+NormalTexture: "engine/textures/foliage/wild_flower_normal.wtex"
+MetallicRoughnessTexture: "engine/textures/foliage/wild_flower_orm.wtex"
+OcclusionTexture: "engine/textures/foliage/wild_flower_orm.wtex"
 OcclusionStrength: 0.75
 Subsurface: 0.44
 SubsurfaceColor: [0.78, 0.84, 0.42]

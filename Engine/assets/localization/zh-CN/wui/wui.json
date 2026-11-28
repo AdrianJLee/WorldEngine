@@ -335,7 +335,7 @@
   "wui.texture-picker.badge.legacy": "旧式设置",
   "wui.texture-picker.badge.missing": "缺失",
   "wui.texture-picker.badge.missing-source": "源图缺失",
-  "wui.texture-picker.badge.source": "源图",
+  "wui.texture-picker.badge.source": "源图(请改用.wtex)",
   "wui.texture-picker.badge.stale": "需重烘",
   "wui.texture-picker.badge.unbaked": "未烘焙",
   "wui.texture-picker.badge.unreadable": "无法读取",

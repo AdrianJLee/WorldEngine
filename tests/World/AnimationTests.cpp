@@ -322,24 +322,35 @@ namespace
 
 	void MannequinAnimationArmsStayAnatomicallyForward()
 	{
-		const fs::path gltfPath = "Engine/content/models/characters/mannequin.gltf";
-		if (fs::exists(gltfPath))
+		const fs::path gltfPath = fs::path(WLD_TEST_ASSETPATH) / "models" / "characters" / "mannequin.gltf";
+		CHECK(fs::exists(gltfPath));
 		{
+			const fs::path tempOut = fs::temp_directory_path() / "we_mannequin_anim_test";
+			std::error_code ec;
+			fs::remove_all(tempOut, ec);
+			fs::create_directories(tempOut, ec);
+
 			Asset::ModelImportSettings settings = Asset::ModelImportSettings::Default();
 			settings.ImportAnimations = true;
 			settings.ImportSkins = true;
 			settings.ReuseMaterials = true;
 			Asset::GltfImportResult result;
 			std::string error;
-			CHECK(Asset::GltfImporter::ImportFileWithSettings(gltfPath.string(), "Engine/content", settings, &result, &error));
+			CHECK(Asset::GltfImporter::ImportFileWithSettings(gltfPath.string(), tempOut.string(), settings, &result, &error, "models/characters"));
 			CHECK(error.empty());
+			for (const std::string& texRel : result.TexturePaths)
+			{
+				CHECK(texRel.size() > 5 && texRel.compare(texRel.size() - 5, 5, ".wtex") == 0);
+				CHECK(fs::exists(tempOut / texRel, ec));
+			}
 
 			Asset::WModelData modelData;
-			CHECK(Asset::WModelIO::ReadFile("Engine/content/models/characters/mannequin.wmodel", modelData, &error));
-			Asset::WSkeletonData skeleton;
+			CHECK(Asset::WModelIO::ReadFile((tempOut / result.WModelPath).string(), modelData, &error));
+			Asset::WSkeletonData extractedSkel;
 			std::vector<Asset::WAnimationClipData> extractedClips;
-			CHECK(Asset::WSkeletonIO::ExtractSkeletonAndClips(modelData, skeleton, extractedClips, &error));
-			CHECK(Asset::WSkeletonIO::WriteFile("Engine/content/models/characters/mannequin.wskeleton", skeleton, &error));
+			CHECK(Asset::WSkeletonIO::ExtractSkeletonAndClips(modelData, extractedSkel, extractedClips, &error));
+			CHECK(!extractedSkel.Bones.empty());
+			fs::remove_all(tempOut, ec);
 		}
 
 		Asset::WSkeletonData skeleton;

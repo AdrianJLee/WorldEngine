@@ -40,7 +40,7 @@ namespace World
 			FoliageType grass;
 			grass.Name = Wui::Tr("panel.foliage.preset.grass", "Wild Grass");
 			grass.MeshAsset.Path = StringPool::Get().InternPath("engine/models/foliage/grass_cluster.wmodel");
-			grass.MaterialAsset.Path = StringPool::Get().InternPath("engine/textures/foliage/grass_tuft.png");
+			grass.MaterialAsset.Path = StringPool::Get().InternPath("engine/textures/foliage/grass_tuft.wtex");
 			grass.Density = 3.0f;
 			grass.ScaleMinMax = glm::vec2(0.8f, 1.3f);
 			grass.RandomYaw = 360.0f;
@@ -57,7 +57,7 @@ namespace World
 			FoliageType flower;
 			flower.Name = Wui::Tr("panel.foliage.preset.flowers", "Wildflowers");
 			flower.MeshAsset.Path = StringPool::Get().InternPath("engine/models/foliage/wild_flower.wmodel");
-			flower.MaterialAsset.Path = StringPool::Get().InternPath("engine/textures/foliage/wild_flower.png");
+			flower.MaterialAsset.Path = StringPool::Get().InternPath("engine/textures/foliage/wild_flower.wtex");
 			flower.Density = 1.0f;
 			flower.ScaleMinMax = glm::vec2(0.6f, 1.0f);
 			flower.RandomYaw = 360.0f;
@@ -74,7 +74,7 @@ namespace World
 			FoliageType shrub;
 			shrub.Name = Wui::Tr("panel.foliage.preset.shrub", "Low Shrub");
 			shrub.MeshAsset.Path = StringPool::Get().InternPath("engine/models/foliage/bush_cluster.wmodel");
-			shrub.MaterialAsset.Path = StringPool::Get().InternPath("engine/textures/foliage/bush_leaves.png");
+			shrub.MaterialAsset.Path = StringPool::Get().InternPath("engine/textures/foliage/bush_leaves.wtex");
 			shrub.Density = 0.6f;
 			shrub.ScaleMinMax = glm::vec2(0.8f, 1.8f);
 			shrub.RandomYaw = 360.0f;
@@ -91,7 +91,7 @@ namespace World
 			FoliageType rock;
 			rock.Name = Wui::Tr("panel.foliage.preset.rocks", "Scattered Rocks");
 			rock.MeshAsset.Path = StringPool::Get().InternPath("engine/models/foliage/scatter_pebble.wmodel");
-			rock.MaterialAsset.Path = StringPool::Get().InternPath("engine/textures/terrain/rock_albedo.png");
+			rock.MaterialAsset.Path = StringPool::Get().InternPath("engine/textures/terrain/rock_albedo.wtex");
 			rock.Density = 0.4f;
 			rock.ScaleMinMax = glm::vec2(0.5f, 2.0f);
 			rock.RandomYaw = 360.0f;
@@ -124,7 +124,7 @@ namespace World
 				if (!t.MeshAsset.Path.IsValid() || StringPool::Get().PathOf(t.MeshAsset.Path).empty())
 					t.MeshAsset.Path = StringPool::Get().InternPath(ti == 1 ? "engine/models/foliage/wild_flower.wmodel" : (ti == 2 ? "engine/models/foliage/bush_cluster.wmodel" : (ti == 3 ? "engine/models/foliage/scatter_pebble.wmodel" : "engine/models/foliage/grass_cluster.wmodel")));
 				if (!t.MaterialAsset.Path.IsValid() || StringPool::Get().PathOf(t.MaterialAsset.Path).empty())
-					t.MaterialAsset.Path = StringPool::Get().InternPath(ti == 1 ? "engine/textures/foliage/wild_flower.png" : (ti == 3 ? "engine/textures/terrain/rock_albedo.png" : "engine/textures/foliage/grass_tuft.png"));
+					t.MaterialAsset.Path = StringPool::Get().InternPath(ti == 1 ? "engine/textures/foliage/wild_flower.wtex" : (ti == 3 ? "engine/textures/terrain/rock_albedo.wtex" : "engine/textures/foliage/grass_tuft.wtex"));
 			}
 			m_CachedTypeIdx = -1;
 			m_StatusFeedback = "Loaded foliage asset: " + path + " (Instances: " + std::to_string(m_Foliage->GetTotalInstanceCount()) + ")";
@@ -283,7 +283,7 @@ namespace World
 						if (!t.MeshAsset.Path.IsValid())
 							t.MeshAsset.Path = StringPool::Get().InternPath("engine/models/foliage/grass_cluster.wmodel");
 						if (!t.MaterialAsset.Path.IsValid())
-							t.MaterialAsset.Path = StringPool::Get().InternPath(ti == 1 ? "engine/textures/foliage/wild_flower.png" : "engine/textures/foliage/grass_tuft.png");
+							t.MaterialAsset.Path = StringPool::Get().InternPath(ti == 1 ? "engine/textures/foliage/wild_flower.wtex" : "engine/textures/foliage/grass_tuft.wtex");
 					}
 				}
 				if (!m_ReadOnly)
@@ -537,7 +537,7 @@ namespace World
 				{
 					m_EditName = type.Name;
 					m_EditMeshPath = type.MeshAsset.Path.IsValid() ? std::string(StringPool::Get().PathOf(type.MeshAsset.Path)) : "engine/models/foliage/grass_cluster.wmodel";
-					m_EditMatPath = type.MaterialAsset.Path.IsValid() ? std::string(StringPool::Get().PathOf(type.MaterialAsset.Path)) : (i == 1 ? "engine/textures/foliage/wild_flower.png" : "engine/textures/foliage/grass_tuft.png");
+					m_EditMatPath = type.MaterialAsset.Path.IsValid() ? std::string(StringPool::Get().PathOf(type.MaterialAsset.Path)) : (i == 1 ? "engine/textures/foliage/wild_flower.wtex" : "engine/textures/foliage/grass_tuft.wtex");
 					m_CachedTypeIdx = static_cast<int>(i);
 				}
 
@@ -578,7 +578,6 @@ namespace World
 				}
 
 				const auto& modelAssets = Editor::AssetCatalog::PathsFor(EditorAssetKind::Model);
-				const auto& modelSrcs = Editor::AssetCatalog::PathsFor(EditorAssetKind::ModelSource);
 				std::vector<std::string> meshOptions;
 				meshOptions.push_back("(none)");
 				auto addUniqueMesh = [&](const std::string& opt) {
@@ -595,7 +594,6 @@ namespace World
 				addUniqueMesh("engine/models/foliage/fern_cluster.wmodel");
 				addUniqueMesh("engine/models/foliage/scatter_pebble.wmodel");
 				for (const auto& mp : modelAssets) addUniqueMesh(mp);
-				for (const auto& mp : modelSrcs) addUniqueMesh(mp);
 
 				int curMeshIdx = 0;
 				if (!m_EditMeshPath.empty())
@@ -651,7 +649,7 @@ namespace World
 					});
 				}
 
-				const auto& texAssets = Editor::AssetCatalog::PathsFor(EditorAssetKind::TextureSource);
+				const auto& texAssets = Editor::AssetCatalog::PathsFor(EditorAssetKind::TextureAsset);
 				const auto& matAssets = Editor::AssetCatalog::PathsFor(EditorAssetKind::Material);
 				std::vector<std::string> matOptions;
 				matOptions.push_back("(none)");
@@ -663,16 +661,16 @@ namespace World
 					}
 					matOptions.push_back(opt);
 				};
-				addUniqueMat("engine/textures/foliage/grass_tuft.png");
-				addUniqueMat("engine/textures/foliage/wild_flower.png");
-				addUniqueMat("engine/textures/foliage/bush_leaves.png");
-				addUniqueMat("engine/textures/foliage/fern_fronds.png");
+				addUniqueMat("engine/textures/foliage/grass_tuft.wtex");
+				addUniqueMat("engine/textures/foliage/wild_flower.wtex");
+				addUniqueMat("engine/textures/foliage/bush_leaves.wtex");
+				addUniqueMat("engine/textures/foliage/fern_fronds.wtex");
 				addUniqueMat("engine/materials/foliage/grass_tuft.wmat");
 				addUniqueMat("engine/materials/foliage/wild_flower.wmat");
 				addUniqueMat("engine/materials/foliage/bush_leaves.wmat");
 				addUniqueMat("engine/materials/foliage/fern_fronds.wmat");
-				addUniqueMat("engine/textures/terrain/grass_albedo.png");
-				addUniqueMat("engine/textures/terrain/rock_albedo.png");
+				addUniqueMat("engine/textures/terrain/grass_albedo.wtex");
+				addUniqueMat("engine/textures/terrain/rock_albedo.wtex");
 				for (const auto& tp : texAssets) addUniqueMat(tp);
 				for (const auto& mp : matAssets) addUniqueMat(mp);
 

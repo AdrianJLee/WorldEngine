@@ -114,6 +114,8 @@ namespace World
 		static MeshVertexLayout MakeSkinnedLayout();
 		static MeshBounds ComputeBounds(const MeshVertexLayout& layout, const std::vector<uint8_t>& vertexData);
 
+		static Ref<Mesh> FindCachedWModel(const std::string& path);
+		static Ref<Mesh> FindCachedWModel(PathId path);
 		static Ref<Mesh> LoadWModel(const std::string& path, std::string* error = nullptr);
 		static Ref<Mesh> LoadWModel(PathId path, std::string* error = nullptr);
 		static Ref<Mesh> BuildFromWModel(Asset::WModelData data, const std::string& debugPath,

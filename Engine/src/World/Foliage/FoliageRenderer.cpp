@@ -252,7 +252,7 @@ namespace World
 			sDesc.DebugName = "Foliage.Sampler";
 			s_State.Sampler = device->CreateSampler(sDesc);
 
-			Rhi::Handle<Rhi::Texture> tex = TextureLibrary::Get().Get("engine/textures/foliage/grass_tuft.png", /*srgb*/ true);
+			Rhi::Handle<Rhi::Texture> tex = TextureLibrary::Get().Get("engine/textures/foliage/grass_tuft.wtex", /*srgb*/ true);
 			if (tex)
 			{
 				s_State.DefaultAlbedo = tex;
@@ -885,21 +885,33 @@ namespace World
 		{
 			if (albedoLogical.size() < 5)
 				return nullptr;
-			std::string cand;
-			if (albedoLogical.size() >= 11 && albedoLogical.compare(albedoLogical.size() - 11, 11, "_albedo.png") == 0)
-				cand = albedoLogical.substr(0, albedoLogical.size() - 11) + "_normal.png";
+			std::vector<std::string> candidates;
+			const auto addPair = [&](const std::string& base)
+			{
+				candidates.push_back(base + "_normal.wtex");
+				candidates.push_back(base + "_normal.png");
+			};
+			if (albedoLogical.size() >= 12 && albedoLogical.compare(albedoLogical.size() - 12, 12, "_albedo.wtex") == 0)
+				addPair(albedoLogical.substr(0, albedoLogical.size() - 12));
+			else if (albedoLogical.size() >= 5 && albedoLogical.compare(albedoLogical.size() - 5, 5, ".wtex") == 0)
+				addPair(albedoLogical.substr(0, albedoLogical.size() - 5));
+			else if (albedoLogical.size() >= 11 && albedoLogical.compare(albedoLogical.size() - 11, 11, "_albedo.png") == 0)
+				addPair(albedoLogical.substr(0, albedoLogical.size() - 11));
 			else if (albedoLogical.compare(albedoLogical.size() - 4, 4, ".png") == 0)
-				cand = albedoLogical.substr(0, albedoLogical.size() - 4) + "_normal.png";
-			if (cand.empty())
-				return nullptr;
-			std::error_code ec;
-			bool foundOnDisk = false;
-			if (cand.rfind("engine/", 0) == 0 || cand.rfind("Engine/", 0) == 0)
-				foundOnDisk = std::filesystem::exists(Paths::EngineContentRoot() / cand.substr(7), ec);
-			if (!foundOnDisk)
-				foundOnDisk = std::filesystem::exists(Paths::AssetRoot() / cand, ec)
-					|| std::filesystem::exists(Paths::EngineContentRoot() / cand, ec);
-			return foundOnDisk ? TextureLibrary::Get().Get(cand, /*srgb*/ false) : nullptr;
+				addPair(albedoLogical.substr(0, albedoLogical.size() - 4));
+			for (const std::string& cand : candidates)
+			{
+				std::error_code ec;
+				bool foundOnDisk = false;
+				if (cand.rfind("engine/", 0) == 0 || cand.rfind("Engine/", 0) == 0)
+					foundOnDisk = std::filesystem::exists(Paths::EngineContentRoot() / cand.substr(7), ec);
+				if (!foundOnDisk)
+					foundOnDisk = std::filesystem::exists(Paths::AssetRoot() / cand, ec)
+						|| std::filesystem::exists(Paths::EngineContentRoot() / cand, ec);
+				if (foundOnDisk)
+					return TextureLibrary::Get().Get(cand, /*srgb*/ false);
+			}
+			return nullptr;
 		};
 
 		for (const auto& drawInfo : drawInfos)
@@ -940,13 +952,13 @@ namespace World
 			if (!currentTex)
 			{
 				if (drawInfo.TypeIndex == 1)
-					resolvedAlbedoPath = "engine/textures/foliage/wild_flower.png";
+					resolvedAlbedoPath = "engine/textures/foliage/wild_flower.wtex";
 				else if (drawInfo.TypeIndex == 2 || isBush)
-					resolvedAlbedoPath = "engine/textures/foliage/bush_leaves.png";
+					resolvedAlbedoPath = "engine/textures/foliage/bush_leaves.wtex";
 				else if (drawInfo.TypeIndex == 3 || isRock)
-					resolvedAlbedoPath = "engine/textures/terrain/rock_albedo.png";
+					resolvedAlbedoPath = "engine/textures/terrain/rock_albedo.wtex";
 				else
-					resolvedAlbedoPath = "engine/textures/foliage/grass_tuft.png";
+					resolvedAlbedoPath = "engine/textures/foliage/grass_tuft.wtex";
 				currentTex = TextureLibrary::Get().Get(resolvedAlbedoPath, true);
 			}
 			if (!currentNormalTex && !resolvedAlbedoPath.empty())

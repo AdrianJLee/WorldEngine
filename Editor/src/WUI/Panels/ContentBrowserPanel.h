@@ -115,6 +115,7 @@ namespace World
 		std::string Type;
 		EditorAssetKind Kind = EditorAssetKind::Unknown;
 		bool GeneratedSource = false;
+		bool UnexpectedSourceInContent = false;
 		bool PluginManifest = false;
 		bool HasTextureAsset = false;
 		Editor::TextureArtifactState TextureArtifact = Editor::TextureArtifactState::NoArtifact;
@@ -134,6 +135,8 @@ namespace World
 		void OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host) override;
 		bool OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt) override;
 		void RefreshContents();
+		void OnAsyncModelImportCompleted(const std::filesystem::path& outputRoot,
+			const std::string& logicalModel);
 		bool SwitchRoot(RootScope scope);
 		RootScope CurrentRoot() const { return m_Model.Scope; }
 		bool ProjectSourcesAvailable() const;
@@ -196,9 +199,14 @@ namespace World
 		void StartRename(Wui::WuiContext& ctx, const std::filesystem::path& path);
 		void RenderRenameField(Wui::WuiContext& ctx, const std::filesystem::path& path, const Wui::WuiRect& rect, const Wui::WuiTheme& theme);
 		void OpenInExplorer(const std::filesystem::path& path);
+		void OpenTextureSettingsLogical(const std::string& logical, bool resetConfirm);
 		void OpenTextureSettingsFor(const std::filesystem::path& path, bool resetConfirm);
+		std::filesystem::path TextureToolRoot() const;
 		void ReimportTextureAsset(const std::filesystem::path& assetPath);
 		void CreateTextureAssetFor(const std::filesystem::path& sourcePath);
+		void ImportSourceToWtex(const std::filesystem::path& sourcePath, bool removeSource);
+		void ImportSourceToWmodel(const std::filesystem::path& sourcePath, bool removeSource);
+		void ImportTextureDialog(const std::filesystem::path& destDir);
 		void ImportDroppedTexture(const std::filesystem::path& source, const Wui::WuiRect& panelRect);
 		bool ResolveTextureBadge(const std::filesystem::path& sourcePath,
 			Editor::TextureArtifactState* outArtifact, bool* hasAsset);
@@ -206,6 +214,7 @@ namespace World
 		bool LogicalPathFor(const std::filesystem::path& path, std::string* outLogical) const;
 		void RegisterTextureBadgeNode(const BrowserSlice& slice, const Wui::WuiRect& rect);
 		void RegisterGeneratedBadgeNode(const BrowserSlice& slice, const Wui::WuiRect& rect);
+		void RegisterUnexpectedSourceBadgeNode(const BrowserSlice& slice, const Wui::WuiRect& rect);
 		void OpenFolderInExplorer(const std::filesystem::path& path);
 		void Cut();
 		void Copy();

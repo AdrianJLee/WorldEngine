@@ -6,10 +6,10 @@ BaseColor: [1, 1, 1, 1]
 Metallic: 1.0
 Roughness: 1.0
 Emissive: [0, 0, 0]
-AlbedoTexture: "engine/textures/debris/debris_rock_albedo.png"
-NormalTexture: "engine/textures/debris/debris_rock_normal.png"
-MetallicRoughnessTexture: "engine/textures/debris/debris_rock_orm.png"
-OcclusionTexture: "engine/textures/debris/debris_rock_orm.png"
+AlbedoTexture: "engine/textures/debris/debris_rock_albedo.wtex"
+NormalTexture: "engine/textures/debris/debris_rock_normal.wtex"
+MetallicRoughnessTexture: "engine/textures/debris/debris_rock_orm.wtex"
+OcclusionTexture: "engine/textures/debris/debris_rock_orm.wtex"
 OcclusionStrength: 1.0
 BlendMode: Opaque
 DoubleSided: false

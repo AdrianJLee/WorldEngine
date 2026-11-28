@@ -447,5 +447,6 @@
   "material.prop.emissive_tex": "自发光贴图",
   "material.prop.emissive_tex.doc": "sRGB 自发光颜色贴图，与自发光系数相乘。默认：无。",
   "material.prop.alpha_cutoff": "透明裁切阈值",
-  "material.prop.alpha_cutoff.doc": "混合模式为「镂空裁切」时的 Alpha 丢弃阈值 [0..1]（适用于发片、树叶、格栅）。默认：0.5。"
+  "material.prop.alpha_cutoff.doc": "混合模式为「镂空裁切」时的 Alpha 丢弃阈值 [0..1]（适用于发片、树叶、格栅）。默认：0.5。",
+  "panel.material.texture.warn.source_ref": "直接引用了原始图片（.png/.jpg）—— 请先导入为 .wtex 资产并改用 .wtex 引用："
 }

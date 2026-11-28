@@ -10,6 +10,7 @@
 #include "World/Renderer/Texture/TextureCompiler.h"
 #include "World/Renderer/Texture/TextureData.h"
 #include "World/Utils/Paths.h"
+#include "World/Utils/PlatformUtils.h"
 #include "World/WUI/WuiAccessibility.h"
 #include "World/WUI/WuiLocalization.h"
 #include "World/WUI/WuiTextureRegistry.h"
@@ -104,6 +105,8 @@ PreviewZoomRange PreviewZoomFor(const Wui::WuiRect& rect, uint32_t width, uint32
 
 	namespace Editor
 	{
+std::filesystem::path ResolveTextureDiskPath(const std::filesystem::path& contentRoot, const std::string& logicalPath);
+
 std::string AssetLogicalForTexturePath(const std::string& logicalPath);
 
 bool ResolveDeclaredSource(const std::string& declaredText, std::string& outLogical, std::string& outError);

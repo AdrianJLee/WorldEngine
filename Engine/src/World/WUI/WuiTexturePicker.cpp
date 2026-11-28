@@ -36,7 +36,7 @@ namespace World::Wui
 
 		const BadgeSpec kBadgeSpecs[] = {
 			{ "asset", "wui.texture-picker.badge.asset", "Asset", BadgeTone::Accent },
-			{ "source", "wui.texture-picker.badge.source", "Source image", BadgeTone::Accent },
+			{ "source", "wui.texture-picker.badge.source", "Raw source (use .wtex)", BadgeTone::Warning },
 			{ "container", "wui.texture-picker.badge.container", "Single file", BadgeTone::Accent },
 			{ "baked", "wui.texture-picker.badge.baked", "Baked", BadgeTone::Success },
 			{ "stale", "wui.texture-picker.badge.stale", "Needs rebake", BadgeTone::Warning },

@@ -462,7 +462,7 @@ static void GenerateFoliageModelAssets()
 		rootNode.MeshIndex = 0;
 		rootNode.Scale = glm::vec3(1.0f);
 		model.Nodes.push_back(rootNode);
-		model.MaterialSlots.push_back("engine/textures/foliage/grass_tuft.png");
+		model.MaterialSlots.push_back("engine/textures/foliage/grass_tuft.wtex");
 
 		const std::string relPath = "engine/models/foliage/grass_cluster.wmodel";
 		for (const auto& root : { std::string("build/tmp/foliage-models") })
@@ -565,7 +565,7 @@ static void GenerateFoliageModelAssets()
 		rootNode.MeshIndex = 0;
 		rootNode.Scale = glm::vec3(1.0f);
 		model.Nodes.push_back(rootNode);
-		model.MaterialSlots.push_back("engine/textures/foliage/bush_leaves.png");
+		model.MaterialSlots.push_back("engine/textures/foliage/bush_leaves.wtex");
 
 		const std::string relPath = "engine/models/foliage/bush_cluster.wmodel";
 		for (const auto& root : { std::string("build/tmp/foliage-models") })
@@ -673,7 +673,7 @@ static void GenerateFoliageModelAssets()
 		rootNode.MeshIndex = 0;
 		rootNode.Scale = glm::vec3(1.0f);
 		model.Nodes.push_back(rootNode);
-		model.MaterialSlots.push_back("engine/textures/terrain/rock_albedo.png");
+		model.MaterialSlots.push_back("engine/textures/terrain/rock_albedo.wtex");
 
 		const std::string relPath = "engine/models/foliage/scatter_pebble.wmodel";
 		for (const auto& root : { std::string("build/tmp/foliage-models") })
@@ -697,7 +697,7 @@ static void GenerateSampleDefaultFoliageAsset()
 	FoliageType grass;
 	grass.Name = "Wild Grass";
 	grass.MeshAsset.Path = StringPool::Get().InternPath("engine/models/foliage/grass_cluster.wmodel");
-	grass.MaterialAsset.Path = StringPool::Get().InternPath("engine/textures/foliage/grass_tuft.png");
+	grass.MaterialAsset.Path = StringPool::Get().InternPath("engine/textures/foliage/grass_tuft.wtex");
 	grass.Density = 3.0f;
 	grass.ScaleMinMax = glm::vec2(0.8f, 1.3f);
 	grass.RandomYaw = 360.0f;
@@ -709,7 +709,7 @@ static void GenerateSampleDefaultFoliageAsset()
 	FoliageType flower;
 	flower.Name = "Wild Flowers";
 	flower.MeshAsset.Path = StringPool::Get().InternPath("engine/models/foliage/wild_flower.wmodel");
-	flower.MaterialAsset.Path = StringPool::Get().InternPath("engine/textures/foliage/wild_flower.png");
+	flower.MaterialAsset.Path = StringPool::Get().InternPath("engine/textures/foliage/wild_flower.wtex");
 	flower.Density = 1.0f;
 	flower.ScaleMinMax = glm::vec2(0.6f, 1.0f);
 	flower.RandomYaw = 360.0f;
@@ -721,7 +721,7 @@ static void GenerateSampleDefaultFoliageAsset()
 	FoliageType shrub;
 	shrub.Name = "Forest Shrub";
 	shrub.MeshAsset.Path = StringPool::Get().InternPath("engine/models/foliage/bush_cluster.wmodel");
-	shrub.MaterialAsset.Path = StringPool::Get().InternPath("engine/textures/foliage/bush_leaves.png");
+	shrub.MaterialAsset.Path = StringPool::Get().InternPath("engine/textures/foliage/bush_leaves.wtex");
 	shrub.Density = 0.6f;
 	shrub.ScaleMinMax = glm::vec2(0.8f, 1.8f);
 	shrub.RandomYaw = 360.0f;
@@ -733,7 +733,7 @@ static void GenerateSampleDefaultFoliageAsset()
 	FoliageType rock;
 	rock.Name = "Scatter Rocks";
 	rock.MeshAsset.Path = StringPool::Get().InternPath("engine/models/foliage/scatter_pebble.wmodel");
-	rock.MaterialAsset.Path = StringPool::Get().InternPath("engine/textures/terrain/rock_albedo.png");
+	rock.MaterialAsset.Path = StringPool::Get().InternPath("engine/textures/terrain/rock_albedo.wtex");
 	rock.Density = 0.4f;
 	rock.ScaleMinMax = glm::vec2(0.5f, 2.0f);
 	rock.RandomYaw = 360.0f;

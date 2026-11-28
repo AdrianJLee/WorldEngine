@@ -94,7 +94,7 @@ namespace World
 					const std::string sibling =
 						(asset.parent_path() / (asset.stem().string() + extension)).generic_string();
 					std::error_code siblingError;
-					if (std::filesystem::is_regular_file(contentRoot / sibling, siblingError))
+					if (std::filesystem::is_regular_file(ResolveTextureDiskPath(contentRoot, sibling), siblingError))
 						TextureLibrary::Get().Invalidate(sibling);
 				}
 			}
@@ -113,7 +113,7 @@ namespace World
 				outError = "no source image";
 				return false;
 			}
-			const std::filesystem::path sourceFile = contentRoot / sourceLogical;
+			const std::filesystem::path sourceFile = ResolveTextureDiskPath(contentRoot, sourceLogical);
 			std::vector<uint8_t> artifactBytes;
 			TextureArtifactHeader header;
 			std::string bakeError;

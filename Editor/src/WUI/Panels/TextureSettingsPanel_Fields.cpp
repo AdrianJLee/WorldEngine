@@ -72,16 +72,20 @@ void TextureSettingsPanel::DrawActions(Wui::WuiContext& ctx, const Wui::WuiTheme
 		if (Wui::ButtonEx(ctx, Wui::HashId("texture.reset"), resetRect,
 				Wui::Tr("panel.texture.reset", "Reset to Defaults"), theme, m_AssetFileExists, false,
 				m_AssetFileExists
-					? Wui::Tr("panel.texture.reset.tooltip",
-						"Delete this .wtex asset: the source image goes back to the engine defaults "
-						"(usage = color). The artifact is re-baked with those defaults.")
+					? (m_Container
+						? Wui::Tr("panel.texture.reset.tooltip.container",
+							"Reset import settings to engine defaults (usage = color, BC7) while keeping the embedded image bytes and AssetId, then re-bake.")
+						: Wui::Tr("panel.texture.reset.tooltip",
+							"Delete this .wtex asset: the source image goes back to the engine defaults "
+							"(usage = color). The artifact is re-baked with those defaults."))
 					: Wui::Tr("panel.texture.reset.tooltip.none",
 						"Nothing to reset: this asset has no .wtex file (defaults are already in effect).")))
 		{
 			m_ResetConfirmOpen = true;
 			ctx.SetModal(Wui::HashId("texture.reset.modal"));
 			host.SetPanelModalOwner(Id());
-			ctx.RecordOp("texture", "reset-ask", m_AssetLogical, "confirm delete .wtex");
+			ctx.RecordOp("texture", "reset-ask", m_AssetLogical,
+				m_Container ? "confirm reset container settings" : "confirm delete .wtex");
 		}
 	}
 
@@ -115,7 +119,9 @@ void TextureSettingsPanel::SaveAndBake(bool force, PanelHost& host){
 		const bool sourceEdited = trimmedSource != m_LoadedSourceText;
 		if (!trimmedSource.empty() && (payload.empty() || sourceEdited))
 		{
-			const std::filesystem::path imported = m_ContentRoot / std::filesystem::path(trimmedSource);
+			const std::filesystem::path declaredSource(trimmedSource);
+			const std::filesystem::path imported = declaredSource.is_absolute()
+				? declaredSource : Editor::ResolveTextureDiskPath(m_ContentRoot, trimmedSource);
 			std::vector<uint8_t> bytes;
 			std::string readError;
 			if (!ReadFileBytes(imported, bytes, readError) || bytes.empty())
@@ -158,9 +164,12 @@ void TextureSettingsPanel::SaveAndBake(bool force, PanelHost& host){
 		}
 		host.RefreshAssetCatalog(m_AssetLogical);
 		m_Payload = std::move(payload);
+		m_Settings.Identity = container.Settings.Identity;
+		m_Settings.Source.clear();
+		m_SourceBuffer.clear();
 		m_Container = true;
 		m_LegacyAsset = false;
-		m_LoadedSourceText = trimmedSource;
+		m_LoadedSourceText.clear();
 		m_SourceLogical = m_AssetLogical;
 		m_AssetFileExists = true;
 		m_Dirty = false;
@@ -215,6 +224,62 @@ void TextureSettingsPanel::ResetAssetToDefaults(){
 			return;
 		EnsureContentRoot();
 		const std::filesystem::path assetFile = AssetAbsolutePath();
+		if (m_Container && !m_Payload.empty())
+		{
+			const AssetId preservedIdentity = m_Settings.Identity;
+			m_Settings = TextureImportSettings {};
+			m_Settings.Identity = preservedIdentity;
+			m_SourceBuffer.clear();
+			m_LoadedSourceText.clear();
+			m_SourceError.clear();
+
+			TextureAssetFile container;
+			container.Settings = m_Settings;
+			container.Payload = m_Payload;
+			std::string saveError;
+			if (!SaveTextureAssetFile(assetFile, container, saveError))
+			{
+				m_Status = Wui::TrFormat("panel.texture.status.save_failed", "Cannot save the asset: {detail}",
+					{ { "detail", saveError } });
+				m_StatusIsError = true;
+				return;
+			}
+			m_Settings.Identity = container.Settings.Identity;
+			m_AssetFileExists = true;
+			std::error_code stampError;
+			const auto stamp = std::filesystem::last_write_time(assetFile, stampError);
+			m_AssetStampValid = !stampError;
+			if (!stampError)
+				m_AssetStamp = stamp;
+			m_Dirty = false;
+			m_DiskChanged = false;
+			m_SourceLogical = m_AssetLogical;
+			TouchPreviewRevision();
+			std::string bakeError;
+			if (!Editor::BakeTextureArtifactNow(m_ContentRoot, m_AssetLogical, m_Settings, bakeError))
+			{
+				m_Status = Wui::TrFormat("panel.texture.status.bake_failed", "Bake failed: {detail}",
+					{ { "detail", bakeError } });
+				m_StatusIsError = true;
+				RefreshArtifactState(true);
+				return;
+			}
+			m_Status = Wui::TrFormat("panel.texture.status.reset_container",
+				"Reset {asset} to default settings and re-baked.",
+				{ { "asset", m_AssetLogical } });
+			m_StatusIsError = false;
+			RefreshArtifactState(true);
+			if (UploadArtifactFromDisk())
+			{
+				m_BakedRevision = m_PreviewRevision;
+				m_PreviewState = PreviewState::Baked;
+				m_PreviewDetail.clear();
+			}
+			if (m_Ctx)
+				m_Ctx->RecordOp("texture", "reset", m_AssetLogical, "reset container settings + rebaked defaults");
+			return;
+		}
+
 		std::error_code removeError;
 		const bool removed = std::filesystem::remove(assetFile, removeError);
 		m_Settings = TextureImportSettings {};
@@ -294,19 +359,27 @@ void TextureSettingsPanel::DrawResetConfirmModal(Wui::WuiContext& ctx, const Wui
 		const float width = frame.W - 32.0f;
 		Wui::Label(ctx, { x, frame.Y + 52.0f },
 			EllipsizeToWidth(ctx,
-				Wui::TrFormat("panel.texture.reset.body", "Delete {asset}?",
-					{ { "asset", m_AssetLogical } }),
+				m_Container
+					? Wui::TrFormat("panel.texture.reset.body_container", "Reset {asset} settings to defaults?",
+						{ { "asset", m_AssetLogical } })
+					: Wui::TrFormat("panel.texture.reset.body", "Delete {asset}?",
+						{ { "asset", m_AssetLogical } }),
 				width, 14.0f),
 			theme.Text, 14.0f);
 		Wui::Label(ctx, { x, frame.Y + 78.0f },
 			EllipsizeToWidth(ctx,
-				Wui::Tr("panel.texture.reset.body2",
-					"The source image keeps working with the engine defaults (usage = color, BC7); the "
-					"artifact is re-baked and the material texture cache is flushed."),
+				m_Container
+					? Wui::Tr("panel.texture.reset.body2_container",
+						"Resets usage/compression/sampling settings to engine defaults (usage = color, BC7) while keeping the embedded image bytes and AssetId, then re-bakes.")
+					: Wui::Tr("panel.texture.reset.body2",
+						"The source image keeps working with the engine defaults (usage = color, BC7); the "
+						"artifact is re-baked and the material texture cache is flushed."),
 				width, 12.0f),
 			theme.TextMuted, 12.0f);
 		const Wui::ModalResult result = Wui::ModalFooter(ctx, frame,
-			Wui::Tr("panel.texture.reset.confirm", "Delete .wtex"),
+			m_Container
+				? Wui::Tr("panel.texture.reset.confirm_container", "Reset Settings")
+				: Wui::Tr("panel.texture.reset.confirm", "Delete .wtex"),
 			Wui::Tr("panel.texture.reset.cancel", "Cancel"),
 			Wui::HashId("texture.reset.ok"), Wui::HashId("texture.reset.cancel"), true, theme);
 		const bool confirmed = result == Wui::ModalResult::Confirm;

@@ -1219,6 +1219,20 @@ void ContentBrowserPanel::RefreshContents(){
 			UpdateSearch();
 	}
 
+
+void ContentBrowserPanel::OnAsyncModelImportCompleted(const std::filesystem::path& outputRoot,
+		const std::string& logicalModel){
+		RefreshContents();
+		if (logicalModel.empty())
+			return;
+		std::string relative = logicalModel;
+		if (relative.rfind("engine/", 0) == 0 || relative.rfind("Engine/", 0) == 0)
+			relative = relative.substr(7);
+		const std::filesystem::path targetAbs = (outputRoot / std::filesystem::path(relative)).lexically_normal();
+		if (m_Model.Current.lexically_normal() == targetAbs.parent_path())
+			SelectCreated(targetAbs, "import-model");
+	}
+
 }
 
 

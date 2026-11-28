@@ -6,7 +6,7 @@ BaseColor: [1, 1, 1, 1]
 Metallic: 0.0
 Roughness: 0.9
 Emissive: [0, 0, 0]
-AlbedoTexture: "textures/decals/dirt_mark.png"
+AlbedoTexture: "textures/decals/dirt_mark.wtex"
 NormalTexture: ""
 BlendMode: Transparent
 DoubleSided: true

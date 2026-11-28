@@ -218,6 +218,8 @@ namespace World::Asset
 		WLD_API bool ReadFile(const std::string& path, WModelData& out, std::string* error);
 		WLD_API bool ReadMetadata(const std::string& path, WModelData& out, std::string* error);
 		WLD_API bool ReadMeta(const std::string& path, WModelData::MetaData& out, std::string* error);
+		WLD_API bool ParseHeaderAndBounds(const uint8_t* bytes, size_t size, WModelBounds& outBounds,
+			WModelData::MetaData* outMeta = nullptr, std::string* error = nullptr);
 		WLD_API bool ReadHeaderAndBounds(const std::string& path, WModelBounds& outBounds,
 			WModelData::MetaData* outMeta = nullptr, std::string* error = nullptr);
 	}

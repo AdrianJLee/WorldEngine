@@ -25,7 +25,7 @@ RuleGraph:
       Entries:
         - Name: Wild Grass
           MeshAsset: "engine/models/foliage/grass_cluster.wmodel"
-          MaterialAsset: "engine/textures/foliage/grass_tuft.png"
+          MaterialAsset: "engine/textures/foliage/grass_tuft.wtex"
           SelectionWeight: 3.0
           ScaleMin: 0.8
           ScaleMax: 1.3
@@ -35,7 +35,7 @@ RuleGraph:
           EnablePhysicalInteraction: true
         - Name: Wild Flowers
           MeshAsset: "engine/models/foliage/grass_cluster.wmodel"
-          MaterialAsset: "engine/textures/foliage/wild_flower.png"
+          MaterialAsset: "engine/textures/foliage/wild_flower.wtex"
           SelectionWeight: 1.0
           ScaleMin: 0.6
           ScaleMax: 1.0
@@ -62,7 +62,7 @@ RuleGraph:
       Entries:
         - Name: Forest Shrub
           MeshAsset: "engine/models/foliage/bush_cluster.wmodel"
-          MaterialAsset: "engine/textures/foliage/bush_leaves.png"
+          MaterialAsset: "engine/textures/foliage/bush_leaves.wtex"
           SelectionWeight: 1.0
           ScaleMin: 0.8
           ScaleMax: 1.7
@@ -89,7 +89,7 @@ RuleGraph:
       Entries:
         - Name: Scatter Rocks
           MeshAsset: "engine/models/foliage/scatter_pebble.wmodel"
-          MaterialAsset: "engine/textures/terrain/rock_albedo.png"
+          MaterialAsset: "engine/textures/terrain/rock_albedo.wtex"
           SelectionWeight: 1.0
           ScaleMin: 0.5
           ScaleMax: 1.8

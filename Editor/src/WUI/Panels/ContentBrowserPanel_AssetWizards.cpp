@@ -577,7 +577,7 @@ std::string ContentBrowserPanel::ShaderTemplateSource(int templateIndex){
 		header += "// Syntax: //! param <type> <name> = <default> [min,max] unit(\"x\") group(\"G\") label(\"L\")\n";
 		header += "// Types (case sensitive): Float Vec2 Vec3 Vec4 Color Int Bool Texture2D.\n";
 		header += "// [min,max] only applies to Float / Int; values use the material value dialect\n";
-		header += "// (0.25 / 1, 0.5 / true / textures/icon.png).\n";
+		header += "// (0.25 / 1, 0.5 / true / textures/icon.wtex).\n";
 		header += "\n";
 		header += "//! param Float     roughness   = 0.35 [0.02,1] group(\"Surface\") label(\"Roughness\")\n";
 		header += "//! param Color     baseColor   = 0.85, 0.72, 0.55, 1 group(\"Surface\") label(\"Base Colour\")\n";

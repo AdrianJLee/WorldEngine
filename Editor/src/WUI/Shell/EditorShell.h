@@ -222,6 +222,15 @@ namespace World
 			std::string* outLogicalModel = nullptr) override;
 		bool ImportModelFileTo(const std::string& sourcePath, const std::string& destinationLogicalDir,
 			std::string* message = nullptr, std::string* outLogicalModel = nullptr) override;
+		bool RequestImportModelFileToAsync(const std::string& sourcePath,
+			const std::string& destinationLogicalDir,
+			const std::filesystem::path& outputRoot = std::filesystem::path(),
+			bool engineContent = false,
+			std::string* message = nullptr,
+			bool removeSourceOnSuccess = false) override;
+		void OnAsyncModelImportCompleted(bool success, const std::string& message,
+			const std::filesystem::path& outputRoot, const std::string& logicalModel,
+			bool engineContent);
 		void OpenModelPreview(const std::string& logicalPath) override;
 		void OpenPrefabEditor(const std::string& logicalPath) override;
 		void OpenPrefabWindow(const std::string& logicalPath) override;

@@ -9,6 +9,7 @@
 #include "World/Core/AssetId.h"
 #include "World/Core/Log.h"
 #include "World/Renderer/Material.h"
+#include "World/Renderer/Texture/TextureImportSettings.h"
 
 #include <cgltf.h>
 
@@ -185,13 +186,20 @@ namespace World::Asset
 				if (out.Extension.empty())
 					out.Extension = ExtensionFromMime(image.mime_type);
 				const std::filesystem::path resolved = sourceDirectory / std::filesystem::path(uri);
-				std::ifstream file(resolved, std::ios::binary);
+				std::ifstream file(resolved, std::ios::binary | std::ios::ate);
 				if (!file)
 				{
 					why = "cannot open image '" + resolved.string() + "'";
 					return false;
 				}
-				out.Bytes.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+				const std::streamoff size = file.tellg();
+				if (size > 0)
+				{
+					file.seekg(0);
+					out.Bytes.resize(static_cast<size_t>(size));
+					if (!file.read(reinterpret_cast<char*>(out.Bytes.data()), size))
+						out.Bytes.clear();
+				}
 			}
 			else
 			{
@@ -386,8 +394,9 @@ namespace World::Asset
 					std::ifstream file(entry.path(), std::ios::binary);
 					if (!file)
 						continue;
-					const std::vector<uint8_t> candidate { std::istreambuf_iterator<char>(file),
-						std::istreambuf_iterator<char>() };
+					std::vector<uint8_t> candidate(static_cast<size_t>(size));
+					if (!candidate.empty() && !file.read(reinterpret_cast<char*>(candidate.data()), static_cast<std::streamsize>(size)))
+						continue;
 					if (candidate.size() != data.size()
 						|| Fnv1a64(candidate.data(), candidate.size()) != hash)
 						continue;
@@ -402,12 +411,66 @@ namespace World::Asset
 			return {};
 		}
 
+		std::string FindReusableTextureAsset(const std::filesystem::path& contentRoot,
+			const std::vector<std::string>& logicalDirectories, const TextureImportSettings& expected,
+			const std::vector<uint8_t>& imagePayloadBytes)
+		{
+			if (contentRoot.empty() || imagePayloadBytes.empty())
+				return {};
+			const TextureCompression expectedComp = expected.EffectiveCompression();
+			const bool expectedSrgb = expected.EffectiveSrgb();
+			for (const std::string& directory : logicalDirectories)
+			{
+				if (directory.empty())
+					continue;
+				std::error_code ec;
+				const std::filesystem::path dir = contentRoot / std::filesystem::path(directory);
+				std::filesystem::directory_iterator it(dir, std::filesystem::directory_options::skip_permission_denied, ec);
+				if (ec)
+					continue;
+				for (const std::filesystem::directory_entry& entry : it)
+				{
+					std::error_code typeError;
+					if (!entry.is_regular_file(typeError))
+						continue;
+					if (entry.path().extension().string() != ".wtex")
+						continue;
+					TextureAssetFile candidate;
+					std::string err;
+					if (!LoadTextureAssetFile(entry.path(), candidate, err))
+						continue;
+					if (candidate.Payload != imagePayloadBytes)
+						continue;
+					if (candidate.Settings.Usage != expected.Usage
+						|| candidate.Settings.EffectiveCompression() != expectedComp
+						|| candidate.Settings.EffectiveSrgb() != expectedSrgb)
+						continue;
+					std::error_code relativeError;
+					const std::filesystem::path relative =
+						std::filesystem::relative(entry.path(), contentRoot, relativeError);
+					if (relativeError || relative.empty())
+						continue;
+					return relative.generic_string();
+				}
+			}
+			return {};
+		}
+
 		bool ReadSourceBytes(const std::string& sourcePath, std::vector<uint8_t>& out)
 		{
-			std::ifstream file(sourcePath, std::ios::binary);
+			std::ifstream file(sourcePath, std::ios::binary | std::ios::ate);
 			if (!file)
 				return false;
-			out.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+			const std::streamoff size = file.tellg();
+			if (size < 0)
+				return false;
+			file.seekg(0);
+			out.resize(static_cast<size_t>(size));
+			if (size > 0 && !file.read(reinterpret_cast<char*>(out.data()), size))
+			{
+				out.clear();
+				return false;
+			}
 			return true;
 		}
 	}
@@ -443,7 +506,7 @@ namespace World::Asset
 
 		cgltf_options options {};
 		cgltf_data* data = nullptr;
-		const cgltf_result parseResult = cgltf_parse_file(&options, sourcePath.c_str(), &data);
+		const cgltf_result parseResult = cgltf_parse(&options, sourceBytes.data(), sourceBytes.size(), &data);
 		if (parseResult != cgltf_result_success || data == nullptr)
 			return fail("glTF import failed: cannot parse '" + sourcePath + "' (cgltf code "
 				+ std::to_string(static_cast<int>(parseResult)) + ")");
@@ -874,13 +937,15 @@ namespace World::Asset
 		struct PendingTexture
 		{
 			std::string RelativePath;
-			ImagePayload Payload;
+			std::vector<uint8_t> WtexBytes;
 		};
 		std::vector<PendingTexture> pendingTextures;
-		std::unordered_map<cgltf_size, std::string> writtenImages;
+		std::unordered_map<uint64_t, std::string> writtenImages;
+		std::unordered_set<cgltf_size> usedImageIndices;
 		std::unordered_map<std::string, uint32_t> materialNameCounts;
 
 		const auto resolveImage = [&](const cgltf_texture* texture, const std::string& purpose,
+			TextureUsage usage, TextureCompression compression,
 			std::string& outRelative, std::string& why) -> bool
 		{
 			if (texture == nullptr)
@@ -901,7 +966,10 @@ namespace World::Asset
 				return false;
 			}
 			const cgltf_size imageIndex = static_cast<cgltf_size>(texture->image - data->images);
-			const auto existing = writtenImages.find(imageIndex);
+			const uint64_t imageUsageKey = (static_cast<uint64_t>(imageIndex) << 16)
+				| (static_cast<uint64_t>(usage) << 8)
+				| static_cast<uint64_t>(compression);
+			const auto existing = writtenImages.find(imageUsageKey);
 			if (existing != writtenImages.end())
 			{
 				outRelative = existing->second;
@@ -914,17 +982,53 @@ namespace World::Asset
 				why = readError + " (" + purpose + ")";
 				return false;
 			}
+
+			TextureImportSettings texSettings;
+			texSettings.Usage = usage;
+			texSettings.Compression = compression;
+
+			std::string suffix;
+			if (usedImageIndices.count(imageIndex) != 0)
+			{
+				if (usage == TextureUsage::Normal)
+					suffix = "_normal";
+				else if (usage == TextureUsage::Data)
+					suffix = "_data";
+				else
+					suffix = "_color";
+			}
+			usedImageIndices.insert(imageIndex);
+
 			std::string relative = modelDirectory + "textures/" + modelName + "_"
-				+ std::to_string(imageIndex) + "." + payload.Extension;
+				+ std::to_string(imageIndex) + suffix + ".wtex";
 			if (settings.ReuseTextures)
 			{
-				const std::string reused = FindReusableFile(dedupRoot, textureLookupDirs,
-					"." + payload.Extension, payload.Bytes);
+				const std::string reused = FindReusableTextureAsset(
+					dedupRoot, textureLookupDirs, texSettings, payload.Bytes);
 				if (!reused.empty())
 					relative = reused;
 			}
-			writtenImages.emplace(imageIndex, relative);
-			pendingTextures.push_back({ relative, std::move(payload) });
+
+			if (!dedupRoot.empty())
+			{
+				const std::filesystem::path existingTex = dedupRoot / std::filesystem::path(relative);
+				TextureAssetFile prevTex;
+				std::string prevErr;
+				if (LoadTextureAssetFile(existingTex, prevTex, prevErr) && prevTex.Settings.Identity.IsValid())
+					texSettings.Identity = prevTex.Settings.Identity;
+			}
+			if (!texSettings.Identity.IsValid())
+				texSettings.Identity = AssetId { Fnv1a64AssetIdentity(relative) };
+
+			std::vector<uint8_t> wtexBytes;
+			std::string serError;
+			if (!SerializeTextureAssetBytes(texSettings, payload.Bytes, wtexBytes, serError, &texSettings.Identity))
+			{
+				why = serError + " (" + purpose + ")";
+				return false;
+			}
+			writtenImages.emplace(imageUsageKey, relative);
+			pendingTextures.push_back({ relative, std::move(wtexBytes) });
 			outRelative = relative;
 			return true;
 		};
@@ -944,14 +1048,16 @@ namespace World::Asset
 				{
 					std::string texturePath;
 					std::string reason;
-					if (!resolveImage(pbr.base_color_texture.texture, "baseColorTexture", texturePath, reason))
+					if (!resolveImage(pbr.base_color_texture.texture, "baseColorTexture",
+							TextureUsage::Color, TextureCompression::Auto, texturePath, reason))
 						return fail("glTF import failed: " + reason);
 					desc.AlbedoTexture = texturePath;
 				}
 				{
 					std::string texturePath;
 					std::string reason;
-					if (!resolveImage(pbr.metallic_roughness_texture.texture, "metallicRoughnessTexture", texturePath, reason))
+					if (!resolveImage(pbr.metallic_roughness_texture.texture, "metallicRoughnessTexture",
+							TextureUsage::Data, TextureCompression::BC7, texturePath, reason))
 						return fail("glTF import failed: " + reason);
 					desc.MetallicRoughnessTexture = texturePath;
 				}
@@ -962,14 +1068,16 @@ namespace World::Asset
 			{
 				std::string texturePath;
 				std::string reason;
-				if (!resolveImage(source.emissive_texture.texture, "emissiveTexture", texturePath, reason))
+				if (!resolveImage(source.emissive_texture.texture, "emissiveTexture",
+						TextureUsage::Color, TextureCompression::Auto, texturePath, reason))
 					return fail("glTF import failed: " + reason);
 				desc.EmissiveTexture = texturePath;
 			}
 			{
 				std::string texturePath;
 				std::string reason;
-				if (!resolveImage(source.occlusion_texture.texture, "occlusionTexture", texturePath, reason))
+				if (!resolveImage(source.occlusion_texture.texture, "occlusionTexture",
+						TextureUsage::Data, TextureCompression::BC7, texturePath, reason))
 					return fail("glTF import failed: " + reason);
 				desc.OcclusionTexture = texturePath;
 				if (source.occlusion_texture.texture != nullptr)
@@ -978,7 +1086,8 @@ namespace World::Asset
 			{
 				std::string texturePath;
 				std::string reason;
-				if (!resolveImage(source.normal_texture.texture, "normalTexture", texturePath, reason))
+				if (!resolveImage(source.normal_texture.texture, "normalTexture",
+						TextureUsage::Normal, TextureCompression::Auto, texturePath, reason))
 					return fail("glTF import failed: " + reason);
 				desc.NormalTexture = texturePath;
 			}
@@ -1563,7 +1672,7 @@ namespace World::Asset
 		{
 			GltfInMemoryOutput output;
 			output.LogicalPath = texture.RelativePath;
-			output.Data = texture.Payload.Bytes;
+			output.Data = texture.WtexBytes;
 			outputs.push_back(std::move(output));
 		}
 		for (size_t index = 0; index < materialDescs.size(); ++index)
@@ -1607,14 +1716,15 @@ namespace World::Asset
 			return fail("glTF import failed: invalid scale metadata value "
 				+ std::to_string(model.Meta.Scale));
 		{
-			const std::vector<uint8_t> modelBytes = WModelIO::Serialize(model);
-			WModelData verified;
+			std::vector<uint8_t> modelBytes = WModelIO::Serialize(model);
+			WModelBounds verifiedBounds;
+			WModelData::MetaData verifiedMeta;
 			std::string verifyError;
-			if (!WModelIO::Parse(modelBytes.data(), modelBytes.size(), verified, &verifyError))
+			if (!WModelIO::ParseHeaderAndBounds(modelBytes.data(), modelBytes.size(), verifiedBounds, &verifiedMeta, &verifyError))
 				return fail("glTF import failed: produced .wmodel is invalid: " + verifyError);
 			GltfInMemoryOutput output;
 			output.LogicalPath = modelRelative;
-			output.Data = modelBytes;
+			output.Data = std::move(modelBytes);
 			outputs.push_back(std::move(output));
 		}
 

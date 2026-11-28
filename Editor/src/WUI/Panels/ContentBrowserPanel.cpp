@@ -87,7 +87,17 @@ bool IsWithinOrEqual(const std::filesystem::path& candidate, const std::filesyst
 
 
 bool IsHiddenContentArtifact(const std::filesystem::path& path){
-			return LowerExtension(path) == ".wtexc";
+			const std::string ext = LowerExtension(path);
+			if (ext == ".wtexc")
+				return true;
+			std::string name = path.filename().string();
+			std::transform(name.begin(), name.end(), name.begin(),
+				[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+			if (name.size() > 9 && name.compare(name.size() - 9, 9, ".wmat.png") == 0)
+				return true;
+			if (name.size() > 11 && name.compare(name.size() - 11, 11, ".wmodel.png") == 0)
+				return true;
+			return false;
 		}
 
 
@@ -283,6 +293,19 @@ void ContentBrowserPanel::RenderGridSlices(Wui::WuiContext& ctx, const Wui::WuiR
 				RegisterGeneratedBadgeNode(slice, { cell.X + gap, cell.Y + gap, badgeW, badgeH });
 			}
 
+			if (slice.UnexpectedSourceInContent)
+			{
+				const std::string badgeText = Wui::Tr("panel.content_browser.badge.unexpected_source",
+					"Source in Content");
+				const float badgeSize = infoSize;
+				const float badgeW = ctx.MeasureTextWidth(badgeText, badgeSize) + theme.PadSmall * 2.0f;
+				const float badgeH = badgeSize + 4.0f;
+				const Wui::WuiRect badgeRect { cell.X + gap, cell.Y + gap, badgeW, badgeH };
+				Wui::Badge(ctx, badgeRect, badgeText,
+					theme.Warning, theme.TextBright, theme, badgeSize);
+				RegisterUnexpectedSourceBadgeNode(slice, badgeRect);
+			}
+
 			if (slice.TextureArtifactKnown)
 			{
 				const float badgeSize = infoSize;
@@ -427,6 +450,12 @@ void ContentBrowserPanel::RenderListSlices(Wui::WuiContext& ctx, const Wui::WuiR
 				typeLabel += " · " + Wui::Tr("asset.badge.generated", "Generated");
 				RegisterGeneratedBadgeNode(slice, { typeX, row.Y, typeW, row.H });
 			}
+			if (slice.UnexpectedSourceInContent)
+			{
+				typeLabel += " · " + Wui::Tr("panel.content_browser.badge.unexpected_source",
+					"Source in Content");
+				RegisterUnexpectedSourceBadgeNode(slice, { typeX, row.Y, typeW, row.H });
+			}
 			const std::string typeText = EllipsizeToWidth(ctx, typeLabel,
 				std::max(0.0f, typeW - theme.PadSmall * 2.0f), smallSize);
 			if (!typeText.empty())
@@ -451,10 +480,9 @@ void ContentBrowserPanel::RenderListSlices(Wui::WuiContext& ctx, const Wui::WuiR
 
 	void ContentBrowserPanel::NotifyAssetWritten(const std::filesystem::path& absolute)
 	{
-		std::error_code ec;
-		const std::filesystem::path relative = std::filesystem::relative(absolute, m_Model.Root, ec);
-		if (ec || relative.empty())
+		std::string logical;
+		if (!LogicalPathFor(absolute, &logical) || logical.empty())
 			return;
-		m_Host.RefreshAssetCatalog(relative.generic_string());
+		m_Host.RefreshAssetCatalog(logical);
 	}
 }

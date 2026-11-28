@@ -41,6 +41,9 @@ namespace World
 			std::string Detail;
 		};
 
+		std::filesystem::path ResolveTextureDiskPath(const std::filesystem::path& contentRoot,
+			const std::string& logicalPath);
+
 		bool ResolveTextureSourceLogical(const std::filesystem::path& contentRoot,
 			const std::string& logicalPath, const TextureImportSettings& settings,
 			std::string& outSourceLogical, std::string& outError);

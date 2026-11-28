@@ -6,11 +6,11 @@ BaseColor: [1, 1, 1, 1]
 Metallic: 1
 Roughness: 1
 Emissive: [1.8, 1.8, 1.8]
-AlbedoTexture: "models/weapons/textures/energy_blade_2.png"
-NormalTexture: "models/weapons/textures/energy_blade_0.png"
-MetallicRoughnessTexture: "models/weapons/textures/energy_blade_1.png"
-OcclusionTexture: "models/weapons/textures/energy_blade_1.png"
-EmissiveTexture: "models/weapons/textures/energy_blade_3.png"
+AlbedoTexture: "engine/models/weapons/textures/energy_blade_2.wtex"
+NormalTexture: "engine/models/weapons/textures/energy_blade_0.wtex"
+MetallicRoughnessTexture: "engine/models/weapons/textures/energy_blade_1.wtex"
+OcclusionTexture: "engine/models/weapons/textures/energy_blade_1.wtex"
+EmissiveTexture: "engine/models/weapons/textures/energy_blade_3.wtex"
 HeightTexture: ""
 OcclusionStrength: 1
 AlphaCutoff: 0.5

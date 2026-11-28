@@ -13,6 +13,7 @@ REPO = pathlib.Path(__file__).resolve().parents[3]
 TEX_DIR = REPO / "Engine" / "content" / "textures" / "foliage"
 MAT_DIR = REPO / "Engine" / "content" / "materials" / "foliage"
 MOD_DIR = REPO / "Engine" / "content" / "models" / "foliage"
+FIXTURE_MOD_DIR = REPO / "tests" / "fixtures" / "content" / "models" / "foliage"
 
 
 def vadd(a, b): return (a[0] + b[0], a[1] + b[1], a[2] + b[2])
@@ -150,7 +151,12 @@ def gen_grass_texture():
     g_noise = rng_g.normal(0.0, 3.8, (H, 256, 1))
     arr[:, 768:1024, :3] = np.clip(g_col + g_noise, 0, 255).astype(np.uint8)
     arr[:, 768:1024, 3] = 255
-    Image.fromarray(arr, "RGBA").save(TEX_DIR / "grass_tuft.png")
+    buf = io.BytesIO()
+    Image.fromarray(arr, "RGBA").save(buf, format="PNG")
+    wtex_p = TEX_DIR / "grass_tuft.wtex"
+    aid = fnv1a_64(b"asset:engine/textures/foliage/grass_tuft.wtex")
+    hdr = f"# Texture asset\nassetid: 0x{aid:016X}\nusage: color\n---payload\n".encode("utf-8")
+    wtex_p.write_bytes(hdr + buf.getvalue())
 
 
 def gen_bush_texture():
@@ -192,17 +198,12 @@ def gen_bush_texture():
         arr[:, x0:x1, 3] = 255
 
     im = Image.fromarray(arr, "RGBA")
-    im.save(TEX_DIR / "bush_leaves.png")
+    buf = io.BytesIO()
+    im.save(buf, format="PNG")
     wtex_p = TEX_DIR / "bush_leaves.wtex"
-    if wtex_p.exists():
-        raw_txt = wtex_p.read_bytes()
-        idx = raw_txt.find(b"---payload\n")
-        if idx < 0:
-            idx = raw_txt.find(b"---payload\r\n")
-        if idx >= 0:
-            buf = io.BytesIO()
-            im.save(buf, format="PNG")
-            wtex_p.write_bytes(raw_txt[:idx] + b"---payload\n" + buf.getvalue())
+    aid = fnv1a_64(b"asset:engine/textures/foliage/bush_leaves.wtex")
+    hdr = f"# Texture asset\nassetid: 0x{aid:016X}\nusage: color\n---payload\n".encode("utf-8")
+    wtex_p.write_bytes(hdr + buf.getvalue())
 
 
 def gen_wild_flower_texture():
@@ -245,7 +246,12 @@ def gen_wild_flower_texture():
     petal_y = (np.array([252.0, 224.0, 88.0]) * (1.0 - (py2 ** 1.3)[..., None]) + np.array([224.0, 152.0, 36.0]) * (py2 ** 1.3)[..., None])
     arr[520:, 676:1024, :3] = np.clip(petal_y + rng_np.normal(0.0, 1.8, (504, 348, 1)), 0, 255).astype(np.uint8)
     arr[520:, 676:1024, 3] = 255
-    Image.fromarray(arr, "RGBA").save(TEX_DIR / "wild_flower.png")
+    buf = io.BytesIO()
+    Image.fromarray(arr, "RGBA").save(buf, format="PNG")
+    wtex_p = TEX_DIR / "wild_flower.wtex"
+    aid = fnv1a_64(b"asset:engine/textures/foliage/wild_flower.wtex")
+    hdr = f"# Texture asset\nassetid: 0x{aid:016X}\nusage: color\n---payload\n".encode("utf-8")
+    wtex_p.write_bytes(hdr + buf.getvalue())
 
 
 class MeshCollector:
@@ -754,7 +760,8 @@ def write_materials():
 
 
 def export_asset(stem, builder_fn, mat_slot, lod_levels, asset_id_base):
-    gltf_path = MOD_DIR / f"{stem}.gltf"
+    FIXTURE_MOD_DIR.mkdir(parents=True, exist_ok=True)
+    gltf_path = FIXTURE_MOD_DIR / f"{stem}.gltf"
     mc0 = builder_fn(0)
     write_gltf(gltf_path, mc0.verts, mc0.indices, stem)
     src_bytes = gltf_path.read_bytes()

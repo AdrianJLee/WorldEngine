@@ -423,7 +423,9 @@ namespace World
 			if (!info.IsAsset)
 			{
 				if (info.SourceExists)
-					return {};
+					return Wui::Tr("panel.material.texture.warn.source_ref",
+						"Direct raw image reference (.png/.jpg) — import to .wtex and reference the .wtex asset instead: ")
+						+ logical;
 				return Wui::Tr("panel.material.texture.warn.image_missing",
 					"Image not found on disk: ") + logical;
 			}

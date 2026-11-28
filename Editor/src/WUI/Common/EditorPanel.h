@@ -308,6 +308,19 @@ namespace World
 			(void)destinationLogicalDir;
 			return ImportModelFile(sourcePath, message, outLogicalModel);
 		}
+		virtual bool RequestImportModelFileToAsync(const std::string& sourcePath,
+			const std::string& destinationLogicalDir,
+			const std::filesystem::path& outputRoot = std::filesystem::path(),
+			bool engineContent = false,
+			std::string* message = nullptr,
+			bool removeSourceOnSuccess = false)
+		{
+			(void)outputRoot;
+			(void)engineContent;
+			(void)removeSourceOnSuccess;
+			std::string logicalModel;
+			return ImportModelFileTo(sourcePath, destinationLogicalDir, message, &logicalModel);
+		}
 		virtual void OpenModelPreview(const std::string& logicalPath) { (void)logicalPath; }
 		virtual void OpenAnimGraph(const std::string& logicalPath) { (void)logicalPath; }
 		virtual void OpenBehaviorTreeEditor(const std::string& logicalPath) { (void)logicalPath; }

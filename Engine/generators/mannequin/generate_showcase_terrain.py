@@ -43,10 +43,10 @@ for z in range(H):
                      (int(round(rock * 255)) << 16) | (int(round(sand * 255)) << 24))
 
 layers = [
-    ("Grass", "textures/terrain/grass_albedo.png", "textures/terrain/grass_normal.png", 0.82, 0.0, (10.0, 10.0)),
-    ("Dirt",  "textures/terrain/dirt_albedo.png",  "textures/terrain/dirt_normal.png",  0.90, 0.0, (10.0, 10.0)),
-    ("Rock",  "textures/terrain/rock_albedo.png",  "textures/terrain/rock_normal.png",  0.62, 0.0, (5.0, 5.0)),
-    ("Sand",  "textures/terrain/sand_albedo.png",  "textures/terrain/sand_normal.png",  0.90, 0.0, (10.0, 10.0)),
+    ("Grass", "textures/terrain/grass_albedo.wtex", "textures/terrain/grass_normal.wtex", 0.82, 0.0, (10.0, 10.0)),
+    ("Dirt",  "textures/terrain/dirt_albedo.wtex",  "textures/terrain/dirt_normal.wtex",  0.90, 0.0, (10.0, 10.0)),
+    ("Rock",  "textures/terrain/rock_albedo.wtex",  "textures/terrain/rock_normal.wtex",  0.62, 0.0, (5.0, 5.0)),
+    ("Sand",  "textures/terrain/sand_albedo.wtex",  "textures/terrain/sand_normal.wtex",  0.90, 0.0, (10.0, 10.0)),
 ]
 
 def wstr(f, s):

@@ -70,7 +70,7 @@
   "panel.texture.form.legacy_broken": "旧式设置文件:既没有内嵌源字节,也没有源图 —— 重新导入那张图片即可升级成单文件资产。",
   "panel.texture.source.resolved": "解析到:{path}",
   "panel.texture.source.resolved.none": "解析到:(未找到)",
-  "panel.texture.source.error.relative": "必须是内容根相对路径,且不含 '..'",
+  "panel.texture.source.error.relative": "请填写相对于内容根的有效路径（不含 ..），或有效的本地图片绝对路径",
   "panel.texture.source.error.extension": "必须是图片(.png / .jpg / .jpeg / .tga / .bmp)",
   "panel.texture.source.error.missing": "找不到源图:{path}",
   "panel.texture.source_size": "源图 {width}×{height} px",
@@ -130,5 +130,12 @@
   "panel.texture.reset.body": "删除 {asset}?",
   "panel.texture.reset.body2": "源图继续按引擎默认工作(usage = color,BC7);产物会重烘,材质贴图缓存同时失效。",
   "panel.texture.reset.confirm": "删除 .wtex",
-  "panel.texture.reset.cancel": "取消"
+  "panel.texture.reset.cancel": "取消",
+  "panel.texture.source.browse": "替换源图…",
+  "panel.texture.source.browse.tooltip": "选择外部图片(.png/.jpg/.tga/.bmp)重新内嵌进当前 .wtex，不会把原始图片复制到内容目录。",
+  "panel.texture.reset.tooltip.container": "将导入设置恢复为引擎默认值（usage = color, BC7），保留内嵌图像字节与 AssetId，并重新烘焙。",
+  "panel.texture.reset.body_container": "确定将 {asset} 的导入设置恢复为默认值吗？",
+  "panel.texture.reset.body2_container": "将重置用途/压缩/采样等参数为默认（usage = color, BC7），保留内嵌图像字节与 AssetId，随后重烘产物并刷新材质缓存。",
+  "panel.texture.reset.confirm_container": "确认恢复默认",
+  "panel.texture.status.reset_container": "已恢复 {asset} 为默认设置并重烘产物。"
 }

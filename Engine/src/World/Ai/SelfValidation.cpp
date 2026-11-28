@@ -7,6 +7,9 @@
 #include "World/Core/Application.h"
 #include "World/Schema/SchemaRegistry.h"
 #include "World/Asset/GltfImporter.h"
+#include "World/Asset/ObjImporter.h"
+#include "World/Renderer/Texture/TextureCompiler.h"
+#include "World/Renderer/Texture/TextureImportSettings.h"
 #include "World/Audio/SoundEvent.h"
 #include <cctype>
 
@@ -344,6 +347,9 @@ namespace World::Ai
 			try
 			{
 				YAML::Node node = YAML::LoadFile(fullPath.string());
+				const fs::path contentRoot = !projectRoot.empty()
+					? (fs::u8path(projectRoot) / "assets")
+					: Paths::AssetRoot();
 				auto checkTexRef = [&](const char* slot)
 				{
 					if (node[slot] && node[slot].IsScalar())
@@ -351,12 +357,37 @@ namespace World::Ai
 						const std::string ref = node[slot].as<std::string>();
 						if (!ref.empty())
 						{
-							fs::path refPath = fs::u8path(ref);
-							if (refPath.is_relative())
+							std::string norm = ref;
+							std::replace(norm.begin(), norm.end(), '\\', '/');
+							std::string ext = fs::u8path(norm).extension().string();
+							std::transform(ext.begin(), ext.end(), ext.begin(),
+								[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+							if (TextureCompiler::IsTextureSourceExtension(ext))
 							{
-								refPath = fullPath.parent_path() / refPath;
+								report.warnings.push_back(std::string("Slot '") + slot
+									+ "' references raw source image '" + ref
+									+ "' directly; import to .wtex and reference the .wtex asset instead.");
 							}
-							if (!fs::exists(refPath))
+							fs::path refPath = fs::u8path(norm);
+							bool found = false;
+							std::error_code ec;
+							if (norm.rfind("engine/", 0) == 0 || norm.rfind("Engine/", 0) == 0)
+							{
+								found = !Paths::EngineContentRoot().empty()
+									&& fs::exists(Paths::EngineContentRoot() / norm.substr(7), ec);
+							}
+							else if (refPath.is_relative())
+							{
+								found = fs::exists(contentRoot / refPath, ec)
+									|| fs::exists(fullPath.parent_path() / refPath, ec)
+									|| (!Paths::EngineContentRoot().empty()
+										&& fs::exists(Paths::EngineContentRoot() / refPath, ec));
+							}
+							else
+							{
+								found = fs::exists(refPath, ec);
+							}
+							if (!found)
 							{
 								report.errors.push_back({
 									"ERR_ASSET_MISSING_DEPENDENCY",
@@ -369,6 +400,12 @@ namespace World::Ai
 					}
 				};
 
+				checkTexRef("AlbedoTexture");
+				checkTexRef("NormalTexture");
+				checkTexRef("MetallicRoughnessTexture");
+				checkTexRef("OcclusionTexture");
+				checkTexRef("EmissiveTexture");
+				checkTexRef("HeightTexture");
 				checkTexRef("Albedo");
 				checkTexRef("Normal");
 				checkTexRef("Roughness");
@@ -862,8 +899,76 @@ namespace World::Ai
 			return root.Dump();
 		}
 
+		if (ext == ".obj")
+		{
+			std::string destLogicalDir = "models";
+			if (!cleanRel.empty())
+			{
+				fs::path relP = fs::u8path(cleanRel);
+				destLogicalDir = relP.has_extension()
+					? relP.parent_path().generic_string() : relP.generic_string();
+				if (destLogicalDir.empty())
+					destLogicalDir = "models";
+			}
+			Asset::GltfImportResult objRes;
+			std::string objErr;
+			if (!Asset::ObjImporter::ImportFile(srcFile.string(), assetsDir.string(),
+					Asset::ModelImportSettings::ResolveForImport(), &objRes, &objErr, destLogicalDir))
+			{
+				root.Object.push_back({ "ok", JsonValue::MakeBool(false) });
+				root.Object.push_back({ "error", JsonValue::MakeString("ObjImporter failed: " + objErr) });
+				return root.Dump();
+			}
+			root.Object.push_back({ "ok", JsonValue::MakeBool(true) });
+			root.Object.push_back({ "asset_type", JsonValue::MakeString("wmodel") });
+			root.Object.push_back({ "asset_id", JsonValue::MakeString(assetId) });
+			root.Object.push_back({ "imported_path", JsonValue::MakeString(objRes.WModelPath) });
+			return root.Dump();
+		}
+
+		if (TextureCompiler::IsTextureSourceExtension(ext))
+		{
+			std::ifstream imgStream(srcFile, std::ios::binary | std::ios::ate);
+			std::vector<uint8_t> payload;
+			if (imgStream.is_open())
+			{
+				const std::streamoff sz = imgStream.tellg();
+				if (sz > 0)
+				{
+					imgStream.seekg(0);
+					payload.resize(static_cast<size_t>(sz));
+					imgStream.read(reinterpret_cast<char*>(payload.data()), sz);
+				}
+			}
+			if (payload.empty())
+			{
+				root.Object.push_back({ "ok", JsonValue::MakeBool(false) });
+				root.Object.push_back({ "error", JsonValue::MakeString("Failed to read source image bytes: " + srcFile.generic_string()) });
+				return root.Dump();
+			}
+			fs::path relTarget = !cleanRel.empty()
+				? fs::u8path(cleanRel)
+				: (fs::path("textures") / (srcFile.stem().string() + ".wtex"));
+			relTarget.replace_extension(".wtex");
+			fs::path dstFile = assetsDir / relTarget;
+			TextureAssetFile container;
+			container.Payload = std::move(payload);
+			std::string saveError;
+			if (!SaveTextureAssetFile(dstFile, container, saveError))
+			{
+				root.Object.push_back({ "ok", JsonValue::MakeBool(false) });
+				root.Object.push_back({ "error", JsonValue::MakeString("Failed to save .wtex asset: " + saveError) });
+				return root.Dump();
+			}
+			root.Object.push_back({ "ok", JsonValue::MakeBool(true) });
+			root.Object.push_back({ "asset_type", JsonValue::MakeString("wtex") });
+			root.Object.push_back({ "asset_id", JsonValue::MakeString(assetId) });
+			root.Object.push_back({ "imported_path", JsonValue::MakeString(relTarget.generic_string()) });
+			return root.Dump();
+		}
+
 		std::string subDir = "misc";
-		if (ext == ".png" || ext == ".jpg" || ext == ".tga" || ext == ".svg" || ext == ".wtex")
+		if (ext == ".svg" || ext == ".wtex")
 			subDir = "textures";
 		else if (ext == ".bvh" || ext == ".wclip" || ext == ".wanim")
 			subDir = "animations";

@@ -4,6 +4,8 @@
 #include "World/Asset/WModelIO.h"
 #include "World/Core/AssetId.h"
 #include "World/Renderer/Material.h"
+#include "World/Renderer/Texture/TextureCompiler.h"
+#include "World/Renderer/Texture/TextureImportSettings.h"
 
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
@@ -342,6 +344,83 @@ namespace World::Asset
 
 		std::unordered_map<ObjVertexKey, uint32_t, ObjVertexKeyHash> dedup;
 		bool anyMissingNormal = false;
+		std::unordered_map<std::string, std::string> importedObjTextures;
+		uint32_t objTextureCounter = 0;
+
+		const auto importMtlTexture = [&](std::string& texPath, TextureUsage usage)
+		{
+			if (texPath.empty())
+				return;
+			if (!settings.ExportTextures)
+			{
+				texPath.clear();
+				return;
+			}
+			std::string norm = texPath;
+			std::replace(norm.begin(), norm.end(), '\\', '/');
+			if (IsTextureAssetPath(norm))
+			{
+				texPath = norm;
+				return;
+			}
+			std::string ext = std::filesystem::path(norm).extension().string();
+			std::transform(ext.begin(), ext.end(), ext.begin(),
+				[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+			if (!TextureCompiler::IsTextureSourceExtension(ext))
+				return;
+
+			std::filesystem::path resolved(norm);
+			if (resolved.is_relative())
+				resolved = srcDir / resolved;
+			std::error_code ec;
+			if (!std::filesystem::is_regular_file(resolved, ec))
+				return;
+
+			const std::string cacheKey = resolved.lexically_normal().generic_string()
+				+ "|" + std::to_string(static_cast<int>(usage));
+			if (const auto found = importedObjTextures.find(cacheKey); found != importedObjTextures.end())
+			{
+				texPath = found->second;
+				return;
+			}
+
+			std::ifstream imgFile(resolved, std::ios::binary | std::ios::ate);
+			if (!imgFile.is_open())
+				return;
+			const std::streamoff size = imgFile.tellg();
+			if (size <= 0)
+				return;
+			imgFile.seekg(0);
+			std::vector<uint8_t> payload(static_cast<size_t>(size));
+			if (!imgFile.read(reinterpret_cast<char*>(payload.data()), size))
+				return;
+
+			const std::string texStem = SanitizeObjName(resolved.stem().string(),
+				"tex_" + std::to_string(objTextureCounter++));
+			std::string targetLogical = modelDir + "textures/" + modelStem + "_" + texStem + ".wtex";
+			for (const auto& kv : importedObjTextures)
+			{
+				if (kv.second == targetLogical)
+				{
+					targetLogical = modelDir + "textures/" + modelStem + "_" + texStem + "_"
+						+ std::to_string(objTextureCounter++) + ".wtex";
+					break;
+				}
+			}
+
+			TextureImportSettings texSettings;
+			texSettings.Usage = usage;
+			texSettings.Identity = AssetId { Fnv1a64Text("asset:" + targetLogical) };
+			std::vector<uint8_t> wtexBytes;
+			std::string serErr;
+			if (!SerializeTextureAssetBytes(texSettings, payload, wtexBytes, serErr, &texSettings.Identity))
+				return;
+
+			importedObjTextures.emplace(cacheKey, targetLogical);
+			result->Outputs.push_back({ targetLogical, std::move(wtexBytes) });
+			result->Summary.TexturePaths.push_back(targetLogical);
+			texPath = targetLogical;
+		};
 
 		for (const RawSubmesh& rs : rawSubmeshes)
 		{
@@ -359,6 +438,9 @@ namespace World::Asset
 					desc = it->second;
 				else
 					desc.Name = rs.MaterialName;
+				importMtlTexture(desc.AlbedoTexture, TextureUsage::Color);
+				importMtlTexture(desc.EmissiveTexture, TextureUsage::Color);
+				importMtlTexture(desc.NormalTexture, TextureUsage::Normal);
 				const AssetId matId { Fnv1a64Text("asset:" + matFile) };
 				const std::string yaml = MaterialIO::Serialize(desc, matId);
 				result->Outputs.push_back({ matFile, std::vector<uint8_t>(yaml.begin(), yaml.end()) });

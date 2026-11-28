@@ -686,13 +686,13 @@ namespace World
 		};
 		const TerrainPresetItem presets[] = {
 			{ TPTr("paint.select_preset", "(选择材质预设)..."), "", "", "", 0.0f, { 10.0f, 10.0f } },
-			{ TPTr("paint.preset_grass", "草地") + " [16x16, 0.85]", TPTr("paint.preset_grass", "草地"), "engine/textures/terrain/grass_albedo.png", "engine/textures/terrain/grass_normal.png", 0.85f, { 16.0f, 16.0f } },
-			{ TPTr("paint.preset_dirt", "泥土") + " [14x14, 0.90]", TPTr("paint.preset_dirt", "泥土"), "engine/textures/terrain/dirt_albedo.png", "engine/textures/terrain/dirt_normal.png", 0.90f, { 14.0f, 14.0f } },
-			{ TPTr("paint.preset_rock", "岩石") + " [10x10, 0.65]", TPTr("paint.preset_rock", "岩石"), "engine/textures/terrain/rock_albedo.png", "engine/textures/terrain/rock_normal.png", 0.65f, { 10.0f, 10.0f } },
-			{ TPTr("paint.preset_sand", "河砂") + " [18x18, 0.92]", TPTr("paint.preset_sand", "河砂"), "engine/textures/terrain/sand_albedo.png", "engine/textures/terrain/sand_normal.png", 0.92f, { 18.0f, 18.0f } },
-			{ TPTr("paint.preset_snow", "雪原") + " [12x12, 0.50]", TPTr("paint.preset_snow", "雪原"), "engine/textures/terrain/grass_albedo.png", "engine/textures/terrain/grass_normal.png", 0.50f, { 12.0f, 12.0f } },
-			{ TPTr("paint.preset_mud", "泥泞") + " [15x15, 0.95]", TPTr("paint.preset_mud", "泥泞"), "engine/textures/terrain/dirt_albedo.png", "engine/textures/terrain/dirt_normal.png", 0.95f, { 15.0f, 15.0f } },
-			{ TPTr("paint.preset_gravel", "碎石") + " [12x12, 0.70]", TPTr("paint.preset_gravel", "碎石"), "engine/textures/terrain/rock_albedo.png", "engine/textures/terrain/rock_normal.png", 0.70f, { 12.0f, 12.0f } }
+			{ TPTr("paint.preset_grass", "草地") + " [16x16, 0.85]", TPTr("paint.preset_grass", "草地"), "engine/textures/terrain/grass_albedo.wtex", "engine/textures/terrain/grass_normal.wtex", 0.85f, { 16.0f, 16.0f } },
+			{ TPTr("paint.preset_dirt", "泥土") + " [14x14, 0.90]", TPTr("paint.preset_dirt", "泥土"), "engine/textures/terrain/dirt_albedo.wtex", "engine/textures/terrain/dirt_normal.wtex", 0.90f, { 14.0f, 14.0f } },
+			{ TPTr("paint.preset_rock", "岩石") + " [10x10, 0.65]", TPTr("paint.preset_rock", "岩石"), "engine/textures/terrain/rock_albedo.wtex", "engine/textures/terrain/rock_normal.wtex", 0.65f, { 10.0f, 10.0f } },
+			{ TPTr("paint.preset_sand", "河砂") + " [18x18, 0.92]", TPTr("paint.preset_sand", "河砂"), "engine/textures/terrain/sand_albedo.wtex", "engine/textures/terrain/sand_normal.wtex", 0.92f, { 18.0f, 18.0f } },
+			{ TPTr("paint.preset_snow", "雪原") + " [12x12, 0.50]", TPTr("paint.preset_snow", "雪原"), "engine/textures/terrain/grass_albedo.wtex", "engine/textures/terrain/grass_normal.wtex", 0.50f, { 12.0f, 12.0f } },
+			{ TPTr("paint.preset_mud", "泥泞") + " [15x15, 0.95]", TPTr("paint.preset_mud", "泥泞"), "engine/textures/terrain/dirt_albedo.wtex", "engine/textures/terrain/dirt_normal.wtex", 0.95f, { 15.0f, 15.0f } },
+			{ TPTr("paint.preset_gravel", "碎石") + " [12x12, 0.70]", TPTr("paint.preset_gravel", "碎石"), "engine/textures/terrain/rock_albedo.wtex", "engine/textures/terrain/rock_normal.wtex", 0.70f, { 12.0f, 12.0f } }
 		};
 
 		std::vector<std::string> presetLabels;
@@ -763,7 +763,7 @@ namespace World
 			if (ctx.IsClicked(albThumbRect))
 			{
 				host.OpenAssetPicker("Albedo", AssetCategory::Texture, [this, &layer, &host](const std::string& picked) {
-					const auto& texPaths = Editor::AssetCatalog::PathsFor(EditorAssetKind::TextureSource);
+					const auto& texPaths = Editor::AssetCatalog::PathsFor(EditorAssetKind::TextureAsset);
 					layer.AlbedoTexture.Path = picked.empty() ? PathId() : StringPool::Get().InternPath(picked);
 					m_EditLayerAlbedo = picked;
 					if (picked.find("_albedo") != std::string::npos)
@@ -782,7 +782,7 @@ namespace World
 				});
 			}
 
-			const auto& texPaths = Editor::AssetCatalog::PathsFor(EditorAssetKind::TextureSource);
+			const auto& texPaths = Editor::AssetCatalog::PathsFor(EditorAssetKind::TextureAsset);
 			std::vector<std::string> albOptions;
 			albOptions.push_back("(none)");
 			for (const auto& tp : texPaths)

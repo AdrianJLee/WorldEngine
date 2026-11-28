@@ -77,6 +77,9 @@ namespace World
 		void ResolveSource();
 		void RefreshSyncState();
 		void PollAsyncSyncCheck();
+		void PollAsyncModelLoad();
+		void FinalizeModelLoad(Ref<Mesh> mesh, Asset::WModelData metaData,
+			bool metaLoaded, const std::string& error);
 		void EvaluateSyncStatus(const AssetFingerprint* fingerprint);
 		void InvalidatePoseAndBoundsCache();
 
@@ -178,6 +181,18 @@ namespace World
 		};
 		std::future<AsyncSyncCheckResult> m_AsyncSyncFuture;
 		bool m_AsyncSyncRunning = false;
+		struct AsyncModelLoadResult
+		{
+			uint64_t Revision = 0;
+			std::string LogicalPath;
+			Ref<Mesh> LoadedMesh;
+			Asset::WModelData Metadata;
+			bool MetadataLoaded = false;
+			std::string Error;
+		};
+		std::future<AsyncModelLoadResult> m_AsyncLoadFuture;
+		bool m_AsyncLoadRunning = false;
+		uint64_t m_AsyncLoadRevision = 0;
 		std::uintmax_t m_LastSourceDiskSize = 0;
 		std::filesystem::file_time_type m_LastSourceDiskMtime {};
 		bool m_HasSourceDiskStamp = false;

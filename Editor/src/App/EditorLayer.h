@@ -21,9 +21,12 @@
 #include "Build/ProjectBuildRunner.h"
 #include "HotReload/EditorHotReloadHost.h"
 #include <atomic>
+#include <filesystem>
 #include <functional>
+#include <future>
 #include <string>
 #include <thread>
+#include <vector>
 namespace World
 {
 	// Script hot reload operates on components by reference (defined in Scene/Components.h).
@@ -243,6 +246,12 @@ namespace World
 		bool InstantiateModelFile(const std::string& logicalPath, std::string* message = nullptr);
 		bool ImportModelFile(const std::string& sourcePath, std::string* message = nullptr,
 			std::string* outLogicalModel = nullptr, const std::string& destinationLogicalDir = std::string());
+		bool StartImportModelFileAsync(const std::string& sourcePath,
+			const std::string& destinationLogicalDir = std::string(),
+			const std::filesystem::path& outputRoot = std::filesystem::path(),
+			bool engineContent = false,
+			std::string* message = nullptr,
+			bool removeSourceOnSuccess = false);
 		void ImportModelDialog();
 
 		bool OnKeyPressed(KeyPressedEvent& e);
@@ -272,6 +281,8 @@ namespace World
 		void PollScriptHotReload(float deltaSeconds);
 		void PollAssetHotReload(float deltaSeconds);
 		void PollPrefabHotReload(float deltaSeconds);
+		void PollAsyncModelImports();
+		void WaitForPendingModelImports();
 		void ApplyPendingPrefabChanges();
 		void RebaselineExternalSceneWatch();
 		void MaybeAutoReloadExternalScene();
@@ -380,6 +391,24 @@ namespace World
 		Rhi::Handle<Rhi::Texture> m_IconSimulatePause, m_IconSimulateContinue;
 
 		bool m_ShowCookingProgress = false;    // Whether cooking progress modal is visible
+		struct AsyncModelImportResult
+		{
+			bool Success = false;
+			bool EngineContent = false;
+			bool RemoveSourceOnSuccess = false;
+			std::filesystem::path SourceFile;
+			std::filesystem::path OutputRoot;
+			std::string LogicalModel;
+			std::vector<std::string> MaterialPaths;
+			std::vector<std::string> TexturePaths;
+			std::string Message;
+		};
+		struct PendingModelImport
+		{
+			std::string Key;
+			std::future<AsyncModelImportResult> Future;
+		};
+		std::vector<PendingModelImport> m_PendingModelImports;
 		std::atomic<bool> m_CookingFinished = false; // Cooking completion flag
 		std::thread m_CookingThread;
 		// Published by m_CookingFinished; the UI reads these only after completion.

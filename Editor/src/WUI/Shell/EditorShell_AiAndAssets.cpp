@@ -901,14 +901,17 @@ void EditorShell::OpenAsset(const std::string& rawPath)
 		}
 		else
 		{
-			const std::filesystem::path sourcePhys = physPath.empty() ? (Paths::AssetRoot() / std::filesystem::path(logical)) : physPath;
-			std::string destDir = std::filesystem::path(logical).parent_path().generic_string();
+			const bool isEngineSource = (logical.rfind("engine/", 0) == 0 || logical.rfind("Engine/", 0) == 0);
+			const std::filesystem::path outputRoot = (isEngineSource && !Paths::EngineContentRoot().empty())
+				? Paths::EngineContentRoot() : Paths::AssetRoot();
+			const std::filesystem::path sourcePhys = physPath.empty()
+				? (isEngineSource ? (outputRoot / std::filesystem::path(logical.substr(7))) : (Paths::AssetRoot() / std::filesystem::path(logical)))
+				: physPath;
+			std::string destDir = std::filesystem::path(isEngineSource ? logical.substr(7) : logical).parent_path().generic_string();
 			std::string message;
-			std::string logicalModel;
-			if (m_Editor.ImportModelFile(sourcePhys.string(), &message, &logicalModel, destDir) && !logicalModel.empty())
+			if (RequestImportModelFileToAsync(sourcePhys.string(), destDir, outputRoot, isEngineSource, &message))
 			{
-				OpenModelPreview(logicalModel);
-				Notify(message);
+				Notify(message.empty() ? ("Importing " + sourcePhys.filename().string() + "…") : message);
 			}
 			else
 			{
@@ -948,11 +951,31 @@ void EditorShell::OpenAsset(const std::string& rawPath)
 		AiActivatePanel("ui_designer", nullptr);
 		Notify("UI :" + logical);
 	}
-	else if (ext == ".wtex" || ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".tga" || ext == ".bmp")
+	else if (ext == ".wtex")
 	{
 		Editor::TextureSettingsRequests::Get().Request(logical, Editor::TextureSettingsRequests::Kind::Open);
 		AiActivatePanel("texture_settings", nullptr);
 		Notify("Opened in the Texture Panel: " + logical);
+	}
+	else if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".tga" || ext == ".bmp")
+	{
+		std::string assetLogical;
+		bool created = false;
+		std::string ensureError;
+		if (!Editor::EnsureTextureAssetForSource(Paths::AssetRoot(), logical, &assetLogical, &created, ensureError))
+		{
+			Notify(ensureError.empty() ? ("Failed to open texture: " + logical) : ensureError);
+			return;
+		}
+		if (created)
+		{
+			if (const auto browserFound = m_PanelRegistry.find("content_browser"); browserFound != m_PanelRegistry.end())
+				if (auto* browser = dynamic_cast<ContentBrowserPanel*>(browserFound->second.get()))
+					browser->RefreshContents();
+		}
+		Editor::TextureSettingsRequests::Get().Request(assetLogical, Editor::TextureSettingsRequests::Kind::Open);
+		AiActivatePanel("texture_settings", nullptr);
+		Notify("Opened in the Texture Panel: " + assetLogical);
 	}
 	else
 	{
@@ -1357,18 +1380,11 @@ void EditorShell::RenderImportDestinationModal(Wui::WuiContext& ctx){
 			const std::string destination =
 				(destRelativeText.empty() || destRelativeText == ".") ? std::string() : destRelativeText;
 			std::string message;
-			std::string logicalModel;
-			if (m_Editor.ImportModelFile(m_ImportSourcePath.string(), &message, &logicalModel, destination))
+			if (RequestImportModelFileToAsync(m_ImportSourcePath.string(), destination, m_ImportTreeRoot, false, &message))
 			{
-				m_ImportStatus = message.empty() ? ("Imported to " + logicalText(m_ImportDestDir)) : message;
+				m_ImportStatus = message.empty() ? ("Importing to " + logicalText(m_ImportDestDir)) : message;
 				ctx.RecordOp("import", "dest-ok", m_ImportSourcePath.filename().string(), m_ImportStatus);
 				WLD_CORE_INFO("[import] {0}", m_ImportStatus);
-				const auto browserFound = m_PanelRegistry.find("content_browser");
-				if (browserFound != m_PanelRegistry.end())
-					if (auto* browser = dynamic_cast<ContentBrowserPanel*>(browserFound->second.get()))
-						browser->RefreshContents();
-				if (!logicalModel.empty())
-					OpenModelPreview(logicalModel);
 				closeRequested = true;
 			}
 			else

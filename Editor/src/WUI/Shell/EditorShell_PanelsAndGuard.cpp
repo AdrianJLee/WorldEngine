@@ -613,6 +613,42 @@ bool EditorShell::ImportModelFileTo(const std::string& sourcePath, const std::st
 	}
 
 
+bool EditorShell::RequestImportModelFileToAsync(const std::string& sourcePath,
+		const std::string& destinationLogicalDir,
+		const std::filesystem::path& outputRoot,
+		bool engineContent,
+		std::string* message,
+		bool removeSourceOnSuccess){
+		std::string status;
+		const bool started = m_Editor.StartImportModelFileAsync(
+			sourcePath, destinationLogicalDir, outputRoot, engineContent, &status, removeSourceOnSuccess);
+		if (message)
+			*message = status;
+		if (!status.empty())
+			Notify(status);
+		return started;
+	}
+
+
+void EditorShell::OnAsyncModelImportCompleted(bool success, const std::string& message,
+		const std::filesystem::path& outputRoot, const std::string& logicalModel,
+		bool engineContent){
+		if (!message.empty())
+			Notify(message);
+		if (!success)
+			return;
+		(void)engineContent;
+		if (const auto browserFound = m_PanelRegistry.find("content_browser");
+			browserFound != m_PanelRegistry.end())
+		{
+			if (auto* browser = dynamic_cast<ContentBrowserPanel*>(browserFound->second.get()))
+				browser->OnAsyncModelImportCompleted(outputRoot, logicalModel);
+		}
+		if (!logicalModel.empty())
+			OpenModelPreview(logicalModel);
+	}
+
+
 EditorPanel* EditorShell::FocusedPanel(){
 		if (!m_ActiveWindowTag.empty())
 		{

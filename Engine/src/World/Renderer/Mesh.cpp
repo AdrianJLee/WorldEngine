@@ -341,6 +341,22 @@ namespace World
 		return true;
 	}
 
+	Ref<Mesh> Mesh::FindCachedWModel(const std::string& path)
+	{
+		if (path.empty())
+			return nullptr;
+		return FindCachedWModel(StringPool::Get().InternPath(path));
+	}
+
+	Ref<Mesh> Mesh::FindCachedWModel(PathId path)
+	{
+		if (!path.IsValid())
+			return nullptr;
+		auto& cache = WModelCache();
+		const auto cached = cache.find(path);
+		return cached != cache.end() ? cached->second : nullptr;
+	}
+
 	Ref<Mesh> Mesh::LoadWModel(const std::string& path, std::string* error)
 	{
 		if (path.empty())

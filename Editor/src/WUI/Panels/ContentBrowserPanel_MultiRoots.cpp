@@ -427,8 +427,8 @@ void ContentBrowserPanel::OpenItem(const std::filesystem::path& path){
 				std::string assetLogical;
 				bool created = false;
 				std::string error;
-				if (!Editor::EnsureTextureAssetForSource(m_Model.Root, logical, &assetLogical, &created,
-						error))
+				const std::filesystem::path toolRoot = TextureToolRoot();
+				if (!Editor::EnsureTextureAssetForSource(toolRoot, logical, &assetLogical, &created, error))
 				{
 					NotifyAssetFailure(error);
 					WLD_CORE_WARN("[texture] double-click import failed for '{0}': {1}", logical, error);
@@ -445,8 +445,11 @@ void ContentBrowserPanel::OpenItem(const std::filesystem::path& path){
 						m_Host.Notify(Wui::TrFormat(
 							"panel.content_browser.notice.texture_asset_created", "Created {asset}",
 							{ { "asset", assetLogical } }));
+						const std::filesystem::path createdDisk = Editor::ResolveTextureDiskPath(toolRoot, assetLogical);
+						NotifyAssetWritten(createdDisk);
+						SelectCreated(createdDisk, "create-texture-asset");
 					}
-					OpenTextureSettingsFor(m_Model.Root / assetLogical, false);
+					OpenTextureSettingsLogical(assetLogical, false);
 				}
 			}
 		}
@@ -546,25 +549,67 @@ void ContentBrowserPanel::OpenItem(const std::filesystem::path& path){
 		}
 		else if (LowerExtension(path) == ".gltf" || LowerExtension(path) == ".glb" || LowerExtension(path) == ".obj")
 		{
+			std::filesystem::path siblingPhys = path;
+			siblingPhys.replace_extension(".wmodel");
+			std::error_code siblingError;
+			if (std::filesystem::is_regular_file(siblingPhys, siblingError))
+			{
+				Asset::WModelData::MetaData siblingMeta;
+				std::string metaError;
+				if (Asset::WModelIO::ReadMeta(siblingPhys.string(), siblingMeta, &metaError)
+					&& siblingMeta.ImporterVersion == 1u)
+				{
+					bool upToDate = (m_Model.Scope == BrowserRootScope::EngineContent);
+					if (!upToDate)
+					{
+						const Asset::ModelImportSettings resolvedSettings =
+							Asset::ModelImportSettings::ResolveForImport(siblingPhys.string());
+						if (siblingMeta.SettingsHash == Asset::ModelImportSettings::Hash(resolvedSettings))
+						{
+							std::ifstream srcFile(path, std::ios::binary | std::ios::ate);
+							if (srcFile)
+							{
+								const std::streamoff srcSize = srcFile.tellg();
+								if (srcSize >= 0)
+								{
+									srcFile.seekg(0);
+									std::vector<uint8_t> srcBytes(static_cast<size_t>(srcSize));
+									if (srcSize == 0 || srcFile.read(reinterpret_cast<char*>(srcBytes.data()), srcSize))
+									{
+										uint64_t hash = 14695981039346656037ULL;
+										for (const uint8_t byte : srcBytes)
+										{
+											hash ^= byte;
+											hash *= 1099511628211ULL;
+										}
+										upToDate = (hash == siblingMeta.SourceFingerprint);
+									}
+								}
+							}
+						}
+					}
+					if (upToDate)
+					{
+						std::string siblingLogical;
+						if (!LogicalPathFor(siblingPhys, &siblingLogical))
+							siblingLogical = siblingPhys.generic_string();
+						m_Host.OpenModelPreview(siblingLogical);
+						WLD_CORE_INFO("[model] opened existing .wmodel for '{0}': {1}",
+							path.filename().generic_string(), siblingLogical);
+						return;
+					}
+				}
+			}
 			std::string message;
-			std::string logicalModel;
 			std::error_code destError;
 			const std::filesystem::path destRelative =
-				std::filesystem::relative(m_Model.Current, m_Model.Root, destError);
-			const std::string destination = destError ? std::string() : destRelative.generic_string();
-			if (!m_Host.ImportModelFileTo(path.string(), destination, &message, &logicalModel))
-				WLD_CORE_WARN("[model] import '{0}' failed: {1}", path.string(), message);
-			else
+				std::filesystem::relative(path.parent_path(), m_Model.Root, destError);
+			const std::string destination = (destError || destRelative == ".") ? std::string() : destRelative.generic_string();
+			if (!m_Host.RequestImportModelFileToAsync(path.string(), destination, m_Model.Root,
+				m_Model.Scope == BrowserRootScope::EngineContent, &message))
 			{
-				WLD_CORE_INFO("[model] {0}", message);
-				InvalidateContents();
-				if (m_Model.Search[0])
-					UpdateSearch();
-				if (!logicalModel.empty())
-				{
-					SelectCreated(m_Model.Root / logicalModel, "import-model");
-					m_Host.OpenModelPreview(logicalModel);
-				}
+				WLD_CORE_WARN("[model] import '{0}' failed: {1}", path.string(), message);
+				NotifyAssetFailure(message);
 			}
 		}
 		else

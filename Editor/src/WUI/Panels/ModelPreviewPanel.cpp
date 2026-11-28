@@ -220,6 +220,8 @@ namespace World
 
 	ModelPreviewPanel::~ModelPreviewPanel()
 	{
+		if (m_AsyncLoadFuture.valid())
+			m_AsyncLoadFuture.wait();
 		if (m_AsyncSyncFuture.valid())
 			m_AsyncSyncFuture.wait();
 		if (m_AsyncGenFuture.valid())
@@ -349,6 +351,8 @@ namespace World
 
 	void ModelPreviewPanel::Reload()
 	{
+		++m_AsyncLoadRevision;
+		m_AsyncLoadRunning = false;
 		if (m_AsyncSyncFuture.valid())
 			m_AsyncSyncFuture.wait();
 		m_AsyncSyncRunning = false;
@@ -635,17 +639,108 @@ namespace World
 		m_CollisionStatusMessage.clear();
 		m_CollisionStatusIsError = false;
 
-		std::string error;
-		m_Mesh = Mesh::LoadWModel(m_LogicalPath, &error);
-		if (const Asset::WModelData* sourceData = m_Mesh ? m_Mesh->GetSkinSourceData() : nullptr)
+		const bool forceSync = (std::getenv("WLD_HEADLESS") != nullptr || std::getenv("WLD_CAPTURE_PREVIEW") != nullptr);
+		Ref<Mesh> cachedMesh = Mesh::FindCachedWModel(m_LogicalPath);
+		if (cachedMesh || forceSync)
 		{
-			m_Data = *sourceData;
-			m_DataValid = true;
+			std::string error;
+			Ref<Mesh> loadedMesh = cachedMesh ? cachedMesh : Mesh::LoadWModel(m_LogicalPath, &error);
+			Asset::WModelData metaData;
+			bool metaLoaded = false;
+			if (const Asset::WModelData* sourceData = loadedMesh ? loadedMesh->GetSkinSourceData() : nullptr)
+			{
+				metaData = *sourceData;
+				metaLoaded = true;
+			}
+			else
+			{
+				metaLoaded = Asset::WModelIO::ReadMetadata(m_LogicalPath, metaData, &error);
+			}
+			FinalizeModelLoad(std::move(loadedMesh), std::move(metaData), metaLoaded, error);
+			return;
 		}
-		else
+
+		if (m_AsyncLoadFuture.valid())
+			m_AsyncLoadFuture.wait();
+		m_Status = Wui::Tr("panel.model.status.loading", "Loading ") + m_LogicalPath + "…";
+		m_StatusIsError = false;
+		m_AsyncLoadRunning = true;
+		const uint64_t revision = m_AsyncLoadRevision;
+		const std::string logicalPath = m_LogicalPath;
+		m_AsyncLoadFuture = std::async(std::launch::async,
+			[revision, logicalPath]() -> AsyncModelLoadResult
+			{
+				AsyncModelLoadResult res;
+				res.Revision = revision;
+				res.LogicalPath = logicalPath;
+				std::vector<uint8_t> rawBytes;
+				if (!Asset::WModelIO::ReadRawBytes(logicalPath, rawBytes, &res.Error))
+					return res;
+				Asset::WModelData fullData;
+				if (!Asset::WModelIO::Parse(rawBytes.data(), rawBytes.size(), fullData, &res.Error))
+					return res;
+				rawBytes.clear();
+				rawBytes.shrink_to_fit();
+				const bool keepSkinSource = (fullData.VertexLayoutId == Mesh::kVertexLayoutSkinned)
+					|| !fullData.MorphTargets.empty();
+				if (!keepSkinSource)
+				{
+					res.Metadata.Flags = fullData.Flags;
+					res.Metadata.VertexLayoutId = fullData.VertexLayoutId;
+					res.Metadata.Meta = fullData.Meta;
+					res.Metadata.Bounds = fullData.Bounds;
+					res.Metadata.Submeshes = fullData.Submeshes;
+					res.Metadata.Meshes = fullData.Meshes;
+					res.Metadata.Nodes = fullData.Nodes;
+					res.Metadata.MaterialSlots = fullData.MaterialSlots;
+					res.Metadata.Skins = fullData.Skins;
+					res.Metadata.Animations = fullData.Animations;
+					res.Metadata.Collision = fullData.Collision;
+					res.MetadataLoaded = true;
+				}
+				res.LoadedMesh = Mesh::BuildFromWModel(std::move(fullData), logicalPath, &res.Error);
+				if (res.LoadedMesh && keepSkinSource)
+				{
+					if (const Asset::WModelData* sourceData = res.LoadedMesh->GetSkinSourceData())
+					{
+						res.Metadata = *sourceData;
+						res.MetadataLoaded = true;
+					}
+				}
+				return res;
+			});
+	}
+
+	void ModelPreviewPanel::PollAsyncModelLoad()
+	{
+		if (!m_AsyncLoadRunning || !m_AsyncLoadFuture.valid())
+			return;
+		if (m_AsyncLoadFuture.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready)
+			return;
+		AsyncModelLoadResult res = m_AsyncLoadFuture.get();
+		m_AsyncLoadRunning = false;
+		if (res.Revision != m_AsyncLoadRevision || res.LogicalPath != m_LogicalPath)
+			return;
+		Ref<Mesh> mesh = std::move(res.LoadedMesh);
+		if (mesh)
 		{
-			m_DataValid = Asset::WModelIO::ReadMetadata(m_LogicalPath, m_Data, &error);
+			const PathId key = StringPool::Get().InternPath(m_LogicalPath);
+			if (!Mesh::AdoptWModel(key, mesh))
+			{
+				if (Ref<Mesh> existing = Mesh::FindCachedWModel(key))
+					mesh = std::move(existing);
+			}
 		}
+		FinalizeModelLoad(std::move(mesh), std::move(res.Metadata), res.MetadataLoaded, res.Error);
+	}
+
+	void ModelPreviewPanel::FinalizeModelLoad(Ref<Mesh> mesh, Asset::WModelData metaData,
+		bool metaLoaded, const std::string& error)
+	{
+		m_Mesh = std::move(mesh);
+		m_Data = std::move(metaData);
+		m_DataValid = metaLoaded;
+		InvalidatePoseAndBoundsCache();
 		if constexpr (HasCollisionMember<Asset::WModelData>::value)
 		{
 			if (m_DataValid && m_Data.Collision.CollisionType != 0)
@@ -1721,6 +1816,7 @@ namespace World
 	void ModelPreviewPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host)
 	{
 		WLD_TRACE_FUNCTION();
+		PollAsyncModelLoad();
 		PollAsyncLODTasks(host);
 		PollAsyncSyncCheck();
 
@@ -1866,7 +1962,9 @@ namespace World
 		{
 			Wui::PanelBackground(ctx, previewRect, theme.ContentBg, theme.Radius);
 			Wui::Label(ctx, { previewRect.X + 12.0f, previewRect.Y + 14.0f },
-				Wui::Tr("panel.model.preview_unavailable", "Preview unavailable (model not loaded or RHI device not ready)"),
+				m_AsyncLoadRunning
+					? Wui::Tr("panel.model.loading_preview", "Loading 3D model…")
+					: Wui::Tr("panel.model.preview_unavailable", "Preview unavailable (model not loaded or RHI device not ready)"),
 				theme.TextMuted, theme.FontSizeSmall);
 		}
 

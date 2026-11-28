@@ -33,7 +33,8 @@ namespace World::Editor
 		//   <…>.VSMain|VSMainInstanced|VSMainSkinned.spv | .gl.spv
 		//   <…>.PSMain.reflection.json | .gl.reflection.json
 		//  `MaterialLibrary::SurfaceArtifactLogicalPath` / `SurfaceReflectionLogicalPath`,
-		void StageEngineContent(const fs::path& cookedContentDir, size_t& outFilesCopied)
+		void StageEngineContent(const fs::path& cookedContentDir, const fs::path& textureCacheDir,
+			size_t& outFilesCopied, bool stripSourceTextures)
 		{
 			outFilesCopied = 0;
 			const fs::path engineRoot = World::Paths::EngineContentRoot();
@@ -42,6 +43,16 @@ namespace World::Editor
 				return;
 
 			const fs::path targetBase = cookedContentDir / "engine";
+			const World::TextureBakeStats engineTextures = World::TextureCompiler::BakeDirectory(
+				engineRoot, targetBase, textureCacheDir, World::TextureBakeOptions {});
+			WLD_CORE_INFO("[tex-engine] baked={0} uptodate={1} skipped={2} failed={3}",
+				engineTextures.Baked, engineTextures.UpToDate, engineTextures.Skipped, engineTextures.Failed);
+			for (const std::string& textureError : engineTextures.Errors)
+				WLD_CORE_ERROR("[tex-engine] {0}", textureError);
+			if (engineTextures.Failed)
+				throw std::runtime_error("Engine content texture baking failed ("
+					+ std::to_string(engineTextures.Failed) + " failed)");
+
 			for (const fs::directory_entry& entry : fs::recursive_directory_iterator(
 				engineRoot, fs::directory_options::skip_permission_denied, ec))
 			{
@@ -61,7 +72,11 @@ namespace World::Editor
 				for (char& ch : ext)
 					ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
 
-				if (ext == ".gltf" || ext == ".glb" || filenameLower == ".gitkeep")
+				if (ext == ".gltf" || ext == ".glb" || ext == ".obj" || filenameLower == ".gitkeep")
+					continue;
+				if (World::TextureCompiler::IsTextureSourceExtension(ext))
+					continue;
+				if (stripSourceTextures && ext == ".wtex")
 					continue;
 				if (filenameLower.size() > 11 && filenameLower.compare(filenameLower.size() - 11, 11, ".wmodel.png") == 0)
 					continue;
@@ -421,7 +436,9 @@ namespace World::Editor
 				if (!entry.is_regular_file(fileEc))
 					continue;
 				const std::string extension = LowercaseExtension(entry.path());
-				if (!World::TextureCompiler::IsTextureSourceExtension(extension))
+				const bool isSource = World::TextureCompiler::IsTextureSourceExtension(extension);
+				const bool isAsset = (extension == ".wtex");
+				if (!isSource && !isAsset)
 					continue;
 				++result.Sources;
 
@@ -444,12 +461,15 @@ namespace World::Editor
 				{
 					++result.Failed;
 					if (result.Error.empty())
-						result.Error = "source texture has no baked artifact: " + logical
+						result.Error = "texture has no baked artifact: " + logical
 							+ " (expected " + artifactPath.string() + ")";
 					continue;
 				}
 				++result.Artifacts;
-				result.Stripped += removePair(cookedContentDir / logical, cookedContentDir / World::TextureAssetPathForSource(logical));
+				if (isAsset)
+					result.Stripped += removePair(fs::path(), cookedContentDir / logical);
+				else
+					result.Stripped += removePair(cookedContentDir / logical, cookedContentDir / World::TextureAssetPathForSource(logical));
 			}
 
 			std::error_code bakedWalkEc;
@@ -860,7 +880,7 @@ namespace World::Editor
 
 						{
 				size_t engineFilesCopied = 0;
-				StageEngineContent(cookedContentDir, engineFilesCopied);
+				StageEngineContent(cookedContentDir, textureCacheDir, engineFilesCopied, options.StripSourceTextures);
 				WLD_CORE_INFO("[cook] staged {0} built-in engine content file(s) under engine/", engineFilesCopied);
 			}
 

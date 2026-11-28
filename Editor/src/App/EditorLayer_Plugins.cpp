@@ -519,6 +519,7 @@ void EditorLayer::OnDetach(){
 			m_AiServer->Stop();
 			m_AiServer.reset();
 		}
+		WaitForPendingModelImports();
 		if (m_CookingThread.joinable())
 			m_CookingThread.join();
 		m_ShowCookingProgress = false;
@@ -690,6 +691,7 @@ void EditorLayer::OnUpdate(Timestep ts){
 		}
 		PollCppModuleBuild();
 		PollPluginBuild();
+		PollAsyncModelImports();
 		if (!m_ActiveScene || !m_SceneRenderer)
 			return;
 		PollScriptHotReload(ts.GetSeconds());

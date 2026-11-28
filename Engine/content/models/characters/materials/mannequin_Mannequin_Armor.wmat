@@ -6,10 +6,10 @@ BaseColor: [0.89320695, 0.89839405, 0.90354544, 1]
 Metallic: 1
 Roughness: 1
 Emissive: [0, 0, 0]
-AlbedoTexture: "models/characters/textures/mannequin_5.png"
-NormalTexture: "models/characters/textures/mannequin_3.png"
-MetallicRoughnessTexture: "models/characters/textures/mannequin_4.png"
-OcclusionTexture: "models/characters/textures/mannequin_4.png"
+AlbedoTexture: "engine/models/characters/textures/mannequin_5.wtex"
+NormalTexture: "engine/models/characters/textures/mannequin_3.wtex"
+MetallicRoughnessTexture: "engine/models/characters/textures/mannequin_4.wtex"
+OcclusionTexture: "engine/models/characters/textures/mannequin_4.wtex"
 EmissiveTexture: ""
 HeightTexture: ""
 OcclusionStrength: 1

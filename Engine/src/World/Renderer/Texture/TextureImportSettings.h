@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <vector>
 
 namespace World
 {
@@ -86,6 +87,12 @@ namespace World
 	};
 
 	constexpr const char* kTextureAssetPayloadMarker = "---payload";
+
+	WLD_API bool ParseTextureAssetBytes(const std::vector<uint8_t>& bytes, TextureAssetFile& out,
+		std::string& error);
+	WLD_API bool SerializeTextureAssetBytes(const TextureImportSettings& settings,
+		const std::vector<uint8_t>& payload, std::vector<uint8_t>& outBytes, std::string& error,
+		AssetId* outIdentity = nullptr);
 
 	WLD_API bool LoadTextureAssetFile(const std::filesystem::path& path, TextureAssetFile& out,
 		std::string& error);

@@ -485,6 +485,51 @@ namespace World
 		}
 	}
 
+	bool ParseTextureAssetBytes(const std::vector<uint8_t>& bytes, TextureAssetFile& out,
+		std::string& error)
+	{
+		out = TextureAssetFile {};
+		error.clear();
+		const std::string text(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+		size_t payloadStart = text.size();
+		const size_t markerAt = FindPayloadMarker(text, &payloadStart);
+		const std::string header = markerAt == std::string::npos ? text : text.substr(0, markerAt);
+
+		if (!TextureImportSettings::Parse(header, out.Settings, error))
+			return false;
+		if (markerAt == std::string::npos)
+		{
+			out.LegacySource = out.Settings.Source;
+			return true;
+		}
+		out.Payload.assign(bytes.begin() + static_cast<std::ptrdiff_t>(payloadStart), bytes.end());
+		return true;
+	}
+
+	bool SerializeTextureAssetBytes(const TextureImportSettings& settingsIn,
+		const std::vector<uint8_t>& payload, std::vector<uint8_t>& outBytes, std::string& error,
+		AssetId* outIdentity)
+	{
+		outBytes.clear();
+		error.clear();
+		if (payload.empty())
+		{
+			error = "texture asset payload is empty (a .wtex container must embed the source bytes)";
+			return false;
+		}
+		TextureImportSettings settings = settingsIn;
+		settings.Source.clear();
+		if (!settings.Identity.IsValid())
+			settings.Identity = GenerateAssetId();
+		if (outIdentity)
+			*outIdentity = settings.Identity;
+		const std::string header = settings.Serialize() + std::string(kTextureAssetPayloadMarker) + "\n";
+		outBytes.reserve(header.size() + payload.size());
+		outBytes.insert(outBytes.end(), header.begin(), header.end());
+		outBytes.insert(outBytes.end(), payload.begin(), payload.end());
+		return true;
+	}
+
 	bool LoadTextureAssetFile(const std::filesystem::path& path, TextureAssetFile& out,
 		std::string& error)
 	{
@@ -505,22 +550,11 @@ namespace World
 				input.read(reinterpret_cast<char*>(bytes.data()), size);
 		}
 
-		const std::string text(reinterpret_cast<const char*>(bytes.data()), bytes.size());
-		size_t payloadStart = text.size();
-		const size_t markerAt = FindPayloadMarker(text, &payloadStart);
-		const std::string header = markerAt == std::string::npos ? text : text.substr(0, markerAt);
-
-		if (!TextureImportSettings::Parse(header, out.Settings, error))
+		if (!ParseTextureAssetBytes(bytes, out, error))
 		{
 			error = path.generic_string() + ": " + error;
 			return false;
 		}
-		if (markerAt == std::string::npos)
-		{
-			out.LegacySource = out.Settings.Source;
-			return true;
-		}
-		out.Payload.assign(bytes.begin() + static_cast<std::ptrdiff_t>(payloadStart), bytes.end());
 		return true;
 	}
 
@@ -528,13 +562,10 @@ namespace World
 		std::string& error)
 	{
 		error.clear();
-		if (!asset.Settings.Identity.IsValid())
-			asset.Settings.Identity = GenerateAssetId();
-		if (asset.Payload.empty())
-		{
-			error = "texture asset payload is empty (a .wtex container must embed the source bytes)";
+		std::vector<uint8_t> serialized;
+		if (!SerializeTextureAssetBytes(asset.Settings, asset.Payload, serialized, error,
+				&asset.Settings.Identity))
 			return false;
-		}
 		std::error_code directoryError;
 		if (!path.parent_path().empty())
 			std::filesystem::create_directories(path.parent_path(), directoryError);
@@ -547,12 +578,8 @@ namespace World
 				error = "cannot write " + temporary.generic_string();
 				return false;
 			}
-			TextureImportSettings settings = asset.Settings;
-			settings.Source.clear();
-			output << settings.Serialize();
-			output << kTextureAssetPayloadMarker << "\n";
-			output.write(reinterpret_cast<const char*>(asset.Payload.data()),
-				static_cast<std::streamsize>(asset.Payload.size()));
+			output.write(reinterpret_cast<const char*>(serialized.data()),
+				static_cast<std::streamsize>(serialized.size()));
 		}
 		std::error_code renameError;
 		std::filesystem::rename(temporary, path, renameError);

@@ -358,6 +358,34 @@ namespace World
 		stbi_uc* pixels = LoadPixels(path, flipVertically, 4, width, height, channels);
 		if (!pixels)
 		{
+			if (!IsTextureAssetPath(path))
+			{
+				const std::string wtexFallback = TextureAssetPathForSource(path);
+				if (!wtexFallback.empty() && wtexFallback != path && IsTextureAssetPath(wtexFallback))
+				{
+					std::vector<uint8_t> rawBytes;
+					if (ReadAssetBytes(wtexFallback, rawBytes) && !rawBytes.empty())
+					{
+						TextureAssetFile parsed;
+						std::string parseError;
+						if (ParseTextureAssetBytes(rawBytes, parsed, parseError) && !parsed.Payload.empty())
+						{
+							TextureData fallbackData = LoadTextureDataFromMemory(parsed.Payload, flipVertically);
+							if (fallbackData.Valid)
+								return fallbackData;
+						}
+					}
+					TextureAssetFile diskAsset;
+					std::string diskErr;
+					if (LoadTextureAssetFile(ResolveTextureDiskPath(wtexFallback), diskAsset, diskErr)
+						&& !diskAsset.Payload.empty())
+					{
+						TextureData fallbackData = LoadTextureDataFromMemory(diskAsset.Payload, flipVertically);
+						if (fallbackData.Valid)
+							return fallbackData;
+					}
+				}
+			}
 			WLD_CORE_WARN("Failed to load image '{0}'; using 1x1 white fallback", path);
 			return MakeWhiteFallback();
 		}

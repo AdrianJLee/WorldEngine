@@ -421,6 +421,59 @@ int main()
 			CHECK(header.Format == TextureBlockFormat::Bc5);
 			const World::Crypto::Sha256Digest digest = World::Crypto::Sha256(payload);
 			CHECK(std::memcmp(header.SourceSha256, digest.Bytes, 32) == 0);
+
+			std::vector<uint8_t> serializedBytes;
+			AssetId roundTripId;
+			CHECK(SerializeTextureAssetBytes(reloaded.Settings, payload, serializedBytes, error, &roundTripId));
+			CHECK(roundTripId == reloaded.Settings.Identity);
+			TextureAssetFile parsedMem;
+			CHECK(ParseTextureAssetBytes(serializedBytes, parsedMem, error));
+			CHECK(parsedMem.Settings.Usage == TextureUsage::Normal);
+			CHECK(parsedMem.Payload == payload);
+		}
+
+		{
+			const std::filesystem::path engineContent = std::filesystem::path(WLD_REPO_ROOT) / "Engine" / "content";
+			std::error_code ec;
+			if (std::filesystem::is_directory(engineContent, ec))
+			{
+				for (const auto& entry : std::filesystem::recursive_directory_iterator(
+					engineContent, std::filesystem::directory_options::skip_permission_denied, ec))
+				{
+					if (!entry.is_regular_file(ec))
+						continue;
+					std::string ext = entry.path().extension().string();
+					for (char& ch : ext)
+						ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+					CHECK(ext != ".png");
+					CHECK(ext != ".gltf");
+					CHECK(ext != ".glb");
+					if (ext == ".wtex")
+					{
+						TextureAssetFile parsedEngineTex;
+						std::string parseErr;
+						CHECK(LoadTextureAssetFile(entry.path(), parsedEngineTex, parseErr));
+						CHECK(parsedEngineTex.Settings.Identity.IsValid());
+						CHECK(!parsedEngineTex.Payload.empty());
+						CHECK(parsedEngineTex.LegacySource.empty());
+					}
+				}
+				const std::filesystem::path sampleNorm = engineContent / "models" / "characters" / "textures" / "mannequin_0.wtex";
+				const std::filesystem::path sampleOrm = engineContent / "models" / "characters" / "textures" / "mannequin_1.wtex";
+				if (std::filesystem::exists(sampleNorm, ec) && std::filesystem::exists(sampleOrm, ec))
+				{
+					TextureAssetFile normFile, ormFile;
+					std::string err;
+					CHECK(LoadTextureAssetFile(sampleNorm, normFile, err));
+					CHECK(normFile.Settings.Usage == TextureUsage::Normal);
+					CHECK(normFile.Settings.EffectiveCompression() == TextureCompression::BC5);
+					CHECK(!normFile.Settings.EffectiveSrgb());
+					CHECK(LoadTextureAssetFile(sampleOrm, ormFile, err));
+					CHECK(ormFile.Settings.Usage == TextureUsage::Data);
+					CHECK(ormFile.Settings.EffectiveCompression() == TextureCompression::BC7);
+					CHECK(!ormFile.Settings.EffectiveSrgb());
+				}
+			}
 		}
 
 		std::printf("World.TextureImport: all checks passed\n");

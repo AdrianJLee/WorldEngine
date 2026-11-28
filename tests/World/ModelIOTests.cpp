@@ -11,6 +11,7 @@
 #include "World/Core/WorldContext.h"
 #include "World/Gameplay/Prefab/ModelInstance.h"
 #include "World/Renderer/Material.h"
+#include "World/Renderer/Texture/TextureImportSettings.h"
 #include "World/Renderer/MaterialLibrary.h"
 #include "World/Utils/Paths.h"
 #include "World/Renderer/Mesh.h"
@@ -326,7 +327,7 @@ namespace
 		CHECK(result.MaterialPaths[0] == "models/materials/D5Fixture_Tex.wmat");
 		CHECK(result.MaterialPaths[1] == "models/materials/D5Fixture_Solid.wmat");
 		CHECK(result.TexturePaths.size() == 1u);
-		CHECK(result.TexturePaths[0] == "models/textures/D5Fixture_0.png");
+		CHECK(result.TexturePaths[0] == "models/textures/D5Fixture_0.wtex");
 		bool hasNormalWarning = false;
 		for (const std::string& warning : result.Warnings)
 			if (Contains(warning, "NORMAL"))
@@ -335,10 +336,14 @@ namespace
 
 		const fs::path textureFile = root / result.TexturePaths[0];
 		CHECK(fs::exists(textureFile));
-		const std::vector<uint8_t> texture = ReadBytes(textureFile);
-		CHECK(texture.size() == 69u);
+		TextureAssetFile texAsset;
+		std::string texError;
+		CHECK(LoadTextureAssetFile(textureFile, texAsset, texError));
+		CHECK(texAsset.Settings.Usage == TextureUsage::Color);
+		CHECK(texAsset.Settings.Identity.IsValid());
+		CHECK(texAsset.Payload.size() == 69u);
 		const uint8_t pngSignature[8] = { 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A };
-		CHECK(std::memcmp(texture.data(), pngSignature, sizeof(pngSignature)) == 0);
+		CHECK(std::memcmp(texAsset.Payload.data(), pngSignature, sizeof(pngSignature)) == 0);
 
 		{
 			MaterialDesc desc;
@@ -708,7 +713,7 @@ namespace
 		CHECK(fs::exists(modelFile));
 		CHECK(fs::exists(cooked / "models" / "tests" / "materials" / "D5Fixture_Tex.wmat"));
 		CHECK(fs::exists(cooked / "models" / "tests" / "materials" / "D5Fixture_Solid.wmat"));
-		CHECK(fs::exists(cooked / "models" / "tests" / "textures" / "D5Fixture_0.png"));
+		CHECK(fs::exists(cooked / "models" / "tests" / "textures" / "D5Fixture_0.wtex"));
 
 		Asset::WModelData model;
 		std::string error;
@@ -732,7 +737,7 @@ namespace
 				MaterialIO::Parse(ReadText(cooked / "models" / "tests" / "materials" / "D5Fixture_Tex.wmat"),
 					desc, &parseError);
 			CHECK(parsed.Success);
-			CHECK(desc.AlbedoTexture == "models/tests/textures/D5Fixture_0.png");
+			CHECK(desc.AlbedoTexture == "models/tests/textures/D5Fixture_0.wtex");
 			CHECK(desc.NormalTexture.empty());
 		}
 
@@ -838,7 +843,7 @@ namespace
 		CHECK(first.WModelPath == "models/props/D5Fixture.wmodel");
 		CHECK(fs::exists(root / first.WModelPath));
 		CHECK(first.MaterialPaths[0] == "models/props/materials/D5Fixture_Tex.wmat");
-		CHECK(first.TexturePaths[0] == "models/props/textures/D5Fixture_0.png");
+		CHECK(first.TexturePaths[0] == "models/props/textures/D5Fixture_0.wtex");
 		const size_t materialCountAfterFirst = static_cast<size_t>(
 			std::distance(fs::directory_iterator(root / "models" / "props" / "materials"),
 				fs::directory_iterator()));
@@ -1755,10 +1760,10 @@ namespace
 			"grass_cluster",
 			"wild_flower",
 		};
-		const fs::path engineFoliageDir = Paths::EngineContentRoot() / "models" / "foliage";
+		const fs::path fixtureFoliageDir = fs::path(WLD_TEST_ASSETPATH) / "models" / "foliage";
 		for (const char* stem : kFoliageGltfs)
 		{
-			const fs::path srcGltf = engineFoliageDir / (std::string(stem) + ".gltf");
+			const fs::path srcGltf = fixtureFoliageDir / (std::string(stem) + ".gltf");
 			CHECK(fs::exists(srcGltf, ec));
 			const fs::path outDir = tempOut / stem;
 			fs::create_directories(outDir, ec);
@@ -1770,6 +1775,7 @@ namespace
 			CHECK(res.TexturePaths.size() == 3u);
 			for (const std::string& texRel : res.TexturePaths)
 			{
+				CHECK(IsTextureAssetPath(texRel));
 				CHECK(fs::exists(outDir / texRel, ec));
 				CHECK(fs::file_size(outDir / texRel, ec) > 1024u);
 			}
@@ -1784,10 +1790,19 @@ namespace
 			CHECK(desc.DoubleSided);
 			CHECK(desc.BlendMode == MaterialBlendMode::Masked);
 			CHECK(desc.Subsurface > 0.2f);
-			CHECK(!desc.AlbedoTexture.empty());
-			CHECK(!desc.NormalTexture.empty());
-			CHECK(!desc.MetallicRoughnessTexture.empty());
-			CHECK(!desc.OcclusionTexture.empty());
+			CHECK(IsTextureAssetPath(desc.AlbedoTexture));
+			CHECK(IsTextureAssetPath(desc.NormalTexture));
+			CHECK(IsTextureAssetPath(desc.MetallicRoughnessTexture));
+			CHECK(IsTextureAssetPath(desc.OcclusionTexture));
+
+			TextureAssetFile albAsset, normAsset, ormAsset;
+			CHECK(LoadTextureAssetFile(outDir / desc.AlbedoTexture, albAsset, err));
+			CHECK(albAsset.Settings.Usage == TextureUsage::Color);
+			CHECK(LoadTextureAssetFile(outDir / desc.NormalTexture, normAsset, err));
+			CHECK(normAsset.Settings.Usage == TextureUsage::Normal);
+			CHECK(LoadTextureAssetFile(outDir / desc.MetallicRoughnessTexture, ormAsset, err));
+			CHECK(ormAsset.Settings.Usage == TextureUsage::Data);
+			CHECK(ormAsset.Settings.EffectiveCompression() == TextureCompression::BC7);
 		}
 
 		fs::remove_all(tempOut, ec);
@@ -1834,6 +1849,31 @@ namespace
 		CHECK(MaterialIO::Parse(ss.str(), steelMat, &err).Success);
 		CHECK(std::fabs(steelMat.Metallic - 1.0f) < 1e-4f);
 		CHECK(std::fabs(steelMat.Roughness - 0.25f) < 1e-4f);
+	}
+
+	void ParseHeaderAndBoundsAndFindCachedWModelContract()
+	{
+		const fs::path mannequinPath = fs::path(WLD_REPO_ROOT) / "Engine" / "content" / "models" / "characters" / "mannequin.wmodel";
+		if (!fs::exists(mannequinPath))
+			return;
+		std::vector<uint8_t> raw;
+		std::string err;
+		CHECK(Asset::WModelIO::ReadRawBytes(mannequinPath.string(), raw, &err));
+		Asset::WModelBounds bounds {};
+		Asset::WModelData::MetaData meta {};
+		CHECK(Asset::WModelIO::ParseHeaderAndBounds(raw.data(), raw.size(), bounds, &meta, &err));
+		CHECK(meta.Valid);
+		CHECK(meta.ImporterVersion == 1u);
+		CHECK(bounds.Max.y > bounds.Min.y);
+		const std::string cacheKey = "engine/models/characters/mannequin.wmodel";
+		Mesh::ClearWModelCache();
+		CHECK(Mesh::FindCachedWModel(cacheKey) == nullptr);
+		Ref<Mesh> loaded = Mesh::LoadWModel(mannequinPath.string(), &err);
+		CHECK(loaded != nullptr);
+		const PathId keyId = StringPool::Get().InternPath(cacheKey);
+		CHECK(Mesh::AdoptWModel(keyId, loaded));
+		CHECK(Mesh::FindCachedWModel(cacheKey) == loaded);
+		Mesh::ClearWModelCache();
 	}
 
 }
@@ -1916,6 +1956,7 @@ int main(int argc, char** argv)
 			{ "Wavefront OBJ + MTL imports multi-submesh PBR materials & MikkTSpace tangents round-trip", ObjWithMtlImportsMultiSubmeshAndOrthogonalTangents },
 			{ "Default mannequin.wmodel 5 material slots resolve in external project without fallback", DefaultMannequinMaterialSlotsResolveInExternalProject },
 			{ "Botanical foliage .gltf files embed & export all 3 PBR textures cleanly", BotanicalFoliageGltfImportsWithEmbeddedPbrTextures },
+			{ "ParseHeaderAndBounds + Mesh::FindCachedWModel contract on real mannequin.wmodel", ParseHeaderAndBoundsAndFindCachedWModelContract },
 		};
 		int failures = 0;
 		for (const auto& [name, test] : tests)

@@ -518,9 +518,157 @@ bool EditorLayer::ImportModelFile(const std::string& sourcePath, std::string* me
 			World::RefreshAssetCatalog(context, logicalModel);
 			for (const std::string& material : imported.MaterialPaths)
 				World::RefreshAssetCatalog(context, material);
+			for (const std::string& texture : imported.TexturePaths)
+				World::RefreshAssetCatalog(context, texture);
 		}
 		WLD_CORE_INFO("[model] {0}", text);
 		return true;
+	}
+
+
+bool EditorLayer::StartImportModelFileAsync(const std::string& sourcePath,
+		const std::string& destinationLogicalDir,
+		const std::filesystem::path& outputRoot,
+		bool engineContent,
+		std::string* message,
+		bool removeSourceOnSuccess){
+		if (sourcePath.empty())
+		{
+			if (message) *message = "Import failed: empty path";
+			return false;
+		}
+		std::error_code absError;
+		const std::filesystem::path source = std::filesystem::absolute(std::filesystem::path(sourcePath), absError);
+		const std::filesystem::path resolvedRoot = !outputRoot.empty()
+			? outputRoot
+			: (engineContent && !World::Paths::EngineContentRoot().empty()
+				? World::Paths::EngineContentRoot()
+				: World::Paths::AssetRoot());
+		if (resolvedRoot.empty())
+		{
+			if (message) *message = "Import failed: output content root is empty";
+			return false;
+		}
+		const std::string dedupKey = source.generic_string() + "|" + resolvedRoot.generic_string() + "|" + destinationLogicalDir;
+		for (const PendingModelImport& pending : m_PendingModelImports)
+		{
+			if (pending.Key == dedupKey)
+			{
+				if (message) *message = "Importing " + source.filename().string() + "…";
+				return true;
+			}
+		}
+		if (message) *message = "Importing " + source.filename().string() + "…";
+		PendingModelImport task;
+		task.Key = dedupKey;
+		task.Future = std::async(std::launch::async,
+			[source, resolvedRoot, destinationLogicalDir, engineContent, removeSourceOnSuccess]() -> AsyncModelImportResult
+			{
+				AsyncModelImportResult result;
+				result.EngineContent = engineContent;
+				result.RemoveSourceOnSuccess = removeSourceOnSuccess;
+				result.SourceFile = source;
+				result.OutputRoot = resolvedRoot;
+				World::Asset::GltfImportResult imported;
+				std::string error;
+				if (!World::Asset::ImportFile(source, resolvedRoot, &imported, &error, destinationLogicalDir))
+				{
+					result.Success = false;
+					result.Message = "glTF import failed: " + (error.empty() ? std::string("Unknown error") : error);
+					return result;
+				}
+				std::string logicalModel = imported.WModelPath;
+				std::replace(logicalModel.begin(), logicalModel.end(), '\\', '/');
+				if (std::filesystem::path(logicalModel).is_absolute())
+				{
+					std::error_code relError;
+					const std::filesystem::path relative = std::filesystem::relative(logicalModel, resolvedRoot, relError);
+					if (!relError && !relative.empty())
+						logicalModel = relative.generic_string();
+				}
+				if (engineContent && !logicalModel.empty() && logicalModel.rfind("engine/", 0) != 0)
+					logicalModel = "engine/" + logicalModel;
+				result.LogicalModel = logicalModel;
+				result.MaterialPaths.reserve(imported.MaterialPaths.size());
+				for (std::string matPath : imported.MaterialPaths)
+				{
+					std::replace(matPath.begin(), matPath.end(), '\\', '/');
+					if (engineContent && !matPath.empty() && matPath.rfind("engine/", 0) != 0)
+						matPath = "engine/" + matPath;
+					result.MaterialPaths.push_back(std::move(matPath));
+				}
+				result.TexturePaths.reserve(imported.TexturePaths.size());
+				for (std::string texPath : imported.TexturePaths)
+				{
+					std::replace(texPath.begin(), texPath.end(), '\\', '/');
+					if (engineContent && !texPath.empty() && texPath.rfind("engine/", 0) != 0)
+						texPath = "engine/" + texPath;
+					result.TexturePaths.push_back(std::move(texPath));
+				}
+				result.Message = "Imported " + logicalModel + " (mesh " + std::to_string(imported.MeshCount)
+					+ " / submesh " + std::to_string(imported.SubmeshCount)
+					+ " / nodes " + std::to_string(imported.NodeCount)
+					+ " / materials " + std::to_string(imported.MaterialPaths.size())
+					+ "); opened model preview";
+				result.Success = true;
+				return result;
+			});
+		m_PendingModelImports.push_back(std::move(task));
+		return true;
+	}
+
+
+void EditorLayer::PollAsyncModelImports(){
+		using namespace std::chrono_literals;
+		for (size_t index = 0; index < m_PendingModelImports.size(); )
+		{
+			PendingModelImport& task = m_PendingModelImports[index];
+			if (task.Future.valid() && task.Future.wait_for(0ms) == std::future_status::ready)
+			{
+				AsyncModelImportResult result = task.Future.get();
+				m_PendingModelImports.erase(m_PendingModelImports.begin() + static_cast<std::ptrdiff_t>(index));
+				if (result.Success)
+				{
+					AnimationSystem::ClearCache();
+					if (m_ActiveScene)
+					{
+						WorldContext& context = m_ActiveScene->GetContext();
+						World::RefreshAssetCatalog(context, result.LogicalModel);
+						for (const std::string& material : result.MaterialPaths)
+							World::RefreshAssetCatalog(context, material);
+						for (const std::string& texture : result.TexturePaths)
+							World::RefreshAssetCatalog(context, texture);
+					}
+					if (result.RemoveSourceOnSuccess && !result.SourceFile.empty())
+					{
+						std::error_code rmEc;
+						if (std::filesystem::remove(result.SourceFile, rmEc))
+							WLD_CORE_INFO("[model] removed source after import: {0}", result.SourceFile.generic_string());
+						else if (rmEc)
+							WLD_CORE_WARN("[model] could not remove source '{0}': {1}", result.SourceFile.generic_string(), rmEc.message());
+					}
+					WLD_CORE_INFO("[model] {0}", result.Message);
+				}
+				else
+				{
+					WLD_CORE_WARN("[model] {0}", result.Message);
+				}
+				m_Shell.OnAsyncModelImportCompleted(result.Success, result.Message,
+					result.OutputRoot, result.LogicalModel, result.EngineContent);
+			}
+			else
+			{
+				++index;
+			}
+		}
+	}
+
+
+void EditorLayer::WaitForPendingModelImports(){
+		for (PendingModelImport& task : m_PendingModelImports)
+			if (task.Future.valid())
+				task.Future.wait();
+		m_PendingModelImports.clear();
 	}
 
 

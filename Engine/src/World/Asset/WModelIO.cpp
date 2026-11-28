@@ -1930,6 +1930,19 @@ namespace World::Asset::WModelIO
 		return ParseMetaOnly(bytes.data(), bytes.size(), out, error);
 	}
 
+	bool ParseHeaderAndBounds(const uint8_t* bytes, size_t size, WModelBounds& outBounds,
+		WModelData::MetaData* outMeta, std::string* error)
+	{
+		std::string localError;
+		if (ParseHeaderAndBoundsImpl(bytes, size, outBounds, outMeta, localError))
+		{
+			if (error) error->clear();
+			return true;
+		}
+		if (error) *error = localError;
+		return false;
+	}
+
 	bool ReadHeaderAndBounds(const std::string& path, WModelBounds& outBounds,
 		WModelData::MetaData* outMeta, std::string* error)
 	{

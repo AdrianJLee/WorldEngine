@@ -65,7 +65,7 @@ namespace World
 		FoliageType defaultGrass;
 		defaultGrass.Name = "Wild Grass";
 		defaultGrass.MeshAsset.Path = StringPool::Get().InternPath("engine/models/foliage/grass_cluster.wmodel");
-		defaultGrass.MaterialAsset.Path = StringPool::Get().InternPath("engine/textures/foliage/grass_tuft.png");
+		defaultGrass.MaterialAsset.Path = StringPool::Get().InternPath("engine/textures/foliage/grass_tuft.wtex");
 		defaultGrass.Density = 2.0f;
 		defaultGrass.ScaleMinMax = glm::vec2(0.8f, 1.2f);
 		defaultGrass.RandomYaw = 360.0f;
@@ -652,7 +652,7 @@ namespace World
 			}
 			if (!type.MaterialAsset.Path.IsValid() || StringPool::Get().PathOf(type.MaterialAsset.Path).empty())
 			{
-				type.MaterialAsset.Path = StringPool::Get().InternPath(i == 1 ? "engine/textures/foliage/wild_flower.png" : (i == 3 ? "engine/textures/terrain/rock_albedo.png" : "engine/textures/foliage/grass_tuft.png"));
+				type.MaterialAsset.Path = StringPool::Get().InternPath(i == 1 ? "engine/textures/foliage/wild_flower.wtex" : (i == 3 ? "engine/textures/terrain/rock_albedo.wtex" : "engine/textures/foliage/grass_tuft.wtex"));
 			}
 
 			stream.read(reinterpret_cast<char*>(&type.Density), sizeof(type.Density));

@@ -41,13 +41,16 @@ bool ContentBrowserPanel::ResolveTextureBadge(const std::filesystem::path& sourc
 		std::error_code stampError;
 		const std::filesystem::file_time_type sourceStamp =
 			std::filesystem::last_write_time(sourcePath, stampError);
-		const std::filesystem::path assetPath = TextureAssetPathForSource(sourcePath.generic_string());
+		const bool isAssetFile = IsTextureAssetPath(sourcePath.generic_string());
+		const std::filesystem::path assetPath = isAssetFile
+			? sourcePath
+			: std::filesystem::path(TextureAssetPathForSource(sourcePath.generic_string()));
 		std::filesystem::path artifactPath = sourcePath.parent_path()
 			/ (sourcePath.stem().string() + ".wtexc");
 		std::error_code artifactStampError;
 		if (!std::filesystem::is_regular_file(artifactPath, artifactStampError))
 			artifactPath = std::filesystem::path(sourcePath.string() + ".wtexc");
-		const bool assetExists = std::filesystem::is_regular_file(assetPath, stampError);
+		const bool assetExists = isAssetFile || std::filesystem::is_regular_file(assetPath, stampError);
 		const std::filesystem::file_time_type assetStamp = assetExists
 			? std::filesystem::last_write_time(assetPath, stampError)
 			: std::filesystem::file_time_type {};
@@ -185,7 +188,7 @@ void ContentBrowserPanel::RegisterTextureBadgeNode(const BrowserSlice& slice, co
 		node.Value = std::string("asset=") + (slice.HasTextureAsset ? "yes" : "no")
 			+ ";artifact=" + TextureArtifactBadgeCode(slice.TextureArtifact);
 		node.Tooltip = Wui::Tr("panel.content_browser.badge.texture_tooltip",
-			"Source image of a texture: its import settings live in the sibling .wtex asset, and the "
+			"Texture asset (.wtex): import settings and embedded image live in this file, and the "
 			"status is the baked artifact (<stem>.wtexc).") + "  " + logical;
 		node.Rect = rect;
 		node.Enabled = true;
@@ -215,9 +218,33 @@ void ContentBrowserPanel::RegisterGeneratedBadgeNode(const BrowserSlice& slice, 
 	}
 
 
-void ContentBrowserPanel::OpenTextureSettingsFor(const std::filesystem::path& path, bool resetConfirm){
-		std::string logical;
-		if (!LogicalPathFor(path, &logical))
+void ContentBrowserPanel::RegisterUnexpectedSourceBadgeNode(const BrowserSlice& slice, const Wui::WuiRect& rect){
+		const std::string& logical = slice.LogicalPath;
+		Wui::WuiAccessNode node;
+		node.Id = Wui::HashId(("browser.badge.unexpected_source." + logical).c_str());
+		node.Window = Wui::WuiAccessibility::Get().CurrentWindow();
+		node.Panel = Wui::WuiAccessibility::Get().CurrentPanel();
+		node.Kind = "badge";
+		node.Label = Wui::Tr("panel.content_browser.badge.unexpected_source", "Source in Content");
+		node.Value = "warning:source_in_content";
+		node.Tooltip = Wui::Tr("panel.content_browser.badge.unexpected_source.tooltip",
+			"Raw source file inside Content — normal imports only keep .wtex / .wmodel. "
+			"Right-click to import and remove this raw file.") + "  " + logical;
+		node.Rect = rect;
+		node.Enabled = true;
+		node.Interactive = false;
+		node.Visible = true;
+		Wui::WuiAccessibility::Get().Register(node);
+	}
+
+
+std::filesystem::path ContentBrowserPanel::TextureToolRoot() const{
+		return World::Paths::AssetRoot().empty() ? m_Model.Root : World::Paths::AssetRoot();
+	}
+
+
+void ContentBrowserPanel::OpenTextureSettingsLogical(const std::string& logical, bool resetConfirm){
+		if (logical.empty())
 		{
 			NotifyAssetFailure(Wui::Tr("panel.content_browser.texture.outside_root",
 				"Texture settings need an asset inside the content root."));
@@ -231,6 +258,18 @@ void ContentBrowserPanel::OpenTextureSettingsFor(const std::filesystem::path& pa
 	}
 
 
+void ContentBrowserPanel::OpenTextureSettingsFor(const std::filesystem::path& path, bool resetConfirm){
+		std::string logical;
+		if (!LogicalPathFor(path, &logical))
+		{
+			NotifyAssetFailure(Wui::Tr("panel.content_browser.texture.outside_root",
+				"Texture settings need an asset inside the content root."));
+			return;
+		}
+		OpenTextureSettingsLogical(logical, resetConfirm);
+	}
+
+
 void ContentBrowserPanel::CreateTextureAssetFor(const std::filesystem::path& sourcePath){
 		std::string logical;
 		if (!LogicalPathFor(sourcePath, &logical))
@@ -241,7 +280,8 @@ void ContentBrowserPanel::CreateTextureAssetFor(const std::filesystem::path& sou
 		}
 		std::string assetLogical;
 		std::string error;
-		if (!Editor::CreateTextureAssetForSource(m_Model.Root, logical, &assetLogical, error))
+		const std::filesystem::path toolRoot = TextureToolRoot();
+		if (!Editor::CreateTextureAssetForSource(toolRoot, logical, &assetLogical, error))
 		{
 			NotifyAssetFailure(error);
 			WLD_CORE_WARN("[texture] create texture asset failed: {0}", error);
@@ -252,9 +292,123 @@ void ContentBrowserPanel::CreateTextureAssetFor(const std::filesystem::path& sou
 		m_Host.Notify(Wui::TrFormat("panel.content_browser.notice.texture_asset_created",
 			"Created {asset}", { { "asset", assetLogical } }));
 		WLD_CORE_INFO("[texture] created texture asset: {0}", assetLogical);
-		const std::filesystem::path assetPath = m_Model.Root / assetLogical;
+		const std::filesystem::path assetPath = Editor::ResolveTextureDiskPath(toolRoot, assetLogical);
 		SelectCreated(assetPath, "create-texture-asset");
-		OpenTextureSettingsFor(assetPath, false);
+		OpenTextureSettingsLogical(assetLogical, false);
+	}
+
+
+void ContentBrowserPanel::ImportSourceToWtex(const std::filesystem::path& sourcePath, bool removeSource){
+		std::vector<uint8_t> payload;
+		{
+			std::ifstream input(sourcePath, std::ios::binary | std::ios::ate);
+			if (!input.is_open())
+			{
+				NotifyAssetFailure("Cannot open source image: " + sourcePath.generic_string());
+				return;
+			}
+			const std::streamoff size = input.tellg();
+			if (size <= 0)
+			{
+				NotifyAssetFailure("Source image is empty: " + sourcePath.generic_string());
+				return;
+			}
+			input.seekg(0);
+			payload.resize(static_cast<size_t>(size));
+			if (!input.read(reinterpret_cast<char*>(payload.data()), size))
+			{
+				NotifyAssetFailure("Cannot read source image: " + sourcePath.generic_string());
+				return;
+			}
+		}
+
+		std::filesystem::path target = sourcePath;
+		target.replace_extension(".wtex");
+		TextureAssetFile container;
+		std::string existingErr;
+		std::error_code existsEc;
+		if (std::filesystem::is_regular_file(target, existsEc))
+		{
+			TextureAssetFile existing;
+			if (LoadTextureAssetFile(target, existing, existingErr))
+				container.Settings = existing.Settings;
+		}
+		container.Payload = std::move(payload);
+		std::string saveError;
+		if (!SaveTextureAssetFile(target, container, saveError))
+		{
+			NotifyAssetFailure(saveError);
+			WLD_CORE_WARN("[texture] import to .wtex failed: {0}", saveError);
+			return;
+		}
+		if (removeSource)
+		{
+			std::error_code rmEc;
+			for (int attempt = 0; attempt < 5; ++attempt)
+			{
+				rmEc.clear();
+				if (std::filesystem::remove(sourcePath, rmEc) || !rmEc)
+					break;
+				std::this_thread::sleep_for(std::chrono::milliseconds(15));
+			}
+			if (rmEc)
+				WLD_CORE_WARN("[texture] imported '{0}' to .wtex, but failed to remove source: {1}",
+					sourcePath.generic_string(), rmEc.message());
+		}
+		NotifyAssetWritten(target);
+		m_TextureBadges.erase(sourcePath);
+		m_TextureBadges.erase(target);
+		InvalidateContents();
+		if (m_Model.Search[0])
+			UpdateSearch();
+		std::string assetLogical;
+		if (!LogicalPathFor(target, &assetLogical))
+			assetLogical = target.generic_string();
+		m_Host.Notify(Wui::TrFormat("panel.content_browser.notice.texture_asset_created",
+			"Created {asset}", { { "asset", assetLogical } }));
+		WLD_CORE_INFO("[texture] imported source '{0}' -> '{1}' (removedSource={2})",
+			sourcePath.generic_string(), assetLogical, removeSource ? "yes" : "no");
+		if (m_Ctx)
+			m_Ctx->RecordOp("browser", removeSource ? "import-wtex-remove-source" : "import-wtex",
+				sourcePath.filename().generic_string(), assetLogical);
+		SelectCreated(target, "import-texture");
+		OpenTextureSettingsLogical(assetLogical, false);
+	}
+
+
+void ContentBrowserPanel::ImportSourceToWmodel(const std::filesystem::path& sourcePath, bool removeSource){
+		std::string message;
+		std::error_code destError;
+		const std::filesystem::path destRelative =
+			std::filesystem::relative(sourcePath.parent_path(), m_Model.Root, destError);
+		const std::string destination = (destError || destRelative == ".")
+			? std::string() : destRelative.generic_string();
+		if (!m_Host.RequestImportModelFileToAsync(sourcePath.string(), destination, m_Model.Root,
+				m_Model.Scope == BrowserRootScope::EngineContent, &message, removeSource))
+		{
+			WLD_CORE_WARN("[model] import '{0}' failed: {1}", sourcePath.string(), message);
+			NotifyAssetFailure(message);
+		}
+		else if (m_Ctx)
+		{
+			m_Ctx->RecordOp("browser", removeSource ? "import-wmodel-remove-source" : "import-wmodel",
+				sourcePath.filename().generic_string(), destination);
+		}
+	}
+
+
+void ContentBrowserPanel::ImportTextureDialog(const std::filesystem::path& destDir){
+		const std::string picked = FileDialogs::OpenFile(
+			"Images (*.png;*.jpg;*.jpeg;*.tga;*.bmp)\0*.png;*.jpg;*.jpeg;*.tga;*.bmp\0All Files (*.*)\0*.*\0");
+		if (picked.empty())
+			return;
+		const std::filesystem::path source(picked);
+		const std::filesystem::path prevCurrent = m_Model.Current;
+		std::error_code dirEc;
+		if (std::filesystem::is_directory(destDir, dirEc) && IsWithinOrEqual(destDir, m_Model.Root))
+			m_Model.Current = destDir;
+		ImportDroppedTexture(source, { 0.0f, 0.0f, 100000.0f, 100000.0f });
+		m_Model.Current = prevCurrent;
 	}
 
 
@@ -274,19 +428,40 @@ void ContentBrowserPanel::ImportDroppedTexture(const std::filesystem::path& sour
 			WLD_CORE_WARN("[drop] {0}", message);
 			return;
 		}
-		const std::filesystem::path target = MakeUniqueFileName(destination, source.filename().string());
-		std::error_code copyError;
-		std::filesystem::copy_file(source, target, std::filesystem::copy_options::none, copyError);
-		if (copyError)
+		std::ifstream input(source, std::ios::binary | std::ios::ate);
+		if (!input.is_open())
 		{
 			const std::string message = Wui::TrFormat("panel.content_browser.drop.texture_copy_failed",
-				"Cannot copy the dropped image: {detail}", { { "detail", copyError.message() } });
+				"Cannot read the dropped image: {detail}", { { "detail", source.generic_string() } });
 			NotifyAssetFailure(message);
 			WLD_CORE_WARN("[drop] {0}", message);
 			return;
 		}
-		std::string logical;
-		if (!LogicalPathFor(target, &logical))
+		const std::streamoff size = input.tellg();
+		if (size <= 0)
+		{
+			NotifyAssetFailure("Dropped image is empty: " + source.generic_string());
+			return;
+		}
+		input.seekg(0);
+		std::vector<uint8_t> payload(static_cast<size_t>(size));
+		if (!input.read(reinterpret_cast<char*>(payload.data()), size))
+		{
+			NotifyAssetFailure("Cannot read dropped image bytes: " + source.generic_string());
+			return;
+		}
+		const std::filesystem::path target = MakeUniqueFileName(destination, source.stem().string() + ".wtex");
+		TextureAssetFile container;
+		container.Payload = std::move(payload);
+		std::string saveError;
+		if (!SaveTextureAssetFile(target, container, saveError))
+		{
+			NotifyAssetFailure(saveError);
+			WLD_CORE_WARN("[drop] texture import failed for '{0}': {1}", target.generic_string(), saveError);
+			return;
+		}
+		std::string assetLogical;
+		if (!LogicalPathFor(target, &assetLogical))
 		{
 			std::error_code cleanupError;
 			std::filesystem::remove(target, cleanupError);
@@ -294,28 +469,19 @@ void ContentBrowserPanel::ImportDroppedTexture(const std::filesystem::path& sour
 				"Texture settings need an asset inside the content root."));
 			return;
 		}
-		std::string assetLogical;
-		std::string error;
-		if (!Editor::EnsureTextureAssetForSource(m_Model.Root, logical, &assetLogical, nullptr, error))
-		{
-			std::error_code cleanupError;
-			std::filesystem::remove(target, cleanupError);
-			NotifyAssetFailure(error);
-			WLD_CORE_WARN("[drop] texture import failed for '{0}': {1}", logical, error);
-			return;
-		}
+		NotifyAssetWritten(target);
 		InvalidateContents();
 		if (m_Model.Search[0])
 			UpdateSearch();
 		m_TextureBadges.erase(target);
 		m_Host.Notify(Wui::TrFormat("panel.content_browser.notice.texture_imported",
-			"Imported {source} (settings: {asset})",
-			{ { "source", logical }, { "asset", assetLogical } }));
-		WLD_CORE_INFO("[drop] imported texture '{0}' → '{1}' (settings {2})", source.string(), logical,
-			assetLogical);
+			"Imported {source} -> {asset}",
+			{ { "source", source.filename().generic_string() }, { "asset", assetLogical } }));
+		WLD_CORE_INFO("[drop] imported texture '{0}' -> '{1}' (embedded .wtex container)",
+			source.string(), assetLogical);
 		if (m_Ctx)
-			m_Ctx->RecordOp("browser", "drop-import-texture", source.filename().string(), logical);
-		SelectAsset(logical, "import-texture");
+			m_Ctx->RecordOp("browser", "drop-import-texture", source.filename().string(), assetLogical);
+		SelectAsset(assetLogical, "import-texture");
 	}
 
 
@@ -327,8 +493,9 @@ void ContentBrowserPanel::ReimportTextureAsset(const std::filesystem::path& asse
 				"Texture settings need an asset inside the content root."));
 			return;
 		}
+		const std::filesystem::path toolRoot = TextureToolRoot();
 		const Editor::TextureAssetDocument document =
-			Editor::LoadTextureAssetDocument(m_Model.Root, logical);
+			Editor::LoadTextureAssetDocument(toolRoot, logical);
 		std::string error;
 		if (!document.Valid)
 		{
@@ -336,8 +503,8 @@ void ContentBrowserPanel::ReimportTextureAsset(const std::filesystem::path& asse
 			return;
 		}
 		Editor::TextureSourceResolution resolution;
-		if (!Editor::ResolveTextureSource(m_Model.Root, logical, document.Settings, resolution)
-			|| !Editor::BakeTextureArtifactNow(m_Model.Root, resolution.BytesLogical, document.Settings,
+		if (!Editor::ResolveTextureSource(toolRoot, logical, document.Settings, resolution)
+			|| !Editor::BakeTextureArtifactNow(toolRoot, resolution.BytesLogical, document.Settings,
 				error))
 		{
 			const std::string detail = resolution.Error.empty() ? error : resolution.Error;
@@ -442,28 +609,18 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 					const std::filesystem::path destRelative =
 						std::filesystem::relative(m_Model.Current, m_Model.Root, destError);
 					const std::string destination =
-						destError ? std::string() : destRelative.generic_string();
+						(destError || destRelative == ".") ? std::string() : destRelative.generic_string();
 					std::string message;
-					std::string logicalModel;
-					if (!m_Host.ImportModelFileTo(source.string(), destination, &message, &logicalModel))
+					if (!m_Host.RequestImportModelFileToAsync(source.string(), destination, m_Model.Root,
+						m_Model.Scope == BrowserRootScope::EngineContent, &message))
 					{
 						WLD_CORE_WARN("[drop] Failed to import '{0}': {1}", droppedPath, message);
 						if (m_Ctx) m_Ctx->RecordOp("browser", "drop-import-failed",
 							source.filename().string(), message);
 					}
-					else
+					else if (m_Ctx)
 					{
-						WLD_CORE_INFO("[drop] {0}", message);
-						if (m_Ctx) m_Ctx->RecordOp("browser", "drop-import",
-							source.filename().string(), message);
-						InvalidateContents();
-						if (m_Model.Search[0])
-							UpdateSearch();
-						if (!logicalModel.empty())
-						{
-							SelectCreated(m_Model.Root / logicalModel, "import-model");
-							m_Host.OpenModelPreview(logicalModel);
-						}
+						m_Ctx->RecordOp("browser", "drop-import-queued", source.filename().string(), message);
 					}
 				}
 				else if (IsTextureSourcePath(source))
@@ -1354,10 +1511,15 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 				slice.GeneratedSource = m_Model.Scope == BrowserRootScope::ProjectSources
 					&& !slice.IsDir && IsGeneratedSourcePath(rel);
 				slice.PluginManifest = !slice.IsDir && IsPluginManifestPath(path);
-				if (slice.Kind == EditorAssetKind::TextureSource && !slice.IsDir)
+				if (slice.Kind == EditorAssetKind::TextureAsset && !slice.IsDir)
 				{
 					slice.TextureArtifactKnown = ResolveTextureBadge(
 						path, &slice.TextureArtifact, &slice.HasTextureAsset);
+				}
+				if ((slice.Kind == EditorAssetKind::TextureSource || slice.Kind == EditorAssetKind::ModelSource)
+					&& !slice.IsDir)
+				{
+					slice.UnexpectedSourceInContent = true;
 				}
 				switch (type.Kind)
 				{
@@ -1466,8 +1628,12 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 				const std::string extension = LowerExtension(path);
 				if (extension == ".gltf" || extension == ".glb" || extension == ".obj")
 					Wui::Tooltip(ctx, itemRect, Wui::Tr("panel.content_browser.source_hint",
-						"Import source (not referenceable): import it, then reference the produced .wmodel")
+						"Source model file inside Content (not referenceable): import to .wmodel and remove this raw file")
 						+ "  →  " + path.stem().string() + ".wmodel");
+				else if (TextureCompiler::IsTextureSourceExtension(extension))
+					Wui::Tooltip(ctx, itemRect, Wui::Tr("panel.content_browser.texture_source_hint",
+						"Raw image file inside Content (should not stay here): right-click to import into a .wtex asset and remove the raw file")
+						+ "  →  " + path.stem().string() + ".wtex");
 			}
 			if (isDir && fileDrag && hovered)
 			{
@@ -1587,7 +1753,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			if (m_Model.Scope != BrowserRootScope::ProjectPlugins
 				&& !m_Model.PendingDropDest.empty())
 			{
-				const std::filesystem::path dragged = m_Model.Root / filePayload.substr(5);
+				const std::filesystem::path dragged = Editor::ResolveTextureDiskPath(m_Model.Root, filePayload.substr(5));
 				const std::filesystem::path dest = m_Model.PendingDropDest;
 				auto sameOrAncestor = [](const std::filesystem::path& a, const std::filesystem::path& b)
 				{
@@ -1672,9 +1838,8 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 				? std::string() : LowerExtension(m_Model.ContextMenuPath);
 			const bool textureAssetFile = contextExtension == ".wtex";
 			const bool textureSourceFile = TextureCompiler::IsTextureSourceExtension(contextExtension);
-			const bool textureSourceHasAsset = textureSourceFile
-				&& std::filesystem::exists(
-					TextureAssetPathForSource(m_Model.ContextMenuPath.generic_string()));
+			const bool modelSourceFile = (contextExtension == ".gltf" || contextExtension == ".glb"
+				|| contextExtension == ".obj");
 			std::vector<BrowserItem> items;
 			if (prefabFile)
 			{
@@ -1712,10 +1877,9 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 				items.push_back({ Wui::Tr("panel.content_browser.item.create_atlas_from_tex", "Create 2D Sprite Atlas"),
 					[this]
 					{
-						const std::filesystem::path contentRoot = m_Model.Root;
-						std::error_code ec;
-						const std::filesystem::path rel = std::filesystem::relative(m_Model.ContextMenuPath, contentRoot, ec);
-						const std::string texLogical = ec ? m_Model.ContextMenuPath.generic_string() : rel.generic_string();
+						std::string texLogical;
+						if (!LogicalPathFor(m_Model.ContextMenuPath, &texLogical))
+							texLogical = m_Model.ContextMenuPath.generic_string();
 						std::filesystem::path dir = m_Model.ContextMenuPath.parent_path();
 						std::string baseName = m_Model.ContextMenuPath.stem().string() + "_atlas";
 						std::filesystem::path target = MakeUniqueAssetPath(dir, baseName, ".watlas");
@@ -1725,8 +1889,8 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 						atlas.SaveToFile(target.string());
 						NotifyAssetWritten(target);
 						SelectCreated(target, "new-sprite-atlas");
-						const std::filesystem::path relTarget = std::filesystem::relative(target, contentRoot, ec);
-						m_Host.OpenAtlasEditor(ec ? target.generic_string() : relTarget.generic_string());
+						std::string targetLogical;
+						m_Host.OpenAtlasEditor(LogicalPathFor(target, &targetLogical) ? targetLogical : target.generic_string());
 					} });
 				items.push_back({ Wui::Tr("panel.content_browser.item.texture_settings", "Texture Settings…"),
 					[this] { OpenTextureSettingsFor(m_Model.ContextMenuPath, false); } });
@@ -1770,11 +1934,27 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 						}
 					}
 				}
-				if (textureSourceFile && !textureSourceHasAsset)
+				if (textureSourceFile)
 				{
 					items.insert(items.begin(), BrowserItem {
-						Wui::Tr("panel.content_browser.item.create_texture_asset", "Create Texture Asset"),
-						[this] { CreateTextureAssetFor(m_Model.ContextMenuPath); } });
+						Wui::Tr("panel.content_browser.item.import_wtex_keep", "Import to .wtex (Keep Source)"),
+						[this] { ImportSourceToWtex(m_Model.ContextMenuPath, false); },
+						true, std::string(), "import-wtex-keep" });
+					items.insert(items.begin(), BrowserItem {
+						Wui::Tr("panel.content_browser.item.import_wtex_remove", "Import to .wtex & Remove Source"),
+						[this] { ImportSourceToWtex(m_Model.ContextMenuPath, true); },
+						true, std::string(), "import-wtex-remove" });
+				}
+				if (modelSourceFile)
+				{
+					items.insert(items.begin(), BrowserItem {
+						Wui::Tr("panel.content_browser.item.import_wmodel_keep", "Import to .wmodel (Keep Source)"),
+						[this] { ImportSourceToWmodel(m_Model.ContextMenuPath, false); },
+						true, std::string(), "import-wmodel-keep" });
+					items.insert(items.begin(), BrowserItem {
+						Wui::Tr("panel.content_browser.item.import_wmodel_remove", "Import to .wmodel & Remove Source"),
+						[this] { ImportSourceToWmodel(m_Model.ContextMenuPath, true); },
+						true, std::string(), "import-wmodel-remove" });
 				}
 				if (contextExtension == ".watlas")
 				{
@@ -1782,10 +1962,9 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 						Wui::Tr("panel.content_browser.item.create_tilemap_from_atlas", "Create 2D Tilemap"),
 						[this]
 						{
-							const std::filesystem::path contentRoot = m_Model.Root;
-							std::error_code ec;
-							const std::filesystem::path rel = std::filesystem::relative(m_Model.ContextMenuPath, contentRoot, ec);
-							const std::string atlasLogical = ec ? m_Model.ContextMenuPath.generic_string() : rel.generic_string();
+							std::string atlasLogical;
+							if (!LogicalPathFor(m_Model.ContextMenuPath, &atlasLogical))
+								atlasLogical = m_Model.ContextMenuPath.generic_string();
 							std::filesystem::path dir = m_Model.ContextMenuPath.parent_path();
 							std::string baseName = m_Model.ContextMenuPath.stem().string() + "_tilemap";
 							std::filesystem::path target = MakeUniqueAssetPath(dir, baseName, ".wtilemap");
@@ -1798,17 +1977,16 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 							tm.SaveToFile(target.string());
 							NotifyAssetWritten(target);
 							SelectCreated(target, "new-tilemap");
-							const std::filesystem::path relTarget = std::filesystem::relative(target, contentRoot, ec);
-							m_Host.OpenTilemapEditor(ec ? target.generic_string() : relTarget.generic_string());
+							std::string targetLogical;
+							m_Host.OpenTilemapEditor(LogicalPathFor(target, &targetLogical) ? targetLogical : target.generic_string());
 						} });
 					items.insert(items.begin(), BrowserItem {
 						Wui::Tr("panel.content_browser.item.create_anim_from_atlas", "Create Sprite Animation"),
 						[this]
 						{
-							const std::filesystem::path contentRoot = m_Model.Root;
-							std::error_code ec;
-							const std::filesystem::path rel = std::filesystem::relative(m_Model.ContextMenuPath, contentRoot, ec);
-							const std::string atlasLogical = ec ? m_Model.ContextMenuPath.generic_string() : rel.generic_string();
+							std::string atlasLogical;
+							if (!LogicalPathFor(m_Model.ContextMenuPath, &atlasLogical))
+								atlasLogical = m_Model.ContextMenuPath.generic_string();
 							std::filesystem::path dir = m_Model.ContextMenuPath.parent_path();
 							std::string baseName = m_Model.ContextMenuPath.stem().string() + "_anim";
 							std::filesystem::path target = MakeUniqueAssetPath(dir, baseName, ".wanim");
@@ -1827,8 +2005,8 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 							anim.SaveToFile(target.string());
 							NotifyAssetWritten(target);
 							SelectCreated(target, "new-sprite-animation");
-							const std::filesystem::path relTarget = std::filesystem::relative(target, contentRoot, ec);
-							m_Host.OpenAnimationEditor(ec ? target.generic_string() : relTarget.generic_string());
+							std::string targetLogical;
+							m_Host.OpenAnimationEditor(LogicalPathFor(target, &targetLogical) ? targetLogical : target.generic_string());
 						} });
 				}
 				if (contextExtension == ".wtilemap")
@@ -1837,15 +2015,15 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 						Wui::Tr("panel.content_browser.item.open_tilemap_editor", "Open 2D Tilemap Editor"),
 						[this]
 						{
-							const std::filesystem::path contentRoot = m_Model.Root;
-							std::error_code ec;
-							const std::filesystem::path rel = std::filesystem::relative(m_Model.ContextMenuPath, contentRoot, ec);
-							m_Host.OpenTilemapEditor(ec ? m_Model.ContextMenuPath.generic_string() : rel.generic_string());
+							std::string tilemapLogical;
+							m_Host.OpenTilemapEditor(LogicalPathFor(m_Model.ContextMenuPath, &tilemapLogical)
+								? tilemapLogical : m_Model.ContextMenuPath.generic_string());
 						} });
 				}
 			}
 			Wui::WuiRect menuPanel;
-			if (Wui::BeginContextMenu(ctx, popup, m_Model.ContextMenuPos, 180.0f, items.size(), &menuPanel, theme))
+			const float menuW = (textureSourceFile || modelSourceFile) ? 248.0f : 196.0f;
+			if (Wui::BeginContextMenu(ctx, popup, m_Model.ContextMenuPos, menuW, items.size(), &menuPanel, theme))
 			{
 				for (size_t i = 0; i < items.size(); ++i)
 				{
@@ -1895,7 +2073,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 		}
 		const Wui::WuiId blankPopup = Wui::HashId("browser.blankcontext");
 		Wui::WuiRect menuPanel {};
-		if (Wui::BeginAutoPopup(ctx, blankPopup, m_Model.BlankMenuPos, 180.0f, &menuPanel, theme, 4.0f, 80.0f))
+		if (Wui::BeginAutoPopup(ctx, blankPopup, m_Model.BlankMenuPos, 200.0f, &menuPanel, theme, 4.0f, 108.0f))
 		{
 			const Wui::WuiRect newRow { menuPanel.X + 4, menuPanel.Y + 4, menuPanel.W - 8, 22 };
 			const bool blankSourcesScope = m_Model.Scope == BrowserRootScope::ProjectSources;
@@ -1919,6 +2097,8 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 				m_NewMenuOwner = (m_NewMenuOwner == 2) ? 0 : 2;
 			struct BlankItem { std::string Key; std::string Label; std::function<void()> Action; };
 			const std::vector<BlankItem> items = {
+				{ "ImportTexture", Wui::Tr("panel.content_browser.menu.import_texture", "Import Texture…"),
+					[this] { ImportTextureDialog(m_Model.Current); } },
 				{ "Paste", Wui::Tr("panel.content_browser.item.paste", "Paste"), [this] { PasteInto(m_Model.Current); } },
 				{ "Refresh", Wui::Tr("panel.content_browser.refresh", "Refresh"), [this] { InvalidateContents(); if (m_Model.Search[0]) UpdateSearch(); } },
 			};

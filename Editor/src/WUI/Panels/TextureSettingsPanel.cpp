@@ -141,6 +141,30 @@ bool TextureSettingsRequests::Take(std::string& outLogicalPath, Kind& outKind){
 		}
 
 
+std::filesystem::path ResolveTextureDiskPath(const std::filesystem::path& contentRoot, const std::string& logicalPath){
+			if (logicalPath.empty())
+				return {};
+			std::string norm = logicalPath;
+			std::replace(norm.begin(), norm.end(), '\\', '/');
+			if (norm.rfind("engine/content/", 0) == 0 || norm.rfind("Engine/content/", 0) == 0)
+			{
+				const std::filesystem::path& engineRoot = World::Paths::EngineContentRoot();
+				const std::filesystem::path& base = !engineRoot.empty() ? engineRoot : contentRoot;
+				return base / std::filesystem::path(norm.substr(15));
+			}
+			if (norm.rfind("engine/", 0) == 0 || norm.rfind("Engine/", 0) == 0)
+			{
+				const std::filesystem::path& engineRoot = World::Paths::EngineContentRoot();
+				const std::filesystem::path& base = !engineRoot.empty() ? engineRoot : contentRoot;
+				return base / std::filesystem::path(norm.substr(7));
+			}
+			const std::filesystem::path rel(norm);
+			if (rel.is_absolute())
+				return rel;
+			return contentRoot / rel;
+		}
+
+
 std::string AssetLogicalForTexturePath(const std::string& logicalPath){
 			if (IsTextureAssetPath(logicalPath))
 				return logicalPath;
@@ -182,14 +206,7 @@ TextureAssetDocument LoadTextureAssetDocument(const std::filesystem::path& conte
 				document.Error = "'" + logicalPath + "' is not a .wtex asset (or its source image)";
 				return document;
 			}
-			std::filesystem::path effectiveRoot = contentRoot;
-			std::string sub = assetLogical;
-			if (assetLogical.rfind("engine/", 0) == 0 || assetLogical.rfind("Engine/", 0) == 0)
-			{
-				effectiveRoot = World::Paths::EngineContentRoot();
-				sub = assetLogical.substr(7);
-			}
-			const std::filesystem::path assetFile = effectiveRoot / sub;
+			const std::filesystem::path assetFile = ResolveTextureDiskPath(contentRoot, assetLogical);
 			std::error_code existsError;
 			document.Exists = std::filesystem::is_regular_file(assetFile, existsError);
 			if (!document.Exists)
@@ -256,7 +273,8 @@ bool ResolveTextureSource(const std::filesystem::path& contentRoot, const std::s
 					const std::filesystem::path candidate =
 						asset.parent_path() / (asset.stem().string() + extension);
 					std::error_code existsError;
-					if (std::filesystem::is_regular_file(contentRoot / candidate, existsError))
+					if (std::filesystem::is_regular_file(
+						ResolveTextureDiskPath(contentRoot, candidate.generic_string()), existsError))
 					{
 						out.ImportSourceLogical = candidate.generic_string();
 						break;
@@ -266,7 +284,8 @@ bool ResolveTextureSource(const std::filesystem::path& contentRoot, const std::s
 			if (!out.ImportSourceLogical.empty())
 			{
 				std::error_code existsError;
-				if (!std::filesystem::is_regular_file(contentRoot / out.ImportSourceLogical, existsError))
+				if (!std::filesystem::is_regular_file(
+					ResolveTextureDiskPath(contentRoot, out.ImportSourceLogical), existsError))
 					out.ImportSourceLogical.clear();
 			}
 			if (assetLogicalDoc.Container)
@@ -305,15 +324,18 @@ bool ValidateTextureSourceText(const std::filesystem::path& contentRoot, const s
 			if (trimmed.empty())
 				return true;
 			const std::filesystem::path declared(trimmed);
-			bool escapes = declared.is_absolute() || declared.has_root_name();
-			for (const std::filesystem::path& part : declared)
-				if (part == "..")
-					escapes = true;
-			if (escapes)
+			if (!declared.is_absolute())
 			{
-				outError = Wui::Tr("panel.texture.source.error.relative",
-					"must be a content-root relative path without '..'");
-				return false;
+				bool escapes = declared.has_root_name();
+				for (const std::filesystem::path& part : declared)
+					if (part == "..")
+						escapes = true;
+				if (escapes)
+				{
+					outError = Wui::Tr("panel.texture.source.error.relative",
+						"must be a content-root relative path without '..' or a valid external file path");
+					return false;
+				}
 			}
 			if (!TextureCompiler::IsTextureSourceExtension(LowerExtension(declared)))
 			{
@@ -322,7 +344,9 @@ bool ValidateTextureSourceText(const std::filesystem::path& contentRoot, const s
 				return false;
 			}
 			std::error_code existsError;
-			if (!std::filesystem::is_regular_file(contentRoot / declared, existsError))
+			const std::filesystem::path diskPath = declared.is_absolute()
+				? declared : ResolveTextureDiskPath(contentRoot, declared.generic_string());
+			if (!std::filesystem::is_regular_file(diskPath, existsError))
 			{
 				outError = Wui::TrFormat("panel.texture.source.error.missing",
 					"source image not found: {path}", { { "path", declared.generic_string() } });
@@ -341,7 +365,7 @@ TextureArtifactStatus InspectTextureArtifact(const std::filesystem::path& conten
 				status.Detail = "no source image";
 				return status;
 			}
-			const std::filesystem::path sourceFile = contentRoot / sourceLogical;
+			const std::filesystem::path sourceFile = ResolveTextureDiskPath(contentRoot, sourceLogical);
 			std::error_code existsError;
 			if (!std::filesystem::is_regular_file(sourceFile, existsError))
 			{
@@ -368,7 +392,8 @@ TextureArtifactStatus InspectTextureArtifact(const std::filesystem::path& conten
 			{
 				const std::string siblingAsset = TextureAssetPathForSource(sourceLogical);
 				std::error_code siblingError;
-				if (std::filesystem::is_regular_file(contentRoot / siblingAsset, siblingError))
+				if (std::filesystem::is_regular_file(
+					ResolveTextureDiskPath(contentRoot, siblingAsset), siblingError))
 					return InspectTextureArtifact(contentRoot, siblingAsset, settingsOverride);
 			}
 			if (settingsOverride != nullptr)
@@ -433,14 +458,14 @@ bool CreateTextureAssetForSource(const std::filesystem::path& contentRoot, const
 				outError = "cannot derive a .wtex path from '" + sourceLogical + "'";
 				return false;
 			}
-			const std::filesystem::path sourceFile = contentRoot / sourceLogical;
+			const std::filesystem::path sourceFile = ResolveTextureDiskPath(contentRoot, sourceLogical);
 			std::error_code existsError;
 			if (!std::filesystem::is_regular_file(sourceFile, existsError))
 			{
 				outError = "source image not found: " + sourceLogical;
 				return false;
 			}
-			const std::filesystem::path assetFile = contentRoot / assetLogical;
+			const std::filesystem::path assetFile = ResolveTextureDiskPath(contentRoot, assetLogical);
 			if (std::filesystem::exists(assetFile, existsError))
 			{
 				outError = "texture asset already exists: " + assetLogical;
@@ -481,7 +506,7 @@ bool EnsureTextureAssetForSource(const std::filesystem::path& contentRoot, const
 			if (outAssetLogical)
 				*outAssetLogical = assetLogical;
 			std::error_code existsError;
-			if (std::filesystem::is_regular_file(contentRoot / assetLogical, existsError))
+			if (std::filesystem::is_regular_file(ResolveTextureDiskPath(contentRoot, assetLogical), existsError))
 			{
 				if (outCreated)
 					*outCreated = false;
@@ -529,20 +554,12 @@ void TextureSettingsPanel::EnsureContentRoot(){
 
 
 std::string TextureSettingsPanel::AssetAbsolutePath() const{
-		if (m_AssetLogical.empty())
-			return std::string();
-		if (m_AssetLogical.rfind("engine/", 0) == 0 || m_AssetLogical.rfind("Engine/", 0) == 0)
-			return (World::Paths::EngineContentRoot() / m_AssetLogical.substr(7)).string();
-		return (m_ContentRoot / m_AssetLogical).string();
+		return Editor::ResolveTextureDiskPath(m_ContentRoot, m_AssetLogical).string();
 	}
 
 
 std::string TextureSettingsPanel::SourceAbsolutePath() const{
-		if (m_SourceLogical.empty())
-			return std::string();
-		if (m_SourceLogical.rfind("engine/", 0) == 0 || m_SourceLogical.rfind("Engine/", 0) == 0)
-			return (World::Paths::EngineContentRoot() / m_SourceLogical.substr(7)).string();
-		return (m_ContentRoot / m_SourceLogical).string();
+		return Editor::ResolveTextureDiskPath(m_ContentRoot, m_SourceLogical).string();
 	}
 
 
@@ -759,9 +776,9 @@ void TextureSettingsPanel::RefreshArtifactState(bool force){
 			return;
 		m_NextArtifactCheck = now + 0.5;
 
-		const std::filesystem::path sourceFile = m_ContentRoot / m_SourceLogical;
+		const std::filesystem::path sourceFile = Editor::ResolveTextureDiskPath(m_ContentRoot, m_SourceLogical);
 		const std::filesystem::path assetFile =
-			m_ContentRoot / TextureAssetPathForSource(m_SourceLogical);
+			Editor::ResolveTextureDiskPath(m_ContentRoot, TextureAssetPathForSource(m_SourceLogical));
 		std::error_code stampError;
 		const std::filesystem::file_time_type sourceStamp =
 			std::filesystem::last_write_time(sourceFile, stampError);
@@ -834,7 +851,7 @@ bool TextureSettingsPanel::CurrentSourceBytes(std::vector<uint8_t>& outBytes, st
 		}
 		if (m_SourceLogical.empty())
 			return false;
-		outAbsoluteSource = (m_ContentRoot / m_SourceLogical).string();
+		outAbsoluteSource = Editor::ResolveTextureDiskPath(m_ContentRoot, m_SourceLogical).string();
 		return true;
 	}
 
@@ -844,8 +861,9 @@ void TextureSettingsPanel::RefreshPreviewSource(){
 			return;
 		const bool embedded = m_Container && !m_Payload.empty();
 		const std::filesystem::path bytesFile = embedded
-			? m_ContentRoot / m_AssetLogical
-			: (m_SourceLogical.empty() ? std::filesystem::path() : m_ContentRoot / m_SourceLogical);
+			? Editor::ResolveTextureDiskPath(m_ContentRoot, m_AssetLogical)
+			: (m_SourceLogical.empty() ? std::filesystem::path()
+				: Editor::ResolveTextureDiskPath(m_ContentRoot, m_SourceLogical));
 		std::error_code stampError;
 		const std::filesystem::file_time_type stamp = bytesFile.empty()
 			? std::filesystem::file_time_type {}
@@ -1821,7 +1839,10 @@ float TextureSettingsPanel::DrawSourceRow(Wui::WuiContext& ctx, const Wui::WuiTh
 		const float x = rect.X;
 		const float width = rect.W;
 		const float buttonW = std::clamp(width * 0.5f, 96.0f, 150.0f);
-		const Wui::WuiRect labelRect { x, y, std::max(0.0f, width - buttonW - theme.PadSmall),
+		const float browseW = std::clamp(width * 0.24f, 64.0f, 92.0f);
+		const float revealW = std::max(64.0f, buttonW - browseW * 0.35f);
+		const float rightButtonsW = browseW + theme.PadSmall + revealW;
+		const Wui::WuiRect labelRect { x, y, std::max(0.0f, width - rightButtonsW - theme.PadSmall),
 			theme.ControlHeight };
 		Wui::Label(ctx, { labelRect.X, y + (theme.ControlHeight - theme.FontSizeBody) * 0.5f },
 			EllipsizeToWidth(ctx, Wui::Tr("panel.texture.source", "Import source"), labelRect.W,
@@ -1831,7 +1852,23 @@ float TextureSettingsPanel::DrawSourceRow(Wui::WuiContext& ctx, const Wui::WuiTh
 			"Optional: content-root relative path of the image this single-file asset was imported "
 			"from. The asset stores the source bytes itself, so an empty path (or a source image that "
 			"moved away) still works; type a path and press Apply to re-embed that image."));
-		const Wui::WuiRect revealRect { x + width - buttonW, y, buttonW, theme.ControlHeight };
+		const Wui::WuiRect browseRect { x + width - revealW - theme.PadSmall - browseW, y, browseW, theme.ControlHeight };
+		const Wui::WuiRect revealRect { x + width - revealW, y, revealW, theme.ControlHeight };
+		if (Wui::ButtonEx(ctx, Wui::HashId("texture.field.source.browse"), browseRect,
+				Wui::Tr("panel.texture.source.browse", "Replace…"), theme, !m_AssetLogical.empty(), false,
+				Wui::Tr("panel.texture.source.browse.tooltip",
+					"Pick an external image (.png/.jpg/.tga/.bmp) to re-embed into this .wtex without copying raw images into Content.")))
+		{
+			const std::string picked = FileDialogs::OpenFile(
+				"Images (*.png;*.jpg;*.jpeg;*.tga;*.bmp)\0*.png;*.jpg;*.jpeg;*.tga;*.bmp\0All Files (*.*)\0*.*\0");
+			if (!picked.empty())
+			{
+				m_Settings.Source = picked;
+				m_SourceBuffer = picked;
+				m_SourceError.clear();
+				MarkSettingsDirty("source");
+			}
+		}
 		const bool canReveal = !m_SourceLogical.empty();
 		if (Wui::ButtonEx(ctx, Wui::HashId("texture.field.source.reveal"), revealRect,
 				Wui::Tr("panel.texture.source.reveal", "Show in Explorer"), theme, canReveal, false,
@@ -1842,7 +1879,7 @@ float TextureSettingsPanel::DrawSourceRow(Wui::WuiContext& ctx, const Wui::WuiTh
 					: Wui::Tr("panel.texture.source.reveal.tooltip.none",
 						"Nothing to reveal yet: import a source image first.")))
 		{
-			RevealPathInExplorer(m_ContentRoot / m_SourceLogical);
+			RevealPathInExplorer(Editor::ResolveTextureDiskPath(m_ContentRoot, m_SourceLogical));
 			if (m_Ctx)
 				m_Ctx->RecordOp("texture", "reveal-source", m_AssetLogical, m_SourceLogical);
 		}

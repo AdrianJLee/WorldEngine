@@ -11,7 +11,7 @@ Design goals
 * Pure stdlib (no numpy / no external tools), deterministic output.
 
 Run:  python Engine/generators/mannequin/generate_mannequin.py
-Out:  Engine/content/models/characters/mannequin.gltf
+Out:  tests/fixtures/content/models/characters/mannequin.gltf
 """
 
 import base64
@@ -22,7 +22,7 @@ import struct
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.normpath(os.path.join(HERE, "..", "..", ".."))
-OUT = os.path.join(REPO, "Engine", "content", "models", "characters", "mannequin.gltf")
+OUT = os.path.join(REPO, "tests", "fixtures", "content", "models", "characters", "mannequin.gltf")
 
 TAU = math.pi * 2.0
 FPS = 30.0

@@ -156,6 +156,13 @@ namespace World
 					continue;
 				seenPaths.insert(logical);
 
+				std::string ext = entry.path().extension().string();
+				std::transform(ext.begin(), ext.end(), ext.begin(),
+					[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+				if (ext == ".gltf" || ext == ".glb" || ext == ".obj"
+					|| ext == ".png" || ext == ".jpg" || ext == ".jpeg"
+					|| ext == ".tga" || ext == ".bmp" || ext == ".wtexc")
+					continue;
 				AssetCategory cat = AssetThumbnailCache::DetectCategory(logical);
 				if (cat == AssetCategory::Unknown)
 					continue;

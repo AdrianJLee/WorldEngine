@@ -6,7 +6,7 @@ BaseColor: [1, 1, 1, 1]
 Metallic: 0.05
 Roughness: 0.2
 Emissive: [0, 0, 0]
-AlbedoTexture: "textures/decals/blood_splatter.png"
+AlbedoTexture: "textures/decals/blood_splatter.wtex"
 NormalTexture: ""
 BlendMode: Transparent
 DoubleSided: true
