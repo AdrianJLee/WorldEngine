@@ -6,6 +6,8 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <algorithm>
+#include <iterator>
 
 namespace World::Rhi::Vulkan
 {
@@ -258,6 +260,14 @@ namespace World::Rhi::Vulkan
 		viewInfo.subresourceRange.levelCount = info.mipLevels;
 		viewInfo.subresourceRange.layerCount = info.arrayLayers;
 		vkCreateImageView(device.GetNativeDevice(), &viewInfo, nullptr, &m_View);
+
+		const bool hasDepthAndStencil = IsDepthFormat(desc.Format)
+			&& desc.Format != Format::D16_UNORM && desc.Format != Format::D32_SFLOAT;
+		if (hasDepthAndStencil && (desc.Usage & (TextureUsageSampled | TextureUsageInputAttachment)) != 0)
+		{
+			viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+			vkCreateImageView(device.GetNativeDevice(), &viewInfo, nullptr, &m_SampleView);
+		}
 	}
 
 	VulkanTexture::VulkanTexture(VulkanDevice& device, const TextureDesc& desc, VkImage image)
@@ -281,6 +291,11 @@ namespace World::Rhi::Vulkan
 		if (m_Device.SkipNativeDestroy())
 			return;
 		const VkDevice device = m_Device.GetNativeDevice();
+		if (m_SampleView)
+		{
+			vkDestroyImageView(device, m_SampleView, nullptr);
+			m_SampleView = VK_NULL_HANDLE;
+		}
 		if (m_View)
 		{
 			vkDestroyImageView(device, m_View, nullptr);
@@ -315,7 +330,9 @@ namespace World::Rhi::Vulkan
 			barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
 			barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
 			barrier.image = image;
-			barrier.subresourceRange.aspectMask = IsDepthFormat(desc.Format) ? VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
+			barrier.subresourceRange.aspectMask = IsDepthFormat(desc.Format)
+				? (VK_IMAGE_ASPECT_DEPTH_BIT | (desc.Format == Format::D16_UNORM || desc.Format == Format::D32_SFLOAT ? 0 : VK_IMAGE_ASPECT_STENCIL_BIT))
+				: VK_IMAGE_ASPECT_COLOR_BIT;
 			barrier.subresourceRange.levelCount = std::max(1u, desc.MipLevels);
 			barrier.subresourceRange.layerCount = desc.Type == TextureType::Cube ? std::max(1u, desc.ArrayLayers) * 6 : std::max(1u, desc.ArrayLayers);
 			VkPipelineStageFlags srcStage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
@@ -752,6 +769,11 @@ namespace World::Rhi::Vulkan
 		info.pBindings = bindings.empty() ? nullptr : bindings.data();
 		std::vector<VkDescriptorBindingFlags> bindingFlags(bindings.size(),
 			VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT);
+		for (size_t idx = 0; idx < desc.Bindings.size() && idx < bindingFlags.size(); ++idx)
+		{
+			if (desc.Bindings[idx].Type == DescriptorType::InputAttachment)
+				bindingFlags[idx] = 0;
+		}
 		VkDescriptorSetLayoutBindingFlagsCreateInfo bindingFlagsInfo{};
 		bindingFlagsInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO;
 		bindingFlagsInfo.bindingCount = static_cast<uint32_t>(bindingFlags.size());
@@ -771,17 +793,54 @@ namespace World::Rhi::Vulkan
 	VulkanDescriptorSet::VulkanDescriptorSet(VulkanDevice& device, const Handle<VulkanDescriptorSetLayout>& layout)
 		: m_Device(device), m_Layout(layout)
 	{
+		uint32_t combinedImageSamplerCount = 64;
+		uint32_t uniformBufferCount = 16;
+		uint32_t storageBufferCount = 16;
+		uint32_t storageImageCount = 16;
+		uint32_t sampledImageCount = 16;
+		uint32_t samplerCount = 16;
+		uint32_t inputAttachmentCount = 16;
+		if (m_Layout)
+		{
+			uint32_t reqCombined = 0, reqUniform = 0, reqStorageBuf = 0, reqStorageImg = 0;
+			uint32_t reqSampledImg = 0, reqSampler = 0, reqInputAtt = 0;
+			for (const DescriptorBinding& binding : m_Layout->GetDesc().Bindings)
+			{
+				const uint32_t count = std::max(1u, binding.Count);
+				switch (binding.Type)
+				{
+					case DescriptorType::CombinedImageSampler: reqCombined += count; break;
+					case DescriptorType::UniformBuffer: reqUniform += count; break;
+					case DescriptorType::StorageBuffer: reqStorageBuf += count; break;
+					case DescriptorType::StorageImage: reqStorageImg += count; break;
+					case DescriptorType::SampledImage: reqSampledImg += count; break;
+					case DescriptorType::Sampler: reqSampler += count; break;
+					case DescriptorType::InputAttachment: reqInputAtt += count; break;
+				}
+			}
+			combinedImageSamplerCount = std::max(combinedImageSamplerCount, reqCombined);
+			uniformBufferCount = std::max(uniformBufferCount, reqUniform);
+			storageBufferCount = std::max(storageBufferCount, reqStorageBuf);
+			storageImageCount = std::max(storageImageCount, reqStorageImg);
+			sampledImageCount = std::max(sampledImageCount, reqSampledImg);
+			samplerCount = std::max(samplerCount, reqSampler);
+			inputAttachmentCount = std::max(inputAttachmentCount, reqInputAtt);
+		}
+
 		VkDescriptorPoolSize sizes[] = {
-			{ VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 64 },
-			{ VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 16 },
-			{ VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 16 },
-			{ VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 16 },
+			{ VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, combinedImageSamplerCount },
+			{ VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, uniformBufferCount },
+			{ VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, storageBufferCount },
+			{ VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, storageImageCount },
+			{ VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, sampledImageCount },
+			{ VK_DESCRIPTOR_TYPE_SAMPLER, samplerCount },
+			{ VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT, inputAttachmentCount },
 		};
 		VkDescriptorPoolCreateInfo poolInfo{};
 		poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
 		poolInfo.flags = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
 		poolInfo.maxSets = 1;
-		poolInfo.poolSizeCount = 3;
+		poolInfo.poolSizeCount = static_cast<uint32_t>(std::size(sizes));
 		poolInfo.pPoolSizes = sizes;
 		vkCreateDescriptorPool(device.GetNativeDevice(), &poolInfo, nullptr, &m_Pool);
 
@@ -854,8 +913,11 @@ namespace World::Rhi::Vulkan
 				if (!texture)
 					continue;
 				const auto sampler = std::dynamic_pointer_cast<VulkanSampler>(write.Sampler);
+				const VkImageView imageView = write.Type == DescriptorType::StorageImage
+					? texture->GetView()
+					: texture->GetSampleView();
 				VkDescriptorImageInfo info{ sampler ? sampler->GetSampler() : VK_NULL_HANDLE,
-					texture->GetView(),
+					imageView,
 					write.Type == DescriptorType::StorageImage ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
 				images.push_back(info);
 				entry.descriptorType = write.Type == DescriptorType::SampledImage

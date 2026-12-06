@@ -13,10 +13,8 @@ Entity:
     Color: [1.0, 0.94, 0.85]
     Intensity: 18.0
     Range: 16.0
-    InnerConeAngleDeg: 28.0
-    OuterConeAngleDeg: 42.0
+    InnerConeAngle: 28.0
+    OuterConeAngle: 42.0
     CastShadow: 1
-    VolumetricScattering: 1.5
-    AttenuationRadius: 16.0
   World::LevelEntityComponent:
     DataLayerMask: 8

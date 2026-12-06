@@ -12,13 +12,13 @@ Entity:
   World::CameraComponent:
     Camera:
       m_ProjectionType: 0
+      m_OrthographicZoom: 10.0
+      m_OrthographicNearClip: -1.0
+      m_OrthographicFarClip: 1.0
       m_PerspectiveFOV: 45.0
-      m_PerspectiveNear: 0.1
-      m_PerspectiveFar: 200.0
-      m_OrthographicSize: 10.0
-      m_OrthographicNear: -1.0
-      m_OrthographicFar: 1.0
-    Primary: 1
-    FixedAspectRatio: 0
+      m_PerspectiveNearClip: 0.1
+      m_PerspectiveFarClip: 200.0
+    Primary: true
+    FixedAspectRatio: false
   World::LevelEntityComponent:
     DataLayerMask: 8

@@ -2590,6 +2590,22 @@ function ui:trail2D(pointsTable, width, colorHex) end
 ---@field PlaybackSpeed number
 ---@field CurrentStateHash number
 
+-- Component fields are exposed through Entity:GetComponent("AnimOptimizationComponent"); there is no runtime global named AnimOptimizationComponent.
+---@class AnimOptimizationComponent
+---@field CurrentRateDivisor number read-only
+---@field LastCameraDist number read-only
+---@field Enabled number
+---@field InFrustum number read-only
+---@field FullRateDist number
+---@field HalfRateDist number
+---@field InterpolateSkippedFrames number
+---@field OffscreenRateDivisor number
+---@field QuarterRateDist number
+---@field SecondaryActive number read-only
+---@field DisableSecondaryDist number
+---@field SkippedEvaluations number read-only
+---@field TotalEvaluations number read-only
+
 -- Component fields are exposed through Entity:GetComponent("AnimationPlayerComponent"); there is no runtime global named AnimationPlayerComponent.
 ---@class AnimationPlayerComponent
 ---@field Clip string
@@ -2740,6 +2756,25 @@ function ui:trail2D(pointsTable, width, colorHex) end
 ---@field IsSensor boolean
 ---@field Restitution number
 ---@field Loop boolean
+
+-- Component fields are exposed through Entity:GetComponent("CharacterClothComponent"); there is no runtime global named CharacterClothComponent.
+---@class CharacterClothComponent
+---@field BendStiffness number
+---@field CollideWithSkeleton number
+---@field CapsuleRadius number
+---@field Damping number
+---@field Enabled number
+---@field GravityScale number
+---@field LastMaxPenetration number read-only
+---@field PinTopRatio number
+---@field ShowCollisionCapsules number
+---@field LastAvgSpeed number read-only
+---@field StretchStiffness number
+---@field TargetSubmesh number
+---@field Substeps number
+---@field MaxTetherDist number
+---@field SimulatedVertexCount number read-only
+---@field WindInfluence number
 
 -- Component fields are exposed through Entity:GetComponent("CharacterControllerComponent"); there is no runtime global named CharacterControllerComponent.
 ---@class CharacterControllerComponent
@@ -3022,6 +3057,7 @@ function ui:trail2D(pointsTable, width, colorHex) end
 ---@field MaxTriangles number
 ---@field CulledClusterCount number read-only
 ---@field UseGpuCulling number
+---@field UseHiZOcclusion number
 ---@field VisibleClusterCount number read-only
 ---@field MaxVertices number
 ---@field ShowClusters number
@@ -3164,6 +3200,21 @@ function ui:trail2D(pointsTable, width, colorHex) end
 ---@field Offset vec2
 ---@field Points string
 ---@field Density number
+
+-- Component fields are exposed through Entity:GetComponent("PoseSpaceDeformerComponent"); there is no runtime global named PoseSpaceDeformerComponent.
+---@class PoseSpaceDeformerComponent
+---@field PsdAsset string
+---@field DriverBone0 string
+---@field DriverBone1 string
+---@field Enabled number
+---@field KernelType number
+---@field MaxCorrectiveWeight number read-only
+---@field ActivePoseCount number read-only
+---@field KernelSigmaDeg number
+---@field TargetMorphSlot0 number
+---@field TargetMorphSlot1 number
+---@field SmoothSpeed number
+---@field Weight number
 
 -- Component fields are exposed through Entity:GetComponent("PostProcessComponent"); there is no runtime global named PostProcessComponent.
 ---@class PostProcessComponent
@@ -3602,6 +3653,8 @@ function ui:trail2D(pointsTable, width, colorHex) end
 ---@field AmbientLight string Short alias for "AmbientLightComponent".
 ---@field AnimGraphComponent string Registered component type name "AnimGraphComponent".
 ---@field AnimGraph string Short alias for "AnimGraphComponent".
+---@field AnimOptimizationComponent string Registered component type name "AnimOptimizationComponent".
+---@field AnimOptimization string Short alias for "AnimOptimizationComponent".
 ---@field AnimationPlayerComponent string Registered component type name "AnimationPlayerComponent".
 ---@field AnimationPlayer string Short alias for "AnimationPlayerComponent".
 ---@field AreaEffector2DComponent string Registered component type name "AreaEffector2DComponent".
@@ -3634,6 +3687,8 @@ function ui:trail2D(pointsTable, width, colorHex) end
 ---@field CapsuleCollider3D string Short alias for "CapsuleCollider3DComponent".
 ---@field ChainCollider2DComponent string Registered component type name "ChainCollider2DComponent".
 ---@field ChainCollider2D string Short alias for "ChainCollider2DComponent".
+---@field CharacterClothComponent string Registered component type name "CharacterClothComponent".
+---@field CharacterCloth string Short alias for "CharacterClothComponent".
 ---@field CharacterControllerComponent string Registered component type name "CharacterControllerComponent".
 ---@field CharacterController string Short alias for "CharacterControllerComponent".
 ---@field CircleCollider2DComponent string Registered component type name "CircleCollider2DComponent".
@@ -3718,6 +3773,8 @@ function ui:trail2D(pointsTable, width, colorHex) end
 ---@field PointLight string Short alias for "PointLightComponent".
 ---@field PolygonCollider2DComponent string Registered component type name "PolygonCollider2DComponent".
 ---@field PolygonCollider2D string Short alias for "PolygonCollider2DComponent".
+---@field PoseSpaceDeformerComponent string Registered component type name "PoseSpaceDeformerComponent".
+---@field PoseSpaceDeformer string Short alias for "PoseSpaceDeformerComponent".
 ---@field PostProcessComponent string Registered component type name "PostProcessComponent".
 ---@field PostProcess string Short alias for "PostProcessComponent".
 ---@field PrismaticJoint2DComponent string Registered component type name "PrismaticJoint2DComponent".

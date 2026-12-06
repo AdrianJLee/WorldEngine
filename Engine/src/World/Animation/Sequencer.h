@@ -84,6 +84,21 @@ namespace World
 		std::string Payload;
 	};
 
+	struct SeqBonePoseKey
+	{
+		float Time = 0.0f;
+		glm::vec3 LocalTranslation { 0.0f };
+		glm::quat LocalRotation { 1.0f, 0.0f, 0.0f, 0.0f };
+		glm::vec3 LocalScale { 1.0f };
+	};
+
+	struct SeqBonePoseTrack
+	{
+		std::string TargetEntityName;
+		std::string BoneName;
+		std::vector<SeqBonePoseKey> Keys;
+	};
+
 	struct SequenceAssetData
 	{
 		AssetId Identity;
@@ -98,12 +113,14 @@ namespace World
 		std::vector<SeqCameraTrack> CameraTracks;
 		std::vector<SeqLightTrack> LightTracks;
 		std::vector<SeqEventKey> Events;
+		std::vector<SeqBonePoseTrack> BonePoseTracks;
 
 		uint32_t TotalTrackCount() const
 		{
 			return static_cast<uint32_t>(
 				TransformTracks.size() + MorphTracks.size() + AnimationSpans.size()
-				+ CameraTracks.size() + LightTracks.size() + (Events.empty() ? 0u : 1u));
+				+ CameraTracks.size() + LightTracks.size() + BonePoseTracks.size()
+				+ (Events.empty() ? 0u : 1u));
 		}
 	};
 

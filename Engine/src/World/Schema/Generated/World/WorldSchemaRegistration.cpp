@@ -105,6 +105,9 @@ const TypeSchema& WeSchemaOf_AimIkComponent();
 const TypeSchema& WeSchemaOf_SequencerComponent();
 const TypeSchema& WeSchemaOf_FabrikIkComponent();
 const TypeSchema& WeSchemaOf_MotionMatchingComponent();
+const TypeSchema& WeSchemaOf_PoseSpaceDeformerComponent();
+const TypeSchema& WeSchemaOf_CharacterClothComponent();
+const TypeSchema& WeSchemaOf_AnimOptimizationComponent();
 const TypeSchema& WeSchemaOf_UUID();
 const TypeSchema& WeSchemaOf_CameraSettings();
 const EnumSchema& WeEnumSchemaOf_PrimitiveShape();
@@ -14492,6 +14495,16 @@ struct GeneratedAccess<World::MeshletComponent>
         World::MeshletComponent* self = static_cast<World::MeshletComponent*>(instance);
         self->VertexCount = std::get<uint32_t>(value);
     }
+    static Value Get_UseHiZOcclusion(const void* instance)
+    {
+        const World::MeshletComponent* self = static_cast<const World::MeshletComponent*>(instance);
+        return Value(self->UseHiZOcclusion);
+    }
+    static void Set_UseHiZOcclusion(void* instance, const Value& value)
+    {
+        World::MeshletComponent* self = static_cast<World::MeshletComponent*>(instance);
+        self->UseHiZOcclusion = std::get<uint8_t>(value);
+    }
     static Value Get_UseGpuCulling(const void* instance)
     {
         const World::MeshletComponent* self = static_cast<const World::MeshletComponent*>(instance);
@@ -14684,6 +14697,24 @@ struct GeneratedAccess<World::MeshletComponent>
         };
         return schema;
     }
+    static const FieldSchema& Field_UseHiZOcclusion()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4D53484C48495A43ull },
+            "UseHiZOcclusion",
+            Kind::UInt8,
+            &Get_UseHiZOcclusion,
+            &Set_UseHiZOcclusion,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Enable 5-mip Hi-Z pyramid screen-space occlusion culling in GPU Meshlet compute pass.", false, "", {  }, "", std::nullopt },
+            Value(1),
+        };
+        return schema;
+    }
     static const FieldSchema& Field_UseGpuCulling()
     {
         static const FieldSchema schema = {
@@ -14761,6 +14792,7 @@ struct GeneratedAccess<World::MeshletComponent>
                 Field_ClusterCount(),
                 Field_TriangleCount(),
                 Field_VertexCount(),
+                Field_UseHiZOcclusion(),
                 Field_UseGpuCulling(),
                 Field_VisibleClusterCount(),
                 Field_CulledClusterCount(),
@@ -24467,6 +24499,1296 @@ struct GeneratedAccess<World::MotionMatchingComponent>
 };
 
 template <>
+struct GeneratedAccess<World::PoseSpaceDeformerComponent>
+{
+    static Value Get_PsdAsset(const void* instance)
+    {
+        const World::PoseSpaceDeformerComponent* self = static_cast<const World::PoseSpaceDeformerComponent*>(instance);
+        return Value(AssetOps<std::remove_reference_t<decltype(self->PsdAsset)>>::GetPath(self->PsdAsset));
+    }
+    static void Set_PsdAsset(void* instance, const Value& value)
+    {
+        World::PoseSpaceDeformerComponent* self = static_cast<World::PoseSpaceDeformerComponent*>(instance);
+        AssetOps<std::remove_reference_t<decltype(self->PsdAsset)>>::SetPath(self->PsdAsset, std::get<std::string>(value));
+    }
+    static uint64_t GetAssetIdentity_PsdAsset(const void* instance)
+    {
+        const World::PoseSpaceDeformerComponent* self = static_cast<const World::PoseSpaceDeformerComponent*>(instance);
+        return AssetOps<std::remove_reference_t<decltype(self->PsdAsset)>>::GetIdentity(self->PsdAsset);
+    }
+    static void SetAssetIdentity_PsdAsset(void* instance, uint64_t identity)
+    {
+        World::PoseSpaceDeformerComponent* self = static_cast<World::PoseSpaceDeformerComponent*>(instance);
+        AssetOps<std::remove_reference_t<decltype(self->PsdAsset)>>::SetIdentity(self->PsdAsset, identity);
+    }
+    static Value Get_KernelSigmaDeg(const void* instance)
+    {
+        const World::PoseSpaceDeformerComponent* self = static_cast<const World::PoseSpaceDeformerComponent*>(instance);
+        return Value(self->KernelSigmaDeg);
+    }
+    static void Set_KernelSigmaDeg(void* instance, const Value& value)
+    {
+        World::PoseSpaceDeformerComponent* self = static_cast<World::PoseSpaceDeformerComponent*>(instance);
+        self->KernelSigmaDeg = std::get<float>(value);
+    }
+    static Value Get_Weight(const void* instance)
+    {
+        const World::PoseSpaceDeformerComponent* self = static_cast<const World::PoseSpaceDeformerComponent*>(instance);
+        return Value(self->Weight);
+    }
+    static void Set_Weight(void* instance, const Value& value)
+    {
+        World::PoseSpaceDeformerComponent* self = static_cast<World::PoseSpaceDeformerComponent*>(instance);
+        self->Weight = std::get<float>(value);
+    }
+    static Value Get_SmoothSpeed(const void* instance)
+    {
+        const World::PoseSpaceDeformerComponent* self = static_cast<const World::PoseSpaceDeformerComponent*>(instance);
+        return Value(self->SmoothSpeed);
+    }
+    static void Set_SmoothSpeed(void* instance, const Value& value)
+    {
+        World::PoseSpaceDeformerComponent* self = static_cast<World::PoseSpaceDeformerComponent*>(instance);
+        self->SmoothSpeed = std::get<float>(value);
+    }
+    static Value Get_MaxCorrectiveWeight(const void* instance)
+    {
+        const World::PoseSpaceDeformerComponent* self = static_cast<const World::PoseSpaceDeformerComponent*>(instance);
+        return Value(self->MaxCorrectiveWeight);
+    }
+    static void Set_MaxCorrectiveWeight(void* instance, const Value& value)
+    {
+        World::PoseSpaceDeformerComponent* self = static_cast<World::PoseSpaceDeformerComponent*>(instance);
+        self->MaxCorrectiveWeight = std::get<float>(value);
+    }
+    static Value Get_DriverBone0(const void* instance)
+    {
+        const World::PoseSpaceDeformerComponent* self = static_cast<const World::PoseSpaceDeformerComponent*>(instance);
+        return Value(NameOps<std::remove_reference_t<decltype(self->DriverBone0)>>::GetName(self->DriverBone0));
+    }
+    static void Set_DriverBone0(void* instance, const Value& value)
+    {
+        World::PoseSpaceDeformerComponent* self = static_cast<World::PoseSpaceDeformerComponent*>(instance);
+        NameOps<std::remove_reference_t<decltype(self->DriverBone0)>>::SetName(self->DriverBone0, std::get<std::string>(value));
+    }
+    static Value Get_DriverBone1(const void* instance)
+    {
+        const World::PoseSpaceDeformerComponent* self = static_cast<const World::PoseSpaceDeformerComponent*>(instance);
+        return Value(NameOps<std::remove_reference_t<decltype(self->DriverBone1)>>::GetName(self->DriverBone1));
+    }
+    static void Set_DriverBone1(void* instance, const Value& value)
+    {
+        World::PoseSpaceDeformerComponent* self = static_cast<World::PoseSpaceDeformerComponent*>(instance);
+        NameOps<std::remove_reference_t<decltype(self->DriverBone1)>>::SetName(self->DriverBone1, std::get<std::string>(value));
+    }
+    static Value Get_TargetMorphSlot0(const void* instance)
+    {
+        const World::PoseSpaceDeformerComponent* self = static_cast<const World::PoseSpaceDeformerComponent*>(instance);
+        return Value(self->TargetMorphSlot0);
+    }
+    static void Set_TargetMorphSlot0(void* instance, const Value& value)
+    {
+        World::PoseSpaceDeformerComponent* self = static_cast<World::PoseSpaceDeformerComponent*>(instance);
+        self->TargetMorphSlot0 = std::get<uint8_t>(value);
+    }
+    static Value Get_TargetMorphSlot1(const void* instance)
+    {
+        const World::PoseSpaceDeformerComponent* self = static_cast<const World::PoseSpaceDeformerComponent*>(instance);
+        return Value(self->TargetMorphSlot1);
+    }
+    static void Set_TargetMorphSlot1(void* instance, const Value& value)
+    {
+        World::PoseSpaceDeformerComponent* self = static_cast<World::PoseSpaceDeformerComponent*>(instance);
+        self->TargetMorphSlot1 = std::get<uint8_t>(value);
+    }
+    static Value Get_KernelType(const void* instance)
+    {
+        const World::PoseSpaceDeformerComponent* self = static_cast<const World::PoseSpaceDeformerComponent*>(instance);
+        return Value(self->KernelType);
+    }
+    static void Set_KernelType(void* instance, const Value& value)
+    {
+        World::PoseSpaceDeformerComponent* self = static_cast<World::PoseSpaceDeformerComponent*>(instance);
+        self->KernelType = std::get<uint8_t>(value);
+    }
+    static Value Get_Enabled(const void* instance)
+    {
+        const World::PoseSpaceDeformerComponent* self = static_cast<const World::PoseSpaceDeformerComponent*>(instance);
+        return Value(self->Enabled);
+    }
+    static void Set_Enabled(void* instance, const Value& value)
+    {
+        World::PoseSpaceDeformerComponent* self = static_cast<World::PoseSpaceDeformerComponent*>(instance);
+        self->Enabled = std::get<uint8_t>(value);
+    }
+    static Value Get_ActivePoseCount(const void* instance)
+    {
+        const World::PoseSpaceDeformerComponent* self = static_cast<const World::PoseSpaceDeformerComponent*>(instance);
+        return Value(self->ActivePoseCount);
+    }
+    static void Set_ActivePoseCount(void* instance, const Value& value)
+    {
+        World::PoseSpaceDeformerComponent* self = static_cast<World::PoseSpaceDeformerComponent*>(instance);
+        self->ActivePoseCount = std::get<uint8_t>(value);
+    }
+    static const FieldSchema& Field_PsdAsset()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x5053444341535354ull },
+            "PsdAsset",
+            Kind::Asset,
+            &Get_PsdAsset,
+            &Set_PsdAsset,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            "PoseSpaceDeformer",
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Optional .wpsd RBF pose-space corrective asset (falls back to DriverBone0/1 when empty).", false, "", {  }, "", std::nullopt },
+            Value(),
+            CollectionKind::None,
+            Kind::None,
+            Kind::String,
+            nullptr,
+            nullptr,
+            &GetAssetIdentity_PsdAsset,
+            &SetAssetIdentity_PsdAsset,
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_KernelSigmaDeg()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x505344435349474Dull },
+            "KernelSigmaDeg",
+            Kind::Float,
+            &Get_KernelSigmaDeg,
+            &Set_KernelSigmaDeg,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(5.000000f), std::optional<float>(180.000000f), false, false, "Angular RBF Gaussian/TPS kernel width in degrees.", false, "", {  }, "", std::nullopt },
+            Value(35.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Weight()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x5053444357474854ull },
+            "Weight",
+            Kind::Float,
+            &Get_Weight,
+            &Set_Weight,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(0.000000f), std::optional<float>(2.000000f), false, false, "Overall corrective morph weight multiplier.", false, "", {  }, "", std::nullopt },
+            Value(1.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_SmoothSpeed()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x50534443534D5448ull },
+            "SmoothSpeed",
+            Kind::Float,
+            &Get_SmoothSpeed,
+            &Set_SmoothSpeed,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(0.000000f), std::optional<float>(60.000000f), false, false, "Exponential smoothing speed for corrective weights (1/s, 0 = instant).", false, "", {  }, "", std::nullopt },
+            Value(15.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_MaxCorrectiveWeight()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x505344434D415857ull },
+            "MaxCorrectiveWeight",
+            Kind::Float,
+            &Get_MaxCorrectiveWeight,
+            &Set_MaxCorrectiveWeight,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, true, false, "Runtime readback: peak evaluated corrective morph weight this frame.", false, "", {  }, "", std::nullopt },
+            Value(0.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_DriverBone0()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x5053444344525630ull },
+            "DriverBone0",
+            Kind::Name,
+            &Get_DriverBone0,
+            &Set_DriverBone0,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Primary procedural joint driver bone when no .wpsd asset is assigned (e.g. UpperArm.L).", false, "", {  }, "", std::nullopt },
+            Value(),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_DriverBone1()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x5053444344525631ull },
+            "DriverBone1",
+            Kind::Name,
+            &Get_DriverBone1,
+            &Set_DriverBone1,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Secondary procedural joint driver bone when no .wpsd asset is assigned (e.g. UpperArm.R).", false, "", {  }, "", std::nullopt },
+            Value(),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_TargetMorphSlot0()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x50534443534C5430ull },
+            "TargetMorphSlot0",
+            Kind::UInt8,
+            &Get_TargetMorphSlot0,
+            &Set_TargetMorphSlot0,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(0.000000f), std::optional<float>(7.000000f), false, false, "Target MorphTargetComponent channel slot [0..7] driven by DriverBone0.", false, "", {  }, "", std::nullopt },
+            Value(0),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_TargetMorphSlot1()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x50534443534C5431ull },
+            "TargetMorphSlot1",
+            Kind::UInt8,
+            &Get_TargetMorphSlot1,
+            &Set_TargetMorphSlot1,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(0.000000f), std::optional<float>(7.000000f), false, false, "Target MorphTargetComponent channel slot [0..7] driven by DriverBone1.", false, "", {  }, "", std::nullopt },
+            Value(1),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_KernelType()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x505344434B524E4Cull },
+            "KernelType",
+            Kind::UInt8,
+            &Get_KernelType,
+            &Set_KernelType,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(0.000000f), std::optional<float>(1.000000f), false, false, "RBF interpolation kernel: 0 = Gaussian, 1 = Thin-Plate Biharmonic.", false, "", {  }, "", std::nullopt },
+            Value(0),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Enabled()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x50534443454E4142ull },
+            "Enabled",
+            Kind::UInt8,
+            &Get_Enabled,
+            &Set_Enabled,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Enable or disable RBF pose-space corrective deformation.", false, "", {  }, "", std::nullopt },
+            Value(1),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_ActivePoseCount()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x5053444350434E54ull },
+            "ActivePoseCount",
+            Kind::UInt8,
+            &Get_ActivePoseCount,
+            &Set_ActivePoseCount,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, true, false, "Runtime readback: number of solved RBF sample poses.", false, "", {  }, "", std::nullopt },
+            Value(0),
+        };
+        return schema;
+    }
+    static const StorageBinding& StorageBindingOf()
+    {
+        static const StorageBinding binding = MakeComponentStorage<World::PoseSpaceDeformerComponent>();
+        return binding;
+    }
+    static const TypeSchema& WeSchema()
+    {
+        static const TypeSchema schema = {
+            TypeId{ "World::PoseSpaceDeformerComponent" },
+            "PoseSpaceDeformerComponent",
+            WE_SCHEMA_ABI_VERSION,
+            sizeof(World::PoseSpaceDeformerComponent),
+            TypeCategory::Component,
+            {
+                Field_PsdAsset(),
+                Field_KernelSigmaDeg(),
+                Field_Weight(),
+                Field_SmoothSpeed(),
+                Field_MaxCorrectiveWeight(),
+                Field_DriverBone0(),
+                Field_DriverBone1(),
+                Field_TargetMorphSlot0(),
+                Field_TargetMorphSlot1(),
+                Field_KernelType(),
+                Field_Enabled(),
+                Field_ActivePoseCount(),
+            },
+            &StorageBindingOf(),
+            "Animation",
+            "Radial Basis Function (RBF) Pose-Space Deformer driving corrective MorphTarget channels from skeletal joint swing/twist angles (.wpsd).",
+            false,
+            false,
+        };
+        return schema;
+    }
+};
+
+template <>
+struct GeneratedAccess<World::CharacterClothComponent>
+{
+    static Value Get_StretchStiffness(const void* instance)
+    {
+        const World::CharacterClothComponent* self = static_cast<const World::CharacterClothComponent*>(instance);
+        return Value(self->StretchStiffness);
+    }
+    static void Set_StretchStiffness(void* instance, const Value& value)
+    {
+        World::CharacterClothComponent* self = static_cast<World::CharacterClothComponent*>(instance);
+        self->StretchStiffness = std::get<float>(value);
+    }
+    static Value Get_BendStiffness(const void* instance)
+    {
+        const World::CharacterClothComponent* self = static_cast<const World::CharacterClothComponent*>(instance);
+        return Value(self->BendStiffness);
+    }
+    static void Set_BendStiffness(void* instance, const Value& value)
+    {
+        World::CharacterClothComponent* self = static_cast<World::CharacterClothComponent*>(instance);
+        self->BendStiffness = std::get<float>(value);
+    }
+    static Value Get_Damping(const void* instance)
+    {
+        const World::CharacterClothComponent* self = static_cast<const World::CharacterClothComponent*>(instance);
+        return Value(self->Damping);
+    }
+    static void Set_Damping(void* instance, const Value& value)
+    {
+        World::CharacterClothComponent* self = static_cast<World::CharacterClothComponent*>(instance);
+        self->Damping = std::get<float>(value);
+    }
+    static Value Get_GravityScale(const void* instance)
+    {
+        const World::CharacterClothComponent* self = static_cast<const World::CharacterClothComponent*>(instance);
+        return Value(self->GravityScale);
+    }
+    static void Set_GravityScale(void* instance, const Value& value)
+    {
+        World::CharacterClothComponent* self = static_cast<World::CharacterClothComponent*>(instance);
+        self->GravityScale = std::get<float>(value);
+    }
+    static Value Get_WindInfluence(const void* instance)
+    {
+        const World::CharacterClothComponent* self = static_cast<const World::CharacterClothComponent*>(instance);
+        return Value(self->WindInfluence);
+    }
+    static void Set_WindInfluence(void* instance, const Value& value)
+    {
+        World::CharacterClothComponent* self = static_cast<World::CharacterClothComponent*>(instance);
+        self->WindInfluence = std::get<float>(value);
+    }
+    static Value Get_MaxTetherDist(const void* instance)
+    {
+        const World::CharacterClothComponent* self = static_cast<const World::CharacterClothComponent*>(instance);
+        return Value(self->MaxTetherDist);
+    }
+    static void Set_MaxTetherDist(void* instance, const Value& value)
+    {
+        World::CharacterClothComponent* self = static_cast<World::CharacterClothComponent*>(instance);
+        self->MaxTetherDist = std::get<float>(value);
+    }
+    static Value Get_CapsuleRadius(const void* instance)
+    {
+        const World::CharacterClothComponent* self = static_cast<const World::CharacterClothComponent*>(instance);
+        return Value(self->CapsuleRadius);
+    }
+    static void Set_CapsuleRadius(void* instance, const Value& value)
+    {
+        World::CharacterClothComponent* self = static_cast<World::CharacterClothComponent*>(instance);
+        self->CapsuleRadius = std::get<float>(value);
+    }
+    static Value Get_PinTopRatio(const void* instance)
+    {
+        const World::CharacterClothComponent* self = static_cast<const World::CharacterClothComponent*>(instance);
+        return Value(self->PinTopRatio);
+    }
+    static void Set_PinTopRatio(void* instance, const Value& value)
+    {
+        World::CharacterClothComponent* self = static_cast<World::CharacterClothComponent*>(instance);
+        self->PinTopRatio = std::get<float>(value);
+    }
+    static Value Get_LastMaxPenetration(const void* instance)
+    {
+        const World::CharacterClothComponent* self = static_cast<const World::CharacterClothComponent*>(instance);
+        return Value(self->LastMaxPenetration);
+    }
+    static void Set_LastMaxPenetration(void* instance, const Value& value)
+    {
+        World::CharacterClothComponent* self = static_cast<World::CharacterClothComponent*>(instance);
+        self->LastMaxPenetration = std::get<float>(value);
+    }
+    static Value Get_LastAvgSpeed(const void* instance)
+    {
+        const World::CharacterClothComponent* self = static_cast<const World::CharacterClothComponent*>(instance);
+        return Value(self->LastAvgSpeed);
+    }
+    static void Set_LastAvgSpeed(void* instance, const Value& value)
+    {
+        World::CharacterClothComponent* self = static_cast<World::CharacterClothComponent*>(instance);
+        self->LastAvgSpeed = std::get<float>(value);
+    }
+    static Value Get_TargetSubmesh(const void* instance)
+    {
+        const World::CharacterClothComponent* self = static_cast<const World::CharacterClothComponent*>(instance);
+        return Value(self->TargetSubmesh);
+    }
+    static void Set_TargetSubmesh(void* instance, const Value& value)
+    {
+        World::CharacterClothComponent* self = static_cast<World::CharacterClothComponent*>(instance);
+        self->TargetSubmesh = std::get<int32_t>(value);
+    }
+    static Value Get_SimulatedVertexCount(const void* instance)
+    {
+        const World::CharacterClothComponent* self = static_cast<const World::CharacterClothComponent*>(instance);
+        return Value(self->SimulatedVertexCount);
+    }
+    static void Set_SimulatedVertexCount(void* instance, const Value& value)
+    {
+        World::CharacterClothComponent* self = static_cast<World::CharacterClothComponent*>(instance);
+        self->SimulatedVertexCount = std::get<uint32_t>(value);
+    }
+    static Value Get_Substeps(const void* instance)
+    {
+        const World::CharacterClothComponent* self = static_cast<const World::CharacterClothComponent*>(instance);
+        return Value(self->Substeps);
+    }
+    static void Set_Substeps(void* instance, const Value& value)
+    {
+        World::CharacterClothComponent* self = static_cast<World::CharacterClothComponent*>(instance);
+        self->Substeps = std::get<uint8_t>(value);
+    }
+    static Value Get_Enabled(const void* instance)
+    {
+        const World::CharacterClothComponent* self = static_cast<const World::CharacterClothComponent*>(instance);
+        return Value(self->Enabled);
+    }
+    static void Set_Enabled(void* instance, const Value& value)
+    {
+        World::CharacterClothComponent* self = static_cast<World::CharacterClothComponent*>(instance);
+        self->Enabled = std::get<uint8_t>(value);
+    }
+    static Value Get_CollideWithSkeleton(const void* instance)
+    {
+        const World::CharacterClothComponent* self = static_cast<const World::CharacterClothComponent*>(instance);
+        return Value(self->CollideWithSkeleton);
+    }
+    static void Set_CollideWithSkeleton(void* instance, const Value& value)
+    {
+        World::CharacterClothComponent* self = static_cast<World::CharacterClothComponent*>(instance);
+        self->CollideWithSkeleton = std::get<uint8_t>(value);
+    }
+    static Value Get_ShowCollisionCapsules(const void* instance)
+    {
+        const World::CharacterClothComponent* self = static_cast<const World::CharacterClothComponent*>(instance);
+        return Value(self->ShowCollisionCapsules);
+    }
+    static void Set_ShowCollisionCapsules(void* instance, const Value& value)
+    {
+        World::CharacterClothComponent* self = static_cast<World::CharacterClothComponent*>(instance);
+        self->ShowCollisionCapsules = std::get<uint8_t>(value);
+    }
+    static const FieldSchema& Field_StretchStiffness()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x43434C5453545243ull },
+            "StretchStiffness",
+            Kind::Float,
+            &Get_StretchStiffness,
+            &Set_StretchStiffness,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(0.050000f), std::optional<float>(1.000000f), false, false, "Structural warp/weft edge stretch stiffness [0.05..1.0].", false, "", {  }, "", std::nullopt },
+            Value(0.92f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_BendStiffness()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x43434C5442454E44ull },
+            "BendStiffness",
+            Kind::Float,
+            &Get_BendStiffness,
+            &Set_BendStiffness,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(0.000000f), std::optional<float>(1.000000f), false, false, "Dihedral cross-edge bending resistance stiffness [0.0..1.0].", false, "", {  }, "", std::nullopt },
+            Value(0.25f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Damping()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x43434C5444414D50ull },
+            "Damping",
+            Kind::Float,
+            &Get_Damping,
+            &Set_Damping,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(0.000000f), std::optional<float>(0.950000f), false, false, "Velocity drag damping ratio per substep [0.0..0.95].", false, "", {  }, "", std::nullopt },
+            Value(0.04f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_GravityScale()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x43434C5447524156ull },
+            "GravityScale",
+            Kind::Float,
+            &Get_GravityScale,
+            &Set_GravityScale,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(0.000000f), std::optional<float>(3.000000f), false, false, "World gravity acceleration multiplier.", false, "", {  }, "", std::nullopt },
+            Value(1.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_WindInfluence()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x43434C5457494E44ull },
+            "WindInfluence",
+            Kind::Float,
+            &Get_WindInfluence,
+            &Set_WindInfluence,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(0.000000f), std::optional<float>(5.000000f), false, false, "Coupling weight to scene LocalWindComponent wind zones.", false, "", {  }, "", std::nullopt },
+            Value(0.75f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_MaxTetherDist()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x43434C5454455448ull },
+            "MaxTetherDist",
+            Kind::Float,
+            &Get_MaxTetherDist,
+            &Set_MaxTetherDist,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(0.010000f), std::optional<float>(2.000000f), false, false, "Maximum allowed distance from animated reference skinning pose (meters).", false, "", {  }, "", std::nullopt },
+            Value(0.35f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_CapsuleRadius()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x43434C5443524144ull },
+            "CapsuleRadius",
+            Kind::Float,
+            &Get_CapsuleRadius,
+            &Set_CapsuleRadius,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(0.010000f), std::optional<float>(0.500000f), false, false, "Collision capsule radius around torso and leg bones (meters).", false, "", {  }, "", std::nullopt },
+            Value(0.09f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_PinTopRatio()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x43434C5450494E52ull },
+            "PinTopRatio",
+            Kind::Float,
+            &Get_PinTopRatio,
+            &Set_PinTopRatio,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(0.020000f), std::optional<float>(0.900000f), false, false, "Top vertical band fraction pinned directly to skeletal shoulder/collar pose.", false, "", {  }, "", std::nullopt },
+            Value(0.18f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_LastMaxPenetration()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x43434C5450454E45ull },
+            "LastMaxPenetration",
+            Kind::Float,
+            &Get_LastMaxPenetration,
+            &Set_LastMaxPenetration,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, true, false, "Runtime readback: post-solve worst capsule penetration depth (meters, 0 = clean).", false, "", {  }, "", std::nullopt },
+            Value(0.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_LastAvgSpeed()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x43434C5453504544ull },
+            "LastAvgSpeed",
+            Kind::Float,
+            &Get_LastAvgSpeed,
+            &Set_LastAvgSpeed,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, true, false, "Runtime readback: average simulated cloth vertex speed (m/s).", false, "", {  }, "", std::nullopt },
+            Value(0.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_TargetSubmesh()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x43434C545355424Dull },
+            "TargetSubmesh",
+            Kind::Int32,
+            &Get_TargetSubmesh,
+            &Set_TargetSubmesh,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Target submesh index to simulate (-1 = auto-select garment/cape submesh).", false, "", {  }, "", std::nullopt },
+            Value(-1),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_SimulatedVertexCount()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x43434C5456434E54ull },
+            "SimulatedVertexCount",
+            Kind::UInt32,
+            &Get_SimulatedVertexCount,
+            &Set_SimulatedVertexCount,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, true, false, "Runtime readback: number of simulated cloth vertices.", false, "", {  }, "", std::nullopt },
+            Value(0),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Substeps()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x43434C5453554253ull },
+            "Substeps",
+            Kind::UInt8,
+            &Get_Substeps,
+            &Set_Substeps,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(1.000000f), std::optional<float>(12.000000f), false, false, "XPBD solver substeps per frame.", false, "", {  }, "", std::nullopt },
+            Value(4),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Enabled()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x43434C54454E4142ull },
+            "Enabled",
+            Kind::UInt8,
+            &Get_Enabled,
+            &Set_Enabled,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Enable or disable character cloth simulation.", false, "", {  }, "", std::nullopt },
+            Value(1),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_CollideWithSkeleton()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x43434C54434F4C4Cull },
+            "CollideWithSkeleton",
+            Kind::UInt8,
+            &Get_CollideWithSkeleton,
+            &Set_CollideWithSkeleton,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Enable continuous anti-penetration collision against skeletal bone capsules.", false, "", {  }, "", std::nullopt },
+            Value(1),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_ShowCollisionCapsules()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x43434C5453484F57ull },
+            "ShowCollisionCapsules",
+            Kind::UInt8,
+            &Get_ShowCollisionCapsules,
+            &Set_ShowCollisionCapsules,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Render depth-occluded collision capsule wireframes in the viewport.", false, "", {  }, "", std::nullopt },
+            Value(1),
+        };
+        return schema;
+    }
+    static const StorageBinding& StorageBindingOf()
+    {
+        static const StorageBinding binding = MakeComponentStorage<World::CharacterClothComponent>();
+        return binding;
+    }
+    static const TypeSchema& WeSchema()
+    {
+        static const TypeSchema schema = {
+            TypeId{ "World::CharacterClothComponent" },
+            "CharacterClothComponent",
+            WE_SCHEMA_ABI_VERSION,
+            sizeof(World::CharacterClothComponent),
+            TypeCategory::Component,
+            {
+                Field_StretchStiffness(),
+                Field_BendStiffness(),
+                Field_Damping(),
+                Field_GravityScale(),
+                Field_WindInfluence(),
+                Field_MaxTetherDist(),
+                Field_CapsuleRadius(),
+                Field_PinTopRatio(),
+                Field_LastMaxPenetration(),
+                Field_LastAvgSpeed(),
+                Field_TargetSubmesh(),
+                Field_SimulatedVertexCount(),
+                Field_Substeps(),
+                Field_Enabled(),
+                Field_CollideWithSkeleton(),
+                Field_ShowCollisionCapsules(),
+            },
+            &StorageBindingOf(),
+            "Animation",
+            "Anisotropic XPBD character garment/cape cloth solver with max-distance tethers, wind coupling, and continuous skeletal capsule anti-penetration.",
+            false,
+            false,
+        };
+        return schema;
+    }
+};
+
+template <>
+struct GeneratedAccess<World::AnimOptimizationComponent>
+{
+    static Value Get_FullRateDist(const void* instance)
+    {
+        const World::AnimOptimizationComponent* self = static_cast<const World::AnimOptimizationComponent*>(instance);
+        return Value(self->FullRateDist);
+    }
+    static void Set_FullRateDist(void* instance, const Value& value)
+    {
+        World::AnimOptimizationComponent* self = static_cast<World::AnimOptimizationComponent*>(instance);
+        self->FullRateDist = std::get<float>(value);
+    }
+    static Value Get_HalfRateDist(const void* instance)
+    {
+        const World::AnimOptimizationComponent* self = static_cast<const World::AnimOptimizationComponent*>(instance);
+        return Value(self->HalfRateDist);
+    }
+    static void Set_HalfRateDist(void* instance, const Value& value)
+    {
+        World::AnimOptimizationComponent* self = static_cast<World::AnimOptimizationComponent*>(instance);
+        self->HalfRateDist = std::get<float>(value);
+    }
+    static Value Get_QuarterRateDist(const void* instance)
+    {
+        const World::AnimOptimizationComponent* self = static_cast<const World::AnimOptimizationComponent*>(instance);
+        return Value(self->QuarterRateDist);
+    }
+    static void Set_QuarterRateDist(void* instance, const Value& value)
+    {
+        World::AnimOptimizationComponent* self = static_cast<World::AnimOptimizationComponent*>(instance);
+        self->QuarterRateDist = std::get<float>(value);
+    }
+    static Value Get_DisableSecondaryDist(const void* instance)
+    {
+        const World::AnimOptimizationComponent* self = static_cast<const World::AnimOptimizationComponent*>(instance);
+        return Value(self->DisableSecondaryDist);
+    }
+    static void Set_DisableSecondaryDist(void* instance, const Value& value)
+    {
+        World::AnimOptimizationComponent* self = static_cast<World::AnimOptimizationComponent*>(instance);
+        self->DisableSecondaryDist = std::get<float>(value);
+    }
+    static Value Get_LastCameraDist(const void* instance)
+    {
+        const World::AnimOptimizationComponent* self = static_cast<const World::AnimOptimizationComponent*>(instance);
+        return Value(self->LastCameraDist);
+    }
+    static void Set_LastCameraDist(void* instance, const Value& value)
+    {
+        World::AnimOptimizationComponent* self = static_cast<World::AnimOptimizationComponent*>(instance);
+        self->LastCameraDist = std::get<float>(value);
+    }
+    static Value Get_TotalEvaluations(const void* instance)
+    {
+        const World::AnimOptimizationComponent* self = static_cast<const World::AnimOptimizationComponent*>(instance);
+        return Value(self->TotalEvaluations);
+    }
+    static void Set_TotalEvaluations(void* instance, const Value& value)
+    {
+        World::AnimOptimizationComponent* self = static_cast<World::AnimOptimizationComponent*>(instance);
+        self->TotalEvaluations = std::get<uint32_t>(value);
+    }
+    static Value Get_SkippedEvaluations(const void* instance)
+    {
+        const World::AnimOptimizationComponent* self = static_cast<const World::AnimOptimizationComponent*>(instance);
+        return Value(self->SkippedEvaluations);
+    }
+    static void Set_SkippedEvaluations(void* instance, const Value& value)
+    {
+        World::AnimOptimizationComponent* self = static_cast<World::AnimOptimizationComponent*>(instance);
+        self->SkippedEvaluations = std::get<uint32_t>(value);
+    }
+    static Value Get_Enabled(const void* instance)
+    {
+        const World::AnimOptimizationComponent* self = static_cast<const World::AnimOptimizationComponent*>(instance);
+        return Value(self->Enabled);
+    }
+    static void Set_Enabled(void* instance, const Value& value)
+    {
+        World::AnimOptimizationComponent* self = static_cast<World::AnimOptimizationComponent*>(instance);
+        self->Enabled = std::get<uint8_t>(value);
+    }
+    static Value Get_OffscreenRateDivisor(const void* instance)
+    {
+        const World::AnimOptimizationComponent* self = static_cast<const World::AnimOptimizationComponent*>(instance);
+        return Value(self->OffscreenRateDivisor);
+    }
+    static void Set_OffscreenRateDivisor(void* instance, const Value& value)
+    {
+        World::AnimOptimizationComponent* self = static_cast<World::AnimOptimizationComponent*>(instance);
+        self->OffscreenRateDivisor = std::get<uint8_t>(value);
+    }
+    static Value Get_InterpolateSkippedFrames(const void* instance)
+    {
+        const World::AnimOptimizationComponent* self = static_cast<const World::AnimOptimizationComponent*>(instance);
+        return Value(self->InterpolateSkippedFrames);
+    }
+    static void Set_InterpolateSkippedFrames(void* instance, const Value& value)
+    {
+        World::AnimOptimizationComponent* self = static_cast<World::AnimOptimizationComponent*>(instance);
+        self->InterpolateSkippedFrames = std::get<uint8_t>(value);
+    }
+    static Value Get_CurrentRateDivisor(const void* instance)
+    {
+        const World::AnimOptimizationComponent* self = static_cast<const World::AnimOptimizationComponent*>(instance);
+        return Value(self->CurrentRateDivisor);
+    }
+    static void Set_CurrentRateDivisor(void* instance, const Value& value)
+    {
+        World::AnimOptimizationComponent* self = static_cast<World::AnimOptimizationComponent*>(instance);
+        self->CurrentRateDivisor = std::get<uint8_t>(value);
+    }
+    static Value Get_SecondaryActive(const void* instance)
+    {
+        const World::AnimOptimizationComponent* self = static_cast<const World::AnimOptimizationComponent*>(instance);
+        return Value(self->SecondaryActive);
+    }
+    static void Set_SecondaryActive(void* instance, const Value& value)
+    {
+        World::AnimOptimizationComponent* self = static_cast<World::AnimOptimizationComponent*>(instance);
+        self->SecondaryActive = std::get<uint8_t>(value);
+    }
+    static Value Get_InFrustum(const void* instance)
+    {
+        const World::AnimOptimizationComponent* self = static_cast<const World::AnimOptimizationComponent*>(instance);
+        return Value(self->InFrustum);
+    }
+    static void Set_InFrustum(void* instance, const Value& value)
+    {
+        World::AnimOptimizationComponent* self = static_cast<World::AnimOptimizationComponent*>(instance);
+        self->InFrustum = std::get<uint8_t>(value);
+    }
+    static const FieldSchema& Field_FullRateDist()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4155524F46554C4Cull },
+            "FullRateDist",
+            Kind::Float,
+            &Get_FullRateDist,
+            &Set_FullRateDist,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(1.000000f), std::optional<float>(500.000000f), false, false, "Maximum camera distance for every-frame (1/1) pose evaluation (meters).", false, "", {  }, "", std::nullopt },
+            Value(15.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_HalfRateDist()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4155524F48414C46ull },
+            "HalfRateDist",
+            Kind::Float,
+            &Get_HalfRateDist,
+            &Set_HalfRateDist,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(2.000000f), std::optional<float>(1000.000000f), false, false, "Maximum camera distance for half-rate (1/2) interpolated evaluation (meters).", false, "", {  }, "", std::nullopt },
+            Value(35.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_QuarterRateDist()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4155524F51525452ull },
+            "QuarterRateDist",
+            Kind::Float,
+            &Get_QuarterRateDist,
+            &Set_QuarterRateDist,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(5.000000f), std::optional<float>(2000.000000f), false, false, "Distance threshold for quarter-rate (1/4) evaluation and beyond (meters).", false, "", {  }, "", std::nullopt },
+            Value(70.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_DisableSecondaryDist()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4155524F53454344ull },
+            "DisableSecondaryDist",
+            Kind::Float,
+            &Get_DisableSecondaryDist,
+            &Set_DisableSecondaryDist,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(2.000000f), std::optional<float>(500.000000f), false, false, "Camera distance beyond which secondary IK, SpringBone, and Cloth solvers sleep (meters).", false, "", {  }, "", std::nullopt },
+            Value(25.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_LastCameraDist()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4155524F43445354ull },
+            "LastCameraDist",
+            Kind::Float,
+            &Get_LastCameraDist,
+            &Set_LastCameraDist,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, true, false, "Runtime readback: measured distance to active camera (meters).", false, "", {  }, "", std::nullopt },
+            Value(0.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_TotalEvaluations()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4155524F5445564Cull },
+            "TotalEvaluations",
+            Kind::UInt32,
+            &Get_TotalEvaluations,
+            &Set_TotalEvaluations,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, true, false, "Runtime readback: cumulative full skeletal pose evaluations.", false, "", {  }, "", std::nullopt },
+            Value(0),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_SkippedEvaluations()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4155524F534B4950ull },
+            "SkippedEvaluations",
+            Kind::UInt32,
+            &Get_SkippedEvaluations,
+            &Set_SkippedEvaluations,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, true, false, "Runtime readback: cumulative skipped/interpolated frames saved by URO.", false, "", {  }, "", std::nullopt },
+            Value(0),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Enabled()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4155524F454E4142ull },
+            "Enabled",
+            Kind::UInt8,
+            &Get_Enabled,
+            &Set_Enabled,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Enable or disable distance/visibility Update Rate Optimization.", false, "", {  }, "", std::nullopt },
+            Value(1),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_OffscreenRateDivisor()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4155524F4F464653ull },
+            "OffscreenRateDivisor",
+            Kind::UInt8,
+            &Get_OffscreenRateDivisor,
+            &Set_OffscreenRateDivisor,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(1.000000f), std::optional<float>(8.000000f), false, false, "Evaluation frame divisor when character is outside camera frustum [1..8].", false, "", {  }, "", std::nullopt },
+            Value(4),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_InterpolateSkippedFrames()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4155524F494E5450ull },
+            "InterpolateSkippedFrames",
+            Kind::UInt8,
+            &Get_InterpolateSkippedFrames,
+            &Set_InterpolateSkippedFrames,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Linearly/spherically interpolate cached poses on skipped frames.", false, "", {  }, "", std::nullopt },
+            Value(1),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_CurrentRateDivisor()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4155524F43444956ull },
+            "CurrentRateDivisor",
+            Kind::UInt8,
+            &Get_CurrentRateDivisor,
+            &Set_CurrentRateDivisor,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, true, false, "Runtime readback: active frame evaluation divisor (1, 2, 4, 8).", false, "", {  }, "", std::nullopt },
+            Value(1),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_SecondaryActive()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4155524F53414354ull },
+            "SecondaryActive",
+            Kind::UInt8,
+            &Get_SecondaryActive,
+            &Set_SecondaryActive,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, true, false, "Runtime readback: 1 when secondary IK/SpringBone/Cloth are active.", false, "", {  }, "", std::nullopt },
+            Value(1),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_InFrustum()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x4155524F46525354ull },
+            "InFrustum",
+            Kind::UInt8,
+            &Get_InFrustum,
+            &Set_InFrustum,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, true, false, "Runtime readback: 1 when entity bounds intersect active camera frustum.", false, "", {  }, "", std::nullopt },
+            Value(1),
+        };
+        return schema;
+    }
+    static const StorageBinding& StorageBindingOf()
+    {
+        static const StorageBinding binding = MakeComponentStorage<World::AnimOptimizationComponent>();
+        return binding;
+    }
+    static const TypeSchema& WeSchema()
+    {
+        static const TypeSchema schema = {
+            TypeId{ "World::AnimOptimizationComponent" },
+            "AnimOptimizationComponent",
+            WE_SCHEMA_ABI_VERSION,
+            sizeof(World::AnimOptimizationComponent),
+            TypeCategory::Component,
+            {
+                Field_FullRateDist(),
+                Field_HalfRateDist(),
+                Field_QuarterRateDist(),
+                Field_DisableSecondaryDist(),
+                Field_LastCameraDist(),
+                Field_TotalEvaluations(),
+                Field_SkippedEvaluations(),
+                Field_Enabled(),
+                Field_OffscreenRateDivisor(),
+                Field_InterpolateSkippedFrames(),
+                Field_CurrentRateDivisor(),
+                Field_SecondaryActive(),
+                Field_InFrustum(),
+            },
+            &StorageBindingOf(),
+            "Animation",
+            "Distance and frustum-visibility Update Rate Optimization (URO) scheduler throttling distant skeletal evaluation and sleeping secondary solvers.",
+            false,
+            false,
+        };
+        return schema;
+    }
+};
+
+template <>
 struct GeneratedAccess<World::UUID>
 {
     static Value Get_m_UUID(const void* instance)
@@ -25191,6 +26513,9 @@ const TypeSchema& WeSchemaOf_AimIkComponent() { return GeneratedAccess<World::Ai
 const TypeSchema& WeSchemaOf_SequencerComponent() { return GeneratedAccess<World::SequencerComponent>::WeSchema(); }
 const TypeSchema& WeSchemaOf_FabrikIkComponent() { return GeneratedAccess<World::FabrikIkComponent>::WeSchema(); }
 const TypeSchema& WeSchemaOf_MotionMatchingComponent() { return GeneratedAccess<World::MotionMatchingComponent>::WeSchema(); }
+const TypeSchema& WeSchemaOf_PoseSpaceDeformerComponent() { return GeneratedAccess<World::PoseSpaceDeformerComponent>::WeSchema(); }
+const TypeSchema& WeSchemaOf_CharacterClothComponent() { return GeneratedAccess<World::CharacterClothComponent>::WeSchema(); }
+const TypeSchema& WeSchemaOf_AnimOptimizationComponent() { return GeneratedAccess<World::AnimOptimizationComponent>::WeSchema(); }
 const TypeSchema& WeSchemaOf_UUID() { return GeneratedAccess<World::UUID>::WeSchema(); }
 const TypeSchema& WeSchemaOf_CameraSettings() { return GeneratedAccess<World::CameraSettings>::WeSchema(); }
 const EnumSchema& WeEnumSchemaOf_PrimitiveShape() { return GeneratedEnum<World::MeshRendererComponent::PrimitiveShape>::WeEnumSchema(); }
@@ -25327,6 +26652,9 @@ const EnumSchema& WeEnumSchemaOf_WeatherType() { return GeneratedEnum<World::Wea
 			WeSchemaOf_SequencerComponent(),
 			WeSchemaOf_FabrikIkComponent(),
 			WeSchemaOf_MotionMatchingComponent(),
+			WeSchemaOf_PoseSpaceDeformerComponent(),
+			WeSchemaOf_CharacterClothComponent(),
+			WeSchemaOf_AnimOptimizationComponent(),
 			WeSchemaOf_UUID(),
 			WeSchemaOf_CameraSettings(),
 		};

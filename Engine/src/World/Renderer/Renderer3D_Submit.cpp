@@ -224,4 +224,106 @@ bool CreateEnginePipelines(State& state, Rhi::FrontFace frontFace, Rhi::SampleCo
 		}
 
 }
+
+uint32_t Renderer3D::SubmitMeshletIndirect(const Ref<Mesh>& mesh, const Ref<Material>& material,
+	const glm::vec4& baseColor, const glm::mat4& transform,
+	const Rhi::Handle<Rhi::Buffer>& indirectArgsBuffer, uint32_t drawCount,
+	int32_t entityId, bool multiDrawIndirect)
+{
+	State& state = GetState();
+	if (!mesh || !state.CommandBuffer || !state.Pipeline || !indirectArgsBuffer || drawCount == 0u)
+	{
+		state.NextDraw = {};
+		return UINT32_MAX;
+	}
+	if (state.ObjectIndex >= kObjectsPerFrame)
+	{
+		state.Stats.DroppedObjects++;
+		state.NextDraw = {};
+		return UINT32_MAX;
+	}
+
+	EnsureMeshBuffersFor(state, mesh);
+	const auto cached = state.MeshCache.find(mesh.get());
+	if (cached == state.MeshCache.end() || !cached->second.VertexBuffer || !cached->second.IndexBuffer)
+	{
+		state.NextDraw = {};
+		return UINT32_MAX;
+	}
+
+	const MaterialDesc* desc = material ? &material->GetDesc() : nullptr;
+	const uint32_t slot = Renderer::FrameSlot() % Renderer::FramesInFlight;
+	const uint32_t index = state.ObjectIndex++;
+
+	SurfaceDrawState surface;
+	if (desc)
+	{
+		surface = PrepareSurfaceDraw(state, material,
+			desc->BlendMode == MaterialBlendMode::Transparent
+				? SurfacePipelineVariant::Transparent : SurfacePipelineVariant::Solid, slot);
+	}
+
+	const Rhi::Handle<Rhi::Pipeline>* pipeline = &state.Pipeline;
+	ObjectUniforms uniforms;
+	uniforms.Model = transform;
+	uniforms.PrevModel = (state.NextDraw.Active && state.NextDraw.HasPrevModel)
+		? state.NextDraw.PrevModel : transform;
+	uniforms.EntityId = { entityId, 0, 0, 0 };
+	const uint8_t lodFade = state.NextDraw.Active ? state.NextDraw.LodFadeByte : 0u;
+	FillMaterialObjectUniforms(uniforms, desc, &baseColor, cached->second, false, lodFade, false, 0.0f);
+	if (!desc)
+	{
+		uniforms.MetallicRoughness.y = 0.25f;
+		if (baseColor.a < 0.999f)
+			pipeline = &state.TransparentPipeline;
+	}
+	state.NextDraw = {};
+	WriteObjectUniformsEx(state, slot, index, uniforms,
+		state.ObjectUniformBuffers[slot][index], state.ObjectSets[slot][index],
+		state.DefaultPaletteBuffer, surface.ParamBuffer, &cached->second, nullptr);
+
+	Rhi::Handle<Rhi::DescriptorSet> materialSet;
+	if (desc)
+	{
+		if (surface.Active)
+		{
+			pipeline = &surface.Pipeline;
+			materialSet = surface.SurfaceSet;
+		}
+		else
+		{
+			materialSet = MaterialSetFor(state, material, slot);
+			if (desc->BlendMode == MaterialBlendMode::Transparent)
+				pipeline = (desc->DoubleSided && state.TransparentPipelineDoubleSided)
+					? &state.TransparentPipelineDoubleSided : &state.TransparentPipeline;
+			else if (desc->DoubleSided && state.PipelineDoubleSided)
+				pipeline = &state.PipelineDoubleSided;
+		}
+	}
+
+	state.CommandBuffer->BindPipeline(*pipeline);
+	state.CommandBuffer->BindDescriptorSet(state.ObjectSets[slot][index], 1);
+	if (materialSet)
+		state.CommandBuffer->BindDescriptorSet(materialSet, 2);
+	else if (state.DefaultMaterialSets[slot % Renderer::FramesInFlight])
+		state.CommandBuffer->BindDescriptorSet(state.DefaultMaterialSets[slot % Renderer::FramesInFlight], 2);
+	state.CommandBuffer->BindVertexBuffer(0, cached->second.VertexBuffer);
+	state.CommandBuffer->BindIndexBuffer(cached->second.IndexBuffer);
+	if (multiDrawIndirect || drawCount == 1u)
+	{
+		state.CommandBuffer->DrawIndexedIndirect(indirectArgsBuffer, 0, drawCount, 20u);
+		state.Stats.DrawCalls++;
+	}
+	else
+	{
+		for (uint32_t c = 0; c < drawCount; ++c)
+		{
+			state.CommandBuffer->DrawIndexedIndirect(
+				indirectArgsBuffer, static_cast<uint64_t>(c) * 20ull, 1u, 20u);
+			state.Stats.DrawCalls++;
+		}
+	}
+	state.Stats.Triangles += cached->second.IndexCount / 3u;
+	return index;
+}
 }

@@ -348,6 +348,10 @@ namespace World
 			const int32_t* entityIds, uint32_t count);
 		static uint32_t SubmitShadowInstanced(const Ref<Mesh>& mesh, uint32_t submeshIndex,
 			const glm::mat4* transforms, uint32_t count);
+		static uint32_t SubmitMeshletIndirect(const Ref<Mesh>& mesh, const Ref<Material>& material,
+			const glm::vec4& baseColor, const glm::mat4& transform,
+			const Rhi::Handle<Rhi::Buffer>& indirectArgsBuffer, uint32_t drawCount,
+			int32_t entityId = -1, bool multiDrawIndirect = true);
 
 		static void SetNonBlockingTextures(bool enabled);
 		static void InvalidateMaterialCache();

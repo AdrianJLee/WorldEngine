@@ -20,7 +20,8 @@ namespace World::Asset
 	namespace WAnimationClipIO
 	{
 		constexpr uint32_t kMagic = 0x504C4357; // 'WCLP' (little-endian: 'W' | ('C' << 8) | ('L' << 16) | ('P' << 24))
-		constexpr uint32_t kFormatVersion = 1;
+		constexpr uint32_t kFormatVersion = 2;
+		constexpr uint32_t kMinSupportedVersion = 1;
 	}
 
 	struct WLD_API AnimationKeyVec3
@@ -109,7 +110,7 @@ namespace World::Asset
 
 	namespace WAnimationClipIO
 	{
-		WLD_API std::vector<uint8_t> Serialize(const WAnimationClipData& data);
+		WLD_API std::vector<uint8_t> Serialize(const WAnimationClipData& data, bool compress = true);
 		WLD_API bool Parse(const uint8_t* bytes, size_t size, WAnimationClipData& out, std::string* error = nullptr);
 		WLD_API bool WriteFile(const std::string& path, const WAnimationClipData& data, std::string* error = nullptr);
 		WLD_API bool ReadFile(const std::string& path, WAnimationClipData& out, std::string* error = nullptr);

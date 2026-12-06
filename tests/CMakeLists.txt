@@ -2844,3 +2844,23 @@ set_tests_properties(World.RuntimeBoundary PROPERTIES
     TIMEOUT 90
 )
 add_dependencies(WorldRuntimeBoundaryTests WeCopyRuntimeDllForTests)
+add_executable(WorldModelAnimationTier0Tests World/ModelAnimationTier0Tests.cpp)
+target_link_libraries(WorldModelAnimationTier0Tests PRIVATE World)
+target_compile_features(WorldModelAnimationTier0Tests PRIVATE cxx_std_17)
+target_compile_definitions(WorldModelAnimationTier0Tests PRIVATE
+    _CRT_SECURE_NO_WARNINGS
+    NOMINMAX
+)
+if(WIN32)
+    target_compile_definitions(WorldModelAnimationTier0Tests PRIVATE WLD_PLATFORM_WINDOWS)
+endif()
+if(MSVC)
+    target_compile_options(WorldModelAnimationTier0Tests PRIVATE /utf-8)
+endif()
+
+add_test(NAME World.ModelAnimationTier0 COMMAND WorldModelAnimationTier0Tests)
+set_tests_properties(World.ModelAnimationTier0 PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+    TIMEOUT 120
+)
+add_dependencies(WorldModelAnimationTier0Tests WeCopyRuntimeDllForTests)

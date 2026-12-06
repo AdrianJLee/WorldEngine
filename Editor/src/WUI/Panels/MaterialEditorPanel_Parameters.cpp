@@ -5,6 +5,41 @@ namespace World
 
 using namespace MaterialEditorPanelDetail;
 
+namespace
+{
+	bool IsV4CharacterField(const std::string& key, MaterialField* outField = nullptr)
+	{
+		struct V4Entry { const char* Key; MaterialField Field; };
+		static const V4Entry kV4Entries[] = {
+			{ "sss_scatter_radius", MaterialField::SssScatterRadius },
+			{ "wrinkle_normal_tex", MaterialField::WrinkleNormalTexture },
+			{ "wrinkle_strength", MaterialField::WrinkleStrength },
+			{ "iris_refraction_depth", MaterialField::IrisRefractionDepth },
+			{ "iris_limbus_darkening", MaterialField::IrisLimbusDarkening },
+		};
+		for (const V4Entry& entry : kV4Entries)
+		{
+			if (key == entry.Key)
+			{
+				if (outField)
+					*outField = entry.Field;
+				return true;
+			}
+		}
+		return false;
+	}
+
+	RowControl RowControlForParam(const std::string& key)
+	{
+		if (key == "wrinkle_normal_tex")
+			return RowControl::Asset;
+		if (key == "sss_scatter_radius" || key == "wrinkle_strength"
+			|| key == "iris_refraction_depth" || key == "iris_limbus_darkening")
+			return RowControl::DragBar;
+		return RowControlFor(key);
+	}
+}
+
 
 	//
 float MaterialEditorPanel::ShaderParamSectionHeight(const Wui::WuiTheme& theme, float columnWidth) const{
@@ -114,9 +149,9 @@ float MaterialEditorPanel::DrawShaderParamSection(Wui::WuiContext& ctx, PanelHos
 		const std::string countText = std::to_string(decls.size()) + " "
 			+ Wui::Tr("panel.material.group.items", "items")
 			+ (overridden > 0
-				? std::string(" · ") + std::to_string(overridden) + " "
+				? std::string(" | ") + std::to_string(overridden) + " "
 					+ Wui::Tr("panel.material.group.overridden", "overridden")
-				: std::string(" · ") + Wui::Tr("material.group.shader.inherited", "none overridden"));
+				: std::string(" | ") + Wui::Tr("material.group.shader.inherited", "none overridden"));
 		const float countWidth = ctx.MeasureTextWidth(countText, 11.0f);
 		Wui::Label(ctx, { headerRect.X + std::max(24.0f, headerRect.W - countWidth - 8.0f), y + 5.0f },
 			countText, overridden > 0 ? theme.Warning : theme.TextDisabled, 11.0f);
@@ -244,7 +279,7 @@ float MaterialEditorPanel::DrawShaderParamSection(Wui::WuiContext& ctx, PanelHos
 					? (Wui::Tr("panel.material.shader.param.reset.tooltip",
 						"Revert to the shader default (drops this file's override): ") + decl.Default)
 					: Wui::Tr("panel.material.shader.param.reset.default.tooltip",
-						"Already the shader default — nothing to revert.");
+						"Already the shader default - nothing to revert.");
 				if (Wui::ResetDefaultButton(ctx, Wui::HashId(
 					("material.shader.params." + decl.Name + ".reset").c_str()), resetRect, isOverride,
 					theme, label, resetDoc))
@@ -283,7 +318,7 @@ float MaterialEditorPanel::DrawShaderParamSection(Wui::WuiContext& ctx, PanelHos
 					node.Window = Wui::WuiAccessibility::Get().CurrentWindow();
 					node.Panel = Wui::WuiAccessibility::Get().CurrentPanel();
 					node.Kind = "text";
-					node.Label = label + Wui::Tr("panel.material.texture.ref.path_label", " — path");
+					node.Label = label + Wui::Tr("panel.material.texture.ref.path_label", " - path");
 					node.Value = resolved;
 					node.Tooltip = Editor::TextureRefDoc(resolved);
 					node.Rect = { rowX, y + rowHeight - 2.0f, std::max(20.0f, rowWidth), 2.0f };
@@ -298,7 +333,7 @@ float MaterialEditorPanel::DrawShaderParamSection(Wui::WuiContext& ctx, PanelHos
 					node.Window = Wui::WuiAccessibility::Get().CurrentWindow();
 					node.Panel = Wui::WuiAccessibility::Get().CurrentPanel();
 					node.Kind = "text";
-					node.Label = label + Wui::Tr("panel.material.shader.param.source.label", " — source");
+					node.Label = label + Wui::Tr("panel.material.shader.param.source.label", " - source");
 					node.Value = isOverride ? "override"
 						: (source == MaterialParamSource::Parent ? "parent" : "shader-default");
 					node.Tooltip = rowDoc;
@@ -364,12 +399,13 @@ void MaterialEditorPanel::DrawParameterRow(Wui::WuiContext& ctx, PanelHost& host
 		const float labelY = stacked ? y + 1.0f : y + 4.0f;
 		const float controlY = stacked ? y + 20.0f : y;
 		const float controlHeight = stacked ? 20.0f : 22.0f;
-		const RowControl control = RowControlFor(row.Key);
+		const RowControl control = RowControlForParam(row.Key);
 		const bool hasResetSlot = row.HasReset && !row.ReadOnly && control != RowControl::Button;
 		const bool reserveResetSlot = hasResetSlot || (gridCell && row.ReadOnly);
 		const bool textureRow = row.Key == std::string("albedo") || row.Key == std::string("normal")
 			|| row.Key == std::string("mr_tex") || row.Key == std::string("occ_tex")
-			|| row.Key == std::string("emissive_tex") || row.Key == std::string("height_tex");
+			|| row.Key == std::string("emissive_tex") || row.Key == std::string("height_tex")
+			|| row.Key == std::string("wrinkle_normal_tex");
 		const float controlX = stacked ? x : x + labelWidth + 8.0f;
 		const float reserved = reserveResetSlot ? kResetWidth + 6.0f : 0.0f;
 		const float controlWidth = std::max(60.0f, width - (controlX - x) - reserved);
@@ -394,6 +430,7 @@ void MaterialEditorPanel::DrawParameterRow(Wui::WuiContext& ctx, PanelHost& host
 			if (k == "occ_tex") return desc.OcclusionTexture;
 			if (k == "emissive_tex") return desc.EmissiveTexture;
 			if (k == "height_tex") return desc.HeightTexture;
+			if (k == "wrinkle_normal_tex") return desc.WrinkleNormalTexture;
 			return desc.AlbedoTexture;
 		};
 		if (textureRow)
@@ -546,6 +583,62 @@ void MaterialEditorPanel::DrawParameterRow(Wui::WuiContext& ctx, PanelHost& host
 			if (Wui::Combo(ctx, controlId, controlRect, row.Label, options, selected, theme))
 				applyEdit([&] { m_Material->SetShadingModel(static_cast<MaterialShadingModel>(selected)); });
 		}
+		else if (row.Key == std::string("sss_scatter_radius"))
+		{
+			float value = std::clamp(desc.SssScatterRadius, 0.02f, 1.0f);
+			Wui::WuiNumberStyle style;
+			style.Unit = "x";
+			style.Decimals = 2;
+			style.ValueWidth = 64.0f;
+			if (Wui::DragBarFloat(ctx, controlId, controlRect, value, 0.02f, 1.0f, theme, style))
+			{
+				value = std::clamp(QuantizeMaterialValue(value), 0.02f, 1.0f);
+				if (value != desc.SssScatterRadius)
+					applyEdit([&] { m_Material->SetSssScatterRadius(value); });
+			}
+		}
+		else if (row.Key == std::string("wrinkle_strength"))
+		{
+			float value = std::clamp(desc.WrinkleStrength, 0.0f, 2.0f);
+			Wui::WuiNumberStyle style;
+			style.Unit = "x";
+			style.Decimals = 2;
+			style.ValueWidth = 64.0f;
+			if (Wui::DragBarFloat(ctx, controlId, controlRect, value, 0.0f, 2.0f, theme, style))
+			{
+				value = std::clamp(QuantizeMaterialValue(value), 0.0f, 2.0f);
+				if (value != desc.WrinkleStrength)
+					applyEdit([&] { m_Material->SetWrinkleStrength(value); });
+			}
+		}
+		else if (row.Key == std::string("iris_refraction_depth"))
+		{
+			float value = std::clamp(desc.IrisRefractionDepth, 0.0f, 0.5f);
+			Wui::WuiNumberStyle style;
+			style.Unit = "x";
+			style.Decimals = 2;
+			style.ValueWidth = 64.0f;
+			if (Wui::DragBarFloat(ctx, controlId, controlRect, value, 0.0f, 0.5f, theme, style))
+			{
+				value = std::clamp(QuantizeMaterialValue(value), 0.0f, 0.5f);
+				if (value != desc.IrisRefractionDepth)
+					applyEdit([&] { m_Material->SetIrisRefractionDepth(value); });
+			}
+		}
+		else if (row.Key == std::string("iris_limbus_darkening"))
+		{
+			float value = std::clamp(desc.IrisLimbusDarkening, 0.0f, 1.0f);
+			Wui::WuiNumberStyle style;
+			style.Unit = "x";
+			style.Decimals = 2;
+			style.ValueWidth = 64.0f;
+			if (Wui::DragBarFloat(ctx, controlId, controlRect, value, 0.0f, 1.0f, theme, style))
+			{
+				value = std::clamp(QuantizeMaterialValue(value), 0.0f, 1.0f);
+				if (value != desc.IrisLimbusDarkening)
+					applyEdit([&] { m_Material->SetIrisLimbusDarkening(value); });
+			}
+		}
 		else if (row.Key == std::string("blend"))
 		{
 			std::vector<std::string> options {
@@ -594,6 +687,7 @@ void MaterialEditorPanel::DrawParameterRow(Wui::WuiContext& ctx, PanelHost& host
 						else if (row.Key == "occ_tex") m_Material->SetOcclusionTexture(chosen);
 						else if (row.Key == "emissive_tex") m_Material->SetEmissiveTexture(chosen);
 						else if (row.Key == "height_tex") m_Material->SetHeightTexture(chosen);
+						else if (row.Key == "wrinkle_normal_tex") m_Material->SetWrinkleNormalTexture(chosen);
 						else m_Material->SetAlbedoTexture(chosen);
 					});
 					Editor::InvalidateTextureRefCatalog();
@@ -623,7 +717,7 @@ void MaterialEditorPanel::DrawParameterRow(Wui::WuiContext& ctx, PanelHost& host
 				node.Window = Wui::WuiAccessibility::Get().CurrentWindow();
 				node.Panel = Wui::WuiAccessibility::Get().CurrentPanel();
 				node.Kind = "text";
-				node.Label = row.Label + Wui::Tr("panel.material.texture.ref.path_label", " — path");
+				node.Label = row.Label + Wui::Tr("panel.material.texture.ref.path_label", " - path");
 				node.Value = shown;
 				node.Tooltip = Editor::TextureRefDoc(shown);
 				node.Rect = { controlRect.X, controlRect.Y + controlRect.H, controlRect.W, 2.0f };
@@ -688,7 +782,7 @@ void MaterialEditorPanel::DrawParameterRow(Wui::WuiContext& ctx, PanelHost& host
 		{
 			Wui::WuiNumberStyle style;
 			style.Decimals = 1;
-			style.Unit = "°";
+			style.Unit = "deg";
 			style.ValueWidth = 68.0f;
 			Wui::DragBarFloat(ctx, controlId, controlRect, m_LightAzimuth, -180.0f, 180.0f, theme, style);
 		}
@@ -696,7 +790,7 @@ void MaterialEditorPanel::DrawParameterRow(Wui::WuiContext& ctx, PanelHost& host
 		{
 			Wui::WuiNumberStyle style;
 			style.Decimals = 1;
-			style.Unit = "°";
+			style.Unit = "deg";
 			style.ValueWidth = 68.0f;
 			Wui::DragBarFloat(ctx, controlId, controlRect, m_LightElevation, -85.0f, 85.0f, theme, style);
 		}
@@ -739,8 +833,31 @@ void MaterialEditorPanel::DrawParameterRow(Wui::WuiContext& ctx, PanelHost& host
 			const Wui::WuiId resetWuiId = Wui::HashId(resetId.c_str());
 			if (Wui::ResetDefaultButton(ctx, resetWuiId, resetRect, row.Modified,
 				theme, resetLabel, resetDoc))
-				SetFieldToDefault(row.Key);
+			{
+				if (row.HasField)
+				{
+					m_Material->RevertField(row.Field);
+					if (textureRow)
+					{
+						Editor::InvalidateTextureRefCatalog();
+						m_ValidationRevision = 0;
+					}
+				}
+				else
+				{
+					SetFieldToDefault(row.Key);
+				}
+			}
 			AnnotateNode(ctx, resetWuiId, resetLabel, resetDoc);
+			if (!host.IsReadOnlyMode() && row.HasField && row.Modified && ctx.IsClicked(rowRect, 1))
+			{
+				m_Material->RevertField(row.Field);
+				if (textureRow)
+				{
+					Editor::InvalidateTextureRefCatalog();
+					m_ValidationRevision = 0;
+				}
+			}
 		}
 		AnnotateNode(ctx, controlId, row.Label, rowDoc);
 		if (row.HasField)
@@ -759,6 +876,7 @@ bool MaterialEditorPanel::RowSpansFullWidth(const RowPlan& row){
 			|| row.Key == "occ_tex"
 			|| row.Key == "emissive_tex"
 			|| row.Key == "height_tex"
+			|| row.Key == "wrinkle_normal_tex"
 			|| row.Key == "emissive"
 			|| row.Key == "subsurface_color"
 			|| row.Key == "name"
@@ -825,7 +943,7 @@ float MaterialEditorPanel::DrawParameters(Wui::WuiContext& ctx, const Wui::WuiRe
 
 		Wui::TextFieldA11y searchA11y;
 		searchA11y.Label = Wui::Tr("panel.material.search", "Search parameters");
-		searchA11y.Placeholder = Wui::Tr("panel.material.search.hint", "Search parameters…");
+		searchA11y.Placeholder = Wui::Tr("panel.material.search.hint", "Search parameters...");
 		const float searchHeight = theme.ControlHeight;
 		const Wui::WuiRect searchRect { rect.X, rect.Y, rect.W, searchHeight };
 		NoteFocusOwningRect(searchRect);
@@ -854,7 +972,35 @@ float MaterialEditorPanel::DrawParameters(Wui::WuiContext& ctx, const Wui::WuiRe
 
 		const bool stacked = rect.W < kStackedThreshold;
 		const std::string needle = ToLowerAscii(m_Search);
+		const MaterialDesc& desc = m_Material->GetDesc();
 		std::vector<RowPlan> plans;
+		const auto appendV4Row = [&](const char* key, MaterialField field, const std::string& label,
+			const std::string& doc, const char* searchEn)
+		{
+			RowPlan extra;
+			extra.Group = "detail";
+			extra.Key = key;
+			extra.ControlId = std::string("material.") + key;
+			extra.Label = label;
+			extra.Doc = doc;
+			extra.ReadOnly = false;
+			extra.HasReset = true;
+			extra.HasField = true;
+			extra.Field = field;
+			extra.Override = m_Material->HasOverride(field);
+			extra.Modified = extra.Override;
+			if (!needle.empty())
+			{
+				const GroupDesc* group = FindGroup("detail");
+				const std::string haystack = ToLowerAscii(std::string(key) + " " + searchEn + " "
+					+ extra.Label + " " + extra.Doc + " "
+					+ (group ? group->Key : "") + " " + (group ? GroupLabel(*group) : std::string()));
+				if (haystack.find(needle) == std::string::npos)
+					return;
+			}
+			extra.Height = stacked ? kRowHeightStacked : kRowHeight;
+			plans.push_back(std::move(extra));
+		};
 		for (int index = 0; index < kRowSpecCount; ++index)
 		{
 			const RowSpec& spec = kRowSpecs[index];
@@ -907,6 +1053,7 @@ float MaterialEditorPanel::DrawParameters(Wui::WuiContext& ctx, const Wui::WuiRe
 				plan.Value = m_Material->IsDirty()
 					? Wui::Tr("material.value.dirty", "modified (unsaved edits in memory)")
 					: Wui::Tr("material.value.clean", "clean (matches the file on disk)");
+			bool keepSpec = true;
 			if (!needle.empty())
 			{
 				const GroupDesc* group = FindGroup(spec.Group);
@@ -914,10 +1061,46 @@ float MaterialEditorPanel::DrawParameters(Wui::WuiContext& ctx, const Wui::WuiRe
 					+ spec.DocEn + " " + plan.Label + " " + plan.Doc + " " + plan.Value + " "
 					+ (group ? group->Key : "") + " " + (group ? GroupLabel(*group) : std::string()));
 				if (haystack.find(needle) == std::string::npos)
-					continue;
+					keepSpec = false;
 			}
-			plan.Height = stacked ? (plan.ReadOnly ? 34.0f : kRowHeightStacked) : (plan.ReadOnly ? 20.0f : kRowHeight);
-			plans.push_back(std::move(plan));
+			if (keepSpec)
+			{
+				plan.Height = stacked ? (plan.ReadOnly ? 34.0f : kRowHeightStacked) : (plan.ReadOnly ? 20.0f : kRowHeight);
+				plans.push_back(std::move(plan));
+			}
+			if (std::string(spec.Key) == std::string("shading_model")
+				&& desc.ShadingModel == MaterialShadingModel::Eye)
+			{
+				appendV4Row("iris_refraction_depth", MaterialField::IrisRefractionDepth,
+					Wui::Tr("material.prop.iris_refraction_depth", "Iris Refraction Depth"),
+					Wui::Tr("material.prop.iris_refraction_depth.doc",
+						"Optical cornea refraction parallax depth [0.0..0.5], driving iris recess depth. Default: 0.12."),
+					"IrisRefractionDepth Cornea Parallax");
+				appendV4Row("iris_limbus_darkening", MaterialField::IrisLimbusDarkening,
+					Wui::Tr("material.prop.iris_limbus_darkening", "Iris Limbus Darkening"),
+					Wui::Tr("material.prop.iris_limbus_darkening.doc",
+						"Limbus ring outer iris edge darkening intensity [0.0..1.0]. Default: 0.45."),
+					"IrisLimbusDarkening Eye Limbus");
+			}
+			else if (std::string(spec.Key) == std::string("subsurface_color")
+				&& (desc.ShadingModel == MaterialShadingModel::SubsurfaceSkin || desc.Subsurface > 0.0f))
+			{
+				appendV4Row("sss_scatter_radius", MaterialField::SssScatterRadius,
+					Wui::Tr("material.prop.sss_scatter_radius", "SSSSS Scatter Radius"),
+					Wui::Tr("material.prop.sss_scatter_radius.doc",
+						"Screen-space separable subsurface scattering (SSSSS) diffusion radius multiplier [0.02..1.0]. Default: 0.35."),
+					"SssScatterRadius SSSSS Subsurface Scatter");
+				appendV4Row("wrinkle_normal_tex", MaterialField::WrinkleNormalTexture,
+					Wui::Tr("material.prop.wrinkle_normal_tex", "Wrinkle Normal Map"),
+					Wui::Tr("material.prop.wrinkle_normal_tex.doc",
+						"Dynamic expression wrinkle normal map blended by active morph weights (linear .wtex or image). Default: none."),
+					"WrinkleNormalTexture Wrinkle Normal");
+				appendV4Row("wrinkle_strength", MaterialField::WrinkleStrength,
+					Wui::Tr("material.prop.wrinkle_strength", "Wrinkle Strength"),
+					Wui::Tr("material.prop.wrinkle_strength.doc",
+						"Dynamic wrinkle normal overlay blend strength multiplier [0.0..2.0]. Default: 0.0."),
+					"WrinkleStrength Wrinkle");
+			}
 		}
 
 		const float gridAreaWidth = std::max(80.0f, contentRect.W - kGroupIndent - 10.0f);
@@ -972,7 +1155,12 @@ float MaterialEditorPanel::DrawParameters(Wui::WuiContext& ctx, const Wui::WuiRe
 				continue;
 			const std::vector<std::vector<const RowPlan*>> lines = BuildGridLines(rows, gridColumns);
 			const bool open = m_SectionOpen[group.Index] || !needle.empty();
-			const int modified = GroupOverrideCount(group.Key);
+			int modified = GroupOverrideCount(group.Key);
+			for (const RowPlan* plan : rows)
+			{
+				if (plan->HasField && IsV4CharacterField(plan->Key) && plan->Modified)
+					++modified;
+			}
 			const int rowCount = static_cast<int>(rows.size());
 			float blockHeight = kGroupHeaderHeight;
 			if (open)
@@ -1025,9 +1213,9 @@ float MaterialEditorPanel::DrawParameters(Wui::WuiContext& ctx, const Wui::WuiRe
 				const std::string countText = std::to_string(rowCount) + " "
 					+ Wui::Tr("panel.material.group.items", "items")
 					+ (modified > 0
-						? std::string(" · ") + std::to_string(modified) + " "
+						? std::string(" | ") + std::to_string(modified) + " "
 							+ Wui::Tr("panel.material.group.overridden", "overridden")
-						: std::string(" · ") + Wui::Tr("panel.material.group.inherited",
+						: std::string(" | ") + Wui::Tr("panel.material.group.inherited",
 							"all inherited"));
 				const float countWidth = ctx.MeasureTextWidth(countText, 11.0f);
 				Wui::Label(ctx, { headerRect.X + std::max(24.0f, headerRect.W - countWidth - 8.0f),

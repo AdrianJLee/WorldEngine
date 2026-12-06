@@ -49,8 +49,9 @@ using namespace Renderer3DDetail;
 			glm::vec4 SubsurfaceColor { 1.0f, 0.86f, 0.72f, 1.0f };
 			glm::vec4 TexFlagsEx { 0.0f };
 			glm::mat4 PrevModel { 1.0f };
+			glm::vec4 MaterialEx1 { 0.35f, 0.12f, 0.45f, 0.0f };
 		};
-		static_assert(sizeof(ObjectUniforms) == 256, "ObjectUniforms must match Renderer3D_Solid.slang (256B)");
+		static_assert(sizeof(ObjectUniforms) == 272, "ObjectUniforms must match Renderer3D_Solid.slang (272B)");
 
 		struct MorphUniforms
 		{
@@ -89,6 +90,7 @@ using namespace Renderer3DDetail;
 		static_assert(offsetof(ObjectUniforms, SubsurfaceColor) == 160, "ObjectUniforms.SubsurfaceColor at 160");
 		static_assert(offsetof(ObjectUniforms, TexFlagsEx) == 176, "ObjectUniforms.TexFlagsEx at 176");
 		static_assert(offsetof(ObjectUniforms, PrevModel) == 192, "ObjectUniforms.PrevModel at 192");
+		static_assert(offsetof(ObjectUniforms, MaterialEx1) == 256, "ObjectUniforms.MaterialEx1 at 256");
 
 		static_assert(offsetof(BoneUniforms, Bones) == 0, "BoneUniforms.Bones must start at 0 (set1 b3)");
 
@@ -192,6 +194,7 @@ using namespace Renderer3DDetail;
 			uint32_t LastLoggedPoint = UINT32_MAX;
 			uint32_t LastLoggedDropped = UINT32_MAX;
 			int32_t LastLoggedShadow = -1;
+			Rhi::Handle<Rhi::Texture> DefaultFlatNormalTexture;
 			Rhi::Handle<Rhi::DescriptorSet> DefaultMaterialSets[Renderer::FramesInFlight];
 			std::unordered_map<const Mesh*, MeshGpu> MeshCache;
 			struct MaterialGpu
@@ -290,7 +293,8 @@ void WriteObjectUniformsEx(State& state, uint32_t slot, uint32_t index, const Ob
 	const MeshGpu* meshGpu, const MorphUniforms* morphUniforms);
 
 void FillMaterialObjectUniforms(ObjectUniforms& uniforms, const MaterialDesc* desc,
-	const glm::vec4* fallbackColor, const MeshGpu& meshGpu, bool useDqs, uint8_t lodFadeByte = 0);
+	const glm::vec4* fallbackColor, const MeshGpu& meshGpu, bool useDqs, uint8_t lodFadeByte = 0,
+	bool hasActiveMorph = false, float maxActiveMorphWeight = 0.0f);
 
 void WriteBoneUniforms(State& state, uint32_t slot, const glm::mat4* palette, uint32_t paletteCount,
 	Rhi::Handle<Rhi::Buffer>& buffer, const glm::mat4* prevPalette = nullptr, uint32_t prevPaletteCount = 0);
@@ -320,6 +324,8 @@ void QueueSurfaceUpdate(State& state, const Ref<Material>& material, uint32_t sl
 SurfaceDrawState PrepareSurfaceDraw(State& state, const Ref<Material>& material, SurfacePipelineVariant variant, uint32_t slot);
 
 float NormalBc5Flag(const MaterialDesc* desc);
+
+float WrinkleNormalBc5Flag(const MaterialDesc* desc);
 
 Rhi::Handle<Rhi::Sampler> TextureSamplerFor(const std::string& path, bool srgb, const Rhi::Handle<Rhi::Sampler>& shared);
 

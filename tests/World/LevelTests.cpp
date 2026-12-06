@@ -93,7 +93,7 @@ int main()
 				CHECK(showcaseLevel.Load(showcasePath, &error));
 				CHECK(showcaseLevel.GetId() == "ModelAnimationShowcase");
 				CHECK(showcaseLevel.GetDataLayers().size() == 4);
-				CHECK(showcaseLevel.GetEntityCount() == 21);
+				CHECK(showcaseLevel.GetEntityCount() == 23);
 
 				// Find Skinned Character and assert components
 				const EntityDescriptor* charEnt = showcaseLevel.FindEntity(983000000000000004ull);
@@ -606,7 +606,7 @@ int main()
 				CHECK(showcaseLevel.Load(showcasePath, &error));
 				CHECK(showcaseLevel.GetId() == "ModelAnimationShowcase");
 				CHECK(showcaseLevel.GetDataLayers().size() == 4);
-				CHECK(showcaseLevel.GetEntityCount() == 21);
+				CHECK(showcaseLevel.GetEntityCount() == 23);
 
 				// Find Skinned Character and assert components
 				const EntityDescriptor* charEnt = showcaseLevel.FindEntity(983000000000000004ull);

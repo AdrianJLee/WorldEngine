@@ -28,7 +28,7 @@ namespace World
 	{
 		namespace fs = std::filesystem;
 
-		constexpr uint32_t kSurfaceCacheVersion = 15;
+		constexpr uint32_t kSurfaceCacheVersion = 16;
 		constexpr const char* kSurfaceEntryPoint = "PSMain";
 		constexpr const char* kUserSourceFileName = "surface_user.slang";
 		constexpr const char* kReflectionFileName = "surface.reflection.json";
@@ -837,6 +837,7 @@ struct GpuGIProbeIrradiance
     float4 u_SubsurfaceColor;
     float4 u_TexFlagsEx;
     float4x4 u_PrevModel;
+    float4 u_MaterialEx1;
 };
 
 struct WeGpuSkinBone
@@ -2153,7 +2154,11 @@ SurfacePSOutput PSMain(SurfaceVSOutput input)
     }
     output.EntityID = (int)round(input.EntityId);
     output.GBuffer = float4(WeOctEncodeNormal(shadingNormal), clamp(surface.Roughness, 0.04f, 1.0f), saturate(surface.Metallic));
-    output.Albedo = float4(sqrt(saturate(max(surface.BaseColor, float3(0.0f, 0.0f, 0.0f)))), 1.0f);
+    const uint shadingModel = (uint)((u_EntityId.z >> 4) & 3);
+    const float albedoAlpha = (shadingModel == 1u)
+        ? (0.5f + 0.5f * clamp(u_MaterialEx1.x, 0.02f, 1.0f))
+        : 0.25f;
+    output.Albedo = float4(sqrt(saturate(max(surface.BaseColor, float3(0.0f, 0.0f, 0.0f)))), albedoAlpha);
     return output;
 }
 )WESURFACE";

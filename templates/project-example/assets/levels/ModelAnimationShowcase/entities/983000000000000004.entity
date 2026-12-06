@@ -14,7 +14,7 @@ Entity:
     MeshIndex: 0
     Material: ""
     CastShadow: 1
-    SkinningMode: 0
+    SkinningMode: 1
   World::AnimGraphComponent:
     AnimGraphAsset: "engine/animation/mannequin_locomotion.wanimgraph"
     PlaybackSpeed: 1.0
@@ -33,6 +33,39 @@ Entity:
     OverrideAnimation: 0
     ApplyToShadow: 1
     ActiveChannelCount: 2
+  World::PoseSpaceDeformerComponent:
+    PsdAsset: "animation/mannequin_corrective.wpsd"
+    KernelSigmaDeg: 38.0
+    Weight: 1.0
+    SmoothSpeed: 15.0
+    DriverBone0: UpperArm.L
+    DriverBone1: UpperArm.R
+    TargetMorphSlot0: 3
+    TargetMorphSlot1: 4
+    KernelType: 0
+    Enabled: 1
+  World::CharacterClothComponent:
+    StretchStiffness: 0.92
+    BendStiffness: 0.25
+    Damping: 0.04
+    GravityScale: 1.0
+    WindInfluence: 0.85
+    MaxTetherDist: 0.35
+    CapsuleRadius: 0.09
+    PinTopRatio: 0.18
+    TargetSubmesh: -1
+    Substeps: 4
+    Enabled: 1
+    CollideWithSkeleton: 1
+    ShowCollisionCapsules: 1
+  World::AnimOptimizationComponent:
+    FullRateDist: 18.0
+    HalfRateDist: 40.0
+    QuarterRateDist: 80.0
+    DisableSecondaryDist: 30.0
+    Enabled: 1
+    OffscreenRateDivisor: 4
+    InterpolateSkippedFrames: 1
   World::FootIkComponent:
     Weight: 1.0
     FootOffset: 0.0

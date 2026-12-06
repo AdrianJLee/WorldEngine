@@ -79,7 +79,7 @@ namespace World
 			*out = meta.Identity;
 			return true;
 		}
-		if (extension != ".wmat" && extension != ".wtex")
+		if (extension != ".wmat" && extension != ".wtex" && extension != ".wpsd")
 			return false;
 		return IdentityFromHeadText(ReadHeadText(absolute, 8192), out);
 	}
@@ -89,7 +89,7 @@ namespace World
 	bool AssetCatalog::IsIdentifiedAssetPath(const std::string& logicalPath)
 	{
 		const std::string extension = LowerExtension(std::filesystem::path(logicalPath));
-		return extension == ".wmodel" || extension == ".wmat" || extension == ".wtex";
+		return extension == ".wmodel" || extension == ".wmat" || extension == ".wtex" || extension == ".wpsd";
 	}
 
 	void AssetCatalog::Register(const std::string& logicalPath, AssetId identity)
@@ -170,7 +170,7 @@ namespace World
 				continue;
 			const std::filesystem::path& absolute = it->path();
 			const std::string extension = LowerExtension(absolute);
-			if (extension != ".wmodel" && extension != ".wmat" && extension != ".wtex")
+			if (extension != ".wmodel" && extension != ".wmat" && extension != ".wtex" && extension != ".wpsd")
 				continue;
 
 			std::error_code relativeError;

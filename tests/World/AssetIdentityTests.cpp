@@ -109,7 +109,7 @@ namespace
 		document.Overridden = World::MaterialFieldSet::Everything();
 		document.Values.Name = "IdentityProbe";
 		const std::string text = World::MaterialIO::SerializeDocument(document, nullptr);
-		CHECK(text.find("FormatVersion: 3\n") != std::string::npos);
+		CHECK(text.find("FormatVersion: 4\n") != std::string::npos);
 		CHECK(text.find("AssetId: 0x1122334455667788\n") != std::string::npos);
 
 		World::MaterialDocument reparsed;

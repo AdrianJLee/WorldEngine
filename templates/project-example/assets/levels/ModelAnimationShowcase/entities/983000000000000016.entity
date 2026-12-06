@@ -14,7 +14,10 @@ Entity:
     Intensity: 7.5
     Width: 2.2
     Height: 1.8
-    TwoSided: 0
-    CastShadow: 0
+    Range: 20.0
+    SpecularScale: 1.0
+    Softness: 0.5
+    Shape: 0
+    Flags: 5
   World::LevelEntityComponent:
     DataLayerMask: 8

@@ -393,7 +393,7 @@ void EditorLayer::OnAttach(){
 		m_EditorCamera3D.SetYawPitch(180.0f, 0.0f);
 		if (m_ActiveScene)
 		{
-			auto terrainView = m_ActiveScene->GetRegistry().view<TerrainComponent>();
+			auto terrainView = static_cast<const Scene*>(m_ActiveScene.get())->GetRegistry().view<TerrainComponent>();
 			if (!terrainView.empty())
 			{
 				m_Viewport3D = true;
@@ -1557,7 +1557,7 @@ void EditorLayer::DoOpenScene(const std::filesystem::path& path){
 
 		if (!wasPendingReopen && m_ActiveScene)
 		{
-			const entt::registry& registry = m_ActiveScene->GetRegistry();
+			const entt::registry& registry = static_cast<const Scene*>(m_ActiveScene.get())->GetRegistry();
 			bool focused = false;
 			for (auto [h, tc] : registry.view<TerrainComponent>().each())
 			{

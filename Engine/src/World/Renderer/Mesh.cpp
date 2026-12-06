@@ -292,7 +292,7 @@ namespace World
 				source.Scale, source.Name });
 
 		const MeshBounds bounds { data.Bounds.Min, data.Bounds.Max };
-		std::vector<std::string> materialSlots = std::move(data.MaterialSlots);
+		std::vector<std::string> materialSlots = data.MaterialSlots;
 		{
 			std::string normModelPath = debugPath;
 			std::replace(normModelPath.begin(), normModelPath.end(), '\\', '/');

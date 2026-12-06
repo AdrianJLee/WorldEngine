@@ -396,6 +396,43 @@ namespace World
 		return stats;
 	}
 
+	void MeshletBuilder::BuildIndirectCommandsCpu(
+		const std::vector<GpuMeshlet>& meshlets,
+		const glm::mat4& modelMatrix,
+		const glm::vec4 frustumPlanes[6],
+		const glm::vec3& cameraWorldPos,
+		std::vector<DrawIndexedIndirectCommand>& outCommands,
+		MeshletCullStats* outStats,
+		bool enableFrustumCull,
+		bool enableConeCull)
+	{
+		outCommands.resize(meshlets.size());
+		std::vector<uint32_t> visibleIndices;
+		const MeshletCullStats stats = CullMeshletsCpu(
+			meshlets, modelMatrix, frustumPlanes, cameraWorldPos,
+			visibleIndices, enableFrustumCull, enableConeCull);
+		if (outStats)
+			*outStats = stats;
+
+		std::vector<uint8_t> visibleMask(meshlets.size(), 0u);
+		for (uint32_t visIdx : visibleIndices)
+		{
+			if (visIdx < visibleMask.size())
+				visibleMask[visIdx] = 1u;
+		}
+
+		for (size_t i = 0; i < meshlets.size(); ++i)
+		{
+			const GpuMeshlet& m = meshlets[i];
+			DrawIndexedIndirectCommand& cmd = outCommands[i];
+			cmd.IndexCount = m.Ranges.y;
+			cmd.InstanceCount = visibleMask[i] ? 1u : 0u;
+			cmd.FirstIndex = m.Ranges.x;
+			cmd.VertexOffset = 0;
+			cmd.FirstInstance = 0u;
+		}
+	}
+
 	namespace
 	{
 		struct MeshletCullUniforms
@@ -404,8 +441,16 @@ namespace World
 			glm::vec4 FrustumPlanes[6] {};
 			glm::vec4 CameraPosScale { 0.0f, 0.0f, 0.0f, 1.0f };
 			glm::uvec4 CountsFlags { 0u, 1u, 1u, 0u };
+			glm::mat4 ViewProj { 1.0f };
+			glm::vec4 HiZParams { 0.0f, 0.0f, 0.0f, 0.0f };
 		};
-		static_assert(sizeof(MeshletCullUniforms) == 192, "MeshletCullUniforms must match MeshletCull.slang (192B)");
+		static_assert(sizeof(MeshletCullUniforms) == 272, "MeshletCullUniforms must match MeshletCull.slang (272B)");
+		static_assert(offsetof(MeshletCullUniforms, Model) == 0, "MeshletCullUniforms.Model at 0");
+		static_assert(offsetof(MeshletCullUniforms, FrustumPlanes) == 64, "MeshletCullUniforms.FrustumPlanes at 64");
+		static_assert(offsetof(MeshletCullUniforms, CameraPosScale) == 160, "MeshletCullUniforms.CameraPosScale at 160");
+		static_assert(offsetof(MeshletCullUniforms, CountsFlags) == 176, "MeshletCullUniforms.CountsFlags at 176");
+		static_assert(offsetof(MeshletCullUniforms, ViewProj) == 192, "MeshletCullUniforms.ViewProj at 192");
+		static_assert(offsetof(MeshletCullUniforms, HiZParams) == 256, "MeshletCullUniforms.HiZParams at 256");
 	}
 
 	bool GpuMeshletCuller::Init(const Rhi::Handle<Rhi::Device>& device)
@@ -421,10 +466,47 @@ namespace World
 			{ 1, Rhi::DescriptorType::StorageBuffer, Rhi::ShaderStageFlag(Rhi::ShaderStage::Compute), 1 },
 			{ 2, Rhi::DescriptorType::StorageBuffer, Rhi::ShaderStageFlag(Rhi::ShaderStage::Compute), 1 },
 			{ 3, Rhi::DescriptorType::StorageBuffer, Rhi::ShaderStageFlag(Rhi::ShaderStage::Compute), 1 },
+			{ 4, Rhi::DescriptorType::CombinedImageSampler, Rhi::ShaderStageFlag(Rhi::ShaderStage::Compute), 1 },
+			{ 5, Rhi::DescriptorType::StorageBuffer, Rhi::ShaderStageFlag(Rhi::ShaderStage::Compute), 1 },
 		};
 		dsl.DebugName = "MeshletCull.Layout";
 		m_Layout = m_Device->CreateDescriptorSetLayout(dsl);
 		if (!m_Layout) return false;
+
+		Rhi::SamplerDesc hiZSamplerDesc;
+		hiZSamplerDesc.MinFilter = Rhi::Filter::Nearest;
+		hiZSamplerDesc.MagFilter = Rhi::Filter::Nearest;
+		hiZSamplerDesc.MipmapMode = Rhi::SamplerMipmapMode::Nearest;
+		hiZSamplerDesc.AddressU = Rhi::SamplerAddressMode::ClampToEdge;
+		hiZSamplerDesc.AddressV = Rhi::SamplerAddressMode::ClampToEdge;
+		hiZSamplerDesc.AddressW = Rhi::SamplerAddressMode::ClampToEdge;
+		hiZSamplerDesc.DebugName = "MeshletCull.HiZSampler";
+		m_HiZSampler = m_Device->CreateSampler(hiZSamplerDesc);
+
+		Rhi::TextureDesc dummyHiZDesc;
+		dummyHiZDesc.Type = Rhi::TextureType::Texture2D;
+		dummyHiZDesc.Format = Rhi::Format::R32G32_SFLOAT;
+		dummyHiZDesc.Extent = { 1u, 1u, 1u };
+		dummyHiZDesc.Usage = Rhi::TextureUsageSampled | Rhi::TextureUsageTransferDst;
+		dummyHiZDesc.DebugName = "MeshletCull.DummyHiZ";
+		m_DummyHiZTexture = m_Device->CreateTexture(dummyHiZDesc);
+		if (m_DummyHiZTexture)
+		{
+			const float ones[2] = { 1.0f, 1.0f };
+			m_DummyHiZTexture->SetData(ones, sizeof(ones));
+		}
+
+		Rhi::BufferDesc dummyIndDesc;
+		dummyIndDesc.Size = sizeof(DrawIndexedIndirectCommand);
+		dummyIndDesc.Usage = Rhi::BufferUsageStorage | Rhi::BufferUsageIndirect;
+		dummyIndDesc.Memory = Rhi::MemoryHint::HostVisible;
+		dummyIndDesc.DebugName = "MeshletCull.DummyIndirect";
+		m_DummyIndirectBuffer = m_Device->CreateBuffer(dummyIndDesc);
+		if (!m_HiZSampler || !m_DummyHiZTexture || !m_DummyIndirectBuffer)
+		{
+			Shutdown();
+			return false;
+		}
 
 		Rhi::ShaderStageSource csStage;
 		std::string err;
@@ -478,6 +560,9 @@ namespace World
 				m_UniformBuffers[f][d] = nullptr;
 			}
 		}
+		m_DummyIndirectBuffer = nullptr;
+		m_DummyHiZTexture = nullptr;
+		m_HiZSampler = nullptr;
 		m_Pipeline = nullptr;
 		m_Layout = nullptr;
 		m_Device = nullptr;
@@ -493,8 +578,15 @@ namespace World
 		const glm::vec3& cameraWorldPos,
 		const Rhi::Handle<Rhi::Buffer>& outVisibleIndicesSsbo,
 		const Rhi::Handle<Rhi::Buffer>& outStatsSsbo,
+		const Rhi::Handle<Rhi::Buffer>& outIndirectArgsSsbo,
+		const glm::mat4& viewProj,
+		const Rhi::Handle<Rhi::Texture>& hiZTexture,
+		uint32_t hiZWidth,
+		uint32_t hiZHeight,
 		bool enableFrustumCull,
-		bool enableConeCull)
+		bool enableConeCull,
+		bool enableHiZCull,
+		bool isOpenGLDepth)
 	{
 		if (!cmd || !m_Pipeline || !meshletSsbo || !outVisibleIndicesSsbo || !outStatsSsbo || meshletCount == 0u)
 			return false;
@@ -508,6 +600,7 @@ namespace World
 		if (!ubo || !dset)
 			return false;
 
+		const bool useHiZ = enableHiZCull && (hiZTexture != nullptr) && hiZWidth > 1u && hiZHeight > 1u;
 		MeshletCullUniforms u;
 		u.Model = modelMatrix;
 		if (frustumPlanes)
@@ -519,16 +612,26 @@ namespace World
 			1e-4f });
 		u.CameraPosScale = glm::vec4(cameraWorldPos, maxScale);
 		u.CountsFlags = glm::uvec4(meshletCount, enableFrustumCull ? 1u : 0u, enableConeCull ? 1u : 0u, 0u);
+		u.ViewProj = viewProj;
+		u.HiZParams = glm::vec4(
+			static_cast<float>(hiZWidth),
+			static_cast<float>(hiZHeight),
+			useHiZ ? 1.0f : 0.0f,
+			isOpenGLDepth ? 1.0f : 0.0f);
 		ubo->SetData(&u, sizeof(u));
 
 		const uint32_t zeroStats[4] = { 0u, 0u, 0u, 0u };
 		outStatsSsbo->SetData(zeroStats, sizeof(zeroStats));
 
+		const Rhi::Handle<Rhi::Texture> boundHiZ = useHiZ ? hiZTexture : m_DummyHiZTexture;
+		const Rhi::Handle<Rhi::Buffer> boundIndirect = outIndirectArgsSsbo ? outIndirectArgsSsbo : m_DummyIndirectBuffer;
 		dset->Update({
 			{ 0, 0, Rhi::DescriptorType::UniformBuffer, ubo, 0, 0, nullptr, nullptr },
 			{ 1, 0, Rhi::DescriptorType::StorageBuffer, meshletSsbo, 0, 0, nullptr, nullptr },
 			{ 2, 0, Rhi::DescriptorType::StorageBuffer, outVisibleIndicesSsbo, 0, 0, nullptr, nullptr },
 			{ 3, 0, Rhi::DescriptorType::StorageBuffer, outStatsSsbo, 0, 0, nullptr, nullptr },
+			{ 4, 0, Rhi::DescriptorType::CombinedImageSampler, nullptr, 0, 0, boundHiZ, m_HiZSampler },
+			{ 5, 0, Rhi::DescriptorType::StorageBuffer, boundIndirect, 0, 0, nullptr, nullptr },
 		});
 
 		cmd->BindPipeline(m_Pipeline);

@@ -1,0 +1,30 @@
+FormatVersion: 1
+AssetId: 0x61A0F10126750098
+Name: Mannequin_Shoulder_Corrective_PSD
+SkeletonPath: engine/models/characters/mannequin.wskeleton
+Kernel: Gaussian
+SigmaDeg: 38.0
+Regularization: 0.0001
+DriverBones:
+  - UpperArm.L
+  - UpperArm.R
+TargetMorphNames:
+  - Deltoid_Corrective_L
+  - Deltoid_Corrective_R
+TargetMorphSlots: [3, 4]
+Samples:
+  - Name: Rest_Bind
+    DriverLocalRotations:
+      - [1.0, 0.0, 0.0, 0.0]
+      - [1.0, 0.0, 0.0, 0.0]
+    MorphWeights: [0.0, 0.0]
+  - Name: Raise_Left_Arm_90
+    DriverLocalRotations:
+      - [0.7071068, 0.0, 0.0, 0.7071068]
+      - [1.0, 0.0, 0.0, 0.0]
+    MorphWeights: [1.0, 0.0]
+  - Name: Raise_Right_Arm_90
+    DriverLocalRotations:
+      - [1.0, 0.0, 0.0, 0.0]
+      - [0.7071068, 0.0, 0.0, -0.7071068]
+    MorphWeights: [0.0, 1.0]

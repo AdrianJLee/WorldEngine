@@ -7,9 +7,11 @@
 #include "World/Core/StringPool.h"
 #include "World/Core/WorldContext.h"
 #include "World/Renderer/AnimationSystem.h"
+#include "World/Renderer/FrustumCull.h"
 #include "World/Renderer/Mesh.h"
 #include "World/Scene/Components.h"
 #include "World/Scene/Scene.h"
+#include "World/Scene/Systems/CameraSystem.h"
 #include "World/Scene/Systems/TransformSystem.h"
 #include "World/Utils/Paths.h"
 
@@ -167,7 +169,31 @@ namespace World
 			float Direction = 0.0f;
 			float VerticalSpeed = 0.0f;
 			bool Grounded = true;
+			PathId MeshPath {};
+			AnimPose PrevEvalPose;
+			AnimPose CurrEvalPose;
+			AnimPose LastOutputPose;
+			std::vector<glm::mat4> LastNodeWorld;
+			bool HasPrevEvalPose = false;
+			bool HasCurrEvalPose = false;
+			float UroAccumulatedDt = 0.0f;
+			uint32_t UroSkipSteps = 0u;
+			uint8_t UroEvalDivisor = 1u;
 		};
+
+		struct CameraContextState
+		{
+			bool Active = false;
+			glm::vec3 WorldPos { 0.0f };
+			bool HasViewProj = false;
+			glm::mat4 ViewProj { 1.0f };
+		};
+
+		CameraContextState& CameraContext()
+		{
+			static CameraContextState state;
+			return state;
+		}
 
 		std::unordered_map<entt::entity, Instance>& Instances()
 		{
@@ -219,6 +245,64 @@ namespace World
 
 		const auto view = registry.view<AnimGraphComponent, SkinnedMeshRendererComponent>();
 
+		bool hasCamera = false;
+		glm::vec3 camWorldPos(0.0f);
+		bool hasFrustum = false;
+		FrustumPlanes frustum {};
+		if (CameraContext().Active)
+		{
+			hasCamera = true;
+			camWorldPos = CameraContext().WorldPos;
+			if (CameraContext().HasViewProj)
+			{
+				hasFrustum = true;
+				frustum = ExtractFrustumPlanes(CameraContext().ViewProj);
+			}
+		}
+		else
+		{
+			entt::entity camEnt = entt::null;
+			for (const entt::entity candidate : registry.view<CameraComponent, TransformComponent>())
+			{
+				if (!scene.IsPendingDestroy(candidate) && registry.get<CameraComponent>(candidate).Primary)
+				{
+					camEnt = candidate;
+					break;
+				}
+			}
+			if (camEnt != entt::null)
+			{
+				hasCamera = true;
+				const glm::mat4 camWorld = EntityWorldMatrix(registry, camEnt);
+				camWorldPos = glm::vec3(camWorld[3]);
+				const auto& camComp = registry.get<CameraComponent>(camEnt);
+				glm::mat4 proj(1.0f);
+				if (const auto* camView = registry.try_get<CameraViewComponent>(camEnt); camView && camView->Valid)
+				{
+					proj = camView->View.GetProjectionMatrix();
+				}
+				else
+				{
+					float aspect = 0.0f;
+					if (camComp.FixedAspectRatio)
+						aspect = camComp.Camera.m_AspectRatio;
+					else if (scene.GetViewportWidth() > 0 && scene.GetViewportHeight() > 0)
+						aspect = static_cast<float>(scene.GetViewportWidth()) / static_cast<float>(scene.GetViewportHeight());
+					if (!std::isfinite(aspect) || aspect <= 0.0f)
+						aspect = (std::isfinite(camComp.Camera.m_AspectRatio) && camComp.Camera.m_AspectRatio > 0.0f)
+							? camComp.Camera.m_AspectRatio : 1.0f;
+					CameraSettings settings = camComp.Camera;
+					CameraSystem::ClampSettings(settings, aspect);
+					proj = CameraSystem::ComputeProjection(settings, aspect);
+				}
+				const float det = glm::determinant(camWorld);
+				const glm::mat4 viewMat = (std::isfinite(det) && std::fabs(det) > 1e-8f)
+					? glm::inverse(camWorld) : glm::mat4(1.0f);
+				frustum = ExtractFrustumPlanes(proj * viewMat);
+				hasFrustum = true;
+			}
+		}
+
 		for (auto it = instances.begin(); it != instances.end();)
 		{
 			if (it->second.Owner != &scene)
@@ -248,6 +332,12 @@ namespace World
 			{
 				instance = Instance{};
 				instance.Owner = &scene;
+			}
+
+			if (AnimationSystem::HasEditorPoseOverride(entity))
+			{
+				instance.Error.clear();
+				continue;
 			}
 
 			const std::string logicalPath = component.AnimGraphAsset.HasPath()
@@ -288,6 +378,16 @@ namespace World
 				instance.Error.clear();
 				instance.Palette.clear();
 				instance.Overrides.clear();
+				instance.MeshPath = PathId{};
+				instance.PrevEvalPose = AnimPose{};
+				instance.CurrEvalPose = AnimPose{};
+				instance.LastOutputPose = AnimPose{};
+				instance.LastNodeWorld.clear();
+				instance.HasPrevEvalPose = false;
+				instance.HasCurrEvalPose = false;
+				instance.UroAccumulatedDt = 0.0f;
+				instance.UroSkipSteps = 0u;
+				instance.UroEvalDivisor = 1u;
 				SameFileStamp(resolved, instance.MTime);
 
 				if (!logicalPath.empty())
@@ -310,11 +410,11 @@ namespace World
 			if (!instance.Loaded)
 			{
 				instance.Palette.clear();
+				instance.LastNodeWorld.clear();
+				instance.HasPrevEvalPose = false;
+				instance.HasCurrEvalPose = false;
 				continue;
 			}
-
-			for (const auto& entry : instance.Graph.GetParameterDefaults())
-				instance.Graph.SetFloat(entry.first, entry.second);
 
 			const CharacterControllerComponent* controller = registry.try_get<CharacterControllerComponent>(entity);
 			instance.Speed = 0.0f;
@@ -330,30 +430,26 @@ namespace World
 				instance.Direction = DirectionDegrees(localVelocity);
 				instance.VerticalSpeed = localVelocity.y;
 				instance.Grounded = controller->Grounded;
-				instance.Graph.SetFloat("Speed", instance.Speed);
-				instance.Graph.SetFloat("Direction", instance.Direction);
-				instance.Graph.SetFloat("VerticalSpeed", instance.VerticalSpeed);
-				instance.Graph.SetFloat("IsFalling", instance.Grounded ? 0.0f : 1.0f);
 			}
-
-			const uint64_t frame = FrameCounter();
-			for (auto it = instance.Overrides.begin(); it != instance.Overrides.end();)
-			{
-				if (it->second.ExpiryFrame < frame)
-					it = instance.Overrides.erase(it);
-				else
-					++it;
-			}
-			for (const auto& entry : instance.Overrides)
-				instance.Graph.SetFloat(entry.first, entry.second.Value);
-
-			instance.Graph.SetRootMotionMode(component.RootMotion);
 
 			if (!skinned.Mesh.HasPath())
 			{
 				instance.Palette.clear();
+				instance.LastNodeWorld.clear();
+				instance.HasPrevEvalPose = false;
+				instance.HasCurrEvalPose = false;
 				instance.Error = "SkinnedMeshRendererComponent Mesh";
 				continue;
+			}
+			if (instance.MeshPath != skinned.Mesh.Path)
+			{
+				instance.MeshPath = skinned.Mesh.Path;
+				instance.Palette.clear();
+				instance.LastNodeWorld.clear();
+				instance.HasPrevEvalPose = false;
+				instance.HasCurrEvalPose = false;
+				instance.UroAccumulatedDt = 0.0f;
+				instance.UroSkipSteps = 0u;
 			}
 			std::string meshError;
 			Ref<Mesh> mesh = Mesh::LoadWModel(skinned.Mesh.Path, &meshError);
@@ -361,6 +457,9 @@ namespace World
 			if (!modelPtr)
 			{
 				instance.Palette.clear();
+				instance.LastNodeWorld.clear();
+				instance.HasPrevEvalPose = false;
+				instance.HasCurrEvalPose = false;
 				instance.Error = "Model unavailable: " + meshError;
 				continue;
 			}
@@ -370,22 +469,163 @@ namespace World
 			if (skinIndex < 0 || static_cast<size_t>(skinIndex) >= model.Skins.size())
 			{
 				instance.Palette.clear();
+				instance.LastNodeWorld.clear();
+				instance.HasPrevEvalPose = false;
+				instance.HasCurrEvalPose = false;
 				instance.Error = "Mesh is not a skinned mesh";
 				continue;
 			}
 
-			instance.Graph.Update(deltaSeconds * std::max(0.0f, component.PlaybackSpeed));
+			const uint64_t frame = FrameCounter();
+			AnimOptimizationComponent* uro = const_cast<AnimOptimizationComponent*>(
+				registry.try_get<AnimOptimizationComponent>(entity));
+			bool shouldEvaluate = true;
+			bool secondaryActive = true;
+			uint8_t activeDivisor = 1u;
+			if (uro)
+			{
+				const glm::mat4 entityWorld = EntityWorldMatrix(registry, entity);
+				const glm::vec3 entityPos = glm::vec3(entityWorld[3]);
+				float dist = hasCamera ? glm::length(entityPos - camWorldPos) : 0.0f;
+				if (!std::isfinite(dist))
+					dist = 0.0f;
+				uro->LastCameraDist = dist;
+
+				if (uro->Enabled == 0)
+				{
+					uro->InFrustum = 1u;
+					uro->CurrentRateDivisor = 1u;
+					uro->SecondaryActive = 1u;
+				}
+				else
+				{
+					bool inFrustum = true;
+					if (hasCamera && hasFrustum)
+					{
+						const MeshBounds bounds = mesh->GetBounds();
+						glm::vec3 localMin = bounds.Min;
+						glm::vec3 localMax = bounds.Max;
+						if (glm::length(localMax - localMin) <= 1e-4f)
+						{
+							localMin = model.Bounds.Min;
+							localMax = model.Bounds.Max;
+						}
+						if (glm::length(localMax - localMin) <= 1e-4f)
+						{
+							localMin = glm::vec3(-0.5f, 0.0f, -0.5f);
+							localMax = glm::vec3(0.5f, 1.8f, 0.5f);
+						}
+						glm::vec3 worldMin(0.0f), worldMax(0.0f);
+						TransformAabb(entityWorld, localMin, localMax, worldMin, worldMax);
+						inFrustum = AabbInFrustum(frustum, worldMin, worldMax);
+					}
+					uro->InFrustum = inFrustum ? 1u : 0u;
+
+					const float fullDist = std::max(0.0f, uro->FullRateDist);
+					const float halfDist = std::max(fullDist, uro->HalfRateDist);
+					const float quarterDist = std::max(halfDist, uro->QuarterRateDist);
+					if (!inFrustum)
+						activeDivisor = static_cast<uint8_t>(std::clamp<int>(uro->OffscreenRateDivisor, 1, 8));
+					else if (dist < halfDist)
+						activeDivisor = 1u;
+					else if (dist < quarterDist)
+						activeDivisor = 2u;
+					else
+						activeDivisor = 4u;
+					uro->CurrentRateDivisor = activeDivisor;
+
+					const float secDist = std::max(0.0f, uro->DisableSecondaryDist);
+					secondaryActive = (inFrustum && dist <= secDist);
+					uro->SecondaryActive = secondaryActive ? 1u : 0u;
+
+					const uint32_t entitySlot = static_cast<uint32_t>(entt::to_integral(entity)) & 0xFFFFFu;
+					const bool hasCached = instance.HasCurrEvalPose && !instance.Palette.empty();
+					if (hasCached && activeDivisor > 1u
+						&& ((frame + static_cast<uint64_t>(entitySlot)) % static_cast<uint64_t>(activeDivisor) != 0u))
+					{
+						shouldEvaluate = false;
+					}
+				}
+			}
+
+			if (!shouldEvaluate)
+			{
+				++uro->SkippedEvaluations;
+				instance.UroAccumulatedDt += deltaSeconds;
+				++instance.UroSkipSteps;
+				for (auto& [overrideName, overrideData] : instance.Overrides)
+				{
+					(void)overrideName;
+					++overrideData.ExpiryFrame;
+				}
+
+				if (uro->InterpolateSkippedFrames != 0 && instance.HasPrevEvalPose && instance.HasCurrEvalPose
+					&& instance.PrevEvalPose.Joints.size() == instance.CurrEvalPose.Joints.size())
+				{
+					const float denom = static_cast<float>(std::max<uint8_t>(2u, instance.UroEvalDivisor));
+					const float alpha = std::clamp(static_cast<float>(instance.UroSkipSteps + 1u) / denom, 0.0f, 1.0f);
+					AnimPose interpPose = AnimPose::Blend(instance.PrevEvalPose, instance.CurrEvalPose, alpha);
+					std::vector<glm::mat4> nodeWorld;
+					if (instance.Graph.BuildPaletteAndNodeWorld(model, static_cast<uint32_t>(skinIndex),
+						interpPose, instance.Palette, nodeWorld))
+					{
+						instance.LastOutputPose = std::move(interpPose);
+						instance.LastNodeWorld = nodeWorld;
+						AnimationSystem::SetBoneModelMatrices(entity, std::move(nodeWorld));
+						AnimationSystem::SetPalette(entity, instance.Palette);
+					}
+				}
+				else
+				{
+					if (!instance.LastNodeWorld.empty())
+						AnimationSystem::SetBoneModelMatrices(entity, instance.LastNodeWorld);
+					AnimationSystem::SetPalette(entity, instance.Palette);
+				}
+				instance.Error.clear();
+				continue;
+			}
+
+			for (const auto& entry : instance.Graph.GetParameterDefaults())
+				instance.Graph.SetFloat(entry.first, entry.second);
+			if (controller)
+			{
+				instance.Graph.SetFloat("Speed", instance.Speed);
+				instance.Graph.SetFloat("Direction", instance.Direction);
+				instance.Graph.SetFloat("VerticalSpeed", instance.VerticalSpeed);
+				instance.Graph.SetFloat("IsFalling", instance.Grounded ? 0.0f : 1.0f);
+			}
+			for (auto it = instance.Overrides.begin(); it != instance.Overrides.end();)
+			{
+				if (it->second.ExpiryFrame < frame)
+					it = instance.Overrides.erase(it);
+				else
+					++it;
+			}
+			for (const auto& entry : instance.Overrides)
+				instance.Graph.SetFloat(entry.first, entry.second.Value);
+			instance.Graph.SetRootMotionMode(component.RootMotion);
+
+			const float evalDt = instance.UroAccumulatedDt + deltaSeconds;
+			instance.UroAccumulatedDt = 0.0f;
+
+			instance.Graph.Update(evalDt * std::max(0.0f, component.PlaybackSpeed));
 			AnimPose pose;
 			if (!instance.Graph.EvaluatePose(model, pose))
 			{
 				instance.Palette.clear();
+				instance.LastNodeWorld.clear();
+				instance.HasPrevEvalPose = false;
+				instance.HasCurrEvalPose = false;
 				instance.Error = "Pose sampling failed";
 				continue;
 			}
 
 			const TransformComponent* transformPtr = registry.try_get<TransformComponent>(entity);
-			IkSystem::ApplyToPose(scene, entity, model, EntityWorldMatrix(registry, entity), pose,
-				instance.Grounded && transformPtr != nullptr, deltaSeconds);
+			if (secondaryActive)
+			{
+				IkSystem::ApplyToPose(scene, entity, model, EntityWorldMatrix(registry, entity), pose,
+					instance.Grounded && transformPtr != nullptr, evalDt);
+			}
 			if (transformPtr)
 			{
 				TransformComponent& transform = const_cast<TransformComponent&>(*transformPtr);
@@ -411,26 +651,75 @@ namespace World
 			for (const auto& [tag, frameIdx] : firedEvents)
 				scene.PostAnimationEvent(entity, tag, frameIdx);
 
+			if (instance.HasCurrEvalPose)
+			{
+				instance.PrevEvalPose = instance.HasPrevEvalPose ? instance.LastOutputPose : instance.CurrEvalPose;
+				instance.HasPrevEvalPose = true;
+			}
+			instance.CurrEvalPose = pose;
+			instance.HasCurrEvalPose = true;
+			instance.UroSkipSteps = 0u;
+			instance.UroEvalDivisor = activeDivisor;
+
+			AnimPose outputPose = instance.CurrEvalPose;
+			if (uro && uro->Enabled != 0 && uro->InterpolateSkippedFrames != 0 && activeDivisor > 1u
+				&& instance.HasPrevEvalPose && instance.PrevEvalPose.Joints.size() == instance.CurrEvalPose.Joints.size())
+			{
+				const float alpha = 1.0f / static_cast<float>(activeDivisor);
+				outputPose = AnimPose::Blend(instance.PrevEvalPose, instance.CurrEvalPose, alpha);
+			}
+
 			std::vector<glm::mat4> nodeWorld;
-			if (!instance.Graph.BuildPaletteAndNodeWorld(model, static_cast<uint32_t>(skinIndex), pose, instance.Palette, nodeWorld))
+			if (!instance.Graph.BuildPaletteAndNodeWorld(model, static_cast<uint32_t>(skinIndex), outputPose, instance.Palette, nodeWorld))
 			{
 				instance.Palette.clear();
+				instance.LastNodeWorld.clear();
+				instance.HasPrevEvalPose = false;
+				instance.HasCurrEvalPose = false;
 				AnimationSystem::SetPalette(entity, {});
 				instance.Error = "Palette build failed";
 				continue;
 			}
 
+			instance.LastOutputPose = std::move(outputPose);
+			instance.LastNodeWorld = nodeWorld;
 			AnimationSystem::SetBoneModelMatrices(entity, std::move(nodeWorld));
 			AnimationSystem::SetPalette(entity, instance.Palette);
 			component.CurrentStateHash = Fnv1a32(instance.Graph.GetCurrentStateName());
+			if (uro && uro->Enabled != 0)
+				++uro->TotalEvaluations;
 			instance.Error.clear();
 		}
 
 		IkSystem::EndFrame();
 	}
 
+	void AnimGraphSystem::SetCameraContext(const glm::vec3& cameraWorldPos, const glm::mat4* viewProj)
+	{
+		CameraContextState& ctx = CameraContext();
+		ctx.Active = true;
+		ctx.WorldPos = cameraWorldPos;
+		if (viewProj)
+		{
+			ctx.HasViewProj = true;
+			ctx.ViewProj = *viewProj;
+		}
+		else
+		{
+			ctx.HasViewProj = false;
+			ctx.ViewProj = glm::mat4(1.0f);
+		}
+	}
+
+	void AnimGraphSystem::ClearCameraContext()
+	{
+		CameraContext() = CameraContextState{};
+	}
+
 	const std::vector<glm::mat4>* AnimGraphSystem::GetPalette(entt::entity entity)
 	{
+		if (AnimationSystem::HasEditorPoseOverride(entity))
+			return nullptr;
 		const auto found = Instances().find(entity);
 		if (found == Instances().end() || found->second.Palette.empty() || found->second.Owner == nullptr)
 			return nullptr;

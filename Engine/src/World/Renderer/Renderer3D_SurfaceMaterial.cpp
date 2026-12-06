@@ -221,6 +221,20 @@ float NormalBc5Flag(const MaterialDesc* desc){
 				? 1.0f : 0.0f;
 		}
 
+float WrinkleNormalBc5Flag(const MaterialDesc* desc){
+			if (!desc || desc->WrinkleNormalTexture.empty())
+				return 0.0f;
+			static const bool s_Disabled = []()
+			{
+				const char* value = std::getenv("WLD_ENGINE_NORMAL_BC5");
+				return value && value[0] != '\0' && std::strcmp(value, "0") == 0;
+			}();
+			if (s_Disabled)
+				return 0.0f;
+			return TextureLibrary::Get().IsBc5Artifact(desc->WrinkleNormalTexture, /*srgb*/ false)
+				? 1.0f : 0.0f;
+		}
+
 
 Rhi::Handle<Rhi::Sampler> TextureSamplerFor(const std::string& path, bool srgb, const Rhi::Handle<Rhi::Sampler>& shared){
 			Rhi::Handle<Rhi::Sampler> sampler = TextureLibrary::Get().GetSampler(path, srgb);
@@ -345,10 +359,16 @@ void DrawSkinnedObject(State& state, const MeshGpu& mesh, const glm::mat4& trans
 			uniforms.EntityId = { entityId, 0, 0, 0 };
 			const MaterialDesc* desc = material ? &material->GetDesc() : nullptr;
 			const uint8_t lodFade = state.NextDraw.Active ? state.NextDraw.LodFadeByte : 0u;
-			FillMaterialObjectUniforms(uniforms, desc, baseColor, mesh, useDqs, lodFade);
-
 			MorphUniforms morphUniforms;
 			const bool hasMorph = BuildMorphUniformsForDraw(state, mesh, morphUniforms);
+			float maxActiveMorphWeight = 0.0f;
+			if (hasMorph)
+			{
+				for (uint32_t m = 0; m < morphUniforms.MorphInfo.x; ++m)
+					maxActiveMorphWeight = std::max(maxActiveMorphWeight, std::fabs(morphUniforms.Weights[m >> 2u][m & 3u]));
+			}
+			const bool hasMorphChannel = hasMorph || (mesh.MorphTargetCount > 0u && state.NextDraw.Active && state.NextDraw.MorphWeightCount > 0u);
+			FillMaterialObjectUniforms(uniforms, desc, baseColor, mesh, useDqs, lodFade, hasMorphChannel, maxActiveMorphWeight);
 			state.NextDraw = {};
 
 			SurfaceDrawState surface;
@@ -424,6 +444,30 @@ void FlushMaterialUpdates(State& state){
 					w.Sampler = TextureSamplerFor(path, srgb, state.MaterialSampler);
 					return w;
 				};
+				Rhi::DescriptorWrite wrinkleWrite;
+				wrinkleWrite.Binding = 9;
+				wrinkleWrite.Type = Rhi::DescriptorType::CombinedImageSampler;
+				if (desc.WrinkleNormalTexture.empty())
+				{
+					wrinkleWrite.Texture = state.DefaultFlatNormalTexture
+						? state.DefaultFlatNormalTexture
+						: TextureLibrary::Get().Get(std::string(), false);
+					wrinkleWrite.Sampler = TextureSamplerFor(std::string(), false, state.MaterialSampler);
+				}
+				else if (nonBlocking)
+				{
+					bool wrinklePending = false;
+					wrinkleWrite.Texture = TextureLibrary::Get().GetOrRequestAsync(desc.WrinkleNormalTexture, false, &wrinklePending);
+					anyPending |= wrinklePending;
+					if (wrinklePending && state.DefaultFlatNormalTexture)
+						wrinkleWrite.Texture = state.DefaultFlatNormalTexture;
+					wrinkleWrite.Sampler = TextureSamplerFor(desc.WrinkleNormalTexture, false, state.MaterialSampler);
+				}
+				else
+				{
+					wrinkleWrite.Texture = TextureLibrary::Get().Get(desc.WrinkleNormalTexture, false);
+					wrinkleWrite.Sampler = TextureSamplerFor(desc.WrinkleNormalTexture, false, state.MaterialSampler);
+				}
 				gpu.Sets[slot]->Update({
 					makeTexWrite(1, desc.AlbedoTexture, true),
 					makeTexWrite(2, desc.NormalTexture, false),
@@ -431,6 +475,7 @@ void FlushMaterialUpdates(State& state){
 					makeTexWrite(6, desc.OcclusionTexture, false),
 					makeTexWrite(7, desc.EmissiveTexture, true),
 					makeTexWrite(8, desc.HeightTexture, false),
+					wrinkleWrite,
 				});
 				gpu.Revision[slot] = material->GetRevision();
 				gpu.PendingTextures[slot] = anyPending;
@@ -538,15 +583,22 @@ uint32_t SubmitObject(State& state, const Ref<Mesh>& mesh, const Ref<Material>& 
 				? state.NextDraw.PrevModel : transform;
 			uniforms.EntityId = { entityId, 0, 0, 0 };
 			const uint8_t lodFade = state.NextDraw.Active ? state.NextDraw.LodFadeByte : 0u;
-			FillMaterialObjectUniforms(uniforms, desc, &baseColor, cached->second, false, lodFade);
+			MorphUniforms morphUniforms;
+			const bool hasMorph = BuildMorphUniformsForDraw(state, cached->second, morphUniforms);
+			float maxActiveMorphWeight = 0.0f;
+			if (hasMorph)
+			{
+				for (uint32_t m = 0; m < morphUniforms.MorphInfo.x; ++m)
+					maxActiveMorphWeight = std::max(maxActiveMorphWeight, std::fabs(morphUniforms.Weights[m >> 2u][m & 3u]));
+			}
+			const bool hasMorphChannel = hasMorph || (cached->second.MorphTargetCount > 0u && state.NextDraw.Active && state.NextDraw.MorphWeightCount > 0u);
+			FillMaterialObjectUniforms(uniforms, desc, &baseColor, cached->second, false, lodFade, hasMorphChannel, maxActiveMorphWeight);
 			if (!desc)
 			{
 				uniforms.MetallicRoughness.y = 0.25f;
 				if (baseColor.a < 0.999f)
 					pipeline = &state.TransparentPipeline;
 			}
-			MorphUniforms morphUniforms;
-			const bool hasMorph = BuildMorphUniformsForDraw(state, cached->second, morphUniforms);
 			state.NextDraw = {};
 			WriteObjectUniformsEx(state, slot, index, uniforms,
 				state.ObjectUniformBuffers[slot][index], state.ObjectSets[slot][index],
@@ -604,7 +656,7 @@ void Renderer3D::Init(){
 		state.ObjectLayout = Renderer::GetDevice()->CreateDescriptorSetLayout(objectLayoutDesc);
 
 		Rhi::DescriptorSetLayoutDesc materialLayoutDesc;
-		for (uint32_t texBinding : { 1u, 2u, 5u, 6u, 7u, 8u })
+		for (uint32_t texBinding : { 1u, 2u, 5u, 6u, 7u, 8u, 9u })
 		{
 			materialLayoutDesc.Bindings.push_back({ texBinding, Rhi::DescriptorType::CombinedImageSampler,
 				Rhi::ShaderStageFlag(Rhi::ShaderStage::Fragment), 1 });
@@ -664,6 +716,22 @@ void Renderer3D::Init(){
 		materialSamplerDesc.DebugName = "Renderer3D.MaterialSampler";
 		state.MaterialSampler = Renderer::GetDevice()->CreateSampler(materialSamplerDesc);
 
+		{
+			Rhi::TextureDesc flatNormalDesc;
+			flatNormalDesc.Type = Rhi::TextureType::Texture2D;
+			flatNormalDesc.Format = Rhi::Format::R8G8B8A8_UNORM;
+			flatNormalDesc.Extent = { 1, 1, 1 };
+			flatNormalDesc.SynchronousUpload = true;
+			flatNormalDesc.Usage = Rhi::TextureUsageSampled | Rhi::TextureUsageTransferDst;
+			flatNormalDesc.DebugName = "Renderer3D.DefaultFlatNormal";
+			state.DefaultFlatNormalTexture = Renderer::GetDevice()->CreateTexture(flatNormalDesc);
+			if (state.DefaultFlatNormalTexture)
+			{
+				static const uint8_t flatNormal[4] = { 128, 128, 255, 255 };
+				state.DefaultFlatNormalTexture->SetData(flatNormal, sizeof(flatNormal));
+			}
+		}
+
 		for (uint32_t slot = 0; slot < Renderer::FramesInFlight; ++slot)
 		{
 			state.DefaultMaterialSets[slot] = Renderer::GetDevice()->CreateDescriptorSet(state.MaterialLayout);
@@ -678,6 +746,13 @@ void Renderer3D::Init(){
 				w.Sampler = TextureSamplerFor(std::string(), srgb, state.MaterialSampler);
 				return w;
 			};
+			Rhi::DescriptorWrite flatNormalWrite;
+			flatNormalWrite.Binding = 9;
+			flatNormalWrite.Type = Rhi::DescriptorType::CombinedImageSampler;
+			flatNormalWrite.Texture = state.DefaultFlatNormalTexture
+				? state.DefaultFlatNormalTexture
+				: TextureLibrary::Get().Get(std::string(), false);
+			flatNormalWrite.Sampler = TextureSamplerFor(std::string(), false, state.MaterialSampler);
 			state.DefaultMaterialSets[slot]->Update({
 				makeDefaultWrite(1, true),
 				makeDefaultWrite(2, false),
@@ -685,6 +760,7 @@ void Renderer3D::Init(){
 				makeDefaultWrite(6, false),
 				makeDefaultWrite(7, true),
 				makeDefaultWrite(8, false),
+				flatNormalWrite,
 			});
 		}
 

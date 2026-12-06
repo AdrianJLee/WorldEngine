@@ -44,6 +44,7 @@ struct VS_OUTPUT
     float4 u_SubsurfaceColor;
     float4 u_TexFlagsEx;
     float4x4 u_PrevModel;
+    float4 u_MaterialEx1;
 };
 
 struct GpuSkinBone

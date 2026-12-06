@@ -20,6 +20,8 @@
 #include "World/Animation/AnimGraphSystem.h"
 #include "World/Animation/Sequencer.h"
 #include "World/Animation/MotionMatching.h"
+#include "World/Animation/PoseSpaceDeformer.h"
+#include "World/Animation/CharacterCloth.h"
 #include "World/Scene/Systems/AnimationPlayerSystem.h"
 #include "World/Renderer/FrameExtract.h"
 #include "World/Core/Thread/JobSystem.h"
@@ -2107,9 +2109,43 @@ namespace World
 			return;
 		m_AnimationDone = true;
 		SequencerSystem::Update(*this, dt.GetSeconds());
+
+		struct PoseOverrideBackup
+		{
+			entt::entity Entity = entt::null;
+			std::vector<glm::mat4> BoneModels;
+			std::vector<glm::mat4> Palette;
+		};
+		std::vector<PoseOverrideBackup> poseBackups;
+		const entt::registry& constReg = static_cast<const Scene&>(*this).GetRegistry();
+		for (const entt::entity e : constReg.view<SkinnedMeshRendererComponent>())
+		{
+			if (!AnimationSystem::HasEditorPoseOverride(e))
+				continue;
+			PoseOverrideBackup backup;
+			backup.Entity = e;
+			if (const auto* bm = AnimationSystem::GetBoneModelMatrices(e))
+				backup.BoneModels = *bm;
+			if (const auto* pal = AnimationSystem::GetPalette(e))
+				backup.Palette = *pal;
+			poseBackups.push_back(std::move(backup));
+		}
+
 		MotionMatchingSystem::Update(*this, dt.GetSeconds());
 		AnimGraphSystem::Update(*this, dt.GetSeconds());
 		AnimationPlayerSystem::Update(*this, dt.GetSeconds());
+
+		for (auto& backup : poseBackups)
+		{
+			if (!backup.BoneModels.empty())
+				AnimationSystem::SetBoneModelMatrices(backup.Entity, std::move(backup.BoneModels));
+			if (!backup.Palette.empty())
+				AnimationSystem::SetPalette(backup.Entity, std::move(backup.Palette));
+		}
+
+		AnimationSystem::UpdateMorphTargets(*this, dt.GetSeconds());
+		PoseSpaceDeformerSystem::Update(*this, dt.GetSeconds());
+		CharacterClothSystem::Update(*this, dt.GetSeconds());
 		AnimationSystem::UpdateSocketAttachments(*this);
 	}
 

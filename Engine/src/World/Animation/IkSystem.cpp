@@ -179,7 +179,7 @@ namespace World
 				WarnOnce("ik-chain:" + model.Nodes[static_cast<size_t>(root)].Name
 						+ "/" + model.Nodes[static_cast<size_t>(mid)].Name
 						+ "/" + model.Nodes[static_cast<size_t>(end)].Name,
-					"IK Root→Mid→End ,");
+					"IK Root->Mid->End parent hierarchy invalid");
 				return false;
 			}
 
@@ -414,7 +414,7 @@ namespace World
 				if (root < 0 || mid < 0 || end < 0)
 				{
 					WarnOnce("ik-bones:" + std::to_string(component.OwnerUuid),
-						"TwoBoneIkComponent Root/Mid/End ,");
+						"TwoBoneIkComponent Root/Mid/End bone node not found");
 					continue;
 				}
 
@@ -426,7 +426,7 @@ namespace World
 						worldTarget = glm::vec3(EntityWorldMatrix(registry, target)[3]);
 					else
 						WarnOnce("ik-target:" + std::to_string(component.TargetUuid),
-							"TwoBoneIkComponent TargetUuid , TargetPosition");
+							"TwoBoneIkComponent TargetUuid not found, falling back to TargetPosition");
 				}
 				if (!IsFinite(worldTarget))
 					continue;
@@ -599,7 +599,9 @@ namespace World
 		{
 			glm::vec3 CurrTipWorld { 0.0f };
 			glm::vec3 PrevTipWorld { 0.0f };
+			const Scene* OwnerScene = nullptr;
 			bool Initialized = false;
+			bool WasUroSleeping = false;
 		};
 
 		std::unordered_map<uint64_t, SpringBoneVerletState>& SpringStates()
@@ -891,6 +893,22 @@ namespace World
 			}
 
 			auto& states = SpringStates();
+			if (const auto* uro = registry.try_get<AnimOptimizationComponent>(owner);
+				uro && uro->Enabled != 0 && uro->SecondaryActive == 0)
+			{
+				for (const auto& [nodeIdx, depth] : chain)
+				{
+					(void)depth;
+					auto& st = states[SpringKey(owner, nodeIdx)];
+					st.OwnerScene = State().Owner;
+					st.WasUroSleeping = true;
+					st.Initialized = false;
+				}
+				sb.ActiveBoneCount = 0;
+				sb.LastTipSpeed = 0.0f;
+				return;
+			}
+
 			uint8_t activeCount = 0;
 			float maxTipSpeed = 0.0f;
 
@@ -915,11 +933,13 @@ namespace World
 				const glm::vec3 restDir = restVec / boneLen;
 
 				auto& st = states[SpringKey(owner, nodeIdx)];
-				if (!st.Initialized)
+				if (st.OwnerScene != State().Owner || !st.Initialized || st.WasUroSleeping)
 				{
 					st.CurrTipWorld = restTipWorld;
 					st.PrevTipWorld = restTipWorld;
+					st.OwnerScene = State().Owner;
 					st.Initialized = true;
+					st.WasUroSleeping = false;
 				}
 
 				const glm::vec3 vel = (st.CurrTipWorld - st.PrevTipWorld) * (1.0f - damping * 0.25f);
@@ -1213,6 +1233,25 @@ namespace World
 
 	void IkSystem::EndFrame()
 	{
+		if (State().Owner != nullptr)
+		{
+			const Scene* ownerScene = State().Owner;
+			const entt::registry& registry = ownerScene->GetRegistry();
+			for (auto& [key, st] : SpringStates())
+			{
+				if (st.OwnerScene != ownerScene)
+					continue;
+				const entt::entity owner = static_cast<entt::entity>(static_cast<uint32_t>(key >> 32u));
+				if (!registry.valid(owner))
+					continue;
+				if (const auto* uro = registry.try_get<AnimOptimizationComponent>(owner);
+					uro && uro->Enabled != 0 && uro->SecondaryActive == 0)
+				{
+					st.WasUroSleeping = true;
+					st.Initialized = false;
+				}
+			}
+		}
 		State() = FrameState{};
 	}
 }

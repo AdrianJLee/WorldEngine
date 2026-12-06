@@ -12,7 +12,6 @@ Entity:
   World::DirectionalLightComponent:
     Color: [1.0, 0.96, 0.90]
     Intensity: 2.5
-    CastShadow: 1
-    Cascades: 4
+    CastShadow: true
   World::LevelEntityComponent:
     DataLayerMask: 8

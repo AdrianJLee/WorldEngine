@@ -1,12 +1,18 @@
 #include "wldpch.h"
 #include "World/Asset/BuiltinImporters.h"
 
+#include "World/Asset/FbxImporter.h"
 #include "World/Asset/GltfImporter.h"
 #include "World/Asset/ObjImporter.h"
 #include "World/Asset/ModelImportSettings.h"
 #include "World/Asset/ScriptArtifact.h"
+#include "World/Asset/WModelIO.h"
 #include "World/Core/Log.h"
 
+#include <algorithm>
+#include <atomic>
+#include <cctype>
+#include <chrono>
 #include <fstream>
 #include <string_view>
 #include <utility>
@@ -15,6 +21,14 @@ namespace World::Asset
 {
 	namespace
 	{
+		std::string LowerExtensionOf(const std::filesystem::path& path)
+		{
+			std::string ext = path.extension().string();
+			std::transform(ext.begin(), ext.end(), ext.begin(),
+				[](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+			return ext;
+		}
+
 		bool ReadSourceBytes(const ImportRequest& request, std::vector<uint8_t>& out,
 			std::string& error, std::error_code& ec)
 		{
@@ -134,8 +148,8 @@ namespace World::Asset
 			uint32_t Version() const override { return 1; }
 			bool Matches(const std::filesystem::path& source) const override
 			{
-				const std::filesystem::path extension = source.extension();
-				return extension == ".gltf" || extension == ".glb" || extension == ".obj";
+				const std::string ext = LowerExtensionOf(source);
+				return ext == ".gltf" || ext == ".glb" || ext == ".obj" || ext == ".fbx";
 			}
 
 			uint64_t SettingsFingerprint(const std::filesystem::path& source) const override
@@ -159,6 +173,107 @@ namespace World::Asset
 				if (!settingsWarning.empty())
 					result.Warnings.push_back(settingsWarning);
 
+				const std::string ext = LowerExtensionOf(request.Source);
+				if (ext == ".fbx")
+				{
+					static std::atomic<uint64_t> s_FbxStageSeq{ 0u };
+					const uint64_t seq = ++s_FbxStageSeq;
+					const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+					const std::filesystem::path stageDir = std::filesystem::temp_directory_path()
+						/ ("we_cook_fbx_" + std::to_string(stamp) + "_" + std::to_string(seq));
+					struct StageCleanup
+					{
+						std::filesystem::path Dir;
+						~StageCleanup()
+						{
+							std::error_code rmEc;
+							std::filesystem::remove_all(Dir, rmEc);
+						}
+					} stageGuard{ stageDir };
+
+					std::error_code dirEc;
+					std::filesystem::create_directories(stageDir, dirEc);
+					if (dirEc)
+					{
+						result.Error = "cannot create FBX staging directory: " + dirEc.message();
+						ec = dirEc;
+						return result;
+					}
+
+					const std::string destDir = std::filesystem::path(request.LogicalPath).parent_path().generic_string();
+					FbxImportResult fbxRes;
+					std::string importError;
+					if (!FbxImporter::ImportFileWithSettings(request.Source.string(), stageDir.string(),
+							settings, &fbxRes, &importError, destDir))
+					{
+						result.Error = importError.empty() ? "FBX import failed" : importError;
+						ec = std::make_error_code(std::errc::invalid_argument);
+						return result;
+					}
+
+					std::vector<std::filesystem::path> stagedFiles;
+					std::error_code walkEc;
+					for (std::filesystem::recursive_directory_iterator it(stageDir, walkEc), end;
+						!walkEc && it != end; it.increment(walkEc))
+					{
+						std::error_code fileEc;
+						if (it->is_regular_file(fileEc))
+							stagedFiles.push_back(it->path());
+					}
+					std::sort(stagedFiles.begin(), stagedFiles.end());
+
+					for (const std::filesystem::path& filePath : stagedFiles)
+					{
+						std::error_code relEc;
+						const std::filesystem::path rel = std::filesystem::relative(filePath, stageDir, relEc);
+						if (relEc || rel.empty())
+							continue;
+						std::ifstream in(filePath, std::ios::binary | std::ios::ate);
+						if (!in.is_open())
+						{
+							result.Error = "cannot read staged FBX output: " + rel.generic_string();
+							ec = std::make_error_code(std::errc::io_error);
+							return result;
+						}
+						const std::streamoff sz = in.tellg();
+						if (sz < 0)
+							continue;
+						in.seekg(0, std::ios::beg);
+						ImportOutput outItem;
+						outItem.LogicalPath = rel.generic_string();
+						outItem.Data.resize(static_cast<size_t>(sz));
+						if (sz > 0 && !in.read(reinterpret_cast<char*>(outItem.Data.data()), sz))
+						{
+							result.Error = "failed reading staged FBX output: " + outItem.LogicalPath;
+							ec = std::make_error_code(std::errc::io_error);
+							return result;
+						}
+						if (outItem.LogicalPath == fbxRes.WModelPath)
+						{
+							WModelBounds bounds;
+							WModelData::MetaData meta;
+							std::string metaErr;
+							if (WModelIO::ParseHeaderAndBounds(outItem.Data.data(), outItem.Data.size(),
+									bounds, &meta, &metaErr) && meta.Valid)
+							{
+								result.Fingerprint = meta.SourceFingerprint;
+							}
+						}
+						result.Outputs.push_back(std::move(outItem));
+					}
+
+					if (result.Outputs.empty())
+					{
+						result.Error = "FBX import produced no outputs: " + request.LogicalPath;
+						ec = std::make_error_code(std::errc::invalid_argument);
+						return result;
+					}
+					for (const std::string& warning : fbxRes.Warnings)
+						result.Warnings.push_back(warning);
+					result.Ok = true;
+					return result;
+				}
+
 				GltfImportMetadata metadata;
 				metadata.ImporterVersion = Version();
 				metadata.SettingsHash = ModelImportSettings::Hash(settings);
@@ -175,7 +290,7 @@ namespace World::Asset
 
 				GltfImportBytesResult bytes;
 				std::string importError;
-				const bool isObj = request.Source.extension() == ".obj";
+				const bool isObj = (ext == ".obj");
 				const bool imported = isObj
 					? ObjImporter::ImportAsBytes(request.Source.string(), settings, metadata, &bytes, &importError)
 					: GltfImporter::ImportAsBytes(request.Source.string(), settings, metadata, &bytes, &importError);

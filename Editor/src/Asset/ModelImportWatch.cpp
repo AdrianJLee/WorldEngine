@@ -1,6 +1,7 @@
 #include "wldpch.h"
 #include "Asset/ModelImportWatch.h"
 
+#include "World/Asset/FbxImporter.h"
 #include "World/Asset/GltfImporter.h"
 #include "World/Asset/ObjImporter.h"
 #include "World/Asset/WModelIO.h"
@@ -24,7 +25,7 @@ namespace World
 {
 	namespace
 	{
-		const char* const kSourceCandidates[] = { ".gltf", ".glb", ".obj" };
+		const char* const kSourceCandidates[] = { ".gltf", ".glb", ".obj", ".fbx" };
 		constexpr double kNegativeSourceRetrySeconds = 30.0;
 
 		double WallClockSeconds()
@@ -754,14 +755,63 @@ namespace World
 
 					Asset::GltfImportBytesResult bytes;
 					std::string importError;
-					const bool isObj = std::filesystem::path(request.SourceAbsolute).extension() == ".obj"
-						|| std::filesystem::path(request.SourceAbsolute).extension() == ".OBJ";
-					const bool importSuccess = isObj
-						? Asset::ObjImporter::ImportAsBytes(request.SourceAbsolute, request.Settings, metadata, &bytes, &importError)
-						: Asset::GltfImporter::ImportAsBytes(request.SourceAbsolute, request.Settings, metadata, &bytes, &importError);
+					const std::string sourceExt = LowerExtension(request.SourceAbsolute);
+					const bool isObj = (sourceExt == ".obj");
+					const bool isFbx = (sourceExt == ".fbx");
+					bool importSuccess = false;
+					if (isFbx)
+					{
+						const std::filesystem::path fbxStageRoot = request.ContentRoot
+							/ (".tmp-fbx-watch-" + std::to_string(request.Serial));
+						std::error_code stageEc;
+						std::filesystem::remove_all(fbxStageRoot, stageEc);
+						std::filesystem::create_directories(fbxStageRoot, stageEc);
+						Asset::FbxImportResult fbxRes;
+						importSuccess = Asset::FbxImporter::ImportFileWithSettings(
+							request.SourceAbsolute, fbxStageRoot.string(),
+							request.Settings, &fbxRes, &importError, metadata.DestinationLogicalDir);
+						if (importSuccess)
+						{
+							bytes.Summary.WModelPath = fbxRes.WModelPath;
+							auto collectStagedOutput = [&](const std::string& logicalOut)
+							{
+								const std::string norm = NormalizeLogical(logicalOut);
+								if (norm.empty()) return true;
+								Asset::GltfInMemoryOutput memOut;
+								memOut.LogicalPath = norm;
+								if (!ReadFileBytes(fbxStageRoot / norm, memOut.Data))
+									return false;
+								bytes.Outputs.push_back(std::move(memOut));
+								return true;
+							};
+							if (!collectStagedOutput(fbxRes.WModelPath))
+							{
+								importSuccess = false;
+								importError = "FBX import did not write expected .wmodel output";
+							}
+							else
+							{
+								if (!fbxRes.WSkeletonPath.empty())
+									collectStagedOutput(fbxRes.WSkeletonPath);
+								for (const std::string& clipOut : fbxRes.WClipPaths)
+									collectStagedOutput(clipOut);
+								for (const std::string& matOut : fbxRes.MaterialPaths)
+									collectStagedOutput(matOut);
+							}
+						}
+						std::filesystem::remove_all(fbxStageRoot, stageEc);
+					}
+					else if (isObj)
+					{
+						importSuccess = Asset::ObjImporter::ImportAsBytes(request.SourceAbsolute, request.Settings, metadata, &bytes, &importError);
+					}
+					else
+					{
+						importSuccess = Asset::GltfImporter::ImportAsBytes(request.SourceAbsolute, request.Settings, metadata, &bytes, &importError);
+					}
 					if (!importSuccess)
 					{
-						outcome.Error = importError.empty() ? (isObj ? "OBJ import failed" : "glTF import failed") : importError;
+						outcome.Error = importError.empty() ? (isFbx ? "FBX import failed" : (isObj ? "OBJ import failed" : "glTF import failed")) : importError;
 					}
 					else
 					{

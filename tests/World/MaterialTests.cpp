@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -32,9 +33,9 @@ namespace
 	using World::FormatAssetId;
 
 	const AssetId kWmatId { 0x000000000000A11ull };
-	std::string WmatHeader() { return "FormatVersion: 3\nAssetId: " + FormatAssetId(kWmatId) + "\n"; }
+	std::string WmatHeader() { return "FormatVersion: 4\nAssetId: " + FormatAssetId(kWmatId) + "\n"; }
 
-	const char* kSample = R"(FormatVersion: 3
+	const char* kSample = R"(FormatVersion: 4
 AssetId: 0x0000000000000A11
 Name: "Steel"
 BaseColor: [0.8, 0.7, 0.6, 1.0]
@@ -86,7 +87,11 @@ int main()
 			CHECK(!MaterialIO::Parse("FormatVersion: 1\nName: \"x\"\n", desc, &error).Success);
 			CHECK(!MaterialIO::Parse("FormatVersion: 2\nName: \"x\"\n", desc, &error).Success);
 			CHECK(!MaterialIO::Parse("FormatVersion: 3\nName: \"x\"\n", desc, &error).Success);
-			CHECK(!error.empty());
+			CHECK(!MaterialIO::Parse("FormatVersion: 4\nName: \"x\"\n", desc, &error).Success);
+			CHECK(error.find("AssetId") != std::string::npos);
+			std::string v0Err;
+			CHECK(!MaterialIO::Parse("FormatVersion: 0\nAssetId: " + FormatAssetId(kWmatId) + "\nName: \"x\"\n", desc, &v0Err).Success);
+			CHECK(!v0Err.empty());
 		}
 
 		{
@@ -725,8 +730,8 @@ int main()
 				CHECK(!instance->IsDirty());
 
 				const std::string text = readText("m3_writechild.wmat");
-				CHECK(text.rfind("# WorldEngine material asset", 0) == 0);   // v3 also keeps the header comment
-				CHECK(text.find("FormatVersion: 3\n") != std::string::npos);
+				CHECK(text.rfind("# WorldEngine material asset", 0) == 0);   // v4 also keeps the header comment
+				CHECK(text.find("FormatVersion: 4\n") != std::string::npos);
 				CHECK(text.find("\nParent: material_m3_tmp/m3_writeparent.wmat\n") != std::string::npos);
 				CHECK(text.find("\nName: \"WriteChild\"\n") != std::string::npos);
 				CHECK(text.find("\nMetallic: 0.9\n") != std::string::npos);
@@ -749,7 +754,7 @@ int main()
 				CHECK(variant->GetDesc().Roughness == 0.6f);
 				CHECK(library.Save(variant, relative("m3_writevariant.wmat"), &error));
 				const std::string variantText = readText("m3_writevariant.wmat");
-				CHECK(variantText.find("FormatVersion: 3\n") != std::string::npos);
+				CHECK(variantText.find("FormatVersion: 4\n") != std::string::npos);
 				CHECK(variantText.find("\nParent: material_m3_tmp/m3_writechild.wmat\n") != std::string::npos);
 				CHECK(variantText.find("\nName: \"WriteVariant\"\n") != std::string::npos);
 				CHECK(variantText.find("\nAssetId: 0x") != std::string::npos);
@@ -795,7 +800,7 @@ int main()
 				CHECK(error.empty());
 				const std::string resaved = readText("m3_legacy.wmat");
 				CHECK(resaved.rfind("# WorldEngine material asset", 0) == 0);
-				CHECK(resaved.find("FormatVersion: 3\n") != std::string::npos);
+				CHECK(resaved.find("FormatVersion: 4\n") != std::string::npos);
 				CHECK(resaved.find("AssetId: " + FormatAssetId(kWmatId) + "\n") != std::string::npos);
 				CHECK(resaved == legacyText);
 				CHECK(resaved.find("BaseColor: [0.2, 0.4, 0.6, 1]\n") != std::string::npos);
@@ -889,7 +894,7 @@ int main()
 				CHECK(!child->IsDirty());
 				{
 					const std::string reverted = readText("m3_revert_child.wmat");
-					CHECK(reverted.find("FormatVersion: 3\n") != std::string::npos);
+					CHECK(reverted.find("FormatVersion: 4\n") != std::string::npos);
 					CHECK(reverted.find("\nAssetId: 0x") != std::string::npos);
 					CHECK(reverted.find("\nParent: material_m3_tmp/m3_revert_parent.wmat\n") != std::string::npos);
 					CHECK(reverted.find("\nName: \"RevertChild\"\n") != std::string::npos);
@@ -1515,7 +1520,7 @@ int main()
 
 				CHECK(library.Save(child, relative("mat_child_saved.wmat"), &error));
 				const std::string saved = readText("mat_child_saved.wmat");
-				CHECK(saved.find("FormatVersion: 3\n") != std::string::npos);
+				CHECK(saved.find("FormatVersion: 4\n") != std::string::npos);
 				CHECK(saved.find("\nAssetId: 0x") != std::string::npos);
 				CHECK(saved.find("\nParent: material_m4s2_tmp/mat_parent.wmat\n") != std::string::npos);
 				CHECK(saved.find("\nName: \"Child\"\n") != std::string::npos);
@@ -1528,7 +1533,7 @@ int main()
 				material->SetParamOverride("Steps", "5");
 				CHECK(library.Save(material, relative("mat_base_saved.wmat"), &error));
 				const std::string savedBase = readText("mat_base_saved.wmat");
-				CHECK(savedBase.find("FormatVersion: 3\n") != std::string::npos);
+				CHECK(savedBase.find("FormatVersion: 4\n") != std::string::npos);
 				CHECK(savedBase.find("Shader: material_m4s2_tmp/glass.slang\n") != std::string::npos);
 				CHECK(savedBase.find("  Roughness: 0.75\n") != std::string::npos);
 				CHECK(savedBase.find("  Albedo: \"textures/Icon.png\"\n") != std::string::npos);
@@ -1763,6 +1768,374 @@ int main()
 				checkEngineTexExists(desc.MetallicRoughnessTexture);
 				checkEngineTexExists(desc.OcclusionTexture);
 			}
+		}
+
+
+		{
+			const MaterialDesc& defaults = MaterialIO::DefaultMaterialDesc();
+
+			const std::string v1Text =
+				"# WorldEngine material asset v1.\n"
+				"FormatVersion: 1\n"
+				"AssetId: " + FormatAssetId(kWmatId) + "\n"
+				"Name: \"LegacyV1Steel\"\n"
+				"BaseColor: [0.6, 0.65, 0.7, 1.0]\n"
+				"Metallic: 0.85\n"
+				"Roughness: 0.28\n"
+				"Emissive: [0.0, 0.0, 0.0]\n"
+				"AlbedoTexture: \"textures/quadrants.png\"\n"
+				"NormalTexture: \"textures/Icon.png\"\n"
+				"BlendMode: Opaque\n"
+				"DoubleSided: false\n";
+
+			MaterialDocument v1Doc;
+			std::string v1Err;
+			CHECK(MaterialIO::ParseDocument(v1Text, v1Doc, &v1Err).Success);
+			CHECK(v1Err.empty());
+			CHECK(v1Doc.FormatVersion == 1u);
+			CHECK(v1Doc.Identity == kWmatId);
+
+			MaterialDesc v1Parsed;
+			CHECK(MaterialIO::Parse(v1Text, v1Parsed, &v1Err).Success);
+			CHECK(v1Err.empty());
+			CHECK(v1Parsed.Name == "LegacyV1Steel");
+			CHECK(std::fabs(v1Parsed.Metallic - 0.85f) < 1e-5f);
+			CHECK(std::fabs(v1Parsed.Roughness - 0.28f) < 1e-5f);
+			CHECK(v1Parsed.BlendMode == MaterialBlendMode::Opaque);
+			CHECK(!v1Parsed.DoubleSided);
+			CHECK(v1Parsed.ShadingModel == defaults.ShadingModel);
+			CHECK(v1Parsed.Subsurface == defaults.Subsurface);
+			CHECK(v1Parsed.SubsurfaceColor == defaults.SubsurfaceColor);
+			CHECK(v1Parsed.Anisotropy == defaults.Anisotropy);
+			CHECK(v1Parsed.Sheen == defaults.Sheen);
+			CHECK(v1Parsed.ClearCoat == defaults.ClearCoat);
+			CHECK(v1Parsed.ClearCoatRoughness == defaults.ClearCoatRoughness);
+			CHECK(v1Parsed.OcclusionStrength == defaults.OcclusionStrength);
+			CHECK(v1Parsed.AlphaCutoff == defaults.AlphaCutoff);
+			CHECK(v1Parsed.HeightScale == defaults.HeightScale);
+			CHECK(v1Parsed.SssScatterRadius == defaults.SssScatterRadius);
+			CHECK(v1Parsed.IrisRefractionDepth == defaults.IrisRefractionDepth);
+			CHECK(v1Parsed.IrisLimbusDarkening == defaults.IrisLimbusDarkening);
+			CHECK(v1Parsed.WrinkleNormalTexture == defaults.WrinkleNormalTexture);
+			CHECK(v1Parsed.WrinkleStrength == defaults.WrinkleStrength);
+
+			MaterialDocument v1NoId;
+			CHECK(!MaterialIO::ParseDocument("FormatVersion: 1\nName: \"MissingId\"\n", v1NoId, &v1Err).Success);
+
+			const AssetId v2Id { 0xA1B2C3D4E5F60708ull };
+			const std::string v2CustomShaderText =
+				"# WorldEngine material asset v2.\n"
+				"FormatVersion: 2\n"
+				"AssetId: " + FormatAssetId(v2Id) + "\n"
+				"Shader: \"shaders/custom_pbr.slang\"\n"
+				"Params:\n"
+				"  uTint: [0.9, 0.8, 0.7, 1.0]\n"
+				"Name: \"LegacyV2Bronze\"\n"
+				"BaseColor: [0.82, 0.54, 0.31, 0.9]\n"
+				"Metallic: 0.72\n"
+				"Roughness: 0.36\n"
+				"Emissive: [0.05, 0.02, 0.0]\n"
+				"MetallicRoughnessTexture: \"textures/mr.png\"\n"
+				"OcclusionTexture: \"textures/ao.png\"\n"
+				"OcclusionStrength: 0.75\n"
+				"BlendMode: Transparent\n"
+				"DoubleSided: true\n";
+
+			const std::string v2Text =
+				"# WorldEngine material asset v2.\n"
+				"FormatVersion: 2\n"
+				"AssetId: " + FormatAssetId(v2Id) + "\n"
+				"Name: \"LegacyV2Bronze\"\n"
+				"BaseColor: [0.82, 0.54, 0.31, 0.9]\n"
+				"Metallic: 0.72\n"
+				"Roughness: 0.36\n"
+				"Emissive: [0.05, 0.02, 0.0]\n"
+				"MetallicRoughnessTexture: \"textures/mr.png\"\n"
+				"OcclusionTexture: \"textures/ao.png\"\n"
+				"OcclusionStrength: 0.75\n"
+				"BlendMode: Transparent\n"
+				"DoubleSided: true\n";
+
+			MaterialDocument v2Doc;
+			std::string v2Err;
+			CHECK(MaterialIO::ParseDocument(v2CustomShaderText, v2Doc, &v2Err).Success);
+			CHECK(v2Err.empty());
+			CHECK(v2Doc.FormatVersion == 2u);
+			CHECK(v2Doc.Identity == v2Id);
+			CHECK(v2Doc.HasShader);
+			CHECK(v2Doc.Values.ShaderPath == "shaders/custom_pbr.slang");
+			CHECK(v2Doc.Params.size() == 1u);
+
+			MaterialDesc v2Parsed;
+			CHECK(MaterialIO::Parse(v2CustomShaderText, v2Parsed, &v2Err).Success);
+			CHECK(v2Err.empty());
+			CHECK(v2Parsed.Name == "LegacyV2Bronze");
+			CHECK(std::fabs(v2Parsed.Metallic - 0.72f) < 1e-5f);
+			CHECK(std::fabs(v2Parsed.Roughness - 0.36f) < 1e-5f);
+			CHECK(std::fabs(v2Parsed.OcclusionStrength - 0.75f) < 1e-5f);
+			CHECK(v2Parsed.BlendMode == MaterialBlendMode::Transparent);
+			CHECK(v2Parsed.DoubleSided);
+			CHECK(v2Parsed.ShadingModel == defaults.ShadingModel);
+			CHECK(v2Parsed.Subsurface == defaults.Subsurface);
+			CHECK(v2Parsed.SubsurfaceColor == defaults.SubsurfaceColor);
+			CHECK(v2Parsed.Anisotropy == defaults.Anisotropy);
+			CHECK(v2Parsed.Sheen == defaults.Sheen);
+			CHECK(v2Parsed.ClearCoat == defaults.ClearCoat);
+			CHECK(v2Parsed.ClearCoatRoughness == defaults.ClearCoatRoughness);
+			CHECK(v2Parsed.SssScatterRadius == defaults.SssScatterRadius);
+			CHECK(v2Parsed.IrisRefractionDepth == defaults.IrisRefractionDepth);
+			CHECK(v2Parsed.IrisLimbusDarkening == defaults.IrisLimbusDarkening);
+			CHECK(v2Parsed.WrinkleNormalTexture == defaults.WrinkleNormalTexture);
+			CHECK(v2Parsed.WrinkleStrength == defaults.WrinkleStrength);
+
+			std::error_code ec;
+			const std::filesystem::path dir = std::filesystem::path(WLD_TEST_ASSETPATH) / "material_v1v2_tmp";
+			std::filesystem::remove_all(dir, ec);
+			std::filesystem::create_directories(dir, ec);
+			{
+				std::ofstream f1(dir / "legacy_v1.wmat", std::ios::binary | std::ios::trunc);
+				f1 << v1Text;
+				std::ofstream f2(dir / "legacy_v2.wmat", std::ios::binary | std::ios::trunc);
+				f2 << v2Text;
+			}
+			MaterialLibrary& library = MaterialLibrary::Get();
+			library.Shutdown();
+			std::string loadErr;
+			Ref<Material> libV1 = library.Load("material_v1v2_tmp/legacy_v1.wmat", &loadErr);
+			CHECK(libV1 != nullptr);
+			CHECK(loadErr.empty());
+			CHECK(libV1->Identity() == kWmatId);
+			CHECK(libV1->GetDesc().SssScatterRadius == defaults.SssScatterRadius);
+			CHECK(libV1->GetDesc().WrinkleStrength == defaults.WrinkleStrength);
+
+			Ref<Material> libV2 = library.Load("material_v1v2_tmp/legacy_v2.wmat", &loadErr);
+			CHECK(libV2 != nullptr);
+			CHECK(loadErr.empty());
+			CHECK(libV2->Identity() == v2Id);
+			CHECK(libV2->GetDesc().SssScatterRadius == defaults.SssScatterRadius);
+			CHECK(libV2->GetDesc().IrisRefractionDepth == defaults.IrisRefractionDepth);
+			CHECK(libV2->GetDesc().WrinkleNormalTexture.empty());
+
+			CHECK(library.Save(libV2, "material_v1v2_tmp/legacy_v2.wmat", &loadErr));
+			library.Shutdown();
+			Ref<Material> upgradedV2 = library.Load("material_v1v2_tmp/legacy_v2.wmat", &loadErr);
+			CHECK(upgradedV2 != nullptr);
+			CHECK(upgradedV2->Identity() == v2Id);
+			CHECK(upgradedV2->GetDesc().SssScatterRadius == defaults.SssScatterRadius);
+			CHECK(upgradedV2->GetDesc().WrinkleStrength == defaults.WrinkleStrength);
+
+			library.Shutdown();
+			std::filesystem::remove_all(dir, ec);
+		}
+
+		{
+			const std::string v3Text =
+				"# WorldEngine material asset. Colors are in sRGB space.\n"
+				"FormatVersion: 3\n"
+				"AssetId: " + FormatAssetId(kWmatId) + "\n"
+				"Name: \"LegacyV3Skin\"\n"
+				"BaseColor: [0.9, 0.72, 0.64, 1.0]\n"
+				"Metallic: 0.05\n"
+				"Roughness: 0.44\n"
+				"Emissive: [0.02, 0.01, 0.0]\n"
+				"AlbedoTexture: \"textures/quadrants.png\"\n"
+				"NormalTexture: \"textures/Icon.png\"\n"
+				"OcclusionStrength: 0.88\n"
+				"AlphaCutoff: 0.42\n"
+				"HeightScale: 0.03\n"
+				"Subsurface: 0.78\n"
+				"SubsurfaceColor: [0.95, 0.4, 0.3]\n"
+				"Anisotropy: 0.25\n"
+				"Sheen: 0.35\n"
+				"ClearCoat: 0.6\n"
+				"ClearCoatRoughness: 0.12\n"
+				"ShadingModel: SubsurfaceSkin\n"
+				"BlendMode: Masked\n"
+				"DoubleSided: true\n";
+
+			MaterialDocument v3Doc;
+			std::string v3Err;
+			CHECK(MaterialIO::ParseDocument(v3Text, v3Doc, &v3Err).Success);
+			CHECK(v3Err.empty());
+			CHECK(v3Doc.FormatVersion == 3u);
+
+			MaterialDesc v3Parsed;
+			CHECK(MaterialIO::Parse(v3Text, v3Parsed, &v3Err).Success);
+			CHECK(v3Err.empty());
+			CHECK(v3Parsed.Name == "LegacyV3Skin");
+			CHECK(std::fabs(v3Parsed.Metallic - 0.05f) < 1e-5f);
+			CHECK(std::fabs(v3Parsed.Roughness - 0.44f) < 1e-5f);
+			CHECK(std::fabs(v3Parsed.Subsurface - 0.78f) < 1e-5f);
+			CHECK(v3Parsed.ShadingModel == MaterialShadingModel::SubsurfaceSkin);
+			CHECK(v3Parsed.BlendMode == MaterialBlendMode::Masked);
+			CHECK(v3Parsed.DoubleSided);
+			const MaterialDesc& defaults = MaterialIO::DefaultMaterialDesc();
+			CHECK(v3Parsed.SssScatterRadius == defaults.SssScatterRadius);
+			CHECK(v3Parsed.IrisRefractionDepth == defaults.IrisRefractionDepth);
+			CHECK(v3Parsed.IrisLimbusDarkening == defaults.IrisLimbusDarkening);
+			CHECK(v3Parsed.WrinkleNormalTexture == defaults.WrinkleNormalTexture);
+			CHECK(v3Parsed.WrinkleStrength == defaults.WrinkleStrength);
+
+			MaterialDesc v4Full;
+			v4Full.Name = "CharacterV4";
+			v4Full.ShadingModel = MaterialShadingModel::Eye;
+			v4Full.SssScatterRadius = 0.62f;
+			v4Full.IrisRefractionDepth = 0.24f;
+			v4Full.IrisLimbusDarkening = 0.78f;
+			v4Full.WrinkleNormalTexture = "textures/wrinkle_nrm.png";
+			v4Full.WrinkleStrength = 1.15f;
+			const std::string v4Serialized = MaterialIO::Serialize(v4Full, kWmatId);
+			CHECK(v4Serialized.find("FormatVersion: 4\n") != std::string::npos);
+			MaterialDesc v4Reloaded;
+			CHECK(MaterialIO::Parse(v4Serialized, v4Reloaded, &v3Err).Success);
+			CHECK(v3Err.empty());
+			CHECK(v4Reloaded == v4Full);
+			CHECK(MaterialIO::EquivalentForSave(v4Reloaded, v4Full));
+
+			MaterialDesc clamped;
+			std::string clampWarn;
+			CHECK(MaterialIO::Parse(
+				WmatHeader() +
+				"SssScatterRadius: 5.0\n"
+				"IrisRefractionDepth: 2.0\n"
+				"IrisLimbusDarkening: -0.5\n"
+				"WrinkleStrength: 4.0\n",
+				clamped, &clampWarn).Success);
+			CHECK(!clampWarn.empty());
+			CHECK(clamped.SssScatterRadius == 1.0f);
+			CHECK(clamped.IrisRefractionDepth == 0.5f);
+			CHECK(clamped.IrisLimbusDarkening == 0.0f);
+			CHECK(clamped.WrinkleStrength == 2.0f);
+
+			std::error_code ec;
+			const std::filesystem::path directory = std::filesystem::path(WLD_TEST_ASSETPATH) / "material_v4_tmp";
+			std::filesystem::remove_all(directory, ec);
+			std::filesystem::create_directories(directory, ec);
+			const auto writeFile = [&directory](const std::string& name, const std::string& content)
+			{
+				std::ofstream file(directory / name, std::ios::binary | std::ios::trunc);
+				file << content;
+				file.flush();
+			};
+			const auto readFile = [&directory](const std::string& name)
+			{
+				std::ifstream file(directory / name, std::ios::binary);
+				return std::string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+			};
+			const auto rel = [](const std::string& name) { return "material_v4_tmp/" + name; };
+
+			MaterialLibrary& library = MaterialLibrary::Get();
+			library.Shutdown();
+			std::string err;
+
+			writeFile("v3_compat.wmat", v3Text);
+			Ref<Material> loadedV3 = library.Load(rel("v3_compat.wmat"), &err);
+			CHECK(loadedV3 != nullptr);
+			CHECK(err.empty());
+			CHECK(loadedV3->GetDesc() == v3Parsed);
+			CHECK(library.Save(loadedV3, rel("v3_compat_upgraded.wmat"), &err));
+			CHECK(readFile("v3_compat_upgraded.wmat").find("FormatVersion: 4\n") != std::string::npos);
+			library.Shutdown();
+			Ref<Material> reopenedUpgraded = library.Load(rel("v3_compat_upgraded.wmat"), &err);
+			CHECK(reopenedUpgraded != nullptr);
+			CHECK(reopenedUpgraded->GetDesc() == v3Parsed);
+			library.Shutdown();
+
+			writeFile("v4_parent.wmat",
+				WmatHeader() +
+				"Name: \"V4Parent\"\n"
+				"ShadingModel: SubsurfaceSkin\n"
+				"SssScatterRadius: 0.48\n"
+				"IrisRefractionDepth: 0.18\n"
+				"IrisLimbusDarkening: 0.65\n"
+				"WrinkleNormalTexture: \"textures/parent_wrinkle.png\"\n"
+				"WrinkleStrength: 0.55\n");
+
+			Ref<Material> child = library.CreateInstance(rel("v4_parent.wmat"), "V4Child", &err);
+			CHECK(child != nullptr);
+			CHECK(err.empty());
+			CHECK(!child->HasOverride(MaterialField::SssScatterRadius));
+			CHECK(!child->HasOverride(MaterialField::IrisRefractionDepth));
+			CHECK(!child->HasOverride(MaterialField::IrisLimbusDarkening));
+			CHECK(!child->HasOverride(MaterialField::WrinkleNormalTexture));
+			CHECK(!child->HasOverride(MaterialField::WrinkleStrength));
+			CHECK(std::fabs(child->GetDesc().SssScatterRadius - 0.48f) < 1e-5f);
+			CHECK(std::fabs(child->GetDesc().IrisRefractionDepth - 0.18f) < 1e-5f);
+			CHECK(std::fabs(child->GetDesc().IrisLimbusDarkening - 0.65f) < 1e-5f);
+			CHECK(child->GetDesc().WrinkleNormalTexture == "textures/parent_wrinkle.png");
+			CHECK(std::fabs(child->GetDesc().WrinkleStrength - 0.55f) < 1e-5f);
+
+			child->SetSssScatterRadius(0.85f);
+			child->SetIrisRefractionDepth(0.32f);
+			child->SetIrisLimbusDarkening(0.90f);
+			child->SetWrinkleNormalTexture("textures/child_wrinkle.png");
+			child->SetWrinkleStrength(1.40f);
+			CHECK(child->HasOverride(MaterialField::SssScatterRadius));
+			CHECK(child->HasOverride(MaterialField::IrisRefractionDepth));
+			CHECK(child->HasOverride(MaterialField::IrisLimbusDarkening));
+			CHECK(child->HasOverride(MaterialField::WrinkleNormalTexture));
+			CHECK(child->HasOverride(MaterialField::WrinkleStrength));
+			CHECK(library.Save(child, rel("v4_child.wmat"), &err));
+			CHECK(err.empty());
+			const std::string savedChild = readFile("v4_child.wmat");
+			CHECK(savedChild.find("FormatVersion: 4\n") != std::string::npos);
+			CHECK(savedChild.find("SssScatterRadius: 0.85\n") != std::string::npos);
+			CHECK(savedChild.find("IrisRefractionDepth: 0.32\n") != std::string::npos);
+			CHECK(savedChild.find("IrisLimbusDarkening: 0.9\n") != std::string::npos);
+			CHECK(savedChild.find("WrinkleNormalTexture: \"textures/child_wrinkle.png\"\n") != std::string::npos);
+			CHECK(savedChild.find("WrinkleStrength: 1.4\n") != std::string::npos);
+
+			library.Shutdown();
+			Ref<Material> reopened = library.Load(rel("v4_child.wmat"), &err);
+			CHECK(reopened != nullptr);
+			CHECK(err.empty());
+			CHECK(reopened->HasOverride(MaterialField::SssScatterRadius));
+			CHECK(reopened->HasOverride(MaterialField::IrisRefractionDepth));
+			CHECK(reopened->HasOverride(MaterialField::IrisLimbusDarkening));
+			CHECK(reopened->HasOverride(MaterialField::WrinkleNormalTexture));
+			CHECK(reopened->HasOverride(MaterialField::WrinkleStrength));
+			CHECK(std::fabs(reopened->GetDesc().SssScatterRadius - 0.85f) < 1e-5f);
+			CHECK(std::fabs(reopened->GetDesc().IrisRefractionDepth - 0.32f) < 1e-5f);
+			CHECK(std::fabs(reopened->GetDesc().IrisLimbusDarkening - 0.90f) < 1e-5f);
+			CHECK(reopened->GetDesc().WrinkleNormalTexture == "textures/child_wrinkle.png");
+			CHECK(std::fabs(reopened->GetDesc().WrinkleStrength - 1.40f) < 1e-5f);
+
+			reopened->RevertField(MaterialField::SssScatterRadius);
+			reopened->RevertField(MaterialField::IrisRefractionDepth);
+			reopened->RevertField(MaterialField::IrisLimbusDarkening);
+			reopened->RevertField(MaterialField::WrinkleNormalTexture);
+			reopened->RevertField(MaterialField::WrinkleStrength);
+			CHECK(!reopened->HasOverride(MaterialField::SssScatterRadius));
+			CHECK(!reopened->HasOverride(MaterialField::IrisRefractionDepth));
+			CHECK(!reopened->HasOverride(MaterialField::IrisLimbusDarkening));
+			CHECK(!reopened->HasOverride(MaterialField::WrinkleNormalTexture));
+			CHECK(!reopened->HasOverride(MaterialField::WrinkleStrength));
+			CHECK(std::fabs(reopened->GetDesc().SssScatterRadius - 0.48f) < 1e-5f);
+			CHECK(std::fabs(reopened->GetDesc().IrisRefractionDepth - 0.18f) < 1e-5f);
+			CHECK(std::fabs(reopened->GetDesc().IrisLimbusDarkening - 0.65f) < 1e-5f);
+			CHECK(reopened->GetDesc().WrinkleNormalTexture == "textures/parent_wrinkle.png");
+			CHECK(std::fabs(reopened->GetDesc().WrinkleStrength - 0.55f) < 1e-5f);
+
+			CHECK(library.Save(reopened, rel("v4_child.wmat"), &err));
+			const std::string revertedChild = readFile("v4_child.wmat");
+			CHECK(revertedChild.find("SssScatterRadius") == std::string::npos);
+			CHECK(revertedChild.find("IrisRefractionDepth") == std::string::npos);
+			CHECK(revertedChild.find("IrisLimbusDarkening") == std::string::npos);
+			CHECK(revertedChild.find("WrinkleNormalTexture") == std::string::npos);
+			CHECK(revertedChild.find("WrinkleStrength") == std::string::npos);
+
+			library.Shutdown();
+			Ref<Material> postRevert = library.Load(rel("v4_child.wmat"), &err);
+			CHECK(postRevert != nullptr);
+			CHECK(!postRevert->HasOverride(MaterialField::SssScatterRadius));
+			CHECK(std::fabs(postRevert->GetDesc().SssScatterRadius - 0.48f) < 1e-5f);
+			CHECK(std::fabs(postRevert->GetDesc().IrisRefractionDepth - 0.18f) < 1e-5f);
+			CHECK(std::fabs(postRevert->GetDesc().IrisLimbusDarkening - 0.65f) < 1e-5f);
+			CHECK(postRevert->GetDesc().WrinkleNormalTexture == "textures/parent_wrinkle.png");
+			CHECK(std::fabs(postRevert->GetDesc().WrinkleStrength - 0.55f) < 1e-5f);
+
+			library.Shutdown();
+			std::filesystem::remove_all(directory, ec);
 		}
 
 		std::printf("MaterialTests: all checks passed\n");

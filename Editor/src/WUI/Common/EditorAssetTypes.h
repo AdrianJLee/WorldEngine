@@ -41,6 +41,7 @@ namespace World
 		Folder,
 		Sequence,
 		MotionMatching,
+		PoseSpaceDeformer,
 		Audio,
 		PCG,
 		Texture = TextureSource,
@@ -96,8 +97,8 @@ namespace World
 			return { EditorAssetKind::Shader, "Material Shader" };
 		if (extension == ".wmodel")
 			return { EditorAssetKind::Model, "Model" };
-		if (extension == ".gltf" || extension == ".glb" || extension == ".obj")
-			return { EditorAssetKind::ModelSource, "glTF Source" };
+		if (extension == ".gltf" || extension == ".glb" || extension == ".obj" || extension == ".fbx")
+			return { EditorAssetKind::ModelSource, "3D Model Source" };
 		if (extension == ".wprefab")
 			return { EditorAssetKind::Prefab, "Prefab" };
 		if (extension == ".watlas")
@@ -116,6 +117,8 @@ namespace World
 			return { EditorAssetKind::Sequence, "Level Sequence", "asset.file.sequence" };
 		if (extension == ".wmm")
 			return { EditorAssetKind::MotionMatching, "Motion Matching DB", "asset.file.motion_matching" };
+		if (extension == ".wpsd")
+			return { EditorAssetKind::PoseSpaceDeformer, "PoseSpaceDeformer", "asset.file.pose_space_deformer" };
 		if (extension == ".wanimgraph")
 			return { EditorAssetKind::AnimGraph, "Animation Graph", "asset.file.animgraph" };
 		if (extension == ".wskeleton")
@@ -195,7 +198,8 @@ namespace World
 			case EditorAssetKind::Skeleton:
 			case EditorAssetKind::AnimationClip:
 			case EditorAssetKind::Sequence:
-			case EditorAssetKind::MotionMatching: return static_cast<uint32_t>(BrowserAssetFilterBit::Animation);
+			case EditorAssetKind::MotionMatching:
+			case EditorAssetKind::PoseSpaceDeformer: return static_cast<uint32_t>(BrowserAssetFilterBit::Animation);
 			case EditorAssetKind::VFX: return static_cast<uint32_t>(BrowserAssetFilterBit::VFX);
 			case EditorAssetKind::Audio: return static_cast<uint32_t>(BrowserAssetFilterBit::Audio);
 			case EditorAssetKind::UiDocument: return static_cast<uint32_t>(BrowserAssetFilterBit::UI);

@@ -21,6 +21,8 @@
 #include <GLFW/glfw3.h>
 #include <GLFW/glfw3native.h>
 
+#include <algorithm>
+#include <cmath>
 #include <fstream>
 #include <chrono>
 #include <cstring>
@@ -1263,6 +1265,470 @@ namespace World
 					static_cast<std::streamsize>(width) * 3);
 			}
 		}
+
+		uint32_t CaptureReadbackBytesPerPixel(Rhi::Format format, bool isVulkan)
+		{
+			using Rhi::Format;
+			switch (format)
+			{
+			case Format::R8_UNORM:
+			case Format::R8_SNORM:
+			case Format::R8_UINT:
+			case Format::R8_SINT:
+				return 1;
+			case Format::R8G8_UNORM:
+			case Format::R8G8_SNORM:
+			case Format::R8G8_UINT:
+			case Format::R8G8_SINT:
+			case Format::R16_UNORM:
+			case Format::R16_SNORM:
+			case Format::R16_UINT:
+			case Format::R16_SINT:
+				return 2;
+			case Format::R16_SFLOAT:
+				return isVulkan ? 2u : 4u;
+			case Format::R8G8B8A8_UNORM:
+			case Format::B8G8R8A8_UNORM:
+			case Format::R8G8B8A8_SRGB:
+			case Format::B8G8R8A8_SRGB:
+			case Format::R8G8B8A8_SNORM:
+			case Format::R8G8B8A8_UINT:
+			case Format::R8G8B8A8_SINT:
+			case Format::R16G16_UNORM:
+			case Format::R16G16_SNORM:
+			case Format::R16G16_UINT:
+			case Format::R16G16_SINT:
+			case Format::R32_UINT:
+			case Format::R32_SINT:
+			case Format::R32_SFLOAT:
+			case Format::R11G11B10_SFLOAT:
+				return 4;
+			case Format::R16G16_SFLOAT:
+				return isVulkan ? 4u : 8u;
+			case Format::R10G10B10A2_UNORM:
+				return isVulkan ? 4u : 16u;
+			case Format::R16G16B16A16_UNORM:
+			case Format::R16G16B16A16_SNORM:
+			case Format::R16G16B16A16_UINT:
+			case Format::R16G16B16A16_SINT:
+			case Format::R32G32_UINT:
+			case Format::R32G32_SINT:
+			case Format::R32G32_SFLOAT:
+				return 8;
+			case Format::R16G16B16A16_SFLOAT:
+				return isVulkan ? 8u : 16u;
+			case Format::R32G32B32_SFLOAT:
+				return 12;
+			case Format::R32G32B32A32_UINT:
+			case Format::R32G32B32A32_SINT:
+			case Format::R32G32B32A32_SFLOAT:
+				return 16;
+			default:
+				return 0;
+			}
+		}
+
+		float HalfToFloat(uint16_t bits)
+		{
+			const uint32_t sign = static_cast<uint32_t>(bits & 0x8000u) << 16;
+			const uint32_t exp = (bits >> 10) & 0x1Fu;
+			const uint32_t mant = bits & 0x03FFu;
+			uint32_t out = 0;
+			if (exp == 0)
+			{
+				if (mant == 0)
+				{
+					out = sign;
+				}
+				else
+				{
+					uint32_t m = mant;
+					uint32_t e = 127 - 15 + 1;
+					while ((m & 0x0400u) == 0)
+					{
+						m <<= 1;
+						--e;
+					}
+					m &= 0x03FFu;
+					out = sign | (e << 23) | (m << 13);
+				}
+			}
+			else if (exp == 0x1Fu)
+			{
+				out = sign | 0x7F800000u | (mant << 13);
+			}
+			else
+			{
+				out = sign | ((exp + (127 - 15)) << 23) | (mant << 13);
+			}
+			float result = 0.0f;
+			std::memcpy(&result, &out, sizeof(result));
+			return result;
+		}
+
+		uint8_t FloatToUnorm8(float value)
+		{
+			if (!std::isfinite(value))
+				return (value > 0.0f) ? 255 : 0;
+			const float clamped = std::clamp(value, 0.0f, 1.0f);
+			return static_cast<uint8_t>(std::round(clamped * 255.0f));
+		}
+
+		uint8_t Unorm16ToUnorm8(uint16_t value)
+		{
+			return static_cast<uint8_t>((static_cast<uint32_t>(value) * 255u + 32767u) / 65535u);
+		}
+
+		uint8_t Snorm8ToUnorm8(uint8_t raw)
+		{
+			int8_t signedVal = 0;
+			std::memcpy(&signedVal, &raw, sizeof(signedVal));
+			return FloatToUnorm8(static_cast<float>(signedVal) / 127.0f);
+		}
+
+		uint8_t Snorm16ToUnorm8(uint16_t raw)
+		{
+			int16_t signedVal = 0;
+			std::memcpy(&signedVal, &raw, sizeof(signedVal));
+			return FloatToUnorm8(static_cast<float>(signedVal) / 32767.0f);
+		}
+
+		void UnpackCapturedPixel(Rhi::Format format, bool isVulkan, const uint8_t* src,
+			uint8_t& outR, uint8_t& outG, uint8_t& outB)
+		{
+			using Rhi::Format;
+			switch (format)
+			{
+			case Format::R8_UNORM:
+			case Format::R8_UINT:
+				outR = outG = outB = src[0];
+				return;
+			case Format::R8_SNORM:
+				outR = outG = outB = Snorm8ToUnorm8(src[0]);
+				return;
+			case Format::R8_SINT:
+			{
+				int8_t s = 0;
+				std::memcpy(&s, src, sizeof(s));
+				outR = outG = outB = static_cast<uint8_t>(std::max<int>(0, s));
+				return;
+			}
+			case Format::R8G8_UNORM:
+			case Format::R8G8_UINT:
+				outR = src[0];
+				outG = src[1];
+				outB = 0;
+				return;
+			case Format::R8G8_SNORM:
+				outR = Snorm8ToUnorm8(src[0]);
+				outG = Snorm8ToUnorm8(src[1]);
+				outB = 0;
+				return;
+			case Format::R8G8_SINT:
+			{
+				int8_t s[2]{};
+				std::memcpy(s, src, sizeof(s));
+				outR = static_cast<uint8_t>(std::max<int>(0, s[0]));
+				outG = static_cast<uint8_t>(std::max<int>(0, s[1]));
+				outB = 0;
+				return;
+			}
+			case Format::R8G8B8A8_UNORM:
+			case Format::R8G8B8A8_SRGB:
+			case Format::R8G8B8A8_UINT:
+			case Format::R32_UINT:
+			case Format::R32_SINT:
+				outR = src[0];
+				outG = src[1];
+				outB = src[2];
+				return;
+			case Format::R8G8B8A8_SNORM:
+				outR = Snorm8ToUnorm8(src[0]);
+				outG = Snorm8ToUnorm8(src[1]);
+				outB = Snorm8ToUnorm8(src[2]);
+				return;
+			case Format::R8G8B8A8_SINT:
+			{
+				int8_t s[3]{};
+				std::memcpy(s, src, sizeof(s));
+				outR = static_cast<uint8_t>(std::max<int>(0, s[0]));
+				outG = static_cast<uint8_t>(std::max<int>(0, s[1]));
+				outB = static_cast<uint8_t>(std::max<int>(0, s[2]));
+				return;
+			}
+			case Format::B8G8R8A8_UNORM:
+			case Format::B8G8R8A8_SRGB:
+				outR = src[2];
+				outG = src[1];
+				outB = src[0];
+				return;
+			case Format::R16_UNORM:
+			{
+				uint16_t u = 0;
+				std::memcpy(&u, src, sizeof(u));
+				outR = outG = outB = Unorm16ToUnorm8(u);
+				return;
+			}
+			case Format::R16_SNORM:
+			{
+				uint16_t u = 0;
+				std::memcpy(&u, src, sizeof(u));
+				outR = outG = outB = Snorm16ToUnorm8(u);
+				return;
+			}
+			case Format::R16_UINT:
+			{
+				uint16_t u = 0;
+				std::memcpy(&u, src, sizeof(u));
+				outR = outG = outB = static_cast<uint8_t>(std::min<uint32_t>(u, 255u));
+				return;
+			}
+			case Format::R16_SINT:
+			{
+				int16_t s = 0;
+				std::memcpy(&s, src, sizeof(s));
+				outR = outG = outB = static_cast<uint8_t>(std::clamp<int>(s, 0, 255));
+				return;
+			}
+			case Format::R16_SFLOAT:
+			{
+				uint8_t v = 0;
+				if (isVulkan)
+				{
+					uint16_t h = 0;
+					std::memcpy(&h, src, sizeof(h));
+					v = FloatToUnorm8(HalfToFloat(h));
+				}
+				else
+				{
+					float f = 0.0f;
+					std::memcpy(&f, src, sizeof(f));
+					v = FloatToUnorm8(f);
+				}
+				outR = outG = outB = v;
+				return;
+			}
+			case Format::R16G16_UNORM:
+			{
+				uint16_t u[2]{};
+				std::memcpy(u, src, sizeof(u));
+				outR = Unorm16ToUnorm8(u[0]);
+				outG = Unorm16ToUnorm8(u[1]);
+				outB = 0;
+				return;
+			}
+			case Format::R16G16_SNORM:
+			{
+				uint16_t u[2]{};
+				std::memcpy(u, src, sizeof(u));
+				outR = Snorm16ToUnorm8(u[0]);
+				outG = Snorm16ToUnorm8(u[1]);
+				outB = 0;
+				return;
+			}
+			case Format::R16G16_UINT:
+			{
+				uint16_t u[2]{};
+				std::memcpy(u, src, sizeof(u));
+				outR = static_cast<uint8_t>(std::min<uint32_t>(u[0], 255u));
+				outG = static_cast<uint8_t>(std::min<uint32_t>(u[1], 255u));
+				outB = 0;
+				return;
+			}
+			case Format::R16G16_SINT:
+			{
+				int16_t s[2]{};
+				std::memcpy(s, src, sizeof(s));
+				outR = static_cast<uint8_t>(std::clamp<int>(s[0], 0, 255));
+				outG = static_cast<uint8_t>(std::clamp<int>(s[1], 0, 255));
+				outB = 0;
+				return;
+			}
+			case Format::R16G16_SFLOAT:
+			{
+				if (isVulkan)
+				{
+					uint16_t h[2]{};
+					std::memcpy(h, src, sizeof(h));
+					outR = FloatToUnorm8(HalfToFloat(h[0]));
+					outG = FloatToUnorm8(HalfToFloat(h[1]));
+				}
+				else
+				{
+					float f[2]{};
+					std::memcpy(f, src, sizeof(f));
+					outR = FloatToUnorm8(f[0]);
+					outG = FloatToUnorm8(f[1]);
+				}
+				outB = 0;
+				return;
+			}
+			case Format::R16G16B16A16_UNORM:
+			{
+				uint16_t u[4]{};
+				std::memcpy(u, src, sizeof(u));
+				outR = Unorm16ToUnorm8(u[0]);
+				outG = Unorm16ToUnorm8(u[1]);
+				outB = Unorm16ToUnorm8(u[2]);
+				return;
+			}
+			case Format::R16G16B16A16_SNORM:
+			{
+				uint16_t u[4]{};
+				std::memcpy(u, src, sizeof(u));
+				outR = Snorm16ToUnorm8(u[0]);
+				outG = Snorm16ToUnorm8(u[1]);
+				outB = Snorm16ToUnorm8(u[2]);
+				return;
+			}
+			case Format::R16G16B16A16_UINT:
+			{
+				uint16_t u[4]{};
+				std::memcpy(u, src, sizeof(u));
+				outR = static_cast<uint8_t>(std::min<uint32_t>(u[0], 255u));
+				outG = static_cast<uint8_t>(std::min<uint32_t>(u[1], 255u));
+				outB = static_cast<uint8_t>(std::min<uint32_t>(u[2], 255u));
+				return;
+			}
+			case Format::R16G16B16A16_SINT:
+			{
+				int16_t s[4]{};
+				std::memcpy(s, src, sizeof(s));
+				outR = static_cast<uint8_t>(std::clamp<int>(s[0], 0, 255));
+				outG = static_cast<uint8_t>(std::clamp<int>(s[1], 0, 255));
+				outB = static_cast<uint8_t>(std::clamp<int>(s[2], 0, 255));
+				return;
+			}
+			case Format::R16G16B16A16_SFLOAT:
+			{
+				if (isVulkan)
+				{
+					uint16_t h[4]{};
+					std::memcpy(h, src, sizeof(h));
+					outR = FloatToUnorm8(HalfToFloat(h[0]));
+					outG = FloatToUnorm8(HalfToFloat(h[1]));
+					outB = FloatToUnorm8(HalfToFloat(h[2]));
+				}
+				else
+				{
+					float f[4]{};
+					std::memcpy(f, src, sizeof(f));
+					outR = FloatToUnorm8(f[0]);
+					outG = FloatToUnorm8(f[1]);
+					outB = FloatToUnorm8(f[2]);
+				}
+				return;
+			}
+			case Format::R32_SFLOAT:
+			{
+				float f = 0.0f;
+				std::memcpy(&f, src, sizeof(f));
+				const uint8_t v = FloatToUnorm8(f);
+				outR = outG = outB = v;
+				return;
+			}
+			case Format::R32G32_SFLOAT:
+			{
+				float f[2]{};
+				std::memcpy(f, src, sizeof(f));
+				outR = FloatToUnorm8(f[0]);
+				outG = FloatToUnorm8(f[1]);
+				outB = 0;
+				return;
+			}
+			case Format::R32G32_UINT:
+			{
+				uint32_t u[2]{};
+				std::memcpy(u, src, sizeof(u));
+				outR = static_cast<uint8_t>(std::min<uint32_t>(u[0], 255u));
+				outG = static_cast<uint8_t>(std::min<uint32_t>(u[1], 255u));
+				outB = 0;
+				return;
+			}
+			case Format::R32G32_SINT:
+			{
+				int32_t s[2]{};
+				std::memcpy(s, src, sizeof(s));
+				outR = static_cast<uint8_t>(std::clamp<int32_t>(s[0], 0, 255));
+				outG = static_cast<uint8_t>(std::clamp<int32_t>(s[1], 0, 255));
+				outB = 0;
+				return;
+			}
+			case Format::R32G32B32_SFLOAT:
+			{
+				float f[3]{};
+				std::memcpy(f, src, sizeof(f));
+				outR = FloatToUnorm8(f[0]);
+				outG = FloatToUnorm8(f[1]);
+				outB = FloatToUnorm8(f[2]);
+				return;
+			}
+			case Format::R32G32B32A32_SFLOAT:
+			{
+				float f[4]{};
+				std::memcpy(f, src, sizeof(f));
+				outR = FloatToUnorm8(f[0]);
+				outG = FloatToUnorm8(f[1]);
+				outB = FloatToUnorm8(f[2]);
+				return;
+			}
+			case Format::R32G32B32A32_UINT:
+			{
+				uint32_t u[4]{};
+				std::memcpy(u, src, sizeof(u));
+				outR = static_cast<uint8_t>(std::min<uint32_t>(u[0], 255u));
+				outG = static_cast<uint8_t>(std::min<uint32_t>(u[1], 255u));
+				outB = static_cast<uint8_t>(std::min<uint32_t>(u[2], 255u));
+				return;
+			}
+			case Format::R32G32B32A32_SINT:
+			{
+				int32_t s[4]{};
+				std::memcpy(s, src, sizeof(s));
+				outR = static_cast<uint8_t>(std::clamp<int32_t>(s[0], 0, 255));
+				outG = static_cast<uint8_t>(std::clamp<int32_t>(s[1], 0, 255));
+				outB = static_cast<uint8_t>(std::clamp<int32_t>(s[2], 0, 255));
+				return;
+			}
+			case Format::R11G11B10_SFLOAT:
+			{
+				uint32_t packed = 0;
+				std::memcpy(&packed, src, sizeof(packed));
+				const uint16_t rHalf = static_cast<uint16_t>((packed & 0x7FFu) << 4);
+				const uint16_t gHalf = static_cast<uint16_t>(((packed >> 11) & 0x7FFu) << 4);
+				const uint16_t bHalf = static_cast<uint16_t>(((packed >> 22) & 0x3FFu) << 5);
+				outR = FloatToUnorm8(HalfToFloat(rHalf));
+				outG = FloatToUnorm8(HalfToFloat(gHalf));
+				outB = FloatToUnorm8(HalfToFloat(bHalf));
+				return;
+			}
+			case Format::R10G10B10A2_UNORM:
+			{
+				if (isVulkan)
+				{
+					uint32_t packed = 0;
+					std::memcpy(&packed, src, sizeof(packed));
+					outR = FloatToUnorm8(static_cast<float>(packed & 0x3FFu) / 1023.0f);
+					outG = FloatToUnorm8(static_cast<float>((packed >> 10) & 0x3FFu) / 1023.0f);
+					outB = FloatToUnorm8(static_cast<float>((packed >> 20) & 0x3FFu) / 1023.0f);
+				}
+				else
+				{
+					uint32_t u[4]{};
+					std::memcpy(u, src, sizeof(u));
+					outR = static_cast<uint8_t>(u[0] >> 24);
+					outG = static_cast<uint8_t>(u[1] >> 24);
+					outB = static_cast<uint8_t>(u[2] >> 24);
+				}
+				return;
+			}
+			default:
+				outR = 0;
+				outG = 0;
+				outB = 0;
+				return;
+			}
+		}
 	}
 
 	bool Renderer::CaptureTexture(const std::filesystem::path& path,
@@ -1271,8 +1737,23 @@ namespace World
 		if (!m_Device || !texture || width == 0 || height == 0)
 			return false;
 
+		const Rhi::TextureDesc& texDesc = texture->GetDesc();
+		const bool isVulkan = (s_BackendName == "vulkan");
+		const uint32_t bytesPerPixel = CaptureReadbackBytesPerPixel(texDesc.Format, isVulkan);
+		if (bytesPerPixel == 0)
+		{
+			WLD_CORE_WARN("[capture] unsupported texture format {0} for capture",
+				static_cast<int>(texDesc.Format));
+			return false;
+		}
+
+		const uint32_t copyWidth = texDesc.Extent.Width > 0 ? texDesc.Extent.Width : width;
+		const uint32_t copyHeight = texDesc.Extent.Height > 0 ? texDesc.Extent.Height : height;
+		if (copyWidth == 0 || copyHeight == 0)
+			return false;
+
 		Rhi::BufferDesc readbackDesc;
-		readbackDesc.Size = static_cast<uint64_t>(width) * height * 4;
+		readbackDesc.Size = static_cast<uint64_t>(copyWidth) * copyHeight * bytesPerPixel;
 		readbackDesc.Usage = Rhi::BufferUsageTransferDst;
 		readbackDesc.Memory = Rhi::MemoryHint::HostVisible;
 		readbackDesc.DebugName = "CaptureReadback";
@@ -1310,19 +1791,23 @@ namespace World
 			WLD_CORE_ERROR("[capture] readback buffer is not mappable on this backend");
 			return false;
 		}
-		std::vector<uint8_t> rgb(static_cast<size_t>(width) * height * 3);
-		for (uint32_t y = 0; y < height; ++y)
+		std::vector<uint8_t> rgb(static_cast<size_t>(width) * height * 3, 0);
+		const uint32_t outRows = std::min(height, copyHeight);
+		const uint32_t outCols = std::min(width, copyWidth);
+		for (uint32_t y = 0; y < outRows; ++y)
 		{
-			const uint8_t* source = pixels + static_cast<size_t>(height - 1 - y) * width * 4;
+			const uint8_t* sourceRow = pixels
+				+ static_cast<size_t>(copyHeight - 1 - y) * copyWidth * bytesPerPixel;
 			uint8_t* dest = rgb.data() + static_cast<size_t>(y) * width * 3;
-			for (uint32_t x = 0; x < width; ++x)
+			for (uint32_t x = 0; x < outCols; ++x)
 			{
-				dest[x * 3 + 0] = source[x * 4 + 0];
-				dest[x * 3 + 1] = source[x * 4 + 1];
-				dest[x * 3 + 2] = source[x * 4 + 2];
+				const uint8_t* srcPixel = sourceRow + static_cast<size_t>(x) * bytesPerPixel;
+				UnpackCapturedPixel(texDesc.Format, isVulkan, srcPixel,
+					dest[x * 3 + 0], dest[x * 3 + 1], dest[x * 3 + 2]);
 			}
 		}
-		WriteRgbImage(path, width, height, rgb.data(), false);		readback->Unmap();
+		WriteRgbImage(path, width, height, rgb.data(), false);
+		readback->Unmap();
 		WLD_CORE_INFO("[capture] wrote texture {0} ({1}x{2})", path.string(), width, height);
 		return true;
 	}

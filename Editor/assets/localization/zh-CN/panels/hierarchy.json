@@ -103,5 +103,6 @@
   "panel.hierarchy.create_spring_bone": "弹簧骨骼动力学链",
   "panel.hierarchy.create_fabrik_ik": "FABRIK 多骨骼 IK 角色",
   "panel.hierarchy.create_motion_matching": "运动匹配角色 (Motion Matching)",
-  "panel.hierarchy.create_spline_road": "3D 样条线道路"
+  "panel.hierarchy.create_spline_road": "3D 样条线道路",
+  "panel.hierarchy.create_skinned_cloth_character": "披风布料角色"
 }

@@ -45,7 +45,23 @@ namespace World
 		uint32_t VisibleClusters = 0;
 		uint32_t FrustumCulledClusters = 0;
 		uint32_t ConeCulledClusters = 0;
+		uint32_t HiZCulledClusters = 0;
 	};
+
+	struct DrawIndexedIndirectCommand
+	{
+		uint32_t IndexCount { 0u };
+		uint32_t InstanceCount { 0u };
+		uint32_t FirstIndex { 0u };
+		int32_t  VertexOffset { 0 };
+		uint32_t FirstInstance { 0u };
+	};
+	static_assert(sizeof(DrawIndexedIndirectCommand) == 20, "DrawIndexedIndirectCommand must be 20 bytes");
+	static_assert(offsetof(DrawIndexedIndirectCommand, IndexCount) == 0, "DrawIndexedIndirectCommand.IndexCount at 0");
+	static_assert(offsetof(DrawIndexedIndirectCommand, InstanceCount) == 4, "DrawIndexedIndirectCommand.InstanceCount at 4");
+	static_assert(offsetof(DrawIndexedIndirectCommand, FirstIndex) == 8, "DrawIndexedIndirectCommand.FirstIndex at 8");
+	static_assert(offsetof(DrawIndexedIndirectCommand, VertexOffset) == 12, "DrawIndexedIndirectCommand.VertexOffset at 12");
+	static_assert(offsetof(DrawIndexedIndirectCommand, FirstInstance) == 16, "DrawIndexedIndirectCommand.FirstInstance at 16");
 
 	class WLD_API MeshletBuilder
 	{
@@ -76,6 +92,16 @@ namespace World
 			bool enableFrustumCull = true,
 			bool enableConeCull = true);
 
+		static void BuildIndirectCommandsCpu(
+			const std::vector<GpuMeshlet>& meshlets,
+			const glm::mat4& modelMatrix,
+			const glm::vec4 frustumPlanes[6],
+			const glm::vec3& cameraWorldPos,
+			std::vector<DrawIndexedIndirectCommand>& outCommands,
+			MeshletCullStats* outStats = nullptr,
+			bool enableFrustumCull = true,
+			bool enableConeCull = true);
+
 		static glm::vec4 GetMeshletDebugColor(uint32_t meshletIndex);
 
 		static MeshletCullStats EvaluateSceneMeshlets(
@@ -88,7 +114,7 @@ namespace World
 	{
 	public:
 		static constexpr uint32_t kFrameSlots = 3u;
-		static constexpr uint32_t kMaxDispatchesPerFrame = 32u;
+		static constexpr uint32_t kMaxDispatchesPerFrame = 64u;
 
 		bool Init(const Rhi::Handle<Rhi::Device>& device);
 		void Shutdown();
@@ -104,13 +130,23 @@ namespace World
 			const glm::vec3& cameraWorldPos,
 			const Rhi::Handle<Rhi::Buffer>& outVisibleIndicesSsbo,
 			const Rhi::Handle<Rhi::Buffer>& outStatsSsbo,
+			const Rhi::Handle<Rhi::Buffer>& outIndirectArgsSsbo,
+			const glm::mat4& viewProj,
+			const Rhi::Handle<Rhi::Texture>& hiZTexture,
+			uint32_t hiZWidth,
+			uint32_t hiZHeight,
 			bool enableFrustumCull = true,
-			bool enableConeCull = true);
+			bool enableConeCull = true,
+			bool enableHiZCull = true,
+			bool isOpenGLDepth = false);
 
 	private:
 		Rhi::Handle<Rhi::Device> m_Device;
 		Rhi::Handle<Rhi::DescriptorSetLayout> m_Layout;
 		Rhi::Handle<Rhi::Pipeline> m_Pipeline;
+		Rhi::Handle<Rhi::Sampler> m_HiZSampler;
+		Rhi::Handle<Rhi::Texture> m_DummyHiZTexture;
+		Rhi::Handle<Rhi::Buffer> m_DummyIndirectBuffer;
 		Rhi::Handle<Rhi::Buffer> m_UniformBuffers[kFrameSlots][kMaxDispatchesPerFrame];
 		Rhi::Handle<Rhi::DescriptorSet> m_DescriptorSets[kFrameSlots][kMaxDispatchesPerFrame];
 		uint32_t m_FrameSlot = 0u;

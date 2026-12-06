@@ -4,6 +4,7 @@
 #include "World/Asset/ModelImportSettings.h"
 #include "World/Asset/WModelIO.h"
 #include "World/Asset/WAnimationClipIO.h"
+#include "World/Animation/PoseSpaceDeformer.h"
 #include "World/Animation/SkeletonRetargeter.h"
 #include "World/Physics/ConvexDecomposition.h"
 #include "World/Renderer/AssetHotReload.h"
@@ -17,9 +18,11 @@
 
 #include <array>
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <future>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -69,7 +72,7 @@ namespace World
 
 	private:
 		void EnsureGpuResources();
-		void ReleaseGpuResources();
+		void ReleaseGpuResources(bool defer = false);
 		void UpdatePreviewTargetSize(const Wui::WuiRect& previewRect);
 		uint64_t RenderPreview(const Wui::WuiTheme& theme);
 		void CapturePreviewTextureSequence();
@@ -82,6 +85,8 @@ namespace World
 			bool metaLoaded, const std::string& error);
 		void EvaluateSyncStatus(const AssetFingerprint* fingerprint);
 		void InvalidatePoseAndBoundsCache();
+		void ApplyPsdSample(int sampleIndex);
+		void EvaluatePsdPreviewMorphs(const Ref<Mesh>& activeMesh);
 
 		struct PreviewLineVertex
 		{
@@ -323,6 +328,10 @@ namespace World
 		bool m_ShowAnimatedChannels = false;
 
 		bool m_IsWClipMode = false;
+		bool m_IsWPsdMode = false;
+		PoseSpaceDeformerData m_PsdData;
+		PoseSpaceDeformerSolver m_PsdSolver;
+		int m_SelectedPsdSample = -1;
 		std::vector<Asset::AnimationNotifyState> m_EditingNotifyStates;
 		std::vector<Asset::AnimationSyncMarker> m_EditingSyncMarkers;
 		std::string m_NewNotifyName { "AttackWindow" };
@@ -349,6 +358,8 @@ namespace World
 		bool m_PreviewRestPose = false;
 		uint8_t m_PreviewSkinningMode = 0; // 0=LBS, 1=DQS
 		std::vector<float> m_PreviewMorphWeights;
+		std::unordered_map<int32_t, glm::vec3> m_PreviewNodeEulerOffsets;
+		bool m_HasPreviewPoseOffsetsCache = false;
 		uint8_t m_SelectedCollisionChannel = 0;
 		uint32_t m_BakeHullCount = 4;
 		float m_BakeConcavityThreshold = 0.05f;

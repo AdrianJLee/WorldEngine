@@ -5,7 +5,11 @@
 #include "World/Scene/Scene.h"
 #include "World/Scene/Entity.h"
 #include "World/Scene/Components.h"
+#include "World/Asset/WModelIO.h"
+#include "World/Renderer/AnimationSystem.h"
+#include "World/Renderer/Mesh.h"
 #include "World/Command/CommandHistory.h"
+#include <glm/gtc/matrix_inverse.hpp>
 #include "World/Utils/Paths.h"
 #include "World/WUI/WuiWidget.h"
 #include "World/WUI/WuiWidgets.h"
@@ -65,9 +69,102 @@ namespace World
 				if (step >= rawStep) return step;
 			return 60.0f;
 		}
+
+		glm::quat SafeNormalizeBoneQuat(const glm::quat& q)
+		{
+			const float len = glm::length(q);
+			if (!std::isfinite(len) || len <= 1e-6f)
+				return glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+			return q / len;
+		}
+
+		void DecomposeBoneLocalTRS(const glm::mat4& localMat, glm::vec3& outT, glm::quat& outR, glm::vec3& outS)
+		{
+			outT = glm::vec3(localMat[3]);
+			glm::vec3 c0(localMat[0]), c1(localMat[1]), c2(localMat[2]);
+			outS = glm::vec3(glm::length(c0), glm::length(c1), glm::length(c2));
+			if (outS.x < 1e-5f) outS.x = 1.0f;
+			if (outS.y < 1e-5f) outS.y = 1.0f;
+			if (outS.z < 1e-5f) outS.z = 1.0f;
+			glm::mat3 rotMat(c0 / outS.x, c1 / outS.y, c2 / outS.z);
+			if (glm::determinant(rotMat) < 0.0f)
+			{
+				outS.x = -outS.x;
+				rotMat[0] = -rotMat[0];
+			}
+			outR = SafeNormalizeBoneQuat(glm::quat_cast(rotMat));
+		}
+
+		std::vector<SequencerPanel::PosedBoneCapture> CollectChangedBoneCapturesFromLiveMatrices(
+			const entt::registry& registry,
+			entt::entity handle,
+			const std::vector<SeqBonePoseTrack>& existingTracks,
+			const std::string& entName)
+		{
+			std::vector<SequencerPanel::PosedBoneCapture> captures;
+			if (!AnimationSystem::HasEditorPoseOverride(handle))
+				return captures;
+			const std::vector<glm::mat4>* liveMats = AnimationSystem::GetBoneModelMatrices(handle);
+			if (!liveMats || liveMats->empty())
+				return captures;
+			const auto* smr = registry.try_get<SkinnedMeshRendererComponent>(handle);
+			if (!smr || !smr->Mesh.HasPath())
+				return captures;
+			Ref<Mesh> mesh = Mesh::LoadWModel(smr->Mesh.Path);
+			const Asset::WModelData* modelPtr = mesh ? mesh->GetSkinSourceData() : nullptr;
+			if (!modelPtr || modelPtr->Nodes.size() != liveMats->size())
+				return captures;
+
+			const size_t nodeCount = modelPtr->Nodes.size();
+			for (size_t i = 0; i < nodeCount; ++i)
+			{
+				const auto& node = modelPtr->Nodes[i];
+				if (node.Name.empty())
+					continue;
+				const int32_t parent = node.Parent;
+				const glm::mat4 parentWorld = (parent >= 0 && static_cast<size_t>(parent) < nodeCount && static_cast<size_t>(parent) != i)
+					? (*liveMats)[static_cast<size_t>(parent)] : glm::mat4(1.0f);
+				glm::vec3 localT(0.0f);
+				glm::quat localR(1.0f, 0.0f, 0.0f, 0.0f);
+				glm::vec3 localS(1.0f);
+				DecomposeBoneLocalTRS(glm::inverse(parentWorld) * (*liveMats)[i], localT, localR, localS);
+
+				const glm::quat bindR = SafeNormalizeBoneQuat(node.Rotation);
+				const bool changed = (glm::length(localT - node.Translation) > 1e-4f)
+					|| (glm::length(localS - node.Scale) > 1e-4f)
+					|| ((1.0f - std::abs(glm::dot(localR, bindR))) > 1e-5f);
+				bool hasExistingTrack = false;
+				if (!changed)
+				{
+					for (const auto& bt : existingTracks)
+					{
+						if (bt.TargetEntityName == entName && bt.BoneName == node.Name)
+						{
+							hasExistingTrack = true;
+							break;
+						}
+					}
+				}
+				if (changed || hasExistingTrack)
+					captures.push_back({ node.Name, localT, localR, localS });
+			}
+			return captures;
+		}
 	}
 
+	SequencerPanel* SequencerPanel::s_ActiveInstance = nullptr;
 	std::string SequencerPanel::s_PendingOpenPath;
+
+	SequencerPanel::SequencerPanel()
+	{
+		s_ActiveInstance = this;
+	}
+
+	SequencerPanel::~SequencerPanel()
+	{
+		if (s_ActiveInstance == this)
+			s_ActiveInstance = nullptr;
+	}
 
 	const char* SequencerPanel::Title() const
 	{
@@ -517,12 +614,16 @@ namespace World
 		case TrackKind::Event:
 			if (m_SelectedTrackIdx < m_Sequence.Events.size()) return;
 			break;
+		case TrackKind::BonePose:
+			if (m_SelectedTrackIdx < m_Sequence.BonePoseTracks.size()) { clampKey(m_SelectedKeyIdx, m_Sequence.BonePoseTracks[m_SelectedTrackIdx].Keys.size()); return; }
+			break;
 		case TrackKind::None:
 			break;
 		}
 
 		if (!m_Sequence.TransformTracks.empty()) { m_SelectedKind = TrackKind::Transform; m_SelectedTrackIdx = 0; m_SelectedKeyIdx = 0; }
 		else if (!m_Sequence.MorphTracks.empty()) { m_SelectedKind = TrackKind::Morph; m_SelectedTrackIdx = 0; m_SelectedKeyIdx = 0; }
+		else if (!m_Sequence.BonePoseTracks.empty()) { m_SelectedKind = TrackKind::BonePose; m_SelectedTrackIdx = 0; m_SelectedKeyIdx = 0; }
 		else if (!m_Sequence.AnimationSpans.empty()) { m_SelectedKind = TrackKind::ClipSpan; m_SelectedTrackIdx = 0; m_SelectedKeyIdx = 0; }
 		else if (!m_Sequence.CameraTracks.empty()) { m_SelectedKind = TrackKind::Camera; m_SelectedTrackIdx = 0; m_SelectedKeyIdx = 0; }
 		else if (!m_Sequence.LightTracks.empty()) { m_SelectedKind = TrackKind::Light; m_SelectedTrackIdx = 0; m_SelectedKeyIdx = 0; }
@@ -573,6 +674,10 @@ namespace World
 		case TrackKind::Light:
 			if (trackIndex < m_Sequence.LightTracks.size())
 				SortKeysPreservingIndex(m_Sequence.LightTracks[trackIndex].Keys, keyIndex);
+			break;
+		case TrackKind::BonePose:
+			if (trackIndex < m_Sequence.BonePoseTracks.size())
+				SortKeysPreservingIndex(m_Sequence.BonePoseTracks[trackIndex].Keys, keyIndex);
 			break;
 		default:
 			break;
@@ -693,6 +798,29 @@ namespace World
 				EnsureValidSelection();
 				SetStatus(Wui::Tr("panel.sequencer.status.deleted_key", "Deleted selected keyframe."), false, false);
 				return true;
+			}
+			break;
+		case TrackKind::BonePose:
+			if (m_SelectedTrackIdx < m_Sequence.BonePoseTracks.size())
+			{
+				auto& track = m_Sequence.BonePoseTracks[m_SelectedTrackIdx];
+				if (!allowDeleteWholeTrack && m_SelectedKeyIdx < track.Keys.size())
+				{
+					track.Keys.erase(track.Keys.begin() + static_cast<std::ptrdiff_t>(m_SelectedKeyIdx));
+					if (m_SelectedKeyIdx >= track.Keys.size() && !track.Keys.empty())
+						m_SelectedKeyIdx = track.Keys.size() - 1;
+					m_Dirty = true;
+					SetStatus(Wui::Tr("panel.sequencer.status.deleted_key", "Deleted selected keyframe."), false, false);
+					return true;
+				}
+				if (allowDeleteWholeTrack)
+				{
+					m_Sequence.BonePoseTracks.erase(m_Sequence.BonePoseTracks.begin() + static_cast<std::ptrdiff_t>(m_SelectedTrackIdx));
+					m_Dirty = true;
+					EnsureValidSelection();
+					SetStatus(Wui::Tr("panel.sequencer.status.deleted_track", "Deleted track."), false, false);
+					return true;
+				}
 			}
 			break;
 		default:
@@ -818,6 +946,345 @@ namespace World
 		return true;
 	}
 
+	bool SequencerPanel::RecordPoseKeyForEntity(Entity entity, float timeOpt, PanelHost* host,
+		const std::vector<PosedBoneCapture>* posedBones)
+	{
+		if (host && host->IsReadOnlyMode())
+			return false;
+		if (!entity.IsValid() || !entity.GetScene())
+			return false;
+
+		Scene& scene = *entity.GetScene();
+		const entt::entity handle = static_cast<entt::entity>(entity);
+		const entt::registry& registry = static_cast<const Scene&>(scene).GetRegistry();
+
+		if (!HasLoadedSequence())
+		{
+			if (const auto* ownSeq = registry.try_get<SequencerComponent>(handle))
+			{
+				if (ownSeq->SequenceAsset.HasPath())
+					LoadAsset(StringPool::Get().PathOf(ownSeq->SequenceAsset.Path));
+			}
+			if (!HasLoadedSequence())
+			{
+				for (const entt::entity seqEnt : registry.view<SequencerComponent>())
+				{
+					const auto& seqComp = registry.get<SequencerComponent>(seqEnt);
+					if (seqComp.SequenceAsset.HasPath())
+					{
+						LoadAsset(StringPool::Get().PathOf(seqComp.SequenceAsset.Path));
+						if (HasLoadedSequence())
+							break;
+					}
+				}
+			}
+		}
+
+		ReclaimEditControl(host);
+		if (m_Sequence.Duration <= 0.0f)
+			m_Sequence.Duration = 5.0f;
+		if (m_Sequence.FrameRate <= 0.0f)
+			m_Sequence.FrameRate = 30.0f;
+		if (!m_Sequence.Identity.IsValid())
+			m_Sequence.Identity = GenerateAssetId();
+
+		const float keyTime = (timeOpt >= 0.0f) ? timeOpt : m_CurrentTime;
+		if (keyTime > m_Sequence.Duration)
+		{
+			m_Sequence.Duration = keyTime + 0.5f;
+			m_ViewEnd = std::max(m_ViewEnd, m_Sequence.Duration);
+		}
+		m_CurrentTime = std::clamp(keyTime, 0.0f, m_Sequence.Duration);
+
+		std::string entName = entity.HasComponent<TagComponent>()
+			? StringPool::Get().NameOf(entity.GetComponent<TagComponent>().Tag)
+			: std::string("Character");
+		if (entName.empty())
+			entName = "Character";
+		if (m_Sequence.Name.empty() || m_Sequence.Name == "Sequence")
+			m_Sequence.Name = entName + "_PoseSeq";
+
+		// 1. Key Entity Transform
+		if (entity.HasComponent<TransformComponent>())
+		{
+			const auto& tc = entity.GetComponent<TransformComponent>();
+			const glm::vec3 loc = tc.Location;
+			const glm::vec3 rot = glm::degrees(glm::eulerAngles(tc.Rotation));
+			const glm::vec3 scl = tc.Scale;
+
+			SeqTransformTrack* targetTrack = nullptr;
+			size_t targetIdx = 0;
+			for (size_t idx = 0; idx < m_Sequence.TransformTracks.size(); ++idx)
+			{
+				if (m_Sequence.TransformTracks[idx].TargetEntityName == entName)
+				{
+					targetTrack = &m_Sequence.TransformTracks[idx];
+					targetIdx = idx;
+					break;
+				}
+			}
+			if (!targetTrack)
+			{
+				SeqTransformTrack newTr;
+				newTr.TargetEntityName = entName;
+				m_Sequence.TransformTracks.push_back(std::move(newTr));
+				targetTrack = &m_Sequence.TransformTracks.back();
+				targetIdx = m_Sequence.TransformTracks.size() - 1;
+			}
+			bool updated = false;
+			for (size_t k = 0; k < targetTrack->Keys.size(); ++k)
+			{
+				if (std::abs(targetTrack->Keys[k].Time - m_CurrentTime) < 0.02f)
+				{
+					targetTrack->Keys[k] = { m_CurrentTime, loc, rot, scl };
+					m_SelectedKeyIdx = k;
+					updated = true;
+					break;
+				}
+			}
+			if (!updated)
+			{
+				targetTrack->Keys.push_back({ m_CurrentTime, loc, rot, scl });
+				m_SelectedKeyIdx = targetTrack->Keys.size() - 1;
+				SortKeysPreservingIndex(targetTrack->Keys, m_SelectedKeyIdx);
+			}
+			m_SelectedKind = TrackKind::Transform;
+			m_SelectedTrackIdx = targetIdx;
+		}
+
+		// 2. Key Active Morph Channels (MorphTargetComponent + PoseSpaceDeformer + Runtime Morph Weights)
+		const auto* morphComp = registry.try_get<MorphTargetComponent>(handle);
+		const auto* psdComp = registry.try_get<PoseSpaceDeformerComponent>(handle);
+		const std::vector<float>* runtimeMorphs = AnimationSystem::GetMorphWeights(handle);
+		uint32_t keyedMorphSlots = 0;
+		for (uint32_t slot = 0; slot < 8u; ++slot)
+		{
+			float weight = 0.0f;
+			bool relevant = false;
+			if (morphComp && morphComp->Enabled != 0)
+			{
+				weight = morphComp->GetChannelWeight(slot);
+				const uint8_t targetIdx = morphComp->GetChannelTargetIndex(slot);
+				if (runtimeMorphs && targetIdx < runtimeMorphs->size())
+					weight = std::max(weight, (*runtimeMorphs)[targetIdx]);
+				if (std::abs(weight) > 1e-4f)
+					relevant = true;
+			}
+			else if (runtimeMorphs && slot < runtimeMorphs->size() && std::abs((*runtimeMorphs)[slot]) > 1e-4f)
+			{
+				weight = (*runtimeMorphs)[slot];
+				relevant = true;
+			}
+			if (psdComp && psdComp->Enabled != 0 && (slot == psdComp->TargetMorphSlot0 || slot == psdComp->TargetMorphSlot1))
+				relevant = true;
+
+			SeqMorphTrack* morphTrack = nullptr;
+			for (auto& mr : m_Sequence.MorphTracks)
+			{
+				if (mr.TargetEntityName == entName && mr.ChannelSlot == slot)
+				{
+					morphTrack = &mr;
+					relevant = true;
+					break;
+				}
+			}
+			if (!relevant)
+				continue;
+			if (!morphTrack)
+			{
+				SeqMorphTrack newMr;
+				newMr.TargetEntityName = entName;
+				newMr.ChannelSlot = slot;
+				m_Sequence.MorphTracks.push_back(std::move(newMr));
+				morphTrack = &m_Sequence.MorphTracks.back();
+			}
+			bool updatedMorph = false;
+			for (auto& mk : morphTrack->Keys)
+			{
+				if (std::abs(mk.Time - m_CurrentTime) < 0.02f)
+				{
+					mk.Weight = weight;
+					updatedMorph = true;
+					break;
+				}
+			}
+			if (!updatedMorph)
+			{
+				morphTrack->Keys.push_back({ m_CurrentTime, weight });
+				size_t dummyIdx = morphTrack->Keys.size() - 1;
+				SortKeysPreservingIndex(morphTrack->Keys, dummyIdx);
+			}
+			++keyedMorphSlots;
+		}
+
+		// 3. Key IK Target Snapshot & Animation Clip Span
+		std::string ikPayload;
+		if (const auto* aim = registry.try_get<AimIkComponent>(handle); aim && aim->Enabled != 0)
+		{
+			char buf[96] = {};
+			std::snprintf(buf, sizeof(buf), "aim=%.3f,%.3f,%.3f;w=%.2f",
+				aim->TargetWorldPos.x, aim->TargetWorldPos.y, aim->TargetWorldPos.z, aim->Weight);
+			ikPayload += buf;
+		}
+		if (const auto* fab = registry.try_get<FabrikIkComponent>(handle); fab && fab->Enabled != 0)
+		{
+			char buf[96] = {};
+			std::snprintf(buf, sizeof(buf), "%sfabrik=%.3f,%.3f,%.3f;w=%.2f",
+				ikPayload.empty() ? "" : "|",
+				fab->TargetWorldPos.x, fab->TargetWorldPos.y, fab->TargetWorldPos.z, fab->Weight);
+			ikPayload += buf;
+		}
+		if (!ikPayload.empty())
+		{
+			const std::string evName = "PoseIK:" + entName;
+			bool updatedEv = false;
+			for (auto& ev : m_Sequence.Events)
+			{
+				if (ev.EventName == evName && std::abs(ev.Time - m_CurrentTime) < 0.02f)
+				{
+					ev.Payload = ikPayload;
+					updatedEv = true;
+					break;
+				}
+			}
+			if (!updatedEv)
+			{
+				m_Sequence.Events.push_back({ m_CurrentTime, evName, ikPayload });
+				std::sort(m_Sequence.Events.begin(), m_Sequence.Events.end(),
+					[](const SeqEventKey& a, const SeqEventKey& b) { return a.Time < b.Time; });
+			}
+		}
+
+		if (const auto* animPlayer = registry.try_get<AnimationPlayerComponent>(handle); animPlayer && animPlayer->Clip.HasPath())
+		{
+			bool hasSpan = false;
+			for (const auto& sp : m_Sequence.AnimationSpans)
+			{
+				if (sp.TargetEntityName == entName)
+				{
+					hasSpan = true;
+					break;
+				}
+			}
+			if (!hasSpan)
+			{
+				SeqAnimClipSpan sp;
+				sp.TargetEntityName = entName;
+				sp.ClipPath = StringPool::Get().PathOf(animPlayer->Clip.Path);
+				sp.StartTime = 0.0f;
+				sp.EndTime = std::max(0.5f, m_Sequence.Duration);
+				sp.PlaybackSpeed = animPlayer->PlaybackSpeed;
+				m_Sequence.AnimationSpans.push_back(std::move(sp));
+			}
+		}
+
+		// 4. Key Posed Bone Transforms (SeqBonePoseTrack)
+		std::vector<PosedBoneCapture> capturedBones;
+		if (posedBones != nullptr)
+			capturedBones = *posedBones;
+		else
+			capturedBones = CollectChangedBoneCapturesFromLiveMatrices(registry, handle, m_Sequence.BonePoseTracks, entName);
+
+		uint32_t keyedBoneCount = 0;
+		for (const PosedBoneCapture& cap : capturedBones)
+		{
+			if (cap.BoneName.empty())
+				continue;
+			SeqBonePoseTrack* boneTrack = nullptr;
+			for (auto& bt : m_Sequence.BonePoseTracks)
+			{
+				if (bt.TargetEntityName == entName && bt.BoneName == cap.BoneName)
+				{
+					boneTrack = &bt;
+					break;
+				}
+			}
+			if (!boneTrack)
+			{
+				SeqBonePoseTrack newBt;
+				newBt.TargetEntityName = entName;
+				newBt.BoneName = cap.BoneName;
+				m_Sequence.BonePoseTracks.push_back(std::move(newBt));
+				boneTrack = &m_Sequence.BonePoseTracks.back();
+			}
+			const glm::quat normRot = SafeNormalizeBoneQuat(cap.LocalRotation);
+			bool updatedBone = false;
+			for (auto& bk : boneTrack->Keys)
+			{
+				if (std::abs(bk.Time - m_CurrentTime) < 0.02f)
+				{
+					bk.LocalTranslation = cap.LocalTranslation;
+					bk.LocalRotation = normRot;
+					bk.LocalScale = cap.LocalScale;
+					updatedBone = true;
+					break;
+				}
+			}
+			if (!updatedBone)
+			{
+				boneTrack->Keys.push_back({ m_CurrentTime, cap.LocalTranslation, normRot, cap.LocalScale });
+				size_t dummyIdx = boneTrack->Keys.size() - 1;
+				SortKeysPreservingIndex(boneTrack->Keys, dummyIdx);
+			}
+			++keyedBoneCount;
+		}
+
+		m_Dirty = true;
+		if (!Paths::AssetRoot().empty())
+		{
+			SaveAsset();
+			if (!m_LoadedPath.empty() && entity.HasComponent<SequencerComponent>())
+			{
+				auto& seqComp = entity.GetComponent<SequencerComponent>();
+				if (!seqComp.SequenceAsset.HasPath())
+					seqComp.SequenceAsset = AssetRef::FromPath(m_LoadedPath);
+				seqComp.Duration = m_Sequence.Duration;
+				seqComp.ActiveTrackCount = m_Sequence.TotalTrackCount();
+			}
+			if (host && !m_LoadedPath.empty())
+				host->RefreshAssetCatalog(m_LoadedPath);
+		}
+
+		if (host)
+		{
+			host->MarkDocumentDirty();
+			EvaluateScene(*host, m_CurrentTime, m_CurrentTime, m_Playing);
+			host->Notify(Wui::TrFormat("panel.sequencer.pose_keyed_notify",
+				"Keyed pose for {entity} @ {time}s ({bones} bones, {morphs} morph slots)",
+				{
+					{ "entity", entName },
+					{ "time", FormatFloat(m_CurrentTime) },
+					{ "bones", std::to_string(keyedBoneCount) },
+					{ "morphs", std::to_string(keyedMorphSlots) }
+				}));
+		}
+
+		SetStatus(Wui::TrFormat("panel.sequencer.pose_keyed_status",
+			"Keyed pose for {entity} @ {time}s ({bones} bones, {morphs} morphs)",
+			{
+				{ "entity", entName },
+				{ "time", FormatFloat(m_CurrentTime) },
+				{ "bones", std::to_string(keyedBoneCount) },
+				{ "morphs", std::to_string(keyedMorphSlots) }
+			}), false, true);
+		return true;
+	}
+
+	bool SequencerPanel::RecordEntityPoseKeyframe(Scene& scene, entt::entity entityHandle, float timeOpt, PanelHost* host,
+		const std::vector<PosedBoneCapture>* posedBones)
+	{
+		if (entityHandle == entt::null || !static_cast<const Scene&>(scene).GetRegistry().valid(entityHandle))
+			return false;
+		Entity entity(&scene, entityHandle);
+		if (s_ActiveInstance != nullptr)
+			return s_ActiveInstance->RecordPoseKeyForEntity(entity, timeOpt, host, posedBones);
+
+		SequencerPanel* prevActive = s_ActiveInstance;
+		SequencerPanel tempPanel;
+		s_ActiveInstance = prevActive;
+		return tempPanel.RecordPoseKeyForEntity(entity, timeOpt, host, posedBones);
+	}
+
 	void SequencerPanel::SelectTrackForEntity(const std::string& entityName)
 	{
 		if (entityName.empty()) return;
@@ -872,6 +1339,16 @@ namespace World
 				return;
 			}
 		}
+		for (size_t idx = 0; idx < m_Sequence.BonePoseTracks.size(); ++idx)
+		{
+			if (m_Sequence.BonePoseTracks[idx].TargetEntityName == entityName)
+			{
+				m_SelectedKind = TrackKind::BonePose;
+				m_SelectedTrackIdx = idx;
+				EnsureValidSelection();
+				return;
+			}
+		}
 	}
 
 	std::string SequencerPanel::GetSelectedTrackEntityName() const
@@ -897,6 +1374,10 @@ namespace World
 		case TrackKind::Morph:
 			if (m_SelectedTrackIdx < m_Sequence.MorphTracks.size())
 				return m_Sequence.MorphTracks[m_SelectedTrackIdx].TargetEntityName;
+			break;
+		case TrackKind::BonePose:
+			if (m_SelectedTrackIdx < m_Sequence.BonePoseTracks.size())
+				return m_Sequence.BonePoseTracks[m_SelectedTrackIdx].TargetEntityName;
 			break;
 		default:
 			break;
@@ -969,7 +1450,8 @@ namespace World
 				const std::string rowLabel = entry.DisplayName + " [" + entry.EntityName + "]"
 					+ (entry.Playing ? " •" : "");
 				const Wui::WuiRect itemRect = Wui::AutoPopupNextRow(ctx, itemH);
-				if (Wui::MenuItem(ctx, MakeSeqId("seq.lvl.item", entryIdx), itemRect,
+				const Wui::WuiId itemWuiId = MakeSeqId("seq.lvl.item", entryIdx);
+				if (Wui::MenuItem(ctx, itemWuiId, itemRect,
 					Wui::EllipsizeMiddleToWidth(ctx, rowLabel, 240.0f, theme.FontSizeSmall), isCurrent, true, theme))
 				{
 					LoadAsset(entry.LogicalPath);
@@ -1764,6 +2246,99 @@ namespace World
 				closeAfterAction = true;
 			}
 		}
+		else if (m_SelectedKind == TrackKind::BonePose && m_SelectedTrackIdx < m_Sequence.BonePoseTracks.size())
+		{
+			auto& bt = m_Sequence.BonePoseTracks[m_SelectedTrackIdx];
+			drawHeader(Wui::Tr("panel.sequencer.kind.bone_pose", "Bone Pose Track"));
+			drawTargetField(MakeSeqId("seq.pop.bp.name", m_SelectedTrackIdx), bt.TargetEntityName);
+
+			const Wui::WuiId bpBoneId = MakeSeqId("seq.pop.bp.bone", m_SelectedTrackIdx);
+			if (Wui::TextField(ctx, bpBoneId,
+				drawLabelledField(Wui::Tr("panel.sequencer.field.bone", "Bone"),
+					Wui::Tr("panel.sequencer.field.bone.tip", "Skeleton bone name overridden by this track.")),
+				bt.BoneName, theme))
+			{
+				m_Dirty = true;
+			}
+			if (ctx.Focus() == bpBoneId)
+				ctx.SetTextInputActive(true);
+
+			bool deletedKey = false;
+			const float selKeyT = (!bt.Keys.empty() && m_SelectedKeyIdx < bt.Keys.size()) ? bt.Keys[m_SelectedKeyIdx].Time : m_CurrentTime;
+			drawKeyNav(bt.Keys.size(), selKeyT,
+				[&]()
+				{
+					SeqBonePoseKey nextKey;
+					nextKey.Time = m_CurrentTime;
+					if (!bt.Keys.empty())
+					{
+						nextKey.LocalTranslation = bt.Keys.back().LocalTranslation;
+						nextKey.LocalRotation = SafeNormalizeBoneQuat(bt.Keys.back().LocalRotation);
+						nextKey.LocalScale = bt.Keys.back().LocalScale;
+					}
+					bt.Keys.push_back(nextKey);
+					m_SelectedKeyIdx = bt.Keys.size() - 1;
+					SortKeysPreservingIndex(bt.Keys, m_SelectedKeyIdx);
+					m_Dirty = true;
+					EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
+				},
+				[&]()
+				{
+					if (m_SelectedKeyIdx < bt.Keys.size())
+					{
+						bt.Keys.erase(bt.Keys.begin() + static_cast<std::ptrdiff_t>(m_SelectedKeyIdx));
+						if (m_SelectedKeyIdx >= bt.Keys.size() && !bt.Keys.empty()) m_SelectedKeyIdx = bt.Keys.size() - 1;
+						m_Dirty = true;
+						deletedKey = true;
+					}
+				});
+
+			if (!deletedKey && m_SelectedKeyIdx < bt.Keys.size())
+			{
+				auto& key = bt.Keys[m_SelectedKeyIdx];
+				float timeVal = key.Time;
+				if (Wui::DragFloat(ctx, MakeSeqId("seq.pop.bp.t", m_SelectedTrackIdx, m_SelectedKeyIdx),
+					drawLabelledField(Wui::Tr("panel.sequencer.field.time", "Time (s)")), timeVal, 0.05f, 0.0f, maxT, theme))
+				{
+					key.Time = std::clamp(timeVal, 0.0f, maxT);
+					SortKeysPreservingIndex(bt.Keys, m_SelectedKeyIdx);
+					m_Dirty = true;
+					EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
+				}
+				glm::vec3 posVal = key.LocalTranslation;
+				if (Wui::Vec3Field(ctx, MakeSeqId("seq.pop.bp.p", m_SelectedTrackIdx, m_SelectedKeyIdx),
+					drawLabelledField(Wui::Tr("panel.sequencer.field.position", "Position (m)")), posVal, 0.01f, -1000.0f, 1000.0f, theme, 0))
+				{
+					key.LocalTranslation = posVal;
+					m_Dirty = true;
+					EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
+				}
+				glm::vec3 rotVal = glm::degrees(glm::eulerAngles(SafeNormalizeBoneQuat(key.LocalRotation)));
+				if (Wui::Vec3Field(ctx, MakeSeqId("seq.pop.bp.r", m_SelectedTrackIdx, m_SelectedKeyIdx),
+					drawLabelledField(Wui::Tr("panel.sequencer.field.rotation", "Rotation (°)")), rotVal, 0.5f, -360.0f, 360.0f, theme, 0))
+				{
+					key.LocalRotation = SafeNormalizeBoneQuat(glm::quat(glm::radians(rotVal)));
+					m_Dirty = true;
+					EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
+				}
+				glm::vec3 sclVal = key.LocalScale;
+				if (Wui::Vec3Field(ctx, MakeSeqId("seq.pop.bp.s", m_SelectedTrackIdx, m_SelectedKeyIdx),
+					drawLabelledField(Wui::Tr("panel.sequencer.field.scale", "Scale")), sclVal, 0.02f, 0.001f, 100.0f, theme, 0))
+				{
+					key.LocalScale = sclVal;
+					m_Dirty = true;
+					EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
+				}
+			}
+
+			if (Wui::ActionButton(ctx, MakeSeqId("seq.pop.bp.del", m_SelectedTrackIdx), Wui::AutoPopupNextRow(ctx, rowH, 0.0f),
+				Wui::Tr("panel.sequencer.btn.delete_track", "Delete Track"), theme, true,
+				Wui::Tr("panel.sequencer.btn.delete_track.tip", "Remove this track."), true))
+			{
+				DeleteSelectedKeyOrItem(true);
+				closeAfterAction = true;
+			}
+		}
 
 		const Wui::WuiRect finalRect = Wui::EndAutoPopup(ctx, popupId, theme, false, nullptr);
 		const bool nestedOpen = nestedColorPopupId != 0 && ctx.IsPopupOpen(nestedColorPopupId);
@@ -1804,6 +2379,8 @@ namespace World
 				keyTime = m_Sequence.LightTracks[m_ContextTrackIdx].Keys[m_ContextKeyIdx].Time;
 			else if (m_ContextKind == TrackKind::Event && m_ContextTrackIdx < m_Sequence.Events.size())
 				keyTime = m_Sequence.Events[m_ContextTrackIdx].Time;
+			else if (m_ContextKind == TrackKind::BonePose && m_ContextTrackIdx < m_Sequence.BonePoseTracks.size() && m_ContextKeyIdx < m_Sequence.BonePoseTracks[m_ContextTrackIdx].Keys.size())
+				keyTime = m_Sequence.BonePoseTracks[m_ContextTrackIdx].Keys[m_ContextKeyIdx].Time;
 
 			if (Wui::ContextMenuItem(ctx, Wui::HashId("seq.ctx.jumpkey"), Wui::ContextMenuNextItem(ctx, itemH),
 				Wui::Tr("panel.sequencer.ctx.jump_key", "Jump Playhead Here"), theme, true))
@@ -1831,7 +2408,8 @@ namespace World
 		}
 
 		const bool canInsertKey = m_ContextKind == TrackKind::Transform || m_ContextKind == TrackKind::Morph
-			|| m_ContextKind == TrackKind::Camera || m_ContextKind == TrackKind::Light;
+			|| m_ContextKind == TrackKind::Camera || m_ContextKind == TrackKind::Light
+			|| m_ContextKind == TrackKind::BonePose;
 		if (Wui::ContextMenuItem(ctx, Wui::HashId("seq.ctx.addkey"), Wui::ContextMenuNextItem(ctx, itemH),
 			Wui::Tr("panel.sequencer.ctx.insert_key", "Insert Key at Playhead"), theme, canInsertKey))
 		{
@@ -1875,6 +2453,24 @@ namespace World
 				m_SelectedTrackIdx = m_ContextTrackIdx;
 				m_SelectedKeyIdx = lt.Keys.size() - 1;
 				SortKeysPreservingIndex(lt.Keys, m_SelectedKeyIdx);
+				m_Dirty = true;
+			}
+			else if (m_ContextKind == TrackKind::BonePose && m_ContextTrackIdx < m_Sequence.BonePoseTracks.size())
+			{
+				auto& bt = m_Sequence.BonePoseTracks[m_ContextTrackIdx];
+				SeqBonePoseKey nextKey;
+				nextKey.Time = m_CurrentTime;
+				if (!bt.Keys.empty())
+				{
+					nextKey.LocalTranslation = bt.Keys.back().LocalTranslation;
+					nextKey.LocalRotation = SafeNormalizeBoneQuat(bt.Keys.back().LocalRotation);
+					nextKey.LocalScale = bt.Keys.back().LocalScale;
+				}
+				bt.Keys.push_back(nextKey);
+				m_SelectedKind = TrackKind::BonePose;
+				m_SelectedTrackIdx = m_ContextTrackIdx;
+				m_SelectedKeyIdx = bt.Keys.size() - 1;
+				SortKeysPreservingIndex(bt.Keys, m_SelectedKeyIdx);
 				m_Dirty = true;
 			}
 			ctx.ClosePopup(menuId);
@@ -1922,10 +2518,11 @@ namespace World
 			}
 		}
 
+	s_ActiveInstance = this;
 		if (!isReadOnly && !ctx.IsTextInputActive() && ctx.IsHovered(rect) && ctx.WasKeyPressed(KeyCodes::K))
 		{
 			if (curSel.IsValid() && curSel.HasComponent<TransformComponent>())
-				RecordTransformKeyForEntity(curSel, &host);
+				RecordPoseKeyForEntity(curSel, -1.0f, &host);
 		}
 
 		const float pad = 4.0f;
@@ -2176,7 +2773,7 @@ namespace World
 				canKeyPose ? Wui::Tr("panel.sequencer.btn.key_selected.tip", "Record selected entity transform keyframe at current playhead (K).")
 					: Wui::Tr("panel.sequencer.btn.key_selected.disabled", "Select an entity with TransformComponent first.")))
 			{
-				RecordTransformKeyForEntity(curSel, &host);
+				RecordPoseKeyForEntity(curSel, -1.0f, &host);
 			}
 		}
 
@@ -2443,8 +3040,8 @@ namespace World
 		else
 		{
 			const size_t totalRows = m_Sequence.TransformTracks.size() + m_Sequence.MorphTracks.size()
-				+ m_Sequence.AnimationSpans.size() + m_Sequence.CameraTracks.size()
-				+ m_Sequence.LightTracks.size() + m_Sequence.Events.size();
+				+ m_Sequence.BonePoseTracks.size() + m_Sequence.AnimationSpans.size()
+				+ m_Sequence.CameraTracks.size() + m_Sequence.LightTracks.size() + m_Sequence.Events.size();
 			const float totalContentH = 4.0f + static_cast<float>(totalRows) * rowStep + 4.0f;
 
 			const float savedScrollY = m_ScrollY;
@@ -2698,6 +3295,51 @@ namespace World
 				curY += rowStep;
 			}
 
+			for (size_t trackIndex = 0; trackIndex < m_Sequence.BonePoseTracks.size(); ++trackIndex)
+			{
+				auto& bt = m_Sequence.BonePoseTracks[trackIndex];
+				bool deleted = false;
+				const std::string display = bt.TargetEntityName + " [" + bt.BoneName + "]";
+				const Wui::WuiRect lane = drawTrackRowChrome(TrackKind::BonePose, trackIndex, "BON", theme.Info,
+					bt.TargetEntityName, display, true,
+					[&]()
+					{
+						SeqBonePoseKey nextKey;
+						nextKey.Time = m_CurrentTime;
+						if (!bt.Keys.empty())
+						{
+							nextKey.LocalTranslation = bt.Keys.back().LocalTranslation;
+							nextKey.LocalRotation = SafeNormalizeBoneQuat(bt.Keys.back().LocalRotation);
+							nextKey.LocalScale = bt.Keys.back().LocalScale;
+						}
+						bt.Keys.push_back(nextKey);
+						m_SelectedKeyIdx = bt.Keys.size() - 1;
+						SortKeysPreservingIndex(bt.Keys, m_SelectedKeyIdx);
+						m_Dirty = true;
+						EvaluateScene(host, m_CurrentTime, m_CurrentTime, m_Playing);
+					}, deleted);
+				if (deleted)
+				{
+					m_Sequence.BonePoseTracks.erase(m_Sequence.BonePoseTracks.begin() + static_cast<std::ptrdiff_t>(trackIndex));
+					m_Dirty = true;
+					EnsureValidSelection();
+					--trackIndex;
+					curY += rowStep;
+					continue;
+				}
+				{
+					Wui::ClipScope laneClip(ctx, lane);
+					for (size_t keyIndex = 0; keyIndex < bt.Keys.size(); ++keyIndex)
+					{
+						const auto& key = bt.Keys[keyIndex];
+						const glm::vec3 eulerDeg = glm::degrees(glm::eulerAngles(SafeNormalizeBoneQuat(key.LocalRotation)));
+						const std::string detail = bt.BoneName + " " + FormatFloat(eulerDeg.x, 0) + "," + FormatFloat(eulerDeg.y, 0) + "," + FormatFloat(eulerDeg.z, 0);
+						drawKeyMarker(TrackKind::BonePose, trackIndex, keyIndex, key.Time, lane, theme.Info, bt.TargetEntityName, detail);
+					}
+				}
+				curY += rowStep;
+			}
+
 			for (size_t trackIndex = 0; trackIndex < m_Sequence.AnimationSpans.size(); ++trackIndex)
 			{
 				auto& cl = m_Sequence.AnimationSpans[trackIndex];
@@ -2927,6 +3569,14 @@ namespace World
 					if (m_DragKeyTrackIdx < m_Sequence.Events.size())
 					{
 						m_Sequence.Events[m_DragKeyTrackIdx].Time = newTime;
+						changed = true;
+					}
+					break;
+				case TrackKind::BonePose:
+					if (m_DragKeyTrackIdx < m_Sequence.BonePoseTracks.size() && m_DragKeyIdx < m_Sequence.BonePoseTracks[m_DragKeyTrackIdx].Keys.size())
+					{
+						m_Sequence.BonePoseTracks[m_DragKeyTrackIdx].Keys[m_DragKeyIdx].Time = newTime;
+						SortKeysAndFollowSelection(TrackKind::BonePose, m_DragKeyTrackIdx, m_DragKeyIdx);
 						changed = true;
 					}
 					break;

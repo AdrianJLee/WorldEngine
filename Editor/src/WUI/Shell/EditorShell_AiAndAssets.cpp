@@ -885,7 +885,7 @@ void EditorShell::OpenAsset(const std::string& rawPath)
 		OpenScriptEditor(logical);
 		Notify("Opened in the Script Editor: " + logical);
 	}
-	else if (ext == ".obj" || ext == ".gltf" || ext == ".glb")
+	else if (ext == ".obj" || ext == ".gltf" || ext == ".glb" || ext == ".fbx")
 	{
 		std::filesystem::path wmodelCandidate = std::filesystem::path(logical);
 		wmodelCandidate.replace_extension(".wmodel");
@@ -919,13 +919,15 @@ void EditorShell::OpenAsset(const std::string& rawPath)
 			}
 		}
 	}
-	else if (ext == ".wmodel" || ext == ".wskeleton" || ext == ".wclip")
+	else if (ext == ".wmodel" || ext == ".wskeleton" || ext == ".wclip" || ext == ".wpsd")
 	{
 		OpenModelPreview(logical);
 		if (ext == ".wskeleton")
 			Notify(Wui::TrFormat("notice.asset.opened_skeleton_preview", "Opened 3D skeleton preview: {path}", { { "path", logical } }));
 		else if (ext == ".wclip")
 			Notify(Wui::TrFormat("notice.asset.opened_clip_preview", "Opened 3D animation clip preview: {path}", { { "path", logical } }));
+		else if (ext == ".wpsd")
+			Notify(Wui::TrFormat("notice.asset.opened_psd_preview", "Opened Pose Space Deformer preview: {path}", { { "path", logical } }));
 		else
 			Notify(Wui::TrFormat("notice.asset.opened_model_preview", "Opened 3D model preview: {path}", { { "path", logical } }));
 	}

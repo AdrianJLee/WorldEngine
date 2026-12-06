@@ -9,9 +9,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <memory>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
 
 namespace World
 {
@@ -149,5 +153,29 @@ namespace World
 		std::vector<uint32_t> m_BeforeSplatmap;
 		std::vector<uint8_t> m_BeforeHoles;
 		uint8_t m_StrokeTab { 0 };
+
+		enum class PoseRigTargetMode : uint8_t
+		{
+			FabrikTarget = 0,
+			AimTarget = 1,
+			BoneNode = 2
+		};
+
+		bool m_PoseRigMode = false;
+		PoseRigTargetMode m_PoseRigTarget = PoseRigTargetMode::BoneNode;
+		int32_t m_PoseRigSelectedBone = -1;
+		uint32_t m_PoseRigEntityId = 0xFFFFFFFFu;
+		const void* m_PoseRigScenePtr = nullptr;
+		std::unordered_map<uint32_t, std::unordered_map<int32_t, glm::quat>> m_PoseBoneOffsets;
+		struct PoseBaseTRS
+		{
+			std::vector<glm::vec3> Translations;
+			std::vector<glm::quat> Rotations;
+			std::vector<glm::vec3> Scales;
+		};
+
+		std::unordered_map<uint32_t, uint64_t> m_PoseWrittenMatrixHash;
+		std::unordered_map<uint32_t, PoseBaseTRS> m_PoseBaseCache;
+		std::unordered_set<uint32_t> m_PoseOverrideEntities;
 	};
 }

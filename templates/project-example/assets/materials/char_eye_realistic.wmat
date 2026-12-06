@@ -1,13 +1,15 @@
-# WorldEngine material asset (D3). Colors are in sRGB space.
-FormatVersion: 3
+# WorldEngine material asset (v4). Colors are in sRGB space.
+FormatVersion: 4
 AssetId: 0x61A0F10126750012
 Name: "Realistic Eye Cornea & Iris"
 BaseColor: [0.25, 0.58, 0.88, 1]
 Metallic: 0.0
-Roughness: 0.08
+Roughness: 0.06
 Emissive: [0, 0, 0]
 ClearCoat: 1.0
-ClearCoatRoughness: 0.04
+ClearCoatRoughness: 0.03
+IrisRefractionDepth: 0.16
+IrisLimbusDarkening: 0.52
 ShadingModel: Eye
 BlendMode: Opaque
 DoubleSided: false

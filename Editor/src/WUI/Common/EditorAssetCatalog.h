@@ -26,6 +26,8 @@ namespace World
 			if (assetType == "Curve" || assetType == "BezierCurve") return EditorAssetKind::Curve;
 			if (assetType == "Sequence" || assetType == "LevelSequence" || assetType == "Level Sequence" || assetType == "WSequence") return EditorAssetKind::Sequence;
 			if (assetType == "MotionMatching" || assetType == "MotionMatchingDB" || assetType == "WMM") return EditorAssetKind::MotionMatching;
+			if (assetType == "PoseSpaceDeformer" || assetType == "Pose Space Deformer" || assetType == "PSD" || assetType == "WPSD")
+				return EditorAssetKind::PoseSpaceDeformer;
 			if (assetType == "AnimGraph" || assetType == "AnimationGraph" || assetType == "Animation Graph")
 				return EditorAssetKind::AnimGraph;
 			if (assetType == "Skeleton" || assetType == "WSkeleton") return EditorAssetKind::Skeleton;
@@ -35,7 +37,7 @@ namespace World
 			if (assetType == "Shader" || assetType == "MaterialShader" || assetType == "Material Shader")
 				return EditorAssetKind::Shader;
 			if (assetType == "Model" || assetType == "Mesh" || assetType == "StaticMesh" || assetType == "WModel") return EditorAssetKind::Model;
-			if (assetType == "ModelSource" || assetType == "glTF" || assetType == "GLTF")
+			if (assetType == "ModelSource" || assetType == "glTF" || assetType == "GLTF" || assetType == "FBX" || assetType == "fbx")
 				return EditorAssetKind::ModelSource;
 			if (assetType == "Texture" || assetType == "Texture2D") return EditorAssetKind::Texture;
 			if (assetType == "Script") return EditorAssetKind::Script;
@@ -64,7 +66,7 @@ namespace World
 				case EditorAssetKind::ModelSource:
 				{
 					const std::string extension = LowerExtension(path);
-					return extension == ".gltf" || extension == ".glb";
+					return extension == ".gltf" || extension == ".glb" || extension == ".obj" || extension == ".fbx";
 				}
 				case EditorAssetKind::TextureSource:
 				{
@@ -87,6 +89,7 @@ namespace World
 				case EditorAssetKind::Curve: return LowerExtension(path) == ".wcurve";
 				case EditorAssetKind::Sequence: return LowerExtension(path) == ".wseq";
 				case EditorAssetKind::MotionMatching: return LowerExtension(path) == ".wmm";
+				case EditorAssetKind::PoseSpaceDeformer: return LowerExtension(path) == ".wpsd";
 				case EditorAssetKind::AnimGraph: return LowerExtension(path) == ".wanimgraph";
 				case EditorAssetKind::Skeleton: return LowerExtension(path) == ".wskeleton";
 				case EditorAssetKind::AnimationClip: return LowerExtension(path) == ".wclip";

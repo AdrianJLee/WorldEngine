@@ -4,6 +4,12 @@
 #include "wldpch.h"
 #include "WUI/Panels/ViewportPanel.h"
 #include "WUI/Panels/SequencerPanel.h"
+#include "World/Animation/CharacterCloth.h"
+#include "World/Animation/IkSystem.h"
+#include "World/Animation/PoseSpaceDeformer.h"
+#include "World/Renderer/AnimationSystem.h"
+#include "World/Renderer/Mesh.h"
+#include "World/Renderer/Skinning.h"
 
 #include "World/WUI/WuiGizmo.h"
 #include "World/Renderer/Tilemap.h"
@@ -772,6 +778,460 @@ namespace World
 			node.Interactive = false;
 			Wui::WuiAccessibility::Get().Register(node);
 		}
+
+		glm::quat SafeNormalizeQuat(const glm::quat& q)
+		{
+			const float len = glm::length(q);
+			if (!std::isfinite(len) || len <= 1e-6f)
+				return glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+			return q / len;
+		}
+
+		glm::quat ExtractUnitRotation(const glm::mat4& m)
+		{
+			glm::vec3 c0(m[0]), c1(m[1]), c2(m[2]);
+			const float l0 = glm::length(c0);
+			const float l1 = glm::length(c1);
+			const float l2 = glm::length(c2);
+			if (l0 < 1e-5f || l1 < 1e-5f || l2 < 1e-5f)
+				return glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+			c0 /= l0;
+			c1 /= l1;
+			c2 /= l2;
+			glm::mat3 basis(c0, c1, c2);
+			if (glm::determinant(basis) < 0.0f)
+				basis[0] = -basis[0];
+			return SafeNormalizeQuat(glm::quat_cast(basis));
+		}
+
+		void DecomposeLocalMatrixTRS(const glm::mat4& localMat, glm::vec3& outT, glm::quat& outR, glm::vec3& outS)
+		{
+			outT = glm::vec3(localMat[3]);
+			glm::vec3 c0(localMat[0]), c1(localMat[1]), c2(localMat[2]);
+			outS = glm::vec3(glm::length(c0), glm::length(c1), glm::length(c2));
+			if (outS.x < 1e-5f) outS.x = 1.0f;
+			if (outS.y < 1e-5f) outS.y = 1.0f;
+			if (outS.z < 1e-5f) outS.z = 1.0f;
+			glm::mat3 rotMat(c0 / outS.x, c1 / outS.y, c2 / outS.z);
+			if (glm::determinant(rotMat) < 0.0f)
+			{
+				outS.x = -outS.x;
+				rotMat[0] = -rotMat[0];
+			}
+			outR = SafeNormalizeQuat(glm::quat_cast(rotMat));
+		}
+
+		uint64_t HashNodeMatrices(const std::vector<glm::mat4>& mats)
+		{
+			uint64_t h = 14695981039346656037ull;
+			auto mix = [&h](uint32_t v)
+			{
+				h ^= static_cast<uint64_t>(v);
+				h *= 1099511628211ull;
+			};
+			mix(static_cast<uint32_t>(mats.size()));
+			for (const glm::mat4& m : mats)
+			{
+				for (int c = 0; c < 4; ++c)
+				{
+					for (int r = 0; r < 4; ++r)
+					{
+						uint32_t bits = 0;
+						const float val = m[c][r];
+						std::memcpy(&bits, &val, sizeof(bits));
+						mix(bits);
+					}
+				}
+			}
+			return h;
+		}
+
+		struct PoseRigModelInfo
+		{
+			Ref<Mesh> MeshAsset;
+			const Asset::WModelData* Model = nullptr;
+			int32_t SkinIndex = -1;
+			std::vector<int32_t> SelectableBones;
+			std::vector<uint8_t> IsSkeletonNode;
+		};
+
+		PoseRigModelInfo ResolvePoseRigModel(const entt::registry& registry, entt::entity handle)
+		{
+			PoseRigModelInfo info;
+			if (handle == entt::null || !registry.valid(handle))
+				return info;
+			const auto* smr = registry.try_get<SkinnedMeshRendererComponent>(handle);
+			if (!smr || !smr->Mesh.HasPath())
+				return info;
+			info.MeshAsset = Mesh::LoadWModel(smr->Mesh.Path);
+			info.Model = info.MeshAsset ? info.MeshAsset->GetSkinSourceData() : nullptr;
+			if (!info.Model || info.Model->Nodes.empty())
+				return info;
+			const uint32_t meshIdx = (smr->MeshIndex >= 0 && static_cast<size_t>(smr->MeshIndex) < info.Model->Meshes.size())
+				? static_cast<uint32_t>(smr->MeshIndex) : 0u;
+			if (meshIdx < info.Model->Meshes.size())
+				info.SkinIndex = info.Model->Meshes[meshIdx].SkinIndex;
+
+			const size_t nodeCount = info.Model->Nodes.size();
+			info.IsSkeletonNode.assign(nodeCount, 0u);
+			std::vector<uint8_t> seen(nodeCount, 0u);
+			if (info.SkinIndex >= 0 && static_cast<size_t>(info.SkinIndex) < info.Model->Skins.size())
+			{
+				const auto& skin = info.Model->Skins[static_cast<size_t>(info.SkinIndex)];
+				for (uint32_t jNode : skin.JointNodes)
+				{
+					if (jNode < nodeCount && !seen[jNode])
+					{
+						seen[jNode] = 1u;
+						info.IsSkeletonNode[jNode] = 1u;
+						info.SelectableBones.push_back(static_cast<int32_t>(jNode));
+					}
+				}
+			}
+			if (info.SelectableBones.empty())
+			{
+				for (size_t i = 0; i < nodeCount; ++i)
+				{
+					if (!info.Model->Nodes[i].Name.empty())
+					{
+						info.IsSkeletonNode[i] = 1u;
+						info.SelectableBones.push_back(static_cast<int32_t>(i));
+					}
+				}
+			}
+			return info;
+		}
+
+		int32_t PickDefaultPoseRigBone(const Asset::WModelData& model, const std::vector<int32_t>& selectable)
+		{
+			if (selectable.empty())
+				return -1;
+			static constexpr const char* kPreferred[] = {
+				"Hand.R", "RightHand", "Hand_R", "UpperArm.R", "RightArm", "Head", "Spine2", "Chest"
+			};
+			for (const char* target : kPreferred)
+			{
+				for (int32_t idx : selectable)
+				{
+					if (idx >= 0 && static_cast<size_t>(idx) < model.Nodes.size() && model.Nodes[static_cast<size_t>(idx)].Name == target)
+						return idx;
+				}
+			}
+			return selectable.front();
+		}
+
+		int32_t FindNodeIndexByNameId(const Asset::WModelData& model, NameId nameId)
+		{
+			if (!nameId.IsValid())
+				return -1;
+			const std::string& name = StringPool::Get().NameOf(nameId);
+			if (name.empty())
+				return -1;
+			for (size_t i = 0; i < model.Nodes.size(); ++i)
+			{
+				if (model.Nodes[i].Name == name)
+					return static_cast<int32_t>(i);
+			}
+			return -1;
+		}
+
+		void ResolveNodeHierarchyMatrices(const Asset::WModelData& model, int32_t skinIndex,
+			const std::vector<glm::vec3>& translations, const std::vector<glm::quat>& rotations,
+			const std::vector<glm::vec3>& scales, std::vector<glm::mat4>& outNodeModel, glm::mat4& outMeshWorld)
+		{
+			const size_t nodeCount = model.Nodes.size();
+			outNodeModel.assign(nodeCount, glm::mat4(1.0f));
+			std::vector<uint8_t> state(nodeCount, 0u);
+			auto localMat = [&](size_t idx)
+			{
+				return glm::translate(glm::mat4(1.0f), translations[idx])
+					* glm::mat4_cast(SafeNormalizeQuat(rotations[idx]))
+					* glm::scale(glm::mat4(1.0f), scales[idx]);
+			};
+			std::function<glm::mat4(size_t)> resolve = [&](size_t idx) -> glm::mat4
+			{
+				if (state[idx] == 2u) return outNodeModel[idx];
+				if (state[idx] == 1u) return glm::mat4(1.0f);
+				state[idx] = 1u;
+				glm::mat4 parentWorld(1.0f);
+				const int32_t parent = model.Nodes[idx].Parent;
+				if (parent >= 0 && static_cast<size_t>(parent) < nodeCount && static_cast<size_t>(parent) != idx)
+					parentWorld = resolve(static_cast<size_t>(parent));
+				outNodeModel[idx] = parentWorld * localMat(idx);
+				state[idx] = 2u;
+				return outNodeModel[idx];
+			};
+			for (size_t i = 0; i < nodeCount; ++i)
+				resolve(i);
+
+			outMeshWorld = glm::mat4(1.0f);
+			for (size_t i = 0; i < nodeCount; ++i)
+			{
+				const int32_t mIdx = model.Nodes[i].MeshIndex;
+				if (mIdx >= 0 && static_cast<size_t>(mIdx) < model.Meshes.size()
+					&& model.Meshes[static_cast<size_t>(mIdx)].SkinIndex == skinIndex)
+				{
+					outMeshWorld = outNodeModel[i];
+					break;
+				}
+			}
+		}
+
+		void ExtractLocalTRSFromNodeMatrices(const Asset::WModelData& model,
+			const std::vector<glm::mat4>* liveMats,
+			std::vector<glm::vec3>& outT, std::vector<glm::quat>& outR, std::vector<glm::vec3>& outS)
+		{
+			const size_t nodeCount = model.Nodes.size();
+			outT.resize(nodeCount);
+			outR.resize(nodeCount);
+			outS.resize(nodeCount);
+			if (liveMats && liveMats->size() == nodeCount)
+			{
+				for (size_t i = 0; i < nodeCount; ++i)
+				{
+					const int32_t parent = model.Nodes[i].Parent;
+					const glm::mat4 parentWorld = (parent >= 0 && static_cast<size_t>(parent) < nodeCount && static_cast<size_t>(parent) != i)
+						? (*liveMats)[static_cast<size_t>(parent)] : glm::mat4(1.0f);
+					const glm::mat4 localMat = glm::inverse(parentWorld) * (*liveMats)[i];
+					DecomposeLocalMatrixTRS(localMat, outT[i], outR[i], outS[i]);
+				}
+			}
+			else
+			{
+				for (size_t i = 0; i < nodeCount; ++i)
+				{
+					outT[i] = model.Nodes[i].Translation;
+					outR[i] = SafeNormalizeQuat(model.Nodes[i].Rotation);
+					outS[i] = model.Nodes[i].Scale;
+				}
+			}
+		}
+
+		void CommitPosedBoneMatrices(Scene& scene, entt::entity handle, const Asset::WModelData& model,
+			int32_t skinIndex, const std::vector<glm::mat4>& nodeModel, const glm::mat4& meshWorld,
+			uint64_t& outWrittenHash, std::unordered_set<uint32_t>* outOverrideEntities = nullptr)
+		{
+			AnimationSystem::SetBoneModelMatrices(handle, nodeModel);
+			if (skinIndex >= 0 && static_cast<size_t>(skinIndex) < model.Skins.size())
+			{
+				AnimationSystem::SetPalette(handle,
+					BuildJointMatrices(model.Skins[static_cast<size_t>(skinIndex)], nodeModel, meshWorld));
+			}
+			AnimationSystem::SetEditorPoseOverride(handle, true);
+			if (outOverrideEntities)
+				outOverrideEntities->insert(static_cast<uint32_t>(handle));
+			outWrittenHash = HashNodeMatrices(nodeModel);
+			if (static_cast<const Scene&>(scene).GetRegistry().all_of<PoseSpaceDeformerComponent>(handle))
+				PoseSpaceDeformerSystem::Update(scene, 0.0f);
+			AnimationSystem::UpdateSocketAttachments(scene);
+		}
+
+		void ApplyImmediateIkPreview(Scene& scene, entt::entity handle, const Asset::WModelData& model,
+			int32_t skinIndex, const glm::mat4& entityWorld,
+			const std::vector<glm::vec3>& baseT, const std::vector<glm::quat>& baseR, const std::vector<glm::vec3>& baseS,
+			const std::unordered_map<int32_t, glm::quat>& offsets, uint64_t& inOutWrittenHash,
+			std::vector<glm::mat4>& outNodeModel, glm::mat4& outMeshWorld,
+			std::unordered_set<uint32_t>* outOverrideEntities = nullptr)
+		{
+			const size_t nodeCount = model.Nodes.size();
+			std::vector<glm::vec3> t = baseT;
+			std::vector<glm::quat> r = baseR;
+			std::vector<glm::vec3> s = baseS;
+			if (t.size() != nodeCount || r.size() != nodeCount || s.size() != nodeCount)
+				ExtractLocalTRSFromNodeMatrices(model, nullptr, t, r, s);
+			AnimPose pose;
+			pose.Joints.resize(nodeCount);
+			for (size_t i = 0; i < nodeCount; ++i)
+			{
+				pose.Joints[i].Translation = t[i];
+				pose.Joints[i].Rotation = r[i];
+				pose.Joints[i].Scale = s[i];
+			}
+			IkSystem::BeginFrame(scene);
+			IkSystem::ApplyToPose(scene, handle, model, entityWorld, pose, true, 0.0f);
+			IkSystem::EndFrame();
+			for (size_t i = 0; i < nodeCount; ++i)
+			{
+				t[i] = pose.Joints[i].Translation;
+				r[i] = SafeNormalizeQuat(pose.Joints[i].Rotation);
+				s[i] = pose.Joints[i].Scale;
+			}
+			for (const auto& [nodeIdx, offsetQ] : offsets)
+			{
+				if (nodeIdx >= 0 && static_cast<size_t>(nodeIdx) < nodeCount)
+					r[static_cast<size_t>(nodeIdx)] = SafeNormalizeQuat(r[static_cast<size_t>(nodeIdx)] * offsetQ);
+			}
+			ResolveNodeHierarchyMatrices(model, skinIndex, t, r, s, outNodeModel, outMeshWorld);
+			CommitPosedBoneMatrices(scene, handle, model, skinIndex, outNodeModel, outMeshWorld, inOutWrittenHash, outOverrideEntities);
+		}
+
+		void SyncPoseRigMatrices(Scene& scene, entt::entity handle, const Asset::WModelData& model, int32_t skinIndex,
+			std::vector<glm::vec3>& inOutBaseT, std::vector<glm::quat>& inOutBaseR, std::vector<glm::vec3>& inOutBaseS,
+			const std::unordered_map<int32_t, glm::quat>& offsets, uint64_t& inOutWrittenHash,
+			bool applyStandaloneIk, const glm::mat4& entityWorld,
+			std::vector<glm::mat4>& outNodeModel, glm::mat4& outMeshWorld,
+			std::unordered_set<uint32_t>* outOverrideEntities = nullptr)
+		{
+			const size_t nodeCount = model.Nodes.size();
+			const std::vector<glm::mat4>* liveMats = AnimationSystem::GetBoneModelMatrices(handle);
+			const bool haveLive = (liveMats && liveMats->size() == nodeCount);
+			const uint64_t liveHash = haveLive ? HashNodeMatrices(*liveMats) : 0ull;
+
+			const bool liveIsExternal = haveLive && (liveHash != inOutWrittenHash || inOutWrittenHash == 0ull);
+			if (inOutBaseR.size() != nodeCount || liveIsExternal)
+			{
+				ExtractLocalTRSFromNodeMatrices(model, liveIsExternal ? liveMats : nullptr, inOutBaseT, inOutBaseR, inOutBaseS);
+			}
+
+			if (applyStandaloneIk)
+			{
+				ApplyImmediateIkPreview(scene, handle, model, skinIndex, entityWorld,
+					inOutBaseT, inOutBaseR, inOutBaseS, offsets, inOutWrittenHash, outNodeModel, outMeshWorld, outOverrideEntities);
+				return;
+			}
+
+			if (!offsets.empty())
+			{
+				std::vector<glm::quat> r = inOutBaseR;
+				for (const auto& [nodeIdx, offsetQ] : offsets)
+				{
+					if (nodeIdx >= 0 && static_cast<size_t>(nodeIdx) < nodeCount)
+						r[static_cast<size_t>(nodeIdx)] = SafeNormalizeQuat(r[static_cast<size_t>(nodeIdx)] * offsetQ);
+				}
+				ResolveNodeHierarchyMatrices(model, skinIndex, inOutBaseT, r, inOutBaseS, outNodeModel, outMeshWorld);
+				if (!haveLive || liveHash != inOutWrittenHash)
+					CommitPosedBoneMatrices(scene, handle, model, skinIndex, outNodeModel, outMeshWorld, inOutWrittenHash, outOverrideEntities);
+				return;
+			}
+
+			if (haveLive)
+			{
+				outNodeModel = *liveMats;
+				outMeshWorld = glm::mat4(1.0f);
+				for (size_t i = 0; i < nodeCount; ++i)
+				{
+					const int32_t mIdx = model.Nodes[i].MeshIndex;
+					if (mIdx >= 0 && static_cast<size_t>(mIdx) < model.Meshes.size()
+						&& model.Meshes[static_cast<size_t>(mIdx)].SkinIndex == skinIndex)
+					{
+						outMeshWorld = outNodeModel[i];
+						break;
+					}
+				}
+				return;
+			}
+
+			ResolveNodeHierarchyMatrices(model, skinIndex, inOutBaseT, inOutBaseR, inOutBaseS, outNodeModel, outMeshWorld);
+		}
+
+		std::vector<SequencerPanel::PosedBoneCapture> CollectPosedBoneCaptures(
+			const Asset::WModelData& model,
+			const std::unordered_map<int32_t, glm::quat>& offsets,
+			const std::vector<glm::vec3>* baseT,
+			const std::vector<glm::quat>* baseR,
+			const std::vector<glm::vec3>* baseS,
+			const std::vector<glm::mat4>* nodeModel,
+			bool preferDecomposedNodeMatrices)
+		{
+			std::vector<SequencerPanel::PosedBoneCapture> captures;
+			if (offsets.empty())
+				return captures;
+
+			std::vector<int32_t> sortedNodes;
+			sortedNodes.reserve(offsets.size());
+			for (const auto& [nodeIdx, offsetQ] : offsets)
+			{
+				(void)offsetQ;
+				sortedNodes.push_back(nodeIdx);
+			}
+			std::sort(sortedNodes.begin(), sortedNodes.end());
+
+			const size_t nodeCount = model.Nodes.size();
+			const bool canDecompose = preferDecomposedNodeMatrices && nodeModel && nodeModel->size() == nodeCount;
+			for (const int32_t nodeIdx : sortedNodes)
+			{
+				if (nodeIdx < 0 || static_cast<size_t>(nodeIdx) >= nodeCount)
+					continue;
+				const size_t bIdx = static_cast<size_t>(nodeIdx);
+				const auto& node = model.Nodes[bIdx];
+				if (node.Name.empty())
+					continue;
+
+				SequencerPanel::PosedBoneCapture cap;
+				cap.BoneName = node.Name;
+				if (canDecompose)
+				{
+					const int32_t parentIdx = node.Parent;
+					const glm::mat4 parentWorld = (parentIdx >= 0 && static_cast<size_t>(parentIdx) < nodeCount && static_cast<size_t>(parentIdx) != bIdx)
+						? (*nodeModel)[static_cast<size_t>(parentIdx)] : glm::mat4(1.0f);
+					DecomposeLocalMatrixTRS(glm::inverse(parentWorld) * (*nodeModel)[bIdx],
+						cap.LocalTranslation, cap.LocalRotation, cap.LocalScale);
+				}
+				else
+				{
+					const auto it = offsets.find(nodeIdx);
+					const glm::quat offsetQ = (it != offsets.end()) ? it->second : glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+					cap.LocalTranslation = (baseT && bIdx < baseT->size()) ? (*baseT)[bIdx] : node.Translation;
+					const glm::quat baseRot = (baseR && bIdx < baseR->size())
+						? SafeNormalizeQuat((*baseR)[bIdx]) : SafeNormalizeQuat(node.Rotation);
+					cap.LocalRotation = SafeNormalizeQuat(baseRot * offsetQ);
+					cap.LocalScale = (baseS && bIdx < baseS->size()) ? (*baseS)[bIdx] : node.Scale;
+				}
+				captures.push_back(std::move(cap));
+			}
+			return captures;
+		}
+
+		entt::entity FindEntityByUuidInScene(const entt::registry& registry, uint64_t uuid)
+		{
+			if (uuid == 0)
+				return entt::null;
+			for (const entt::entity e : registry.view<UUIDComponent>())
+			{
+				if (static_cast<uint64_t>(registry.get<UUIDComponent>(e).ID) == uuid)
+					return e;
+			}
+			return entt::null;
+		}
+
+		glm::vec3 ResolveEffectiveIkTargetPos(const entt::registry& registry, uint64_t targetUuid,
+			const glm::vec3& fallbackPos, entt::entity* outTargetEntity = nullptr)
+		{
+			const entt::entity tEnt = FindEntityByUuidInScene(registry, targetUuid);
+			if (tEnt != entt::null && registry.all_of<TransformComponent>(tEnt))
+			{
+				if (outTargetEntity)
+					*outTargetEntity = tEnt;
+				return glm::vec3(WorldMatrixOf(registry, tEnt)[3]);
+			}
+			if (outTargetEntity)
+				*outTargetEntity = entt::null;
+			return fallbackPos;
+		}
+
+		void MoveEntityToWorldPos(entt::registry& registry, entt::entity targetEnt, const glm::vec3& worldPos)
+		{
+			if (targetEnt == entt::null || !registry.valid(targetEnt) || !registry.all_of<TransformComponent>(targetEnt))
+				return;
+			auto& xf = registry.get<TransformComponent>(targetEnt);
+			glm::mat4 parentWorld(1.0f);
+			bool hasParent = false;
+			if (const auto* hc = registry.try_get<HierarchyComponent>(targetEnt))
+			{
+				if (hc->Parent != entt::null && registry.valid(hc->Parent))
+				{
+					parentWorld = WorldMatrixOf(registry, hc->Parent);
+					hasParent = true;
+				}
+			}
+			const glm::vec3 localPos = hasParent
+				? glm::vec3(glm::inverse(parentWorld) * glm::vec4(worldPos, 1.0f))
+				: worldPos;
+			xf.SetLocation(localPos);
+			xf.RecalculateTransform();
+			if (auto* wt = registry.try_get<WorldTransformComponent>(targetEnt))
+				wt->Matrix = parentWorld * xf.GetLocalMatrix();
+		}
 	}
 
 	void ViewportPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost&)
@@ -1265,6 +1725,359 @@ namespace World
 			ctx.RegisterOverlayRect(modeRect);
 		}
 
+		// Character Pose / IK Rig Context Floating Bar
+		const Ref<Scene> rigScene = m_Host.GetActiveScene();
+		Entity rigSelected = m_Host.GetSelectedEntity();
+		const entt::entity rigHandle = (rigSelected.IsValid() && rigScene && rigSelected.GetScene() == rigScene.get())
+			? static_cast<entt::entity>(rigSelected) : entt::null;
+		if (rigScene.get() != m_PoseRigScenePtr)
+		{
+			for (const uint32_t prevId : m_PoseOverrideEntities)
+				AnimationSystem::SetEditorPoseOverride(static_cast<entt::entity>(prevId), false);
+			m_PoseOverrideEntities.clear();
+			m_PoseRigScenePtr = rigScene.get();
+			m_PoseRigEntityId = 0xFFFFFFFFu;
+			m_PoseRigSelectedBone = -1;
+			m_PoseBoneOffsets.clear();
+			m_PoseWrittenMatrixHash.clear();
+			m_PoseBaseCache.clear();
+		}
+		if (play || simulate)
+		{
+			for (const uint32_t prevId : m_PoseOverrideEntities)
+				AnimationSystem::SetEditorPoseOverride(static_cast<entt::entity>(prevId), false);
+			m_PoseOverrideEntities.clear();
+			m_PoseWrittenMatrixHash.clear();
+		}
+		const uint32_t rigHandleRaw = (rigHandle != entt::null) ? static_cast<uint32_t>(rigHandle) : 0xFFFFFFFFu;
+		if (rigHandleRaw != m_PoseRigEntityId)
+		{
+			if (m_PoseRigEntityId != 0xFFFFFFFFu)
+			{
+				if (m_PoseOverrideEntities.erase(m_PoseRigEntityId) > 0u)
+					AnimationSystem::SetEditorPoseOverride(static_cast<entt::entity>(m_PoseRigEntityId), false);
+				m_PoseWrittenMatrixHash.erase(m_PoseRigEntityId);
+			}
+			m_PoseRigEntityId = rigHandleRaw;
+			m_PoseRigSelectedBone = -1;
+			if (rigHandle != entt::null && rigScene)
+			{
+				const entt::registry& rReg = static_cast<const Scene*>(rigScene.get())->GetRegistry();
+				if (rReg.any_of<FabrikIkComponent>(rigHandle))
+					m_PoseRigTarget = PoseRigTargetMode::FabrikTarget;
+				else if (rReg.any_of<AimIkComponent>(rigHandle))
+					m_PoseRigTarget = PoseRigTargetMode::AimTarget;
+				else
+					m_PoseRigTarget = PoseRigTargetMode::BoneNode;
+			}
+		}
+
+		bool rigHasSkinned = false;
+		bool rigHasFabrik = false;
+		bool rigHasAim = false;
+		PoseRigModelInfo rigModelInfo;
+		std::vector<glm::mat4> rigNodeModel;
+		glm::mat4 rigMeshWorld(1.0f);
+		glm::mat4 rigEntityWorld(1.0f);
+		if (rigHandle != entt::null && rigScene)
+		{
+			const entt::registry& rReg = static_cast<const Scene*>(rigScene.get())->GetRegistry();
+			rigHasSkinned = rReg.any_of<SkinnedMeshRendererComponent>(rigHandle);
+			rigHasFabrik = rReg.any_of<FabrikIkComponent>(rigHandle);
+			rigHasAim = rReg.any_of<AimIkComponent>(rigHandle);
+			rigEntityWorld = WorldMatrixOf(rReg, rigHandle);
+			if (rigHasSkinned)
+			{
+				rigModelInfo = ResolvePoseRigModel(rReg, rigHandle);
+				if (rigModelInfo.Model)
+				{
+					const size_t nNodes = rigModelInfo.Model->Nodes.size();
+					if (m_PoseRigSelectedBone < 0 || static_cast<size_t>(m_PoseRigSelectedBone) >= nNodes)
+						m_PoseRigSelectedBone = PickDefaultPoseRigBone(*rigModelInfo.Model, rigModelInfo.SelectableBones);
+					auto& baseTrs = m_PoseBaseCache[rigHandleRaw];
+					auto& entOffsets = m_PoseBoneOffsets[rigHandleRaw];
+					uint64_t& writtenHash = m_PoseWrittenMatrixHash[rigHandleRaw];
+					static const std::unordered_map<int32_t, glm::quat> kEmptyOffsets;
+					const auto& activeOffsets = (play || simulate) ? kEmptyOffsets : entOffsets;
+					const bool applyIk = !play && !simulate && m_PoseRigMode && (rigHasFabrik || rigHasAim);
+					SyncPoseRigMatrices(*rigScene, rigHandle, *rigModelInfo.Model, rigModelInfo.SkinIndex,
+						baseTrs.Translations, baseTrs.Rotations, baseTrs.Scales,
+						activeOffsets, writtenHash, applyIk, rigEntityWorld, rigNodeModel, rigMeshWorld, &m_PoseOverrideEntities);
+					if (!applyIk && activeOffsets.empty() && m_PoseOverrideEntities.erase(rigHandleRaw) > 0u)
+					{
+						AnimationSystem::SetEditorPoseOverride(rigHandle, false);
+						writtenHash = 0ull;
+					}
+				}
+			}
+		}
+
+		const bool showPoseRigBar = !play && !simulate && m_Host.GetEditorToolMode() == EditorToolMode::Select
+			&& rigHandle != entt::null && (rigHasSkinned || rigHasFabrik || rigHasAim);
+		PoseRigTargetMode activePoseTarget = m_PoseRigTarget;
+		if (activePoseTarget == PoseRigTargetMode::FabrikTarget && !rigHasFabrik)
+			activePoseTarget = rigHasAim ? PoseRigTargetMode::AimTarget : PoseRigTargetMode::BoneNode;
+		else if (activePoseTarget == PoseRigTargetMode::AimTarget && !rigHasAim)
+			activePoseTarget = rigHasFabrik ? PoseRigTargetMode::FabrikTarget : PoseRigTargetMode::BoneNode;
+		else if (activePoseTarget == PoseRigTargetMode::BoneNode && !rigHasSkinned)
+			activePoseTarget = rigHasFabrik ? PoseRigTargetMode::FabrikTarget : PoseRigTargetMode::AimTarget;
+		const bool poseRigManipActive = showPoseRigBar && m_PoseRigMode && m_Host.HasRenderedScene()
+			&& ((activePoseTarget == PoseRigTargetMode::FabrikTarget && rigHasFabrik)
+				|| (activePoseTarget == PoseRigTargetMode::AimTarget && rigHasAim)
+				|| (activePoseTarget == PoseRigTargetMode::BoneNode && rigModelInfo.Model && m_PoseRigSelectedBone >= 0));
+
+		Wui::WuiRect poseRigTargetBtn {};
+		Wui::WuiRect poseRigBoneBtn {};
+		Wui::WuiRect poseRigIslandRect {};
+		if (showPoseRigBar)
+		{
+			const std::string rigToggleLbl = Wui::Tr("viewport.pose_rig.toggle", "Pose Rig");
+			const float rigToggleW = std::max(64.0f, ctx.MeasureTextWidth(rigToggleLbl, 12.0f) + 16.0f);
+
+			std::string rigTargetShort = Wui::Tr("viewport.pose_rig.target.bone", "Bone Node");
+			if (activePoseTarget == PoseRigTargetMode::FabrikTarget)
+				rigTargetShort = Wui::Tr("viewport.pose_rig.target.fabrik", "FABRIK Target");
+			else if (activePoseTarget == PoseRigTargetMode::AimTarget)
+				rigTargetShort = Wui::Tr("viewport.pose_rig.target.aim", "AimIK Target");
+			const std::string rigTargetLbl = rigTargetShort + " ▼";
+			const float rigTargetW = std::max(72.0f, ctx.MeasureTextWidth(rigTargetLbl, 12.0f) + 16.0f);
+
+			const bool showBoneControls = (activePoseTarget == PoseRigTargetMode::BoneNode)
+				&& rigModelInfo.Model && !rigModelInfo.SelectableBones.empty();
+			std::string boneDropLbl = "Bone ▼";
+			if (showBoneControls && m_PoseRigSelectedBone >= 0
+				&& static_cast<size_t>(m_PoseRigSelectedBone) < rigModelInfo.Model->Nodes.size())
+			{
+				const std::string& bName = rigModelInfo.Model->Nodes[static_cast<size_t>(m_PoseRigSelectedBone)].Name;
+				const std::string shownName = Wui::EllipsizeMiddleToWidth(ctx,
+					"#" + std::to_string(m_PoseRigSelectedBone) + " " + (bName.empty() ? std::string("Bone") : bName),
+					128.0f, 12.0f);
+				boneDropLbl = shownName + " ▼";
+			}
+			const float prevNextW = 22.0f;
+			const float boneDropW = showBoneControls ? std::clamp(ctx.MeasureTextWidth(boneDropLbl, 12.0f) + 16.0f, 76.0f, 168.0f) : 0.0f;
+
+			const auto offIt = m_PoseBoneOffsets.find(rigHandleRaw);
+			const bool hasPoseOffsets = (offIt != m_PoseBoneOffsets.end() && !offIt->second.empty());
+			const std::string resetPoseLbl = Wui::Tr("viewport.pose_rig.reset", "Reset Pose");
+			const float resetPoseW = hasPoseOffsets ? std::max(64.0f, ctx.MeasureTextWidth(resetPoseLbl, 12.0f) + 16.0f) : 0.0f;
+
+			const std::string keyPoseLbl = Wui::Tr("viewport.pose_rig.key_pose", "Key Pose");
+			const float keyPoseW = std::max(64.0f, ctx.MeasureTextWidth(keyPoseLbl, 12.0f) + 16.0f);
+
+			float rigW = 4.0f + rigToggleW + 3.0f + 8.0f + 3.0f + rigTargetW + 3.0f + 8.0f + 3.0f + keyPoseW + 4.0f;
+			const bool fitBoneBlock = showBoneControls && (rigW + 3.0f + 8.0f + 3.0f + prevNextW * 2.0f + boneDropW + 6.0f <= sceneRect.W - kChromePad * 2.0f);
+			if (fitBoneBlock)
+				rigW += 3.0f + 8.0f + 3.0f + prevNextW * 2.0f + boneDropW + 6.0f;
+			const bool fitResetBtn = hasPoseOffsets && (rigW + 3.0f + resetPoseW <= sceneRect.W - kChromePad * 2.0f);
+			if (fitResetBtn)
+				rigW += 3.0f + resetPoseW;
+			rigW = std::min(rigW, std::max(120.0f, sceneRect.W - kChromePad * 2.0f));
+
+			const bool preBannerVis = m_Host.ExternalSceneChanged() && !play && !simulate;
+			const float topBarBottom = std::max(pillRect.Y + pillRect.H,
+				std::max(leftIslandRect.Y + leftIslandRect.H, rightIslandRect.Y + rightIslandRect.H));
+			float rigY = topBarBottom + 6.0f;
+			if (preBannerVis)
+				rigY = std::max(rigY, sceneRect.Y + 10.0f + 26.0f + 6.0f);
+			const float rigX = std::max(sceneRect.X + kChromePad, sceneRect.X + (sceneRect.W - rigW) * 0.5f);
+
+			poseRigIslandRect = { rigX, rigY, rigW, kIslandH };
+			Wui::Toolbar(ctx, poseRigIslandRect, theme, 6.0f, 0.88f);
+			ctx.RegisterOverlayRect(poseRigIslandRect);
+
+			float rigCur = rigX + 4.0f;
+			const float rigBtnY = rigY + 4.0f;
+
+			const Wui::WuiRect toggleRect { rigCur, rigBtnY, rigToggleW, kBtnH };
+			Wui::Tooltip(ctx, toggleRect, Wui::Tr("viewport.pose_rig.toggle.tip",
+				"Toggle 3D Skeleton / IK Pose Rig Mode: drag bone rotation or IK target gizmos directly in the viewport (suppresses root Transform gizmo)."));
+			Wui::WuiButtonStyle rigToggleStyle;
+			rigToggleStyle.FontSize = 12.0f;
+			rigToggleStyle.PaddingX = 8.0f;
+			if (m_PoseRigMode)
+			{
+				rigToggleStyle.Bold = true;
+				rigToggleStyle.Colors[static_cast<size_t>(Wui::WuiButtonStyle::State::Normal)] = { theme.Accent, theme.Accent, theme.WindowBg };
+				rigToggleStyle.Colors[static_cast<size_t>(Wui::WuiButtonStyle::State::Hover)] = { theme.Accent, theme.TextBright, theme.WindowBg };
+				rigToggleStyle.Colors[static_cast<size_t>(Wui::WuiButtonStyle::State::Pressed)] = { theme.Accent, theme.TextBright, theme.WindowBg };
+			}
+			if (Wui::Button(ctx, Wui::HashId("viewport.pose_rig.toggle"), toggleRect, rigToggleLbl, theme, &rigToggleStyle))
+			{
+				m_PoseRigMode = !m_PoseRigMode;
+				if (!m_PoseRigMode)
+				{
+					ctx.ClosePopup(Wui::HashId("viewport.pose_rig.target_popup"));
+					ctx.ClosePopup(Wui::HashId("viewport.pose_rig.bone_popup"));
+					if (rigHandle != entt::null && !hasPoseOffsets && m_PoseOverrideEntities.erase(rigHandleRaw) > 0u)
+					{
+						AnimationSystem::SetEditorPoseOverride(rigHandle, false);
+						m_PoseWrittenMatrixHash.erase(rigHandleRaw);
+					}
+				}
+			}
+			ctx.RegisterOverlayRect(toggleRect);
+			rigCur += rigToggleW + 3.0f;
+
+			Wui::ToolbarSeparator(ctx, { rigCur, rigY, 8.0f, kIslandH }, theme);
+			rigCur += 8.0f + 3.0f;
+
+			poseRigTargetBtn = { rigCur, rigBtnY, rigTargetW, kBtnH };
+			Wui::Tooltip(ctx, poseRigTargetBtn, Wui::Tr("viewport.pose_rig.target.tip",
+				"Select Pose Rig manipulation target: FABRIK End-Effector Target, AimIK Look-At Target, or Character Skeleton Bone."));
+			if (Wui::DropdownButton(ctx, Wui::HashId("viewport.pose_rig.target_btn"), poseRigTargetBtn, rigTargetLbl, theme,
+				ctx.IsPopupOpen(Wui::HashId("viewport.pose_rig.target_popup")), 12.0f))
+			{
+				const Wui::WuiId tpId = Wui::HashId("viewport.pose_rig.target_popup");
+				if (ctx.IsPopupOpen(tpId))
+					ctx.ClosePopup(tpId);
+				else
+				{
+					ctx.ClosePopup(Wui::HashId("viewport.view.popup"));
+					ctx.ClosePopup(Wui::HashId("viewport.show.popup"));
+					ctx.ClosePopup(Wui::HashId("viewport.mode.popup"));
+					ctx.ClosePopup(Wui::HashId("viewport.gizmo.popup"));
+					ctx.ClosePopup(Wui::HashId("viewport.pose_rig.bone_popup"));
+					ctx.OpenPopup(tpId);
+				}
+			}
+			ctx.RegisterOverlayRect(poseRigTargetBtn);
+			rigCur += rigTargetW + 3.0f;
+
+			if (fitBoneBlock)
+			{
+				Wui::ToolbarSeparator(ctx, { rigCur, rigY, 8.0f, kIslandH }, theme);
+				rigCur += 8.0f + 3.0f;
+
+				Wui::WuiButtonStyle stepStyle;
+				stepStyle.FontSize = 12.0f;
+				stepStyle.PaddingX = 6.0f;
+
+				const auto& bones = rigModelInfo.SelectableBones;
+				auto findBonePos = [&]() -> size_t
+				{
+					for (size_t i = 0; i < bones.size(); ++i)
+						if (bones[i] == m_PoseRigSelectedBone) return i;
+					return 0;
+				};
+
+				const Wui::WuiRect prevRect { rigCur, rigBtnY, prevNextW, kBtnH };
+				Wui::Tooltip(ctx, prevRect, Wui::Tr("viewport.pose_rig.prev_bone.tip", "Select previous skeleton bone"));
+				if (Wui::Button(ctx, Wui::HashId("viewport.pose_rig.prev_bone"), prevRect, "<", theme, &stepStyle))
+				{
+					const size_t pos = findBonePos();
+					m_PoseRigSelectedBone = bones[(pos + bones.size() - 1) % bones.size()];
+				}
+				ctx.RegisterOverlayRect(prevRect);
+				rigCur += prevNextW + 3.0f;
+
+				poseRigBoneBtn = { rigCur, rigBtnY, boneDropW, kBtnH };
+				Wui::Tooltip(ctx, poseRigBoneBtn, Wui::Tr("viewport.pose_rig.bone_btn.tip",
+					"Pick active skeleton bone (or click a joint sphere directly in the 3D viewport)."));
+				if (Wui::DropdownButton(ctx, Wui::HashId("viewport.pose_rig.bone_btn"), poseRigBoneBtn, boneDropLbl, theme,
+					ctx.IsPopupOpen(Wui::HashId("viewport.pose_rig.bone_popup")), 12.0f))
+				{
+					const Wui::WuiId bpId = Wui::HashId("viewport.pose_rig.bone_popup");
+					if (ctx.IsPopupOpen(bpId))
+						ctx.ClosePopup(bpId);
+					else
+					{
+						ctx.ClosePopup(Wui::HashId("viewport.pose_rig.target_popup"));
+						ctx.OpenPopup(bpId);
+					}
+				}
+				ctx.RegisterOverlayRect(poseRigBoneBtn);
+				rigCur += boneDropW + 3.0f;
+
+				const Wui::WuiRect nextRect { rigCur, rigBtnY, prevNextW, kBtnH };
+				Wui::Tooltip(ctx, nextRect, Wui::Tr("viewport.pose_rig.next_bone.tip", "Select next skeleton bone"));
+				if (Wui::Button(ctx, Wui::HashId("viewport.pose_rig.next_bone"), nextRect, ">", theme, &stepStyle))
+				{
+					const size_t pos = findBonePos();
+					m_PoseRigSelectedBone = bones[(pos + 1) % bones.size()];
+				}
+				ctx.RegisterOverlayRect(nextRect);
+				rigCur += prevNextW + 3.0f;
+			}
+
+			if (fitResetBtn)
+			{
+				const Wui::WuiRect resetRect { rigCur, rigBtnY, resetPoseW, kBtnH };
+				Wui::Tooltip(ctx, resetRect, Wui::Tr("viewport.pose_rig.reset.tip",
+					"Clear viewport manual bone rotation offsets and restore base pose."));
+				Wui::WuiButtonStyle rstStyle;
+				rstStyle.FontSize = 12.0f;
+				rstStyle.PaddingX = 8.0f;
+				if (Wui::Button(ctx, Wui::HashId("viewport.pose_rig.reset"), resetRect, resetPoseLbl, theme, &rstStyle))
+				{
+					m_PoseBoneOffsets[rigHandleRaw].clear();
+					if (rigModelInfo.Model && rigScene)
+					{
+						const auto& baseTrs = m_PoseBaseCache[rigHandleRaw];
+						std::vector<glm::vec3> t = baseTrs.Translations;
+						std::vector<glm::quat> r = baseTrs.Rotations;
+						std::vector<glm::vec3> s = baseTrs.Scales;
+						if (t.size() != rigModelInfo.Model->Nodes.size())
+							ExtractLocalTRSFromNodeMatrices(*rigModelInfo.Model, nullptr, t, r, s);
+						ResolveNodeHierarchyMatrices(*rigModelInfo.Model, rigModelInfo.SkinIndex, t, r, s, rigNodeModel, rigMeshWorld);
+						CommitPosedBoneMatrices(*rigScene, rigHandle, *rigModelInfo.Model, rigModelInfo.SkinIndex,
+							rigNodeModel, rigMeshWorld, m_PoseWrittenMatrixHash[rigHandleRaw], &m_PoseOverrideEntities);
+					}
+					m_PoseOverrideEntities.erase(rigHandleRaw);
+					AnimationSystem::SetEditorPoseOverride(rigHandle, false);
+					m_PoseWrittenMatrixHash.erase(rigHandleRaw);
+				}
+				ctx.RegisterOverlayRect(resetRect);
+				rigCur += resetPoseW + 3.0f;
+			}
+
+			Wui::ToolbarSeparator(ctx, { rigCur, rigY, 8.0f, kIslandH }, theme);
+			rigCur += 8.0f + 3.0f;
+
+			const Wui::WuiRect keyPoseRect { rigCur, rigBtnY, keyPoseW, kBtnH };
+			const bool canKeyPose = !m_Host.IsReadOnlyMode();
+			Wui::Tooltip(ctx, keyPoseRect, canKeyPose
+				? Wui::Tr("viewport.pose_rig.key_pose.tip",
+					"Record current Transform, Morph/PSD weights, and FABRIK/AimIK targets into Sequencer at current time.")
+				: Wui::Tr("viewport.pose_rig.key_pose.disabled",
+					"Cannot record Sequencer pose keyframe in read-only Play/Simulate mode."));
+			Wui::WuiButtonStyle keyPoseStyle;
+			keyPoseStyle.FontSize = 12.0f;
+			keyPoseStyle.PaddingX = 8.0f;
+			keyPoseStyle.Disabled = !canKeyPose;
+			if (canKeyPose)
+			{
+				keyPoseStyle.Colors[static_cast<size_t>(Wui::WuiButtonStyle::State::Normal)] = { theme.ButtonBg, theme.Accent, theme.Accent };
+				keyPoseStyle.Colors[static_cast<size_t>(Wui::WuiButtonStyle::State::Hover)] = { theme.Accent, theme.Accent, theme.WindowBg };
+			}
+			if (Wui::Button(ctx, Wui::HashId("viewport.pose_rig.key_pose"), keyPoseRect, keyPoseLbl, theme, &keyPoseStyle) && canKeyPose)
+			{
+				std::vector<SequencerPanel::PosedBoneCapture> posedBones;
+				if (rigModelInfo.Model)
+				{
+					const auto offIt = m_PoseBoneOffsets.find(rigHandleRaw);
+					if (offIt != m_PoseBoneOffsets.end() && !offIt->second.empty())
+					{
+						const auto baseIt = m_PoseBaseCache.find(rigHandleRaw);
+						const PoseBaseTRS* basePtr = (baseIt != m_PoseBaseCache.end()) ? &baseIt->second : nullptr;
+						posedBones = CollectPosedBoneCaptures(
+							*rigModelInfo.Model, offIt->second,
+							basePtr ? &basePtr->Translations : nullptr,
+							basePtr ? &basePtr->Rotations : nullptr,
+							basePtr ? &basePtr->Scales : nullptr,
+							rigNodeModel.empty() ? nullptr : &rigNodeModel,
+							(rigHasFabrik || rigHasAim));
+					}
+				}
+				if (!SequencerPanel::RecordEntityPoseKeyframe(*rigScene, rigHandle, -1.0f, &m_Host, &posedBones))
+				{
+					m_Host.Notify(Wui::Tr("viewport.pose_rig.key_pose.failed",
+						"Failed to record pose keyframe: verify active Scene and Sequencer."));
+				}
+			}
+			ctx.RegisterOverlayRect(keyPoseRect);
+		}
+
 		// View Popup: Camera projection, viewpoints, rotation lock, and view reset
 		const Wui::WuiId viewPopup = Wui::HashId("viewport.view.popup");
 		Wui::WuiRect parentPanelView {};
@@ -1568,23 +2381,23 @@ namespace World
 							[this, dIdx] {
 								if (Ref<Scene> sc = m_Host.GetActiveScene())
 								{
-									auto view = sc->GetRegistry().view<LightingSettingsComponent>();
-									bool applied = false;
-									for (const entt::entity le : view)
+									sc->DeferStructuralChange([dIdx](Scene& s)
 									{
-										sc->GetRegistry().get<LightingSettingsComponent>(le).DebugView = dIdx;
-										applied = true;
-									}
-									if (!applied)
-									{
-										sc->DeferStructuralChange([dIdx](Scene& s)
+										auto& reg = s.GetRegistry();
+										bool applied = false;
+										for (const entt::entity le : reg.view<LightingSettingsComponent>())
+										{
+											reg.get<LightingSettingsComponent>(le).DebugView = dIdx;
+											applied = true;
+										}
+										if (!applied)
 										{
 											Entity created = Entity::CreateEntity(&s, "Lighting & Post-Process Volume");
 											created.AddComponent<TransformComponent>();
 											auto& ls = created.AddComponent<LightingSettingsComponent>();
 											ls.DebugView = dIdx;
-										});
-									}
+										}
+									});
 									m_Host.MarkDocumentDirty();
 								}
 							});
@@ -1786,6 +2599,128 @@ namespace World
 				ctx.ClosePopup(gizmoPopup);
 		}
 
+		// Pose Rig Target Popup
+		const Wui::WuiId poseTargetPopup = Wui::HashId("viewport.pose_rig.target_popup");
+		Wui::WuiRect poseTargetPanel {};
+		if (showPoseRigBar && Wui::BeginAutoPopup(ctx, poseTargetPopup,
+			{ poseRigTargetBtn.W > 0.0f ? poseRigTargetBtn.X : poseRigIslandRect.X, poseRigIslandRect.Y + poseRigIslandRect.H + 3.0f },
+			216.0f, &poseTargetPanel, theme, 4.0f, 110.0f))
+		{
+			const Wui::WuiRect panel = poseTargetPanel;
+			const float rowH = 24.0f;
+			float rowY = panel.Y + 6.0f;
+
+			Wui::Label(ctx, { panel.X + 8.0f, rowY + 3.0f },
+				Wui::Tr("viewport.pose_rig.target.title", "Pose / IK Target"), theme.TextMuted, 11.5f);
+			rowY += 20.0f;
+			Wui::PanelBackground(ctx, { panel.X + 6.0f, rowY, panel.W - 12.0f, 1.0f }, theme.Border, 0.0f);
+			rowY += 4.0f;
+
+			const auto targetItem = [&](const char* id, const std::string& label, PoseRigTargetMode mode, bool enabled, const std::string& tip)
+			{
+				const Wui::WuiRect row { panel.X + 4.0f, rowY, panel.W - 8.0f, rowH };
+				rowY += rowH;
+				Wui::Tooltip(ctx, row, tip);
+				if (Wui::MenuItem(ctx, Wui::HashId(id), row, label, activePoseTarget == mode, enabled, theme) && enabled)
+				{
+					m_PoseRigTarget = mode;
+					m_PoseRigMode = true;
+					ctx.ClosePopup(poseTargetPopup);
+				}
+				ctx.RegisterOverlayRect(row);
+			};
+
+			targetItem("viewport.pose_rig.opt.fabrik",
+				Wui::Tr("viewport.pose_rig.target.fabrik", "FABRIK Target"),
+				PoseRigTargetMode::FabrikTarget, rigHasFabrik,
+				rigHasFabrik ? Wui::Tr("viewport.pose_rig.opt.fabrik.tip", "Translate FabrikIkComponent::TargetWorldPos in 3D.")
+				             : Wui::Tr("viewport.pose_rig.opt.fabrik.disabled", "Entity has no FabrikIkComponent."));
+			targetItem("viewport.pose_rig.opt.aim",
+				Wui::Tr("viewport.pose_rig.target.aim", "AimIK Target"),
+				PoseRigTargetMode::AimTarget, rigHasAim,
+				rigHasAim ? Wui::Tr("viewport.pose_rig.opt.aim.tip", "Translate AimIkComponent::TargetWorldPos in 3D.")
+				          : Wui::Tr("viewport.pose_rig.opt.aim.disabled", "Entity has no AimIkComponent."));
+			const bool canBone = rigModelInfo.Model && !rigModelInfo.SelectableBones.empty();
+			targetItem("viewport.pose_rig.opt.bone",
+				Wui::Tr("viewport.pose_rig.target.bone", "Bone Node"),
+				PoseRigTargetMode::BoneNode, canBone,
+				canBone ? Wui::Tr("viewport.pose_rig.opt.bone.tip", "Rotate selected character skeleton bone in 3D.")
+				        : Wui::Tr("viewport.pose_rig.opt.bone.disabled", "Entity has no skinned skeleton nodes."));
+
+			Wui::EndAutoPopup(ctx, poseTargetPopup, theme, true, &poseRigTargetBtn);
+			if (ctx.IsKeyPressed(KeyCodes::Escape))
+				ctx.ClosePopup(poseTargetPopup);
+		}
+
+		// Pose Rig Skeleton Bone Picker Popup
+		const Wui::WuiId poseBonePopup = Wui::HashId("viewport.pose_rig.bone_popup");
+		Wui::WuiRect poseBonePanel {};
+		if (showPoseRigBar && rigModelInfo.Model && !rigModelInfo.SelectableBones.empty()
+			&& Wui::BeginAutoPopup(ctx, poseBonePopup,
+			{ poseRigBoneBtn.W > 0.0f ? poseRigBoneBtn.X : poseRigIslandRect.X, poseRigIslandRect.Y + poseRigIslandRect.H + 3.0f },
+			230.0f, &poseBonePanel, theme, 4.0f, 180.0f))
+		{
+			const Wui::WuiRect panel = poseBonePanel;
+			const float rowH = 22.0f;
+			float rowY = panel.Y + 6.0f;
+			const auto& bones = rigModelInfo.SelectableBones;
+			constexpr int kPageSize = 12;
+			int& bonePage = ctx.Persist<int>(Wui::HashId("viewport.pose_rig.bone_page"), 0);
+			const int maxPage = std::max(0, (static_cast<int>(bones.size()) - 1) / kPageSize);
+			bonePage = std::clamp(bonePage, 0, maxPage);
+
+			Wui::Label(ctx, { panel.X + 8.0f, rowY + 3.0f },
+				Wui::Tr("viewport.pose_rig.bone.title", "Skeleton Bones") + " (" + std::to_string(bones.size()) + ")",
+				theme.TextMuted, 11.5f);
+			rowY += 20.0f;
+			Wui::PanelBackground(ctx, { panel.X + 6.0f, rowY, panel.W - 12.0f, 1.0f }, theme.Border, 0.0f);
+			rowY += 4.0f;
+
+			if (maxPage > 0)
+			{
+				const Wui::WuiRect prevPageRow { panel.X + 4.0f, rowY, panel.W - 8.0f, rowH };
+				rowY += rowH;
+				if (Wui::MenuItem(ctx, Wui::HashId("viewport.pose_rig.bone_page_prev"), prevPageRow,
+					Wui::Tr("viewport.pose_rig.bone_page_prev", "< Prev Bones"), false, bonePage > 0, theme) && bonePage > 0)
+					--bonePage;
+				ctx.RegisterOverlayRect(prevPageRow);
+			}
+
+			const int startIdx = bonePage * kPageSize;
+			const int endIdx = std::min(static_cast<int>(bones.size()), startIdx + kPageSize);
+			for (int bi = startIdx; bi < endIdx; ++bi)
+			{
+				const int32_t nodeIdx = bones[static_cast<size_t>(bi)];
+				const std::string& bName = rigModelInfo.Model->Nodes[static_cast<size_t>(nodeIdx)].Name;
+				const std::string rowLabel = "#" + std::to_string(nodeIdx) + " " + (bName.empty() ? std::string("Bone") : bName);
+				const Wui::WuiRect row { panel.X + 4.0f, rowY, panel.W - 8.0f, rowH };
+				rowY += rowH;
+				const std::string idKey = "viewport.pose_rig.bone_opt." + std::to_string(bi - startIdx);
+				if (Wui::MenuItem(ctx, Wui::HashId(idKey.c_str()), row, rowLabel, m_PoseRigSelectedBone == nodeIdx, true, theme))
+				{
+					m_PoseRigSelectedBone = nodeIdx;
+					m_PoseRigTarget = PoseRigTargetMode::BoneNode;
+					m_PoseRigMode = true;
+					ctx.ClosePopup(poseBonePopup);
+				}
+				ctx.RegisterOverlayRect(row);
+			}
+
+			if (maxPage > 0)
+			{
+				const Wui::WuiRect nextPageRow { panel.X + 4.0f, rowY, panel.W - 8.0f, rowH };
+				rowY += rowH;
+				if (Wui::MenuItem(ctx, Wui::HashId("viewport.pose_rig.bone_page_next"), nextPageRow,
+					Wui::Tr("viewport.pose_rig.bone_page_next", "Next Bones >"), false, bonePage < maxPage, theme) && bonePage < maxPage)
+					++bonePage;
+				ctx.RegisterOverlayRect(nextPageRow);
+			}
+
+			Wui::EndAutoPopup(ctx, poseBonePopup, theme, true, &poseRigBoneBtn);
+			if (ctx.IsKeyPressed(KeyCodes::Escape))
+				ctx.ClosePopup(poseBonePopup);
+		}
+
 		// Snap Popup: Snapping, grids, and reference alignment
 		const Wui::WuiId snapPopup = Wui::HashId("viewport.snap.popup");
 		Wui::WuiRect snapPanel {};
@@ -1891,13 +2826,13 @@ namespace World
 				const float btnHalfW = (panel.W - 16.0f) * 0.5f;
 				const Wui::WuiRect allBtn { panel.X + 6.0f, rowY, btnHalfW, 20.0f };
 				const Wui::WuiRect baseBtn { panel.X + 10.0f + btnHalfW, rowY, btnHalfW, 20.0f };
-				if (Wui::Button(ctx, Wui::HashId("viewport.layers.all"), allBtn, Wui::Tr("viewport.layers.show_all", "显示全部"), theme))
+				if (Wui::Button(ctx, Wui::HashId("viewport.layers.all"), allBtn, Wui::Tr("viewport.layers.show_all", "Show All"), theme))
 				{
 					uint32_t allMask = 0;
 					for (const auto& l : dataLayers) allMask |= l.LayerMask;
 					m_Host.SetActiveDataLayers(allMask);
 				}
-				if (Wui::Button(ctx, Wui::HashId("viewport.layers.base_only"), baseBtn, Wui::Tr("viewport.layers.base_only", "仅基础层"), theme))
+				if (Wui::Button(ctx, Wui::HashId("viewport.layers.base_only"), baseBtn, Wui::Tr("viewport.layers.base_only", "Base Only"), theme))
 				{
 					m_Host.SetActiveDataLayers(1u);
 				}
@@ -2059,6 +2994,138 @@ namespace World
 			const bool isLocked = m_Host.GetSelectionFilter().IsLayerLocked(entLayer);
 			const bool allowManipulation = !m_Host.IsReadOnlyMode() && !isLocked;
 
+			if (poseRigManipActive && selected.GetScene() != nullptr)
+			{
+				m_GizmoActive = false;
+				Scene& activeSc = *selected.GetScene();
+				const entt::registry& readReg = std::as_const(activeSc).GetRegistry();
+				const entt::entity entH = static_cast<entt::entity>(selected);
+
+				if (activePoseTarget == PoseRigTargetMode::FabrikTarget)
+				{
+					if (const auto* fbRead = readReg.try_get<FabrikIkComponent>(entH))
+					{
+						entt::entity linkedTarget = entt::null;
+						const glm::vec3 curTarget = ResolveEffectiveIkTargetPos(readReg, fbRead->TargetEntityUuid, fbRead->TargetWorldPos, &linkedTarget);
+						TransformComponent targetXf;
+						targetXf.SetLocation(curTarget);
+						targetXf.RecalculateTransform();
+						nowUsing = Wui::ManipulateGizmo(m_Host.GetGizmoCamera(), Wui::GizmoOperation::Translate,
+							targetXf, sceneRect, ctx, allowManipulation);
+						if (allowManipulation && !play && !simulate && !activeSc.IsActive()
+							&& glm::length(targetXf.Location - curTarget) > 1e-6f)
+						{
+							// Edit-mode only: scene is inactive before writing IK target & optional linked entity.
+							entt::registry& mutReg = activeSc.GetRegistry();
+							if (auto* fb = mutReg.try_get<FabrikIkComponent>(entH))
+								fb->TargetWorldPos = targetXf.Location;
+							MoveEntityToWorldPos(mutReg, linkedTarget, targetXf.Location);
+							if (rigModelInfo.Model)
+							{
+								const auto& baseTrs = m_PoseBaseCache[rigHandleRaw];
+								ApplyImmediateIkPreview(activeSc, entH, *rigModelInfo.Model, rigModelInfo.SkinIndex, rigEntityWorld,
+									baseTrs.Translations, baseTrs.Rotations, baseTrs.Scales,
+									m_PoseBoneOffsets[rigHandleRaw], m_PoseWrittenMatrixHash[rigHandleRaw],
+									rigNodeModel, rigMeshWorld, &m_PoseOverrideEntities);
+							}
+							m_Host.MarkDocumentDirty();
+						}
+						gizmoEngaged = nowUsing;
+					}
+				}
+				else if (activePoseTarget == PoseRigTargetMode::AimTarget)
+				{
+					if (const auto* aimRead = readReg.try_get<AimIkComponent>(entH))
+					{
+						entt::entity linkedTarget = entt::null;
+						const glm::vec3 curTarget = ResolveEffectiveIkTargetPos(readReg, aimRead->TargetEntityUuid, aimRead->TargetWorldPos, &linkedTarget);
+						TransformComponent targetXf;
+						targetXf.SetLocation(curTarget);
+						targetXf.RecalculateTransform();
+						nowUsing = Wui::ManipulateGizmo(m_Host.GetGizmoCamera(), Wui::GizmoOperation::Translate,
+							targetXf, sceneRect, ctx, allowManipulation);
+						if (allowManipulation && !play && !simulate && !activeSc.IsActive()
+							&& glm::length(targetXf.Location - curTarget) > 1e-6f)
+						{
+							// Edit-mode only: scene is inactive before writing IK target & optional linked entity.
+							entt::registry& mutReg = activeSc.GetRegistry();
+							if (auto* aim = mutReg.try_get<AimIkComponent>(entH))
+								aim->TargetWorldPos = targetXf.Location;
+							MoveEntityToWorldPos(mutReg, linkedTarget, targetXf.Location);
+							if (rigModelInfo.Model)
+							{
+								const auto& baseTrs = m_PoseBaseCache[rigHandleRaw];
+								ApplyImmediateIkPreview(activeSc, entH, *rigModelInfo.Model, rigModelInfo.SkinIndex, rigEntityWorld,
+									baseTrs.Translations, baseTrs.Rotations, baseTrs.Scales,
+									m_PoseBoneOffsets[rigHandleRaw], m_PoseWrittenMatrixHash[rigHandleRaw],
+									rigNodeModel, rigMeshWorld, &m_PoseOverrideEntities);
+							}
+							m_Host.MarkDocumentDirty();
+						}
+						gizmoEngaged = nowUsing;
+					}
+				}
+				else if (activePoseTarget == PoseRigTargetMode::BoneNode && rigModelInfo.Model
+					&& m_PoseRigSelectedBone >= 0 && static_cast<size_t>(m_PoseRigSelectedBone) < rigNodeModel.size())
+				{
+					const size_t bIdx = static_cast<size_t>(m_PoseRigSelectedBone);
+					const glm::mat4 boneWorldMat = rigEntityWorld * rigNodeModel[bIdx];
+					const glm::vec3 boneWorldPos(boneWorldMat[3]);
+					const glm::quat boneWorldRot = ExtractUnitRotation(boneWorldMat);
+
+					TransformComponent boneXf;
+					boneXf.SetLocation(boneWorldPos);
+					boneXf.SetRotationQuat(boneWorldRot);
+					boneXf.RecalculateTransform();
+					nowUsing = Wui::ManipulateGizmo(m_Host.GetGizmoCamera(), Wui::GizmoOperation::Rotate,
+						boneXf, sceneRect, ctx, allowManipulation);
+					if (allowManipulation && nowUsing && ctx.Input().MouseDown[0])
+					{
+						const glm::quat nextRot = SafeNormalizeQuat(boneXf.Rotation);
+						if (std::abs(glm::dot(boneWorldRot, nextRot)) < 0.9999995f)
+						{
+							const int32_t parentIdx = rigModelInfo.Model->Nodes[bIdx].Parent;
+							const glm::mat4 parentWorldMat = (parentIdx >= 0 && static_cast<size_t>(parentIdx) < rigNodeModel.size())
+								? (rigEntityWorld * rigNodeModel[static_cast<size_t>(parentIdx)]) : rigEntityWorld;
+							const glm::quat parentWorldRot = ExtractUnitRotation(parentWorldMat);
+							const glm::quat newLocalRot = SafeNormalizeQuat(glm::inverse(parentWorldRot) * nextRot);
+							const auto& baseTrs = m_PoseBaseCache[rigHandleRaw];
+							const glm::quat baseLocalRot = (bIdx < baseTrs.Rotations.size())
+								? SafeNormalizeQuat(baseTrs.Rotations[bIdx])
+								: SafeNormalizeQuat(rigModelInfo.Model->Nodes[bIdx].Rotation);
+							const glm::quat newOffset = SafeNormalizeQuat(glm::inverse(baseLocalRot) * newLocalRot);
+							if (std::isfinite(newOffset.w) && std::isfinite(newOffset.x) && std::isfinite(newOffset.y) && std::isfinite(newOffset.z))
+							{
+								m_PoseBoneOffsets[rigHandleRaw][m_PoseRigSelectedBone] = newOffset;
+								if (rigHasFabrik || rigHasAim)
+								{
+									ApplyImmediateIkPreview(activeSc, entH, *rigModelInfo.Model, rigModelInfo.SkinIndex, rigEntityWorld,
+										baseTrs.Translations, baseTrs.Rotations, baseTrs.Scales,
+										m_PoseBoneOffsets[rigHandleRaw], m_PoseWrittenMatrixHash[rigHandleRaw],
+										rigNodeModel, rigMeshWorld, &m_PoseOverrideEntities);
+								}
+								else
+								{
+									std::vector<glm::quat> r = baseTrs.Rotations;
+									for (const auto& [oIdx, oQ] : m_PoseBoneOffsets[rigHandleRaw])
+									{
+										if (oIdx >= 0 && static_cast<size_t>(oIdx) < r.size())
+											r[static_cast<size_t>(oIdx)] = SafeNormalizeQuat(r[static_cast<size_t>(oIdx)] * oQ);
+									}
+									ResolveNodeHierarchyMatrices(*rigModelInfo.Model, rigModelInfo.SkinIndex,
+										baseTrs.Translations, r, baseTrs.Scales, rigNodeModel, rigMeshWorld);
+									CommitPosedBoneMatrices(activeSc, entH, *rigModelInfo.Model, rigModelInfo.SkinIndex,
+										rigNodeModel, rigMeshWorld, m_PoseWrittenMatrixHash[rigHandleRaw], &m_PoseOverrideEntities);
+								}
+								m_Host.MarkDocumentDirty();
+							}
+						}
+					}
+					gizmoEngaged = nowUsing;
+				}
+			}
+			else
+			{
 			if (m_Host.IsEditingCollider())
 			{
 				if (selected.HasComponent<BoxCollider2DComponent>())
@@ -2191,6 +3258,7 @@ namespace World
 					}
 				}
 			}
+			}
 		}
 		const Wui::WuiRect previewRect = CameraPreviewRect(sceneRect);
 		const std::string previewLabel = m_Host.CameraPreviewLabel();
@@ -2223,7 +3291,7 @@ namespace World
 			{
 				std::shared_ptr<TerrainData> terrain = nullptr;
 				glm::mat4 terrainWorld { 1.0f };
-				for (auto [h, tc, xf] : activeScene->GetRegistry().view<TerrainComponent, TransformComponent>().each())
+				for (auto [h, tc, xf] : std::as_const(*activeScene).GetRegistry().view<TerrainComponent, TransformComponent>().each())
 				{
 					terrain = TerrainRenderer::GetOrCreateTerrainData(tc.TerrainAsset, tc.CellSize, tc.HeightScale);
 					terrainWorld = xf.GetLocalMatrix();
@@ -2260,6 +3328,50 @@ namespace World
 		}
 		else if (!play && ctx.IsClicked(sceneRect) && !m_GizmoActive && !gizmoEngaged && !overPreview && !overBanner && m_Host.GetEditorToolMode() == EditorToolMode::Select)
 		{
+			bool poseJointPicked = false;
+			if (showPoseRigBar && m_PoseRigMode && activePoseTarget == PoseRigTargetMode::BoneNode
+				&& rigModelInfo.Model && !rigNodeModel.empty() && !rigModelInfo.SelectableBones.empty())
+			{
+				const glm::vec2 mousePosJ = ctx.Input().MousePos;
+				const Wui::GizmoCamera jointCam = m_Host.GetGizmoCamera();
+				ViewportOcclusionHelper jointOcc;
+				jointOcc.EnsureInit(rigScene, m_Host.HasRenderedScene(), jointCam, sceneRect, rigHandle);
+				int32_t bestBone = -1;
+				float bestScreenDist = 18.0f;
+				float bestCamDist = 1e9f;
+				for (int32_t bNode : rigModelInfo.SelectableBones)
+				{
+					if (bNode < 0 || static_cast<size_t>(bNode) >= rigNodeModel.size())
+						continue;
+					const glm::vec3 jWorld = glm::vec3(rigEntityWorld * rigNodeModel[static_cast<size_t>(bNode)][3]);
+					if (jointOcc.IsOccluded(jWorld, false, 0.0f, rigHandle))
+						continue;
+					const glm::vec4 clip = jointCam.ViewProjection * glm::vec4(jWorld, 1.0f);
+					if (clip.w <= 0.05f)
+						continue;
+					const glm::vec2 ndc { clip.x / clip.w, clip.y / clip.w };
+					const glm::vec2 sp {
+						sceneRect.X + (ndc.x + 1.0f) * 0.5f * sceneRect.W,
+						sceneRect.Y + (1.0f - ndc.y) * 0.5f * sceneRect.H
+					};
+					const float sDist = glm::length(mousePosJ - sp);
+					const float cDist = glm::distance(jointCam.Position, jWorld);
+					if (sDist <= 18.0f && (sDist + 4.0f < bestScreenDist || (std::abs(sDist - bestScreenDist) <= 4.0f && cDist < bestCamDist)))
+					{
+						bestScreenDist = sDist;
+						bestCamDist = cDist;
+						bestBone = bNode;
+					}
+				}
+				if (bestBone >= 0)
+				{
+					m_PoseRigSelectedBone = bestBone;
+					m_PoseRigTarget = PoseRigTargetMode::BoneNode;
+					poseJointPicked = true;
+				}
+			}
+			if (!poseJointPicked)
+			{
 			const glm::vec2 local = ctx.Input().MousePos - glm::vec2 { sceneRect.X, sceneRect.Y };
 			Entity picked = m_Host.PickEntityAt(local);
 
@@ -2427,6 +3539,7 @@ namespace World
 					picked.IsValid() ? static_cast<uint32_t>(static_cast<entt::entity>(picked)) : 0u,
 					picked.IsValid() ? 1 : 0);
 			m_Host.SetSelectedEntity(picked);
+			}
 		}
 
 // ----------------------------------------------------------------------------
@@ -3680,6 +4793,72 @@ namespace World
 								drew = true;
 							}
 						}
+						if (isSelected)
+						{
+							if (const auto* cloth = registry.try_get<CharacterClothComponent>(handle))
+							{
+								if (cloth->Enabled != 0 && cloth->ShowCollisionCapsules != 0 && overlayScene)
+								{
+									std::vector<ClothBodyCapsule> capsules;
+									CharacterClothSystem::GatherCollisionCapsules(*overlayScene, handle, capsules);
+									const Wui::WuiColor clothCol = (cloth->CollideWithSkeleton != 0)
+										? Wui::WuiColor { 0.18f, 0.88f, 0.96f, 0.92f }
+										: Wui::WuiColor { 0.65f, 0.72f, 0.78f, 0.55f };
+									constexpr int kCapSteps = 16;
+									constexpr int kCapHalfSteps = 8;
+									constexpr float kPi = 3.141592653589793f;
+									constexpr float kTwoPi = 6.28318530718f;
+									for (const ClothBodyCapsule& cap : capsules)
+									{
+										const glm::vec3 diff = cap.PointB - cap.PointA;
+										const float len = glm::length(diff);
+										const glm::vec3 axis = (len > 1e-5f) ? (diff / len) : glm::vec3(0.0f, 1.0f, 0.0f);
+										const glm::vec3 refUp = (std::abs(axis.y) < 0.9f) ? glm::vec3(0.0f, 1.0f, 0.0f) : glm::vec3(1.0f, 0.0f, 0.0f);
+										const glm::vec3 u = glm::normalize(glm::cross(axis, refUp));
+										const glm::vec3 v = glm::normalize(glm::cross(axis, u));
+										const float r = std::max(0.005f, cap.Radius);
+
+										for (int s = 0; s < kCapSteps; ++s)
+										{
+											const float a0 = (static_cast<float>(s) / static_cast<float>(kCapSteps)) * kTwoPi;
+											const float a1 = (static_cast<float>(s + 1) / static_cast<float>(kCapSteps)) * kTwoPi;
+											const glm::vec3 off0 = (u * std::cos(a0) + v * std::sin(a0)) * r;
+											const glm::vec3 off1 = (u * std::cos(a1) + v * std::sin(a1)) * r;
+											PushOccludedWorldSegment(cap.PointA + off0, cap.PointA + off1, clothCol, thickness, handle);
+											PushOccludedWorldSegment(cap.PointB + off0, cap.PointB + off1, clothCol, thickness, handle);
+										}
+
+										for (int s = 0; s < kCapHalfSteps; ++s)
+										{
+											const float a0 = (static_cast<float>(s) / static_cast<float>(kCapHalfSteps)) * kPi;
+											const float a1 = (static_cast<float>(s + 1) / static_cast<float>(kCapHalfSteps)) * kPi;
+											PushOccludedWorldSegment(
+												cap.PointA + (u * std::cos(a0) - axis * std::sin(a0)) * r,
+												cap.PointA + (u * std::cos(a1) - axis * std::sin(a1)) * r,
+												clothCol, thickness * 0.85f, handle);
+											PushOccludedWorldSegment(
+												cap.PointA + (v * std::cos(a0) - axis * std::sin(a0)) * r,
+												cap.PointA + (v * std::cos(a1) - axis * std::sin(a1)) * r,
+												clothCol, thickness * 0.85f, handle);
+											PushOccludedWorldSegment(
+												cap.PointB + (u * std::cos(a0) + axis * std::sin(a0)) * r,
+												cap.PointB + (u * std::cos(a1) + axis * std::sin(a1)) * r,
+												clothCol, thickness * 0.85f, handle);
+											PushOccludedWorldSegment(
+												cap.PointB + (v * std::cos(a0) + axis * std::sin(a0)) * r,
+												cap.PointB + (v * std::cos(a1) + axis * std::sin(a1)) * r,
+												clothCol, thickness * 0.85f, handle);
+										}
+
+										PushOccludedWorldSegment(cap.PointA + u * r, cap.PointB + u * r, clothCol, thickness, handle);
+										PushOccludedWorldSegment(cap.PointA - u * r, cap.PointB - u * r, clothCol, thickness, handle);
+										PushOccludedWorldSegment(cap.PointA + v * r, cap.PointB + v * r, clothCol, thickness, handle);
+										PushOccludedWorldSegment(cap.PointA - v * r, cap.PointB - v * r, clothCol, thickness, handle);
+									}
+									drew = true;
+								}
+							}
+						}
 						if (const auto* rag = registry.try_get<RagdollComponent>(handle))
 						{
 							const Wui::WuiColor ragColor { 1.0f, 0.65f, 0.20f, isSelected ? 0.95f : 0.60f };
@@ -4373,6 +5552,87 @@ namespace World
 						}
 						if (drew)
 							++colliderCount;
+					}
+
+					if (poseRigManipActive && selectedHandle != entt::null && selectedHandle == rigHandle)
+					{
+						const float scaleAvg = std::max(0.05f,
+							(glm::length(glm::vec3(rigEntityWorld[0])) + glm::length(glm::vec3(rigEntityWorld[1])) + glm::length(glm::vec3(rigEntityWorld[2]))) / 3.0f);
+						if (rigModelInfo.Model && !rigNodeModel.empty())
+						{
+							const Wui::WuiColor boneCol { 0.35f, 0.85f, 1.0f, 0.85f };
+							const Wui::WuiColor activeBoneCol { 1.0f, 0.86f, 0.22f, 0.98f };
+							const Wui::WuiColor jointCol { 0.78f, 0.94f, 1.0f, 0.80f };
+							const size_t nCount = std::min(rigModelInfo.Model->Nodes.size(), rigNodeModel.size());
+							for (size_t bi = 0; bi < nCount; ++bi)
+							{
+								if (bi >= rigModelInfo.IsSkeletonNode.size() || rigModelInfo.IsSkeletonNode[bi] == 0u)
+									continue;
+								const glm::vec3 jPos = glm::vec3(rigEntityWorld * rigNodeModel[bi][3]);
+								const int32_t parentIdx = rigModelInfo.Model->Nodes[bi].Parent;
+								const bool isActiveBone = (activePoseTarget == PoseRigTargetMode::BoneNode && static_cast<int32_t>(bi) == m_PoseRigSelectedBone);
+								if (parentIdx >= 0 && static_cast<size_t>(parentIdx) < nCount
+									&& static_cast<size_t>(parentIdx) < rigModelInfo.IsSkeletonNode.size()
+									&& rigModelInfo.IsSkeletonNode[static_cast<size_t>(parentIdx)] != 0u)
+								{
+									const glm::vec3 pPos = glm::vec3(rigEntityWorld * rigNodeModel[static_cast<size_t>(parentIdx)][3]);
+									if (glm::distance(pPos, jPos) > 1e-4f)
+										PushOccludedWorldSegment(pPos, jPos, isActiveBone ? activeBoneCol : boneCol, isActiveBone ? 2.6f : 1.7f, selectedHandle);
+								}
+								glm::mat4 jBasis(1.0f);
+								jBasis[3] = glm::vec4(jPos, 1.0f);
+								if (isActiveBone)
+								{
+									const float hiR = 0.055f * scaleAvg;
+									for (int axis = 0; axis < 3; ++axis)
+										PushOccludedWorldCircle(jBasis, glm::vec3(0.0f), hiR, axis, activeBoneCol, 2.1f, selectedHandle, 16);
+								}
+								else if (!isOccluded(jPos, false, 0.0f, selectedHandle))
+								{
+									PushOccludedWorldCircle(jBasis, glm::vec3(0.0f), 0.022f * scaleAvg, 1, jointCol, 1.2f, selectedHandle, 10);
+								}
+							}
+						}
+						if (activePoseTarget == PoseRigTargetMode::FabrikTarget)
+						{
+							if (const auto* fb = registry.try_get<FabrikIkComponent>(selectedHandle))
+							{
+								const glm::vec3 tgt = ResolveEffectiveIkTargetPos(registry, fb->TargetEntityUuid, fb->TargetWorldPos);
+								glm::vec3 anchorPos = glm::vec3(rigEntityWorld * glm::vec4(0.0f, 1.35f, 0.0f, 1.0f));
+								if (rigModelInfo.Model && !rigNodeModel.empty())
+								{
+									const int32_t tipIdx = FindNodeIndexByNameId(*rigModelInfo.Model, fb->TipBone);
+									if (tipIdx >= 0 && static_cast<size_t>(tipIdx) < rigNodeModel.size())
+										anchorPos = glm::vec3(rigEntityWorld * rigNodeModel[static_cast<size_t>(tipIdx)][3]);
+								}
+								const Wui::WuiColor hiCol { 0.30f, 1.0f, 0.50f, 0.98f };
+								PushOccludedWorldSegment(anchorPos, tgt, hiCol, 2.2f, selectedHandle);
+								glm::mat4 tBasis(1.0f);
+								tBasis[3] = glm::vec4(tgt, 1.0f);
+								for (int axis = 0; axis < 3; ++axis)
+									PushOccludedWorldCircle(tBasis, glm::vec3(0.0f), 0.11f * scaleAvg, axis, hiCol, 2.0f, selectedHandle, 16);
+							}
+						}
+						else if (activePoseTarget == PoseRigTargetMode::AimTarget)
+						{
+							if (const auto* aim = registry.try_get<AimIkComponent>(selectedHandle))
+							{
+								const glm::vec3 tgt = ResolveEffectiveIkTargetPos(registry, aim->TargetEntityUuid, aim->TargetWorldPos);
+								glm::vec3 eyePos = glm::vec3(rigEntityWorld * glm::vec4(0.0f, 1.55f, 0.0f, 1.0f));
+								if (rigModelInfo.Model && !rigNodeModel.empty())
+								{
+									const int32_t aimIdx = FindNodeIndexByNameId(*rigModelInfo.Model, aim->AimBone);
+									if (aimIdx >= 0 && static_cast<size_t>(aimIdx) < rigNodeModel.size())
+										eyePos = glm::vec3(rigEntityWorld * rigNodeModel[static_cast<size_t>(aimIdx)][3]);
+								}
+								const Wui::WuiColor hiCol { 0.25f, 0.96f, 1.0f, 0.98f };
+								PushOccludedWorldSegment(eyePos, tgt, hiCol, 2.2f, selectedHandle);
+								glm::mat4 tBasis(1.0f);
+								tBasis[3] = glm::vec4(tgt, 1.0f);
+								for (int axis = 0; axis < 3; ++axis)
+									PushOccludedWorldCircle(tBasis, glm::vec3(0.0f), 0.11f * scaleAvg, axis, hiCol, 2.0f, selectedHandle, 16);
+							}
+						}
 					}
 
 // ----------------------------------------------------------------------------
@@ -6734,21 +7994,34 @@ namespace World
 			const size_t octreeNodes = hudScene->GetOctree().GetTotalNodeCount();
 			const size_t octreeElements = hudScene->GetOctree().GetTotalElementCount();
 
-			char line1[96];
-			std::snprintf(line1, sizeof(line1), ": %zu | %zu", octreeNodes, octreeElements);
+			std::string line1;
+			{
+				char buf[128];
+				const std::string octreePrefix = Wui::Tr("viewport.hud.octree", "Octree");
+				std::snprintf(buf, sizeof(buf), "%s: %zu | %zu", octreePrefix.c_str(), octreeNodes, octreeElements);
+				line1 = buf;
+			}
 
-			char line2[128];
+			std::string line2;
 			if (IsMeshletClustersVisible())
 			{
 				const MeshletCullStats ms = SceneRenderer::GetLastMeshletStats();
-				std::snprintf(line2, sizeof(line2), "Meshlets (%s): %u vis / %u culled / %u total",
-					SceneRenderer::IsGpuMeshletCullingActive() ? "GPU" : "CPU",
-					ms.VisibleClusters, ms.FrustumCulledClusters + ms.ConeCulledClusters, ms.TotalClusters);
+				const uint32_t culledClusters = ms.FrustumCulledClusters + ms.ConeCulledClusters + ms.HiZCulledClusters;
+				line2 = Wui::TrFormat("viewport.hud.meshlets",
+					"Meshlets ({mode}): {vis} vis / {culled} culled / {total} total",
+					{
+						{ "mode", SceneRenderer::IsGpuMeshletCullingActive() ? "GPU" : "CPU" },
+						{ "vis", std::to_string(ms.VisibleClusters) },
+						{ "culled", std::to_string(culledClusters) },
+						{ "total", std::to_string(ms.TotalClusters) }
+					});
 			}
 			else
 			{
-				std::snprintf(line2, sizeof(line2), "LOD : LOD0: %u | LOD1: %u | LOD2: %u |",
+				char buf[128];
+				std::snprintf(buf, sizeof(buf), "LOD: LOD0: %u | LOD1: %u | LOD2: %u | Culled: %u",
 					lodStats.LOD0Count, lodStats.LOD1Count, lodStats.LOD2Count, lodStats.CulledCount);
+				line2 = buf;
 			}
 
 			const float t1W = ctx.MeasureTextWidth(line1, 11.5f);
@@ -6859,6 +8132,36 @@ namespace World
 			Entity selected = m_Host.GetSelectedEntity();
 			if (selected.IsValid() && selected.HasComponent<TransformComponent>())
 			{
+				if (m_PoseRigMode && !m_Host.IsReadOnlyMode() && selected.GetScene() != nullptr
+					&& (selected.HasComponent<SkinnedMeshRendererComponent>()
+						|| selected.HasComponent<FabrikIkComponent>()
+						|| selected.HasComponent<AimIkComponent>()))
+				{
+					const entt::entity entH = static_cast<entt::entity>(selected);
+					const uint32_t entRaw = static_cast<uint32_t>(entH);
+					std::vector<SequencerPanel::PosedBoneCapture> posedBones;
+					const entt::registry& readReg = static_cast<const Scene*>(selected.GetScene())->GetRegistry();
+					if (readReg.any_of<SkinnedMeshRendererComponent>(entH))
+					{
+						const PoseRigModelInfo info = ResolvePoseRigModel(readReg, entH);
+						const auto offIt = m_PoseBoneOffsets.find(entRaw);
+						if (info.Model && offIt != m_PoseBoneOffsets.end() && !offIt->second.empty())
+						{
+							const auto baseIt = m_PoseBaseCache.find(entRaw);
+							const PoseBaseTRS* basePtr = (baseIt != m_PoseBaseCache.end()) ? &baseIt->second : nullptr;
+							const std::vector<glm::mat4>* liveMats = AnimationSystem::GetBoneModelMatrices(entH);
+							const bool hasIk = readReg.any_of<FabrikIkComponent, AimIkComponent>(entH);
+							posedBones = CollectPosedBoneCaptures(
+								*info.Model, offIt->second,
+								basePtr ? &basePtr->Translations : nullptr,
+								basePtr ? &basePtr->Rotations : nullptr,
+								basePtr ? &basePtr->Scales : nullptr,
+								liveMats, hasIk);
+						}
+					}
+					return SequencerPanel::RecordEntityPoseKeyframe(*selected.GetScene(),
+						entH, -1.0f, &m_Host, &posedBones);
+				}
 				if (auto* seq = m_Host.GetSequencerPanel())
 				{
 					if (seq->HasLoadedSequence())

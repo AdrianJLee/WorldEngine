@@ -16,6 +16,7 @@
 #include <cmath>
 #include <filesystem>
 #include <functional>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -35,6 +36,24 @@ namespace World
 		{
 			static std::unordered_map<entt::entity, std::vector<float>> weights;
 			return weights;
+		}
+
+		std::unordered_map<entt::entity, std::vector<float>>& BaseMorphWeightTable()
+		{
+			static std::unordered_map<entt::entity, std::vector<float>> weights;
+			return weights;
+		}
+
+		std::mutex& EditorPoseOverrideMutex()
+		{
+			static std::mutex mtx;
+			return mtx;
+		}
+
+		std::unordered_set<entt::entity>& EditorPoseOverrides()
+		{
+			static std::unordered_set<entt::entity> overrides;
+			return overrides;
 		}
 
 		std::unordered_map<entt::entity, std::vector<glm::mat4>>& BoneModelTable()
@@ -116,12 +135,91 @@ namespace World
 		}
 
 		constexpr size_t kParallelAnimationThreshold = 8;
+
+		void EvaluateEntityMorphs(
+			const entt::registry& registry,
+			entt::entity entity,
+			const Ref<Mesh>& mesh,
+			const Asset::WModelAnimation* clip,
+			float animTime,
+			float deltaSeconds,
+			std::unordered_map<entt::entity, std::vector<float>>& baseMorphTable,
+			std::unordered_map<entt::entity, std::vector<float>>& morphTable)
+		{
+			if (!mesh || !mesh->HasMorphTargets())
+				return;
+			const uint32_t targetCount = std::min(mesh->GetMorphTargetCount(), Asset::WModelIO::kMaxMorphTargets);
+			std::vector<float> targetWeights(targetCount, 0.0f);
+			if (clip && !clip->MorphChannels.empty())
+			{
+				targetWeights = SampleMorphWeights(*clip, animTime, targetCount, &mesh->GetDefaultMorphWeights());
+			}
+			else
+			{
+				const auto& defs = mesh->GetDefaultMorphWeights();
+				for (uint32_t i = 0; i < targetCount && i < defs.size(); ++i)
+					targetWeights[i] = defs[i];
+			}
+
+			float blendSpeed = 0.0f;
+			if (const MorphTargetComponent* mcProbe = registry.try_get<MorphTargetComponent>(entity))
+			{
+				MorphTargetComponent& mc = const_cast<MorphTargetComponent&>(*mcProbe);
+				if (mc.Enabled == 0)
+				{
+					std::fill(targetWeights.begin(), targetWeights.end(), 0.0f);
+					mc.ActiveChannelCount = 0;
+					baseMorphTable[entity] = targetWeights;
+					morphTable[entity] = std::move(targetWeights);
+					return;
+				}
+				if (mc.OverrideAnimation != 0)
+					std::fill(targetWeights.begin(), targetWeights.end(), 0.0f);
+				for (uint32_t slot = 0; slot < 8u; ++slot)
+				{
+					const float w = mc.GetChannelWeight(slot);
+					const uint8_t targetIdx = mc.GetChannelTargetIndex(slot);
+					if (targetIdx < targetCount && (mc.OverrideAnimation != 0 || std::fabs(w) > 1e-5f))
+					{
+						targetWeights[targetIdx] = (mc.OverrideAnimation != 0) ? w : (targetWeights[targetIdx] + w);
+					}
+				}
+				const float scale = std::isfinite(mc.GlobalWeightScale) ? std::clamp(mc.GlobalWeightScale, 0.0f, 4.0f) : 1.0f;
+				uint8_t activeCount = 0;
+				for (float& w : targetWeights)
+				{
+					w = std::clamp(w * scale, -2.0f, 2.0f);
+					if (std::fabs(w) > 1e-4f) ++activeCount;
+				}
+				mc.ActiveChannelCount = activeCount;
+				blendSpeed = std::isfinite(mc.BlendSpeed) ? std::max(0.0f, mc.BlendSpeed) : 0.0f;
+			}
+
+			auto& baseCurrent = baseMorphTable[entity];
+			if (baseCurrent.size() != targetCount || blendSpeed <= 1e-4f || deltaSeconds <= 0.0f)
+			{
+				baseCurrent = std::move(targetWeights);
+			}
+			else
+			{
+				const float alpha = 1.0f - std::exp(-blendSpeed * deltaSeconds);
+				for (uint32_t i = 0; i < targetCount; ++i)
+					baseCurrent[i] += (targetWeights[i] - baseCurrent[i]) * alpha;
+			}
+			morphTable[entity] = baseCurrent;
+		}
 	}
 
 	void AnimationSystem::Update(Scene& scene, float deltaSeconds)
 	{
 		auto& palettes = Palettes();
-		palettes.clear();
+		for (auto it = palettes.begin(); it != palettes.end();)
+		{
+			if (HasEditorPoseOverride(it->first))
+				++it;
+			else
+				it = palettes.erase(it);
+		}
 		if (!std::isfinite(deltaSeconds) || deltaSeconds < 0.0f)
 			deltaSeconds = 0.0f;
 
@@ -141,6 +239,8 @@ namespace World
 			jobs.reserve(storage->size());
 		for (const entt::entity entity : view)
 		{
+			if (HasEditorPoseOverride(entity))
+				continue;
 			const SkinnedMeshRendererComponent* probe = registry.try_get<SkinnedMeshRendererComponent>(entity);
 			if (!probe)
 				continue;
@@ -244,74 +344,18 @@ namespace World
 		}
 
 		auto& morphTable = MorphWeightTable();
+		auto& baseMorphTable = BaseMorphWeightTable();
 		std::unordered_set<entt::entity> visitedMorphEntities;
-		const auto evaluateEntityMorphs = [&](entt::entity entity, const Ref<Mesh>& mesh,
-			const Asset::WModelAnimation* clip, float animTime)
-		{
-			if (!mesh || !mesh->HasMorphTargets())
-				return;
-			visitedMorphEntities.insert(entity);
-			const uint32_t targetCount = std::min(mesh->GetMorphTargetCount(), Asset::WModelIO::kMaxMorphTargets);
-			std::vector<float> targetWeights(targetCount, 0.0f);
-			if (clip && !clip->MorphChannels.empty())
-			{
-				targetWeights = SampleMorphWeights(*clip, animTime, targetCount, &mesh->GetDefaultMorphWeights());
-			}
-			else
-			{
-				const auto& defs = mesh->GetDefaultMorphWeights();
-				for (uint32_t i = 0; i < targetCount && i < defs.size(); ++i)
-					targetWeights[i] = defs[i];
-			}
-
-			float blendSpeed = 0.0f;
-			if (const MorphTargetComponent* mcProbe = registry.try_get<MorphTargetComponent>(entity))
-			{
-				MorphTargetComponent& mc = const_cast<MorphTargetComponent&>(*mcProbe);
-				if (mc.Enabled == 0)
-				{
-					std::fill(targetWeights.begin(), targetWeights.end(), 0.0f);
-					mc.ActiveChannelCount = 0;
-					morphTable[entity] = std::move(targetWeights);
-					return;
-				}
-				if (mc.OverrideAnimation != 0)
-					std::fill(targetWeights.begin(), targetWeights.end(), 0.0f);
-				for (uint32_t slot = 0; slot < 8u; ++slot)
-				{
-					const float w = mc.GetChannelWeight(slot);
-					const uint8_t targetIdx = mc.GetChannelTargetIndex(slot);
-					if (targetIdx < targetCount && (mc.OverrideAnimation != 0 || std::fabs(w) > 1e-5f))
-					{
-						targetWeights[targetIdx] = (mc.OverrideAnimation != 0) ? w : (targetWeights[targetIdx] + w);
-					}
-				}
-				const float scale = std::isfinite(mc.GlobalWeightScale) ? std::clamp(mc.GlobalWeightScale, 0.0f, 4.0f) : 1.0f;
-				uint8_t activeCount = 0;
-				for (float& w : targetWeights)
-				{
-					w = std::clamp(w * scale, -2.0f, 2.0f);
-					if (std::fabs(w) > 1e-4f) ++activeCount;
-				}
-				mc.ActiveChannelCount = activeCount;
-				blendSpeed = std::isfinite(mc.BlendSpeed) ? std::max(0.0f, mc.BlendSpeed) : 0.0f;
-			}
-
-			auto& current = morphTable[entity];
-			if (current.size() != targetCount || blendSpeed <= 1e-4f || deltaSeconds <= 0.0f)
-			{
-				current = std::move(targetWeights);
-			}
-			else
-			{
-				const float alpha = 1.0f - std::exp(-blendSpeed * deltaSeconds);
-				for (uint32_t i = 0; i < targetCount; ++i)
-					current[i] += (targetWeights[i] - current[i]) * alpha;
-			}
-		};
 
 		for (const PaletteJob& job : jobs)
-			evaluateEntityMorphs(job.Entity, job.MeshAsset, job.Animation, job.Time);
+		{
+			if (job.MeshAsset && job.MeshAsset->HasMorphTargets())
+			{
+				visitedMorphEntities.insert(job.Entity);
+				EvaluateEntityMorphs(registry, job.Entity, job.MeshAsset, job.Animation, job.Time,
+					deltaSeconds, baseMorphTable, morphTable);
+			}
+		}
 
 		for (const entt::entity entity : registry.view<MorphTargetComponent>())
 		{
@@ -341,7 +385,101 @@ namespace World
 					}
 				}
 			}
-			evaluateEntityMorphs(entity, mesh, clip, animTime);
+			visitedMorphEntities.insert(entity);
+			EvaluateEntityMorphs(registry, entity, mesh, clip, animTime, deltaSeconds, baseMorphTable, morphTable);
+		}
+	}
+
+	void AnimationSystem::UpdateMorphTargets(Scene& scene, float deltaSeconds)
+	{
+		if (!std::isfinite(deltaSeconds) || deltaSeconds < 0.0f)
+			deltaSeconds = 0.0f;
+
+		const entt::registry& registry = static_cast<const Scene&>(scene).GetRegistry();
+		auto& morphTable = MorphWeightTable();
+		auto& baseMorphTable = BaseMorphWeightTable();
+		std::unordered_set<entt::entity> visitedMorphEntities;
+
+		for (const entt::entity entity : registry.view<MorphTargetComponent>())
+		{
+			Ref<Mesh> mesh;
+			const bool hasSkinned = registry.all_of<SkinnedMeshRendererComponent>(entity);
+			if (const auto* smr = registry.try_get<SkinnedMeshRendererComponent>(entity); smr && smr->Mesh.HasPath())
+				mesh = Mesh::LoadWModel(smr->Mesh.Path);
+			else if (const auto* mr = registry.try_get<MeshRendererComponent>(entity); mr && mr->Mesh.HasPath())
+				mesh = Mesh::LoadWModel(mr->Mesh.Path);
+			if (!mesh || !mesh->HasMorphTargets())
+			{
+				auto& mc = const_cast<MorphTargetComponent&>(registry.get<MorphTargetComponent>(entity));
+				mc.ActiveChannelCount = 0;
+				baseMorphTable.erase(entity);
+				continue;
+			}
+
+			const Asset::WModelAnimation* clip = nullptr;
+			float animTime = 0.0f;
+			if (const Asset::WModelData* modelPtr = mesh->GetSkinSourceData(); modelPtr && !modelPtr->Animations.empty())
+			{
+				if (const auto* player = registry.try_get<AnimationPlayerComponent>(entity))
+				{
+					const std::string clipName = player->Clip.HasPath() ? StringPool::Get().PathOf(player->Clip.Path) : std::string();
+					clip = SelectClip(*modelPtr, clipName, mesh->GetDesc().DebugName);
+					if (clip)
+					{
+						if (!hasSkinned)
+						{
+							auto& mutPlayer = const_cast<AnimationPlayerComponent&>(*player);
+							mutPlayer.CurrentTime = AdvanceTime(mutPlayer.CurrentTime, deltaSeconds,
+								mutPlayer.PlaybackSpeed, mutPlayer.Playing != 0, mutPlayer.Loop != 0, clip->Duration);
+						}
+						animTime = player->CurrentTime;
+					}
+				}
+			}
+			visitedMorphEntities.insert(entity);
+			EvaluateEntityMorphs(registry, entity, mesh, clip, animTime, deltaSeconds, baseMorphTable, morphTable);
+		}
+
+		for (const entt::entity entity : registry.view<AnimationPlayerComponent>())
+		{
+			if (visitedMorphEntities.count(entity))
+				continue;
+			Ref<Mesh> mesh;
+			const bool hasSkinned = registry.all_of<SkinnedMeshRendererComponent>(entity);
+			if (const auto* smr = registry.try_get<SkinnedMeshRendererComponent>(entity); smr && smr->Mesh.HasPath())
+				mesh = Mesh::LoadWModel(smr->Mesh.Path);
+			else if (const auto* mr = registry.try_get<MeshRendererComponent>(entity); mr && mr->Mesh.HasPath())
+				mesh = Mesh::LoadWModel(mr->Mesh.Path);
+			if (!mesh || !mesh->HasMorphTargets())
+				continue;
+			const Asset::WModelData* modelPtr = mesh->GetSkinSourceData();
+			if (!modelPtr || modelPtr->Animations.empty())
+				continue;
+			const auto& player = registry.get<AnimationPlayerComponent>(entity);
+			const std::string clipName = player.Clip.HasPath() ? StringPool::Get().PathOf(player.Clip.Path) : std::string();
+			const Asset::WModelAnimation* clip = SelectClip(*modelPtr, clipName, mesh->GetDesc().DebugName);
+			if (!clip || clip->MorphChannels.empty())
+				continue;
+			if (!hasSkinned)
+			{
+				auto& mutPlayer = const_cast<AnimationPlayerComponent&>(player);
+				mutPlayer.CurrentTime = AdvanceTime(mutPlayer.CurrentTime, deltaSeconds,
+					mutPlayer.PlaybackSpeed, mutPlayer.Playing != 0, mutPlayer.Loop != 0, clip->Duration);
+			}
+			visitedMorphEntities.insert(entity);
+			EvaluateEntityMorphs(registry, entity, mesh, clip, player.CurrentTime, deltaSeconds, baseMorphTable, morphTable);
+		}
+
+		for (auto it = baseMorphTable.begin(); it != baseMorphTable.end();)
+		{
+			if (visitedMorphEntities.count(it->first))
+			{
+				++it;
+				continue;
+			}
+			if (!registry.valid(it->first) || !registry.all_of<PoseSpaceDeformerComponent>(it->first))
+				morphTable.erase(it->first);
+			it = baseMorphTable.erase(it);
 		}
 	}
 
@@ -487,6 +625,15 @@ namespace World
 		return (found == table.end() || found->second.empty()) ? nullptr : &found->second;
 	}
 
+	float AnimationSystem::GetBaseMorphWeight(entt::entity entity, uint32_t targetIndex)
+	{
+		const auto& table = BaseMorphWeightTable();
+		const auto found = table.find(entity);
+		if (found == table.end() || targetIndex >= found->second.size())
+			return 0.0f;
+		return found->second[targetIndex];
+	}
+
 	void AnimationSystem::SetMorphWeights(entt::entity entity, std::vector<float> weights)
 	{
 		if (weights.empty())
@@ -503,6 +650,32 @@ namespace World
 		if (weights.size() <= targetIndex)
 			weights.resize(targetIndex + 1u, 0.0f);
 		weights[targetIndex] = std::clamp(weight, -2.0f, 2.0f);
+	}
+
+	void AnimationSystem::SetEditorPoseOverride(entt::entity entity, bool active)
+	{
+		if (entity == entt::null)
+			return;
+		std::lock_guard<std::mutex> lock(EditorPoseOverrideMutex());
+		auto& overrides = EditorPoseOverrides();
+		if (active)
+			overrides.insert(entity);
+		else
+			overrides.erase(entity);
+	}
+
+	bool AnimationSystem::HasEditorPoseOverride(entt::entity entity)
+	{
+		if (entity == entt::null)
+			return false;
+		std::lock_guard<std::mutex> lock(EditorPoseOverrideMutex());
+		return EditorPoseOverrides().count(entity) > 0u;
+	}
+
+	void AnimationSystem::ClearEditorPoseOverrides()
+	{
+		std::lock_guard<std::mutex> lock(EditorPoseOverrideMutex());
+		EditorPoseOverrides().clear();
 	}
 
 	void AnimationSystem::SetBoneModelMatrices(entt::entity entity, std::vector<glm::mat4> nodeModelMatrices)
@@ -674,7 +847,9 @@ namespace World
 		WarnedKeys().clear();
 		Palettes().clear();
 		MorphWeightTable().clear();
+		BaseMorphWeightTable().clear();
 		BoneModelTable().clear();
 		SkeletonCache().clear();
+		ClearEditorPoseOverrides();
 	}
 }

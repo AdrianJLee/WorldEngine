@@ -9,7 +9,8 @@ namespace Renderer3DDetail
 {
 
 void FillMaterialObjectUniforms(ObjectUniforms& uniforms, const MaterialDesc* desc,
-	const glm::vec4* fallbackColor, const MeshGpu& meshGpu, bool useDqs, uint8_t lodFadeByte)
+	const glm::vec4* fallbackColor, const MeshGpu& meshGpu, bool useDqs, uint8_t lodFadeByte,
+	bool hasActiveMorph, float maxActiveMorphWeight)
 {
 	int32_t meshFlags = 0;
 	if (meshGpu.VertexExtBuffer && meshGpu.VertexCount > 0u)
@@ -44,6 +45,22 @@ void FillMaterialObjectUniforms(ObjectUniforms& uniforms, const MaterialDesc* de
 			desc->OcclusionTexture.empty() ? 0.0f : 1.0f,
 			desc->EmissiveTexture.empty() ? 0.0f : 1.0f,
 			desc->HeightTexture.empty() ? 0.0f : 1.0f };
+		if (!desc->WrinkleNormalTexture.empty())
+		{
+			meshFlags |= 64;
+			if (WrinkleNormalBc5Flag(desc) > 0.5f)
+				meshFlags |= 128;
+		}
+		const float baseWrinkle = std::max(0.0f, desc->WrinkleStrength);
+		const float morphWeight = std::clamp(maxActiveMorphWeight, 0.0f, 1.0f);
+		const float effectiveWrinkle = (hasActiveMorph && baseWrinkle > 0.0f)
+			? (baseWrinkle * morphWeight)
+			: 0.0f;
+		uniforms.MaterialEx1 = {
+			desc->SssScatterRadius,
+			desc->IrisRefractionDepth,
+			desc->IrisLimbusDarkening,
+			effectiveWrinkle };
 	}
 	else
 	{
@@ -54,6 +71,7 @@ void FillMaterialObjectUniforms(ObjectUniforms& uniforms, const MaterialDesc* de
 		uniforms.MaterialEx0 = { 0.0f, 0.08f, 0.0f, 0.5f };
 		uniforms.SubsurfaceColor = { 1.0f, 0.86f, 0.72f, 1.0f };
 		uniforms.TexFlagsEx = { 0.0f, 0.0f, 0.0f, 0.0f };
+		uniforms.MaterialEx1 = { 0.35f, 0.12f, 0.45f, 0.0f };
 	}
 	uniforms.EntityId.z = meshFlags;
 	uniforms.EntityId.w = static_cast<int32_t>(meshGpu.VertexCount);
@@ -318,6 +336,7 @@ void Renderer3D::Shutdown(){
 		state.DefaultGIProbeVolumesBuffer = nullptr;
 		state.DefaultGIProbeGridBuffer = nullptr;
 		state.DefaultClusterGridBuffer = nullptr;
+		state.DefaultFlatNormalTexture = nullptr;
 		for (Rhi::Handle<Rhi::DescriptorSet>& set : state.DefaultMaterialSets)
 			set = nullptr;
 		state.MeshCache.clear();

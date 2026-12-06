@@ -448,5 +448,15 @@
   "material.prop.emissive_tex.doc": "sRGB 自发光颜色贴图，与自发光系数相乘。默认：无。",
   "material.prop.alpha_cutoff": "透明裁切阈值",
   "material.prop.alpha_cutoff.doc": "混合模式为「镂空裁切」时的 Alpha 丢弃阈值 [0..1]（适用于发片、树叶、格栅）。默认：0.5。",
-  "panel.material.texture.warn.source_ref": "直接引用了原始图片（.png/.jpg）—— 请先导入为 .wtex 资产并改用 .wtex 引用："
+  "panel.material.texture.warn.source_ref": "直接引用了原始图片（.png/.jpg）—— 请先导入为 .wtex 资产并改用 .wtex 引用：",
+  "material.prop.iris_refraction_depth": "角膜折射视差深度",
+  "material.prop.iris_refraction_depth.doc": "眼球角膜光学折射视差深度 [0.0..0.5]，驱动虹膜凹陷深度感。默认：0.12。",
+  "material.prop.iris_limbus_darkening": "角膜缘暗环强度",
+  "material.prop.iris_limbus_darkening.doc": "虹膜外沿角膜缘暗环 (Limbus Ring) 阴影衰减强度 [0.0..1.0]。默认：0.45。",
+  "material.prop.sss_scatter_radius": "SSSSS 散射半径",
+  "material.prop.sss_scatter_radius.doc": "屏幕空间可分离次表面散射 (SSSSS) 散射宽度半径倍率 [0.02..1.0]。默认：0.35。",
+  "material.prop.wrinkle_normal_tex": "动态皱纹法线贴图",
+  "material.prop.wrinkle_normal_tex.doc": "随表情或形态权重混合的动态皱纹法线贴图（线性空间 .wtex 或图片）。默认：无。",
+  "material.prop.wrinkle_strength": "表情皱纹强度",
+  "material.prop.wrinkle_strength.doc": "动态皱纹法线叠加混合强度倍率 [0.0..2.0]。默认：0.0。"
 }

@@ -120,7 +120,7 @@ static uint32_t s_LODGenEntityId = 0;
 		editTheme.ButtonBg = theme.ActiveBg;
 		editTheme.Border = theme.Accent;
 		if (Wui::Button(ctx, Wui::HashId("inspect.terrain.edit_mode"), editBtnRect,
-			Wui::Tr("panel.properties.terrain.edit_btn", "打开地形雕刻与绘制面板"), editTheme))
+			Wui::Tr("panel.properties.terrain.edit_btn", "Open Terrain Sculpt & Paint Panel"), editTheme))
 		{
 			host.SetEditorToolMode(EditorToolMode::Landscape);
 			host.ActivatePanel("terrain_editor");
@@ -129,7 +129,7 @@ static uint32_t s_LODGenEntityId = 0;
 
 		const Wui::WuiRect focusBtnRect { startX, curY, contentW, 24.0f };
 		if (Wui::Button(ctx, Wui::HashId("inspect.terrain.focus"), focusBtnRect,
-			Wui::Tr("panel.properties.terrain.focus_btn", "在视口中聚焦此地形"), theme))
+			Wui::Tr("panel.properties.terrain.focus_btn", "Focus Terrain in Viewport"), theme))
 		{
 			host.SetSelectedEntity(entity);
 			host.FocusIndependentWindow("view");
@@ -137,13 +137,13 @@ static uint32_t s_LODGenEntityId = 0;
 		curY += 28.0f;
 
 		Wui::Label(ctx, { startX, curY + 2.0f },
-			Wui::Tr("panel.properties.terrain.section_specs", "地形规格与分块配置"),
+			Wui::Tr("panel.properties.terrain.section_specs", "Terrain Specs & Chunk Layout"),
 			theme.Accent, theme.FontSizeSmall);
 		curY += 20.0f;
 
 		// Chunk resolution
 		Wui::Label(ctx, { startX, curY + 2.0f },
-			Wui::Tr("panel.properties.terrain.chunk_res", "分块分辨率:"),
+			Wui::Tr("panel.properties.terrain.chunk_res", "Chunk Resolution:"),
 			theme.Text, theme.FontSizeSmall);
 		int64_t chunkRes = static_cast<int64_t>(comp->ChunkResolution);
 		if (Wui::DragInt(ctx, Wui::HashId("inspect.terrain.chunk_res"),
@@ -157,7 +157,7 @@ static uint32_t s_LODGenEntityId = 0;
 
 		// Cell size
 		Wui::Label(ctx, { startX, curY + 2.0f },
-			Wui::Tr("panel.properties.terrain.cell_size", "网格间距 (m):"),
+			Wui::Tr("panel.properties.terrain.cell_size", "Cell Size (m):"),
 			theme.Text, theme.FontSizeSmall);
 		if (Wui::DragFloat(ctx, Wui::HashId("inspect.terrain.cell_size"),
 			{ startX + 110.0f, curY, contentW - 110.0f, 22.0f }, comp->CellSize, 0.1f, 0.1f, 50.0f, theme))
@@ -169,7 +169,7 @@ static uint32_t s_LODGenEntityId = 0;
 
 		// Height scale
 		Wui::Label(ctx, { startX, curY + 2.0f },
-			Wui::Tr("panel.properties.terrain.height_scale", "垂直高度缩放:"),
+			Wui::Tr("panel.properties.terrain.height_scale", "Height Scale:"),
 			theme.Text, theme.FontSizeSmall);
 		if (Wui::DragFloat(ctx, Wui::HashId("inspect.terrain.height_scale"),
 			{ startX + 110.0f, curY, contentW - 110.0f, 22.0f }, comp->HeightScale, 0.5f, 0.1f, 500.0f, theme))
@@ -181,7 +181,7 @@ static uint32_t s_LODGenEntityId = 0;
 
 		// CDLOD distance ratio
 		Wui::Label(ctx, { startX, curY + 2.0f },
-			Wui::Tr("panel.properties.terrain.lod_ratio", "CDLOD 视距系数:"),
+			Wui::Tr("panel.properties.terrain.lod_ratio", "CDLOD Distance Ratio:"),
 			theme.Text, theme.FontSizeSmall);
 		if (Wui::DragFloat(ctx, Wui::HashId("inspect.terrain.lod_ratio"),
 			{ startX + 110.0f, curY, contentW - 110.0f, 22.0f }, comp->LodDistanceRatio, 0.1f, 0.5f, 10.0f, theme))
@@ -195,7 +195,7 @@ static uint32_t s_LODGenEntityId = 0;
 		bool castShadow = (comp->CastShadow != 0);
 		if (Wui::Checkbox(ctx, Wui::HashId("inspect.terrain.cast_shadow"),
 			{ startX, curY, halfToggleW, 22.0f },
-			Wui::Tr("panel.properties.terrain.cast_shadow", "投射阴影"), castShadow, theme))
+			Wui::Tr("panel.properties.terrain.cast_shadow", "Cast Shadow"), castShadow, theme))
 		{
 			comp->CastShadow = castShadow ? 1 : 0;
 			if (changedFields) changedFields->push_back("CastShadow");
@@ -205,7 +205,7 @@ static uint32_t s_LODGenEntityId = 0;
 		bool recvShadow = (comp->ReceiveShadow != 0);
 		if (Wui::Checkbox(ctx, Wui::HashId("inspect.terrain.recv_shadow"),
 			{ startX + halfToggleW + theme.PadSmall, curY, halfToggleW, 22.0f },
-			Wui::Tr("panel.properties.terrain.recv_shadow", "接收阴影"), recvShadow, theme))
+			Wui::Tr("panel.properties.terrain.recv_shadow", "Receive Shadow"), recvShadow, theme))
 		{
 			comp->ReceiveShadow = recvShadow ? 1 : 0;
 			if (changedFields) changedFields->push_back("ReceiveShadow");
@@ -216,7 +216,7 @@ static uint32_t s_LODGenEntityId = 0;
 		bool enableCollision = (comp->EnableCollision != 0);
 		if (Wui::Checkbox(ctx, Wui::HashId("inspect.terrain.enable_collision"),
 			{ startX, curY, halfToggleW, 22.0f },
-			Wui::Tr("panel.properties.terrain.enable_collision", "启用地形碰撞"), enableCollision, theme))
+			Wui::Tr("panel.properties.terrain.enable_collision", "Enable Collision"), enableCollision, theme))
 		{
 			comp->EnableCollision = enableCollision ? 1 : 0;
 			if (changedFields) changedFields->push_back("EnableCollision");
@@ -226,7 +226,7 @@ static uint32_t s_LODGenEntityId = 0;
 		bool holeCutout = (comp->HoleCutoutEnabled != 0);
 		if (Wui::Checkbox(ctx, Wui::HashId("inspect.terrain.hole_cutout"),
 			{ startX + halfToggleW + theme.PadSmall, curY, halfToggleW, 22.0f },
-			Wui::Tr("panel.properties.terrain.hole_cutout", "启用洞穴开孔"), holeCutout, theme))
+			Wui::Tr("panel.properties.terrain.hole_cutout", "Enable Hole Cutout"), holeCutout, theme))
 		{
 			comp->HoleCutoutEnabled = holeCutout ? 1 : 0;
 			if (changedFields) changedFields->push_back("HoleCutoutEnabled");
@@ -235,10 +235,10 @@ static uint32_t s_LODGenEntityId = 0;
 		curY += 26.0f;
 
 		// Associated asset
-		std::string assetPath = Wui::Tr("panel.properties.terrain.unbound", "(未绑定)");
+		std::string assetPath = Wui::Tr("panel.properties.terrain.unbound", "(Unbound)");
 		if (comp->TerrainAsset.HasPath())
 			assetPath = StringPool::Get().PathOf(comp->TerrainAsset.Path);
-		const std::string assetLine = Wui::Tr("panel.properties.terrain.asset_prefix", "关联地形资产: ") + assetPath;
+		const std::string assetLine = Wui::Tr("panel.properties.terrain.asset_prefix", "Terrain Asset: ") + assetPath;
 		Wui::Label(ctx, { startX, curY }, Wui::EllipsizeMiddleToWidth(ctx, assetLine, contentW, theme.FontSizeSmall), theme.TextMuted, theme.FontSizeSmall);
 		curY += 22.0f;
 
@@ -278,7 +278,7 @@ static uint32_t s_LODGenEntityId = 0;
 		curY += 26.0f;
 
 		// Acceleration
-		Wui::Label(ctx, { startX, curY + 2.0f }, "Acceleration (m/s²):", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.properties.nav.acceleration", "Acceleration (m/s^2):"), theme.Text, theme.FontSizeSmall);
 		if (Wui::DragFloat(ctx, Wui::HashId("inspect.nav_agent.accel"),
 			{ startX + paramLabelW, curY, paramFieldW, 22.0f }, agent->Acceleration, 0.2f, 0.5f, 100.0f, theme))
 		{
@@ -962,7 +962,7 @@ static uint32_t s_LODGenEntityId = 0;
 			const Wui::WuiRect autoBadge { startX, curY, contentW, 24.0f };
 			Wui::PanelBackground(ctx, autoBadge, Wui::WuiColor{ 0.08f, 0.25f, 0.12f, 0.90f }, 3.0f);
 			Wui::HighlightOutline(ctx, autoBadge, theme.Success, 3.0f, 1.0f);
-			std::string badgeStr = "[自动继承就绪: 发现 " + std::to_string(discoveredLODCount) + " matching LOD assets, auto-bound by the renderer]";
+			std::string badgeStr = Wui::TrFormat("panel.properties.lod.auto_ready", "[Auto-inherit ready: found {count} matching LOD assets, auto-bound by the renderer]", { { "count", std::to_string(discoveredLODCount) } });
 			Wui::Label(ctx, { autoBadge.X + 8.0f, autoBadge.Y + 5.0f }, badgeStr, theme.Success, theme.FontSizeSmall);
 			Wui::Tooltip(ctx, autoBadge, "Modern AAA asset-driven LOD: entities do not configure slots manually; the renderer matches LOD assets by name automatically.");
 			curY += 28.0f;
@@ -1208,7 +1208,7 @@ static uint32_t s_LODGenEntityId = 0;
 		Wui::Tooltip(ctx, { startX + 130.0f, curY, contentW - 130.0f, 22.0f }, "Decal opacity multiplier (0.0 = fully transparent, 1.0 = fully opaque)");
 		curY += 26.0f;
 
-		Wui::Label(ctx, { startX, curY + 2.0f }, "(Normal Cutoff °):", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 2.0f }, Wui::Tr("panel.properties.decal.normal_cutoff", "Normal Cutoff (deg):"), theme.Text, theme.FontSizeSmall);
 		if (Wui::DragFloat(ctx, Wui::HashId("inspect.decal.angle_cutoff"),
 			{ startX + 160.0f, curY, contentW - 160.0f, 22.0f }, comp->NormalAngleCutoff, 0.5f, 0.0f, 89.0f, theme))
 		{
@@ -1216,7 +1216,7 @@ static uint32_t s_LODGenEntityId = 0;
 			host.MarkDocumentDirty();
 		}
 		Wui::Tooltip(ctx, { startX + 160.0f, curY, contentW - 160.0f, 22.0f },
-			"Maximum angle between surface normal and projection direction (recommended 60°). Fades smoothly on steep surfaces to prevent stretching artifacts");
+			Wui::Tr("panel.properties.decal.normal_cutoff.tip", "Maximum angle between surface normal and projection direction (recommended 60 deg). Fades smoothly on steep surfaces to prevent stretching artifacts"));
 		curY += 26.0f;
 
 		Wui::Label(ctx, { startX, curY + 2.0f }, "(Target Mask):", theme.Text, theme.FontSizeSmall);
@@ -1410,7 +1410,7 @@ static uint32_t s_LODGenEntityId = 0;
 			host.MarkDocumentDirty();
 		}
 		Wui::Tooltip(ctx, { startX + 160.0f, curY, contentW - 160.0f, 22.0f },
-			".1 (QuickHull);≥2 ,");
+			Wui::Tr("panel.properties.convex.hull_count.tip", "Maximum convex hull count [1..16]. 1 uses a single QuickHull; >=2 runs V-HACD decomposition."));
 		curY += 26.0f;
 
 		Wui::Label(ctx, { startX, curY + 2.0f }, "(Concavity Error):", theme.Text, theme.FontSizeSmall);
@@ -2127,7 +2127,7 @@ static uint32_t s_LODGenEntityId = 0;
 		curY += 24.0f;
 
 		// Fluid Density
-		Wui::Label(ctx, { startX, curY + 3.0f }, "(Density kg/m³):", theme.Text, theme.FontSizeSmall);
+		Wui::Label(ctx, { startX, curY + 3.0f }, Wui::Tr("panel.properties.water.density", "Density (kg/m^3):"), theme.Text, theme.FontSizeSmall);
 		float density = comp->FluidDensity;
 		if (Wui::DragFloat(ctx, Wui::HashId("inspect.water.density"),
 			{ startX + fieldLabelW, curY, fieldControlW, 22.0f }, density, 5.0f, 500.0f, 2000.0f, theme))
@@ -2160,13 +2160,19 @@ static uint32_t s_LODGenEntityId = 0;
 		const float theoreticalAmp = comp->WaveLength * 0.04f * comp->WaveSteepness;
 		const float wavePeriod = comp->WaveSpeed > 0.01f ? (comp->WaveLength / comp->WaveSpeed) : 0.0f;
 
-		char teleLine1[96];
-		std::snprintf(teleLine1, sizeof(teleLine1), ": %.2fm | : %.2fs", theoreticalAmp, wavePeriod);
-
-		char teleLine2[96];
-		std::snprintf(teleLine2, sizeof(teleLine2), ": %.0f kg/m³ |",
-			comp->FluidDensity,
-			comp->EnableBuoyancy ? "Active " : "Disabled ");
+		char ampBuf[24] = {}, periodBuf[24] = {}, densBuf[24] = {};
+		std::snprintf(ampBuf, sizeof(ampBuf), "%.2f", theoreticalAmp);
+		std::snprintf(periodBuf, sizeof(periodBuf), "%.2f", wavePeriod);
+		std::snprintf(densBuf, sizeof(densBuf), "%.0f", comp->FluidDensity);
+		const std::string teleLine1 = Wui::TrFormat("panel.properties.water.tele_wave",
+			"Wave Amp: {amp}m | Period: {period}s",
+			{ { "amp", ampBuf }, { "period", periodBuf } });
+		const std::string buoyancyState = comp->EnableBuoyancy
+			? Wui::Tr("panel.properties.water.buoyancy_active", "Active")
+			: Wui::Tr("panel.properties.water.buoyancy_disabled", "Disabled");
+		const std::string teleLine2 = Wui::TrFormat("panel.properties.water.tele_buoyancy",
+			"Density: {density} kg/m3 | Buoyancy: {state}",
+			{ { "density", densBuf }, { "state", buoyancyState } });
 
 		Wui::Label(ctx, { cardRect.X + 8.0f, cardRect.Y + 6.0f }, teleLine1, theme.Accent, 11.5f);
 		Wui::Label(ctx, { cardRect.X + 8.0f, cardRect.Y + 28.0f }, teleLine2,
@@ -4694,7 +4700,7 @@ static uint32_t s_LODGenEntityId = 0;
 		const Wui::WuiRect b2 { innerX + (bw + gap) * 2.0f, y, bw, rowH };
 		if (Wui::ButtonEx(ctx, Wui::HashId("inspect.spring.preset.hair"), b0,
 			Wui::Tr("panel.properties.springbone.preset.hair", "Hair"), theme, true, false,
-			Wui::Tr("panel.properties.springbone.preset.hair.tip", "Preset: Hair / Ponytail (Stiffness 22, Damping 0.85, Wind 0.8, MaxAngle 45°).")))
+			Wui::Tr("panel.properties.springbone.preset.hair.tip", "Preset: Hair / Ponytail (Stiffness 22, Damping 0.85, Wind 0.8, MaxAngle 45 deg).")))
 		{
 			comp.Stiffness = 22.0f; comp.Damping = 0.85f; comp.GravityScale = 1.0f; comp.WindInfluence = 0.8f; comp.MaxAngleDeg = 45.0f;
 			if (changedFields) for (const char* f : { "Stiffness", "Damping", "GravityScale", "WindInfluence", "MaxAngleDeg" }) changedFields->push_back(f);
@@ -4702,7 +4708,7 @@ static uint32_t s_LODGenEntityId = 0;
 		}
 		if (Wui::ButtonEx(ctx, Wui::HashId("inspect.spring.preset.cape"), b1,
 			Wui::Tr("panel.properties.springbone.preset.cape", "Cape"), theme, true, false,
-			Wui::Tr("panel.properties.springbone.preset.cape.tip", "Preset: Cape / Cloth (Stiffness 8, Damping 0.75, Gravity 1.4, Wind 1.5, MaxAngle 75°).")))
+			Wui::Tr("panel.properties.springbone.preset.cape.tip", "Preset: Cape / Cloth (Stiffness 8, Damping 0.75, Gravity 1.4, Wind 1.5, MaxAngle 75 deg).")))
 		{
 			comp.Stiffness = 8.0f; comp.Damping = 0.75f; comp.GravityScale = 1.4f; comp.WindInfluence = 1.5f; comp.MaxAngleDeg = 75.0f;
 			if (changedFields) for (const char* f : { "Stiffness", "Damping", "GravityScale", "WindInfluence", "MaxAngleDeg" }) changedFields->push_back(f);
@@ -4710,7 +4716,7 @@ static uint32_t s_LODGenEntityId = 0;
 		}
 		if (Wui::ButtonEx(ctx, Wui::HashId("inspect.spring.preset.rigid"), b2,
 			Wui::Tr("panel.properties.springbone.preset.rigid", "Stiff Gear"), theme, true, false,
-			Wui::Tr("panel.properties.springbone.preset.rigid.tip", "Preset: Stiff Equipment / Pouch (Stiffness 65, Damping 0.92, Wind 0.15, MaxAngle 20°).")))
+			Wui::Tr("panel.properties.springbone.preset.rigid.tip", "Preset: Stiff Equipment / Pouch (Stiffness 65, Damping 0.92, Wind 0.15, MaxAngle 20 deg).")))
 		{
 			comp.Stiffness = 65.0f; comp.Damping = 0.92f; comp.GravityScale = 0.5f; comp.WindInfluence = 0.15f; comp.MaxAngleDeg = 20.0f;
 			if (changedFields) for (const char* f : { "Stiffness", "Damping", "GravityScale", "WindInfluence", "MaxAngleDeg" }) changedFields->push_back(f);
@@ -4740,7 +4746,7 @@ static uint32_t s_LODGenEntityId = 0;
 		std::snprintf(yawBuf, sizeof(yawBuf), "%.0f", comp.MaxYawDeg);
 		std::snprintf(pitchBuf, sizeof(pitchBuf), "%.0f", comp.MaxPitchDeg);
 		const std::string telemetry = Wui::TrFormat("panel.properties.aimik.telemetry",
-			"Bone: {bone} | Spine: {depth} | ±{yaw}° / ±{pitch}°",
+			"Bone: {bone} | Spine: {depth} | +/-{yaw} deg / +/-{pitch} deg",
 			{ { "bone", boneName }, { "depth", std::to_string(comp.SpineChainLength) }, { "yaw", yawBuf }, { "pitch", pitchBuf } });
 
 		float innerX = 0.0f, innerW = 0.0f, y = 0.0f;
@@ -4758,7 +4764,7 @@ static uint32_t s_LODGenEntityId = 0;
 		const Wui::WuiRect b1 { innerX + bw + gap, y, bw, rowH };
 		if (Wui::ButtonEx(ctx, Wui::HashId("inspect.aimik.preset.head"), b0,
 			Wui::Tr("panel.properties.aimik.preset.head", "Head Look-At"), theme, true, false,
-			Wui::Tr("panel.properties.aimik.preset.head.tip", "Preset: Head Look-At (Bone Head, Spine Depth 3, Yaw ±70°, Pitch ±45°).")))
+			Wui::Tr("panel.properties.aimik.preset.head.tip", "Preset: Head Look-At (Bone Head, Spine Depth 3, Yaw +/-70 deg, Pitch +/-45 deg).")))
 		{
 			comp.AimBone = StringPool::Get().InternName("Head");
 			comp.SpineChainLength = 3; comp.MaxYawDeg = 70.0f; comp.MaxPitchDeg = 45.0f; comp.Weight = 1.0f; comp.Enabled = 1;
@@ -4767,7 +4773,7 @@ static uint32_t s_LODGenEntityId = 0;
 		}
 		if (Wui::ButtonEx(ctx, Wui::HashId("inspect.aimik.preset.weapon"), b1,
 			Wui::Tr("panel.properties.aimik.preset.weapon", "Upper Body"), theme, true, false,
-			Wui::Tr("panel.properties.aimik.preset.weapon.tip", "Preset: Upper Body Weapon Aim (Bone Spine2, Spine Depth 2, Yaw ±55°, Pitch ±35°).")))
+			Wui::Tr("panel.properties.aimik.preset.weapon.tip", "Preset: Upper Body Weapon Aim (Bone Spine2, Spine Depth 2, Yaw +/-55 deg, Pitch +/-35 deg).")))
 		{
 			comp.AimBone = StringPool::Get().InternName("Spine2");
 			comp.SpineChainLength = 2; comp.MaxYawDeg = 55.0f; comp.MaxPitchDeg = 35.0f; comp.Weight = 1.0f; comp.Enabled = 1;
@@ -5003,7 +5009,7 @@ static uint32_t s_LODGenEntityId = 0;
 		const std::string dbPath = comp.DatabaseAsset.HasPath() ? StringPool::Get().PathOf(comp.DatabaseAsset.Path) : "";
 		const bool hasDb = !dbPath.empty();
 		if (Wui::ButtonEx(ctx, Wui::HashId("inspect.mm.add_clip"), { innerX, y, aw, rowH },
-			Wui::Tr("panel.properties.mm.add_clip", "+ Add Clip…"), theme, hasDb, false,
+			Wui::Tr("panel.properties.mm.add_clip", "+ Add Clip..."), theme, hasDb, false,
 			hasDb ? Wui::Tr("panel.properties.mm.add_clip.tip", "Append a .wclip asset into the bound .wmm database file and rebuild feature index.")
 				: Wui::Tr("panel.properties.mm.add_clip.disabled", "Assign a .wmm DatabaseAsset first (or create one in Content Browser).")))
 		{
@@ -5235,6 +5241,912 @@ static uint32_t s_LODGenEntityId = 0;
 			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
 		}
 		return cardH + gap * 3.0f;
+	}
+
+	namespace
+	{
+		void DrawInspectorToggleRow(
+			PanelHost& host,
+			Wui::WuiContext& ctx,
+			const Wui::WuiRect& rowRect,
+			const Wui::WuiRect& visibleRect,
+			const char* idPrefix,
+			const char* fieldName,
+			const std::string& label,
+			const std::string& tooltip,
+			uint8_t& fieldValue,
+			bool writable,
+			std::vector<std::string>* changedFields)
+		{
+			const Wui::WuiTheme& theme = host.Theme();
+			const bool checked = (fieldValue != 0);
+			const std::string rowIdStr = std::string(idPrefix) + ".row." + fieldName;
+			const std::string ctrlIdStr = std::string(idPrefix) + "." + fieldName;
+			const Wui::WuiId rowNodeId = Wui::HashId(rowIdStr.c_str());
+			const Wui::WuiId ctrlId = Wui::HashId(ctrlIdStr.c_str());
+
+			Wui::PropertyRowDesc desc;
+			desc.Label = label;
+			desc.Tooltip = tooltip;
+			desc.LabelWidth = Wui::PropertyRowLabelWidth(rowRect);
+			desc.A11yLabel = label;
+			if (!writable)
+			{
+				const std::string readText = checked
+					? Wui::Tr("panel.properties.common.on", "On")
+					: Wui::Tr("panel.properties.common.off", "Off");
+				desc.A11yKind = "text";
+				desc.A11yValue = readText;
+				desc.A11yEnabled = false;
+				desc.InlineValue = true;
+				desc.InlineValueText = readText;
+				Wui::PropertyRow(ctx, rowNodeId, rowRect, desc, theme);
+				return;
+			}
+			desc.A11yKind = "label";
+			desc.A11yEnabled = false;
+			const Wui::PropertyRowResult rowRes = Wui::PropertyRow(ctx, rowNodeId, rowRect, desc, theme);
+			bool val = checked;
+			Wui::Checkbox(ctx, ctrlId, rowRes.FieldRect, "", val, theme);
+			Wui::Tooltip(ctx, rowRes.FieldRect, tooltip);
+			const bool reachable = rowRes.FieldRect.X + rowRes.FieldRect.W * 0.5f >= visibleRect.X
+				&& rowRes.FieldRect.X + rowRes.FieldRect.W * 0.5f <= visibleRect.X + visibleRect.W
+				&& rowRes.FieldRect.Y + rowRes.FieldRect.H * 0.5f >= visibleRect.Y
+				&& rowRes.FieldRect.Y + rowRes.FieldRect.H * 0.5f <= visibleRect.Y + visibleRect.H;
+			RegisterNode(ctrlId, "checkbox", rowRes.FieldRect, label, val ? "true" : "false", reachable, tooltip);
+			if (val != checked)
+			{
+				fieldValue = val ? 1 : 0;
+				if (changedFields) changedFields->push_back(fieldName);
+				host.MarkDocumentDirty();
+			}
+		}
+
+		bool DrawInspectorFloatRow(
+			PanelHost& host,
+			Wui::WuiContext& ctx,
+			const Wui::WuiRect& rowRect,
+			const Wui::WuiRect& visibleRect,
+			const char* idPrefix,
+			const char* fieldName,
+			const std::string& label,
+			const std::string& tooltip,
+			float& fieldValue,
+			float minVal,
+			float maxVal,
+			const char* unit,
+			int decimals,
+			bool writable,
+			std::vector<std::string>* changedFields)
+		{
+			const Wui::WuiTheme& theme = host.Theme();
+			const std::string rowIdStr = std::string(idPrefix) + ".row." + fieldName;
+			const std::string ctrlIdStr = std::string(idPrefix) + "." + fieldName;
+			const Wui::WuiId rowNodeId = Wui::HashId(rowIdStr.c_str());
+			const Wui::WuiId ctrlId = Wui::HashId(ctrlIdStr.c_str());
+			const std::string unitStr = unit ? std::string(unit) : std::string();
+			const std::string formatted = FormatFloatText(fieldValue, decimals)
+				+ (unitStr.empty() ? std::string() : (" " + unitStr));
+
+			Wui::PropertyRowDesc desc;
+			desc.Label = label;
+			desc.Tooltip = tooltip;
+			desc.LabelWidth = Wui::PropertyRowLabelWidth(rowRect);
+			desc.A11yLabel = label;
+			if (!writable)
+			{
+				desc.A11yKind = "text";
+				desc.A11yValue = formatted;
+				desc.A11yEnabled = false;
+				desc.InlineValue = true;
+				desc.InlineValueText = formatted;
+				Wui::PropertyRow(ctx, rowNodeId, rowRect, desc, theme);
+				return false;
+			}
+			desc.A11yKind = "label";
+			desc.A11yEnabled = false;
+			const Wui::PropertyRowResult rowRes = Wui::PropertyRow(ctx, rowNodeId, rowRect, desc, theme);
+			float val = std::clamp(fieldValue, minVal, maxVal);
+			const float before = fieldValue;
+			Wui::WuiNumberStyle style;
+			style.Unit = unit ? unit : "";
+			style.Decimals = decimals;
+			style.ValueWidth = 68.0f;
+			Wui::DragBarFloat(ctx, ctrlId, rowRes.FieldRect, val, minVal, maxVal, theme, style);
+			val = std::clamp(val, minVal, maxVal);
+			Wui::Tooltip(ctx, rowRes.FieldRect, tooltip);
+			const bool reachable = rowRes.FieldRect.X + rowRes.FieldRect.W * 0.5f >= visibleRect.X
+				&& rowRes.FieldRect.X + rowRes.FieldRect.W * 0.5f <= visibleRect.X + visibleRect.W
+				&& rowRes.FieldRect.Y + rowRes.FieldRect.H * 0.5f >= visibleRect.Y
+				&& rowRes.FieldRect.Y + rowRes.FieldRect.H * 0.5f <= visibleRect.Y + visibleRect.H;
+			const std::string displayVal = FormatFloatText(val, decimals)
+				+ (unitStr.empty() ? std::string() : (" " + unitStr));
+			RegisterNode(ctrlId, "slider", rowRes.FieldRect, label, displayVal, reachable, tooltip);
+			if (std::fabs(val - before) > 1e-6f)
+			{
+				fieldValue = val;
+				if (changedFields) changedFields->push_back(fieldName);
+				host.MarkDocumentDirty();
+				return true;
+			}
+			return false;
+		}
+
+		template<typename IntT>
+		void DrawInspectorIntRow(
+			PanelHost& host,
+			Wui::WuiContext& ctx,
+			const Wui::WuiRect& rowRect,
+			const Wui::WuiRect& visibleRect,
+			const char* idPrefix,
+			const char* fieldName,
+			const std::string& label,
+			const std::string& tooltip,
+			IntT& fieldValue,
+			int64_t minVal,
+			int64_t maxVal,
+			bool writable,
+			std::vector<std::string>* changedFields)
+		{
+			const Wui::WuiTheme& theme = host.Theme();
+			const std::string rowIdStr = std::string(idPrefix) + ".row." + fieldName;
+			const std::string ctrlIdStr = std::string(idPrefix) + "." + fieldName;
+			const Wui::WuiId rowNodeId = Wui::HashId(rowIdStr.c_str());
+			const Wui::WuiId ctrlId = Wui::HashId(ctrlIdStr.c_str());
+			int64_t raw = static_cast<int64_t>(fieldValue);
+
+			Wui::PropertyRowDesc desc;
+			desc.Label = label;
+			desc.Tooltip = tooltip;
+			desc.LabelWidth = Wui::PropertyRowLabelWidth(rowRect);
+			desc.A11yLabel = label;
+			if (!writable)
+			{
+				const std::string strVal = std::to_string(raw);
+				desc.A11yKind = "text";
+				desc.A11yValue = strVal;
+				desc.A11yEnabled = false;
+				desc.InlineValue = true;
+				desc.InlineValueText = strVal;
+				Wui::PropertyRow(ctx, rowNodeId, rowRect, desc, theme);
+				return;
+			}
+			desc.A11yKind = "label";
+			desc.A11yEnabled = false;
+			const Wui::PropertyRowResult rowRes = Wui::PropertyRow(ctx, rowNodeId, rowRect, desc, theme);
+			const int64_t before = raw;
+			Wui::DragInt(ctx, ctrlId, rowRes.FieldRect, raw, minVal, maxVal, theme);
+			raw = std::clamp(raw, minVal, maxVal);
+			Wui::Tooltip(ctx, rowRes.FieldRect, tooltip);
+			const bool reachable = rowRes.FieldRect.X + rowRes.FieldRect.W * 0.5f >= visibleRect.X
+				&& rowRes.FieldRect.X + rowRes.FieldRect.W * 0.5f <= visibleRect.X + visibleRect.W
+				&& rowRes.FieldRect.Y + rowRes.FieldRect.H * 0.5f >= visibleRect.Y
+				&& rowRes.FieldRect.Y + rowRes.FieldRect.H * 0.5f <= visibleRect.Y + visibleRect.H;
+			RegisterNode(ctrlId, "drag-int", rowRes.FieldRect, label, std::to_string(raw), reachable, tooltip);
+			if (raw != before)
+			{
+				fieldValue = static_cast<IntT>(raw);
+				if (changedFields) changedFields->push_back(fieldName);
+				host.MarkDocumentDirty();
+			}
+		}
+
+		void DrawInspectorNameRow(
+			PanelHost& host,
+			Wui::WuiContext& ctx,
+			const Wui::WuiRect& rowRect,
+			const Wui::WuiRect& visibleRect,
+			const char* idPrefix,
+			const char* fieldName,
+			const std::string& label,
+			const std::string& tooltip,
+			NameId& fieldValue,
+			bool writable,
+			std::vector<std::string>* changedFields)
+		{
+			const Wui::WuiTheme& theme = host.Theme();
+			const std::string rowIdStr = std::string(idPrefix) + ".row." + fieldName;
+			const std::string ctrlIdStr = std::string(idPrefix) + "." + fieldName;
+			const Wui::WuiId rowNodeId = Wui::HashId(rowIdStr.c_str());
+			const Wui::WuiId ctrlId = Wui::HashId(ctrlIdStr.c_str());
+			const std::string current = fieldValue.IsValid() ? StringPool::Get().NameOf(fieldValue) : std::string();
+
+			Wui::PropertyRowDesc desc;
+			desc.Label = label;
+			desc.Tooltip = tooltip;
+			desc.LabelWidth = Wui::PropertyRowLabelWidth(rowRect);
+			desc.A11yLabel = label;
+			if (!writable)
+			{
+				desc.A11yKind = "text";
+				desc.A11yValue = current.empty() ? std::string("(none)") : current;
+				desc.A11yEnabled = false;
+				desc.InlineValue = true;
+				desc.InlineValueText = desc.A11yValue;
+				Wui::PropertyRow(ctx, rowNodeId, rowRect, desc, theme);
+				return;
+			}
+			desc.A11yKind = "label";
+			desc.A11yEnabled = false;
+			const Wui::PropertyRowResult rowRes = Wui::PropertyRow(ctx, rowNodeId, rowRect, desc, theme);
+
+			auto& state = ctx.Persist<SchemaTextState>(Wui::HashId("inspector.name.state") ^ ctrlId, {});
+			if (!state.Editing)
+				state.Buffer = current;
+			bool cancelled = false;
+			bool committed = false;
+			Wui::TextFieldA11y a11y;
+			a11y.Label = label;
+			a11y.Placeholder = "(auto / none)";
+			if (Wui::TextField(ctx, ctrlId, rowRes.FieldRect, state.Buffer, theme, &cancelled, &a11y))
+			{
+				if (state.Editing && state.Buffer != current)
+					committed = true;
+				state.Editing = false;
+			}
+			else if (state.Editing)
+			{
+				if (cancelled)
+				{
+					state.Editing = false;
+				}
+				else if (ctx.Focus() != ctrlId)
+				{
+					if (state.Buffer != current)
+						committed = true;
+					state.Editing = false;
+				}
+			}
+			if (!state.Editing && ctx.Focus() == ctrlId)
+				state.Editing = true;
+
+			if (committed)
+			{
+				fieldValue = state.Buffer.empty() ? NameId{} : StringPool::Get().InternName(state.Buffer);
+				if (changedFields) changedFields->push_back(fieldName);
+				host.MarkDocumentDirty();
+			}
+
+			const bool reachable = rowRes.FieldRect.X + rowRes.FieldRect.W * 0.5f >= visibleRect.X
+				&& rowRes.FieldRect.X + rowRes.FieldRect.W * 0.5f <= visibleRect.X + visibleRect.W
+				&& rowRes.FieldRect.Y + rowRes.FieldRect.H * 0.5f >= visibleRect.Y
+				&& rowRes.FieldRect.Y + rowRes.FieldRect.H * 0.5f <= visibleRect.Y + visibleRect.H;
+			RegisterNode(ctrlId, "text-field", rowRes.FieldRect, label,
+				fieldValue.IsValid() ? StringPool::Get().NameOf(fieldValue) : std::string(), reachable, tooltip);
+		}
+
+		void DrawInspectorReadOnlyRow(
+			PanelHost& host,
+			Wui::WuiContext& ctx,
+			const Wui::WuiRect& rowRect,
+			const char* idPrefix,
+			const char* fieldName,
+			const std::string& label,
+			const std::string& valueText,
+			const std::string& tooltip)
+		{
+			const std::string rowIdStr = std::string(idPrefix) + ".ro." + fieldName;
+			Wui::PropertyRowDesc desc;
+			desc.Label = label;
+			desc.Tooltip = tooltip;
+			desc.LabelWidth = Wui::PropertyRowLabelWidth(rowRect);
+			desc.A11yKind = "text";
+			desc.A11yLabel = label;
+			desc.A11yValue = valueText;
+			desc.A11yEnabled = false;
+			desc.InlineValue = true;
+			desc.InlineValueText = valueText;
+			Wui::PropertyRow(ctx, Wui::HashId(rowIdStr.c_str()), rowRect, desc, host.Theme());
+		}
+	}
+
+	static float DrawPoseSpaceDeformerInspectorCard(
+		PanelHost& host,
+		Wui::WuiContext& ctx,
+		const Wui::WuiRect& rect,
+		Entity entity,
+		PoseSpaceDeformerComponent& comp,
+		const Wui::WuiRect& visibleRect,
+		std::vector<std::string>* changedFields)
+	{
+		const Wui::WuiTheme& theme = host.Theme();
+		const float pad = theme.Pad;
+		const float gap = theme.PadSmall;
+		const float rowH = theme.ControlHeight;
+		const bool writable = !host.IsReadOnlyMode();
+		const float cardH = pad * 2.0f + 48.0f + rowH;
+		const Wui::WuiRect cardRect { rect.X + pad, rect.Y + gap, std::max(140.0f, rect.W - pad * 2.0f), cardH };
+
+		char maxWBuf[24] = {};
+		std::snprintf(maxWBuf, sizeof(maxWBuf), "%.3f", comp.MaxCorrectiveWeight);
+		const std::string kernelShort = (comp.KernelType == 1)
+			? Wui::Tr("panel.properties.psd.kernel_short.tps", "Thin-Plate TPS")
+			: Wui::Tr("panel.properties.psd.kernel_short.gauss", "Gaussian");
+		const std::string telemetry = Wui::TrFormat("panel.properties.psd.telemetry",
+			"Poses: {poses} | Peak Weight: {maxw} | {kernel}",
+			{
+				{ "poses", std::to_string(comp.ActivePoseCount) },
+				{ "maxw", maxWBuf },
+				{ "kernel", kernelShort }
+			});
+
+		float innerX = 0.0f, innerW = 0.0f, cardY = 0.0f;
+		BeginPhysicsInspectorCard(ctx, cardRect, comp.ActivePoseCount > 0 ? theme.Success : theme.Accent,
+			Wui::Tr("panel.properties.psd.badge", "Pose Space Deformer (RBF PSD)"),
+			Wui::Tr("panel.properties.psd.badge.tip",
+				"Radial Basis Function (RBF) pose space deformer driving corrective MorphTarget channels (.wpsd) from skeletal joint swing angles."),
+			telemetry,
+			Wui::Tr("panel.properties.psd.telemetry.tip",
+				"Live read-only telemetry: active RBF pose sample count, peak corrective weight this frame, and interpolation kernel."),
+			theme, innerX, innerW, cardY);
+
+		const bool canRecordKey = writable && entity.IsValid() && entity.GetScene() != nullptr;
+		const std::string recRaw = Wui::Tr("panel.properties.psd.record_pose_key", "Record Current Pose to Sequencer");
+		const std::string recLabel = Wui::EllipsizeMiddleToWidth(ctx, recRaw, std::max(24.0f, innerW - 16.0f), 15.0f);
+		if (Wui::ButtonEx(ctx, Wui::HashId("inspect.psd.record_pose_key"), { innerX, cardY, innerW, rowH },
+			recLabel, theme, canRecordKey, true,
+			canRecordKey
+				? Wui::Tr("panel.properties.psd.record_pose_key.tip",
+					"Write the entity's current pose, IK targets, and active corrective MorphTarget weights to the current Sequencer playhead keyframe and save.")
+				: Wui::Tr("panel.properties.psd.record_pose_key.disabled",
+					"Cannot write Sequencer keyframes in Play/Simulate read-only mode; pause or stop first.")))
+		{
+			if (Scene* scene = entity.GetScene())
+			{
+				if (!SequencerPanel::RecordEntityPoseKeyframe(*scene, static_cast<entt::entity>(entity), -1.0f, &host))
+				{
+					host.Notify(Wui::Tr("panel.properties.psd.record_pose_key.failed",
+						"Failed to record current pose keyframe: verify the active scene and Sequencer configuration."));
+				}
+			}
+		}
+
+		float curY = cardRect.Y + cardRect.H + gap;
+		const auto nextRowRect = [&]() -> Wui::WuiRect
+		{
+			const Wui::WuiRect r { rect.X, curY, rect.W, kRowHeight };
+			curY += kRowHeight;
+			return r;
+		};
+
+		DrawInspectorToggleRow(host, ctx, nextRowRect(), visibleRect, "inspect.psd", "Enabled",
+			Wui::Tr("panel.properties.psd.enabled", "Enable PSD Solver"),
+			Wui::Tr("panel.properties.psd.enabled.tip", "Enable or disable the RBF pose space corrective deformer. Default: on."),
+			comp.Enabled, writable, changedFields);
+
+		// PsdAsset (.wpsd) asset picker slot
+		{
+			const Wui::WuiRect rowRect = nextRowRect();
+			const std::string currentAsset = comp.PsdAsset.HasPath()
+				? StringPool::Get().PathOf(comp.PsdAsset.Path) : std::string();
+			const std::string assetLabel = Wui::Tr("panel.properties.psd.asset", "PSD Asset (.wpsd)");
+			const std::string assetTip = Wui::Tr("panel.properties.psd.asset.tip",
+				"Bind a .wpsd RBF pose space deformer asset; falls back to DriverBone0/1 procedural driving when empty. Default: none.");
+
+			Wui::PropertyRowDesc assetDesc;
+			assetDesc.Label = assetLabel;
+			assetDesc.Tooltip = assetTip;
+			assetDesc.LabelWidth = Wui::PropertyRowLabelWidth(rowRect);
+			assetDesc.A11yLabel = assetLabel;
+			if (!writable)
+			{
+				assetDesc.A11yKind = "text";
+				assetDesc.A11yValue = currentAsset.empty() ? Wui::Tr("panel.properties.asset_none", "(none)") : currentAsset;
+				assetDesc.A11yEnabled = false;
+				assetDesc.InlineValue = true;
+				assetDesc.InlineValueText = assetDesc.A11yValue;
+				Wui::PropertyRow(ctx, Wui::HashId("inspect.psd.row.PsdAsset"), rowRect, assetDesc, theme);
+			}
+			else
+			{
+				assetDesc.A11yKind = "label";
+				assetDesc.A11yEnabled = false;
+				const Wui::PropertyRowResult rowRes = Wui::PropertyRow(ctx, Wui::HashId("inspect.psd.row.PsdAsset"), rowRect, assetDesc, theme);
+				const std::vector<std::string>& psdPaths = Editor::AssetCatalog::PathsForName("PoseSpaceDeformer");
+				std::vector<std::string> options;
+				options.reserve(psdPaths.size() + 2);
+				options.push_back(Wui::Tr("panel.properties.asset_none", "(none)"));
+				options.insert(options.end(), psdPaths.begin(), psdPaths.end());
+				int selected = 0;
+				const auto found = std::find(psdPaths.begin(), psdPaths.end(), currentAsset);
+				if (found != psdPaths.end())
+					selected = static_cast<int>(found - psdPaths.begin()) + 1;
+				else if (!currentAsset.empty())
+				{
+					options.push_back(currentAsset);
+					selected = static_cast<int>(options.size()) - 1;
+				}
+				const int beforePick = selected;
+				const float pickBtnW = 26.0f;
+				const Wui::WuiRect comboRect { rowRes.FieldRect.X, rowRes.FieldRect.Y,
+					std::max(36.0f, rowRes.FieldRect.W - pickBtnW - 3.0f), rowRes.FieldRect.H };
+				const Wui::WuiRect pickBtnRect { rowRes.FieldRect.X + rowRes.FieldRect.W - pickBtnW,
+					rowRes.FieldRect.Y, pickBtnW, rowRes.FieldRect.H };
+				const Wui::WuiId comboId = Wui::HashId("inspect.psd.PsdAsset");
+				if (Wui::SearchableCombo(ctx, comboId, comboRect, "", options, selected, theme, "", true)
+					&& selected != beforePick)
+				{
+					const std::string chosen = selected <= 0 ? std::string() : options[static_cast<size_t>(selected)];
+					comp.PsdAsset = chosen.empty() ? AssetRef{} : AssetRef::FromPath(chosen);
+					if (changedFields) changedFields->push_back("PsdAsset");
+					host.MarkDocumentDirty();
+				}
+				Wui::Tooltip(ctx, comboRect, assetTip);
+				const bool reachable = rowRes.FieldRect.X + rowRes.FieldRect.W * 0.5f >= visibleRect.X
+					&& rowRes.FieldRect.X + rowRes.FieldRect.W * 0.5f <= visibleRect.X + visibleRect.W
+					&& rowRes.FieldRect.Y + rowRes.FieldRect.H * 0.5f >= visibleRect.Y
+					&& rowRes.FieldRect.Y + rowRes.FieldRect.H * 0.5f <= visibleRect.Y + visibleRect.H;
+				RegisterNode(comboId, "searchable-combo", comboRect, assetLabel, currentAsset, reachable, assetTip);
+
+				const std::string browseTip = Wui::Tr("panel.properties.browse_asset", "Open Asset Picker to browse and select a .wpsd asset");
+				Wui::Tooltip(ctx, pickBtnRect, browseTip);
+				Scene* scene = entity.GetScene();
+				const entt::entity entHandle = static_cast<entt::entity>(entity);
+				if (Wui::Button(ctx, Wui::HashId("inspect.psd.PsdAsset.pick"), pickBtnRect, "...", theme))
+				{
+					host.OpenAssetPicker(Wui::Tr("panel.properties.psd.pick_title", "Select PoseSpaceDeformer (.wpsd)"),
+						AssetCategory::Unknown,
+						[scene, entHandle, &host](const std::string& picked)
+						{
+							if (!scene || !scene->GetRegistry().valid(entHandle))
+								return;
+							if (auto* target = scene->GetRegistry().try_get<PoseSpaceDeformerComponent>(entHandle))
+							{
+								target->PsdAsset = picked.empty() ? AssetRef{} : AssetRef::FromPath(picked);
+								host.MarkDocumentDirty();
+							}
+						});
+				}
+			}
+		}
+
+		// KernelType combo (0=Gaussian, 1=Thin-Plate)
+		{
+			const Wui::WuiRect rowRect = nextRowRect();
+			const std::string kernelLabel = Wui::Tr("panel.properties.psd.kernel_type", "RBF Kernel Type");
+			const std::string kernelTip = Wui::Tr("panel.properties.psd.kernel_type.tip",
+				"RBF interpolation kernel: 0=Gaussian (local smooth falloff), 1=Thin-Plate (global biharmonic fit). Default: Gaussian.");
+			const std::vector<std::string> kernelOptions {
+				Wui::Tr("panel.properties.psd.kernel.gaussian", "0 = Gaussian"),
+				Wui::Tr("panel.properties.psd.kernel.tps", "1 = Thin-Plate")
+			};
+			int selectedKernel = comp.KernelType == 1 ? 1 : 0;
+			Wui::PropertyRowDesc kDesc;
+			kDesc.Label = kernelLabel;
+			kDesc.Tooltip = kernelTip;
+			kDesc.LabelWidth = Wui::PropertyRowLabelWidth(rowRect);
+			kDesc.A11yLabel = kernelLabel;
+			if (!writable)
+			{
+				kDesc.A11yKind = "text";
+				kDesc.A11yValue = kernelOptions[static_cast<size_t>(selectedKernel)];
+				kDesc.A11yEnabled = false;
+				kDesc.InlineValue = true;
+				kDesc.InlineValueText = kDesc.A11yValue;
+				Wui::PropertyRow(ctx, Wui::HashId("inspect.psd.row.KernelType"), rowRect, kDesc, theme);
+			}
+			else
+			{
+				kDesc.A11yKind = "label";
+				kDesc.A11yEnabled = false;
+				const Wui::PropertyRowResult rowRes = Wui::PropertyRow(ctx, Wui::HashId("inspect.psd.row.KernelType"), rowRect, kDesc, theme);
+				const int beforeKernel = selectedKernel;
+				const Wui::WuiId comboId = Wui::HashId("inspect.psd.KernelType");
+				if (Wui::Combo(ctx, comboId, rowRes.FieldRect, kernelLabel, kernelOptions, selectedKernel, theme)
+					&& selectedKernel != beforeKernel)
+				{
+					comp.KernelType = static_cast<uint8_t>(std::clamp(selectedKernel, 0, 1));
+					if (changedFields) changedFields->push_back("KernelType");
+					host.MarkDocumentDirty();
+				}
+				Wui::Tooltip(ctx, rowRes.FieldRect, kernelTip);
+				const bool reachable = rowRes.FieldRect.X + rowRes.FieldRect.W * 0.5f >= visibleRect.X
+					&& rowRes.FieldRect.X + rowRes.FieldRect.W * 0.5f <= visibleRect.X + visibleRect.W
+					&& rowRes.FieldRect.Y + rowRes.FieldRect.H * 0.5f >= visibleRect.Y
+					&& rowRes.FieldRect.Y + rowRes.FieldRect.H * 0.5f <= visibleRect.Y + visibleRect.H;
+				RegisterNode(comboId, "combo", rowRes.FieldRect, kernelLabel,
+					kernelOptions[static_cast<size_t>(comp.KernelType == 1 ? 1 : 0)], reachable, kernelTip);
+			}
+		}
+
+		DrawInspectorFloatRow(host, ctx, nextRowRect(), visibleRect, "inspect.psd", "KernelSigmaDeg",
+			Wui::Tr("panel.properties.psd.sigma", "RBF Kernel Sigma"),
+			Wui::Tr("panel.properties.psd.sigma.tip", "RBF angular kernel falloff width [5..180 deg], controlling angular influence radius between sample poses. Default: 35.0 deg."),
+			comp.KernelSigmaDeg, 5.0f, 180.0f, "deg", 1, writable, changedFields);
+
+		DrawInspectorFloatRow(host, ctx, nextRowRect(), visibleRect, "inspect.psd", "Weight",
+			Wui::Tr("panel.properties.psd.weight", "Blend Weight"),
+			Wui::Tr("panel.properties.psd.weight.tip", "Global pose space deformer MorphTarget weight multiplier [0..2]. Default: 1.00."),
+			comp.Weight, 0.0f, 2.0f, "", 2, writable, changedFields);
+
+		DrawInspectorFloatRow(host, ctx, nextRowRect(), visibleRect, "inspect.psd", "SmoothSpeed",
+			Wui::Tr("panel.properties.psd.smooth_speed", "Smooth Speed"),
+			Wui::Tr("panel.properties.psd.smooth_speed.tip", "Exponential smoothing rate for corrective weights [0..60 /s]; 0 applies instantaneously. Default: 15.0 /s."),
+			comp.SmoothSpeed, 0.0f, 60.0f, "/s", 1, writable, changedFields);
+
+		DrawInspectorNameRow(host, ctx, nextRowRect(), visibleRect, "inspect.psd", "DriverBone0",
+			Wui::Tr("panel.properties.psd.driver0", "Primary Driver Bone"),
+			Wui::Tr("panel.properties.psd.driver0.tip", "Primary procedural driver bone name (e.g. UpperArm.L) used when no .wpsd asset is bound."),
+			comp.DriverBone0, writable, changedFields);
+
+		DrawInspectorNameRow(host, ctx, nextRowRect(), visibleRect, "inspect.psd", "DriverBone1",
+			Wui::Tr("panel.properties.psd.driver1", "Secondary Driver Bone"),
+			Wui::Tr("panel.properties.psd.driver1.tip", "Secondary procedural driver bone name (e.g. UpperArm.R) used when no .wpsd asset is bound."),
+			comp.DriverBone1, writable, changedFields);
+
+		DrawInspectorIntRow(host, ctx, nextRowRect(), visibleRect, "inspect.psd", "TargetMorphSlot0",
+			Wui::Tr("panel.properties.psd.slot0", "Primary Morph Slot"),
+			Wui::Tr("panel.properties.psd.slot0.tip", "MorphTargetComponent channel index driven by DriverBone0 [0..7]. Default: 0."),
+			comp.TargetMorphSlot0, 0, 7, writable, changedFields);
+
+		DrawInspectorIntRow(host, ctx, nextRowRect(), visibleRect, "inspect.psd", "TargetMorphSlot1",
+			Wui::Tr("panel.properties.psd.slot1", "Secondary Morph Slot"),
+			Wui::Tr("panel.properties.psd.slot1.tip", "MorphTargetComponent channel index driven by DriverBone1 [0..7]. Default: 1."),
+			comp.TargetMorphSlot1, 0, 7, writable, changedFields);
+
+		// Read-only telemetry rows
+		DrawInspectorReadOnlyRow(host, ctx, nextRowRect(), "inspect.psd", "ActivePoseCount",
+			Wui::Tr("panel.properties.psd.active_poses", "Active Poses"),
+			std::to_string(comp.ActivePoseCount),
+			Wui::Tr("panel.properties.psd.active_poses.tip", "Runtime read-only telemetry: number of RBF sample poses participating in evaluation."));
+
+		DrawInspectorReadOnlyRow(host, ctx, nextRowRect(), "inspect.psd", "MaxCorrectiveWeight",
+			Wui::Tr("panel.properties.psd.max_weight", "Peak Corrective Weight"),
+			FormatFloatText(comp.MaxCorrectiveWeight, 3),
+			Wui::Tr("panel.properties.psd.max_weight.tip", "Runtime read-only telemetry: highest corrective morph weight evaluated this frame."));
+
+		return (curY - rect.Y) + gap;
+	}
+
+	static float DrawCharacterClothInspectorCard(
+		PanelHost& host,
+		Wui::WuiContext& ctx,
+		const Wui::WuiRect& rect,
+		Entity entity,
+		CharacterClothComponent& comp,
+		const Wui::WuiRect& visibleRect,
+		std::vector<std::string>* changedFields)
+	{
+		(void)entity;
+		const Wui::WuiTheme& theme = host.Theme();
+		const float pad = theme.Pad;
+		const float gap = theme.PadSmall;
+		const float rowH = theme.ControlHeight;
+		const bool writable = !host.IsReadOnlyMode();
+		const float cardH = pad * 2.0f + 48.0f + rowH;
+		const Wui::WuiRect cardRect { rect.X + pad, rect.Y + gap, std::max(140.0f, rect.W - pad * 2.0f), cardH };
+
+		char spdBuf[24] = {}, penBuf[24] = {};
+		std::snprintf(spdBuf, sizeof(spdBuf), "%.2f", comp.LastAvgSpeed);
+		std::snprintf(penBuf, sizeof(penBuf), "%.4f", comp.LastMaxPenetration);
+		const std::string telemetry = Wui::TrFormat("panel.properties.cloth.telemetry",
+			"Verts: {verts} | Avg Speed: {speed} m/s | Max Pen: {pen} m",
+			{
+				{ "verts", std::to_string(comp.SimulatedVertexCount) },
+				{ "speed", spdBuf },
+				{ "pen", penBuf }
+			});
+
+		const Wui::WuiColor accent = comp.Enabled
+			? (comp.LastMaxPenetration > 0.01f ? theme.Warning : theme.Success)
+			: theme.BorderStrong;
+		float innerX = 0.0f, innerW = 0.0f, cardY = 0.0f;
+		BeginPhysicsInspectorCard(ctx, cardRect, accent,
+			Wui::Tr("panel.properties.cloth.badge", "Character XPBD Cloth"),
+			Wui::Tr("panel.properties.cloth.badge.tip",
+				"Anisotropic XPBD character cape and skirt cloth solver supporting warp/weft stretch, dihedral bend, max tether distance, local wind, and skeleton capsule collision."),
+			telemetry,
+			Wui::Tr("panel.properties.cloth.telemetry.tip",
+				"Live read-only telemetry: simulated cloth vertex count, average speed (m/s), and max skeletal capsule penetration depth (m)."),
+			theme, innerX, innerW, cardY);
+
+		const float bw = std::max(40.0f, (innerW - gap * 2.0f) / 3.0f);
+		const float txtW = std::max(20.0f, bw - 16.0f);
+		const auto markClothPreset = [&host, changedFields]()
+		{
+			if (changedFields)
+			{
+				for (const char* f : { "StretchStiffness", "BendStiffness", "Damping", "GravityScale", "WindInfluence", "MaxTetherDist", "Substeps" })
+					changedFields->push_back(f);
+			}
+			host.MarkDocumentDirty();
+		};
+		if (Wui::ButtonEx(ctx, Wui::HashId("inspect.cloth.preset.silk"), { innerX, cardY, bw, rowH },
+			Wui::EllipsizeMiddleToWidth(ctx, Wui::Tr("panel.properties.cloth.preset.silk", "Light Cape"), txtW, 15.0f),
+			theme, writable, false,
+			Wui::Tr("panel.properties.cloth.preset.silk.tip", "Preset: Light silk cape (Stretch 0.88, Bend 0.12, Damping 0.03, Wind 1.25, Tether 0.45 m).")))
+		{
+			comp.StretchStiffness = 0.88f; comp.BendStiffness = 0.12f; comp.Damping = 0.03f;
+			comp.GravityScale = 0.9f; comp.WindInfluence = 1.25f; comp.MaxTetherDist = 0.45f; comp.Substeps = 4;
+			markClothPreset();
+		}
+		if (Wui::ButtonEx(ctx, Wui::HashId("inspect.cloth.preset.standard"), { innerX + bw + gap, cardY, bw, rowH },
+			Wui::EllipsizeMiddleToWidth(ctx, Wui::Tr("panel.properties.cloth.preset.standard", "Standard Cloth"), txtW, 15.0f),
+			theme, writable, false,
+			Wui::Tr("panel.properties.cloth.preset.standard.tip", "Preset: Standard linen/fabric cloak (Stretch 0.92, Bend 0.25, Damping 0.04, Wind 0.75, Tether 0.35 m).")))
+		{
+			comp.StretchStiffness = 0.92f; comp.BendStiffness = 0.25f; comp.Damping = 0.04f;
+			comp.GravityScale = 1.0f; comp.WindInfluence = 0.75f; comp.MaxTetherDist = 0.35f; comp.Substeps = 4;
+			markClothPreset();
+		}
+		if (Wui::ButtonEx(ctx, Wui::HashId("inspect.cloth.preset.heavy"), { innerX + (bw + gap) * 2.0f, cardY, bw, rowH },
+			Wui::EllipsizeMiddleToWidth(ctx, Wui::Tr("panel.properties.cloth.preset.heavy", "Heavy Cloak"), txtW, 15.0f),
+			theme, writable, false,
+			Wui::Tr("panel.properties.cloth.preset.heavy.tip", "Preset: Heavy leather/armor hem (Stretch 0.98, Bend 0.65, Damping 0.08, Wind 0.35, Substeps 6).")))
+		{
+			comp.StretchStiffness = 0.98f; comp.BendStiffness = 0.65f; comp.Damping = 0.08f;
+			comp.GravityScale = 1.2f; comp.WindInfluence = 0.35f; comp.MaxTetherDist = 0.22f; comp.Substeps = 6;
+			markClothPreset();
+		}
+
+		float curY = cardRect.Y + cardRect.H + gap;
+		const auto nextRowRect = [&]() -> Wui::WuiRect
+		{
+			const Wui::WuiRect r { rect.X, curY, rect.W, kRowHeight };
+			curY += kRowHeight;
+			return r;
+		};
+
+		DrawInspectorToggleRow(host, ctx, nextRowRect(), visibleRect, "inspect.cloth", "Enabled",
+			Wui::Tr("panel.properties.cloth.enabled", "Enable Cloth Sim"),
+			Wui::Tr("panel.properties.cloth.enabled.tip", "Enable or disable character XPBD cloth simulation. Default: on."),
+			comp.Enabled, writable, changedFields);
+
+		DrawInspectorFloatRow(host, ctx, nextRowRect(), visibleRect, "inspect.cloth", "StretchStiffness",
+			Wui::Tr("panel.properties.cloth.stretch", "Stretch Stiffness"),
+			Wui::Tr("panel.properties.cloth.stretch.tip", "Warp/weft structural edge stretch stiffness [0.05..1.0]. Default: 0.92."),
+			comp.StretchStiffness, 0.05f, 1.0f, "", 2, writable, changedFields);
+
+		DrawInspectorFloatRow(host, ctx, nextRowRect(), visibleRect, "inspect.cloth", "BendStiffness",
+			Wui::Tr("panel.properties.cloth.bend", "Bend Stiffness"),
+			Wui::Tr("panel.properties.cloth.bend.tip", "Cross-edge dihedral bending stiffness [0.0..1.0]; higher values produce stiffer fabric. Default: 0.25."),
+			comp.BendStiffness, 0.0f, 1.0f, "", 2, writable, changedFields);
+
+		DrawInspectorFloatRow(host, ctx, nextRowRect(), visibleRect, "inspect.cloth", "Damping",
+			Wui::Tr("panel.properties.cloth.damping", "Air Damping"),
+			Wui::Tr("panel.properties.cloth.damping.tip", "Per-substep aerodynamic velocity damping factor [0.0..0.95]. Default: 0.04."),
+			comp.Damping, 0.0f, 0.95f, "", 2, writable, changedFields);
+
+		DrawInspectorFloatRow(host, ctx, nextRowRect(), visibleRect, "inspect.cloth", "GravityScale",
+			Wui::Tr("panel.properties.cloth.gravity", "Gravity Scale"),
+			Wui::Tr("panel.properties.cloth.gravity.tip", "World gravity acceleration multiplier [0.0..3.0]. Default: 1.00."),
+			comp.GravityScale, 0.0f, 3.0f, "", 2, writable, changedFields);
+
+		DrawInspectorFloatRow(host, ctx, nextRowRect(), visibleRect, "inspect.cloth", "WindInfluence",
+			Wui::Tr("panel.properties.cloth.wind", "Wind Influence"),
+			Wui::Tr("panel.properties.cloth.wind.tip", "Coupling weight of scene LocalWindComponent forces on cloth vertices [0.0..5.0]. Default: 0.75."),
+			comp.WindInfluence, 0.0f, 5.0f, "", 2, writable, changedFields);
+
+		DrawInspectorFloatRow(host, ctx, nextRowRect(), visibleRect, "inspect.cloth", "MaxTetherDist",
+			Wui::Tr("panel.properties.cloth.tether", "Max Tether Dist"),
+			Wui::Tr("panel.properties.cloth.tether.tip", "Maximum distance a cloth vertex may drift from its skinned reference pose [0.01..2.0 m]. Default: 0.35 m."),
+			comp.MaxTetherDist, 0.01f, 2.0f, "m", 2, writable, changedFields);
+
+		DrawInspectorFloatRow(host, ctx, nextRowRect(), visibleRect, "inspect.cloth", "CapsuleRadius",
+			Wui::Tr("panel.properties.cloth.capsule_radius", "Capsule Radius"),
+			Wui::Tr("panel.properties.cloth.capsule_radius.tip", "Torso and leg anti-penetration collision capsule radius [0.01..0.5 m]. Default: 0.090 m."),
+			comp.CapsuleRadius, 0.01f, 0.5f, "m", 3, writable, changedFields);
+
+		DrawInspectorFloatRow(host, ctx, nextRowRect(), visibleRect, "inspect.cloth", "PinTopRatio",
+			Wui::Tr("panel.properties.cloth.pin_top", "Pin Top Ratio"),
+			Wui::Tr("panel.properties.cloth.pin_top.tip", "Top height fraction pinned directly to shoulder/collar skinned pose [0.02..0.9]. Default: 0.18."),
+			comp.PinTopRatio, 0.02f, 0.9f, "", 2, writable, changedFields);
+
+		DrawInspectorIntRow(host, ctx, nextRowRect(), visibleRect, "inspect.cloth", "TargetSubmesh",
+			Wui::Tr("panel.properties.cloth.submesh", "Target Submesh"),
+			Wui::Tr("panel.properties.cloth.submesh.tip", "Submesh index to simulate; -1 auto-detects cape/garment submeshes. Default: -1."),
+			comp.TargetSubmesh, -1, 64, writable, changedFields);
+
+		DrawInspectorIntRow(host, ctx, nextRowRect(), visibleRect, "inspect.cloth", "Substeps",
+			Wui::Tr("panel.properties.cloth.substeps", "Solver Substeps"),
+			Wui::Tr("panel.properties.cloth.substeps.tip", "XPBD constraint solver substeps per frame [1..12]; higher reduces stretch and penetration. Default: 4."),
+			comp.Substeps, 1, 12, writable, changedFields);
+
+		DrawInspectorToggleRow(host, ctx, nextRowRect(), visibleRect, "inspect.cloth", "CollideWithSkeleton",
+			Wui::Tr("panel.properties.cloth.collide", "Collide With Skeleton"),
+			Wui::Tr("panel.properties.cloth.collide.tip", "Enable continuous cloth-vs-skeleton body capsule anti-penetration projection. Default: on."),
+			comp.CollideWithSkeleton, writable, changedFields);
+
+		DrawInspectorToggleRow(host, ctx, nextRowRect(), visibleRect, "inspect.cloth", "ShowCollisionCapsules",
+			Wui::Tr("panel.properties.cloth.show_capsules", "Show Capsule Gizmos"),
+			Wui::Tr("panel.properties.cloth.show_capsules.tip", "Draw skeletal anti-penetration collision capsule wireframes in the editor viewport. Default: on."),
+			comp.ShowCollisionCapsules, writable, changedFields);
+
+		// Read-only telemetry rows
+		DrawInspectorReadOnlyRow(host, ctx, nextRowRect(), "inspect.cloth", "SimulatedVertexCount",
+			Wui::Tr("panel.properties.cloth.sim_verts", "Simulated Vertices"),
+			std::to_string(comp.SimulatedVertexCount),
+			Wui::Tr("panel.properties.cloth.sim_verts.tip", "Live read-only telemetry: total free and pinned cloth vertices currently simulated."));
+
+		DrawInspectorReadOnlyRow(host, ctx, nextRowRect(), "inspect.cloth", "LastAvgSpeed",
+			Wui::Tr("panel.properties.cloth.avg_speed", "Average Speed"),
+			FormatFloatText(comp.LastAvgSpeed, 3) + " m/s",
+			Wui::Tr("panel.properties.cloth.avg_speed.tip", "Live read-only telemetry: mean velocity of free cloth vertices (m/s)."));
+
+		DrawInspectorReadOnlyRow(host, ctx, nextRowRect(), "inspect.cloth", "LastMaxPenetration",
+			Wui::Tr("panel.properties.cloth.max_pen", "Max Penetration"),
+			FormatFloatText(comp.LastMaxPenetration, 4) + " m",
+			Wui::Tr("panel.properties.cloth.max_pen.tip", "Live read-only telemetry: worst remaining penetration depth into skeletal capsules after projection (0.0000 m = penetration-free)."));
+
+		return (curY - rect.Y) + gap;
+	}
+
+	static float DrawAnimOptimizationInspectorCard(
+		PanelHost& host,
+		Wui::WuiContext& ctx,
+		const Wui::WuiRect& rect,
+		Entity entity,
+		AnimOptimizationComponent& comp,
+		const Wui::WuiRect& visibleRect,
+		std::vector<std::string>* changedFields)
+	{
+		(void)entity;
+		const Wui::WuiTheme& theme = host.Theme();
+		const float pad = theme.Pad;
+		const float gap = theme.PadSmall;
+		const float rowH = theme.ControlHeight;
+		const bool writable = !host.IsReadOnlyMode();
+		const float cardH = pad * 2.0f + 48.0f + rowH;
+		const Wui::WuiRect cardRect { rect.X + pad, rect.Y + gap, std::max(140.0f, rect.W - pad * 2.0f), cardH };
+
+		char distBuf[24] = {};
+		std::snprintf(distBuf, sizeof(distBuf), "%.1f", comp.LastCameraDist);
+		const uint8_t divVal = std::max<uint8_t>(1, comp.CurrentRateDivisor);
+		const std::string frustumStr = comp.InFrustum
+			? Wui::Tr("panel.properties.uro.in_frustum_yes", "In Frustum")
+			: Wui::Tr("panel.properties.uro.in_frustum_no", "Offscreen");
+		const std::string secStr = comp.SecondaryActive
+			? Wui::Tr("panel.properties.uro.sec_active", "Active")
+			: Wui::Tr("panel.properties.uro.sec_sleep", "Sleeping");
+		const std::string telemetry = Wui::TrFormat("panel.properties.uro.telemetry",
+			"Dist: {dist} m | Rate: 1/{div} | {frustum} | Secondary: {sec}",
+			{
+				{ "dist", distBuf },
+				{ "div", std::to_string(divVal) },
+				{ "frustum", frustumStr },
+				{ "sec", secStr }
+			});
+
+		const Wui::WuiColor accent = !comp.Enabled ? theme.BorderStrong
+			: (!comp.InFrustum ? theme.Warning : (comp.SecondaryActive ? theme.Success : theme.Accent));
+		float innerX = 0.0f, innerW = 0.0f, cardY = 0.0f;
+		BeginPhysicsInspectorCard(ctx, cardRect, accent,
+			Wui::Tr("panel.properties.uro.badge", "Update Rate Optimization (URO)"),
+			Wui::Tr("panel.properties.uro.badge.tip",
+				"Dynamically reduces skeletal evaluation rate by camera distance and frustum visibility, and sleeps secondary IK/SpringBone/Cloth solvers at range."),
+			telemetry,
+			Wui::Tr("panel.properties.uro.telemetry.tip",
+				"Live read-only telemetry: distance to active camera, effective update divisor, frustum visibility, and secondary solver state."),
+			theme, innerX, innerW, cardY);
+
+		const float bw = std::max(40.0f, (innerW - gap * 2.0f) / 3.0f);
+		const float txtW = std::max(20.0f, bw - 16.0f);
+		const auto markUroPreset = [&host, changedFields]()
+		{
+			if (changedFields)
+			{
+				for (const char* f : { "FullRateDist", "HalfRateDist", "QuarterRateDist", "DisableSecondaryDist", "OffscreenRateDivisor", "InterpolateSkippedFrames" })
+					changedFields->push_back(f);
+			}
+			host.MarkDocumentDirty();
+		};
+		if (Wui::ButtonEx(ctx, Wui::HashId("inspect.uro.preset.hero"), { innerX, cardY, bw, rowH },
+			Wui::EllipsizeMiddleToWidth(ctx, Wui::Tr("panel.properties.uro.preset.hero", "Hero High"), txtW, 15.0f),
+			theme, writable, false,
+			Wui::Tr("panel.properties.uro.preset.hero.tip", "Preset: Hero close-up (Full 25 m / Half 50 m / Quarter 90 m / Secondary 40 m / Offscreen 1/2).")))
+		{
+			comp.FullRateDist = 25.0f; comp.HalfRateDist = 50.0f; comp.QuarterRateDist = 90.0f;
+			comp.DisableSecondaryDist = 40.0f; comp.OffscreenRateDivisor = 2; comp.InterpolateSkippedFrames = 1;
+			markUroPreset();
+		}
+		if (Wui::ButtonEx(ctx, Wui::HashId("inspect.uro.preset.npc"), { innerX + bw + gap, cardY, bw, rowH },
+			Wui::EllipsizeMiddleToWidth(ctx, Wui::Tr("panel.properties.uro.preset.npc", "Standard"), txtW, 15.0f),
+			theme, writable, false,
+			Wui::Tr("panel.properties.uro.preset.npc.tip", "Preset: Standard NPC (Full 15 m / Half 35 m / Quarter 70 m / Secondary 25 m / Offscreen 1/4).")))
+		{
+			comp.FullRateDist = 15.0f; comp.HalfRateDist = 35.0f; comp.QuarterRateDist = 70.0f;
+			comp.DisableSecondaryDist = 25.0f; comp.OffscreenRateDivisor = 4; comp.InterpolateSkippedFrames = 1;
+			markUroPreset();
+		}
+		if (Wui::ButtonEx(ctx, Wui::HashId("inspect.uro.preset.crowd"), { innerX + (bw + gap) * 2.0f, cardY, bw, rowH },
+			Wui::EllipsizeMiddleToWidth(ctx, Wui::Tr("panel.properties.uro.preset.crowd", "Crowd"), txtW, 15.0f),
+			theme, writable, false,
+			Wui::Tr("panel.properties.uro.preset.crowd.tip", "Preset: High-throughput crowd (Full 8 m / Half 18 m / Quarter 40 m / Secondary 12 m / Offscreen 1/8).")))
+		{
+			comp.FullRateDist = 8.0f; comp.HalfRateDist = 18.0f; comp.QuarterRateDist = 40.0f;
+			comp.DisableSecondaryDist = 12.0f; comp.OffscreenRateDivisor = 8; comp.InterpolateSkippedFrames = 1;
+			markUroPreset();
+		}
+
+		float curY = cardRect.Y + cardRect.H + gap;
+		const auto nextRowRect = [&]() -> Wui::WuiRect
+		{
+			const Wui::WuiRect r { rect.X, curY, rect.W, kRowHeight };
+			curY += kRowHeight;
+			return r;
+		};
+
+		DrawInspectorToggleRow(host, ctx, nextRowRect(), visibleRect, "inspect.uro", "Enabled",
+			Wui::Tr("panel.properties.uro.enabled", "Enable URO"),
+			Wui::Tr("panel.properties.uro.enabled.tip", "Enable or disable distance and frustum-based animation update throttling. Default: on."),
+			comp.Enabled, writable, changedFields);
+
+		if (DrawInspectorFloatRow(host, ctx, nextRowRect(), visibleRect, "inspect.uro", "FullRateDist",
+			Wui::Tr("panel.properties.uro.full_dist", "Full Rate Distance"),
+			Wui::Tr("panel.properties.uro.full_dist.tip", "Max camera distance for full per-frame (1/1) skeletal evaluation [1..500 m]. Default: 15.0 m."),
+			comp.FullRateDist, 1.0f, 500.0f, "m", 1, writable, changedFields))
+		{
+			if (comp.HalfRateDist < comp.FullRateDist)
+			{
+				comp.HalfRateDist = comp.FullRateDist;
+				if (changedFields) changedFields->push_back("HalfRateDist");
+			}
+			if (comp.QuarterRateDist < comp.HalfRateDist)
+			{
+				comp.QuarterRateDist = comp.HalfRateDist;
+				if (changedFields) changedFields->push_back("QuarterRateDist");
+			}
+		}
+
+		if (DrawInspectorFloatRow(host, ctx, nextRowRect(), visibleRect, "inspect.uro", "HalfRateDist",
+			Wui::Tr("panel.properties.uro.half_dist", "Half Rate Distance"),
+			Wui::Tr("panel.properties.uro.half_dist.tip", "Max camera distance for half-rate (1/2) interpolated updates [2..1000 m]. Default: 35.0 m."),
+			comp.HalfRateDist, std::max(2.0f, comp.FullRateDist), 1000.0f, "m", 1, writable, changedFields))
+		{
+			if (comp.QuarterRateDist < comp.HalfRateDist)
+			{
+				comp.QuarterRateDist = comp.HalfRateDist;
+				if (changedFields) changedFields->push_back("QuarterRateDist");
+			}
+		}
+
+		DrawInspectorFloatRow(host, ctx, nextRowRect(), visibleRect, "inspect.uro", "QuarterRateDist",
+			Wui::Tr("panel.properties.uro.quarter_dist", "Quarter Rate Distance"),
+			Wui::Tr("panel.properties.uro.quarter_dist.tip", "Distance threshold beyond which skeletal evaluation drops to quarter rate (1/4) or lower [5..2000 m]. Default: 70.0 m."),
+			comp.QuarterRateDist, std::max(5.0f, comp.HalfRateDist), 2000.0f, "m", 1, writable, changedFields);
+
+		DrawInspectorFloatRow(host, ctx, nextRowRect(), visibleRect, "inspect.uro", "DisableSecondaryDist",
+			Wui::Tr("panel.properties.uro.secondary_dist", "Secondary Sleep Dist"),
+			Wui::Tr("panel.properties.uro.secondary_dist.tip", "Camera distance beyond which secondary IK, SpringBone, and CharacterCloth solvers sleep [2..500 m]. Default: 25.0 m."),
+			comp.DisableSecondaryDist, 2.0f, 500.0f, "m", 1, writable, changedFields);
+
+		DrawInspectorIntRow(host, ctx, nextRowRect(), visibleRect, "inspect.uro", "OffscreenRateDivisor",
+			Wui::Tr("panel.properties.uro.offscreen_div", "Offscreen Divisor"),
+			Wui::Tr("panel.properties.uro.offscreen_div.tip", "Update skip divisor applied while the character is outside the camera frustum [1..8]. Default: 4."),
+			comp.OffscreenRateDivisor, 1, 8, writable, changedFields);
+
+		DrawInspectorToggleRow(host, ctx, nextRowRect(), visibleRect, "inspect.uro", "InterpolateSkippedFrames",
+			Wui::Tr("panel.properties.uro.interp_skipped", "Interpolate Skipped"),
+			Wui::Tr("panel.properties.uro.interp_skipped.tip", "SLERP/LERP cached skeletal pose across skipped frames to prevent motion stutter. Default: on."),
+			comp.InterpolateSkippedFrames, writable, changedFields);
+
+		// Live read-only telemetry rows
+		DrawInspectorReadOnlyRow(host, ctx, nextRowRect(), "inspect.uro", "LastCameraDist",
+			Wui::Tr("panel.properties.uro.ro_cam_dist", "Camera Distance"),
+			FormatFloatText(comp.LastCameraDist, 2) + " m",
+			Wui::Tr("panel.properties.uro.ro_cam_dist.tip", "Live read-only telemetry: straight-line distance from character entity to active camera (m)."));
+
+		DrawInspectorReadOnlyRow(host, ctx, nextRowRect(), "inspect.uro", "CurrentRateDivisor",
+			Wui::Tr("panel.properties.uro.ro_rate", "Current Rate"),
+			std::string("1/") + std::to_string(divVal),
+			Wui::Tr("panel.properties.uro.ro_rate.tip", "Live read-only telemetry: effective skeletal evaluation frequency this frame (1/1, 1/2, 1/4, or offscreen divisor)."));
+
+		DrawInspectorReadOnlyRow(host, ctx, nextRowRect(), "inspect.uro", "InFrustum",
+			Wui::Tr("panel.properties.uro.ro_frustum", "In Frustum"),
+			comp.InFrustum ? Wui::Tr("panel.properties.uro.yes_frustum", "Yes (Visible)") : Wui::Tr("panel.properties.uro.no_frustum", "No (Offscreen)"),
+			Wui::Tr("panel.properties.uro.ro_frustum.tip", "Live read-only telemetry: whether the character bounds intersect the active camera frustum."));
+
+		DrawInspectorReadOnlyRow(host, ctx, nextRowRect(), "inspect.uro", "SecondaryActive",
+			Wui::Tr("panel.properties.uro.ro_secondary", "Secondary Active"),
+			comp.SecondaryActive ? Wui::Tr("panel.properties.uro.yes_sec", "Active") : Wui::Tr("panel.properties.uro.no_sec", "Sleeping"),
+			Wui::Tr("panel.properties.uro.ro_secondary.tip", "Live read-only telemetry: whether IK / SpringBone / CharacterCloth secondary solvers are active."));
+
+		DrawInspectorReadOnlyRow(host, ctx, nextRowRect(), "inspect.uro", "EvalCounts",
+			Wui::Tr("panel.properties.uro.ro_counts", "Eval / Skip Counts"),
+			std::to_string(comp.TotalEvaluations) + " / " + std::to_string(comp.SkippedEvaluations),
+			Wui::Tr("panel.properties.uro.ro_counts.tip", "Live read-only telemetry: cumulative full skeletal evaluations vs skipped interpolated frames saved by URO."));
+
+		return (curY - rect.Y) + gap;
 	}
 
 	static float DrawRagdollInspectorCard(
@@ -5709,98 +6621,130 @@ static uint32_t s_LODGenEntityId = 0;
 		const Wui::WuiRect& visibleRect,
 		std::vector<std::string>* changedFields)
 	{
+		(void)entity;
+		(void)schema;
 		auto* comp = static_cast<MeshletComponent*>(instance);
 		if (!comp) return 0.0f;
 
 		const Wui::WuiTheme& theme = host.Theme();
-		const float startX = rect.X + 8.0f;
-		const float contentW = rect.W - 16.0f;
-		float curY = rect.Y + 4.0f;
+		const float pad = theme.Pad;
+		const float gap = theme.PadSmall;
+		const bool writable = !host.IsReadOnlyMode();
+		const float cardH = pad * 2.0f + 48.0f;
+		const Wui::WuiRect cardRect { rect.X + pad, rect.Y + gap, std::max(140.0f, rect.W - pad * 2.0f), cardH };
 
-		Wui::Label(ctx, { startX, curY + 2.0f }, "GPU (Hardware Budget):", theme.Text, theme.FontSizeSmall);
-		curY += 20.0f;
-
-		int64_t maxV = comp->MaxVertices;
-		if (Wui::DragInt(ctx, Wui::HashId("inspect.meshlet.max_v"),
-			{ startX, curY, contentW, 22.0f }, maxV, 8, 64, theme))
-		{
-			comp->MaxVertices = static_cast<uint8_t>(std::clamp(maxV, int64_t(8), int64_t(64)));
-			if (changedFields) changedFields->push_back("MaxVertices");
-			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
-		}
-		Wui::Tooltip(ctx, { startX, curY, contentW, 22.0f }, "Meshlet");
-		curY += 26.0f;
-
-		int64_t maxT = comp->MaxTriangles;
-		if (Wui::DragInt(ctx, Wui::HashId("inspect.meshlet.max_t"),
-			{ startX, curY, contentW, 22.0f }, maxT, 4, 126, theme))
-		{
-			comp->MaxTriangles = static_cast<uint8_t>(std::clamp(maxT, int64_t(4), int64_t(126)));
-			if (changedFields) changedFields->push_back("MaxTriangles");
-			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
-		}
-		Wui::Tooltip(ctx, { startX, curY, contentW, 22.0f }, "Meshlet");
-		curY += 28.0f;
-
-		Wui::Label(ctx, { startX, curY + 2.0f }, "(Viewport Overlay):", theme.Text, theme.FontSizeSmall);
-		curY += 20.0f;
-
-		bool showClusters = (comp->ShowClusters != 0);
-		if (Wui::Checkbox(ctx, Wui::HashId("inspect.meshlet.show_clusters"),
-			{ startX, curY, contentW, 22.0f }, "Cluster Pseudocolors", showClusters, theme))
-		{
-			comp->ShowClusters = showClusters ? 1 : 0;
-			if (changedFields) changedFields->push_back("ShowClusters");
-			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
-		}
-		curY += 24.0f;
-
-		bool showCones = (comp->ShowNormalCones != 0);
-		if (Wui::Checkbox(ctx, Wui::HashId("inspect.meshlet.show_cones"),
-			{ startX, curY, contentW, 22.0f }, "Normal Cones", showCones, theme))
-		{
-			comp->ShowNormalCones = showCones ? 1 : 0;
-			if (changedFields) changedFields->push_back("ShowNormalCones");
-			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
-		}
-		curY += 24.0f;
-
-		bool gpuCull = (comp->UseGpuCulling != 0);
-		const Wui::WuiRect gpuChkRect { startX, curY, contentW, theme.ControlHeight };
-		if (Wui::Checkbox(ctx, Wui::HashId("inspect.meshlet.gpu_cull"), gpuChkRect,
-			Wui::Tr("panel.properties.meshlet.gpu_cull", "GPU Compute Culling"), gpuCull, theme))
-		{
-			comp->UseGpuCulling = gpuCull ? 1 : 0;
-			if (changedFields) changedFields->push_back("UseGpuCulling");
-			if (!host.IsReadOnlyMode()) host.MarkDocumentDirty();
-		}
-		Wui::Tooltip(ctx, gpuChkRect, Wui::Tr("panel.properties.meshlet.gpu_cull.tip",
-			"Dispatch MeshletCull.slang compute shader for frustum and backface-cone cluster culling on GPU (default: on)."));
-		curY += theme.ControlHeight + theme.PadSmall;
-
-		const Wui::WuiRect cardRect { startX, curY, contentW, 80.0f };
-		Wui::PanelBackground(ctx, cardRect, theme.CardBg, theme.Radius);
-		Wui::HighlightOutline(ctx, cardRect, theme.Border, theme.Radius, 1.0f);
-
-		const std::string line1 = Wui::TrFormat("panel.properties.meshlet.clusters",
+		const std::string clusterSummary = Wui::TrFormat("panel.properties.meshlet.clusters",
 			"Clusters: {total}  (Visible: {vis} | Culled: {culled})",
-			{ { "total", std::to_string(comp->ClusterCount) }, { "vis", std::to_string(comp->VisibleClusterCount) }, { "culled", std::to_string(comp->CulledClusterCount) } });
-		const std::string line2 = Wui::TrFormat("panel.properties.meshlet.geometry",
+			{
+				{ "total", std::to_string(comp->ClusterCount) },
+				{ "vis", std::to_string(comp->VisibleClusterCount) },
+				{ "culled", std::to_string(comp->CulledClusterCount) }
+			});
+		const std::string geomSummary = Wui::TrFormat("panel.properties.meshlet.geometry",
 			"Vertices: {verts}  |  Triangles: {tris}",
-			{ { "verts", std::to_string(comp->VertexCount) }, { "tris", std::to_string(comp->TriangleCount) } });
+			{
+				{ "verts", std::to_string(comp->VertexCount) },
+				{ "tris", std::to_string(comp->TriangleCount) }
+			});
 		const std::string pipeLabel = comp->UseGpuCulling
-			? Wui::Tr("panel.properties.meshlet.pipe_gpu", "GPU Compute + Frustum/Cone")
+			? (comp->UseHiZOcclusion
+				? Wui::Tr("panel.properties.meshlet.pipe_gpu_hiz", "GPU Compute + Hi-Z Occlusion Culling")
+				: Wui::Tr("panel.properties.meshlet.pipe_gpu", "GPU Compute + Frustum/Cone"))
 			: Wui::Tr("panel.properties.meshlet.pipe_cpu", "CPU Frustum/Cone");
-		const std::string line3 = Wui::TrFormat("panel.properties.meshlet.pipeline",
+		const std::string pipeTelemetry = Wui::TrFormat("panel.properties.meshlet.pipeline",
 			"Pipeline: {mode}", { { "mode", pipeLabel } });
 
-		const float textW = std::max(80.0f, contentW - 16.0f);
-		Wui::Label(ctx, { startX + 8.0f, curY + 8.0f }, Wui::EllipsizeMiddleToWidth(ctx, line1, textW, theme.FontSizeSmall), theme.Text, theme.FontSizeSmall);
-		Wui::Label(ctx, { startX + 8.0f, curY + 32.0f }, Wui::EllipsizeMiddleToWidth(ctx, line2, textW, theme.FontSizeCaption), theme.TextMuted, theme.FontSizeCaption);
-		Wui::Label(ctx, { startX + 8.0f, curY + 54.0f }, Wui::EllipsizeMiddleToWidth(ctx, line3, textW, theme.FontSizeCaption), theme.Success, theme.FontSizeCaption);
-		curY += 88.0f;
+		const Wui::WuiColor accent = comp->Enabled
+			? (comp->UseGpuCulling ? theme.Success : theme.Accent)
+			: theme.BorderStrong;
+		float innerX = 0.0f, innerW = 0.0f, cardY = 0.0f;
+		BeginPhysicsInspectorCard(ctx, cardRect, accent,
+			Wui::Tr("panel.properties.meshlet.badge", "GPU-DRIVEN MESHLET"),
+			Wui::Tr("panel.properties.meshlet.badge.tip",
+				"GPU-driven hardware Meshlet cluster partitioning, frustum/normal-cone culling, 5-mip Hi-Z occlusion culling, and DrawIndexedIndirect rendering."),
+			clusterSummary,
+			Wui::Tr("panel.properties.meshlet.telemetry.tip",
+				"Live read-only telemetry: compiled Meshlet cluster count, surviving visible clusters, and GPU/Hi-Z culled clusters."),
+			theme, innerX, innerW, cardY);
+		(void)innerX;
+		(void)innerW;
+		(void)cardY;
 
-		return curY - rect.Y;
+		float curY = cardRect.Y + cardRect.H + gap;
+		const auto nextRowRect = [&]() -> Wui::WuiRect
+		{
+			const Wui::WuiRect r { rect.X, curY, rect.W, kRowHeight };
+			curY += kRowHeight;
+			return r;
+		};
+
+		DrawInspectorToggleRow(host, ctx, nextRowRect(), visibleRect, "inspect.meshlet", "Enabled",
+			Wui::Tr("panel.properties.meshlet.enabled", "Enable Meshlet Pipeline"),
+			Wui::Tr("panel.properties.meshlet.enabled.tip",
+				"Enable or disable GPU Meshlet cluster partitioning and indirect culling/rendering. Default: on."),
+			comp->Enabled, writable, changedFields);
+
+		DrawInspectorIntRow(host, ctx, nextRowRect(), visibleRect, "inspect.meshlet", "MaxVertices",
+			Wui::Tr("panel.properties.meshlet.max_vertices", "Max Vertices / Cluster"),
+			Wui::Tr("panel.properties.meshlet.max_vertices.tip",
+				"Maximum vertex budget per hardware Meshlet cluster [8..64]. Default: 64."),
+			comp->MaxVertices, 8, 64, writable, changedFields);
+
+		DrawInspectorIntRow(host, ctx, nextRowRect(), visibleRect, "inspect.meshlet", "MaxTriangles",
+			Wui::Tr("panel.properties.meshlet.max_triangles", "Max Triangles / Cluster"),
+			Wui::Tr("panel.properties.meshlet.max_triangles.tip",
+				"Maximum triangle budget per hardware Meshlet cluster [4..126]. Default: 126."),
+			comp->MaxTriangles, 4, 126, writable, changedFields);
+
+		DrawInspectorToggleRow(host, ctx, nextRowRect(), visibleRect, "inspect.meshlet", "ShowClusters",
+			Wui::Tr("panel.properties.meshlet.show_clusters", "Cluster Pseudocolors"),
+			Wui::Tr("panel.properties.meshlet.show_clusters.tip",
+				"Render distinct per-cluster wireframe and pseudocolor overlays in the viewport. Default: on."),
+			comp->ShowClusters, writable, changedFields);
+
+		DrawInspectorToggleRow(host, ctx, nextRowRect(), visibleRect, "inspect.meshlet", "ShowNormalCones",
+			Wui::Tr("panel.properties.meshlet.show_cones", "Normal Cones"),
+			Wui::Tr("panel.properties.meshlet.show_cones.tip",
+				"Render backface-culling normal cone direction vectors for each Meshlet cluster in the viewport. Default: on."),
+			comp->ShowNormalCones, writable, changedFields);
+
+		DrawInspectorToggleRow(host, ctx, nextRowRect(), visibleRect, "inspect.meshlet", "ShowBoundingSpheres",
+			Wui::Tr("panel.properties.meshlet.show_spheres", "Bounding Spheres"),
+			Wui::Tr("panel.properties.meshlet.show_spheres.tip",
+				"Render hardware culling bounding spheres for each Meshlet cluster in the viewport. Default: off."),
+			comp->ShowBoundingSpheres, writable, changedFields);
+
+		DrawInspectorToggleRow(host, ctx, nextRowRect(), visibleRect, "inspect.meshlet", "UseGpuCulling",
+			Wui::Tr("panel.properties.meshlet.gpu_cull", "GPU Compute Culling"),
+			Wui::Tr("panel.properties.meshlet.gpu_cull.tip",
+				"Dispatch MeshletCull.slang compute shader for frustum and backface-cone cluster culling on GPU. Default: on."),
+			comp->UseGpuCulling, writable, changedFields);
+
+		DrawInspectorToggleRow(host, ctx, nextRowRect(), visibleRect, "inspect.meshlet", "UseHiZOcclusion",
+			Wui::Tr("panel.properties.meshlet.hiz_cull", "Hi-Z Occlusion Culling"),
+			Wui::Tr("panel.properties.meshlet.hiz_cull.tip",
+				"Enable 5-mip Hi-Z hierarchical depth pyramid screen-space occlusion culling in the GPU Meshlet compute pass. Default: on."),
+			comp->UseHiZOcclusion, writable, changedFields);
+
+		DrawInspectorReadOnlyRow(host, ctx, nextRowRect(), "inspect.meshlet", "ClusterCount",
+			Wui::Tr("panel.properties.meshlet.ro_clusters", "Cluster Stats"),
+			clusterSummary,
+			Wui::Tr("panel.properties.meshlet.ro_clusters.tip",
+				"Live read-only telemetry: total compiled Meshlet clusters, visible clusters, and culled clusters."));
+
+		DrawInspectorReadOnlyRow(host, ctx, nextRowRect(), "inspect.meshlet", "Geometry",
+			Wui::Tr("panel.properties.meshlet.ro_geometry", "Geometry"),
+			geomSummary,
+			Wui::Tr("panel.properties.meshlet.ro_geometry.tip",
+				"Live read-only telemetry: total mesh vertex and triangle counts partitioned into Meshlets."));
+
+		DrawInspectorReadOnlyRow(host, ctx, nextRowRect(), "inspect.meshlet", "Pipeline",
+			Wui::Tr("panel.properties.meshlet.ro_pipeline", "Culling Pipeline"),
+			pipeTelemetry,
+			Wui::Tr("panel.properties.meshlet.ro_pipeline.tip",
+				"Live read-only telemetry: active GPU or CPU Meshlet culling and indirect draw pipeline stage."));
+
+		return (curY - rect.Y) + gap;
 	}
 
 
@@ -5838,7 +6782,7 @@ static uint32_t s_LODGenEntityId = 0;
 		openTheme.Text = Wui::WuiColor{ 0.95f, 0.85f, 0.30f, 1.0f };
 		openTheme.Border = Wui::WuiColor{ 0.95f, 0.78f, 0.20f, 0.90f };
 		if (Wui::Button(ctx, Wui::HashId("inspect.pcg.btn_open_workbench"), openBtnRect,
-			"打开 PCG 编辑器", openTheme))
+			Wui::Tr("panel.properties.pcg.open_editor", "Open PCG Editor"), openTheme))
 		{
 			host.OpenPcgEditorForEntity(entity, comp->RuleAsset.HasPath() ? StringPool::Get().PathOf(comp->RuleAsset.Path) : "");
 		}
@@ -6034,7 +6978,7 @@ static uint32_t s_LODGenEntityId = 0;
 		curY += 28.0f;
 
 		if (Wui::Button(ctx, Wui::HashId("inspect.pcg.btn_generate"),
-			{ startX, curY, halfW, 26.0f }, "1. 求解点云并预览", theme))
+			{ startX, curY, halfW, 26.0f }, Wui::Tr("panel.properties.pcg.solve_preview", "1. Solve & Preview Points"), theme))
 		{
 			Scene* scene = entity.GetScene();
 			if (scene)
@@ -6463,18 +7407,29 @@ void LoadEQSPreset(uint8_t mode, EQSPreviewState& state)
 			else if (t.Type == 4) EQSCoverSystem::GetMutableCustomWeights().ElevationWeight = t.Weight;
 		}
 
-		char statusBuf[256];
 		if (found)
 		{
-			std::snprintf(statusBuf, sizeof(statusBuf),
-				"成功求得最佳掩体候选点: 采样数 %zu | 坐标 (%.1f, %.1f, %.1f) | 战术评分 %.2f",
-				state.TotalSampleCount, bestPos.x, bestPos.y, bestPos.z, bestScore);
+			char xBuf[24] = {}, yBuf[24] = {}, zBuf[24] = {}, scoreBuf[24] = {};
+			std::snprintf(xBuf, sizeof(xBuf), "%.1f", bestPos.x);
+			std::snprintf(yBuf, sizeof(yBuf), "%.1f", bestPos.y);
+			std::snprintf(zBuf, sizeof(zBuf), "%.1f", bestPos.z);
+			std::snprintf(scoreBuf, sizeof(scoreBuf), "%.2f", bestScore);
+			state.LastStatus = Wui::TrFormat("panel.properties.eqs.found",
+				"Best cover candidate: {samples} samples | pos ({x}, {y}, {z}) | score {score}",
+				{
+					{ "samples", std::to_string(state.TotalSampleCount) },
+					{ "x", xBuf },
+					{ "y", yBuf },
+					{ "z", zBuf },
+					{ "score", scoreBuf }
+				});
 		}
 		else
 		{
-			std::snprintf(statusBuf, sizeof(statusBuf), "未找到合格掩体候选点 (采样总数: %zu)", state.TotalSampleCount);
+			state.LastStatus = Wui::TrFormat("panel.properties.eqs.not_found",
+				"No valid cover candidate found (total samples: {samples})",
+				{ { "samples", std::to_string(state.TotalSampleCount) } });
 		}
-		state.LastStatus = statusBuf;
 
 		return found;
 	}
@@ -6592,17 +7547,32 @@ void LoadEQSPreset(uint8_t mode, EQSPreviewState& state)
 		Wui::HighlightOutline(ctx, cardRect, Wui::WuiColor{ 0.20f, 0.90f, 0.70f, 0.50f }, 4.0f, 1.0f);
 
 		const size_t activeCells = FoliageInteractionSystem::GetActiveCellCount();
-		char line1[128], line2[128];
+		std::string line1;
+		char line2[128];
 		if (g_FoliagePreviewState.Active && g_FoliagePreviewState.TargetEntity == static_cast<entt::entity>(entity))
 		{
 			const glm::vec3 d = g_FoliagePreviewState.Displacement;
-			std::snprintf(line1, sizeof(line1), ": (%.2f, %.2f, %.2f) : %.2fm | : %zu",
-				d.x, d.y, d.z, g_FoliagePreviewState.PushMagnitude, activeCells);
+			char dxBuf[24] = {}, dyBuf[24] = {}, dzBuf[24] = {}, magBuf[24] = {};
+			std::snprintf(dxBuf, sizeof(dxBuf), "%.2f", d.x);
+			std::snprintf(dyBuf, sizeof(dyBuf), "%.2f", d.y);
+			std::snprintf(dzBuf, sizeof(dzBuf), "%.2f", d.z);
+			std::snprintf(magBuf, sizeof(magBuf), "%.2f", g_FoliagePreviewState.PushMagnitude);
+			line1 = Wui::TrFormat("panel.properties.foliage.tele_active",
+				"Disp: ({dx}, {dy}, {dz}) Mag: {mag}m | Cells: {cells}",
+				{
+					{ "dx", dxBuf },
+					{ "dy", dyBuf },
+					{ "dz", dzBuf },
+					{ "mag", magBuf },
+					{ "cells", std::to_string(activeCells) }
+				});
 			std::snprintf(line2, sizeof(line2), "Physics: dynamic response  |  Trails: %s", comp->LeaveTracks ? "Recorded" : "Disabled");
 		}
 		else
 		{
-			std::snprintf(line1, sizeof(line1), ": (Displacement: 0.00, 0.00, 0.00) | : %zu", activeCells);
+			line1 = Wui::TrFormat("panel.properties.foliage.tele_idle",
+				"Idle (Displacement: 0.00, 0.00, 0.00) | Active Cells: {cells}",
+				{ { "cells", std::to_string(activeCells) } });
 			std::snprintf(line2, sizeof(line2), "Damping recovery: %.1f /s  |  Radius: %.1f m", comp->RecoverySpeed, comp->PushRadius);
 		}
 		Wui::Label(ctx, { startX + 8.0f, curY + 8.0f }, line1, theme.Accent, theme.FontSizeBody);
@@ -6849,6 +7819,15 @@ float PropertiesPanel::DrawComponentInspector(Wui::WuiContext& ctx, const Wui::W
 		}
 		else if (schema.Id.Name == "World::MeshletComponent")
 			height = DrawMeshletInspector(m_Host, ctx, rect, entity, instance, schema, visibleRect, &changedFields);
+		else if (schema.Id.Name == "World::PoseSpaceDeformerComponent")
+			height = DrawPoseSpaceDeformerInspectorCard(m_Host, ctx, rect, entity,
+				*static_cast<PoseSpaceDeformerComponent*>(instance), visibleRect, &changedFields);
+		else if (schema.Id.Name == "World::CharacterClothComponent")
+			height = DrawCharacterClothInspectorCard(m_Host, ctx, rect, entity,
+				*static_cast<CharacterClothComponent*>(instance), visibleRect, &changedFields);
+		else if (schema.Id.Name == "World::AnimOptimizationComponent")
+			height = DrawAnimOptimizationInspectorCard(m_Host, ctx, rect, entity,
+				*static_cast<AnimOptimizationComponent*>(instance), visibleRect, &changedFields);
 		else if (schema.Id.Name == "World::BiomePCGComponent")
 			height = DrawBiomePCGInspector(m_Host, ctx, rect, entity, instance, schema, visibleRect, &changedFields);
 		else if (schema.Id.Name == "World::FoliageInteractionComponent")
@@ -7341,7 +8320,7 @@ float PropertiesPanel::DrawPhysicsMaterialInspector(Wui::WuiContext& ctx, const 
 
 			const Wui::WuiRect syncBtnRect { rect.X + 8.0f + btnW + 6.0f, y, 130.0f, 22.0f };
 			Wui::Tooltip(ctx, syncBtnRect, "Reload friction and restitution values from the asset file");
-			if (Wui::Button(ctx, Wui::HashId("pmat.inspector.sync"), syncBtnRect, "从资产同步", theme))
+			if (Wui::Button(ctx, Wui::HashId("pmat.inspector.sync"), syncBtnRect, Wui::Tr("panel.properties.pmat.sync", "Sync from Asset"), theme))
 			{
 				std::filesystem::path full = currentPath;
 				if (!full.is_absolute())
@@ -7430,7 +8409,7 @@ float PropertiesPanel::DrawAudioSourceInspector(Wui::WuiContext& ctx, const Wui:
 	std::string playTooltip = hasSound ? ("Preview sound: " + soundEventId) : "No sound assigned. Bind a sound asset first.";
 
 	Wui::Tooltip(ctx, btnPlay, playTooltip);
-	if (Wui::Button(ctx, Wui::HashId("prop.audiosrc.play"), btnPlay, "试听", theme))
+	if (Wui::Button(ctx, Wui::HashId("prop.audiosrc.play"), btnPlay, Wui::Tr("panel.properties.audio.preview", "Preview"), theme))
 	{
 		if (hasSound)
 		{
@@ -7447,14 +8426,14 @@ float PropertiesPanel::DrawAudioSourceInspector(Wui::WuiContext& ctx, const Wui:
 	}
 
 	Wui::Tooltip(ctx, btnStop, "Stop sound preview");
-	if (Wui::Button(ctx, Wui::HashId("prop.audiosrc.stop"), btnStop, "停止", theme))
+	if (Wui::Button(ctx, Wui::HashId("prop.audiosrc.stop"), btnStop, Wui::Tr("panel.properties.audio.stop", "Stop"), theme))
 	{
 		Audio::AudioSystem::Get().StopAll(0.05f);
 	}
 
 	const Wui::WuiRect btnEdit { rect.X + 184.0f, y, 96.0f, 24.0f };
 	Wui::Tooltip(ctx, btnEdit, ".wsound");
-	if (Wui::Button(ctx, Wui::HashId("prop.audiosrc.edit"), btnEdit, "✎ Edit Event", theme))
+	if (Wui::Button(ctx, Wui::HashId("prop.audiosrc.edit"), btnEdit, Wui::Tr("panel.properties.audio.edit_event", "Edit Event"), theme))
 	{
 		if (hasSound)
 		{
@@ -7470,7 +8449,7 @@ float PropertiesPanel::DrawAudioSourceInspector(Wui::WuiContext& ctx, const Wui:
 	float noticeY = curY + 4.0f;
 	if (hasSound)
 	{
-		std::string statusText = "● Status: Ready" + std::string(comp->Spatial3D ? " " : " ");
+		std::string statusText = Wui::Tr("panel.properties.audio.status_ready", "Status: Ready");
 		Wui::Label(ctx, { rect.X + 14.0f, noticeY }, statusText, theme.Success, 10.5f);
 	}
 
@@ -7661,7 +8640,7 @@ float PropertiesPanel::DrawCapsuleCollider2DInspector(Wui::WuiContext& ctx, cons
 
 	const bool editingCollider = m_Host.IsEditingCollider();
 	const Wui::WuiRect btnEditCol { rect.X + 12.0f, y, std::min(220.0f, rect.W - 24.0f), 24.0f };
-	std::string editColText = editingCollider ? "完成编辑" : " Edit Collider";
+	std::string editColText = editingCollider ? Wui::Tr("panel.properties.collider2d.done_editing", "Done Editing") : Wui::Tr("panel.properties.collider2d.edit_collider", "Edit Collider");
 	Wui::Tooltip(ctx, btnEditCol, "Edit the capsule collider in the viewport");
 	if (Wui::Button(ctx, Wui::HashId("prop.cap2d.edit"), btnEditCol, editColText, theme))
 	{
@@ -7682,7 +8661,7 @@ float PropertiesPanel::DrawBoxCollider2DInspector(Wui::WuiContext& ctx, const Wu
 
 	const bool editingCollider = m_Host.IsEditingCollider();
 	const Wui::WuiRect btnEditCol { rect.X + 12.0f, y, std::min(220.0f, rect.W - 24.0f), 24.0f };
-	std::string editColText = editingCollider ? "完成编辑" : " Edit Collider";
+	std::string editColText = editingCollider ? Wui::Tr("panel.properties.collider2d.done_editing", "Done Editing") : Wui::Tr("panel.properties.collider2d.edit_collider", "Edit Collider");
 	Wui::Tooltip(ctx, btnEditCol, "Edit the box collider in the viewport");
 	if (Wui::Button(ctx, Wui::HashId("prop.box2d.edit"), btnEditCol, editColText, theme))
 	{
@@ -7703,7 +8682,7 @@ float PropertiesPanel::DrawCircleCollider2DInspector(Wui::WuiContext& ctx, const
 
 	const bool editingCollider = m_Host.IsEditingCollider();
 	const Wui::WuiRect btnEditCol { rect.X + 12.0f, y, std::min(220.0f, rect.W - 24.0f), 24.0f };
-	std::string editColText = editingCollider ? "完成编辑" : " Edit Collider";
+	std::string editColText = editingCollider ? Wui::Tr("panel.properties.collider2d.done_editing", "Done Editing") : Wui::Tr("panel.properties.collider2d.edit_collider", "Edit Collider");
 	Wui::Tooltip(ctx, btnEditCol, "Edit the circle collider in the viewport");
 	if (Wui::Button(ctx, Wui::HashId("prop.circle2d.edit"), btnEditCol, editColText, theme))
 	{
@@ -7733,7 +8712,7 @@ float PropertiesPanel::DrawSpriteAnimatorInspector(Wui::WuiContext& ctx, const W
 	const Wui::WuiRect btnPlay { rect.X + 12.0f, y, btnW, btnH };
 	const Wui::WuiRect btnReset{ rect.X + 98.0f, y, btnW, btnH };
 
-	std::string playText = anim->Playing ? "|| Pause" : "播放";
+	std::string playText = anim->Playing ? Wui::Tr("panel.properties.sprite_anim.pause", "|| Pause") : Wui::Tr("panel.properties.sprite_anim.play", "Play");
 	if (Wui::Button(ctx, Wui::HashId("prop.anim.play"), btnPlay, playText, theme))
 	{
 		anim->Playing = !anim->Playing;
@@ -7741,7 +8720,7 @@ float PropertiesPanel::DrawSpriteAnimatorInspector(Wui::WuiContext& ctx, const W
 		if (changedFields) changedFields->push_back("Playing");
 	}
 
-	if (Wui::Button(ctx, Wui::HashId("prop.anim.reset"), btnReset, "重置", theme))
+	if (Wui::Button(ctx, Wui::HashId("prop.anim.reset"), btnReset, Wui::Tr("panel.properties.sprite_anim.reset", "Reset"), theme))
 	{
 		anim->CurrentTime = 0.0f;
 		anim->CurrentFrame = 0;
@@ -7779,8 +8758,9 @@ float PropertiesPanel::DrawSpriteAnimatorInspector(Wui::WuiContext& ctx, const W
 	}
 	y += 28.0f;
 
-	std::string statusMsg = anim->Playing ? ("● Playing | Progress: " + std::to_string(anim->CurrentTime).substr(0, 4) + "s | Frame " + std::to_string(anim->CurrentFrame))
-		: (anim->Finished ? "播放结束" : "|| Paused");
+	std::string statusMsg = anim->Playing
+		? Wui::TrFormat("panel.properties.sprite_anim.playing", "Playing | Progress: {time}s | Frame {frame}", { { "time", std::to_string(anim->CurrentTime).substr(0, 4) }, { "frame", std::to_string(anim->CurrentFrame) } })
+		: (anim->Finished ? Wui::Tr("panel.properties.sprite_anim.finished", "Finished") : Wui::Tr("panel.properties.sprite_anim.paused", "|| Paused"));
 	Wui::Label(ctx, { rect.X + 14.0f, y + 2.0f }, statusMsg, anim->Playing ? theme.Accent : theme.TextMuted, 10.5f);
 	y += 20.0f;
 
@@ -7799,7 +8779,7 @@ float PropertiesPanel::DrawFreeformLight2DInspector(Wui::WuiContext& ctx, const 
 	if (!light) return height;
 
 	auto pts = light->GetLocalPolygon();
-	std::string summary = "2D (Freeform Shape ·" + std::to_string(pts.size()) + " vertices):";
+	std::string summary = Wui::TrFormat("panel.properties.freeform2d.summary", "2D Freeform Shape ({count} vertices):", { { "count", std::to_string(pts.size()) } });
 	Wui::Label(ctx, { rect.X + 12.0f, y + 2.0f }, summary, theme.TextMuted, 11.5f);
 	y += 20.0f;
 
@@ -7968,10 +8948,10 @@ float PropertiesPanel::DrawPixelPerfectCameraInspector(Wui::WuiContext& ctx, con
 	const float btnH = 22.0f;
 	struct ResPreset { const char* id; const char* label; int w; int h; };
 	const ResPreset presets[4] = {
-		{ "prop.ppc.320", "320×180", 320, 180 },
-		{ "prop.ppc.640", "640×360", 640, 360 },
-		{ "prop.ppc.256", "256×240", 256, 240 },
-		{ "prop.ppc.160", "160×144", 160, 144 }
+		{ "prop.ppc.320", "320x180", 320, 180 },
+		{ "prop.ppc.640", "640x360", 640, 360 },
+		{ "prop.ppc.256", "256x240", 256, 240 },
+		{ "prop.ppc.160", "160x144", 160, 144 }
 	};
 	for (int i = 0; i < 4; ++i)
 	{
@@ -8087,7 +9067,7 @@ float PropertiesPanel::DrawPolygonCollider2DInspector(Wui::WuiContext& ctx, cons
 
 	const bool editingCollider = m_Host.IsEditingCollider();
 	const Wui::WuiRect btnEditCol { rect.X + 12.0f, y, std::min(220.0f, rect.W - 24.0f), 24.0f };
-	std::string editColText = editingCollider ? "完成编辑" : " Edit Polygon";
+	std::string editColText = editingCollider ? Wui::Tr("panel.properties.collider2d.done_editing", "Done Editing") : Wui::Tr("panel.properties.collider2d.edit_polygon", "Edit Polygon");
 	Wui::Tooltip(ctx, btnEditCol, "Edit the polygon collider in the viewport");
 	if (Wui::Button(ctx, Wui::HashId("prop.poly2d.edit"), btnEditCol, editColText, theme))
 	{
@@ -8147,7 +9127,7 @@ float PropertiesPanel::DrawChainCollider2DInspector(Wui::WuiContext& ctx, const 
 
 	const bool editingCollider = m_Host.IsEditingCollider();
 	const Wui::WuiRect btnEditCol { rect.X + 12.0f, y, std::min(220.0f, rect.W - 24.0f), 24.0f };
-	std::string editColText = editingCollider ? "完成编辑" : " Edit Chain";
+	std::string editColText = editingCollider ? Wui::Tr("panel.properties.collider2d.done_editing", "Done Editing") : Wui::Tr("panel.properties.collider2d.edit_chain", "Edit Chain");
 	Wui::Tooltip(ctx, btnEditCol, "Edit the chain collider in the viewport");
 	if (Wui::Button(ctx, Wui::HashId("prop.chain2d.edit"), btnEditCol, editColText, theme))
 	{
@@ -8177,8 +9157,8 @@ float PropertiesPanel::DrawCompositeCollider2DInspector(Wui::WuiContext& ctx, co
 	const Wui::WuiRect btnPoly  { rect.X + 12.0f, y, btnW, btnH };
 	const Wui::WuiRect btnChain { rect.X + 138.0f, y, btnW, btnH };
 
-	const std::string polyText = (comp->GeometryType == 0) ? "● (Polygons)" : "Polygons";
-	const std::string chainText = (comp->GeometryType == 1) ? "● (OutlineChain)" : "OutlineChain";
+	const std::string polyText = (comp->GeometryType == 0) ? Wui::Tr("panel.properties.comp2d.polygons_active", "* Polygons") : Wui::Tr("panel.properties.comp2d.polygons", "Polygons");
+	const std::string chainText = (comp->GeometryType == 1) ? Wui::Tr("panel.properties.comp2d.chain_active", "* OutlineChain") : Wui::Tr("panel.properties.comp2d.chain", "OutlineChain");
 
 	Wui::Tooltip(ctx, btnPoly, "Merge into a polygon union (Box2D polygon collider)");
 	if (Wui::Button(ctx, Wui::HashId("prop.comp2d.geom_poly"), btnPoly, polyText, theme))
@@ -8241,9 +9221,7 @@ float PropertiesPanel::DrawCompositeCollider2DInspector(Wui::WuiContext& ctx, co
 
 	if (totalColliders > 0)
 	{
-		std::string summary = "已聚合 " + std::to_string(totalColliders) + "(Box:" +
-			std::to_string(boxCount) + ", Poly: " + std::to_string(polyCount) +
-			", Circle: " + std::to_string(circleCount) + ", Cap: " + std::to_string(capsuleCount) + ")";
+		std::string summary = Wui::TrFormat("panel.properties.comp2d.summary", "Aggregated {total} (Box:{box}, Poly:{poly}, Circle:{circle}, Cap:{cap})", { { "total", std::to_string(totalColliders) }, { "box", std::to_string(boxCount) }, { "poly", std::to_string(polyCount) }, { "circle", std::to_string(circleCount) }, { "cap", std::to_string(capsuleCount) } });
 		Wui::Label(ctx, { cardRect.X + 10.0f, cardRect.Y + 6.0f }, summary, theme.Success, 11.5f);
 
 		std::string geomNote = (comp->GeometryType == 0)
@@ -8280,14 +9258,14 @@ float PropertiesPanel::DrawPlatformEffector2DInspector(Wui::WuiContext& ctx, con
 	const Wui::WuiRect btn180 { rect.X + 12.0f, y, btnW, btnH };
 	const Wui::WuiRect btn90  { rect.X + 114.0f, y, btnW, btnH };
 
-	if (Wui::Button(ctx, Wui::HashId("prop.plat2d.preset_180"), btn180, "Upper hemisphere 180°", theme))
+	if (Wui::Button(ctx, Wui::HashId("prop.plat2d.preset_180"), btn180, Wui::Tr("panel.properties.plat2d.preset_180", "Upper hemisphere 180 deg"), theme))
 	{
 		effector->SurfaceArc = 180.0f;
 		effector->RotationalOffset = 0.0f;
 		effector->OneWay = true;
 		if (changedFields) { changedFields->push_back("SurfaceArc"); changedFields->push_back("RotationalOffset"); changedFields->push_back("OneWay"); }
 	}
-	if (Wui::Button(ctx, Wui::HashId("prop.plat2d.preset_90"), btn90, "Vertical top 90°", theme))
+	if (Wui::Button(ctx, Wui::HashId("prop.plat2d.preset_90"), btn90, Wui::Tr("panel.properties.plat2d.preset_90", "Vertical top 90 deg"), theme))
 	{
 		effector->SurfaceArc = 90.0f;
 		effector->RotationalOffset = 0.0f;
@@ -8319,7 +9297,7 @@ float PropertiesPanel::DrawPointLight2DInspector(Wui::WuiContext& ctx, const Wui
 	const Wui::WuiRect btnCrystal { rect.X + 102.0f, y, btnW, btnH };
 	const Wui::WuiRect btnSpot    { rect.X + 192.0f, y, btnW, btnH };
 
-	Wui::Tooltip(ctx, btnTorch, "(Intensity=1.8, OuterRadius=5.5m, 360°)");
+	Wui::Tooltip(ctx, btnTorch, Wui::Tr("panel.properties.light2d.preset_torch.tip", "(Intensity=1.8, OuterRadius=5.5m, 360 deg)"));
 	if (Wui::Button(ctx, Wui::HashId("prop.light2d.preset_torch"), btnTorch, "Torch Warm Light", theme))
 	{
 		light->Color = { 1.0f, 0.62f, 0.22f };
@@ -8340,7 +9318,7 @@ float PropertiesPanel::DrawPointLight2DInspector(Wui::WuiContext& ctx, const Wui
 		}
 	}
 
-	Wui::Tooltip(ctx, btnCrystal, "(Intensity=1.5, OuterRadius=4.5m, 360°)");
+	Wui::Tooltip(ctx, btnCrystal, Wui::Tr("panel.properties.light2d.preset_crystal.tip", "(Intensity=1.5, OuterRadius=4.5m, 360 deg)"));
 	if (Wui::Button(ctx, Wui::HashId("prop.light2d.preset_crystal"), btnCrystal, "Magic Crystal", theme))
 	{
 		light->Color = { 0.25f, 0.82f, 1.0f };
@@ -8361,7 +9339,7 @@ float PropertiesPanel::DrawPointLight2DInspector(Wui::WuiContext& ctx, const Wui
 		}
 	}
 
-	Wui::Tooltip(ctx, btnSpot, "(Intensity=2.0, OuterRadius=8.0m, 32°~65°)");
+	Wui::Tooltip(ctx, btnSpot, Wui::Tr("panel.properties.light2d.preset_spot.tip", "(Intensity=2.0, OuterRadius=8.0m, 32-65 deg)"));
 	if (Wui::Button(ctx, Wui::HashId("prop.light2d.preset_spot"), btnSpot, "Cone Flashlight", theme))
 	{
 		light->Color = { 0.95f, 0.96f, 0.85f };
@@ -8662,7 +9640,7 @@ float PropertiesPanel::DrawRevoluteJoint2DInspector(Wui::WuiContext& ctx, const 
 	const Wui::WuiRect btnMotor  { rect.X + 12.0f + (btnW + gap) * 2.0f, y, btnW, btnH };
 
 	Wui::Tooltip(ctx, btnFree, "Free: 360 degrees (EnableLimit=false, EnableMotor=false)");
-	if (Wui::Button(ctx, Wui::HashId("prop.revolute2d.preset_free"), btnFree, "Free Hinge 360°", theme))
+	if (Wui::Button(ctx, Wui::HashId("prop.revolute2d.preset_free"), btnFree, Wui::Tr("panel.properties.rev2d.preset_free", "Free Hinge 360 deg"), theme))
 	{
 		joint->EnableLimit = false;
 		joint->EnableMotor = false;
@@ -8675,7 +9653,7 @@ float PropertiesPanel::DrawRevoluteJoint2DInspector(Wui::WuiContext& ctx, const 
 	}
 
 	Wui::Tooltip(ctx, btnPend, "Pendulum: -45 to +45 degrees (EnableLimit=true, LowerAngle=-45.0, UpperAngle=45.0)");
-	if (Wui::Button(ctx, Wui::HashId("prop.revolute2d.preset_pendulum"), btnPend, "Pendulum ±45°", theme))
+	if (Wui::Button(ctx, Wui::HashId("prop.revolute2d.preset_pendulum"), btnPend, Wui::Tr("panel.properties.rev2d.preset_pendulum", "Pendulum +/-45 deg"), theme))
 	{
 		joint->EnableLimit = true;
 		joint->LowerAngle = -45.0f;
@@ -8690,7 +9668,7 @@ float PropertiesPanel::DrawRevoluteJoint2DInspector(Wui::WuiContext& ctx, const 
 	}
 
 	Wui::Tooltip(ctx, btnMotor, "Motor: 180 deg/s (EnableMotor=true, MotorSpeed=180.0, MaxMotorTorque=25.0)");
-	if (Wui::Button(ctx, Wui::HashId("prop.revolute2d.preset_motor"), btnMotor, "Rotating Motor (180°/s)", theme))
+	if (Wui::Button(ctx, Wui::HashId("prop.revolute2d.preset_motor"), btnMotor, Wui::Tr("panel.properties.rev2d.preset_motor", "Rotating Motor (180 deg/s)"), theme))
 	{
 		joint->EnableMotor = true;
 		joint->MotorSpeed = 180.0f;
@@ -9707,7 +10685,7 @@ float PropertiesPanel::DrawEditorOnlyInspector(Wui::WuiContext& ctx, const Wui::
 	Wui::HighlightOutline(ctx, cardRect, Wui::WuiColor{ 0.95f, 0.55f, 0.15f, 0.90f }, 6.0f, 1.0f);
 
 	Wui::Label(ctx, { cardRect.X + 8.0f, cardRect.Y + 6.0f },
-		"● (Editor-Only Entity)", Wui::WuiColor{ 0.95f, 0.60f, 0.18f, 1.0f }, 12.0f);
+		Wui::Tr("panel.properties.editor_only.badge", "[Editor-Only Entity]"), Wui::WuiColor{ 0.95f, 0.60f, 0.18f, 1.0f }, 12.0f);
 	Wui::Label(ctx, { cardRect.X + 8.0f, cardRect.Y + 24.0f },
 		"This entity and its children will be excluded during level cook and standalone runtime.", theme.TextMuted, 11.0f);
 

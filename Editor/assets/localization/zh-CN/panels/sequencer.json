@@ -187,5 +187,10 @@
   "panel.sequencer.status.runtime_badge": "运行态（组件播放中）",
   "panel.sequencer.status.yielded_badge": "已交还组件播放",
   "panel.sequencer.empty.pick_level": "从关卡选取 ({count}) ▼",
-  "panel.sequencer.empty.pick_level.tip": "快速加载当前关卡实体上挂载的序列资产。"
+  "panel.sequencer.empty.pick_level.tip": "快速加载当前关卡实体上挂载的序列资产。",
+  "panel.sequencer.kind.bone_pose": "骨骼姿态轨道",
+  "panel.sequencer.field.bone": "骨骼名",
+  "panel.sequencer.field.bone.tip": "要覆写局部变换的骨骼节点名称。",
+  "panel.sequencer.pose_keyed_notify": "已为 {entity} 在 {time}s 记录姿态关键帧（{bones} 根骨骼，{morphs} 个变形通道）",
+  "panel.sequencer.pose_keyed_status": "已记录 {entity} @ {time}s 姿态帧（{bones} 骨骼 / {morphs} 变形）"
 }

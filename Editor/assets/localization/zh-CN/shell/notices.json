@@ -79,5 +79,6 @@
   "notice.asset.opened_animgraph": "已在动画图编辑器中打开：{path}",
   "notice.asset.opened_skeleton_preview": "已打开 3D 骨架预览：{path}",
   "notice.asset.opened_clip_preview": "已打开 3D 动画片段预览：{path}",
-  "notice.asset.opened_material_editor": "已在材质编辑器中打开：{path}"
+  "notice.asset.opened_material_editor": "已在材质编辑器中打开：{path}",
+  "notice.asset.opened_psd_preview": "已打开姿态空间修型器预览：{path}"
 }

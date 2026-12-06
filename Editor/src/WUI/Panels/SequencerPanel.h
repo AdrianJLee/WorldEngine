@@ -12,6 +12,9 @@ namespace World
 	class SequencerPanel final : public EditorPanel
 	{
 	public:
+		SequencerPanel();
+		~SequencerPanel() override;
+
 		const char* Id() const override { return "sequencer_panel"; }
 		const char* Title() const override;
 
@@ -41,7 +44,20 @@ namespace World
 		float GetCurrentTime() const noexcept { return m_CurrentTime; }
 		void SetCurrentTime(float time, PanelHost* host = nullptr);
 
+		struct PosedBoneCapture
+		{
+			std::string BoneName;
+			glm::vec3 LocalTranslation { 0.0f };
+			glm::quat LocalRotation { 1.0f, 0.0f, 0.0f, 0.0f };
+			glm::vec3 LocalScale { 1.0f };
+		};
+
 		bool RecordTransformKeyForEntity(Entity entity, PanelHost* host = nullptr);
+		bool RecordPoseKeyForEntity(Entity entity, float timeOpt = -1.0f, PanelHost* host = nullptr,
+			const std::vector<PosedBoneCapture>* posedBones = nullptr);
+		static SequencerPanel* GetActiveInstance() noexcept { return s_ActiveInstance; }
+		static bool RecordEntityPoseKeyframe(Scene& scene, entt::entity entityHandle, float timeOpt = -1.0f,
+			PanelHost* host = nullptr, const std::vector<PosedBoneCapture>* posedBones = nullptr);
 		void SelectTrackForEntity(const std::string& entityName);
 		std::string GetSelectedTrackEntityName() const;
 
@@ -58,7 +74,8 @@ namespace World
 			ClipSpan,
 			Camera,
 			Light,
-			Event
+			Event,
+			BonePose
 		};
 
 		enum class ClipDragMode : uint8_t
@@ -109,6 +126,7 @@ namespace World
 
 		mutable std::string m_CachedTitle;
 
+		static SequencerPanel* s_ActiveInstance;
 		static std::string s_PendingOpenPath;
 		std::string m_LoadedPath;
 		SequenceAssetData m_Sequence;

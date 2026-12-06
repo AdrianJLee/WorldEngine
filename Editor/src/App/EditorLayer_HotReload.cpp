@@ -487,7 +487,7 @@ bool EditorLayer::ImportModelFile(const std::string& sourcePath, std::string* me
 		if (!World::Asset::ImportFile(source, World::Paths::AssetRoot(), &imported, &error,
 			destinationLogicalDir))
 		{
-			const std::string failure = "glTF :" + (error.empty() ? std::string("Unknown error") : error);
+			const std::string failure = "Model import failed: " + (error.empty() ? std::string("Unknown error") : error);
 			if (message) *message = failure;
 			ShowError(failure);
 			return false;
@@ -574,7 +574,7 @@ bool EditorLayer::StartImportModelFileAsync(const std::string& sourcePath,
 				if (!World::Asset::ImportFile(source, resolvedRoot, &imported, &error, destinationLogicalDir))
 				{
 					result.Success = false;
-					result.Message = "glTF import failed: " + (error.empty() ? std::string("Unknown error") : error);
+					result.Message = "Model import failed: " + (error.empty() ? std::string("Unknown error") : error);
 					return result;
 				}
 				std::string logicalModel = imported.WModelPath;
@@ -674,7 +674,7 @@ void EditorLayer::WaitForPendingModelImports(){
 
 void EditorLayer::ImportModelDialog(){
 		std::string path = FileDialogs::OpenFile(
-			"3D Models (*.gltf;*.glb;*.obj)\0*.gltf;*.glb;*.obj\0glTF Model (*.gltf;*.glb)\0*.gltf;*.glb\0Wavefront OBJ (*.obj)\0*.obj\0All Files (*.*)\0*.*\0");
+			"3D Models (*.gltf;*.glb;*.obj;*.fbx)\0*.gltf;*.glb;*.obj;*.fbx\0glTF Model (*.gltf;*.glb)\0*.gltf;*.glb\0Autodesk FBX (*.fbx)\0*.fbx\0Wavefront OBJ (*.obj)\0*.obj\0All Files (*.*)\0*.*\0");
 		if (path.empty())
 			return;
 		m_Shell.RequestImportDestination(path);

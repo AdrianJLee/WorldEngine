@@ -221,6 +221,10 @@ namespace World
 		static bool ConsumeReflectionProbeRecaptureRequest();
 		static void ReportReflectionProbeCaptured(uint32_t faceRes);
 		static void GetReflectionProbeStatus(uint32_t& outGeneration, uint32_t& outFaceRes, bool& outReady);
+		static glm::vec3 EvaluateSssssBilateralWeight(float tapOffsetWorld, float depthDeltaMeters, float scatterRadius);
+		static float ComputeSssssUvStep(float projFocalScale, float linearDepthMeters, float scatterRadius,
+			float maxUvStep = 0.06f, bool isOrthographic = false);
+		static float EvaluateSssssHighlightWeight(float centerLuma, float sampleLuma);
 	};
 
 	struct LightingPostProcessInputs
@@ -252,7 +256,7 @@ namespace World
 	public:
 		static constexpr uint32_t kBloomMipCount = 5;
 		static constexpr uint32_t kHiZMipCount = 5;
-		static constexpr uint32_t kFramesInFlight = 2;
+		static constexpr uint32_t kFramesInFlight = 3;
 		static constexpr uint32_t kBrdfLutSize = 128;
 
 		void Init(const Rhi::Handle<Rhi::Device>& device);
@@ -276,6 +280,13 @@ namespace World
 			const Rhi::Handle<Rhi::CommandBuffer>& cmd,
 			const LightingPostProcessInputs& inputs,
 			const PostLightingUniforms& uniforms);
+		bool ResolveMsaaDepth(
+			const Rhi::Handle<Rhi::CommandBuffer>& cmd,
+			const Rhi::Handle<Rhi::Texture>& depthMsaa,
+			const Rhi::Handle<Rhi::Texture>& depthResolved,
+			uint32_t width,
+			uint32_t height,
+			uint32_t frameSlot);
 
 		bool IsReady() const { return m_Initialized && m_CompositePipeline != nullptr; }
 		Rhi::Handle<Rhi::Texture> GetBrdfLutTexture() const { return m_BrdfLutTexture; }
@@ -288,6 +299,9 @@ namespace World
 			const glm::vec3& sunDirToSun, const glm::vec3& sunColor, float sunIntensity, float cameraAltitudeKm = 0.1f);
 		Rhi::Handle<Rhi::Texture> GetSkyViewLutTexture() const { return m_SkyViewLutReady && m_SkyViewLut ? m_SkyViewLut : m_BlackDummyTexture; }
 		bool HasSkyViewLut() const { return m_SkyViewLutReady && m_SkyViewLut != nullptr; }
+		Rhi::Handle<Rhi::Texture> GetHiZTexture(uint32_t mip) const { return (m_HiZHistoryValid && mip < kHiZMipCount) ? m_HiZTextures[mip] : nullptr; }
+		Rhi::Extent2D GetHiZExtent(uint32_t mip) const { return (m_HiZHistoryValid && mip < kHiZMipCount) ? m_HiZExtents[mip] : Rhi::Extent2D{}; }
+		static glm::vec3 EvaluateSssssBilateralWeight(float tapOffsetWorld, float depthDeltaMeters, float scatterRadius);
 
 	private:
 		void EnsurePipelines();
@@ -318,6 +332,13 @@ namespace World
 		Rhi::Handle<Rhi::RenderPass> m_HdrSinglePass;
 		Rhi::Handle<Rhi::RenderPass> m_BloomUpsampleRenderPass;
 		Rhi::Handle<Rhi::RenderPass> m_CompositeRenderPass;
+		Rhi::Handle<Rhi::RenderPass> m_DepthResolvePass;
+		Rhi::Handle<Rhi::DescriptorSetLayout> m_DepthResolveLayout;
+		Rhi::Handle<Rhi::Pipeline> m_DepthResolvePipeline;
+		Rhi::Handle<Rhi::Framebuffer> m_DepthResolveFramebuffer;
+		Rhi::Handle<Rhi::Texture> m_DepthResolveTarget;
+		Rhi::Extent2D m_DepthResolveExtent {};
+		std::array<Rhi::Handle<Rhi::DescriptorSet>, kFramesInFlight> m_DepthResolveSets;
 
 		Rhi::Handle<Rhi::Pipeline> m_HiZInitPipeline;
 		Rhi::Handle<Rhi::Pipeline> m_HiZDownsamplePipeline;
@@ -328,6 +349,8 @@ namespace World
 		Rhi::Handle<Rhi::Pipeline> m_SsrPipeline;
 		Rhi::Handle<Rhi::Pipeline> m_SsrDenoisePipeline;
 		Rhi::Handle<Rhi::Pipeline> m_TemporalIndirectPipeline;
+		Rhi::Handle<Rhi::Pipeline> m_SssssHorizPipeline;
+		Rhi::Handle<Rhi::Pipeline> m_SssssVertPipeline;
 		Rhi::Handle<Rhi::Pipeline> m_ResolveHdrPipeline;
 		Rhi::Handle<Rhi::Pipeline> m_TaaResolvePipeline;
 		Rhi::Handle<Rhi::Pipeline> m_CopyDepthPipeline;
@@ -380,6 +403,12 @@ namespace World
 		std::array<Rhi::Handle<Rhi::Framebuffer>, 2> m_VolumetricHistoryFbs;
 		std::array<Rhi::Handle<Rhi::Buffer>, kFramesInFlight> m_VolumetricUniformBuffers;
 		std::array<Rhi::Handle<Rhi::DescriptorSet>, kFramesInFlight> m_VolumetricDescriptorSets;
+
+		// Bilateral Separable SSSSS Full-Res Targets (RGBA16F)
+		Rhi::Handle<Rhi::Texture> m_SssssTempTex;
+		Rhi::Handle<Rhi::Framebuffer> m_SssssTempFramebuffer;
+		Rhi::Handle<Rhi::Texture> m_SssssOutTex;
+		Rhi::Handle<Rhi::Framebuffer> m_SssssOutFramebuffer;
 
 		// Unified Pre-TAA Resolved HDR + TAA Ping-Pong History (full-res RGBA16F)
 		Rhi::Handle<Rhi::Texture> m_ResolvedHdrTexture;
@@ -457,6 +486,7 @@ namespace World
 
 		// Temporal history state (strictly guarded against UNDEFINED Vulkan image reads)
 		uint32_t m_HistoryParity = 0;
+		bool m_HiZHistoryValid = false;
 		bool m_DepthHistoryValid = false;
 		bool m_SsgiHistoryValid = false;
 		bool m_SsrHistoryValid = false;

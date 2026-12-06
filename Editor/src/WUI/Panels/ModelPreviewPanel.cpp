@@ -23,6 +23,7 @@ namespace
 #include "World/Renderer/ShaderUtils.h"
 #include "World/Renderer/AnimationSystem.h"
 #include "World/Renderer/AssetHotReload.h"
+#include "World/Asset/FbxImporter.h"
 #include "World/Asset/GltfImporter.h"
 #include "World/Asset/ModelExporter.h"
 #include "World/Utils/PlatformUtils.h"
@@ -51,6 +52,7 @@ namespace
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <functional>
 #include <iomanip>
 #include <sstream>
 
@@ -189,11 +191,44 @@ namespace World
 			outMtime = mtime;
 			return true;
 		}
+
+		int32_t FindNodeByNameCI(const Asset::WModelData& model, const std::string& name)
+		{
+			if (name.empty()) return -1;
+			for (size_t i = 0; i < model.Nodes.size(); ++i)
+				if (model.Nodes[i].Name == name) return static_cast<int32_t>(i);
+			const std::string needle = ToLower(name);
+			for (size_t i = 0; i < model.Nodes.size(); ++i)
+				if (ToLower(model.Nodes[i].Name) == needle) return static_cast<int32_t>(i);
+			return -1;
+		}
+
+		glm::quat SafeNormalizeQuatLocal(const glm::quat& q)
+		{
+			const float len = glm::length(q);
+			return (!std::isfinite(len) || len <= 1e-6f) ? glm::quat(1.0f, 0.0f, 0.0f, 0.0f) : (q / len);
+		}
+
+		glm::quat ExtractRotationFromMat(const glm::mat4& m)
+		{
+			glm::mat3 r(m);
+			for (int c = 0; c < 3; ++c)
+			{
+				const float len = glm::length(r[c]);
+				if (len > 1e-6f) r[c] /= len;
+			}
+			return SafeNormalizeQuatLocal(glm::quat_cast(r));
+		}
 	}
 
 	ModelPreviewPanel::ModelPreviewPanel(std::string logicalPath)
 	{
-		Renderer::RegisterDeviceReleaseHook(this, [this] { ReleaseGpuResources(); });
+		Renderer::RegisterDeviceReleaseHook(this, [this]
+		{
+			ReleaseGpuResources(/*defer=*/false);
+			m_PreviewTextureId = 0;
+			m_UiTextureGeneration = 0;
+		});
 		m_LogicalPath = std::move(logicalPath);
 		std::replace(m_LogicalPath.begin(), m_LogicalPath.end(), '\\', '/');
 		m_PanelId = "model:" + m_LogicalPath;
@@ -211,6 +246,13 @@ namespace World
 			m_ActiveTab = 4;
 			m_ShowBones = true;
 			m_AnimPlaying = true;
+			m_PreviewRestPose = false;
+		}
+		else if (ext == ".wpsd")
+		{
+			m_PanelTitle = "PSD - " + (name.empty() ? m_LogicalPath : name);
+			m_ActiveTab = 0;
+			m_ShowBones = true;
 			m_PreviewRestPose = false;
 		}
 		else
@@ -231,7 +273,7 @@ namespace World
 		if (m_AsyncSaveFuture.valid())
 			m_AsyncSaveFuture.wait();
 		Renderer::UnregisterDeviceReleaseHook(this);
-		ReleaseGpuResources();
+		ReleaseGpuResources(/*defer=*/true);
 	}
 
 	void ModelPreviewPanel::InvalidatePoseAndBoundsCache()
@@ -362,6 +404,8 @@ namespace World
 		m_HasSourceFingerprint = false;
 		m_CachedSourceFingerprint = {};
 		InvalidatePoseAndBoundsCache();
+		m_PreviewNodeEulerOffsets.clear();
+		m_HasPreviewPoseOffsetsCache = false;
 		m_CachedSkinPalettes.clear();
 		m_CachedNodeWorld.clear();
 		m_GridCacheValid = false;
@@ -375,6 +419,11 @@ namespace World
 		m_Data = Asset::WModelData();
 		m_DataValid = false;
 		m_IsWClipMode = false;
+		m_IsWPsdMode = false;
+		m_PsdData = PoseSpaceDeformerData();
+		m_PsdSolver = PoseSpaceDeformerSolver();
+		m_SelectedPsdSample = -1;
+		m_PreviewMorphWeights.clear();
 		m_EditingNotifyStates.clear();
 		m_EditingSyncMarkers.clear();
 		m_ClipMetaDirty = false;
@@ -630,6 +679,111 @@ namespace World
 			}
 		}
 
+		if (ext == ".wpsd")
+		{
+			m_PanelTitle = "PSD - " + (name.empty() ? m_LogicalPath : name);
+			std::string error;
+			PoseSpaceDeformerData psdData;
+			if (PoseSpaceDeformerIO::ReadFile(m_LogicalPath, psdData, &error))
+			{
+				m_IsWPsdMode = true;
+				m_PsdData = std::move(psdData);
+				m_PsdSolver.Build(m_PsdData);
+				std::string previewPath = m_PreviewMeshPath;
+				if (previewPath.empty())
+				{
+					std::string skelPath = m_PsdData.SkeletonPath;
+					std::replace(skelPath.begin(), skelPath.end(), '\\', '/');
+					if (!skelPath.empty())
+					{
+						std::filesystem::path skP(skelPath);
+						const std::string cand = (skP.parent_path() / (skP.stem().string() + ".wmodel")).generic_string();
+						std::error_code ec;
+						const bool existsEngine = cand.rfind("engine/", 0) == 0
+							&& std::filesystem::exists(Paths::EngineContentRoot() / cand.substr(7), ec);
+						const bool existsAsset = std::filesystem::exists(Paths::AssetRoot() / cand, ec);
+						if (existsEngine || existsAsset || std::filesystem::exists(cand, ec))
+							previewPath = cand;
+					}
+					if (previewPath.empty())
+						previewPath = "engine/models/characters/mannequin.wmodel";
+				}
+				m_PreviewMeshPath = previewPath;
+
+				std::string meshError;
+				m_Mesh = Mesh::LoadWModel(previewPath, &meshError);
+				bool previewMetaLoaded = false;
+				if (m_Mesh)
+				{
+					if (const Asset::WModelData* sourceData = m_Mesh->GetSkinSourceData())
+					{
+						m_Data = *sourceData;
+						previewMetaLoaded = true;
+					}
+					else
+					{
+						previewMetaLoaded = Asset::WModelIO::ReadMetadata(previewPath, m_Data, &meshError);
+					}
+				}
+				if (m_Mesh && previewMetaLoaded)
+				{
+					m_DataValid = true;
+					m_PreviewMorphWeights = m_Mesh->GetDefaultMorphWeights();
+					m_SlotMaterials.resize(m_Mesh->GetMaterialSlots().size());
+					for (size_t idx = 0; idx < m_Mesh->GetMaterialSlots().size(); ++idx)
+					{
+						const std::string& slotPath = m_Mesh->GetMaterialSlots()[idx];
+						if (!slotPath.empty())
+						{
+							m_SlotMaterials[idx] = MaterialLibrary::Get().Load(slotPath);
+							PrefetchMaterialTextures(m_SlotMaterials[idx]);
+						}
+					}
+					if (m_SelectedNode < 0 && !m_PsdData.DriverBones.empty())
+					{
+						const int32_t firstDriver = FindNodeByNameCI(m_Data, m_PsdData.DriverBones[0]);
+						if (firstDriver >= 0 && static_cast<size_t>(firstDriver) < m_Data.Nodes.size())
+						{
+							m_SelectedNode = firstDriver;
+							const auto& selNode = m_Data.Nodes[static_cast<size_t>(firstDriver)];
+							m_SelectedNodeNameBuffer = selNode.Name;
+							m_SelectedNodeParent = selNode.Parent;
+							m_SelectedNodeTranslation = selNode.Translation;
+							m_SelectedNodeRotationEuler = glm::degrees(glm::eulerAngles(selNode.Rotation));
+							m_SelectedNodeScale = selNode.Scale;
+						}
+					}
+					EvaluatePsdPreviewMorphs(m_Mesh);
+				}
+				m_PreviewRestPose = false;
+				m_AnimPlaying = false;
+				m_AnimTime = 0.0f;
+				m_AnimClockValid = false;
+				m_ShowMesh = true;
+				m_ShowBones = true;
+				m_ActiveTab = 0;
+				const MeshBounds bounds = ComputeWorldBounds();
+				m_Focus = bounds.GetCenter();
+				const float radius = std::max(0.25f, glm::length(bounds.GetExtents()));
+				m_MinDistance = radius * 0.6f;
+				m_MaxDistance = radius * 40.0f;
+				m_CameraDistance = radius * 3.2f;
+				m_Status = Wui::TrFormat("panel.model.psd.loaded", "Loaded PSD {path} | {samples} samples",
+					{ { "path", m_LogicalPath }, { "samples", std::to_string(m_PsdData.Samples.size()) } });
+				m_StatusIsError = false;
+				WLD_CORE_INFO("[psd] preview '{0}': samples={1} drivers={2}",
+					m_LogicalPath, m_PsdData.Samples.size(), m_PsdData.DriverBones.size());
+				return;
+			}
+			else
+			{
+				m_Status = Wui::Tr("panel.model.psd.load_failed", "PSD load failed: ") + (error.empty() ? m_LogicalPath : error);
+				m_StatusIsError = true;
+				WLD_CORE_WARN("[psd] preview load failed '{0}': {1}", m_LogicalPath, error);
+				return;
+			}
+		}
+
 		m_PreviewLODIndex = 0;
 		for (int i = 1; i <= 8; ++i)
 			m_LODMeshes[i].reset();
@@ -743,6 +897,10 @@ namespace World
 		m_Data = std::move(metaData);
 		m_DataValid = metaLoaded;
 		InvalidatePoseAndBoundsCache();
+		m_PreviewNodeEulerOffsets.clear();
+		m_HasPreviewPoseOffsetsCache = false;
+		if (m_SelectedNode >= static_cast<int>(m_Data.Nodes.size()))
+			m_SelectedNode = -1;
 		if constexpr (HasCollisionMember<Asset::WModelData>::value)
 		{
 			if (m_DataValid && m_Data.Collision.CollisionType != 0)
@@ -863,7 +1021,7 @@ namespace World
 			}
 		}
 		std::filesystem::path modelPath(m_LogicalPath);
-		for (const char* extension : { ".gltf", ".glb", ".obj" })
+		for (const char* extension : { ".gltf", ".glb", ".obj", ".fbx" })
 		{
 			if (m_SourceExists)
 				break;
@@ -906,7 +1064,7 @@ namespace World
 		if (!m_SourceExists)
 		{
 			m_SyncDetail = Wui::Tr("panel.model.sync.source_missing",
-				"Source file not found (same name .gltf/.glb in the same folder)");
+				"Source file not found (same name .gltf/.glb/.obj/.fbx in the same folder)");
 			return;
 		}
 		if (fingerprint && fingerprint->FromContent && fingerprint->Value != m_Data.Meta.SourceFingerprint)
@@ -1003,7 +1161,7 @@ namespace World
 		if (!m_SourceExists)
 		{
 			const std::string text = Wui::Tr("panel.model.reimport.source_missing",
-				"Reimport failed: source file not found (same name .gltf/.glb/.obj next to ")
+				"Reimport failed: source file not found (same name .gltf/.glb/.obj/.fbx next to ")
 				+ m_LogicalPath + ")";
 			if (message) *message = text;
 			m_Status = text;
@@ -1013,12 +1171,47 @@ namespace World
 		const std::filesystem::path source = (m_SourceLogical.rfind("engine/", 0) == 0 || m_SourceLogical.rfind("Engine/", 0) == 0)
 			? (World::Paths::EngineContentRoot() / m_SourceLogical.substr(7))
 			: (World::Paths::AssetRoot() / m_SourceLogical);
+		const bool isEngineTarget = (m_LogicalPath.rfind("engine/", 0) == 0 || m_LogicalPath.rfind("Engine/", 0) == 0);
+		const std::filesystem::path outputRootPath = (isEngineTarget && !World::Paths::EngineContentRoot().empty())
+			? World::Paths::EngineContentRoot()
+			: World::Paths::AssetRoot();
+		const std::string logicalInRoot = isEngineTarget ? m_LogicalPath.substr(7) : m_LogicalPath;
+		std::string destDir = std::filesystem::path(logicalInRoot).parent_path().generic_string();
+		if (destDir == ".") destDir.clear();
+		const std::string srcExt = LowerExtension(source);
 		Asset::GltfImportResult imported;
 		std::string error;
-		const bool isObj = source.extension() == ".obj" || source.extension() == ".OBJ";
-		const bool importOk = isObj
-			? Asset::ObjImporter::ImportFile(source.string(), World::Paths::AssetRoot().string(), m_Settings, &imported, &error)
-			: Asset::GltfImporter::ImportFileWithSettings(source.string(), World::Paths::AssetRoot().string(), m_Settings, &imported, &error);
+		bool importOk = false;
+		if (srcExt == ".fbx")
+		{
+			Asset::FbxImportResult fbxImported;
+			importOk = Asset::FbxImporter::ImportFileWithSettings(
+				source.string(), outputRootPath.string(), m_Settings, &fbxImported, &error, destDir);
+			if (importOk)
+			{
+				imported.WModelPath = fbxImported.WModelPath;
+				imported.MaterialPaths = fbxImported.MaterialPaths;
+				imported.SubmeshCount = fbxImported.SubmeshCount;
+				imported.MeshCount = (fbxImported.SubmeshCount > 0u) ? 1u : 0u;
+				Asset::WModelData metaModel;
+				std::string metaErr;
+				if (Asset::WModelIO::ReadMetadata((outputRootPath / fbxImported.WModelPath).string(), metaModel, &metaErr))
+				{
+					imported.MeshCount = static_cast<uint32_t>(metaModel.Meshes.size());
+					imported.NodeCount = static_cast<uint32_t>(metaModel.Nodes.size());
+				}
+			}
+		}
+		else if (srcExt == ".obj")
+		{
+			importOk = Asset::ObjImporter::ImportFile(
+				source.string(), outputRootPath.string(), m_Settings, &imported, &error, destDir);
+		}
+		else
+		{
+			importOk = Asset::GltfImporter::ImportFileWithSettings(
+				source.string(), outputRootPath.string(), m_Settings, &imported, &error, destDir);
+		}
 		if (!importOk)
 		{
 			const std::string text = Wui::Tr("panel.model.reimport.failed", "Reimport failed: ")
@@ -1046,6 +1239,99 @@ namespace World
 		return true;
 	}
 
+	void ModelPreviewPanel::ApplyPsdSample(int sampleIndex)
+	{
+		if (!m_IsWPsdMode || sampleIndex < 0 || static_cast<size_t>(sampleIndex) >= m_PsdData.Samples.size())
+			return;
+		m_SelectedPsdSample = sampleIndex;
+		m_PreviewNodeEulerOffsets.clear();
+		m_PreviewRestPose = false;
+		m_AnimPlaying = false;
+		const PsdPoseSample& sample = m_PsdData.Samples[static_cast<size_t>(sampleIndex)];
+		const size_t driverCount = std::min(m_PsdData.DriverBones.size(), sample.DriverLocalRotations.size());
+		for (size_t d = 0; d < driverCount; ++d)
+		{
+			const int32_t nodeIdx = FindNodeByNameCI(m_Data, m_PsdData.DriverBones[d]);
+			if (nodeIdx < 0 || static_cast<size_t>(nodeIdx) >= m_Data.Nodes.size()) continue;
+			const glm::quat bindRot = SafeNormalizeQuatLocal(m_Data.Nodes[static_cast<size_t>(nodeIdx)].Rotation);
+			const glm::quat targetRot = SafeNormalizeQuatLocal(sample.DriverLocalRotations[d]);
+			glm::quat offsetQuat = SafeNormalizeQuatLocal(glm::inverse(bindRot) * targetRot);
+			if (offsetQuat.w < 0.0f) offsetQuat = -offsetQuat;
+			const glm::vec3 offsetDeg = glm::degrees(glm::eulerAngles(offsetQuat));
+			if (std::isfinite(offsetDeg.x) && std::isfinite(offsetDeg.y) && std::isfinite(offsetDeg.z)
+				&& (std::fabs(offsetDeg.x) > 1e-3f || std::fabs(offsetDeg.y) > 1e-3f || std::fabs(offsetDeg.z) > 1e-3f))
+				m_PreviewNodeEulerOffsets[nodeIdx] = offsetDeg;
+			if (d == 0)
+			{
+				m_SelectedNode = nodeIdx;
+				const auto& selNode = m_Data.Nodes[static_cast<size_t>(nodeIdx)];
+				m_SelectedNodeNameBuffer = selNode.Name;
+				m_SelectedNodeParent = selNode.Parent;
+				m_SelectedNodeTranslation = selNode.Translation;
+				m_SelectedNodeRotationEuler = glm::degrees(glm::eulerAngles(selNode.Rotation));
+				m_SelectedNodeScale = selNode.Scale;
+			}
+		}
+		InvalidatePoseAndBoundsCache();
+	}
+
+	void ModelPreviewPanel::EvaluatePsdPreviewMorphs(const Ref<Mesh>& activeMesh)
+	{
+		if (!m_IsWPsdMode || !m_PsdSolver.IsBuilt() || !activeMesh || !m_DataValid || m_Data.Nodes.empty())
+			return;
+		const uint32_t morphCount = activeMesh->GetMorphTargetCount();
+		if (morphCount == 0u) { m_PreviewMorphWeights.clear(); return; }
+		if (m_PreviewMorphWeights.size() != morphCount)
+			m_PreviewMorphWeights = activeMesh->GetDefaultMorphWeights();
+		const bool useCachedWorld = (m_CachedNodeWorld.size() == m_Data.Nodes.size());
+		std::vector<glm::quat> driverRots;
+		driverRots.reserve(m_PsdData.DriverBones.size());
+		for (const std::string& driverName : m_PsdData.DriverBones)
+		{
+			const int32_t nodeIdx = FindNodeByNameCI(m_Data, driverName);
+			if (nodeIdx < 0 || static_cast<size_t>(nodeIdx) >= m_Data.Nodes.size())
+			{ driverRots.emplace_back(1.0f, 0.0f, 0.0f, 0.0f); continue; }
+			if (useCachedWorld)
+			{
+				const glm::quat childRot = ExtractRotationFromMat(m_CachedNodeWorld[static_cast<size_t>(nodeIdx)]);
+				const int32_t parentIdx = m_Data.Nodes[static_cast<size_t>(nodeIdx)].Parent;
+				if (parentIdx >= 0 && static_cast<size_t>(parentIdx) < m_CachedNodeWorld.size())
+				{
+					const glm::quat parentRot = ExtractRotationFromMat(m_CachedNodeWorld[static_cast<size_t>(parentIdx)]);
+					driverRots.push_back(SafeNormalizeQuatLocal(glm::inverse(parentRot) * childRot));
+				}
+				else
+					driverRots.push_back(childRot);
+			}
+			else
+			{
+				glm::quat localRot = SafeNormalizeQuatLocal(m_Data.Nodes[static_cast<size_t>(nodeIdx)].Rotation);
+				if (const auto it = m_PreviewNodeEulerOffsets.find(nodeIdx); it != m_PreviewNodeEulerOffsets.end())
+					localRot = SafeNormalizeQuatLocal(localRot * SafeNormalizeQuatLocal(glm::quat(glm::radians(it->second))));
+				driverRots.push_back(localRot);
+			}
+		}
+		std::vector<float> evalWeights;
+		m_PsdSolver.Evaluate(driverRots, evalWeights);
+		for (size_t k = 0; k < evalWeights.size(); ++k)
+		{
+			const float w = std::isfinite(evalWeights[k]) ? std::clamp(evalWeights[k], 0.0f, 1.0f) : 0.0f;
+			const std::string targetName = (k < m_PsdData.TargetMorphNames.size()) ? m_PsdData.TargetMorphNames[k] : std::string();
+			if (!targetName.empty())
+			{
+				const int32_t foundIdx = activeMesh->FindMorphTargetIndex(targetName);
+				if (foundIdx >= 0 && static_cast<uint32_t>(foundIdx) < morphCount)
+					m_PreviewMorphWeights[static_cast<size_t>(foundIdx)] = w;
+			}
+			else if (k < m_PsdData.TargetMorphSlots.size())
+			{
+				const uint32_t fallbackSlot = static_cast<uint32_t>(m_PsdData.TargetMorphSlots[k]);
+				if (fallbackSlot < morphCount)
+					m_PreviewMorphWeights[static_cast<size_t>(fallbackSlot)] = w;
+			}
+		}
+	}
+
 	void ModelPreviewPanel::UpdatePreviewTargetSize(const Wui::WuiRect& previewRect)
 	{
 		const float uiScale = Wui::UiScale() > 0.0f ? Wui::UiScale() : 1.0f;
@@ -1056,7 +1342,7 @@ namespace World
 		{
 			m_PreviewWidth = desiredW;
 			m_PreviewHeight = desiredH;
-			ReleaseGpuResources();
+			ReleaseGpuResources(/*defer=*/true);
 		}
 	}
 
@@ -1072,7 +1358,7 @@ namespace World
 			return;
 		if (m_GpuDevice == device.get() && m_PreviewFramebuffer)
 			return;
-		ReleaseGpuResources();
+		ReleaseGpuResources(/*defer=*/true);
 		m_GpuDevice = device.get();
 
 		const Rhi::SampleCount previewSamples = static_cast<Rhi::SampleCount>(RenderSettings::Msaa());
@@ -1311,8 +1597,28 @@ namespace World
 		}
 	}
 
-	void ModelPreviewPanel::ReleaseGpuResources()
+	void ModelPreviewPanel::ReleaseGpuResources(bool defer)
 	{
+		if (defer)
+		{
+			std::array<Rhi::Handle<Rhi::Buffer>, Renderer::FramesInFlight> lineBuffers {};
+			std::array<Rhi::Handle<Rhi::CommandBuffer>, Renderer::FramesInFlight> commands {};
+			for (uint32_t slot = 0; slot < Renderer::FramesInFlight; ++slot)
+			{
+				lineBuffers[slot] = m_PreviewLineBuffers[slot];
+				commands[slot] = m_PreviewCommands[slot];
+			}
+			Renderer::QueueRelease([
+				color = m_PreviewColor, entityId = m_PreviewEntityId,
+				gbuffer = m_PreviewGBuffer, albedo = m_PreviewAlbedo,
+				depth = m_PreviewDepth, colorMsaa = m_PreviewColorMsaa,
+				entityMsaa = m_PreviewEntityMsaa, gbufferMsaa = m_PreviewGBufferMsaa,
+				albedoMsaa = m_PreviewAlbedoMsaa, depthMsaa = m_PreviewDepthMsaa,
+				cameraBuffer = m_PreviewCameraBuffer, lineBuffers,
+				lineShader = m_PreviewLineShader, pass = m_PreviewPass,
+				framebuffer = m_PreviewFramebuffer, linePipeline = m_PreviewLinePipeline,
+				cameraSet = m_PreviewCameraSet, commands]() {});
+		}
 		m_PreviewLinePipeline = nullptr;
 		m_PreviewLineShader = nullptr;
 		for (uint32_t slot = 0; slot < Renderer::FramesInFlight; ++slot)
@@ -1442,11 +1748,13 @@ namespace World
 			static_cast<uint32_t>(Wui::HashId(m_PanelId.c_str()) ^ 0x5F17u),
 			static_cast<uint32_t>(std::max<size_t>(1, activeMesh->GetSubmeshes().size()))) : 0;
 		const bool skinnedLayout = activeMesh && activeMesh->GetVertexLayoutId() == Mesh::kVertexLayoutSkinned;
-		const bool needPoseEval = m_DataValid && ((skinnedLayout && m_ShowMesh) || (m_ShowBones && !m_Data.Nodes.empty()));
+		const bool needPoseEval = m_DataValid && ((skinnedLayout && m_ShowMesh) || (m_ShowBones && !m_Data.Nodes.empty()) || m_IsWPsdMode);
+		const bool hasPreviewPoseOffsets = !m_PreviewNodeEulerOffsets.empty();
 		const bool poseUpToDate = m_PoseCacheValid
 			&& m_PoseCacheClipIndex == m_AnimClipIndex
 			&& m_PoseCacheAnimTime == m_AnimTime
 			&& m_PoseCacheRestPose == m_PreviewRestPose
+			&& m_HasPreviewPoseOffsetsCache == hasPreviewPoseOffsets
 			&& m_PoseCacheRevision == m_PoseRevision;
 		if (needPoseEval && !poseUpToDate)
 		{
@@ -1458,32 +1766,19 @@ namespace World
 			m_CachedSkinPalettes.assign(meshCount, {});
 			m_CachedNodeWorld.clear();
 			bool capturedNodeWorld = false;
-			if (skinnedLayout)
+
+			auto safeQuatNormalize = [](const glm::quat& q) -> glm::quat
 			{
-				for (size_t meshIndex = 0; meshIndex < meshCount && meshIndex < m_Data.Meshes.size(); ++meshIndex)
-				{
-					const int32_t skinIndex = m_Data.Meshes[meshIndex].SkinIndex;
-					if (skinIndex < 0 || static_cast<size_t>(skinIndex) >= m_Data.Skins.size())
-						continue;
-					if (m_PreviewRestPose)
-					{
-						m_CachedSkinPalettes[meshIndex].assign(m_Data.Skins[static_cast<size_t>(skinIndex)].JointNodes.size(), glm::mat4(1.0f));
-					}
-					else if (!capturedNodeWorld)
-					{
-						m_CachedSkinPalettes[meshIndex] = AnimationSystem::ComputePaletteAndNodeWorld(
-							m_Data, static_cast<uint32_t>(skinIndex), clip, evalTime, m_CachedNodeWorld);
-						capturedNodeWorld = !m_CachedNodeWorld.empty();
-					}
-					else
-					{
-						m_CachedSkinPalettes[meshIndex] = AnimationSystem::ComputePalette(
-							m_Data, static_cast<uint32_t>(skinIndex), clip, evalTime);
-					}
-				}
-			}
-			if (!capturedNodeWorld && !m_Data.Nodes.empty() && m_ShowBones)
+				const float len = glm::length(q);
+				if (!std::isfinite(len) || len <= 1e-6f)
+					return glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+				return q / len;
+			};
+
+			auto evalNodeWorldPose = [&]()
 			{
+				if (m_Data.Nodes.empty())
+					return;
 				const size_t nodeCount = m_Data.Nodes.size();
 				std::vector<glm::vec3> translations(nodeCount);
 				std::vector<glm::quat> rotations(nodeCount);
@@ -1491,7 +1786,7 @@ namespace World
 				for (size_t i = 0; i < nodeCount; ++i)
 				{
 					translations[i] = m_Data.Nodes[i].Translation;
-					rotations[i] = m_Data.Nodes[i].Rotation;
+					rotations[i] = safeQuatNormalize(m_Data.Nodes[i].Rotation);
 					scales[i] = m_Data.Nodes[i].Scale;
 				}
 				if (!m_PreviewRestPose && !clip.Channels.empty())
@@ -1502,13 +1797,13 @@ namespace World
 						if (evalTime <= ch.Keys.front().Time)
 						{
 							if (ch.Path == Asset::WModelIO::WModelAnimationPath::Translation) translations[ch.TargetNode] = glm::vec3(ch.Keys.front().Value);
-							else if (ch.Path == Asset::WModelIO::WModelAnimationPath::Rotation) rotations[ch.TargetNode] = glm::normalize(glm::quat(ch.Keys.front().Value.w, ch.Keys.front().Value.x, ch.Keys.front().Value.y, ch.Keys.front().Value.z));
+							else if (ch.Path == Asset::WModelIO::WModelAnimationPath::Rotation) rotations[ch.TargetNode] = safeQuatNormalize(glm::quat(ch.Keys.front().Value.w, ch.Keys.front().Value.x, ch.Keys.front().Value.y, ch.Keys.front().Value.z));
 							else if (ch.Path == Asset::WModelIO::WModelAnimationPath::Scale) scales[ch.TargetNode] = glm::vec3(ch.Keys.front().Value);
 						}
 						else if (evalTime >= ch.Keys.back().Time)
 						{
 							if (ch.Path == Asset::WModelIO::WModelAnimationPath::Translation) translations[ch.TargetNode] = glm::vec3(ch.Keys.back().Value);
-							else if (ch.Path == Asset::WModelIO::WModelAnimationPath::Rotation) rotations[ch.TargetNode] = glm::normalize(glm::quat(ch.Keys.back().Value.w, ch.Keys.back().Value.x, ch.Keys.back().Value.y, ch.Keys.back().Value.z));
+							else if (ch.Path == Asset::WModelIO::WModelAnimationPath::Rotation) rotations[ch.TargetNode] = safeQuatNormalize(glm::quat(ch.Keys.back().Value.w, ch.Keys.back().Value.x, ch.Keys.back().Value.y, ch.Keys.back().Value.z));
 							else if (ch.Path == Asset::WModelIO::WModelAnimationPath::Scale) scales[ch.TargetNode] = glm::vec3(ch.Keys.back().Value);
 						}
 						else
@@ -1524,15 +1819,25 @@ namespace World
 									translations[ch.TargetNode] = glm::mix(glm::vec3(ch.Keys[k0].Value), glm::vec3(ch.Keys[k0 + 1].Value), factor);
 								else if (ch.Path == Asset::WModelIO::WModelAnimationPath::Rotation)
 								{
-									const glm::quat q0(ch.Keys[k0].Value.w, ch.Keys[k0].Value.x, ch.Keys[k0].Value.y, ch.Keys[k0].Value.z);
-									const glm::quat q1(ch.Keys[k0 + 1].Value.w, ch.Keys[k0 + 1].Value.x, ch.Keys[k0 + 1].Value.y, ch.Keys[k0 + 1].Value.z);
-									rotations[ch.TargetNode] = glm::slerp(glm::normalize(q0), glm::normalize(q1), factor);
+									const glm::quat q0 = safeQuatNormalize(glm::quat(ch.Keys[k0].Value.w, ch.Keys[k0].Value.x, ch.Keys[k0].Value.y, ch.Keys[k0].Value.z));
+									const glm::quat q1 = safeQuatNormalize(glm::quat(ch.Keys[k0 + 1].Value.w, ch.Keys[k0 + 1].Value.x, ch.Keys[k0 + 1].Value.y, ch.Keys[k0 + 1].Value.z));
+									rotations[ch.TargetNode] = safeQuatNormalize(glm::slerp(q0, q1, factor));
 								}
 								else if (ch.Path == Asset::WModelIO::WModelAnimationPath::Scale)
 									scales[ch.TargetNode] = glm::mix(glm::vec3(ch.Keys[k0].Value), glm::vec3(ch.Keys[k0 + 1].Value), factor);
 							}
 						}
 					}
+				}
+				for (const auto& [nodeIdx, offsetDeg] : m_PreviewNodeEulerOffsets)
+				{
+					if (nodeIdx < 0 || static_cast<size_t>(nodeIdx) >= nodeCount)
+						continue;
+					if (!std::isfinite(offsetDeg.x) || !std::isfinite(offsetDeg.y) || !std::isfinite(offsetDeg.z))
+						continue;
+					const glm::quat offsetQuat = safeQuatNormalize(glm::quat(glm::radians(offsetDeg)));
+					rotations[static_cast<size_t>(nodeIdx)] = safeQuatNormalize(
+						rotations[static_cast<size_t>(nodeIdx)] * offsetQuat);
 				}
 				m_CachedNodeWorld.assign(nodeCount, glm::mat4(1.0f));
 				std::vector<uint8_t> state(nodeCount, 0);
@@ -1553,12 +1858,91 @@ namespace World
 				};
 				for (size_t i = 0; i < nodeCount; ++i)
 					resolve(i);
+			};
+
+			if (hasPreviewPoseOffsets && !m_Data.Nodes.empty())
+			{
+				evalNodeWorldPose();
+				capturedNodeWorld = !m_CachedNodeWorld.empty();
+				if (skinnedLayout)
+				{
+					const size_t nodeCount = m_CachedNodeWorld.size();
+					for (size_t meshIndex = 0; meshIndex < meshCount && meshIndex < m_Data.Meshes.size(); ++meshIndex)
+					{
+						const int32_t skinIndex = m_Data.Meshes[meshIndex].SkinIndex;
+						if (skinIndex < 0 || static_cast<size_t>(skinIndex) >= m_Data.Skins.size())
+							continue;
+						const Asset::WModelSkin& skin = m_Data.Skins[static_cast<size_t>(skinIndex)];
+						const size_t jointCount = skin.JointNodes.size();
+						if (jointCount == 0 || skin.InverseBindMatrices.size() < jointCount)
+							continue;
+						glm::mat4 meshWorld(1.0f);
+						for (size_t ni = 0; ni < nodeCount; ++ni)
+						{
+							const int32_t mIdx = m_Data.Nodes[ni].MeshIndex;
+							if (mIdx >= 0 && static_cast<size_t>(mIdx) < m_Data.Meshes.size()
+								&& m_Data.Meshes[static_cast<size_t>(mIdx)].SkinIndex == skinIndex)
+							{
+								meshWorld = m_CachedNodeWorld[ni];
+								break;
+							}
+						}
+						const float det = glm::determinant(meshWorld);
+						const glm::mat4 inverseMesh = (std::isfinite(det) && std::fabs(det) > 1e-12f)
+							? glm::inverse(meshWorld) : glm::mat4(1.0f);
+						auto& palette = m_CachedSkinPalettes[meshIndex];
+						palette.assign(jointCount, glm::mat4(1.0f));
+						for (size_t j = 0; j < jointCount; ++j)
+						{
+							const uint32_t jn = skin.JointNodes[j];
+							if (static_cast<size_t>(jn) < nodeCount)
+								palette[j] = inverseMesh * m_CachedNodeWorld[static_cast<size_t>(jn)] * skin.InverseBindMatrices[j];
+						}
+					}
+				}
+			}
+			else
+			{
+				if (skinnedLayout)
+				{
+					for (size_t meshIndex = 0; meshIndex < meshCount && meshIndex < m_Data.Meshes.size(); ++meshIndex)
+					{
+						const int32_t skinIndex = m_Data.Meshes[meshIndex].SkinIndex;
+						if (skinIndex < 0 || static_cast<size_t>(skinIndex) >= m_Data.Skins.size())
+							continue;
+						if (m_PreviewRestPose)
+						{
+							m_CachedSkinPalettes[meshIndex].assign(m_Data.Skins[static_cast<size_t>(skinIndex)].JointNodes.size(), glm::mat4(1.0f));
+						}
+						else if (!capturedNodeWorld)
+						{
+							m_CachedSkinPalettes[meshIndex] = AnimationSystem::ComputePaletteAndNodeWorld(
+								m_Data, static_cast<uint32_t>(skinIndex), clip, evalTime, m_CachedNodeWorld);
+							capturedNodeWorld = !m_CachedNodeWorld.empty();
+						}
+						else
+						{
+							m_CachedSkinPalettes[meshIndex] = AnimationSystem::ComputePalette(
+								m_Data, static_cast<uint32_t>(skinIndex), clip, evalTime);
+						}
+					}
+				}
+				if (!capturedNodeWorld && !m_Data.Nodes.empty() && (m_ShowBones || m_IsWPsdMode))
+				{
+					evalNodeWorldPose();
+				}
 			}
 			m_PoseCacheValid = true;
 			m_PoseCacheClipIndex = m_AnimClipIndex;
 			m_PoseCacheAnimTime = m_AnimTime;
 			m_PoseCacheRestPose = m_PreviewRestPose;
+			m_HasPreviewPoseOffsetsCache = hasPreviewPoseOffsets;
 			m_PoseCacheRevision = m_PoseRevision;
+		}
+		if (m_IsWPsdMode && m_PsdSolver.IsBuilt() && activeMesh
+			&& (!poseUpToDate || m_PreviewMorphWeights.size() != activeMesh->GetMorphTargetCount()))
+		{
+			EvaluatePsdPreviewMorphs(activeMesh);
 		}
 		if (activeMesh && m_ShowMesh)
 		{
@@ -1614,6 +1998,9 @@ namespace World
 				const bool skinned = skinnedLayout && !skinPalettes.empty() && !skinPalettes[0].empty();
 				if (skinned)
 				{
+					const float* wholeMorphPtr = !m_PreviewMorphWeights.empty() ? m_PreviewMorphWeights.data() : nullptr;
+					const uint32_t wholeMorphCount = static_cast<uint32_t>(m_PreviewMorphWeights.size());
+					Renderer3D::SetNextDrawOptions(m_PreviewSkinningMode, wholeMorphPtr, wholeMorphCount);
 					const std::vector<glm::mat4>& palette = skinPalettes[0];
 					const uint32_t result = Renderer3D::SubmitSkinnedAtSlot(slotBase, activeMesh, UINT32_MAX,
 						nullptr, glm::mat4(1.0f), palette.data(), static_cast<uint32_t>(palette.size()), -1);
@@ -1661,7 +2048,10 @@ namespace World
 					const uint32_t submeshIndex = range.FirstSubmesh + sub;
 					if (submeshIndex >= submeshes.size())
 						break;
-					submitSubmesh(meshIndex, submeshIndex, world[index]);
+					const glm::mat4& nodeTransform = (hasPreviewPoseOffsets && m_PoseCacheValid
+						&& nodes.size() == m_Data.Nodes.size() && index < m_CachedNodeWorld.size())
+						? m_CachedNodeWorld[index] : world[index];
+					submitSubmesh(meshIndex, submeshIndex, nodeTransform);
 				}
 			}
 		}
@@ -1992,8 +2382,12 @@ namespace World
 		const float y = bar.Y + (bar.H - 24.0f) * 0.5f;
 
 		const std::string ext = LowerExtension(std::filesystem::path(m_LogicalPath));
-		const char* badgeText = (ext == ".wskeleton") ? "SKEL" : ((ext == ".wclip") ? "CLIP" : "MODEL");
-		const float badgeW = (ext == ".wclip") ? 38.0f : ((ext == ".wskeleton") ? 42.0f : 46.0f);
+		const char* badgeText = (ext == ".wskeleton") ? "SKEL"
+			: ((ext == ".wclip") ? "CLIP"
+			: ((ext == ".wpsd") ? "PSD" : "MODEL"));
+		const float badgeW = (ext == ".wpsd") ? 36.0f
+			: ((ext == ".wclip") ? 38.0f
+			: ((ext == ".wskeleton") ? 42.0f : 46.0f));
 		Wui::Badge(ctx, { x, y + 2.0f, badgeW, 20.0f }, badgeText, Alpha(theme.Accent, 0.22f), theme.Accent,
 			theme, theme.FontSizeCaption, true, 4.0f);
 		x += badgeW + 8.0f;
@@ -2024,7 +2418,7 @@ namespace World
 			theme, theme.FontSizeCaption, true, 4.0f);
 		x += syncBadgeW + 10.0f;
 
-		if (ext == ".wclip" || ext == ".wskeleton")
+		if (ext == ".wclip" || ext == ".wskeleton" || ext == ".wpsd")
 		{
 			const std::vector<std::string>& modelAssets = Editor::AssetCatalog::PathsFor(EditorAssetKind::Model);
 			int modelIdx = 0;
@@ -2032,8 +2426,10 @@ namespace World
 			if (foundModel != modelAssets.end())
 				modelIdx = static_cast<int>(std::distance(modelAssets.begin(), foundModel));
 
-			Wui::Label(ctx, { x, y + 4.0f }, "Preview Mesh:", theme.TextMuted, theme.FontSizeCaption);
-			x += 76.0f;
+			const std::string previewMeshLbl = Wui::Tr("panel.model.preview_mesh", "Preview Mesh:");
+			const float previewMeshLblW = std::max(56.0f, ctx.MeasureTextWidth(previewMeshLbl, theme.FontSizeCaption) + 8.0f);
+			Wui::Label(ctx, { x, y + 4.0f }, previewMeshLbl, theme.TextMuted, theme.FontSizeCaption);
+			x += previewMeshLblW;
 			const float comboMeshW = 140.0f;
 			std::string shownMeshName = std::filesystem::path(m_PreviewMeshPath).stem().string();
 			if (shownMeshName.empty()) shownMeshName = "(none)";
@@ -2079,11 +2475,16 @@ namespace World
 
 		float ax = bar.X + bar.W - pad - actionsTotalW;
 
+		const bool isModelAsset = (ext == ".wmodel");
+
 		// Place in Scene
 		if (Wui::ActionButton(ctx, Wui::HashId("model.instance"), { ax, y, instanceW, btnH },
 			compact ? Wui::Tr("panel.model.instance.compact", "Place") : Wui::Tr("panel.model.instance", "Place in Scene"),
-			theme, true,
-			Wui::Tr("panel.model.instance_tooltip", "Instantiate this model into the active scene at origin (or selection)."), true))
+			theme, isModelAsset,
+			isModelAsset
+				? Wui::Tr("panel.model.instance_tooltip", "Instantiate this model into the active scene at origin (or selection).")
+				: Wui::Tr("panel.model.instance_tooltip.disabled", "Place in Scene is only available when viewing a .wmodel asset."),
+			false))
 		{
 			std::string message;
 			m_StatusIsError = !host.InstantiateModelFile(m_LogicalPath, &message);
@@ -2091,20 +2492,22 @@ namespace World
 		}
 		ax += instanceW + gap;
 
-		const bool dirty = m_NeedsReimport || m_SettingsDirty;
+		const bool dirty = isModelAsset && (m_NeedsReimport || m_SettingsDirty);
 		const std::string reimportLabel = dirty
 			? Wui::Tr("panel.model.reimport_dirty", "Reimport *")
 			: Wui::Tr("panel.model.reimport", "Reimport");
-		if (Wui::Button(ctx, Wui::HashId("model.reimport"), { ax, y, reimportW, btnH }, reimportLabel, theme))
+		if (Wui::ButtonEx(ctx, Wui::HashId("model.reimport"), { ax, y, reimportW, btnH }, reimportLabel, theme,
+			isModelAsset, false,
+			isModelAsset
+				? Wui::Tr("panel.model.reimport_tooltip",
+					"Apply the current import settings and rebuild this asset from its source (.wmodel is rewritten).")
+				: Wui::Tr("panel.model.reimport_tooltip.disabled",
+					"Reimport is only available when viewing a .wmodel asset.")))
 		{
 			std::string message;
 			Reimport(&message);
 		}
-		Wui::Tooltip(ctx, { ax, y, reimportW, btnH }, Wui::Tr("panel.model.reimport_tooltip",
-			"Apply the current import settings and rebuild this asset from its source (.wmodel is rewritten)."));
 		ax += reimportW + gap;
-
-		const bool isModelAsset = (ext == ".wmodel");
 		if (Wui::ButtonEx(ctx, Wui::HashId("model.export"), { ax, y, exportW, btnH },
 			Wui::Tr("panel.model.export", "Export…"), theme, isModelAsset, false,
 			isModelAsset
@@ -2534,6 +2937,17 @@ namespace World
 							}
 						}
 					}
+				}
+				for (const auto& [nodeIdx, offsetDeg] : m_PreviewNodeEulerOffsets)
+				{
+					if (nodeIdx < 0 || static_cast<size_t>(nodeIdx) >= nodeCount)
+						continue;
+					if (!std::isfinite(offsetDeg.x) || !std::isfinite(offsetDeg.y) || !std::isfinite(offsetDeg.z))
+						continue;
+					const glm::quat combined = rotations[static_cast<size_t>(nodeIdx)] * glm::quat(glm::radians(offsetDeg));
+					const float len = glm::length(combined);
+					if (std::isfinite(len) && len > 1e-6f)
+						rotations[static_cast<size_t>(nodeIdx)] = combined / len;
 				}
 				fallbackNodeWorld.assign(nodeCount, glm::mat4(1.0f));
 				std::vector<uint8_t> state(nodeCount, 0);
@@ -4436,10 +4850,141 @@ namespace World
 		const float width = rect.W;
 		float y = rect.Y + 4.0f;
 
+		if (m_IsWPsdMode)
+		{
+			Wui::SectionHeader(ctx, { x, y, width, 18.0f },
+				Wui::Tr("panel.model.psd.section", "Pose Space Deformer (.wpsd)"), theme.Accent, theme);
+			y += 24.0f;
+
+			const float psdPad = theme.Pad;
+			const float psdGap = theme.PadSmall;
+			const float psdRowH = theme.ControlHeight;
+			const bool showPsdReset = (m_SelectedPsdSample >= 0) || !m_PreviewNodeEulerOffsets.empty();
+			const float samplesBlockH = m_PsdData.Samples.empty()
+				? (20.0f + psdGap)
+				: (static_cast<float>(m_PsdData.Samples.size()) * (psdRowH + psdGap));
+			const float psdCardH = psdPad * 2.0f + 5.0f * (20.0f + psdGap) + samplesBlockH
+				+ (showPsdReset ? (psdRowH + psdGap) : 0.0f);
+			const Wui::WuiRect psdCard { x, y, width, psdCardH };
+			Wui::PanelBackground(ctx, psdCard, theme.CardBg, theme.Radius);
+			Wui::HighlightOutline(ctx, psdCard, Alpha(theme.Border, 0.7f), theme.Radius, 1.0f);
+
+			float py = y + psdPad;
+			const float pInnerX = x + psdPad;
+			const float pInnerW = std::max(120.0f, width - psdPad * 2.0f);
+
+			const std::string kernelName = (m_PsdData.Kernel == RbfKernelKind::ThinPlate) ? "ThinPlate" : "Gaussian";
+			char sigmaBuf[32];
+			std::snprintf(sigmaBuf, sizeof(sigmaBuf), "%.1f", m_PsdData.SigmaDeg);
+			const std::string psdMeta = Wui::TrFormat("panel.model.psd.meta",
+				"Asset: {name}  |  Kernel: {kernel} (Sigma {sigma} deg)",
+				{
+					{ "name", m_PsdData.Name.empty() ? std::filesystem::path(m_LogicalPath).stem().string() : m_PsdData.Name },
+					{ "kernel", kernelName },
+					{ "sigma", std::string(sigmaBuf) }
+				});
+			Wui::Label(ctx, { pInnerX, py + 2.0f }, Wui::EllipsizeMiddleToWidth(ctx, psdMeta, pInnerW, theme.FontSizeSmall),
+				theme.TextBright, theme.FontSizeSmall);
+			py += 20.0f + psdGap;
+
+			const std::string skelText = Wui::TrFormat("panel.model.psd.skeleton",
+				"Skeleton: {path}", { { "path", m_PsdData.SkeletonPath.empty() ? "(none)" : m_PsdData.SkeletonPath } });
+			Wui::Label(ctx, { pInnerX, py + 2.0f }, Wui::EllipsizeMiddleToWidth(ctx, skelText, pInnerW, theme.FontSizeCaption),
+				theme.TextMuted, theme.FontSizeCaption);
+			py += 20.0f + psdGap;
+
+			auto joinList = [](const std::vector<std::string>& items) -> std::string
+			{
+				std::string out;
+				for (size_t i = 0; i < items.size(); ++i)
+				{
+					if (i > 0) out += ", ";
+					out += items[i];
+				}
+				return out.empty() ? "(none)" : out;
+			};
+
+			const std::string driversText = Wui::TrFormat("panel.model.psd.drivers",
+				"Driver Bones ({count}): {list}",
+				{ { "count", std::to_string(m_PsdData.DriverBones.size()) }, { "list", joinList(m_PsdData.DriverBones) } });
+			Wui::Label(ctx, { pInnerX, py + 2.0f }, Wui::EllipsizeMiddleToWidth(ctx, driversText, pInnerW, theme.FontSizeCaption),
+				theme.TextMuted, theme.FontSizeCaption);
+			py += 20.0f + psdGap;
+
+			const std::string morphsText = Wui::TrFormat("panel.model.psd.targets",
+				"Target Morphs ({count}): {list}",
+				{ { "count", std::to_string(m_PsdData.TargetMorphNames.size()) }, { "list", joinList(m_PsdData.TargetMorphNames) } });
+			Wui::Label(ctx, { pInnerX, py + 2.0f }, Wui::EllipsizeMiddleToWidth(ctx, morphsText, pInnerW, theme.FontSizeCaption),
+				theme.TextMuted, theme.FontSizeCaption);
+			py += 20.0f + psdGap;
+
+			const std::string samplesHeader = Wui::TrFormat("panel.model.psd.samples_header",
+				"Pose Samples ({count}) - click to preview pose",
+				{ { "count", std::to_string(m_PsdData.Samples.size()) } });
+			Wui::Label(ctx, { pInnerX, py + 2.0f }, Wui::EllipsizeMiddleToWidth(ctx, samplesHeader, pInnerW, theme.FontSizeSmall),
+				theme.Text, theme.FontSizeSmall);
+			py += 20.0f + psdGap;
+
+			if (m_PsdData.Samples.empty())
+			{
+				Wui::Label(ctx, { pInnerX, py + 2.0f },
+					Wui::Tr("panel.model.psd.no_samples", "No pose samples recorded in this .wpsd asset."),
+					theme.TextDisabled, theme.FontSizeCaption);
+				py += 20.0f + psdGap;
+			}
+			else
+			{
+				for (size_t si = 0; si < m_PsdData.Samples.size(); ++si)
+				{
+					const PsdPoseSample& samp = m_PsdData.Samples[si];
+					const std::string sName = samp.Name.empty() ? ("Sample #" + std::to_string(si)) : samp.Name;
+					std::string wSummary;
+					for (size_t wi = 0; wi < samp.MorphWeights.size(); ++wi)
+					{
+						char wb[16];
+						std::snprintf(wb, sizeof(wb), "%.2f", samp.MorphWeights[wi]);
+						if (wi > 0) wSummary += ", ";
+						wSummary += wb;
+					}
+					const std::string btnText = wSummary.empty() ? sName : (sName + "  [" + wSummary + "]");
+					const std::string sid = "model.psd.sample." + std::to_string(si);
+					const Wui::WuiRect sRect { pInnerX, py, pInnerW, psdRowH };
+					const bool isSelected = (m_SelectedPsdSample == static_cast<int>(si));
+					if (Wui::ButtonEx(ctx, Wui::HashId(sid.c_str()), sRect,
+						Wui::EllipsizeMiddleToWidth(ctx, btnText, std::max(40.0f, pInnerW - 16.0f), theme.FontSizeSmall),
+						theme, true, isSelected,
+						Wui::TrFormat("panel.model.psd.sample.tip",
+							"Apply pose sample '{name}' driver rotations to preview RBF corrective morph deformation.",
+							{ { "name", sName } })))
+					{
+						ApplyPsdSample(static_cast<int>(si));
+					}
+					py += psdRowH + psdGap;
+				}
+			}
+
+			if (showPsdReset)
+			{
+				const Wui::WuiRect rstRect { pInnerX, py, pInnerW, psdRowH };
+				if (Wui::ButtonEx(ctx, Wui::HashId("model.psd.sample.clear"), rstRect,
+					Wui::Tr("panel.model.psd.clear_pose", "Clear Sample Pose"), theme, true, false,
+					Wui::Tr("panel.model.psd.clear_pose.tip", "Reset preview joint twists and active sample selection back to bind pose."),
+					Wui::ButtonTone::Muted))
+				{
+					m_SelectedPsdSample = -1;
+					m_PreviewNodeEulerOffsets.clear();
+					InvalidatePoseAndBoundsCache();
+				}
+				py += psdRowH + psdGap;
+			}
+
+			y += psdCard.H + 12.0f;
+		}
+
 		if (!m_Mesh)
 		{
 			Wui::Label(ctx, { x, y }, Wui::Tr("panel.model.overview.no_mesh", "No mesh loaded."), theme.TextMuted, theme.FontSizeBody);
-			return 24.0f;
+			return (y - rect.Y) + 24.0f;
 		}
 
 		Wui::SectionHeader(ctx, { x, y, width, 18.0f },
@@ -4570,8 +5115,18 @@ namespace World
 			Wui::Tr("panel.model.preview.ext_section", "Vertex Streams & Deformation"), theme.Text, theme);
 		y += 24.0f;
 
-		const float extCardH = pad * 2.0f + 24.0f
+		const bool hasPoseRig = isSkinned && m_DataValid && !m_Data.Nodes.empty();
+		const bool hasValidSelectedNode = hasPoseRig && m_SelectedNode >= 0
+			&& static_cast<size_t>(m_SelectedNode) < m_Data.Nodes.size();
+		const bool showPoseResetRow = hasValidSelectedNode || (hasPoseRig && !m_PreviewNodeEulerOffsets.empty());
+		const float poseControlsH = hasPoseRig
+			? ((rowH + gap)
+				+ (hasValidSelectedNode ? (20.0f + gap + 3.0f * (rowH + gap)) : 0.0f)
+				+ (showPoseResetRow ? (rowH + gap) : 0.0f))
+			: 0.0f;
+		const float extCardH = pad * 2.0f + 20.0f + gap
 			+ (isSkinned ? (rowH + gap) : 0.0f)
+			+ poseControlsH
 			+ static_cast<float>(shownMorphs) * (rowH + gap);
 		const Wui::WuiRect extCard { x, y, width, extCardH };
 		Wui::PanelBackground(ctx, extCard, theme.CardBg, theme.Radius);
@@ -4596,9 +5151,10 @@ namespace World
 		if (isSkinned)
 		{
 			const float skinLblW = std::clamp(innerW * 0.34f, 80.0f, 120.0f);
+			const float skinFieldW = std::max(80.0f, innerW - skinLblW - gap);
 			Wui::Label(ctx, { innerX, ey + (rowH - theme.FontSizeSmall) * 0.5f },
 				Wui::Tr("panel.model.preview.skinning_mode", "Skinning"), theme.TextMuted, theme.FontSizeSmall);
-			const Wui::WuiRect segRect { innerX + skinLblW + gap, ey, std::max(80.0f, innerW - skinLblW - gap), rowH };
+			const Wui::WuiRect segRect { innerX + skinLblW + gap, ey, skinFieldW, rowH };
 			int skinModeIdx = (m_PreviewSkinningMode == 1) ? 1 : 0;
 			const std::vector<std::string> skinOpts = {
 				Wui::Tr("panel.model.preview.skin_lbs", "LBS"),
@@ -4609,6 +5165,147 @@ namespace World
 			Wui::Tooltip(ctx, segRect, Wui::Tr("panel.model.preview.skin_mode.tip",
 				"Preview GPU skinning algorithm: LBS (Linear Blend) vs DQS (Dual Quaternion volume-preserving). Default: LBS."));
 			ey += rowH + gap;
+
+			if (hasPoseRig)
+			{
+				Wui::Label(ctx, { innerX, ey + (rowH - theme.FontSizeSmall) * 0.5f },
+					Wui::EllipsizeMiddleToWidth(ctx, Wui::Tr("panel.model.preview.pose_joint", "Preview Joint"), skinLblW, theme.FontSizeSmall),
+					theme.TextMuted, theme.FontSizeSmall);
+				std::vector<std::string> boneOptions;
+				boneOptions.reserve(m_Data.Nodes.size() + 1);
+				boneOptions.push_back(Wui::Tr("panel.model.preview.no_joint_selected", "(None - Click bone in viewport)"));
+				for (size_t ni = 0; ni < m_Data.Nodes.size(); ++ni)
+				{
+					const std::string& nName = m_Data.Nodes[ni].Name;
+					std::string item = nName.empty() ? ("node_" + std::to_string(ni)) : nName;
+					item += " [#" + std::to_string(ni) + "]";
+					if (m_PreviewNodeEulerOffsets.find(static_cast<int32_t>(ni)) != m_PreviewNodeEulerOffsets.end())
+						item += " *";
+					boneOptions.push_back(std::move(item));
+				}
+				int boneComboIdx = hasValidSelectedNode ? (m_SelectedNode + 1) : 0;
+				const int prevBoneComboIdx = boneComboIdx;
+				const Wui::WuiRect boneComboRect { innerX + skinLblW + gap, ey, skinFieldW, rowH };
+				if (Wui::SearchableCombo(ctx, Wui::HashId("model.preview.pose.joint"), boneComboRect,
+					Wui::Tr("panel.model.preview.pose_joint", "Preview Joint"),
+					boneOptions, boneComboIdx, theme) && boneComboIdx != prevBoneComboIdx)
+				{
+					if (boneComboIdx <= 0)
+					{
+						m_SelectedNode = -1;
+					}
+					else
+					{
+						const int nextIdx = boneComboIdx - 1;
+						if (nextIdx >= 0 && static_cast<size_t>(nextIdx) < m_Data.Nodes.size())
+						{
+							m_SelectedNode = nextIdx;
+							const auto& selNode = m_Data.Nodes[static_cast<size_t>(nextIdx)];
+							m_SelectedNodeNameBuffer = selNode.Name;
+							m_SelectedNodeParent = selNode.Parent;
+							m_SelectedNodeTranslation = selNode.Translation;
+							m_SelectedNodeRotationEuler = glm::degrees(glm::eulerAngles(selNode.Rotation));
+							m_SelectedNodeScale = selNode.Scale;
+						}
+					}
+				}
+				Wui::Tooltip(ctx, boneComboRect, Wui::Tr("panel.model.preview.pose_joint.tip",
+					"Select a joint node for non-destructive local twist preview (syncs with clicking bones in the 3D viewport when Bones are visible)."));
+				ey += rowH + gap;
+
+				if (hasValidSelectedNode)
+				{
+					const auto& selNodeRef = m_Data.Nodes[static_cast<size_t>(m_SelectedNode)];
+					const std::string selJointName = selNodeRef.Name.empty()
+						? ("node_" + std::to_string(m_SelectedNode))
+						: selNodeRef.Name;
+					const std::string twistHeader = Wui::TrFormat("panel.model.preview.twist_header",
+						"Preview Twist (°): {joint}  (Non-destructive, {count} edited)",
+						{
+							{ "joint", selJointName },
+							{ "count", std::to_string(m_PreviewNodeEulerOffsets.size()) }
+						});
+					Wui::Label(ctx, { innerX, ey + 2.0f },
+						Wui::EllipsizeMiddleToWidth(ctx, twistHeader, innerW, theme.FontSizeSmall),
+						theme.TextMuted, theme.FontSizeSmall);
+					ey += 20.0f + gap;
+
+					glm::vec3 offsetDeg { 0.0f };
+					if (const auto it = m_PreviewNodeEulerOffsets.find(m_SelectedNode); it != m_PreviewNodeEulerOffsets.end())
+						offsetDeg = it->second;
+
+					Wui::WuiNumberStyle degStyle;
+					degStyle.Unit = "°";
+					degStyle.Decimals = 1;
+					degStyle.ValueWidth = 68.0f;
+
+					bool offsetChanged = false;
+					Wui::Label(ctx, { innerX, ey + (rowH - theme.FontSizeSmall) * 0.5f },
+						Wui::EllipsizeMiddleToWidth(ctx, Wui::Tr("panel.model.preview.twist_pitch", "Pitch (X)"), skinLblW, theme.FontSizeSmall),
+						theme.TextMuted, theme.FontSizeSmall);
+					const Wui::WuiRect pitchRect { innerX + skinLblW + gap, ey, skinFieldW, rowH };
+					offsetChanged |= Wui::DragBarFloat(ctx, Wui::HashId("model.preview.pose.pitch"), pitchRect,
+						offsetDeg.x, -180.0f, 180.0f, theme, degStyle);
+					Wui::Tooltip(ctx, pitchRect, Wui::Tr("panel.model.preview.twist_pitch.tip",
+						"Non-destructive local Pitch (X-axis) preview rotation offset in degrees [-180..180]. Default: 0.0° (does not modify .wmodel)."));
+					ey += rowH + gap;
+
+					Wui::Label(ctx, { innerX, ey + (rowH - theme.FontSizeSmall) * 0.5f },
+						Wui::EllipsizeMiddleToWidth(ctx, Wui::Tr("panel.model.preview.twist_yaw", "Yaw (Y)"), skinLblW, theme.FontSizeSmall),
+						theme.TextMuted, theme.FontSizeSmall);
+					const Wui::WuiRect yawRect { innerX + skinLblW + gap, ey, skinFieldW, rowH };
+					offsetChanged |= Wui::DragBarFloat(ctx, Wui::HashId("model.preview.pose.yaw"), yawRect,
+						offsetDeg.y, -180.0f, 180.0f, theme, degStyle);
+					Wui::Tooltip(ctx, yawRect, Wui::Tr("panel.model.preview.twist_yaw.tip",
+						"Non-destructive local Yaw (Y-axis) preview rotation offset in degrees [-180..180]. Default: 0.0° (does not modify .wmodel)."));
+					ey += rowH + gap;
+
+					Wui::Label(ctx, { innerX, ey + (rowH - theme.FontSizeSmall) * 0.5f },
+						Wui::EllipsizeMiddleToWidth(ctx, Wui::Tr("panel.model.preview.twist_roll", "Roll (Z)"), skinLblW, theme.FontSizeSmall),
+						theme.TextMuted, theme.FontSizeSmall);
+					const Wui::WuiRect rollRect { innerX + skinLblW + gap, ey, skinFieldW, rowH };
+					offsetChanged |= Wui::DragBarFloat(ctx, Wui::HashId("model.preview.pose.roll"), rollRect,
+						offsetDeg.z, -180.0f, 180.0f, theme, degStyle);
+					Wui::Tooltip(ctx, rollRect, Wui::Tr("panel.model.preview.twist_roll.tip",
+						"Non-destructive local Roll (Z-axis) preview rotation offset in degrees [-180..180]. Default: 0.0° (does not modify .wmodel)."));
+					ey += rowH + gap;
+
+					if (offsetChanged)
+					{
+						offsetDeg.x = std::clamp(offsetDeg.x, -180.0f, 180.0f);
+						offsetDeg.y = std::clamp(offsetDeg.y, -180.0f, 180.0f);
+						offsetDeg.z = std::clamp(offsetDeg.z, -180.0f, 180.0f);
+						if (std::fabs(offsetDeg.x) <= 1e-4f && std::fabs(offsetDeg.y) <= 1e-4f && std::fabs(offsetDeg.z) <= 1e-4f)
+							m_PreviewNodeEulerOffsets.erase(m_SelectedNode);
+						else
+							m_PreviewNodeEulerOffsets[m_SelectedNode] = offsetDeg;
+						m_SelectedPsdSample = -1;
+						InvalidatePoseAndBoundsCache();
+					}
+				}
+
+				if (showPoseResetRow)
+				{
+					const bool hasOffsets = !m_PreviewNodeEulerOffsets.empty();
+					Wui::WuiButtonStyle resetStyle;
+					resetStyle.FontSize = theme.FontSizeSmall;
+					resetStyle.Disabled = !hasOffsets;
+					const Wui::WuiRect resetBtnRect { innerX, ey, innerW, rowH };
+					if (Wui::Button(ctx, Wui::HashId("model.preview.pose.reset"), resetBtnRect,
+						Wui::Tr("panel.model.preview.reset_pose_offsets", "Reset Pose Offsets"), theme, &resetStyle) && hasOffsets)
+					{
+						m_SelectedPsdSample = -1;
+						m_PreviewNodeEulerOffsets.clear();
+						InvalidatePoseAndBoundsCache();
+					}
+					Wui::Tooltip(ctx, resetBtnRect, hasOffsets
+						? Wui::Tr("panel.model.preview.reset_pose_offsets.tip",
+							"Clear all non-destructive preview joint rotation offsets and restore the current animation or rest pose.")
+						: Wui::Tr("panel.model.preview.reset_pose_offsets_disabled.tip",
+							"Disabled: no preview joint rotation offsets are currently applied."));
+					ey += rowH + gap;
+				}
+			}
 		}
 		if (shownMorphs > 0u)
 		{

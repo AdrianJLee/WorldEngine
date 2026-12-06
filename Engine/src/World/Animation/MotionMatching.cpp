@@ -67,12 +67,59 @@ namespace World
 			fv.Data[24] = q.RootVelXZ.x;    fv.Data[25] = q.RootVelXZ.y;    fv.Data[26] = q.RootYawVel;
 			return fv;
 		}
+
+		std::array<float, MotionFeatureVector::kDim> ComputeDimWeights(const MotionMatchingWeights& weights)
+		{
+			std::array<float, MotionFeatureVector::kDim> dimW {};
+			const float trajPos = std::max(0.0f, weights.TrajectoryPosWeight);
+			const float trajFace = std::max(0.0f, weights.TrajectoryFacingWeight);
+			const float footPos = std::max(0.0f, weights.FootPosWeight);
+			const float footVel = std::max(0.0f, weights.FootVelWeight);
+			const float rootVel = std::max(0.0f, weights.RootVelWeight);
+			for (size_t d = 0; d < 6; ++d) dimW[d] = trajPos;
+			for (size_t d = 6; d < 12; ++d) dimW[d] = trajFace;
+			for (size_t d = 12; d < 18; ++d) dimW[d] = footPos;
+			for (size_t d = 18; d < 24; ++d) dimW[d] = footVel;
+			for (size_t d = 24; d < 27; ++d) dimW[d] = rootVel;
+			return dimW;
+		}
+
+		float EvaluateCandidateCost(const MotionCandidateEntry& candidate,
+			const MotionFeatureVector& queryNorm,
+			const std::array<float, MotionFeatureVector::kDim>& dimW,
+			const MotionMatchingQuery& query,
+			float clampedBias)
+		{
+			float cost = 0.0f;
+			for (size_t d = 0; d < MotionFeatureVector::kDim; ++d)
+			{
+				const float diff = queryNorm.Data[d] - candidate.NormFeatures.Data[d];
+				cost += diff * diff * dimW[d];
+			}
+			if (candidate.ClipIndex == query.CurrentClipIndex && std::fabs(candidate.Time - query.CurrentTime) < 0.15f)
+				cost *= clampedBias;
+			return cost;
+		}
+
+		MotionMatchingResult BuildMatchResult(const MotionCandidateEntry& candidate, float cost,
+			const MotionMatchingQuery& query)
+		{
+			MotionMatchingResult result;
+			result.ClipIndex = candidate.ClipIndex;
+			result.Time = candidate.Time;
+			result.Cost = cost;
+			result.SwitchedClip = (candidate.ClipIndex != query.CurrentClipIndex)
+				|| (std::fabs(candidate.Time - query.CurrentTime) > 0.25f);
+			return result;
+		}
 	}
 
 	void MotionMatchingDatabase::Clear()
 	{
 		m_Clips.clear();
 		m_Candidates.clear();
+		m_KdIndices.clear();
+		m_KdNodes.clear();
 		m_Mean.fill(0.0f);
 		m_InvStd.fill(1.0f);
 		m_Built = false;
@@ -99,9 +146,159 @@ namespace World
 		return out;
 	}
 
+	int32_t MotionMatchingDatabase::BuildKdTreeNode(uint32_t start, uint32_t count)
+	{
+		constexpr uint32_t kLeafBucketSize = 4u;
+		if (count == 0u)
+			return -1;
+
+		const int32_t nodeIdx = static_cast<int32_t>(m_KdNodes.size());
+		m_KdNodes.emplace_back();
+
+		const auto& firstFeat = m_Candidates[m_KdIndices[start]].NormFeatures.Data;
+		std::array<float, MotionFeatureVector::kDim> bMin = firstFeat;
+		std::array<float, MotionFeatureVector::kDim> bMax = firstFeat;
+		for (uint32_t idx = 1; idx < count; ++idx)
+		{
+			const auto& feat = m_Candidates[m_KdIndices[start + idx]].NormFeatures.Data;
+			for (size_t dimIdx = 0; dimIdx < MotionFeatureVector::kDim; ++dimIdx)
+			{
+				bMin[dimIdx] = std::min(bMin[dimIdx], feat[dimIdx]);
+				bMax[dimIdx] = std::max(bMax[dimIdx], feat[dimIdx]);
+			}
+		}
+
+		m_KdNodes[static_cast<size_t>(nodeIdx)].BoundsMin = bMin;
+		m_KdNodes[static_cast<size_t>(nodeIdx)].BoundsMax = bMax;
+		m_KdNodes[static_cast<size_t>(nodeIdx)].Start = start;
+		m_KdNodes[static_cast<size_t>(nodeIdx)].Count = count;
+
+		if (count <= kLeafBucketSize)
+		{
+			uint64_t clipMask = 0ull;
+			bool hasHighClip = false;
+			float minTime = m_Candidates[m_KdIndices[start]].Time;
+			float maxTime = minTime;
+			for (uint32_t idx = 0; idx < count; ++idx)
+			{
+				const auto& cand = m_Candidates[m_KdIndices[start + idx]];
+				minTime = std::min(minTime, cand.Time);
+				maxTime = std::max(maxTime, cand.Time);
+				if (cand.ClipIndex >= 0)
+				{
+					if (cand.ClipIndex < 64)
+						clipMask |= (1ull << static_cast<uint32_t>(cand.ClipIndex));
+					else
+						hasHighClip = true;
+				}
+			}
+			KdNode& leafNode = m_KdNodes[static_cast<size_t>(nodeIdx)];
+			leafNode.ClipMask = clipMask;
+			leafNode.HasHighClip = hasHighClip;
+			leafNode.MinTime = minTime;
+			leafNode.MaxTime = maxTime;
+			return nodeIdx;
+		}
+
+		std::array<double, MotionFeatureVector::kDim> mean {};
+		for (uint32_t i = 0; i < count; ++i)
+		{
+			const auto& feat = m_Candidates[m_KdIndices[start + i]].NormFeatures.Data;
+			for (size_t d = 0; d < MotionFeatureVector::kDim; ++d)
+				mean[d] += static_cast<double>(feat[d]);
+		}
+		const double invCount = 1.0 / static_cast<double>(count);
+		for (size_t d = 0; d < MotionFeatureVector::kDim; ++d)
+			mean[d] *= invCount;
+
+		std::array<double, MotionFeatureVector::kDim> var {};
+		for (uint32_t i = 0; i < count; ++i)
+		{
+			const auto& feat = m_Candidates[m_KdIndices[start + i]].NormFeatures.Data;
+			for (size_t d = 0; d < MotionFeatureVector::kDim; ++d)
+			{
+				const double diff = static_cast<double>(feat[d]) - mean[d];
+				var[d] += diff * diff;
+			}
+		}
+		uint8_t splitDim = 0;
+		double maxVar = -1.0;
+		for (size_t d = 0; d < MotionFeatureVector::kDim; ++d)
+		{
+			if (var[d] > maxVar)
+			{
+				maxVar = var[d];
+				splitDim = static_cast<uint8_t>(d);
+			}
+		}
+
+		const uint32_t leftCount = count / 2u;
+		const uint32_t rightCount = count - leftCount;
+		using DiffType = std::vector<uint32_t>::difference_type;
+		auto beginIt = m_KdIndices.begin() + static_cast<DiffType>(start);
+		auto midIt = beginIt + static_cast<DiffType>(leftCount);
+		auto endIt = beginIt + static_cast<DiffType>(count);
+		std::nth_element(beginIt, midIt, endIt, [this, splitDim](uint32_t lhs, uint32_t rhs)
+		{
+			const float va = m_Candidates[lhs].NormFeatures.Data[splitDim];
+			const float vb = m_Candidates[rhs].NormFeatures.Data[splitDim];
+			if (va != vb)
+				return va < vb;
+			return lhs < rhs;
+		});
+
+		const float splitValue = m_Candidates[*midIt].NormFeatures.Data[splitDim];
+		m_KdNodes[static_cast<size_t>(nodeIdx)].SplitDim = splitDim;
+		m_KdNodes[static_cast<size_t>(nodeIdx)].SplitValue = splitValue;
+
+		const int32_t leftIdx = BuildKdTreeNode(start, leftCount);
+		const int32_t rightIdx = BuildKdTreeNode(start + leftCount, rightCount);
+		KdNode& curNode = m_KdNodes[static_cast<size_t>(nodeIdx)];
+		curNode.Left = leftIdx;
+		curNode.Right = rightIdx;
+		uint64_t clipMask = 0ull;
+		bool hasHighClip = false;
+		float minTime = 0.0f;
+		float maxTime = 0.0f;
+		bool hasTime = false;
+		if (leftIdx >= 0)
+		{
+			const KdNode& leftNode = m_KdNodes[static_cast<size_t>(leftIdx)];
+			clipMask |= leftNode.ClipMask;
+			hasHighClip = hasHighClip || leftNode.HasHighClip;
+			minTime = leftNode.MinTime;
+			maxTime = leftNode.MaxTime;
+			hasTime = true;
+		}
+		if (rightIdx >= 0)
+		{
+			const KdNode& rightNode = m_KdNodes[static_cast<size_t>(rightIdx)];
+			clipMask |= rightNode.ClipMask;
+			hasHighClip = hasHighClip || rightNode.HasHighClip;
+			if (hasTime)
+			{
+				minTime = std::min(minTime, rightNode.MinTime);
+				maxTime = std::max(maxTime, rightNode.MaxTime);
+			}
+			else
+			{
+				minTime = rightNode.MinTime;
+				maxTime = rightNode.MaxTime;
+				hasTime = true;
+			}
+		}
+		curNode.ClipMask = clipMask;
+		curNode.HasHighClip = hasHighClip;
+		curNode.MinTime = minTime;
+		curNode.MaxTime = maxTime;
+		return nodeIdx;
+	}
+
 	bool MotionMatchingDatabase::Build(const Asset::WSkeletonData& skeleton, float sampleRate)
 	{
 		m_Candidates.clear();
+		m_KdIndices.clear();
+		m_KdNodes.clear();
 		m_Built = false;
 		if (m_Clips.empty() || skeleton.Bones.empty())
 			return false;
@@ -246,11 +443,17 @@ namespace World
 		for (auto& c : m_Candidates)
 			c.NormFeatures = NormalizeFeature(c.RawFeatures);
 
+		m_KdIndices.resize(m_Candidates.size());
+		for (size_t i = 0; i < m_Candidates.size(); ++i)
+			m_KdIndices[i] = static_cast<uint32_t>(i);
+		m_KdNodes.reserve(m_Candidates.size() + 8u);
+		BuildKdTreeNode(0u, static_cast<uint32_t>(m_KdIndices.size()));
+
 		m_Built = true;
 		return true;
 	}
 
-	MotionMatchingResult MotionMatchingDatabase::Query(const MotionMatchingQuery& query,
+	MotionMatchingResult MotionMatchingDatabase::QueryBruteForce(const MotionMatchingQuery& query,
 		const MotionMatchingWeights& weights) const
 	{
 		MotionMatchingResult best;
@@ -258,33 +461,174 @@ namespace World
 			return best;
 
 		const MotionFeatureVector qNorm = NormalizeFeature(PackQueryFeatures(query));
-		std::array<float, MotionFeatureVector::kDim> dimW {};
-		for (size_t d = 0; d < 6; ++d) dimW[d] = weights.TrajectoryPosWeight;
-		for (size_t d = 6; d < 12; ++d) dimW[d] = weights.TrajectoryFacingWeight;
-		for (size_t d = 12; d < 18; ++d) dimW[d] = weights.FootPosWeight;
-		for (size_t d = 18; d < 24; ++d) dimW[d] = weights.FootVelWeight;
-		for (size_t d = 24; d < 27; ++d) dimW[d] = weights.RootVelWeight;
+		const std::array<float, MotionFeatureVector::kDim> dimW = ComputeDimWeights(weights);
+		const float clampedBias = std::clamp(weights.ContinuingPoseBias, 0.1f, 1.0f);
 
-		for (const auto& c : m_Candidates)
+		float bestCost = std::numeric_limits<float>::max();
+		uint32_t bestIdx = std::numeric_limits<uint32_t>::max();
+		for (size_t i = 0; i < m_Candidates.size(); ++i)
 		{
-			float cost = 0.0f;
-			for (size_t d = 0; d < MotionFeatureVector::kDim; ++d)
+			const float cost = EvaluateCandidateCost(m_Candidates[i], qNorm, dimW, query, clampedBias);
+			if (cost < bestCost)
 			{
-				const float diff = qNorm.Data[d] - c.NormFeatures.Data[d];
-				cost += diff * diff * dimW[d];
-			}
-			if (c.ClipIndex == query.CurrentClipIndex && std::fabs(c.Time - query.CurrentTime) < 0.15f)
-				cost *= std::clamp(weights.ContinuingPoseBias, 0.1f, 1.0f);
-
-			if (cost < best.Cost)
-			{
-				best.Cost = cost;
-				best.ClipIndex = c.ClipIndex;
-				best.Time = c.Time;
-				best.SwitchedClip = (c.ClipIndex != query.CurrentClipIndex)
-					|| (std::fabs(c.Time - query.CurrentTime) > 0.25f);
+				bestCost = cost;
+				bestIdx = static_cast<uint32_t>(i);
 			}
 		}
+		if (bestIdx != std::numeric_limits<uint32_t>::max())
+			return BuildMatchResult(m_Candidates[bestIdx], bestCost, query);
+		return best;
+	}
+
+	MotionMatchingResult MotionMatchingDatabase::Query(const MotionMatchingQuery& query,
+		const MotionMatchingWeights& weights, size_t* outVisitedCount) const
+	{
+		if (outVisitedCount)
+			*outVisitedCount = 0u;
+		MotionMatchingResult best;
+		if (!m_Built || m_Candidates.empty())
+			return best;
+		if (m_KdNodes.empty())
+			return QueryBruteForce(query, weights);
+
+		const MotionFeatureVector qNorm = NormalizeFeature(PackQueryFeatures(query));
+		for (size_t dimIdx = 0; dimIdx < MotionFeatureVector::kDim; ++dimIdx)
+		{
+			if (!std::isfinite(qNorm.Data[dimIdx]))
+			{
+				if (outVisitedCount)
+					*outVisitedCount = m_Candidates.size();
+				return QueryBruteForce(query, weights);
+			}
+		}
+
+		const std::array<float, MotionFeatureVector::kDim> dimW = ComputeDimWeights(weights);
+		for (size_t dimIdx = 0; dimIdx < MotionFeatureVector::kDim; ++dimIdx)
+		{
+			if (!std::isfinite(dimW[dimIdx]))
+			{
+				if (outVisitedCount)
+					*outVisitedCount = m_Candidates.size();
+				return QueryBruteForce(query, weights);
+			}
+		}
+		const float clampedBias = std::clamp(weights.ContinuingPoseBias, 0.1f, 1.0f);
+		const float biasLowerBoundScale = (query.CurrentClipIndex >= 0) ? clampedBias : 1.0f;
+
+		float bestCost = std::numeric_limits<float>::max();
+		uint32_t bestIdx = std::numeric_limits<uint32_t>::max();
+		size_t visitedCount = 0u;
+
+		const bool queryTimeFinite = std::isfinite(query.CurrentTime);
+		const auto nodeLowerBound = [&](int32_t nodeIdx) -> float
+		{
+			const KdNode& node = m_KdNodes[static_cast<size_t>(nodeIdx)];
+			float lb = 0.0f;
+			for (size_t dimIdx = 0; dimIdx < MotionFeatureVector::kDim; ++dimIdx)
+			{
+				const float qv = qNorm.Data[dimIdx];
+				float dd = 0.0f;
+				if (qv < node.BoundsMin[dimIdx])
+					dd = node.BoundsMin[dimIdx] - qv;
+				else if (qv > node.BoundsMax[dimIdx])
+					dd = qv - node.BoundsMax[dimIdx];
+				lb += dd * dd * dimW[dimIdx];
+			}
+
+			bool mayContainCurrentClip = false;
+			if (query.CurrentClipIndex >= 0)
+			{
+				if (query.CurrentClipIndex < 64)
+					mayContainCurrentClip = (node.ClipMask & (1ull << static_cast<uint32_t>(query.CurrentClipIndex))) != 0ull;
+				else
+					mayContainCurrentClip = node.HasHighClip;
+			}
+
+			bool mayReceiveBias = mayContainCurrentClip && queryTimeFinite;
+			if (mayReceiveBias)
+			{
+				float timeDist = 0.0f;
+				if (query.CurrentTime < node.MinTime)
+					timeDist = node.MinTime - query.CurrentTime;
+				else if (query.CurrentTime > node.MaxTime)
+					timeDist = query.CurrentTime - node.MaxTime;
+				const float timeTol = 0.1501f + 1e-5f * std::max(std::fabs(query.CurrentTime), std::max(std::fabs(node.MinTime), std::fabs(node.MaxTime)));
+				mayReceiveBias = (timeDist < timeTol);
+			}
+
+			const float scale = mayReceiveBias ? biasLowerBoundScale : 1.0f;
+			return lb * scale;
+		};
+
+		struct QueueEntry
+		{
+			float LowerBound = 0.0f;
+			int32_t NodeIdx = 0;
+			uint16_t Depth = 0;
+			uint8_t SideOrder = 0;
+		};
+		const auto worsePriority = [](const QueueEntry& lhs, const QueueEntry& rhs) -> bool
+		{
+			if (lhs.LowerBound != rhs.LowerBound)
+				return lhs.LowerBound > rhs.LowerBound;
+			if (lhs.Depth != rhs.Depth)
+				return lhs.Depth < rhs.Depth;
+			if (lhs.SideOrder != rhs.SideOrder)
+				return lhs.SideOrder > rhs.SideOrder;
+			return lhs.NodeIdx > rhs.NodeIdx;
+		};
+
+		std::vector<QueueEntry> openNodes;
+		openNodes.reserve(64u);
+		openNodes.push_back(QueueEntry{ nodeLowerBound(0), 0, 0u, 0u });
+
+		while (!openNodes.empty())
+		{
+			std::pop_heap(openNodes.begin(), openNodes.end(), worsePriority);
+			const QueueEntry current = openNodes.back();
+			openNodes.pop_back();
+
+			if (bestIdx != std::numeric_limits<uint32_t>::max() && current.LowerBound > bestCost * (1.0f + 1e-6f))
+				break;
+
+			const KdNode& node = m_KdNodes[static_cast<size_t>(current.NodeIdx)];
+			if (node.Left < 0 && node.Right < 0)
+			{
+				for (uint32_t idx = 0; idx < node.Count; ++idx)
+				{
+					const uint32_t candIdx = m_KdIndices[node.Start + idx];
+					const float cost = EvaluateCandidateCost(m_Candidates[candIdx], qNorm, dimW, query, clampedBias);
+					++visitedCount;
+					if (cost < bestCost || (cost == bestCost && candIdx < bestIdx))
+					{
+						bestCost = cost;
+						bestIdx = candIdx;
+					}
+				}
+				continue;
+			}
+
+			const uint16_t nextDepth = static_cast<uint16_t>(current.Depth + 1u);
+			const bool preferLeft = (qNorm.Data[node.SplitDim] <= node.SplitValue);
+			auto pushChild = [&](int32_t childIdx, uint8_t sideOrder)
+			{
+				if (childIdx < 0)
+					return;
+				const float childLb = nodeLowerBound(childIdx);
+				if (bestIdx == std::numeric_limits<uint32_t>::max() || childLb <= bestCost * (1.0f + 1e-6f))
+				{
+					openNodes.push_back(QueueEntry{ childLb, childIdx, nextDepth, sideOrder });
+					std::push_heap(openNodes.begin(), openNodes.end(), worsePriority);
+				}
+			};
+
+			pushChild(node.Left, preferLeft ? 0u : 1u);
+			pushChild(node.Right, preferLeft ? 1u : 0u);
+		}
+		if (outVisitedCount)
+			*outVisitedCount = visitedCount;
+		if (bestIdx != std::numeric_limits<uint32_t>::max())
+			return BuildMatchResult(m_Candidates[bestIdx], bestCost, query);
 		return best;
 	}
 

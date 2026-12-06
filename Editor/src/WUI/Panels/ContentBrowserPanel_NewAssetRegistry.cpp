@@ -5,6 +5,7 @@
 #include "World/Animation/AnimGraph.h"
 #include "World/Animation/Sequencer.h"
 #include "World/Animation/MotionMatching.h"
+#include "World/Animation/PoseSpaceDeformer.h"
 #include "World/Asset/WAnimationClipIO.h"
 #include "World/Asset/WSkeletonIO.h"
 #include "World/Physics/PhysicsMaterial.h"
@@ -236,6 +237,62 @@ void ContentBrowserPanel::RegisterDefaultAssetTypes(){
 				NotifyAssetWritten(target);
 				SelectCreated(target, "new-clip");
 				m_Host.OpenModelPreview(target.string());
+				return true;
+			});
+		add("pose_space_deformer", "Pose Space Deformer", ".wpsd", 32, false,
+			[this](const std::filesystem::path& dir, std::string* error)
+			{
+				const std::filesystem::path target = MakeUniqueAssetPath(dir, "new_pose_deformer", ".wpsd");
+				PoseSpaceDeformerData psd;
+				psd.Identity = GenerateAssetId();
+				psd.Name = target.stem().string();
+				psd.SkeletonPath = "engine/models/characters/mannequin.wskeleton";
+				psd.Kernel = RbfKernelKind::Gaussian;
+				psd.SigmaDeg = 35.0f;
+				psd.Regularization = 1e-4f;
+				psd.DriverBones = { "UpperArm.L", "UpperArm.R" };
+				psd.TargetMorphNames = { "Deltoid_Corrective_L", "Deltoid_Corrective_R" };
+				psd.TargetMorphSlots = { 3, 4 };
+
+				const glm::quat qIdentity(1.0f, 0.0f, 0.0f, 0.0f);
+				const glm::quat qRaiseL = glm::angleAxis(glm::radians(80.0f), glm::vec3(0.0f, 0.0f, 1.0f));
+				const glm::quat qRaiseR = glm::angleAxis(glm::radians(-80.0f), glm::vec3(0.0f, 0.0f, 1.0f));
+
+				PsdPoseSample restSample;
+				restSample.Name = "RestPose";
+				restSample.DriverLocalRotations = { qIdentity, qIdentity };
+				restSample.MorphWeights = { 0.0f, 0.0f };
+				psd.Samples.push_back(std::move(restSample));
+
+				PsdPoseSample leftRaise;
+				leftRaise.Name = "UpperArmL_Raise80";
+				leftRaise.DriverLocalRotations = { qRaiseL, qIdentity };
+				leftRaise.MorphWeights = { 1.0f, 0.0f };
+				psd.Samples.push_back(std::move(leftRaise));
+
+				PsdPoseSample rightRaise;
+				rightRaise.Name = "UpperArmR_Raise80";
+				rightRaise.DriverLocalRotations = { qIdentity, qRaiseR };
+				rightRaise.MorphWeights = { 0.0f, 1.0f };
+				psd.Samples.push_back(std::move(rightRaise));
+
+				std::string saveErr;
+				if (!PoseSpaceDeformerIO::WriteFile(target.string(), psd, &saveErr))
+				{
+					if (error)
+						*error = "could not write " + target.string() + (saveErr.empty() ? std::string() : (": " + saveErr));
+					return false;
+				}
+				PoseSpaceDeformerData roundTrip;
+				if (!PoseSpaceDeformerIO::ReadFile(target.string(), roundTrip, &saveErr) || !roundTrip.Identity.IsValid())
+				{
+					if (error)
+						*error = "round-trip verification failed for " + target.string() + (saveErr.empty() ? std::string() : (": " + saveErr));
+					return false;
+				}
+				Editor::AssetCatalog::InvalidateAll();
+				NotifyAssetWritten(target);
+				SelectCreated(target, "new-pose-space-deformer");
 				return true;
 			});
 				add("sequence", "Level Sequence", ".wseq", 33, false,
@@ -798,7 +855,7 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 		{ "2d", "2D Sprites & Tiles", { "sprite_atlas", "sprite_animation", "tilemap", "ruletile" } },
 		{ "audio", "Audio System", { "sound_event", "audio_shader", "sound_synth" } },
 		{ "physics", "Physics & Math", { "physics_material", "curve" } },
-		{ "animation", "3D Animation & Skeleton", { "animgraph", "animation_clip", "skeleton" } },
+		{ "animation", "3D Animation & Skeleton", { "animgraph", "animation_clip", "skeleton", "pose_space_deformer", "sequence", "motion_matching" } },
 		{ "pcg", "PCG & Procedural", { "pcggraph" } },
 		{ "ai", "AI & Behavior Tree", { "behaviortree", "blackboard", "eqsquery" } },
 		{ "script", "Scripts & Logic", { "script" } },

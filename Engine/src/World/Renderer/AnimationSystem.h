@@ -21,6 +21,7 @@ namespace World
 	{
 	public:
 		static void Update(Scene& scene, float deltaSeconds);
+		static void UpdateMorphTargets(Scene& scene, float deltaSeconds);
 
 		static const std::vector<glm::mat4>* GetPalette(entt::entity entity);
 
@@ -39,8 +40,13 @@ namespace World
 		static void SetPalette(entt::entity entity, std::vector<glm::mat4> palette);
 
 		static const std::vector<float>* GetMorphWeights(entt::entity entity);
+		static float GetBaseMorphWeight(entt::entity entity, uint32_t targetIndex);
 		static void SetMorphWeights(entt::entity entity, std::vector<float> weights);
 		static void SetMorphWeight(entt::entity entity, uint32_t targetIndex, float weight);
+
+		static void SetEditorPoseOverride(entt::entity entity, bool active);
+		static bool HasEditorPoseOverride(entt::entity entity);
+		static void ClearEditorPoseOverrides();
 
 		static void SetBoneModelMatrices(entt::entity entity, std::vector<glm::mat4> nodeModelMatrices);
 		static const std::vector<glm::mat4>* GetBoneModelMatrices(entt::entity entity);

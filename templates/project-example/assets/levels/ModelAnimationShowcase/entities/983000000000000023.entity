@@ -1,0 +1,21 @@
+ChunkID: 0
+Entity:
+  World::UUIDComponent:
+    ID:
+      m_UUID: 983000000000000023
+  World::TagComponent:
+    Tag: "Showcase Cape Wind Zone"
+  World::TransformComponent:
+    Location: [0.0, 1.4, 1.2]
+    Rotation: [0, 0, 0, 1]
+    Scale: [1, 1, 1]
+  World::LocalWindComponent:
+    Direction: [0.25, 0.08, -0.96]
+    Radius: 8.0
+    Strength: 2.8
+    Speed: 3.0
+    Decay: 1.5
+    Type: 0
+    ImpulseActive: 0
+  World::LevelEntityComponent:
+    DataLayerMask: 2

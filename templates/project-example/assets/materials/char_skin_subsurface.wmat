@@ -1,5 +1,5 @@
-# WorldEngine material asset (D3). Colors are in sRGB space.
-FormatVersion: 3
+# WorldEngine material asset (v4). Colors are in sRGB space.
+FormatVersion: 4
 AssetId: 0x61A0F10126750011
 Name: "Character Subsurface Skin"
 BaseColor: [0.92, 0.78, 0.70, 1]
@@ -8,6 +8,9 @@ Roughness: 0.42
 Emissive: [0, 0, 0]
 Subsurface: 0.85
 SubsurfaceColor: [0.95, 0.42, 0.32]
+SssScatterRadius: 0.48
+WrinkleNormalTexture: "textures/char_skin_wrinkle_nrm.png"
+WrinkleStrength: 0.45
 ShadingModel: SubsurfaceSkin
 BlendMode: Opaque
 DoubleSided: false

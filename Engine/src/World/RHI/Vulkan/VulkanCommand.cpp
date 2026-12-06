@@ -78,6 +78,21 @@ namespace World::Rhi::Vulkan
 				format == Format::D24_UNORM_S8_UINT || format == Format::D32_SFLOAT_S8_UINT;
 		}
 
+		VkImageAspectFlags AspectMaskForFormat(Format format)
+		{
+			switch (format)
+			{
+			case Format::D16_UNORM:
+			case Format::D32_SFLOAT:
+				return VK_IMAGE_ASPECT_DEPTH_BIT;
+			case Format::D24_UNORM_S8_UINT:
+			case Format::D32_SFLOAT_S8_UINT:
+				return VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
+			default:
+				return VK_IMAGE_ASPECT_COLOR_BIT;
+			}
+		}
+
 		void RecordResolveLayoutBarrier(VkCommandBuffer commandBuffer, VulkanTexture& texture,
 			VkImageLayout oldLayout, VkImageLayout newLayout, uint32_t mip, uint32_t layer,
 			VkAccessFlags srcAccess, VkAccessFlags dstAccess)
@@ -336,16 +351,15 @@ namespace World::Rhi::Vulkan
 				continue;
 			VkImageMemoryBarrier out{};
 			out.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-			out.srcAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
-			out.dstAccessMask = newLayout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL
-				? VK_ACCESS_TRANSFER_READ_BIT
-				: (newLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-					? VK_ACCESS_SHADER_READ_BIT
-					: (VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT));
+			out.srcAccessMask = oldLayout == VK_IMAGE_LAYOUT_UNDEFINED ? 0 : LayoutToAccess(oldLayout);
+			out.dstAccessMask = LayoutToAccess(newLayout);
 			out.oldLayout = oldLayout;
 			out.newLayout = newLayout;
+			out.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			out.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
 			out.image = texture->GetImage();
-			out.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, barrier.BaseMipLevel, barrier.MipLevelCount,
+			out.subresourceRange = { AspectMaskForFormat(texture->GetDesc().Format),
+				barrier.BaseMipLevel, barrier.MipLevelCount,
 				barrier.BaseArrayLayer, barrier.ArrayLayerCount };
 			vkCmdPipelineBarrier(m_CommandBuffer, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
 				VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1, &out);

@@ -1,5 +1,7 @@
 #include "World/Audio/AudioSystem.h"
 #include "WUI/Panels/BehaviorTreeEditorPanel.h"
+#include "World/Asset/FbxImporter.h"
+#include "World/Animation/PoseSpaceDeformer.h"
 #include "ContentBrowserPanel_Internal.h"
 
 namespace World
@@ -546,6 +548,118 @@ void ContentBrowserPanel::OpenItem(const std::filesystem::path& path){
 		{
 			m_Host.OpenParticleEditor(logical);
 			WLD_CORE_INFO("[vfx] particle editor opened: {0}", logical);
+		}
+		else if (LowerExtension(path) == ".wpsd")
+		{
+			PoseSpaceDeformerData psd;
+			std::string psdErr;
+			if (PoseSpaceDeformerIO::ReadFile(path.string(), psd, &psdErr))
+			{
+				m_Host.OpenModelPreview(logical);
+				WLD_CORE_INFO("[psd] preview opened: {0}", logical);
+				m_Host.Notify(Wui::TrFormat("panel.content_browser.psd_opened",
+					"Pose Space Deformer '{name}': {samples} pose samples, {drivers} driver bones",
+					{ { "name", psd.Name }, { "samples", std::to_string(psd.Samples.size()) }, { "drivers", std::to_string(psd.DriverBones.size()) } }));
+			}
+			else
+			{
+				NotifyAssetFailure(psdErr.empty() ? "Invalid .wpsd asset" : psdErr);
+			}
+		}
+		else if (LowerExtension(path) == ".fbx")
+		{
+			std::filesystem::path siblingPhys = path;
+			siblingPhys.replace_extension(".wmodel");
+			std::error_code siblingError;
+			const Asset::ModelImportSettings resolvedSettings =
+				Asset::ModelImportSettings::ResolveForImport(siblingPhys.string());
+			if (std::filesystem::is_regular_file(siblingPhys, siblingError))
+			{
+				Asset::WModelData::MetaData siblingMeta;
+				std::string metaError;
+				if (Asset::WModelIO::ReadMeta(siblingPhys.string(), siblingMeta, &metaError)
+					&& siblingMeta.ImporterVersion >= 1u)
+				{
+					bool upToDate = (m_Model.Scope == BrowserRootScope::EngineContent);
+					if (!upToDate && siblingMeta.SettingsHash == Asset::ModelImportSettings::Hash(resolvedSettings))
+					{
+						std::ifstream srcFile(path, std::ios::binary | std::ios::ate);
+						if (srcFile)
+						{
+							const std::streamoff srcSize = srcFile.tellg();
+							if (srcSize >= 0)
+							{
+								srcFile.seekg(0);
+								std::vector<uint8_t> srcBytes(static_cast<size_t>(srcSize));
+								if (srcSize == 0 || srcFile.read(reinterpret_cast<char*>(srcBytes.data()), srcSize))
+								{
+									uint64_t hash = 14695981039346656037ULL;
+									for (const uint8_t byte : srcBytes)
+									{
+										hash ^= byte;
+										hash *= 1099511628211ULL;
+									}
+									upToDate = (hash == siblingMeta.SourceFingerprint);
+								}
+							}
+						}
+					}
+					if (upToDate)
+					{
+						std::string siblingLogical;
+						if (!LogicalPathFor(siblingPhys, &siblingLogical))
+							siblingLogical = siblingPhys.generic_string();
+						m_Host.OpenModelPreview(siblingLogical);
+						WLD_CORE_INFO("[model] opened existing .wmodel for '{0}': {1}",
+							path.filename().generic_string(), siblingLogical);
+						return;
+					}
+				}
+			}
+
+			std::error_code destError;
+			const std::filesystem::path destRelative =
+				std::filesystem::relative(path.parent_path(), m_Model.Root, destError);
+			const std::string destination = (destError || destRelative == ".") ? std::string() : destRelative.generic_string();
+			Asset::FbxImportResult fbxResult;
+			std::string importError;
+			if (!Asset::FbxImporter::ImportFileWithSettings(path.string(), m_Model.Root.string(),
+				resolvedSettings, &fbxResult, &importError, destination))
+			{
+				const std::string msg = importError.empty() ? "FBX import failed" : importError;
+				WLD_CORE_WARN("[fbx] import '{0}' failed: {1}", path.string(), msg);
+				NotifyAssetFailure(msg);
+			}
+			else
+			{
+				auto notifyLogical = [this](const std::string& outRel)
+				{
+					if (outRel.empty()) return;
+					std::filesystem::path p(outRel);
+					if (!p.is_absolute()) p = m_Model.Root / p;
+					NotifyAssetWritten(p);
+					m_Host.RefreshAssetCatalog(outRel);
+				};
+				notifyLogical(fbxResult.WModelPath);
+				notifyLogical(fbxResult.WSkeletonPath);
+				for (const std::string& clipPath : fbxResult.WClipPaths)
+					notifyLogical(clipPath);
+				for (const std::string& matPath : fbxResult.MaterialPaths)
+					notifyLogical(matPath);
+				Editor::AssetCatalog::InvalidateAll();
+				InvalidateContents();
+				std::string modelLogical = fbxResult.WModelPath;
+				if (m_Model.Scope == BrowserRootScope::EngineContent && !modelLogical.empty() && modelLogical.rfind("engine/", 0) != 0)
+					modelLogical = "engine/" + modelLogical;
+				if (!modelLogical.empty())
+					m_Host.OpenModelPreview(modelLogical);
+				m_Host.Notify(Wui::TrFormat("panel.content_browser.fbx_imported",
+					"Imported FBX '{file}': {verts} verts, {bones} bones, {clips} clips",
+					{ { "file", path.filename().generic_string() },
+					  { "verts", std::to_string(fbxResult.VertexCount) },
+					  { "bones", std::to_string(fbxResult.BoneCount) },
+					  { "clips", std::to_string(fbxResult.AnimationClipCount) } }));
+			}
 		}
 		else if (LowerExtension(path) == ".gltf" || LowerExtension(path) == ".glb" || LowerExtension(path) == ".obj")
 		{

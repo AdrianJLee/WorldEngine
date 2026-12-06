@@ -159,11 +159,13 @@ namespace World
 				std::string ext = entry.path().extension().string();
 				std::transform(ext.begin(), ext.end(), ext.begin(),
 					[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-				if (ext == ".gltf" || ext == ".glb" || ext == ".obj"
+				if (ext == ".gltf" || ext == ".glb" || ext == ".obj" || ext == ".fbx"
 					|| ext == ".png" || ext == ".jpg" || ext == ".jpeg"
 					|| ext == ".tga" || ext == ".bmp" || ext == ".wtexc")
 					continue;
 				AssetCategory cat = AssetThumbnailCache::DetectCategory(logical);
+				if (cat == AssetCategory::Unknown && ext == ".wpsd")
+					cat = AssetCategory::MotionMatching;
 				if (cat == AssetCategory::Unknown)
 					continue;
 
@@ -217,7 +219,17 @@ namespace World
 
 	bool AssetPickerModal::MatchesFilter(const AssetItem& item) const
 	{
-		if (m_SelectedCategoryIndex > 0)
+		const bool wantsPsdOnly = (m_SelectedCategoryIndex == 0 && m_FilterCategory == AssetCategory::Unknown)
+			&& (CaseInsensitiveFind(m_Title, "PoseSpaceDeformer") || CaseInsensitiveFind(m_Title, ".wpsd"));
+		if (wantsPsdOnly)
+		{
+			std::string ext = std::filesystem::path(item.Path).extension().string();
+			std::transform(ext.begin(), ext.end(), ext.begin(),
+				[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+			if (ext != ".wpsd")
+				return false;
+		}
+		else if (m_SelectedCategoryIndex > 0)
 		{
 			AssetCategory targetCat = static_cast<AssetCategory>(m_SelectedCategoryIndex);
 			if (item.Category != targetCat)

@@ -1307,6 +1307,66 @@ namespace World
 		}
 	};
 
+		const auto createSkinnedClothCharacter = [&]()
+	{
+		const glm::vec3 spawnPos = computeSpawnPos();
+		Entity created;
+		if (scene->DeferStructuralChange([&created, spawnPos](Scene& s)
+			{
+				created = Entity::CreateEntity(&s, "Skinned Cloth Character");
+				auto& tc = created.AddComponent<TransformComponent>();
+				tc.SetLocation(spawnPos);
+				auto& smr = created.AddComponent<SkinnedMeshRendererComponent>();
+				smr.Mesh = AssetRef::FromPath("engine/models/characters/mannequin.wmodel");
+				smr.CastShadow = 1;
+				smr.SkinningMode = 1;
+				auto& ag = created.AddComponent<AnimGraphComponent>();
+				ag.AnimGraphAsset = AssetRef::FromPath("engine/animation/mannequin_locomotion.wanimgraph");
+				ag.PlaybackSpeed = 1.0f;
+				auto& mt = created.AddComponent<MorphTargetComponent>();
+				mt.Enabled = 1;
+				mt.ApplyToShadow = 1;
+				mt.GlobalWeightScale = 1.0f;
+				auto& cloth = created.AddComponent<CharacterClothComponent>();
+				cloth.StretchStiffness = 0.92f;
+				cloth.BendStiffness = 0.25f;
+				cloth.Damping = 0.04f;
+				cloth.GravityScale = 1.0f;
+				cloth.WindInfluence = 0.75f;
+				cloth.MaxTetherDist = 0.35f;
+				cloth.CapsuleRadius = 0.09f;
+				cloth.PinTopRatio = 0.18f;
+				cloth.TargetSubmesh = -1;
+				cloth.Substeps = 4;
+				cloth.Enabled = 1;
+				cloth.CollideWithSkeleton = 1;
+				cloth.ShowCollisionCapsules = 1;
+				auto& psd = created.AddComponent<PoseSpaceDeformerComponent>();
+				psd.KernelSigmaDeg = 35.0f;
+				psd.Weight = 1.0f;
+				psd.SmoothSpeed = 15.0f;
+				psd.DriverBone0 = StringPool::Get().InternName("UpperArm.L");
+				psd.DriverBone1 = StringPool::Get().InternName("UpperArm.R");
+				psd.TargetMorphSlot0 = 0;
+				psd.TargetMorphSlot1 = 1;
+				psd.KernelType = 0;
+				psd.Enabled = 1;
+				auto& uro = created.AddComponent<AnimOptimizationComponent>();
+				uro.FullRateDist = 15.0f;
+				uro.HalfRateDist = 35.0f;
+				uro.QuarterRateDist = 70.0f;
+				uro.DisableSecondaryDist = 25.0f;
+				uro.OffscreenRateDivisor = 4;
+				uro.InterpolateSkippedFrames = 1;
+				uro.Enabled = 1;
+			}) && created.IsValid())
+		{
+			host.SetSelectedEntity(created);
+			host.PushCommand(std::make_unique<EntityCreateCommand>(created, "Create Skinned Cloth Character"));
+			host.MarkDocumentDirty();
+		}
+	};
+
 		const auto getSubmenuItems = [&](const std::string& key, const Gameplay::PrefabInstanceRecord* record) -> std::vector<HierarchySubItem>
 	{
 		if (key == "3d_object")
@@ -1320,6 +1380,7 @@ namespace World
 				{ Wui::HashId("hierarchy.sub.spline"), Wui::Tr("panel.hierarchy.create_spline_road", "3D Spline Road"), [=] { createSplineRoad(); } },
 				{ Wui::HashId("hierarchy.sub.static_model"), Wui::Tr("panel.hierarchy.create_static_model", "3D Static Model"), [=] { createStaticModel(); } },
 				{ Wui::HashId("hierarchy.sub.skinned_char"), Wui::Tr("panel.hierarchy.create_skinned_character", "Skinned Character (Animated)"), [=] { createSkinnedCharacter(); } },
+				{ Wui::HashId("hierarchy.sub.skinned_cloth_char_3d"), Wui::Tr("panel.hierarchy.create_skinned_cloth_character", "Skinned Cloth Character"), [=] { createSkinnedClothCharacter(); } },
 				{ Wui::HashId("hierarchy.sub.bone_socket"), Wui::Tr("panel.hierarchy.create_bone_socket", "Bone Socket Attachment"), [=] { createBoneSocket(); } },
 			};
 		}
@@ -1368,6 +1429,7 @@ namespace World
 				{ Wui::HashId("hierarchy.sub.spring_bone"), Wui::Tr("panel.hierarchy.create_spring_bone", "Spring Bone Chain"), [=] { createSpringBone(); } },
 				{ Wui::HashId("hierarchy.sub.fabrik_ik"), Wui::Tr("panel.hierarchy.create_fabrik_ik", "FABRIK Multi-Bone IK Character"), [=] { createFabrikIK(); } },
 				{ Wui::HashId("hierarchy.sub.motion_matching"), Wui::Tr("panel.hierarchy.create_motion_matching", "Motion Matching Character"), [=] { createMotionMatchingCharacter(); } },
+				{ Wui::HashId("hierarchy.sub.skinned_cloth_char"), Wui::Tr("panel.hierarchy.create_skinned_cloth_character", "Skinned Cloth Character"), [=] { createSkinnedClothCharacter(); } },
 			};
 		}
 		if (key == "prefab" && record)

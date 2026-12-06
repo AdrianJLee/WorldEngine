@@ -53,6 +53,11 @@ namespace World
 		float Sheen = 0.0f;
 		float ClearCoat = 0.0f;
 		float ClearCoatRoughness = 0.08f;
+		float SssScatterRadius = 0.35f;
+		float IrisRefractionDepth = 0.12f;
+		float IrisLimbusDarkening = 0.45f;
+		std::string WrinkleNormalTexture;
+		float WrinkleStrength = 0.0f;
 		MaterialShadingModel ShadingModel = MaterialShadingModel::DefaultLit;
 		MaterialBlendMode BlendMode = MaterialBlendMode::Opaque;
 		bool DoubleSided = false;
@@ -80,6 +85,11 @@ namespace World
 				&& Sheen == other.Sheen
 				&& ClearCoat == other.ClearCoat
 				&& ClearCoatRoughness == other.ClearCoatRoughness
+				&& SssScatterRadius == other.SssScatterRadius
+				&& IrisRefractionDepth == other.IrisRefractionDepth
+				&& IrisLimbusDarkening == other.IrisLimbusDarkening
+				&& WrinkleNormalTexture == other.WrinkleNormalTexture
+				&& WrinkleStrength == other.WrinkleStrength
 				&& ShadingModel == other.ShadingModel
 				&& BlendMode == other.BlendMode
 				&& DoubleSided == other.DoubleSided
@@ -89,7 +99,7 @@ namespace World
 	};
 
 	//
-	constexpr uint32_t kMaterialFormatVersion = 3;
+	constexpr uint32_t kMaterialFormatVersion = 4;
 
 	enum class MaterialField : uint8_t
 	{
@@ -116,6 +126,11 @@ namespace World
 		ShadingModel,
 		BlendMode,
 		DoubleSided,
+		SssScatterRadius,
+		IrisRefractionDepth,
+		IrisLimbusDarkening,
+		WrinkleNormalTexture,
+		WrinkleStrength,
 		Count,
 	};
 
@@ -192,6 +207,11 @@ namespace World
 		void SetShadingModel(MaterialShadingModel model) { if (m_Desc.ShadingModel != model) { m_Desc.ShadingModel = model; m_Overrides.Set(MaterialField::ShadingModel); BumpRevision(); } }
 		void SetBlendMode(MaterialBlendMode mode) { if (m_Desc.BlendMode != mode) { m_Desc.BlendMode = mode; m_Overrides.Set(MaterialField::BlendMode); BumpRevision(); } }
 		void SetDoubleSided(bool value) { if (m_Desc.DoubleSided != value) { m_Desc.DoubleSided = value; m_Overrides.Set(MaterialField::DoubleSided); BumpRevision(); } }
+		void SetSssScatterRadius(float value) { if (m_Desc.SssScatterRadius != value) { m_Desc.SssScatterRadius = value; m_Overrides.Set(MaterialField::SssScatterRadius); BumpRevision(); } }
+		void SetIrisRefractionDepth(float value) { if (m_Desc.IrisRefractionDepth != value) { m_Desc.IrisRefractionDepth = value; m_Overrides.Set(MaterialField::IrisRefractionDepth); BumpRevision(); } }
+		void SetIrisLimbusDarkening(float value) { if (m_Desc.IrisLimbusDarkening != value) { m_Desc.IrisLimbusDarkening = value; m_Overrides.Set(MaterialField::IrisLimbusDarkening); BumpRevision(); } }
+		void SetWrinkleNormalTexture(const std::string& path) { if (m_Desc.WrinkleNormalTexture != path) { m_Desc.WrinkleNormalTexture = path; m_Overrides.Set(MaterialField::WrinkleNormalTexture); BumpRevision(); } }
+		void SetWrinkleStrength(float value) { if (m_Desc.WrinkleStrength != value) { m_Desc.WrinkleStrength = value; m_Overrides.Set(MaterialField::WrinkleStrength); BumpRevision(); } }
 
 
 		bool HasOverride(MaterialField field) const { return m_Overrides.Has(field); }

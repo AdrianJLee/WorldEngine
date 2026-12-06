@@ -447,7 +447,7 @@ void EditorLayer::SetEditorToolMode(EditorToolMode mode)
 		m_Shell.AiActivatePanel("terrain_editor", nullptr);
 		if (m_ActiveScene)
 		{
-			auto terrainView = m_ActiveScene->GetRegistry().view<TerrainComponent>();
+			auto terrainView = static_cast<const Scene*>(m_ActiveScene.get())->GetRegistry().view<TerrainComponent>();
 			if (!terrainView.empty())
 			{
 				m_SelectedEntity = Entity(m_ActiveScene.get(), *terrainView.begin());

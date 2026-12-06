@@ -1,18 +1,26 @@
 #include "wldpch.h"
 #include "World/Animation/Sequencer.h"
 
+#include "World/Asset/WAnimationClipIO.h"
+#include "World/Asset/WSkeletonIO.h"
 #include "World/Core/StringPool.h"
+#include "World/Renderer/AnimationSystem.h"
+#include "World/Renderer/Mesh.h"
+#include "World/Renderer/Skinning.h"
 #include "World/Scene/Components.h"
 #include "World/Scene/Scene.h"
 #include "World/Utils/Paths.h"
 
 #include <yaml-cpp/yaml.h>
+#include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <sstream>
 #include <unordered_map>
 #include <unordered_set>
@@ -39,9 +47,17 @@ namespace World
 			float LastEvaluatedTime = -1.0f;
 		};
 
-		std::unordered_map<std::string, SequenceAssetData>& SeqCache()
+		struct CachedSequenceEntry
 		{
-			static std::unordered_map<std::string, SequenceAssetData> cache;
+			SequenceAssetData Data;
+			std::filesystem::path PhysicalPath;
+			std::filesystem::file_time_type LastWriteTime {};
+			bool HasTimestamp = false;
+		};
+
+		std::unordered_map<std::string, CachedSequenceEntry>& SeqCache()
+		{
+			static std::unordered_map<std::string, CachedSequenceEntry> cache;
 			return cache;
 		}
 
@@ -57,23 +73,284 @@ namespace World
 			return evalCache;
 		}
 
+		std::unordered_map<const Scene*, std::unordered_set<entt::entity>>& SequencerBoneOverrideEntities()
+		{
+			static std::unordered_map<const Scene*, std::unordered_set<entt::entity>> overrides;
+			return overrides;
+		}
+
+		glm::quat SafeNormalizeQuat(const glm::quat& q)
+		{
+			const float len = glm::length(q);
+			if (!std::isfinite(len) || len <= 1e-8f)
+				return glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+			return q / len;
+		}
+
+		int32_t FindNodeByNameCaseAware(const Asset::WModelData& model, const std::string& name)
+		{
+			if (name.empty())
+				return -1;
+			for (size_t i = 0; i < model.Nodes.size(); ++i)
+			{
+				if (model.Nodes[i].Name == name)
+					return static_cast<int32_t>(i);
+			}
+			auto toLower = [](const std::string& s)
+			{
+				std::string r = s;
+				for (char& c : r)
+					c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+				return r;
+			};
+			const std::string needle = toLower(name);
+			for (size_t i = 0; i < model.Nodes.size(); ++i)
+			{
+				if (toLower(model.Nodes[i].Name) == needle)
+					return static_cast<int32_t>(i);
+			}
+			return -1;
+		}
+
+		bool ParseVec3Csv(const std::string& text, glm::vec3& out)
+		{
+			const size_t c1 = text.find(',');
+			if (c1 == std::string::npos) return false;
+			const size_t c2 = text.find(',', c1 + 1);
+			if (c2 == std::string::npos) return false;
+			try
+			{
+				const float x = std::stof(text.substr(0, c1));
+				const float y = std::stof(text.substr(c1 + 1, c2 - c1 - 1));
+				const float z = std::stof(text.substr(c2 + 1));
+				if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z))
+					return false;
+				out = glm::vec3(x, y, z);
+				return true;
+			}
+			catch (...)
+			{
+				return false;
+			}
+		}
+
+		struct ParsedPoseIkPayload
+		{
+			bool HasAim = false;
+			glm::vec3 AimPos { 0.0f };
+			bool HasAimWeight = false;
+			float AimWeight = 1.0f;
+
+			bool HasFabrik = false;
+			glm::vec3 FabrikPos { 0.0f };
+			bool HasFabrikWeight = false;
+			float FabrikWeight = 1.0f;
+
+			bool HasTwoBone = false;
+			glm::vec3 TwoBonePos { 0.0f };
+			bool HasTwoBoneWeight = false;
+			float TwoBoneWeight = 1.0f;
+		};
+
+		void ParsePoseIkPayload(const std::string& payload, ParsedPoseIkPayload& out)
+		{
+			out = ParsedPoseIkPayload{};
+			size_t segStart = 0;
+			while (segStart <= payload.size())
+			{
+				const size_t bar = payload.find('|', segStart);
+				const std::string seg = (bar == std::string::npos)
+					? payload.substr(segStart)
+					: payload.substr(segStart, bar - segStart);
+
+				enum class TargetKind { None, Aim, Fabrik, TwoBone };
+				TargetKind lastKind = TargetKind::None;
+
+				size_t tokStart = 0;
+				while (tokStart <= seg.size())
+				{
+					const size_t semi = seg.find(';', tokStart);
+					const std::string tok = (semi == std::string::npos)
+						? seg.substr(tokStart)
+						: seg.substr(tokStart, semi - tokStart);
+
+					const size_t eq = tok.find('=');
+					if (eq != std::string::npos)
+					{
+						std::string key = tok.substr(0, eq);
+						for (char& ch : key)
+							ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+						const std::string val = tok.substr(eq + 1);
+						if (key == "aim")
+						{
+							glm::vec3 p(0.0f);
+							if (ParseVec3Csv(val, p))
+							{
+								out.HasAim = true;
+								out.AimPos = p;
+								lastKind = TargetKind::Aim;
+							}
+						}
+						else if (key == "fabrik")
+						{
+							glm::vec3 p(0.0f);
+							if (ParseVec3Csv(val, p))
+							{
+								out.HasFabrik = true;
+								out.FabrikPos = p;
+								lastKind = TargetKind::Fabrik;
+							}
+						}
+						else if (key == "twobone" || key == "two_bone" || key == "ik")
+						{
+							glm::vec3 p(0.0f);
+							if (ParseVec3Csv(val, p))
+							{
+								out.HasTwoBone = true;
+								out.TwoBonePos = p;
+								lastKind = TargetKind::TwoBone;
+							}
+						}
+						else if (key == "w" || key == "weight")
+						{
+							try
+							{
+								const float w = std::clamp(std::stof(val), 0.0f, 1.0f);
+								if (std::isfinite(w))
+								{
+									if (lastKind == TargetKind::Aim)
+									{
+										out.HasAimWeight = true;
+										out.AimWeight = w;
+									}
+									else if (lastKind == TargetKind::Fabrik)
+									{
+										out.HasFabrikWeight = true;
+										out.FabrikWeight = w;
+									}
+									else if (lastKind == TargetKind::TwoBone)
+									{
+										out.HasTwoBoneWeight = true;
+										out.TwoBoneWeight = w;
+									}
+								}
+							}
+							catch (...)
+							{
+							}
+						}
+					}
+					if (semi == std::string::npos) break;
+					tokStart = semi + 1;
+				}
+
+				if (bar == std::string::npos) break;
+				segStart = bar + 1;
+			}
+		}
+
+		std::filesystem::path ResolveSequencePath(const std::string& logicalPath)
+		{
+			std::string norm = logicalPath;
+			std::replace(norm.begin(), norm.end(), '\\', '/');
+			std::error_code ec;
+			const std::filesystem::path p(norm);
+			if (std::filesystem::is_regular_file(p, ec))
+				return p;
+			if (norm.rfind("engine/content/", 0) == 0 && !Paths::EngineContentRoot().empty())
+			{
+				const auto eng = Paths::EngineContentRoot() / norm.substr(15);
+				if (std::filesystem::is_regular_file(eng, ec))
+					return eng;
+			}
+			if (norm.rfind("engine/", 0) == 0 && !Paths::EngineContentRoot().empty())
+			{
+				const auto eng = Paths::EngineContentRoot() / norm.substr(7);
+				if (std::filesystem::is_regular_file(eng, ec))
+					return eng;
+			}
+			if (!Paths::AssetRoot().empty())
+			{
+				const auto alt = Paths::AssetRoot() / p;
+				if (std::filesystem::is_regular_file(alt, ec))
+					return alt;
+			}
+			if (!Paths::ProjectDir().empty())
+			{
+				const auto proj = Paths::ProjectDir() / p;
+				if (std::filesystem::is_regular_file(proj, ec))
+					return proj;
+			}
+			return p;
+		}
+
 		const SequenceAssetData* LoadCachedSequence(const std::string& logicalPath)
 		{
 			if (logicalPath.empty()) return nullptr;
+			const std::filesystem::path resolved = ResolveSequencePath(logicalPath);
+			std::error_code ec;
+			const bool exists = std::filesystem::is_regular_file(resolved, ec);
+			const std::filesystem::file_time_type diskMtime = exists
+				? std::filesystem::last_write_time(resolved, ec)
+				: std::filesystem::file_time_type{};
+			const bool hasMtime = (exists && !ec);
+
 			auto& cache = SeqCache();
-			if (auto it = cache.find(logicalPath); it != cache.end())
-				return &it->second;
+			auto it = cache.find(logicalPath);
+			if (it != cache.end())
+			{
+				if (!hasMtime || (it->second.HasTimestamp && it->second.LastWriteTime == diskMtime))
+					return &it->second.Data;
+			}
 
 			SequenceAssetData data;
 			std::string err;
-			if (!SequenceIO::ReadFile(logicalPath, data, &err))
+			if (!SequenceIO::ReadFile(resolved.string(), data, &err))
 			{
-				const std::filesystem::path alt = Paths::AssetRoot() / logicalPath;
-				if (!SequenceIO::ReadFile(alt.string(), data, &err))
-					return nullptr;
+				if (it != cache.end())
+					return &it->second.Data;
+				return nullptr;
 			}
-			auto [ins, _] = cache.emplace(logicalPath, std::move(data));
-			return &ins->second;
+			CachedSequenceEntry entry;
+			entry.Data = std::move(data);
+			entry.PhysicalPath = resolved;
+			entry.LastWriteTime = diskMtime;
+			entry.HasTimestamp = hasMtime;
+			if (it != cache.end())
+			{
+				it->second = std::move(entry);
+				return &it->second.Data;
+			}
+			auto [ins, _] = cache.emplace(logicalPath, std::move(entry));
+			return &ins->second.Data;
+		}
+
+		void InterpolateBonePoseKey(const SeqBonePoseTrack& track, float t, JointTransform& outJoint)
+		{
+			const SeqBonePoseKey* k0 = nullptr;
+			const SeqBonePoseKey* k1 = nullptr;
+			const SeqBonePoseKey* minKey = &track.Keys.front();
+			const SeqBonePoseKey* maxKey = &track.Keys.front();
+			for (const SeqBonePoseKey& k : track.Keys)
+			{
+				if (k.Time < minKey->Time) minKey = &k;
+				if (k.Time > maxKey->Time) maxKey = &k;
+				if (k.Time <= t && (!k0 || k.Time >= k0->Time)) k0 = &k;
+				if (k.Time >= t && (!k1 || k.Time <= k1->Time)) k1 = &k;
+			}
+			if (!k0) k0 = minKey;
+			if (!k1) k1 = maxKey;
+			float alpha = 0.0f;
+			if (k0 != k1 && (k1->Time - k0->Time) > 1e-5f)
+				alpha = std::clamp((t - k0->Time) / (k1->Time - k0->Time), 0.0f, 1.0f);
+
+			outJoint.Translation = glm::mix(k0->LocalTranslation, k1->LocalTranslation, alpha);
+			const glm::quat q0 = SafeNormalizeQuat(k0->LocalRotation);
+			glm::quat q1 = SafeNormalizeQuat(k1->LocalRotation);
+			if (glm::dot(q0, q1) < 0.0f)
+				q1 = -q1;
+			outJoint.Rotation = SafeNormalizeQuat(glm::slerp(q0, q1, alpha));
+			outJoint.Scale = glm::mix(k0->LocalScale, k1->LocalScale, alpha);
 		}
 	}
 
@@ -184,6 +461,32 @@ namespace World
 					out << YAML::Key << "Name" << YAML::Value << ev.EventName;
 					out << YAML::Key << "Payload" << YAML::Value << ev.Payload;
 					out << YAML::EndMap;
+				}
+				out << YAML::EndSeq;
+			}
+
+			if (!data.BonePoseTracks.empty())
+			{
+				out << YAML::Key << "BonePoseTracks" << YAML::Value << YAML::BeginSeq;
+				for (const auto& bt : data.BonePoseTracks)
+				{
+					out << YAML::BeginMap;
+					out << YAML::Key << "Target" << YAML::Value << bt.TargetEntityName;
+					out << YAML::Key << "Bone" << YAML::Value << bt.BoneName;
+					out << YAML::Key << "Keys" << YAML::Value << YAML::BeginSeq;
+					for (const auto& k : bt.Keys)
+					{
+						out << YAML::BeginMap;
+						out << YAML::Key << "Time" << YAML::Value << k.Time;
+						out << YAML::Key << "Translation" << YAML::Value << YAML::Flow << YAML::BeginSeq
+							<< k.LocalTranslation.x << k.LocalTranslation.y << k.LocalTranslation.z << YAML::EndSeq;
+						out << YAML::Key << "Rotation" << YAML::Value << YAML::Flow << YAML::BeginSeq
+							<< k.LocalRotation.w << k.LocalRotation.x << k.LocalRotation.y << k.LocalRotation.z << YAML::EndSeq;
+						out << YAML::Key << "Scale" << YAML::Value << YAML::Flow << YAML::BeginSeq
+							<< k.LocalScale.x << k.LocalScale.y << k.LocalScale.z << YAML::EndSeq;
+						out << YAML::EndMap;
+					}
+					out << YAML::EndSeq << YAML::EndMap;
 				}
 				out << YAML::EndSeq;
 			}
@@ -299,6 +602,35 @@ namespace World
 					out.Events.push_back(std::move(ev));
 				}
 			}
+
+			if (root["BonePoseTracks"] && root["BonePoseTracks"].IsSequence())
+			{
+				for (const auto& bn : root["BonePoseTracks"])
+				{
+					SeqBonePoseTrack bt;
+					if (bn["Target"]) bt.TargetEntityName = bn["Target"].as<std::string>();
+					if (bn["Bone"]) bt.BoneName = bn["Bone"].as<std::string>();
+					if (bn["Keys"] && bn["Keys"].IsSequence())
+					{
+						for (const auto& kn : bn["Keys"])
+						{
+							SeqBonePoseKey k;
+							if (kn["Time"]) k.Time = kn["Time"].as<float>();
+							if (kn["Translation"] && kn["Translation"].size() == 3)
+								k.LocalTranslation = { kn["Translation"][0].as<float>(), kn["Translation"][1].as<float>(), kn["Translation"][2].as<float>() };
+							if (kn["Rotation"] && kn["Rotation"].size() == 4)
+								k.LocalRotation = SafeNormalizeQuat(glm::quat(
+									kn["Rotation"][0].as<float>(), kn["Rotation"][1].as<float>(),
+									kn["Rotation"][2].as<float>(), kn["Rotation"][3].as<float>()));
+							if (kn["Scale"] && kn["Scale"].size() == 3)
+								k.LocalScale = { kn["Scale"][0].as<float>(), kn["Scale"][1].as<float>(), kn["Scale"][2].as<float>() };
+							bt.Keys.push_back(k);
+						}
+					}
+					out.BonePoseTracks.push_back(std::move(bt));
+				}
+			}
+
 			if (error) error->clear();
 			return true;
 		}
@@ -458,6 +790,269 @@ namespace World
 				m.Intensity = intensity;
 				m.Color = color;
 			}
+			else if (const auto* sl = registry.try_get<SpotLight3DComponent>(e))
+			{
+				auto& m = const_cast<SpotLight3DComponent&>(*sl);
+				m.Intensity = intensity;
+				m.Color = color;
+			}
+		}
+
+		// Evaluate PoseIK:<EntityName> events with interpolation across keyframes (works during playback and scrub)
+		if (!seq.Events.empty())
+		{
+			std::unordered_map<std::string, std::vector<const SeqEventKey*>> poseIkGroups;
+			for (const auto& ev : seq.Events)
+			{
+				if (ev.EventName.rfind("PoseIK:", 0) == 0 && ev.EventName.size() > 7u)
+					poseIkGroups[ev.EventName.substr(7)].push_back(&ev);
+			}
+			for (auto& [targetName, evList] : poseIkGroups)
+			{
+				const entt::entity e = FindEntityByTag(registry, targetName);
+				if (e == entt::null)
+					continue;
+				std::sort(evList.begin(), evList.end(),
+					[](const SeqEventKey* a, const SeqEventKey* b) { return a->Time < b->Time; });
+				const SeqEventKey* ev0 = nullptr;
+				const SeqEventKey* ev1 = nullptr;
+				for (const SeqEventKey* evPtr : evList)
+				{
+					if (evPtr->Time <= t)
+						ev0 = evPtr;
+					else if (!ev1)
+						ev1 = evPtr;
+				}
+				if (!ev0)
+					continue;
+				ParsedPoseIkPayload p0;
+				ParsePoseIkPayload(ev0->Payload, p0);
+				if (ev1 && (ev1->Time - ev0->Time) > 1e-5f)
+				{
+					ParsedPoseIkPayload p1;
+					ParsePoseIkPayload(ev1->Payload, p1);
+					const float a = std::clamp((t - ev0->Time) / (ev1->Time - ev0->Time), 0.0f, 1.0f);
+					if (p0.HasAim && p1.HasAim)
+					{
+						p0.AimPos = glm::mix(p0.AimPos, p1.AimPos, a);
+						if (p0.HasAimWeight && p1.HasAimWeight)
+							p0.AimWeight = glm::mix(p0.AimWeight, p1.AimWeight, a);
+					}
+					if (p0.HasFabrik && p1.HasFabrik)
+					{
+						p0.FabrikPos = glm::mix(p0.FabrikPos, p1.FabrikPos, a);
+						if (p0.HasFabrikWeight && p1.HasFabrikWeight)
+							p0.FabrikWeight = glm::mix(p0.FabrikWeight, p1.FabrikWeight, a);
+					}
+					if (p0.HasTwoBone && p1.HasTwoBone)
+					{
+						p0.TwoBonePos = glm::mix(p0.TwoBonePos, p1.TwoBonePos, a);
+						if (p0.HasTwoBoneWeight && p1.HasTwoBoneWeight)
+							p0.TwoBoneWeight = glm::mix(p0.TwoBoneWeight, p1.TwoBoneWeight, a);
+					}
+				}
+				if (p0.HasAim)
+				{
+					if (const auto* aim = registry.try_get<AimIkComponent>(e))
+					{
+						auto& m = const_cast<AimIkComponent&>(*aim);
+						m.TargetWorldPos = p0.AimPos;
+						if (p0.HasAimWeight) m.Weight = p0.AimWeight;
+					}
+				}
+				if (p0.HasFabrik)
+				{
+					if (const auto* fab = registry.try_get<FabrikIkComponent>(e))
+					{
+						auto& m = const_cast<FabrikIkComponent&>(*fab);
+						m.TargetWorldPos = p0.FabrikPos;
+						if (p0.HasFabrikWeight) m.Weight = p0.FabrikWeight;
+					}
+				}
+				if (p0.HasTwoBone)
+				{
+					if (const auto* tb = registry.try_get<TwoBoneIkComponent>(e))
+					{
+						auto& m = const_cast<TwoBoneIkComponent&>(*tb);
+						m.TargetPosition = p0.TwoBonePos;
+						if (p0.HasTwoBoneWeight) m.Weight = p0.TwoBoneWeight;
+					}
+					if (const auto* uuidComp = registry.try_get<UUIDComponent>(e);
+						uuidComp && static_cast<uint64_t>(uuidComp->ID) != 0)
+					{
+						const uint64_t targetOwnerUuid = static_cast<uint64_t>(uuidComp->ID);
+						for (const entt::entity tbEnt : registry.view<TwoBoneIkComponent>())
+						{
+							if (tbEnt == e) continue;
+							auto& m = const_cast<TwoBoneIkComponent&>(registry.get<TwoBoneIkComponent>(tbEnt));
+							if (m.OwnerUuid == targetOwnerUuid)
+							{
+								m.TargetPosition = p0.TwoBonePos;
+								if (p0.HasTwoBoneWeight) m.Weight = p0.TwoBoneWeight;
+							}
+						}
+					}
+				}
+			}
+		}
+
+		// Evaluate BonePoseTracks grouped by target entity
+		if (!seq.BonePoseTracks.empty())
+		{
+			std::unordered_map<std::string, std::vector<const SeqBonePoseTrack*>> boneGroups;
+			for (const auto& bt : seq.BonePoseTracks)
+			{
+				if (!bt.TargetEntityName.empty() && !bt.BoneName.empty() && !bt.Keys.empty())
+					boneGroups[bt.TargetEntityName].push_back(&bt);
+			}
+			for (const auto& [targetName, tracks] : boneGroups)
+			{
+				const entt::entity e = FindEntityByTag(registry, targetName);
+				if (e == entt::null || !registry.all_of<SkinnedMeshRendererComponent>(e))
+					continue;
+				const auto& smr = registry.get<SkinnedMeshRendererComponent>(e);
+				if (!smr.Mesh.HasPath())
+					continue;
+				Ref<Mesh> mesh = Mesh::LoadWModel(smr.Mesh.Path);
+				const Asset::WModelData* modelPtr = mesh ? mesh->GetSkinSourceData() : nullptr;
+				if (!modelPtr || modelPtr->Nodes.empty() || modelPtr->Skins.empty())
+					continue;
+				const Asset::WModelData& model = *modelPtr;
+				const uint32_t meshIdx = (smr.MeshIndex > 0 && static_cast<size_t>(smr.MeshIndex) < model.Meshes.size())
+					? static_cast<uint32_t>(smr.MeshIndex) : 0u;
+				const int32_t skinIdx = (meshIdx < model.Meshes.size()) ? model.Meshes[meshIdx].SkinIndex : -1;
+				if (skinIdx < 0 || static_cast<size_t>(skinIdx) >= model.Skins.size())
+					continue;
+				const Asset::WModelSkin& skin = model.Skins[static_cast<size_t>(skinIdx)];
+
+				const size_t nodeCount = model.Nodes.size();
+				std::vector<JointTransform> poseJoints(nodeCount);
+				for (size_t n = 0; n < nodeCount; ++n)
+				{
+					poseJoints[n].Translation = model.Nodes[n].Translation;
+					poseJoints[n].Rotation = SafeNormalizeQuat(model.Nodes[n].Rotation);
+					poseJoints[n].Scale = model.Nodes[n].Scale;
+				}
+
+				// If an AnimationPlayerComponent has an active clip (e.g. from AnimationSpans), sample it as base pose
+				if (const auto* player = registry.try_get<AnimationPlayerComponent>(e); player && player->Clip.HasPath())
+				{
+					const std::string clipPath = StringPool::Get().PathOf(player->Clip.Path);
+					Asset::WAnimationClipData clipData;
+					if (Asset::WAnimationClipIO::ReadFile(clipPath, clipData))
+					{
+						Asset::WSkeletonData skeleton;
+						if (!clipData.SkeletonPath.empty())
+							Asset::WSkeletonIO::ReadFile(clipData.SkeletonPath, skeleton);
+						if (skeleton.Bones.empty())
+						{
+							std::vector<Asset::WAnimationClipData> dummy;
+							Asset::WSkeletonIO::ExtractSkeletonAndClips(model, skeleton, dummy);
+						}
+						std::vector<JointTransform> localPose;
+						if (Asset::WAnimationClipIO::SampleAnimationClip(
+								clipData, player->CurrentTime, player->Loop != 0, skeleton, localPose))
+						{
+							for (size_t j = 0; j < skeleton.Bones.size() && j < localPose.size(); ++j)
+							{
+								uint32_t jNode = UINT32_MAX;
+								if (j < skin.JointNodes.size())
+									jNode = skin.JointNodes[j];
+								else
+								{
+									const int32_t found = FindNodeByNameCaseAware(model, skeleton.Bones[j].NameStr);
+									if (found >= 0) jNode = static_cast<uint32_t>(found);
+								}
+								if (jNode < nodeCount)
+									poseJoints[jNode] = localPose[j];
+							}
+						}
+					}
+					else if (!model.Animations.empty())
+					{
+						const Asset::WModelAnimation* matchedAnim = nullptr;
+						for (const auto& anim : model.Animations)
+						{
+							if (anim.Name == clipPath) { matchedAnim = &anim; break; }
+						}
+						if (matchedAnim)
+						{
+							for (const AnimationSample& sample : SampleAnimation(*matchedAnim, player->CurrentTime))
+							{
+								if (static_cast<size_t>(sample.Node) >= nodeCount)
+									continue;
+								switch (sample.Path)
+								{
+								case Asset::WModelIO::WModelAnimationPath::Translation:
+									poseJoints[sample.Node].Translation = glm::vec3(sample.Value);
+									break;
+								case Asset::WModelIO::WModelAnimationPath::Rotation:
+									poseJoints[sample.Node].Rotation = SafeNormalizeQuat(
+										glm::quat(sample.Value.w, sample.Value.x, sample.Value.y, sample.Value.z));
+									break;
+								case Asset::WModelIO::WModelAnimationPath::Scale:
+									poseJoints[sample.Node].Scale = glm::vec3(sample.Value);
+									break;
+								default:
+									break;
+								}
+							}
+						}
+					}
+				}
+
+				bool appliedAnyBone = false;
+				for (const SeqBonePoseTrack* track : tracks)
+				{
+					const int32_t nodeIdx = FindNodeByNameCaseAware(model, track->BoneName);
+					if (nodeIdx < 0 || static_cast<size_t>(nodeIdx) >= nodeCount)
+						continue;
+					InterpolateBonePoseKey(*track, t, poseJoints[static_cast<size_t>(nodeIdx)]);
+					appliedAnyBone = true;
+				}
+				if (!appliedAnyBone)
+					continue;
+
+				std::vector<glm::mat4> nodeWorld(nodeCount, glm::mat4(1.0f));
+				std::vector<uint8_t> state(nodeCount, 0u);
+				std::function<glm::mat4(size_t)> resolve = [&](size_t idx) -> glm::mat4
+				{
+					if (state[idx] == 2u) return nodeWorld[idx];
+					if (state[idx] == 1u) return glm::mat4(1.0f);
+					state[idx] = 1u;
+					glm::mat4 parentWorld(1.0f);
+					const int32_t parent = model.Nodes[idx].Parent;
+					if (parent >= 0 && static_cast<size_t>(parent) < nodeCount && static_cast<size_t>(parent) != idx)
+						parentWorld = resolve(static_cast<size_t>(parent));
+					const JointTransform& jt = poseJoints[idx];
+					const glm::mat4 localMat = glm::translate(glm::mat4(1.0f), jt.Translation)
+						* glm::mat4_cast(SafeNormalizeQuat(jt.Rotation))
+						* glm::scale(glm::mat4(1.0f), jt.Scale);
+					nodeWorld[idx] = parentWorld * localMat;
+					state[idx] = 2u;
+					return nodeWorld[idx];
+				};
+				for (size_t i = 0; i < nodeCount; ++i)
+					resolve(i);
+
+				glm::mat4 meshWorld(1.0f);
+				for (size_t i = 0; i < nodeCount; ++i)
+				{
+					const int32_t mIdx = model.Nodes[i].MeshIndex;
+					if (mIdx >= 0 && static_cast<size_t>(mIdx) < model.Meshes.size()
+						&& model.Meshes[static_cast<size_t>(mIdx)].SkinIndex == skinIdx)
+					{
+						meshWorld = nodeWorld[i];
+						break;
+					}
+				}
+
+				std::vector<glm::mat4> palette = BuildJointMatrices(skin, nodeWorld, meshWorld);
+				AnimationSystem::SetBoneModelMatrices(e, std::move(nodeWorld));
+				AnimationSystem::SetPalette(e, std::move(palette));
+				AnimationSystem::SetEditorPoseOverride(e, true);
+				SequencerBoneOverrideEntities()[&scene].insert(e);
+			}
 		}
 
 		if (fireEvents && !seq.Events.empty())
@@ -501,6 +1096,7 @@ namespace World
 			deltaSeconds = 0.0f;
 		const entt::registry& registry = static_cast<const Scene&>(scene).GetRegistry();
 		auto& sceneEvalCache = LastEvalCache()[&scene];
+		std::unordered_set<entt::entity> activeBoneTrackEntities;
 		for (const entt::entity entityHandle : registry.view<SequencerComponent>())
 		{
 			const uint32_t entityKey = static_cast<uint32_t>(entityHandle);
@@ -522,6 +1118,15 @@ namespace World
 			seqComp.Loaded = 1;
 			seqComp.Duration = seq->Duration;
 			seqComp.ActiveTrackCount = seq->TotalTrackCount();
+
+			for (const auto& bt : seq->BonePoseTracks)
+			{
+				if (bt.Keys.empty() || bt.TargetEntityName.empty())
+					continue;
+				const entt::entity target = FindEntityByTag(registry, bt.TargetEntityName);
+				if (target != entt::null)
+					activeBoneTrackEntities.insert(target);
+			}
 
 			const float prevTime = seqComp.CurrentTime;
 			const bool isPlaying = (seqComp.Playing != 0);
@@ -551,10 +1156,35 @@ namespace World
 			EvaluateAtTime(scene, *seq, prevTime, seqComp.CurrentTime, isPlaying);
 			sceneEvalCache[entityKey] = { seqComp.SequenceAsset.Path, seqComp.CurrentTime };
 		}
+
+		if (auto ovIt = SequencerBoneOverrideEntities().find(&scene); ovIt != SequencerBoneOverrideEntities().end())
+		{
+			for (auto eIt = ovIt->second.begin(); eIt != ovIt->second.end();)
+			{
+				if (activeBoneTrackEntities.count(*eIt) == 0u)
+				{
+					AnimationSystem::SetEditorPoseOverride(*eIt, false);
+					eIt = ovIt->second.erase(eIt);
+				}
+				else
+				{
+					++eIt;
+				}
+			}
+			if (ovIt->second.empty())
+				SequencerBoneOverrideEntities().erase(ovIt);
+		}
 	}
 
 	void SequencerSystem::ClearCache()
 	{
+		for (const auto& [sc, ents] : SequencerBoneOverrideEntities())
+		{
+			(void)sc;
+			for (const entt::entity e : ents)
+				AnimationSystem::SetEditorPoseOverride(e, false);
+		}
+		SequencerBoneOverrideEntities().clear();
 		SeqCache().clear();
 		LastEvalCache().clear();
 	}

@@ -1,0 +1,28 @@
+ChunkID: 0
+Entity:
+  World::UUIDComponent:
+    ID:
+      m_UUID: 983000000000000022
+  World::TagComponent:
+    Tag: "Showcase GPU Meshlet Statue"
+  World::TransformComponent:
+    Location: [2.8, 0.45, -1.6]
+    Rotation: [0, -0.258819, 0, 0.9659258]
+    Scale: [1.0, 1.0, 1.0]
+  World::MeshRendererComponent:
+    Primitive: 0
+    MeshIndex: 0
+    Color: [0.90, 0.92, 0.96, 1]
+    Mesh: "engine/models/characters/mannequin.wmodel"
+    Material: "materials/showcase_white_marble.wmat"
+  World::MeshletComponent:
+    MaxVertices: 64
+    MaxTriangles: 126
+    ShowClusters: 1
+    ShowNormalCones: 0
+    ShowBoundingSpheres: 0
+    Enabled: 1
+    UseGpuCulling: 1
+    UseHiZOcclusion: 1
+  World::LevelEntityComponent:
+    DataLayerMask: 1

@@ -128,11 +128,12 @@ struct GpuGIProbeIrradiance
     float4 u_MetallicRoughness;
     float4 u_Emissive;           // rgb=emissive sRGB, w=Sheen
     float4 u_Flags;              // x=albedoTex, y=normalTex, z=doubleSided, w=isBC5Normal
-    int4   u_EntityId;           // x=entityId, y=cascade, z=meshFlags(b0=ext,b1=dqs,b2=skin8,b3=masked), w=vertexCount
+    int4   u_EntityId;           // x=entityId, y=cascade, z=meshFlags(b0=ext,b1=dqs,b2=skin8,b3=masked,b4..5=shadingModel,b6=wrinkleTex,b7=wrinkleBC5), w=vertexCount
     float4 u_MaterialEx0;        // x=ClearCoat, y=ClearCoatRoughness, z=HeightScale, w=AlphaCutoff
     float4 u_SubsurfaceColor;    // rgb=subsurfaceTint sRGB, a=OcclusionStrength
     float4 u_TexFlagsEx;         // x=hasMRTex, y=hasOccTex, z=hasEmissiveTex, w=hasHeightTex
     float4x4 u_PrevModel;
+    float4 u_MaterialEx1;        // x=SssScatterRadius, y=IrisRefractionDepth, z=IrisLimbusDarkening, w=EffectiveWrinkleStrength
 };
 
 struct GpuSkinBone
@@ -175,6 +176,7 @@ struct GpuMorphDelta
 [[vk::binding(6, 2)]] Sampler2D u_OcclusionTexture;
 [[vk::binding(7, 2)]] Sampler2D u_EmissiveTexture;
 [[vk::binding(8, 2)]] Sampler2D u_HeightTexture;
+[[vk::binding(9, 2)]] Sampler2D u_WrinkleNormalTexture;
 
 float ReadMorphWeight(uint targetIndex)
 {
@@ -797,31 +799,82 @@ float3 EvaluateDirectBSDF(float3 N, float3 T, float3 B, float3 V, float3 L, Surf
     }
     else if (bsdf.ShadingModel == 2u)
     {
-        // Realistic Eye: wet cornea high-IOR sharp reflection + opposite-side iris caustic scattering
-        const float corneaR = 0.045f;
-        const float cA2 = (corneaR * corneaR) * (corneaR * corneaR);
-        const float cDen = NdotH * NdotH * (cA2 - 1.0f) + 1.0f;
-        const float cD = cA2 / max(kPi * cDen * cDen, 1e-12f);
-        const float cF = 0.025f + 0.975f * Pow5(1.0f - HdotV); // IOR ~1.376 cornea
-        clearcoatSpec = max(clearcoatSpec, cD * 0.25f * cF);
+        // Realistic Eye: wet tear-film crisp Fresnel specular (Smith GGX) + opposite-side iris caustic scattering
+        const float tearR = clamp(min(bsdf.Roughness * 0.45f, 0.032f), 0.02f, 0.05f);
+        const float tAlpha = tearR * tearR;
+        const float tA2 = tAlpha * tAlpha;
+        const float tDen = NdotH * NdotH * (tA2 - 1.0f) + 1.0f;
+        const float tD = tA2 / max(kPi * tDen * tDen, 1e-12f);
+        const float tVisV = NdotL * sqrt(NdotV * NdotV * (1.0f - tA2) + tA2);
+        const float tVisL = NdotV * sqrt(NdotL * NdotL * (1.0f - tA2) + tA2);
+        const float tV = 0.5f / max(tVisV + tVisL, 1e-5f);
+        const float cF = 0.025f + 0.975f * Pow5(1.0f - HdotV); // IOR ~1.376 cornea / tear film
+        clearcoatSpec = max(clearcoatSpec, tD * tV * cF * 1.15f);
         // Iris caustic: light entering one side of cornea focuses on opposite side of iris bowl
         const float caustic = saturate(dot(-N, L) * 0.35f + 0.65f) * saturate(1.0f - NdotL * 0.5f);
         diffuseTerm += bsdf.Albedo * (caustic * 0.22f / kPi);
     }
     else if (bsdf.ShadingModel == 3u)
     {
-        // Hair Strands (Kajiya-Kay / Marschner dual-shifted tangent highlight lobes + anisotropic multi-scatter)
-        const float3 hairStrand = B;
-        const float3 tPrimary = normalize(hairStrand + N * 0.08f);
-        const float3 tSecondary = normalize(hairStrand - N * 0.14f);
-        const float primExp = lerp(180.0f, 24.0f, bsdf.Roughness);
-        const float secExp = lerp(64.0f, 12.0f, bsdf.Roughness);
-        const float rLobe = KajiyaKayStrandSpec(tPrimary, V, L, primExp) * 0.35f;
-        const float trtLobe = KajiyaKayStrandSpec(tSecondary, V, L, secExp) * 0.55f;
-        const float3 hairSpec = float3(rLobe, rLobe, rLobe) + bsdf.Albedo * trtLobe;
-        const float hairWrap = saturate(rawNdotL * 0.75f + 0.25f);
-        const float3 hairDiff = bsdf.Albedo * (hairWrap / kPi) * 0.85f;
-        return max((hairDiff + hairSpec * saturate(rawNdotL + 0.25f)) * radiance, float3(0.0f, 0.0f, 0.0f));
+        // Energy-Conserving Marschner 3-Lobe Hair BSDF:
+        // R (colorless primary cuticle specular) + TRT (colored internal secondary specular) + TT (backlight transmission)
+        const float3 U = B;
+        const float sinThetaI = clamp(dot(U, L), -0.9999f, 0.9999f);
+        const float sinThetaO = clamp(dot(U, V), -0.9999f, 0.9999f);
+        const float cosThetaI = sqrt(max(1.0f - sinThetaI * sinThetaI, 1e-4f));
+        const float thetaI = asin(sinThetaI);
+        const float thetaO = asin(sinThetaO);
+        const float thetaH = 0.5f * (thetaI + thetaO);
+        const float cosThetaD = cos(0.5f * (thetaO - thetaI));
+
+        // Azimuthal projection onto normal plane orthogonal to strand tangent U
+        const float3 Lperp = L - U * sinThetaI;
+        const float3 Vperp = V - U * sinThetaO;
+        const float perpLen = length(Lperp) * length(Vperp);
+        const float cosPhi = perpLen > 1e-5f ? clamp(dot(Lperp, Vperp) / perpLen, -0.9999f, 0.9999f) : 0.0f;
+        const float phi = acos(cosPhi);
+        const float cosHalfPhi = sqrt(max(0.5f + 0.5f * cosPhi, 0.0f));
+
+        // Normalized longitudinal Gaussian lobes M_R, M_TT, M_TRT with cuticle tilt shifts
+        const float betaR = clamp(0.06f + 0.50f * bsdf.Roughness, 0.06f, 0.60f);
+        const float betaTT = 0.5f * betaR;
+        const float betaTRT = 2.0f * betaR;
+        const float alphaTilt = 0.044f;
+        const float dR = thetaH + 2.0f * alphaTilt;
+        const float dTT = thetaH - alphaTilt;
+        const float dTRT = thetaH - 4.0f * alphaTilt;
+        const float invSqrt2Pi = 0.39894228f;
+        const float mR = (invSqrt2Pi / betaR) * exp(-(dR * dR) / (2.0f * betaR * betaR));
+        const float mTT = (invSqrt2Pi / betaTT) * exp(-(dTT * dTT) / (2.0f * betaTT * betaTT));
+        const float mTRT = (invSqrt2Pi / betaTRT) * exp(-(dTRT * dTRT) / (2.0f * betaTRT * betaTRT));
+
+        // Normalized azimuthal distributions N_R, N_TT, N_TRT
+        const float nR = 0.25f * cosHalfPhi;
+        const float gammaTT = 0.32f + 0.40f * bsdf.Roughness;
+        const float dPhiTT = kPi - phi;
+        const float nTT = (invSqrt2Pi / gammaTT) * exp(-(dPhiTT * dPhiTT) / (2.0f * gammaTT * gammaTT));
+        const float gammaTRT = 0.55f + 0.55f * bsdf.Roughness;
+        const float nTRT = (invSqrt2Pi / gammaTRT) * exp(-(phi * phi) / (2.0f * gammaTRT * gammaTRT));
+
+        // Energy-conserving Fresnel partition & Beer-Lambert fiber absorption
+        const float f0Hair = 0.0465f;
+        const float fR = f0Hair + (1.0f - f0Hair) * Pow5(1.0f - saturate(cosThetaD * cosHalfPhi));
+        const float fInt = clamp(0.18f + 0.62f * Pow5(1.0f - saturate(cosThetaD)), 0.18f, 0.85f);
+        const float3 hairColor = max(bsdf.Albedo, float3(0.01f, 0.01f, 0.01f));
+        const float pathLen = 0.85f + 0.35f * (1.0f - cosThetaD);
+        const float3 tAbs = pow(hairColor, pathLen);
+        const float3 tAbs2 = tAbs * tAbs;
+
+        const float invCosD2 = 1.0f / max(cosThetaD * cosThetaD, 0.25f);
+        const float3 lobeR = float3(1.0f, 1.0f, 1.0f) * (fR * mR * nR * invCosD2);
+        const float3 lobeTT = tAbs * ((1.0f - fR) * (1.0f - fInt) * mTT * nTT * invCosD2);
+        const float3 lobeTRT = tAbs2 * ((1.0f - fR) * fInt * (1.0f - fInt) * mTRT * nTRT * invCosD2);
+
+        const float hairWrap = saturate(rawNdotL * 0.72f + 0.28f);
+        const float3 multiScatter = tAbs2 * ((1.0f - fR) * fInt * fInt * (hairWrap / kPi));
+        const float directVis = saturate(rawNdotL * 0.75f + 0.25f);
+        const float backVis = saturate(0.35f + 0.65f * saturate(-rawNdotL * 0.5f + 0.5f));
+        return max((multiScatter + (lobeR + lobeTRT) * (directVis * cosThetaI) + lobeTT * (backVis * cosThetaI)) * radiance, float3(0.0f, 0.0f, 0.0f));
     }
 
     const float coatExitAtten = saturate(1.0f - (0.04f + 0.96f * Pow5(1.0f - NdotV)) * effectiveCoat);
@@ -1327,13 +1380,29 @@ PS_OUTPUT PSMain(VS_OUTPUT input)
     tangentHandedness *= doubleSidedFlip;
     const float3 geomBitangent = normalize(cross(geomNormal, geomTangent)) * tangentHandedness;
 
+    const uint shadingModel = (uint)((u_EntityId.z >> 4) & 3);
+    const float3 viewTS = float3(
+        dot(viewDirection, geomTangent),
+        dot(viewDirection, geomBitangent),
+        dot(viewDirection, geomNormal));
+
     float2 sampleUV = input.v_TexCoord;
+    if (shadingModel == 2u)
+    {
+        const float irisDepth = clamp(u_MaterialEx1.y, 0.0f, 0.5f);
+        if (irisDepth > 1e-4f)
+        {
+            const float irisRadial = length(sampleUV - float2(0.5f, 0.5f)) * 2.0f;
+            const float irisMask = (1.0f - smoothstep(0.20f, 0.95f, irisRadial)) * saturate(viewTS.z * 2.5f);
+            const float eta = 1.0f / 1.376f;
+            const float cosI = clamp(viewTS.z, 0.15f, 1.0f);
+            const float cosT = sqrt(max(1.0f - eta * eta * (1.0f - cosI * cosI), 0.0625f));
+            const float2 refractOffset = (viewTS.xy * (eta / cosT)) * (irisDepth * 0.25f * irisMask);
+            sampleUV -= refractOffset;
+        }
+    }
     if (u_TexFlagsEx.w > 0.5f && u_MaterialEx0.z > 1e-4f)
     {
-        const float3 viewTS = float3(
-            dot(viewDirection, geomTangent),
-            dot(viewDirection, geomBitangent),
-            dot(viewDirection, geomNormal));
         sampleUV = ComputeParallaxOcclusionUV(sampleUV, duvdx, duvdy, viewTS, clamp(u_MaterialEx0.z, 0.0f, 0.25f));
     }
 
@@ -1346,16 +1415,42 @@ PS_OUTPUT PSMain(VS_OUTPUT input)
         albedo *= texAlbedo.rgb;
         alpha *= texAlbedo.a;
     }
+    if (shadingModel == 2u)
+    {
+        const float limbusStrength = saturate(u_MaterialEx1.z);
+        if (limbusStrength > 1e-4f)
+        {
+            const float limbusRadial = length(sampleUV - float2(0.5f, 0.5f)) * 2.0f;
+            const float limbusBand = smoothstep(0.52f, 0.74f, limbusRadial) * (1.0f - smoothstep(0.76f, 0.96f, limbusRadial));
+            albedo *= (1.0f - limbusStrength * 0.72f * limbusBand);
+        }
+    }
     if ((u_EntityId.z & 8) != 0 && alpha < u_MaterialEx0.w)
         discard;
 
+    const bool hasWrinkleTex = (u_EntityId.z & 64) != 0 && (shadingModel == 1u) && (u_MaterialEx1.w > 1e-4f);
     float3 normal = geomNormal;
-    if (u_Flags.y > 0.5f)
+    if (u_Flags.y > 0.5f || hasWrinkleTex)
     {
-        const float3 sampled = u_NormalTexture.SampleGrad(sampleUV, duvdx, duvdy).xyz * 2.0f - 1.0f;
-        const float3 tangentNormal = u_Flags.w > 0.5f
-            ? float3(sampled.xy, sqrt(saturate(1.0f - dot(sampled.xy, sampled.xy))))
-            : sampled;
+        float3 tangentNormal = float3(0.0f, 0.0f, 1.0f);
+        if (u_Flags.y > 0.5f)
+        {
+            const float3 sampled = u_NormalTexture.SampleGrad(sampleUV, duvdx, duvdy).xyz * 2.0f - 1.0f;
+            tangentNormal = u_Flags.w > 0.5f
+                ? float3(sampled.xy, sqrt(saturate(1.0f - dot(sampled.xy, sampled.xy))))
+                : sampled;
+        }
+        if (hasWrinkleTex)
+        {
+            const float3 wSampled = u_WrinkleNormalTexture.SampleGrad(sampleUV, duvdx, duvdy).xyz * 2.0f - 1.0f;
+            const float3 wrinkleTS = ((u_EntityId.z & 128) != 0)
+                ? float3(wSampled.xy, sqrt(saturate(1.0f - dot(wSampled.xy, wSampled.xy))))
+                : wSampled;
+            const float wrinkleWeight = clamp(u_MaterialEx1.w, 0.0f, 2.0f);
+            tangentNormal = normalize(float3(
+                tangentNormal.xy + wrinkleTS.xy * wrinkleWeight,
+                max(tangentNormal.z, 1e-4f)));
+        }
         normal = geomTangent * tangentNormal.x + geomBitangent * tangentNormal.y + geomNormal * tangentNormal.z;
     }
 
@@ -1399,7 +1494,7 @@ PS_OUTPUT PSMain(VS_OUTPUT input)
     bsdf.Sheen = saturate(u_Emissive.w);
     bsdf.ClearCoat = saturate(u_MaterialEx0.x);
     bsdf.ClearCoatRoughness = clamp(u_MaterialEx0.y, 0.04f, 1.0f);
-    bsdf.ShadingModel = (uint)((u_EntityId.z >> 4) & 3);
+    bsdf.ShadingModel = shadingModel;
     if (bsdf.ShadingModel == 1u && bsdf.Subsurface < 0.25f)
         bsdf.Subsurface = 0.55f;
 
@@ -1470,8 +1565,13 @@ PS_OUTPUT PSMain(VS_OUTPUT input)
     }
 
     float effectiveCoatRoughness = 0.08f;
-    const float effectiveCoat = ResolveEffectiveClearCoat(
+    float effectiveCoat = ResolveEffectiveClearCoat(
         bsdf.ClearCoat, bsdf.ClearCoatRoughness, metallic, roughness, bsdf.Sheen, effectiveCoatRoughness);
+    if (bsdf.ShadingModel == 2u)
+    {
+        effectiveCoat = max(effectiveCoat, 0.92f);
+        effectiveCoatRoughness = min(effectiveCoatRoughness, 0.028f);
+    }
     const float Fc_ibl = 0.04f + 0.96f * Pow5(1.0f - NdotV);
     const float coatAttenIBL = saturate(1.0f - Fc_ibl * effectiveCoat);
     float3 clearcoatIBL = float3(0.0f, 0.0f, 0.0f);
@@ -1698,7 +1798,10 @@ PS_OUTPUT PSMain(VS_OUTPUT input)
 
     output.EntityID = (int)round(input.v_EntityId);
     output.GBuffer = float4(OctEncodeNormal(N), roughness, metallic);
-    output.Albedo = float4(sqrt(saturate(cleanAlbedo)), 1.0f);
+    const float albedoAlpha = (bsdf.ShadingModel == 1u)
+        ? (0.5f + 0.5f * clamp(u_MaterialEx1.x, 0.02f, 1.0f))
+        : 0.25f;
+    output.Albedo = float4(sqrt(saturate(cleanAlbedo)), albedoAlpha);
     return output;
 }
 

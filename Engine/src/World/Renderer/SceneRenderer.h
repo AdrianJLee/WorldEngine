@@ -148,10 +148,17 @@ namespace World
 			uint32_t VertexCount = 0u;
 			uint32_t TriangleCount = 0u;
 			bool DoubleSided = false;
+			std::string SourceSignature;
+			Ref<Mesh> ClusteredMesh;
+			Ref<Material> MaterialAsset;
+			glm::vec4 Color { 1.0f };
+			glm::mat4 ModelMatrix { 1.0f };
 			std::vector<GpuMeshlet> Clusters;
 			Rhi::Handle<Rhi::Buffer> ClusterSsbo;
-			Rhi::Handle<Rhi::Buffer> VisibleSsbo;
-			Rhi::Handle<Rhi::Buffer> StatsSsbo;
+			Rhi::Handle<Rhi::Buffer> VisibleSsbo[kFramesInFlight];
+			Rhi::Handle<Rhi::Buffer> StatsSsbo[kFramesInFlight];
+			Rhi::Handle<Rhi::Buffer> IndirectArgsBuffer[kFramesInFlight];
+			bool StatsPending[kFramesInFlight] = {};
 		};
 		std::unordered_map<uint32_t, MeshletGpuCacheEntry> m_MeshletGpuCache;
 		Rhi::Handle<Rhi::DescriptorSet> m_GlobalDescriptorSets[kFramesInFlight];
@@ -242,6 +249,8 @@ namespace World
 		float m_WaterAccumulatedTime = 0.0f;
 		std::unordered_map<uint32_t, Ref<Mesh>> m_WaterMeshCache;
 		std::unordered_map<uint32_t, Ref<Mesh>> m_SoftBodyMeshCache;
+		std::unordered_map<uint32_t, Ref<Mesh>> m_ClothMeshCache;
+		Ref<Material> m_DefaultClothMaterial;
 		std::unordered_map<uint32_t, glm::mat4> m_WaterModelMatrices;
 
 		struct SkyDomeUniforms

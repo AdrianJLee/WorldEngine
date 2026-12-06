@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <utility>
 
 namespace World::Asset
 {
@@ -99,6 +100,478 @@ namespace World::Asset
 			if (offset + len > size) return false;
 			out.assign(reinterpret_cast<const char*>(bytes + offset), len);
 			offset += len;
+			return true;
+		}
+
+		inline void WriteU16(std::vector<uint8_t>& buf, uint16_t val)
+		{
+			const uint8_t* p = reinterpret_cast<const uint8_t*>(&val);
+			buf.insert(buf.end(), p, p + 2);
+		}
+
+		inline void WriteBytes(std::vector<uint8_t>& buf, const void* data, size_t count)
+		{
+			const auto* p = static_cast<const uint8_t*>(data);
+			buf.insert(buf.end(), p, p + count);
+		}
+
+		inline bool ReadU16(const uint8_t* bytes, size_t size, size_t& offset, uint16_t& out)
+		{
+			if (offset + 2 > size) return false;
+			std::memcpy(&out, bytes + offset, 2);
+			offset += 2;
+			return true;
+		}
+
+		inline bool ReadBytes(const uint8_t* bytes, size_t size, size_t& offset, void* out, size_t count)
+		{
+			if (offset + count > size) return false;
+			std::memcpy(out, bytes + offset, count);
+			offset += count;
+			return true;
+		}
+
+		constexpr float kPosErrorThreshold = 0.00015f;
+		constexpr float kScaleErrorThreshold = 0.00015f;
+		constexpr float kRotAngleErrorThreshold = 0.0004f;
+		constexpr float kInvSqrt2 = 0.70710678118654752440f;
+		constexpr float kQuat15Scale = 32766.0f;
+
+		inline glm::quat SafeNormalizeQuat(const glm::quat& q)
+		{
+			const float lenSq = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
+			if (!std::isfinite(lenSq) || lenSq <= 1e-12f)
+				return glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+			return q * (1.0f / std::sqrt(lenSq));
+		}
+
+		inline float QuatAngularDistance(const glm::quat& a, const glm::quat& b)
+		{
+			const float dotAbs = std::min(1.0f, std::fabs(glm::dot(a, b)));
+			return 2.0f * std::acos(dotAbs);
+		}
+
+		std::vector<AnimationKeyVec3> DecimateVec3Keys(const std::vector<AnimationKeyVec3>& src, float tolerance)
+		{
+			if (src.size() <= 1u)
+				return src;
+
+			std::vector<AnimationKeyVec3> keys = src;
+			if (!std::is_sorted(keys.begin(), keys.end(),
+				[](const AnimationKeyVec3& a, const AnimationKeyVec3& b) { return a.Time < b.Time; }))
+			{
+				std::stable_sort(keys.begin(), keys.end(),
+					[](const AnimationKeyVec3& a, const AnimationKeyVec3& b) { return a.Time < b.Time; });
+			}
+
+			bool allConstant = true;
+			for (size_t i = 1; i < keys.size(); ++i)
+			{
+				if (glm::length(keys[i].Value - keys[0].Value) > tolerance)
+				{
+					allConstant = false;
+					break;
+				}
+			}
+			if (allConstant)
+				return { keys.front() };
+
+			std::vector<uint8_t> keep(keys.size(), 0u);
+			keep.front() = 1u;
+			keep.back() = 1u;
+
+			std::vector<std::pair<size_t, size_t>> stack;
+			stack.reserve(64);
+			stack.emplace_back(0u, keys.size() - 1u);
+
+			while (!stack.empty())
+			{
+				const auto [startIdx, endIdx] = stack.back();
+				stack.pop_back();
+				if (endIdx <= startIdx + 1u)
+					continue;
+
+				const float span = keys[endIdx].Time - keys[startIdx].Time;
+				size_t bestIdx = startIdx;
+				float bestErr = -1.0f;
+
+				for (size_t i = startIdx + 1u; i < endIdx; ++i)
+				{
+					float err = 0.0f;
+					if (span <= 1e-6f)
+					{
+						err = std::max(
+							glm::length(keys[i].Value - keys[startIdx].Value),
+							glm::length(keys[i].Value - keys[endIdx].Value));
+					}
+					else
+					{
+						const float alpha = std::clamp((keys[i].Time - keys[startIdx].Time) / span, 0.0f, 1.0f);
+						const glm::vec3 interp = glm::mix(keys[startIdx].Value, keys[endIdx].Value, alpha);
+						err = glm::length(keys[i].Value - interp);
+					}
+					if (err > bestErr)
+					{
+						bestErr = err;
+						bestIdx = i;
+					}
+				}
+
+				if (bestErr > tolerance)
+				{
+					keep[bestIdx] = 1u;
+					stack.emplace_back(startIdx, bestIdx);
+					stack.emplace_back(bestIdx, endIdx);
+				}
+			}
+
+			std::vector<AnimationKeyVec3> out;
+			out.reserve(keys.size());
+			for (size_t i = 0; i < keys.size(); ++i)
+			{
+				if (keep[i] != 0u)
+					out.push_back(keys[i]);
+			}
+			return out;
+		}
+
+		std::vector<AnimationKeyQuat> DecimateQuatKeys(const std::vector<AnimationKeyQuat>& src, float angleToleranceRad)
+		{
+			if (src.empty())
+				return {};
+
+			std::vector<AnimationKeyQuat> keys = src;
+			for (auto& k : keys)
+				k.Value = SafeNormalizeQuat(k.Value);
+
+			if (keys.size() == 1u)
+				return keys;
+
+			if (!std::is_sorted(keys.begin(), keys.end(),
+				[](const AnimationKeyQuat& a, const AnimationKeyQuat& b) { return a.Time < b.Time; }))
+			{
+				std::stable_sort(keys.begin(), keys.end(),
+					[](const AnimationKeyQuat& a, const AnimationKeyQuat& b) { return a.Time < b.Time; });
+			}
+
+			bool allConstant = true;
+			for (size_t i = 1; i < keys.size(); ++i)
+			{
+				if (QuatAngularDistance(keys[0].Value, keys[i].Value) > angleToleranceRad)
+				{
+					allConstant = false;
+					break;
+				}
+			}
+			if (allConstant)
+				return { keys.front() };
+
+			std::vector<uint8_t> keep(keys.size(), 0u);
+			keep.front() = 1u;
+			keep.back() = 1u;
+
+			std::vector<std::pair<size_t, size_t>> stack;
+			stack.reserve(64);
+			stack.emplace_back(0u, keys.size() - 1u);
+
+			while (!stack.empty())
+			{
+				const auto [startIdx, endIdx] = stack.back();
+				stack.pop_back();
+				if (endIdx <= startIdx + 1u)
+					continue;
+
+				const float span = keys[endIdx].Time - keys[startIdx].Time;
+				size_t bestIdx = startIdx;
+				float bestErr = -1.0f;
+
+				for (size_t i = startIdx + 1u; i < endIdx; ++i)
+				{
+					float err = 0.0f;
+					if (span <= 1e-6f)
+					{
+						err = std::max(
+							QuatAngularDistance(keys[i].Value, keys[startIdx].Value),
+							QuatAngularDistance(keys[i].Value, keys[endIdx].Value));
+					}
+					else
+					{
+						const float alpha = std::clamp((keys[i].Time - keys[startIdx].Time) / span, 0.0f, 1.0f);
+						const glm::quat interp = SafeNormalizeQuat(glm::slerp(keys[startIdx].Value, keys[endIdx].Value, alpha));
+						err = QuatAngularDistance(keys[i].Value, interp);
+					}
+					if (err > bestErr)
+					{
+						bestErr = err;
+						bestIdx = i;
+					}
+				}
+
+				if (bestErr > angleToleranceRad)
+				{
+					keep[bestIdx] = 1u;
+					stack.emplace_back(startIdx, bestIdx);
+					stack.emplace_back(bestIdx, endIdx);
+				}
+			}
+
+			std::vector<AnimationKeyQuat> out;
+			out.reserve(keys.size());
+			for (size_t i = 0; i < keys.size(); ++i)
+			{
+				if (keep[i] != 0u)
+					out.push_back(keys[i]);
+			}
+			return out;
+		}
+
+		void PackSmallestThreeQuat(const glm::quat& qIn, uint8_t outBytes[6])
+		{
+			const glm::quat q = SafeNormalizeQuat(qIn);
+			float comps[4] = { q.x, q.y, q.z, q.w };
+			uint32_t maxIdx = 0u;
+			float maxAbs = std::fabs(comps[0]);
+			for (uint32_t i = 1u; i < 4u; ++i)
+			{
+				const float a = std::fabs(comps[i]);
+				if (a > maxAbs)
+				{
+					maxAbs = a;
+					maxIdx = i;
+				}
+			}
+			if (comps[maxIdx] < 0.0f)
+			{
+				for (float& c : comps)
+					c = -c;
+			}
+
+			float rem[3] = { 0.0f, 0.0f, 0.0f };
+			int rIdx = 0;
+			for (uint32_t i = 0u; i < 4u; ++i)
+			{
+				if (i != maxIdx)
+					rem[rIdx++] = comps[i];
+			}
+
+			uint64_t qVal[3] = { 0ull, 0ull, 0ull };
+			for (int k = 0; k < 3; ++k)
+			{
+				const float norm = std::clamp((rem[k] + kInvSqrt2) / (2.0f * kInvSqrt2), 0.0f, 1.0f);
+				const long long qInt = std::llround(norm * kQuat15Scale);
+				qVal[k] = static_cast<uint64_t>(std::clamp<long long>(qInt, 0ll, 32766ll));
+			}
+
+			const uint64_t packed = (static_cast<uint64_t>(maxIdx) & 0x3ull)
+				| ((qVal[0] & 0x7FFFull) << 2)
+				| ((qVal[1] & 0x7FFFull) << 17)
+				| ((qVal[2] & 0x7FFFull) << 32);
+
+			for (int b = 0; b < 6; ++b)
+				outBytes[b] = static_cast<uint8_t>((packed >> (b * 8)) & 0xFFull);
+		}
+
+		glm::quat UnpackSmallestThreeQuat(const uint8_t inBytes[6])
+		{
+			uint64_t packed = 0ull;
+			for (int b = 0; b < 6; ++b)
+				packed |= (static_cast<uint64_t>(inBytes[b]) << (b * 8));
+
+			const uint32_t maxIdx = static_cast<uint32_t>(packed & 0x3ull);
+			const uint32_t qVal[3] = {
+				static_cast<uint32_t>((packed >> 2) & 0x7FFFull),
+				static_cast<uint32_t>((packed >> 17) & 0x7FFFull),
+				static_cast<uint32_t>((packed >> 32) & 0x7FFFull),
+			};
+
+			float rem[3] = { 0.0f, 0.0f, 0.0f };
+			for (int k = 0; k < 3; ++k)
+			{
+				const float norm = std::clamp(static_cast<float>(qVal[k]) / kQuat15Scale, 0.0f, 1.0f);
+				rem[k] = (norm * 2.0f - 1.0f) * kInvSqrt2;
+			}
+
+			const float sumSq = rem[0] * rem[0] + rem[1] * rem[1] + rem[2] * rem[2];
+			const float largest = std::sqrt(std::max(0.0f, 1.0f - sumSq));
+
+			float comps[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+			int rIdx = 0;
+			for (uint32_t i = 0u; i < 4u; ++i)
+				comps[i] = (i == maxIdx) ? largest : rem[rIdx++];
+
+			return SafeNormalizeQuat(glm::quat(comps[3], comps[0], comps[1], comps[2]));
+		}
+
+		void WriteVec3TrackV2(std::vector<uint8_t>& buf, const std::vector<AnimationKeyVec3>& keys, float tolerance)
+		{
+			const std::vector<AnimationKeyVec3> dec = DecimateVec3Keys(keys, tolerance);
+			const uint32_t count = static_cast<uint32_t>(dec.size());
+			WriteU32(buf, count);
+			if (count == 0u)
+				return;
+			if (count == 1u)
+			{
+				WriteF32(buf, dec[0].Time);
+				WriteVec3(buf, dec[0].Value);
+				return;
+			}
+
+			const float timeMin = dec.front().Time;
+			const float timeRange = std::max(0.0f, dec.back().Time - timeMin);
+			glm::vec3 minVal = dec[0].Value;
+			glm::vec3 maxVal = dec[0].Value;
+			for (size_t i = 1; i < dec.size(); ++i)
+			{
+				minVal = glm::min(minVal, dec[i].Value);
+				maxVal = glm::max(maxVal, dec[i].Value);
+			}
+			const glm::vec3 rangeVal = glm::max(maxVal - minVal, glm::vec3(0.0f));
+
+			WriteF32(buf, timeMin);
+			WriteF32(buf, timeRange);
+			WriteVec3(buf, minVal);
+			WriteVec3(buf, rangeVal);
+
+			for (const AnimationKeyVec3& k : dec)
+			{
+				const float nt = (timeRange > 1e-6f) ? std::clamp((k.Time - timeMin) / timeRange, 0.0f, 1.0f) : 0.0f;
+				const uint16_t qTime = static_cast<uint16_t>(std::clamp<long long>(std::llround(nt * 65535.0f), 0ll, 65535ll));
+				WriteU16(buf, qTime);
+				for (int c = 0; c < 3; ++c)
+				{
+					const float nv = (rangeVal[c] > 1e-8f) ? std::clamp((k.Value[c] - minVal[c]) / rangeVal[c], 0.0f, 1.0f) : 0.0f;
+					const uint16_t qv = static_cast<uint16_t>(std::clamp<long long>(std::llround(nv * 65535.0f), 0ll, 65535ll));
+					WriteU16(buf, qv);
+				}
+			}
+		}
+
+		bool ReadVec3TrackV2(const uint8_t* bytes, size_t size, size_t& offset, std::vector<AnimationKeyVec3>& outKeys)
+		{
+			uint32_t count = 0u;
+			if (!ReadU32(bytes, size, offset, count))
+				return false;
+			if (count == 0u)
+			{
+				outKeys.clear();
+				return true;
+			}
+			if (count == 1u)
+			{
+				if (offset + 16u > size)
+					return false;
+				outKeys.resize(1u);
+				if (!ReadF32(bytes, size, offset, outKeys[0].Time) || !ReadVec3(bytes, size, offset, outKeys[0].Value))
+					return false;
+				return std::isfinite(outKeys[0].Time) && std::isfinite(outKeys[0].Value.x)
+					&& std::isfinite(outKeys[0].Value.y) && std::isfinite(outKeys[0].Value.z);
+			}
+			if (static_cast<uint64_t>(count) * 8ull + 32ull > size - offset)
+				return false;
+
+			float timeMin = 0.0f;
+			float timeRange = 0.0f;
+			glm::vec3 minVal { 0.0f };
+			glm::vec3 rangeVal { 0.0f };
+			if (!ReadF32(bytes, size, offset, timeMin) || !ReadF32(bytes, size, offset, timeRange)
+				|| !ReadVec3(bytes, size, offset, minVal) || !ReadVec3(bytes, size, offset, rangeVal))
+				return false;
+			if (!std::isfinite(timeMin) || !std::isfinite(timeRange) || timeRange < 0.0f
+				|| !std::isfinite(minVal.x) || !std::isfinite(minVal.y) || !std::isfinite(minVal.z)
+				|| !std::isfinite(rangeVal.x) || !std::isfinite(rangeVal.y) || !std::isfinite(rangeVal.z)
+				|| rangeVal.x < 0.0f || rangeVal.y < 0.0f || rangeVal.z < 0.0f)
+				return false;
+
+			outKeys.resize(count);
+			for (uint32_t i = 0u; i < count; ++i)
+			{
+				uint16_t qt = 0u, qx = 0u, qy = 0u, qz = 0u;
+				if (!ReadU16(bytes, size, offset, qt) || !ReadU16(bytes, size, offset, qx)
+					|| !ReadU16(bytes, size, offset, qy) || !ReadU16(bytes, size, offset, qz))
+					return false;
+				outKeys[i].Time = timeMin + (static_cast<float>(qt) / 65535.0f) * timeRange;
+				outKeys[i].Value.x = minVal.x + (static_cast<float>(qx) / 65535.0f) * rangeVal.x;
+				outKeys[i].Value.y = minVal.y + (static_cast<float>(qy) / 65535.0f) * rangeVal.y;
+				outKeys[i].Value.z = minVal.z + (static_cast<float>(qz) / 65535.0f) * rangeVal.z;
+			}
+			return true;
+		}
+
+		void WriteQuatTrackV2(std::vector<uint8_t>& buf, const std::vector<AnimationKeyQuat>& keys, float angleToleranceRad)
+		{
+			const std::vector<AnimationKeyQuat> dec = DecimateQuatKeys(keys, angleToleranceRad);
+			const uint32_t count = static_cast<uint32_t>(dec.size());
+			WriteU32(buf, count);
+			if (count == 0u)
+				return;
+			if (count == 1u)
+			{
+				WriteF32(buf, dec[0].Time);
+				uint8_t packed[6] = {};
+				PackSmallestThreeQuat(dec[0].Value, packed);
+				WriteBytes(buf, packed, sizeof(packed));
+				return;
+			}
+
+			const float timeMin = dec.front().Time;
+			const float timeRange = std::max(0.0f, dec.back().Time - timeMin);
+			WriteF32(buf, timeMin);
+			WriteF32(buf, timeRange);
+
+			for (const AnimationKeyQuat& k : dec)
+			{
+				const float nt = (timeRange > 1e-6f) ? std::clamp((k.Time - timeMin) / timeRange, 0.0f, 1.0f) : 0.0f;
+				const uint16_t qTime = static_cast<uint16_t>(std::clamp<long long>(std::llround(nt * 65535.0f), 0ll, 65535ll));
+				WriteU16(buf, qTime);
+				uint8_t packed[6] = {};
+				PackSmallestThreeQuat(k.Value, packed);
+				WriteBytes(buf, packed, sizeof(packed));
+			}
+		}
+
+		bool ReadQuatTrackV2(const uint8_t* bytes, size_t size, size_t& offset, std::vector<AnimationKeyQuat>& outKeys)
+		{
+			uint32_t count = 0u;
+			if (!ReadU32(bytes, size, offset, count))
+				return false;
+			if (count == 0u)
+			{
+				outKeys.clear();
+				return true;
+			}
+			if (count == 1u)
+			{
+				if (offset + 10u > size)
+					return false;
+				outKeys.resize(1u);
+				uint8_t packed[6] = {};
+				if (!ReadF32(bytes, size, offset, outKeys[0].Time) || !ReadBytes(bytes, size, offset, packed, sizeof(packed)))
+					return false;
+				if (!std::isfinite(outKeys[0].Time))
+					return false;
+				outKeys[0].Value = UnpackSmallestThreeQuat(packed);
+				return true;
+			}
+			if (static_cast<uint64_t>(count) * 8ull + 8ull > size - offset)
+				return false;
+
+			float timeMin = 0.0f;
+			float timeRange = 0.0f;
+			if (!ReadF32(bytes, size, offset, timeMin) || !ReadF32(bytes, size, offset, timeRange))
+				return false;
+			if (!std::isfinite(timeMin) || !std::isfinite(timeRange) || timeRange < 0.0f)
+				return false;
+
+			outKeys.resize(count);
+			for (uint32_t i = 0u; i < count; ++i)
+			{
+				uint16_t qt = 0u;
+				uint8_t packed[6] = {};
+				if (!ReadU16(bytes, size, offset, qt) || !ReadBytes(bytes, size, offset, packed, sizeof(packed)))
+					return false;
+				outKeys[i].Time = timeMin + (static_cast<float>(qt) / 65535.0f) * timeRange;
+				outKeys[i].Value = UnpackSmallestThreeQuat(packed);
+			}
 			return true;
 		}
 
@@ -260,13 +733,14 @@ namespace World::Asset
 
 	namespace WAnimationClipIO
 	{
-		std::vector<uint8_t> Serialize(const WAnimationClipData& data)
+		std::vector<uint8_t> Serialize(const WAnimationClipData& data, bool compress)
 		{
 			std::vector<uint8_t> bytes;
-			bytes.reserve(128 + data.Channels.size() * 256 + data.Events.size() * 32);
+			bytes.reserve(128 + data.Channels.size() * (compress ? 64 : 256) + data.Events.size() * 32);
 
+			const uint32_t version = compress ? kFormatVersion : kMinSupportedVersion;
 			WriteU32(bytes, kMagic);
-			WriteU32(bytes, kFormatVersion);
+			WriteU32(bytes, version);
 			WriteU64(bytes, data.Identity.Value);
 			WriteF32(bytes, data.Duration);
 			WriteF32(bytes, data.SampleRate);
@@ -304,25 +778,34 @@ namespace World::Asset
 					? StringPool::Get().NameOf(ch.BoneName) : ch.BoneNameStr;
 				WriteStr(bytes, boneName);
 
-				WriteU32(bytes, static_cast<uint32_t>(ch.PositionKeys.size()));
-				for (const auto& k : ch.PositionKeys)
+				if (compress)
 				{
-					WriteF32(bytes, k.Time);
-					WriteVec3(bytes, k.Value);
+					WriteVec3TrackV2(bytes, ch.PositionKeys, kPosErrorThreshold);
+					WriteQuatTrackV2(bytes, ch.RotationKeys, kRotAngleErrorThreshold);
+					WriteVec3TrackV2(bytes, ch.ScaleKeys, kScaleErrorThreshold);
 				}
-
-				WriteU32(bytes, static_cast<uint32_t>(ch.RotationKeys.size()));
-				for (const auto& k : ch.RotationKeys)
+				else
 				{
-					WriteF32(bytes, k.Time);
-					WriteQuat(bytes, k.Value);
-				}
+					WriteU32(bytes, static_cast<uint32_t>(ch.PositionKeys.size()));
+					for (const auto& k : ch.PositionKeys)
+					{
+						WriteF32(bytes, k.Time);
+						WriteVec3(bytes, k.Value);
+					}
 
-				WriteU32(bytes, static_cast<uint32_t>(ch.ScaleKeys.size()));
-				for (const auto& k : ch.ScaleKeys)
-				{
-					WriteF32(bytes, k.Time);
-					WriteVec3(bytes, k.Value);
+					WriteU32(bytes, static_cast<uint32_t>(ch.RotationKeys.size()));
+					for (const auto& k : ch.RotationKeys)
+					{
+						WriteF32(bytes, k.Time);
+						WriteQuat(bytes, k.Value);
+					}
+
+					WriteU32(bytes, static_cast<uint32_t>(ch.ScaleKeys.size()));
+					for (const auto& k : ch.ScaleKeys)
+					{
+						WriteF32(bytes, k.Time);
+						WriteVec3(bytes, k.Value);
+					}
 				}
 			}
 
@@ -379,11 +862,13 @@ namespace World::Asset
 			}
 
 			uint32_t version = 0;
-			if (!ReadU32(bytes, size, offset, version) || version != kFormatVersion)
+			if (!ReadU32(bytes, size, offset, version) || version < kMinSupportedVersion || version > kFormatVersion)
 			{
 				if (error) *error = "unsupported WAnimationClip version";
 				return false;
 			}
+
+			out = WAnimationClipData{};
 
 			uint64_t idVal = 0;
 			if (!ReadU64(bytes, size, offset, idVal)) return false;
@@ -410,6 +895,7 @@ namespace World::Asset
 			if (!ReadU32(bytes, size, offset, rootPosCount)) return false;
 			if (!ReadU32(bytes, size, offset, rootRotCount)) return false;
 
+			if (static_cast<uint64_t>(rootPosCount) * 16ull > size - offset) return false;
 			out.RootTranslation.resize(rootPosCount);
 			for (uint32_t i = 0; i < rootPosCount; ++i)
 			{
@@ -417,6 +903,7 @@ namespace World::Asset
 				if (!ReadVec3(bytes, size, offset, out.RootTranslation[i].Value)) return false;
 			}
 
+			if (static_cast<uint64_t>(rootRotCount) * 20ull > size - offset) return false;
 			out.RootRotation.resize(rootRotCount);
 			for (uint32_t i = 0; i < rootRotCount; ++i)
 			{
@@ -424,6 +911,7 @@ namespace World::Asset
 				if (!ReadQuat(bytes, size, offset, out.RootRotation[i].Value)) return false;
 			}
 
+			if (static_cast<uint64_t>(channelCount) * 16ull > size - offset) return false;
 			out.Channels.resize(channelCount);
 			for (uint32_t i = 0; i < channelCount; ++i)
 			{
@@ -431,34 +919,47 @@ namespace World::Asset
 				if (!ReadStr(bytes, size, offset, ch.BoneNameStr)) return false;
 				ch.BoneName = StringPool::Get().InternName(ch.BoneNameStr);
 
-				uint32_t posCount = 0;
-				if (!ReadU32(bytes, size, offset, posCount)) return false;
-				ch.PositionKeys.resize(posCount);
-				for (uint32_t k = 0; k < posCount; ++k)
+				if (version == 2u)
 				{
-					if (!ReadF32(bytes, size, offset, ch.PositionKeys[k].Time)) return false;
-					if (!ReadVec3(bytes, size, offset, ch.PositionKeys[k].Value)) return false;
+					if (!ReadVec3TrackV2(bytes, size, offset, ch.PositionKeys)) return false;
+					if (!ReadQuatTrackV2(bytes, size, offset, ch.RotationKeys)) return false;
+					if (!ReadVec3TrackV2(bytes, size, offset, ch.ScaleKeys)) return false;
 				}
-
-				uint32_t rotCount = 0;
-				if (!ReadU32(bytes, size, offset, rotCount)) return false;
-				ch.RotationKeys.resize(rotCount);
-				for (uint32_t k = 0; k < rotCount; ++k)
+				else
 				{
-					if (!ReadF32(bytes, size, offset, ch.RotationKeys[k].Time)) return false;
-					if (!ReadQuat(bytes, size, offset, ch.RotationKeys[k].Value)) return false;
-				}
+					uint32_t posCount = 0;
+					if (!ReadU32(bytes, size, offset, posCount)) return false;
+					if (static_cast<uint64_t>(posCount) * 16ull > size - offset) return false;
+					ch.PositionKeys.resize(posCount);
+					for (uint32_t k = 0; k < posCount; ++k)
+					{
+						if (!ReadF32(bytes, size, offset, ch.PositionKeys[k].Time)) return false;
+						if (!ReadVec3(bytes, size, offset, ch.PositionKeys[k].Value)) return false;
+					}
 
-				uint32_t scaleCount = 0;
-				if (!ReadU32(bytes, size, offset, scaleCount)) return false;
-				ch.ScaleKeys.resize(scaleCount);
-				for (uint32_t k = 0; k < scaleCount; ++k)
-				{
-					if (!ReadF32(bytes, size, offset, ch.ScaleKeys[k].Time)) return false;
-					if (!ReadVec3(bytes, size, offset, ch.ScaleKeys[k].Value)) return false;
+					uint32_t rotCount = 0;
+					if (!ReadU32(bytes, size, offset, rotCount)) return false;
+					if (static_cast<uint64_t>(rotCount) * 20ull > size - offset) return false;
+					ch.RotationKeys.resize(rotCount);
+					for (uint32_t k = 0; k < rotCount; ++k)
+					{
+						if (!ReadF32(bytes, size, offset, ch.RotationKeys[k].Time)) return false;
+						if (!ReadQuat(bytes, size, offset, ch.RotationKeys[k].Value)) return false;
+					}
+
+					uint32_t scaleCount = 0;
+					if (!ReadU32(bytes, size, offset, scaleCount)) return false;
+					if (static_cast<uint64_t>(scaleCount) * 16ull > size - offset) return false;
+					ch.ScaleKeys.resize(scaleCount);
+					for (uint32_t k = 0; k < scaleCount; ++k)
+					{
+						if (!ReadF32(bytes, size, offset, ch.ScaleKeys[k].Time)) return false;
+						if (!ReadVec3(bytes, size, offset, ch.ScaleKeys[k].Value)) return false;
+					}
 				}
 			}
 
+			if (static_cast<uint64_t>(eventCount) * 12ull > size - offset) return false;
 			out.Events.resize(eventCount);
 			for (uint32_t i = 0; i < eventCount; ++i)
 			{
@@ -478,6 +979,7 @@ namespace World::Asset
 				{
 					uint32_t nsCount = 0u;
 					if (!ReadU32(bytes, size, offset, nsCount)) return false;
+					if (static_cast<uint64_t>(nsCount) * 16ull > size - offset) return false;
 					out.NotifyStates.resize(nsCount);
 					for (uint32_t i = 0; i < nsCount; ++i)
 					{
@@ -490,6 +992,7 @@ namespace World::Asset
 					}
 					uint32_t mkCount = 0u;
 					if (!ReadU32(bytes, size, offset, mkCount)) return false;
+					if (static_cast<uint64_t>(mkCount) * 8ull > size - offset) return false;
 					out.SyncMarkers.resize(mkCount);
 					for (uint32_t i = 0; i < mkCount; ++i)
 					{

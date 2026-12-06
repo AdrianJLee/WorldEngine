@@ -158,7 +158,7 @@ float MaterialEditorPanel::DrawReferences(Wui::WuiContext& ctx, const Wui::WuiRe
 				"Click to list the scenes / prefabs / models that mention this material, then click an entry "
 				"to select it in the Content Browser. The scan is direct text matching, refreshed every 2s.");
 		}
-		const std::string display = std::string(m_RefsOpen ? "v  " : "▶  ") + label;
+		const std::string display = std::string(m_RefsOpen ? "v  " : ">  ") + label;
 		const Wui::WuiRect rowRect { rect.X, rect.Y, rect.W, kRefsRowHeight };
 		const bool hovered = ctx.IsHovered(rowRect);
 		Wui::PanelBackground(ctx, { rect.X, rect.Y, rect.W, 1.0f }, theme.BorderStrong, 0.0f);
@@ -255,7 +255,7 @@ float MaterialEditorPanel::DrawReferences(Wui::WuiContext& ctx, const Wui::WuiRe
 		}
 		if (m_Refs.size() > shown)
 		{
-			const std::string more = "+" + std::to_string(m_Refs.size() - shown) + " …";
+			const std::string more = "+" + std::to_string(m_Refs.size() - shown) + " ...";
 			Wui::Label(ctx, { rect.X + 10.0f,
 				rect.Y + kRefsRowHeight + static_cast<float>(shown) * kRefsItemHeight }, more,
 				theme.TextMuted, 11.0f);
@@ -351,7 +351,7 @@ std::string MaterialEditorPanel::SaveAsNameError() const{
 		if (!m_Path.empty()
 			&& MaterialLibrary::NormalizePath(SaveAsTarget()) == MaterialLibrary::NormalizePath(m_Path))
 			return Wui::Tr("panel.material.saveas.name.source",
-				"That is the source file — write the variant under another name (the source is never overwritten)");
+				"That is the source file - write the variant under another name (the source is never overwritten)");
 		return {};
 	}
 
@@ -407,7 +407,7 @@ void MaterialEditorPanel::DrawSaveAsModal(Wui::WuiContext& ctx, PanelHost& host)
 		const Wui::WuiTheme& theme = host.Theme();
 		Wui::ModalFrameDesc frameDesc;
 		frameDesc.Id = modalId;
-		frameDesc.Title = Wui::Tr("panel.material.saveas.title", "Save Material As…");
+		frameDesc.Title = Wui::Tr("panel.material.saveas.title", "Save Material As...");
 		frameDesc.Size = { 560.0f, 350.0f };
 		Wui::WuiRect frame;
 		bool escapePressed = false;
@@ -467,7 +467,7 @@ void MaterialEditorPanel::DrawSaveAsModal(Wui::WuiContext& ctx, PanelHost& host)
 		if (!folderText.empty() && !std::filesystem::is_directory(folderAbsolute))
 			Wui::Label(ctx, { fieldX, frame.Y + 121.0f },
 				Wui::Tr("panel.material.saveas.folder.note",
-					"Folder does not exist yet — it will be created"), theme.Warning, 12.0f);
+					"Folder does not exist yet - it will be created"), theme.Warning, 12.0f);
 
 		const std::string target = SaveAsTarget();
 		if (!m_SaveAsFailure.empty() && m_SaveAsFailureFor != target)
@@ -502,7 +502,7 @@ void MaterialEditorPanel::DrawSaveAsModal(Wui::WuiContext& ctx, PanelHost& host)
 		if (!m_SaveAsFailure.empty())
 			warningText = m_SaveAsFailure;
 		else if (targetExists)
-			warningText = Wui::Tr("panel.material.saveas.exists", "Already exists — overwriting: ") + target;
+			warningText = Wui::Tr("panel.material.saveas.exists", "Already exists - overwriting: ") + target;
 		if (!warningText.empty())
 			Wui::Label(ctx, { fieldX, frame.Y + 176.0f }, warningText, theme.Danger, 12.0f);
 		{
@@ -556,7 +556,7 @@ void MaterialEditorPanel::DrawSaveAsModal(Wui::WuiContext& ctx, PanelHost& host)
 			? Wui::Tr("panel.material.saveas.overwrite", "Overwrite")
 			: Wui::Tr("panel.material.saveas.create", "Create Variant");
 		const std::string okTooltip = !canCreate
-			? (nameError + " — " + Wui::Tr("panel.material.saveas.ok.disabled",
+			? (nameError + " - " + Wui::Tr("panel.material.saveas.ok.disabled",
 				"fix the name to enable this button"))
 			: (targetExists
 				? Wui::Tr("panel.material.saveas.overwrite.tooltip",
@@ -722,6 +722,7 @@ std::string MaterialEditorPanel::ResolvedTextureRefFor(const std::string& key) c
 		if (key == "occ_tex") return desc.OcclusionTexture;
 		if (key == "emissive_tex") return desc.EmissiveTexture;
 		if (key == "height_tex") return desc.HeightTexture;
+		if (key == "wrinkle_normal_tex") return desc.WrinkleNormalTexture;
 		return m_Material->ResolvedParamValue(key);
 	}
 

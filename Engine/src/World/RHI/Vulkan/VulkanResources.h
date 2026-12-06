@@ -48,6 +48,7 @@ namespace World::Rhi::Vulkan
 		void SetDataMips(const TextureMipUpload* mips, std::size_t count) override;
 		VkImage GetImage() const { return m_Image; }
 		VkImageView GetView() const { return m_View; }
+		VkImageView GetSampleView() const { return m_SampleView != VK_NULL_HANDLE ? m_SampleView : m_View; }
 		VkImageLayout GetLayout() const { return m_Layout; }
 		void SetLayout(VkImageLayout layout) { m_Layout = layout; }
 		void Transition(VkImageLayout oldLayout, VkImageLayout newLayout);
@@ -58,6 +59,7 @@ namespace World::Rhi::Vulkan
 		VkImage m_Image = VK_NULL_HANDLE;
 		VkDeviceMemory m_Memory = VK_NULL_HANDLE;
 		VkImageView m_View = VK_NULL_HANDLE;
+		VkImageView m_SampleView = VK_NULL_HANDLE;
 		VkImageLayout m_Layout = VK_IMAGE_LAYOUT_UNDEFINED;
 		bool m_OwnsImage = true;
 		uint64_t m_AllocationSize = 0;

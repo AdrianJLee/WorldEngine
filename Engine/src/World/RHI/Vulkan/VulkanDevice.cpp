@@ -206,6 +206,10 @@ namespace World::Rhi::Vulkan
 			enabledFeatures.independentBlend = VK_TRUE;
 		if (supportedFeatures.samplerAnisotropy)
 			enabledFeatures.samplerAnisotropy = VK_TRUE;
+		if (supportedFeatures.multiDrawIndirect)
+			enabledFeatures.multiDrawIndirect = VK_TRUE;
+		if (supportedFeatures.drawIndirectFirstInstance)
+			enabledFeatures.drawIndirectFirstInstance = VK_TRUE;
 		deviceInfo.pEnabledFeatures = &enabledFeatures;
 		VkPhysicalDeviceShaderDrawParametersFeatures supportedDrawParams{};
 		supportedDrawParams.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES;
@@ -270,7 +274,7 @@ namespace World::Rhi::Vulkan
 		m_Capabilities.DrawIndirect = true;
 		m_Capabilities.ParallelRecording = true;
 		m_Capabilities.MaxFramesInFlight = 2;
-		m_Capabilities.MultiDrawIndirect = features.multiDrawIndirect == VK_TRUE;
+		m_Capabilities.MultiDrawIndirect = (enabledFeatures.multiDrawIndirect == VK_TRUE);
 		m_Capabilities.PushConstants = true;
 		m_Capabilities.TimelineSemaphores = v12.timelineSemaphore == VK_TRUE;
 		m_Capabilities.AnisotropicFiltering = features.samplerAnisotropy == VK_TRUE;

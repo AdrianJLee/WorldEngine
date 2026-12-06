@@ -998,6 +998,206 @@ namespace World
 	static_assert(offsetof(SequencerComponent, AutoPlay) == 34, "SequencerComponent.AutoPlay at 34");
 	static_assert(offsetof(SequencerComponent, Loaded) == 35, "SequencerComponent.Loaded at 35");
 
+	struct PoseSpaceDeformerComponent
+	{
+		AssetRef PsdAsset;                          // 16B (offset 0: .wpsd pose-space RBF deformer asset)
+		float KernelSigmaDeg { 35.0f };             // 4B  (offset 16: RBF angular falloff width in degrees)
+		float Weight { 1.0f };                      // 4B  (offset 20: overall corrective morph blend weight)
+		float SmoothSpeed { 15.0f };                // 4B  (offset 24: temporal smoothing rate 1/s)
+		float MaxCorrectiveWeight { 0.0f };         // 4B  (offset 28: runtime readback peak corrective weight)
+		NameId DriverBone0;                         // 4B  (offset 32: procedural driver bone 0 fallback, e.g. UpperArm.L)
+		NameId DriverBone1;                         // 4B  (offset 36: procedural driver bone 1 fallback, e.g. UpperArm.R)
+		uint8_t TargetMorphSlot0 { 0 };             // 1B  (offset 40: MorphTargetComponent slot 0..7 driven by DriverBone0)
+		uint8_t TargetMorphSlot1 { 1 };             // 1B  (offset 41: MorphTargetComponent slot 0..7 driven by DriverBone1)
+		uint8_t KernelType { 0 };                   // 1B  (offset 42: 0 = Gaussian RBF, 1 = ThinPlateSpline RBF)
+		uint8_t Enabled { 1 };                      // 1B  (offset 43: enable toggle)
+		uint8_t ActivePoseCount { 0 };              // 1B  (offset 44: runtime readback count of active RBF sample poses)
+		uint8_t _Padding[19] { 0 };                 // 19B (offset 45..64)
+
+		WE_SCHEMA_BODY(World, PoseSpaceDeformerComponent, Component)
+			WE_SCHEMA_META(Category("Animation"),
+				Doc("Radial Basis Function (RBF) Pose-Space Deformer driving corrective MorphTarget channels from skeletal joint swing/twist angles (.wpsd)."))
+			WE_FIELD(PsdAsset, Asset, Id(0x5053444341535354), Of("PoseSpaceDeformer"),
+				Doc("Optional .wpsd RBF pose-space corrective asset (falls back to DriverBone0/1 when empty)."));
+			WE_FIELD(KernelSigmaDeg, Float, Id(0x505344435349474D), Range(5.0f, 180.0f), Default(35.0f),
+				Doc("Angular RBF Gaussian/TPS kernel width in degrees."));
+			WE_FIELD(Weight, Float, Id(0x5053444357474854), Range(0.0f, 2.0f), Default(1.0f),
+				Doc("Overall corrective morph weight multiplier."));
+			WE_FIELD(SmoothSpeed, Float, Id(0x50534443534D5448), Range(0.0f, 60.0f), Default(15.0f),
+				Doc("Exponential smoothing speed for corrective weights (1/s, 0 = instant)."));
+			WE_FIELD(MaxCorrectiveWeight, Float, Id(0x505344434D415857), ReadOnly, Default(0.0f),
+				Doc("Runtime readback: peak evaluated corrective morph weight this frame."));
+			WE_FIELD(DriverBone0, Name, Id(0x5053444344525630),
+				Doc("Primary procedural joint driver bone when no .wpsd asset is assigned (e.g. UpperArm.L)."));
+			WE_FIELD(DriverBone1, Name, Id(0x5053444344525631),
+				Doc("Secondary procedural joint driver bone when no .wpsd asset is assigned (e.g. UpperArm.R)."));
+			WE_FIELD(TargetMorphSlot0, UInt8, Id(0x50534443534C5430), Range(0, 7), Default(0),
+				Doc("Target MorphTargetComponent channel slot [0..7] driven by DriverBone0."));
+			WE_FIELD(TargetMorphSlot1, UInt8, Id(0x50534443534C5431), Range(0, 7), Default(1),
+				Doc("Target MorphTargetComponent channel slot [0..7] driven by DriverBone1."));
+			WE_FIELD(KernelType, UInt8, Id(0x505344434B524E4C), Range(0, 1), Default(0),
+				Doc("RBF interpolation kernel: 0 = Gaussian, 1 = Thin-Plate Biharmonic."));
+			WE_FIELD(Enabled, UInt8, Id(0x50534443454E4142), Default(1),
+				Doc("Enable or disable RBF pose-space corrective deformation."));
+			WE_FIELD(ActivePoseCount, UInt8, Id(0x5053444350434E54), ReadOnly, Default(0),
+				Doc("Runtime readback: number of solved RBF sample poses."));
+		WE_SCHEMA_END
+	};
+	static_assert(sizeof(PoseSpaceDeformerComponent) == 64, "PoseSpaceDeformerComponent must be exactly 64 bytes");
+	static_assert(std::is_trivially_copyable_v<PoseSpaceDeformerComponent>, "PoseSpaceDeformerComponent must be trivially copyable");
+	static_assert(offsetof(PoseSpaceDeformerComponent, PsdAsset) == 0, "PoseSpaceDeformerComponent.PsdAsset at 0");
+	static_assert(offsetof(PoseSpaceDeformerComponent, KernelSigmaDeg) == 16, "PoseSpaceDeformerComponent.KernelSigmaDeg at 16");
+	static_assert(offsetof(PoseSpaceDeformerComponent, Weight) == 20, "PoseSpaceDeformerComponent.Weight at 20");
+	static_assert(offsetof(PoseSpaceDeformerComponent, SmoothSpeed) == 24, "PoseSpaceDeformerComponent.SmoothSpeed at 24");
+	static_assert(offsetof(PoseSpaceDeformerComponent, MaxCorrectiveWeight) == 28, "PoseSpaceDeformerComponent.MaxCorrectiveWeight at 28");
+	static_assert(offsetof(PoseSpaceDeformerComponent, DriverBone0) == 32, "PoseSpaceDeformerComponent.DriverBone0 at 32");
+	static_assert(offsetof(PoseSpaceDeformerComponent, DriverBone1) == 36, "PoseSpaceDeformerComponent.DriverBone1 at 36");
+	static_assert(offsetof(PoseSpaceDeformerComponent, TargetMorphSlot0) == 40, "PoseSpaceDeformerComponent.TargetMorphSlot0 at 40");
+	static_assert(offsetof(PoseSpaceDeformerComponent, TargetMorphSlot1) == 41, "PoseSpaceDeformerComponent.TargetMorphSlot1 at 41");
+	static_assert(offsetof(PoseSpaceDeformerComponent, KernelType) == 42, "PoseSpaceDeformerComponent.KernelType at 42");
+	static_assert(offsetof(PoseSpaceDeformerComponent, Enabled) == 43, "PoseSpaceDeformerComponent.Enabled at 43");
+	static_assert(offsetof(PoseSpaceDeformerComponent, ActivePoseCount) == 44, "PoseSpaceDeformerComponent.ActivePoseCount at 44");
+
+	struct CharacterClothComponent
+	{
+		float StretchStiffness { 0.92f };           // 4B  (offset 0: warp/weft XPBD stretch stiffness [0.05..1.0])
+		float BendStiffness { 0.25f };              // 4B  (offset 4: dihedral bending stiffness [0.0..1.0])
+		float Damping { 0.04f };                    // 4B  (offset 8: aerodynamic velocity damping [0.0..0.95])
+		float GravityScale { 1.0f };                // 4B  (offset 12: gravity multiplier [0.0..3.0])
+		float WindInfluence { 0.75f };              // 4B  (offset 16: LocalWindComponent coupling factor [0.0..5.0])
+		float MaxTetherDist { 0.35f };              // 4B  (offset 20: max vertex drift from skinned reference pose in meters)
+		float CapsuleRadius { 0.09f };              // 4B  (offset 24: skeletal body collision capsule radius in meters)
+		float PinTopRatio { 0.18f };                // 4B  (offset 28: top vertical fraction pinned to animated reference pose)
+		float LastMaxPenetration { 0.0f };          // 4B  (offset 32: runtime readback worst signed capsule penetration in meters)
+		float LastAvgSpeed { 0.0f };                // 4B  (offset 36: runtime readback mean cloth vertex speed in m/s)
+		int32_t TargetSubmesh { -1 };               // 4B  (offset 40: target submesh index, -1 = auto-detect or procedural cape)
+		uint32_t SimulatedVertexCount { 0 };        // 4B  (offset 44: runtime readback simulated vertex count)
+		uint8_t Substeps { 4 };                     // 1B  (offset 48: XPBD substeps per frame [1..12])
+		uint8_t Enabled { 1 };                      // 1B  (offset 49: enable toggle)
+		uint8_t CollideWithSkeleton { 1 };          // 1B  (offset 50: repel cloth vertices against skeletal bone capsules)
+		uint8_t ShowCollisionCapsules { 1 };        // 1B  (offset 51: viewport gizmo visibility for collision capsules)
+		uint8_t _Padding[12] { 0 };                 // 12B (offset 52..64)
+
+		WE_SCHEMA_BODY(World, CharacterClothComponent, Component)
+			WE_SCHEMA_META(Category("Animation"),
+				Doc("Anisotropic XPBD character garment/cape cloth solver with max-distance tethers, wind coupling, and continuous skeletal capsule anti-penetration."))
+			WE_FIELD(StretchStiffness, Float, Id(0x43434C5453545243), Range(0.05f, 1.0f), Default(0.92f),
+				Doc("Structural warp/weft edge stretch stiffness [0.05..1.0]."));
+			WE_FIELD(BendStiffness, Float, Id(0x43434C5442454E44), Range(0.0f, 1.0f), Default(0.25f),
+				Doc("Dihedral cross-edge bending resistance stiffness [0.0..1.0]."));
+			WE_FIELD(Damping, Float, Id(0x43434C5444414D50), Range(0.0f, 0.95f), Default(0.04f),
+				Doc("Velocity drag damping ratio per substep [0.0..0.95]."));
+			WE_FIELD(GravityScale, Float, Id(0x43434C5447524156), Range(0.0f, 3.0f), Default(1.0f),
+				Doc("World gravity acceleration multiplier."));
+			WE_FIELD(WindInfluence, Float, Id(0x43434C5457494E44), Range(0.0f, 5.0f), Default(0.75f),
+				Doc("Coupling weight to scene LocalWindComponent wind zones."));
+			WE_FIELD(MaxTetherDist, Float, Id(0x43434C5454455448), Range(0.01f, 2.0f), Default(0.35f),
+				Doc("Maximum allowed distance from animated reference skinning pose (meters)."));
+			WE_FIELD(CapsuleRadius, Float, Id(0x43434C5443524144), Range(0.01f, 0.5f), Default(0.09f),
+				Doc("Collision capsule radius around torso and leg bones (meters)."));
+			WE_FIELD(PinTopRatio, Float, Id(0x43434C5450494E52), Range(0.02f, 0.9f), Default(0.18f),
+				Doc("Top vertical band fraction pinned directly to skeletal shoulder/collar pose."));
+			WE_FIELD(LastMaxPenetration, Float, Id(0x43434C5450454E45), ReadOnly, Default(0.0f),
+				Doc("Runtime readback: post-solve worst capsule penetration depth (meters, 0 = clean)."));
+			WE_FIELD(LastAvgSpeed, Float, Id(0x43434C5453504544), ReadOnly, Default(0.0f),
+				Doc("Runtime readback: average simulated cloth vertex speed (m/s)."));
+			WE_FIELD(TargetSubmesh, Int32, Id(0x43434C545355424D), Default(-1),
+				Doc("Target submesh index to simulate (-1 = auto-select garment/cape submesh)."));
+			WE_FIELD(SimulatedVertexCount, UInt32, Id(0x43434C5456434E54), ReadOnly, Default(0),
+				Doc("Runtime readback: number of simulated cloth vertices."));
+			WE_FIELD(Substeps, UInt8, Id(0x43434C5453554253), Range(1, 12), Default(4),
+				Doc("XPBD solver substeps per frame."));
+			WE_FIELD(Enabled, UInt8, Id(0x43434C54454E4142), Default(1),
+				Doc("Enable or disable character cloth simulation."));
+			WE_FIELD(CollideWithSkeleton, UInt8, Id(0x43434C54434F4C4C), Default(1),
+				Doc("Enable continuous anti-penetration collision against skeletal bone capsules."));
+			WE_FIELD(ShowCollisionCapsules, UInt8, Id(0x43434C5453484F57), Default(1),
+				Doc("Render depth-occluded collision capsule wireframes in the viewport."));
+		WE_SCHEMA_END
+	};
+	static_assert(sizeof(CharacterClothComponent) == 64, "CharacterClothComponent must be exactly 64 bytes");
+	static_assert(std::is_trivially_copyable_v<CharacterClothComponent>, "CharacterClothComponent must be trivially copyable");
+	static_assert(offsetof(CharacterClothComponent, StretchStiffness) == 0, "CharacterClothComponent.StretchStiffness at 0");
+	static_assert(offsetof(CharacterClothComponent, BendStiffness) == 4, "CharacterClothComponent.BendStiffness at 4");
+	static_assert(offsetof(CharacterClothComponent, Damping) == 8, "CharacterClothComponent.Damping at 8");
+	static_assert(offsetof(CharacterClothComponent, GravityScale) == 12, "CharacterClothComponent.GravityScale at 12");
+	static_assert(offsetof(CharacterClothComponent, WindInfluence) == 16, "CharacterClothComponent.WindInfluence at 16");
+	static_assert(offsetof(CharacterClothComponent, MaxTetherDist) == 20, "CharacterClothComponent.MaxTetherDist at 20");
+	static_assert(offsetof(CharacterClothComponent, CapsuleRadius) == 24, "CharacterClothComponent.CapsuleRadius at 24");
+	static_assert(offsetof(CharacterClothComponent, PinTopRatio) == 28, "CharacterClothComponent.PinTopRatio at 28");
+	static_assert(offsetof(CharacterClothComponent, LastMaxPenetration) == 32, "CharacterClothComponent.LastMaxPenetration at 32");
+	static_assert(offsetof(CharacterClothComponent, LastAvgSpeed) == 36, "CharacterClothComponent.LastAvgSpeed at 36");
+	static_assert(offsetof(CharacterClothComponent, TargetSubmesh) == 40, "CharacterClothComponent.TargetSubmesh at 40");
+	static_assert(offsetof(CharacterClothComponent, SimulatedVertexCount) == 44, "CharacterClothComponent.SimulatedVertexCount at 44");
+	static_assert(offsetof(CharacterClothComponent, Substeps) == 48, "CharacterClothComponent.Substeps at 48");
+	static_assert(offsetof(CharacterClothComponent, Enabled) == 49, "CharacterClothComponent.Enabled at 49");
+	static_assert(offsetof(CharacterClothComponent, CollideWithSkeleton) == 50, "CharacterClothComponent.CollideWithSkeleton at 50");
+	static_assert(offsetof(CharacterClothComponent, ShowCollisionCapsules) == 51, "CharacterClothComponent.ShowCollisionCapsules at 51");
+
+	struct AnimOptimizationComponent
+	{
+		float FullRateDist { 15.0f };               // 4B  (offset 0: camera distance <= FullRateDist evaluates at 1/1 in meters)
+		float HalfRateDist { 35.0f };               // 4B  (offset 4: camera distance <= HalfRateDist evaluates at 1/2 in meters)
+		float QuarterRateDist { 70.0f };            // 4B  (offset 8: camera distance > HalfRateDist evaluates at 1/4 in meters)
+		float DisableSecondaryDist { 25.0f };       // 4B  (offset 12: distance beyond which IK/SpringBone/Cloth sleep in meters)
+		float LastCameraDist { 0.0f };              // 4B  (offset 16: runtime readback distance to active camera in meters)
+		uint32_t TotalEvaluations { 0 };            // 4B  (offset 20: runtime readback cumulative full pose evaluations)
+		uint32_t SkippedEvaluations { 0 };          // 4B  (offset 24: runtime readback cumulative URO skipped/interpolated frames)
+		uint8_t Enabled { 1 };                      // 1B  (offset 28: enable URO scheduler)
+		uint8_t OffscreenRateDivisor { 4 };         // 1B  (offset 29: frame divisor when outside camera frustum [1..8])
+		uint8_t InterpolateSkippedFrames { 1 };     // 1B  (offset 30: interpolate between cached poses on skipped frames)
+		uint8_t CurrentRateDivisor { 1 };           // 1B  (offset 31: runtime readback active rate divisor 1..8)
+		uint8_t SecondaryActive { 1 };              // 1B  (offset 32: runtime readback 1 if secondary IK/Cloth active)
+		uint8_t InFrustum { 1 };                    // 1B  (offset 33: runtime readback 1 if inside camera frustum)
+		uint8_t _Padding[30] { 0 };                 // 30B (offset 34..64)
+
+		WE_SCHEMA_BODY(World, AnimOptimizationComponent, Component)
+			WE_SCHEMA_META(Category("Animation"),
+				Doc("Distance and frustum-visibility Update Rate Optimization (URO) scheduler throttling distant skeletal evaluation and sleeping secondary solvers."))
+			WE_FIELD(FullRateDist, Float, Id(0x4155524F46554C4C), Range(1.0f, 500.0f), Default(15.0f),
+				Doc("Maximum camera distance for every-frame (1/1) pose evaluation (meters)."));
+			WE_FIELD(HalfRateDist, Float, Id(0x4155524F48414C46), Range(2.0f, 1000.0f), Default(35.0f),
+				Doc("Maximum camera distance for half-rate (1/2) interpolated evaluation (meters)."));
+			WE_FIELD(QuarterRateDist, Float, Id(0x4155524F51525452), Range(5.0f, 2000.0f), Default(70.0f),
+				Doc("Distance threshold for quarter-rate (1/4) evaluation and beyond (meters)."));
+			WE_FIELD(DisableSecondaryDist, Float, Id(0x4155524F53454344), Range(2.0f, 500.0f), Default(25.0f),
+				Doc("Camera distance beyond which secondary IK, SpringBone, and Cloth solvers sleep (meters)."));
+			WE_FIELD(LastCameraDist, Float, Id(0x4155524F43445354), ReadOnly, Default(0.0f),
+				Doc("Runtime readback: measured distance to active camera (meters)."));
+			WE_FIELD(TotalEvaluations, UInt32, Id(0x4155524F5445564C), ReadOnly, Default(0),
+				Doc("Runtime readback: cumulative full skeletal pose evaluations."));
+			WE_FIELD(SkippedEvaluations, UInt32, Id(0x4155524F534B4950), ReadOnly, Default(0),
+				Doc("Runtime readback: cumulative skipped/interpolated frames saved by URO."));
+			WE_FIELD(Enabled, UInt8, Id(0x4155524F454E4142), Default(1),
+				Doc("Enable or disable distance/visibility Update Rate Optimization."));
+			WE_FIELD(OffscreenRateDivisor, UInt8, Id(0x4155524F4F464653), Range(1, 8), Default(4),
+				Doc("Evaluation frame divisor when character is outside camera frustum [1..8]."));
+			WE_FIELD(InterpolateSkippedFrames, UInt8, Id(0x4155524F494E5450), Default(1),
+				Doc("Linearly/spherically interpolate cached poses on skipped frames."));
+			WE_FIELD(CurrentRateDivisor, UInt8, Id(0x4155524F43444956), ReadOnly, Default(1),
+				Doc("Runtime readback: active frame evaluation divisor (1, 2, 4, 8)."));
+			WE_FIELD(SecondaryActive, UInt8, Id(0x4155524F53414354), ReadOnly, Default(1),
+				Doc("Runtime readback: 1 when secondary IK/SpringBone/Cloth are active."));
+			WE_FIELD(InFrustum, UInt8, Id(0x4155524F46525354), ReadOnly, Default(1),
+				Doc("Runtime readback: 1 when entity bounds intersect active camera frustum."));
+		WE_SCHEMA_END
+	};
+	static_assert(sizeof(AnimOptimizationComponent) == 64, "AnimOptimizationComponent must be exactly 64 bytes");
+	static_assert(std::is_trivially_copyable_v<AnimOptimizationComponent>, "AnimOptimizationComponent must be trivially copyable");
+	static_assert(offsetof(AnimOptimizationComponent, FullRateDist) == 0, "AnimOptimizationComponent.FullRateDist at 0");
+	static_assert(offsetof(AnimOptimizationComponent, HalfRateDist) == 4, "AnimOptimizationComponent.HalfRateDist at 4");
+	static_assert(offsetof(AnimOptimizationComponent, QuarterRateDist) == 8, "AnimOptimizationComponent.QuarterRateDist at 8");
+	static_assert(offsetof(AnimOptimizationComponent, DisableSecondaryDist) == 12, "AnimOptimizationComponent.DisableSecondaryDist at 12");
+	static_assert(offsetof(AnimOptimizationComponent, LastCameraDist) == 16, "AnimOptimizationComponent.LastCameraDist at 16");
+	static_assert(offsetof(AnimOptimizationComponent, TotalEvaluations) == 20, "AnimOptimizationComponent.TotalEvaluations at 20");
+	static_assert(offsetof(AnimOptimizationComponent, SkippedEvaluations) == 24, "AnimOptimizationComponent.SkippedEvaluations at 24");
+	static_assert(offsetof(AnimOptimizationComponent, Enabled) == 28, "AnimOptimizationComponent.Enabled at 28");
+	static_assert(offsetof(AnimOptimizationComponent, OffscreenRateDivisor) == 29, "AnimOptimizationComponent.OffscreenRateDivisor at 29");
+	static_assert(offsetof(AnimOptimizationComponent, InterpolateSkippedFrames) == 30, "AnimOptimizationComponent.InterpolateSkippedFrames at 30");
+	static_assert(offsetof(AnimOptimizationComponent, CurrentRateDivisor) == 31, "AnimOptimizationComponent.CurrentRateDivisor at 31");
+	static_assert(offsetof(AnimOptimizationComponent, SecondaryActive) == 32, "AnimOptimizationComponent.SecondaryActive at 32");
+	static_assert(offsetof(AnimOptimizationComponent, InFrustum) == 33, "AnimOptimizationComponent.InFrustum at 33");
+
 	struct AnimationPlayerComponent
 	{
 		AssetRef Clip;
@@ -3010,7 +3210,7 @@ namespace World
 		uint8_t ShowBoundingSpheres { 0 };                // 1B  (offset 4)
 		uint8_t Enabled { 1 };                            // 1B  (offset 5)
 		uint8_t UseGpuCulling { 1 };                      // 1B  (offset 6)
-		uint8_t _Padding0 { 0 };                          // 1B  (offset 7)
+		uint8_t UseHiZOcclusion { 1 };                    // 1B  (offset 7: Hi-Z pyramid occlusion culling)
 		uint32_t ClusterCount { 0 };                      // 4B  (offset 8)
 		uint32_t TriangleCount { 0 };                     // 4B  (offset 12)
 		uint32_t VertexCount { 0 };                       // 4B  (offset 16)
@@ -3041,6 +3241,8 @@ namespace World
 				Doc("Telemetry: total geometric triangle count."));
 			WE_FIELD(VertexCount, UInt32, ReadOnly,
 				Doc("Telemetry: total geometric vertex count."));
+			WE_FIELD(UseHiZOcclusion, UInt8, Id(0x4D53484C48495A43), Default(1),
+				Doc("Enable 5-mip Hi-Z pyramid screen-space occlusion culling in GPU Meshlet compute pass."));
 			WE_FIELD(UseGpuCulling, UInt8, Id(0x4D53484C47505543), Default(1),
 				Doc("Dispatch GPU compute frustum + normal-cone Meshlet culling (MeshletCull.slang)."));
 			WE_FIELD(VisibleClusterCount, UInt32, Id(0x4D53484C56495343), ReadOnly,
@@ -3062,6 +3264,7 @@ namespace World
 	static_assert(offsetof(MeshletComponent, VertexCount) == 16, "VertexCount offset mismatch");
 	static_assert(offsetof(MeshletComponent, ConeAngleCutoff) == 20, "ConeAngleCutoff offset mismatch");
 	static_assert(offsetof(MeshletComponent, UseGpuCulling) == 6, "UseGpuCulling offset mismatch");
+	static_assert(offsetof(MeshletComponent, UseHiZOcclusion) == 7, "UseHiZOcclusion offset mismatch");
 	static_assert(offsetof(MeshletComponent, VisibleClusterCount) == 24, "VisibleClusterCount offset mismatch");
 	static_assert(offsetof(MeshletComponent, CulledClusterCount) == 28, "CulledClusterCount offset mismatch");
 

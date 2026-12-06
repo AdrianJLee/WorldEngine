@@ -18,6 +18,9 @@ namespace World
 		float MaxError = 1e5f;
 		bool PreserveBorders = true;
 		bool CheckNormalFlip = true;
+		float UvSeamWeight = 12.0f;
+		float NormalHardEdgeWeight = 4.0f;
+		float SkinInfluencePenalty = 8.0f;
 	};
 
 	struct SimplificationResult
@@ -38,6 +41,13 @@ namespace World
 			const uint32_t* indices, size_t indexCount,
 			const SimplificationOptions& options,
 			SimplificationResult& outResult,
+			std::string* outError = nullptr);
+
+		static bool SimplifyModelData(
+			const Asset::WModelData& srcModel,
+			const SimplificationOptions& options,
+			Asset::WModelData& outModel,
+			float* outActualRatio = nullptr,
 			std::string* outError = nullptr);
 	};
 }

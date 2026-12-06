@@ -279,6 +279,11 @@ namespace World
 			case MaterialField::Sheen: target.Sheen = source.Sheen; break;
 			case MaterialField::ClearCoat: target.ClearCoat = source.ClearCoat; break;
 			case MaterialField::ClearCoatRoughness: target.ClearCoatRoughness = source.ClearCoatRoughness; break;
+			case MaterialField::SssScatterRadius: target.SssScatterRadius = source.SssScatterRadius; break;
+			case MaterialField::IrisRefractionDepth: target.IrisRefractionDepth = source.IrisRefractionDepth; break;
+			case MaterialField::IrisLimbusDarkening: target.IrisLimbusDarkening = source.IrisLimbusDarkening; break;
+			case MaterialField::WrinkleNormalTexture: target.WrinkleNormalTexture = source.WrinkleNormalTexture; break;
+			case MaterialField::WrinkleStrength: target.WrinkleStrength = source.WrinkleStrength; break;
 			case MaterialField::ShadingModel: target.ShadingModel = source.ShadingModel; break;
 			case MaterialField::BlendMode: target.BlendMode = source.BlendMode; break;
 			case MaterialField::DoubleSided: target.DoubleSided = source.DoubleSided; break;
@@ -310,6 +315,11 @@ namespace World
 			case MaterialField::Sheen: return a.Sheen == b.Sheen;
 			case MaterialField::ClearCoat: return a.ClearCoat == b.ClearCoat;
 			case MaterialField::ClearCoatRoughness: return a.ClearCoatRoughness == b.ClearCoatRoughness;
+			case MaterialField::SssScatterRadius: return a.SssScatterRadius == b.SssScatterRadius;
+			case MaterialField::IrisRefractionDepth: return a.IrisRefractionDepth == b.IrisRefractionDepth;
+			case MaterialField::IrisLimbusDarkening: return a.IrisLimbusDarkening == b.IrisLimbusDarkening;
+			case MaterialField::WrinkleNormalTexture: return a.WrinkleNormalTexture == b.WrinkleNormalTexture;
+			case MaterialField::WrinkleStrength: return a.WrinkleStrength == b.WrinkleStrength;
 			case MaterialField::ShadingModel: return a.ShadingModel == b.ShadingModel;
 			case MaterialField::BlendMode: return a.BlendMode == b.BlendMode;
 			case MaterialField::DoubleSided: return a.DoubleSided == b.DoubleSided;
@@ -545,6 +555,11 @@ namespace World
 			case MaterialField::Sheen: return "Sheen";
 			case MaterialField::ClearCoat: return "ClearCoat";
 			case MaterialField::ClearCoatRoughness: return "ClearCoatRoughness";
+			case MaterialField::SssScatterRadius: return "SssScatterRadius";
+			case MaterialField::IrisRefractionDepth: return "IrisRefractionDepth";
+			case MaterialField::IrisLimbusDarkening: return "IrisLimbusDarkening";
+			case MaterialField::WrinkleNormalTexture: return "WrinkleNormalTexture";
+			case MaterialField::WrinkleStrength: return "WrinkleStrength";
 			case MaterialField::ShadingModel: return "ShadingModel";
 			case MaterialField::BlendMode: return "BlendMode";
 			case MaterialField::DoubleSided: return "DoubleSided";
@@ -577,6 +592,11 @@ namespace World
 			case MaterialField::Sheen: return FormatFloat(desc.Sheen);
 			case MaterialField::ClearCoat: return FormatFloat(desc.ClearCoat);
 			case MaterialField::ClearCoatRoughness: return FormatFloat(desc.ClearCoatRoughness);
+			case MaterialField::SssScatterRadius: return FormatFloat(desc.SssScatterRadius);
+			case MaterialField::IrisRefractionDepth: return FormatFloat(desc.IrisRefractionDepth);
+			case MaterialField::IrisLimbusDarkening: return FormatFloat(desc.IrisLimbusDarkening);
+			case MaterialField::WrinkleNormalTexture: return desc.WrinkleNormalTexture.empty() ? "(none)" : desc.WrinkleNormalTexture;
+			case MaterialField::WrinkleStrength: return FormatFloat(desc.WrinkleStrength);
 			case MaterialField::ShadingModel: return ShadingModelName(desc.ShadingModel);
 			case MaterialField::BlendMode: return BlendModeName(desc.BlendMode);
 			case MaterialField::DoubleSided: return desc.DoubleSided ? "true" : "false";
@@ -620,11 +640,10 @@ namespace World
 				if (error) *error = result.Error;
 				return result;
 			}
-			if (version != kFormatVersion)
+			if (version == 0 || version > kFormatVersion)
 			{
 				result.Error = "Unsupported material format version " + std::to_string(version)
-					+ "(this engine supports only " + std::to_string(kFormatVersion)
-					+ "; older versions are no longer compatible. Re-import or rebuild the material.)";
+					+ " (this engine supports versions 1.." + std::to_string(kFormatVersion) + ")";
 				if (error) *error = result.Error;
 				return result;
 			}
@@ -791,6 +810,31 @@ namespace World
 					out.Values.ClearCoatRoughness = root["ClearCoatRoughness"].as<float>();
 					out.Overridden.Set(MaterialField::ClearCoatRoughness);
 				}
+				if (root["SssScatterRadius"])
+				{
+					out.Values.SssScatterRadius = root["SssScatterRadius"].as<float>();
+					out.Overridden.Set(MaterialField::SssScatterRadius);
+				}
+				if (root["IrisRefractionDepth"])
+				{
+					out.Values.IrisRefractionDepth = root["IrisRefractionDepth"].as<float>();
+					out.Overridden.Set(MaterialField::IrisRefractionDepth);
+				}
+				if (root["IrisLimbusDarkening"])
+				{
+					out.Values.IrisLimbusDarkening = root["IrisLimbusDarkening"].as<float>();
+					out.Overridden.Set(MaterialField::IrisLimbusDarkening);
+				}
+				if (root["WrinkleNormalTexture"])
+				{
+					out.Values.WrinkleNormalTexture = root["WrinkleNormalTexture"].as<std::string>();
+					out.Overridden.Set(MaterialField::WrinkleNormalTexture);
+				}
+				if (root["WrinkleStrength"])
+				{
+					out.Values.WrinkleStrength = root["WrinkleStrength"].as<float>();
+					out.Overridden.Set(MaterialField::WrinkleStrength);
+				}
 				if (root["ShadingModel"])
 				{
 					const std::string sm = root["ShadingModel"].as<std::string>();
@@ -837,6 +881,10 @@ namespace World
 			ClampWarn(out.Values.Sheen, 0.0f, 1.0f, "Sheen", &warning);
 			ClampWarn(out.Values.ClearCoat, 0.0f, 1.0f, "ClearCoat", &warning);
 			ClampWarn(out.Values.ClearCoatRoughness, 0.04f, 1.0f, "ClearCoatRoughness", &warning);
+			ClampWarn(out.Values.SssScatterRadius, 0.02f, 1.0f, "SssScatterRadius", &warning);
+			ClampWarn(out.Values.IrisRefractionDepth, 0.0f, 0.5f, "IrisRefractionDepth", &warning);
+			ClampWarn(out.Values.IrisLimbusDarkening, 0.0f, 1.0f, "IrisLimbusDarkening", &warning);
+			ClampWarn(out.Values.WrinkleStrength, 0.0f, 2.0f, "WrinkleStrength", &warning);
 			for (int i = 0; i < 3; ++i)
 			{
 				if (out.Values.BaseColor[i] < 0.0f || out.Values.BaseColor[i] > 1.0f)
@@ -946,6 +994,16 @@ namespace World
 				out << "ClearCoat: " << FormatFloat(document.Values.ClearCoat) << "\n";
 			if (document.Overridden.Has(MaterialField::ClearCoatRoughness))
 				out << "ClearCoatRoughness: " << FormatFloat(document.Values.ClearCoatRoughness) << "\n";
+			if (document.Overridden.Has(MaterialField::SssScatterRadius))
+				out << "SssScatterRadius: " << FormatFloat(document.Values.SssScatterRadius) << "\n";
+			if (document.Overridden.Has(MaterialField::IrisRefractionDepth))
+				out << "IrisRefractionDepth: " << FormatFloat(document.Values.IrisRefractionDepth) << "\n";
+			if (document.Overridden.Has(MaterialField::IrisLimbusDarkening))
+				out << "IrisLimbusDarkening: " << FormatFloat(document.Values.IrisLimbusDarkening) << "\n";
+			if (document.Overridden.Has(MaterialField::WrinkleNormalTexture))
+				out << "WrinkleNormalTexture: " << Quote(document.Values.WrinkleNormalTexture) << "\n";
+			if (document.Overridden.Has(MaterialField::WrinkleStrength))
+				out << "WrinkleStrength: " << FormatFloat(document.Values.WrinkleStrength) << "\n";
 			if (document.Overridden.Has(MaterialField::ShadingModel))
 				out << "ShadingModel: " << ShadingModelName(document.Values.ShadingModel) << "\n";
 			if (document.Overridden.Has(MaterialField::BlendMode))
@@ -1005,6 +1063,11 @@ namespace World
 				&& closeEnough(actual.Sheen, expected.Sheen)
 				&& closeEnough(actual.ClearCoat, expected.ClearCoat)
 				&& closeEnough(actual.ClearCoatRoughness, expected.ClearCoatRoughness)
+				&& closeEnough(actual.SssScatterRadius, expected.SssScatterRadius)
+				&& closeEnough(actual.IrisRefractionDepth, expected.IrisRefractionDepth)
+				&& closeEnough(actual.IrisLimbusDarkening, expected.IrisLimbusDarkening)
+				&& actual.WrinkleNormalTexture == expected.WrinkleNormalTexture
+				&& closeEnough(actual.WrinkleStrength, expected.WrinkleStrength)
 				&& actual.ShadingModel == expected.ShadingModel
 				&& actual.BlendMode == expected.BlendMode
 				&& actual.DoubleSided == expected.DoubleSided;

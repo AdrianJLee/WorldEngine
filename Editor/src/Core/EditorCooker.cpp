@@ -72,7 +72,7 @@ namespace World::Editor
 				for (char& ch : ext)
 					ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
 
-				if (ext == ".gltf" || ext == ".glb" || ext == ".obj" || filenameLower == ".gitkeep")
+				if (ext == ".gltf" || ext == ".glb" || ext == ".obj" || ext == ".fbx" || filenameLower == ".gitkeep")
 					continue;
 				if (World::TextureCompiler::IsTextureSourceExtension(ext))
 					continue;

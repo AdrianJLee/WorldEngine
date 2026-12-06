@@ -2,6 +2,7 @@
 
 #include "wldpch.h"
 #include "World/Asset/GltfImporter.h"
+#include "World/Asset/FbxImporter.h"
 #include "World/Asset/ObjImporter.h"
 
 #include "World/Asset/ModelImportSettings.h"
@@ -1838,12 +1839,102 @@ namespace World::Asset
 	bool ImportFile(const std::filesystem::path& sourcePath, const std::filesystem::path& outputRoot,
 		GltfImportResult* result, std::string* error, const std::string& destinationLogicalDir)
 	{
-		const std::string ext = sourcePath.extension().string();
-		if (ext == ".obj" || ext == ".OBJ")
+		std::string ext = sourcePath.extension().string();
+		std::transform(ext.begin(), ext.end(), ext.begin(),
+			[](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+		if (ext == ".obj")
 		{
 			std::string warning;
 			const ModelImportSettings settings = ModelImportSettings::ResolveForImport("", &warning);
 			return ObjImporter::ImportFile(sourcePath.string(), outputRoot.string(), settings, result, error, destinationLogicalDir);
+		}
+		if (ext == ".fbx")
+		{
+			if (result)
+				*result = GltfImportResult {};
+			if (outputRoot.empty())
+			{
+				if (error) *error = "FBX import failed: output root is empty";
+				return false;
+			}
+			std::string sourceLogicalPath;
+			{
+				std::error_code ec;
+				const std::filesystem::path sourceAbsolute = std::filesystem::absolute(sourcePath, ec);
+				std::error_code rootError;
+				const std::filesystem::path rootAbsolute = std::filesystem::absolute(outputRoot, rootError);
+				std::filesystem::path relative = (!ec && !rootError)
+					? std::filesystem::relative(sourceAbsolute, rootAbsolute, ec)
+					: std::filesystem::path();
+				if (ec || relative.empty() || relative.is_absolute())
+					relative = sourcePath.filename();
+				sourceLogicalPath = relative.generic_string();
+			}
+			std::string settingsWarning;
+			const std::string existingModel = ModelImportSettings::FindProducedModel(
+				sourcePath.parent_path().string(), sourceLogicalPath);
+			const ModelImportSettings settings = ModelImportSettings::ResolveForImport(existingModel, &settingsWarning);
+			FbxImportResult fbxResult;
+			if (!FbxImporter::ImportFileWithSettings(sourcePath.string(), outputRoot.string(), settings,
+					&fbxResult, error, destinationLogicalDir))
+				return false;
+			if (result)
+			{
+				result->WModelPath = fbxResult.WModelPath;
+				result->MaterialPaths = fbxResult.MaterialPaths;
+				result->Warnings = fbxResult.Warnings;
+				if (!settingsWarning.empty())
+					result->Warnings.push_back(settingsWarning);
+				result->VertexCount = fbxResult.VertexCount;
+				result->IndexCount = fbxResult.IndexCount;
+				result->SubmeshCount = fbxResult.SubmeshCount;
+				result->UpAxis = settings.UpAxis;
+
+				WModelData metaModel;
+				std::string metaErr;
+				const std::filesystem::path modelDiskPath = outputRoot / fbxResult.WModelPath;
+				if (WModelIO::ReadMetadata(modelDiskPath.string(), metaModel, &metaErr))
+				{
+					result->MeshCount = static_cast<uint32_t>(metaModel.Meshes.size());
+					result->NodeCount = static_cast<uint32_t>(metaModel.Nodes.size());
+					result->MaterialSlotCount = static_cast<uint32_t>(metaModel.MaterialSlots.size());
+					result->SourceFingerprint = metaModel.Meta.SourceFingerprint;
+					result->UpAxis = metaModel.Meta.UpAxis;
+				}
+				else
+				{
+					result->MeshCount = (fbxResult.SubmeshCount > 0u) ? 1u : 0u;
+					result->MaterialSlotCount = static_cast<uint32_t>(fbxResult.MaterialPaths.size());
+				}
+
+				std::unordered_set<std::string> seenTextures;
+				for (const std::string& matRel : fbxResult.MaterialPaths)
+				{
+					std::string matText;
+					const std::filesystem::path matDiskPath = outputRoot / matRel;
+					if (!MaterialIO::ReadFileText(matDiskPath.string(), matText))
+						continue;
+					MaterialDesc matDesc;
+					std::string parseErr;
+					if (!MaterialIO::Parse(matText, matDesc, &parseErr).Success)
+						continue;
+					const std::string* texFields[] = {
+						&matDesc.AlbedoTexture,
+						&matDesc.NormalTexture,
+						&matDesc.MetallicRoughnessTexture,
+						&matDesc.OcclusionTexture,
+						&matDesc.EmissiveTexture,
+						&matDesc.HeightTexture,
+						&matDesc.WrinkleNormalTexture
+					};
+					for (const std::string* texPath : texFields)
+					{
+						if (!texPath->empty() && seenTextures.insert(*texPath).second)
+							result->TexturePaths.push_back(*texPath);
+					}
+				}
+			}
+			return true;
 		}
 		return GltfImporter::ImportFile(sourcePath.string(), outputRoot.string(), result, error,
 			destinationLogicalDir);

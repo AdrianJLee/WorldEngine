@@ -17,6 +17,7 @@
 #include "World/Renderer/Renderer3D.h"
 #include "World/Renderer/AnimationSystem.h"
 #include "World/Animation/AnimGraphSystem.h"
+#include "World/Animation/CharacterCloth.h"
 #include "World/Animation/MotionMatching.h"
 #include "World/Asset/WModelIO.h"
 #include "World/Renderer/MaterialLibrary.h"
@@ -58,6 +59,7 @@
 #include <chrono>
 #include <cfloat>
 #include <cmath>
+#include <limits>
 #include <map>
 #include <tuple>
 
@@ -577,6 +579,11 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 		m_ClusterCullPipeline = nullptr;
 		m_ClusterCullLayout = nullptr;
 		m_GpuMeshletCuller.Shutdown();
+		for (auto& [id, entry] : m_MeshletGpuCache)
+		{
+			if (entry.ClusteredMesh)
+				Renderer3D::PurgeMeshGpu(entry.ClusteredMesh.get());
+		}
 		m_MeshletGpuCache.clear();
 		m_SkyVertexBuffer = nullptr;
 		m_SkyIndexBuffer = nullptr;
@@ -603,6 +610,13 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 		m_PrevEntityPalettes.clear();
 		for (auto& [id, m] : m_SoftBodyMeshCache) if (m) Renderer3D::PurgeMeshGpu(m.get());
 		m_SoftBodyMeshCache.clear();
+		for (auto& [id, m] : m_ClothMeshCache)
+		{
+			if (m)
+				Renderer3D::PurgeMeshGpu(m.get());
+		}
+		m_ClothMeshCache.clear();
+		m_DefaultClothMaterial = nullptr;
 		m_HdrFramebuffer = nullptr;
 		m_HdrColorTexture = nullptr;
 		m_GBufferTexture = nullptr;
@@ -783,7 +797,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 
 			Rhi::TextureDesc msaaDepthDesc = depthDesc;
 			msaaDepthDesc.Samples = sceneSamples;
-			msaaDepthDesc.Usage = Rhi::TextureUsageDepthStencilAttachment;
+			msaaDepthDesc.Usage = Rhi::TextureUsageDepthStencilAttachment | Rhi::TextureUsageSampled;
 			msaaDepthDesc.DebugName = "SceneRenderer.DepthMSAA";
 			m_DepthMsaaTexture = m_Device->CreateTexture(msaaDepthDesc);
 
@@ -989,6 +1003,18 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 					extract.Draws.push_back(std::move(draw));
 				};
 
+				int32_t simulatedStaticClothSubmesh = -1;
+				if (const auto* clothComp = scene.m_Registry.try_get<CharacterClothComponent>(entity);
+					clothComp && clothComp->Enabled != 0)
+				{
+					if (const CharacterClothMeshState* clothState = CharacterClothSystem::GetClothState(entity);
+						clothState && clothState->SimulatedSubmesh >= 0 &&
+						!clothState->Positions.empty() && clothState->Indices.size() >= 3u)
+					{
+						simulatedStaticClothSubmesh = clothState->SimulatedSubmesh;
+					}
+				}
+
 				if (mesh->HasSubmeshes() && !mesh->GetMeshes().empty())
 				{
 					uint32_t meshIndex = 0;
@@ -1002,6 +1028,8 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 						const uint32_t submeshIndex = range.FirstSubmesh + offset;
 						if (submeshIndex >= mesh->GetSubmeshes().size())
 							break;
+						if (simulatedStaticClothSubmesh >= 0 && submeshIndex == static_cast<uint32_t>(simulatedStaticClothSubmesh))
+							continue;
 						Ref<Material> material = overrideMaterial;
 						if (!material)
 						{
@@ -1018,7 +1046,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 						makeDraw(submeshIndex, material);
 					}
 				}
-				else
+				else if (simulatedStaticClothSubmesh != 0)
 				{
 					makeDraw(UINT32_MAX, overrideMaterial);
 				}
@@ -1066,12 +1094,21 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 				else
 					modelMatrix = &scene.m_Registry.get_or_emplace<WorldTransformComponent>(entity, transform.GetLocalMatrix()).Matrix;
 				const std::vector<glm::mat4>* palette = nullptr;
-				if (const auto* mmPalette = MotionMatchingSystem::GetPalette(entity))
-					palette = mmPalette;
-				else if (const auto* graphPalette = AnimGraphSystem::GetPalette(entity))
-					palette = graphPalette;
-				else
+				if (AnimationSystem::HasEditorPoseOverride(entity))
+				{
 					palette = AnimationSystem::GetPalette(entity);
+					if (!palette || palette->empty())
+						palette = nullptr;
+				}
+				if (!palette)
+				{
+					if (const auto* mmPalette = MotionMatchingSystem::GetPalette(entity))
+						palette = mmPalette;
+					else if (const auto* graphPalette = AnimGraphSystem::GetPalette(entity))
+						palette = graphPalette;
+					else
+						palette = AnimationSystem::GetPalette(entity);
+				}
 
 				const glm::mat4* renderMatrix = resolveRenderMatrix(entity, modelMatrix);
 
@@ -1109,6 +1146,17 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 					if (skinned.MeshIndex > 0
 						&& static_cast<size_t>(skinned.MeshIndex) < mesh->GetMeshes().size())
 						meshIndex = static_cast<uint32_t>(skinned.MeshIndex);
+					int32_t simulatedSkinnedClothSubmesh = -1;
+					if (const auto* clothComp = scene.m_Registry.try_get<CharacterClothComponent>(entity);
+						clothComp && clothComp->Enabled != 0)
+					{
+						if (const CharacterClothMeshState* clothState = CharacterClothSystem::GetClothState(entity);
+							clothState && clothState->SimulatedSubmesh >= 0 &&
+							!clothState->Positions.empty() && clothState->Indices.size() >= 3u)
+						{
+							simulatedSkinnedClothSubmesh = clothState->SimulatedSubmesh;
+						}
+					}
 					const MeshRange& range = mesh->GetMeshes()[meshIndex];
 					const std::vector<std::string>& slots = mesh->GetMaterialSlots();
 					for (uint32_t offset = 0; offset < range.SubmeshCount; ++offset)
@@ -1116,6 +1164,8 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 						const uint32_t submeshIndex = range.FirstSubmesh + offset;
 						if (submeshIndex >= mesh->GetSubmeshes().size())
 							break;
+						if (simulatedSkinnedClothSubmesh >= 0 && submeshIndex == static_cast<uint32_t>(simulatedSkinnedClothSubmesh))
+							continue;
 						Ref<Material> material = overrideMaterial;
 						if (!material)
 						{
@@ -1183,6 +1233,196 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 				}
 				draw.WorldMin = dynMesh->GetBounds().Min;
 				draw.WorldMax = dynMesh->GetBounds().Max;
+				extract.Draws.push_back(std::move(draw));
+			}
+		}
+
+		// Real-time anisotropic XPBD CharacterCloth deformed PBR mesh extraction (Edit & Play)
+		{
+			const auto purgeClothEntry = [&](uint32_t clothEid)
+			{
+				if (auto prevIt = m_ClothMeshCache.find(clothEid); prevIt != m_ClothMeshCache.end())
+				{
+					if (prevIt->second)
+						Renderer3D::PurgeMeshGpu(prevIt->second.get());
+					m_ClothMeshCache.erase(prevIt);
+				}
+			};
+			auto clothView = scene.m_Registry.view<TransformComponent, CharacterClothComponent>();
+			if (!m_ClothMeshCache.empty())
+			{
+				std::unordered_set<uint32_t> viewClothEntities;
+				for (auto clothEntity : clothView)
+					viewClothEntities.insert(static_cast<uint32_t>(clothEntity));
+				for (auto cacheIt = m_ClothMeshCache.begin(); cacheIt != m_ClothMeshCache.end(); )
+				{
+					if (viewClothEntities.find(cacheIt->first) == viewClothEntities.end())
+					{
+						if (cacheIt->second)
+							Renderer3D::PurgeMeshGpu(cacheIt->second.get());
+						cacheIt = m_ClothMeshCache.erase(cacheIt);
+					}
+					else
+					{
+						++cacheIt;
+					}
+				}
+			}
+			for (auto entity : clothView)
+			{
+				const uint32_t eid = static_cast<uint32_t>(entity);
+				if (!scene.IsEntityInActiveDataLayers(entity))
+				{
+					purgeClothEntry(eid);
+					continue;
+				}
+				const auto& [transform, clothComp] =
+					clothView.get<TransformComponent, CharacterClothComponent>(entity);
+				if (clothComp.Enabled == 0)
+				{
+					purgeClothEntry(eid);
+					continue;
+				}
+
+				const CharacterClothMeshState* clothState = CharacterClothSystem::GetClothState(entity);
+				if (!clothState || clothState->Positions.empty() || clothState->Indices.size() < 3u)
+				{
+					purgeClothEntry(eid);
+					continue;
+				}
+
+				const size_t vCount = clothState->Positions.size();
+				const bool hasNormals = (clothState->Normals.size() == vCount);
+				const bool hasTexCoords = (clothState->TexCoords.size() == vCount);
+				const bool hasTangents = (clothState->Tangents.size() == vCount);
+
+				Asset::WModelData clothModelData;
+				clothModelData.VertexLayoutId = Asset::WModelIO::kVertexLayoutStandard;
+				clothModelData.Vertices.resize(vCount);
+				glm::vec3 minB(std::numeric_limits<float>::max());
+				glm::vec3 maxB(std::numeric_limits<float>::lowest());
+				for (size_t vi = 0; vi < vCount; ++vi)
+				{
+					const glm::vec3& pos = clothState->Positions[vi];
+					clothModelData.Vertices[vi].Position = pos;
+					clothModelData.Vertices[vi].Normal = hasNormals ? clothState->Normals[vi] : glm::vec3(0.0f, 0.0f, -1.0f);
+					clothModelData.Vertices[vi].TexCoord = hasTexCoords ? clothState->TexCoords[vi] : glm::vec2(0.0f);
+					if (std::isfinite(pos.x) && std::isfinite(pos.y) && std::isfinite(pos.z))
+					{
+						minB = glm::min(minB, pos);
+						maxB = glm::max(maxB, pos);
+					}
+				}
+				if (minB.x > maxB.x)
+				{
+					minB = glm::vec3(0.0f);
+					maxB = glm::vec3(0.0f);
+				}
+				clothModelData.Bounds.Min = minB;
+				clothModelData.Bounds.Max = maxB;
+				clothModelData.Indices = clothState->Indices;
+				if (hasTangents)
+					clothModelData.Tangents = clothState->Tangents;
+
+				std::string buildErr;
+				Ref<Mesh> dynClothMesh = Mesh::BuildFromWModel(
+					std::move(clothModelData),
+					"CharacterClothDynamic_" + std::to_string(eid),
+					&buildErr);
+				if (!dynClothMesh)
+				{
+					purgeClothEntry(eid);
+					continue;
+				}
+
+				if (auto prevIt = m_ClothMeshCache.find(eid); prevIt != m_ClothMeshCache.end() && prevIt->second)
+					Renderer3D::PurgeMeshGpu(prevIt->second.get());
+				m_ClothMeshCache[eid] = dynClothMesh;
+
+				if (!m_DefaultClothMaterial)
+				{
+					m_DefaultClothMaterial = MaterialLibrary::Get().CreateDefault("CharacterCloth_DefaultFabric");
+					if (m_DefaultClothMaterial)
+					{
+						m_DefaultClothMaterial->SetBaseColor(glm::vec4(0.56f, 0.14f, 0.14f, 1.0f));
+						m_DefaultClothMaterial->SetMetallic(0.04f);
+						m_DefaultClothMaterial->SetRoughness(0.76f);
+						m_DefaultClothMaterial->SetSheen(0.65f);
+						m_DefaultClothMaterial->SetSubsurface(0.18f);
+						m_DefaultClothMaterial->SetSubsurfaceColor(glm::vec3(0.75f, 0.22f, 0.18f));
+						m_DefaultClothMaterial->SetDoubleSided(true);
+					}
+				}
+
+				Ref<Material> clothMaterial = m_DefaultClothMaterial;
+				glm::vec4 clothColor = m_DefaultClothMaterial
+					? m_DefaultClothMaterial->GetDesc().BaseColor
+					: glm::vec4(0.56f, 0.14f, 0.14f, 1.0f);
+				if (clothState->SimulatedSubmesh >= 0)
+				{
+					if (const auto* sk = scene.m_Registry.try_get<SkinnedMeshRendererComponent>(entity))
+					{
+						if (sk->Material.HasPath() || sk->Material.Identity.IsValid())
+						{
+							std::string mErr;
+							if (Ref<Material> mat = ResolveMaterialAsset(sk->Material, &mErr))
+								clothMaterial = mat;
+						}
+						else if (sk->Mesh.HasPath() || sk->Mesh.Identity.IsValid())
+						{
+							std::string skErr;
+							if (Ref<Mesh> skMesh = ResolveMeshAsset(sk->Mesh, &skErr))
+							{
+								const auto& submeshes = skMesh->GetSubmeshes();
+								const auto& slots = skMesh->GetMaterialSlots();
+								const size_t smIdx = static_cast<size_t>(clothState->SimulatedSubmesh);
+								if (smIdx < submeshes.size())
+								{
+									const int32_t mSlot = submeshes[smIdx].MaterialSlot;
+									if (mSlot >= 0 && static_cast<size_t>(mSlot) < slots.size() && !slots[mSlot].empty())
+									{
+										std::string sErr;
+										const AssetRef slotAsset { StringPool::Get().InternPath(slots[mSlot]), AssetId() };
+										if (Ref<Material> mat = ResolveMaterialAsset(slotAsset, &sErr))
+											clothMaterial = mat;
+									}
+								}
+							}
+						}
+					}
+				}
+				else if (!scene.m_Registry.all_of<SkinnedMeshRendererComponent>(entity))
+				{
+					if (const auto* mr = scene.m_Registry.try_get<MeshRendererComponent>(entity))
+					{
+						clothColor = mr->Color;
+						if (mr->Material.HasPath() || mr->Material.Identity.IsValid())
+						{
+							std::string mErr;
+							if (Ref<Material> mat = ResolveMaterialAsset(mr->Material, &mErr))
+								clothMaterial = mat;
+						}
+					}
+				}
+
+				const glm::mat4* modelMatrix = nullptr;
+				if (scene.m_Registry.all_of<WorldTransformComponent>(entity))
+					modelMatrix = &scene.m_Registry.get<WorldTransformComponent>(entity).Matrix;
+				else
+					modelMatrix = &scene.m_Registry.get_or_emplace<WorldTransformComponent>(entity, transform.GetLocalMatrix()).Matrix;
+				const glm::mat4* renderMatrix = resolveRenderMatrix(entity, modelMatrix);
+
+				FrameMeshDraw draw;
+				draw.Entity = entity;
+				draw.Model = renderMatrix;
+				draw.MeshAsset = dynClothMesh;
+				draw.SubmeshIndex = UINT32_MAX;
+				draw.MaterialAsset = clothMaterial;
+				draw.Color = clothColor;
+				draw.Transparent = clothMaterial && clothMaterial->GetDesc().BlendMode == MaterialBlendMode::Transparent;
+				draw.AlphaMasked = clothMaterial && clothMaterial->GetDesc().BlendMode == MaterialBlendMode::Masked;
+				const MeshBounds& localBounds = dynClothMesh->GetBounds();
+				TransformAabb(*modelMatrix, localBounds.Min, localBounds.Max, draw.WorldMin, draw.WorldMax);
 				extract.Draws.push_back(std::move(draw));
 			}
 		}
@@ -1672,6 +1912,8 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 		const glm::mat4 jitteredAdaptedProj = AdaptViewProjectionForOffscreen(jitteredRawProj, isVulkanBackend);
 		glm::mat4 viewProjection = jitteredAdaptedProj * viewMat;
 
+		const glm::mat4 unadaptedViewProj = camera.GetProjectionMatrix() * viewMat;
+		AnimGraphSystem::SetCameraContext(currCamPos, &unadaptedViewProj);
 		m_ActiveScene->EnsureWorldTransforms();
 		m_ActiveScene->EnsureAnimationAdvanced(Timestep(m_DeltaSeconds));
 		const uint32_t slot = FrameSlot();
@@ -2602,9 +2844,54 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 			m_CommandBuffers[slot]->PipelineBarrier({ clBarrier });
 		}
 
-		// GPU-Driven Meshlet Frustum + Normal-Cone Culling (MeshletCull.slang) & live telemetry
+		// GPU-Driven Meshlet Frustum + Normal-Cone + Hi-Z Occlusion Culling (MeshletCull.slang) & Indirect Args
+		const auto queueReleaseMeshletEntry = [](MeshletGpuCacheEntry& entry)
+		{
+			if (entry.ClusteredMesh)
+			{
+				Renderer3D::PurgeMeshGpu(entry.ClusteredMesh.get());
+				entry.ClusteredMesh = nullptr;
+			}
+			entry.MaterialAsset = nullptr;
+			Rhi::Handle<Rhi::Buffer> oldCluster = std::move(entry.ClusterSsbo);
+			std::array<Rhi::Handle<Rhi::Buffer>, kFramesInFlight> oldVisible;
+			std::array<Rhi::Handle<Rhi::Buffer>, kFramesInFlight> oldStats;
+			std::array<Rhi::Handle<Rhi::Buffer>, kFramesInFlight> oldIndirect;
+			bool anyBuffer = (oldCluster != nullptr);
+			for (uint32_t frameIdx = 0; frameIdx < kFramesInFlight; ++frameIdx)
+			{
+				oldVisible[frameIdx] = std::move(entry.VisibleSsbo[frameIdx]);
+				oldStats[frameIdx] = std::move(entry.StatsSsbo[frameIdx]);
+				oldIndirect[frameIdx] = std::move(entry.IndirectArgsBuffer[frameIdx]);
+				entry.StatsPending[frameIdx] = false;
+				if (oldVisible[frameIdx] || oldStats[frameIdx] || oldIndirect[frameIdx])
+					anyBuffer = true;
+			}
+			if (anyBuffer)
+			{
+				Renderer::QueueRelease([oldCluster, oldVisible, oldStats, oldIndirect]() mutable
+				{
+					oldCluster = nullptr;
+					for (uint32_t frameIdx = 0; frameIdx < kFramesInFlight; ++frameIdx)
+					{
+						oldVisible[frameIdx] = nullptr;
+						oldStats[frameIdx] = nullptr;
+						oldIndirect[frameIdx] = nullptr;
+					}
+				});
+			}
+		};
+		std::unordered_set<uint32_t> activeMeshletEntities;
+		std::unordered_set<uint32_t> meshletIndirectEntities;
+		std::vector<uint32_t> meshletIndirectOrder;
 		if (m_ActiveScene)
 		{
+			if (m_LastTemporalScene != m_ActiveScene && !m_MeshletGpuCache.empty())
+			{
+				for (auto& [oldEid, oldEntry] : m_MeshletGpuCache)
+					queueReleaseMeshletEntry(oldEntry);
+				m_MeshletGpuCache.clear();
+			}
 			const glm::vec3 camWorldPos = glm::vec3(cameraTransform[3]);
 			const FrustumPlanes meshletFrustum = ExtractFrustumPlanes(viewProjection);
 			glm::vec4 planesArr[6];
@@ -2615,104 +2902,395 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 			bool dispatchedGpu = false;
 			if (m_GpuMeshletCuller.IsReady() && m_Device)
 			{
+				Rhi::Handle<Rhi::Texture> hiZTex = m_LightingPostProcess.GetHiZTexture(2u);
+				Rhi::Extent2D hiZExt = m_LightingPostProcess.GetHiZExtent(2u);
+				if (!hiZTex || hiZExt.Width <= 1u || hiZExt.Height <= 1u)
+				{
+					hiZTex = m_LightingPostProcess.GetHiZTexture(0u);
+					hiZExt = m_LightingPostProcess.GetHiZExtent(0u);
+				}
+				const bool cameraStableForHiZ = m_HasPrevCameraState &&
+					(m_LastTemporalScene == m_ActiveScene) &&
+					(glm::distance(camWorldPos, m_PrevCameraPos) < 5.0f) &&
+					(glm::dot(currCamFwd, m_PrevCameraForward) > 0.70f);
+				const bool hasValidHiZ = cameraStableForHiZ && (hiZTex != nullptr) && (hiZExt.Width > 1u) && (hiZExt.Height > 1u);
+				const glm::mat4 hiZViewProj = cameraStableForHiZ ? m_PrevUnjitteredViewProj : unjitteredVP;
+				const bool isOpenGLDepth = !isVulkanBackend;
+
+				std::vector<Rhi::ResourceBarrier> meshletIndirectBarriers;
 				const entt::registry& reg = m_ActiveScene->m_Registry;
 				for (const entt::entity e : reg.view<TransformComponent, MeshletComponent>())
 				{
+					if (!m_ActiveScene->IsEntityInActiveDataLayers(e))
+						continue;
+					const uint32_t eid = static_cast<uint32_t>(e);
+					if (reg.all_of<SkinnedMeshRendererComponent>(e))
+						continue;
+
 					const auto& mc = reg.get<MeshletComponent>(e);
 					if (mc.Enabled == 0 || mc.UseGpuCulling == 0 || mc.ClusterCount == 0u)
 						continue;
-					const uint32_t eid = static_cast<uint32_t>(e);
-					auto& entry = m_MeshletGpuCache[eid];
-					const uint32_t maxV = std::clamp<uint32_t>(mc.MaxVertices, 8u, 64u);
-					const uint32_t maxT = std::clamp<uint32_t>(mc.MaxTriangles, 4u, 126u);
-					if (entry.Clusters.empty() || entry.MaxV != maxV || entry.MaxT != maxT || entry.Clusters.size() != mc.ClusterCount)
+
+					const auto clothIt = m_ClothMeshCache.find(eid);
+					const bool hasCachedClothMesh = (clothIt != m_ClothMeshCache.end() && clothIt->second != nullptr);
+					if (const auto* cloth = reg.try_get<CharacterClothComponent>(e); cloth && cloth->Enabled != 0)
 					{
-						std::vector<glm::vec3> verts;
-						std::vector<uint32_t> idxs;
-						bool hasDoubleSided = false;
+						if (hasCachedClothMesh || (CharacterClothSystem::GetClothState(e) != nullptr) ||
+							(!reg.all_of<MeshRendererComponent>(e) && !reg.all_of<WhiteboxComponent>(e)))
+							continue;
+					}
+
+					if (culledEntities.find(eid) != culledEntities.end())
+					{
+						activeMeshletEntities.insert(eid);
+						continue;
+					}
+
+					Ref<Mesh> srcMesh;
+					Ref<Material> singleMaterial;
+					glm::vec4 entityColor(1.0f);
+					bool hasTransparent = false;
+					bool hasHeterogeneousMaterials = false;
+					bool hasDrawMatch = false;
+					bool entityDoubleSided = false;
+					const glm::mat4* drawModelPtr = nullptr;
+
+					for (const FrameMeshDraw& d : draws)
+					{
+						if (d.Entity != e)
+							continue;
+						if (d.Transparent)
+						{
+							hasTransparent = true;
+							break;
+						}
+						if (!hasDrawMatch)
+						{
+							hasDrawMatch = true;
+							srcMesh = d.MeshAsset;
+							singleMaterial = d.MaterialAsset;
+							entityColor = d.Color;
+							drawModelPtr = d.Model;
+							if (d.MaterialAsset && d.MaterialAsset->GetDesc().DoubleSided)
+								entityDoubleSided = true;
+						}
+						else if (d.MeshAsset != srcMesh || d.MaterialAsset.get() != singleMaterial.get())
+						{
+							hasHeterogeneousMaterials = true;
+							break;
+						}
+					}
+
+					if (!hasDrawMatch)
+					{
 						if (const auto* mr = reg.try_get<MeshRendererComponent>(e))
 						{
-							if (mr->Material.HasPath())
+							entityColor = mr->Color;
+							if (mr->Mesh.HasPath() || mr->Mesh.Identity.IsValid())
 							{
-								if (Ref<Material> m = MaterialLibrary::Get().Load(std::string(StringPool::Get().PathOf(mr->Material.Path))))
-									hasDoubleSided = hasDoubleSided || m->GetDesc().DoubleSided;
+								std::string mErr;
+								srcMesh = ResolveMeshAsset(mr->Mesh, &mErr);
 							}
-							if (mr->Mesh.HasPath())
+							if (!srcMesh)
 							{
-								Asset::WModelData wd;
-								std::string wdErr;
-								if (Asset::WModelIO::ReadFile(StringPool::Get().PathOf(mr->Mesh.Path), wd, &wdErr) && !wd.Vertices.empty())
-								{
-									verts.reserve(wd.Vertices.size());
-									for (const auto& v : wd.Vertices) verts.push_back(v.Position);
-									idxs = wd.Indices;
-									for (const std::string& slotMat : wd.MaterialSlots)
-									{
-										if (!slotMat.empty())
-										{
-											if (Ref<Material> sm = MaterialLibrary::Get().Load(slotMat))
-												hasDoubleSided = hasDoubleSided || sm->GetDesc().DoubleSided;
-										}
-									}
-								}
+								const bool plane = mr->Primitive == MeshRendererComponent::PrimitiveShape::Plane;
+								const bool sphere = mr->Primitive == MeshRendererComponent::PrimitiveShape::Sphere;
+								srcMesh = plane ? m_DebugPlane : (sphere ? m_DebugSphere : m_DebugCube);
+							}
+							if (mr->Material.HasPath() || mr->Material.Identity.IsValid())
+							{
+								std::string matErr;
+								singleMaterial = ResolveMaterialAsset(mr->Material, &matErr);
+								if (singleMaterial && singleMaterial->GetDesc().DoubleSided)
+									entityDoubleSided = true;
+								if (singleMaterial && singleMaterial->GetDesc().BlendMode == MaterialBlendMode::Transparent)
+									hasTransparent = true;
 							}
 						}
 						else if (const auto* wb = reg.try_get<WhiteboxComponent>(e))
 						{
-							WhiteboxMesh wm;
-							WhiteboxBuilder::BuildMesh(*wb, wm);
-							verts = std::move(wm.Vertices);
-							idxs = std::move(wm.Indices);
+							srcMesh = GetOrCreateWhiteboxMesh(*wb);
 						}
-						entry.DoubleSided = hasDoubleSided;
-						if (!verts.empty() && idxs.size() >= 3u)
+					}
+
+					if (hasTransparent || hasHeterogeneousMaterials || !srcMesh)
+						continue;
+					if (hasCachedClothMesh && srcMesh == clothIt->second)
+						continue;
+					const bool hasActiveDeformerComp = reg.any_of<SkinnedMeshRendererComponent, MorphTargetComponent, PoseSpaceDeformerComponent>(e);
+					bool hasActiveDrawMorph = false;
+					if (srcMesh->HasMorphTargets())
+					{
+						for (const FrameMeshDraw& drawItem : draws)
 						{
-							std::vector<uint32_t> clusteredIdx;
-							MeshletBuilder::BuildGpuMeshlets(verts, idxs, entry.Clusters, clusteredIdx, maxV, maxT);
-							entry.MaxV = maxV;
-							entry.MaxT = maxT;
-							entry.VertexCount = static_cast<uint32_t>(verts.size());
-							entry.TriangleCount = static_cast<uint32_t>(idxs.size() / 3u);
-							if (!entry.Clusters.empty())
+							if (drawItem.Entity == e && drawItem.MorphWeights && !drawItem.MorphWeights->empty())
 							{
-								Rhi::BufferDesc ssboDesc;
-								ssboDesc.Size = entry.Clusters.size() * sizeof(GpuMeshlet);
-								ssboDesc.Usage = Rhi::BufferUsageStorage;
-								ssboDesc.Memory = Rhi::MemoryHint::HostVisible;
-								ssboDesc.DebugName = "Meshlet.Clusters";
-								entry.ClusterSsbo = m_Device->CreateBuffer(ssboDesc);
-								if (entry.ClusterSsbo)
-									entry.ClusterSsbo->SetData(entry.Clusters.data(), ssboDesc.Size);
-
-								Rhi::BufferDesc visDesc;
-								visDesc.Size = std::max<size_t>(entry.Clusters.size(), 1u) * sizeof(uint32_t);
-								visDesc.Usage = Rhi::BufferUsageStorage;
-								visDesc.Memory = Rhi::MemoryHint::HostVisible;
-								visDesc.DebugName = "Meshlet.Visible";
-								entry.VisibleSsbo = m_Device->CreateBuffer(visDesc);
-
-								Rhi::BufferDesc statDesc;
-								statDesc.Size = 16u;
-								statDesc.Usage = Rhi::BufferUsageStorage;
-								statDesc.Memory = Rhi::MemoryHint::HostVisible;
-								statDesc.DebugName = "Meshlet.Stats";
-								entry.StatsSsbo = m_Device->CreateBuffer(statDesc);
+								hasActiveDrawMorph = true;
+								break;
 							}
 						}
 					}
-					if (entry.ClusterSsbo && entry.VisibleSsbo && entry.StatsSsbo && !entry.Clusters.empty())
+					if ((srcMesh->HasMorphTargets() && (hasActiveDeformerComp || hasActiveDrawMorph)) ||
+						srcMesh->GetVertexCount() == 0u || srcMesh->GetDesc().Indices.size() < 3u)
+						continue;
+
+					const uint32_t maxV = std::clamp<uint32_t>(mc.MaxVertices, 8u, 64u);
+					const uint32_t maxT = std::clamp<uint32_t>(mc.MaxTriangles, 4u, 126u);
+					std::string sourceSig = srcMesh->GetDesc().DebugName + "#" +
+						std::to_string(reinterpret_cast<uintptr_t>(srcMesh.get())) + ":" +
+						std::to_string(srcMesh->GetVertexCount()) + ":" +
+						std::to_string(srcMesh->GetIndexCount());
+					if (const auto* mr = reg.try_get<MeshRendererComponent>(e))
+						sourceSig += ":" + std::to_string(mr->MeshIndex);
+
+					auto& entry = m_MeshletGpuCache[eid];
+					const bool needRebuild = entry.Clusters.empty() || !entry.ClusterSsbo || !entry.ClusteredMesh ||
+						entry.MaxV != maxV || entry.MaxT != maxT || entry.SourceSignature != sourceSig;
+					if (needRebuild)
 					{
-						const glm::mat4 world = reg.all_of<WorldTransformComponent>(e)
-							? reg.get<WorldTransformComponent>(e).Matrix
-							: reg.get<TransformComponent>(e).GetLocalMatrix();
-						if (m_GpuMeshletCuller.Dispatch(m_CommandBuffers[slot], entry.ClusterSsbo,
-							static_cast<uint32_t>(entry.Clusters.size()), world, planesArr, camWorldPos,
-							entry.VisibleSsbo, entry.StatsSsbo, true, !entry.DoubleSided))
+						queueReleaseMeshletEntry(entry);
+						entry.Clusters.clear();
+						entry.SourceSignature = sourceSig;
+
+						const MeshDesc& srcDesc = srcMesh->GetDesc();
+						const uint32_t stride = srcDesc.Layout.GetStride(0);
+						const uint32_t vCount = srcMesh->GetVertexCount();
+						if (stride >= sizeof(Asset::WModelVertex) && srcDesc.VertexData.size() >= static_cast<size_t>(vCount) * stride)
 						{
+							std::vector<glm::vec3> verts;
+							verts.reserve(vCount);
+							std::vector<Asset::WModelVertex> stdVerts(vCount);
+							glm::vec3 bMin(std::numeric_limits<float>::max());
+							glm::vec3 bMax(std::numeric_limits<float>::lowest());
+							for (uint32_t vi = 0; vi < vCount; ++vi)
+							{
+								std::memcpy(&stdVerts[vi], srcDesc.VertexData.data() + static_cast<size_t>(vi) * stride, sizeof(Asset::WModelVertex));
+								verts.push_back(stdVerts[vi].Position);
+								bMin = glm::min(bMin, stdVerts[vi].Position);
+								bMax = glm::max(bMax, stdVerts[vi].Position);
+							}
+							if (bMin.x > bMax.x)
+							{
+								bMin = glm::vec3(0.0f);
+								bMax = glm::vec3(0.0f);
+							}
+
+							std::vector<uint32_t> idxs;
+							if (const auto* mr = reg.try_get<MeshRendererComponent>(e);
+								mr && srcMesh->HasSubmeshes() && !srcMesh->GetMeshes().empty())
+							{
+								const uint32_t meshIndex = (mr->MeshIndex > 0 && static_cast<size_t>(mr->MeshIndex) < srcMesh->GetMeshes().size())
+									? static_cast<uint32_t>(mr->MeshIndex) : 0u;
+								const MeshRange& range = srcMesh->GetMeshes()[meshIndex];
+								for (uint32_t off = 0; off < range.SubmeshCount; ++off)
+								{
+									const uint32_t smIdx = range.FirstSubmesh + off;
+									if (smIdx >= srcMesh->GetSubmeshes().size())
+										break;
+									const MeshSubmesh& sm = srcMesh->GetSubmeshes()[smIdx];
+									for (uint32_t k = 0; k < sm.IndexCount && (sm.IndexOffset + k) < srcDesc.Indices.size(); ++k)
+										idxs.push_back(srcDesc.Indices[sm.IndexOffset + k]);
+								}
+							}
+							if (idxs.empty())
+							{
+								idxs = srcDesc.Indices;
+							}
+
+							if (!verts.empty() && idxs.size() >= 3u)
+							{
+								std::vector<uint32_t> clusteredIdx;
+								MeshletBuilder::BuildGpuMeshlets(verts, idxs, entry.Clusters, clusteredIdx, maxV, maxT);
+								entry.MaxV = maxV;
+								entry.MaxT = maxT;
+								entry.VertexCount = vCount;
+								entry.TriangleCount = static_cast<uint32_t>(idxs.size() / 3u);
+
+								Asset::WModelData clusteredData;
+								clusteredData.VertexLayoutId = Asset::WModelIO::kVertexLayoutStandard;
+								clusteredData.Vertices = std::move(stdVerts);
+								clusteredData.Indices = std::move(clusteredIdx);
+								clusteredData.Bounds.Min = bMin;
+								clusteredData.Bounds.Max = bMax;
+								if (srcMesh->HasVertexExt() && srcMesh->GetVertexExt().size() == vCount)
+								{
+									const auto& ext = srcMesh->GetVertexExt();
+									clusteredData.Tangents.resize(vCount);
+									clusteredData.Colors.resize(vCount);
+									clusteredData.TexCoords1.resize(vCount);
+									for (uint32_t vi = 0; vi < vCount; ++vi)
+									{
+										clusteredData.Tangents[vi] = ext[vi].Tangent;
+										clusteredData.Colors[vi] = ext[vi].Color;
+										clusteredData.TexCoords1[vi] = glm::vec2(ext[vi].TexCoord1AndPad.x, ext[vi].TexCoord1AndPad.y);
+									}
+								}
+								std::string cmErr;
+								entry.ClusteredMesh = Mesh::BuildFromWModel(
+									std::move(clusteredData),
+									srcDesc.DebugName + "_Meshlets",
+									&cmErr);
+
+								if (!entry.Clusters.empty() && entry.ClusteredMesh)
+								{
+									Rhi::BufferDesc ssboDesc;
+									ssboDesc.Size = entry.Clusters.size() * sizeof(GpuMeshlet);
+									ssboDesc.Usage = Rhi::BufferUsageStorage;
+									ssboDesc.Memory = Rhi::MemoryHint::HostVisible;
+									ssboDesc.DebugName = "Meshlet.Clusters";
+									entry.ClusterSsbo = m_Device->CreateBuffer(ssboDesc);
+									if (entry.ClusterSsbo)
+										entry.ClusterSsbo->SetData(entry.Clusters.data(), ssboDesc.Size);
+
+									const size_t clusterCount = std::max<size_t>(entry.Clusters.size(), 1u);
+									const uint32_t zeroStats[4] = { 0u, 0u, 0u, 0u };
+									const std::vector<DrawIndexedIndirectCommand> zeroIndirect(clusterCount);
+									for (uint32_t f = 0; f < kFramesInFlight; ++f)
+									{
+										Rhi::BufferDesc visDesc;
+										visDesc.Size = clusterCount * sizeof(uint32_t);
+										visDesc.Usage = Rhi::BufferUsageStorage;
+										visDesc.Memory = Rhi::MemoryHint::HostVisible;
+										visDesc.DebugName = "Meshlet.Visible";
+										entry.VisibleSsbo[f] = m_Device->CreateBuffer(visDesc);
+
+										Rhi::BufferDesc statDesc;
+										statDesc.Size = 16u;
+										statDesc.Usage = Rhi::BufferUsageStorage;
+										statDesc.Memory = Rhi::MemoryHint::HostVisible;
+										statDesc.DebugName = "Meshlet.Stats";
+										entry.StatsSsbo[f] = m_Device->CreateBuffer(statDesc);
+										if (entry.StatsSsbo[f])
+											entry.StatsSsbo[f]->SetData(zeroStats, sizeof(zeroStats));
+
+										Rhi::BufferDesc indDesc;
+										indDesc.Size = clusterCount * sizeof(DrawIndexedIndirectCommand);
+										indDesc.Usage = Rhi::BufferUsageStorage | Rhi::BufferUsageIndirect;
+										indDesc.Memory = Rhi::MemoryHint::HostVisible;
+										indDesc.DebugName = "Meshlet.IndirectArgs";
+										entry.IndirectArgsBuffer[f] = m_Device->CreateBuffer(indDesc);
+										if (entry.IndirectArgsBuffer[f])
+											entry.IndirectArgsBuffer[f]->SetData(zeroIndirect.data(), indDesc.Size);
+										entry.StatsPending[f] = false;
+									}
+								}
+							}
+						}
+					}
+
+					glm::mat4 world(1.0f);
+					if (drawModelPtr)
+						world = *drawModelPtr;
+					else if (reg.all_of<WorldTransformComponent>(e))
+						world = reg.get<WorldTransformComponent>(e).Matrix;
+					else
+						world = reg.get<TransformComponent>(e).GetLocalMatrix();
+					entry.ModelMatrix = world;
+					entry.Color = entityColor;
+					entry.MaterialAsset = singleMaterial;
+					entry.DoubleSided = entityDoubleSided;
+
+					if (entry.StatsPending[slot] && entry.StatsSsbo[slot])
+					{
+						uint32_t gpuStats[4] = {};
+						if (void* mapped = entry.StatsSsbo[slot]->Map(0, sizeof(gpuStats)))
+						{
+							std::memcpy(gpuStats, mapped, sizeof(gpuStats));
+							entry.StatsSsbo[slot]->Unmap();
+							const uint32_t totalStats = gpuStats[0] + gpuStats[1] + gpuStats[2] + gpuStats[3];
+							if (totalStats > 0u && totalStats <= static_cast<uint32_t>(entry.Clusters.size()))
+							{
+								auto& mutMc = const_cast<MeshletComponent&>(mc);
+								const uint32_t prevTotal = mutMc.ClusterCount;
+								const uint32_t prevVis = mutMc.VisibleClusterCount;
+								const uint32_t prevCulled = mutMc.CulledClusterCount;
+								const bool singleMeshletEntity = (frameMeshletStats.TotalClusters == prevTotal) &&
+									(frameMeshletStats.FrustumCulledClusters + frameMeshletStats.ConeCulledClusters == prevCulled);
+								mutMc.ClusterCount = static_cast<uint32_t>(entry.Clusters.size());
+								mutMc.VertexCount = entry.VertexCount;
+								mutMc.TriangleCount = entry.TriangleCount;
+								mutMc.VisibleClusterCount = gpuStats[0];
+								mutMc.CulledClusterCount = gpuStats[1] + gpuStats[2] + gpuStats[3];
+								frameMeshletStats.TotalClusters = (frameMeshletStats.TotalClusters >= prevTotal)
+									? (frameMeshletStats.TotalClusters - prevTotal + mutMc.ClusterCount)
+									: mutMc.ClusterCount;
+								frameMeshletStats.VisibleClusters = (frameMeshletStats.VisibleClusters >= prevVis)
+									? (frameMeshletStats.VisibleClusters - prevVis + gpuStats[0])
+									: gpuStats[0];
+								if (singleMeshletEntity)
+								{
+									frameMeshletStats.FrustumCulledClusters = gpuStats[1];
+									frameMeshletStats.ConeCulledClusters = gpuStats[2];
+								}
+								else
+								{
+									std::vector<uint32_t> tmpVis;
+									const MeshletCullStats cpuSt = MeshletBuilder::CullMeshletsCpu(
+										entry.Clusters, world, planesArr, camWorldPos, tmpVis, true, !entry.DoubleSided);
+									const uint32_t subFrustum = std::min(frameMeshletStats.FrustumCulledClusters, cpuSt.FrustumCulledClusters);
+									const uint32_t subCone = std::min(frameMeshletStats.ConeCulledClusters, cpuSt.ConeCulledClusters);
+									frameMeshletStats.FrustumCulledClusters = frameMeshletStats.FrustumCulledClusters - subFrustum + gpuStats[1];
+									frameMeshletStats.ConeCulledClusters = frameMeshletStats.ConeCulledClusters - subCone + gpuStats[2];
+								}
+								frameMeshletStats.HiZCulledClusters += gpuStats[3];
+							}
+						}
+						entry.StatsPending[slot] = false;
+					}
+
+					if (entry.ClusterSsbo && entry.VisibleSsbo[slot] && entry.StatsSsbo[slot] &&
+						entry.IndirectArgsBuffer[slot] && entry.ClusteredMesh && !entry.Clusters.empty())
+					{
+						activeMeshletEntities.insert(eid);
+						const auto prevMIt = m_PrevEntityModels.find(eid);
+						bool entityMoved = false;
+						if (prevMIt != m_PrevEntityModels.end())
+						{
+							for (int col = 0; col < 4 && !entityMoved; ++col)
+								for (int row = 0; row < 4; ++row)
+									if (std::fabs(world[col][row] - prevMIt->second[col][row]) > 1e-4f)
+									{
+										entityMoved = true;
+										break;
+									}
+						}
+						const bool useEntityHiZ = cullingEnabled && hasValidHiZ && (mc.UseHiZOcclusion != 0) && !entityMoved;
+
+						if (m_GpuMeshletCuller.Dispatch(
+							m_CommandBuffers[slot],
+							entry.ClusterSsbo,
+							static_cast<uint32_t>(entry.Clusters.size()),
+							world,
+							planesArr,
+							camWorldPos,
+							entry.VisibleSsbo[slot],
+							entry.StatsSsbo[slot],
+							entry.IndirectArgsBuffer[slot],
+							hiZViewProj,
+							useEntityHiZ ? hiZTex : nullptr,
+							useEntityHiZ ? hiZExt.Width : 0u,
+							useEntityHiZ ? hiZExt.Height : 0u,
+							cullingEnabled,
+							!entry.DoubleSided,
+							useEntityHiZ,
+							isOpenGLDepth))
+						{
+							entry.StatsPending[slot] = true;
 							dispatchedGpu = true;
+							meshletIndirectEntities.insert(eid);
+							meshletIndirectOrder.push_back(eid);
+
+							Rhi::ResourceBarrier indBarrier;
+							indBarrier.Buffer = entry.IndirectArgsBuffer[slot];
+							indBarrier.Before = Rhi::ResourceState::General;
+							indBarrier.After = Rhi::ResourceState::ShaderReadOnly;
+							meshletIndirectBarriers.push_back(indBarrier);
 						}
 					}
 				}
+
+				if (!meshletIndirectBarriers.empty())
+					m_CommandBuffers[slot]->PipelineBarrier(meshletIndirectBarriers);
 			}
 			s_LastMeshletStats = frameMeshletStats;
 			s_GpuMeshletCullingActive = m_GpuMeshletCuller.IsReady() && dispatchedGpu;
@@ -2752,10 +3330,32 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 		}
 
 		{
-			if (!draws.empty())
+			if (!draws.empty() || !meshletIndirectOrder.empty())
 			{
 
 				if (capturedProbeThisFrame) Renderer3D::BeginSubPass(m_CommandBuffers[slot]); else Renderer3D::BeginScene(viewProjection, m_CommandBuffers[slot]);
+				if (!meshletIndirectOrder.empty())
+				{
+					const bool multiDrawIndirect = !m_Device || m_Device->GetCapabilities().MultiDrawIndirect;
+					for (const uint32_t eid : meshletIndirectOrder)
+					{
+						const auto cacheIt = m_MeshletGpuCache.find(eid);
+						if (cacheIt == m_MeshletGpuCache.end())
+							continue;
+						const MeshletGpuCacheEntry& entry = cacheIt->second;
+						if (!entry.ClusteredMesh || !entry.IndirectArgsBuffer[slot] || entry.Clusters.empty())
+							continue;
+						Renderer3D::SubmitMeshletIndirect(
+							entry.ClusteredMesh,
+							entry.MaterialAsset,
+							entry.Color,
+							entry.ModelMatrix,
+							entry.IndirectArgsBuffer[slot],
+							static_cast<uint32_t>(entry.Clusters.size()),
+							static_cast<int32_t>(eid),
+							multiDrawIndirect);
+					}
+				}
 				struct BatchKey
 				{
 					const Mesh* MeshPtr = nullptr;
@@ -2776,6 +3376,8 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 					for (const uint32_t drawIndex : visibleDraws)
 					{
 						const FrameMeshDraw& draw = draws[drawIndex];
+						if (meshletIndirectEntities.find(static_cast<uint32_t>(draw.Entity)) != meshletIndirectEntities.end())
+							continue;
 						if (draw.Transparent || draw.Skinned || draw.LodFadeByte != 0 || (draw.MorphWeights && !draw.MorphWeights->empty()))
 							continue;
 						buckets[{ draw.MeshAsset.get(), draw.SubmeshIndex, draw.MaterialAsset.get(),
@@ -2815,6 +3417,8 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 					for (const uint32_t drawIndex : (transparentPass ? transparentOrder : visibleDraws))
 					{
 						const FrameMeshDraw& draw = draws[drawIndex];
+						if (meshletIndirectEntities.find(static_cast<uint32_t>(draw.Entity)) != meshletIndirectEntities.end())
+							continue;
 						if (!draw.Transparent && batchEligible(draw))
 							continue;
 						if (draw.Transparent != transparentPass)
@@ -2962,12 +3566,24 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 					if (draw.Transparent || !draw.MeshAsset || !draw.Model)
 						continue;
 					const uint32_t eid = static_cast<uint32_t>(draw.Entity);
+					if (meshletIndirectEntities.find(eid) != meshletIndirectEntities.end())
+						continue;
 					const auto prevIt = m_PrevEntityModels.find(eid);
 					const bool moved = (prevIt != m_PrevEntityModels.end()) && matrixChanged(*draw.Model, prevIt->second);
 					if (draw.Skinned || moved || (draw.MorphWeights && !draw.MorphWeights->empty()))
 						dynamicVelocityDraws.push_back(drawIndex);
 				}
-				if (!dynamicVelocityDraws.empty())
+				std::vector<uint32_t> movedMeshletEntities;
+				for (const uint32_t eid : meshletIndirectOrder)
+				{
+					const auto cacheIt = m_MeshletGpuCache.find(eid);
+					if (cacheIt == m_MeshletGpuCache.end() || !cacheIt->second.ClusteredMesh)
+						continue;
+					const auto prevIt = m_PrevEntityModels.find(eid);
+					if (prevIt != m_PrevEntityModels.end() && matrixChanged(cacheIt->second.ModelMatrix, prevIt->second))
+						movedMeshletEntities.push_back(eid);
+				}
+				if (!dynamicVelocityDraws.empty() || !movedMeshletEntities.empty())
 				{
 					Renderer3D::BeginVelocityPass(viewProjection, unjitteredVP, prevVP,
 						m_VelocityFramebuffer, m_CommandBuffers[slot], m_Width, m_Height);
@@ -2995,6 +3611,16 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 							Renderer3D::SubmitVelocity(draw.MeshAsset, draw.SubmeshIndex, *draw.Model, prevM, mp, mc);
 						}
 					}
+					for (const uint32_t eid : movedMeshletEntities)
+					{
+						const auto cacheIt = m_MeshletGpuCache.find(eid);
+						if (cacheIt == m_MeshletGpuCache.end() || !cacheIt->second.ClusteredMesh)
+							continue;
+						const auto prevMIt = m_PrevEntityModels.find(eid);
+						const glm::mat4& prevM = (prevMIt != m_PrevEntityModels.end()) ? prevMIt->second : cacheIt->second.ModelMatrix;
+						Renderer3D::SubmitVelocity(cacheIt->second.ClusteredMesh, UINT32_MAX,
+							cacheIt->second.ModelMatrix, prevM, nullptr, 0u);
+					}
 					Renderer3D::EndVelocityPass();
 					activeVelocityTex = m_VelocityTexture;
 				}
@@ -3004,7 +3630,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 			{
 				std::unordered_map<uint32_t, glm::mat4> nextModels;
 				std::unordered_map<uint32_t, std::vector<glm::mat4>> nextPalettes;
-				nextModels.reserve(visibleDraws.size());
+				nextModels.reserve(visibleDraws.size() + meshletIndirectOrder.size());
 				for (const uint32_t drawIndex : visibleDraws)
 				{
 					const FrameMeshDraw& draw = draws[drawIndex];
@@ -3014,8 +3640,55 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 					if (draw.Skinned && draw.Palette && !draw.Palette->empty() && nextPalettes.find(eid) == nextPalettes.end())
 						nextPalettes[eid] = *draw.Palette;
 				}
+				for (const uint32_t eid : meshletIndirectOrder)
+				{
+					if (const auto cacheIt = m_MeshletGpuCache.find(eid); cacheIt != m_MeshletGpuCache.end())
+						nextModels[eid] = cacheIt->second.ModelMatrix;
+				}
 				m_PrevEntityModels.swap(nextModels);
 				m_PrevEntityPalettes.swap(nextPalettes);
+			}
+
+			for (auto meshletIt = m_MeshletGpuCache.begin(); meshletIt != m_MeshletGpuCache.end(); )
+			{
+				if (activeMeshletEntities.find(meshletIt->first) == activeMeshletEntities.end())
+				{
+					queueReleaseMeshletEntry(meshletIt->second);
+					meshletIt = m_MeshletGpuCache.erase(meshletIt);
+				}
+				else
+				{
+					++meshletIt;
+				}
+			}
+			if (m_ActiveScene && !m_ClothMeshCache.empty())
+			{
+				const auto& clothReg = static_cast<const Scene&>(*m_ActiveScene).GetRegistry();
+				std::unordered_set<uint32_t> activeClothEntities;
+				for (const entt::entity clothEntity : clothReg.view<TransformComponent, CharacterClothComponent>())
+				{
+					if (!m_ActiveScene->IsEntityInActiveDataLayers(clothEntity))
+						continue;
+					if (clothReg.get<CharacterClothComponent>(clothEntity).Enabled == 0)
+						continue;
+					const CharacterClothMeshState* clothState = CharacterClothSystem::GetClothState(clothEntity);
+					if (!clothState || clothState->Positions.empty() || clothState->Indices.size() < 3u)
+						continue;
+					activeClothEntities.insert(static_cast<uint32_t>(clothEntity));
+				}
+				for (auto clothIt = m_ClothMeshCache.begin(); clothIt != m_ClothMeshCache.end(); )
+				{
+					if (activeClothEntities.find(clothIt->first) == activeClothEntities.end())
+					{
+						if (clothIt->second)
+							Renderer3D::PurgeMeshGpu(clothIt->second.get());
+						clothIt = m_ClothMeshCache.erase(clothIt);
+					}
+					else
+					{
+						++clothIt;
+					}
+				}
 			}
 
 			PostLightingUniforms postUbo;
@@ -3184,7 +3857,13 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 			ppInputs.Width = m_Width;
 			ppInputs.Height = m_Height;
 			ppInputs.FrameSlot = slot;
-			ppInputs.DepthSampleable = (m_Samples == 1);
+			bool depthSampleable = (m_Samples == 1);
+			if (m_Samples > 1 && m_DepthMsaaTexture && m_DepthTexture)
+			{
+				depthSampleable = m_LightingPostProcess.ResolveMsaaDepth(
+					m_CommandBuffers[slot], m_DepthMsaaTexture, m_DepthTexture, m_Width, m_Height, slot);
+			}
+			ppInputs.DepthSampleable = depthSampleable;
 			ppInputs.ResetTemporalHistory = cameraTeleported;
 			m_LightingPostProcess.Execute(m_CommandBuffers[slot], ppInputs, postUbo);
 			m_PrevUnjitteredViewProj = unjitteredVP;

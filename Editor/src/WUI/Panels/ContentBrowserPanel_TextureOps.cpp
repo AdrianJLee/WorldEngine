@@ -226,7 +226,7 @@ void ContentBrowserPanel::RegisterUnexpectedSourceBadgeNode(const BrowserSlice& 
 		node.Panel = Wui::WuiAccessibility::Get().CurrentPanel();
 		node.Kind = "badge";
 		node.Label = Wui::Tr("panel.content_browser.badge.unexpected_source", "Source in Content");
-		node.Value = "warning:source_in_content";
+		node.Value = Wui::Tr("panel.content_browser.badge.unexpected_source.value", "warning:source_in_content");
 		node.Tooltip = Wui::Tr("panel.content_browser.badge.unexpected_source.tooltip",
 			"Raw source file inside Content — normal imports only keep .wtex / .wmodel. "
 			"Right-click to import and remove this raw file.") + "  " + logical;
@@ -743,7 +743,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			{
 				const std::filesystem::path source(droppedPath);
 				const std::string extension = LowerExtension(source);
-				if (extension == ".gltf" || extension == ".glb" || extension == ".obj")
+				if (extension == ".gltf" || extension == ".glb" || extension == ".obj" || extension == ".fbx")
 				{
 					std::error_code destError;
 					const std::filesystem::path destRelative =
@@ -772,7 +772,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 					const std::string message = Wui::Tr("panel.content_browser.drop.unsupported",
 						"Unsupported file type: ") + extension
 						+ Wui::Tr("panel.content_browser.drop.unsupported_hint",
-							"(drop .gltf / .glb / .obj to import a model, or .png / .jpg / .jpeg / .tga / .bmp "
+							"(drop .gltf / .glb / .obj / .fbx to import a model, or .png / .jpg / .jpeg / .tga / .bmp "
 							"to import a texture)");
 					WLD_CORE_WARN("[drop] {0}", message);
 					if (m_Ctx) m_Ctx->RecordOp("browser", "drop-rejected",
@@ -1766,7 +1766,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			if (hovered && !isDir)
 			{
 				const std::string extension = LowerExtension(path);
-				if (extension == ".gltf" || extension == ".glb" || extension == ".obj")
+				if (extension == ".gltf" || extension == ".glb" || extension == ".obj" || extension == ".fbx")
 					Wui::Tooltip(ctx, itemRect, Wui::Tr("panel.content_browser.source_hint",
 						"Source model file inside Content (not referenceable): import to .wmodel and remove this raw file")
 						+ "  →  " + path.stem().string() + ".wmodel");
@@ -1873,7 +1873,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 				const bool createRequested = Wui::EmptyState(ctx, emptyRect, std::string(),
 					Wui::Tr("panel.content_browser.empty.title", "This folder is empty"),
 					Wui::Tr("panel.content_browser.empty.hint",
-						"Create a folder here, or drop a .gltf / .glb model into the window to import it."),
+						"Create a folder here, or drop a .gltf / .glb / .obj / .fbx model into the window to import it."),
 					Wui::Tr("panel.content_browser.empty.action", "New Folder"),
 					Wui::HashId("browser.empty.newfolder"), theme);
 				if (createRequested)
@@ -1979,7 +1979,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			const bool textureAssetFile = contextExtension == ".wtex";
 			const bool textureSourceFile = TextureCompiler::IsTextureSourceExtension(contextExtension);
 			const bool modelSourceFile = (contextExtension == ".gltf" || contextExtension == ".glb"
-				|| contextExtension == ".obj");
+				|| contextExtension == ".obj" || contextExtension == ".fbx");
 			const bool modelAssetFile = contextExtension == ".wmodel";
 			size_t exportableSelectedCount = 0;
 			if (!single)

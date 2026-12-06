@@ -33,6 +33,9 @@ namespace World
 		static void Update(Scene& scene, float deltaSeconds);
 		static const std::vector<glm::mat4>* GetPalette(entt::entity entity);
 
+		static void SetCameraContext(const glm::vec3& cameraWorldPos, const glm::mat4* viewProj = nullptr);
+		static void ClearCameraContext();
+
 		static bool PlayMontage(Scene& scene, entt::entity entity, const AnimMontageRequest& request);
 		static void StopMontage(Scene& scene, entt::entity entity, float blendOut = 0.15f);
 		static bool IsMontagePlaying(entt::entity entity);

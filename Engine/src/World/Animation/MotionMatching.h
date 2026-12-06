@@ -75,6 +75,10 @@ namespace World
 		bool Build(const Asset::WSkeletonData& skeleton, float sampleRate = 30.0f);
 
 		MotionMatchingResult Query(const MotionMatchingQuery& query,
+			const MotionMatchingWeights& weights = MotionMatchingWeights{},
+			size_t* outVisitedCount = nullptr) const;
+
+		MotionMatchingResult QueryBruteForce(const MotionMatchingQuery& query,
 			const MotionMatchingWeights& weights = MotionMatchingWeights{}) const;
 
 		size_t GetClipCount() const { return m_Clips.size(); }
@@ -82,10 +86,29 @@ namespace World
 		const Asset::WAnimationClipData* GetClip(int32_t index) const;
 
 	private:
+		struct KdNode
+		{
+			std::array<float, MotionFeatureVector::kDim> BoundsMin {};
+			std::array<float, MotionFeatureVector::kDim> BoundsMax {};
+			uint64_t ClipMask = 0;
+			uint32_t Start = 0;
+			uint32_t Count = 0;
+			int32_t Left = -1;
+			int32_t Right = -1;
+			float SplitValue = 0.0f;
+			float MinTime = 0.0f;
+			float MaxTime = 0.0f;
+			uint8_t SplitDim = 0;
+			bool HasHighClip = false;
+		};
+
 		MotionFeatureVector NormalizeFeature(const MotionFeatureVector& raw) const;
+		int32_t BuildKdTreeNode(uint32_t start, uint32_t count);
 
 		std::vector<Asset::WAnimationClipData> m_Clips;
 		std::vector<MotionCandidateEntry> m_Candidates;
+		std::vector<uint32_t> m_KdIndices;
+		std::vector<KdNode> m_KdNodes;
 		std::array<float, MotionFeatureVector::kDim> m_Mean {};
 		std::array<float, MotionFeatureVector::kDim> m_InvStd {};
 		bool m_Built = false;

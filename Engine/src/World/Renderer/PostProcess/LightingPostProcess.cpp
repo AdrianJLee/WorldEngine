@@ -1008,6 +1008,51 @@ namespace World
 		outFaceRes = s_ReflectionCaptureFaceRes.load(std::memory_order_relaxed);
 		outReady = s_ReflectionCaptureReady.load(std::memory_order_relaxed);
 	}
+
+	glm::vec3 LightingPostProcessMath::EvaluateSssssBilateralWeight(float tapOffsetWorld, float depthDeltaMeters, float scatterRadius)
+	{
+		const float r = std::clamp(scatterRadius, 0.0f, 1.0f);
+		const float absTap = std::abs(tapOffsetWorld);
+		const float absDepth = std::abs(depthDeltaMeters);
+		const float depthWeight = std::exp(-absDepth * 45.0f);
+		if (r <= 1e-4f)
+			return (absTap <= 1e-6f) ? glm::vec3(depthWeight) : glm::vec3(0.0f);
+		const glm::vec3 sigma = glm::vec3(0.018f, 0.010f, 0.005f) * r;
+		const glm::vec3 u = glm::vec3(absTap) / sigma;
+		return glm::exp(-0.5f * u * u) * depthWeight;
+	}
+
+	glm::vec3 LightingPostProcessGraph::EvaluateSssssBilateralWeight(float tapOffsetWorld, float depthDeltaMeters, float scatterRadius)
+	{
+		return LightingPostProcessMath::EvaluateSssssBilateralWeight(tapOffsetWorld, depthDeltaMeters, scatterRadius);
+	}
+
+	float LightingPostProcessMath::ComputeSssssUvStep(float projFocalScale, float linearDepthMeters,
+		float scatterRadius, float maxUvStep, bool isOrthographic)
+	{
+		const float radius = std::clamp(scatterRadius, 0.0f, 1.0f);
+		if (radius <= 1e-4f)
+			return 0.0f;
+		const float worldRadius = 0.018f * radius;
+		const float focal = std::fabs(projFocalScale);
+		float uvPerMeter = 0.0f;
+		if (focal > 1e-4f)
+			uvPerMeter = isOrthographic ? (0.5f * focal) : (0.5f * focal / std::max(linearDepthMeters, 0.05f));
+		else
+			uvPerMeter = 1.0f / std::max(linearDepthMeters, 0.15f);
+		return std::min(worldRadius * uvPerMeter, std::max(0.0f, maxUvStep));
+	}
+
+	float LightingPostProcessMath::EvaluateSssssHighlightWeight(float centerLuma, float sampleLuma)
+	{
+		const float cLuma = std::max(0.0f, centerLuma);
+		const float sLuma = std::max(0.0f, sampleLuma);
+		const float lumaDiff = std::fabs(std::log2(1.0f + sLuma) - std::log2(1.0f + cLuma));
+		const float lumaWeight = std::exp(-lumaDiff * lumaDiff * 0.85f);
+		const float specularExcess = std::max(sLuma - std::max(cLuma * 1.75f, 1.5f), 0.0f);
+		const float highlightGuard = 1.0f / (1.0f + specularExcess * specularExcess * 2.0f);
+		return lumaWeight * highlightGuard;
+	}
 	void LightingPostProcessGraph::EnsureBrdfLut()
 	{
 		if (m_BrdfLutTexture || !m_Device)
@@ -1039,6 +1084,7 @@ namespace World
 
 	void LightingPostProcessGraph::ResetTemporalHistory()
 	{
+		m_HiZHistoryValid = false;
 		m_DepthHistoryValid = false;
 		m_SsgiHistoryValid = false;
 		m_SsrHistoryValid = false;
@@ -1204,6 +1250,32 @@ namespace World
 		m_BloomUpsampleRenderPass = makeSingleColorPass(Rhi::Format::R16G16B16A16_SFLOAT, Rhi::LoadOp::Load, "LightingPostProcess.BloomUpPass");
 		m_CompositeRenderPass = makeSingleColorPass(Rhi::Format::R8G8B8A8_UNORM, Rhi::LoadOp::DontCare, "LightingPostProcess.CompositePass");
 
+		{
+			Rhi::DescriptorSetLayoutDesc depthResolveDsl;
+			depthResolveDsl.Bindings.push_back({ 14, Rhi::DescriptorType::SampledImage,
+				Rhi::ShaderStageFlag(Rhi::ShaderStage::Fragment), 1 });
+			depthResolveDsl.DebugName = "LightingPostProcess.DepthResolveLayout";
+			m_DepthResolveLayout = m_Device->CreateDescriptorSetLayout(depthResolveDsl);
+
+			Rhi::RenderPassDesc depthRp;
+			Rhi::RenderPassAttachment depthAtt;
+			depthAtt.Format = Rhi::Format::D24_UNORM_S8_UINT;
+			depthAtt.Samples = Rhi::SampleCount::Count1;
+			depthAtt.Load = Rhi::LoadOp::Clear;
+			depthAtt.Store = Rhi::StoreOp::Store;
+			depthAtt.InitialLayout = Rhi::AttachmentLayout::Undefined;
+			depthAtt.FinalLayout = Rhi::AttachmentLayout::DepthStencilAttachment;
+			depthAtt.Clear.IsDepthStencil = true;
+			depthAtt.Clear.DepthStencil.Depth = 1.0f;
+			depthAtt.Clear.DepthStencil.Stencil = 0;
+			depthRp.Attachments = { depthAtt };
+			Rhi::SubpassDesc depthSub;
+			depthSub.DepthStencilAttachment = { 0, Rhi::AttachmentLayout::DepthStencilAttachment };
+			depthRp.Subpasses = { depthSub };
+			depthRp.DebugName = "LightingPostProcess.DepthResolvePass";
+			m_DepthResolvePass = m_Device->CreateRenderPass(depthRp);
+		}
+
 		Rhi::BufferDesc uboDesc;
 		uboDesc.Size = sizeof(PostLightingUniforms);
 		uboDesc.Usage = Rhi::BufferUsageUniform;
@@ -1218,6 +1290,7 @@ namespace World
 
 		for (uint32_t f = 0; f < kFramesInFlight; ++f)
 		{
+			m_DepthResolveSets[f] = m_DepthResolveLayout ? m_Device->CreateDescriptorSet(m_DepthResolveLayout) : nullptr;
 			m_VolumetricUniformBuffers[f] = m_Device->CreateBuffer(volUboDesc);
 			m_VolumetricDescriptorSets[f] = m_Device->CreateDescriptorSet(m_VolumetricPassLayout);
 			for (uint32_t i = 0; i < kMaxPassUbosPerFrame; ++i)
@@ -1416,6 +1489,9 @@ namespace World
 		m_SsrPipeline = nullptr;
 		m_SsrDenoisePipeline = nullptr;
 		m_TemporalIndirectPipeline = nullptr;
+		m_SssssHorizPipeline = nullptr;
+		m_SssssVertPipeline = nullptr;
+		m_DepthResolvePipeline = nullptr;
 		m_ResolveHdrPipeline = nullptr;
 		m_TaaResolvePipeline = nullptr;
 		m_CopyDepthPipeline = nullptr;
@@ -1433,6 +1509,8 @@ namespace World
 		m_HdrSinglePass = nullptr;
 		m_BloomUpsampleRenderPass = nullptr;
 		m_CompositeRenderPass = nullptr;
+		m_DepthResolvePass = nullptr;
+		m_DepthResolveLayout = nullptr;
 		m_PassLayout = nullptr;
 		m_VolumetricPassLayout = nullptr;
 		m_EnvPrefilterLayout = nullptr;
@@ -1484,6 +1562,7 @@ namespace World
 		m_QuadIndexBuffer = nullptr;
 		for (uint32_t f = 0; f < kFramesInFlight; ++f)
 		{
+			m_DepthResolveSets[f] = nullptr;
 			m_VolumetricUniformBuffers[f] = nullptr;
 			m_VolumetricDescriptorSets[f] = nullptr;
 			m_EnvPrefilterSets[f] = nullptr;
@@ -1579,6 +1658,46 @@ namespace World
 			m_SsrDenoisePipeline = buildFullscreenPipeline("assets/shaders/PostProcess/LightingIndirectDenoise.slang", "PSSsrFilter", m_HdrSinglePass, false, "LightingPostProcess.SsrFilter");
 		if (!m_TemporalIndirectPipeline)
 			m_TemporalIndirectPipeline = buildFullscreenPipeline("assets/shaders/PostProcess/LightingTemporal.slang", "PSTemporalIndirect", m_HdrSinglePass, false, "LightingPostProcess.TemporalIndirect");
+		if (!m_SssssHorizPipeline)
+			m_SssssHorizPipeline = buildFullscreenPipeline("assets/shaders/PostProcess/LightingSSSSS.slang", "PSSssssHorizontal", m_HdrSinglePass, false, "LightingPostProcess.SssssHorizontal");
+		if (!m_SssssVertPipeline)
+			m_SssssVertPipeline = buildFullscreenPipeline("assets/shaders/PostProcess/LightingSSSSS.slang", "PSSssssVertical", m_HdrSinglePass, false, "LightingPostProcess.SssssVertical");
+		if (!m_DepthResolvePipeline && m_DepthResolveLayout && m_DepthResolvePass)
+		{
+			Rhi::ShaderStageSource vsStage, fsStage;
+			std::string err;
+			if (ShaderCompiler::TryCompileStage(Rhi::ShaderStage::Vertex, "assets/shaders/PostProcess/LightingSSSSS.slang", "VSMain", "vs_6_0", vsStage, &err) &&
+			    ShaderCompiler::TryCompileStage(Rhi::ShaderStage::Fragment, "assets/shaders/PostProcess/LightingSSSSS.slang", "PSDepthResolve", "ps_6_0", fsStage, &err))
+			{
+				Rhi::ShaderDesc sd;
+				sd.DebugName = "LightingPostProcess.DepthResolve";
+				sd.Stages = { std::move(vsStage), std::move(fsStage) };
+				if (auto shader = m_Device->CreateShader(sd))
+				{
+					Rhi::PipelineDesc pd;
+					pd.DebugName = "LightingPostProcess.DepthResolve";
+					pd.Shader = shader;
+					pd.RenderPass = m_DepthResolvePass;
+					pd.DescriptorSetLayouts = { m_DepthResolveLayout };
+					pd.VertexBindings = { { 0, sizeof(float) * 4, false } };
+					pd.VertexAttributes = {
+						{ 0, 0, Rhi::Format::R32G32_SFLOAT, 0 },
+						{ 1, 0, Rhi::Format::R32G32_SFLOAT, sizeof(float) * 2 },
+					};
+					pd.Topology = Rhi::PrimitiveTopology::TriangleList;
+					pd.Cull = Rhi::CullMode::None;
+					pd.DepthStencil.DepthTest = true;
+					pd.DepthStencil.DepthWrite = true;
+					pd.DepthStencil.DepthCompare = Rhi::CompareOp::Always;
+					pd.Samples = Rhi::SampleCount::Count1;
+					m_DepthResolvePipeline = m_Device->CreatePipeline(pd);
+				}
+			}
+			else
+			{
+				WLD_CORE_ERROR("[LightingPostProcess] Failed to compile DepthResolve shader: {0}", err);
+			}
+		}
 		if (!m_ResolveHdrPipeline)
 			m_ResolveHdrPipeline = buildFullscreenPipeline("assets/shaders/PostProcess/LightingComposite.slang", "PSResolveHdr", m_HdrSinglePass, false, "LightingPostProcess.ResolveHdr");
 		if (!m_TaaResolvePipeline)
@@ -1751,6 +1870,7 @@ namespace World
 		if (m_AoRawFramebuffer || m_AoFilteredFramebuffer || m_CompositeFramebuffer ||
 			m_SsgiRawFramebuffer || m_SsgiFilteredFramebuffer ||
 			m_SsrRawFramebuffer || m_SsrFilteredFramebuffer ||
+			m_SssssTempFramebuffer || m_SssssOutFramebuffer ||
 			m_ResolvedHdrFramebuffer || m_PrevDepthFramebuffer)
 		{
 			auto oldAoRawFb = m_AoRawFramebuffer;
@@ -1779,6 +1899,10 @@ namespace World
 			auto oldSsrHistFb = m_SsrHistoryFbs;
 			auto oldVolHist = m_VolumetricHistory;
 			auto oldVolHistFb = m_VolumetricHistoryFbs;
+			auto oldSssssTempTex = m_SssssTempTex;
+			auto oldSssssTempFb = m_SssssTempFramebuffer;
+			auto oldSssssOutTex = m_SssssOutTex;
+			auto oldSssssOutFb = m_SssssOutFramebuffer;
 			auto oldResHdr = m_ResolvedHdrTexture;
 			auto oldResHdrFb = m_ResolvedHdrFramebuffer;
 			auto oldTaaHist = m_TaaHistory;
@@ -1793,7 +1917,8 @@ namespace World
 				oldSsrRawFb, oldSsrFiltFb, oldCompFb, oldAoRaw, oldAoFilt,
 				oldSsgiRaw, oldSsgiFilt, oldSsrRaw, oldSsrFilt, oldBloomTex, oldBloomDown, oldBloomUp,
 				oldHiZTex, oldHiZFb, oldPrevDepth, oldPrevDepthFb, oldSsgiHist, oldSsgiHistFb,
-				oldSsrHist, oldSsrHistFb, oldVolHist, oldVolHistFb, oldResHdr, oldResHdrFb,
+				oldSsrHist, oldSsrHistFb, oldVolHist, oldVolHistFb,
+				oldSssssTempTex, oldSssssTempFb, oldSssssOutTex, oldSssssOutFb, oldResHdr, oldResHdrFb,
 				oldTaaHist, oldTaaHistFb, oldL64, oldL64Fb, oldL8, oldL8Fb, oldExpHist, oldExpHistFb]() {});
 		}
 
@@ -1823,6 +1948,18 @@ namespace World
 		m_SsrFilteredTexture = nullptr;
 		m_PrevDepthTexture = nullptr;
 		m_PrevDepthFramebuffer = nullptr;
+		m_SssssTempTex = nullptr;
+		m_SssssTempFramebuffer = nullptr;
+		m_SssssOutTex = nullptr;
+		m_SssssOutFramebuffer = nullptr;
+		if (m_DepthResolveFramebuffer)
+		{
+			auto oldDepthResolveFb = m_DepthResolveFramebuffer;
+			Renderer::QueueRelease([oldDepthResolveFb]() {});
+		}
+		m_DepthResolveFramebuffer = nullptr;
+		m_DepthResolveTarget = nullptr;
+		m_DepthResolveExtent = {};
 		m_ResolvedHdrTexture = nullptr;
 		m_ResolvedHdrFramebuffer = nullptr;
 		m_Luma64Texture = nullptr;
@@ -1936,6 +2073,11 @@ namespace World
 			makeTexAndFb(Rhi::Format::R16G16B16A16_SFLOAT, m_SsgiHalfExtent.Width, m_SsgiHalfExtent.Height, m_HdrSinglePass,
 				"LightingPostProcess.VolumetricHistory" + std::to_string(i), m_VolumetricHistory[i], m_VolumetricHistoryFbs[i]);
 		}
+
+		makeTexAndFb(Rhi::Format::R16G16B16A16_SFLOAT, m_Width, m_Height, m_HdrSinglePass,
+			"LightingPostProcess.SssssTemp", m_SssssTempTex, m_SssssTempFramebuffer);
+		makeTexAndFb(Rhi::Format::R16G16B16A16_SFLOAT, m_Width, m_Height, m_HdrSinglePass,
+			"LightingPostProcess.SssssOut", m_SssssOutTex, m_SssssOutFramebuffer);
 
 		makeTexAndFb(Rhi::Format::R16G16B16A16_SFLOAT, m_Width, m_Height, m_HdrSinglePass,
 			"LightingPostProcess.ResolvedHdr", m_ResolvedHdrTexture, m_ResolvedHdrFramebuffer);
@@ -2149,6 +2291,79 @@ namespace World
 		return true;
 	}
 
+	bool LightingPostProcessGraph::ResolveMsaaDepth(
+		const Rhi::Handle<Rhi::CommandBuffer>& cmd,
+		const Rhi::Handle<Rhi::Texture>& depthMsaa,
+		const Rhi::Handle<Rhi::Texture>& depthResolved,
+		uint32_t width,
+		uint32_t height,
+		uint32_t frameSlot)
+	{
+		if (!m_Initialized || !m_Device || !cmd || !depthMsaa || !depthResolved || width == 0 || height == 0)
+			return false;
+		if (!m_DepthResolvePipeline)
+			EnsurePipelines();
+		if (!m_DepthResolvePipeline || !m_DepthResolvePass || !m_QuadVertexBuffer || !m_QuadIndexBuffer)
+			return false;
+
+		const uint32_t slot = frameSlot % kFramesInFlight;
+		if (!m_DepthResolveSets[slot])
+			return false;
+
+		if (!m_DepthResolveFramebuffer ||
+			m_DepthResolveTarget != depthResolved ||
+			m_DepthResolveExtent.Width != width ||
+			m_DepthResolveExtent.Height != height)
+		{
+			if (m_DepthResolveFramebuffer)
+			{
+				auto oldFb = m_DepthResolveFramebuffer;
+				Renderer::QueueRelease([oldFb]() {});
+			}
+			Rhi::FramebufferDesc fbDesc;
+			fbDesc.RenderPass = m_DepthResolvePass;
+			fbDesc.Extent = { width, height };
+			fbDesc.Attachments = { depthResolved };
+			fbDesc.DebugName = "LightingPostProcess.DepthResolveFB";
+			m_DepthResolveFramebuffer = m_Device->CreateFramebuffer(fbDesc);
+			m_DepthResolveTarget = depthResolved;
+			m_DepthResolveExtent = { width, height };
+			if (!m_DepthResolveFramebuffer)
+				return false;
+		}
+
+		Rhi::ResourceBarrier toRead;
+		toRead.Texture = depthMsaa;
+		toRead.Before = Rhi::ResourceState::DepthStencilAttachment;
+		toRead.After = Rhi::ResourceState::ShaderReadOnly;
+		cmd->PipelineBarrier({ toRead });
+
+		m_DepthResolveSets[slot]->Update({
+			{ 14, 0, Rhi::DescriptorType::SampledImage, nullptr, 0, 0, depthMsaa, nullptr }
+		});
+
+		Rhi::ClearValue depthClear;
+		depthClear.IsDepthStencil = true;
+		depthClear.DepthStencil.Depth = 1.0f;
+		depthClear.DepthStencil.Stencil = 0;
+		cmd->BeginRenderPass(m_DepthResolvePass, m_DepthResolveFramebuffer, { depthClear });
+		cmd->SetViewport({ 0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f });
+		cmd->SetScissor({ 0, 0, width, height });
+		cmd->BindPipeline(m_DepthResolvePipeline);
+		cmd->BindDescriptorSet(m_DepthResolveSets[slot], 0);
+		cmd->BindVertexBuffer(0, m_QuadVertexBuffer);
+		cmd->BindIndexBuffer(m_QuadIndexBuffer, 0, Rhi::IndexType::UInt32);
+		cmd->DrawIndexed(6, 1, 0, 0, 0);
+		cmd->EndRenderPass();
+
+		Rhi::ResourceBarrier toDepth;
+		toDepth.Texture = depthMsaa;
+		toDepth.Before = Rhi::ResourceState::ShaderReadOnly;
+		toDepth.After = Rhi::ResourceState::DepthStencilAttachment;
+		cmd->PipelineBarrier({ toDepth });
+		return true;
+	}
+
 	bool LightingPostProcessGraph::Execute(
 		const Rhi::Handle<Rhi::CommandBuffer>& cmd,
 		const LightingPostProcessInputs& inputs,
@@ -2254,6 +2469,7 @@ namespace World
 		// 1. 5-Level Hi-Z Min/Max Depth Pyramid
 		Rhi::Handle<Rhi::Texture> activeHiZ0 = m_BlackDummyTexture;
 		Rhi::Handle<Rhi::Texture> activeHiZ2 = m_BlackDummyTexture;
+		bool nextHiZValid = false;
 		const bool needHiZ = inputs.DepthSampleable && m_HiZInitPipeline && m_HiZDownsamplePipeline && m_HiZFramebuffers[0] &&
 			(masterEnabled || passUbo.ModeFlags.w == 9u);
 		if (needHiZ)
@@ -2284,6 +2500,7 @@ namespace World
 			}
 			activeHiZ0 = m_HiZTextures[0];
 			activeHiZ2 = m_HiZTextures[std::min<uint32_t>(2u, kHiZMipCount - 1u)];
+			nextHiZValid = true;
 		}
 
 		// 2. Temporally-Jittered GTAO + Contact Shadows -> Cross-Bilateral Denoise
@@ -2577,12 +2794,43 @@ namespace World
 			}
 		}
 
+		// 5.5. Bilateral Separable Screen-Space Subsurface Scattering (SSSSS: Horizontal -> Vertical)
+		Rhi::Handle<Rhi::Texture> activeHdrColor = inputs.HdrColor;
+		const bool runSssss = masterEnabled && inputs.DepthSampleable && inputs.Albedo &&
+			m_SssssHorizPipeline && m_SssssVertPipeline &&
+			m_SssssTempFramebuffer && m_SssssOutFramebuffer;
+		if (runSssss)
+		{
+			auto sssssHSet = bindPassSet(passUbo, inputs.HdrColor, m_BlackDummyTexture, m_BlackDummyTexture,
+				m_BlackDummyTexture, m_BlackDummyTexture, m_BlackDummyTexture, m_BlackDummyTexture, false, false);
+			cmd->BeginRenderPass(m_HdrSinglePass, m_SssssTempFramebuffer, {});
+			cmd->SetViewport({ 0.0f, 0.0f, static_cast<float>(m_Width), static_cast<float>(m_Height), 0.0f, 1.0f });
+			cmd->SetScissor({ 0, 0, m_Width, m_Height });
+			cmd->BindPipeline(m_SssssHorizPipeline);
+			cmd->BindDescriptorSet(sssssHSet, 0);
+			drawFullscreenQuad();
+			cmd->EndRenderPass();
+			transitionTexture(m_SssssTempTex, Rhi::ResourceState::ColorAttachment, Rhi::ResourceState::ShaderReadOnly);
+
+			auto sssssVSet = bindPassSet(passUbo, m_SssssTempTex, m_BlackDummyTexture, m_BlackDummyTexture,
+				m_BlackDummyTexture, m_BlackDummyTexture, m_BlackDummyTexture, m_BlackDummyTexture, false, false);
+			cmd->BeginRenderPass(m_HdrSinglePass, m_SssssOutFramebuffer, {});
+			cmd->SetViewport({ 0.0f, 0.0f, static_cast<float>(m_Width), static_cast<float>(m_Height), 0.0f, 1.0f });
+			cmd->SetScissor({ 0, 0, m_Width, m_Height });
+			cmd->BindPipeline(m_SssssVertPipeline);
+			cmd->BindDescriptorSet(sssssVSet, 0);
+			drawFullscreenQuad();
+			cmd->EndRenderPass();
+			transitionTexture(m_SssssOutTex, Rhi::ResourceState::ColorAttachment, Rhi::ResourceState::ShaderReadOnly);
+			activeHdrColor = m_SssssOutTex;
+		}
+
 		// 6. Unified Linear-HDR Lighting Resolve
-		Rhi::Handle<Rhi::Texture> resolvedHdrTex = inputs.HdrColor;
+		Rhi::Handle<Rhi::Texture> resolvedHdrTex = activeHdrColor;
 		if (m_ResolveHdrPipeline && m_ResolvedHdrFramebuffer)
 		{
 			const Rhi::Handle<Rhi::Texture> activeEnvAtlas = (m_EnvPrefilterReady && m_EnvPrefilterAtlas) ? m_EnvPrefilterAtlas : m_BlackDummyTexture;
-			auto resolveSet = bindPassSet(passUbo, inputs.HdrColor, activeAoTexture, m_BlackDummyTexture,
+			auto resolveSet = bindPassSet(passUbo, activeHdrColor, activeAoTexture, m_BlackDummyTexture,
 				activeSsgiTexture, activeSsrTexture, activeEnvAtlas, m_NeutralExposureDummy, false, true);
 			cmd->BeginRenderPass(m_HdrSinglePass, m_ResolvedHdrFramebuffer, {});
 			cmd->SetViewport({ 0.0f, 0.0f, static_cast<float>(m_Width), static_cast<float>(m_Height), 0.0f, 1.0f });
@@ -2761,6 +3009,7 @@ namespace World
 		if (inputs.DepthSampleable && inputs.Depth)
 			transitionTexture(inputs.Depth, Rhi::ResourceState::ShaderReadOnly, Rhi::ResourceState::DepthStencilAttachment);
 
+		m_HiZHistoryValid = nextHiZValid;
 		m_DepthHistoryValid = nextDepthValid;
 		m_SsgiHistoryValid = nextSsgiValid;
 		m_SsrHistoryValid = nextSsrValid;
