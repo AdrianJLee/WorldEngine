@@ -98,31 +98,63 @@ namespace World
 		{
 			const size_t nodeCount = model.Nodes.size();
 			std::vector<glm::mat4> world(nodeCount, glm::mat4(1.0f));
-			std::vector<uint8_t> state(nodeCount, 0);
-			const auto localMatrix = [&](size_t index)
-			{
-				const JointTransform& joint = (index < pose.Joints.size()) ? pose.Joints[index] : JointTransform{};
-				return glm::translate(glm::mat4(1.0f), joint.Translation)
-					* glm::mat4_cast(joint.Rotation)
-					* glm::scale(glm::mat4(1.0f), joint.Scale);
-			};
-			std::function<glm::mat4(size_t)> resolve = [&](size_t index) -> glm::mat4
-			{
-				if (state[index] == 2)
-					return world[index];
-				if (state[index] == 1)
-					return glm::mat4(1.0f);
-				state[index] = 1;
-				glm::mat4 parentWorld(1.0f);
-				const int32_t parent = model.Nodes[index].Parent;
-				if (parent >= 0 && static_cast<size_t>(parent) < nodeCount && static_cast<size_t>(parent) != index)
-					parentWorld = resolve(static_cast<size_t>(parent));
-				world[index] = parentWorld * localMatrix(index);
-				state[index] = 2;
-				return world[index];
-			};
+			if (nodeCount == 0)
+				return world;
+			const auto* pNodes = model.Nodes.data();
+			const JointTransform* pJoints = pose.Joints.data();
+			const size_t jointCount = pose.Joints.size();
+			glm::mat4* pWorld = world.data();
+			bool topoSorted = true;
 			for (size_t i = 0; i < nodeCount; ++i)
-				resolve(i);
+			{
+				const int32_t parent = pNodes[i].Parent;
+				if (parent >= static_cast<int32_t>(i))
+				{
+					topoSorted = false;
+					break;
+				}
+				const JointTransform& jt = (i < jointCount) ? pJoints[i] : JointTransform{};
+				const glm::mat4 local = glm::translate(glm::mat4(1.0f), jt.Translation)
+					* glm::mat4_cast(jt.Rotation)
+					* glm::scale(glm::mat4(1.0f), jt.Scale);
+				pWorld[i] = (parent >= 0) ? (pWorld[static_cast<size_t>(parent)] * local) : local;
+			}
+			if (!topoSorted)
+			{
+				static thread_local std::vector<uint8_t> state;
+				static thread_local std::vector<size_t> stack;
+				state.assign(nodeCount, 0u);
+				for (size_t i = 0; i < nodeCount; ++i)
+				{
+					if (state[i] == 2u)
+						continue;
+					stack.clear();
+					size_t cur = i;
+					while (cur < nodeCount && state[cur] == 0u)
+					{
+						state[cur] = 1u;
+						stack.push_back(cur);
+						const int32_t parent = pNodes[cur].Parent;
+						if (parent >= 0 && static_cast<size_t>(parent) < nodeCount && static_cast<size_t>(parent) != cur)
+							cur = static_cast<size_t>(parent);
+						else
+							break;
+					}
+					for (size_t k = stack.size(); k > 0; --k)
+					{
+						const size_t idx = stack[k - 1];
+						const int32_t parent = pNodes[idx].Parent;
+						const JointTransform& jt = (idx < jointCount) ? pJoints[idx] : JointTransform{};
+						const glm::mat4 local = glm::translate(glm::mat4(1.0f), jt.Translation)
+							* glm::mat4_cast(jt.Rotation)
+							* glm::scale(glm::mat4(1.0f), jt.Scale);
+						const bool validParent = (parent >= 0 && static_cast<size_t>(parent) < nodeCount
+							&& static_cast<size_t>(parent) != idx && state[static_cast<size_t>(parent)] == 2u);
+						pWorld[idx] = validParent ? (pWorld[static_cast<size_t>(parent)] * local) : local;
+						state[idx] = 2u;
+					}
+				}
+			}
 			return world;
 		}
 
@@ -475,13 +507,57 @@ namespace World
 			if (weight <= 0.0f)
 				return;
 
-			const int32_t hipsIndex = FindNode(model, { "Hips", "Root" });
-			const int32_t thighLeft = FindNode(model, { "Thigh.L", "Thigh_L", "LeftUpLeg" });
-			const int32_t thighRight = FindNode(model, { "Thigh.R", "Thigh_R", "RightUpLeg" });
-			const int32_t shinLeft = FindNode(model, { "Shin.L", "Shin_L", "LeftLeg" });
-			const int32_t shinRight = FindNode(model, { "Shin.R", "Shin_R", "RightLeg" });
-			const int32_t footLeft = FindNode(model, { "Foot.L", "Foot_L", "LeftFoot" });
-			const int32_t footRight = FindNode(model, { "Foot.R", "Foot_R", "RightFoot" });
+			struct CachedFootBones
+			{
+				size_t NodeCount = 0;
+				int32_t Hips = -1;
+				int32_t ThighLeft = -1, ThighRight = -1;
+				int32_t ShinLeft = -1, ShinRight = -1;
+				int32_t FootLeft = -1, FootRight = -1;
+				float LeftRestHeight = 0.0f;
+				float RightRestHeight = 0.0f;
+				bool Valid = false;
+			};
+			static std::unordered_map<const Asset::WModelData*, CachedFootBones> s_FootCache;
+			CachedFootBones& fc = s_FootCache[&model];
+			if (fc.NodeCount != model.Nodes.size())
+			{
+				fc.NodeCount = model.Nodes.size();
+				fc.Hips = FindNode(model, { "Hips", "Root" });
+				fc.ThighLeft = FindNode(model, { "Thigh.L", "Thigh_L", "LeftUpLeg" });
+				fc.ThighRight = FindNode(model, { "Thigh.R", "Thigh_R", "RightUpLeg" });
+				fc.ShinLeft = FindNode(model, { "Shin.L", "Shin_L", "LeftLeg" });
+				fc.ShinRight = FindNode(model, { "Shin.R", "Shin_R", "RightLeg" });
+				fc.FootLeft = FindNode(model, { "Foot.L", "Foot_L", "LeftFoot" });
+				fc.FootRight = FindNode(model, { "Foot.R", "Foot_R", "RightFoot" });
+				fc.Valid = !(fc.ThighLeft < 0 || fc.ThighRight < 0 || fc.ShinLeft < 0
+					|| fc.ShinRight < 0 || fc.FootLeft < 0 || fc.FootRight < 0);
+				if (fc.Valid)
+				{
+					AnimPose bindPose;
+					bindPose.Joints.resize(model.Nodes.size());
+					for (size_t i = 0; i < model.Nodes.size(); ++i)
+					{
+						bindPose.Joints[i].Translation = model.Nodes[i].Translation;
+						bindPose.Joints[i].Rotation = SafeNormalize(model.Nodes[i].Rotation);
+						bindPose.Joints[i].Scale = model.Nodes[i].Scale;
+					}
+					const std::vector<glm::mat4> bindWorld = ComputeNodeWorld(model, bindPose);
+					fc.LeftRestHeight = glm::vec3(bindWorld[static_cast<size_t>(fc.FootLeft)][3]).y;
+					fc.RightRestHeight = glm::vec3(bindWorld[static_cast<size_t>(fc.FootRight)][3]).y;
+				}
+			}
+			if (!fc.Valid)
+				return;
+			const int32_t hipsIndex = fc.Hips;
+			const int32_t thighLeft = fc.ThighLeft;
+			const int32_t thighRight = fc.ThighRight;
+			const int32_t shinLeft = fc.ShinLeft;
+			const int32_t shinRight = fc.ShinRight;
+			const int32_t footLeft = fc.FootLeft;
+			const int32_t footRight = fc.FootRight;
+			const float leftRestHeight = fc.LeftRestHeight;
+			const float rightRestHeight = fc.RightRestHeight;
 			if (thighLeft < 0 || thighRight < 0 || shinLeft < 0 || shinRight < 0 || footLeft < 0 || footRight < 0)
 				return;
 
@@ -489,18 +565,6 @@ namespace World
 			const glm::mat4 inverseTerrain = terrainBinding.Data ? glm::inverse(terrainBinding.WorldMatrix) : glm::mat4(1.0f);
 			if (!IsFinite(inverseCharacter) || (terrainBinding.Data && !IsFinite(inverseTerrain)))
 				return;
-
-			AnimPose bindPose;
-			bindPose.Joints.resize(model.Nodes.size());
-			for (size_t i = 0; i < model.Nodes.size(); ++i)
-			{
-				bindPose.Joints[i].Translation = model.Nodes[i].Translation;
-				bindPose.Joints[i].Rotation = SafeNormalize(model.Nodes[i].Rotation);
-				bindPose.Joints[i].Scale = model.Nodes[i].Scale;
-			}
-			const std::vector<glm::mat4> bindWorld = ComputeNodeWorld(model, bindPose);
-			const float leftRestHeight = glm::vec3(bindWorld[static_cast<size_t>(footLeft)][3]).y;
-			const float rightRestHeight = glm::vec3(bindWorld[static_cast<size_t>(footRight)][3]).y;
 
 			std::vector<glm::mat4> world = ComputeNodeWorld(model, pose);
 			struct FootTarget
@@ -766,6 +830,13 @@ namespace World
 				weightSum += share[i];
 			}
 			const glm::quat kId(1.0f, 0.0f, 0.0f, 0.0f);
+			const size_t nodeCount = model.Nodes.size();
+			std::vector<uint8_t> inAimChain(nodeCount, 0u);
+			for (int32_t cn : chain)
+			{
+				if (cn >= 0 && static_cast<size_t>(cn) < nodeCount)
+					inAimChain[static_cast<size_t>(cn)] = 1u;
+			}
 			for (size_t i = 0; i < chain.size(); ++i)
 			{
 				const int32_t nodeIdx = chain[i];
@@ -777,7 +848,22 @@ namespace World
 					? MatrixRotation(world[static_cast<size_t>(pIdx)]) : kId;
 				const glm::quat newWorldRot = SafeNormalize(stepRot * curWorldRot);
 				pose.Joints[static_cast<size_t>(nodeIdx)].Rotation = SafeNormalize(glm::inverse(parentWorldRot) * newWorldRot);
-				world = ComputeNodeWorld(model, pose);
+				if (i + 1u < chain.size())
+				{
+					for (size_t n = static_cast<size_t>(nodeIdx); n < nodeCount; ++n)
+					{
+						if (n != static_cast<size_t>(nodeIdx) && !inAimChain[n])
+							continue;
+						const JointTransform& j = (n < pose.Joints.size()) ? pose.Joints[n] : JointTransform{};
+						const int32_t np = model.Nodes[n].Parent;
+						const glm::mat4 pWorld = (np >= 0 && static_cast<size_t>(np) < nodeCount && static_cast<size_t>(np) != n)
+							? world[static_cast<size_t>(np)] : glm::mat4(1.0f);
+						world[n] = pWorld
+							* glm::translate(glm::mat4(1.0f), j.Translation)
+							* glm::mat4_cast(j.Rotation)
+							* glm::scale(glm::mat4(1.0f), j.Scale);
+					}
+				}
 			}
 			(void)characterWorld;
 		}
@@ -854,16 +940,38 @@ namespace World
 					bodySpheres.push_back({ glm::vec3(characterWorld * glm::vec4(centerModel, 1.0f)), radius });
 				};
 
-				const int32_t headIdx = FindNode(model, { "Head", "head" });
-				const int32_t neckIdx = FindNode(model, { "Neck", "neck" });
-				const int32_t chestIdx = FindNode(model, { "Chest", "Spine2", "UpperChest" });
-				const int32_t spineMidIdx = FindNode(model, { "Spine_Mid", "Spine1" });
-				const int32_t spineIdx = FindNode(model, { "Spine", "spine" });
-				const int32_t hipsIdx = FindNode(model, { "Hips", "Pelvis", "hips" });
-				const int32_t thighL = FindNode(model, { "Thigh.L", "Thigh_L", "LeftUpLeg" });
-				const int32_t thighR = FindNode(model, { "Thigh.R", "Thigh_R", "RightUpLeg" });
-				const int32_t shinL = FindNode(model, { "Shin.L", "Shin_L", "LeftLeg" });
-				const int32_t shinR = FindNode(model, { "Shin.R", "Shin_R", "RightLeg" });
+				struct CachedSpringBodyBones
+				{
+					size_t NodeCount = 0;
+					int32_t Head = -1, Neck = -1, Chest = -1, SpineMid = -1, Spine = -1, Hips = -1;
+					int32_t ThighL = -1, ThighR = -1, ShinL = -1, ShinR = -1;
+				};
+				static std::unordered_map<const Asset::WModelData*, CachedSpringBodyBones> s_SpringBodyCache;
+				CachedSpringBodyBones& sbb = s_SpringBodyCache[&model];
+				if (sbb.NodeCount != model.Nodes.size())
+				{
+					sbb.NodeCount = model.Nodes.size();
+					sbb.Head = FindNode(model, { "Head", "head" });
+					sbb.Neck = FindNode(model, { "Neck", "neck" });
+					sbb.Chest = FindNode(model, { "Chest", "Spine2", "UpperChest" });
+					sbb.SpineMid = FindNode(model, { "Spine_Mid", "Spine1" });
+					sbb.Spine = FindNode(model, { "Spine", "spine" });
+					sbb.Hips = FindNode(model, { "Hips", "Pelvis", "hips" });
+					sbb.ThighL = FindNode(model, { "Thigh.L", "Thigh_L", "LeftUpLeg" });
+					sbb.ThighR = FindNode(model, { "Thigh.R", "Thigh_R", "RightUpLeg" });
+					sbb.ShinL = FindNode(model, { "Shin.L", "Shin_L", "LeftLeg" });
+					sbb.ShinR = FindNode(model, { "Shin.R", "Shin_R", "RightLeg" });
+				}
+				const int32_t headIdx = sbb.Head;
+				const int32_t neckIdx = sbb.Neck;
+				const int32_t chestIdx = sbb.Chest;
+				const int32_t spineMidIdx = sbb.SpineMid;
+				const int32_t spineIdx = sbb.Spine;
+				const int32_t hipsIdx = sbb.Hips;
+				const int32_t thighL = sbb.ThighL;
+				const int32_t thighR = sbb.ThighR;
+				const int32_t shinL = sbb.ShinL;
+				const int32_t shinR = sbb.ShinR;
 
 				addBoneSphere(headIdx, glm::vec3(0.0f, 0.08f, 0.0f), std::max(baseR * 0.95f, 0.105f * charScale));
 				addBoneSphere(neckIdx, glm::vec3(0.0f, 0.03f, 0.0f), std::max(baseR * 0.65f, 0.075f * charScale));

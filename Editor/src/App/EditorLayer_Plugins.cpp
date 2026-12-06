@@ -520,6 +520,10 @@ void EditorLayer::OnDetach(){
 			m_AiServer.reset();
 		}
 		WaitForPendingModelImports();
+		if (m_SceneLoad.Thread.joinable())
+			m_SceneLoad.Thread.join();
+		m_SceneLoad.Active = false;
+		m_SceneLoadStatus = SceneLoadStatus {};
 		if (m_CookingThread.joinable())
 			m_CookingThread.join();
 		m_ShowCookingProgress = false;
@@ -692,6 +696,9 @@ void EditorLayer::OnUpdate(Timestep ts){
 		PollCppModuleBuild();
 		PollPluginBuild();
 		PollAsyncModelImports();
+		TickAsyncOpenScene();
+		if (m_SceneLoad.Active)
+			return;
 		if (!m_ActiveScene || !m_SceneRenderer)
 			return;
 		PollScriptHotReload(ts.GetSeconds());
@@ -755,6 +762,7 @@ void EditorLayer::OnUpdate(Timestep ts){
 
 		{
 			WLD_TRACE_SCOPE("Renderer Draw");
+			LayerTimingScope sceneTickScope(LayerTimingState().SceneTick);
 			m_Shell.SyncSequencerSceneControl(m_Document.GetScene().get(), m_SceneState == SceneState::Edit);
 			switch (m_SceneState)
 			{
@@ -794,6 +802,15 @@ void EditorLayer::OnUpdate(Timestep ts){
 					m_PlayHost.Tick(ts, /*render=*/false);
 					if (m_ScenePaused)
 						m_ActiveScene->FlushStructuralChanges();
+					if (LayerTimingState().Enabled && m_ActiveScene)
+					{
+						static uint32_t s_SysTimingCounter = 0;
+						if (++s_SysTimingCounter >= 120)
+						{
+							s_SysTimingCounter = 0;
+							WLD_CORE_INFO("[scene-systems] {0}", Scene::GetFrameSystemStatsDescription(*m_ActiveScene));
+						}
+					}
 					break;
 				}
 			}
@@ -863,6 +880,7 @@ void EditorLayer::OnUpdate(Timestep ts){
 			&& !hasAutomatedSceneCaptureOrPick;
 		if (!skipHiddenViewportRender)
 		{
+		LayerTimingScope sceneRenderScope(LayerTimingState().SceneRender);
 		m_SceneRenderer->BeginScene(m_ActiveScene.get(), m_RendererOptions);
 		m_SceneRenderer->SetDeltaSeconds(m_LastDeltaSeconds);
 		const Entity outlineEntity = (m_SceneState != SceneState::Play) ? selectedEntity : Entity {};
@@ -1522,9 +1540,454 @@ void EditorLayer::OpenScene(){
 	}
 
 void EditorLayer::OpenScene(const std::filesystem::path& path){
-		if (path.empty())
+		if (path.empty() || m_SceneLoad.Active)
 			return;
-		RequestAction([this, path]() { DoOpenScene(path); });
+		const bool headless = (std::getenv("WLD_HEADLESS") != nullptr);
+		if (headless)
+			RequestAction([this, path]() { DoOpenScene(path); });
+		else
+			RequestAction([this, path]() { BeginAsyncOpenScene(path); });
+	}
+
+void EditorLayer::FocusCameraOnLoadedScene(bool wasPendingReopen){
+		if (wasPendingReopen || !m_ActiveScene)
+			return;
+		const entt::registry& registry = static_cast<const Scene*>(m_ActiveScene.get())->GetRegistry();
+		bool focused = false;
+		for (auto [h, tc] : registry.view<TerrainComponent>().each())
+		{
+			glm::vec3 terrainPos { 0.0f };
+			if (const auto* xf = registry.try_get<TransformComponent>(h))
+				terrainPos = xf->Location;
+			auto terrainData = TerrainRenderer::GetOrCreateTerrainData(tc.TerrainAsset, tc.CellSize, tc.HeightScale);
+			const float widthWorld = terrainData && terrainData->GetWidth() > 1
+				? static_cast<float>(terrainData->GetWidth() - 1) * tc.CellSize
+				: static_cast<float>(std::max(16u, tc.ChunkResolution)) * tc.CellSize;
+			const float heightWorld = terrainData && terrainData->GetHeight() > 1
+				? static_cast<float>(terrainData->GetHeight() - 1) * tc.CellSize
+				: widthWorld;
+			const float extent = std::max(widthWorld, heightWorld);
+			const glm::vec3 targetPos = terrainPos + glm::vec3(widthWorld * 0.5f, std::min(12.0f, extent * 0.15f), heightWorld * 0.5f);
+			const float targetDist = std::clamp(extent * 0.72f, 18.0f, 180.0f);
+			m_Viewport3D = true;
+			m_EditorCamera3D.Set2DMode(false);
+			m_EditorCamera3D.FocusOn(targetPos, targetDist);
+			m_EditorCamera3D.SetYawPitch(180.0f, 26.0f);
+			m_EditorCamera.SetFocalPoint(targetPos);
+			m_EditorCamera.SetOrthographicSize(targetDist * 1.5f);
+			focused = true;
+			break;
+		}
+
+		if (!focused)
+		{
+			Entity primaryCam = m_ActiveScene->GetPrimaryCameraEntity();
+			if (primaryCam.IsValid() && primaryCam.HasComponent<CameraComponent>())
+			{
+				const auto& camComp = primaryCam.GetComponent<CameraComponent>();
+				if (camComp.Camera.m_ProjectionType == CameraSettings::ProjectionType::Perspective)
+				{
+					glm::vec3 camPos { 0.0f, 5.0f, 15.0f };
+					glm::vec3 targetPos { 0.0f, 1.5f, 0.0f };
+					if (primaryCam.HasComponent<TransformComponent>())
+					{
+						const auto& trans = primaryCam.GetComponent<TransformComponent>();
+						camPos = trans.Location;
+						const glm::vec3 fwd = trans.Rotation * glm::vec3(0.0f, 0.0f, -1.0f);
+						targetPos = trans.Location + fwd * 25.0f;
+					}
+					const float targetDist = std::clamp(glm::distance(camPos, targetPos), 15.0f, 60.0f);
+					m_Viewport3D = true;
+					m_EditorCamera3D.Set2DMode(false);
+					m_EditorCamera3D.FocusOn(targetPos, targetDist);
+					m_EditorCamera3D.SetYawPitch(180.0f, 22.0f);
+					m_EditorCamera.SetFocalPoint(targetPos);
+					m_EditorCamera.SetOrthographicSize(targetDist * 1.5f);
+				}
+			}
+		}
+	}
+
+void EditorLayer::BeginAsyncOpenScene(const std::filesystem::path& path){
+		if (m_SceneLoad.Thread.joinable())
+			m_SceneLoad.Thread.join();
+		if (m_SceneLoad.MeshletFuture.valid())
+			m_SceneLoad.MeshletFuture.wait();
+
+		WLD_CORE_INFO("Opening scene (async): {0}", path.string());
+		m_SceneLoad.Active = true;
+		m_SceneLoad.IsSingleFile = (path.extension() != Level::LevelPackage::EntryExtension);
+		m_SceneLoad.Phase = SceneLoadPhase::ReadingFiles;
+		m_SceneLoad.Path = path;
+		m_SceneLoad.Package = std::make_shared<Level::LevelPackage>();
+		m_SceneLoad.InstState = Level::LevelPackage::InstantiateState {};
+		m_SceneLoad.ReadFinished.store(false, std::memory_order_relaxed);
+		m_SceneLoad.ReadOk = false;
+		m_SceneLoad.ReadError.clear();
+		m_SceneLoad.FilesDone.store(0, std::memory_order_relaxed);
+		m_SceneLoad.FilesTotal.store(0, std::memory_order_relaxed);
+		m_SceneLoad.WarmupMeshes.clear();
+		m_SceneLoad.WarmupCursor = 0;
+		m_SceneLoad.WarmupMaterials.clear();
+		m_SceneLoad.MaterialCursor = 0;
+		m_SceneLoad.SeenMaterials.clear();
+		m_SceneLoad.SeenTextures.clear();
+		m_SceneLoad.WarmupMeshlets.clear();
+		m_SceneLoad.MeshletCursor = 0;
+		m_SceneLoad.MeshletBuildRunning = false;
+		m_SceneLoad.RendererWarmedUp = false;
+		m_SceneLoad.InitialAssetTotal = 0;
+
+		m_SceneLoadStatus = SceneLoadStatus {};
+		m_SceneLoadStatus.Active = true;
+		m_SceneLoadStatus.Phase = SceneLoadPhase::ReadingFiles;
+		m_SceneLoadStatus.LevelName = path.stem().string();
+		m_SceneLoadStatus.StageText = Wui::Tr("modal.loading_level.stage.reading", "Reading level files...");
+		m_SceneLoadStatus.Progress = 0.02f;
+
+		if (m_SceneLoad.IsSingleFile)
+		{
+			m_SceneLoad.ReadOk = true;
+			m_SceneLoad.ReadFinished.store(true, std::memory_order_release);
+			return;
+		}
+
+		std::shared_ptr<Level::LevelPackage> pkg = m_SceneLoad.Package;
+		m_SceneLoad.Thread = std::thread([this, pkg, path]()
+		{
+			std::string err;
+			const bool ok = pkg->LoadWithProgress(path, &m_SceneLoad.FilesDone, &m_SceneLoad.FilesTotal, &err);
+			m_SceneLoad.ReadOk = ok;
+			m_SceneLoad.ReadError = std::move(err);
+			m_SceneLoad.ReadFinished.store(true, std::memory_order_release);
+		});
+	}
+
+void EditorLayer::TickAsyncOpenScene(){
+		if (!m_SceneLoad.Active)
+			return;
+
+		if (m_SceneLoad.Phase == SceneLoadPhase::ReadingFiles)
+		{
+			const size_t done = m_SceneLoad.FilesDone.load(std::memory_order_acquire);
+			const size_t total = m_SceneLoad.FilesTotal.load(std::memory_order_acquire);
+			const float frac = (total > 0) ? static_cast<float>(done) / static_cast<float>(total) : 0.25f;
+			m_SceneLoadStatus.Progress = std::max(m_SceneLoadStatus.Progress, 0.02f + 0.23f * std::clamp(frac, 0.0f, 1.0f));
+			m_SceneLoadStatus.DoneCount = done;
+			m_SceneLoadStatus.TotalCount = total;
+
+			if (!m_SceneLoad.ReadFinished.load(std::memory_order_acquire))
+				return;
+
+			if (m_SceneLoad.Thread.joinable())
+				m_SceneLoad.Thread.join();
+
+			if (!m_SceneLoad.ReadOk)
+			{
+				const std::string err = m_SceneLoad.ReadError.empty()
+					? ("Failed to load level: " + m_SceneLoad.Path.string())
+					: m_SceneLoad.ReadError;
+				m_SceneLoad.Active = false;
+				m_SceneLoadStatus = SceneLoadStatus {};
+				ShowError(err);
+				if (m_PendingSceneReopen.Pending)
+				{
+					m_PendingSceneReopen = SceneReopenSnapshot {};
+					WLD_CORE_ERROR("[asset-hot-reload] scene auto reopen failed: {0} (the current document is kept)", err);
+					RebaselineExternalSceneWatch();
+				}
+				return;
+			}
+
+			if (!m_SceneLoad.IsSingleFile)
+			{
+				if (!m_SceneLoad.Package->GetName().empty())
+					m_SceneLoadStatus.LevelName = m_SceneLoad.Package->GetName();
+				m_SceneLoad.Package->BeginInstantiate(Application::Get().GetContext(), m_SceneLoad.InstState);
+			}
+			m_SceneLoad.Phase = SceneLoadPhase::InstantiatingEntities;
+			m_SceneLoadStatus.Phase = SceneLoadPhase::InstantiatingEntities;
+			m_SceneLoadStatus.StageText = Wui::Tr("modal.loading_level.stage.instantiating", "Instantiating scene entities...");
+			m_SceneLoadStatus.Progress = std::max(m_SceneLoadStatus.Progress, 0.25f);
+			m_SceneLoadStatus.DoneCount = 0;
+			m_SceneLoadStatus.TotalCount = m_SceneLoad.IsSingleFile ? 1u : m_SceneLoad.Package->GetEntityCount();
+			return;
+		}
+
+		if (m_SceneLoad.Phase == SceneLoadPhase::InstantiatingEntities)
+		{
+			bool instDone = false;
+			if (m_SceneLoad.IsSingleFile)
+			{
+				if (!m_Document.LoadFromFile(m_SceneLoad.Path))
+				{
+					const std::string err = m_Document.GetLastError();
+					m_SceneLoad.Active = false;
+					m_SceneLoadStatus = SceneLoadStatus {};
+					ShowError(err);
+					return;
+				}
+				instDone = true;
+			}
+			else
+			{
+				instDone = m_SceneLoad.Package->StepInstantiate(m_SceneLoad.InstState, 8u, 5.0);
+				const size_t totalEnts = m_SceneLoad.Package->GetEntityCount();
+				const size_t doneEnts = std::min(m_SceneLoad.InstState.EntityIndex, totalEnts);
+				const float frac = (totalEnts > 0) ? static_cast<float>(doneEnts) / static_cast<float>(totalEnts) : 1.0f;
+				m_SceneLoadStatus.Progress = std::max(m_SceneLoadStatus.Progress, 0.25f + 0.25f * std::clamp(frac, 0.0f, 1.0f));
+				m_SceneLoadStatus.DoneCount = doneEnts;
+				m_SceneLoadStatus.TotalCount = totalEnts;
+				if (instDone)
+					m_Document.AdoptLoadedLevel(m_SceneLoad.Path, *m_SceneLoad.Package, m_SceneLoad.InstState.TargetScene);
+			}
+
+			if (!instDone)
+				return;
+
+			SetSceneState(SceneState::Edit);
+			UpdateSceneContext(m_Document.GetScene());
+			if (m_Document.GetScene())
+				m_Document.GetScene()->SetScenePath(m_SceneLoad.Path.string());
+
+			ScenePrefetchResult prefetch;
+			if (m_Document.GetScene())
+			{
+				prefetch = PrefetchSceneAssets(
+					m_Document.GetScene()->GetContext(), *m_Document.GetScene());
+				WLD_CORE_INFO("[load] scene '{0}': assets prefetched={1} already-known={2} ({3})",
+					m_SceneLoad.Path.string(), prefetch.Requested, prefetch.AlreadyKnown, DescribeAssetLoads());
+			}
+			RebaselineExternalSceneWatch();
+			const bool wasPendingReopen = m_PendingSceneReopen.Pending;
+			RestoreSceneReopenSnapshot();
+			FocusCameraOnLoadedScene(wasPendingReopen);
+
+			m_SceneLoad.WarmupMeshes = std::move(prefetch.MeshPaths);
+			m_SceneLoad.WarmupCursor = 0;
+			m_SceneLoad.WarmupMaterials = std::move(prefetch.MaterialPaths);
+			m_SceneLoad.MaterialCursor = 0;
+			m_SceneLoad.SeenMaterials.clear();
+			m_SceneLoad.SeenTextures.clear();
+			for (const PathId mp : m_SceneLoad.WarmupMaterials)
+				m_SceneLoad.SeenMaterials.insert(mp.Value);
+			m_SceneLoad.WarmupMeshlets = std::move(prefetch.Meshlets);
+			m_SceneLoad.MeshletCursor = 0;
+			m_SceneLoad.MeshletBuildRunning = false;
+			m_SceneLoad.RendererWarmedUp = false;
+			const size_t pendingMesh = PendingAssetLoads();
+			const size_t pendingTex = TextureLibrary::Get().PendingCount();
+			m_SceneLoad.InitialAssetTotal = std::max<size_t>(
+				1u, pendingMesh + pendingTex + m_SceneLoad.WarmupMeshes.size() + m_SceneLoad.WarmupMaterials.size() + m_SceneLoad.WarmupMeshlets.size());
+
+			m_SceneLoad.Phase = SceneLoadPhase::PrefetchingAssets;
+			m_SceneLoadStatus.Phase = SceneLoadPhase::PrefetchingAssets;
+			m_SceneLoadStatus.StageText = Wui::Tr("modal.loading_level.stage.prefetching", "Preloading meshes, LODs & textures...");
+			m_SceneLoadStatus.Progress = std::max(m_SceneLoadStatus.Progress, 0.50f);
+			return;
+		}
+
+		if (m_SceneLoad.Phase == SceneLoadPhase::PrefetchingAssets)
+		{
+			size_t loaderPending = 0;
+			size_t loaderReady = 0;
+			if (m_ActiveScene)
+			{
+				if (AsyncLoader* loader = m_ActiveScene->GetContext().Resources().TryGet<AsyncLoader>())
+				{
+					loader->PumpCompletions(nullptr, 6u);
+					loaderPending = loader->PendingCount();
+					loaderReady = loader->ReadyCount();
+				}
+			}
+			TextureLibrary::Get().PumpCompletions(8u);
+			const size_t texPending = TextureLibrary::Get().PendingCount();
+
+			if (!m_SceneLoad.RendererWarmedUp && m_SceneRenderer)
+			{
+				m_SceneRenderer->WarmupSceneResources();
+				m_SceneLoad.RendererWarmedUp = true;
+			}
+
+			const auto warmupStart = std::chrono::steady_clock::now();
+			while (m_SceneLoad.MaterialCursor < m_SceneLoad.WarmupMaterials.size())
+			{
+				const PathId matPath = m_SceneLoad.WarmupMaterials[m_SceneLoad.MaterialCursor++];
+				if (Ref<Material> mat = MaterialLibrary::Get().Load(matPath))
+					MaterialLibrary::Get().EnsureCookedSurfacePipeline(*mat);
+				const double elapsedMs = std::chrono::duration<double, std::milli>(
+					std::chrono::steady_clock::now() - warmupStart).count();
+				if (elapsedMs >= 5.0)
+					break;
+			}
+
+			while (m_SceneLoad.WarmupCursor < m_SceneLoad.WarmupMeshes.size())
+			{
+				const PathId meshPath = m_SceneLoad.WarmupMeshes[m_SceneLoad.WarmupCursor];
+				if (Ref<Mesh> cached = Mesh::FindCachedWModel(meshPath))
+				{
+					Renderer3D::WarmupMeshBuffers(cached);
+					for (const std::string& slotMat : cached->GetMaterialSlots())
+					{
+						if (slotMat.empty()) continue;
+						const PathId slotPid = StringPool::Get().InternPath(slotMat);
+						if (!slotPid.IsValid() || !m_SceneLoad.SeenMaterials.insert(slotPid.Value).second)
+							continue;
+						m_SceneLoad.WarmupMaterials.push_back(slotPid);
+						if (Ref<Material> mat = MaterialLibrary::Get().Load(slotPid))
+						{
+							const MaterialDesc& desc = mat->GetDesc();
+							const auto reqSlotTex = [&](const std::string& texPath, bool srgb)
+							{
+								if (texPath.empty() || !m_SceneLoad.SeenTextures.insert(texPath + (srgb ? ":1" : ":0")).second)
+									return;
+								TextureLibrary::Get().RequestAsync(texPath, srgb);
+							};
+							reqSlotTex(desc.AlbedoTexture, true);
+							reqSlotTex(desc.NormalTexture, false);
+							reqSlotTex(desc.MetallicRoughnessTexture, false);
+							reqSlotTex(desc.OcclusionTexture, false);
+							reqSlotTex(desc.EmissiveTexture, true);
+							reqSlotTex(desc.HeightTexture, false);
+							reqSlotTex(desc.WrinkleNormalTexture, false);
+							for (const MaterialParamDecl& decl : mat->Params())
+							{
+								if (IsTextureParamType(decl.Type))
+									reqSlotTex(mat->ResolvedParamValue(decl.Name), true);
+							}
+						}
+					}
+					++m_SceneLoad.WarmupCursor;
+				}
+				else if (Mesh::IsWModelMissing(meshPath))
+				{
+					++m_SceneLoad.WarmupCursor;
+				}
+				else
+				{
+					if (loaderPending == 0 && loaderReady == 0)
+					{
+						++m_SceneLoad.WarmupCursor;
+					}
+					else
+					{
+						break;
+					}
+				}
+				const double elapsedMs = std::chrono::duration<double, std::milli>(
+					std::chrono::steady_clock::now() - warmupStart).count();
+				if (elapsedMs >= 5.0)
+					break;
+			}
+
+			if (m_SceneLoad.MeshletBuildRunning && m_SceneLoad.MeshletFuture.valid()
+				&& m_SceneLoad.MeshletFuture.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready)
+			{
+				m_SceneLoad.MeshletFuture.get();
+				m_SceneLoad.MeshletBuildRunning = false;
+				if (m_SceneLoad.MeshletCursor < m_SceneLoad.WarmupMeshlets.size())
+				{
+					const SceneMeshletPrefetchTarget& tgt = m_SceneLoad.WarmupMeshlets[m_SceneLoad.MeshletCursor];
+					if (m_SceneRenderer)
+					{
+						if (Ref<Mesh> cached = Mesh::FindCachedWModel(tgt.MeshPath))
+						{
+							const std::string& mp = StringPool::Get().PathOf(tgt.MeshPath);
+							const std::string key = (tgt.MeshIndex > 0u)
+								? ("wmodel:" + mp + ":" + std::to_string(tgt.MeshIndex))
+								: ("wmodel:" + mp);
+							m_SceneRenderer->WarmupMeshletCache(cached, key, tgt.MeshIndex, tgt.MaxV, tgt.MaxT);
+						}
+					}
+					++m_SceneLoad.MeshletCursor;
+				}
+			}
+			if (!m_SceneLoad.MeshletBuildRunning && m_SceneLoad.MeshletCursor < m_SceneLoad.WarmupMeshlets.size())
+			{
+				const SceneMeshletPrefetchTarget& tgt = m_SceneLoad.WarmupMeshlets[m_SceneLoad.MeshletCursor];
+				if (Ref<Mesh> cached = Mesh::FindCachedWModel(tgt.MeshPath))
+				{
+					const std::string& mp = StringPool::Get().PathOf(tgt.MeshPath);
+					const std::string key = (tgt.MeshIndex > 0u)
+						? ("wmodel:" + mp + ":" + std::to_string(tgt.MeshIndex))
+						: ("wmodel:" + mp);
+					if (MeshletBuilder::FindCachedGpuMeshlets(key, tgt.MaxV, tgt.MaxT))
+					{
+						if (m_SceneRenderer)
+							m_SceneRenderer->WarmupMeshletCache(cached, key, tgt.MeshIndex, tgt.MaxV, tgt.MaxT);
+						++m_SceneLoad.MeshletCursor;
+					}
+					else
+					{
+						const uint32_t meshIdx = tgt.MeshIndex;
+						const uint32_t maxV = tgt.MaxV;
+						const uint32_t maxT = tgt.MaxT;
+						m_SceneLoad.MeshletBuildRunning = true;
+						m_SceneLoad.MeshletFuture = std::async(std::launch::async,
+							[cached, key, meshIdx, maxV, maxT]()
+							{
+								const MeshDesc& srcDesc = cached->GetDesc();
+								const uint32_t stride = srcDesc.Layout.GetStride(0);
+								const uint32_t vCount = cached->GetVertexCount();
+								if (stride < sizeof(glm::vec3) || srcDesc.VertexData.size() < static_cast<size_t>(vCount) * stride)
+									return;
+								std::vector<glm::vec3> verts(vCount);
+								for (uint32_t vi = 0; vi < vCount; ++vi)
+									std::memcpy(&verts[vi], srcDesc.VertexData.data() + static_cast<size_t>(vi) * stride, sizeof(glm::vec3));
+								std::vector<uint32_t> idxs;
+								if (cached->HasSubmeshes() && !cached->GetMeshes().empty())
+								{
+									const uint32_t mIdx = (meshIdx > 0u && static_cast<size_t>(meshIdx) < cached->GetMeshes().size()) ? meshIdx : 0u;
+									const MeshRange& range = cached->GetMeshes()[mIdx];
+									for (uint32_t off = 0; off < range.SubmeshCount; ++off)
+									{
+										const uint32_t smIdx = range.FirstSubmesh + off;
+										if (smIdx >= cached->GetSubmeshes().size()) break;
+										const MeshSubmesh& sm = cached->GetSubmeshes()[smIdx];
+										for (uint32_t k = 0; k < sm.IndexCount && (sm.IndexOffset + k) < srcDesc.Indices.size(); ++k)
+											idxs.push_back(srcDesc.Indices[sm.IndexOffset + k]);
+									}
+								}
+								if (idxs.empty())
+									idxs = srcDesc.Indices;
+								if (!verts.empty() && idxs.size() >= 3u)
+									MeshletBuilder::GetOrBuildCachedGpuMeshlets(key, verts, idxs, maxV, maxT);
+							});
+					}
+				}
+				else if (Mesh::IsWModelMissing(tgt.MeshPath) || (loaderPending == 0 && loaderReady == 0))
+				{
+					++m_SceneLoad.MeshletCursor;
+				}
+			}
+
+			const size_t warmupRemain = ((m_SceneLoad.WarmupMeshes.size() > m_SceneLoad.WarmupCursor)
+				? (m_SceneLoad.WarmupMeshes.size() - m_SceneLoad.WarmupCursor) : 0u)
+				+ ((m_SceneLoad.WarmupMaterials.size() > m_SceneLoad.MaterialCursor)
+				? (m_SceneLoad.WarmupMaterials.size() - m_SceneLoad.MaterialCursor) : 0u)
+				+ ((m_SceneLoad.WarmupMeshlets.size() > m_SceneLoad.MeshletCursor)
+				? (m_SceneLoad.WarmupMeshlets.size() - m_SceneLoad.MeshletCursor) : 0u);
+			const size_t remaining = loaderPending + loaderReady + texPending + warmupRemain;
+			const size_t total = std::max(m_SceneLoad.InitialAssetTotal, remaining);
+			const size_t done = (total > remaining) ? (total - remaining) : 0u;
+			const float frac = (total > 0) ? static_cast<float>(done) / static_cast<float>(total) : 1.0f;
+
+			m_SceneLoadStatus.Progress = std::max(m_SceneLoadStatus.Progress, 0.50f + 0.50f * std::clamp(frac, 0.0f, 1.0f));
+			m_SceneLoadStatus.DoneCount = done;
+			m_SceneLoadStatus.TotalCount = total;
+
+			if (remaining == 0)
+			{
+				m_SceneLoadStatus.Progress = 1.0f;
+				m_HasValidSceneImage = false;
+				m_SceneLoad.Active = false;
+				m_SceneLoad.Package.reset();
+				m_SceneLoad.WarmupMeshes.clear();
+				m_SceneLoad.WarmupMaterials.clear();
+				m_SceneLoad.WarmupMeshlets.clear();
+				m_SceneLoadStatus.Active = false;
+			}
+		}
 	}
 
 void EditorLayer::DoOpenScene(const std::filesystem::path& path){
@@ -1554,64 +2017,7 @@ void EditorLayer::DoOpenScene(const std::filesystem::path& path){
 		RebaselineExternalSceneWatch();
 		const bool wasPendingReopen = m_PendingSceneReopen.Pending;
 		RestoreSceneReopenSnapshot();
-
-		if (!wasPendingReopen && m_ActiveScene)
-		{
-			const entt::registry& registry = static_cast<const Scene*>(m_ActiveScene.get())->GetRegistry();
-			bool focused = false;
-			for (auto [h, tc] : registry.view<TerrainComponent>().each())
-			{
-				glm::vec3 terrainPos { 0.0f };
-				if (const auto* xf = registry.try_get<TransformComponent>(h))
-					terrainPos = xf->Location;
-				auto terrainData = TerrainRenderer::GetOrCreateTerrainData(tc.TerrainAsset, tc.CellSize, tc.HeightScale);
-				const float widthWorld = terrainData && terrainData->GetWidth() > 1
-					? static_cast<float>(terrainData->GetWidth() - 1) * tc.CellSize
-					: static_cast<float>(std::max(16u, tc.ChunkResolution)) * tc.CellSize;
-				const float heightWorld = terrainData && terrainData->GetHeight() > 1
-					? static_cast<float>(terrainData->GetHeight() - 1) * tc.CellSize
-					: widthWorld;
-				const float extent = std::max(widthWorld, heightWorld);
-				const glm::vec3 targetPos = terrainPos + glm::vec3(widthWorld * 0.5f, std::min(12.0f, extent * 0.15f), heightWorld * 0.5f);
-				const float targetDist = std::clamp(extent * 0.72f, 18.0f, 180.0f);
-				m_Viewport3D = true;
-				m_EditorCamera3D.Set2DMode(false);
-				m_EditorCamera3D.FocusOn(targetPos, targetDist);
-				m_EditorCamera3D.SetYawPitch(180.0f, 26.0f);
-				m_EditorCamera.SetFocalPoint(targetPos);
-				m_EditorCamera.SetOrthographicSize(targetDist * 1.5f);
-				focused = true;
-				break;
-			}
-
-			if (!focused)
-			{
-				Entity primaryCam = m_ActiveScene->GetPrimaryCameraEntity();
-				if (primaryCam.IsValid() && primaryCam.HasComponent<CameraComponent>())
-				{
-					const auto& camComp = primaryCam.GetComponent<CameraComponent>();
-					if (camComp.Camera.m_ProjectionType == CameraSettings::ProjectionType::Perspective)
-					{
-						glm::vec3 camPos { 0.0f, 5.0f, 15.0f };
-						glm::vec3 targetPos { 0.0f, 1.5f, 0.0f };
-						if (primaryCam.HasComponent<TransformComponent>())
-						{
-							const auto& trans = primaryCam.GetComponent<TransformComponent>();
-							camPos = trans.Location;
-							const glm::vec3 fwd = trans.Rotation * glm::vec3(0.0f, 0.0f, -1.0f);
-							targetPos = trans.Location + fwd * 25.0f;
-						}
-						const float targetDist = std::clamp(glm::distance(camPos, targetPos), 15.0f, 60.0f);
-						m_Viewport3D = true;
-						m_EditorCamera3D.Set2DMode(false);
-						m_EditorCamera3D.FocusOn(targetPos, targetDist);
-						m_EditorCamera3D.SetYawPitch(180.0f, 22.0f);
-						m_EditorCamera.SetFocalPoint(targetPos);
-						m_EditorCamera.SetOrthographicSize(targetDist * 1.5f);
-					}
-				}
-			}
-		}
+		FocusCameraOnLoadedScene(wasPendingReopen);
 	}
 
 std::size_t EditorLayer::PendingAssetLoads() const{

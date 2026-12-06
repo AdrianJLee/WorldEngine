@@ -13,6 +13,7 @@
 
 #include <glm/glm.hpp>
 
+#include <array>
 #include <unordered_set>
 #include <atomic>
 #include <chrono>
@@ -56,6 +57,9 @@ namespace World
 		void SubmitScene(const Camera& camera, const glm::mat4& cameraTransform);
 
 		void OnResize(uint32_t width, uint32_t height);
+		void WarmupSceneResources();
+		void WarmupMeshletCache(const Ref<Mesh>& srcMesh, const std::string& clusterCacheKey,
+			uint32_t meshIndex = 0u, uint32_t maxV = 64u, uint32_t maxT = 126u);
 
 		Ref<Framebuffer> GetTargetFramebuffer() const { return m_FramebufferView; }
 		Rhi::Handle<Rhi::Texture> GetColorTexture() const { return m_ColorTexture; }
@@ -90,6 +94,7 @@ namespace World
 		void RenderFoliage(const Camera& camera, const glm::mat4& cameraTransform);
 		void WarnOnce(const std::string& key, const std::string& message);
 		Ref<Mesh> ResolveMeshAsset(const AssetRef& asset, std::string* error);
+		Ref<Mesh> ResolveMeshNonBlocking(const AssetRef& asset, std::string* error = nullptr);
 		Ref<Material> ResolveMaterialAsset(const AssetRef& asset, std::string* error);
 		Rhi::Handle<Rhi::Texture> ResolveTextureAsset(const AssetRef& asset);
 
@@ -159,8 +164,19 @@ namespace World
 			Rhi::Handle<Rhi::Buffer> StatsSsbo[kFramesInFlight];
 			Rhi::Handle<Rhi::Buffer> IndirectArgsBuffer[kFramesInFlight];
 			bool StatsPending[kFramesInFlight] = {};
+			uint32_t LastGpuStats[4] = {};
+			bool HasGpuStats = false;
+		};
+		struct SharedClusteredMeshEntry
+		{
+			std::vector<GpuMeshlet> Clusters;
+			Ref<Mesh> ClusteredMesh;
+			Rhi::Handle<Rhi::Buffer> ClusterSsbo;
+			uint32_t VertexCount = 0u;
+			uint32_t TriangleCount = 0u;
 		};
 		std::unordered_map<uint32_t, MeshletGpuCacheEntry> m_MeshletGpuCache;
+		std::unordered_map<std::string, SharedClusteredMeshEntry> m_SharedClusteredMeshes;
 		Rhi::Handle<Rhi::DescriptorSet> m_GlobalDescriptorSets[kFramesInFlight];
 		Rhi::Handle<Rhi::DescriptorSet> m_UnjitteredGlobalDescriptorSets[kFramesInFlight];
 		GIBakeResult m_LastGIBake;
@@ -249,7 +265,31 @@ namespace World
 		float m_WaterAccumulatedTime = 0.0f;
 		std::unordered_map<uint32_t, Ref<Mesh>> m_WaterMeshCache;
 		std::unordered_map<uint32_t, Ref<Mesh>> m_SoftBodyMeshCache;
-		std::unordered_map<uint32_t, Ref<Mesh>> m_ClothMeshCache;
+		struct ClothMeshRing
+		{
+			std::array<Ref<Mesh>, kFramesInFlight> Slots;
+			std::array<uint64_t, kFramesInFlight> SlotRevisions {};
+			bool HasAny() const
+			{
+				for (const Ref<Mesh>& m : Slots)
+					if (m) return true;
+				return false;
+			}
+			bool Contains(const Mesh* mesh) const
+			{
+				if (!mesh) return false;
+				for (const Ref<Mesh>& m : Slots)
+					if (m.get() == mesh) return true;
+				return false;
+			}
+		};
+		struct EntityLodRefCache
+		{
+			PathId BasePath;
+			std::array<AssetRef, 8> Levels;
+		};
+		std::unordered_map<uint32_t, ClothMeshRing> m_ClothMeshCache;
+		std::unordered_map<uint32_t, EntityLodRefCache> m_EntityLodCache;
 		Ref<Material> m_DefaultClothMaterial;
 		std::unordered_map<uint32_t, glm::mat4> m_WaterModelMatrices;
 

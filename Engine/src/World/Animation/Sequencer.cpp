@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -284,19 +285,37 @@ namespace World
 			return p;
 		}
 
+		std::unordered_map<std::string, std::chrono::steady_clock::time_point>& SeqStatTimes()
+		{
+			static std::unordered_map<std::string, std::chrono::steady_clock::time_point> s_Times;
+			return s_Times;
+		}
+
 		const SequenceAssetData* LoadCachedSequence(const std::string& logicalPath)
 		{
 			if (logicalPath.empty()) return nullptr;
-			const std::filesystem::path resolved = ResolveSequencePath(logicalPath);
+			auto& cache = SeqCache();
+			auto it = cache.find(logicalPath);
+			const auto now = std::chrono::steady_clock::now();
+			auto& statTimes = SeqStatTimes();
+			if (it != cache.end())
+			{
+				auto tsIt = statTimes.find(logicalPath);
+				if (tsIt != statTimes.end() && (now - tsIt->second) < std::chrono::milliseconds(250))
+					return &it->second.Data;
+			}
+
+			const std::filesystem::path resolved = (it != cache.end() && !it->second.PhysicalPath.empty())
+				? it->second.PhysicalPath
+				: ResolveSequencePath(logicalPath);
 			std::error_code ec;
 			const bool exists = std::filesystem::is_regular_file(resolved, ec);
 			const std::filesystem::file_time_type diskMtime = exists
 				? std::filesystem::last_write_time(resolved, ec)
 				: std::filesystem::file_time_type{};
 			const bool hasMtime = (exists && !ec);
+			statTimes[logicalPath] = now;
 
-			auto& cache = SeqCache();
-			auto it = cache.find(logicalPath);
 			if (it != cache.end())
 			{
 				if (!hasMtime || (it->second.HasTimestamp && it->second.LastWriteTime == diskMtime))
@@ -1186,6 +1205,7 @@ namespace World
 		}
 		SequencerBoneOverrideEntities().clear();
 		SeqCache().clear();
+		SeqStatTimes().clear();
 		LastEvalCache().clear();
 	}
 }

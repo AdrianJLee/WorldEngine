@@ -184,6 +184,19 @@ using namespace Renderer3DDetail;
 			Rhi::Handle<Rhi::Buffer> DefaultPaletteBuffer;
 			Rhi::Handle<Rhi::Buffer> PaletteBuffers[Renderer::FramesInFlight][kPaletteSlotCount];
 			uint32_t PaletteCursor = 0;
+			struct FramePaletteEntry
+			{
+				const glm::mat4* Curr = nullptr;
+				uint32_t CurrCount = 0;
+				const glm::mat4* Prev = nullptr;
+				uint32_t PrevCount = 0;
+				uint32_t Slot = 0;
+				std::vector<glm::mat4> CurrCopy;
+				std::vector<glm::mat4> PrevCopy;
+			};
+			std::vector<FramePaletteEntry> FramePaletteCache;
+			const void* LastShadowPassCmd = nullptr;
+			uint64_t LastShadowPassFrame = UINT64_MAX;
 			Rhi::Handle<Rhi::Buffer> DefaultLightBuffer;
 			Rhi::Handle<Rhi::Buffer> DefaultDynamicLightsBuffer;
 			Rhi::Handle<Rhi::Buffer> DefaultLocalShadowBuffer;
@@ -298,6 +311,8 @@ void FillMaterialObjectUniforms(ObjectUniforms& uniforms, const MaterialDesc* de
 
 void WriteBoneUniforms(State& state, uint32_t slot, const glm::mat4* palette, uint32_t paletteCount,
 	Rhi::Handle<Rhi::Buffer>& buffer, const glm::mat4* prevPalette = nullptr, uint32_t prevPaletteCount = 0);
+bool AcquireBonePaletteSlot(State& state, uint32_t slot, const glm::mat4* palette, uint32_t paletteCount,
+	const glm::mat4* prevPalette, uint32_t prevPaletteCount, uint32_t& outPaletteSlot);
 
 void BindObject(State& state, uint32_t slot, uint32_t index, const MeshGpu& mesh, const Rhi::Handle<Rhi::Pipeline>& pipeline, const Rhi::Handle<Rhi::DescriptorSet>& objectSet, const Rhi::Handle<Rhi::DescriptorSet>& materialSet, uint32_t indexCount, uint32_t firstIndex);
 
@@ -333,7 +348,7 @@ void FlushSurfaceUpdates(State& state);
 
 bool BuildMorphUniformsForDraw(const State& state, const MeshGpu& mesh, MorphUniforms& outMorph);
 
-void DrawSkinnedObject(State& state, const MeshGpu& mesh, const glm::mat4& transform, int32_t entityId, const glm::vec4* baseColor, const glm::mat4* palette, uint32_t paletteCount, uint32_t objectIndex, uint32_t paletteSlot, uint32_t indexCount, uint32_t firstIndex, const Rhi::Handle<Rhi::Pipeline>& pipeline, const Ref<Material>& material, uint32_t slot, bool shadow);
+void DrawSkinnedObject(State& state, const MeshGpu& mesh, const glm::mat4& transform, int32_t entityId, const glm::vec4* baseColor, const glm::mat4* palette, uint32_t paletteCount, uint32_t objectIndex, uint32_t paletteSlot, uint32_t indexCount, uint32_t firstIndex, const Rhi::Handle<Rhi::Pipeline>& pipeline, const Ref<Material>& material, uint32_t slot, bool shadow, bool uploadBones = true);
 
 Rhi::Handle<Rhi::DescriptorSet> MaterialSetFor(State& state, const Ref<Material>& material, uint32_t slot);
 

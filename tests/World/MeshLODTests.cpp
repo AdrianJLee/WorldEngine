@@ -3,6 +3,11 @@
 #endif
 #include "World/Renderer/MeshLOD.h"
 #include "World/Renderer/MeshLODGenerator.h"
+#include "World/Asset/AsyncLoader.h"
+#include "World/Asset/ScenePrefetch.h"
+#include "World/Level/Authoring/LevelPackage.h"
+#include "World/Renderer/Mesh.h"
+#include <atomic>
 #include "World/Scene/SceneOctree.h"
 #include "World/Scene/Components.h"
 #include "World/Scene/Scene.h"
@@ -396,6 +401,55 @@ int main()
 		std::vector<GeneratedLODAsset> genPebble;
 		MeshLODGenerator::GenerateAndSaveLODFiles(pebbleCopy.generic_string(), configs, genPebble, &err);
 	}
+	{
+		Mesh::ClearWModelCache();
+		const std::filesystem::path showcaseLevel = "templates/project-example/assets/scenes/MeshLODShowcase.wlevel";
+		if (std::filesystem::is_regular_file(showcaseLevel))
+		{
+			Level::LevelPackage pkg;
+			std::atomic<size_t> done { 0 };
+			std::atomic<size_t> total { 0 };
+			std::string loadErr;
+			assert(pkg.LoadWithProgress(showcaseLevel, &done, &total, &loadErr));
+			assert(total.load() > 0 && done.load() == total.load());
+
+			WorldContext ctx;
+			Level::LevelPackage::InstantiateState inst;
+			assert(pkg.BeginInstantiate(ctx, inst));
+			size_t steps = 0;
+			while (!pkg.StepInstantiate(inst, 4u, 0.0))
+				++steps;
+			assert(steps >= 1u);
+			assert(inst.TargetScene != nullptr);
+
+			const ScenePrefetchResult prefetch = PrefetchSceneAssets(ctx, *inst.TargetScene);
+			assert(prefetch.Requested > 0u);
+			assert(!prefetch.MeshPaths.empty());
+			AsyncLoader* loader = ctx.Resources().TryGet<AsyncLoader>();
+			assert(loader != nullptr);
+			loader->PumpCompletions();
+			assert(loader->PendingCount() == 0u);
+
+			// Verify LOD1..LOD5 of mannequin & sphere were prefetched and adopted in memory
+			assert(Mesh::FindCachedWModel("engine/models/characters/mannequin.wmodel") != nullptr);
+			assert(Mesh::FindCachedWModel("engine/models/characters/mannequin_LOD1.wmodel") != nullptr);
+			assert(Mesh::FindCachedWModel("engine/models/characters/mannequin_LOD5.wmodel") != nullptr);
+			assert(Mesh::FindCachedWModel("engine/models/primitives/sphere_LOD1.wmodel") != nullptr);
+			assert(Mesh::FindCachedWModel("engine/models/debris_shard_LOD2.wmodel") != nullptr);
+
+			// Negative cache check for missing LOD file
+			const std::string missingPath = "engine/models/nonexistent_lod_probe_LOD9.wmodel";
+			assert(!Mesh::IsWModelMissing(missingPath));
+			assert(Mesh::LoadWModel(missingPath, &loadErr) == nullptr);
+			assert(Mesh::IsWModelMissing(missingPath));
+
+			Mesh::ClearWModelCache();
+			assert(!Mesh::IsWModelMissing(missingPath));
+			std::cout << "[PASS] TestMeshLODShowcasePrefetchAndMissingCache (steps=" << steps
+				<< ", prefetched=" << prefetch.Requested << ")\n";
+		}
+	}
+
 	std::cout << "All World.MeshLOD tests passed successfully!\n";
 	return 0;
 }

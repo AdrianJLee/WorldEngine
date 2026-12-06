@@ -827,6 +827,23 @@ void ShowProgress(const WuiComponentDraw& draw){
 		}
 
 
+void ShowSpinner(const WuiComponentDraw& draw){
+			WuiContext& ctx = *draw.Context;
+			const WuiTheme& theme = *draw.Theme;
+			const Slot slot = Canvas(draw, theme, 32.0f, 32.0f);
+			const WuiId id = BeginShowcase(draw, "spinner", "Spinner", slot.Rect);
+			(void)id;
+			auto spinner = std::make_shared<WuiSpinner>();
+			spinner->Speed = DrivenFloat(ctx, "showcase.spinner.speed", draw, "speed", 5.5f, 0.5f, 20.0f);
+			spinner->StrokeWidth = DrivenFloat(ctx, "showcase.spinner.strokeWidth", draw, "strokeWidth", 2.8f, 1.0f, 8.0f);
+			spinner->TrackColor = { theme.Border.R, theme.Border.G, theme.Border.B, 0.55f };
+			spinner->Color = DisabledFor(draw) ? theme.TextDisabled : theme.Accent;
+			LayoutWidgetTree(spinner, slot.Rect);
+			WuiPaintContext paint(ctx);
+			spinner->Paint(paint);
+		}
+
+
 void ShowPlot(const WuiComponentDraw& draw){
 			WuiContext& ctx = *draw.Context;
 			const WuiTheme& theme = *draw.Theme;

@@ -299,6 +299,8 @@ namespace World
 		static uint32_t SubmitShadow(const Ref<Mesh>& mesh, const Ref<Material>& material, const glm::mat4& transform);
 		static void EndShadowPass();
 		static void PurgeMeshGpu(const Mesh* mesh);
+		static bool WarmupMeshBuffers(const Ref<Mesh>& mesh);
+		static bool UpdateMeshDynamicBuffers(const Ref<Mesh>& mesh);
 
 		static std::vector<Rhi::DescriptorWrite> MakeGlobalLightingWrites(
 			const Rhi::Handle<Rhi::Buffer>& lightUniformBuffer = nullptr,

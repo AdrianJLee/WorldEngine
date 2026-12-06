@@ -2108,7 +2108,22 @@ namespace World
 		if (m_AnimationDone)
 			return;
 		m_AnimationDone = true;
+		static const bool s_AnimTiming = []() {
+			const char* env = std::getenv("WLD_FRAME_TIMING");
+			return env && env[0] != '\0' && env[0] != '0';
+		}();
+		auto nowTp = []() { return std::chrono::steady_clock::now(); };
+		auto t0 = s_AnimTiming ? nowTp() : std::chrono::steady_clock::time_point{};
+		double tSeq = 0, tMm = 0, tAg = 0, tAp = 0, tMorph = 0, tPsd = 0, tCloth = 0, tSock = 0;
+		auto stepEnd = [&](double& accum)
+		{
+			if (!s_AnimTiming) return;
+			const auto t1 = nowTp();
+			accum = std::chrono::duration<double, std::milli>(t1 - t0).count();
+			t0 = t1;
+		};
 		SequencerSystem::Update(*this, dt.GetSeconds());
+		stepEnd(tSeq);
 
 		struct PoseOverrideBackup
 		{
@@ -2132,8 +2147,11 @@ namespace World
 		}
 
 		MotionMatchingSystem::Update(*this, dt.GetSeconds());
+		stepEnd(tMm);
 		AnimGraphSystem::Update(*this, dt.GetSeconds());
+		stepEnd(tAg);
 		AnimationPlayerSystem::Update(*this, dt.GetSeconds());
+		stepEnd(tAp);
 
 		for (auto& backup : poseBackups)
 		{
@@ -2144,9 +2162,27 @@ namespace World
 		}
 
 		AnimationSystem::UpdateMorphTargets(*this, dt.GetSeconds());
+		stepEnd(tMorph);
 		PoseSpaceDeformerSystem::Update(*this, dt.GetSeconds());
+		stepEnd(tPsd);
 		CharacterClothSystem::Update(*this, dt.GetSeconds());
+		stepEnd(tCloth);
 		AnimationSystem::UpdateSocketAttachments(*this);
+		stepEnd(tSock);
+		if (s_AnimTiming && IsRunning())
+		{
+			static struct { double Seq = 0, Mm = 0, Ag = 0, Ap = 0, Morph = 0, Psd = 0, Cloth = 0, Sock = 0; uint32_t N = 0; } s_Acc;
+			s_Acc.Seq += tSeq; s_Acc.Mm += tMm; s_Acc.Ag += tAg; s_Acc.Ap += tAp;
+			s_Acc.Morph += tMorph; s_Acc.Psd += tPsd; s_Acc.Cloth += tCloth; s_Acc.Sock += tSock;
+			if (++s_Acc.N >= 120)
+			{
+				const double f = static_cast<double>(s_Acc.N);
+				WLD_CORE_INFO("[anim-timing] seq={0:.2f} mm={1:.2f} ag={2:.2f} ap={3:.2f} morph={4:.2f} psd={5:.2f} cloth={6:.2f} sock={7:.2f} (ms/frame, n={8})",
+					s_Acc.Seq / f, s_Acc.Mm / f, s_Acc.Ag / f, s_Acc.Ap / f,
+					s_Acc.Morph / f, s_Acc.Psd / f, s_Acc.Cloth / f, s_Acc.Sock / f, s_Acc.N);
+				s_Acc = {};
+			}
+		}
 	}
 
 	void Scene::SetRenderExtractSink(IRenderExtractSink* sink)

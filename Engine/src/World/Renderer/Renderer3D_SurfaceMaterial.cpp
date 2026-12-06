@@ -337,14 +337,15 @@ bool BuildMorphUniformsForDraw(const State& state, const MeshGpu& mesh, MorphUni
 	return true;
 }
 
-void DrawSkinnedObject(State& state, const MeshGpu& mesh, const glm::mat4& transform, int32_t entityId, const glm::vec4* baseColor, const glm::mat4* palette, uint32_t paletteCount, uint32_t objectIndex, uint32_t paletteSlot, uint32_t indexCount, uint32_t firstIndex, const Rhi::Handle<Rhi::Pipeline>& pipeline, const Ref<Material>& material, uint32_t slot, bool shadow){
+void DrawSkinnedObject(State& state, const MeshGpu& mesh, const glm::mat4& transform, int32_t entityId, const glm::vec4* baseColor, const glm::mat4* palette, uint32_t paletteCount, uint32_t objectIndex, uint32_t paletteSlot, uint32_t indexCount, uint32_t firstIndex, const Rhi::Handle<Rhi::Pipeline>& pipeline, const Ref<Material>& material, uint32_t slot, bool shadow, bool uploadBones){
 			if (!mesh.VertexBuffer || !pipeline)
 				return;
 			const bool useDqs = state.NextDraw.Active && (state.NextDraw.SkinningMode == 1u);
 			const glm::mat4* prevPal = state.NextDraw.Active ? state.NextDraw.PrevPalette : nullptr;
 			const uint32_t prevPalCount = state.NextDraw.Active ? state.NextDraw.PrevPaletteCount : 0u;
 			Rhi::Handle<Rhi::Buffer>& boneBuffer = state.PaletteBuffers[slot][paletteSlot];
-			WriteBoneUniforms(state, slot, palette, paletteCount, boneBuffer, prevPal, prevPalCount);
+			if (uploadBones || !boneBuffer)
+				WriteBoneUniforms(state, slot, palette, paletteCount, boneBuffer, prevPal, prevPalCount);
 
 			Rhi::Handle<Rhi::Buffer>& objectBuffer = shadow
 				? state.ShadowUniformBuffers[slot][objectIndex]
@@ -630,6 +631,45 @@ uint32_t SubmitObject(State& state, const Ref<Mesh>& mesh, const Ref<Material>& 
 		}
 
 }
+
+bool Renderer3D::WarmupMeshBuffers(const Ref<Mesh>& mesh){
+		if (!mesh || !Renderer::GetDevice())
+			return false;
+		State& state = GetState();
+		EnsureMeshBuffersFor(state, mesh);
+		const auto it = state.MeshCache.find(mesh.get());
+		return it != state.MeshCache.end() && it->second.VertexBuffer != nullptr;
+	}
+
+bool Renderer3D::UpdateMeshDynamicBuffers(const Ref<Mesh>& mesh){
+		if (!mesh || !Renderer::GetDevice())
+			return false;
+		State& state = GetState();
+		auto it = state.MeshCache.find(mesh.get());
+		if (it == state.MeshCache.end())
+		{
+			EnsureMeshBuffersFor(state, mesh);
+			it = state.MeshCache.find(mesh.get());
+			return it != state.MeshCache.end() && it->second.VertexBuffer != nullptr;
+		}
+		MeshGpu& gpu = it->second;
+		const MeshDesc& desc = mesh->GetDesc();
+		if (gpu.VertexCount == mesh->GetVertexCount() && gpu.IndexCount == mesh->GetIndexCount()
+			&& gpu.VertexBuffer && !desc.VertexData.empty())
+		{
+			gpu.VertexBuffer->SetData(desc.VertexData.data(), desc.VertexData.size(), 0);
+			if (mesh->HasVertexExt() && gpu.VertexExtBuffer && mesh->GetVertexExt().size() == gpu.VertexCount)
+			{
+				const auto& ext = mesh->GetVertexExt();
+				gpu.VertexExtBuffer->SetData(ext.data(), ext.size() * sizeof(GpuVertexExt), 0);
+			}
+			return true;
+		}
+		PurgeMeshGpu(mesh.get());
+		EnsureMeshBuffersFor(state, mesh);
+		const auto rebuilt = state.MeshCache.find(mesh.get());
+		return rebuilt != state.MeshCache.end() && rebuilt->second.VertexBuffer != nullptr;
+	}
 
 void Renderer3D::Init(){
 		WLD_TRACE_FUNCTION();

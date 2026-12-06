@@ -15,6 +15,7 @@
 #include <cstring>
 #include <filesystem>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace World
 {
@@ -65,6 +66,12 @@ namespace World
 		{
 			static std::unordered_map<PathId, Ref<Mesh>> cache;
 			return cache;
+		}
+
+		std::unordered_set<PathId>& MissingWModelCache()
+		{
+			static std::unordered_set<PathId> missing;
+			return missing;
 		}
 	}
 
@@ -334,6 +341,7 @@ namespace World
 	{
 		if (!path.IsValid() || !mesh)
 			return false;
+		MissingWModelCache().erase(path);
 		auto& cache = WModelCache();
 		if (cache.find(path) != cache.end())
 			return false;
@@ -357,6 +365,33 @@ namespace World
 		return cached != cache.end() ? cached->second : nullptr;
 	}
 
+	bool Mesh::IsWModelMissing(const std::string& path)
+	{
+		if (path.empty())
+			return false;
+		return IsWModelMissing(StringPool::Get().InternPath(path));
+	}
+
+	bool Mesh::IsWModelMissing(PathId path)
+	{
+		if (!path.IsValid())
+			return false;
+		return MissingWModelCache().count(path) > 0;
+	}
+
+	bool Mesh::UpdateMutableGeometry(std::vector<uint8_t> vertexData, const MeshBounds& bounds,
+		std::vector<GpuVertexExt> vertexExt)
+	{
+		if (vertexData.size() != m_Desc.VertexData.size())
+			return false;
+		if (vertexExt.size() != m_VertexExt.size())
+			return false;
+		m_Desc.VertexData = std::move(vertexData);
+		m_Bounds = bounds;
+		m_VertexExt = std::move(vertexExt);
+		return true;
+	}
+
 	Ref<Mesh> Mesh::LoadWModel(const std::string& path, std::string* error)
 	{
 		if (path.empty())
@@ -373,11 +408,17 @@ namespace World
 			if (error) error->clear();
 			return cached->second;
 		}
+		if (MissingWModelCache().count(key) > 0)
+		{
+			if (error) *error = "Mesh unavailable (cached miss): '" + path + "'";
+			return nullptr;
+		}
 
 		Asset::WModelData data;
 		std::string loadError;
 		if (!Asset::WModelIO::ReadFile(path, data, &loadError))
 		{
+			MissingWModelCache().insert(key);
 			if (error) *error = loadError;
 			return nullptr;
 		}
@@ -385,6 +426,7 @@ namespace World
 		Ref<Mesh> result = BuildFromWModel(std::move(data), path, error);
 		if (!result)
 		{
+			MissingWModelCache().insert(key);
 			if (error) *error = "'" + path + "': " + *error;
 			return nullptr;
 		}
@@ -407,11 +449,17 @@ namespace World
 			if (error) error->clear();
 			return cached->second;
 		}
+		if (MissingWModelCache().count(path) > 0)
+		{
+			if (error) *error = "Mesh unavailable (cached miss): '" + StringPool::Get().PathOf(path) + "'";
+			return nullptr;
+		}
 
 		return LoadWModel(StringPool::Get().PathOf(path), error);
 	}
 	bool Mesh::EvictWModel(PathId path)
 	{
+		MissingWModelCache().erase(path);
 		auto& cache = WModelCache();
 		const auto found = cache.find(path);
 		if (found == cache.end())
@@ -425,6 +473,7 @@ namespace World
 	void Mesh::ClearWModelCache()
 	{
 		WModelCache().clear();
+		MissingWModelCache().clear();
 	}
 
 	Ref<Mesh> Mesh::Create(const MeshDesc& desc)

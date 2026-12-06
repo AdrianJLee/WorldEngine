@@ -46,6 +46,7 @@ namespace World
 		Status RequestMesh(PathId path, bool* startedNew = nullptr);
 
 		std::size_t PumpCompletions();
+		std::size_t PumpCompletions(std::vector<PathId>* outAdoptedPaths, std::size_t maxAdopts = 0);
 
 		void Cancel(PathId path);
 		void Clear();

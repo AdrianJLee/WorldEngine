@@ -122,6 +122,12 @@ namespace World
 		bool TextureArtifactKnown = false;
 		std::string TypeLabel;
 		std::string Extension;
+		mutable float CachedGridBudget = -1.0f;
+		mutable float CachedGridUiScale = -1.0f;
+		mutable std::string CachedShownName;
+		mutable float CachedShownNameW = 0.0f;
+		mutable std::string CachedShownInfo;
+		mutable float CachedShownInfoW = 0.0f;
 	};
 
 	class ContentBrowserPanel final : public EditorPanel

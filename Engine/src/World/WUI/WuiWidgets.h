@@ -403,6 +403,10 @@ namespace World::Wui
 		float minValue, float maxValue, const WuiTheme& theme, int layout = 0);
 	WLD_API bool EmptyState(WuiContext& ctx, const WuiRect& rect, const std::string& glyph, const std::string& title,
 		const std::string& hint, const std::string& actionLabel, WuiId actionId, const WuiTheme& theme);
+	WLD_API void ProgressBar(WuiContext& ctx, const WuiRect& rect, float fraction, const WuiTheme& theme,
+		float radius = 3.0f);
+	WLD_API void LoadingSpinner(WuiContext& ctx, const WuiRect& rect, const WuiTheme& theme,
+		float speed = 5.5f, float strokeWidth = 2.5f, bool autoAdvance = true, float phaseRadians = 0.0f);
 
 	// Standard window controls (minimize, maximize/restore, close); returns clicked button.
 	enum class WindowControl : uint8_t

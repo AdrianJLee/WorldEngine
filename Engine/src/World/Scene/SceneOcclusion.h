@@ -62,23 +62,21 @@ namespace World
 	{
 		float tmin = 0.0f;
 		float tmax = maxDist;
-		for (int i = 0; i < 3; ++i)
+		auto stepAxis = [&](float o, float d, float mn, float mx) -> bool
 		{
-			if (std::abs(dir[i]) < 1e-6f)
-			{
-				if (orig[i] < bMin[i] || orig[i] > bMax[i]) return false;
-			}
-			else
-			{
-				const float ood = 1.0f / dir[i];
-				float t1 = (bMin[i] - orig[i]) * ood;
-				float t2 = (bMax[i] - orig[i]) * ood;
-				if (t1 > t2) std::swap(t1, t2);
-				tmin = std::max(tmin, t1);
-				tmax = std::min(tmax, t2);
-				if (tmin > tmax) return false;
-			}
-		}
+			if (std::abs(d) < 1e-6f)
+				return o >= mn && o <= mx;
+			const float ood = 1.0f / d;
+			float t1 = (mn - o) * ood;
+			float t2 = (mx - o) * ood;
+			if (t1 > t2) std::swap(t1, t2);
+			tmin = (t1 > tmin) ? t1 : tmin;
+			tmax = (t2 < tmax) ? t2 : tmax;
+			return tmin <= tmax;
+		};
+		if (!stepAxis(orig.x, dir.x, bMin.x, bMax.x)) return false;
+		if (!stepAxis(orig.y, dir.y, bMin.y, bMax.y)) return false;
+		if (!stepAxis(orig.z, dir.z, bMin.z, bMax.z)) return false;
 		return tmax > 0.02f && tmin < maxDist - 0.02f;
 	}
 
@@ -86,23 +84,21 @@ namespace World
 	{
 		float tmin = 0.0f;
 		float tmax = maxDist;
-		for (int i = 0; i < 3; ++i)
+		auto stepAxis = [&](float o, float d, float mn, float mx) -> bool
 		{
-			if (std::abs(dir[i]) < 1e-6f)
-			{
-				if (orig[i] < bMin[i] || orig[i] > bMax[i]) return false;
-			}
-			else
-			{
-				const float ood = 1.0f / dir[i];
-				float t1 = (bMin[i] - orig[i]) * ood;
-				float t2 = (bMax[i] - orig[i]) * ood;
-				if (t1 > t2) std::swap(t1, t2);
-				tmin = std::max(tmin, t1);
-				tmax = std::min(tmax, t2);
-				if (tmin > tmax) return false;
-			}
-		}
+			if (std::abs(d) < 1e-6f)
+				return o >= mn && o <= mx;
+			const float ood = 1.0f / d;
+			float t1 = (mn - o) * ood;
+			float t2 = (mx - o) * ood;
+			if (t1 > t2) std::swap(t1, t2);
+			tmin = (t1 > tmin) ? t1 : tmin;
+			tmax = (t2 < tmax) ? t2 : tmax;
+			return tmin <= tmax;
+		};
+		if (!stepAxis(orig.x, dir.x, bMin.x, bMax.x)) return false;
+		if (!stepAxis(orig.y, dir.y, bMin.y, bMax.y)) return false;
+		if (!stepAxis(orig.z, dir.z, bMin.z, bMax.z)) return false;
 		return tmin > 0.02f && tmin < maxDist - 0.02f;
 	}
 
@@ -128,46 +124,85 @@ namespace World
 		return t > 0.02f && t < maxDist - 0.02f;
 	}
 
-	inline void BuildOccluderBvhRange(std::vector<OccluderTri>& tris, std::vector<OccluderBvhNode>& nodes,
+	inline void BuildOccluderBvhRange(OccluderTri* trisPtr, std::vector<OccluderBvhNode>& nodes,
 		uint32_t nodeIdx, uint32_t begin, uint32_t end, int depth)
 	{
-		glm::vec3 bMin(1e30f);
-		glm::vec3 bMax(-1e30f);
-		glm::vec3 cMin(1e30f);
-		glm::vec3 cMax(-1e30f);
+		float minX = 1e30f, minY = 1e30f, minZ = 1e30f;
+		float maxX = -1e30f, maxY = -1e30f, maxZ = -1e30f;
+		float cMinX = 1e30f, cMinY = 1e30f, cMinZ = 1e30f;
+		float cMaxX = -1e30f, cMaxY = -1e30f, cMaxZ = -1e30f;
 		for (uint32_t i = begin; i < end; ++i)
 		{
-			const OccluderTri& t = tris[i];
-			bMin = glm::min(bMin, glm::min(t.A, glm::min(t.B, t.C)));
-			bMax = glm::max(bMax, glm::max(t.A, glm::max(t.B, t.C)));
-			const glm::vec3 centroid = (t.A + t.B + t.C) * (1.0f / 3.0f);
-			cMin = glm::min(cMin, centroid);
-			cMax = glm::max(cMax, centroid);
+			const OccluderTri& t = trisPtr[i];
+			const float ax = t.A.x, ay = t.A.y, az = t.A.z;
+			const float bx = t.B.x, by = t.B.y, bz = t.B.z;
+			const float cx = t.C.x, cy = t.C.y, cz = t.C.z;
+			const float tMinX = (ax < bx) ? ((ax < cx) ? ax : cx) : ((bx < cx) ? bx : cx);
+			const float tMinY = (ay < by) ? ((ay < cy) ? ay : cy) : ((by < cy) ? by : cy);
+			const float tMinZ = (az < bz) ? ((az < cz) ? az : cz) : ((bz < cz) ? bz : cz);
+			const float tMaxX = (ax > bx) ? ((ax > cx) ? ax : cx) : ((bx > cx) ? bx : cx);
+			const float tMaxY = (ay > by) ? ((ay > cy) ? ay : cy) : ((by > cy) ? by : cy);
+			const float tMaxZ = (az > bz) ? ((az > cz) ? az : cz) : ((bz > cz) ? bz : cz);
+			if (tMinX < minX) minX = tMinX;
+			if (tMinY < minY) minY = tMinY;
+			if (tMinZ < minZ) minZ = tMinZ;
+			if (tMaxX > maxX) maxX = tMaxX;
+			if (tMaxY > maxY) maxY = tMaxY;
+			if (tMaxZ > maxZ) maxZ = tMaxZ;
+			const float sx = ax + bx + cx;
+			const float sy = ay + by + cy;
+			const float sz = az + bz + cz;
+			if (sx < cMinX) cMinX = sx;
+			if (sy < cMinY) cMinY = sy;
+			if (sz < cMinZ) cMinZ = sz;
+			if (sx > cMaxX) cMaxX = sx;
+			if (sy > cMaxY) cMaxY = sy;
+			if (sz > cMaxZ) cMaxZ = sz;
 		}
-		nodes[nodeIdx].Min = bMin;
-		nodes[nodeIdx].Max = bMax;
+		OccluderBvhNode& curNode = nodes[nodeIdx];
+		curNode.Min = glm::vec3(minX, minY, minZ);
+		curNode.Max = glm::vec3(maxX, maxY, maxZ);
 
 		const uint32_t count = end - begin;
 		if (count <= 8 || depth >= 16)
 		{
-			nodes[nodeIdx].First = begin;
-			nodes[nodeIdx].Count = count;
+			curNode.First = begin;
+			curNode.Count = count;
 			return;
 		}
 
-		const glm::vec3 ext = cMax - cMin;
+		const float extX = cMaxX - cMinX;
+		const float extY = cMaxY - cMinY;
+		const float extZ = cMaxZ - cMinZ;
 		int axis = 0;
-		if (ext.y > ext.x && ext.y >= ext.z) axis = 1;
-		else if (ext.z > ext.x && ext.z >= ext.y) axis = 2;
+		if (extY > extX && extY >= extZ) axis = 1;
+		else if (extZ > extX && extZ >= extY) axis = 2;
 
 		const uint32_t mid = begin + count / 2;
-		std::nth_element(tris.begin() + begin, tris.begin() + mid, tris.begin() + end,
-			[axis](const OccluderTri& lhs, const OccluderTri& rhs)
-			{
-				const float cl = (lhs.A[axis] + lhs.B[axis] + lhs.C[axis]);
-				const float cr = (rhs.A[axis] + rhs.B[axis] + rhs.C[axis]);
-				return cl < cr;
-			});
+		if (axis == 0)
+		{
+			std::nth_element(trisPtr + begin, trisPtr + mid, trisPtr + end,
+				[](const OccluderTri& lhs, const OccluderTri& rhs)
+				{
+					return (lhs.A.x + lhs.B.x + lhs.C.x) < (rhs.A.x + rhs.B.x + rhs.C.x);
+				});
+		}
+		else if (axis == 1)
+		{
+			std::nth_element(trisPtr + begin, trisPtr + mid, trisPtr + end,
+				[](const OccluderTri& lhs, const OccluderTri& rhs)
+				{
+					return (lhs.A.y + lhs.B.y + lhs.C.y) < (rhs.A.y + rhs.B.y + rhs.C.y);
+				});
+		}
+		else
+		{
+			std::nth_element(trisPtr + begin, trisPtr + mid, trisPtr + end,
+				[](const OccluderTri& lhs, const OccluderTri& rhs)
+				{
+					return (lhs.A.z + lhs.B.z + lhs.C.z) < (rhs.A.z + rhs.B.z + rhs.C.z);
+				});
+		}
 
 		const uint32_t leftIdx = static_cast<uint32_t>(nodes.size());
 		nodes.emplace_back();
@@ -175,8 +210,8 @@ namespace World
 		nodes[nodeIdx].First = leftIdx;
 		nodes[nodeIdx].Count = 0;
 
-		BuildOccluderBvhRange(tris, nodes, leftIdx, begin, mid, depth + 1);
-		BuildOccluderBvhRange(tris, nodes, leftIdx + 1, mid, end, depth + 1);
+		BuildOccluderBvhRange(trisPtr, nodes, leftIdx, begin, mid, depth + 1);
+		BuildOccluderBvhRange(trisPtr, nodes, leftIdx + 1, mid, end, depth + 1);
 	}
 
 	inline void FinalizeOccluderMeshData(OccluderMeshData& outData)
@@ -184,9 +219,9 @@ namespace World
 		outData.Nodes.clear();
 		if (outData.Tris.empty())
 			return;
-		outData.Nodes.reserve(outData.Tris.size() * 2);
+		outData.Nodes.reserve(std::max<size_t>(64u, outData.Tris.size() + 64u));
 		outData.Nodes.emplace_back();
-		BuildOccluderBvhRange(outData.Tris, outData.Nodes, 0, 0,
+		BuildOccluderBvhRange(outData.Tris.data(), outData.Nodes, 0, 0,
 			static_cast<uint32_t>(outData.Tris.size()), 0);
 		outData.LocalMin = outData.Nodes[0].Min;
 		outData.LocalMax = outData.Nodes[0].Max;
@@ -197,12 +232,14 @@ namespace World
 	{
 		if (meshData.Nodes.empty())
 			return false;
+		const OccluderBvhNode* nodesPtr = meshData.Nodes.data();
+		const OccluderTri* trisPtr = meshData.Tris.data();
 		uint32_t stack[64];
 		int sp = 0;
 		stack[sp++] = 0;
 		while (sp > 0)
 		{
-			const OccluderBvhNode& node = meshData.Nodes[stack[--sp]];
+			const OccluderBvhNode& node = nodesPtr[stack[--sp]];
 			if (!RayOverlapsSegmentAABB(localOrig, localDir, maxDist, node.Min, node.Max))
 				continue;
 			if (node.Count > 0)
@@ -210,7 +247,7 @@ namespace World
 				const uint32_t end = node.First + node.Count;
 				for (uint32_t i = node.First; i < end; ++i)
 				{
-					if (RayHitsTriangle(localOrig, localDir, maxDist, meshData.Tris[i]))
+					if (RayHitsTriangle(localOrig, localDir, maxDist, trisPtr[i]))
 						return true;
 				}
 			}
@@ -267,12 +304,18 @@ namespace World
 			return nullptr;
 
 		const uint32_t vertCount = static_cast<uint32_t>(desc.VertexData.size() / stride);
-		auto readPos = [&](uint32_t idx) -> glm::vec3
+		std::vector<glm::vec3> rawVerts(vertCount);
 		{
-			glm::vec3 p(0.0f);
-			std::memcpy(&p, desc.VertexData.data() + static_cast<size_t>(idx) * stride + posOffset, sizeof(glm::vec3));
-			return p;
-		};
+			const uint8_t* vb = desc.VertexData.data() + posOffset;
+			glm::vec3* dst = rawVerts.data();
+			for (uint32_t v = 0; v < vertCount; ++v)
+			{
+				std::memcpy(dst + v, vb + static_cast<size_t>(v) * stride, sizeof(glm::vec3));
+			}
+		}
+		const glm::vec3* vertsPtr = rawVerts.data();
+		const uint32_t* idxPtr = desc.Indices.data();
+		const uint32_t totalIndices = static_cast<uint32_t>(desc.Indices.size());
 
 		auto data = std::make_shared<OccluderMeshData>();
 		const std::vector<MeshNode>& nodes = mesh->GetNodes();
@@ -300,18 +343,18 @@ namespace World
 					if (subIdx >= submeshes.size())
 						break;
 					const MeshSubmesh& sub = submeshes[subIdx];
-					const uint32_t endIdx = std::min<uint32_t>(sub.IndexOffset + sub.IndexCount,
-						static_cast<uint32_t>(desc.Indices.size()));
+					const uint32_t endIdx = std::min<uint32_t>(sub.IndexOffset + sub.IndexCount, totalIndices);
+					const glm::mat4& nw = nodeWorld[n];
 					for (uint32_t i = sub.IndexOffset; i + 2 < endIdx; i += 3)
 					{
-						const uint32_t i0 = desc.Indices[i];
-						const uint32_t i1 = desc.Indices[i + 1];
-						const uint32_t i2 = desc.Indices[i + 2];
+						const uint32_t i0 = idxPtr[i];
+						const uint32_t i1 = idxPtr[i + 1];
+						const uint32_t i2 = idxPtr[i + 2];
 						if (i0 >= vertCount || i1 >= vertCount || i2 >= vertCount)
 							continue;
-						const glm::vec3 p0 = glm::vec3(nodeWorld[n] * glm::vec4(readPos(i0), 1.0f));
-						const glm::vec3 p1 = glm::vec3(nodeWorld[n] * glm::vec4(readPos(i1), 1.0f));
-						const glm::vec3 p2 = glm::vec3(nodeWorld[n] * glm::vec4(readPos(i2), 1.0f));
+						const glm::vec3 p0 = glm::vec3(nw * glm::vec4(vertsPtr[i0], 1.0f));
+						const glm::vec3 p1 = glm::vec3(nw * glm::vec4(vertsPtr[i1], 1.0f));
+						const glm::vec3 p2 = glm::vec3(nw * glm::vec4(vertsPtr[i2], 1.0f));
 						data->Tris.push_back({ p0, p1, p2 });
 					}
 				}
@@ -323,12 +366,12 @@ namespace World
 			data->Tris.reserve(desc.Indices.size() / 3);
 			for (size_t i = 0; i + 2 < desc.Indices.size(); i += 3)
 			{
-				const uint32_t i0 = desc.Indices[i];
-				const uint32_t i1 = desc.Indices[i + 1];
-				const uint32_t i2 = desc.Indices[i + 2];
+				const uint32_t i0 = idxPtr[i];
+				const uint32_t i1 = idxPtr[i + 1];
+				const uint32_t i2 = idxPtr[i + 2];
 				if (i0 >= vertCount || i1 >= vertCount || i2 >= vertCount)
 					continue;
-				data->Tris.push_back({ readPos(i0), readPos(i1), readPos(i2) });
+				data->Tris.push_back({ vertsPtr[i0], vertsPtr[i1], vertsPtr[i2] });
 			}
 		}
 

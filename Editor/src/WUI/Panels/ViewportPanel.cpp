@@ -450,7 +450,7 @@ namespace World
 			std::shared_ptr<TerrainData> Terrain {};
 			glm::vec3 TerrainOrigin { 0.0f };
 			glm::vec3 TerrainScale { 1.0f };
-			std::vector<SceneOccluder> Occluders;
+			std::shared_ptr<const std::vector<SceneOccluder>> SharedOccluders;
 			glm::mat4 InvViewProj { 1.0f };
 
 			void EnsureInit(const Ref<Scene>& scene, bool hasRenderedScene,
@@ -465,7 +465,58 @@ namespace World
 					return;
 				HasScene = true;
 				InvViewProj = glm::inverse(camera.ViewProjection);
+
+				struct FrameOccluderCache
+				{
+					uint64_t FrameId = UINT64_MAX;
+					uint64_t TransformSignature = 0;
+					const Scene* ScenePtr = nullptr;
+					std::shared_ptr<TerrainData> Terrain;
+					glm::vec3 TerrainOrigin { 0.0f };
+					glm::vec3 TerrainScale { 1.0f };
+					std::shared_ptr<const std::vector<SceneOccluder>> Occluders;
+				};
+				static FrameOccluderCache s_FrameCache;
+				const uint64_t curFrame = World::Renderer::FrameNumber();
+				if (s_FrameCache.FrameId == curFrame && s_FrameCache.ScenePtr == scene.get() && s_FrameCache.Occluders)
+				{
+					Terrain = s_FrameCache.Terrain;
+					TerrainOrigin = s_FrameCache.TerrainOrigin;
+					TerrainScale = s_FrameCache.TerrainScale;
+					SharedOccluders = s_FrameCache.Occluders;
+					return;
+				}
+
 				const entt::registry& registry = static_cast<const Scene*>(scene.get())->GetRegistry();
+				uint64_t sig = 14695981039346656037ull;
+				auto mix64 = [&sig](uint64_t v) { sig ^= v; sig *= 1099511628211ull; };
+				for (auto [h, xf] : registry.view<TransformComponent>().each())
+				{
+					mix64(static_cast<uint64_t>(static_cast<uint32_t>(h)));
+					uint32_t tmp = 0;
+					std::memcpy(&tmp, &xf.Location.x, 4); mix64(tmp);
+					std::memcpy(&tmp, &xf.Location.y, 4); mix64(tmp);
+					std::memcpy(&tmp, &xf.Location.z, 4); mix64(tmp);
+					std::memcpy(&tmp, &xf.Scale.x, 4); mix64(tmp);
+					std::memcpy(&tmp, &xf.Scale.y, 4); mix64(tmp);
+					std::memcpy(&tmp, &xf.Scale.z, 4); mix64(tmp);
+					std::memcpy(&tmp, &xf.Rotation.w, 4); mix64(tmp);
+				}
+				for (auto [h, tc] : registry.view<TerrainComponent>().each())
+				{
+					mix64(static_cast<uint64_t>(static_cast<uint32_t>(h)));
+					mix64(static_cast<uint64_t>(tc.TerrainAsset.Path.Value));
+				}
+				if (s_FrameCache.ScenePtr == scene.get() && s_FrameCache.TransformSignature == sig && s_FrameCache.Occluders)
+				{
+					s_FrameCache.FrameId = curFrame;
+					Terrain = s_FrameCache.Terrain;
+					TerrainOrigin = s_FrameCache.TerrainOrigin;
+					TerrainScale = s_FrameCache.TerrainScale;
+					SharedOccluders = s_FrameCache.Occluders;
+					return;
+				}
+
 				for (auto [h, tc, xf] : registry.view<TerrainComponent, TransformComponent>().each())
 				{
 					Terrain = TerrainRenderer::GetOrCreateTerrainData(tc.TerrainAsset, tc.CellSize, tc.HeightScale);
@@ -485,7 +536,15 @@ namespace World
 							break;
 					}
 				}
-				Occluders = CollectSceneOccluders(registry, selectedHandle);
+				SharedOccluders = std::make_shared<std::vector<SceneOccluder>>(
+					CollectSceneOccluders(registry, selectedHandle));
+				s_FrameCache.FrameId = curFrame;
+				s_FrameCache.TransformSignature = sig;
+				s_FrameCache.ScenePtr = scene.get();
+				s_FrameCache.Terrain = Terrain;
+				s_FrameCache.TerrainOrigin = TerrainOrigin;
+				s_FrameCache.TerrainScale = TerrainScale;
+				s_FrameCache.Occluders = SharedOccluders;
 			}
 
 			bool SampleTerrainWorldHeight(float worldX, float worldZ, float& outWorldH) const
@@ -568,7 +627,7 @@ namespace World
 					}
 				}
 
-				if (RayHitsSceneOccluders(Occluders, rayOrigin, normDir, dist, testPt, ignoreEntity))
+				if (SharedOccluders && RayHitsSceneOccluders(*SharedOccluders, rayOrigin, normDir, dist, testPt, ignoreEntity))
 					return true;
 				return false;
 			}
@@ -634,7 +693,8 @@ namespace World
 					}
 				}
 
-				const int numSteps = std::clamp(static_cast<int>(std::ceil(totalDist / std::max(0.1f, sampleStepMeters))), 3, maxSamples);
+				const int minSteps = (totalDist < 0.08f) ? 1 : ((totalDist < 0.30f) ? 2 : 3);
+				const int numSteps = std::clamp(static_cast<int>(std::ceil(totalDist / std::max(0.1f, sampleStepMeters))), minSteps, std::max(minSteps, maxSamples));
 				bool vis[33];
 				const int clampedSteps = std::min(numSteps, 32);
 				for (int i = 0; i <= clampedSteps; ++i)
@@ -6562,6 +6622,35 @@ namespace World
 					}
 
 // ----------------------------------------------------------------------------
+					struct MeshletDebugEdge
+					{
+						glm::vec3 A { 0.0f };
+						glm::vec3 B { 0.0f };
+						uint32_t ClusterIdx = 0u;
+					};
+					struct MeshletDebugClusterBox
+					{
+						glm::vec3 Min { 0.0f };
+						glm::vec3 Max { 0.0f };
+						glm::vec3 Center { 0.0f };
+						float Radius = 0.0f;
+						glm::vec3 ConeAxis { 0.0f, 1.0f, 0.0f };
+						uint32_t ClusterIdx = 0u;
+					};
+					struct MeshletDebugCacheEntry
+					{
+						std::string SourceSig;
+						uint32_t MaxV = 64u;
+						uint32_t MaxT = 126u;
+						size_t ClusterCount = 0;
+						bool DenseMode = false;
+						glm::vec3 BoundsMin { -0.5f };
+						glm::vec3 BoundsMax { 0.5f };
+						std::vector<MeshletDebugEdge> Edges;
+						std::vector<MeshletDebugClusterBox> ClusterBoxes;
+					};
+					static std::unordered_map<uint32_t, MeshletDebugCacheEntry> s_MeshletDebugCache;
+
 					const bool showAllMeshlets = IsMeshletClustersVisible();
 					std::unordered_set<entt::entity> renderedMeshletEntities;
 					for (const entt::entity handle : registry.view<TransformComponent, MeshletComponent>())
@@ -6574,94 +6663,300 @@ namespace World
 						if (!showAllMeshlets && !isSelected && !meshletComp.ShowClusters)
 							continue;
 
-						const auto& xf = registry.get<TransformComponent>(handle);
 						const glm::mat4 world = WorldMatrixOf(registry, handle);
-
-						std::vector<glm::vec3> vertices;
-						std::vector<uint32_t> indices;
-
-						if (const auto* wb = registry.try_get<WhiteboxComponent>(handle))
-						{
-							WhiteboxMesh wbMesh;
-							WhiteboxBuilder::BuildMesh(*wb, wbMesh);
-							vertices = std::move(wbMesh.Vertices);
-							indices = std::move(wbMesh.Indices);
-						}
-						else if (const auto* mr = registry.try_get<MeshRendererComponent>(handle))
-						{
-							WhiteboxComponent dummyWb;
-							dummyWb.Dimensions = glm::vec3(1.0f);
-							dummyWb.Subdivisions = 4;
-						if (mr->Primitive == MeshRendererComponent::PrimitiveShape::Sphere)
-							dummyWb.Shape = static_cast<uint8_t>(WhiteboxComponent::ShapeType::Sphere);
-						else
-							dummyWb.Shape = static_cast<uint8_t>(WhiteboxComponent::ShapeType::Box);
-							WhiteboxMesh wbMesh;
-							WhiteboxBuilder::BuildMesh(dummyWb, wbMesh);
-							vertices = std::move(wbMesh.Vertices);
-							indices = std::move(wbMesh.Indices);
-						}
-
-						if (vertices.empty() || indices.empty())
-							continue;
-
-						std::vector<Meshlet> meshlets;
-						std::vector<uint32_t> meshletVerts;
-						std::vector<uint8_t> meshletTris;
 						const uint32_t maxV = std::clamp(static_cast<uint32_t>(meshletComp.MaxVertices), 8u, 64u);
 						const uint32_t maxT = std::clamp(static_cast<uint32_t>(meshletComp.MaxTriangles), 4u, 126u);
-						MeshletBuilder::BuildMeshlets(vertices, indices, meshlets, meshletVerts, meshletTris, maxV, maxT);
 
-						if (meshlets.empty())
+						std::string sourceSig;
+						Ref<Mesh> cachedMeshAsset;
+						const WhiteboxComponent* wbComp = registry.try_get<WhiteboxComponent>(handle);
+						const MeshRendererComponent* mrComp = registry.try_get<MeshRendererComponent>(handle);
+						if (wbComp)
+						{
+							sourceSig = "wb:" + std::to_string(wbComp->Shape) + ":" + std::to_string(wbComp->Subdivisions)
+								+ ":" + std::to_string(wbComp->Steps) + ":" + std::to_string(wbComp->Dimensions.x)
+								+ ":" + std::to_string(wbComp->Dimensions.y) + ":" + std::to_string(wbComp->Dimensions.z)
+								+ ":" + std::to_string(wbComp->BevelSize);
+						}
+						else if (mrComp && mrComp->Mesh.HasPath())
+						{
+							cachedMeshAsset = Mesh::FindCachedWModel(mrComp->Mesh.Path);
+							if (cachedMeshAsset)
+							{
+								sourceSig = "mesh:" + StringPool::Get().PathOf(mrComp->Mesh.Path)
+									+ ":" + std::to_string(reinterpret_cast<uintptr_t>(cachedMeshAsset.get()))
+									+ ":" + std::to_string(mrComp->MeshIndex);
+							}
+							else
+							{
+								sourceSig = "prim:" + std::to_string(static_cast<uint8_t>(mrComp->Primitive));
+							}
+						}
+						else if (mrComp)
+						{
+							sourceSig = "prim:" + std::to_string(static_cast<uint8_t>(mrComp->Primitive));
+						}
+						else
+						{
 							continue;
+						}
 
+						const uint32_t eidKey = static_cast<uint32_t>(handle);
+						MeshletDebugCacheEntry& dbg = s_MeshletDebugCache[eidKey];
+						if (dbg.SourceSig != sourceSig || dbg.MaxV != maxV || dbg.MaxT != maxT || dbg.ClusterCount == 0)
+						{
+							dbg = MeshletDebugCacheEntry {};
+							dbg.SourceSig = sourceSig;
+							dbg.MaxV = maxV;
+							dbg.MaxT = maxT;
+
+							std::vector<glm::vec3> vertices;
+							std::vector<uint32_t> indices;
+							if (wbComp)
+							{
+								WhiteboxMesh wbMesh;
+								WhiteboxBuilder::BuildMesh(*wbComp, wbMesh);
+								vertices = std::move(wbMesh.Vertices);
+								indices = std::move(wbMesh.Indices);
+							}
+							else if (cachedMeshAsset)
+							{
+								const MeshDesc& md = cachedMeshAsset->GetDesc();
+								const uint32_t stride = md.Layout.GetStride(0);
+								const uint32_t vCount = cachedMeshAsset->GetVertexCount();
+								if (stride >= sizeof(glm::vec3) && md.VertexData.size() >= static_cast<size_t>(vCount) * stride)
+								{
+									vertices.resize(vCount);
+									for (uint32_t vi = 0; vi < vCount; ++vi)
+										std::memcpy(&vertices[vi], md.VertexData.data() + static_cast<size_t>(vi) * stride, sizeof(glm::vec3));
+									indices = md.Indices;
+								}
+							}
+							else if (mrComp)
+							{
+								WhiteboxComponent dummyWb;
+								dummyWb.Dimensions = glm::vec3(1.0f);
+								dummyWb.Subdivisions = 4;
+								dummyWb.Shape = (mrComp->Primitive == MeshRendererComponent::PrimitiveShape::Sphere)
+									? static_cast<uint8_t>(WhiteboxComponent::ShapeType::Sphere)
+									: static_cast<uint8_t>(WhiteboxComponent::ShapeType::Box);
+								WhiteboxMesh wbMesh;
+								WhiteboxBuilder::BuildMesh(dummyWb, wbMesh);
+								vertices = std::move(wbMesh.Vertices);
+								indices = std::move(wbMesh.Indices);
+							}
+
+							if (!vertices.empty() && indices.size() >= 3u)
+							{
+								glm::vec3 bMin(std::numeric_limits<float>::max());
+								glm::vec3 bMax(std::numeric_limits<float>::lowest());
+								for (const glm::vec3& p : vertices)
+								{
+									bMin = glm::min(bMin, p);
+									bMax = glm::max(bMax, p);
+								}
+								if (bMin.x <= bMax.x)
+								{
+									dbg.BoundsMin = bMin;
+									dbg.BoundsMax = bMax;
+								}
+
+								std::vector<Meshlet> meshlets;
+								std::vector<uint32_t> meshletVerts;
+								std::vector<uint8_t> meshletTris;
+								std::shared_ptr<const MeshletBuilder::CachedGpuMeshlets> cachedGpu;
+								if (mrComp && mrComp->Mesh.HasPath() && mrComp->MeshIndex == 0)
+								{
+									const std::string key = "wmodel:" + StringPool::Get().PathOf(mrComp->Mesh.Path);
+									cachedGpu = MeshletBuilder::GetOrBuildCachedGpuMeshlets(key, vertices, indices, maxV, maxT);
+								}
+								const size_t totalTris = indices.size() / 3u;
+								dbg.DenseMode = (totalTris > 1500u);
+
+								if (cachedGpu && !cachedGpu->Clusters.empty() && dbg.DenseMode)
+								{
+									dbg.ClusterCount = cachedGpu->Clusters.size();
+									const size_t maxDrawnClusters = 48u;
+									const size_t step = std::max<size_t>(1u, cachedGpu->Clusters.size() / maxDrawnClusters);
+									for (size_t mIdx = 0; mIdx < cachedGpu->Clusters.size(); mIdx += step)
+									{
+										const GpuMeshlet& gm = cachedGpu->Clusters[mIdx];
+										const uint32_t firstIdx = gm.Ranges.x;
+										const uint32_t idxCount = gm.Ranges.y;
+										glm::vec3 cMin(std::numeric_limits<float>::max());
+										glm::vec3 cMax(std::numeric_limits<float>::lowest());
+										for (uint32_t k = 0; k < idxCount && (firstIdx + k) < cachedGpu->ClusteredIndices.size(); ++k)
+										{
+											const uint32_t gv = cachedGpu->ClusteredIndices[firstIdx + k];
+											if (gv < vertices.size())
+											{
+												cMin = glm::min(cMin, vertices[gv]);
+												cMax = glm::max(cMax, vertices[gv]);
+											}
+										}
+										const glm::vec3 bCenter(gm.BoundingSphere);
+										const float bRadius = gm.BoundingSphere.w;
+										if (cMin.x > cMax.x)
+										{
+											cMin = bCenter - glm::vec3(bRadius);
+											cMax = bCenter + glm::vec3(bRadius);
+										}
+										dbg.ClusterBoxes.push_back({ cMin, cMax, bCenter, bRadius,
+											glm::vec3(gm.NormalCone), static_cast<uint32_t>(mIdx) });
+									}
+								}
+								else
+								{
+									MeshletBuilder::BuildMeshlets(vertices, indices, meshlets, meshletVerts, meshletTris, maxV, maxT);
+									dbg.ClusterCount = meshlets.size();
+								if (!dbg.DenseMode)
+								{
+									std::unordered_set<uint64_t> seenEdges;
+									seenEdges.reserve(totalTris * 2u);
+									for (size_t mIdx = 0; mIdx < meshlets.size(); ++mIdx)
+									{
+										const auto& m = meshlets[mIdx];
+										const uint32_t triBase = m.TriangleOffset;
+										for (uint32_t t = 0; t < m.TriangleCount; ++t)
+										{
+											const uint32_t i0 = triBase + t * 3;
+											const uint32_t i1 = triBase + t * 3 + 1;
+											const uint32_t i2 = triBase + t * 3 + 2;
+											if (i2 >= meshletTris.size()) break;
+											const uint32_t v0Idx = m.VertexOffset + meshletTris[i0];
+											const uint32_t v1Idx = m.VertexOffset + meshletTris[i1];
+											const uint32_t v2Idx = m.VertexOffset + meshletTris[i2];
+											if (v2Idx >= meshletVerts.size()) break;
+											const uint32_t g[3] = { meshletVerts[v0Idx], meshletVerts[v1Idx], meshletVerts[v2Idx] };
+											if (g[0] >= vertices.size() || g[1] >= vertices.size() || g[2] >= vertices.size()) break;
+											for (int e = 0; e < 3; ++e)
+											{
+												uint32_t a = g[e], b = g[(e + 1) % 3];
+												if (a > b) std::swap(a, b);
+												const uint64_t ek = (static_cast<uint64_t>(a) << 32u) | static_cast<uint64_t>(b);
+												if (seenEdges.insert(ek).second)
+													dbg.Edges.push_back({ vertices[g[e]], vertices[g[(e + 1) % 3]], static_cast<uint32_t>(mIdx) });
+											}
+										}
+										dbg.ClusterBoxes.push_back({ m.BoundingCenter - glm::vec3(m.BoundingRadius),
+											m.BoundingCenter + glm::vec3(m.BoundingRadius), m.BoundingCenter,
+											m.BoundingRadius, m.ConeAxis, static_cast<uint32_t>(mIdx) });
+									}
+								}
+								else
+								{
+									const size_t maxDrawnClusters = 48u;
+									const size_t step = std::max<size_t>(1u, meshlets.size() / maxDrawnClusters);
+									for (size_t mIdx = 0; mIdx < meshlets.size(); mIdx += step)
+									{
+										const auto& m = meshlets[mIdx];
+										glm::vec3 cMin(std::numeric_limits<float>::max());
+										glm::vec3 cMax(std::numeric_limits<float>::lowest());
+										for (uint32_t v = 0; v < m.VertexCount && (m.VertexOffset + v) < meshletVerts.size(); ++v)
+										{
+											const uint32_t gv = meshletVerts[m.VertexOffset + v];
+											if (gv < vertices.size())
+											{
+												cMin = glm::min(cMin, vertices[gv]);
+												cMax = glm::max(cMax, vertices[gv]);
+											}
+										}
+										if (cMin.x > cMax.x)
+										{
+											cMin = m.BoundingCenter - glm::vec3(m.BoundingRadius);
+											cMax = m.BoundingCenter + glm::vec3(m.BoundingRadius);
+										}
+										dbg.ClusterBoxes.push_back({ cMin, cMax, m.BoundingCenter, m.BoundingRadius,
+											m.ConeAxis, static_cast<uint32_t>(mIdx) });
+									}
+								}
+								}
+							}
+						}
+
+						if (dbg.ClusterCount == 0)
+							continue;
 
 						renderedMeshletEntities.insert(handle);
 						const glm::mat3 normalMatrix = glm::mat3(world);
-
-						for (size_t mIdx = 0; mIdx < meshlets.size(); ++mIdx)
+						const auto pushFastOccludedSeg = [&](const glm::vec3& a, const glm::vec3& b,
+							const Wui::WuiColor& col, float lw)
 						{
-							const auto& m = meshlets[mIdx];
-							const glm::vec4 debugCol = MeshletBuilder::GetMeshletDebugColor(static_cast<uint32_t>(mIdx));
-							const Wui::WuiColor clusterCol { debugCol.r, debugCol.g, debugCol.b, 0.95f };
-							const Wui::WuiColor coneCol { debugCol.r, debugCol.g, debugCol.b, 0.65f };
+							occ.PushOccludedWorldSegment(ctx, a, b, col, lw, handle, false, 0.0f, 0.0f, 0.40f, 4);
+						};
 
-							const uint32_t triBase = m.TriangleOffset;
-							for (uint32_t t = 0; t < m.TriangleCount; ++t)
+						if (!dbg.DenseMode)
+						{
+							for (const MeshletDebugEdge& edge : dbg.Edges)
 							{
-								const uint32_t i0 = triBase + t * 3;
-								const uint32_t i1 = triBase + t * 3 + 1;
-								const uint32_t i2 = triBase + t * 3 + 2;
-								if (i2 >= meshletTris.size()) break;
-
-								const uint32_t v0Idx = m.VertexOffset + meshletTris[i0];
-								const uint32_t v1Idx = m.VertexOffset + meshletTris[i1];
-								const uint32_t v2Idx = m.VertexOffset + meshletTris[i2];
-								if (v2Idx >= meshletVerts.size()) break;
-
-								const uint32_t g0 = meshletVerts[v0Idx];
-								const uint32_t g1 = meshletVerts[v1Idx];
-								const uint32_t g2 = meshletVerts[v2Idx];
-								if (g0 >= vertices.size() || g1 >= vertices.size() || g2 >= vertices.size()) break;
-
-								const glm::vec3 w0 = glm::vec3(world * glm::vec4(vertices[g0], 1.0f));
-								const glm::vec3 w1 = glm::vec3(world * glm::vec4(vertices[g1], 1.0f));
-								const glm::vec3 w2 = glm::vec3(world * glm::vec4(vertices[g2], 1.0f));
-
-								PushOccludedWorldSegment(w0, w1, clusterCol, 1.6f, handle);
-								PushOccludedWorldSegment(w1, w2, clusterCol, 1.6f, handle);
-								PushOccludedWorldSegment(w2, w0, clusterCol, 1.6f, handle);
+								const glm::vec4 debugCol = MeshletBuilder::GetMeshletDebugColor(edge.ClusterIdx);
+								const Wui::WuiColor clusterCol { debugCol.r, debugCol.g, debugCol.b, 0.95f };
+								const glm::vec3 w0 = glm::vec3(world * glm::vec4(edge.A, 1.0f));
+								const glm::vec3 w1 = glm::vec3(world * glm::vec4(edge.B, 1.0f));
+								pushFastOccludedSeg(w0, w1, clusterCol, 1.6f);
 							}
-
-							const glm::vec3 sphereCenterWorld = glm::vec3(world * glm::vec4(m.BoundingCenter, 1.0f));
-							const glm::vec3 coneDirWorld = glm::normalize(normalMatrix * m.ConeAxis);
-							const float coneLen = std::max(0.15f, m.BoundingRadius * 0.40f);
-							PushOccludedWorldSegment(sphereCenterWorld, sphereCenterWorld + coneDirWorld * coneLen, coneCol, 2.0f, handle);
+							for (const MeshletDebugClusterBox& cb : dbg.ClusterBoxes)
+							{
+								if (meshletComp.ShowNormalCones == 0)
+									break;
+								const glm::vec4 debugCol = MeshletBuilder::GetMeshletDebugColor(cb.ClusterIdx);
+								const Wui::WuiColor coneCol { debugCol.r, debugCol.g, debugCol.b, 0.65f };
+								const glm::vec3 sphereCenterWorld = glm::vec3(world * glm::vec4(cb.Center, 1.0f));
+								const glm::vec3 coneDirWorld = glm::normalize(normalMatrix * cb.ConeAxis);
+								const float coneLen = std::max(0.15f, cb.Radius * 0.40f);
+								pushFastOccludedSeg(sphereCenterWorld, sphereCenterWorld + coneDirWorld * coneLen, coneCol, 2.0f);
+							}
+						}
+						else
+						{
+							static constexpr int kBoxEdges[12][2] = {
+								{0,1},{1,3},{3,2},{2,0}, {4,5},{5,7},{7,6},{6,4}, {0,4},{1,5},{2,6},{3,7}
+							};
+							for (const MeshletDebugClusterBox& cb : dbg.ClusterBoxes)
+							{
+								const glm::vec3 centerWorld = glm::vec3(world * glm::vec4(cb.Center, 1.0f));
+								const glm::vec3 toCam = overlayCamera.Position - centerWorld;
+								const glm::vec3 coneAxisWorld = normalMatrix * cb.ConeAxis;
+								const float axisLenSq = glm::dot(coneAxisWorld, coneAxisWorld);
+								const float distSq = glm::dot(toCam, toCam);
+								if (axisLenSq > 1e-6f && distSq > 1e-6f)
+								{
+									const float cosAngle = glm::dot(coneAxisWorld, toCam) / std::sqrt(axisLenSq * distSq);
+									if (cosAngle < -0.20f)
+										continue;
+								}
+								if (occ.IsOccluded(centerWorld, false, 0.0f, handle))
+									continue;
+								const glm::vec4 debugCol = MeshletBuilder::GetMeshletDebugColor(cb.ClusterIdx);
+								const Wui::WuiColor clusterCol { debugCol.r, debugCol.g, debugCol.b, 0.90f };
+								const glm::vec3 corners[8] = {
+									glm::vec3(world * glm::vec4(cb.Min.x, cb.Min.y, cb.Min.z, 1.0f)),
+									glm::vec3(world * glm::vec4(cb.Max.x, cb.Min.y, cb.Min.z, 1.0f)),
+									glm::vec3(world * glm::vec4(cb.Min.x, cb.Max.y, cb.Min.z, 1.0f)),
+									glm::vec3(world * glm::vec4(cb.Max.x, cb.Max.y, cb.Min.z, 1.0f)),
+									glm::vec3(world * glm::vec4(cb.Min.x, cb.Min.y, cb.Max.z, 1.0f)),
+									glm::vec3(world * glm::vec4(cb.Max.x, cb.Min.y, cb.Max.z, 1.0f)),
+									glm::vec3(world * glm::vec4(cb.Min.x, cb.Max.y, cb.Max.z, 1.0f)),
+									glm::vec3(world * glm::vec4(cb.Max.x, cb.Max.y, cb.Max.z, 1.0f)),
+								};
+								for (const auto& be : kBoxEdges)
+									PushProjectedSegment(ctx, overlayCamera.ViewProjection, sceneRect,
+										overlayCamera.ViewProjection * glm::vec4(corners[be[0]], 1.0f),
+										overlayCamera.ViewProjection * glm::vec4(corners[be[1]], 1.0f),
+										clusterCol, 1.4f);
+								if (meshletComp.ShowNormalCones != 0)
+								{
+									const Wui::WuiColor coneCol { debugCol.r, debugCol.g, debugCol.b, 0.70f };
+									const glm::vec3 coneDirWorld = glm::normalize(normalMatrix * cb.ConeAxis);
+									const float coneLen = std::max(0.12f, cb.Radius * 0.45f);
+									pushFastOccludedSeg(centerWorld, centerWorld + coneDirWorld * coneLen, coneCol, 1.8f);
+								}
+							}
 						}
 
 						const glm::vec3 entCenter = glm::vec3(world[3]);
 						const float scaleY = std::max(0.1f, glm::length(glm::vec3(world[1])));
-						const glm::vec3 badgeWorld = entCenter + glm::vec3(0.0f, scaleY * 0.55f + 0.35f, 0.0f);
+						const glm::vec3 badgeWorld = entCenter + glm::vec3(0.0f, std::max(0.55f, dbg.BoundsMax.y) * scaleY + 0.35f, 0.0f);
 						const glm::vec4 clipPos = overlayCamera.ViewProjection * glm::vec4(badgeWorld, 1.0f);
 						if (clipPos.w > 0.05f)
 						{
@@ -6674,7 +6969,7 @@ namespace World
 								badgePos.y >= sceneRect.Y && badgePos.y <= sceneRect.Y + sceneRect.H)
 							{
 								char badgeText[128];
-								std::snprintf(badgeText, sizeof(badgeText), "Meshlets: %zu (≤64V/126T)", meshlets.size());
+								std::snprintf(badgeText, sizeof(badgeText), "Meshlets: %zu (≤64V/126T)", dbg.ClusterCount);
 								const float fontSz = 11.5f;
 								const float textW = ctx.MeasureTextWidth(badgeText, fontSz);
 								const Wui::WuiRect badgeRect { badgePos.x - textW * 0.5f - 8.0f, badgePos.y - 20.0f, textW + 16.0f, 20.0f };
@@ -7951,63 +8246,34 @@ namespace World
 		}
 
 		// Viewport status card positioned at bottom-right corner
-		const bool hasHudData = (!play && (hudLine1[0] != '\0' || entityCount > 0 || !m_Host.GetLevelDataLayers().empty()));
-		if (hasHudData)
-		{
-			const float axisAvoid = (sceneRect.W >= 420.0f) ? 56.0f : 0.0f;
-			const float maxHudW = std::max(120.0f, sceneRect.W - axisAvoid - 24.0f);
-
-			const float text1W = ctx.MeasureTextWidth(hudLine1, 11.5f);
-			const float text2W = ctx.MeasureTextWidth(hudLine2, 11.5f);
-			const float hudW = std::clamp(std::max(text1W, text2W) + 20.0f, 180.0f, maxHudW);
-			const float hudH = 42.0f;
-
-			const float hudX = std::max(sceneRect.X + 8.0f, sceneRect.X + sceneRect.W - hudW - 12.0f - axisAvoid);
-			const Wui::WuiRect hudRect { hudX, sceneRect.Y + sceneRect.H - hudH - 12.0f, hudW, hudH };
-
-			Wui::PanelBackground(ctx, hudRect, theme.CardBg, 6.0f);
-			Wui::HighlightOutline(ctx, hudRect, theme.BorderStrong, 6.0f, 1.0f);
-
-			const std::string shownLine2 = Wui::EllipsizeMiddleToWidth(ctx, hudLine2, hudW - 20.0f, 11.5f);
-			if (hudLine1[0] != '\0')
-			{
-				const std::string shownLine1 = Wui::EllipsizeMiddleToWidth(ctx, hudLine1, hudW - 20.0f, 11.5f);
-				Wui::Label(ctx, { hudRect.X + 10.0f, hudRect.Y + 4.0f }, shownLine1,
-					theme.Info, 11.5f);
-				Wui::Label(ctx, { hudRect.X + 10.0f, hudRect.Y + 22.0f }, shownLine2,
-					theme.Text, 11.5f);
-			}
-			else
-			{
-				Wui::Label(ctx, { hudRect.X + 10.0f, hudRect.Y + 12.0f }, shownLine2,
-					theme.Text, 11.5f);
-			}
-
-			ctx.RegisterOverlayRect(hudRect);
-		}
-
-		// LOD and Octree telemetry HUD
+		const bool compactHud = (sceneRect.W < 640.0f || sceneRect.H < 360.0f);
+		const float hudFont = compactHud ? 10.5f : 11.5f;
+		const float hudPadX = compactHud ? 8.0f : 10.0f;
+		const float hudGap = compactHud ? 4.0f : 8.0f;
+		const float hudMargin = compactHud ? 8.0f : 12.0f;
+		const float axisAvoid = (sceneRect.W >= 420.0f) ? (compactHud ? 48.0f : 56.0f) : 0.0f;
 		const Ref<Scene> hudScene = m_Host.GetActiveScene();
-		if (!play && s_ShowLODHud && hudScene && m_Host.HasRenderedScene())
+		const bool showLodHudCard = !play && s_ShowLODHud && hudScene && m_Host.HasRenderedScene();
+		const bool lodAtBottomLeft = showLodHudCard && !previewVisible && sceneRect.W >= 340.0f;
+		float lodHudW = 0.0f;
+		std::string lodLine1;
+		std::string lodLine2;
+		if (showLodHudCard)
 		{
 			const auto& lodStats = MeshLODManager::Get().GetStats();
 			const size_t octreeNodes = hudScene->GetOctree().GetTotalNodeCount();
 			const size_t octreeElements = hudScene->GetOctree().GetTotalElementCount();
-
-			std::string line1;
 			{
 				char buf[128];
 				const std::string octreePrefix = Wui::Tr("viewport.hud.octree", "Octree");
 				std::snprintf(buf, sizeof(buf), "%s: %zu | %zu", octreePrefix.c_str(), octreeNodes, octreeElements);
-				line1 = buf;
+				lodLine1 = buf;
 			}
-
-			std::string line2;
 			if (IsMeshletClustersVisible())
 			{
 				const MeshletCullStats ms = SceneRenderer::GetLastMeshletStats();
 				const uint32_t culledClusters = ms.FrustumCulledClusters + ms.ConeCulledClusters + ms.HiZCulledClusters;
-				line2 = Wui::TrFormat("viewport.hud.meshlets",
+				lodLine2 = Wui::TrFormat("viewport.hud.meshlets",
 					"Meshlets ({mode}): {vis} vis / {culled} culled / {total} total",
 					{
 						{ "mode", SceneRenderer::IsGpuMeshletCullingActive() ? "GPU" : "CPU" },
@@ -8019,25 +8285,69 @@ namespace World
 			else
 			{
 				char buf[128];
-				std::snprintf(buf, sizeof(buf), "LOD: LOD0: %u | LOD1: %u | LOD2: %u | Culled: %u",
+				std::snprintf(buf, sizeof(buf), "LOD0: %u | LOD1: %u | LOD2: %u | Culled: %u",
 					lodStats.LOD0Count, lodStats.LOD1Count, lodStats.LOD2Count, lodStats.CulledCount);
-				line2 = buf;
+				lodLine2 = buf;
+			}
+			const float t1W = ctx.MeasureTextWidth(lodLine1, hudFont);
+			const float t2W = ctx.MeasureTextWidth(lodLine2, hudFont);
+			const float lodMaxW = lodAtBottomLeft
+				? std::max(120.0f, std::min(300.0f, sceneRect.W * 0.45f))
+				: std::max(120.0f, std::min(sceneRect.W - axisAvoid - hudMargin * 2.0f, sceneRect.W * 0.44f));
+			const float minLodW = std::min(150.0f, lodMaxW);
+			lodHudW = std::clamp(std::max(t1W, t2W) + hudPadX * 2.0f, minLodW, lodMaxW);
+		}
+		const float rightCornerMaxW = std::max(120.0f,
+			std::min(sceneRect.W - axisAvoid - hudMargin * 2.0f - (lodAtBottomLeft ? (lodHudW + hudGap) : 0.0f),
+				sceneRect.W * 0.46f));
+		const bool hasHudData = (!play && (hudLine1[0] != '\0' || entityCount > 0 || !m_Host.GetLevelDataLayers().empty()));
+		const float hudH = compactHud ? 34.0f : 42.0f;
+		if (hasHudData)
+		{
+			const float text1W = ctx.MeasureTextWidth(hudLine1, hudFont);
+			const float text2W = ctx.MeasureTextWidth(hudLine2, hudFont);
+			const float minHudW = std::min(150.0f, rightCornerMaxW);
+			const float hudW = std::clamp(std::max(text1W, text2W) + hudPadX * 2.0f, minHudW, rightCornerMaxW);
+
+			const float hudX = std::max(sceneRect.X + hudMargin, sceneRect.X + sceneRect.W - hudW - hudMargin - axisAvoid);
+			const Wui::WuiRect hudRect { hudX, sceneRect.Y + sceneRect.H - hudH - hudMargin, hudW, hudH };
+
+			Wui::PanelBackground(ctx, hudRect, theme.CardBg, 6.0f);
+			Wui::HighlightOutline(ctx, hudRect, theme.BorderStrong, 6.0f, 1.0f);
+
+			const std::string shownLine2 = Wui::EllipsizeMiddleToWidth(ctx, hudLine2, hudW - hudPadX * 2.0f, hudFont);
+			if (hudLine1[0] != '\0')
+			{
+				const std::string shownLine1 = Wui::EllipsizeMiddleToWidth(ctx, hudLine1, hudW - hudPadX * 2.0f, hudFont);
+				Wui::Label(ctx, { hudRect.X + hudPadX, hudRect.Y + (compactHud ? 3.0f : 4.0f) }, shownLine1,
+					theme.Info, hudFont);
+				Wui::Label(ctx, { hudRect.X + hudPadX, hudRect.Y + (compactHud ? 17.0f : 22.0f) }, shownLine2,
+					theme.Text, hudFont);
+			}
+			else
+			{
+				Wui::Label(ctx, { hudRect.X + hudPadX, hudRect.Y + (hudH - hudFont) * 0.5f }, shownLine2,
+					theme.Text, hudFont);
 			}
 
-			const float t1W = ctx.MeasureTextWidth(line1, 11.5f);
-			const float t2W = ctx.MeasureTextWidth(line2, 11.5f);
-			const float lodHudW = std::max(260.0f, std::max(t1W, t2W) + 24.0f);
-			const float lodHudH = 46.0f;
-			const float axisAvoid = (sceneRect.W >= 420.0f) ? 56.0f : 0.0f;
+			ctx.RegisterOverlayRect(hudRect);
+		}
 
-			float lodHudY = sceneRect.Y + sceneRect.H - lodHudH - 12.0f;
-			if (hasHudData)
+		// LOD and Octree telemetry HUD
+		if (showLodHudCard)
+		{
+			const float lodHudH = compactHud ? 34.0f : 44.0f;
+			float lodHudX = lodAtBottomLeft
+				? (sceneRect.X + hudMargin)
+				: std::max(sceneRect.X + hudMargin, sceneRect.X + sceneRect.W - lodHudW - hudMargin - axisAvoid);
+			float lodHudY = sceneRect.Y + sceneRect.H - lodHudH - hudMargin;
+			if (!lodAtBottomLeft && hasHudData)
 			{
-				lodHudY -= (42.0f + 8.0f);
+				lodHudY -= (hudH + hudGap);
 			}
 
 			const Wui::WuiRect lodHudRect {
-				sceneRect.X + sceneRect.W - lodHudW - 12.0f - axisAvoid,
+				lodHudX,
 				lodHudY,
 				lodHudW,
 				lodHudH
@@ -8046,10 +8356,12 @@ namespace World
 			Wui::PanelBackground(ctx, lodHudRect, theme.CardBg, 6.0f);
 			Wui::HighlightOutline(ctx, lodHudRect, theme.Accent, 6.0f, 1.0f);
 
-			Wui::Label(ctx, { lodHudRect.X + 10.0f, lodHudRect.Y + 5.0f }, line1,
-				theme.Accent, 11.5f);
-			Wui::Label(ctx, { lodHudRect.X + 10.0f, lodHudRect.Y + 23.0f }, line2,
-				theme.Text, 11.5f);
+			const std::string shownLod1 = Wui::EllipsizeMiddleToWidth(ctx, lodLine1, lodHudW - hudPadX * 2.0f, hudFont);
+			const std::string shownLod2 = Wui::EllipsizeMiddleToWidth(ctx, lodLine2, lodHudW - hudPadX * 2.0f, hudFont);
+			Wui::Label(ctx, { lodHudRect.X + hudPadX, lodHudRect.Y + (compactHud ? 3.0f : 4.0f) }, shownLod1,
+				theme.Accent, hudFont);
+			Wui::Label(ctx, { lodHudRect.X + hudPadX, lodHudRect.Y + (compactHud ? 17.0f : 22.0f) }, shownLod2,
+				theme.Text, hudFont);
 
 			ctx.RegisterOverlayRect(lodHudRect);
 		}

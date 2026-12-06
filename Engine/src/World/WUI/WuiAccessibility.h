@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace World::Wui
@@ -58,7 +59,9 @@ namespace World::Wui
 		const std::string& CurrentPanel() const { return m_Panel; }
 
 	private:
+		void RebuildLookup();
 		std::vector<WuiAccessNode> m_Nodes;
+		std::unordered_map<std::string, std::unordered_map<WuiId, size_t>> m_Lookup;
 		std::string m_Window;
 		std::string m_Panel;
 		glm::vec2 m_ClientSize { 0.0f, 0.0f };

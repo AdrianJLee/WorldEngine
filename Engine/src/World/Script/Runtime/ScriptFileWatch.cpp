@@ -20,6 +20,20 @@ namespace World
 		Entry entry;
 		entry.Stable = FingerprintScriptSource(logicalPath);
 		entry.Pending = entry.Stable;
+		std::filesystem::path diskPath;
+		if (ResolveScriptDiskPath(logicalPath, diskPath))
+		{
+			std::error_code ec;
+			const auto wt = std::filesystem::last_write_time(diskPath, ec);
+			const uintmax_t sz = ec ? 0 : std::filesystem::file_size(diskPath, ec);
+			if (!ec)
+			{
+				entry.DiskPath = std::move(diskPath);
+				entry.LastDiskWrite = wt;
+				entry.LastDiskSize = sz;
+				entry.HasDiskStat = true;
+			}
+		}
 		m_Entries[logicalPath] = std::move(entry);
 	}
 
@@ -46,6 +60,40 @@ namespace World
 
 		for (auto& [path, entry] : m_Entries)
 		{
+			if (entry.HasDiskStat && !entry.HasPending)
+			{
+				std::error_code ec;
+				const auto wt = std::filesystem::last_write_time(entry.DiskPath, ec);
+				const uintmax_t sz = ec ? 0 : std::filesystem::file_size(entry.DiskPath, ec);
+				if (!ec && wt == entry.LastDiskWrite && sz == entry.LastDiskSize)
+					continue;
+				if (!ec)
+				{
+					entry.LastDiskWrite = wt;
+					entry.LastDiskSize = sz;
+				}
+				else
+				{
+					entry.HasDiskStat = false;
+				}
+			}
+			else if (!entry.HasDiskStat && !entry.HasPending)
+			{
+				std::filesystem::path diskPath;
+				if (ResolveScriptDiskPath(path, diskPath))
+				{
+					std::error_code ec;
+					const auto wt = std::filesystem::last_write_time(diskPath, ec);
+					const uintmax_t sz = ec ? 0 : std::filesystem::file_size(diskPath, ec);
+					if (!ec)
+					{
+						entry.DiskPath = std::move(diskPath);
+						entry.LastDiskWrite = wt;
+						entry.LastDiskSize = sz;
+						entry.HasDiskStat = true;
+					}
+				}
+			}
 			const ScriptSourceFingerprint current = FingerprintScriptSource(path);
 			if (current == entry.Stable)
 			{

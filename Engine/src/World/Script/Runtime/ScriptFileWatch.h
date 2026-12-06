@@ -7,6 +7,8 @@
 
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
+#include <filesystem>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -39,6 +41,10 @@ namespace World
 			ScriptSourceFingerprint Pending;
 			double Elapsed = 0.0;
 			bool HasPending = false;
+			std::filesystem::path DiskPath;
+			std::filesystem::file_time_type LastDiskWrite {};
+			uintmax_t LastDiskSize = 0;
+			bool HasDiskStat = false;
 		};
 
 		std::unordered_map<std::string, Entry> m_Entries;

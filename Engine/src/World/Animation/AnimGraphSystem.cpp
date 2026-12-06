@@ -19,6 +19,7 @@
 #include <glm/gtc/quaternion.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -179,6 +180,8 @@ namespace World
 			float UroAccumulatedDt = 0.0f;
 			uint32_t UroSkipSteps = 0u;
 			uint8_t UroEvalDivisor = 1u;
+			std::chrono::steady_clock::time_point LastStatCheck {};
+			bool HasStatCheck = false;
 		};
 
 		struct CameraContextState
@@ -348,25 +351,41 @@ namespace World
 				rebuild = true;
 			std::string resolved;
 			std::string resolveError;
-			if (!logicalPath.empty() && ResolveGraphPath(logicalPath, resolved, &resolveError))
+			if (!logicalPath.empty())
 			{
-				fs::file_time_type stamp {};
-				if (SameFileStamp(resolved, stamp) && resolved == instance.ResolvedPath && stamp != instance.MTime)
-					rebuild = true;
-				if (resolved != instance.ResolvedPath)
-					rebuild = true;
-			}
-			else if (!logicalPath.empty())
-			{
-				instance.Error = resolveError;
-				instance.Loaded = false;
-				instance.Palette.clear();
-				if (!instance.Warned)
+				const auto nowTp = std::chrono::steady_clock::now();
+				const bool checkDisk = rebuild || instance.ResolvedPath.empty()
+					|| !instance.HasStatCheck
+					|| (nowTp - instance.LastStatCheck) >= std::chrono::milliseconds(250);
+				if (checkDisk)
 				{
-					instance.Warned = true;
-					WLD_CORE_WARN("AnimGraph asset unavailable '{0}': {1}", logicalPath, resolveError);
+					instance.LastStatCheck = nowTp;
+					instance.HasStatCheck = true;
+					if (ResolveGraphPath(logicalPath, resolved, &resolveError))
+					{
+						fs::file_time_type stamp {};
+						if (SameFileStamp(resolved, stamp) && resolved == instance.ResolvedPath && stamp != instance.MTime)
+							rebuild = true;
+						if (resolved != instance.ResolvedPath)
+							rebuild = true;
+					}
+					else
+					{
+						instance.Error = resolveError;
+						instance.Loaded = false;
+						instance.Palette.clear();
+						if (!instance.Warned)
+						{
+							instance.Warned = true;
+							WLD_CORE_WARN("AnimGraph asset unavailable '{0}': {1}", logicalPath, resolveError);
+						}
+						continue;
+					}
 				}
-				continue;
+				else
+				{
+					resolved = instance.ResolvedPath;
+				}
 			}
 
 			if (rebuild)

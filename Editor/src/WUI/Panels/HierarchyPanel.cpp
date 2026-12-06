@@ -118,11 +118,38 @@ namespace World
 			return;
 		}
 
+		const entt::registry& registry = static_cast<const Scene*>(scene.get())->GetRegistry();
+		uint64_t treeSig = 14695981039346656037ull;
+		auto mixSig = [&treeSig](uint64_t v) { treeSig ^= v; treeSig *= 1099511628211ull; };
+		mixSig(static_cast<uint64_t>(m_Collapsed.size()));
+		for (uint32_t cid : m_Collapsed)
+			mixSig(cid);
+		mixSig(static_cast<uint64_t>(scene->PrefabInstances().size()));
+		for (auto handle : registry.view<UUIDComponent>())
+		{
+			mixSig(static_cast<uint64_t>(static_cast<uint32_t>(handle)));
+			if (const auto* tag = registry.try_get<TagComponent>(handle))
+				mixSig(tag->Tag.Value);
+			if (const auto* hc = registry.try_get<HierarchyComponent>(handle))
+			{
+				mixSig(static_cast<uint64_t>(static_cast<uint32_t>(hc->Parent)));
+				mixSig(static_cast<uint64_t>(Hierarchy::ChildrenOf(registry, handle).size()));
+			}
+			if (registry.all_of<EditorOnlyComponent>(handle))
+				mixSig(0xE0E0u);
+			const uint32_t entLayer = SelectionFilter::ClassifyEntityLayer(Entity(scene.get(), handle), *scene);
+			mixSig(entLayer | (host.GetSelectionFilter().IsLayerLocked(entLayer) ? 0x10000000ull : 0ull));
+		}
+
+		const bool treeUnchanged = m_Root && m_LastTreeScene == scene.get()
+			&& m_LastTreeSignature == treeSig && m_Rows.size() == m_RowEntities.size();
+
+		if (!treeUnchanged)
+		{
 		std::vector<Entity> entities;
 		std::vector<uint32_t> depths;
 		std::vector<uint8_t> prefabRoles;
 		std::vector<std::string> prefabTips;
-		const entt::registry& registry = static_cast<const Scene*>(scene.get())->GetRegistry();
 
 		const auto labelOf = [&registry](entt::entity handle) -> std::string
 		{
@@ -197,6 +224,9 @@ namespace World
 			m_Root->Add(m_Scroll, { 0, 1e30f, 0, 1e30f, 1 });
 		}
 
+		m_LastTreeScene = scene.get();
+		m_LastTreeSignature = treeSig;
+
 		bool rowsMatch = m_RowEntities.size() == entities.size();
 		if (rowsMatch)
 		{
@@ -254,30 +284,33 @@ namespace World
 			m_Scroll->Child = content;
 			m_Root->Invalidate();
 		}
-		else
-		{
-			for (size_t i = 0; i < m_Rows.size(); ++i)
-				m_Rows[i]->Selected = host.GetSelectedEntity() == m_RowEntities[i];
-		}
-		for (size_t i = 0; i < m_Rows.size() && i < prefabTips.size(); ++i)
-			if (!prefabTips[i].empty())
-				m_Rows[i]->AccessTooltip = prefabTips[i] + " — " + Wui::Tr("panel.hierarchy.row.tooltip",
+		m_RowPrefabRoles = std::move(prefabRoles);
+		m_RowPrefabTips = std::move(prefabTips);
+		for (size_t i = 0; i < m_Rows.size() && i < m_RowPrefabTips.size(); ++i)
+			if (!m_RowPrefabTips[i].empty())
+				m_Rows[i]->AccessTooltip = m_RowPrefabTips[i] + " — " + Wui::Tr("panel.hierarchy.row.tooltip",
 					"Click to select this entity (shows in the Properties panel)");
-		m_Scroll->ContentHeight = entities.size() * 22.0f + 8.0f;
+		m_Scroll->ContentHeight = m_RowEntities.size() * 22.0f + 8.0f;
+		}
+		{
+			const Entity selectedNow = host.GetSelectedEntity();
+			for (size_t i = 0; i < m_Rows.size(); ++i)
+				m_Rows[i]->Selected = (selectedNow == m_RowEntities[i]);
+		}
 
 		Wui::LayoutWidgetTree(m_Root, { rect.X + 4, rect.Y + 4, rect.W - 8, rect.H - 8 });
 		Wui::WuiPaintContext paint(ctx);
 		m_Root->Paint(paint);
 
-		for (size_t i = 0; i < m_Rows.size() && i < prefabRoles.size(); ++i)
+		for (size_t i = 0; i < m_Rows.size() && i < m_RowPrefabRoles.size(); ++i)
 		{
-			if (prefabRoles[i] == 0 || !m_Rows[i])
+			if (m_RowPrefabRoles[i] == 0 || !m_Rows[i])
 				continue;
 			const Wui::WuiRect rowRect = m_Rows[i]->Rect();
 			const float slotX = rowRect.X + 6.0f + (m_Rows[i]->Indent - kPrefabMarkerSlot);
-			const std::string tip = i < prefabTips.size() ? prefabTips[i] : std::string();
+			const std::string& tip = (i < m_RowPrefabTips.size()) ? m_RowPrefabTips[i] : std::string();
 			const uint32_t handle = static_cast<uint32_t>(static_cast<entt::entity>(m_RowEntities[i]));
-			if (prefabRoles[i] == 1)
+			if (m_RowPrefabRoles[i] == 1)
 			{
 				const Wui::WuiRect badge { slotX, rowRect.Y + 2.0f, 16.0f, 16.0f };
 				Wui::Badge(ctx, badge, Wui::Tr("panel.hierarchy.prefab.badge", "PF"), theme.Accent,
@@ -310,7 +343,7 @@ namespace World
 			}
 		}
 
-		if (entities.empty())
+		if (m_RowEntities.empty())
 		{
 			const Wui::WuiRect emptyRect { rect.X + 8.0f, rect.Y + 8.0f,
 				std::max(0.0f, rect.W - 16.0f), std::max(0.0f, rect.H - 16.0f) };

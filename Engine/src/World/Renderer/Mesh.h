@@ -116,11 +116,16 @@ namespace World
 
 		static Ref<Mesh> FindCachedWModel(const std::string& path);
 		static Ref<Mesh> FindCachedWModel(PathId path);
+		static bool IsWModelMissing(const std::string& path);
+		static bool IsWModelMissing(PathId path);
 		static Ref<Mesh> LoadWModel(const std::string& path, std::string* error = nullptr);
 		static Ref<Mesh> LoadWModel(PathId path, std::string* error = nullptr);
 		static Ref<Mesh> BuildFromWModel(Asset::WModelData data, const std::string& debugPath,
 			std::string* error = nullptr);
 		static bool AdoptWModel(PathId path, Ref<Mesh> mesh);
+
+		bool UpdateMutableGeometry(std::vector<uint8_t> vertexData, const MeshBounds& bounds,
+			std::vector<GpuVertexExt> vertexExt);
 
 		static void ClearWModelCache();
 		static bool EvictWModel(PathId path);

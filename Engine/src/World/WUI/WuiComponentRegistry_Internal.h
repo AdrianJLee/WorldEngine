@@ -282,6 +282,8 @@ void ShowEmptyState(const WuiComponentDraw& draw);
 
 void ShowProgress(const WuiComponentDraw& draw);
 
+void ShowSpinner(const WuiComponentDraw& draw);
+
 void ShowPlot(const WuiComponentDraw& draw);
 
 void ShowCodeEditor(const WuiComponentDraw& draw);

@@ -136,7 +136,7 @@ void Renderer3D::SubmitVelocitySkinned(const Ref<Mesh>& mesh, uint32_t submeshIn
 		return;
 	if (mesh->GetVertexLayoutId() != Mesh::kVertexLayoutSkinned)
 		return;
-	if (state.VelocityObjectIndex >= kObjectsPerFrame || state.PaletteCursor >= MaxSkinnedDrawsPerFrame)
+	if (state.VelocityObjectIndex >= kObjectsPerFrame)
 		return;
 	const bool wholeMesh = submeshIndex == UINT32_MAX;
 	if (!wholeMesh && submeshIndex >= mesh->GetSubmeshes().size())
@@ -150,10 +150,11 @@ void Renderer3D::SubmitVelocitySkinned(const Ref<Mesh>& mesh, uint32_t submeshIn
 	if (indexCount == 0u) return;
 
 	const uint32_t slot = Renderer::FrameSlot() % Renderer::FramesInFlight;
-	const uint32_t palSlot = state.PaletteCursor++;
+	uint32_t palSlot = 0;
+	if (!AcquireBonePaletteSlot(state, slot, currPalette, currPaletteCount, prevPalette, prevPaletteCount, palSlot))
+		return;
 	const uint32_t idx = state.VelocityObjectIndex++;
 	Rhi::Handle<Rhi::Buffer>& boneBuf = state.PaletteBuffers[slot][palSlot];
-	WriteBoneUniforms(state, slot, currPalette, currPaletteCount, boneBuf, prevPalette, prevPaletteCount);
 
 	ObjectUniforms u;
 	u.Model = currModel;
@@ -244,12 +245,6 @@ uint32_t Renderer3D::SubmitSkinnedInternal(const Ref<Mesh>& mesh, uint32_t subme
 			state.NextDraw = {};
 			return UINT32_MAX;
 		}
-		if (!reservedPalette && state.PaletteCursor >= MaxSkinnedDrawsPerFrame)
-		{
-			state.Stats.DroppedObjects++;
-			state.NextDraw = {};
-			return UINT32_MAX;
-		}
 
 		uint32_t indexCount = mesh->GetIndexCount();
 		uint32_t firstIndex = 0;
@@ -275,6 +270,7 @@ uint32_t Renderer3D::SubmitSkinnedInternal(const Ref<Mesh>& mesh, uint32_t subme
 
 		const uint32_t slot = Renderer::FrameSlot() % Renderer::FramesInFlight;
 		uint32_t paletteSlot = 0;
+		bool uploadBones = true;
 		if (reservedPalette)
 		{
 			paletteSlot = kPaletteReservedBase + objectIndex;
@@ -285,10 +281,20 @@ uint32_t Renderer3D::SubmitSkinnedInternal(const Ref<Mesh>& mesh, uint32_t subme
 			}
 		}
 		else
-			paletteSlot = state.PaletteCursor++;
+		{
+			const glm::mat4* prevPal = state.NextDraw.Active ? state.NextDraw.PrevPalette : nullptr;
+			const uint32_t prevPalCount = state.NextDraw.Active ? state.NextDraw.PrevPaletteCount : 0u;
+			if (!AcquireBonePaletteSlot(state, slot, palette, paletteCount, prevPal, prevPalCount, paletteSlot))
+			{
+				state.Stats.DroppedObjects++;
+				state.NextDraw = {};
+				return UINT32_MAX;
+			}
+			uploadBones = false;
+		}
 		const uint32_t index = objectIndex++;
 		DrawSkinnedObject(state, cached->second, transform, entityId, baseColor, palette, paletteCount, index,
-			paletteSlot, indexCount, firstIndex, pipeline, material, slot, shadow);
+			paletteSlot, indexCount, firstIndex, pipeline, material, slot, shadow, uploadBones);
 		return index;
 	}
 

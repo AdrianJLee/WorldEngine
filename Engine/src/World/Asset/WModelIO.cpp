@@ -1845,6 +1845,65 @@ namespace World::Asset::WModelIO
 		return true;
 	}
 
+	bool Exists(const std::string& path)
+	{
+		if (path.empty())
+			return false;
+		if (Application::HasInstance() && Application::Get().GetContext().Vfs().Exists(path))
+			return true;
+		std::string norm = path;
+		for (char& ch : norm)
+			if (ch == '\\') ch = '/';
+		std::string engineSubpath;
+		if (norm.rfind("engine/content/", 0) == 0 || norm.rfind("Engine/content/", 0) == 0)
+			engineSubpath = norm.substr(15);
+		else if (norm.rfind("engine/", 0) == 0 || norm.rfind("Engine/", 0) == 0)
+			engineSubpath = norm.substr(7);
+		std::error_code ec;
+		if (std::filesystem::is_regular_file(path, ec))
+			return true;
+		const std::filesystem::path candidate = engineSubpath.empty()
+			? (World::Paths::AssetRoot() / path)
+			: (World::Paths::EngineContentRoot() / engineSubpath);
+		return std::filesystem::is_regular_file(candidate, ec);
+	}
+
+	bool ReadCounts(const std::string& path, uint32_t& outVertexCount, uint32_t& outIndexCount, std::string* error)
+	{
+		outVertexCount = 0;
+		outIndexCount = 0;
+		std::vector<uint8_t> bytes;
+		if (!ReadBytesLimit(path, bytes, 64, error))
+			return false;
+		if (bytes.size() < 32)
+		{
+			if (error) *error = "truncated .wmodel header";
+			return false;
+		}
+		Reader reader { bytes.data(), static_cast<uint64_t>(bytes.size()), 0, {} };
+		char magic[4] = {};
+		reader.ReadRaw(magic, sizeof(magic), "magic");
+		if (std::memcmp(magic, kMagic, sizeof(kMagic)) != 0)
+		{
+			if (error) *error = "bad magic";
+			return false;
+		}
+		uint32_t version = 0, flags = 0, layout = 0, reserved = 0;
+		reader.ReadU32(version, "version");
+		reader.ReadU32(flags, "flags");
+		reader.ReadU32(layout, "layout");
+		reader.ReadU32(reserved, "reserved");
+		reader.ReadU32(outVertexCount, "vertexCount");
+		reader.ReadU32(outIndexCount, "indexCount");
+		if (reader.Failed() || version < kMinSupportedVersion || version > kFormatVersion)
+		{
+			if (error) *error = reader.Error.empty() ? "unsupported .wmodel version" : reader.Error;
+			return false;
+		}
+		if (error) error->clear();
+		return true;
+	}
+
 	bool ReadRawBytes(const std::string& path, std::vector<uint8_t>& out, std::string* error)
 	{
 		return ReadBytes(path, out, error);

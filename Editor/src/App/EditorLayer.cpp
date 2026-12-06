@@ -31,11 +31,12 @@ void LayerTimingFlush(){
 			if (!timing.Enabled || ++timing.Frames < 120)
 				return;
 			const double frames = static_cast<double>(timing.Frames);
-			WLD_CORE_INFO("[layer-timing] update={0:.2f} uiFrame={1:.2f} (begin={2:.2f} shell={3:.2f} wuiRender={4:.2f}) "
-				"ms/frame, n={5}",
+			WLD_CORE_INFO("[layer-timing] update={0:.2f} (sceneTick={5:.2f} sceneRender={6:.2f}) "
+				"uiFrame={1:.2f} (begin={2:.2f} shell={3:.2f} wuiRender={4:.2f}) ms/frame, n={7}",
 				timing.Update / frames, timing.UiFrame / frames, timing.Begin / frames,
-				timing.Shell / frames, timing.WuiRender / frames, timing.Frames);
-			timing.Update = timing.UiFrame = timing.Begin = timing.Shell = timing.WuiRender = 0.0;
+				timing.Shell / frames, timing.WuiRender / frames,
+				timing.SceneTick / frames, timing.SceneRender / frames, timing.Frames);
+			timing.Update = timing.SceneTick = timing.SceneRender = timing.UiFrame = timing.Begin = timing.Shell = timing.WuiRender = 0.0;
 			timing.Frames = 0;
 		}
 
@@ -220,7 +221,13 @@ EditorLayer::EditorLayer(bool projectExplicit, bool launcherMode) : Layer("Edito
 	}
 
 
-EditorLayer::~EditorLayer()= default;
+EditorLayer::~EditorLayer()
+{
+	if (m_SceneLoad.Thread.joinable())
+		m_SceneLoad.Thread.join();
+	if (m_SceneLoad.MeshletFuture.valid())
+		m_SceneLoad.MeshletFuture.wait();
+}
 
 
 void EditorLayer::LoadDisabledPluginList(){

@@ -196,6 +196,55 @@ void WriteBoneUniforms(State& state, uint32_t slot, const glm::mat4* palette, ui
 			(void)state; (void)slot;
 		}
 
+bool AcquireBonePaletteSlot(State& state, uint32_t slot, const glm::mat4* palette, uint32_t paletteCount,
+	const glm::mat4* prevPalette, uint32_t prevPaletteCount, uint32_t& outPaletteSlot)
+{
+	if (state.PaletteCursor == 0)
+		state.FramePaletteCache.clear();
+	const uint32_t clampedCurr = std::min(paletteCount, Renderer3D::MaxBonePalette);
+	const uint32_t clampedPrev = prevPalette ? std::min(prevPaletteCount, Renderer3D::MaxBonePalette) : 0u;
+	for (const State::FramePaletteEntry& entry : state.FramePaletteCache)
+	{
+		if (entry.Curr == palette && entry.CurrCount == clampedCurr
+			&& entry.Prev == prevPalette && entry.PrevCount == clampedPrev)
+		{
+			const bool currMatch = (clampedCurr == 0u)
+				|| (entry.CurrCopy.size() == clampedCurr
+					&& std::memcmp(entry.CurrCopy.data(), palette, clampedCurr * sizeof(glm::mat4)) == 0);
+			const bool prevMatch = (clampedPrev == 0u)
+				|| (entry.PrevCopy.size() == clampedPrev
+					&& std::memcmp(entry.PrevCopy.data(), prevPalette, clampedPrev * sizeof(glm::mat4)) == 0);
+			if (currMatch && prevMatch)
+			{
+				Rhi::Handle<Rhi::Buffer>& existingBuf = state.PaletteBuffers[slot][entry.Slot];
+				if (existingBuf)
+				{
+					outPaletteSlot = entry.Slot;
+					return true;
+				}
+			}
+		}
+	}
+	if (state.PaletteCursor >= Renderer3D::MaxSkinnedDrawsPerFrame)
+		return false;
+	const uint32_t palSlot = state.PaletteCursor++;
+	Rhi::Handle<Rhi::Buffer>& boneBuf = state.PaletteBuffers[slot][palSlot];
+	WriteBoneUniforms(state, slot, palette, paletteCount, boneBuf, prevPalette, prevPaletteCount);
+	State::FramePaletteEntry entry;
+	entry.Curr = palette;
+	entry.CurrCount = clampedCurr;
+	entry.Prev = prevPalette;
+	entry.PrevCount = clampedPrev;
+	entry.Slot = palSlot;
+	if (clampedCurr > 0u && palette)
+		entry.CurrCopy.assign(palette, palette + clampedCurr);
+	if (clampedPrev > 0u && prevPalette)
+		entry.PrevCopy.assign(prevPalette, prevPalette + clampedPrev);
+	state.FramePaletteCache.push_back(std::move(entry));
+	outPaletteSlot = palSlot;
+	return true;
+}
+
 
 void BindObject(State& state, uint32_t slot, uint32_t index, const MeshGpu& mesh, const Rhi::Handle<Rhi::Pipeline>& pipeline, const Rhi::Handle<Rhi::DescriptorSet>& objectSet, const Rhi::Handle<Rhi::DescriptorSet>& materialSet, uint32_t indexCount, uint32_t firstIndex){
 			state.CommandBuffer->BindPipeline(pipeline);
@@ -382,6 +431,9 @@ void Renderer3D::Shutdown(){
 			for (Rhi::Handle<Rhi::Buffer>& buffer : slot)
 				buffer = nullptr;
 		state.PaletteCursor = 0;
+		state.FramePaletteCache.clear();
+		state.LastShadowPassCmd = nullptr;
+		state.LastShadowPassFrame = UINT64_MAX;
 		state.ShadowPipeline = nullptr;
 		state.ShadowPipelineDoubleSided = nullptr;
 		state.ShadowFramebuffer = nullptr;
@@ -428,7 +480,14 @@ void Renderer3D::BeginScene(const glm::mat4&, const Rhi::Handle<Rhi::CommandBuff
 		state.CommandBuffer = commandBuffer;
 		state.ObjectIndex = 0;
 		state.InstanceCursor = 0;
-		state.PaletteCursor = 0;
+		const bool shareWithShadow = (commandBuffer != nullptr)
+			&& (state.LastShadowPassCmd == commandBuffer.get())
+			&& (state.LastShadowPassFrame == Renderer::FrameNumber());
+		if (!shareWithShadow)
+		{
+			state.PaletteCursor = 0;
+			state.FramePaletteCache.clear();
+		}
 	}
 
 

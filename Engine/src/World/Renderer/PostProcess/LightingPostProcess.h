@@ -302,6 +302,7 @@ namespace World
 		Rhi::Handle<Rhi::Texture> GetHiZTexture(uint32_t mip) const { return (m_HiZHistoryValid && mip < kHiZMipCount) ? m_HiZTextures[mip] : nullptr; }
 		Rhi::Extent2D GetHiZExtent(uint32_t mip) const { return (m_HiZHistoryValid && mip < kHiZMipCount) ? m_HiZExtents[mip] : Rhi::Extent2D{}; }
 		static glm::vec3 EvaluateSssssBilateralWeight(float tapOffsetWorld, float depthDeltaMeters, float scatterRadius);
+		void WarmupPipelines() { EnsurePipelines(); }
 
 	private:
 		void EnsurePipelines();

@@ -51,6 +51,8 @@ namespace World
 			std::vector<uint32_t> NearestPinIndex;
 			std::vector<float> PinRestDist;
 			std::vector<ClothEdgeConstraint> Constraints;
+			std::vector<glm::vec3> ScratchPinnedTargets;
+			std::vector<glm::vec3> ScratchRefModelPositions;
 			int32_t AnchorBoneNode = -1;
 			glm::mat4 AnchorBindInverse { 1.0f };
 			PathId SourceMeshPath;
@@ -322,8 +324,10 @@ namespace World
 		{
 			const size_t vCount = state.Positions.size();
 			state.Normals.assign(vCount, glm::vec3(0.0f));
-			std::vector<glm::vec3> tan1(vCount, glm::vec3(0.0f));
-			std::vector<glm::vec3> tan2(vCount, glm::vec3(0.0f));
+			static thread_local std::vector<glm::vec3> tan1;
+			static thread_local std::vector<glm::vec3> tan2;
+			tan1.assign(vCount, glm::vec3(0.0f));
+			tan2.assign(vCount, glm::vec3(0.0f));
 
 			const auto& idx = state.Indices;
 			for (size_t t = 0; t + 2 < idx.size(); t += 3)
@@ -432,33 +436,33 @@ namespace World
 		void ProjectOutOfCapsule(glm::vec3& pos, const glm::vec3& prevPos, const ClothBodyCapsule& cap, float margin)
 		{
 			const float effR = cap.Radius + margin;
+			const float effRSq = effR * effR;
 			const glm::vec3 ab = cap.PointB - cap.PointA;
 			const float abLenSq = glm::dot(ab, ab);
-
-			auto closestOnAxis = [&](const glm::vec3& q) -> glm::vec3
-			{
-				if (abLenSq <= 1e-8f)
-					return cap.PointA;
-				const float t = std::clamp(glm::dot(q - cap.PointA, ab) / abLenSq, 0.0f, 1.0f);
-				return cap.PointA + ab * t;
-			};
+			const float invAbLenSq = (abLenSq > 1e-8f) ? (1.0f / abLenSq) : 0.0f;
 
 			// Continuous midpoint check along swept trajectory [prevPos, pos] to prevent fast-motion tunneling
 			const glm::vec3 mid = 0.5f * (prevPos + pos);
-			const glm::vec3 axisMid = closestOnAxis(mid);
+			const glm::vec3 axisMid = (invAbLenSq > 0.0f)
+				? (cap.PointA + ab * std::clamp(glm::dot(mid - cap.PointA, ab) * invAbLenSq, 0.0f, 1.0f))
+				: cap.PointA;
 			const glm::vec3 midDiff = mid - axisMid;
-			const float midDist = glm::length(midDiff);
-			if (midDist < effR)
+			const float midDistSq = glm::dot(midDiff, midDiff);
+			if (midDistSq < effRSq)
 			{
+				const float midDist = std::sqrt(midDistSq);
 				const glm::vec3 pushDir = (midDist > 1e-6f) ? (midDiff / midDist) : glm::vec3(0.0f, 0.0f, -1.0f);
 				pos += pushDir * (effR - midDist);
 			}
 
-			const glm::vec3 axisPt = closestOnAxis(pos);
+			const glm::vec3 axisPt = (invAbLenSq > 0.0f)
+				? (cap.PointA + ab * std::clamp(glm::dot(pos - cap.PointA, ab) * invAbLenSq, 0.0f, 1.0f))
+				: cap.PointA;
 			const glm::vec3 diff = pos - axisPt;
-			const float dist = glm::length(diff);
-			if (dist < effR)
+			const float distSq = glm::dot(diff, diff);
+			if (distSq < effRSq)
 			{
+				const float dist = std::sqrt(distSq);
 				const glm::vec3 n = (dist > 1e-6f) ? (diff / dist) : glm::vec3(0.0f, 0.0f, -1.0f);
 				pos = axisPt + n * effR;
 			}
@@ -501,6 +505,34 @@ namespace World
 		const std::vector<glm::mat4>* boneMats = AnimationSystem::GetBoneModelMatrices(entity);
 		if (modelPtr && !modelPtr->Nodes.empty())
 		{
+			struct CachedCapsuleBones
+			{
+				size_t NodeCount = 0;
+				int32_t Hips = -1, Spine = -1, Chest = -1, Head = -1;
+				int32_t ThighL = -1, ShinL = -1, FootL = -1;
+				int32_t ThighR = -1, ShinR = -1, FootR = -1;
+				int32_t UArmL = -1, FArmL = -1, UArmR = -1, FArmR = -1;
+			};
+			static std::unordered_map<const Asset::WModelData*, CachedCapsuleBones> s_CapBonesCache;
+			auto& cb = s_CapBonesCache[modelPtr];
+			if (cb.NodeCount != modelPtr->Nodes.size())
+			{
+				cb.NodeCount = modelPtr->Nodes.size();
+				cb.Hips = FindClothNode(*modelPtr, { "Hips", "Pelvis", "hips" });
+				cb.Spine = FindClothNode(*modelPtr, { "Spine", "Spine1", "Spine_Mid", "spine" });
+				cb.Chest = FindClothNode(*modelPtr, { "Chest", "Spine2", "UpperChest" });
+				cb.Head = FindClothNode(*modelPtr, { "Head", "Neck", "head" });
+				cb.ThighL = FindClothNode(*modelPtr, { "Thigh.L", "Thigh_L", "LeftUpLeg" });
+				cb.ShinL = FindClothNode(*modelPtr, { "Shin.L", "Shin_L", "LeftLeg" });
+				cb.FootL = FindClothNode(*modelPtr, { "Foot.L", "Foot_L", "LeftFoot" });
+				cb.ThighR = FindClothNode(*modelPtr, { "Thigh.R", "Thigh_R", "RightUpLeg" });
+				cb.ShinR = FindClothNode(*modelPtr, { "Shin.R", "Shin_R", "RightLeg" });
+				cb.FootR = FindClothNode(*modelPtr, { "Foot.R", "Foot_R", "RightFoot" });
+				cb.UArmL = FindClothNode(*modelPtr, { "UpperArm.L", "UpperArm_L", "LeftArm" });
+				cb.FArmL = FindClothNode(*modelPtr, { "ForeArm.L", "LowerArm.L", "LeftForeArm" });
+				cb.UArmR = FindClothNode(*modelPtr, { "UpperArm.R", "UpperArm_R", "RightArm" });
+				cb.FArmR = FindClothNode(*modelPtr, { "ForeArm.R", "LowerArm.R", "RightForeArm" });
+			}
 			auto nodeModelPos = [&](int32_t idx) -> glm::vec3
 			{
 				if (idx < 0 || static_cast<size_t>(idx) >= modelPtr->Nodes.size())
@@ -518,30 +550,15 @@ namespace World
 				outWorldCapsules.push_back({ wA, wB, baseRadius * radiusMul * worldScale });
 			};
 
-			const int32_t hips = FindClothNode(*modelPtr, { "Hips", "Pelvis", "hips" });
-			const int32_t spine = FindClothNode(*modelPtr, { "Spine", "Spine1", "Spine_Mid", "spine" });
-			const int32_t chest = FindClothNode(*modelPtr, { "Chest", "Spine2", "UpperChest" });
-			const int32_t head = FindClothNode(*modelPtr, { "Head", "Neck", "head" });
-			const int32_t thighL = FindClothNode(*modelPtr, { "Thigh.L", "Thigh_L", "LeftUpLeg" });
-			const int32_t shinL = FindClothNode(*modelPtr, { "Shin.L", "Shin_L", "LeftLeg" });
-			const int32_t footL = FindClothNode(*modelPtr, { "Foot.L", "Foot_L", "LeftFoot" });
-			const int32_t thighR = FindClothNode(*modelPtr, { "Thigh.R", "Thigh_R", "RightUpLeg" });
-			const int32_t shinR = FindClothNode(*modelPtr, { "Shin.R", "Shin_R", "RightLeg" });
-			const int32_t footR = FindClothNode(*modelPtr, { "Foot.R", "Foot_R", "RightFoot" });
-			const int32_t uArmL = FindClothNode(*modelPtr, { "UpperArm.L", "UpperArm_L", "LeftArm" });
-			const int32_t fArmL = FindClothNode(*modelPtr, { "ForeArm.L", "LowerArm.L", "LeftForeArm" });
-			const int32_t uArmR = FindClothNode(*modelPtr, { "UpperArm.R", "UpperArm_R", "RightArm" });
-			const int32_t fArmR = FindClothNode(*modelPtr, { "ForeArm.R", "LowerArm.R", "RightForeArm" });
-
-			addBoneCapsule(hips, spine >= 0 ? spine : chest, 1.45f);
-			addBoneCapsule(spine >= 0 ? spine : hips, chest, 1.50f);
-			addBoneCapsule(chest, head, 1.15f);
-			addBoneCapsule(thighL, shinL, 1.15f);
-			addBoneCapsule(shinL, footL, 0.90f);
-			addBoneCapsule(thighR, shinR, 1.15f);
-			addBoneCapsule(shinR, footR, 0.90f);
-			addBoneCapsule(uArmL, fArmL, 0.85f);
-			addBoneCapsule(uArmR, fArmR, 0.85f);
+			addBoneCapsule(cb.Hips, cb.Spine >= 0 ? cb.Spine : cb.Chest, 1.45f);
+			addBoneCapsule(cb.Spine >= 0 ? cb.Spine : cb.Hips, cb.Chest, 1.50f);
+			addBoneCapsule(cb.Chest, cb.Head, 1.15f);
+			addBoneCapsule(cb.ThighL, cb.ShinL, 1.15f);
+			addBoneCapsule(cb.ShinL, cb.FootL, 0.90f);
+			addBoneCapsule(cb.ThighR, cb.ShinR, 1.15f);
+			addBoneCapsule(cb.ShinR, cb.FootR, 0.90f);
+			addBoneCapsule(cb.UArmL, cb.FArmL, 0.85f);
+			addBoneCapsule(cb.UArmR, cb.FArmR, 0.85f);
 		}
 
 		if (outWorldCapsules.empty())
@@ -825,6 +842,7 @@ namespace World
 					inst.PrevWorldPositions[i] = wp;
 				}
 				RecomputeNormalsAndTangents(inst.State);
+				++inst.State.Revision;
 				inst.Initialized = true;
 				inst.WasUroSleeping = false;
 			}
@@ -860,8 +878,10 @@ namespace World
 			const float bendStiff = std::clamp(cloth.BendStiffness, 0.0f, 1.0f);
 			const float maxExtraTether = std::max(0.01f, cloth.MaxTetherDist) * worldScale;
 
-			std::vector<glm::vec3> pinnedWorldTarget(vCount);
-			std::vector<glm::vec3> refModelPositions(vCount);
+			inst.ScratchPinnedTargets.resize(vCount);
+			inst.ScratchRefModelPositions.resize(vCount);
+			auto& pinnedWorldTarget = inst.ScratchPinnedTargets;
+			auto& refModelPositions = inst.ScratchRefModelPositions;
 			for (size_t i = 0; i < vCount; ++i)
 			{
 				refModelPositions[i] = EvaluateClothVertexModelPos(inst, i, palette, anchorDeltaModel);
@@ -884,84 +904,124 @@ namespace World
 
 			for (uint32_t step = 0; step < substeps; ++step)
 			{
+				glm::vec3* pWorldPos = inst.WorldPositions.data();
+				glm::vec3* pPrevPos = inst.PrevWorldPositions.data();
+				glm::vec3* pWorldVel = inst.WorldVelocities.data();
+				const float* pInvMass = inst.InvMass.data();
+				const glm::vec3* pPinnedTarget = pinnedWorldTarget.data();
+				const glm::vec3* pStateNormals = inst.State.Normals.data();
+				const glm::mat3 worldRot3(worldMat);
 				for (size_t i = 0; i < vCount; ++i)
 				{
-					inst.PrevWorldPositions[i] = inst.WorldPositions[i];
-					if (inst.InvMass[i] <= 0.0f)
+					pPrevPos[i] = pWorldPos[i];
+					if (pInvMass[i] <= 0.0f)
 					{
-						inst.WorldPositions[i] = pinnedWorldTarget[i];
-						inst.WorldVelocities[i] = glm::vec3(0.0f);
+						pWorldPos[i] = pPinnedTarget[i];
+						pWorldVel[i] = glm::vec3(0.0f);
 						continue;
 					}
-					const glm::vec3 rawWorldNormal = glm::mat3(worldMat) * inst.State.Normals[i];
-					const float rawLenSq = glm::dot(rawWorldNormal, rawWorldNormal);
+					const glm::vec3 rawWorldNormal = worldRot3 * pStateNormals[i];
+					const float rawLenSq = rawWorldNormal.x * rawWorldNormal.x + rawWorldNormal.y * rawWorldNormal.y + rawWorldNormal.z * rawWorldNormal.z;
 					const glm::vec3 worldNormal = (std::isfinite(rawLenSq) && rawLenSq > 1e-12f)
 						? (rawWorldNormal / std::sqrt(rawLenSq))
 						: glm::vec3(0.0f, 1.0f, 0.0f);
 					const float aeroLift = std::abs(glm::dot(worldNormal, windVec));
 					const glm::vec3 windAccel = windVec * (0.45f + 0.55f * aeroLift);
-					inst.WorldVelocities[i] = (inst.WorldVelocities[i] + (gravityAccel + windAccel) * subDt) * dampFactor;
-					inst.WorldPositions[i] += inst.WorldVelocities[i] * subDt;
+					pWorldVel[i] = (pWorldVel[i] + (gravityAccel + windAccel) * subDt) * dampFactor;
+					pWorldPos[i] += pWorldVel[i] * subDt;
 				}
 
 				// Anisotropic XPBD edge & bending constraints
-				for (const ClothEdgeConstraint& c : inst.Constraints)
+				const ClothEdgeConstraint* pCons = inst.Constraints.data();
+				const size_t conCount = inst.Constraints.size();
+				const float kStiffLUT[4] = { stretchStiff, stretchStiff * 0.86f, stretchStiff * 0.58f, bendStiff };
+				for (size_t ci = 0; ci < conCount; ++ci)
 				{
-					const float wA = inst.InvMass[c.A];
-					const float wB = inst.InvMass[c.B];
+					const ClothEdgeConstraint& c = pCons[ci];
+					const float stiff = kStiffLUT[c.Kind & 3u];
+					if (stiff <= 1e-5f)
+						continue;
+					const float wA = pInvMass[c.A];
+					const float wB = pInvMass[c.B];
 					const float wSum = wA + wB;
 					if (wSum <= 0.0f)
 						continue;
 
-					float stiff = stretchStiff;
-					if (c.Kind == 1u) stiff = stretchStiff * 0.86f;       // weft
-					else if (c.Kind == 2u) stiff = stretchStiff * 0.58f;  // diagonal shear
-					else if (c.Kind == 3u) stiff = bendStiff;             // dihedral bend
-					if (stiff <= 1e-5f)
+					const glm::vec3 delta = pWorldPos[c.B] - pWorldPos[c.A];
+					const float curLenSq = delta.x * delta.x + delta.y * delta.y + delta.z * delta.z;
+					if (curLenSq <= 1e-14f)
 						continue;
-
-					const glm::vec3 delta = inst.WorldPositions[c.B] - inst.WorldPositions[c.A];
-					const float curLen = glm::length(delta);
-					if (curLen <= 1e-7f)
-						continue;
+					const float curLen = std::sqrt(curLenSq);
 					const float targetLen = c.RestLength * worldScale;
 					const float err = curLen - targetLen;
-					const glm::vec3 corr = (delta / curLen) * (err * stiff / wSum);
-					inst.WorldPositions[c.A] += corr * wA;
-					inst.WorldPositions[c.B] -= corr * wB;
+					const glm::vec3 corr = delta * ((err * stiff) / (curLen * wSum));
+					pWorldPos[c.A] += corr * wA;
+					pWorldPos[c.B] -= corr * wB;
 				}
 
 				// Max-distance tether constraint from nearest pinned shoulder anchor
+				const uint32_t* pNearest = inst.NearestPinIndex.data();
+				const float* pPinDist = inst.PinRestDist.data();
 				for (size_t i = 0; i < vCount; ++i)
 				{
-					if (inst.InvMass[i] <= 0.0f)
+					if (pInvMass[i] <= 0.0f)
 						continue;
-					const uint32_t pinIdx = inst.NearestPinIndex[i];
-					const glm::vec3 anchorPos = inst.WorldPositions[pinIdx];
-					const float maxAllowed = inst.PinRestDist[i] * worldScale + maxExtraTether;
-					const glm::vec3 d = inst.WorldPositions[i] - anchorPos;
-					const float len = glm::length(d);
-					if (len > maxAllowed && len > 1e-6f)
-						inst.WorldPositions[i] = anchorPos + (d / len) * maxAllowed;
+					const glm::vec3 anchorPos = pWorldPos[pNearest[i]];
+					const float maxAllowed = pPinDist[i] * worldScale + maxExtraTether;
+					const glm::vec3 d = pWorldPos[i] - anchorPos;
+					const float lenSq = d.x * d.x + d.y * d.y + d.z * d.z;
+					if (lenSq > maxAllowed * maxAllowed && lenSq > 1e-12f)
+						pWorldPos[i] = anchorPos + d * (maxAllowed / std::sqrt(lenSq));
 				}
 
 				// Continuous swept-capsule anti-penetration
 				if (doCollide)
 				{
-					for (size_t i = 0; i < vCount; ++i)
+					for (const ClothBodyCapsule& cap : inst.State.WorldCapsules)
 					{
-						if (inst.InvMass[i] <= 0.0f)
-							continue;
-						for (const ClothBodyCapsule& cap : inst.State.WorldCapsules)
-							ProjectOutOfCapsule(inst.WorldPositions[i], inst.PrevWorldPositions[i], cap, safetyMargin);
+						const float effR = cap.Radius + safetyMargin;
+						const float effRSq = effR * effR;
+						const glm::vec3 ab = cap.PointB - cap.PointA;
+						const float abLenSq = ab.x * ab.x + ab.y * ab.y + ab.z * ab.z;
+						const float invAbLenSq = (abLenSq > 1e-8f) ? (1.0f / abLenSq) : 0.0f;
+						for (size_t i = 0; i < vCount; ++i)
+						{
+							if (pInvMass[i] <= 0.0f)
+								continue;
+							glm::vec3 pos = pWorldPos[i];
+							const glm::vec3 mid = 0.5f * (pPrevPos[i] + pos);
+							const glm::vec3 axisMid = (invAbLenSq > 0.0f)
+								? (cap.PointA + ab * std::clamp(glm::dot(mid - cap.PointA, ab) * invAbLenSq, 0.0f, 1.0f))
+								: cap.PointA;
+							const glm::vec3 midDiff = mid - axisMid;
+							const float midDistSq = midDiff.x * midDiff.x + midDiff.y * midDiff.y + midDiff.z * midDiff.z;
+							if (midDistSq < effRSq)
+							{
+								const float midDist = std::sqrt(midDistSq);
+								const glm::vec3 pushDir = (midDist > 1e-6f) ? (midDiff / midDist) : glm::vec3(0.0f, 0.0f, -1.0f);
+								pos += pushDir * (effR - midDist);
+							}
+							const glm::vec3 axisPt = (invAbLenSq > 0.0f)
+								? (cap.PointA + ab * std::clamp(glm::dot(pos - cap.PointA, ab) * invAbLenSq, 0.0f, 1.0f))
+								: cap.PointA;
+							const glm::vec3 diff = pos - axisPt;
+							const float distSq = diff.x * diff.x + diff.y * diff.y + diff.z * diff.z;
+							if (distSq < effRSq)
+							{
+								const float dist = std::sqrt(distSq);
+								const glm::vec3 n = (dist > 1e-6f) ? (diff / dist) : glm::vec3(0.0f, 0.0f, -1.0f);
+								pos = axisPt + n * effR;
+							}
+							pWorldPos[i] = pos;
+						}
 					}
 				}
 
 				const float invSubDt = 1.0f / std::max(subDt, 1e-6f);
 				for (size_t i = 0; i < vCount; ++i)
 				{
-					if (inst.InvMass[i] > 0.0f)
-						inst.WorldVelocities[i] = (inst.WorldPositions[i] - inst.PrevWorldPositions[i]) * invSubDt;
+					if (pInvMass[i] > 0.0f)
+						pWorldVel[i] = (pWorldPos[i] - pPrevPos[i]) * invSubDt;
 				}
 			}
 
@@ -993,6 +1053,7 @@ namespace World
 			}
 
 			RecomputeNormalsAndTangents(inst.State);
+			++inst.State.Revision;
 			inst.State.LastMaxPenetration = worstPenetration;
 			inst.State.LastAvgSpeed = (freeCount > 0) ? (speedSum / static_cast<float>(freeCount)) : 0.0f;
 

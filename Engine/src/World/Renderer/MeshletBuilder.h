@@ -5,6 +5,8 @@
 #include <glm/glm.hpp>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <string>
 #include <vector>
 
 namespace World
@@ -104,10 +106,38 @@ namespace World
 
 		static glm::vec4 GetMeshletDebugColor(uint32_t meshletIndex);
 
+		struct CachedGpuMeshlets
+		{
+			std::vector<GpuMeshlet> Clusters;
+			std::vector<uint32_t> ClusteredIndices;
+			uint32_t VertexCount = 0;
+			uint32_t TriangleCount = 0;
+		};
+
+		static std::shared_ptr<const CachedGpuMeshlets> GetOrBuildCachedGpuMeshlets(
+			const std::string& cacheKey,
+			const std::vector<glm::vec3>& inVertices,
+			const std::vector<uint32_t>& inIndices,
+			uint32_t maxVertices = kMaxMeshletVertices,
+			uint32_t maxTriangles = kMaxMeshletTriangles);
+
+		static std::shared_ptr<const CachedGpuMeshlets> FindCachedGpuMeshlets(
+			const std::string& cacheKey,
+			uint32_t maxVertices = kMaxMeshletVertices,
+			uint32_t maxTriangles = kMaxMeshletTriangles);
+
+		static void ClearCachedGpuMeshlets();
+
 		static MeshletCullStats EvaluateSceneMeshlets(
 			Scene& scene,
 			const glm::vec4 frustumPlanes[6],
 			const glm::vec3& cameraWorldPos);
+
+		static MeshletCullStats EvaluateSceneMeshletsEx(
+			Scene& scene,
+			const glm::vec4 frustumPlanes[6],
+			const glm::vec3& cameraWorldPos,
+			bool skipGpuCulledEntities);
 	};
 
 	class WLD_API GpuMeshletCuller

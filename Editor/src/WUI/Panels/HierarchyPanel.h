@@ -25,7 +25,11 @@ namespace World
 		std::shared_ptr<Wui::WuiScrollArea> m_Scroll;
 		std::vector<std::shared_ptr<Wui::WuiListRow>> m_Rows;
 		std::vector<Entity> m_RowEntities;
+		std::vector<uint8_t> m_RowPrefabRoles;
+		std::vector<std::string> m_RowPrefabTips;
 		std::unordered_set<uint32_t> m_Collapsed;
+		uint64_t m_LastTreeSignature = 0;
+		const Scene* m_LastTreeScene = nullptr;
 		std::string m_LastOrderKey;
 		Entity m_Context;
 		Entity m_PendingDropHandle;

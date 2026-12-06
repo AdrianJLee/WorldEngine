@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -166,9 +167,16 @@ namespace World
 			PoseSpaceDeformerData Data;
 			PoseSpaceDeformerSolver Solver;
 			std::filesystem::file_time_type LastWriteTime {};
+			std::chrono::steady_clock::time_point LastStatCheck {};
 			bool HasTimestamp = false;
 			bool Valid = false;
 		};
+
+		std::unordered_map<std::string, std::string>& ResolvedPsdPathCache()
+		{
+			static std::unordered_map<std::string, std::string> s_PathCache;
+			return s_PathCache;
+		}
 
 		struct PsdEntityState
 		{
@@ -593,8 +601,21 @@ namespace World
 			if (psd.PsdAsset.HasPath())
 			{
 				const std::string logicalPath(StringPool::Get().PathOf(psd.PsdAsset.Path));
-				const std::filesystem::path physPath = ResolvePsdPath(logicalPath);
-				const std::string resolvedKeyPath = physPath.lexically_normal().generic_string();
+				auto& pathCache = ResolvedPsdPathCache();
+				auto pathIt = pathCache.find(logicalPath);
+				std::filesystem::path physPath;
+				std::string resolvedKeyPath;
+				if (pathIt != pathCache.end())
+				{
+					resolvedKeyPath = pathIt->second;
+					physPath = resolvedKeyPath;
+				}
+				else
+				{
+					physPath = ResolvePsdPath(logicalPath);
+					resolvedKeyPath = physPath.lexically_normal().generic_string();
+					pathCache.emplace(logicalPath, resolvedKeyPath);
+				}
 				const uint8_t desiredKernelType = (psd.KernelType == 1) ? 1u : 0u;
 				const float clampedSigma = std::isfinite(psd.KernelSigmaDeg)
 					? std::clamp(psd.KernelSigmaDeg, 5.0f, 180.0f)
@@ -602,17 +623,28 @@ namespace World
 				const uint32_t sigmaMilli = static_cast<uint32_t>(std::lround(clampedSigma * 1000.0f));
 				const PsdCacheKey cacheKey { resolvedKeyPath, desiredKernelType, sigmaMilli };
 
-				std::error_code mtimeEc;
-				const bool fileExists = std::filesystem::is_regular_file(physPath, mtimeEc);
-				const std::filesystem::file_time_type diskMtime = fileExists
-					? std::filesystem::last_write_time(physPath, mtimeEc)
-					: std::filesystem::file_time_type {};
-				const bool hasMtime = (fileExists && !mtimeEc);
-
 				auto& cache = PsdCache();
 				auto it = cache.find(cacheKey);
-				const bool needsReload = (it == cache.end())
-					|| (hasMtime && (!it->second.HasTimestamp || it->second.LastWriteTime != diskMtime));
+				const auto now = std::chrono::steady_clock::now();
+				bool needsReload = (it == cache.end());
+				std::filesystem::file_time_type diskMtime {};
+				bool hasMtime = false;
+				if (needsReload || (now - it->second.LastStatCheck) >= std::chrono::milliseconds(250))
+				{
+					std::error_code mtimeEc;
+					const bool fileExists = std::filesystem::is_regular_file(physPath, mtimeEc);
+					if (fileExists && !mtimeEc)
+					{
+						diskMtime = std::filesystem::last_write_time(physPath, mtimeEc);
+						hasMtime = !mtimeEc;
+					}
+					if (it != cache.end())
+					{
+						it->second.LastStatCheck = now;
+						if (hasMtime && (!it->second.HasTimestamp || it->second.LastWriteTime != diskMtime))
+							needsReload = true;
+					}
+				}
 				if (needsReload)
 				{
 					CachedPsdEntry entry;
@@ -629,6 +661,7 @@ namespace World
 							"PoseSpaceDeformer: failed to read '" + resolvedKeyPath + "': " + err);
 					}
 					entry.LastWriteTime = diskMtime;
+					entry.LastStatCheck = now;
 					entry.HasTimestamp = hasMtime;
 					if (it == cache.end())
 						it = cache.emplace(cacheKey, std::move(entry)).first;
@@ -753,6 +786,7 @@ namespace World
 	void PoseSpaceDeformerSystem::ClearCache()
 	{
 		PsdCache().clear();
+		ResolvedPsdPathCache().clear();
 		EntityStates().clear();
 		WarnedPsdKeys().clear();
 	}

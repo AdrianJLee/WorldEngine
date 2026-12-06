@@ -215,6 +215,9 @@ namespace World::Asset
 		WLD_API bool WriteFile(const std::string& path, const WModelData& data, std::string* error);
 		WLD_API bool ReadRawBytes(const std::string& path, std::vector<uint8_t>& out, std::string* error);
 
+		WLD_API bool Exists(const std::string& path);
+		WLD_API bool ReadCounts(const std::string& path, uint32_t& outVertexCount, uint32_t& outIndexCount,
+			std::string* error = nullptr);
 		WLD_API bool ReadFile(const std::string& path, WModelData& out, std::string* error);
 		WLD_API bool ReadMetadata(const std::string& path, WModelData& out, std::string* error);
 		WLD_API bool ReadMeta(const std::string& path, WModelData::MetaData& out, std::string* error);

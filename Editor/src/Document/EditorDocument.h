@@ -36,6 +36,7 @@ namespace World
 		bool SaveDataLayers(std::string* error = nullptr);
 
 		bool LoadFromFile(const std::filesystem::path& path);
+		bool AdoptLoadedLevel(const std::filesystem::path& path, const Level::LevelPackage& package, const Ref<Scene>& scene);
 		bool SaveTo(const std::filesystem::path& path);
 		void New();
 

@@ -102,10 +102,23 @@ namespace World
 
 	std::size_t AsyncLoader::PumpCompletions()
 	{
+		return PumpCompletions(nullptr, 0);
+	}
+
+	std::size_t AsyncLoader::PumpCompletions(std::vector<PathId>* outAdoptedPaths, std::size_t maxAdopts)
+	{
 		std::vector<PathId> ready;
 		{
 			std::lock_guard<std::mutex> lock(m_Mutex);
-			ready.swap(m_ReadyQueue);
+			if (maxAdopts == 0 || m_ReadyQueue.size() <= maxAdopts)
+			{
+				ready.swap(m_ReadyQueue);
+			}
+			else
+			{
+				ready.assign(m_ReadyQueue.begin(), m_ReadyQueue.begin() + static_cast<std::ptrdiff_t>(maxAdopts));
+				m_ReadyQueue.erase(m_ReadyQueue.begin(), m_ReadyQueue.begin() + static_cast<std::ptrdiff_t>(maxAdopts));
+			}
 		}
 
 		std::size_t adopted = 0;
@@ -121,7 +134,11 @@ namespace World
 				m_Entries.erase(found);
 			}
 			if (Mesh::AdoptWModel(path, std::move(mesh)))
+			{
 				++adopted;
+				if (outAdoptedPaths)
+					outAdoptedPaths->push_back(path);
+			}
 		}
 		return adopted;
 	}

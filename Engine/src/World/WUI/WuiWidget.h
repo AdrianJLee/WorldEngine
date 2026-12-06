@@ -235,8 +235,24 @@ namespace World::Wui
 	{
 	public:
 		float Fraction = 0; // 0..1
+		float Radius = 3.0f;
 		WuiColor TrackColor { 0.2f, 0.21f, 0.23f, 1 };
 		WuiColor FillColor { 0.3f, 0.5f, 0.9f, 1 };
+		WuiColor BorderColor { 0.0f, 0.0f, 0.0f, 0.0f };
+
+		WuiMeasure Measure(const WuiConstraints& constraints) override;
+		void Paint(WuiPaintContext& context) override;
+	};
+
+	class WLD_API WuiSpinner final : public WuiWidget
+	{
+	public:
+		float PhaseRadians = 0.0f;
+		float Speed = 5.5f;
+		float StrokeWidth = 2.5f;
+		WuiColor TrackColor { 1.0f, 1.0f, 1.0f, 0.14f };
+		WuiColor Color { 0.30f, 0.56f, 0.96f, 1.0f };
+		bool AutoAdvance = true;
 
 		WuiMeasure Measure(const WuiConstraints& constraints) override;
 		void Paint(WuiPaintContext& context) override;

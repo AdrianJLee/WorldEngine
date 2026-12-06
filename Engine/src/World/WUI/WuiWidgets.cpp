@@ -1,4 +1,5 @@
 #include "WuiWidgets_Internal.h"
+#include "World/WUI/WuiWidget.h"
 #include "World/Core/Utf8.h"
 #include "World/WUI/WuiLocalization.h"
 
@@ -1392,6 +1393,34 @@ WindowControl WindowControls(WuiContext& ctx, const WuiRect& bar, const WuiTheme
 		if (ctx.IsClicked(close))
 			return WindowControl::Close;
 		return WindowControl::None;
+	}
+
+	void ProgressBar(WuiContext& ctx, const WuiRect& rect, float fraction, const WuiTheme& theme, float radius)
+	{
+		WuiProgress progress;
+		progress.Fraction = fraction;
+		progress.Radius = radius;
+		progress.TrackColor = theme.ContentBg;
+		progress.FillColor = theme.Accent;
+		progress.BorderColor = theme.Border;
+		progress.Arrange(rect);
+		WuiPaintContext paint(ctx);
+		progress.Paint(paint);
+	}
+
+	void LoadingSpinner(WuiContext& ctx, const WuiRect& rect, const WuiTheme& theme,
+		float speed, float strokeWidth, bool autoAdvance, float phaseRadians)
+	{
+		WuiSpinner spinner;
+		spinner.Speed = speed;
+		spinner.StrokeWidth = strokeWidth;
+		spinner.AutoAdvance = autoAdvance;
+		spinner.PhaseRadians = phaseRadians;
+		spinner.TrackColor = { theme.Border.R, theme.Border.G, theme.Border.B, 0.55f };
+		spinner.Color = theme.Accent;
+		spinner.Arrange(rect);
+		WuiPaintContext paint(ctx);
+		spinner.Paint(paint);
 	}
 
 }

@@ -17,6 +17,26 @@ namespace World
 	{
 	}
 
+	bool EditorDocument::AdoptLoadedLevel(const std::filesystem::path& path,
+		const Level::LevelPackage& package, const Ref<Scene>& scene)
+	{
+		if (!scene || path.empty())
+		{
+			m_LastError = "Cannot adopt empty level or scene.";
+			return false;
+		}
+		m_Scene = scene;
+		m_Path = path;
+		m_LevelPackagePath = path;
+		m_DataLayers = package.GetDataLayers();
+		m_PartitionSettings = package.GetPartitionSettings();
+		m_Dirty = false;
+		m_LastError.clear();
+		WLD_CORE_INFO("[level] Level loaded: {0} ({1} entities, {2} data layers)",
+			path.u8string(), package.GetEntityCount(), m_DataLayers.size());
+		return true;
+	}
+
 	bool EditorDocument::LoadFromFile(const std::filesystem::path& path)
 	{
 		if (path.empty())

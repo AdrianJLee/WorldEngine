@@ -5,6 +5,10 @@
   "$owns": [
     "modal."
   ],
+  "modal.loading_level.title": "正在打开关卡",
+  "modal.loading_level.stage.reading": "正在读取关卡实体文件...",
+  "modal.loading_level.stage.instantiating": "正在构建场景实体...",
+  "modal.loading_level.stage.prefetching": "正在加载模型、LOD 与贴图资源...",
   "modal.restore.title": "恢复独立窗口",
   "modal.prefab.unsaved.title": "预制体有未保存的改动",
   "modal.prefab.unsaved.line1_open": "完整编辑器会从磁盘重新读这个资产。",

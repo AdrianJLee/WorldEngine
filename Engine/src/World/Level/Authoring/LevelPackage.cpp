@@ -13,6 +13,7 @@
 #include "World/Schema/SchemaWriter.h"
 
 #include <algorithm>
+#include <chrono>
 #include <fstream>
 #include <set>
 #include <unordered_map>
@@ -502,6 +503,14 @@ namespace World::Level
 
 	bool LevelPackage::Load(const std::filesystem::path& entryPath, std::string* outError)
 	{
+		return LoadWithProgress(entryPath, nullptr, nullptr, outError);
+	}
+
+	bool LevelPackage::LoadWithProgress(const std::filesystem::path& entryPath,
+		std::atomic<size_t>* outDone, std::atomic<size_t>* outTotal, std::string* outError)
+	{
+		if (outDone) outDone->store(0, std::memory_order_relaxed);
+		if (outTotal) outTotal->store(0, std::memory_order_relaxed);
 		if (!LoadEntry(entryPath, outError))
 			return false;
 
@@ -510,17 +519,25 @@ namespace World::Level
 			const std::filesystem::path entitiesDir = ContentDir() / kEntitiesDirName;
 			if (std::filesystem::exists(entitiesDir))
 			{
+				std::vector<std::filesystem::path> entityFiles;
 				for (const auto& entry : std::filesystem::directory_iterator(entitiesDir))
 				{
-					if (!entry.is_regular_file() || entry.path().extension() != kEntityExtension)
-						continue;
+					if (entry.is_regular_file() && entry.path().extension() == kEntityExtension)
+						entityFiles.push_back(entry.path());
+				}
+				if (outTotal)
+					outTotal->store(entityFiles.size(), std::memory_order_release);
+				m_Impl->Entities.reserve(entityFiles.size());
+				for (size_t i = 0; i < entityFiles.size(); ++i)
+				{
 					EntityDescriptor entity;
-					if (!entity.Load(entry.path(), outError))
+					if (!entity.Load(entityFiles[i], outError))
 						return false;
 					m_Impl->Entities.push_back(std::move(entity));
+					if (outDone)
+						outDone->store(i + 1, std::memory_order_release);
 				}
 			}
-
 			return true;
 		}
 		catch (const std::exception& error)
@@ -749,81 +766,128 @@ namespace World::Level
 		}
 	}
 
-	Ref<Scene> LevelPackage::Instantiate(WorldContext& context) const
+	bool LevelPackage::BeginInstantiate(WorldContext& context, InstantiateState& outState) const
 	{
-		Ref<Scene> scene = CreateRef<Scene>(context);
+		outState = InstantiateState {};
+		outState.TargetScene = CreateRef<Scene>(context);
+		outState.ContentRoot = ContentDir().parent_path().parent_path();
+		outState.PrefabsDone = outState.ContentRoot.empty() || m_Impl->Entities.empty();
+		outState.Finalized = false;
+		return outState.TargetScene != nullptr;
+	}
 
-		const std::filesystem::path contentRoot = ContentDir().parent_path().parent_path();
-		if (!contentRoot.empty())
+	bool LevelPackage::StepInstantiate(InstantiateState& state, size_t maxEntitiesPerStep, double maxMilliseconds) const
+	{
+		if (state.Finalized)
+			return true;
+		if (!state.TargetScene)
+			return false;
+
+		Scene& scene = *state.TargetScene;
+		const auto startTime = std::chrono::steady_clock::now();
+		const auto budgetExceeded = [&]() -> bool
 		{
-			for (const EntityDescriptor& descriptor : m_Impl->Entities)
+			if (maxMilliseconds <= 0.0)
+				return false;
+			const double elapsedMs = std::chrono::duration<double, std::milli>(
+				std::chrono::steady_clock::now() - startTime).count();
+			return elapsedMs >= maxMilliseconds;
+		};
+
+		while (!state.PrefabsDone && state.PrefabIndex < m_Impl->Entities.size())
+		{
+			const EntityDescriptor& descriptor = m_Impl->Entities[state.PrefabIndex++];
+			if (!descriptor.DocumentYaml.empty())
 			{
-				if (descriptor.DocumentYaml.empty())
-					continue;
 				Gameplay::PendingPrefabInstanceRecord block;
-				if (!SceneSerializer::ReadPrefabBlock(descriptor.DocumentYaml, &block))
-					continue;
-				if (block.PrefabPath.empty())
-					continue;
-
-				const std::filesystem::path prefabPath =
-					contentRoot / std::filesystem::u8path(block.PrefabPath);
-				std::error_code ec;
-				if (!std::filesystem::is_regular_file(prefabPath, ec))
+				if (SceneSerializer::ReadPrefabBlock(descriptor.DocumentYaml, &block) && !block.PrefabPath.empty())
 				{
-					WLD_CORE_WARN("LevelPackage '{0}': sparse instance references missing prefab '{1}'; "
-						"only the entities that have their own document will load",
-						m_Impl->Id, block.PrefabPath);
-					continue;
-				}
-
-					if (block.Version == 2 || !block.EntityMapping.empty())
-				{
-					std::unordered_map<Gameplay::PrefabLocalId, uint64_t> mapping = block.EntityMapping;
-					const Gameplay::PrefabInstanceResult staged = Gameplay::InstantiateFromFileWithMapping(
-						prefabPath, *scene, entt::null, mapping, block.StructuralOverrides.Tombstones);
-					if (staged.IsValid())
+					const std::filesystem::path prefabPath =
+						state.ContentRoot / std::filesystem::u8path(block.PrefabPath);
+					std::error_code ec;
+					if (!std::filesystem::is_regular_file(prefabPath, ec))
 					{
-						ApplyInlinePropertyOverrides(*scene, block, mapping);
-					}
-					else
-					{
-						WLD_CORE_WARN("LevelPackage '{0}': failed to rebuild sparse V2 instance from '{1}'",
+						WLD_CORE_WARN("LevelPackage '{0}': sparse instance references missing prefab '{1}'; "
+							"only the entities that have their own document will load",
 							m_Impl->Id, block.PrefabPath);
 					}
-				}
-				else if (!block.EntityUuids.empty())
-				{
-					const Gameplay::PrefabInstanceResult staged = Gameplay::InstantiateFromFileWithIds(
-						prefabPath, *scene, entt::null, block.EntityUuids);
-					if (!staged.IsValid())
-						WLD_CORE_WARN("LevelPackage '{0}': failed to rebuild sparse instance from '{1}'",
-							m_Impl->Id, block.PrefabPath);
+					else if (block.Version == 2 || !block.EntityMapping.empty())
+					{
+						std::unordered_map<Gameplay::PrefabLocalId, uint64_t> mapping = block.EntityMapping;
+						const Gameplay::PrefabInstanceResult staged = Gameplay::InstantiateFromFileWithMapping(
+							prefabPath, scene, entt::null, mapping, block.StructuralOverrides.Tombstones);
+						if (staged.IsValid())
+							ApplyInlinePropertyOverrides(scene, block, mapping);
+						else
+							WLD_CORE_WARN("LevelPackage '{0}': failed to rebuild sparse V2 instance from '{1}'",
+								m_Impl->Id, block.PrefabPath);
+					}
+					else if (!block.EntityUuids.empty())
+					{
+						const Gameplay::PrefabInstanceResult staged = Gameplay::InstantiateFromFileWithIds(
+							prefabPath, scene, entt::null, block.EntityUuids);
+						if (!staged.IsValid())
+							WLD_CORE_WARN("LevelPackage '{0}': failed to rebuild sparse instance from '{1}'",
+								m_Impl->Id, block.PrefabPath);
+					}
 				}
 			}
+			if (state.PrefabIndex >= m_Impl->Entities.size())
+				state.PrefabsDone = true;
+			if (budgetExceeded())
+				return false;
 		}
+		state.PrefabsDone = true;
 
-		std::vector<std::string> documents;
-		documents.reserve(m_Impl->Entities.size());
-		for (const EntityDescriptor& descriptor : m_Impl->Entities)
-			if (!descriptor.DocumentYaml.empty())
-				documents.push_back(descriptor.DocumentYaml);
-
-		std::string mergeError;
-		SceneSerializer::MergeEntityDocuments(*scene, documents, /*overwriteExisting*/ true, &mergeError);
-		if (!mergeError.empty())
+		size_t stepCount = 0;
+		const size_t limit = (maxEntitiesPerStep == 0) ? m_Impl->Entities.size() : maxEntitiesPerStep;
+		std::vector<std::string> batchDocs;
+		batchDocs.reserve(std::min<size_t>(limit, 32u));
+		while (state.EntityIndex < m_Impl->Entities.size() && stepCount < limit)
 		{
-			WLD_CORE_WARN("LevelPackage '{0}': Failed to merge partial entity documents: {1}", m_Impl->Name, mergeError);
+			const size_t chunk = (maxMilliseconds > 0.0) ? std::min<size_t>(limit - stepCount, 4u) : (limit - stepCount);
+			batchDocs.clear();
+			for (size_t k = 0; k < chunk && state.EntityIndex < m_Impl->Entities.size(); ++k)
+			{
+				const EntityDescriptor& descriptor = m_Impl->Entities[state.EntityIndex++];
+				if (!descriptor.DocumentYaml.empty())
+					batchDocs.push_back(descriptor.DocumentYaml);
+				++stepCount;
+			}
+			if (!batchDocs.empty())
+			{
+				std::string mergeError;
+				SceneSerializer::MergeEntityDocuments(scene, batchDocs, /*overwriteExisting*/ true, &mergeError);
+				if (!mergeError.empty())
+				{
+					WLD_CORE_WARN("LevelPackage '{0}': Failed to merge partial entity documents: {1}", m_Impl->Name, mergeError);
+				}
+			}
+			if (budgetExceeded())
+				break;
 		}
-		SceneSerializer::FinalizeEntityImport(*scene);
 
-		Scene::WorldSettings& world = scene->GetWorldSettings();
+		if (state.EntityIndex < m_Impl->Entities.size())
+			return false;
+
+		SceneSerializer::FinalizeEntityImport(scene);
+		Scene::WorldSettings& world = scene.GetWorldSettings();
 		world = Scene::WorldSettings {};
 		if (m_Impl->World.HasGravityOverride)
 			world.Gravity = m_Impl->World.Gravity;
 		if (m_Impl->World.PhysicsDebug)
 			world.PhysicsDebug = true;
-		return scene;
+		state.Finalized = true;
+		return true;
+	}
+
+	Ref<Scene> LevelPackage::Instantiate(WorldContext& context) const
+	{
+		InstantiateState state;
+		if (!BeginInstantiate(context, state))
+			return nullptr;
+		StepInstantiate(state, 0u, 0.0);
+		return state.TargetScene;
 	}
 }
 

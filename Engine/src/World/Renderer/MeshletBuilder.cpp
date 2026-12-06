@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <mutex>
 #include <unordered_map>
 
 namespace World
@@ -208,28 +209,42 @@ namespace World
 
 				int32_t bestFrontierSlot = -1;
 				float bestScore = -1e30f;
+				const size_t frontierCount = frontier.size();
+				const uint32_t* pFrontier = frontier.data();
+				const uint32_t* pIndices = inIndices.data();
+				const uint8_t* pEmitted = emitted.data();
+				const int32_t* pVertInCluster = vertInCluster.data();
+				const glm::vec3* pNormals = triNormals.data();
+				const glm::vec3* pCenters = triCenters.data();
+				const size_t curVertSize = currentVerts.size();
 
-				for (size_t fi = 0; fi < frontier.size(); ++fi)
+				for (size_t fi = 0; fi < frontierCount; ++fi)
 				{
-					const uint32_t cand = frontier[fi];
-					if (emitted[cand]) continue;
-					const uint32_t c0 = inIndices[cand * 3u + 0u];
-					const uint32_t c1 = inIndices[cand * 3u + 1u];
-					const uint32_t c2 = inIndices[cand * 3u + 2u];
+					const uint32_t cand = pFrontier[fi];
+					if (pEmitted[cand]) continue;
+					const size_t baseIdx = static_cast<size_t>(cand) * 3u;
+					const uint32_t c0 = pIndices[baseIdx + 0u];
+					const uint32_t c1 = pIndices[baseIdx + 1u];
+					const uint32_t c2 = pIndices[baseIdx + 2u];
 					uint32_t extraV = 0u;
-					if (vertInCluster[c0] < 0) ++extraV;
-					if (vertInCluster[c1] < 0) ++extraV;
-					if (vertInCluster[c2] < 0) ++extraV;
-					if (currentVerts.size() + extraV > maxV)
+					if (pVertInCluster[c0] < 0) ++extraV;
+					if (pVertInCluster[c1] < 0) ++extraV;
+					if (pVertInCluster[c2] < 0) ++extraV;
+					if (curVertSize + extraV > maxV)
 						continue;
 
-					const float normalDot = glm::dot(triNormals[cand], curNormal);
+					const glm::vec3& candN = pNormals[cand];
+					const float normalDot = candN.x * curNormal.x + candN.y * curNormal.y + candN.z * curNormal.z;
 					// Keep normal cone tight for hardware backface culling (~60 deg cone threshold once patch forms)
 					if (clusterTriCount >= 4u && normalDot < 0.35f)
 						continue;
 
 					const uint32_t sharedV = 3u - extraV;
-					const float dist = glm::distance(triCenters[cand], curCenter);
+					const glm::vec3& candC = pCenters[cand];
+					const float dx = candC.x - curCenter.x;
+					const float dy = candC.y - curCenter.y;
+					const float dz = candC.z - curCenter.z;
+					const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
 					const float score = static_cast<float>(sharedV) * 2.5f + normalDot * 3.0f - dist * 1.5f;
 					if (score > bestScore)
 					{
@@ -641,14 +656,139 @@ namespace World
 		return true;
 	}
 
+	namespace
+	{
+		struct MeshletCacheKey
+		{
+			std::string SourceKey;
+			uint32_t MaxV = 64u;
+			uint32_t MaxT = 126u;
+			bool operator==(const MeshletCacheKey& o) const
+			{
+				return MaxV == o.MaxV && MaxT == o.MaxT && SourceKey == o.SourceKey;
+			}
+		};
+
+		struct MeshletCacheKeyHash
+		{
+			size_t operator()(const MeshletCacheKey& k) const noexcept
+			{
+				size_t h = std::hash<std::string>{}(k.SourceKey);
+				h ^= std::hash<uint32_t>{}(k.MaxV) + 0x9e3779b9u + (h << 6) + (h >> 2);
+				h ^= std::hash<uint32_t>{}(k.MaxT) + 0x9e3779b9u + (h << 6) + (h >> 2);
+				return h;
+			}
+		};
+
+		std::unordered_map<MeshletCacheKey, std::shared_ptr<const MeshletBuilder::CachedGpuMeshlets>, MeshletCacheKeyHash>& GpuMeshletClusterCache()
+		{
+			static std::unordered_map<MeshletCacheKey, std::shared_ptr<const MeshletBuilder::CachedGpuMeshlets>, MeshletCacheKeyHash> s_Cache;
+			return s_Cache;
+		}
+
+		std::unordered_map<std::string, std::pair<std::vector<glm::vec3>, std::vector<uint32_t>>>& WModelGeomCache()
+		{
+			static std::unordered_map<std::string, std::pair<std::vector<glm::vec3>, std::vector<uint32_t>>> s_Geom;
+			return s_Geom;
+		}
+
+		std::unordered_map<std::string, bool>& WModelDoubleSidedCache()
+		{
+			static std::unordered_map<std::string, bool> s_Ds;
+			return s_Ds;
+		}
+
+		std::mutex& MeshletCacheMutex()
+		{
+			static std::mutex s_Mutex;
+			return s_Mutex;
+		}
+	}
+
+	std::shared_ptr<const MeshletBuilder::CachedGpuMeshlets> MeshletBuilder::FindCachedGpuMeshlets(
+		const std::string& cacheKey,
+		uint32_t maxVertices,
+		uint32_t maxTriangles)
+	{
+		if (cacheKey.empty())
+			return nullptr;
+		const uint32_t maxV = std::clamp<uint32_t>(maxVertices, 8u, kMaxMeshletVertices);
+		const uint32_t maxT = std::clamp<uint32_t>(maxTriangles, 4u, kMaxMeshletTriangles);
+		std::lock_guard<std::mutex> lock(MeshletCacheMutex());
+		auto& cache = GpuMeshletClusterCache();
+		const auto it = cache.find(MeshletCacheKey { cacheKey, maxV, maxT });
+		return (it != cache.end()) ? it->second : nullptr;
+	}
+
+	std::shared_ptr<const MeshletBuilder::CachedGpuMeshlets> MeshletBuilder::GetOrBuildCachedGpuMeshlets(
+		const std::string& cacheKey,
+		const std::vector<glm::vec3>& inVertices,
+		const std::vector<uint32_t>& inIndices,
+		uint32_t maxVertices,
+		uint32_t maxTriangles)
+	{
+		if (inVertices.empty() || inIndices.size() < 3u)
+			return nullptr;
+
+		const uint32_t maxV = std::clamp<uint32_t>(maxVertices, 8u, kMaxMeshletVertices);
+		const uint32_t maxT = std::clamp<uint32_t>(maxTriangles, 4u, kMaxMeshletTriangles);
+
+		if (!cacheKey.empty())
+		{
+			std::lock_guard<std::mutex> lock(MeshletCacheMutex());
+			auto& cache = GpuMeshletClusterCache();
+			const MeshletCacheKey key { cacheKey, maxV, maxT };
+			if (const auto it = cache.find(key); it != cache.end())
+			{
+				if (it->second && it->second->VertexCount == static_cast<uint32_t>(inVertices.size())
+					&& it->second->TriangleCount == static_cast<uint32_t>(inIndices.size() / 3u))
+				{
+					return it->second;
+				}
+				cache.erase(it);
+			}
+		}
+
+		auto built = std::make_shared<CachedGpuMeshlets>();
+		BuildGpuMeshlets(inVertices, inIndices, built->Clusters, built->ClusteredIndices, maxV, maxT);
+		built->VertexCount = static_cast<uint32_t>(inVertices.size());
+		built->TriangleCount = static_cast<uint32_t>(inIndices.size() / 3u);
+		if (!cacheKey.empty())
+		{
+			std::lock_guard<std::mutex> lock(MeshletCacheMutex());
+			auto& cache = GpuMeshletClusterCache();
+			if (cache.size() >= 256u)
+				cache.clear();
+			cache.emplace(MeshletCacheKey { cacheKey, maxV, maxT }, built);
+		}
+		return built;
+	}
+
+	void MeshletBuilder::ClearCachedGpuMeshlets()
+	{
+		std::lock_guard<std::mutex> lock(MeshletCacheMutex());
+		GpuMeshletClusterCache().clear();
+		WModelGeomCache().clear();
+		WModelDoubleSidedCache().clear();
+	}
+
 	MeshletCullStats MeshletBuilder::EvaluateSceneMeshlets(
 		Scene& scene,
 		const glm::vec4 frustumPlanes[6],
 		const glm::vec3& cameraWorldPos)
 	{
+		return EvaluateSceneMeshletsEx(scene, frustumPlanes, cameraWorldPos, false);
+	}
+
+	MeshletCullStats MeshletBuilder::EvaluateSceneMeshletsEx(
+		Scene& scene,
+		const glm::vec4 frustumPlanes[6],
+		const glm::vec3& cameraWorldPos,
+		bool skipGpuCulledEntities)
+	{
 		MeshletCullStats total;
 		const entt::registry& registry = static_cast<const Scene&>(scene).GetRegistry();
-		static std::unordered_map<std::string, std::pair<std::vector<glm::vec3>, std::vector<uint32_t>>> s_WModelGeomCache;
+		static thread_local std::vector<uint32_t> tlsVisible;
 
 		for (const entt::entity entity : registry.view<TransformComponent, MeshletComponent>())
 		{
@@ -656,20 +796,34 @@ namespace World
 			if (mc.Enabled == 0)
 				continue;
 
+			const bool isGpuManaged = skipGpuCulledEntities
+				&& (mc.UseGpuCulling != 0)
+				&& !registry.all_of<SkinnedMeshRendererComponent>(entity);
+			if (isGpuManaged && mc.ClusterCount > 0u && mc.VertexCount > 0u && mc.TriangleCount > 0u)
+			{
+				total.TotalClusters += mc.ClusterCount;
+				total.VisibleClusters += mc.VisibleClusterCount;
+				continue;
+			}
+
 			glm::mat4 world(1.0f);
 			if (const auto* wt = registry.try_get<WorldTransformComponent>(entity))
 				world = wt->Matrix;
 			else
 				world = registry.get<TransformComponent>(entity).GetLocalMatrix();
 
-			std::vector<glm::vec3> vertices;
-			std::vector<uint32_t> indices;
+			std::vector<glm::vec3> tempVertices;
+			std::vector<uint32_t> tempIndices;
+			std::string cacheKey;
+			const uint32_t maxV = std::clamp<uint32_t>(mc.MaxVertices, 8u, 64u);
+			const uint32_t maxT = std::clamp<uint32_t>(mc.MaxTriangles, 4u, 126u);
 
-			static std::unordered_map<std::string, bool> s_WModelDoubleSidedCache;
 			bool isDoubleSided = false;
 			std::string modelPath;
+			int32_t meshIndex = 0;
 			if (const auto* mr = registry.try_get<MeshRendererComponent>(entity))
 			{
+				meshIndex = mr->MeshIndex;
 				if (mr->Mesh.HasPath())
 					modelPath = StringPool::Get().PathOf(mr->Mesh.Path);
 				if (mr->Material.HasPath())
@@ -680,79 +834,121 @@ namespace World
 			}
 			else if (const auto* smr = registry.try_get<SkinnedMeshRendererComponent>(entity); smr && smr->Mesh.HasPath())
 			{
+				meshIndex = smr->MeshIndex;
 				modelPath = StringPool::Get().PathOf(smr->Mesh.Path);
 			}
 
 			if (!modelPath.empty())
 			{
-				auto it = s_WModelGeomCache.find(modelPath);
-				if (it == s_WModelGeomCache.end())
+				cacheKey = (meshIndex > 0) ? ("wmodel:" + modelPath + ":" + std::to_string(meshIndex)) : ("wmodel:" + modelPath);
+				if (isGpuManaged)
 				{
-					Asset::WModelData data;
-					std::string err;
-					std::vector<glm::vec3> cachedV;
-					std::vector<uint32_t> cachedI;
-					bool modelDs = false;
-					if (Asset::WModelIO::ReadFile(modelPath, data, &err) && !data.Vertices.empty())
+					if (const auto prebuilt = FindCachedGpuMeshlets(cacheKey, maxV, maxT))
 					{
-						cachedV.reserve(data.Vertices.size());
-						for (const auto& v : data.Vertices) cachedV.push_back(v.Position);
-						cachedI = data.Indices;
-						for (const std::string& slotMat : data.MaterialSlots)
+						mc.ClusterCount = static_cast<uint32_t>(prebuilt->Clusters.size());
+						mc.VertexCount = prebuilt->VertexCount;
+						mc.TriangleCount = prebuilt->TriangleCount;
+						total.TotalClusters += mc.ClusterCount;
+						total.VisibleClusters += mc.VisibleClusterCount;
+					}
+					continue;
+				}
+				std::shared_ptr<const CachedGpuMeshlets> cachedClusters = FindCachedGpuMeshlets(cacheKey, maxV, maxT);
+				if (!cachedClusters)
+				{
+					std::lock_guard<std::mutex> lock(MeshletCacheMutex());
+					auto& geomCache = WModelGeomCache();
+					auto& dsCache = WModelDoubleSidedCache();
+					auto it = geomCache.find(modelPath);
+					if (it == geomCache.end())
+					{
+						Asset::WModelData data;
+						std::string err;
+						std::vector<glm::vec3> cachedV;
+						std::vector<uint32_t> cachedI;
+						bool modelDs = false;
+						if (Asset::WModelIO::ReadFile(modelPath, data, &err) && !data.Vertices.empty())
 						{
-							if (!slotMat.empty())
+							cachedV.reserve(data.Vertices.size());
+							for (const auto& v : data.Vertices) cachedV.push_back(v.Position);
+							cachedI = std::move(data.Indices);
+							for (const std::string& slotMat : data.MaterialSlots)
 							{
-								if (Ref<Material> sm = MaterialLibrary::Get().Load(slotMat))
-									modelDs = modelDs || sm->GetDesc().DoubleSided;
+								if (!slotMat.empty())
+								{
+									if (Ref<Material> sm = MaterialLibrary::Get().Load(slotMat))
+										modelDs = modelDs || sm->GetDesc().DoubleSided;
+								}
 							}
 						}
+						it = geomCache.emplace(modelPath, std::make_pair(std::move(cachedV), std::move(cachedI))).first;
+						dsCache[modelPath] = modelDs;
 					}
-					it = s_WModelGeomCache.emplace(modelPath, std::make_pair(std::move(cachedV), std::move(cachedI))).first;
-					s_WModelDoubleSidedCache[modelPath] = modelDs;
+					tempVertices = it->second.first;
+					tempIndices = it->second.second;
+					auto dsIt = dsCache.find(modelPath);
+					if (dsIt != dsCache.end() && dsIt->second)
+						isDoubleSided = true;
 				}
-				vertices = it->second.first;
-				indices = it->second.second;
-				auto dsIt = s_WModelDoubleSidedCache.find(modelPath);
-				if (dsIt != s_WModelDoubleSidedCache.end() && dsIt->second)
-					isDoubleSided = true;
 			}
 			else if (const auto* wb = registry.try_get<WhiteboxComponent>(entity))
 			{
-				WhiteboxMesh wbMesh;
-				WhiteboxBuilder::BuildMesh(*wb, wbMesh);
-				vertices = std::move(wbMesh.Vertices);
-				indices = std::move(wbMesh.Indices);
+				cacheKey = "wb:" + std::to_string(wb->Shape) + ":" + std::to_string(wb->Subdivisions)
+					+ ":" + std::to_string(wb->Steps) + ":" + std::to_string(wb->Dimensions.x)
+					+ ":" + std::to_string(wb->Dimensions.y) + ":" + std::to_string(wb->Dimensions.z)
+					+ ":" + std::to_string(wb->BevelSize);
+				if (!FindCachedGpuMeshlets(cacheKey, maxV, maxT))
+				{
+					WhiteboxMesh wbMesh;
+					WhiteboxBuilder::BuildMesh(*wb, wbMesh);
+					tempVertices = std::move(wbMesh.Vertices);
+					tempIndices = std::move(wbMesh.Indices);
+				}
 			}
 			else if (const auto* mr = registry.try_get<MeshRendererComponent>(entity))
 			{
-				WhiteboxComponent dummyWb;
-				dummyWb.Dimensions = glm::vec3(1.0f);
-				dummyWb.Subdivisions = 4;
-				dummyWb.Shape = (mr->Primitive == MeshRendererComponent::PrimitiveShape::Sphere)
+				const uint8_t shape = (mr->Primitive == MeshRendererComponent::PrimitiveShape::Sphere)
 					? static_cast<uint8_t>(WhiteboxComponent::ShapeType::Sphere)
 					: static_cast<uint8_t>(WhiteboxComponent::ShapeType::Box);
-				WhiteboxMesh wbMesh;
-				WhiteboxBuilder::BuildMesh(dummyWb, wbMesh);
-				vertices = std::move(wbMesh.Vertices);
-				indices = std::move(wbMesh.Indices);
+				cacheKey = "prim:" + std::to_string(shape);
+				if (!FindCachedGpuMeshlets(cacheKey, maxV, maxT))
+				{
+					WhiteboxComponent dummyWb;
+					dummyWb.Dimensions = glm::vec3(1.0f);
+					dummyWb.Subdivisions = 4;
+					dummyWb.Shape = shape;
+					WhiteboxMesh wbMesh;
+					WhiteboxBuilder::BuildMesh(dummyWb, wbMesh);
+					tempVertices = std::move(wbMesh.Vertices);
+					tempIndices = std::move(wbMesh.Indices);
+				}
 			}
 
-			if (vertices.empty() || indices.size() < 3u)
+			std::shared_ptr<const CachedGpuMeshlets> cachedClusters = FindCachedGpuMeshlets(cacheKey, maxV, maxT);
+			if (!cachedClusters)
+			{
+				if (tempVertices.empty() || tempIndices.size() < 3u)
+					continue;
+				cachedClusters = GetOrBuildCachedGpuMeshlets(cacheKey, tempVertices, tempIndices, maxV, maxT);
+			}
+			if (!cachedClusters || cachedClusters->Clusters.empty())
 				continue;
 
-			const uint32_t maxV = std::clamp<uint32_t>(mc.MaxVertices, 8u, 64u);
-			const uint32_t maxT = std::clamp<uint32_t>(mc.MaxTriangles, 4u, 126u);
-			std::vector<GpuMeshlet> gpuClusters;
-			std::vector<uint32_t> clusteredIdx;
-			BuildGpuMeshlets(vertices, indices, gpuClusters, clusteredIdx, maxV, maxT);
+			mc.ClusterCount = static_cast<uint32_t>(cachedClusters->Clusters.size());
+			mc.VertexCount = cachedClusters->VertexCount;
+			mc.TriangleCount = cachedClusters->TriangleCount;
 
-			std::vector<uint32_t> visible;
-			const MeshletCullStats st = CullMeshletsCpu(gpuClusters, world, frustumPlanes, cameraWorldPos, visible, true, !isDoubleSided);
-			mc.ClusterCount = st.TotalClusters;
+			if (isGpuManaged)
+			{
+				total.TotalClusters += mc.ClusterCount;
+				total.VisibleClusters += mc.VisibleClusterCount;
+				continue;
+			}
+
+			const MeshletCullStats st = CullMeshletsCpu(
+				cachedClusters->Clusters, world, frustumPlanes, cameraWorldPos, tlsVisible, true, !isDoubleSided);
 			mc.VisibleClusterCount = st.VisibleClusters;
 			mc.CulledClusterCount = st.FrustumCulledClusters + st.ConeCulledClusters;
-			mc.VertexCount = static_cast<uint32_t>(vertices.size());
-			mc.TriangleCount = static_cast<uint32_t>(indices.size() / 3u);
 
 			total.TotalClusters += st.TotalClusters;
 			total.VisibleClusters += st.VisibleClusters;

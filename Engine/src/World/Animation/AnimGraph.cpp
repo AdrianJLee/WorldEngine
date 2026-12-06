@@ -230,31 +230,63 @@ namespace World
 		{
 			const size_t nodeCount = model.Nodes.size();
 			std::vector<glm::mat4> world(nodeCount, glm::mat4(1.0f));
-			std::vector<uint8_t> state(nodeCount, 0);
-			const auto localMatrix = [&](size_t index)
+			if (nodeCount == 0)
+				return world;
+			const auto* pNodes = model.Nodes.data();
+			const JointTransform* pJoints = pose.Joints.data();
+			const size_t jointCount = pose.Joints.size();
+			glm::mat4* pWorld = world.data();
+			bool topoSorted = true;
+			for (size_t i = 0; i < nodeCount; ++i)
 			{
-				const JointTransform& jt = (index < pose.Joints.size()) ? pose.Joints[index] : JointTransform{};
-				return glm::translate(glm::mat4(1.0f), jt.Translation)
+				const int32_t parent = pNodes[i].Parent;
+				if (parent >= static_cast<int32_t>(i))
+				{
+					topoSorted = false;
+					break;
+				}
+				const JointTransform& jt = (i < jointCount) ? pJoints[i] : JointTransform{};
+				const glm::mat4 local = glm::translate(glm::mat4(1.0f), jt.Translation)
 					* glm::mat4_cast(jt.Rotation)
 					* glm::scale(glm::mat4(1.0f), jt.Scale);
-			};
-			std::function<glm::mat4(size_t)> resolve = [&](size_t index) -> glm::mat4
+				pWorld[i] = (parent >= 0) ? (pWorld[static_cast<size_t>(parent)] * local) : local;
+			}
+			if (!topoSorted)
 			{
-				if (state[index] == 2)
-					return world[index];
-				if (state[index] == 1)
-					return glm::mat4(1.0f);
-				state[index] = 1;
-				glm::mat4 parentWorld(1.0f);
-				const int32_t parent = model.Nodes[index].Parent;
-				if (parent >= 0 && static_cast<size_t>(parent) < nodeCount && static_cast<size_t>(parent) != index)
-					parentWorld = resolve(static_cast<size_t>(parent));
-				world[index] = parentWorld * localMatrix(index);
-				state[index] = 2;
-				return world[index];
-			};
-			for (size_t i = 0; i < nodeCount; ++i)
-				resolve(i);
+				static thread_local std::vector<uint8_t> state;
+				static thread_local std::vector<size_t> stack;
+				state.assign(nodeCount, 0u);
+				for (size_t i = 0; i < nodeCount; ++i)
+				{
+					if (state[i] == 2u)
+						continue;
+					stack.clear();
+					size_t cur = i;
+					while (cur < nodeCount && state[cur] == 0u)
+					{
+						state[cur] = 1u;
+						stack.push_back(cur);
+						const int32_t parent = pNodes[cur].Parent;
+						if (parent >= 0 && static_cast<size_t>(parent) < nodeCount && static_cast<size_t>(parent) != cur)
+							cur = static_cast<size_t>(parent);
+						else
+							break;
+					}
+					for (size_t k = stack.size(); k > 0; --k)
+					{
+						const size_t idx = stack[k - 1];
+						const int32_t parent = pNodes[idx].Parent;
+						const JointTransform& jt = (idx < jointCount) ? pJoints[idx] : JointTransform{};
+						const glm::mat4 local = glm::translate(glm::mat4(1.0f), jt.Translation)
+							* glm::mat4_cast(jt.Rotation)
+							* glm::scale(glm::mat4(1.0f), jt.Scale);
+						const bool validParent = (parent >= 0 && static_cast<size_t>(parent) < nodeCount
+							&& static_cast<size_t>(parent) != idx && state[static_cast<size_t>(parent)] == 2u);
+						pWorld[idx] = validParent ? (pWorld[static_cast<size_t>(parent)] * local) : local;
+						state[idx] = 2u;
+					}
+				}
+			}
 			return world;
 		}
 

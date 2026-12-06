@@ -19,6 +19,7 @@
 #include "World/Modules/GameModuleReload.h"
 #include "World/Plugins/PluginManager.h"
 #include "World/Renderer/RenderSettings.h"
+#include "World/Renderer/MeshletBuilder.h"
 #include "World/Renderer/MaterialLibrary.h"
 #include "World/Renderer/AnimationSystem.h"
 #include "World/Foliage/Foliage.h"
@@ -54,7 +55,7 @@ using namespace EditorLayerDetail;
 		struct LayerTiming
 		{
 			bool Enabled = false;
-			double Update = 0, UiFrame = 0, Begin = 0, Shell = 0, WuiRender = 0;
+			double Update = 0, SceneTick = 0, SceneRender = 0, UiFrame = 0, Begin = 0, Shell = 0, WuiRender = 0;
 			uint32_t Frames = 0;
 		};
 LayerTiming& LayerTimingState();

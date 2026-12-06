@@ -7,6 +7,8 @@
 #include "World/Core/KeyCodes.h"
 
 #include <algorithm>
+#include <chrono>
+#include <cmath>
 
 namespace World::Wui
 {
@@ -425,9 +427,84 @@ namespace World::Wui
 	{
 		WuiContext& ctx = context.Context();
 		const float clamped = std::max(0.0f, std::min(1.0f, Fraction));
-		ctx.Commands().push_back({ WuiDrawKind::Rect, m_Rect, TrackColor, 3.0f });
-		ctx.Commands().push_back({ WuiDrawKind::Rect,
-			{ m_Rect.X, m_Rect.Y, m_Rect.W * clamped, m_Rect.H }, FillColor, 3.0f });
+		const float radius = std::max(0.0f, Radius);
+		ctx.Commands().push_back({ WuiDrawKind::Rect, m_Rect, TrackColor, radius });
+		if (clamped > 0.001f && m_Rect.W > 0.0f && m_Rect.H > 0.0f)
+		{
+			WuiDrawCommand fill;
+			fill.Kind = WuiDrawKind::Rect;
+			fill.Rect = { m_Rect.X, m_Rect.Y, m_Rect.W * clamped, m_Rect.H };
+			fill.Color = FillColor;
+			fill.Rounding = radius;
+			fill.BevelStrength = 0.35f;
+			ctx.Commands().push_back(std::move(fill));
+		}
+		if (BorderColor.A > 0.001f)
+			ctx.Commands().push_back({ WuiDrawKind::RectOutline, m_Rect, BorderColor, radius, 1.0f });
+	}
+
+	// ---- WuiSpinner ----
+
+	WuiMeasure WuiSpinner::Measure(const WuiConstraints& constraints)
+	{
+		MarkClean();
+		return { std::max(constraints.MinW, 16.0f), std::max(constraints.MinH, 16.0f) };
+	}
+
+	void WuiSpinner::Paint(WuiPaintContext& context)
+	{
+		WuiContext& ctx = context.Context();
+		if (!ctx.ClipAllows(m_Rect) || m_Rect.W <= 2.0f || m_Rect.H <= 2.0f)
+			return;
+
+		constexpr float kTwoPi = 6.28318530718f;
+		const float stroke = std::clamp(StrokeWidth, 1.0f, std::min(m_Rect.W, m_Rect.H) * 0.35f);
+		const float outerR = std::max(4.0f, std::min(m_Rect.W, m_Rect.H) * 0.5f - 1.0f);
+		const float innerR = std::max(1.5f, outerR - stroke);
+		const glm::vec2 center { m_Rect.X + m_Rect.W * 0.5f, m_Rect.Y + m_Rect.H * 0.5f };
+
+		const auto drawRingArc = [&](float startAngle, float endAngle, int segments,
+			const WuiColor& baseCol, bool fadeTail)
+		{
+			for (int i = 0; i < segments; ++i)
+			{
+				const float t0 = static_cast<float>(i) / static_cast<float>(segments);
+				const float t1 = static_cast<float>(i + 1) / static_cast<float>(segments);
+				const float a0 = startAngle + (endAngle - startAngle) * t0;
+				const float a1 = startAngle + (endAngle - startAngle) * t1;
+				const glm::vec2 d0 { std::cos(a0), std::sin(a0) };
+				const glm::vec2 d1 { std::cos(a1), std::sin(a1) };
+
+				WuiColor segCol = baseCol;
+				if (fadeTail)
+					segCol.A *= (0.18f + 0.82f * t1);
+
+				WuiDrawCommand cmd;
+				cmd.Kind = WuiDrawKind::Quad;
+				cmd.Color = segCol;
+				cmd.Vertices = {
+					center + d0 * outerR,
+					center + d1 * outerR,
+					center + d1 * innerR,
+					center + d0 * innerR
+				};
+				ctx.Commands().push_back(std::move(cmd));
+			}
+		};
+
+		if (TrackColor.A > 0.001f)
+			drawRingArc(0.0f, kTwoPi, 18, TrackColor, false);
+
+		float headAngle = PhaseRadians;
+		if (AutoAdvance)
+		{
+			static const auto s_Start = std::chrono::steady_clock::now();
+			const double elapsedSec = std::chrono::duration<double>(
+				std::chrono::steady_clock::now() - s_Start).count();
+			headAngle = static_cast<float>(std::fmod(elapsedSec * static_cast<double>(Speed), static_cast<double>(kTwoPi)));
+		}
+		constexpr float kArcSpan = 4.05f; // ~232 deg active arc
+		drawRingArc(headAngle - kArcSpan, headAngle, 12, Color, true);
 	}
 
 	// ---- WuiListRow ----

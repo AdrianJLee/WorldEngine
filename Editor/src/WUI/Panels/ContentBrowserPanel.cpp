@@ -334,8 +334,28 @@ void ContentBrowserPanel::RenderGridSlices(Wui::WuiContext& ctx, const Wui::WuiR
 
 			const float infoY = cell.Y + cell.H - gap - infoSize;
 			const float nameY = infoY - theme.PadSmall - nameSize;
-			const std::string nameText = EllipsizeToWidth(ctx, slice.Name, textBudget, nameSize);
-			const float nameW = ctx.MeasureTextWidth(nameText, nameSize);
+			const float uiScale = Wui::UiScale();
+			if (std::abs(slice.CachedGridBudget - textBudget) > 0.5f || slice.CachedGridUiScale != uiScale)
+			{
+				slice.CachedShownName = EllipsizeToWidth(ctx, slice.Name, textBudget, nameSize);
+				slice.CachedShownNameW = ctx.MeasureTextWidth(slice.CachedShownName, nameSize);
+				const uintmax_t bytes = slice.IsDir ? 0 : (slice.SizeKnown ? slice.Size : FileSize(slice.Path));
+				const std::string info = slice.IsDir
+					? Wui::Tr("panel.content_browser.slice.folder", "Folder")
+					: ((slice.Extension == ".gltf" || slice.Extension == ".glb" || slice.Extension == ".wprefab"
+							|| slice.Extension == ".slang" || slice.Kind == EditorAssetKind::CppHeader
+							|| slice.Kind == EditorAssetKind::CppSource || slice.PluginManifest
+							|| slice.Kind == EditorAssetKind::UiDocument)
+						? slice.TypeLabel
+						: (slice.Extension.empty() ? slice.TypeLabel : slice.Extension)) + " · "
+						+ FormatBytes(static_cast<size_t>(bytes));
+				slice.CachedShownInfo = EllipsizeToWidth(ctx, info, textBudget, infoSize);
+				slice.CachedShownInfoW = ctx.MeasureTextWidth(slice.CachedShownInfo, infoSize);
+				slice.CachedGridBudget = textBudget;
+				slice.CachedGridUiScale = uiScale;
+			}
+			const std::string& nameText = slice.CachedShownName;
+			const float nameW = slice.CachedShownNameW;
 			const float nameX = cell.X + (cell.W - nameW) * 0.5f;
 			if (selected)
 				Wui::PanelBackground(ctx,
@@ -344,20 +364,10 @@ void ContentBrowserPanel::RenderGridSlices(Wui::WuiContext& ctx, const Wui::WuiR
 			if (!nameText.empty())
 				Wui::Label(ctx, { nameX, nameY }, nameText, theme.Text, nameSize);
 
-			const uintmax_t bytes = slice.IsDir ? 0 : (slice.SizeKnown ? slice.Size : FileSize(slice.Path));
-			const std::string info = slice.IsDir
-				? Wui::Tr("panel.content_browser.slice.folder", "Folder")
-				: ((slice.Extension == ".gltf" || slice.Extension == ".glb" || slice.Extension == ".wprefab"
-						|| slice.Extension == ".slang" || slice.Kind == EditorAssetKind::CppHeader
-						|| slice.Kind == EditorAssetKind::CppSource || slice.PluginManifest
-						|| slice.Kind == EditorAssetKind::UiDocument)
-					? slice.TypeLabel
-					: (slice.Extension.empty() ? slice.TypeLabel : slice.Extension)) + " · "
-					+ FormatBytes(static_cast<size_t>(bytes));
-			const std::string infoText = EllipsizeToWidth(ctx, info, textBudget, infoSize);
+			const std::string& infoText = slice.CachedShownInfo;
 			if (!infoText.empty())
 				Wui::Label(ctx,
-					{ cell.X + (cell.W - ctx.MeasureTextWidth(infoText, infoSize)) * 0.5f, infoY },
+					{ cell.X + (cell.W - slice.CachedShownInfoW) * 0.5f, infoY },
 					infoText, theme.TextMuted, infoSize);
 
 			Wui::WuiColor stroke = theme.Border;

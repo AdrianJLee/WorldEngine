@@ -7,6 +7,7 @@
 #include "World/WUI/WuiScriptedInput.h"
 #include "World/WUI/WuiWidgets.h"
 #include "World/WUI/Widgets/WuiModal.h"
+#include "World/WUI/WuiWidget.h"
 
 #include <cmath>
 #include <cstddef>
@@ -487,6 +488,24 @@ int main()
 				}
 			}
 			EndModalFrame(ctx);
+			ctx.EndFrame();
+		}
+
+		{
+			WuiContext ctx;
+			WuiInputState idle;
+			idle.ViewportSize = glm::vec2(1280.0f, 720.0f);
+			ctx.BeginFrame(idle);
+			ProgressBar(ctx, { 40.0f, 40.0f, 200.0f, 12.0f }, 0.60f, theme, 4.0f);
+			const size_t afterBar = ctx.Commands().size();
+			CHECK(afterBar >= 2u);
+			LoadingSpinner(ctx, { 40.0f, 60.0f, 24.0f, 24.0f }, theme, 5.5f, 2.5f, false, 0.25f);
+			const size_t afterSpinA = ctx.Commands().size();
+			CHECK(afterSpinA > afterBar);
+			const auto firstHeadVerts = ctx.Commands().back().Vertices;
+			LoadingSpinner(ctx, { 40.0f, 60.0f, 24.0f, 24.0f }, theme, 5.5f, 2.5f, false, 1.85f);
+			const auto secondHeadVerts = ctx.Commands().back().Vertices;
+			CHECK(glm::distance(firstHeadVerts[0], secondHeadVerts[0]) > 0.5f);
 			ctx.EndFrame();
 		}
 

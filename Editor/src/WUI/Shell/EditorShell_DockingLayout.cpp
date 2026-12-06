@@ -458,6 +458,7 @@ void EditorShell::OnRender(Wui::WuiContext& ctx){
 		}
 		const bool shellModalOpen = m_ImportModalOpen || m_Editor.ShowUnsavedModal()
 			|| m_Editor.ShowErrorModal() || m_Editor.ShowCookingProgress()
+			|| m_Editor.IsLoadingScene()
 			|| m_PrefabPendingAction != PrefabPendingAction::None
 			|| m_NewCppScriptOpen
 			|| m_NewLuaSystemOpen
@@ -1247,6 +1248,11 @@ void EditorShell::RenderTabs(Wui::WuiContext& ctx, Wui::DockNode& node, const Wu
 
 
 void EditorShell::RenderPanelContent(Wui::WuiContext& ctx, const std::string& id, const Wui::WuiRect& rect){
+		static const bool s_ShellTiming = []() {
+			const char* env = std::getenv("WLD_FRAME_TIMING");
+			return env && env[0] != '\0' && env[0] != '0';
+		}();
+		const auto pT0 = s_ShellTiming ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
 		Wui::PanelBackground(ctx, rect, m_Theme.PanelBg);
 		Wui::WuiAccessibility::Get().SetPanel(id);
 		ctx.SetPanelId(id);
@@ -1255,6 +1261,26 @@ void EditorShell::RenderPanelContent(Wui::WuiContext& ctx, const std::string& id
 			it->second->OnRender(ctx, rect, *this);
 		else
 			Label(ctx, { rect.X + 8, rect.Y + 8 }, PanelTitle(id), m_Theme.TextMuted, 14.0f);
+		if (s_ShellTiming)
+		{
+			const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - pT0).count();
+			static std::unordered_map<std::string, double> s_PanelAccum;
+			static uint32_t s_PanelLogTick = 0;
+			s_PanelAccum[id] += ms;
+			if (id == "view" && ++s_PanelLogTick >= 120)
+			{
+				std::string msg;
+				for (const auto& [pid, totalMs] : s_PanelAccum)
+				{
+					char buf[64];
+					std::snprintf(buf, sizeof(buf), "%s=%.2f ", pid.c_str(), totalMs / static_cast<double>(s_PanelLogTick));
+					msg += buf;
+				}
+				WLD_CORE_INFO("[shell-panels] {0}(ms/frame, n={1})", msg, s_PanelLogTick);
+				s_PanelAccum.clear();
+				s_PanelLogTick = 0;
+			}
+		}
 	}
 
 

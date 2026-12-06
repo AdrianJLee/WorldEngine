@@ -659,7 +659,13 @@ namespace World::Wui
 		m_Vertices.push_back({ x1, y1, color.R, color.G, color.B, color.A, uv.X + uv.W, uv.Y + uv.H });
 		m_Vertices.push_back({ rect.X, y1, color.R, color.G, color.B, color.A, uv.X, uv.Y + uv.H });
 		const uint32_t quad = base / 4;
-		m_Indices.insert(m_Indices.end(), { quad * 4, quad * 4 + 1, quad * 4 + 2, quad * 4, quad * 4 + 2, quad * 4 + 3 });
+		const uint32_t i0 = quad * 4;
+		m_Indices.push_back(i0);
+		m_Indices.push_back(i0 + 1);
+		m_Indices.push_back(i0 + 2);
+		m_Indices.push_back(i0);
+		m_Indices.push_back(i0 + 2);
+		m_Indices.push_back(i0 + 3);
 	}
 
 	void WuiRhiBackend::PushSolidQuad(const WuiRect& rect, const WuiColor& color)
@@ -675,7 +681,13 @@ namespace World::Wui
 		for (const glm::vec2& position : positions)
 			m_Vertices.push_back({ position.x, position.y, color.R, color.G, color.B, color.A, -1.0f, 0.0f });
 		const uint32_t quad = base / 4;
-		m_Indices.insert(m_Indices.end(), { quad * 4, quad * 4 + 1, quad * 4 + 2, quad * 4, quad * 4 + 2, quad * 4 + 3 });
+		const uint32_t i0 = quad * 4;
+		m_Indices.push_back(i0);
+		m_Indices.push_back(i0 + 1);
+		m_Indices.push_back(i0 + 2);
+		m_Indices.push_back(i0);
+		m_Indices.push_back(i0 + 2);
+		m_Indices.push_back(i0 + 3);
 	}
 
 	void WuiRhiBackend::PushGradientQuad(const WuiRect& rect, const std::array<WuiColor, 4>& corners)
@@ -695,7 +707,13 @@ namespace World::Wui
 			m_Vertices.push_back({ positions[i].x, positions[i].y, color.R, color.G, color.B, color.A, -1.0f, 0.0f });
 		}
 		const uint32_t quad = base / 4;
-		m_Indices.insert(m_Indices.end(), { quad * 4, quad * 4 + 1, quad * 4 + 2, quad * 4, quad * 4 + 2, quad * 4 + 3 });
+		const uint32_t i0 = quad * 4;
+		m_Indices.push_back(i0);
+		m_Indices.push_back(i0 + 1);
+		m_Indices.push_back(i0 + 2);
+		m_Indices.push_back(i0);
+		m_Indices.push_back(i0 + 2);
+		m_Indices.push_back(i0 + 3);
 	}
 
 	void WuiRhiBackend::SetActiveTexture(const Rhi::Handle<Rhi::Texture>& texture)
@@ -991,7 +1009,12 @@ namespace World::Wui
 			m_Vertices.push_back({ p1.x, p1.y, c1.R, c1.G, c1.B, c1.A, -1.0f, 0.0f });
 			m_Vertices.push_back({ p2.x, p2.y, c2.R, c2.G, c2.B, c2.A, -1.0f, 0.0f });
 			m_Vertices.push_back({ p3.x, p3.y, c3.R, c3.G, c3.B, c3.A, -1.0f, 0.0f });
-			m_Indices.insert(m_Indices.end(), { base, base + 1, base + 2, base, base + 2, base + 3 });
+			m_Indices.push_back(base);
+			m_Indices.push_back(base + 1);
+			m_Indices.push_back(base + 2);
+			m_Indices.push_back(base);
+			m_Indices.push_back(base + 2);
+			m_Indices.push_back(base + 3);
 		};
 
 		const float maxRadius = 0.5f * std::min(r.W, r.H);

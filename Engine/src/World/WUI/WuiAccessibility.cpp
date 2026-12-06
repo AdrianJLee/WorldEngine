@@ -60,6 +60,7 @@ namespace World::Wui
 		m_ClientSize = clientSize;
 		m_Nodes.erase(std::remove_if(m_Nodes.begin(), m_Nodes.end(),
 			[&](const WuiAccessNode& node) { return node.Window == windowKey; }), m_Nodes.end());
+		RebuildLookup();
 	}
 
 	void WuiAccessibility::SetPanel(const std::string& panelId)
@@ -71,6 +72,7 @@ namespace World::Wui
 	{
 		m_Nodes.erase(std::remove_if(m_Nodes.begin(), m_Nodes.end(),
 			[&](const WuiAccessNode& node) { return node.Window == windowKey; }), m_Nodes.end());
+		RebuildLookup();
 	}
 
 	void WuiAccessibility::ClearPanel(const std::string& windowKey, const std::string& panelId)
@@ -78,6 +80,14 @@ namespace World::Wui
 		m_Nodes.erase(std::remove_if(m_Nodes.begin(), m_Nodes.end(),
 			[&](const WuiAccessNode& node)
 			{ return node.Window == windowKey && node.Panel == panelId; }), m_Nodes.end());
+		RebuildLookup();
+	}
+
+	void WuiAccessibility::RebuildLookup()
+	{
+		m_Lookup.clear();
+		for (size_t i = 0; i < m_Nodes.size(); ++i)
+			m_Lookup[m_Nodes[i].Window][m_Nodes[i].Id] = i;
 	}
 
 	void WuiAccessibility::Register(const WuiAccessNode& node)
@@ -101,13 +111,17 @@ namespace World::Wui
 		}
 		if (!entry.Visible)
 			entry.Interactive = false;
-		auto existing = std::find_if(m_Nodes.begin(), m_Nodes.end(),
-			[&](const WuiAccessNode& candidate)
-			{ return candidate.Id == entry.Id && candidate.Window == entry.Window; });
-		if (existing != m_Nodes.end())
-			*existing = entry;
+		auto& winMap = m_Lookup[entry.Window];
+		const auto found = winMap.find(entry.Id);
+		if (found != winMap.end() && found->second < m_Nodes.size())
+		{
+			m_Nodes[found->second] = std::move(entry);
+		}
 		else
-			m_Nodes.push_back(entry);
+		{
+			winMap[entry.Id] = m_Nodes.size();
+			m_Nodes.push_back(std::move(entry));
+		}
 	}
 
 	const WuiAccessNode* WuiAccessibility::Find(WuiId id) const
@@ -144,6 +158,7 @@ namespace World::Wui
 	void WuiAccessibility::Clear()
 	{
 		m_Nodes.clear();
+		m_Lookup.clear();
 		m_Panel.clear();
 	}
 

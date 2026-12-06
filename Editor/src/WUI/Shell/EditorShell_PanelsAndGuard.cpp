@@ -3,6 +3,8 @@
 #include "App/EditorStartup.h"
 #include "World/Command/CommandHistory.h"
 #include "EditorShell_Internal.h"
+#include "World/WUI/WuiWidgets.h"
+#include <cstdio>
 
 namespace World
 {
@@ -2131,6 +2133,47 @@ void EditorShell::DrawModals(Wui::WuiContext& ctx){
 					m_Editor.ErrorText().clear();
 					ctx.ClearModal();
 				}
+				Wui::EndModalFrame(ctx);
+			}
+		}
+
+		const Wui::WuiId loadingLevel = Wui::HashId("modal.loading_level");
+		if (m_Editor.IsLoadingScene()) ctx.SetModal(loadingLevel);
+		else if (ctx.Modal() == loadingLevel) ctx.ClearModal();
+		{
+			Wui::WuiRect panel;
+			Wui::ModalFrameDesc frameDesc;
+			frameDesc.Id = loadingLevel;
+			frameDesc.Title = Wui::Tr("modal.loading_level.title", "Opening Level");
+			frameDesc.Size = { 440.0f, 140.0f };
+			if (Wui::BeginModalFrame(ctx, frameDesc, &panel, nullptr, m_Theme))
+			{
+				const EditorLayer::SceneLoadStatus& status = m_Editor.GetSceneLoadStatus();
+				const Wui::WuiRect spinnerRect { panel.X + 16.0f, panel.Y + 46.0f, 24.0f, 24.0f };
+				Wui::LoadingSpinner(ctx, spinnerRect, m_Theme, 5.5f, 2.8f, true);
+
+				const float textX = panel.X + 52.0f;
+				const float maxTextW = std::max(80.0f, panel.W - 68.0f);
+				const std::string levelText = Wui::EllipsizeMiddleToWidth(ctx, status.LevelName, maxTextW, 14.0f);
+				Wui::Label(ctx, { textX, panel.Y + 44.0f }, levelText, m_Theme.Text, 14.0f);
+
+				std::string stageLine = status.StageText;
+				if (status.TotalCount > 0)
+				{
+					stageLine += " (" + std::to_string(status.DoneCount) + "/" + std::to_string(status.TotalCount) + ")";
+				}
+				const std::string stageTrunc = Wui::EllipsizeMiddleToWidth(ctx, stageLine, maxTextW, 12.0f);
+				Wui::Label(ctx, { textX, panel.Y + 64.0f }, stageTrunc, m_Theme.TextMuted, 12.0f);
+
+				const float pctX = panel.X + panel.W - 56.0f;
+				const Wui::WuiRect barRect { panel.X + 16.0f, panel.Y + 102.0f, std::max(80.0f, panel.W - 84.0f), 12.0f };
+				Wui::ProgressBar(ctx, barRect, status.Progress, m_Theme, 4.0f);
+
+				char pctBuf[16] = {};
+				const int pct = std::clamp(static_cast<int>(std::round(status.Progress * 100.0f)), 0, 100);
+				std::snprintf(pctBuf, sizeof(pctBuf), "%d%%", pct);
+				Wui::Label(ctx, { pctX, panel.Y + 99.0f }, pctBuf, m_Theme.Text, 13.0f);
+
 				Wui::EndModalFrame(ctx);
 			}
 		}

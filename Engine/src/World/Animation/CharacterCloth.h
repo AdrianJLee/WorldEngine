@@ -33,6 +33,7 @@ namespace World
 		int32_t SimulatedSubmesh = -1;
 		float LastMaxPenetration = 0.0f;
 		float LastAvgSpeed = 0.0f;
+		uint64_t Revision = 0;
 	};
 
 	class WLD_API CharacterClothSystem

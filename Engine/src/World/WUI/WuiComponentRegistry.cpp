@@ -1549,6 +1549,25 @@ void RegisterBuiltins(){
 				&ShowProgress));
 
 			WuiComponentRegistry::Register(Desc(
+				"spinner", "WuiSpinner", "Spinner", "Feedback", WuiComponentStatus::Draft,
+				"Engine/src/World/WUI/WuiWidget.cpp",
+				"role=; kind=component-root,interactive=false;",
+				"showcase 32x32;",
+				ShellIds("spinner"),
+				StateList({ "default", "disabled" }),
+				{
+					Grouped(NumberDefault(PropFloat("speed", 0.5f, 20.0f, 0.5f), 5.5f),
+						WuiComponentPropertyGroup::Behavior, "Rotation speed in radians per second."),
+					Grouped(UnitOf(NumberDefault(PropFloat("strokeWidth", 1.0f, 8.0f, 0.5f), 2.5f), "px"),
+						WuiComponentPropertyGroup::Style, "Ring stroke thickness in design units."),
+					PropColor("trackColor", "#2B3138", false, "Background ring color."),
+					PropColor("color", "#4C8DFF", false, "Active rotating arc color."),
+					Grouped(PropBool("disabled"), WuiComponentPropertyGroup::Behavior,
+						"Draw in the disabled style."),
+				},
+				&ShowSpinner));
+
+			WuiComponentRegistry::Register(Desc(
 				"plot", "WuiPlot", "Plot", "Chrome", WuiComponentStatus::Draft,
 				"Engine/src/World/WUI/Widgets/WuiPlot.cpp",
 				"role=; kind=component-root,interactive=false;Samples/Samples2 ,; min/max",

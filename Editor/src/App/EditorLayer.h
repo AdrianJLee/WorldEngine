@@ -6,6 +6,7 @@
 #include "World/Events/KeyEvent.h"
 #include "World/Events/ApplicationEvent.h"
 #include "World/Renderer/SceneRenderer.h"
+#include "World/Asset/ScenePrefetch.h"
 #include "World/Renderer/EditorCamera3D.h"
 #include "World/Renderer/AssetHotReload.h"
 #include "World/Script/Runtime/ScriptFileWatch.h"
@@ -26,6 +27,7 @@
 #include <future>
 #include <string>
 #include <thread>
+#include <unordered_set>
 #include <vector>
 namespace World
 {
@@ -165,6 +167,25 @@ namespace World
 		bool& ShowUnsavedModal() { return m_ShowUnsavedModal; }
 		bool& ShowErrorModal() { return m_ShowErrorModal; }
 		std::string& ErrorText() { return m_ErrorText; }
+		enum class SceneLoadPhase : uint8_t
+		{
+			Idle = 0,
+			ReadingFiles,
+			InstantiatingEntities,
+			PrefetchingAssets
+		};
+		struct SceneLoadStatus
+		{
+			bool Active = false;
+			SceneLoadPhase Phase = SceneLoadPhase::Idle;
+			std::string LevelName;
+			std::string StageText;
+			float Progress = 0.0f;
+			size_t DoneCount = 0;
+			size_t TotalCount = 0;
+		};
+		bool IsLoadingScene() const { return m_SceneLoad.Active; }
+		const SceneLoadStatus& GetSceneLoadStatus() const { return m_SceneLoadStatus; }
 		bool& ShowCookingProgress() { return m_ShowCookingProgress; }
 		bool CookingFinished() const { return m_CookingFinished.load(std::memory_order_acquire); }
 		bool CookingSucceeded() const { return m_CookingSucceeded; }
@@ -292,6 +313,9 @@ namespace World
 		std::string CurrentDocumentLogicalPath() const;
 		void DoNewScene();
 		void DoOpenScene(const std::filesystem::path& path);
+		void BeginAsyncOpenScene(const std::filesystem::path& path);
+		void TickAsyncOpenScene();
+		void FocusCameraOnLoadedScene(bool wasPendingReopen);
 		void DoOpenPrefab(const std::string& logicalPath);
 		bool TrySave();
 		void RequestAction(std::function<void()> action);
@@ -389,6 +413,36 @@ namespace World
 
 		Rhi::Handle<Rhi::Texture> m_IconSimulate, m_IconSimulateStop;
 		Rhi::Handle<Rhi::Texture> m_IconSimulatePause, m_IconSimulateContinue;
+
+		struct SceneLoadTask
+		{
+			bool Active = false;
+			bool IsSingleFile = false;
+			SceneLoadPhase Phase = SceneLoadPhase::Idle;
+			std::filesystem::path Path;
+			std::shared_ptr<Level::LevelPackage> Package;
+			Level::LevelPackage::InstantiateState InstState;
+			std::thread Thread;
+			std::atomic<bool> ReadFinished { false };
+			bool ReadOk = false;
+			std::string ReadError;
+			std::atomic<size_t> FilesDone { 0 };
+			std::atomic<size_t> FilesTotal { 0 };
+			std::vector<PathId> WarmupMeshes;
+			size_t WarmupCursor = 0;
+			std::vector<PathId> WarmupMaterials;
+			size_t MaterialCursor = 0;
+			std::unordered_set<uint32_t> SeenMaterials;
+			std::unordered_set<std::string> SeenTextures;
+			std::vector<SceneMeshletPrefetchTarget> WarmupMeshlets;
+			size_t MeshletCursor = 0;
+			std::future<void> MeshletFuture;
+			bool MeshletBuildRunning = false;
+			bool RendererWarmedUp = false;
+			size_t InitialAssetTotal = 0;
+		};
+		SceneLoadTask m_SceneLoad;
+		SceneLoadStatus m_SceneLoadStatus;
 
 		bool m_ShowCookingProgress = false;    // Whether cooking progress modal is visible
 		struct AsyncModelImportResult

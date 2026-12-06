@@ -4,6 +4,7 @@
 #include "World/Core/Export.h"
 #include "World/Level/Authoring/EntityDescriptor.h"
 
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -115,12 +116,27 @@ namespace World::Level
 		bool SaveEntry(std::string* outError = nullptr) const;
 		bool LoadEntry(const std::filesystem::path& entryPath, std::string* outError = nullptr);
 		bool Load(const std::filesystem::path& entryPath, std::string* outError = nullptr);
+		bool LoadWithProgress(const std::filesystem::path& entryPath,
+			std::atomic<size_t>* outDone, std::atomic<size_t>* outTotal,
+			std::string* outError = nullptr);
 
 		static bool CreateEmpty(WorldContext& context, const std::filesystem::path& entryPath,
 			const std::string& id, std::string* error = nullptr);
 
 		void CaptureFromScene(Scene& scene, const std::string& levelName, uint32_t gridCellSize);
 
+		struct InstantiateState
+		{
+			Ref<Scene> TargetScene;
+			std::filesystem::path ContentRoot;
+			size_t PrefabIndex = 0;
+			size_t EntityIndex = 0;
+			bool PrefabsDone = false;
+			bool Finalized = false;
+		};
+
+		bool BeginInstantiate(WorldContext& context, InstantiateState& outState) const;
+		bool StepInstantiate(InstantiateState& state, size_t maxEntitiesPerStep, double maxMilliseconds) const;
 		Ref<Scene> Instantiate(WorldContext& context) const;
 
 	private:

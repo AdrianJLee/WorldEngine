@@ -68,6 +68,9 @@ namespace World
 		std::vector<std::string> s_ScriptErrors;
 		// File watcher for system scripts directory.
 		std::unique_ptr<ScriptFileWatch> s_SystemWatch;
+		double s_SystemWatchPollAccum = 0.0;
+		std::filesystem::file_time_type s_LastSystemDirWrite {};
+		bool s_HasSystemDirWrite = false;
 
 		// -------------------------------------------------------------------------
 		// -------------------------------------------------------------------------
@@ -1634,6 +1637,8 @@ namespace World
 			s_ScriptLibLoading.clear();
 			s_ScriptValueModuleCache.clear();
 			s_SystemWatch.reset();
+			s_SystemWatchPollAccum = 0.0;
+			s_HasSystemDirWrite = false;
 			s_OwnerThread = {};
 		}
 	}
@@ -1829,6 +1834,9 @@ namespace World
 		s_SystemScripts.clear();
 		s_LoadingSystemScript.clear();
 		s_ScriptLibCache.clear();
+		s_SystemWatch.reset();
+		s_SystemWatchPollAccum = 0.0;
+		s_HasSystemDirWrite = false;
 		return removed;
 	}
 
@@ -1837,6 +1845,8 @@ namespace World
 		if (!IsInitialized() || !std::filesystem::exists(systemsDir) || !std::filesystem::is_directory(systemsDir))
 			return 0;
 
+		s_SystemWatchPollAccum = 0.0;
+		s_HasSystemDirWrite = false;
 		SetActiveScene(&scene);
 		const std::string prefix = SystemScriptPrefix(systemsDir);
 		std::size_t systems = 0;
@@ -1858,24 +1868,46 @@ namespace World
 	{
 		if (!IsInitialized())
 			return 0;
+
+		constexpr double kSystemScriptPollIntervalSeconds = 0.5;
+		if (std::isfinite(deltaSeconds) && deltaSeconds > 0.0)
+			s_SystemWatchPollAccum += deltaSeconds;
+		if (s_SystemWatchPollAccum < kSystemScriptPollIntervalSeconds)
+			return 0;
+		const double pollDelta = s_SystemWatchPollAccum;
+		s_SystemWatchPollAccum = 0.0;
+
 		const std::filesystem::path dir = World::Paths::AssetRoot() / "scripts/systems";
-		if (!std::filesystem::exists(dir) || !std::filesystem::is_directory(dir))
+		std::error_code ec;
+		if (!std::filesystem::is_directory(dir, ec))
 			return 0;
 
-		if (!s_SystemWatch)
-			s_SystemWatch = std::make_unique<ScriptFileWatch>();
-		const std::string prefix = SystemScriptPrefix(dir);
-		for (const auto& entry : std::filesystem::directory_iterator(dir))
+		const auto dirWrite = std::filesystem::last_write_time(dir, ec);
+		const bool dirDirty = !s_SystemWatch || !s_HasSystemDirWrite || ec || (dirWrite != s_LastSystemDirWrite);
+		if (dirDirty)
 		{
-			if (!IsSystemScriptFile(entry))
-				continue;
-			const std::string logical = prefix + entry.path().filename().string();
-			if (!s_SystemWatch->IsWatched(logical))
-				s_SystemWatch->Watch(logical);
+			if (!s_SystemWatch)
+				s_SystemWatch = std::make_unique<ScriptFileWatch>();
+			const std::string prefix = SystemScriptPrefix(dir);
+			for (const auto& entry : std::filesystem::directory_iterator(dir, ec))
+			{
+				if (ec)
+					break;
+				if (!IsSystemScriptFile(entry))
+					continue;
+				const std::string logical = prefix + entry.path().filename().string();
+				if (!s_SystemWatch->IsWatched(logical))
+					s_SystemWatch->Watch(logical);
+			}
+			if (!ec)
+			{
+				s_LastSystemDirWrite = dirWrite;
+				s_HasSystemDirWrite = true;
+			}
 		}
 
 		std::size_t processed = 0;
-		for (const std::string& changed : s_SystemWatch->Poll(deltaSeconds))
+		for (const std::string& changed : s_SystemWatch->Poll(pollDelta))
 		{
 			ReloadSystemScript(scene, changed);
 			++processed;

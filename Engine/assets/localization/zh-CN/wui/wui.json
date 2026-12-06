@@ -67,6 +67,8 @@
   "wui.component.slider.float.doc": "拖动取值(默认 0..1);拖动中发 Change、抬起发 Commit,是音量/亮度这类连续量的标准控件。",
   "wui.component.slider.float.name": "滑条",
   "wui.component.spacer.name": "占位间隔",
+  "wui.component.spinner.doc": "旋转加载动画指示器，用于在异步加载关卡或耗时任务期间提供动态进度反馈。",
+  "wui.component.spinner.name": "加载指示器",
   "wui.component.splitter.name": "分隔条",
   "wui.component.stepper.int.name": "步进器",
   "wui.component.table.header.name": "表头",

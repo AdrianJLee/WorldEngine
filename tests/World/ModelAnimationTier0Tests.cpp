@@ -37,6 +37,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdint>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -3274,7 +3275,57 @@ int main(int argc, char** argv)
 		TestScenePoseSpaceDeformerMappingCacheAndOverrideInvariants();
 		TestSceneCharacterClothSubmeshAnchorAndUroWakeupInvariants();
 		TestSceneSequencerBonePosePoseIkAndSpotLightInvariants();
-		std::printf("ModelAnimationTier0Tests: all 14 domain invariant suites passed\n");
+		// Invariant 15: Meshlet cached scene evaluation & mutable cloth geometry update
+		{
+			MeshletBuilder::ClearCachedGpuMeshlets();
+			WorldContext ctx;
+			Scene scene(ctx);
+			Entity statue = Entity::CreateEntity(&scene, "MeshletStatueCached");
+			statue.AddComponent<TransformComponent>();
+			auto& mr = statue.AddComponent<MeshRendererComponent>();
+			mr.Mesh = AssetRef::FromPath("engine/models/characters/mannequin.wmodel");
+			auto& mc = statue.AddComponent<MeshletComponent>();
+			mc.MaxVertices = 64u;
+			mc.MaxTriangles = 126u;
+			mc.ShowClusters = 1u;
+
+			const glm::vec3 camPos(0.0f, 1.5f, 4.5f);
+			const glm::mat4 view = glm::lookAt(camPos, glm::vec3(0.0f, 1.0f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+			const glm::mat4 proj = glm::perspective(glm::radians(45.0f), 16.0f / 9.0f, 0.1f, 100.0f);
+			glm::vec4 planes[6];
+			ExtractNormalizedFrustumPlanes(proj * view, planes);
+
+			const MeshletCullStats first = MeshletBuilder::EvaluateSceneMeshlets(scene, planes, camPos);
+			CHECK(first.TotalClusters > 100u);
+			CHECK(statue.GetComponent<MeshletComponent>().TriangleCount == 107088u);
+
+			const auto t0 = std::chrono::steady_clock::now();
+			for (int f = 0; f < 10; ++f)
+			{
+				const MeshletCullStats next = MeshletBuilder::EvaluateSceneMeshlets(scene, planes, camPos);
+				CHECK(next.TotalClusters == first.TotalClusters);
+				CHECK(next.VisibleClusters == first.VisibleClusters);
+			}
+			const double avgMs = std::chrono::duration<double, std::milli>(
+				std::chrono::steady_clock::now() - t0).count() / 10.0;
+			CHECK(avgMs < 25.0);
+
+			MeshDesc dynDesc;
+			dynDesc.Layout = Mesh::MakeStandardLayout();
+			dynDesc.VertexData.resize(3 * 32, 0);
+			dynDesc.Indices = { 0, 1, 2 };
+			Ref<Mesh> dynMesh = Mesh::Create(dynDesc);
+			CHECK(dynMesh != nullptr);
+			std::vector<uint8_t> newVerts(3 * 32, 1);
+			std::vector<GpuVertexExt> newExt(3);
+			CHECK(dynMesh->UpdateMutableGeometry(std::move(newVerts), MeshBounds { glm::vec3(-1.0f), glm::vec3(1.0f) }, std::move(newExt)));
+			CHECK(dynMesh->GetBounds().Max.x == 1.0f);
+			MeshletBuilder::ClearCachedGpuMeshlets();
+			std::printf("[PASS] 15. Meshlet cached evaluation (clusters=%u, avg=%.3fms/frame) & mutable geometry update\n",
+				first.TotalClusters, avgMs);
+		}
+
+		std::printf("ModelAnimationTier0Tests: all 15 domain invariant suites passed\n");
 		return 0;
 	}
 	catch (const std::exception& ex)
