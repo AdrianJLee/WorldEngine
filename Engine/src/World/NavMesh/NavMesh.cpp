@@ -1560,6 +1560,9 @@ namespace World
 				case WhiteboxComponent::ShapeType::Cylinder:
 					WhiteboxBuilder::BuildCylinder(wb.Dimensions.x * 0.5f, wb.Dimensions.y, std::max(6u, static_cast<uint32_t>(wb.Subdivisions * 8)), mesh);
 					break;
+				case WhiteboxComponent::ShapeType::Sphere:
+					WhiteboxBuilder::BuildSphere(wb.Dimensions.x * 0.5f, std::max(6u, static_cast<uint32_t>(wb.Subdivisions * 8)), std::max(4u, static_cast<uint32_t>(wb.Subdivisions * 4)), mesh);
+					break;
 				case WhiteboxComponent::ShapeType::Stairs:
 					WhiteboxBuilder::BuildStairs(wb.Dimensions, std::max(1u, static_cast<uint32_t>(wb.Steps)), mesh);
 					break;

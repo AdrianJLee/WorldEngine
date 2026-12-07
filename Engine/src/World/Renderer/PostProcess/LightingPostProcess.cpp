@@ -1538,6 +1538,9 @@ namespace World
 		m_FroxelScatterVolumes[1] = nullptr;
 		m_FroxelIntegratedVolume = nullptr;
 		m_BlackDummy3D = nullptr;
+		m_DefaultGIProbeVolumesBuffer = nullptr;
+		m_DefaultGIProbeGridBuffer = nullptr;
+		m_FroxelHistoryValid = false;
 		m_FroxelComputeLayout = nullptr;
 		m_FroxelResolveLayout = nullptr;
 		for (uint32_t f = 0; f < kFramesInFlight; ++f)

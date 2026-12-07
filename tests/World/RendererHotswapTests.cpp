@@ -1,9 +1,16 @@
 #include "World/Core/Core.h"
 #include "World/Core/Log.h"
 #include "World/Core/Window.h"
+#include "World/Core/WorldContext.h"
 #include "World/Renderer/Renderer.h"
+#include "World/Renderer/Renderer2D.h"
 #include "World/Renderer/SceneRenderer.h"
+#include "World/Scene/Components.h"
+#include "World/Scene/Entity.h"
+#include "World/Scene/Scene.h"
 #include "World/WUI/WuiRhiBackend.h"
+
+#include <glm/gtc/matrix_transform.hpp>
 
 #include <cstdio>
 #include <memory>
@@ -68,6 +75,34 @@ int main()
 			sceneRenderer.OnResize(320, 180);
 			WLD_CORE_INFO("[hotswap] it{0}: window update (opengl)", iteration + 1);
 			Renderer::BeginFramePresent(Renderer::MainPresentTarget());
+			if (iteration == 0)
+			{
+				std::string reloadErr;
+				CHECK(World::Renderer2D::ReloadShaders(&reloadErr) == 4u);
+				World::WorldContext ctx;
+				auto scene = World::CreateRef<World::Scene>(ctx);
+				World::Entity cube = World::Entity::CreateEntity(scene.get(), "Box");
+				cube.AddComponent<World::TransformComponent>().Location = { 0.0f, 0.5f, 0.0f };
+				cube.AddComponent<World::MeshRendererComponent>().Primitive = World::MeshRendererComponent::PrimitiveShape::Cube;
+				cube.AddComponent<World::BoxCollider3DComponent>();
+				cube.AddComponent<World::NavMeshObstacleComponent>();
+				cube.AddComponent<World::GIProbeVolumeComponent>();
+				cube.AddComponent<World::DecalComponent>();
+				cube.AddComponent<World::PartitionVolumeComponent>();
+				World::SceneRendererOptions opts;
+				opts.ShowSelectionOutline = true;
+				opts.ShowEditorWireframes = true;
+				opts.ShowNavMesh = true;
+				opts.ShowNavObstacles = true;
+				opts.ShowWorldPartition = true;
+				World::Camera cam(glm::perspective(glm::radians(60.0f), 16.0f / 9.0f, 0.1f, 100.0f));
+				glm::mat4 camXf = glm::inverse(glm::lookAt(glm::vec3(0.0f, 1.5f, 4.0f), glm::vec3(0.0f, 0.5f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f)));
+				World::Renderer2D::ResetStats();
+				sceneRenderer.BeginScene(scene.get(), opts);
+				sceneRenderer.SubmitScene(cam, camXf, cube);
+				sceneRenderer.EndScene();
+				CHECK(World::Renderer2D::GetStats().ThickLineCount > 0u);
+			}
 			Renderer::EndFramePresent(Renderer::MainPresentTarget());
 			WLD_CORE_INFO("[hotswap] it{0}: aux present (opengl)", iteration + 1);
 			Renderer::BeginFramePresent(auxTarget);
@@ -90,6 +125,34 @@ int main()
 			sceneRenderer.OnResize(320, 180);
 			WLD_CORE_INFO("[hotswap] it{0}: window update (vulkan)", iteration + 1);
 			Renderer::BeginFramePresent(Renderer::MainPresentTarget());
+			if (iteration == 0)
+			{
+				std::string reloadErr;
+				CHECK(World::Renderer2D::ReloadShaders(&reloadErr) == 4u);
+				World::WorldContext ctx;
+				auto scene = World::CreateRef<World::Scene>(ctx);
+				World::Entity cube = World::Entity::CreateEntity(scene.get(), "Box");
+				cube.AddComponent<World::TransformComponent>().Location = { 0.0f, 0.5f, 0.0f };
+				cube.AddComponent<World::MeshRendererComponent>().Primitive = World::MeshRendererComponent::PrimitiveShape::Cube;
+				cube.AddComponent<World::BoxCollider3DComponent>();
+				cube.AddComponent<World::NavMeshObstacleComponent>();
+				cube.AddComponent<World::GIProbeVolumeComponent>();
+				cube.AddComponent<World::DecalComponent>();
+				cube.AddComponent<World::PartitionVolumeComponent>();
+				World::SceneRendererOptions opts;
+				opts.ShowSelectionOutline = true;
+				opts.ShowEditorWireframes = true;
+				opts.ShowNavMesh = true;
+				opts.ShowNavObstacles = true;
+				opts.ShowWorldPartition = true;
+				World::Camera cam(glm::perspective(glm::radians(60.0f), 16.0f / 9.0f, 0.1f, 100.0f));
+				glm::mat4 camXf = glm::inverse(glm::lookAt(glm::vec3(0.0f, 1.5f, 4.0f), glm::vec3(0.0f, 0.5f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f)));
+				World::Renderer2D::ResetStats();
+				sceneRenderer.BeginScene(scene.get(), opts);
+				sceneRenderer.SubmitScene(cam, camXf, cube);
+				sceneRenderer.EndScene();
+				CHECK(World::Renderer2D::GetStats().ThickLineCount > 0u);
+			}
 			Renderer::EndFramePresent(Renderer::MainPresentTarget());
 			WLD_CORE_INFO("[hotswap] it{0}: aux present (vulkan)", iteration + 1);
 			Renderer::BeginFramePresent(auxTarget);

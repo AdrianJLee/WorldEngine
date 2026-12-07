@@ -158,6 +158,32 @@ static void TestWhiteboxBuilder()
 	WhiteboxBuilder::BuildMesh(comp, outMesh);
 	assert(!outMesh.Vertices.empty());
 
+	auto assertOutwardWinding = [](const WhiteboxMesh& m, const char* label)
+	{
+		assert(m.Indices.size() % 3 == 0);
+		assert(m.Vertices.size() == m.Normals.size());
+		for (size_t i = 0; i + 2 < m.Indices.size(); i += 3)
+		{
+			const uint32_t i0 = m.Indices[i + 0];
+			const uint32_t i1 = m.Indices[i + 1];
+			const uint32_t i2 = m.Indices[i + 2];
+			const glm::vec3 e1 = m.Vertices[i1] - m.Vertices[i0];
+			const glm::vec3 e2 = m.Vertices[i2] - m.Vertices[i0];
+			const glm::vec3 crossN = glm::cross(e1, e2);
+			if (glm::length(crossN) < 1e-8f)
+				continue; // skip degenerate pole triangles
+			const glm::vec3 avgN = m.Normals[i0] + m.Normals[i1] + m.Normals[i2];
+			assert(glm::dot(crossN, avgN) > 0.0f && "Triangle winding must be CCW outward matching vertex normals");
+		}
+		(void)label;
+	};
+	assertOutwardWinding(box, "Box");
+	assertOutwardWinding(cylinder, "Cylinder");
+	assertOutwardWinding(sphere, "Sphere");
+	assertOutwardWinding(stairs, "Stairs");
+	assertOutwardWinding(wedge, "Wedge");
+	assertOutwardWinding(arch, "Arch");
+
 	std::cout << "[PASS] TestWhiteboxBuilder\n";
 }
 

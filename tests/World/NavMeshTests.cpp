@@ -1,15 +1,20 @@
 #include "World/Core/WorldContext.h"
 #include "World/NavMesh/NavMesh.h"
 #include "World/Scene/SceneOcclusion.h"
+#include "World/Renderer/Renderer2D.h"
 #include "World/Terrain/Terrain.h"
 #include "World/Scene/Scene.h"
 #include "World/Scene/Components.h"
 #include "World/Level/Authoring/LevelPackage.h"
 
+#include <glm/gtc/matrix_transform.hpp>
+
+#include <array>
 #include <cassert>
 #include <cmath>
 #include <filesystem>
 #include <iostream>
+#include <vector>
 
 using namespace World;
 
@@ -970,6 +975,151 @@ static void TestNavMeshAndGizmoOcclusionInvariants()
 	std::cout << "[PASS] TestNavMeshAndGizmoOcclusionInvariants\n";
 }
 
+static void TestWireframeBoxTopologyAndSurfaceOcclusion()
+{
+	auto verifyBoxAllEdges = [](const glm::mat4& world, const glm::vec3& localMin, const glm::vec3& localMax)
+	{
+		std::vector<Renderer2D::WireframeSegment3D> segs;
+		Renderer2D::BuildWireframeBoxSegments(world, localMin, localMax, false,
+			glm::vec3(0.0f, 0.0f, 10.0f), false, glm::vec3(0.0f, 0.0f, -1.0f), 0.0f, segs);
+		assert(segs.size() == 12u && "Full wireframe box must contain exactly 12 edges");
+
+		const glm::mat4 invWorld = glm::inverse(world);
+		const glm::vec3 minP = glm::min(localMin, localMax);
+		const glm::vec3 maxP = glm::max(localMin, localMax);
+		const glm::vec3 expectedExt = maxP - minP;
+		std::array<int, 3> axisCounts = { 0, 0, 0 };
+
+		for (size_t i = 0; i < segs.size(); ++i)
+		{
+			const glm::vec3 aLocal = glm::vec3(invWorld * glm::vec4(segs[i].A, 1.0f));
+			const glm::vec3 bLocal = glm::vec3(invWorld * glm::vec4(segs[i].B, 1.0f));
+			const glm::vec3 d = glm::abs(bLocal - aLocal);
+			int nonZeroAxes = 0;
+			int activeAxis = -1;
+			for (int axis = 0; axis < 3; ++axis)
+			{
+				if (d[axis] > 1e-3f)
+				{
+					++nonZeroAxes;
+					activeAxis = axis;
+					assert(std::abs(d[axis] - expectedExt[axis]) < 1e-3f &&
+						"Box edge length must match local box extent along its single axis");
+				}
+			}
+			assert(nonZeroAxes == 1 && "Wireframe box must never emit face or body diagonals");
+			axisCounts[static_cast<size_t>(activeAxis)]++;
+
+			for (size_t j = i + 1; j < segs.size(); ++j)
+			{
+				const bool sameFwd = glm::distance(segs[i].A, segs[j].A) < 1e-4f && glm::distance(segs[i].B, segs[j].B) < 1e-4f;
+				const bool sameRev = glm::distance(segs[i].A, segs[j].B) < 1e-4f && glm::distance(segs[i].B, segs[j].A) < 1e-4f;
+				assert(!sameFwd && !sameRev && "Wireframe box edges must all be unique");
+			}
+		}
+		assert(axisCounts[0] == 4 && axisCounts[1] == 4 && axisCounts[2] == 4 &&
+			"Wireframe box must contain exactly 4 edges along each local axis");
+	};
+
+	verifyBoxAllEdges(glm::mat4(1.0f), glm::vec3(-0.5f), glm::vec3(0.5f));
+	const glm::mat4 rotScale =
+		glm::translate(glm::mat4(1.0f), glm::vec3(3.0f, -2.0f, 5.0f))
+		* glm::rotate(glm::mat4(1.0f), glm::radians(37.0f), glm::normalize(glm::vec3(1.0f, 2.0f, -0.5f)))
+		* glm::scale(glm::mat4(1.0f), glm::vec3(-2.0f, 1.5f, 3.0f));
+	verifyBoxAllEdges(rotScale, glm::vec3(-0.4f, -0.8f, -0.2f), glm::vec3(0.6f, 0.7f, 1.3f));
+
+	{
+		std::vector<Renderer2D::WireframeSegment3D> frontSegs;
+		Renderer2D::BuildWireframeBoxSegments(glm::mat4(1.0f), glm::vec3(-0.5f), glm::vec3(0.5f), true,
+			glm::vec3(0.0f, 0.0f, 5.0f), true, glm::vec3(0.0f, 0.0f, -1.0f), 0.005f, frontSegs);
+		assert(frontSegs.size() == 4u && "Dead-on orthographic view must show 4 front face edges");
+		for (const auto& s : frontSegs)
+		{
+			assert(std::abs(s.A.z - 0.505f) < 1e-4f && std::abs(s.B.z - 0.505f) < 1e-4f &&
+				"Front face edges must be padded outward on +Z");
+		}
+	}
+
+	{
+		const glm::mat4 negScale = glm::scale(glm::mat4(1.0f), glm::vec3(-2.0f, 1.5f, 3.0f));
+		std::vector<Renderer2D::WireframeSegment3D> frontNeg;
+		Renderer2D::BuildWireframeBoxSegments(negScale, glm::vec3(-0.5f), glm::vec3(0.5f), true,
+			glm::vec3(4.0f, 3.0f, 5.0f), false, glm::vec3(-1.0f, -1.0f, -1.0f), 0.0f, frontNeg);
+		assert(frontNeg.size() == 9u && "Octant perspective view must show 9 edges even under negative scale");
+		for (const auto& s : frontNeg)
+		{
+			const bool isHiddenBackCorner =
+				(s.A.x < -0.99f && s.A.y < -0.74f && s.A.z < -1.49f) ||
+				(s.B.x < -0.99f && s.B.y < -0.74f && s.B.z < -1.49f);
+			assert(!isHiddenBackCorner && "Negative-scale normal matrix must cull edges connected only to back faces");
+		}
+	}
+
+	entt::registry occReg;
+	const entt::entity wallCube = occReg.create();
+	occReg.emplace<TransformComponent>(wallCube).Location = glm::vec3(0.0f, 0.5f, 0.0f);
+	occReg.emplace<MeshRendererComponent>(wallCube).Primitive = MeshRendererComponent::PrimitiveShape::Cube;
+
+	const entt::entity wallPlane = occReg.create();
+	auto& xfPlane = occReg.emplace<TransformComponent>(wallPlane);
+	xfPlane.Location = glm::vec3(15.0f, 1.5f, 0.0f);
+	xfPlane.Rotation = glm::angleAxis(glm::radians(90.0f), glm::vec3(1.0f, 0.0f, 0.0f));
+	xfPlane.Scale = glm::vec3(3.0f, 1.0f, 3.0f);
+	occReg.emplace<MeshRendererComponent>(wallPlane).Primitive = MeshRendererComponent::PrimitiveShape::Plane;
+
+	const auto occluders = CollectSceneOccluders(occReg);
+	bool foundPlane = false;
+	for (const auto& o : occluders)
+		if (o.Owner == wallPlane)
+			foundPlane = true;
+	assert(foundPlane && "Elevated/vertical PrimitiveShape::Plane must be collected as occluder");
+
+	auto isHit = [&](const glm::vec3& cam, const glm::vec3& pt) -> bool
+	{
+		const glm::vec3 d = pt - cam;
+		const float len = glm::length(d);
+		return RayHitsSceneOccluders(occluders, cam, d / len, len, pt, entt::null);
+	};
+
+	assert(isHit(glm::vec3(0.0f, 0.5f, 5.0f), glm::vec3(0.0f, 0.5f, 0.5f)) == false &&
+		"Front surface point on Cube must NOT self-occlude");
+	assert(isHit(glm::vec3(0.0f, 0.5f, 5.0f), glm::vec3(0.0f, 0.5f, -1.0f)) == true &&
+		"Point behind Cube must be occluded");
+	assert(isHit(glm::vec3(15.0f, 1.5f, 5.0f), glm::vec3(15.0f, 1.5f, -2.0f)) == true &&
+		"Point behind vertical Plane primitive must be occluded");
+	assert(isHit(glm::vec3(15.0f, 1.5f, 5.0f), glm::vec3(15.0f, 1.5f, 0.5f)) == false &&
+		"Point in front of vertical Plane primitive must NOT be occluded");
+
+	{
+		const glm::mat4 sphWorld =
+			glm::translate(glm::mat4(1.0f), glm::vec3(1.0f, 2.0f, -3.0f))
+			* glm::rotate(glm::mat4(1.0f), glm::radians(25.0f), glm::normalize(glm::vec3(0.3f, 1.0f, 0.2f)))
+			* glm::scale(glm::mat4(1.0f), glm::vec3(2.0f, 1.5f, 1.0f));
+		const glm::vec3 camWorld(4.0f, 5.0f, 6.0f);
+		std::vector<Renderer2D::WireframeSegment3D> sphSegs;
+		Renderer2D::BuildSphereSilhouetteSegments(sphWorld, glm::vec3(0.0f), 1.75f,
+			camWorld, false, glm::vec3(0.0f, 0.0f, -1.0f), 0.004f, 64, sphSegs);
+		assert(sphSegs.size() == 64u && "Sphere silhouette must emit requested smooth closed loop segments");
+		const glm::mat4 invSph = glm::inverse(sphWorld);
+		const glm::vec3 camLocal = glm::vec3(invSph * glm::vec4(camWorld, 1.0f));
+		for (const auto& s : sphSegs)
+		{
+			const glm::vec3 pLoc = glm::vec3(invSph * glm::vec4(s.A, 1.0f));
+			const float rLoc = glm::length(pLoc);
+			assert(rLoc > 1.75f && "Outward pad must keep sphere silhouette strictly outside local sphere radius");
+			const float tangDot = std::abs(glm::dot(glm::normalize(pLoc), glm::normalize(camLocal - pLoc)));
+			assert(tangDot < 1e-2f && "Horizon silhouette points must closely match view-ray tangency in local space");
+		}
+
+		std::vector<Renderer2D::WireframeSegment3D> cylSegs;
+		Renderer2D::BuildCylinderSilhouetteSegments(glm::mat4(1.0f), 1.0f, 2.0f,
+			glm::vec3(0.0f, 1.0f, 6.0f), false, glm::vec3(0.0f, 0.0f, -1.0f), 0.003f, 48, cylSegs);
+		assert(cylSegs.size() == 98u && "Cylinder silhouette must emit top(48) + bottom(48) + 2 tangent vertical edges");
+	}
+
+	std::cout << "[PASS] TestWireframeBoxTopologyAndSurfaceOcclusion\n";
+}
+
 int main()
 {
 	std::cout << "Starting World.NavMesh tests...\n";
@@ -991,6 +1141,7 @@ int main()
 	TestNavMeshAreaModifierCenterYOffsetClearance();
 	TestNavMeshOffMeshLinkCostAndChokepoint();
 	TestNavMeshAndGizmoOcclusionInvariants();
-	std::cout << "All 18 World.NavMesh tests passed successfully!\n";
+	TestWireframeBoxTopologyAndSurfaceOcclusion();
+	std::cout << "All 19 World.NavMesh tests passed successfully!\n";
 	return 0;
 }

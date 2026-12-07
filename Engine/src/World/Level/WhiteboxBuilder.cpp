@@ -156,8 +156,8 @@ namespace World
 		{
 			const float v = static_cast<float>(r) / static_cast<float>(rng);
 			const float phi = v * kPi;
-			const float sinPhi = std::sin(phi);
-			const float cosPhi = std::cos(phi);
+			const float sinPhi = (r == 0 || r == rng) ? 0.0f : std::sin(phi);
+			const float cosPhi = (r == 0) ? 1.0f : ((r == rng) ? -1.0f : std::cos(phi));
 
 			for (uint32_t c = 0; c <= seg; ++c)
 			{
@@ -181,12 +181,12 @@ namespace World
 				const uint32_t i3 = i2 + 1;
 
 				outMesh.Indices.push_back(i0);
-				outMesh.Indices.push_back(i2);
 				outMesh.Indices.push_back(i1);
+				outMesh.Indices.push_back(i2);
 
 				outMesh.Indices.push_back(i1);
-				outMesh.Indices.push_back(i2);
 				outMesh.Indices.push_back(i3);
+				outMesh.Indices.push_back(i2);
 			}
 		}
 	}
@@ -273,11 +273,11 @@ namespace World
 		outMesh.UVs.push_back({ 1, 1 });
 		outMesh.UVs.push_back({ 0, 1 });
 		outMesh.Indices.push_back(b0 + 0);
-		outMesh.Indices.push_back(b0 + 2);
 		outMesh.Indices.push_back(b0 + 1);
-		outMesh.Indices.push_back(b0 + 0);
-		outMesh.Indices.push_back(b0 + 3);
 		outMesh.Indices.push_back(b0 + 2);
+		outMesh.Indices.push_back(b0 + 0);
+		outMesh.Indices.push_back(b0 + 2);
+		outMesh.Indices.push_back(b0 + 3);
 
 		const uint32_t b1 = static_cast<uint32_t>(outMesh.Vertices.size());
 		outMesh.Vertices.push_back({ -h.x, -h.y, h.z });
@@ -325,8 +325,8 @@ namespace World
 		outMesh.UVs.push_back({ 1, 1 });
 		outMesh.UVs.push_back({ 1, 0 });
 		outMesh.Indices.push_back(b3 + 0);
-		outMesh.Indices.push_back(b3 + 1);
 		outMesh.Indices.push_back(b3 + 2);
+		outMesh.Indices.push_back(b3 + 1);
 
 		const uint32_t b4 = static_cast<uint32_t>(outMesh.Vertices.size());
 		outMesh.Vertices.push_back({  h.x, -h.y, -h.z });
@@ -338,8 +338,8 @@ namespace World
 		outMesh.UVs.push_back({ 1, 0 });
 		outMesh.UVs.push_back({ 1, 1 });
 		outMesh.Indices.push_back(b4 + 0);
-		outMesh.Indices.push_back(b4 + 1);
 		outMesh.Indices.push_back(b4 + 2);
+		outMesh.Indices.push_back(b4 + 1);
 	}
 
 	void WhiteboxBuilder::BuildArch(const glm::vec3& dimensions, float innerRadius, WhiteboxMesh& outMesh)

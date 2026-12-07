@@ -1497,11 +1497,12 @@ static uint32_t s_LODGenEntityId = 0;
 		curY += 20.0f;
 
 		const std::vector<std::string> shapeOptions = {
-			"Box ",
-			"Cylinder ",
-			"Stairs ",
-			"Wedge ",
-			"Arch "
+			"Box",
+			"Cylinder",
+			"Sphere",
+			"Stairs",
+			"Wedge",
+			"Arch"
 		};
 		int currentShapeIdx = static_cast<int>(comp->Shape);
 		if (currentShapeIdx < 0 || currentShapeIdx >= static_cast<int>(shapeOptions.size()))
@@ -1579,7 +1580,7 @@ static uint32_t s_LODGenEntityId = 0;
 			Wui::Tooltip(ctx, { startX, curY, contentW, 22.0f }, "Stair steps (1 ~ 64)");
 			curY += 28.0f;
 		}
-		else if (comp->GetShapeType() == WhiteboxComponent::ShapeType::Cylinder || comp->GetShapeType() == WhiteboxComponent::ShapeType::Arch)
+		else if (comp->GetShapeType() == WhiteboxComponent::ShapeType::Cylinder || comp->GetShapeType() == WhiteboxComponent::ShapeType::Sphere || comp->GetShapeType() == WhiteboxComponent::ShapeType::Arch)
 		{
 			Wui::Label(ctx, { startX, curY + 2.0f }, "(Subdivisions):", theme.Text, theme.FontSizeSmall);
 			curY += 20.0f;

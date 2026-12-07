@@ -8,6 +8,7 @@
 #include "World/Renderer/Texture/TextureLibrary.h"
 #include "WUI/Panels/ViewportPanel.h"
 #include "WUI/Panels/NavMeshPanel.h"
+#include "Core/EditorPreferences.h"
 
 #include "World/Asset/AsyncLoader.h"
 #include "World/Asset/ScenePrefetch.h"
@@ -864,6 +865,28 @@ void EditorLayer::OnUpdate(Timestep ts){
 		m_RendererOptions.ShowNavOffMeshLinks = NavMeshPanel::ShowOffMeshLinks;
 		m_RendererOptions.ShowNavAreaCosts = NavMeshPanel::ShowAreaCosts;
 		m_RendererOptions.FillNavPolygons = NavMeshPanel::FillPolygons;
+		const Editor::EditorPreferencesData& prefs = Editor::EditorPreferences::Get().Data();
+		m_RendererOptions.ShowEditorWireframes = (m_SceneState != SceneState::Play);
+		m_RendererOptions.ShowColliderOutlines = prefs.ViewportColliderOutlinesEnabled;
+		m_RendererOptions.ShowAllColliders = prefs.ViewportColliderOutlinesAll;
+		m_RendererOptions.ShowAllLights = prefs.ViewportLightRangesAll;
+		m_RendererOptions.ShowAllAudio = ViewportPanel::IsAllAudioGizmosVisible() || (std::getenv("WLD_AUDIO_DEBUG") != nullptr);
+		m_RendererOptions.ShowLocalWindAll = (m_Shell.GetEditorToolMode() == EditorToolMode::Foliage);
+		m_RendererOptions.ShowWorldPartition = ViewportPanel::IsWorldPartitionVisible();
+		m_RendererOptions.ShowOctreeBounds = ViewportPanel::IsOctreeBoundsVisible();
+		m_RendererOptions.ShowMeshletClusters = ViewportPanel::IsMeshletClustersVisible();
+		m_RendererOptions.ShowPhysicsDebug = (std::getenv("WLD_PHYSICS_DEBUG") != nullptr)
+			|| (m_ActiveScene && m_ActiveScene->GetWorldSettings().PhysicsDebug);
+		const Level::LevelPartitionSettings partSettings = m_Shell.GetLevelPartitionSettings();
+		m_RendererOptions.PartitionGridCellSize = partSettings.GridCellSize;
+		m_RendererOptions.PartitionGridPlane = static_cast<uint8_t>(partSettings.GridPlane);
+		m_RendererOptions.OverlayUiScale = Wui::UiScale();
+		const Wui::WuiTheme& uiTheme = Wui::CurrentTheme();
+		m_RendererOptions.OverlayPalette.Warning = { uiTheme.Warning.R, uiTheme.Warning.G, uiTheme.Warning.B, uiTheme.Warning.A };
+		m_RendererOptions.OverlayPalette.Accent  = { uiTheme.Accent.R,  uiTheme.Accent.G,  uiTheme.Accent.B,  uiTheme.Accent.A };
+		m_RendererOptions.OverlayPalette.Success = { uiTheme.Success.R, uiTheme.Success.G, uiTheme.Success.B, uiTheme.Success.A };
+		m_RendererOptions.OverlayPalette.Info    = { uiTheme.Info.R,    uiTheme.Info.G,    uiTheme.Info.B,    uiTheme.Info.A };
+		m_RendererOptions.OverlayPalette.Border  = { uiTheme.Border.R,  uiTheme.Border.G,  uiTheme.Border.B,  uiTheme.Border.A };
 
 		static const bool hasAutomatedSceneCaptureOrPick =
 			std::getenv("WLD_HEADLESS") != nullptr

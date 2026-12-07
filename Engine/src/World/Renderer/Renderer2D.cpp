@@ -23,6 +23,7 @@ namespace World
 		constexpr uint32_t MaxQuads = 20000;
 		constexpr uint32_t MaxCircles = 20000;
 		constexpr uint32_t MaxLines = 10000;
+		constexpr uint32_t MaxThickLines = 32768;
 		constexpr uint32_t MaxTextureSlots = 32;
 
 		struct QuadVertex
@@ -51,6 +52,16 @@ namespace World
 		{
 			glm::vec3 Position;
 			glm::vec4 Color;
+			int EntityID = -1;
+		};
+
+		struct ThickLineVertex
+		{
+			glm::vec3 Pos0;
+			glm::vec3 Pos1;
+			glm::vec4 Color;
+			glm::vec4 Params;
+			glm::vec2 Viewport;
 			int EntityID = -1;
 		};
 
@@ -129,6 +140,37 @@ namespace World
 		constexpr const char* kQuadShaderPath = "assets/shaders/Renderer2D_Quad.slang";
 		constexpr const char* kCircleShaderPath = "assets/shaders/Renderer2D_Circle.slang";
 		constexpr const char* kLineShaderPath = "assets/shaders/Renderer2D_Line.slang";
+		constexpr const char* kThickLineShaderPath = "assets/shaders/Renderer2D_ThickLine.slang";
+
+		Rhi::PipelineDesc MakeThickLinePipeline(const Rhi::Handle<Rhi::Shader>& shader,
+			const std::vector<Rhi::VertexAttribute>& attributes, uint32_t stride,
+			const Rhi::Handle<Rhi::DescriptorSetLayout>& textureLayout)
+		{
+			Rhi::PipelineDesc desc;
+			desc.Shader = shader;
+			desc.DescriptorSetLayouts = { Renderer::GetGlobalDescriptorSetLayout(), textureLayout };
+			desc.RenderPass = s_RenderPass;
+			desc.Topology = Rhi::PrimitiveTopology::TriangleList;
+			desc.Samples = static_cast<Rhi::SampleCount>(RenderSettings::Msaa());
+			desc.VertexBindings.push_back({ 0, stride, false });
+			desc.VertexAttributes = attributes;
+			desc.Cull = Rhi::CullMode::None;
+			desc.DepthStencil.DepthTest = true;
+			desc.DepthStencil.DepthWrite = false;
+			desc.DepthStencil.DepthCompare = Rhi::CompareOp::LessOrEqual;
+			desc.Blends.push_back({
+				true,
+				Rhi::BlendFactor::SrcAlpha, Rhi::BlendFactor::OneMinusSrcAlpha, Rhi::BlendOp::Add,
+				Rhi::BlendFactor::SrcAlpha, Rhi::BlendFactor::OneMinusSrcAlpha, Rhi::BlendOp::Add,
+				0xF });
+			desc.Blends.push_back({
+				false,
+				Rhi::BlendFactor::One, Rhi::BlendFactor::Zero, Rhi::BlendOp::Add,
+				Rhi::BlendFactor::One, Rhi::BlendFactor::Zero, Rhi::BlendOp::Add,
+				0x0 });
+			desc.DebugName = shader->GetDesc().DebugName;
+			return desc;
+		}
 
 		struct BatchSpec
 		{
@@ -178,6 +220,20 @@ namespace World
 			return spec;
 		}
 
+		const BatchSpec& ThickLineBatchSpec()
+		{
+			static const BatchSpec spec {
+				{
+					{ 0, 0, Rhi::Format::R32G32B32_SFLOAT, static_cast<uint32_t>(offsetof(ThickLineVertex, Pos0)) },
+					{ 1, 0, Rhi::Format::R32G32B32_SFLOAT, static_cast<uint32_t>(offsetof(ThickLineVertex, Pos1)) },
+					{ 2, 0, Rhi::Format::R32G32B32A32_SFLOAT, static_cast<uint32_t>(offsetof(ThickLineVertex, Color)) },
+					{ 3, 0, Rhi::Format::R32G32B32A32_SFLOAT, static_cast<uint32_t>(offsetof(ThickLineVertex, Params)) },
+					{ 4, 0, Rhi::Format::R32G32_SFLOAT, static_cast<uint32_t>(offsetof(ThickLineVertex, Viewport)) },
+					{ 5, 0, Rhi::Format::R32_SINT, static_cast<uint32_t>(offsetof(ThickLineVertex, EntityID)) },
+				}, Rhi::PrimitiveTopology::TriangleList, 1.0f };
+			return spec;
+		}
+
 		template <typename Vertex>
 		struct Batch
 		{
@@ -196,6 +252,14 @@ namespace World
 			Batch<QuadVertex> NavMeshQuads;
 			Batch<CircleVertex> Circles;
 			Batch<LineVertex> Lines;
+			Batch<ThickLineVertex> ThickLines;
+
+			bool HasViewContext = false;
+			glm::mat4 ViewProjection { 1.0f };
+			glm::vec3 CameraPosition { 0.0f };
+			bool IsOrthographic = false;
+			glm::vec3 CameraForward { 0.0f, 0.0f, -1.0f };
+			glm::vec2 ViewportSize { 1280.0f, 720.0f };
 
 			Rhi::Handle<Rhi::Sampler> Sampler;
 			Rhi::Handle<Rhi::DescriptorSet> TextureDescriptorSet;
@@ -403,6 +467,12 @@ namespace World
 		const auto lineShader = CreateRendererShader(kLineShaderPath, "Renderer2D-Line");
 		CreateBatch<LineVertex, MaxLines * 2>(s_Data.Lines, lineShader, LineBatchSpec(),
 			s_Data.TextureLayout, MaxLines * 2, false, /*depthWrite=*/false);
+
+		const auto thickLineShader = CreateRendererShader(kThickLineShaderPath, "Renderer2D-ThickLine");
+		const BatchSpec& thickLineSpec = ThickLineBatchSpec();
+		s_Data.ThickLines.Pipeline = Renderer::GetDevice()->CreatePipeline(
+			MakeThickLinePipeline(thickLineShader, thickLineSpec.Attributes, sizeof(ThickLineVertex), s_Data.TextureLayout));
+		CreateBatchBuffers<ThickLineVertex, MaxThickLines * 6>(s_Data.ThickLines, thickLineSpec, MaxThickLines * 4);
 	}
 
 	uint32_t Renderer2D::ReloadShaders(std::string* error)
@@ -421,7 +491,9 @@ namespace World
 			? TryCreateRendererShader(kCircleShaderPath, "Renderer2D-Circle", &reason) : nullptr;
 		const Rhi::Handle<Rhi::Shader> lineShader = circleShader
 			? TryCreateRendererShader(kLineShaderPath, "Renderer2D-Line", &reason) : nullptr;
-		if (!lineShader)
+		const Rhi::Handle<Rhi::Shader> thickLineShader = lineShader
+			? TryCreateRendererShader(kThickLineShaderPath, "Renderer2D-ThickLine", &reason) : nullptr;
+		if (!thickLineShader)
 		{
 			if (error) *error = reason.empty() ? std::string("shader compilation failed") : reason;
 			return 0;
@@ -430,6 +502,7 @@ namespace World
 		const BatchSpec& quadSpec = QuadBatchSpec();
 		const BatchSpec& circleSpec = CircleBatchSpec();
 		const BatchSpec& lineSpec = LineBatchSpec();
+		const BatchSpec& thickLineSpec = ThickLineBatchSpec();
 		const Rhi::Handle<Rhi::Pipeline> quadPipeline = Renderer::GetDevice()->CreatePipeline(
 			MakePipeline(quadShader, quadSpec.Attributes, sizeof(QuadVertex),
 				quadSpec.Topology, s_Data.TextureLayout, quadSpec.LineWidth, false, true));
@@ -445,7 +518,9 @@ namespace World
 		const Rhi::Handle<Rhi::Pipeline> linePipeline = Renderer::GetDevice()->CreatePipeline(
 			MakePipeline(lineShader, lineSpec.Attributes, sizeof(LineVertex),
 				lineSpec.Topology, s_Data.TextureLayout, lineSpec.LineWidth, false, false));
-		if (!quadPipeline || !quadAdditivePipeline || !navmeshPipeline || !circlePipeline || !linePipeline)
+		const Rhi::Handle<Rhi::Pipeline> thickLinePipeline = Renderer::GetDevice()->CreatePipeline(
+			MakeThickLinePipeline(thickLineShader, thickLineSpec.Attributes, sizeof(ThickLineVertex), s_Data.TextureLayout));
+		if (!quadPipeline || !quadAdditivePipeline || !navmeshPipeline || !circlePipeline || !linePipeline || !thickLinePipeline)
 		{
 			if (error) *error = "pipeline creation failed (Renderer2D)";
 			return 0;
@@ -456,13 +531,15 @@ namespace World
 		const Rhi::Handle<Rhi::Pipeline> oldNavmesh = s_Data.NavMeshQuads.Pipeline;
 		const Rhi::Handle<Rhi::Pipeline> oldCircle = s_Data.Circles.Pipeline;
 		const Rhi::Handle<Rhi::Pipeline> oldLine = s_Data.Lines.Pipeline;
+		const Rhi::Handle<Rhi::Pipeline> oldThickLine = s_Data.ThickLines.Pipeline;
 		s_Data.Quads.Pipeline = quadPipeline;
 		s_Data.QuadsAdditive.Pipeline = quadAdditivePipeline;
 		s_Data.NavMeshQuads.Pipeline = navmeshPipeline;
 		s_Data.Circles.Pipeline = circlePipeline;
 		s_Data.Lines.Pipeline = linePipeline;
-		Renderer::QueueRelease([oldQuad, oldQuadAdd, oldNavmesh, oldCircle, oldLine]() {});
-		return 3;
+		s_Data.ThickLines.Pipeline = thickLinePipeline;
+		Renderer::QueueRelease([oldQuad, oldQuadAdd, oldNavmesh, oldCircle, oldLine, oldThickLine]() {});
+		return 4;
 	}
 
 	void Renderer2D::Shutdown()
@@ -485,6 +562,8 @@ namespace World
 		release(s_Data.NavMeshQuads);
 		release(s_Data.Circles);
 		release(s_Data.Lines);
+		release(s_Data.ThickLines);
+		s_Data.HasViewContext = false;
 
 		s_Data.Sampler = nullptr;
 		s_RenderPass = nullptr;
@@ -524,6 +603,7 @@ namespace World
 		WLD_TRACE_FUNCTION();
 		Flush();
 		s_CurrentCommandBuffer = nullptr;
+		s_Data.HasViewContext = false;
 		s_Data.CurrentLight2D = Lighting2D::Light2DUniforms{};
 	}
 
@@ -535,6 +615,7 @@ namespace World
 		ResetBatch(s_Data.NavMeshQuads);
 		ResetBatch(s_Data.Circles);
 		ResetBatch(s_Data.Lines);
+		ResetBatch(s_Data.ThickLines);
 	}
 
 	void Renderer2D::NextBatch()
@@ -594,6 +675,7 @@ namespace World
 		flushBatch(s_Data.QuadsAdditive);
 		flushBatch(s_Data.NavMeshQuads);
 		flushBatch(s_Data.Circles);
+		flushBatch(s_Data.ThickLines);
 	}
 
 	void Renderer2D::DrawQuadCore(const glm::mat4& transform, const Rhi::Handle<Rhi::Texture>& texture,
@@ -726,6 +808,22 @@ namespace World
 		s_Data.Stats.CircleCount++;
 	}
 
+	void Renderer2D::SetViewProjectionAndViewport(const glm::mat4& viewProjection,
+		const glm::vec3& cameraPosition, bool isOrthographic, const glm::vec3& cameraForward,
+		uint32_t viewportWidth, uint32_t viewportHeight)
+	{
+		s_Data.HasViewContext = true;
+		s_Data.ViewProjection = viewProjection;
+		s_Data.CameraPosition = cameraPosition;
+		s_Data.IsOrthographic = isOrthographic;
+		s_Data.CameraForward = glm::length(cameraForward) > 1e-5f
+			? glm::normalize(cameraForward)
+			: glm::vec3(0.0f, 0.0f, -1.0f);
+		s_Data.ViewportSize = glm::vec2(
+			static_cast<float>(std::max(1u, viewportWidth)),
+			static_cast<float>(std::max(1u, viewportHeight)));
+	}
+
 	void Renderer2D::DrawLineCore(const glm::vec3& p0, const glm::vec3& p1,
 		const glm::vec4& color, int entityID)
 	{
@@ -744,13 +842,401 @@ namespace World
 		s_Data.Stats.LineCount++;
 	}
 
+	void Renderer2D::DrawThickLine3D(const glm::vec3& p0, const glm::vec3& p1,
+		const glm::vec4& color, float thicknessPx, int entityID, float depthBiasMeters)
+	{
+		WLD_TRACE_FUNCTION();
+		if (glm::distance(p0, p1) < 1e-5f || color.a <= 0.002f)
+			return;
+
+		glm::vec3 bp0 = p0;
+		glm::vec3 bp1 = p1;
+		if (s_Data.HasViewContext && depthBiasMeters > 0.0f)
+		{
+			if (s_Data.IsOrthographic)
+			{
+				const glm::vec3 pull = -s_Data.CameraForward * depthBiasMeters;
+				bp0 += pull;
+				bp1 += pull;
+			}
+			else
+			{
+				auto pullTowardCam = [depthBiasMeters](glm::vec3& pt, const glm::vec3& camPos)
+				{
+					const glm::vec3 toCam = camPos - pt;
+					const float dist = glm::length(toCam);
+					if (dist > 0.05f)
+					{
+						const float bias = std::min(dist * 0.15f,
+							std::clamp(dist * 0.002f, depthBiasMeters * 0.5f, depthBiasMeters * 4.0f));
+						pt += (toCam / dist) * bias;
+					}
+				};
+				pullTowardCam(bp0, s_Data.CameraPosition);
+				pullTowardCam(bp1, s_Data.CameraPosition);
+			}
+		}
+
+		if (s_Data.HasViewContext)
+		{
+			constexpr float kMinW = 0.05f;
+			const glm::vec4 c0 = s_Data.ViewProjection * glm::vec4(bp0, 1.0f);
+			const glm::vec4 c1 = s_Data.ViewProjection * glm::vec4(bp1, 1.0f);
+			if (c0.w < kMinW && c1.w < kMinW)
+				return;
+			if (c0.w >= kMinW && c1.w >= kMinW)
+			{
+				const glm::vec2 n0 { c0.x / c0.w, c0.y / c0.w };
+				const glm::vec2 n1 { c1.x / c1.w, c1.y / c1.w };
+				if ((n0.x < -1.25f && n1.x < -1.25f) || (n0.x > 1.25f && n1.x > 1.25f) ||
+					(n0.y < -1.25f && n1.y < -1.25f) || (n0.y > 1.25f && n1.y > 1.25f))
+				{
+					return;
+				}
+			}
+		}
+
+		if (s_Data.ThickLines.IndexCount >= MaxThickLines * 6)
+			NextBatch();
+
+		const float halfW = std::max(0.45f, thicknessPx * 0.5f);
+		const float capExt = halfW * 0.5f;
+		const glm::vec2 vp = s_Data.ViewportSize;
+
+		const float tVals[4] = { 0.0f, 1.0f, 1.0f, 0.0f };
+		const float sideVals[4] = { -1.0f, -1.0f, 1.0f, 1.0f };
+		for (int i = 0; i < 4; ++i)
+		{
+			s_Data.ThickLines.Ptr->Pos0 = bp0;
+			s_Data.ThickLines.Ptr->Pos1 = bp1;
+			s_Data.ThickLines.Ptr->Color = color;
+			s_Data.ThickLines.Ptr->Params = glm::vec4(tVals[i], sideVals[i], halfW, capExt);
+			s_Data.ThickLines.Ptr->Viewport = vp;
+			s_Data.ThickLines.Ptr->EntityID = entityID;
+			s_Data.ThickLines.Ptr++;
+		}
+		s_Data.ThickLines.IndexCount += 6;
+		s_Data.Stats.ThickLineCount++;
+	}
+
+	void Renderer2D::DrawThickCircle3D(const glm::mat4& worldTransform, const glm::vec3& center, float radius,
+		int axis, const glm::vec4& color, float thicknessPx, int segments, int entityID, float depthBiasMeters)
+	{
+		if (radius <= 0.0f)
+			return;
+		constexpr float kTwoPi = 6.28318530718f;
+		const int numSegs = std::clamp(segments, 8, 96);
+		glm::vec3 prevPt(0.0f);
+		for (int i = 0; i <= numSegs; ++i)
+		{
+			const float angle = kTwoPi * static_cast<float>(i) / static_cast<float>(numSegs);
+			glm::vec3 offset(0.0f);
+			if (axis == 0)
+				offset = { std::cos(angle) * radius, std::sin(angle) * radius, 0.0f };
+			else if (axis == 1)
+				offset = { std::cos(angle) * radius, 0.0f, std::sin(angle) * radius };
+			else
+				offset = { 0.0f, std::cos(angle) * radius, std::sin(angle) * radius };
+			const glm::vec3 curPt = glm::vec3(worldTransform * glm::vec4(center + offset, 1.0f));
+			if (i > 0)
+				DrawThickLine3D(prevPt, curPt, color, thicknessPx, entityID, depthBiasMeters);
+			prevPt = curPt;
+		}
+	}
+
+	void Renderer2D::BuildWireframeBoxSegments(const glm::mat4& worldTransform,
+		const glm::vec3& localMin, const glm::vec3& localMax, bool frontFacesOnly,
+		const glm::vec3& cameraPosition, bool isOrthographic, const glm::vec3& cameraForward,
+		float outwardPadWorld, std::vector<WireframeSegment3D>& outSegments)
+	{
+		glm::vec3 minP = glm::min(localMin, localMax);
+		glm::vec3 maxP = glm::max(localMin, localMax);
+
+		if (outwardPadWorld > 0.0f)
+		{
+			const float sx = glm::length(glm::vec3(worldTransform[0]));
+			const float sy = glm::length(glm::vec3(worldTransform[1]));
+			const float sz = glm::length(glm::vec3(worldTransform[2]));
+			const glm::vec3 padLocal(
+				(sx > 1e-4f) ? (outwardPadWorld / sx) : 0.0f,
+				(sy > 1e-4f) ? (outwardPadWorld / sy) : 0.0f,
+				(sz > 1e-4f) ? (outwardPadWorld / sz) : 0.0f);
+			minP -= padLocal;
+			maxP += padLocal;
+		}
+
+		glm::vec3 worldCorners[8];
+		for (int i = 0; i < 8; ++i)
+		{
+			const glm::vec3 localCorner(
+				(i & 1) ? maxP.x : minP.x,
+				(i & 2) ? maxP.y : minP.y,
+				(i & 4) ? maxP.z : minP.z);
+			worldCorners[i] = glm::vec3(worldTransform * glm::vec4(localCorner, 1.0f));
+		}
+
+		bool faceVisible[6] = { true, true, true, true, true, true };
+		if (frontFacesOnly)
+		{
+			const glm::mat3 world3(worldTransform);
+			const float det = glm::determinant(world3);
+			const glm::mat3 normalMatrix = (std::abs(det) > 1e-8f)
+				? glm::transpose(glm::inverse(world3))
+				: world3;
+			const glm::vec3 mid = (minP + maxP) * 0.5f;
+			const glm::vec3 faceNormals[6] = {
+				{  1,  0,  0 }, { -1,  0,  0 },
+				{  0,  1,  0 }, {  0, -1,  0 },
+				{  0,  0,  1 }, {  0,  0, -1 }
+			};
+			const glm::vec3 faceCenters[6] = {
+				{ maxP.x, mid.y, mid.z }, { minP.x, mid.y, mid.z },
+				{ mid.x, maxP.y, mid.z }, { mid.x, minP.y, mid.z },
+				{ mid.x, mid.y, maxP.z }, { mid.x, mid.y, minP.z }
+			};
+			const glm::vec3 camFwdNorm = glm::length(cameraForward) > 1e-5f
+				? glm::normalize(cameraForward)
+				: glm::vec3(0.0f, 0.0f, -1.0f);
+			for (int f = 0; f < 6; ++f)
+			{
+				const glm::vec3 centerWorld = glm::vec3(worldTransform * glm::vec4(faceCenters[f], 1.0f));
+				const glm::vec3 rawNormal = normalMatrix * faceNormals[f];
+				const float nLen = glm::length(rawNormal);
+				if (nLen > 1e-6f)
+				{
+					const glm::vec3 normalWorld = rawNormal / nLen;
+					const glm::vec3 viewDir = isOrthographic ? (-camFwdNorm) : (cameraPosition - centerWorld);
+					faceVisible[f] = glm::dot(normalWorld, viewDir) > 0.0f;
+				}
+				else
+				{
+					faceVisible[f] = true;
+				}
+			}
+		}
+
+		static constexpr int kCubeEdges[12][4] = {
+			{ 0, 1, 3, 5 }, { 2, 3, 2, 5 }, { 4, 5, 3, 4 }, { 6, 7, 2, 4 },
+			{ 0, 2, 1, 5 }, { 1, 3, 0, 5 }, { 4, 6, 1, 4 }, { 5, 7, 0, 4 },
+			{ 0, 4, 1, 3 }, { 1, 5, 0, 3 }, { 2, 6, 1, 2 }, { 3, 7, 0, 2 },
+		};
+		for (const auto& edge : kCubeEdges)
+		{
+			if (!frontFacesOnly || faceVisible[edge[2]] || faceVisible[edge[3]])
+			{
+				outSegments.push_back({ worldCorners[edge[0]], worldCorners[edge[1]] });
+			}
+		}
+	}
+
+	void Renderer2D::DrawWireframeBox3D(const glm::mat4& worldTransform,
+		const glm::vec3& localMin, const glm::vec3& localMax, const glm::vec4& color,
+		float thicknessPx, bool frontFacesOnly, float outwardPadWorld, float depthBiasMeters, int entityID)
+	{
+		std::vector<WireframeSegment3D> segments;
+		segments.reserve(12);
+		BuildWireframeBoxSegments(worldTransform, localMin, localMax, frontFacesOnly,
+			s_Data.CameraPosition, s_Data.IsOrthographic, s_Data.CameraForward, outwardPadWorld, segments);
+		for (const WireframeSegment3D& seg : segments)
+		{
+			DrawThickLine3D(seg.A, seg.B, color, thicknessPx, entityID, depthBiasMeters);
+		}
+	}
+
+	void Renderer2D::DrawWireframePlane3D(const glm::mat4& worldTransform,
+		const glm::vec2& minXZ, const glm::vec2& maxXZ, const glm::vec4& color,
+		float thicknessPx, float yOffset, float depthBiasMeters, int entityID)
+	{
+		const glm::vec3 corners[4] = {
+			glm::vec3(worldTransform * glm::vec4(minXZ.x, yOffset, minXZ.y, 1.0f)),
+			glm::vec3(worldTransform * glm::vec4(maxXZ.x, yOffset, minXZ.y, 1.0f)),
+			glm::vec3(worldTransform * glm::vec4(maxXZ.x, yOffset, maxXZ.y, 1.0f)),
+			glm::vec3(worldTransform * glm::vec4(minXZ.x, yOffset, maxXZ.y, 1.0f)),
+		};
+		for (int i = 0; i < 4; ++i)
+		{
+			DrawThickLine3D(corners[i], corners[(i + 1) % 4], color, thicknessPx, entityID, depthBiasMeters);
+		}
+	}
+
+	void Renderer2D::BuildSphereSilhouetteSegments(const glm::mat4& worldTransform,
+		const glm::vec3& localCenter, float localRadius,
+		const glm::vec3& cameraPosition, bool isOrthographic, const glm::vec3& cameraForward,
+		float outwardPadWorld, int segments, std::vector<WireframeSegment3D>& outSegments)
+	{
+		if (localRadius <= 1e-5f)
+			return;
+		const glm::mat3 world3(worldTransform);
+		const float det = glm::determinant(world3);
+		if (std::abs(det) < 1e-10f)
+			return;
+
+		const glm::mat4 invWorld = glm::inverse(worldTransform);
+		const glm::mat3 normalMat = glm::transpose(glm::inverse(world3));
+		glm::vec3 axis(0.0f, 0.0f, 1.0f);
+		glm::vec3 ringCenter = localCenter;
+		float ringRadius = localRadius;
+		if (isOrthographic)
+		{
+			const glm::vec3 rawView = glm::vec3(invWorld * glm::vec4(-cameraForward, 0.0f));
+			const float len = glm::length(rawView);
+			if (len <= 1e-6f)
+				return;
+			axis = rawView / len;
+		}
+		else
+		{
+			const glm::vec3 camLocal = glm::vec3(invWorld * glm::vec4(cameraPosition, 1.0f));
+			const glm::vec3 toCam = camLocal - localCenter;
+			const float dist = glm::length(toCam);
+			if (dist <= localRadius + 1e-4f)
+				return;
+			axis = toCam / dist;
+			const float ratio = localRadius / dist;
+			ringCenter = localCenter + axis * (localRadius * ratio);
+			ringRadius = localRadius * std::sqrt(std::max(0.0f, 1.0f - ratio * ratio));
+		}
+
+		const glm::vec3 ref = (std::abs(axis.y) < 0.9f) ? glm::vec3(0.0f, 1.0f, 0.0f) : glm::vec3(1.0f, 0.0f, 0.0f);
+		const glm::vec3 u = glm::normalize(glm::cross(axis, ref));
+		const glm::vec3 v = glm::cross(axis, u);
+
+		constexpr float kTwoPi = 6.28318530718f;
+		const int numSegs = std::clamp(segments, 12, 96);
+		outSegments.reserve(outSegments.size() + static_cast<size_t>(numSegs));
+		glm::vec3 prevPt(0.0f);
+		for (int i = 0; i <= numSegs; ++i)
+		{
+			const float angle = kTwoPi * static_cast<float>(i) / static_cast<float>(numSegs);
+			const glm::vec3 localPt = ringCenter + (u * std::cos(angle) + v * std::sin(angle)) * ringRadius;
+			glm::vec3 worldPt = glm::vec3(worldTransform * glm::vec4(localPt, 1.0f));
+			if (outwardPadWorld > 0.0f)
+			{
+				const glm::vec3 worldNormal = normalMat * (localPt - localCenter);
+				const float nLen = glm::length(worldNormal);
+				if (nLen > 1e-6f)
+					worldPt += (worldNormal / nLen) * outwardPadWorld;
+			}
+			if (i > 0)
+				outSegments.push_back({ prevPt, worldPt });
+			prevPt = worldPt;
+		}
+	}
+
+	void Renderer2D::DrawWireframeSphereSilhouette3D(const glm::mat4& worldTransform,
+		const glm::vec3& localCenter, float localRadius, const glm::vec4& color,
+		float thicknessPx, float outwardPadWorld, float depthBiasMeters, int entityID, int segments)
+	{
+		std::vector<WireframeSegment3D> segmentsList;
+		BuildSphereSilhouetteSegments(worldTransform, localCenter, localRadius,
+			s_Data.CameraPosition, s_Data.IsOrthographic, s_Data.CameraForward,
+			outwardPadWorld, segments, segmentsList);
+		for (const WireframeSegment3D& seg : segmentsList)
+		{
+			DrawThickLine3D(seg.A, seg.B, color, thicknessPx, entityID, depthBiasMeters);
+		}
+	}
+
+	void Renderer2D::BuildCylinderSilhouetteSegments(const glm::mat4& worldTransform,
+		float localRadius, float halfHeight,
+		const glm::vec3& cameraPosition, bool isOrthographic, const glm::vec3& cameraForward,
+		float outwardPadWorld, int segments, std::vector<WireframeSegment3D>& outSegments)
+	{
+		if (localRadius <= 1e-5f || halfHeight <= 1e-5f)
+			return;
+		const float det = glm::determinant(glm::mat3(worldTransform));
+		if (std::abs(det) < 1e-10f)
+			return;
+
+		const float sx = glm::length(glm::vec3(worldTransform[0]));
+		const float sy = glm::length(glm::vec3(worldTransform[1]));
+		const float sz = glm::length(glm::vec3(worldTransform[2]));
+		const float radScale = std::max(0.01f, 0.5f * (sx + sz));
+		const float rPad = localRadius + ((outwardPadWorld > 0.0f) ? (outwardPadWorld / radScale) : 0.0f);
+		const float hPad = halfHeight + ((outwardPadWorld > 0.0f) ? (outwardPadWorld / std::max(0.01f, sy)) : 0.0f);
+
+		constexpr float kTwoPi = 6.28318530718f;
+		const int numSegs = std::clamp(segments, 6, 96);
+		outSegments.reserve(outSegments.size() + static_cast<size_t>(numSegs * 2 + 2));
+
+		glm::vec3 prevTop(0.0f), prevBot(0.0f);
+		for (int i = 0; i <= numSegs; ++i)
+		{
+			const float angle = kTwoPi * static_cast<float>(i) / static_cast<float>(numSegs);
+			const float x = std::cos(angle) * rPad;
+			const float z = std::sin(angle) * rPad;
+			const glm::vec3 curTop = glm::vec3(worldTransform * glm::vec4(x,  hPad, z, 1.0f));
+			const glm::vec3 curBot = glm::vec3(worldTransform * glm::vec4(x, -hPad, z, 1.0f));
+			if (i > 0)
+			{
+				outSegments.push_back({ prevTop, curTop });
+				outSegments.push_back({ prevBot, curBot });
+			}
+			prevTop = curTop;
+			prevBot = curBot;
+		}
+
+		const glm::mat4 invWorld = glm::inverse(worldTransform);
+		glm::vec2 tanPts[2] = {};
+		bool hasSilhouetteEdges = false;
+		if (isOrthographic)
+		{
+			const glm::vec3 rawView = glm::vec3(invWorld * glm::vec4(-cameraForward, 0.0f));
+			const float lenXZ = std::hypot(rawView.x, rawView.z);
+			if (lenXZ > 1e-4f)
+			{
+				const glm::vec2 perp(-rawView.z / lenXZ, rawView.x / lenXZ);
+				tanPts[0] = perp * rPad;
+				tanPts[1] = -perp * rPad;
+				hasSilhouetteEdges = true;
+			}
+		}
+		else
+		{
+			const glm::vec3 camLocal = glm::vec3(invWorld * glm::vec4(cameraPosition, 1.0f));
+			const float lenXZ = std::hypot(camLocal.x, camLocal.z);
+			if (lenXZ > rPad + 1e-4f)
+			{
+				const glm::vec2 dirXZ(camLocal.x / lenXZ, camLocal.z / lenXZ);
+				const glm::vec2 perpXZ(-dirXZ.y, dirXZ.x);
+				const float cosA = rPad / lenXZ;
+				const float sinA = std::sqrt(std::max(0.0f, 1.0f - cosA * cosA));
+				tanPts[0] = (dirXZ * cosA + perpXZ * sinA) * rPad;
+				tanPts[1] = (dirXZ * cosA - perpXZ * sinA) * rPad;
+				hasSilhouetteEdges = true;
+			}
+		}
+
+		if (hasSilhouetteEdges)
+		{
+			for (const glm::vec2& pt : tanPts)
+			{
+				const glm::vec3 bot = glm::vec3(worldTransform * glm::vec4(pt.x, -hPad, pt.y, 1.0f));
+				const glm::vec3 top = glm::vec3(worldTransform * glm::vec4(pt.x,  hPad, pt.y, 1.0f));
+				outSegments.push_back({ bot, top });
+			}
+		}
+	}
+
+	void Renderer2D::DrawWireframeCylinder3D(const glm::mat4& worldTransform,
+		float localRadius, float halfHeight, const glm::vec4& color,
+		float thicknessPx, float outwardPadWorld, float depthBiasMeters, int entityID, int segments)
+	{
+		std::vector<WireframeSegment3D> segmentsList;
+		BuildCylinderSilhouetteSegments(worldTransform, localRadius, halfHeight,
+			s_Data.CameraPosition, s_Data.IsOrthographic, s_Data.CameraForward,
+			outwardPadWorld, segments, segmentsList);
+		for (const WireframeSegment3D& seg : segmentsList)
+		{
+			DrawThickLine3D(seg.A, seg.B, color, thicknessPx, entityID, depthBiasMeters);
+		}
+	}
+
 	void Renderer2D::DrawRectCore(const glm::mat4& transform, const glm::vec4& color, int entityID)
 	{
 		WLD_TRACE_FUNCTION();
 		glm::vec3 vertices[4];
 		ComputeQuadPositions(transform, vertices);
-		for (uint32_t i = 0; i < 4; i++)
-			vertices[i].z = 0.0f;
 		DrawLineCore(vertices[0], vertices[1], color, entityID);
 		DrawLineCore(vertices[1], vertices[2], color, entityID);
 		DrawLineCore(vertices[2], vertices[3], color, entityID);

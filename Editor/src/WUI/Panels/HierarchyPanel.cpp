@@ -1407,7 +1407,7 @@ namespace World
 			return {
 				{ Wui::HashId("hierarchy.sub.wb_cube"), Wui::Tr("panel.hierarchy.create_whitebox_cube", "Whitebox Cube"), [=] { createWhitebox(WhiteboxComponent::ShapeType::Box, "Whitebox Cube", glm::vec3(2.0f)); } },
 				{ Wui::HashId("hierarchy.sub.wb_cyl"), Wui::Tr("panel.hierarchy.create_whitebox_cylinder", "Whitebox Cylinder"), [=] { createWhitebox(WhiteboxComponent::ShapeType::Cylinder, "Whitebox Cylinder", glm::vec3(2.0f), 8, 16); } },
-				{ Wui::HashId("hierarchy.sub.wb_sph"), Wui::Tr("panel.hierarchy.create_whitebox_sphere", "Whitebox Sphere"), [=] { createWhitebox(WhiteboxComponent::ShapeType::Arch, "Whitebox Sphere", glm::vec3(2.0f), 8, 16); } },
+				{ Wui::HashId("hierarchy.sub.wb_sph"), Wui::Tr("panel.hierarchy.create_whitebox_sphere", "Whitebox Sphere"), [=] { createWhitebox(WhiteboxComponent::ShapeType::Sphere, "Whitebox Sphere", glm::vec3(2.0f), 8, 3); } },
 				{ Wui::HashId("hierarchy.sub.wb_stairs"), Wui::Tr("panel.hierarchy.create_whitebox_stairs", "Whitebox Stairs"), [=] { createWhitebox(WhiteboxComponent::ShapeType::Stairs, "Whitebox Stairs", glm::vec3(2.0f, 2.0f, 3.0f), 8); } },
 				{ Wui::HashId("hierarchy.sub.wb_wedge"), Wui::Tr("panel.hierarchy.create_whitebox_wedge", "Whitebox Wedge"), [=] { createWhitebox(WhiteboxComponent::ShapeType::Wedge, "Whitebox Wedge", glm::vec3(2.0f, 2.0f, 4.0f)); } },
 				{ Wui::HashId("hierarchy.sub.spline"), Wui::Tr("panel.hierarchy.create_spline_road", "3D Spline Road"), [=] { createSplineRoad(); } },

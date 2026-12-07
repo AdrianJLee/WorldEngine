@@ -986,6 +986,54 @@ int main()
 				realLibraryBefore.Artifact.CacheKey.c_str(), realLibraryAfter.Artifact.CacheKey.c_str());
 		}
 
+		if (HasSlangc())
+		{
+			const std::filesystem::path thickShaderPath =
+				std::filesystem::path(WLD_WORLD_DIR) / "assets" / "shaders" / "Renderer2D_ThickLine.slang";
+			CHECK(std::filesystem::is_regular_file(thickShaderPath));
+
+			const World::RendererAPI::API previousApi = World::Renderer::GetAPI();
+			World::RendererAPI::SetAPI(World::RendererAPI::API::Vulkan);
+			World::Rhi::ShaderStageSource vsStage;
+			World::Rhi::ShaderStageSource psStage;
+			std::string stageErr;
+			CHECK(World::ShaderCompiler::TryCompileStage(
+				World::Rhi::ShaderStage::Vertex, "assets/shaders/Renderer2D_ThickLine.slang",
+				"VSMain", "vs_6_0", vsStage, &stageErr));
+			CHECK(World::ShaderCompiler::TryCompileStage(
+				World::Rhi::ShaderStage::Fragment, "assets/shaders/Renderer2D_ThickLine.slang",
+				"PSMain", "ps_6_0", psStage, &stageErr));
+			CHECK(SpirvLooksValid(vsStage.SpirV, nullptr));
+			CHECK(SpirvLooksValid(psStage.SpirV, nullptr));
+			World::RendererAPI::SetAPI(previousApi);
+
+			const std::filesystem::path thickSrcDir = temp.path / "thick-src" / "shaders";
+			const std::filesystem::path thickCookedDir = temp.path / "thick-cooked";
+			std::filesystem::create_directories(thickSrcDir);
+			std::filesystem::copy_file(thickShaderPath, thickSrcDir / "Renderer2D_ThickLine.slang",
+				std::filesystem::copy_options::overwrite_existing);
+			const World::ShaderCompiler::BakeResult thickBaked =
+				World::ShaderCompiler::BakeDistributionTargets(thickSrcDir, thickCookedDir);
+			CHECK(thickBaked.Shaders == 1);
+			CHECK(thickBaked.Artifacts == 4);
+			CHECK(thickBaked.Failed == 0);
+			const std::filesystem::path thickOut = thickCookedDir / "shaders";
+			for (const char* name : {
+				"Renderer2D_ThickLine.VSMain.spv", "Renderer2D_ThickLine.VSMain.gl.spv",
+				"Renderer2D_ThickLine.PSMain.spv", "Renderer2D_ThickLine.PSMain.gl.spv" })
+			{
+				const std::vector<uint8_t> spv = ReadFileBytes(thickOut / name);
+				uint32_t ver = 0;
+				CHECK(SpirvLooksValid(spv, &ver));
+				if (std::string(name).find(".gl.spv") != std::string::npos)
+				{
+					CHECK(ver == 0x00010000u);
+					CHECK(!SpirvHasSeparateSamplerType(spv));
+				}
+			}
+			std::printf("World.ShaderPipeline: Renderer2D_ThickLine.slang Vulkan+GL SPIR-V ok\n");
+		}
+
 		std::printf("World.ShaderPipeline: all checks passed\n");
 		return 0;
 	}

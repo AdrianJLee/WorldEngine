@@ -929,7 +929,18 @@ void EditorLayer::RenderCameraPreview(){
 			return;
 		const Camera& camera = m_ActiveScene->GetCameraView(static_cast<entt::entity>(cameraEntity));
 		const glm::mat4 world = EntityWorldMatrix(cameraEntity);
-		m_PreviewRenderer->BeginScene(m_ActiveScene.get(), m_RendererOptions);
+		SceneRendererOptions previewOptions = m_RendererOptions;
+		previewOptions.ShowGrid = false;
+		previewOptions.ShowSelectionOutline = false;
+		previewOptions.ShowDebugColliders = false;
+		previewOptions.ShowDebugLights = false;
+		previewOptions.ShowNavMesh = false;
+		previewOptions.ShowEditorWireframes = false;
+		previewOptions.ShowWorldPartition = false;
+		previewOptions.ShowOctreeBounds = false;
+		previewOptions.ShowMeshletClusters = false;
+		previewOptions.ShowPhysicsDebug = false;
+		m_PreviewRenderer->BeginScene(m_ActiveScene.get(), previewOptions);
 		m_PreviewRenderer->SubmitScene(camera, world);
 		m_PreviewRenderer->EndScene();
 	}

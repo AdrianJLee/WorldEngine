@@ -2659,8 +2659,9 @@ namespace World
 		if (!m_Mesh)
 			return;
 		const MeshBounds bounds = ComputeWorldBounds();
-		const glm::vec3 bmin = bounds.Min;
-		const glm::vec3 bmax = bounds.Max;
+		const glm::vec3 pad = glm::max(glm::vec3(0.002f), (bounds.Max - bounds.Min) * 0.002f);
+		const glm::vec3 bmin = bounds.Min - pad;
+		const glm::vec3 bmax = bounds.Max + pad;
 
 		const glm::vec3 corners[8] = {
 			{ bmin.x, bmin.y, bmin.z },

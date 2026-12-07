@@ -24,6 +24,15 @@ namespace World
 {
 	struct WeatherAtmosphereParams;
 
+	struct SceneOverlayPalette
+	{
+		glm::vec4 Warning { 0.824f, 0.600f, 0.133f, 1.0f };
+		glm::vec4 Accent  { 0.298f, 0.553f, 1.000f, 1.0f };
+		glm::vec4 Success { 0.247f, 0.725f, 0.314f, 1.0f };
+		glm::vec4 Info    { 0.220f, 0.740f, 0.970f, 1.0f };
+		glm::vec4 Border  { 0.169f, 0.192f, 0.220f, 1.0f };
+	};
+
 	struct SceneRendererOptions
 	{
 		bool ShowGrid = false;
@@ -37,6 +46,20 @@ namespace World
 		bool ShowNavOffMeshLinks = true;
 		bool ShowNavAreaCosts = true;
 		bool FillNavPolygons = true;
+		bool ShowEditorWireframes = false;
+		bool ShowAllColliders = false;
+		bool ShowAllLights = false;
+		bool ShowAllAudio = false;
+		bool ShowLocalWindAll = false;
+		bool ShowColliderOutlines = true;
+		bool ShowWorldPartition = false;
+		bool ShowOctreeBounds = false;
+		bool ShowMeshletClusters = false;
+		bool ShowPhysicsDebug = false;
+		uint32_t PartitionGridCellSize = 64u;
+		uint8_t PartitionGridPlane = 0u;
+		float OverlayUiScale = 1.0f;
+		SceneOverlayPalette OverlayPalette {};
 	};
 
 	class WLD_API SceneRenderer : public IRenderExtractSink
@@ -90,6 +113,7 @@ namespace World
 		void RenderDebug(const Camera& camera, const glm::mat4& cameraTransform);
 		void RenderGroundGrid(const Camera& camera, const glm::mat4& cameraTransform);
 		void RenderNavMesh(const Camera& camera, const glm::mat4& cameraTransform);
+		void RenderEditorWireframes(const Camera& camera, const glm::mat4& cameraTransform, Entity selectedEntity);
 		void RenderTerrain(const Camera& camera, const glm::mat4& cameraTransform);
 		void RenderFoliage(const Camera& camera, const glm::mat4& cameraTransform);
 		void WarnOnce(const std::string& key, const std::string& message);
@@ -261,6 +285,42 @@ namespace World
 
 		std::unordered_map<WhiteboxCacheKey, Ref<Mesh>, WhiteboxKeyHash> m_WhiteboxMeshCache;
 		std::unordered_map<uint32_t, SplineCacheEntry> m_SplineMeshCache;
+
+		struct MeshletWireEdge
+		{
+			glm::vec3 A { 0.0f };
+			glm::vec3 B { 0.0f };
+			uint32_t ClusterIdx = 0u;
+		};
+		struct MeshletWireClusterBox
+		{
+			glm::vec3 Min { 0.0f };
+			glm::vec3 Max { 0.0f };
+			glm::vec3 Center { 0.0f };
+			float Radius = 0.0f;
+			glm::vec3 ConeAxis { 0.0f, 1.0f, 0.0f };
+			uint32_t ClusterIdx = 0u;
+		};
+		struct MeshletWireCacheEntry
+		{
+			std::string SourceSig;
+			uint32_t MaxV = 64u;
+			uint32_t MaxT = 126u;
+			size_t ClusterCount = 0;
+			bool DenseMode = false;
+			std::vector<MeshletWireEdge> Edges;
+			std::vector<MeshletWireClusterBox> ClusterBoxes;
+		};
+		struct ConvexWireCacheEntry
+		{
+			glm::vec3 BoundsMin { -0.5f };
+			glm::vec3 BoundsMax {  0.5f };
+			bool HasBounds = false;
+			bool HasHulls = false;
+			std::vector<std::vector<std::pair<glm::vec3, glm::vec3>>> HullEdges;
+		};
+		std::unordered_map<uint32_t, MeshletWireCacheEntry> m_MeshletWireCache;
+		std::unordered_map<std::string, ConvexWireCacheEntry> m_ConvexWireCache;
 
 		float m_WaterAccumulatedTime = 0.0f;
 		std::unordered_map<uint32_t, Ref<Mesh>> m_WaterMeshCache;

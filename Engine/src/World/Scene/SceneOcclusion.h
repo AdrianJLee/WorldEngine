@@ -485,9 +485,10 @@ namespace World
 				const glm::vec3 localDir    = glm::vec3(occ.InvWorldMatrix * glm::vec4(normDir, 0.0f));
 				const glm::vec3 localTarget = glm::vec3(occ.InvWorldMatrix * glm::vec4(targetPt, 1.0f));
 
-				const bool targetInside = (localTarget.x >= occ.LocalMin.x && localTarget.x <= occ.LocalMax.x &&
-					localTarget.y >= occ.LocalMin.y && localTarget.y <= occ.LocalMax.y &&
-					localTarget.z >= occ.LocalMin.z && localTarget.z <= occ.LocalMax.z);
+				const glm::vec3 margin = glm::min(glm::vec3(0.02f), glm::max(glm::vec3(0.0f), (occ.LocalMax - occ.LocalMin) * 0.1f));
+				const bool targetInside = (localTarget.x > occ.LocalMin.x + margin.x && localTarget.x < occ.LocalMax.x - margin.x &&
+					localTarget.y > occ.LocalMin.y + margin.y && localTarget.y < occ.LocalMax.y - margin.y &&
+					localTarget.z > occ.LocalMin.z + margin.z && localTarget.z < occ.LocalMax.z - margin.z);
 				if (targetInside)
 				{
 					const bool camInside = (localOrig.x >= occ.LocalMin.x && localOrig.x <= occ.LocalMax.x &&
@@ -501,9 +502,10 @@ namespace World
 			}
 			else
 			{
-				const bool targetInside = (targetPt.x >= occ.WorldMin.x && targetPt.x <= occ.WorldMax.x &&
-					targetPt.y >= occ.WorldMin.y && targetPt.y <= occ.WorldMax.y &&
-					targetPt.z >= occ.WorldMin.z && targetPt.z <= occ.WorldMax.z);
+				const glm::vec3 margin = glm::min(glm::vec3(0.02f), glm::max(glm::vec3(0.0f), (occ.WorldMax - occ.WorldMin) * 0.1f));
+				const bool targetInside = (targetPt.x > occ.WorldMin.x + margin.x && targetPt.x < occ.WorldMax.x - margin.x &&
+					targetPt.y > occ.WorldMin.y + margin.y && targetPt.y < occ.WorldMax.y - margin.y &&
+					targetPt.z > occ.WorldMin.z + margin.z && targetPt.z < occ.WorldMax.z - margin.z);
 				if (targetInside)
 				{
 					const bool camInside = (orig.x >= occ.WorldMin.x && orig.x <= occ.WorldMax.x &&
@@ -535,12 +537,14 @@ namespace World
 		{
 			if (registry.any_of<WhiteboxComponent, SplineComponent>(h))
 				continue;
-			if (mr.Primitive == MeshRendererComponent::PrimitiveShape::Plane && !mr.Mesh.HasPath() && !mr.Mesh.Identity.IsValid())
-				continue;
-
 			const glm::mat4 world = getWorldMatrix(h, xf);
 			glm::vec3 localMin { -0.5f, -0.5f, -0.5f };
 			glm::vec3 localMax {  0.5f,  0.5f,  0.5f };
+			if (mr.Primitive == MeshRendererComponent::PrimitiveShape::Plane && !mr.Mesh.HasPath() && !mr.Mesh.Identity.IsValid())
+			{
+				localMin = { -0.5f, -0.02f, -0.5f };
+				localMax = {  0.5f,  0.02f,  0.5f };
+			}
 			std::shared_ptr<const OccluderMeshData> meshData;
 			if (mr.Mesh.HasPath() || mr.Mesh.Identity.IsValid())
 			{

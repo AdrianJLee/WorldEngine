@@ -134,6 +134,12 @@ namespace World
 		static void SetMeshletClustersVisible(bool visible);
 		static bool IsMeshletClustersVisible();
 
+		static void SetWorldPartitionVisible(bool visible);
+		static bool IsWorldPartitionVisible();
+
+		static void SetAllAudioGizmosVisible(bool visible);
+		static bool IsAllAudioGizmosVisible();
+
 	private:
 		ViewportHost& m_Host;
 		std::shared_ptr<Wui::WuiBox> m_Root;
@@ -143,7 +149,6 @@ namespace World
 		bool m_GizmoActive = false;
 		TransformComponent m_GizmoBefore;
 		bool m_ShowReferenceGrid = true;
-		bool m_ShowWorldPartition = true;
 		std::string m_ActiveViewSubmenu;
 		bool& m_ShowSpatialGrid = m_ShowReferenceGrid;
 

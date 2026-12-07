@@ -108,6 +108,15 @@ namespace
 		CHECK(!options.ShowDebugLights);
 		CHECK(!options.ShowSelectionOutline);
 		CHECK(!options.ShowNavMesh);
+		CHECK(!options.ShowEditorWireframes);
+		CHECK(!options.ShowAllColliders);
+		CHECK(!options.ShowAllLights);
+		CHECK(!options.ShowAllAudio);
+		CHECK(!options.ShowLocalWindAll);
+		CHECK(!options.ShowWorldPartition);
+		CHECK(!options.ShowOctreeBounds);
+		CHECK(!options.ShowMeshletClusters);
+		CHECK(!options.ShowPhysicsDebug);
 	}
 
 	void TestLevelCookerEditorOnlyStripping()

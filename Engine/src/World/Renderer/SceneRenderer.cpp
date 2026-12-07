@@ -3,6 +3,8 @@
 #include "World/Profiling/ProfilingMacros.h"
 #include "World/Renderer/SceneRenderer.h"
 #include "World/Physics/Physics3D.h"
+#include "World/Audio/AudioComponents.h"
+#include "World/Environment/PCGBiome.h"
 #include "World/NavMesh/NavMesh.h"
 #include "World/Renderer/Lighting2D.h"
 
@@ -566,8 +568,20 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 			m_ExtractSinkScene->SetRenderExtractSink(nullptr);
 			m_ExtractSinkScene = nullptr;
 		}
+		for (auto& [k, m] : m_WhiteboxMeshCache)
+		{
+			if (m)
+				Renderer3D::PurgeMeshGpu(m.get());
+		}
 		m_WhiteboxMeshCache.clear();
+		for (auto& [e, entry] : m_SplineMeshCache)
+		{
+			if (entry.MeshAsset)
+				Renderer3D::PurgeMeshGpu(entry.MeshAsset.get());
+		}
 		m_SplineMeshCache.clear();
+		m_MeshletWireCache.clear();
+		m_ConvexWireCache.clear();
 		for (auto& [e, m] : m_WaterMeshCache)
 		{
 			if (m)
@@ -627,6 +641,12 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 		m_ClothMeshCache.clear();
 		m_EntityLodCache.clear();
 		m_DefaultClothMaterial = nullptr;
+		if (m_DebugCube) Renderer3D::PurgeMeshGpu(m_DebugCube.get());
+		if (m_DebugPlane) Renderer3D::PurgeMeshGpu(m_DebugPlane.get());
+		if (m_DebugSphere) Renderer3D::PurgeMeshGpu(m_DebugSphere.get());
+		m_DebugCube = nullptr;
+		m_DebugPlane = nullptr;
+		m_DebugSphere = nullptr;
 		m_HdrFramebuffer = nullptr;
 		m_HdrColorTexture = nullptr;
 		m_GBufferTexture = nullptr;
@@ -4026,66 +4046,14 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 		Renderer2D::SetLight2DUniforms(&light2D, sizeof(light2D));
 		Renderer2D::StartBatch();
 		Renderer2D::BeginScene(camera, cameraTransform, m_CommandBuffers[slot]);
-
-		if (m_Options.ShowSelectionOutline && selectedEntity)
-		{
-			if (selectedEntity.HasComponent<SpriteComponent>() &&
-				!selectedEntity.HasComponent<MeshRendererComponent>())
-			{
-				auto& transform = selectedEntity.GetComponent<TransformComponent>();
-				const auto& sprite = selectedEntity.GetComponent<SpriteComponent>();
-				glm::mat4 rectTr = transform.GetLocalMatrix();
-				if (sprite.Pivot.x != 0.5f || sprite.Pivot.y != 0.5f)
-				{
-					rectTr = glm::translate(rectTr, glm::vec3(0.5f - sprite.Pivot.x, 0.5f - sprite.Pivot.y, 0.0f));
-				}
-				Renderer2D::DrawRectCore(rectTr, { 1.0f, 0.5f, 0.0f, 1.0f }, selectedEntity);
-				const float crossSz = 0.08f * std::max(transform.Scale.x, 1.0f);
-				Renderer2D::DrawLineCore(transform.Location - glm::vec3(crossSz, 0.0f, 0.0f),
-					transform.Location + glm::vec3(crossSz, 0.0f, 0.0f), { 0.2f, 0.95f, 0.95f, 1.0f }, selectedEntity);
-				Renderer2D::DrawLineCore(transform.Location - glm::vec3(0.0f, crossSz, 0.0f),
-					transform.Location + glm::vec3(0.0f, crossSz, 0.0f), { 0.2f, 0.95f, 0.95f, 1.0f }, selectedEntity);
-			}
-			if (selectedEntity.HasComponent<TilemapComponent>() &&
-				!selectedEntity.HasComponent<MeshRendererComponent>())
-			{
-				auto& transform = selectedEntity.GetComponent<TransformComponent>();
-				const auto& tilemapComp = selectedEntity.GetComponent<TilemapComponent>();
-				std::shared_ptr<Tilemap> tm = nullptr;
-				if (tilemapComp.Tilemap.HasPath())
-				{
-					const std::string& tmPath = StringPool::Get().PathOf(tilemapComp.Tilemap.Path);
-					if (!tmPath.empty())
-						tm = Tilemap::GetOrLoad(tmPath);
-				}
-				const uint32_t tmW = tm ? tm->GetWidth() : 16u;
-				const uint32_t tmH = tm ? tm->GetHeight() : 16u;
-				const float cellW = tilemapComp.CellSize.x > 0.0f ? tilemapComp.CellSize.x : (tm ? tm->GetCellSize().x : 1.0f);
-				const float cellH = tilemapComp.CellSize.y > 0.0f ? tilemapComp.CellSize.y : (tm ? tm->GetCellSize().y : 1.0f);
-				const float mapW = static_cast<float>(tmW) * cellW;
-				const float mapH = static_cast<float>(tmH) * cellH;
-				const glm::mat4 baseTr = transform.GetLocalMatrix();
-				const glm::mat4 rectTr = baseTr * glm::scale(glm::mat4(1.0f), glm::vec3(mapW, mapH, 1.0f));
-				Renderer2D::DrawRectCore(rectTr, { 1.0f, 0.5f, 0.0f, 1.0f }, selectedEntity);
-				if (!tilemapComp.ShowGrid)
-				{
-					for (uint32_t gx = 1; gx < tmW; ++gx)
-					{
-						const float lx = -mapW * 0.5f + static_cast<float>(gx) * cellW;
-						const glm::vec3 p0 = glm::vec3(baseTr * glm::vec4(lx, -mapH * 0.5f, 0.0f, 1.0f));
-						const glm::vec3 p1 = glm::vec3(baseTr * glm::vec4(lx,  mapH * 0.5f, 0.0f, 1.0f));
-						Renderer2D::DrawLineCore(p0, p1, { 1.0f, 0.65f, 0.15f, 0.28f }, selectedEntity);
-					}
-					for (uint32_t gy = 1; gy < tmH; ++gy)
-					{
-						const float ly = -mapH * 0.5f + static_cast<float>(gy) * cellH;
-						const glm::vec3 p0 = glm::vec3(baseTr * glm::vec4(-mapW * 0.5f, ly, 0.0f, 1.0f));
-						const glm::vec3 p1 = glm::vec3(baseTr * glm::vec4( mapW * 0.5f, ly, 0.0f, 1.0f));
-						Renderer2D::DrawLineCore(p0, p1, { 1.0f, 0.65f, 0.15f, 0.28f }, selectedEntity);
-					}
-				}
-			}
-		}
+		const bool isOrthoCam = std::abs(camera.GetProjectionMatrix()[3][3] - 1.0f) < 0.01f;
+		Renderer2D::SetViewProjectionAndViewport(
+			unjitteredVP,
+			cameraPos,
+			isOrthoCam,
+			currCamFwd,
+			m_Width,
+			m_Height);
 
 		if (m_Options.ShowDebugColliders || m_Options.ShowDebugLights)
 		{
@@ -4110,6 +4078,10 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 		// FlashWhite, Vignette, ChromaticAberration, Bloom, GTAO & Tonemapping are executed in LightingPostProcessGraph.
 
 		RenderNavMesh(camera, cameraTransform);
+		if (m_Options.ShowSelectionOutline || m_Options.ShowEditorWireframes || m_Options.ShowPhysicsDebug)
+		{
+			RenderEditorWireframes(camera, cameraTransform, selectedEntity);
+		}
 
 		Renderer2D::EndScene();
 		m_CommandBuffers[slot]->EndRenderPass();
@@ -4834,6 +4806,8 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 
 	void SceneRenderer::RenderDebug(const Camera& camera, const glm::mat4& cameraTransform)
 	{
+		if (m_Options.ShowDebugColliders && m_Options.ShowColliderOutlines)
+		{
 		auto view = m_ActiveScene->m_Registry.view<CircleCollider2DComponent>();
 		for (auto entity : view)
 		{
@@ -5008,7 +4982,10 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 				}
 			}
 		}
+		}
 		// Phase 9: PointLight2D, GlobalLight2D & ShadowCaster2D debug wireframes
+		if (m_Options.ShowDebugLights)
+		{
 		for (auto entity : m_ActiveScene->m_Registry.view<TransformComponent, PointLight2DComponent>())
 		{
 			const auto& transform = m_ActiveScene->m_Registry.get<TransformComponent>(entity);
@@ -5093,8 +5070,11 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 				}
 			}
 		}
+		}
 
 		// Phase 10: 2D Physics Joints debug wireframes
+		if (m_Options.ShowDebugColliders && m_Options.ShowColliderOutlines)
+		{
 		auto resolveWorldAnchor = [&](entt::entity ent, const glm::vec2& localAnchor) -> glm::vec3
 		{
 			if (!m_ActiveScene->m_Registry.valid(ent)) return { 0.0f, 0.0f, 0.0f };
@@ -5212,6 +5192,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 			const glm::vec3 center = tr.Location;
 			Renderer2D::DrawLineCore(center - glm::vec3(halfW * 0.4f * sign, 0.0f, 0.0f),
 				center + glm::vec3(halfW * 0.4f * sign, 0.0f, 0.0f), { 0.95f, 0.85f, 0.2f, 0.9f }, static_cast<uint32_t>(entity));
+		}
 		}
 	}
 
@@ -6530,12 +6511,9 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 			return;
 
 		const std::shared_ptr<NavMesh>& navMesh = m_ActiveScene->GetNavMesh();
-		if (!navMesh || navMesh->GetPolygonCount() == 0)
-			return;
+		const uint32_t polyCount = navMesh ? static_cast<uint32_t>(navMesh->GetPolygonCount()) : 0u;
 
-		const uint32_t polyCount = static_cast<uint32_t>(navMesh->GetPolygonCount());
-
-		if (m_Options.ShowNavPolygons)
+		if (m_Options.ShowNavPolygons && navMesh && polyCount > 0u)
 		{
 			for (uint32_t p = 0; p < polyCount; ++p)
 			{
@@ -6614,40 +6592,29 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 			}
 		}
 
+		const float navUiScale = std::max(0.75f, m_Options.OverlayUiScale);
 		if (m_Options.ShowNavObstacles)
 		{
 			const glm::vec4 obsColor(1.0f, 0.55f, 0.15f, 0.85f);
-			for (auto [handle, obs] : m_ActiveScene->m_Registry.view<NavMeshObstacleComponent>().each())
+			const auto& constReg = static_cast<const Scene&>(*m_ActiveScene).GetRegistry();
+			for (auto [handle, obs] : constReg.view<NavMeshObstacleComponent>().each())
 			{
 				glm::mat4 world(1.0f);
-				if (const auto* wt = m_ActiveScene->m_Registry.try_get<WorldTransformComponent>(handle))
+				if (const auto* wt = constReg.try_get<WorldTransformComponent>(handle))
 					world = wt->Matrix;
-				else if (const auto* xform = m_ActiveScene->m_Registry.try_get<TransformComponent>(handle))
+				else if (const auto* xform = constReg.try_get<TransformComponent>(handle))
 					world = xform->GetLocalMatrix();
 
-				const glm::vec3 localCorners[8] = {
-					glm::vec3(-obs.Extents.x, -obs.Extents.y, -obs.Extents.z),
-					glm::vec3( obs.Extents.x, -obs.Extents.y, -obs.Extents.z),
-					glm::vec3( obs.Extents.x, -obs.Extents.y,  obs.Extents.z),
-					glm::vec3(-obs.Extents.x, -obs.Extents.y,  obs.Extents.z),
-					glm::vec3(-obs.Extents.x,  obs.Extents.y, -obs.Extents.z),
-					glm::vec3( obs.Extents.x,  obs.Extents.y, -obs.Extents.z),
-					glm::vec3( obs.Extents.x,  obs.Extents.y,  obs.Extents.z),
-					glm::vec3(-obs.Extents.x,  obs.Extents.y, -obs.Extents.z)
-				};
-				glm::vec3 worldCorners[8];
-				for (int i = 0; i < 8; ++i)
-					worldCorners[i] = glm::vec3(world * glm::vec4(localCorners[i], 1.0f));
-
-				constexpr int edges[12][2] = {
-					{0,1}, {1,2}, {2,3}, {3,0},
-					{4,5}, {5,6}, {6,7}, {7,4},
-					{0,4}, {1,5}, {2,6}, {3,7}
-				};
-				for (int e = 0; e < 12; ++e)
-				{
-					Renderer2D::DrawLineCore(worldCorners[edges[e][0]], worldCorners[edges[e][1]], obsColor);
-				}
+				Renderer2D::DrawWireframeBox3D(
+					world,
+					-obs.Extents,
+					obs.Extents,
+					obsColor,
+					1.5f * navUiScale,
+					false,
+					0.002f,
+					0.004f,
+					static_cast<int>(handle));
 			}
 		}
 
@@ -6692,7 +6659,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 				filter.AgentHeight = agent.GetEffectiveHeight();
 				filter.AgentRadius = agent.AgentRadius;
 				filter.AreaMask = agent.AreaMask;
-				if (navMesh->FindPath(center, agent.Destination, path, filter) && path.size() >= 2)
+				if (navMesh && polyCount > 0u && navMesh->FindPath(center, agent.Destination, path, filter) && path.size() >= 2)
 				{
 					const glm::vec4 pathColor(1.0f, 0.85f, 0.2f, 0.90f);
 					for (size_t i = 0; i < path.size() - 1; ++i)
@@ -6706,42 +6673,31 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 
 		if (m_Options.ShowNavAreaCosts)
 		{
-			for (auto [handle, areaComp] : m_ActiveScene->m_Registry.view<NavMeshAreaModifierComponent>().each())
+			const auto& constReg = static_cast<const Scene&>(*m_ActiveScene).GetRegistry();
+			for (auto [handle, areaComp] : constReg.view<NavMeshAreaModifierComponent>().each())
 			{
 				glm::mat4 world(1.0f);
-				if (const auto* wt = m_ActiveScene->m_Registry.try_get<WorldTransformComponent>(handle))
+				if (const auto* wt = constReg.try_get<WorldTransformComponent>(handle))
 					world = wt->Matrix;
-				else if (const auto* xform = m_ActiveScene->m_Registry.try_get<TransformComponent>(handle))
+				else if (const auto* xform = constReg.try_get<TransformComponent>(handle))
 					world = xform->GetLocalMatrix();
 
 				glm::vec4 areaColor(0.35f, 0.95f, 0.35f, 0.70f);
 				if (areaComp.AreaType == 2) areaColor = glm::vec4(0.70f, 0.35f, 0.95f, 0.70f);
 				else if (areaComp.AreaType == 3) areaColor = glm::vec4(0.95f, 0.45f, 0.20f, 0.70f);
+				else if (areaComp.AreaType == 4) areaColor = glm::vec4(0.95f, 0.20f, 0.20f, 0.70f);
 				else if (areaComp.AreaType == 5) areaColor = glm::vec4(0.20f, 0.85f, 0.95f, 0.70f);
 
-				const glm::vec3 localCorners[8] = {
-					glm::vec3(-areaComp.Extents.x, -areaComp.Extents.y, -areaComp.Extents.z),
-					glm::vec3( areaComp.Extents.x, -areaComp.Extents.y, -areaComp.Extents.z),
-					glm::vec3( areaComp.Extents.x, -areaComp.Extents.y,  areaComp.Extents.z),
-					glm::vec3(-areaComp.Extents.x, -areaComp.Extents.y,  areaComp.Extents.z),
-					glm::vec3(-areaComp.Extents.x,  areaComp.Extents.y, -areaComp.Extents.z),
-					glm::vec3( areaComp.Extents.x,  areaComp.Extents.y, -areaComp.Extents.z),
-					glm::vec3( areaComp.Extents.x,  areaComp.Extents.y,  areaComp.Extents.z),
-					glm::vec3(-areaComp.Extents.x,  areaComp.Extents.y,  areaComp.Extents.z)
-				};
-				glm::vec3 worldCorners[8];
-				for (int i = 0; i < 8; ++i)
-					worldCorners[i] = glm::vec3(world * glm::vec4(localCorners[i], 1.0f));
-
-				constexpr int edges[12][2] = {
-					{0,1}, {1,2}, {2,3}, {3,0},
-					{4,5}, {5,6}, {6,7}, {7,4},
-					{0,4}, {1,5}, {2,6}, {3,7}
-				};
-				for (int e = 0; e < 12; ++e)
-				{
-					Renderer2D::DrawLineCore(worldCorners[edges[e][0]], worldCorners[edges[e][1]], areaColor);
-				}
+				Renderer2D::DrawWireframeBox3D(
+					world,
+					-areaComp.Extents,
+					areaComp.Extents,
+					areaColor,
+					1.5f * navUiScale,
+					false,
+					0.002f,
+					0.002f,
+					static_cast<int>(handle));
 			}
 		}
 
@@ -6769,6 +6725,2004 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 				}
 			}
 		}
+	}
+
+	void SceneRenderer::RenderEditorWireframes(const Camera& camera, const glm::mat4& cameraTransform, Entity selectedEntity)
+	{
+		if (!m_ActiveScene)
+			return;
+
+		const entt::registry& reg = static_cast<const Scene*>(m_ActiveScene)->GetRegistry();
+		const entt::entity selectedHandle = (selectedEntity && selectedEntity.GetScene() == m_ActiveScene)
+			? static_cast<entt::entity>(selectedEntity)
+			: entt::null;
+		const bool hasSelected = (selectedHandle != entt::null && reg.valid(selectedHandle));
+
+		const float uiS = std::max(0.75f, m_Options.OverlayUiScale);
+		const auto px = [uiS](float logicalPx) { return logicalPx * uiS; };
+		const SceneOverlayPalette& pal = m_Options.OverlayPalette;
+		const glm::vec3 camPos = glm::vec3(cameraTransform[3]);
+		const glm::vec3 camFwd = glm::length(glm::vec3(cameraTransform[2])) > 1e-5f
+			? -glm::normalize(glm::vec3(cameraTransform[2]))
+			: glm::vec3(0.0f, 0.0f, -1.0f);
+		const bool isOrthoCam = std::abs(camera.GetProjectionMatrix()[3][3] - 1.0f) < 0.01f;
+
+		auto worldMatrixOf = [&reg](entt::entity h) -> glm::mat4
+		{
+			if (const auto* wt = reg.try_get<WorldTransformComponent>(h))
+				return wt->Matrix;
+			if (const auto* xf = reg.try_get<TransformComponent>(h))
+				return xf->GetLocalMatrix();
+			return glm::mat4(1.0f);
+		};
+
+		float sceneDiagonal = 0.0f;
+		{
+			glm::vec3 minPos(1e30f), maxPos(-1e30f);
+			int transformCount = 0;
+			for (const entt::entity handle : reg.view<TransformComponent>())
+			{
+				const glm::vec3 position = glm::vec3(worldMatrixOf(handle)[3]);
+				minPos = glm::min(minPos, position);
+				maxPos = glm::max(maxPos, position);
+				++transformCount;
+			}
+			if (transformCount > 0)
+				sceneDiagonal = glm::length(maxPos - minPos);
+		}
+		const float dirArrowLength = glm::clamp(sceneDiagonal * 0.25f, 1.0f, 50.0f);
+
+		std::unordered_set<entt::entity> renderedMeshletEntities;
+
+		if (m_Options.ShowEditorWireframes)
+		{
+			for (const entt::entity handle : reg.view<TransformComponent, MeshletComponent>())
+			{
+				const auto& meshletComp = reg.get<MeshletComponent>(handle);
+				if (!meshletComp.Enabled)
+					continue;
+				const bool isSelected = (handle == selectedHandle);
+				if (!isSelected && !m_ActiveScene->IsEntityInActiveDataLayers(handle))
+					continue;
+				if (!m_Options.ShowMeshletClusters && !isSelected && !meshletComp.ShowClusters)
+					continue;
+
+				const glm::mat4 world = worldMatrixOf(handle);
+				const uint32_t maxV = std::clamp(static_cast<uint32_t>(meshletComp.MaxVertices), 8u, 64u);
+				const uint32_t maxT = std::clamp(static_cast<uint32_t>(meshletComp.MaxTriangles), 4u, 126u);
+
+				std::string sourceSig;
+				Ref<Mesh> cachedMeshAsset;
+				const WhiteboxComponent* wbComp = reg.try_get<WhiteboxComponent>(handle);
+				const MeshRendererComponent* mrComp = reg.try_get<MeshRendererComponent>(handle);
+				if (wbComp)
+				{
+					sourceSig = "wb:" + std::to_string(wbComp->Shape) + ":" + std::to_string(wbComp->Subdivisions)
+						+ ":" + std::to_string(wbComp->Steps) + ":" + std::to_string(wbComp->Dimensions.x)
+						+ ":" + std::to_string(wbComp->Dimensions.y) + ":" + std::to_string(wbComp->Dimensions.z)
+						+ ":" + std::to_string(wbComp->BevelSize);
+				}
+				else if (mrComp && mrComp->Mesh.HasPath())
+				{
+					cachedMeshAsset = Mesh::FindCachedWModel(mrComp->Mesh.Path);
+					if (cachedMeshAsset)
+					{
+						sourceSig = "mesh:" + StringPool::Get().PathOf(mrComp->Mesh.Path)
+							+ ":" + std::to_string(reinterpret_cast<uintptr_t>(cachedMeshAsset.get()))
+							+ ":" + std::to_string(mrComp->MeshIndex);
+					}
+					else
+					{
+						sourceSig = "prim:" + std::to_string(static_cast<uint8_t>(mrComp->Primitive));
+					}
+				}
+				else if (mrComp)
+				{
+					sourceSig = "prim:" + std::to_string(static_cast<uint8_t>(mrComp->Primitive));
+				}
+				else
+				{
+					continue;
+				}
+
+				const uint32_t eidKey = static_cast<uint32_t>(handle);
+				MeshletWireCacheEntry& dbg = m_MeshletWireCache[eidKey];
+				if (dbg.SourceSig != sourceSig || dbg.MaxV != maxV || dbg.MaxT != maxT || dbg.ClusterCount == 0)
+				{
+					dbg = MeshletWireCacheEntry {};
+					dbg.SourceSig = sourceSig;
+					dbg.MaxV = maxV;
+					dbg.MaxT = maxT;
+
+					std::vector<glm::vec3> vertices;
+					std::vector<uint32_t> indices;
+					if (wbComp)
+					{
+						WhiteboxMesh wbMesh;
+						WhiteboxBuilder::BuildMesh(*wbComp, wbMesh);
+						vertices = std::move(wbMesh.Vertices);
+						indices = std::move(wbMesh.Indices);
+					}
+					else if (cachedMeshAsset)
+					{
+						const MeshDesc& md = cachedMeshAsset->GetDesc();
+						const uint32_t stride = md.Layout.GetStride(0);
+						const uint32_t vCount = cachedMeshAsset->GetVertexCount();
+						if (stride >= sizeof(glm::vec3) && md.VertexData.size() >= static_cast<size_t>(vCount) * stride)
+						{
+							vertices.resize(vCount);
+							for (uint32_t vi = 0; vi < vCount; ++vi)
+								std::memcpy(&vertices[vi], md.VertexData.data() + static_cast<size_t>(vi) * stride, sizeof(glm::vec3));
+							indices = md.Indices;
+						}
+					}
+					else if (mrComp)
+					{
+						WhiteboxComponent dummyWb;
+						dummyWb.Dimensions = glm::vec3(1.0f);
+						dummyWb.Subdivisions = 4;
+						dummyWb.Shape = (mrComp->Primitive == MeshRendererComponent::PrimitiveShape::Sphere)
+							? static_cast<uint8_t>(WhiteboxComponent::ShapeType::Sphere)
+							: static_cast<uint8_t>(WhiteboxComponent::ShapeType::Box);
+						WhiteboxMesh wbMesh;
+						WhiteboxBuilder::BuildMesh(dummyWb, wbMesh);
+						vertices = std::move(wbMesh.Vertices);
+						indices = std::move(wbMesh.Indices);
+					}
+
+					if (!vertices.empty() && indices.size() >= 3u)
+					{
+						std::vector<Meshlet> meshlets;
+						std::vector<uint32_t> meshletVerts;
+						std::vector<uint8_t> meshletTris;
+						std::shared_ptr<const MeshletBuilder::CachedGpuMeshlets> cachedGpu;
+						if (mrComp && mrComp->Mesh.HasPath() && mrComp->MeshIndex == 0)
+						{
+							const std::string key = "wmodel:" + StringPool::Get().PathOf(mrComp->Mesh.Path);
+							cachedGpu = MeshletBuilder::GetOrBuildCachedGpuMeshlets(key, vertices, indices, maxV, maxT);
+						}
+						const size_t totalTris = indices.size() / 3u;
+						dbg.DenseMode = (totalTris > 1500u);
+
+						if (cachedGpu && !cachedGpu->Clusters.empty() && dbg.DenseMode)
+						{
+							dbg.ClusterCount = cachedGpu->Clusters.size();
+							const size_t maxDrawnClusters = 48u;
+							const size_t step = std::max<size_t>(1u, cachedGpu->Clusters.size() / maxDrawnClusters);
+							for (size_t mIdx = 0; mIdx < cachedGpu->Clusters.size(); mIdx += step)
+							{
+								const GpuMeshlet& gm = cachedGpu->Clusters[mIdx];
+								const uint32_t firstIdx = gm.Ranges.x;
+								const uint32_t idxCount = gm.Ranges.y;
+								glm::vec3 cMin(std::numeric_limits<float>::max());
+								glm::vec3 cMax(std::numeric_limits<float>::lowest());
+								for (uint32_t k = 0; k < idxCount && (firstIdx + k) < cachedGpu->ClusteredIndices.size(); ++k)
+								{
+									const uint32_t gv = cachedGpu->ClusteredIndices[firstIdx + k];
+									if (gv < vertices.size())
+									{
+										cMin = glm::min(cMin, vertices[gv]);
+										cMax = glm::max(cMax, vertices[gv]);
+									}
+								}
+								const glm::vec3 bCenter(gm.BoundingSphere);
+								const float bRadius = gm.BoundingSphere.w;
+								if (cMin.x > cMax.x)
+								{
+									cMin = bCenter - glm::vec3(bRadius);
+									cMax = bCenter + glm::vec3(bRadius);
+								}
+								dbg.ClusterBoxes.push_back({ cMin, cMax, bCenter, bRadius,
+									glm::vec3(gm.NormalCone), static_cast<uint32_t>(mIdx) });
+							}
+						}
+						else
+						{
+							MeshletBuilder::BuildMeshlets(vertices, indices, meshlets, meshletVerts, meshletTris, maxV, maxT);
+							dbg.ClusterCount = meshlets.size();
+							if (!dbg.DenseMode)
+							{
+								std::unordered_set<uint64_t> seenEdges;
+								seenEdges.reserve(totalTris * 2u);
+								for (size_t mIdx = 0; mIdx < meshlets.size(); ++mIdx)
+								{
+									const auto& m = meshlets[mIdx];
+									const uint32_t triBase = m.TriangleOffset;
+									for (uint32_t t = 0; t < m.TriangleCount; ++t)
+									{
+										const uint32_t i0 = triBase + t * 3;
+										const uint32_t i1 = triBase + t * 3 + 1;
+										const uint32_t i2 = triBase + t * 3 + 2;
+										if (i2 >= meshletTris.size()) break;
+										const uint32_t v0Idx = m.VertexOffset + meshletTris[i0];
+										const uint32_t v1Idx = m.VertexOffset + meshletTris[i1];
+										const uint32_t v2Idx = m.VertexOffset + meshletTris[i2];
+										if (v2Idx >= meshletVerts.size()) break;
+										const uint32_t g[3] = { meshletVerts[v0Idx], meshletVerts[v1Idx], meshletVerts[v2Idx] };
+										if (g[0] >= vertices.size() || g[1] >= vertices.size() || g[2] >= vertices.size()) break;
+										for (int e = 0; e < 3; ++e)
+										{
+											uint32_t a = g[e], b = g[(e + 1) % 3];
+											if (a > b) std::swap(a, b);
+											const uint64_t ek = (static_cast<uint64_t>(a) << 32u) | static_cast<uint64_t>(b);
+											if (seenEdges.insert(ek).second)
+												dbg.Edges.push_back({ vertices[g[e]], vertices[g[(e + 1) % 3]], static_cast<uint32_t>(mIdx) });
+										}
+									}
+									dbg.ClusterBoxes.push_back({ m.BoundingCenter - glm::vec3(m.BoundingRadius),
+										m.BoundingCenter + glm::vec3(m.BoundingRadius), m.BoundingCenter,
+										m.BoundingRadius, m.ConeAxis, static_cast<uint32_t>(mIdx) });
+								}
+							}
+							else
+							{
+								const size_t maxDrawnClusters = 48u;
+								const size_t step = std::max<size_t>(1u, meshlets.size() / maxDrawnClusters);
+								for (size_t mIdx = 0; mIdx < meshlets.size(); mIdx += step)
+								{
+									const auto& m = meshlets[mIdx];
+									glm::vec3 cMin(std::numeric_limits<float>::max());
+									glm::vec3 cMax(std::numeric_limits<float>::lowest());
+									for (uint32_t v = 0; v < m.VertexCount && (m.VertexOffset + v) < meshletVerts.size(); ++v)
+									{
+										const uint32_t gv = meshletVerts[m.VertexOffset + v];
+										if (gv < vertices.size())
+										{
+											cMin = glm::min(cMin, vertices[gv]);
+											cMax = glm::max(cMax, vertices[gv]);
+										}
+									}
+									if (cMin.x > cMax.x)
+									{
+										cMin = m.BoundingCenter - glm::vec3(m.BoundingRadius);
+										cMax = m.BoundingCenter + glm::vec3(m.BoundingRadius);
+									}
+									dbg.ClusterBoxes.push_back({ cMin, cMax, m.BoundingCenter, m.BoundingRadius,
+										m.ConeAxis, static_cast<uint32_t>(mIdx) });
+								}
+							}
+						}
+					}
+				}
+
+				if (dbg.ClusterCount == 0)
+					continue;
+
+				renderedMeshletEntities.insert(handle);
+				const glm::mat3 world3(world);
+				const float det = glm::determinant(world3);
+				const glm::mat3 normalMat = (std::abs(det) > 1e-8f) ? glm::transpose(glm::inverse(world3)) : world3;
+				const int entId = static_cast<int>(handle);
+
+				if (!dbg.DenseMode)
+				{
+					for (const MeshletWireEdge& edge : dbg.Edges)
+					{
+						const glm::vec4 debugCol = MeshletBuilder::GetMeshletDebugColor(edge.ClusterIdx);
+						const glm::vec4 clusterCol { debugCol.r, debugCol.g, debugCol.b, 0.95f };
+						const glm::vec3 w0 = glm::vec3(world * glm::vec4(edge.A, 1.0f));
+						const glm::vec3 w1 = glm::vec3(world * glm::vec4(edge.B, 1.0f));
+						Renderer2D::DrawThickLine3D(w0, w1, clusterCol, px(1.6f), entId, 0.004f);
+					}
+					if (meshletComp.ShowNormalCones != 0)
+					{
+						for (const MeshletWireClusterBox& cb : dbg.ClusterBoxes)
+						{
+							const glm::vec4 debugCol = MeshletBuilder::GetMeshletDebugColor(cb.ClusterIdx);
+							const glm::vec4 coneCol { debugCol.r, debugCol.g, debugCol.b, 0.65f };
+							const glm::vec3 sphereCenterWorld = glm::vec3(world * glm::vec4(cb.Center, 1.0f));
+							const glm::vec3 coneAxisWorld = normalMat * cb.ConeAxis;
+							const float coneAxisLen = glm::length(coneAxisWorld);
+							if (coneAxisLen > 1e-5f)
+							{
+								const float coneLen = std::max(0.15f, cb.Radius * 0.40f);
+								Renderer2D::DrawThickLine3D(sphereCenterWorld,
+									sphereCenterWorld + (coneAxisWorld / coneAxisLen) * coneLen, coneCol, px(2.0f), entId, 0.004f);
+							}
+						}
+					}
+				}
+				else
+				{
+					for (const MeshletWireClusterBox& cb : dbg.ClusterBoxes)
+					{
+						const glm::vec3 centerWorld = glm::vec3(world * glm::vec4(cb.Center, 1.0f));
+						const glm::vec3 toCam = camPos - centerWorld;
+						const glm::vec3 coneAxisWorld = normalMat * cb.ConeAxis;
+						const float axisLenSq = glm::dot(coneAxisWorld, coneAxisWorld);
+						const float distSq = glm::dot(toCam, toCam);
+						if (axisLenSq > 1e-6f && distSq > 1e-6f)
+						{
+							const float cosAngle = glm::dot(coneAxisWorld, toCam) / std::sqrt(axisLenSq * distSq);
+							if (cosAngle < -0.20f)
+								continue;
+						}
+						const glm::vec4 debugCol = MeshletBuilder::GetMeshletDebugColor(cb.ClusterIdx);
+						const glm::vec4 clusterCol { debugCol.r, debugCol.g, debugCol.b, 0.90f };
+						Renderer2D::DrawWireframeBox3D(world, cb.Min, cb.Max, clusterCol, px(1.4f), false, 0.0f, 0.003f, entId);
+						if (meshletComp.ShowNormalCones != 0 && axisLenSq > 1e-6f)
+						{
+							const glm::vec4 coneCol { debugCol.r, debugCol.g, debugCol.b, 0.70f };
+							const float coneLen = std::max(0.12f, cb.Radius * 0.45f);
+							Renderer2D::DrawThickLine3D(centerWorld,
+								centerWorld + (coneAxisWorld / std::sqrt(axisLenSq)) * coneLen, coneCol, px(1.8f), entId, 0.003f);
+						}
+					}
+				}
+			}
+		}
+
+		if (m_Options.ShowSelectionOutline && hasSelected)
+		{
+			const int selId = static_cast<int>(selectedHandle);
+			if (reg.all_of<TransformComponent, SpriteComponent>(selectedHandle) &&
+				!reg.any_of<MeshRendererComponent>(selectedHandle))
+			{
+				glm::mat4 rectTr = worldMatrixOf(selectedHandle);
+				const auto& sprite = reg.get<SpriteComponent>(selectedHandle);
+				const auto& transform = reg.get<TransformComponent>(selectedHandle);
+				if (sprite.Pivot.x != 0.5f || sprite.Pivot.y != 0.5f)
+					rectTr = glm::translate(rectTr, glm::vec3(0.5f - sprite.Pivot.x, 0.5f - sprite.Pivot.y, 0.0f));
+				const glm::vec3 corners[4] = {
+					glm::vec3(rectTr * glm::vec4(-0.5f, -0.5f, 0.0f, 1.0f)),
+					glm::vec3(rectTr * glm::vec4( 0.5f, -0.5f, 0.0f, 1.0f)),
+					glm::vec3(rectTr * glm::vec4( 0.5f,  0.5f, 0.0f, 1.0f)),
+					glm::vec3(rectTr * glm::vec4(-0.5f,  0.5f, 0.0f, 1.0f)),
+				};
+				for (int i = 0; i < 4; ++i)
+					Renderer2D::DrawThickLine3D(corners[i], corners[(i + 1) % 4], pal.Warning, px(1.8f), selId, 0.004f);
+
+				const glm::vec3 centerPos = glm::vec3(worldMatrixOf(selectedHandle)[3]);
+				const float crossSz = 0.08f * std::max(std::abs(transform.Scale.x), 1.0f);
+				Renderer2D::DrawThickLine3D(centerPos - glm::vec3(crossSz, 0.0f, 0.0f),
+					centerPos + glm::vec3(crossSz, 0.0f, 0.0f), { 0.2f, 0.95f, 0.95f, 1.0f }, px(1.5f), selId, 0.004f);
+				Renderer2D::DrawThickLine3D(centerPos - glm::vec3(0.0f, crossSz, 0.0f),
+					centerPos + glm::vec3(0.0f, crossSz, 0.0f), { 0.2f, 0.95f, 0.95f, 1.0f }, px(1.5f), selId, 0.004f);
+			}
+
+			if (reg.all_of<TransformComponent, TilemapComponent>(selectedHandle) &&
+				!reg.any_of<MeshRendererComponent>(selectedHandle))
+			{
+				const auto& tilemapComp = reg.get<TilemapComponent>(selectedHandle);
+				std::shared_ptr<Tilemap> tm = nullptr;
+				if (tilemapComp.Tilemap.HasPath())
+				{
+					const std::string& tmPath = StringPool::Get().PathOf(tilemapComp.Tilemap.Path);
+					if (!tmPath.empty())
+						tm = Tilemap::GetOrLoad(tmPath);
+				}
+				const uint32_t tmW = tm ? tm->GetWidth() : 16u;
+				const uint32_t tmH = tm ? tm->GetHeight() : 16u;
+				const float cellW = tilemapComp.CellSize.x > 0.0f ? tilemapComp.CellSize.x : (tm ? tm->GetCellSize().x : 1.0f);
+				const float cellH = tilemapComp.CellSize.y > 0.0f ? tilemapComp.CellSize.y : (tm ? tm->GetCellSize().y : 1.0f);
+				const float mapW = static_cast<float>(tmW) * cellW;
+				const float mapH = static_cast<float>(tmH) * cellH;
+				const glm::mat4 baseTr = worldMatrixOf(selectedHandle);
+				const glm::vec3 corners[4] = {
+					glm::vec3(baseTr * glm::vec4(-mapW * 0.5f, -mapH * 0.5f, 0.0f, 1.0f)),
+					glm::vec3(baseTr * glm::vec4( mapW * 0.5f, -mapH * 0.5f, 0.0f, 1.0f)),
+					glm::vec3(baseTr * glm::vec4( mapW * 0.5f,  mapH * 0.5f, 0.0f, 1.0f)),
+					glm::vec3(baseTr * glm::vec4(-mapW * 0.5f,  mapH * 0.5f, 0.0f, 1.0f)),
+				};
+				for (int i = 0; i < 4; ++i)
+					Renderer2D::DrawThickLine3D(corners[i], corners[(i + 1) % 4], pal.Warning, px(1.8f), selId, 0.004f);
+
+				if (!tilemapComp.ShowGrid)
+				{
+					const glm::vec4 gridCol { pal.Warning.r, pal.Warning.g, pal.Warning.b, 0.30f };
+					for (uint32_t gx = 1; gx < tmW; ++gx)
+					{
+						const float lx = -mapW * 0.5f + static_cast<float>(gx) * cellW;
+						const glm::vec3 p0 = glm::vec3(baseTr * glm::vec4(lx, -mapH * 0.5f, 0.0f, 1.0f));
+						const glm::vec3 p1 = glm::vec3(baseTr * glm::vec4(lx,  mapH * 0.5f, 0.0f, 1.0f));
+						Renderer2D::DrawThickLine3D(p0, p1, gridCol, px(1.0f), selId, 0.004f);
+					}
+					for (uint32_t gy = 1; gy < tmH; ++gy)
+					{
+						const float ly = -mapH * 0.5f + static_cast<float>(gy) * cellH;
+						const glm::vec3 p0 = glm::vec3(baseTr * glm::vec4(-mapW * 0.5f, ly, 0.0f, 1.0f));
+						const glm::vec3 p1 = glm::vec3(baseTr * glm::vec4( mapW * 0.5f, ly, 0.0f, 1.0f));
+						Renderer2D::DrawThickLine3D(p0, p1, gridCol, px(1.0f), selId, 0.004f);
+					}
+				}
+			}
+
+			if (reg.all_of<TransformComponent, MeshRendererComponent>(selectedHandle) &&
+				!reg.any_of<WhiteboxComponent, SplineComponent>(selectedHandle))
+			{
+				const glm::mat4 world = worldMatrixOf(selectedHandle);
+				const auto& mr = reg.get<MeshRendererComponent>(selectedHandle);
+				const bool isBuiltinPrim = !mr.Mesh.HasPath() && !mr.Mesh.Identity.IsValid();
+				const bool isPlane = isBuiltinPrim && mr.Primitive == MeshRendererComponent::PrimitiveShape::Plane;
+				const bool isSphere = isBuiltinPrim && mr.Primitive == MeshRendererComponent::PrimitiveShape::Sphere;
+
+				glm::vec3 bMin { -0.5f, -0.5f, -0.5f };
+				glm::vec3 bMax {  0.5f,  0.5f,  0.5f };
+				if (mr.Mesh.HasPath() || mr.Mesh.Identity.IsValid())
+				{
+					std::string err;
+					if (Ref<Mesh> mesh = ResolveMeshNonBlocking(mr.Mesh, &err))
+					{
+						bMin = mesh->GetBounds().Min;
+						bMax = mesh->GetBounds().Max;
+					}
+				}
+				if (bMin.x > bMax.x || bMin.y > bMax.y || bMin.z > bMax.z)
+				{
+					bMin = glm::vec3(-0.5f);
+					bMax = glm::vec3(0.5f);
+				}
+				bMax = glm::max(bMax, bMin + glm::vec3(0.05f));
+
+				if (isPlane)
+				{
+					Renderer2D::DrawWireframePlane3D(world, { bMin.x, bMin.z }, { bMax.x, bMax.z },
+						pal.Warning, px(1.8f), 0.0f, 0.006f, selId);
+				}
+				else if (isSphere)
+				{
+					Renderer2D::DrawWireframeSphereSilhouette3D(world, glm::vec3(0.0f), 0.5f,
+						pal.Warning, px(1.8f), 0.004f, 0.006f, selId, 64);
+				}
+				else
+				{
+					Renderer2D::DrawWireframeBox3D(world, bMin, bMax, pal.Warning,
+						px(1.8f), true, 0.002f, 0.006f, selId);
+				}
+			}
+
+			if (reg.all_of<TransformComponent, SkinnedMeshRendererComponent>(selectedHandle))
+			{
+				const glm::mat4 world = worldMatrixOf(selectedHandle);
+				const auto& smr = reg.get<SkinnedMeshRendererComponent>(selectedHandle);
+				glm::vec3 bMin { -0.5f, -0.5f, -0.5f };
+				glm::vec3 bMax {  0.5f,  0.5f,  0.5f };
+				if (smr.Mesh.HasPath() || smr.Mesh.Identity.IsValid())
+				{
+					std::string err;
+					if (Ref<Mesh> mesh = ResolveMeshNonBlocking(smr.Mesh, &err))
+					{
+						bMin = mesh->GetBounds().Min;
+						bMax = mesh->GetBounds().Max;
+					}
+				}
+				if (bMin.x > bMax.x || bMin.y > bMax.y || bMin.z > bMax.z)
+				{
+					bMin = glm::vec3(-0.5f);
+					bMax = glm::vec3(0.5f);
+				}
+				bMax = glm::max(bMax, bMin + glm::vec3(0.05f));
+
+				Renderer2D::DrawWireframeBox3D(world, bMin, bMax, pal.Warning,
+					px(1.8f), true, 0.002f, 0.006f, selId);
+			}
+
+			if (reg.all_of<TransformComponent, WhiteboxComponent>(selectedHandle) &&
+				renderedMeshletEntities.count(selectedHandle) == 0)
+			{
+				const auto& wb = reg.get<WhiteboxComponent>(selectedHandle);
+				const glm::mat4 world = worldMatrixOf(selectedHandle);
+				const glm::vec4 wbCol { pal.Warning.r, pal.Warning.g, pal.Warning.b, 0.95f };
+				const float wbThick = px(1.8f);
+				const float sx = std::max(0.01f, glm::length(glm::vec3(world[0])));
+				const float sy = std::max(0.01f, glm::length(glm::vec3(world[1])));
+				const float sz = std::max(0.01f, glm::length(glm::vec3(world[2])));
+				const glm::vec3 padL(0.002f / sx, 0.002f / sy, 0.002f / sz);
+
+				if (wb.GetShapeType() == WhiteboxComponent::ShapeType::Box)
+				{
+					const glm::vec3 h = wb.Dimensions * 0.5f;
+					Renderer2D::DrawWireframeBox3D(world, -h, h, wbCol, wbThick, true, 0.002f, 0.006f, selId);
+				}
+				else if (wb.GetShapeType() == WhiteboxComponent::ShapeType::Cylinder)
+				{
+					const int cylSegs = std::clamp(static_cast<int>(wb.Subdivisions) * 8, 48, 96);
+					Renderer2D::DrawWireframeCylinder3D(world, wb.Dimensions.x * 0.5f, wb.Dimensions.y * 0.5f,
+						wbCol, wbThick, 0.003f, 0.006f, selId, cylSegs);
+				}
+				else if (wb.GetShapeType() == WhiteboxComponent::ShapeType::Wedge)
+				{
+					const glm::vec3 h = wb.Dimensions * 0.5f;
+					const glm::vec3 hp = h + padL;
+					const glm::vec3 w[6] = {
+						{ -hp.x, -hp.y, -hp.z }, {  hp.x, -hp.y, -hp.z },
+						{  hp.x, -hp.y,  hp.z }, { -hp.x, -hp.y,  hp.z },
+						{ -hp.x,  hp.y,  hp.z }, {  hp.x,  hp.y,  hp.z }
+					};
+					glm::vec3 worldW[6];
+					for (int i = 0; i < 6; ++i)
+						worldW[i] = glm::vec3(world * glm::vec4(w[i], 1.0f));
+					const glm::mat3 world3(world);
+					const float det = glm::determinant(world3);
+					const glm::mat3 normalMatrix = (std::abs(det) > 1e-8f) ? glm::transpose(glm::inverse(world3)) : world3;
+					const glm::vec3 rawSlopeN(0.0f, h.z, -h.y);
+					const glm::vec3 slopeNormalLocal = (glm::length(rawSlopeN) > 1e-5f) ? glm::normalize(rawSlopeN) : glm::vec3(0.0f, 1.0f, 0.0f);
+					const glm::vec3 faceNormals[5] = {
+						{ 0, -1, 0 }, { 0, 0, 1 }, slopeNormalLocal, { -1, 0, 0 }, { 1, 0, 0 }
+					};
+					const glm::vec3 faceCenters[5] = {
+						{ 0, -h.y, 0 }, { 0, 0, h.z }, { 0, 0, 0 }, { -h.x, 0, 0 }, { h.x, 0, 0 }
+					};
+					bool faceVisible[5] = {};
+					for (int f = 0; f < 5; ++f)
+					{
+						const glm::vec3 centerWorld = glm::vec3(world * glm::vec4(faceCenters[f], 1.0f));
+						const glm::vec3 rawN = normalMatrix * faceNormals[f];
+						const float nLen = glm::length(rawN);
+						if (nLen > 1e-6f)
+						{
+							const glm::vec3 viewDir = isOrthoCam ? (-camFwd) : (camPos - centerWorld);
+							faceVisible[f] = glm::dot(rawN / nLen, viewDir) > 0.0f;
+						}
+						else
+						{
+							faceVisible[f] = true;
+						}
+					}
+					static constexpr int wedgeEdges[9][4] = {
+						{ 0, 1, 0, 2 }, { 1, 2, 0, 4 }, { 2, 3, 0, 1 }, { 3, 0, 0, 3 },
+						{ 4, 5, 1, 2 }, { 3, 4, 1, 3 }, { 2, 5, 1, 4 },
+						{ 0, 4, 2, 3 }, { 1, 5, 2, 4 }
+					};
+					for (const auto& edge : wedgeEdges)
+					{
+						if (faceVisible[edge[2]] || faceVisible[edge[3]])
+							Renderer2D::DrawThickLine3D(worldW[edge[0]], worldW[edge[1]], wbCol, wbThick, selId, 0.006f);
+					}
+				}
+				else if (wb.GetShapeType() == WhiteboxComponent::ShapeType::Stairs)
+				{
+					const uint32_t nSteps = std::max(1u, static_cast<uint32_t>(wb.Steps));
+					const float stepH = wb.Dimensions.y / static_cast<float>(nSteps);
+					const float stepD = wb.Dimensions.z / static_cast<float>(nSteps);
+					const float halfW = wb.Dimensions.x * 0.5f + padL.x;
+					const float halfH = wb.Dimensions.y * 0.5f;
+					const float halfD = wb.Dimensions.z * 0.5f;
+					for (uint32_t i = 0; i < nSteps; ++i)
+					{
+						const float y0 = -halfH + static_cast<float>(i) * stepH;
+						const float y1 = y0 + stepH + padL.y;
+						const float z0 = -halfD + static_cast<float>(i) * stepD - padL.z;
+						const float z1 = -halfD + static_cast<float>(i + 1) * stepD;
+						const glm::vec3 t0 = glm::vec3(world * glm::vec4(-halfW, y1, z1, 1.0f));
+						const glm::vec3 t1 = glm::vec3(world * glm::vec4( halfW, y1, z1, 1.0f));
+						const glm::vec3 t2 = glm::vec3(world * glm::vec4(-halfW, y1, z0, 1.0f));
+						const glm::vec3 t3 = glm::vec3(world * glm::vec4( halfW, y1, z0, 1.0f));
+						Renderer2D::DrawThickLine3D(t0, t1, wbCol, wbThick, selId, 0.006f);
+						Renderer2D::DrawThickLine3D(t2, t0, wbCol, wbThick, selId, 0.006f);
+						Renderer2D::DrawThickLine3D(t3, t1, wbCol, wbThick, selId, 0.006f);
+						const glm::vec3 r0 = glm::vec3(world * glm::vec4(-halfW, y0, z0, 1.0f));
+						const glm::vec3 r1 = glm::vec3(world * glm::vec4( halfW, y0, z0, 1.0f));
+						Renderer2D::DrawThickLine3D(r0, r1, wbCol, wbThick, selId, 0.006f);
+						Renderer2D::DrawThickLine3D(r0, t2, wbCol, wbThick, selId, 0.006f);
+						Renderer2D::DrawThickLine3D(r1, t3, wbCol, wbThick, selId, 0.006f);
+					}
+				}
+				else if (wb.GetShapeType() == WhiteboxComponent::ShapeType::Arch)
+				{
+					const glm::vec3 h = wb.Dimensions * 0.5f;
+					const float innerR = std::min(h.x * 0.5f, h.x * 0.85f);
+					const float lintelBottomY = h.y - std::max(0.2f, wb.Dimensions.y * 0.25f);
+					const float zPad = h.z + padL.z;
+					Renderer2D::DrawWireframeBox3D(world, -h, h, wbCol, wbThick, true, 0.002f, 0.006f, selId);
+					for (const float zSide : { -zPad, zPad })
+					{
+						const glm::vec3 a0 = glm::vec3(world * glm::vec4(-innerR, -h.y, zSide, 1.0f));
+						const glm::vec3 a1 = glm::vec3(world * glm::vec4(-innerR, lintelBottomY, zSide, 1.0f));
+						const glm::vec3 a2 = glm::vec3(world * glm::vec4( innerR, lintelBottomY, zSide, 1.0f));
+						const glm::vec3 a3 = glm::vec3(world * glm::vec4( innerR, -h.y, zSide, 1.0f));
+						Renderer2D::DrawThickLine3D(a0, a1, wbCol, wbThick, selId, 0.006f);
+						Renderer2D::DrawThickLine3D(a1, a2, wbCol, wbThick, selId, 0.006f);
+						Renderer2D::DrawThickLine3D(a2, a3, wbCol, wbThick, selId, 0.006f);
+					}
+					Renderer2D::DrawThickLine3D(
+						glm::vec3(world * glm::vec4(-innerR, lintelBottomY, -zPad, 1.0f)),
+						glm::vec3(world * glm::vec4(-innerR, lintelBottomY,  zPad, 1.0f)), wbCol, wbThick, selId, 0.006f);
+					Renderer2D::DrawThickLine3D(
+						glm::vec3(world * glm::vec4( innerR, lintelBottomY, -zPad, 1.0f)),
+						glm::vec3(world * glm::vec4( innerR, lintelBottomY,  zPad, 1.0f)), wbCol, wbThick, selId, 0.006f);
+				}
+				else
+				{
+					const int sphSegs = std::clamp(static_cast<int>(wb.Subdivisions) * 8, 48, 96);
+					Renderer2D::DrawWireframeSphereSilhouette3D(world, glm::vec3(0.0f), wb.Dimensions.x * 0.5f,
+						wbCol, wbThick, 0.004f, 0.006f, selId, sphSegs);
+				}
+			}
+
+			if (reg.all_of<TransformComponent, MeshLODComponent>(selectedHandle))
+			{
+				const auto& lod = reg.get<MeshLODComponent>(selectedHandle);
+				const glm::vec3 entCenter = glm::vec3(worldMatrixOf(selectedHandle)[3]);
+				if (lod.LOD1Distance > 0.0f)
+					Renderer2D::DrawThickCircle3D(glm::mat4(1.0f), entCenter, lod.LOD1Distance, 1, { 0.2f, 0.9f, 0.2f, 0.85f }, px(1.8f), 48, selId, 0.004f);
+				if (lod.LOD2Distance > 0.0f)
+					Renderer2D::DrawThickCircle3D(glm::mat4(1.0f), entCenter, lod.LOD2Distance, 1, { 0.95f, 0.85f, 0.1f, 0.85f }, px(1.8f), 48, selId, 0.004f);
+				if (lod.CullDistance > 0.0f)
+					Renderer2D::DrawThickCircle3D(glm::mat4(1.0f), entCenter, lod.CullDistance, 1, { 0.85f, 0.2f, 0.2f, 0.85f }, px(1.8f), 48, selId, 0.004f);
+			}
+		}
+
+		if (m_Options.ShowPhysicsDebug && m_ActiveScene->IsPhysics3DRunning())
+		{
+			static std::vector<DebugLine> physicsLines;
+			physicsLines.clear();
+			m_ActiveScene->GetPhysics3DWorld()->CollectDebugLines(physicsLines);
+			for (const DebugLine& line : physicsLines)
+				Renderer2D::DrawThickLine3D(line.Begin, line.End, pal.Success, px(1.4f), -1, 0.004f);
+		}
+
+		if (!m_Options.ShowEditorWireframes)
+			return;
+
+		if (hasSelected && reg.all_of<TransformComponent, CameraComponent>(selectedHandle))
+		{
+			const CameraSettings& camSettings = reg.get<CameraComponent>(selectedHandle).Camera;
+			const auto* cameraView = reg.try_get<CameraViewComponent>(selectedHandle);
+			const float aspectRatio = (cameraView && cameraView->Valid) ? cameraView->LastAspectRatio : camSettings.m_AspectRatio;
+			const glm::mat4 world = worldMatrixOf(selectedHandle);
+			const int camId = static_cast<int>(selectedHandle);
+
+			float hNear = 0.0f, wNear = 0.0f, hFar = 0.0f, wFar = 0.0f, zNear = 0.0f, zFar = 0.0f;
+			if (camSettings.m_ProjectionType == CameraSettings::ProjectionType::Perspective)
+			{
+				const float tanHalf = std::tan(glm::radians(camSettings.m_PerspectiveFOV) * 0.5f);
+				zNear = -camSettings.m_PerspectiveNearClip;
+				zFar = -camSettings.m_PerspectiveFarClip;
+				hNear = tanHalf * std::abs(zNear);
+				wNear = hNear * aspectRatio;
+				hFar = tanHalf * std::abs(zFar);
+				wFar = hFar * aspectRatio;
+			}
+			else
+			{
+				zNear = -camSettings.m_OrthographicNearClip;
+				zFar = -camSettings.m_OrthographicFarClip;
+				hNear = hFar = camSettings.m_OrthographicZoom;
+				wNear = wFar = camSettings.m_OrthographicZoom * aspectRatio;
+			}
+			const glm::vec3 localCorners[8] = {
+				{ -wNear, -hNear, zNear }, { wNear, -hNear, zNear }, { wNear, hNear, zNear }, { -wNear, hNear, zNear },
+				{ -wFar,  -hFar,  zFar  }, { wFar,  -hFar,  zFar  }, { wFar,  hFar,  zFar  }, { -wFar,  hFar,  zFar  },
+			};
+			glm::vec3 worldCorners[8];
+			for (int i = 0; i < 8; ++i)
+				worldCorners[i] = glm::vec3(world * glm::vec4(localCorners[i], 1.0f));
+
+			const glm::vec4 nearColor { pal.Warning.r, pal.Warning.g, pal.Warning.b, 0.95f };
+			const glm::vec4 farColor  { pal.Warning.r, pal.Warning.g, pal.Warning.b, 0.38f };
+			const glm::vec4 axisColor { pal.Accent.r,  pal.Accent.g,  pal.Accent.b,  0.85f };
+
+			for (int i = 0; i < 4; ++i)
+			{
+				Renderer2D::DrawThickLine3D(worldCorners[i], worldCorners[(i + 1) % 4], nearColor, px(2.4f), camId, 0.0f);
+				Renderer2D::DrawThickLine3D(worldCorners[4 + i], worldCorners[4 + (i + 1) % 4], farColor, px(1.2f), camId, 0.0f);
+				Renderer2D::DrawThickLine3D(worldCorners[i], worldCorners[4 + i], nearColor, px(1.6f), camId, 0.0f);
+			}
+			const glm::vec3 eye = glm::vec3(world * glm::vec4(0.0f, 0.0f, 0.0f, 1.0f));
+			const glm::vec3 farCenter = glm::vec3(world * glm::vec4(0.0f, 0.0f, zFar, 1.0f));
+			Renderer2D::DrawThickLine3D(eye, farCenter, axisColor, px(2.2f), camId, 0.0f);
+			const float crossSize = std::max(0.08f * std::max(wFar, hFar), 0.02f);
+			Renderer2D::DrawThickLine3D(
+				glm::vec3(world * glm::vec4( crossSize, 0.0f, zFar, 1.0f)),
+				glm::vec3(world * glm::vec4(-crossSize, 0.0f, zFar, 1.0f)), axisColor, px(1.8f), camId, 0.0f);
+			Renderer2D::DrawThickLine3D(
+				glm::vec3(world * glm::vec4(0.0f,  crossSize, zFar, 1.0f)),
+				glm::vec3(world * glm::vec4(0.0f, -crossSize, zFar, 1.0f)), axisColor, px(1.8f), camId, 0.0f);
+			Renderer2D::DrawThickLine3D(eye, glm::vec3(world * glm::vec4(0.0f, 0.25f, 0.0f, 1.0f)), nearColor, px(2.8f), camId, 0.0f);
+		}
+
+		const glm::vec4 colliderColor { pal.Success.r, pal.Success.g, pal.Success.b, 0.55f };
+		const glm::vec4 colliderSelected { pal.Success.r, pal.Success.g, pal.Success.b, 0.95f };
+
+		for (const entt::entity handle : reg.view<TransformComponent>())
+		{
+			const bool isSelected = (handle == selectedHandle);
+			if (!isSelected && !m_ActiveScene->IsEntityInActiveDataLayers(handle))
+				continue;
+
+			const glm::mat4 world = worldMatrixOf(handle);
+			const int entId = static_cast<int>(handle);
+			const float alpha = isSelected ? 0.95f : 0.50f;
+			const float baseThick = isSelected ? 1.8f : 1.1f;
+
+			if (m_Options.ShowColliderOutlines && (isSelected || m_Options.ShowAllColliders))
+			{
+				const glm::vec4 colColor = isSelected ? colliderSelected : colliderColor;
+
+				if (const auto* box3d = reg.try_get<BoxCollider3DComponent>(handle))
+				{
+					if (isSelected || !m_Options.ShowNavMesh)
+					{
+						const bool hasSolidMesh = reg.any_of<MeshRendererComponent, WhiteboxComponent, SkinnedMeshRendererComponent>(handle);
+						const auto* rb3d = reg.try_get<RigidBody3DComponent>(handle);
+						const bool isSolidCollider = hasSolidMesh && !(rb3d && rb3d->IsSensor);
+						Renderer2D::DrawWireframeBox3D(
+							world,
+							box3d->Offset - box3d->HalfExtents,
+							box3d->Offset + box3d->HalfExtents,
+							colColor,
+							px(baseThick),
+							isSolidCollider,
+							0.003f,
+							0.005f,
+							entId);
+					}
+				}
+				if (const auto* sphere = reg.try_get<SphereCollider3DComponent>(handle))
+				{
+					if (sphere->Radius > 0.0f)
+					{
+						const float sx = glm::length(glm::vec3(world[0]));
+						const float sy = glm::length(glm::vec3(world[1]));
+						const float sz = glm::length(glm::vec3(world[2]));
+						const float avgS = std::max(0.01f, (sx + sy + sz) / 3.0f);
+						const float drawR = sphere->Radius + (0.003f / avgS);
+						for (int axis = 0; axis < 3; ++axis)
+							Renderer2D::DrawThickCircle3D(world, sphere->Offset, drawR, axis, colColor, px(baseThick), 48, entId, 0.005f);
+					}
+				}
+				if (const auto* capsule = reg.try_get<CapsuleCollider3DComponent>(handle))
+				{
+					const float radius = std::max(0.0f, capsule->Radius);
+					const float half = std::max(0.0f, capsule->HalfHeight);
+					if (radius > 0.0f)
+					{
+						const float sx = glm::length(glm::vec3(world[0]));
+						const float sy = glm::length(glm::vec3(world[1]));
+						const float sz = glm::length(glm::vec3(world[2]));
+						const float avgS = std::max(0.01f, (sx + sy + sz) / 3.0f);
+						const float drawR = radius + (0.003f / avgS);
+						const glm::vec3 base = capsule->Offset;
+						for (int axis = 0; axis < 3; ++axis)
+						{
+							Renderer2D::DrawThickCircle3D(world, base + glm::vec3(0.0f,  half, 0.0f), drawR, axis, colColor, px(baseThick), 36, entId, 0.005f);
+							Renderer2D::DrawThickCircle3D(world, base - glm::vec3(0.0f,  half, 0.0f), drawR, axis, colColor, px(baseThick), 36, entId, 0.005f);
+						}
+						const glm::vec3 struts[4][2] = {
+							{ {  radius, -half, 0.0f }, {  radius, half, 0.0f } },
+							{ { -radius, -half, 0.0f }, { -radius, half, 0.0f } },
+							{ { 0.0f, -half,  radius }, { 0.0f, half,  radius } },
+							{ { 0.0f, -half, -radius }, { 0.0f, half, -radius } },
+						};
+						for (const auto& s : struts)
+						{
+							Renderer2D::DrawThickLine3D(
+								glm::vec3(world * glm::vec4(base + s[0], 1.0f)),
+								glm::vec3(world * glm::vec4(base + s[1], 1.0f)),
+								colColor, px(baseThick), entId, 0.004f);
+						}
+					}
+				}
+				if (const auto* convex = reg.try_get<ConvexCollider3DComponent>(handle))
+				{
+					std::string modelPath;
+					if (convex->MeshSource.HasPath())
+						modelPath = StringPool::Get().PathOf(convex->MeshSource.Path);
+					else if (const auto* mr = reg.try_get<MeshRendererComponent>(handle); mr && mr->Mesh.HasPath())
+						modelPath = StringPool::Get().PathOf(mr->Mesh.Path);
+
+					const ConvexWireCacheEntry* cached = nullptr;
+					if (!modelPath.empty())
+					{
+						auto it = m_ConvexWireCache.find(modelPath);
+						if (it == m_ConvexWireCache.end())
+						{
+							ConvexWireCacheEntry entry;
+							Asset::WModelData model;
+							std::string err;
+							if (Asset::WModelIO::ReadFile(modelPath, model, &err))
+							{
+								entry.BoundsMin = model.Bounds.Min;
+								entry.BoundsMax = model.Bounds.Max;
+								entry.HasBounds = true;
+								if (model.Collision.CollisionType != 0 && !model.Collision.ConvexHulls.empty())
+								{
+									entry.HasHulls = true;
+									for (const auto& hull : model.Collision.ConvexHulls)
+									{
+										std::vector<std::pair<glm::vec3, glm::vec3>> segs;
+										if (hull.Indices.size() >= 3)
+										{
+											std::vector<std::pair<uint32_t, uint32_t>> pairs;
+											pairs.reserve(hull.Indices.size());
+											for (size_t i = 0; i + 2 < hull.Indices.size(); i += 3)
+											{
+												uint32_t idx[3] = { hull.Indices[i], hull.Indices[i + 1], hull.Indices[i + 2] };
+												for (int e = 0; e < 3; ++e)
+												{
+													uint32_t u = idx[e], v = idx[(e + 1) % 3];
+													if (u > v) std::swap(u, v);
+													pairs.push_back({ u, v });
+												}
+											}
+											std::sort(pairs.begin(), pairs.end());
+											pairs.erase(std::unique(pairs.begin(), pairs.end()), pairs.end());
+											for (const auto& ep : pairs)
+											{
+												if (ep.first < hull.Vertices.size() && ep.second < hull.Vertices.size())
+													segs.push_back({ hull.Vertices[ep.first], hull.Vertices[ep.second] });
+											}
+										}
+										entry.HullEdges.push_back(std::move(segs));
+									}
+								}
+							}
+							it = m_ConvexWireCache.emplace(modelPath, std::move(entry)).first;
+						}
+						cached = &it->second;
+					}
+
+					if (cached && cached->HasHulls && !cached->HullEdges.empty())
+					{
+						for (const auto& hullSegs : cached->HullEdges)
+						{
+							for (const auto& seg : hullSegs)
+							{
+								Renderer2D::DrawThickLine3D(
+									glm::vec3(world * glm::vec4(seg.first, 1.0f)),
+									glm::vec3(world * glm::vec4(seg.second, 1.0f)),
+									colColor, px(baseThick), entId, 0.004f);
+							}
+						}
+					}
+					else
+					{
+						glm::vec3 localMin = (cached && cached->HasBounds) ? cached->BoundsMin : glm::vec3(-0.5f);
+						glm::vec3 localMax = (cached && cached->HasBounds) ? cached->BoundsMax : glm::vec3( 0.5f);
+						bool isPlaneFallback = false;
+						if (const auto* mr = reg.try_get<MeshRendererComponent>(handle))
+						{
+							if (mr->Primitive == MeshRendererComponent::PrimitiveShape::Plane)
+							{
+								isPlaneFallback = true;
+								localMin.y = 0.0f;
+								localMax.y = 0.0f;
+							}
+						}
+						const uint32_t hullCount = std::clamp(convex->HullCount, 1u, 16u);
+						if (hullCount <= 1)
+						{
+							if (isPlaneFallback)
+								Renderer2D::DrawWireframePlane3D(world, { localMin.x, localMin.z }, { localMax.x, localMax.z }, colColor, px(baseThick), 0.0f, 0.005f, entId);
+							else
+								Renderer2D::DrawWireframeBox3D(world, localMin, localMax, colColor, px(baseThick), false, 0.002f, 0.004f, entId);
+						}
+						else
+						{
+							const glm::vec3 ext = localMax - localMin;
+							int splitAxis = 0;
+							if (ext.y >= ext.x && ext.y >= ext.z) splitAxis = 1;
+							else if (ext.z >= ext.x && ext.z >= ext.y) splitAxis = 2;
+							const float step = ext[splitAxis] / static_cast<float>(hullCount);
+							for (uint32_t k = 0; k < hullCount; ++k)
+							{
+								glm::vec3 subMin = localMin;
+								glm::vec3 subMax = localMax;
+								subMin[splitAxis] = localMin[splitAxis] + step * static_cast<float>(k);
+								subMax[splitAxis] = localMin[splitAxis] + step * static_cast<float>(k + 1);
+								Renderer2D::DrawWireframeBox3D(world, subMin, subMax, colColor, px(baseThick), false, 0.002f, 0.004f, entId);
+							}
+						}
+					}
+				}
+				if (const auto* rag = reg.try_get<RagdollComponent>(handle))
+				{
+					const glm::vec4 ragColor { 1.0f, 0.65f, 0.20f, isSelected ? 0.95f : 0.60f };
+					bool drewLiveRagdoll = false;
+					if (m_ActiveScene->GetPhysics3DWorld() && m_ActiveScene->GetPhysics3DWorld()->IsStarted())
+					{
+						std::vector<glm::vec3> bPos, bHe;
+						std::vector<glm::quat> bRot;
+						if (m_ActiveScene->GetPhysics3DWorld()->GetRagdollBoneTransforms(handle, bPos, bRot, bHe) && !bPos.empty())
+						{
+							for (size_t bi = 0; bi < bPos.size(); ++bi)
+							{
+								const glm::mat4 boneMat = glm::translate(glm::mat4(1.0f), bPos[bi]) * glm::mat4_cast(bRot[bi]);
+								Renderer2D::DrawWireframeBox3D(boneMat, -bHe[bi], bHe[bi], ragColor, px(baseThick), false, 0.002f, 0.004f, entId);
+							}
+							drewLiveRagdoll = true;
+						}
+					}
+					if (!drewLiveRagdoll)
+					{
+						const float h = std::clamp(rag->Height, 0.4f, 5.0f);
+						const float sw = std::clamp(rag->ShoulderWidth, 0.15f, 2.0f);
+						auto drawLocalSeg = [&](const glm::vec3& a, const glm::vec3& b)
+						{
+							Renderer2D::DrawThickLine3D(
+								glm::vec3(world * glm::vec4(a, 1.0f)),
+								glm::vec3(world * glm::vec4(b, 1.0f)),
+								ragColor, px(baseThick), entId, 0.003f);
+						};
+						if (rag->Preset == 2)
+						{
+							const float seg = h / 5.0f;
+							for (int i = 0; i < 4; ++i)
+								drawLocalSeg({ 0.0f, (2.0f - static_cast<float>(i)) * seg, 0.0f }, { 0.0f, (1.0f - static_cast<float>(i)) * seg, 0.0f });
+						}
+						else if (rag->Preset == 1)
+						{
+							const glm::vec3 bodyF(0.0f, 0.0f,  h * 0.32f);
+							const glm::vec3 bodyB(0.0f, 0.0f, -h * 0.32f);
+							const glm::vec3 headQ(0.0f, h * 0.12f, h * 0.50f);
+							const glm::vec3 tailQ(0.0f, -h * 0.05f, -h * 0.72f);
+							drawLocalSeg(bodyB, bodyF);
+							drawLocalSeg(bodyF, headQ);
+							drawLocalSeg(bodyB, tailQ);
+							Renderer2D::DrawThickCircle3D(world, headQ, h * 0.10f, 0, ragColor, px(baseThick), 16, entId, 0.003f);
+							const float legX = sw * 0.4f;
+							const float legZ = h * 0.25f;
+							for (int lx = -1; lx <= 1; lx += 2)
+								for (int lz = -1; lz <= 1; lz += 2)
+									drawLocalSeg({ lx * legX, -h * 0.05f, lz * legZ }, { lx * legX, -h * 0.42f, lz * legZ });
+						}
+						else
+						{
+							const glm::vec3 pelvis(0.0f, 0.0f, 0.0f);
+							const glm::vec3 chest(0.0f, h * 0.28f, 0.0f);
+							const glm::vec3 head(0.0f, h * 0.44f, 0.0f);
+							drawLocalSeg(pelvis, chest);
+							drawLocalSeg(chest, head);
+							Renderer2D::DrawThickCircle3D(world, head, h * 0.08f, 0, ragColor, px(baseThick), 16, entId, 0.003f);
+							Renderer2D::DrawThickCircle3D(world, head, h * 0.08f, 1, ragColor, px(baseThick), 16, entId, 0.003f);
+							drawLocalSeg({ -sw * 0.48f, h * 0.28f, 0.0f }, {  sw * 0.48f, h * 0.28f, 0.0f });
+							drawLocalSeg({ -sw * 0.48f, h * 0.28f, 0.0f }, { -sw * 0.98f, h * 0.28f, 0.0f });
+							drawLocalSeg({  sw * 0.48f, h * 0.28f, 0.0f }, {  sw * 0.98f, h * 0.28f, 0.0f });
+							drawLocalSeg({ -sw * 0.24f, -h * 0.06f, 0.0f }, {  sw * 0.24f, -h * 0.06f, 0.0f });
+							drawLocalSeg({ -sw * 0.24f, -h * 0.06f, 0.0f }, { -sw * 0.24f, -h * 0.48f, 0.0f });
+							drawLocalSeg({  sw * 0.24f, -h * 0.06f, 0.0f }, {  sw * 0.24f, -h * 0.48f, 0.0f });
+							const float coneR = h * 0.14f * std::tan(glm::radians(std::clamp(rag->SwingLimitDeg, 5.0f, 80.0f)));
+							Renderer2D::DrawThickCircle3D(world, chest + glm::vec3(0.0f, h * 0.10f, 0.0f), coneR, 1, ragColor, px(baseThick * 0.85f), 20, entId, 0.003f);
+						}
+					}
+				}
+				if (const auto* soft = reg.try_get<SoftBodyComponent>(handle))
+				{
+					const glm::vec4 softColor { 0.85f, 0.45f, 1.0f, isSelected ? 0.95f : 0.60f };
+					bool drewLiveSoft = false;
+					if (m_ActiveScene->GetPhysics3DWorld() && m_ActiveScene->GetPhysics3DWorld()->IsStarted())
+					{
+						std::vector<std::pair<glm::vec3, glm::vec3>> edges;
+						if (m_ActiveScene->GetPhysics3DWorld()->GetSoftBodyDeformedWireframe(handle, edges))
+						{
+							for (const auto& edge : edges)
+								Renderer2D::DrawThickLine3D(edge.first, edge.second, softColor, px(baseThick), entId, 0.004f);
+							drewLiveSoft = true;
+						}
+					}
+					if (!drewLiveSoft)
+					{
+						if (soft->ShapePreset == 2)
+						{
+							const int n = std::clamp(static_cast<int>(soft->GridResolution), 3, 8);
+							for (int i = 0; i < n; ++i)
+							{
+								const float t = -0.5f + static_cast<float>(i) / static_cast<float>(n - 1);
+								Renderer2D::DrawThickLine3D(
+									glm::vec3(world * glm::vec4(-0.5f, t, 0.0f, 1.0f)),
+									glm::vec3(world * glm::vec4( 0.5f, t, 0.0f, 1.0f)),
+									softColor, px(baseThick), entId, 0.004f);
+								Renderer2D::DrawThickLine3D(
+									glm::vec3(world * glm::vec4(t, -0.5f, 0.0f, 1.0f)),
+									glm::vec3(world * glm::vec4(t,  0.5f, 0.0f, 1.0f)),
+									softColor, px(baseThick), entId, 0.004f);
+							}
+						}
+						else if (soft->ShapePreset == 1)
+						{
+							Renderer2D::DrawWireframeBox3D(world, glm::vec3(-0.5f), glm::vec3(0.5f), softColor, px(baseThick), false, 0.002f, 0.004f, entId);
+						}
+						else
+						{
+							for (int axis = 0; axis < 3; ++axis)
+								Renderer2D::DrawThickCircle3D(world, glm::vec3(0.0f), 0.5f, axis, softColor, px(baseThick), 24, entId, 0.004f);
+						}
+					}
+				}
+			}
+
+			if (const auto* weatherVol = reg.try_get<WeatherVolumeComponent>(handle))
+			{
+				if (isSelected || (m_Options.ShowColliderOutlines && m_Options.ShowAllColliders))
+				{
+					const glm::vec4 innerColor { 0.20f, 0.70f, 1.0f, 0.95f };
+					const glm::vec4 outerColor { 0.35f, 0.85f, 1.0f, 0.35f };
+					Renderer2D::DrawWireframeBox3D(world, -weatherVol->Extents, weatherVol->Extents, innerColor, px(baseThick * 1.5f), false, 0.0f, 0.0f, entId);
+					if (weatherVol->BlendDistance > 0.1f)
+					{
+						const glm::vec3 outerExt = weatherVol->Extents + glm::vec3(weatherVol->BlendDistance);
+						Renderer2D::DrawWireframeBox3D(world, -outerExt, outerExt, outerColor, px(baseThick), false, 0.0f, 0.0f, entId);
+					}
+				}
+			}
+			if (const auto* reflProbe = reg.try_get<ReflectionProbeComponent>(handle))
+			{
+				if (reflProbe->IsEnabled() && reflProbe->ShowGizmo() &&
+					(isSelected || (m_Options.ShowColliderOutlines && m_Options.ShowAllColliders)))
+				{
+					const glm::vec3 ext = glm::max(glm::abs(reflProbe->Extents), glm::vec3(0.1f));
+					const float scaleX = glm::length(glm::vec3(world[0]));
+					const float scaleY = glm::length(glm::vec3(world[1]));
+					const float scaleZ = glm::length(glm::vec3(world[2]));
+					const glm::vec3 worldScale(scaleX > 1e-4f ? scaleX : 1.0f, scaleY > 1e-4f ? scaleY : 1.0f, scaleZ > 1e-4f ? scaleZ : 1.0f);
+					const glm::vec4 innerColor = isSelected ? glm::vec4{ 0.490f, 0.827f, 0.988f, 0.96f } : glm::vec4{ 0.490f, 0.827f, 0.988f, 0.56f };
+					const glm::vec4 outerColor { 0.56f, 0.88f, 1.0f, isSelected ? 0.44f : 0.24f };
+					const float innerThick = isSelected ? baseThick * 1.45f : baseThick;
+					Renderer2D::DrawWireframeBox3D(world, -ext, ext, innerColor, px(innerThick), false, 0.0f, 0.0f, entId);
+					if (reflProbe->BlendDistance > 0.05f)
+					{
+						const glm::vec3 outerExt = ext + glm::vec3(reflProbe->BlendDistance) / worldScale;
+						std::vector<Renderer2D::WireframeSegment3D> segs;
+						Renderer2D::BuildWireframeBoxSegments(world, -outerExt, outerExt, false, camPos, isOrthoCam, camFwd, 0.0f, segs);
+						for (const auto& seg : segs)
+						{
+							constexpr int kDashCount = 6;
+							for (int dash = 0; dash < kDashCount; ++dash)
+							{
+								const float t0 = static_cast<float>(dash) / static_cast<float>(kDashCount);
+								const float t1 = (static_cast<float>(dash) + 0.58f) / static_cast<float>(kDashCount);
+								Renderer2D::DrawThickLine3D(glm::mix(seg.A, seg.B, t0), glm::mix(seg.A, seg.B, t1), outerColor, px(baseThick * 0.9f), entId, 0.0f);
+							}
+						}
+					}
+					glm::mat4 probeBasis(1.0f);
+					probeBasis[3] = world[3];
+					const glm::vec3 clampedTint = glm::clamp(reflProbe->Tint, glm::vec3(0.25f), glm::vec3(1.0f));
+					const glm::vec3 sphereRgb = glm::mix(glm::vec3(0.80f, 0.94f, 1.0f), clampedTint, 0.30f);
+					const glm::vec4 sphereCol { sphereRgb.r, sphereRgb.g, sphereRgb.b, isSelected ? 0.96f : 0.68f };
+					for (int axis = 0; axis < 3; ++axis)
+						Renderer2D::DrawThickCircle3D(probeBasis, glm::vec3(0.0f), 0.24f, axis, sphereCol, px(isSelected ? 1.50f : 1.10f), 20, entId, 0.0f);
+				}
+			}
+
+			if (isSelected || m_Options.ShowAllLights)
+			{
+				const float lightAlpha = isSelected ? 0.95f : 0.45f;
+				if (const auto* point = reg.try_get<PointLightComponent>(handle))
+				{
+					const glm::vec4 col {
+						glm::clamp(point->Color.r + point->Intensity * 0.05f, 0.0f, 1.0f),
+						glm::clamp(point->Color.g + point->Intensity * 0.05f, 0.0f, 1.0f),
+						glm::clamp(point->Color.b + point->Intensity * 0.05f, 0.0f, 1.0f), lightAlpha };
+					if (point->Range > 0.0f)
+					{
+						Renderer2D::DrawThickCircle3D(world, glm::vec3(0.0f), point->Range, 0, col, px(isSelected ? 1.6f : 1.1f), 48, entId, 0.0f);
+						Renderer2D::DrawThickCircle3D(world, glm::vec3(0.0f), point->Range, 1, col, px(isSelected ? 1.3f : 0.9f), 48, entId, 0.0f);
+						Renderer2D::DrawThickCircle3D(world, glm::vec3(0.0f), point->Range, 2, col, px(isSelected ? 1.3f : 0.9f), 48, entId, 0.0f);
+					}
+					const float cross = glm::clamp(point->Range * 0.1f, 0.05f, 0.5f);
+					Renderer2D::DrawThickLine3D(glm::vec3(world * glm::vec4(-cross, 0.0f, 0.0f, 1.0f)), glm::vec3(world * glm::vec4(cross, 0.0f, 0.0f, 1.0f)), col, px(2.0f), entId, 0.0f);
+					Renderer2D::DrawThickLine3D(glm::vec3(world * glm::vec4(0.0f, -cross, 0.0f, 1.0f)), glm::vec3(world * glm::vec4(0.0f, cross, 0.0f, 1.0f)), col, px(2.0f), entId, 0.0f);
+				}
+				if (const auto* directional = reg.try_get<DirectionalLightComponent>(handle))
+				{
+					const glm::vec4 col {
+						glm::clamp(directional->Color.r + directional->Intensity * 0.05f, 0.0f, 1.0f),
+						glm::clamp(directional->Color.g + directional->Intensity * 0.05f, 0.0f, 1.0f),
+						glm::clamp(directional->Color.b + directional->Intensity * 0.05f, 0.0f, 1.0f), lightAlpha };
+					glm::vec3 dir = glm::length(directional->Direction) < 1e-4f ? glm::vec3(0.0f, -1.0f, 0.0f) : glm::normalize(directional->Direction);
+					const float length = dirArrowLength;
+					const glm::vec3 tip = dir * length;
+					const glm::vec3 side = glm::normalize(glm::cross(dir, glm::vec3(0.0f, 1.0f, 0.0f)) + glm::vec3(1e-4f, 0.0f, 0.0f));
+					const glm::vec3 side2 = glm::normalize(glm::cross(dir, side));
+					const float wing = length * 0.12f;
+					Renderer2D::DrawThickLine3D(glm::vec3(world[3]), glm::vec3(world * glm::vec4(tip, 1.0f)), col, px(isSelected ? 2.2f : 1.4f), entId, 0.0f);
+					for (const glm::vec3& s : { side, -side, side2, -side2 })
+						Renderer2D::DrawThickLine3D(glm::vec3(world * glm::vec4(tip, 1.0f)), glm::vec3(world * glm::vec4(tip - dir * wing + s * wing, 1.0f)), col, px(2.0f), entId, 0.0f);
+				}
+				if (const auto* spot = reg.try_get<SpotLight3DComponent>(handle))
+				{
+					const glm::vec4 col {
+						glm::clamp(spot->Color.r + spot->Intensity * 0.05f, 0.0f, 1.0f),
+						glm::clamp(spot->Color.g + spot->Intensity * 0.05f, 0.0f, 1.0f),
+						glm::clamp(spot->Color.b + spot->Intensity * 0.05f, 0.0f, 1.0f), lightAlpha };
+					const float range = std::max(0.1f, spot->Range);
+					const float outerR = range * std::tan(glm::radians(glm::clamp(spot->OuterConeAngle, 1.0f, 89.0f)));
+					const float innerR = range * std::tan(glm::radians(glm::clamp(spot->InnerConeAngle, 0.5f, spot->OuterConeAngle)));
+					const glm::vec3 baseCenter { 0.0f, 0.0f, -range };
+					Renderer2D::DrawThickCircle3D(world, baseCenter, outerR, 0, col, px(baseThick), 48, entId, 0.0f);
+					if (innerR > 0.0f && innerR < outerR)
+						Renderer2D::DrawThickCircle3D(world, baseCenter, innerR, 0, { col.r, col.g, col.b, col.a * 0.6f }, px(1.0f), 48, entId, 0.0f);
+					const glm::vec3 cardinals[4] = { {0, outerR, -range}, {0, -outerR, -range}, {-outerR, 0, -range}, {outerR, 0, -range} };
+					for (const auto& cp : cardinals)
+						Renderer2D::DrawThickLine3D(glm::vec3(world[3]), glm::vec3(world * glm::vec4(cp, 1.0f)), col, px(baseThick), entId, 0.0f);
+				}
+				if (const auto* point2d = reg.try_get<PointLight2DComponent>(handle))
+				{
+					const glm::vec4 col {
+						glm::clamp(point2d->Color.r + point2d->Intensity * 0.05f, 0.0f, 1.0f),
+						glm::clamp(point2d->Color.g + point2d->Intensity * 0.05f, 0.0f, 1.0f),
+						glm::clamp(point2d->Color.b + point2d->Intensity * 0.05f, 0.0f, 1.0f), lightAlpha };
+					if ((!m_Options.ShowDebugLights || !point2d->Enabled) && point2d->OuterRadius > 0.0f)
+					{
+						Renderer2D::DrawThickCircle3D(world, glm::vec3(0.0f), point2d->OuterRadius, 0, col, px(baseThick), 24, entId, 0.0f);
+						if (point2d->InnerRadius > 0.0f && point2d->InnerRadius < point2d->OuterRadius)
+							Renderer2D::DrawThickCircle3D(world, glm::vec3(0.0f), point2d->InnerRadius, 0, { col.r, col.g, col.b, col.a * 0.6f }, px(1.0f), 24, entId, 0.0f);
+					}
+					const float cross = glm::clamp(point2d->OuterRadius * 0.08f, 0.05f, 0.5f);
+					Renderer2D::DrawThickLine3D(glm::vec3(world * glm::vec4(-cross, 0.0f, 0.0f, 1.0f)), glm::vec3(world * glm::vec4(cross, 0.0f, 0.0f, 1.0f)), col, px(2.0f), entId, 0.0f);
+					Renderer2D::DrawThickLine3D(glm::vec3(world * glm::vec4(0.0f, -cross, 0.0f, 1.0f)), glm::vec3(world * glm::vec4(0.0f, cross, 0.0f, 1.0f)), col, px(2.0f), entId, 0.0f);
+				}
+			}
+
+			if (const auto* areaLight = reg.try_get<AreaLightComponent>(handle))
+			{
+				if (areaLight->IsEnabled() && areaLight->ShowGizmo() &&
+					(isSelected || m_Options.ShowAllLights || (m_Options.ShowColliderOutlines && m_Options.ShowAllColliders)))
+				{
+					const glm::vec3 center = glm::vec3(world[3]);
+					const float sx = glm::length(glm::vec3(world[0])), sy = glm::length(glm::vec3(world[1])), sz = glm::length(glm::vec3(world[2]));
+					const glm::vec3 right = sx > 1e-4f ? (glm::vec3(world[0]) / sx) : glm::vec3(1.0f, 0.0f, 0.0f);
+					const glm::vec3 up = sy > 1e-4f ? (glm::vec3(world[1]) / sy) : glm::vec3(0.0f, 1.0f, 0.0f);
+					const glm::vec3 back = sz > 1e-4f ? (glm::vec3(world[2]) / sz) : glm::vec3(0.0f, 0.0f, 1.0f);
+					const glm::vec3 forward = -back;
+					const float worldW = std::max(0.05f, areaLight->Width * (sx > 1e-4f ? sx : 1.0f));
+					const float worldH = std::max(0.05f, areaLight->Height * (sy > 1e-4f ? sy : 1.0f));
+					const float rayLen = std::max(0.15f, std::min(std::max(0.1f, areaLight->Range) * 0.25f, 2.0f));
+					const float backRayLen = rayLen * 0.55f;
+					const glm::vec3 rawRgb = glm::clamp(areaLight->Color, glm::vec3(0.0f), glm::vec3(1.0f));
+					const float maxCh = std::max(rawRgb.r, std::max(rawRgb.g, rawRgb.b));
+					const glm::vec3 visRgb = (maxCh < 0.35f) ? glm::clamp(rawRgb + glm::vec3(0.35f - maxCh), glm::vec3(0.35f), glm::vec3(1.0f)) : rawRgb;
+					const glm::vec4 frameCol { visRgb, isSelected ? 0.96f : 0.58f };
+					const glm::vec4 innerCol { visRgb, isSelected ? 0.62f : 0.34f };
+					const glm::vec4 rayCol { std::min(1.0f, visRgb.r * 0.85f + 0.15f), std::min(1.0f, visRgb.g * 0.85f + 0.15f), std::min(1.0f, visRgb.b * 0.85f + 0.15f), isSelected ? 0.86f : 0.45f };
+					const glm::vec4 backRayCol { rayCol.r, rayCol.g, rayCol.b, isSelected ? 0.48f : 0.26f };
+					const float fTh = isSelected ? baseThick * 1.45f : baseThick;
+					const float dTh = isSelected ? 1.25f : 0.95f;
+					glm::mat4 lightBasis(1.0f);
+					lightBasis[0] = glm::vec4(right, 0.0f);
+					lightBasis[1] = glm::vec4(up, 0.0f);
+					lightBasis[2] = glm::vec4(back, 0.0f);
+					lightBasis[3] = glm::vec4(center, 1.0f);
+					auto drawRay = [&](const glm::vec3& orig, const glm::vec3& dir, float len, const glm::vec4& col, float th, bool arrow)
+					{
+						const glm::vec3 tip = orig + dir * len;
+						Renderer2D::DrawThickLine3D(orig, tip, col, px(th), entId, 0.0f);
+						if (arrow && len > 0.20f)
+						{
+							const float hl = std::min(len * 0.22f, 0.24f);
+							const float hw = hl * 0.55f;
+							const glm::vec3 hb = tip - dir * hl;
+							Renderer2D::DrawThickLine3D(tip, hb + right * hw, col, px(th), entId, 0.0f);
+							Renderer2D::DrawThickLine3D(tip, hb - right * hw, col, px(th), entId, 0.0f);
+						}
+					};
+					if (areaLight->Shape == 1u)
+					{
+						const float radius = worldW * 0.5f;
+						Renderer2D::DrawThickCircle3D(lightBasis, glm::vec3(0.0f), radius, 0, frameCol, px(fTh), 24, entId, 0.0f);
+						Renderer2D::DrawThickCircle3D(lightBasis, glm::vec3(0.0f), radius * 0.5f, 0, innerCol, px(dTh), 20, entId, 0.0f);
+						drawRay(center, forward, rayLen, rayCol, dTh * 1.2f, true);
+						for (int i = 0; i < 4; ++i)
+						{
+							const float a = static_cast<float>(i) * 1.5707963f;
+							const glm::vec3 rim = center + (right * std::cos(a) + up * std::sin(a)) * radius;
+							drawRay(rim, forward, rayLen * 0.85f, rayCol, dTh, false);
+							if (areaLight->IsTwoSided())
+								drawRay(rim, back, backRayLen * 0.85f, backRayCol, dTh * 0.9f, false);
+						}
+					}
+					else if (areaLight->Shape == 2u)
+					{
+						const float halfLen = worldW * 0.5f;
+						const float tubeR = std::max(0.05f, worldH * 0.5f);
+						const glm::vec3 leftCap = center - right * halfLen;
+						const glm::vec3 rightCap = center + right * halfLen;
+						Renderer2D::DrawThickCircle3D(lightBasis, glm::vec3(-halfLen, 0.0f, 0.0f), tubeR, 2, frameCol, px(fTh), 16, entId, 0.0f);
+						Renderer2D::DrawThickCircle3D(lightBasis, glm::vec3( halfLen, 0.0f, 0.0f), tubeR, 2, frameCol, px(fTh), 16, entId, 0.0f);
+						Renderer2D::DrawThickCircle3D(lightBasis, glm::vec3(0.0f), tubeR, 2, innerCol, px(dTh), 16, entId, 0.0f);
+						for (const glm::vec3& rad : { up, -up, forward, back })
+							Renderer2D::DrawThickLine3D(leftCap + rad * tubeR, rightCap + rad * tubeR, frameCol, px(fTh), entId, 0.0f);
+						Renderer2D::DrawThickLine3D(leftCap, rightCap, innerCol, px(dTh), entId, 0.0f);
+						constexpr int kCapArcSegs = 8;
+						constexpr float kHalfPi = 1.57079632679f;
+						auto drawCapArc = [&](const glm::vec3& capCenter, const glm::vec3& outAxis, const glm::vec3& orthoAxis)
+						{
+							glm::vec3 prevPt(0.0f);
+							for (int seg = 0; seg <= kCapArcSegs; ++seg)
+							{
+								const float angle = -kHalfPi + (2.0f * kHalfPi) * (static_cast<float>(seg) / static_cast<float>(kCapArcSegs));
+								const glm::vec3 curPt = capCenter
+									+ outAxis * (std::cos(angle) * tubeR)
+									+ orthoAxis * (std::sin(angle) * tubeR);
+								if (seg > 0)
+									Renderer2D::DrawThickLine3D(prevPt, curPt, frameCol, px(dTh), entId, 0.0f);
+								prevPt = curPt;
+							}
+						};
+						drawCapArc(leftCap, -right, up);
+						drawCapArc(leftCap, -right, forward);
+						drawCapArc(rightCap, right, up);
+						drawCapArc(rightCap, right, forward);
+						const float tickLen = std::clamp(rayLen * 0.40f, 0.20f, 0.85f);
+						for (const float offsetX : { -halfLen * 0.6f, 0.0f, halfLen * 0.6f })
+						{
+							const glm::vec3 station = center + right * offsetX;
+							for (const glm::vec3& rad : { up, -up, forward, back })
+								Renderer2D::DrawThickLine3D(station + rad * tubeR, station + rad * (tubeR + tickLen), rayCol, px(dTh), entId, 0.0f);
+						}
+					}
+					else
+					{
+						const float hw = worldW * 0.5f, hh = worldH * 0.5f;
+						const glm::vec3 c0 = center - right * hw - up * hh;
+						const glm::vec3 c1 = center + right * hw - up * hh;
+						const glm::vec3 c2 = center + right * hw + up * hh;
+						const glm::vec3 c3 = center - right * hw + up * hh;
+						Renderer2D::DrawThickLine3D(c0, c1, frameCol, px(fTh), entId, 0.0f);
+						Renderer2D::DrawThickLine3D(c1, c2, frameCol, px(fTh), entId, 0.0f);
+						Renderer2D::DrawThickLine3D(c2, c3, frameCol, px(fTh), entId, 0.0f);
+						Renderer2D::DrawThickLine3D(c3, c0, frameCol, px(fTh), entId, 0.0f);
+						Renderer2D::DrawThickLine3D(c0, c2, innerCol, px(dTh), entId, 0.0f);
+						Renderer2D::DrawThickLine3D(c1, c3, innerCol, px(dTh), entId, 0.0f);
+						drawRay(center, forward, rayLen, rayCol, dTh * 1.2f, true);
+						for (const glm::vec3& cp : { c0, c1, c2, c3 })
+							drawRay(cp, forward, rayLen, rayCol, dTh, false);
+						if (areaLight->IsTwoSided())
+						{
+							drawRay(center, back, backRayLen, backRayCol, dTh, true);
+							for (const glm::vec3& cp : { c0, c1, c2, c3 })
+								drawRay(cp, back, backRayLen, backRayCol, dTh * 0.9f, false);
+						}
+					}
+				}
+			}
+
+			if (const auto* audioSrc = reg.try_get<AudioSourceComponent>(handle))
+			{
+				if (audioSrc->Spatial3D && (isSelected || m_Options.ShowAllAudio))
+				{
+					if (audioSrc->MinDistance > 0.0f)
+					{
+						const glm::vec4 minCol { pal.Info.r, pal.Info.g, pal.Info.b, isSelected ? 0.95f : 0.50f };
+						for (int axis = 0; axis < 3; ++axis)
+							Renderer2D::DrawThickCircle3D(world, glm::vec3(0.0f), audioSrc->MinDistance, axis, minCol, px(isSelected ? 1.6f : 1.1f), 48, entId, 0.0f);
+					}
+					if (audioSrc->MaxDistance > audioSrc->MinDistance)
+					{
+						const glm::vec4 maxCol { pal.Accent.r, pal.Accent.g, pal.Accent.b, isSelected ? 0.75f : 0.35f };
+						for (int axis = 0; axis < 3; ++axis)
+							Renderer2D::DrawThickCircle3D(world, glm::vec3(0.0f), audioSrc->MaxDistance, axis, maxCol, px(isSelected ? 1.3f : 0.9f), 48, entId, 0.0f);
+					}
+					const float cross = 0.15f;
+					const glm::vec4 cCol { pal.Info.r, pal.Info.g, pal.Info.b, isSelected ? 0.95f : 0.50f };
+					Renderer2D::DrawThickLine3D(glm::vec3(world * glm::vec4(-cross, 0, 0, 1)), glm::vec3(world * glm::vec4(cross, 0, 0, 1)), cCol, px(isSelected ? 2.0f : 1.2f), entId, 0.0f);
+					Renderer2D::DrawThickLine3D(glm::vec3(world * glm::vec4(0, -cross, 0, 1)), glm::vec3(world * glm::vec4(0, cross, 0, 1)), cCol, px(isSelected ? 2.0f : 1.2f), entId, 0.0f);
+					Renderer2D::DrawThickLine3D(glm::vec3(world * glm::vec4(0, 0, -cross, 1)), glm::vec3(world * glm::vec4(0, 0, cross, 1)), cCol, px(isSelected ? 2.0f : 1.2f), entId, 0.0f);
+				}
+			}
+
+			if (const auto* wind = reg.try_get<LocalWindComponent>(handle))
+			{
+				if (isSelected || m_Options.ShowLocalWindAll)
+				{
+					const float r = std::max(0.1f, wind->Radius);
+					const glm::vec4 windColor { 0.15f, 0.85f, 0.65f, isSelected ? 0.95f : 0.45f };
+					const glm::vec4 innerColor { 0.25f, 0.95f, 0.75f, isSelected ? 0.65f : 0.25f };
+					if (wind->Type == LocalWindType::Radial)
+					{
+						for (int axis = 0; axis < 3; ++axis)
+						{
+							Renderer2D::DrawThickCircle3D(world, glm::vec3(0.0f), r, axis, windColor, px(baseThick), 24, entId, 0.0f);
+							Renderer2D::DrawThickCircle3D(world, glm::vec3(0.0f), r * 0.5f, axis, innerColor, px(1.0f), 24, entId, 0.0f);
+						}
+						const float arrowLen = r * 0.35f;
+						const glm::vec3 dirs[6] = { {1,0,0}, {-1,0,0}, {0,1,0}, {0,-1,0}, {0,0,1}, {0,0,-1} };
+						for (const auto& d : dirs)
+							Renderer2D::DrawThickLine3D(glm::vec3(world * glm::vec4(d * (r * 0.15f), 1.0f)), glm::vec3(world * glm::vec4(d * (r * 0.15f + arrowLen), 1.0f)), windColor, px(baseThick), entId, 0.0f);
+					}
+					else
+					{
+						const glm::vec3 dir = (glm::length(wind->Direction) > 1e-4f) ? glm::normalize(wind->Direction) : glm::vec3(1.0f, 0.0f, 0.0f);
+						const float len = r * 1.2f;
+						Renderer2D::DrawThickLine3D(glm::vec3(world * glm::vec4(-dir * (len * 0.5f), 1.0f)), glm::vec3(world * glm::vec4(dir * (len * 0.5f), 1.0f)), windColor, px(baseThick * 1.5f), entId, 0.0f);
+						Renderer2D::DrawThickCircle3D(world, -dir * (len * 0.4f), r * 0.5f, 0, innerColor, px(1.0f), 24, entId, 0.0f);
+						Renderer2D::DrawThickCircle3D(world,  dir * (len * 0.4f), r * 0.5f, 0, windColor, px(baseThick), 24, entId, 0.0f);
+					}
+				}
+			}
+
+			if (const auto* giVol = reg.try_get<GIProbeVolumeComponent>(handle))
+			{
+				if (giVol->IsEnabled() && (isSelected || (m_Options.ShowColliderOutlines && m_Options.ShowAllColliders) || m_Options.ShowAllLights))
+				{
+					const glm::vec3 ext = glm::max(glm::abs(giVol->Extents), glm::vec3(0.1f));
+					const float scaleX = glm::length(glm::vec3(world[0]));
+					const float scaleY = glm::length(glm::vec3(world[1]));
+					const float scaleZ = glm::length(glm::vec3(world[2]));
+					const glm::vec3 worldScale(scaleX > 1e-4f ? scaleX : 1.0f, scaleY > 1e-4f ? scaleY : 1.0f, scaleZ > 1e-4f ? scaleZ : 1.0f);
+					const glm::vec4 innerColor = isSelected ? glm::vec4{ 1.0f, 0.80f, 0.22f, 0.96f } : glm::vec4{ 0.95f, 0.72f, 0.20f, 0.55f };
+					const glm::vec4 outerColor { 1.0f, 0.86f, 0.42f, 0.36f };
+					const float innerThick = isSelected ? baseThick * 1.45f : baseThick;
+					Renderer2D::DrawWireframeBox3D(world, -ext, ext, innerColor, px(innerThick), false, 0.0f, 0.0f, entId);
+					if (isSelected && giVol->BlendDistance > 0.05f)
+					{
+						const glm::vec3 outerExt = ext + glm::vec3(giVol->BlendDistance) / worldScale;
+						Renderer2D::DrawWireframeBox3D(world, -outerExt, outerExt, outerColor, px(baseThick * 0.9f), false, 0.0f, 0.0f, entId);
+					}
+					if (isSelected && giVol->ShowProbesGizmo())
+					{
+						const int nx = std::clamp<int>(giVol->GridCountX, 1, 6);
+						const int ny = std::clamp<int>(giVol->GridCountY, 1, 4);
+						const int nz = std::clamp<int>(giVol->GridCountZ, 1, 6);
+						const glm::vec3 worldHalfExt = ext * worldScale;
+						const float minWorldSpan = std::min(worldHalfExt.x / static_cast<float>(nx),
+							std::min(worldHalfExt.y / static_cast<float>(ny), worldHalfExt.z / static_cast<float>(nz)));
+						const float probeWorldRadius = std::clamp(minWorldSpan * 0.16f, 0.12f, 0.85f);
+						const float bounce = std::max(0.0f, giVol->BounceIntensity);
+						const glm::vec3 skyBounce = giVol->SkyBounceTint * bounce;
+						const glm::vec3 groundBounce = giVol->GroundBounceColor;
+						glm::mat4 probeBasis(1.0f);
+						for (int iy = 0; iy < ny; ++iy)
+						{
+							const float fy = (ny == 1) ? 0.0f : (2.0f * static_cast<float>(iy) / static_cast<float>(ny - 1) - 1.0f);
+							const float upFactor = 0.5f + 0.5f * fy;
+							const glm::vec3 fallbackTint = glm::clamp(glm::mix(groundBounce, skyBounce, upFactor), glm::vec3(0.08f), glm::vec3(1.0f));
+							const glm::vec4 probeColor { fallbackTint.r, fallbackTint.g, fallbackTint.b, 0.92f };
+							for (int iz = 0; iz < nz; ++iz)
+							{
+								const float fz = (nz == 1) ? 0.0f : (2.0f * static_cast<float>(iz) / static_cast<float>(nz - 1) - 1.0f);
+								for (int ix = 0; ix < nx; ++ix)
+								{
+									const float fx = (nx == 1) ? 0.0f : (2.0f * static_cast<float>(ix) / static_cast<float>(nx - 1) - 1.0f);
+									const glm::vec3 localProbePos(fx * ext.x, fy * ext.y, fz * ext.z);
+									const glm::vec3 worldProbePos = glm::vec3(world * glm::vec4(localProbePos, 1.0f));
+									glm::vec4 drawProbeColor = probeColor;
+									glm::vec3 bakedLinear(0.0f);
+									if (GIProbeSolver::TrySampleLiveProbeColor(worldProbePos, bakedLinear))
+									{
+										const glm::vec3 mapped = bakedLinear / (bakedLinear + glm::vec3(0.55f));
+										const glm::vec3 srgb(
+											std::pow(std::clamp(mapped.r, 0.0f, 1.0f), 1.0f / 2.2f),
+											std::pow(std::clamp(mapped.g, 0.0f, 1.0f), 1.0f / 2.2f),
+											std::pow(std::clamp(mapped.b, 0.0f, 1.0f), 1.0f / 2.2f));
+										drawProbeColor = glm::vec4(glm::clamp(srgb, glm::vec3(0.08f), glm::vec3(1.0f)), 0.92f);
+									}
+									probeBasis[3] = glm::vec4(worldProbePos, 1.0f);
+									for (int axis = 0; axis < 3; ++axis)
+										Renderer2D::DrawThickCircle3D(probeBasis, glm::vec3(0.0f), probeWorldRadius, axis, drawProbeColor, px(1.35f), 12, entId, 0.0f);
+								}
+							}
+						}
+					}
+				}
+			}
+
+			if (const auto* audioZone = reg.try_get<AudioZoneComponent>(handle))
+			{
+				if (isSelected || m_Options.ShowAllAudio)
+				{
+					const glm::vec4 zoneColor { pal.Warning.r, pal.Warning.g, pal.Warning.b, isSelected ? 0.90f : 0.45f };
+					const glm::vec3 ext(
+						std::max(0.05f, audioZone->HalfExtents[0]),
+						std::max(0.05f, audioZone->HalfExtents[1]),
+						std::max(0.05f, audioZone->HalfExtents[2]));
+					Renderer2D::DrawWireframeBox3D(world, -ext, ext, zoneColor, px(baseThick), false, 0.0f, 0.0f, entId);
+				}
+			}
+
+			if (isSelected)
+			{
+				if (const auto* decal = reg.try_get<DecalComponent>(handle))
+				{
+					const glm::vec4 decalColor { 1.0f, 0.55f, 0.05f, 0.98f };
+					const glm::vec3 h = decal->Extents;
+					Renderer2D::DrawWireframeBox3D(world, -h, h, decalColor, px(2.2f), false, 0.0f, 0.0f, entId);
+					const float forwardLen = std::max(0.15f, h.y * 1.35f);
+					const glm::vec3 arrowBase = glm::vec3(world * glm::vec4(0.0f, h.y, 0.0f, 1.0f));
+					const glm::vec3 arrowTip  = glm::vec3(world * glm::vec4(0.0f, -forwardLen, 0.0f, 1.0f));
+					Renderer2D::DrawThickLine3D(arrowBase, arrowTip, decalColor, px(3.0f), entId, 0.0f);
+					const float headSize = std::clamp(forwardLen * 0.15f, 0.04f, 0.4f);
+					const glm::vec3 headOffsets[4] = {
+						{  headSize, headSize, 0.0f }, { -headSize, headSize, 0.0f },
+						{ 0.0f, headSize,  headSize }, { 0.0f, headSize, -headSize }
+					};
+					for (const glm::vec3& ho : headOffsets)
+					{
+						Renderer2D::DrawThickLine3D(arrowTip,
+							glm::vec3(world * glm::vec4(glm::vec3(0.0f, -forwardLen, 0.0f) + ho, 1.0f)),
+							decalColor, px(2.8f), entId, 0.0f);
+					}
+					const glm::vec4 quadColor { 1.0f, 0.90f, 0.20f, 0.95f };
+					Renderer2D::DrawWireframePlane3D(world, { -h.x, -h.z }, { h.x, h.z }, quadColor, px(2.6f), 0.0f, 0.005f, entId);
+					Renderer2D::DrawThickLine3D(glm::vec3(world * glm::vec4(-h.x, 0.0f, 0.0f, 1.0f)), glm::vec3(world * glm::vec4(h.x, 0.0f, 0.0f, 1.0f)), quadColor, px(1.8f), entId, 0.005f);
+					Renderer2D::DrawThickLine3D(glm::vec3(world * glm::vec4(0.0f, 0.0f, -h.z, 1.0f)), glm::vec3(world * glm::vec4(0.0f, 0.0f, h.z, 1.0f)), quadColor, px(1.8f), entId, 0.005f);
+				}
+			}
+
+			if (const auto* partVol = reg.try_get<PartitionVolumeComponent>(handle))
+			{
+				if (partVol->Active && (isSelected || m_Options.ShowWorldPartition))
+				{
+					const glm::vec3 h = partVol->HalfExtents;
+					const glm::vec4 volumeColor { pal.Warning.r, pal.Warning.g, pal.Warning.b, isSelected ? 0.92f : 0.65f };
+					Renderer2D::DrawWireframeBox3D(world, -h, h, volumeColor, px(baseThick), false, 0.0f, 0.0f, entId);
+					if (m_Options.ShowWorldPartition)
+					{
+						const float subCell = static_cast<float>(partVol->OverrideCellSize > 0 ? partVol->OverrideCellSize : 16);
+						const glm::vec4 subGridColor { pal.Warning.r, pal.Warning.g, pal.Warning.b, 0.28f };
+						const float subY = -h.y + std::min(0.05f, std::max(0.001f, h.y * 0.5f));
+						for (float x = -h.x + subCell; x < h.x - 0.01f; x += subCell)
+							Renderer2D::DrawThickLine3D(glm::vec3(world * glm::vec4(x, subY, -h.z, 1.0f)), glm::vec3(world * glm::vec4(x, subY, h.z, 1.0f)), subGridColor, px(1.2f), entId, 0.002f);
+						for (float z = -h.z + subCell; z < h.z - 0.01f; z += subCell)
+							Renderer2D::DrawThickLine3D(glm::vec3(world * glm::vec4(-h.x, subY, z, 1.0f)), glm::vec3(world * glm::vec4(h.x, subY, z, 1.0f)), subGridColor, px(1.2f), entId, 0.002f);
+					}
+				}
+			}
+
+			if (const auto* obstacle = reg.try_get<NavMeshObstacleComponent>(handle))
+			{
+				const bool navObstaclesDrawn = m_Options.ShowNavMesh && m_Options.ShowNavObstacles;
+				if (!navObstaclesDrawn && (isSelected || (m_Options.ShowColliderOutlines && m_Options.ShowAllColliders)))
+				{
+					const glm::vec4 obsColor { 0.95f, 0.85f, 0.15f, alpha };
+					Renderer2D::DrawWireframeBox3D(world, -obstacle->Extents, obstacle->Extents, obsColor, px(baseThick), false, 0.002f, 0.004f, entId);
+				}
+			}
+
+			if (const auto* areaMod = reg.try_get<NavMeshAreaModifierComponent>(handle))
+			{
+				const bool navAreaCostsDrawn = m_Options.ShowNavMesh && m_Options.ShowNavAreaCosts;
+				if (!navAreaCostsDrawn && isSelected)
+				{
+					glm::vec4 areaColor { 0.35f, 0.95f, 0.35f, alpha };
+					if (areaMod->AreaType == 2)      areaColor = glm::vec4(0.70f, 0.35f, 0.95f, alpha);
+					else if (areaMod->AreaType == 3) areaColor = glm::vec4(0.95f, 0.45f, 0.15f, alpha);
+					else if (areaMod->AreaType == 4) areaColor = glm::vec4(0.95f, 0.20f, 0.20f, alpha);
+					else if (areaMod->AreaType == 5) areaColor = glm::vec4(0.15f, 0.85f, 0.95f, alpha);
+					Renderer2D::DrawWireframeBox3D(world, -areaMod->Extents, areaMod->Extents, areaColor, px(baseThick), false, 0.002f, 0.002f, entId);
+				}
+			}
+
+			if (isSelected)
+			{
+				if (reg.any_of<WaterBodyComponent>(handle))
+				{
+					const glm::vec4 waterColor { 0.05f, 0.85f, 0.95f, 0.95f };
+					const glm::vec4 gridColor  { 0.10f, 0.70f, 0.90f, 0.45f };
+					const glm::vec4 arrowColor { 0.95f, 0.85f, 0.20f, 1.00f };
+					Renderer2D::DrawWireframeBox3D(world, { -0.5f, -0.05f, -0.5f }, { 0.5f, 0.05f, 0.5f }, waterColor, px(2.0f), false, 0.0f, 0.0f, entId);
+					Renderer2D::DrawThickLine3D(glm::vec3(world * glm::vec4(-0.5f, 0.05f, 0.0f, 1.0f)), glm::vec3(world * glm::vec4(0.5f, 0.05f, 0.0f, 1.0f)), gridColor, px(1.2f), entId, 0.0f);
+					Renderer2D::DrawThickLine3D(glm::vec3(world * glm::vec4(0.0f, 0.05f, -0.5f, 1.0f)), glm::vec3(world * glm::vec4(0.0f, 0.05f, 0.5f, 1.0f)), gridColor, px(1.2f), entId, 0.0f);
+					const glm::vec3 waveDir = glm::normalize(glm::vec3(1.0f, 0.0f, 0.2f));
+					const glm::vec3 waveSide = glm::normalize(glm::cross(glm::vec3(0.0f, 1.0f, 0.0f), waveDir));
+					const glm::vec3 arrowStart = glm::vec3(0.0f, 0.08f, 0.0f) - waveDir * 0.22f;
+					const glm::vec3 arrowEnd   = glm::vec3(0.0f, 0.08f, 0.0f) + waveDir * 0.22f;
+					Renderer2D::DrawThickLine3D(glm::vec3(world * glm::vec4(arrowStart, 1.0f)), glm::vec3(world * glm::vec4(arrowEnd, 1.0f)), arrowColor, px(2.6f), entId, 0.0f);
+					Renderer2D::DrawThickLine3D(glm::vec3(world * glm::vec4(arrowEnd, 1.0f)), glm::vec3(world * glm::vec4(arrowEnd - waveDir * 0.06f + waveSide * 0.035f, 1.0f)), arrowColor, px(2.6f), entId, 0.0f);
+					Renderer2D::DrawThickLine3D(glm::vec3(world * glm::vec4(arrowEnd, 1.0f)), glm::vec3(world * glm::vec4(arrowEnd - waveDir * 0.06f - waveSide * 0.035f, 1.0f)), arrowColor, px(2.6f), entId, 0.0f);
+					for (float off : { -0.12f, 0.0f, 0.10f })
+					{
+						const glm::vec3 rc = glm::vec3(0.0f, 0.08f, 0.0f) + waveDir * off;
+						const float cs = 0.08f * (1.0f - std::abs(off) * 2.0f);
+						Renderer2D::DrawThickLine3D(glm::vec3(world * glm::vec4(rc - waveSide * cs, 1.0f)), glm::vec3(world * glm::vec4(rc + waveSide * cs, 1.0f)), arrowColor, px(1.6f), entId, 0.0f);
+					}
+				}
+			}
+		}
+
+		for (const entt::entity handle : reg.view<TransformComponent>())
+		{
+			const bool isSelected = (handle == selectedHandle);
+			if (!isSelected && !m_ActiveScene->IsEntityInActiveDataLayers(handle))
+				continue;
+			if (!m_Options.ShowColliderOutlines || (!isSelected && !m_Options.ShowAllColliders))
+				continue;
+
+			const glm::mat4 world = worldMatrixOf(handle);
+			const int entId = static_cast<int>(handle);
+			const float alpha = isSelected ? 0.95f : 0.50f;
+			const float baseThick = isSelected ? 1.8f : 1.1f;
+			const glm::vec4 colColor = isSelected ? colliderSelected : colliderColor;
+
+			if (const auto* box2d = reg.try_get<BoxCollider2DComponent>(handle))
+			{
+				const float hx = std::max(0.0f, box2d->Size.x);
+				const float hy = std::max(0.0f, box2d->Size.y);
+				const glm::vec3 c { box2d->Offset.x, box2d->Offset.y, 0.0f };
+				const glm::vec3 corners[4] = {
+					glm::vec3(world * glm::vec4(c + glm::vec3(-hx, -hy, 0.0f), 1.0f)),
+					glm::vec3(world * glm::vec4(c + glm::vec3( hx, -hy, 0.0f), 1.0f)),
+					glm::vec3(world * glm::vec4(c + glm::vec3( hx,  hy, 0.0f), 1.0f)),
+					glm::vec3(world * glm::vec4(c + glm::vec3(-hx,  hy, 0.0f), 1.0f))
+				};
+				for (int i = 0; i < 4; ++i)
+					Renderer2D::DrawThickLine3D(corners[i], corners[(i + 1) % 4], colColor, px(baseThick), entId, 0.004f);
+			}
+			if (const auto* circle2d = reg.try_get<CircleCollider2DComponent>(handle); circle2d && (!m_Options.ShowDebugColliders || !circle2d->ShowCollider))
+			{
+				if (circle2d->Radius > 0.0f)
+					Renderer2D::DrawThickCircle3D(world, { circle2d->Offset.x, circle2d->Offset.y, 0.0f }, circle2d->Radius, 0, colColor, px(baseThick), 24, entId, 0.004f);
+			}
+			if (const auto* cap2d = reg.try_get<CapsuleCollider2DComponent>(handle); cap2d && (!m_Options.ShowDebugColliders || !cap2d->ShowCollider))
+			{
+				const float r = std::max(0.01f, cap2d->Radius);
+				const float halfLen = std::max(0.0f, cap2d->Length * 0.5f);
+				const glm::vec3 c { cap2d->Offset.x, cap2d->Offset.y, 0.0f };
+				constexpr float kPi = 3.141592653589793f;
+				constexpr int kHalfSegs = 16;
+				if (cap2d->Direction == 0)
+				{
+					const glm::vec3 cTop = c + glm::vec3(0.0f, halfLen, 0.0f);
+					const glm::vec3 cBot = c - glm::vec3(0.0f, halfLen, 0.0f);
+					Renderer2D::DrawThickLine3D(glm::vec3(world * glm::vec4(cBot + glm::vec3(-r, 0, 0), 1.0f)), glm::vec3(world * glm::vec4(cTop + glm::vec3(-r, 0, 0), 1.0f)), colColor, px(baseThick), entId, 0.004f);
+					Renderer2D::DrawThickLine3D(glm::vec3(world * glm::vec4(cBot + glm::vec3( r, 0, 0), 1.0f)), glm::vec3(world * glm::vec4(cTop + glm::vec3( r, 0, 0), 1.0f)), colColor, px(baseThick), entId, 0.004f);
+					for (int i = 0; i < kHalfSegs; ++i)
+					{
+						const float a0 = kPi * static_cast<float>(i) / static_cast<float>(kHalfSegs);
+						const float a1 = kPi * static_cast<float>(i + 1) / static_cast<float>(kHalfSegs);
+						Renderer2D::DrawThickLine3D(glm::vec3(world * glm::vec4(cTop + glm::vec3(std::cos(a0) * r, std::sin(a0) * r, 0.0f), 1.0f)), glm::vec3(world * glm::vec4(cTop + glm::vec3(std::cos(a1) * r, std::sin(a1) * r, 0.0f), 1.0f)), colColor, px(baseThick), entId, 0.004f);
+						Renderer2D::DrawThickLine3D(glm::vec3(world * glm::vec4(cBot + glm::vec3(-std::cos(a0) * r, -std::sin(a0) * r, 0.0f), 1.0f)), glm::vec3(world * glm::vec4(cBot + glm::vec3(-std::cos(a1) * r, -std::sin(a1) * r, 0.0f), 1.0f)), colColor, px(baseThick), entId, 0.004f);
+					}
+				}
+				else
+				{
+					const glm::vec3 cR = c + glm::vec3(halfLen, 0.0f, 0.0f);
+					const glm::vec3 cL = c - glm::vec3(halfLen, 0.0f, 0.0f);
+					Renderer2D::DrawThickLine3D(glm::vec3(world * glm::vec4(cL + glm::vec3(0,  r, 0), 1.0f)), glm::vec3(world * glm::vec4(cR + glm::vec3(0,  r, 0), 1.0f)), colColor, px(baseThick), entId, 0.004f);
+					Renderer2D::DrawThickLine3D(glm::vec3(world * glm::vec4(cL + glm::vec3(0, -r, 0), 1.0f)), glm::vec3(world * glm::vec4(cR + glm::vec3(0, -r, 0), 1.0f)), colColor, px(baseThick), entId, 0.004f);
+					for (int i = 0; i < kHalfSegs; ++i)
+					{
+						const float a0 = -kPi * 0.5f + kPi * static_cast<float>(i) / static_cast<float>(kHalfSegs);
+						const float a1 = -kPi * 0.5f + kPi * static_cast<float>(i + 1) / static_cast<float>(kHalfSegs);
+						Renderer2D::DrawThickLine3D(glm::vec3(world * glm::vec4(cR + glm::vec3(std::cos(a0) * r, std::sin(a0) * r, 0.0f), 1.0f)), glm::vec3(world * glm::vec4(cR + glm::vec3(std::cos(a1) * r, std::sin(a1) * r, 0.0f), 1.0f)), colColor, px(baseThick), entId, 0.004f);
+						Renderer2D::DrawThickLine3D(glm::vec3(world * glm::vec4(cL + glm::vec3(-std::cos(a0) * r, -std::sin(a0) * r, 0.0f), 1.0f)), glm::vec3(world * glm::vec4(cL + glm::vec3(-std::cos(a1) * r, -std::sin(a1) * r, 0.0f), 1.0f)), colColor, px(baseThick), entId, 0.004f);
+					}
+				}
+			}
+			if (const auto* poly2d = reg.try_get<PolygonCollider2DComponent>(handle); poly2d && (!m_Options.ShowDebugColliders || !poly2d->ShowCollider))
+			{
+				const auto pts = poly2d->GetPoints();
+				const glm::vec3 offset { poly2d->Offset.x, poly2d->Offset.y, 0.0f };
+				if (pts.size() >= 3)
+				{
+					for (size_t i = 0; i < pts.size(); ++i)
+					{
+						const glm::vec3 p0 = offset + glm::vec3(pts[i].x, pts[i].y, 0.0f);
+						const glm::vec3 p1 = offset + glm::vec3(pts[(i + 1) % pts.size()].x, pts[(i + 1) % pts.size()].y, 0.0f);
+						Renderer2D::DrawThickLine3D(glm::vec3(world * glm::vec4(p0, 1.0f)), glm::vec3(world * glm::vec4(p1, 1.0f)), colColor, px(baseThick), entId, 0.004f);
+					}
+				}
+			}
+			if (const auto* chain2d = reg.try_get<ChainCollider2DComponent>(handle); chain2d && (!m_Options.ShowDebugColliders || !chain2d->ShowCollider))
+			{
+				const auto pts = chain2d->GetPoints();
+				const glm::vec3 offset { chain2d->Offset.x, chain2d->Offset.y, 0.0f };
+				if (pts.size() >= 2)
+				{
+					const size_t segCount = chain2d->Loop ? pts.size() : (pts.size() - 1);
+					for (size_t i = 0; i < segCount; ++i)
+					{
+						const glm::vec3 p0 = offset + glm::vec3(pts[i].x, pts[i].y, 0.0f);
+						const glm::vec3 p1 = offset + glm::vec3(pts[(i + 1) % pts.size()].x, pts[(i + 1) % pts.size()].y, 0.0f);
+						Renderer2D::DrawThickLine3D(glm::vec3(world * glm::vec4(p0, 1.0f)), glm::vec3(world * glm::vec4(p1, 1.0f)), colColor, px(baseThick), entId, 0.004f);
+					}
+				}
+			}
+
+			if (const auto* veh = reg.try_get<VehicleComponent>(handle))
+			{
+				const glm::vec4 vehColor { 0.25f, 0.80f, 1.0f, isSelected ? 0.95f : 0.60f };
+				const float halfWb = std::max(0.25f, veh->Wheelbase * 0.5f);
+				const float halfTr = std::max(0.25f, veh->TrackWidth * 0.5f);
+				const float susp = std::max(0.05f, veh->SuspensionRestLength);
+				const float wr = std::max(0.08f, veh->WheelRadius);
+				const float steerRad = glm::radians(std::clamp(veh->MaxSteerAngleDeg, 5.0f, 60.0f)) * std::clamp(veh->SteerInput, -1.0f, 1.0f);
+				const auto* vehTr = reg.try_get<TransformComponent>(handle);
+				const glm::mat4 vehWorld = vehTr
+					? (glm::translate(glm::mat4(1.0f), vehTr->Location) * glm::mat4_cast(glm::normalize(vehTr->Rotation)))
+					: world;
+				Renderer2D::DrawThickLine3D(glm::vec3(vehWorld * glm::vec4(0.0f, 0.0f, -halfWb, 1.0f)), glm::vec3(vehWorld * glm::vec4(0.0f, 0.0f, halfWb, 1.0f)), vehColor, px(baseThick), entId, 0.004f);
+				Renderer2D::DrawThickLine3D(glm::vec3(vehWorld * glm::vec4(-halfTr, 0.0f,  halfWb, 1.0f)), glm::vec3(vehWorld * glm::vec4(halfTr, 0.0f,  halfWb, 1.0f)), vehColor, px(baseThick), entId, 0.004f);
+				Renderer2D::DrawThickLine3D(glm::vec3(vehWorld * glm::vec4(-halfTr, 0.0f, -halfWb, 1.0f)), glm::vec3(vehWorld * glm::vec4(halfTr, 0.0f, -halfWb, 1.0f)), vehColor, px(baseThick), entId, 0.004f);
+				const glm::vec3 hubs[4] = { {-halfTr, 0, halfWb}, {halfTr, 0, halfWb}, {-halfTr, 0, -halfWb}, {halfTr, 0, -halfWb} };
+				for (int w = 0; w < 4; ++w)
+				{
+					const glm::vec3 topPt = hubs[w];
+					const glm::vec3 wc = topPt - glm::vec3(0.0f, susp, 0.0f);
+					Renderer2D::DrawThickLine3D(glm::vec3(vehWorld * glm::vec4(topPt, 1.0f)), glm::vec3(vehWorld * glm::vec4(wc, 1.0f)), vehColor, px(baseThick * 1.15f), entId, 0.004f);
+					const float yaw = (w < 2) ? steerRad : 0.0f;
+					const glm::vec3 wFwd(std::sin(yaw), 0.0f, std::cos(yaw));
+					const glm::vec3 wUp(0.0f, 1.0f, 0.0f);
+					for (int s = 0; s < 16; ++s)
+					{
+						const float a0 = 6.2831853f * static_cast<float>(s) / 16.0f;
+						const float a1 = 6.2831853f * static_cast<float>(s + 1) / 16.0f;
+						const glm::vec3 p0 = wc + (wFwd * std::cos(a0) + wUp * std::sin(a0)) * wr;
+						const glm::vec3 p1 = wc + (wFwd * std::cos(a1) + wUp * std::sin(a1)) * wr;
+						Renderer2D::DrawThickLine3D(glm::vec3(vehWorld * glm::vec4(p0, 1.0f)), glm::vec3(vehWorld * glm::vec4(p1, 1.0f)), vehColor, px(baseThick), entId, 0.004f);
+					}
+				}
+			}
+
+			if (const auto* buoy = reg.try_get<BuoyancyComponent>(handle))
+			{
+				const glm::vec4 buoyColor { 0.15f, 0.88f, 0.95f, isSelected ? 0.95f : 0.60f };
+				const glm::vec3 worldPos = glm::vec3(world[3]);
+				const float wy = buoy->WaterLevelY;
+				const float ph = 1.25f;
+				const glm::vec3 wc[4] = { {worldPos.x - ph, wy, worldPos.z - ph}, {worldPos.x + ph, wy, worldPos.z - ph}, {worldPos.x + ph, wy, worldPos.z + ph}, {worldPos.x - ph, wy, worldPos.z + ph} };
+				for (int i = 0; i < 4; ++i)
+					Renderer2D::DrawThickLine3D(wc[i], wc[(i + 1) % 4], buoyColor, px(baseThick), entId, 0.0f);
+				Renderer2D::DrawThickLine3D(worldPos, { worldPos.x, wy, worldPos.z }, buoyColor, px(baseThick * 0.9f), entId, 0.0f);
+				if (glm::length(buoy->FlowVelocity) > 0.05f)
+				{
+					const glm::vec3 flowEnd = glm::vec3(worldPos.x, wy, worldPos.z) + glm::normalize(buoy->FlowVelocity) * std::min(2.0f, glm::length(buoy->FlowVelocity));
+					Renderer2D::DrawThickLine3D({ worldPos.x, wy, worldPos.z }, flowEnd, buoyColor, px(baseThick * 1.2f), entId, 0.0f);
+				}
+			}
+
+			if (const auto* dest = reg.try_get<DestructibleComponent>(handle); dest && dest->IsFractured == 0)
+			{
+				const glm::vec4 destColor { 1.0f, 0.35f, 0.30f, isSelected ? 0.95f : 0.60f };
+				const glm::vec3 he = reg.all_of<BoxCollider3DComponent>(handle) ? glm::abs(reg.get<BoxCollider3DComponent>(handle).HalfExtents) : glm::vec3(0.5f);
+				const int chunks = std::clamp(static_cast<int>(dest->ChunkCount), 4, 16);
+				uint32_t seed = dest->FractureSeed ? dest->FractureSeed : 1337u;
+				auto nextF = [&seed]() -> float { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; return (static_cast<float>(seed & 0xFFFFu) / 32768.0f) - 1.0f; };
+				for (int i = 0; i < chunks; ++i)
+				{
+					const glm::vec3 crackEnd(nextF() * he.x, nextF() * he.y, nextF() * he.z);
+					Renderer2D::DrawThickLine3D(glm::vec3(world[3]), glm::vec3(world * glm::vec4(crackEnd, 1.0f)), destColor, px(baseThick), entId, 0.004f);
+				}
+			}
+
+			if (const auto* joint = reg.try_get<JointComponent>(handle))
+			{
+				const glm::vec4 jointColor { 1.0f, 0.90f, 0.25f, isSelected ? 0.95f : 0.65f };
+				const auto* jTr = reg.try_get<TransformComponent>(handle);
+				const glm::quat jRot = jTr ? glm::normalize(jTr->Rotation) : glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+				const glm::vec3 jPos = jTr ? jTr->Location : glm::vec3(world[3]);
+				const glm::vec3 anchorA = jPos + jRot * joint->AnchorSelf;
+				const glm::vec3 axisNorm = glm::length(joint->Axis) > 1e-4f ? glm::normalize(joint->Axis) : glm::vec3(0.0f, 1.0f, 0.0f);
+				const glm::vec3 rawWorldAxis = jRot * axisNorm;
+				const glm::vec3 worldAxis = glm::length(rawWorldAxis) > 1e-4f ? glm::normalize(rawWorldAxis) : glm::vec3(0.0f, 1.0f, 0.0f);
+				Renderer2D::DrawThickLine3D(anchorA - worldAxis * 0.45f, anchorA + worldAxis * 0.45f, jointColor, px(baseThick * 1.15f), entId, 0.0f);
+				if (joint->Connected != entt::null && reg.valid(joint->Connected))
+				{
+					if (const auto* otherTr = reg.try_get<TransformComponent>(joint->Connected))
+					{
+						const glm::vec3 anchorB = otherTr->Location + glm::normalize(otherTr->Rotation) * joint->AnchorOther;
+						Renderer2D::DrawThickLine3D(anchorA, anchorB, jointColor, px(baseThick), entId, 0.0f);
+					}
+				}
+			}
+
+			if (const auto* smartObj = reg.try_get<SmartObjectComponent>(handle))
+			{
+				if (isSelected || smartObj->Enabled)
+				{
+					const glm::vec4 smartCol { 0.25f, 0.95f, 0.55f, alpha };
+					const glm::vec4 dimSmart { 0.25f, 0.95f, 0.55f, alpha * 0.4f };
+					const float r = std::max(0.1f, smartObj->InteractionDistance);
+					Renderer2D::DrawThickCircle3D(world, glm::vec3(0.0f), r, 1, smartCol, px(baseThick * 1.5f), 24, entId, 0.0f);
+					Renderer2D::DrawThickCircle3D(world, glm::vec3(0.0f), r, 0, dimSmart, px(1.0f), 24, entId, 0.0f);
+					Renderer2D::DrawThickCircle3D(world, glm::vec3(0.0f), r, 2, dimSmart, px(1.0f), 24, entId, 0.0f);
+					Renderer2D::DrawThickLine3D(glm::vec3(world[3]), glm::vec3(world * glm::vec4(smartObj->SlotOffset, 1.0f)), dimSmart, px(baseThick), entId, 0.0f);
+					const float rad = glm::radians(smartObj->FacingAngleDeg);
+					const glm::vec3 fDir { std::sin(rad), 0.0f, -std::cos(rad) };
+					const glm::vec3 sDir { std::cos(rad), 0.0f,  std::sin(rad) };
+					const float aLen = std::clamp(r * 0.4f, 0.3f, 1.2f);
+					const glm::vec3 sTip = smartObj->SlotOffset + fDir * aLen;
+					Renderer2D::DrawThickLine3D(glm::vec3(world * glm::vec4(smartObj->SlotOffset, 1.0f)), glm::vec3(world * glm::vec4(sTip, 1.0f)), smartCol, px(baseThick * 1.6f), entId, 0.0f);
+					const float hLen = aLen * 0.25f;
+					Renderer2D::DrawThickLine3D(glm::vec3(world * glm::vec4(sTip, 1.0f)), glm::vec3(world * glm::vec4(sTip - fDir * hLen + sDir * (hLen * 0.6f), 1.0f)), smartCol, px(baseThick * 1.4f), entId, 0.0f);
+					Renderer2D::DrawThickLine3D(glm::vec3(world * glm::vec4(sTip, 1.0f)), glm::vec3(world * glm::vec4(sTip - fDir * hLen - sDir * (hLen * 0.6f), 1.0f)), smartCol, px(baseThick * 1.4f), entId, 0.0f);
+				}
+			}
+
+			if (const auto* fb = reg.try_get<FabrikIkComponent>(handle); fb && fb->Enabled != 0 && fb->Weight > 0.01f)
+			{
+				const glm::vec3 shoulderPos = glm::vec3(world * glm::vec4(0.0f, 1.35f, 0.0f, 1.0f));
+				const glm::vec3 tgt = fb->TargetWorldPos;
+				const glm::vec4 fbCol = fb->ReachedTarget ? glm::vec4{ 0.25f, 0.96f, 0.45f, isSelected ? 0.95f : 0.65f } : glm::vec4{ 0.98f, 0.72f, 0.20f, isSelected ? 0.95f : 0.65f };
+				Renderer2D::DrawThickLine3D(shoulderPos, tgt, fbCol, px(baseThick * 1.4f), entId, 0.0f);
+				const float cs = 0.14f;
+				Renderer2D::DrawThickLine3D(tgt - glm::vec3(cs, 0, 0), tgt + glm::vec3(cs, 0, 0), fbCol, px(baseThick), entId, 0.0f);
+				Renderer2D::DrawThickLine3D(tgt - glm::vec3(0, cs, 0), tgt + glm::vec3(0, cs, 0), fbCol, px(baseThick), entId, 0.0f);
+				Renderer2D::DrawThickLine3D(tgt - glm::vec3(0, 0, cs), tgt + glm::vec3(0, 0, cs), fbCol, px(baseThick), entId, 0.0f);
+			}
+			if (const auto* mm = reg.try_get<MotionMatchingComponent>(handle); mm && mm->Enabled != 0)
+			{
+				const glm::vec3 basePos = glm::vec3(world[3]) + glm::vec3(0.0f, 0.08f, 0.0f);
+				const glm::vec4 mmCol { 0.20f, 0.85f, 1.0f, isSelected ? 0.95f : 0.60f };
+				glm::vec3 prevPt = basePos;
+				for (float hor : { 0.2f, 0.4f, 0.6f })
+				{
+					const glm::vec3 pt = basePos + glm::vec3(mm->DesiredVelocity.x, 0.0f, mm->DesiredVelocity.z) * hor;
+					Renderer2D::DrawThickLine3D(prevPt, pt, mmCol, px(baseThick * 1.4f), entId, 0.004f);
+					Renderer2D::DrawThickLine3D(pt - glm::vec3(0.07f, 0, 0), pt + glm::vec3(0.07f, 0, 0), mmCol, px(baseThick), entId, 0.004f);
+					Renderer2D::DrawThickLine3D(pt - glm::vec3(0, 0, 0.07f), pt + glm::vec3(0, 0, 0.07f), mmCol, px(baseThick), entId, 0.004f);
+					prevPt = pt;
+				}
+			}
+			if (const auto* aim = reg.try_get<AimIkComponent>(handle); aim && aim->Enabled != 0 && aim->Weight > 0.01f)
+			{
+				const glm::vec3 eyePos = glm::vec3(world * glm::vec4(0.0f, 1.55f, 0.0f, 1.0f));
+				const glm::vec3 tgt = aim->TargetWorldPos;
+				const glm::vec4 aimCol { 0.25f, 0.90f, 1.0f, isSelected ? 0.95f : 0.55f };
+				Renderer2D::DrawThickLine3D(eyePos, tgt, aimCol, px(baseThick), entId, 0.0f);
+				const float cs = 0.14f;
+				Renderer2D::DrawThickLine3D(tgt - glm::vec3(cs, 0, 0), tgt + glm::vec3(cs, 0, 0), aimCol, px(baseThick), entId, 0.0f);
+				Renderer2D::DrawThickLine3D(tgt - glm::vec3(0, cs, 0), tgt + glm::vec3(0, cs, 0), aimCol, px(baseThick), entId, 0.0f);
+				Renderer2D::DrawThickLine3D(tgt - glm::vec3(0, 0, cs), tgt + glm::vec3(0, 0, cs), aimCol, px(baseThick), entId, 0.0f);
+			}
+			if (const auto* sock = reg.try_get<BoneSocketAttachmentComponent>(handle); sock && sock->Enabled != 0)
+			{
+				const float aLen = 0.22f;
+				const float sa = isSelected ? 0.95f : 0.65f;
+				Renderer2D::DrawThickLine3D(glm::vec3(world[3]), glm::vec3(world * glm::vec4(aLen, 0, 0, 1)), { 0.95f, 0.28f, 0.28f, sa }, px(baseThick), entId, 0.0f);
+				Renderer2D::DrawThickLine3D(glm::vec3(world[3]), glm::vec3(world * glm::vec4(0, aLen, 0, 1)), { 0.30f, 0.92f, 0.42f, sa }, px(baseThick), entId, 0.0f);
+				Renderer2D::DrawThickLine3D(glm::vec3(world[3]), glm::vec3(world * glm::vec4(0, 0, aLen, 1)), { 0.32f, 0.62f, 0.98f, sa }, px(baseThick), entId, 0.0f);
+			}
+			if (const auto* sb = reg.try_get<SpringBoneComponent>(handle); sb && sb->Enabled != 0)
+			{
+				const float colRad = std::max(0.04f, sb->ColliderRadius);
+				const glm::vec4 sbCol { 0.98f, 0.45f, 0.85f, isSelected ? 0.95f : 0.60f };
+				const float chainLen = 0.30f * static_cast<float>(std::max<uint8_t>(static_cast<uint8_t>(1), sb->ChainDepth));
+				const glm::vec3 endLocal(0.0f, -chainLen, 0.0f);
+				Renderer2D::DrawThickLine3D(glm::vec3(world[3]), glm::vec3(world * glm::vec4(endLocal, 1.0f)), sbCol, px(baseThick * 1.5f), entId, 0.0f);
+				Renderer2D::DrawThickCircle3D(world, endLocal, colRad, 0, sbCol, px(baseThick), 12, entId, 0.0f);
+				Renderer2D::DrawThickCircle3D(world, endLocal, colRad, 1, sbCol, px(baseThick), 12, entId, 0.0f);
+			}
+			if (isSelected)
+			{
+				if (const auto* cloth = reg.try_get<CharacterClothComponent>(handle))
+				{
+					if (cloth->Enabled != 0 && cloth->ShowCollisionCapsules != 0)
+					{
+						std::vector<ClothBodyCapsule> capsules;
+						CharacterClothSystem::GatherCollisionCapsules(*m_ActiveScene, handle, capsules);
+						const glm::vec4 clothCol = (cloth->CollideWithSkeleton != 0) ? glm::vec4{ 0.18f, 0.88f, 0.96f, 0.92f } : glm::vec4{ 0.65f, 0.72f, 0.78f, 0.55f };
+						constexpr float kPi = 3.141592653589793f;
+						constexpr float kTwoPi = 6.28318530718f;
+						for (const ClothBodyCapsule& cap : capsules)
+						{
+							const glm::vec3 diff = cap.PointB - cap.PointA;
+							const float len = glm::length(diff);
+							const glm::vec3 axis = (len > 1e-5f) ? (diff / len) : glm::vec3(0.0f, 1.0f, 0.0f);
+							const glm::vec3 refUp = (std::abs(axis.y) < 0.9f) ? glm::vec3(0.0f, 1.0f, 0.0f) : glm::vec3(1.0f, 0.0f, 0.0f);
+							const glm::vec3 u = glm::normalize(glm::cross(axis, refUp));
+							const glm::vec3 v = glm::normalize(glm::cross(axis, u));
+							const float r = std::max(0.005f, cap.Radius);
+							for (int s = 0; s < 16; ++s)
+							{
+								const float a0 = (static_cast<float>(s) / 16.0f) * kTwoPi;
+								const float a1 = (static_cast<float>(s + 1) / 16.0f) * kTwoPi;
+								const glm::vec3 off0 = (u * std::cos(a0) + v * std::sin(a0)) * r;
+								const glm::vec3 off1 = (u * std::cos(a1) + v * std::sin(a1)) * r;
+								Renderer2D::DrawThickLine3D(cap.PointA + off0, cap.PointA + off1, clothCol, px(baseThick), entId, 0.003f);
+								Renderer2D::DrawThickLine3D(cap.PointB + off0, cap.PointB + off1, clothCol, px(baseThick), entId, 0.003f);
+							}
+							for (int s = 0; s < 8; ++s)
+							{
+								const float a0 = (static_cast<float>(s) / 8.0f) * kPi;
+								const float a1 = (static_cast<float>(s + 1) / 8.0f) * kPi;
+								Renderer2D::DrawThickLine3D(cap.PointA + (u * std::cos(a0) - axis * std::sin(a0)) * r, cap.PointA + (u * std::cos(a1) - axis * std::sin(a1)) * r, clothCol, px(baseThick * 0.85f), entId, 0.003f);
+								Renderer2D::DrawThickLine3D(cap.PointB + (u * std::cos(a0) + axis * std::sin(a0)) * r, cap.PointB + (u * std::cos(a1) + axis * std::sin(a1)) * r, clothCol, px(baseThick * 0.85f), entId, 0.003f);
+							}
+							Renderer2D::DrawThickLine3D(cap.PointA + u * r, cap.PointB + u * r, clothCol, px(baseThick), entId, 0.003f);
+							Renderer2D::DrawThickLine3D(cap.PointA - u * r, cap.PointB - u * r, clothCol, px(baseThick), entId, 0.003f);
+							Renderer2D::DrawThickLine3D(cap.PointA + v * r, cap.PointB + v * r, clothCol, px(baseThick), entId, 0.003f);
+							Renderer2D::DrawThickLine3D(cap.PointA - v * r, cap.PointB - v * r, clothCol, px(baseThick), entId, 0.003f);
+						}
+					}
+				}
+			}
+		}
+
+		if (hasSelected)
+		{
+			entt::entity splineHandle = entt::null;
+			if (reg.any_of<SplineComponent>(selectedHandle))
+				splineHandle = selectedHandle;
+			else if (const auto* hc = reg.try_get<HierarchyComponent>(selectedHandle))
+			{
+				if (hc->Parent != entt::null && reg.valid(hc->Parent) && reg.any_of<SplineComponent>(hc->Parent))
+					splineHandle = hc->Parent;
+			}
+			if (splineHandle != entt::null)
+			{
+				const auto& sc = reg.get<SplineComponent>(splineHandle);
+				const auto& children = Hierarchy::ChildrenOf(reg, splineHandle);
+				if (children.size() >= 2)
+				{
+					Spline3D spline;
+					std::vector<glm::vec3> knotPos;
+					std::vector<entt::entity> knotEnts;
+					for (entt::entity kh : children)
+					{
+						if (!reg.valid(kh) || !reg.any_of<TransformComponent>(kh)) continue;
+						const glm::vec3 wp = glm::vec3(worldMatrixOf(kh)[3]);
+						spline.AddPoint(wp);
+						knotPos.push_back(wp);
+						knotEnts.push_back(kh);
+					}
+					if (knotPos.size() >= 2)
+					{
+						spline.SetClosedLoop(sc.ClosedLoop != 0);
+						spline.UpdateTangents();
+						const glm::vec4 splineGold { 1.0f, 0.82f, 0.18f, 0.95f };
+						const glm::vec4 roadEdgeCol { 0.95f, 0.72f, 0.15f, 0.55f };
+						const glm::vec4 roadRungCol { 0.85f, 0.65f, 0.10f, 0.35f };
+						constexpr int kSamples = 80;
+						const float halfRoadW = sc.RoadWidth * 0.5f;
+						glm::vec3 prevCenter(0.0f), prevLeft(0.0f), prevRight(0.0f);
+						for (int i = 0; i <= kSamples; ++i)
+						{
+							const float t = static_cast<float>(i) / static_cast<float>(kSamples);
+							glm::vec3 curPos(0.0f), curTan(0.0f, 0.0f, 1.0f);
+							spline.SamplePoint(t, curPos, curTan);
+							glm::vec3 side = glm::cross(curTan, glm::vec3(0.0f, 1.0f, 0.0f));
+							side = (glm::length(side) < 1e-4f) ? glm::vec3(1.0f, 0.0f, 0.0f) : glm::normalize(side);
+							side *= halfRoadW;
+							const glm::vec3 curLeft = curPos - side;
+							const glm::vec3 curRight = curPos + side;
+							if (i > 0)
+							{
+								Renderer2D::DrawThickLine3D(prevCenter, curPos, splineGold, px(2.4f), static_cast<int>(splineHandle), 0.008f);
+								if (sc.ExtrudeRoad)
+								{
+									Renderer2D::DrawThickLine3D(prevLeft, curLeft, roadEdgeCol, px(1.4f), static_cast<int>(splineHandle), 0.008f);
+									Renderer2D::DrawThickLine3D(prevRight, curRight, roadEdgeCol, px(1.4f), static_cast<int>(splineHandle), 0.008f);
+									if (i % 4 == 0)
+										Renderer2D::DrawThickLine3D(curLeft, curRight, roadRungCol, px(1.0f), static_cast<int>(splineHandle), 0.008f);
+								}
+							}
+							prevCenter = curPos; prevLeft = curLeft; prevRight = curRight;
+						}
+						for (size_t k = 0; k < knotPos.size(); ++k)
+						{
+							const bool isKSel = (knotEnts[k] == selectedHandle);
+							const glm::vec4 kCol = isKSel ? glm::vec4{ 1.0f, 1.0f, 1.0f, 0.95f } : glm::vec4{ 0.20f, 0.90f, 0.40f, 0.85f };
+							const float kd = isKSel ? 0.45f : 0.30f;
+							const float kth = px(isKSel ? 2.2f : 1.5f);
+							const glm::vec3 kp = knotPos[k];
+							const glm::vec3 dX0 = kp + glm::vec3(-kd, 0, 0), dX1 = kp + glm::vec3(kd, 0, 0);
+							const glm::vec3 dZ0 = kp + glm::vec3(0, 0, -kd), dZ1 = kp + glm::vec3(0, 0, kd);
+							const glm::vec3 dY0 = kp + glm::vec3(0, -kd, 0), dY1 = kp + glm::vec3(0, kd, 0);
+							Renderer2D::DrawThickLine3D(dX0, dZ0, kCol, kth, static_cast<int>(knotEnts[k]), 0.005f);
+							Renderer2D::DrawThickLine3D(dZ0, dX1, kCol, kth, static_cast<int>(knotEnts[k]), 0.005f);
+							Renderer2D::DrawThickLine3D(dX1, dZ1, kCol, kth, static_cast<int>(knotEnts[k]), 0.005f);
+							Renderer2D::DrawThickLine3D(dZ1, dX0, kCol, kth, static_cast<int>(knotEnts[k]), 0.005f);
+							Renderer2D::DrawThickLine3D(dY0, dY1, kCol, kth, static_cast<int>(knotEnts[k]), 0.005f);
+						}
+					}
+				}
+			}
+
+			if (reg.all_of<TransformComponent, BiomePCGComponent>(selectedHandle))
+			{
+				const auto& pcg = reg.get<BiomePCGComponent>(selectedHandle);
+				const glm::mat4 pcgWorld = worldMatrixOf(selectedHandle);
+				const glm::vec3 entCenter = glm::vec3(pcgWorld[3]);
+				const float sx = glm::length(glm::vec3(pcgWorld[0]));
+				const float sy = glm::length(glm::vec3(pcgWorld[1]));
+				const float sz = glm::length(glm::vec3(pcgWorld[2]));
+				const float scaleFactor = std::max({ sx, sz, 0.1f });
+				const float pcgRadius = std::max(2.0f, pcg.BoundsRadius * scaleFactor);
+				const float halfH = std::max(2.0f, pcg.BoundsHeight * std::max(sy, 0.1f));
+				const glm::vec4 pcgGold { 0.95f, 0.80f, 0.20f, 0.90f };
+				const glm::vec4 pcgDim  { 0.95f, 0.80f, 0.20f, 0.40f };
+				const int selId = static_cast<int>(selectedHandle);
+				Renderer2D::DrawThickCircle3D(glm::mat4(1.0f), { entCenter.x, entCenter.y - halfH, entCenter.z }, pcgRadius, 1, pcgGold, px(2.0f), 32, selId, 0.005f);
+				Renderer2D::DrawThickCircle3D(glm::mat4(1.0f), { entCenter.x, entCenter.y + halfH, entCenter.z }, pcgRadius, 1, pcgGold, px(2.0f), 32, selId, 0.005f);
+				Renderer2D::DrawThickCircle3D(glm::mat4(1.0f), entCenter, pcgRadius * 0.5f, 1, pcgDim, px(1.2f), 24, selId, 0.005f);
+				for (int c = 0; c < 4; ++c)
+				{
+					const float a = static_cast<float>(c) * 1.5707963f;
+					const float wx = entCenter.x + std::cos(a) * pcgRadius, wz = entCenter.z + std::sin(a) * pcgRadius;
+					Renderer2D::DrawThickLine3D({ wx, entCenter.y - halfH, wz }, { wx, entCenter.y + halfH, wz }, pcgGold, px(1.8f), selId, 0.005f);
+				}
+				if (PCGBiomeGenerator::IsSharedPreviewActive() && !PCGBiomeGenerator::GetSharedPreviewPoints().empty())
+				{
+					const auto& pts = PCGBiomeGenerator::GetSharedPreviewPoints();
+					const size_t stride = std::max<size_t>(1, pts.size() / 600u);
+					const float cs = 0.25f * scaleFactor;
+					for (size_t i = 0; i < pts.size(); i += stride)
+					{
+						const auto& pt = pts[i];
+						if (glm::distance(camPos, pt.Position) > 300.0f) continue;
+						const glm::vec4 col { pt.ColorTag.r, pt.ColorTag.g, pt.ColorTag.b, pt.ColorTag.a };
+						Renderer2D::DrawThickLine3D(pt.Position - glm::vec3(cs, 0, 0), pt.Position + glm::vec3(cs, 0, 0), col, px(1.6f), selId, 0.01f);
+						Renderer2D::DrawThickLine3D(pt.Position - glm::vec3(0, 0, cs), pt.Position + glm::vec3(0, 0, cs), col, px(1.6f), selId, 0.01f);
+					}
+				}
+			}
+
+			if (reg.all_of<TransformComponent, FoliageInteractionComponent>(selectedHandle))
+			{
+				const auto& fol = reg.get<FoliageInteractionComponent>(selectedHandle);
+				const glm::vec3 entCenter = glm::vec3(worldMatrixOf(selectedHandle)[3]);
+				const float radius = std::max(0.2f, fol.PushRadius);
+				const glm::vec4 aqua { 0.20f, 0.90f, 0.85f, 0.90f };
+				const glm::vec4 dimAqua { 0.20f, 0.90f, 0.85f, 0.65f };
+				const int selId = static_cast<int>(selectedHandle);
+				Renderer2D::DrawThickCircle3D(glm::mat4(1.0f), entCenter, radius, 1, aqua, px(2.0f), 28, selId, 0.0f);
+				Renderer2D::DrawThickCircle3D(glm::mat4(1.0f), entCenter, radius, 0, dimAqua, px(1.5f), 28, selId, 0.0f);
+				Renderer2D::DrawThickCircle3D(glm::mat4(1.0f), entCenter, radius, 2, dimAqua, px(1.5f), 28, selId, 0.0f);
+				if (fol.LeaveTracks != 0)
+				{
+					const glm::vec4 trackCol { 0.10f, 0.80f, 0.60f, 0.80f };
+					const glm::vec3 gc { entCenter.x, entCenter.y - 0.05f, entCenter.z };
+					const float tRad = radius * 0.85f;
+					Renderer2D::DrawThickCircle3D(glm::mat4(1.0f), gc, tRad, 1, trackCol, px(1.8f), 24, selId, 0.005f);
+					Renderer2D::DrawThickLine3D(gc - glm::vec3(tRad, 0, 0), gc + glm::vec3(tRad, 0, 0), trackCol, px(1.2f), selId, 0.005f);
+					Renderer2D::DrawThickLine3D(gc - glm::vec3(0, 0, tRad), gc + glm::vec3(0, 0, tRad), trackCol, px(1.2f), selId, 0.005f);
+				}
+			}
+		}
+
+		if (m_Options.ShowOctreeBounds)
+		{
+			std::vector<std::pair<glm::vec3, glm::vec3>> debugBoxes;
+			m_ActiveScene->GetOctree().GetDebugBoxes(debugBoxes);
+			const glm::vec4 octreeColor { 0.25f, 0.75f, 0.95f, 0.40f };
+			for (const auto& [bMin, bMax] : debugBoxes)
+				Renderer2D::DrawWireframeBox3D(glm::mat4(1.0f), bMin, bMax, octreeColor, px(1.0f), false, 0.0f, 0.0f);
+		}
+
+		if (m_Options.ShowWorldPartition)
+		{
+			const float chunkSize = static_cast<float>(m_Options.PartitionGridCellSize > 0 ? m_Options.PartitionGridCellSize : 64u);
+			const uint8_t planeMode = m_Options.PartitionGridPlane;
+			const int32_t activeChunkX = static_cast<int32_t>(std::floor(camPos.x / chunkSize));
+			const int32_t activeChunkY = static_cast<int32_t>(std::floor(camPos.y / chunkSize));
+			const int32_t activeChunkZ = static_cast<int32_t>(std::floor(camPos.z / chunkSize));
+			const float viewSpan = isOrthoCam ? std::max(10.0f, 2.0f / std::max(1e-4f, std::abs(camera.GetProjectionMatrix()[1][1]))) : std::max(20.0f, glm::length(camPos) + 20.0f);
+			const float proximityWeight = isOrthoCam ? 1.0f : std::clamp((viewSpan - 40.0f) / 60.0f, 0.0f, 1.0f);
+			if (proximityWeight > 0.01f)
+			{
+				const int32_t gridRadius = std::clamp(static_cast<int32_t>(std::ceil((viewSpan * 1.5f) / chunkSize)), 4, 16);
+				const glm::vec4 chunkBorderColor { pal.Border.r, pal.Border.g, pal.Border.b, 0.35f * proximityWeight };
+				for (int32_t da = -gridRadius; da <= gridRadius; ++da)
+				{
+					for (int32_t db = -gridRadius; db <= gridRadius; ++db)
+					{
+						const float normDist = std::sqrt(static_cast<float>(da * da + db * db)) / static_cast<float>(gridRadius);
+						const float fadeAlpha = std::clamp(1.0f - normDist * normDist, 0.0f, 1.0f);
+						if (fadeAlpha <= 0.02f) continue;
+						glm::vec4 borderCol = chunkBorderColor;
+						borderCol.a *= fadeAlpha;
+						if (planeMode == 1u)
+						{
+							const float minX = (activeChunkX + da) * chunkSize, minY = (activeChunkY + db) * chunkSize;
+							const glm::vec3 c[4] = { {minX, minY, 0.05f}, {minX + chunkSize, minY, 0.05f}, {minX + chunkSize, minY + chunkSize, 0.05f}, {minX, minY + chunkSize, 0.05f} };
+							for (int i = 0; i < 4; ++i) Renderer2D::DrawThickLine3D(c[i], c[(i + 1) % 4], borderCol, px(1.0f), -1, 0.003f);
+						}
+						else if (planeMode == 2u)
+						{
+							const float minZ = (activeChunkZ + da) * chunkSize, minY = (activeChunkY + db) * chunkSize;
+							const glm::vec3 c[4] = { {0.05f, minY, minZ}, {0.05f, minY, minZ + chunkSize}, {0.05f, minY + chunkSize, minZ + chunkSize}, {0.05f, minY + chunkSize, minZ} };
+							for (int i = 0; i < 4; ++i) Renderer2D::DrawThickLine3D(c[i], c[(i + 1) % 4], borderCol, px(1.0f), -1, 0.003f);
+						}
+						else if (planeMode == 3u)
+						{
+							const float ca = (activeChunkX + da) * chunkSize, cb = (activeChunkZ + db) * chunkSize;
+							const glm::vec3 c[4] = {
+								{ (ca) * 0.7071f + (cb) * 0.7071f, 0.05f, (ca) * 0.7071f - (cb) * 0.7071f },
+								{ (ca + chunkSize) * 0.7071f + (cb) * 0.7071f, 0.05f, (ca + chunkSize) * 0.7071f - (cb) * 0.7071f },
+								{ (ca + chunkSize) * 0.7071f + (cb + chunkSize) * 0.7071f, 0.05f, (ca + chunkSize) * 0.7071f - (cb + chunkSize) * 0.7071f },
+								{ (ca) * 0.7071f + (cb + chunkSize) * 0.7071f, 0.05f, (ca) * 0.7071f - (cb + chunkSize) * 0.7071f },
+							};
+							for (int i = 0; i < 4; ++i) Renderer2D::DrawThickLine3D(c[i], c[(i + 1) % 4], borderCol, px(1.0f), -1, 0.003f);
+						}
+						else if (planeMode == 4u)
+						{
+							const float minX = (activeChunkX + da) * chunkSize, minZ = (activeChunkZ + db) * chunkSize;
+							Renderer2D::DrawWireframeBox3D(glm::mat4(1.0f), { minX, 0.0f, minZ }, { minX + chunkSize, chunkSize, minZ + chunkSize }, borderCol, px(1.0f), false, 0.0f, 0.0f);
+						}
+						else
+						{
+							const float minX = (activeChunkX + da) * chunkSize, minZ = (activeChunkZ + db) * chunkSize;
+							const glm::vec3 c[4] = { {minX, 0.05f, minZ}, {minX + chunkSize, 0.05f, minZ}, {minX + chunkSize, 0.05f, minZ + chunkSize}, {minX, 0.05f, minZ + chunkSize} };
+							for (int i = 0; i < 4; ++i) Renderer2D::DrawThickLine3D(c[i], c[(i + 1) % 4], borderCol, px(1.0f), -1, 0.003f);
+						}
+					}
+				}
+			}
+		}
+
 	}
 
 }
