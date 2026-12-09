@@ -2138,6 +2138,192 @@ int main()
 			std::filesystem::remove_all(directory, ec);
 		}
 
+		// Default templates catalog, Unlit/Additive enums, particle_additive.wmat zero-warning load, and round-trip persistence
+		{
+			const std::string unlitAddText =
+				"# WorldEngine material asset.\n"
+				"FormatVersion: 4\n"
+				"AssetId: " + FormatAssetId(kWmatId) + "\n"
+				"Name: \"BeamUnlitAdd\"\n"
+				"BaseColor: [0.3, 0.8, 1.0, 0.85]\n"
+				"Emissive: [0.45, 1.2, 1.5]\n"
+				"ShadingModel: Unlit\n"
+				"BlendMode: Additive\n"
+				"DoubleSided: true\n";
+			MaterialDesc parsedUa;
+			std::string uaErr;
+			CHECK(MaterialIO::Parse(unlitAddText, parsedUa, &uaErr).Success);
+			CHECK(uaErr.empty());
+			CHECK(parsedUa.ShadingModel == MaterialShadingModel::Unlit);
+			CHECK(parsedUa.BlendMode == MaterialBlendMode::Additive);
+			CHECK(parsedUa.DoubleSided);
+			CHECK(IsTranslucentBlendMode(parsedUa.BlendMode));
+			CHECK(!IsTranslucentBlendMode(MaterialBlendMode::Opaque));
+			CHECK(!IsTranslucentBlendMode(MaterialBlendMode::Masked));
+			MaterialDesc uaRoundTrip;
+			CHECK(MaterialIO::Parse(MaterialIO::Serialize(parsedUa, kWmatId), uaRoundTrip, &uaErr).Success);
+			CHECK(uaErr.empty());
+			CHECK(uaRoundTrip == parsedUa);
+
+			// Built-in Engine particle_additive.wmat must load with BlendMode::Additive and zero enum warnings
+			{
+				std::ifstream particleStream("Engine/content/materials/particles/particle_additive.wmat", std::ios::binary);
+				CHECK(particleStream.is_open());
+				const std::string particleText((std::istreambuf_iterator<char>(particleStream)),
+					std::istreambuf_iterator<char>());
+				MaterialDesc particleDesc;
+				std::string particleErr;
+				CHECK(MaterialIO::Parse(particleText, particleDesc, &particleErr).Success);
+				CHECK(particleErr.empty());
+				CHECK(particleDesc.BlendMode == MaterialBlendMode::Additive);
+				CHECK(particleDesc.DoubleSided);
+			}
+
+			const auto& templates = MaterialLibrary::BuiltinTemplates();
+			CHECK(templates.size() == 10u);
+			CHECK(MaterialLibrary::FindTemplate("standard") != nullptr);
+			CHECK(MaterialLibrary::FindTemplate("metallic") != nullptr);
+			CHECK(MaterialLibrary::FindTemplate("unlit") != nullptr);
+			CHECK(MaterialLibrary::FindTemplate("emissive") != nullptr);
+			CHECK(MaterialLibrary::FindTemplate("transparent") != nullptr);
+			CHECK(MaterialLibrary::FindTemplate("masked") != nullptr);
+			CHECK(MaterialLibrary::FindTemplate("additive") != nullptr);
+			CHECK(MaterialLibrary::FindTemplate("clearcoat") != nullptr);
+			CHECK(MaterialLibrary::FindTemplate("cloth") != nullptr);
+			CHECK(MaterialLibrary::FindTemplate("subsurface") != nullptr);
+			CHECK(MaterialLibrary::FindTemplate("does_not_exist") == nullptr);
+
+			std::error_code ec;
+			const std::filesystem::path tplDir = std::filesystem::path(WLD_TEST_ASSETPATH) / "material_tpl_tmp";
+			std::filesystem::remove_all(tplDir, ec);
+			std::filesystem::create_directories(tplDir, ec);
+
+			MaterialLibrary& library = MaterialLibrary::Get();
+			library.Shutdown();
+
+			// Write a parent material for child inheritance template verification
+			const std::string parentRel = "material_tpl_tmp/parent_base.wmat";
+			MaterialDesc parentSeed;
+			parentSeed.Name = "ParentBase";
+			parentSeed.BaseColor = { 0.4f, 0.6f, 0.8f, 1.0f };
+			parentSeed.AlbedoTexture = "textures/quadrants.png";
+			CHECK(MaterialIO::WriteFileText(
+				(std::filesystem::path(WLD_TEST_ASSETPATH) / parentRel).generic_string(),
+				MaterialIO::Serialize(parentSeed, GenerateAssetId()), nullptr));
+
+			for (const MaterialTemplateDesc& entry : templates)
+			{
+				CHECK(entry.Id && *entry.Id);
+				CHECK(entry.LabelKey && *entry.LabelKey);
+				CHECK(entry.LabelEn && *entry.LabelEn);
+				CHECK(entry.DocKey && *entry.DocKey);
+				CHECK(entry.DocEn && *entry.DocEn);
+
+				MaterialDesc desc;
+				CHECK(MaterialLibrary::ApplyTemplate(desc, entry.Id, std::string("tpl_") + entry.Id, false));
+				const std::string rel = std::string("material_tpl_tmp/") + entry.Id + ".wmat";
+				const std::filesystem::path abs = std::filesystem::path(WLD_TEST_ASSETPATH) / rel;
+				std::string writeErr;
+				CHECK(MaterialIO::WriteFileText(abs.generic_string(),
+					MaterialIO::Serialize(desc, GenerateAssetId()), &writeErr));
+				CHECK(writeErr.empty());
+
+				library.Shutdown();
+				std::string loadErr;
+				Ref<Material> reloaded = library.Load(rel, &loadErr);
+				CHECK(reloaded != nullptr);
+				CHECK(loadErr.empty());
+				CHECK(MaterialIO::EquivalentForSave(reloaded->GetDesc(), desc));
+
+				const std::string id(entry.Id);
+				if (id == "standard")
+				{
+					CHECK(reloaded->GetDesc().ShadingModel == MaterialShadingModel::DefaultLit);
+					CHECK(reloaded->GetDesc().BlendMode == MaterialBlendMode::Opaque);
+					CHECK(!reloaded->GetDesc().DoubleSided);
+				}
+				else if (id == "metallic")
+				{
+					CHECK(reloaded->GetDesc().Metallic >= 0.99f);
+					CHECK(reloaded->GetDesc().Roughness <= 0.30f);
+				}
+				else if (id == "unlit")
+				{
+					CHECK(reloaded->GetDesc().ShadingModel == MaterialShadingModel::Unlit);
+					CHECK(reloaded->GetDesc().BlendMode == MaterialBlendMode::Opaque);
+					CHECK(reloaded->GetDesc().Emissive == glm::vec3(0.0f));
+				}
+				else if (id == "emissive")
+				{
+					CHECK(reloaded->GetDesc().ShadingModel == MaterialShadingModel::DefaultLit);
+					CHECK(reloaded->GetDesc().Emissive.x > 1.0f);
+				}
+				else if (id == "transparent")
+				{
+					CHECK(reloaded->GetDesc().BlendMode == MaterialBlendMode::Transparent);
+					CHECK(reloaded->GetDesc().BaseColor.a < 0.50f);
+					CHECK(reloaded->GetDesc().Roughness < 0.15f);
+				}
+				else if (id == "masked")
+				{
+					CHECK(reloaded->GetDesc().BlendMode == MaterialBlendMode::Masked);
+					CHECK(reloaded->GetDesc().DoubleSided);
+					CHECK(reloaded->GetDesc().AlphaCutoff > 0.2f && reloaded->GetDesc().AlphaCutoff < 0.8f);
+				}
+				else if (id == "additive")
+				{
+					CHECK(reloaded->GetDesc().BlendMode == MaterialBlendMode::Additive);
+					CHECK(reloaded->GetDesc().ShadingModel == MaterialShadingModel::Unlit);
+					CHECK(reloaded->GetDesc().DoubleSided);
+				}
+				else if (id == "clearcoat")
+				{
+					CHECK(reloaded->GetDesc().ClearCoat >= 0.99f);
+					CHECK(reloaded->GetDesc().ClearCoatRoughness <= 0.10f);
+				}
+				else if (id == "cloth")
+				{
+					CHECK(reloaded->GetDesc().Sheen >= 0.70f);
+					CHECK(reloaded->GetDesc().DoubleSided);
+				}
+				else if (id == "subsurface")
+				{
+					CHECK(reloaded->GetDesc().ShadingModel == MaterialShadingModel::SubsurfaceSkin);
+					CHECK(reloaded->GetDesc().Subsurface >= 0.70f);
+				}
+
+				// Child inheritance + preserveSeedAppearance round-trip
+				std::string instErr;
+				Ref<Material> child = library.CreateInstance(parentRel, std::string("child_") + entry.Id, &instErr);
+				CHECK(child != nullptr);
+				if (id != "standard")
+					CHECK(MaterialLibrary::ApplyTemplate(*child, entry.Id, true));
+				CHECK(child->GetDesc().AlbedoTexture == "textures/quadrants.png");
+				CHECK(std::fabs(child->GetDesc().BaseColor.r - 0.4f) < 1e-5f);
+				const std::string childRel = std::string("material_tpl_tmp/child_") + entry.Id + ".wmat";
+				CHECK(library.Save(child, childRel, &instErr));
+				const MaterialDesc expectedChild = child->GetDesc();
+				library.Shutdown();
+				Ref<Material> childReloaded = library.Load(childRel, &loadErr);
+				CHECK(childReloaded != nullptr);
+				CHECK(loadErr.empty());
+				CHECK(MaterialIO::EquivalentForSave(childReloaded->GetDesc(), expectedChild));
+			}
+
+			// Switching Transparent (alpha=0.35) -> Masked must restore alpha=1.0 so mesh is not fully discarded
+			Ref<Material> switchMat = library.CreateDefault("SwitchAlphaTest");
+			switchMat->SetAlbedoTexture("textures/quadrants.png");
+			CHECK(MaterialLibrary::ApplyTemplate(*switchMat, "transparent", true));
+			CHECK(switchMat->GetDesc().BaseColor.a < 0.50f);
+			CHECK(MaterialLibrary::ApplyTemplate(*switchMat, "masked", true));
+			CHECK(switchMat->GetDesc().BlendMode == MaterialBlendMode::Masked);
+			CHECK(switchMat->GetDesc().BaseColor.a >= 0.99f);
+			CHECK(switchMat->GetDesc().AlbedoTexture == "textures/quadrants.png");
+
+			library.Shutdown();
+			std::filesystem::remove_all(tplDir, ec);
+		}
+
 		std::printf("MaterialTests: all checks passed\n");
 		return 0;
 	}

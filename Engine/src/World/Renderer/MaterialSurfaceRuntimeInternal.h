@@ -16,7 +16,8 @@ namespace World
 		Transparent = 1,
 		Instanced = 2,
 		Skinned = 3,
-		Count = 4,
+		Additive = 4,
+		Count = 5,
 	};
 
 	constexpr size_t kSurfacePipelineVariantCount = static_cast<size_t>(SurfacePipelineVariant::Count);

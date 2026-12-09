@@ -670,6 +670,8 @@ namespace World
 	void Renderer::ResizePresentTarget(PresentTarget* target, uint32_t width, uint32_t height)
 	{
 		PresentTarget* state = target ? static_cast<PresentTarget*>(target) : &s_MainPresent;
+		if (state->Swapchain && state->Width == width && state->Height == height)
+			return;
 		state->Width = width;
 		state->Height = height;
 		state->Dirty = true;
@@ -700,7 +702,9 @@ namespace World
 			Rhi::SwapchainDesc swapDesc;
 			swapDesc.NativeWindow = nativeWindow;
 			swapDesc.Format = Rhi::Format::B8G8R8A8_UNORM;
-			swapDesc.Present = DesiredPresentMode();
+			swapDesc.Present = state.IsMain
+				? DesiredPresentMode()
+				: (DesiredVsync() ? Rhi::PresentMode::Mailbox : Rhi::PresentMode::Immediate);
 			swapDesc.DebugName = state.IsMain ? "MainSwapchain" : "AuxSwapchain";
 			state.Swapchain = m_Device->CreateSwapchain(swapDesc);
 			state.Queue = m_Device->CreateQueue("Present");

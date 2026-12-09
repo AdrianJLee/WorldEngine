@@ -106,32 +106,6 @@ std::string AssetBaseName(const std::string& raw);
 std::string ShaderBaseName(const std::string& raw);
 
 
-		struct NewMaterialTemplate
-		{
-			const char* LabelKey;
-			const char* LabelEn;
-			const char* DocKey;
-			const char* DocEn;
-		};
-		const NewMaterialTemplate kNewMaterialTemplates[] = {
-			{ "panel.content_browser.new_material.tpl.standard", "Standard",
-				"panel.content_browser.new_material.tpl.standard.doc",
-				"Engine defaults: opaque, single sided, no emissive." },
-			{ "panel.content_browser.new_material.tpl.unlit", "Unlit-ish",
-				"panel.content_browser.new_material.tpl.unlit.doc",
-				"Approximation: emissive = base colour and metallic/roughness = 0. A real unlit shading "
-				"model is M3 work." },
-			{ "panel.content_browser.new_material.tpl.transparent", "Transparent",
-				"panel.content_browser.new_material.tpl.transparent.doc",
-				"BlendMode = Transparent (alpha blend, no depth write) and double sided off." },
-			{ "panel.content_browser.new_material.tpl.additive", "Additive",
-				"panel.content_browser.new_material.tpl.additive.doc",
-				"Approximation: the .wmat blend enum only has Opaque/Transparent, so this writes "
-				"Transparent + emissive = base x 2. A real additive blend value is M3 work." },
-		};
-		constexpr int kNewMaterialTemplateCount =
-			static_cast<int>(sizeof(kNewMaterialTemplates) / sizeof(kNewMaterialTemplates[0]));
-
 		struct NewShaderTemplate
 		{
 			const char* LabelKey;
@@ -142,14 +116,20 @@ std::string ShaderBaseName(const std::string& raw);
 		const NewShaderTemplate kNewShaderTemplates[] = {
 			{ "panel.content_browser.new_shader.tpl.surface", "Standard surface",
 				"panel.content_browser.new_shader.tpl.surface.doc",
-				"Compilable starting code: Surface Evaluate(MaterialInputs input) with every field "
-				"already defaulted by the engine, plus a comment header with the three hard rules "
-				"(strict types, combined sampler, explicit [[vk::binding]])." },
-			{ "panel.content_browser.new_shader.tpl.params", "Surface + annotated parameters",
+				"Minimal compilable Surface Evaluate(MaterialInputs input) using MakeDefaultSurface(), "
+				"including the Slang contract rules comment header." },
+			{ "panel.content_browser.new_shader.tpl.params", "Surface + PBR maps",
 				"panel.content_browser.new_shader.tpl.params.doc",
-				"Same starting code plus a block of `//! param` declarations that show every type "
-				"(float / colour / texture / bool / int) and how ranges, groups and labels are written "
-				"(the hard-rules comment header is on both templates)." },
+				"Full PBR surface starter with //! param albedo, normal map toggle/strength, metallic, "
+				"roughness, emissive, UV scale, and working UV0/UV1 switching." },
+			{ "panel.content_browser.new_shader.tpl.masked", "Masked cutout / foliage",
+				"panel.content_browser.new_shader.tpl.masked.doc",
+				"Alpha cutout & foliage starter driving BaseColor, Opacity (for Masked AlphaCutoff), "
+				"VertexColor tinting, and backlit Subsurface scattering." },
+			{ "panel.content_browser.new_shader.tpl.unlit", "Unlit / rim glow",
+				"panel.content_browser.new_shader.tpl.unlit.doc",
+				"View-angle Fresnel rim glow driving BaseColor, Emissive, and Opacity for holograms, "
+				"shields, and Unlit / Additive materials." },
 			{ "panel.content_browser.new_shader.tpl.library", "Material function (library)",
 				"panel.content_browser.new_shader.tpl.library.doc",
 				"Reusable pure functions for materials to `#include`: no Evaluate entry, no material "

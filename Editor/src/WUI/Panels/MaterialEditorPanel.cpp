@@ -256,8 +256,39 @@ const GroupDesc* FindGroup(const std::string& key){
 		}
 
 
-std::string GroupLabel(const GroupDesc& group){
-			return Wui::Tr(std::string("material.group.") + group.Key, group.Label);
+const std::string& GroupLabel(const GroupDesc& group){
+			static uint32_t s_Gen = 0;
+			static std::string s_Labels[kGroupCount];
+			const uint32_t gen = Wui::LocalizationGeneration();
+			if (s_Gen != gen)
+			{
+				for (int i = 0; i < kGroupCount; ++i)
+					s_Labels[i] = Wui::Tr(std::string("material.group.") + kGroups[i].Key, kGroups[i].Label);
+				s_Gen = gen;
+			}
+			return s_Labels[group.Index];
+		}
+
+const CachedRowSpecText& RowSpecText(int index){
+			static uint32_t s_Gen = 0;
+			static std::vector<CachedRowSpecText> s_Specs;
+			const uint32_t gen = Wui::LocalizationGeneration();
+			if (s_Gen != gen || static_cast<int>(s_Specs.size()) != kRowSpecCount)
+			{
+				s_Specs.resize(kRowSpecCount);
+				for (int i = 0; i < kRowSpecCount; ++i)
+				{
+					const RowSpec& spec = kRowSpecs[i];
+					s_Specs[i].Label = Wui::Tr(spec.LabelKey, spec.LabelEn);
+					s_Specs[i].Doc = Wui::Tr(spec.DocKey, spec.DocEn);
+					const GroupDesc* group = FindGroup(spec.Group);
+					s_Specs[i].SearchBase = ToLowerAscii(std::string(spec.Key) + " " + spec.LabelEn + " "
+						+ spec.DocEn + " " + s_Specs[i].Label + " " + s_Specs[i].Doc + " "
+						+ (group ? group->Key : "") + " " + (group ? GroupLabel(*group) : std::string()));
+				}
+				s_Gen = gen;
+			}
+			return s_Specs[index];
 		}
 
 
@@ -550,6 +581,8 @@ LightUniforms BuildPreviewLightUniforms(int preset, float intensity, float azimu
 
 
 void AnnotateNode(Wui::WuiContext& ctx, Wui::WuiId id, const std::string& label, const std::string& tooltip){
+			if (!Wui::WuiAccessibility::Get().Enabled())
+				return;
 			const Wui::WuiAccessNode* live = Wui::WuiAccessibility::Get().Find(id);
 			Wui::WuiAccessNode node;
 			if (live)
@@ -573,6 +606,8 @@ void AnnotateNode(Wui::WuiContext& ctx, Wui::WuiId id, const std::string& label,
 
 
 void RegisterReadOnlyNode(Wui::WuiId id, const std::string& label, const std::string& value, const Wui::WuiRect& rect, const std::string& tooltip, const char* kind ){
+			if (!Wui::WuiAccessibility::Get().Enabled())
+				return;
 			Wui::WuiAccessNode node;
 			node.Id = id;
 			node.Window = Wui::WuiAccessibility::Get().CurrentWindow();
@@ -620,6 +655,7 @@ void MaterialEditorPanel::SetMaterialPathForPanel(const std::string& path){
 		m_RevealField.clear();
 		m_RevealFrames = 0;
 		m_SyncNameBuffer = true;
+		m_PreviewDirty = true;
 	}
 
 
@@ -717,6 +753,8 @@ void MaterialEditorPanel::PollCatalogScan(){
 
 void MaterialEditorPanel::RefreshCatalog(){
 		PollCatalogScan();
+		if (m_Orbiting)
+			return;
 		const double now = std::chrono::duration<double>(
 			std::chrono::steady_clock::now().time_since_epoch()).count();
 		if (now - m_CatalogRefreshTime < 1.5 || m_CatalogScanRunning)
@@ -755,7 +793,7 @@ bool MaterialEditorPanel::FieldModified(const std::string& key) const{
 		MaterialField field;
 		if (FieldForKey(key, &field))
 			return m_Material->HasOverride(field);
-		const MaterialDesc defaults;
+		static const MaterialDesc defaults;
 		return FieldDiffersFromDefault(key, m_Material->GetDesc(), defaults);
 	}
 
@@ -817,6 +855,9 @@ float MaterialEditorPanel::DrawHeader(Wui::WuiContext& ctx, const Wui::WuiRect& 
 			{ "material.reveal", Wui::Tr("panel.material.reveal", "Reveal"),
 				Wui::Tr("panel.material.reveal.tooltip",
 					"Reveal: select the .wmat file in Windows Explorer (needs a saved file)."), true, false },
+			{ "material.template", Wui::Tr("panel.material.template", "Template…"),
+				Wui::Tr("panel.material.template.tooltip",
+					"Apply Template…: initialize this material's shading/blend/BSDF settings from a built-in preset."), true, false },
 			{ "material.revert", Wui::Tr("panel.material.revert", "Revert"),
 				Wui::Tr("panel.material.revert.tooltip",
 					"Revert: drop unsaved edits and read the .wmat from disk again."), true, false },
@@ -865,6 +906,8 @@ float MaterialEditorPanel::DrawHeader(Wui::WuiContext& ctx, const Wui::WuiRect& 
 						m_StatusIsError = true;
 					}
 				}
+				else if (actionId == "material.template")
+					OpenTemplateModal(ctx);
 				else if (actionId == "material.reveal")
 					RevealMaterialOnDisk();
 				else if (actionId == "material.revert")

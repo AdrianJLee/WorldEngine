@@ -2217,7 +2217,8 @@ namespace World
 					std::string picked = value;
 					auto options = Editor::TexturePickerOptions(picked,
 						Wui::Tr("wui.prop.texture.name", "Texture"),
-						"ui_designer.prop." + node->Id + "." + ref.Name, std::string());
+						"ui_designer.prop." + node->Id + "." + ref.Name, std::string(),
+						false, ctx.IsPopupOpen(fieldId));
 					bool revealRequested = false;
 					options.RevealRequested = &revealRequested;
 					if (Wui::WuiTexturePicker(ctx, fieldId, rowResult.FieldRect, picked, options, theme))

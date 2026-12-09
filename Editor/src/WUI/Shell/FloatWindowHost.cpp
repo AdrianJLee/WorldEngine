@@ -30,6 +30,7 @@ namespace World
 			return;
 		m_Window->SetWindowKey("float:" + m_Panel);
 		m_Window->SetPosition(static_cast<int>(screenRect.X), static_cast<int>(screenRect.Y));
+		m_Window->SetVsync(false);
 		m_Window->SetEventCallback(WLD_BIND_EVENT_FN(FloatWindowHost::OnEvent));
 		WLD_CORE_INFO("[float] independent window created: {0} ({1}x{2})", m_Panel,
 			m_Window->GetWidth(), m_Window->GetHeight());
@@ -107,11 +108,12 @@ namespace World
 		if (!m_Backend.BeginFrame(input))
 			return true;
 		const std::string windowKey = "float:" + m_Panel;
-		Wui::WuiAccessibility::Get().BeginFrame(windowKey, { size.x, size.y });
+		const glm::vec2 designSize = input.ViewportSize;
+		Wui::WuiAccessibility::Get().BeginFrame(windowKey, designSize);
 		m_Context.SetWindowKey(windowKey);
 		Wui::WuiScriptedInput::Get().Apply(windowKey, input);
 		m_Context.BeginFrame(input);
-		RenderTabBar(m_Context, { 0.0f, 0.0f, size.x, size.y });
+		RenderTabBar(m_Context, { 0.0f, 0.0f, designSize.x, designSize.y });
 		Wui::DrawTooltip(m_Context, m_Callbacks.Theme);
 		m_Context.EndFrame();
 
@@ -215,6 +217,7 @@ namespace World
 			return;
 		m_Window->SetWindowKey("float:" + m_Panel);
 		m_Window->SetPosition(x, y);
+		m_Window->SetVsync(false);
 		m_Window->SetEventCallback(WLD_BIND_EVENT_FN(FloatWindowHost::OnEvent));
 		if (!visible)
 			m_Window->SetVisible(false);

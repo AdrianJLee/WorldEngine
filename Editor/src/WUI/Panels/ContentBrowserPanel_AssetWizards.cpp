@@ -67,28 +67,16 @@ std::string ContentBrowserPanel::NewMaterialNameError() const{
 	}
 
 
-MaterialDesc ContentBrowserPanel::MaterialDescForTemplate(int templateIndex, const std::string& name, const MaterialDesc& seed){
+MaterialDesc ContentBrowserPanel::MaterialDescForTemplate(int templateIndex, const std::string& name, const MaterialDesc& seed, bool preserveSeedAppearance){
 		MaterialDesc desc = seed;
-		desc.Name = name;
-		switch (templateIndex)
+		const auto& templates = MaterialLibrary::BuiltinTemplates();
+		if (templates.empty())
 		{
-			case 1:
-				desc.Emissive = glm::vec3(desc.BaseColor);
-				desc.Metallic = 0.0f;
-				desc.Roughness = 0.0f;
-				break;
-			case 2:
-				desc.BlendMode = MaterialBlendMode::Transparent;
-				desc.DoubleSided = false;
-				break;
-			case 3:
-				desc.BlendMode = MaterialBlendMode::Transparent;
-				desc.DoubleSided = false;
-				desc.Emissive = glm::vec3(desc.BaseColor) * 2.0f;
-				break;
-			default:
-				break;
+			desc.Name = name;
+			return desc;
 		}
+		const int clamped = std::clamp(templateIndex, 0, static_cast<int>(templates.size()) - 1);
+		MaterialLibrary::ApplyTemplate(desc, templates[static_cast<size_t>(clamped)].Id, name, preserveSeedAppearance);
 		return desc;
 	}
 
@@ -189,6 +177,7 @@ void ContentBrowserPanel::CloseNewMaterialModal(Wui::WuiContext& ctx){
 			ctx.ClearModal();
 		ctx.ClosePopup(Wui::HashId("material.new.folder"));
 		ctx.ClosePopup(Wui::HashId("material.new.template"));
+		ctx.ClosePopup(Wui::HashId("material.new.parent"));
 		m_Host.SetPanelModalOwner(std::string());
 	}
 
@@ -227,14 +216,19 @@ void ContentBrowserPanel::DrawNewMaterialModal(Wui::WuiContext& ctx){
 		const std::string templateLabel = Wui::Tr("panel.content_browser.new_material.template",
 			"Starting overrides");
 		Wui::Label(ctx, { labelX, cursorY + 5.0f }, templateLabel, theme.TextMuted, 13.0f);
+		const auto& builtinTemplates = MaterialLibrary::BuiltinTemplates();
 		std::vector<std::string> templateOptions;
-		for (const NewMaterialTemplate& entry : kNewMaterialTemplates)
+		templateOptions.reserve(builtinTemplates.size());
+		for (const MaterialTemplateDesc& entry : builtinTemplates)
 			templateOptions.push_back(Wui::Tr(entry.LabelKey, entry.LabelEn));
 		const Wui::WuiRect templateRect { fieldX, cursorY, fieldW, 24.0f };
 		Wui::Combo(ctx, templateId, templateRect, templateLabel, templateOptions, m_NewMaterialTemplate, theme);
-		const int templateIndex = std::clamp(m_NewMaterialTemplate, 0, kNewMaterialTemplateCount - 1);
-		const std::string templateDoc = Wui::Tr(kNewMaterialTemplates[templateIndex].DocKey,
-			kNewMaterialTemplates[templateIndex].DocEn);
+		const int templateIndex = builtinTemplates.empty()
+			? 0 : std::clamp(m_NewMaterialTemplate, 0, static_cast<int>(builtinTemplates.size()) - 1);
+		const std::string templateDoc = builtinTemplates.empty()
+			? std::string()
+			: Wui::Tr(builtinTemplates[static_cast<size_t>(templateIndex)].DocKey,
+				builtinTemplates[static_cast<size_t>(templateIndex)].DocEn);
 		cursorY += 30.0f;
 		const std::pair<std::string, std::string> docLines =
 			WrapTwoLines(ctx, templateDoc, frame.W - 32.0f, 12.0f);
@@ -437,9 +431,11 @@ void ContentBrowserPanel::DrawNewMaterialModal(Wui::WuiContext& ctx){
 			const std::string base = NewMaterialBaseName();
 			std::string error;
 			bool wrote = false;
+			const std::string templateIdStr = !builtinTemplates.empty()
+				? builtinTemplates[static_cast<size_t>(templateIndex)].Id : std::string("standard");
 			if (parentPath.empty())
 			{
-				const MaterialDesc desc = MaterialDescForTemplate(templateIndex, base, m_NewMaterialSeed);
+				const MaterialDesc desc = MaterialDescForTemplate(templateIndex, base, m_NewMaterialSeed, m_NewMaterialFromSelection);
 				wrote = MaterialIO::WriteFileText(absolute, MaterialIO::Serialize(desc, GenerateAssetId()), &error);
 				if (wrote)
 					NotifyAssetWritten(absolute);
@@ -449,24 +445,8 @@ void ContentBrowserPanel::DrawNewMaterialModal(Wui::WuiContext& ctx){
 				Ref<Material> instance = MaterialLibrary::Get().CreateInstance(parentPath, base, &error);
 				if (instance)
 				{
-					const MaterialDesc resolved = instance->GetDesc();
-					switch (templateIndex)
-					{
-						case 1:
-							instance->SetEmissive(glm::vec3(resolved.BaseColor));
-							instance->SetMetallic(0.0f);
-							instance->SetRoughness(0.0f);
-							break;
-						case 2:
-							instance->SetBlendMode(MaterialBlendMode::Transparent);
-							break;
-						case 3:
-							instance->SetBlendMode(MaterialBlendMode::Transparent);
-							instance->SetEmissive(glm::vec3(resolved.BaseColor) * 2.0f);
-							break;
-						default:
-							break;
-					}
+					if (templateIdStr != "standard")
+						MaterialLibrary::ApplyTemplate(*instance, templateIdStr, /*preserveSeedAppearance*/ true);
 					wrote = MaterialLibrary::Get().Save(instance, target, &error);
 				}
 			}
@@ -529,14 +509,15 @@ std::string ContentBrowserPanel::ShaderContractHeader(){
 		std::string header;
 		header += "// Slang material shader (.slang) -- HLSL syntax with Slang strict rules.\n";
 		header += "//\n";
-		header += "// Hard rules (the old lax HLSL forms are errors now):\n";
-		header += "//   1. Strict types: no implicit width conversion.\n";
-		header += "//      `float3 v = color4;` is an error -> truncate explicitly: `float3 v = color4.xyz;`\n";
-		header += "//      (`float3v += color4;` is an error too -> `float3v += color4.xyz;`).\n";
-		header += "//   2. A `//! param Texture2D` declaration becomes a combined sampler `Sampler2D <name>`;\n";
-		header += "//      sample it as `Albedo.Sample(uv)` (uv = input.UV) -- there is no sampler argument.\n";
-		header += "//   3. Resources use explicit `[[vk::binding(N, S)]]`; `register(...)` is not supported.\n";
+		header += "// Hard rules:\n";
+		header += "//   1. Strict types: no implicit width conversion (`float3 v = color4.xyz;`).\n";
+		header += "//   2. A `//! param Texture2D` declaration becomes a combined `Sampler2D <name>`;\n";
+		header += "//      sample as `albedo.Sample(uv)` with no separate SamplerState argument.\n";
+		header += "//   3. Resources use explicit `[[vk::binding(N, S)]]`; `register(...)` is unsupported.\n";
 		header += "//\n";
+		header += "// MaterialInputs: UV, UV1, VertexColor, WorldPosition, WorldNormal, WorldTangent, WorldBitangent.\n";
+		header += "// Surface: BaseColor, Metallic, Roughness, Emissive, Normal, Opacity, AmbientOcclusion,\n";
+		header += "//          SubsurfaceColor, Subsurface, Anisotropy, Sheen, ClearCoat, ClearCoatRoughness.\n";
 		header += "// Contract: docs/dev/shader-contract.md\n";
 		header += "\n";
 		return header;
@@ -562,32 +543,107 @@ std::string ContentBrowserPanel::ShaderTemplateSource(int templateIndex){
 			source += "//     carry defaults, written with explicit types (float2(0.5, 0.5)).\n";
 			source += "\n";
 			source += "// Smallest working example -- rename it and add your own functions below.\n";
-			source += "float3 WeTint(float3 baseColor, float3 tint, float amount = 1.0)\n";
+			source += "float3 WeTint(float3 baseColor, float3 tint, float amount = 1.0f)\n";
 			source += "{\n";
 			source += "    return lerp(baseColor, baseColor * tint, saturate(amount));\n";
 			source += "}\n";
 			return source;
 		}
-		std::string source = MaterialSurfaceCompiler::DefaultSurfaceFunctionSource();
+
 		std::string header = ShaderContractHeader();
 		if (templateIndex <= 0)
-			return header + source;
+			return header + MaterialSurfaceCompiler::DefaultSurfaceFunctionSource();
+
 		header += "// Material parameters are declared in the file itself; the editor reads these\n";
 		header += "// annotations to build the parameter panel (values default from the shader).\n";
 		header += "// Syntax: //! param <type> <name> = <default> [min,max] unit(\"x\") group(\"G\") label(\"L\")\n";
 		header += "// Types (case sensitive): Float Vec2 Vec3 Vec4 Color Int Bool Texture2D.\n";
-		header += "// [min,max] only applies to Float / Int; values use the material value dialect\n";
-		header += "// (0.25 / 1, 0.5 / true / textures/icon.wtex).\n";
 		header += "\n";
-		header += "//! param Float     roughness   = 0.35 [0.02,1] group(\"Surface\") label(\"Roughness\")\n";
-		header += "//! param Color     baseColor   = 0.85, 0.72, 0.55, 1 group(\"Surface\") label(\"Base Colour\")\n";
-		header += "//! param Texture2D albedo      = \"\" group(\"Maps\") label(\"Albedo\")\n";
-		header += "//! param Bool      doubleSided = false group(\"Geometry\") label(\"Double Sided\")\n";
-		header += "//! param Int       uvChannel   = 0 [0,3] group(\"Maps\") label(\"UV Channel\")\n";
-		header += "\n";
-		return header + source;
-	}
 
+		if (templateIndex == 1)
+		{
+			header += "//! param Color     baseColor      = 1, 1, 1, 1 group(\"Surface\") label(\"Base Color\")\n";
+			header += "//! param Float     metallic       = 0.0 [0,1] group(\"Surface\") label(\"Metallic\")\n";
+			header += "//! param Float     roughness      = 0.45 [0.04,1] group(\"Surface\") label(\"Roughness\")\n";
+			header += "//! param Color     emissiveColor  = 0, 0, 0, 1 group(\"Emissive\") label(\"Emissive Color\")\n";
+			header += "//! param Float     emissivePower  = 0.0 [0,10] unit(\"x\") group(\"Emissive\") label(\"Emissive Power\")\n";
+			header += "//! param Texture2D albedo         = \"\" group(\"Maps\") label(\"Albedo\")\n";
+			header += "//! param Texture2D normalMap      = \"\" group(\"Maps\") label(\"Normal Map\")\n";
+			header += "//! param Bool      useNormalMap   = false group(\"Maps\") label(\"Use Normal Map\")\n";
+			header += "//! param Float     normalStrength = 1.0 [0,2] group(\"Maps\") label(\"Normal Strength\")\n";
+			header += "//! param Vec2      uvScale        = 1, 1 group(\"Maps\") label(\"UV Scale\")\n";
+			header += "//! param Int       uvChannel      = 0 [0,1] group(\"Maps\") label(\"UV Channel\")\n";
+			header += "\n";
+			header += "Surface Evaluate(MaterialInputs input)\n";
+			header += "{\n";
+			header += "    Surface surface = MakeDefaultSurface();\n";
+			header += "    float2 uv = ((uvChannel == 1) ? input.UV1 : input.UV) * uvScale;\n";
+			header += "    float4 texel = albedo.Sample(uv);\n";
+			header += "    surface.BaseColor = baseColor.rgb * texel.rgb;\n";
+			header += "    surface.Opacity = baseColor.a * texel.a;\n";
+			header += "    surface.Metallic = metallic;\n";
+			header += "    surface.Roughness = roughness;\n";
+			header += "    if (useNormalMap)\n";
+			header += "    {\n";
+			header += "        float3 sampledN = normalMap.Sample(uv).xyz * 2.0f - 1.0f;\n";
+			header += "        float3 tangentN = lerp(float3(0.0f, 0.0f, 1.0f), sampledN, saturate(normalStrength));\n";
+			header += "        surface.Normal = normalize(tangentN);\n";
+			header += "    }\n";
+			header += "    surface.Emissive = emissiveColor.rgb * emissivePower;\n";
+			header += "    return surface;\n";
+			header += "}\n";
+			return header;
+		}
+
+		if (templateIndex == 2)
+		{
+			header += "// Pair with BlendMode: Masked and DoubleSided: true on the material.\n";
+			header += "//! param Color     baseColor  = 1, 1, 1, 1 group(\"Surface\") label(\"Base Color\")\n";
+			header += "//! param Float     roughness  = 0.65 [0.04,1] group(\"Surface\") label(\"Roughness\")\n";
+			header += "//! param Float     subsurface = 0.35 [0,1] group(\"Subsurface\") label(\"Subsurface\")\n";
+			header += "//! param Color     sssTint    = 0.55, 0.82, 0.30, 1 group(\"Subsurface\") label(\"Subsurface Tint\")\n";
+			header += "//! param Texture2D albedo     = \"\" group(\"Maps\") label(\"Albedo / Alpha\")\n";
+			header += "//! param Vec2      uvScale    = 1, 1 group(\"Maps\") label(\"UV Scale\")\n";
+			header += "\n";
+			header += "Surface Evaluate(MaterialInputs input)\n";
+			header += "{\n";
+			header += "    Surface surface = MakeDefaultSurface();\n";
+			header += "    float2 uv = input.UV * uvScale;\n";
+			header += "    float4 texel = albedo.Sample(uv);\n";
+			header += "    surface.BaseColor = baseColor.rgb * texel.rgb * input.VertexColor.rgb;\n";
+			header += "    surface.Opacity = baseColor.a * texel.a * input.VertexColor.a;\n";
+			header += "    surface.Roughness = roughness;\n";
+			header += "    surface.Subsurface = subsurface;\n";
+			header += "    surface.SubsurfaceColor = sssTint.rgb;\n";
+			header += "    return surface;\n";
+			header += "}\n";
+			return header;
+		}
+
+		// templateIndex == 3: Unlit / rim glow
+		header += "// Pair with ShadingModel: Unlit (and optionally BlendMode: Transparent or Additive).\n";
+		header += "//! param Color     baseColor     = 0.15, 0.65, 1.0, 1 group(\"Surface\") label(\"Base Color\")\n";
+		header += "//! param Color     rimColor      = 0.45, 0.90, 1.0, 1 group(\"Rim\") label(\"Rim Color\")\n";
+		header += "//! param Float     rimPower      = 3.0 [0.5,8] group(\"Rim\") label(\"Rim Power\")\n";
+		header += "//! param Float     emissivePower = 1.5 [0,10] unit(\"x\") group(\"Rim\") label(\"Emissive Power\")\n";
+		header += "//! param Float     opacity       = 0.85 [0,1] group(\"Surface\") label(\"Opacity\")\n";
+		header += "//! param Texture2D albedo        = \"\" group(\"Maps\") label(\"Albedo\")\n";
+		header += "\n";
+		header += "Surface Evaluate(MaterialInputs input)\n";
+		header += "{\n";
+		header += "    Surface surface = MakeDefaultSurface();\n";
+		header += "    float4 texel = albedo.Sample(input.UV);\n";
+		header += "    float3 viewVec = u_CameraPositionAO.xyz - input.WorldPosition;\n";
+		header += "    float3 viewDir = dot(viewVec, viewVec) > 1e-8f ? normalize(viewVec) : float3(0.0f, 0.0f, 1.0f);\n";
+		header += "    float3 worldN = dot(input.WorldNormal, input.WorldNormal) > 1e-8f ? normalize(input.WorldNormal) : float3(0.0f, 1.0f, 0.0f);\n";
+		header += "    float fresnel = pow(1.0f - saturate(abs(dot(worldN, viewDir))), rimPower);\n";
+		header += "    surface.BaseColor = baseColor.rgb * texel.rgb;\n";
+		header += "    surface.Emissive = rimColor.rgb * (fresnel * emissivePower);\n";
+		header += "    surface.Opacity = saturate(opacity * texel.a);\n";
+		header += "    return surface;\n";
+		header += "}\n";
+		return header;
+	}
 
 std::string ContentBrowserPanel::NewShaderTarget() const{
 		const std::string name = ShaderBaseName(m_NewShaderName);

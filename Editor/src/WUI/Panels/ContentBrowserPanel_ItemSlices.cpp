@@ -114,18 +114,23 @@ std::string ShaderBaseName(const std::string& raw){
 std::pair<std::string, std::string> WrapTwoLines(const Wui::WuiContext& ctx, const std::string& text, float width, float fontSize){
 			if (text.empty() || ctx.MeasureTextWidth(text, fontSize) <= width)
 				return { text, std::string() };
-			size_t cut = std::string::npos;
-			for (size_t index = 0; index < text.size(); ++index)
+			size_t spaceCut = std::string::npos;
+			size_t boundaryCut = std::string::npos;
+			for (size_t index = 1; index <= text.size(); ++index)
 			{
-				if (text[index] != ' ')
+				if (index < text.size() && (static_cast<unsigned char>(text[index]) & 0xC0) == 0x80)
 					continue;
 				if (ctx.MeasureTextWidth(text.substr(0, index), fontSize) > width)
 					break;
-				cut = index;
+				boundaryCut = index;
+				if (index < text.size() && text[index] == ' ')
+					spaceCut = index;
 			}
-			if (cut == std::string::npos)
+			if (spaceCut != std::string::npos)
+				return { text.substr(0, spaceCut), EllipsizeToWidth(ctx, text.substr(spaceCut + 1), width, fontSize) };
+			if (boundaryCut == std::string::npos || boundaryCut >= text.size())
 				return { EllipsizeToWidth(ctx, text, width, fontSize), std::string() };
-			return { text.substr(0, cut), EllipsizeToWidth(ctx, text.substr(cut + 1), width, fontSize) };
+			return { text.substr(0, boundaryCut), EllipsizeToWidth(ctx, text.substr(boundaryCut), width, fontSize) };
 		}
 
 

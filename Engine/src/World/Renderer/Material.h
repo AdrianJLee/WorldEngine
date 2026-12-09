@@ -20,6 +20,7 @@ namespace World
 		Opaque = 0,
 		Transparent = 1,
 		Masked = 2,
+		Additive = 3,
 	};
 
 	enum class MaterialShadingModel : uint8_t
@@ -28,7 +29,13 @@ namespace World
 		SubsurfaceSkin = 1,
 		Eye = 2,
 		Hair = 3,
+		Unlit = 4,
 	};
+
+	inline constexpr bool IsTranslucentBlendMode(MaterialBlendMode mode)
+	{
+		return mode == MaterialBlendMode::Transparent || mode == MaterialBlendMode::Additive;
+	}
 
 	//
 	struct WLD_API MaterialDesc

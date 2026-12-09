@@ -5630,6 +5630,32 @@ int main()
 				CHECK(WuiTexturePickerStateToken(WuiTexturePickerDeriveState("a.wtex", "legacy"))
 					== std::string("legacy"));
 				CHECK(WuiTexturePickerBadgeText("flake") == std::string("flake"));
+
+				// Integrated SearchableCombo locate button on "asset.wtex (source.png)" strips display suffix
+				std::string locatedPath;
+				int locateHookOwner = 0;
+				SetLocateAssetHook(&locateHookOwner, [&locatedPath](std::string_view p) -> bool {
+					locatedPath = std::string(p);
+					return true;
+				});
+				WuiTexturePickerOptions suffixed;
+				suffixed.Label = "Albedo";
+				suffixed.AllowReveal = false;
+				suffixed.AllowClear = true;
+				suffixed.Entries = { { "textures/Icon.wtex", "textures/Icon.wtex (Icon.png)", "asset,baked" } };
+				std::string suffixedVal = "textures/Icon.wtex";
+				WuiContext locCtx;
+				WuiInputState locClick;
+				locClick.ViewportSize = { 1280.0f, 720.0f };
+				// SearchableCombo trigger locateRect X = rect.X + rect.W - 36.0f (width 16px)
+				locClick.MousePos = { rect.X + rect.W - 28.0f, rect.Y + rect.H * 0.5f };
+				locClick.MouseClicked[0] = true;
+				locClick.MouseDown[0] = true;
+				locCtx.BeginFrame(locClick);
+				CHECK(!WuiTexturePicker(locCtx, HashId("test.suffixed.locate"), rect, suffixedVal, suffixed, theme));
+				locCtx.EndFrame();
+				CHECK(locatedPath == "textures/Icon.wtex");
+				ClearLocateAssetHook(&locateHookOwner);
 			}
 		}
 

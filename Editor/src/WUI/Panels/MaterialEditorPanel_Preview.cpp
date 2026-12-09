@@ -28,12 +28,13 @@ float MaterialEditorPanel::DrawPreview(Wui::WuiContext& ctx, const Wui::WuiRect&
 				const RowSpec& spec = kRowSpecs[index];
 				if (std::string(spec.Group) != std::string("preview") || PreviewTabFor(spec.Key) != tab)
 					continue;
+				const CachedRowSpecText& specText = RowSpecText(index);
 				RowPlan plan;
 				plan.Group = spec.Group;
 				plan.Key = spec.Key;
+				plan.SpecIndex = index;
 				plan.ControlId = std::string("material.") + spec.Key;
-				plan.Label = Wui::Tr(spec.LabelKey, spec.LabelEn);
-				plan.Doc = Wui::Tr(spec.DocKey, spec.DocEn);
+				plan.Label = specText.Label;
 				plan.ReadOnly = spec.ReadOnly != 0;
 				plan.HasReset = spec.HasReset != 0;
 				plan.Modified = plan.HasReset && !plan.ReadOnly && PreviewOptionModified(plan.Key);
@@ -42,30 +43,18 @@ float MaterialEditorPanel::DrawPreview(Wui::WuiContext& ctx, const Wui::WuiRect&
 			}
 			return plans;
 		};
-		const auto packedHeight = [](const std::vector<std::vector<const RowPlan*>>& lines)
-		{
-			float height = 0.0f;
-			for (const std::vector<const RowPlan*>& line : lines)
-			{
-				float lineHeight = 0.0f;
-				for (const RowPlan* plan : line)
-					lineHeight = std::max(lineHeight, plan->Height);
-				height += lineHeight;
-			}
-			return height;
-		};
-		float tabRowsH[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+		int maxPreviewRows = 0;
 		for (int tab = 0; tab < 4; ++tab)
 		{
-			const std::vector<RowPlan> plans = previewPlans(tab);
-			std::vector<const RowPlan*> refs;
-			refs.reserve(plans.size());
-			for (const RowPlan& plan : plans)
-				refs.push_back(&plan);
-			tabRowsH[tab] = packedHeight(BuildGridLines(refs, previewColumns));
+			int count = 0;
+			for (int index = 0; index < kRowSpecCount; ++index)
+				if (std::string_view(kRowSpecs[index].Group) == "preview" && PreviewTabFor(kRowSpecs[index].Key) == tab)
+					++count;
+			maxPreviewRows = std::max(maxPreviewRows, count);
 		}
-		const float rowsReserveH = std::max(std::max(tabRowsH[0], tabRowsH[1]),
-			std::max(tabRowsH[2], tabRowsH[3]));
+		const int cols = std::max(1, previewColumns);
+		const int maxPreviewLines = (maxPreviewRows + cols - 1) / cols;
+		const float rowsReserveH = static_cast<float>(maxPreviewLines) * rowH;
 		const float tabRowH = kPreviewTabHeight - 6.0f;
 		const float stripH = (tabRowH + gap) + (kPreviewNoteHeight + gap) + rowsReserveH;
 		const float side = std::clamp(innerW, kPreviewImageMinSide,
@@ -210,6 +199,7 @@ float MaterialEditorPanel::DrawPreview(Wui::WuiContext& ctx, const Wui::WuiRect&
 				rowY += lineHeight;
 			}
 		}
+		if (Wui::WuiAccessibility::Get().Enabled())
 		{
 			Wui::WuiAccessNode zone;
 			zone.Id = Wui::HashId("material.preview.zone");
@@ -242,34 +232,34 @@ float MaterialEditorPanel::DrawPreview(Wui::WuiContext& ctx, const Wui::WuiRect&
 			node.Interactive = false;
 			node.Visible = true;
 			Wui::WuiAccessibility::Get().Register(node);
+			char targetText[256] = {};
+			std::snprintf(targetText, sizeof(targetText),
+				"target=%ux%u view=%.0fx%.0f uiScale=%.2f renderScale=%.2f (echo only)",
+				m_PreviewTargetW, m_PreviewTargetH, static_cast<double>(m_PreviewViewW),
+				static_cast<double>(m_PreviewViewH), static_cast<double>(m_PreviewUiScale),
+				static_cast<double>(RenderSettings::RenderScale()));
+			RegisterReadOnlyNode(Wui::HashId("material.preview.target"),
+				Wui::Tr("panel.material.preview.target", "Preview render target"), targetText,
+				{ view.X, view.Y, std::max(20.0f, view.W), 14.0f },
+				Wui::Tr("material.prop.preview.target.doc",
+					"Preview render target = preview rect in physical pixels, long side clamped to [128, 2048]. "
+					"Independent of rendering.render_scale."));
+			char cameraText[256] = {};
+			std::snprintf(cameraText, sizeof(cameraText),
+				"yaw=%.2f pitch=%.2f pitchLimitDeg=89 dist=%.3f minDist=%.3f maxDist=%.3f mesh=%d",
+				static_cast<double>(m_OrbitYaw), static_cast<double>(m_OrbitPitch),
+				static_cast<double>(m_CameraDistance), static_cast<double>(m_CameraMinDistance),
+				static_cast<double>(m_CameraMaxDistance), static_cast<int>(m_PreviewMesh));
+			RegisterReadOnlyNode(Wui::HashId("material.preview.camera"),
+				Wui::Tr("panel.material.preview.camera", "Preview camera"), cameraText,
+				{ view.X, view.Y + 14.0f, std::max(20.0f, view.W), 14.0f }, hint);
+			ViewChrome::RegisterAxisNode(m_AxisRect, "material.axis",
+				Wui::Tr("panel.material.axis", "Preview axes"),
+				ViewChrome::AxisReadout(glm::degrees(m_OrbitYaw), glm::degrees(m_OrbitPitch), false),
+				Wui::Tr("panel.material.axis.tooltip",
+					"World axes drawn in the preview's corner: X red, Y green, Z blue. "
+					"They follow the preview camera; yaw/pitch of that camera are in the value."));
 		}
-		char targetText[256] = {};
-		std::snprintf(targetText, sizeof(targetText),
-			"target=%ux%u view=%.0fx%.0f uiScale=%.2f renderScale=%.2f (echo only)",
-			m_PreviewTargetW, m_PreviewTargetH, static_cast<double>(m_PreviewViewW),
-			static_cast<double>(m_PreviewViewH), static_cast<double>(m_PreviewUiScale),
-			static_cast<double>(RenderSettings::RenderScale()));
-		RegisterReadOnlyNode(Wui::HashId("material.preview.target"),
-			Wui::Tr("panel.material.preview.target", "Preview render target"), targetText,
-			{ view.X, view.Y, std::max(20.0f, view.W), 14.0f },
-			Wui::Tr("material.prop.preview.target.doc",
-				"Preview render target = preview rect in physical pixels, long side clamped to [128, 2048]. "
-				"Independent of rendering.render_scale."));
-		char cameraText[256] = {};
-		std::snprintf(cameraText, sizeof(cameraText),
-			"yaw=%.2f pitch=%.2f pitchLimitDeg=89 dist=%.3f minDist=%.3f maxDist=%.3f mesh=%d",
-			static_cast<double>(m_OrbitYaw), static_cast<double>(m_OrbitPitch),
-			static_cast<double>(m_CameraDistance), static_cast<double>(m_CameraMinDistance),
-			static_cast<double>(m_CameraMaxDistance), static_cast<int>(m_PreviewMesh));
-		RegisterReadOnlyNode(Wui::HashId("material.preview.camera"),
-			Wui::Tr("panel.material.preview.camera", "Preview camera"), cameraText,
-			{ view.X, view.Y + 14.0f, std::max(20.0f, view.W), 14.0f }, hint);
-		ViewChrome::RegisterAxisNode(m_AxisRect, "material.axis",
-			Wui::Tr("panel.material.axis", "Preview axes"),
-			ViewChrome::AxisReadout(glm::degrees(m_OrbitYaw), glm::degrees(m_OrbitPitch), false),
-			Wui::Tr("panel.material.axis.tooltip",
-				"World axes drawn in the preview's corner: X red, Y green, Z blue. "
-				"They follow the preview camera; yaw/pitch of that camera are in the value."));
 		return cardH;
 	}
 

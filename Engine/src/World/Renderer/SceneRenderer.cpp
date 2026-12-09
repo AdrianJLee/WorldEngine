@@ -1023,7 +1023,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 					draw.MaterialAsset = material;
 					draw.Color = meshComponent.Color;
 					draw.Transparent = material
-						&& material->GetDesc().BlendMode == MaterialBlendMode::Transparent;
+						&& IsTranslucentBlendMode(material->GetDesc().BlendMode);
 					draw.AlphaMasked = material
 						&& material->GetDesc().BlendMode == MaterialBlendMode::Masked;
 					draw.MorphWeights = AnimationSystem::GetMorphWeights(entity);
@@ -1157,7 +1157,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 					draw.MaterialAsset = material;
 					draw.Color = glm::vec4(1.0f);
 					draw.Transparent = material
-						&& material->GetDesc().BlendMode == MaterialBlendMode::Transparent;
+						&& IsTranslucentBlendMode(material->GetDesc().BlendMode);
 					draw.AlphaMasked = material
 						&& material->GetDesc().BlendMode == MaterialBlendMode::Masked;
 					draw.Skinned = true;
@@ -1497,7 +1497,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 				draw.SubmeshIndex = UINT32_MAX;
 				draw.MaterialAsset = clothMaterial;
 				draw.Color = clothColor;
-				draw.Transparent = clothMaterial && clothMaterial->GetDesc().BlendMode == MaterialBlendMode::Transparent;
+				draw.Transparent = clothMaterial && IsTranslucentBlendMode(clothMaterial->GetDesc().BlendMode);
 				draw.AlphaMasked = clothMaterial && clothMaterial->GetDesc().BlendMode == MaterialBlendMode::Masked;
 				const MeshBounds& localBounds = dynClothMesh->GetBounds();
 				TransformAabb(*modelMatrix, localBounds.Min, localBounds.Max, draw.WorldMin, draw.WorldMax);
@@ -1555,7 +1555,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 				draw.MaterialAsset = material;
 				draw.Color = color;
 				draw.Transparent = material
-					&& material->GetDesc().BlendMode == MaterialBlendMode::Transparent;
+					&& IsTranslucentBlendMode(material->GetDesc().BlendMode);
 				const MeshBounds& localBounds = mesh->GetBounds();
 				TransformAabb(*modelMatrix, localBounds.Min, localBounds.Max, draw.WorldMin, draw.WorldMax);
 				extract.Draws.push_back(std::move(draw));
@@ -1613,7 +1613,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 				draw.MaterialAsset = material;
 				draw.Color = color;
 				draw.Transparent = material
-					&& material->GetDesc().BlendMode == MaterialBlendMode::Transparent;
+					&& IsTranslucentBlendMode(material->GetDesc().BlendMode);
 				const MeshBounds& localBounds = mesh->GetBounds();
 				TransformAabb(*modelMatrix, localBounds.Min, localBounds.Max, draw.WorldMin, draw.WorldMax);
 				extract.Draws.push_back(std::move(draw));
@@ -3193,7 +3193,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 								singleMaterial = ResolveMaterialAsset(mr->Material, &matErr);
 								if (singleMaterial && singleMaterial->GetDesc().DoubleSided)
 									entityDoubleSided = true;
-								if (singleMaterial && singleMaterial->GetDesc().BlendMode == MaterialBlendMode::Transparent)
+								if (singleMaterial && IsTranslucentBlendMode(singleMaterial->GetDesc().BlendMode))
 									hasTransparent = true;
 							}
 						}

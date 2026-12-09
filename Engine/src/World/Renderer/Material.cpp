@@ -117,6 +117,7 @@ namespace World
 			{
 			case MaterialBlendMode::Transparent: return "Transparent";
 			case MaterialBlendMode::Masked: return "Masked";
+			case MaterialBlendMode::Additive: return "Additive";
 			case MaterialBlendMode::Opaque:
 			default: return "Opaque";
 			}
@@ -129,6 +130,7 @@ namespace World
 			case MaterialShadingModel::SubsurfaceSkin: return "SubsurfaceSkin";
 			case MaterialShadingModel::Eye: return "Eye";
 			case MaterialShadingModel::Hair: return "Hair";
+			case MaterialShadingModel::Unlit: return "Unlit";
 			case MaterialShadingModel::DefaultLit:
 			default: return "DefaultLit";
 			}
@@ -838,10 +840,17 @@ namespace World
 				if (root["ShadingModel"])
 				{
 					const std::string sm = root["ShadingModel"].as<std::string>();
-					if (sm == "SubsurfaceSkin" || sm == "Skin") out.Values.ShadingModel = MaterialShadingModel::SubsurfaceSkin;
+					if (sm == "DefaultLit" || sm == "Default") out.Values.ShadingModel = MaterialShadingModel::DefaultLit;
+					else if (sm == "SubsurfaceSkin" || sm == "Skin") out.Values.ShadingModel = MaterialShadingModel::SubsurfaceSkin;
 					else if (sm == "Eye") out.Values.ShadingModel = MaterialShadingModel::Eye;
 					else if (sm == "Hair") out.Values.ShadingModel = MaterialShadingModel::Hair;
-					else out.Values.ShadingModel = MaterialShadingModel::DefaultLit;
+					else if (sm == "Unlit") out.Values.ShadingModel = MaterialShadingModel::Unlit;
+					else
+					{
+						if (!warning.empty()) warning.append("; ");
+						warning.append("ShadingModel '").append(sm).append("' is unknown; using DefaultLit");
+						out.Values.ShadingModel = MaterialShadingModel::DefaultLit;
+					}
 					out.Overridden.Set(MaterialField::ShadingModel);
 				}
 				if (root["BlendMode"])
@@ -850,6 +859,7 @@ namespace World
 					if (mode == "Opaque") out.Values.BlendMode = MaterialBlendMode::Opaque;
 					else if (mode == "Transparent") out.Values.BlendMode = MaterialBlendMode::Transparent;
 					else if (mode == "Masked" || mode == "Mask") out.Values.BlendMode = MaterialBlendMode::Masked;
+					else if (mode == "Additive" || mode == "Add") out.Values.BlendMode = MaterialBlendMode::Additive;
 					else
 					{
 						if (!warning.empty()) warning.append("; ");

@@ -9,6 +9,7 @@
 #include "World/Renderer/MaterialSurface.h"
 #include "World/Renderer/Mesh.h"
 #include "World/Renderer/Renderer.h"
+#include "World/Renderer/Renderer3D.h"
 #include "World/RHI/Rhi.h"
 #include "World/WUI/WuiTextBuffer.h"
 
@@ -77,6 +78,7 @@ namespace World
 			bool HasField = false;
 			MaterialField Field = MaterialField::Name;
 			bool Override = false;
+			int SpecIndex = -1;
 		};
 
 // ----------------------------------------------------------------------------
@@ -204,7 +206,7 @@ namespace World
 // ----------------------------------------------------------------------------
 		std::string m_Search;
 		float m_ScrollY = 0.0f;
-		bool m_SectionOpen[6] = { true, true, true, true, true, true };
+		bool m_SectionOpen[6] = { true, true, true, true, false, false };
 		std::string m_RevealField;
 		int m_RevealFrames = 0;
 		std::string m_NameBuffer;
@@ -234,6 +236,10 @@ namespace World
 		std::string m_SaveAsFailureFor;
 		bool m_OpenConfirmOpen = false;
 		std::string m_PendingOpenPath;
+		bool m_TemplateModalOpen = false;
+		uint32_t m_TemplateOpenedFrame = 0;
+		int m_TemplateIndex = 0;
+		bool m_TemplatePreserveAppearance = true;
 
 // ----------------------------------------------------------------------------
 		std::vector<ValidationEntry> m_Validation;
@@ -276,6 +282,36 @@ namespace World
 		glm::vec2 m_LastMouse { 0.0f };
 		Wui::WuiRect m_AxisRect;
 		int m_PreviewTab = 0;
+		bool m_PreviewDirty = true;
+		bool m_PreviewAwaitingTextures = false;
+		size_t m_LastPendingTextureCount = 0;
+		float m_RenderedYaw = 0.0f;
+		float m_RenderedPitch = 0.0f;
+		float m_RenderedDistance = 0.0f;
+		uint32_t m_RenderedMaterialRev = 0;
+		const Material* m_RenderedMaterialPtr = nullptr;
+		uint64_t m_RenderedShaderInstalledVersion = 0;
+		int m_RenderedMesh = -1;
+		int m_RenderedBg = -1;
+		int m_RenderedLighting = -1;
+		float m_RenderedLightIntensity = -1.0f;
+		float m_RenderedLightAzimuth = 0.0f;
+		float m_RenderedLightElevation = 0.0f;
+		bool m_RenderedWire = false;
+		bool m_RenderedNormals = false;
+		bool m_RenderedUvChecker = false;
+		uint32_t m_RenderedTargetW = 0;
+		uint32_t m_RenderedTargetH = 0;
+		const void* m_RenderedDevice = nullptr;
+		bool m_LightsCacheValid = false;
+		int m_CachedLightPreset = -1;
+		float m_CachedLightIntensity = -1.0f;
+		float m_CachedLightAzimuth = 0.0f;
+		float m_CachedLightElevation = 0.0f;
+		std::string m_CachedLightBackend;
+		LightUniforms m_CachedLights {};
+		std::string m_LastThumbnailPath;
+		uint32_t m_LastThumbnailRev = 0;
 
 // ----------------------------------------------------------------------------
 		Rhi::Handle<Rhi::RenderPass> m_PreviewPass;
@@ -407,7 +443,10 @@ namespace World
 		bool TakeHeaderDrop(Wui::WuiContext& ctx, PanelHost& host);
 		void RequestOpenMaterial(Wui::WuiContext& ctx, const std::string& path, PanelHost& host);
 		void DrawOpenConfirmModal(Wui::WuiContext& ctx, PanelHost& host);
-		bool HasPanelModal() const { return m_SaveAsOpen || m_OpenConfirmOpen; }
+		void OpenTemplateModal(Wui::WuiContext& ctx);
+		void CloseTemplateModal(Wui::WuiContext& ctx);
+		void DrawTemplateModal(Wui::WuiContext& ctx, PanelHost& host);
+		bool HasPanelModal() const { return m_SaveAsOpen || m_OpenConfirmOpen || m_TemplateModalOpen; }
 		static bool PayloadToLogical(const std::string& payload, std::string* logical);
 		bool FieldModified(const std::string& key) const;
 		bool PreviewOptionModified(const std::string& key) const;

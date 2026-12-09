@@ -721,7 +721,8 @@ bool MaterialEditorPanel::DrawShaderParamControl(Wui::WuiContext& ctx, PanelHost
 				std::string dropped;
 				const bool consumedDrop = TakeSlotDrop(host, decl.Name, &dropped);
 				auto options = Editor::TexturePickerOptions(current, label,
-					"material.shader.params." + decl.Name, consumedDrop ? dropped : std::string());
+					"material.shader.params." + decl.Name, consumedDrop ? dropped : std::string(),
+					false, ctx.IsPopupOpen(id));
 				bool revealRequested = false;
 				options.RevealRequested = &revealRequested;
 				std::string value = current;
@@ -1276,6 +1277,7 @@ void MaterialEditorPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			Wui::EndModalInputBlock(ctx);
 			DrawSaveAsModal(ctx, host);
 			DrawOpenConfirmModal(ctx, host);
+			DrawTemplateModal(ctx, host);
 		}
 		ResetFocusAfterPanelBlankClick(ctx, rect, focusAtFrameStart);
 	}

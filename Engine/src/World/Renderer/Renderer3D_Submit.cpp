@@ -101,6 +101,18 @@ bool CreateEnginePipelines(State& state, Rhi::FrontFace frontFace, Rhi::SampleCo
 			gbufferBlend.ColorWriteMask = 0;
 			transparentDesc.Blends = { blend, idBlend, gbufferBlend, gbufferBlend };
 
+			Rhi::PipelineDesc additiveDesc = transparentDesc;
+			Rhi::BlendAttachmentState addBlend;
+			addBlend.BlendEnable = true;
+			addBlend.SrcColor = Rhi::BlendFactor::SrcAlpha;
+			addBlend.DstColor = Rhi::BlendFactor::One;
+			addBlend.ColorOp = Rhi::BlendOp::Add;
+			addBlend.SrcAlpha = Rhi::BlendFactor::Zero;
+			addBlend.DstAlpha = Rhi::BlendFactor::One;
+			addBlend.AlphaOp = Rhi::BlendOp::Add;
+			additiveDesc.Blends = { addBlend, idBlend, gbufferBlend, gbufferBlend };
+			additiveDesc.DebugName = "Renderer3D.SolidPipeline.Additive";
+
 			Rhi::PipelineDesc shadowPipelineDesc = pipelineDesc;
 			shadowPipelineDesc.Shader = createShader("assets/shaders/Renderer3D_Shadow.slang",
 				"Renderer3D-Shadow", "VSMain");
@@ -132,6 +144,12 @@ bool CreateEnginePipelines(State& state, Rhi::FrontFace frontFace, Rhi::SampleCo
 			skinnedTransparentDesc.VertexAttributes = skinnedLayout.Attributes;
 			skinnedTransparentDesc.DebugName = "Renderer3D.SolidPipeline.SkinnedTransparent";
 
+			Rhi::PipelineDesc skinnedAdditiveDesc = additiveDesc;
+			skinnedAdditiveDesc.Shader = skinnedDesc.Shader;
+			skinnedAdditiveDesc.VertexBindings = skinnedLayout.Bindings;
+			skinnedAdditiveDesc.VertexAttributes = skinnedLayout.Attributes;
+			skinnedAdditiveDesc.DebugName = "Renderer3D.SolidPipeline.SkinnedAdditive";
+
 			Rhi::PipelineDesc skinnedShadowDesc = shadowPipelineDesc;
 			skinnedShadowDesc.Shader = createShader("assets/shaders/Renderer3D_Shadow.slang",
 				"Renderer3D-Shadow-Skinned", "VSMainSkinned");
@@ -156,6 +174,9 @@ bool CreateEnginePipelines(State& state, Rhi::FrontFace frontFace, Rhi::SampleCo
 			Rhi::PipelineDesc transparentDsDesc = transparentDesc;
 			transparentDsDesc.Cull = Rhi::CullMode::None;
 			transparentDsDesc.DebugName = "Renderer3D.SolidPipeline.TransparentDoubleSided";
+			Rhi::PipelineDesc additiveDsDesc = additiveDesc;
+			additiveDsDesc.Cull = Rhi::CullMode::None;
+			additiveDsDesc.DebugName = "Renderer3D.SolidPipeline.AdditiveDoubleSided";
 			Rhi::PipelineDesc shadowDsDesc = shadowPipelineDesc;
 			shadowDsDesc.Cull = Rhi::CullMode::None;
 			shadowDsDesc.DebugName = "Renderer3D.ShadowPipeline.DoubleSided";
@@ -168,6 +189,9 @@ bool CreateEnginePipelines(State& state, Rhi::FrontFace frontFace, Rhi::SampleCo
 			Rhi::PipelineDesc skinnedTransparentDsDesc = skinnedTransparentDesc;
 			skinnedTransparentDsDesc.Cull = Rhi::CullMode::None;
 			skinnedTransparentDsDesc.DebugName = "Renderer3D.SolidPipeline.SkinnedTransparentDoubleSided";
+			Rhi::PipelineDesc skinnedAdditiveDsDesc = skinnedAdditiveDesc;
+			skinnedAdditiveDsDesc.Cull = Rhi::CullMode::None;
+			skinnedAdditiveDsDesc.DebugName = "Renderer3D.SolidPipeline.SkinnedAdditiveDoubleSided";
 			Rhi::PipelineDesc skinnedShadowDsDesc = skinnedShadowDesc;
 			skinnedShadowDsDesc.Cull = Rhi::CullMode::None;
 			skinnedShadowDsDesc.DebugName = "Renderer3D.ShadowPipeline.SkinnedDoubleSided";
@@ -178,6 +202,8 @@ bool CreateEnginePipelines(State& state, Rhi::FrontFace frontFace, Rhi::SampleCo
 			out.InstancedDoubleSided = Renderer::GetDevice()->CreatePipeline(instancedDsDesc);
 			out.Transparent = Renderer::GetDevice()->CreatePipeline(transparentDesc);
 			out.TransparentDoubleSided = Renderer::GetDevice()->CreatePipeline(transparentDsDesc);
+			out.Additive = Renderer::GetDevice()->CreatePipeline(additiveDesc);
+			out.AdditiveDoubleSided = Renderer::GetDevice()->CreatePipeline(additiveDsDesc);
 			out.Shadow = Renderer::GetDevice()->CreatePipeline(shadowPipelineDesc);
 			out.ShadowDoubleSided = Renderer::GetDevice()->CreatePipeline(shadowDsDesc);
 			out.InstancedShadow = Renderer::GetDevice()->CreatePipeline(instancedShadowDesc);
@@ -186,6 +212,8 @@ bool CreateEnginePipelines(State& state, Rhi::FrontFace frontFace, Rhi::SampleCo
 			out.SkinnedDoubleSided = Renderer::GetDevice()->CreatePipeline(skinnedDsDesc);
 			out.SkinnedTransparent = Renderer::GetDevice()->CreatePipeline(skinnedTransparentDesc);
 			out.SkinnedTransparentDoubleSided = Renderer::GetDevice()->CreatePipeline(skinnedTransparentDsDesc);
+			out.SkinnedAdditive = Renderer::GetDevice()->CreatePipeline(skinnedAdditiveDesc);
+			out.SkinnedAdditiveDoubleSided = Renderer::GetDevice()->CreatePipeline(skinnedAdditiveDsDesc);
 			out.SkinnedShadow = Renderer::GetDevice()->CreatePipeline(skinnedShadowDesc);
 			out.SkinnedShadowDoubleSided = Renderer::GetDevice()->CreatePipeline(skinnedShadowDsDesc);
 			if (state.VelocityPass && state.VelocityCameraLayout)
@@ -212,9 +240,12 @@ bool CreateEnginePipelines(State& state, Rhi::FrontFace frontFace, Rhi::SampleCo
 					out.VelocitySkinned = Renderer::GetDevice()->CreatePipeline(velSkinDesc);
 			}
 			if (!out.Solid || !out.SolidDoubleSided || !out.Instanced || !out.InstancedDoubleSided
-				|| !out.Transparent || !out.TransparentDoubleSided || !out.Shadow || !out.ShadowDoubleSided
+				|| !out.Transparent || !out.TransparentDoubleSided || !out.Additive || !out.AdditiveDoubleSided
+				|| !out.Shadow || !out.ShadowDoubleSided
 				|| !out.InstancedShadow || !out.InstancedShadowDoubleSided || !out.Skinned || !out.SkinnedDoubleSided
-				|| !out.SkinnedTransparent || !out.SkinnedTransparentDoubleSided || !out.SkinnedShadow || !out.SkinnedShadowDoubleSided)
+				|| !out.SkinnedTransparent || !out.SkinnedTransparentDoubleSided
+				|| !out.SkinnedAdditive || !out.SkinnedAdditiveDoubleSided
+				|| !out.SkinnedShadow || !out.SkinnedShadowDoubleSided)
 			{
 				if (error && error->empty())
 					*error = "pipeline creation failed (Renderer3D)";
@@ -258,9 +289,11 @@ uint32_t Renderer3D::SubmitMeshletIndirect(const Ref<Mesh>& mesh, const Ref<Mate
 	SurfaceDrawState surface;
 	if (desc)
 	{
-		surface = PrepareSurfaceDraw(state, material,
-			desc->BlendMode == MaterialBlendMode::Transparent
-				? SurfacePipelineVariant::Transparent : SurfacePipelineVariant::Solid, slot);
+		const SurfacePipelineVariant surfVar = (desc->BlendMode == MaterialBlendMode::Additive)
+			? SurfacePipelineVariant::Additive
+			: (desc->BlendMode == MaterialBlendMode::Transparent
+				? SurfacePipelineVariant::Transparent : SurfacePipelineVariant::Solid);
+		surface = PrepareSurfaceDraw(state, material, surfVar, slot);
 	}
 
 	const Rhi::Handle<Rhi::Pipeline>* pipeline = &state.Pipeline;
@@ -293,7 +326,10 @@ uint32_t Renderer3D::SubmitMeshletIndirect(const Ref<Mesh>& mesh, const Ref<Mate
 		else
 		{
 			materialSet = MaterialSetFor(state, material, slot);
-			if (desc->BlendMode == MaterialBlendMode::Transparent)
+			if (desc->BlendMode == MaterialBlendMode::Additive)
+				pipeline = (desc->DoubleSided && state.AdditivePipelineDoubleSided)
+					? &state.AdditivePipelineDoubleSided : &state.AdditivePipeline;
+			else if (desc->BlendMode == MaterialBlendMode::Transparent)
 				pipeline = (desc->DoubleSided && state.TransparentPipelineDoubleSided)
 					? &state.TransparentPipelineDoubleSided : &state.TransparentPipeline;
 			else if (desc->DoubleSided && state.PipelineDoubleSided)

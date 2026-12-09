@@ -14,6 +14,16 @@
 
 namespace World
 {
+	struct WLD_API MaterialTemplateDesc
+	{
+		const char* Id = "";
+		const char* LabelKey = "";
+		const char* LabelEn = "";
+		const char* DocKey = "";
+		const char* DocEn = "";
+		const char* Category = "";
+	};
+
 	//
 	class WLD_API MaterialLibrary
 	{
@@ -28,6 +38,13 @@ namespace World
 
 		Ref<Material> CreateInstance(const std::string& parentPath,
 			const std::string& name = std::string(), std::string* error = nullptr);
+
+		static const std::vector<MaterialTemplateDesc>& BuiltinTemplates();
+		static const MaterialTemplateDesc* FindTemplate(const std::string& templateId);
+		static bool ApplyTemplate(MaterialDesc& desc, const std::string& templateId,
+			const std::string& name = std::string(), bool preserveSeedAppearance = false);
+		static bool ApplyTemplate(Material& material, const std::string& templateId,
+			bool preserveSeedAppearance = true);
 
 		bool Save(const Ref<Material>& material, const std::string& path, std::string* error = nullptr);
 

@@ -1122,4 +1122,224 @@ namespace World
 		std::sort(paths.begin(), paths.end());
 		return paths;
 	}
+
+	const std::vector<MaterialTemplateDesc>& MaterialLibrary::BuiltinTemplates()
+	{
+		static const std::vector<MaterialTemplateDesc> kTemplates = {
+			{ "standard",
+				"panel.content_browser.new_material.tpl.standard", "Standard PBR",
+				"panel.content_browser.new_material.tpl.standard.doc",
+				"Opaque, single-sided dielectric PBR (roughness 0.5). When inheriting a parent, adds no extra overrides.",
+				"pbr" },
+			{ "metallic",
+				"panel.content_browser.new_material.tpl.metallic", "Metallic",
+				"panel.content_browser.new_material.tpl.metallic.doc",
+				"Conductor PBR surface (metallic 1.0, roughness 0.25) for steel, chrome, gold, and painted alloys.",
+				"pbr" },
+			{ "unlit",
+				"panel.content_browser.new_material.tpl.unlit", "Unlit",
+				"panel.content_browser.new_material.tpl.unlit.doc",
+				"True Unlit shading model: bypasses scene lights, GI, IBL, and screen-space AO/SSR; outputs BaseColor + Emissive directly.",
+				"stylized" },
+			{ "emissive",
+				"panel.content_browser.new_material.tpl.emissive", "Emissive",
+				"panel.content_browser.new_material.tpl.emissive.doc",
+				"Lit PBR surface with HDR emissive glow (2.5x) for neon signs, displays, lamps, and sci-fi trims.",
+				"pbr" },
+			{ "transparent",
+				"panel.content_browser.new_material.tpl.transparent", "Transparent / Glass",
+				"panel.content_browser.new_material.tpl.transparent.doc",
+				"Alpha-blended translucent surface (alpha 0.35, roughness 0.08, clearcoat 0.6) for glass, visors, and water sheets.",
+				"blend" },
+			{ "masked",
+				"panel.content_browser.new_material.tpl.masked", "Cutout / Foliage (Masked)",
+				"panel.content_browser.new_material.tpl.masked.doc",
+				"Double-sided alpha-tested cutout (AlphaCutoff 0.45) with subtle foliage SSS for leaves, grass, grates, and hair cards.",
+				"blend" },
+			{ "additive",
+				"panel.content_browser.new_material.tpl.additive", "Additive Glow",
+				"panel.content_browser.new_material.tpl.additive.doc",
+				"True Additive blend (SrcAlpha + One, no depth write) with Unlit shading for energy beams, holograms, and VFX meshes.",
+				"blend" },
+			{ "clearcoat",
+				"panel.content_browser.new_material.tpl.clearcoat", "Clear Coat / Car Paint",
+				"panel.content_browser.new_material.tpl.clearcoat.doc",
+				"Dual-layer dielectric lacquer (ClearCoat 1.0, coat roughness 0.06) for car paint, ceramic glaze, and wet surfaces.",
+				"pbr" },
+			{ "cloth",
+				"panel.content_browser.new_material.tpl.cloth", "Cloth / Velvet",
+				"panel.content_browser.new_material.tpl.cloth.doc",
+				"Double-sided fabric with Charlie microfiber grazing sheen (0.75) and high roughness (0.82) for clothing and upholstery.",
+				"pbr" },
+			{ "subsurface",
+				"panel.content_browser.new_material.tpl.subsurface", "Subsurface / Skin",
+				"panel.content_browser.new_material.tpl.subsurface.doc",
+				"SubsurfaceSkin shading model with Burley SSS (0.75) and warm scatter tint for skin, wax, marble, and jade.",
+				"character" },
+		};
+		return kTemplates;
+	}
+
+	const MaterialTemplateDesc* MaterialLibrary::FindTemplate(const std::string& templateId)
+	{
+		for (const MaterialTemplateDesc& entry : BuiltinTemplates())
+		{
+			if (templateId == entry.Id)
+				return &entry;
+		}
+		return nullptr;
+	}
+
+	bool MaterialLibrary::ApplyTemplate(MaterialDesc& desc, const std::string& templateId,
+		const std::string& name, bool preserveSeedAppearance)
+	{
+		if (!FindTemplate(templateId))
+			return false;
+
+		const glm::vec4 prevColor = desc.BaseColor;
+		const std::string prevShader = desc.ShaderPath;
+		const std::string resolvedName = !name.empty() ? name : desc.Name;
+
+		if (!preserveSeedAppearance)
+		{
+			desc = MaterialIO::DefaultMaterialDesc();
+			desc.ShaderPath = prevShader;
+		}
+		else
+		{
+			const MaterialDesc& def = MaterialIO::DefaultMaterialDesc();
+			desc.ShadingModel = def.ShadingModel;
+			desc.BlendMode = def.BlendMode;
+			desc.DoubleSided = def.DoubleSided;
+			desc.Metallic = def.Metallic;
+			desc.Roughness = def.Roughness;
+			desc.Emissive = def.Emissive;
+			desc.AlphaCutoff = def.AlphaCutoff;
+			desc.Subsurface = def.Subsurface;
+			desc.SubsurfaceColor = def.SubsurfaceColor;
+			desc.Anisotropy = def.Anisotropy;
+			desc.Sheen = def.Sheen;
+			desc.ClearCoat = def.ClearCoat;
+			desc.ClearCoatRoughness = def.ClearCoatRoughness;
+			desc.SssScatterRadius = def.SssScatterRadius;
+			if (desc.BaseColor.a < 0.99f)
+				desc.BaseColor.a = 1.0f;
+		}
+		desc.Name = resolvedName;
+
+		if (templateId == "standard")
+		{
+			return true;
+		}
+		if (templateId == "metallic")
+		{
+			desc.Metallic = 1.0f;
+			desc.Roughness = 0.25f;
+			if (!preserveSeedAppearance)
+				desc.BaseColor = { 0.85f, 0.88f, 0.92f, 1.0f };
+			return true;
+		}
+		if (templateId == "unlit")
+		{
+			desc.ShadingModel = MaterialShadingModel::Unlit;
+			desc.BlendMode = MaterialBlendMode::Opaque;
+			desc.Metallic = 0.0f;
+			desc.Roughness = 1.0f;
+			return true;
+		}
+		if (templateId == "emissive")
+		{
+			desc.Roughness = 0.35f;
+			if (!preserveSeedAppearance)
+				desc.BaseColor = { 0.92f, 0.96f, 1.0f, 1.0f };
+			glm::vec3 glow(desc.BaseColor);
+			if (std::max({ glow.r, glow.g, glow.b }) < 0.05f)
+				glow = { 0.6f, 0.6f, 0.6f };
+			desc.Emissive = glow * 2.5f;
+			return true;
+		}
+		if (templateId == "transparent")
+		{
+			desc.BlendMode = MaterialBlendMode::Transparent;
+			desc.DoubleSided = false;
+			desc.Roughness = 0.08f;
+			desc.ClearCoat = 0.60f;
+			desc.ClearCoatRoughness = 0.05f;
+			if (!preserveSeedAppearance)
+				desc.BaseColor = { 0.88f, 0.95f, 1.0f, 0.35f };
+			else
+				desc.BaseColor.a = (prevColor.a < 0.99f) ? std::max(prevColor.a, 0.05f) : 0.35f;
+			return true;
+		}
+		if (templateId == "masked")
+		{
+			desc.BlendMode = MaterialBlendMode::Masked;
+			desc.DoubleSided = true;
+			desc.AlphaCutoff = 0.45f;
+			desc.Roughness = 0.65f;
+			desc.Subsurface = 0.35f;
+			desc.SubsurfaceColor = { 0.55f, 0.82f, 0.30f };
+			return true;
+		}
+		if (templateId == "additive")
+		{
+			desc.ShadingModel = MaterialShadingModel::Unlit;
+			desc.BlendMode = MaterialBlendMode::Additive;
+			desc.DoubleSided = true;
+			desc.Roughness = 1.0f;
+			if (!preserveSeedAppearance)
+				desc.BaseColor = { 0.90f, 0.95f, 1.0f, 0.85f };
+			else
+				desc.BaseColor.a = (prevColor.a < 0.99f) ? std::max(prevColor.a, 0.10f) : 0.85f;
+			glm::vec3 addGlow(desc.BaseColor);
+			if (std::max({ addGlow.r, addGlow.g, addGlow.b }) < 0.05f)
+				addGlow = { 1.0f, 1.0f, 1.0f };
+			desc.Emissive = addGlow * 1.5f;
+			return true;
+		}
+		if (templateId == "clearcoat")
+		{
+			desc.Metallic = 0.15f;
+			desc.Roughness = 0.35f;
+			desc.ClearCoat = 1.0f;
+			desc.ClearCoatRoughness = 0.06f;
+			if (!preserveSeedAppearance)
+				desc.BaseColor = { 0.16f, 0.28f, 0.52f, 1.0f };
+			return true;
+		}
+		if (templateId == "cloth")
+		{
+			desc.DoubleSided = true;
+			desc.Roughness = 0.82f;
+			desc.Sheen = 0.75f;
+			if (!preserveSeedAppearance)
+				desc.BaseColor = { 0.32f, 0.40f, 0.56f, 1.0f };
+			return true;
+		}
+		if (templateId == "subsurface")
+		{
+			desc.ShadingModel = MaterialShadingModel::SubsurfaceSkin;
+			desc.Roughness = 0.45f;
+			desc.Subsurface = 0.75f;
+			desc.SubsurfaceColor = { 0.95f, 0.45f, 0.35f };
+			desc.SssScatterRadius = 0.45f;
+			if (!preserveSeedAppearance)
+				desc.BaseColor = { 0.92f, 0.78f, 0.70f, 1.0f };
+			return true;
+		}
+		return false;
+	}
+
+	bool MaterialLibrary::ApplyTemplate(Material& material, const std::string& templateId,
+		bool preserveSeedAppearance)
+	{
+		MaterialDesc next = material.GetDesc();
+		if (!ApplyTemplate(next, templateId, std::string(), preserveSeedAppearance))
+			return false;
+		const uint32_t before = material.GetRevision();
+		material.SetDesc(next);
+		if (material.GetRevision() != before)
+			material.MarkDirty(true);
+		return true;
+	}
 }

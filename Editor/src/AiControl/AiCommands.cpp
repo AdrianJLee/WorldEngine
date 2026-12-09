@@ -4039,6 +4039,7 @@ namespace World
 				<< desc.BaseColor.b << "," << desc.BaseColor.a << "]"
 				<< ",\"metallic\":" << desc.Metallic << ",\"roughness\":" << desc.Roughness
 				<< ",\"blendMode\":" << static_cast<int>(desc.BlendMode)
+				<< ",\"shadingModel\":" << static_cast<int>(desc.ShadingModel)
 				<< ",\"doubleSided\":" << (desc.DoubleSided ? "true" : "false")
 				<< ",\"revision\":" << material->GetRevision() << "}";
 			result = out.str();
@@ -4069,13 +4070,37 @@ namespace World
 			}
 			if (args.count("metallic")) { material->SetMetallic(std::strtof(arg("metallic").c_str(), nullptr)); applied.push_back("metallic"); }
 			if (args.count("roughness")) { material->SetRoughness(std::strtof(arg("roughness").c_str(), nullptr)); applied.push_back("roughness"); }
-			if (args.count("blendMode"))
-				material->SetBlendMode(static_cast<MaterialBlendMode>(std::atoi(arg("blendMode").c_str())));
-			if (args.count("doubleSided"))
-				material->SetDoubleSided(arg("doubleSided") == "1" || arg("doubleSided") == "true");
-			if (applied.empty() && !args.count("blendMode") && !args.count("doubleSided"))
+			if (args.count("template"))
 			{
-				error = "nothing to set (albedo/normal/baseColor/metallic/roughness/blendMode/doubleSided)";
+				const std::string tplId = arg("template");
+				const bool preserve = !args.count("preserve") || (arg("preserve") != "0" && arg("preserve") != "false");
+				if (!MaterialLibrary::ApplyTemplate(*material, tplId, preserve))
+				{
+					error = "unknown material template: " + tplId;
+					return false;
+				}
+				applied.push_back("template");
+			}
+			if (args.count("blendMode"))
+			{
+				const int bm = std::clamp(std::atoi(arg("blendMode").c_str()), 0, 3);
+				material->SetBlendMode(static_cast<MaterialBlendMode>(bm));
+				applied.push_back("blendMode");
+			}
+			if (args.count("shadingModel"))
+			{
+				const int sm = std::clamp(std::atoi(arg("shadingModel").c_str()), 0, 4);
+				material->SetShadingModel(static_cast<MaterialShadingModel>(sm));
+				applied.push_back("shadingModel");
+			}
+			if (args.count("doubleSided"))
+			{
+				material->SetDoubleSided(arg("doubleSided") == "1" || arg("doubleSided") == "true");
+				applied.push_back("doubleSided");
+			}
+			if (applied.empty())
+			{
+				error = "nothing to set (albedo/normal/baseColor/metallic/roughness/blendMode/shadingModel/doubleSided/template)";
 				return false;
 			}
 			bool saved = false;

@@ -196,7 +196,7 @@ namespace World
 		static std::string ShaderContractHeader();
 		static std::string ShaderTemplateSource(int templateIndex);
 		static MaterialDesc MaterialDescForTemplate(int templateIndex, const std::string& name,
-			const MaterialDesc& seed);
+			const MaterialDesc& seed, bool preserveSeedAppearance = false);
 		void DeliverCrossWindowDrop(Wui::WuiContext& ctx);
 		bool GlobalCursorScreen(const Wui::WuiContext& ctx, float* outX, float* outY) const;
 		void RegisterSliceNode(const BrowserSlice& slice, const Wui::WuiRect& rect);
@@ -346,7 +346,7 @@ namespace World
 		std::string m_NewMaterialName;
 		std::vector<std::string> m_NewMaterialFolders;
 		int m_NewMaterialFolderIndex = 0;
-		int m_NewMaterialTemplate = 0;        // 0=Standard 1=Unlit-ish 2=Transparent 3=Additive
+		int m_NewMaterialTemplate = 0;        // index into MaterialLibrary::BuiltinTemplates()
 		std::vector<std::string> m_NewMaterialParentPaths;
 		int m_NewMaterialParentIndex = 0;
 		std::string m_NewMaterialFailure;

@@ -1380,7 +1380,7 @@ PS_OUTPUT PSMain(VS_OUTPUT input)
     tangentHandedness *= doubleSidedFlip;
     const float3 geomBitangent = normalize(cross(geomNormal, geomTangent)) * tangentHandedness;
 
-    const uint shadingModel = (uint)((u_EntityId.z >> 4) & 3);
+    const uint shadingModel = (uint)(((u_EntityId.z >> 4) & 3) | (((u_EntityId.z >> 16) & 1) << 2));
     const float3 viewTS = float3(
         dot(viewDirection, geomTangent),
         dot(viewDirection, geomBitangent),
@@ -1427,6 +1427,30 @@ PS_OUTPUT PSMain(VS_OUTPUT input)
     }
     if ((u_EntityId.z & 8) != 0 && alpha < u_MaterialEx0.w)
         discard;
+
+    if (shadingModel == 4u)
+    {
+        const float3 unlitAlbedo = max(albedo, float3(0.0f, 0.0f, 0.0f));
+        const float3 rawUnlitEmissive = max(u_Emissive.rgb, float3(0.0f, 0.0f, 0.0f));
+        float3 unlitEmissive = pow(rawUnlitEmissive, 2.2f);
+        if (u_TexFlagsEx.z > 0.5f)
+            unlitEmissive *= u_EmissiveTexture.SampleGrad(sampleUV, duvdx, duvdy).rgb;
+        float3 unlitColor = unlitAlbedo + unlitEmissive;
+        if (u_SkyIrradianceSH[2].w > 1.5f)
+        {
+            output.Color = float4(max(unlitColor, float3(0.0f, 0.0f, 0.0f)), alpha);
+        }
+        else
+        {
+            if (u_SkyIrradianceSH[2].w > 0.5f)
+                unlitColor = ApplyAcesTonemap(unlitColor);
+            output.Color = float4(pow(saturate(unlitColor), 1.0f / 2.2f), alpha);
+        }
+        output.EntityID = (int)round(input.v_EntityId);
+        output.GBuffer = float4(0.0f, 0.0f, 0.0f, -1.0f);
+        output.Albedo = float4(sqrt(saturate(unlitAlbedo)), 0.0f);
+        return output;
+    }
 
     const bool hasWrinkleTex = (u_EntityId.z & 64) != 0 && (shadingModel == 1u) && (u_MaterialEx1.w > 1e-4f);
     float3 normal = geomNormal;

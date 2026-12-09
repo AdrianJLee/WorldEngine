@@ -28,7 +28,7 @@ namespace World
 	{
 		namespace fs = std::filesystem;
 
-		constexpr uint32_t kSurfaceCacheVersion = 16;
+		constexpr uint32_t kSurfaceCacheVersion = 17;
 		constexpr const char* kSurfaceEntryPoint = "PSMain";
 		constexpr const char* kUserSourceFileName = "surface_user.slang";
 		constexpr const char* kReflectionFileName = "surface.reflection.json";
@@ -2139,6 +2139,29 @@ SurfacePSOutput PSMain(SurfaceVSOutput input)
     Surface surface = Evaluate(materialInputs);
     if ((u_EntityId.z & 8) != 0 && saturate(surface.Opacity) < u_MaterialEx0.w)
         discard;
+    const uint shadingModel = (uint)(((u_EntityId.z >> 4) & 3) | (((u_EntityId.z >> 16) & 1) << 2));
+    if (shadingModel == 4u)
+    {
+        float3 unlitAlbedo = max(surface.BaseColor, float3(0.0f, 0.0f, 0.0f));
+        if (u_Flags.x > 0.5f)
+            unlitAlbedo *= u_AlbedoTexture.Sample(materialInputs.UV).rgb;
+        float3 unlitColor = unlitAlbedo + max(surface.Emissive, float3(0.0f, 0.0f, 0.0f));
+        unlitColor = ApplyEngineFog(unlitColor, materialInputs);
+        if (u_SkyIrradianceSH[2].w > 1.5f)
+        {
+            output.Color = float4(max(unlitColor, float3(0.0f, 0.0f, 0.0f)), saturate(surface.Opacity));
+        }
+        else
+        {
+            if (u_SkyIrradianceSH[2].w > 0.5f)
+                unlitColor = WeApplyAcesTonemap(unlitColor);
+            output.Color = float4(pow(saturate(unlitColor), 1.0f / 2.2f), saturate(surface.Opacity));
+        }
+        output.EntityID = (int)round(input.EntityId);
+        output.GBuffer = float4(0.0f, 0.0f, 0.0f, -1.0f);
+        output.Albedo = float4(sqrt(saturate(unlitAlbedo)), 0.0f);
+        return output;
+    }
     const float3 shadingNormal = ResolveShadingNormal(input, materialInputs, surface);
     float3 litColor = EvaluateEngineLighting(materialInputs, surface, shadingNormal, input.Position.xy);
     litColor = ApplyEngineFog(litColor, materialInputs);
@@ -2154,7 +2177,6 @@ SurfacePSOutput PSMain(SurfaceVSOutput input)
     }
     output.EntityID = (int)round(input.EntityId);
     output.GBuffer = float4(WeOctEncodeNormal(shadingNormal), clamp(surface.Roughness, 0.04f, 1.0f), saturate(surface.Metallic));
-    const uint shadingModel = (uint)((u_EntityId.z >> 4) & 3);
     const float albedoAlpha = (shadingModel == 1u)
         ? (0.5f + 0.5f * clamp(u_MaterialEx1.x, 0.02f, 1.0f))
         : 0.25f;

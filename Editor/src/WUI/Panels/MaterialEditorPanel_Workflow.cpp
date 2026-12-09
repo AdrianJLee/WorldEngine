@@ -869,4 +869,158 @@ void MaterialEditorPanel::DrawOpenConfirmModal(Wui::WuiContext& ctx, PanelHost& 
 			ctx.ClearModal();
 	}
 
+
+void MaterialEditorPanel::OpenTemplateModal(Wui::WuiContext& ctx){
+		if (!m_Material)
+			return;
+		m_TemplateModalOpen = true;
+		m_SaveAsOpen = false;
+		m_OpenConfirmOpen = false;
+		m_TemplateOpenedFrame = static_cast<uint32_t>(ctx.Frame());
+		ctx.SetModal(Wui::HashId("material.template.modal"));
+		ctx.RecordOp("material", "template-ask", m_Path, std::string());
+	}
+
+
+void MaterialEditorPanel::CloseTemplateModal(Wui::WuiContext& ctx){
+		m_TemplateModalOpen = false;
+		if (ctx.Modal() == Wui::HashId("material.template.modal"))
+			ctx.ClearModal();
+		ctx.ClosePopup(Wui::HashId("material.template.select"));
+	}
+
+
+void MaterialEditorPanel::DrawTemplateModal(Wui::WuiContext& ctx, PanelHost& host){
+		if (!m_TemplateModalOpen || !m_Material)
+			return;
+		const Wui::WuiId modalId = Wui::HashId("material.template.modal");
+		const Wui::WuiTheme& theme = host.Theme();
+		Wui::ModalFrameDesc frameDesc;
+		frameDesc.Id = modalId;
+		frameDesc.Title = Wui::Tr("panel.material.template.modal.title", "Apply Material Template");
+		frameDesc.Size = { 560.0f, 250.0f };
+		Wui::WuiRect frame;
+		bool escapePressed = false;
+		if (!Wui::BeginModalFrame(ctx, frameDesc, &frame, &escapePressed, theme))
+		{
+			CloseTemplateModal(ctx);
+			return;
+		}
+
+		const auto& templates = MaterialLibrary::BuiltinTemplates();
+		const float labelX = frame.X + 16.0f;
+		const float fieldX = frame.X + 124.0f;
+		const float fieldW = frame.W - 140.0f;
+		const Wui::WuiId comboId = Wui::HashId("material.template.select");
+		const Wui::WuiId preserveId = Wui::HashId("material.template.preserve");
+		const bool comboPopupWasOpen = ctx.IsPopupOpen(comboId);
+		const bool justOpened = ctx.Frame() == m_TemplateOpenedFrame;
+
+		float cursorY = frame.Y + 46.0f;
+		const std::string tplLabel = Wui::Tr("panel.material.template.modal.label", "Template");
+		Wui::Label(ctx, { labelX, cursorY + 5.0f }, tplLabel, theme.TextMuted, 13.0f);
+		std::vector<std::string> options;
+		options.reserve(templates.size());
+		for (const MaterialTemplateDesc& entry : templates)
+			options.push_back(Wui::Tr(entry.LabelKey, entry.LabelEn));
+		const Wui::WuiRect comboRect { fieldX, cursorY, fieldW, 24.0f };
+		Wui::Combo(ctx, comboId, comboRect, tplLabel, options, m_TemplateIndex, theme);
+		const int idx = templates.empty()
+			? 0 : std::clamp(m_TemplateIndex, 0, static_cast<int>(templates.size()) - 1);
+		const std::string doc = templates.empty()
+			? std::string()
+			: Wui::Tr(templates[static_cast<size_t>(idx)].DocKey, templates[static_cast<size_t>(idx)].DocEn);
+
+		cursorY += 32.0f;
+		const float docW = frame.W - 32.0f;
+		std::string line1 = doc;
+		std::string line2;
+		if (!doc.empty() && ctx.MeasureTextWidth(doc, 12.0f) > docW)
+		{
+			size_t spaceCut = std::string::npos;
+			size_t boundaryCut = std::string::npos;
+			for (size_t i = 1; i <= doc.size(); ++i)
+			{
+				if (i < doc.size() && (static_cast<unsigned char>(doc[i]) & 0xC0) == 0x80)
+					continue;
+				if (ctx.MeasureTextWidth(doc.substr(0, i), 12.0f) > docW)
+					break;
+				boundaryCut = i;
+				if (i < doc.size() && doc[i] == ' ')
+					spaceCut = i;
+			}
+			const size_t cut = (spaceCut != std::string::npos) ? spaceCut : boundaryCut;
+			if (cut != std::string::npos && cut < doc.size())
+			{
+				line1 = doc.substr(0, cut);
+				const size_t restStart = (spaceCut != std::string::npos) ? (cut + 1) : cut;
+				line2 = EllipsizeToWidth(ctx, doc.substr(restStart), docW, 12.0f);
+			}
+			else
+			{
+				line1 = EllipsizeToWidth(ctx, doc, docW, 12.0f);
+			}
+		}
+		Wui::Label(ctx, { labelX, cursorY }, line1, theme.TextMuted, 12.0f);
+		if (!line2.empty())
+			Wui::Label(ctx, { labelX, cursorY + 15.0f }, line2, theme.TextMuted, 12.0f);
+		{
+			Wui::WuiAccessNode node;
+			node.Id = Wui::HashId("material.template.doc");
+			node.Window = Wui::WuiAccessibility::Get().CurrentWindow();
+			node.Panel = Wui::WuiAccessibility::Get().CurrentPanel();
+			node.Kind = "text";
+			node.Label = tplLabel;
+			node.Value = doc;
+			node.Tooltip = doc;
+			node.Rect = { labelX, cursorY, docW, line2.empty() ? 16.0f : 31.0f };
+			node.Enabled = true;
+			node.Interactive = false;
+			node.Visible = true;
+			Wui::WuiAccessibility::Get().Register(node);
+		}
+
+		cursorY += 40.0f;
+		const std::string preserveLabel = Wui::Tr("panel.material.template.preserve",
+			"Preserve existing textures and base color");
+		const Wui::WuiRect preserveRect { labelX, cursorY, frame.W - 32.0f, 22.0f };
+		Wui::Checkbox(ctx, preserveId, preserveRect, preserveLabel, m_TemplatePreserveAppearance, theme);
+		Wui::Tooltip(ctx, preserveRect, Wui::Tr("panel.material.template.preserve.tooltip",
+			"Keep assigned texture maps and base color RGB; uncheck to reset to template defaults."));
+
+		const Wui::ModalResult result = Wui::ModalFooter(ctx, frame,
+			Wui::Tr("panel.material.template.apply", "Apply Template"),
+			Wui::Tr("panel.material.template.cancel", "Cancel"),
+			Wui::HashId("material.template.ok"), Wui::HashId("material.template.cancel"),
+			!templates.empty(), theme);
+
+		bool closeRequested = false;
+		if (result == Wui::ModalResult::Confirm && !justOpened && !templates.empty())
+		{
+			const MaterialTemplateDesc& chosen = templates[static_cast<size_t>(idx)];
+			if (MaterialLibrary::ApplyTemplate(*m_Material, chosen.Id, m_TemplatePreserveAppearance))
+			{
+				m_ValidationRevision = 0;
+				m_SyncNameBuffer = true;
+				m_Status = Wui::Tr("panel.material.status.template_applied", "Applied template: ")
+					+ Wui::Tr(chosen.LabelKey, chosen.LabelEn);
+				m_StatusIsError = false;
+				ctx.RecordOp("material", "template-apply", chosen.Id, m_Path);
+			}
+			closeRequested = true;
+		}
+		else if (result == Wui::ModalResult::Cancel)
+			closeRequested = true;
+		else if (escapePressed)
+		{
+			if (comboPopupWasOpen)
+				ctx.ClosePopup(comboId);
+			else
+				closeRequested = true;
+		}
+		Wui::EndModalFrame(ctx);
+		if (closeRequested)
+			CloseTemplateModal(ctx);
+	}
+
 }

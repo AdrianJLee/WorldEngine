@@ -14,6 +14,7 @@ const char* SurfaceVariantLabel(SurfacePipelineVariant variant){
 			{
 				case SurfacePipelineVariant::Solid: return "solid";
 				case SurfacePipelineVariant::Transparent: return "transparent";
+				case SurfacePipelineVariant::Additive: return "additive";
 				case SurfacePipelineVariant::Instanced: return "instanced";
 				case SurfacePipelineVariant::Skinned: return "skinned";
 				default: return "unknown";
@@ -572,9 +573,11 @@ uint32_t SubmitObject(State& state, const Ref<Mesh>& mesh, const Ref<Material>& 
 			SurfaceDrawState surface;
 			if (desc)
 			{
-				surface = PrepareSurfaceDraw(state, material,
-					desc->BlendMode == MaterialBlendMode::Transparent
-						? SurfacePipelineVariant::Transparent : SurfacePipelineVariant::Solid, slot);
+				const SurfacePipelineVariant surfVar = (desc->BlendMode == MaterialBlendMode::Additive)
+					? SurfacePipelineVariant::Additive
+					: (desc->BlendMode == MaterialBlendMode::Transparent
+						? SurfacePipelineVariant::Transparent : SurfacePipelineVariant::Solid);
+				surface = PrepareSurfaceDraw(state, material, surfVar, slot);
 			}
 
 			const Rhi::Handle<Rhi::Pipeline>* pipeline = &state.Pipeline;
@@ -617,7 +620,10 @@ uint32_t SubmitObject(State& state, const Ref<Mesh>& mesh, const Ref<Material>& 
 				else
 				{
 					materialSet = MaterialSetFor(state, material, slot);
-					if (desc->BlendMode == MaterialBlendMode::Transparent)
+					if (desc->BlendMode == MaterialBlendMode::Additive)
+						pipeline = (desc->DoubleSided && state.AdditivePipelineDoubleSided)
+							? &state.AdditivePipelineDoubleSided : &state.AdditivePipeline;
+					else if (desc->BlendMode == MaterialBlendMode::Transparent)
 						pipeline = (desc->DoubleSided && state.TransparentPipelineDoubleSided)
 							? &state.TransparentPipelineDoubleSided : &state.TransparentPipeline;
 					else if (desc->DoubleSided && state.PipelineDoubleSided)
@@ -1116,6 +1122,8 @@ void Renderer3D::Init(){
 		state.InstancedPipelineDoubleSided = pipelines.InstancedDoubleSided;
 		state.TransparentPipeline = pipelines.Transparent;
 		state.TransparentPipelineDoubleSided = pipelines.TransparentDoubleSided;
+		state.AdditivePipeline = pipelines.Additive;
+		state.AdditivePipelineDoubleSided = pipelines.AdditiveDoubleSided;
 		state.ShadowPipeline = pipelines.Shadow;
 		state.ShadowPipelineDoubleSided = pipelines.ShadowDoubleSided;
 		state.InstancedShadowPipeline = pipelines.InstancedShadow;
@@ -1124,6 +1132,8 @@ void Renderer3D::Init(){
 		state.SkinnedPipelineDoubleSided = pipelines.SkinnedDoubleSided;
 		state.SkinnedTransparentPipeline = pipelines.SkinnedTransparent;
 		state.SkinnedTransparentPipelineDoubleSided = pipelines.SkinnedTransparentDoubleSided;
+		state.SkinnedAdditivePipeline = pipelines.SkinnedAdditive;
+		state.SkinnedAdditivePipelineDoubleSided = pipelines.SkinnedAdditiveDoubleSided;
 		state.SkinnedShadowPipeline = pipelines.SkinnedShadow;
 		state.SkinnedShadowPipelineDoubleSided = pipelines.SkinnedShadowDoubleSided;
 		state.VelocityPipeline = pipelines.Velocity;

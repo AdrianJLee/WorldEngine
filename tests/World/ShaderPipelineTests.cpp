@@ -1034,6 +1034,160 @@ int main()
 			std::printf("World.ShaderPipeline: Renderer2D_ThickLine.slang Vulkan+GL SPIR-V ok\n");
 		}
 
+		if (HasSlangc())
+		{
+			using namespace World;
+			// Compile Renderer3D_Solid.slang (with Unlit shadingModel == 4u) for both Vulkan and OpenGL SPIR-V
+			const std::filesystem::path solidShaderPath =
+				std::filesystem::path(WLD_WORLD_DIR) / "assets" / "shaders" / "Renderer3D_Solid.slang";
+			CHECK(std::filesystem::is_regular_file(solidShaderPath));
+			const std::filesystem::path solidSrcDir = temp.path / "solid-src" / "shaders";
+			const std::filesystem::path solidCookedDir = temp.path / "solid-cooked";
+			std::filesystem::create_directories(solidSrcDir);
+			std::filesystem::copy_file(solidShaderPath, solidSrcDir / "Renderer3D_Solid.slang",
+				std::filesystem::copy_options::overwrite_existing);
+			const World::ShaderCompiler::BakeResult solidBaked =
+				World::ShaderCompiler::BakeDistributionTargets(solidSrcDir, solidCookedDir);
+			CHECK(solidBaked.Shaders == 1);
+			CHECK(solidBaked.Failed == 0);
+			const std::filesystem::path solidOut = solidCookedDir / "shaders";
+			for (const char* name : {
+				"Renderer3D_Solid.VSMain.spv", "Renderer3D_Solid.VSMain.gl.spv",
+				"Renderer3D_Solid.PSMain.spv", "Renderer3D_Solid.PSMain.gl.spv" })
+			{
+				const std::vector<uint8_t> spv = ReadFileBytes(solidOut / name);
+				uint32_t ver = 0;
+				CHECK(SpirvLooksValid(spv, &ver));
+				if (std::string(name).find(".gl.spv") != std::string::npos)
+				{
+					CHECK(ver == 0x00010000u);
+					CHECK(!SpirvHasSeparateSamplerType(spv));
+				}
+			}
+
+			// Verify shipped project-template material_shader.slang fixes UV1 switching and compiles cleanly
+			for (const char* tplShaderPath : {
+				"templates/project-empty/assets/shaders/material_shader.slang",
+				"templates/project-example/assets/shaders/material_shader.slang" })
+			{
+				std::ifstream tStream(tplShaderPath, std::ios::binary);
+				CHECK(tStream.is_open());
+				const std::string tSource((std::istreambuf_iterator<char>(tStream)),
+					std::istreambuf_iterator<char>());
+				CHECK(tSource.find("input.UV1") != std::string::npos);
+				std::vector<MaterialParamDecl> tParams;
+				std::string parseErr;
+				CHECK(World::ParseMaterialParams(tSource, &tParams, &parseErr));
+				for (SurfaceShaderBackend backend : { SurfaceShaderBackend::VulkanSpirV, SurfaceShaderBackend::OpenGLSpirV })
+				{
+					const SurfaceCompileResult comp = MaterialSurfaceCompiler::CompileSurfaceWithParams(
+						tSource, tParams, "tpl-project-shader", backend);
+					CHECK(comp.Success);
+					CHECK(!comp.Artifact.Bytecode.empty());
+				}
+			}
+
+			// Compile all new starter surface shader patterns (PBR maps, Masked foliage, Unlit rim glow) on both backends
+			const char* kSurfaceStarters[] = {
+				R"(
+//! param Color     baseColor      = 1, 1, 1, 1 group("Surface") label("Base Color")
+//! param Float     metallic       = 0.0 [0,1] group("Surface") label("Metallic")
+//! param Float     roughness      = 0.45 [0.04,1] group("Surface") label("Roughness")
+//! param Color     emissiveColor  = 0, 0, 0, 1 group("Emissive") label("Emissive Color")
+//! param Float     emissivePower  = 0.0 [0,10] unit("x") group("Emissive") label("Emissive Power")
+//! param Texture2D albedo         = "" group("Maps") label("Albedo")
+//! param Texture2D normalMap      = "" group("Maps") label("Normal Map")
+//! param Bool      useNormalMap   = false group("Maps") label("Use Normal Map")
+//! param Float     normalStrength = 1.0 [0,2] group("Maps") label("Normal Strength")
+//! param Vec2      uvScale        = 1, 1 group("Maps") label("UV Scale")
+//! param Int       uvChannel      = 0 [0,1] group("Maps") label("UV Channel")
+Surface Evaluate(MaterialInputs input)
+{
+    Surface surface = MakeDefaultSurface();
+    float2 uv = ((uvChannel == 1) ? input.UV1 : input.UV) * uvScale;
+    float4 texel = albedo.Sample(uv);
+    surface.BaseColor = baseColor.rgb * texel.rgb;
+    surface.Opacity = baseColor.a * texel.a;
+    surface.Metallic = metallic;
+    surface.Roughness = roughness;
+    if (useNormalMap)
+    {
+        float3 sampledN = normalMap.Sample(uv).xyz * 2.0f - 1.0f;
+        float3 tangentN = lerp(float3(0.0f, 0.0f, 1.0f), sampledN, saturate(normalStrength));
+        surface.Normal = normalize(tangentN);
+    }
+    surface.Emissive = emissiveColor.rgb * emissivePower;
+    return surface;
+}
+)",
+				R"(
+//! param Color     baseColor  = 1, 1, 1, 1 group("Surface") label("Base Color")
+//! param Float     roughness  = 0.65 [0.04,1] group("Surface") label("Roughness")
+//! param Float     subsurface = 0.35 [0,1] group("Subsurface") label("Subsurface")
+//! param Color     sssTint    = 0.55, 0.82, 0.30, 1 group("Subsurface") label("Subsurface Tint")
+//! param Texture2D albedo     = "" group("Maps") label("Albedo / Alpha")
+//! param Vec2      uvScale    = 1, 1 group("Maps") label("UV Scale")
+Surface Evaluate(MaterialInputs input)
+{
+    Surface surface = MakeDefaultSurface();
+    float2 uv = input.UV * uvScale;
+    float4 texel = albedo.Sample(uv);
+    surface.BaseColor = baseColor.rgb * texel.rgb * input.VertexColor.rgb;
+    surface.Opacity = baseColor.a * texel.a * input.VertexColor.a;
+    surface.Roughness = roughness;
+    surface.Subsurface = subsurface;
+    surface.SubsurfaceColor = sssTint.rgb;
+    return surface;
+}
+)",
+				R"(
+//! param Color     baseColor     = 0.15, 0.65, 1.0, 1 group("Surface") label("Base Color")
+//! param Color     rimColor      = 0.45, 0.90, 1.0, 1 group("Rim") label("Rim Color")
+//! param Float     rimPower      = 3.0 [0.5,8] group("Rim") label("Rim Power")
+//! param Float     emissivePower = 1.5 [0,10] unit("x") group("Rim") label("Emissive Power")
+//! param Float     opacity       = 0.85 [0,1] group("Surface") label("Opacity")
+//! param Texture2D albedo        = "" group("Maps") label("Albedo")
+Surface Evaluate(MaterialInputs input)
+{
+    Surface surface = MakeDefaultSurface();
+    float4 texel = albedo.Sample(input.UV);
+    float3 viewVec = u_CameraPositionAO.xyz - input.WorldPosition;
+    float3 viewDir = dot(viewVec, viewVec) > 1e-8f ? normalize(viewVec) : float3(0.0f, 0.0f, 1.0f);
+    float3 worldN = dot(input.WorldNormal, input.WorldNormal) > 1e-8f ? normalize(input.WorldNormal) : float3(0.0f, 1.0f, 0.0f);
+    float fresnel = pow(1.0f - saturate(abs(dot(worldN, viewDir))), rimPower);
+    surface.BaseColor = baseColor.rgb * texel.rgb;
+    surface.Emissive = rimColor.rgb * (fresnel * emissivePower);
+    surface.Opacity = saturate(opacity * texel.a);
+    return surface;
+}
+)"
+			};
+			int starterIdx = 0;
+			for (const char* starterSrc : kSurfaceStarters)
+			{
+				std::vector<MaterialParamDecl> sParams;
+				std::string sParseErr;
+				CHECK(World::ParseMaterialParams(starterSrc, &sParams, &sParseErr));
+				const std::string permKey = "starter-tpl-" + std::to_string(starterIdx++);
+				for (SurfaceShaderBackend backend : { SurfaceShaderBackend::VulkanSpirV, SurfaceShaderBackend::OpenGLSpirV })
+				{
+					const SurfaceCompileResult comp = MaterialSurfaceCompiler::CompileSurfaceWithParams(
+						starterSrc, sParams, permKey, backend);
+					CHECK(comp.Success);
+					CHECK(!comp.Artifact.Bytecode.empty());
+					if (backend == SurfaceShaderBackend::OpenGLSpirV)
+						CHECK(!SpirvHasSeparateSamplerType(comp.Artifact.Bytecode));
+				}
+			}
+
+			// Verify generated wrapper includes Unlit GBuffer sentinel (-1.0f)
+			const std::string wrapped = MaterialSurfaceCompiler::WrapSurfaceSource(
+				MaterialSurfaceCompiler::DefaultSurfaceFunctionSource(), SurfaceShaderBackend::VulkanSpirV);
+			CHECK(wrapped.find("shadingModel == 4u") != std::string::npos);
+			CHECK(wrapped.find("float4(0.0f, 0.0f, 0.0f, -1.0f)") != std::string::npos);
+			std::printf("World.ShaderPipeline: Renderer3D_Solid + starter .slang templates Vulkan+GL ok\n");
+		}
+
 		std::printf("World.ShaderPipeline: all checks passed\n");
 		return 0;
 	}

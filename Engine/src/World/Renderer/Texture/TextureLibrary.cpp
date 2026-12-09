@@ -575,7 +575,7 @@ namespace World
 		}
 
 		if (outPending) *outPending = true;
-		return CreateWhite();
+		return Get(PathId(), srgb);
 	}
 
 	Rhi::Handle<Rhi::Texture> TextureLibrary::GetOrRequestAsync(const std::string& logicalPath, bool srgb,

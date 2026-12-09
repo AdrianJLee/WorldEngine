@@ -12,7 +12,9 @@
 #include <chrono>
 #include <cctype>
 #include <cstdint>
+#include <future>
 #include <map>
+#include <unordered_map>
 
 namespace World
 {
@@ -52,21 +54,23 @@ namespace World
 				tokens += token;
 			}
 
-			void ResolveTextureRootAndRel(const std::string& normalized,
+			void ResolveTextureRootAndRelInRoots(const std::string& normalized,
+				const std::filesystem::path& contentDir, const std::filesystem::path& engineDir,
 				std::filesystem::path& outRoot, std::string& outRel)
 			{
 				if (normalized.rfind("engine/", 0) == 0)
 				{
-					outRoot = World::Paths::EngineContentRoot();
+					outRoot = engineDir;
 					outRel = normalized.substr(7);
 					return;
 				}
-				outRoot = ContentRootPath();
+				outRoot = contentDir;
 				outRel = normalized;
 			}
 
 			//
-			void AddBadges(TextureRefFacts& facts, const std::string& normalized)
+			void AddBadgesInRoots(TextureRefFacts& facts, const std::string& normalized,
+				const std::filesystem::path& contentDir, const std::filesystem::path& engineDir)
 			{
 				if (!facts.Known)
 					return;
@@ -96,7 +100,7 @@ namespace World
 					return;
 				std::filesystem::path artifactRoot;
 				std::string artifactRel;
-				ResolveTextureRootAndRel(normalized, artifactRoot, artifactRel);
+				ResolveTextureRootAndRelInRoots(normalized, contentDir, engineDir, artifactRoot, artifactRel);
 				switch (InspectTextureArtifact(artifactRoot, artifactRel, nullptr).State)
 				{
 					case TextureArtifactState::Fresh: AppendBadge(facts.Badges, "baked"); break;
@@ -107,10 +111,21 @@ namespace World
 				}
 			}
 
+			struct AsyncCatalogSnapshot
+			{
+				std::vector<TextureRefEntry> Entries;
+				uint64_t Generation = 0;
+			};
+
 			struct EntryCache
 			{
 				std::vector<TextureRefEntry> Entries;
+				std::unordered_map<std::string, size_t> IndexByValue;
 				double Stamp = -1.0;
+				bool HasSnapshot = false;
+				bool ScanRunning = false;
+				uint64_t Generation = 1;
+				std::future<AsyncCatalogSnapshot> Future;
 			};
 
 			EntryCache& Cache()
@@ -119,17 +134,108 @@ namespace World
 				return cache;
 			}
 
-			//
-			struct DecorationCacheEntry
+			void RebuildEntryIndex(EntryCache& cache)
+			{
+				cache.IndexByValue.clear();
+				cache.IndexByValue.reserve(cache.Entries.size());
+				for (size_t i = 0; i < cache.Entries.size(); ++i)
+					cache.IndexByValue.emplace(cache.Entries[i].Value, i);
+			}
+
+			struct FactsCacheEntry
 			{
 				double Stamp = -1.0;
-				std::string Badges;
+				TextureRefFacts Facts;
 			};
 
-			std::map<std::string, DecorationCacheEntry>& DecorationCache()
+			std::unordered_map<std::string, FactsCacheEntry>& FactsCache()
 			{
-				static std::map<std::string, DecorationCacheEntry> cache;
+				static std::unordered_map<std::string, FactsCacheEntry> cache;
 				return cache;
+			}
+
+			struct TextCacheEntry
+			{
+				double Stamp = -1.0;
+				std::string Text;
+			};
+
+			std::unordered_map<std::string, TextCacheEntry>& DocCache()
+			{
+				static std::unordered_map<std::string, TextCacheEntry> cache;
+				return cache;
+			}
+
+			std::unordered_map<std::string, TextCacheEntry>& WarningCache()
+			{
+				static std::unordered_map<std::string, TextCacheEntry> cache;
+				return cache;
+			}
+
+			static TextureRefFacts ComputeFactsInRoots(const std::string& logical,
+				const std::filesystem::path& contentDir, const std::filesystem::path& engineDir)
+			{
+				TextureRefFacts facts;
+				if (logical.empty())
+					return facts;
+				facts.Known = true;
+				const std::string normalized = MaterialLibrary::NormalizePath(logical);
+				const std::filesystem::path declared(normalized);
+				facts.InContentRoot = !declared.is_absolute() && !declared.has_root_name();
+				for (const std::filesystem::path& part : declared)
+					if (part == "..")
+						facts.InContentRoot = false;
+				facts.IsAsset = IsTextureAssetPath(normalized);
+				std::filesystem::path root;
+				std::string relPath;
+				ResolveTextureRootAndRelInRoots(normalized, contentDir, engineDir, root, relPath);
+				const std::filesystem::path file = declared.is_absolute() ? declared : root / std::filesystem::path(relPath);
+				std::error_code fileError;
+				if (facts.IsAsset)
+				{
+					facts.AssetExists = std::filesystem::is_regular_file(file, fileError);
+					if (!facts.AssetExists)
+						return facts;
+					const TextureAssetDocument document = LoadTextureAssetDocument(root, relPath);
+					facts.Container = document.Container;
+					facts.Legacy = document.Exists && !document.Container;
+					facts.Readable = document.Valid;
+					if (!document.Valid)
+					{
+						facts.Error = document.Error;
+						return facts;
+					}
+					TextureSourceResolution resolution;
+					if (!ResolveTextureSource(root, relPath, document.Settings, resolution))
+					{
+						facts.Error = resolution.Error;
+						facts.Legacy = true;
+						return facts;
+					}
+					facts.Embedded = resolution.Embedded;
+					facts.Source = resolution.BytesLogical;
+					facts.ImportSource = resolution.ImportSourceLogical;
+					std::error_code sourceErrorCode;
+					facts.SourceExists = resolution.Embedded
+						|| (!resolution.BytesLogical.empty() && std::filesystem::is_regular_file(
+							root / std::filesystem::path(resolution.BytesLogical), sourceErrorCode));
+					return facts;
+				}
+				facts.Source = normalized;
+				facts.SourceExists = std::filesystem::is_regular_file(file, fileError);
+				return facts;
+			}
+
+			static TextureRefFacts DescribeFactsInRoots(const std::string& logical,
+				const std::filesystem::path& contentDir, const std::filesystem::path& engineDir)
+			{
+				TextureRefFacts facts = ComputeFactsInRoots(logical, contentDir, engineDir);
+				if (!facts.Known)
+					return facts;
+				const std::string normalized = MaterialLibrary::NormalizePath(logical);
+				AddBadgesInRoots(facts, normalized, contentDir, engineDir);
+				facts.State = Wui::WuiTexturePickerDeriveState(normalized, facts.Badges);
+				return facts;
 			}
 
 			bool HasAssetWithSameStem(const std::vector<TextureRefEntry>& entries, const std::string& logical)
@@ -147,7 +253,8 @@ namespace World
 				return false;
 			}
 
-			std::vector<TextureRefEntry> BuildEntries()
+			std::vector<TextureRefEntry> BuildEntriesInRoots(
+				const std::filesystem::path& contentDir, const std::filesystem::path& engineDir)
 			{
 				std::vector<TextureRefEntry> entries;
 				std::error_code ec;
@@ -174,14 +281,14 @@ namespace World
 						(asset ? assetPaths : sourcePaths).push_back(logical);
 					}
 				};
-				scanRoot(ContentRootPath(), "");
-				scanRoot(World::Paths::EngineContentRoot(), "engine/");
+				scanRoot(contentDir, "");
+				scanRoot(engineDir, "engine/");
 				std::sort(assetPaths.begin(), assetPaths.end());
 				std::sort(sourcePaths.begin(), sourcePaths.end());
 
 				for (const std::string& logical : assetPaths)
 				{
-					const TextureRefFacts facts = DescribeTextureRef(logical);
+					const TextureRefFacts facts = DescribeFactsInRoots(logical, contentDir, engineDir);
 					TextureRefEntry entry;
 					entry.Value = logical;
 					entry.Label = logical;
@@ -198,7 +305,7 @@ namespace World
 				{
 					if (HasAssetWithSameStem(entries, logical))
 						continue;
-					const TextureRefFacts facts = DescribeTextureRef(logical);
+					const TextureRefFacts facts = DescribeFactsInRoots(logical, contentDir, engineDir);
 					TextureRefEntry entry;
 					entry.Value = logical;
 					entry.Label = logical;
@@ -212,6 +319,22 @@ namespace World
 					});
 				return entries;
 			}
+
+			void PrewarmTextureRefEntriesAsync()
+			{
+				EntryCache& cache = Cache();
+				if (cache.HasSnapshot || cache.ScanRunning)
+					return;
+				const uint64_t gen = cache.Generation;
+				const std::filesystem::path contentDir = ContentRootPath();
+				const std::filesystem::path engineDir = World::Paths::EngineContentRoot();
+				cache.ScanRunning = true;
+				cache.Future = std::async(std::launch::async,
+					[gen, contentDir, engineDir]() -> AsyncCatalogSnapshot
+					{
+						return AsyncCatalogSnapshot { BuildEntriesInRoots(contentDir, engineDir), gen };
+					});
+			}
 		}
 
 		std::filesystem::path ContentRootPath()
@@ -221,105 +344,137 @@ namespace World
 
 		TextureRefFacts TextureRefFactsFor(const std::string& logical)
 		{
-			TextureRefFacts facts;
-			if (logical.empty())
-				return facts;
-			facts.Known = true;
-			const std::string normalized = MaterialLibrary::NormalizePath(logical);
-			const std::filesystem::path declared(normalized);
-			facts.InContentRoot = !declared.is_absolute() && !declared.has_root_name();
-			for (const std::filesystem::path& part : declared)
-				if (part == "..")
-					facts.InContentRoot = false;
-			facts.IsAsset = IsTextureAssetPath(normalized);
-			std::filesystem::path root;
-			std::string relPath;
-			ResolveTextureRootAndRel(normalized, root, relPath);
-			const std::filesystem::path file = declared.is_absolute() ? declared : root / std::filesystem::path(relPath);
-			std::error_code fileError;
-			if (facts.IsAsset)
-			{
-				facts.AssetExists = std::filesystem::is_regular_file(file, fileError);
-				if (!facts.AssetExists)
-					return facts;
-				const TextureAssetDocument document = LoadTextureAssetDocument(root, relPath);
-				facts.Container = document.Container;
-				facts.Legacy = document.Exists && !document.Container;
-				facts.Readable = document.Valid;
-				if (!document.Valid)
-				{
-					facts.Error = document.Error;
-					return facts;
-				}
-				TextureSourceResolution resolution;
-				if (!ResolveTextureSource(root, relPath, document.Settings, resolution))
-				{
-					facts.Error = resolution.Error;
-					facts.Legacy = true;
-					return facts;
-				}
-				facts.Embedded = resolution.Embedded;
-				facts.Source = resolution.BytesLogical;
-				facts.ImportSource = resolution.ImportSourceLogical;
-				std::error_code sourceErrorCode;
-				facts.SourceExists = resolution.Embedded
-					|| (!resolution.BytesLogical.empty() && std::filesystem::is_regular_file(
-						root / std::filesystem::path(resolution.BytesLogical), sourceErrorCode));
-				return facts;
-			}
-			facts.Source = normalized;
-			facts.SourceExists = std::filesystem::is_regular_file(file, fileError);
-			return facts;
+			return DescribeTextureRef(logical);
 		}
 
 		TextureRefFacts DescribeTextureRef(const std::string& logical)
 		{
-			TextureRefFacts facts = TextureRefFactsFor(logical);
-			if (!facts.Known)
-				return facts;
+			if (logical.empty())
+				return TextureRefFacts {};
 			const std::string normalized = MaterialLibrary::NormalizePath(logical);
-			DecorationCacheEntry& memo = DecorationCache()[normalized];
 			const double now = WallClockSeconds();
-			if (!(memo.Stamp >= 0.0 && now - memo.Stamp < kCatalogTtlSeconds))
-			{
-				TextureRefFacts decorated = facts;
-				AddBadges(decorated, normalized);
-				memo.Stamp = now;
-				memo.Badges = decorated.Badges;
-			}
-			facts.Badges = memo.Badges;
-			facts.State = Wui::WuiTexturePickerDeriveState(normalized, facts.Badges);
-			return facts;
+			auto& cache = FactsCache();
+			const auto it = cache.find(normalized);
+			if (it != cache.end() && it->second.Stamp >= 0.0 && now - it->second.Stamp < kCatalogTtlSeconds)
+				return it->second.Facts;
+			TextureRefFacts computed = DescribeFactsInRoots(normalized, ContentRootPath(), World::Paths::EngineContentRoot());
+			cache[normalized] = FactsCacheEntry { now, computed };
+			return computed;
 		}
 
 		const std::vector<TextureRefEntry>& TextureRefEntries()
 		{
+			using namespace std::chrono_literals;
 			EntryCache& cache = Cache();
 			const double now = WallClockSeconds();
-			if (cache.Stamp >= 0.0 && now - cache.Stamp < kCatalogTtlSeconds)
+			if (cache.ScanRunning && cache.Future.valid()
+				&& cache.Future.wait_for(0ms) == std::future_status::ready)
+			{
+				AsyncCatalogSnapshot snap = cache.Future.get();
+				cache.ScanRunning = false;
+				if (snap.Generation == cache.Generation)
+				{
+					cache.Entries = std::move(snap.Entries);
+					RebuildEntryIndex(cache);
+					cache.Stamp = now;
+					cache.HasSnapshot = true;
+				}
+			}
+			if (cache.HasSnapshot && cache.Stamp >= 0.0 && now - cache.Stamp < kCatalogTtlSeconds)
 				return cache.Entries;
-			cache.Stamp = now;
-			cache.Entries = BuildEntries();
+			if (!cache.HasSnapshot)
+			{
+				if (cache.ScanRunning && cache.Future.valid())
+				{
+					AsyncCatalogSnapshot snap = cache.Future.get();
+					cache.ScanRunning = false;
+					if (snap.Generation == cache.Generation)
+					{
+						cache.Entries = std::move(snap.Entries);
+						RebuildEntryIndex(cache);
+						cache.Stamp = now;
+						cache.HasSnapshot = true;
+					}
+				}
+				if (!cache.HasSnapshot)
+				{
+					cache.Stamp = now;
+					cache.Entries = BuildEntriesInRoots(ContentRootPath(), World::Paths::EngineContentRoot());
+					RebuildEntryIndex(cache);
+					cache.HasSnapshot = true;
+				}
+				return cache.Entries;
+			}
+			if (!cache.ScanRunning)
+			{
+				const uint64_t gen = cache.Generation;
+				const std::filesystem::path contentDir = ContentRootPath();
+				const std::filesystem::path engineDir = World::Paths::EngineContentRoot();
+				cache.ScanRunning = true;
+				cache.Future = std::async(std::launch::async,
+					[gen, contentDir, engineDir]() -> AsyncCatalogSnapshot
+					{
+						return AsyncCatalogSnapshot { BuildEntriesInRoots(contentDir, engineDir), gen };
+					});
+			}
 			return cache.Entries;
 		}
 
 		void InvalidateTextureRefCatalog()
 		{
-			Cache().Stamp = -1.0;
-			DecorationCache().clear();
+			EntryCache& cache = Cache();
+			++cache.Generation;
+			cache.Stamp = -1.0;
+			cache.HasSnapshot = false;
+			FactsCache().clear();
+			DocCache().clear();
+			WarningCache().clear();
 		}
 
 		Wui::WuiTexturePickerOptions TexturePickerOptions(const std::string& value, const std::string& label,
-			const std::string& idPrefix, const std::string& droppedValue, bool readOnly)
+			const std::string& idPrefix, const std::string& droppedValue, bool readOnly,
+			bool includeAllEntries)
 		{
 			Wui::WuiTexturePickerOptions options;
 			options.Label = label;
 			options.IdPrefix = idPrefix;
-			const std::vector<TextureRefEntry>& entries = TextureRefEntries();
-			options.Entries.reserve(entries.size());
-			for (const TextureRefEntry& entry : entries)
-				options.Entries.push_back(Wui::WuiTexturePickerEntry { entry.Value, entry.Label, entry.Badges });
+			options.AllowReveal = false;
 			const TextureRefFacts facts = DescribeTextureRef(value);
+			if (includeAllEntries)
+			{
+				const std::vector<TextureRefEntry>& entries = TextureRefEntries();
+				options.Entries.reserve(entries.size());
+				for (const TextureRefEntry& entry : entries)
+					options.Entries.push_back(Wui::WuiTexturePickerEntry { entry.Value, entry.Label, entry.Badges });
+			}
+			else
+			{
+				PrewarmTextureRefEntriesAsync();
+				if (!value.empty())
+				{
+					EntryCache& cache = Cache();
+					if (cache.HasSnapshot)
+					{
+						const auto it = cache.IndexByValue.find(MaterialLibrary::NormalizePath(value));
+						if (it != cache.IndexByValue.end() && it->second < cache.Entries.size())
+						{
+							const TextureRefEntry& entry = cache.Entries[it->second];
+							options.Entries.push_back(Wui::WuiTexturePickerEntry { entry.Value, entry.Label, entry.Badges });
+						}
+					}
+					else if (facts.AssetExists || facts.SourceExists)
+					{
+						const std::string normalized = MaterialLibrary::NormalizePath(value);
+						std::string entryLabel = normalized;
+						const std::string sourceName =
+							std::filesystem::path(facts.ImportSource).filename().string();
+						if (!sourceName.empty()
+							&& sourceName != std::filesystem::path(normalized).filename().string())
+							entryLabel += " (" + sourceName + ")";
+						options.Entries.push_back(Wui::WuiTexturePickerEntry { normalized, std::move(entryLabel), facts.Badges });
+					}
+				}
+			}
 			options.Badges = facts.Badges;
 			options.State = facts.State;
 			options.ImportSourceName = std::filesystem::path(facts.ImportSource).filename().string();
@@ -366,6 +521,12 @@ namespace World
 		{
 			if (logical.empty())
 				return {};
+			const std::string normalized = MaterialLibrary::NormalizePath(logical);
+			const double now = WallClockSeconds();
+			auto& docCache = DocCache();
+			const auto cached = docCache.find(normalized);
+			if (cached != docCache.end() && cached->second.Stamp >= 0.0 && now - cached->second.Stamp < kCatalogTtlSeconds)
+				return cached->second.Text;
 			const TextureRefFacts info = TextureRefFactsFor(logical);
 			std::string doc = Wui::Tr("panel.material.texture.ref.tooltip", "Referenced texture: ") + logical;
 			if (info.IsAsset)
@@ -412,6 +573,7 @@ namespace World
 			if (!info.InContentRoot)
 				doc += "\n" + Wui::Tr("panel.material.texture.ref.outside",
 					"The path is outside the content root, so a packaged build will not ship it.");
+			docCache[normalized] = TextCacheEntry { now, doc };
 			return doc;
 		}
 
@@ -419,39 +581,49 @@ namespace World
 		{
 			if (logical.empty())
 				return {};
-			const TextureRefFacts info = TextureRefFactsFor(logical);
+			const std::string normalized = MaterialLibrary::NormalizePath(logical);
+			const double now = WallClockSeconds();
+			auto& warnCache = WarningCache();
+			const auto cached = warnCache.find(normalized);
+			if (cached != warnCache.end() && cached->second.Stamp >= 0.0 && now - cached->second.Stamp < kCatalogTtlSeconds)
+				return cached->second.Text;
+			const TextureRefFacts info = TextureRefFactsFor(normalized);
+			std::string warnText;
 			if (!info.IsAsset)
 			{
 				if (info.SourceExists)
-					return Wui::Tr("panel.material.texture.warn.source_ref",
+					warnText = Wui::Tr("panel.material.texture.warn.source_ref",
 						"Direct raw image reference (.png/.jpg) — import to .wtex and reference the .wtex asset instead: ")
 						+ logical;
-				return Wui::Tr("panel.material.texture.warn.image_missing",
-					"Image not found on disk: ") + logical;
+				else
+					warnText = Wui::Tr("panel.material.texture.warn.image_missing",
+						"Image not found on disk: ") + logical;
 			}
-			if (!info.AssetExists)
-				return Wui::Tr("panel.material.texture.warn.asset_missing",
+			else if (!info.AssetExists)
+			{
+				warnText = Wui::Tr("panel.material.texture.warn.asset_missing",
 					"Texture asset not found on disk (moved, renamed or deleted): ") + logical;
-			if (info.Embedded)
-				return {};
-			if (!info.Error.empty() || !info.SourceExists)
+			}
+			else if (!info.Embedded && (!info.Error.empty() || !info.SourceExists))
 			{
 				const std::string source = info.Source.empty()
 					? Wui::Tr("panel.material.texture.ref.source_none", "(no source image)")
 					: info.Source;
 				if (info.Legacy)
-					return Wui::Tr("panel.material.texture.warn.legacy_source",
+					warnText = Wui::Tr("panel.material.texture.warn.legacy_source",
 						"Old-style settings file without embedded bytes and no usable source image: ")
 						+ logical + " → " + source + " — "
 						+ Wui::Tr("panel.material.texture.warn.legacy_hint",
 							"re-import the image in the editor to get a single-file asset");
-				if (!info.Error.empty())
-					return Wui::Tr("panel.material.texture.warn.source_unresolved",
+				else if (!info.Error.empty())
+					warnText = Wui::Tr("panel.material.texture.warn.source_unresolved",
 						"The asset's source image cannot be resolved: ") + logical + " — " + info.Error;
-				return Wui::Tr("panel.material.texture.warn.source_missing",
-					"Texture asset has no source image: ") + logical + " → " + source;
+				else
+					warnText = Wui::Tr("panel.material.texture.warn.source_missing",
+						"Texture asset has no source image: ") + logical + " → " + source;
 			}
-			return {};
+			warnCache[normalized] = TextCacheEntry { now, warnText };
+			return warnText;
 		}
 	}
 }

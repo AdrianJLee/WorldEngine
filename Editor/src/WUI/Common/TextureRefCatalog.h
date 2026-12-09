@@ -50,7 +50,8 @@ namespace World
 		//
 		//
 		Wui::WuiTexturePickerOptions TexturePickerOptions(const std::string& value, const std::string& label,
-			const std::string& idPrefix, const std::string& droppedValue, bool readOnly = false);
+			const std::string& idPrefix, const std::string& droppedValue, bool readOnly = false,
+			bool includeAllEntries = true);
 
 		std::string NormalizeTextureChoice(const std::string& logical, std::string* outNote);
 

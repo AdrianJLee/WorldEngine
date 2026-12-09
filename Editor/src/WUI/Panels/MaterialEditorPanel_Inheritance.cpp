@@ -284,6 +284,8 @@ void MaterialEditorPanel::ReleaseGpuResources(bool defer){
 		m_GpuDevice = nullptr;
 		m_GpuTargetW = 0;
 		m_GpuTargetH = 0;
+		m_PreviewDirty = true;
+		m_LightsCacheValid = false;
 	}
 
 
@@ -591,6 +593,53 @@ uint64_t MaterialEditorPanel::RenderPreview(){
 		if (!m_PreviewFramebuffer || !m_PreviewCameraSet || !mesh || !command)
 			return 0;
 
+		const size_t pendingTex = TextureLibrary::Get().PendingCount();
+		if (m_PreviewAwaitingTextures && pendingTex != m_LastPendingTextureCount)
+		{
+			m_PreviewDirty = true;
+			if (pendingTex == 0)
+				m_PreviewAwaitingTextures = false;
+		}
+		m_LastPendingTextureCount = pendingTex;
+
+		static const bool hasCaptureEnv =
+			std::getenv("WLD_PREVIEW_TEX_CAPTURE") != nullptr
+			|| std::getenv("WLD_MATERIAL_SWITCH_TEXTURE") != nullptr;
+		const bool forceCapture = !m_PendingPreviewCapture.empty() || hasCaptureEnv;
+		const uint32_t matRev = m_Material->GetRevision();
+		const void* curDevice = Renderer::GetDevice().get();
+		const bool stateChanged = m_PreviewDirty
+			|| m_PreviewTextureId == 0
+			|| m_RenderedDevice != curDevice
+			|| m_RenderedTargetW != m_PreviewTargetW
+			|| m_RenderedTargetH != m_PreviewTargetH
+			|| m_RenderedMaterialPtr != m_Material.get()
+			|| m_RenderedMaterialRev != matRev
+			|| m_RenderedShaderInstalledVersion != m_ShaderInstalledVersion
+			|| m_RenderedYaw != m_OrbitYaw
+			|| m_RenderedPitch != m_OrbitPitch
+			|| m_RenderedDistance != m_CameraDistance
+			|| m_RenderedMesh != static_cast<int>(m_PreviewMesh)
+			|| m_RenderedBg != static_cast<int>(m_PreviewBackground)
+			|| m_RenderedLighting != static_cast<int>(m_PreviewLighting)
+			|| m_RenderedLightIntensity != m_LightIntensity
+			|| m_RenderedLightAzimuth != m_LightAzimuth
+			|| m_RenderedLightElevation != m_LightElevation
+			|| m_RenderedWire != m_ShowWireframe
+			|| m_RenderedNormals != m_ShowNormals
+			|| m_RenderedUvChecker != m_ShowUvChecker;
+
+		Wui::WuiTextureRegistry& registry = Wui::WuiTextureRegistry::Get();
+		if (!stateChanged && !forceCapture)
+		{
+			if (registry.Generation() != m_UiTextureGeneration)
+			{
+				m_UiTextureGeneration = registry.Generation();
+				registry.Update(m_PreviewTextureId, m_PreviewColor);
+			}
+			return m_PreviewTextureId;
+		}
+
 		if (m_ShowUvChecker || m_ShowWireframe || m_ShowNormals)
 		{
 			EnsureOverrideMaterials();
@@ -611,12 +660,28 @@ uint64_t MaterialEditorPanel::RenderPreview(){
 		const glm::mat4 viewProjection = AdaptViewProjectionForOffscreen(projection * view,
 			Renderer::GetBackendName() == "vulkan");
 		m_PreviewCameraBuffer->SetData(&viewProjection, sizeof(glm::mat4));
-		const LightUniforms lights = BuildPreviewLightUniforms(static_cast<int>(m_PreviewLighting),
-			m_LightIntensity, m_LightAzimuth, m_LightElevation);
-		if (m_PreviewLightBuffer)
-			m_PreviewLightBuffer->SetData(&lights, sizeof(lights));
 
-		std::vector<Rhi::ClearValue> clears(5);
+		const std::string& backendName = Renderer::GetBackendName();
+		if (!m_LightsCacheValid
+			|| m_CachedLightPreset != static_cast<int>(m_PreviewLighting)
+			|| m_CachedLightIntensity != m_LightIntensity
+			|| m_CachedLightAzimuth != m_LightAzimuth
+			|| m_CachedLightElevation != m_LightElevation
+			|| m_CachedLightBackend != backendName)
+		{
+			m_CachedLights = BuildPreviewLightUniforms(static_cast<int>(m_PreviewLighting),
+				m_LightIntensity, m_LightAzimuth, m_LightElevation);
+			if (m_PreviewLightBuffer)
+				m_PreviewLightBuffer->SetData(&m_CachedLights, sizeof(m_CachedLights));
+			m_CachedLightPreset = static_cast<int>(m_PreviewLighting);
+			m_CachedLightIntensity = m_LightIntensity;
+			m_CachedLightAzimuth = m_LightAzimuth;
+			m_CachedLightElevation = m_LightElevation;
+			m_CachedLightBackend = backendName;
+			m_LightsCacheValid = true;
+		}
+
+		static std::vector<Rhi::ClearValue> clears(5);
 		const bool gradientBackground = m_PreviewBackground == PreviewBackground::Gradient;
 		if (gradientBackground)
 			clears[0].Color = { 0.0f, 0.0f, 0.0f, 0.0f };
@@ -685,22 +750,39 @@ uint64_t MaterialEditorPanel::RenderPreview(){
 			m_PendingPreviewCapture.clear();
 		}
 		CapturePreviewTextureSequence();
-		Wui::WuiTextureRegistry& registry = Wui::WuiTextureRegistry::Get();
 		if (m_PreviewTextureId == 0)
 		{
 			m_UiTextureGeneration = registry.Generation();
 			m_PreviewTextureId = registry.Register(m_PreviewColor);
 		}
-		else if (registry.Generation() != m_UiTextureGeneration)
+		else
 		{
 			m_UiTextureGeneration = registry.Generation();
 			registry.Update(m_PreviewTextureId, m_PreviewColor);
 		}
-		else
-		{
-			registry.Update(m_PreviewTextureId, m_PreviewColor);
-		}
-		if (m_PreviewTextureId != 0 && !m_Path.empty())
+		m_PreviewDirty = false;
+		m_RenderedDevice = curDevice;
+		m_RenderedTargetW = m_PreviewTargetW;
+		m_RenderedTargetH = m_PreviewTargetH;
+		m_RenderedMaterialPtr = m_Material.get();
+		m_RenderedMaterialRev = matRev;
+		m_RenderedShaderInstalledVersion = m_ShaderInstalledVersion;
+		m_RenderedYaw = m_OrbitYaw;
+		m_RenderedPitch = m_OrbitPitch;
+		m_RenderedDistance = m_CameraDistance;
+		m_RenderedMesh = static_cast<int>(m_PreviewMesh);
+		m_RenderedBg = static_cast<int>(m_PreviewBackground);
+		m_RenderedLighting = static_cast<int>(m_PreviewLighting);
+		m_RenderedLightIntensity = m_LightIntensity;
+		m_RenderedLightAzimuth = m_LightAzimuth;
+		m_RenderedLightElevation = m_LightElevation;
+		m_RenderedWire = m_ShowWireframe;
+		m_RenderedNormals = m_ShowNormals;
+		m_RenderedUvChecker = m_ShowUvChecker;
+		if (nonBlockingPreview && TextureLibrary::Get().PendingCount() > 0)
+			m_PreviewAwaitingTextures = true;
+		if (m_PreviewTextureId != 0 && !m_Path.empty()
+			&& (m_LastThumbnailPath != m_Path || m_LastThumbnailRev != matRev))
 		{
 			ThumbnailInfo info;
 			info.Path = m_Path;
@@ -711,6 +793,8 @@ uint64_t MaterialEditorPanel::RenderPreview(){
 			info.IsReady = true;
 			info.IsOffscreenRender = true;
 			AssetThumbnailCache::Get().RegisterThumbnail(m_Path, info);
+			m_LastThumbnailPath = m_Path;
+			m_LastThumbnailRev = matRev;
 		}
 		return m_PreviewTextureId;
 	}

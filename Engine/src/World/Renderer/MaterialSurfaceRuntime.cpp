@@ -37,6 +37,7 @@ namespace World
 			{
 				case SurfacePipelineVariant::Solid: return "VSMain";
 				case SurfacePipelineVariant::Transparent: return "VSMain";
+				case SurfacePipelineVariant::Additive: return "VSMain";
 				case SurfacePipelineVariant::Instanced: return "VSMainInstanced";
 				case SurfacePipelineVariant::Skinned: return "VSMainSkinned";
 				default: return nullptr;
@@ -49,6 +50,7 @@ namespace World
 			{
 				case SurfacePipelineVariant::Solid: return "solid";
 				case SurfacePipelineVariant::Transparent: return "transparent";
+				case SurfacePipelineVariant::Additive: return "additive";
 				case SurfacePipelineVariant::Instanced: return "instanced";
 				case SurfacePipelineVariant::Skinned: return "skinned";
 				default: return "unknown";
@@ -208,18 +210,32 @@ namespace World
 			desc.Front = environment.Front;
 			desc.Samples = environment.Samples;
 			desc.DepthStencil.DepthTest = true;
-			desc.DepthStencil.DepthWrite = variant != SurfacePipelineVariant::Transparent;
+			const bool isTranslucent = variant == SurfacePipelineVariant::Transparent
+				|| variant == SurfacePipelineVariant::Additive;
+			desc.DepthStencil.DepthWrite = !isTranslucent;
 			desc.DepthStencil.DepthCompare = Rhi::CompareOp::LessOrEqual;
-			if (variant == SurfacePipelineVariant::Transparent)
+			if (isTranslucent)
 			{
 				Rhi::BlendAttachmentState blend;
 				blend.BlendEnable = true;
-				blend.SrcColor = Rhi::BlendFactor::SrcAlpha;
-				blend.DstColor = Rhi::BlendFactor::OneMinusSrcAlpha;
-				blend.ColorOp = Rhi::BlendOp::Add;
-				blend.SrcAlpha = Rhi::BlendFactor::One;
-				blend.DstAlpha = Rhi::BlendFactor::OneMinusSrcAlpha;
-				blend.AlphaOp = Rhi::BlendOp::Add;
+				if (variant == SurfacePipelineVariant::Additive)
+				{
+					blend.SrcColor = Rhi::BlendFactor::SrcAlpha;
+					blend.DstColor = Rhi::BlendFactor::One;
+					blend.ColorOp = Rhi::BlendOp::Add;
+					blend.SrcAlpha = Rhi::BlendFactor::Zero;
+					blend.DstAlpha = Rhi::BlendFactor::One;
+					blend.AlphaOp = Rhi::BlendOp::Add;
+				}
+				else
+				{
+					blend.SrcColor = Rhi::BlendFactor::SrcAlpha;
+					blend.DstColor = Rhi::BlendFactor::OneMinusSrcAlpha;
+					blend.ColorOp = Rhi::BlendOp::Add;
+					blend.SrcAlpha = Rhi::BlendFactor::One;
+					blend.DstAlpha = Rhi::BlendFactor::OneMinusSrcAlpha;
+					blend.AlphaOp = Rhi::BlendOp::Add;
+				}
 				Rhi::BlendAttachmentState idBlend;
 				idBlend.BlendEnable = false;
 				Rhi::BlendAttachmentState gbufferBlend;
@@ -411,6 +427,12 @@ namespace World
 						continue;
 					Renderer::QueueRelease([pipeline]() { /* Handle is released here. */ });
 				}
+				for (const Rhi::Handle<Rhi::Pipeline>& pipeline : existing->second.PipelinesDoubleSided)
+				{
+					if (!pipeline)
+						continue;
+					Renderer::QueueRelease([pipeline]() { /* Handle is released here. */ });
+				}
 			}
 			s_Entries[key] = std::move(next);
 			++s_PublishCount;
@@ -428,6 +450,12 @@ namespace World
 		const SurfacePipelineEntry removed = std::move(found->second);
 		s_Entries.erase(found);
 		for (const Rhi::Handle<Rhi::Pipeline>& pipeline : removed.Pipelines)
+		{
+			if (!pipeline)
+				continue;
+			Renderer::QueueRelease([pipeline]() { /* Handle is released here. */ });
+		}
+		for (const Rhi::Handle<Rhi::Pipeline>& pipeline : removed.PipelinesDoubleSided)
 		{
 			if (!pipeline)
 				continue;

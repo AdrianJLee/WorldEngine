@@ -650,6 +650,17 @@ namespace
 		WuiColor Color {};
 	};
 
+	std::string_view StripAssetDisplaySuffix(std::string_view raw)
+	{
+		if (raw.size() >= 4 && raw.back() == ')')
+		{
+			const size_t open = raw.rfind(" (");
+			if (open != std::string_view::npos && open > 0)
+				return raw.substr(0, open);
+		}
+		return raw;
+	}
+
 	AssetIconSpec GetAssetIconSpec(std::string_view path, const WuiTheme& theme)
 	{
 		if (path.empty())
@@ -954,7 +965,11 @@ namespace
 
 		const float rightInset = isSearchable ? 22.0f : 16.0f;
 		const float locateX = isSearchable ? (rect.X + rect.W - 36.0f) : (rect.X + rect.W - 30.0f);
-		const bool hasLocateBtn = (outRenderAssetIcons || outHasAssetPaths) && !current.empty() && current != "(none)";
+		std::string cleanName, cleanDir;
+		const std::string_view strippedCurrent = StripAssetDisplaySuffix(current);
+		const bool currentLooksAsset = SplitAssetDisplayPath(strippedCurrent, cleanName, cleanDir)
+			|| GetAssetIconSpec(strippedCurrent, theme).Tag != nullptr;
+		const bool hasLocateBtn = (outRenderAssetIcons || outHasAssetPaths || currentLooksAsset) && !current.empty() && current != "(none)";
 		const float locateBtnW = hasLocateBtn ? 18.0f : 0.0f;
 		float textOffset = isSearchable ? 7.0f : 6.0f;
 		if (outRenderAssetIcons)
@@ -987,8 +1002,8 @@ namespace
 			const WuiColor iconCol = locHover ? theme.Accent : theme.TextMuted;
 			ctx.Commands().push_back({ WuiDrawKind::RectOutline, { lcx - lr, lcy - lr, lr * 2.0f, lr * 2.0f }, iconCol, lr, 1.2f });
 			LineSegment(ctx, { lcx + 2.2f, lcy + 2.2f }, { locateRect.X + 13.5f, locateRect.Y + 13.5f }, iconCol, 1.4f);
-			Tooltip(ctx, locateRect, LocalizeLiteral("Locate in Content Browser"));
-			if (ctx.IsClicked(locateRect)) { locateClicked = true; LocateAssetWithHook(current); ctx.ConsumePointerClick(); }
+			if (locHover) Tooltip(ctx, locateRect, LocalizeLiteral("Locate in Content Browser"));
+			if (ctx.IsClicked(locateRect)) { locateClicked = true; LocateAssetWithHook(StripAssetDisplaySuffix(current)); ctx.ConsumePointerClick(); }
 		}
 		if (hovered && outHasAssetPaths && !current.empty())
 			Tooltip(ctx, rect, current);
@@ -1046,7 +1061,11 @@ namespace
 			float itemTextOffset = 6.0f;
 			std::string optName, optDir;
 			const bool isAssetOpt = SplitAssetDisplayPath(options[optionIndex], optName, optDir);
-			const bool itemCanLocate = (renderAssetIcons || isAssetOpt) && !options[optionIndex].empty() && options[optionIndex] != "(none)";
+			std::string cleanOptName, cleanOptDir;
+			const std::string_view strippedOpt = StripAssetDisplaySuffix(options[optionIndex]);
+			const bool optLooksAsset = isAssetOpt || SplitAssetDisplayPath(strippedOpt, cleanOptName, cleanOptDir)
+				|| GetAssetIconSpec(strippedOpt, theme).Tag != nullptr;
+			const bool itemCanLocate = (renderAssetIcons || optLooksAsset) && !options[optionIndex].empty() && options[optionIndex] != "(none)";
 			const float itemLocateW = (itemCanLocate && rowHover) ? 18.0f : 0.0f;
 			if (renderAssetIcons)
 			{
@@ -1073,8 +1092,8 @@ namespace
 				const WuiColor iconCol = locHovered ? theme.Accent : theme.TextMuted;
 				ctx.Commands().push_back({ WuiDrawKind::RectOutline, { lcx - lr, lcy - lr, lr * 2.0f, lr * 2.0f }, iconCol, lr, 1.0f });
 				LineSegment(ctx, { lcx + 2.0f, lcy + 2.0f }, { locRect.X + 12.0f, locRect.Y + 12.0f }, iconCol, 1.2f);
-				Tooltip(ctx, locRect, LocalizeLiteral("Locate in Content Browser"));
-				if (ctx.IsClicked(locRect)) { LocateAssetWithHook(options[optionIndex]); ctx.ConsumePointerClick(); }
+				if (locHovered) Tooltip(ctx, locRect, LocalizeLiteral("Locate in Content Browser"));
+				if (ctx.IsClicked(locRect)) { LocateAssetWithHook(StripAssetDisplaySuffix(options[optionIndex])); ctx.ConsumePointerClick(); }
 			}
 			if (!locHovered && ctx.IsClickCompleted(ComboOptionId(id, static_cast<size_t>(optionIndex)), item))
 			{

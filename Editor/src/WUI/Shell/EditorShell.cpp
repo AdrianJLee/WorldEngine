@@ -829,6 +829,12 @@ bool EditorShell::RevealAsset(const std::string& rawPath){
 		return false;
 
 	std::string path = rawPath;
+	if (path.size() >= 4 && path.back() == ')')
+	{
+		const size_t open = path.rfind(" (");
+		if (open != std::string::npos && open > 0)
+			path.resize(open);
+	}
 	std::replace(path.begin(), path.end(), '\\', '/');
 
 	const std::filesystem::path assetRoot = World::Paths::AssetRoot();

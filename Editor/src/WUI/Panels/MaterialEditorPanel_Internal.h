@@ -162,7 +162,7 @@ std::vector<std::filesystem::path> SurfaceIncludeRoots(const std::filesystem::pa
 		static_assert(kGroupCount == 6, "m_SectionOpen");
 const GroupDesc* FindGroup(const std::string& key);
 
-std::string GroupLabel(const GroupDesc& group);
+const std::string& GroupLabel(const GroupDesc& group);
 
 
 		struct RowSpec
@@ -235,7 +235,7 @@ std::string GroupLabel(const GroupDesc& group);
 			{ "base", "occ_strength", "material.prop.occ_strength", "Occlusion Strength", "material.prop.occ_strength.doc",
 				"Strength of the Occlusion (AO) texture [0..1]. Default: 1.0.", 0, 1 },
 			{ "detail", "shading_model", "material.prop.shading_model", "Shading Model", "material.prop.shading_model.doc",
-				"Specialized AAA shading model: DefaultLit, SubsurfaceSkin (dual-lobe + wrap SSS), Eye (cornea refraction + iris caustics), Hair (Marschner/Kajiya-Kay dual-shift highlights). Default: DefaultLit.", 0, 1 },
+				"Shading model: DefaultLit, SubsurfaceSkin, Eye, Hair, or Unlit (bypasses scene lighting, GI, and screen-space AO/SSR). Default: DefaultLit.", 0, 1 },
 			{ "detail", "normal", "material.prop.normal", "Normal Texture", "material.prop.normal.doc",
 				"Tangent-space normal map (linear colour space). Pick a texture asset (.wtex) or an "
 				"image source; empty = flat surface. Default: none.",
@@ -267,7 +267,7 @@ std::string GroupLabel(const GroupDesc& group);
 			{ "emissive", "emissive_tex", "material.prop.emissive_tex", "Emissive Map", "material.prop.emissive_tex.doc",
 				"sRGB emissive colour map multiplied by Emissive factor. Default: none.", 0, 1 },
 			{ "blend", "blend", "material.prop.blend", "Blend Mode", "material.prop.blend.doc",
-				"Opaque writes depth; Masked discards pixels below Alpha Cutoff (with cutout shadows); Transparent alpha-blends. Default: Opaque.",
+				"Opaque writes depth; Masked discards below Alpha Cutoff; Transparent alpha-blends; Additive blends SrcAlpha + One without depth write. Default: Opaque.",
 				0, 1 },
 			{ "blend", "alpha_cutoff", "material.prop.alpha_cutoff", "Alpha Cutoff", "material.prop.alpha_cutoff.doc",
 				"Alpha discard threshold [0..1] when Blend Mode is Masked (hair cards, foliage, grates). Default: 0.5.", 0, 1 },
@@ -302,6 +302,14 @@ std::string GroupLabel(const GroupDesc& group);
 		};
 		constexpr int kRowSpecCount = static_cast<int>(sizeof(kRowSpecs) / sizeof(kRowSpecs[0]));
 std::string ResetIdFor(const std::string& key);
+
+struct CachedRowSpecText
+{
+	std::string Label;
+	std::string Doc;
+	std::string SearchBase;
+};
+const CachedRowSpecText& RowSpecText(int index);
 
 
 		enum class RowControl : uint8_t

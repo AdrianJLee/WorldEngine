@@ -20,7 +20,7 @@
 //! param Float     roughness   = 0.35 [0.02,1] group("Surface") label("Roughness")
 //! param Color     baseColor   = 0.85, 0.72, 0.55, 1 group("Surface") label("Base Colour")
 //! param Texture2D albedo      = "" group("Maps") label("Albedo")
-//! param Int       uvChannel   = 0 [0,3] group("Maps") label("UV Channel")
+//! param Int       uvChannel   = 0 [0,1] group("Maps") label("UV Channel")
 
 // Engine standard surface. Change only the fields this material needs.
 // MaterialInputs is filled by the engine; Surface defaults come from the
@@ -28,7 +28,7 @@
 Surface Evaluate(MaterialInputs input)
 {
     Surface surface = MakeDefaultSurface();
-    float2 uv = (uvChannel == 0) ? input.UV : input.UV;
+    float2 uv = (uvChannel == 1) ? input.UV1 : input.UV;
     float4 texel = albedo.Sample(uv);
     surface.BaseColor = baseColor.rgb * texel.rgb;
     surface.Opacity = baseColor.a * texel.a;
