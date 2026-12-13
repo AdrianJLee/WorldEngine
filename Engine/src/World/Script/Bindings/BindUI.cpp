@@ -226,12 +226,14 @@ namespace World
 		Wui::WuiRect RequireRect(const std::string& table, const ScriptServiceMethod& method,
 			const ScriptValue* args, std::size_t argCount, std::size_t first)
 		{
-			return {
+			const Wui::WuiRect local {
 				static_cast<float>(RequireNumber(table, method, args, argCount, first + 0)),
 				static_cast<float>(RequireNumber(table, method, args, argCount, first + 1)),
 				static_cast<float>(RequireNumber(table, method, args, argCount, first + 2)),
 				static_cast<float>(RequireNumber(table, method, args, argCount, first + 3)),
 			};
+			const glm::vec2 offset = CurrentUiContext().ScriptUiOrigin();
+			return { local.X + offset.x, local.Y + offset.y, local.W, local.H };
 		}
 
 		std::vector<std::string> ReadStringArray(const std::string& table, const ScriptServiceMethod& method,
@@ -357,7 +359,8 @@ namespace World
 				args[2].AsNumber(&y);
 				args[3].AsNumber(&w);
 				args[4].AsNumber(&h);
-				rect = { static_cast<float>(x), static_cast<float>(y), static_cast<float>(w), static_cast<float>(h) };
+				const glm::vec2 uiOrigin = CurrentUiContext().ScriptUiOrigin();
+				rect = { static_cast<float>(x) + uiOrigin.x, static_cast<float>(y) + uiOrigin.y, static_cast<float>(w), static_cast<float>(h) };
 				id = label + "@" + std::to_string(static_cast<int>(rect.X)) + "," + std::to_string(static_cast<int>(rect.Y));
 				if (count >= 6 && args[5].IsTable())
 				{
@@ -372,7 +375,8 @@ namespace World
 				if (count >= 3 && args[2].IsNumber()) args[2].AsNumber(&y);
 				if (count >= 4 && args[3].IsNumber()) args[3].AsNumber(&w);
 				if (count >= 5 && args[4].IsNumber()) args[4].AsNumber(&h);
-				rect = { static_cast<float>(x), static_cast<float>(y), static_cast<float>(w), static_cast<float>(h) };
+				const glm::vec2 uiOrigin = CurrentUiContext().ScriptUiOrigin();
+				rect = { static_cast<float>(x) + uiOrigin.x, static_cast<float>(y) + uiOrigin.y, static_cast<float>(w), static_cast<float>(h) };
 				if (count >= 6 && args[5].IsString()) args[5].AsString(&label);
 				if (count >= 7 && args[6].IsTable()) optionsTable = &args[6];
 			}

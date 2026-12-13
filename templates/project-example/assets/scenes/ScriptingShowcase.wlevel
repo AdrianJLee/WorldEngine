@@ -1,0 +1,9 @@
+Id: ScriptingShowcase
+Name: Luau Scripting Architecture Showcase
+GridCellSize: 64
+World:
+  level_script: scripts/levels/ScriptingShowcase.luau
+DataLayers:
+  - Mask: 1
+    Name: Base_World
+    DefaultActive: true

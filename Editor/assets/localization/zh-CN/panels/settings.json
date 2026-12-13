@@ -187,5 +187,9 @@
   "settings.profiles.back": "< 返回矩阵",
   "settings.profiles.reset": "重置默认配置文件",
   "settings.collision.add": "+ 添加通道",
-  "settings.collision.add.tooltip": "添加新的碰撞通道"
+  "settings.collision.add.tooltip": "添加新的碰撞通道",
+  "settings.group.Scripting": "脚本",
+  "settings.world.scripting.level_script": "关卡脚本",
+  "settings.world.scripting.level_script.tooltip": "关卡脚本\n当前关卡专属编排脚本路径（例如 scripts/levels/ScriptingShowcase.luau）。\n进入 Play 时随本关自动加载，切关或退出 Play 时自动卸载。\n默认：空。下次进入 Play 时生效。",
+  "settings.world.scripting.level_script.disabled": "没有打开关卡 —— 请先打开一个 .wlevel"
 }

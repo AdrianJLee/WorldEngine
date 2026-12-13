@@ -11,6 +11,7 @@
 #include "World/WUI/WuiLocalization.h"
 #include "World/WUI/WuiWidgets.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -671,6 +672,57 @@ namespace World
 			};
 			descriptor.IsEnabled = [modeIsCustom] { return modeIsCustom(); };
 			descriptor.DisabledReason = "Gravity mode is 'Follow project' — switch it to Custom first";
+			registry.Register(std::move(descriptor));
+		}
+		{
+			SettingDescriptor descriptor;
+			descriptor.Id = "world.scripting.level_script";
+			descriptor.Group = "Scripting";
+			descriptor.Type = SettingType::Path;
+			descriptor.Scope = SettingScope::World;
+			descriptor.Apply = SettingApply::NextPlay;
+			descriptor.Label = "Level Script";
+			descriptor.Tooltip = "Level Script\n"
+				"Optional level-scoped Luau orchestration script path (e.g. scripts/levels/ScriptingShowcase.luau).\n"
+				"Automatically loaded when entering Play on this level and unloaded when leaving the level.\n"
+				"Default: empty. Takes effect on next Play.";
+			descriptor.Read = [worldOf]
+			{
+				const Scene* scene = worldOf();
+				return scene ? scene->GetWorldSettings().LevelScript : std::string();
+			};
+			descriptor.Write = [worldOf](const std::string& value, std::string* error)
+			{
+				Scene* scene = worldOf();
+				if (!scene)
+				{
+					if (error) *error = Wui::Tr("settings.world.no_scene",
+						"No scene is open — open a .wlevel first");
+					return false;
+				}
+				std::string normalized = value;
+				while (!normalized.empty() && (normalized.front() == ' ' || normalized.front() == '\t'))
+					normalized.erase(normalized.begin());
+				while (!normalized.empty() && (normalized.back() == ' ' || normalized.back() == '\t'))
+					normalized.pop_back();
+				std::replace(normalized.begin(), normalized.end(), '\\', '/');
+				scene->GetWorldSettings().LevelScript = std::move(normalized);
+				return true;
+			};
+			descriptor.IsDefault = [worldOf]
+			{
+				const Scene* scene = worldOf();
+				return !scene || scene->GetWorldSettings().LevelScript.empty();
+			};
+			descriptor.Reset = [worldOf]
+			{
+				Scene* scene = worldOf();
+				if (!scene) return false;
+				scene->GetWorldSettings().LevelScript.clear();
+				return true;
+			};
+			descriptor.IsEnabled = [worldOf] { return worldOf() != nullptr; };
+			descriptor.DisabledReason = "No scene is open — open a .wlevel first";
 			registry.Register(std::move(descriptor));
 		}
 	}
@@ -1780,7 +1832,7 @@ namespace World
 				RegisterWorldSettings();
 				m_WorldRegistered = true;
 			}
-			if (Editor::DrawSettingsPage(ctx, page, theme, Settings::SettingScope::World, { "Physics" }, m_WorldPage))
+			if (Editor::DrawSettingsPage(ctx, page, theme, Settings::SettingScope::World, { "Physics", "Scripting" }, m_WorldPage))
 			{
 				host.MarkDocumentDirty();
 				m_Status = Wui::Tr("settings.world.status.applied",

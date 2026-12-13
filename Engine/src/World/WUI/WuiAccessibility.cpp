@@ -95,6 +95,11 @@ namespace World::Wui
 		if (!m_Enabled || node.Id == 0)
 			return;
 		WuiAccessNode entry = node;
+		if (m_Offset.x != 0.0f || m_Offset.y != 0.0f)
+		{
+			entry.Rect.X += m_Offset.x;
+			entry.Rect.Y += m_Offset.y;
+		}
 		if (!entry.Localized)
 		{
 			entry.Label = LocalizeLiteral(entry.Label);

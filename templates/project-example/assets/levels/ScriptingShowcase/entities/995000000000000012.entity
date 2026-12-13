@@ -1,0 +1,32 @@
+ChunkID: 0
+Entity:
+  World::UUIDComponent:
+    ID:
+      m_UUID: 995000000000000012
+  World::TagComponent:
+    Tag: ExplorerPawn
+  World::TransformComponent:
+    Location: [0, 0.65, 5.5]
+    Rotation: [0, 0, 0]
+    Scale: [0.9, 0.9, 0.9]
+  World::MeshRendererComponent:
+    Primitive: 1
+    Color: [0.96, 0.85, 0.25, 1]
+    Mesh: ""
+  World::RigidBody3DComponent:
+    Type: 1
+    Mass: 1
+    LinearDamping: 0
+    AngularDamping: 0
+    Friction: 0.5
+    Restitution: 0.1
+    UseGravity: false
+    Layer: 1
+    Mask: 4294967295
+    IsSensor: false
+    Ccd: false
+  World::BoxCollider3DComponent:
+    HalfExtents: [0.45, 0.45, 0.45]
+    Offset: [0, 0, 0]
+  World::LevelEntityComponent:
+    DataLayerMask: 1

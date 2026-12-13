@@ -75,15 +75,13 @@ namespace World
 			{ "__newindex", [](const ScriptValue* args, std::size_t count) -> ScriptValue
 				{
 					ScriptBindingContext& context = ScriptEngine::GetBindingContext();
-					glm::quat* self = Receiver(context, args, count, "quat:__newindex");
-					if (count < 3)
-						throw std::logic_error("quat field assignment needs a value");
-					const std::string key = RequireString(args[1], "quat field name");
-					if (key == "x") { self->x = RequireFloat(args[2], "quat.x"); return ScriptValue::Nil(); }
-					if (key == "y") { self->y = RequireFloat(args[2], "quat.y"); return ScriptValue::Nil(); }
-					if (key == "z") { self->z = RequireFloat(args[2], "quat.z"); return ScriptValue::Nil(); }
-					if (key == "w") { self->w = RequireFloat(args[2], "quat.w"); return ScriptValue::Nil(); }
-					throw std::logic_error("quat has no writable field '" + key + "'");
+					(void)Receiver(context, args, count, "quat:__newindex");
+					std::string key;
+					if (count < 2 || !args[1].AsString(&key))
+						key = count >= 2 ? args[1].TypeName() : "?";
+					throw std::logic_error(
+						"quat is an immutable value type: cannot assign component '" + key +
+						"' in-place; assign a new quat value instead (e.g. comp.Rotation = quat.fromEuler(x, y, z))");
 				} },
 			{ "__mul", [](const ScriptValue* args, std::size_t count) -> ScriptValue
 				{

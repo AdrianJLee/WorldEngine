@@ -47,6 +47,9 @@ namespace World::Wui
 		void ClearWindow(const std::string& windowKey);
 		void ClearPanel(const std::string& windowKey, const std::string& panelId);
 		void Register(const WuiAccessNode& node);
+		// Offsets node rects registered from here on (e.g. script UI drawn inside the editor viewport).
+		void SetRegistrationOffset(glm::vec2 offset) { m_Offset = offset; }
+		glm::vec2 RegistrationOffset() const { return m_Offset; }
 
 		const std::vector<WuiAccessNode>& Nodes() const { return m_Nodes; }
 		const WuiAccessNode* Find(WuiId id) const;
@@ -65,6 +68,7 @@ namespace World::Wui
 		std::string m_Window;
 		std::string m_Panel;
 		glm::vec2 m_ClientSize { 0.0f, 0.0f };
+		glm::vec2 m_Offset { 0.0f, 0.0f };
 		bool m_Enabled = false;
 	};
 }

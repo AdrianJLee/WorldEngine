@@ -46,13 +46,13 @@ namespace World
 			{ "__newindex", [](const ScriptValue* args, std::size_t count) -> ScriptValue
 				{
 					ScriptBindingContext& context = ScriptEngine::GetBindingContext();
-					glm::vec2* self = Receiver(context, args, count, "vec2:__newindex");
-					if (count < 3)
-						throw std::logic_error("vec2 field assignment needs a value");
-					const std::string key = RequireString(args[1], "vec2 field name");
-					if (key == "x") { self->x = RequireFloat(args[2], "vec2.x"); return ScriptValue::Nil(); }
-					if (key == "y") { self->y = RequireFloat(args[2], "vec2.y"); return ScriptValue::Nil(); }
-					throw std::logic_error("vec2 has no writable field '" + key + "'");
+					(void)Receiver(context, args, count, "vec2:__newindex");
+					std::string key;
+					if (count < 2 || !args[1].AsString(&key))
+						key = count >= 2 ? args[1].TypeName() : "?";
+					throw std::logic_error(
+						"vec2 is an immutable value type: cannot assign component '" + key +
+						"' in-place; assign a new vec2 value instead (e.g. comp.Field = vec2.new(x, y))");
 				} },
 			{ "__add", [](const ScriptValue* args, std::size_t count) -> ScriptValue
 				{

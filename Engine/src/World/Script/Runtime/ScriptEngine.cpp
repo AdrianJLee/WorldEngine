@@ -4,6 +4,7 @@
 #include "World/Script/Runtime/LuaStubGenerator.h"
 #include "World/Core/Application.h"
 #include "World/Core/Vfs/Vfs.h"
+#include "World/Gameplay/Framework/BehaviorTreeAsset.h"
 #include "World/Asset/ScriptArtifact.h"
 #include "World/Schema/SchemaRegistry.h"
 #include "World/Script/Bindings/BindECS.h"
@@ -22,7 +23,10 @@
 #include "World/Script/Runtime/PluginScriptLibrary.h"
 #include "World/Script/Vm/Sandbox.h"
 #include "World/Script/Vm/ScriptBindingContext.h"
+#include "World/Script/Runtime/ScriptComponentRegistry.h"
 #include "World/Script/Runtime/ScriptFileWatch.h"
+#include "World/Script/Runtime/ScriptScope.h"
+#include "World/Script/Runtime/ScriptTaskScheduler.h"
 #include "World/Script/Runtime/ComponentPropertyModel.h"
 #include "World/Script/Vm/ScriptRef.h"
 #include "World/Script/Vm/ScriptValue.h"
@@ -35,6 +39,7 @@
 #include <limits>
 #include <locale>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <thread>
@@ -57,20 +62,12 @@ namespace World
 		// Active scene pointer (non-owning; cleared in ShutdownInternal).
 		Scene* s_ActiveScene = nullptr;
 
-		struct SystemScriptRecord
-		{
-			std::string LogicalPath;
-			std::vector<std::string> SystemNames;
-			std::vector<ScriptFunctionRef> UiDraws;
-		};
-		std::vector<SystemScriptRecord> s_SystemScripts;
-		std::string s_LoadingSystemScript;
 		std::vector<std::string> s_ScriptErrors;
-		// File watcher for system scripts directory.
+		// File watcher for system/lib/component/level scripts.
 		std::unique_ptr<ScriptFileWatch> s_SystemWatch;
 		double s_SystemWatchPollAccum = 0.0;
-		std::filesystem::file_time_type s_LastSystemDirWrite {};
-		bool s_HasSystemDirWrite = false;
+		double s_SystemDirSyncAccum = 0.0;
+		bool s_SystemWatchInitialized = false;
 
 		// -------------------------------------------------------------------------
 		// -------------------------------------------------------------------------
@@ -244,8 +241,9 @@ namespace World
 		bool RunScriptLibChunk(const std::string& logicalPath, const std::string& source,
 			ScriptValue& out, std::string* error)
 		{
+			ScriptTableRef env = s_Vm->CreateEnvironment();
 			ScriptFunctionRef function = s_Vm->LoadChunk(std::string_view(source), logicalPath.c_str(),
-				ScriptTableRef(), error);
+				env, error);
 			if (!function.IsValid())
 			{
 				if (error && !error->empty())
@@ -306,6 +304,13 @@ namespace World
 				return false;
 			}
 
+			const std::string& callerPath = ScriptScopeManager::CurrentLoadingPath();
+			if (!callerPath.empty() && callerPath != logicalPath)
+				ScriptScopeManager::NoteLibDependency(logicalPath, callerPath);
+
+			if (s_SystemWatch && !s_SystemWatch->IsWatched(logicalPath))
+				s_SystemWatch->Watch(logicalPath);
+
 			const uint64_t fingerprint = FingerprintScriptText(source);
 			const auto cached = s_ScriptLibCache.find(logicalPath);
 			if (cached != s_ScriptLibCache.end() && cached->second.Fingerprint == fingerprint)
@@ -323,6 +328,14 @@ namespace World
 				~LoadingScope() { Stack.pop_back(); }
 			} loadingScope{ s_ScriptLibLoading };
 
+			ScriptScopeManager::ClearDependentsForPath(logicalPath);
+			std::optional<ScriptScopeManager::LoadingScopeGuard> topLevelLibGuard;
+			std::optional<ScriptScopeManager::CallbackScopeGuard> callbackLibGuard;
+			if (ScriptScopeManager::IsTopLevelLoading() || ScriptScopeManager::CurrentLoadingScope() == kInvalidScriptScope)
+				topLevelLibGuard.emplace(ScriptScopeManager::CurrentLoadingScope(), logicalPath);
+			else
+				callbackLibGuard.emplace(ScriptScopeManager::CurrentLoadingScope(), logicalPath);
+
 			ScriptValue value;
 			std::string loadError;
 			if (!RunScriptLibChunk(logicalPath, source, value, &loadError))
@@ -333,16 +346,10 @@ namespace World
 
 			out = value;
 			s_ScriptLibCache[logicalPath] = ScriptLibCacheEntry{ value, fingerprint };
+			if (s_SystemWatch)
+				s_SystemWatch->Watch(logicalPath);
 			if (error) error->clear();
 			return true;
-		}
-
-		SystemScriptRecord* FindSystemScriptRecord(const std::string& logicalPath)
-		{
-			for (SystemScriptRecord& record : s_SystemScripts)
-				if (record.LogicalPath == logicalPath)
-					return &record;
-			return nullptr;
 		}
 		Sandbox::Policy s_SandboxPolicy{ 1000000, 0 };
 		ScriptFunctionRef s_LookupField;
@@ -733,6 +740,7 @@ namespace World
 			}
 			if (value.IsBoolean()) return Schema::Kind::Bool;
 			if (value.IsString()) return Schema::Kind::String;
+			if (value.IsVector()) return Schema::Kind::Vec3;
 			if (value.IsUserdata())
 			{
 				if (ScriptBindingContext* bindings = BindingContextIfAvailable())
@@ -814,6 +822,12 @@ namespace World
 				}
 				case Schema::Kind::Vec3:
 				{
+					glm::vec3 nativeVec {};
+					if (value.AsVector(&nativeVec))
+					{
+						*out = nativeVec;
+						return true;
+					}
 					ScriptBindingContext* bindings = BindingContextIfAvailable();
 					glm::vec3* source = nullptr;
 					if (!bindings || !bindings->Unwrap("vec3", value, &source) || !source)
@@ -869,9 +883,9 @@ namespace World
 			if (const glm::vec2* vector = std::get_if<glm::vec2>(&value)) return NewVectorUserdata("vec2", *vector);
 			if (const glm::ivec2* vector = std::get_if<glm::ivec2>(&value)) return NewVectorUserdata("vec2", glm::vec2(*vector));
 			if (const glm::uvec2* vector = std::get_if<glm::uvec2>(&value)) return NewVectorUserdata("vec2", glm::vec2(*vector));
-			if (const glm::vec3* vector = std::get_if<glm::vec3>(&value)) return NewVectorUserdata("vec3", *vector);
-			if (const glm::ivec3* vector = std::get_if<glm::ivec3>(&value)) return NewVectorUserdata("vec3", glm::vec3(*vector));
-			if (const glm::uvec3* vector = std::get_if<glm::uvec3>(&value)) return NewVectorUserdata("vec3", glm::vec3(*vector));
+			if (const glm::vec3* vector = std::get_if<glm::vec3>(&value)) return ScriptValue::Vector(*vector);
+			if (const glm::ivec3* vector = std::get_if<glm::ivec3>(&value)) return ScriptValue::Vector(glm::vec3(*vector));
+			if (const glm::uvec3* vector = std::get_if<glm::uvec3>(&value)) return ScriptValue::Vector(glm::vec3(*vector));
 			if (const glm::vec4* vector = std::get_if<glm::vec4>(&value)) return NewVectorUserdata("vec4", *vector);
 			if (const glm::ivec4* vector = std::get_if<glm::ivec4>(&value)) return NewVectorUserdata("vec4", glm::vec4(*vector));
 			if (const glm::uvec4* vector = std::get_if<glm::uvec4>(&value)) return NewVectorUserdata("vec4", glm::vec4(*vector));
@@ -1618,8 +1632,175 @@ namespace World
 			return function;
 		}
 
+		WorldContext* ResolveWorldContext(Scene* scene)
+		{
+			if (scene)
+				return &scene->GetContext();
+			if (s_ContentContext)
+				return s_ContentContext;
+			if (Application::HasInstance())
+				return &Application::Get().GetContext();
+			return nullptr;
+		}
+
+		void SyncProjectScriptComponents(WorldContext* context)
+		{
+			if (!context)
+				return;
+			std::vector<std::string> diagnostics;
+			ScriptComponentRegistry::SyncProjectComponents(*context, &diagnostics);
+			if (!diagnostics.empty() && Log::GetCoreLogger())
+			{
+				for (const std::string& diag : diagnostics)
+					WLD_CORE_WARN("[Luau Component Registry] {}", diag);
+			}
+		}
+
+		std::string NormalizeScriptLogicalPath(const std::string& logicalPath)
+		{
+			std::string normalized = logicalPath;
+			for (char& ch : normalized)
+			{
+				if (ch == '\\')
+					ch = '/';
+			}
+			while (normalized.size() >= 2 && normalized[0] == '.' && normalized[1] == '/')
+				normalized.erase(0, 2);
+			while (!normalized.empty() && normalized.front() == '/')
+				normalized.erase(0, 1);
+			return normalized;
+		}
+
+		void SyncScriptWatches(std::vector<std::string>* outNewSystems = nullptr,
+			std::vector<std::string>* outNewComponents = nullptr,
+			std::vector<std::string>* outRemoved = nullptr)
+		{
+			if (!s_SystemWatch)
+				s_SystemWatch = std::make_unique<ScriptFileWatch>();
+
+			std::vector<std::string> removed;
+			const std::filesystem::path assetRoot = World::Paths::AssetRoot();
+			std::vector<std::string> newSystems = s_SystemWatch->SyncDirectory(
+				assetRoot / "scripts/systems", "scripts/systems/", true, &removed);
+			s_SystemWatch->SyncDirectory(assetRoot / "scripts/lib", "scripts/lib/", true, &removed);
+			std::vector<std::string> newComponents = s_SystemWatch->SyncDirectory(
+				assetRoot / "scripts/components", "scripts/components/", true, &removed);
+
+			const std::string activeLevel = ScriptScopeManager::ActiveLevelScriptPath();
+			if (!activeLevel.empty())
+			{
+				const bool alreadyRemoved = std::find(removed.begin(), removed.end(), activeLevel) != removed.end();
+				if (!alreadyRemoved && !FingerprintScriptSource(activeLevel).Exists)
+				{
+					s_SystemWatch->Unwatch(activeLevel);
+					removed.push_back(activeLevel);
+				}
+				else if (!alreadyRemoved && !s_SystemWatch->IsWatched(activeLevel))
+				{
+					s_SystemWatch->Watch(activeLevel);
+				}
+			}
+
+			if (outNewSystems)
+				*outNewSystems = std::move(newSystems);
+			if (outNewComponents)
+				*outNewComponents = std::move(newComponents);
+			if (outRemoved)
+				*outRemoved = std::move(removed);
+			s_SystemWatchInitialized = true;
+		}
+
+		bool LoadScopedScriptInternal(Scene& scene, const std::string& logicalPath, bool isLevelScript,
+			std::size_t* outSystemCount)
+		{
+			if (outSystemCount)
+				*outSystemCount = 0;
+			if (!ScriptEngine::IsInitialized() || logicalPath.empty())
+				return false;
+
+			ScriptEngine::SetActiveScene(&scene);
+
+			std::string resolvedPath = NormalizeScriptLogicalPath(logicalPath);
+			std::string source;
+			std::string readError;
+			bool readable = ResolveScriptSource(resolvedPath, source, &readError) && !source.empty();
+			if (!readable && HasPrefixIgnoreCase(resolvedPath, "assets/"))
+			{
+				const std::string stripped = resolvedPath.substr(7);
+				if (ResolveScriptSource(stripped, source, &readError) && !source.empty())
+				{
+					resolvedPath = stripped;
+					readable = true;
+				}
+			}
+
+			if (isLevelScript)
+			{
+				const std::string prevLevel = ScriptScopeManager::ActiveLevelScriptPath();
+				if (!prevLevel.empty() && prevLevel != resolvedPath)
+				{
+					if (s_SystemWatch)
+						s_SystemWatch->Unwatch(prevLevel);
+					ScriptScopeManager::DisposeLevelScopes(&scene);
+				}
+			}
+
+			const ScriptScopeId scopeId = ScriptScopeManager::PrepareScopeForReload(&scene, resolvedPath, isLevelScript);
+			if (scopeId == kInvalidScriptScope)
+				return false;
+
+			if (!readable)
+			{
+				ScriptScopeManager::DisposeScope(&scene, scopeId);
+				const char* tag = isLevelScript ? "[Luau Level Loader]" : "[Luau System Loader]";
+				if (Log::GetCoreLogger())
+					WLD_CORE_ERROR("{} cannot read '{}': {}", tag, resolvedPath, readError);
+				ScriptEngine::RecordScriptError(std::string(tag) + " cannot read '" + resolvedPath + "': " + readError);
+				return false;
+			}
+
+			const ScriptTableRef env = ScriptScopeManager::ScopeEnvironment(scopeId);
+			bool ok = false;
+			std::string error;
+			{
+				ScriptScopeManager::LoadingScopeGuard guard(scopeId, resolvedPath);
+				ok = s_Vm->RunStringInEnvironment(source, resolvedPath.c_str(), env, &error);
+			}
+			if (ok && scene.IsActive())
+			{
+				ScriptScopeManager::CallbackScopeGuard callbackGuard(scopeId, resolvedPath);
+				for (const std::string& startupName : ScriptScopeManager::StartupSystemsOf(scopeId))
+					scene.RunStartupSystem(startupName);
+			}
+
+			if (!ok)
+			{
+				ScriptScopeManager::DisposeScope(&scene, scopeId);
+				const char* tag = isLevelScript ? "[Luau Level Loader]" : "[Luau System Loader]";
+				if (Log::GetCoreLogger())
+					WLD_CORE_ERROR("{} '{}' failed: {}", tag, resolvedPath, error);
+				ScriptEngine::RecordScriptError(std::string(tag) + " '" + resolvedPath + "' failed: " + error);
+				return false;
+			}
+
+			if (s_SystemWatch)
+				s_SystemWatch->Watch(resolvedPath);
+
+			const std::size_t systems = ScriptScopeManager::TotalSystemCountOf(scopeId);
+			if (outSystemCount)
+				*outSystemCount = systems;
+			if (Log::GetCoreLogger())
+				WLD_CORE_INFO("{} '{}' -> {} system(s)",
+					isLevelScript ? "[Luau Level Loader]" : "[Luau System Loader]", resolvedPath, systems);
+			return true;
+		}
+
 		void ShutdownInternal()
 		{
+			ScriptTaskScheduler::Reset();
+			ScriptScopeManager::DisposeAll(s_ActiveScene);
+			ScriptScopeManager::ClearHotStates();
+			Gameplay::ClearBehaviorTreeScriptCache();
 			ResetScriptEventSubscriptions();
 			PluginScriptLibrary::OnVmShutdown();
 			s_LookupField.Release();
@@ -1631,14 +1812,13 @@ namespace World
 				s_Vm->Shutdown();
 			s_Vm.reset();
 			s_ActiveScene = nullptr;
-			s_SystemScripts.clear();
-			s_LoadingSystemScript.clear();
 			s_ScriptLibCache.clear();
 			s_ScriptLibLoading.clear();
 			s_ScriptValueModuleCache.clear();
 			s_SystemWatch.reset();
 			s_SystemWatchPollAccum = 0.0;
-			s_HasSystemDirWrite = false;
+			s_SystemDirSyncAccum = 0.0;
+			s_SystemWatchInitialized = false;
 			s_OwnerThread = {};
 		}
 	}
@@ -1672,25 +1852,81 @@ namespace World
 
 	static bool IsSystemScriptFile(const std::filesystem::directory_entry& entry)
 	{
-		if (!entry.is_regular_file())
+		std::error_code ec;
+		if (!entry.is_regular_file(ec) || ec)
 			return false;
 		const std::string ext = entry.path().extension().string();
 		return ext == ".luau" || ext == ".lua";
 	}
 
-	static SystemScriptRecord& EnsureSystemScriptRecord(const std::string& logicalPath)
-	{
-		if (SystemScriptRecord* existing = FindSystemScriptRecord(logicalPath))
-			return *existing;
-		s_SystemScripts.push_back(SystemScriptRecord{ logicalPath, {}, {} });
-		return s_SystemScripts.back();
-	}
-
 	void ScriptEngine::NoteScriptSystem(const std::string& systemName)
 	{
-		if (s_LoadingSystemScript.empty() || systemName.empty())
-			return;
-		EnsureSystemScriptRecord(s_LoadingSystemScript).SystemNames.push_back(systemName);
+		ScriptScopeManager::NoteFrameSystem(systemName);
+	}
+
+	void ScriptEngine::NoteScriptStartupSystem(const std::string& systemName)
+	{
+		ScriptScopeManager::NoteStartupSystem(systemName);
+	}
+
+	void ScriptEngine::NoteScriptTeardownSystem(const std::string& systemName)
+	{
+		ScriptScopeManager::NoteTeardownSystem(systemName);
+	}
+
+	void ScriptEngine::NoteScriptComponentObserver(std::uint64_t observerId)
+	{
+		ScriptScopeManager::NoteComponentObserver(observerId);
+	}
+
+	void ScriptEngine::NoteScriptChangeObserver(std::uint64_t observerId)
+	{
+		ScriptScopeManager::NoteChangeObserver(observerId);
+	}
+
+	void ScriptEngine::NoteScriptExternalSubscription(std::uint64_t handle, ScriptHandleUnregisterFn unregisterFn)
+	{
+		ScriptScopeManager::NoteExternalSubscription(handle, unregisterFn);
+	}
+
+	bool ScriptEngine::LoadLevelScript(Scene& scene, const std::string& logicalPath)
+	{
+		if (!IsInitialized() || logicalPath.empty())
+			return false;
+		SyncProjectScriptComponents(ResolveWorldContext(&scene));
+		if (!s_SystemWatchInitialized)
+			SyncScriptWatches();
+		const bool ok = LoadScopedScriptInternal(scene, logicalPath, true, nullptr);
+		if (ok && s_SystemWatch)
+		{
+			const std::string active = ScriptScopeManager::ActiveLevelScriptPath();
+			if (!active.empty())
+				s_SystemWatch->Watch(active);
+		}
+		return ok;
+	}
+
+	void ScriptEngine::UnloadLevelScript(Scene& scene)
+	{
+		const std::string active = ScriptScopeManager::ActiveLevelScriptPath();
+		if (!active.empty() && s_SystemWatch)
+			s_SystemWatch->Unwatch(active);
+		ScriptScopeManager::DisposeLevelScopes(&scene);
+	}
+
+	ScriptScopeId ScriptEngine::CurrentLoadingScope()
+	{
+		return ScriptScopeManager::CurrentLoadingScope();
+	}
+
+	ScriptValue ScriptEngine::GetOrInitHotState(const std::string& key, const ScriptValue& defaultTable)
+	{
+		return ScriptScopeManager::GetOrInitHotState(key, defaultTable);
+	}
+
+	void ScriptEngine::ClearHotStates()
+	{
+		ScriptScopeManager::ClearHotStates();
 	}
 
 	void ScriptEngine::RegisterScriptUiDraw(const ScriptValue& fn, std::string* error)
@@ -1699,10 +1935,10 @@ namespace World
 			if (error)
 				*error = message;
 		};
-		if (s_LoadingSystemScript.empty())
+		if (!ScriptScopeManager::IsTopLevelLoading() || ScriptScopeManager::CurrentLoadingScope() == kInvalidScriptScope)
 		{
 			fail("ui.onDraw can only be called while a system script is loading "
-				"(put it at the top level of <content root>/scripts/systems/*.luau)");
+				"(put it at the top level of <content root>/scripts/systems/*.luau or a level script)");
 			return;
 		}
 		ScriptFunctionRef ref;
@@ -1711,7 +1947,7 @@ namespace World
 			fail("ui.onDraw expects a function");
 			return;
 		}
-		EnsureSystemScriptRecord(s_LoadingSystemScript).UiDraws.push_back(std::move(ref));
+		ScriptScopeManager::NoteUiDraw(ref);
 	}
 
 	std::size_t ScriptEngine::GetScriptErrorCount()
@@ -1737,21 +1973,16 @@ namespace World
 
 	void ScriptEngine::ClearScriptUiDraws(const std::string& logicalPath)
 	{
-		if (SystemScriptRecord* record = FindSystemScriptRecord(logicalPath))
-			record->UiDraws.clear();
+		ScriptScopeManager::ClearUiDraws(logicalPath);
 	}
 
 	std::size_t ScriptEngine::DrawScriptUi(Scene& scene, Wui::WuiContext& context)
 	{
 		AssertOwnerThread();
-		(void)scene;
 		std::size_t failures = 0;
-		std::vector<std::pair<std::string, ScriptFunctionRef>> draws;
-		for (const SystemScriptRecord& record : s_SystemScripts)
-			for (const ScriptFunctionRef& fn : record.UiDraws)
-				draws.emplace_back(record.LogicalPath, fn);
+		const std::vector<std::pair<std::string, ScriptFunctionRef>> draws = ScriptScopeManager::CollectUiDraws();
 
-		for (auto& entry : draws)
+		for (const auto& entry : draws)
 		{
 			try
 			{
@@ -1781,81 +2012,71 @@ namespace World
 
 	std::size_t ScriptEngine::ReloadSystemScript(Scene& scene, const std::string& logicalPath)
 	{
-		if (!IsInitialized() || logicalPath.empty())
-			return 0;
-
-		SetActiveScene(&scene);
-
-		if (SystemScriptRecord* existing = FindSystemScriptRecord(logicalPath))
-		{
-			const std::vector<std::string> names = existing->SystemNames;
-			existing->SystemNames.clear();
-			for (const std::string& systemName : names)
-				scene.UnregisterFrameSystem(systemName);
-			existing->UiDraws.clear();
-		}
-
-		std::string source;
-		std::string readError;
-		if (!ResolveScriptSource(logicalPath, source, &readError) || source.empty())
-		{
-			if (Log::GetCoreLogger())
-				WLD_CORE_ERROR("[Luau System Loader] cannot read '{}': {}", logicalPath, readError);
-			RecordScriptError("[Luau System Loader] cannot read '" + logicalPath + "': " + readError);
-			return 0;
-		}
-
-		s_LoadingSystemScript = logicalPath;
-		std::string error;
-		const bool ok = s_Vm->RunString(source, logicalPath.c_str(), &error);
-		s_LoadingSystemScript.clear();
-
-		const SystemScriptRecord* record = FindSystemScriptRecord(logicalPath);
-		const std::size_t systems = record ? record->SystemNames.size() : 0;
-		if (!ok)
-		{
-			if (Log::GetCoreLogger())
-				WLD_CORE_ERROR("[Luau System Loader] '{}' failed: {}", logicalPath, error);
-			RecordScriptError("[Luau System Loader] '" + logicalPath + "' failed: " + error);
-			return 0;
-		}
-		if (Log::GetCoreLogger())
-			WLD_CORE_INFO("[Luau System Loader] '{}' -> {} system(s)", logicalPath, systems);
+		std::size_t systems = 0;
+		LoadScopedScriptInternal(scene, logicalPath, false, &systems);
 		return systems;
 	}
 
 	std::size_t ScriptEngine::UnloadSystemScripts(Scene& scene)
 	{
 		std::size_t removed = 0;
-		for (const SystemScriptRecord& record : s_SystemScripts)
-			for (const std::string& systemName : record.SystemNames)
-				if (scene.UnregisterFrameSystem(systemName))
-					++removed;
-		s_SystemScripts.clear();
-		s_LoadingSystemScript.clear();
+		for (const std::string& path : ScriptScopeManager::LoadedSystemScriptPaths())
+			removed += ScriptScopeManager::TotalSystemCountOf(ScriptScopeManager::FindScopeByPath(path));
+		const std::string activeLevel = ScriptScopeManager::ActiveLevelScriptPath();
+		if (!activeLevel.empty())
+			removed += ScriptScopeManager::TotalSystemCountOf(ScriptScopeManager::FindScopeByPath(activeLevel));
+
+		ScriptTaskScheduler::Reset();
+		ScriptScopeManager::DisposeAll(&scene);
+		ScriptScopeManager::ClearHotStates();
+		Gameplay::ClearBehaviorTreeScriptCache();
 		s_ScriptLibCache.clear();
+		s_ScriptLibLoading.clear();
 		s_SystemWatch.reset();
 		s_SystemWatchPollAccum = 0.0;
-		s_HasSystemDirWrite = false;
+		s_SystemDirSyncAccum = 0.0;
+		s_SystemWatchInitialized = false;
 		return removed;
 	}
 
 	std::size_t ScriptEngine::LoadSystemScripts(Scene& scene, const std::filesystem::path& systemsDir)
 	{
-		if (!IsInitialized() || !std::filesystem::exists(systemsDir) || !std::filesystem::is_directory(systemsDir))
+		if (!IsInitialized())
+			return 0;
+
+		SetActiveScene(&scene);
+		SyncProjectScriptComponents(ResolveWorldContext(&scene));
+
+		std::error_code dirEc;
+		if (!std::filesystem::exists(systemsDir, dirEc) || !std::filesystem::is_directory(systemsDir, dirEc))
 			return 0;
 
 		s_SystemWatchPollAccum = 0.0;
-		s_HasSystemDirWrite = false;
-		SetActiveScene(&scene);
+		s_SystemDirSyncAccum = 0.0;
+		SyncScriptWatches();
+
 		const std::string prefix = SystemScriptPrefix(systemsDir);
-		std::size_t systems = 0;
-		for (const auto& entry : std::filesystem::directory_iterator(systemsDir))
+		std::vector<std::string> logicalPaths;
+		std::error_code iterEc;
+		std::filesystem::recursive_directory_iterator it(
+			systemsDir, std::filesystem::directory_options::skip_permission_denied, iterEc);
+		std::filesystem::recursive_directory_iterator end;
+		for (; !iterEc && it != end; it.increment(iterEc))
 		{
-			if (!IsSystemScriptFile(entry))
+			if (!IsSystemScriptFile(*it))
 				continue;
-			systems += ReloadSystemScript(scene, prefix + entry.path().filename().string());
+			std::error_code relEc;
+			const std::filesystem::path rel = std::filesystem::relative(it->path(), systemsDir, relEc);
+			if (relEc || rel.empty())
+				continue;
+			logicalPaths.push_back(prefix + rel.generic_string());
 		}
+
+		std::sort(logicalPaths.begin(), logicalPaths.end());
+
+		std::size_t systems = 0;
+		for (const std::string& logical : logicalPaths)
+			systems += ReloadSystemScript(scene, logical);
 		return systems;
 	}
 
@@ -1869,52 +2090,184 @@ namespace World
 		if (!IsInitialized())
 			return 0;
 
-		constexpr double kSystemScriptPollIntervalSeconds = 0.5;
+		constexpr double kSystemScriptPollIntervalSeconds = 0.05;
+		constexpr double kDirectoryRescanIntervalSeconds = 0.25;
 		if (std::isfinite(deltaSeconds) && deltaSeconds > 0.0)
+		{
 			s_SystemWatchPollAccum += deltaSeconds;
+			s_SystemDirSyncAccum += deltaSeconds;
+		}
 		if (s_SystemWatchPollAccum < kSystemScriptPollIntervalSeconds)
 			return 0;
 		const double pollDelta = s_SystemWatchPollAccum;
 		s_SystemWatchPollAccum = 0.0;
 
-		const std::filesystem::path dir = World::Paths::AssetRoot() / "scripts/systems";
-		std::error_code ec;
-		if (!std::filesystem::is_directory(dir, ec))
-			return 0;
-
-		const auto dirWrite = std::filesystem::last_write_time(dir, ec);
-		const bool dirDirty = !s_SystemWatch || !s_HasSystemDirWrite || ec || (dirWrite != s_LastSystemDirWrite);
-		if (dirDirty)
+		const bool wasInitialized = s_SystemWatchInitialized;
+		std::vector<std::string> newlyAddedSystems;
+		std::vector<std::string> newlyAddedComponents;
+		std::vector<std::string> removedPaths;
+		if (!wasInitialized || s_SystemDirSyncAccum >= kDirectoryRescanIntervalSeconds)
 		{
-			if (!s_SystemWatch)
-				s_SystemWatch = std::make_unique<ScriptFileWatch>();
-			const std::string prefix = SystemScriptPrefix(dir);
-			for (const auto& entry : std::filesystem::directory_iterator(dir, ec))
+			s_SystemDirSyncAccum = 0.0;
+			SyncScriptWatches(&newlyAddedSystems, &newlyAddedComponents, &removedPaths);
+		}
+		else if (s_SystemWatch)
+		{
+			const std::string activeLevel = ScriptScopeManager::ActiveLevelScriptPath();
+			if (!activeLevel.empty() && !s_SystemWatch->IsWatched(activeLevel))
+				s_SystemWatch->Watch(activeLevel);
+		}
+
+		const std::string activeLevelPath = ScriptScopeManager::ActiveLevelScriptPath();
+		std::vector<std::string> systemsToReload;
+		std::unordered_set<std::string> systemsQueued;
+		std::unordered_set<std::string> removedSystemPaths;
+		std::unordered_set<std::string> removedSet;
+		std::vector<std::string> removedSystems;
+		std::vector<std::string> removedLibs;
+		bool componentsDirty = wasInitialized && !newlyAddedComponents.empty();
+		bool levelNeedsReload = false;
+		bool levelUnloaded = false;
+		std::size_t processed = 0;
+
+		auto queueSystemReload = [&](const std::string& path)
+		{
+			if (!path.empty() && removedSystemPaths.find(path) == removedSystemPaths.end() &&
+				systemsQueued.insert(path).second)
+				systemsToReload.push_back(path);
+		};
+
+		auto recordRemovedPath = [&](const std::string& rawPath)
+		{
+			const std::string normalized = NormalizeScriptLogicalPath(rawPath);
+			if (normalized.empty() || !removedSet.insert(normalized).second)
+				return;
+			if (!activeLevelPath.empty() && normalized == activeLevelPath)
 			{
-				if (ec)
-					break;
-				if (!IsSystemScriptFile(entry))
-					continue;
-				const std::string logical = prefix + entry.path().filename().string();
-				if (!s_SystemWatch->IsWatched(logical))
-					s_SystemWatch->Watch(logical);
+				levelUnloaded = true;
 			}
-			if (!ec)
+			else if (HasPrefixIgnoreCase(normalized, "scripts/systems/"))
 			{
-				s_LastSystemDirWrite = dirWrite;
-				s_HasSystemDirWrite = true;
+				removedSystemPaths.insert(normalized);
+				removedSystems.push_back(normalized);
+			}
+			else if (HasPrefixIgnoreCase(normalized, "scripts/components/"))
+			{
+				componentsDirty = true;
+				++processed;
+			}
+			else if (HasPrefixIgnoreCase(normalized, kScriptLibPrefix))
+			{
+				removedLibs.push_back(normalized);
+			}
+		};
+
+		for (const std::string& removed : removedPaths)
+			recordRemovedPath(removed);
+
+		std::vector<std::string> changedPaths;
+		if (s_SystemWatch)
+		{
+			for (const std::string& changed : s_SystemWatch->Poll(pollDelta))
+			{
+				const std::string normalized = NormalizeScriptLogicalPath(changed);
+				if (!FingerprintScriptSource(normalized).Exists)
+				{
+					s_SystemWatch->Unwatch(changed);
+					recordRemovedPath(normalized);
+				}
+				else
+				{
+					changedPaths.push_back(normalized);
+				}
 			}
 		}
 
-		std::size_t processed = 0;
-		for (const std::string& changed : s_SystemWatch->Poll(pollDelta))
+		for (const std::string& removedSys : removedSystems)
 		{
-			ReloadSystemScript(scene, changed);
+			ScriptScopeManager::DisposeScopeByPath(&scene, removedSys);
 			++processed;
 		}
+
+		if (levelUnloaded)
+		{
+			UnloadLevelScript(scene);
+			++processed;
+		}
+
+		auto invalidateLibAndQueueDependents = [&](const std::string& libPath)
+		{
+			s_ScriptLibCache.erase(libPath);
+			const std::vector<std::string> dependents = ScriptScopeManager::DependentsOfLib(libPath);
+			for (const std::string& dependent : dependents)
+			{
+				if (HasPrefixIgnoreCase(dependent, kScriptLibPrefix))
+				{
+					s_ScriptLibCache.erase(dependent);
+				}
+				else if (!levelUnloaded && !activeLevelPath.empty() && dependent == activeLevelPath)
+				{
+					levelNeedsReload = true;
+				}
+				else if (ScriptScopeManager::FindScopeByPath(dependent) != kInvalidScriptScope)
+				{
+					queueSystemReload(dependent);
+				}
+			}
+		};
+
+		for (const std::string& removedLib : removedLibs)
+		{
+			invalidateLibAndQueueDependents(removedLib);
+			ScriptScopeManager::ClearDependentsForPath(removedLib);
+			++processed;
+		}
+
+		if (wasInitialized)
+		{
+			for (const std::string& addedSys : newlyAddedSystems)
+				queueSystemReload(addedSys);
+		}
+
+		for (const std::string& normalized : changedPaths)
+		{
+			if (HasPrefixIgnoreCase(normalized, "scripts/components/"))
+			{
+				componentsDirty = true;
+				++processed;
+			}
+			else if (HasPrefixIgnoreCase(normalized, kScriptLibPrefix))
+			{
+				invalidateLibAndQueueDependents(normalized);
+				++processed;
+			}
+			else if (!levelUnloaded && !activeLevelPath.empty() && normalized == activeLevelPath)
+			{
+				levelNeedsReload = true;
+			}
+			else if (HasPrefixIgnoreCase(normalized, "scripts/systems/"))
+			{
+				queueSystemReload(normalized);
+			}
+		}
+
+		if (componentsDirty)
+			SyncProjectScriptComponents(ResolveWorldContext(&scene));
+
+		for (const std::string& sysPath : systemsToReload)
+		{
+			ReloadSystemScript(scene, sysPath);
+			++processed;
+		}
+
+		if (levelNeedsReload && !levelUnloaded && !activeLevelPath.empty())
+		{
+			LoadLevelScript(scene, activeLevelPath);
+			++processed;
+		}
+
 		return processed;
 	}
-
 	bool ScriptEngine::RequireScriptLib(const std::string& name, ScriptValue& out, std::string* error)
 	{
 		AssertOwnerThread();
@@ -2056,6 +2409,8 @@ namespace World
 				throw std::runtime_error("[Lua] failed to register the event/timer bindings: " + error);
 			if (!RegisterEcsBindings(*s_Bindings, &error))
 				throw std::runtime_error("[Lua] failed to register the ECS bindings: " + error);
+			if (!ScriptTaskScheduler::RegisterBindings(*s_Bindings, &error))
+				throw std::runtime_error("[Lua] failed to register the task scheduler bindings: " + error);
 			if (!PluginScriptLibrary::BindAll(*s_Bindings, &error))
 				throw std::runtime_error("[Lua] failed to bind the plugin script functions: " + error);
 		}
@@ -2169,6 +2524,7 @@ namespace World
 		vec3.Methods.push_back({ "normalize", {}, "vec3", "Return a normalized vector", true });
 		vec3.Methods.push_back({ "dot", {{ "other", "vec3", "Other vector" }}, "number", "Dot product", true });
 		vec3.Methods.push_back({ "cross", {{ "other", "vec3", "Other vector" }}, "vec3", "Cross product", true });
+		vec3.Methods.push_back({ "distance", {{ "other", "vec3", "Other vector" }}, "number", "Euclidean distance to another vector", true });
 		vec3.Operators = { { "add", "vec3", "vec3" }, { "sub", "vec3", "vec3" },
 			{ "mul", "number", "vec3" }, { "mul", "vec3", "vec3" }, { "div", "number", "vec3" }, { "div", "vec3", "vec3" } };
 		vec3.BindFunc = [](ScriptBindingContext& bindings) { RegisterBuiltinVec3Binding(bindings); };
@@ -2220,8 +2576,11 @@ namespace World
 	bool ScriptEngine::GenerateLuaStubs()
 	{
 		AssertOwnerThread();
-		if (Application::HasInstance())
-			return GenerateLuaStubs(Application::Get().GetContext().Schemas());
+		if (WorldContext* ctx = ResolveWorldContext(s_ActiveScene))
+		{
+			SyncProjectScriptComponents(ctx);
+			return GenerateLuaStubs(ctx->Schemas());
+		}
 
 		std::string error;
 		const std::filesystem::path path(World::Paths::AssetRoot() / "scripts/intermediate/WorldEngineAPI.luau");
@@ -2236,6 +2595,9 @@ namespace World
 	bool ScriptEngine::GenerateLuaStubs(const Schema::SchemaRegistry& schemas)
 	{
 		AssertOwnerThread();
+		if (WorldContext* ctx = ResolveWorldContext(s_ActiveScene); ctx && &ctx->Schemas() == &schemas)
+			SyncProjectScriptComponents(ctx);
+
 		std::string error;
 		const std::filesystem::path path(World::Paths::AssetRoot() / "scripts/intermediate/WorldEngineAPI.luau");
 		const std::vector<const Schema::TypeSchema*> components = schemas.List(Schema::TypeCategory::Component);
@@ -2291,6 +2653,10 @@ namespace World
 		const ScriptServiceBinding* ecsTables = ScriptEcsBindings(&ecsCount);
 		for (std::size_t index = 0; index < ecsCount; ++index)
 			serviceList.push_back(&ecsTables[index]);
+		std::size_t taskCount = 0;
+		const ScriptServiceBinding* taskTables = ScriptTaskScheduler::TaskServiceBindings(&taskCount);
+		for (std::size_t index = 0; index < taskCount; ++index)
+			serviceList.push_back(&taskTables[index]);
 		if (!LuaStubGenerator::Generate(path, LuaReflectionRegistry::GetTable(), components, serviceList,
 			uiList, PluginScriptLibrary::StubTables(), error))
 		{

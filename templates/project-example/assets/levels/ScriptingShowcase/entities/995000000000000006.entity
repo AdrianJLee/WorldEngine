@@ -1,0 +1,40 @@
+ChunkID: 0
+Entity:
+  World::UUIDComponent:
+    ID:
+      m_UUID: 995000000000000006
+  World::TagComponent:
+    Tag: Switch_Beta
+  World::TransformComponent:
+    Location: [3, 0.2, 2]
+    Rotation: [0, 0, 0]
+    Scale: [1.6, 0.4, 1.6]
+  World::MeshRendererComponent:
+    Primitive: 0
+    Color: [0.88, 0.55, 0.16, 1]
+    Mesh: ""
+  World::RigidBody3DComponent:
+    Type: 0
+    Mass: 1
+    LinearDamping: 0
+    AngularDamping: 0
+    Friction: 0.5
+    Restitution: 0
+    UseGravity: false
+    Layer: 1
+    Mask: 4294967295
+    IsSensor: true
+    Ccd: false
+  World::BoxCollider3DComponent:
+    HalfExtents: [0.6, 0.75, 0.6]
+    Offset: [0, 0.25, 0]
+  Script::SwitchMechanism:
+    TargetDoor: 995000000000000004
+    SwitchIndex: 2
+    OpenHeight: 4.2
+    TriggerDelay: 0.25
+    LiftDuration: 0.60
+    IsActivated: false
+    ActiveColor: [0.15, 0.92, 0.55]
+  World::LevelEntityComponent:
+    DataLayerMask: 1

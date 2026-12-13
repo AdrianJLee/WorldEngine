@@ -139,11 +139,11 @@ ecs:AddSystem("MeshLODShowcaseSystem", "Update", function(dt: number)
         if autoPatrol then
             patrolTime = patrolTime + dt * patrolSpeed
             local wave = (math.sin(patrolTime) + 1.0) * 0.5 -- 0.0 ~ 1.0
-            loc.z = patrolMinZ + wave * (patrolMaxZ - patrolMinZ)
-            cameraTr.Location = loc
+            local newZ = patrolMinZ + wave * (patrolMaxZ - patrolMinZ)
+            cameraTr.Location = vec3.new(loc.x, loc.y, newZ)
         elseif math.abs(manualZ) > 0.001 then
-            loc.z = math.clamp(loc.z + manualZ, patrolMinZ - 10.0, patrolMaxZ + 10.0)
-            cameraTr.Location = loc
+            local newZ = math.clamp(loc.z + manualZ, patrolMinZ - 10.0, patrolMaxZ + 10.0)
+            cameraTr.Location = vec3.new(loc.x, loc.y, newZ)
         end
     end
 

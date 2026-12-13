@@ -198,8 +198,20 @@ namespace World::Wui
 		{
 			return button >= 0 && button < 3 && m_PointerConsumedClick[button];
 		}
+		// Hands a click back to topmost overlays (script UI HUD) drawn after the panels that claimed it.
+		void ClearPointerClickConsumed(int button = 0)
+		{
+			if (button < 0 || button >= 3)
+				return;
+			m_PointerConsumedClick[button] = false;
+			m_ClickOwners[button] = WuiClickOwner {};
+		}
 		bool HitTestRaw(const WuiRect& rect, glm::vec2 point) const { return World::Wui::HitTest(rect, point); }
 		WuiStyleSheet& Sheet() { return m_Sheet; }
+		// Hosts that draw script UI away from the window origin (e.g. the editor viewport) set this
+		// so `ui.*` rects land in window space for both hit-testing and drawing.
+		void SetScriptUiOrigin(glm::vec2 origin) { m_ScriptUiOrigin = origin; }
+		glm::vec2 ScriptUiOrigin() const { return m_ScriptUiOrigin; }
 
 		void SetTooltip(std::string text) { m_Tooltip = std::move(text); }
 		const std::string& Tooltip() const { return m_Tooltip; }
@@ -361,6 +373,7 @@ namespace World::Wui
 		std::vector<WuiOverlayRect> m_UnderlayBlockers;
 		bool m_PointerConsumedClick[3] = { false, false, false };
 		mutable WuiClickOwner m_ClickOwners[3];
+		glm::vec2 m_ScriptUiOrigin { 0.0f, 0.0f };
 		glm::vec2 m_PressPos[3] { glm::vec2 { 0, 0 }, glm::vec2 { 0, 0 }, glm::vec2 { 0, 0 } };
 		bool m_PressValid[3] = { false, false, false };
 		bool m_PressOpenedPopup[3] = { false, false, false };

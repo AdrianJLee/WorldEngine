@@ -18,6 +18,10 @@ function Entity:ApplyForce(force) end
 ---@param impulse vec2 Impulse vector in kilogram-metres per second, applied at the centre of mass.
 function Entity:ApplyLinearImpulse(impulse) end
 
+---Cancel all active coroutine tasks owned by this entity and return the number cancelled.
+---@return number
+function Entity:CancelTasks() end
+
 ---Detach this entity to the scene root synchronously; returns false when the handle is invalid.
 ---@return boolean
 function Entity:ClearParent() end
@@ -190,6 +194,11 @@ function Entity:SetRotationEuler(pitchDeg, yawDeg, rollDeg) end
 ---@param sz number Optional Scale Z.
 function Entity:SetScale(sx, sy, sz) end
 
+---Spawn a frame-synced coroutine task owned by this entity and return its handle.
+---@param fn function Coroutine function bound to this entity lifetime.
+---@return number
+function Entity:StartTask(fn) end
+
 ---Teleport this entity's 2D rigid body to the current Transform location/rotation (Z radian) and wake it; used for kinematic/static bodies; raises when the entity has no live body or the 2D physics world is not running.
 function Entity:SyncPhysicsBody() end
 
@@ -333,6 +342,11 @@ vec3 = {}
 ---@param other vec3 Other vector
 ---@return vec3
 function vec3:cross(other) end
+
+---Euclidean distance to another vector
+---@param other vec3 Other vector
+---@return number
+function vec3:distance(other) end
 
 ---Dot product
 ---@param other vec3 Other vector
@@ -2043,7 +2057,7 @@ function timers:cancel(handle) end
 ---@class ecs
 ecs = {}
 
----Build a query over the listed component types, optionally excluding entities that carry the components named in options.without; the result has :Each(fn) and :Count().
+---Build a query over the listed component types, optionally excluding entities that carry the components named in options.without; the result has :Each(fn), :Iter() and :Count().
 ---@param components table Array of registered component type names, e.g. { "TransformComponent", "VelocityComponent" }.
 ---@param options table? Optional options table; only 'without' is recognized: { without = { "DeadTag" } } excludes entities that carry those components.
 ---@return table
@@ -2281,6 +2295,17 @@ function ecs:Off(handle) end
 ---@return any
 function ecs:RequireLib(name) end
 
+---Return a persistent state table keyed by name across script hot reloads, initializing it from defaultTable (or an empty table) on first access.
+---@param key string Unique state key preserved across hot reloads during play.
+---@param defaultTable table? Optional initial table stored when the key does not exist yet.
+---@return table
+function ecs:HotState(key, defaultTable) end
+
+---Resolve a live Entity handle in the active scene by its persistent UUID, or return nil when missing.
+---@param uuid number|string Persistent entity UUID as a non-negative integer or decimal string.
+---@return Entity|nil
+function ecs:ResolveEntity(uuid) end
+
 -- Global service table 'Tilemap': read-only; there is no runtime constructor.
 ---Read-only 2D tilemap manipulation service: set tiles, fill rectangles, query cells, and update collision.
 ---@class Tilemap
@@ -2338,6 +2363,43 @@ function Tilemap:IsSolid(entity, x, y) end
 ---@param filepath string Relative asset path (e.g. 'tilemaps/level1.wtilemap').
 ---@return boolean
 function Tilemap:SaveAsset(entity, filepath) end
+
+-- Global service table 'task': read-only; call functions with '.' (there is no runtime constructor).
+---Frame-synchronized stackful coroutine scheduler (supports task.spawn, task.defer, task.delay, task.wait, task.waitForEvent, task.cancel).
+---@class task
+task = {}
+
+---Create a sandboxed coroutine and start executing it immediately; extra arguments are forwarded to fn.
+---@param fn function Coroutine function to execute immediately.
+---@return number
+function task.spawn(fn) end
+
+---Queue a sandboxed coroutine to start on the next frame tick; extra arguments are forwarded to fn.
+---@param fn function Coroutine function to execute on the next scheduler tick.
+---@return number
+function task.defer(fn) end
+
+---Schedule a sandboxed coroutine to start after seconds; extra arguments are forwarded to fn.
+---@param seconds number Delay in seconds before starting the coroutine.
+---@param fn function Coroutine function to execute after the delay.
+---@return number
+function task.delay(seconds, fn) end
+
+---Yield the current task coroutine for seconds (or one frame) and return the actual elapsed seconds.
+---@param seconds number? Seconds to wait (0 or omitted resumes on the next frame).
+---@return number
+function task.wait(seconds) end
+
+---Yield the current task coroutine until eventName fires (returning true and event args) or timeoutSeconds elapses (returning false).
+---@param eventName string Script event name to wait for.
+---@param timeoutSeconds number? Optional timeout in seconds before returning false.
+---@return boolean
+function task.waitForEvent(eventName, timeoutSeconds) end
+
+---Cancel a scheduled or suspended task coroutine; returns true if an active task was cancelled.
+---@param taskHandle number Handle returned by task.spawn, task.defer, task.delay, or Entity:StartTask.
+---@return boolean
+function task.cancel(taskHandle) end
 
 -- Global script UI table 'ui': read-only; there is no runtime constructor.
 ---Immediate-mode script UI table and declarative .wui document control.

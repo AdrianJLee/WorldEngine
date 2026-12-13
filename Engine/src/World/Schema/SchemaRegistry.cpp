@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "wldpch.h"
 #include "World/Schema/SchemaRegistry.h"
 
@@ -136,6 +137,13 @@ namespace World::Schema
 
 	void SchemaRegistry::UnregisterModule(const ModuleId& module)
 	{
+		const bool hasTypes = std::any_of(m_Entries.begin(), m_Entries.end(),
+			[&module](const TypeEntry& entry) { return entry.Module.Name == module.Name; });
+		const bool hasEnums = std::any_of(m_EnumEntries.begin(), m_EnumEntries.end(),
+			[&module](const EnumEntry& entry) { return entry.Module.Name == module.Name; });
+		if (!hasTypes && !hasEnums)
+			return;
+
 		std::vector<TypeEntry> entries;
 		entries.reserve(m_Entries.size());
 		for (TypeEntry& entry : m_Entries)

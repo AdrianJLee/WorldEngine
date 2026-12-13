@@ -12,10 +12,22 @@ namespace World
 {
 	namespace
 	{
+		constexpr int kInlineNativeArgCapacity = 16;
+
 		struct NativeCallableHolder
 		{
 			ScriptNativeFunction Function;
 		};
+
+		struct RawCallableHolder
+		{
+			ScriptRawFunction Function = nullptr;
+		};
+
+		bool IsVec3BridgeTypeName(const char* typeName)
+		{
+			return typeName && (std::strcmp(typeName, "vec3") == 0 || std::strcmp(typeName, "vector") == 0);
+		}
 
 		struct ConstructorHolder
 		{
@@ -72,13 +84,25 @@ namespace World
 				std::string message;
 				ScriptValue result;
 				{
-					std::vector<ScriptValue> args;
-					args.reserve(argumentCount > 0 ? static_cast<std::size_t>(argumentCount) : 0);
-					for (int index = 1; index <= argumentCount; ++index)
-						args.push_back(ScriptValue::FromStack(state, index));
+					ScriptValue stackArgs[kInlineNativeArgCapacity];
+					std::vector<ScriptValue> heapArgs;
+					const ScriptValue* argPtr = stackArgs;
+					const std::size_t argCount = argumentCount > 0 ? static_cast<std::size_t>(argumentCount) : 0;
+					if (argumentCount <= kInlineNativeArgCapacity)
+					{
+						for (int index = 0; index < argumentCount; ++index)
+							stackArgs[index] = ScriptValue::FromStack(state, index + 1);
+					}
+					else
+					{
+						heapArgs.reserve(argCount);
+						for (int index = 1; index <= argumentCount; ++index)
+							heapArgs.push_back(ScriptValue::FromStack(state, index));
+						argPtr = heapArgs.data();
+					}
 					try
 					{
-						result = holder->Function(args.data(), args.size());
+						result = holder->Function(argPtr, argCount);
 						ok = true;
 					}
 					catch (const std::exception& exception)
@@ -106,6 +130,46 @@ namespace World
 			return 1;
 		}
 
+		int RawFunctionTrampoline(lua_State* state)
+		{
+			const auto* holder = static_cast<const RawCallableHolder*>(lua_touserdata(state, lua_upvalueindex(1)));
+			if (!holder || !holder->Function)
+			{
+				lua_pushliteral(state, "unbound raw native function");
+				RaiseWithLocation(state);
+			}
+
+			bool ok = false;
+			int resultCount = 0;
+			{
+				std::string message;
+				try
+				{
+					resultCount = holder->Function(state);
+					ok = true;
+				}
+				catch (const std::exception& exception)
+				{
+					message = exception.what();
+				}
+				catch (...)
+				{
+					message = "unknown C++ exception";
+				}
+
+				if (!ok)
+				{
+					if (message.empty())
+						message = "native call failed";
+					lua_pushstring(state, message.c_str());
+				}
+			}
+
+			if (!ok)
+				RaiseWithLocation(state);
+			return resultCount;
+		}
+
 		int ConstructorTrampoline(lua_State* state)
 		{
 			const auto* holder = static_cast<const ConstructorHolder*>(lua_touserdata(state, lua_upvalueindex(1)));
@@ -130,13 +194,25 @@ namespace World
 			{
 				std::string message;
 				{
-					std::vector<ScriptValue> args;
-					args.reserve(argumentCount > 0 ? static_cast<std::size_t>(argumentCount) : 0);
-					for (int index = 1; index <= argumentCount; ++index)
-						args.push_back(ScriptValue::FromStack(state, index));
+					ScriptValue stackArgs[kInlineNativeArgCapacity];
+					std::vector<ScriptValue> heapArgs;
+					const ScriptValue* argPtr = stackArgs;
+					const std::size_t argCount = argumentCount > 0 ? static_cast<std::size_t>(argumentCount) : 0;
+					if (argumentCount <= kInlineNativeArgCapacity)
+					{
+						for (int index = 0; index < argumentCount; ++index)
+							stackArgs[index] = ScriptValue::FromStack(state, index + 1);
+					}
+					else
+					{
+						heapArgs.reserve(argCount);
+						for (int index = 1; index <= argumentCount; ++index)
+							heapArgs.push_back(ScriptValue::FromStack(state, index));
+						argPtr = heapArgs.data();
+					}
 					try
 					{
-						holder->Function(data, args.data(), args.size());
+						holder->Function(data, argPtr, argCount);
 						ok = true;
 					}
 					catch (const std::exception& exception)
@@ -171,6 +247,13 @@ namespace World
 			lua_pushcclosurek(state, &NativeFunctionTrampoline, name, 1, nullptr);
 		}
 
+		void PushRawClosure(lua_State* state, ScriptRawFunction function, const char* name)
+		{
+			void* raw = lua_newuserdatatagged(state, sizeof(RawCallableHolder), 0);
+			new (raw) RawCallableHolder{ function };
+			lua_pushcclosurek(state, &RawFunctionTrampoline, name, 1, nullptr);
+		}
+
 		void PushConstructorClosure(lua_State* state, const ScriptConstructorFunction& function,
 			const ScriptDestructorFunction& destructor, std::size_t userdataSize, std::size_t userdataOffset, int tag)
 		{
@@ -179,17 +262,22 @@ namespace World
 			lua_pushcclosurek(state, &ConstructorTrampoline, "new", 1, nullptr);
 		}
 
-		void* CheckUserdataAtTop(lua_State* state, int tag, std::size_t expectedSize, std::size_t offset)
+		void* CheckUserdataAt(lua_State* state, int stackIndex, int tag, std::size_t expectedSize, std::size_t offset)
 		{
-			if (lua_type(state, -1) != LUA_TUSERDATA)
+			if (lua_type(state, stackIndex) != LUA_TUSERDATA)
 				return nullptr;
-			char* payload = static_cast<char*>(lua_touserdatatagged(state, -1, tag));
+			char* payload = static_cast<char*>(lua_touserdatatagged(state, stackIndex, tag));
 			if (!payload)
 				return nullptr;
-			const int size = lua_objlen(state, -1);
+			const int size = lua_objlen(state, stackIndex);
 			if (size < 0 || static_cast<std::size_t>(size) != expectedSize + offset)
 				return nullptr;
 			return payload + offset;
+		}
+
+		void* CheckUserdataAtTop(lua_State* state, int tag, std::size_t expectedSize, std::size_t offset)
+		{
+			return CheckUserdataAt(state, -1, tag, expectedSize, offset);
 		}
 
 		bool StartsWithDoubleUnderscore(const char* name)
@@ -266,14 +354,14 @@ namespace World
 		{
 			if (!desc.Methods[index].Name || !desc.Methods[index].Name[0])
 				return fail("method name is required");
-			if (!desc.Methods[index].Function)
+			if (!desc.Methods[index].Function && !desc.Methods[index].RawFunction)
 				return fail(std::string("method has no implementation: ") + desc.Methods[index].Name);
 		}
 		for (std::size_t index = 0; index < desc.MetaMethodCount; ++index)
 		{
 			if (!StartsWithDoubleUnderscore(desc.MetaMethods[index].Name))
 				return fail("metamethod name must start with '__'");
-			if (!desc.MetaMethods[index].Function)
+			if (!desc.MetaMethods[index].Function && !desc.MetaMethods[index].RawFunction)
 				return fail(std::string("metamethod has no implementation: ") + desc.MetaMethods[index].Name);
 		}
 
@@ -300,7 +388,10 @@ namespace World
 		const int methodsIndex = lua_gettop(state);
 		for (std::size_t index = 0; index < desc.MethodCount; ++index)
 		{
-			PushNativeClosure(state, desc.Methods[index].Function, desc.Methods[index].Name);
+			if (desc.Methods[index].RawFunction)
+				PushRawClosure(state, desc.Methods[index].RawFunction, desc.Methods[index].Name);
+			else
+				PushNativeClosure(state, desc.Methods[index].Function, desc.Methods[index].Name);
 			lua_setfield(state, methodsIndex, desc.Methods[index].Name);
 		}
 		if (desc.Constructor)
@@ -316,7 +407,10 @@ namespace World
 		for (std::size_t index = 0; index < desc.MetaMethodCount; ++index)
 		{
 			const char* name = desc.MetaMethods[index].Name;
-			PushNativeClosure(state, desc.MetaMethods[index].Function, name);
+			if (desc.MetaMethods[index].RawFunction)
+				PushRawClosure(state, desc.MetaMethods[index].RawFunction, name);
+			else
+				PushNativeClosure(state, desc.MetaMethods[index].Function, name);
 			lua_setfield(state, metaIndex, name);
 			if (std::strcmp(name, "__index") == 0)
 				hasIndexMeta = true;
@@ -382,8 +476,12 @@ namespace World
 
 	ScriptValue ScriptBindingContext::NewUserdata(const char* typeName) const
 	{
+		if (!IsValid())
+			return ScriptValue();
+		if (IsVec3BridgeTypeName(typeName))
+			return ScriptValue::Vector(glm::vec3(0.0f));
 		const Impl::TypeEntry* entry = m_Impl ? m_Impl->Find(typeName) : nullptr;
-		if (!entry || !IsValid())
+		if (!entry)
 			return ScriptValue();
 
 		lua_State* state = m_Impl->Vm->State();
@@ -403,6 +501,8 @@ namespace World
 
 	bool ScriptBindingContext::IsUserdataOfType(const char* typeName, const ScriptValue& value) const
 	{
+		if (value.IsVector() && IsVec3BridgeTypeName(typeName))
+			return true;
 		const Impl::TypeEntry* entry = m_Impl ? m_Impl->Find(typeName) : nullptr;
 		if (!entry || !IsValid())
 			return false;
@@ -414,6 +514,8 @@ namespace World
 
 	void* ScriptBindingContext::UserdataPointer(const char* typeName, const ScriptValue& value) const
 	{
+		if (value.IsVector() && IsVec3BridgeTypeName(typeName))
+			return const_cast<glm::vec3*>(value.VectorPtr());
 		const Impl::TypeEntry* entry = m_Impl ? m_Impl->Find(typeName) : nullptr;
 		if (!entry || !IsValid())
 			return nullptr;
@@ -433,6 +535,37 @@ namespace World
 		return pointer;
 	}
 
+	int ScriptBindingContext::UserTypeTag(const char* typeName) const
+	{
+		const Impl::TypeEntry* entry = m_Impl ? m_Impl->Find(typeName) : nullptr;
+		return entry ? entry->Tag : -1;
+	}
+
+	void* ScriptBindingContext::UserdataPointerOnStack(lua_State* state, int stackIndex, const char* typeName) const
+	{
+		if (!state || !IsValid())
+			return nullptr;
+		const Impl::TypeEntry* entry = m_Impl ? m_Impl->Find(typeName) : nullptr;
+		if (!entry)
+			return nullptr;
+		return CheckUserdataAt(state, stackIndex, entry->Tag, entry->UserdataSize, entry->UserdataOffset);
+	}
+
+	void* ScriptBindingContext::PushNewUserdata(lua_State* state, const char* typeName) const
+	{
+		if (!state || !IsValid())
+			return nullptr;
+		const Impl::TypeEntry* entry = m_Impl ? m_Impl->Find(typeName) : nullptr;
+		if (!entry)
+			return nullptr;
+		void* payload = lua_newuserdatataggedwithmetatable(state, entry->UserdataOffset + entry->UserdataSize, entry->Tag);
+		if (!payload)
+			return nullptr;
+		if (entry->UserdataOffset)
+			new (payload) UserdataHeader{ entry->Destructor };
+		return static_cast<char*>(payload) + entry->UserdataOffset;
+	}
+
 	ScriptValue ScriptBindingContext::CreateFunction(const char* debugName, ScriptNativeFunction function) const
 	{
 		if (!IsValid() || !function)
@@ -441,6 +574,19 @@ namespace World
 		lua_State* state = m_Impl->Vm->State();
 		const int base = lua_gettop(state);
 		PushNativeClosure(state, function, debugName ? debugName : "host function");
+		ScriptValue value = ScriptValue::FromStack(state, -1);
+		lua_settop(state, base);
+		return value;
+	}
+
+	ScriptValue ScriptBindingContext::CreateRawFunction(const char* debugName, ScriptRawFunction function) const
+	{
+		if (!IsValid() || !function)
+			return ScriptValue();
+
+		lua_State* state = m_Impl->Vm->State();
+		const int base = lua_gettop(state);
+		PushRawClosure(state, function, debugName ? debugName : "host raw function");
 		ScriptValue value = ScriptValue::FromStack(state, -1);
 		lua_settop(state, base);
 		return value;

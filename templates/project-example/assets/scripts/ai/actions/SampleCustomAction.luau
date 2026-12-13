@@ -60,12 +60,14 @@ function SampleCustomAction.OnEnter(entity, btComponent, blackboard)
         targetPos = btComponent.BlackboardTargetPos
     end
 
-    if btComponent and btComponent.TargetEntity and btComponent.TargetEntity ~= 0 then
+    if (not blackboard or not blackboard.MoveTargetPos)
+        and btComponent and btComponent.TargetEntity and btComponent.TargetEntity ~= 0 then
         if SmartObject and SmartObject.GetPosition then
             local p = SmartObject:GetPosition(btComponent.TargetEntity)
-            if p and p.x then
-                targetPos = p
-                btComponent.BlackboardTargetPos = p
+            if p and p.x and (p.x ~= 0.0 or p.y ~= 0.0 or p.z ~= 0.0) then
+                local slotVec = vec3.new(p.x, p.y, p.z)
+                targetPos = slotVec
+                btComponent.BlackboardTargetPos = slotVec
             end
         end
     end
@@ -126,8 +128,8 @@ function SampleCustomAction.OnTick(entity, btComponent, blackboard, dt)
 
     local dirX = dx / dist
     local dirZ = dz / dist
-    transform.Location.x = transform.Location.x + dirX * step
-    transform.Location.z = transform.Location.z + dirZ * step
+    local loc = transform.Location
+    transform.Location = vec3.new(loc.x + dirX * step, loc.y, loc.z + dirZ * step)
 
     local yawRad = math.atan2(dirX, dirZ)
     if quat and quat.fromEuler then

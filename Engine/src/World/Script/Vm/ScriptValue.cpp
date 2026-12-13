@@ -17,6 +17,7 @@ namespace World
 		case ScriptValueType::Boolean: return "boolean";
 		case ScriptValueType::Number: return "number";
 		case ScriptValueType::String: return "string";
+		case ScriptValueType::Vector: return "vector";
 		case ScriptValueType::Table: return "table";
 		case ScriptValueType::Function: return "function";
 		case ScriptValueType::Userdata: return "userdata";
@@ -34,6 +35,7 @@ namespace World
 			case LUA_TBOOLEAN: return ScriptValueType::Boolean;
 			case LUA_TNUMBER: return ScriptValueType::Number;
 			case LUA_TSTRING: return ScriptValueType::String;
+			case LUA_TVECTOR: return ScriptValueType::Vector;
 			case LUA_TTABLE: return ScriptValueType::Table;
 			case LUA_TFUNCTION: return ScriptValueType::Function;
 			case LUA_TUSERDATA: return ScriptValueType::Userdata;
@@ -119,6 +121,19 @@ namespace World
 				std::string text;
 				value.AsString(&text);
 				lua_pushlstring(state, text.data(), text.size());
+				return true;
+			}
+			case ScriptValueType::Vector:
+			{
+				const glm::vec3* vec = value.VectorPtr();
+				const float x = vec ? vec->x : 0.0f;
+				const float y = vec ? vec->y : 0.0f;
+				const float z = vec ? vec->z : 0.0f;
+#if LUA_VECTOR_SIZE == 4
+				lua_pushvector(state, x, y, z, 0.0f);
+#else
+				lua_pushvector(state, x, y, z);
+#endif
 				return true;
 			}
 			case ScriptValueType::Table:
@@ -244,6 +259,14 @@ namespace World
 		return ScriptValue::String(value ? std::string(value) : std::string());
 	}
 
+	ScriptValue ScriptValue::Vector(const glm::vec3& value)
+	{
+		ScriptValue result;
+		result.m_Type = ScriptValueType::Vector;
+		result.m_Vector = value;
+		return result;
+	}
+
 	ScriptValue ScriptValue::FromStack(lua_State* state, int index)
 	{
 		if (!state || lua_ispseudo(index))
@@ -262,6 +285,13 @@ namespace World
 			size_t length = 0;
 			const char* text = lua_tolstring(state, index, &length);
 			return ScriptValue::String(text ? std::string(text, length) : std::string());
+		}
+		case LUA_TVECTOR:
+		{
+			const float* vec = lua_tovector(state, index);
+			return vec
+				? ScriptValue::Vector(glm::vec3(vec[0], vec[1], vec[2]))
+				: ScriptValue::Vector(glm::vec3(0.0f));
 		}
 		default:
 			break;
@@ -309,6 +339,20 @@ namespace World
 		if (out)
 			*out = m_String;
 		return true;
+	}
+
+	bool ScriptValue::AsVector(glm::vec3* out) const
+	{
+		if (m_Type != ScriptValueType::Vector)
+			return false;
+		if (out)
+			*out = m_Vector;
+		return true;
+	}
+
+	const glm::vec3* ScriptValue::VectorPtr() const
+	{
+		return m_Type == ScriptValueType::Vector ? &m_Vector : nullptr;
 	}
 
 	bool ScriptValue::AsTable(ScriptTableRef* out) const

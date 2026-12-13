@@ -2,6 +2,7 @@
 #include "World/Audio/AudioSystem.h"
 #include "World/Agent/WeAgentCore.h"
 #include "EditorLayer_Internal.h"
+#include "World/Script/Runtime/ScriptComponentRegistry.h"
 #include "World/Terrain/TerrainRenderer.h"
 #include "World/Platform/Windows/WindowsIme.h"
 
@@ -285,6 +286,18 @@ void EditorLayer::OnAttach(){
 		m_CppModuleStatus.Message = m_GameModuleLoaded
 			? std::string("Game module loaded") : moduleError;
 		InitPlugins();
+		{
+			std::vector<std::string> scriptComponentDiagnostics;
+			const std::size_t syncedScriptComponents = ScriptComponentRegistry::SyncProjectComponents(
+				Application::Get().GetContext(), &scriptComponentDiagnostics);
+			if (syncedScriptComponents > 0 || !scriptComponentDiagnostics.empty())
+			{
+				WLD_CORE_INFO("[script-components] synced {0} declarative component(s) ({1} diagnostic(s))",
+					syncedScriptComponents, scriptComponentDiagnostics.size());
+				for (const std::string& diag : scriptComponentDiagnostics)
+					WLD_CORE_WARN("[script-components] {0}", diag);
+			}
+		}
 
 
 		// Application initialized Lua before attach; Game registration is now merged.
@@ -543,6 +556,7 @@ void EditorLayer::OnDetach(){
 		m_ActiveScene.reset();
 		m_RuntimeScene.reset();
 		m_Document = EditorDocument(Application::Get().GetContext());
+		ScriptComponentRegistry::UnregisterAll(Application::Get().GetContext());
 		if (m_SceneRenderer)
 		{
 			m_SceneRenderer->Shutdown();
@@ -1277,8 +1291,6 @@ EditorLayer::ViewportSceneCamera EditorLayer::ResolveViewportSceneCamera(){
 
 
 void EditorLayer::DrawPlayModeGameUi(Wui::WuiContext& ctx, const Wui::WuiInputState& input){
-		if (!m_UiHost.Enabled())
-			return;
 		if (m_SceneState != SceneState::Play && m_SceneState != SceneState::Simulate)
 			return;
 
@@ -1297,6 +1309,23 @@ void EditorLayer::DrawPlayModeGameUi(Wui::WuiContext& ctx, const Wui::WuiInputSt
 		UI::UiSurface surface;
 		surface.PhysicalSize = size;
 		surface.DpiScale = 1.0f;
+		if (!m_UiHost.Enabled())
+		{
+			// Script UI (`ui.onDraw`) is immediate-mode and must not depend on a declarative .wui document.
+			// Translate its commands + a11y nodes into viewport space so the HUD lands inside the viewport
+			// and stays addressable/clickable through the AI control channel.
+			if (m_ActiveScene)
+			{
+				Wui::ClipScope scriptClip(ctx, panelRect);
+				// Script UI is immediate-mode: its rects are declared in viewport-local space, so the
+				// context applies the viewport origin once (hit-testing, drawing and a11y all agree).
+				ctx.ClearPointerClickConsumed(0);
+				ctx.SetScriptUiOrigin(origin);
+				ScriptEngine::DrawScriptUi(*m_ActiveScene, ctx);
+				ctx.SetScriptUiOrigin({ 0.0f, 0.0f });
+			}
+			return;
+		}
 		m_UiHost.SetSurface(surface);
 		m_UiHost.SetOrigin(origin);
 
@@ -1339,7 +1368,12 @@ void EditorLayer::DrawPlayModeGameUi(Wui::WuiContext& ctx, const Wui::WuiInputSt
 		m_UiHost.DrawFrame(ctx, input);
 		if (m_ActiveScene)
 		{
+			// Script UI is immediate-mode: its rects are declared in viewport-local space, so the
+			// context applies the viewport origin once (hit-testing, drawing and a11y all agree).
+			ctx.ClearPointerClickConsumed(0);
+			ctx.SetScriptUiOrigin(origin);
 			ScriptEngine::DrawScriptUi(*m_ActiveScene, ctx);
+			ctx.SetScriptUiOrigin({ 0.0f, 0.0f });
 		}
 	}
 

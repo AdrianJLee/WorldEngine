@@ -5,10 +5,12 @@
 #include "World/Script/Vm/ScriptValue.h"
 
 #include <cmath>
+#include <cstring>
 #include <new>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 
 namespace World
 {
@@ -63,6 +65,11 @@ namespace World
 		template <typename T>
 		inline ScriptValue NewUserdataOf(ScriptBindingContext& bindings, const char* typeName, const T& value)
 		{
+			if constexpr (std::is_same_v<T, glm::vec3>)
+			{
+				if (typeName && (std::strcmp(typeName, "vec3") == 0 || std::strcmp(typeName, "vector") == 0))
+					return ScriptValue::Vector(value);
+			}
 			ScriptValue result = bindings.NewUserdata(typeName);
 			T* target = nullptr;
 			if (!bindings.Unwrap<T>(typeName, result, &target) || !target)

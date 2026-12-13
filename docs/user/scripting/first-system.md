@@ -1,74 +1,61 @@
-# 写一个系统并让它跑起来(最小例子)
+# 写一个系统并让它跑起来
 
-> 面向**做游戏的人**。概念与"怎么只管某些实体"见 [实体与系统](entities-and-systems.md)。
+> 5 分钟跑通一套完整 Luau 玩法（包含声明式组件、系统迭代、原生 `vector` 与协程），附带 C++ 系统对照。
 
-## 最短路径(Luau,不用编译)
+## Luau 版本（免编译、热重载即时生效）
 
-### 1. 建系统脚本
+### 1. 创建系统脚本
 
-`文件 ▸ 新建 Lua …` → 类型选 **系统** → 名字 `Mover`
-(等价于手动在 `<内容根>/scripts/systems/mover.luau` 建文件)。
+在编辑器菜单点击 `文件 ▸ 新建 Lua 脚本…`（或在 `Scripts` 面板点击 **新建系统脚本**）：
+- 类型选择 **系统脚本（`scripts/systems/`）**
+- 名称填 `Mover` → 自动生成 `<内容根>/scripts/systems/Mover.luau`
 
-### 2. 写逻辑
+### 2. 编写系统逻辑
 
-```lua
--- <内容根>/scripts/systems/mover.luau
-local movers = ecs:Query({ "TransformComponent", "VelocityComponent" })
+```luau
+--!strict
+-- <内容根>/scripts/systems/Mover.luau
+local movers = ecs:Query({ Comp.Transform, Comp.Velocity })
+local state = ecs:HotState("mover_demo", { frames = 0 })
 
-ecs:AddSystem("MoverSystem", function(dt)
-    movers:Each(function(entity, transform, velocity)
+ecs:AddSystem("MoverSystem", function(dt: number)
+    state.frames += 1
+    for _entity, transform, velocity in movers:Iter() do
+        -- Luau 原生 vector 为不可变值类型，必须将新向量整体赋回 Location
         transform.Location = transform.Location + velocity.Linear * dt
-    end)
-end, "Update")
+    end
+end, Phase.Update)
 ```
 
-### 3. **给实体挂上它查的组件**(最常忘的一步)
+> 提示：你也可以在同一项目的 `scripts/components/` 下创建声明式组件（如 `SwitchMechanism.luau`），保存后直接在属性面板中点击 `添加组件` 挂到实体上并在系统里查询它；如果逻辑只属于某一张关卡，建议选择 **关卡专属脚本（`scripts/levels/`）** 并绑定到当前 `.wlevel`。
 
-查询就是系统的**作用范围**:上面这个系统只会碰"同时有 `TransformComponent` 和
-`VelocityComponent`"的实体。**没有实体带 `VelocityComponent` ⇒ 系统每帧跑了但什么也没做。**
+### 3. 给实体挂上查询所需的组件
 
-在编辑器里:选中实体 → 属性面板 `添加组件` → 找到 `VelocityComponent`,把 `Linear` 填成
-`1, 0, 0`。
+查询决定系统的作用范围。上面脚本查询 `{ Comp.Transform, Comp.Velocity }`：
+1. 在 Hierarchy 选中一个立方体实体；
+2. 在属性面板（Inspector）点击 `添加组件` → 添加 `VelocityComponent`；
+3. 将 `Linear` 设为 `(1, 0, 0)`。
 
-(实体文档里长这样 —— 组件就是一个块:)
+### 4. 点击 Play 并体验无泄漏热重载
 
-```yaml
-  - World::UUIDComponent:
-      ID: { m_UUID: 1234 }
-    World::TagComponent:
-      Tag: Mover
-    World::TransformComponent:
-      Location: [0, 0, 0]
-    World::VelocityComponent:      # ← 系统靠这一块认出它
-      Linear: [1, 0, 0]
-```
+点击工具栏 `播放`：
+- 日志输出 `[Luau System Loader] 'scripts/systems/Mover.luau' -> 1 system(s)`；
+- 立方体沿 `+X` 方向匀速移动；
+- **运行中修改速度倍率并保存文件**：150ms 内自动热重载，旧系统与旧事件/定时器会被 `ScriptScope` 自动清理，`state.frames` 会通过 `ecs:HotState` 保持连续递增；
+- 停止 Play 后，场景资产保持 Play 前初始状态不被污染。
 
-### 4. Play
+## 进阶：体验内置实战示例关卡
 
-按 `播放`。系统脚本在场景启动时被自动加载(日志里有一行
-`[Luau System Loader] 'scripts/systems/mover.luau' -> 1 system(s)`),
-之后每帧调用你注册的函数。
+在示例项目模板中打开 **`scenes/ScriptingShowcase.wlevel`** 并点击 Play，可以一站式查看完整新架构实战：
+- `Switch_Alpha` / `Switch_Beta` 挂载声明式组件 `Script::SwitchMechanism`，选中即可在 Inspector 拾取 `TargetDoor` 并在 3D 视口看到深度遮挡方向连线 Gizmo；
+- `EncounterDirector` 挂载 `Script::EncounterSpawner`，关联 `PatrolAnchor` 与 `Smart Health Station`；
+- 关卡脚本 `scripts/levels/ScriptingShowcase.luau` 用 `door:StartTask` + `task.wait` + `task.waitForEvent` 编排双开关抬升闸门、唤醒双守护者巡逻/回血与即时模式 HUD。
 
-**实测**(速度 `Linear = 1,0,0`):
+## C++ 版本（需要编译 `Game.dll`）
 
-```
-Play 前 : [0, 0, 0]
-Play 1s : [1.01308, 0, 0]
-Play 2s : [2.01988, 0, 0]
-Play 3s : [3.03259, 0, 0]
-```
+### 1. 创建系统头文件
 
-停止后场景文档**没有**被改动(仍是 `[0,0,0]`)—— 运行时改的是场景副本,不写回文件。
-
-## C++ 版本(要编译)
-
-### 1. 建系统头文件
-
-`文件 ▸ 新建 C++ …` → 类型选 **系统** → 名字 `PushForwardSystem`。
-向导会生成 `<项目根>/src/Systems/PushForwardSystem.h`,**并且自动**把两行登记写进
-`<项目根>/src/GameProject.cpp`。
-
-**如果你是手写的**这个头文件(没用向导),那两行要自己加:
+`文件 ▸ 新建 C++ …` → 类型选 **系统** → 名字 `PushForwardSystem`。向导会生成 `<项目根>/src/Systems/PushForwardSystem.h` 并自动在 `<项目根>/src/GameProject.cpp` 登记挂载与卸载。
 
 ```cpp
 // <项目根>/src/Systems/PushForwardSystem.h
@@ -102,55 +89,13 @@ namespace World::Game
 }
 ```
 
-```cpp
-// <项目根>/src/GameProject.cpp —— 手写系统必须自己加这两处(名字必须逐字相同)
-#include "GameAPI.h"
-#include "Systems/PushForwardSystem.h"      // ← 头文件是 header-only,不 include 就进不了 Game.dll
+### 2. 编译并重载
 
-namespace World::Game
-{
-	void AttachProjectSystems(Scene& scene)
-	{
-		scene.RegisterSystem<PushForwardSystem>();                 // ← 挂上
-	}
+运行 `build.cmd` 或点击编辑器 `文件 ▸ 构建并重载 C++ 模块(Game.dll)`，然后点击 Play。
 
-	void DetachProjectSystems(Scene& scene)
-	{
-		scene.UnregisterFrameSystem("PushForwardSystem");          // ← 摘掉(与 Name() 逐字相同)
-	}
-}
-```
+## 排查清单：常见 4 个问题
 
-### 2. 编译 + 加载
-
-项目根跑 `build.cmd`,然后回到编辑器 `文件 ▸ 构建并重载 C++ 模块(Game.dll)`
-(这一条会替你跑 `build.cmd`)。
-
-### 3. Play —— 同 Luau 版的第 3、4 步
-
-(同样要给实体挂 `VelocityComponent`,否则系统什么也不做。)
-
-**实测**(手写 + 手工登记,`Linear = 1,0,0`):
-
-```
-Play 前 : [0, 0, 0]
-Play 2s : [4.06359, 0, 0]     ← 方块在动;秒数含取快照的往返时间
-```
-
-## 怎么确认"我的系统真的在跑"
-
-| 手段 | 看什么 |
-| --- | --- |
-| **Systems Pipeline 面板**(`窗口 ▸ Systems Pipeline`) | 每个系统一行 + 每帧耗时。**你的系统名出现在里面 = 已注册并在被调度** |
-| Play 停不下来/没效果 | 先看上面那张表里有没有你的系统;没有 ⇒ 名字没登记对(Luau:文件不在 `scripts/systems/`;C++:`GameProject.cpp` 少了一行,或没重载模块) |
-| 日志 | Luau:`[Luau System Loader] '…' -> N system(s)`,`N=0` 说明脚本跑了但没 `AddSystem` |
-| 系统里 `print(...)` | 脚本输出会进编辑器日志(默认 info 级就可见) |
-
-## 三个最常踩的坑
-
-1. **没给实体挂组件** ⇒ 查询命中 0 个,系统静默什么也不做。
-   (这就是"系统怎么附加到实体"的答案:**你不用附加,给实体挂上它查的组件就行**。)
-2. **Luau 脚本放错目录** ⇒ 只有 `<内容根>/scripts/systems/` 下的会被自动加载;
-   放 `scripts/` 根或别处都不会跑。
-3. **C++ 改了没重载** ⇒ 头文件不 include 进 `GameProject.cpp`(或忘了
-   `构建并重载 C++ 模块`),改动不会生效。
+1. **写了 `transform.Location.x = ...` 报错**：原生 `vector`/`vec3` 是不可变值类型，必须写成 `transform.Location = transform.Location + delta` 或 `entity:SetPosition(...)`。
+2. **系统跑了但场景没动静**：检查实体是否挂载了 `ecs:Query(...)` 列出的**全部**组件。
+3. **脚本放错目录**：全局系统放 `scripts/systems/`（支持子目录）；声明式组件放 `scripts/components/`；关卡脚本放 `scripts/levels/` 并绑定到关卡的 `Level Script`；共享库放 `scripts/lib/` 并用 `ecs:RequireLib` 加载。
+4. **确认系统是否正在调度**：打开 `窗口 ▸ Systems Pipeline` 查看已注册系统列表与每帧耗时。

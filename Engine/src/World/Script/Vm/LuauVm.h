@@ -76,6 +76,7 @@ namespace World
 
 		static const char* const* ForbiddenGlobals(size_t* count);
 		static const char* const* AllowedLibraries(size_t* count);
+		static std::int16_t InternAtom(std::string_view text);
 
 	private:
 		friend class ScriptBindingContext;

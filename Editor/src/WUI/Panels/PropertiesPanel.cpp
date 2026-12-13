@@ -1,5 +1,6 @@
 #include "PropertiesPanel_Internal.h"
 #include "World/Core/Utf8.h"
+#include "World/Script/Runtime/ScriptComponentRegistry.h"
 
 namespace World
 {
@@ -1484,7 +1485,8 @@ void PropertiesPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, P
 			m_Sections.clear();
 			for (const Schema::TypeSchema* schema : componentSchemas)
 			{
-				const bool defaultOpen = (schema->DisplayName == "BiomePCGComponent" || schema->DisplayName == "FoliageInteractionComponent");
+				const bool defaultOpen = schema->DisplayName == "BiomePCGComponent" || schema->DisplayName == "FoliageInteractionComponent"
+					|| ScriptComponentRegistry::IsScriptComponent(*schema);
 				m_Sections.push_back({ schema->DisplayName, defaultOpen, 0.0f });
 			}
 		}
@@ -1555,7 +1557,8 @@ void PropertiesPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, P
 				SectionEntry& section = m_Sections[i];
 				if (section.Title != schema->DisplayName)
 					break;
-				const bool defaultOpen = (schema->DisplayName == "BiomePCGComponent" || schema->DisplayName == "FoliageInteractionComponent");
+				const bool defaultOpen = schema->DisplayName == "BiomePCGComponent" || schema->DisplayName == "FoliageInteractionComponent"
+					|| ScriptComponentRegistry::IsScriptComponent(*schema);
 				bool& open = ctx.Persist<bool>(Wui::HashId(("prop.open." + schema->DisplayName).c_str()), defaultOpen);
 
 				const float rowY = contentRect.Y + sectionY;

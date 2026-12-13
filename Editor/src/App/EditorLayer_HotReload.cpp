@@ -1,5 +1,9 @@
 #include "EditorLayer_Internal.h"
 #include "World/Asset/AssetCatalog.h"
+#include "World/Script/Runtime/ScriptComponentRegistry.h"
+#include "World/Script/Runtime/ScriptEngine.h"
+#include <map>
+#include <sstream>
 
 namespace World
 {
@@ -280,32 +284,86 @@ bool EditorLayer::ScriptsCreateFromTemplate(std::string& outLogicalPath, std::st
 				*message = text;
 		};
 		const std::filesystem::path contentRoot = World::Paths::AssetRoot();
-		const std::filesystem::path templatePath = contentRoot / "scripts" / "templates" / "WorldScript.lua";
-		std::error_code templateError;
-		if (!std::filesystem::is_regular_file(templatePath, templateError))
+		if (contentRoot.empty())
 		{
-			report("script template not found: " + templatePath.string());
+			report("no content root is mounted");
 			return false;
 		}
+		const std::filesystem::path systemsDir = contentRoot / "scripts" / "systems";
+		std::error_code dirError;
+		if (!std::filesystem::is_directory(systemsDir, dirError))
+			std::filesystem::create_directories(systemsDir, dirError);
+		if (dirError)
+		{
+			report("could not create scripts/systems directory: " + dirError.message());
+			return false;
+		}
+
+		const std::filesystem::path templatePath = contentRoot / "scripts" / "templates" / "WorldScript.lua";
+		std::string customTemplate;
+		std::error_code templateError;
+		if (std::filesystem::is_regular_file(templatePath, templateError))
+		{
+			std::ifstream in(templatePath, std::ios::binary);
+			if (in.is_open())
+			{
+				std::ostringstream ss;
+				ss << in.rdbuf();
+				const std::string candidate = ss.str();
+				if (candidate.find(".Location.x =") == std::string::npos
+					&& candidate.find(".Location.y =") == std::string::npos
+					&& candidate.find(".Location.z =") == std::string::npos)
+				{
+					customTemplate = candidate;
+				}
+			}
+		}
+
 		for (int index = 1; index <= 10000; ++index)
 		{
-			const std::string logicalPath = "scripts/systems/script_" + std::to_string(index) + ".luau";
+			const std::string baseName = "script_" + std::to_string(index);
+			const std::string logicalPath = "scripts/systems/" + baseName + ".luau";
 			const std::filesystem::path target = contentRoot / std::filesystem::path(logicalPath);
 			std::error_code existsError;
 			if (std::filesystem::exists(target, existsError))
 				continue;
-			std::error_code copyError;
-			std::filesystem::copy_file(templatePath, target, std::filesystem::copy_options::none, copyError);
-			if (!copyError)
+
+			std::string source = customTemplate;
+			if (source.empty())
+			{
+				source += "--!strict\n";
+				source += "-- Global ECS system script (scripts/systems/).\n";
+				source += "-- Auto-loaded on Play / Simulate; supports zero-leak hot reload.\n";
+				source += "-- Type stubs: assets/scripts/intermediate/WorldEngineAPI.luau\n\n";
+				source += "local query = ecs:Query({ Comp.Transform, Comp.Velocity })\n\n";
+				source += "ecs:AddSystem(\"" + baseName + "\", function(dt: number)\n";
+				source += "    query:Each(function(entity: Entity, transform: any, velocity: any)\n";
+				source += "        transform.Location = transform.Location + velocity.Linear * dt\n";
+				source += "    end)\n";
+				source += "end, Phase.Update)\n";
+			}
+
+			const std::filesystem::path tempPath = target.parent_path() / (target.filename().string() + ".tmp-write");
+			std::ofstream out(tempPath, std::ios::binary | std::ios::trunc);
+			if (!out.is_open())
+			{
+				report("create failed for " + target.string());
+				return false;
+			}
+			out << source;
+			out.close();
+			std::error_code renameError;
+			std::filesystem::rename(tempPath, target, renameError);
+			if (!renameError)
 			{
 				outLogicalPath = logicalPath;
-				report("created " + logicalPath + " (from templates/WorldScript.lua; auto-loaded under scripts/systems/)");
-				WLD_CORE_INFO("[scripts-panel] created script '{0}' from template", logicalPath);
+				report("created " + logicalPath + " (auto-loaded under scripts/systems/)");
+				WLD_CORE_INFO("[scripts-panel] created system script '{0}'", logicalPath);
 				return true;
 			}
-			if (copyError == std::make_error_condition(std::errc::file_exists))
-				continue;
-			report("create failed for " + target.string() + ": " + copyError.message());
+			std::error_code cleanupError;
+			std::filesystem::remove(tempPath, cleanupError);
+			report("create failed for " + target.string() + ": " + renameError.message());
 			return false;
 		}
 		report("could not find a free scripts/systems/script_<n>.luau name under " + contentRoot.string());
@@ -314,7 +372,99 @@ bool EditorLayer::ScriptsCreateFromTemplate(std::string& outLogicalPath, std::st
 
 
 void EditorLayer::PollScriptHotReload(float deltaSeconds){
-		(void)deltaSeconds;
+		if (m_SceneState != SceneState::Edit)
+			return;
+
+		struct ComponentDirWatcherState
+		{
+			std::filesystem::path LastAssetRoot;
+			bool HasBaseline = false;
+			double AccumSeconds = 0.0;
+			std::map<std::string, std::pair<std::int64_t, std::uintmax_t>> Files;
+		};
+		static ComponentDirWatcherState s_Watch;
+
+		constexpr double kPollIntervalSeconds = 0.35;
+		s_Watch.AccumSeconds += static_cast<double>(deltaSeconds);
+		if (s_Watch.HasBaseline && s_Watch.AccumSeconds < kPollIntervalSeconds)
+			return;
+		s_Watch.AccumSeconds = 0.0;
+
+		const std::filesystem::path assetRoot = World::Paths::AssetRoot();
+		if (assetRoot.empty())
+			return;
+
+		const bool rootChanged = s_Watch.HasBaseline && (assetRoot != s_Watch.LastAssetRoot);
+		const std::filesystem::path componentsDir = assetRoot / "scripts" / "components";
+		std::map<std::string, std::pair<std::int64_t, std::uintmax_t>> current;
+
+		std::error_code dirError;
+		if (std::filesystem::is_directory(componentsDir, dirError) && !dirError)
+		{
+			const std::filesystem::directory_options options =
+				std::filesystem::directory_options::skip_permission_denied;
+			for (std::filesystem::recursive_directory_iterator it(componentsDir, options, dirError), end;
+				it != end; it.increment(dirError))
+			{
+				if (dirError)
+				{
+					dirError.clear();
+					continue;
+				}
+				const std::filesystem::directory_entry& entry = *it;
+				std::error_code entryError;
+				if (entry.is_directory(entryError) && !entryError)
+				{
+					const std::string dirName = entry.path().filename().string();
+					if (dirName == "intermediate" || (!dirName.empty() && dirName.front() == '.'))
+						it.disable_recursion_pending();
+					continue;
+				}
+				if (!entry.is_regular_file(entryError) || entryError)
+					continue;
+				std::string ext = entry.path().extension().string();
+				std::transform(ext.begin(), ext.end(), ext.begin(),
+					[](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+				if (ext != ".luau" && ext != ".lua")
+					continue;
+
+				std::error_code statError;
+				const auto writeTime = entry.last_write_time(statError);
+				const std::int64_t ticks = statError ? 0 : static_cast<std::int64_t>(writeTime.time_since_epoch().count());
+				statError.clear();
+				const std::uintmax_t fileSize = entry.file_size(statError);
+				const std::string rel = entry.path().lexically_relative(componentsDir).generic_string();
+				current.emplace(rel, std::make_pair(ticks, statError ? 0 : fileSize));
+			}
+		}
+
+		if (!s_Watch.HasBaseline)
+		{
+			s_Watch.HasBaseline = true;
+			s_Watch.LastAssetRoot = assetRoot;
+			s_Watch.Files = std::move(current);
+			return;
+		}
+
+		if (!rootChanged && current == s_Watch.Files)
+			return;
+
+		s_Watch.LastAssetRoot = assetRoot;
+		s_Watch.Files = std::move(current);
+
+		std::vector<std::string> diagnostics;
+		const std::size_t synced = ScriptComponentRegistry::SyncProjectComponents(
+			Application::Get().GetContext(), &diagnostics);
+		WLD_CORE_INFO("[script-components] hot-synced {0} declarative component(s) ({1} diagnostic(s))",
+			synced, diagnostics.size());
+		for (const std::string& diag : diagnostics)
+			WLD_CORE_WARN("[script-components] {0}", diag);
+
+		if (ScriptEngine::IsInitialized() && IsCppModuleLoaded())
+		{
+			if (!ScriptEngine::GenerateLuaStubs())
+				WLD_CORE_ERROR("[script-components] Lua API stub regeneration failed after component sync.");
+		}
 	}
 
 

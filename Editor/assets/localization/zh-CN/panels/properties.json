@@ -847,5 +847,12 @@
   "panel.properties.rev2d.preset_free": "自由铰链 360°",
   "panel.properties.rev2d.preset_pendulum": "摆锤 ±45°",
   "panel.properties.rev2d.preset_motor": "旋转马达 (180°/s)",
-  "panel.properties.editor_only.badge": "● 仅限编辑器实体 (Editor-Only)"
+  "panel.properties.editor_only.badge": "● 仅限编辑器实体 (Editor-Only)",
+  "panel.properties.entity_ref.none": "(未绑定 / None)",
+  "panel.properties.entity_ref.self_suffix": " (自身)",
+  "panel.properties.entity_ref.missing": "(缺失实体 #{id})",
+  "panel.properties.entity_ref.locate.tooltip": "在层级面板与视口中选中该引用实体",
+  "panel.properties.entity_ref.locate.disabled": "当前未绑定有效实体",
+  "panel.properties.entity_ref.clear.tooltip": "清空实体引用（重置为未绑定）",
+  "panel.properties.entity_ref.clear.disabled": "实体引用已为空"
 }

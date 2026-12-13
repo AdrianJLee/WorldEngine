@@ -27,6 +27,14 @@ namespace World
 		void Unwatch(const std::string& logicalPath);
 		void Clear();
 
+		// Synchronizes watched .luau/.lua files under rootDir with logicalPrefix (e.g. "scripts/systems/").
+		// Returns newly discovered logical paths in deterministic sorted order.
+		// When outRemoved is non-null, appends removed logical paths in deterministic sorted order.
+		std::vector<std::string> SyncDirectory(const std::filesystem::path& rootDir,
+			const std::string& logicalPrefix, bool recursive = true,
+			std::vector<std::string>* outRemoved = nullptr);
+		std::vector<std::string> WatchedPaths() const;
+
 		std::size_t Size() const { return m_Entries.size(); }
 		bool IsWatched(const std::string& logicalPath) const;
 		double DebounceSeconds() const { return m_DebounceSeconds; }

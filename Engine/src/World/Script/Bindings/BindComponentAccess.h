@@ -37,6 +37,14 @@ namespace World
 	WLD_API bool UpdateComponentProxyEntity(ScriptBindingContext& bindings,
 		const ScriptValue& proxyValue, const Entity& newOwner);
 
+	WLD_API void* PushComponentProxy(ScriptBindingContext& bindings, lua_State* state,
+		const Entity& entity, const Schema::TypeSchema& type);
+
+	WLD_API void* ComponentProxyHandleOnStack(ScriptBindingContext& bindings,
+		lua_State* state, int stackIndex);
+
+	WLD_API void SetComponentProxyEntity(void* proxyHandle, const Entity& newOwner);
+
 	struct ScriptFieldAnnotation
 	{
 		std::string LuaType;

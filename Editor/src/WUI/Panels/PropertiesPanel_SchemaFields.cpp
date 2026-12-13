@@ -1,10 +1,39 @@
 #include "PropertiesPanel_Internal.h"
 #include "WUI/Common/AssetThumbnailRenderer.h"
+#include "World/Core/StringPool.h"
+#include "World/Script/Runtime/ScriptComponentRegistry.h"
+#include <cstdio>
+#include <unordered_map>
 
 namespace World
 {
 
 using namespace PropertiesPanelDetail;
+
+namespace
+{
+	std::string FormatEntityRefDisplay(Scene* scene, uint64_t uuid)
+	{
+		if (uuid == 0)
+			return Wui::Tr("panel.properties.entity_ref.none", "(None)");
+		if (scene)
+		{
+			Entity target = scene->GetEntityByUUID(uuid);
+			if (target.IsValid())
+			{
+				if (target.HasComponent<TagComponent>())
+				{
+					const std::string& tag = StringPool::Get().NameOf(target.GetComponent<TagComponent>().Tag);
+					if (!tag.empty())
+						return tag;
+				}
+				return "Entity #" + std::to_string(static_cast<uint32_t>(static_cast<entt::entity>(target)));
+			}
+		}
+		return Wui::TrFormat("panel.properties.entity_ref.missing",
+			"(Missing Entity #{id})", { { "id", std::to_string(uuid) } });
+	}
+}
 
 
 float PropertiesPanel::DrawSchemaFields(Wui::WuiContext& ctx, Wui::WuiId base, const Wui::WuiRect& rect, void* instance, const std::string& typeName, const Schema::TypeSchema& schema, const Wui::WuiRect& visibleRect, std::vector<std::string>* changedFields, bool scriptPropertyRow, ScriptCollectionRows* collectionRows, int depth){
@@ -273,7 +302,16 @@ float PropertiesPanel::DrawSchemaFields(Wui::WuiContext& ctx, Wui::WuiId base, c
 			if (m_ReadOnly || field.Meta.ReadOnly || !field.Get || !field.Set)
 			{
 				const std::string docText = fieldDocFor(field);
-				const std::string display = field.Get ? FormatReadOnlyValue(field, field.Get(instance)) : std::string();
+				std::string display = field.Get ? FormatReadOnlyValue(field, field.Get(instance)) : std::string();
+				if (field.Get && ScriptComponentRegistry::IsEntityReferenceField(field))
+				{
+					const Schema::Value rawVal = field.Get(instance);
+					uint64_t uuid = 0;
+					if (const auto* u64 = std::get_if<uint64_t>(&rawVal)) uuid = *u64;
+					else if (const auto* i64 = std::get_if<int64_t>(&rawVal)) uuid = *i64 >= 0 ? static_cast<uint64_t>(*i64) : 0ull;
+					const Ref<Scene> activeScene = m_Host.GetActiveScene();
+					display = FormatEntityRefDisplay(activeScene.get(), uuid);
+				}
 				const Wui::WuiRect row { rect.X, rect.Y + y, rect.W, kRowHeight };
 				Wui::PropertyRowDesc desc;
 				desc.Label = label.Text;
@@ -463,6 +501,141 @@ float PropertiesPanel::DrawSchemaFields(Wui::WuiContext& ctx, Wui::WuiId base, c
 				case Schema::Kind::UInt32:
 				case Schema::Kind::UInt64:
 				{
+					if (ScriptComponentRegistry::IsEntityReferenceField(field))
+					{
+						uint64_t currentUuid = 0;
+						if (const auto* u64 = std::get_if<uint64_t>(&value)) currentUuid = *u64;
+						else if (const auto* i64 = std::get_if<int64_t>(&value)) currentUuid = *i64 >= 0 ? static_cast<uint64_t>(*i64) : 0ull;
+						else if (const auto* u32 = std::get_if<uint32_t>(&value)) currentUuid = static_cast<uint64_t>(*u32);
+						const Ref<Scene> activeScene = m_Host.GetActiveScene();
+						Entity selectedEntity = m_Host.GetSelectedEntity();
+						uint64_t selfUuid = 0;
+						if (selectedEntity.IsValid() && selectedEntity.HasComponent<UUIDComponent>())
+							selfUuid = static_cast<uint64_t>(selectedEntity.GetComponent<UUIDComponent>().ID);
+
+						struct EntityCandidate
+						{
+							uint64_t Uuid = 0;
+							std::string Name;
+							bool IsSelf = false;
+						};
+						std::vector<EntityCandidate> candidates;
+						std::unordered_map<std::string, int> nameCounts;
+						if (activeScene)
+						{
+							const entt::registry& reg = static_cast<const Scene*>(activeScene.get())->GetRegistry();
+							for (const entt::entity handle : reg.view<UUIDComponent>())
+							{
+								if (!reg.valid(handle))
+									continue;
+								const uint64_t uuid = static_cast<uint64_t>(reg.get<UUIDComponent>(handle).ID);
+								if (uuid == 0)
+									continue;
+								std::string name;
+								if (const auto* tag = reg.try_get<TagComponent>(handle))
+									name = StringPool::Get().NameOf(tag->Tag);
+								if (name.empty())
+									name = "Entity #" + std::to_string(static_cast<uint32_t>(handle));
+								++nameCounts[name];
+								candidates.push_back({ uuid, std::move(name), uuid == selfUuid });
+							}
+							std::sort(candidates.begin(), candidates.end(),
+								[](const EntityCandidate& a, const EntityCandidate& b)
+								{
+									if (a.Name != b.Name)
+										return a.Name < b.Name;
+									return a.Uuid < b.Uuid;
+								});
+						}
+
+						const std::string noneLabel = Wui::Tr("panel.properties.entity_ref.none", "(None)");
+						const std::string selfSuffix = Wui::Tr("panel.properties.entity_ref.self_suffix", " (Self)");
+						std::vector<std::string> options;
+						std::vector<uint64_t> optionUuids;
+						options.reserve(candidates.size() + 2);
+						optionUuids.reserve(candidates.size() + 2);
+						options.push_back(noneLabel);
+						optionUuids.push_back(0);
+						int selectedIdx = 0;
+						for (const EntityCandidate& cand : candidates)
+						{
+							std::string display = cand.Name;
+							if (nameCounts[cand.Name] > 1)
+							{
+								char shortHex[16] = {};
+								std::snprintf(shortHex, sizeof(shortHex), " [%04x]",
+									static_cast<unsigned int>(cand.Uuid & 0xFFFFu));
+								display += shortHex;
+							}
+							if (cand.IsSelf)
+								display += selfSuffix;
+							if (cand.Uuid == currentUuid)
+								selectedIdx = static_cast<int>(options.size());
+							options.push_back(std::move(display));
+							optionUuids.push_back(cand.Uuid);
+						}
+						if (currentUuid != 0 && selectedIdx == 0)
+						{
+							selectedIdx = static_cast<int>(options.size());
+							options.push_back(Wui::TrFormat("panel.properties.entity_ref.missing",
+								"(Missing Entity #{id})", { { "id", std::to_string(currentUuid) } }));
+							optionUuids.push_back(currentUuid);
+						}
+
+						constexpr float kLocateW = 24.0f;
+						constexpr float kClearW = 24.0f;
+						constexpr float kBtnGap = 4.0f;
+						const float comboW = std::max(40.0f, ctrl.W - kLocateW - kClearW - kBtnGap * 2.0f);
+						const Wui::WuiRect comboRect { ctrl.X, ctrl.Y, comboW, ctrl.H };
+						const Wui::WuiRect locateRect { comboRect.X + comboRect.W + kBtnGap, ctrl.Y, kLocateW, ctrl.H };
+						const Wui::WuiRect clearRect { locateRect.X + locateRect.W + kBtnGap, ctrl.Y, kClearW, ctrl.H };
+
+						const int beforePick = selectedIdx;
+						if (Wui::SearchableCombo(ctx, fid, comboRect, "", options, selectedIdx, theme)
+							&& selectedIdx != beforePick
+							&& selectedIdx >= 0
+							&& static_cast<size_t>(selectedIdx) < optionUuids.size())
+						{
+							currentUuid = optionUuids[static_cast<size_t>(selectedIdx)];
+							value = currentUuid;
+							fieldChanged = true;
+						}
+
+						Entity targetEntity = (activeScene && currentUuid != 0)
+							? activeScene->GetEntityByUUID(currentUuid) : Entity {};
+						const bool canLocate = targetEntity.IsValid();
+						if (Wui::ButtonEx(ctx, Wui::HashId((idText + ".locate").c_str()), locateRect, ">", theme,
+							canLocate, false,
+							canLocate
+								? Wui::Tr("panel.properties.entity_ref.locate.tooltip",
+									"Select the referenced entity in Hierarchy and Viewport")
+								: Wui::Tr("panel.properties.entity_ref.locate.disabled",
+									"No valid entity is currently referenced")))
+						{
+							m_Host.SetSelectedEntity(targetEntity);
+						}
+
+						const bool canClear = currentUuid != 0;
+						if (Wui::ButtonEx(ctx, Wui::HashId((idText + ".clear").c_str()), clearRect, "x", theme,
+							canClear, false,
+							canClear
+								? Wui::Tr("panel.properties.entity_ref.clear.tooltip",
+									"Clear this entity reference (reset to None)")
+								: Wui::Tr("panel.properties.entity_ref.clear.disabled",
+									"Entity reference is already empty")))
+						{
+							currentUuid = 0;
+							selectedIdx = 0;
+							value = static_cast<uint64_t>(0);
+							fieldChanged = true;
+						}
+
+						const std::string a11yValue = (selectedIdx >= 0 && static_cast<size_t>(selectedIdx) < options.size())
+							? options[static_cast<size_t>(selectedIdx)] : noneLabel;
+						RegisterNode(Wui::HashId(idText.c_str()), "searchable-combo", comboRect, labelText,
+							a11yValue, reachable(comboRect), fieldDoc);
+						break;
+					}
 					uint64_t raw = 0;
 					if (std::holds_alternative<uint8_t>(value)) raw = std::get<uint8_t>(value);
 					else if (std::holds_alternative<uint16_t>(value)) raw = std::get<uint16_t>(value);

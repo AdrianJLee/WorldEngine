@@ -57,6 +57,28 @@ int main()
 			assert(not ok2, "string table must be read-only")
 		)", "=sandbox-library-write", &error));
 
+		{
+			std::size_t libCount = 0;
+			const char* const* libs = World::LuauVm::AllowedLibraries(&libCount);
+			CHECK(libs != nullptr && libCount >= 8);
+			bool hasVectorLib = false;
+			for (std::size_t i = 0; i < libCount; ++i)
+			{
+				if (std::string(libs[i]) == "vector")
+					hasVectorLib = true;
+			}
+			CHECK(hasVectorLib);
+		}
+
+		CHECK(vm.RunString(R"(
+			assert(type(vector) == "table", "vector standard library must be open")
+			local v = vector.create(3, 4, 0)
+			assert(typeof(v) == "vector", "vector.create must produce native vector")
+			assert(math.abs(vector.magnitude(v) - 5.0) < 1e-5, "vector.magnitude must work")
+			local okMutLib = pcall(function() vector.create = nil end)
+			assert(not okMutLib, "vector library table must be read-only")
+		)", "=sandbox-vector-lib", &error));
+
 		error.clear();
 		CHECK(!vm.RunString("local x = \n", "=compile-error", &error));
 		CHECK(Contains(error, "compile-error"));

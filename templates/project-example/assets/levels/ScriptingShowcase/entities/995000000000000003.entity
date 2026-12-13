@@ -1,0 +1,32 @@
+ChunkID: 0
+Entity:
+  World::UUIDComponent:
+    ID:
+      m_UUID: 995000000000000003
+  World::TagComponent:
+    Tag: ArenaFloor
+  World::TransformComponent:
+    Location: [0, -0.25, 0]
+    Rotation: [0, 0, 0]
+    Scale: [28, 0.5, 28]
+  World::MeshRendererComponent:
+    Primitive: 0
+    Color: [0.16, 0.19, 0.23, 1]
+    Mesh: ""
+  World::RigidBody3DComponent:
+    Type: 0
+    Mass: 1
+    LinearDamping: 0
+    AngularDamping: 0
+    Friction: 0.6
+    Restitution: 0.1
+    UseGravity: false
+    Layer: 1
+    Mask: 4294967295
+    IsSensor: false
+    Ccd: false
+  World::BoxCollider3DComponent:
+    HalfExtents: [0.5, 0.5, 0.5]
+    Offset: [0, 0, 0]
+  World::LevelEntityComponent:
+    DataLayerMask: 1

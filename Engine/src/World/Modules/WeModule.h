@@ -9,7 +9,7 @@ namespace World
 
 namespace World::Modules
 {
-	constexpr uint32_t WE_MODULE_ABI_VERSION = 8;
+	constexpr uint32_t WE_MODULE_ABI_VERSION = 9;
 
 	struct WeModule
 	{

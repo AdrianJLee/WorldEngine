@@ -1,5 +1,7 @@
 #include "EditorShell_Internal.h"
 #include "World/Core/StringPool.h"
+#include "World/Script/Runtime/ScriptComponentRegistry.h"
+#include "World/Script/Runtime/ScriptEngine.h"
 
 namespace World
 {
@@ -114,25 +116,158 @@ bool IsValidLuaScriptFileName(const std::string& name){
 		}
 
 
-std::string NewLuaSystemTemplateSource(){
+constexpr int kLuaScriptKindComponent = 3;
+		constexpr int kLuaScriptKindLevel = 4;
+		constexpr int kLuaScriptKindAiAction = 5;
+		const char* const kLuaScriptKindComponentTerm = "Component";
+		const char* const kLuaScriptKindLevelTerm = "Level Script";
+		const char* const kLuaScriptKindAiActionTerm = "AI Action";
+
+		int LuaKindToComboIndex(int kind)
+		{
+			switch (kind)
+			{
+				case kLuaScriptKindComponent: return 1;
+				case kLuaScriptKindLevel: return 2;
+				case kLuaScriptKindAiAction: return 3;
+				case kLuaScriptKindLibrary: return 4;
+				case kLuaScriptKindEmpty: return 5;
+				default: return 0;
+			}
+		}
+
+		int ComboIndexToLuaKind(int index)
+		{
+			switch (index)
+			{
+				case 1: return kLuaScriptKindComponent;
+				case 2: return kLuaScriptKindLevel;
+				case 3: return kLuaScriptKindAiAction;
+				case 4: return kLuaScriptKindLibrary;
+				case 5: return kLuaScriptKindEmpty;
+				default: return kLuaScriptKindSystem;
+			}
+		}
+
+		std::string DefaultLuaNameForKind(int kind)
+		{
+			switch (kind)
+			{
+				case kLuaScriptKindComponent: return "MyComponent";
+				case kLuaScriptKindLevel: return "MyLevelScript";
+				case kLuaScriptKindAiAction: return "MyAiAction";
+				case kLuaScriptKindLibrary: return "MyLibrary";
+				case kLuaScriptKindEmpty: return "MyScript";
+				default: return "MySystem";
+			}
+		}
+
+		bool IsDefaultLuaWizardName(const std::string& name)
+		{
+			return name.empty() || name == "MySystem" || name == "MyComponent"
+				|| name == "MyLevelScript" || name == "MyAiAction"
+				|| name == "MyLibrary" || name == "MyScript";
+		}
+
+		std::string NewLuaSystemTemplateSourceFor(const std::string& systemName)
+		{
+			const std::string id = systemName.empty() ? std::string("NewSystem") : systemName;
 			std::string source;
-			source += "-- New system script template.\n";
-			source += "-- Place under <ContentRoot>/scripts/systems/ to be auto-loaded; it runs once at scene start,\n";
-			source += "-- then every frame according to the phases you register.\n";
-			source += "-- Hint: stubs are generated at assets/scripts/intermediate/WorldEngineAPI.luau.\n\n";
-			source += "-- Use the Comp constants instead of raw strings: Comp.Transform == \"TransformComponent\"\n";
+			source += "--!strict\n";
+			source += "-- Global ECS system script (scripts/systems/).\n";
+			source += "-- Auto-loaded when entering Play / Simulate; hot-reloads cleanly without leaking hooks.\n";
+			source += "-- Type stubs: assets/scripts/intermediate/WorldEngineAPI.luau\n\n";
 			source += "local query = ecs:Query({ Comp.Transform, Comp.Velocity })\n\n";
-			source += "-- ; Phase .\n";
-			source += "-- : ecs:AddSystem({ name = \"NewSystem\", update = function(dt: number) ... end, phase = Phase.Update })\n";
-			source += "ecs:AddSystem(\"NewSystem\", function(dt: number)\n";
+			source += "ecs:AddSystem(\"" + id + "\", function(dt: number)\n";
 			source += "    query:Each(function(entity: Entity, transform: any, velocity: any)\n";
-			source += "        transform.Location.x = transform.Location.x + velocity.Linear.x * dt\n";
-			source += "        transform.Location.y = transform.Location.y + velocity.Linear.y * dt\n";
-			source += "        transform.Location.z = transform.Location.z + velocity.Linear.z * dt\n";
+			source += "        -- Luau native vector is an immutable value type; assign the updated vector back:\n";
+			source += "        transform.Location = transform.Location + velocity.Linear * dt\n";
 			source += "    end)\n";
 			source += "end, Phase.Update)\n\n";
-			source += "-- To react once when a component appears/disappears, use observers instead of polling:\n";
+			source += "-- Reactive observers are automatically unregistered on hot reload:\n";
 			source += "-- ecs:OnAdd(Comp.Tag, function(entity: Entity) print(\"tag added\", entity:GetName()) end)\n";
+			return source;
+		}
+
+std::string NewLuaSystemTemplateSource(){
+			return NewLuaSystemTemplateSourceFor("NewSystem");
+		}
+
+		std::string NewLuaComponentTemplateSource(const std::string& name)
+		{
+			const std::string compName = name.empty() ? std::string("MyComponent") : name;
+			std::string source;
+			source += "--!strict\n";
+			source += "---@component " + compName + " Category(\"Scripting\") Doc(\"Declarative script data component (<= 64B POD).\")\n";
+			source += "---@field Enabled boolean true Enable or disable this behavior\n";
+			source += "---@field Speed number 5.0 @range(0, 50) @step(0.5) @unit(m/s) Movement or response speed\n";
+			source += "---@field Target Entity Target entity reference (pick in Inspector)\n";
+			source += "---@field Offset vec3 vec3(0, 1, 0) @unit(m) Local world-space offset\n\n";
+			source += "-- Save this file under scripts/components/ to sync immediately into Add Component,\n";
+			source += "-- Properties Inspector, Viewport entity-link Gizmo, and WorldEngineAPI.luau.\n";
+			source += "local M = {}\n";
+			source += "return M\n";
+			return source;
+		}
+
+		std::string NewLuaLevelTemplateSource(const std::string& name)
+		{
+			const std::string levelName = name.empty() ? std::string("MyLevelScript") : name;
+			std::string source;
+			source += "--!strict\n";
+			source += "-- Level-scoped orchestration script (scripts/levels/).\n";
+			source += "-- Bind via Project Settings -> World -> Level Script (or Scripts Panel).\n";
+			source += "-- Auto-loaded when this level enters Play and disposed when leaving the level.\n\n";
+			source += "local state = ecs:HotState(\"" + levelName + "\", {\n";
+			source += "    stage = 1,\n";
+			source += "    switchesActivated = 0,\n";
+			source += "})\n\n";
+			source += "ecs:AddStartupSystem(\"" + levelName + "_Start\", function()\n";
+			source += "    print(\"[LevelScript] Initialized:\", \"" + levelName + "\", \"stage=\", state.stage)\n";
+			source += "    task.spawn(function()\n";
+			source += "        task.wait(0.5)\n";
+			source += "        print(\"[LevelScript] Opening sequence complete\")\n";
+			source += "    end)\n";
+			source += "end)\n\n";
+			source += "-- Example trigger / event choreography using frame-synchronized coroutines:\n";
+			source += "-- events.on(\"TriggerEntered\", function(payload: any)\n";
+			source += "--     task.spawn(function()\n";
+			source += "--         state.switchesActivated += 1\n";
+			source += "--         task.wait(0.25)\n";
+			source += "--         print(\"[LevelScript] Triggered count:\", state.switchesActivated)\n";
+			source += "--     end)\n";
+			source += "-- end)\n";
+			return source;
+		}
+
+		std::string NewLuaAiActionTemplateSource(const std::string& name)
+		{
+			const std::string nodeName = name.empty() ? std::string("MyAiAction") : name;
+			std::string source;
+			source += "--!strict\n";
+			source += "-- Behavior Tree script node (" + nodeName + ") under scripts/ai/actions/.\n";
+			source += "-- Bind this script path on a BehaviorTree ScriptAction or ScriptCondition node.\n";
+			source += "-- Return \"Running\", \"Success\", or \"Failure\" from OnTick (or boolean for ScriptCondition).\n\n";
+			source += "local Node = {}\n\n";
+			source += "function Node.OnEnter(entity: Entity, bt: any, blackboard: any)\n";
+			source += "    blackboard.action_elapsed = 0.0\n";
+			source += "end\n\n";
+			source += "function Node.OnTick(entity: Entity, bt: any, blackboard: any, dt: number): string\n";
+			source += "    local elapsed = (blackboard.action_elapsed or 0.0) + dt\n";
+			source += "    blackboard.action_elapsed = elapsed\n\n";
+			source += "    local transform = entity:GetComponent(Comp.Transform)\n";
+			source += "    local velocity = entity:GetComponent(Comp.Velocity)\n";
+			source += "    if transform and velocity then\n";
+			source += "        transform.Location = transform.Location + velocity.Linear * dt\n";
+			source += "    end\n\n";
+			source += "    if elapsed >= 1.0 then\n";
+			source += "        return \"Success\"\n";
+			source += "    end\n";
+			source += "    return \"Running\"\n";
+			source += "end\n\n";
+			source += "function Node.OnExit(entity: Entity, bt: any, blackboard: any, reason: string)\n";
+			source += "end\n\n";
+			source += "return Node\n";
 			return source;
 		}
 
@@ -140,6 +275,9 @@ std::string NewLuaSystemTemplateSource(){
 const char* LuaScriptKindTerm(int kind){
 			switch (kind)
 			{
+				case kLuaScriptKindComponent: return kLuaScriptKindComponentTerm;
+				case kLuaScriptKindLevel: return kLuaScriptKindLevelTerm;
+				case kLuaScriptKindAiAction: return kLuaScriptKindAiActionTerm;
 				case kLuaScriptKindLibrary: return kLuaScriptKindLibraryTerm;
 				case kLuaScriptKindEmpty: return kLuaScriptKindEmptyTerm;
 				default: return kLuaScriptKindSystemTerm;
@@ -150,6 +288,9 @@ const char* LuaScriptKindTerm(int kind){
 const char* LuaScriptKindLabelKey(int kind){
 			switch (kind)
 			{
+				case kLuaScriptKindComponent: return "modal.newlua.kind.component";
+				case kLuaScriptKindLevel: return "modal.newlua.kind.level";
+				case kLuaScriptKindAiAction: return "modal.newlua.kind.ai_action";
 				case kLuaScriptKindLibrary: return "modal.newlua.kind.library";
 				case kLuaScriptKindEmpty: return "modal.newlua.kind.empty";
 				default: return "modal.newlua.kind.system";
@@ -160,6 +301,9 @@ const char* LuaScriptKindLabelKey(int kind){
 std::string LuaScriptRelativePath(int kind, const std::string& name){
 			switch (kind)
 			{
+				case kLuaScriptKindComponent: return "scripts/components/" + name + ".luau";
+				case kLuaScriptKindLevel: return "scripts/levels/" + name + ".luau";
+				case kLuaScriptKindAiAction: return "scripts/ai/actions/" + name + ".luau";
 				case kLuaScriptKindLibrary: return "scripts/lib/" + name + ".luau";
 				case kLuaScriptKindEmpty: return "scripts/" + name + ".luau";
 				default: return "scripts/systems/" + name + ".luau";
@@ -170,6 +314,9 @@ std::string LuaScriptRelativePath(int kind, const std::string& name){
 std::string LuaScriptRelativeDir(int kind){
 			switch (kind)
 			{
+				case kLuaScriptKindComponent: return "scripts/components";
+				case kLuaScriptKindLevel: return "scripts/levels";
+				case kLuaScriptKindAiAction: return "scripts/ai/actions";
 				case kLuaScriptKindLibrary: return "scripts/lib";
 				case kLuaScriptKindEmpty: return "scripts";
 				default: return "scripts/systems";
@@ -179,9 +326,13 @@ std::string LuaScriptRelativeDir(int kind){
 
 std::string NewLuaLibraryTemplateSource(){
 			std::string source;
-			source += "-- Lua library (scripts/lib/): reusable helpers shared by scripts/systems/.\n";
-			source += "-- Reusable library code goes here (convention: local M = {} ... return M).\n\n";
+			source += "--!strict\n";
+			source += "-- Shared Luau library (scripts/lib/): imported via ecs:RequireLib(\"<Name>\").\n";
+			source += "-- Edits automatically cascade-reload dependent systems and level scripts.\n\n";
 			source += "local M = {}\n\n";
+			source += "function M.AdvancePosition(position: vector, velocity: vector, dt: number): vector\n";
+			source += "    return position + velocity * dt\n";
+			source += "end\n\n";
 			source += "return M\n";
 			return source;
 		}
@@ -189,9 +340,9 @@ std::string NewLuaLibraryTemplateSource(){
 
 std::string NewLuaEmptyTemplateSource(){
 			std::string source;
-			source += "-- Lua script: <ContentRoot>/scripts/.\n";
-			source += "-- Files under scripts/systems/ are auto-loaded and run once at scene start.\n";
-			source += "-- Prefer scripts/systems/ for auto-loaded systems registered with ecs.AddSystem.\n";
+			source += "--!strict\n";
+			source += "-- Luau script under <ContentRoot>/scripts/.\n";
+			source += "-- Auto-discovered folders: scripts/systems/, scripts/components/, scripts/levels/, scripts/ai/actions/, scripts/lib/.\n";
 			return source;
 		}
 
@@ -853,6 +1004,9 @@ std::string EditorShell::NewLuaSystemNameError() const{
 		if (!IsValidLuaScriptFileName(name))
 			return Wui::Tr("modal.newlua.name.invalid",
 				"Name cannot contain \\ / : * ? \" < > | and cannot end with a dot or a space");
+		if (m_NewLuaSystemKind == kLuaScriptKindComponent && !IsValidCppIdentifier(name))
+			return Wui::Tr("modal.newlua.name.invalid_component",
+				"Component name must be a valid identifier (letters, digits, underscore; cannot start with a digit)");
 		std::error_code existsError;
 		if (std::filesystem::exists(NewLuaSystemTargetPath(), existsError))
 		{
@@ -912,53 +1066,52 @@ bool EditorShell::CreateNewLuaSystem(Wui::WuiContext& ctx){
 		}
 		else
 		{
-			const std::filesystem::path templatePath =
-				World::Paths::AssetRoot() / "scripts" / "templates" / "WorldScript.lua";
-			std::error_code templateError;
-			if (kind == kLuaScriptKindSystem
-				&& std::filesystem::is_regular_file(templatePath, templateError))
+			std::string generatedSource;
+			switch (kind)
 			{
-				std::error_code copyError;
-				std::filesystem::copy_file(templatePath, target,
-					std::filesystem::copy_options::none, copyError);
-				if (copyError)
+				case kLuaScriptKindComponent:
+					generatedSource = NewLuaComponentTemplateSource(name);
+					break;
+				case kLuaScriptKindLevel:
+					generatedSource = NewLuaLevelTemplateSource(name);
+					break;
+				case kLuaScriptKindAiAction:
+					generatedSource = NewLuaAiActionTemplateSource(name);
+					break;
+				case kLuaScriptKindLibrary:
+					generatedSource = NewLuaLibraryTemplateSource();
+					break;
+				case kLuaScriptKindEmpty:
+					generatedSource = NewLuaEmptyTemplateSource();
+					break;
+				default:
+					generatedSource = NewLuaSystemTemplateSourceFor(name);
+					break;
+			}
+
+			const std::filesystem::path temporary = parent / (target.filename().string() + ".tmp-write");
+			std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+			if (!out.is_open())
+			{
+				error = Wui::Tr("modal.newlua.write_failed", "Could not write the file: ")
+					+ temporary.string();
+			}
+			else
+			{
+				out << generatedSource;
+				out.close();
+				std::error_code renameError;
+				std::filesystem::rename(temporary, target, renameError);
+				if (renameError)
 				{
+					std::error_code cleanupError;
+					std::filesystem::remove(temporary, cleanupError);
 					error = Wui::Tr("modal.newlua.write_failed", "Could not write the file: ")
-						+ target.string() + " (" + copyError.message() + ")";
+						+ target.string() + " (" + renameError.message() + ")";
 				}
 				else
 				{
 					wrote = true;
-				}
-			}
-			else
-			{
-				const std::filesystem::path temporary = parent / (target.filename().string() + ".tmp-write");
-				std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
-				if (!out.is_open())
-				{
-					error = Wui::Tr("modal.newlua.write_failed", "Could not write the file: ")
-						+ temporary.string();
-				}
-				else
-				{
-					out << (kind == kLuaScriptKindLibrary ? NewLuaLibraryTemplateSource()
-						: (kind == kLuaScriptKindEmpty ? NewLuaEmptyTemplateSource()
-							: NewLuaSystemTemplateSource()));
-					out.close();
-					std::error_code renameError;
-					std::filesystem::rename(temporary, target, renameError);
-					if (renameError)
-					{
-						std::error_code cleanupError;
-						std::filesystem::remove(temporary, cleanupError);
-						error = Wui::Tr("modal.newlua.write_failed", "Could not write the file: ")
-							+ target.string() + " (" + renameError.message() + ")";
-					}
-					else
-					{
-						wrote = true;
-					}
 				}
 			}
 		}
@@ -982,17 +1135,47 @@ bool EditorShell::CreateNewLuaSystem(Wui::WuiContext& ctx){
 				scriptPanel->LoadFromDisk();
 			}
 		}
+		if (kind == kLuaScriptKindComponent)
+		{
+			std::vector<std::string> diagnostics;
+			const std::size_t synced = ScriptComponentRegistry::SyncProjectComponents(
+				Application::Get().GetContext(), &diagnostics);
+			WLD_CORE_INFO("[script-components] synced {0} component(s) after creating '{1}' ({2} diagnostic(s))",
+				synced, relative, diagnostics.size());
+			for (const std::string& diag : diagnostics)
+				WLD_CORE_WARN("[script-components] {0}", diag);
+			if (ScriptEngine::IsInitialized() && m_Editor.IsCppModuleLoaded())
+				ScriptEngine::GenerateLuaStubs();
+		}
 		OpenScriptEditor(relative);
-		if (kind == kLuaScriptKindLibrary)
+		if (kind == kLuaScriptKindComponent)
+		{
+			PushNotice(Wui::TrFormat("notice.newlua.created.component",
+				"Created {path} — synced into Add Component, Inspector, and WorldEngineAPI.luau.",
+				{ { "path", relative } }));
+		}
+		else if (kind == kLuaScriptKindLevel)
+		{
+			PushNotice(Wui::TrFormat("notice.newlua.created.level",
+				"Created {path} — bind it via World Settings (Level Script) or the Scripts Panel.",
+				{ { "path", relative } }));
+		}
+		else if (kind == kLuaScriptKindAiAction)
+		{
+			PushNotice(Wui::TrFormat("notice.newlua.created.ai_action",
+				"Created {path} — assign it to a Behavior Tree ScriptAction / ScriptCondition node.",
+				{ { "path", relative } }));
+		}
+		else if (kind == kLuaScriptKindLibrary)
 		{
 			PushNotice(Wui::TrFormat("notice.newlua.created.library",
-				"Created {path} — a script library under scripts/lib/; it is NOT auto-loaded on Play.",
+				"Created {path} — shared library under scripts/lib/ (import with ecs:RequireLib).",
 				{ { "path", relative } }));
 		}
 		else if (kind == kLuaScriptKindEmpty)
 		{
 			PushNotice(Wui::TrFormat("notice.newlua.created.empty",
-				"Created {path} — it is NOT auto-loaded: only scripts/systems/ is loaded on Play.",
+				"Created {path} — not auto-loaded unless placed under scripts/systems/ or bound as a Level Script.",
 				{ { "path", relative } }));
 		}
 		else
@@ -1019,7 +1202,7 @@ void EditorShell::DrawNewLuaSystemModal(Wui::WuiContext& ctx){
 		Wui::ModalFrameDesc frameDesc;
 		frameDesc.Id = modalId;
 		frameDesc.Title = Wui::Tr("modal.newlua.title", "New Lua …");
-		frameDesc.Size = { 560.0f, 272.0f };
+		frameDesc.Size = { 580.0f, 288.0f };
 		if (!Wui::BeginModalFrame(ctx, frameDesc, &frame, &escapePressed, m_Theme))
 		{
 			m_NewLuaSystemOpen = false;
@@ -1039,15 +1222,26 @@ void EditorShell::DrawNewLuaSystemModal(Wui::WuiContext& ctx){
 		float cursorY = frame.Y + 46.0f;
 		const std::string kindLabel = Wui::Tr("modal.newlua.kind", "Kind");
 		Wui::Label(ctx, { labelX, cursorY + 5.0f }, kindLabel, m_Theme.TextMuted, 13.0f);
-		int kindIndex = m_NewLuaSystemKind;
+		int kindIndex = LuaKindToComboIndex(m_NewLuaSystemKind);
 		const std::vector<std::string> kindOptions {
 			Wui::Tr(LuaScriptKindLabelKey(kLuaScriptKindSystem), kLuaScriptKindSystemTerm),
+			Wui::Tr(LuaScriptKindLabelKey(kLuaScriptKindComponent), kLuaScriptKindComponentTerm),
+			Wui::Tr(LuaScriptKindLabelKey(kLuaScriptKindLevel), kLuaScriptKindLevelTerm),
+			Wui::Tr(LuaScriptKindLabelKey(kLuaScriptKindAiAction), kLuaScriptKindAiActionTerm),
 			Wui::Tr(LuaScriptKindLabelKey(kLuaScriptKindLibrary), kLuaScriptKindLibraryTerm),
 			Wui::Tr(LuaScriptKindLabelKey(kLuaScriptKindEmpty), kLuaScriptKindEmptyTerm),
 		};
 		const Wui::WuiRect kindRect { fieldX, cursorY, fieldW + suffixW, 24.0f };
 		if (Wui::Combo(ctx, kindId, kindRect, kindLabel, kindOptions, kindIndex, m_Theme))
-			m_NewLuaSystemKind = kindIndex;
+		{
+			const int nextKind = ComboIndexToLuaKind(kindIndex);
+			if (nextKind != m_NewLuaSystemKind)
+			{
+				m_NewLuaSystemKind = nextKind;
+				if (IsDefaultLuaWizardName(LuaSystemBaseName(m_NewLuaSystemName)))
+					m_NewLuaSystemName = DefaultLuaNameForKind(nextKind);
+			}
+		}
 		{
 			Wui::WuiAccessNode node;
 			node.Id = kindId;
@@ -1077,11 +1271,33 @@ void EditorShell::DrawNewLuaSystemModal(Wui::WuiContext& ctx){
 		const std::string inlineError = nameError.empty() ? m_NewLuaSystemFailure : nameError;
 		Wui::TextFieldA11y nameA11y;
 		nameA11y.Label = nameLabel;
-		nameA11y.Placeholder = kind == kLuaScriptKindLibrary
-			? Wui::Tr("modal.newlua.name.placeholder.library", "Library name (used as the file name)")
-			: (kind == kLuaScriptKindEmpty
-				? Wui::Tr("modal.newlua.name.placeholder.empty", "File name (used as the file name)")
-				: Wui::Tr("modal.newlua.name.placeholder", "System name (used as the file name)"));
+		switch (kind)
+		{
+			case kLuaScriptKindComponent:
+				nameA11y.Placeholder = Wui::Tr("modal.newlua.name.placeholder.component",
+					"Component identifier (e.g. SwitchMechanism)");
+				break;
+			case kLuaScriptKindLevel:
+				nameA11y.Placeholder = Wui::Tr("modal.newlua.name.placeholder.level",
+					"Level script name (e.g. ScriptingShowcase)");
+				break;
+			case kLuaScriptKindAiAction:
+				nameA11y.Placeholder = Wui::Tr("modal.newlua.name.placeholder.ai_action",
+					"AI action node name (e.g. PatrolWaypoint)");
+				break;
+			case kLuaScriptKindLibrary:
+				nameA11y.Placeholder = Wui::Tr("modal.newlua.name.placeholder.library",
+					"Library name (used with ecs:RequireLib)");
+				break;
+			case kLuaScriptKindEmpty:
+				nameA11y.Placeholder = Wui::Tr("modal.newlua.name.placeholder.empty",
+					"File name (used as the file name)");
+				break;
+			default:
+				nameA11y.Placeholder = Wui::Tr("modal.newlua.name.placeholder",
+					"System name (used as the file name)");
+				break;
+		}
 		const bool nameFocused = ctx.Focus() == nameId;
 		const bool submitted = Wui::TextFieldEx(ctx, nameId, nameRect, m_NewLuaSystemName, m_Theme,
 			inlineError, &nameA11y);
@@ -1110,18 +1326,35 @@ void EditorShell::DrawNewLuaSystemModal(Wui::WuiContext& ctx){
 		}
 		cursorY += 24.0f;
 
-		Wui::Label(ctx, { labelX, cursorY + 2.0f },
-			kind == kLuaScriptKindLibrary
-				? Wui::Tr("modal.newlua.hint.library",
-					"Saved under scripts/lib/ — it is NOT auto-loaded on Play; keep reusable code here.")
-				: (kind == kLuaScriptKindEmpty
-					? Wui::Tr("modal.newlua.hint.empty",
-						"Saved under scripts/ — it is NOT auto-loaded: only scripts/systems/ is loaded "
-						"when you press Play.")
-					: Wui::Tr("modal.newlua.hint",
-						"Saved under scripts/systems/ — it is loaded automatically when you press Play, "
-						"no build step needed.")),
-			m_Theme.TextMuted, 12.0f);
+		std::string hintText;
+		switch (kind)
+		{
+			case kLuaScriptKindComponent:
+				hintText = Wui::Tr("modal.newlua.hint.component",
+					"Saved under scripts/components/ — synced live into Add Component & Inspector (<= 64B POD).");
+				break;
+			case kLuaScriptKindLevel:
+				hintText = Wui::Tr("modal.newlua.hint.level",
+					"Saved under scripts/levels/ — bind to a level's World Settings (Level Script) to auto-load.");
+				break;
+			case kLuaScriptKindAiAction:
+				hintText = Wui::Tr("modal.newlua.hint.ai_action",
+					"Saved under scripts/ai/actions/ — used by Behavior Tree ScriptAction & ScriptCondition nodes.");
+				break;
+			case kLuaScriptKindLibrary:
+				hintText = Wui::Tr("modal.newlua.hint.library",
+					"Saved under scripts/lib/ — shared module loaded via ecs:RequireLib(); cascade hot-reloads dependents.");
+				break;
+			case kLuaScriptKindEmpty:
+				hintText = Wui::Tr("modal.newlua.hint.empty",
+					"Saved under scripts/ — not auto-loaded unless placed under scripts/systems/ or bound to a level.");
+				break;
+			default:
+				hintText = Wui::Tr("modal.newlua.hint",
+					"Saved under scripts/systems/ — auto-loaded on Play, no build step needed.");
+				break;
+		}
+		Wui::Label(ctx, { labelX, cursorY + 2.0f }, hintText, m_Theme.TextMuted, 12.0f);
 
 		const bool canCreate = nameError.empty();
 		const Wui::ModalResult footerResult = Wui::ModalFooter(ctx, frame,

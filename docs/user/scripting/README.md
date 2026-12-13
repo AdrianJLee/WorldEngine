@@ -1,130 +1,108 @@
-# 脚本
+# 脚本（Luau）
 
-引擎内嵌 **Luau**。纯 ECS 架构下,脚本**不挂在实体上** —— 用脚本写**系统(System)**,
-由场景的帧管线统一驱动。
+WorldEngine 内嵌 **Luau**（严格类型注解 + 高性能沙箱 VM）。在纯 ECS 架构下，游戏逻辑不以单实体脚本形式挂在实体上，而是清晰地分为三层，既保持数据与逻辑解耦，又支持零 C++ 编译完成完整玩法开发：
 
-一句话分层:
+1. **声明式脚本数据组件（`assets/scripts/components/*.luau`）**：用 `---@component` / `---@field` 定义纯数据组件（`<= 64B` POD），保存即刻出现在编辑器 `添加组件`、属性检查器（Inspector）、3D 视口实体连线 Gizmo、`.wlevel` 存档与 `WorldEngineAPI.luau` 补全中。
+2. **关卡专属脚本（`assets/scripts/levels/*.luau`）**：通过 `项目设置 ▸ 世界 ▸ 脚本`（或 `Scripts` 面板）绑定到某个 `.wlevel` 关卡，只在进入该关卡时自动加载，适合机关联动、剧情演出与协程流程编排。
+3. **全局系统脚本（`assets/scripts/systems/**/*.luau`）**：进入 Play / Simulate 时递归自动加载，用于跨关卡通用的移动、战斗、AI、HUD 与事件系统。
 
-> **"系统要挂在实体上吗?我只想让它管某些实体怎么写?"** → 见
-> [实体与系统](entities-and-systems.md)(标签组件 + 查询,含从"给实体挂脚本"的迁移对照表)。
-> **"我写完 system 怎么用?"** → 见 [写一个系统并让它跑起来](first-system.md)
-> (C++ / Luau 各一遍最小例子,含"怎么确认它真的在跑"与三个最常踩的坑)。
+> 更多专题指南：
+> - [实体与系统：从“给实体挂脚本”迁移过来](entities-and-systems.md)
+> - [写一个系统并让它跑起来](first-system.md)
+> - 实战参考：在示例项目中打开 `scenes/ScriptingShowcase.wlevel`（配套组件 `SwitchMechanism.luau`、`EncounterSpawner.luau` 与关卡脚本 `scripts/levels/ScriptingShowcase.luau`）。
 
-- **组件**是纯数据,用 **C++** 的 `WE_SCHEMA_BODY` 定义（见 [扩展引擎](../projects/README.md)）。
-- **逻辑**写成**系统**:C++ 派生 `World::ISystem`,或 Luau 写成系统脚本。
-- **Luau 不能定义组件类型** —— 类型与字段只有 C++ schema 一份。
+## 快速开始：新建标准脚本
 
-## 快速开始（Luau）
+在编辑器菜单 `文件 ▸ 新建 Lua 脚本…` 或 `Scripts` 面板工具栏中可直接从 4 套标准模板创建：
+- **全局系统（`scripts/systems/`）**：`SystemTemplate.luau`
+- **声明式脚本数据组件（`scripts/components/`）**：`ComponentTemplate.luau`
+- **关卡专属脚本（`scripts/levels/`）**：`LevelScriptTemplate.luau`
+- **AI 行为树节点（`scripts/ai/actions/`）**：`AiActionTemplate.luau`
 
-1. 在项目内容树的 `<内容根>/scripts/systems/` 下新建 `.luau` 文件（目录不存在就建一个）。
-2. 脚本里用 `ecs:Query` 建查询、`ecs:AddSystem` 把系统挂进管线。
-3. `Play`:场景启动时整份执行一次,之后每帧调用你注册的更新函数。
-
-```lua
+```luau
+--!strict
 -- <内容根>/scripts/systems/player_movement.luau
-local movement = ecs:Query({ "TransformComponent", "VelocityComponent" })
+local movement = ecs:Query({ Comp.Transform, Comp.Velocity })
 
-ecs:AddSystem("PlayerMovementSystem", function(dt)
-    movement:Each(function(entity, transform, velocity)
-        transform.Location.x = transform.Location.x + velocity.Linear.x * dt
-        transform.Location.y = transform.Location.y + velocity.Linear.y * dt
-        transform.Location.z = transform.Location.z + velocity.Linear.z * dt
-    end)
-end, "Update")
+ecs:AddSystem("PlayerMovementSystem", function(dt: number)
+    for _entity, transform, velocity in movement:Iter() do
+        -- 原生不可变 vector：计算新向量后整体赋回，严禁写 transform.Location.x = ...
+        transform.Location = transform.Location + velocity.Linear * dt
+    end
+end, Phase.Update)
 ```
 
-- 脚本可以直接是"脚本本体",不需要返回 table;`return` 一个 table 也没有副作用。
-- `ecs` 这个全局表也可写成 `world`,两者是同一张表。
+## 原生不可变向量（`vec3` / `vector`）
 
-## `ecs` API
+- `vec3` 直接映射到 Luau 原生栈值类型 `vector`（`typeof(v) == "vector"`，`vec3.new(1,2,3) == vector.create(1,2,3)`），零 GC 分配，内置 `:length()`、`:normalize()`、`:dot(b)`、`:cross(b)`、`:distance(b)`。
+- **`vec2` / `vec3` / `vec4` / `quat` 均为不可变值类型**：原地修改分量（例如 `transform.Location.x = 5`）会立即抛出清晰的 `immutable` 错误，防止“修改临时副本却未写回组件”的隐蔽 Bug。请始终整体赋值或使用 `entity:SetPosition(x, y, z)` / `entity:Translate(dx, dy, dz)`。
+
+## 声明式脚本数据组件
+
+在 `<内容根>/scripts/components/SwitchMechanism.luau` 中声明纯数据字段：
+
+```luau
+--!strict
+---@component SwitchMechanism Category("Gameplay/Mechanisms") Doc("机关踏板组件")
+---@field TargetDoor Entity 关联的目标闸门实体（Inspector 下拉拾取 + 3D 视口连线 Gizmo）
+---@field OpenHeight number 4.2 @range(0.5, 12.0) @step(0.1) @unit(m) 闸门抬升高度
+---@field TriggerDelay number 0.25 @range(0.0, 5.0) @step(0.05) @unit(s) 延迟启动时间
+---@field IsActivated boolean false 是否已激活
+---@field ActiveColor vec3 vec3(0.15, 0.92, 0.55) @color 激活发光色
+
+local SwitchMechanism = {}
+return SwitchMechanism
+```
+
+- 支持类型：`number`、`integer`、`boolean`、`string`、`Asset<Type>`、`Entity`、`vec2`、`vec3`、`vec4`。
+- 每个组件最多 16 个字段、紧凑对齐后占用 `<= 64` 字节。
+- 在脚本中可通过短名或全名访问：`entity:GetComponent("SwitchMechanism")` 或 `ecs:Query({ "Script::SwitchMechanism", Comp.Transform })`；读取 `Entity` 字段直接得到存活的 `Entity` 对象（未绑定为 `nil`）。
+
+## 帧同步协程（`task.*` 与 `Entity:StartTask`）
+
+用同步可读的代码编写延迟、等待事件与平滑动画，无需手写碎片化计时器：
+
+```luau
+door:StartTask(function(selfDoor: Entity)
+    task.wait(0.25)
+    local startPos = selfDoor:GetPosition()
+    local elapsed = 0.0
+    while elapsed < 0.6 do
+        local stepDt = task.wait() -- 等待下一帧并返回本帧 dt
+        elapsed = math.min(0.6, elapsed + stepDt)
+        selfDoor:SetPosition(startPos.x, startPos.y + 4.2 * (elapsed / 0.6), startPos.z)
+    end
+    events.emit("ArenaGateOpened", selfDoor)
+end)
+
+task.spawn(function()
+    local ok = task.waitForEvent("ArenaGateOpened", 10.0)
+    if ok then
+        print("闸门已开启！")
+    end
+end)
+```
+
+- `task.spawn`、`task.defer`、`task.delay`、`task.wait`、`task.waitForEvent`、`task.cancel` 全部归属当前脚本作用域，热重载或停止时自动清理。
+- `entity:StartTask(fn)` 绑定宿主实体生命周期：当实体被 `DestroyEntity` 销毁时，其协程会在下一帧自动安全取消。
+
+## `ecs` 常用 API 速查
 
 | 调用 | 作用 |
 | --- | --- |
-| `ecs:Query({ "CompA", "CompB" })` | 建查询,结果有 `:Each(fn)` 与 `:Count()` |
-| `ecs:Query({ "CompA" }, { without = { "DeadTag" } })` | 排除过滤:带 `without` 里任一组件的实体不参与 |
-| `ecs:AddSystem(name, fn [, phase])` | 注册具名系统;同名先撤销再注册（**幂等**） |
-| `ecs:AddSystem(name, fn, { phase = "Late", after = { "Other" } })` | 指定阶段 + 同阶段顺序依赖 |
-| `ecs:RemoveSystem(name)` | 撤销系统,不存在返回 `false` |
-| `ecs:CreateEntity([name])` | 建实体 |
-| `ecs:DestroyEntity(entity)` | 排队销毁(下一个安全点提交) |
-| `ecs:EntityCount()` | 当前存活实体数 |
-| `ecs:OnAdd(comp, fn)` / `ecs:OnRemove(comp, fn)` | 观察组件增删,返回句柄 |
-| `ecs:OnContact(fn)` / `ecs:OnTrigger(fn)` | 订阅本帧的接触 / 传感器事件(可变阶段每帧一次),返回句柄;见[物理事件](entities-and-systems.md#物理事件接触与触发器) |
-| `ecs:Off(handle)` | 取消观察者或物理事件订阅 |
-| `ecs:RequireLib("util/math")` | 装载 `scripts/lib/` 下的库(同路径只执行一次;沙箱不放开 `io`/`os`/`require`) |
+| `ecs:Query({ Comp.A, Comp.B }, { without = { ... } })` | 构建查询；提供 `:Iter()`、`:Each(fn)`、`:Count()` |
+| `ecs:AddSystem(name, fn [, phase 或 { phase, after }])` | 注册具名帧系统（阶段：`PreFixed`/`Fixed`/`Update`/`Late`/`PreRender`） |
+| `ecs:AddStartupSystem(name, fn)` / `ecs:AddTeardownSystem(name, fn)` | 注册场景启动/停止回调 |
+| `ecs:RemoveSystem(name)` | 撤销具名系统 |
+| `ecs:CreateEntity([name])` / `ecs:DestroyEntity(entity)` | 创建与延迟销毁实体 |
+| `ecs:FindByTag(tag)` / `ecs:ResolveEntity(uuid)` | 按标签或持久化 UUID 解析实体 |
+| `ecs:OnAdd(comp, fn)` / `ecs:OnRemove(comp, fn)` / `ecs:OnChange(comp, fn)` | 响应式组件观察者（返回句柄，可用 `ecs:Off` 提前取消） |
+| `ecs:OnContact(fn)` / `ecs:OnTrigger(fn)` | 物理接触与传感器触发事件 |
+| `ecs:HotState(key, defaultTable?)` | 获取跨热重载保留的状态表（停止 Play 后自动清空） |
+| `ecs:RequireLib("util/math")` | 加载 `scripts/lib/` 共享库（修改库文件会自动级联热更依赖它的脚本） |
 
-`:Each` 的回调签名是 `(entity, 组件代理...)`,组件代理按 `Query` 里列出的组件顺序传入,
-可以直接读写字段（例如 `transform.Location.x = ...`）。
+## 无泄漏级联热重载与脚本 UI
 
-**阶段**:`phase` 省略时是 `"Update"`。完整顺序是 `PreFixed → Fixed → Update → Late → PreRender`
-—— 引擎**每帧按这五个阶段依次跑一遍**,所以写在非 `Update` 阶段的系统真的在那一刻执行。
-
-**顺序依赖**:`after = { "OtherSystem" }` 表示"本系统排在 `OtherSystem` 之后"(同阶段内生效)。
-依赖的系统不存在时会**跳过本系统并记一条警告**,不会静默乱序 —— 名字要与对方 `AddSystem`
-的第一个参数逐字一致。
-
-**排除过滤**:`without` 里写"有这个组件就不要"的组件名;想表达"有 A 没有 B"就写
-`ecs:Query({ "A" }, { without = { "B" } })`。选项表里出现未知键、或 `without` 里写了
-未注册的组件名,都会报可读错误(不静默忽略)。
-
-**幂等**:`AddSystem` 对同名系统先撤销再注册,所以"同一场景二次启动"或"系统脚本热重载"
-都是整份重跑,不会因为重名报错。
-
-## 响应式逻辑（替代旧的 `OnCreate` / `OnDestroy`）
-
-需要"某个组件出现/消失时做一次事"时,用观察者,不要轮询:
-
-```lua
-ecs:OnAdd("DeadTag", function(entity)
-    print("实体死亡:", entity:GetName())
-end)
-
-local handle = ecs:OnRemove("FrozenTag", function(entity)
-    -- 解冻
-end)
-ecs:Off(handle)   -- 不需要了就注销
-```
-
-## 热重载
-
-- 改 `<内容根>/scripts/systems/` 下的脚本,**保存即生效**:编辑器每帧轮询,内容变化后
-  150ms 消抖,然后**整份重跑**该系统脚本（先撤销它上次注册的系统,再重新执行）。
-- 只改数值、改函数体都生效;改回原内容不算变化。
-- 场景停止时,系统脚本注册的系统会被整体撤销,下次 `Play` 重新装载。
-- 发行形态（`Runtime.exe` + 打包内容）没有监听器;详见 [热重载生效矩阵](../../dev/hot-reload.md)。
-
-## 代码提示
-
-- 编辑器按实际注册的绑定生成 `<内容根>/assets/scripts/intermediate/WorldEngineAPI.luau`;
-  里面包含 `Entity`、各组件类、`ecs` 表、`events`/`timers`/`ui` 等全局表的声明。
-  **不要** `require` 或运行它。
-- VS Code 打开**项目根**即可:项目里的 `.vscode/settings.json` 与 `.luau-lsp/config.json`
-  （新建项目时生成）给 Luau LSP 喂同一份声明。
-- 细节见 [Lua 脚本与代码提示](lua-tooling.md)。
-
-## 已知边界
-
-- **`ui.*` 要在 `ui.onDraw` 回调里调用**。在系统脚本顶层注册一次,引擎每帧在 UI 阶段回调它:
-
-  ```lua
-  -- assets/scripts/systems/hud.luau
-  local hits = 0
-  ui.onDraw(function()
-      ui.panel(20, 20, 260, 120, "HUD")
-      ui.text(32, 40, "hits: " .. hits, 16)
-      if ui.button("go", 32, 70, 120, 28, "Go") then
-          hits = hits + 1            -- 返回值式交互:没有长期回调,状态自己存
-      end
-  end)
-  ```
-
-  在 UI 阶段之外调 `ui.*`(例如顶层直接调)会**报可读错误**;`ui.onDraw` 也必须在系统脚本
-  加载期调用(顶层)。控件 id 自动带脚本路径前缀,两份脚本用同一个名字不会撞。
-  热重载会**整份重跑**:旧回调先清掉,不会叠层。
-- **Luau 不能新增组件类型**。需要新数据就在 C++ 侧加组件（见 `docs/dev/scripting-architecture.md` §1 的理由）。
-- 结构修改（建/删实体）在系统回调里是**排队**的,下一个安全点提交;不要在回调里假设"下一行就生效"。
-
-## 架构细节
-
-数据/逻辑/脚本的完整边界、以及为什么 Luau 不能定义组件,见
-[脚本与系统架构（纯 ECS）](../../dev/scripting-architecture.md)。
+- 保存 `scripts/systems/**/*.luau`、`scripts/levels/*.luau` 或 `scripts/lib/**/*.luau` 后，编辑器约 150ms 内自动完成热重载：旧作用域注册的所有系统、观察者、事件、定时器、`ui.onDraw` 与协程会先被完整清理，**绝不叠加重复回调**；通过 `ecs:HotState(...)` 保存的状态则会无缝延续。
+- 保存 `scripts/components/*.luau` 立即同步 Schema、Inspector 与 `WorldEngineAPI.luau`。
+- 在系统或关卡脚本中调用 `ui.onDraw(function() ... end)` 可绘制即时模式游戏 HUD（`ui.panel`、`ui.text`、`ui.button`、`ui.progressBar` 等）。

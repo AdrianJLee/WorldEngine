@@ -93,10 +93,12 @@ namespace Animation
 			float Gravity = std::numeric_limits<float>::quiet_NaN();
 			// Viewport debug visualization for physics colliders and contact points.
 			bool PhysicsDebug = false;
+			// Optional level-scoped Luau orchestration script (e.g. "scripts/levels/Arena01.luau").
+			std::string LevelScript;
 
 			bool HasGravityOverride() const { return std::isfinite(Gravity); }
 			// Returns true if any setting differs from defaults.
-			bool IsDefault() const { return !HasGravityOverride() && !PhysicsDebug; }
+			bool IsDefault() const { return !HasGravityOverride() && !PhysicsDebug && LevelScript.empty(); }
 		};
 		WorldSettings& GetWorldSettings() { return m_WorldSettings; }
 		const WorldSettings& GetWorldSettings() const { return m_WorldSettings; }
@@ -160,8 +162,12 @@ namespace Animation
 
 		void RegisterStartupSystem(LifecycleSystem system);
 		void RegisterTeardownSystem(LifecycleSystem system);
+		bool UnregisterStartupSystem(std::string_view name);
+		bool UnregisterTeardownSystem(std::string_view name);
+		bool RunStartupSystem(std::string_view name);
 		void RunStartupSystems();
 		void RunTeardownSystems();
+		Entity GetEntityByUUID(uint64_t uuid);
 
 		uint64_t CurrentWorldTick() const { return m_WorldTick; }
 		void AdvanceWorldTick() { ++m_WorldTick; }

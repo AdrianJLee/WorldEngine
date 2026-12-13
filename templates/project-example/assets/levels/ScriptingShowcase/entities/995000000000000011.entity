@@ -1,0 +1,36 @@
+ChunkID: 0
+Entity:
+  World::UUIDComponent:
+    ID:
+      m_UUID: 995000000000000011
+  World::TagComponent:
+    Tag: Guardian_Beta
+  World::TransformComponent:
+    Location: [3.2, 0.9, -8]
+    Rotation: [0, 0, 0]
+    Scale: [0.9, 1.8, 0.9]
+  World::HealthComponent:
+    CurrentHealth: 100
+    MaxHealth: 100
+    Shield: 0
+    MaxShield: 0
+    Armor: 0
+    InvulnerableDuration: 0.1
+    IsDead: false
+  World::BehaviorTreeComponent:
+    BlackboardTargetPos: [3.2, 0.9, -8]
+    ExecutionTimer: 0
+    BlackboardValue: 3.14159
+    TreeAssetId: 1
+    TargetEntity: 0
+    BlackboardTag: 2
+    CurrentNodeIndex: 0
+    Status: 0
+    Enabled: 1
+    StateMachineState: 0
+  World::MeshRendererComponent:
+    Primitive: 0
+    Color: [0.58, 0.42, 0.96, 1]
+    Mesh: ""
+  World::LevelEntityComponent:
+    DataLayerMask: 1

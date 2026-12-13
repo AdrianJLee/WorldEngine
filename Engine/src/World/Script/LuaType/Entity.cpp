@@ -1,6 +1,8 @@
 #include "wldpch.h"
 #include "World/Core/StringPool.h"
+#include "World/Script/Runtime/ScriptComponentRegistry.h"
 #include "World/Script/Runtime/ScriptEngine.h"
+#include "World/Script/Runtime/ScriptTaskScheduler.h"
 #include "World/Scene/Entity.h"
 #include "World/Scene/Components.h"
 #include "World/Scene/Hierarchy.h"
@@ -35,7 +37,15 @@ namespace World
 
 		const Schema::TypeSchema& RequireComponentType(const Entity& entity, const std::string& name, const char* operation)
 		{
-			const Schema::TypeSchema* type = entity.GetScene()->GetContext().Schemas().Find(name);
+			const auto& schemas = entity.GetScene()->GetContext().Schemas();
+			const Schema::TypeSchema* type = schemas.Find(name);
+			if ((!type || type->Category != Schema::TypeCategory::Component || !type->Storage) &&
+				name.find("::") == std::string::npos)
+			{
+				type = schemas.Find("Script::" + name);
+				if (!type || type->Category != Schema::TypeCategory::Component || !type->Storage)
+					type = schemas.Find("World::" + name);
+			}
 			if (!type || type->Category != Schema::TypeCategory::Component || !type->Storage)
 				throw std::logic_error(std::string("Entity:") + operation + " requires a registered component type; got '" + name + "'");
 			return *type;
@@ -210,7 +220,9 @@ namespace World
 			{ "GetForward", {}, "vec3", "Return the entity's normalized 3D forward (-Z) direction vector." },
 			{ "GetRight", {}, "vec3", "Return the entity's normalized 3D right (+X) direction vector." },
 			{ "GetUp", {}, "vec3", "Return the entity's normalized 3D up (+Y) direction vector." },
-			{ "DistanceTo", { { "other", "Entity", "Other Entity, vec3, or vec2 target." } }, "number", "Return the Euclidean distance between this entity and another Entity or position vector." }
+			{ "DistanceTo", { { "other", "Entity", "Other Entity, vec3, or vec2 target." } }, "number", "Return the Euclidean distance between this entity and another Entity or position vector." },
+			{ "StartTask", { { "fn", "function", "Coroutine function bound to this entity lifetime." } }, "number", "Spawn a frame-synced coroutine task owned by this entity and return its handle." },
+			{ "CancelTasks", {}, "number", "Cancel all active coroutine tasks owned by this entity and return the number cancelled." }
 		};
 		type.BindFunc = [](ScriptBindingContext& bindings)
 		{
@@ -417,7 +429,8 @@ namespace World
 						if (scene->IsActive())
 						{
 							if (scene->IsInsideScriptCallback() &&
-								(IsSynchronousScriptComponent(componentId) || IsPhysicsComponent(componentId)))
+								(IsSynchronousScriptComponent(componentId) || IsPhysicsComponent(componentId) ||
+									ScriptComponentRegistry::IsScriptComponent(schema)))
 							{
 								Scene::ScriptWriteScope scope(*scene);
 								Entity handle = *entity;
@@ -450,6 +463,7 @@ namespace World
 						ScriptBindingContext& context = ScriptEngine::GetBindingContext();
 						Entity* entity = Receiver(context, args, count, "Destroy");
 						RequireEntity(*entity, "Destroy");
+						ScriptTaskScheduler::CancelEntityTasks(*entity);
 						Entity::DestroyEntity(entity->GetScene(), *entity);
 						return ScriptValue::Nil();
 					} },
@@ -836,6 +850,26 @@ namespace World
 							throw std::logic_error("Entity:DistanceTo expects an Entity, vec3, or vec2 argument");
 						}
 						return ScriptValue::Number(static_cast<double>(glm::distance(tr.Location, targetPos)));
+					} },
+				{ "StartTask", [](const ScriptValue* args, std::size_t count) -> ScriptValue
+					{
+						ScriptBindingContext& context = ScriptEngine::GetBindingContext();
+						Entity* entity = Receiver(context, args, count, "StartTask");
+						RequireEntity(*entity, "StartTask");
+						if (count < 2 || !args[1].IsFunction())
+							throw std::logic_error("Entity:StartTask expects a function argument");
+						std::string err;
+						const ScriptTaskHandle handle = ScriptTaskScheduler::SpawnEntityTask(*entity, args[1], &err);
+						if (handle == 0)
+							throw std::logic_error(err.empty() ? "Entity:StartTask failed to spawn task" : err);
+						return ScriptValue::Number(static_cast<double>(handle));
+					} },
+				{ "CancelTasks", [](const ScriptValue* args, std::size_t count) -> ScriptValue
+					{
+						ScriptBindingContext& context = ScriptEngine::GetBindingContext();
+						Entity* entity = Receiver(context, args, count, "CancelTasks");
+						RequireEntity(*entity, "CancelTasks");
+						return ScriptValue::Number(static_cast<double>(ScriptTaskScheduler::CancelEntityTasks(*entity)));
 					} },
 			};
 

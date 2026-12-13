@@ -1,15 +1,22 @@
 #include "wldpch.h"
 #include "WUI/Panels/ScriptsPanel.h"
 
+#include "World/Core/Application.h"
+#include "World/Modules/GameModuleReload.h"
 #include "World/Scene/Components.h"
+#include "World/Script/Runtime/ScriptComponentRegistry.h"
+#include "World/Script/Runtime/ScriptEngine.h"
 #include "World/Utils/Paths.h"
 #include "World/WUI/WuiAccessibility.h"
 #include "World/WUI/WuiLocalization.h"
+#include "World/WUI/WuiWidgets.h"
 #include "World/WUI/Widgets/WuiChrome.h"
 
 #include <algorithm>
-#include <chrono>
 #include <cctype>
+#include <chrono>
+#include <fstream>
+#include <functional>
 #include <string>
 
 namespace World
@@ -20,9 +27,8 @@ namespace World
 		constexpr float kDiskRowHeight = 24.0f;
 		constexpr float kProjectRowHeight = 24.0f;
 		constexpr float kDiskHeaderHeight = 24.0f;
-		constexpr float kSectionGap = 6.0f;
+		constexpr float kSectionGap = 8.0f;
 		constexpr float kStatusReserve = 26.0f;
-		constexpr std::size_t kProjectMinRows = 3;
 
 		double NowSeconds()
 		{
@@ -36,9 +42,8 @@ namespace World
 			std::size_t cut = maxBytes;
 			while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80)
 				--cut;
-			return text.substr(0, cut) + "…";
+			return text.substr(0, cut) + "...";
 		}
-
 
 		void RegisterReadonlyNode(Wui::WuiId id, const char* kind, const std::string& label,
 			const std::string& value, const Wui::WuiRect& rect)
@@ -53,6 +58,171 @@ namespace World
 			node.Rect = rect;
 			node.Interactive = false;
 			Wui::WuiAccessibility::Get().Register(node);
+		}
+
+		std::string SanitizeScriptIdentifier(const std::string& raw, const std::string& fallback)
+		{
+			std::string out;
+			for (const char ch : raw)
+			{
+				const unsigned char c = static_cast<unsigned char>(ch);
+				if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+					|| (c >= '0' && c <= '9') || c == '_')
+				{
+					out.push_back(ch);
+				}
+			}
+			if (out.empty())
+				return fallback;
+			const unsigned char first = static_cast<unsigned char>(out.front());
+			if (first >= '0' && first <= '9')
+				out.insert(out.begin(), '_');
+			return out;
+		}
+
+		bool WriteTextFileAtomic(const std::filesystem::path& target, const std::string& content, std::string* error)
+		{
+			std::error_code dirError;
+			const std::filesystem::path parent = target.parent_path();
+			if (!parent.empty() && !std::filesystem::is_directory(parent, dirError))
+				std::filesystem::create_directories(parent, dirError);
+			if (dirError)
+			{
+				if (error)
+					*error = "failed to create directory: " + dirError.message();
+				return false;
+			}
+			const std::filesystem::path tempPath = parent / (target.filename().string() + ".tmp-write");
+			std::ofstream out(tempPath, std::ios::binary | std::ios::trunc);
+			if (!out.is_open())
+			{
+				if (error)
+					*error = "failed to write file: " + target.string();
+				return false;
+			}
+			out << content;
+			out.close();
+			std::error_code renameError;
+			std::filesystem::rename(tempPath, target, renameError);
+			if (renameError)
+			{
+				std::error_code cleanupError;
+				std::filesystem::remove(tempPath, cleanupError);
+				if (error)
+					*error = "failed to finalize file: " + renameError.message();
+				return false;
+			}
+			return true;
+		}
+
+		std::string BuildComponentScriptSource(const std::string& compName)
+		{
+			std::string source;
+			source += "--!strict\n";
+			source += "---@component " + compName + " Category(\"Scripting\") Doc(\"Declarative script data component (<= 64B POD).\")\n";
+			source += "---@field Enabled boolean true Enable or disable this behavior\n";
+			source += "---@field Speed number 5.0 @range(0, 50) @step(0.5) @unit(m/s) Movement or response speed\n";
+			source += "---@field Target Entity Target entity reference (pick in Inspector)\n";
+			source += "---@field Offset vec3 vec3(0, 1, 0) @unit(m) Local world-space offset\n\n";
+			source += "local M = {}\n";
+			source += "return M\n";
+			return source;
+		}
+
+		std::string BuildLevelScriptSource(const std::string& levelName)
+		{
+			std::string source;
+			source += "--!strict\n";
+			source += "-- Level-scoped orchestration script (scripts/levels/).\n";
+			source += "-- Auto-loaded when this level enters Play and disposed when leaving the level.\n\n";
+			source += "local state = ecs:HotState(\"" + levelName + "\", {\n";
+			source += "    stage = 1,\n";
+			source += "    switchesActivated = 0,\n";
+			source += "})\n\n";
+			source += "ecs:AddStartupSystem(\"" + levelName + "_Start\", function()\n";
+			source += "    print(\"[LevelScript] Started:\", \"" + levelName + "\", \"stage=\", state.stage)\n";
+			source += "    task.spawn(function()\n";
+			source += "        task.wait(0.5)\n";
+			source += "        print(\"[LevelScript] Ready\")\n";
+			source += "    end)\n";
+			source += "end)\n\n";
+			source += "-- events.on(\"TriggerEntered\", function(payload: any)\n";
+			source += "--     task.spawn(function()\n";
+			source += "--         state.switchesActivated += 1\n";
+			source += "--         task.wait(0.25)\n";
+			source += "--     end)\n";
+			source += "-- end)\n";
+			return source;
+		}
+
+		std::string BuildAiActionScriptSource(const std::string& nodeName)
+		{
+			std::string source;
+			source += "--!strict\n";
+			source += "-- Behavior Tree script node (" + nodeName + ") under scripts/ai/actions/.\n";
+			source += "-- Return \"Running\", \"Success\", or \"Failure\" from OnTick.\n\n";
+			source += "local Node = {}\n\n";
+			source += "function Node.OnEnter(entity: Entity, bt: any, blackboard: any)\n";
+			source += "    blackboard.action_elapsed = 0.0\n";
+			source += "end\n\n";
+			source += "function Node.OnTick(entity: Entity, bt: any, blackboard: any, dt: number): string\n";
+			source += "    local elapsed = (blackboard.action_elapsed or 0.0) + dt\n";
+			source += "    blackboard.action_elapsed = elapsed\n\n";
+			source += "    local transform = entity:GetComponent(Comp.Transform)\n";
+			source += "    local velocity = entity:GetComponent(Comp.Velocity)\n";
+			source += "    if transform and velocity then\n";
+			source += "        transform.Location = transform.Location + velocity.Linear * dt\n";
+			source += "    end\n\n";
+			source += "    if elapsed >= 1.0 then\n";
+			source += "        return \"Success\"\n";
+			source += "    end\n";
+			source += "    return \"Running\"\n";
+			source += "end\n\n";
+			source += "function Node.OnExit(entity: Entity, bt: any, blackboard: any, reason: string)\n";
+			source += "end\n\n";
+			source += "return Node\n";
+			return source;
+		}
+
+		std::string BuildLibraryScriptSource()
+		{
+			std::string source;
+			source += "--!strict\n";
+			source += "-- Shared Luau library (scripts/lib/): imported via ecs:RequireLib(\"<Name>\").\n\n";
+			source += "local M = {}\n\n";
+			source += "function M.AdvancePosition(position: vector, velocity: vector, dt: number): vector\n";
+			source += "    return position + velocity * dt\n";
+			source += "end\n\n";
+			source += "return M\n";
+			return source;
+		}
+
+		bool CreateUniqueScript(const std::filesystem::path& assetRoot, const std::string& subDir,
+			const std::string& stemPrefix, const std::function<std::string(const std::string&)>& buildSource,
+			std::string& outLogicalPath, std::string* outError)
+		{
+			if (assetRoot.empty())
+			{
+				if (outError)
+					*outError = "no content root mounted";
+				return false;
+			}
+			for (int index = 0; index <= 1000; ++index)
+			{
+				const std::string name = index == 0 ? stemPrefix : (stemPrefix + "_" + std::to_string(index));
+				const std::string logical = subDir + "/" + name + ".luau";
+				const std::filesystem::path target = assetRoot / std::filesystem::path(logical);
+				std::error_code ec;
+				if (std::filesystem::exists(target, ec))
+					continue;
+				if (!WriteTextFileAtomic(target, buildSource(name), outError))
+					return false;
+				outLogicalPath = logical;
+				return true;
+			}
+			if (outError)
+				*outError = "unable to allocate unique script name under " + subDir;
+			return false;
 		}
 	}
 
@@ -184,7 +354,7 @@ namespace World
 
 	void ScriptsPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host)
 	{
-		m_PanelTitle = Wui::Tr("panel.scripts", "脚本");
+		m_PanelTitle = Wui::Tr("panel.scripts", "Scripts");
 		const Wui::WuiTheme& theme = host.Theme();
 		if (m_FocusProjectSourcesRequested)
 		{
@@ -211,12 +381,28 @@ namespace World
 		RefreshDiskScripts(false);
 		RefreshProjectSources(false);
 
-		Wui::PanelBackground(ctx, rect, { 0.10f, 0.105f, 0.115f, 1.0f });
+		Wui::PanelBackground(ctx, rect, theme.PanelBg);
 
-		float y = rect.Y + 6.0f;
-		const Wui::WuiRect newRect { rect.X + 10.0f, y, 116.0f, 24.0f };
-		if (Wui::Button(ctx, Wui::HashId("scripts.new"), newRect,
-				Wui::Tr("panel.scripts.new", "New System Script"), theme))
+		const float rightLimit = rect.X + rect.W - 8.0f;
+		float y = rect.Y + 8.0f;
+		float btnX = rect.X + 8.0f;
+
+		const auto placeToolbarButton = [&](const char* idText, float width, const std::string& label,
+			bool enabled, const std::string& tooltip) -> bool
+		{
+			if (btnX + 40.0f > rightLimit)
+				return false;
+			const float clampedW = std::min(width, rightLimit - btnX);
+			const Wui::WuiRect btnRect { btnX, y, clampedW, 24.0f };
+			btnX += clampedW + 4.0f;
+			return Wui::ButtonEx(ctx, Wui::HashId(idText), btnRect, label, theme, enabled, false, tooltip);
+		};
+
+		if (placeToolbarButton("scripts.new", 112.0f,
+			Wui::Tr("panel.scripts.new", "New System"),
+			m_HasProject,
+			Wui::Tr("panel.scripts.new.tooltip",
+				"Create a global ECS system script under scripts/systems/ (auto-loaded on Play).")))
 		{
 			std::string created;
 			std::string message;
@@ -225,16 +411,87 @@ namespace World
 				m_SelectedDisk = created;
 				SetStatus(message.empty() ? ("created " + created) : message, false);
 				RefreshDiskScripts(true);
+				host.OpenScriptEditor(created);
 			}
 			else
 			{
 				SetStatus(message.empty() ? std::string("create failed") : message, true);
 			}
 		}
-		Wui::Label(ctx, { rect.X + 136.0f, y + 4.0f },
-			Wui::Tr("panel.scripts.new.hint",
-				"disk scripts; New creates one under scripts/systems/ (auto-loaded on play)"),
-			theme.TextMuted, 12.0f);
+
+		if (placeToolbarButton("scripts.new_component", 112.0f,
+			Wui::Tr("panel.scripts.new_component", "New Component"),
+			m_HasProject,
+			Wui::Tr("panel.scripts.new_component.tooltip",
+				"Create a declarative script component under scripts/components/ and sync immediately into Add Component & Inspector.")))
+		{
+			std::string created;
+			std::string error;
+			if (CreateUniqueScript(World::Paths::AssetRoot(), "scripts/components", "ScriptComp",
+				BuildComponentScriptSource, created, &error))
+			{
+				std::vector<std::string> diagnostics;
+				WorldContext& context = Application::Get().GetContext();
+				ScriptComponentRegistry::SyncProjectComponents(context, &diagnostics);
+				if (ScriptEngine::IsInitialized() && !Modules::GameModuleReload::IsUnloaded(context))
+					ScriptEngine::GenerateLuaStubs();
+				m_SelectedDisk = created;
+				SetStatus(Wui::TrFormat("panel.scripts.created_component",
+					"Created & synced component: {path}", { { "path", created } }), false);
+				RefreshDiskScripts(true);
+				host.OpenScriptEditor(created);
+			}
+			else
+			{
+				SetStatus(error.empty() ? std::string("create component failed") : error, true);
+			}
+		}
+
+		if (placeToolbarButton("scripts.new_ai_action", 104.0f,
+			Wui::Tr("panel.scripts.new_ai_action", "New AI Node"),
+			m_HasProject,
+			Wui::Tr("panel.scripts.new_ai_action.tooltip",
+				"Create a Behavior Tree ScriptAction / ScriptCondition node under scripts/ai/actions/.")))
+		{
+			std::string created;
+			std::string error;
+			if (CreateUniqueScript(World::Paths::AssetRoot(), "scripts/ai/actions", "AiAction",
+				BuildAiActionScriptSource, created, &error))
+			{
+				m_SelectedDisk = created;
+				SetStatus(Wui::TrFormat("panel.scripts.created_ai_action",
+					"Created AI action script: {path}", { { "path", created } }), false);
+				RefreshDiskScripts(true);
+				host.OpenScriptEditor(created);
+			}
+			else
+			{
+				SetStatus(error.empty() ? std::string("create AI node failed") : error, true);
+			}
+		}
+
+		if (placeToolbarButton("scripts.new_library", 96.0f,
+			Wui::Tr("panel.scripts.new_library", "New Library"),
+			m_HasProject,
+			Wui::Tr("panel.scripts.new_library.tooltip",
+				"Create a shared Luau library module under scripts/lib/ (imported via ecs:RequireLib).")))
+		{
+			std::string created;
+			std::string error;
+			if (CreateUniqueScript(World::Paths::AssetRoot(), "scripts/lib", "ScriptLib",
+				[](const std::string&) { return BuildLibraryScriptSource(); }, created, &error))
+			{
+				m_SelectedDisk = created;
+				SetStatus(Wui::TrFormat("panel.scripts.created_library",
+					"Created shared library: {path}", { { "path", created } }), false);
+				RefreshDiskScripts(true);
+				host.OpenScriptEditor(created);
+			}
+			else
+			{
+				SetStatus(error.empty() ? std::string("create library failed") : error, true);
+			}
+		}
 		y += 30.0f;
 
 		const auto drawStatusLine = [&]()
@@ -243,7 +500,7 @@ namespace World
 			const std::string status = m_Status.empty() ? std::string("idle") : m_Status;
 			RegisterReadonlyNode(Wui::HashId("scripts.status"), "status", "scripts status", status, statusRect);
 			Wui::Label(ctx, { statusRect.X + 2.0f, statusRect.Y + 3.0f },
-				TruncateUtf8(status, 150), m_StatusIsError ? theme.Accent : theme.TextMuted, 12.0f);
+				TruncateUtf8(status, 150), m_StatusIsError ? theme.Danger : theme.TextMuted, 12.0f);
 		};
 
 		if (!m_HasProject)
@@ -259,6 +516,108 @@ namespace World
 			return;
 		}
 
+		// ---- Current Level Script Status & Quick Bind Bar ----
+		Ref<Scene> activeScene = host.GetActiveScene();
+		const bool hasScene = activeScene != nullptr;
+		const std::string boundLevelScript = hasScene ? activeScene->GetWorldSettings().LevelScript : std::string();
+		{
+			const Wui::WuiRect levelHeaderRect { rect.X + 8.0f, y, rect.W - 16.0f, 20.0f };
+			Wui::SectionHeader(ctx, levelHeaderRect,
+				Wui::Tr("panel.scripts.level_script.header", "Current Level Script"), theme.Accent, theme);
+			y += 24.0f;
+
+			const Wui::WuiRect barRect { rect.X + 8.0f, y, std::max(0.0f, rect.W - 16.0f), 28.0f };
+			Wui::PanelBackground(ctx, barRect, theme.PanelHeader, 4.0f);
+
+			float rightEdge = barRect.X + barRect.W - 4.0f;
+			const float unbindW = 60.0f;
+			const float openW = 64.0f;
+			const float createBindW = 112.0f;
+
+			if (hasScene && !boundLevelScript.empty())
+			{
+				const Wui::WuiRect unbindRect { rightEdge - unbindW, barRect.Y + 4.0f, unbindW, 20.0f };
+				rightEdge -= (unbindW + 4.0f);
+				if (Wui::ButtonEx(ctx, Wui::HashId("scripts.level_script.unbind"), unbindRect,
+					Wui::Tr("panel.scripts.level_script.unbind", "Unbind"), theme, true, false,
+					Wui::Tr("panel.scripts.level_script.unbind.tooltip",
+						"Clear the current level's Level Script binding (does not delete the file).")))
+				{
+					activeScene->GetWorldSettings().LevelScript.clear();
+					host.MarkDocumentDirty();
+					SetStatus(Wui::Tr("panel.scripts.level_script.unbound_status",
+						"Unbound Level Script from current scene (save scene to persist)."), false);
+				}
+
+				const Wui::WuiRect openRect { rightEdge - openW, barRect.Y + 4.0f, openW, 20.0f };
+				rightEdge -= (openW + 4.0f);
+				if (Wui::ButtonEx(ctx, Wui::HashId("scripts.level_script.open"), openRect,
+					Wui::Tr("panel.scripts.level_script.open", "Open"), theme, true, false,
+					Wui::Tr("panel.scripts.level_script.open.tooltip",
+						"Open the bound Level Script in the built-in script editor.")))
+				{
+					host.OpenScriptEditor(boundLevelScript);
+					SetStatus(Wui::TrFormat("panel.scripts.level_script.opened",
+						"Opened level script: {path}", { { "path", boundLevelScript } }), false);
+				}
+			}
+
+			const Wui::WuiRect createBindRect {
+				std::max(barRect.X + 4.0f, rightEdge - createBindW), barRect.Y + 4.0f, createBindW, 20.0f };
+			rightEdge = createBindRect.X - 8.0f;
+			const bool canCreateBind = m_HasProject && hasScene;
+			if (Wui::ButtonEx(ctx, Wui::HashId("scripts.level_script.create_bind"), createBindRect,
+				Wui::Tr("panel.scripts.level_script.create_bind", "New & Bind"), theme,
+				canCreateBind, boundLevelScript.empty(),
+				canCreateBind
+					? Wui::Tr("panel.scripts.level_script.create_bind.tooltip",
+						"Create a new level script under scripts/levels/ and bind it to the current scene's World Settings.")
+					: Wui::Tr("panel.scripts.level_script.no_scene",
+						"Open a .wlevel scene first to create and bind a Level Script.")))
+			{
+				std::string stem = "LevelScript";
+				const std::string& scenePath = activeScene->GetScenePath();
+				if (!scenePath.empty())
+				{
+					const std::filesystem::path sp(scenePath);
+					stem = SanitizeScriptIdentifier(sp.stem().string(), "LevelScript");
+				}
+				std::string created;
+				std::string error;
+				if (CreateUniqueScript(World::Paths::AssetRoot(), "scripts/levels", stem,
+					BuildLevelScriptSource, created, &error))
+				{
+					activeScene->GetWorldSettings().LevelScript = created;
+					host.MarkDocumentDirty();
+					m_SelectedDisk = created;
+					RefreshDiskScripts(true);
+					host.OpenScriptEditor(created);
+					SetStatus(Wui::TrFormat("panel.scripts.level_script.bound_status",
+						"Created & bound Level Script: {path}", { { "path", created } }), false);
+				}
+				else
+				{
+					SetStatus(error.empty() ? std::string("failed to create level script") : error, true);
+				}
+			}
+
+			const float textAvailW = std::max(0.0f, rightEdge - (barRect.X + 8.0f));
+			const Wui::WuiRect valueRect { barRect.X + 8.0f, barRect.Y + 4.0f, textAvailW, 20.0f };
+			const std::string displayLevelScript = !hasScene
+				? Wui::Tr("panel.scripts.level_script.no_scene_short", "(No active scene)")
+				: (boundLevelScript.empty()
+					? Wui::Tr("panel.scripts.level_script.unbound", "(Unbound)")
+					: boundLevelScript);
+			RegisterReadonlyNode(Wui::HashId("scripts.level_script.value"), "text",
+				Wui::Tr("panel.scripts.level_script.header", "Current Level Script"),
+				boundLevelScript, valueRect);
+			const std::size_t maxChars = static_cast<std::size_t>(std::max(12.0f, textAvailW / 7.0f));
+			Wui::Label(ctx, { valueRect.X, valueRect.Y + 2.0f },
+				TruncateUtf8(displayLevelScript, maxChars),
+				boundLevelScript.empty() ? theme.TextMuted : theme.Accent, 12.0f);
+			y += 32.0f;
+		}
+
 		if (m_ProjectSources.empty() && m_DiskScripts.empty())
 		{
 			const Wui::WuiRect emptyRect { rect.X + 8.0f, y, std::max(0.0f, rect.W - 16.0f),
@@ -266,8 +625,7 @@ namespace World
 			(void)Wui::EmptyState(ctx, emptyRect, std::string(),
 				Wui::Tr("panel.scripts.empty.title", "No scripts yet"),
 				Wui::Tr("panel.scripts.empty.hint",
-					"Use File ▶ New Lua … for a Luau system under scripts/systems/, or File ▶ New C++ … "
-					"to add C++ sources under <project>/src/."),
+					"Use the toolbar above or File > New Lua ... to create System, Component, Level, AI Action, or Library scripts."),
 				std::string(), 0, theme);
 			drawStatusLine();
 			return;
@@ -314,7 +672,7 @@ namespace World
 			{
 				Wui::Label(ctx, { rect.X + 12.0f, y + 1.0f },
 					TruncateUtf8(Wui::Tr("panel.scripts.project_sources.empty",
-						"No C++ sources yet — use File ▶ New C++ … or drop files into <project>/src/."), 110),
+						"No C++ sources yet — use File > New C++ ... or drop files into <project>/src/."), 110),
 					theme.TextMuted, 12.0f);
 				Wui::Label(ctx, { rect.X + 12.0f, y + kProjectRowHeight + 1.0f },
 					TruncateUtf8(sourceRoot, 110), theme.TextMuted, 11.0f);
@@ -329,7 +687,8 @@ namespace World
 		}
 
 		y += kSectionGap;
-		const std::string diskHeader = "Disk Scripts (" + std::to_string(m_DiskScripts.size()) + ")";
+		const std::string diskHeader = Wui::TrFormat("panel.scripts.disk_header",
+			"Disk Scripts ({count})", { { "count", std::to_string(m_DiskScripts.size()) } });
 		Wui::SectionHeader(ctx, { rect.X + 8.0f, y, rect.W - 16.0f, 20.0f }, diskHeader, theme.Accent, theme);
 		y += kDiskHeaderHeight;
 
@@ -343,25 +702,53 @@ namespace World
 				break;
 			const DiskScript& script = m_DiskScripts[index];
 			const Wui::WuiRect rowRect { rect.X + 8.0f, y, rect.W - 16.0f, kDiskRowHeight - 2.0f };
-			const bool selected = script.LogicalPath == m_SelectedDisk;
+			const bool isLevelScriptFile = script.LogicalPath.rfind("scripts/levels/", 0) == 0;
+			const bool isBoundLevel = !boundLevelScript.empty() && script.LogicalPath == boundLevelScript;
+			const bool selected = script.LogicalPath == m_SelectedDisk || isBoundLevel;
 			Wui::PanelBackground(ctx, rowRect, selected ? theme.ButtonHover : theme.PanelHeader);
 			RegisterReadonlyNode(Wui::HashId(("scripts.disk." + std::to_string(index)).c_str()),
 				"list-item", script.LogicalPath, script.DiskPath.string(), rowRect);
-			Wui::Label(ctx, { rowRect.X + 8.0f, rowRect.Y + 3.0f },
-				TruncateUtf8(script.LogicalPath, 76), selected ? theme.Accent : theme.Text, 12.0f);
 
 			const Wui::WuiRect externalRect {
 				rowRect.X + rowRect.W - 70.0f, rowRect.Y + 1.0f, 66.0f, 20.0f };
 			const Wui::WuiRect openRect {
-				externalRect.X - 102.0f, rowRect.Y + 1.0f, 96.0f, 20.0f };
+				externalRect.X - 100.0f, rowRect.Y + 1.0f, 96.0f, 20.0f };
+			float labelRightLimit = openRect.X - 8.0f;
+
+			if (isLevelScriptFile && hasScene && !isBoundLevel)
+			{
+				const Wui::WuiRect bindRect { openRect.X - 60.0f, rowRect.Y + 1.0f, 56.0f, 20.0f };
+				labelRightLimit = bindRect.X - 8.0f;
+				if (Wui::ButtonEx(ctx, Wui::HashId(("scripts.bind_level." + std::to_string(index)).c_str()),
+					bindRect, Wui::Tr("panel.scripts.level_script.bind", "Bind"), theme, true, false,
+					Wui::Tr("panel.scripts.level_script.bind.tooltip",
+						"Bind this script as the current scene's Level Script.")))
+				{
+					activeScene->GetWorldSettings().LevelScript = script.LogicalPath;
+					host.MarkDocumentDirty();
+					m_SelectedDisk = script.LogicalPath;
+					SetStatus(Wui::TrFormat("panel.scripts.level_script.bound_status",
+						"Bound Level Script: {path}", { { "path", script.LogicalPath } }), false);
+				}
+			}
+
+			std::string rowLabel = script.LogicalPath;
+			if (isBoundLevel)
+				rowLabel += " " + Wui::Tr("panel.scripts.level_script.active_tag", "[Level]");
+			const std::size_t rowMaxChars = static_cast<std::size_t>(
+				std::max(16.0f, (labelRightLimit - (rowRect.X + 8.0f)) / 7.0f));
+			Wui::Label(ctx, { rowRect.X + 8.0f, rowRect.Y + 3.0f },
+				TruncateUtf8(rowLabel, rowMaxChars), selected ? theme.Accent : theme.Text, 12.0f);
+
 			if (Wui::Button(ctx, Wui::HashId(("scripts.open." + std::to_string(index)).c_str()),
 				openRect, Wui::Tr("panel.scripts.open_in_engine", "Open in Editor"), theme))
 			{
+				m_SelectedDisk = script.LogicalPath;
 				host.OpenScriptEditor(script.LogicalPath);
 				SetStatus("open in editor: " + script.LogicalPath, false);
 			}
 			if (Wui::Button(ctx, Wui::HashId(("scripts.external." + std::to_string(index)).c_str()),
-				externalRect, "External", theme))
+				externalRect, Wui::Tr("panel.scripts.external", "External"), theme))
 			{
 				std::string message;
 				const bool ok = host.ScriptsOpenExternal(script.LogicalPath, &message);

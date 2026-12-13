@@ -9,15 +9,29 @@
 #include "World/Scene/Scene.h"
 #include "World/Scene/Entity.h"
 #include "World/Scene/Components.h"
+#include "World/Schema/SchemaRegistry.h"
+#include "World/Script/Bindings/BindComponentAccess.h"
+#include "World/Script/Runtime/HotReload.h"
 #include "World/Script/Runtime/ScriptEngine.h"
+#include "World/Script/Vm/LuauHeaders.h"
+#include "World/Script/Vm/LuauVm.h"
+#include "World/Script/Vm/ScriptBindingContext.h"
+#include "World/Script/Vm/ScriptRef.h"
+#include "World/Script/Vm/ScriptValue.h"
+#include "World/Core/Vfs/Vfs.h"
 #include "World/Utils/Paths.h"
 #include "World/Core/Log.h"
 
 #include <yaml-cpp/yaml.h>
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <new>
 #include <sstream>
-#include <cmath>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace World::Gameplay
@@ -92,6 +106,1040 @@ namespace World::Gameplay
 			return ConditionOperator::IsSet;
 		}
 
+		// =========================================================================
+		// Behavior Tree Luau Script Context Bridge (Module Cache + Blackboard Sync)
+		// =========================================================================
+
+		struct ActiveSceneGuard
+		{
+			Scene* Previous = nullptr;
+			explicit ActiveSceneGuard(Scene* scene)
+				: Previous(ScriptEngine::GetActiveScene())
+			{
+				ScriptEngine::SetActiveScene(scene);
+			}
+			~ActiveSceneGuard()
+			{
+				ScriptEngine::SetActiveScene(Previous);
+			}
+		};
+
+		bool EndsWithNoCase(const std::string& text, const char* suffix)
+		{
+			const std::size_t suffixLen = std::strlen(suffix);
+			if (text.size() < suffixLen)
+				return false;
+			for (std::size_t i = 0; i < suffixLen; ++i)
+			{
+				char left = text[text.size() - suffixLen + i];
+				char right = suffix[i];
+				if (left >= 'A' && left <= 'Z') left = static_cast<char>(left - 'A' + 'a');
+				if (right >= 'A' && right <= 'Z') right = static_cast<char>(right - 'A' + 'a');
+				if (left != right)
+					return false;
+			}
+			return true;
+		}
+
+		bool StartsWithNoCase(const std::string& text, const char* prefix)
+		{
+			const std::size_t prefixLen = std::strlen(prefix);
+			if (text.size() < prefixLen)
+				return false;
+			for (std::size_t i = 0; i < prefixLen; ++i)
+			{
+				char left = text[i];
+				char right = prefix[i];
+				if (left >= 'A' && left <= 'Z') left = static_cast<char>(left - 'A' + 'a');
+				if (right >= 'A' && right <= 'Z') right = static_cast<char>(right - 'A' + 'a');
+				if (left != right)
+					return false;
+			}
+			return true;
+		}
+
+		std::string TrimBtScriptPath(const std::string& rawPath)
+		{
+			const std::size_t begin = rawPath.find_first_not_of(" \t\r\n");
+			if (begin == std::string::npos)
+				return {};
+			const std::size_t end = rawPath.find_last_not_of(" \t\r\n");
+			return rawPath.substr(begin, end - begin + 1);
+		}
+
+		bool ReadDirectDiskText(const std::filesystem::path& filePath, std::string& outSource)
+		{
+			std::error_code ec;
+			if (!std::filesystem::is_regular_file(filePath, ec) || ec)
+				return false;
+			std::ifstream file(filePath, std::ios::binary);
+			if (!file.is_open())
+				return false;
+			std::ostringstream buffer;
+			buffer << file.rdbuf();
+			outSource = buffer.str();
+			return !outSource.empty();
+		}
+
+		bool ResolveBtScriptSource(const std::string& rawPath, bool isAction,
+			std::string& outResolvedPath, std::string& outSource, std::string* outError)
+		{
+			const std::string trimmed = TrimBtScriptPath(rawPath);
+			if (trimmed.empty())
+			{
+				if (outError) *outError = "empty behavior tree script path";
+				return false;
+			}
+
+			World::Vfs::Path normalized;
+			std::error_code normalizeEc;
+			if (!World::Vfs::Normalize(trimmed, normalized, normalizeEc))
+			{
+				if (outError)
+				{
+					*outError = "invalid behavior tree script path '" + rawPath +
+						"' (absolute paths, drive letters and '.'/'..' segments are rejected)";
+				}
+				return false;
+			}
+
+			std::vector<std::string> candidates;
+			std::unordered_set<std::string> seen;
+			auto addCandidateBase = [&](const std::string& base)
+			{
+				if (base.empty())
+					return;
+				auto pushSafeCandidate = [&](const std::string& candidate)
+				{
+					World::Vfs::Path safeCandidate;
+					std::error_code ec;
+					if (!World::Vfs::Normalize(candidate, safeCandidate, ec))
+						return;
+					if (seen.insert(safeCandidate).second)
+						candidates.push_back(std::move(safeCandidate));
+				};
+
+				if (EndsWithNoCase(base, ".luau") || EndsWithNoCase(base, ".lua"))
+				{
+					pushSafeCandidate(base);
+				}
+				else
+				{
+					pushSafeCandidate(base + ".luau");
+					pushSafeCandidate(base + ".lua");
+				}
+			};
+
+			addCandidateBase(normalized);
+			std::string stripped = normalized;
+			if (StartsWithNoCase(stripped, "assets/"))
+			{
+				stripped = stripped.substr(7);
+				addCandidateBase(stripped);
+			}
+
+			const std::string dirPrefix = isAction ? "scripts/ai/actions/" : "scripts/ai/conditions/";
+			if (!StartsWithNoCase(stripped, "scripts/"))
+				addCandidateBase(dirPrefix + stripped);
+			if (!StartsWithNoCase(normalized, "scripts/"))
+				addCandidateBase(dirPrefix + normalized);
+
+			std::string lastError;
+			for (const std::string& candidate : candidates)
+			{
+				World::Vfs::Path safeCandidate;
+				std::error_code ec;
+				if (!World::Vfs::Normalize(candidate, safeCandidate, ec))
+					continue;
+
+				std::string source;
+				std::string err;
+				if (ResolveScriptSource(safeCandidate, source, &err) && !source.empty())
+				{
+					outResolvedPath = safeCandidate;
+					outSource = std::move(source);
+					if (outError) outError->clear();
+					return true;
+				}
+				if (!err.empty())
+					lastError = err;
+
+				if (ReadDirectDiskText(World::Paths::AssetRoot() / safeCandidate, source))
+				{
+					outResolvedPath = safeCandidate;
+					outSource = std::move(source);
+					if (outError) outError->clear();
+					return true;
+				}
+			}
+
+			if (outError)
+			{
+				*outError = "behavior tree script '" + rawPath + "' could not be read" +
+					(lastError.empty() ? std::string() : ": " + lastError);
+			}
+			return false;
+		}
+
+		struct BtScriptModuleEntry
+		{
+			ScriptTableRef ModuleTable;
+			ScriptTableRef Environment;
+			uint64_t Fingerprint = 0;
+		};
+
+		std::unordered_map<std::string, BtScriptModuleEntry>& BtScriptModuleCache()
+		{
+			static std::unordered_map<std::string, BtScriptModuleEntry> cache;
+			return cache;
+		}
+
+		bool LoadBtScriptModule(const std::string& scriptPath, bool isAction,
+			ScriptTableRef& outTable, std::string& outResolvedPath, std::string* outError)
+		{
+			if (!ScriptEngine::IsInitialized())
+			{
+				if (outError) *outError = "ScriptEngine is not initialized";
+				return false;
+			}
+
+			std::string source;
+			if (!ResolveBtScriptSource(scriptPath, isAction, outResolvedPath, source, outError))
+				return false;
+
+			const uint64_t fingerprint = FingerprintScriptText(source);
+			auto& cache = BtScriptModuleCache();
+			if (const auto it = cache.find(outResolvedPath);
+				it != cache.end() && it->second.Fingerprint == fingerprint && it->second.ModuleTable.IsValid())
+			{
+				outTable = it->second.ModuleTable;
+				if (outError) outError->clear();
+				return true;
+			}
+			cache.erase(outResolvedPath);
+
+			LuauVm& vm = ScriptEngine::GetState();
+			ScriptTableRef env = vm.CreateEnvironment();
+			if (!env.IsValid())
+			{
+				if (outError) *outError = "failed to create sandboxed environment for '" + outResolvedPath + "'";
+				return false;
+			}
+
+			std::string loadErr;
+			ScriptFunctionRef chunk = vm.LoadChunk(std::string_view(source), outResolvedPath.c_str(), env, &loadErr);
+			if (!chunk.IsValid())
+			{
+				if (outError) *outError = "compile failed for '" + outResolvedPath + "': " + loadErr;
+				return false;
+			}
+
+			ScriptValue returned;
+			std::string callErr;
+			if (!chunk.Call(nullptr, 0, &returned, &callErr))
+			{
+				if (outError) *outError = "runtime error loading '" + outResolvedPath + "': " + callErr;
+				return false;
+			}
+
+			ScriptTableRef moduleTable;
+			if (!returned.AsTable(&moduleTable) || !moduleTable.IsValid())
+			{
+				if (outError) *outError = "behavior tree script '" + outResolvedPath + "' must return a module table";
+				return false;
+			}
+
+			cache[outResolvedPath] = BtScriptModuleEntry{ moduleTable, env, fingerprint };
+			outTable = moduleTable;
+			if (outError) outError->clear();
+			return true;
+		}
+
+		const Schema::FieldSchema& DummyVecField(Schema::Kind kind)
+		{
+			static const Schema::FieldSchema kVec2 = [] {
+				Schema::FieldSchema f;
+				f.Name = "BlackboardVec2";
+				f.K = Schema::Kind::Vec2;
+				return f;
+			}();
+			static const Schema::FieldSchema kVec3 = [] {
+				Schema::FieldSchema f;
+				f.Name = "BlackboardVec3";
+				f.K = Schema::Kind::Vec3;
+				return f;
+			}();
+			static const Schema::FieldSchema kVec4 = [] {
+				Schema::FieldSchema f;
+				f.Name = "BlackboardVec4";
+				f.K = Schema::Kind::Vec4;
+				return f;
+			}();
+			if (kind == Schema::Kind::Vec2) return kVec2;
+			if (kind == Schema::Kind::Vec4) return kVec4;
+			return kVec3;
+		}
+
+		ScriptValue BoxEntityValue(ScriptBindingContext& bindings, const Entity& entity)
+		{
+			ScriptValue value = bindings.NewUserdata("Entity");
+			Entity* target = nullptr;
+			if (bindings.Unwrap<Entity>("Entity", value, &target) && target)
+				new (target) Entity(entity);
+			return value;
+		}
+
+		bool TryReadVec2(ScriptBindingContext& bindings, const ScriptValue& val, glm::vec2& out)
+		{
+			try
+			{
+				const Schema::Value converted = ScriptValueToSchemaValue(bindings, DummyVecField(Schema::Kind::Vec2), val);
+				if (const auto* v = std::get_if<glm::vec2>(&converted))
+				{
+					out = *v;
+					return true;
+				}
+			}
+			catch (...) {}
+
+			ScriptTableRef tbl;
+			if (val.AsTable(&tbl) && tbl.IsValid())
+			{
+				double x = 0.0, y = 0.0;
+				if (tbl.GetField("x").AsNumber(&x) && tbl.GetField("y").AsNumber(&y))
+				{
+					out = glm::vec2(static_cast<float>(x), static_cast<float>(y));
+					return true;
+				}
+			}
+			return false;
+		}
+
+		bool TryReadVec3(ScriptBindingContext& bindings, const ScriptValue& val, glm::vec3& out)
+		{
+			if (val.AsVector(&out))
+				return true;
+			try
+			{
+				const Schema::Value converted = ScriptValueToSchemaValue(bindings, DummyVecField(Schema::Kind::Vec3), val);
+				if (const auto* v = std::get_if<glm::vec3>(&converted))
+				{
+					out = *v;
+					return true;
+				}
+			}
+			catch (...) {}
+
+			ScriptTableRef tbl;
+			if (val.AsTable(&tbl) && tbl.IsValid())
+			{
+				double x = 0.0, y = 0.0, z = 0.0;
+				if (tbl.GetField("x").AsNumber(&x) && tbl.GetField("y").AsNumber(&y) && tbl.GetField("z").AsNumber(&z))
+				{
+					out = glm::vec3(static_cast<float>(x), static_cast<float>(y), static_cast<float>(z));
+					return true;
+				}
+			}
+			return false;
+		}
+
+		bool TryReadVec4(ScriptBindingContext& bindings, const ScriptValue& val, glm::vec4& out)
+		{
+			try
+			{
+				const Schema::Value converted = ScriptValueToSchemaValue(bindings, DummyVecField(Schema::Kind::Vec4), val);
+				if (const auto* v = std::get_if<glm::vec4>(&converted))
+				{
+					out = *v;
+					return true;
+				}
+			}
+			catch (...) {}
+
+			ScriptTableRef tbl;
+			if (val.AsTable(&tbl) && tbl.IsValid())
+			{
+				double x = 0.0, y = 0.0, z = 0.0, w = 0.0;
+				if (tbl.GetField("x").AsNumber(&x) && tbl.GetField("y").AsNumber(&y) &&
+					tbl.GetField("z").AsNumber(&z) && tbl.GetField("w").AsNumber(&w))
+				{
+					out = glm::vec4(static_cast<float>(x), static_cast<float>(y), static_cast<float>(z), static_cast<float>(w));
+					return true;
+				}
+			}
+			return false;
+		}
+
+		ScriptValue BlackboardValueToScript(LuauVm& vm, ScriptBindingContext& bindings, const BlackboardValue& value)
+		{
+			return std::visit([&](const auto& v) -> ScriptValue
+			{
+				using T = std::decay_t<decltype(v)>;
+				if constexpr (std::is_same_v<T, bool>)
+					return ScriptValue::Boolean(v);
+				else if constexpr (std::is_arithmetic_v<T>)
+					return ScriptValue::Number(static_cast<double>(v));
+				else if constexpr (std::is_same_v<T, std::string>)
+					return ScriptValue::String(v);
+				else if constexpr (std::is_same_v<T, glm::vec2>)
+					return SchemaValueToScript(bindings, DummyVecField(Schema::Kind::Vec2), Schema::Value(v));
+				else if constexpr (std::is_same_v<T, glm::vec3>)
+					return SchemaValueToScript(bindings, DummyVecField(Schema::Kind::Vec3), Schema::Value(v));
+				else if constexpr (std::is_same_v<T, glm::vec4>)
+					return SchemaValueToScript(bindings, DummyVecField(Schema::Kind::Vec4), Schema::Value(v));
+				else if constexpr (std::is_same_v<T, std::vector<float>> ||
+					std::is_same_v<T, std::vector<int32_t>> ||
+					std::is_same_v<T, std::vector<uint32_t>>)
+				{
+					ScriptTableRef arr = vm.CreateTable();
+					for (std::size_t i = 0; i < v.size(); ++i)
+						arr.SetArrayElement(i + 1, ScriptValue::Number(static_cast<double>(v[i])));
+					return arr.ToValue();
+				}
+				else if constexpr (std::is_same_v<T, std::vector<std::string>>)
+				{
+					ScriptTableRef arr = vm.CreateTable();
+					for (std::size_t i = 0; i < v.size(); ++i)
+						arr.SetArrayElement(i + 1, ScriptValue::String(v[i]));
+					return arr.ToValue();
+				}
+				else if constexpr (std::is_same_v<T, std::vector<glm::vec3>>)
+				{
+					ScriptTableRef arr = vm.CreateTable();
+					for (std::size_t i = 0; i < v.size(); ++i)
+						arr.SetArrayElement(i + 1, SchemaValueToScript(bindings, DummyVecField(Schema::Kind::Vec3), Schema::Value(v[i])));
+					return arr.ToValue();
+				}
+				else
+					return ScriptValue::Nil();
+			}, value);
+		}
+
+		void SyncBlackboardToLua(LuauVm& vm, ScriptBindingContext& bindings, const Blackboard& board, ScriptTableRef& bbTable)
+		{
+			if (!bbTable.IsValid())
+				bbTable = vm.CreateTable();
+			if (!bbTable.IsValid())
+				return;
+
+			for (const auto& [keyName, keyId] : board.GetAllKeys())
+			{
+				const BlackboardValue* val = board.GetValue(keyId);
+				if (!val)
+					continue;
+				bbTable.SetField(keyName.c_str(), BlackboardValueToScript(vm, bindings, *val));
+			}
+		}
+
+		void SyncLuaToBlackboard(LuauVm& vm, ScriptBindingContext& bindings, const ScriptTableRef& bbTable, Blackboard& board)
+		{
+			if (!bbTable.IsValid() || !vm.State())
+				return;
+
+			lua_State* L = vm.State();
+			const int savedTop = lua_gettop(L);
+			if (!bbTable.Push(L))
+			{
+				lua_settop(L, savedTop);
+				return;
+			}
+			const int tableIdx = lua_gettop(L);
+
+			lua_pushnil(L);
+			while (lua_next(L, tableIdx) != 0)
+			{
+				if (lua_type(L, -2) == LUA_TSTRING)
+				{
+					size_t keyLen = 0;
+					const char* keyPtr = lua_tolstring(L, -2, &keyLen);
+					if (keyPtr && keyLen > 0)
+					{
+						const std::string keyName(keyPtr, keyLen);
+						const int valType = lua_type(L, -1);
+						const ScriptValue val = ScriptValue::FromStack(L, -1);
+
+						if (board.HasKey(keyName))
+						{
+							const uint32_t keyId = board.GetKeyId(keyName);
+							const BlackboardKeyType keyType = board.GetKeyType(keyId);
+							switch (keyType)
+							{
+								case BlackboardKeyType::Bool:
+								{
+									bool b = false;
+									if (val.AsBool(&b))
+										board.SetValue(keyId, BlackboardValue(b));
+									break;
+								}
+								case BlackboardKeyType::Int32:
+								{
+									double n = 0.0;
+									if (val.AsNumber(&n) && std::isfinite(n))
+										board.SetValue(keyId, BlackboardValue(static_cast<int32_t>(n)));
+									break;
+								}
+								case BlackboardKeyType::Float:
+								{
+									double n = 0.0;
+									if (val.AsNumber(&n) && std::isfinite(n))
+										board.SetValue(keyId, BlackboardValue(static_cast<float>(n)));
+									break;
+								}
+								case BlackboardKeyType::Double:
+								{
+									double n = 0.0;
+									if (val.AsNumber(&n) && std::isfinite(n))
+										board.SetValue(keyId, BlackboardValue(n));
+									break;
+								}
+								case BlackboardKeyType::Entity:
+								{
+									double n = 0.0;
+									Entity* entityPtr = nullptr;
+									if (val.AsNumber(&n) && std::isfinite(n) && n >= 0.0)
+										board.SetValue(keyId, BlackboardValue(static_cast<uint32_t>(n)));
+									else if (bindings.Unwrap<Entity>("Entity", val, &entityPtr) && entityPtr && entityPtr->IsValid())
+										board.SetValue(keyId, BlackboardValue(static_cast<uint32_t>(*entityPtr)));
+									break;
+								}
+								case BlackboardKeyType::String:
+								{
+									std::string s;
+									if (val.AsString(&s))
+										board.SetValue(keyId, BlackboardValue(std::move(s)));
+									break;
+								}
+								case BlackboardKeyType::Vector2:
+								{
+									glm::vec2 v{};
+									if (TryReadVec2(bindings, val, v))
+										board.SetValue(keyId, BlackboardValue(v));
+									break;
+								}
+								case BlackboardKeyType::Vector3:
+								{
+									glm::vec3 v{};
+									if (valType == LUA_TVECTOR)
+									{
+										if (const float* raw = lua_tovector(L, -1))
+											board.SetValue(keyId, BlackboardValue(glm::vec3(raw[0], raw[1], raw[2])));
+									}
+									else if (TryReadVec3(bindings, val, v))
+									{
+										board.SetValue(keyId, BlackboardValue(v));
+									}
+									break;
+								}
+								case BlackboardKeyType::Vector4:
+								{
+									glm::vec4 v{};
+									if (TryReadVec4(bindings, val, v))
+										board.SetValue(keyId, BlackboardValue(v));
+									break;
+								}
+								case BlackboardKeyType::ArrayFloat:
+								{
+									ScriptTableRef arr;
+									if (val.AsTable(&arr) && arr.IsValid())
+									{
+										std::vector<float> out;
+										for (const ScriptValue& item : arr.GetArray())
+										{
+											double n = 0.0;
+											if (item.AsNumber(&n)) out.push_back(static_cast<float>(n));
+										}
+										board.SetValue(keyId, BlackboardValue(std::move(out)));
+									}
+									break;
+								}
+								case BlackboardKeyType::ArrayInt32:
+								{
+									ScriptTableRef arr;
+									if (val.AsTable(&arr) && arr.IsValid())
+									{
+										std::vector<int32_t> out;
+										for (const ScriptValue& item : arr.GetArray())
+										{
+											double n = 0.0;
+											if (item.AsNumber(&n)) out.push_back(static_cast<int32_t>(n));
+										}
+										board.SetValue(keyId, BlackboardValue(std::move(out)));
+									}
+									break;
+								}
+								case BlackboardKeyType::ArrayEntity:
+								{
+									ScriptTableRef arr;
+									if (val.AsTable(&arr) && arr.IsValid())
+									{
+										std::vector<uint32_t> out;
+										for (const ScriptValue& item : arr.GetArray())
+										{
+											double n = 0.0;
+											Entity* entPtr = nullptr;
+											if (item.AsNumber(&n) && n >= 0.0) out.push_back(static_cast<uint32_t>(n));
+											else if (bindings.Unwrap<Entity>("Entity", item, &entPtr) && entPtr && entPtr->IsValid())
+												out.push_back(static_cast<uint32_t>(*entPtr));
+										}
+										board.SetValue(keyId, BlackboardValue(std::move(out)));
+									}
+									break;
+								}
+								case BlackboardKeyType::ArrayString:
+								{
+									ScriptTableRef arr;
+									if (val.AsTable(&arr) && arr.IsValid())
+									{
+										std::vector<std::string> out;
+										for (const ScriptValue& item : arr.GetArray())
+										{
+											std::string s;
+											if (item.AsString(&s)) out.push_back(std::move(s));
+										}
+										board.SetValue(keyId, BlackboardValue(std::move(out)));
+									}
+									break;
+								}
+								case BlackboardKeyType::ArrayVector3:
+								{
+									ScriptTableRef arr;
+									if (val.AsTable(&arr) && arr.IsValid())
+									{
+										std::vector<glm::vec3> out;
+										for (const ScriptValue& item : arr.GetArray())
+										{
+											glm::vec3 v{};
+											if (TryReadVec3(bindings, item, v)) out.push_back(v);
+										}
+										board.SetValue(keyId, BlackboardValue(std::move(out)));
+									}
+									break;
+								}
+								default:
+									break;
+							}
+						}
+						else
+						{
+							if (valType == LUA_TBOOLEAN)
+							{
+								bool b = false;
+								if (val.AsBool(&b))
+									board.RegisterKey(keyName, BlackboardKeyType::Bool, BlackboardValue(b));
+							}
+							else if (valType == LUA_TNUMBER)
+							{
+								double n = 0.0;
+								if (val.AsNumber(&n) && std::isfinite(n))
+									board.RegisterKey(keyName, BlackboardKeyType::Float, BlackboardValue(static_cast<float>(n)));
+							}
+							else if (valType == LUA_TSTRING)
+							{
+								std::string s;
+								if (val.AsString(&s))
+									board.RegisterKey(keyName, BlackboardKeyType::String, BlackboardValue(std::move(s)));
+							}
+							else if (valType == LUA_TVECTOR)
+							{
+								if (const float* raw = lua_tovector(L, -1))
+									board.RegisterKey(keyName, BlackboardKeyType::Vector3, BlackboardValue(glm::vec3(raw[0], raw[1], raw[2])));
+							}
+							else if (valType == LUA_TUSERDATA)
+							{
+								glm::vec3 v3{};
+								Entity* entPtr = nullptr;
+								if (bindings.Unwrap<Entity>("Entity", val, &entPtr) && entPtr && entPtr->IsValid())
+									board.RegisterKey(keyName, BlackboardKeyType::Entity, BlackboardValue(static_cast<uint32_t>(*entPtr)));
+								else if (TryReadVec3(bindings, val, v3))
+									board.RegisterKey(keyName, BlackboardKeyType::Vector3, BlackboardValue(v3));
+							}
+						}
+					}
+				}
+				lua_pop(L, 1);
+			}
+
+			lua_settop(L, savedTop);
+		}
+
+		struct BtProxyContext
+		{
+			ScriptValue ProxyValue;
+			ScriptTableRef FallbackTable;
+			bool UsedFallback = false;
+		};
+
+		BtProxyContext BuildBtProxy(LuauVm& vm, ScriptBindingContext& bindings, BehaviorContext& ctx)
+		{
+			BtProxyContext out;
+			const Schema::TypeSchema* btSchema = ctx.CurrentScene.GetContext().Schemas().Find("BehaviorTreeComponent");
+			if (!btSchema)
+				btSchema = ctx.CurrentScene.GetContext().Schemas().Find("World::BehaviorTreeComponent");
+			if (btSchema && ctx.Self.IsValid() && ctx.Self.HasComponent<BehaviorTreeComponent>())
+			{
+				out.ProxyValue = MakeComponentProxy(bindings, ctx.Self, *btSchema);
+				out.UsedFallback = false;
+				return out;
+			}
+
+			out.FallbackTable = vm.CreateTable();
+			out.UsedFallback = true;
+			if (out.FallbackTable.IsValid())
+			{
+				out.FallbackTable.SetField("ExecutionTimer", ScriptValue::Number(ctx.Component.ExecutionTimer));
+				out.FallbackTable.SetField("BlackboardValue", ScriptValue::Number(ctx.Component.BlackboardValue));
+				out.FallbackTable.SetField("BlackboardTargetPos",
+					SchemaValueToScript(bindings, DummyVecField(Schema::Kind::Vec3), Schema::Value(ctx.Component.BlackboardTargetPos)));
+				out.FallbackTable.SetField("TargetEntity", ScriptValue::Number(static_cast<double>(ctx.Component.TargetEntity)));
+				out.FallbackTable.SetField("BlackboardTag", ScriptValue::Number(static_cast<double>(ctx.Component.BlackboardTag)));
+				out.FallbackTable.SetField("StateMachineState", ScriptValue::Number(static_cast<double>(ctx.Component.StateMachineState)));
+				out.FallbackTable.SetField("Enabled", ScriptValue::Number(static_cast<double>(ctx.Component.Enabled)));
+				out.ProxyValue = out.FallbackTable.ToValue();
+			}
+			return out;
+		}
+
+		void SyncBtProxyFallback(ScriptBindingContext& bindings, const BtProxyContext& proxy, BehaviorContext& ctx)
+		{
+			if (!proxy.UsedFallback || !proxy.FallbackTable.IsValid())
+				return;
+
+			double num = 0.0;
+			if (proxy.FallbackTable.GetField("ExecutionTimer").AsNumber(&num) && std::isfinite(num))
+				ctx.Component.ExecutionTimer = static_cast<float>(num);
+			if (proxy.FallbackTable.GetField("BlackboardValue").AsNumber(&num) && std::isfinite(num))
+				ctx.Component.BlackboardValue = static_cast<float>(num);
+			if (proxy.FallbackTable.GetField("TargetEntity").AsNumber(&num) && std::isfinite(num) && num >= 0.0)
+				ctx.Component.TargetEntity = static_cast<uint32_t>(num);
+			if (proxy.FallbackTable.GetField("BlackboardTag").AsNumber(&num) && std::isfinite(num) && num >= 0.0)
+				ctx.Component.BlackboardTag = static_cast<uint32_t>(num);
+			if (proxy.FallbackTable.GetField("StateMachineState").AsNumber(&num) && std::isfinite(num) && num >= 0.0)
+				ctx.Component.StateMachineState = static_cast<uint8_t>(num);
+
+			glm::vec3 pos{};
+			if (TryReadVec3(bindings, proxy.FallbackTable.GetField("BlackboardTargetPos"), pos))
+				ctx.Component.BlackboardTargetPos = pos;
+		}
+
+		uint64_t EntityRunKey(const BehaviorContext& ctx)
+		{
+			const uint64_t sceneHash = static_cast<uint64_t>(reinterpret_cast<std::uintptr_t>(&ctx.CurrentScene)) * 1099511628211ull;
+			const uint64_t entRaw = static_cast<uint64_t>(static_cast<uint32_t>(static_cast<entt::entity>(ctx.Self)));
+			return sceneHash ^ (entRaw + 0x9e3779b97f4a7c15ull);
+		}
+
+		bool InterpretConditionResult(const ScriptValue& value)
+		{
+			if (value.IsBoolean())
+			{
+				bool flag = false;
+				return value.AsBool(&flag) && flag;
+			}
+			if (value.IsString())
+			{
+				std::string text;
+				if (value.AsString(&text))
+					return text == "true" || text == "Success" || text == "1";
+				return false;
+			}
+			if (value.IsNumber())
+			{
+				double number = 0.0;
+				return value.AsNumber(&number) && number != 0.0;
+			}
+			return !value.IsNil();
+		}
+
+		NodeStatus InterpretActionStatus(const ScriptValue& value)
+		{
+			if (value.IsString())
+			{
+				std::string text;
+				if (value.AsString(&text))
+				{
+					if (text == "Running") return NodeStatus::Running;
+					if (text == "Failure") return NodeStatus::Failure;
+					return NodeStatus::Success;
+				}
+			}
+			if (value.IsBoolean())
+			{
+				bool flag = false;
+				if (value.AsBool(&flag))
+					return flag ? NodeStatus::Success : NodeStatus::Failure;
+			}
+			if (value.IsNumber())
+			{
+				double number = 0.0;
+				if (value.AsNumber(&number) && std::isfinite(number))
+				{
+					const int code = static_cast<int>(std::llround(number));
+					if (code == 1) return NodeStatus::Running;
+					if (code == 3 || code < 0) return NodeStatus::Failure;
+					return NodeStatus::Success;
+				}
+			}
+			return NodeStatus::Success;
+		}
+
+		class ScriptConditionNode final : public BehaviorNode
+		{
+		public:
+			explicit ScriptConditionNode(std::string scriptPath)
+				: m_ScriptPath(std::move(scriptPath))
+			{
+			}
+
+			NodeStatus Tick(BehaviorContext& ctx) override
+			{
+				if (m_ScriptPath.empty() || !ScriptEngine::IsInitialized())
+					return NodeStatus::Success;
+
+				ActiveSceneGuard sceneGuard(&ctx.CurrentScene);
+				ScriptTableRef moduleTable;
+				std::string resolvedPath;
+				std::string loadError;
+				if (!LoadBtScriptModule(m_ScriptPath, false, moduleTable, resolvedPath, &loadError))
+				{
+					if (Log::GetCoreLogger())
+						WLD_CORE_ERROR("[BT ScriptCondition] {}", loadError);
+					ScriptEngine::RecordScriptError("[BT ScriptCondition] " + loadError);
+					return NodeStatus::Failure;
+				}
+
+				LuauVm& vm = ScriptEngine::GetState();
+				ScriptBindingContext& bindings = ScriptEngine::GetBindingContext();
+				ScriptTableRef& bbTable = m_BlackboardTables[EntityRunKey(ctx)];
+				SyncBlackboardToLua(vm, bindings, ctx.Board, bbTable);
+
+				ScriptFunctionRef evalFn;
+				const ScriptValue evaluateField = moduleTable.GetField("Evaluate");
+				if (!evaluateField.AsFunction(&evalFn) || !evalFn.IsValid())
+				{
+					const ScriptValue checkField = moduleTable.GetField("Check");
+					checkField.AsFunction(&evalFn);
+				}
+
+				if (evalFn.IsValid())
+				{
+					const ScriptValue entityVal = BoxEntityValue(bindings, ctx.Self);
+					const BtProxyContext btProxy = BuildBtProxy(vm, bindings, ctx);
+					const ScriptValue callArgs[] = { entityVal, btProxy.ProxyValue, bbTable.ToValue() };
+					ScriptValue result;
+					std::string callError;
+					const bool ok = evalFn.Call(callArgs, 3, &result, &callError);
+					SyncLuaToBlackboard(vm, bindings, bbTable, ctx.Board);
+					SyncBtProxyFallback(bindings, btProxy, ctx);
+					if (!ok)
+					{
+						if (Log::GetCoreLogger())
+							WLD_CORE_ERROR("[BT ScriptCondition '{}'] Evaluate failed: {}", resolvedPath, callError);
+						ScriptEngine::RecordScriptError("[BT ScriptCondition '" + resolvedPath + "'] Evaluate failed: " + callError);
+						return NodeStatus::Failure;
+					}
+					return InterpretConditionResult(result) ? NodeStatus::Success : NodeStatus::Failure;
+				}
+
+				const ScriptValue condField = moduleTable.GetField("Condition");
+				if (!condField.IsNil())
+					return InterpretConditionResult(condField) ? NodeStatus::Success : NodeStatus::Failure;
+
+				if (Log::GetCoreLogger())
+					WLD_CORE_WARN("[BT ScriptCondition '{}'] defines neither Evaluate/Check function nor Condition field", resolvedPath);
+				return NodeStatus::Failure;
+			}
+
+			void Shutdown(BehaviorContext& ctx) override
+			{
+				m_BlackboardTables.erase(EntityRunKey(ctx));
+			}
+
+		private:
+			std::string m_ScriptPath;
+			std::unordered_map<uint64_t, ScriptTableRef> m_BlackboardTables;
+		};
+
+		class ScriptActionNode final : public BehaviorNode
+		{
+		public:
+			explicit ScriptActionNode(std::string scriptPath)
+				: m_ScriptPath(std::move(scriptPath))
+			{
+			}
+
+			NodeStatus Tick(BehaviorContext& ctx) override
+			{
+				if (m_ScriptPath.empty() || !ScriptEngine::IsInitialized())
+					return NodeStatus::Success;
+
+				ActiveSceneGuard sceneGuard(&ctx.CurrentScene);
+				ScriptTableRef moduleTable;
+				std::string resolvedPath;
+				std::string loadError;
+				if (!LoadBtScriptModule(m_ScriptPath, true, moduleTable, resolvedPath, &loadError))
+				{
+					if (Log::GetCoreLogger())
+						WLD_CORE_ERROR("[BT ScriptAction] {}", loadError);
+					ScriptEngine::RecordScriptError("[BT ScriptAction] " + loadError);
+					m_EntityStates[EntityRunKey(ctx)].Entered = false;
+					return NodeStatus::Failure;
+				}
+
+				LuauVm& vm = ScriptEngine::GetState();
+				ScriptBindingContext& bindings = ScriptEngine::GetBindingContext();
+				EntityRunState& state = m_EntityStates[EntityRunKey(ctx)];
+				SyncBlackboardToLua(vm, bindings, ctx.Board, state.BlackboardTable);
+
+				ScriptFunctionRef tickFn;
+				const ScriptValue onTickField = moduleTable.GetField("OnTick");
+				if (!onTickField.AsFunction(&tickFn) || !tickFn.IsValid())
+				{
+					const ScriptValue tickField = moduleTable.GetField("Tick");
+					tickField.AsFunction(&tickFn);
+				}
+
+				if (!tickFn.IsValid())
+				{
+					const ScriptValue statusField = moduleTable.GetField("Status");
+					if (!statusField.IsNil())
+						return InterpretActionStatus(statusField);
+					return NodeStatus::Success;
+				}
+
+				const ScriptValue entityVal = BoxEntityValue(bindings, ctx.Self);
+				const BtProxyContext btProxy = BuildBtProxy(vm, bindings, ctx);
+
+				if (!state.Entered)
+				{
+					state.Entered = true;
+					ScriptFunctionRef enterFn;
+					if (moduleTable.GetField("OnEnter").AsFunction(&enterFn) && enterFn.IsValid())
+					{
+						const ScriptValue enterArgs[] = { entityVal, btProxy.ProxyValue, state.BlackboardTable.ToValue() };
+						std::string enterErr;
+						const bool enterOk = enterFn.Call(enterArgs, 3, nullptr, &enterErr);
+						SyncLuaToBlackboard(vm, bindings, state.BlackboardTable, ctx.Board);
+						SyncBtProxyFallback(bindings, btProxy, ctx);
+						if (!enterOk)
+						{
+							state.Entered = false;
+							if (Log::GetCoreLogger())
+								WLD_CORE_ERROR("[BT ScriptAction '{}'] OnEnter failed: {}", resolvedPath, enterErr);
+							ScriptEngine::RecordScriptError("[BT ScriptAction '" + resolvedPath + "'] OnEnter failed: " + enterErr);
+							return NodeStatus::Failure;
+						}
+					}
+				}
+
+				const ScriptValue tickArgs[] = {
+					entityVal,
+					btProxy.ProxyValue,
+					state.BlackboardTable.ToValue(),
+					ScriptValue::Number(static_cast<double>(ctx.Dt))
+				};
+				ScriptValue result;
+				std::string tickErr;
+				const bool tickOk = tickFn.Call(tickArgs, 4, &result, &tickErr);
+				SyncLuaToBlackboard(vm, bindings, state.BlackboardTable, ctx.Board);
+				SyncBtProxyFallback(bindings, btProxy, ctx);
+
+				if (!tickOk)
+				{
+					if (Log::GetCoreLogger())
+						WLD_CORE_ERROR("[BT ScriptAction '{}'] OnTick failed: {}", resolvedPath, tickErr);
+					ScriptEngine::RecordScriptError("[BT ScriptAction '" + resolvedPath + "'] OnTick failed: " + tickErr);
+					InvokeExit(moduleTable, resolvedPath, vm, bindings, ctx, state, entityVal, btProxy, "Failure");
+					state.Entered = false;
+					return NodeStatus::Failure;
+				}
+
+				const NodeStatus status = InterpretActionStatus(result);
+				if (status != NodeStatus::Running)
+				{
+					InvokeExit(moduleTable, resolvedPath, vm, bindings, ctx, state, entityVal, btProxy,
+						status == NodeStatus::Success ? "Completed" : "Failure");
+					state.Entered = false;
+				}
+				return status;
+			}
+
+			void OnAbort(BehaviorContext& ctx) override
+			{
+				ExitIfEntered(ctx, "Aborted", false);
+			}
+
+			void Reset(BehaviorContext& ctx) override
+			{
+				ExitIfEntered(ctx, "Aborted", false);
+			}
+
+			void Shutdown(BehaviorContext& ctx) override
+			{
+				ExitIfEntered(ctx, "Aborted", true);
+			}
+
+		private:
+			struct EntityRunState
+			{
+				bool Entered = false;
+				ScriptTableRef BlackboardTable;
+			};
+
+			void InvokeExit(const ScriptTableRef& moduleTable, const std::string& resolvedPath,
+				LuauVm& vm, ScriptBindingContext& bindings, BehaviorContext& ctx,
+				EntityRunState& state, const ScriptValue& entityVal, const BtProxyContext& btProxy,
+				const char* reason)
+			{
+				ScriptFunctionRef exitFn;
+				if (!moduleTable.GetField("OnExit").AsFunction(&exitFn) || !exitFn.IsValid())
+					return;
+				const ScriptValue exitArgs[] = {
+					entityVal,
+					btProxy.ProxyValue,
+					state.BlackboardTable.ToValue(),
+					ScriptValue::String(reason)
+				};
+				std::string exitErr;
+				const bool exitOk = exitFn.Call(exitArgs, 4, nullptr, &exitErr);
+				SyncLuaToBlackboard(vm, bindings, state.BlackboardTable, ctx.Board);
+				SyncBtProxyFallback(bindings, btProxy, ctx);
+				if (!exitOk)
+				{
+					if (Log::GetCoreLogger())
+						WLD_CORE_ERROR("[BT ScriptAction '{}'] OnExit('{}') failed: {}", resolvedPath, reason, exitErr);
+					ScriptEngine::RecordScriptError("[BT ScriptAction '" + resolvedPath + "'] OnExit('" + std::string(reason) + "') failed: " + exitErr);
+				}
+			}
+
+			void ExitIfEntered(BehaviorContext& ctx, const char* reason, bool eraseEntry)
+			{
+				const uint64_t key = EntityRunKey(ctx);
+				const auto it = m_EntityStates.find(key);
+				if (it == m_EntityStates.end())
+					return;
+				if (it->second.Entered && !m_ScriptPath.empty() && ScriptEngine::IsInitialized())
+				{
+					ActiveSceneGuard sceneGuard(&ctx.CurrentScene);
+					ScriptTableRef moduleTable;
+					std::string resolvedPath;
+					if (LoadBtScriptModule(m_ScriptPath, true, moduleTable, resolvedPath, nullptr))
+					{
+						LuauVm& vm = ScriptEngine::GetState();
+						ScriptBindingContext& bindings = ScriptEngine::GetBindingContext();
+						SyncBlackboardToLua(vm, bindings, ctx.Board, it->second.BlackboardTable);
+						const ScriptValue entityVal = BoxEntityValue(bindings, ctx.Self);
+						const BtProxyContext btProxy = BuildBtProxy(vm, bindings, ctx);
+						InvokeExit(moduleTable, resolvedPath, vm, bindings, ctx, it->second, entityVal, btProxy, reason);
+					}
+					it->second.Entered = false;
+				}
+				if (eraseEntry)
+					m_EntityStates.erase(it);
+			}
+
+			std::string m_ScriptPath;
+			std::unordered_map<uint64_t, EntityRunState> m_EntityStates;
+		};
 		std::shared_ptr<BehaviorNode> CreateConditionNode(const BehaviorTreeNodeDesc& desc)
 		{
 			std::string type = desc.ConditionType;
@@ -183,18 +1231,7 @@ namespace World::Gameplay
 			}
 			else if (type == "ScriptCondition")
 			{
-				std::string scriptPath = desc.StringParam;
-				return std::make_shared<ConditionNode>([scriptPath](BehaviorContext&) {
-					if (scriptPath.empty())
-						return true;
-					if (World::ScriptEngine::IsInitialized())
-					{
-						std::string valStr;
-						if (World::ScriptEngine::ReadScriptValue(scriptPath, "Condition", valStr))
-							return valStr == "true";
-					}
-					return true;
-				});
+				return std::make_shared<ScriptConditionNode>(desc.StringParam);
 			}
 			else if (type == "AlwaysFalse")
 			{
@@ -794,21 +1831,7 @@ else if (type == "UseSmartObject")
 			}
 			else if (type == "ScriptAction")
 			{
-				std::string scriptPath = desc.StringParam;
-				return std::make_shared<ActionNode>([scriptPath](BehaviorContext&) {
-					if (scriptPath.empty())
-						return NodeStatus::Success;
-					if (World::ScriptEngine::IsInitialized())
-					{
-						std::string valStr;
-						if (World::ScriptEngine::ReadScriptValue(scriptPath, "Status", valStr))
-						{
-							if (valStr == "Running") return NodeStatus::Running;
-							if (valStr == "Failure") return NodeStatus::Failure;
-						}
-					}
-					return NodeStatus::Success;
-				});
+				return std::make_shared<ScriptActionNode>(desc.StringParam);
 			}
 			else
 			{
@@ -1271,5 +2294,10 @@ else if (type == "UseSmartObject")
 			"ArrayString"
 		};
 		return s_Types;
+	}
+
+	void ClearBehaviorTreeScriptCache()
+	{
+		BtScriptModuleCache().clear();
 	}
 }

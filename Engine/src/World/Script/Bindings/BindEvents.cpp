@@ -7,6 +7,8 @@
 #include "World/Scene/Components.h"
 #include "World/Scene/Scene.h"
 #include "World/Script/Runtime/ScriptEngine.h"
+#include "World/Script/Runtime/ScriptScope.h"
+#include "World/Script/Runtime/ScriptTaskScheduler.h"
 #include "World/Script/Bindings/BindServices.h"
 #include "World/Script/Vm/LuauVm.h"
 #include "World/Script/Vm/ScriptBindingContext.h"
@@ -19,6 +21,7 @@
 #include <cstring>
 #include <limits>
 #include <new>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -164,6 +167,10 @@ namespace World
 			Scene* OwnerScene = nullptr;
 			std::uint64_t OwnerComponent = 0;
 			std::uint64_t OwnerGeneration = 0;
+			ScriptScopeId OwnerScopeId = kInvalidScriptScope;
+			std::string OwnerScopePath;
+			bool ScopeOwned = false;
+			bool DynamicEvent = false;
 			bool IsTimer = false;
 			Gameplay::TimerService::Handle TimerHandle;
 			std::uint64_t SessionId = 0;
@@ -196,7 +203,7 @@ namespace World
 
 		bool SameOwner(const EventSubscription& subscription, const Entity& entity, std::uint64_t generation)
 		{
-			return subscription.OwnerGeneration == generation && subscription.OwnerEntity == entity;
+			return !subscription.ScopeOwned && subscription.OwnerGeneration == generation && subscription.OwnerEntity == entity;
 		}
 
 		void CancelTimerIfAlive(const EventSubscription& subscription)
@@ -206,6 +213,23 @@ namespace World
 			Gameplay::GameApp* app = Gameplay::GameApp::TryGet();
 			if (app && app->SessionId() == subscription.SessionId)
 				app->Timers().Cancel(subscription.TimerHandle);
+		}
+
+		void UnregisterSubscriptionById(std::uint64_t id)
+		{
+			EventBridgeState& bridge = Bridge();
+			for (const EventSubscription& subscription : bridge.Subscriptions)
+			{
+				if (subscription.Id == id)
+				{
+					CancelTimerIfAlive(subscription);
+					break;
+				}
+			}
+			bridge.Subscriptions.erase(
+				std::remove_if(bridge.Subscriptions.begin(), bridge.Subscriptions.end(),
+					[id](const EventSubscription& entry) { return entry.Id == id; }),
+				bridge.Subscriptions.end());
 		}
 
 		std::size_t DropOwnerSubscriptions(const Entity& entity, std::uint64_t generation)
@@ -328,13 +352,52 @@ namespace World
 			return base;
 		}
 
-		ScriptEventOwner RequireCurrentOwner(const char* method)
+		struct ActiveSceneGuard
 		{
+			Scene* Previous = nullptr;
+			explicit ActiveSceneGuard(Scene* scene)
+				: Previous(ScriptEngine::GetActiveScene())
+			{
+				ScriptEngine::SetActiveScene(scene);
+			}
+			~ActiveSceneGuard()
+			{
+				ScriptEngine::SetActiveScene(Previous);
+			}
+			ActiveSceneGuard(const ActiveSceneGuard&) = delete;
+			ActiveSceneGuard& operator=(const ActiveSceneGuard&) = delete;
+		};
+
+		struct ResolvedEventOwner
+		{
+			ScriptEventOwner EntityOwner;
+			ScriptScopeId ScopeId = kInvalidScriptScope;
+			std::string ScopePath;
+			bool ScopeOwned = false;
+		};
+
+		ResolvedEventOwner ResolveCurrentOwner(const char* method)
+		{
+			ResolvedEventOwner resolved;
 			ScriptEventOwner owner;
-			if (!TryGetCurrentScriptEventOwner(&owner) || !owner.ScenePtr || !owner.EntityRef.IsValid())
-				throw std::logic_error(std::string(method) +
-					" is only available inside a script instance callback (OnCreate/OnUpdate/OnUI/OnDestroy)");
-			return owner;
+			if (TryGetCurrentScriptEventOwner(&owner) && owner.ScenePtr && owner.EntityRef.IsValid())
+			{
+				resolved.EntityOwner = owner;
+				resolved.ScopeOwned = false;
+				return resolved;
+			}
+			const ScriptScopeId scopeId = ScriptEngine::CurrentLoadingScope();
+			Scene* activeScene = ScriptEngine::GetActiveScene();
+			if (scopeId != kInvalidScriptScope && ScriptScopeManager::IsScopeAlive(scopeId) && activeScene)
+			{
+				resolved.EntityOwner.ScenePtr = activeScene;
+				resolved.ScopeId = scopeId;
+				resolved.ScopePath = ScriptScopeManager::CurrentLoadingPath();
+				resolved.ScopeOwned = true;
+				return resolved;
+			}
+			throw std::logic_error(std::string(method) +
+				" is only available inside a script instance callback (OnCreate/OnUpdate/OnUI/OnDestroy) or a loading system/level script");
 		}
 
 
@@ -347,6 +410,7 @@ namespace World
 		void InvokeSubscriptionById(std::uint64_t id, const std::vector<ScriptEventValue>& values,
 			const char* phase)
 		{
+			(void)phase;
 			EventSubscription snapshot;
 			{
 				EventSubscription* subscription = FindSubscription(id);
@@ -356,7 +420,62 @@ namespace World
 			}
 			if (!snapshot.Callback.IsValid())
 			{
-				DropOwnerSubscriptions(snapshot.OwnerEntity, snapshot.OwnerGeneration);
+				if (snapshot.ScopeOwned)
+					UnregisterSubscriptionById(id);
+				else
+					DropOwnerSubscriptions(snapshot.OwnerEntity, snapshot.OwnerGeneration);
+				return;
+			}
+
+			if (snapshot.ScopeOwned)
+			{
+				if (!ScriptScopeManager::IsScopeAlive(snapshot.OwnerScopeId) ||
+					!ScriptScopeManager::ScopeEnvironment(snapshot.OwnerScopeId).IsValid())
+				{
+					UnregisterSubscriptionById(id);
+					return;
+				}
+				Scene* scene = snapshot.OwnerScene ? snapshot.OwnerScene : ScriptEngine::GetActiveScene();
+				std::vector<ScriptValue> arguments;
+				arguments.reserve(values.size());
+				try
+				{
+					for (const ScriptEventValue& value : values)
+					{
+						switch (value.Kind)
+						{
+							case ScriptEventValueKind::Number: arguments.push_back(ScriptValue::Number(value.Number)); break;
+							case ScriptEventValueKind::Boolean: arguments.push_back(ScriptValue::Boolean(value.Boolean)); break;
+							case ScriptEventValueKind::String: arguments.push_back(ScriptValue::String(value.String)); break;
+							case ScriptEventValueKind::Entity:
+								if (scene)
+									arguments.push_back(BoxEntityForScene(*scene, value.EntityHandle));
+								else
+									arguments.push_back(ScriptValue::Nil());
+								break;
+							default: break;
+						}
+					}
+				}
+				catch (const std::exception& error)
+				{
+					if (Log::GetCoreLogger())
+						WLD_CORE_ERROR("[Lua] event argument boxing failed ({0}): {1}", snapshot.Name, error.what());
+					return;
+				}
+
+				std::optional<ActiveSceneGuard> sceneGuard;
+				if (snapshot.OwnerScene)
+					sceneGuard.emplace(snapshot.OwnerScene);
+				ScriptScopeManager::CallbackScopeGuard scopeGuard(snapshot.OwnerScopeId, snapshot.OwnerScopePath);
+
+				std::string error;
+				if (!snapshot.Callback.Call(arguments.data(), arguments.size(), nullptr, &error))
+				{
+					if (Log::GetCoreLogger())
+						WLD_CORE_ERROR("[Lua] event callback '{0}' failed: {1}", snapshot.Name, error);
+					ScriptEngine::RecordScriptError("[Lua] event callback '" + snapshot.Name + "' failed: " + error);
+				}
 				return;
 			}
 
@@ -408,6 +527,71 @@ namespace World
 			}
 		}
 
+		void InvokeDynamicSubscriptionById(std::uint64_t id, const ScriptValue* args, std::size_t argCount)
+		{
+			EventSubscription snapshot;
+			{
+				EventSubscription* subscription = FindSubscription(id);
+				if (!subscription)
+					return;
+				snapshot = *subscription;
+			}
+			if (!snapshot.Callback.IsValid())
+			{
+				if (snapshot.ScopeOwned)
+					UnregisterSubscriptionById(id);
+				else
+					DropOwnerSubscriptions(snapshot.OwnerEntity, snapshot.OwnerGeneration);
+				return;
+			}
+
+			if (snapshot.ScopeOwned)
+			{
+				if (!ScriptScopeManager::IsScopeAlive(snapshot.OwnerScopeId) ||
+					!ScriptScopeManager::ScopeEnvironment(snapshot.OwnerScopeId).IsValid())
+				{
+					UnregisterSubscriptionById(id);
+					return;
+				}
+
+				std::optional<ActiveSceneGuard> sceneGuard;
+				if (snapshot.OwnerScene)
+					sceneGuard.emplace(snapshot.OwnerScene);
+				ScriptScopeManager::CallbackScopeGuard scopeGuard(snapshot.OwnerScopeId, snapshot.OwnerScopePath);
+
+				std::string error;
+				if (!snapshot.Callback.Call(args, argCount, nullptr, &error))
+				{
+					if (Log::GetCoreLogger())
+						WLD_CORE_ERROR("[Lua] event callback '{0}' failed: {1}", snapshot.Name, error);
+					ScriptEngine::RecordScriptError("[Lua] event callback '" + snapshot.Name + "' failed: " + error);
+				}
+				return;
+			}
+
+			Scene* scene = snapshot.OwnerScene;
+			if (!scene || !snapshot.OwnerEntity.IsValid())
+			{
+				DropOwnerSubscriptions(snapshot.OwnerEntity, snapshot.OwnerGeneration);
+				return;
+			}
+			Scene::ScriptCallbackScope scope(*scene, snapshot.OwnerEntity,
+				static_cast<entt::id_type>(snapshot.OwnerComponent), snapshot.OwnerGeneration);
+			if (!scope.IsValid())
+			{
+				DropOwnerSubscriptions(snapshot.OwnerEntity, snapshot.OwnerGeneration);
+				return;
+			}
+
+			std::string error;
+			if (!snapshot.Callback.Call(args, argCount, nullptr, &error))
+			{
+				if (Log::GetCoreLogger())
+					WLD_CORE_ERROR("[Lua] event callback '{0}' failed: {1}", snapshot.Name, error);
+				DropOwnerSubscriptions(snapshot.OwnerEntity, snapshot.OwnerGeneration);
+			}
+		}
+
 		void DispatchBusEvent(std::uint32_t typeId, const Gameplay::EventValue& value)
 		{
 			std::vector<ScriptEventValue> values;
@@ -423,7 +607,7 @@ namespace World
 
 			std::vector<std::uint64_t> ids;
 			for (const EventSubscription& subscription : Bridge().Subscriptions)
-				if (!subscription.IsTimer && subscription.TypeId == typeId)
+				if (!subscription.IsTimer && !subscription.DynamicEvent && subscription.TypeId == typeId)
 					ids.push_back(subscription.Id);
 			for (const std::uint64_t id : ids)
 				InvokeSubscriptionById(id, values, "Event");
@@ -434,30 +618,50 @@ namespace World
 		{
 			const std::size_t base = ReceiverOffset(args, count, 2, 2, "events:on(name, fn)");
 			const std::string name = RequireStringArgument(args[base], "events:on", "the event name");
-			const EventNameEntry* entry = FindEventName(name.c_str());
-			if (!entry)
-				throw std::logic_error("events:on: unknown event '" + name +
-					"'; register it with World::RegisterScriptEventName before use");
+			if (name.empty())
+				throw std::logic_error("events:on: event name must be a non-empty string");
 			ScriptFunctionRef callback;
 			if (!args[base + 1].AsFunction(&callback) || !callback.IsValid())
 				throw std::logic_error("events:on: the second argument must be a function");
-			const ScriptEventOwner owner = RequireCurrentOwner("events:on");
-			(void)RequireEventBus();
-			SubscribeNameOnBus(entry->TypeId);
+			const ResolvedEventOwner owner = ResolveCurrentOwner("events:on");
 
+			const EventNameEntry* entry = FindEventName(name.c_str());
 			EventSubscription subscription;
 			subscription.Id = Bridge().NextSubscriptionId++;
-			subscription.Name = entry->Name;
-			subscription.TypeId = entry->TypeId;
-			subscription.OwnerEntity = owner.EntityRef;
-			subscription.OwnerScene = owner.ScenePtr;
-			subscription.OwnerComponent = owner.Component;
-			subscription.OwnerGeneration = owner.Generation;
+			subscription.OwnerEntity = owner.EntityOwner.EntityRef;
+			subscription.OwnerScene = owner.EntityOwner.ScenePtr;
+			subscription.OwnerComponent = owner.EntityOwner.Component;
+			subscription.OwnerGeneration = owner.EntityOwner.Generation;
+			subscription.OwnerScopeId = owner.ScopeId;
+			subscription.OwnerScopePath = owner.ScopePath;
+			subscription.ScopeOwned = owner.ScopeOwned;
 			subscription.IsTimer = false;
-			subscription.SessionId = Bridge().BoundSessionId;
 			subscription.Callback = callback;
+
+			if (entry)
+			{
+				if (Gameplay::GameApp::TryGet())
+				{
+					(void)RequireEventBus();
+					SubscribeNameOnBus(entry->TypeId);
+				}
+				subscription.Name = entry->Name;
+				subscription.TypeId = entry->TypeId;
+				subscription.DynamicEvent = false;
+				subscription.SessionId = Bridge().BoundSessionId;
+			}
+			else
+			{
+				subscription.Name = name;
+				subscription.TypeId = Fnv1a32("script-dynamic-event:" + name);
+				subscription.DynamicEvent = true;
+				subscription.SessionId = Bridge().BoundSessionId;
+			}
+
 			const std::uint64_t id = subscription.Id;
 			Bridge().Subscriptions.push_back(std::move(subscription));
+			if (owner.ScopeOwned)
+				ScriptEngine::NoteScriptExternalSubscription(id, &UnregisterSubscriptionById);
 			return ScriptValue::Number(static_cast<double>(id));
 		}
 
@@ -468,10 +672,7 @@ namespace World
 			EventSubscription* subscription = FindSubscription(id);
 			if (!subscription || subscription->IsTimer)
 				return ScriptValue::Boolean(false);
-			Bridge().Subscriptions.erase(
-				std::remove_if(Bridge().Subscriptions.begin(), Bridge().Subscriptions.end(),
-					[&](const EventSubscription& entry) { return entry.Id == id; }),
-				Bridge().Subscriptions.end());
+			UnregisterSubscriptionById(id);
 			return ScriptValue::Boolean(true);
 		}
 
@@ -480,12 +681,37 @@ namespace World
 			const std::size_t base = ReceiverOffset(args, count, 1, kMaxSignatureArguments + 1,
 				"events:emit(name, ...)");
 			const std::string name = RequireStringArgument(args[base], "events:emit", "the event name");
-			const EventNameEntry* entry = FindEventName(name.c_str());
-			if (!entry)
-				throw std::logic_error("events:emit: unknown event '" + name +
-					"'; register it with World::RegisterScriptEventName before use");
+			if (name.empty())
+				throw std::logic_error("events:emit: event name must be a non-empty string");
 
 			const std::size_t valueCount = count - base - 1;
+			std::vector<ScriptValue> payloadArgs;
+			payloadArgs.reserve(valueCount);
+			for (std::size_t index = 0; index < valueCount; ++index)
+				payloadArgs.push_back(args[base + 1 + index]);
+
+			const EventNameEntry* entry = FindEventName(name.c_str());
+			if (!entry)
+			{
+				ScriptTaskScheduler::NotifyEvent(name,
+					payloadArgs.empty() ? nullptr : payloadArgs.data(), payloadArgs.size());
+
+				const std::uint32_t dynamicTypeId = Fnv1a32("script-dynamic-event:" + name);
+				std::vector<std::uint64_t> ids;
+				for (const EventSubscription& subscription : Bridge().Subscriptions)
+				{
+					if (!subscription.IsTimer && subscription.DynamicEvent &&
+						subscription.TypeId == dynamicTypeId && subscription.Name == name)
+					{
+						ids.push_back(subscription.Id);
+					}
+				}
+				for (const std::uint64_t id : ids)
+					InvokeDynamicSubscriptionById(id,
+						payloadArgs.empty() ? nullptr : payloadArgs.data(), payloadArgs.size());
+				return ScriptValue::Boolean(true);
+			}
+
 			if (valueCount != entry->ArgumentKinds.size())
 				throw std::logic_error("events:emit('" + name + "') expects " +
 					std::to_string(entry->ArgumentKinds.size()) + " argument(s) matching its registered signature '" +
@@ -546,11 +772,26 @@ namespace World
 			if (!SerializeScriptEventPayload(values, &payload, &error))
 				throw std::logic_error("events:emit('" + name + "') payload rejected: " + error);
 
-			ScriptEventOwner owner;
-			const bool hasOwner = TryGetCurrentScriptEventOwner(&owner);
-			const std::uint64_t source = hasOwner ? static_cast<std::uint32_t>(owner.EntityRef) : 0;
-			Gameplay::EventBus& bus = RequireEventBus();
-			bus.EmitDeferredRaw(entry->TypeId, payload.data(), payload.size(), source);
+			ScriptTaskScheduler::NotifyEvent(name,
+				payloadArgs.empty() ? nullptr : payloadArgs.data(), payloadArgs.size());
+
+			if (Gameplay::GameApp::TryGet())
+			{
+				ScriptEventOwner owner;
+				const bool hasOwner = TryGetCurrentScriptEventOwner(&owner);
+				const std::uint64_t source = hasOwner ? static_cast<std::uint32_t>(owner.EntityRef) : 0;
+				Gameplay::EventBus& bus = RequireEventBus();
+				bus.EmitDeferredRaw(entry->TypeId, payload.data(), payload.size(), source);
+			}
+			else
+			{
+				std::vector<std::uint64_t> ids;
+				for (const EventSubscription& subscription : Bridge().Subscriptions)
+					if (!subscription.IsTimer && !subscription.DynamicEvent && subscription.TypeId == entry->TypeId)
+						ids.push_back(subscription.Id);
+				for (const std::uint64_t id : ids)
+					InvokeSubscriptionById(id, values, "Event");
+			}
 			return ScriptValue::Boolean(true);
 		}
 
@@ -563,22 +804,27 @@ namespace World
 			ScriptFunctionRef callback;
 			if (!args[base + 1].AsFunction(&callback) || !callback.IsValid())
 				throw std::logic_error("timers:after: the second argument must be a function");
-			const ScriptEventOwner owner = RequireCurrentOwner("timers:after");
+			const ResolvedEventOwner owner = ResolveCurrentOwner("timers:after");
 			Gameplay::TimerService& timers = RequireTimerService();
 
 			EventSubscription subscription;
 			subscription.Id = Bridge().NextSubscriptionId++;
 			subscription.Name = "timers:after";
-			subscription.OwnerEntity = owner.EntityRef;
-			subscription.OwnerScene = owner.ScenePtr;
-			subscription.OwnerComponent = owner.Component;
-			subscription.OwnerGeneration = owner.Generation;
+			subscription.OwnerEntity = owner.EntityOwner.EntityRef;
+			subscription.OwnerScene = owner.EntityOwner.ScenePtr;
+			subscription.OwnerComponent = owner.EntityOwner.Component;
+			subscription.OwnerGeneration = owner.EntityOwner.Generation;
+			subscription.OwnerScopeId = owner.ScopeId;
+			subscription.OwnerScopePath = owner.ScopePath;
+			subscription.ScopeOwned = owner.ScopeOwned;
 			subscription.IsTimer = true;
 			subscription.SessionId = Bridge().BoundSessionId;
 			subscription.Callback = callback;
 			EventSubscription& stored = Bridge().Subscriptions.emplace_back(std::move(subscription));
 			const std::uint64_t id = stored.Id;
 			stored.TimerHandle = timers.After(seconds, [id] { InvokeSubscriptionById(id, {}, "Timer"); });
+			if (owner.ScopeOwned)
+				ScriptEngine::NoteScriptExternalSubscription(id, &UnregisterSubscriptionById);
 			return ScriptValue::Number(static_cast<double>(id));
 		}
 
@@ -600,25 +846,29 @@ namespace World
 					throw std::logic_error("timers:every expects count to be a non-negative integer (0 = forever)");
 				repeats = static_cast<std::uint32_t>(number);
 			}
-			const ScriptEventOwner owner = RequireCurrentOwner("timers:every");
+			const ResolvedEventOwner owner = ResolveCurrentOwner("timers:every");
 			Gameplay::TimerService& timers = RequireTimerService();
 
 			EventSubscription subscription;
 			subscription.Id = Bridge().NextSubscriptionId++;
 			subscription.Name = "timers:every";
-			subscription.OwnerEntity = owner.EntityRef;
-			subscription.OwnerScene = owner.ScenePtr;
-			subscription.OwnerComponent = owner.Component;
-			subscription.OwnerGeneration = owner.Generation;
+			subscription.OwnerEntity = owner.EntityOwner.EntityRef;
+			subscription.OwnerScene = owner.EntityOwner.ScenePtr;
+			subscription.OwnerComponent = owner.EntityOwner.Component;
+			subscription.OwnerGeneration = owner.EntityOwner.Generation;
+			subscription.OwnerScopeId = owner.ScopeId;
+			subscription.OwnerScopePath = owner.ScopePath;
+			subscription.ScopeOwned = owner.ScopeOwned;
 			subscription.IsTimer = true;
 			subscription.SessionId = Bridge().BoundSessionId;
 			subscription.Callback = callback;
 			EventSubscription& stored = Bridge().Subscriptions.emplace_back(std::move(subscription));
 			const std::uint64_t id = stored.Id;
 			stored.TimerHandle = timers.Every(seconds, [id] { InvokeSubscriptionById(id, {}, "Timer"); }, repeats);
+			if (owner.ScopeOwned)
+				ScriptEngine::NoteScriptExternalSubscription(id, &UnregisterSubscriptionById);
 			return ScriptValue::Number(static_cast<double>(id));
 		}
-
 		ScriptValue TimersCancelImpl(const ScriptValue* args, std::size_t count)
 		{
 			const std::size_t base = ReceiverOffset(args, count, 1, 1, "timers:cancel(handle)");

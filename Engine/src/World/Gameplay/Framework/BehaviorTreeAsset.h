@@ -75,4 +75,6 @@ namespace World::Gameplay
 		std::vector<BehaviorBlackboardKeyDesc> m_BlackboardKeys;
 		std::string m_BlackboardAssetPath;
 	};
+
+	WLD_API void ClearBehaviorTreeScriptCache();
 }

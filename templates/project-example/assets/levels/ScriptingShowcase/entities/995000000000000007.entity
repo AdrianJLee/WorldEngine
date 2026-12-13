@@ -1,0 +1,20 @@
+ChunkID: 0
+Entity:
+  World::UUIDComponent:
+    ID:
+      m_UUID: 995000000000000007
+  World::TagComponent:
+    Tag: EncounterDirector
+  World::TransformComponent:
+    Location: [0, 0.5, -8]
+    Rotation: [0, 0, 0]
+    Scale: [1, 1, 1]
+  Script::EncounterSpawner:
+    PatrolAnchor: 995000000000000008
+    HealStation: 995000000000000009
+    WaveCount: 2
+    PatrolSpeed: 3.5
+    EncounterActive: false
+    BannerText: "Dual Switches Cleared - Guardians Awake"
+  World::LevelEntityComponent:
+    DataLayerMask: 1

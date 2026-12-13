@@ -23,6 +23,7 @@
 #include "World/Script/Bindings/BindParticle.h"
 #include "World/Script/Bindings/BindCurve.h"
 #include "World/Script/Runtime/ScriptEngine.h"
+#include "World/Script/Runtime/ScriptTaskScheduler.h"
 #include "World/Script/Tooling/LuauFormatter.h"
 #include "World/Script/Tooling/LuauHighlighter.h"
 #include "World/Script/Tooling/LuauSyntax.h"
@@ -245,6 +246,10 @@ namespace
 		const ScriptServiceBinding* ecsTables = ScriptEcsBindings(&ecsCount);
 		for (std::size_t index = 0; index < ecsCount; ++index)
 			serviceList.push_back(&ecsTables[index]);
+		std::size_t taskCount = 0;
+		const ScriptServiceBinding* taskTables = ScriptTaskScheduler::TaskServiceBindings(&taskCount);
+		for (std::size_t index = 0; index < taskCount; ++index)
+			serviceList.push_back(&taskTables[index]);
 
 		std::size_t uiCount = 0;
 		const ScriptServiceBinding* uiTables = ScriptUiBindings(&uiCount);

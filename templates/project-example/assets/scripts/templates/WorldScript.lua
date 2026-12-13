@@ -1,15 +1,16 @@
+--!strict
 -- WorldEngine Luau Script Template (scripts/templates/WorldScript.lua)
--- When creating a new script from the Editor, this template is copied to
--- scripts/systems/script_<n>.luau and auto-loaded by ScriptEngine at runtime.
+-- Copied into scripts/systems/ when creating a new global ECS system script.
+-- Native Luau vector (vec3) is an immutable value type: always assign the whole vector back.
 
 local query = ecs:Query({ Comp.Transform, Comp.Velocity })
 
 ecs:AddSystem("NewSystem", function(dt: number)
-    query:Each(function(entity: Entity, transform: any, velocity: any)
-        transform.Location.x = transform.Location.x + velocity.Linear.x * dt
-        transform.Location.y = transform.Location.y + velocity.Linear.y * dt
-        transform.Location.z = transform.Location.z + velocity.Linear.z * dt
-    end)
+    for _entity, transform, velocity in query:Iter() do
+        transform.Location = transform.Location + velocity.Linear * dt
+    end
 end, Phase.Update)
 
+-- Reactive observers and subscriptions belong to this script's ScriptScope
+-- and are automatically cleaned up on hot reload:
 -- ecs:OnAdd(Comp.Tag, function(entity: Entity) print("tag added", entity:GetName()) end)

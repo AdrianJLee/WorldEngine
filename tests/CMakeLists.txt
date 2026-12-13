@@ -2864,3 +2864,24 @@ set_tests_properties(World.ModelAnimationTier0 PROPERTIES
     TIMEOUT 120
 )
 add_dependencies(WorldModelAnimationTier0Tests WeCopyRuntimeDllForTests)
+
+add_executable(WorldScriptOverhaulTests World/ScriptOverhaulTests.cpp)
+target_link_libraries(WorldScriptOverhaulTests PRIVATE World)
+target_compile_features(WorldScriptOverhaulTests PRIVATE cxx_std_17)
+target_compile_definitions(WorldScriptOverhaulTests PRIVATE
+    _CRT_SECURE_NO_WARNINGS
+    NOMINMAX
+)
+if(WIN32)
+    target_compile_definitions(WorldScriptOverhaulTests PRIVATE WLD_PLATFORM_WINDOWS)
+endif()
+if(MSVC)
+    target_compile_options(WorldScriptOverhaulTests PRIVATE /utf-8)
+endif()
+
+add_test(NAME World.ScriptOverhaul COMMAND WorldScriptOverhaulTests)
+set_tests_properties(World.ScriptOverhaul PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+    TIMEOUT 120
+)
+add_dependencies(WorldScriptOverhaulTests WeCopyRuntimeDllForTests)

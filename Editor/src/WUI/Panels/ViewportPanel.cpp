@@ -52,6 +52,8 @@
 #include "World/Level/AI/EQSCoverSystem.h"
 #include "World/Foliage/FoliageInteraction.h"
 #include "WUI/Common/EQSPreviewState.h"
+#include "World/Core/WorldContext.h"
+#include "World/Script/Runtime/ScriptComponentRegistry.h"
 
 
 namespace World
@@ -4947,6 +4949,110 @@ namespace World
 								const glm::vec3 arrowSide = glm::cross(arrowDir, glm::vec3(0, 1, 0)) * 0.25f;
 								PushOccludedWorldSegment(arrowEnd, arrowEnd - arrowDir * 0.35f + arrowSide, arrowCol, 2.2f, selectedHandle);
 								PushOccludedWorldSegment(arrowEnd, arrowEnd - arrowDir * 0.35f - arrowSide, arrowCol, 2.2f, selectedHandle);
+							}
+						}
+					}
+
+// ---- Script Component Entity-Reference Topology Links (Depth-Occluded 3D Gizmo) ----
+					if (selectedHandle != entt::null && registry.valid(selectedHandle)
+						&& registry.all_of<TransformComponent>(selectedHandle))
+					{
+						const auto resolveEntityWorldMatrix = [&registry](entt::entity handle) -> glm::mat4
+						{
+							if (const auto* wt = registry.try_get<WorldTransformComponent>(handle))
+								return wt->Matrix;
+							if (const auto* tf = registry.try_get<TransformComponent>(handle))
+								return tf->GetLocalMatrix();
+							return glm::mat4(1.0f);
+						};
+						const glm::mat4 srcWorld = resolveEntityWorldMatrix(selectedHandle);
+						const glm::vec3 srcPos = glm::vec3(srcWorld[3]);
+						const Schema::SchemaRegistry& schemas = overlayScene->GetContext().Schemas();
+
+						const auto drawOccludedDiamond = [&](const glm::vec3& center, float radius,
+							const Wui::WuiColor& color, entt::entity ignoreEnt)
+						{
+							const glm::vec3 px = center + glm::vec3(radius, 0.0f, 0.0f);
+							const glm::vec3 nx = center - glm::vec3(radius, 0.0f, 0.0f);
+							const glm::vec3 py = center + glm::vec3(0.0f, radius, 0.0f);
+							const glm::vec3 ny = center - glm::vec3(0.0f, radius, 0.0f);
+							const glm::vec3 pz = center + glm::vec3(0.0f, 0.0f, radius);
+							const glm::vec3 nz = center - glm::vec3(0.0f, 0.0f, radius);
+							const glm::vec3 eq[4] = { px, pz, nx, nz };
+							for (int k = 0; k < 4; ++k)
+							{
+								const glm::vec3& a = eq[k];
+								const glm::vec3& b = eq[(k + 1) % 4];
+								PushOccludedWorldSegment(a, b, color, 1.8f, ignoreEnt);
+								PushOccludedWorldSegment(py, a, color, 1.8f, ignoreEnt);
+								PushOccludedWorldSegment(ny, a, color, 1.8f, ignoreEnt);
+							}
+						};
+
+						const Wui::WuiColor linkColor { 0.25f, 0.88f, 1.0f, 0.95f };
+						const Wui::WuiColor arrowColor { 1.0f, 0.82f, 0.28f, 0.95f };
+
+						for (const Schema::TypeSchema* schema : schemas.List(Schema::TypeCategory::Component))
+						{
+							if (!schema || !schema->Storage || schema->Storage->ComponentId == 0)
+								continue;
+							const auto* storage = registry.storage(schema->Storage->ComponentId);
+							if (!storage || !storage->contains(selectedHandle))
+								continue;
+							const void* compInstance = storage->value(selectedHandle);
+							if (!compInstance)
+								continue;
+
+							for (const Schema::FieldSchema& field : schema->Fields)
+							{
+								if (!ScriptComponentRegistry::IsEntityReferenceField(field) || !field.Get)
+									continue;
+								const Schema::Value val = field.Get(compInstance);
+								uint64_t targetUuid = 0;
+								if (const auto* u64 = std::get_if<uint64_t>(&val))
+									targetUuid = *u64;
+								else if (const auto* i64 = std::get_if<int64_t>(&val))
+									targetUuid = *i64 >= 0 ? static_cast<uint64_t>(*i64) : 0ull;
+								if (targetUuid == 0)
+									continue;
+
+								Entity targetEntity = overlayScene->GetEntityByUUID(targetUuid);
+								if (!targetEntity.IsValid())
+									continue;
+								const entt::entity targetHandle = static_cast<entt::entity>(targetEntity);
+								if (targetHandle == selectedHandle || !registry.valid(targetHandle)
+									|| !registry.all_of<TransformComponent>(targetHandle))
+									continue;
+
+								const glm::mat4 dstWorld = resolveEntityWorldMatrix(targetHandle);
+								const glm::vec3 dstPos = glm::vec3(dstWorld[3]);
+								const glm::vec3 delta = dstPos - srcPos;
+								const float dist = glm::length(delta);
+								if (dist < 1e-4f)
+									continue;
+
+								const glm::vec3 dir = delta / dist;
+								const glm::vec3 refUp = (std::abs(dir.y) > 0.95f)
+									? glm::vec3(1.0f, 0.0f, 0.0f)
+									: glm::vec3(0.0f, 1.0f, 0.0f);
+								const glm::vec3 side = glm::normalize(glm::cross(dir, refUp));
+								const glm::vec3 up = glm::normalize(glm::cross(side, dir));
+
+								occ.PushOccludedWorldSegment(ctx, srcPos, dstPos, linkColor, 2.2f, selectedHandle);
+
+								const float arrowLen = std::clamp(dist * 0.12f, 0.22f, 0.65f);
+								const float arrowHalfW = arrowLen * 0.45f;
+								const glm::vec3 arrowTip = glm::mix(srcPos, dstPos, 0.72f);
+								const glm::vec3 arrowBase = arrowTip - dir * arrowLen;
+								occ.PushOccludedWorldSegment(ctx, arrowTip, arrowBase + side * arrowHalfW, arrowColor, 2.2f, selectedHandle);
+								occ.PushOccludedWorldSegment(ctx, arrowTip, arrowBase - side * arrowHalfW, arrowColor, 2.2f, selectedHandle);
+								occ.PushOccludedWorldSegment(ctx, arrowTip, arrowBase + up * arrowHalfW, arrowColor, 2.2f, selectedHandle);
+								occ.PushOccludedWorldSegment(ctx, arrowTip, arrowBase - up * arrowHalfW, arrowColor, 2.2f, selectedHandle);
+
+								const float srcDiamondR = std::clamp(dist * 0.035f, 0.12f, 0.28f);
+								const float dstDiamondR = std::clamp(dist * 0.045f, 0.16f, 0.34f);
+								drawOccludedDiamond(srcPos, srcDiamondR, linkColor, selectedHandle);
+								drawOccludedDiamond(dstPos, dstDiamondR, arrowColor, targetHandle);
 							}
 						}
 					}

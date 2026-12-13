@@ -15,15 +15,23 @@
 #include "World/Script/LuaType/LuaTypeHelpers.h"
 #include "World/Scene/Scene.h"
 #include "World/Script/Runtime/ScriptEngine.h"
+#include "World/Script/Runtime/ScriptScope.h"
+#include "World/Script/Runtime/ScriptTaskScheduler.h"
 #include "World/Schema/SchemaRegistry.h"
 #include "World/Script/Bindings/BindComponentAccess.h"
 #include "World/Script/Vm/LuauHeaders.h"
 #include "World/Script/Vm/LuauVm.h"
+#include "World/Script/Vm/Sandbox.h"
 #include "World/Script/Vm/ScriptBindingContext.h"
 #include "World/Script/Vm/ScriptRef.h"
 #include "World/Script/Vm/ScriptValue.h"
 
+#include <algorithm>
+#include <charconv>
+#include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <limits>
 #include <initializer_list>
 #include <stdexcept>
 #include <string>
@@ -35,6 +43,511 @@ namespace World
 	namespace
 	{
 		using LuaTypeDetail::NewUserdataOf;
+
+		const Schema::TypeSchema* FindComponentSchema(const Schema::SchemaRegistry& registry, const std::string& name)
+		{
+			const Schema::TypeSchema* schema = registry.Find(name);
+			if (schema && schema->Category == Schema::TypeCategory::Component && schema->Storage)
+				return schema;
+			if (name.find("::") == std::string::npos)
+			{
+				schema = registry.Find("Script::" + name);
+				if (schema && schema->Category == Schema::TypeCategory::Component && schema->Storage)
+					return schema;
+				schema = registry.Find("World::" + name);
+				if (schema && schema->Category == Schema::TypeCategory::Component && schema->Storage)
+					return schema;
+			}
+			return nullptr;
+		}
+
+		struct QueryState
+		{
+			std::vector<uint32_t> ComponentIds;
+			std::vector<std::string> ComponentNames;
+			std::vector<uint32_t> ExcludeComponentIds;
+			std::vector<uint32_t> ChangedComponentIds;
+			uint64_t LastQueryTick = 0;
+			std::vector<entt::entity> ScratchMatches;
+			std::vector<ScriptValue> PooledArgs;
+			bool InUse = false;
+		};
+
+		struct QueryStateHolder
+		{
+			std::shared_ptr<QueryState> State;
+		};
+
+		void DestroyQueryStateHolder(void* data)
+		{
+			static_cast<QueryStateHolder*>(data)->~QueryStateHolder();
+		}
+
+		constexpr std::size_t kMaxInlineIterProxies = 16;
+
+		struct QueryIterState
+		{
+			Scene* OwnerScene = nullptr;
+			std::vector<entt::entity> Matches;
+			std::size_t Cursor = 0;
+			std::size_t CompCount = 0;
+			std::vector<void*> ProxyHandles;
+			std::vector<ScriptValue> OverflowProxies;
+		};
+
+		void DestroyQueryIterState(void* data)
+		{
+			static_cast<QueryIterState*>(data)->~QueryIterState();
+		}
+
+		[[noreturn]] void RaiseQueryErrorFromTop(lua_State* state)
+		{
+			luaL_where(state, 1);
+			lua_insert(state, -2);
+			lua_concat(state, 2);
+			lua_error(state);
+		}
+
+		int QueryTracebackHandler(lua_State* state)
+		{
+			const int errorType = lua_type(state, 1);
+			if (errorType == LUA_TSTRING || errorType == LUA_TNUMBER)
+				lua_settop(state, 1);
+			else
+			{
+				lua_settop(state, 0);
+				lua_pushliteral(state, "(error object is not a string)");
+			}
+			lua_pushliteral(state, "\nstack traceback:\n");
+			luaL_traceback(state, state, nullptr, 1);
+			lua_concat(state, 3);
+			return 1;
+		}
+
+		const Schema::TypeSchema& ResolveLiveQuerySchema(const Scene& scene,
+			const QueryState& query, std::size_t index, const char* apiName)
+		{
+			const uint32_t componentId = query.ComponentIds[index];
+			const Schema::TypeSchema* schema = scene.GetContext().Schemas().FindByComponentId(componentId);
+			if (!schema || !schema->Storage)
+			{
+				const std::string label = (index < query.ComponentNames.size() && !query.ComponentNames[index].empty())
+					? ("'" + query.ComponentNames[index] + "' (id=" + std::to_string(componentId) + ")")
+					: ("id=" + std::to_string(componentId));
+				throw std::logic_error(std::string(apiName) + ": component type " + label +
+					" is no longer registered in this scene");
+			}
+			return *schema;
+		}
+
+		bool CollectQueryMatches(Scene& scene,
+			const std::vector<uint32_t>& componentIds,
+			const std::vector<uint32_t>& excludeComponentIds,
+			const std::vector<uint32_t>& changedComponentIds,
+			uint64_t& lastQueryTick,
+			std::vector<entt::entity>& outMatches)
+		{
+			outMatches.clear();
+			if (componentIds.empty())
+				return false;
+			const auto& registry = static_cast<const Scene*>(&scene)->GetRegistry();
+
+			std::vector<const entt::sparse_set*> storages;
+			storages.reserve(componentIds.size());
+			for (const uint32_t componentId : componentIds)
+			{
+				const auto* storage = registry.storage(componentId);
+				if (!storage || storage->empty())
+					return false;
+				storages.push_back(storage);
+			}
+
+			if (!changedComponentIds.empty() && lastQueryTick > 0)
+			{
+				bool anyChanged = false;
+				for (const uint32_t componentId : changedComponentIds)
+				{
+					if (scene.GetComponentChangeTick(componentId) >= lastQueryTick)
+					{
+						anyChanged = true;
+						break;
+					}
+				}
+				if (!anyChanged)
+					return false;
+			}
+			lastQueryTick = scene.CurrentWorldTick();
+
+			std::vector<const entt::sparse_set*> excludeStorages;
+			excludeStorages.reserve(excludeComponentIds.size());
+			for (const uint32_t componentId : excludeComponentIds)
+			{
+				const auto* storage = registry.storage(componentId);
+				if (storage && !storage->empty())
+					excludeStorages.push_back(storage);
+			}
+
+			std::size_t minIdx = 0;
+			std::size_t minSize = storages[0]->size();
+			for (std::size_t i = 1; i < storages.size(); ++i)
+			{
+				if (storages[i]->size() < minSize)
+				{
+					minSize = storages[i]->size();
+					minIdx = i;
+				}
+			}
+
+			const entt::sparse_set* leadStorage = storages[minIdx];
+			outMatches.reserve(minSize);
+			for (auto it = leadStorage->begin(); it != leadStorage->end(); ++it)
+			{
+				const entt::entity entity = *it;
+				if (!registry.valid(entity) || scene.IsPendingDestroy(entity))
+					continue;
+
+				bool matchesAll = true;
+				for (std::size_t i = 0; i < storages.size(); ++i)
+				{
+					if (i == minIdx) continue;
+					if (!storages[i]->contains(entity))
+					{
+						matchesAll = false;
+						break;
+					}
+				}
+				if (!matchesAll)
+					continue;
+
+				bool excluded = false;
+				for (const entt::sparse_set* excludeStorage : excludeStorages)
+				{
+					if (excludeStorage->contains(entity))
+					{
+						excluded = true;
+						break;
+					}
+				}
+				if (!excluded)
+					outMatches.push_back(entity);
+			}
+			return !outMatches.empty();
+		}
+
+		int QueryEachCFunction(lua_State* state)
+		{
+			const int baseTop = lua_gettop(state);
+			bool ok = false;
+			{
+				std::string errorMessage;
+				try
+				{
+					const auto* holder = static_cast<const QueryStateHolder*>(lua_touserdata(state, lua_upvalueindex(1)));
+					if (!holder || !holder->State)
+						throw std::logic_error("Query:Each internal state is invalid");
+					QueryState& query = *holder->State;
+
+					int callbackIdx = 0;
+					if (baseTop >= 2 && lua_isfunction(state, 2))
+						callbackIdx = 2;
+					else if (baseTop >= 1 && lua_isfunction(state, 1))
+						callbackIdx = 1;
+					else
+						throw std::logic_error("Query:Each requires a callback function");
+
+					Scene* scene = ScriptEngine::GetActiveScene();
+					if (!scene)
+						throw std::logic_error("Query:Each requires an active scene");
+
+					const bool reentrant = query.InUse;
+					struct InUseGuard
+					{
+						bool* Flag = nullptr;
+						explicit InUseGuard(bool* f) : Flag(f) { if (Flag) *Flag = true; }
+						~InUseGuard() { if (Flag) *Flag = false; }
+					};
+					InUseGuard guard(reentrant ? nullptr : &query.InUse);
+
+					const std::size_t compCount = query.ComponentIds.size();
+					const Schema::TypeSchema* inlineSchemas[16] {};
+					std::vector<const Schema::TypeSchema*> heapSchemas;
+					const Schema::TypeSchema** liveSchemas = inlineSchemas;
+					if (compCount > 16)
+					{
+						heapSchemas.resize(compCount, nullptr);
+						liveSchemas = heapSchemas.data();
+					}
+					for (std::size_t index = 0; index < compCount; ++index)
+						liveSchemas[index] = &ResolveLiveQuerySchema(*scene, query, index, "Query:Each");
+
+					std::vector<entt::entity> localMatches;
+					std::vector<entt::entity>& matches = reentrant ? localMatches : query.ScratchMatches;
+
+					if (CollectQueryMatches(*scene, query.ComponentIds, query.ExcludeComponentIds,
+							query.ChangedComponentIds, query.LastQueryTick, matches))
+					{
+						ScriptBindingContext& context = ScriptEngine::GetBindingContext();
+						const int argCount = static_cast<int>(1 + compCount);
+						if (!lua_checkstack(state, argCount * 2 + 8))
+							throw std::runtime_error("Query:Each Lua stack overflow");
+
+						lua_pushcfunction(state, &QueryTracebackHandler, "World.QueryEachTraceback");
+						const int errHandlerIdx = lua_gettop(state);
+						const int argBase = errHandlerIdx + 1;
+
+						Entity* entPtr = nullptr;
+						void* inlineProxies[16] {};
+						std::vector<void*> heapProxies;
+						void** proxyHandles = inlineProxies;
+						if (compCount > 16)
+						{
+							heapProxies.resize(compCount, nullptr);
+							proxyHandles = heapProxies.data();
+						}
+
+						if (!reentrant)
+						{
+							if (query.PooledArgs.size() != 1 + compCount)
+							{
+								std::vector<ScriptValue> pooled;
+								pooled.reserve(1 + compCount);
+								pooled.push_back(NewUserdataOf(context, "Entity", Entity()));
+								for (std::size_t index = 0; index < compCount; ++index)
+									pooled.push_back(MakeComponentProxy(context, Entity(), *liveSchemas[index]));
+								query.PooledArgs = std::move(pooled);
+							}
+							std::string pushError;
+							for (int i = 0; i < argCount; ++i)
+							{
+								if (!LuauDetail::PushValueToStack(state, query.PooledArgs[static_cast<std::size_t>(i)], &pushError))
+									throw std::runtime_error("Query:Each failed to push pooled argument: " + pushError);
+							}
+							context.UnwrapOnStack<Entity>(state, argBase, "Entity", &entPtr);
+							for (std::size_t i = 0; i < compCount; ++i)
+								proxyHandles[i] = ComponentProxyHandleOnStack(context, state, argBase + 1 + static_cast<int>(i));
+						}
+						else
+						{
+							void* rawEnt = context.PushNewUserdata(state, "Entity");
+							if (!rawEnt)
+								throw std::runtime_error("Query:Each failed to allocate Entity userdata");
+							entPtr = new (rawEnt) Entity();
+							for (std::size_t i = 0; i < compCount; ++i)
+								proxyHandles[i] = PushComponentProxy(context, state, Entity(), *liveSchemas[i]);
+						}
+
+						const auto& registry = static_cast<const Scene*>(scene)->GetRegistry();
+						Sandbox::Scope budget(state, Sandbox::GetDefaultPolicy(state));
+
+						for (const entt::entity entity : matches)
+						{
+							if (!registry.valid(entity) || scene->IsPendingDestroy(entity))
+								continue;
+
+							Entity entityHandle(scene, entity);
+							if (!entityHandle.IsValid())
+								continue;
+
+							if (entPtr)
+								*entPtr = entityHandle;
+							for (std::size_t i = 0; i < compCount; ++i)
+								SetComponentProxyEntity(proxyHandles[i], entityHandle);
+
+							lua_pushvalue(state, callbackIdx);
+							for (int slot = 0; slot < argCount; ++slot)
+								lua_pushvalue(state, argBase + slot);
+
+							const int status = lua_pcall(state, argCount, 0, errHandlerIdx);
+							if (status != 0)
+							{
+								const char* msg = lua_tostring(state, -1);
+								const std::string callError = msg ? msg : "script error";
+								lua_settop(state, baseTop);
+								throw std::runtime_error("[Luau ECS Query:Each] callback failed: " + callError);
+							}
+						}
+					}
+					lua_settop(state, baseTop);
+					ok = true;
+				}
+				catch (const std::exception& exception)
+				{
+					lua_settop(state, baseTop);
+					errorMessage = exception.what();
+				}
+				catch (...)
+				{
+					lua_settop(state, baseTop);
+					errorMessage = "unknown C++ exception";
+				}
+				if (!ok)
+					lua_pushlstring(state, errorMessage.data(), errorMessage.size());
+			}
+			if (!ok)
+				RaiseQueryErrorFromTop(state);
+			return 0;
+		}
+
+		int QueryIterNextCFunction(lua_State* state)
+		{
+			const int baseTop = lua_gettop(state);
+			bool ok = false;
+			int resultCount = 1;
+			{
+				std::string errorMessage;
+				try
+				{
+					auto* iter = static_cast<QueryIterState*>(lua_touserdata(state, lua_upvalueindex(1)));
+					if (!iter || iter->Cursor >= iter->Matches.size())
+					{
+						lua_pushnil(state);
+						resultCount = 1;
+						ok = true;
+					}
+					else
+					{
+						Scene* scene = ScriptEngine::GetActiveScene();
+						if (!scene || scene != iter->OwnerScene)
+						{
+							iter->Cursor = iter->Matches.size();
+							lua_pushnil(state);
+							resultCount = 1;
+							ok = true;
+						}
+						else
+						{
+							const auto& registry = static_cast<const Scene*>(scene)->GetRegistry();
+							bool emitted = false;
+							while (iter->Cursor < iter->Matches.size())
+							{
+								const entt::entity ent = iter->Matches[iter->Cursor++];
+								if (!registry.valid(ent) || scene->IsPendingDestroy(ent))
+									continue;
+								Entity entityHandle(scene, ent);
+								if (!entityHandle.IsValid())
+									continue;
+
+								ScriptBindingContext& context = ScriptEngine::GetBindingContext();
+								if (!lua_checkstack(state, static_cast<int>(iter->CompCount) + 4))
+									throw std::runtime_error("Query:Iter Lua stack overflow");
+
+								void* rawEnt = context.PushNewUserdata(state, "Entity");
+								if (!rawEnt)
+									throw std::runtime_error("Query:Iter failed to allocate Entity userdata");
+								new (rawEnt) Entity(entityHandle);
+
+								const std::size_t inlineCount = iter->ProxyHandles.size();
+								for (std::size_t i = 0; i < inlineCount; ++i)
+								{
+									SetComponentProxyEntity(iter->ProxyHandles[i], entityHandle);
+									lua_pushvalue(state, lua_upvalueindex(static_cast<int>(2 + i)));
+								}
+								for (const ScriptValue& ov : iter->OverflowProxies)
+								{
+									UpdateComponentProxyEntity(context, ov, entityHandle);
+									std::string pushError;
+									if (!LuauDetail::PushValueToStack(state, ov, &pushError))
+										throw std::runtime_error("Query:Iter failed to push proxy: " + pushError);
+								}
+								resultCount = static_cast<int>(1 + iter->CompCount);
+								emitted = true;
+								break;
+							}
+							if (!emitted)
+							{
+								lua_pushnil(state);
+								resultCount = 1;
+							}
+							ok = true;
+						}
+					}
+				}
+				catch (const std::exception& exception)
+				{
+					lua_settop(state, baseTop);
+					errorMessage = exception.what();
+				}
+				catch (...)
+				{
+					lua_settop(state, baseTop);
+					errorMessage = "unknown C++ exception";
+				}
+				if (!ok)
+					lua_pushlstring(state, errorMessage.data(), errorMessage.size());
+			}
+			if (!ok)
+				RaiseQueryErrorFromTop(state);
+			return resultCount;
+		}
+
+		int QueryIterCFunction(lua_State* state)
+		{
+			const int baseTop = lua_gettop(state);
+			bool ok = false;
+			{
+				std::string errorMessage;
+				try
+				{
+					const auto* holder = static_cast<const QueryStateHolder*>(lua_touserdata(state, lua_upvalueindex(1)));
+					if (!holder || !holder->State)
+						throw std::logic_error("Query:Iter internal state is invalid");
+					QueryState& query = *holder->State;
+
+					Scene* scene = ScriptEngine::GetActiveScene();
+					if (!scene)
+						throw std::logic_error("Query:Iter requires an active scene");
+
+					const std::size_t compCount = query.ComponentIds.size();
+					const Schema::TypeSchema* inlineSchemas[16] {};
+					std::vector<const Schema::TypeSchema*> heapSchemas;
+					const Schema::TypeSchema** liveSchemas = inlineSchemas;
+					if (compCount > 16)
+					{
+						heapSchemas.resize(compCount, nullptr);
+						liveSchemas = heapSchemas.data();
+					}
+					for (std::size_t index = 0; index < compCount; ++index)
+						liveSchemas[index] = &ResolveLiveQuerySchema(*scene, query, index, "Query:Iter");
+
+					const std::size_t inlineCount = (std::min)(compCount, kMaxInlineIterProxies);
+					if (!lua_checkstack(state, static_cast<int>(inlineCount) + 4))
+						throw std::runtime_error("Query:Iter Lua stack overflow");
+
+					void* rawIter = lua_newuserdatadtor(state, sizeof(QueryIterState), &DestroyQueryIterState);
+					auto* iter = new (rawIter) QueryIterState();
+					iter->OwnerScene = scene;
+					iter->CompCount = compCount;
+
+					CollectQueryMatches(*scene, query.ComponentIds, query.ExcludeComponentIds,
+						query.ChangedComponentIds, query.LastQueryTick, iter->Matches);
+
+					ScriptBindingContext& context = ScriptEngine::GetBindingContext();
+					iter->ProxyHandles.reserve(inlineCount);
+					for (std::size_t i = 0; i < inlineCount; ++i)
+						iter->ProxyHandles.push_back(PushComponentProxy(context, state, Entity(), *liveSchemas[i]));
+					for (std::size_t i = inlineCount; i < compCount; ++i)
+						iter->OverflowProxies.push_back(MakeComponentProxy(context, Entity(), *liveSchemas[i]));
+
+					lua_pushcclosurek(state, &QueryIterNextCFunction, "Query:Iter.next", static_cast<int>(1 + inlineCount), nullptr);
+					ok = true;
+				}
+				catch (const std::exception& exception)
+				{
+					lua_settop(state, baseTop);
+					errorMessage = exception.what();
+				}
+				catch (...)
+				{
+					lua_settop(state, baseTop);
+					errorMessage = "unknown C++ exception";
+				}
+				if (!ok)
+					lua_pushlstring(state, errorMessage.data(), errorMessage.size());
+			}
+			if (!ok)
+				RaiseQueryErrorFromTop(state);
+			return 1;
+		}
 
 		bool ParseSystemPhase(const std::string& name, Gameplay::SystemPhase* out)
 		{
@@ -248,24 +761,24 @@ namespace World
 				throw std::logic_error("ecs:Query requires an active scene");
 
 			auto& schemaRegistry = activeScene->GetContext().Schemas();
-			std::vector<const Schema::TypeSchema*> schemas;
-			schemas.reserve(componentNames.size());
+			std::vector<uint32_t> componentIds;
+			componentIds.reserve(componentNames.size());
 			for (const auto& name : componentNames)
 			{
-				const Schema::TypeSchema* type = schemaRegistry.Find(name);
-				if (!type || type->Category != Schema::TypeCategory::Component || !type->Storage)
+				const Schema::TypeSchema* type = FindComponentSchema(schemaRegistry, name);
+				if (!type)
 					throw std::logic_error("ecs:Query: '" + name + "' is not a registered component type");
-				schemas.push_back(type);
+				componentIds.push_back(type->Storage->ComponentId);
 			}
 
-			std::vector<const Schema::TypeSchema*> excludeSchemas;
-			excludeSchemas.reserve(withoutNames.size());
+			std::vector<uint32_t> excludeComponentIds;
+			excludeComponentIds.reserve(withoutNames.size());
 			for (const auto& name : withoutNames)
 			{
-				const Schema::TypeSchema* type = schemaRegistry.Find(name);
-				if (!type || type->Category != Schema::TypeCategory::Component || !type->Storage)
+				const Schema::TypeSchema* type = FindComponentSchema(schemaRegistry, name);
+				if (!type)
 					throw std::logic_error("ecs:Query: '" + name + "' is not a registered component type");
-				excludeSchemas.push_back(type);
+				excludeComponentIds.push_back(type->Storage->ComponentId);
 			}
 
 			LuauVm* vm = bindings.Vm();
@@ -276,191 +789,73 @@ namespace World
 			if (!queryTable.IsValid())
 				throw std::logic_error("ecs:Query: failed to create query table");
 
-			std::vector<const Schema::TypeSchema*> changedSchemas;
-			changedSchemas.reserve(changedNames.size());
+			std::vector<uint32_t> changedComponentIds;
+			changedComponentIds.reserve(changedNames.size());
 			for (const auto& name : changedNames)
 			{
-				const Schema::TypeSchema* type = schemaRegistry.Find(name);
-				if (!type || type->Category != Schema::TypeCategory::Component || !type->Storage)
+				const Schema::TypeSchema* type = FindComponentSchema(schemaRegistry, name);
+				if (!type)
 					throw std::logic_error("ecs:Query: '" + name + "' is not a registered component type in changed list");
-				changedSchemas.push_back(type);
+				changedComponentIds.push_back(type->Storage->ComponentId);
 			}
 
-			auto lastQueryTick = std::make_shared<uint64_t>(0);
-			auto pooledCallArgs = std::make_shared<std::vector<ScriptValue>>();
+			auto queryState = std::make_shared<QueryState>();
+			queryState->ComponentIds = std::move(componentIds);
+			queryState->ComponentNames = std::move(componentNames);
+			queryState->ExcludeComponentIds = std::move(excludeComponentIds);
+			queryState->ChangedComponentIds = std::move(changedComponentIds);
 
-			// Method: Each(callback)
-			queryTable.SetField("Each", bindings.CreateFunction("Query:Each",
-				[schemas, excludeSchemas, changedSchemas, lastQueryTick, pooledCallArgs](const ScriptValue* eachArgs, std::size_t eachCount) -> ScriptValue
-				{
-					ScriptFunctionRef callback;
-					if (eachCount >= 2 && eachArgs[1].AsFunction(&callback))
-					{
-					}
-					else if (eachCount >= 1 && eachArgs[0].AsFunction(&callback))
-					{
-					}
-					else
-					{
-						throw std::logic_error("Query:Each requires a callback function");
-					}
+			// Methods: Each(callback) and Iter() bound directly as low-overhead C closures
+			lua_State* state = vm->State();
+			const int baseTop = lua_gettop(state);
+			if (!queryTable.Push(state))
+			{
+				lua_settop(state, baseTop);
+				throw std::logic_error("ecs:Query: failed to push query table");
+			}
+			const int tableIndex = lua_gettop(state);
 
-					if (!callback.IsValid())
-						throw std::logic_error("Query:Each callback is invalid");
+			void* eachRaw = lua_newuserdatadtor(state, sizeof(QueryStateHolder), &DestroyQueryStateHolder);
+			new (eachRaw) QueryStateHolder{ queryState };
+			lua_pushcclosurek(state, &QueryEachCFunction, "Query:Each", 1, nullptr);
+			lua_setfield(state, tableIndex, "Each");
 
-					Scene* scene = ScriptEngine::GetActiveScene();
-					if (!scene)
-						throw std::logic_error("Query:Each requires an active scene");
+			void* iterRaw = lua_newuserdatadtor(state, sizeof(QueryStateHolder), &DestroyQueryStateHolder);
+			new (iterRaw) QueryStateHolder{ queryState };
+			lua_pushcclosurek(state, &QueryIterCFunction, "Query:Iter", 1, nullptr);
+			lua_setfield(state, tableIndex, "Iter");
 
-					const auto& registry = static_cast<const Scene*>(scene)->GetRegistry();
-					ScriptBindingContext& context = ScriptEngine::GetBindingContext();
-
-					std::vector<const entt::sparse_set*> storages;
-					storages.reserve(schemas.size());
-					for (const auto* schema : schemas)
-					{
-						const auto* storage = registry.storage(schema->Storage->ComponentId);
-						if (!storage || storage->empty())
-							return ScriptValue::Nil();
-						storages.push_back(storage);
-					}
-
-					std::vector<const entt::sparse_set*> excludeStorages;
-					excludeStorages.reserve(excludeSchemas.size());
-					for (const auto* schema : excludeSchemas)
-					{
-						const auto* storage = registry.storage(schema->Storage->ComponentId);
-						if (storage && !storage->empty())
-							excludeStorages.push_back(storage);
-					}
-
-					std::size_t minIdx = 0;
-					std::size_t minSize = storages[0]->size();
-					for (std::size_t i = 1; i < storages.size(); ++i)
-					{
-						if (storages[i]->size() < minSize)
-						{
-							minSize = storages[i]->size();
-							minIdx = i;
-						}
-					}
-
-					const entt::sparse_set* leadStorage = storages[minIdx];
-					std::vector<entt::entity> matches;
-					matches.reserve(minSize);
-					for (auto it = leadStorage->begin(); it != leadStorage->end(); ++it)
-					{
-						entt::entity entity = *it;
-						if (!registry.valid(entity) || scene->IsPendingDestroy(entity))
-							continue;
-
-						bool matchesAll = true;
-						for (std::size_t i = 0; i < storages.size(); ++i)
-						{
-							if (i == minIdx) continue;
-							if (!storages[i]->contains(entity))
-							{
-								matchesAll = false;
-								break;
-							}
-						}
-						if (!matchesAll)
-							continue;
-
-						bool excluded = false;
-						for (const entt::sparse_set* excludeStorage : excludeStorages)
-						{
-							if (excludeStorage->contains(entity))
-							{
-								excluded = true;
-								break;
-							}
-						}
-						if (!excluded)
-							matches.push_back(entity);
-					}
-
-					if (!changedSchemas.empty() && *lastQueryTick > 0)
-					{
-						bool anyChanged = false;
-						for (const auto* cs : changedSchemas)
-						{
-							if (scene->GetComponentChangeTick(cs->Storage->ComponentId) >= *lastQueryTick)
-							{
-								anyChanged = true;
-								break;
-							}
-						}
-						if (!anyChanged)
-							return ScriptValue::Nil();
-					}
-					*lastQueryTick = scene->CurrentWorldTick();
-
-					if (pooledCallArgs->empty())
-					{
-						pooledCallArgs->reserve(1 + schemas.size());
-						pooledCallArgs->push_back(NewUserdataOf(context, "Entity", Entity()));
-						for (const auto* schema : schemas)
-						{
-							pooledCallArgs->push_back(MakeComponentProxy(context, Entity(), *schema));
-						}
-					}
-					auto& callArgs = *pooledCallArgs;
-
-					for (entt::entity entity : matches)
-					{
-						if (!registry.valid(entity) || scene->IsPendingDestroy(entity))
-							continue;
-
-						Entity entityHandle(scene, entity);
-						if (!entityHandle.IsValid())
-							continue;
-
-						Entity* entPtr = nullptr;
-						if (context.Unwrap<Entity>("Entity", callArgs[0], &entPtr) && entPtr)
-							*entPtr = entityHandle;
-
-						for (std::size_t i = 0; i < schemas.size(); ++i)
-						{
-							UpdateComponentProxyEntity(context, callArgs[1 + i], entityHandle);
-						}
-
-						ScriptValue result;
-						std::string callError;
-						if (!callback.Call(callArgs, &result, &callError))
-						{
-							throw std::runtime_error("[Luau ECS Query:Each] callback failed: " + callError);
-						}
-					}
-
-					return ScriptValue::Nil();
-				}));
+			lua_settop(state, baseTop);
 
 			// Method: Count()
 			queryTable.SetField("Count", bindings.CreateFunction("Query:Count",
-				[schemas, excludeSchemas](const ScriptValue*, std::size_t) -> ScriptValue
+				[queryState](const ScriptValue*, std::size_t) -> ScriptValue
 				{
 					Scene* scene = ScriptEngine::GetActiveScene();
 					if (!scene)
 						throw std::logic_error("Query:Count requires an active scene");
 
 					const auto& registry = static_cast<const Scene*>(scene)->GetRegistry();
+					const auto& reqIds = queryState->ComponentIds;
+					const auto& excIds = queryState->ExcludeComponentIds;
+					if (reqIds.empty())
+						return ScriptValue::Number(0.0);
 
 					std::vector<const entt::sparse_set*> storages;
-					storages.reserve(schemas.size());
-					for (const auto* schema : schemas)
+					storages.reserve(reqIds.size());
+					for (const uint32_t componentId : reqIds)
 					{
-						const auto* storage = registry.storage(schema->Storage->ComponentId);
+						const auto* storage = registry.storage(componentId);
 						if (!storage || storage->empty())
 							return ScriptValue::Number(0.0);
 						storages.push_back(storage);
 					}
 
 					std::vector<const entt::sparse_set*> excludeStorages;
-					excludeStorages.reserve(excludeSchemas.size());
-					for (const auto* schema : excludeSchemas)
+					excludeStorages.reserve(excIds.size());
+					for (const uint32_t componentId : excIds)
 					{
-						const auto* storage = registry.storage(schema->Storage->ComponentId);
+						const auto* storage = registry.storage(componentId);
 						if (storage && !storage->empty())
 							excludeStorages.push_back(storage);
 					}
@@ -480,7 +875,7 @@ namespace World
 					double countMatches = 0.0;
 					for (auto it = leadStorage->begin(); it != leadStorage->end(); ++it)
 					{
-						entt::entity entity = *it;
+						const entt::entity entity = *it;
 						if (!registry.valid(entity) || scene->IsPendingDestroy(entity))
 							continue;
 
@@ -543,6 +938,8 @@ namespace World
 			float interval = 0.0f;
 			std::function<bool()> condition = nullptr;
 			ScriptFunctionRef updateFn;
+			const ScriptScopeId ownerScope = ScriptScopeManager::CurrentLoadingScope();
+			const std::string ownerPath = ScriptScopeManager::CurrentLoadingPath();
 
 			if (remaining == 1 && args[startIndex].IsTable())
 			{
@@ -581,8 +978,9 @@ namespace World
 					ScriptFunctionRef condFn;
 					if (condVal.AsFunction(&condFn) && condFn.IsValid())
 					{
-						condition = [condFn]() mutable -> bool
+						condition = [condFn, ownerScope, ownerPath]() mutable -> bool
 						{
+							ScriptScopeManager::CallbackScopeGuard scopeGuard(ownerScope, ownerPath);
 							ScriptValue res;
 							std::string err;
 							if (!condFn.Call(nullptr, 0, &res, &err))
@@ -640,8 +1038,9 @@ namespace World
 								ScriptFunctionRef condFn;
 								if (condVal.AsFunction(&condFn) && condFn.IsValid())
 								{
-									condition = [condFn]() mutable -> bool
+									condition = [condFn, ownerScope, ownerPath]() mutable -> bool
 									{
+										ScriptScopeManager::CallbackScopeGuard scopeGuard(ownerScope, ownerPath);
 										ScriptValue res;
 										std::string err;
 										if (!condFn.Call(nullptr, 0, &res, &err))
@@ -685,10 +1084,11 @@ namespace World
 			activeScene->RegisterFrameSystem({
 				name,
 				false,
-				[updateFn, name](Timestep ts)
+				[updateFn, name, ownerScope, ownerPath](Timestep ts)
 				{
 					WLD_TRACE_SCOPE("Lua.Update");
 					WLD_MEM_TAG("Script");
+					ScriptScopeManager::CallbackScopeGuard scopeGuard(ownerScope, ownerPath);
 					ScriptValue result;
 					std::string callError;
 					const ScriptValue fnArgs[] = { ScriptValue::Number(static_cast<double>(ts.GetSeconds())) };
@@ -736,10 +1136,13 @@ namespace World
 			if (!activeScene)
 				throw std::logic_error("ecs:AddStartupSystem requires an active scene");
 
+			const ScriptScopeId ownerScope = ScriptScopeManager::CurrentLoadingScope();
+			const std::string ownerPath = ScriptScopeManager::CurrentLoadingPath();
 			activeScene->RegisterStartupSystem({
 				name,
-				[fn, name](Scene&)
+				[fn, name, ownerScope, ownerPath](Scene&)
 				{
+					ScriptScopeManager::CallbackScopeGuard scopeGuard(ownerScope, ownerPath);
 					ScriptValue res;
 					std::string err;
 					if (!fn.Call(nullptr, 0, &res, &err))
@@ -750,7 +1153,7 @@ namespace World
 					}
 				}
 			});
-			ScriptEngine::NoteScriptSystem(name);
+			ScriptEngine::NoteScriptStartupSystem(name);
 			return ScriptValue::Boolean(true);
 		}
 
@@ -778,10 +1181,13 @@ namespace World
 			if (!activeScene)
 				throw std::logic_error("ecs:AddTeardownSystem requires an active scene");
 
+			const ScriptScopeId ownerScope = ScriptScopeManager::CurrentLoadingScope();
+			const std::string ownerPath = ScriptScopeManager::CurrentLoadingPath();
 			activeScene->RegisterTeardownSystem({
 				name,
-				[fn, name](Scene&)
+				[fn, name, ownerScope, ownerPath](Scene&)
 				{
+					ScriptScopeManager::CallbackScopeGuard scopeGuard(ownerScope, ownerPath);
 					ScriptValue res;
 					std::string err;
 					if (!fn.Call(nullptr, 0, &res, &err))
@@ -791,7 +1197,7 @@ namespace World
 					}
 				}
 			});
-			ScriptEngine::NoteScriptSystem(name);
+			ScriptEngine::NoteScriptTeardownSystem(name);
 			return ScriptValue::Boolean(true);
 		}
 
@@ -820,22 +1226,37 @@ namespace World
 				throw std::logic_error("ecs:OnChange requires an active scene");
 
 			auto& schemaRegistry = activeScene->GetContext().Schemas();
-			const Schema::TypeSchema* schema = schemaRegistry.Find(compName);
-			if (!schema || schema->Category != Schema::TypeCategory::Component || !schema->Storage)
+			const Schema::TypeSchema* schema = FindComponentSchema(schemaRegistry, compName);
+			if (!schema)
 				throw std::logic_error("ecs:OnChange: '" + compName + "' is not a registered component type");
 
-			const entt::id_type componentId = schema->Storage->ComponentId;
+			const uint32_t componentId = schema->Storage->ComponentId;
+			const ScriptScopeId ownerScope = ScriptScopeManager::CurrentLoadingScope();
+			const std::string ownerPath = ScriptScopeManager::CurrentLoadingPath();
 			const uint64_t handle = activeScene->AddComponentChangeObserver(
 				componentId,
-				[fn, compName, schema](Entity entity)
+				[fn, compName, componentId, ownerScope, ownerPath](Entity entity)
 				{
 					if (!entity.IsValid())
 						return;
 
+					Scene* entityScene = entity.GetScene();
+					if (!entityScene)
+						return;
+
+					const Schema::TypeSchema* liveSchema = entityScene->GetContext().Schemas().FindByComponentId(componentId);
+					if (!liveSchema || !liveSchema->Storage)
+					{
+						if (Log::GetCoreLogger())
+							WLD_CORE_ERROR("[Luau ECS OnChange('{}')] component type (id={}) is no longer registered", compName, componentId);
+						return;
+					}
+
+					ScriptScopeManager::CallbackScopeGuard scopeGuard(ownerScope, ownerPath);
 					ScriptBindingContext& context = ScriptEngine::GetBindingContext();
 					const ScriptValue callArgs[] = {
 						NewUserdataOf(context, "Entity", entity),
-						MakeComponentProxy(context, entity, *schema)
+						MakeComponentProxy(context, entity, *liveSchema)
 					};
 					ScriptValue result;
 					std::string callError;
@@ -846,6 +1267,7 @@ namespace World
 					}
 				});
 
+			ScriptEngine::NoteScriptChangeObserver(handle);
 			return ScriptValue::Number(static_cast<double>(handle));
 		}
 
@@ -1793,6 +2215,7 @@ namespace World
 			if (!scene)
 				throw std::logic_error("ecs:DestroyEntity requires an active scene");
 
+			ScriptTaskScheduler::CancelEntityTasks(*entity);
 			scene->DestroyEntity(*entity);
 			return ScriptValue::Nil();
 		}
@@ -1833,6 +2256,8 @@ namespace World
 			std::uint64_t Id = 0;
 			bool Trigger = false;             // false = ContactEvent,true = TriggerEvent
 			ScriptFunctionRef Callback;
+			ScriptScopeId OwnerScope = kInvalidScriptScope;
+			std::string OwnerPath;
 		};
 
 		struct PhysicsEventDispatchState
@@ -1885,10 +2310,12 @@ namespace World
 				WLD_CORE_ERROR("[Luau ECS {}] callback error: {}", api, error);
 		}
 
-		void DispatchContactToLua(const ScriptFunctionRef& callback, Scene& scene, const Physics::ContactEvent& event)
+		void DispatchContactToLua(const ScriptFunctionRef& callback, ScriptScopeId ownerScope,
+			const std::string& ownerPath, Scene& scene, const Physics::ContactEvent& event)
 		{
 			try
 			{
+				ScriptScopeManager::CallbackScopeGuard scopeGuard(ownerScope, ownerPath);
 				ScriptTableRef payload = ScriptEngine::GetState().CreateTable();
 				payload.SetField("a", BoxEntityForScene(scene, event.EntityA));
 				payload.SetField("b", BoxEntityForScene(scene, event.EntityB));
@@ -1929,10 +2356,12 @@ namespace World
 			}
 		}
 
-		void DispatchTriggerToLua(const ScriptFunctionRef& callback, Scene& scene, const Physics::TriggerEvent& event)
+		void DispatchTriggerToLua(const ScriptFunctionRef& callback, ScriptScopeId ownerScope,
+			const std::string& ownerPath, Scene& scene, const Physics::TriggerEvent& event)
 		{
 			try
 			{
+				ScriptScopeManager::CallbackScopeGuard scopeGuard(ownerScope, ownerPath);
 				ScriptTableRef payload = ScriptEngine::GetState().CreateTable();
 				payload.SetField("sensor", BoxEntityForScene(scene, event.SensorEntity));
 				payload.SetField("other", BoxEntityForScene(scene, event.OtherEntity));
@@ -1967,6 +2396,8 @@ namespace World
 			{
 				ScriptFunctionRef Callback;
 				bool Trigger = false;
+				ScriptScopeId OwnerScope = kInvalidScriptScope;
+				std::string OwnerPath;
 			};
 			std::vector<Subscriber> subscribers;
 			subscribers.reserve(state.Subscriptions.size());
@@ -1974,18 +2405,18 @@ namespace World
 			{
 				if (!subscription.Callback.IsValid())
 					continue;
-				subscribers.push_back({ subscription.Callback, subscription.Trigger });
+				subscribers.push_back({ subscription.Callback, subscription.Trigger, subscription.OwnerScope, subscription.OwnerPath });
 			}
 
 			for (const Physics::ContactEvent& event : contacts)
 				for (const Subscriber& subscriber : subscribers)
 					if (!subscriber.Trigger)
-						DispatchContactToLua(subscriber.Callback, scene, event);
+						DispatchContactToLua(subscriber.Callback, subscriber.OwnerScope, subscriber.OwnerPath, scene, event);
 
 			for (const Physics::TriggerEvent& event : triggers)
 				for (const Subscriber& subscriber : subscribers)
 					if (subscriber.Trigger)
-						DispatchTriggerToLua(subscriber.Callback, scene, event);
+						DispatchTriggerToLua(subscriber.Callback, subscriber.OwnerScope, subscriber.OwnerPath, scene, event);
 		}
 
 		PhysicsEventDispatchState& EnsurePhysicsEventDispatch(Scene& scene)
@@ -2042,6 +2473,11 @@ namespace World
 			return false;
 		}
 
+		void UnregisterPhysicsSubscriptionByHandle(std::uint64_t handle)
+		{
+			(void)RemovePhysicsEventSubscription(handle);
+		}
+
 		ScriptValue SubscribePhysicsEventsImpl(const ScriptValue* args, std::size_t count, bool trigger, const char* api)
 		{
 			std::size_t startIndex = 0;
@@ -2061,7 +2497,10 @@ namespace World
 
 			PhysicsEventDispatchState& state = EnsurePhysicsEventDispatch(*activeScene);
 			const std::uint64_t handle = NextPhysicsEventHandle();
-			state.Subscriptions.push_back({ handle, trigger, fn });
+			const ScriptScopeId ownerScope = ScriptScopeManager::CurrentLoadingScope();
+			const std::string ownerPath = ScriptScopeManager::CurrentLoadingPath();
+			state.Subscriptions.push_back({ handle, trigger, fn, ownerScope, ownerPath });
+			ScriptEngine::NoteScriptExternalSubscription(handle, &UnregisterPhysicsSubscriptionByHandle);
 			return ScriptValue::Number(static_cast<double>(handle));
 		}
 
@@ -2080,6 +2519,8 @@ namespace World
 		{
 			std::uint64_t Id = 0;
 			ScriptFunctionRef Callback;
+			ScriptScopeId OwnerScope = kInvalidScriptScope;
+			std::string OwnerPath;
 		};
 
 		struct AnimationEventDispatchState
@@ -2103,10 +2544,12 @@ namespace World
 			return ++next;
 		}
 
-		void DispatchAnimationEventToLua(const ScriptFunctionRef& callback, Scene& scene, const Animation::AnimationEvent& event)
+		void DispatchAnimationEventToLua(const ScriptFunctionRef& callback, ScriptScopeId ownerScope,
+			const std::string& ownerPath, Scene& scene, const Animation::AnimationEvent& event)
 		{
 			try
 			{
+				ScriptScopeManager::CallbackScopeGuard scopeGuard(ownerScope, ownerPath);
 				ScriptTableRef payload = ScriptEngine::GetState().CreateTable();
 				payload.SetField("entity", BoxEntityForScene(scene, event.Entity));
 				payload.SetField("tag", ScriptValue::String(event.EventTag));
@@ -2139,15 +2582,21 @@ namespace World
 			if (state.Subscriptions.empty() || animEvents.empty())
 				return;
 
-			std::vector<ScriptFunctionRef> subscribers;
+			struct AnimSubscriber
+			{
+				ScriptFunctionRef Callback;
+				ScriptScopeId OwnerScope = kInvalidScriptScope;
+				std::string OwnerPath;
+			};
+			std::vector<AnimSubscriber> subscribers;
 			subscribers.reserve(state.Subscriptions.size());
 			for (const auto& sub : state.Subscriptions)
 				if (sub.Callback.IsValid())
-					subscribers.push_back(sub.Callback);
+					subscribers.push_back({ sub.Callback, sub.OwnerScope, sub.OwnerPath });
 
 			for (const Animation::AnimationEvent& event : animEvents)
-				for (const auto& cb : subscribers)
-					DispatchAnimationEventToLua(cb, scene, event);
+				for (const AnimSubscriber& sub : subscribers)
+					DispatchAnimationEventToLua(sub.Callback, sub.OwnerScope, sub.OwnerPath, scene, event);
 		}
 
 		AnimationEventDispatchState& EnsureAnimationEventDispatch(Scene& scene)
@@ -2204,6 +2653,11 @@ namespace World
 			return false;
 		}
 
+		void UnregisterAnimationSubscriptionByHandle(std::uint64_t handle)
+		{
+			(void)RemoveAnimationEventSubscription(handle);
+		}
+
 		ScriptValue OnAnimationEventImpl(const ScriptValue* args, std::size_t count)
 		{
 			std::size_t startIndex = 0;
@@ -2222,7 +2676,10 @@ namespace World
 
 			AnimationEventDispatchState& state = EnsureAnimationEventDispatch(*activeScene);
 			const std::uint64_t handle = NextAnimationEventHandle();
-			state.Subscriptions.push_back({ handle, fn });
+			const ScriptScopeId ownerScope = ScriptScopeManager::CurrentLoadingScope();
+			const std::string ownerPath = ScriptScopeManager::CurrentLoadingPath();
+			state.Subscriptions.push_back({ handle, fn, ownerScope, ownerPath });
+			ScriptEngine::NoteScriptExternalSubscription(handle, &UnregisterAnimationSubscriptionByHandle);
 			return ScriptValue::Number(static_cast<double>(handle));
 		}
 
@@ -2254,18 +2711,21 @@ namespace World
 				throw std::logic_error("ecs:OnAdd requires an active scene");
 
 			auto& schemaRegistry = activeScene->GetContext().Schemas();
-			const Schema::TypeSchema* schema = schemaRegistry.Find(compName);
-			if (!schema || schema->Category != Schema::TypeCategory::Component || !schema->Storage)
+			const Schema::TypeSchema* schema = FindComponentSchema(schemaRegistry, compName);
+			if (!schema)
 				throw std::logic_error("ecs:OnAdd: '" + compName + "' is not a registered component type");
 
 			const entt::id_type componentId = schema->Storage->ComponentId;
+			const ScriptScopeId ownerScope = ScriptScopeManager::CurrentLoadingScope();
+			const std::string ownerPath = ScriptScopeManager::CurrentLoadingPath();
 			const uint64_t handle = activeScene->AddComponentObserver(
 				componentId,
-				[fn, compName](Entity entity)
+				[fn, compName, ownerScope, ownerPath](Entity entity)
 				{
 					if (!entity.IsValid())
 						return;
 
+					ScriptScopeManager::CallbackScopeGuard scopeGuard(ownerScope, ownerPath);
 					ScriptBindingContext& context = ScriptEngine::GetBindingContext();
 					const ScriptValue callArgs[] = { NewUserdataOf(context, "Entity", entity) };
 					ScriptValue result;
@@ -2278,6 +2738,7 @@ namespace World
 				},
 				nullptr);
 
+			ScriptEngine::NoteScriptComponentObserver(handle);
 			return ScriptValue::Number(static_cast<double>(handle));
 		}
 
@@ -2308,19 +2769,22 @@ namespace World
 				throw std::logic_error("ecs:OnRemove requires an active scene");
 
 			auto& schemaRegistry = activeScene->GetContext().Schemas();
-			const Schema::TypeSchema* schema = schemaRegistry.Find(compName);
-			if (!schema || schema->Category != Schema::TypeCategory::Component || !schema->Storage)
+			const Schema::TypeSchema* schema = FindComponentSchema(schemaRegistry, compName);
+			if (!schema)
 				throw std::logic_error("ecs:OnRemove: '" + compName + "' is not a registered component type");
 
 			const entt::id_type componentId = schema->Storage->ComponentId;
+			const ScriptScopeId ownerScope = ScriptScopeManager::CurrentLoadingScope();
+			const std::string ownerPath = ScriptScopeManager::CurrentLoadingPath();
 			const uint64_t handle = activeScene->AddComponentObserver(
 				componentId,
 				nullptr,
-				[fn, compName](Entity entity)
+				[fn, compName, ownerScope, ownerPath](Entity entity)
 				{
 					if (!entity.IsValid())
 						return;
 
+					ScriptScopeManager::CallbackScopeGuard scopeGuard(ownerScope, ownerPath);
 					ScriptBindingContext& context = ScriptEngine::GetBindingContext();
 					const ScriptValue callArgs[] = { NewUserdataOf(context, "Entity", entity) };
 					ScriptValue result;
@@ -2332,6 +2796,7 @@ namespace World
 					}
 				});
 
+			ScriptEngine::NoteScriptComponentObserver(handle);
 			return ScriptValue::Number(static_cast<double>(handle));
 		}
 
@@ -2349,7 +2814,8 @@ namespace World
 				throw std::logic_error("ecs:Off expects an observer handle number");
 
 			double handleNum = 0.0;
-			if (!args[startIndex].AsNumber(&handleNum) || handleNum <= 0.0)
+			if (!args[startIndex].AsNumber(&handleNum) || !std::isfinite(handleNum) ||
+				std::floor(handleNum) != handleNum || !(handleNum > 0.0 && handleNum < 18446744073709551616.0))
 				return ScriptValue::Boolean(false);
 
 			Scene* activeScene = ScriptEngine::GetActiveScene();
@@ -2358,6 +2824,10 @@ namespace World
 
 			const uint64_t handleId = static_cast<uint64_t>(handleNum);
 			if (RemovePhysicsEventSubscription(handleId))
+				return ScriptValue::Boolean(true);
+			if (RemoveAnimationEventSubscription(handleId))
+				return ScriptValue::Boolean(true);
+			if (activeScene->RemoveComponentChangeObserver(handleId))
 				return ScriptValue::Boolean(true);
 
 			activeScene->RemoveComponentObserver(handleId);
@@ -2384,6 +2854,88 @@ namespace World
 			if (!ScriptEngine::RequireScriptLib(name, value, &error))
 				throw std::logic_error(error.empty() ? ("ecs:RequireLib('" + name + "') failed") : error);
 			return value;
+		}
+
+		// -------------------------------------------------------------------------
+		// -------------------------------------------------------------------------
+		ScriptValue HotStateImpl(const ScriptValue* args, std::size_t count)
+		{
+			std::size_t startIndex = 0;
+			if (count >= 1 && args[0].IsTable())
+				startIndex = 1;
+
+			if (count <= startIndex)
+				throw std::logic_error("ecs:HotState expects (key [, defaultTable])");
+
+			std::string key;
+			if (!args[startIndex].AsString(&key) || key.empty())
+				throw std::logic_error("ecs:HotState: key must be a non-empty string");
+
+			ScriptValue defaultVal = ScriptValue::Nil();
+			if (count > startIndex + 1 && !args[startIndex + 1].IsNil())
+			{
+				if (!args[startIndex + 1].IsTable())
+					throw std::logic_error("ecs:HotState: defaultTable must be a table or nil");
+				defaultVal = args[startIndex + 1];
+			}
+
+			return ScriptEngine::GetOrInitHotState(key, defaultVal);
+		}
+
+		// -------------------------------------------------------------------------
+		// -------------------------------------------------------------------------
+		ScriptValue ResolveEntityImpl(const ScriptValue* args, std::size_t count)
+		{
+			std::size_t startIndex = 0;
+			if (count >= 1 && args[0].IsTable())
+				startIndex = 1;
+
+			if (count <= startIndex)
+				throw std::logic_error("ecs:ResolveEntity expects (uuid)");
+
+			if (args[startIndex].IsNil())
+				return ScriptValue::Nil();
+
+			uint64_t uuid = 0;
+			if (args[startIndex].IsNumber())
+			{
+				double num = 0.0;
+				args[startIndex].AsNumber(&num);
+				if (!std::isfinite(num) || std::floor(num) != num ||
+					!(num >= 0.0 && num < 18446744073709551616.0))
+					throw std::logic_error("ecs:ResolveEntity: numeric uuid must be a non-negative integer");
+				uuid = static_cast<uint64_t>(num);
+			}
+			else if (args[startIndex].IsString())
+			{
+				std::string text;
+				args[startIndex].AsString(&text);
+				if (text.empty())
+					return ScriptValue::Nil();
+				uint64_t parsed = 0;
+				const char* begin = text.data();
+				const char* end = text.data() + text.size();
+				const auto result = std::from_chars(begin, end, parsed, 10);
+				if (result.ec != std::errc() || result.ptr != end)
+					throw std::logic_error("ecs:ResolveEntity: invalid uuid string '" + text + "'");
+				uuid = parsed;
+			}
+			else
+			{
+				throw std::logic_error("ecs:ResolveEntity expects a numeric or string UUID");
+			}
+
+			if (uuid == 0)
+				return ScriptValue::Nil();
+
+			Scene* activeScene = ScriptEngine::GetActiveScene();
+			if (!activeScene)
+				throw std::logic_error("ecs:ResolveEntity requires an active scene");
+
+			Entity entity = activeScene->GetEntityByUUID(uuid);
+			if (!entity.IsValid())
+				return ScriptValue::Nil();
+			return NewUserdataOf(ScriptEngine::GetBindingContext(), "Entity", entity);
 		}
 	}
 
@@ -2609,9 +3161,16 @@ namespace World
 		static const ScriptServiceParam requireLibParams[] = {
 			{ "name", "string", ScriptServiceArgType::String, true, "Library path relative to the content root's scripts/lib/, without extension and using '/' separators (e.g. \"util/math\"); .luau is preferred and .lua is the fallback." },
 		};
+		static const ScriptServiceParam hotStateParams[] = {
+			{ "key", "string", ScriptServiceArgType::String, true, "Unique state key preserved across hot reloads during play." },
+			{ "defaultTable", "table", ScriptServiceArgType::Table, false, "Optional initial table stored when the key does not exist yet." },
+		};
+		static const ScriptServiceParam resolveEntityParams[] = {
+			{ "uuid", "number|string", ScriptServiceArgType::Number | ScriptServiceArgType::String, true, "Persistent entity UUID as a non-negative integer or decimal string." },
+		};
 		static const ScriptServiceMethod methods[] = {
 			{ "Query", &QueryImpl, queryParams, 2, 2, "table",
-				"Build a query over the listed component types, optionally excluding entities that carry the components named in options.without; the result has :Each(fn) and :Count()." },
+				"Build a query over the listed component types, optionally excluding entities that carry the components named in options.without; the result has :Each(fn), :Iter() and :Count()." },
 			{ "AddSystem", &AddSystemImpl, addSystemParams, 3, 3, "boolean",
 				"Register a named system on the active scene at an optional pipeline phase with optional same-phase ordering dependencies (options table: phase, after); idempotent (a repeated name replaces the previous system)." },
 			{ "RemoveSystem", &RemoveSystemImpl, removeSystemParams, 1, 1, "boolean",
@@ -2672,6 +3231,10 @@ namespace World
 				"Cancel a handle from OnAdd / OnRemove / OnContact / OnTrigger; false when the handle is unknown." },
 			{ "RequireLib", &RequireLibImpl, requireLibParams, 1, 1, "any",
 				"Load a library module from <content root>/scripts/lib/ inside the same sandbox (no io/os/require/load); the module body runs once per path and the returned value is cached (content changes re-run it); rejects absolute paths, drive letters, '.'/'..' segments, backslashes and non-.luau/.lua names." },
+			{ "HotState", &HotStateImpl, hotStateParams, 2, 2, "table",
+				"Return a persistent state table keyed by name across script hot reloads, initializing it from defaultTable (or an empty table) on first access." },
+			{ "ResolveEntity", &ResolveEntityImpl, resolveEntityParams, 1, 1, "Entity|nil",
+				"Resolve a live Entity handle in the active scene by its persistent UUID, or return nil when missing." },
 		};
 		static const ScriptServiceBinding tables[] = {
 			{ "ecs", "Read-only pure-ECS table (also exposed as \"world\"): queries, systems, entity lifecycle, component observers and physics events.",
@@ -2825,11 +3388,11 @@ namespace World
 					if (scene)
 					{
 						auto& schemas = scene->GetContext().Schemas();
-						const Schema::TypeSchema* schema = schemas.Find(key);
-						if (schema && schema->Category == Schema::TypeCategory::Component)
+						const Schema::TypeSchema* schema = FindComponentSchema(schemas, key);
+						if (schema)
 							return ScriptValue::String(schema->Id.Name);
-						schema = schemas.Find(key + "Component");
-						if (schema && schema->Category == Schema::TypeCategory::Component)
+						schema = FindComponentSchema(schemas, key + "Component");
+						if (schema)
 							return ScriptValue::String(schema->Id.Name);
 					}
 					if (key.size() > 9 && key.substr(key.size() - 9) == "Component")

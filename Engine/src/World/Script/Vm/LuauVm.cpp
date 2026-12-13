@@ -12,7 +12,10 @@
 #include <Luau/Compiler.h>
 
 #include <cstring>
+#include <functional>
+#include <map>
 #include <memory>
+#include <mutex>
 
 namespace World
 {
@@ -41,11 +44,15 @@ namespace World
 			{ "bit32", luaopen_bit32 },
 			{ "coroutine", luaopen_coroutine },
 			{ "utf8", luaopen_utf8 },
+			{ "vector", luaopen_vector },
 		};
 
 		const char* const kAllowedLibraryNames[] = {
-			"base", "math", "string", "table", "bit32", "coroutine", "utf8",
+			"base", "math", "string", "table", "bit32", "coroutine", "utf8", "vector",
 		};
+		static_assert(sizeof(kAllowedLibraries) / sizeof(kAllowedLibraries[0]) ==
+			sizeof(kAllowedLibraryNames) / sizeof(kAllowedLibraryNames[0]),
+			"kAllowedLibraries and kAllowedLibraryNames must stay in sync");
 
 		const char* const kForbiddenGlobals[] = {
 			"io",
@@ -170,6 +177,24 @@ namespace World
 		return kForbiddenGlobals;
 	}
 
+	std::int16_t LuauVm::InternAtom(std::string_view text)
+	{
+		constexpr std::int16_t kMaxAtomId = 32766;
+		static std::mutex s_AtomMutex;
+		static std::map<std::string, std::int16_t, std::less<>> s_AtomTable;
+		static std::int32_t s_NextAtom = 1;
+
+		std::lock_guard<std::mutex> lock(s_AtomMutex);
+		const auto it = s_AtomTable.find(text);
+		if (it != s_AtomTable.end())
+			return it->second;
+		if (s_NextAtom > kMaxAtomId)
+			return -1;
+		const std::int16_t atom = static_cast<std::int16_t>(s_NextAtom++);
+		s_AtomTable.emplace(std::string(text), atom);
+		return atom;
+	}
+
 	bool LuauVm::Init(std::string* error)
 	{
 		if (m_State)
@@ -191,6 +216,10 @@ namespace World
 		lua_rawsetptagged(state, LUA_REGISTRYINDEX, &kStateTokenKey, kStateTokenTag);
 
 		Sandbox::InstallHook(m_State);
+		lua_callbacks(m_State)->useratom = [](lua_State*, const char* s, size_t l) -> int16_t
+		{
+			return LuauVm::InternAtom(std::string_view(s, l));
+		};
 
 		OpenAllowedLibraries();
 		const auto scriptPrint = [](lua_State* state) -> int
@@ -212,7 +241,7 @@ namespace World
 		lua_pushcfunction(m_State, scriptPrint, "print");
 		lua_setglobal(m_State, "print");
 		ApplySandbox();
-		WLD_CORE_INFO("[luau] vm initialized (libs=base/math/string/table/bit32/coroutine/utf8)");
+		WLD_CORE_INFO("[luau] vm initialized (libs=base/math/string/table/bit32/coroutine/utf8/vector)");
 		return true;
 	}
 

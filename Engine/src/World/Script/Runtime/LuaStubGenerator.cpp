@@ -10,6 +10,7 @@
 #include <iterator>
 #include <map>
 #include <set>
+#include <string_view>
 #include <system_error>
 
 #ifdef _WIN32
@@ -529,8 +530,14 @@ namespace World
 			for (const auto& [functionName, overloads] : groups) WriteFunction(rendered, name, overloads);
 		}
 		for (const ScriptServiceBinding* service : services)
+		{
+			const bool dotService = service->Name && std::string_view(service->Name) == "task";
 			if (!WriteServiceBlock(rendered, *service, knownTypes, "Global service table",
-				"read-only; there is no runtime constructor.", ":", error)) return false;
+				dotService
+					? "read-only; call functions with '.' (there is no runtime constructor)."
+					: "read-only; there is no runtime constructor.",
+				dotService ? "." : ":", error)) return false;
+		}
 		for (const ScriptServiceBinding* table : uiTables)
 			if (!WriteServiceBlock(rendered, *table, knownTypes, "Global script UI table",
 				"read-only; there is no runtime constructor.", ":", error)) return false;

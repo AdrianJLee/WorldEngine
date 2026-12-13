@@ -2,6 +2,7 @@
 #include "World/Core/Export.h"
 #include "World/Script/Vm/Sandbox.h"
 #include "World/Script/Runtime/ComponentPropertyModel.h"
+#include "World/Script/Runtime/ScriptScope.h"
 #include "World/Scene/Scene.h"
 #include <algorithm>
 #include <cstddef>
@@ -104,6 +105,18 @@ namespace World
 		static std::size_t ReloadSystemScript(Scene& scene, const std::string& logicalPath);
 		static std::size_t PollSystemScriptReload(Scene& scene, double deltaSeconds);
 		static void NoteScriptSystem(const std::string& systemName);
+		static void NoteScriptStartupSystem(const std::string& systemName);
+		static void NoteScriptTeardownSystem(const std::string& systemName);
+		static void NoteScriptComponentObserver(std::uint64_t observerId);
+		static void NoteScriptChangeObserver(std::uint64_t observerId);
+		static void NoteScriptExternalSubscription(std::uint64_t handle, ScriptHandleUnregisterFn unregisterFn);
+
+		static bool LoadLevelScript(Scene& scene, const std::string& logicalPath);
+		static void UnloadLevelScript(Scene& scene);
+		static ScriptScopeId CurrentLoadingScope();
+
+		static ScriptValue GetOrInitHotState(const std::string& key, const ScriptValue& defaultTable);
+		static void ClearHotStates();
 
 		static bool RequireScriptLib(const std::string& name, ScriptValue& out, std::string* error = nullptr);
 

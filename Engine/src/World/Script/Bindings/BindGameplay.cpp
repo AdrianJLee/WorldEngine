@@ -14,6 +14,7 @@
 #include "World/Scene/Scene.h"
 #include "World/Script/Bindings/BindServices.h"
 #include "World/Script/Runtime/ScriptEngine.h"
+#include "World/Script/Runtime/ScriptTaskScheduler.h"
 #include "World/Script/Vm/LuauVm.h"
 #include "World/Script/Vm/ScriptBindingContext.h"
 #include "World/Script/Vm/ScriptRef.h"
@@ -1778,12 +1779,15 @@ namespace World
 			ApplySpriteGridFrame(reg.get<SpriteComponent>(ent), anim.Cols, anim.Rows, frame);
 			++it;
 		}
+
+		ScriptTaskScheduler::Tick(scene, dt);
 	}
 
 	void ClearGameplayScriptKits()
 	{
 		GetActiveTweens().clear();
 		GetSpriteGridAnims().clear();
+		ScriptTaskScheduler::Reset();
 	}
 
 	const ScriptServiceBinding* GameplayCoreServiceBindings(std::size_t* count)

@@ -156,20 +156,13 @@ ecs:AddSystem("M5ShowcaseSystem", "Update", function(dt: number)
             local normT = curveTime / curveDuration
             local bounceVal = SampleBouncerCurve(normT)
             local loc = tr.Location
-            loc.y = 0.5 + bounceVal * 2.5
-            tr.Location = loc
+            tr.Location = vec3.new(loc.x, 0.5 + bounceVal * 2.5, loc.z)
 
-            local sc = tr.Scale
             if bounceVal < 0.1 then
-                sc.x = 1.3
-                sc.y = 0.7
-                sc.z = 1.3
+                tr.Scale = vec3.new(1.3, 0.7, 1.3)
             else
-                sc.x = 0.9
-                sc.y = 1.15
-                sc.z = 0.9
+                tr.Scale = vec3.new(0.9, 1.15, 0.9)
             end
-            tr.Scale = sc
         end
     end
 

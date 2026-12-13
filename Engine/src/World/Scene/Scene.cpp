@@ -1115,13 +1115,73 @@ namespace World
 	void Scene::RegisterStartupSystem(LifecycleSystem system)
 	{
 		AssertOwnerThread();
+		if (!system.Name.empty())
+			UnregisterStartupSystem(system.Name);
 		m_StartupSystems.push_back(std::move(system));
 	}
 
 	void Scene::RegisterTeardownSystem(LifecycleSystem system)
 	{
 		AssertOwnerThread();
+		if (!system.Name.empty())
+			UnregisterTeardownSystem(system.Name);
 		m_TeardownSystems.push_back(std::move(system));
+	}
+
+	bool Scene::UnregisterStartupSystem(std::string_view name)
+	{
+		AssertOwnerThread();
+		const auto it = std::remove_if(m_StartupSystems.begin(), m_StartupSystems.end(),
+			[name](const LifecycleSystem& entry) { return entry.Name == name; });
+		if (it == m_StartupSystems.end())
+			return false;
+		m_StartupSystems.erase(it, m_StartupSystems.end());
+		return true;
+	}
+
+	bool Scene::UnregisterTeardownSystem(std::string_view name)
+	{
+		AssertOwnerThread();
+		const auto it = std::remove_if(m_TeardownSystems.begin(), m_TeardownSystems.end(),
+			[name](const LifecycleSystem& entry) { return entry.Name == name; });
+		if (it == m_TeardownSystems.end())
+			return false;
+		m_TeardownSystems.erase(it, m_TeardownSystems.end());
+		return true;
+	}
+
+	bool Scene::RunStartupSystem(std::string_view name)
+	{
+		AssertOwnerThread();
+		bool ran = false;
+		const bool wasCommitting = m_Committing;
+		m_Committing = true;
+		for (std::size_t i = 0; i < m_StartupSystems.size(); ++i)
+		{
+			if (m_StartupSystems[i].Name == name && m_StartupSystems[i].Action)
+			{
+				m_StartupSystems[i].Action(*this);
+				ran = true;
+			}
+		}
+		m_Committing = wasCommitting;
+		if (ran)
+			FlushStructuralChanges();
+		return ran;
+	}
+
+	Entity Scene::GetEntityByUUID(uint64_t uuid)
+	{
+		if (uuid == 0)
+			return {};
+		for (const entt::entity handle : m_Registry.view<UUIDComponent>())
+		{
+			if (!m_Registry.valid(handle) || IsPendingDestroy(handle))
+				continue;
+			if (static_cast<uint64_t>(m_Registry.get<UUIDComponent>(handle).ID) == uuid)
+				return Entity(this, handle);
+		}
+		return {};
 	}
 
 	void Scene::RunStartupSystems()
@@ -3027,6 +3087,8 @@ namespace World
 		if (ScriptEngine::IsInitialized())
 		{
 			ScriptEngine::LoadSystemScripts(*this);
+			if (!m_WorldSettings.LevelScript.empty())
+				ScriptEngine::LoadLevelScript(*this, m_WorldSettings.LevelScript);
 		}
 		for (const auto entity : m_Registry.view<RigidBody2DComponent>())
 		{
@@ -3178,6 +3240,7 @@ namespace World
 				record.Overrides[static_cast<uint32_t>(entityIt->second)] = fields;
 			}
 		}
+		newScene->m_WorldSettings = other->m_WorldSettings;
 		newScene->m_NavMesh = other->m_NavMesh;
 		newScene->m_ScenePath = other->m_ScenePath;
 	}
