@@ -318,6 +318,49 @@ void EditorLayer::InitPlugins(){
 				{ devEnginePluginBinRoot, devProjectPluginBinRoot }))
 			WLD_CORE_ERROR("[plugin] discover failed: {0}", discoverError);
 
+		Asset::PluginPackageSettings pluginSettings;
+		bool hasPluginAllowlist = false;
+		{
+			std::filesystem::path manifestPath;
+			if (Asset::ProjectManifest::Locate(std::filesystem::current_path(), &manifestPath))
+			{
+				Asset::ProjectManifest manifest;
+				std::string manifestError;
+				if (Asset::ProjectManifest::Load(manifestPath, &manifest, &manifestError))
+				{
+					pluginSettings = manifest.Plugins;
+					hasPluginAllowlist = !pluginSettings.Enabled.empty();
+				}
+				else
+				{
+					WLD_CORE_WARN("[plugin] failed to load project manifest '{0}': {1}",
+						manifestPath.string(), manifestError);
+				}
+			}
+		}
+
+		const std::set<std::string> enabledSet(pluginSettings.Enabled.begin(), pluginSettings.Enabled.end());
+		const std::set<std::string> tolerateMissingSet(
+			pluginSettings.TolerateMissing.begin(), pluginSettings.TolerateMissing.end());
+		if (hasPluginAllowlist)
+		{
+			for (const std::string& id : pluginSettings.Enabled)
+			{
+				if (m_PluginManager->Find(id) != nullptr)
+					continue;
+				if (tolerateMissingSet.count(id) > 0)
+				{
+					WLD_CORE_WARN("[plugin] enabled plugin '{0}' is missing (tolerated by plugins.tolerate_missing)", id);
+				}
+				else
+				{
+					const std::string reason = "enabled in project.we.yaml (plugins.enabled) but not discovered";
+					m_PluginLoadErrors.emplace(id, reason);
+					WLD_CORE_ERROR("[plugin] missing required plugin id={0}: {1}", id, reason);
+				}
+			}
+		}
+
 		WorldContext& context = Application::Get().GetContext();
 		std::set<std::string> pending;
 		for (const Plugins::PluginEntry& entry : m_PluginManager->Entries())
@@ -326,6 +369,13 @@ void EditorLayer::InitPlugins(){
 				continue;
 			if (m_DisabledPlugins.count(entry.Manifest.Id) > 0)
 				continue;
+			if (entry.Manifest.Scope == Plugins::PluginScope::Engine && hasPluginAllowlist &&
+				enabledSet.count(entry.Manifest.Id) == 0)
+			{
+				WLD_CORE_INFO("[plugin] skipping engine plugin id={0} (not in plugins.enabled)",
+					entry.Manifest.Id);
+				continue;
+			}
 			pending.insert(entry.Manifest.Id);
 		}
 		bool progress = true;

@@ -856,10 +856,10 @@ namespace World
 			Scene* scene = ScriptEngine::GetActiveScene();
 			if (!scene) throw std::logic_error("Nav.Bake requires an active scene");
 
-			NavMeshBakeSettings settings;
-			settings.VoxelSize = std::max(0.2f, static_cast<float>(OptionalNum(args, count, 0, 1.0)));
-			settings.AgentRadius = std::max(0.1f, static_cast<float>(OptionalNum(args, count, 1, 0.5)));
-			settings.AgentHeight = std::max(0.5f, static_cast<float>(OptionalNum(args, count, 2, 2.0)));
+			NavMeshBakeSettings settings = NavMesh::DefaultProjectBakeSettings();
+			settings.VoxelSize = std::max(0.1f, static_cast<float>(OptionalNum(args, count, 0, settings.VoxelSize)));
+			settings.AgentRadius = std::max(0.1f, static_cast<float>(OptionalNum(args, count, 1, settings.AgentRadius)));
+			settings.AgentHeight = std::max(0.2f, static_cast<float>(OptionalNum(args, count, 2, settings.AgentHeight)));
 
 			auto nav = scene->GetOrCreateNavMesh();
 			nav->BakeFromScene(*scene, settings);
@@ -885,7 +885,7 @@ namespace World
 			auto nav = scene->GetOrCreateNavMesh();
 			if (nav->GetPolygonCount() == 0)
 			{
-				nav->BakeFromScene(*scene);
+				nav->BakeFromScene(*scene, NavMesh::DefaultProjectBakeSettings());
 			}
 			if (!nav->FindPath(start, end, path) || path.empty())
 			{

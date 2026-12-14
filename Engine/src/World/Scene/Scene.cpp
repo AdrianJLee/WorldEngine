@@ -5,6 +5,7 @@
 #include "World/Core/StringPool.h"
 #include "World/Scene/Scene.h"
 #include "World/NavMesh/NavMesh.h"
+#include "World/NavMesh/NavigationSettings.h"
 #include <filesystem>
 #include "World/Scene/Components.h"
 #include "World/Scene/Systems/TransformSystem.h"
@@ -3084,6 +3085,20 @@ namespace World
 			EnsureCameraView(entity);
 		EnsureDefaultFrameSystems();
 		TryAutoLoadNavMesh();
+		if (NavigationSettings::Get().AutoRebuildOnLoad &&
+			(!m_NavMesh || m_NavMesh->GetPolygonCount() == 0))
+		{
+			const NavMeshBakeSettings bakeSettings = NavMesh::DefaultProjectBakeSettings();
+			std::vector<NavMeshTriangle> triangles;
+			NavMesh::ExtractSceneGeometry(*this, bakeSettings, triangles);
+			if (!triangles.empty())
+			{
+				auto navMesh = GetOrCreateNavMesh();
+				navMesh->BakeFromScene(*this, bakeSettings);
+				WLD_CORE_INFO("[navmesh] auto-rebuilt on runtime start ({0} polygon(s))",
+					navMesh->GetPolygonCount());
+			}
+		}
 		if (ScriptEngine::IsInitialized())
 		{
 			ScriptEngine::LoadSystemScripts(*this);

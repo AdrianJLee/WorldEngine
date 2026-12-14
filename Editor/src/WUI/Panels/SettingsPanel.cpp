@@ -2,34 +2,33 @@
 #include "WUI/Panels/SettingsPanel.h"
 
 #include "WUI/Shell/SettingsUi.h"
+#include "World/Audio/AudioSettings.h"
+#include "World/Gameplay/Framework/InputSettings.h"
+#include "World/Level/Runtime/StreamingSettings.h"
+#include "World/NavMesh/NavigationSettings.h"
 #include "World/Physics/PhysicsSettings.h"
 #include "World/Renderer/RenderSettings.h"
 #include "World/Renderer/Renderer.h"
 #include "World/Renderer/Renderer3D.h"
+#include "World/Script/Runtime/ScriptingSettings.h"
 #include "World/Settings/SettingsRegistry.h"
+#include "World/WUI/LocalizationSettings.h"
 #include "World/WUI/WuiAccessibility.h"
 #include "World/WUI/WuiLocalization.h"
 #include "World/WUI/WuiWidgets.h"
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 
 namespace World
 {
 	namespace
 	{
-		const uint32_t kShadowMapSizes[] = { 512u, 1024u, 2048u, 4096u };
-
-		std::string FormatFloat(float value)
-		{
-			char buffer[32] = {};
-			std::snprintf(buffer, sizeof(buffer), "%g", static_cast<double>(value));
-			return buffer;
-		}
-
-		std::string BoolText(bool value) { return value ? "true" : "false"; }
+		const SettingsPanel* s_RegistryOwner = nullptr;
 
 		double SettingsNowSeconds()
 		{
@@ -38,314 +37,103 @@ namespace World
 		}
 	}
 
-	//
-	//
-	void SettingsPanel::RegisterProjectSettings()
+	SettingsPanel::~SettingsPanel()
 	{
-		using Settings::SettingApply;
-		using Settings::SettingDescriptor;
-		using Settings::SettingOption;
-		using Settings::SettingsRegistry;
-		using Settings::SettingScope;
-		using Settings::SettingType;
-		using ReadFn = std::function<std::string()>;
-		using WriteFn = std::function<bool(const std::string&, std::string*)>;
-		using FlagFn = std::function<bool()>;
-
-		SettingsRegistry& registry = SettingsRegistry::Get();
-		registry.ClearScope(SettingScope::Project);
-
-		auto describe = [](const char* id, const char* group, SettingType type, SettingApply apply,
-			const char* label, const char* tooltip)
+		if (s_RegistryOwner == this)
 		{
-			SettingDescriptor descriptor;
-			descriptor.Id = id;
-			descriptor.Group = group;
-			descriptor.Type = type;
-			descriptor.Scope = SettingScope::Project;
-			descriptor.Apply = apply;
-			descriptor.Label = label;
-			descriptor.Tooltip = tooltip;
-			return descriptor;
-		};
-
-		auto addBool = [&registry, &describe](const char* id, const char* group, const char* label,
-			const char* tooltip, ReadFn read, WriteFn write, FlagFn isDefault,
-			FlagFn reset = FlagFn {})
-		{
-			SettingDescriptor descriptor = describe(id, group, SettingType::Bool, SettingApply::Immediate,
-				label, tooltip);
-			descriptor.Read = std::move(read);
-			descriptor.Write = std::move(write);
-			descriptor.IsDefault = std::move(isDefault);
-			descriptor.Reset = std::move(reset);
-			registry.Register(std::move(descriptor));
-		};
-
-		auto addNumber = [&registry, &describe](const char* id, const char* group, SettingType type,
-			SettingApply apply, const char* label, const char* tooltip, const char* unit,
-			double min, double max, double step, ReadFn read, WriteFn write, FlagFn isDefault, FlagFn reset)
-		{
-			SettingDescriptor descriptor = describe(id, group, type, apply, label, tooltip);
-			descriptor.Unit = unit;
-			descriptor.Min = min;
-			descriptor.Max = max;
-			descriptor.Step = step;
-			descriptor.Read = std::move(read);
-			descriptor.Write = std::move(write);
-			descriptor.IsDefault = std::move(isDefault);
-			descriptor.Reset = std::move(reset);
-			registry.Register(std::move(descriptor));
-		};
-
-		auto addEnum = [&registry, &describe](const char* id, const char* group, SettingApply apply,
-			const char* label, const char* tooltip, std::vector<SettingOption> options,
-			ReadFn read, WriteFn write, FlagFn isDefault, FlagFn reset)
-		{
-			SettingDescriptor descriptor = describe(id, group, SettingType::Enum, apply, label, tooltip);
-			descriptor.Options = std::move(options);
-			descriptor.Read = std::move(read);
-			descriptor.Write = std::move(write);
-			descriptor.IsDefault = std::move(isDefault);
-			descriptor.Reset = std::move(reset);
-			registry.Register(std::move(descriptor));
-		};
-
-		static const Asset::RenderingSettings renderDefaults;
-		static const Asset::PhysicsSettingsData physicsDefaults;
-
-		addBool("culling", "Rendering", "Frustum Culling",
-			"Frustum culling\nObjects outside the camera view are not submitted for drawing.\nDefault: on. Takes effect immediately.",
-			[this] { return BoolText(m_Edit.Culling); },
-			[this](const std::string& value, std::string*) { m_Edit.Culling = value == "true"; return true; },
-			[this] { return m_Edit.Culling == renderDefaults.Culling; },
-			[this] { m_Edit.Culling = renderDefaults.Culling; return true; });
-
-		addBool("shadows", "Rendering", "Directional Shadows",
-			"Directional shadows\nThe primary directional light renders a shadow map.\nDefault: on. Takes effect immediately.",
-			[this] { return BoolText(m_Edit.Shadows); },
-			[this](const std::string& value, std::string*) { m_Edit.Shadows = value == "true"; return true; },
-			[this] { return m_Edit.Shadows == renderDefaults.Shadows; },
-			[this] { m_Edit.Shadows = renderDefaults.Shadows; return true; });
-
-		addBool("vsync", "Rendering", "Vertical Sync",
-			"V-Sync\nWait for display refresh before presenting (prevents tearing; caps FPS to the refresh rate).\nDefault: on. Takes effect immediately (rebuilds the swapchain).",
-			[this] { return BoolText(m_Edit.Vsync); },
-			[this](const std::string& value, std::string*) { m_Edit.Vsync = value == "true"; return true; },
-			[this] { return m_Edit.Vsync == renderDefaults.Vsync; },
-			[this] { m_Edit.Vsync = renderDefaults.Vsync; return true; });
-
-		addEnum("shadow_map", "Rendering", SettingApply::Restart, "Shadow Map Size",
-			"Shadow map size\nDirectional shadow map resolution (512-4096, power of two).\nTakes effect on the next launch.",
-			{ SettingOption { "512", "512" }, SettingOption { "1024", "1024" },
-				SettingOption { "2048", "2048" }, SettingOption { "4096", "4096" } },
-			[this] { return std::to_string(m_Edit.ShadowMapSize); },
-			[this](const std::string& value, std::string*) { m_Edit.ShadowMapSize = static_cast<uint32_t>(std::atoi(value.c_str())); return true; },
-			[this] { return m_Edit.ShadowMapSize == renderDefaults.ShadowMapSize; },
-			[this] { m_Edit.ShadowMapSize = renderDefaults.ShadowMapSize; return true; });
-
-		addNumber("max_directional", "Rendering", SettingType::Int, SettingApply::Immediate, "Max Directional Lights",
-			"Directional light limit\nHow many directional lights are packed per frame (1-2, sharing an 8-light budget with point lights).\nTakes effect immediately.",
-			"", 1.0, static_cast<double>(Renderer3D::MaxDirectionalLightCapacity), 1.0,
-			[this] { return std::to_string(m_Edit.MaxDirectionalLights); },
-			[this](const std::string& value, std::string*) { m_Edit.MaxDirectionalLights = static_cast<uint32_t>(std::atoi(value.c_str())); return true; },
-			[this] { return m_Edit.MaxDirectionalLights == renderDefaults.MaxDirectionalLights; },
-			[this] { m_Edit.MaxDirectionalLights = renderDefaults.MaxDirectionalLights; return true; });
-
-		addNumber("max_point", "Rendering", SettingType::Int, SettingApply::Immediate, "Max Point Lights",
-			"Point light limit\nHow many point lights are packed per frame (0-7, sharing an 8-light budget with directional lights).\nTakes effect immediately.",
-			"", 0.0, static_cast<double>(Renderer3D::MaxPointLightCapacity), 1.0,
-			[this] { return std::to_string(m_Edit.MaxPointLights); },
-			[this](const std::string& value, std::string*) { m_Edit.MaxPointLights = static_cast<uint32_t>(std::atoi(value.c_str())); return true; },
-			[this] { return m_Edit.MaxPointLights == renderDefaults.MaxPointLights; },
-			[this] { m_Edit.MaxPointLights = renderDefaults.MaxPointLights; return true; });
-
-		addNumber("anisotropy", "Rendering", SettingType::Int, SettingApply::Immediate, "Texture Anisotropy",
-			"Texture anisotropy\nMaximum anisotropy for scene textures (1-16, clamped to the device limit; 1 = off).\nTakes effect immediately.",
-			"", 1.0, 16.0, 1.0,
-			[this] { return std::to_string(m_Edit.Anisotropy); },
-			[this](const std::string& value, std::string*) { m_Edit.Anisotropy = static_cast<uint32_t>(std::atoi(value.c_str())); return true; },
-			[this] { return m_Edit.Anisotropy == renderDefaults.Anisotropy; },
-			[this] { m_Edit.Anisotropy = renderDefaults.Anisotropy; return true; });
-
-		addNumber("render_scale", "Rendering", SettingType::Float, SettingApply::Immediate, "Render Scale",
-			"\n(0.25-2.0), UI .\n.",
-			"x", 0.25, 2.0, 0.05,
-			[this] { return FormatFloat(m_Edit.RenderScale); },
-			[this](const std::string& value, std::string*) { m_Edit.RenderScale = static_cast<float>(std::atof(value.c_str())); return true; },
-			[this] { return m_Edit.RenderScale == renderDefaults.RenderScale; },
-			[this] { m_Edit.RenderScale = renderDefaults.RenderScale; return true; });
-
-		addEnum("msaa", "Rendering", SettingApply::Restart, "MSAA (restart)",
-			"MSAA\nSample count for the scene pass (1/2/4/8). Pipelines and preview targets are created at startup; a restart is required.",
-			{ SettingOption { "1", "1" }, SettingOption { "2", "2" },
-				SettingOption { "4", "4" }, SettingOption { "8", "8" } },
-			[this] { return std::to_string(m_Edit.Msaa); },
-			[this](const std::string& value, std::string*) { m_Edit.Msaa = static_cast<uint32_t>(std::atoi(value.c_str())); return true; },
-			[this] { return m_Edit.Msaa == renderDefaults.Msaa; },
-			[this] { m_Edit.Msaa = renderDefaults.Msaa; return true; });
-
-		addBool("instancing", "Rendering", "GPU Instancing",
-			"GPU \n + .\n:.; A/B .",
-			[this] { return BoolText(m_Edit.Instancing); },
-			[this](const std::string& value, std::string*) { m_Edit.Instancing = value == "true"; return true; },
-			[this] { return m_Edit.Instancing == renderDefaults.Instancing; },
-			[this] { m_Edit.Instancing = renderDefaults.Instancing; return true; });
-
-		addBool("gpu_timing", "Rendering", "GPU Timing",
-			"GPU \n,Stats AI gpuMs.\n:..",
-			[this] { return BoolText(m_Edit.GpuTiming); },
-			[this](const std::string& value, std::string*) { m_Edit.GpuTiming = value == "true"; return true; },
-			[this] { return m_Edit.GpuTiming == renderDefaults.GpuTiming; },
-			[this] { m_Edit.GpuTiming = renderDefaults.GpuTiming; return true; });
-
-		addNumber("physics.fixed_step", "Physics", SettingType::Int, SettingApply::NextPlay, "Fixed Timestep",
-			"\n Hz(1-240). Play / Runtime .\n:60.", "Hz", 1.0, 240.0, 1.0,
-			[this] { return std::to_string(m_Physics.FixedStepHz); },
-			[this](const std::string& value, std::string*) { m_Physics.FixedStepHz = static_cast<uint32_t>(std::atoi(value.c_str())); return true; },
-			[this] { return m_Physics.FixedStepHz == physicsDefaults.FixedStepHz; },
-			[this] { m_Physics.FixedStepHz = physicsDefaults.FixedStepHz; return true; });
-
-		addNumber("physics.gravity", "Physics", SettingType::Float, SettingApply::NextPlay, "Gravity",
-			"\nY (m/s²). Play / Runtime .\n:-9.81.", "", -50.0, 50.0, 0.1,
-			[this] { return FormatFloat(m_Physics.Gravity); },
-			[this](const std::string& value, std::string*) { m_Physics.Gravity = static_cast<float>(std::atof(value.c_str())); return true; },
-			[this] { return m_Physics.Gravity == physicsDefaults.Gravity; },
-			[this] { m_Physics.Gravity = physicsDefaults.Gravity; return true; });
-
-		addBool("physics.multithreaded", "Physics", "Multithreaded Physics",
-			"Multithreaded Physics\nDispatch Jolt broadphase, narrowphase, and constraint solver jobs across engine worker threads.\nDefault: off (project.we.yaml). Takes effect on the next physics step.",
-			[this] { return BoolText(m_Physics.Multithreaded); },
-			[this](const std::string& value, std::string*) { m_Physics.Multithreaded = value == "true"; return true; },
-			[this] { return m_Physics.Multithreaded == physicsDefaults.Multithreaded; },
-			[this] { m_Physics.Multithreaded = physicsDefaults.Multithreaded; return true; });
-
-		addEnum("streaming.cell_size", "Streaming", SettingApply::Immediate, "Default Cell Size",
-			"Default chunk size\nDefault world-partition chunk edge length in meters.\n"
-			"Dense city/interior: 16m/32m; open world: 64m/128m; huge plains: 256m.",
-			{ SettingOption { "16", "16m " }, SettingOption { "32", "32m " },
-				SettingOption { "64", "64m " }, SettingOption { "128", "128m " },
-				SettingOption { "256", "256m " } },
-			[this] { return std::to_string(m_Streaming.CellSize); },
-			[this](const std::string& value, std::string*)
-			{
-				m_Streaming.CellSize = static_cast<uint32_t>(std::atoi(value.c_str()));
-				m_StreamingChanged = true;
-				m_PendingSave = true;
-				m_LastChangeSeconds = SettingsNowSeconds();
-				return true;
-			},
-			[this] { return m_Streaming.CellSize == 64; },
-			[this] { m_Streaming.CellSize = 64; m_StreamingChanged = true; return true; });
-
-		addEnum("streaming.plane", "Streaming", SettingApply::Immediate, "Grid Plane",
-			"Partition plane\nReference plane for the world spatial grid (3D XZ / 2D XY / 2D ZY / 2.5D isometric / full 3D).\n"
-			"3D XZ;2D XY; ZY;/;/ 3D.",
-			{
-				SettingOption { "HorizontalXZ", "3D XZ" },
-				SettingOption { "VerticalXY", "2D XY" },
-				SettingOption { "VerticalZY", "2D ZY" },
-				SettingOption { "Isometric", "2.5D Isometric (45-degree diamond)" },
-				SettingOption { "Full3D", "Full 3D Volumetric (cube voxels)" }
-			},
-			[this] { return m_Streaming.Plane; },
-			[this](const std::string& value, std::string*)
-			{
-				m_Streaming.Plane = value;
-				m_StreamingChanged = true;
-				m_PendingSave = true;
-				m_LastChangeSeconds = SettingsNowSeconds();
-				return true;
-			},
-			[this] { return m_Streaming.Plane == "HorizontalXZ"; },
-			[this] { m_Streaming.Plane = "HorizontalXZ"; m_StreamingChanged = true; return true; });
-
-		addNumber("streaming.view_distance", "Streaming", SettingType::Float, SettingApply::Immediate,
-			"Loading Radius (m)", "\n/ Chunk .",
-			"m", 32.0, 1000.0, 16.0,
-			[this] { return FormatFloat(m_Streaming.ViewDistance); },
-			[this](const std::string& value, std::string*)
-			{
-				m_Streaming.ViewDistance = std::clamp(static_cast<float>(std::atof(value.c_str())), 32.0f, 1000.0f);
-				if (m_Streaming.UnloadDistance <= m_Streaming.ViewDistance)
-					m_Streaming.UnloadDistance = m_Streaming.ViewDistance + 32.0f;
-				m_StreamingChanged = true;
-				m_PendingSave = true;
-				m_LastChangeSeconds = SettingsNowSeconds();
-				return true;
-			},
-			[this] { return std::fabs(m_Streaming.ViewDistance - 256.0f) < 1e-3f; },
-			[this] { m_Streaming.ViewDistance = 256.0f; m_StreamingChanged = true; return true; });
-
-		addEnum("project.renderer", "Startup", SettingApply::Restart, "Renderer",
-			"\n Runtime RHI (OpenGL / Vulkan).\n"
-			"Hot-switching at runtime can leak resources, so the editor must restart; the panel offers a Restart Now action.",
-			{ SettingOption { "opengl", "OpenGL" }, SettingOption { "vulkan", "Vulkan" } },
-			[this] { return m_Startup.Renderer; },
-			[this](const std::string& value, std::string*)
-			{
-				std::string message;
-				if (!m_Host || !m_Host->SaveProjectStartupSettings(value, m_Startup.StartScene,
-					m_Startup.ContentRoot, &message))
-					return false;
-				m_Startup.Renderer = value;
-				return true;
-			},
-			[this] { return m_Startup.Renderer == "opengl"; },
-			FlagFn {});
-
-		std::vector<SettingOption> sceneOptions;
-		for (const std::string& scene : m_SceneOptions)
-			sceneOptions.push_back(SettingOption { scene, scene });
-		if (sceneOptions.empty() && !m_Startup.StartScene.empty())
-			sceneOptions.push_back(SettingOption { m_Startup.StartScene, m_Startup.StartScene });
-		{
-			SettingDescriptor startScene = describe("project.start_scene", "Startup", SettingType::Enum,
-				SettingApply::NextPlay, "Start Scene",
-				"\n Runtime .\n Runtime /");
-			startScene.Searchable = true;
-			startScene.Options = std::move(sceneOptions);
-			startScene.Read = [this] { return m_Startup.StartScene; };
-			startScene.Write = [this](const std::string& value, std::string*)
-			{
-				std::string message;
-				if (!m_Host || !m_Host->SaveProjectStartupSettings(m_Startup.Renderer, value,
-					m_Startup.ContentRoot, &message))
-					return false;
-				m_Startup.StartScene = value;
-				return true;
-			};
-			startScene.IsDefault = [this] { return m_Startup.StartScene.empty(); };
-			registry.Register(std::move(startScene));
-		}
-
-		{
-			SettingDescriptor descriptor = describe("project.content_root", "Startup", SettingType::Path,
-				SettingApply::Restart, "Content Root",
-				"Content Root\nDirectory containing project assets (relative to project.we.yaml).\nMount points are created at startup; a restart is required after changes.");
-			descriptor.Read = [this] { return m_Startup.ContentRoot; };
-			descriptor.Write = [this](const std::string& value, std::string*)
-			{
-				if (value.empty())
-					return false;
-				std::string message;
-				if (!m_Host || !m_Host->SaveProjectStartupSettings(m_Startup.Renderer, m_Startup.StartScene,
-					value, &message))
-					return false;
-				m_Startup.ContentRoot = value;
-				return true;
-			};
-			descriptor.IsDefault = [this] { return m_Startup.ContentRoot == "assets"; };
-			registry.Register(std::move(descriptor));
+			Settings::SettingsRegistry& registry = Settings::SettingsRegistry::Get();
+			registry.ClearScope(Settings::SettingScope::Project);
+			registry.ClearScope(Settings::SettingScope::Import);
+			registry.ClearScope(Settings::SettingScope::World);
+			s_RegistryOwner = nullptr;
 		}
 	}
 
-	//
+	void SettingsPanel::ClaimRegistryOwnership()
+	{
+		s_RegistryOwner = this;
+	}
+
+	void SettingsPanel::SyncFromEngine()
+	{
+		if (RenderSettings::Generation() != m_LastRenderGen)
+		{
+			m_Manifest.Rendering = RenderSettings::Get();
+			m_LastRenderGen = RenderSettings::Generation();
+		}
+		if (PhysicsSettings::Generation() != m_LastPhysicsGen)
+		{
+			m_Manifest.Physics = PhysicsSettings::Get();
+			m_LastPhysicsGen = PhysicsSettings::Generation();
+			if (m_Manifest.Physics.Channels.Profiles.empty())
+				EnsureDefaultProfiles();
+		}
+		if (StreamingSettings::Generation() != m_LastStreamingGen)
+		{
+			m_Manifest.Streaming = StreamingSettings::Get();
+			m_LastStreamingGen = StreamingSettings::Generation();
+		}
+		if (InputSettings::Generation() != m_LastInputGen)
+		{
+			m_Manifest.Input = InputSettings::Get();
+			m_LastInputGen = InputSettings::Generation();
+		}
+		if (AudioSettings::Generation() != m_LastAudioGen)
+		{
+			m_Manifest.Audio = AudioSettings::Get();
+			m_LastAudioGen = AudioSettings::Generation();
+		}
+		if (NavigationSettings::Generation() != m_LastNavigationGen)
+		{
+			m_Manifest.Navigation = NavigationSettings::Get();
+			m_LastNavigationGen = NavigationSettings::Generation();
+		}
+		if (ScriptingSettings::Generation() != m_LastScriptingGen)
+		{
+			m_Manifest.Scripting = ScriptingSettings::Get();
+			m_LastScriptingGen = ScriptingSettings::Generation();
+		}
+		if (LocalizationSettings::Generation() != m_LastLocalizationGen)
+		{
+			m_Manifest.Localization = LocalizationSettings::Get();
+			m_LastLocalizationGen = LocalizationSettings::Generation();
+		}
+	}
+
+	bool SettingsPanel::FlushPendingSave(std::string* message)
+	{
+		m_PendingSave = false;
+		if (!m_Host)
+		{
+			const std::string err = "settings panel is not wired to a host";
+			m_Status = err;
+			m_StatusIsError = true;
+			if (message) *message = err;
+			return false;
+		}
+
+		std::string saveMessage;
+		if (m_Host->SaveProjectSettingsSnapshot(m_Manifest, &saveMessage))
+		{
+			m_Status = Wui::Tr("settings.status.saved", "Saved automatically to project.we.yaml");
+			m_StatusIsError = false;
+			if (message) *message = saveMessage;
+			return true;
+		}
+
+		m_Status = saveMessage.empty()
+			? Wui::Tr("settings.status.save_failed", "Save failed")
+			: saveMessage;
+		m_StatusIsError = true;
+		if (message) *message = m_Status;
+		return false;
+	}
+
 	void SettingsPanel::RegisterImportSettings()
 	{
+		ClaimRegistryOwnership();
 		using Settings::SettingApply;
 		using Settings::SettingDescriptor;
-		using Settings::SettingOption;
 		using Settings::SettingsRegistry;
 		using Settings::SettingScope;
 		using Settings::SettingType;
@@ -360,7 +148,7 @@ namespace World
 		const auto sameAsDefault = [this](const std::function<bool(const Asset::ModelImportSettings&,
 			const Asset::ModelImportSettings&)>& compare)
 		{
-			return FlagFn([this, compare] { return compare(m_Import, importDefaults); });
+			return FlagFn([this, compare] { return compare(m_Manifest.ImportDefaults, importDefaults); });
 		};
 
 		auto describe = [](const char* id, SettingType type, SettingApply apply, const char* label,
@@ -391,9 +179,10 @@ namespace World
 		};
 
 		registerRow(describe("import.model.scale", SettingType::Float, SettingApply::Immediate,
-				"Model Scale", "Model scale\nScales the source during import and bakes it into geometry and nodes (not a runtime scale).\nDefault: 1.0. Applies on the next import.",
+				"Model Scale",
+				"Model scale\nScales the source during import and bakes it into geometry and nodes (not a runtime scale).\nDefault: 1.0. Applies on the next import.",
 				"x", 0.001, 1000.0, 0.1),
-			[this] { return std::to_string(m_Import.Scale); },
+			[this] { return std::to_string(m_Manifest.ImportDefaults.Scale); },
 			[this](const std::string& value, std::string* error)
 			{
 				const float parsed = std::strtof(value.c_str(), nullptr);
@@ -403,56 +192,62 @@ namespace World
 						"Scale must be a positive number");
 					return false;
 				}
-				m_Import.Scale = parsed;
+				m_Manifest.ImportDefaults.Scale = parsed;
 				return true;
 			},
 			sameAsDefault([](const Asset::ModelImportSettings& a, const Asset::ModelImportSettings& b)
 				{ return std::fabs(a.Scale - b.Scale) < 1e-4f; }),
-			[this] { m_Import.Scale = importDefaults.Scale; return true; });
+			[this] { m_Manifest.ImportDefaults.Scale = importDefaults.Scale; return true; });
 
 		{
 			SettingDescriptor descriptor = describe("import.model.up_axis", SettingType::Enum,
 				SettingApply::Immediate, "Source Up Axis",
-				"\nY = ;Z = X -90° .\n:Y.",
+				"Source up axis\nY = engine coordinates; Z = rotated -90 deg around X during import (Blender/DCC default).\nDefault: Y.",
 				"", 0.0, 0.0, 0.0);
 			descriptor.Options = {
 				{ "y", "Y (engine)" },
 				{ "z", "Z (convert)" },
 			};
 			registerRow(std::move(descriptor),
-				[this] { return m_Import.UpAxis == 1 ? "z" : "y"; },
+				[this] { return m_Manifest.ImportDefaults.UpAxis == 1 ? "z" : "y"; },
 				[this](const std::string& value, std::string*)
 				{
-					m_Import.UpAxis = value == "z" ? 1 : 0;
+					m_Manifest.ImportDefaults.UpAxis = value == "z" ? 1 : 0;
 					return true;
 				},
 				sameAsDefault([](const Asset::ModelImportSettings& a, const Asset::ModelImportSettings& b)
 					{ return a.UpAxis == b.UpAxis; }),
-				[this] { m_Import.UpAxis = importDefaults.UpAxis; return true; });
+				[this] { m_Manifest.ImportDefaults.UpAxis = importDefaults.UpAxis; return true; });
 		}
 
-		struct BoolRow { const char* Id; const char* Label; const char* Tooltip; bool Asset::ModelImportSettings::* Field; };
+		struct BoolRow
+		{
+			const char* Id;
+			const char* Label;
+			const char* Tooltip;
+			bool Asset::ModelImportSettings::* Field;
+		};
 		static const BoolRow boolRows[] = {
 			{ "import.model.export_materials", "Export Materials",
-				"\n/ .wmat.=.\n:.",
+				"Export materials\nCreate or reuse .wmat material assets on import; when off, material slots remain empty.\nDefault: on.",
 				&Asset::ModelImportSettings::ExportMaterials },
 			{ "import.model.export_textures", "Export Textures",
-				"\n glTF /.=.\n:.",
+				"Export textures\nExtract embedded or referenced textures into the content directory; when off, texture paths stay empty.\nDefault: on.",
 				&Asset::ModelImportSettings::ExportTextures },
 			{ "import.model.import_animations", "Import Animations",
-				"\n glTF animations .\n:.",
+				"Import animations\nBake source animation clips into fixed-rate keyframe tracks.\nDefault: on.",
 				&Asset::ModelImportSettings::ImportAnimations },
 			{ "import.model.import_skins", "Import Skins",
-				"Import Skeleton\nWhen off, skinned meshes are treated as static (skeleton/skin data is not written).\nDefault: on.",
+				"Import skeleton\nWhen off, skinned meshes are treated as static (skeleton/skin data is not written).\nDefault: on.",
 				&Asset::ModelImportSettings::ImportSkins },
 			{ "import.model.generate_normals", "Generate Normals",
-				"Generate Normals\nFill missing normals from face normals; when off, missing normals cause an error.\nDefault: on.",
+				"Generate normals\nFill missing normals from face normals; when off, missing normals cause an error.\nDefault: on.",
 				&Asset::ModelImportSettings::GenerateNormals },
 			{ "import.model.reuse_materials", "Reuse Materials",
-				"Reuse Materials\nHash content before import and reuse an existing material path when identical content exists (otherwise each model gets a copy).\nDefault: on.",
+				"Reuse materials\nHash content before import and reuse an existing material path when identical content exists.\nDefault: on.",
 				&Asset::ModelImportSettings::ReuseMaterials },
 			{ "import.model.reuse_textures", "Reuse Textures",
-				"Reuse Textures\nSame policy as materials: identical texture content reuses the same file.\nDefault: on.",
+				"Reuse textures\nSame policy as materials: identical texture content reuses the same file.\nDefault: on.",
 				&Asset::ModelImportSettings::ReuseTextures },
 		};
 		for (const BoolRow& row : boolRows)
@@ -460,21 +255,21 @@ namespace World
 			bool Asset::ModelImportSettings::* field = row.Field;
 			registerRow(describe(row.Id, SettingType::Bool, SettingApply::Immediate, row.Label, row.Tooltip,
 					"", 0.0, 0.0, 0.0),
-				[this, field] { return (m_Import.*field) ? "true" : "false"; },
+				[this, field] { return (m_Manifest.ImportDefaults.*field) ? "true" : "false"; },
 				[this, field](const std::string& value, std::string*)
 				{
-					m_Import.*field = value == "true";
+					m_Manifest.ImportDefaults.*field = value == "true";
 					return true;
 				},
-				FlagFn([this, field] { return (m_Import.*field) == (importDefaults.*field); }),
-				FlagFn([this, field] { m_Import.*field = importDefaults.*field; return true; }));
+				FlagFn([this, field] { return (m_Manifest.ImportDefaults.*field) == (importDefaults.*field); }),
+				FlagFn([this, field] { m_Manifest.ImportDefaults.*field = importDefaults.*field; return true; }));
 		}
 
 		registerRow(describe("import.model.animation_sample_rate", SettingType::Float,
 				SettingApply::Immediate, "Animation Sample Rate",
-				"\n glTF .\n 1–120 Hz, 30.",
+				"Animation sample rate\nResample animations into uniform keyframes during import (1-120 Hz).\nDefault: 30 Hz.",
 				"Hz", 1.0, 120.0, 1.0),
-			[this] { return std::to_string(m_Import.AnimationSampleRate); },
+			[this] { return std::to_string(m_Manifest.ImportDefaults.AnimationSampleRate); },
 			[this](const std::string& value, std::string* error)
 			{
 				const float parsed = std::strtof(value.c_str(), nullptr);
@@ -484,12 +279,12 @@ namespace World
 						"Sample rate must be in [1, 120] Hz");
 					return false;
 				}
-				m_Import.AnimationSampleRate = parsed;
+				m_Manifest.ImportDefaults.AnimationSampleRate = parsed;
 				return true;
 			},
 			sameAsDefault([](const Asset::ModelImportSettings& a, const Asset::ModelImportSettings& b)
 				{ return std::fabs(a.AnimationSampleRate - b.AnimationSampleRate) < 1e-4f; }),
-			[this] { m_Import.AnimationSampleRate = importDefaults.AnimationSampleRate; return true; });
+			[this] { m_Manifest.ImportDefaults.AnimationSampleRate = importDefaults.AnimationSampleRate; return true; });
 
 		{
 			SettingDescriptor descriptor = describe("import.model.shared_material_folder", SettingType::Text,
@@ -497,33 +292,31 @@ namespace World
 				"Shared Material Directory\nAdditional lookup scope for reuse (relative to the content root, e.g. materials/shared).\nEmpty = search only the import destination.",
 				"", 0.0, 0.0, 0.0);
 			registerRow(std::move(descriptor),
-				[this] { return m_Import.SharedMaterialFolder; },
+				[this] { return m_Manifest.ImportDefaults.SharedMaterialFolder; },
 				[this](const std::string& value, std::string*)
 				{
-					m_Import.SharedMaterialFolder = value;
+					m_Manifest.ImportDefaults.SharedMaterialFolder = value;
 					return true;
 				},
 				sameAsDefault([](const Asset::ModelImportSettings& a, const Asset::ModelImportSettings& b)
 					{ return a.SharedMaterialFolder == b.SharedMaterialFolder; }),
-				[this] { m_Import.SharedMaterialFolder = importDefaults.SharedMaterialFolder; return true; });
+				[this] { m_Manifest.ImportDefaults.SharedMaterialFolder = importDefaults.SharedMaterialFolder; return true; });
 		}
 	}
 
-	//
 	void SettingsPanel::RegisterWorldSettings()
 	{
+		ClaimRegistryOwnership();
 		using Settings::SettingApply;
 		using Settings::SettingDescriptor;
 		using Settings::SettingsRegistry;
 		using Settings::SettingScope;
 		using Settings::SettingType;
-		using ReadFn = std::function<std::string()>;
-		using WriteFn = std::function<bool(const std::string&, std::string*)>;
 
 		SettingsRegistry& registry = SettingsRegistry::Get();
 		registry.ClearScope(SettingScope::World);
 
-		const auto worldOf = [this]() -> Scene* 
+		const auto worldOf = [this]() -> Scene*
 		{
 			if (!m_Host)
 				return nullptr;
@@ -539,14 +332,13 @@ namespace World
 			descriptor.Scope = SettingScope::World;
 			descriptor.Apply = SettingApply::Immediate;
 			descriptor.Label = "Physics Debug Draw";
-			descriptor.Tooltip = "Physics debug wireframes\nDraw collider/contact world-space lines in the viewport\n"
-				".\n:. Play/Simulate .";
+			descriptor.Tooltip = "Physics debug wireframes\nDraw collider and contact world-space lines in the viewport.\nDefault: off. Visible in Play/Simulate.";
 			descriptor.Read = [worldOf]()
 			{
 				const Scene* scene = worldOf();
 				return (scene && scene->GetWorldSettings().PhysicsDebug) ? "true" : "false";
 			};
-			descriptor.Write = [this, worldOf](const std::string& value, std::string* error)
+			descriptor.Write = [worldOf](const std::string& value, std::string* error)
 			{
 				Scene* scene = worldOf();
 				if (!scene)
@@ -563,7 +355,7 @@ namespace World
 				const Scene* scene = worldOf();
 				return !scene || !scene->GetWorldSettings().PhysicsDebug;
 			};
-			descriptor.Reset = [this, worldOf]
+			descriptor.Reset = [worldOf]
 			{
 				Scene* scene = worldOf();
 				if (!scene) return false;
@@ -575,7 +367,6 @@ namespace World
 			registry.Register(std::move(descriptor));
 		}
 
-		SettingsRegistry& registryForMode = registry;
 		auto modeIsCustom = [worldOf]()
 		{
 			const Scene* scene = worldOf();
@@ -589,14 +380,13 @@ namespace World
 			descriptor.Scope = SettingScope::World;
 			descriptor.Apply = SettingApply::NextPlay;
 			descriptor.Label = "Scene Gravity";
-			descriptor.Tooltip = "\n = project.we.yaml physics.gravity;\n"
-				"= .\n:. Play .";
+			descriptor.Tooltip = "Scene gravity mode\nFollow project = use physics.gravity from project.we.yaml;\nCustom = override gravity for this level only.\nDefault: Follow project. Applies on next Play.";
 			descriptor.Options = {
 				{ "project", "Follow project" },
 				{ "custom", "Custom" },
 			};
 			descriptor.Read = [modeIsCustom] { return modeIsCustom() ? "custom" : "project"; };
-			descriptor.Write = [this, worldOf](const std::string& value, std::string* error)
+			descriptor.Write = [worldOf](const std::string& value, std::string* error)
 			{
 				Scene* scene = worldOf();
 				if (!scene)
@@ -617,7 +407,7 @@ namespace World
 				return true;
 			};
 			descriptor.IsDefault = [modeIsCustom] { return !modeIsCustom(); };
-			descriptor.Reset = [this, worldOf]
+			descriptor.Reset = [worldOf]
 			{
 				Scene* scene = worldOf();
 				if (!scene) return false;
@@ -626,7 +416,7 @@ namespace World
 			};
 			descriptor.IsEnabled = [worldOf] { return worldOf() != nullptr; };
 			descriptor.DisabledReason = "No scene is open — open a .wlevel first";
-			registryForMode.Register(std::move(descriptor));
+			registry.Register(std::move(descriptor));
 		}
 		{
 			SettingDescriptor descriptor;
@@ -636,9 +426,8 @@ namespace World
 			descriptor.Scope = SettingScope::World;
 			descriptor.Apply = SettingApply::NextPlay;
 			descriptor.Label = "Scene Gravity Value";
-			descriptor.Tooltip = "\nY (m/s²); = .\n"
-				":. Play .";
-			descriptor.Unit = "m/s²";
+			descriptor.Tooltip = "Scene gravity value\nY-axis acceleration (m/s^2); active only when Scene Gravity is Custom.\nDefault: Follow project. Applies on next Play.";
+			descriptor.Unit = "m/s^2";
 			descriptor.Min = -100.0;
 			descriptor.Max = 100.0;
 			descriptor.Step = 0.1;
@@ -651,7 +440,7 @@ namespace World
 					return std::to_string(PhysicsSettings::Get().Gravity);
 				return std::to_string(scene->GetWorldSettings().Gravity);
 			};
-			descriptor.Write = [this, worldOf](const std::string& value, std::string* error)
+			descriptor.Write = [worldOf](const std::string& value, std::string* error)
 			{
 				Scene* scene = worldOf();
 				if (!scene)
@@ -729,52 +518,10 @@ namespace World
 
 	void SettingsPanel::EnsureDefaultProfiles()
 	{
-		if (m_Physics.Channels.Profiles.empty())
+		if (m_Manifest.Physics.Channels.Profiles.empty())
 		{
-			m_Physics.Channels = Asset::CollisionChannelConfig::Default();
+			m_Manifest.Physics.Channels = Asset::CollisionChannelConfig::Default();
 		}
-
-		auto addProfileIfMissing = [this](std::string_view name, uint8_t objectType,
-			Asset::CollisionResponse defaultResp,
-			const std::vector<std::pair<uint8_t, Asset::CollisionResponse>>& overrides)
-		{
-			for (const auto& p : m_Physics.Channels.Profiles)
-			{
-				if (p.Name == name)
-					return;
-			}
-			Asset::CollisionProfile prof;
-			prof.Name = std::string(name);
-			prof.ObjectType = objectType;
-			prof.Responses.SetAll(defaultResp);
-			for (const auto& ov : overrides)
-				prof.Responses.SetResponse(ov.first, ov.second);
-			m_Physics.Channels.Profiles.push_back(prof);
-		};
-
-		addProfileIfMissing("BlockAll", 0, Asset::CollisionResponse::Block, {});
-		addProfileIfMissing("OverlapAll", 0, Asset::CollisionResponse::Overlap, {});
-		addProfileIfMissing("Pawn", 2, Asset::CollisionResponse::Block, {
-			{ 4, Asset::CollisionResponse::Overlap },
-			{ 9, Asset::CollisionResponse::Overlap },
-			{ 49, Asset::CollisionResponse::Ignore }
-		});
-		addProfileIfMissing("WorldStatic", 1, Asset::CollisionResponse::Block, {
-			{ 4, Asset::CollisionResponse::Overlap }
-		});
-		addProfileIfMissing("Glass", 1, Asset::CollisionResponse::Block, {
-			{ 48, Asset::CollisionResponse::Ignore },
-			{ 49, Asset::CollisionResponse::Ignore }
-		});
-		addProfileIfMissing("InvisibleWall", 1, Asset::CollisionResponse::Ignore, {
-			{ 2, Asset::CollisionResponse::Block },
-			{ 7, Asset::CollisionResponse::Block }
-		});
-		addProfileIfMissing("TriggerOnly", 4, Asset::CollisionResponse::Ignore, {
-			{ 2, Asset::CollisionResponse::Overlap },
-			{ 7, Asset::CollisionResponse::Overlap }
-		});
-		addProfileIfMissing("NoCollision", 0, Asset::CollisionResponse::Ignore, {});
 	}
 
 	void SettingsPanel::RenderCollisionTab(Wui::WuiContext& ctx, const Wui::WuiRect& page,
@@ -798,6 +545,17 @@ namespace World
 			return;
 		}
 
+		auto& channels = m_Manifest.Physics.Channels;
+		auto commitPhysics = [this]()
+		{
+			PhysicsSettings::Set(m_Manifest.Physics);
+			m_LastPhysicsGen = PhysicsSettings::Generation();
+			m_PendingSave = true;
+			m_LastChangeSeconds = SettingsNowSeconds();
+			m_Status = Wui::Tr("settings.status.applied", "Applied — saving...");
+			m_StatusIsError = false;
+		};
+
 		std::vector<uint8_t> activeObjectChannels;
 		std::vector<uint8_t> activeTraceChannels;
 		std::vector<uint8_t> activeAllChannels;
@@ -807,10 +565,10 @@ namespace World
 
 		for (uint8_t i = 0; i < static_cast<uint8_t>(Asset::CollisionChannelConfig::kMaxChannels); ++i)
 		{
-			if (!m_Physics.Channels.ChannelNames[i].empty())
+			if (!channels.ChannelNames[i].empty())
 			{
 				activeAllChannels.push_back(i);
-				if (m_Physics.Channels.GetChannelType(i) == Asset::CollisionChannelType::Trace ||
+				if (channels.GetChannelType(i) == Asset::CollisionChannelType::Trace ||
 					i >= Asset::CollisionChannelConfig::kTraceChannelStart)
 				{
 					activeTraceChannels.push_back(i);
@@ -823,8 +581,8 @@ namespace World
 		}
 		if (activeObjectChannels.empty())
 		{
-			m_Physics.Channels.SetChannelName(0, "Default");
-			m_Physics.Channels.SetChannelType(0, Asset::CollisionChannelType::Object);
+			channels.SetChannelName(0, "Default");
+			channels.SetChannelType(0, Asset::CollisionChannelType::Object);
 			activeObjectChannels.push_back(0);
 			activeAllChannels.push_back(0);
 		}
@@ -840,7 +598,7 @@ namespace World
 			{ curX, curY, 144.0f, 24.0f },
 			Wui::Tr("settings.collision.filter.obj", "Object Channels (0..47)"), theme, true, isObj,
 			Wui::Tr("settings.collision.filter.obj.tooltip",
-				"Filter to Object channels (physical rigid bodies & collision shapes)")))
+				"Filter to Object channels (physical rigid bodies and collision shapes)")))
 		{
 			m_ChannelFilter = 0;
 		}
@@ -850,7 +608,7 @@ namespace World
 			{ curX, curY, 140.0f, 24.0f },
 			Wui::Tr("settings.collision.filter.trace", "Trace Channels (48..63)"), theme, true, isTrace,
 			Wui::Tr("settings.collision.filter.trace.tooltip",
-				"Filter to Trace channels (Visibility, Camera, WeaponBullet, rays & sweep queries)")))
+				"Filter to Trace channels (Visibility, Camera, WeaponBullet, rays and sweep queries)")))
 		{
 			m_ChannelFilter = 1;
 		}
@@ -867,7 +625,7 @@ namespace World
 		curX += 124.0f;
 
 		char countBuf[128] = {};
-		std::snprintf(countBuf, sizeof(countBuf), "%d Active Channels (%d Object, %d Trace)",
+		std::snprintf(countBuf, sizeof(countBuf), "%d Active (%d Obj, %d Trace)",
 			static_cast<int>(activeAllChannels.size()),
 			static_cast<int>(activeObjectChannels.size()),
 			static_cast<int>(activeTraceChannels.size()));
@@ -880,13 +638,9 @@ namespace World
 			{ curX, curY, 104.0f, 24.0f },
 			Wui::Tr("settings.collision.reset", "Reset Defaults"), theme))
 		{
-			m_Physics.Channels = Asset::CollisionChannelConfig::Default();
+			channels = Asset::CollisionChannelConfig::Default();
 			EnsureDefaultProfiles();
-			PhysicsSettings::Set(m_Physics);
-			m_PendingSave = true;
-			m_LastChangeSeconds = SettingsNowSeconds();
-			m_Status = Wui::Tr("settings.status.applied", "Applied — saving…");
-			m_StatusIsError = false;
+			commitPhysics();
 		}
 		Wui::Tooltip(ctx, { curX, curY, 104.0f, 24.0f },
 			Wui::Tr("settings.collision.reset.tooltip",
@@ -904,15 +658,9 @@ namespace World
 				: ((m_ChannelFilter == 0) ? activeObjectChannels : activeAllChannels);
 
 			for (uint8_t a : targetRows)
-			{
 				for (uint8_t b : targetCols)
-					m_Physics.Channels.SetCollisionResponse(a, b, Asset::CollisionResponse::Block);
-			}
-			PhysicsSettings::Set(m_Physics);
-			m_PendingSave = true;
-			m_LastChangeSeconds = SettingsNowSeconds();
-			m_Status = Wui::Tr("settings.status.applied", "Applied — saving…");
-			m_StatusIsError = false;
+					channels.SetCollisionResponse(a, b, Asset::CollisionResponse::Block);
+			commitPhysics();
 		}
 		Wui::Tooltip(ctx, { curX, curY, 84.0f, 24.0f },
 			Wui::Tr("settings.collision.all_block.tooltip",
@@ -930,15 +678,9 @@ namespace World
 				: ((m_ChannelFilter == 0) ? activeObjectChannels : activeAllChannels);
 
 			for (uint8_t a : targetRows)
-			{
 				for (uint8_t b : targetCols)
-					m_Physics.Channels.SetCollisionResponse(a, b, Asset::CollisionResponse::Overlap);
-			}
-			PhysicsSettings::Set(m_Physics);
-			m_PendingSave = true;
-			m_LastChangeSeconds = SettingsNowSeconds();
-			m_Status = Wui::Tr("settings.status.applied", "Applied — saving…");
-			m_StatusIsError = false;
+					channels.SetCollisionResponse(a, b, Asset::CollisionResponse::Overlap);
+			commitPhysics();
 		}
 		Wui::Tooltip(ctx, { curX, curY, 88.0f, 24.0f },
 			Wui::Tr("settings.collision.all_overlap.tooltip",
@@ -956,15 +698,9 @@ namespace World
 				: ((m_ChannelFilter == 0) ? activeObjectChannels : activeAllChannels);
 
 			for (uint8_t a : targetRows)
-			{
 				for (uint8_t b : targetCols)
-					m_Physics.Channels.SetCollisionResponse(a, b, Asset::CollisionResponse::Ignore);
-			}
-			PhysicsSettings::Set(m_Physics);
-			m_PendingSave = true;
-			m_LastChangeSeconds = SettingsNowSeconds();
-			m_Status = Wui::Tr("settings.status.applied", "Applied — saving…");
-			m_StatusIsError = false;
+					channels.SetCollisionResponse(a, b, Asset::CollisionResponse::Ignore);
+			commitPhysics();
 		}
 		Wui::Tooltip(ctx, { curX, curY, 84.0f, 24.0f },
 			Wui::Tr("settings.collision.all_ignore.tooltip",
@@ -981,19 +717,19 @@ namespace World
 		}
 		Wui::Tooltip(ctx, { curX, curY, 116.0f, 24.0f },
 			Wui::Tr("settings.collision.view_mode.tooltip",
-				"Toggle between Full Matrix and Lower Triangle view (for symmetric Object/All matrices)"));
+				"Toggle between Full Matrix and Lower Triangle view"));
 		curX += 120.0f;
 
 		char profBtnBuf[64] = {};
-		std::snprintf(profBtnBuf, sizeof(profBtnBuf), "Profiles (%d)…",
-			static_cast<int>(m_Physics.Channels.Profiles.size()));
+		std::snprintf(profBtnBuf, sizeof(profBtnBuf), "Profiles (%d)...",
+			static_cast<int>(channels.Profiles.size()));
 		if (Wui::Button(ctx, Wui::HashId("settings.collision.goto_profiles"),
-			{ curX, curY, 120.0f, 24.0f }, profBtnBuf, theme))
+			{ curX, curY, 112.0f, 24.0f }, profBtnBuf, theme))
 		{
 			m_CollisionSubTab = 1;
 		}
-		Wui::Tooltip(ctx, { curX, curY, 120.0f, 24.0f },
-			Wui::Tr("settings.collision.goto_profiles.tooltip", "Switch to Collision Profiles selector & manager"));
+		Wui::Tooltip(ctx, { curX, curY, 112.0f, 24.0f },
+			Wui::Tr("settings.collision.goto_profiles.tooltip", "Switch to Collision Profiles selector and manager"));
 
 		const float contentTop = subPage.Y + 56.0f;
 		const float contentH = std::max(60.0f, subPage.H - 56.0f);
@@ -1025,38 +761,16 @@ namespace World
 					"Toggle between active channels and all available slots in category"));
 
 			int nextFreeSlot = -1;
-			if (m_ChannelFilter == 0) // Object 0..47
+			const uint8_t rangeStart = (m_ChannelFilter == 1) ? static_cast<uint8_t>(Asset::CollisionChannelConfig::kTraceChannelStart) : 0u;
+			const uint8_t rangeEnd = (m_ChannelFilter == 0)
+				? static_cast<uint8_t>(Asset::CollisionChannelConfig::kTraceChannelStart)
+				: static_cast<uint8_t>(Asset::CollisionChannelConfig::kMaxChannels);
+			for (uint8_t i = rangeStart; i < rangeEnd; ++i)
 			{
-				for (uint8_t i = 0; i < Asset::CollisionChannelConfig::kTraceChannelStart; ++i)
+				if (channels.ChannelNames[i].empty())
 				{
-					if (m_Physics.Channels.ChannelNames[i].empty())
-					{
-						nextFreeSlot = static_cast<int>(i);
-						break;
-					}
-				}
-			}
-			else if (m_ChannelFilter == 1) // Trace 48..63
-			{
-				for (uint8_t i = Asset::CollisionChannelConfig::kTraceChannelStart;
-					i < Asset::CollisionChannelConfig::kMaxChannels; ++i)
-				{
-					if (m_Physics.Channels.ChannelNames[i].empty())
-					{
-						nextFreeSlot = static_cast<int>(i);
-						break;
-					}
-				}
-			}
-			else // All 0..63
-			{
-				for (uint8_t i = 0; i < Asset::CollisionChannelConfig::kMaxChannels; ++i)
-				{
-					if (m_Physics.Channels.ChannelNames[i].empty())
-					{
-						nextFreeSlot = static_cast<int>(i);
-						break;
-					}
+					nextFreeSlot = static_cast<int>(i);
+					break;
 				}
 			}
 
@@ -1069,18 +783,13 @@ namespace World
 					const uint8_t slot = static_cast<uint8_t>(nextFreeSlot);
 					const bool isSlotTrace = (slot >= Asset::CollisionChannelConfig::kTraceChannelStart);
 					const std::string defName = (isSlotTrace ? "Trace_" : "Object_") + std::to_string(slot);
-					m_Physics.Channels.SetChannelName(slot, defName);
-					m_Physics.Channels.SetChannelType(slot,
+					channels.SetChannelName(slot, defName);
+					channels.SetChannelType(slot,
 						isSlotTrace ? Asset::CollisionChannelType::Trace : Asset::CollisionChannelType::Object);
-					m_Physics.Channels.Matrix[slot].SetAll(Asset::CollisionResponse::Block);
+					channels.Matrix[slot].SetAll(Asset::CollisionResponse::Block);
 					for (size_t k = 0; k < Asset::CollisionChannelConfig::kMaxChannels; ++k)
-						m_Physics.Channels.Matrix[k].SetResponse(slot, Asset::CollisionResponse::Block);
-
-					PhysicsSettings::Set(m_Physics);
-					m_PendingSave = true;
-					m_LastChangeSeconds = SettingsNowSeconds();
-					m_Status = Wui::Tr("settings.status.applied", "Applied — saving…");
-					m_StatusIsError = false;
+						channels.Matrix[k].SetResponse(slot, Asset::CollisionResponse::Block);
+					commitPhysics();
 				}
 				Wui::Tooltip(ctx, { listRect.X + listRect.W - 68.0f, listRect.Y, 68.0f, 20.0f },
 					Wui::Tr("settings.collision.add.tooltip", "Claim next available channel slot in this category"));
@@ -1093,36 +802,14 @@ namespace World
 			std::vector<uint8_t> channelsToDisplay;
 			if (m_ShowAllChannels)
 			{
-				if (m_ChannelFilter == 0)
-				{
-					channelsToDisplay.reserve(Asset::CollisionChannelConfig::kTraceChannelStart);
-					for (uint8_t i = 0; i < Asset::CollisionChannelConfig::kTraceChannelStart; ++i)
-						channelsToDisplay.push_back(i);
-				}
-				else if (m_ChannelFilter == 1)
-				{
-					channelsToDisplay.reserve(Asset::CollisionChannelConfig::kMaxChannels - Asset::CollisionChannelConfig::kTraceChannelStart);
-					for (uint8_t i = Asset::CollisionChannelConfig::kTraceChannelStart;
-						i < Asset::CollisionChannelConfig::kMaxChannels; ++i)
-					{
-						channelsToDisplay.push_back(i);
-					}
-				}
-				else
-				{
-					channelsToDisplay.reserve(Asset::CollisionChannelConfig::kMaxChannels);
-					for (uint8_t i = 0; i < Asset::CollisionChannelConfig::kMaxChannels; ++i)
-						channelsToDisplay.push_back(i);
-				}
+				for (uint8_t i = rangeStart; i < rangeEnd; ++i)
+					channelsToDisplay.push_back(i);
 			}
 			else
 			{
-				if (m_ChannelFilter == 0)
-					channelsToDisplay = activeObjectChannels;
-				else if (m_ChannelFilter == 1)
-					channelsToDisplay = activeTraceChannels;
-				else
-					channelsToDisplay = activeAllChannels;
+				if (m_ChannelFilter == 0) channelsToDisplay = activeObjectChannels;
+				else if (m_ChannelFilter == 1) channelsToDisplay = activeTraceChannels;
+				else channelsToDisplay = activeAllChannels;
 
 				if (nextFreeSlot != -1)
 					channelsToDisplay.push_back(static_cast<uint8_t>(nextFreeSlot));
@@ -1139,8 +826,8 @@ namespace World
 				if (rowY + 24.0f < listViewport.Y || rowY > listViewport.Y + listViewport.H)
 					continue;
 
-				const bool isActive = !m_Physics.Channels.ChannelNames[chIdx].empty();
-				const bool isTraceSlot = (m_Physics.Channels.GetChannelType(chIdx) == Asset::CollisionChannelType::Trace ||
+				const bool isActive = !channels.ChannelNames[chIdx].empty();
+				const bool isTraceSlot = (channels.GetChannelType(chIdx) == Asset::CollisionChannelType::Trace ||
 					chIdx >= Asset::CollisionChannelConfig::kTraceChannelStart);
 
 				char badge[16] = {};
@@ -1161,17 +848,13 @@ namespace World
 				}
 				if (Wui::Button(ctx, typeId, typeRect, isTraceSlot ? "Trc" : "Obj", theme, &typeStyle))
 				{
-					m_Physics.Channels.SetChannelType(chIdx,
+					channels.SetChannelType(chIdx,
 						isTraceSlot ? Asset::CollisionChannelType::Object : Asset::CollisionChannelType::Trace);
-					PhysicsSettings::Set(m_Physics);
-					m_PendingSave = true;
-					m_LastChangeSeconds = SettingsNowSeconds();
-					m_Status = Wui::Tr("settings.status.applied", "Applied — saving…");
-					m_StatusIsError = false;
+					commitPhysics();
 				}
 				Wui::Tooltip(ctx, typeRect, isTraceSlot
-					? ("Channel #" + std::to_string(chIdx) + " Type: Trace . Click to switch to Object.")
-					: ("Channel #" + std::to_string(chIdx) + " Type: Object . Click to switch to Trace."));
+					? ("Channel #" + std::to_string(chIdx) + " Type: Trace. Click to switch to Object.")
+					: ("Channel #" + std::to_string(chIdx) + " Type: Object. Click to switch to Trace."));
 
 				const bool canClear = isActive && chIdx > 0;
 				const float fieldX = listViewport.X + 64.0f;
@@ -1183,19 +866,15 @@ namespace World
 					const Wui::WuiId fieldId = Wui::HashId(("settings.collision.ch." + std::to_string(chIdx)).c_str());
 					std::string& buf = ctx.Persist<std::string>(
 						Wui::HashId(("settings.collision.ch." + std::to_string(chIdx) + ".buf").c_str()),
-						m_Physics.Channels.ChannelNames[chIdx]);
+						channels.ChannelNames[chIdx]);
 
 					if (ctx.Focus() != fieldId)
-						buf = m_Physics.Channels.ChannelNames[chIdx];
+						buf = channels.ChannelNames[chIdx];
 
-					if (Wui::TextField(ctx, fieldId, fieldRect, buf, theme) && buf != m_Physics.Channels.ChannelNames[chIdx])
+					if (Wui::TextField(ctx, fieldId, fieldRect, buf, theme) && buf != channels.ChannelNames[chIdx])
 					{
-						m_Physics.Channels.SetChannelName(chIdx, buf);
-						PhysicsSettings::Set(m_Physics);
-						m_PendingSave = true;
-						m_LastChangeSeconds = SettingsNowSeconds();
-						m_Status = Wui::Tr("settings.status.applied", "Applied — saving…");
-						m_StatusIsError = false;
+						channels.SetChannelName(chIdx, buf);
+						commitPhysics();
 					}
 
 					if (canClear)
@@ -1204,13 +883,9 @@ namespace World
 						if (Wui::Button(ctx, Wui::HashId(("settings.collision.ch.del." + std::to_string(chIdx)).c_str()),
 							clearRect, "x", theme))
 						{
-							m_Physics.Channels.ChannelNames[chIdx].clear();
+							channels.ChannelNames[chIdx].clear();
 							buf.clear();
-							PhysicsSettings::Set(m_Physics);
-							m_PendingSave = true;
-							m_LastChangeSeconds = SettingsNowSeconds();
-							m_Status = Wui::Tr("settings.status.applied", "Applied — saving…");
-							m_StatusIsError = false;
+							commitPhysics();
 						}
 						Wui::Tooltip(ctx, clearRect, Wui::Tr("settings.collision.clear_channel", "Deactivate channel"));
 					}
@@ -1221,18 +896,13 @@ namespace World
 						fieldRect, Wui::Tr("settings.collision.claim", "+ Claim Slot"), theme))
 					{
 						const bool isDefaultTrace = (chIdx >= Asset::CollisionChannelConfig::kTraceChannelStart);
-						m_Physics.Channels.SetChannelName(chIdx, (isDefaultTrace ? "Trace_" : "Object_") + std::to_string(chIdx));
-						m_Physics.Channels.SetChannelType(chIdx,
+						channels.SetChannelName(chIdx, (isDefaultTrace ? "Trace_" : "Object_") + std::to_string(chIdx));
+						channels.SetChannelType(chIdx,
 							isDefaultTrace ? Asset::CollisionChannelType::Trace : Asset::CollisionChannelType::Object);
-						m_Physics.Channels.Matrix[chIdx].SetAll(Asset::CollisionResponse::Block);
+						channels.Matrix[chIdx].SetAll(Asset::CollisionResponse::Block);
 						for (size_t k = 0; k < Asset::CollisionChannelConfig::kMaxChannels; ++k)
-							m_Physics.Channels.Matrix[k].SetResponse(chIdx, Asset::CollisionResponse::Block);
-
-						PhysicsSettings::Set(m_Physics);
-						m_PendingSave = true;
-						m_LastChangeSeconds = SettingsNowSeconds();
-						m_Status = Wui::Tr("settings.status.applied", "Applied — saving…");
-						m_StatusIsError = false;
+							channels.Matrix[k].SetResponse(chIdx, Asset::CollisionResponse::Block);
+						commitPhysics();
 					}
 					Wui::Tooltip(ctx, fieldRect, "Activate and claim channel slot #" + std::to_string(chIdx));
 				}
@@ -1267,12 +937,11 @@ namespace World
 			const size_t numRows = matrixRows.size();
 			const size_t numCols = matrixCols.size();
 			constexpr float kRowHeaderW = 104.0f;
-			constexpr float kColW = 40.0f;
+			constexpr float kColW = 42.0f;
 			constexpr float kHeaderH = 24.0f;
 			constexpr float kRowH = 24.0f;
 
-			const Wui::WuiRect colHeaderBar { matrixRect.X, matrixRect.Y, matrixRect.W, kHeaderH };
-			const std::string cornerLabel = (m_ChannelFilter == 1) ? "Trace \\ Obj" : "Channel";
+			const std::string cornerLabel = (m_ChannelFilter == 1) ? "Trace / Obj" : "Channel";
 			Wui::Label(ctx, { matrixRect.X + 4.0f, matrixRect.Y + 4.0f },
 				cornerLabel, theme.TextMuted, 11.0f);
 
@@ -1280,21 +949,23 @@ namespace World
 			{
 				const uint8_t chB = matrixCols[c];
 				const float colX = matrixRect.X + kRowHeaderW + static_cast<float>(c) * kColW;
+				if (colX + kColW > matrixRect.X + matrixRect.W + 4.0f)
+					break;
 				const Wui::WuiRect colHeaderRect { colX, matrixRect.Y, kColW, kHeaderH };
 
-				std::string colName = m_Physics.Channels.ChannelNames[chB];
-				std::string shortName = colName.size() > 4 ? colName.substr(0, 3) + "." : colName;
-				std::string colLabel = "#" + std::to_string(chB) + " " + shortName;
+				const std::string& colName = channels.ChannelNames[chB];
+				const std::string shortName = Wui::EllipsizeMiddleToWidth(ctx, colName, kColW - 18.0f, 11.0f);
+				const std::string colLabel = "#" + std::to_string(chB) + " " + shortName;
 
 				Wui::Label(ctx, { colX + 2.0f, matrixRect.Y + 4.0f }, colLabel, theme.TextMuted, 11.0f);
-				const bool isTraceB = (m_Physics.Channels.GetChannelType(chB) == Asset::CollisionChannelType::Trace);
+				const bool isTraceB = (channels.GetChannelType(chB) == Asset::CollisionChannelType::Trace);
 				Wui::Tooltip(ctx, colHeaderRect,
 					"Column #" + std::to_string(chB) + ": " + colName + (isTraceB ? " (Trace)" : " (Object)"));
 			}
 
 			const float rowsTop = matrixRect.Y + kHeaderH + 2.0f;
 			const float rowsH = std::max(20.0f, matrixRect.H - kHeaderH - 2.0f);
-			const Wui::WuiRect rowsViewport { matrixRect.X, rowsTop, matrixRect.W, rowsH };
+			const Wui::WuiRect rowsViewport { matrixRect.X, rowsTop, matrixW, rowsH };
 
 			const float totalRowsH = static_cast<float>(numRows) * kRowH;
 			Wui::BeginScrollArea(ctx, rowsViewport, totalRowsH, m_CollisionScrollY, theme,
@@ -1309,11 +980,11 @@ namespace World
 				const uint8_t chA = matrixRows[r];
 				const Wui::WuiRect rowHeaderRect { rowsViewport.X, rowY, kRowHeaderW, kRowH };
 
-				std::string rName = m_Physics.Channels.ChannelNames[chA];
-				std::string shortRName = rName.size() > 9 ? rName.substr(0, 8) + "." : rName;
-				std::string rowLabel = "#" + std::to_string(chA) + " " + shortRName;
+				const std::string& rName = channels.ChannelNames[chA];
+				const std::string shortRName = Wui::EllipsizeMiddleToWidth(ctx, rName, kRowHeaderW - 34.0f, 11.0f);
+				const std::string rowLabel = "#" + std::to_string(chA) + " " + shortRName;
 
-				const bool isTraceA = (m_Physics.Channels.GetChannelType(chA) == Asset::CollisionChannelType::Trace);
+				const bool isTraceA = (channels.GetChannelType(chA) == Asset::CollisionChannelType::Trace);
 				Wui::Label(ctx, { rowsViewport.X + 4.0f, rowY + 4.0f }, rowLabel,
 					isTraceA ? theme.Warning : theme.Text, 11.0f);
 				Wui::Tooltip(ctx, rowHeaderRect,
@@ -1323,6 +994,8 @@ namespace World
 				{
 					const uint8_t chB = matrixCols[c];
 					const float cellX = rowsViewport.X + kRowHeaderW + static_cast<float>(c) * kColW;
+					if (cellX + kColW > rowsViewport.X + rowsViewport.W + 4.0f)
+						break;
 					const Wui::WuiRect cellRect { cellX, rowY, kColW - 2.0f, kRowH - 2.0f };
 
 					if (isSymmetric && m_CollisionTriangleOnly && c > r)
@@ -1332,7 +1005,7 @@ namespace World
 						continue;
 					}
 
-					const Asset::CollisionResponse current = m_Physics.Channels.GetCollisionResponse(chA, chB);
+					const Asset::CollisionResponse current = channels.GetCollisionResponse(chA, chB);
 					Asset::CollisionResponse nextResp = Asset::CollisionResponse::Block;
 					if (current == Asset::CollisionResponse::Block)
 						nextResp = Asset::CollisionResponse::Overlap;
@@ -1342,19 +1015,19 @@ namespace World
 						nextResp = Asset::CollisionResponse::Block;
 
 					std::string cellLabel = "[-]";
-					std::string tipKind = "Ignore ";
+					std::string tipKind = "Ignore";
 					Wui::WuiColor textColor = theme.TextDisabled;
 
 					if (current == Asset::CollisionResponse::Block)
 					{
 						cellLabel = "[B]";
-						tipKind = "Block ";
+						tipKind = "Block";
 						textColor = theme.Success;
 					}
 					else if (current == Asset::CollisionResponse::Overlap)
 					{
 						cellLabel = "[O]";
-						tipKind = "Overlap ";
+						tipKind = "Overlap";
 						textColor = theme.Warning;
 					}
 
@@ -1373,16 +1046,12 @@ namespace World
 
 					if (Wui::Button(ctx, cellId, cellRect, cellLabel, theme, &cellStyle))
 					{
-						m_Physics.Channels.SetCollisionResponse(chA, chB, nextResp);
-						PhysicsSettings::Set(m_Physics);
-						m_PendingSave = true;
-						m_LastChangeSeconds = SettingsNowSeconds();
-						m_Status = Wui::Tr("settings.status.applied", "Applied — saving…");
-						m_StatusIsError = false;
+						channels.SetCollisionResponse(chA, chB, nextResp);
+						commitPhysics();
 					}
 
-					std::string tipStr = tipKind + "\n#" + std::to_string(chA) + " (" + rName +
-						") ↔ #" + std::to_string(chB) + " (" + m_Physics.Channels.ChannelNames[chB] +
+					const std::string tipStr = tipKind + "\n#" + std::to_string(chA) + " (" + rName +
+						") <-> #" + std::to_string(chB) + " (" + channels.ChannelNames[chB] +
 						")\nClick to cycle: Block -> Overlap -> Ignore";
 					Wui::Tooltip(ctx, cellRect, tipStr);
 				}
@@ -1397,6 +1066,16 @@ namespace World
 	{
 		(void)host;
 		EnsureDefaultProfiles();
+		auto& channels = m_Manifest.Physics.Channels;
+		auto commitPhysics = [this]()
+		{
+			PhysicsSettings::Set(m_Manifest.Physics);
+			m_LastPhysicsGen = PhysicsSettings::Generation();
+			m_PendingSave = true;
+			m_LastChangeSeconds = SettingsNowSeconds();
+			m_Status = Wui::Tr("settings.status.applied", "Applied — saving...");
+			m_StatusIsError = false;
+		};
 
 		float curX = page.X;
 		const float toolBarY = page.Y;
@@ -1413,21 +1092,12 @@ namespace World
 			{ curX, toolBarY, 156.0f, 24.0f },
 			Wui::Tr("settings.profiles.reset", "Reset Default Profiles"), theme))
 		{
-			m_Physics.Channels.Profiles = Asset::CollisionChannelConfig::Default().Profiles;
+			channels.Profiles = Asset::CollisionChannelConfig::Default().Profiles;
 			EnsureDefaultProfiles();
-			PhysicsSettings::Set(m_Physics);
-			m_PendingSave = true;
-			m_LastChangeSeconds = SettingsNowSeconds();
-			m_Status = Wui::Tr("settings.status.applied", "Applied — saving…");
-			m_StatusIsError = false;
+			commitPhysics();
 		}
 		Wui::Tooltip(ctx, { curX, toolBarY, 156.0f, 24.0f },
 			"Restore preset collision profiles to default response configurations");
-		curX += 164.0f;
-
-		Wui::Label(ctx, { curX + 4.0f, toolBarY + 5.0f },
-			"Collision Profiles assign object archetypes preset responses across all 64 channels",
-			theme.TextMuted, 12.0f);
 
 		const float contentTop = page.Y + 28.0f;
 		const float contentH = std::max(60.0f, page.H - 28.0f);
@@ -1445,7 +1115,7 @@ namespace World
 		{
 			char profHeaderBuf[64] = {};
 			std::snprintf(profHeaderBuf, sizeof(profHeaderBuf), "Profiles (%d)",
-				static_cast<int>(m_Physics.Channels.Profiles.size()));
+				static_cast<int>(channels.Profiles.size()));
 			Wui::Label(ctx, { profListRect.X + 2.0f, profListRect.Y + 2.0f },
 				profHeaderBuf, theme.Text, 13.0f);
 
@@ -1453,26 +1123,26 @@ namespace World
 			const float listBodyH = std::max(20.0f, profListRect.H - 24.0f);
 			const Wui::WuiRect listViewport { profListRect.X, listBodyTop, profListRect.W, listBodyH };
 
-			const float totalListH = static_cast<float>(m_Physics.Channels.Profiles.size()) * 28.0f;
+			const float totalListH = static_cast<float>(channels.Profiles.size()) * 28.0f;
 			Wui::BeginScrollArea(ctx, listViewport, totalListH, m_ProfileListScrollY, theme,
 				Wui::HashId("settings.collision.profiles.scroll"));
 
-			for (size_t i = 0; i < m_Physics.Channels.Profiles.size(); ++i)
+			for (size_t i = 0; i < channels.Profiles.size(); ++i)
 			{
 				const float itemY = listViewport.Y + static_cast<float>(i) * 28.0f - m_ProfileListScrollY;
 				if (itemY + 28.0f < listViewport.Y || itemY > listViewport.Y + listViewport.H)
 					continue;
 
-				const auto& prof = m_Physics.Channels.Profiles[i];
+				const auto& prof = channels.Profiles[i];
 				const bool isSelected = (m_SelectedProfile == static_cast<int>(i));
 				const Wui::WuiRect itemRect { listViewport.X, itemY + 2.0f, listViewport.W - 6.0f, 24.0f };
 				const Wui::WuiId itemId = Wui::HashId(("settings.profile.item." + std::to_string(i)).c_str());
 
 				std::string itemLabel = prof.Name;
 				if (prof.ObjectType < Asset::CollisionChannelConfig::kMaxChannels &&
-					!m_Physics.Channels.ChannelNames[prof.ObjectType].empty())
+					!channels.ChannelNames[prof.ObjectType].empty())
 				{
-					itemLabel += " [" + m_Physics.Channels.ChannelNames[prof.ObjectType] + "]";
+					itemLabel += " [" + channels.ChannelNames[prof.ObjectType] + "]";
 				}
 
 				if (Wui::ButtonEx(ctx, itemId, itemRect, itemLabel, theme, true, isSelected,
@@ -1486,20 +1156,20 @@ namespace World
 		}
 
 		if (m_SelectedProfile < 0) m_SelectedProfile = 0;
-		if (m_SelectedProfile >= static_cast<int>(m_Physics.Channels.Profiles.size()))
-			m_SelectedProfile = static_cast<int>(m_Physics.Channels.Profiles.size()) - 1;
+		if (m_SelectedProfile >= static_cast<int>(channels.Profiles.size()))
+			m_SelectedProfile = static_cast<int>(channels.Profiles.size()) - 1;
 
-		if (m_SelectedProfile >= 0 && m_SelectedProfile < static_cast<int>(m_Physics.Channels.Profiles.size()))
+		if (m_SelectedProfile >= 0 && m_SelectedProfile < static_cast<int>(channels.Profiles.size()))
 		{
-			auto& profile = m_Physics.Channels.Profiles[m_SelectedProfile];
+			auto& profile = channels.Profiles[static_cast<size_t>(m_SelectedProfile)];
 
 			float cardY = detailRect.Y;
 			Wui::Label(ctx, { detailRect.X + 2.0f, cardY + 2.0f },
 				"Profile: " + profile.Name, theme.Text, 14.0f);
 
-			std::string objTypeName = (profile.ObjectType < Asset::CollisionChannelConfig::kMaxChannels &&
-				!m_Physics.Channels.ChannelNames[profile.ObjectType].empty())
-				? m_Physics.Channels.ChannelNames[profile.ObjectType]
+			const std::string objTypeName = (profile.ObjectType < Asset::CollisionChannelConfig::kMaxChannels &&
+				!channels.ChannelNames[profile.ObjectType].empty())
+				? channels.ChannelNames[profile.ObjectType]
 				: "Channel #" + std::to_string(profile.ObjectType);
 
 			char objTypeBuf[128] = {};
@@ -1512,15 +1182,11 @@ namespace World
 			{
 				for (int ch = static_cast<int>(profile.ObjectType) - 1; ch >= 0; --ch)
 				{
-					if (!m_Physics.Channels.ChannelNames[ch].empty() &&
-						m_Physics.Channels.GetChannelType(static_cast<uint8_t>(ch)) == Asset::CollisionChannelType::Object)
+					if (!channels.ChannelNames[ch].empty() &&
+						channels.GetChannelType(static_cast<uint8_t>(ch)) == Asset::CollisionChannelType::Object)
 					{
 						profile.ObjectType = static_cast<uint8_t>(ch);
-						PhysicsSettings::Set(m_Physics);
-						m_PendingSave = true;
-						m_LastChangeSeconds = SettingsNowSeconds();
-						m_Status = Wui::Tr("settings.status.applied", "Applied — saving…");
-						m_StatusIsError = false;
+						commitPhysics();
 						break;
 					}
 				}
@@ -1532,15 +1198,11 @@ namespace World
 			{
 				for (size_t ch = profile.ObjectType + 1; ch < Asset::CollisionChannelConfig::kTraceChannelStart; ++ch)
 				{
-					if (!m_Physics.Channels.ChannelNames[ch].empty() &&
-						m_Physics.Channels.GetChannelType(static_cast<uint8_t>(ch)) == Asset::CollisionChannelType::Object)
+					if (!channels.ChannelNames[ch].empty() &&
+						channels.GetChannelType(static_cast<uint8_t>(ch)) == Asset::CollisionChannelType::Object)
 					{
 						profile.ObjectType = static_cast<uint8_t>(ch);
-						PhysicsSettings::Set(m_Physics);
-						m_PendingSave = true;
-						m_LastChangeSeconds = SettingsNowSeconds();
-						m_Status = Wui::Tr("settings.status.applied", "Applied — saving…");
-						m_StatusIsError = false;
+						commitPhysics();
 						break;
 					}
 				}
@@ -1554,11 +1216,7 @@ namespace World
 				{ batchX, cardY, 84.0f, 22.0f }, Wui::Tr("settings.profile.all_block", "All Block"), theme))
 			{
 				profile.Responses.SetAll(Asset::CollisionResponse::Block);
-				PhysicsSettings::Set(m_Physics);
-				m_PendingSave = true;
-				m_LastChangeSeconds = SettingsNowSeconds();
-				m_Status = Wui::Tr("settings.status.applied", "Applied — saving…");
-				m_StatusIsError = false;
+				commitPhysics();
 			}
 			Wui::Tooltip(ctx, { batchX, cardY, 84.0f, 22.0f }, "Set all channel responses in this profile to Block");
 			batchX += 88.0f;
@@ -1567,11 +1225,7 @@ namespace World
 				{ batchX, cardY, 92.0f, 22.0f }, Wui::Tr("settings.profile.all_overlap", "All Overlap"), theme))
 			{
 				profile.Responses.SetAll(Asset::CollisionResponse::Overlap);
-				PhysicsSettings::Set(m_Physics);
-				m_PendingSave = true;
-				m_LastChangeSeconds = SettingsNowSeconds();
-				m_Status = Wui::Tr("settings.status.applied", "Applied — saving…");
-				m_StatusIsError = false;
+				commitPhysics();
 			}
 			Wui::Tooltip(ctx, { batchX, cardY, 92.0f, 22.0f }, "Set all channel responses in this profile to Overlap");
 			batchX += 96.0f;
@@ -1580,11 +1234,7 @@ namespace World
 				{ batchX, cardY, 84.0f, 22.0f }, Wui::Tr("settings.profile.all_ignore", "All Ignore"), theme))
 			{
 				profile.Responses.SetAll(Asset::CollisionResponse::Ignore);
-				PhysicsSettings::Set(m_Physics);
-				m_PendingSave = true;
-				m_LastChangeSeconds = SettingsNowSeconds();
-				m_Status = Wui::Tr("settings.status.applied", "Applied — saving…");
-				m_StatusIsError = false;
+				commitPhysics();
 			}
 			Wui::Tooltip(ctx, { batchX, cardY, 84.0f, 22.0f }, "Set all channel responses in this profile to Ignore");
 			batchX += 96.0f;
@@ -1594,21 +1244,21 @@ namespace World
 			const bool profFilterTrace = (m_ProfileChannelFilter == 2);
 
 			if (Wui::ButtonEx(ctx, Wui::HashId("settings.profile.filter.all"),
-				{ batchX, cardY, 80.0f, 22.0f }, "All", theme, true, profFilterAll, "Show all active channels"))
+				{ batchX, cardY, 64.0f, 22.0f }, "All", theme, true, profFilterAll, "Show all active channels"))
 			{
 				m_ProfileChannelFilter = 0;
 			}
-			batchX += 84.0f;
+			batchX += 68.0f;
 
 			if (Wui::ButtonEx(ctx, Wui::HashId("settings.profile.filter.obj"),
-				{ batchX, cardY, 84.0f, 22.0f }, "Object", theme, true, profFilterObj, "Filter to Object channels"))
+				{ batchX, cardY, 72.0f, 22.0f }, "Object", theme, true, profFilterObj, "Filter to Object channels"))
 			{
 				m_ProfileChannelFilter = 1;
 			}
-			batchX += 88.0f;
+			batchX += 76.0f;
 
 			if (Wui::ButtonEx(ctx, Wui::HashId("settings.profile.filter.trace"),
-				{ batchX, cardY, 80.0f, 22.0f }, "Trace", theme, true, profFilterTrace, "Filter to Trace channels"))
+				{ batchX, cardY, 72.0f, 22.0f }, "Trace", theme, true, profFilterTrace, "Filter to Trace channels"))
 			{
 				m_ProfileChannelFilter = 2;
 			}
@@ -1624,17 +1274,14 @@ namespace World
 			channelsToDisplay.reserve(Asset::CollisionChannelConfig::kMaxChannels);
 			for (uint8_t ch = 0; ch < static_cast<uint8_t>(Asset::CollisionChannelConfig::kMaxChannels); ++ch)
 			{
-				if (m_Physics.Channels.ChannelNames[ch].empty())
+				if (channels.ChannelNames[ch].empty())
 					continue;
-
-				const bool isChTrace = (m_Physics.Channels.GetChannelType(ch) == Asset::CollisionChannelType::Trace ||
+				const bool isChTrace = (channels.GetChannelType(ch) == Asset::CollisionChannelType::Trace ||
 					ch >= Asset::CollisionChannelConfig::kTraceChannelStart);
-
 				if (m_ProfileChannelFilter == 1 && isChTrace)
 					continue;
 				if (m_ProfileChannelFilter == 2 && !isChTrace)
 					continue;
-
 				channelsToDisplay.push_back(ch);
 			}
 
@@ -1653,12 +1300,12 @@ namespace World
 				if (rowY + 26.0f < tableArea.Y || rowY > tableArea.Y + tableArea.H)
 					continue;
 
-				const std::string& chName = m_Physics.Channels.ChannelNames[ch];
-				const bool isChTrace = (m_Physics.Channels.GetChannelType(ch) == Asset::CollisionChannelType::Trace ||
+				const std::string& chName = channels.ChannelNames[ch];
+				const bool isChTrace = (channels.GetChannelType(ch) == Asset::CollisionChannelType::Trace ||
 					ch >= Asset::CollisionChannelConfig::kTraceChannelStart);
 				const Asset::CollisionResponse curResp = profile.Responses.GetResponse(ch);
 
-				std::string chLabel = "#" + std::to_string(ch) + " " + chName;
+				const std::string chLabel = "#" + std::to_string(ch) + " " + chName;
 				Wui::Label(ctx, { tableArea.X + 4.0f, rowY + 5.0f }, chLabel, theme.Text, 12.0f);
 
 				Wui::Label(ctx, { tableArea.X + 160.0f, rowY + 5.0f },
@@ -1682,14 +1329,10 @@ namespace World
 				if (Wui::Button(ctx, blockId, { btnBaseX, rowY + 2.0f, 56.0f, 22.0f }, "[B] Block", theme, &blockStyle))
 				{
 					profile.Responses.SetResponse(ch, Asset::CollisionResponse::Block);
-					PhysicsSettings::Set(m_Physics);
-					m_PendingSave = true;
-					m_LastChangeSeconds = SettingsNowSeconds();
-					m_Status = Wui::Tr("settings.status.applied", "Applied — saving…");
-					m_StatusIsError = false;
+					commitPhysics();
 				}
 				Wui::Tooltip(ctx, { btnBaseX, rowY + 2.0f, 56.0f, 22.0f },
-					"Block  — Profile '" + profile.Name + "' ↔ Channel '" + chName + "'");
+					"Block — Profile '" + profile.Name + "' <-> Channel '" + chName + "'");
 
 				const Wui::WuiId overlapId = Wui::HashId(("settings.profile.resp.o." + std::to_string(m_SelectedProfile) + "." + std::to_string(ch)).c_str());
 				Wui::WuiButtonStyle overlapStyle;
@@ -1704,14 +1347,10 @@ namespace World
 				if (Wui::Button(ctx, overlapId, { btnBaseX + 60.0f, rowY + 2.0f, 68.0f, 22.0f }, "[O] Overlap", theme, &overlapStyle))
 				{
 					profile.Responses.SetResponse(ch, Asset::CollisionResponse::Overlap);
-					PhysicsSettings::Set(m_Physics);
-					m_PendingSave = true;
-					m_LastChangeSeconds = SettingsNowSeconds();
-					m_Status = Wui::Tr("settings.status.applied", "Applied — saving…");
-					m_StatusIsError = false;
+					commitPhysics();
 				}
 				Wui::Tooltip(ctx, { btnBaseX + 60.0f, rowY + 2.0f, 68.0f, 22.0f },
-					"Overlap  — Profile '" + profile.Name + "' ↔ Channel '" + chName + "'");
+					"Overlap — Profile '" + profile.Name + "' <-> Channel '" + chName + "'");
 
 				const Wui::WuiId ignoreId = Wui::HashId(("settings.profile.resp.i." + std::to_string(m_SelectedProfile) + "." + std::to_string(ch)).c_str());
 				Wui::WuiButtonStyle ignoreStyle;
@@ -1726,53 +1365,95 @@ namespace World
 				if (Wui::Button(ctx, ignoreId, { btnBaseX + 132.0f, rowY + 2.0f, 56.0f, 22.0f }, "[-] Ignore", theme, &ignoreStyle))
 				{
 					profile.Responses.SetResponse(ch, Asset::CollisionResponse::Ignore);
-					PhysicsSettings::Set(m_Physics);
-					m_PendingSave = true;
-					m_LastChangeSeconds = SettingsNowSeconds();
-					m_Status = Wui::Tr("settings.status.applied", "Applied — saving…");
-					m_StatusIsError = false;
+					commitPhysics();
 				}
 				Wui::Tooltip(ctx, { btnBaseX + 132.0f, rowY + 2.0f, 56.0f, 22.0f },
-					"Ignore  — Profile '" + profile.Name + "' ↔ Channel '" + chName + "'");
+					"Ignore — Profile '" + profile.Name + "' <-> Channel '" + chName + "'");
 			}
 
 			Wui::EndScrollArea(ctx);
 		}
 	}
+
 	void SettingsPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host)
 	{
-		m_PanelTitle = Wui::Tr("panel.settings", "项目设置");
+		m_PanelTitle = Wui::Tr("panel.settings", "Project Settings");
 		const Wui::WuiTheme& theme = host.Theme();
 		m_Host = &host;
+
 		if (!m_Initialized)
 		{
-			m_Edit = RenderSettings::Get();
-			m_Physics = PhysicsSettings::Get();
-			EnsureDefaultProfiles();
-			m_Startup.Renderer = Renderer::GetBackendName();
-			std::filesystem::path manifestPath;
-			Asset::ProjectManifest manifest;
+			Asset::ProjectManifest loaded;
 			std::string manifestError;
-			if (Asset::ProjectManifest::Locate(std::filesystem::current_path(), &manifestPath)
-				&& Asset::ProjectManifest::Load(manifestPath, &manifest, &manifestError))
+			bool manifestLoaded = host.LoadProjectManifest(&loaded, &manifestError);
+			if (!manifestLoaded)
 			{
-				if (!manifest.Renderer.empty())
-					m_Startup.Renderer = manifest.Renderer;
-				m_Startup.StartScene = manifest.StartScene;
-				m_Startup.ContentRoot = manifest.ContentRoot.generic_string();
-				m_Packages = manifest.Packages;
-				m_Import = manifest.ImportDefaults;
-				Asset::ModelImportSettings::SetProjectDefaults(m_Import);
-				m_Streaming = manifest.Streaming;
+				std::filesystem::path manifestPath;
+				if (Asset::ProjectManifest::Locate(std::filesystem::current_path(), &manifestPath))
+					manifestLoaded = Asset::ProjectManifest::Load(manifestPath, &loaded, &manifestError);
+			}
+			if (manifestLoaded)
+			{
+				m_Manifest = std::move(loaded);
 			}
 			else
 			{
-				WLD_CORE_WARN("Project settings panel: Failed to read project.we.yaml ({0})", manifestError);
+				m_Manifest = Asset::ProjectManifest {};
+				m_Manifest.Id = "com.example.project";
+				m_Manifest.Version = "1.0.0";
+				m_Manifest.ContentRoot = "assets";
+				m_Manifest.StartScene = "scenes/Main.wlevel";
+				m_Manifest.Renderer = Renderer::GetBackendName();
 			}
+
+			if (m_Manifest.Renderer.empty())
+				m_Manifest.Renderer = Renderer::GetBackendName();
+			if (m_Manifest.Version.empty())
+				m_Manifest.Version = "1.0.0";
+			if (m_Manifest.ContentRoot.empty())
+				m_Manifest.ContentRoot = "assets";
+
+			if (RenderSettings::Generation() > 0) m_Manifest.Rendering = RenderSettings::Get();
+			else if (manifestLoaded) RenderSettings::Apply(m_Manifest);
+			m_LastRenderGen = RenderSettings::Generation();
+
+			if (PhysicsSettings::Generation() > 0) m_Manifest.Physics = PhysicsSettings::Get();
+			else if (manifestLoaded) PhysicsSettings::Apply(m_Manifest);
+			m_LastPhysicsGen = PhysicsSettings::Generation();
+
+			if (StreamingSettings::Generation() > 0) m_Manifest.Streaming = StreamingSettings::Get();
+			else if (manifestLoaded) StreamingSettings::Apply(m_Manifest);
+			m_LastStreamingGen = StreamingSettings::Generation();
+
+			if (InputSettings::Generation() > 0) m_Manifest.Input = InputSettings::Get();
+			else if (manifestLoaded) InputSettings::Apply(m_Manifest);
+			m_LastInputGen = InputSettings::Generation();
+
+			if (AudioSettings::Generation() > 0) m_Manifest.Audio = AudioSettings::Get();
+			else if (manifestLoaded) AudioSettings::Apply(m_Manifest);
+			m_LastAudioGen = AudioSettings::Generation();
+
+			if (NavigationSettings::Generation() > 0) m_Manifest.Navigation = NavigationSettings::Get();
+			else if (manifestLoaded) NavigationSettings::Apply(m_Manifest);
+			m_LastNavigationGen = NavigationSettings::Generation();
+
+			if (ScriptingSettings::Generation() > 0) m_Manifest.Scripting = ScriptingSettings::Get();
+			else if (manifestLoaded) ScriptingSettings::Apply(m_Manifest);
+			m_LastScriptingGen = ScriptingSettings::Generation();
+
+			if (LocalizationSettings::Generation() > 0) m_Manifest.Localization = LocalizationSettings::Get();
+			else if (manifestLoaded) LocalizationSettings::Apply(m_Manifest);
+			m_LastLocalizationGen = LocalizationSettings::Generation();
+
+			EnsureDefaultProfiles();
+			Asset::ModelImportSettings::SetProjectDefaults(m_Manifest.ImportDefaults);
 			m_SceneOptions = host.ListProjectScenes();
-			m_StartupContentRootBuffer = m_Startup.ContentRoot;
+			m_Status = Wui::Tr("settings.status.loaded", "project.we.yaml");
 			m_Initialized = true;
 		}
+
+		SyncFromEngine();
+
 		if (!m_Registered)
 		{
 			RegisterProjectSettings();
@@ -1780,7 +1461,6 @@ namespace World
 		}
 
 		const float pad = 10.0f;
-		// Unified categorized tabs keep related settings organized cleanly.
 		const float tabHeight = 28.0f;
 		{
 			const std::vector<std::string> tabs {
@@ -1797,14 +1477,59 @@ namespace World
 				m_WorldPage.Search.clear();
 			}
 		}
-		const float pageTop = rect.Y + 4.0f + tabHeight + 6.0f;
+
+		const bool needsRendererRestart = (!m_Manifest.Renderer.empty() && m_Manifest.Renderer != Renderer::GetBackendName());
+		const float footerHeight = 48.0f + (needsRendererRestart ? 28.0f : 0.0f);
+		const float pageTop = rect.Y + 4.0f + tabHeight + 8.0f;
 		const Wui::WuiRect page { rect.X + pad, pageTop, rect.W - pad * 2.0f,
-			std::max(120.0f, rect.Y + rect.H - pageTop - 116.0f) };
-		const std::vector<std::string> groups { "Rendering", "Physics", "Streaming", "Startup" };
+			std::max(140.0f, rect.Y + rect.H - pageTop - footerHeight - 6.0f) };
+
 		bool changed = false;
 		if (m_Tab == 0)
 		{
-			changed = Editor::DrawSettingsPage(ctx, page, theme, Settings::SettingScope::Project, groups, m_Page);
+			const bool wide = page.W >= 580.0f;
+			Wui::WuiRect rightPane = page;
+			if (wide)
+			{
+				constexpr float kSidebarW = 168.0f;
+				const Wui::WuiRect sidebar { page.X, page.Y, kSidebarW, page.H };
+				DrawProjectCategorySidebar(ctx, sidebar, theme);
+				rightPane = { page.X + kSidebarW + 12.0f, page.Y, std::max(180.0f, page.W - kSidebarW - 12.0f), page.H };
+			}
+			else
+			{
+				const std::vector<std::string> catLabels = ProjectCategoryLabels();
+				Wui::Combo(ctx, Wui::HashId("settings.category.combo"), { page.X, page.Y, page.W, 24.0f },
+					Wui::Tr("settings.category.select", "Category"), catLabels, m_ProjectCategory, theme);
+				rightPane = { page.X, page.Y + 30.0f, page.W, std::max(100.0f, page.H - 30.0f) };
+			}
+
+			const std::vector<std::string> groups = ProjectGroupsForSelectedCategory();
+			if (m_ProjectCategory == 7) // Input
+			{
+				const float barH = 30.0f;
+				DrawProjectCategoryExtras(ctx, { rightPane.X, rightPane.Y, rightPane.W, barH }, theme, host);
+				const Wui::WuiRect settingsRect { rightPane.X, rightPane.Y + barH + 4.0f, rightPane.W,
+					std::max(80.0f, rightPane.H - barH - 4.0f) };
+				changed = Editor::DrawSettingsPage(ctx, settingsRect, theme, Settings::SettingScope::Project, groups, m_Page);
+			}
+			else if (m_ProjectCategory == 1 || m_ProjectCategory == 3 || m_ProjectCategory == 11)
+			{
+				const float settingsH = (m_ProjectCategory == 3)
+					? std::min(156.0f, std::max(96.0f, rightPane.H * 0.36f))
+					: std::max(110.0f, rightPane.H * 0.56f);
+				const Wui::WuiRect settingsRect { rightPane.X, rightPane.Y, rightPane.W, settingsH };
+				changed = Editor::DrawSettingsPage(ctx, settingsRect, theme, Settings::SettingScope::Project, groups, m_Page);
+
+				const float extrasY = rightPane.Y + settingsH + 6.0f;
+				const float extrasH = std::max(40.0f, rightPane.H - settingsH - 6.0f);
+				if (DrawProjectCategoryExtras(ctx, { rightPane.X, extrasY, rightPane.W, extrasH }, theme, host))
+					changed = true;
+			}
+			else
+			{
+				changed = Editor::DrawSettingsPage(ctx, rightPane, theme, Settings::SettingScope::Project, groups, m_Page);
+			}
 		}
 		else if (m_Tab == 1)
 		{
@@ -1817,7 +1542,7 @@ namespace World
 			{
 				m_ImportDirty = true;
 				m_LastChangeSeconds = SettingsNowSeconds();
-				m_Status = Wui::Tr("settings.status.applied", "Applied — saving…");
+				m_Status = Wui::Tr("settings.status.applied", "Applied — saving...");
 				m_StatusIsError = false;
 			}
 		}
@@ -1841,100 +1566,25 @@ namespace World
 			}
 		}
 
-		float y = page.Y + page.H + 6.0f;
-		if (m_Tab == 0)
-		{
-			const Wui::LocalizedLabel header = Wui::TrLabel("settings.group.packages", "Packages (distribution)");
-			Wui::LabelWithTerm(ctx, { rect.X + pad, y }, header.Text, header.Term, theme.TextMuted, 12.0f, theme);
-			y += 20.0f;
-			bool packageChanged = false;
-			for (size_t i = 0; i < m_Packages.size(); ++i)
-			{
-				const Wui::WuiId rowId = Wui::HashId(("settings.packages." + std::to_string(i)).c_str());
-				std::string& buffer = ctx.Persist<std::string>(
-					Wui::HashId((std::string("settings.packages.") + std::to_string(i) + ".buffer").c_str()),
-					m_Packages[i]);
-				const Wui::WuiRect field { rect.X + pad, y, 240.0f, 20.0f };
-				if (Wui::TextField(ctx, rowId, field, buffer, theme) && buffer != m_Packages[i])
-				{
-					m_Packages[i] = buffer;
-					packageChanged = true;
-				}
-				if (Wui::Button(ctx, Wui::HashId((std::string("settings.packages.remove.") + std::to_string(i)).c_str()),
-					{ rect.X + pad + 246.0f, y, 22.0f, 20.0f }, "x", theme))
-				{
-					m_Packages.erase(m_Packages.begin() + static_cast<std::ptrdiff_t>(i));
-					packageChanged = true;
-					break;
-				}
-				Wui::Tooltip(ctx, { rect.X + pad, y, 268.0f, 20.0f }, Wui::Tr("settings.packages.row.tooltip",
-					"Package path\nRelative to the distribution root (e.g. packages/Base.wpak). Enter to apply, x to remove."));
-				y += 24.0f;
-			}
-			if (Wui::Button(ctx, Wui::HashId("settings.packages.add"), { rect.X + pad, y, 96.0f, 20.0f },
-				Wui::Tr("settings.packages.add", "+ Add Package"), theme))
-			{
-				m_Packages.emplace_back("packages/");
-				packageChanged = true;
-			}
-			if (m_Packages.empty())
-				Wui::Label(ctx, { rect.X + pad + 104.0f, y + 4.0f },
-					Wui::Tr("settings.packages.empty", "No packages — the Runtime loads only the loose content root."),
-					theme.TextMuted, 12.0f);
-			if (packageChanged)
-			{
-				std::string message;
-				if (host.SaveProjectPackages(m_Packages, &message))
-				{
-					m_Status = Wui::Tr("settings.status.saved", "Saved automatically");
-					m_StatusIsError = false;
-				}
-				else
-				{
-					m_Status = message;
-					m_StatusIsError = true;
-				}
-			}
-			y += 26.0f;
-		}
-
 		if (changed)
 		{
-			if (m_Edit.MaxDirectionalLights + m_Edit.MaxPointLights > Renderer3D::MaxLights)
-				m_Edit.MaxPointLights = Renderer3D::MaxLights - m_Edit.MaxDirectionalLights;
-			RenderSettings::Set(m_Edit);
-			PhysicsSettings::Set(m_Physics);
-			Renderer::SetVsync(m_Edit.Vsync);
 			m_PendingSave = true;
 			m_LastChangeSeconds = SettingsNowSeconds();
-			m_Status = Wui::Tr("settings.status.applied", "Applied — saving…");
+			m_Status = Wui::Tr("settings.status.applied", "Applied — saving...");
 			m_StatusIsError = false;
 		}
 
 		if (m_PendingSave && SettingsNowSeconds() - m_LastChangeSeconds >= 0.4)
 		{
-			std::string message;
-			if (host.SaveProjectRenderSettings(m_Edit, &message) &&
-				host.SaveProjectPhysicsSettings(m_Physics, &message) &&
-				host.SaveProjectStreamingSettings(m_Streaming, &message))
-			{
-				m_Status = Wui::Tr("settings.status.saved", "Saved automatically");
-				m_StatusIsError = false;
-			}
-			else
-			{
-				m_Status = message.empty() ? Wui::Tr("settings.status.save_failed", "Save failed") : message;
-				m_StatusIsError = true;
-			}
-			m_PendingSave = false;
+			FlushPendingSave();
 		}
 
 		if (m_ImportDirty && SettingsNowSeconds() - m_LastChangeSeconds >= 0.4)
 		{
 			std::string message;
-			if (host.SaveProjectImportDefaults(m_Import, &message))
+			if (host.SaveProjectImportDefaults(m_Manifest.ImportDefaults, &message))
 			{
-				m_Status = Wui::Tr("settings.status.saved", "Saved automatically");
+				m_Status = Wui::Tr("settings.status.saved", "Saved automatically to project.we.yaml");
 				m_StatusIsError = false;
 			}
 			else
@@ -1945,33 +1595,55 @@ namespace World
 			m_ImportDirty = false;
 		}
 
-		if (m_Startup.Renderer != Renderer::GetBackendName())
+		float y = page.Y + page.H + 6.0f;
+		if (needsRendererRestart)
 		{
 			if (Wui::Button(ctx, Wui::HashId("settings.project.renderer.restart"),
 				{ rect.X + pad, y, 220.0f, 22.0f },
 				Wui::Tr("settings.project.renderer.restart", "Restart Now to Apply"), theme))
-				host.ApplyProjectRendererChange(m_Startup.Renderer);
+			{
+				host.ApplyProjectRendererChange(m_Manifest.Renderer);
+			}
 			y += 26.0f;
 		}
 
 		{
-			char buffer[256] = {};
-			std::snprintf(buffer, sizeof(buffer),
-				":=%s =%s vsync=%s =%s =%u =%u+%u",
-				RenderSettings::CullingEnabled() ? "on" : "off",
-				RenderSettings::ShadowsEnabled() ? "on" : "off",
-				Renderer::IsVsyncEnabled() ? "on" : "off",
-				RenderSettings::Get().Instancing ? "on" : "off",
-				Renderer3D::GetShadowMapSize(),
-				Renderer3D::GetMaxDirectionalLights(), Renderer3D::GetMaxPointLights());
-			Wui::Label(ctx, { rect.X + pad, y }, buffer, theme.TextMuted, 12.0f);
-			y += 18.0f;
-			char physicsText[160] = {};
-			std::snprintf(physicsText, sizeof(physicsText), ":=%u Hz =%.2f =%u",
-				PhysicsSettings::Get().FixedStepHz, PhysicsSettings::Get().Gravity,
-				RenderSettings::Get().Anisotropy);
-			Wui::Label(ctx, { rect.X + pad, y }, physicsText, theme.TextMuted, 12.0f);
-			y += 18.0f;
+			const Asset::RenderingSettings& rs = RenderSettings::Get();
+			const Asset::PhysicsSettingsData& ps = PhysicsSettings::Get();
+			const Asset::AudioSettingsData& as = AudioSettings::Get();
+			const Asset::LocalizationSettingsData& ls = LocalizationSettings::Get();
+
+			char gravBuf[24] = {};
+			std::snprintf(gravBuf, sizeof(gravBuf), "%.2f", ps.Gravity);
+			char volBuf[24] = {};
+			std::snprintf(volBuf, sizeof(volBuf), "%.2f", as.MasterVolume);
+
+			const std::string renderLine = Wui::TrFormat("settings.footer.render_summary",
+				"Render: cull={culling} shadow={shadows} vsync={vsync} inst={instancing} sm={shadow_size} lights={dir_lights}+{point_lights} aniso={anisotropy}",
+				{
+					{ "culling", rs.Culling ? "on" : "off" },
+					{ "shadows", rs.Shadows ? "on" : "off" },
+					{ "vsync", Renderer::IsVsyncEnabled() ? "on" : "off" },
+					{ "instancing", rs.Instancing ? "on" : "off" },
+					{ "shadow_size", std::to_string(Renderer3D::GetShadowMapSize()) },
+					{ "dir_lights", std::to_string(Renderer3D::GetMaxDirectionalLights()) },
+					{ "point_lights", std::to_string(Renderer3D::GetMaxPointLights()) },
+					{ "anisotropy", std::to_string(rs.Anisotropy) },
+				});
+			Wui::Label(ctx, { rect.X + pad, y }, renderLine, theme.TextMuted, 11.0f);
+			y += 16.0f;
+
+			const std::string runtimeLine = Wui::TrFormat("settings.footer.runtime_summary",
+				"Physics: {fixed_hz}Hz g={gravity} | Audio: master={master_vol} voices={voices} | Locale: {locale}",
+				{
+					{ "fixed_hz", std::to_string(ps.FixedStepHz) },
+					{ "gravity", gravBuf },
+					{ "master_vol", volBuf },
+					{ "voices", std::to_string(as.MaxPhysicalVoices) },
+					{ "locale", ls.DefaultLocale },
+				});
+			Wui::Label(ctx, { rect.X + pad, y }, runtimeLine, theme.TextMuted, 11.0f);
+			y += 16.0f;
 		}
 
 		Wui::WuiAccessNode statusNode;

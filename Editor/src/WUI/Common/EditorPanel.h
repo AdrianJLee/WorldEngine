@@ -274,6 +274,25 @@ namespace World
 			if (message) *message = "settings panel is not wired to a host";
 			return false;
 		}
+		struct DiscoveredPluginSummary
+		{
+			std::string Id;
+			std::string Name;
+			bool IsEngineScope = false;
+		};
+		virtual std::vector<DiscoveredPluginSummary> ListDiscoveredPlugins() const { return {}; }
+		virtual bool LoadProjectManifest(Asset::ProjectManifest* out, std::string* message = nullptr)
+		{
+			(void)out;
+			if (message) *message = "settings panel is not wired to a host";
+			return false;
+		}
+		virtual bool SaveProjectSettingsSnapshot(const Asset::ProjectManifest& settings, std::string* message = nullptr)
+		{
+			(void)settings;
+			if (message) *message = "settings panel is not wired to a host";
+			return false;
+		}
 		virtual void ApplyProjectRendererChange(const std::string& renderer) { (void)renderer; }
 		virtual bool SaveProjectImportDefaults(const Asset::ModelImportSettings& settings,
 			std::string* message = nullptr)

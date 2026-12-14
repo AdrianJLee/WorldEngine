@@ -4,6 +4,7 @@
 #include "World/Asset/ProjectManifest.h"
 #include "World/Core/KeyCodes.h"
 #include "World/Gameplay/Framework/InputGlyphs.h"
+#include "World/Gameplay/Framework/InputSettings.h"
 #include "World/WUI/Widgets/WuiChrome.h"
 #include "World/WUI/WuiLocalization.h"
 #include "World/WUI/WuiWidgets.h"
@@ -370,14 +371,27 @@ namespace World
 			return;
 		m_Loaded = true;
 
+		std::filesystem::path contentRoot;
+		std::string configuredMapPath = InputSettings::Get().MapPath;
 		std::filesystem::path manifestPath;
 		if (World::Asset::ProjectManifest::Locate(std::filesystem::current_path(), &manifestPath))
 		{
 			std::string error;
 			World::Asset::ProjectManifest manifest;
 			if (World::Asset::ProjectManifest::Load(manifestPath, &manifest, &error))
-				m_Path = manifest.ResolveContentRoot(manifestPath) / "input.weinput";
+			{
+				contentRoot = manifest.ResolveContentRoot(manifestPath);
+				if (InputSettings::Generation() == 0 && !manifest.Input.MapPath.empty())
+					configuredMapPath = manifest.Input.MapPath;
+			}
 		}
+
+		const std::filesystem::path relativeMapPath = configuredMapPath.empty()
+			? std::filesystem::path("input.weinput")
+			: std::filesystem::u8path(configuredMapPath);
+		m_Path = contentRoot.empty() ? std::filesystem::path() : (contentRoot / relativeMapPath);
+
+		m_Map = Gameplay::InputMap{};
 
 		if (m_Path.empty())
 		{
@@ -807,7 +821,10 @@ namespace World
 			}
 			if (Wui::DragFloat(ctx, Wui::HashId((idBase + ".deadzone").c_str()),
 				{ dzX, RowCtrlY(padY), dzW, kCtrlH }, axis.DeadZone, 0.005f, 0.0f, 0.95f, theme))
+			{
+				axis.HasCustomDeadZone = true;
 				changed = true;
+			}
 
 			if (Wui::ButtonEx(ctx, Wui::HashId((idBase + ".delete").c_str()),
 				{ delX, RowCtrlY(y), delW, kCtrlH }, delLabel, theme, true, false,
@@ -1148,6 +1165,14 @@ namespace World
 	{
 		const Wui::WuiTheme& theme = host.Theme();
 		m_PanelTitle = Tr("panel.input_map.title", "输入映射");
+		uint64_t& lastInputSettingsGen = ctx.Persist<uint64_t>(
+			Wui::HashId("input_map.settings_generation"), ~0ULL);
+		const uint64_t currentInputSettingsGen = InputSettings::Generation();
+		if (lastInputSettingsGen != currentInputSettingsGen)
+		{
+			lastInputSettingsGen = currentInputSettingsGen;
+			m_Loaded = false;
+		}
 		EnsureLoaded();
 
 		Wui::PanelBackground(ctx, rect, theme.PanelBg, 0.0f);

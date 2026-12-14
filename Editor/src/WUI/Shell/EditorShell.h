@@ -213,6 +213,10 @@ namespace World
 			const std::string& contentRoot, std::string* message = nullptr) override;
 		std::vector<std::string> ListProjectScenes() override;
 		bool SaveProjectPackages(const std::vector<std::string>& packages, std::string* message = nullptr) override;
+		std::vector<DiscoveredPluginSummary> ListDiscoveredPlugins() const override;
+		bool LoadProjectManifest(Asset::ProjectManifest* out, std::string* message = nullptr) override;
+		bool SaveProjectSettingsSnapshot(const Asset::ProjectManifest& settings,
+			std::string* message = nullptr) override;
 		bool AiActivatePanel(const std::string& panel, std::string* message);
 		bool AiOpenNewProjectWizard(const std::string& preselectTemplateId, std::string* message);
 		void AiPrefillNewProject(const std::string& name, const std::string& location);

@@ -1,7 +1,9 @@
 #include "World/Gameplay/Runtime/GameApp.h"
 
+#include "World/Asset/ProjectManifest.h"
 #include "World/Core/Log.h"
 #include "World/Gameplay/Framework/GamepadBackend.h"
+#include "World/Gameplay/Framework/InputSettings.h"
 #include "World/Utils/Paths.h"
 
 #include <algorithm>
@@ -27,16 +29,21 @@ namespace World::Gameplay
 			return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
 		}
 
-		void LoadInputMapForSession(InputService& input, const std::filesystem::path& contentRoot)
+		void LoadInputMapForSession(InputService& input, const std::filesystem::path& contentRoot,
+			const std::string& relativeMapPath)
 		{
 			const std::filesystem::path root = contentRoot.empty() ? Paths::AssetRoot() : contentRoot;
+			const std::filesystem::path rel = relativeMapPath.empty()
+				? std::filesystem::path("input.weinput")
+				: std::filesystem::u8path(relativeMapPath);
 			if (root.empty())
 			{
-				WLD_CORE_WARN("[input] no content root: '<content root>/input.weinput' was not loaded, "
-					"so every Input.Down/Pressed/Released/Axis read returns false/0");
+				WLD_CORE_WARN("[input] no content root: '<content root>/{0}' was not loaded, "
+					"so every Input.Down/Pressed/Released/Axis read returns false/0",
+					rel.generic_string());
 				return;
 			}
-			const std::filesystem::path mapPath = root / "input.weinput";
+			const std::filesystem::path mapPath = root / rel;
 			std::error_code existsError;
 			if (!std::filesystem::exists(mapPath, existsError))
 			{
@@ -85,7 +92,24 @@ namespace World::Gameplay
 
 		s_Instance = std::unique_ptr<GameApp>(new GameApp(desc));
 		s_Instance->m_SessionId = ++s_NextSessionId;
-		LoadInputMapForSession(s_Instance->m_Input, desc.ContentRoot);
+
+		if (InputSettings::Generation() == 0)
+		{
+			std::filesystem::path manifestPath;
+			if (Asset::ProjectManifest::Locate(std::filesystem::current_path(), &manifestPath))
+				InputSettings::LoadFromProject(std::filesystem::current_path());
+		}
+
+		const Asset::InputSettingsData& inputSettings = InputSettings::Get();
+		LoadInputMapForSession(s_Instance->m_Input, desc.ContentRoot, inputSettings.MapPath);
+		s_Instance->m_Input.SetPairingMode(inputSettings.PairingMode == "explicit"
+			? DevicePairingMode::Explicit
+			: DevicePairingMode::AutoClaim);
+		s_Instance->m_Input.SetMouseSensitivity(inputSettings.MouseSensitivity);
+		s_Instance->m_Input.SetInvertMouseY(inputSettings.InvertMouseY);
+		s_Instance->m_Input.SetDefaultDeadZone(inputSettings.DefaultDeadZone);
+		s_Instance->m_Input.SetGamepadEnabled(inputSettings.EnableGamepad);
+
 		GamepadBackend::Get().Init();
 		s_Instance->m_Flow.Start(FlowState::Boot, 0);
 

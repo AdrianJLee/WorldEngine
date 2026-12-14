@@ -189,6 +189,8 @@ namespace World::Editor
 						labelWidth);
 					std::string& buffer = ctx.Persist<std::string>(
 						Wui::HashId((key + ".buffer").c_str()), current);
+					if (ctx.Focus() != id && buffer != current)
+						buffer = current;
 					if (Wui::TextField(ctx, id, controlRect, buffer, theme))
 					{
 						newValue = buffer;
@@ -208,31 +210,49 @@ namespace World::Editor
 				}
 			}
 
+			const float unitReserve = descriptor.Unit.empty()
+				? 12.0f
+				: std::max(26.0f, ctx.MeasureTextWidth(descriptor.Unit, 12.0f) + 14.0f);
 			if (!descriptor.Unit.empty())
 				Wui::Label(ctx, { controlRect.X + controlRect.W + 6.0f,
 					(narrow ? controlRect.Y : y) + 4.0f }, descriptor.Unit, theme.TextMuted, 12.0f);
 
+			const std::string badge = ApplyBadgeText(descriptor.Apply);
+			const float badgeWidth = badge.empty() ? 0.0f : ctx.MeasureTextWidth(badge, 11.0f);
 			if (!isDefault && descriptor.Reset)
 			{
-				const Wui::WuiRect resetRect { controlRect.X + controlRect.W + 26.0f,
-					(narrow ? controlRect.Y + 1.0f : y + 1.0f), kResetWidth, 20.0f };
-				if (Wui::Button(ctx, Wui::HashId((key + ".reset").c_str()), resetRect,
-					Wui::Tr("settings.reset_row", "Reset"), theme))
+				const float resetX = controlRect.X + controlRect.W + unitReserve;
+				const float maxRight = badge.empty() ? (x + width) : (x + width - badgeWidth - 8.0f);
+				if (resetX + kResetWidth <= maxRight)
 				{
-					std::string resetError;
-					if (!SettingsRegistry::Get().Reset(descriptor.Id, &resetError) && error)
-						*error = resetError;
-					changed = true;
+					const Wui::WuiRect resetRect { resetX,
+						(narrow ? controlRect.Y + 1.0f : y + 1.0f), kResetWidth, 20.0f };
+					if (Wui::Button(ctx, Wui::HashId((key + ".reset").c_str()), resetRect,
+						Wui::Tr("settings.reset_row", "Reset"), theme))
+					{
+						std::string resetError;
+						if (!SettingsRegistry::Get().Reset(descriptor.Id, &resetError))
+						{
+							if (error) *error = resetError;
+						}
+						else if (descriptor.Type == SettingType::Path || descriptor.Type == SettingType::Text)
+						{
+							std::string& buffer = ctx.Persist<std::string>(
+								Wui::HashId((key + ".buffer").c_str()), current);
+							if (descriptor.Read)
+								buffer = descriptor.Read();
+						}
+						changed = true;
+					}
 				}
 			}
 
-			const std::string badge = ApplyBadgeText(descriptor.Apply);
 			if (!badge.empty())
 			{
-				const float badgeWidth = ctx.MeasureTextWidth(badge, 11.0f);
 				Wui::Label(ctx, { x + width - badgeWidth, y + 5.0f }, badge, theme.Warning, 11.0f);
 			}
 
+			const std::string finalValue = descriptor.Read ? descriptor.Read() : current;
 			const Wui::WuiAccessNode* live = Wui::WuiAccessibility::Get().Find(id);
 			Wui::WuiAccessNode node;
 			node.Id = id;
@@ -241,7 +261,12 @@ namespace World::Editor
 			node.Kind = (descriptor.Type == SettingType::Enum && descriptor.Searchable)
 				? "search-combo" : AccessKind(descriptor.Type);
 			node.Label = AccessLabel(label);
-			node.Value = live ? live->Value : current;
+			if (changed || finalValue != current || !live)
+				node.Value = finalValue;
+			else if (ctx.Focus() == id && (descriptor.Type == SettingType::Text || descriptor.Type == SettingType::Path))
+				node.Value = live->Value;
+			else
+				node.Value = finalValue;
 			node.Rect = descriptor.Type == SettingType::Bool
 				? Wui::WuiRect { x, y + 3.0f, kLabelColumn - 8.0f, 20.0f }
 				: controlRect;
@@ -298,7 +323,9 @@ namespace World::Editor
 			if (Wui::Button(ctx, Wui::HashId("settings.reset_scope"), resetRect,
 				Wui::Tr("settings.reset", "Restore Defaults"), theme) && hasModified)
 			{
-				if (!ResetSettingsScope(scope, &error))
+				if (ResetSettingsScope(scope, &error))
+					changed = true;
+				else if (!error.empty())
 					Wui::Label(ctx, { rect.X, rect.Y + rect.H - 16.0f }, error, theme.Danger, 12.0f);
 			}
 		}

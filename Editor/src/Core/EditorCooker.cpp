@@ -657,13 +657,29 @@ namespace World::Editor
 			return copied;
 		}
 
-		LocalizationCopyResult CopyLocalizationSubset(const CookOptions& options)
+		LocalizationCopyResult CopyLocalizationSubset(const CookOptions& options,
+			const World::Asset::ProjectManifest& manifest)
 		{
 			LocalizationCopyResult result;
 			const fs::path engineLayer = fs::path(WLD_WORLD_DIR) / "assets" / "localization";
 			const fs::path projectLayer = World::Paths::AssetRoot() / "localization";
 
 			std::vector<std::string> languages = options.Languages;
+			if (languages.empty() && !manifest.Localization.SupportedLocales.empty())
+			{
+				const auto addUnique = [&languages](const std::string& locale)
+				{
+					if (!locale.empty() &&
+						std::find(languages.begin(), languages.end(), locale) == languages.end())
+					{
+						languages.push_back(locale);
+					}
+				};
+				for (const std::string& locale : manifest.Localization.SupportedLocales)
+					addUnique(locale);
+				addUnique(manifest.Localization.DefaultLocale);
+				addUnique(manifest.Localization.FallbackLocale);
+			}
 			if (languages.empty())
 			{
 				languages = ScanLocalizationLanguages(engineLayer);
@@ -939,7 +955,7 @@ namespace World::Editor
 				fs::copy_options::overwrite_existing);
 			WLD_CORE_INFO("Copied Game.dll into bin/ from {0}", srcGameDll.string());
 
-			const LocalizationCopyResult localization = CopyLocalizationSubset(options);
+			const LocalizationCopyResult localization = CopyLocalizationSubset(options, manifest);
 			if (!localization.Error.empty())
 				throw std::runtime_error("Localization copy failed: " + localization.Error);
 			for (const std::string& language : localization.Skipped)

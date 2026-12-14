@@ -46,13 +46,16 @@ namespace World::Wui
 		struct LocalizationState
 		{
 			std::string Language = "en";
+			std::string FallbackLanguage = "en";
 			bool Loaded = false;
+			bool FallbackLoaded = false;
 			uint32_t Generation = 1;
 			bool TermHints = true;
 			std::filesystem::path Directory = World::Paths::AssetRoot() / "localization";
 			std::vector<LocalizationLayer> Layers;
 			size_t NextLayerOrder = 0;
 			std::unordered_map<std::string, LocalizationEntry> Catalog;
+			std::unordered_map<std::string, LocalizationEntry> FallbackCatalog;
 			std::unordered_map<std::string, std::string> Sources;
 			std::vector<std::string> Conflicts;
 			std::unordered_set<std::string> Missing;
@@ -467,7 +470,9 @@ namespace World::Wui
 		{
 			std::lock_guard<std::mutex> lock(StampMutex());
 			state.Loaded = false;
+			state.FallbackLoaded = false;
 			state.Catalog.clear();
+			state.FallbackCatalog.clear();
 			state.Sources.clear();
 			state.Conflicts.clear();
 			state.Literals.clear();
@@ -595,11 +600,72 @@ namespace World::Wui
 			return out;
 		}
 
+		void LoadFallbackLayers(LocalizationState& state)
+		{
+			state.FallbackCatalog.clear();
+			if (state.Layers.empty())
+				return;
+
+			std::vector<const LocalizationLayer*> ordered;
+			ordered.reserve(state.Layers.size());
+			for (const LocalizationLayer& layer : state.Layers)
+				ordered.push_back(&layer);
+			std::sort(ordered.begin(), ordered.end(), [](const LocalizationLayer* a, const LocalizationLayer* b)
+			{
+				if (a->Priority != b->Priority)
+					return a->Priority < b->Priority;
+				return a->Order < b->Order;
+			});
+
+			std::vector<std::string> ignoredConflicts;
+			for (const LocalizationLayer* layer : ordered)
+			{
+				const LayerInputs inputs = CollectLayerInputs(*layer, state.FallbackLanguage);
+				if (inputs.Directory.empty())
+					continue;
+				if (!inputs.Warning.empty())
+					WLD_CORE_WARN("{0}", inputs.Warning);
+
+				std::unordered_map<std::string, LocalizationEntry> layerCatalog;
+				std::unordered_map<std::string, std::string> layerSources;
+				for (const LocalizationInputFile& input : inputs.Files)
+					LoadInputFile(*layer, input, layerCatalog, layerSources, ignoredConflicts);
+				for (auto& [key, entry] : layerCatalog)
+					state.FallbackCatalog[key] = std::move(entry);
+			}
+		}
+
+		void EnsureFallbackCatalogLoaded(LocalizationState& state)
+		{
+			if (state.FallbackLoaded)
+				return;
+			state.FallbackLoaded = true;
+			if (IsInlineDefaultLanguage(state.FallbackLanguage) ||
+				IsEnglishLike(state.FallbackLanguage) ||
+				state.FallbackLanguage == state.Language)
+			{
+				return;
+			}
+			LoadFallbackLayers(state);
+		}
+
 		const LocalizationEntry* FindEntry(LocalizationState& state, std::string_view key)
 		{
 			EnsureCatalogLoaded(state);
-			const auto found = state.Catalog.find(std::string(key));
-			return found == state.Catalog.end() ? nullptr : &found->second;
+			const std::string keyStr(key);
+			const auto found = state.Catalog.find(keyStr);
+			if (found != state.Catalog.end())
+				return &found->second;
+			if (!IsInlineDefaultLanguage(state.FallbackLanguage) &&
+				!IsEnglishLike(state.FallbackLanguage) &&
+				state.FallbackLanguage != state.Language)
+			{
+				EnsureFallbackCatalogLoaded(state);
+				const auto fallbackFound = state.FallbackCatalog.find(keyStr);
+				if (fallbackFound != state.FallbackCatalog.end())
+					return &fallbackFound->second;
+			}
+			return nullptr;
 		}
 	}
 
@@ -774,6 +840,22 @@ namespace World::Wui
 		}
 		InvalidateCatalog(state);
 		EnsureCatalogLoaded(state);
+	}
+
+	void SetFallbackLanguage(const std::string& code)
+	{
+		LocalizationState& state = State();
+		if (state.FallbackLanguage == code)
+			return;
+		state.FallbackLanguage = code;
+		state.FallbackLoaded = false;
+		state.FallbackCatalog.clear();
+		++state.Generation;
+	}
+
+	const std::string& GetFallbackLanguage()
+	{
+		return State().FallbackLanguage;
 	}
 
 	void SetLocalizationDirectory(const std::filesystem::path& directory)

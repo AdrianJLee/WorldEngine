@@ -13,8 +13,14 @@
 
 #include "World/Asset/AsyncLoader.h"
 #include "World/Asset/ScenePrefetch.h"
+#include "World/Audio/AudioSettings.h"
+#include "World/Gameplay/Framework/InputSettings.h"
 #include "World/Gameplay/Runtime/GameApp.h"
+#include "World/Level/Runtime/StreamingSettings.h"
+#include "World/NavMesh/NavigationSettings.h"
+#include "World/Script/Runtime/ScriptingSettings.h"
 #include "World/UI/UiCommandRouter.h"
+#include "World/WUI/LocalizationSettings.h"
 #include "World/WUI/Widgets/WuiChrome.h"
 
 namespace World
@@ -287,6 +293,32 @@ void EditorLayer::OnAttach(){
 			? std::string("Game module loaded") : moduleError;
 		InitPlugins();
 		{
+			std::filesystem::path startupManifestPath;
+			if (World::Asset::ProjectManifest::Locate(std::filesystem::current_path(), &startupManifestPath))
+			{
+				World::Asset::ProjectManifest manifest;
+				std::string manifestError;
+				if (World::Asset::ProjectManifest::Load(startupManifestPath, &manifest, &manifestError))
+				{
+					World::ScriptingSettings::Apply(manifest);
+					World::AudioSettings::Apply(manifest);
+					World::StreamingSettings::Apply(manifest);
+					World::InputSettings::Apply(manifest);
+					World::NavigationSettings::Apply(manifest);
+					const std::string editorLangBefore = Wui::GetLanguage();
+					World::LocalizationSettings::Apply(manifest);
+					std::error_code prefsEc;
+					if (!Editor::EditorPreferences::Get().Path().empty() &&
+						std::filesystem::is_regular_file(Editor::EditorPreferences::Get().Path(), prefsEc) &&
+						!editorLangBefore.empty() &&
+						Wui::GetLanguage() != editorLangBefore)
+					{
+						Wui::SetLanguage(editorLangBefore);
+					}
+				}
+			}
+		}
+		{
 			std::vector<std::string> scriptComponentDiagnostics;
 			const std::size_t syncedScriptComponents = ScriptComponentRegistry::SyncProjectComponents(
 				Application::Get().GetContext(), &scriptComponentDiagnostics);
@@ -305,6 +337,10 @@ void EditorLayer::OnAttach(){
 		{
 			WLD_CORE_WARN("[Lua] Game module is not registered; skipping the automatic Lua API stub "
 				"generation so the committed stub keeps its Game component blocks.");
+		}
+		else if (!ScriptingSettings::Get().GenerateLuaStubsOnStart)
+		{
+			WLD_CORE_INFO("[Lua] Skipping automatic Lua API stub generation (scripting.generate_lua_stubs is false).");
 		}
 		else if (!ScriptEngine::GenerateLuaStubs())
 			WLD_CORE_ERROR("Automatic Lua API stub generation failed; keeping the last valid declarations.");

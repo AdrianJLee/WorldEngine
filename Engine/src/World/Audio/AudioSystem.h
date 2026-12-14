@@ -227,6 +227,12 @@ namespace World::Audio
 		}
 		void SetMultiRayOcclusionEnabled(bool enabled) noexcept { m_MultiRayOcclusionEnabled = enabled; }
 		bool IsMultiRayOcclusionEnabled() const noexcept { return m_MultiRayOcclusionEnabled; }
+		void SetSpatialAudioEnabled(bool enabled) noexcept { m_SpatialAudioEnabled = enabled; }
+		bool IsSpatialAudioEnabled() const noexcept { return m_SpatialAudioEnabled; }
+		void SetDopplerScale(float scale) noexcept { m_DopplerScale = std::clamp(scale, 0.0f, 4.0f); }
+		float GetDopplerScale() const noexcept { return m_DopplerScale; }
+		void SetMaxPhysicalVoices(uint32_t maxVoices) noexcept { m_VoicePool.SetMaxPhysicalVoices(maxVoices); }
+		uint32_t GetMaxPhysicalVoices() const noexcept { return m_VoicePool.GetMaxPhysicalVoices(); }
 		void SetOcclusionRaycastOffsets(float upOffset, float sideOffset) noexcept
 		{
 			m_OcclusionUpOffset = upOffset;
@@ -239,6 +245,7 @@ namespace World::Audio
 
 		// Bus & Snapshot controls
 		void SetBusVolume(BusId busId, float volume);
+		float GetBusVolume(BusId busId) const noexcept;
 		void SetBusMute(BusId busId, bool mute);
 		void SetBusSolo(BusId busId, bool solo);
 		void TriggerSnapshot(const std::string& snapshotName, float transitionSeconds = 0.3f);
@@ -352,6 +359,8 @@ namespace World::Audio
 		// Optional raycast occlusion callback and multi-ray parameters
 		std::function<float(const glm::vec3& listenerPos, const glm::vec3& sourcePos)> m_OcclusionRaycastCallback;
 		bool m_MultiRayOcclusionEnabled { true };
+		bool m_SpatialAudioEnabled { true };
+		float m_DopplerScale { 1.0f };
 		float m_OcclusionUpOffset { 0.5f };
 		float m_OcclusionSideOffset { 0.5f };
 

@@ -14,10 +14,14 @@
 #include "World/Ai/CommandRegistry.h"
 #include "World/Ai/PlaytestRunner.h"
 #include "World/Asset/ProjectManifest.h"
+#include "World/Audio/AudioSettings.h"
 #include "World/Core/Log.h"
 #include "World/Core/StringPool.h"
 #include "World/Core/WorldContext.h"
+#include "World/Gameplay/Framework/InputSettings.h"
 #include "World/Gameplay/Runtime/GameApp.h"
+#include "World/Level/Runtime/StreamingSettings.h"
+#include "World/NavMesh/NavigationSettings.h"
 #include "World/Plugins/PluginManager.h"
 #include "World/Profiling/Telemetry.h"
 #include "World/Renderer/Renderer.h"
@@ -26,9 +30,12 @@
 #include "World/Renderer/SceneRenderer.h"
 #include "World/Scene/Components.h"
 #include "World/Script/Runtime/ScriptEngine.h"
+#include "World/Script/Runtime/ScriptingSettings.h"
 #include "World/UI/UiCommandRouter.h"
 #include "World/Utils/Paths.h"
+#include "World/WUI/LocalizationSettings.h"
 #include "World/WUI/WuiJson.h"
+#include "World/WUI/WuiLocalization.h"
 #include "World/WUI/WuiRhiBackend.h"
 #include "World/WUI/WuiScriptedInput.h"
 #include "World/WUI/WuiTextureRegistry.h"
@@ -104,6 +111,43 @@ namespace World
 				// D8a2: project render settings (rendering.*) also apply to packaged runs — packaged builds have no
 				// environment variables, so users configure them through the manifest; this path must Apply explicitly.
 				World::RenderSettings::Apply(manifest);
+				World::AudioSettings::Apply(manifest);
+				World::StreamingSettings::Apply(manifest);
+				World::InputSettings::Apply(manifest);
+				World::NavigationSettings::Apply(manifest);
+				World::ScriptingSettings::Apply(manifest);
+				World::LocalizationSettings::Apply(manifest);
+
+				const char* langEnv = std::getenv("WLD_LANG");
+				if ((!langEnv || !langEnv[0]) && !manifest.Localization.DefaultLocale.empty())
+					Wui::SetLanguage(manifest.Localization.DefaultLocale);
+
+				if (Application::HasInstance())
+				{
+					Window& window = Application::Get().GetWindow();
+					std::string title = manifest.Window.Title;
+					if (title.empty())
+						title = manifest.DisplayName;
+					if (title.empty())
+						title = manifest.Id;
+					if (title.empty())
+						title = "Runtime";
+					window.SetTitle(title);
+
+					const char* sizeEnv = std::getenv("WLD_WINDOW_SIZE");
+					const bool hasWindowSizeEnv = sizeEnv && sizeEnv[0];
+					if (!hasWindowSizeEnv && manifest.Window.Width > 0 && manifest.Window.Height > 0)
+						window.SetSize(manifest.Window.Width, manifest.Window.Height);
+
+					window.SetResizable(manifest.Window.Resizable);
+
+					const char* headlessEnv = std::getenv("WLD_HEADLESS");
+					const bool isHeadless = EngineEnvironment::IsHeadless()
+						|| (headlessEnv && headlessEnv[0] && std::strcmp(headlessEnv, "0") != 0);
+					if (!isHeadless)
+						window.SetFullscreen(manifest.Window.Fullscreen);
+				}
+
 				shippedPlugins = manifest.Plugins.Shipped;
 			}
 			// Startup resolution result: which manifest/content root/start scene was selected — the first step when diagnosing "it runs but shows nothing".

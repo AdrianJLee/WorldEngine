@@ -1,5 +1,6 @@
 #include "wldpch.h"
 #include "World/NavMesh/NavMesh.h"
+#include "World/NavMesh/NavigationSettings.h"
 #include "World/Scene/Scene.h"
 #include "World/Scene/Components.h"
 #include "World/Level/WhiteboxBuilder.h"
@@ -1818,6 +1819,11 @@ namespace World
 			mod.ClearanceHeight = areaComp.ClearanceHeight;
 			AddAreaModifier(mod);
 		}
+	}
+
+	NavMeshBakeSettings NavMesh::DefaultProjectBakeSettings()
+	{
+		return NavigationSettings::ToBakeSettings();
 	}
 
 	std::future<std::shared_ptr<NavMesh>> NavMesh::BakeSceneAsync(const Scene& scene, const NavMeshBakeSettings& settings)

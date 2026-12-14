@@ -1,6 +1,7 @@
 #include "wldpch.h"
 #include "World/Level/Runtime/ChunkStreamingCoordinator.h"
 #include <algorithm>
+#include <chrono>
 #include <vector>
 
 namespace World::Level
@@ -16,6 +17,7 @@ namespace World::Level
 		Scene* ActiveScene{ nullptr };
 		DeltaStateRegistry* DeltaState{ nullptr };
 		float TimeSliceBudgetMs{ 2.0f };
+		uint32_t MaxConcurrentLoads{ 4 };
 
 		std::vector<ChunkEntry> Chunks;
 		std::vector<std::unique_ptr<IStreamingDriver>> Drivers;
@@ -34,8 +36,18 @@ namespace World::Level
 	void ChunkStreamingCoordinator::SetDeltaStateRegistry(DeltaStateRegistry* deltaState) { m_Impl->DeltaState = deltaState; }
 	DeltaStateRegistry* ChunkStreamingCoordinator::GetDeltaStateRegistry() const { return m_Impl->DeltaState; }
 
-	void ChunkStreamingCoordinator::SetTimeSliceBudgetMs(float budgetMs) { m_Impl->TimeSliceBudgetMs = budgetMs; }
+	void ChunkStreamingCoordinator::SetTimeSliceBudgetMs(float budgetMs) { m_Impl->TimeSliceBudgetMs = budgetMs > 0.0f ? budgetMs : 0.0f; }
 	float ChunkStreamingCoordinator::GetTimeSliceBudgetMs() const { return m_Impl->TimeSliceBudgetMs; }
+
+	void ChunkStreamingCoordinator::SetMaxConcurrentLoads(uint32_t maxLoads)
+	{
+		m_Impl->MaxConcurrentLoads = std::clamp(maxLoads, 1u, 32u);
+	}
+
+	uint32_t ChunkStreamingCoordinator::GetMaxConcurrentLoads() const
+	{
+		return m_Impl->MaxConcurrentLoads;
+	}
 
 	void ChunkStreamingCoordinator::RegisterChunk(std::shared_ptr<StreamableChunk> chunk)
 	{
@@ -109,9 +121,19 @@ namespace World::Level
 			}
 		}
 
+		const auto loadStart = std::chrono::steady_clock::now();
+		size_t loadedCount = 0;
 		for (uint64_t id : toLoad)
 		{
+			if (loadedCount > 0)
+			{
+				const double elapsedMs = std::chrono::duration<double, std::milli>(
+					std::chrono::steady_clock::now() - loadStart).count();
+				if (elapsedMs >= static_cast<double>(m_Impl->TimeSliceBudgetMs))
+					break;
+			}
 			RequestLoad(id);
+			++loadedCount;
 		}
 
 		for (uint64_t id : toUnload)

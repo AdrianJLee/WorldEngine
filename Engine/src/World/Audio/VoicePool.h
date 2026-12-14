@@ -35,7 +35,12 @@ namespace World::Audio
 		void UpdateSpatialAll(
 			const glm::vec3& listenerPos,
 			const glm::vec3& listenerRight,
-			float sampleRate);
+			float sampleRate,
+			bool spatialEnabled = true,
+			float dopplerScale = 1.0f);
+
+		void SetMaxPhysicalVoices(uint32_t maxVoices) noexcept;
+		uint32_t GetMaxPhysicalVoices() const noexcept { return m_MaxPhysicalVoices; }
 
 		// Called exclusively from Audio Mixer thread
 		void MixVoicesIntoBuses(
@@ -48,6 +53,7 @@ namespace World::Audio
 
 	private:
 		VoiceHandle m_NextHandle { 1 };
+		uint32_t m_MaxPhysicalVoices { kMaxPhysicalVoices };
 		std::array<Voice, kMaxPhysicalVoices> m_PhysicalVoices;
 		std::array<Voice, kMaxVirtualVoices> m_VirtualVoices;
 	};

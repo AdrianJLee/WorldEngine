@@ -2,6 +2,7 @@
 #include "World/Asset/AssetCatalog.h"
 #include "World/Script/Runtime/ScriptComponentRegistry.h"
 #include "World/Script/Runtime/ScriptEngine.h"
+#include "World/Script/Runtime/ScriptingSettings.h"
 #include <map>
 #include <sstream>
 
@@ -374,6 +375,9 @@ bool EditorLayer::ScriptsCreateFromTemplate(std::string& outLogicalPath, std::st
 void EditorLayer::PollScriptHotReload(float deltaSeconds){
 		if (m_SceneState != SceneState::Edit)
 			return;
+		const auto& scripting = ScriptingSettings::Get();
+		if (!scripting.HotReloadEnabled)
+			return;
 
 		struct ComponentDirWatcherState
 		{
@@ -384,9 +388,9 @@ void EditorLayer::PollScriptHotReload(float deltaSeconds){
 		};
 		static ComponentDirWatcherState s_Watch;
 
-		constexpr double kPollIntervalSeconds = 0.35;
+		const double pollIntervalSeconds = static_cast<double>(scripting.HotReloadPollIntervalMs) / 1000.0;
 		s_Watch.AccumSeconds += static_cast<double>(deltaSeconds);
-		if (s_Watch.HasBaseline && s_Watch.AccumSeconds < kPollIntervalSeconds)
+		if (s_Watch.HasBaseline && s_Watch.AccumSeconds < pollIntervalSeconds)
 			return;
 		s_Watch.AccumSeconds = 0.0;
 
@@ -1126,12 +1130,13 @@ void EditorLayer::StartCooking(const std::string& target){
 				Editor::CookOptions options;
 				options.PublishDir = target;
 
-				if (m_Document.HasPath())
+				std::string manifestError;
+				World::Asset::ProjectManifest manifest;
+				const fs::path projectManifestPath = World::Paths::ProjectFile("project.we.yaml");
+				if (World::Asset::ProjectManifest::Load(projectManifestPath, &manifest, &manifestError))
 				{
-					std::string manifestError;
-					World::Asset::ProjectManifest manifest;
-					const fs::path projectManifestPath = World::Paths::ProjectFile("project.we.yaml");
-					if (World::Asset::ProjectManifest::Load(projectManifestPath, &manifest, &manifestError))
+					options.StripSourceTextures = manifest.Packaging.StripSourceTextures;
+					if (m_Document.HasPath())
 					{
 						const fs::path contentRoot = manifest.ResolveContentRoot(projectManifestPath);
 						const fs::path relative = fs::relative(m_Document.GetPath(), contentRoot);

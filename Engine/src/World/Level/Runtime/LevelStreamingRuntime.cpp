@@ -3,12 +3,13 @@
 
 #include "World/Core/Log.h"
 #include "World/Core/UUID.h"
-#include "World/Core/Log.h"
 #include "World/Core/Thread/JobSystem.h"
 #include "World/Core/Vfs/Vfs.h"
 #include "World/Scene/Scene.h"
 
+#include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <fstream>
 #include <unordered_map>
 #include <unordered_set>
@@ -31,6 +32,7 @@ namespace World::Level
 		float UnloadDistance{ 320.0f };
 		float TimeBudgetMs{ 2.0f };
 		bool AsyncIO{ true };
+		uint32_t MaxConcurrentLoads{ 4 };
 		size_t LastLoggedActive{ static_cast<size_t>(-1) };
 
 		struct Prefetch
@@ -140,6 +142,7 @@ namespace World::Level
 			m_Impl->Driver->AddChunk(entry.ChunkID, entry.Bounds);
 
 		m_Impl->Coordinator.SetTimeSliceBudgetMs(m_Impl->TimeBudgetMs);
+		m_Impl->Coordinator.SetMaxConcurrentLoads(m_Impl->MaxConcurrentLoads);
 		WLD_CORE_WARN("[level] Streaming ready: '{0}', {1} chunks, view distance {2}/{3}m",
 			m_Impl->LevelId, m_Impl->Index.Entries().size(),
 			m_Impl->LoadDistance, m_Impl->UnloadDistance);
@@ -175,6 +178,17 @@ namespace World::Level
 	}
 
 	void LevelStreamingRuntime::SetAsyncIO(bool enabled) { m_Impl->AsyncIO = enabled; }
+
+	void LevelStreamingRuntime::SetMaxConcurrentLoads(uint32_t maxLoads)
+	{
+		m_Impl->MaxConcurrentLoads = std::clamp(maxLoads, 1u, 32u);
+		m_Impl->Coordinator.SetMaxConcurrentLoads(m_Impl->MaxConcurrentLoads);
+	}
+
+	uint32_t LevelStreamingRuntime::GetMaxConcurrentLoads() const
+	{
+		return m_Impl->MaxConcurrentLoads;
+	}
 
 	size_t LevelStreamingRuntime::PendingPrefetches() const
 	{
@@ -215,9 +229,12 @@ namespace World::Level
 
 		if (m_Impl->AsyncIO && JobSystem::IsRunning())
 		{
+			size_t activePrefetches = PendingPrefetches();
 			const std::vector<uint64_t> prefetchSnapshot(m_Impl->PendingLoads.begin(), m_Impl->PendingLoads.end());
 			for (const uint64_t chunkId : prefetchSnapshot)
 			{
+				if (activePrefetches >= m_Impl->MaxConcurrentLoads)
+					break;
 				if (m_Impl->Prefetches.count(chunkId) != 0)
 					continue;
 				const ChunkIndexEntry* entry = findEntry(chunkId);
@@ -249,13 +266,24 @@ namespace World::Level
 				JobDecl job;
 				job.Emplace(payload);
 				job.Entry = [](void* data) { (*static_cast<Payload*>(data))(); };
+				++activePrefetches;
 				JobSystem::Kick(std::move(job), JobPriority::Low);
 			}
 		}
 
+		const auto loadLoopStart = std::chrono::steady_clock::now();
+		size_t processedChunks = 0;
 		const std::vector<uint64_t> pendingSnapshot(m_Impl->PendingLoads.begin(), m_Impl->PendingLoads.end());
 		for (const uint64_t chunkId : pendingSnapshot)
 		{
+			if (processedChunks > 0)
+			{
+				const double elapsedMs = std::chrono::duration<double, std::milli>(
+					std::chrono::steady_clock::now() - loadLoopStart).count();
+				if (elapsedMs >= static_cast<double>(m_Impl->TimeBudgetMs))
+					break;
+			}
+
 			if (m_Impl->Chunks.count(chunkId) == 0)
 			{
 				std::vector<uint8_t> bytes;
@@ -269,6 +297,7 @@ namespace World::Level
 					{
 						WLD_CORE_ERROR("[level] Chunk {0} background read failed", chunkId);
 						m_Impl->Prefetches.erase(it);
+						++processedChunks;
 						continue;
 					}
 					bytes = std::move(it->second.Bytes);
@@ -280,6 +309,7 @@ namespace World::Level
 					if (!entry || !m_Impl->ReadChunkBytes(*entry, &bytes))
 					{
 						WLD_CORE_ERROR("[level] Chunk {0} read 0 bytes", chunkId);
+						++processedChunks;
 						continue;
 					}
 				}
@@ -289,12 +319,14 @@ namespace World::Level
 				if (!chunk->LoadFromMemory(bytes, std::to_string(chunkId), &loadError))
 				{
 					WLD_CORE_ERROR("[level] Chunk {0} load failed: {1}", chunkId, loadError);
+					++processedChunks;
 					continue;
 				}
 				m_Impl->Coordinator.RegisterChunk(chunk);
 				m_Impl->Chunks.emplace(chunkId, std::move(chunk));
 			}
 			m_Impl->Coordinator.RequestLoad(chunkId);
+			++processedChunks;
 		}
 
 		for (const uint64_t chunkId : toUnload)

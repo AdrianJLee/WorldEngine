@@ -141,6 +141,18 @@ namespace World::Gameplay
 		void SetPairingMode(DevicePairingMode mode) { m_PairingMode = mode; }
 		DevicePairingMode GetPairingMode() const { return m_PairingMode; }
 
+		void SetMouseSensitivity(float sensitivity);
+		float GetMouseSensitivity() const { return m_MouseSensitivity; }
+
+		void SetInvertMouseY(bool invert) { m_InvertMouseY = invert; }
+		bool IsInvertMouseY() const { return m_InvertMouseY; }
+
+		void SetDefaultDeadZone(float deadZone);
+		float GetDefaultDeadZone() const { return m_DefaultDeadZone; }
+
+		void SetGamepadEnabled(bool enabled);
+		bool IsGamepadEnabled() const { return m_GamepadEnabled; }
+
 		void BindPlayerDevice(uint32_t player, DeviceId device);
 		DeviceId GetPlayerDevice(uint32_t player) const;
 		int32_t FindPlayerForDevice(DeviceId device) const;
@@ -203,6 +215,10 @@ namespace World::Gameplay
 		InputSnapshot m_Snapshot;
 		uint64_t m_EndFrameCount = 0;
 		DevicePairingMode m_PairingMode = DevicePairingMode::AutoClaim;
+		float m_MouseSensitivity = 1.0f;
+		bool m_InvertMouseY = false;
+		float m_DefaultDeadZone = 0.15f;
+		bool m_GamepadEnabled = true;
 		std::function<void(World::Event&)> m_EventCallback;
 		bool m_PrevGamepadConnected[4] = { false };
 		std::vector<InputMappingContext> m_ContextStack;

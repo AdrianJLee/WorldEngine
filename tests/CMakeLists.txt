@@ -2885,3 +2885,32 @@ set_tests_properties(World.ScriptOverhaul PROPERTIES
     TIMEOUT 120
 )
 add_dependencies(WorldScriptOverhaulTests WeCopyRuntimeDllForTests)
+
+# Project Settings: schema backward compatibility, YAML round-trip, subsystem linkages, and headless SettingsPanel two-way penetration.
+add_executable(WorldProjectSettingsTests
+    World/ProjectSettingsTests.cpp
+    "${CMAKE_SOURCE_DIR}/Editor/src/WUI/Shell/SettingsUi.cpp"
+    "${CMAKE_SOURCE_DIR}/Editor/src/WUI/Panels/SettingsPanel.cpp"
+    "${CMAKE_SOURCE_DIR}/Editor/src/WUI/Panels/SettingsPanel_Categories.cpp"
+)
+target_include_directories(WorldProjectSettingsTests PRIVATE "${CMAKE_SOURCE_DIR}/Editor/src")
+target_link_libraries(WorldProjectSettingsTests PRIVATE World yaml-cpp)
+target_compile_features(WorldProjectSettingsTests PRIVATE cxx_std_17)
+target_compile_definitions(WorldProjectSettingsTests PRIVATE
+    _CRT_SECURE_NO_WARNINGS
+    NOMINMAX
+    YAML_CPP_STATIC_DEFINE
+)
+if(WIN32)
+    target_compile_definitions(WorldProjectSettingsTests PRIVATE WLD_PLATFORM_WINDOWS)
+endif()
+if(MSVC)
+    target_compile_options(WorldProjectSettingsTests PRIVATE /utf-8)
+endif()
+
+add_test(NAME World.ProjectSettings COMMAND WorldProjectSettingsTests)
+set_tests_properties(World.ProjectSettings PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+    TIMEOUT 120
+)
+add_dependencies(WorldProjectSettingsTests WeCopyRuntimeDllForTests)

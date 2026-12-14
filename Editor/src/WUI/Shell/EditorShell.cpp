@@ -1318,9 +1318,16 @@ Level::LevelPartitionSettings EditorShell::GetLevelPartitionSettings() const
 	{
 		Level::LevelPartitionSettings projectSettings;
 		projectSettings.GridCellSize = manifest.Streaming.CellSize;
-		projectSettings.GridPlane = (manifest.Streaming.Plane == "VerticalXY")
-			? Level::PartitionGridPlane::VerticalXY
-			: Level::PartitionGridPlane::HorizontalXZ;
+		if (manifest.Streaming.Plane == "VerticalXY")
+			projectSettings.GridPlane = Level::PartitionGridPlane::VerticalXY;
+		else if (manifest.Streaming.Plane == "VerticalZY")
+			projectSettings.GridPlane = Level::PartitionGridPlane::VerticalZY;
+		else if (manifest.Streaming.Plane == "Isometric")
+			projectSettings.GridPlane = Level::PartitionGridPlane::Isometric;
+		else if (manifest.Streaming.Plane == "Full3D")
+			projectSettings.GridPlane = Level::PartitionGridPlane::Full3D;
+		else
+			projectSettings.GridPlane = Level::PartitionGridPlane::HorizontalXZ;
 		projectSettings.StreamingRadius = manifest.Streaming.ViewDistance;
 		return projectSettings;
 	}

@@ -95,6 +95,8 @@ namespace World
 		m_Data.Title = props.Title;
 		m_Data.Width = props.Widdth;
 		m_Data.Height = props.Height;
+		m_WindowedWidth = props.Widdth;
+		m_WindowedHeight = props.Height;
 
 		WLD_CORE_INFO("Creating window {0} ({1}, {2})", props.Title, props.Widdth, props.Height);
 
@@ -443,7 +445,106 @@ namespace World
 
 	void WindowsWindow::SetSize(uint32_t width, uint32_t height)
 	{
-		glfwSetWindowSize(m_Window, static_cast<int>(width), static_cast<int>(height));
+		if (width == 0 || height == 0)
+			return;
+		if (!m_Fullscreen)
+		{
+			m_WindowedWidth = width;
+			m_WindowedHeight = height;
+		}
+		if (m_Window)
+			glfwSetWindowSize(m_Window, static_cast<int>(width), static_cast<int>(height));
+		m_Data.Width = width;
+		m_Data.Height = height;
+	}
+
+	void WindowsWindow::SetTitle(const std::string& title)
+	{
+		m_Data.Title = title;
+		if (m_Window)
+			glfwSetWindowTitle(m_Window, m_Data.Title.c_str());
+	}
+
+	std::string WindowsWindow::GetTitle() const
+	{
+		return m_Data.Title;
+	}
+
+	void WindowsWindow::SetResizable(bool resizable)
+	{
+		m_Resizable = resizable;
+		if (m_Window)
+			glfwSetWindowAttrib(m_Window, GLFW_RESIZABLE, resizable ? GLFW_TRUE : GLFW_FALSE);
+	}
+
+	bool WindowsWindow::IsResizable() const
+	{
+		if (m_Window)
+			return glfwGetWindowAttrib(m_Window, GLFW_RESIZABLE) != 0;
+		return m_Resizable;
+	}
+
+	void WindowsWindow::SetFullscreen(bool fullscreen)
+	{
+		if (!m_Window || m_Fullscreen == fullscreen)
+			return;
+
+		if (fullscreen)
+		{
+			int px = 0;
+			int py = 0;
+			glfwGetWindowPos(m_Window, &px, &py);
+			int pw = 0;
+			int ph = 0;
+			glfwGetWindowSize(m_Window, &pw, &ph);
+			m_WindowedX = px;
+			m_WindowedY = py;
+			m_WindowedWidth = pw > 0 ? static_cast<uint32_t>(pw) : m_Data.Width;
+			m_WindowedHeight = ph > 0 ? static_cast<uint32_t>(ph) : m_Data.Height;
+			m_HasWindowedBounds = true;
+
+			GLFWmonitor* monitor = glfwGetWindowMonitor(m_Window);
+			if (!monitor)
+				monitor = glfwGetPrimaryMonitor();
+			if (!monitor)
+				return;
+
+			const GLFWvidmode* mode = glfwGetVideoMode(monitor);
+			if (!mode)
+				return;
+
+			glfwSetWindowMonitor(m_Window, monitor, 0, 0, mode->width, mode->height, mode->refreshRate);
+			m_Fullscreen = true;
+			m_Data.Width = static_cast<unsigned int>(mode->width);
+			m_Data.Height = static_cast<unsigned int>(mode->height);
+		}
+		else
+		{
+			const int x = m_HasWindowedBounds ? m_WindowedX : 100;
+			const int y = m_HasWindowedBounds ? m_WindowedY : 100;
+			const int w = static_cast<int>(m_HasWindowedBounds && m_WindowedWidth > 0 ? m_WindowedWidth : 1280u);
+			const int h = static_cast<int>(m_HasWindowedBounds && m_WindowedHeight > 0 ? m_WindowedHeight : 720u);
+
+			glfwSetWindowMonitor(m_Window, nullptr, x, y, w, h, 0);
+			m_Fullscreen = false;
+			m_Data.Width = static_cast<unsigned int>(w);
+			m_Data.Height = static_cast<unsigned int>(h);
+			glfwSetWindowAttrib(m_Window, GLFW_RESIZABLE, m_Resizable ? GLFW_TRUE : GLFW_FALSE);
+		}
+
+		if (m_ForceHidden)
+		{
+			glfwHideWindow(m_Window);
+			if (const HWND hwnd = glfwGetWin32Window(m_Window))
+				ShowWindow(hwnd, SW_HIDE);
+		}
+	}
+
+	bool WindowsWindow::IsFullscreen() const
+	{
+		if (m_Window && glfwGetWindowMonitor(m_Window) != nullptr)
+			return true;
+		return m_Fullscreen;
 	}
 
 	bool WindowsWindow::ShouldClose() const

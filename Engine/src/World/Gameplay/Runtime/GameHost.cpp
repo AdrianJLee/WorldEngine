@@ -4,6 +4,7 @@
 #include "World/Asset/ScenePrefetch.h"
 #include "World/Renderer/Texture/TextureLibrary.h"
 #include "World/Core/Input.h"
+#include "World/Level/Runtime/StreamingSettings.h"
 #include "World/Physics/PhysicsSettings.h"
 #include "World/Gameplay/Framework/InputMap.h"
 #include "World/Gameplay/Framework/InputSystem.h"
@@ -255,23 +256,19 @@ WLD_CORE_INFO("GameHost::LoadLevel: '{0}' not using streaming ({1}), falling bac
 
 		auto streaming = std::make_unique<Level::LevelStreamingRuntime>();
 
-		bool asyncIO = true;
+		if (StreamingSettings::Generation() == 0)
 		{
 			std::filesystem::path manifestPath;
 			if (Asset::ProjectManifest::Locate(std::filesystem::current_path(), &manifestPath))
-			{
-				Asset::ProjectManifest manifest;
-				std::string manifestError;
-				if (Asset::ProjectManifest::Load(manifestPath, &manifest, &manifestError))
-				{
-					streaming->SetViewDistances(manifest.Streaming.ViewDistance,
-						manifest.Streaming.UnloadDistance);
-					streaming->SetTimeBudgetMs(manifest.Streaming.TimeBudgetMs);
-					streaming->SetAsyncIO(manifest.Streaming.AsyncIO);
-					asyncIO = manifest.Streaming.AsyncIO;
-				}
-			}
+				StreamingSettings::LoadFromProject(std::filesystem::current_path());
 		}
+
+		const Asset::StreamingSettings& streamingSettings = StreamingSettings::Get();
+		streaming->SetViewDistances(streamingSettings.ViewDistance, streamingSettings.UnloadDistance);
+		streaming->SetTimeBudgetMs(streamingSettings.TimeBudgetMs);
+		streaming->SetAsyncIO(streamingSettings.AsyncIO);
+		streaming->SetMaxConcurrentLoads(streamingSettings.MaxConcurrentLoads);
+		const bool asyncIO = streamingSettings.AsyncIO;
 
 		if (!streaming->Initialize(*context, levelId, physicalDir, error))
 			return false;

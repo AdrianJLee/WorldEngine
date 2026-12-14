@@ -85,14 +85,18 @@ namespace World::Audio
 		void UpdateSpatial(
 			const glm::vec3& listenerPos,
 			const glm::vec3& listenerRight,
-			float sampleRate) noexcept;
+			float sampleRate,
+			bool spatialEnabled = true,
+			float dopplerScale = 1.0f) noexcept;
 
 		void UpdateSpatial(
 			const glm::vec3& listenerPos,
 			const glm::vec3& listenerRight,
 			const glm::vec3& listenerForward,
 			const glm::vec3& listenerVelocity,
-			float sampleRate) noexcept;
+			float sampleRate,
+			bool spatialEnabled = true,
+			float dopplerScale = 1.0f) noexcept;
 
 		// Renders stereo frames into outLeft/outRight buffers; returns true if still playing
 		bool RenderBlock(

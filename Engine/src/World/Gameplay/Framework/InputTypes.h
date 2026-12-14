@@ -88,6 +88,7 @@ namespace World::Gameplay
 		std::string NegativeAction;
 		std::string GamepadAxis;
 		float DeadZone = 0.15f;
+		bool HasCustomDeadZone = false;
 	};
 
 	struct RawInputState

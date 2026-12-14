@@ -1,6 +1,7 @@
 #include "wldpch.h"
 #include "World/Physics/PhysicsSettings.h"
 
+#include <atomic>
 #include <filesystem>
 
 namespace World
@@ -12,16 +13,24 @@ namespace World
 			static Asset::PhysicsSettingsData settings;
 			return settings;
 		}
+
+		std::atomic<uint64_t>& GenerationStore()
+		{
+			static std::atomic<uint64_t> generation{ 0 };
+			return generation;
+		}
 	}
 
 	void PhysicsSettings::Apply(const Asset::ProjectManifest& manifest)
 	{
 		Store() = manifest.Physics;
+		GenerationStore().fetch_add(1, std::memory_order_relaxed);
 	}
 
 	void PhysicsSettings::Set(const Asset::PhysicsSettingsData& settings)
 	{
 		Store() = settings;
+		GenerationStore().fetch_add(1, std::memory_order_relaxed);
 	}
 
 	const Asset::PhysicsSettingsData& PhysicsSettings::Get()
@@ -32,6 +41,12 @@ namespace World
 	void PhysicsSettings::ResetToDefaults()
 	{
 		Store() = Asset::PhysicsSettingsData {};
+		GenerationStore().fetch_add(1, std::memory_order_relaxed);
+	}
+
+	uint64_t PhysicsSettings::Generation()
+	{
+		return GenerationStore().load(std::memory_order_relaxed);
 	}
 
 	bool PhysicsSettings::LoadFromProject(const std::filesystem::path& workingDirectory)
@@ -71,7 +86,10 @@ namespace World
 
 	bool PhysicsSettings::SetChannelName(uint8_t index, std::string_view name)
 	{
-		return Store().Channels.SetChannelName(index, name);
+		const bool updated = Store().Channels.SetChannelName(index, name);
+		if (updated)
+			GenerationStore().fetch_add(1, std::memory_order_relaxed);
+		return updated;
 	}
 
 	bool PhysicsSettings::GetChannelCollision(uint8_t channelA, uint8_t channelB)
@@ -82,6 +100,7 @@ namespace World
 	void PhysicsSettings::SetChannelCollision(uint8_t channelA, uint8_t channelB, bool collide)
 	{
 		Store().Channels.SetCollision(channelA, channelB, collide);
+		GenerationStore().fetch_add(1, std::memory_order_relaxed);
 	}
 
 	uint32_t PhysicsSettings::GetMaskForChannel(uint8_t channel)
@@ -107,6 +126,7 @@ namespace World
 	void PhysicsSettings::SetCollisionResponse(uint8_t channelA, uint8_t channelB, Asset::CollisionResponse response)
 	{
 		Store().Channels.SetCollisionResponse(channelA, channelB, response);
+		GenerationStore().fetch_add(1, std::memory_order_relaxed);
 	}
 
 	Asset::CollisionResponse PhysicsSettings::EvaluateInteraction(uint8_t channelA, uint8_t channelB)

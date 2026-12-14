@@ -12,6 +12,39 @@ namespace World::Audio
 		for (auto& v : m_PhysicalVoices) v.Reset();
 		for (auto& v : m_VirtualVoices) v.Reset();
 		m_NextHandle = 1;
+		m_MaxPhysicalVoices = kMaxPhysicalVoices;
+	}
+
+	void VoicePool::SetMaxPhysicalVoices(uint32_t maxVoices) noexcept
+	{
+		const uint32_t clamped = std::clamp(maxVoices, 1u, kMaxPhysicalVoices);
+		if (clamped < m_MaxPhysicalVoices)
+		{
+			for (size_t i = clamped; i < kMaxPhysicalVoices; ++i)
+			{
+				Voice& pv = m_PhysicalVoices[i];
+				if (!pv.IsActive())
+					continue;
+
+				bool movedToVirtual = false;
+				for (auto& vv : m_VirtualVoices)
+				{
+					if (!vv.IsActive())
+					{
+						vv = pv;
+						vv.DemoteToVirtual();
+						pv.Reset();
+						movedToVirtual = true;
+						break;
+					}
+				}
+				if (!movedToVirtual)
+				{
+					pv.Stop(0.0f);
+				}
+			}
+		}
+		m_MaxPhysicalVoices = clamped;
 	}
 
 	VoiceHandle VoicePool::AllocateVoice(
@@ -29,8 +62,10 @@ namespace World::Audio
 		if (m_NextHandle == kInvalidVoiceHandle) m_NextHandle = 1;
 
 		// 1. Search for a free physical voice slot
-		for (auto& v : m_PhysicalVoices)
+		const size_t maxPhysical = std::clamp(m_MaxPhysicalVoices, 1u, kMaxPhysicalVoices);
+		for (size_t i = 0; i < maxPhysical; ++i)
 		{
+			Voice& v = m_PhysicalVoices[i];
 			if (!v.IsActive())
 			{
 				v.Setup(handle, buffer, busId, volume, pitch, loop, priority);
@@ -44,7 +79,7 @@ namespace World::Audio
 			size_t victimIndex = 0;
 			float lowestScore = 1e9f;
 
-			for (size_t i = 0; i < m_PhysicalVoices.size(); ++i)
+			for (size_t i = 0; i < maxPhysical; ++i)
 			{
 				float score = m_PhysicalVoices[i].CalculateStealScore();
 				if (score < lowestScore)
@@ -139,15 +174,21 @@ namespace World::Audio
 	void VoicePool::UpdateSpatialAll(
 		const glm::vec3& listenerPos,
 		const glm::vec3& listenerRight,
-		float sampleRate)
+		float sampleRate,
+		bool spatialEnabled,
+		float dopplerScale)
 	{
-		for (auto& v : m_PhysicalVoices)
+		const size_t maxPhysical = std::clamp(m_MaxPhysicalVoices, 1u, kMaxPhysicalVoices);
+		for (size_t i = 0; i < maxPhysical; ++i)
 		{
-			if (v.IsActive()) v.UpdateSpatial(listenerPos, listenerRight, sampleRate);
+			Voice& v = m_PhysicalVoices[i];
+			if (v.IsActive())
+				v.UpdateSpatial(listenerPos, listenerRight, sampleRate, spatialEnabled, dopplerScale);
 		}
 		for (auto& v : m_VirtualVoices)
 		{
-			if (v.IsActive()) v.UpdateSpatial(listenerPos, listenerRight, sampleRate);
+			if (v.IsActive())
+				v.UpdateSpatial(listenerPos, listenerRight, sampleRate, spatialEnabled, dopplerScale);
 		}
 	}
 
@@ -156,9 +197,12 @@ namespace World::Audio
 		uint32_t frameCount,
 		float sampleRate)
 	{
+		const size_t maxPhysical = std::clamp(m_MaxPhysicalVoices, 1u, kMaxPhysicalVoices);
+
 		// Render physical voices
-		for (auto& v : m_PhysicalVoices)
+		for (size_t i = 0; i < maxPhysical; ++i)
 		{
+			Voice& v = m_PhysicalVoices[i];
 			if (v.IsPlaying() || v.GetState() == VoiceState::Stopping)
 			{
 				BusId bid = v.GetBusId();
@@ -183,8 +227,9 @@ namespace World::Audio
 		}
 
 		// Check for promotion of virtual voices into empty physical voice slots
-		for (auto& pv : m_PhysicalVoices)
+		for (size_t i = 0; i < maxPhysical; ++i)
 		{
+			Voice& pv = m_PhysicalVoices[i];
 			if (!pv.IsActive())
 			{
 				size_t bestVvIdx = static_cast<size_t>(-1);
@@ -209,10 +254,11 @@ namespace World::Audio
 
 	uint32_t VoicePool::GetActivePhysicalVoiceCount() const noexcept
 	{
+		const size_t maxPhysical = std::clamp(m_MaxPhysicalVoices, 1u, kMaxPhysicalVoices);
 		uint32_t count = 0;
-		for (const auto& v : m_PhysicalVoices)
+		for (size_t i = 0; i < maxPhysical; ++i)
 		{
-			if (v.IsActive()) ++count;
+			if (m_PhysicalVoices[i].IsActive()) ++count;
 		}
 		return count;
 	}

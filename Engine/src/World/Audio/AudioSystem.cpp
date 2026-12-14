@@ -1,6 +1,7 @@
 #include <chrono>
 #include <cstring>
 #include "AudioSystem.h"
+#include "World/Audio/AudioSettings.h"
 #include <random>
 #include "AudioCooker.h"
 #include <algorithm>
@@ -142,6 +143,18 @@ namespace World::Audio
 		loadEventDirectory(World::Paths::AssetRoot() / "audio/events");
 		loadEventDirectory(World::Paths::AssetRoot() / "audio/sfx");
 		WLD_CORE_INFO("[audio] loaded {0} sound event definitions", loadedEventCount);
+
+		const Asset::AudioSettingsData& audioSettings = AudioSettings::Get();
+		m_Mixer.SetBusVolume(kBusMaster, audioSettings.MasterVolume);
+		m_Mixer.SetBusVolume(kBusMusic, audioSettings.MusicVolume);
+		m_Mixer.SetBusVolume(kBusSfx, audioSettings.SfxVolume);
+		m_Mixer.SetBusVolume(kBusVoice, audioSettings.VoiceVolume);
+		m_Mixer.SetBusVolume(kBusUi, audioSettings.UiVolume);
+		m_Mixer.SetBusVolume(kBusAmbience, audioSettings.AmbienceVolume);
+		SetSpatialAudioEnabled(audioSettings.SpatialAudioEnabled);
+		SetMultiRayOcclusionEnabled(audioSettings.MultiRayOcclusion);
+		SetMaxPhysicalVoices(audioSettings.MaxPhysicalVoices);
+		SetDopplerScale(audioSettings.DopplerScale);
 
 		// Pre-allocate fixed-capacity scratch buffers for zero-allocation mixing callback
 		m_BusMixBuffers.clear();
@@ -607,7 +620,8 @@ namespace World::Audio
 
 			// 4. Update all active voices spatial state relative to listener
 			Voice::SetListenerContext(m_ListenerForward, m_ListenerVelocity);
-			m_VoicePool.UpdateSpatialAll(m_ListenerPosition, m_ListenerRight, static_cast<float>(m_SampleRate));
+			m_VoicePool.UpdateSpatialAll(m_ListenerPosition, m_ListenerRight, static_cast<float>(m_SampleRate),
+				m_SpatialAudioEnabled, m_DopplerScale);
 		}
 		else
 		{
@@ -627,7 +641,8 @@ namespace World::Audio
 			m_CurrentZoneReverbSend += (m_ActiveZoneReverbSend - m_CurrentZoneReverbSend) * blendFactor;
 
 			Voice::SetListenerContext(m_ListenerForward, m_ListenerVelocity);
-			m_VoicePool.UpdateSpatialAll(m_ListenerPosition, m_ListenerRight, static_cast<float>(m_SampleRate));
+			m_VoicePool.UpdateSpatialAll(m_ListenerPosition, m_ListenerRight, static_cast<float>(m_SampleRate),
+				m_SpatialAudioEnabled, m_DopplerScale);
 		}
 		// Update beat detector with low-frequency energy (20~200Hz)
 		float bassEnergy = m_FftAnalyzer.CalculateBandEnergy(20.0f, 200.0f, static_cast<float>(m_SampleRate));
@@ -1182,6 +1197,12 @@ namespace World::Audio
 		cmd.busId = busId;
 		cmd.floatParam0 = volume;
 		m_CommandQueue.Push(cmd);
+	}
+
+	float AudioSystem::GetBusVolume(BusId busId) const noexcept
+	{
+		const MixerBus* bus = m_Mixer.FindBus(busId);
+		return bus ? bus->GetVolume() : 0.0f;
 	}
 
 	void AudioSystem::SetBusMute(BusId busId, bool mute)

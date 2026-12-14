@@ -30,6 +30,8 @@ namespace World::Wui
 	WLD_API const std::filesystem::path& GetLocalizationDirectory();
 	WLD_API void SetLanguage(const std::string& code);
 	WLD_API const std::string& GetLanguage();
+	WLD_API void SetFallbackLanguage(const std::string& code);
+	WLD_API const std::string& GetFallbackLanguage();
 	WLD_API uint32_t LocalizationGeneration();
 	WLD_API std::vector<std::string> MissingLocalizationKeys();
 

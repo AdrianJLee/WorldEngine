@@ -4,6 +4,14 @@
 #include "World/Command/CommandHistory.h"
 #include "EditorShell_Internal.h"
 #include "World/WUI/WuiWidgets.h"
+#include "World/Audio/AudioSettings.h"
+#include "World/Gameplay/Framework/InputSettings.h"
+#include "World/Level/Runtime/StreamingSettings.h"
+#include "World/NavMesh/NavigationSettings.h"
+#include "World/Physics/PhysicsSettings.h"
+#include "World/Renderer/RenderSettings.h"
+#include "World/Script/Runtime/ScriptingSettings.h"
+#include "World/WUI/LocalizationSettings.h"
 #include <cstdio>
 
 namespace World
@@ -601,6 +609,104 @@ bool EditorShell::SaveProjectPackages(const std::vector<std::string>& packages, 
 		}
 		if (message)
 			*message = "Saved distribution package list (" + std::to_string(packages.size()) + " items)";
+		return true;
+	}
+
+
+std::vector<PanelHost::DiscoveredPluginSummary> EditorShell::ListDiscoveredPlugins() const{
+		std::vector<DiscoveredPluginSummary> result;
+		const Plugins::PluginManager* manager = GetPluginManager();
+		if (!manager)
+			return result;
+		for (const Plugins::PluginEntry& entry : manager->Entries())
+		{
+			DiscoveredPluginSummary item;
+			item.Id = entry.Manifest.Id;
+			item.Name = entry.Manifest.Name;
+			item.IsEngineScope = (entry.Manifest.Scope == Plugins::PluginScope::Engine);
+			result.push_back(std::move(item));
+		}
+		return result;
+	}
+
+
+bool EditorShell::LoadProjectManifest(Asset::ProjectManifest* out, std::string* message){
+		if (!out)
+		{
+			if (message) *message = "manifest output pointer is null";
+			return false;
+		}
+		std::filesystem::path manifestPath;
+		if (!Asset::ProjectManifest::Locate(std::filesystem::current_path(), &manifestPath))
+		{
+			if (message) *message = "project.we.yaml not found (no manifest in working directory)";
+			return false;
+		}
+		std::string error;
+		if (!Asset::ProjectManifest::Load(manifestPath, out, &error))
+		{
+			if (message) *message = "Failed to read manifest: " + error;
+			return false;
+		}
+		return true;
+	}
+
+
+bool EditorShell::SaveProjectSettingsSnapshot(const Asset::ProjectManifest& settings, std::string* message){
+		std::filesystem::path manifestPath;
+		if (!Asset::ProjectManifest::Locate(std::filesystem::current_path(), &manifestPath))
+		{
+			if (message) *message = "project.we.yaml not found (no manifest in working directory)";
+			return false;
+		}
+		Asset::ProjectManifest manifest;
+		std::string error;
+		if (!Asset::ProjectManifest::Load(manifestPath, &manifest, &error))
+		{
+			if (message) *message = "Failed to read manifest: " + error;
+			return false;
+		}
+		manifest.Id = settings.Id;
+		manifest.Version = settings.Version;
+		manifest.DisplayName = settings.DisplayName;
+		manifest.ContentRoot = settings.ContentRoot;
+		manifest.StartScene = settings.StartScene;
+		manifest.Renderer = settings.Renderer;
+		manifest.Packages = settings.Packages;
+		manifest.Plugins = settings.Plugins;
+		manifest.Rendering = settings.Rendering;
+		manifest.Physics = settings.Physics;
+		manifest.Streaming = settings.Streaming;
+		manifest.Window = settings.Window;
+		manifest.Packaging = settings.Packaging;
+		manifest.Input = settings.Input;
+		manifest.Audio = settings.Audio;
+		manifest.Navigation = settings.Navigation;
+		manifest.Scripting = settings.Scripting;
+		manifest.Localization = settings.Localization;
+		if (!Asset::ProjectManifest::Save(manifestPath, manifest, &error))
+		{
+			if (message) *message = "Failed to write manifest: " + error;
+			return false;
+		}
+		RenderSettings::Apply(manifest);
+		StreamingSettings::Apply(manifest);
+		InputSettings::Apply(manifest);
+		AudioSettings::Apply(manifest);
+		NavigationSettings::Apply(manifest);
+		ScriptingSettings::Apply(manifest);
+		const std::string editorLangBefore = Wui::GetLanguage();
+		LocalizationSettings::Apply(manifest);
+		std::error_code prefsEc;
+		if (!Editor::EditorPreferences::Get().Path().empty() &&
+			std::filesystem::is_regular_file(Editor::EditorPreferences::Get().Path(), prefsEc) &&
+			!editorLangBefore.empty() &&
+			Wui::GetLanguage() != editorLangBefore)
+		{
+			Wui::SetLanguage(editorLangBefore);
+		}
+		if (message)
+			*message = "Saved project settings to " + manifestPath.filename().string();
 		return true;
 	}
 

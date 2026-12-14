@@ -12,6 +12,7 @@ namespace World
 		static void Set(const Asset::PhysicsSettingsData& settings);
 		static const Asset::PhysicsSettingsData& Get();
 		static void ResetToDefaults();
+		static uint64_t Generation();
 
 		static const Asset::CollisionChannelConfig& GetChannels();
 		static Asset::CollisionChannelConfig& MutableChannels();

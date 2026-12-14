@@ -6,11 +6,13 @@
 #include "World/Core/Input.h"
 #include "World/Core/Timestep.h"
 #include "World/Asset/ProjectMount.h"
+#include "World/Asset/ProjectManifest.h"
 #include "World/Renderer/Renderer.h"
 #include "World/Core/Thread/JobSystem.h"
 #include "World/Events/KeyEvent.h"
 #include "World/Events/MouseEvent.h"
 #include "World/Script/Runtime/ScriptEngine.h"
+#include "World/Script/Runtime/ScriptingSettings.h"
 #include "World/WUI/WuiRhiBackend.h"
 
 #include <GLFW/glfw3.h>
@@ -63,6 +65,13 @@ namespace World
 		JobSystem::Init();
 
 		Asset::MountProjectContent(m_Context);
+
+		if (ScriptingSettings::Generation() == 0)
+		{
+			std::filesystem::path manifestPath;
+			if (Asset::ProjectManifest::Locate(std::filesystem::current_path(), &manifestPath))
+				ScriptingSettings::LoadFromProject(std::filesystem::current_path());
+		}
 
 		Renderer::Init();
 

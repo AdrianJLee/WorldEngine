@@ -40,6 +40,8 @@ namespace World::Level
 		void SetViewDistances(float viewDistance, float unloadDistance);
 		void SetTimeBudgetMs(float budgetMs);
 		void SetAsyncIO(bool enabled);
+		void SetMaxConcurrentLoads(uint32_t maxLoads);
+		uint32_t GetMaxConcurrentLoads() const;
 
 		void Update(Timestep frameTime, const glm::vec3& viewPosition, const glm::mat4& viewProjection);
 

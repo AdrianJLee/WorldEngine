@@ -174,6 +174,7 @@ namespace World
 		void BakeFromTriangles(const std::vector<NavMeshTriangle>& triangles, const NavMeshBakeSettings& settings = {});
 		void BakeFromScene(const Scene& scene, const NavMeshBakeSettings& settings = {});
 
+		static NavMeshBakeSettings DefaultProjectBakeSettings();
 		static std::future<std::shared_ptr<NavMesh>> BakeSceneAsync(const Scene& scene, const NavMeshBakeSettings& settings = {});
 
 		void AddOffMeshLink(const NavMeshOffMeshLink& link);

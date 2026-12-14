@@ -4,6 +4,7 @@
 #include "World/Renderer/Renderer.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <filesystem>
 
@@ -15,6 +16,12 @@ namespace World
 		{
 			static Asset::RenderingSettings settings;
 			return settings;
+		}
+
+		std::atomic<uint64_t>& GenerationStore()
+		{
+			static std::atomic<uint64_t> generation{ 0 };
+			return generation;
 		}
 
 		bool EnvironmentFlag(const char* name)
@@ -36,6 +43,7 @@ namespace World
 	void RenderSettings::Apply(const Asset::ProjectManifest& manifest)
 	{
 		Store() = WithEnvironmentOverrides(manifest.Rendering);
+		GenerationStore().fetch_add(1, std::memory_order_relaxed);
 		PhysicsSettings::Apply(manifest);
 	}
 
@@ -62,6 +70,7 @@ namespace World
 	void RenderSettings::Set(const Asset::RenderingSettings& settings)
 	{
 		Store() = WithEnvironmentOverrides(settings);
+		GenerationStore().fetch_add(1, std::memory_order_relaxed);
 	}
 
 	const Asset::RenderingSettings& RenderSettings::Get()
@@ -72,6 +81,12 @@ namespace World
 	void RenderSettings::ResetToDefaults()
 	{
 		Store() = WithEnvironmentOverrides(Asset::RenderingSettings {});
+		GenerationStore().fetch_add(1, std::memory_order_relaxed);
+	}
+
+	uint64_t RenderSettings::Generation()
+	{
+		return GenerationStore().load(std::memory_order_relaxed);
 	}
 
 	bool RenderSettings::CullingEnabled()

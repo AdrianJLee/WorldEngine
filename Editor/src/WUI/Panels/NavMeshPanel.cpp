@@ -7,6 +7,7 @@
 #include "World/Terrain/TerrainRenderer.h"
 #include "World/Scene/Components.h"
 #include "World/Scene/Scene.h"
+#include "World/NavMesh/NavigationSettings.h"
 #include "World/Core/Log.h"
 
 #include <cstdio>
@@ -98,16 +99,35 @@ namespace World
 	bool NavMeshPanel::ShowOffMeshLinks = true;
 	bool NavMeshPanel::ShowLoSRaycast = true;
 
+	static void InitBakeSettingsFromProject(float& radius, float& height, float& maxSlope,
+		float& stepHeight, float& voxelSize, int& profileIdx)
+	{
+		const auto& nav = NavigationSettings::Get();
+		radius = nav.DefaultAgentRadius;
+		height = nav.DefaultAgentHeight;
+		maxSlope = nav.MaxClimbSlopeDeg;
+		stepHeight = nav.StepHeight;
+		voxelSize = nav.VoxelSize;
+		const bool isHumanoid =
+			std::abs(radius - 0.5f) < 1e-4f &&
+			std::abs(height - 2.0f) < 1e-4f &&
+			std::abs(maxSlope - 45.0f) < 1e-4f &&
+			std::abs(stepHeight - 0.45f) < 1e-4f;
+		profileIdx = isHumanoid ? 0 : 3;
+	}
+
 	NavMeshPanel::NavMeshPanel()
 		: m_ShellHost(nullptr)
 	{
 		ApplyAgentProfile(0);
+		InitBakeSettingsFromProject(m_AgentRadius, m_AgentHeight, m_MaxSlope, m_StepHeight, m_VoxelSize, m_AgentProfileIdx);
 	}
 
 	NavMeshPanel::NavMeshPanel(PanelHost& host)
 		: m_ShellHost(&host)
 	{
 		ApplyAgentProfile(0);
+		InitBakeSettingsFromProject(m_AgentRadius, m_AgentHeight, m_MaxSlope, m_StepHeight, m_VoxelSize, m_AgentProfileIdx);
 	}
 
 	bool NavMeshPanel::OnShortcut(uint32_t keyCode, bool ctrl, bool shift, bool alt)
@@ -165,6 +185,13 @@ namespace World
 		{
 			AutoDynamicBake = Editor::EditorPreferences::Get().Data().NavMeshAutoDynamicBake;
 			s_AutoBakePrefsLoaded = true;
+		}
+		static uint64_t s_SyncedNavSettingsGen = 0;
+		const uint64_t currentNavGen = NavigationSettings::Generation();
+		if (s_SyncedNavSettingsGen != currentNavGen)
+		{
+			s_SyncedNavSettingsGen = currentNavGen;
+			InitBakeSettingsFromProject(m_AgentRadius, m_AgentHeight, m_MaxSlope, m_StepHeight, m_VoxelSize, m_AgentProfileIdx);
 		}
 
 		if (m_AsyncBake.IsRunning && m_AsyncBake.Future.valid())

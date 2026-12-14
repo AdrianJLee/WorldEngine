@@ -46,6 +46,7 @@ namespace World::Ai
 	PackageConfig ProjectPackager::ParseConfig(const std::map<std::string, std::string>& args)
 	{
 		PackageConfig config;
+		config.profile.clear();
 		if (args.count("root"))
 			config.projectRoot = args.at("root");
 
@@ -61,7 +62,6 @@ namespace World::Ai
 	PackageResult ProjectPackager::Package(const PackageConfig& config)
 	{
 		PackageResult result;
-		result.profile = config.profile.empty() ? "debug" : config.profile;
 
 		fs::path rootPath;
 		if (!config.projectRoot.empty())
@@ -74,14 +74,35 @@ namespace World::Ai
 		const fs::path manifestPath = rootPath / "project.we.yaml";
 		if (!fs::exists(manifestPath))
 		{
+			result.profile = config.profile.empty() ? "debug" : config.profile;
 			result.errors.push_back("Manifest 'project.we.yaml' not found in: " + rootPath.string());
 			result.success = false;
 			return result;
 		}
 
+		Asset::ProjectManifest manifest;
+		std::string loadErr;
+		const bool manifestLoaded = Asset::ProjectManifest::Load(manifestPath, &manifest, &loadErr);
+		if (!manifestLoaded)
+		{
+			result.warnings.push_back("Failed to load project manifest: " + loadErr);
+		}
+
+		if (!config.profile.empty())
+			result.profile = config.profile;
+		else if (manifestLoaded && !manifest.Packaging.DefaultProfile.empty())
+			result.profile = manifest.Packaging.DefaultProfile;
+		else
+			result.profile = "debug";
+
 		fs::path outDir;
 		if (!config.outputDir.empty())
 			outDir = fs::u8path(config.outputDir);
+		else if (manifestLoaded && !manifest.Packaging.OutputDir.empty())
+		{
+			const fs::path configuredOut = fs::u8path(manifest.Packaging.OutputDir);
+			outDir = configuredOut.is_absolute() ? configuredOut : (rootPath / configuredOut);
+		}
 		else
 			outDir = rootPath / "build" / "package" / result.profile;
 
@@ -92,17 +113,11 @@ namespace World::Ai
 		fs::create_directories(outDir / "assets", ec);
 		fs::create_directories(outDir / "cooked", ec);
 
-		Asset::ProjectManifest manifest;
-		std::string loadErr;
-		if (Asset::ProjectManifest::Load(manifestPath, &manifest, &loadErr))
+		if (manifestLoaded)
 		{
 			Asset::CookPipeline pipeline(Asset::DefaultImporters());
 			Asset::CookSummary summary;
 			pipeline.Cook(manifest, manifestPath, outDir / "cooked", true, &summary);
-		}
-		else
-		{
-			result.warnings.push_back("Failed to load project manifest: " + loadErr);
 		}
 
 		const fs::path srcAssets = rootPath / "assets";

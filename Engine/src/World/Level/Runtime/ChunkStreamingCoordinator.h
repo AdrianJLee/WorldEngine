@@ -22,6 +22,9 @@ namespace World::Level
 		void SetTimeSliceBudgetMs(float budgetMs);
 		float GetTimeSliceBudgetMs() const;
 
+		void SetMaxConcurrentLoads(uint32_t maxLoads);
+		uint32_t GetMaxConcurrentLoads() const;
+
 		void RegisterChunk(std::shared_ptr<StreamableChunk> chunk);
 		std::shared_ptr<StreamableChunk> FindChunk(uint64_t chunkId) const;
 

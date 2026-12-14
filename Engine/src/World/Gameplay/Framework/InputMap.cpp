@@ -190,7 +190,8 @@ namespace World::Gameplay
 					if (entry["positive"]) axis.PositiveAction = entry["positive"].as<std::string>();
 					if (entry["negative"]) axis.NegativeAction = entry["negative"].as<std::string>();
 					if (entry["gamepad"]) axis.GamepadAxis = entry["gamepad"].as<std::string>();
-					if (entry["deadzone"]) axis.DeadZone = entry["deadzone"].as<float>();
+					axis.HasCustomDeadZone = static_cast<bool>(entry["deadzone"]);
+					if (axis.HasCustomDeadZone) axis.DeadZone = entry["deadzone"].as<float>();
 					if (axis.Name.empty())
 					{
 						if (error) *error = "input axis requires a name: " + path.string();
@@ -438,7 +439,8 @@ namespace World::Gameplay
 				out << YAML::Key << "positive" << YAML::Value << axis.PositiveAction;
 				out << YAML::Key << "negative" << YAML::Value << axis.NegativeAction;
 				out << YAML::Key << "gamepad" << YAML::Value << axis.GamepadAxis;
-				out << YAML::Key << "deadzone" << YAML::Value << axis.DeadZone;
+				if (axis.HasCustomDeadZone)
+					out << YAML::Key << "deadzone" << YAML::Value << axis.DeadZone;
 				out << YAML::EndMap;
 			}
 			out << YAML::EndSeq;
@@ -625,6 +627,38 @@ namespace World::Gameplay
 	InputService::InputService()
 		: m_InputSource(std::make_shared<DeviceInputSource>())
 	{
+	}
+
+	void InputService::SetMouseSensitivity(float sensitivity)
+	{
+		m_MouseSensitivity = std::isfinite(sensitivity) ? std::clamp(sensitivity, 0.05f, 10.0f) : 1.0f;
+	}
+
+	void InputService::SetDefaultDeadZone(float deadZone)
+	{
+		m_DefaultDeadZone = std::isfinite(deadZone) ? std::clamp(deadZone, 0.0f, 0.9f) : 0.15f;
+		InvalidateResolve();
+	}
+
+	void InputService::SetGamepadEnabled(bool enabled)
+	{
+		m_GamepadEnabled = enabled;
+		if (!enabled)
+		{
+			for (uint32_t slot = 0; slot < 4; ++slot)
+				m_PrevGamepadConnected[slot] = false;
+			for (PlayerState& p : m_Players)
+			{
+				for (uint32_t slot = 0; slot < 4; ++slot)
+				{
+					p.Current.GamepadConnected[slot] = false;
+					p.Current.GamepadButtons[slot] = 0;
+					for (int a = 0; a < 6; ++a)
+						p.Current.GamepadAxes[slot][a] = 0.0f;
+				}
+			}
+			InvalidateResolve();
+		}
 	}
 
 	void InputService::SetInputSource(std::shared_ptr<IInputSource> source)
@@ -919,11 +953,12 @@ namespace World::Gameplay
 
 		if (!definition->GamepadAxis.empty())
 		{
+			const float dz = definition->HasCustomDeadZone ? definition->DeadZone : m_DefaultDeadZone;
 			const int axisIndex = ParseGamepadAxisIndex(definition->GamepadAxis);
 			if (axisIndex >= 0)
 			{
 				const float val = state->Current.GetGamepadAxis(0, axisIndex);
-				const float filtered = std::fabs(val) < definition->DeadZone ? 0.0f : val;
+				const float filtered = std::fabs(val) < dz ? 0.0f : val;
 				if (filtered != 0.0f)
 					return std::clamp(filtered, -1.0f, 1.0f);
 			}
@@ -932,7 +967,7 @@ namespace World::Gameplay
 			if (it != state->NamedGamepadAxes.end())
 			{
 				const float val = it->second;
-				const float filtered = std::fabs(val) < definition->DeadZone ? 0.0f : val;
+				const float filtered = std::fabs(val) < dz ? 0.0f : val;
 				if (filtered != 0.0f)
 					return std::clamp(filtered, -1.0f, 1.0f);
 			}
@@ -1051,6 +1086,28 @@ namespace World::Gameplay
 	{
 		if (m_Players.empty())
 			SetPlayerCount(1);
+
+		if (!m_GamepadEnabled)
+		{
+			for (uint32_t slot = 0; slot < 4; ++slot)
+			{
+				if (m_PrevGamepadConnected[slot])
+				{
+					m_PrevGamepadConnected[slot] = false;
+					DeviceId devId{ InputDevice::Gamepad, static_cast<uint8_t>(slot) };
+					DeviceDisconnectedEvent ev(devId);
+					if (m_EventCallback) m_EventCallback(ev);
+				}
+				for (PlayerState& p : m_Players)
+				{
+					p.Current.GamepadConnected[slot] = false;
+					p.Current.GamepadButtons[slot] = 0;
+					for (int a = 0; a < 6; ++a)
+						p.Current.GamepadAxes[slot][a] = 0.0f;
+				}
+			}
+			return;
+		}
 
 		for (uint32_t slot = 0; slot < 4; ++slot)
 		{

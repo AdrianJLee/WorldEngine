@@ -98,6 +98,12 @@ namespace World::Gameplay
 		snapshot.MouseDelta = windowAcceptsMouse
 			? ((firstSample && !haveDelta) ? glm::vec2(0.0f) : pointerDelta)
 			: glm::vec2(0.0f);
+		if (windowAcceptsMouse)
+		{
+			snapshot.MouseDelta *= service.GetMouseSensitivity();
+			if (service.IsInvertMouseY())
+				snapshot.MouseDelta.y = -snapshot.MouseDelta.y;
+		}
 		snapshot.ScrollDelta = windowAcceptsMouse ? scrollDelta.y : 0.0f;
 		snapshot.SampledFrame = scene.GetTime().FrameCount;
 		snapshot.Valid = true;

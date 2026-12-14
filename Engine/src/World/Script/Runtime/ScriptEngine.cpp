@@ -19,6 +19,7 @@
 #include "World/Script/Bindings/BindParticle.h"
 #include "World/Script/Bindings/BindCurve.h"
 #include "World/Script/Runtime/HotReload.h"
+#include "World/Script/Runtime/ScriptingSettings.h"
 #include "World/Script/Vm/LuauVm.h"
 #include "World/Script/Runtime/PluginScriptLibrary.h"
 #include "World/Script/Vm/Sandbox.h"
@@ -2090,14 +2091,18 @@ namespace World
 		if (!IsInitialized())
 			return 0;
 
-		constexpr double kSystemScriptPollIntervalSeconds = 0.05;
+		const auto& scripting = ScriptingSettings::Get();
+		if (!scripting.HotReloadEnabled)
+			return 0;
+
+		const double pollIntervalSeconds = static_cast<double>(scripting.HotReloadPollIntervalMs) / 1000.0;
 		constexpr double kDirectoryRescanIntervalSeconds = 0.25;
 		if (std::isfinite(deltaSeconds) && deltaSeconds > 0.0)
 		{
 			s_SystemWatchPollAccum += deltaSeconds;
 			s_SystemDirSyncAccum += deltaSeconds;
 		}
-		if (s_SystemWatchPollAccum < kSystemScriptPollIntervalSeconds)
+		if (s_SystemWatchPollAccum < pollIntervalSeconds)
 			return 0;
 		const double pollDelta = s_SystemWatchPollAccum;
 		s_SystemWatchPollAccum = 0.0;
@@ -2370,7 +2375,8 @@ namespace World
 		s_Vm = std::move(vm);
 		try
 		{
-			Sandbox::SetDefaultPolicy(s_Vm->State(), s_SandboxPolicy);
+			const auto& scripting = ScriptingSettings::Get();
+			SetSandboxPolicy({ scripting.SandboxInstructionLimit, scripting.SandboxTimeLimitMs });
 			s_Bindings = std::make_unique<ScriptBindingContext>(*s_Vm);
 			if (!s_Bindings->IsValid())
 				throw std::runtime_error("[Lua] failed to create the script binding context");

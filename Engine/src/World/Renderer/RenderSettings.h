@@ -14,6 +14,7 @@ namespace World
 		static void Set(const Asset::RenderingSettings& settings);
 		static const Asset::RenderingSettings& Get();
 		static void ResetToDefaults();
+		static uint64_t Generation();
 
 		static bool CullingEnabled();
 		static bool ShadowsEnabled();

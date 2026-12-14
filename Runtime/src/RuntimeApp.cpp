@@ -5,6 +5,8 @@
 // Entry point of the Runtime executable: defines RuntimeApp and implements CreateApplication.
 #include "World/Core/EntryPoint.h"
 #include "World/Utils/Paths.h"
+#include "World/Asset/ProjectManifest.h"
+#include "World/WUI/LocalizationSettings.h"
 #include "World/WUI/WuiLocalization.h"
 #include "World/Audio/AudioSystem.h"
 
@@ -160,6 +162,11 @@ namespace World
 			:Application("Runtime", context)
 		{
 			RegisterRuntimeLocalizationLayers();
+			{
+				std::filesystem::path manifestPath;
+				if (Asset::ProjectManifest::Locate(std::filesystem::current_path(), &manifestPath))
+					LocalizationSettings::LoadFromProject(std::filesystem::current_path());
+			}
 			Audio::AudioSystem::Get().Initialize(false);
 			PushLayer(WLD_ENGINE_NEW(RuntimeLayer));
 		}

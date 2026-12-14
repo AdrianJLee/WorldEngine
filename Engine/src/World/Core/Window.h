@@ -59,6 +59,12 @@ namespace World
 		virtual void SetPosition(int x, int y) = 0;
 		virtual void GetPosition(int* x, int* y) const = 0;
 		virtual void SetSize(uint32_t width, uint32_t height) = 0;
+		virtual void SetTitle(const std::string& title) { (void)title; }
+		virtual std::string GetTitle() const { return std::string(); }
+		virtual void SetResizable(bool resizable) { (void)resizable; }
+		virtual bool IsResizable() const { return true; }
+		virtual void SetFullscreen(bool fullscreen) { (void)fullscreen; }
+		virtual bool IsFullscreen() const { return false; }
 		virtual bool ShouldClose() const = 0;
 		virtual void SetShouldClose(bool shouldClose) = 0;
 		virtual void Focus() = 0;

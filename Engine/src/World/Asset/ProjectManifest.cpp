@@ -325,6 +325,11 @@ namespace World::Asset
 				if (error) *error = "manifest 'id' must not be empty";
 				return false;
 			}
+			if (manifest.Version.empty())
+			{
+				if (error) *error = "manifest 'version' must not be empty";
+				return false;
+			}
 			std::string contentRoot;
 			if (!ValidateRelativePath(manifest.ContentRoot.generic_string(), &contentRoot, error))
 				return false;
@@ -431,6 +436,199 @@ namespace World::Asset
 				|| !validatePluginIds("tolerate_missing", manifest.Plugins.TolerateMissing)
 				|| !validatePluginIds("shipped", manifest.Plugins.Shipped))
 				return false;
+
+			// Streaming
+			if (!std::isfinite(manifest.Streaming.ViewDistance)
+				|| manifest.Streaming.ViewDistance < 32.0f
+				|| manifest.Streaming.ViewDistance > 4096.0f)
+			{
+				if (error) *error = "manifest 'streaming.view_distance' must be in [32, 4096]: "
+					+ std::to_string(manifest.Streaming.ViewDistance);
+				return false;
+			}
+			if (!std::isfinite(manifest.Streaming.UnloadDistance)
+				|| manifest.Streaming.UnloadDistance < 64.0f
+				|| manifest.Streaming.UnloadDistance > 8192.0f
+				|| manifest.Streaming.UnloadDistance <= manifest.Streaming.ViewDistance)
+			{
+				if (error) *error = "manifest 'streaming.unload_distance' must be greater than "
+					"'streaming.view_distance' and in [64, 8192]";
+				return false;
+			}
+			if (!std::isfinite(manifest.Streaming.TimeBudgetMs)
+				|| manifest.Streaming.TimeBudgetMs < 0.25f
+				|| manifest.Streaming.TimeBudgetMs > 50.0f)
+			{
+				if (error) *error = "manifest 'streaming.time_budget_ms' must be in [0.25, 50]: "
+					+ std::to_string(manifest.Streaming.TimeBudgetMs);
+				return false;
+			}
+			if (manifest.Streaming.CellSize != 16 && manifest.Streaming.CellSize != 32
+				&& manifest.Streaming.CellSize != 64 && manifest.Streaming.CellSize != 128
+				&& manifest.Streaming.CellSize != 256)
+			{
+				if (error) *error = "manifest 'streaming.cell_size' must be 16, 32, 64, 128, or 256: "
+					+ std::to_string(manifest.Streaming.CellSize);
+				return false;
+			}
+			if (manifest.Streaming.Plane != "HorizontalXZ"
+				&& manifest.Streaming.Plane != "VerticalXY"
+				&& manifest.Streaming.Plane != "VerticalZY"
+				&& manifest.Streaming.Plane != "Isometric"
+				&& manifest.Streaming.Plane != "Full3D")
+			{
+				if (error) *error = "manifest 'streaming.plane' must be HorizontalXZ, VerticalXY, VerticalZY, Isometric, or Full3D: "
+					+ manifest.Streaming.Plane;
+				return false;
+			}
+			if (manifest.Streaming.MaxConcurrentLoads < 1 || manifest.Streaming.MaxConcurrentLoads > 32)
+			{
+				if (error) *error = "manifest 'streaming.max_concurrent_loads' must be in [1, 32]: "
+					+ std::to_string(manifest.Streaming.MaxConcurrentLoads);
+				return false;
+			}
+
+			// Window
+			if (manifest.Window.Width < 320 || manifest.Window.Width > 7680)
+			{
+				if (error) *error = "window.width must be in [320, 7680]: "
+					+ std::to_string(manifest.Window.Width);
+				return false;
+			}
+			if (manifest.Window.Height < 240 || manifest.Window.Height > 4320)
+			{
+				if (error) *error = "window.height must be in [240, 4320]: "
+					+ std::to_string(manifest.Window.Height);
+				return false;
+			}
+
+			// Packaging
+			if (manifest.Packaging.DefaultProfile != "debug" && manifest.Packaging.DefaultProfile != "shipping")
+			{
+				if (error) *error = "packaging.default_profile must be 'debug' or 'shipping': "
+					+ manifest.Packaging.DefaultProfile;
+				return false;
+			}
+			if (!ValidateRelativePath(manifest.Packaging.OutputDir, &manifest.Packaging.OutputDir, error))
+				return false;
+
+			// Input
+			if (!ValidateRelativePath(manifest.Input.MapPath, &manifest.Input.MapPath, error))
+				return false;
+			if (!std::isfinite(manifest.Input.DefaultDeadZone)
+				|| manifest.Input.DefaultDeadZone < 0.0f
+				|| manifest.Input.DefaultDeadZone > 0.9f)
+			{
+				if (error) *error = "input.default_deadzone must be in [0.0, 0.9]: "
+					+ std::to_string(manifest.Input.DefaultDeadZone);
+				return false;
+			}
+			if (!std::isfinite(manifest.Input.MouseSensitivity)
+				|| manifest.Input.MouseSensitivity < 0.05f
+				|| manifest.Input.MouseSensitivity > 10.0f)
+			{
+				if (error) *error = "input.mouse_sensitivity must be in [0.05, 10.0]: "
+					+ std::to_string(manifest.Input.MouseSensitivity);
+				return false;
+			}
+			if (manifest.Input.PairingMode != "auto_claim" && manifest.Input.PairingMode != "explicit")
+			{
+				if (error) *error = "input.pairing_mode must be 'auto_claim' or 'explicit': "
+					+ manifest.Input.PairingMode;
+				return false;
+			}
+
+			// Audio
+			const auto validateAudioVol = [error](const char* key, float value)
+			{
+				if (!std::isfinite(value) || value < 0.0f || value > 2.0f)
+				{
+					if (error) *error = std::string("audio.") + key + " must be in [0.0, 2.0]: "
+						+ std::to_string(value);
+					return false;
+				}
+				return true;
+			};
+			if (!validateAudioVol("master_volume", manifest.Audio.MasterVolume)
+				|| !validateAudioVol("music_volume", manifest.Audio.MusicVolume)
+				|| !validateAudioVol("sfx_volume", manifest.Audio.SfxVolume)
+				|| !validateAudioVol("voice_volume", manifest.Audio.VoiceVolume)
+				|| !validateAudioVol("ui_volume", manifest.Audio.UiVolume)
+				|| !validateAudioVol("ambience_volume", manifest.Audio.AmbienceVolume))
+				return false;
+			if (manifest.Audio.MaxPhysicalVoices < 8 || manifest.Audio.MaxPhysicalVoices > 64)
+			{
+				if (error) *error = "audio.max_physical_voices must be in [8, 64]: "
+					+ std::to_string(manifest.Audio.MaxPhysicalVoices);
+				return false;
+			}
+			if (!std::isfinite(manifest.Audio.DopplerScale)
+				|| manifest.Audio.DopplerScale < 0.0f
+				|| manifest.Audio.DopplerScale > 4.0f)
+			{
+				if (error) *error = "audio.doppler_scale must be in [0.0, 4.0]: "
+					+ std::to_string(manifest.Audio.DopplerScale);
+				return false;
+			}
+
+			// Navigation
+			const auto validateNavRange = [error](const char* key, float value, float minVal, float maxVal, const char* rangeStr)
+			{
+				if (!std::isfinite(value) || value < minVal || value > maxVal)
+				{
+					if (error) *error = std::string("navigation.") + key + " must be in " + rangeStr + ": "
+						+ std::to_string(value);
+					return false;
+				}
+				return true;
+			};
+			if (!validateNavRange("agent_radius", manifest.Navigation.DefaultAgentRadius, 0.1f, 10.0f, "[0.1, 10.0]")
+				|| !validateNavRange("agent_height", manifest.Navigation.DefaultAgentHeight, 0.2f, 20.0f, "[0.2, 20.0]")
+				|| !validateNavRange("max_slope_deg", manifest.Navigation.MaxClimbSlopeDeg, 5.0f, 85.0f, "[5.0, 85.0]")
+				|| !validateNavRange("step_height", manifest.Navigation.StepHeight, 0.05f, 5.0f, "[0.05, 5.0]")
+				|| !validateNavRange("voxel_size", manifest.Navigation.VoxelSize, 0.1f, 4.0f, "[0.1, 4.0]"))
+				return false;
+
+			// Scripting
+			if (manifest.Scripting.HotReloadPollIntervalMs < 16 || manifest.Scripting.HotReloadPollIntervalMs > 5000)
+			{
+				if (error) *error = "scripting.hot_reload_poll_ms must be in [16, 5000]: "
+					+ std::to_string(manifest.Scripting.HotReloadPollIntervalMs);
+				return false;
+			}
+			if (manifest.Scripting.SandboxInstructionLimit > 100000000ULL)
+			{
+				if (error) *error = "scripting.sandbox_instruction_limit must be in [0, 100000000]: "
+					+ std::to_string(manifest.Scripting.SandboxInstructionLimit);
+				return false;
+			}
+			if (manifest.Scripting.SandboxTimeLimitMs > 10000ULL)
+			{
+				if (error) *error = "scripting.sandbox_time_limit_ms must be in [0, 10000]: "
+					+ std::to_string(manifest.Scripting.SandboxTimeLimitMs);
+				return false;
+			}
+
+			// Localization
+			if (manifest.Localization.DefaultLocale.empty())
+			{
+				if (error) *error = "localization.default_locale must not be empty";
+				return false;
+			}
+			if (manifest.Localization.FallbackLocale.empty())
+			{
+				if (error) *error = "localization.fallback_locale must not be empty";
+				return false;
+			}
+			for (const std::string& locale : manifest.Localization.SupportedLocales)
+			{
+				if (locale.empty())
+				{
+					if (error) *error = "localization.supported_locales must not contain empty locale tags";
+					return false;
+				}
+			}
+
 			return true;
 		}
 
@@ -613,6 +811,26 @@ namespace World::Asset
 			return end;
 		}
 
+		size_t SubBlockEnd(const std::vector<TextLine>& lines, size_t subStart, size_t parentEnd)
+		{
+			size_t baseIndent = 0;
+			const std::string& header = lines[subStart].Text;
+			while (baseIndent < header.size() && (header[baseIndent] == ' ' || header[baseIndent] == '\t'))
+				++baseIndent;
+			for (size_t i = subStart + 1; i < parentEnd; ++i)
+			{
+				const std::string& text = lines[i].Text;
+				if (IsBlankOrComment(text))
+					continue;
+				size_t indent = 0;
+				while (indent < text.size() && (text[indent] == ' ' || text[indent] == '\t'))
+					++indent;
+				if (indent <= baseIndent)
+					return i;
+			}
+			return parentEnd;
+		}
+
 		std::string BlockIndent(const std::vector<TextLine>& lines, size_t blockStart, size_t blockEnd)
 		{
 			for (size_t i = blockStart + 1; i < blockEnd; ++i)
@@ -630,6 +848,76 @@ namespace World::Asset
 			return "  ";
 		}
 
+		std::string FormatYamlScalar(const std::string& value)
+		{
+			if (value.empty())
+				return "\"\"";
+
+			auto isSpaceOrTab = [](char c) { return c == ' ' || c == '\t'; };
+			bool needsQuotes = isSpaceOrTab(value.front()) || isSpaceOrTab(value.back());
+			if (!needsQuotes)
+			{
+				const char first = value.front();
+				if (first == '-' || first == '?' || first == ':' || first == ',' ||
+					first == '[' || first == ']' || first == '{' || first == '}' ||
+					first == '#' || first == '&' || first == '*' || first == '!' ||
+					first == '|' || first == '>' || first == '\'' || first == '"' ||
+					first == '%' || first == '@' || first == '`')
+				{
+					needsQuotes = true;
+				}
+			}
+			if (!needsQuotes)
+			{
+				if (value == "true" || value == "false" || value == "True" || value == "False" ||
+					value == "TRUE" || value == "FALSE" || value == "null" || value == "Null" ||
+					value == "NULL" || value == "~")
+				{
+					needsQuotes = true;
+				}
+			}
+			if (!needsQuotes)
+			{
+				for (size_t i = 0; i < value.size(); ++i)
+				{
+					const unsigned char uc = static_cast<unsigned char>(value[i]);
+					if (uc < 0x20 || uc == 0x7F || value[i] == '\\' || value[i] == '"' || value[i] == '\'')
+					{
+						needsQuotes = true;
+						break;
+					}
+					if (value[i] == ':' && (i + 1 == value.size() || value[i + 1] == ' ' || value[i + 1] == '\t'))
+					{
+						needsQuotes = true;
+						break;
+					}
+					if (value[i] == '#' && (i == 0 || value[i - 1] == ' ' || value[i - 1] == '\t'))
+					{
+						needsQuotes = true;
+						break;
+					}
+				}
+			}
+			if (!needsQuotes)
+				return value;
+
+			std::string quoted = "\"";
+			for (const char c : value)
+			{
+				switch (c)
+				{
+					case '\\': quoted += "\\\\"; break;
+					case '"':  quoted += "\\\""; break;
+					case '\n': quoted += "\\n"; break;
+					case '\r': quoted += "\\r"; break;
+					case '\t': quoted += "\\t"; break;
+					default:   quoted += c; break;
+				}
+			}
+			quoted += '"';
+			return quoted;
+		}
+
 		struct ManifestKeyValue
 		{
 			const char* Key;
@@ -639,11 +927,11 @@ namespace World::Asset
 		std::vector<ManifestKeyValue> TopLevelKeyValues(const ProjectManifest& manifest)
 		{
 			return {
-				{ "id", manifest.Id },
-				{ "version", manifest.Version },
-				{ "content_root", manifest.ContentRoot.generic_string() },
-				{ "start_scene", manifest.StartScene },
-				{ "renderer", manifest.Renderer },
+				{ "id", FormatYamlScalar(manifest.Id) },
+				{ "version", FormatYamlScalar(manifest.Version) },
+				{ "content_root", FormatYamlScalar(manifest.ContentRoot.generic_string()) },
+				{ "start_scene", FormatYamlScalar(manifest.StartScene) },
+				{ "renderer", FormatYamlScalar(manifest.Renderer) },
 			};
 		}
 
@@ -684,6 +972,78 @@ namespace World::Asset
 				{ "unload_distance", FormatFloatValue(manifest.Streaming.UnloadDistance) },
 				{ "time_budget_ms", FormatFloatValue(manifest.Streaming.TimeBudgetMs) },
 				{ "async_io", FormatBoolValue(manifest.Streaming.AsyncIO) },
+				{ "max_concurrent_loads", std::to_string(manifest.Streaming.MaxConcurrentLoads) },
+			};
+		}
+
+		std::vector<ManifestKeyValue> WindowKeyValues(const ProjectManifest& manifest)
+		{
+			return {
+				{ "title", FormatYamlScalar(manifest.Window.Title) },
+				{ "width", std::to_string(manifest.Window.Width) },
+				{ "height", std::to_string(manifest.Window.Height) },
+				{ "fullscreen", FormatBoolValue(manifest.Window.Fullscreen) },
+				{ "resizable", FormatBoolValue(manifest.Window.Resizable) },
+			};
+		}
+
+		std::vector<ManifestKeyValue> PackagingKeyValues(const ProjectManifest& manifest)
+		{
+			return {
+				{ "default_profile", FormatYamlScalar(manifest.Packaging.DefaultProfile) },
+				{ "strip_source_textures", FormatBoolValue(manifest.Packaging.StripSourceTextures) },
+				{ "output_dir", FormatYamlScalar(manifest.Packaging.OutputDir) },
+			};
+		}
+
+		std::vector<ManifestKeyValue> InputKeyValues(const ProjectManifest& manifest)
+		{
+			return {
+				{ "map_path", FormatYamlScalar(manifest.Input.MapPath) },
+				{ "default_deadzone", FormatFloatValue(manifest.Input.DefaultDeadZone) },
+				{ "mouse_sensitivity", FormatFloatValue(manifest.Input.MouseSensitivity) },
+				{ "invert_mouse_y", FormatBoolValue(manifest.Input.InvertMouseY) },
+				{ "pairing_mode", FormatYamlScalar(manifest.Input.PairingMode) },
+				{ "enable_gamepad", FormatBoolValue(manifest.Input.EnableGamepad) },
+			};
+		}
+
+		std::vector<ManifestKeyValue> AudioKeyValues(const ProjectManifest& manifest)
+		{
+			return {
+				{ "master_volume", FormatFloatValue(manifest.Audio.MasterVolume) },
+				{ "music_volume", FormatFloatValue(manifest.Audio.MusicVolume) },
+				{ "sfx_volume", FormatFloatValue(manifest.Audio.SfxVolume) },
+				{ "voice_volume", FormatFloatValue(manifest.Audio.VoiceVolume) },
+				{ "ui_volume", FormatFloatValue(manifest.Audio.UiVolume) },
+				{ "ambience_volume", FormatFloatValue(manifest.Audio.AmbienceVolume) },
+				{ "spatial_audio", FormatBoolValue(manifest.Audio.SpatialAudioEnabled) },
+				{ "multi_ray_occlusion", FormatBoolValue(manifest.Audio.MultiRayOcclusion) },
+				{ "max_physical_voices", std::to_string(manifest.Audio.MaxPhysicalVoices) },
+				{ "doppler_scale", FormatFloatValue(manifest.Audio.DopplerScale) },
+			};
+		}
+
+		std::vector<ManifestKeyValue> NavigationKeyValues(const ProjectManifest& manifest)
+		{
+			return {
+				{ "agent_radius", FormatFloatValue(manifest.Navigation.DefaultAgentRadius) },
+				{ "agent_height", FormatFloatValue(manifest.Navigation.DefaultAgentHeight) },
+				{ "max_slope_deg", FormatFloatValue(manifest.Navigation.MaxClimbSlopeDeg) },
+				{ "step_height", FormatFloatValue(manifest.Navigation.StepHeight) },
+				{ "voxel_size", FormatFloatValue(manifest.Navigation.VoxelSize) },
+				{ "auto_rebuild_on_load", FormatBoolValue(manifest.Navigation.AutoRebuildOnLoad) },
+			};
+		}
+
+		std::vector<ManifestKeyValue> ScriptingKeyValues(const ProjectManifest& manifest)
+		{
+			return {
+				{ "hot_reload", FormatBoolValue(manifest.Scripting.HotReloadEnabled) },
+				{ "hot_reload_poll_ms", std::to_string(manifest.Scripting.HotReloadPollIntervalMs) },
+				{ "sandbox_instruction_limit", std::to_string(manifest.Scripting.SandboxInstructionLimit) },
+				{ "sandbox_time_limit_ms", std::to_string(manifest.Scripting.SandboxTimeLimitMs) },
+				{ "generate_lua_stubs", FormatBoolValue(manifest.Scripting.GenerateLuaStubsOnStart) },
 			};
 		}
 
@@ -740,6 +1100,34 @@ namespace World::Asset
 				return {
 					"Project plugins: enabled, shipped (cook), tolerate_missing.",
 					"Controls which plugins load and cook for this project.",
+				};
+			if (blockKey == "window")
+				return {
+					"Runtime window settings: title, resolution, fullscreen, and resizable.",
+				};
+			if (blockKey == "packaging")
+				return {
+					"Packaging defaults: default_profile, strip_source_textures, and output_dir.",
+				};
+			if (blockKey == "input")
+				return {
+					"Input settings: map_path, default_deadzone, mouse_sensitivity, invert_mouse_y, pairing_mode, enable_gamepad.",
+				};
+			if (blockKey == "audio")
+				return {
+					"Audio settings: mixer bus volumes, spatial audio, occlusion, voice limit, and doppler_scale.",
+				};
+			if (blockKey == "navigation")
+				return {
+					"Navigation settings: default NavMesh agent bake parameters and auto_rebuild_on_load.",
+				};
+			if (blockKey == "scripting")
+				return {
+					"Scripting settings: hot reload policy, Luau sandbox limits, and Lua stub generation.",
+				};
+			if (blockKey == "localization")
+				return {
+					"Localization settings: default_locale, fallback_locale, and supported_locales.",
 				};
 			return {};
 		}
@@ -806,12 +1194,100 @@ namespace World::Asset
 					lines[index].Text = ReplaceKeyLineValue(lines[index].Text, entry.Key, entry.Value);
 			}
 
+			const size_t displayNameIndex = FindTopLevelKey(lines, "display_name");
+			if (displayNameIndex != kNoLine)
+			{
+				lines[displayNameIndex].Text = ReplaceKeyLineValue(
+					lines[displayNameIndex].Text, "display_name", FormatYamlScalar(manifest.DisplayName));
+			}
+			else if (!manifest.DisplayName.empty())
+			{
+				appended.push_back({ "display_name: " + FormatYamlScalar(manifest.DisplayName), eol });
+			}
+
 			MergeManifestBlock(lines, edits, appended, "rendering", RenderingKeyValues(manifest), eol);
 			const size_t physicsBlockStart = FindTopLevelKey(lines, "physics");
 			const bool multithreadedPresent = physicsBlockStart != kNoLine &&
 				FindBlockKey(lines, physicsBlockStart, BlockEnd(lines, physicsBlockStart), "multithreaded") != kNoLine;
 			MergeManifestBlock(lines, edits, appended, "physics",
 				PhysicsKeyValues(manifest, multithreadedPresent || manifest.Physics.Multithreaded), eol);
+			if (physicsBlockStart != kNoLine)
+			{
+				const size_t physicsBlockEnd = BlockEnd(lines, physicsBlockStart);
+				const std::string physicsIndent = BlockIndent(lines, physicsBlockStart, physicsBlockEnd);
+				const size_t existingChannels = FindBlockKey(lines, physicsBlockStart, physicsBlockEnd, "channels");
+				const size_t existingMatrix = FindBlockKey(lines, physicsBlockStart, physicsBlockEnd, "matrix");
+				const bool channelsModified = !manifest.Physics.Channels.IsDefault();
+				if (channelsModified || existingChannels != kNoLine || existingMatrix != kNoLine)
+				{
+					if (existingChannels != kNoLine)
+					{
+						const size_t subEnd = BlockContentEnd(lines, existingChannels,
+							SubBlockEnd(lines, existingChannels, physicsBlockEnd));
+						edits.push_back({ existingChannels, subEnd - existingChannels, {} });
+					}
+					if (existingMatrix != kNoLine)
+					{
+						const size_t subEnd = BlockContentEnd(lines, existingMatrix,
+							SubBlockEnd(lines, existingMatrix, physicsBlockEnd));
+						edits.push_back({ existingMatrix, subEnd - existingMatrix, {} });
+					}
+					if (channelsModified)
+					{
+						std::vector<TextLine> channelMatrixLines;
+						const std::string childIndent = physicsIndent + "  ";
+						const std::string leafIndent = childIndent + "  ";
+						channelMatrixLines.push_back({ physicsIndent + "channels:", eol });
+						for (size_t i = 0; i < CollisionChannelConfig::kMaxChannels; ++i)
+						{
+							if (manifest.Physics.Channels.ChannelNames[i].empty())
+								continue;
+							channelMatrixLines.push_back({ childIndent + std::to_string(i) + ":", eol });
+							channelMatrixLines.push_back({ leafIndent + "name: " +
+								FormatYamlScalar(manifest.Physics.Channels.ChannelNames[i]), eol });
+							channelMatrixLines.push_back({ leafIndent + "type: " +
+								(manifest.Physics.Channels.ChannelTypes[i] == CollisionChannelType::Trace
+									? std::string("trace") : std::string("object")), eol });
+						}
+						channelMatrixLines.push_back({ physicsIndent + "matrix:", eol });
+						for (size_t i = 0; i < CollisionChannelConfig::kMaxChannels; ++i)
+						{
+							if (manifest.Physics.Channels.ChannelNames[i].empty())
+								continue;
+							channelMatrixLines.push_back({ childIndent + std::to_string(i) + ":", eol });
+							channelMatrixLines.push_back({ leafIndent + "low: " +
+								std::to_string(manifest.Physics.Channels.Matrix[i].Low), eol });
+							channelMatrixLines.push_back({ leafIndent + "high: " +
+								std::to_string(manifest.Physics.Channels.Matrix[i].High), eol });
+						}
+						const size_t insertPos = BlockContentEnd(lines, physicsBlockStart, physicsBlockEnd);
+						edits.push_back({ insertPos, 0, std::move(channelMatrixLines) });
+					}
+				}
+			}
+			else if (!manifest.Physics.Channels.IsDefault())
+			{
+				appended.push_back({ "  channels:", eol });
+				for (size_t i = 0; i < CollisionChannelConfig::kMaxChannels; ++i)
+				{
+					if (manifest.Physics.Channels.ChannelNames[i].empty())
+						continue;
+					appended.push_back({ "    " + std::to_string(i) + ":", eol });
+					appended.push_back({ "      name: " + FormatYamlScalar(manifest.Physics.Channels.ChannelNames[i]), eol });
+					appended.push_back({ "      type: " +
+						std::string(manifest.Physics.Channels.ChannelTypes[i] == CollisionChannelType::Trace
+							? "trace" : "object"), eol });
+				}
+				appended.push_back({ "  matrix:", eol });
+				for (size_t i = 0; i < CollisionChannelConfig::kMaxChannels; ++i)
+				{
+					if (manifest.Physics.Channels.ChannelNames[i].empty())
+						continue;
+					appended.push_back({ "    " + std::to_string(i) + ":", eol });
+					appended.push_back({ "      low: " + std::to_string(manifest.Physics.Channels.Matrix[i].Low), eol });
+					appended.push_back({ "      high: " + std::to_string(manifest.Physics.Channels.Matrix[i].High), eol });
+				}
+			}
 			const bool streamingPresent = FindTopLevelKey(lines, "streaming") != kNoLine;
 			if (streamingPresent || !manifest.Streaming.IsDefault())
 				MergeManifestBlock(lines, edits, appended, "streaming", StreamingKeyValues(manifest), eol);
@@ -821,39 +1297,125 @@ namespace World::Asset
 				!= ModelImportSettings::Hash(ModelImportSettings::Default()))
 				MergeManifestBlock(lines, edits, appended, "imports", ImportsKeyValues(manifest), eol);
 
-			std::vector<TextLine> packages;
-			packages.push_back({ "packages:", eol });
-			for (const std::string& package : manifest.Packages)
-				packages.push_back({ "  - " + package, eol });
+			if (FindTopLevelKey(lines, "window") != kNoLine || !manifest.Window.IsDefault())
+				MergeManifestBlock(lines, edits, appended, "window", WindowKeyValues(manifest), eol);
+			if (FindTopLevelKey(lines, "packaging") != kNoLine || !manifest.Packaging.IsDefault())
+				MergeManifestBlock(lines, edits, appended, "packaging", PackagingKeyValues(manifest), eol);
+			if (FindTopLevelKey(lines, "input") != kNoLine || !manifest.Input.IsDefault())
+				MergeManifestBlock(lines, edits, appended, "input", InputKeyValues(manifest), eol);
+			if (FindTopLevelKey(lines, "audio") != kNoLine || !manifest.Audio.IsDefault())
+				MergeManifestBlock(lines, edits, appended, "audio", AudioKeyValues(manifest), eol);
+			if (FindTopLevelKey(lines, "navigation") != kNoLine || !manifest.Navigation.IsDefault())
+				MergeManifestBlock(lines, edits, appended, "navigation", NavigationKeyValues(manifest), eol);
+			if (FindTopLevelKey(lines, "scripting") != kNoLine || !manifest.Scripting.IsDefault())
+				MergeManifestBlock(lines, edits, appended, "scripting", ScriptingKeyValues(manifest), eol);
+
+			const size_t localizationIndex = FindTopLevelKey(lines, "localization");
+			if (localizationIndex != kNoLine || !manifest.Localization.IsDefault())
+			{
+				std::vector<TextLine> locLines;
+				locLines.push_back({ "localization:", eol });
+				locLines.push_back({ "  default_locale: " + FormatYamlScalar(manifest.Localization.DefaultLocale), eol });
+				locLines.push_back({ "  fallback_locale: " + FormatYamlScalar(manifest.Localization.FallbackLocale), eol });
+				if (!manifest.Localization.SupportedLocales.empty())
+				{
+					locLines.push_back({ "  supported_locales:", eol });
+					for (const std::string& locale : manifest.Localization.SupportedLocales)
+						locLines.push_back({ "    - " + FormatYamlScalar(locale), eol });
+				}
+				if (localizationIndex == kNoLine)
+				{
+					for (const std::string& comment : BlockComments("localization"))
+						appended.push_back({ "# " + comment, eol });
+					appended.insert(appended.end(), locLines.begin(), locLines.end());
+				}
+				else
+				{
+					const size_t contentEnd = BlockContentEnd(lines, localizationIndex, BlockEnd(lines, localizationIndex));
+					edits.push_back({ localizationIndex, contentEnd - localizationIndex, std::move(locLines) });
+				}
+			}
+
 			const size_t packagesIndex = FindTopLevelKey(lines, "packages");
 			if (packagesIndex == kNoLine)
-				appended.insert(appended.end(), packages.begin(), packages.end());
+			{
+				if (manifest.Packages.empty())
+				{
+					appended.push_back({ "packages: []", eol });
+				}
+				else
+				{
+					appended.push_back({ "packages:", eol });
+					for (const std::string& package : manifest.Packages)
+						appended.push_back({ "  - " + FormatYamlScalar(package), eol });
+				}
+			}
 			else
 			{
 				const size_t contentEnd = BlockContentEnd(lines, packagesIndex, BlockEnd(lines, packagesIndex));
-				edits.push_back({ packagesIndex, contentEnd - packagesIndex, std::move(packages) });
+				bool existingEmpty = true;
+				for (size_t i = packagesIndex + 1; i < contentEnd; ++i)
+				{
+					if (!IsBlankOrComment(lines[i].Text))
+					{
+						const size_t firstNonWs = lines[i].Text.find_first_not_of(" \t");
+						if (firstNonWs == std::string::npos || lines[i].Text.substr(firstNonWs) != "[]")
+						{
+							existingEmpty = false;
+							break;
+						}
+					}
+				}
+				if (!(manifest.Packages.empty() && existingEmpty))
+				{
+					std::vector<TextLine> packages;
+					if (manifest.Packages.empty())
+					{
+						packages.push_back({ "packages: []", eol });
+					}
+					else
+					{
+						packages.push_back({ "packages:", eol });
+						for (const std::string& package : manifest.Packages)
+							packages.push_back({ "  - " + FormatYamlScalar(package), eol });
+					}
+					edits.push_back({ packagesIndex, contentEnd - packagesIndex, std::move(packages) });
+				}
 			}
 
 			const size_t pluginsIndex = FindTopLevelKey(lines, "plugins");
 			if (pluginsIndex != kNoLine || !manifest.Plugins.IsDefault())
 			{
 				std::vector<TextLine> pluginLines;
-				pluginLines.push_back({ "plugins:", eol });
-				const auto appendIdList = [&pluginLines, &eol](const char* key,
-					const std::vector<std::string>& ids)
+				if (manifest.Plugins.Enabled.empty()
+					&& manifest.Plugins.Shipped.empty()
+					&& manifest.Plugins.TolerateMissing.empty())
 				{
-					if (ids.empty())
-						return;
-					pluginLines.push_back({ "  " + std::string(key) + ":", eol });
-					for (const std::string& id : ids)
-						pluginLines.push_back({ "    - " + id, eol });
-				};
-				appendIdList("enabled", manifest.Plugins.Enabled);
-				appendIdList("shipped", manifest.Plugins.Shipped);
-				appendIdList("tolerate_missing", manifest.Plugins.TolerateMissing);
+					pluginLines.push_back({ "plugins: {}", eol });
+				}
+				else
+				{
+					pluginLines.push_back({ "plugins:", eol });
+					const auto appendIdList = [&pluginLines, &eol](const char* key,
+						const std::vector<std::string>& ids)
+					{
+						if (ids.empty())
+							return;
+						pluginLines.push_back({ "  " + std::string(key) + ":", eol });
+						for (const std::string& id : ids)
+							pluginLines.push_back({ "    - " + FormatYamlScalar(id), eol });
+					};
+					appendIdList("enabled", manifest.Plugins.Enabled);
+					appendIdList("shipped", manifest.Plugins.Shipped);
+					appendIdList("tolerate_missing", manifest.Plugins.TolerateMissing);
+				}
 
 				if (pluginsIndex == kNoLine)
+				{
+					for (const std::string& comment : BlockComments("plugins"))
+						appended.push_back({ "# " + comment, eol });
 					appended.insert(appended.end(), pluginLines.begin(), pluginLines.end());
+				}
 				else
 				{
 					const size_t contentEnd = BlockContentEnd(lines, pluginsIndex, BlockEnd(lines, pluginsIndex));
@@ -948,6 +1510,7 @@ namespace World::Asset
 			ProjectManifest manifest;
 			manifest.Id = root["id"] ? root["id"].as<std::string>("") : "";
 			manifest.Version = root["version"] ? root["version"].as<std::string>("1.0.0") : "1.0.0";
+			manifest.DisplayName = root["display_name"] ? root["display_name"].as<std::string>("") : "";
 			manifest.ContentRoot = root["content_root"] ? root["content_root"].as<std::string>("assets") : "assets";
 			manifest.StartScene = root["start_scene"] ? root["start_scene"].as<std::string>("") : "";
 			manifest.Renderer = root["renderer"] ? root["renderer"].as<std::string>("opengl") : "opengl";
@@ -1081,22 +1644,157 @@ namespace World::Asset
 					manifest.Streaming.TimeBudgetMs = streaming["time_budget_ms"].as<float>(manifest.Streaming.TimeBudgetMs);
 				if (streaming["async_io"])
 					manifest.Streaming.AsyncIO = streaming["async_io"].as<bool>(manifest.Streaming.AsyncIO);
-
-				if (manifest.Streaming.ViewDistance <= 0.0f)
+				if (streaming["max_concurrent_loads"])
+					manifest.Streaming.MaxConcurrentLoads = streaming["max_concurrent_loads"].as<uint32_t>(manifest.Streaming.MaxConcurrentLoads);
+			}
+			if (const YAML::Node window = root["window"])
+			{
+				if (!window.IsMap())
 				{
-					if (error) *error = "manifest 'streaming.view_distance' must be > 0: " + path.string();
+					if (error) *error = "manifest 'window' must be a map: " + path.string();
 					return false;
 				}
-				if (manifest.Streaming.UnloadDistance <= manifest.Streaming.ViewDistance)
+				if (window["title"])
+					manifest.Window.Title = window["title"].as<std::string>(manifest.Window.Title);
+				if (window["width"])
+					manifest.Window.Width = window["width"].as<uint32_t>(manifest.Window.Width);
+				if (window["height"])
+					manifest.Window.Height = window["height"].as<uint32_t>(manifest.Window.Height);
+				if (window["fullscreen"])
+					manifest.Window.Fullscreen = window["fullscreen"].as<bool>(manifest.Window.Fullscreen);
+				if (window["resizable"])
+					manifest.Window.Resizable = window["resizable"].as<bool>(manifest.Window.Resizable);
+			}
+			if (const YAML::Node packaging = root["packaging"])
+			{
+				if (!packaging.IsMap())
 				{
-					if (error) *error = "manifest 'streaming.unload_distance' must be greater than "
-						"'streaming.view_distance' (the gap is the hysteresis band): " + path.string();
+					if (error) *error = "manifest 'packaging' must be a map: " + path.string();
 					return false;
 				}
-				if (manifest.Streaming.TimeBudgetMs <= 0.0f)
+				if (packaging["default_profile"])
+					manifest.Packaging.DefaultProfile = packaging["default_profile"].as<std::string>(manifest.Packaging.DefaultProfile);
+				if (packaging["strip_source_textures"])
+					manifest.Packaging.StripSourceTextures = packaging["strip_source_textures"].as<bool>(manifest.Packaging.StripSourceTextures);
+				if (packaging["output_dir"])
+					manifest.Packaging.OutputDir = packaging["output_dir"].as<std::string>(manifest.Packaging.OutputDir);
+			}
+			if (const YAML::Node input = root["input"])
+			{
+				if (!input.IsMap())
 				{
-					if (error) *error = "manifest 'streaming.time_budget_ms' must be > 0: " + path.string();
+					if (error) *error = "manifest 'input' must be a map: " + path.string();
 					return false;
+				}
+				if (input["map_path"])
+					manifest.Input.MapPath = input["map_path"].as<std::string>(manifest.Input.MapPath);
+				if (input["default_deadzone"])
+					manifest.Input.DefaultDeadZone = input["default_deadzone"].as<float>(manifest.Input.DefaultDeadZone);
+				if (input["mouse_sensitivity"])
+					manifest.Input.MouseSensitivity = input["mouse_sensitivity"].as<float>(manifest.Input.MouseSensitivity);
+				if (input["invert_mouse_y"])
+					manifest.Input.InvertMouseY = input["invert_mouse_y"].as<bool>(manifest.Input.InvertMouseY);
+				if (input["pairing_mode"])
+					manifest.Input.PairingMode = input["pairing_mode"].as<std::string>(manifest.Input.PairingMode);
+				if (input["enable_gamepad"])
+					manifest.Input.EnableGamepad = input["enable_gamepad"].as<bool>(manifest.Input.EnableGamepad);
+			}
+			if (const YAML::Node audio = root["audio"])
+			{
+				if (!audio.IsMap())
+				{
+					if (error) *error = "manifest 'audio' must be a map: " + path.string();
+					return false;
+				}
+				if (audio["master_volume"])
+					manifest.Audio.MasterVolume = audio["master_volume"].as<float>(manifest.Audio.MasterVolume);
+				if (audio["music_volume"])
+					manifest.Audio.MusicVolume = audio["music_volume"].as<float>(manifest.Audio.MusicVolume);
+				if (audio["sfx_volume"])
+					manifest.Audio.SfxVolume = audio["sfx_volume"].as<float>(manifest.Audio.SfxVolume);
+				if (audio["voice_volume"])
+					manifest.Audio.VoiceVolume = audio["voice_volume"].as<float>(manifest.Audio.VoiceVolume);
+				if (audio["ui_volume"])
+					manifest.Audio.UiVolume = audio["ui_volume"].as<float>(manifest.Audio.UiVolume);
+				if (audio["ambience_volume"])
+					manifest.Audio.AmbienceVolume = audio["ambience_volume"].as<float>(manifest.Audio.AmbienceVolume);
+				if (audio["spatial_audio"])
+					manifest.Audio.SpatialAudioEnabled = audio["spatial_audio"].as<bool>(manifest.Audio.SpatialAudioEnabled);
+				if (audio["multi_ray_occlusion"])
+					manifest.Audio.MultiRayOcclusion = audio["multi_ray_occlusion"].as<bool>(manifest.Audio.MultiRayOcclusion);
+				if (audio["max_physical_voices"])
+					manifest.Audio.MaxPhysicalVoices = audio["max_physical_voices"].as<uint32_t>(manifest.Audio.MaxPhysicalVoices);
+				if (audio["doppler_scale"])
+					manifest.Audio.DopplerScale = audio["doppler_scale"].as<float>(manifest.Audio.DopplerScale);
+			}
+			if (const YAML::Node navigation = root["navigation"])
+			{
+				if (!navigation.IsMap())
+				{
+					if (error) *error = "manifest 'navigation' must be a map: " + path.string();
+					return false;
+				}
+				if (navigation["agent_radius"])
+					manifest.Navigation.DefaultAgentRadius = navigation["agent_radius"].as<float>(manifest.Navigation.DefaultAgentRadius);
+				if (navigation["agent_height"])
+					manifest.Navigation.DefaultAgentHeight = navigation["agent_height"].as<float>(manifest.Navigation.DefaultAgentHeight);
+				if (navigation["max_slope_deg"])
+					manifest.Navigation.MaxClimbSlopeDeg = navigation["max_slope_deg"].as<float>(manifest.Navigation.MaxClimbSlopeDeg);
+				if (navigation["step_height"])
+					manifest.Navigation.StepHeight = navigation["step_height"].as<float>(manifest.Navigation.StepHeight);
+				if (navigation["voxel_size"])
+					manifest.Navigation.VoxelSize = navigation["voxel_size"].as<float>(manifest.Navigation.VoxelSize);
+				if (navigation["auto_rebuild_on_load"])
+					manifest.Navigation.AutoRebuildOnLoad = navigation["auto_rebuild_on_load"].as<bool>(manifest.Navigation.AutoRebuildOnLoad);
+			}
+			if (const YAML::Node scripting = root["scripting"])
+			{
+				if (!scripting.IsMap())
+				{
+					if (error) *error = "manifest 'scripting' must be a map: " + path.string();
+					return false;
+				}
+				if (scripting["hot_reload"])
+					manifest.Scripting.HotReloadEnabled = scripting["hot_reload"].as<bool>(manifest.Scripting.HotReloadEnabled);
+				if (scripting["hot_reload_poll_ms"])
+					manifest.Scripting.HotReloadPollIntervalMs = scripting["hot_reload_poll_ms"].as<uint32_t>(manifest.Scripting.HotReloadPollIntervalMs);
+				if (scripting["sandbox_instruction_limit"])
+					manifest.Scripting.SandboxInstructionLimit = scripting["sandbox_instruction_limit"].as<uint64_t>(manifest.Scripting.SandboxInstructionLimit);
+				if (scripting["sandbox_time_limit_ms"])
+					manifest.Scripting.SandboxTimeLimitMs = scripting["sandbox_time_limit_ms"].as<uint64_t>(manifest.Scripting.SandboxTimeLimitMs);
+				if (scripting["generate_lua_stubs"])
+					manifest.Scripting.GenerateLuaStubsOnStart = scripting["generate_lua_stubs"].as<bool>(manifest.Scripting.GenerateLuaStubsOnStart);
+			}
+			if (const YAML::Node localization = root["localization"])
+			{
+				if (!localization.IsMap())
+				{
+					if (error) *error = "manifest 'localization' must be a map: " + path.string();
+					return false;
+				}
+				if (localization["default_locale"])
+					manifest.Localization.DefaultLocale = localization["default_locale"].as<std::string>(manifest.Localization.DefaultLocale);
+				if (localization["fallback_locale"])
+					manifest.Localization.FallbackLocale = localization["fallback_locale"].as<std::string>(manifest.Localization.FallbackLocale);
+				if (const YAML::Node locales = localization["supported_locales"])
+				{
+					if (!locales.IsSequence())
+					{
+						if (error) *error = "manifest 'localization.supported_locales' must be a list of strings: " + path.string();
+						return false;
+					}
+					for (const YAML::Node& item : locales)
+					{
+						try
+						{
+							manifest.Localization.SupportedLocales.push_back(item.as<std::string>(""));
+						}
+						catch (const std::exception&)
+						{
+							if (error) *error = "manifest 'localization.supported_locales' must be a list of strings: " + path.string();
+							return false;
+						}
+					}
 				}
 			}
 
@@ -1205,6 +1903,8 @@ namespace World::Asset
 			out << YAML::BeginMap;
 			out << YAML::Key << "id" << YAML::Value << copy.Id;
 			out << YAML::Key << "version" << YAML::Value << copy.Version;
+			if (!copy.DisplayName.empty())
+				out << YAML::Key << "display_name" << YAML::Value << copy.DisplayName;
 			out << YAML::Key << "content_root" << YAML::Value << copy.ContentRoot.generic_string();
 			out << YAML::Key << "start_scene" << YAML::Value << copy.StartScene;
 			out << YAML::Key << "renderer" << YAML::Value << copy.Renderer;
@@ -1289,6 +1989,100 @@ namespace World::Asset
 				out << YAML::Key << "unload_distance" << YAML::Value << copy.Streaming.UnloadDistance;
 				out << YAML::Key << "time_budget_ms" << YAML::Value << copy.Streaming.TimeBudgetMs;
 				out << YAML::Key << "async_io" << YAML::Value << copy.Streaming.AsyncIO;
+				out << YAML::Key << "max_concurrent_loads" << YAML::Value << copy.Streaming.MaxConcurrentLoads;
+				out << YAML::EndMap;
+			}
+			if (!copy.Window.IsDefault())
+			{
+				out << YAML::Key << "window" << YAML::Value << YAML::BeginMap;
+				for (const std::string& comment : BlockComments("window"))
+					out << YAML::Comment(comment);
+				out << YAML::Key << "title" << YAML::Value << copy.Window.Title;
+				out << YAML::Key << "width" << YAML::Value << copy.Window.Width;
+				out << YAML::Key << "height" << YAML::Value << copy.Window.Height;
+				out << YAML::Key << "fullscreen" << YAML::Value << copy.Window.Fullscreen;
+				out << YAML::Key << "resizable" << YAML::Value << copy.Window.Resizable;
+				out << YAML::EndMap;
+			}
+			if (!copy.Packaging.IsDefault())
+			{
+				out << YAML::Key << "packaging" << YAML::Value << YAML::BeginMap;
+				for (const std::string& comment : BlockComments("packaging"))
+					out << YAML::Comment(comment);
+				out << YAML::Key << "default_profile" << YAML::Value << copy.Packaging.DefaultProfile;
+				out << YAML::Key << "strip_source_textures" << YAML::Value << copy.Packaging.StripSourceTextures;
+				out << YAML::Key << "output_dir" << YAML::Value << copy.Packaging.OutputDir;
+				out << YAML::EndMap;
+			}
+			if (!copy.Input.IsDefault())
+			{
+				out << YAML::Key << "input" << YAML::Value << YAML::BeginMap;
+				for (const std::string& comment : BlockComments("input"))
+					out << YAML::Comment(comment);
+				out << YAML::Key << "map_path" << YAML::Value << copy.Input.MapPath;
+				out << YAML::Key << "default_deadzone" << YAML::Value << copy.Input.DefaultDeadZone;
+				out << YAML::Key << "mouse_sensitivity" << YAML::Value << copy.Input.MouseSensitivity;
+				out << YAML::Key << "invert_mouse_y" << YAML::Value << copy.Input.InvertMouseY;
+				out << YAML::Key << "pairing_mode" << YAML::Value << copy.Input.PairingMode;
+				out << YAML::Key << "enable_gamepad" << YAML::Value << copy.Input.EnableGamepad;
+				out << YAML::EndMap;
+			}
+			if (!copy.Audio.IsDefault())
+			{
+				out << YAML::Key << "audio" << YAML::Value << YAML::BeginMap;
+				for (const std::string& comment : BlockComments("audio"))
+					out << YAML::Comment(comment);
+				out << YAML::Key << "master_volume" << YAML::Value << copy.Audio.MasterVolume;
+				out << YAML::Key << "music_volume" << YAML::Value << copy.Audio.MusicVolume;
+				out << YAML::Key << "sfx_volume" << YAML::Value << copy.Audio.SfxVolume;
+				out << YAML::Key << "voice_volume" << YAML::Value << copy.Audio.VoiceVolume;
+				out << YAML::Key << "ui_volume" << YAML::Value << copy.Audio.UiVolume;
+				out << YAML::Key << "ambience_volume" << YAML::Value << copy.Audio.AmbienceVolume;
+				out << YAML::Key << "spatial_audio" << YAML::Value << copy.Audio.SpatialAudioEnabled;
+				out << YAML::Key << "multi_ray_occlusion" << YAML::Value << copy.Audio.MultiRayOcclusion;
+				out << YAML::Key << "max_physical_voices" << YAML::Value << copy.Audio.MaxPhysicalVoices;
+				out << YAML::Key << "doppler_scale" << YAML::Value << copy.Audio.DopplerScale;
+				out << YAML::EndMap;
+			}
+			if (!copy.Navigation.IsDefault())
+			{
+				out << YAML::Key << "navigation" << YAML::Value << YAML::BeginMap;
+				for (const std::string& comment : BlockComments("navigation"))
+					out << YAML::Comment(comment);
+				out << YAML::Key << "agent_radius" << YAML::Value << copy.Navigation.DefaultAgentRadius;
+				out << YAML::Key << "agent_height" << YAML::Value << copy.Navigation.DefaultAgentHeight;
+				out << YAML::Key << "max_slope_deg" << YAML::Value << copy.Navigation.MaxClimbSlopeDeg;
+				out << YAML::Key << "step_height" << YAML::Value << copy.Navigation.StepHeight;
+				out << YAML::Key << "voxel_size" << YAML::Value << copy.Navigation.VoxelSize;
+				out << YAML::Key << "auto_rebuild_on_load" << YAML::Value << copy.Navigation.AutoRebuildOnLoad;
+				out << YAML::EndMap;
+			}
+			if (!copy.Scripting.IsDefault())
+			{
+				out << YAML::Key << "scripting" << YAML::Value << YAML::BeginMap;
+				for (const std::string& comment : BlockComments("scripting"))
+					out << YAML::Comment(comment);
+				out << YAML::Key << "hot_reload" << YAML::Value << copy.Scripting.HotReloadEnabled;
+				out << YAML::Key << "hot_reload_poll_ms" << YAML::Value << copy.Scripting.HotReloadPollIntervalMs;
+				out << YAML::Key << "sandbox_instruction_limit" << YAML::Value << copy.Scripting.SandboxInstructionLimit;
+				out << YAML::Key << "sandbox_time_limit_ms" << YAML::Value << copy.Scripting.SandboxTimeLimitMs;
+				out << YAML::Key << "generate_lua_stubs" << YAML::Value << copy.Scripting.GenerateLuaStubsOnStart;
+				out << YAML::EndMap;
+			}
+			if (!copy.Localization.IsDefault())
+			{
+				out << YAML::Key << "localization" << YAML::Value << YAML::BeginMap;
+				for (const std::string& comment : BlockComments("localization"))
+					out << YAML::Comment(comment);
+				out << YAML::Key << "default_locale" << YAML::Value << copy.Localization.DefaultLocale;
+				out << YAML::Key << "fallback_locale" << YAML::Value << copy.Localization.FallbackLocale;
+				if (!copy.Localization.SupportedLocales.empty())
+				{
+					out << YAML::Key << "supported_locales" << YAML::Value << YAML::BeginSeq;
+					for (const std::string& locale : copy.Localization.SupportedLocales)
+						out << locale;
+					out << YAML::EndSeq;
+				}
 				out << YAML::EndMap;
 			}
 			out << YAML::Key << "packages" << YAML::Value;

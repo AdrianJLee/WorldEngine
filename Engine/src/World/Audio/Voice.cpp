@@ -180,9 +180,12 @@ namespace World::Audio
 	void Voice::UpdateSpatial(
 		const glm::vec3& listenerPos,
 		const glm::vec3& listenerRight,
-		float sampleRate) noexcept
+		float sampleRate,
+		bool spatialEnabled,
+		float dopplerScale) noexcept
 	{
-		UpdateSpatial(listenerPos, listenerRight, s_GlobalListenerForward, s_GlobalListenerVelocity, sampleRate);
+		UpdateSpatial(listenerPos, listenerRight, s_GlobalListenerForward, s_GlobalListenerVelocity, sampleRate,
+			spatialEnabled, dopplerScale);
 	}
 
 	void Voice::UpdateSpatial(
@@ -190,8 +193,25 @@ namespace World::Audio
 		const glm::vec3& listenerRight,
 		const glm::vec3& listenerForward,
 		const glm::vec3& listenerVelocity,
-		float sampleRate) noexcept
+		float sampleRate,
+		bool spatialEnabled,
+		float dopplerScale) noexcept
 	{
+		if (!spatialEnabled)
+		{
+			m_LeftPanGain = 0.7071f;
+			m_RightPanGain = 0.7071f;
+			m_LeftGain = m_BaseVolume * 0.7071f;
+			m_RightGain = m_BaseVolume * 0.7071f;
+			m_DopplerPitch = 1.0f;
+			m_CurrentAudibility = m_BaseVolume;
+			if (m_CurrentAudibility >= 0.001f && m_State == VoiceState::Virtual)
+			{
+				m_State = VoiceState::Playing;
+			}
+			return;
+		}
+
 		if (m_SpatialMode == SpatialMode::Spatial2D)
 		{
 			m_Spatial2DListenerPos = glm::vec2(listenerPos.x, listenerPos.y);
@@ -255,7 +275,7 @@ namespace World::Audio
 
 		// Doppler Pitch Shift
 		m_DopplerPitch = SpatialCalculator::CalculateDopplerPitch(
-			m_Position, m_Velocity, listenerPos, listenerVelocity);
+			m_Position, m_Velocity, listenerPos, listenerVelocity, 343.0f, dopplerScale);
 
 		// Air Absorption Cutoff
 		m_AirAbsorptionCutoff = SpatialCalculator::CalculateAirAbsorptionCutoff(dist);

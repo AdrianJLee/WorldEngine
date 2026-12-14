@@ -41,6 +41,12 @@ namespace World
 		void SetPosition(int x, int y) override;
 		void GetPosition(int* x, int* y) const override;
 		void SetSize(uint32_t width, uint32_t height) override;
+		void SetTitle(const std::string& title) override;
+		std::string GetTitle() const override;
+		void SetResizable(bool resizable) override;
+		bool IsResizable() const override;
+		void SetFullscreen(bool fullscreen) override;
+		bool IsFullscreen() const override;
 		bool ShouldClose() const override;
 		void SetShouldClose(bool shouldClose) override;
 		void Focus() override;
@@ -88,6 +94,13 @@ namespace World
 		bool m_Auxiliary = false;
 		bool m_HasGLContext = true;
 		bool m_ForceHidden = false;
+		bool m_Resizable = true;
+		bool m_Fullscreen = false;
+		int m_WindowedX = 0;
+		int m_WindowedY = 0;
+		uint32_t m_WindowedWidth = 1280;
+		uint32_t m_WindowedHeight = 720;
+		bool m_HasWindowedBounds = false;
 		GLFWwindow* m_ShareWindow = nullptr;
 		WNDPROC m_PrevWndProc = nullptr;
 		std::vector<std::string> m_DroppedFiles;
