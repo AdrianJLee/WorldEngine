@@ -19,6 +19,7 @@
 #include "World/WUI/WuiWidgets.h"
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -697,17 +698,35 @@ namespace World
 			[] { return RenderSettings::Get().Vsync == renderDefaults.Vsync; },
 			[writeRender] { return writeRender([](Asset::RenderingSettings& s) { s.Vsync = renderDefaults.Vsync; }); });
 
-		addNumber("opengl_present_wait_ms", "Rendering", SettingType::Int, SettingApply::Restart, "OpenGL present wait",
+		auto addPresentWait = [&](const char* id, const char* label, const char* description,
+			uint8_t Asset::RenderingSettings::* field)
+		{
+			addNumber(id, "Rendering", SettingType::Int, SettingApply::Restart, label, description,
+				"ms", 0.0, double(Asset::RenderingSettings::MaxPresentWaitMs), 1.0,
+				[field] { return std::to_string(RenderSettings::Get().*field); },
+				[writeRender, field](const std::string& value, std::string* error)
+				{
+					unsigned ms = 0;
+					const char* end = value.data() + value.size();
+					const auto parsed = std::from_chars(value.data(), end, ms);
+					if (parsed.ec != std::errc{} || parsed.ptr != end || ms > Asset::RenderingSettings::MaxPresentWaitMs)
+					{
+						if (error) *error = "Expected an integer between 0 and 8 milliseconds";
+						return false;
+					}
+					return writeRender([field, ms](Asset::RenderingSettings& s) { s.*field = static_cast<uint8_t>(ms); });
+				},
+				[field] { return RenderSettings::Get().*field == renderDefaults.*field; },
+				[writeRender, field] {
+					return writeRender([field](Asset::RenderingSettings& s) { s.*field = renderDefaults.*field; });
+				});
+		};
+		addPresentWait("opengl_present_wait_ms", "OpenGL present wait",
 			"Maximum wait for the current frame before swapping in the OpenGL runtime. Can reduce presentation spikes at the cost of peak throughput. Default 0 disables it.",
-			"ms", 0.0, double(Asset::RenderingSettings::MaxPresentWaitMs), 1.0,
-			[] { return std::to_string(RenderSettings::Get().OpenGLPresentWaitMs); },
-			[writeRender](const std::string& value, std::string*)
-			{
-				const auto ms = std::clamp(std::atoi(value.c_str()), 0, int(Asset::RenderingSettings::MaxPresentWaitMs));
-				return writeRender([ms](Asset::RenderingSettings& s) { s.OpenGLPresentWaitMs = uint8_t(ms); });
-			},
-			[] { return RenderSettings::Get().OpenGLPresentWaitMs == renderDefaults.OpenGLPresentWaitMs; },
-			[writeRender] { return writeRender([](Asset::RenderingSettings& s) { s.OpenGLPresentWaitMs = renderDefaults.OpenGLPresentWaitMs; }); });
+			&Asset::RenderingSettings::OpenGLPresentWaitMs);
+		addPresentWait("vulkan_present_wait_ms", "Vulkan frame wait",
+			"Maximum wait on the Vulkan runtime frame fence after presentation. Limits queue growth at the cost of peak throughput. Default 0 disables it.",
+			&Asset::RenderingSettings::VulkanPresentWaitMs);
 
 		addEnum("shadow_map", "Rendering", SettingApply::Restart, "Shadow Map Size",
 			"Shadow map size\nDirectional shadow map resolution (512-4096, power of two).\nTakes effect on the next launch.",

@@ -544,6 +544,14 @@ namespace World
 				TimingCountSubmit();
 			}
 			s_FrameFenceSubmitted[slot] = true;
+			// The wait is advisory. Keep the fence alive and submitted until
+			// BeginFrame reclaims this slot, including after a timeout.
+			if (s_FrameFences[slot] && EngineEnvironment::IsPureGameRuntime() && !DeviceLost(m_Device))
+			{
+				const auto waitMs = std::min(RenderSettings::Get().VulkanPresentWaitMs, Asset::RenderingSettings::MaxPresentWaitMs);
+				if (waitMs)
+					s_FrameFences[slot]->Wait(uint64_t(waitMs) * 1'000'000u);
+			}
 		}
 		s_FrameHadSubmission = false;
 		++s_FrameNumber;

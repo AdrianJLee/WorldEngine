@@ -34,7 +34,12 @@ namespace World::Wui
 			const float scale = UiScale() > 0.0f ? UiScale() : 1.0f;
 			m_Viewport = viewport / scale;
 		}
-		void SetCursorWindow(void* nativeWindow) { m_CursorWindow = nativeWindow; }
+		void SetCursorWindow(void* nativeWindow)
+		{
+			if (m_CursorWindow != nativeWindow)
+				m_AppliedCursorIndex = -1;
+			m_CursorWindow = nativeWindow;
+		}
 		void LocalKey(uint32_t keyCode, bool down, bool repeat) { m_LocalInput.OnKey(keyCode, down, repeat); }
 		void LocalChar(uint32_t codepoint) { m_LocalInput.OnChar(codepoint); }
 		void LocalMouseButton(int button, bool down) { m_LocalInput.OnMouseButton(button, down); }
@@ -114,6 +119,7 @@ namespace World::Wui
 		static WuiInputCollector s_Input;
 		WuiInputCollector m_LocalInput;
 		bool m_UseLocalInput = false;
+		int8_t m_AppliedCursorIndex = -1;
 		void* m_CursorWindow = nullptr;
 
 		glm::vec2 m_Viewport {};

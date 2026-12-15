@@ -883,6 +883,11 @@ namespace
 		CHECK(reg.Set("localization.supported_locales", "zh-CN, en", &err));
 		CHECK(reg.Set("culling", "false", &err));
 		CHECK(reg.Set("opengl_present_wait_ms", "8", &err));
+		CHECK(reg.Set("vulkan_present_wait_ms", "6", &err));
+		CHECK(!reg.Set("opengl_present_wait_ms", "-1", &err));
+		CHECK(!reg.Set("vulkan_present_wait_ms", "4.5", &err));
+		CHECK(!reg.Set("vulkan_present_wait_ms", "9000000000000000", &err));
+		err.clear();
 		CHECK(reg.Set("physics.gravity", "-12.5", &err));
 
 		// Check singletons immediately reflect forward writes.
@@ -896,6 +901,7 @@ namespace
 		CHECK(LocalizationSettings::Get().DefaultLocale == "zh-CN");
 		CHECK(!RenderSettings::Get().Culling);
 		CHECK(RenderSettings::Get().OpenGLPresentWaitMs == 8u);
+		CHECK(RenderSettings::Get().VulkanPresentWaitMs == 6u);
 		CHECK(Near(PhysicsSettings::Get().Gravity, -12.5f));
 
 		// Flush save -> reload from disk -> verify persistence and comment preservation.
@@ -910,6 +916,7 @@ namespace
 		CHECK(diskManifest.Window.Width == 1600u && diskManifest.Window.Height == 900u);
 		CHECK(diskManifest.Window.Fullscreen);
 		CHECK(diskManifest.Rendering.OpenGLPresentWaitMs == 8u);
+		CHECK(diskManifest.Rendering.VulkanPresentWaitMs == 6u);
 		CHECK(diskManifest.Packaging.DefaultProfile == "shipping");
 		CHECK(diskManifest.Packaging.StripSourceTextures);
 		CHECK(diskManifest.Packaging.OutputDir == "dist/game");
@@ -938,11 +945,15 @@ namespace
 
 		Asset::RenderingSettings rendering = RenderSettings::Get();
 		rendering.OpenGLPresentWaitMs = 5;
+		rendering.VulkanPresentWaitMs = 3;
 		RenderSettings::Set(rendering);
 		ClickAccessNode(panel, host, ctx, "settings.category.rendering");
 		const auto* waitNode = Wui::WuiAccessibility::Get().Find(Wui::HashId("settings.opengl_present_wait_ms"));
 		CHECK(waitNode != nullptr && waitNode->Value == "5");
 		CHECK(reg.ReadText("opengl_present_wait_ms") == "5");
+		const auto* vkWaitNode = Wui::WuiAccessibility::Get().Find(Wui::HashId("settings.vulkan_present_wait_ms"));
+		CHECK(vkWaitNode != nullptr && vkWaitNode->Value == "3");
+		CHECK(reg.ReadText("vulkan_present_wait_ms") == "3");
 
 		// Render Audio category -> assert accessibility node matches backend value!
 		ClickAccessNode(panel, host, ctx, "settings.category.audio");
@@ -971,8 +982,10 @@ namespace
 		CHECK(LocalizationSettings::Get().IsDefault());
 		CHECK(RenderSettings::Get().Culling);
 		CHECK(RenderSettings::Get().OpenGLPresentWaitMs == 0u);
+		CHECK(RenderSettings::Get().VulkanPresentWaitMs == 0u);
 		CHECK(Asset::ProjectManifest::Load(manifestPath, &diskManifest, &err));
 		CHECK(diskManifest.Rendering.OpenGLPresentWaitMs == 0u);
+		CHECK(diskManifest.Rendering.VulkanPresentWaitMs == 0u);
 		const Wui::WuiAccessNode* resetMapNode = Wui::WuiAccessibility::Get().Find(Wui::HashId("settings.input.map_path"));
 		CHECK(resetMapNode != nullptr && resetMapNode->Value == "input.weinput");
 

@@ -348,6 +348,11 @@ namespace World::Asset
 				if (error) *error = "rendering.opengl_present_wait_ms must be in [0, 8]";
 				return false;
 			}
+			if (rendering.VulkanPresentWaitMs > RenderingSettings::MaxPresentWaitMs)
+			{
+				if (error) *error = "rendering.vulkan_present_wait_ms must be in [0, 8]";
+				return false;
+			}
 			const uint32_t shadowSize = rendering.ShadowMapSize;
 			if (shadowSize < 256 || shadowSize > 4096 || (shadowSize & (shadowSize - 1)) != 0)
 			{
@@ -940,7 +945,8 @@ namespace World::Asset
 			};
 		}
 
-		std::vector<ManifestKeyValue> RenderingKeyValues(const ProjectManifest& manifest, bool includePresentWait)
+		std::vector<ManifestKeyValue> RenderingKeyValues(const ProjectManifest& manifest,
+			bool includeGlWait, bool includeVkWait)
 		{
 			std::vector<ManifestKeyValue> values = {
 				{ "culling", FormatBoolValue(manifest.Rendering.Culling) },
@@ -955,8 +961,10 @@ namespace World::Asset
 				{ "msaa", std::to_string(manifest.Rendering.Msaa) },
 				{ "render_scale", FormatFloatValue(manifest.Rendering.RenderScale) },
 			};
-			if (includePresentWait)
+			if (includeGlWait)
 				values.push_back({ "opengl_present_wait_ms", std::to_string(manifest.Rendering.OpenGLPresentWaitMs) });
+			if (includeVkWait)
+				values.push_back({ "vulkan_present_wait_ms", std::to_string(manifest.Rendering.VulkanPresentWaitMs) });
 			return values;
 		}
 
@@ -1214,10 +1222,14 @@ namespace World::Asset
 			}
 
 			const size_t renderingBlockStart = FindTopLevelKey(lines, "rendering");
-			const bool presentWaitSpecified = renderingBlockStart != kNoLine &&
-				FindBlockKey(lines, renderingBlockStart, BlockEnd(lines, renderingBlockStart), "opengl_present_wait_ms") != kNoLine;
-			MergeManifestBlock(lines, edits, appended, "rendering",
-				RenderingKeyValues(manifest, presentWaitSpecified || manifest.Rendering.OpenGLPresentWaitMs != 0), eol);
+			const auto includeWait = [&](const char* key, uint8_t ms)
+			{
+				return ms != 0 || (renderingBlockStart != kNoLine &&
+					FindBlockKey(lines, renderingBlockStart, BlockEnd(lines, renderingBlockStart), key) != kNoLine);
+			};
+			MergeManifestBlock(lines, edits, appended, "rendering", RenderingKeyValues(manifest,
+				includeWait("opengl_present_wait_ms", manifest.Rendering.OpenGLPresentWaitMs),
+				includeWait("vulkan_present_wait_ms", manifest.Rendering.VulkanPresentWaitMs)), eol);
 			const size_t physicsBlockStart = FindTopLevelKey(lines, "physics");
 			const bool multithreadedPresent = physicsBlockStart != kNoLine &&
 				FindBlockKey(lines, physicsBlockStart, BlockEnd(lines, physicsBlockStart), "multithreaded") != kNoLine;
@@ -1558,16 +1570,22 @@ namespace World::Asset
 					readU32("max_point_lights", manifest.Rendering.MaxPointLights);
 				manifest.Rendering.GpuTiming = readBool("gpu_timing", manifest.Rendering.GpuTiming);
 				manifest.Rendering.Vsync = readBool("vsync", manifest.Rendering.Vsync);
-				if (const auto wait = rendering["opengl_present_wait_ms"])
+				const auto readWait = [&](const char* key, uint8_t& target)
 				{
+					const auto wait = rendering[key];
+					if (!wait) return true;
 					const uint32_t ms = wait.as<uint32_t>(UINT32_MAX);
 					if (ms > RenderingSettings::MaxPresentWaitMs)
 					{
-						if (error) *error = "rendering.opengl_present_wait_ms must be an integer in [0, 8]";
+						if (error) *error = std::string("rendering.") + key + " must be an integer in [0, 8]";
 						return false;
 					}
-					manifest.Rendering.OpenGLPresentWaitMs = static_cast<uint8_t>(ms);
-				}
+					target = static_cast<uint8_t>(ms);
+					return true;
+				};
+				if (!readWait("opengl_present_wait_ms", manifest.Rendering.OpenGLPresentWaitMs) ||
+					!readWait("vulkan_present_wait_ms", manifest.Rendering.VulkanPresentWaitMs))
+					return false;
 				manifest.Rendering.Instancing = readBool("instancing", manifest.Rendering.Instancing);
 				manifest.Rendering.Anisotropy = readU32("anisotropy", manifest.Rendering.Anisotropy);
 				manifest.Rendering.Msaa = readU32("msaa", manifest.Rendering.Msaa);
@@ -1942,6 +1960,8 @@ namespace World::Asset
 			out << YAML::Key << "vsync" << YAML::Value << copy.Rendering.Vsync;
 			if (copy.Rendering.OpenGLPresentWaitMs)
 				out << YAML::Key << "opengl_present_wait_ms" << YAML::Value << unsigned(copy.Rendering.OpenGLPresentWaitMs);
+			if (copy.Rendering.VulkanPresentWaitMs)
+				out << YAML::Key << "vulkan_present_wait_ms" << YAML::Value << unsigned(copy.Rendering.VulkanPresentWaitMs);
 			out << YAML::Key << "instancing" << YAML::Value << copy.Rendering.Instancing;
 			out << YAML::Key << "anisotropy" << YAML::Value << copy.Rendering.Anisotropy;
 			out << YAML::Key << "msaa" << YAML::Value << copy.Rendering.Msaa;

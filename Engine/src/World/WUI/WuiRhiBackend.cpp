@@ -133,6 +133,7 @@ namespace World::Wui
 	void WuiRhiBackend::UseLocalInput(glm::vec2 viewport)
 	{
 		m_UseLocalInput = true;
+		m_AppliedCursorIndex = -1;
 		m_PhysicalViewport = viewport;
 		m_Viewport = viewport / (UiScale() > 0.0f ? UiScale() : 1.0f);
 		m_CursorWindow = nullptr;
@@ -140,6 +141,7 @@ namespace World::Wui
 
 	void WuiRhiBackend::ReleaseResources()
 	{
+		m_AppliedCursorIndex = -1;
 		for (uint32_t slot = 0; slot < kFramesInFlight; ++slot)
 		{
 			m_Cmds[slot] = nullptr;
@@ -1454,7 +1456,10 @@ namespace World::Wui
 				? static_cast<GLFWwindow*>(Application::Get().GetWindow().GetNativeWindow())
 				: nullptr);
 		if (!window)
+		{
+			m_AppliedCursorIndex = -1;
 			return;
+		}
 		if (cursor == WuiCursor::Arrow && glfwGetWindowAttrib(window, GLFW_MAXIMIZED) == GLFW_FALSE)
 		{
 			int border = 8;
@@ -1491,11 +1496,20 @@ namespace World::Wui
 			case WuiCursor::Hand: index = 6; shape = GLFW_HAND_CURSOR; break;
 			default: index = 0; shape = GLFW_ARROW_CURSOR; break;
 		}
+		// GLFW retains each window's shape and reapplies it on WM_SETCURSOR.
+		// Setting it again runs a synchronous Win32 hit test (WindowFromPoint),
+		// which can wait on an unrelated UI thread even for an unchanged cursor.
+		// Resolve the border shape before comparing so a resize still takes effect.
+		if (m_AppliedCursorIndex == index)
+			return;
 		static GLFWcursor* cursors[7] = { nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr };
 		if (!cursors[index])
 			cursors[index] = glfwCreateStandardCursor(shape);
 		if (cursors[index])
+		{
 			glfwSetCursor(window, cursors[index]);
+			m_AppliedCursorIndex = static_cast<int8_t>(index);
+		}
 	}
 }
 

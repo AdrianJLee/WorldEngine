@@ -18,14 +18,14 @@ namespace World::Asset
 	{
 		bool Culling = true;
 		bool Shadows = true;
+		// The two optional waits occupy former padding. Keep existing offsets.
+		uint8_t VulkanPresentWaitMs = 0;
 		uint32_t ShadowMapSize = 2048;
 		uint32_t MaxDirectionalLights = 1;
 		uint32_t MaxPointLights = 7;
 		bool GpuTiming = false;
 		bool Vsync = true;
 		bool Instancing = true;
-		// Optional bounded GPU wait for an OpenGL game window. Occupies the
-		// previous padding byte so existing member offsets remain unchanged.
 		uint8_t OpenGLPresentWaitMs = 0;
 		static constexpr uint8_t MaxPresentWaitMs = 8;
 		uint32_t Anisotropy = 1;
@@ -41,6 +41,7 @@ namespace World::Asset
 	static_assert(sizeof(RenderingSettings) == 32);
 	static_assert(offsetof(RenderingSettings, Culling) == 0);
 	static_assert(offsetof(RenderingSettings, Shadows) == 1);
+	static_assert(offsetof(RenderingSettings, VulkanPresentWaitMs) == 2);
 	static_assert(offsetof(RenderingSettings, ShadowMapSize) == 4);
 	static_assert(offsetof(RenderingSettings, MaxDirectionalLights) == 8);
 	static_assert(offsetof(RenderingSettings, MaxPointLights) == 12);

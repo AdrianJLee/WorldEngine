@@ -57,7 +57,7 @@ def stage(build, folder, args):
         ("renderer: opengl", f"renderer: {args.backend}"),
         ("  vsync: true", "  vsync: false"),
         ("  shadow_map_size: 2048", "  shadow_map_size: 1024"),
-        ("rendering:\n", f"rendering:\n  opengl_present_wait_ms: {args.present_wait}\n"),
+        ("rendering:\n", f"rendering:\n  {args.backend}_present_wait_ms: {args.present_wait}\n"),
     ]:
         check(text.count(old) == 1, f"Template changed, review benchmark override {old!r}")
         text = text.replace(old, new)
@@ -158,7 +158,9 @@ def collect(folder):
         elif "[cloth-stress] swipe16=" in line:
             check(int(re.search(r"swipe16=(\d+)", line)[1]) > 0, "Empty 16-segment swipe")
             swipes.add(int(re.search(r"frame=(\d+)", line)[1]))
-        elif "[cloth-cpu]" in line or "[cloth-gpu]" in line:
+        elif "[cloth-cpu]" in line or ("[cloth-gpu]" in line and "total_ms=" in line):
+            # An unavailable asynchronous timestamp is not a zero-cost draw.
+            # Keep the complete CPU/host sample and audit GPU coverage below.
             sample = {k: float(v) for k, v in NUMBER.findall(line)}
             frame = int(sample.pop("frame"))
             if "[cloth-cpu]" in line:
@@ -167,6 +169,7 @@ def collect(folder):
                 sample["publish_interval_ms"] = sample.pop("interval_ms")
                 cpu[frame] = sample
             else:
+                sample["render_draws"] = sample.pop("draws")
                 sample["render"] = sample.pop("vertices")
                 sample["gpu"] = sample.pop("total_ms")
                 gpu[frame] = sample
@@ -207,7 +210,9 @@ def collect(folder):
     check(seconds >= config["seconds"], "Not enough frames for this machine. Raise --frames.")
     for name in ("settle", "grab", "fast_cut", "consecutive_cuts", "consecutive_tears"):
         check(groups[name], "Stress phase did not execute: " + name)
-    check(all(r["draws"] == 3 for r in rows), "Missing cape, skirt or curtain")
+    check(all(r["draws"] == 3 and r["sim"] > 0 for r in rows), "Missing simulated fabric")
+    check(all(r["render_draws"] == 3 and r["render"] > 0 for r in rows if "gpu" in r),
+          "Missing cape, skirt or curtain drawing")
     check(any(r["steps"] > 0 for r in rows), "No fixed-step simulation recorded")
     check(all(r["cut_ms"] > 0 for r in groups["fast_cut"]), "Swipe did not reach the timed cut path")
     full = metrics(rows)
@@ -236,9 +241,12 @@ def main():
     parser.add_argument("--workers", default=8, type=int)
     parser.add_argument("--mask", default=0, type=lambda s: int(s, 0),
                         help="Optional affinity mask for the child process only")
-    parser.add_argument("--present-wait", default=4, type=int, choices=range(9))
+    parser.add_argument("--present-wait", type=int, choices=range(9),
+                        help="Optional frame wait in milliseconds (default OpenGL 4, Vulkan 6)")
     parser.add_argument("--strict", action="store_true", help="Fail if any frame exceeds 1/60 second")
     args = parser.parse_args()
+    if args.present_wait is None:
+        args.present_wait = 4 if args.backend == "opengl" else 6
     if sys.platform != "win32":
         parser.error("This benchmark launches the Windows Runtime")
     if min(args.workers, args.rounds, args.timeout) <= 0 or args.seconds < 7 or args.mask < 0:
