@@ -697,6 +697,18 @@ namespace World
 			[] { return RenderSettings::Get().Vsync == renderDefaults.Vsync; },
 			[writeRender] { return writeRender([](Asset::RenderingSettings& s) { s.Vsync = renderDefaults.Vsync; }); });
 
+		addNumber("opengl_present_wait_ms", "Rendering", SettingType::Int, SettingApply::Restart, "OpenGL present wait",
+			"Maximum wait for the current frame before swapping in the OpenGL runtime. Can reduce presentation spikes at the cost of peak throughput. Default 0 disables it.",
+			"ms", 0.0, double(Asset::RenderingSettings::MaxPresentWaitMs), 1.0,
+			[] { return std::to_string(RenderSettings::Get().OpenGLPresentWaitMs); },
+			[writeRender](const std::string& value, std::string*)
+			{
+				const auto ms = std::clamp(std::atoi(value.c_str()), 0, int(Asset::RenderingSettings::MaxPresentWaitMs));
+				return writeRender([ms](Asset::RenderingSettings& s) { s.OpenGLPresentWaitMs = uint8_t(ms); });
+			},
+			[] { return RenderSettings::Get().OpenGLPresentWaitMs == renderDefaults.OpenGLPresentWaitMs; },
+			[writeRender] { return writeRender([](Asset::RenderingSettings& s) { s.OpenGLPresentWaitMs = renderDefaults.OpenGLPresentWaitMs; }); });
+
 		addEnum("shadow_map", "Rendering", SettingApply::Restart, "Shadow Map Size",
 			"Shadow map size\nDirectional shadow map resolution (512-4096, power of two).\nTakes effect on the next launch.",
 			{ SettingOption { "512", "512" }, SettingOption { "1024", "1024" },

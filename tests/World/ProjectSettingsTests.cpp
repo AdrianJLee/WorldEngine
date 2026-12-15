@@ -882,6 +882,7 @@ namespace
 		CHECK(reg.Set("localization.fallback_locale", "en", &err));
 		CHECK(reg.Set("localization.supported_locales", "zh-CN, en", &err));
 		CHECK(reg.Set("culling", "false", &err));
+		CHECK(reg.Set("opengl_present_wait_ms", "8", &err));
 		CHECK(reg.Set("physics.gravity", "-12.5", &err));
 
 		// Check singletons immediately reflect forward writes.
@@ -894,6 +895,7 @@ namespace
 		CHECK(ScriptingSettings::Get().SandboxInstructionLimit == 40000ULL);
 		CHECK(LocalizationSettings::Get().DefaultLocale == "zh-CN");
 		CHECK(!RenderSettings::Get().Culling);
+		CHECK(RenderSettings::Get().OpenGLPresentWaitMs == 8u);
 		CHECK(Near(PhysicsSettings::Get().Gravity, -12.5f));
 
 		// Flush save -> reload from disk -> verify persistence and comment preservation.
@@ -907,6 +909,7 @@ namespace
 		CHECK(diskManifest.DisplayName == "TwoWay Showcase");
 		CHECK(diskManifest.Window.Width == 1600u && diskManifest.Window.Height == 900u);
 		CHECK(diskManifest.Window.Fullscreen);
+		CHECK(diskManifest.Rendering.OpenGLPresentWaitMs == 8u);
 		CHECK(diskManifest.Packaging.DefaultProfile == "shipping");
 		CHECK(diskManifest.Packaging.StripSourceTextures);
 		CHECK(diskManifest.Packaging.OutputDir == "dist/game");
@@ -932,6 +935,14 @@ namespace
 		revInput.MapPath = "input/backend_override.weinput";
 		revInput.MouseSensitivity = 3.2f;
 		InputSettings::Set(revInput);
+
+		Asset::RenderingSettings rendering = RenderSettings::Get();
+		rendering.OpenGLPresentWaitMs = 5;
+		RenderSettings::Set(rendering);
+		ClickAccessNode(panel, host, ctx, "settings.category.rendering");
+		const auto* waitNode = Wui::WuiAccessibility::Get().Find(Wui::HashId("settings.opengl_present_wait_ms"));
+		CHECK(waitNode != nullptr && waitNode->Value == "5");
+		CHECK(reg.ReadText("opengl_present_wait_ms") == "5");
 
 		// Render Audio category -> assert accessibility node matches backend value!
 		ClickAccessNode(panel, host, ctx, "settings.category.audio");
@@ -959,6 +970,9 @@ namespace
 		CHECK(ScriptingSettings::Get().IsDefault());
 		CHECK(LocalizationSettings::Get().IsDefault());
 		CHECK(RenderSettings::Get().Culling);
+		CHECK(RenderSettings::Get().OpenGLPresentWaitMs == 0u);
+		CHECK(Asset::ProjectManifest::Load(manifestPath, &diskManifest, &err));
+		CHECK(diskManifest.Rendering.OpenGLPresentWaitMs == 0u);
 		const Wui::WuiAccessNode* resetMapNode = Wui::WuiAccessibility::Get().Find(Wui::HashId("settings.input.map_path"));
 		CHECK(resetMapNode != nullptr && resetMapNode->Value == "input.weinput");
 

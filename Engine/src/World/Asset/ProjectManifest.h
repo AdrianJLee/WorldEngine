@@ -4,6 +4,7 @@
 #include "World/Core/Export.h"
 
 #include <filesystem>
+#include <cstddef>
 #include <string>
 #include <array>
 #include <cmath>
@@ -23,6 +24,10 @@ namespace World::Asset
 		bool GpuTiming = false;
 		bool Vsync = true;
 		bool Instancing = true;
+		// Optional bounded GPU wait for an OpenGL game window. Occupies the
+		// previous padding byte so existing member offsets remain unchanged.
+		uint8_t OpenGLPresentWaitMs = 0;
+		static constexpr uint8_t MaxPresentWaitMs = 8;
 		uint32_t Anisotropy = 1;
 		uint32_t Msaa = 1;
 		static constexpr bool IsValidMsaa(uint32_t samples)
@@ -33,6 +38,19 @@ namespace World::Asset
 		static constexpr float MinRenderScale = 0.25f;
 		static constexpr float MaxRenderScale = 2.0f;
 	};
+	static_assert(sizeof(RenderingSettings) == 32);
+	static_assert(offsetof(RenderingSettings, Culling) == 0);
+	static_assert(offsetof(RenderingSettings, Shadows) == 1);
+	static_assert(offsetof(RenderingSettings, ShadowMapSize) == 4);
+	static_assert(offsetof(RenderingSettings, MaxDirectionalLights) == 8);
+	static_assert(offsetof(RenderingSettings, MaxPointLights) == 12);
+	static_assert(offsetof(RenderingSettings, GpuTiming) == 16);
+	static_assert(offsetof(RenderingSettings, Vsync) == 17);
+	static_assert(offsetof(RenderingSettings, Instancing) == 18);
+	static_assert(offsetof(RenderingSettings, OpenGLPresentWaitMs) == 19);
+	static_assert(offsetof(RenderingSettings, Anisotropy) == 20);
+	static_assert(offsetof(RenderingSettings, Msaa) == 24);
+	static_assert(offsetof(RenderingSettings, RenderScale) == 28);
 
 	enum class CollisionResponse : uint8_t
 	{

@@ -92,6 +92,7 @@ namespace
 		CHECK(manifest.Rendering.MaxPointLights == 7u);
 		CHECK(!manifest.Rendering.GpuTiming);
 		CHECK(manifest.Rendering.Vsync);
+		CHECK(manifest.Rendering.OpenGLPresentWaitMs == 0u);
 		CHECK(manifest.Rendering.Instancing);
 		CHECK(manifest.Rendering.Anisotropy == 1u);
 		CHECK(manifest.Physics.FixedStepHz == 60u);
@@ -112,6 +113,7 @@ namespace
 			"  max_point_lights: 4\n"
 			"  gpu_timing: true\n"
 			"  vsync: false\n"
+			"  opengl_present_wait_ms: 8\n"
 			"  instancing: false\n"
 			"  anisotropy: 8\n"
 			"  render_scale: 0.5\n"
@@ -130,6 +132,7 @@ namespace
 		CHECK(manifest.Rendering.MaxPointLights == 4u);
 		CHECK(manifest.Rendering.GpuTiming);
 		CHECK(!manifest.Rendering.Vsync);
+		CHECK(manifest.Rendering.OpenGLPresentWaitMs == 8u);
 		CHECK(!manifest.Rendering.Instancing);
 		CHECK(manifest.Rendering.Anisotropy == 8u);
 		CHECK(manifest.Rendering.RenderScale > 0.49f && manifest.Rendering.RenderScale < 0.51f);
@@ -152,6 +155,19 @@ namespace
 		CHECK(reloaded.Rendering.MaxPointLights == 4u);
 		CHECK(reloaded.Rendering.GpuTiming);
 		CHECK(!reloaded.Rendering.Vsync);
+		CHECK(reloaded.Rendering.OpenGLPresentWaitMs == 8u);
+		reloaded.Rendering.OpenGLPresentWaitMs = 0;
+		CHECK(World::Asset::ProjectManifest::Save(manifestPath, reloaded, &error));
+		World::Asset::ProjectManifest reset;
+		CHECK(World::Asset::ProjectManifest::Load(manifestPath, &reset, &error));
+		CHECK(reset.Rendering.OpenGLPresentWaitMs == 0u);
+		for (const char* invalid : { "-1", "9", "256", "0.5", "not_a_number" })
+		{
+			WriteText(manifestPath, BaseManifest(std::string("rendering:\n  opengl_present_wait_ms: ") + invalid + "\n"));
+			World::Asset::ProjectManifest rejected;
+			CHECK(!World::Asset::ProjectManifest::Load(manifestPath, &rejected, &error));
+			CHECK(error.find("opengl_present_wait_ms") != std::string::npos);
+		}
 		CHECK(!reloaded.Rendering.Instancing);
 		CHECK(reloaded.Rendering.Anisotropy == 8u);
 		CHECK(reloaded.Rendering.RenderScale > 0.49f && reloaded.Rendering.RenderScale < 0.51f);

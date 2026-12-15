@@ -110,6 +110,48 @@ float4 PSMain(VS_OUTPUT input) : SV_Target0
     float3 bentAccum = float3(0.0f, 0.0f, 0.0f);
     float weightSum = 0.0f;
 
+    if ((u_ModeFlags.z & 256u) != 0u)
+    {
+        // Raw visibility is stored at the origin of the full-sized texture.
+        // Reconstruct at output resolution using the same depth and normal
+        // samples that generated it. Reject incompatible foreground/background
+        // taps, especially along thin fabric edges and freshly opened cuts.
+        const float2 grid = ceil(u_ScreenParams.xy * 0.5f);
+        // Each raw cell was traced at full-res pixel (2*x, 2*y). This
+        // mapping stays exact for 1-pixel targets and odd viewport sizes.
+        const float2 pixel = (uv * u_ScreenParams.xy - 0.5f) * 0.5f;
+        const float2 base = floor(pixel + 0.5f);
+        [unroll] for (int y = -1; y <= 1; ++y)
+        {
+            [unroll] for (int x = -1; x <= 1; ++x)
+            {
+                const float2 cell = clamp(base + float2(float(x), float(y)), float2(0.0f), grid - 1.0f);
+                const float2 surfaceUv = (2.0f * cell + 0.5f) * texel;
+                const float4 neighbour = u_GBufferTexture.SampleLevel(surfaceUv, 0.0f);
+                const float depth = u_DepthTexture.SampleLevel(surfaceUv, 0.0f).r;
+                const float z = ReconstructLinearViewDepth(surfaceUv, depth);
+                const float n = saturate(dot(centerN, OctDecodeNormal(neighbour.xy)));
+                const float n2 = n * n;
+                const float n4 = n2 * n2;
+                // Quadratic B-spline weights avoid locking the stochastic
+                // contact pattern to the half-resolution pixel lattice.
+                const float2 delta = abs(pixel - base - float2(float(x), float(y)));
+                const float2 tail = max(1.5f - delta, 0.0f);
+                const float2 kernel = lerp(0.75f - delta * delta, 0.5f * tail * tail, step(0.5f, delta));
+                const float spatial = kernel.x * kernel.y;
+                const float valid = (neighbour.w >= -0.5f && depth < 0.99999f) ? 1.0f : 0.0f;
+                const float w = spatial * n4 * n4 * exp(-abs(centerZ - z) / depthSigma) * valid;
+                const float4 ao = u_AoTexture.SampleLevel((cell + 0.5f) * texel, 0.0f);
+                accum += ao.rg * w;
+                bentAccum += OctDecodeNormal(ao.ba) * w;
+                weightSum += w;
+            }
+        }
+        const float2 visibility = weightSum > 1e-5f ? saturate(accum / weightSum) : float2(1.0f);
+        const float3 bent = dot(bentAccum, bentAccum) > 1e-6f ? normalize(bentAccum) : centerN;
+        return float4(visibility, OctEncodeNormal(bent));
+    }
+
     [unroll] for (int dy = -2; dy <= 2; ++dy)
     {
         [unroll] for (int dx = -2; dx <= 2; ++dx)

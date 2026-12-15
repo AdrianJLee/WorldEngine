@@ -109,7 +109,12 @@ float IntegrateHorizonArc(float h1, float h2, float nAngle)
 [shader("fragment")]
 float4 PSMain(VS_OUTPUT input) : SV_Target0
 {
-    const float2 uv = input.v_TexCoord;
+    // Quantize on the compact grid first. At even sizes the interpolated
+    // full-res coordinate lies on an integer boundary, so flooring it directly
+    // can disagree with the denoiser by a texel on either side of a silhouette.
+    const bool compact = (u_ModeFlags.z & 256u) != 0u;
+    const float2 cell = floor(input.v_TexCoord * ceil(u_ScreenParams.xy * 0.5f));
+    const float2 uv = compact ? (2.0f * cell + 0.5f) * u_ScreenParams.zw : input.v_TexCoord;
     const float4 gbuf = u_GBufferTexture.Sample(uv);
     const float depth = u_DepthTexture.Sample(uv).r;
 
@@ -125,7 +130,7 @@ float4 PSMain(VS_OUTPUT input) : SV_Target0
     const float viewDepth = max(-viewPos.z, 0.05f);
     const float3 viewDir = normalize(-viewPos);
 
-    const float2 pixelCoord = uv * u_ScreenParams.xy;
+    const float2 pixelCoord = compact ? cell + 0.5f : uv * u_ScreenParams.xy;
     const float temporalPhase = ((u_ModeFlags.z & 128u) != 0u) ? frac(fmod(u_IndirectParams.z, 64.0f) * 0.61803399f) : 0.0f;
     const float noiseAngle = frac(InterleavedGradientNoise(pixelCoord) + temporalPhase);
     const float noiseStep = frac(InterleavedGradientNoise(pixelCoord + float2(17.3f, 31.7f)) + frac(temporalPhase * 1.61803399f));

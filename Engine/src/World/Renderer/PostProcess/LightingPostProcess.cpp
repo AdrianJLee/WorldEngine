@@ -2515,18 +2515,27 @@ namespace World
 		Rhi::Handle<Rhi::Texture> activeAoTexture = m_BlackDummyTexture;
 		if (runAo && m_GtaoPipeline && m_AoDenoisePipeline)
 		{
-			auto gtaoSet = bindPassSet(passUbo, inputs.HdrColor, m_BlackDummyTexture, m_BlackDummyTexture,
+			PostLightingUniforms aoUbo = passUbo;
+			const bool compactAo = passUbo.ModeFlags.y < 2u;
+			// The extra bit is pass-local, not part of the component's 8-bit flags.
+			if (compactAo) aoUbo.ModeFlags.z |= 1u << 8u;
+			auto gtaoSet = bindPassSet(aoUbo, inputs.HdrColor, m_BlackDummyTexture, m_BlackDummyTexture,
 				m_BlackDummyTexture, m_BlackDummyTexture, activeHiZ0, activeHiZ2, true, true);
 			cmd->BeginRenderPass(m_AoRenderPass, m_AoRawFramebuffer, {});
-			cmd->SetViewport({ 0.0f, 0.0f, static_cast<float>(m_Width), static_cast<float>(m_Height), 0.0f, 1.0f });
-			cmd->SetScissor({ 0, 0, m_Width, m_Height });
+			// At low/medium quality trace one visibility sample per 2x2 tile.
+			// Reuse the existing allocation so quality changes never need to stall
+			// or replace framebuffers. Only the denoiser reads this subrectangle.
+			const uint32_t aoWidth = compactAo ? (m_Width + 1u) / 2u : m_Width;
+			const uint32_t aoHeight = compactAo ? (m_Height + 1u) / 2u : m_Height;
+			cmd->SetViewport({ 0.0f, 0.0f, static_cast<float>(aoWidth), static_cast<float>(aoHeight), 0.0f, 1.0f });
+			cmd->SetScissor({ 0, 0, aoWidth, aoHeight });
 			cmd->BindPipeline(m_GtaoPipeline);
 			cmd->BindDescriptorSet(gtaoSet, 0);
 			drawFullscreenQuad();
 			cmd->EndRenderPass();
 			transitionTexture(m_AoRawTexture, Rhi::ResourceState::ColorAttachment, Rhi::ResourceState::ShaderReadOnly);
 
-			auto denoiseSet = bindPassSet(passUbo, inputs.HdrColor, m_AoRawTexture, m_BlackDummyTexture,
+			auto denoiseSet = bindPassSet(aoUbo, inputs.HdrColor, m_AoRawTexture, m_BlackDummyTexture,
 				m_BlackDummyTexture, m_BlackDummyTexture, activeHiZ0, activeHiZ2, true, true);
 			cmd->BeginRenderPass(m_AoRenderPass, m_AoFilteredFramebuffer, {});
 			cmd->SetViewport({ 0.0f, 0.0f, static_cast<float>(m_Width), static_cast<float>(m_Height), 0.0f, 1.0f });

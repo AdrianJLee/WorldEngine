@@ -3,6 +3,7 @@
 
 #include "World/Asset/ProjectManifest.h"
 #include "World/Core/Application.h"
+#include "World/Core/EngineHostMode.h"
 #include "World/Renderer/Legacy/Gfx/RenderCommand.h"
 #include "World/Renderer/Legacy/Gfx/VertexArray.h"
 #include "World/Renderer/Legacy/Gfx/Shader.h"
@@ -509,6 +510,27 @@ namespace World
 	void Renderer::EndFrame()
 	{
 		const uint32_t slot = FrameSlot();
+		// On a busy desktop a long GL command queue can make SwapBuffers
+		// absorb an extra frame at irregular intervals. Let a game opt into a
+		// bounded wait on its own submission, without waiting for device idle.
+		// Native multi-window editor contexts must keep independent timelines.
+		if (m_Device && s_GlQueue && s_BackendName == "opengl" && EngineEnvironment::IsPureGameRuntime())
+		{
+			const auto waitMs = std::min(RenderSettings::Get().OpenGLPresentWaitMs, Asset::RenderingSettings::MaxPresentWaitMs);
+			if (waitMs)
+			{
+				auto& fence = s_FrameFences[slot];
+				if (!fence) fence = m_Device->CreateFence(false);
+				if (fence)
+				{
+					Rhi::SubmitInfo marker;
+					marker.Fence = fence;
+					s_GlQueue->Submit(marker);
+					fence->Wait(uint64_t(waitMs) * 1'000'000u);
+					fence->Reset();
+				}
+			}
+		}
 		if (s_FrameHadSubmission && !s_FrameFenceSubmitted[slot]
 			&& m_Device && s_BackendName == "vulkan" && s_ActivePresent && s_ActivePresent->Queue)
 		{

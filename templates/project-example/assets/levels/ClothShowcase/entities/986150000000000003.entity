@@ -21,11 +21,12 @@ Entity:
     Primary: true
     FixedAspectRatio: false
   World::LightingSettingsComponent:
+    QualityPreset: 1
     TonemapMode: 1
     ExposureEV: -0.18
     Saturation: 0.92
     Contrast: 0.97
     BloomIntensity: 0.07
-    Flags: 143
+    Flags: 135
   World::LevelEntityComponent:
     DataLayerMask: 1

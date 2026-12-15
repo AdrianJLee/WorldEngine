@@ -149,6 +149,8 @@
   "settings.shadows": "方向光阴影",
   "settings.shadows.tooltip": "方向光阴影\n从主方向光渲染一张阴影贴图。\n默认:开。立即生效。",
   "settings.vsync": "垂直同步",
+  "settings.opengl_present_wait_ms": "OpenGL 呈现等待",
+  "settings.opengl_present_wait_ms.tooltip": "OpenGL 运行时交换画面前，最多等待本帧 GPU 工作完成的时间。可减轻呈现耗时波动，也可能降低峰值帧率。范围 0 到 8 毫秒，默认 0 关闭。重新启动游戏后生效。",
   "settings.vsync.tooltip": "垂直同步\n呈现前等待显示器刷新(防撕裂,同时把帧率限制在刷新率)。\n默认:开。立即生效(会重建交换链)。",
   "settings.shadow_map": "阴影贴图尺寸",
   "settings.shadow_map.tooltip": "阴影贴图尺寸\n方向光阴影贴图的分辨率(512-4096,2 的幂)。\n下次启动生效。",
