@@ -111,7 +111,12 @@ VS_OUTPUT VSMain(VS_INPUT input, uint vertexId : SV_VertexID)
     VS_OUTPUT output;
     const float3 localPos = ApplyMorphPos(vertexId, input.a_Position);
     const float4 currWorld = mul(u_Model, float4(localPos, 1.0f));
-    const float4 prevWorld = mul(u_PrevModel, float4(localPos, 1.0f));
+    // ClothDeform stores the prior rendered vertex, including its wrinkle displacement.
+    // Topology changes initialize this channel to the new position for one frame.
+    float3 prevPos = localPos;
+    if ((u_EntityId.z & (1 << 17)) != 0 && vertexId < (uint)u_EntityId.w)
+        prevPos = u_VertexExt[vertexId].Joints1.xyz;
+    const float4 prevWorld = mul(u_PrevModel, float4(prevPos, 1.0f));
     output.Position = mul(u_CurrJitteredVP, currWorld);
     output.v_CurrClip = mul(u_CurrUnjitteredVP, currWorld);
     output.v_PrevClip = mul(u_PrevUnjitteredVP, prevWorld);

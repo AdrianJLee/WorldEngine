@@ -17,6 +17,8 @@
 namespace World
 {
 	class Scene;
+	struct ClothCollider;
+	struct ClothBodyCorrection;
 
 	struct DebugLine
 	{
@@ -62,6 +64,12 @@ namespace World
 		void RefreshAllBodyFilters();
 
 		bool ApplyLinearImpulse(entt::entity entity, const glm::vec3& impulse);
+		// Teleport a participating dynamic rigid body to this run's initial
+		// world pose, clear its velocities and wake it for the next step.
+		bool ResetRigidBody3D(entt::entity entity);
+		void CollectClothColliders(const glm::vec3& minBounds, const glm::vec3& maxBounds,
+			entt::entity exclude, float dt, std::vector<ClothCollider>& appendTo) const;
+		void ApplyClothFeedback(const std::vector<ClothBodyCorrection>& corrections);
 		void ApplyAngularImpulse(entt::entity entity, const glm::vec3& angularImpulse);
 		bool SetLinearVelocity(entt::entity entity, const glm::vec3& velocity);
 		glm::vec3 GetLinearVelocity(entt::entity entity) const;

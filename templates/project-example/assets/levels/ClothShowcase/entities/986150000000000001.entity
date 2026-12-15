@@ -1,0 +1,24 @@
+ChunkID: 0
+Entity:
+  World::UUIDComponent:
+    ID:
+      m_UUID: 986150000000000001
+  World::TagComponent:
+    Tag: "Slate floor"
+  World::TransformComponent:
+    Location: [0, -0.06, 0]
+    Rotation: [0, 0, 0, 1]
+    Scale: [5.0, 0.06, 4.0]
+  World::MeshRendererComponent:
+    Primitive: 0
+    MeshIndex: 0
+    Color: [1, 1, 1, 1]
+    Mesh: "engine/models/primitives/cube.wmodel"
+    Material: "materials/cloth/studio_slate.wmat"
+  World::RigidBody3DComponent:
+    Type: 0
+    Friction: 0.65
+  World::BoxCollider3DComponent:
+    HalfExtents: [1, 1, 1]
+  World::LevelEntityComponent:
+    DataLayerMask: 1

@@ -1,0 +1,15 @@
+# WorldEngine material asset. Colors are in sRGB space.
+FormatVersion: 3
+AssetId: 0xEC107A0B16C0B007
+Name: "Maritime signal"
+BaseColor: [1, 1, 1, 1]
+AlbedoTexture: "textures/cloth/maritime.wtex"
+Metallic: 0
+Roughness: 0.65
+Subsurface: 0.18
+SubsurfaceColor: [1, 1, 1]
+Anisotropy: 0.25
+Sheen: 0.41
+ShadingModel: DefaultLit
+BlendMode: Opaque
+DoubleSided: true

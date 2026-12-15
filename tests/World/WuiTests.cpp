@@ -7106,6 +7106,33 @@ int main()
 			}
 
 			{
+				// Holding a numeric drag owns the keyboard. A subsequent viewport
+				// click must work on its first press, even if this bar retains focus.
+				WuiContext ctx;
+				const auto id = HashId("test.numeric.dragbar_ownership");
+				const WuiRect rect { 40.f, 290.f, 200.f, 24.f };
+				float value = 0.5f;
+				auto paint = [&](float x, bool held, bool click, bool release, bool expected) {
+					WuiInputState input;
+					input.ViewportSize = {1280,720};
+					input.MousePos = {x,rect.Y+rect.H*.5f};
+					input.MouseClicked[0] = click;
+					input.MouseDown[0] = held;
+					input.MouseReleased[0] = release;
+					ctx.BeginFrame(input);
+					DragBarFloat(ctx,id,rect,value,0.f,1.f,theme,WuiNumberStyle{});
+					CHECK(ctx.IsTextInputActive()==expected);
+					ctx.EndFrame();
+				};
+				paint(rect.X+12.f,true,true,false,true);
+				paint(rect.X+rect.W+8.f,true,false,false,true);
+				paint(rect.X+rect.W+8.f,false,false,true,false);
+				CHECK(ctx.Focus()==id);
+				paint(rect.X+rect.W+8.f,true,true,false,false);
+				WuiTextFocus::Get().Clear();
+			}
+
+			{
 				WuiContext ctx;
 				const WuiId barId = HashId("test.numeric.dragbar_select");
 				const WuiRect barRect { 40.0f, 290.0f, 200.0f, 22.0f };

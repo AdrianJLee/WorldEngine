@@ -507,6 +507,8 @@ void EnsureMeshBuffersFor(State& state, const Ref<Mesh>& mesh){
 				return;
 
 			const MeshDesc& desc = mesh->GetDesc();
+			if (desc.VertexData.empty() || desc.Indices.empty())
+				return; // GPU-only streams are registered by their owner.
 			Rhi::BufferDesc vertexDesc;
 			vertexDesc.Size = desc.VertexData.size();
 			vertexDesc.Usage = Rhi::BufferUsageVertex;
@@ -626,6 +628,9 @@ uint32_t SubmitObject(State& state, const Ref<Mesh>& mesh, const Ref<Material>& 
 					else if (desc->BlendMode == MaterialBlendMode::Transparent)
 						pipeline = (desc->DoubleSided && state.TransparentPipelineDoubleSided)
 							? &state.TransparentPipelineDoubleSided : &state.TransparentPipeline;
+					else if (desc->BlendMode == MaterialBlendMode::Opaque && desc->DoubleSided && !lodFade &&
+						(uniforms.EntityId.z & (1 << 18)) != 0 && cached->second.ClothEmptyProbeGrid)
+						pipeline = &state.ClothOpaquePipeline;
 					else if (desc->DoubleSided && state.PipelineDoubleSided)
 						pipeline = &state.PipelineDoubleSided;
 				}
@@ -1118,6 +1123,7 @@ void Renderer3D::Init(){
 		}
 		state.Pipeline = pipelines.Solid;
 		state.PipelineDoubleSided = pipelines.SolidDoubleSided;
+		state.ClothOpaquePipeline = pipelines.ClothOpaque;
 		state.InstancedPipeline = pipelines.Instanced;
 		state.InstancedPipelineDoubleSided = pipelines.InstancedDoubleSided;
 		state.TransparentPipeline = pipelines.Transparent;
@@ -1137,6 +1143,7 @@ void Renderer3D::Init(){
 		state.SkinnedShadowPipeline = pipelines.SkinnedShadow;
 		state.SkinnedShadowPipelineDoubleSided = pipelines.SkinnedShadowDoubleSided;
 		state.VelocityPipeline = pipelines.Velocity;
+		state.VelocityClothPipeline = pipelines.VelocityCloth;
 		state.VelocitySkinnedPipeline = pipelines.VelocitySkinned;
 
 		{

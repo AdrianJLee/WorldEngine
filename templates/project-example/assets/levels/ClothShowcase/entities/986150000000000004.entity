@@ -1,0 +1,31 @@
+ChunkID: 0
+Entity:
+  World::UUIDComponent:
+    ID:
+      m_UUID: 986150000000000004
+  World::TagComponent:
+    Tag: "Moving mannequin"
+  World::TransformComponent:
+    Location: [-0.765, 0.035, 0.22]
+    Rotation: [0, 0.965925826, 0, 0.258819045]
+    Scale: [1, 1, 1]
+  World::SkinnedMeshRendererComponent:
+    Mesh: "engine/models/characters/mannequin.wmodel"
+    MeshIndex: 0
+    Material: ""
+    CastShadow: 1
+    SkinningMode: 1
+  World::AnimGraphComponent:
+    AnimGraphAsset: "engine/animation/mannequin_locomotion.wanimgraph"
+    PlaybackSpeed: 1
+    RootMotion: 0
+    EnableRootMotion: 0
+    RootMotionScale: 1
+  World::AnimOptimizationComponent:
+    FullRateDist: 18
+    HalfRateDist: 40
+    QuarterRateDist: 80
+    DisableSecondaryDist: 30
+    Enabled: 1
+  World::LevelEntityComponent:
+    DataLayerMask: 2

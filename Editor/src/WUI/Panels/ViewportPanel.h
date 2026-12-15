@@ -1,6 +1,7 @@
 ﻿#pragma once
 
 #include "WUI/Common/ViewportHost.h"
+#include "WUI/Panels/ClothAuthoring.h"
 #include "World/Scene/Components.h"
 #include "World/WUI/WuiAccessibility.h"
 #include "World/WUI/WuiWidget.h"
@@ -142,6 +143,7 @@ namespace World
 
 	private:
 		ViewportHost& m_Host;
+		ClothAuthoring::Stroke m_ClothStroke;
 		std::shared_ptr<Wui::WuiBox> m_Root;
 		std::shared_ptr<Wui::WuiImage> m_SceneImage;
 		std::shared_ptr<Wui::WuiBox> m_ToolPill;

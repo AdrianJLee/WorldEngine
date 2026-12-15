@@ -1,0 +1,42 @@
+ChunkID: 0
+Entity:
+  World::UUIDComponent:
+    ID:
+      m_UUID: 986150000000000005
+  World::TagComponent:
+    Tag: "Garnet cape"
+  World::TransformComponent:
+    Location: [0, 0, 0]
+    Rotation: [0, 0, 0, 1]
+    Scale: [1, 1, 1]
+  World::ClothComponent:
+    Fabric: "cloth/cape.wcloth"
+    TargetEntityUuid: 986150000000000004
+    Width: 0.62
+    Length: 1.02
+    WindScale: 0.9
+    Columns: 25
+    Rows: 33
+    Shape: 2
+    Preset: 3
+    Enabled: 1
+    Detail: 5
+    AutoLod: 0
+  World::ClothInteractionComponent:
+    GravityScale: 1
+    CapsuleRadius: 0.09
+    CollisionGroup: 1
+    CollideSkeleton: 1
+    CollideWorld: 1
+    SelfCollision: 1
+    InterCollision: 1
+    TwoWay: 0
+    Tearing: 0
+    Cutting: 1
+    Substeps: 2
+    Iterations: 3
+    OverrideMaterial: 0
+    Enabled: 1
+    AllowGrab: 1
+  World::LevelEntityComponent:
+    DataLayerMask: 2

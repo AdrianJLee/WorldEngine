@@ -172,6 +172,12 @@ namespace World
 			requestDenseShadowLod(entity, smr.Mesh, smr.CastShadow, registry);
 			prefetchMaterialTextures(smr.Material);
 		}
+		for (const entt::entity entity : registry.view<ClothComponent>())
+		{
+			const auto& cloth = registry.get<ClothComponent>(entity);
+			if (cloth.Enabled && scene.IsEntityInActiveDataLayers(entity))
+				prefetchMaterialTextures(cloth.Material);
+		}
 		for (const entt::entity entity : registry.view<MeshCollider3DComponent>())
 			request(registry.get<MeshCollider3DComponent>(entity).Mesh);
 		for (const entt::entity entity : registry.view<DecalComponent>())

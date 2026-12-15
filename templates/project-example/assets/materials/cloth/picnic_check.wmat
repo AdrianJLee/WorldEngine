@@ -1,0 +1,15 @@
+# WorldEngine material asset. Colors are in sRGB space.
+FormatVersion: 3
+AssetId: 0xEC107A0B16C0B006
+Name: "Gingham cotton"
+BaseColor: [0.94, 0.94, 0.94, 1]
+AlbedoTexture: "textures/cloth/gingham.wtex"
+Metallic: 0
+Roughness: 0.79
+Subsurface: 0.13
+SubsurfaceColor: [0.94, 0.94, 0.94]
+Anisotropy: 0.21
+Sheen: 0.34
+ShadingModel: DefaultLit
+BlendMode: Opaque
+DoubleSided: true

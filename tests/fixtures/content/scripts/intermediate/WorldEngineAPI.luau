@@ -556,6 +556,10 @@ function Input:IsMouseButtonJustPressed(button) end
 ---@return boolean
 function Input:IsMouseButtonJustReleased(button) end
 
+---Viewport-local pointer in physical pixels {x,y,width,height,active}. Use with Camera.ScreenPointToRay. Inactive outside the game view or during UI capture.
+---@return table
+function Input:ViewportPointer() end
+
 -- Global service table 'Level': read-only; there is no runtime constructor.
 ---Read-only level/flow service table; scene handles and host callbacks are not exposed.
 ---@class Level
@@ -1023,7 +1027,7 @@ function Music:Stop(fadeSeconds) end
 function Music:RegisterTrack(trackId, soundEvent, bpm, beatsPerBar) end
 
 -- Global service table 'Physics': read-only; there is no runtime constructor.
----Read-only physics service table for 2D/3D raycasts, sweeps, overlaps, and kinematic character control.
+---Read-only physics service table for scene queries, rigid bodies, character control and interactive cloth.
 ---@class Physics
 Physics = {}
 
@@ -1254,6 +1258,77 @@ function Physics:TriggerFracture(entityId, impulse) end
 ---Return the number of active simulated 3D rigid bodies in the current scene.
 ---@return number
 function Physics:GetActiveBodyCount() end
+
+---Cast a world-space ray at the visible cloth. Returns Hit, Point, Distance in metres, zero-based Vertex and Triangle. BodyDistance is the nearest active skeletal capsule in metres, or -1, even on a cloth miss.
+---@param entity Entity|number Cloth owner or numeric handle in the active scene.
+---@param ox number
+---@param oy number
+---@param oz number
+---@param dx number
+---@param dy number
+---@param dz number
+---@return table
+function Physics:ClothRaycast(entity, ox, oy, oz, dx, dy, dz) end
+
+---Grab or move a free vertex to a world-space target in metres. Returns false for pinned or unavailable vertices.
+---@param entity Entity|number Cloth owner or numeric handle in the active scene.
+---@param vertex number Zero-based simulation vertex.
+---@param x number
+---@param y number
+---@param z number
+---@return boolean
+function Physics:ClothGrab(entity, vertex, x, y, z) end
+
+---Release this cloth's transient grab.
+---@param entity Entity|number Cloth owner or numeric handle in the active scene.
+---@return boolean
+function Physics:ClothRelease(entity) end
+
+---Cut between world-space endpoints A and B. Returns the number of separated segments, zero if disabled or missed.
+---@param entity Entity|number Cloth owner or numeric handle in the active scene.
+---@param ax number
+---@param ay number
+---@param az number
+---@param bx number
+---@param by number
+---@param bz number
+---@param radius number Stroke radius in metres [0,1].
+---@return number
+function Physics:ClothCut(entity, ax, ay, az, bx, by, bz, radius) end
+
+---Restore rest topology and release grabs on the next cloth update.
+---@param entity Entity|number Cloth owner or numeric handle in the active scene.
+---@return boolean
+function Physics:ClothReset(entity) end
+
+---Pause or resume this cloth independently of the scene.
+---@param entity Entity|number Cloth owner or numeric handle in the active scene.
+---@param paused boolean Freeze this cloth only.
+---@return boolean
+function Physics:ClothSetPaused(entity, paused) end
+
+---Queue one fixed tick and leave this cloth paused.
+---@param entity Entity|number Cloth owner or numeric handle in the active scene.
+---@return boolean
+function Physics:ClothStep(entity) end
+
+---Returns Ready, Error, Paused, Sleeping, Revision, TopologyRevision, Vertices, Triangles, Contacts, MaxPenetration (m), MaxSpeed (m/s), SolverMs, TornEdges, CutSegments. A vertex adds Position, Previous, Normal, Pin, Contact and Stress.
+---@param entity Entity|number Cloth owner or numeric handle in the active scene.
+---@param vertex number? Optional zero-based simulation vertex.
+---@return table
+function Physics:ClothStats(entity, vertex) end
+
+---Reset a participating dynamic body to its starting world pose, clear velocity and wake it. Returns false when unavailable.
+---@param entity Entity|number Dynamic 3D body or its handle in the active scene.
+---@return boolean
+function Physics:ResetRigidBody3D(entity) end
+
+---Cut a continuous surface stroke as a batch. Returns the number of separated segments.
+---@param entity Entity|number Cloth owner or numeric handle in the active scene.
+---@param points table Ordered array of 2–65 world-space points with numeric x, y and z.
+---@param radius number Blade radius in metres [0,1].
+---@return number
+function Physics:ClothCutStroke(entity, points, radius) end
 
 -- Global service table 'Camera': read-only; there is no runtime constructor.
 ---Read-only camera service table for virtual camera tracking, damping, deadzone, screen shake, and position queries.
@@ -2867,6 +2942,52 @@ function ui:trail2D(pointsTable, width, colorHex) end
 ---@field Thickness number
 ---@field Color vec4
 
+-- Component fields are exposed through Entity:GetComponent("ClothComponent"); there is no runtime global named ClothComponent.
+---@class ClothComponent
+---@field Fabric string
+---@field Material string
+---@field TargetEntityUuid number
+---@field Width number
+---@field Length number
+---@field WindScale number
+---@field TargetSubmesh number
+---@field Columns number
+---@field Rows number
+---@field Shape number
+---@field Preset number
+---@field Enabled number
+---@field Detail number
+---@field DebugView number
+---@field AutoLod number
+
+-- Component fields are exposed through Entity:GetComponent("ClothInteractionComponent"); there is no runtime global named ClothInteractionComponent.
+---@class ClothInteractionComponent
+---@field Density number
+---@field WarpCompliance number
+---@field WeftCompliance number
+---@field ShearCompliance number
+---@field BendCompliance number
+---@field Damping number
+---@field Friction number
+---@field Thickness number
+---@field TearStrain number
+---@field AirDrag number
+---@field GravityScale number
+---@field CapsuleRadius number
+---@field CollisionGroup number
+---@field CollideSkeleton number
+---@field CollideWorld number
+---@field SelfCollision number
+---@field InterCollision number
+---@field TwoWay number
+---@field Tearing number
+---@field Cutting number
+---@field Substeps number
+---@field Iterations number
+---@field OverrideMaterial number
+---@field Enabled number
+---@field AllowGrab number
+
 -- Component fields are exposed through Entity:GetComponent("CompositeCollider2DComponent"); there is no runtime global named CompositeCollider2DComponent.
 ---@class CompositeCollider2DComponent
 ---@field GeometryType number
@@ -3757,6 +3878,10 @@ function ui:trail2D(pointsTable, width, colorHex) end
 ---@field CircleCollider2D string Short alias for "CircleCollider2DComponent".
 ---@field CircleRendererComponent string Registered component type name "CircleRendererComponent".
 ---@field CircleRenderer string Short alias for "CircleRendererComponent".
+---@field ClothComponent string Registered component type name "ClothComponent".
+---@field Cloth string Short alias for "ClothComponent".
+---@field ClothInteractionComponent string Registered component type name "ClothInteractionComponent".
+---@field ClothInteraction string Short alias for "ClothInteractionComponent".
 ---@field CompositeCollider2DComponent string Registered component type name "CompositeCollider2DComponent".
 ---@field CompositeCollider2D string Short alias for "CompositeCollider2DComponent".
 ---@field ConvexCollider3DComponent string Registered component type name "ConvexCollider3DComponent".

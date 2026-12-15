@@ -1,0 +1,30 @@
+ChunkID: 0
+Entity:
+  World::UUIDComponent:
+    ID:
+      m_UUID: 986150000000000021
+  World::TagComponent:
+    Tag: "Copper test weight"
+  World::TransformComponent:
+    Location: [0, 1.32, 0]
+    Rotation: [0, 0, 0, 1]
+    Scale: [0.15, 0.15, 0.15]
+  World::MeshRendererComponent:
+    Primitive: 1
+    MeshIndex: 0
+    Color: [1, 1, 1, 1]
+    Mesh: "models/cloth/copper_load.wmodel"
+    Material: "materials/cloth/copper.wmat"
+  World::RigidBody3DComponent:
+    Type: 2
+    Mass: 0.15
+    Friction: 0.62
+    Restitution: 0
+    LinearDamping: 0.15
+    AngularDamping: 0.2
+    UseGravity: true
+    Ccd: true
+  World::SphereCollider3DComponent:
+    Radius: 1
+  World::LevelEntityComponent:
+    DataLayerMask: 8

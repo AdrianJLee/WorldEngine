@@ -1,0 +1,17 @@
+ChunkID: 0
+Entity:
+  World::UUIDComponent:
+    ID:
+      m_UUID: 986150000000000014
+  World::TagComponent:
+    Tag: "Edge light"
+  World::TransformComponent:
+    Location: [-1.2, 2.5, -0.95]
+    Rotation: [0, 0, 0, 1]
+    Scale: [1, 1, 1]
+  World::PointLightComponent:
+    Color: [1, 0.73, 0.46]
+    Intensity: 3.2
+    Range: 3.5
+  World::LevelEntityComponent:
+    DataLayerMask: 1

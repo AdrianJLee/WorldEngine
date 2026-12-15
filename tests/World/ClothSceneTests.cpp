@@ -1,0 +1,964 @@
+#include "World/Asset/AssetCatalog.h"
+#include "World/Asset/ClothAsset.h"
+#include "World/Asset/BuiltinImporters.h"
+#include "World/Asset/CookPipeline.h"
+#include "World/Asset/ProjectManifest.h"
+#include "World/Asset/WModelIO.h"
+#include "World/Core/Vfs/PackageProvider.h"
+#include "World/Core/WorldContext.h"
+#include "World/Core/Input.h"
+#include "World/Gameplay/Framework/InputSystem.h"
+#include "World/Script/Runtime/ScriptEngine.h"
+#include "World/Script/Vm/LuauVm.h"
+#include "World/Script/Vm/ScriptValue.h"
+#include "World/Level/Authoring/LevelPackage.h"
+#include "World/Physics/ClothSystem.h"
+#include "World/Physics/Physics3D.h"
+#include "World/Renderer/AnimationSystem.h"
+#include "World/Renderer/ClothDeformer.h"
+#include "World/Scene/Components.h"
+#include "World/Scene/Entity.h"
+#include "World/Scene/Scene.h"
+#include "World/Utils/Paths.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <limits>
+#include <stdexcept>
+#include <string>
+
+namespace
+{
+	using namespace World;
+	namespace IO = Asset::ClothAssetIO;
+	namespace fs = std::filesystem;
+	using Fabric = Asset::ClothAsset;
+	constexpr uint64_t ShowcaseBase = 986150000000000000ull;
+	constexpr float Dt = 1.0f / 60.0f;
+	const auto Root = fs::absolute("templates/project-example/assets");
+
+	void Require(bool ok, const std::string& test, int line)
+	{
+		if (!ok) throw std::runtime_error("line " + std::to_string(line) + ": " + test);
+	}
+#define CHECK(expr) Require(static_cast<bool>(expr), #expr, __LINE__)
+
+	struct Project
+	{
+		fs::path Directory = fs::temp_directory_path() / ("worldengine-cloth-" + FormatAssetId(GenerateAssetId()));
+		Project()
+		{
+			// Materialize real template data so the engine exercises its ordinary logical-path resolver.
+			const auto destination = Directory / "projects/default/assets";
+			fs::create_directories(destination);
+			for (const auto& dir : {"cloth", "levels/ClothShowcase", "materials/cloth", "textures/cloth", "models/cloth"})
+			{
+				fs::create_directories((destination / dir).parent_path());
+				fs::copy(Root / dir, destination / dir, fs::copy_options::recursive);
+			}
+			fs::create_directories(destination / "scenes");
+			fs::create_directories(destination / "scripts/levels");
+			fs::copy_file(Root / "scripts/levels/ClothShowcase.luau",destination / "scripts/levels/ClothShowcase.luau");
+			fs::copy_file(Root / "scenes/ClothShowcase.wlevel", destination / "scenes/ClothShowcase.wlevel");
+			Paths::SetProjectDirOverride(destination.parent_path());
+			Paths::SetAssetRootOverride(destination);
+			Paths::SetEngineContentRootOverride(fs::absolute("Engine/content"));
+		}
+		~Project()
+		{
+			Paths::SetProjectDirOverride({});
+			Paths::SetAssetRootOverride({});
+			Paths::SetEngineContentRootOverride({});
+			std::error_code ignored;
+			fs::remove_all(Directory, ignored);
+		}
+	};
+
+	Fabric Read(const std::string& path)
+	{
+		Fabric a;
+		std::string error;
+		if (!IO::ReadFile(path,a,&error)) throw std::runtime_error(path + ": " + error);
+		return a;
+	}
+
+	Entity Actor(Scene& scene, uint64_t number)
+	{
+		auto entity = scene.GetEntityByUUID(ShowcaseBase + number);
+		CHECK(entity.IsValid());
+		return entity;
+	}
+
+	const ClothFrame& Frame(const Scene& scene, Entity e)
+	{
+		const auto* frame = ClothSystem::GetFrame(scene,e);
+		CHECK(frame);
+		Require(frame->Error.empty(), frame->Error, __LINE__);
+		CHECK(!frame->Positions.empty() && frame->Normals.size() == frame->Positions.size());
+		CHECK(frame->Tangents.size() == frame->Positions.size() && frame->Contact.size() == frame->Positions.size());
+		return *frame;
+	}
+
+	void CheckSameAsset(const Fabric& a, const Fabric& b)
+	{
+		CHECK(a.Id == b.Id && a.Version == b.Version && a.Shape == b.Shape && a.Preset == b.Preset);
+		CHECK(a.Model == b.Model && a.Material == b.Material && a.AnchorBone == b.AnchorBone);
+		CHECK(a.TargetSubmesh == b.TargetSubmesh && a.SourceMeshIndex == b.SourceMeshIndex && a.Indices == b.Indices);
+		CHECK(a.Vertices.size() == b.Vertices.size() && a.Colliders.size() == b.Colliders.size());
+		static_assert(sizeof(ClothMaterial) == 10 * sizeof(float) && sizeof(ClothWeights) == 5 * sizeof(float));
+		CHECK(!std::memcmp(&a.Fabric, &b.Fabric, sizeof(ClothMaterial)));
+		for (size_t i=0; i<a.Vertices.size(); ++i)
+		{
+			const auto& x = a.Vertices[i];
+			const auto& y = b.Vertices[i];
+			CHECK(x.Position == y.Position && x.UV == y.UV && x.ModelVertex == y.ModelVertex);
+			CHECK(!std::memcmp(&x.Weights, &y.Weights, sizeof(ClothWeights)));
+		}
+		for (size_t i=0; i<a.Colliders.size(); ++i)
+		{
+			const auto& x = a.Colliders[i];
+			const auto& y = b.Colliders[i];
+			CHECK(x.StartBone == y.StartBone && x.EndBone == y.EndBone && x.Radius == y.Radius);
+		}
+	}
+
+	void CookedAssets(const Project& project)
+	{
+		const auto root = project.Directory / "cook-input";
+		const auto content = root / "assets";
+		const auto output = project.Directory / "cook-output";
+		fs::create_directories(content);
+		for (const auto* dir : {"cloth","levels/ClothShowcase","materials/cloth","textures/cloth","models/cloth"})
+		{
+			fs::create_directories((content/dir).parent_path());
+			fs::copy(Root/dir,content/dir,fs::copy_options::recursive);
+		}
+		fs::create_directories(content / "scripts/levels");
+		fs::copy_file(Root/"scripts/levels/ClothShowcase.luau",content/"scripts/levels/ClothShowcase.luau");
+		Asset::ProjectManifest manifest;
+		manifest.Id = "com.worldengine.cloth";
+		manifest.ContentRoot = "assets";
+		manifest.StartScene = "scenes/ClothShowcase.wlevel";
+		const auto manifestPath = root / "project.we.yaml";
+		fs::create_directories(content / "scenes");
+		fs::copy_file(Root / manifest.StartScene, content / manifest.StartScene);
+		std::string error;
+		CHECK(Asset::ProjectManifest::Save(manifestPath,manifest,&error));
+		Asset::CookPipeline pipeline(Asset::DefaultImporters());
+		Asset::CookSummary summary;
+		pipeline.Cook(manifest,manifestPath,output,false,&summary);
+		CHECK(summary.Failed == 0 && summary.Changed >= 8);
+		pipeline.Cook(manifest,manifestPath,output,false,&summary);
+		CHECK(summary.Failed == 0 && summary.Skipped == summary.Total);
+		std::error_code ec;
+		const auto pak = output / "wardrobe.wpak";
+		CHECK(Vfs::PackageProvider::BuildFromDirectory(output / "cooked",pak,ec));
+		for (int reload = 0; reload < 2; ++reload)
+		{
+			auto provider = Vfs::PackageProvider::Open(pak,ec);
+			CHECK(provider && !ec);
+			for (const auto* dependency : {"scenes/ClothShowcase.wlevel","materials/cloth/garnet_twill.wmat",
+				"levels/ClothShowcase/entities/986150000000000007.entity","models/cloth/copper_load.wmodel",
+				"textures/cloth/garnet_border.wtex","textures/cloth/linen_border.wtex"})
+			{
+				std::vector<uint8_t> payload;
+				CHECK(provider->Open(dependency,payload,ec) && !payload.empty());
+			}
+			for (const auto* name : {"curtain","cape","skirt","flag","net","tablecloth","scarf"})
+			{
+				const auto path = std::string("cloth/") + name + ".wcloth";
+				std::vector<uint8_t> bytes;
+				CHECK(provider->Open(path,bytes,ec));
+				Fabric asset;
+				CHECK(IO::ReadBytes(bytes,asset,&error));
+				CheckSameAsset(Read(path),asset);
+			}
+		}
+		// Ensure a broken source cannot silently pass through the catch-all importer.
+		const auto broken = content / "cloth/cape.wcloth";
+		fs::resize_file(broken, fs::file_size(broken) / 2);
+		const auto results = pipeline.Cook(manifest,manifestPath,output,false,&summary);
+		CHECK(summary.Failed == 1);
+		CHECK(std::count_if(results.begin(),results.end(),[](const auto& item) {
+			return item.Failed && !item.Error.empty();
+		}) == 1);
+		std::cout << "Cloth package round trips, incremental cooking and invalid input rejection passed.\n";
+	}
+
+	void Assets()
+	{
+		AssetCatalog catalog;
+		const auto root = Paths::AssetRoot();
+		catalog.Scan(root.string());
+		std::string error;
+		for (const auto* name : { "curtain", "cape", "skirt", "flag", "net", "tablecloth", "scarf" })
+		{
+			const auto logical = std::string("cloth/") + name + ".wcloth";
+			const auto original = Read(logical);
+			CHECK(original.Version == 1 && original.Id);
+			const PathId id = StringPool::Get().InternPath(logical);
+			CHECK(catalog.FindIdentity(id).Value == original.Id && catalog.FindPath(AssetId{original.Id}) == id);
+			if (!original.Material.empty()) CHECK(fs::is_regular_file(root / original.Material));
+			auto draft = original;
+			draft.Id = GenerateAssetId().Value;
+			draft.Vertices.back().Weights.Pin = 0.125f;
+			draft.Vertices.back().Weights.MaxDistance = original.Fabric.Thickness * 2.25f;
+			draft.Vertices.back().Weights.Stiffness = 0.83f;
+			draft.Vertices.back().Weights.Strength = 1.25f;
+			draft.Vertices.back().Weights.Thickness = 1.6f;
+			draft.AnchorBone = "Chest";
+			draft.Colliders = {{"Spine","Chest",0.094f},{"Neck","Neck",0.067f}};
+			const auto copy = (root / ("cloth/edit-" + std::string(name) + ".wcloth")).u8string();
+			CHECK(IO::WriteFile(copy, draft, &error));
+			CheckSameAsset(draft, Read(copy));
+			CheckSameAsset(draft, Read(copy));
+			auto invalid = draft;
+			invalid.Indices[0] = uint32_t(invalid.Vertices.size());
+			CHECK(!IO::WriteFile(copy, invalid, &error));
+			CheckSameAsset(draft,Read(copy));
+			invalid = draft;
+			invalid.Fabric.Density = std::numeric_limits<float>::quiet_NaN();
+			CHECK(!IO::Validate(invalid));
+			invalid = draft;
+			invalid.Material = "../outside.wmat";
+			CHECK(!IO::Validate(invalid));
+			invalid = draft;
+			invalid.Indices[0] = invalid.Indices[1];
+			CHECK(!IO::Validate(invalid));
+			std::ofstream(copy, std::ios::trunc) << "FormatVersion: 1\nAssetId: 0x1234\n";
+			auto retained = draft;
+			CHECK(!IO::ReadFile(copy, retained, &error) && !error.empty());
+			CheckSameAsset(retained,draft);
+		}
+
+		Asset::WModelData plane;
+		CHECK(Asset::WModelIO::ReadFile((Paths::EngineContentRoot() / "models/primitives/plane.wmodel").string(),plane,&error));
+		Fabric custom;
+		CHECK(IO::FromModel(plane,0,custom,&error));
+		CHECK(custom.Shape == 6 && custom.TargetSubmesh == 0);
+		for (const auto& v : custom.Vertices)
+		{
+			CHECK(v.ModelVertex < plane.Vertices.size());
+			CHECK(v.Position == plane.Vertices[v.ModelVertex].Position);
+		}
+		CHECK(!IO::FromModel(plane,int32_t(plane.Submeshes.size()),custom,&error));
+		std::cout << "Seven asset round trips, invalid-file recovery and source mesh binding passed.\n";
+	}
+
+	Ref<Scene> Load(WorldContext& context, const std::string& id = "ClothShowcase")
+	{
+		Level::LevelPackage package;
+		std::string error;
+		const auto path = Paths::AssetRoot() / "scenes" / (id + ".wlevel");
+		if (!package.Load(path,&error)) throw std::runtime_error(path.string() + ": " + error);
+		auto scene = package.Instantiate(context);
+		CHECK(scene);
+		return scene;
+	}
+
+	void SkirtSeam()
+	{
+		const auto a = Read("cloth/skirt.wcloth");
+		ClothSolver solver;
+		std::vector<ClothParticle> particles(a.Vertices.size());
+		for (size_t i=0;i<particles.size();++i)
+		{
+			auto& p = particles[i];
+			const auto& source = a.Vertices[i];
+			p.Position = p.Rest = p.Target = p.PreviousTarget = source.Position;
+			p.UV = source.UV;
+			p.Weights = source.Weights;
+		}
+		CHECK(solver.Initialize(std::move(particles),a.Indices,a.Fabric,true));
+		const auto& mesh = solver.Particles;
+		size_t columns = 1;
+		while (columns < mesh.size() && mesh[columns].UV.y == mesh.front().UV.y) ++columns;
+		CHECK(columns > 3 && columns * 3 < mesh.size() && mesh.size()%columns == 0);
+		const auto verify = [&] {
+			ClothFrame frame;
+			frame.Shape = a.Shape;
+			frame.Indices = solver.Indices;
+			for (const auto& p : mesh)
+			{
+				frame.Positions.push_back(p.Position);
+				frame.TexCoords.push_back(p.UV);
+			}
+			ClothDeformer::Topology topology;
+			for (uint32_t detail=1; detail<=MaxClothDetail; ++detail)
+			{
+				CHECK(ClothDeformer::Build(frame,detail,topology));
+				CHECK(topology.Indices.size()==solver.Indices.size()*detail*detail);
+				std::vector<float> u;
+				bool hasSeam = false;
+				for (const auto& s : topology.Samples)
+				{
+					CHECK(s.x<mesh.size() && s.y<mesh.size() && s.z<mesh.size());
+					const float x = mesh[s.x].UV.x;
+					float db = mesh[s.y].UV.x-x, dc = mesh[s.z].UV.x-x;
+					if (s.w & ClothDeformer::PeriodicU) { db -= std::round(db); dc -= std::round(dc); }
+					float value = x + (db*float(s.w&255u) + dc*float((s.w>>8u)&255u))/float(detail);
+					if (s.w & ClothDeformer::PeriodicU) value -= std::floor(value);
+					if (s.w & ClothDeformer::HighSide) { value += 1.f; hasSeam = true; }
+					u.push_back(value);
+				}
+				CHECK(hasSeam);
+				for (size_t k=0; k<topology.Indices.size(); k+=3)
+					for (size_t i=0; i<3; ++i)
+					{
+						const auto start = topology.Indices[k+i], end = topology.Indices[k+(i+1)%3];
+						CHECK(start < u.size() && end < u.size());
+						CHECK(std::abs(u[start]-u[end]) <= 1.f/float(columns)+1.e-5f);
+					}
+			}
+		};
+		verify();
+		const size_t oldCount = mesh.size();
+		const size_t v = (mesh.size()/columns/2)*columns;
+		const auto midpoint = [&](size_t k) { return (mesh[k].Position+mesh[k+columns].Position)*.5f; };
+		const auto start = midpoint(v+columns-2), end = midpoint(v+1);
+		CHECK(solver.Cut(start,end,glm::distance(start,end)*.25f)>0);
+		CHECK(mesh.size()>oldCount);
+		for (size_t i=oldCount; i<mesh.size(); ++i)
+			CHECK(std::min(mesh[i].UV.x,1.f-mesh[i].UV.x)<3.f/float(columns));
+		verify();
+		std::cout << "Welded skirt, periodic cutting and all six display subdivision levels passed.\n";
+	}
+
+	void CustomSourceAndTopology(WorldContext& context)
+	{
+		Asset::WModelData model;
+		std::string error;
+		const std::string plane = "engine/models/primitives/plane.wmodel";
+		CHECK(Asset::WModelIO::ReadFile((Paths::EngineContentRoot()/"models/primitives/plane.wmodel").string(),model,&error));
+		CHECK(model.Indices.size() >= 6 && !model.Submeshes.empty());
+		// Split the actual plane into two disjoint index ranges sharing a vertex
+		// buffer. The selected MeshRange must be the only geometry replaced.
+		auto multi = model;
+		auto first = model.Submeshes.front(), second = first;
+		first.IndexOffset = 0;
+		first.IndexCount = 3;
+		second.IndexOffset = first.IndexCount;
+		second.IndexCount = uint32_t(model.Indices.size())-second.IndexOffset;
+		multi.Submeshes = {first,second};
+		multi.Meshes = {{0,1,-1},{1,1,-1}};
+		Fabric panel;
+		CHECK(IO::FromModel(multi,-1,panel,&error,1));
+		CHECK(panel.SourceMeshIndex==1 && panel.Indices.size()==second.IndexCount);
+		CHECK(IO::MatchesModel(panel,multi,1,&error));
+		CHECK(!IO::MatchesModel(panel,multi,0,&error));
+		CHECK(!IO::FromModel(multi,0,panel,&error,1));
+		CHECK(!IO::FromModel(multi,-1,panel,&error,2));
+		CHECK(panel.SourceMeshIndex==1);
+		auto unexpected = panel;
+		unexpected.Vertices.front().ModelVertex = uint32_t(model.Vertices.size());
+		CHECK(!IO::MatchesModel(unexpected,multi,1,&error));
+		unexpected = panel;
+		unexpected.SourceMeshIndex = -1;
+		CHECK(!IO::MatchesModel(unexpected,multi,1,&error));
+		multi.Meta.Identity = GenerateAssetId();
+		panel.Model = "cloth/two-panels.wmodel";
+		const auto root = Paths::AssetRoot();
+		CHECK(Asset::WModelIO::WriteFile((root/panel.Model).u8string(),multi,&error));
+		CHECK(IO::WriteFile((root/"cloth/panel.wcloth").u8string(),panel,&error));
+		CheckSameAsset(panel,Read("cloth/panel.wcloth"));
+		auto scene = Load(context);
+		scene->SetActiveDataLayers(1u|4u);
+		auto owner = Actor(*scene,7);
+		auto& cloth = owner.GetComponent<ClothComponent>();
+		auto& mr = owner.AddComponent<MeshRendererComponent>();
+		mr.Mesh = AssetRef::FromPath(panel.Model);
+		mr.MeshIndex = 1;
+		cloth.Fabric = AssetRef::FromPath("cloth/panel.wcloth");
+		cloth.Shape = 6;
+		cloth.TargetSubmesh = -1;
+		ClothSystem::PrepareFrame(*scene,0);
+		const auto& initial = Frame(*scene,owner);
+		CHECK(initial.Indices.size()==second.IndexCount && initial.ReplacesSource);
+		const auto revision = initial.TopologyRevision;
+		auto invalid = [&] {
+			ClothSystem::PrepareFrame(*scene,0);
+			const auto* f = ClothSystem::GetFrame(*scene,owner);
+			CHECK(f && !f->Error.empty() && f->Positions.empty() && f->Indices.empty());
+			CHECK(!ClothSystem::Grab(*scene,owner,0,glm::vec3(0.f)));
+		};
+		mr.MeshIndex = 0;
+		invalid();
+		mr.Mesh = AssetRef::FromPath(plane);
+		invalid();
+		mr.Mesh = AssetRef::FromPath(panel.Model);
+		mr.MeshIndex = 1;
+		ClothSystem::PrepareFrame(*scene,0);
+		CHECK(Frame(*scene,owner).TopologyRevision!=revision);
+		ClothSystem::SetWeightPreview(*scene,owner,true);
+		CHECK(Frame(*scene,owner).WeightPreview && !cloth.DebugView);
+		ClothSystem::SetWeightPreview(*scene,owner,false);
+		CHECK(!Frame(*scene,owner).WeightPreview);
+		// Grow from the small source to the complete pleated curtain between
+		// display frames. A fixed-tick caller may immediately raycast the new mesh.
+		owner.RemoveComponent<MeshRendererComponent>();
+		cloth.Shape = 0;
+		cloth.Fabric = AssetRef::FromPath("cloth/curtain.wcloth");
+		ClothSystem::FixedUpdate(*scene,Dt);
+		const auto& f = Frame(*scene,owner);
+		CHECK(!f.ReplacesSource && f.Positions.size()==Read("cloth/curtain.wcloth").Vertices.size());
+		CHECK(*std::max_element(f.Indices.begin(),f.Indices.end())<f.Positions.size());
+		const auto corner = f.Indices.size()/6*3;
+		const auto center = (f.Positions[f.Indices[corner]]+f.Positions[f.Indices[corner+1]]+
+			f.Positions[f.Indices[corner+2]])/3.f;
+		ClothHit hit;
+		CHECK(ClothSystem::Raycast(*scene,owner,center+glm::vec3(0,0,cloth.Length),{0,0,-1},hit));
+		CHECK(hit.Vertex < f.Positions.size() && glm::distance(hit.Point,center)<1.e-4f);
+		std::cout << "Source ranges, source changes, weight display isolation and fixed-step topology passed.\n";
+	}
+
+	void SkinnedSource(WorldContext& context)
+	{
+		// Bind a small patch using its own skin order. Joint zero on the garment
+		// deliberately refers to a different, genuinely animated character joint.
+		std::string error;
+		const auto models = Paths::EngineContentRoot() / "models";
+		Asset::WModelData actor, patch;
+		CHECK(Asset::WModelIO::ReadFile((models/"characters/mannequin.wmodel").string(),actor,&error));
+		CHECK(Asset::WModelIO::ReadFile((models/"primitives/plane.wmodel").string(),patch,&error));
+		CHECK(!actor.Animations.empty() && !actor.Meshes.empty() && !patch.Meshes.empty());
+		const auto& clip = actor.Animations.front();
+		const auto skinIndex = actor.Meshes.front().SkinIndex;
+		CHECK(skinIndex>=0 && size_t(skinIndex)<actor.Skins.size());
+		const auto& skin = actor.Skins[skinIndex];
+		const auto palette = AnimationSystem::ComputePalette(actor,skinIndex,clip,clip.Duration*.5f);
+		CHECK(palette.size() == skin.JointNames.size() && palette.size() > 1);
+		const glm::vec4 witness(patch.Vertices.front().Position,1);
+		auto movement = [&](size_t i) { return glm::distance(palette[i]*witness,palette.front()*witness); };
+		size_t moving = 1;
+		for (size_t i=2;i<palette.size();++i) if (movement(i)>movement(moving)) moving = i;
+		CHECK(movement(moving)>.01f && !skin.JointNames[moving].empty());
+		patch.VertexLayoutId = Asset::WModelIO::kVertexLayoutSkinned;
+		patch.Meta.Identity = GenerateAssetId();
+		patch.SkinVertices.resize(patch.Vertices.size());
+		for (auto& v : patch.SkinVertices) v.Weights.x=1.f;
+		patch.Meshes[0].SkinIndex=0;
+		Asset::WModelSkin subset;
+		subset.Name = skin.Name;
+		subset.JointNames = {skin.JointNames[moving]};
+		subset.JointNodes = {uint32_t(patch.Nodes.size())};
+		subset.JointParents = {-1};
+		subset.InverseBindMatrices = {skin.InverseBindMatrices[moving]};
+		subset.BindTranslations = {skin.BindTranslations[moving]};
+		subset.BindRotations = {skin.BindRotations[moving]};
+		subset.BindScales = {skin.BindScales[moving]};
+		auto joint = actor.Nodes[skin.JointNodes[moving]];
+		joint.Parent = -1;
+		joint.MeshIndex = -1;
+		patch.Nodes.push_back(joint);
+		patch.Skins = {subset};
+		Fabric panel;
+		CHECK(IO::FromModel(patch,-1,panel,&error));
+		const auto root = Paths::AssetRoot();
+		panel.Model = "cloth/bound.wmodel";
+		CHECK(Asset::WModelIO::WriteFile((root/panel.Model).u8string(),patch,&error));
+		CHECK(IO::WriteFile((root/"cloth/bound.wcloth").u8string(),panel,&error));
+		auto scene = Load(context);
+		auto character = Actor(*scene,4), cape = Actor(*scene,5);
+		Actor(*scene,6).GetComponent<ClothComponent>().Enabled = 0;
+		scene->SetActiveDataLayers(1u|2u);
+		auto& c = cape.GetComponent<ClothComponent>();
+		c.Fabric = AssetRef::FromPath("cloth/bound.wcloth");
+		c.Shape = 6;
+		AnimationSystem::SetPalette(character,palette);
+		ClothSystem::PrepareFrame(*scene,0);
+		const auto& f = Frame(*scene,cape);
+		CHECK(!f.ReplacesSource && f.Positions.size()==panel.Vertices.size());
+		const auto world = character.GetComponent<TransformComponent>().GetLocalMatrix() *
+			cape.GetComponent<TransformComponent>().GetLocalMatrix();
+		for (size_t i=0;i<panel.Vertices.size();++i)
+		{
+			const auto p = glm::vec3(world * palette[moving] * glm::vec4(panel.Vertices[i].Position,1.f));
+			CHECK(glm::distance(p,f.Positions[i])<1.e-4f);
+		}
+		patch.Skins[0].JointNames[0] += "_not_bound";
+		CHECK(Asset::WModelIO::WriteFile((root/panel.Model).u8string(),patch,&error));
+		ClothSystem::InvalidateAsset("cloth/bound.wcloth");
+		ClothSystem::PrepareFrame(*scene,0);
+		const auto* rejected = ClothSystem::GetFrame(*scene,cape);
+		CHECK(rejected && !rejected->Error.empty() && rejected->Positions.empty());
+		AnimationSystem::ClearCache();
+		std::cout << "Independent garment source skin and joint-name remapping passed.\n";
+	}
+
+	void LevelRoundTrip(WorldContext& context)
+	{
+		auto source = Load(context);
+		CHECK(source->IsEntityInActiveDataLayers(Actor(*source,5)));
+		CHECK(source->IsEntityInActiveDataLayers(Actor(*source,7)));
+		CHECK(!source->IsEntityInActiveDataLayers(Actor(*source,20)));
+		CHECK(!source->IsEntityInActiveDataLayers(Actor(*source,32)));
+		auto owner = Actor(*source,5);
+		auto& cloth = owner.GetComponent<ClothComponent>();
+		auto& physics = owner.GetComponent<ClothInteractionComponent>();
+		CHECK(cloth.TargetEntityUuid == ShowcaseBase + 4);
+		CHECK(StringPool::Get().PathOf(cloth.Fabric.Path) == "cloth/cape.wcloth");
+		cloth.Detail = 3;
+		cloth.WindScale = 1.375f;
+		cloth.Material = AssetRef::FromPath("materials/cloth/garnet_twill.wmat");
+		physics.OverrideMaterial = 1;
+		physics.Friction = 0.625f;
+		physics.Density = 0.355f;
+		physics.Tearing = 1;
+		physics.TwoWay = 1;
+		physics.CollisionGroup = 17;
+		Level::LevelPackage captured;
+		captured.SetId("ClothEdited");
+		captured.CaptureFromScene(*source,"ClothEdited",64);
+		captured.GetDataLayers() = {{1u,"Studio",true},{2u,"Clothing",true},{4u,"Curtain",true},{8u,"Net",false},{16u,"Table",false}};
+		std::string error;
+		const auto file = Paths::AssetRoot() / "scenes/ClothEdited.wlevel";
+		CHECK(captured.Save(file,&error) && fs::is_regular_file(file));
+		CHECK(fs::is_regular_file(Paths::AssetRoot() / "levels/ClothEdited/entities" / (std::to_string(ShowcaseBase+5)+".entity")));
+		for (unsigned i=0; i<2; ++i)
+		{
+			auto reloaded = Load(context,"ClothEdited");
+			auto e = Actor(*reloaded,5);
+			const auto& c = e.GetComponent<ClothComponent>();
+			const auto& p = e.GetComponent<ClothInteractionComponent>();
+			CHECK(c.Fabric.Path == cloth.Fabric.Path && c.Material.Path == cloth.Material.Path);
+			CHECK(c.TargetEntityUuid == cloth.TargetEntityUuid && c.Width == cloth.Width && c.Length == cloth.Length);
+			CHECK(c.WindScale == cloth.WindScale && c.TargetSubmesh == cloth.TargetSubmesh);
+			CHECK(c.Columns == cloth.Columns && c.Rows == cloth.Rows && c.Shape == cloth.Shape && c.Preset == cloth.Preset);
+			CHECK(c.Enabled == cloth.Enabled && c.Detail == cloth.Detail && c.DebugView == cloth.DebugView && c.AutoLod == cloth.AutoLod);
+			CHECK(!std::memcmp(&p,&physics,sizeof(p)));
+			CHECK(!reloaded->IsEntityInActiveDataLayers(Actor(*reloaded,20)));
+			CHECK(Actor(*reloaded,4).HasComponent<SkinnedMeshRendererComponent>());
+		}
+		std::cout << "Both ECS components survived two independent level loads.\n";
+	}
+
+
+	void PreviewAndIsolation(WorldContext& context)
+	{
+		auto a = Load(context), b = Load(context);
+		a->SetActiveDataLayers(1u|4u);
+		b->SetActiveDataLayers(1u|4u);
+		auto play = CreateRef<Scene>(context);
+		Scene::CopyScene(a,play);
+		CHECK(play->GetActiveDataLayers() == a->GetActiveDataLayers());
+		CHECK(play->IsEntityInActiveDataLayers(Actor(*play,7)));
+		CHECK(!play->IsEntityInActiveDataLayers(Actor(*play,5)));
+		CHECK(!play->IsEntityInActiveDataLayers(Actor(*play,20)));
+		play->OnRuntimeStart();
+		play->OnFixedUpdate(Timestep(Dt));
+		ClothSystem::PrepareFrame(*play,Dt);
+		CHECK(Frame(*play,Actor(*play,7)).Positions.size() == Read("cloth/curtain.wcloth").Vertices.size());
+		CHECK(!ClothSystem::GetFrame(*play,Actor(*play,5)));
+		CHECK(!ClothSystem::GetFrame(*play,Actor(*play,20)));
+		CHECK(!ClothSystem::GetFrame(*play,Actor(*play,32)));
+		play->OnRuntimeStop();
+		play->SetActiveDataLayers(1u|8u);
+		CHECK(!a->IsEntityInActiveDataLayers(Actor(*a,20)));
+		auto ea = Actor(*a,7), eb = Actor(*b,7);
+		CHECK(static_cast<entt::entity>(ea) == static_cast<entt::entity>(eb));
+		auto& tr = ea.GetComponent<TransformComponent>();
+		tr.SetScale({1.21f,0.84f,0.76f});
+		tr.SetRotation(glm::vec3(0.09f,-0.37f,0.12f));
+		const glm::mat4 root = tr.GetLocalMatrix();
+		ClothSystem::PrepareFrame(*a,0);
+		ClothSystem::PrepareFrame(*b,0);
+		CHECK(!ClothSystem::GetFrame(*a,Actor(*a,5)));
+		const auto original = Read("cloth/curtain.wcloth");
+		const auto expected = [&](size_t k) { return glm::vec3(root * glm::vec4(original.Vertices[k].Position,1)); };
+		const auto& first = Frame(*a,ea);
+		CHECK(first.Positions.size() == original.Vertices.size() && first.Indices == original.Indices);
+		for (size_t k=0; k<original.Vertices.size(); ++k)
+		{
+			CHECK(glm::distance(expected(k),first.Positions[k])<1.e-5f);
+			CHECK(std::abs(glm::length(first.Normals[k])-1.f)<1.e-4f);
+			CHECK(std::abs(glm::dot(first.Normals[k],glm::vec3(first.Tangents[k])))<1.e-4f);
+		}
+		const auto stable = Frame(*b,eb).Positions;
+		const auto before = first.Positions;
+		ClothSystem::SetPaused(*a,ea,true);
+		ClothSystem::PrepareFrame(*a,Dt*2.f);
+		CHECK(Frame(*a,ea).Positions == before);
+		ClothSystem::SingleStep(*a,ea);
+		ClothSystem::PrepareFrame(*a,Dt);
+		const auto stepped = Frame(*a,ea).Positions;
+		CHECK(glm::distance(stepped.back(),before.back())>1.e-6f);
+		for (size_t k=0; k<stepped.size(); ++k)
+			if (original.Vertices[k].Weights.Pin == 1.f)
+				CHECK(glm::distance(expected(k),stepped[k]) < 0.001f);
+		ClothSystem::PrepareFrame(*a,Dt);
+		CHECK(Frame(*a,ea).Positions == stepped);
+		CHECK(Frame(*b,eb).Positions == stable && !ClothSystem::IsPaused(*b,eb));
+		auto painted = original;
+		painted.Vertices.back().Weights.Pin = 1.f;
+		CHECK(ClothSystem::SetPreviewAsset(*a,ea,painted));
+		ClothSystem::PrepareFrame(*a,0.f);
+		CHECK(Frame(*a,ea).Weights.back().Pin == 1.f);
+		CHECK(ClothSystem::PeekAsset(*b,eb)->Vertices.back().Weights.Pin == 0.f);
+		auto& c = ea.GetComponent<ClothComponent>();
+		c.Preset = 5;
+		ClothSystem::PrepareFrame(*a,0.f);
+		CHECK(ClothSystem::PeekAsset(*a,ea)->Vertices.back().Weights.Pin == 1.f);
+		ClothSystem::ClearPreviewAsset(*a,ea);
+		ClothSystem::PrepareFrame(*a,0.f);
+		CHECK(Frame(*a,ea).Weights.back().Pin == 0.f);
+		CHECK(Frame(*a,ea).Positions == before);
+		const auto& grid = Frame(*a,ea).Positions;
+		const auto mid = grid.size()/2;
+		const auto span = glm::distance(grid[mid],grid[mid+1]);
+		const auto from = grid[mid] - glm::normalize(grid[mid+1]-grid[mid])*span*3.6f;
+		const auto to = grid[mid] + glm::normalize(grid[mid+1]-grid[mid])*span*3.6f;
+		const auto cut = ClothSystem::Cut(*a,ea,from,to,span);
+		CHECK(cut>0 && Frame(*a,ea).CutSegments == cut);
+		CHECK(Frame(*a,ea).Positions.size() > before.size());
+		CHECK(Frame(*b,eb).Positions == stable && !Frame(*b,eb).CutSegments);
+		ClothSystem::InvalidateAsset("cloth/cape.wcloth");
+		ClothSystem::PrepareFrame(*a,0);
+		CHECK(Frame(*a,ea).CutSegments == cut);
+		ClothSystem::Reset(*a,ea);
+		ClothSystem::PrepareFrame(*a,0.f);
+		CHECK(Frame(*a,ea).Positions == before && !Frame(*a,ea).CutSegments);
+		c.Enabled = 0;
+		ClothSystem::PrepareFrame(*a,Dt);
+		CHECK(!ClothSystem::GetFrame(*a,ea));
+		c.Enabled = 1;
+		c.TargetEntityUuid = ShowcaseBase+1000;
+		ClothSystem::PrepareFrame(*a,0);
+		const auto* unavailable = ClothSystem::GetFrame(*a,ea);
+		CHECK(unavailable && unavailable->Positions.empty() && !unavailable->Error.empty());
+		c.TargetEntityUuid = 0;
+		ClothSystem::PrepareFrame(*a,0);
+		CHECK(Frame(*a,ea).Positions == before);
+		c.AutoLod = 1;
+		auto& interaction = ea.GetComponent<ClothInteractionComponent>();
+		interaction.TwoWay = interaction.Tearing = interaction.Cutting = 0;
+		const auto eye = Actor(*a,3).GetComponent<TransformComponent>().Location;
+		const auto at = tr.Location;
+		tr.SetLocation(eye + glm::vec3(0,0,-60.f * c.Width));
+		ClothSystem::PrepareFrame(*a,Dt);
+		CHECK(Frame(*a,ea).Sleeping && Frame(*a,ea).Detail==1);
+		tr.SetLocation(at);
+		ClothSystem::PrepareFrame(*a,Dt);
+		CHECK(!Frame(*a,ea).Sleeping && Frame(*a,ea).Detail==c.Detail);
+		ClothSystem::Clear(*a);
+		CHECK(!ClothSystem::GetFrame(*a,ea) && Frame(*b,eb).Positions == stable);
+		std::cout << "Independent preview, nonuniform scaling, pins, painting, cut, reset, LOD and rebinding passed.\n";
+	}
+
+	// Signed sphere-to-mesh clearance on the actual simulated triangles, including
+	// the interiors and edges between particles. Negative means penetration.
+	float SphereGap(const ClothFrame& cloth, const glm::vec3& center, float radius)
+	{
+		float distanceSq = std::numeric_limits<float>::max();
+		for (size_t k = 0; k < cloth.Indices.size(); k += 3)
+		{
+			const auto a = cloth.Positions[cloth.Indices[k]] - center;
+			const auto b = cloth.Positions[cloth.Indices[k+1]] - center;
+			const auto c = cloth.Positions[cloth.Indices[k+2]] - center;
+			const auto normal = glm::cross(b-a,c-a);
+			const float normSq = glm::dot(normal,normal);
+			if (normSq > 0.f && glm::dot(glm::cross(a,b),normal) >= 0.f &&
+				glm::dot(glm::cross(b,c),normal) >= 0.f && glm::dot(glm::cross(c,a),normal) >= 0.f)
+			{
+				const float d = glm::dot(a,normal);
+				distanceSq = std::min(distanceSq,d*d/normSq);
+				continue;
+			}
+			auto edge = [&](glm::vec3 start,glm::vec3 end) {
+				const auto ab = end-start;
+				const float t = std::clamp(-glm::dot(ab,start) / std::max(1.e-20f,glm::dot(ab,ab)),0.f,1.f);
+				const auto q = start + ab*t;
+				distanceSq = std::min(distanceSq,glm::dot(q,q));
+			};
+			edge(a,b);
+			edge(b,c);
+			edge(c,a);
+		}
+		return std::sqrt(distanceSq) - radius;
+	}
+
+	// The same suspended canvas and weight run twice. Only the reciprocal impulse changes.
+	struct Suspension
+	{
+		float RestHeight = 0, Radius = 0, MinHeight = 0, FinalHeight = 0, Sag = 0, ImpulseDy = 0;
+		float MaxPinError = 0;
+		float MinGap = std::numeric_limits<float>::max(), FinalGap = 0.f, RestJitter = 0.f;
+		float MaxHeight = 0.f, StartHeight = 0.f;
+		uint32_t ContactSteps = 0;
+	};
+	Suspension Drop(WorldContext& context, bool twoWay)
+	{
+		auto scene = Load(context);
+		scene->SetActiveDataLayers(1u|8u);
+		auto net = Actor(*scene,20);
+		auto weight = Actor(*scene,21);
+		// The table shares this floor plan. Its inactive layer must not support the weight.
+		CHECK(!scene->IsEntityInActiveDataLayers(Actor(*scene,30)));
+		CHECK(!scene->IsEntityInActiveDataLayers(Actor(*scene,11)));
+		auto& options = net.GetComponent<ClothInteractionComponent>();
+		options.TwoWay = twoWay;
+		const auto& xf = weight.GetComponent<TransformComponent>();
+		Suspension result;
+		result.Radius = weight.GetComponent<SphereCollider3DComponent>().Radius * xf.Scale.x;
+		const auto surface = Read("cloth/net.wcloth");
+		const auto root = net.GetComponent<TransformComponent>().GetLocalMatrix();
+		const auto restPoint = [&](size_t i) { return glm::vec3(root*glm::vec4(surface.Vertices[i].Position,1.f)); };
+		const auto center = surface.Vertices.size()/2;
+		result.RestHeight = restPoint(center).y;
+		result.MinHeight = xf.Location.y;
+		result.StartHeight = xf.Location.y;
+		CHECK(result.MinHeight - result.Radius > result.RestHeight);
+		scene->OnRuntimeStart();
+		CHECK(scene->IsPhysics3DRunning());
+		const auto* dynamics = scene->GetPhysics3DWorld();
+		std::vector<ClothCollider> shapes;
+		const glm::vec3 margin(result.Radius+surface.Fabric.Thickness);
+		dynamics->CollectClothColliders(xf.Location-margin,xf.Location+margin,net,Dt,shapes);
+		const auto sphere = std::find_if(shapes.begin(),shapes.end(),[](const ClothCollider& c) {
+			return c.Kind == ClothColliderKind::Sphere;
+		});
+		std::cout << "Jolt preflight sphere at " << xf.Location.x << "," << xf.Location.y << "," << xf.Location.z
+				  << " radius=" << result.Radius << " nearbyShapes=" << shapes.size()
+				  << " collideWorld=" << unsigned(options.CollideWorld) << " sensor=" << weight.GetComponent<RigidBody3DComponent>().IsSensor << std::endl;
+		CHECK(sphere != shapes.end());
+		CHECK(glm::distance(sphere->A,xf.Location) < 1.e-4f);
+		CHECK(std::abs(sphere->Radius-result.Radius) < 1.e-4f && sphere->InverseMass>0);
+		float lastY = result.MinHeight, lastDy = 0;
+		constexpr int ticks = int(6.f / Dt + .5f);
+		for (int tick=0; tick<ticks; ++tick)
+		{
+			scene->OnFixedUpdate(Timestep(Dt));
+			ClothSystem::PrepareFrame(*scene,Dt);
+			const auto& frame = Frame(*scene,net);
+			glm::vec3 position;
+			CHECK(dynamics->TryGetBodyTransform(weight,&position,nullptr));
+			CHECK(std::isfinite(position.y));
+			CHECK(glm::distance(position,xf.Location) < 1.e-4f);
+			if (twoWay)
+			{
+				result.FinalGap = SphereGap(frame,position,result.Radius);
+				result.MinGap = std::min(result.MinGap,result.FinalGap);
+				result.MaxHeight = std::max(result.MaxHeight,position.y);
+				if (tick >= ticks - int(1.f/Dt+.5f))
+					result.RestJitter = std::max(result.RestJitter,std::abs(position.y-lastY));
+			}
+			const auto dy = (position.y - lastY) / Dt;
+			result.ImpulseDy = std::max(result.ImpulseDy,dy-lastDy);
+			result.MinHeight = std::min(result.MinHeight,position.y);
+			result.FinalHeight = position.y;
+			result.Sag = std::max(result.Sag,result.RestHeight-frame.Positions[center].y);
+			for (size_t i=0; i<surface.Vertices.size(); ++i)
+				if (surface.Vertices[i].Weights.Pin == 1.f)
+					result.MaxPinError = std::max(result.MaxPinError,glm::distance(restPoint(i),frame.Positions[i]));
+			if (*std::max_element(frame.Contact.begin(),frame.Contact.end())>0.f) ++result.ContactSteps;
+			lastY = position.y;
+			lastDy = dy;
+		}
+		if (twoWay)
+		{
+			scene->SetActiveDataLayers(1u);
+			scene->OnFixedUpdate(Timestep(Dt));
+			ClothSystem::PrepareFrame(*scene,Dt);
+			CHECK(!ClothSystem::GetFrame(*scene,net));
+			const auto hasWeight = [&] {
+				shapes.clear();
+				dynamics->CollectClothColliders(xf.Location-margin,xf.Location+margin,net,Dt,shapes);
+				return std::any_of(shapes.begin(),shapes.end(),[](const ClothCollider& c) {
+					return c.Kind == ClothColliderKind::Sphere && c.InverseMass > 0.f;
+				});
+			};
+			CHECK(!hasWeight());
+			scene->SetActiveDataLayers(1u|8u);
+			scene->OnFixedUpdate(Timestep(Dt));
+			ClothSystem::PrepareFrame(*scene,Dt);
+			CHECK(hasWeight() && Frame(*scene,net).Positions.size()==surface.Vertices.size());
+		}
+		scene->OnRuntimeStop();
+		CHECK(!ClothSystem::GetFrame(*scene,net));
+		std::cout << (twoWay ? "Loaded" : "One way") << " weight center min=" << result.MinHeight
+			<< " final=" << result.FinalHeight << " sag=" << result.Sag << " dv=" << result.ImpulseDy
+			<< " contacts=" << result.ContactSteps << " maxPinError=" << result.MaxPinError;
+		if (twoWay) std::cout << " minGap=" << result.MinGap << " finalGap=" << result.FinalGap
+			<< " restJitter=" << result.RestJitter << " peak=" << result.MaxHeight;
+		std::cout << std::endl;
+		return result;
+	}
+
+	// Drive the actual level script using the same snapshot format as the
+	// standalone host and a docked editor viewport. No scene-name dispatch or
+	// direct calls to the grab/cut/reset implementations are involved.
+	void ShowcaseInput(WorldContext& context)
+	{
+		auto scene = Load(context);
+		CHECK(scene->GetWorldSettings().LevelScript == "scripts/levels/ClothShowcase.luau");
+		auto curtain = Actor(*scene,7);
+		auto camera = Actor(*scene,3);
+		const auto& lens = camera.GetComponent<CameraComponent>().Camera;
+		const auto view = glm::inverse(camera.GetComponent<TransformComponent>().GetLocalMatrix());
+		const glm::vec2 extent(1600,900), origin(312,96);
+		const auto projection = glm::perspective(glm::radians(lens.m_PerspectiveFOV),extent.x/extent.y,
+			lens.m_PerspectiveNearClip,lens.m_PerspectiveFarClip);
+		const auto screen = [&](const glm::vec3& world) {
+			const auto q = projection * view * glm::vec4(world,1);
+			CHECK(q.w > 0.f);
+			return (glm::vec2(q.x,-q.y)/q.w + 1.f) * 0.5f * extent;
+		};
+		ScriptEngine::Init();
+		struct Stop
+		{
+			Scene& Active;
+			~Stop()
+			{
+				if (Active.IsActive()) Active.OnRuntimeStop();
+				Gameplay::InputSystem::Forget(Active);
+				Input::ClearSimulatedKeys();
+				ScriptEngine::SetActiveScene(nullptr);
+				ScriptEngine::Shutdown();
+			}
+		} stop {*scene};
+		ScriptEngine::SetActiveScene(scene.get());
+		scene->OnViewportResize(uint32_t(extent.x),uint32_t(extent.y));
+		scene->OnRuntimeStart();
+		const auto update = [&](glm::vec2 at, uint16_t buttons = 0, bool accepts = true) {
+			Gameplay::InputSystem::SetViewport(*scene,origin,extent,accepts);
+			Scene::InputSnapshot sample;
+			sample.Valid = true;
+			sample.MousePosition = at + origin;
+			sample.MouseButtons = buttons;
+			scene->SetInputSnapshot(std::move(sample));
+			scene->OnFixedUpdate(Timestep(Dt));
+			scene->OnUpdateRuntime(Timestep(Dt));
+			ClothSystem::PrepareFrame(*scene,0.f);
+			Input::UpdateFrameInputState();
+		};
+		const auto run = [&](const std::string& text) {
+			std::string error;
+			if (!ScriptEngine::GetState().RunString(text,"ClothShowcaseInput",&error))
+				throw std::runtime_error(error);
+		};
+		const auto key = [&](int code, bool accepts=true) {
+			Input::SetSimulatedKeyState(code,true);
+			update(extent*.5f,0,accepts);
+			Input::SetSimulatedKeyState(code,false);
+			update(extent*.5f,0,accepts);
+		};
+		update(extent*.5f);
+		run(R"lua(
+			local p = Input.ViewportPointer()
+			assert(p.active and p.width == 1600 and p.height == 900 and p.x == 800 and p.y == 450)
+			local a, b = Camera.ScreenPointToRay(p.x,p.y), Camera.GetMouseRay3D()
+			assert(math.abs(a.dirX-b.dirX)<1e-6 and math.abs(a.dirY-b.dirY)<1e-6)
+			assert(math.abs(a.dirX)<1e-4 and a.dirZ < -0.99)
+		)lua");
+		update({-1,extent.y/2});
+		run("assert(not Input.ViewportPointer().active)");
+		key('2',false);
+		CHECK(scene->IsEntityInActiveDataLayers(curtain));
+		run("assert(not Input.ViewportPointer().active)");
+		const auto& config = curtain.GetComponent<ClothComponent>();
+		const auto center = (config.Rows/2)*config.Columns+config.Columns/2;
+		const auto startPoint = Frame(*scene,curtain).Positions[center];
+		const auto cursor = screen(startPoint);
+		const auto span = screen(Frame(*scene,curtain).Positions[center+1]) - cursor;
+		update(cursor,1);
+		update(cursor+span,1);
+		update(cursor+span,1);
+		const auto drag = screen(Frame(*scene,curtain).Positions[center])-cursor;
+		std::cout << "Grab travel " << glm::length(drag) << " px on a " << glm::length(span) << " px cell.\n";
+		CHECK(glm::dot(span,drag) > .45f*glm::dot(span,span));
+		update(cursor+span,0);
+		key('R');
+		const auto& before = Frame(*scene,curtain);
+		const auto vertices = before.Positions.size();
+		const auto cuts = before.CutSegments;
+		const auto left = screen(before.Positions[center-4]), right = screen(before.Positions[center+4]);
+		update(left,2);
+		for (int i=1;i<=8;++i) update(glm::mix(left,right,i/8.f),2);
+		update(right);
+		const auto& cut = Frame(*scene,curtain);
+		std::cout << "Right-drag separated " << cut.CutSegments << " segments in the real curtain.\n";
+		CHECK(cut.CutSegments>cuts && cut.Positions.size()>vertices);
+		key('R');
+		CHECK(!Frame(*scene,curtain).CutSegments && Frame(*scene,curtain).Positions.size()==vertices);
+		// A single fast pointer event must span multiple pleats. A captured
+		// pointer must not start or bridge a stroke behind the editor UI.
+		const auto& fresh = Frame(*scene,curtain);
+		const int half = (config.Columns - 1) / 2 - 1;
+		const auto sideA = screen(fresh.Positions[center-half]);
+		const auto sideB = screen(fresh.Positions[center+half]);
+		update(sideA,2,false);
+		update(sideB,2,false);
+		update(sideB,0);
+		CHECK(Frame(*scene,curtain).CutSegments==0);
+		update(sideA,2);
+		update(sideB,2);
+		update(sideB);
+		const auto sweepCount = Frame(*scene,curtain).CutSegments;
+		std::cout << "Fast single-event pointer stroke separated " << sweepCount << " segments.\n";
+		CHECK(sweepCount>=uint32_t(half));
+		key('R');
+		CHECK(Frame(*scene,curtain).Positions.size()==vertices);
+		key('2');
+		auto net = Actor(*scene,20), weight = Actor(*scene,21);
+		CHECK(scene->IsEntityInActiveDataLayers(net) && !scene->IsEntityInActiveDataLayers(curtain));
+		const auto initial = weight.GetComponent<TransformComponent>().Location;
+		for (unsigned i=0;i<24;++i) update(extent*.5f);
+		const auto fallen = weight.GetComponent<TransformComponent>().Location;
+		CHECK(initial.y-fallen.y>weight.GetComponent<TransformComponent>().Scale.y);
+		key('R');
+		CHECK(std::abs(weight.GetComponent<TransformComponent>().Location.y-initial.y)<0.01f);
+		key('3');
+		CHECK(!scene->IsEntityInActiveDataLayers(net) && scene->IsEntityInActiveDataLayers(Actor(*scene,32)));
+		CHECK(!Frame(*scene,Actor(*scene,34)).Sleeping);
+		key('1');
+		CHECK(scene->IsEntityInActiveDataLayers(curtain) && !scene->IsEntityInActiveDataLayers(net));
+		CHECK(!ClothSystem::GetFrame(*scene,Actor(*scene,32)));
+		std::cout << "Pointer offset and capture, level script, grab, cut, reset, switching and drop restart passed.\n";
+	}
+
+	void LoadBearing(WorldContext& context)
+	{
+		const auto free = Drop(context,false);
+		const auto supported = Drop(context,true);
+		CHECK(free.FinalHeight < free.RestHeight - free.Radius);
+		CHECK(supported.MaxPinError < 0.001f && supported.ContactSteps > 0);
+		CHECK(supported.ImpulseDy > 0.f && supported.Sag > 0.f);
+		CHECK(supported.MinHeight > free.MinHeight + free.Radius);
+		CHECK(supported.FinalHeight > free.FinalHeight + 2.f*free.Radius);
+		CHECK(supported.MaxHeight <= supported.StartHeight + 0.001f);
+		CHECK(supported.RestJitter < 0.001f);
+		CHECK(supported.MinGap > -0.002f);
+		CHECK(supported.FinalGap < Read("cloth/net.wcloth").Fabric.Thickness + 0.002f);
+	}
+}
+
+int main(int argc,char** argv)
+{
+	try
+	{
+		Project isolated;
+		World::WorldContext context;
+		if (argc>1 && std::string(argv[1])=="--showcase")
+		{
+			ShowcaseInput(context);
+			return 0;
+		}
+		CookedAssets(isolated);
+		Assets();
+		SkirtSeam();
+		CustomSourceAndTopology(context);
+		SkinnedSource(context);
+		LevelRoundTrip(context);
+		PreviewAndIsolation(context);
+		LoadBearing(context);
+		return 0;
+	}
+	catch (const std::exception& e)
+	{
+		std::cerr << "ClothScene: " << e.what() << std::endl;
+		return 1;
+	}
+}

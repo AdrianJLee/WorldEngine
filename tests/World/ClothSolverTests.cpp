@@ -1,0 +1,1110 @@
+#include "World/Asset/ClothAsset.h"
+#include "World/Physics/ClothSolver.h"
+
+#include <algorithm>
+#include <cmath>
+#include <filesystem>
+#include <iostream>
+#include <limits>
+#include <numeric>
+#include <stdexcept>
+
+namespace
+{
+	using namespace World;
+	using glm::vec3;
+	constexpr float Dt = 1.0f / 60.0f;
+
+	void Require(bool condition, const char* message)
+	{
+		if (!condition) throw std::runtime_error(message);
+	}
+
+	std::vector<ClothParticle> Particles(const Asset::ClothAsset& data)
+	{
+		std::vector<ClothParticle> particles;
+		for (const auto& v : data.Vertices)
+		{
+			ClothParticle p;
+			p.Rest = p.Position = p.Target = p.PreviousTarget = v.Position;
+			p.Weights = v.Weights;
+			p.UV = v.UV;
+			particles.push_back(p);
+		}
+		return particles;
+	}
+
+	void Tick(ClothSolver& solver, ClothStep& input)
+	{
+		ClothSolver* solvers[] = {&solver};
+		ClothStep* inputs[] = {&input};
+		ClothSolver::Advance(solvers, inputs, 1, Dt);
+	}
+
+	struct Totals
+	{
+		double Mass = 0;
+		glm::dvec3 Momentum {0};
+		explicit Totals(const ClothSolver& s)
+		{
+			for (const auto& p : s.Particles)
+			{
+				Require(p.Mass > 0.0f, "unused or massless particle");
+				Mass += p.Mass;
+				Momentum += glm::dvec3(p.Velocity) * double(p.Mass);
+			}
+		}
+	};
+
+	size_t Islands(const ClothSolver& solver)
+	{
+		std::vector<size_t> parent(solver.Particles.size());
+		std::iota(parent.begin(), parent.end(), size_t(0));
+		auto root = [&](size_t i)
+		{
+			while (i != parent[i])
+			{
+				parent[i] = parent[parent[i]];
+				i = parent[i];
+			}
+			return i;
+		};
+		for (size_t i = 0; i < solver.Indices.size(); i += 3)
+		{
+			const auto* t = solver.Indices.data() + i;
+			for (int j = 0; j < 3; ++j)
+				Require(t[j] < parent.size(), "invalid cut triangle index");
+			parent[root(t[1])] = root(t[0]);
+			parent[root(t[2])] = root(t[0]);
+		}
+		size_t count = 0;
+		for (size_t i = 0; i < parent.size(); ++i)
+			count += root(i) == i;
+		return count;
+	}
+
+	void CheckEmbedding(const ClothSolver& solver, const Asset::ClothAsset& data)
+	{
+		for (const auto& p : solver.Particles)
+		{
+			vec3 rest(0);
+			glm::vec2 uv(0);
+			for (int k = 0; k < 3; ++k)
+			{
+				Require(p.Sources[k] < data.Vertices.size(), "cut escaped original mesh");
+				const auto& v = data.Vertices[p.Sources[k]];
+				rest += v.Position * p.SourceWeights[k];
+				uv += v.UV * p.SourceWeights[k];
+			}
+			Require(glm::length(p.Rest - rest) < 2e-6f && glm::length(p.UV - uv) < 2e-6f,
+				"cut did not preserve skin embedding or UV");
+		}
+	}
+
+	void CheckMotion(const Asset::ClothAsset& data)
+	{
+		auto particles = Particles(data);
+		ClothSolver curtain;
+		ClothStep input;
+		input.Material = data.Fabric;
+		input.SelfCollision = false;
+		Require(curtain.Initialize(particles, data.Indices, input.Material), "could not initialize curtain");
+		double area = 0;
+		for (size_t i = 0; i < data.Indices.size(); i += 3)
+		{
+			const auto* t = data.Indices.data() + i;
+			const vec3 a = particles[t[0]].Rest;
+			area += 0.5 * glm::length(glm::cross(particles[t[1]].Rest - a, particles[t[2]].Rest - a));
+		}
+		Require(std::abs(Totals(curtain).Mass - area * data.Fabric.Density) < area * 1e-6, "area mass mismatch");
+		for (int tick = 1; tick <= 12; ++tick)
+		{
+			for (auto& p : curtain.Particles)
+			{
+				p.Wind = vec3(0, 0, 3);
+				if (p.Weights.Pin == 1.0f)
+					p.Target.x = p.Rest.x + tick * data.Fabric.Thickness;
+			}
+			Tick(curtain, input);
+		}
+		float maxPin = 0, drift = 0;
+		size_t pinned = 0, free = 0;
+		for (const auto& p : curtain.Particles)
+		{
+			Require(std::isfinite(glm::length(p.Velocity)), "wind integration diverged");
+			if (p.Weights.Pin == 1.0f)
+			{
+				maxPin = std::max(maxPin, glm::length(p.Position - p.Target));
+				++pinned;
+			}
+			else
+			{
+				drift += p.Position.z - p.Rest.z;
+				++free;
+			}
+		}
+		Require(pinned && free && maxPin <= 0.001f, "animated rail error exceeds 1 mm");
+		Require(drift / free > data.Fabric.Thickness, "deformation does not follow the wind");
+		for (auto& p : particles)
+		{
+			p.Weights.Pin = 0.0f;
+			p.Weights.MaxDistance = 1.0f;
+		}
+		input.Material.AirDrag = input.Material.Damping = 0.0f;
+		Require(curtain.Initialize(particles, data.Indices, input.Material), "free sheet initialization failed");
+		for (int i = 0; i < 6; ++i) Tick(curtain, input);
+		const auto totals = Totals(curtain);
+		const double vy = totals.Momentum.y / totals.Mass;
+		Require(std::abs(vy - input.Gravity.y * 6 * Dt) < 0.002, "center of mass violates free fall");
+		std::cout << "rail error=" << maxPin << " m, wind drift=" << drift / free << " m, gravity vy=" << vy << '\n';
+	}
+
+	// Extract an actual interior patch, retaining its metric, UV and density.
+	// Its inradius defines the load and the CCD test displacement.
+	struct Patch
+	{
+		std::vector<ClothParticle> P;
+		vec3 Center, Normal;
+		float Radius;
+		explicit Patch(const Asset::ClothAsset& data)
+		{
+			const auto all = Particles(data);
+			const size_t base = 3 * (data.Indices.size() / 6);
+			for (int i = 0; i < 3; ++i)
+			{
+				P.push_back(all[data.Indices[base + i]]);
+				Require(P.back().Weights.Pin == 0, "expected free interior face");
+			}
+			const vec3 a = P[0].Rest, b = P[1].Rest, c = P[2].Rest;
+			Center = (a + b + c) / 3.0f;
+			const vec3 area = glm::cross(b - a, c - a);
+			Normal = glm::normalize(area);
+			Radius = glm::length(area) / (glm::length(a - b) + glm::length(b - c) + glm::length(c - a));
+		}
+	};
+
+	ClothStep ContactInput(const Asset::ClothAsset& data)
+	{
+		ClothStep input;
+		input.Material = data.Fabric;
+		input.Material.Damping = input.Material.AirDrag = 0.0f;
+		input.Gravity = vec3(0);
+		input.Substeps = 1;
+		input.Iterations = 4;
+		return input;
+	}
+
+	void CheckCollision(const Asset::ClothAsset& data)
+	{
+		const Patch patch(data);
+		auto input = ContactInput(data);
+		ClothSolver sheet;
+		const float travel = patch.Radius * 2.0f;
+		ClothCollider load;
+		load.Body = 7;
+		load.Radius = patch.Radius * 0.5f;
+		load.OldA = patch.Center + patch.Normal * travel;
+		load.CenterOfMass = load.A = patch.Center - patch.Normal * travel;
+		input.Colliders.push_back(load);
+		Require(sheet.Initialize(patch.P, {0, 1, 2}, input.Material), "cannot initialize contact patch");
+		Tick(sheet, input);
+		const vec3 center = (sheet.Particles[0].Position + sheet.Particles[1].Position + sheet.Particles[2].Position) / 3.0f;
+		const float clearance = glm::dot(load.A - center, patch.Normal) - load.Radius;
+		Require(clearance >= data.Fabric.Thickness - 0.0001f, "swept sphere passed through face interior");
+		Require(input.Feedback.empty() && input.BodyCorrections.empty(), "one-way contact emitted a reaction");
+		Require(sheet.Contact.size() == 3 && *std::min_element(sheet.Contact.begin(), sheet.Contact.end()) > 0.0f,
+			"face-interior reaction failed to reach all contact weights");
+		Require(sheet.Initialize(patch.P, {0, 1, 2}, input.Material), "cannot reset load test");
+		const auto original = Totals(sheet);
+		input.TwoWay = true;
+		input.Colliders[0].InverseMass = float(1.0 / original.Mass);
+		Tick(sheet, input);
+		glm::dvec3 reaction(0);
+		for (const auto& f : input.Feedback)
+		{
+			Require(f.Body == load.Body, "reaction routed to the wrong body");
+			reaction += glm::dvec3(f.Impulse);
+		}
+		const auto after = Totals(sheet);
+		Require(glm::dot(reaction, glm::dvec3(patch.Normal)) > 0.0, "missing opposite load impulse");
+		Require(glm::length(after.Momentum + reaction) < 0.001 * glm::length(reaction), "two-way momentum imbalance");
+		Require(input.BodyCorrections.size() == 1 && input.BodyCorrections.front().Body == load.Body,
+			"missing rigid body position correction");
+		const auto correction = input.BodyCorrections.front();
+		const vec3 velocity = vec3(reaction) * input.Colliders[0].InverseMass;
+		Require(glm::length(correction.LinearVelocity - velocity) < 1e-4f * glm::length(velocity)
+			&& glm::length(correction.Translation - Dt * velocity) < 1e-4f * Dt * glm::length(velocity),
+			"single-substep body motion disagrees with the opposite impulse");
+		Require(sheet.Initialize(patch.P, {0, 1, 2}, input.Material), "cannot reset eccentric load test");
+		const vec3 arm = patch.P[0].Rest - patch.Center;
+		input.Colliders[0].CenterOfMass += arm;
+		input.Colliders[0].InverseInertia = glm::mat3(float(2.0 / (original.Mass * glm::dot(arm, arm))));
+		Tick(sheet, input);
+		glm::dvec3 eccentric(0);
+		for (const auto& f : input.Feedback) eccentric += glm::dvec3(f.Impulse);
+		Require(glm::length(eccentric) > 0.0 && glm::length(eccentric) < 0.9 * glm::length(reaction),
+			"off-center load ignored rotational inverse mass");
+		vec3 spin(0);
+		for (const auto& f : input.Feedback)
+			spin += input.Colliders[0].InverseInertia * glm::cross(f.Point - input.Colliders[0].CenterOfMass, f.Impulse);
+		Require(input.BodyCorrections.size() == 1 && glm::length(spin) > 0.0f
+			&& glm::length(input.BodyCorrections[0].AngularVelocity - spin) < 1e-4f * glm::length(spin)
+			&& glm::length(input.BodyCorrections[0].RotationVector - Dt * spin) < 1e-4f * Dt * glm::length(spin),
+			"rotational feedback disagrees with angular impulse");
+		input.Colliders.clear();
+		Tick(sheet, input);
+		Require(input.Feedback.empty() && input.BodyCorrections.empty()
+			&& *std::max_element(sheet.Contact.begin(), sheet.Contact.end()) == 0.0f,
+			"contact or reaction leaked across fixed steps");
+		// Two real patches at distinct distances from the same load. The shared
+		// body advances on one substep grid and contributes one host correction.
+		ClothSolver back;
+		auto lower = patch.P;
+		for (auto& p : lower) p.Position -= patch.Normal * data.Fabric.Thickness;
+		Require(sheet.Initialize(patch.P, {0, 1, 2}, input.Material) && back.Initialize(lower, {0, 1, 2}, input.Material),
+			"cannot initialize shared rigid load");
+		load.InverseMass = float(0.5 / original.Mass);
+		input.Colliders.push_back(load);
+		input.InterCollision = false;
+		ClothStep other = input;
+		other.Substeps = 2;
+		ClothSolver* solvers[] = {&sheet, &back};
+		ClothStep* inputs[] = {&input, &other};
+		ClothSolver::Advance(solvers, inputs, 2, Dt);
+		Require(!input.Feedback.empty() && !other.Feedback.empty()
+			&& input.BodyCorrections.size() + other.BodyCorrections.size() == 1,
+			"shared rigid body skipped a sheet or applied two corrections");
+		const auto& shared = input.BodyCorrections.empty() ? other.BodyCorrections[0] : input.BodyCorrections[0];
+		glm::dvec3 total(0);
+		for (const auto* step : inputs)
+			for (const auto& f : step->Feedback) total += glm::dvec3(f.Impulse);
+		Require(shared.Body == load.Body && glm::length(shared.LinearVelocity - vec3(total) * load.InverseMass)
+				< 0.001f * glm::length(shared.LinearVelocity)
+			&& glm::length(Totals(sheet).Momentum + Totals(back).Momentum + total) < 0.001 * glm::length(total),
+			"shared-body reaction failed conservation of momentum");
+		std::cout << "swept clearance=" << clearance << " m, reaction=" << glm::length(reaction) << " Ns\n";
+	}
+
+	void CheckGrabSurfaces(const Asset::ClothAsset& data)
+	{
+		const Patch patch(data);
+		const auto origin = patch.P[0].Position;
+		const auto tangent = glm::normalize(patch.P[1].Rest - patch.P[0].Rest);
+		const auto normal = patch.Normal;
+		const float radius = patch.Radius * 0.5f;
+		const float gap = radius + patch.P[0].Weights.Thickness * data.Fabric.Thickness;
+		auto step = ContactInput(data);
+		ClothSolver sheet;
+		for (const auto kind : {ClothColliderKind::Sphere, ClothColliderKind::Capsule})
+		{
+			Require(sheet.Initialize(patch.P, {0, 1, 2}, data.Fabric), "grab contact setup failed");
+			ClothCollider shape;
+			shape.Kind = kind;
+			shape.Radius = radius;
+			const vec3 center = origin - normal * (2.0f * gap);
+			const vec3 axis = kind == ClothColliderKind::Capsule ? tangent * patch.Radius : vec3(0);
+			shape.OldA = shape.A = center - axis;
+			shape.OldB = shape.B = center + axis;
+			step.Colliders.assign(1, shape);
+			// Both endpoints of the requested motion are outside. The sweep
+			// crosses the entire solid and the capsule also has tangential slip.
+			const vec3 target = origin - normal * (4.0f * gap) + axis * 0.5f;
+			sheet.SetGrab(0, target);
+			Tick(sheet, step);
+			const vec3 grabbed = sheet.Particles[0].Position;
+			Require(glm::dot(grabbed - center, normal) >= gap - 1e-5f && sheet.Contact[0] == 1.0f,
+				"kinematic handle crossed the incident surface");
+			Require(std::abs(glm::dot(grabbed - target, tangent)) < 1e-5f,
+				"contact discarded tangential grab motion");
+			Require(step.Feedback.empty() && step.BodyCorrections.empty(), "one-way grab emitted impulses");
+			sheet.ReleaseGrab();
+			Tick(sheet, step);
+			const vec3 d = sheet.Particles[0].Position - center;
+			const float span = glm::length(axis);
+			const vec3 nearest = tangent * std::clamp(glm::dot(tangent, d), -span, span);
+			Require(glm::length(d - nearest) >= gap - 1e-5f, "released handle entered the solid");
+		}
+
+		// A moving ball pushes one vertex towards an offset stationary ball.
+		// The latter does not intersect the vertex's uncorrected trajectory.
+		Require(sheet.Initialize(patch.P, {0, 1, 2}, data.Fabric), "late contact setup failed");
+		ClothCollider moving, fixed;
+		moving.Radius = fixed.Radius = radius;
+		moving.Friction = fixed.Friction = 0.0f;
+		moving.OldA = origin + normal * (2.0f * gap);
+		moving.A = origin + normal * (0.5f * gap);
+		fixed.OldA = fixed.A = origin + (tangent * 0.55f - normal * 1.12f) * gap;
+		Require(glm::length(fixed.A - origin) > gap && glm::length(moving.A - fixed.A) > 2.0f * radius,
+			"late contact fixture starts overlapped");
+		step.Colliders = {moving, fixed};
+		Tick(sheet, step);
+		Require(glm::length(sheet.Particles[0].Position - fixed.A) >= gap - 1e-5f
+			&& glm::length(sheet.Particles[0].Position - moving.A) >= gap - 1e-5f
+			&& glm::dot(sheet.Particles[0].Position - origin, normal) < 0.0f,
+			"a point entered a second sphere during contact projection");
+	}
+
+	void CheckBoxFeatures(const Asset::ClothAsset& data)
+	{
+		const Patch patch(data);
+		auto step = ContactInput(data);
+		const float shell = data.Fabric.Thickness;
+		const auto normal = patch.Normal;
+		const auto u = glm::normalize(patch.P[1].Rest - patch.P[0].Rest);
+		const auto v = glm::cross(normal, u);
+		const auto frame = glm::quat_cast(glm::mat3(u, v, normal));
+		ClothSolver sheet;
+		ClothCollider box;
+		box.Kind = ClothColliderKind::Box;
+		box.Body = 11;
+		box.Friction = 0.0f;
+		auto center = [&](const glm::quat& q, float separation)
+		{
+			const vec3 tip = -glm::sign(glm::conjugate(q) * normal) * box.HalfExtents;
+			return patch.Center + normal * separation - q * tip;
+		};
+		// The only contact is a rotating box corner over the interior
+		// of a real triangle. No cloth vertex lies in its sweep.
+		box.HalfExtents = vec3(0.22f * patch.Radius);
+		box.OldRotation = glm::angleAxis(0.45f, u) * glm::angleAxis(0.52f, v) * frame;
+		box.Rotation = glm::angleAxis(0.28f, normal) * box.OldRotation;
+		box.OldA = center(box.OldRotation, 2.0f * shell);
+		box.CenterOfMass = box.A = center(box.Rotation, -0.5f * shell);
+		for (const auto& p : patch.P)
+			Require(glm::length(p.Rest - patch.Center) > 2.0f * glm::length(box.HalfExtents) + shell,
+				"box corner test also touches a cloth vertex");
+		auto setup = [&]()
+		{
+			step.Colliders.assign(1, box);
+			Require(sheet.Initialize(patch.P, {0, 1, 2}, data.Fabric), "box feature setup failed");
+		};
+		setup();
+		Tick(sheet, step);
+		const auto& p = sheet.Particles;
+		const vec3 face = glm::normalize(glm::cross(p[1].Position - p[0].Position, p[2].Position - p[0].Position));
+		const float gap = glm::dot(box.A - p[0].Position, face)
+			- glm::dot(glm::abs(glm::conjugate(box.Rotation) * face), box.HalfExtents);
+		Require(gap >= shell - 0.0001f && *std::min_element(sheet.Contact.begin(), sheet.Contact.end()) > 0.0f,
+			"rotating corner passed through a face interior");
+
+		step.TwoWay = true;
+		box.InverseMass = float(1.0 / Totals(sheet).Mass);
+		setup();
+		Tick(sheet, step);
+		glm::dvec3 reaction(0);
+		for (const auto& f : step.Feedback) reaction += glm::dvec3(f.Impulse);
+		Require(step.BodyCorrections.size() == 1 && step.BodyCorrections.front().Body == box.Body
+			&& glm::dot(glm::dvec3(normal), reaction) > 0.0
+			&& glm::length(Totals(sheet).Momentum + reaction) < 0.001 * glm::length(reaction),
+			"box corner failed to transfer an equal and opposite impulse");
+
+		// A long tilted box spans the face. Its lower edge crosses two
+		// cloth edges, while all eight box corners and cloth points miss.
+		step.TwoWay = false;
+		box.InverseMass = 0;
+		const float span = std::max(glm::length(patch.P[1].Rest - patch.P[0].Rest),
+			glm::length(patch.P[2].Rest - patch.P[0].Rest));
+		const float half = 0.2f * patch.Radius;
+		box.HalfExtents = {2.0f * span, half, half};
+		box.OldRotation = box.Rotation = glm::angleAxis(0.785398163f, u) * frame;
+		const float support = half * std::sqrt(2.0f);
+		box.OldA = patch.Center + normal * (support + 2.0f * shell);
+		box.A = patch.Center + normal * (support - 0.5f * shell);
+		for (const auto& point : patch.P)
+			Require(std::abs(glm::dot(point.Rest - patch.Center, v)) > support + shell,
+				"box edge test also touches a cloth vertex");
+		setup();
+		Tick(sheet, step);
+		int crossings = 0;
+		for (int i = 0; i < 3; ++i)
+		{
+			const vec3 a = p[i].Position, b = p[(i + 1) % 3].Position;
+			const float x = glm::dot(a - box.A, v), y = glm::dot(b - box.A, v);
+			if (x * y >= 0.0f) continue;
+			const vec3 crossing = glm::mix(a, b, x / (x - y));
+			Require(glm::dot(box.A - crossing, normal) >= support + shell - 0.0001f,
+				"oriented box edge crossed the interior of a cloth edge");
+			++crossings;
+		}
+		Require(crossings == 2, "expected two incident edges");
+	}
+
+	// Clip each triangle to the four vertical side planes. Linear height
+	// reaches its minimum at a clipped polygon vertex, including crossings
+	// where neither a cloth point nor a table corner is inside the other.
+	float TableGap(const ClothSolver& sheet, const ClothCollider& table)
+	{
+		float gap = std::numeric_limits<float>::max();
+		const auto inverse = glm::conjugate(table.Rotation);
+		for (size_t i = 0; i < sheet.Indices.size(); i += 3)
+		{
+			vec3 polygon[8], output[8];
+			for (int k = 0; k < 3; ++k)
+				polygon[k] = inverse * (sheet.Particles.at(sheet.Indices[i + k]).Position - table.A);
+			int count = 3;
+			for (int axis : {0, 2})
+				for (float sign : {-1.0f, 1.0f})
+				{
+					int next = 0;
+					for (int k = 0; k < count; ++k)
+					{
+						const vec3 a = polygon[k], b = polygon[(k + 1) % count];
+						const float x = table.HalfExtents[axis] - sign * a[axis];
+						const float y = table.HalfExtents[axis] - sign * b[axis];
+						if (x >= 0.0f) output[next++] = a;
+						if (x * y < 0.0f) output[next++] = glm::mix(a, b, x / (x - y));
+					}
+					std::copy_n(output, next, polygon);
+					count = next;
+				}
+			for (int k = 0; k < count; ++k)
+				gap = std::min(gap, polygon[k].y - table.HalfExtents.y);
+		}
+		return gap;
+	}
+
+	void CheckTable(const Asset::ClothAsset& data)
+	{
+		// ClothShowcase entities 030-032. The top is deliberately narrower
+		// than the cloth, and its rim does not coincide with a grid line.
+		auto particles = Particles(data);
+		for (auto& p : particles)
+		{
+			p.Position += vec3(-0.5f, 0.835f, 0.0f);
+			p.PreviousTarget = p.Target = p.Position;
+		}
+		ClothStep step;
+		step.Material = data.Fabric;
+		step.Substeps = 3;
+		step.Iterations = 2;
+		ClothCollider table;
+		table.Kind = ClothColliderKind::Box;
+		table.OldA = table.A = {-0.5f, 0.775f, 0.0f};
+		table.HalfExtents = {0.59f, 0.045f, 0.59f};
+		table.Friction = 0.65f;
+		for (float yaw : {0.0f, 0.235f})
+		{
+			table.OldRotation = table.Rotation = glm::angleAxis(yaw, vec3(0, 1, 0));
+			auto base = table;
+			base.OldA = base.A = {-0.5f, 0.365f, 0.0f};
+			base.HalfExtents = {0.24f, 0.365f, 0.24f};
+			step.Colliders = {table, base};
+			ClothSolver cloth;
+			Require(cloth.Initialize(particles, data.Indices, data.Fabric), "tablecloth initialization failed");
+			float lowestGap = TableGap(cloth, table);
+			const float top = table.A.y + table.HalfExtents.y;
+			float lowestY = top, approachSpeed = 0.0f, finalSpeed = 0.0f;
+			for (int tick = 0; tick < 90; ++tick)
+			{
+				Tick(cloth, step);
+				lowestGap = std::min(lowestGap, TableGap(cloth, table));
+				finalSpeed = 0.0f;
+				for (const auto& p : cloth.Particles)
+				{
+					const float speed = glm::length(p.Velocity);
+					Require(std::isfinite(speed) && std::isfinite(glm::length(p.Position)), "nonfinite tablecloth");
+					lowestY = std::min(lowestY, p.Position.y);
+					finalSpeed = std::max(finalSpeed, speed);
+				}
+				approachSpeed = std::max(approachSpeed, finalSpeed);
+			}
+			Require(lowestGap > 0.25f * data.Fabric.Thickness && TableGap(cloth, table) < 1.25f * data.Fabric.Thickness,
+				"table rim penetrated the cloth or the cloth floated above the support");
+			const float overhang = std::abs(particles.front().Rest.x) - table.HalfExtents.x;
+			Require(top - lowestY > 0.5f * overhang && finalSpeed < 0.5f * approachSpeed,
+				"tablecloth did not drape and settle");
+			std::cout << "table yaw=" << yaw << ", minimum face clearance=" << lowestGap << " m, final max speed="
+				<< finalSpeed << " m/s\n";
+		}
+	}
+
+	void CheckMovingSurfaces(const Asset::ClothAsset& data)
+	{
+		const Patch p(data);
+		const vec3 a = p.P[0].Rest, b = p.P[1].Rest, c = p.P[2].Rest;
+		const vec3 tangent = glm::normalize(b - a);
+		const vec3 normal = p.Normal, bitangent = glm::cross(normal, tangent);
+		const float span = std::max(glm::length(b - a), glm::length(c - a));
+		const vec3 travel = normal * span;
+		const float shell = data.Fabric.Thickness;
+		ClothSolver cloth;
+		auto input = ContactInput(data);
+		input.Material.Friction = 1.0f;
+		auto project = [&](const ClothCollider& shape)
+		{
+			input.Colliders.assign(1, shape);
+			Require(cloth.Initialize(p.P, {0, 1, 2}, input.Material), "contact initialization failed");
+			Tick(cloth, input);
+			Require(*std::max_element(cloth.Contact.begin(), cloth.Contact.end()) > 0.0f, "missing moving shape contact");
+		};
+		ClothCollider capsule;
+		capsule.Kind = ClothColliderKind::Capsule;
+		capsule.Radius = p.Radius;
+		capsule.OldA = a + travel;
+		capsule.OldB = b + travel;
+		capsule.A = a - travel;
+		capsule.B = b - travel;
+		project(capsule);
+		for (int i = 0; i < 2; ++i)
+			Require(glm::dot(capsule.A - cloth.Particles[i].Position, normal) >= capsule.Radius + shell - 0.0001f,
+				"swept capsule crossed an edge");
+		ClothCollider box;
+		box.Kind = ClothColliderKind::Box;
+		box.OldA = p.Center + travel;
+		box.A = p.Center - travel;
+		box.HalfExtents = vec3(2 * span, 2 * span, p.Radius);
+		const auto frame = glm::quat_cast(glm::mat3(tangent, bitangent, normal));
+		box.OldRotation = glm::angleAxis(-0.35f, normal) * frame;
+		box.Rotation = glm::angleAxis(0.40f, normal) * frame;
+		project(box);
+		for (const auto& point : cloth.Particles)
+		{
+			const vec3 local = glm::conjugate(box.Rotation) * (point.Position - box.A);
+			Require(local.z <= -box.HalfExtents.z - shell + 0.0001f, "swept rotating box missed its incident face");
+		}
+		ClothCollider ground;
+		ground.Kind = ClothColliderKind::Triangle;
+		ground.OldA = p.Center + 3.0f * (a - p.Center) + travel;
+		ground.OldB = p.Center + 3.0f * (b - p.Center) + travel;
+		ground.OldC = p.Center + 3.0f * (c - p.Center) + travel;
+		const vec3 slide = tangent * p.Radius;
+		ground.A = ground.OldA - 2.0f * travel + slide;
+		ground.B = ground.OldB - 2.0f * travel + slide;
+		ground.C = ground.OldC - 2.0f * travel + slide;
+		auto displacement = [&]()
+		{
+			vec3 center(0);
+			for (const auto& point : cloth.Particles)
+			{
+				Require(glm::dot(ground.A - point.Position, normal) >= shell - 0.0001f, "triangle sweep crossed fabric");
+				center += point.Position / 3.0f;
+			}
+			return glm::dot(center - p.Center, tangent);
+		};
+		ground.Friction = 0.0f;
+		project(ground);
+		const float freeSlip = displacement();
+		ground.Friction = 1.0f;
+		project(ground);
+		const float stick = displacement();
+		Require(std::abs(freeSlip) < 0.0001f && std::abs(stick - p.Radius) < 0.0001f,
+			"Coulomb friction failed the moving support test");
+		// This support fits strictly inside the face. A point-only query from
+		// cloth vertices cannot see it, even with a swept signed-distance test.
+		ground.OldA = p.Center + 0.2f * (a - p.Center) + travel;
+		ground.OldB = p.Center + 0.2f * (b - p.Center) + travel;
+		ground.OldC = p.Center + 0.2f * (c - p.Center) + travel;
+		ground.A = ground.OldA - 2.0f * travel;
+		ground.B = ground.OldB - 2.0f * travel;
+		ground.C = ground.OldC - 2.0f * travel;
+		project(ground);
+		const vec3 displaced = (cloth.Particles[0].Position + cloth.Particles[1].Position + cloth.Particles[2].Position) / 3.0f;
+		Require(glm::dot(ground.A - displaced, normal) > 0, "small triangle passed through a cloth face");
+	}
+
+	void CheckLayers(const Asset::ClothAsset& data)
+	{
+		const Patch patch(data);
+		auto a = ContactInput(data), b = ContactInput(data);
+		a.CollisionGroup = 3;
+		b.CollisionGroup = 2;
+		auto below = patch.P, above = patch.P;
+		for (auto& p : below)
+			p.Weights.Pin = 1.0f;
+		for (auto& p : above)
+		{
+			p.Position += patch.Normal * (2.0f * patch.Radius);
+			p.Rest = p.Target = p.PreviousTarget = p.Position;
+			p.Velocity = patch.Normal * (-4.0f * patch.Radius / Dt);
+		}
+		ClothSolver first, second;
+		Require(first.Initialize(below, {0, 1, 2}, data.Fabric) && second.Initialize(above, {0, 1, 2}, data.Fabric),
+			"could not initialize layered cloth");
+		ClothSolver* pair[] = {&first, &second};
+		ClothStep* inputs[] = {&a, &b};
+		ClothSolver::Advance(pair, inputs, 2, Dt);
+		Require(*std::max_element(first.Contact.begin(), first.Contact.end()) > 0.0f
+			&& *std::max_element(second.Contact.begin(), second.Contact.end()) > 0.0f, "missing layer masks");
+		auto clearance = [&](const ClothSolver& s, size_t offset)
+		{
+			for (size_t i = 0; i < 3; ++i)
+			{
+				const vec3 delta = s.Particles[offset + i].Position - patch.P[i].Position;
+				Require(glm::dot(delta, patch.Normal) >= 2 * data.Fabric.Thickness - 0.0001f,
+					"layer CCD failed to maintain the combined thickness");
+			}
+		};
+		clearance(second, 0);
+		below.insert(below.end(), above.begin(), above.end());
+		Require(first.Initialize(below, {0, 1, 2, 3, 4, 5}, data.Fabric), "could not initialize self collision");
+		Tick(first, a);
+		clearance(first, 3);
+	}
+
+	void CheckEdgeCrossing(const Asset::ClothAsset& data)
+	{
+		// Rotate two copies of the same triangle around their first edges.
+		// Only the two edge interiors cross. All four endpoints remain outside
+		// the other triangle's swept bounds in one tangential direction.
+		const Patch patch(data);
+		auto fixed = patch.P, moving = patch.P;
+		const vec3 midpoint = (fixed[0].Rest + fixed[1].Rest) * 0.5f;
+		const vec3 u = glm::normalize(fixed[1].Rest - fixed[0].Rest);
+		const vec3 v = glm::cross(patch.Normal, u);
+		const vec3 offset = patch.Normal * patch.Radius;
+		for (int i = 0; i < 3; ++i)
+		{
+			const vec3 delta = fixed[i].Rest - midpoint;
+			const float x = glm::dot(delta, u), y = glm::dot(delta, v);
+			auto& p = fixed[i];
+			p.Position = p.Rest = p.Target = p.PreviousTarget = midpoint + u * x - patch.Normal * y;
+			p.Weights.Pin = 1.0f;
+			auto& q = moving[i];
+			q.Position = q.Rest = q.Target = q.PreviousTarget = midpoint + v * x + patch.Normal * y + offset;
+			q.Velocity = -2.0f * offset / Dt;
+		}
+		ClothSolver a, b;
+		Require(a.Initialize(fixed, {0, 1, 2}, data.Fabric) && b.Initialize(moving, {0, 1, 2}, data.Fabric),
+			"edge collision setup failed");
+		auto first = ContactInput(data), second = ContactInput(data);
+		ClothSolver* solvers[] = {&a, &b};
+		ClothStep* inputs[] = {&first, &second};
+		ClothSolver::Advance(solvers, inputs, 2, Dt);
+		const vec3 end = (b.Particles[0].Position + b.Particles[1].Position) * 0.5f;
+		Require(glm::dot(end - midpoint, patch.Normal) >= data.Fabric.Thickness * 2 - 1e-4f,
+			"edge interiors passed through each other");
+		Require(b.Contact[0] > 0 && b.Contact[1] > 0 && b.Contact[2] == 0, "unexpected edge contact stencil");
+	}
+
+	void CheckFiberAxes(const Asset::ClothAsset& data)
+	{
+		const Patch patch(data);
+		int i = 0;
+		while (i < 3 && patch.P[i].UV.y != patch.P[(i + 1) % 3].UV.y) ++i;
+		Require(i < 3, "missing warp edge");
+		const int j = (i + 1) % 3;
+		const vec3 warp = patch.P[i].Rest - patch.P[j].Rest;
+		auto residual = [&](float warpCompliance, float weftCompliance)
+		{
+			auto input = ContactInput(data);
+			// Converge the coupled shear mode before comparing constitutive
+			// residuals. Otherwise the last shear projection dominates the error.
+			input.Iterations = 12;
+			input.Material.WarpCompliance = warpCompliance;
+			input.Material.WeftCompliance = weftCompliance;
+			auto particles = patch.P;
+			const vec3 axis = glm::normalize(warp);
+			for (auto& p : particles)
+				p.Position += axis * (glm::dot(p.Rest - patch.Center, axis) * 0.20f);
+			ClothSolver cloth;
+			Require(cloth.Initialize(particles, {0, 1, 2}, input.Material), "warp test setup failed");
+			Tick(cloth, input);
+			return std::abs(glm::length(cloth.Particles[i].Position - cloth.Particles[j].Position) - glm::length(warp));
+		};
+		const float rigid = residual(0.0f, 0.01f), compliant = residual(0.01f, 0.0f);
+		Require(compliant > 1e-6f && rigid < 0.1f * compliant, "warp and weft compliance lost their UV axes");
+
+		// A weight brush may change stiffness without a topology revision.
+		auto input = ContactInput(data);
+		input.Material.WarpCompliance = 0;
+		input.Iterations = 12;
+		ClothSolver live;
+		Require(live.Initialize(patch.P, {0, 1, 2}, input.Material), "live weight setup failed");
+		const uint64_t revision = live.TopologyRevision;
+		for (auto& p : live.Particles)
+		{
+			p.Weights.Stiffness = 0;
+			p.Weights.MaxDistance = glm::length(warp);
+			p.Position += glm::normalize(warp) * (0.2f * glm::dot(p.Rest - patch.Center, glm::normalize(warp)));
+		}
+		auto error = [&]()
+		{
+			return std::abs(glm::length(live.Particles[i].Position - live.Particles[j].Position) - glm::length(warp));
+		};
+		const float loaded = error();
+		Tick(live, input);
+		Require(std::abs(error() - loaded) < 1e-6f, "zero stiffness retained a cached elastic force");
+		for (auto& p : live.Particles) p.Weights.Stiffness = 1;
+		Tick(live, input);
+		Require(error() < 0.1f * loaded && live.TopologyRevision == revision, "stiffness edit did not reach live constraints");
+	}
+
+	void CheckFreeCorner(const Asset::ClothAsset& data)
+	{
+		// Extract two adjacent faces of a real cell. Pull its free tip normal to
+		// the first face. Only the other three vertices are clamped, so the
+		// shared edge itself never stretches.
+		const auto all = Particles(data);
+		const size_t first = 3 * (data.Indices.size() / 6);
+		const auto* ids = data.Indices.data() + first;
+		std::vector<ClothParticle> p {all[ids[0]], all[ids[1]], all[ids[2]]};
+		std::vector<uint32_t> triangles {0, 1, 2};
+		uint32_t tip = 0;
+		for (size_t i = 0; i < data.Indices.size(); i += 3)
+		{
+			if (i == first) continue;
+			uint32_t local[3], outside = 0, shared = 0, sum = 0;
+			for (int j = 0; j < 3; ++j)
+			{
+				const uint32_t v = data.Indices[i + j];
+				local[j] = static_cast<uint32_t>(std::find(ids, ids + 3, v) - ids);
+				if (local[j] == 3) outside = v;
+				else { ++shared; sum += local[j]; }
+			}
+			if (shared != 2) continue;
+			p.push_back(all[outside]);
+			triangles.insert(triangles.end(), local, local + 3);
+			tip = 3 - sum;
+			break;
+		}
+		Require(p.size() == 4 && tip < 3, "expected an adjacent face for the free corner");
+		float reach = 0.0f;
+		for (uint32_t i = 0; i < p.size(); ++i)
+		{
+			p[i].Weights.Pin = i == tip ? 0.0f : 1.0f;
+			if (i < 3) reach = std::max(reach, glm::length(p[i].Rest - p[tip].Rest));
+		}
+		auto step = ContactInput(data);
+		step.Tearing = true;
+		ClothSolver cloth;
+		Require(cloth.Initialize(p, triangles, data.Fabric), "cannot initialize the free corner");
+		const double mass = Totals(cloth).Mass;
+		const uint64_t initial = cloth.TopologyRevision;
+		auto invalid = p;
+		invalid[tip].Weights.Strength = std::numeric_limits<float>::quiet_NaN();
+		Require(!cloth.Initialize(invalid, triangles, data.Fabric) && cloth.TopologyRevision == initial,
+			"nonfinite material weights replaced the live mesh");
+		Tick(cloth, step);
+		Require(cloth.TornEdges == 0 && Islands(cloth) == 1, "unstressed corner detached at rest");
+		const auto normal = glm::normalize(glm::cross(p[1].Rest - p[0].Rest, p[2].Rest - p[0].Rest));
+		cloth.SetGrab(tip, p[tip].Position + normal * reach * (1.0f + data.Fabric.TearStrain));
+		Tick(cloth, step);
+		Require(cloth.TornEdges == 1 && Islands(cloth) == 2 && cloth.Indices.size() == 6,
+			"overstrained free corner kept pulling on its last attachment");
+		Require(std::abs(Totals(cloth).Mass - mass) < mass * 1e-6, "free corner fracture lost mass");
+		const uint64_t separated = cloth.TopologyRevision;
+		Tick(cloth, step);
+		Require(cloth.TopologyRevision == separated && cloth.TornEdges == 1 && cloth.Particles.size() == 6,
+			"an isolated triangle continued to fracture");
+	}
+
+	void CheckRepeatedGrab(const Asset::ClothAsset& data)
+	{
+		const auto particles = Particles(data);
+		uint32_t columns = 1;
+		while (columns < particles.size() && particles[columns].UV.y == particles[0].UV.y) ++columns;
+		const uint32_t rows = static_cast<uint32_t>(particles.size()) / columns;
+		Require(columns >= 8 && rows >= 4 && columns * rows == particles.size(), "expected a curtain lattice");
+		ClothSolver cloth;
+		ClothStep step;
+		step.Material = data.Fabric;
+		step.Substeps = 3;
+		step.Iterations = 2;
+		step.Tearing = true;
+		Require(cloth.Initialize(particles, data.Indices, data.Fabric), "repeated grab initialization failed");
+		const double mass = Totals(cloth).Mass;
+		double peakEnergy = 0;
+		float maxDepth = 0, maxSpeed = 0;
+		auto advance = [&]()
+		{
+			Tick(cloth, step);
+			const Totals totals(cloth);
+			Require(std::abs(totals.Mass - mass) < mass * 1e-6, "repeated tearing changed cloth mass");
+			double energy = 0;
+			for (const auto& p : cloth.Particles)
+			{
+				const float speed = glm::length(p.Velocity);
+				Require(std::isfinite(speed) && std::isfinite(glm::length(p.Position)), "nonfinite torn cloth state");
+				if (p.Weights.Pin >= 1.0f)
+					Require(glm::length(p.Position - p.Target) <= 0.001f, "repeated tears displaced the support");
+				maxSpeed = std::max(maxSpeed, speed);
+				energy += 0.5 * p.Mass * speed * speed;
+			}
+			maxDepth = std::max(maxDepth, cloth.MaxPenetration);
+			return energy;
+		};
+		const uint32_t row = rows / 4;
+		const vec3 span = particles[row * columns + columns - 1].Rest - particles[row * columns].Rest;
+		const vec3 travel = vec3(0.12f, -0.14f, 0.28f) * glm::length(span);
+		// Replay a stress interaction using the actual span and material. The
+		// handle must stay on the moving side of each duplicated corner.
+		for (uint32_t stroke = 0; stroke < 3; ++stroke)
+		{
+			const uint32_t id = row * columns + (stroke + 1) * (columns - 1) / 4;
+			const vec3 origin = cloth.Particles[id].Position;
+			const uint32_t previous = cloth.TornEdges;
+			for (int n = 1; n <= 9; ++n)
+			{
+				const vec3 target = origin + travel * (n / 9.0f);
+				cloth.SetGrab(id, target);
+				peakEnergy = std::max(peakEnergy, advance());
+				Require(glm::length(cloth.Particles[id].Position - target) < 0.001f, "grab slipped at an open corner");
+			}
+			cloth.ReleaseGrab();
+			Require(cloth.TornEdges > previous, "repeated overstrain did not propagate a crack");
+			advance();
+		}
+		CheckEmbedding(cloth, data);
+		step.Gravity = vec3(0);
+		double relaxed = 0;
+		for (int n = 0; n < 12; ++n) relaxed = advance();
+		Require(peakEnergy > 0 && relaxed < peakEnergy, "released torn cloth failed to dissipate kinetic energy");
+		Require(maxSpeed < 4.0f * glm::length(travel) / (9.0f * Dt), "a failed bond launched a fragment");
+		Require(maxDepth < 2.0f * data.Fabric.Thickness, "torn layers crossed through both contact skins");
+		std::cout << "repeated tears=" << cloth.TornEdges << ", peak speed=" << maxSpeed
+			<< " m/s, peak depth=" << maxDepth << " m, released/loaded kinetic energy=" << relaxed / peakEnergy << '\n';
+	}
+
+	void CheckCutStroke(const Asset::ClothAsset& data)
+	{
+		auto particles = Particles(data);
+		for (auto& p : particles) p.Velocity = vec3(p.UV.x, -p.UV.y, p.Rest.x * p.Rest.y);
+		uint32_t columns = 1;
+		while (columns < particles.size() && particles[columns].UV.y == particles[0].UV.y) ++columns;
+		const uint32_t rows = static_cast<uint32_t>(particles.size() / columns);
+		Require(columns >= 17 && rows >= 8 && columns * rows == particles.size(), "expected the curtain lattice");
+		const float radius = 0.012f; // ClothShowcase blade radius, metres
+		const uint32_t row = rows / 2;
+		auto point = [&](uint32_t x)
+		{
+			return glm::mix(particles[row * columns + x].Position, particles[(row + 1) * columns + x].Position, 0.47f);
+		};
+		ClothSolver cloth;
+		auto reset = [&]() { Require(cloth.Initialize(particles, data.Indices, data.Fabric), "stroke setup failed"); };
+		reset();
+		const Totals initial(cloth);
+		auto verify = [&](size_t islands)
+		{
+			Require(Islands(cloth) == islands, "stroke has a gap, unexpected branch or unused vertex");
+			const Totals now(cloth);
+			Require(std::abs(now.Mass - initial.Mass) < initial.Mass * 1e-6, "stroke changed mass");
+			Require(glm::length(now.Momentum - initial.Momentum) < initial.Mass * 1e-6, "stroke changed momentum");
+			CheckEmbedding(cloth, data);
+			for (const auto& p : cloth.Particles)
+			{
+				vec3 velocity(0);
+				for (int i = 0; i < 3; ++i) velocity += particles[p.Sources[i]].Velocity * p.SourceWeights[i];
+				Require(glm::length(velocity - p.Velocity) < 2e-6f, "cut injected velocity into a new lip");
+			}
+		};
+		std::vector<vec3> path;
+		for (uint32_t i = 0; i <= 16; ++i) path.push_back(point(i * (columns - 1) / 16));
+		const auto revision = cloth.TopologyRevision;
+		auto bad = path;
+		bad.back().z = std::numeric_limits<float>::quiet_NaN();
+		Require(!cloth.CutStroke(bad, radius) && !cloth.CutStroke({}, radius)
+			&& !cloth.CutStroke({path.front()}, radius) && !cloth.CutStroke(std::vector<vec3>(66, path.front()), radius)
+			&& !cloth.CutStroke(path, -radius) && !cloth.CutStroke(path, std::numeric_limits<float>::infinity())
+			&& !cloth.CutStroke({path.front(), path.front()}, radius)
+			&& cloth.TopologyRevision == revision && cloth.CutSegments == 0 && cloth.Indices == data.Indices,
+			"invalid stroke modified live topology");
+		path.insert(path.begin() + 2, path[1]);
+		const auto separated = cloth.CutStroke(path, radius);
+		Require(separated > 0 && cloth.CutSegments == separated && cloth.TopologyRevision == revision + 1,
+			"continuous stroke did not rebuild exactly once");
+		verify(2);
+		Require(!cloth.CutStroke(path, radius) && cloth.TopologyRevision == revision + 1, "retrace cut the free lips again");
+		verify(2);
+
+		// A new stroke crossing both lips must cut both of the existing islands.
+		const uint32_t middle = columns / 2;
+		std::vector<vec3> cross;
+		for (uint32_t i = 0; i <= 16; ++i)
+			cross.push_back(particles[(i * (rows - 1) / 16) * columns + middle].Position);
+		Require(cloth.CutStroke(cross, radius) > 0 && cloth.TopologyRevision == revision + 2,
+			"crossing a previous stroke did not separate both lips");
+		verify(4);
+
+		// An L-shaped stroke doubles back to its exact start. An endpoint
+		// shortcut would have zero length and miss the entire corner.
+		reset();
+		path.clear();
+		const uint32_t turn = columns * 4 / 7;
+		for (uint32_t i = 0; i <= 8; ++i) path.push_back(point(i * turn / 8));
+		for (uint32_t i = 1; i <= 7; ++i)
+			path.push_back(particles[(row + i * (rows - 1 - row) / 7) * columns + turn].Position);
+		const size_t n = path.size();
+		for (size_t i = n - 1; i > 0; --i) path.push_back(path[i - 1]);
+		const auto beforeTurn = cloth.TopologyRevision;
+		Require(cloth.CutStroke(path, radius) > 0 && cloth.TopologyRevision == beforeTurn + 1, "reversal lost a bend");
+		verify(2);
+		size_t copies = 0;
+		for (const auto& p : cloth.Particles) copies += glm::distance(p.Position, point(turn)) < data.Fabric.Thickness;
+		Require(copies >= 2, "stroke shortcut the actual bend");
+
+		// Cross the sheet twice in one polyline. The second diagonal splits
+		// the first at its interior. Retriangulation must not change the blade
+		// normal enough to shave another sliver from the same path.
+		reset();
+		path.clear();
+		auto sample = [&](uint32_t x, float y)
+		{
+			const uint32_t j = static_cast<uint32_t>(y);
+			return glm::mix(particles[j * columns + x].Position, particles[(j + 1) * columns + x].Position, y - j);
+		};
+		const uint32_t half = (columns - 1) / 2;
+		const float lower = float(rows - 1) * (5.0f / 28.0f);
+		const float delta = float(rows - 1) * 0.6f / float(half);
+		const float upper = lower + float(half) * delta;
+		for (uint32_t i = 0; i <= half; ++i) path.push_back(sample(2 * i, lower + float(i) * delta));
+		for (uint32_t i = 1; i <= half; ++i) path.push_back(sample(columns - 1, upper - float(i) * delta));
+		for (uint32_t i = 1; i <= half; ++i) path.push_back(sample(columns - 1 - 2 * i, lower + float(i) * delta));
+		const auto beforeCrossing = cloth.TopologyRevision;
+		Require(cloth.CutStroke(path, radius) && cloth.TopologyRevision == beforeCrossing + 1, "self-crossing stroke failed");
+		verify(4);
+		Require(!cloth.CutStroke(path, radius) && cloth.TopologyRevision == beforeCrossing + 1, "self-crossing retrace added cuts");
+		verify(4);
+
+		// Multiple segments inside one original face must create an interior
+		// slit, then a detached patch when the same path is closed.
+		const Patch patch(data);
+		const auto x = patch.P[0].Position, y = patch.P[1].Position, z = patch.P[2].Position;
+		path = {0.7f*x + 0.15f*y + 0.15f*z, 0.2f*x + 0.15f*y + 0.65f*z, 0.2f*x + 0.65f*y + 0.15f*z};
+		reset();
+		Require(cloth.CutStroke(path, radius) > 0 && cloth.Particles.size() >= particles.size() + 4,
+			"interior turn did not create independent lips");
+		verify(1);
+		reset();
+		path.push_back(path.front());
+		Require(cloth.CutStroke(path, radius) > 0, "interior loop was not cut");
+		verify(2);
+		ClothStep step;
+		step.Material = data.Fabric;
+		Tick(cloth, step);
+		for (const auto& p : cloth.Particles)
+			Require(p.Mass > 0 && std::isfinite(glm::length(p.Velocity)), "nonfinite state after stroke");
+	}
+
+	void CheckPeriodicStroke(const Asset::ClothAsset& skirt)
+	{
+		const auto p = Particles(skirt);
+		uint32_t columns = 1;
+		while (columns < p.size() && p[columns].UV.y == p[0].UV.y) ++columns;
+		Require(columns >= 4 && p.size() >= 4 * columns, "expected a closed skirt lattice");
+		const size_t base = (p.size() / columns / 2) * columns;
+		std::vector<vec3> points;
+		for (uint32_t x : {columns - 2, columns - 1, 0u, 1u})
+			points.push_back(glm::mix(p[base + x].Position, p[base + columns + x].Position, 0.4f));
+		ClothSolver cloth;
+		Require(cloth.Initialize(p, skirt.Indices, skirt.Fabric, true) && cloth.CutStroke(points, 0.012f) > 0,
+			"periodic skirt stroke was not cut");
+		bool seam = false;
+		for (size_t i = p.size(); i < cloth.Particles.size(); ++i)
+		{
+			const auto& q = cloth.Particles[i];
+			float lo = 1.0f, hi = 0.0f;
+			for (int j = 0; j < 3; ++j)
+				if (q.SourceWeights[j] > 0)
+				{
+					lo = std::min(lo, p[q.Sources[j]].UV.x);
+					hi = std::max(hi, p[q.Sources[j]].UV.x);
+				}
+			if (hi - lo < 0.5f) continue;
+			seam = true;
+			Require(q.UV.x >= hi - 1e-5f || q.UV.x <= lo + 1e-5f, "periodic U interpolated across the long arc");
+		}
+		Require(seam, "no cut samples crossed the periodic seam");
+	}
+
+	void CheckTopology(const Asset::ClothAsset& data)
+	{
+		auto particles = Particles(data);
+		vec3 lo = particles.front().Rest, hi = lo;
+		for (auto& p : particles)
+		{
+			lo = glm::min(lo, p.Rest);
+			hi = glm::max(hi, p.Rest);
+			p.Velocity = vec3(p.UV.x, -p.UV.y, p.Rest.x * p.Rest.y);
+		}
+		ClothSolver cloth;
+		Require(cloth.Initialize(particles, data.Indices, data.Fabric), "cannot initialize topology test");
+		const auto original = Totals(cloth);
+		const uint64_t revision = cloth.TopologyRevision;
+		const float height = glm::mix(lo.y, hi.y, 0.463f);
+		const float reach = hi.z - lo.z + data.Fabric.Thickness;
+		const float z = (lo.z + hi.z) * 0.5f;
+		const uint32_t cuts = cloth.Cut({lo.x - reach, height, z}, {hi.x + reach, height, z}, reach);
+		Require(cuts > 0 && cloth.TopologyRevision > revision && cloth.Indices.size() > data.Indices.size(),
+			"finite stroke did not subdivide the mesh");
+		Require(Islands(cloth) == 2, "boundary-to-boundary cut must produce two islands");
+		const auto after = Totals(cloth);
+		Require(std::abs(after.Mass - original.Mass) < original.Mass * 1e-6, "cut changed total mass");
+		Require(glm::length(after.Momentum - original.Momentum) < original.Mass * 1e-6, "cut changed momentum");
+		CheckEmbedding(cloth, data);
+		std::cout << "cut segments=" << cuts << ", mass error=" << after.Mass - original.Mass
+			<< " kg, momentum error=" << glm::length(after.Momentum - original.Momentum) << " Ns\n";
+		ClothStep input = ContactInput(data);
+		input.SelfCollision = false;
+		for (auto& p : cloth.Particles)
+		{
+			p.Velocity = vec3(0, -2 * data.Fabric.Thickness / Dt, 0);
+			p.Weights.MaxDistance = data.Fabric.Thickness;
+		}
+		Tick(cloth, input);
+		const auto& bottom = cloth.Particles[particles.size() - 1];
+		Require(bottom.Target.y - bottom.Position.y > 1.8f * data.Fabric.Thickness,
+			"detached island remained tethered to its former animation target");
+		// An interior stroke needs two independent lips and two still-connected
+		// tips. Verify it separately from the complete boundary-to-boundary split.
+		const Patch patch(data);
+		ClothSolver slit;
+		Require(slit.Initialize(patch.P, {0, 1, 2}, data.Fabric), "slit test setup failed");
+		const vec3 offset = glm::normalize(patch.P[1].Rest - patch.P[0].Rest) * (0.4f * patch.Radius);
+		Require(slit.Cut(patch.Center - offset, patch.Center + offset, data.Fabric.Thickness) == 1
+			&& slit.Particles.size() >= 7 && Islands(slit) == 1, "interior stroke failed to leave connected tips");
+		input.Tearing = true;
+		Require(cloth.Initialize(Particles(data), data.Indices, data.Fabric), "cannot reset for tearing");
+		const uint32_t middle = uint32_t(particles.size() / 2);
+		const float span = glm::length(particles[middle].Rest - particles[middle + 1].Rest);
+		cloth.SetGrab(middle, particles[middle].Position + vec3(0, 0, span * (2.0f + data.Fabric.TearStrain)));
+		Tick(cloth, input);
+		cloth.ReleaseGrab();
+		Require(cloth.TornEdges > 0 && cloth.Particles.size() > particles.size(), "tension did not open a crack");
+		Require(std::abs(Totals(cloth).Mass - original.Mass) < original.Mass * 1e-6, "tear lost fabric");
+		CheckEmbedding(cloth, data);
+	}
+}
+
+int main()
+{
+	try
+	{
+		World::Asset::ClothAsset data;
+		std::string error;
+		auto path = std::filesystem::path("templates/project-example/assets/cloth/curtain.wcloth");
+		if (!std::filesystem::exists(path))
+			path = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path() / path;
+		if (!World::Asset::ClothAssetIO::ReadFile(std::filesystem::absolute(path).u8string(), data, &error))
+			throw std::runtime_error("curtain.wcloth: " + error);
+		Require(data.Id != 0 && data.Vertices.size() > 3 && data.Indices.size() >= 6, "missing curtain geometry");
+		CheckMotion(data);
+		CheckCollision(data);
+		CheckMovingSurfaces(data);
+		CheckGrabSurfaces(data);
+		CheckBoxFeatures(data);
+		World::Asset::ClothAsset table;
+		path = path.parent_path() / "tablecloth.wcloth";
+		if (!World::Asset::ClothAssetIO::ReadFile(std::filesystem::absolute(path).u8string(), table, &error))
+			throw std::runtime_error("tablecloth.wcloth: " + error);
+		CheckTable(table);
+		CheckLayers(data);
+		CheckEdgeCrossing(data);
+		CheckFiberAxes(data);
+		CheckTopology(data);
+		CheckCutStroke(data);
+		World::Asset::ClothAsset skirt;
+		path = path.parent_path() / "skirt.wcloth";
+		if (!World::Asset::ClothAssetIO::ReadFile(std::filesystem::absolute(path).u8string(), skirt, &error))
+			throw std::runtime_error("skirt.wcloth: " + error);
+		CheckPeriodicStroke(skirt);
+		CheckFreeCorner(data);
+		CheckRepeatedGrab(data);
+		std::cout << "ClothSolver passed\n";
+		return 0;
+	}
+	catch (const std::exception& e)
+	{
+		std::cerr << "ClothSolver: " << e.what() << '\n';
+		return 1;
+	}
+}

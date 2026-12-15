@@ -17,6 +17,7 @@
 #include "World/Math/Curve/CubicBezierCurve.h"
 #include <fstream>
 #include "ContentBrowserPanel_Internal.h"
+#include "WUI/Panels/ClothAuthoring.h"
 
 #include "World/UI/UiDocument.h"
 
@@ -85,6 +86,14 @@ void ContentBrowserPanel::RegisterDefaultAssetTypes(){
 				}
 				NotifyAssetWritten(target);
 				SelectCreated(target, "new-vfx");
+				return true;
+			});
+		add("cloth", "Cloth", ".wcloth", 28, false,
+			[this](const std::filesystem::path& dir, std::string* error)
+			{
+				const auto target = MakeUniqueAssetPath(dir, "new_cloth", ".wcloth");
+				if (!ClothAuthoring::CreateAsset(m_Host, target, error)) return false;
+				SelectCreated(target, "new-cloth");
 				return true;
 			});
 		add("physics_material", "Physics Material", ".wphysmat", 28, false,
@@ -854,7 +863,7 @@ bool ContentBrowserPanel::RenderNewAssetRow(Wui::WuiContext& ctx, Wui::WuiId row
 		{ "vfx", "Visual Effects", { "vfx" } },
 		{ "2d", "2D Sprites & Tiles", { "sprite_atlas", "sprite_animation", "tilemap", "ruletile" } },
 		{ "audio", "Audio System", { "sound_event", "audio_shader", "sound_synth" } },
-		{ "physics", "Physics & Math", { "physics_material", "curve" } },
+		{ "physics", "Physics & Math", { "physics_material", "cloth", "curve" } },
 		{ "animation", "3D Animation & Skeleton", { "animgraph", "animation_clip", "skeleton", "pose_space_deformer", "sequence", "motion_matching" } },
 		{ "pcg", "PCG & Procedural", { "pcggraph" } },
 		{ "ai", "AI & Behavior Tree", { "behaviortree", "blackboard", "eqsquery" } },

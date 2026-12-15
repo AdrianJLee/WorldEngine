@@ -23,6 +23,7 @@
 namespace World
 {
 	struct WeatherAtmosphereParams;
+	class ClothRenderer;
 
 	struct SceneOverlayPalette
 	{
@@ -404,6 +405,8 @@ namespace World
 		Rhi::Handle<Rhi::Buffer> m_SkyVertexBuffer;
 		Rhi::Handle<Rhi::Buffer> m_SkyIndexBuffer;
 		Rhi::Handle<Rhi::Sampler> m_SkyLutSampler;
+		friend class ClothRenderer;
+		Ref<ClothRenderer> m_ClothRenderer;
 	};
 }
 

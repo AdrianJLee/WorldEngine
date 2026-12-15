@@ -81,6 +81,8 @@ namespace World
 		{
 			return AssetCategory::Sequence;
 		}
+		if (ext == ".wcloth")
+			return AssetCategory::Cloth;
 		if (ext == ".wmm")
 		{
 			return AssetCategory::MotionMatching;

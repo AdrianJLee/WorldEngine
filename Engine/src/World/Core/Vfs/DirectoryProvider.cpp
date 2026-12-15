@@ -21,16 +21,16 @@ namespace World::Vfs
 	DirectoryProvider::DirectoryProvider(std::filesystem::path root)
 		: m_Root(std::filesystem::absolute(root).lexically_normal())
 	{
+		// Vfs permits concurrent readers. Resolve before publishing the mount so a
+		// prefetch worker cannot invalidate another reader's path iterators.
+		std::error_code ec;
+		m_CanonicalRoot = std::filesystem::weakly_canonical(m_Root, ec);
+		if (ec)
+			m_CanonicalRoot = m_Root;
 	}
 
 	const std::filesystem::path& DirectoryProvider::CanonicalRoot() const
 	{
-		if (m_CanonicalRoot.empty())
-		{
-			std::error_code ec;
-			const std::filesystem::path canonical = std::filesystem::canonical(m_Root, ec);
-			m_CanonicalRoot = ec ? std::filesystem::absolute(m_Root).lexically_normal() : canonical;
-		}
 		return m_CanonicalRoot;
 	}
 

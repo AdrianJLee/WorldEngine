@@ -1,0 +1,15 @@
+# WorldEngine material asset. Colors are in sRGB space.
+FormatVersion: 3
+AssetId: 0xEC107A0B16C0B005
+Name: "Brushed brass"
+BaseColor: [0.88, 0.675, 0.355, 1]
+AlbedoTexture: ""
+Metallic: 0.92
+Roughness: 0.29
+Subsurface: 0
+SubsurfaceColor: [0.88, 0.675, 0.355]
+Anisotropy: 0.4
+Sheen: 0
+ShadingModel: DefaultLit
+BlendMode: Opaque
+DoubleSided: false

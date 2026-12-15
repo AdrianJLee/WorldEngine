@@ -17,6 +17,8 @@ namespace World::Gameplay
 			std::unordered_map<std::string, bool> Released;
 			std::unordered_map<uint32_t, bool> PressedById;
 			std::unordered_map<uint32_t, bool> ReleasedById;
+			glm::vec2 ViewOrigin {0.f}, ViewExtent {0.f};
+			bool HasViewport = false, AcceptsPointer = false;
 			glm::vec2 PreviousMouse{ 0.0f };
 			bool HasPreviousMouse = false;
 			uint16_t PreviousMouseButtons = 0;
@@ -54,6 +56,43 @@ namespace World::Gameplay
 			created.SceneGeneration = scene.GetSceneGeneration();
 			return created;
 		}
+	}
+
+	void InputSystem::SetViewport(Scene& scene, glm::vec2 origin, glm::vec2 extent, bool acceptsPointer)
+	{
+		auto& s = Ensure(scene);
+		s.ViewOrigin = origin;
+		s.ViewExtent = extent;
+		s.HasViewport = true;
+		s.AcceptsPointer = acceptsPointer;
+	}
+
+	bool InputSystem::ViewportPointer(const Scene& scene, glm::vec2& position, glm::vec2& extent)
+	{
+		const auto& sample = scene.GetInputSnapshot();
+		position = sample.MousePosition;
+		bool active = sample.Valid;
+		if (const auto* state = Find(scene); state && state->HasViewport)
+		{
+			position -= state->ViewOrigin;
+			extent = state->ViewExtent;
+			active &= state->AcceptsPointer;
+		}
+		else if (Application::HasInstance())
+		{
+			const auto& window = Application::Get().GetWindow();
+			extent = {float(window.GetWidth()),float(window.GetHeight())};
+		}
+		else if (scene.GetViewportWidth() && scene.GetViewportHeight())
+			extent = {float(scene.GetViewportWidth()),float(scene.GetViewportHeight())};
+		else
+			extent = {1280.f,720.f};
+		if (Application::HasInstance())
+		{
+			const auto& window = Application::Get().GetWindow();
+			active &= window.IsFocused() && window.IsForegroundApp() && !window.IsMinimized();
+		}
+		return active && position.x >= 0.f && position.y >= 0.f && position.x < extent.x && position.y < extent.y;
 	}
 
 	const SceneSnapshot& InputSystem::Sample(Scene& scene, const InputService& service, glm::vec2 mousePosition,

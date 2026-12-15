@@ -18,6 +18,11 @@ namespace World::Gameplay
 
 		static void Forget(Scene& scene);
 
+		// Client coordinates remain unchanged in the snapshot. Hosts publish
+		// their game view's client rectangle in physical pixels for picking.
+		static void SetViewport(Scene& scene, glm::vec2 origin, glm::vec2 extent, bool acceptsPointer);
+		static bool ViewportPointer(const Scene& scene, glm::vec2& position, glm::vec2& extent);
+
 		static bool IsDown(const Scene& scene, NameId action);
 		static bool IsDown(const Scene& scene, const std::string& action);
 		static bool WasPressed(const Scene& scene, NameId action);

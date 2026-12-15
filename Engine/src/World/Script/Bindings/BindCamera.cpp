@@ -7,6 +7,7 @@
 #include "World/Scene/Entity.h"
 #include "World/Scene/Scene.h"
 #include "World/Core/Application.h"
+#include "World/Gameplay/Framework/InputSystem.h"
 #include "World/Scene/Systems/CameraSystem.h"
 #include "World/Physics/PhysicsQuery.h"
 #include <glm/gtc/matrix_transform.hpp>
@@ -344,24 +345,17 @@ namespace World
 
 		static void GetCameraViewportDimensions(Scene& scene, float& outW, float& outH)
 		{
-			outW = 1280.0f;
-			outH = 720.0f;
-			if (Application::HasInstance())
-			{
-				if (void* nativeWin = Application::Get().GetWindow().GetNativeWindow())
-				{
-					int w = 0, h = 0;
-					glfwGetWindowSize(static_cast<GLFWwindow*>(nativeWin), &w, &h);
-					if (w > 0 && h > 0)
-					{
-						outW = static_cast<float>(w);
-						outH = static_cast<float>(h);
-						return;
-					}
-				}
-				outW = static_cast<float>(Application::Get().GetWindow().GetWidth());
-				outH = static_cast<float>(Application::Get().GetWindow().GetHeight());
-			}
+			glm::vec2 point, extent;
+			Gameplay::InputSystem::ViewportPointer(scene,point,extent);
+			outW = std::max(1.f,extent.x);
+			outH = std::max(1.f,extent.y);
+		}
+
+		static glm::vec2 ViewportMouse(const Scene& scene)
+		{
+			glm::vec2 point, extent;
+			Gameplay::InputSystem::ViewportPointer(scene,point,extent);
+			return point;
 		}
 
 		static bool FindPrimary2DCameraInfo(Scene& scene, float vpW, float vpH, glm::vec2& outCamPos, float& outZoom, float& outAspect)
@@ -472,7 +466,7 @@ namespace World
 			if (!scene)
 				throw std::logic_error("Camera.GetMouseWorld2D requires an active scene");
 
-			glm::vec2 mousePos = scene->GetInputSnapshot().MousePosition;
+			glm::vec2 mousePos = ViewportMouse(*scene);
 
 			float vpW = 1280.0f, vpH = 720.0f;
 			GetCameraViewportDimensions(*scene, vpW, vpH);
@@ -737,7 +731,7 @@ namespace World
 			(void)args; (void)count;
 			Scene* scene = ScriptEngine::GetActiveScene();
 			if (!scene) throw std::logic_error("Camera.GetMouseRay3D requires an active scene");
-			const glm::vec2 mousePos = scene->GetInputSnapshot().MousePosition;
+			const glm::vec2 mousePos = ViewportMouse(*scene);
 			glm::vec3 origin(0.0f), dir(0.0f, 0.0f, -1.0f);
 			Compute3DRayFromScreen(*scene, mousePos.x, mousePos.y, origin, dir);
 
@@ -760,7 +754,7 @@ namespace World
 			const float maxDist = static_cast<float>(OptionalNumber("Camera", method, args, count, 0, 500.0));
 			const uint32_t mask = static_cast<uint32_t>(OptionalNumber("Camera", method, args, count, 1, static_cast<double>(0xFFFFFFFFu)));
 
-			const glm::vec2 mousePos = scene->GetInputSnapshot().MousePosition;
+			const glm::vec2 mousePos = ViewportMouse(*scene);
 			glm::vec3 origin(0.0f), dir(0.0f, 0.0f, -1.0f);
 			Compute3DRayFromScreen(*scene, mousePos.x, mousePos.y, origin, dir);
 

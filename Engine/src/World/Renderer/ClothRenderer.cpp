@@ -1,0 +1,842 @@
+#include "wldpch.h"
+#include "World/Renderer/ClothRenderer.h"
+#include "World/Renderer/ClothDeformer.h"
+#include "World/Renderer/FrameExtract.h"
+#include "World/Renderer/SceneRenderer.h"
+#include "World/Renderer/Renderer2D.h"
+#include "World/Renderer/Renderer3D_Internal.h"
+#include "World/Physics/ClothSystem.h"
+#include "World/Scene/Components.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <exception>
+#include <limits>
+#include <unordered_map>
+#include <unordered_set>
+
+namespace World
+{
+	namespace
+	{
+		constexpr uint32_t kSlots = Renderer::FramesInFlight;
+		static_assert(kSlots > 1, "Previous and current cloth streams must be distinct");
+		using ClothBuffer = Rhi::Handle<Rhi::Buffer>;
+
+		bool EnabledByEnvironment(const char* name)
+		{
+			const char* value = std::getenv(name);
+			return value && value[0] != '\0' && value[0] != '0';
+		}
+
+		Ref<Material> MakeFabric(uint32_t index)
+		{
+			// The existing solid BSDF evaluates Charlie microfiber sheen, anisotropic
+			// GGX in the deformed tangent frame, and back-light transmission.
+			struct Fabric
+			{
+				glm::vec3 Tint;
+				float Roughness, Sheen, Anisotropy, Transmission;
+			};
+			static const Fabric fabrics[] = {
+				{ { 0.66f, 0.15f, 0.24f }, 0.31f, 0.76f, 0.72f, 0.30f }, // silk
+				{ { 0.38f, 0.57f, 0.62f }, 0.78f, 0.40f, 0.19f, 0.18f }, // cotton
+				{ { 0.76f, 0.62f, 0.43f }, 0.82f, 0.53f, 0.38f, 0.27f }, // linen
+				{ { 0.12f, 0.25f, 0.45f }, 0.74f, 0.37f, 0.32f, 0.08f }, // denim
+				{ { 0.32f, 0.15f, 0.09f }, 0.48f, 0.12f, 0.09f, 0.02f }, // leather
+				{ { 0.54f, 0.47f, 0.32f }, 0.86f, 0.30f, 0.22f, 0.10f }  // canvas
+			};
+			const auto& f = fabrics[index];
+			auto m = MaterialLibrary::Get().CreateDefault("Cloth.Fabric." + std::to_string(index));
+			m->SetBaseColor(glm::vec4(f.Tint, 1.0f));
+			m->SetMetallic(0.0f);
+			m->SetRoughness(f.Roughness);
+			m->SetAnisotropy(f.Anisotropy);
+			m->SetSheen(f.Sheen);
+			m->SetSubsurface(f.Transmission);
+			m->SetSubsurfaceColor(f.Tint);
+			m->SetDoubleSided(true);
+			return m;
+		}
+
+		uint32_t VisualDetail(const ClothFrame& frame, const ClothComponent& component,
+			const FrameMeshDraw& draw, const glm::mat4& vp, uint32_t height, uint32_t previous)
+		{
+			const uint32_t requested = std::clamp<uint32_t>(frame.Detail, 1, MaxClothDetail);
+			if (!component.AutoLod || requested == 1 || !height)
+				return requested;
+			const glm::vec3 center = 0.5f * (draw.WorldMax + draw.WorldMin);
+			const float radius = 0.5f * glm::length(draw.WorldMax - draw.WorldMin);
+			const float clipW = (vp * glm::vec4(center, 1.0f)).w;
+			const float scale = glm::length(glm::vec3(vp[0].y, vp[1].y, vp[2].y));
+			// Approximate projected edge length from the projected bounding sphere.
+			// A hysteresis band keeps topology stable when a camera hovers at a threshold.
+			const float edgePx = radius * scale * static_cast<float>(height) /
+				(std::max(std::abs(clipW), 1e-3f) * std::sqrt(static_cast<float>(frame.Positions.size())));
+			uint32_t d = previous ? std::min(requested, previous) : requested;
+			constexpr float transitions[] = { 0.0f, 1.75f, 3.5f, 6.5f, 10.f, 14.f };
+			static_assert(std::size(transitions) == MaxClothDetail);
+			while (d > 1 && edgePx < transitions[d - 1] * 0.85f) --d;
+			while (d < requested && edgePx > transitions[d] * 1.15f) ++d;
+			return d;
+		}
+
+		struct FrameSlot
+		{
+			Ref<Mesh> Stream;
+			ClothBuffer Vertices, Extensions, Indices, Controls, Samples, Params;
+			Rhi::Handle<Rhi::DescriptorSet> Set;
+			uint64_t Generation = 0;
+			uint64_t LastWrite = UINT64_MAX;
+			uint32_t VertexCount = 0;
+		};
+
+		struct Garment
+		{
+			std::array<FrameSlot, kSlots> Slots;
+			ClothDeformer::Topology Topology;
+			glm::vec2 MetersPerUv { 0.0f };
+			std::vector<ClothDeformer::Control> Controls;
+			std::vector<Asset::WModelVertex> Coarse;
+			std::vector<GpuVertexExt> CoarseExt;
+			uint64_t TopologyRevision = 0, Generation = 0, LastSeen = UINT64_MAX;
+			uint32_t SourceCount = 0, IndexCount = 0, Requested = 0;
+			bool Gpu = false;
+		};
+
+		struct Measurement
+		{
+			Rhi::Handle<Rhi::QueryPool> Pool;
+			ClothBuffer Values;
+			std::vector<ClothRenderer::Pass> Passes;
+			std::vector<uint64_t> Results;
+			uint64_t Frame = UINT64_MAX;
+			uint32_t Draws = 0, Vertices = 0, Triangles = 0, Rebuilt = 0;
+			bool Overflow = false;
+
+			uint32_t Count() const { return 2u + static_cast<uint32_t>(Passes.size()) * 2u; }
+
+			void Read(double periodNs)
+			{
+				const size_t size = Count() * sizeof(uint64_t);
+				if (void* mapped = Values->Map(0, size))
+				{
+					std::memcpy(Results.data(), mapped, size);
+					Values->Unmap();
+					bool valid = !Overflow && Results[0] && Results[1] > Results[0];
+					const double deform = double(Results[1] - Results[0]) * periodNs / 1.0e6;
+					double raster[4] {};
+					double longestSurface = 0.0;
+					uint32_t surfaceDraw = 0, longestDraw = 0;
+					for (size_t i = 0; i < Passes.size(); ++i)
+					{
+						const uint64_t start = Results[2 + i * 2], end = Results[3 + i * 2];
+						if (!start || end < start) valid = false;
+						const double elapsed = double(end - start) * periodNs / 1.0e6;
+						raster[static_cast<uint8_t>(Passes[i])] += elapsed;
+						if (Passes[i] == ClothRenderer::Pass::Surface)
+						{
+							++surfaceDraw;
+							if (elapsed > longestSurface)
+							{
+								longestSurface = elapsed;
+								longestDraw = surfaceDraw;
+							}
+						}
+					}
+					if (valid)
+					{
+						const double total = deform + raster[0] + raster[1] + raster[2] + raster[3];
+						WLD_CORE_INFO("[cloth-gpu] frame={0} draws={1} vertices={2} triangles={3} rebuilt={4} deform_ms={5:.6f} "
+							"shadow_ms={6:.6f} surface_ms={7:.6f} velocity_ms={8:.6f} probe_ms={9:.6f} total_ms={10:.6f} raster_draws={11} "
+							"surface_peak_draw={12} surface_peak_ms={13:.6f}",
+							Frame, Draws, Vertices, Triangles, Rebuilt, deform,
+							raster[0], raster[1], raster[2], raster[3], total, Passes.size(), longestDraw, longestSurface);
+						return;
+					}
+				}
+				WLD_CORE_WARN("[cloth-gpu] frame={0} timestamp result unavailable (overflow={1})", Frame, Overflow);
+			}
+		};
+
+		void Retire(FrameSlot& slot)
+		{
+			if (slot.Stream)
+				Renderer3D::PurgeMeshGpu(slot.Stream.get());
+			if (slot.Vertices || slot.Set)
+				Renderer::QueueRelease([old = std::move(slot)] {});
+			slot = {};
+		}
+
+		void Retire(Garment& garment)
+		{
+			for (auto& slot : garment.Slots)
+				Retire(slot);
+		}
+
+		// Both material caches use the object address as a key. These private
+		// render-only instances do not pass through the asset library's eviction
+		// path. Remove their keys before another allocation can reuse the address.
+		void RetireMaterial(const Ref<Material>& material)
+		{
+			if (!material) return;
+			auto& renderer = Renderer3DDetail::GetState();
+			const auto retire = [&](auto& cache)
+			{
+				const auto it = cache.find(material.get());
+				if (it == cache.end()) return;
+				Renderer::QueueRelease([old = std::move(it->second)] {});
+				cache.erase(it);
+			};
+			retire(renderer.MaterialCache);
+			retire(renderer.SurfaceCache);
+		}
+
+		ClothBuffer Allocate(const Rhi::Handle<Rhi::Device>& device, uint64_t size, uint32_t usage,
+			const char* name, bool local = false)
+		{
+			Rhi::BufferDesc desc;
+			desc.Size = size;
+			desc.Usage = usage;
+			desc.Memory = local ? Rhi::MemoryHint::GpuOnly : Rhi::MemoryHint::HostVisible;
+			desc.DebugName = name;
+			try
+			{
+				return device->CreateBuffer(desc);
+			}
+			catch (const std::exception& exception)
+			{
+				WLD_CORE_ERROR("[cloth] {0}: {1}", name, exception.what());
+				return nullptr;
+			}
+		}
+
+		bool AllocateSlot(const Rhi::Handle<Rhi::Device>& device,
+			const Rhi::Handle<Rhi::DescriptorSetLayout>& layout, const Garment& garment, FrameSlot& slot)
+		{
+			const size_t vertices = garment.Topology.Samples.size();
+			const size_t indices = garment.Topology.Indices.size();
+			const bool gpu = garment.Gpu;
+			if (slot.Stream && static_cast<bool>(slot.Set) == gpu &&
+				slot.Vertices->GetDesc().Size >= vertices * sizeof(Asset::WModelVertex) &&
+				slot.Indices->GetDesc().Size >= indices * sizeof(uint32_t) &&
+				(!gpu || slot.Controls->GetDesc().Size >= garment.SourceCount * sizeof(ClothDeformer::Control)))
+				return true;
+
+			// Leave modest headroom for consecutive cuts, without ever exceeding
+			// the device's storage-buffer range on the largest stream.
+			Retire(slot);
+			const size_t capacity = std::max(vertices, std::min(vertices + vertices / 8,
+				static_cast<size_t>(device->GetCapabilities().MaxStorageBufferSize) / sizeof(GpuVertexExt)));
+			slot.Vertices = Allocate(device, capacity * sizeof(Asset::WModelVertex),
+				Rhi::BufferUsageVertex | Rhi::BufferUsageStorage, "Cloth.Vertices", gpu);
+			slot.Extensions = Allocate(device, capacity * sizeof(GpuVertexExt),
+				Rhi::BufferUsageStorage, "Cloth.VertexExt", gpu);
+			slot.Indices = Allocate(device, (indices + indices / 8) * sizeof(uint32_t),
+				Rhi::BufferUsageIndex, "Cloth.Indices");
+			if (!slot.Vertices || !slot.Extensions || !slot.Indices)
+				return false;
+			if (!gpu) return true;
+			slot.Controls = Allocate(device, (garment.SourceCount + garment.SourceCount / 8) * sizeof(ClothDeformer::Control),
+				Rhi::BufferUsageStorage, "Cloth.Control");
+			slot.Samples = Allocate(device, capacity * sizeof(glm::uvec4),
+				Rhi::BufferUsageStorage, "Cloth.Samples");
+			slot.Params = Allocate(device, sizeof(ClothDeformer::Parameters), Rhi::BufferUsageUniform, "Cloth.Params");
+			slot.Set = device->CreateDescriptorSet(layout);
+			return slot.Controls && slot.Samples && slot.Params && slot.Set;
+		}
+
+		void UploadCoarse(Garment& garment, FrameSlot& slot, bool validHistory)
+		{
+			const auto& samples = garment.Topology.Samples;
+			garment.Coarse.resize(samples.size());
+			garment.CoarseExt.resize(samples.size());
+			for (size_t i = 0; i < samples.size(); ++i)
+			{
+				const auto& input = garment.Controls[samples[i].x];
+				auto& v = garment.Coarse[i];
+				auto& ext = garment.CoarseExt[i];
+				ext.Joints1 = validHistory ? glm::vec4(v.Position, 1.0f) : glm::vec4(glm::vec3(input.PositionStress), 1.0f);
+				v.Position = glm::vec3(input.PositionStress);
+				v.Normal = glm::vec3(input.NormalContact);
+				v.TexCoord = glm::vec2(input.UvPinThickness);
+				if (samples[i].w & ClothDeformer::HighSide) v.TexCoord.x += 1.f;
+				ext.Tangent = input.Tangent;
+				ext.Color = input.Color;
+				ext.TexCoord1AndPad = glm::vec4(v.TexCoord, 0.0f, 0.0f);
+			}
+			slot.Vertices->SetData(garment.Coarse.data(), garment.Coarse.size() * sizeof(Asset::WModelVertex));
+			slot.Extensions->SetData(garment.CoarseExt.data(), garment.CoarseExt.size() * sizeof(GpuVertexExt));
+		}
+	}
+
+	struct ClothRenderer::State
+	{
+		Rhi::Handle<Rhi::Device> Device;
+		Rhi::Handle<Rhi::DescriptorSetLayout> Layout;
+		Rhi::Handle<Rhi::Pipeline> Pipeline;
+		const Scene* SceneKey = nullptr;
+		std::unordered_map<uint32_t, Garment> Garments;
+		std::array<Ref<Material>, 6> Defaults;
+		Ref<Material> DebugMaterial;
+		struct MaterialCopy
+		{
+			Ref<Material> Source, DoubleSided;
+			uint32_t Revision = 0;
+		};
+		std::unordered_map<uint32_t, MaterialCopy> Overrides;
+		std::vector<FrameSlot*> Pending;
+		std::vector<Rhi::ResourceBarrier> Barriers;
+		std::array<Measurement, kSlots> Timings;
+		Rhi::CommandBuffer* TimingCmd = nullptr;
+		uint32_t Rebuilt = 0, Triangles = 0, Vertices = 0;
+		bool Attempted = false;
+		bool Trace = EnabledByEnvironment("WLD_CLOTH_GPU_TIMING");
+
+		void DropOverride(uint32_t entity)
+		{
+			const auto it = Overrides.find(entity);
+			if (it == Overrides.end()) return;
+			RetireMaterial(it->second.DoubleSided);
+			Overrides.erase(it);
+		}
+
+		void SwitchScene(const Scene& scene)
+		{
+			if (SceneKey == &scene) return;
+			for (auto& pair : Garments) Retire(pair.second);
+			for (auto& pair : Overrides) RetireMaterial(pair.second.DoubleSided);
+			Garments.clear();
+			Overrides.clear();
+			Pending.clear();
+			SceneKey = &scene;
+		}
+
+		void InitPipeline()
+		{
+			Attempted = true;
+			if (EnabledByEnvironment("WLD_CLOTH_FORCE_CPU") || !Device->GetCapabilities().Compute)
+			{
+				WLD_CORE_WARN("[cloth] Compute unavailable or WLD_CLOTH_FORCE_CPU set, using CPU simulation mesh");
+				return;
+			}
+			Rhi::ShaderStageSource cs;
+			std::string reason;
+			if (!ShaderCompiler::TryCompileStage(Rhi::ShaderStage::Compute,
+				"assets/shaders/ClothDeform.slang", "CSMain", "cs_6_0", cs, &reason))
+			{
+				WLD_CORE_ERROR("[cloth] ClothDeform.slang:CSMain compile failed, using CPU simulation mesh: {0}", reason);
+				return;
+			}
+			Rhi::DescriptorSetLayoutDesc layoutDesc;
+			layoutDesc.DebugName = "Cloth.Layout";
+			for (uint32_t i = 0; i < 6; ++i)
+				layoutDesc.Bindings.push_back({ i, i ? Rhi::DescriptorType::StorageBuffer : Rhi::DescriptorType::UniformBuffer,
+					Rhi::ShaderStageFlag(Rhi::ShaderStage::Compute), 1 });
+			Layout = Device->CreateDescriptorSetLayout(layoutDesc);
+			Rhi::ShaderDesc shader;
+			shader.DebugName = "ClothDeform.CS";
+			shader.Stages.push_back(std::move(cs));
+			Rhi::PipelineDesc pipeline;
+			pipeline.Shader = Device->CreateShader(shader);
+			pipeline.DebugName = "ClothDeform.Pipeline";
+			if (Layout && pipeline.Shader)
+			{
+				pipeline.DescriptorSetLayouts = { Layout };
+				Pipeline = Device->CreatePipeline(pipeline);
+			}
+			if (!Pipeline)
+			{
+				WLD_CORE_ERROR("[cloth] Failed to create ClothDeform compute pipeline on {0}, using CPU simulation mesh",
+					Renderer::GetBackendName());
+				return;
+			}
+			WLD_CORE_INFO("[cloth] ClothDeform compute pipeline ready on {0}", Renderer::GetBackendName());
+			if (!Trace) return;
+			if (!Device->GetCapabilities().TimestampQueries)
+			{
+				Trace = false;
+				WLD_CORE_WARN("[cloth-gpu] Timestamp queries not supported on {0}", Renderer::GetBackendName());
+				return;
+			}
+		}
+	};
+
+	ClothRenderer::ClothRenderer() : m_State(std::make_unique<State>()) {}
+
+	ClothRenderer::~ClothRenderer()
+	{
+		for (auto& pair : m_State->Garments) Retire(pair.second);
+		for (auto& pair : m_State->Overrides) RetireMaterial(pair.second.DoubleSided);
+		for (auto& material : m_State->Defaults) RetireMaterial(material);
+		RetireMaterial(m_State->DebugMaterial);
+		if (m_State->Pipeline)
+		{
+			Renderer::QueueRelease([layout = std::move(m_State->Layout), pipeline = std::move(m_State->Pipeline),
+				timings = std::move(m_State->Timings)] {});
+		}
+	}
+
+	void ClothRenderer::Extract(SceneRenderer& owner, Scene& scene, FrameExtract& extract)
+	{
+		auto& state = *m_State;
+		state.SwitchScene(scene);
+		static const glm::mat4 identity(1.0f);
+		const auto& registry = static_cast<const Scene&>(scene).GetRegistry();
+		const auto view = registry.view<TransformComponent, ClothComponent>();
+		std::unordered_map<entt::entity, int32_t> replacements;
+		for (auto entity : view)
+		{
+			const auto& cloth = view.get<ClothComponent>(entity);
+			if (!cloth.Enabled || !scene.IsEntityInActiveDataLayers(entity)) continue;
+			const ClothFrame* frame = ClothSystem::GetFrame(scene, entity);
+			if (!frame) continue;
+			FrameMeshDraw draw;
+			const uint32_t id = static_cast<uint32_t>(entity);
+			if (!ClothDeformer::Bounds(*frame, draw.WorldMin, draw.WorldMax))
+			{
+				owner.WarnOnce("cloth-frame:" + std::to_string(id),
+					"Cloth entity " + std::to_string(id) + " has no valid render geometry. " + frame->Error);
+				continue;
+			}
+			draw.Entity = entity;
+			draw.Model = &identity;
+			draw.WorldSpaceCloth = true;
+			if (frame->ReplacesSource)
+				replacements.emplace(entity, frame->TargetSubmesh);
+			const auto resolve = [&](const AssetRef& source)
+			{
+				std::string error;
+				auto material = owner.ResolveMaterialAsset(source, &error);
+				if (!material)
+					owner.WarnOnce("cloth-material:" + std::to_string(id) + error,
+						"Cannot resolve material on cloth entity " + std::to_string(id) + ". " + error);
+				return material;
+			};
+			if (cloth.Material.HasPath() || cloth.Material.Identity.IsValid())
+				draw.MaterialAsset = resolve(cloth.Material);
+			if (!draw.MaterialAsset && !frame->MaterialPath.empty())
+				draw.MaterialAsset = resolve(AssetRef::FromPath(frame->MaterialPath));
+			if (!draw.MaterialAsset)
+			{
+				const uint32_t preset = std::min<uint32_t>(frame->Preset, 5u);
+				auto& material = state.Defaults[preset];
+				if (!material) material = MakeFabric(preset);
+				draw.MaterialAsset = material;
+			}
+			if (!draw.MaterialAsset->GetDesc().DoubleSided)
+			{
+				// Keep shader parameters and texture overrides. Never modify a shared
+				// project material just because one use of it is a thin surface.
+				auto& copy = state.Overrides[id];
+				if (copy.Source != draw.MaterialAsset || copy.Revision != draw.MaterialAsset->GetRevision())
+				{
+					RetireMaterial(copy.DoubleSided);
+					copy.Source = draw.MaterialAsset;
+					copy.Revision = copy.Source->GetRevision();
+					copy.DoubleSided = CreateRef<Material>(*copy.Source);
+					copy.DoubleSided->SetDoubleSided(true);
+				}
+				draw.MaterialAsset = copy.DoubleSided;
+			}
+			else
+				state.DropOverride(id);
+			const uint8_t debug = frame->WeightPreview && !scene.IsActive() ? 6 : cloth.DebugView;
+			if (debug == 2 || debug == 3 || debug == 5 || debug == 6)
+			{
+				if (!state.DebugMaterial)
+				{
+					state.DebugMaterial = MaterialLibrary::Get().CreateDefault("Cloth.Debug");
+					state.DebugMaterial->SetBaseColor(glm::vec4(1.0f));
+					state.DebugMaterial->SetDoubleSided(true);
+					state.DebugMaterial->SetShadingModel(MaterialShadingModel::Unlit);
+				}
+				draw.MaterialAsset = state.DebugMaterial;
+			}
+			const auto& desc = draw.MaterialAsset->GetDesc();
+			draw.Color = desc.BaseColor;
+			draw.Transparent = IsTranslucentBlendMode(desc.BlendMode);
+			draw.AlphaMasked = desc.BlendMode == MaterialBlendMode::Masked;
+			extract.Draws.push_back(std::move(draw));
+		}
+		if (!replacements.empty())
+		{
+			auto& draws = extract.Draws;
+			draws.erase(std::remove_if(draws.begin(), draws.end(), [&](const FrameMeshDraw& draw)
+			{
+				if (draw.WorldSpaceCloth) return false;
+				const auto it = replacements.find(draw.Entity);
+				if (it == replacements.end()) return false;
+				const uint32_t submesh = draw.SubmeshIndex == UINT32_MAX ? 0u : draw.SubmeshIndex;
+				return it->second < 0 || submesh == static_cast<uint32_t>(it->second);
+			}), draws.end());
+		}
+	}
+
+	void ClothRenderer::Prepare(Scene& scene, FrameExtract& extract, const Rhi::Handle<Rhi::Device>& device,
+		const glm::mat4& viewProjection, uint32_t height)
+	{
+		if (m_State->Device && m_State->Device != device)
+		{
+			ClothRenderer retired;
+			retired.m_State.swap(m_State);
+		}
+		auto& state = *m_State;
+		state.SwitchScene(scene);
+		state.Device = device;
+		state.Pending.clear();
+		state.Vertices = state.Triangles = state.Rebuilt = 0;
+		const uint64_t serial = Renderer::FrameNumber();
+		const uint32_t index = Renderer::FrameSlot();
+		const auto& registry = static_cast<const Scene&>(scene).GetRegistry();
+		for (auto& draw : extract.Draws)
+		{
+			if (!draw.WorldSpaceCloth) continue;
+			draw.MeshAsset.reset();
+			const auto* frame = ClothSystem::GetFrame(scene, draw.Entity);
+			const auto* component = registry.try_get<ClothComponent>(draw.Entity);
+			if (!frame || !component || !component->Enabled || !device) continue;
+			if (!state.Attempted) state.InitPipeline();
+			const uint32_t eid = static_cast<uint32_t>(draw.Entity);
+			Garment& garment = state.Garments[eid];
+			auto& slot = garment.Slots[index];
+			if (slot.Stream && slot.LastWrite == serial)
+			{
+				draw.MeshAsset = slot.Stream;
+				continue;
+			}
+
+			const bool gpu = state.Pipeline != nullptr;
+			const uint32_t detail = gpu ? VisualDetail(*frame, *component, draw, viewProjection, height, garment.Requested) : 1;
+			const bool changed = !garment.Generation || garment.TopologyRevision != frame->TopologyRevision ||
+				garment.SourceCount != frame->Positions.size() || garment.IndexCount != frame->Indices.size() ||
+				garment.Requested != detail || garment.Gpu != gpu;
+			if (changed)
+			{
+				if (!ClothDeformer::Build(*frame, detail, garment.Topology))
+				{
+					WLD_CORE_ERROR("[cloth] Invalid topology on entity {0}, revision {1}", eid, frame->TopologyRevision);
+					continue;
+				}
+				garment.SourceCount = static_cast<uint32_t>(frame->Positions.size());
+				garment.IndexCount = static_cast<uint32_t>(frame->Indices.size());
+				// Calibrate once per intact source. Never re-fit the texture to a
+				// stretched piece just because it changed LOD or was cut in two.
+				if (!garment.Generation || (garment.TopologyRevision != frame->TopologyRevision &&
+					!frame->TornEdges && !frame->CutSegments))
+					garment.MetersPerUv = ClothDeformer::MeasureUv(*frame);
+				garment.TopologyRevision = frame->TopologyRevision;
+				garment.Requested = detail;
+				garment.Gpu = gpu;
+				++garment.Generation;
+				++state.Rebuilt;
+				if (garment.Topology.Detail != detail)
+					WLD_CORE_WARN("[cloth] Storage range limits entity {0} to subdivision {1}", eid, garment.Topology.Detail);
+			}
+			if (!AllocateSlot(device, state.Layout, garment, slot))
+			{
+				WLD_CORE_ERROR("[cloth] Stream allocation failed for entity {0} on {1}", eid, Renderer::GetBackendName());
+				Retire(slot);
+				continue;
+			}
+			const auto& topology = garment.Topology;
+			slot.VertexCount = static_cast<uint32_t>(topology.Samples.size());
+			if (slot.Generation != garment.Generation)
+			{
+				slot.Indices->SetData(topology.Indices.data(), topology.Indices.size() * sizeof(uint32_t));
+				if (gpu)
+					slot.Samples->SetData(topology.Samples.data(), topology.Samples.size() * sizeof(glm::uvec4));
+				slot.Generation = garment.Generation;
+			}
+			const auto& previous = garment.Slots[(index + kSlots - 1) % kSlots];
+			const bool history = !changed && serial != 0 && previous.LastWrite == serial - 1 &&
+				previous.Generation == garment.Generation && previous.VertexCount == slot.VertexCount;
+			ClothDeformer::Pack(*frame, frame->WeightPreview && !scene.IsActive() ? 6 : component->DebugView, garment.Controls);
+			if (gpu)
+			{
+				const ClothDeformer::Parameters params { glm::uvec4(slot.VertexCount, topology.Detail,
+					history ? 1u : 0u, garment.SourceCount) };
+				slot.Params->SetData(&params, sizeof(params));
+				slot.Controls->SetData(garment.Controls.data(), garment.Controls.size() * sizeof(ClothDeformer::Control));
+				// A valid, read-only dummy must still be bound after a reset. Avoid
+				// aliasing the new output as both input and output in that case.
+				const auto& last = history ? previous.Vertices : slot.Controls;
+				slot.Set->Update({
+					{ 0, 0, Rhi::DescriptorType::UniformBuffer, slot.Params },
+					{ 1, 0, Rhi::DescriptorType::StorageBuffer, slot.Controls },
+					{ 2, 0, Rhi::DescriptorType::StorageBuffer, slot.Samples },
+					{ 3, 0, Rhi::DescriptorType::StorageBuffer, last },
+					{ 4, 0, Rhi::DescriptorType::StorageBuffer, slot.Vertices },
+					{ 5, 0, Rhi::DescriptorType::StorageBuffer, slot.Extensions }
+				});
+				state.Pending.push_back(&slot);
+				state.Vertices += slot.VertexCount;
+				state.Triangles += static_cast<uint32_t>(topology.Indices.size() / 3);
+			}
+			else
+				UploadCoarse(garment, slot, history);
+
+			if (!slot.Stream)
+			{
+				MeshDesc desc;
+				desc.Layout = Mesh::MakeStandardLayout();
+				desc.DebugName = "Cloth.Proxy." + std::to_string(eid) + "." + std::to_string(index);
+				slot.Stream = Ref<Mesh>(new Mesh(std::move(desc), MeshBounds{}));
+			}
+			slot.Stream->m_Bounds = { draw.WorldMin, draw.WorldMax };
+			slot.Stream->m_StreamVertexCount = slot.VertexCount;
+			slot.Stream->m_StreamIndexCount = static_cast<uint32_t>(topology.Indices.size());
+			auto& stream = Renderer3DDetail::GetState().MeshCache[slot.Stream.get()];
+			stream.Owner = slot.Stream;
+			stream.VertexBuffer = slot.Vertices;
+			stream.IndexBuffer = slot.Indices;
+			stream.VertexExtBuffer = slot.Extensions;
+			stream.VertexCount = slot.VertexCount;
+			stream.IndexCount = slot.Stream->GetIndexCount();
+			stream.ClothHistory = true;
+			// Warp/weft bundles per metre, fibre relief and twill fraction.
+			// Leather deliberately has no interlaced threads.
+			static const glm::vec4 fabrics[] = {
+				{ 1050.0f, 910.0f, 0.36f, 0.75f }, // silk
+				{  660.0f, 590.0f, 0.72f, 0.00f }, // cotton
+				{  480.0f, 420.0f, 1.00f, 0.00f }, // linen
+				{  590.0f, 510.0f, 0.86f, 1.00f }, // denim
+				{    0.0f,   0.0f, 0.00f, 0.00f }, // leather
+				{  390.0f, 370.0f, 1.00f, 0.05f }  // canvas
+			};
+			stream.ClothWeave = fabrics[std::min<uint32_t>(frame->Preset, 5u)] *
+				glm::vec4(garment.MetersPerUv, 1.0f, 1.0f);
+			draw.MeshAsset = slot.Stream;
+			slot.LastWrite = garment.LastSeen = serial;
+		}
+		auto& draws = extract.Draws;
+		draws.erase(std::remove_if(draws.begin(), draws.end(), [](const FrameMeshDraw& draw)
+		{
+			return draw.WorldSpaceCloth && !draw.MeshAsset;
+		}), draws.end());
+		for (auto it = state.Garments.begin(); it != state.Garments.end(); )
+		{
+			if (it->second.LastSeen == serial)
+			{
+				++it;
+				continue;
+			}
+			Retire(it->second);
+			state.DropOverride(it->first);
+			it = state.Garments.erase(it);
+		}
+	}
+
+	void ClothRenderer::Dispatch(const Rhi::Handle<Rhi::CommandBuffer>& cmd, bool emptyProbeGrid)
+	{
+		auto& state = *m_State;
+		if (!cmd || !state.Pipeline) return;
+		const uint64_t serial = Renderer::FrameNumber();
+		auto& measurement = state.Timings[Renderer::FrameSlot()];
+		const bool gl = state.Trace && Renderer::GetBackendName() != "vulkan";
+		if (state.Trace)
+		{
+			// The frame slot fence has already completed. Only map timestamp
+			// results, never the geometry, and never wait on the CPU.
+			if (measurement.Frame != UINT64_MAX && measurement.Frame != serial)
+			{
+				measurement.Read(state.Device->GetTimestampPeriodNanoseconds());
+				measurement.Frame = UINT64_MAX;
+			}
+			// OpenGL checks GL_QUERY_RESULT_AVAILABLE and skips a busy result.
+			// Retry older queries during the intervening frames, before slot reuse.
+			if (gl)
+				for (auto& pending : state.Timings)
+					if (pending.Frame != UINT64_MAX && pending.Frame != serial)
+						cmd->CopyQueryResults(pending.Pool, pending.Values, 0, pending.Count());
+		}
+		if (state.Pending.empty()) return;
+		if (state.Trace)
+		{
+			// Four cascades, local shadow tiles, six probe faces, colour and
+			// velocity. Grow only the fenced slot and copy only written queries.
+			const uint32_t required = 2u + 2u * (12u + Renderer3D::MaxLocalShadowCasters) *
+				static_cast<uint32_t>(state.Pending.size());
+			if (measurement.Results.size() < required)
+			{
+				measurement.Pool = state.Device->CreateQueryPool(Rhi::QueryType::Timestamp, required);
+				measurement.Values = Allocate(state.Device, sizeof(uint64_t) * required,
+					Rhi::BufferUsageTransferDst, "Cloth.Timestamps");
+				measurement.Results.resize(required);
+				if (!measurement.Pool || !measurement.Values)
+				{
+					state.Trace = false;
+					WLD_CORE_WARN("[cloth-gpu] Timestamp resources unavailable");
+				}
+			}
+		}
+		if (state.Trace)
+		{
+			if (gl)
+			{
+				std::fill(measurement.Results.begin(), measurement.Results.end(), 0u);
+				measurement.Values->SetData(measurement.Results.data(), sizeof(uint64_t) * measurement.Results.size());
+			}
+			state.TimingCmd = cmd.get();
+			measurement.Passes.clear();
+			measurement.Overflow = false;
+			measurement.Frame = serial;
+			measurement.Draws = static_cast<uint32_t>(state.Pending.size());
+			measurement.Vertices = state.Vertices;
+			measurement.Triangles = state.Triangles;
+			measurement.Rebuilt = state.Rebuilt;
+			cmd->ResetQueryPool(measurement.Pool, 0, static_cast<uint32_t>(measurement.Results.size()));
+			cmd->WriteTimestamp(measurement.Pool, 0);
+		}
+		auto& barriers = state.Barriers;
+		barriers.clear();
+		auto& meshes = Renderer3DDetail::GetState().MeshCache;
+		for (const auto* slot : state.Pending)
+		{
+			// Bake completion is polled after extraction. Select the variant
+			// against the volume list actually uploaded for this frame slot.
+			const auto mesh = meshes.find(slot->Stream.get());
+			if (mesh != meshes.end())
+				mesh->second.ClothEmptyProbeGrid = emptyProbeGrid;
+			// A slot's vertex buffer also served as history for the following
+			// frame. Order that read before writing the recycled stream.
+			barriers.push_back({ nullptr, slot->Vertices, Rhi::ResourceState::ShaderReadOnly, Rhi::ResourceState::General });
+		}
+		cmd->PipelineBarrier(barriers);
+		barriers.clear();
+		cmd->BindPipeline(state.Pipeline);
+		for (const auto* slot : state.Pending)
+		{
+			cmd->BindDescriptorSet(slot->Set, 0);
+			cmd->Dispatch((slot->VertexCount + 63u) / 64u, 1, 1);
+			barriers.push_back({ nullptr, slot->Vertices, Rhi::ResourceState::General, Rhi::ResourceState::VertexBuffer });
+			barriers.push_back({ nullptr, slot->Extensions, Rhi::ResourceState::General, Rhi::ResourceState::ShaderReadOnly });
+		}
+		cmd->PipelineBarrier(barriers);
+		barriers.clear();
+		state.Pending.clear();
+		if (state.Trace)
+			cmd->WriteTimestamp(measurement.Pool, 1);
+	}
+
+	ClothRenderer::DrawTimer::DrawTimer(ClothRenderer* renderer, Pass pass)
+	{
+		if (!renderer || !renderer->m_State->TimingCmd) return;
+		auto& state = *renderer->m_State;
+		auto& measurement = state.Timings[Renderer::FrameSlot()];
+		if (measurement.Count() + 2 > measurement.Results.size())
+		{
+			measurement.Overflow = true;
+			return;
+		}
+		m_Renderer = renderer;
+		state.TimingCmd->WriteTimestamp(measurement.Pool, measurement.Count());
+		measurement.Passes.push_back(pass);
+	}
+
+	ClothRenderer::DrawTimer::~DrawTimer()
+	{
+		if (!m_Renderer) return;
+		auto& state = *m_Renderer->m_State;
+		auto& measurement = state.Timings[Renderer::FrameSlot()];
+		state.TimingCmd->WriteTimestamp(measurement.Pool, measurement.Count() - 1);
+	}
+
+	void ClothRenderer::EndTiming()
+	{
+		auto& state = *m_State;
+		if (!state.TimingCmd) return;
+		auto& measurement = state.Timings[Renderer::FrameSlot()];
+		if (Renderer::GetBackendName() == "vulkan")
+			state.TimingCmd->CopyQueryResults(measurement.Pool, measurement.Values, 0, measurement.Count());
+		state.TimingCmd = nullptr;
+	}
+
+	void ClothRenderer::DrawDebug(const Scene& scene, float uiScale)
+	{
+		const auto& registry = scene.GetRegistry();
+		const auto view = registry.view<TransformComponent, ClothComponent>();
+		for (const auto entity : view)
+		{
+			const auto& cloth = view.get<ClothComponent>(entity);
+			if (!cloth.Enabled || !scene.IsEntityInActiveDataLayers(entity)) continue;
+			// Stress and painted weights are continuous, depth-tested vertex colours
+			// in the solid pass. Pins and contacts additionally show exact nodes.
+			const uint8_t mode = cloth.DebugView;
+			if (mode != 1 && mode != 2 && mode != 4 && mode != 5) continue;
+			const auto* frame = ClothSystem::GetFrame(scene, entity);
+			if (!frame || frame->Positions.empty() || (frame->WeightPreview && !scene.IsActive())) continue;
+			const int id = static_cast<int>(entity);
+			const auto line = [&](const glm::vec3& from, const glm::vec3& to, const glm::vec4& color, float px)
+			{
+				Renderer2D::DrawThickLine3D(from, to, color, px * std::max(0.75f, uiScale), id, 0.001f);
+			};
+			if (mode == 1)
+			{
+				const glm::vec4 color(0.07f, 0.88f, 0.96f, 0.9f);
+				std::unordered_set<uint64_t> drawn;
+				drawn.reserve(frame->Indices.size() / 2);
+				for (size_t i = 0; i + 2 < frame->Indices.size(); i += 3)
+					for (size_t j = 0; j < 3; ++j)
+					{
+						const uint32_t a = frame->Indices[i + j], b = frame->Indices[i + (j + 1) % 3];
+						if (a >= frame->Positions.size() || b >= frame->Positions.size()) continue;
+						const uint64_t key = (uint64_t(std::min(a, b)) << 32) | std::max(a, b);
+						if (drawn.insert(key).second)
+							line(frame->Positions[a], frame->Positions[b], color, 1.35f);
+					}
+			}
+			else if (mode == 2 || mode == 5)
+			{
+				const glm::vec4 marker(1.0f, 0.92f, 0.65f, 1.0f);
+				for (size_t i = 0; i < frame->Positions.size(); ++i)
+				{
+					if (mode == 2 && (i >= frame->Weights.size() ||
+						(frame->Weights[i].Pin <= 0.001f && frame->Weights[i].MaxDistance > 0.0f))) continue;
+					if (mode == 5 && (i >= frame->Contact.size() || frame->Contact[i] <= 0.0f)) continue;
+					const auto& p = frame->Positions[i];
+					const glm::vec3 t = i < frame->Tangents.size() ? glm::vec3(frame->Tangents[i]) : glm::vec3(1, 0, 0);
+					const glm::vec3 n = i < frame->Normals.size() ? frame->Normals[i] : glm::vec3(0, 0, 1);
+					const glm::vec3 dx = t * 0.006f, dy = glm::cross(n, t) * 0.006f;
+					line(p - dx, p + dx, marker, 2.25f);
+					line(p - dy, p + dy, marker, 2.25f);
+				}
+			}
+			else
+			{
+				constexpr float pi = 3.14159265f;
+				const glm::vec4 color(0.24f, 0.95f, 0.65f, 0.96f);
+				for (const auto& cap : frame->Capsules)
+				{
+					const auto& a = cap.PointA;
+					const auto& b = cap.PointB;
+					const float length = glm::length(b - a);
+					const glm::vec3 axis = length > 1e-6f ? (b - a) / length : glm::vec3(0, 1, 0);
+					const glm::vec3 basis = std::abs(axis.y) < 0.9f ? glm::vec3(0, 1, 0) : glm::vec3(1, 0, 0);
+					const glm::vec3 u = glm::normalize(glm::cross(axis, basis)) * cap.Radius;
+					const glm::vec3 v = glm::cross(axis, u);
+					const auto radial = [&](float alpha) { return u * std::cos(alpha) + v * std::sin(alpha); };
+					for (int i = 0; i < 24; ++i)
+					{
+						const glm::vec3 r0 = radial(i * pi / 12.0f), r1 = radial((i + 1) * pi / 12.0f);
+						line(a + r0, a + r1, color, 1.5f);
+						if (length > 1e-6f) line(b + r0, b + r1, color, 1.5f);
+						if (i % 6 == 0) line(a + r0, b + r0, color, 1.5f);
+					}
+					for (const glm::vec3& r : { u, v })
+						for (int i = 0; i < 12; ++i)
+						{
+							const float t0 = i * pi / 12.0f, t1 = (i + 1) * pi / 12.0f;
+							const glm::vec3 s0 = r * std::cos(t0), s1 = r * std::cos(t1);
+							const glm::vec3 h0 = axis * (cap.Radius * std::sin(t0)), h1 = axis * (cap.Radius * std::sin(t1));
+							line(a + s0 - h0, a + s1 - h1, color, 1.5f);
+							line(b + s0 + h0, b + s1 + h1, color, 1.5f);
+						}
+				}
+			}
+		}
+	}
+}

@@ -1,0 +1,15 @@
+# WorldEngine material asset. Colors are in sRGB space.
+FormatVersion: 3
+AssetId: 0xEC107A0B16C0B001
+Name: "Garnet twill"
+BaseColor: [1, 1, 1, 1]
+AlbedoTexture: "textures/cloth/garnet_border.wtex"
+Metallic: 0
+Roughness: 0.57
+Subsurface: 0.09
+SubsurfaceColor: [1, 1, 1]
+Anisotropy: 0.41
+Sheen: 0.55
+ShadingModel: DefaultLit
+BlendMode: Opaque
+DoubleSided: true

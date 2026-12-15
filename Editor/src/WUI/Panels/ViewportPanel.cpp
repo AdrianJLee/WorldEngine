@@ -1159,10 +1159,17 @@ namespace World
 		}
 	}
 
+#include "WUI/Panels/ClothViewport.inl"
+
 	void ViewportPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost&)
 	{
+		ClothAuthoring::SyncPreviews(m_Host.GetActiveScene());
 		if (rect.W <= 16.0f || rect.H <= 16.0f)
+		{
+			if (m_ClothStroke.Mode != ClothAuthoring::Tool::Select)
+				ClothAuthoring::EndStroke(m_Host, m_ClothStroke);
 			return;
+		}
 		const Wui::WuiTheme& theme = m_Host.Theme();
 		m_Host.SetViewportRect(rect);
 
@@ -2906,7 +2913,14 @@ namespace World
 		}
 
 		Entity selected = m_Host.GetSelectedEntity();
-		if (!play && m_Host.GetEditorToolMode() == EditorToolMode::Select && selected.IsValid() && selected.GetScene() == m_Host.GetActiveScene().get() &&
+		const Wui::WuiRect previewRect = CameraPreviewRect(sceneRect);
+		const std::string previewLabel = m_Host.CameraPreviewLabel();
+		const bool previewVisible = m_Host.IsCameraPreviewEnabled() &&
+			m_Host.GetCameraPreviewTextureId() != 0 && !previewLabel.empty();
+		const bool overPreview = previewVisible && ctx.IsHovered(previewRect);
+		const bool clothTool = HandleClothTool(m_Host, ctx, sceneRect, selected, m_ClothStroke, overBanner || overPreview);
+		if (clothTool) m_GizmoActive = false;
+		if (!clothTool && !play && m_Host.GetEditorToolMode() == EditorToolMode::Select && selected.IsValid() && selected.GetScene() == m_Host.GetActiveScene().get() &&
 			selected.HasComponent<TransformComponent>() && m_Host.HasRenderedScene())
 		{
 			Wui::ClipScope viewportClip(ctx, sceneRect);
@@ -3185,11 +3199,6 @@ namespace World
 			}
 			}
 		}
-		const Wui::WuiRect previewRect = CameraPreviewRect(sceneRect);
-		const std::string previewLabel = m_Host.CameraPreviewLabel();
-		const bool previewVisible = m_Host.IsCameraPreviewEnabled() &&
-			m_Host.GetCameraPreviewTextureId() != 0 && !previewLabel.empty();
-		const bool overPreview = previewVisible && ctx.IsHovered(previewRect);
 		const bool isPainterMode = (m_Host.GetEditorToolMode() == EditorToolMode::PhysicsPainter);
 		if (!play && ctx.IsClicked(sceneRect) && !m_GizmoActive && !gizmoEngaged && !overPreview && !overBanner && isPainterMode && PhysicsPainterPanel::IsActive())
 		{
@@ -3251,7 +3260,7 @@ namespace World
 				}
 			}
 		}
-		else if (!play && ctx.IsClicked(sceneRect) && !m_GizmoActive && !gizmoEngaged && !overPreview && !overBanner && m_Host.GetEditorToolMode() == EditorToolMode::Select)
+		else if (!clothTool && !play && ctx.IsClicked(sceneRect) && !m_GizmoActive && !gizmoEngaged && !overPreview && !overBanner && m_Host.GetEditorToolMode() == EditorToolMode::Select)
 		{
 			bool poseJointPicked = false;
 			if (showPoseRigBar && m_PoseRigMode && activePoseTarget == PoseRigTargetMode::BoneNode

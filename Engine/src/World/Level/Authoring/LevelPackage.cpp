@@ -876,6 +876,12 @@ namespace World::Level
 			return false;
 
 		SceneSerializer::FinalizeEntityImport(scene);
+		// Defaults apply to both streamed and synchronous instantiation. Leave
+		// undeclared bits untouched for legacy levels with sparse layer metadata.
+		uint32_t initialLayers = ~uint32_t{0};
+		for (const auto& layer : m_Impl->DataLayers)
+			if (!layer.DefaultActive) initialLayers &= ~layer.LayerMask;
+		scene.SetActiveDataLayers(initialLayers);
 		Scene::WorldSettings& world = scene.GetWorldSettings();
 		world = Scene::WorldSettings {};
 		if (m_Impl->World.HasGravityOverride)

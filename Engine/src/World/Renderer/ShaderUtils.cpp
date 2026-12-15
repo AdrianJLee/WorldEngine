@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -13,6 +14,7 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -25,17 +27,6 @@ namespace World
 	namespace
 	{
 		namespace fs = std::filesystem;
-
-		struct StageEntry
-		{
-			const char* Entry;
-			const char* Profile;
-			const char* Suffix;
-		};
-		constexpr StageEntry kStages[] = {
-			{ "VSMain", "vs_6_0", "VSMain" },
-			{ "PSMain", "ps_6_0", "PSMain" },
-		};
 
 		constexpr uint32_t kCacheVersion = 2;
 
@@ -242,6 +233,41 @@ namespace World
 			return false;
 		}
 
+		// Slang's SPIR-V backend lowers SV_VertexID to Vulkan VertexIndex,
+		// even for -fvk-use-gl-layout. ARB_gl_spirv requires VertexId. Some
+		// drivers accept the wrong decoration but supply zero for every vertex,
+		// collapsing per-vertex SSBO reads (motion, tangents, colour) to slot 0.
+		// Adapt the in-memory GL module, leaving raw Slang cache files and
+		// Vulkan untouched. Idempotent for packages already cooked this way.
+		template<typename Byte>
+		bool AdaptGlVertexId(std::vector<Byte>& module, const std::string& name, std::string& reason)
+		{
+			static_assert(sizeof(Byte) == 1);
+			constexpr uint32_t opDecorate = 71, builtIn = 11, vertexIndex = 42, vertexId = 5;
+			const size_t words = module.size() / sizeof(uint32_t);
+			for (size_t i = 5; i < words; )
+			{
+				auto* op = module.data() + i * sizeof(uint32_t);
+				uint32_t header;
+				std::memcpy(&header, op, sizeof(header));
+				const uint32_t count = header >> 16;
+				if (count == 0 || count > words - i)
+				{
+					reason = "invalid SPIR-V instruction in GL vertex module: " + name;
+					return false;
+				}
+				if ((header & 0xffffu) == opDecorate && count == 4)
+				{
+					uint32_t decoration[2];
+					std::memcpy(decoration, op + 8, sizeof(decoration));
+					if (decoration[0] == builtIn && decoration[1] == vertexIndex)
+						std::memcpy(op + 12, &vertexId, sizeof(vertexId));
+				}
+				i += count;
+			}
+			return true;
+		}
+
 		bool SpirvIsGlIngestable(const std::vector<char>& bytes, std::string& reason)
 		{
 			if (bytes.size() < 20 || (bytes.size() % 4) != 0)
@@ -275,20 +301,65 @@ namespace World
 			return true;
 		}
 
-		std::vector<std::string> DiscoverEntryPoints(const std::string& sourceText)
+		// Both cook passes use the engine convention: top-level functions named
+		// VS*, PS* or CS*. Multiple compute kernels and fullscreen passes need
+		// not have a "Main" entry. Ignore stage names in comments and call sites.
+		std::vector<std::string> DiscoverEntryPoints(std::string_view source)
 		{
-			if (sourceText.find("CSMain") != std::string::npos && sourceText.find("VSMain") == std::string::npos) return { "CSMain" };
-			std::vector<std::string> entries { "VSMain", "PSMain" };
-			if (sourceText.find("VSMainInstanced") != std::string::npos)
-				entries.push_back("VSMainInstanced");
-			if (sourceText.find("VSMainSkinned") != std::string::npos)
-				entries.push_back("VSMainSkinned");
+			std::vector<std::string> entries;
+			std::string_view candidate;
+			int depth = 0;
+			bool previousIdentifier = false;
+			for (size_t i = 0; i < source.size();)
+			{
+				const char c = source[i++];
+				if (std::isspace(static_cast<unsigned char>(c))) continue;
+				if (c == '#' || (c == '/' && i < source.size() && source[i] == '/'))
+				{
+					i = source.find('\n', i);
+					continue;
+				}
+				if (c == '/' && i < source.size() && source[i] == '*')
+				{
+					const auto end = source.find("*/", i + 1);
+					if (end == std::string_view::npos) break;
+					i = end + 2;
+					continue;
+				}
+				if (c == '"' || c == '\'')
+				{
+					while (i < source.size())
+					{
+						const char q = source[i++];
+						if (q == c) break;
+						if (q == '\\' && i < source.size()) ++i;
+					}
+				}
+				if (depth == 0 && (std::isalpha(static_cast<unsigned char>(c)) || c == '_'))
+				{
+					const size_t start = i - 1;
+					while (i < source.size() && (std::isalnum(static_cast<unsigned char>(source[i])) || source[i] == '_'))
+						++i;
+					const auto token = source.substr(start, i - start);
+					candidate = previousIdentifier && token.size() > 2 && token[1] == 'S' &&
+						(c == 'C' || c == 'V' || c == 'P') ? token : std::string_view{};
+					previousIdentifier = true;
+					continue;
+				}
+				if (c == '(' && !candidate.empty() && std::find(entries.begin(), entries.end(), candidate) == entries.end())
+					entries.emplace_back(candidate);
+				if (c == '(' || c == '{' || c == '[') ++depth;
+				if (c == ')' || c == '}' || c == ']') depth = std::max(0, depth - 1);
+				candidate = {};
+				previousIdentifier = false;
+			}
 			return entries;
 		}
 
 		const char* ProfileForEntry(const std::string& entryPoint)
 		{
-			if (entryPoint.rfind("CS", 0) == 0) return "cs_6_0"; return entryPoint.rfind("VS", 0) == 0 ? "vs_6_0" : "ps_6_0";
+			if (entryPoint.rfind("CS", 0) == 0) return "cs_6_0";
+			return entryPoint.rfind("VS", 0) == 0 ? "vs_6_0" : "ps_6_0";
 		}
 
 		bool IsShaderSourceExtension(const std::filesystem::path& path)
@@ -514,6 +585,8 @@ namespace World
 					reason = "cooked GL module declares OpTypeSampler (ARB_gl_spirv rejects it): " + logical;
 					return false;
 				}
+				if (StagePrefix(profile) == "vs" && !AdaptGlVertexId(bytes, logical, reason))
+					return false;
 				s_CookedHits.fetch_add(1, std::memory_order_relaxed);
 				LogCookedHit(logical, bytes.size());
 				out = std::move(bytes);
@@ -550,6 +623,8 @@ namespace World
 			return false;
 		}
 
+		if (StagePrefix(profile) == "vs" && !AdaptGlVertexId(module, hlslPath, reason))
+			return false;
 		out = std::move(module);
 		return true;
 	}
@@ -662,12 +737,28 @@ namespace World
 			if (!entry.is_regular_file(ec) || !IsShaderSourceExtension(entry.path()))
 				continue;
 
+			const auto source = ReadAllBytes(entry.path().string());
+			if (source.empty())
+			{
+				++result.Failed;
+				if (result.Error.empty())
+					result.Error = "cannot read shader source: " + entry.path().string();
+				continue;
+			}
+			const auto entries = DiscoverEntryPoints(std::string_view(source.data(), source.size()));
+			if (entries.empty())
+			{
+				++result.Failed;
+				if (result.Error.empty())
+					result.Error = "no VS/PS/CS entry point in shader: " + entry.path().string();
+				continue;
+			}
 			++result.Shaders;
-			for (const StageEntry& stage : kStages)
+			for (const std::string& stage : entries)
 			{
 				std::string cachedSpv;
 				std::string error;
-				if (!EnsureModule(entry.path(), stage.Entry, stage.Profile, /*glTarget*/ false, cachedSpv, error))
+				if (!EnsureModule(entry.path(), stage, ProfileForEntry(stage), /*glTarget*/ false, cachedSpv, error))
 				{
 					++result.Failed;
 					if (result.Error.empty())
@@ -676,7 +767,7 @@ namespace World
 				}
 
 				const std::string stem = StemOf(entry.path().string());
-				const fs::path spvOut = outShaders / (stem + "." + stage.Suffix + ".spv");
+				const fs::path spvOut = outShaders / (stem + "." + stage + ".spv");
 				fs::copy_file(cachedSpv, spvOut, fs::copy_options::overwrite_existing, ec);
 				if (ec)
 				{
@@ -726,11 +817,18 @@ namespace World
 					result.Error = "cannot read shader source: " + entry.path().string();
 				continue;
 			}
-			const std::string sourceText(sourceBytes.begin(), sourceBytes.end());
+			const auto entries = DiscoverEntryPoints(std::string_view(sourceBytes.data(), sourceBytes.size()));
+			if (entries.empty())
+			{
+				++result.Failed;
+				if (result.Error.empty())
+					result.Error = "no VS/PS/CS entry point in shader: " + entry.path().string();
+				continue;
+			}
 			const std::string stem = StemOf(entry.path().string());
 			++result.Shaders;
 
-			for (const std::string& entryPoint : DiscoverEntryPoints(sourceText))
+			for (const std::string& entryPoint : entries)
 			{
 				for (const bool glTarget : { false, true })
 				{
@@ -745,7 +843,7 @@ namespace World
 						continue;
 					}
 
-					const std::vector<char> module = ReadAllBytes(cachedPath);
+					std::vector<char> module = ReadAllBytes(cachedPath);
 					if (module.empty())
 					{
 						++result.Failed;
@@ -756,7 +854,9 @@ namespace World
 					if (glTarget)
 					{
 						std::string reason;
-						if (!SpirvIsGlIngestable(module, reason))
+						if (!SpirvIsGlIngestable(module, reason) ||
+							(StagePrefix(ProfileForEntry(entryPoint)) == "vs" &&
+								!AdaptGlVertexId(module, entryPoint, reason)))
 						{
 							++result.Failed;
 							if (result.Error.empty())
@@ -767,13 +867,14 @@ namespace World
 
 					const fs::path artifact = outShaders
 						/ (stem + "." + entryPoint + (glTarget ? ".gl.spv" : ".spv"));
-					std::error_code copyEc;
-					fs::copy_file(cachedPath, artifact, fs::copy_options::overwrite_existing, copyEc);
-					if (copyEc)
+					std::ofstream output(artifact, std::ios::binary | std::ios::trunc);
+					output.write(module.data(), static_cast<std::streamsize>(module.size()));
+					output.close();
+					if (!output)
 					{
 						++result.Failed;
 						if (result.Error.empty())
-							result.Error = "cannot write " + artifact.string() + ": " + copyEc.message();
+							result.Error = "cannot write shader module: " + artifact.string();
 						continue;
 					}
 					++result.Artifacts;

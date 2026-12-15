@@ -128,6 +128,8 @@ namespace
 		{ "World::MotionMatchingComponent",         64 },
 		{ "World::PoseSpaceDeformerComponent",      64 },
 		{ "World::CharacterClothComponent",         64 },
+		{ "World::ClothComponent",                  64 },
+		{ "World::ClothInteractionComponent",       64 },
 		{ "World::AnimOptimizationComponent",       64 },
 		{ "World::SoftBodyComponent",               48 },
 		{ "World::DestructibleComponent",           48 },

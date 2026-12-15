@@ -1,0 +1,15 @@
+# WorldEngine material asset. Colors are in sRGB space.
+FormatVersion: 3
+AssetId: 0xEC107A0B16C0B004
+Name: "Studio slate"
+BaseColor: [0.29, 0.325, 0.346, 1]
+AlbedoTexture: ""
+Metallic: 0
+Roughness: 0.84
+Subsurface: 0
+SubsurfaceColor: [0.29, 0.325, 0.346]
+Anisotropy: 0
+Sheen: 0
+ShadingModel: DefaultLit
+BlendMode: Opaque
+DoubleSided: false

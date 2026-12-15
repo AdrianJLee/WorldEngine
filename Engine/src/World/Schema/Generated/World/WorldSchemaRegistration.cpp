@@ -107,6 +107,8 @@ const TypeSchema& WeSchemaOf_FabrikIkComponent();
 const TypeSchema& WeSchemaOf_MotionMatchingComponent();
 const TypeSchema& WeSchemaOf_PoseSpaceDeformerComponent();
 const TypeSchema& WeSchemaOf_CharacterClothComponent();
+const TypeSchema& WeSchemaOf_ClothComponent();
+const TypeSchema& WeSchemaOf_ClothInteractionComponent();
 const TypeSchema& WeSchemaOf_AnimOptimizationComponent();
 const TypeSchema& WeSchemaOf_UUID();
 const TypeSchema& WeSchemaOf_CameraSettings();
@@ -25384,6 +25386,1256 @@ struct GeneratedAccess<World::CharacterClothComponent>
 };
 
 template <>
+struct GeneratedAccess<World::ClothComponent>
+{
+    static Value Get_Fabric(const void* instance)
+    {
+        const World::ClothComponent* self = static_cast<const World::ClothComponent*>(instance);
+        return Value(AssetOps<std::remove_reference_t<decltype(self->Fabric)>>::GetPath(self->Fabric));
+    }
+    static void Set_Fabric(void* instance, const Value& value)
+    {
+        World::ClothComponent* self = static_cast<World::ClothComponent*>(instance);
+        AssetOps<std::remove_reference_t<decltype(self->Fabric)>>::SetPath(self->Fabric, std::get<std::string>(value));
+    }
+    static uint64_t GetAssetIdentity_Fabric(const void* instance)
+    {
+        const World::ClothComponent* self = static_cast<const World::ClothComponent*>(instance);
+        return AssetOps<std::remove_reference_t<decltype(self->Fabric)>>::GetIdentity(self->Fabric);
+    }
+    static void SetAssetIdentity_Fabric(void* instance, uint64_t identity)
+    {
+        World::ClothComponent* self = static_cast<World::ClothComponent*>(instance);
+        AssetOps<std::remove_reference_t<decltype(self->Fabric)>>::SetIdentity(self->Fabric, identity);
+    }
+    static Value Get_Material(const void* instance)
+    {
+        const World::ClothComponent* self = static_cast<const World::ClothComponent*>(instance);
+        return Value(AssetOps<std::remove_reference_t<decltype(self->Material)>>::GetPath(self->Material));
+    }
+    static void Set_Material(void* instance, const Value& value)
+    {
+        World::ClothComponent* self = static_cast<World::ClothComponent*>(instance);
+        AssetOps<std::remove_reference_t<decltype(self->Material)>>::SetPath(self->Material, std::get<std::string>(value));
+    }
+    static uint64_t GetAssetIdentity_Material(const void* instance)
+    {
+        const World::ClothComponent* self = static_cast<const World::ClothComponent*>(instance);
+        return AssetOps<std::remove_reference_t<decltype(self->Material)>>::GetIdentity(self->Material);
+    }
+    static void SetAssetIdentity_Material(void* instance, uint64_t identity)
+    {
+        World::ClothComponent* self = static_cast<World::ClothComponent*>(instance);
+        AssetOps<std::remove_reference_t<decltype(self->Material)>>::SetIdentity(self->Material, identity);
+    }
+    static Value Get_TargetEntityUuid(const void* instance)
+    {
+        const World::ClothComponent* self = static_cast<const World::ClothComponent*>(instance);
+        return Value(self->TargetEntityUuid);
+    }
+    static void Set_TargetEntityUuid(void* instance, const Value& value)
+    {
+        World::ClothComponent* self = static_cast<World::ClothComponent*>(instance);
+        self->TargetEntityUuid = std::get<uint64_t>(value);
+    }
+    static Value Get_Width(const void* instance)
+    {
+        const World::ClothComponent* self = static_cast<const World::ClothComponent*>(instance);
+        return Value(self->Width);
+    }
+    static void Set_Width(void* instance, const Value& value)
+    {
+        World::ClothComponent* self = static_cast<World::ClothComponent*>(instance);
+        self->Width = std::get<float>(value);
+    }
+    static Value Get_Length(const void* instance)
+    {
+        const World::ClothComponent* self = static_cast<const World::ClothComponent*>(instance);
+        return Value(self->Length);
+    }
+    static void Set_Length(void* instance, const Value& value)
+    {
+        World::ClothComponent* self = static_cast<World::ClothComponent*>(instance);
+        self->Length = std::get<float>(value);
+    }
+    static Value Get_WindScale(const void* instance)
+    {
+        const World::ClothComponent* self = static_cast<const World::ClothComponent*>(instance);
+        return Value(self->WindScale);
+    }
+    static void Set_WindScale(void* instance, const Value& value)
+    {
+        World::ClothComponent* self = static_cast<World::ClothComponent*>(instance);
+        self->WindScale = std::get<float>(value);
+    }
+    static Value Get_TargetSubmesh(const void* instance)
+    {
+        const World::ClothComponent* self = static_cast<const World::ClothComponent*>(instance);
+        return Value(self->TargetSubmesh);
+    }
+    static void Set_TargetSubmesh(void* instance, const Value& value)
+    {
+        World::ClothComponent* self = static_cast<World::ClothComponent*>(instance);
+        self->TargetSubmesh = std::get<int32_t>(value);
+    }
+    static Value Get_Columns(const void* instance)
+    {
+        const World::ClothComponent* self = static_cast<const World::ClothComponent*>(instance);
+        return Value(self->Columns);
+    }
+    static void Set_Columns(void* instance, const Value& value)
+    {
+        World::ClothComponent* self = static_cast<World::ClothComponent*>(instance);
+        self->Columns = std::get<uint8_t>(value);
+    }
+    static Value Get_Rows(const void* instance)
+    {
+        const World::ClothComponent* self = static_cast<const World::ClothComponent*>(instance);
+        return Value(self->Rows);
+    }
+    static void Set_Rows(void* instance, const Value& value)
+    {
+        World::ClothComponent* self = static_cast<World::ClothComponent*>(instance);
+        self->Rows = std::get<uint8_t>(value);
+    }
+    static Value Get_Shape(const void* instance)
+    {
+        const World::ClothComponent* self = static_cast<const World::ClothComponent*>(instance);
+        return Value(self->Shape);
+    }
+    static void Set_Shape(void* instance, const Value& value)
+    {
+        World::ClothComponent* self = static_cast<World::ClothComponent*>(instance);
+        self->Shape = std::get<uint8_t>(value);
+    }
+    static Value Get_Preset(const void* instance)
+    {
+        const World::ClothComponent* self = static_cast<const World::ClothComponent*>(instance);
+        return Value(self->Preset);
+    }
+    static void Set_Preset(void* instance, const Value& value)
+    {
+        World::ClothComponent* self = static_cast<World::ClothComponent*>(instance);
+        self->Preset = std::get<uint8_t>(value);
+    }
+    static Value Get_Enabled(const void* instance)
+    {
+        const World::ClothComponent* self = static_cast<const World::ClothComponent*>(instance);
+        return Value(self->Enabled);
+    }
+    static void Set_Enabled(void* instance, const Value& value)
+    {
+        World::ClothComponent* self = static_cast<World::ClothComponent*>(instance);
+        self->Enabled = std::get<uint8_t>(value);
+    }
+    static Value Get_Detail(const void* instance)
+    {
+        const World::ClothComponent* self = static_cast<const World::ClothComponent*>(instance);
+        return Value(self->Detail);
+    }
+    static void Set_Detail(void* instance, const Value& value)
+    {
+        World::ClothComponent* self = static_cast<World::ClothComponent*>(instance);
+        self->Detail = std::get<uint8_t>(value);
+    }
+    static Value Get_DebugView(const void* instance)
+    {
+        const World::ClothComponent* self = static_cast<const World::ClothComponent*>(instance);
+        return Value(self->DebugView);
+    }
+    static void Set_DebugView(void* instance, const Value& value)
+    {
+        World::ClothComponent* self = static_cast<World::ClothComponent*>(instance);
+        self->DebugView = std::get<uint8_t>(value);
+    }
+    static Value Get_AutoLod(const void* instance)
+    {
+        const World::ClothComponent* self = static_cast<const World::ClothComponent*>(instance);
+        return Value(self->AutoLod);
+    }
+    static void Set_AutoLod(void* instance, const Value& value)
+    {
+        World::ClothComponent* self = static_cast<World::ClothComponent*>(instance);
+        self->AutoLod = std::get<uint8_t>(value);
+    }
+    static const FieldSchema& Field_Fabric()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x434C4F54480001ull },
+            "Fabric",
+            Kind::Asset,
+            &Get_Fabric,
+            &Set_Fabric,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            "Cloth",
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Editable cloth asset. Empty uses the procedural preset.", false, "", {  }, "", std::nullopt },
+            Value(),
+            CollectionKind::None,
+            Kind::None,
+            Kind::String,
+            nullptr,
+            nullptr,
+            &GetAssetIdentity_Fabric,
+            &SetAssetIdentity_Fabric,
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Material()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x434C4F54480002ull },
+            "Material",
+            Kind::Asset,
+            &Get_Material,
+            &Set_Material,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            "Material",
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Double-sided fabric material override.", false, "", {  }, "", std::nullopt },
+            Value(),
+            CollectionKind::None,
+            Kind::None,
+            Kind::String,
+            nullptr,
+            nullptr,
+            &GetAssetIdentity_Material,
+            &SetAssetIdentity_Material,
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_TargetEntityUuid()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x434C4F54480003ull },
+            "TargetEntityUuid",
+            Kind::UInt64,
+            &Get_TargetEntityUuid,
+            &Set_TargetEntityUuid,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Animated binding target. Zero uses the owner.", false, "", {  }, "", std::nullopt },
+            Value(0),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Width()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x434C4F54480004ull },
+            "Width",
+            Kind::Float,
+            &Get_Width,
+            &Set_Width,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(0.050000f), std::optional<float>(100.000000f), false, false, "Unscaled width in metres.", false, "", {  }, "", std::nullopt },
+            Value(1.6f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Length()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x434C4F54480005ull },
+            "Length",
+            Kind::Float,
+            &Get_Length,
+            &Set_Length,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(0.050000f), std::optional<float>(100.000000f), false, false, "Unscaled drop or depth in metres.", false, "", {  }, "", std::nullopt },
+            Value(1.2f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_WindScale()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x434C4F54480006ull },
+            "WindScale",
+            Kind::Float,
+            &Get_WindScale,
+            &Set_WindScale,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(0.000000f), std::optional<float>(5.000000f), false, false, "Coupling to weather and local wind.", false, "", {  }, "", std::nullopt },
+            Value(1.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_TargetSubmesh()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x434C4F54480007ull },
+            "TargetSubmesh",
+            Kind::Int32,
+            &Get_TargetSubmesh,
+            &Set_TargetSubmesh,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Source mesh submesh for the custom preset.", false, "", {  }, "", std::nullopt },
+            Value(-1),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Columns()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x434C4F54480008ull },
+            "Columns",
+            Kind::UInt8,
+            &Get_Columns,
+            &Set_Columns,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(3.000000f), std::optional<float>(128.000000f), false, false, "Simulation grid columns.", false, "", {  }, "", std::nullopt },
+            Value(33),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Rows()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x434C4F54480009ull },
+            "Rows",
+            Kind::UInt8,
+            &Get_Rows,
+            &Set_Rows,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(3.000000f), std::optional<float>(128.000000f), false, false, "Simulation grid rows.", false, "", {  }, "", std::nullopt },
+            Value(33),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Shape()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x434C4F5448000Aull },
+            "Shape",
+            Kind::UInt8,
+            &Get_Shape,
+            &Set_Shape,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(0.000000f), std::optional<float>(7.000000f), false, false, "0 curtain, 1 flag, 2 cape, 3 skirt, 4 tablecloth, 5 cargo net, 6 custom mesh, 7 scarf.", false, "", {  }, "", std::nullopt },
+            Value(0),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Preset()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x434C4F5448000Bull },
+            "Preset",
+            Kind::UInt8,
+            &Get_Preset,
+            &Set_Preset,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(0.000000f), std::optional<float>(5.000000f), false, false, "0 silk, 1 cotton, 2 linen, 3 denim, 4 leather, 5 canvas.", false, "", {  }, "", std::nullopt },
+            Value(2),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Enabled()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x434C4F5448000Cull },
+            "Enabled",
+            Kind::UInt8,
+            &Get_Enabled,
+            &Set_Enabled,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Enable simulation.", false, "", {  }, "", std::nullopt },
+            Value(1),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Detail()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x434C4F5448000Dull },
+            "Detail",
+            Kind::UInt8,
+            &Get_Detail,
+            &Set_Detail,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(1.000000f), std::optional<float>(6.000000f), false, false, "Render subdivision factor along each triangle edge.", false, "", {  }, "", std::nullopt },
+            Value(4),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_DebugView()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x434C4F5448000Eull },
+            "DebugView",
+            Kind::UInt8,
+            &Get_DebugView,
+            &Set_DebugView,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(0.000000f), std::optional<float>(6.000000f), false, false, "0 off, 1 topology, 2 pins, 3 stress, 4 collision, 5 contacts, 6 weights.", false, "", {  }, "", std::nullopt },
+            Value(0),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_AutoLod()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x434C4F5448000Full },
+            "AutoLod",
+            Kind::UInt8,
+            &Get_AutoLod,
+            &Set_AutoLod,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Adapt visual detail and secondary simulation at distance.", false, "", {  }, "", std::nullopt },
+            Value(1),
+        };
+        return schema;
+    }
+    static const StorageBinding& StorageBindingOf()
+    {
+        static const StorageBinding binding = MakeComponentStorage<World::ClothComponent>();
+        return binding;
+    }
+    static const TypeSchema& WeSchema()
+    {
+        static const TypeSchema schema = {
+            TypeId{ "World::ClothComponent" },
+            "ClothComponent",
+            WE_SCHEMA_ABI_VERSION,
+            sizeof(World::ClothComponent),
+            TypeCategory::Component,
+            {
+                Field_Fabric(),
+                Field_Material(),
+                Field_TargetEntityUuid(),
+                Field_Width(),
+                Field_Length(),
+                Field_WindScale(),
+                Field_TargetSubmesh(),
+                Field_Columns(),
+                Field_Rows(),
+                Field_Shape(),
+                Field_Preset(),
+                Field_Enabled(),
+                Field_Detail(),
+                Field_DebugView(),
+                Field_AutoLod(),
+            },
+            &StorageBindingOf(),
+            "Physics",
+            "Real-time fabric geometry, binding and display.",
+            false,
+            false,
+        };
+        return schema;
+    }
+};
+
+template <>
+struct GeneratedAccess<World::ClothInteractionComponent>
+{
+    static Value Get_Density(const void* instance)
+    {
+        const World::ClothInteractionComponent* self = static_cast<const World::ClothInteractionComponent*>(instance);
+        return Value(self->Density);
+    }
+    static void Set_Density(void* instance, const Value& value)
+    {
+        World::ClothInteractionComponent* self = static_cast<World::ClothInteractionComponent*>(instance);
+        self->Density = std::get<float>(value);
+    }
+    static Value Get_WarpCompliance(const void* instance)
+    {
+        const World::ClothInteractionComponent* self = static_cast<const World::ClothInteractionComponent*>(instance);
+        return Value(self->WarpCompliance);
+    }
+    static void Set_WarpCompliance(void* instance, const Value& value)
+    {
+        World::ClothInteractionComponent* self = static_cast<World::ClothInteractionComponent*>(instance);
+        self->WarpCompliance = std::get<float>(value);
+    }
+    static Value Get_WeftCompliance(const void* instance)
+    {
+        const World::ClothInteractionComponent* self = static_cast<const World::ClothInteractionComponent*>(instance);
+        return Value(self->WeftCompliance);
+    }
+    static void Set_WeftCompliance(void* instance, const Value& value)
+    {
+        World::ClothInteractionComponent* self = static_cast<World::ClothInteractionComponent*>(instance);
+        self->WeftCompliance = std::get<float>(value);
+    }
+    static Value Get_ShearCompliance(const void* instance)
+    {
+        const World::ClothInteractionComponent* self = static_cast<const World::ClothInteractionComponent*>(instance);
+        return Value(self->ShearCompliance);
+    }
+    static void Set_ShearCompliance(void* instance, const Value& value)
+    {
+        World::ClothInteractionComponent* self = static_cast<World::ClothInteractionComponent*>(instance);
+        self->ShearCompliance = std::get<float>(value);
+    }
+    static Value Get_BendCompliance(const void* instance)
+    {
+        const World::ClothInteractionComponent* self = static_cast<const World::ClothInteractionComponent*>(instance);
+        return Value(self->BendCompliance);
+    }
+    static void Set_BendCompliance(void* instance, const Value& value)
+    {
+        World::ClothInteractionComponent* self = static_cast<World::ClothInteractionComponent*>(instance);
+        self->BendCompliance = std::get<float>(value);
+    }
+    static Value Get_Damping(const void* instance)
+    {
+        const World::ClothInteractionComponent* self = static_cast<const World::ClothInteractionComponent*>(instance);
+        return Value(self->Damping);
+    }
+    static void Set_Damping(void* instance, const Value& value)
+    {
+        World::ClothInteractionComponent* self = static_cast<World::ClothInteractionComponent*>(instance);
+        self->Damping = std::get<float>(value);
+    }
+    static Value Get_Friction(const void* instance)
+    {
+        const World::ClothInteractionComponent* self = static_cast<const World::ClothInteractionComponent*>(instance);
+        return Value(self->Friction);
+    }
+    static void Set_Friction(void* instance, const Value& value)
+    {
+        World::ClothInteractionComponent* self = static_cast<World::ClothInteractionComponent*>(instance);
+        self->Friction = std::get<float>(value);
+    }
+    static Value Get_Thickness(const void* instance)
+    {
+        const World::ClothInteractionComponent* self = static_cast<const World::ClothInteractionComponent*>(instance);
+        return Value(self->Thickness);
+    }
+    static void Set_Thickness(void* instance, const Value& value)
+    {
+        World::ClothInteractionComponent* self = static_cast<World::ClothInteractionComponent*>(instance);
+        self->Thickness = std::get<float>(value);
+    }
+    static Value Get_TearStrain(const void* instance)
+    {
+        const World::ClothInteractionComponent* self = static_cast<const World::ClothInteractionComponent*>(instance);
+        return Value(self->TearStrain);
+    }
+    static void Set_TearStrain(void* instance, const Value& value)
+    {
+        World::ClothInteractionComponent* self = static_cast<World::ClothInteractionComponent*>(instance);
+        self->TearStrain = std::get<float>(value);
+    }
+    static Value Get_AirDrag(const void* instance)
+    {
+        const World::ClothInteractionComponent* self = static_cast<const World::ClothInteractionComponent*>(instance);
+        return Value(self->AirDrag);
+    }
+    static void Set_AirDrag(void* instance, const Value& value)
+    {
+        World::ClothInteractionComponent* self = static_cast<World::ClothInteractionComponent*>(instance);
+        self->AirDrag = std::get<float>(value);
+    }
+    static Value Get_GravityScale(const void* instance)
+    {
+        const World::ClothInteractionComponent* self = static_cast<const World::ClothInteractionComponent*>(instance);
+        return Value(self->GravityScale);
+    }
+    static void Set_GravityScale(void* instance, const Value& value)
+    {
+        World::ClothInteractionComponent* self = static_cast<World::ClothInteractionComponent*>(instance);
+        self->GravityScale = std::get<float>(value);
+    }
+    static Value Get_CapsuleRadius(const void* instance)
+    {
+        const World::ClothInteractionComponent* self = static_cast<const World::ClothInteractionComponent*>(instance);
+        return Value(self->CapsuleRadius);
+    }
+    static void Set_CapsuleRadius(void* instance, const Value& value)
+    {
+        World::ClothInteractionComponent* self = static_cast<World::ClothInteractionComponent*>(instance);
+        self->CapsuleRadius = std::get<float>(value);
+    }
+    static Value Get_CollisionGroup(const void* instance)
+    {
+        const World::ClothInteractionComponent* self = static_cast<const World::ClothInteractionComponent*>(instance);
+        return Value(self->CollisionGroup);
+    }
+    static void Set_CollisionGroup(void* instance, const Value& value)
+    {
+        World::ClothInteractionComponent* self = static_cast<World::ClothInteractionComponent*>(instance);
+        self->CollisionGroup = std::get<uint32_t>(value);
+    }
+    static Value Get_CollideSkeleton(const void* instance)
+    {
+        const World::ClothInteractionComponent* self = static_cast<const World::ClothInteractionComponent*>(instance);
+        return Value(self->CollideSkeleton);
+    }
+    static void Set_CollideSkeleton(void* instance, const Value& value)
+    {
+        World::ClothInteractionComponent* self = static_cast<World::ClothInteractionComponent*>(instance);
+        self->CollideSkeleton = std::get<uint8_t>(value);
+    }
+    static Value Get_CollideWorld(const void* instance)
+    {
+        const World::ClothInteractionComponent* self = static_cast<const World::ClothInteractionComponent*>(instance);
+        return Value(self->CollideWorld);
+    }
+    static void Set_CollideWorld(void* instance, const Value& value)
+    {
+        World::ClothInteractionComponent* self = static_cast<World::ClothInteractionComponent*>(instance);
+        self->CollideWorld = std::get<uint8_t>(value);
+    }
+    static Value Get_SelfCollision(const void* instance)
+    {
+        const World::ClothInteractionComponent* self = static_cast<const World::ClothInteractionComponent*>(instance);
+        return Value(self->SelfCollision);
+    }
+    static void Set_SelfCollision(void* instance, const Value& value)
+    {
+        World::ClothInteractionComponent* self = static_cast<World::ClothInteractionComponent*>(instance);
+        self->SelfCollision = std::get<uint8_t>(value);
+    }
+    static Value Get_InterCollision(const void* instance)
+    {
+        const World::ClothInteractionComponent* self = static_cast<const World::ClothInteractionComponent*>(instance);
+        return Value(self->InterCollision);
+    }
+    static void Set_InterCollision(void* instance, const Value& value)
+    {
+        World::ClothInteractionComponent* self = static_cast<World::ClothInteractionComponent*>(instance);
+        self->InterCollision = std::get<uint8_t>(value);
+    }
+    static Value Get_TwoWay(const void* instance)
+    {
+        const World::ClothInteractionComponent* self = static_cast<const World::ClothInteractionComponent*>(instance);
+        return Value(self->TwoWay);
+    }
+    static void Set_TwoWay(void* instance, const Value& value)
+    {
+        World::ClothInteractionComponent* self = static_cast<World::ClothInteractionComponent*>(instance);
+        self->TwoWay = std::get<uint8_t>(value);
+    }
+    static Value Get_Tearing(const void* instance)
+    {
+        const World::ClothInteractionComponent* self = static_cast<const World::ClothInteractionComponent*>(instance);
+        return Value(self->Tearing);
+    }
+    static void Set_Tearing(void* instance, const Value& value)
+    {
+        World::ClothInteractionComponent* self = static_cast<World::ClothInteractionComponent*>(instance);
+        self->Tearing = std::get<uint8_t>(value);
+    }
+    static Value Get_Cutting(const void* instance)
+    {
+        const World::ClothInteractionComponent* self = static_cast<const World::ClothInteractionComponent*>(instance);
+        return Value(self->Cutting);
+    }
+    static void Set_Cutting(void* instance, const Value& value)
+    {
+        World::ClothInteractionComponent* self = static_cast<World::ClothInteractionComponent*>(instance);
+        self->Cutting = std::get<uint8_t>(value);
+    }
+    static Value Get_Substeps(const void* instance)
+    {
+        const World::ClothInteractionComponent* self = static_cast<const World::ClothInteractionComponent*>(instance);
+        return Value(self->Substeps);
+    }
+    static void Set_Substeps(void* instance, const Value& value)
+    {
+        World::ClothInteractionComponent* self = static_cast<World::ClothInteractionComponent*>(instance);
+        self->Substeps = std::get<uint8_t>(value);
+    }
+    static Value Get_Iterations(const void* instance)
+    {
+        const World::ClothInteractionComponent* self = static_cast<const World::ClothInteractionComponent*>(instance);
+        return Value(self->Iterations);
+    }
+    static void Set_Iterations(void* instance, const Value& value)
+    {
+        World::ClothInteractionComponent* self = static_cast<World::ClothInteractionComponent*>(instance);
+        self->Iterations = std::get<uint8_t>(value);
+    }
+    static Value Get_OverrideMaterial(const void* instance)
+    {
+        const World::ClothInteractionComponent* self = static_cast<const World::ClothInteractionComponent*>(instance);
+        return Value(self->OverrideMaterial);
+    }
+    static void Set_OverrideMaterial(void* instance, const Value& value)
+    {
+        World::ClothInteractionComponent* self = static_cast<World::ClothInteractionComponent*>(instance);
+        self->OverrideMaterial = std::get<uint8_t>(value);
+    }
+    static Value Get_Enabled(const void* instance)
+    {
+        const World::ClothInteractionComponent* self = static_cast<const World::ClothInteractionComponent*>(instance);
+        return Value(self->Enabled);
+    }
+    static void Set_Enabled(void* instance, const Value& value)
+    {
+        World::ClothInteractionComponent* self = static_cast<World::ClothInteractionComponent*>(instance);
+        self->Enabled = std::get<uint8_t>(value);
+    }
+    static Value Get_AllowGrab(const void* instance)
+    {
+        const World::ClothInteractionComponent* self = static_cast<const World::ClothInteractionComponent*>(instance);
+        return Value(self->AllowGrab);
+    }
+    static void Set_AllowGrab(void* instance, const Value& value)
+    {
+        World::ClothInteractionComponent* self = static_cast<World::ClothInteractionComponent*>(instance);
+        self->AllowGrab = std::get<uint8_t>(value);
+    }
+    static const FieldSchema& Field_Density()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x434C4F54490001ull },
+            "Density",
+            Kind::Float,
+            &Get_Density,
+            &Set_Density,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(0.010000f), std::optional<float>(5.000000f), false, false, "Mass per surface area in kg/m2.", false, "", {  }, "", std::nullopt },
+            Value(0.24f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_WarpCompliance()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x434C4F54490002ull },
+            "WarpCompliance",
+            Kind::Float,
+            &Get_WarpCompliance,
+            &Set_WarpCompliance,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(0.000000f), std::optional<float>(0.010000f), false, false, "Warp stretch compliance.", false, "", {  }, "", std::nullopt },
+            Value(0.0000001f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_WeftCompliance()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x434C4F54490003ull },
+            "WeftCompliance",
+            Kind::Float,
+            &Get_WeftCompliance,
+            &Set_WeftCompliance,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(0.000000f), std::optional<float>(0.010000f), false, false, "Weft stretch compliance.", false, "", {  }, "", std::nullopt },
+            Value(0.0000002f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_ShearCompliance()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x434C4F54490004ull },
+            "ShearCompliance",
+            Kind::Float,
+            &Get_ShearCompliance,
+            &Set_ShearCompliance,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(0.000000f), std::optional<float>(0.100000f), false, false, "In-plane shear compliance.", false, "", {  }, "", std::nullopt },
+            Value(0.00003f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_BendCompliance()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x434C4F54490005ull },
+            "BendCompliance",
+            Kind::Float,
+            &Get_BendCompliance,
+            &Set_BendCompliance,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(0.000000f), std::optional<float>(1.000000f), false, false, "Dihedral bending compliance.", false, "", {  }, "", std::nullopt },
+            Value(0.004f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Damping()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x434C4F54490006ull },
+            "Damping",
+            Kind::Float,
+            &Get_Damping,
+            &Set_Damping,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(0.000000f), std::optional<float>(30.000000f), false, false, "Velocity damping per second.", false, "", {  }, "", std::nullopt },
+            Value(1.5f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Friction()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x434C4F54490007ull },
+            "Friction",
+            Kind::Float,
+            &Get_Friction,
+            &Set_Friction,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(0.000000f), std::optional<float>(2.000000f), false, false, "Contact friction coefficient.", false, "", {  }, "", std::nullopt },
+            Value(0.45f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Thickness()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x434C4F54490008ull },
+            "Thickness",
+            Kind::Float,
+            &Get_Thickness,
+            &Set_Thickness,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(0.000100f), std::optional<float>(0.100000f), false, false, "Collision thickness in metres.", false, "", {  }, "", std::nullopt },
+            Value(0.003f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_TearStrain()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x434C4F54490009ull },
+            "TearStrain",
+            Kind::Float,
+            &Get_TearStrain,
+            &Set_TearStrain,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(0.010000f), std::optional<float>(5.000000f), false, false, "Tensile strain threshold for tearing.", false, "", {  }, "", std::nullopt },
+            Value(0.45f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_AirDrag()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x434C4F5449000Aull },
+            "AirDrag",
+            Kind::Float,
+            &Get_AirDrag,
+            &Set_AirDrag,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(0.000000f), std::optional<float>(5.000000f), false, false, "Aerodynamic drag coefficient.", false, "", {  }, "", std::nullopt },
+            Value(1.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_GravityScale()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x434C4F5449000Bull },
+            "GravityScale",
+            Kind::Float,
+            &Get_GravityScale,
+            &Set_GravityScale,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(0.000000f), std::optional<float>(5.000000f), false, false, "Scene gravity scale.", false, "", {  }, "", std::nullopt },
+            Value(1.0f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_CapsuleRadius()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x434C4F5449000Cull },
+            "CapsuleRadius",
+            Kind::Float,
+            &Get_CapsuleRadius,
+            &Set_CapsuleRadius,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(0.005000f), std::optional<float>(1.000000f), false, false, "Base bone collider radius in metres.", false, "", {  }, "", std::nullopt },
+            Value(0.09f),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_CollisionGroup()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x434C4F5449000Dull },
+            "CollisionGroup",
+            Kind::UInt32,
+            &Get_CollisionGroup,
+            &Set_CollisionGroup,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Bit mask for inter-cloth collision.", false, "", {  }, "", std::nullopt },
+            Value(1),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_CollideSkeleton()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x434C4F5449000Eull },
+            "CollideSkeleton",
+            Kind::UInt8,
+            &Get_CollideSkeleton,
+            &Set_CollideSkeleton,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Enable skeletal collision.", false, "", {  }, "", std::nullopt },
+            Value(1),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_CollideWorld()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x434C4F5449000Full },
+            "CollideWorld",
+            Kind::UInt8,
+            &Get_CollideWorld,
+            &Set_CollideWorld,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Enable rigid and terrain collisions.", false, "", {  }, "", std::nullopt },
+            Value(1),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_SelfCollision()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x434C4F54490010ull },
+            "SelfCollision",
+            Kind::UInt8,
+            &Get_SelfCollision,
+            &Set_SelfCollision,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Prevent self intersection.", false, "", {  }, "", std::nullopt },
+            Value(1),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_InterCollision()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x434C4F54490011ull },
+            "InterCollision",
+            Kind::UInt8,
+            &Get_InterCollision,
+            &Set_InterCollision,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Collide with other cloth layers.", false, "", {  }, "", std::nullopt },
+            Value(1),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_TwoWay()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x434C4F54490012ull },
+            "TwoWay",
+            Kind::UInt8,
+            &Get_TwoWay,
+            &Set_TwoWay,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Transfer impulses to dynamic bodies at their contact points.", false, "", {  }, "", std::nullopt },
+            Value(0),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Tearing()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x434C4F54490013ull },
+            "Tearing",
+            Kind::UInt8,
+            &Get_Tearing,
+            &Set_Tearing,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Allow stress to split the mesh.", false, "", {  }, "", std::nullopt },
+            Value(0),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Cutting()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x434C4F54490014ull },
+            "Cutting",
+            Kind::UInt8,
+            &Get_Cutting,
+            &Set_Cutting,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Allow cutting strokes.", false, "", {  }, "", std::nullopt },
+            Value(0),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Substeps()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x434C4F54490015ull },
+            "Substeps",
+            Kind::UInt8,
+            &Get_Substeps,
+            &Set_Substeps,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(1.000000f), std::optional<float>(12.000000f), false, false, "Substeps per fixed tick.", false, "", {  }, "", std::nullopt },
+            Value(4),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Iterations()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x434C4F54490016ull },
+            "Iterations",
+            Kind::UInt8,
+            &Get_Iterations,
+            &Set_Iterations,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::optional<float>(1.000000f), std::optional<float>(16.000000f), false, false, "Constraint iterations per substep.", false, "", {  }, "", std::nullopt },
+            Value(2),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_OverrideMaterial()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x434C4F54490017ull },
+            "OverrideMaterial",
+            Kind::UInt8,
+            &Get_OverrideMaterial,
+            &Set_OverrideMaterial,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Use instance material values instead of the fabric preset or asset.", false, "", {  }, "", std::nullopt },
+            Value(0),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_Enabled()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x434C4F54490018ull },
+            "Enabled",
+            Kind::UInt8,
+            &Get_Enabled,
+            &Set_Enabled,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Enable contacts and interaction.", false, "", {  }, "", std::nullopt },
+            Value(1),
+        };
+        return schema;
+    }
+    static const FieldSchema& Field_AllowGrab()
+    {
+        static const FieldSchema schema = {
+            FieldId{ 0x434C4F54490019ull },
+            "AllowGrab",
+            Kind::UInt8,
+            &Get_AllowGrab,
+            &Set_AllowGrab,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            nullptr,
+            FieldMetadata{ "", "", std::nullopt, std::nullopt, false, false, "Allow world-space grab constraints.", false, "", {  }, "", std::nullopt },
+            Value(1),
+        };
+        return schema;
+    }
+    static const StorageBinding& StorageBindingOf()
+    {
+        static const StorageBinding binding = MakeComponentStorage<World::ClothInteractionComponent>();
+        return binding;
+    }
+    static const TypeSchema& WeSchema()
+    {
+        static const TypeSchema schema = {
+            TypeId{ "World::ClothInteractionComponent" },
+            "ClothInteractionComponent",
+            WE_SCHEMA_ABI_VERSION,
+            sizeof(World::ClothInteractionComponent),
+            TypeCategory::Component,
+            {
+                Field_Density(),
+                Field_WarpCompliance(),
+                Field_WeftCompliance(),
+                Field_ShearCompliance(),
+                Field_BendCompliance(),
+                Field_Damping(),
+                Field_Friction(),
+                Field_Thickness(),
+                Field_TearStrain(),
+                Field_AirDrag(),
+                Field_GravityScale(),
+                Field_CapsuleRadius(),
+                Field_CollisionGroup(),
+                Field_CollideSkeleton(),
+                Field_CollideWorld(),
+                Field_SelfCollision(),
+                Field_InterCollision(),
+                Field_TwoWay(),
+                Field_Tearing(),
+                Field_Cutting(),
+                Field_Substeps(),
+                Field_Iterations(),
+                Field_OverrideMaterial(),
+                Field_Enabled(),
+                Field_AllowGrab(),
+            },
+            &StorageBindingOf(),
+            "Physics",
+            "Cloth contact, fabric overrides and interactive destruction.",
+            false,
+            false,
+        };
+        return schema;
+    }
+};
+
+template <>
 struct GeneratedAccess<World::AnimOptimizationComponent>
 {
     static Value Get_FullRateDist(const void* instance)
@@ -26515,6 +27767,8 @@ const TypeSchema& WeSchemaOf_FabrikIkComponent() { return GeneratedAccess<World:
 const TypeSchema& WeSchemaOf_MotionMatchingComponent() { return GeneratedAccess<World::MotionMatchingComponent>::WeSchema(); }
 const TypeSchema& WeSchemaOf_PoseSpaceDeformerComponent() { return GeneratedAccess<World::PoseSpaceDeformerComponent>::WeSchema(); }
 const TypeSchema& WeSchemaOf_CharacterClothComponent() { return GeneratedAccess<World::CharacterClothComponent>::WeSchema(); }
+const TypeSchema& WeSchemaOf_ClothComponent() { return GeneratedAccess<World::ClothComponent>::WeSchema(); }
+const TypeSchema& WeSchemaOf_ClothInteractionComponent() { return GeneratedAccess<World::ClothInteractionComponent>::WeSchema(); }
 const TypeSchema& WeSchemaOf_AnimOptimizationComponent() { return GeneratedAccess<World::AnimOptimizationComponent>::WeSchema(); }
 const TypeSchema& WeSchemaOf_UUID() { return GeneratedAccess<World::UUID>::WeSchema(); }
 const TypeSchema& WeSchemaOf_CameraSettings() { return GeneratedAccess<World::CameraSettings>::WeSchema(); }
@@ -26654,6 +27908,8 @@ const EnumSchema& WeEnumSchemaOf_WeatherType() { return GeneratedEnum<World::Wea
 			WeSchemaOf_MotionMatchingComponent(),
 			WeSchemaOf_PoseSpaceDeformerComponent(),
 			WeSchemaOf_CharacterClothComponent(),
+			WeSchemaOf_ClothComponent(),
+			WeSchemaOf_ClothInteractionComponent(),
 			WeSchemaOf_AnimOptimizationComponent(),
 			WeSchemaOf_UUID(),
 			WeSchemaOf_CameraSettings(),

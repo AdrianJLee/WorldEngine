@@ -2,6 +2,7 @@
 #include "EditorShell_Internal.h"
 #include "WUI/Common/EditorAssetCatalog.h"
 #include "World/Asset/AssetCatalog.h"
+#include <cstdlib>
 
 namespace World
 {
@@ -169,6 +170,9 @@ void RegisterAttachNode(const std::string& panel, const Wui::WuiRect& rect, cons
 }
 
 EditorShell::EditorShell(EditorLayer& editor, bool launcherMode) : m_Editor(editor), m_LauncherMode(launcherMode), m_LayoutPath(std::string(WLD_LOCAL_DIR) + "wui-layout.json"){
+		// Allow a verification host to use an isolated layout while the artist's editor stays open.
+		if (const char* path = std::getenv("WLD_WUI_LAYOUT_PATH"); path && *path)
+			m_LayoutPath = path;
 		std::vector<Wui::PanelId> dockedPanels;
 		for (const PanelSpec& spec : kPanelSpecs)
 		{

@@ -508,6 +508,8 @@ namespace World
 
 	uint32_t Mesh::GetVertexCount() const
 	{
+		if (m_StreamVertexCount)
+			return m_StreamVertexCount;
 		const uint32_t stride = m_Desc.Layout.GetStride(0);
 		return stride == 0 ? 0 : static_cast<uint32_t>(m_Desc.VertexData.size() / stride);
 	}

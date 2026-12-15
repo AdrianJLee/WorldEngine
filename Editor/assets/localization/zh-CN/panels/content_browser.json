@@ -212,6 +212,8 @@
   "panel.content_browser.new.cat.script": "脚本与逻辑",
   "panel.content_browser.new.cat.ui": "用户界面",
   "asset.type.vfx": "粒子特效",
+  "asset.type.cloth": "布料",
+  "asset.file.cloth": "布料",
   "asset.type.physics_material": "物理材质",
   "asset.type.pcggraph": "PCG 生成图",
   "asset.type.curve": "曲线",

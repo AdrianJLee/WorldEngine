@@ -8,6 +8,7 @@
 #include <cstring>
 #include <algorithm>
 #include <iterator>
+#include <stdexcept>
 
 namespace World::Rhi::Vulkan
 {
@@ -147,34 +148,81 @@ namespace World::Rhi::Vulkan
 	VulkanBuffer::VulkanBuffer(VulkanDevice& device, const BufferDesc& desc)
 		: m_Device(device), m_Desc(desc)
 	{
+		const bool gpuOnly = desc.Memory == MemoryHint::GpuOnly;
+		if (gpuOnly && desc.InitialData)
+			throw std::invalid_argument("GpuOnly buffer cannot have CPU initial data: " + desc.DebugName);
+		const auto native = device.GetNativeDevice();
+		const auto fail = [&](const char* operation, VkResult result)
+		{
+			// A failed constructor will not run the buffer destructor.
+			if (m_Buffer) vkDestroyBuffer(native, m_Buffer, nullptr);
+			if (m_Memory) vkFreeMemory(native, m_Memory, nullptr);
+			throw std::runtime_error(std::string(operation) + " failed for buffer '" + desc.DebugName +
+				"' (VkResult " + std::to_string(static_cast<int>(result)) + ")");
+		};
 		VkBufferCreateInfo info{};
 		info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
 		info.size = desc.Size;
 		info.usage = ToVkBufferUsage(desc.Usage) | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
 		info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-		vkCreateBuffer(device.GetNativeDevice(), &info, nullptr, &m_Buffer);
+		VkBuffer buffer = VK_NULL_HANDLE;
+		VkResult result = vkCreateBuffer(native, &info, nullptr, &buffer);
+		if (result != VK_SUCCESS) fail("vkCreateBuffer", result);
+		m_Buffer = buffer;
 
 		VkMemoryRequirements requirements{};
 		vkGetBufferMemoryRequirements(device.GetNativeDevice(), m_Buffer, &requirements);
 		VkMemoryAllocateInfo allocInfo{};
 		allocInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
 		allocInfo.allocationSize = requirements.size;
-		allocInfo.memoryTypeIndex = MemoryType(
-			device.GetPhysicalDevice(), requirements.memoryTypeBits,
-			VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-		vkAllocateMemory(device.GetNativeDevice(), &allocInfo, nullptr, &m_Memory);
-		m_AllocationSize = requirements.size;
+		// A discrete GPU can otherwise write and re-read every proxy vertex
+		// over PCIe for the compute, shadow, main and velocity passes. On UMA
+		// DEVICE_LOCAL may also be host visible. Never map a GPU-only allocation.
+		constexpr VkMemoryPropertyFlags uploadFlags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+		const auto physical = device.GetPhysicalDevice();
+		const auto allocate = [&](VkMemoryPropertyFlags flags)
 		{
-			VkPhysicalDeviceMemoryProperties memoryProperties{};
-			vkGetPhysicalDeviceMemoryProperties(device.GetPhysicalDevice(), &memoryProperties);
-			m_Coherent = (memoryProperties.memoryTypes[allocInfo.memoryTypeIndex].propertyFlags &
-				VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
+			allocInfo.memoryTypeIndex = MemoryType(physical, requirements.memoryTypeBits, flags);
+			if (allocInfo.memoryTypeIndex == UINT32_MAX) return VK_ERROR_FEATURE_NOT_PRESENT;
+			VkDeviceMemory memory = VK_NULL_HANDLE;
+			const VkResult status = vkAllocateMemory(native, &allocInfo, nullptr, &memory);
+			if (status == VK_SUCCESS) m_Memory = memory;
+			return status;
+		};
+		// Prefer a CPU-writable local heap for mesh streams. A skinned character's
+		// vertices, indices and tangents are read in several passes per frame.
+		// Devices with no BAR or a full BAR retain the coherent upload path.
+		const bool meshStream = desc.Memory == MemoryHint::DeviceLocal &&
+			(desc.Usage & (BufferUsageVertex | BufferUsageIndex | BufferUsageStorage)) != 0;
+		if (meshStream)
+		{
+			result = allocate(uploadFlags | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+			if (result == VK_ERROR_OUT_OF_DEVICE_MEMORY || result == VK_ERROR_FEATURE_NOT_PRESENT)
+				result = allocate(uploadFlags);
 		}
-		vkBindBufferMemory(device.GetNativeDevice(), m_Buffer, m_Memory, 0);
+		else
+			result = gpuOnly ? allocate(VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) : allocate(uploadFlags);
+		if (gpuOnly && (result == VK_ERROR_OUT_OF_DEVICE_MEMORY || result == VK_ERROR_FEATURE_NOT_PRESENT))
+		{
+			WLD_CORE_WARN("[RHI-VK] No local memory for GPU-only buffer '{0}' ({1} bytes, result={2}), "
+				"retrying on the upload heap", desc.DebugName, desc.Size, static_cast<int>(result));
+			result = allocate(uploadFlags);
+		}
+		if (result != VK_SUCCESS) fail("vkAllocateMemory", result);
+		result = vkBindBufferMemory(native, m_Buffer, m_Memory, 0);
+		if (result != VK_SUCCESS) fail("vkBindBufferMemory", result);
+		if (!gpuOnly)
+		{
+			VkPhysicalDeviceMemoryProperties props{};
+			vkGetPhysicalDeviceMemoryProperties(physical, &props);
+			m_Coherent = (props.memoryTypes[allocInfo.memoryTypeIndex].propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
+			result = vkMapMemory(native, m_Memory, 0, desc.Size, 0, &m_Mapped);
+			if (result != VK_SUCCESS) fail("vkMapMemory", result);
+			if (desc.InitialData)
+				std::memcpy(m_Mapped, desc.InitialData, desc.Size);
+		}
+		m_AllocationSize = requirements.size;
 		World::Profiling::MemoryTrack::AddGpuResident("Rhi.Buffer", m_AllocationSize);
-		vkMapMemory(device.GetNativeDevice(), m_Memory, 0, desc.Size, 0, &m_Mapped);
-		if (desc.InitialData)
-			std::memcpy(m_Mapped, desc.InitialData, desc.Size);
 	}
 
 	VulkanBuffer::~VulkanBuffer()
@@ -190,6 +238,7 @@ namespace World::Rhi::Vulkan
 
 	void* VulkanBuffer::Map(uint64_t offset, uint64_t)
 	{
+		if (!m_Mapped) return nullptr;
 		return static_cast<uint8_t*>(m_Mapped) + offset;
 	}
 
@@ -197,6 +246,11 @@ namespace World::Rhi::Vulkan
 
 	void VulkanBuffer::SetData(const void* data, uint64_t size, uint64_t offset)
 	{
+		if (!m_Mapped)
+		{
+			WLD_CORE_ERROR("[RHI-VK] SetData rejected on GPU-only buffer '{0}'", m_Desc.DebugName);
+			return;
+		}
 		std::memcpy(static_cast<uint8_t*>(m_Mapped) + offset, data, size);
 		//
 		const uint64_t atomSize = std::max<uint64_t>(1, m_Device.GetLimits().NonCoherentAtomSize);

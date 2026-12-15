@@ -1,0 +1,42 @@
+ChunkID: 0
+Entity:
+  World::UUIDComponent:
+    ID:
+      m_UUID: 986150000000000007
+  World::TagComponent:
+    Tag: "Linen curtain"
+  World::TransformComponent:
+    Location: [0.61, 1.78, -0.09]
+    Rotation: [0, 0, 0, 1]
+    Scale: [1, 1, 1]
+  World::ClothComponent:
+    Fabric: "cloth/curtain.wcloth"
+    TargetEntityUuid: 0
+    Width: 1.6
+    Length: 1.2
+    WindScale: 1
+    Columns: 29
+    Rows: 29
+    Shape: 0
+    Preset: 2
+    Enabled: 1
+    Detail: 5
+    AutoLod: 0
+  World::ClothInteractionComponent:
+    GravityScale: 1
+    CapsuleRadius: 0.09
+    CollisionGroup: 1
+    CollideSkeleton: 0
+    CollideWorld: 1
+    SelfCollision: 1
+    InterCollision: 1
+    TwoWay: 1
+    Tearing: 1
+    Cutting: 1
+    Substeps: 2
+    Iterations: 3
+    OverrideMaterial: 0
+    Enabled: 1
+    AllowGrab: 1
+  World::LevelEntityComponent:
+    DataLayerMask: 4

@@ -27,6 +27,7 @@ namespace World
 		uint8_t SkinningMode = 0;
 		uint8_t LodFadeByte = 0;
 		bool ApplyMorphToShadow = true;
+		bool WorldSpaceCloth = false;
 		const std::vector<glm::mat4>* Palette = nullptr;
 		const std::vector<float>* MorphWeights = nullptr;
 		glm::vec3 WorldMin { 0.0f };

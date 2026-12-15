@@ -182,6 +182,7 @@ bool DragFloat(WuiContext& ctx, WuiId id, const WuiRect& rect, float& value, flo
 			}
 			if (state.Pressed)
 			{
+				if (ctx.Input().MouseDown[0]) ctx.SetTextInputActive(true);
 				const float dx = ctx.Input().MousePos.x - state.PressX;
 				if (std::fabs(dx) > 1.5f)
 				{
@@ -310,6 +311,7 @@ bool DragInt(WuiContext& ctx, WuiId id, const WuiRect& rect, int64_t& value, int
 			}
 			if (state.Pressed)
 			{
+				if (ctx.Input().MouseDown[0]) ctx.SetTextInputActive(true);
 				const float dx = ctx.Input().MousePos.x - state.PressX;
 				if (std::fabs(dx) > 1.5f)
 				{
@@ -467,6 +469,7 @@ bool DragBarFloat(WuiContext& ctx, WuiId id, const WuiRect& rect, float& value, 
 			}
 			if (state.Pressed)
 			{
+				if (ctx.Input().MouseDown[0]) ctx.SetTextInputActive(true);
 				if (state.PressOnValue)
 				{
 					if (ctx.Input().MouseReleased[0])

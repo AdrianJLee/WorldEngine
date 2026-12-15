@@ -67,7 +67,10 @@ void Renderer3D::BeginVelocityPass(const glm::mat4& currJitteredVP,
 		state.VelocityCameraBuffers[slot]->SetData(&camData, sizeof(camData));
 	state.CommandBuffer = commandBuffer;
 	state.VelocityObjectIndex = 0;
-	commandBuffer->BeginRenderPass(state.VelocityPass, framebuffer, {});
+	// GL uses command clear values. An implicit (0,0) is valid stationary
+	// motion and would suppress camera reprojection outside moving objects.
+	commandBuffer->BeginRenderPass(state.VelocityPass, framebuffer,
+		{ state.VelocityPass->GetDesc().Attachments[0].Clear });
 	commandBuffer->SetViewport({ 0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f });
 	commandBuffer->SetScissor({ 0, 0, width, height });
 	if (state.VelocityCameraSets[slot])
@@ -116,7 +119,8 @@ void Renderer3D::SubmitVelocity(const Ref<Mesh>& mesh, uint32_t submeshIndex,
 		state.VelocityObjectSets[slot][idx], state.DefaultPaletteBuffer,
 		state.SurfaceDefaultParamBuffer, &cached->second, hasMorph ? &morphU : nullptr);
 
-	state.CommandBuffer->BindPipeline(state.VelocityPipeline);
+	state.CommandBuffer->BindPipeline(cached->second.ClothHistory && state.VelocityClothPipeline
+		? state.VelocityClothPipeline : state.VelocityPipeline);
 	state.CommandBuffer->BindDescriptorSet(state.VelocityObjectSets[slot][idx], 1);
 	state.CommandBuffer->BindVertexBuffer(0, cached->second.VertexBuffer);
 	state.CommandBuffer->BindIndexBuffer(cached->second.IndexBuffer);

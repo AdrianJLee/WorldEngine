@@ -3,6 +3,7 @@
 #include "World/Asset/WModelIO.h"
 #include "World/Core/WorldContext.h"
 #include "World/Core/Thread/JobSystem.h"
+#include "World/Level/Authoring/LevelPackage.h"
 #include "World/Physics/Physics3D.h"
 #include "World/Physics/PhysicsEvents.h"
 #include "World/Physics/PhysicsSettings.h"
@@ -783,6 +784,191 @@ namespace
 		CHECK(sPos.y < -3.0f);
 
 		world.Stop();
+	}
+
+	void DataLayerSuspensionInvariant()
+	{
+		WorldContext context;
+		Level::LevelPackage package;
+		const auto root = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path();
+		std::string error;
+		if (!package.Load(root / "templates/project-example/assets/scenes/ClothShowcase.wlevel", &error))
+			throw std::runtime_error(error);
+		auto source = package.Instantiate(context);
+		CHECK(source);
+		auto weight = source->GetEntityByUUID(986150000000000021ull);
+		CHECK(weight.IsValid());
+		const auto xf = weight.GetComponent<TransformComponent>();
+		const auto sphere = weight.GetComponent<SphereCollider3DComponent>();
+		const auto layer = weight.GetComponent<LevelEntityComponent>().DataLayerMask;
+		const float radius = sphere.Radius * xf.Scale.x;
+		CHECK(layer != 0 && radius > 0.0f);
+		using Motion = RigidBody3DComponent::MotionType;
+		const glm::vec3 stride(6.0f * radius, 0, 0);
+		auto scene = CreateRef<Scene>(context);
+		auto submerged = AddEntityAt(*scene, "Submerged weight", xf.Location);
+		submerged.GetComponent<TransformComponent>() = xf;
+		submerged.AddComponent<SphereCollider3DComponent>() = sphere;
+		submerged.AddComponent<RigidBody3DComponent>() = weight.GetComponent<RigidBody3DComponent>();
+		submerged.AddComponent<LevelEntityComponent>().DataLayerMask = layer;
+		auto& buoyancy = submerged.AddComponent<BuoyancyComponent>();
+		buoyancy.WaterLevelY = xf.Location.y + 2.0f * radius;
+		buoyancy.BuoyancyScale = 2.0f;
+		auto box = [&](int offset, Motion type)
+		{
+			auto e = AddBox(*scene, "Layer body", xf.Location + stride * float(offset), type, glm::vec3(radius));
+			e.AddComponent<LevelEntityComponent>().DataLayerMask = layer;
+			e.GetComponent<RigidBody3DComponent>().UseGravity = false;
+			return e;
+		};
+		auto vehicle = box(1, Motion::Dynamic);
+		vehicle.AddComponent<VehicleComponent>().ThrottleInput = 1.0f;
+		auto fixed = box(2, Motion::Static);
+		auto mover = box(3, Motion::Kinematic);
+		scene->SetActiveDataLayers(0);
+		Physics3DWorld world;
+		world.Start(*scene);
+		auto rejectCommands = [&]()
+		{
+			CHECK(!world.EnsureBody(submerged));
+			CHECK(!world.ResetRigidBody3D(submerged));
+			CHECK(!world.ApplyLinearImpulse(submerged, stride));
+			CHECK(!world.SetLinearVelocity(submerged, stride));
+			world.ApplyAngularImpulse(submerged, stride);
+			world.SetAngularVelocity(submerged, stride);
+			CHECK(!world.TryGetBodyTransform(submerged, nullptr, nullptr));
+			CHECK(glm::length(world.GetLinearVelocity(submerged)) == 0.0f);
+			CHECK(glm::length(world.GetAngularVelocity(submerged)) == 0.0f);
+			std::vector<DebugLine> lines;
+			world.CollectDebugLines(lines);
+			CHECK(lines.empty());
+		};
+		rejectCommands();
+		StepWorld(world, 3);
+		world.SyncTransforms();
+		CHECK(world.GetActiveBodyCount() == 0 && world.GetBodyCount() == 4);
+		CHECK(submerged.GetComponent<TransformComponent>().Location == xf.Location);
+		scene->SetActiveDataLayers(layer);
+		rejectCommands(); // requested on, still detached until the fixed step
+		world.Step(kFixedStep);
+		world.SyncTransforms();
+		CHECK(world.GetLinearVelocity(submerged).y > 0.0f);
+		CHECK(!world.ResetRigidBody3D(fixed) && !world.ResetRigidBody3D(mover));
+		vehicle.GetComponent<VehicleComponent>().Enabled = 0;
+		CHECK(world.SetLinearVelocity(vehicle, stride));
+		world.SetAngularVelocity(vehicle, stride);
+		scene->SetActiveDataLayers(0);
+		rejectCommands(); // requested off, still in the previous broadphase
+		world.Step(kFixedStep);
+		rejectCommands();
+		CHECK(!world.SetLinearVelocity(vehicle, -stride));
+		const glm::vec3 shift(0, 3.0f * radius, 0);
+		fixed.GetComponent<TransformComponent>().Location += shift;
+		mover.GetComponent<TransformComponent>().Location += shift;
+		StepWorld(world, 3);
+		CHECK(world.GetActiveBodyCount() == 0);
+		scene->SetActiveDataLayers(layer);
+		world.Step(kFixedStep);
+		glm::vec3 actual;
+		for (auto e : {fixed, mover})
+		{
+			CHECK(world.TryGetBodyTransform(e, &actual, nullptr));
+			CHECK(glm::distance(actual, e.GetComponent<TransformComponent>().Location) < 1e-4f);
+		}
+		CHECK(glm::dot(world.GetLinearVelocity(vehicle), stride) > 0.0f);
+		CHECK(glm::dot(world.GetAngularVelocity(vehicle), stride) > 0.0f);
+		// Direct membership edits need no change to the scene mask.
+		vehicle.GetComponent<LevelEntityComponent>().DataLayerMask = ~layer;
+		world.Step(kFixedStep);
+		CHECK(!world.ApplyLinearImpulse(vehicle, stride));
+		world.DestroyBody(vehicle);
+		vehicle.GetComponent<LevelEntityComponent>().DataLayerMask = 0;
+		CHECK(world.EnsureBody(vehicle));
+		CHECK(glm::length(world.GetLinearVelocity(vehicle)) == 0.0f);
+		world.Stop();
+
+		// A live endpoint may move independently while its partner is outside
+		// the broadphase. The original distance joint must work again on return.
+		auto pair = CreateRef<Scene>(context);
+		auto a = AddBox(*pair, "Active endpoint", xf.Location, Motion::Dynamic, glm::vec3(radius));
+		auto b = AddBox(*pair, "Suspended endpoint", xf.Location + stride, Motion::Dynamic, glm::vec3(radius));
+		for (auto e : {a, b}) e.GetComponent<RigidBody3DComponent>().UseGravity = false;
+		b.AddComponent<LevelEntityComponent>().DataLayerMask = layer;
+		pair->SetActiveDataLayers(0);
+		world.Start(*pair);
+		const float distance = glm::length(stride);
+		world.CreateJoint(a, b, 1, glm::vec3(0), glm::vec3(0), glm::vec3(1, 0, 0), distance, distance, false);
+		auto separate = [&]()
+		{
+			CHECK(world.SetLinearVelocity(a, -stride));
+			StepWorld(world, 6);
+			glm::vec3 pa, pb;
+			CHECK(world.TryGetBodyTransform(a, &pa, nullptr));
+			CHECK(!world.TryGetBodyTransform(b, &pb, nullptr));
+			CHECK(glm::distance(pa, b.GetComponent<TransformComponent>().Location) > distance * 1.05f);
+			CHECK(world.SetLinearVelocity(a, glm::vec3(0)));
+			pair->SetActiveDataLayers(layer);
+			StepWorld(world, 24);
+			world.SyncTransforms();
+			CHECK(world.TryGetBodyTransform(a, &pa, nullptr) && world.TryGetBodyTransform(b, &pb, nullptr));
+			CHECK(std::abs(glm::distance(pa, pb) - distance) < 0.01f * distance);
+		};
+		separate();
+		pair->SetActiveDataLayers(0);
+		world.Step(kFixedStep);
+		separate();
+		world.Stop();
+
+		// A reset always refers to the world pose captured at creation, even
+		// if the current parent no longer has the same pose or scale.
+		auto hierarchy = CreateRef<Scene>(context);
+		auto parent = AddEntityAt(*hierarchy, "Support", stride);
+		auto child = AddEntityAt(*hierarchy, "Drop weight", xf.Location);
+		parent.GetComponent<TransformComponent>().Rotation = glm::angleAxis(0.47f, glm::vec3(0, 0, 1));
+		parent.GetComponent<TransformComponent>().Scale = glm::vec3(1.25f);
+		auto& local = child.GetComponent<TransformComponent>();
+		local = xf;
+		local.Rotation = glm::angleAxis(-0.36f, glm::vec3(0, 1, 0));
+		child.AddComponent<HierarchyComponent>().Parent = static_cast<entt::entity>(parent);
+		child.AddComponent<SphereCollider3DComponent>() = sphere;
+		child.AddComponent<RigidBody3DComponent>() = weight.GetComponent<RigidBody3DComponent>();
+		child.AddComponent<LevelEntityComponent>().DataLayerMask = layer;
+		auto& previous = child.AddComponent<PhysicsInterpolationState>();
+		auto& support = parent.GetComponent<TransformComponent>();
+		const glm::vec3 spawn(support.GetLocalMatrix() * glm::vec4(local.Location, 1.0f));
+		const auto orientation = glm::normalize(support.Rotation * local.Rotation);
+		CHECK(!world.ResetRigidBody3D(child));
+		world.Start(*hierarchy);
+		glm::quat actualRotation;
+		CHECK(world.TryGetBodyTransform(child, &actual, &actualRotation));
+		CHECK(glm::distance(actual, spawn) < 1e-5f && std::abs(glm::dot(actualRotation, orientation)) > 0.99999f);
+		CHECK(world.SetLinearVelocity(child, stride));
+		world.SetAngularVelocity(child, glm::vec3(0, 0, 3));
+		StepWorld(world, 6);
+		world.SyncTransforms();
+		CHECK(world.TryGetBodyTransform(child, &actual, nullptr) && glm::distance(actual, spawn) > radius * 0.25f);
+		CHECK(glm::distance(glm::vec3(support.GetLocalMatrix() * glm::vec4(local.Location, 1.0f)), actual) < 1e-4f);
+		hierarchy->SetActiveDataLayers(0);
+		world.Step(kFixedStep);
+		support.Location += shift;
+		support.Rotation = glm::angleAxis(-0.28f, glm::vec3(1, 0, 0));
+		support.Scale = glm::vec3(0.8f);
+		hierarchy->SetActiveDataLayers(layer);
+		CHECK(!world.ResetRigidBody3D(child));
+		world.Step(kFixedStep);
+		CHECK(world.ResetRigidBody3D(child));
+		CHECK(world.TryGetBodyTransform(child, &actual, &actualRotation));
+		CHECK(glm::distance(actual, spawn) < 1e-5f && std::abs(glm::dot(actualRotation, orientation)) > 0.99999f);
+		CHECK(glm::distance(glm::vec3(support.GetLocalMatrix() * glm::vec4(local.Location, 1.0f)), spawn) < 1e-5f);
+		CHECK(std::abs(glm::dot(support.Rotation * local.Rotation, orientation)) > 0.99999f);
+		CHECK(previous.Valid && previous.PreviousLocation == local.Location && previous.PreviousRotation == local.Rotation);
+		CHECK(glm::length(world.GetLinearVelocity(child)) == 0.0f && glm::length(world.GetAngularVelocity(child)) == 0.0f);
+		world.Step(kFixedStep);
+		CHECK(world.GetLinearVelocity(child).y < 0.0f);
+		CHECK(world.ResetRigidBody3D(child));
+		CHECK(world.TryGetBodyTransform(child, &actual, nullptr) && glm::distance(actual, spawn) < 1e-5f);
+		world.Stop();
+		CHECK(!world.ResetRigidBody3D(child));
 	}
 
 	void VehicleSuspensionAndSteeringDynamicsInvariant()
@@ -1600,6 +1786,7 @@ int main()
 			{ "AAA Jolt 4-way SIMD BVH accelerated ray/shape/overlap queries", JoltBVHAcceleratedSpatialQueryInvariant },
 			{ "AAA Terrain HeightFieldShape native rigid body collision, slope roll & hole cutout", TerrainHeightFieldNativeCollisionInvariant },
 			{ "AAA Archimedes 3D water buoyancy, current flow & density sink/float control", ArchimedesWaterBuoyancyAndDragInvariant },
+			{ "Data-layer suspension, hidden commands, buoyancy and shared joints", DataLayerSuspensionInvariant },
 			{ "AAA 4-wheel vehicle spring-damper equilibrium, throttle & Ackermann steering", VehicleSuspensionAndSteeringDynamicsInvariant },
 			{ "AAA Advanced joints: motorized hinge, limited motorized slider & SwingTwist", AdvancedJointsAndMotorDriveInvariant },
 			{ "AAA 11-bone articulated humanoid ragdoll impulse & joint anchor integrity", ArticulatedRagdollIntegrityInvariant },

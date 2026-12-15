@@ -2,6 +2,7 @@
 #include "World/Script/Bindings/BindPhysics.h"
 
 #include "World/Physics/CharacterController.h"
+#include "World/Physics/ClothSystem.h"
 #include "World/Physics/Physics3D.h"
 #include "World/Physics/PhysicsQuery.h"
 #include "World/Physics/PhysicsSettings.h"
@@ -24,6 +25,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -1264,6 +1266,176 @@ namespace World
 		}
 
 
+		uint32_t ClothIndex(const ScriptValue& value, const char* name)
+		{
+			double n = 0;
+			if (!value.AsNumber(&n) || !std::isfinite(n) || n < 0 || n > UINT32_MAX || n != std::floor(n))
+				throw std::logic_error(std::string(name) + " must be a non-negative 32-bit integer");
+			return static_cast<uint32_t>(n);
+		}
+
+		ScriptValue ClothPoint(const glm::vec3& v)
+		{
+			auto point = ScriptEngine::GetState().CreateTable();
+			point.SetField("x", ScriptValue::Number(v.x));
+			point.SetField("y", ScriptValue::Number(v.y));
+			point.SetField("z", ScriptValue::Number(v.z));
+			for (int i = 0; i < 3; ++i)
+				point.SetArrayElement(i + 1, ScriptValue::Number(v[i]));
+			return point.ToValue();
+		}
+
+		struct ClothCall
+		{
+			Scene& World;
+			entt::entity Owner;
+			const ClothFrame* Frame;
+			const ScriptValue* Args;
+			std::size_t Count;
+
+			bool Ready() const { return Frame && Frame->Error.empty() && !Frame->Positions.empty(); }
+
+			glm::vec3 Vector(std::size_t first) const
+			{
+				glm::vec3 v;
+				for (int i = 0; i < 3; ++i)
+				{
+					double value = 0;
+					if (!Args[first + i].AsNumber(&value) || !std::isfinite(value) ||
+						std::abs(value) > std::numeric_limits<float>::max())
+						throw std::logic_error("cloth coordinates must be finite numbers");
+					v[i] = static_cast<float>(value);
+				}
+				if (!std::isfinite(glm::dot(v, v)))
+					throw std::logic_error("cloth vector length is out of range");
+				return v;
+			}
+		};
+
+		// Build the runtime entry and its stub from the same parameters. A numeric
+		// handle carries the EnTT generation, a userdata also carries its scene.
+		template<std::size_t N>
+		ScriptServiceMethod ClothMethod(const char* name, const ScriptServiceParam (&params)[N],
+			const char* result, const char* description, ScriptValue (*invoke)(const ClothCall&))
+		{
+			const ScriptServiceMethod signature { name, {}, params, N, N, result, description };
+			auto method = signature;
+			method.Function = [signature, invoke](const ScriptValue* args, std::size_t count)
+			{
+				NormalizeArgs(args, count);
+				CheckArgumentCount("Physics", signature, count, signature.Params[N - 1].Required ? N : N - 1);
+				Scene* scene = ScriptEngine::GetActiveScene();
+				if (!scene)
+					throw std::logic_error(MethodSignature("Physics", signature) + " requires an active scene");
+				entt::entity owner = entt::null;
+				if (args[0].IsNumber())
+					owner = static_cast<entt::entity>(ClothIndex(args[0], "entity"));
+				else
+				{
+					Entity* entity = nullptr;
+					if (!ScriptEngine::GetBindingContext().Unwrap<Entity>("Entity", args[0], &entity) ||
+						!entity || !entity->IsValid() || entity->GetScene() != scene)
+						throw std::logic_error(MethodSignature("Physics", signature) + " requires an Entity in the active scene or its numeric handle");
+					owner = static_cast<entt::entity>(*entity);
+				}
+				const auto& registry = static_cast<const Scene&>(*scene).GetRegistry();
+				const auto* cloth = registry.valid(owner) ? registry.try_get<ClothComponent>(owner) : nullptr;
+				if (!cloth || scene->IsPendingDestroy(owner))
+					throw std::logic_error(MethodSignature("Physics", signature) + " requires a live entity with ClothComponent");
+				for (std::size_t i = 1; i < count; ++i)
+					if (signature.Params[i].Required || !args[i].IsNil())
+						RequireArg("Physics", signature, args, count, i);
+				const auto* frame = cloth->Enabled && scene->IsEntityInActiveDataLayers(owner)
+					? ClothSystem::GetFrame(*scene, owner) : nullptr;
+				return invoke({ *scene, owner, frame, args, count });
+			};
+			return method;
+		}
+
+		double ClothBodyDistance(const ClothCall& call, const glm::vec3& origin, const glm::vec3& direction)
+		{
+			if (!call.Ready() || call.Frame->Capsules.empty()) return -1.0;
+			const auto& registry = static_cast<const Scene&>(call.World).GetRegistry();
+			if (const auto* options = registry.try_get<ClothInteractionComponent>(call.Owner);
+				options && (!options->Enabled || !options->CollideSkeleton)) return -1.0;
+			using glm::dvec3;
+			const dvec3 ray = glm::normalize(dvec3(direction));
+			double nearest = std::numeric_limits<double>::infinity();
+			for (const auto& capsule : call.Frame->Capsules)
+			{
+				if (!(capsule.Radius > 0.0f) || !std::isfinite(capsule.Radius)) continue;
+				const dvec3 axis = dvec3(capsule.PointB) - dvec3(capsule.PointA);
+				const dvec3 offset = dvec3(origin) - dvec3(capsule.PointA);
+				const double radius2 = double(capsule.Radius) * capsule.Radius;
+				const double length2 = glm::dot(axis, axis);
+				if (!std::isfinite(length2) || !std::isfinite(glm::dot(offset, offset))) continue;
+				const double axial = length2 > 0.0 ? glm::dot(offset, axis) / length2 : 0.0;
+				const dvec3 closest = offset - axis * std::clamp(axial, 0.0, 1.0);
+				if (glm::dot(closest, closest) <= radius2) return 0.0;
+				// The union of the finite cylinder and both endpoint spheres
+				// also covers parallel rays and zero-length bone segments.
+				auto sphere = [&](const dvec3& relative)
+				{
+					const dvec3 perpendicular = glm::cross(relative, ray);
+					const double disc = radius2 - glm::dot(perpendicular, perpendicular);
+					if (disc < 0.0) return;
+					const double t = -glm::dot(relative, ray) - std::sqrt(disc);
+					if (t >= 0.0) nearest = std::min(nearest, t);
+				};
+				sphere(offset);
+				if (length2 == 0.0) continue;
+				sphere(offset - axis);
+				const double rate = glm::dot(ray, axis) / length2;
+				const dvec3 radial = offset - axis * axial, slope = ray - axis * rate;
+				const double a = glm::dot(slope, slope);
+				if (a <= 1e-24) continue;
+				const double b = glm::dot(radial, slope);
+				const double c = glm::dot(radial, radial) - radius2;
+				const double disc = b * b - a * c;
+				if (disc < 0.0) continue;
+				const double t = (-b - std::sqrt(disc)) / a;
+				const double along = axial + rate * t;
+				if (t >= 0.0 && along >= 0.0 && along <= 1.0) nearest = std::min(nearest, t);
+			}
+			return std::isfinite(nearest) ? nearest : -1.0;
+		}
+
+		ScriptValue ClothStats(const ClothCall& call)
+		{
+			const bool sample = call.Count > 1 && !call.Args[1].IsNil();
+			const uint32_t i = sample ? ClothIndex(call.Args[1], "vertex") : 0;
+			auto stats = ScriptEngine::GetState().CreateTable();
+			const auto* frame = call.Frame;
+			stats.SetField("Ready", ScriptValue::Boolean(call.Ready()));
+			stats.SetField("Paused", ScriptValue::Boolean(ClothSystem::IsPaused(call.World, call.Owner)));
+			stats.SetField("Error", ScriptValue::String(frame ? frame->Error : "Cloth frame unavailable"));
+			if (!call.Ready()) return stats.ToValue();
+			stats.SetField("Sleeping", ScriptValue::Boolean(frame->Sleeping));
+			stats.SetField("Revision", ScriptValue::Number(static_cast<double>(frame->Revision)));
+			stats.SetField("TopologyRevision", ScriptValue::Number(static_cast<double>(frame->TopologyRevision)));
+			stats.SetField("Vertices", ScriptValue::Number(static_cast<double>(frame->Positions.size())));
+			stats.SetField("Triangles", ScriptValue::Number(static_cast<double>(frame->Indices.size() / 3)));
+			stats.SetField("Contacts", ScriptValue::Number(static_cast<double>(std::count_if(
+				frame->Contact.begin(), frame->Contact.end(), [](float c) { return c > 0.f; }))));
+			stats.SetField("MaxPenetration", ScriptValue::Number(frame->MaxPenetration));
+			stats.SetField("MaxSpeed", ScriptValue::Number(frame->MaxSpeed));
+			stats.SetField("SolverMs", ScriptValue::Number(frame->SolverMs));
+			stats.SetField("TornEdges", ScriptValue::Number(frame->TornEdges));
+			stats.SetField("CutSegments", ScriptValue::Number(frame->CutSegments));
+			if (sample)
+			{
+				if (i >= frame->Positions.size()) throw std::logic_error("Physics.ClothStats vertex is out of range");
+				stats.SetField("Vertex", ScriptValue::Number(i));
+				stats.SetField("Position", ClothPoint(frame->Positions[i]));
+				stats.SetField("Previous", ClothPoint(frame->PrevPositions[i]));
+				stats.SetField("Normal", ClothPoint(frame->Normals[i]));
+				stats.SetField("Pin", ScriptValue::Number(frame->Weights[i].Pin));
+				stats.SetField("Contact", ScriptValue::Number(frame->Contact[i]));
+				stats.SetField("Stress", ScriptValue::Number(frame->Stress[i]));
+			}
+			return stats.ToValue();
+		}
+
 		static const ScriptServiceParam physicsRaycastParams[] = {
 			{ "originX", "number", ScriptServiceArgType::Number, true, "Ray origin X in world units." },
 			{ "originY", "number", ScriptServiceArgType::Number, true, "Ray origin Y in world units." },
@@ -1460,6 +1632,41 @@ namespace World
 			{ "impulse", "number", ScriptServiceArgType::Number, false, "Optional fracture impulse magnitude (defaults to DamageThreshold)." },
 		};
 
+		constexpr ScriptServiceParam clothEntity { "entity", "Entity|number", ScriptServiceArgType::Number, true, "Cloth owner or numeric handle in the active scene." };
+		constexpr ScriptServiceParam clothVertex { "vertex", "number", ScriptServiceArgType::Number, true, "Zero-based simulation vertex." };
+		constexpr ScriptServiceParam clothOwnerParams[] = { clothEntity };
+		constexpr ScriptServiceParam clothStrokeParams[] = {
+			clothEntity,
+			{ "points", "table", ScriptServiceArgType::Table, true, "Ordered array of 2–65 world-space points with numeric x, y and z." },
+			{ "radius", "number", ScriptServiceArgType::Number, true, "Blade radius in metres [0,1]." },
+		};
+		constexpr ScriptServiceParam resetBodyParams[] = {
+			{ "entity", "Entity|number", ScriptServiceArgType::Number, true, "Dynamic 3D body or its handle in the active scene." }
+		};
+		constexpr ScriptServiceParam clothStatsParams[] = {
+			clothEntity, { "vertex", "number", ScriptServiceArgType::Number, false, "Optional zero-based simulation vertex." }
+		};
+		constexpr ScriptServiceParam clothPauseParams[] = {
+			clothEntity, { "paused", "boolean", ScriptServiceArgType::Boolean, true, "Freeze this cloth only." }
+		};
+		constexpr ScriptServiceParam clothRayParams[] = {
+			clothEntity,
+			{ "ox", "number", ScriptServiceArgType::Number, true }, { "oy", "number", ScriptServiceArgType::Number, true },
+			{ "oz", "number", ScriptServiceArgType::Number, true }, { "dx", "number", ScriptServiceArgType::Number, true },
+			{ "dy", "number", ScriptServiceArgType::Number, true }, { "dz", "number", ScriptServiceArgType::Number, true },
+		};
+		constexpr ScriptServiceParam clothGrabParams[] = {
+			clothEntity, clothVertex, { "x", "number", ScriptServiceArgType::Number, true },
+			{ "y", "number", ScriptServiceArgType::Number, true }, { "z", "number", ScriptServiceArgType::Number, true },
+		};
+		constexpr ScriptServiceParam clothCutParams[] = {
+			clothEntity,
+			{ "ax", "number", ScriptServiceArgType::Number, true }, { "ay", "number", ScriptServiceArgType::Number, true },
+			{ "az", "number", ScriptServiceArgType::Number, true }, { "bx", "number", ScriptServiceArgType::Number, true },
+			{ "by", "number", ScriptServiceArgType::Number, true }, { "bz", "number", ScriptServiceArgType::Number, true },
+			{ "radius", "number", ScriptServiceArgType::Number, true, "Stroke radius in metres [0,1]." },
+		};
+
 		static const ScriptServiceMethod physicsMethods[] = {
 			{ "Raycast", [](const ScriptValue* args, std::size_t count) -> ScriptValue
 			{
@@ -1646,12 +1853,126 @@ namespace World
 				return PhysicsGetActiveBodyCountImpl(args, count);
 			}, nullptr, 0, 0, "number",
 				"Return the number of active simulated 3D rigid bodies in the current scene." },
+
+			ClothMethod("ClothRaycast", clothRayParams, "table",
+				"Cast a world-space ray at the visible cloth. Returns Hit, Point, Distance in metres, zero-based Vertex and Triangle. BodyDistance is the nearest active skeletal capsule in metres, or -1, even on a cloth miss.",
+				[](const ClothCall& call)
+				{
+					const auto origin = call.Vector(1), direction = call.Vector(4);
+					if (!(glm::dot(direction, direction) > 0.f)) throw std::logic_error("Physics.ClothRaycast needs a nonzero direction");
+					ClothHit hit;
+					const bool found = call.Ready() && ClothSystem::Raycast(call.World, call.Owner, origin, direction, hit);
+					auto result = ScriptEngine::GetState().CreateTable();
+					result.SetField("Hit", ScriptValue::Boolean(found));
+					result.SetField("Point", ClothPoint(hit.Point));
+					result.SetField("Distance", ScriptValue::Number(hit.Distance));
+					result.SetField("BodyDistance", ScriptValue::Number(ClothBodyDistance(call, origin, direction)));
+					if (found)
+					{
+						result.SetField("Vertex", ScriptValue::Number(hit.Vertex));
+						result.SetField("Triangle", ScriptValue::Number(hit.Triangle));
+					}
+					return result.ToValue();
+				}),
+			ClothMethod("ClothGrab", clothGrabParams, "boolean",
+				"Grab or move a free vertex to a world-space target in metres. Returns false for pinned or unavailable vertices.",
+				[](const ClothCall& call)
+				{
+					const uint32_t vertex = ClothIndex(call.Args[1], "vertex");
+					const auto target = call.Vector(2);
+					return ScriptValue::Boolean(call.Ready() && ClothSystem::Grab(call.World, call.Owner, vertex, target));
+				}),
+			ClothMethod("ClothRelease", clothOwnerParams, "boolean", "Release this cloth's transient grab.",
+				[](const ClothCall& call) { return ScriptValue::Boolean(call.Ready() && ClothSystem::Release(call.World, call.Owner)); }),
+			ClothMethod("ClothCut", clothCutParams, "number",
+				"Cut between world-space endpoints A and B. Returns the number of separated segments, zero if disabled or missed.",
+				[](const ClothCall& call)
+				{
+					const auto a = call.Vector(1), b = call.Vector(4);
+					double radius = 0;
+					if (!call.Args[7].AsNumber(&radius) || !(radius >= 0 && radius <= 1))
+						throw std::logic_error("Physics.ClothCut radius must be in [0,1] metres");
+					return ScriptValue::Number(call.Ready() ? ClothSystem::Cut(call.World, call.Owner, a, b, static_cast<float>(radius)) : 0);
+				}),
+			ClothMethod("ClothReset", clothOwnerParams, "boolean", "Restore rest topology and release grabs on the next cloth update.",
+				[](const ClothCall& call)
+				{
+					if (!call.Frame) return ScriptValue::Boolean(false);
+					ClothSystem::Reset(call.World, call.Owner);
+					return ScriptValue::Boolean(true);
+				}),
+			ClothMethod("ClothSetPaused", clothPauseParams, "boolean", "Pause or resume this cloth independently of the scene.",
+				[](const ClothCall& call)
+				{
+					if (!call.Ready()) return ScriptValue::Boolean(false);
+					bool paused = false;
+					call.Args[1].AsBool(&paused);
+					ClothSystem::SetPaused(call.World, call.Owner, paused);
+					return ScriptValue::Boolean(true);
+				}),
+			ClothMethod("ClothStep", clothOwnerParams, "boolean", "Queue one fixed tick and leave this cloth paused.",
+				[](const ClothCall& call)
+				{
+					if (!call.Ready()) return ScriptValue::Boolean(false);
+					ClothSystem::SingleStep(call.World, call.Owner);
+					return ScriptValue::Boolean(true);
+				}),
+			ClothMethod("ClothStats", clothStatsParams, "table",
+				"Returns Ready, Error, Paused, Sleeping, Revision, TopologyRevision, Vertices, Triangles, Contacts, MaxPenetration (m), MaxSpeed (m/s), SolverMs, TornEdges, CutSegments. A vertex adds Position, Previous, Normal, Pin, Contact and Stress.",
+				ClothStats),
+			{ "ResetRigidBody3D", [](const ScriptValue* args, std::size_t count) -> ScriptValue
+			{
+				NormalizeArgs(args, count);
+				auto* scene = ScriptEngine::GetActiveScene();
+				auto* world = scene ? scene->GetPhysics3DWorld() : nullptr;
+				if (!world || !world->IsStarted() || count != 1) return ScriptValue::Boolean(false);
+				entt::entity id = entt::null;
+				if (args[0].IsNumber())
+				{
+					double value = 0;
+					if (!args[0].AsNumber(&value) || !std::isfinite(value) || value < 0.0 || value > UINT32_MAX
+						|| value != std::floor(value)) return ScriptValue::Boolean(false);
+					id = static_cast<entt::entity>(static_cast<uint32_t>(value));
+				}
+				else
+				{
+					Entity* entity = nullptr;
+					if (!ScriptEngine::GetBindingContext().Unwrap<Entity>("Entity", args[0], &entity)
+						|| !entity || !entity->IsValid() || entity->GetScene() != scene) return ScriptValue::Boolean(false);
+					id = static_cast<entt::entity>(*entity);
+				}
+				return ScriptValue::Boolean(world->ResetRigidBody3D(id));
+			}, resetBodyParams, 1, 1, "boolean",
+				"Reset a participating dynamic body to its starting world pose, clear velocity and wake it. Returns false when unavailable." },
+			ClothMethod("ClothCutStroke", clothStrokeParams, "number",
+				"Cut a continuous surface stroke as a batch. Returns the number of separated segments.",
+				[](const ClothCall& call)
+				{
+					double radius = 0;
+					if (!call.Args[2].AsNumber(&radius) || !(radius >= 0.0 && radius <= 1.0))
+						throw std::logic_error("Physics.ClothCutStroke radius must be in [0,1] metres");
+					ScriptTableRef path;
+					if (!call.Args[1].AsTable(&path) || path.Length()<2 || path.Length()>65)
+						throw std::logic_error("Physics.ClothCutStroke needs 2 to 65 points");
+					const auto array = path.GetArray();
+					if (array.size()!=path.Length()) throw std::logic_error("A cloth stroke cannot contain gaps");
+					std::vector<glm::vec3> points;
+					points.reserve(array.size());
+					for (const auto& value : array)
+					{
+						ScriptTableRef point;
+						if (!value.AsTable(&point)) throw std::logic_error("A cloth stroke needs {x,y,z} point tables");
+						const ScriptValue xyz[] = {point.GetField("x"),point.GetField("y"),point.GetField("z")};
+						points.push_back(ClothCall{call.World,call.Owner,call.Frame,xyz,3}.Vector(0));
+					}
+					return ScriptValue::Number(call.Ready() ? ClothSystem::CutStroke(call.World,call.Owner,points,float(radius)) : 0);
+				}),
 		};
 
 		static const ScriptServiceBinding physicsServiceBindingsTable[] = {
 			{
 				"Physics",
-				"Read-only physics service table for 2D/3D raycasts, sweeps, overlaps, and kinematic character control.",
+				"Read-only physics service table for scene queries, rigid bodies, character control and interactive cloth.",
 				physicsMethods,
 				sizeof(physicsMethods) / sizeof(physicsMethods[0]),
 			},

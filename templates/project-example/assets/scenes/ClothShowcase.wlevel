@@ -1,0 +1,21 @@
+Id: ClothShowcase
+Name: Cloth Studio
+GridCellSize: 64
+World:
+  level_script: scripts/levels/ClothShowcase.luau
+DataLayers:
+  - Mask: 1
+    Name: Studio
+    DefaultActive: true
+  - Mask: 2
+    Name: Character and garments
+    DefaultActive: true
+  - Mask: 4
+    Name: Curtain and rail
+    DefaultActive: true
+  - Mask: 8
+    Name: Load test
+    DefaultActive: false
+  - Mask: 16
+    Name: Table and flag
+    DefaultActive: false

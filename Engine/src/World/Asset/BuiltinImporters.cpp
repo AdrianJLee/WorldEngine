@@ -1,5 +1,6 @@
 #include "wldpch.h"
 #include "World/Asset/BuiltinImporters.h"
+#include "World/Asset/ClothAsset.h"
 
 #include "World/Asset/FbxImporter.h"
 #include "World/Asset/GltfImporter.h"
@@ -69,6 +70,31 @@ namespace World::Asset
 				result.Ok = true;
 			return result;
 		}
+
+		// Keep the authoring format in the package, but validate the exact bytes
+		// being shipped so a broken asset fails the cook with a useful diagnostic.
+		class ClothImporter final : public IAssetImporter
+		{
+		public:
+			std::string Name() const override { return "Cloth"; }
+			uint32_t Version() const override { return 1; }
+			bool Matches(const std::filesystem::path& source) const override
+			{
+				return LowerExtensionOf(source) == ".wcloth";
+			}
+			ImportResult Import(const ImportRequest& request, std::error_code& ec) const override
+			{
+				auto result = CopySource(request,ec);
+				ClothAsset asset;
+				if (result.Ok && !ClothAssetIO::ReadBytes(result.Data,asset,&result.Error))
+				{
+					result.Ok = false;
+					result.Data.clear();
+					ec = std::make_error_code(std::errc::invalid_argument);
+				}
+				return result;
+			}
+		};
 
 		class PassThroughImporter final : public IAssetImporter
 		{
@@ -344,6 +370,7 @@ namespace World::Asset
 			std::make_shared<ScriptImporter>(),
 			std::make_shared<ModelImporter>(),
 			std::make_shared<MaterialShaderImporter>(),
+			std::make_shared<ClothImporter>(),
 			std::make_shared<PassThroughImporter>(),
 		};
 	}

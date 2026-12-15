@@ -1,0 +1,678 @@
+// Included inside World::ClothDetail. Coloring is a topology operation. Within a
+// color no two constraints write the same vertex, including both hinge tips.
+inline float Dihedral(const vec3& axis, const vec3& n0, const vec3& n1)
+{
+	const float y = glm::dot(axis, glm::cross(n0, n1)), x = glm::dot(n0, n1);
+	// The alternating series remainder for |y/x| < 1/8 is below 1e-9 rad.
+	if (std::abs(y) < 0.125f * x)
+	{
+		const float q = y / x, q2 = q * q;
+		return q * (1.0f - q2 * (1.0f / 3.0f - q2 * (0.2f - q2 / 7.0f)));
+	}
+	return std::atan2(y, x);
+}
+
+// Coarsen the fine coloring into two waves of disjoint vertex ranges, retaining
+// color order within each range. A block may touch its own range and the next.
+// A sample or duplicate uses its first material source, so each post-cut node
+// still belongs to exactly one range. Longer connections use a serial tail.
+constexpr uint32_t BlockSize = 160;
+template<class T>
+std::vector<uint32_t> ColorAndPartition(std::vector<T>& constraints, uint32_t blocks,
+	const std::vector<ClothParticle>& particles)
+{
+	std::vector<uint64_t> used(particles.size(), 0);
+	std::vector<uint32_t> colors(1, 0), offsets(blocks + 2, 0);
+	std::vector<std::pair<uint32_t, uint32_t>> keys;
+	keys.reserve(constraints.size());
+	uint32_t overflow = 64;
+	for (const T& c : constraints)
+	{
+		uint64_t mask = 0;
+		uint32_t lo = Invalid, hi = 0;
+		for (int j = 0; j < c.V.length(); ++j)
+		{
+			mask |= used[c.V[j]];
+			const uint32_t id = particles[c.V[j]].Sources.x;
+			lo = std::min(lo, id);
+			hi = std::max(hi, id);
+		}
+		uint32_t color = 0;
+		while (color < 64 && (mask & (uint64_t(1) << color)))
+			++color;
+		if (color == 64)
+			color = overflow++; // high-valence fan: isolate without wrapping a bit
+		else
+			for (int j = 0; j < c.V.length(); ++j)
+				used[c.V[j]] |= uint64_t(1) << color;
+		if (color + 2 > colors.size()) colors.resize(color + 2);
+		const uint32_t group = blocks && hi / BlockSize <= lo / BlockSize + 1 ? lo / BlockSize : blocks;
+		++colors[color + 1];
+		++offsets[group + 1];
+		keys.emplace_back(color, group);
+	}
+	// Sort only integer indices in the first pass. Large constraints move once.
+	std::partial_sum(colors.begin(), colors.end(), colors.begin());
+	std::partial_sum(offsets.begin(), offsets.end(), offsets.begin());
+	std::vector<uint32_t> order(constraints.size());
+	for (uint32_t i = 0; i < constraints.size(); ++i)
+		order[colors[keys[i].first]++] = i;
+	auto cursor = offsets;
+	std::vector<T> sorted(constraints.size());
+	for (uint32_t i : order) sorted[cursor[keys[i].second]++] = constraints[i];
+	constraints.swap(sorted);
+	return offsets;
+}
+
+uint32_t& State::EdgeSlot(uint32_t a, uint32_t b)
+{
+	if (a > b) std::swap(a, b);
+	const uint32_t mask = static_cast<uint32_t>(EdgeSlots.size()) - 1;
+	uint32_t slot = ((a * 0x9e3779b1u) ^ (b * 0x85ebca77u)) & mask;
+	while (EdgeSlots[slot] != Invalid)
+	{
+		const auto& edge = Edges[EdgeSlots[slot]];
+		if ((edge.A == a && edge.B == b) || (edge.A == b && edge.B == a)) break;
+		slot = (slot + 1) & mask;
+	}
+	return EdgeSlots[slot];
+}
+
+void State::Rebuild(float density)
+{
+	auto& particles = Mesh.Particles;
+	const auto& index = Mesh.Indices;
+	const size_t count = particles.size();
+	Nodes.resize(count);
+	Forces.resize(count);
+	PinLambda.resize(count);
+	Swept.resize(count);
+	Area.assign(count, 0.0f);
+	Mesh.Stress.resize(count, 0.0f);
+	Mesh.Contact.resize(count, 0.0f);
+	Faces.clear();
+	Hinges.clear();
+	Edges.clear();
+	Lips.clear();
+	Faces.reserve(index.size() / 3);
+	Edges.reserve(index.size() / 2 + count);
+	Hinges.reserve(index.size() / 2);
+	Contacts.clear();
+	RigidContacts.clear();
+	Contacts.reserve(count);
+	RigidContacts.reserve(count);
+	size_t slots = 1;
+	while (slots < index.size() * 2) slots *= 2;
+	EdgeSlots.assign(slots, Invalid);
+	for (size_t off = 0; off < index.size(); off += 3)
+	{
+		const uvec3 ids(index[off], index[off + 1], index[off + 2]);
+		const auto& a = particles[ids.x];
+		const auto& b = particles[ids.y];
+		const auto& c = particles[ids.z];
+		const vec3 ab = b.Rest - a.Rest, ac = c.Rest - a.Rest;
+		const float area = glm::length(glm::cross(ab, ac)) * 0.5f;
+		const float scale = std::sqrt(area);
+		// Columns of the inverse UV Jacobian, normalized against the *scaled*
+		// rest metric. A skewed chart retains its rest angle and has zero energy.
+		vec2 db = b.UV - a.UV, dc = c.UV - a.UV;
+		if (PeriodicU)
+		{
+			db.x -= std::round(db.x);
+			dc.x -= std::round(dc.x);
+		}
+		vec2 u(dc.y, -db.y), v(-dc.x, db.x);
+		if (std::abs(db.x * dc.y - db.y * dc.x) < 1e-12f)
+		{
+			// Imported meshes can have a collapsed UV island. Use a local rest frame.
+			u = vec2(1, 0);
+			v = vec2(-glm::dot(ac, ab) / Square(ab), 1);
+		}
+		const vec3 ru = ab * u.x + ac * u.y, rv = ab * v.x + ac * v.y;
+		const float lu = glm::length(ru), lv = glm::length(rv);
+		Faces.push_back({ids, u * (scale / lu), v * (scale / lv), scale,
+			std::clamp(glm::dot(ru, rv) / (lu * lv), -1.0f, 1.0f), 0.0f, vec3(0)});
+		// If two material derivatives lie on edges, use their common pivot
+		// as the local origin. Only solver-local order changes. The rendered
+		// triangle and the signed hinge keep their source winding.
+		if (std::abs(db.x * dc.y - db.y * dc.x) >= 1e-12f)
+			for (int k = 0; k < 3; ++k)
+			{
+				const uint32_t x = ids[k];
+				uint32_t y = ids[(k + 1) % 3], z = ids[(k + 2) % 3];
+				if (particles[y].UV.y != particles[x].UV.y) std::swap(y, z);
+				if (particles[y].UV.y != particles[x].UV.y || particles[z].UV.x != particles[x].UV.x)
+					continue;
+				const vec3 du = particles[y].Rest - particles[x].Rest, dv = particles[z].Rest - particles[x].Rest;
+				const float ku = scale / glm::length(du), kv = scale / glm::length(dv);
+				auto& face = Faces.back();
+				face.V = {x, y, z};
+				face.U = {ku, 0.0f};
+				face.Vt = {0.0f, kv};
+				face.Cosine = std::clamp(glm::dot(du, dv) * ku * kv / area, -1.0f, 1.0f);
+				break;
+			}
+		for (int k = 0; k < 3; ++k)
+		{
+			const uint32_t i = ids[k], j = ids[(k + 1) % 3], tip = ids[(k + 2) % 3];
+			Area[i] += area / 3.0f;
+			auto& slot = EdgeSlot(i, j);
+			if (slot == Invalid)
+			{
+				slot = static_cast<uint32_t>(Edges.size());
+				Edges.push_back({i, j, glm::length(particles[j].Rest - particles[i].Rest), 0.0f, tip});
+				if (i >= OriginalCount || j >= OriginalCount)
+				{
+					vec2 uv = particles[j].UV - particles[i].UV;
+					if (PeriodicU) uv.x -= std::round(uv.x);
+					const float uv2 = glm::dot(uv, uv);
+					Lips.push_back({i, j, Edges.back().RestLength, uv2 > 1e-15f ? uv.x * uv.x / uv2 : 0.5f, 0.0f});
+				}
+			}
+			else
+			{
+				Edge& edge = Edges[slot];
+				if (edge.Other == Invalid || edge.Other == tip)
+					continue;
+				const vec3& origin = particles[edge.A].Rest;
+				const vec3 e = particles[edge.B].Rest - origin;
+				const vec3 n0 = glm::cross(e, particles[edge.Other].Rest - origin);
+				const vec3 n1 = glm::cross(particles[tip].Rest - origin, e);
+				Hinges.push_back({uvec4(edge.A, edge.B, edge.Other, tip),
+					Dihedral(e / edge.RestLength, n0, n1), 1.0f / Square(e), 0.0f, 0.0f});
+				edge.Other = Invalid;
+			}
+		}
+	}
+	Density = density;
+	for (size_t i = 0; i < count; ++i)
+		particles[i].Mass = Area[i] * density;
+	const uint32_t blocks = count < BlockSize * 4 ? 0 : (OriginalCount + BlockSize - 1) / BlockSize;
+	// The edge table and rest mesh are now immutable. Chart construction needs
+	// the sorted faces, but neither bend ordering nor shortest path propagation.
+	std::vector<uint32_t> faces, hinges;
+	auto finish = [&](uint32_t job)
+	{
+		if (job == 0)
+		{
+			faces = ColorAndPartition(Faces, blocks, particles);
+			BuildTree();
+		}
+		else if (job == 1)
+		{
+			hinges = ColorAndPartition(Hinges, blocks, particles);
+			std::stable_sort(Lips.begin(), Lips.end(), [](const LipConstraint& a, const LipConstraint& b)
+			{
+				return a.Length > b.Length;
+			});
+		}
+		else
+			RefreshTethers();
+	};
+	if (count >= 1024 && JobSystem::IsRunning() && JobSystem::ParallelAllowed() && JobSystem::WorkerCount())
+		JobSystem::ParallelFor(3, 1, finish);
+	else
+		for (uint32_t job = 0; job < 3; ++job) finish(job);
+	Blocks.clear();
+	if (blocks)
+		for (uint32_t i = 0; i <= blocks; ++i)
+			Blocks.push_back({faces[i], faces[i + 1], hinges[i], hinges[i + 1]});
+	Stiffness.resize(count);
+	for (size_t i = 0; i < count; ++i)
+		Stiffness[i] = particles[i].Weights.Stiffness;
+	RefreshStiffness();
+	++Mesh.TopologyRevision;
+}
+
+void State::RefreshTethers()
+{
+	const auto& particles = Mesh.Particles;
+	const size_t count = particles.size();
+	// Multi-source shortest paths give an upper bound on the chord from
+	// each vertex to its support. This propagates tensile load across long
+	// hanging chains without stiffening compression or tethering cut islands.
+	Tethers.assign(count, {std::numeric_limits<float>::max(), Invalid});
+	using Path = std::pair<float, uint32_t>;
+	std::vector<Path> storage;
+	storage.reserve(count);
+	std::priority_queue<Path, std::vector<Path>, std::greater<Path>> queue(std::greater<Path>{}, std::move(storage));
+	for (uint32_t i = 0; i < count; ++i)
+		if (particles[i].Weights.Pin >= 1.0f || particles[i].Weights.MaxDistance <= 0.0f)
+		{
+			Tethers[i] = {0.0f, i};
+			queue.emplace(0.0f, i);
+		}
+	Bridges.clear();
+	if (!queue.empty() || count > OriginalCount)
+	{
+		std::vector<uint32_t> offsets(count + 1, 0);
+		for (const auto& e : Edges)
+		{
+			++offsets[e.A + 1];
+			++offsets[e.B + 1];
+		}
+		std::partial_sum(offsets.begin(), offsets.end(), offsets.begin());
+		auto cursor = offsets;
+		std::vector<Path> graph(Edges.size() * 2);
+		for (const auto& e : Edges)
+		{
+			graph[cursor[e.A]++] = {e.RestLength, e.B};
+			graph[cursor[e.B]++] = {e.RestLength, e.A};
+		}
+		// Eliminate the light internal node of a short two-edge chain in the
+		// tension solve. Its endpoint distance cannot exceed the sum of the
+		// two rest lengths. This bound is local to one connected lip.
+		for (uint32_t i = OriginalCount; i < count; ++i)
+		{
+			for (uint32_t j = offsets[i]; j < offsets[i + 1]; ++j)
+			{
+				const auto [ab, a] = graph[j];
+				if (Area[a] <= 4.0f * Area[i]) continue;
+				for (uint32_t k = j + 1; k < offsets[i + 1]; ++k)
+				{
+					const auto [bc, c] = graph[k];
+					if (Area[c] <= 4.0f * Area[i] || EdgeSlot(a, c) != Invalid) continue;
+					Bridges.push_back({a, c, ab + bc, 0.5f, 0.0f});
+				}
+			}
+		}
+		while (!queue.empty())
+		{
+			const auto [length, vertex] = queue.top();
+			queue.pop();
+			if (length > Tethers[vertex].Length) continue;
+			for (uint32_t j = offsets[vertex]; j < offsets[vertex + 1]; ++j)
+			{
+				const auto [step, next] = graph[j];
+				if (length + step >= Tethers[next].Length) continue;
+				Tethers[next] = {length + step, Tethers[vertex].Anchor};
+				queue.emplace(length + step, next);
+			}
+		}
+	}
+	Released.assign(count, 0);
+	if (count == OriginalCount)
+	{
+		AttachedAtRest.resize(count);
+		for (size_t i = 0; i < count; ++i)
+			AttachedAtRest[i] = Tethers[i].Anchor != Invalid;
+		return;
+	}
+	for (size_t i = 0; i < count; ++i)
+		Released[i] = Tethers[i].Anchor == Invalid && AttachedAtRest[particles[i].Sources.x];
+}
+
+void State::RefreshStiffness()
+{
+	for (auto& f : Faces)
+	{
+		const float sum = Stiffness[f.V.x] + Stiffness[f.V.y] + Stiffness[f.V.z];
+		f.InverseStiffness = sum > Epsilon ? 3.0f / sum : 0.0f;
+	}
+	for (auto& b : Hinges)
+	{
+		const float sum = Stiffness[b.V.x] + Stiffness[b.V.y] + Stiffness[b.V.z] + Stiffness[b.V.w];
+		b.InverseStiffness = sum > Epsilon ? 4.0f / sum : 0.0f;
+	}
+}
+
+void State::Begin(float density)
+{
+	Thickness = Step->Material.Thickness;
+	if (density > 0.0f && std::isfinite(density))
+		Density = density;
+	Mesh.MaxPenetration = 0.0f;
+	Touched.clear();
+	std::fill(Mesh.Stress.begin(), Mesh.Stress.end(), 0.0f);
+	std::fill(Mesh.Contact.begin(), Mesh.Contact.end(), 0.0f);
+	for (Edge& e : Edges)
+		e.PeakLength2 = 0.0f;
+	if (Grab != Invalid)
+		GrabStart = Mesh.Particles[Grab].Position;
+	bool changedSupport = false, changedStiffness = false;
+	for (size_t i = 0; i < Nodes.size(); ++i)
+	{
+		auto& p = Mesh.Particles[i];
+		changedStiffness |= Stiffness[i] != p.Weights.Stiffness;
+		Stiffness[i] = p.Weights.Stiffness;
+		p.Previous = p.Position;
+		p.Mass = Area[i] * Density;
+		const bool pinned = p.Weights.Pin >= 1.0f || p.Weights.MaxDistance <= 0.0f;
+		changedSupport |= pinned != (Tethers[i].Anchor == i);
+		const bool fixed = i == Grab || pinned;
+		Nodes[i] = {p.Position, fixed ? 0.0f : 1.0f / std::max(p.Mass, 1.0e-12f), p.Position,
+			std::max(0.0f, p.Weights.Thickness * Step->Material.Thickness)};
+	}
+	if (changedSupport) RefreshTethers();
+	if (changedStiffness) RefreshStiffness();
+}
+
+void State::Predict(float h, float fraction)
+{
+	auto& particles = Mesh.Particles;
+	const auto& material = Step->Material;
+	const float damping = std::exp(-std::max(material.Damping, 0.0f) * h);
+	const bool aerodynamics = material.AirDrag > 0.0f;
+	if (aerodynamics)
+	{
+		std::fill(Forces.begin(), Forces.end(), vec3(0));
+		for (const auto& f : Faces)
+		{
+			const auto& a = particles[f.V.x];
+			const auto& b = particles[f.V.y];
+			const auto& c = particles[f.V.z];
+			const vec3 air = (a.Wind + b.Wind + c.Wind - a.Velocity - b.Velocity - c.Velocity) / 3.0f;
+			const float speed2 = Square(air);
+			if (speed2 < 1e-12f)
+				continue;
+			vec3 areaNormal = glm::cross(b.Position - a.Position, c.Position - a.Position) * 0.5f;
+			const float area2 = Square(areaNormal);
+			if (area2 < 1e-20f)
+				continue;
+			float flux = glm::dot(areaNormal, air);
+			if (flux < 0.0f)
+			{
+				areaNormal = -areaNormal;
+				flux = -flux;
+			}
+			// Two-sided thin sheet: resolved normal pressure has a lift component
+			// perpendicular to the relative wind. The tangential term models drag.
+			const vec3 force = (0.5f * 1.225f / 3.0f * material.AirDrag * flux)
+				* (0.12f * air + 0.88f * areaNormal * std::sqrt(speed2 / area2));
+			Forces[f.V.x] += force;
+			Forces[f.V.y] += force;
+			Forces[f.V.z] += force;
+		}
+	}
+	for (uint32_t i = 0; i < Nodes.size(); ++i)
+	{
+		auto& n = Nodes[i];
+		const auto& p = particles[i];
+		n.Start = n.X;
+		if (n.InvMass == 0.0f)
+		{
+			n.X = i == Grab ? glm::mix(GrabStart, GrabTarget, fraction)
+				: glm::mix(p.PreviousTarget, p.Target, fraction);
+			continue;
+		}
+		vec3 velocity = (p.Velocity + Step->Gravity * h) * damping;
+		if (aerodynamics)
+		{
+			const vec3 dv = Forces[i] * (n.InvMass * h);
+			// Limit only the aerodynamic impulse, so very light cut slivers cannot
+			// outrun the air in a single explicit step. Gravity remains independent.
+			const float budget = Square(p.Wind - velocity);
+			velocity += Square(dv) > budget ? dv * std::sqrt(budget / Square(dv)) : dv;
+		}
+		n.X += velocity * h;
+	}
+	// The handle has zero inverse mass. Against a one-way solid, clip
+	// its trajectory before strain measurement and membrane projection.
+	if (Grab != Invalid) ConstrainPoint(Grab, true);
+	if (Step->Tearing) Measure(false);
+}
+
+inline void ProjectStrain(Node& a, Node& b, Node& c, const vec3& gb, const vec3& gc,
+	float value, float alpha, float& lambda)
+{
+	const vec3 ga = -(gb + gc);
+	const float w = a.InvMass * Square(ga) + b.InvMass * Square(gb) + c.InvMass * Square(gc);
+	if (w < 1e-16f)
+		return;
+	const float dl = -(value + alpha * lambda) / (w + alpha);
+	lambda += dl;
+	a.X += ga * (a.InvMass * dl);
+	b.X += gb * (b.InvMass * dl);
+	c.X += gc * (c.InvMass * dl);
+}
+
+inline vec3 Derivative(const Node& a, const Node& b, const Node& c, const vec2& chart)
+{
+	return (b.X - a.X) * chart.x + (c.X - a.X) * chart.y;
+}
+
+inline void Stretch(Node& a, Node& b, Node& c, const vec2& chart, float scale, float alpha, float& lambda, float yield)
+{
+	const vec3 derivative = Derivative(a, b, c, chart);
+	const float length = glm::length(derivative);
+	if (length <= 1e-10f)
+		return;
+	const vec3 n = derivative / length;
+	ProjectStrain(a, b, c, n * chart.x, n * chart.y, std::min(length - scale, yield), alpha, lambda);
+}
+
+// Exact two-node reduction of the XPBD chart derivative k * (b - a).
+inline void StretchEdge(Node& a, Node& b, float k, float scale, float alpha, float& lambda, float yield)
+{
+	const vec3 edge = b.X - a.X;
+	const float length = glm::length(edge);
+	const float w = (a.InvMass + b.InvMass) * k * k;
+	if (w < 1e-16f || length * k <= 1e-10f) return;
+	const float dl = -(std::min(length * k - scale, yield) + alpha * lambda) / (w + alpha);
+	lambda += dl;
+	const vec3 correction = edge * (k * dl / length);
+	a.X -= correction * a.InvMass;
+	b.X += correction * b.InvMass;
+}
+
+void State::ProjectBlock(float h, bool first, const Block& block)
+{
+	const auto& mat = Step->Material;
+	const float invH2 = 1.0f / (h * h);
+	auto membrane = [&](uint32_t i)
+	{
+		auto& f = Faces[i];
+		auto& a = Nodes[f.V.x];
+		auto& b = Nodes[f.V.y];
+		auto& c = Nodes[f.V.z];
+		if (f.InverseStiffness == 0.0f)
+			return;
+		if (first) f.Lambda = vec3(0);
+		const float alpha = invH2 * f.InverseStiffness;
+		// Topology updates commit after the complete coupled step. Beyond
+		// tensile failure, cap the elastic correction at the failure strain
+		// until the crack opens. Measure still sees the full extension.
+		float yield = std::numeric_limits<float>::max();
+		if (Step->Tearing)
+		{
+			const auto& particles = Mesh.Particles;
+			const float strength = particles[f.V.x].Weights.Strength + particles[f.V.y].Weights.Strength
+				+ particles[f.V.z].Weights.Strength;
+			yield = f.Scale * std::max(0.0f, mat.TearStrain * strength / 3.0f);
+		}
+		if (f.U.y == 0.0f && f.Vt.x == 0.0f && f.U.x > 0.0f && f.Vt.y > 0.0f)
+		{
+			StretchEdge(a, b, f.U.x, f.Scale, std::max(0.0f, mat.WarpCompliance) * alpha, f.Lambda.x, yield);
+			StretchEdge(a, c, f.Vt.y, f.Scale, std::max(0.0f, mat.WeftCompliance) * alpha, f.Lambda.y, yield);
+			const vec3 ab = b.X - a.X, ac = c.X - a.X;
+			const float factor = f.U.x * f.Vt.y / f.Scale;
+			ProjectStrain(a, b, c, ac * factor, ab * factor, std::clamp(glm::dot(ab, ac) * factor - f.Scale * f.Cosine, -yield, yield),
+				std::max(0.0f, mat.ShearCompliance) * alpha, f.Lambda.z);
+			return;
+		}
+		Stretch(a, b, c, f.U, f.Scale, std::max(0.0f, mat.WarpCompliance) * alpha, f.Lambda.x, yield);
+		Stretch(a, b, c, f.Vt, f.Scale, std::max(0.0f, mat.WeftCompliance) * alpha, f.Lambda.y, yield);
+		const vec3 u = Derivative(a, b, c, f.U), v = Derivative(a, b, c, f.Vt);
+		const float inv = 1.0f / f.Scale;
+		ProjectStrain(a, b, c, (f.U.x * v + f.Vt.x * u) * inv, (f.U.y * v + f.Vt.y * u) * inv,
+			std::clamp(glm::dot(u, v) * inv - f.Scale * f.Cosine, -yield, yield), std::max(0.0f, mat.ShearCompliance) * alpha, f.Lambda.z);
+	};
+	auto hinge = [&](uint32_t i)
+	{
+		auto& bend = Hinges[i];
+		auto& a = Nodes[bend.V.x];
+		auto& b = Nodes[bend.V.y];
+		auto& c = Nodes[bend.V.z];
+		auto& d = Nodes[bend.V.w];
+		if (first)
+			bend.Lambda = 0.0f;
+		const vec3 e = b.X - a.X, ac = c.X - a.X, ad = d.X - a.X;
+		const vec3 n0 = glm::cross(e, ac), n1 = glm::cross(ad, e);
+		const float l2 = Square(e), a2 = Square(n0), b2 = Square(n1);
+		if (bend.InverseStiffness == 0.0f || l2 < 1e-16f || a2 < 1e-20f || b2 < 1e-20f)
+			return;
+		const float length = std::sqrt(l2);
+		float delta = Dihedral(e / length, n0, n1) - bend.Angle;
+		if (delta > Pi) delta -= 2.0f * Pi;
+		if (delta < -Pi) delta += 2.0f * Pi;
+		if (std::abs(delta) < 1e-7f && bend.Lambda == 0.0f)
+			return;
+		// Analytic signed-angle derivatives. Their sum and net torque are zero.
+		const vec3 gc = n0 * (-length / a2), gd = n1 * (-length / b2);
+		const vec3 gb = -(glm::dot(ac, e) * gc + glm::dot(ad, e) * gd) / l2;
+		const vec3 ga = -gb - gc - gd;
+		const float w = a.InvMass * Square(ga) + b.InvMass * Square(gb)
+			+ c.InvMass * Square(gc) + d.InvMass * Square(gd);
+		if (w < 1e-16f)
+			return;
+		const float alpha = std::max(0.0f, mat.BendCompliance) * invH2 * bend.InverseLength2 * bend.InverseStiffness;
+		float dl = -(delta + alpha * bend.Lambda) / (w + alpha);
+		// A bent sliver can rotate through an entire fold in one linearized
+		// projection. For large angles confine the Newton step to one eighth
+		// of the rest edge. Scaling the multiplier (including its XPBD history)
+		// preserves the balance of the four forces and their moments.
+		constexpr float trust = 0.125f;
+		if (std::abs(delta) > trust)
+		{
+			const float max2 = std::max(std::max(Square(ga) * a.InvMass * a.InvMass, Square(gb) * b.InvMass * b.InvMass),
+				std::max(Square(gc) * c.InvMass * c.InvMass, Square(gd) * d.InvMass * d.InvMass));
+			const float ratio2 = dl * dl * max2 * bend.InverseLength2;
+			if (ratio2 > trust * trust) dl *= trust / std::sqrt(ratio2);
+		}
+		bend.Lambda += dl;
+		a.X += ga * (a.InvMass * dl);
+		b.X += gb * (b.InvMass * dl);
+		c.X += gc * (c.InvMass * dl);
+		d.X += gd * (d.InvMass * dl);
+	};
+	for (uint32_t i = block.FaceBegin; i < block.FaceEnd; ++i) membrane(i);
+	for (uint32_t i = block.BendBegin; i < block.BendEnd; ++i) hinge(i);
+}
+
+void State::ProjectSupports(float h, float fraction, bool first)
+{
+	const auto& mat = Step->Material;
+	const auto& particles = Mesh.Particles;
+	const float invH2 = 1.0f / (h * h);
+	for (size_t i = 0; i < Nodes.size(); ++i)
+	{
+		auto& n = Nodes[i];
+		if (n.InvMass == 0.0f)
+			continue;
+		const auto& p = particles[i];
+		if (Released[i] && p.Weights.Pin <= 0.0f) continue;
+		const vec3 target = glm::mix(p.PreviousTarget, p.Target, fraction);
+		const auto tether = Tethers[i];
+		if (tether.Anchor != Invalid && Nodes[tether.Anchor].InvMass == 0.0f && p.Weights.Stiffness > Epsilon)
+		{
+			const vec3 chord = n.X - Nodes[tether.Anchor].X;
+			const float length2 = Square(chord);
+			if (length2 > tether.Length * tether.Length)
+			{
+				const float alpha = 0.5f * (mat.WarpCompliance + mat.WeftCompliance) * invH2
+					* tether.Length * tether.Length / (Area[i] * p.Weights.Stiffness);
+				n.X -= chord * ((1.0f - tether.Length / std::sqrt(length2)) * n.InvMass / (n.InvMass + alpha));
+			}
+		}
+		if (p.Weights.Pin > 0.0f)
+		{
+			if (first)
+				PinLambda[i] = vec3(0);
+			const float tau = 0.07f * (1.0f - p.Weights.Pin) / p.Weights.Pin;
+			const float alpha = n.InvMass * tau * tau * invH2;
+			const vec3 dl = -(n.X - target + alpha * PinLambda[i]) / (n.InvMass + alpha);
+			PinLambda[i] += dl;
+			n.X += n.InvMass * dl;
+		}
+		const vec3 diff = n.X - target;
+		const float limit = p.Weights.MaxDistance;
+		if (Square(diff) > limit * limit)
+			n.X = target + diff * (limit / glm::length(diff));
+	}
+	// A cut can turn a well-conditioned triangle into a high-aspect-ratio
+	// sliver. Project the directional metric on its edges as well so the short
+	// dimension is constrained even when the two chart gradients nearly cancel.
+	auto projectEdge = [&](LipConstraint& edge, bool limit)
+	{
+		auto& a = Nodes[edge.A];
+		auto& b = Nodes[edge.B];
+		const float w = a.InvMass + b.InvMass;
+		const float stiffness = particles[edge.A].Weights.Stiffness + particles[edge.B].Weights.Stiffness;
+		if (first) edge.Lambda = 0.0f;
+		if (w == 0.0f || stiffness <= Epsilon) return;
+		const vec3 chord = b.X - a.X;
+		const float length = glm::length(chord);
+		if (length < 1e-10f) return;
+		const float u = edge.Warp, v = 1.0f - u;
+		const float compliance = u * u * mat.WarpCompliance + v * v * mat.WeftCompliance + u * v * mat.ShearCompliance;
+		const float alpha = 2.0f * invH2 * compliance / stiffness;
+		float extension = length - edge.Length;
+		if (Step->Tearing)
+		{
+			const float strength = (particles[edge.A].Weights.Strength + particles[edge.B].Weights.Strength) * 0.5f;
+			extension = std::min(extension, std::max(0.0f, mat.TearStrain * strength) * edge.Length);
+		}
+		float dl = -(extension + alpha * edge.Lambda) / (w + alpha);
+		if (limit) dl = std::min(dl, -edge.Lambda);
+		edge.Lambda += dl;
+		const vec3 correction = chord * (dl / length);
+		a.X -= a.InvMass * correction;
+		b.X += b.InvMass * correction;
+	};
+	for (auto& edge : Bridges) projectEdge(edge, true);
+	for (auto& edge : Lips) projectEdge(edge, false);
+}
+
+void State::Measure(bool final)
+{
+	// Maximize length squared on all prediction and projection samples. Publish
+	// strain once, after the last contact solve, before the fracture commit.
+	for (auto& e : Edges)
+	{
+		e.PeakLength2 = std::max(e.PeakLength2, Square(Nodes[e.A].X - Nodes[e.B].X));
+		if (!final) continue;
+		const float strain = e.PeakStrain();
+		Mesh.Stress[e.A] = std::max(Mesh.Stress[e.A], strain);
+		Mesh.Stress[e.B] = std::max(Mesh.Stress[e.B], strain);
+	}
+}
+
+void State::Integrate(float h, bool last)
+{
+	if (last || Step->Tearing) Measure(last);
+	for (size_t i = 0; i < Nodes.size(); ++i)
+	{
+		auto& p = Mesh.Particles[i];
+		auto& n = Nodes[i];
+		if (!Finite(n.X))
+			n.X = n.Start;
+		p.Velocity = (n.X - n.Start) / h;
+		p.Position = n.X;
+	}
+	// A failed bond can return at most its elastic extension per substep.
+	// Dissipate excess closing speed, never the opening motion that propagates
+	// the crack. The impulse is central and equal/opposite for two free nodes.
+	if (Step->Tearing)
+		for (const auto& e : Edges)
+		{
+			const float yield = e.FailureStrain(Mesh.Particles, Step->Material.TearStrain);
+			const float limit = e.RestLength * (1.0f + yield);
+			if (e.PeakLength2 <= limit * limit) continue;
+			const Node& x = Nodes[e.A];
+			const Node& y = Nodes[e.B];
+			const float w = x.InvMass + y.InvMass;
+			if (w <= 0.f) continue;
+			auto& a = Mesh.Particles[e.A];
+			auto& b = Mesh.Particles[e.B];
+			const vec3 d = y.X - x.X;
+			const float approach = glm::dot(a.Velocity - b.Velocity, d);
+			if (approach <= 0.f) continue;
+			const float length = glm::length(d);
+			if (length <= 1e-8f) continue;
+			const float rebound = yield * e.RestLength / h;
+			if (approach <= rebound * length) continue;
+			const vec3 impulse = d * ((approach - rebound * length) / (length * length * w));
+			a.Velocity -= x.InvMass * impulse;
+			b.Velocity += y.InvMass * impulse;
+		}
+}

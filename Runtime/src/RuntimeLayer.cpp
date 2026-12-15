@@ -6,6 +6,7 @@
 #endif
 
 #include "RuntimeLayer.h"
+#include "World/Gameplay/Framework/InputSystem.h"
 #include "World/Events/KeyEvent.h"
 #include "World/Core/KeyCodes.h"
 #include "World/Core/Input.h"
@@ -57,6 +58,45 @@ namespace World
 {
 	namespace
 	{
+#if defined(_WIN32)
+		// Win32 can clamp the outer window during creation, before GLFW's size callback
+		// is installed. Keep the hidden render surface and capture extent in agreement.
+		void FitHiddenRuntimeWindow(Window& window)
+		{
+			const char* hidden = std::getenv("WLD_WINDOW_HIDDEN");
+			if (!hidden || std::strcmp(hidden, "1") != 0 || window.IsFullscreen() || window.IsMinimized())
+				return;
+			const HWND hwnd = static_cast<HWND>(window.GetPlatformWindowHandle());
+			RECT client{};
+			if (!hwnd || IsWindowVisible(hwnd) || !GetClientRect(hwnd, &client)
+				|| client.right <= 0 || client.bottom <= 0)
+				return;
+
+			const uint32_t width = window.GetWidth();
+			const uint32_t height = window.GetHeight();
+			if (!width || !height || (static_cast<uint32_t>(client.right) == width
+				&& static_cast<uint32_t>(client.bottom) == height))
+				return;
+
+			// Drop non-client chrome only when it prevents the requested client size.
+			const RECT before = client;
+			window.SetFrameless(true);
+			window.SetSize(width, height);
+			if (!GetClientRect(hwnd, &client) || client.right <= 0 || client.bottom <= 0)
+				return;
+			WLD_CORE_INFO("[runtime] hidden client {0}x{1} -> {2}x{3} (requested {4}x{5})",
+				before.right, before.bottom, client.right, client.bottom, width, height);
+			const auto actualWidth = static_cast<uint32_t>(client.right);
+			const auto actualHeight = static_cast<uint32_t>(client.bottom);
+			if (actualWidth != width || actualHeight != height)
+			{
+				// Even a frameless window can exceed the desktop's maximum tracking size.
+				window.SetSize(actualWidth, actualHeight);
+				WLD_CORE_WARN("[runtime] using constrained hidden client size {0}x{1}", actualWidth, actualHeight);
+			}
+		}
+#endif
+
 		// PLUG-T5: release plugin directory = `bin/plugins` next to the executable (matches cook output
 		// `<publish>/bin/plugins/<name>.dll`; resolved from the module path, independent of process CWD —
 		// same anchoring rule as the RuntimeApp language layers).
@@ -146,6 +186,9 @@ namespace World
 						|| (headlessEnv && headlessEnv[0] && std::strcmp(headlessEnv, "0") != 0);
 					if (!isHeadless)
 						window.SetFullscreen(manifest.Window.Fullscreen);
+#if defined(_WIN32)
+					FitHiddenRuntimeWindow(window);
+#endif
 				}
 
 				shippedPlugins = manifest.Plugins.Shipped;
@@ -264,17 +307,19 @@ namespace World
 	void RuntimeLayer::OnDetach()
 	{
 		WLD_TRACE_FUNCTION();
+		StopAiControlServer();
+		// Order is unchanged: stop the runtime and release the scene first, then shut down the renderer.
+		m_Host.StopRuntime();
+		m_Host.Shutdown();
+		m_UiHost.Shutdown();
+		// A level teardown can restore its previous mouse-look mode. Ensure
+		// final window cleanup runs after all script cursor requests.
 		if (Application::HasInstance())
 		{
 			auto& window = Application::Get().GetWindow();
 			window.SetCursorLocked(false);
 			window.SetCursorVisible(true);
 		}
-		StopAiControlServer();
-		// Order is unchanged: stop the runtime and release the scene first, then shut down the renderer.
-		m_Host.StopRuntime();
-		m_Host.Shutdown();
-		m_UiHost.Shutdown();
 		m_SceneTextureId = 0;
 		// PLUG-T5: destroy the scene first (Unload cleanly rejects while plugin components still have live instances), then unload plugins —
 		// so plugin callbacks/component storage are reclaimed before the manager destructor.
@@ -363,6 +408,12 @@ namespace World
 		}
 		m_LastFrameDeltaSeconds = ts.GetSeconds();
 		// Scene update (OnUpdateRuntime) and main-camera render submission both happen inside GameHost; order is unchanged.
+		if (const auto gameScene = m_Host.GetScene())
+		{
+			const auto& window = Application::Get().GetWindow();
+			Gameplay::InputSystem::SetViewport(*gameScene, glm::vec2(0.f),
+				{float(window.GetWidth()),float(window.GetHeight())}, !m_Host.IsPointerCaptured());
+		}
 		m_Host.Tick(ts, true);
 
 		// Runtime AI control channel: pump queued requests on the main thread every frame.

@@ -488,6 +488,7 @@ namespace Animation
 		IRenderExtractSink* m_RenderExtractSink = nullptr;
 		friend class Entity;
 		friend class SceneRenderer;
+		friend class ClothSystem;
 		friend class SceneHierarchyPanel;
 		friend class SceneSerializer;
 		friend class Gameplay::SaveService;

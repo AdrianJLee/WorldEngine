@@ -1448,6 +1448,9 @@ endif()
 add_test(NAME World.Plugins COMMAND WorldPluginTests)
 set_tests_properties(World.Plugins PROPERTIES
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+    # CoreLogFileText searches the test executable's directory and its parents.
+    # Keep the producer in the same build tree for custom presets and parallel checkouts.
+    ENVIRONMENT "WLD_LOG_FILE=$<TARGET_FILE_DIR:WorldPluginTests>/WorldPluginTests.log"
     TIMEOUT 120
 )
 
@@ -2524,9 +2527,10 @@ set_tests_properties(World.CollisionMatrixScript PROPERTIES WORKING_DIRECTORY "$
 
 
 add_custom_target(WeCopyRuntimeDllForTests
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "$<TARGET_FILE:World>"
-        "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>"
+        "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/$<TARGET_FILE_NAME:World>"
     COMMENT "Copying WorldRuntime.dll next to test exes"
     VERBATIM
 )
@@ -2864,6 +2868,24 @@ set_tests_properties(World.ModelAnimationTier0 PROPERTIES
     TIMEOUT 120
 )
 add_dependencies(WorldModelAnimationTier0Tests WeCopyRuntimeDllForTests)
+
+function(we_cloth_test name)
+    add_executable(World${name}Tests World/${name}Tests.cpp)
+    target_link_libraries(World${name}Tests PRIVATE World)
+    target_compile_features(World${name}Tests PRIVATE cxx_std_17)
+    target_compile_definitions(World${name}Tests PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX $<$<PLATFORM_ID:Windows>:WLD_PLATFORM_WINDOWS>)
+    target_compile_options(World${name}Tests PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
+    add_test(NAME World.${name} COMMAND World${name}Tests)
+    set_tests_properties(World.${name} PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 180)
+    add_dependencies(World${name}Tests WeCopyRuntimeDllForTests)
+endfunction()
+we_cloth_test(ClothSolver)
+we_cloth_test(ClothScene)
+# Exercise the same subdivision and UV-chart implementation without requiring
+# a graphics device or exporting renderer internals from WorldRuntime.
+target_sources(WorldClothSceneTests PRIVATE "${CMAKE_SOURCE_DIR}/Engine/src/World/Renderer/ClothDeformer.cpp")
+add_test(NAME World.ClothShowcase COMMAND WorldClothSceneTests --showcase)
+set_tests_properties(World.ClothShowcase PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 180)
 
 add_executable(WorldScriptOverhaulTests World/ScriptOverhaulTests.cpp)
 target_link_libraries(WorldScriptOverhaulTests PRIVATE World)

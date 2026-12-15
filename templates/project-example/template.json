@@ -1,7 +1,7 @@
 {
   "id": "example",
   "name": "Example Project",
-  "description": "The standard skeleton plus 18 playable showcase and test levels covering 2D/3D rendering, physics, animation, audio, UI, enhanced input, AI/NavMesh, VFX, PCG, terrain, foliage, mesh LOD, and large-world streaming, along with sample materials, prefabs, scripts, and Slang shaders.",
+  "description": "The standard skeleton plus playable showcase and test levels covering 2D/3D rendering, physics, interactive cloth, animation, audio, UI, enhanced input, AI/NavMesh, VFX, PCG, terrain, foliage, mesh LOD, and large-world streaming, along with sample materials, prefabs, scripts, and Slang shaders.",
   "order": 2,
   "defaultScene": "scenes/3DTest.wlevel"
 }

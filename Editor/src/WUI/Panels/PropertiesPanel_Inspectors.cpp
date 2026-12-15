@@ -24,6 +24,7 @@
 #include "World/Core/StringPool.h"
 #include "World/Utils/Paths.h"
 #include "PropertiesPanel_Internal.h"
+#include "WUI/Panels/ClothAuthoring.h"
 #include "WUI/Panels/BehaviorTreeEditorPanel.h"
 #include "WUI/Common/AssetThumbnailRenderer.h"
 #include "NavMeshPanel.h"
@@ -5799,6 +5800,8 @@ static uint32_t s_LODGenEntityId = 0;
 		return (curY - rect.Y) + gap;
 	}
 
+#include "WUI/Panels/ClothInspector.inl"
+
 	static float DrawCharacterClothInspectorCard(
 		PanelHost& host,
 		Wui::WuiContext& ctx,
@@ -7823,6 +7826,12 @@ float PropertiesPanel::DrawComponentInspector(Wui::WuiContext& ctx, const Wui::W
 		else if (schema.Id.Name == "World::PoseSpaceDeformerComponent")
 			height = DrawPoseSpaceDeformerInspectorCard(m_Host, ctx, rect, entity,
 				*static_cast<PoseSpaceDeformerComponent*>(instance), visibleRect, &changedFields);
+		else if (schema.Id.Name == "World::ClothComponent")
+			height = DrawFabricInspector(m_Host, ctx, rect, visibleRect, entity,
+				*static_cast<ClothComponent*>(instance), changedFields);
+		else if (schema.Id.Name == "World::ClothInteractionComponent")
+			height = DrawFabricPhysics(m_Host, ctx, rect, visibleRect, entity,
+				*static_cast<ClothInteractionComponent*>(instance), changedFields);
 		else if (schema.Id.Name == "World::CharacterClothComponent")
 			height = DrawCharacterClothInspectorCard(m_Host, ctx, rect, entity,
 				*static_cast<CharacterClothComponent*>(instance), visibleRect, &changedFields);

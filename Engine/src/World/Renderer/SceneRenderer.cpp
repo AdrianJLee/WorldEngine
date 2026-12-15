@@ -39,6 +39,7 @@
 #include "World/Environment/WaterSimulation.h"
 #include "World/Environment/WeatherSimulation.h"
 #include "World/Renderer/FrameExtract.h"
+#include "World/Renderer/ClothRenderer.h"
 #include "World/Level/WhiteboxBuilder.h"
 #include "World/Level/Spline3D.h"
 #include "World/Renderer/MeshLOD.h"
@@ -639,6 +640,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 				if (m) Renderer3D::PurgeMeshGpu(m.get());
 		}
 		m_ClothMeshCache.clear();
+		m_ClothRenderer.reset();
 		m_EntityLodCache.clear();
 		m_DefaultClothMaterial = nullptr;
 		if (m_DebugCube) Renderer3D::PurgeMeshGpu(m_DebugCube.get());
@@ -928,7 +930,10 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 	void SceneRenderer::OnExtractSceneDestroyed(Scene& scene)
 	{
 		if (m_ExtractSinkScene == &scene)
+		{
 			m_ExtractSinkScene = nullptr;
+			m_ClothRenderer.reset();
+		}
 	}
 
 	void SceneRenderer::SubmitScene(const Camera& camera, const glm::mat4& cameraTransform)
@@ -946,6 +951,11 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 	{
 		(void)deltaSeconds;
 		FrameExtract& extract = scene.RenderExtract();
+		const auto hasCloth = [&](entt::entity entity)
+		{
+			const auto* cloth = scene.m_Registry.try_get<ClothComponent>(entity);
+			return cloth && cloth->Enabled;
+		};
 		const bool interpolatePhysics = scene.IsPhysicsInterpolationEnabled();
 		const float interpolationAlpha = scene.FixedStepAlpha();
 		if (interpolatePhysics)
@@ -1040,7 +1050,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 
 				int32_t simulatedStaticClothSubmesh = -1;
 				if (const auto* clothComp = scene.m_Registry.try_get<CharacterClothComponent>(entity);
-					clothComp && clothComp->Enabled != 0)
+					clothComp && clothComp->Enabled != 0 && !hasCloth(entity))
 				{
 					if (const CharacterClothMeshState* clothState = CharacterClothSystem::GetClothState(entity);
 						clothState && clothState->SimulatedSubmesh >= 0 &&
@@ -1183,7 +1193,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 						meshIndex = static_cast<uint32_t>(skinned.MeshIndex);
 					int32_t simulatedSkinnedClothSubmesh = -1;
 					if (const auto* clothComp = scene.m_Registry.try_get<CharacterClothComponent>(entity);
-						clothComp && clothComp->Enabled != 0)
+						clothComp && clothComp->Enabled != 0 && !hasCloth(entity))
 					{
 						if (const CharacterClothMeshState* clothState = CharacterClothSystem::GetClothState(entity);
 							clothState && clothState->SimulatedSubmesh >= 0 &&
@@ -1222,6 +1232,13 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 					makeSkinnedDraw(UINT32_MAX, overrideMaterial);
 				}
 			}
+		}
+		// Only the original model draws precede this point. A custom garment can
+		// replace its source submesh without suppressing other simulated objects.
+		if (!scene.m_Registry.view<ClothComponent>().empty())
+		{
+			if (!m_ClothRenderer) m_ClothRenderer = CreateRef<ClothRenderer>();
+			m_ClothRenderer->Extract(*this, scene, extract);
 		}
 		// Real-time XPBD SoftBody deformed 3D PBR mesh extraction (replaces wireframe-only preview during Play/Simulate)
 		if (scene.IsPhysics3DRunning() && scene.GetPhysics3DWorld())
@@ -1314,7 +1331,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 				}
 				const auto& [transform, clothComp] =
 					clothView.get<TransformComponent, CharacterClothComponent>(entity);
-				if (clothComp.Enabled == 0)
+				if (clothComp.Enabled == 0 || hasCloth(entity))
 				{
 					purgeClothEntry(eid);
 					continue;
@@ -2025,6 +2042,10 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 		}
 		FrameExtract& extract = m_ActiveScene->RenderExtract();
 		std::vector<FrameMeshDraw>& draws = extract.Draws;
+		if (!m_ClothRenderer && !m_ActiveScene->m_Registry.view<ClothComponent>().empty())
+			m_ClothRenderer = CreateRef<ClothRenderer>();
+		if (m_ClothRenderer)
+			m_ClothRenderer->Prepare(*m_ActiveScene, extract, m_Device, unjitteredVP, m_Height);
 
 		MeshLODManager::Get().ResetStats();
 		const glm::vec3 cameraPos = glm::vec3(cameraTransform[3]);
@@ -2116,7 +2137,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 		std::vector<FrameMeshDraw> crossFadeDraws;
 		for (auto& draw : draws)
 		{
-			if (draw.Entity == entt::null || !reg.valid(draw.Entity))
+			if (draw.WorldSpaceCloth || draw.Entity == entt::null || !reg.valid(draw.Entity))
 				continue;
 			if (const auto* lodComp = reg.try_get<MeshLODComponent>(draw.Entity))
 			{
@@ -2201,7 +2222,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 
 		const auto resolveShadowMesh = [&](const FrameMeshDraw& draw, uint32_t targetLod) -> Ref<Mesh>
 		{
-			if (!draw.MeshAsset || draw.MeshAsset->GetIndexCount() < 45000u || draw.Entity == entt::null)
+			if (draw.WorldSpaceCloth || !draw.MeshAsset || draw.MeshAsset->GetIndexCount() < 45000u || draw.Entity == entt::null)
 				return draw.MeshAsset;
 			const EntityLodRefCache* lodRefs = getEntityLodLevels(draw.Entity, draw.MeshAsset);
 			if (!lodRefs)
@@ -2514,6 +2535,9 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 		const Renderer3D::Statistics statsBeforeScene = Renderer3D::GetStats();
 		m_CommandBuffers[slot]->Begin();
 		BeginGpuTiming(slot);
+		if (m_ClothRenderer)
+			m_ClothRenderer->Dispatch(m_CommandBuffers[slot], m_ActiveScene && m_GIBakeUploaded[slot] &&
+				m_LastGIBake.Volumes.empty());
 
 		double shadowPassMilliseconds = 0.0;
 		if (lightRig.Uniforms.ShadowParams.x > 0.5f)
@@ -2612,6 +2636,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 						continue;
 					if (shMorphPtr)
 						Renderer3D::SetNextDrawOptions(0, shMorphPtr, shMorphCount);
+					ClothRenderer::DrawTimer timer(draw.WorldSpaceCloth ? m_ClothRenderer.get() : nullptr, ClothRenderer::Pass::Shadow);
 					if (draw.SubmeshIndex == UINT32_MAX)
 						Renderer3D::SubmitShadow(shadowMesh, draw.MaterialAsset, *draw.Model);
 					else
@@ -2733,6 +2758,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 					{
 						if (locMorphPtr)
 							Renderer3D::SetNextDrawOptions(0, locMorphPtr, locMorphCount);
+						ClothRenderer::DrawTimer timer(draw.WorldSpaceCloth ? m_ClothRenderer.get() : nullptr, ClothRenderer::Pass::Shadow);
 						if (draw.SubmeshIndex == UINT32_MAX)
 							Renderer3D::SubmitShadow(localShadowMesh, draw.MaterialAsset, *draw.Model);
 						else
@@ -2955,6 +2981,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 									Renderer3D::SubmitSkinned(probeMesh, draw.SubmeshIndex, draw.MaterialAsset, *draw.Model, palData, palCount, -1);
 									continue;
 								}
+								ClothRenderer::DrawTimer timer(draw.WorldSpaceCloth ? m_ClothRenderer.get() : nullptr, ClothRenderer::Pass::Reflection);
 								if (draw.SubmeshIndex == UINT32_MAX)
 								{
 									if (draw.MaterialAsset)
@@ -3119,6 +3146,10 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 
 					const auto& mc = reg.get<MeshletComponent>(e);
 					if (mc.Enabled == 0 || mc.UseGpuCulling == 0)
+						continue;
+					// The indirect path skips every regular draw sharing this ID,
+					// and would bring back the undeformed source garment.
+					if (const auto* cloth = reg.try_get<ClothComponent>(e); cloth && cloth->Enabled)
 						continue;
 
 					const auto clothIt = m_ClothMeshCache.find(eid);
@@ -3565,6 +3596,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 							continue;
 						if (draw.Transparent != transparentPass)
 							continue;
+						ClothRenderer::DrawTimer timer(draw.WorldSpaceCloth ? m_ClothRenderer.get() : nullptr, ClothRenderer::Pass::Surface);
 						const int32_t entityId = static_cast<int32_t>(static_cast<uint32_t>(draw.Entity));
 						if (draw.LodFadeByte != 0)
 							Renderer3D::SetNextDrawLodFade(draw.LodFadeByte);
@@ -3718,7 +3750,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 						continue;
 					const auto prevIt = m_PrevEntityModels.find(eid);
 					const bool moved = (prevIt != m_PrevEntityModels.end()) && matrixChanged(*draw.Model, prevIt->second);
-					if (draw.Skinned || moved || (draw.MorphWeights && !draw.MorphWeights->empty()))
+					if (draw.WorldSpaceCloth || draw.Skinned || moved || (draw.MorphWeights && !draw.MorphWeights->empty()))
 						dynamicVelocityDraws.push_back(drawIndex);
 				}
 				std::vector<uint32_t> movedMeshletEntities;
@@ -3741,7 +3773,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 						const FrameMeshDraw& draw = draws[drawIndex];
 						const uint32_t eid = static_cast<uint32_t>(draw.Entity);
 						const auto prevMIt = m_PrevEntityModels.find(eid);
-						const glm::mat4& prevM = (prevMIt != m_PrevEntityModels.end()) ? prevMIt->second : *draw.Model;
+						const glm::mat4& prevM = (!draw.WorldSpaceCloth && prevMIt != m_PrevEntityModels.end()) ? prevMIt->second : *draw.Model;
 						const float* mp = (draw.MorphWeights && !draw.MorphWeights->empty()) ? draw.MorphWeights->data() : nullptr;
 						const uint32_t mc = mp ? static_cast<uint32_t>(draw.MorphWeights->size()) : 0u;
 						if (draw.Skinned || draw.MeshAsset->GetVertexLayoutId() == Mesh::kVertexLayoutSkinned)
@@ -3756,6 +3788,7 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 						}
 						else
 						{
+							ClothRenderer::DrawTimer timer(draw.WorldSpaceCloth ? m_ClothRenderer.get() : nullptr, ClothRenderer::Pass::Velocity);
 							Renderer3D::SubmitVelocity(draw.MeshAsset, draw.SubmeshIndex, *draw.Model, prevM, mp, mc);
 						}
 					}
@@ -3788,7 +3821,8 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 				for (const uint32_t drawIndex : visibleDraws)
 				{
 					const FrameMeshDraw& draw = draws[drawIndex];
-					if (!draw.Model || draw.Entity == entt::null) continue;
+					// Never overwrite a co-located skinned model's history with identity.
+					if (draw.WorldSpaceCloth || !draw.Model || draw.Entity == entt::null) continue;
 					const uint32_t eid = static_cast<uint32_t>(draw.Entity);
 					nextModels[eid] = *draw.Model;
 					if (draw.Skinned && draw.Palette && !draw.Palette->empty() && nextPalettes.find(eid) == nextPalettes.end())
@@ -4060,6 +4094,8 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 			RenderDebug(camera, cameraTransform);
 		}
 		RenderGroundGrid(camera, cameraTransform);
+		if (m_ClothRenderer)
+			ClothRenderer::DrawDebug(*m_ActiveScene, m_Options.OverlayUiScale);
 		Render2DLighting(camera, cameraTransform);
 		RenderGeometry(camera, cameraTransform);
 		RenderDecals(camera, cameraTransform);
@@ -4085,6 +4121,8 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 
 		Renderer2D::EndScene();
 		m_CommandBuffers[slot]->EndRenderPass();
+		if (m_ClothRenderer)
+			m_ClothRenderer->EndTiming();
 		EndGpuTiming(slot);
 		{
 			Rhi::ResourceBarrier barrier;
@@ -8469,7 +8507,8 @@ WLD_CORE_INFO("[msaa] Scene render pass: HDR + overlay {0}x MSAA, resolving to s
 			{
 				if (const auto* cloth = reg.try_get<CharacterClothComponent>(handle))
 				{
-					if (cloth->Enabled != 0 && cloth->ShowCollisionCapsules != 0)
+					const auto* activeCloth = reg.try_get<ClothComponent>(handle);
+					if (cloth->Enabled != 0 && cloth->ShowCollisionCapsules != 0 && (!activeCloth || !activeCloth->Enabled))
 					{
 						std::vector<ClothBodyCapsule> capsules;
 						CharacterClothSystem::GatherCollisionCapsules(*m_ActiveScene, handle, capsules);

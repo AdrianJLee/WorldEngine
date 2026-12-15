@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -183,6 +184,23 @@ int main()
 
 			DirectoryProvider provider(root);
 			CHECK(provider.SourceType() == Source::Directory);
+
+			// A fresh mount is shared by foreground header reads and asynchronous mesh loads.
+			std::promise<void> start;
+			auto ready = start.get_future().share();
+			std::vector<std::future<bool>> reads;
+			for (unsigned i = 0; i < 8; ++i)
+				reads.emplace_back(std::async(std::launch::async, [&, ready, i] {
+					std::error_code error;
+					StatInfo info;
+					std::vector<uint8_t> data;
+					ready.wait();
+					if (i % 2)
+						return provider.Stat("a.txt", info, error) && info.size == 5 && !info.isDirectory;
+					return provider.Open("sub/b.txt", data, error) && AsString(data) == "world";
+				}));
+			start.set_value();
+			for (auto& read : reads) CHECK(read.get());
 
 			std::vector<uint8_t> bytes;
 			CHECK(provider.Open("a.txt", bytes, ec));

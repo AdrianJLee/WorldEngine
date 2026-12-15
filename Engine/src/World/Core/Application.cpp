@@ -16,6 +16,10 @@
 #include "World/WUI/WuiRhiBackend.h"
 
 #include <GLFW/glfw3.h>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <locale>
 
 
 namespace World
@@ -30,6 +34,32 @@ namespace World
 			return value != nullptr && value[0] != '\0' && value[0] != '0';
 		}();
 		uint64_t s_LastJobStatsStamp = ~0ull;
+
+		// Capture complete start-to-start intervals, including the platform swap
+		// and event pump. Defer disk IO until shutdown to keep it off the hot path.
+		struct FrameTimingRecord
+		{
+			double Start, Update, Ui, Present, Window;
+		};
+
+		void SaveFrameTimings(const std::string& path, const std::vector<FrameTimingRecord>& frames, double last)
+		{
+			std::ofstream out(std::filesystem::u8path(path),std::ios::trunc);
+			out.imbue(std::locale::classic());
+			out << "frame,start_ms,interval_ms,begin_ms,update_ms,ui_ms,present_ms,window_ms\n"
+				<< std::fixed << std::setprecision(6);
+			for (size_t i = 0; i < frames.size(); ++i)
+			{
+				const auto& row = frames[i];
+				const double end = i + 1 < frames.size() ? frames[i+1].Start : last;
+				out << (i+1) << ',' << (row.Start - frames.front().Start)*1000. << ',' << (end - row.Start)*1000.
+					<< ',' << (row.Update - row.Start)*1000. << ',' << (row.Ui - row.Update)*1000.
+					<< ',' << (row.Present - row.Ui)*1000. << ',' << (row.Window - row.Present)*1000.
+					<< ',' << (end - row.Window)*1000. << '\n';
+			}
+			out.close();
+			if (!out) WLD_CORE_WARN("[frame-timing] Failed to write {0}",path);
+		}
 	}
 
 	Application& Application::Get()
@@ -136,9 +166,21 @@ namespace World
 		if (!JobSystem::IsRunning())
 			JobSystem::Init();
 		Profiling::Telemetry::Init();
+		const char* csv = std::getenv("WLD_FRAME_TIMING_CSV");
+		const std::string timingPath = csv ? csv : "";
+		std::vector<FrameTimingRecord> samples;
+		constexpr size_t maxSamples = 65536;
+		if (!timingPath.empty()) samples.reserve(maxSamples);
+		double endRecord = 0.;
 
 		while (m_Running)
 		{
+			FrameTimingRecord* sample = nullptr;
+			if (!timingPath.empty() && samples.size() < maxSamples)
+			{
+				const auto start = glfwGetTime();
+				sample = &samples.emplace_back(FrameTimingRecord{start,start,start,start,start});
+			}
 			WLD_TRACE_SCOPE("RunLoop");
 			Profiling::Telemetry::BeginFrame();
 
@@ -169,6 +211,7 @@ namespace World
 				}
 				{
 					WLD_TRACE_SCOPE("LayerStack OnUpdate");
+					if (sample) sample->Update = glfwGetTime();
 					for (Layer* layer : m_LayerStack)
 					{
 						tracePhase(("OnUpdate " + std::string(layer->GetName())).c_str());
@@ -178,6 +221,7 @@ namespace World
 
 				{
 					WLD_TRACE_SCOPE("LayerStack UiFrame");
+					if (sample) sample->Ui = glfwGetTime();
 					for (Layer* layer : m_LayerStack)
 					{
 						tracePhase(("OnUiFrame " + std::string(layer->GetName())).c_str());
@@ -187,6 +231,7 @@ namespace World
 				Input::ResetScrollDelta();
 				Input::UpdateFrameInputState();
 				tracePhase("Renderer::EndFramePresent");
+				if (sample) sample->Present = glfwGetTime();
 				{
 					WLD_TRACE_SCOPE("Renderer.EndFramePresent");
 					Renderer::EndFramePresent();
@@ -199,6 +244,7 @@ namespace World
 			}
 
 
+			if (sample) sample->Window = glfwGetTime();
 			m_Window->OnUpdate();
 			m_Window->SyncCursorState();
 
@@ -215,7 +261,9 @@ namespace World
 					WLD_CORE_INFO("[jobs] {0}", JobSystem::DescribeStats());
 				}
 			}
+			if (sample) endRecord = glfwGetTime();
 		}
+		if (!samples.empty()) SaveFrameTimings(timingPath,samples,endRecord);
 		Shutdown();
 	}
 

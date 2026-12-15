@@ -1,0 +1,42 @@
+ChunkID: 0
+Entity:
+  World::UUIDComponent:
+    ID:
+      m_UUID: 986150000000000020
+  World::TagComponent:
+    Tag: "Suspended canvas"
+  World::TransformComponent:
+    Location: [0, 1, 0]
+    Rotation: [0, 0, 0, 1]
+    Scale: [1, 1, 1]
+  World::ClothComponent:
+    Fabric: "cloth/net.wcloth"
+    TargetEntityUuid: 0
+    Width: 1.8
+    Length: 1.8
+    WindScale: 0
+    Columns: 33
+    Rows: 33
+    Shape: 5
+    Preset: 5
+    Enabled: 1
+    Detail: 4
+    AutoLod: 0
+  World::ClothInteractionComponent:
+    GravityScale: 1
+    CapsuleRadius: 0.09
+    CollisionGroup: 1
+    CollideSkeleton: 0
+    CollideWorld: 1
+    SelfCollision: 1
+    InterCollision: 1
+    TwoWay: 1
+    Tearing: 0
+    Cutting: 1
+    Substeps: 4
+    Iterations: 2
+    OverrideMaterial: 0
+    Enabled: 1
+    AllowGrab: 1
+  World::LevelEntityComponent:
+    DataLayerMask: 8

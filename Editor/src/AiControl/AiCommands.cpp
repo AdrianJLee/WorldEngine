@@ -33,6 +33,7 @@
 #include "World/Audio/SoundEvent.h"
 #include "World/Audio/AudioNullBackend.h"
 #include "World/Ai/CommandRegistry.h"
+#include "World/Ai/ClothCommands.h"
 #include "World/Physics/PhysicsMaterial.h"
 
 #include <algorithm>
@@ -525,8 +526,9 @@ namespace World
 		}
 
 		const Schema::TypeSchema* FindComponentSchema(const Schema::SchemaRegistry& schemas,
-			const std::string& name)
+			const std::string& requested)
 		{
+			const std::string name(Ai::ClothCommands::ComponentName(requested));
 			if (const Schema::TypeSchema* exact = schemas.Find(name))
 				return exact;
 			for (const Schema::TypeSchema* schema : schemas.List(Schema::TypeCategory::Component))
@@ -1073,6 +1075,11 @@ namespace World
 		using World::Ai::CommandEffect;
 		using World::Ai::CommandScope;
 
+		Ai::ClothCommands::RegisterAll([&](const char* name, const char* help, CommandEffect effect, const std::string& schema)
+		{
+			addCmd(name, help, effect, CommandScope::EditorOnly, schema);
+		});
+
 		addCmd("ui.open", "Open a panel by id or path.", CommandEffect::Write, CommandScope::EditorOnly, "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"}}}");
 		addCmd("ui.close", "Close an open panel by id.", CommandEffect::Write, CommandScope::EditorOnly, "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"}}}");
 		addCmd("ui.invoke", "Invoke an accessible UI widget by id or label.", CommandEffect::Exec, CommandScope::EditorOnly, "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"label\":{\"type\":\"string\"},\"value\":{\"type\":\"string\"}}}");
@@ -1165,6 +1172,15 @@ namespace World
 	{
 		EnsureAiCommandsRegistered();
 
+		if (cmd.rfind("cloth.", 0) == 0)
+		{
+			// Route direct socket requests through the same role and stage checks
+			// as registry clients before touching transient solver state.
+			if (!s_InEditorCommandDispatch)
+				return Ai::CommandRegistry::Get().Dispatch(cmd, args, result, error);
+			return Ai::ClothCommands::Execute(cmd, args, m_ActiveScene.get(), m_SelectedEntity,
+				m_SceneState == SceneState::Edit, false, result, error);
+		}
 		if (cmd == "ai.capabilities")
 		{
 			return World::Ai::CommandRegistry::Get().Dispatch(cmd, args, result, error);
@@ -2116,9 +2132,12 @@ namespace World
 			}
 			const std::string property = arg("property");
 			const std::string value = arg("value");
+			// A cloth bound to a mesh can override its material independently.
+			// Explicit cloth fields must never fall through to scene shortcuts.
+			const bool clothField = Ai::ClothCommands::IsCloth(arg("component"));
 			auto& registry = m_ActiveScene->GetRegistry();
 			const entt::entity handle = static_cast<entt::entity>(target);
-			if (property == "Tag")
+			if (!clothField && property == "Tag")
 			{
 				if (auto* tag = registry.try_get<TagComponent>(handle))
 				{
@@ -2128,7 +2147,7 @@ namespace World
 					return true;
 				}
 			}
-			if (auto* transform = registry.try_get<TransformComponent>(handle))
+			if (auto* transform = registry.try_get<TransformComponent>(handle); transform && !clothField)
 			{
 				glm::vec3 vector { 0.0f };
 				if (property == "Location" || property == "Rotation" || property == "Scale")
@@ -2149,7 +2168,7 @@ namespace World
 					return true;
 				}
 			}
-			if (auto* mesh = registry.try_get<MeshRendererComponent>(handle))
+			if (auto* mesh = registry.try_get<MeshRendererComponent>(handle); mesh && !clothField)
 			{
 				if (property == "Material")
 				{
@@ -2221,7 +2240,10 @@ namespace World
 				}
 				Schema::Value parsed;
 				std::string parseError;
-				if (!ParseSchemaFieldValue(*field, value, &parsed, &parseError))
+				const bool parsedOk = Ai::ClothCommands::IsCloth(schema->Id.Name) && field->K != Schema::Kind::Asset
+					? Ai::ClothCommands::ParseNumericField(*field, value, parsed, parseError)
+					: ParseSchemaFieldValue(*field, value, &parsed, &parseError);
+				if (!parsedOk)
 				{
 					error = parseError.empty()
 						? ("field '" + field->Name + "' rejected the value") : parseError;

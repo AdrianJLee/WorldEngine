@@ -1,0 +1,20 @@
+ChunkID: 0
+Entity:
+  World::UUIDComponent:
+    ID:
+      m_UUID: 986150000000000011
+  World::TagComponent:
+    Tag: "Studio cross breeze"
+  World::TransformComponent:
+    Location: [0.3, 1.2, 0.0]
+    Rotation: [0, 0, 0, 1]
+    Scale: [1, 1, 1]
+  World::LocalWindComponent:
+    Direction: [0.64, 0.07, 0.77]
+    Radius: 3.5
+    Strength: 2.35
+    Speed: 2.8
+    Decay: 1.25
+    Type: 0
+  World::LevelEntityComponent:
+    DataLayerMask: 22

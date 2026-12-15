@@ -3,6 +3,7 @@
 #include "World/Ai/SceneAuthoring.h"
 
 #include "World/Ai/CommandRegistry.h"
+#include "World/Ai/ClothCommands.h"
 #include "World/Core/UUID.h"
 #include "World/Core/WorldContext.h"
 #include "World/Level/Authoring/LevelPackage.h"
@@ -272,7 +273,7 @@ namespace World::Ai
 				return "SoftBodyComponent";
 			if (lower == "destructible" || lower == "destructiblecomponent")
 				return "DestructibleComponent";
-			return name;
+			return std::string(ClothCommands::ComponentName(name));
 		}
 
 		const Schema::TypeSchema* FindSchema(Schema::SchemaRegistry& schemas, const std::string& name)
@@ -554,6 +555,14 @@ namespace World::Ai
 			add(name, description, CommandEffect::Read, params, std::move(handler));
 		};
 
+		ClothCommands::RegisterAll([&](const char* name, const char* help, CommandEffect effect, const std::string& schema)
+		{
+			add(name, help, effect, schema.c_str(), [name](const auto& args, std::string& result, std::string& error)
+			{
+				return ClothCommands::Execute(name, args, SceneAuthoring::Get().GetScene(), {}, true, true, result, error);
+			});
+		});
+
 		addWrite("scene.open", "Open a real level package (.wlevel) into the headless authoring scene.",
 			R"raw({"type":"object","properties":{"path":{"type":"string"}},"required":["path"]})raw",
 			[](const std::map<std::string, std::string>& args, std::string& result, std::string& error)
@@ -681,6 +690,7 @@ namespace World::Ai
 				const std::string property = Arg(args, "property");
 				const std::string valueText = Arg(args, "value");
 				const std::string componentName = Arg(args, "component");
+				const bool clothField = ClothCommands::IsCloth(componentName);
 				if (property.empty())
 				{
 					error = "property is required";
@@ -690,7 +700,7 @@ namespace World::Ai
 				auto& registry = self.GetScene()->GetRegistry();
 				const entt::entity handle = static_cast<entt::entity>(target);
 
-				if (property == "Tag")
+				if (!clothField && property == "Tag")
 				{
 					auto* tag = registry.try_get<TagComponent>(handle);
 					if (!tag) { error = "entity has no TagComponent"; return false; }
@@ -702,7 +712,7 @@ namespace World::Ai
 
 				for (const char* transformField : { "Location", "Rotation", "Scale" })
 				{
-					if (property != transformField)
+					if (clothField || property != transformField)
 						continue;
 					glm::vec3 vec { 0.0f };
 					if (!ParseVec3(valueText, vec)) { error = "value must be 'x,y,z'"; return false; }
@@ -772,7 +782,10 @@ namespace World::Ai
 
 				Schema::Value parsed;
 				std::string parseError;
-				if (!ParseSchemaValue(*field, valueText, parsed, parseError))
+				const bool parsedOk = ClothCommands::IsCloth(schema->Id.Name) && field->K != Schema::Kind::Asset
+					? ClothCommands::ParseNumericField(*field, valueText, parsed, parseError)
+					: ParseSchemaValue(*field, valueText, parsed, parseError);
+				if (!parsedOk)
 				{
 					error = parseError;
 					return false;

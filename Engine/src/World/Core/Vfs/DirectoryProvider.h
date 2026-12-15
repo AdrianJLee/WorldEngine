@@ -18,6 +18,6 @@ namespace World::Vfs
 		const std::filesystem::path& CanonicalRoot() const;
 
 		std::filesystem::path m_Root;
-		mutable std::filesystem::path m_CanonicalRoot;
+		std::filesystem::path m_CanonicalRoot;
 	};
 }

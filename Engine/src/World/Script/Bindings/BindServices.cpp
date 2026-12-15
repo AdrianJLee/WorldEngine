@@ -10,6 +10,7 @@
 
 #include "World/Gameplay/Runtime/GameApp.h"
 #include "World/Gameplay/Framework/InputMap.h"
+#include "World/Gameplay/Framework/InputSystem.h"
 #include "World/Gameplay/Framework/LevelService.h"
 #include "World/Gameplay/Framework/SaveService.h"
 #include "World/Gameplay/Framework/TimerSystem.h"
@@ -361,7 +362,7 @@ namespace World
 			return ScriptValue::Number(static_cast<double>(scale));
 		}
 
-		ScriptValue InputViewportSizeImpl(const ScriptValue* args, std::size_t count)
+		ScriptValue InputWindowPixels(const ScriptValue* args, std::size_t count)
 		{
 			NormalizeArgs(args, count);
 			(void)args; (void)count;
@@ -388,7 +389,33 @@ namespace World
 		ScriptValue InputWindowSizeImpl(const ScriptValue* args, std::size_t count)
 		{
 			NormalizeArgs(args, count);
-			return InputViewportSizeImpl(args, count);
+			return InputWindowPixels(args,count);
+		}
+
+		ScriptValue InputViewportSizeImpl(const ScriptValue* args, std::size_t count)
+		{
+			auto* scene = ScriptEngine::GetActiveScene();
+			if (!scene) return InputWindowPixels(args,count);
+			glm::vec2 point, extent;
+			Gameplay::InputSystem::ViewportPointer(*scene,point,extent);
+			return LuaTypeDetail::NewUserdataOf(ScriptEngine::GetBindingContext(), "vec2", extent);
+		}
+
+		ScriptValue InputViewportPointerImpl(const ScriptValue* args, std::size_t count)
+		{
+			NormalizeArgs(args,count);
+			if (count != 0) throw std::logic_error("Input.ViewportPointer takes no arguments");
+			auto* scene = ScriptEngine::GetActiveScene();
+			glm::vec2 point(0.f), extent(0.f);
+			const bool active = scene && Gameplay::InputSystem::ViewportPointer(*scene,point,extent) &&
+				!Wui::WuiTextFocus::Get().Active();
+			auto result = ScriptEngine::GetState().CreateTable();
+			result.SetField("x",ScriptValue::Number(point.x));
+			result.SetField("y",ScriptValue::Number(point.y));
+			result.SetField("width",ScriptValue::Number(extent.x));
+			result.SetField("height",ScriptValue::Number(extent.y));
+			result.SetField("active",ScriptValue::Boolean(active));
+			return result.ToValue();
 		}
 
 		ScriptValue InputSetCursorVisibleImpl(const ScriptValue* args, std::size_t count)
@@ -1531,6 +1558,8 @@ const ScriptServiceBinding* GameplayServiceBindings(std::size_t* count)
 				return InputMouseButtonJustReleasedImpl(args, count);
 			}, inputMouseButtonParam, 1, 1, "boolean",
 				"Alias for MouseButtonJustReleased." },
+			{ "ViewportPointer", InputViewportPointerImpl, nullptr, 0, 0, "table",
+				"Viewport-local pointer in physical pixels {x,y,width,height,active}. Use with Camera.ScreenPointToRay. Inactive outside the game view or during UI capture." },
 		};
 
 		static const ScriptServiceParam timeScaleParam[] = {

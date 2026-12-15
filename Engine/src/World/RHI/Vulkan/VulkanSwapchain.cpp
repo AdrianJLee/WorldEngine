@@ -46,6 +46,8 @@ namespace World::Rhi::Vulkan
 		info.imageExtent = { m_Extent.Width, m_Extent.Height };
 		info.imageArrayLayers = 1;
 		info.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+		if (capabilities.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT)
+			info.imageUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
 		info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
 		info.preTransform = capabilities.currentTransform;
 		info.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
@@ -83,7 +85,9 @@ namespace World::Rhi::Vulkan
 		imageDesc.Type = TextureType::Texture2D;
 		imageDesc.Format = Format::B8G8R8A8_UNORM;
 		imageDesc.Extent = { m_Extent.Width, m_Extent.Height, 1 };
-		imageDesc.Usage = TextureUsageColorAttachment | TextureUsageSampled;
+		imageDesc.Usage = TextureUsageColorAttachment;
+		if (info.imageUsage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT)
+			imageDesc.Usage |= TextureUsageTransferSrc;
 		m_ImageTextures.clear();
 		m_ImageTextures.reserve(m_Images.size());
 		for (VkImage image : m_Images)

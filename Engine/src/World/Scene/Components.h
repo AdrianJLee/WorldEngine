@@ -1058,6 +1058,144 @@ namespace World
 	static_assert(offsetof(PoseSpaceDeformerComponent, Enabled) == 43, "PoseSpaceDeformerComponent.Enabled at 43");
 	static_assert(offsetof(PoseSpaceDeformerComponent, ActivePoseCount) == 44, "PoseSpaceDeformerComponent.ActivePoseCount at 44");
 
+	struct ClothComponent
+	{
+		AssetRef Fabric {};
+		AssetRef Material {};
+		uint64_t TargetEntityUuid { 0 };
+		float Width { 1.6f };
+		float Length { 1.2f };
+		float WindScale { 1.0f };
+		int32_t TargetSubmesh { -1 };
+		uint8_t Columns { 33 };
+		uint8_t Rows { 33 };
+		uint8_t Shape { 0 };
+		uint8_t Preset { 2 };
+		uint8_t Enabled { 1 };
+		uint8_t Detail { 4 };
+		uint8_t DebugView { 0 };
+		uint8_t AutoLod { 1 };
+
+		WE_SCHEMA_BODY(World, ClothComponent, Component)
+			WE_SCHEMA_META(Category("Physics"), Doc("Real-time fabric geometry, binding and display."))
+			WE_FIELD(Fabric, Asset, Id(0x434C4F54480001), Of("Cloth"), Doc("Editable cloth asset. Empty uses the procedural preset."));
+			WE_FIELD(Material, Asset, Id(0x434C4F54480002), Of("Material"), Doc("Double-sided fabric material override."));
+			WE_FIELD(TargetEntityUuid, UInt64, Id(0x434C4F54480003), Default(0), Doc("Animated binding target. Zero uses the owner."));
+			WE_FIELD(Width, Float, Id(0x434C4F54480004), Range(0.05f, 100.0f), Default(1.6f), Doc("Unscaled width in metres."));
+			WE_FIELD(Length, Float, Id(0x434C4F54480005), Range(0.05f, 100.0f), Default(1.2f), Doc("Unscaled drop or depth in metres."));
+			WE_FIELD(WindScale, Float, Id(0x434C4F54480006), Range(0.0f, 5.0f), Default(1.0f), Doc("Coupling to weather and local wind."));
+			WE_FIELD(TargetSubmesh, Int32, Id(0x434C4F54480007), Default(-1), Doc("Source mesh submesh for the custom preset."));
+			WE_FIELD(Columns, UInt8, Id(0x434C4F54480008), Range(3, 128), Default(33), Doc("Simulation grid columns."));
+			WE_FIELD(Rows, UInt8, Id(0x434C4F54480009), Range(3, 128), Default(33), Doc("Simulation grid rows."));
+			WE_FIELD(Shape, UInt8, Id(0x434C4F5448000A), Range(0, 7), Default(0), Doc("0 curtain, 1 flag, 2 cape, 3 skirt, 4 tablecloth, 5 cargo net, 6 custom mesh, 7 scarf."));
+			WE_FIELD(Preset, UInt8, Id(0x434C4F5448000B), Range(0, 5), Default(2), Doc("0 silk, 1 cotton, 2 linen, 3 denim, 4 leather, 5 canvas."));
+			WE_FIELD(Enabled, UInt8, Id(0x434C4F5448000C), Default(1), Doc("Enable simulation."));
+			WE_FIELD(Detail, UInt8, Id(0x434C4F5448000D), Range(1, 6), Default(4), Doc("Render subdivision factor along each triangle edge."));
+			WE_FIELD(DebugView, UInt8, Id(0x434C4F5448000E), Range(0, 6), Default(0), Doc("0 off, 1 topology, 2 pins, 3 stress, 4 collision, 5 contacts, 6 weights."));
+			WE_FIELD(AutoLod, UInt8, Id(0x434C4F5448000F), Default(1), Doc("Adapt visual detail and secondary simulation at distance."));
+		WE_SCHEMA_END
+	};
+	static_assert(sizeof(ClothComponent) == 64 && std::is_trivially_copyable_v<ClothComponent>);
+	static_assert(offsetof(ClothComponent, Fabric) == 0);
+	static_assert(offsetof(ClothComponent, Material) == 16);
+	static_assert(offsetof(ClothComponent, TargetEntityUuid) == 32);
+	static_assert(offsetof(ClothComponent, Width) == 40);
+	static_assert(offsetof(ClothComponent, Length) == 44);
+	static_assert(offsetof(ClothComponent, WindScale) == 48);
+	static_assert(offsetof(ClothComponent, TargetSubmesh) == 52);
+	static_assert(offsetof(ClothComponent, Columns) == 56);
+	static_assert(offsetof(ClothComponent, Rows) == 57);
+	static_assert(offsetof(ClothComponent, Shape) == 58);
+	static_assert(offsetof(ClothComponent, Preset) == 59);
+	static_assert(offsetof(ClothComponent, Enabled) == 60);
+	static_assert(offsetof(ClothComponent, Detail) == 61);
+	static_assert(offsetof(ClothComponent, DebugView) == 62);
+	static_assert(offsetof(ClothComponent, AutoLod) == 63);
+
+	struct ClothInteractionComponent
+	{
+		float Density { 0.24f };
+		float WarpCompliance { 0.0000001f };
+		float WeftCompliance { 0.0000002f };
+		float ShearCompliance { 0.00003f };
+		float BendCompliance { 0.004f };
+		float Damping { 1.5f };
+		float Friction { 0.45f };
+		float Thickness { 0.003f };
+		float TearStrain { 0.45f };
+		float AirDrag { 1.0f };
+		float GravityScale { 1.0f };
+		float CapsuleRadius { 0.09f };
+		uint32_t CollisionGroup { 1 };
+		uint8_t CollideSkeleton { 1 };
+		uint8_t CollideWorld { 1 };
+		uint8_t SelfCollision { 1 };
+		uint8_t InterCollision { 1 };
+		uint8_t TwoWay { 0 };
+		uint8_t Tearing { 0 };
+		uint8_t Cutting { 0 };
+		uint8_t Substeps { 4 };
+		uint8_t Iterations { 2 };
+		uint8_t OverrideMaterial { 0 };
+		uint8_t Enabled { 1 };
+		uint8_t AllowGrab { 1 };
+
+		WE_SCHEMA_BODY(World, ClothInteractionComponent, Component)
+			WE_SCHEMA_META(Category("Physics"), Doc("Cloth contact, fabric overrides and interactive destruction."))
+			WE_FIELD(Density, Float, Id(0x434C4F54490001), Range(0.01f, 5.0f), Default(0.24f), Doc("Mass per surface area in kg/m2."));
+			WE_FIELD(WarpCompliance, Float, Id(0x434C4F54490002), Range(0.0f, 0.01f), Default(0.0000001f), Doc("Warp stretch compliance."));
+			WE_FIELD(WeftCompliance, Float, Id(0x434C4F54490003), Range(0.0f, 0.01f), Default(0.0000002f), Doc("Weft stretch compliance."));
+			WE_FIELD(ShearCompliance, Float, Id(0x434C4F54490004), Range(0.0f, 0.1f), Default(0.00003f), Doc("In-plane shear compliance."));
+			WE_FIELD(BendCompliance, Float, Id(0x434C4F54490005), Range(0.0f, 1.0f), Default(0.004f), Doc("Dihedral bending compliance."));
+			WE_FIELD(Damping, Float, Id(0x434C4F54490006), Range(0.0f, 30.0f), Default(1.5f), Doc("Velocity damping per second."));
+			WE_FIELD(Friction, Float, Id(0x434C4F54490007), Range(0.0f, 2.0f), Default(0.45f), Doc("Contact friction coefficient."));
+			WE_FIELD(Thickness, Float, Id(0x434C4F54490008), Range(0.0001f, 0.1f), Default(0.003f), Doc("Collision thickness in metres."));
+			WE_FIELD(TearStrain, Float, Id(0x434C4F54490009), Range(0.01f, 5.0f), Default(0.45f), Doc("Tensile strain threshold for tearing."));
+			WE_FIELD(AirDrag, Float, Id(0x434C4F5449000A), Range(0.0f, 5.0f), Default(1.0f), Doc("Aerodynamic drag coefficient."));
+			WE_FIELD(GravityScale, Float, Id(0x434C4F5449000B), Range(0.0f, 5.0f), Default(1.0f), Doc("Scene gravity scale."));
+			WE_FIELD(CapsuleRadius, Float, Id(0x434C4F5449000C), Range(0.005f, 1.0f), Default(0.09f), Doc("Base bone collider radius in metres."));
+			WE_FIELD(CollisionGroup, UInt32, Id(0x434C4F5449000D), Default(1), Doc("Bit mask for inter-cloth collision."));
+			WE_FIELD(CollideSkeleton, UInt8, Id(0x434C4F5449000E), Default(1), Doc("Enable skeletal collision."));
+			WE_FIELD(CollideWorld, UInt8, Id(0x434C4F5449000F), Default(1), Doc("Enable rigid and terrain collisions."));
+			WE_FIELD(SelfCollision, UInt8, Id(0x434C4F54490010), Default(1), Doc("Prevent self intersection."));
+			WE_FIELD(InterCollision, UInt8, Id(0x434C4F54490011), Default(1), Doc("Collide with other cloth layers."));
+			WE_FIELD(TwoWay, UInt8, Id(0x434C4F54490012), Default(0), Doc("Transfer impulses to dynamic bodies at their contact points."));
+			WE_FIELD(Tearing, UInt8, Id(0x434C4F54490013), Default(0), Doc("Allow stress to split the mesh."));
+			WE_FIELD(Cutting, UInt8, Id(0x434C4F54490014), Default(0), Doc("Allow cutting strokes."));
+			WE_FIELD(Substeps, UInt8, Id(0x434C4F54490015), Range(1, 12), Default(4), Doc("Substeps per fixed tick."));
+			WE_FIELD(Iterations, UInt8, Id(0x434C4F54490016), Range(1, 16), Default(2), Doc("Constraint iterations per substep."));
+			WE_FIELD(OverrideMaterial, UInt8, Id(0x434C4F54490017), Default(0), Doc("Use instance material values instead of the fabric preset or asset."));
+			WE_FIELD(Enabled, UInt8, Id(0x434C4F54490018), Default(1), Doc("Enable contacts and interaction."));
+			WE_FIELD(AllowGrab, UInt8, Id(0x434C4F54490019), Default(1), Doc("Allow world-space grab constraints."));
+		WE_SCHEMA_END
+	};
+	static_assert(sizeof(ClothInteractionComponent) == 64 && std::is_trivially_copyable_v<ClothInteractionComponent>);
+	static_assert(offsetof(ClothInteractionComponent, Density) == 0);
+	static_assert(offsetof(ClothInteractionComponent, WarpCompliance) == 4);
+	static_assert(offsetof(ClothInteractionComponent, WeftCompliance) == 8);
+	static_assert(offsetof(ClothInteractionComponent, ShearCompliance) == 12);
+	static_assert(offsetof(ClothInteractionComponent, BendCompliance) == 16);
+	static_assert(offsetof(ClothInteractionComponent, Damping) == 20);
+	static_assert(offsetof(ClothInteractionComponent, Friction) == 24);
+	static_assert(offsetof(ClothInteractionComponent, Thickness) == 28);
+	static_assert(offsetof(ClothInteractionComponent, TearStrain) == 32);
+	static_assert(offsetof(ClothInteractionComponent, AirDrag) == 36);
+	static_assert(offsetof(ClothInteractionComponent, GravityScale) == 40);
+	static_assert(offsetof(ClothInteractionComponent, CapsuleRadius) == 44);
+	static_assert(offsetof(ClothInteractionComponent, CollisionGroup) == 48);
+	static_assert(offsetof(ClothInteractionComponent, CollideSkeleton) == 52);
+	static_assert(offsetof(ClothInteractionComponent, CollideWorld) == 53);
+	static_assert(offsetof(ClothInteractionComponent, SelfCollision) == 54);
+	static_assert(offsetof(ClothInteractionComponent, InterCollision) == 55);
+	static_assert(offsetof(ClothInteractionComponent, TwoWay) == 56);
+	static_assert(offsetof(ClothInteractionComponent, Tearing) == 57);
+	static_assert(offsetof(ClothInteractionComponent, Cutting) == 58);
+	static_assert(offsetof(ClothInteractionComponent, Substeps) == 59);
+	static_assert(offsetof(ClothInteractionComponent, Iterations) == 60);
+	static_assert(offsetof(ClothInteractionComponent, OverrideMaterial) == 61);
+	static_assert(offsetof(ClothInteractionComponent, Enabled) == 62);
+	static_assert(offsetof(ClothInteractionComponent, AllowGrab) == 63);
+
 	struct CharacterClothComponent
 	{
 		float StretchStiffness { 0.92f };           // 4B  (offset 0: warp/weft XPBD stretch stiffness [0.05..1.0])

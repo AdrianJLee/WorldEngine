@@ -62,6 +62,7 @@ namespace World
 			case AssetCategory::UI:       return theme.Accent;
 			case AssetCategory::VFX:      return theme.Warning;
 			case AssetCategory::Sequence: return theme.Accent;
+			case AssetCategory::Cloth: return theme.Accent;
 			case AssetCategory::MotionMatching: return theme.Info;
 			default:                      return theme.TextMuted;
 			}
@@ -83,6 +84,7 @@ namespace World
 			case AssetCategory::UI:       return "UI";
 			case AssetCategory::VFX:      return "VFX";
 			case AssetCategory::Sequence: return "SEQ";
+			case AssetCategory::Cloth: return "CLO";
 			case AssetCategory::MotionMatching: return "MM";
 			default:                      return "MISC";
 			}
@@ -104,7 +106,8 @@ namespace World
 			"(UI)",
 			"(VFX)",
 			"(Sequence)",
-			"(MotionMatch)"
+			"(MotionMatch)",
+			"(Cloth)"
 		})
 	{
 		PopulateProjectAssets();

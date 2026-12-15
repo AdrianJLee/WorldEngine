@@ -1,0 +1,63 @@
+#pragma once
+#include "World/Asset/ClothAsset.h"
+#include "World/Animation/CharacterCloth.h"
+#include <entt.hpp>
+
+namespace World
+{
+	class Scene;
+	inline constexpr uint8_t MaxClothDetail = 6;
+	struct ClothFrame
+	{
+		// World-space simulation mesh. Render with identity, including bounds and motion.
+		std::vector<glm::vec3> Positions, PrevPositions, Normals;
+		std::vector<glm::vec4> Tangents;
+		std::vector<glm::vec2> TexCoords;
+		std::vector<uint32_t> Indices;
+		std::vector<float> Stress, Contact;
+		std::vector<ClothWeights> Weights;
+		std::vector<ClothBodyCapsule> Capsules;
+		std::string MaterialPath;
+		std::string Error;
+		uint64_t Revision = 0, TopologyRevision = 0;
+		float MaxPenetration = 0.0f, MaxSpeed = 0.0f, SolverMs = 0.0f;
+		uint32_t TornEdges = 0, CutSegments = 0;
+		uint8_t Detail = 1;
+		uint8_t WeightChannel = 0;
+		uint8_t Shape = 0, Preset = 2;
+		int32_t TargetSubmesh = -1;
+		bool Sleeping = false, WeightPreview = false, ReplacesSource = false;
+	};
+	struct ClothHit
+	{
+		glm::vec3 Point {0.0f};
+		float Distance = 0.0f;
+		uint32_t Vertex = UINT32_MAX, Triangle = UINT32_MAX;
+	};
+	class WLD_API ClothSystem
+	{
+	public:
+		static const ClothFrame* GetFrame(const Scene& scene, entt::entity entity);
+		static bool Raycast(const Scene& scene, entt::entity entity, const glm::vec3& origin, const glm::vec3& direction, ClothHit& hit);
+		static bool Grab(Scene& scene, entt::entity entity, uint32_t vertex, const glm::vec3& worldTarget);
+		static bool Release(Scene& scene, entt::entity entity);
+		static uint32_t Cut(Scene& scene, entt::entity entity, const glm::vec3& from, const glm::vec3& to, float radius);
+		static uint32_t CutStroke(Scene& scene, entt::entity entity, const std::vector<glm::vec3>& points, float radius);
+		static void Reset(Scene& scene, entt::entity entity);
+		static void SetPaused(Scene& scene, entt::entity entity, bool paused);
+		static void SetWeightChannel(Scene& scene, entt::entity entity, uint8_t channel);
+		// Editor-only visualization. Neither the component nor the saved asset is modified.
+		static void SetWeightPreview(Scene& scene, entt::entity entity, bool enabled);
+		static void SingleStep(Scene& scene, entt::entity entity);
+		static bool IsPaused(const Scene& scene, entt::entity entity);
+		// Gets the editable asset (same vertex ordering as the undeformed mesh). Applying it only affects this instance.
+		static bool GetAsset(const Scene& scene, entt::entity entity, Asset::ClothAsset& out);
+		static const Asset::ClothAsset* PeekAsset(const Scene& scene, entt::entity entity);
+		static bool SetPreviewAsset(Scene& scene, entt::entity entity, const Asset::ClothAsset& asset);
+		static void ClearPreviewAsset(Scene& scene, entt::entity entity);
+		static void InvalidateAsset(const std::string& path);
+		static void FixedUpdate(Scene& scene, float dt);
+		static void PrepareFrame(Scene& scene, float dt);
+		static void Clear(Scene& scene);
+	};
+}

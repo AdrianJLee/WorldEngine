@@ -1,6 +1,7 @@
 #include "World/Audio/AudioSystem.h"
 #include "EditorShell_Internal.h"
 #include "WUI/Panels/PhysicsMaterialEditorPanel.h"
+#include "WUI/Panels/ClothAuthoring.h"
 #include "WUI/Panels/SequencerPanel.h"
 #include "WUI/Panels/ParticleEditorPanel.h"
 #include "WUI/Panels/SoundEventEditorPanel.h"
@@ -814,6 +815,10 @@ void EditorShell::OpenAsset(const std::string& rawPath)
 	{
 		OpenScene(physPath.empty() ? p : physPath);
 		Notify("Loaded level: " + logical);
+	}
+	else if (ext == ".wcloth")
+	{
+		ClothAuthoring::Open(*this,logical);
 	}
 	else if (ext == ".wmat" || ext == ".slang")
 	{

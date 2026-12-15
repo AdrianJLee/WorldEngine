@@ -1,0 +1,42 @@
+ChunkID: 0
+Entity:
+  World::UUIDComponent:
+    ID:
+      m_UUID: 986150000000000006
+  World::TagComponent:
+    Tag: "Midnight skirt"
+  World::TransformComponent:
+    Location: [0, 0, 0]
+    Rotation: [0, 0, 0, 1]
+    Scale: [1, 1, 1]
+  World::ClothComponent:
+    Fabric: "cloth/skirt.wcloth"
+    TargetEntityUuid: 986150000000000004
+    Width: 1.1
+    Length: 0.72
+    WindScale: 0.65
+    Columns: 40
+    Rows: 27
+    Shape: 3
+    Preset: 0
+    Enabled: 1
+    Detail: 5
+    AutoLod: 0
+  World::ClothInteractionComponent:
+    GravityScale: 1
+    CapsuleRadius: 0.09
+    CollisionGroup: 1
+    CollideSkeleton: 1
+    CollideWorld: 1
+    SelfCollision: 1
+    InterCollision: 1
+    TwoWay: 0
+    Tearing: 0
+    Cutting: 1
+    Substeps: 2
+    Iterations: 3
+    OverrideMaterial: 0
+    Enabled: 1
+    AllowGrab: 1
+  World::LevelEntityComponent:
+    DataLayerMask: 2

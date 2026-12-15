@@ -1,0 +1,42 @@
+ChunkID: 0
+Entity:
+  World::UUIDComponent:
+    ID:
+      m_UUID: 986150000000000034
+  World::TagComponent:
+    Tag: "Signal flag"
+  World::TransformComponent:
+    Location: [0.14, 1.96, -0.78]
+    Rotation: [0, 0, 0, 1]
+    Scale: [1, 1, 1]
+  World::ClothComponent:
+    Fabric: "cloth/flag.wcloth"
+    TargetEntityUuid: 0
+    Width: 1.8
+    Length: 1.1
+    WindScale: 2
+    Columns: 33
+    Rows: 21
+    Shape: 1
+    Preset: 1
+    Enabled: 1
+    Detail: 4
+    AutoLod: 0
+  World::ClothInteractionComponent:
+    GravityScale: 1
+    CapsuleRadius: 0.09
+    CollisionGroup: 1
+    CollideSkeleton: 0
+    CollideWorld: 1
+    SelfCollision: 1
+    InterCollision: 1
+    TwoWay: 0
+    Tearing: 1
+    Cutting: 1
+    Substeps: 3
+    Iterations: 2
+    OverrideMaterial: 0
+    Enabled: 1
+    AllowGrab: 1
+  World::LevelEntityComponent:
+    DataLayerMask: 16

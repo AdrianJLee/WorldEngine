@@ -1,11 +1,14 @@
 #include "World/Ai/SceneAuthoring.h"
 #include "World/Ai/ChangesetTracker.h"
 #include "World/Ai/CommandRegistry.h"
+#include "World/Physics/ClothSystem.h"
 #include "World/Scene/Components.h"
+#include "World/Scene/Entity.h"
 #include "World/Utils/Paths.h"
 #include "World/WUI/WuiJson.h"
 
 #include <cstdio>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -21,6 +24,130 @@
 	} while (false)
 
 namespace fs = std::filesystem;
+
+static void TestClothCommands(const fs::path& project)
+{
+	using namespace World;
+	using namespace World::Ai;
+	using namespace World::Wui;
+	using Args = std::map<std::string, std::string>;
+	auto& registry = CommandRegistry::Get();
+	for (const auto* command : { "cloth.stats", "cloth.raycast", "cloth.grab", "cloth.release",
+		"cloth.cut", "cloth.pause", "cloth.step", "cloth.reset", "cloth.preview" })
+	{
+		const auto* desc = registry.GetDescriptor(command);
+		CHECK(desc && JsonValue::Parse(desc->paramsSchema, nullptr).has_value());
+		const bool read = desc->name == "cloth.stats" || desc->name == "cloth.raycast";
+		CHECK(desc->effect == (read ? CommandEffect::Read : CommandEffect::Exec));
+	}
+	auto run = [&](const char* command, Args args = {}, bool expectSuccess = true)
+	{
+		args.emplace("name", "ControlCurtain");
+		args.emplace("root", project.string());
+		std::string out, error;
+		const bool ok = registry.Dispatch(command, args, out, error);
+		if (ok != expectSuccess) std::fprintf(stderr, "%s: %s\n", command, error.c_str());
+		CHECK(ok == expectSuccess);
+		if (!ok) CHECK(!error.empty());
+		return out;
+	};
+	auto query = [&](const char* command, Args args = {})
+	{
+		auto json = JsonValue::Parse(run(command, std::move(args)), nullptr);
+		CHECK(json && json->type == JsonValue::Type::Object);
+		return *json;
+	};
+	auto field = [](const JsonValue& json, const char* key) -> const JsonValue&
+	{
+		const auto* value = json.Find(key);
+		CHECK(value != nullptr);
+		return *value;
+	};
+	const auto source = fs::absolute("templates/project-example/assets/cloth/curtain.wcloth");
+	fs::create_directories(project / "assets" / "cloth");
+	CHECK(fs::copy_file(source, project / "assets" / "cloth" / "curtain.wcloth"));
+	Asset::ClothAsset asset;
+	CHECK(Asset::ClothAssetIO::ReadFile(source.generic_u8string(), asset));
+
+	run("scene.create_level", { { "path", "ClothControl" }, { "id", "ClothControl" } });
+	run("scene.create_entity");
+	run("scene.add_component", { { "component", "Cloth" } });
+	run("scene.add_component", { { "component", "ClothInteraction" } });
+	run("scene.set", { { "component", "ClothComponent" }, { "property", "Fabric" }, { "value", "cloth/curtain.wcloth" } });
+	run("scene.set", { { "component", "ClothInteractionComponent" }, { "property", "Cutting" }, { "value", "1" } });
+	run("scene.set", { { "component", "ClothInteraction" }, { "property", "Cutting" }, { "value", "256" } }, false);
+	run("scene.set", { { "component", "ClothInteraction" }, { "property", "Substeps" }, { "value", "0" } }, false);
+	run("scene.set", { { "component", "Cloth" }, { "property", "Width" }, { "value", "nan" } }, false);
+	auto& authoring = SceneAuthoring::Get();
+	auto owner = authoring.ResolveEntity({ { "name", "ControlCurtain" } }, nullptr);
+	CHECK(owner.IsValid() && owner.GetComponent<ClothInteractionComponent>().Cutting == 1);
+	CHECK(owner.GetComponent<ClothComponent>().Fabric.Path == AssetRef::FromPath("cloth/curtain.wcloth").Path);
+	owner.GetComponent<ClothInteractionComponent>().Friction = 0.625f;
+	const auto before = query("scene.get");
+	const auto& components = field(before, "components");
+	CHECK(field(field(components, "World::ClothInteractionComponent"), "Friction").AsNumber() == 0.625);
+	const auto uuid = field(before, "uuid").AsString();
+	CHECK(!uuid.empty());
+	run("scene.save");
+	authoring.Close();
+	std::string error;
+	CHECK(authoring.Open("ClothControl", &error));
+	const auto reloaded = query("scene.get");
+	CHECK(field(reloaded, "uuid").AsString() == uuid);
+	const auto& restored = field(reloaded, "components");
+	for (const char* component : { "World::ClothComponent", "World::ClothInteractionComponent" })
+		CHECK(field(restored, component).Dump() == field(components, component).Dump());
+
+	run("cloth.preview", { { "enabled", "true" } });
+	run("cloth.pause", { { "paused", "1" } });
+	const auto i = asset.Indices.size() / 6 * 3;
+	const auto vertex = asset.Indices[i];
+	const auto index = std::to_string(vertex);
+	const auto p = asset.Vertices[vertex].Position;
+	const auto q = asset.Vertices[asset.Indices[i + 1]].Position;
+	const auto r = asset.Vertices[asset.Indices[i + 2]].Position;
+	const auto travel = glm::distance(p, q);
+	auto lo = p, hi = p;
+	for (const auto& v : asset.Vertices) { lo = glm::min(lo, v.Position); hi = glm::max(hi, v.Position); }
+	const auto reach = hi.z - lo.z + asset.Fabric.Thickness;
+	auto position = [](const glm::vec3& v)
+	{
+		return std::to_string(v.x) + "," + std::to_string(v.y) + "," + std::to_string(v.z);
+	};
+	const auto sample = query("cloth.stats", { { "uuid", uuid }, { "vertex", index } });
+	CHECK(field(sample, "ready").AsBool() && field(sample, "paused").AsBool());
+	CHECK(field(sample, "vertices").AsNumber() == asset.Vertices.size());
+	CHECK(field(sample, "pin").AsNumber() == 0.0);
+	const auto rayOrigin = 0.75f * p + 0.125f * (q + r) + glm::vec3(0, 0, reach);
+	const auto ray = query("cloth.raycast", { { "origin", position(rayOrigin) }, { "direction", "0,0,-1" } });
+	CHECK(field(ray, "hit").AsBool() && field(ray, "vertex").AsNumber() == vertex);
+	CHECK(std::abs(field(ray, "distance").AsNumber() - reach) < 1.e-4);
+	run("cloth.grab", { { "vertex", index }, { "target", "0,nan,0" } }, false);
+	run("cloth.stats", { { "handle", "invalid" } }, false);
+	run("cloth.stats", { { "vertex", std::to_string(asset.Vertices.size()) } }, false);
+	const auto target = p + glm::vec3(0.f, 0.f, travel);
+	run("cloth.grab", { { "vertex", index }, { "target", position(target) } });
+	run("cloth.step");
+	const auto moved = query("cloth.stats", { { "vertex", index } });
+	const auto& xyz = field(moved, "position").Array;
+	CHECK(xyz.size() == 3 && std::abs(xyz[2].AsNumber() - target.z) < 1.e-4);
+	CHECK(field(moved, "paused").AsBool() && field(moved, "maxSpeed").AsNumber() > 0);
+	run("cloth.release");
+	run("cloth.reset");
+	const float y = glm::mix(lo.y, hi.y, 0.463f), z = 0.5f * (lo.z + hi.z);
+	const auto cut = query("cloth.cut", {
+		{ "from", position({ lo.x - reach, y, z }) }, { "to", position({ hi.x + reach, y, z }) }, { "radius", std::to_string(reach) }
+	});
+	const auto split = query("cloth.stats");
+	CHECK(field(cut, "segments").AsNumber() > 0);
+	CHECK(field(split, "cutSegments").AsNumber() == field(cut, "segments").AsNumber());
+	CHECK(field(split, "topologyRevision").AsNumber() > field(moved, "topologyRevision").AsNumber());
+	CHECK(field(split, "triangles").AsNumber() > asset.Indices.size() / 3);
+	run("cloth.reset");
+	const auto reset = query("cloth.stats");
+	CHECK(field(reset, "triangles").AsNumber() == asset.Indices.size() / 3 && field(reset, "cutSegments").AsNumber() == 0);
+	CHECK(!authoring.IsDirty());
+}
 
 int main()
 {
@@ -258,6 +385,8 @@ int main()
 		CHECK(out.find("World::LightingSettingsComponent") != std::string::npos);
 	}
 
+	SceneAuthoring::Get().Close();
+	TestClothCommands(tempProj);
 	SceneAuthoring::Get().Close();
 	fs::remove_all(tempProj, ec);
 

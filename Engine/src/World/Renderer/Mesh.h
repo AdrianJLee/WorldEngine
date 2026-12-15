@@ -103,7 +103,7 @@ namespace World
 		const MeshVertexLayout& GetLayout() const { return m_Desc.Layout; }
 		uint32_t GetVertexLayoutId() const { return m_Desc.VertexLayoutId; }
 		uint32_t GetVertexCount() const;
-		uint32_t GetIndexCount() const { return static_cast<uint32_t>(m_Desc.Indices.size()); }
+		uint32_t GetIndexCount() const { return m_StreamIndexCount ? m_StreamIndexCount : static_cast<uint32_t>(m_Desc.Indices.size()); }
 		const MeshBounds& GetBounds() const { return m_Bounds; }
 
 		static Ref<Mesh> CreateUnitCube(float size = 1.0f);
@@ -158,6 +158,9 @@ namespace World
 		int32_t FindMorphTargetIndex(const std::string& name) const;
 
 	private:
+		// A streamed mesh has no CPU replica of the subdivided vertex or index buffers.
+		// ClothRenderer owns both the RHI buffers and this mesh's Renderer3D registration.
+		friend class ClothRenderer;
 		explicit Mesh(MeshDesc desc, MeshBounds bounds, std::vector<GpuVertexExt> vertexExt = {});
 		Mesh(MeshDesc desc, MeshBounds bounds, std::vector<MeshSubmesh> submeshes,
 			std::vector<MeshRange> meshes, std::vector<MeshNode> nodes, std::vector<std::string> materialSlots,
@@ -177,5 +180,7 @@ namespace World
 		std::vector<std::string> m_MorphTargetNames;
 		std::vector<float> m_DefaultMorphWeights;
 		std::vector<GpuMorphDelta> m_PackedMorphDeltas;
+		uint32_t m_StreamVertexCount = 0;
+		uint32_t m_StreamIndexCount = 0;
 	};
 }

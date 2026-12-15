@@ -1,0 +1,59 @@
+#pragma once
+
+#include <glm/glm.hpp>
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+namespace World
+{
+	struct ClothFrame;
+
+	namespace ClothDeformer
+	{
+		// ClothDeform.slang reads five vec4's per simulation vertex. No float3
+		// array packing assumptions cross the std430 / GL layout boundary.
+		struct Control
+		{
+			glm::vec4 PositionStress;
+			glm::vec4 NormalContact;
+			glm::vec4 Tangent;
+			glm::vec4 UvPinThickness;
+			glm::vec4 Color;
+		};
+		static_assert(sizeof(Control) == 80);
+		static_assert(offsetof(Control, PositionStress) == 0);
+		static_assert(offsetof(Control, NormalContact) == 16);
+		static_assert(offsetof(Control, Tangent) == 32);
+		static_assert(offsetof(Control, UvPinThickness) == 48);
+		static_assert(offsetof(Control, Color) == 64);
+
+		struct Parameters
+		{
+			glm::uvec4 Counts; // proxy vertex count, subdivision, valid history, source count
+		};
+		static_assert(sizeof(Parameters) == 16 && offsetof(Parameters, Counts) == 0);
+		static_assert(sizeof(glm::uvec4) == 16);
+
+		struct Topology
+		{
+			// Samples before source count: x = control, yz = its two hem
+			// neighbours (or self), w = 0. Others: xyz = source triangle,
+			// w = B | (C << 8) in subdivision steps, bit 16 tags a hem.
+			// Bits 17 and 18 unwrap the skirt chart and select the high side
+			// of its UV seam. Seam copies use the same geometric sample.
+			std::vector<glm::uvec4> Samples;
+			std::vector<uint32_t> Indices;
+			uint32_t Detail = 0;
+		};
+
+		// Bound the Phong/Hermite lift (6 mm) and the normal-displaced fold (2 mm).
+		inline constexpr uint32_t PeriodicU = 1u << 17;
+		inline constexpr uint32_t HighSide = 1u << 18;
+		inline constexpr float MaxOffset = 0.008f;
+		bool Bounds(const ClothFrame& frame, glm::vec3& lo, glm::vec3& hi);
+		glm::vec2 MeasureUv(const ClothFrame& frame);
+		bool Build(const ClothFrame& frame, uint32_t detail, Topology& topology);
+		void Pack(const ClothFrame& frame, uint8_t debugView, std::vector<Control>& controls);
+	}
+}

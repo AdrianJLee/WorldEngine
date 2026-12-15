@@ -1,0 +1,31 @@
+ChunkID: 0
+Entity:
+  World::UUIDComponent:
+    ID:
+      m_UUID: 986150000000000003
+  World::TagComponent:
+    Tag: "Tailoring camera"
+  World::TransformComponent:
+    Location: [0, 1.17, 3.09]
+    Rotation: [-0.033, 0, 0, 0.99945535]
+    Scale: [1, 1, 1]
+  World::CameraComponent:
+    Camera:
+      m_ProjectionType: 0
+      m_OrthographicZoom: 10
+      m_OrthographicNearClip: -1
+      m_OrthographicFarClip: 1
+      m_PerspectiveFOV: 40
+      m_PerspectiveNearClip: 0.05
+      m_PerspectiveFarClip: 100
+    Primary: true
+    FixedAspectRatio: false
+  World::LightingSettingsComponent:
+    TonemapMode: 1
+    ExposureEV: -0.18
+    Saturation: 0.92
+    Contrast: 0.97
+    BloomIntensity: 0.07
+    Flags: 143
+  World::LevelEntityComponent:
+    DataLayerMask: 1

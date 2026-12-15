@@ -1099,6 +1099,13 @@ namespace World
 				WLD_CORE_WARN("[capture] present target not ready for capture");
 				continue;
 			}
+			const auto& image = active.Image->GetDesc();
+			if (!(image.Usage & Rhi::TextureUsageTransferSrc) ||
+				image.Extent.Width != pending.Width || image.Extent.Height != pending.Height)
+			{
+				WLD_CORE_WARN("[capture] present image does not support readback at the requested size");
+				continue;
+			}
 			Rhi::BufferDesc readbackDesc;
 			readbackDesc.Size = static_cast<uint64_t>(pending.Width) * pending.Height * 4;
 			readbackDesc.Usage = Rhi::BufferUsageTransferDst;

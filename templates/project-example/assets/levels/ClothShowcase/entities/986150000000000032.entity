@@ -1,0 +1,42 @@
+ChunkID: 0
+Entity:
+  World::UUIDComponent:
+    ID:
+      m_UUID: 986150000000000032
+  World::TagComponent:
+    Tag: "Cotton tablecloth"
+  World::TransformComponent:
+    Location: [-0.5, 0.835, 0]
+    Rotation: [0, 0, 0, 1]
+    Scale: [1, 1, 1]
+  World::ClothComponent:
+    Fabric: "cloth/tablecloth.wcloth"
+    TargetEntityUuid: 0
+    Width: 1.9
+    Length: 1.9
+    WindScale: 0.08
+    Columns: 29
+    Rows: 29
+    Shape: 4
+    Preset: 1
+    Enabled: 1
+    Detail: 4
+    AutoLod: 0
+  World::ClothInteractionComponent:
+    GravityScale: 1
+    CapsuleRadius: 0.09
+    CollisionGroup: 1
+    CollideSkeleton: 0
+    CollideWorld: 1
+    SelfCollision: 1
+    InterCollision: 1
+    TwoWay: 0
+    Tearing: 0
+    Cutting: 1
+    Substeps: 3
+    Iterations: 2
+    OverrideMaterial: 0
+    Enabled: 1
+    AllowGrab: 1
+  World::LevelEntityComponent:
+    DataLayerMask: 16

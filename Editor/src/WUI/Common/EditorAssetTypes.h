@@ -44,6 +44,7 @@ namespace World
 		PoseSpaceDeformer,
 		Audio,
 		PCG,
+		Cloth,
 		Texture = TextureSource,
 	};
 
@@ -117,6 +118,8 @@ namespace World
 			return { EditorAssetKind::Sequence, "Level Sequence", "asset.file.sequence" };
 		if (extension == ".wmm")
 			return { EditorAssetKind::MotionMatching, "Motion Matching DB", "asset.file.motion_matching" };
+		if (extension == ".wcloth")
+			return { EditorAssetKind::Cloth, "Cloth", "asset.file.cloth" };
 		if (extension == ".wpsd")
 			return { EditorAssetKind::PoseSpaceDeformer, "PoseSpaceDeformer", "asset.file.pose_space_deformer" };
 		if (extension == ".wanimgraph")
@@ -212,6 +215,7 @@ namespace World
 			case EditorAssetKind::Blackboard:
 			case EditorAssetKind::EQSQuery:
 			case EditorAssetKind::PCG: return static_cast<uint32_t>(BrowserAssetFilterBit::AIAndPCG);
+			case EditorAssetKind::Cloth:
 			case EditorAssetKind::PhysicsMaterial:
 			case EditorAssetKind::Curve: return static_cast<uint32_t>(BrowserAssetFilterBit::PhysicsCurve);
 			case EditorAssetKind::CppHeader:

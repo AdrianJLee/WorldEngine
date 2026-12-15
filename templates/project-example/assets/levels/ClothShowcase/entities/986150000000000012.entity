@@ -1,0 +1,18 @@
+ChunkID: 0
+Entity:
+  World::UUIDComponent:
+    ID:
+      m_UUID: 986150000000000012
+  World::TagComponent:
+    Tag: "Warm daylight"
+  World::TransformComponent:
+    Location: [0, 5, 3]
+    Rotation: [-0.365998, 0.433152, 0.197821, 0.799553]
+    Scale: [1, 1, 1]
+  World::DirectionalLightComponent:
+    Color: [1, 0.92, 0.81]
+    Direction: [0.73, -0.48, -0.49]
+    Intensity: 2.6
+    CastShadow: true
+  World::LevelEntityComponent:
+    DataLayerMask: 1

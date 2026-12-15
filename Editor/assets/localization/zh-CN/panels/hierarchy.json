@@ -5,6 +5,17 @@
   "$owns": [
     "panel.hierarchy."
   ],
+  "panel.hierarchy.cat_cloth": "创建布料",
+  "panel.hierarchy.cloth.curtain": "窗帘",
+  "panel.hierarchy.cloth.flag": "旗帜",
+  "panel.hierarchy.cloth.cape": "披风",
+  "panel.hierarchy.cloth.skirt": "裙摆",
+  "panel.hierarchy.cloth.table": "桌布",
+  "panel.hierarchy.cloth.net": "承重网",
+  "panel.hierarchy.cloth.custom": "自定义网格",
+  "panel.hierarchy.cloth.convert": "将选中模型设为布料",
+  "panel.hierarchy.cloth.need_model": "自定义网格（请先选中模型）",
+  "panel.hierarchy.cloth.scarf": "围巾",
   "panel.hierarchy.empty.title": "场景里没有实体",
   "panel.hierarchy.empty.hint": "从内容浏览器拖入模型,或在这里新建实体。",
   "panel.hierarchy.empty.action": "新建空实体",

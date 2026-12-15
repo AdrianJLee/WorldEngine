@@ -1,0 +1,15 @@
+# WorldEngine material asset. Colors are in sRGB space.
+FormatVersion: 3
+AssetId: 0xEC107A0B16C0B008
+Name: "Satin copper"
+BaseColor: [0.86, 0.42, 0.23, 1]
+AlbedoTexture: ""
+Metallic: 0.24
+Roughness: 0.46
+Subsurface: 0
+SubsurfaceColor: [0.86, 0.42, 0.23]
+Anisotropy: 0.12
+Sheen: 0
+ShadingModel: DefaultLit
+BlendMode: Opaque
+DoubleSided: false

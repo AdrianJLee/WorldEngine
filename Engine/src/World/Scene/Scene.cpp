@@ -23,6 +23,7 @@
 #include "World/Animation/MotionMatching.h"
 #include "World/Animation/PoseSpaceDeformer.h"
 #include "World/Animation/CharacterCloth.h"
+#include "World/Physics/ClothSystem.h"
 #include "World/Scene/Systems/AnimationPlayerSystem.h"
 #include "World/Renderer/FrameExtract.h"
 #include "World/Core/Thread/JobSystem.h"
@@ -1388,6 +1389,7 @@ namespace World
 		AssertOwnerThread();
 		EnsureDefaultFrameSystems();
 		RunFixedFrameSystems(fixedDt);
+		ClothSystem::FixedUpdate(*this, fixedDt.GetSeconds());
 	}
 	const char* Scene::GetFrameSystemStatsDescription(const Scene& scene)
 	{
@@ -2227,6 +2229,7 @@ namespace World
 		PoseSpaceDeformerSystem::Update(*this, dt.GetSeconds());
 		stepEnd(tPsd);
 		CharacterClothSystem::Update(*this, dt.GetSeconds());
+		ClothSystem::PrepareFrame(*this, dt.GetSeconds());
 		stepEnd(tCloth);
 		AnimationSystem::UpdateSocketAttachments(*this);
 		stepEnd(tSock);
@@ -3122,6 +3125,7 @@ namespace World
 	{
 		AssertOwnerThread();
 		if (m_State == SceneState::Stopping) return;
+		ClothSystem::Clear(*this);
 		if (m_State == SceneState::Running)
 		{
 			RunTeardownSystems();
@@ -3256,6 +3260,9 @@ namespace World
 			}
 		}
 		newScene->m_WorldSettings = other->m_WorldSettings;
+		// Play and Simulate must see the same enabled layers as their source.
+		// Otherwise hidden test rigs can contact the visible character on the first tick.
+		newScene->m_ActiveDataLayers = other->m_ActiveDataLayers;
 		newScene->m_NavMesh = other->m_NavMesh;
 		newScene->m_ScenePath = other->m_ScenePath;
 	}

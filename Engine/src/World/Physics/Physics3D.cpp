@@ -1,6 +1,7 @@
 #include "wldpch.h"
 #include "World/Core/StringPool.h"
 #include "World/Physics/Physics3D.h"
+#include "World/Physics/ClothSolver.h"
 #include "World/Physics/ConvexDecomposition.h"
 
 #include "World/Asset/WModelIO.h"
@@ -30,6 +31,8 @@
 #include <Jolt/Physics/Body/BodyLockMulti.h>
 #include <Jolt/Physics/Body/MotionQuality.h>
 #include <Jolt/Physics/Collision/BroadPhase/BroadPhaseLayer.h>
+#include <Jolt/Physics/Collision/BroadPhase/BroadPhaseQuery.h>
+#include <Jolt/Physics/Collision/TransformedShape.h>
 #include <Jolt/Physics/Collision/CastResult.h>
 #include <Jolt/Physics/Collision/CollideShape.h>
 #include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
@@ -538,6 +541,8 @@ namespace World
 		std::vector<PairEntry> m_PairEntries;
 		std::unordered_map<uint64_t, JPH::ObjectLayer> m_PairToObjectLayer;
 		std::unordered_map<entt::entity, JPH::BodyID> m_Bodies;
+		struct InitialPose { glm::vec3 Position; glm::quat Rotation; };
+		std::unordered_map<uint32_t, InitialPose> m_InitialPoses;
 		std::unordered_map<uint32_t, entt::entity> m_BodyEntities;
 		std::unordered_map<uint32_t, bool> m_BodySensors;
 		struct BodyMaterialCache { float Friction = 0.5f; float Restitution = 0.0f; PhysMatCombineMode FrictionCombine = PhysMatCombineMode::Average; PhysMatCombineMode RestitutionCombine = PhysMatCombineMode::Average; };
@@ -553,6 +558,15 @@ namespace World
 		mutable bool m_HasOrphan3DColliders = false;
 		mutable bool m_Orphan3DCollidersDirty = true;
 		bool m_RuntimeEntitiesDirty = false;
+		// Jolt clears rigid velocity on removal. Keep ownership and the original
+		// BodyID while the layer is suspended, without accepting queued forces.
+		struct SuspendedBody
+		{
+			glm::vec3 Linear {0.0f}, Angular {0.0f};
+			glm::vec3 Location {0.0f};
+			glm::quat Rotation {1.0f, 0.0f, 0.0f, 0.0f};
+		};
+		std::unordered_map<uint32_t, SuspendedBody> m_SuspendedBodies;
 		std::vector<entt::scoped_connection> m_RegistryConnections;
 		std::vector<std::pair<entt::entity, JPH::BodyID>> m_KinematicBodies;
 
@@ -917,6 +931,81 @@ namespace World
 				});
 		}
 
+		// Jolt poses are world-space, TransformComponent is local. Use live
+		// ancestor TRS rather than a derived render matrix from the last frame.
+		struct ParentPose
+		{
+			glm::mat4 Matrix {1.0f};
+			glm::quat Rotation {1.0f, 0.0f, 0.0f, 0.0f};
+		};
+
+		bool ReadParentPose(const entt::registry& registry, entt::entity entity, ParentPose& parent,
+			bool useSimulatedParents) const
+		{
+			entt::entity chain[128];
+			size_t depth = 0;
+			while (const auto* h = registry.try_get<HierarchyComponent>(entity))
+			{
+				if (!h->InheritTransform || h->Parent == entt::null || !registry.valid(h->Parent)) break;
+				if (depth == std::size(chain)) return false;
+				entity = chain[depth++] = h->Parent;
+			}
+			while (depth)
+			{
+				const auto ancestor = chain[--depth];
+				const auto* t = registry.try_get<TransformComponent>(ancestor);
+				if (!t) continue;
+				parent.Matrix *= t->GetLocalMatrix();
+				parent.Rotation = glm::normalize(parent.Rotation * t->Rotation);
+				if (!useSimulatedParents) continue;
+				// The order of the Jolt active body array is not hierarchical.
+				const auto it = m_Bodies.find(ancestor);
+				if (it == m_Bodies.end() || !CanSimulate(ancestor, it->second)) continue;
+				const auto& bodies = m_System.GetBodyInterface();
+				if (bodies.GetMotionType(it->second) != JPH::EMotionType::Dynamic) continue;
+				JPH::RVec3 worldPosition;
+				JPH::Quat worldRotation;
+				bodies.GetPositionAndRotation(it->second, worldPosition, worldRotation);
+				const auto rotation = ToGlmQuat(worldRotation);
+				const auto delta = rotation * glm::conjugate(parent.Rotation);
+				for (int i = 0; i < 3; ++i)
+					parent.Matrix[i] = glm::vec4(delta * glm::vec3(parent.Matrix[i]), 0.0f);
+				parent.Matrix[3] = glm::vec4(ToGlm(worldPosition), 1.0f);
+				parent.Rotation = rotation;
+			}
+			const float determinant = glm::determinant(glm::mat3(parent.Matrix));
+			return std::isfinite(determinant) && std::abs(determinant) > 1e-12f;
+		}
+
+		bool WorldTransform(const entt::registry& registry, entt::entity entity, TransformComponent& transform) const
+		{
+			if (!registry.all_of<HierarchyComponent>(entity)) return true;
+			ParentPose parent;
+			if (!ReadParentPose(registry, entity, parent, false)) return false;
+			const glm::mat4 world = parent.Matrix * transform.GetLocalMatrix();
+			transform.Location = glm::vec3(world[3]);
+			transform.Rotation = glm::normalize(parent.Rotation * transform.Rotation);
+			for (int i = 0; i < 3; ++i) transform.Scale[i] = glm::length(glm::vec3(world[i]));
+			return IsFiniteVec3(transform.Location) && IsFiniteVec3(transform.Scale);
+		}
+
+		bool LocalPose(entt::entity entity, glm::vec3& position, glm::quat& rotation) const
+		{
+			const auto& registry = static_cast<const Scene&>(*m_Scene).GetRegistry();
+			if (!registry.all_of<HierarchyComponent>(entity)) return true;
+			ParentPose parent;
+			if (!ReadParentPose(registry, entity, parent, true)) return false;
+			position = glm::vec3(glm::inverse(parent.Matrix) * glm::vec4(position, 1.0f));
+			rotation = glm::normalize(glm::conjugate(parent.Rotation) * rotation);
+			return IsFiniteVec3(position) && std::isfinite(glm::dot(rotation, rotation));
+		}
+
+		void WriteRigidPose(entt::entity entity, glm::vec3 position, glm::quat rotation)
+		{
+			if (LocalPose(entity, position, rotation))
+				m_Scene->SyncPhysics3DTransform(entity, position, rotation);
+		}
+
 		JPH::BodyID CreateSingleRigidBody(const entt::registry& registry, entt::entity entity,
 			std::vector<JPH::BodyID>* outBatchIds = nullptr)
 		{
@@ -927,13 +1016,16 @@ namespace World
 			if (!rigidBody || !transform)
 				return JPH::BodyID();
 
-			JPH::ShapeSettings::ShapeResult shapeResult = CreateBodyShape(registry, entity, *transform);
+			auto world = *transform;
+			if (!WorldTransform(registry, entity, world))
+				throw std::logic_error("[Physics3D] invalid parent transform for " + EntityLabel(entity));
+			JPH::ShapeSettings::ShapeResult shapeResult = CreateBodyShape(registry, entity, world);
 			if (shapeResult.HasError())
 				throw std::logic_error("[Physics3D] entity " + EntityLabel(entity) + " shape creation failed: " +
 					std::string(shapeResult.GetError().c_str()));
 
-			JPH::BodyCreationSettings settings(shapeResult.Get(), ToJoltPosition(transform->Location),
-				ToJoltQuat(transform->Rotation), ToJoltMotionType(rigidBody->Type),
+			JPH::BodyCreationSettings settings(shapeResult.Get(), ToJoltPosition(world.Location),
+				ToJoltQuat(world.Rotation), ToJoltMotionType(rigidBody->Type),
 				RegisterPair(rigidBody->Layer, rigidBody->Mask));
 			settings.mUserData = static_cast<JPH::uint64>(static_cast<uint32_t>(entity));
 			const auto* convexComp = registry.try_get<ConvexCollider3DComponent>(entity);
@@ -978,6 +1070,9 @@ namespace World
 			}
 
 			m_Bodies.emplace(entity, bodyId);
+			if (rigidBody->Type == RigidBody3DComponent::MotionType::Dynamic)
+				m_InitialPoses.emplace(bodyId.GetIndexAndSequenceNumber(),
+					InitialPose { world.Location, ToGlmQuat(settings.mRotation) });
 			m_BodyEntities.emplace(bodyId.GetIndexAndSequenceNumber(), entity);
 			m_BodySensors.emplace(bodyId.GetIndexAndSequenceNumber(), settings.mIsSensor);
 			if (const auto* physMat = registry.try_get<PhysicsMaterialComponent>(entity))
@@ -1569,6 +1664,7 @@ namespace World
 			for (const entt::entity entity : registry.view<RagdollComponent>())
 				CreateRagdollForEntity(registry, entity);
 
+			SyncBodyLayers(registry);
 			m_System.OptimizeBroadPhase();
 			RefreshOrphan3DColliderSnapshot(registry);
 			m_RuntimeEntitiesDirty = false;
@@ -1625,6 +1721,8 @@ namespace World
 				bodyInterface.DestroyBody(bodyId);
 			}
 			m_Bodies.clear();
+			m_InitialPoses.clear();
+			m_SuspendedBodies.clear();
 			m_BodyEntities.clear();
 			m_BodySensors.clear();
 			m_BodyMaterials.clear();
@@ -1698,6 +1796,103 @@ namespace World
 				RefreshOrphan3DColliderSnapshot(registry);
 		}
 
+		// Keep handles, shapes and authored properties stable while an exercise or
+		// streamed data layer is hidden. Parked bodies cannot push active objects.
+		bool InActiveLayer(entt::entity entity) const
+		{
+			return m_Scene && static_cast<const Scene&>(*m_Scene).GetRegistry().valid(entity)
+				&& m_Scene->IsEntityInActiveDataLayers(entity);
+		}
+
+		bool CanSimulate(entt::entity entity, const JPH::BodyID& id) const
+		{
+			// Layer edits and script calls can occur between fixed steps. Check
+			// both the requested state and actual broadphase membership.
+			return InActiveLayer(entity) && !id.IsInvalid() && m_System.GetBodyInterface().IsAdded(id);
+		}
+
+		void SyncBodyLayers(const entt::registry& registry)
+		{
+			// A component's DataLayerMask can change directly, without a change
+			// to the scene mask or a structural signal. The all-visible case is O(1).
+			if (m_Scene->GetActiveDataLayers() == ~uint32_t{0} && m_SuspendedBodies.empty()) return;
+			auto& bodies = m_System.GetBodyInterface();
+			bool changed = false;
+			for (const auto& [raw, entity] : m_BodyEntities)
+			{
+				if (!registry.valid(entity)) continue;
+				const bool active = m_Scene->IsEntityInActiveDataLayers(entity);
+				const auto saved = m_SuspendedBodies.find(raw);
+				if (active == (saved == m_SuspendedBodies.end())) continue;
+				const JPH::BodyID id(raw);
+				const auto motion = bodies.GetMotionType(id);
+				const auto root = m_Bodies.find(entity);
+				const auto* transform = root != m_Bodies.end() && root->second == id
+					? registry.try_get<TransformComponent>(entity) : nullptr;
+				TransformComponent world;
+				if (transform)
+				{
+					world = *transform;
+					if (!WorldTransform(registry, entity, world))
+					{
+						if (active) continue;
+						transform = nullptr;
+					}
+					else transform = &world;
+				}
+				const bool dynamicRigid = motion == JPH::EMotionType::Dynamic
+					&& bodies.GetBodyType(id) == JPH::EBodyType::RigidBody;
+				changed = true;
+				if (!active)
+				{
+					auto& snapshot = m_SuspendedBodies[raw];
+					if (dynamicRigid)
+					{
+						JPH::Vec3 linear, angular;
+						bodies.GetLinearAndAngularVelocity(id, linear, angular);
+						snapshot.Linear = ToGlmVec3(linear);
+						snapshot.Angular = ToGlmVec3(angular);
+					}
+					if (transform)
+					{
+						snapshot.Location = transform->Location;
+						snapshot.Rotation = transform->Rotation;
+					}
+					bodies.RemoveBody(id);
+					continue;
+				}
+
+				const auto& snapshot = saved->second;
+				// Only an ordinary rigid body is anchored at the entity transform.
+				// Teleport before insertion, never sweep a hidden kinematic edit.
+				if (transform && (!dynamicRigid || transform->Location != snapshot.Location || transform->Rotation != snapshot.Rotation))
+					bodies.SetPositionAndRotation(id, ToJoltPosition(transform->Location),
+						ToJoltQuat(transform->Rotation), JPH::EActivation::DontActivate);
+				bodies.AddBody(id, motion == JPH::EMotionType::Static
+					? JPH::EActivation::DontActivate : JPH::EActivation::Activate);
+				if (dynamicRigid)
+					bodies.SetLinearAndAngularVelocity(id, ToJoltVec3(snapshot.Linear), ToJoltVec3(snapshot.Angular));
+				m_SuspendedBodies.erase(saved);
+			}
+			if (!changed) return;
+
+			// A two-body constraint is active if either endpoint is awake. Never
+			// let it build an island with an endpoint outside the broadphase.
+			for (auto& joint : m_JointRecords)
+			{
+				if (!joint.Constraint) continue;
+				const auto a = m_Bodies.find(joint.Owner), b = m_Bodies.find(joint.Other);
+				const bool liveA = a != m_Bodies.end() && CanSimulate(joint.Owner, a->second);
+				const bool liveB = b != m_Bodies.end() && CanSimulate(joint.Other, b->second);
+				const bool enabled = liveA && liveB;
+				if (joint.Constraint->GetEnabled() == enabled) continue;
+				joint.Constraint->SetEnabled(enabled);
+				joint.Constraint->ResetWarmStart();
+				if (liveA && bodies.GetMotionType(a->second) == JPH::EMotionType::Dynamic) bodies.ActivateBody(a->second);
+				if (liveB && bodies.GetMotionType(b->second) == JPH::EMotionType::Dynamic) bodies.ActivateBody(b->second);
+			}
+		}
+
 		void PushKinematicTransforms(const entt::registry& registry, float deltaSeconds)
 		{
 			if (m_KinematicBodies.empty()) return;
@@ -1705,11 +1900,13 @@ namespace World
 			JPH::BodyInterface& bodyInterface = m_System.GetBodyInterface();
 			for (const auto& [entity, bodyId] : m_KinematicBodies)
 			{
-				if (!registry.valid(entity)) continue;
+				if (!CanSimulate(entity, bodyId)) continue;
 				const auto* transform = registry.try_get<TransformComponent>(entity);
 				if (!transform) continue;
-				bodyInterface.MoveKinematic(bodyId, ToJoltPosition(transform->Location),
-					ToJoltQuat(transform->Rotation), dt);
+				auto world = *transform;
+				if (!WorldTransform(registry, entity, world)) continue;
+				bodyInterface.MoveKinematic(bodyId, ToJoltPosition(world.Location),
+					ToJoltQuat(world.Rotation), dt);
 			}
 		}
 
@@ -1730,6 +1927,7 @@ namespace World
 			std::vector<WaterVolumeSnapshot> waters;
 			for (const entt::entity we : registry.view<TransformComponent, WaterBodyComponent>())
 			{
+				if (!m_Scene->IsEntityInActiveDataLayers(we)) continue;
 				const auto& wt = registry.get<TransformComponent>(we);
 				const auto& wc = registry.get<WaterBodyComponent>(we);
 				if (!wc.EnableBuoyancy) continue;
@@ -1747,7 +1945,7 @@ namespace World
 			for (const entt::entity entity : registry.view<RigidBody3DComponent, BuoyancyComponent>())
 			{
 				const auto it = m_Bodies.find(entity);
-				if (it == m_Bodies.end()) continue;
+				if (it == m_Bodies.end() || !CanSimulate(entity, it->second)) continue;
 				const JPH::BodyID bodyId = it->second;
 				if (bodyInterface.GetMotionType(bodyId) != JPH::EMotionType::Dynamic) continue;
 
@@ -1801,7 +1999,7 @@ namespace World
 						if (registry.all_of<BuoyancyComponent>(entity) || registry.all_of<WaterBodyComponent>(entity))
 							continue;
 						const auto it = m_Bodies.find(entity);
-						if (it == m_Bodies.end()) continue;
+						if (it == m_Bodies.end() || !CanSimulate(entity, it->second)) continue;
 						const JPH::BodyID bodyId = it->second;
 						if (bodyInterface.GetMotionType(bodyId) != JPH::EMotionType::Dynamic) continue;
 
@@ -1840,7 +2038,7 @@ namespace World
 				if (vehicle.Enabled == 0)
 					continue;
 				const auto it = m_Bodies.find(entity);
-				if (it == m_Bodies.end())
+				if (it == m_Bodies.end() || !CanSimulate(entity, it->second))
 					continue;
 				const JPH::BodyID chassisId = it->second;
 				if (bodyInterface.GetMotionType(chassisId) != JPH::EMotionType::Dynamic)
@@ -1983,7 +2181,7 @@ namespace World
 			{
 				if (!registry.valid(entity)) continue;
 				auto* comp = registry.try_get<RagdollComponent>(entity);
-				if (!comp || inst.LimbBodies.empty()) continue;
+				if (!comp || inst.LimbBodies.empty() || !CanSimulate(entity, inst.LimbBodies.front())) continue;
 
 				// Sync comp->State across all articulated limbs (0=Kinematic, 1/2=Dynamic)
 				const JPH::EMotionType desiredMotion = (comp->State == 0) ? JPH::EMotionType::Kinematic : JPH::EMotionType::Dynamic;
@@ -2048,7 +2246,7 @@ namespace World
 
 			for (auto& [entity, inst] : m_SoftBodies)
 			{
-				if (!registry.valid(entity)) continue;
+				if (!CanSimulate(entity, inst.BodyId)) continue;
 				auto* comp = registry.try_get<SoftBodyComponent>(entity);
 				if (!comp) continue;
 
@@ -2084,7 +2282,7 @@ namespace World
 		{
 			if (!m_Scene) return false;
 			auto& registry = const_cast<entt::registry&>(static_cast<const Scene&>(*m_Scene).GetRegistry());
-			if (!registry.valid(entity)) return false;
+			if (!InActiveLayer(entity)) return false;
 			auto* dest = registry.try_get<DestructibleComponent>(entity);
 			const auto* tr = registry.try_get<TransformComponent>(entity);
 			if (!dest || !tr || dest->IsFractured != 0)
@@ -2108,6 +2306,7 @@ namespace World
 			const auto bodyIt = m_Bodies.find(entity);
 			if (bodyIt != m_Bodies.end())
 			{
+				if (!CanSimulate(entity, bodyIt->second)) return false;
 				JPH::BodyInterface& bodyInterface = m_System.GetBodyInterface();
 				parentLinVel = ToGlmVec3(bodyInterface.GetLinearVelocity(bodyIt->second));
 				parentAngVel = ToGlmVec3(bodyInterface.GetAngularVelocity(bodyIt->second));
@@ -2308,6 +2507,7 @@ namespace World
 
 			for (const entt::entity windEntity : windView)
 			{
+				if (!m_Scene->IsEntityInActiveDataLayers(windEntity)) continue;
 				const auto& wTr = windView.get<TransformComponent>(windEntity);
 				auto& wind = windView.get<LocalWindComponent>(windEntity);
 				const float radius = std::max(0.5f, wind.Radius);
@@ -2330,7 +2530,7 @@ namespace World
 				{
 					if (target == windEntity || !registry.valid(target)) continue;
 					const auto it = m_Bodies.find(target);
-					if (it == m_Bodies.end()) continue;
+					if (it == m_Bodies.end() || !CanSimulate(target, it->second)) continue;
 					const JPH::BodyID bid = it->second;
 					if (bodyInterface.GetMotionType(bid) != JPH::EMotionType::Dynamic) continue;
 
@@ -2371,6 +2571,7 @@ namespace World
 				// Couple wind field to active XPBD SoftBodies within radius
 				for (auto& [sbEntity, sbInst] : m_SoftBodies)
 				{
+					if (!CanSimulate(sbEntity, sbInst.BodyId)) continue;
 					JPH::BodyLockWrite lock(lockInterface, sbInst.BodyId);
 					if (!lock.Succeeded()) continue;
 					JPH::Body& body = lock.GetBody();
@@ -2401,6 +2602,7 @@ namespace World
 			m_ElapsedTime += deltaSeconds;
 
 			EnsureRuntimeEntitiesSynced(registry);
+			SyncBodyLayers(registry);
 			PushKinematicTransforms(registry, deltaSeconds);
 			StepBuoyancy(registry, deltaSeconds);
 			StepVehicles(registry, deltaSeconds);
@@ -2438,7 +2640,7 @@ namespace World
 				if (bodyId.IsInvalid() || !bodyInterface.IsAdded(bodyId)) return;
 				if (bodyInterface.GetMotionType(bodyId) != JPH::EMotionType::Dynamic) return;
 				const entt::entity entity = FindEntity(bodyId);
-				if (entity == entt::null) return;
+				if (!InActiveLayer(entity)) return;
 				// For ragdoll root, only pelvis (LimbBodies[0]) drives the entity's root TransformComponent
 				const auto ragIt = m_Ragdolls.find(entity);
 				if (ragIt != m_Ragdolls.end())
@@ -2449,7 +2651,10 @@ namespace World
 				JPH::RVec3 position;
 				JPH::Quat rotation;
 				bodyInterface.GetPositionAndRotation(bodyId, position, rotation);
-				scene.SyncPhysics3DTransform(entity, ToGlm(position), ToGlmQuat(rotation));
+				if (ragIt != m_Ragdolls.end())
+					scene.SyncPhysics3DTransform(entity, ToGlm(position), ToGlmQuat(rotation));
+				else
+					WriteRigidPose(entity, ToGlm(position), ToGlmQuat(rotation));
 				++syncedCount;
 			};
 
@@ -2473,7 +2678,7 @@ namespace World
 			std::unordered_set<uint32_t> currentActiveSoftIds;
 			for (const auto& [entity, sb] : m_SoftBodies)
 			{
-				if (sb.BodyId.IsInvalid() || !bodyInterface.IsAdded(sb.BodyId)) continue;
+				if (!CanSimulate(entity, sb.BodyId)) continue;
 				const uint32_t rawId = sb.BodyId.GetIndexAndSequenceNumber();
 				const bool isActive = bodyInterface.IsActive(sb.BodyId);
 				if (isActive)
@@ -2504,6 +2709,7 @@ namespace World
 				{
 					if (bid.IsInvalid()) continue;
 					if (bodyInterface.IsAdded(bid)) bodyInterface.RemoveBody(bid);
+					m_SuspendedBodies.erase(bid.GetIndexAndSequenceNumber());
 					m_BodyEntities.erase(bid.GetIndexAndSequenceNumber());
 					m_BodySensors.erase(bid.GetIndexAndSequenceNumber());
 					m_PreviouslyActiveBodyRawIds.erase(bid.GetIndexAndSequenceNumber());
@@ -2519,6 +2725,7 @@ namespace World
 				if (!bid.IsInvalid())
 				{
 					if (bodyInterface.IsAdded(bid)) bodyInterface.RemoveBody(bid);
+					m_SuspendedBodies.erase(bid.GetIndexAndSequenceNumber());
 					m_BodyEntities.erase(bid.GetIndexAndSequenceNumber());
 					m_BodySensors.erase(bid.GetIndexAndSequenceNumber());
 					m_PreviouslyActiveBodyRawIds.erase(bid.GetIndexAndSequenceNumber());
@@ -2534,6 +2741,7 @@ namespace World
 				if (FindEntity(tbid) == entity)
 				{
 					if (bodyInterface.IsAdded(tbid)) bodyInterface.RemoveBody(tbid);
+					m_SuspendedBodies.erase(tbid.GetIndexAndSequenceNumber());
 					m_BodyEntities.erase(tbid.GetIndexAndSequenceNumber());
 					m_BodySensors.erase(tbid.GetIndexAndSequenceNumber());
 					bodyInterface.DestroyBody(tbid);
@@ -2564,6 +2772,8 @@ namespace World
 			const auto it = m_Bodies.find(entity);
 			if (it == m_Bodies.end()) return;
 			if (bodyInterface.IsAdded(it->second)) bodyInterface.RemoveBody(it->second);
+			m_SuspendedBodies.erase(it->second.GetIndexAndSequenceNumber());
+			m_InitialPoses.erase(it->second.GetIndexAndSequenceNumber());
 			m_BodyEntities.erase(it->second.GetIndexAndSequenceNumber());
 			m_BodySensors.erase(it->second.GetIndexAndSequenceNumber());
 			m_BodyMaterials.erase(it->second.GetIndexAndSequenceNumber());
@@ -2843,6 +3053,9 @@ namespace World
 			}
 
 			if (!constraint) return;
+			// The scene creates joints after Start has already detached hidden
+			// bodies. Both are locked here, so do not reacquire BodyInterface locks.
+			constraint->SetEnabled(bodyA->IsInBroadPhase() && bodyB->IsInBroadPhase());
 			m_System.AddConstraint(constraint);
 			m_JointRecords.push_back(JointRecord { owner, other, JPH::Ref<JPH::Constraint>(constraint.GetPtr()), enableCollision });
 		}
@@ -2891,6 +3104,7 @@ namespace World
 			else
 				return false;
 
+			if (!CanSimulate(entity, bid)) return false;
 			JPH::RVec3 pos;
 			JPH::Quat rot;
 			bodyInterface.GetPositionAndRotation(bid, pos, rot);
@@ -2925,7 +3139,7 @@ namespace World
 
 			for (const auto& [entity, bodyId] : m_Bodies)
 			{
-				if (!registry.valid(entity)) continue;
+				if (!CanSimulate(entity, bodyId)) continue;
 				JPH::RVec3 jPos;
 				JPH::Quat jRot;
 				bodyInterface.GetPositionAndRotation(bodyId, jPos, jRot);
@@ -2998,14 +3212,15 @@ namespace World
 		class LayerMaskBodyFilter final : public JPH::BodyFilter
 		{
 		public:
-			LayerMaskBodyFilter(const entt::registry& reg, uint32_t layerMask)
-				: m_Registry(reg), m_LayerMask(layerMask) {}
+			LayerMaskBodyFilter(const Scene& scene, uint32_t layerMask)
+				: m_Scene(scene), m_Registry(scene.GetRegistry()), m_LayerMask(layerMask) {}
 
 			bool ShouldCollideLocked(const JPH::Body& inBody) const override
 			{
 				if (inBody.IsSensor()) return false;
 				const entt::entity e = EntityFromBodyUserData(inBody);
 				if (e == entt::null || !m_Registry.valid(e)) return true;
+				if (!m_Scene.IsEntityInActiveDataLayers(e)) return false;
 				uint32_t layer = 1u;
 				if (const auto* rb3d = m_Registry.try_get<RigidBody3DComponent>(e))
 					layer = rb3d->Layer;
@@ -3015,6 +3230,7 @@ namespace World
 			}
 
 		private:
+			const Scene& m_Scene;
 			const entt::registry& m_Registry;
 			uint32_t m_LayerMask;
 		};
@@ -3028,8 +3244,7 @@ namespace World
 			if (dirLen < 1e-6f) return false;
 			const glm::vec3 normDir = direction / dirLen;
 
-			const entt::registry& registry = static_cast<const Scene&>(*m_Scene).GetRegistry();
-			LayerMaskBodyFilter bodyFilter(registry, layerMask);
+			LayerMaskBodyFilter bodyFilter(*m_Scene, layerMask);
 
 			const JPH::RRayCast ray(ToJoltPosition(origin), ToJoltVec3(normDir * maxDistance));
 			JPH::RayCastResult hit;
@@ -3066,8 +3281,7 @@ namespace World
 			if (dirLen < 1e-6f) return false;
 			const glm::vec3 normDir = direction / dirLen;
 
-			const entt::registry& registry = static_cast<const Scene&>(*m_Scene).GetRegistry();
-			LayerMaskBodyFilter bodyFilter(registry, layerMask);
+			LayerMaskBodyFilter bodyFilter(*m_Scene, layerMask);
 
 			const JPH::RShapeCast shapeCast = JPH::RShapeCast::sFromWorldTransform(
 				shape,
@@ -3103,8 +3317,7 @@ namespace World
 			uint32_t layerMask, std::vector<entt::entity>& outEntities) const
 		{
 			if (!m_Scene || !shape) return;
-			const entt::registry& registry = static_cast<const Scene&>(*m_Scene).GetRegistry();
-			LayerMaskBodyFilter bodyFilter(registry, layerMask);
+			LayerMaskBodyFilter bodyFilter(*m_Scene, layerMask);
 
 			JPH::CollideShapeSettings settings;
 			JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> collector;
@@ -3128,11 +3341,13 @@ namespace World
 
 		bool ActivateRagdoll(entt::entity entity, const glm::vec3& pelvisImpulse)
 		{
-			if (!m_Scene) return false;
+			if (!InActiveLayer(entity)) return false;
 			auto& registry = const_cast<entt::registry&>(static_cast<const Scene&>(*m_Scene).GetRegistry());
 			if (!registry.valid(entity)) return false;
 			auto* comp = registry.try_get<RagdollComponent>(entity);
 			if (!comp) return false;
+			if (const auto old = m_Ragdolls.find(entity); old != m_Ragdolls.end() &&
+				(old->second.LimbBodies.empty() || !CanSimulate(entity, old->second.LimbBodies.front()))) return false;
 			if (comp->State == 0) comp->State = 1;
 			if (m_Ragdolls.find(entity) == m_Ragdolls.end())
 				CreateRagdollForEntity(registry, entity);
@@ -3159,7 +3374,8 @@ namespace World
 			outRotations.clear();
 			outHalfExtents.clear();
 			const auto it = m_Ragdolls.find(entity);
-			if (it == m_Ragdolls.end() || it->second.LimbBodies.empty()) return false;
+			if (it == m_Ragdolls.end() || it->second.LimbBodies.empty() || !CanSimulate(entity, it->second.LimbBodies.front()))
+				return false;
 			const JPH::BodyInterface& bodyInterface = m_System.GetBodyInterface();
 			const size_t n = it->second.LimbBodies.size();
 			outPositions.reserve(n);
@@ -3180,7 +3396,7 @@ namespace World
 		{
 			outWorldVertices.clear();
 			const auto it = m_SoftBodies.find(entity);
-			if (it == m_SoftBodies.end()) return false;
+			if (it == m_SoftBodies.end() || !CanSimulate(entity, it->second.BodyId)) return false;
 
 			JPH::BodyLockRead lock(m_System.GetBodyLockInterface(), it->second.BodyId);
 			if (!lock.Succeeded()) return false;
@@ -3200,7 +3416,7 @@ namespace World
 		{
 			outWorldEdges.clear();
 			const auto it = m_SoftBodies.find(entity);
-			if (it == m_SoftBodies.end()) return false;
+			if (it == m_SoftBodies.end() || !CanSimulate(entity, it->second.BodyId)) return false;
 
 			JPH::BodyLockRead lock(m_System.GetBodyLockInterface(), it->second.BodyId);
 			if (!lock.Succeeded()) return false;
@@ -3229,7 +3445,7 @@ namespace World
 			outWorldVertices.clear();
 			outIndices.clear();
 			const auto it = m_SoftBodies.find(entity);
-			if (it == m_SoftBodies.end()) return false;
+			if (it == m_SoftBodies.end() || !CanSimulate(entity, it->second.BodyId)) return false;
 
 			JPH::BodyLockRead lock(m_System.GetBodyLockInterface(), it->second.BodyId);
 			if (!lock.Succeeded()) return false;
@@ -3449,9 +3665,165 @@ namespace World
 
 	bool Physics3DWorld::EnsureBody(entt::entity entity)
 	{
-		if (!m_Impl || !m_Impl->m_Scene) return false;
+		if (!m_Impl || !m_Impl->InActiveLayer(entity)) return false;
 		const entt::registry& registry = static_cast<const Scene&>(*m_Impl->m_Scene).GetRegistry();
-		return !m_Impl->CreateSingleRigidBody(registry, entity, nullptr).IsInvalid();
+		const auto id = m_Impl->CreateSingleRigidBody(registry, entity, nullptr);
+		return m_Impl->CanSimulate(entity, id);
+	}
+
+	void Physics3DWorld::CollectClothColliders(const glm::vec3& minBounds, const glm::vec3& maxBounds,
+		entt::entity exclude, float dt, std::vector<ClothCollider>& result) const
+	{
+		if (!m_Impl || !glm::all(glm::lessThanEqual(minBounds,maxBounds))) return;
+		const JPH::AABox bounds(ToJoltVec3(minBounds),ToJoltVec3(maxBounds));
+		JPH::AllHitCollisionCollector<JPH::TransformedShapeCollector> hits;
+		m_Impl->m_System.GetNarrowPhaseQuery().CollectTransformedShapes(bounds,hits);
+		std::sort(hits.mHits.begin(),hits.mHits.end(),[](const JPH::TransformedShape& a, const JPH::TransformedShape& b) {
+			if (a.mBodyID != b.mBodyID) return a.mBodyID < b.mBodyID;
+			return a.mSubShapeIDCreator.GetID().GetValue() < b.mSubShapeIDCreator.GetID().GetValue();
+		});
+		for (const auto& shape : hits.mHits)
+		{
+			if (!shape.mShape || shape.mBodyID.IsInvalid()) continue;
+			const auto entity = m_Impl->FindEntity(shape.mBodyID);
+			if (entity == exclude || (entity != entt::null && !m_Impl->m_Scene->IsEntityInActiveDataLayers(entity))) continue;
+			JPH::BodyLockRead lock(m_Impl->m_System.GetBodyLockInterface(),shape.mBodyID);
+			if (!lock.Succeeded()) continue;
+			const auto& body = lock.GetBody();
+			if (body.IsSensor() || body.GetBodyType() != JPH::EBodyType::RigidBody) continue;
+			ClothCollider c;
+			c.Body = shape.mBodyID.GetIndexAndSequenceNumber();
+			c.Friction = body.GetFriction();
+			c.CenterOfMass = ToGlm(body.GetCenterOfMassPosition());
+			if (body.IsDynamic())
+			{
+				c.InverseMass = body.GetMotionProperties()->GetInverseMass();
+				const JPH::Mat44 inertia = body.GetInverseInertia();
+				c.InverseInertia = glm::mat3(ToGlmVec3(inertia.GetAxisX()),ToGlmVec3(inertia.GetAxisY()),ToGlmVec3(inertia.GetAxisZ()));
+			}
+			const auto linear = body.IsStatic() ? glm::vec3(0) : ToGlmVec3(body.GetLinearVelocity());
+			const auto angular = body.IsStatic() ? glm::vec3(0) : ToGlmVec3(body.GetAngularVelocity());
+			const float speed = glm::length(angular);
+			const glm::quat inverseStep = speed > 1.e-6f ? glm::angleAxis(-dt * speed, angular/speed) : glm::quat(1,0,0,0);
+			auto previous = [&](const glm::vec3& p) { return c.CenterOfMass-linear*dt + inverseStep*(p-c.CenterOfMass); };
+			c.A = ToGlm(shape.mShapePositionCOM);
+			c.Rotation = ToGlmQuat(shape.mShapeRotation);
+			c.OldRotation = inverseStep * c.Rotation;
+			const auto scale = glm::abs(ToGlmVec3(shape.GetShapeScale()));
+			switch (shape.mShape->GetSubType())
+			{
+			case JPH::EShapeSubType::Box:
+				c.Kind = ClothColliderKind::Box;
+				c.HalfExtents = scale * ToGlmVec3(static_cast<const JPH::BoxShape*>(shape.mShape.GetPtr())->GetHalfExtent());
+				break;
+			case JPH::EShapeSubType::Sphere:
+				c.Kind = ClothColliderKind::Sphere;
+				c.Radius = MaxComponent(scale) * static_cast<const JPH::SphereShape*>(shape.mShape.GetPtr())->GetRadius();
+				c.B = c.A;
+				break;
+			case JPH::EShapeSubType::Capsule:
+			{
+				c.Kind = ClothColliderKind::Capsule;
+				const auto* capsule = static_cast<const JPH::CapsuleShape*>(shape.mShape.GetPtr());
+				const auto offset = c.Rotation * glm::vec3(0,scale.y * capsule->GetHalfHeightOfCylinder(),0);
+				c.Radius = MaxComponent(scale) * capsule->GetRadius();
+				c.B = c.A + offset;
+				c.A -= offset;
+				break;
+			}
+			default:
+			{
+				// Extract only the overlapping leaves of the cooked triangle mesh / terrain heightfield.
+				JPH::TransformedShape::GetTrianglesContext context;
+				shape.GetTrianglesStart(context,bounds,JPH::RVec3::sZero());
+				JPH::Float3 vertices[3*64];
+				c.Kind = ClothColliderKind::Triangle;
+				while (const int n = shape.GetTrianglesNext(context,64,vertices))
+				{
+					for (int i = 0; i < n; ++i)
+					{
+						const auto point = [&](int k) { const auto& v = vertices[3*i+k]; return glm::vec3(v.x,v.y,v.z); };
+						c.A = point(0); c.B = point(1); c.C = point(2);
+						if (glm::any(glm::lessThan(glm::max(c.A,glm::max(c.B,c.C)),minBounds)) ||
+							glm::any(glm::greaterThan(glm::min(c.A,glm::min(c.B,c.C)),maxBounds))) continue;
+						c.OldA = previous(c.A); c.OldB = previous(c.B); c.OldC = previous(c.C);
+						result.push_back(c);
+					}
+				}
+				continue;
+			}
+			}
+			c.OldA = previous(c.A);
+			c.OldB = previous(c.B);
+			result.push_back(c);
+		}
+	}
+
+	void Physics3DWorld::ApplyClothFeedback(const std::vector<ClothBodyCorrection>& corrections)
+	{
+		if (!m_Impl) return;
+		auto& bodies = m_Impl->m_System.GetBodyInterface();
+		for (const auto& delta : corrections)
+		{
+			auto finite = [](const glm::vec3& v) { return std::isfinite(glm::dot(v,v)); };
+			if (delta.Body == UINT32_MAX || !finite(delta.Translation) || !finite(delta.RotationVector)
+				|| !finite(delta.LinearVelocity) || !finite(delta.AngularVelocity)) continue;
+			const JPH::BodyID id(delta.Body);
+			const auto entity = m_Impl->FindEntity(id);
+			if (!m_Impl->CanSimulate(entity, id) || bodies.GetMotionType(id) != JPH::EMotionType::Dynamic) continue;
+			JPH::RVec3 origin;
+			JPH::Quat rotation;
+			bodies.GetPositionAndRotation(id,origin,rotation);
+			const auto center = ToGlm(bodies.GetCenterOfMassPosition(id));
+			const float angle = glm::length(delta.RotationVector);
+			const glm::quat turn = angle > 1.e-8f ? glm::angleAxis(angle,delta.RotationVector/angle) : glm::quat(1,0,0,0);
+			const auto nextOrigin = center + delta.Translation + turn * (ToGlm(origin) - center);
+			const auto nextRotation = glm::normalize(turn * ToGlmQuat(rotation));
+			bodies.SetPositionAndRotation(id,ToJoltPosition(nextOrigin),ToJoltQuat(nextRotation),JPH::EActivation::Activate);
+			bodies.AddLinearAndAngularVelocity(id,ToJoltVec3(delta.LinearVelocity),ToJoltVec3(delta.AngularVelocity));
+			// Ragdoll limbs share an entity. Only its registered root drives that transform.
+			const auto root = m_Impl->m_Bodies.find(entity);
+			if (root != m_Impl->m_Bodies.end() && root->second == id)
+				m_Impl->WriteRigidPose(entity,nextOrigin,nextRotation);
+		}
+	}
+
+	bool Physics3DWorld::ResetRigidBody3D(entt::entity entity)
+	{
+		if (!m_Impl || !m_Impl->InActiveLayer(entity) || m_Impl->m_Scene->IsPendingDestroy(entity)) return false;
+		const auto body = m_Impl->m_Bodies.find(entity);
+		if (body == m_Impl->m_Bodies.end() || !m_Impl->CanSimulate(entity, body->second)) return false;
+		const auto id = body->second;
+		const auto initial = m_Impl->m_InitialPoses.find(id.GetIndexAndSequenceNumber());
+		auto& bodies = m_Impl->m_System.GetBodyInterface();
+		if (initial == m_Impl->m_InitialPoses.end() || bodies.GetMotionType(id) != JPH::EMotionType::Dynamic)
+			return false;
+		auto& registry = const_cast<entt::registry&>(static_cast<const Scene&>(*m_Impl->m_Scene).GetRegistry());
+		auto* transform = registry.try_get<TransformComponent>(entity);
+		const auto* rb = registry.try_get<RigidBody3DComponent>(entity);
+		auto local = initial->second;
+		if (!transform || !rb || rb->Type != RigidBody3DComponent::MotionType::Dynamic
+			|| !m_Impl->LocalPose(entity, local.Position, local.Rotation)) return false;
+
+		bodies.SetPositionRotationAndVelocity(id, ToJoltPosition(initial->second.Position),
+			ToJoltQuat(initial->second.Rotation), JPH::Vec3::sZero(), JPH::Vec3::sZero());
+		bodies.InvalidateContactCache(id);
+		for (auto& joint : m_Impl->m_JointRecords)
+			if ((joint.Owner == entity || joint.Other == entity) && joint.Constraint) joint.Constraint->ResetWarmStart();
+		bodies.ActivateBody(id);
+		// A reset is a discontinuity. Even a sub-millimetre change must reach
+		// ECS and must not interpolate from the old, possibly distant pose.
+		transform->Location = local.Position;
+		transform->Rotation = local.Rotation;
+		transform->SetDirty();
+		if (auto* previous = registry.try_get<PhysicsInterpolationState>(entity))
+		{
+			previous->PreviousLocation = transform->Location;
+			previous->PreviousRotation = transform->Rotation;
+			previous->PreviousScale = transform->Scale;
+			previous->Valid = true;
+		}
+		return true;
 	}
 
 	bool Physics3DWorld::ApplyLinearImpulse(entt::entity entity, const glm::vec3& impulse)
@@ -3460,18 +3832,21 @@ namespace World
 		const auto it = m_Impl->m_Bodies.find(entity);
 		if (it != m_Impl->m_Bodies.end())
 		{
+			if (!m_Impl->CanSimulate(entity, it->second)) return false;
 			m_Impl->m_System.GetBodyInterface().AddImpulse(it->second, ToJoltVec3(impulse));
 			return true;
 		}
 		const auto ragIt = m_Impl->m_Ragdolls.find(entity);
 		if (ragIt != m_Impl->m_Ragdolls.end() && !ragIt->second.LimbBodies.empty())
 		{
+			if (!m_Impl->CanSimulate(entity, ragIt->second.LimbBodies[0])) return false;
 			m_Impl->m_System.GetBodyInterface().AddImpulse(ragIt->second.LimbBodies[0], ToJoltVec3(impulse));
 			return true;
 		}
 		const auto sbIt = m_Impl->m_SoftBodies.find(entity);
 		if (sbIt != m_Impl->m_SoftBodies.end())
 		{
+			if (!m_Impl->CanSimulate(entity, sbIt->second.BodyId)) return false;
 			JPH::BodyLockWrite lock(m_Impl->m_System.GetBodyLockInterface(), sbIt->second.BodyId);
 			if (lock.Succeeded())
 			{
@@ -3493,7 +3868,7 @@ namespace World
 	{
 		if (!m_Impl) return;
 		const auto it = m_Impl->m_Bodies.find(entity);
-		if (it != m_Impl->m_Bodies.end())
+		if (it != m_Impl->m_Bodies.end() && m_Impl->CanSimulate(entity, it->second))
 			m_Impl->m_System.GetBodyInterface().AddAngularImpulse(it->second, ToJoltVec3(angularImpulse));
 	}
 
@@ -3503,12 +3878,14 @@ namespace World
 		const auto it = m_Impl->m_Bodies.find(entity);
 		if (it != m_Impl->m_Bodies.end())
 		{
+			if (!m_Impl->CanSimulate(entity, it->second)) return false;
 			m_Impl->m_System.GetBodyInterface().SetLinearVelocity(it->second, ToJoltVec3(velocity));
 			return true;
 		}
 		const auto ragIt = m_Impl->m_Ragdolls.find(entity);
 		if (ragIt != m_Impl->m_Ragdolls.end() && !ragIt->second.LimbBodies.empty())
 		{
+			if (!m_Impl->CanSimulate(entity, ragIt->second.LimbBodies[0])) return false;
 			const JPH::Vec3 jVel = ToJoltVec3(velocity);
 			for (const JPH::BodyID& bid : ragIt->second.LimbBodies)
 				m_Impl->m_System.GetBodyInterface().SetLinearVelocity(bid, jVel);
@@ -3517,6 +3894,7 @@ namespace World
 		const auto sbIt = m_Impl->m_SoftBodies.find(entity);
 		if (sbIt != m_Impl->m_SoftBodies.end())
 		{
+			if (!m_Impl->CanSimulate(entity, sbIt->second.BodyId)) return false;
 			JPH::BodyLockWrite lock(m_Impl->m_System.GetBodyLockInterface(), sbIt->second.BodyId);
 			if (lock.Succeeded())
 			{
@@ -3538,7 +3916,7 @@ namespace World
 	{
 		if (!m_Impl) return glm::vec3(0.0f);
 		const auto it = m_Impl->m_Bodies.find(entity);
-		if (it != m_Impl->m_Bodies.end())
+		if (it != m_Impl->m_Bodies.end() && m_Impl->CanSimulate(entity, it->second))
 			return ToGlmVec3(m_Impl->m_System.GetBodyInterface().GetLinearVelocity(it->second));
 		return glm::vec3(0.0f);
 	}
@@ -3547,7 +3925,7 @@ namespace World
 	{
 		if (!m_Impl) return;
 		const auto it = m_Impl->m_Bodies.find(entity);
-		if (it != m_Impl->m_Bodies.end())
+		if (it != m_Impl->m_Bodies.end() && m_Impl->CanSimulate(entity, it->second))
 			m_Impl->m_System.GetBodyInterface().SetAngularVelocity(it->second, ToJoltVec3(angularVelocity));
 	}
 
@@ -3555,7 +3933,7 @@ namespace World
 	{
 		if (!m_Impl) return glm::vec3(0.0f);
 		const auto it = m_Impl->m_Bodies.find(entity);
-		if (it != m_Impl->m_Bodies.end())
+		if (it != m_Impl->m_Bodies.end() && m_Impl->CanSimulate(entity, it->second))
 			return ToGlmVec3(m_Impl->m_System.GetBodyInterface().GetAngularVelocity(it->second));
 		return glm::vec3(0.0f);
 	}

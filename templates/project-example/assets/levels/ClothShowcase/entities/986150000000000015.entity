@@ -1,0 +1,16 @@
+ChunkID: 0
+Entity:
+  World::UUIDComponent:
+    ID:
+      m_UUID: 986150000000000015
+  World::TagComponent:
+    Tag: "Cool wall bounce"
+  World::TransformComponent:
+    Location: [0, 2, 0]
+    Rotation: [0, 0, 0, 1]
+    Scale: [1, 1, 1]
+  World::AmbientLightComponent:
+    Color: [0.45, 0.51, 0.60]
+    Intensity: 0.26
+  World::LevelEntityComponent:
+    DataLayerMask: 1

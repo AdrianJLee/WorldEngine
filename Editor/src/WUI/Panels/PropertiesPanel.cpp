@@ -249,6 +249,10 @@ std::string TermText(const Wui::LocalizedLabel& label){
 
 
 Wui::LocalizedLabel SchemaComponentLabel(const Schema::TypeSchema& schema){
+			if (schema.Id.Name == "World::ClothComponent")
+				return Wui::TrLabel("panel.properties.fabric.title", "Cloth");
+			if (schema.Id.Name == "World::ClothInteractionComponent")
+				return Wui::TrLabel("panel.properties.fabric.physics", "Cloth interaction");
 			std::string term = schema.DisplayName.empty() ? SchemaTypeKeyName(schema) : schema.DisplayName;
 			if (term.size() > 9 && term.rfind("Component") == term.size() - 9)
 				term = term.substr(0, term.size() - 9);
@@ -1486,6 +1490,7 @@ void PropertiesPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, P
 			for (const Schema::TypeSchema* schema : componentSchemas)
 			{
 				const bool defaultOpen = schema->DisplayName == "BiomePCGComponent" || schema->DisplayName == "FoliageInteractionComponent"
+					|| schema->Id.Name == "World::ClothComponent" || schema->Id.Name == "World::ClothInteractionComponent"
 					|| ScriptComponentRegistry::IsScriptComponent(*schema);
 				m_Sections.push_back({ schema->DisplayName, defaultOpen, 0.0f });
 			}
@@ -1501,7 +1506,8 @@ void PropertiesPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, P
 			if (i >= componentSchemas.size())
 				break;
 			const Schema::TypeSchema* schema = componentSchemas[i];
-			const bool defaultOpen = (schema->DisplayName == "BiomePCGComponent" || schema->DisplayName == "FoliageInteractionComponent");
+			const bool defaultOpen = schema->DisplayName == "BiomePCGComponent" || schema->DisplayName == "FoliageInteractionComponent"
+				|| schema->Id.Name == "World::ClothComponent" || schema->Id.Name == "World::ClothInteractionComponent";
 			bool& open = ctx.Persist<bool>(Wui::HashId(("prop.open." + schema->DisplayName).c_str()), defaultOpen);
 			m_Sections[i].Open = open;
 			if (!m_RevealSection.empty() && m_Sections[i].Title == m_RevealSection)
@@ -1558,6 +1564,7 @@ void PropertiesPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, P
 				if (section.Title != schema->DisplayName)
 					break;
 				const bool defaultOpen = schema->DisplayName == "BiomePCGComponent" || schema->DisplayName == "FoliageInteractionComponent"
+					|| schema->Id.Name == "World::ClothComponent" || schema->Id.Name == "World::ClothInteractionComponent"
 					|| ScriptComponentRegistry::IsScriptComponent(*schema);
 				bool& open = ctx.Persist<bool>(Wui::HashId(("prop.open." + schema->DisplayName).c_str()), defaultOpen);
 

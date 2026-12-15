@@ -2,9 +2,15 @@
 #include <filesystem>
 #include "wldpch.h"
 #include "World/Core/WorldContext.h"
+#include "World/Physics/ClothSystem.h"
+#include "World/Physics/Physics3D.h"
+#include "World/Physics/PhysicsSettings.h"
 #include "World/Scene/Components.h"
 #include "World/Scene/Entity.h"
 #include "World/Scene/Scene.h"
+#include "World/Script/Bindings/BindPhysics.h"
+#include "World/Script/Bindings/BindServices.h"
+#include "World/Script/Runtime/LuaStubGenerator.h"
 #include "World/Script/Runtime/ScriptEngine.h"
 #include "World/Script/Vm/LuauVm.h"
 #include "World/Script/Vm/ScriptValue.h"
@@ -44,6 +50,176 @@ namespace
 				" unexpectedly succeeded");
 	}
 #define RUN_FAIL(source, chunk) RunFail(source, chunk, __LINE__)
+
+	void TestClothScript(WorldContext& context)
+	{
+		std::string stub, error;
+		CHECK(LuaStubGenerator::Render(LuaReflectionRegistry::GetTable(), {}, { PhysicsServiceBindings(nullptr) }, stub, error));
+		for (const char* name : { "ClothRaycast", "ClothGrab", "ClothRelease", "ClothCut", "ClothCutStroke", "ClothReset", "ClothSetPaused", "ClothStep", "ClothStats", "ResetRigidBody3D" })
+			CHECK(stub.find(std::string("function Physics:") + name + "(") != std::string::npos);
+		CHECK(stub.find("---@param entity Entity|number") != std::string::npos);
+		CHECK(stub.find("---@param vertex number?") != std::string::npos);
+		RUN_FAIL("Physics.ClothStats(0)", "ClothNoActiveScene");
+		RUN_OK("assert(not Physics.ResetRigidBody3D(0))", "ResetNoActiveScene");
+
+		const auto path = std::filesystem::absolute("templates/project-example/assets/cloth/curtain.wcloth").generic_u8string();
+		Asset::ClothAsset asset;
+		CHECK(Asset::ClothAssetIO::ReadFile(path, asset, &error));
+		Scene scene(context);
+		ScriptEngine::SetActiveScene(&scene);
+		Entity curtain = Entity::CreateEntity(&scene, "ScriptCurtain");
+		curtain.AddComponent<TransformComponent>();
+		curtain.AddComponent<ClothComponent>().Fabric = AssetRef::FromPath(path);
+		auto& interaction = curtain.AddComponent<ClothInteractionComponent>();
+		ClothSystem::PrepareFrame(scene, 0.f);
+		const auto* frame = ClothSystem::GetFrame(scene, curtain);
+		CHECK(frame && frame->Error.empty() && frame->Positions.size() == asset.Vertices.size());
+		CHECK(ClothSystem::PeekAsset(scene, curtain) && ClothSystem::PeekAsset(scene, curtain)->Id == asset.Id);
+
+		// Shoot through an interior point of an actual triangle, away from
+		// shared edges. Size the stroke and the grab from this curtain's mesh.
+		const auto tri = asset.Indices.size() / 6 * 3;
+		const auto& a = asset.Vertices[asset.Indices[tri]];
+		const auto& b = asset.Vertices[asset.Indices[tri + 1]];
+		const auto& c = asset.Vertices[asset.Indices[tri + 2]];
+		const glm::vec3 hit = 0.75f * a.Position + 0.125f * (b.Position + c.Position);
+		const float travel = glm::distance(a.Position, b.Position);
+		glm::vec3 lo = hit, hi = hit;
+		for (const auto& v : asset.Vertices) { lo = glm::min(lo, v.Position); hi = glm::max(hi, v.Position); }
+		const float reach = hi.z - lo.z + asset.Fabric.Thickness;
+		auto number = [](const char* name, double value) { CHECK(ScriptEngine::GetState().SetGlobal(name, ScriptValue::Number(value))); };
+		number("clothId", static_cast<uint32_t>(curtain));
+		number("clothVertex", asset.Indices[tri]);
+		number("clothTriangle", static_cast<double>(tri / 3));
+		number("clothX", hit.x); number("clothY", hit.y); number("clothZ", hit.z);
+		number("clothTravel", travel); number("clothReach", reach);
+		number("clothLeft", lo.x - reach); number("clothRight", hi.x + reach);
+		number("clothCutY", glm::mix(lo.y, hi.y, 0.463f)); number("clothCutZ", (lo.z + hi.z) * 0.5f);
+		const float dt = 1.f / static_cast<float>(PhysicsSettings::Get().FixedStepHz);
+		auto tick = [&]() { ClothSystem::FixedUpdate(scene, dt); ClothSystem::PrepareFrame(scene, 0.f); };
+		RUN_OK(R"lua(
+			clothOwner = ecs.FindByTag("ScriptCurtain")
+			assert(clothOwner ~= nil and Physics.ClothSetPaused(clothOwner, true))
+			local hit = Physics.ClothRaycast(clothOwner, clothX, clothY, clothZ + clothReach, 0, 0, -1)
+			assert(hit.Hit and hit.Triangle == clothTriangle and hit.Vertex == clothVertex)
+			assert(hit.BodyDistance == -1)
+			assert(math.abs(hit.Point.z - clothZ) < 0.0001 and math.abs(hit.Distance - clothReach) < 0.0001)
+			assert(not Physics.ClothRaycast(clothOwner, clothX, clothY, clothZ + clothReach, 0, 0, 1).Hit)
+			clothBefore = Physics:ClothStats(clothId, hit.Vertex)
+			local p = clothBefore.Position
+			assert(clothBefore.Ready and clothBefore.Paused and clothBefore.Pin == 0 and clothBefore.Error == "")
+			assert(Physics.ClothStats(clothOwner, 0).Pin == 1 and not Physics.ClothGrab(clothOwner, 0, p.x, p.y, p.z))
+			assert(Physics.ClothGrab(clothOwner, hit.Vertex, p.x, p.y, p.z + clothTravel))
+		)lua", "ClothRayAndGrab");
+		tick();
+		CHECK(glm::distance(frame->Positions[asset.Indices[tri]], a.Position) < 1.e-5f);
+		RUN_OK("assert(Physics.ClothStep(clothOwner))", "ClothSingleStep");
+		tick();
+		const auto grabbed = frame->Positions[asset.Indices[tri]];
+		CHECK(glm::distance(grabbed, a.Position + glm::vec3(0.f, 0.f, travel)) < 1.e-4f);
+		tick();
+		CHECK(glm::distance(grabbed, frame->Positions[asset.Indices[tri]]) < 1.e-5f);
+		CHECK(glm::distance(frame->Positions.front(), asset.Vertices.front().Position) < 1.e-5f);
+		RUN_OK(R"lua(
+			local moved = Physics.ClothStats(clothOwner, clothVertex)
+			assert(math.abs(moved.Position.z - clothBefore.Position.z - clothTravel) < 0.0001)
+			assert(moved.SolverMs >= 0 and moved.MaxSpeed > 0 and moved.MaxPenetration >= 0)
+			assert(moved.Contacts >= 0 and moved.Contact >= 0 and moved.Stress >= 0 and moved.TornEdges == 0)
+			assert(Physics.ClothRelease(clothOwner) and Physics.ClothReset(clothOwner))
+		)lua", "ClothReleaseAndReset");
+		ClothSystem::PrepareFrame(scene, 0.f);
+		RUN_OK(R"lua(
+			function cutCurtain()
+				return Physics.ClothCut(clothOwner, clothLeft, clothCutY, clothCutZ, clothRight, clothCutY, clothCutZ, clothReach)
+			end
+			assert(cutCurtain() == 0) -- interaction permission is off
+		)lua", "ClothCutDisabled");
+		interaction.Cutting = 1;
+		RUN_OK(R"lua(
+			local before = Physics.ClothStats(clothOwner)
+			local count = cutCurtain()
+			local after = Physics.ClothStats(clothOwner)
+			assert(count > 0 and after.CutSegments == count and after.TopologyRevision > before.TopologyRevision)
+			assert(after.Vertices > before.Vertices and after.Triangles > before.Triangles)
+			assert(Physics.ClothReset(clothOwner))
+		)lua", "ClothCutTopology");
+		ClothSystem::PrepareFrame(scene, 0.f);
+		CHECK(frame->Indices == asset.Indices && frame->CutSegments == 0);
+		CHECK(glm::distance(frame->Positions[asset.Indices[tri]], a.Position) < 1.e-5f);
+		RUN_OK("assert(Physics.ClothSetPaused(clothId, false) and not Physics.ClothStats(clothOwner).Paused)", "ClothResume");
+		RUN_FAIL("Physics.ClothStats(0/0)", "ClothInvalidOwner");
+		RUN_FAIL("Physics.ClothStats(clothOwner, -1)", "ClothNegativeVertex");
+		RUN_FAIL("Physics.ClothStats(clothOwner, clothBefore.Vertices)", "ClothPastEndVertex");
+		RUN_FAIL("Physics.ClothGrab(clothOwner, 0.5, 0, 0, 0)", "ClothFractionalVertex");
+		RUN_FAIL("Physics.ClothGrab(clothOwner, clothVertex, math.huge, 0, 0)", "ClothNonfinitePoint");
+		RUN_FAIL("Physics.ClothCut(clothOwner, 0, 0, 0, 1, 1, 1, 0/0)", "ClothNonfiniteRadius");
+		RUN_FAIL("Physics.ClothCutStroke(clothOwner, {}, 0.01)", "ClothEmptyStroke");
+		RUN_FAIL("Physics.ClothCutStroke(clothOwner, {{x=1,y=2,z=3},{x=2,y=2,z=0/0}}, 0.01)", "ClothInvalidStrokePoint");
+		RUN_FAIL("Physics.ClothCutStroke(clothOwner, table.create(66,{x=1,y=2,z=3}), 0.01)", "ClothOversizedStroke");
+		RUN_FAIL("Physics.ClothSetPaused(clothOwner, 1)", "ClothWrongType");
+		RUN_FAIL("Physics.ClothRaycast(clothOwner, 0, 0, 0, 0, 0, 0)", "ClothInvalidDirection");
+		Entity::DestroyEntity(&scene, curtain);
+		RUN_FAIL("Physics.ClothStats(clothOwner)", "ClothStaleEntity");
+		RUN_FAIL("Physics.ClothReset(clothId)", "ClothStaleNumericHandle");
+
+		// Bind real mannequin bones. Use the resulting world-space endpoints
+		// so the expected distance remains independent of the authored pose.
+		auto rig = Entity::CreateEntity(&scene, "ClothRayRig");
+		auto& root = rig.AddComponent<TransformComponent>();
+		root.Location = hit;
+		root.Scale = glm::vec3(1.25f);
+		rig.AddComponent<SkinnedMeshRendererComponent>().Mesh = AssetRef::FromPath(
+			std::filesystem::absolute("Engine/content/models/characters/mannequin.wmodel").generic_u8string());
+		auto& cape = rig.AddComponent<ClothComponent>();
+		cape.Fabric = AssetRef::FromPath(std::filesystem::absolute("templates/project-example/assets/cloth/cape.wcloth").generic_u8string());
+		cape.Shape = 2;
+		auto& options = rig.AddComponent<ClothInteractionComponent>();
+		options.CollideSkeleton = 1;
+		ClothSystem::PrepareFrame(scene, 0.f);
+		Asset::ClothAsset garment;
+		CHECK(ClothSystem::GetAsset(scene, rig, garment));
+		number("rayRig", static_cast<uint32_t>(rig));
+		auto bind = [&]()
+		{
+			CHECK(ClothSystem::SetPreviewAsset(scene, rig, garment));
+			tick();
+			const auto* f = ClothSystem::GetFrame(scene, rig);
+			CHECK(f && f->Error.empty() && f->Capsules.size() == garment.Colliders.size());
+			return f->Capsules.back();
+		};
+		auto ray = [&](const glm::vec3& center, const glm::vec3& axis, float radius)
+		{
+			const auto eye = center + axis * (3.0f * radius);
+			number("eyeX", eye.x); number("eyeY", eye.y); number("eyeZ", eye.z);
+			number("axisX", axis.x); number("axisY", axis.y); number("axisZ", axis.z);
+			number("bodyRadius", radius);
+			RUN_OK(R"lua(
+				local r = Physics:ClothRaycast(rayRig, eyeX, eyeY, eyeZ, -2*axisX, -2*axisY, -2*axisZ)
+				assert(math.abs(r.BodyDistance - 2*bodyRadius) < 0.0001)
+				assert(Physics.ClothRaycast(rayRig, eyeX, eyeY, eyeZ, axisX, axisY, axisZ).BodyDistance == -1)
+				assert(Physics.ClothRaycast(rayRig, eyeX-3*bodyRadius*axisX, eyeY-3*bodyRadius*axisY,
+					eyeZ-3*bodyRadius*axisZ, axisX, axisY, axisZ).BodyDistance == 0)
+			)lua", "ClothRigDistance");
+		};
+		const float r = options.CapsuleRadius;
+		garment.Colliders = {{"Hips", "Spine", r * 0.5f}, {"Hips", "Spine", r}};
+		const auto capsule = bind();
+		const auto bone = glm::normalize(capsule.PointB - capsule.PointA);
+		const auto side = glm::normalize(glm::cross(bone, glm::vec3(1, 0, 0)));
+		ray((capsule.PointA + capsule.PointB) * 0.5f, side, capsule.Radius);
+		ray(capsule.PointB, bone, capsule.Radius);
+		garment.Colliders = {{"Head", "Head", r}};
+		const auto head = bind();
+		CHECK(head.PointA == head.PointB);
+		ray(head.PointA, glm::vec3(1, 0, 0), head.Radius);
+		RUN_OK(R"lua(
+			local r = Physics.ClothRaycast(rayRig, eyeX, eyeY, eyeZ, -1, 0, 0)
+			assert(not r.Hit and r.BodyDistance > 0)
+		)lua", "ClothMissStillHitsBody");
+		options.CollideSkeleton = 0;
+		RUN_OK("assert(Physics.ClothRaycast(rayRig, eyeX, eyeY, eyeZ, -1, 0, 0).BodyDistance == -1)", "DisabledBody");
+		ScriptEngine::SetActiveScene(nullptr);
+	}
 }
 
 int main()
@@ -52,6 +228,7 @@ int main()
 	{
 		WorldContext context;
 		ScriptEngine::Init();
+		TestClothScript(context);
 
 		RUN_OK(R"(
 			assert(type(Physics) == "table", "Physics table must exist")
@@ -233,7 +410,35 @@ assert(math.abs(hit.Distance - 4.0) < 0.05, "Raycast distance mismatch")
 			assert(moveV.collided == false, "Must not report collision against lateral box during vertical jump")
 		)", "MoveAndSlide2DParallelAxisInvariantTest");
 
+		auto drop = Entity::CreateEntity(&scene, "ScriptDrop");
+		const glm::vec3 spawn = box3D.GetComponent<TransformComponent>().Location;
+		drop.AddComponent<TransformComponent>().Location = spawn;
+		drop.AddComponent<SphereCollider3DComponent>().Radius = box3D.GetComponent<BoxCollider3DComponent>().HalfExtents.x * 0.5f;
+		drop.AddComponent<RigidBody3DComponent>().Type = RigidBody3DComponent::MotionType::Dynamic;
+		drop.AddComponent<LevelEntityComponent>().DataLayerMask = 2;
+		CHECK(ScriptEngine::GetState().SetGlobal("dropId", ScriptValue::Number(static_cast<uint32_t>(drop))));
+		RUN_OK("assert(not Physics.ResetRigidBody3D(dropId))", "ResetNoWorld");
 		scene.OnRuntimeStart();
+		auto* dynamics = scene.GetPhysics3DWorld();
+		CHECK(dynamics);
+		const float step = 1.0f / static_cast<float>(PhysicsSettings::Get().FixedStepHz);
+		dynamics->Step(step);
+		dynamics->SyncTransforms();
+		CHECK(drop.GetComponent<TransformComponent>().Location.y < spawn.y);
+		RUN_OK(R"lua(
+			local e = ecs.FindByTag("ScriptDrop")
+			assert(e and Physics.ResetRigidBody3D(e))
+			assert(Physics:GetLinearVelocity(dropId).y == 0)
+			assert(not Physics.ResetRigidBody3D(0/0))
+		)lua", "ResetActiveDynamicBody");
+		CHECK(glm::distance(drop.GetComponent<TransformComponent>().Location, spawn) < 1e-5f);
+		scene.SetActiveDataLayers(1);
+		dynamics->Step(step);
+		RUN_OK("assert(not Physics.ResetRigidBody3D(dropId))", "ResetHiddenBody");
+		scene.SetActiveDataLayers(~uint32_t{0});
+		RUN_OK("assert(not Physics.ResetRigidBody3D(dropId))", "ResetNotYetAdded");
+		dynamics->Step(step);
+		RUN_OK("assert(Physics:ResetRigidBody3D(dropId))", "ResetReactivatedBody");
 		RUN_OK(R"(
 			local p = ecs.FindByTag("Player")
 			assert(p ~= nil, "Player entity should be found by tag")

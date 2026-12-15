@@ -15,6 +15,7 @@
 #include "World/Asset/ScenePrefetch.h"
 #include "World/Audio/AudioSettings.h"
 #include "World/Gameplay/Framework/InputSettings.h"
+#include "World/Gameplay/Framework/InputSystem.h"
 #include "World/Gameplay/Runtime/GameApp.h"
 #include "World/Level/Runtime/StreamingSettings.h"
 #include "World/NavMesh/NavigationSettings.h"
@@ -27,6 +28,62 @@ namespace World
 {
 
 using namespace EditorLayerDetail;
+
+namespace
+{
+	// A portrait camera can sit only a few metres from its subject. The general
+	// landscape framing distance would put the edit pivot behind the studio wall.
+	bool FrameCloseCloth(Scene& scene, EditorCamera3D& editorCamera)
+	{
+		const auto& reg = std::as_const(scene).GetRegistry();
+		if (reg.view<ClothComponent>().empty()) return false;
+		auto camera = scene.GetPrimaryCameraEntity();
+		if (!camera.IsValid() || !camera.HasComponent<CameraComponent>() || !camera.HasComponent<TransformComponent>())
+			return false;
+		const auto& lens = camera.GetComponent<CameraComponent>().Camera;
+		if (lens.m_ProjectionType != CameraSettings::ProjectionType::Perspective) return false;
+		auto matrix = [&](entt::entity e) {
+			glm::mat4 m(1.f);
+			for (unsigned level = 0; level < 128 && reg.valid(e); ++level)
+			{
+				if (const auto* t = reg.try_get<TransformComponent>(e)) m = t->GetLocalMatrix() * m;
+				const auto* h = reg.try_get<HierarchyComponent>(e);
+				if (!h || !h->InheritTransform || h->Parent == e) break;
+				e = h->Parent;
+			}
+			return m;
+		};
+		const glm::mat4 pose = matrix(camera);
+		const glm::vec3 forward = -glm::normalize(glm::vec3(pose[2]));
+		const glm::vec3 eye(pose[3]);
+		const float halfAngle = glm::radians(std::clamp(lens.m_PerspectiveFOV, 1.f, 175.f)) * .5f;
+		float depth = std::numeric_limits<float>::max();
+		for (auto [owner, cloth, local] : reg.view<ClothComponent, TransformComponent>().each())
+		{
+			if (!cloth.Enabled || !scene.IsEntityInActiveDataLayers(owner)) continue;
+			glm::mat4 root = matrix(owner);
+			if (cloth.TargetEntityUuid)
+			{
+				auto target = scene.GetEntityByUUID(cloth.TargetEntityUuid);
+				if (!target.IsValid()) continue;
+				root = matrix(target) * local.GetLocalMatrix();
+			}
+			const float span = std::max(cloth.Width * glm::length(glm::vec3(root[0])),
+				cloth.Length * std::max(glm::length(glm::vec3(root[1])), glm::length(glm::vec3(root[2]))));
+			const glm::vec3 offset = glm::vec3(root[3]) - eye;
+			const float d = glm::dot(offset, forward);
+			if (!(d > lens.m_PerspectiveNearClip && d < lens.m_PerspectiveFarClip && d < span * 6.f)) continue;
+			if (glm::length(offset - d * forward) > span + d * std::tan(halfAngle)) continue;
+			depth = std::min(depth, d);
+		}
+		if (depth == std::numeric_limits<float>::max()) return false;
+		editorCamera.Set2DMode(false);
+		editorCamera.FocusOn(eye + depth * forward, depth);
+		editorCamera.SetYawPitch(glm::degrees(std::atan2(-forward.x, forward.z)),
+			glm::degrees(std::asin(std::clamp(-forward.y, -1.f, 1.f))));
+		return true;
+	}
+}
 
 
 // ----------------------------------------------------------------------------
@@ -452,6 +509,11 @@ void EditorLayer::OnAttach(){
 				m_SelectedEntity = Entity(m_ActiveScene.get(), *terrainView.begin());
 				FocusOnSelectedEntity();
 			}
+			else if (FrameCloseCloth(*m_ActiveScene, m_EditorCamera3D))
+			{
+				m_Viewport3D = true;
+				m_EditorCamera.SetOrthographic(false);
+			}
 		}
 
 		if (std::getenv("WLD_HIERARCHY_DEMO") && m_ActiveScene)
@@ -849,6 +911,15 @@ void EditorLayer::OnUpdate(Timestep ts){
 									command.Command.empty() ? std::string("(none)") : command.Command);
 						}
 						m_UiHost.ClearCommands();
+					}
+					if (const auto gameScene = m_PlayHost.GetScene())
+					{
+						// WUI bounds are design units. Camera picking uses physical client pixels.
+						const bool interactive = m_SceneState == SceneState::Play && m_ViewportHovered &&
+							!m_PlayHost.IsPointerCaptured() && !Wui::WuiTextFocus::Get().Active() &&
+							!m_Shell.WuiContextRef().IsTextInputActive();
+						Gameplay::InputSystem::SetViewport(*gameScene, PhysicalViewportSize(m_ViewportBounds[0]),
+							PhysicalViewportSize(m_ViewportBounds[1] - m_ViewportBounds[0]), interactive);
 					}
 					m_PlayHost.Tick(ts, /*render=*/false);
 					if (m_ScenePaused)
@@ -1672,6 +1743,13 @@ void EditorLayer::FocusCameraOnLoadedScene(bool wasPendingReopen){
 			break;
 		}
 
+		if (!focused && FrameCloseCloth(*m_ActiveScene, m_EditorCamera3D))
+		{
+			m_Viewport3D = true;
+			m_EditorCamera.SetFocalPoint(m_EditorCamera3D.GetTarget());
+			m_EditorCamera.SetOrthographicSize(m_EditorCamera3D.GetDistance() * 1.5f);
+			return;
+		}
 		if (!focused)
 		{
 			Entity primaryCam = m_ActiveScene->GetPrimaryCameraEntity();

@@ -109,10 +109,13 @@ using namespace Renderer3DDetail;
 			Rhi::Handle<Rhi::Buffer> IndexBuffer;
 			Rhi::Handle<Rhi::Buffer> VertexExtBuffer;
 			Rhi::Handle<Rhi::Buffer> MorphDeltaBuffer;
+			glm::vec4 ClothWeave { 0.0f };
 			uint32_t IndexCount = 0;
 			uint32_t VertexCount = 0;
 			uint32_t MorphTargetCount = 0;
 			bool HasSkin8 = false;
+			bool ClothHistory = false;
+			bool ClothEmptyProbeGrid = false;
 			Ref<Mesh> Owner;
 		};
 
@@ -134,6 +137,7 @@ using namespace Renderer3DDetail;
 			Rhi::Handle<Rhi::RenderPass> RenderPass;
 			Rhi::Handle<Rhi::Pipeline> Pipeline;
 			Rhi::Handle<Rhi::Pipeline> PipelineDoubleSided;
+			Rhi::Handle<Rhi::Pipeline> ClothOpaquePipeline;
 			Rhi::Handle<Rhi::Pipeline> TransparentPipeline;
 			Rhi::Handle<Rhi::Pipeline> TransparentPipelineDoubleSided;
 			Rhi::Handle<Rhi::Pipeline> AdditivePipeline;
@@ -173,6 +177,7 @@ using namespace Renderer3DDetail;
 			Rhi::Handle<Rhi::Buffer> VelocityCameraBuffers[Renderer::FramesInFlight];
 			Rhi::Handle<Rhi::DescriptorSet> VelocityCameraSets[Renderer::FramesInFlight];
 			Rhi::Handle<Rhi::Pipeline> VelocityPipeline;
+			Rhi::Handle<Rhi::Pipeline> VelocityClothPipeline;
 			Rhi::Handle<Rhi::Pipeline> VelocitySkinnedPipeline;
 			Rhi::Handle<Rhi::Buffer> VelocityUniformBuffers[Renderer::FramesInFlight][kObjectsPerFrame];
 			Rhi::Handle<Rhi::DescriptorSet> VelocityObjectSets[Renderer::FramesInFlight][kObjectsPerFrame];
@@ -258,9 +263,9 @@ using namespace Renderer3DDetail;
 		};
 State& GetState();
 
-Rhi::Handle<Rhi::Shader> CreateSolidShader(const char* path, const char* debugName, const char* vertexEntry = "VSMain");
+Rhi::Handle<Rhi::Shader> CreateSolidShader(const char* path, const char* debugName, const char* vertexEntry = "VSMain", const char* pixelEntry = "PSMain");
 
-Rhi::Handle<Rhi::Shader> TryCreateSolidShader(const char* path, const char* debugName, const char* vertexEntry, std::string* error);
+Rhi::Handle<Rhi::Shader> TryCreateSolidShader(const char* path, const char* debugName, const char* vertexEntry, std::string* error, const char* pixelEntry = "PSMain");
 
 MeshVertexLayout WithInstanceBinding(const MeshVertexLayout& layout);
 
@@ -269,6 +274,7 @@ MeshVertexLayout WithInstanceBinding(const MeshVertexLayout& layout);
 		{
 			Rhi::Handle<Rhi::Pipeline> Solid;
 			Rhi::Handle<Rhi::Pipeline> SolidDoubleSided;
+			Rhi::Handle<Rhi::Pipeline> ClothOpaque;
 			Rhi::Handle<Rhi::Pipeline> Instanced;
 			Rhi::Handle<Rhi::Pipeline> InstancedDoubleSided;
 			Rhi::Handle<Rhi::Pipeline> Transparent;
@@ -288,6 +294,7 @@ MeshVertexLayout WithInstanceBinding(const MeshVertexLayout& layout);
 			Rhi::Handle<Rhi::Pipeline> SkinnedShadow;
 			Rhi::Handle<Rhi::Pipeline> SkinnedShadowDoubleSided;
 			Rhi::Handle<Rhi::Pipeline> Velocity;
+			Rhi::Handle<Rhi::Pipeline> VelocityCloth;
 			Rhi::Handle<Rhi::Pipeline> VelocitySkinned;
 		};
 bool CreateEnginePipelines(State& state, Rhi::FrontFace frontFace, Rhi::SampleCount sceneSamples, bool reload, EnginePipelineSet& out, std::string* error);

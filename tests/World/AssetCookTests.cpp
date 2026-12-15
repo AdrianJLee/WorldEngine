@@ -257,11 +257,14 @@ int main()
 
 		{
 			const std::vector<std::shared_ptr<IAssetImporter>> importers = DefaultImporters();
-			CHECK(importers.size() == 5);
+			CHECK(importers.size() == 6);
 			CHECK(importers[0]->Name() == "Scene" && importers[0]->Version() == 1);
 			CHECK(importers[2]->Name() == "Model" && importers[2]->Version() == 1);
 			CHECK(importers[3]->Name() == "MaterialShader" && importers[3]->Version() == 3);
-			CHECK(importers[4]->Name() == "PassThrough");
+			CHECK(importers[4]->Name() == "Cloth" && importers[4]->Version() == 1);
+			CHECK(importers[4]->Matches("cloth/sail.wcloth") && importers[4]->Matches("CAPE.WCLOTH"));
+			CHECK(!importers[4]->Matches("materials/linen.wmat"));
+			CHECK(importers.back()->Name() == "PassThrough");
 			const std::shared_ptr<IAssetImporter> script = FindImporter(importers, "Script");
 			CHECK(script != nullptr);
 			CHECK(script->Version() == 2);

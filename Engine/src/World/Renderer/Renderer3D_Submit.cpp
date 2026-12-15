@@ -14,16 +14,16 @@ State& GetState(){
 		}
 
 
-Rhi::Handle<Rhi::Shader> CreateSolidShader(const char* path, const char* debugName, const char* vertexEntry ){
+Rhi::Handle<Rhi::Shader> CreateSolidShader(const char* path, const char* debugName, const char* vertexEntry, const char* pixelEntry){
 			Rhi::ShaderDesc desc;
 			desc.DebugName = debugName;
 			desc.Stages.push_back(ShaderCompiler::CompileStage(Rhi::ShaderStage::Vertex, path, vertexEntry, "vs_6_0"));
-			desc.Stages.push_back(ShaderCompiler::CompileStage(Rhi::ShaderStage::Fragment, path, "PSMain", "ps_6_0"));
+			desc.Stages.push_back(ShaderCompiler::CompileStage(Rhi::ShaderStage::Fragment, path, pixelEntry, "ps_6_0"));
 			return Renderer::GetDevice()->CreateShader(desc);
 		}
 
 
-Rhi::Handle<Rhi::Shader> TryCreateSolidShader(const char* path, const char* debugName, const char* vertexEntry, std::string* error){
+Rhi::Handle<Rhi::Shader> TryCreateSolidShader(const char* path, const char* debugName, const char* vertexEntry, std::string* error, const char* pixelEntry){
 			Rhi::ShaderDesc desc;
 			desc.DebugName = debugName;
 			Rhi::ShaderStageSource vertexStage;
@@ -31,7 +31,7 @@ Rhi::Handle<Rhi::Shader> TryCreateSolidShader(const char* path, const char* debu
 			if (!ShaderCompiler::TryCompileStage(Rhi::ShaderStage::Vertex, path, vertexEntry, "vs_6_0",
 				vertexStage, error))
 				return nullptr;
-			if (!ShaderCompiler::TryCompileStage(Rhi::ShaderStage::Fragment, path, "PSMain", "ps_6_0",
+			if (!ShaderCompiler::TryCompileStage(Rhi::ShaderStage::Fragment, path, pixelEntry, "ps_6_0",
 				pixelStage, error))
 				return nullptr;
 			desc.Stages.push_back(std::move(vertexStage));
@@ -54,11 +54,11 @@ MeshVertexLayout WithInstanceBinding(const MeshVertexLayout& layout){
 
 bool CreateEnginePipelines(State& state, Rhi::FrontFace frontFace, Rhi::SampleCount sceneSamples, bool reload, EnginePipelineSet& out, std::string* error){
 			const auto createShader = [reload, error](const char* path, const char* debugName,
-				const char* vertexEntry) -> Rhi::Handle<Rhi::Shader>
+				const char* vertexEntry, const char* pixelEntry = "PSMain") -> Rhi::Handle<Rhi::Shader>
 			{
 				if (!reload)
-					return CreateSolidShader(path, debugName, vertexEntry);
-				return TryCreateSolidShader(path, debugName, vertexEntry, error);
+					return CreateSolidShader(path, debugName, vertexEntry, pixelEntry);
+				return TryCreateSolidShader(path, debugName, vertexEntry, error, pixelEntry);
 			};
 
 			const MeshVertexLayout meshLayout = Mesh::MakeStandardLayout();
@@ -75,6 +75,10 @@ bool CreateEnginePipelines(State& state, Rhi::FrontFace frontFace, Rhi::SampleCo
 			pipelineDesc.DepthStencil.DepthWrite = true;
 			pipelineDesc.DepthStencil.DepthCompare = Rhi::CompareOp::LessOrEqual;
 			pipelineDesc.Samples = sceneSamples;
+			// A transparent draw suppresses writes to the normal/roughness and
+			// albedo targets. An empty blend list only resets attachment 0 on GL.
+			// Restore every active MRT when returning to opaque, including cloth.
+			pipelineDesc.Blends.resize(4); // HDR, entity, G-buffer, albedo
 
 			Rhi::PipelineDesc instancedDesc = pipelineDesc;
 			instancedDesc.Shader = createShader("assets/shaders/Renderer3D_Solid.slang",
@@ -168,6 +172,11 @@ bool CreateEnginePipelines(State& state, Rhi::FrontFace frontFace, Rhi::SampleCo
 			Rhi::PipelineDesc solidDsDesc = pipelineDesc;
 			solidDsDesc.Cull = Rhi::CullMode::None;
 			solidDsDesc.DebugName = "Renderer3D.SolidPipeline.DoubleSided";
+			Rhi::PipelineDesc clothDesc = solidDsDesc;
+			clothDesc.Shader = createShader("assets/shaders/Renderer3D_Solid.slang", "Renderer3D-Cloth", "VSMain", "PSCloth");
+			clothDesc.DebugName = "Renderer3D.SolidPipeline.ClothOpaque";
+			if (!clothDesc.Shader)
+				return false;
 			Rhi::PipelineDesc instancedDsDesc = instancedDesc;
 			instancedDsDesc.Cull = Rhi::CullMode::None;
 			instancedDsDesc.DebugName = "Renderer3D.SolidPipeline.InstancedDoubleSided";
@@ -198,6 +207,7 @@ bool CreateEnginePipelines(State& state, Rhi::FrontFace frontFace, Rhi::SampleCo
 
 			out.Solid = Renderer::GetDevice()->CreatePipeline(pipelineDesc);
 			out.SolidDoubleSided = Renderer::GetDevice()->CreatePipeline(solidDsDesc);
+			out.ClothOpaque = Renderer::GetDevice()->CreatePipeline(clothDesc);
 			out.Instanced = Renderer::GetDevice()->CreatePipeline(instancedDesc);
 			out.InstancedDoubleSided = Renderer::GetDevice()->CreatePipeline(instancedDsDesc);
 			out.Transparent = Renderer::GetDevice()->CreatePipeline(transparentDesc);
@@ -229,7 +239,15 @@ bool CreateEnginePipelines(State& state, Rhi::FrontFace frontFace, Rhi::SampleCo
 				velDesc.DepthStencil.DepthCompare = Rhi::CompareOp::LessOrEqual;
 				velDesc.DebugName = "Renderer3D.VelocityPipeline";
 				if (velDesc.Shader)
+				{
 					out.Velocity = Renderer::GetDevice()->CreatePipeline(velDesc);
+					Rhi::PipelineDesc clothDesc = velDesc;
+					clothDesc.Cull = Rhi::CullMode::None;
+					clothDesc.DebugName = "Renderer3D.VelocityPipeline.Cloth";
+					out.VelocityCloth = Renderer::GetDevice()->CreatePipeline(clothDesc);
+					if (!out.VelocityCloth)
+						WLD_CORE_ERROR("[cloth] Double-sided motion pipeline creation failed");
+				}
 
 				Rhi::PipelineDesc velSkinDesc = velDesc;
 				velSkinDesc.Shader = createShader("assets/shaders/Renderer3D_Velocity.slang", "Renderer3D-Velocity-Skinned", "VSMainSkinned");
@@ -239,7 +257,7 @@ bool CreateEnginePipelines(State& state, Rhi::FrontFace frontFace, Rhi::SampleCo
 				if (velSkinDesc.Shader)
 					out.VelocitySkinned = Renderer::GetDevice()->CreatePipeline(velSkinDesc);
 			}
-			if (!out.Solid || !out.SolidDoubleSided || !out.Instanced || !out.InstancedDoubleSided
+			if (!out.Solid || !out.SolidDoubleSided || !out.ClothOpaque || !out.Instanced || !out.InstancedDoubleSided
 				|| !out.Transparent || !out.TransparentDoubleSided || !out.Additive || !out.AdditiveDoubleSided
 				|| !out.Shadow || !out.ShadowDoubleSided
 				|| !out.InstancedShadow || !out.InstancedShadowDoubleSided || !out.Skinned || !out.SkinnedDoubleSided

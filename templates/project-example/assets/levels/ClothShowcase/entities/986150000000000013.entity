@@ -1,0 +1,17 @@
+ChunkID: 0
+Entity:
+  World::UUIDComponent:
+    ID:
+      m_UUID: 986150000000000013
+  World::TagComponent:
+    Tag: "Softbox"
+  World::TransformComponent:
+    Location: [2.15, 1.9, 1.25]
+    Rotation: [0, 0, 0, 1]
+    Scale: [1, 1, 1]
+  World::PointLightComponent:
+    Color: [0.56, 0.76, 1.0]
+    Intensity: 3.6
+    Range: 4.3
+  World::LevelEntityComponent:
+    DataLayerMask: 1

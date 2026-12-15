@@ -14,6 +14,8 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
+#include <map>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -111,6 +113,170 @@ namespace
 		return false;
 	}
 
+	// Check the actual packaged SPIR-V consumed by the driver. Follow each
+	// resource's variable -> pointer -> block -> array, so swapping two
+	// bindings cannot pass by preserving the same unordered list of strides.
+	enum class ClothStage { Deform, Velocity, VelocitySkinned, Surface };
+
+	void CheckClothModule(const std::vector<uint8_t>& bytes, bool gl, ClothStage stage)
+	{
+		uint32_t version = 0;
+		CHECK(SpirvLooksValid(bytes, &version));
+		if (gl) CHECK(version == 0x00010000u);
+		CHECK(!SpirvHasSeparateSamplerType(bytes));
+		using U32Map = std::map<uint32_t, uint32_t>;
+		U32Map sets, bindings, variables, pointees, firstMembers, strides, elements, locations, storage;
+		std::map<uint32_t, U32Map> offsets;
+		std::vector<uint32_t> words(bytes.size() / 4);
+		std::memcpy(words.data(), bytes.data(), bytes.size());
+		bool workgroup = false, vertexId = false, vertexIndex = false, earlyDepth = false;
+		for (size_t at = 5; at < words.size();)
+		{
+			const auto* op = words.data() + at;
+			const uint32_t count = op[0] >> 16;
+			CHECK(count && count <= words.size() - at);
+			switch (op[0] & 0xffffu)
+			{
+				case 16: // OpExecutionMode LocalSize
+					if (count == 6 && op[2] == 17)
+						workgroup = op[3] == 64 && op[4] == 1 && op[5] == 1;
+					if (count == 3 && op[2] == 9) earlyDepth = true; // EarlyFragmentTests
+					break;
+				case 29: if (count == 3) elements[op[1]] = op[2]; break;     // OpTypeRuntimeArray
+				case 30: if (count >= 3) firstMembers[op[1]] = op[2]; break; // OpTypeStruct
+				case 32: if (count == 4) pointees[op[1]] = op[3]; break;     // OpTypePointer
+				case 59: // OpVariable
+					if (count >= 4)
+					{
+						variables[op[2]] = op[1];
+						storage[op[2]] = op[3];
+					}
+					break;
+				case 71: // OpDecorate
+					if (count == 4)
+					{
+						if (op[2] == 11 && op[3] == 5) vertexId = true;
+						if (op[2] == 11 && op[3] == 42) vertexIndex = true;
+						if (op[2] == 30) locations[op[1]] = op[3];
+						if (op[2] == 33) bindings[op[1]] = op[3];
+						if (op[2] == 34) sets[op[1]] = op[3];
+						if (op[2] == 6) strides[op[1]] = op[3];
+					}
+					break;
+				case 72: // OpMemberDecorate Offset
+					if (count == 5 && op[3] == 35) offsets[op[1]][op[2]] = op[4];
+					break;
+			}
+			at += count;
+		}
+		std::map<std::pair<uint32_t, uint32_t>, uint32_t> blocks;
+		for (const auto& [id, binding] : bindings)
+		{
+			const auto key = std::make_pair(sets.at(id), binding);
+			CHECK(blocks.emplace(key, pointees.at(variables.at(id))).second);
+		}
+		const auto checkFields = [&](uint32_t type, std::initializer_list<uint32_t> expected)
+		{
+			const auto& fields = offsets.at(type);
+			CHECK(fields.size() == expected.size());
+			uint32_t i = 0;
+			for (uint32_t offset : expected) CHECK(fields.at(i++) == offset);
+		};
+		const auto checkArray = [&](uint32_t set, uint32_t binding, uint32_t stride)
+		{
+			const auto block = blocks.at({ set, binding });
+			checkFields(block, { 0 });
+			const auto array = firstMembers.at(block);
+			CHECK(strides.at(array) == stride);
+			if (stride == 80) checkFields(elements.at(array), { 0, 16, 32, 48, 64 });
+			if (stride == 48) checkFields(elements.at(array), { 0, 16, 32 });
+			if (stride == 176) checkFields(elements.at(array), { 0, 64, 80, 96, 112 });
+		};
+		if (stage == ClothStage::Deform)
+		{
+			CHECK(workgroup && blocks.size() == 6);
+			checkFields(blocks.at({ 0, 0 }), { 0 });
+			checkArray(0, 1, 80); // Control
+			checkArray(0, 2, 16); // barycentric samples
+			checkArray(0, 3, 16); // two float4s per previous vertex
+			checkArray(0, 4, 16); // two float4s per current vertex
+			checkArray(0, 5, 80); // GpuVertexExt
+		}
+		else if (stage == ClothStage::Surface)
+		{
+			CHECK(earlyDepth);
+			uint32_t targets = 0;
+			for (const auto& [id, location] : locations)
+			{
+				if (storage.at(id) != 3u) continue; // Output
+				CHECK(location < 4u);
+				targets |= 1u << location;
+			}
+			CHECK(targets == 15u);
+			checkFields(blocks.at({ 0, 2 }), { 0, 256, 272, 288, 304, 320, 832, 848, 896, 928 });
+			checkFields(blocks.at({ 0, 6 }), { 0, 1024 });
+			checkFields(blocks.at({ 1, 1 }), { 0, 64, 80, 96, 112, 128, 144, 160, 176, 192, 256 });
+			checkArray(0, 7, 16);  // light clusters
+			checkArray(0, 12, 80); // GpuLightEx
+			for (uint32_t binding : { 3u, 13u }) CHECK(blocks.count({ 0, binding }) == 1);
+			for (uint32_t binding : { 1u, 5u, 6u, 7u }) CHECK(blocks.count({ 2, binding }) == 1);
+		}
+		else
+		{
+			const bool skinned = stage == ClothStage::VelocitySkinned;
+			CHECK(vertexId == gl && vertexIndex == !gl);
+			CHECK(blocks.size() == (skinned ? 6u : 5u));
+			checkFields(blocks.at({ 0, 0 }), { 0, 64, 128 });
+			checkFields(blocks.at({ 1, 1 }), { 0, 64, 80, 96, 112, 128, 144, 160, 176, 192, 256 });
+			if (skinned) checkArray(1, 3, 176);
+			checkArray(1, 8, 80);
+			checkArray(1, 9, 48);
+			checkFields(blocks.at({ 1, 10 }), { 0, 16 });
+		}
+	}
+
+	void CheckClothCook(const std::filesystem::path& root)
+	{
+		namespace fs = std::filesystem;
+		using World::ShaderCompiler;
+		const fs::path engine = fs::path(WLD_WORLD_DIR) / "assets" / "shaders";
+		const auto source = root / "cloth-src", cooked = root / "cloth-cooked";
+		fs::create_directories(source / "PostProcess");
+		for (const char* file : { "ClothDeform.slang", "Renderer3D_Velocity.slang", "Renderer3D_Solid.slang",
+			"PostProcess/LightingFroxelVolumetric.slang", "PostProcess/LightingBloom.slang" })
+			fs::copy_file(engine / file, source / file);
+		// A commented example must not turn a compute-only file into a graphics program.
+		std::ofstream(source / "ClothDeform.slang", std::ios::app) << "\n// void VSMain() {}\n/* void PSMain() {} */\n";
+		const auto vk = ShaderCompiler::BakeDirectory(source, cooked);
+		if (vk.Failed) throw std::runtime_error("cloth Vulkan cook failed: " + vk.Error);
+		CHECK(vk.Failed == 0 && vk.Shaders == 5 && vk.Artifacts == 15);
+		const auto both = ShaderCompiler::BakeDistributionTargets(source, cooked);
+		if (both.Failed) throw std::runtime_error("cloth distribution cook failed: " + both.Error);
+		CHECK(both.Failed == 0 && both.Shaders == 5 && both.Artifacts == 30);
+		std::error_code ec;
+		const auto package = root / "cloth.wpak";
+		CHECK(World::Vfs::PackageProvider::BuildFromDirectory(cooked, package, ec));
+		auto provider = World::Vfs::PackageProvider::Open(package, ec);
+		CHECK(provider != nullptr);
+		for (const bool gl : { false, true })
+		{
+			const auto load = [&](const char* file, const char* entry)
+			{
+				std::vector<uint8_t> bytes;
+				const auto path = ShaderCompiler::ArtifactLogicalPath(file, entry, !gl);
+				CHECK(provider->Open(path, bytes, ec));
+				CHECK(SpirvLooksValid(bytes, nullptr));
+				return bytes;
+			};
+			CheckClothModule(load("assets/shaders/ClothDeform.slang", "CSMain"), gl, ClothStage::Deform);
+			CheckClothModule(load("assets/shaders/Renderer3D_Solid.slang", "PSCloth"), gl, ClothStage::Surface);
+			CheckClothModule(load("assets/shaders/Renderer3D_Velocity.slang", "VSMain"), gl, ClothStage::Velocity);
+			CheckClothModule(load("assets/shaders/Renderer3D_Velocity.slang", "VSMainSkinned"), gl, ClothStage::VelocitySkinned);
+			load("assets/shaders/PostProcess/LightingFroxelVolumetric.slang", "CSIntegrateSlices");
+			load("assets/shaders/PostProcess/LightingBloom.slang", "PSUpsample");
+		}
+	}
+
 	const char* kProbeShader = R"(
 struct VS_INPUT
 {
@@ -192,6 +358,7 @@ int main()
 		}
 
 		TempDir temp;
+		CheckClothCook(temp.path);
 		const std::filesystem::path sourceDir = temp.path / "assets" / "shaders";
 		const std::filesystem::path cookedDir = temp.path / "cooked";
 		{
@@ -1053,6 +1220,7 @@ int main()
 			const std::filesystem::path solidOut = solidCookedDir / "shaders";
 			for (const char* name : {
 				"Renderer3D_Solid.VSMain.spv", "Renderer3D_Solid.VSMain.gl.spv",
+				"Renderer3D_Solid.PSCloth.spv", "Renderer3D_Solid.PSCloth.gl.spv",
 				"Renderer3D_Solid.PSMain.spv", "Renderer3D_Solid.PSMain.gl.spv" })
 			{
 				const std::vector<uint8_t> spv = ReadFileBytes(solidOut / name);

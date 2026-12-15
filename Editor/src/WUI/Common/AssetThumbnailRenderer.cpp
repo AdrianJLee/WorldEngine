@@ -645,6 +645,10 @@ namespace World::Editor
 				label = "SEQ";
 				col = theme.Accent;
 				break;
+			case AssetCategory::Cloth:
+				label = "CLO";
+				col = theme.Accent;
+				break;
 			case AssetCategory::MotionMatching:
 				label = "MM";
 				col = theme.Info;

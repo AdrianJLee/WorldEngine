@@ -128,12 +128,12 @@ struct GpuGIProbeIrradiance
     float4 u_MetallicRoughness;
     float4 u_Emissive;           // rgb=emissive sRGB, w=Sheen
     float4 u_Flags;              // x=albedoTex, y=normalTex, z=doubleSided, w=isBC5Normal
-    int4   u_EntityId;           // x=entityId, y=cascade, z=meshFlags(b0=ext,b1=dqs,b2=skin8,b3=masked,b4..5=shadingModel,b6=wrinkleTex,b7=wrinkleBC5), w=vertexCount
+    int4   u_EntityId;           // z=meshFlags: b0=ext,b1=dqs,b2=skin8,b3=masked,b4..5+16=model,b6..7=wrinkle,b8..15=LOD,b17=cloth,b18=weave
     float4 u_MaterialEx0;        // x=ClearCoat, y=ClearCoatRoughness, z=HeightScale, w=AlphaCutoff
     float4 u_SubsurfaceColor;    // rgb=subsurfaceTint sRGB, a=OcclusionStrength
     float4 u_TexFlagsEx;         // x=hasMRTex, y=hasOccTex, z=hasEmissiveTex, w=hasHeightTex
     float4x4 u_PrevModel;
-    float4 u_MaterialEx1;        // x=SssScatterRadius, y=IrisRefractionDepth, z=IrisLimbusDarkening, w=EffectiveWrinkleStrength
+    float4 u_MaterialEx1;        // skin radius, iris depth, limbus, wrinkle. b18 only: warp/weft repeats, relief, twill.
 };
 
 struct GpuSkinBone
@@ -431,7 +431,34 @@ float2 VogelDiskSample(int index, int count, float angleOffset)
     return float2(cos(theta), sin(theta)) * r;
 }
 
-float SampleCascadePCSS(int cascade, float3 worldPosition, float3 normal, float3 toLightDirection, float2 screenPos)
+// Quadratic B-spline PCF on the nearest-filtered atlas. The support follows
+// sub-texel motion continuously, including when a fold crosses a texel edge.
+// Screen-fixed stochastic PCSS rotates the pattern over moving fibres.
+float FabricShadow(float2 atlasUV, float2 minUV, float2 maxUV, float receiverDepth)
+{
+    const float resolution = max(u_ShadowParams.z, 1.0f);
+    const float2 grid = atlasUV * resolution;
+    const float2 d = frac(grid) - 0.5f;
+    const float2 left = 0.5f * (0.5f - d) * (0.5f - d);
+    const float2 right = 0.5f * (0.5f + d) * (0.5f + d);
+    const float2 middle = 0.75f - d * d;
+    const float3 wx = float3(left.x, middle.x, right.x);
+    const float3 wy = float3(left.y, middle.y, right.y);
+    const float2 first = floor(grid) - 0.5f;
+    float visibility = 0.0f;
+    [unroll] for (int y = 0; y < 3; ++y)
+    {
+        [unroll] for (int x = 0; x < 3; ++x)
+        {
+            const float2 uv = (first + float2(float(x), float(y))) / resolution;
+            const float sampleDepth = u_ShadowMap.SampleLevel(clamp(uv, minUV, maxUV), 0.0f).r;
+            visibility += (sampleDepth >= receiverDepth ? wx[x] * wy[y] : 0.0f);
+        }
+    }
+    return visibility;
+}
+
+float SampleCascadePCSS<let opaqueWeave : bool>(int cascade, float3 worldPosition, float3 normal, float3 toLightDirection, float2 screenPos)
 {
     const float4x4 shadowVP = u_ShadowViewProjections[cascade];
     const float clipScaleX = length(shadowVP[0].xyz);
@@ -443,7 +470,9 @@ float SampleCascadePCSS(int cascade, float3 worldPosition, float3 normal, float3
     const float cosTheta = saturate(dot(normal, toLightDirection));
     const float sinTheta = sqrt(max(0.0f, 1.0f - cosTheta * cosTheta));
     // Holbert normal-offset shadow bias: eliminates curved-surface acne across spheres and cylinders.
-    const float normalOffsetScale = worldTexelSize * (1.35f + 1.85f * sinTheta);
+    const bool clothReceiver = opaqueWeave || (u_EntityId.z & (1 << 17)) != 0;
+    const float normalOffsetScale = worldTexelSize *
+        (clothReceiver ? 0.65f + 1.15f * sinTheta : 1.35f + 1.85f * sinTheta);
     const float3 normalOffsetPos = worldPosition + normal * normalOffsetScale;
 
     const float4 shadowPosition = mul(shadowVP, float4(normalOffsetPos, 1.0f));
@@ -463,6 +492,14 @@ float SampleCascadePCSS(int cascade, float3 worldPosition, float3 normal, float3
 
     const float biasBase = max(u_ShadowParams.y, 0.0010f) * (0.45f + float(cascade) * 0.20f);
     const float bias = max(biasBase * (1.0f - cosTheta), biasBase * 0.18f);
+    if (clothReceiver)
+    {
+        // A world-space tolerance follows the cascade scale. A fixed clip
+        // bias can detach close folds and erase the contact shadow entirely.
+        const float depthPerMetre = length(shadowVP[2].xyz) * (isOpenGLDepth ? 0.5f : 1.0f);
+        const float clothBias = worldTexelSize * (0.32f + 0.60f * sinTheta) * depthPerMetre;
+        return FabricShadow(atlasUV, minUV, maxUV, depth - min(bias, clothBias));
+    }
 
     const float rotAngle = ShadowIGN(screenPos) * 6.2831853f;
     // Cross-cascade world-space search and penumbra normalization.
@@ -501,7 +538,7 @@ float SampleCascadePCSS(int cascade, float3 worldPosition, float3 normal, float3
     return visible * (1.0f / 16.0f);
 }
 
-float SampleDirectionalShadow(float3 worldPosition, float3 normal, float3 toLightDirection, float2 screenPos, out int outCascadeIndex)
+float SampleDirectionalShadow<let opaqueWeave : bool>(float3 worldPosition, float3 normal, float3 toLightDirection, float2 screenPos, out int outCascadeIndex)
 {
     outCascadeIndex = -1;
     int matchedCascade = -1;
@@ -525,14 +562,14 @@ float SampleDirectionalShadow(float3 worldPosition, float3 normal, float3 toLigh
         return 1.0f;
 
     outCascadeIndex = matchedCascade;
-    float shadow = SampleCascadePCSS(matchedCascade, worldPosition, normal, toLightDirection, screenPos);
+    float shadow = SampleCascadePCSS<opaqueWeave>(matchedCascade, worldPosition, normal, toLightDirection, screenPos);
 
     if (matchedCascade < 3)
     {
         const float edgeDist = min(min(matchedUV.x, 1.0f - matchedUV.x), min(matchedUV.y, 1.0f - matchedUV.y));
         if (edgeDist < 0.12f)
         {
-            const float nextShadow = SampleCascadePCSS(matchedCascade + 1, worldPosition, normal, toLightDirection, screenPos);
+            const float nextShadow = SampleCascadePCSS<opaqueWeave>(matchedCascade + 1, worldPosition, normal, toLightDirection, screenPos);
             shadow = lerp(nextShadow, shadow, smoothstep(0.0f, 0.12f, edgeDist));
         }
     }
@@ -605,6 +642,7 @@ float Pow5(float value)
 struct SurfaceBSDF
 {
     float3 Albedo;
+    float3 SheenColor;
     float  Metallic;
     float  Roughness;
     float3 F0;
@@ -661,7 +699,7 @@ float ResolveEffectiveClearCoat(float clearCoat, float clearCoatRoughness, float
     return coat;
 }
 
-float3 EvaluateDirectBSDF(float3 N, float3 T, float3 B, float3 V, float3 L, SurfaceBSDF bsdf, float3 radiance)
+float3 EvaluateDirectBSDF<let opaqueWeave : bool>(float3 N, float3 T, float3 B, float3 V, float3 L, SurfaceBSDF bsdf, float3 radiance)
 {
     const float kPi = 3.14159265f;
     const float NdotV = max(dot(N, V), 1e-4f);
@@ -734,8 +772,7 @@ float3 EvaluateDirectBSDF(float3 N, float3 T, float3 B, float3 V, float3 L, Surf
             const float sin2H = max(1.0f - NdotH * NdotH, 0.0f);
             const float dCharlie = (2.0f + invR) * pow(max(sin2H, 1e-6f), invR * 0.5f) / (2.0f * kPi);
             const float vSheen = 1.0f / max(4.0f * (NdotL + NdotV - NdotL * NdotV), 1e-4f);
-            const float3 sheenColor = lerp(float3(1.0f, 1.0f, 1.0f),
-                saturate(bsdf.Albedo * 1.15f + float3(0.08f, 0.08f, 0.08f)), 0.35f);
+            const float3 sheenColor = bsdf.SheenColor;
             sheenBrdf = sheenColor * (dCharlie * vSheen * bsdf.Sheen);
             const float sheenMax = max(sheenColor.r, max(sheenColor.g, sheenColor.b)) * bsdf.Sheen;
             const float sheenE = max(SheenDirectionalAlbedo(NdotV, sheenR), SheenDirectionalAlbedo(NdotL, sheenR));
@@ -779,7 +816,7 @@ float3 EvaluateDirectBSDF(float3 N, float3 T, float3 B, float3 V, float3 L, Surf
     }
 
     // Specialized AAA Character Shading Models (SubsurfaceSkin, Realistic Eye, Hair Strands)
-    if (bsdf.ShadingModel == 1u)
+    if (!opaqueWeave && bsdf.ShadingModel == 1u)
     {
         // Dual-lobe human skin specular (85% narrow epidermis + 15% broad oily dermis lobe) + red blood-hemoglobin terminator shift
         const float broadR = clamp(bsdf.Roughness * 1.85f + 0.15f, 0.20f, 1.0f);
@@ -797,7 +834,7 @@ float3 EvaluateDirectBSDF(float3 N, float3 T, float3 B, float3 V, float3 L, Surf
             bsdf.SubsurfaceColor * float3(1.15f, 0.58f, 0.45f), terminator * 0.65f);
         diffuseTerm = kD * bsdf.Albedo * hemoglobinTint * (skinNdotL / (kPi * (1.0f + skinWrap)));
     }
-    else if (bsdf.ShadingModel == 2u)
+    else if (!opaqueWeave && bsdf.ShadingModel == 2u)
     {
         // Realistic Eye: wet tear-film crisp Fresnel specular (Smith GGX) + opposite-side iris caustic scattering
         const float tearR = clamp(min(bsdf.Roughness * 0.45f, 0.032f), 0.02f, 0.05f);
@@ -814,7 +851,7 @@ float3 EvaluateDirectBSDF(float3 N, float3 T, float3 B, float3 V, float3 L, Surf
         const float caustic = saturate(dot(-N, L) * 0.35f + 0.65f) * saturate(1.0f - NdotL * 0.5f);
         diffuseTerm += bsdf.Albedo * (caustic * 0.22f / kPi);
     }
-    else if (bsdf.ShadingModel == 3u)
+    else if (!opaqueWeave && bsdf.ShadingModel == 3u)
     {
         // Energy-Conserving Marschner 3-Lobe Hair BSDF:
         // R (colorless primary cuticle specular) + TRT (colored internal secondary specular) + TT (backlight transmission)
@@ -1026,8 +1063,7 @@ float3 EvaluateAreaLight(GpuLightEx light, float3 worldPos, float3 N, float3 T, 
     {
         const float sheenR = clamp(bsdf.Roughness, 0.08f, 1.0f);
         const float sheenE = SheenDirectionalAlbedo(NdotV, sheenR);
-        const float3 sheenColor = lerp(float3(1.0f, 1.0f, 1.0f),
-            saturate(bsdf.Albedo * 1.15f + float3(0.08f, 0.08f, 0.08f)), 0.35f);
+        const float3 sheenColor = bsdf.SheenColor;
         sheenArea = sheenColor * emission * (diffFactor * bsdf.Sheen * sheenE * 0.75f);
         const float sheenMax = max(sheenColor.r, max(sheenColor.g, sheenColor.b)) * bsdf.Sheen;
         sheenBaseAtten = saturate(1.0f - sheenMax * sheenE);
@@ -1110,7 +1146,7 @@ float3 SampleAmbientCubeProbe(uint probeIdx, float3 N, out float outSkyVis)
     return nSq.x * pr.Faces[ix].rgb + nSq.y * pr.Faces[iy].rgb + nSq.z * pr.Faces[iz].rgb;
 }
 
-float3 EvaluateEngineGIIrradiance(float3 worldPos, float3 worldNormal)
+float3 EvaluateEngineGIIrradiance<let emptyProbeGrid : bool>(float3 worldPos, float3 worldNormal)
 {
     const float3 N = dot(worldNormal, worldNormal) > 1e-10f ? normalize(worldNormal) : float3(0.0f, 1.0f, 0.0f);
     const float upHemisphere = saturate(N.y * 0.5f + 0.5f);
@@ -1130,7 +1166,7 @@ float3 EvaluateEngineGIIrradiance(float3 worldPos, float3 worldNormal)
     }
 
     // M4: Multi-Volume OBB-Rotated Trilinear 6-Face Directional Ambient Cube GI + Sky Occlusion
-    const uint volCount = min((uint)round(max(u_GIProbeVolumes[0].Meta.x, 0.0f)), 16u);
+    const uint volCount = emptyProbeGrid ? 0u : min((uint)round(max(u_GIProbeVolumes[0].Meta.x, 0.0f)), 16u);
     if (volCount > 0u)
     {
         float3 bakedAccum = float3(0.0f, 0.0f, 0.0f);
@@ -1310,13 +1346,67 @@ float2 ComputeParallaxOcclusionUV(float2 uv, float2 duvdx, float2 duvdy, float3 
     return lerp(currentUV, prevUV, weight);
 }
 
-PS_OUTPUT PSMain(VS_OUTPUT input)
+// A slub is a short, irregular thickening in one yarn. Its correlation length
+// along the yarn is much greater than across it, but it never spans the bolt.
+float SlubNoise(float2 p)
+{
+    const uint2 cell = asuint(int2(floor(p)));
+    const float2 t = frac(p);
+    const float2 f = t * t * (3.0f - 2.0f * t);
+    const uint4 x = cell.x + uint4(0u, 1u, 0u, 1u);
+    const uint4 y = cell.y + uint4(0u, 0u, 1u, 1u);
+    uint4 hash = (x * 0x8da6b343u) ^ (y * 0xd8163841u);
+    hash = (hash ^ (hash >> 16u)) * 0x7feb352du;
+    hash ^= hash >> 15u;
+    const float4 h = float4(hash >> 8u) * (2.0f / 16777216.0f) - 1.0f;
+    const float2 rows = lerp(h.xz, h.yw, f.x);
+    return lerp(rows.x, rows.y, f.y);
+}
+
+// Return tangent-plane slopes and a small change in diffuse reflectance. Yarn
+// bundles follow material space, so their phase remains fixed during stretches,
+// wind, temporal jitter and cuts. Fade each frequency *before* Nyquist. In the
+// distance unresolved filaments are represented by the anisotropic BRDF alone.
+float3 FabricWeave(float2 uv, float2 duvdx, float2 duvdy)
+{
+    const float2 repeats = u_MaterialEx1.xy;
+    const float2 thread = uv * repeats;
+    const float2 dx = duvdx * repeats;
+    const float2 dy = duvdy * repeats;
+    const float2 footprint = sqrt(dx * dx + dy * dy);
+    const float relief = u_MaterialEx1.z;
+    const float twill = u_MaterialEx1.w;
+    const float2 warp = float2(0.347f, 0.042f);
+    const float2 weft = float2(0.054f, 0.321f);
+    const float2 slubWidth = float2(length(footprint * warp), length(footprint * weft));
+    if (min(slubWidth.x, slubWidth.y) >= 0.85f) return float3(0.0f, 0.0f, 0.0f);
+    const float2 slub = float2(SlubNoise(thread * warp), SlubNoise(thread * weft + 7.37f)) *
+        (1.0f - smoothstep(0.38f, 0.85f, slubWidth));
+    const float2 phase = (thread + 0.19f * slub.yx) * 3.14159265f;
+    const float2 yarnSin = sin(phase);
+    const float2 yarnCos = cos(phase);
+    const float crossFade = 1.0f - smoothstep(0.42f, 0.94f, length(footprint));
+    const float plain = yarnCos.x * yarnCos.y * crossFade;
+    // A repeating four-pick float ridge on twill, filtered along its diagonal.
+    const float2 diag = float2(dx.x - dx.y, dy.x - dy.y) * 0.25f;
+    const float ridge = sin(0.5f * (phase.x - phase.y) + 0.65f * (slub.y - slub.x)) *
+        (1.0f - smoothstep(0.17f, 0.42f, length(diag))) * twill;
+    const float over = 0.5f + 0.5f * (plain * (1.0f - twill) + ridge);
+    const float2 visible = 1.0f - smoothstep(0.22f, 0.48f, footprint);
+    const float2 weights = float2(over, 1.0f - over);
+    const float2 slope = 2.0f * yarnSin * yarnCos * visible * weights;
+    const float dye = dot(slub, float2(0.035f, 0.026f)) + 0.016f * ridge
+        + 0.058f * dot((yarnCos * yarnCos - 0.5f) * visible, weights);
+    return float3(0.18f * slope + 0.028f * slub + float2(0.018f, -0.018f) * ridge, dye) * relief;
+}
+
+PS_OUTPUT ShadeSurface<let opaqueWeave : bool>(VS_OUTPUT input)
 {
     PS_OUTPUT output;
 
     // Bayer 4x4 Dithered LOD Cross-Fade (1..127 = fading out old LOD, 128..255 = fading in new LOD, complementary)
     const int lodFadeByte = (u_EntityId.z >> 8) & 255;
-    if (lodFadeByte != 0)
+    if (!opaqueWeave && lodFadeByte != 0)
     {
         const float bayer = Bayer4x4Threshold(input.Position.xy);
         if (lodFadeByte < 128)
@@ -1380,7 +1470,9 @@ PS_OUTPUT PSMain(VS_OUTPUT input)
     tangentHandedness *= doubleSidedFlip;
     const float3 geomBitangent = normalize(cross(geomNormal, geomTangent)) * tangentHandedness;
 
-    const uint shadingModel = (uint)(((u_EntityId.z >> 4) & 3) | (((u_EntityId.z >> 16) & 1) << 2));
+    const uint shadingModel = opaqueWeave ? 0u : (uint)(((u_EntityId.z >> 4) & 3) | (((u_EntityId.z >> 16) & 1) << 2));
+    const bool clothReceiver = opaqueWeave || (u_EntityId.z & (1 << 17)) != 0;
+    const bool fabric = clothReceiver && shadingModel == 0u;
     const float3 viewTS = float3(
         dot(viewDirection, geomTangent),
         dot(viewDirection, geomBitangent),
@@ -1401,7 +1493,7 @@ PS_OUTPUT PSMain(VS_OUTPUT input)
             sampleUV -= refractOffset;
         }
     }
-    if (u_TexFlagsEx.w > 0.5f && u_MaterialEx0.z > 1e-4f)
+    if (!opaqueWeave && u_TexFlagsEx.w > 0.5f && u_MaterialEx0.z > 1e-4f)
     {
         sampleUV = ComputeParallaxOcclusionUV(sampleUV, duvdx, duvdy, viewTS, clamp(u_MaterialEx0.z, 0.0f, 0.25f));
     }
@@ -1425,7 +1517,7 @@ PS_OUTPUT PSMain(VS_OUTPUT input)
             albedo *= (1.0f - limbusStrength * 0.72f * limbusBand);
         }
     }
-    if ((u_EntityId.z & 8) != 0 && alpha < u_MaterialEx0.w)
+    if (!opaqueWeave && (u_EntityId.z & 8) != 0 && alpha < u_MaterialEx0.w)
         discard;
 
     if (shadingModel == 4u)
@@ -1454,7 +1546,7 @@ PS_OUTPUT PSMain(VS_OUTPUT input)
 
     const bool hasWrinkleTex = (u_EntityId.z & 64) != 0 && (shadingModel == 1u) && (u_MaterialEx1.w > 1e-4f);
     float3 normal = geomNormal;
-    if (u_Flags.y > 0.5f || hasWrinkleTex)
+    if (!opaqueWeave && (u_Flags.y > 0.5f || hasWrinkleTex))
     {
         float3 tangentNormal = float3(0.0f, 0.0f, 1.0f);
         if (u_Flags.y > 0.5f)
@@ -1478,6 +1570,12 @@ PS_OUTPUT PSMain(VS_OUTPUT input)
         normal = geomTangent * tangentNormal.x + geomBitangent * tangentNormal.y + geomNormal * tangentNormal.z;
     }
 
+    if (opaqueWeave || (u_EntityId.z & (1 << 18)) != 0)
+    {
+        const float3 weave = FabricWeave(sampleUV, duvdx, duvdy);
+        normal += geomTangent * weave.x + geomBitangent * weave.y;
+        albedo *= 1.0f + weave.z;
+    }
     const float3 N = dot(normal, normal) > 1e-10f ? normalize(normal) : float3(0.0f, 1.0f, 0.0f);
     float3 T = geomTangent - N * dot(geomTangent, N);
     if (dot(T, T) < 1e-8f)
@@ -1509,6 +1607,11 @@ PS_OUTPUT PSMain(VS_OUTPUT input)
 
     SurfaceBSDF bsdf;
     bsdf.Albedo = cleanAlbedo;
+    // Multiple scattering through dyed fibres colours the fuzz. The generic
+    // nearly-white sheen washes out dark fabrics even at normal incidence.
+    bsdf.SheenColor = fabric
+        ? 0.14f + 0.86f * sqrt(saturate(cleanAlbedo))
+        : lerp(float3(1.0f, 1.0f, 1.0f), saturate(cleanAlbedo * 1.15f + 0.08f), 0.35f);
     bsdf.Metallic = metallic;
     bsdf.Roughness = roughness;
     bsdf.F0 = F0;
@@ -1519,16 +1622,16 @@ PS_OUTPUT PSMain(VS_OUTPUT input)
     bsdf.ClearCoat = saturate(u_MaterialEx0.x);
     bsdf.ClearCoatRoughness = clamp(u_MaterialEx0.y, 0.04f, 1.0f);
     bsdf.ShadingModel = shadingModel;
-    if (bsdf.ShadingModel == 1u && bsdf.Subsurface < 0.25f)
+    if (!opaqueWeave && bsdf.ShadingModel == 1u && bsdf.Subsurface < 0.25f)
         bsdf.Subsurface = 0.55f;
 
     const float NdotV = max(dot(N, viewDirection), 1e-4f);
 
-    const float3 diffuseIrradiance = EvaluateEngineGIIrradiance(worldPos, N);
+    const float3 diffuseIrradiance = EvaluateEngineGIIrradiance<opaqueWeave>(worldPos, N);
     float3 sssDiffuseIrr = diffuseIrradiance;
     if (bsdf.Subsurface > 1e-3f)
     {
-        const float3 backIrradiance = EvaluateEngineGIIrradiance(worldPos, -N);
+        const float3 backIrradiance = EvaluateEngineGIIrradiance<opaqueWeave>(worldPos, -N);
         sssDiffuseIrr = lerp(diffuseIrradiance,
             diffuseIrradiance * 0.65f + backIrradiance * bsdf.SubsurfaceColor * 0.35f,
             bsdf.Subsurface * (1.0f - metallic));
@@ -1546,43 +1649,50 @@ PS_OUTPUT PSMain(VS_OUTPUT input)
     const float rawAO = clamp(lerp(1.0f, hemiCavityAO * (1.0f - curvature * 0.30f), aoStrength * 0.65f) * materialAO, 0.05f, 1.0f);
     const float3 multiBounceAO = float3(rawAO, rawAO, rawAO) + (1.0f - rawAO) * rawAO * cleanAlbedo * 0.45f;
 
-    float3 reflN = N;
-    if (abs(bsdf.Anisotropy) > 1e-3f)
+    // With prefiltered environment reflections, the post pass already owns
+    // specular IBL. Avoid a redundant irradiance lookup for each fabric pixel.
+    float3 specularIBL = float3(0.0f, 0.0f, 0.0f);
+    if (u_SkyIrradianceSH[2].w <= 2.5f)
     {
-        const float3 anisoDir = bsdf.Anisotropy >= 0.0f ? B : T;
-        const float3 anisoTangent = cross(anisoDir, viewDirection);
-        const float3 anisoNormal = cross(anisoTangent, anisoDir);
-        const float anisoLenSq = dot(anisoNormal, anisoNormal);
-        if (anisoLenSq > 1e-8f)
+        float3 reflN = N;
+        if (abs(bsdf.Anisotropy) > 1e-3f)
         {
-            const float bendFactor = abs(bsdf.Anisotropy) * saturate(5.0f * roughness);
-            reflN = normalize(lerp(N, anisoNormal * rsqrt(anisoLenSq), bendFactor * 0.55f));
+            const float3 anisoDir = bsdf.Anisotropy >= 0.0f ? B : T;
+            const float3 anisoTangent = cross(anisoDir, viewDirection);
+            const float3 anisoNormal = cross(anisoTangent, anisoDir);
+            const float anisoLenSq = dot(anisoNormal, anisoNormal);
+            if (anisoLenSq > 1e-8f)
+            {
+                const float bendFactor = abs(bsdf.Anisotropy) * saturate(5.0f * roughness);
+                reflN = normalize(lerp(N, anisoNormal * rsqrt(anisoLenSq), bendFactor * 0.55f));
+            }
         }
+        const float3 R = reflect(-viewDirection, reflN);
+        float3 reflEnvIrr = EvaluateEngineGIIrradiance<opaqueWeave>(worldPos, R);
+        const float horizonBand = pow(saturate(1.0f - abs(R.y)), lerp(6.0f, 1.5f, roughness));
+        reflEnvIrr += u_SkyIrradianceSH[1].rgb * (horizonBand * (1.0f - roughness) * 0.45f);
+        if (u_LightCounts.x > 0u)
+        {
+            const float3 sunDirRefl = dot(u_Lights[0].DirectionRange.xyz, u_Lights[0].DirectionRange.xyz) > 1e-10f
+                ? -normalize(u_Lights[0].DirectionRange.xyz) : float3(0.0f, 1.0f, 0.0f);
+            const float sunLobeExp = lerp(96.0f, 4.0f, roughness * roughness);
+            const float sunGlint = pow(saturate(dot(R, sunDirRefl)), sunLobeExp) * (1.0f - roughness * 0.85f);
+            reflEnvIrr += u_Lights[0].ColorIntensity.rgb * min(u_Lights[0].ColorIntensity.a, 4.0f) * (sunGlint * 0.65f);
+        }
+        const float specOcclusion = saturate(pow(max(NdotV + rawAO, 1e-4f), roughness * roughness) - 1.0f + rawAO);
+        const float envMipAtten = 1.0f - roughness * 0.65f;
+        specularIBL = reflEnvIrr * F_ibl * envMipAtten * specOcclusion * max(0.0f, u_SkyIrradianceSH[0].w);
     }
-    const float3 R = reflect(-viewDirection, reflN);
-    float3 reflEnvIrr = EvaluateEngineGIIrradiance(worldPos, R);
-    const float horizonBand = pow(saturate(1.0f - abs(R.y)), lerp(6.0f, 1.5f, roughness));
-    reflEnvIrr += u_SkyIrradianceSH[1].rgb * (horizonBand * (1.0f - roughness) * 0.45f);
-    if (u_LightCounts.x > 0u)
-    {
-        const float3 sunDirRefl = dot(u_Lights[0].DirectionRange.xyz, u_Lights[0].DirectionRange.xyz) > 1e-10f
-            ? -normalize(u_Lights[0].DirectionRange.xyz) : float3(0.0f, 1.0f, 0.0f);
-        const float sunLobeExp = lerp(96.0f, 4.0f, roughness * roughness);
-        const float sunGlint = pow(saturate(dot(R, sunDirRefl)), sunLobeExp) * (1.0f - roughness * 0.85f);
-        reflEnvIrr += u_Lights[0].ColorIntensity.rgb * min(u_Lights[0].ColorIntensity.a, 4.0f) * (sunGlint * 0.65f);
-    }
-    const float specOcclusion = saturate(pow(max(NdotV + rawAO, 1e-4f), roughness * roughness) - 1.0f + rawAO);
-    const float envMipAtten = 1.0f - roughness * 0.65f;
-    const float3 specularIBL = (u_SkyIrradianceSH[2].w > 2.5f) ? float3(0.0f, 0.0f, 0.0f) : (reflEnvIrr * F_ibl * envMipAtten * specOcclusion * max(0.0f, u_SkyIrradianceSH[0].w));
 
     float sheenBaseAttenIBL = 1.0f;
     float3 sheenIBL = float3(0.0f, 0.0f, 0.0f);
     if (bsdf.Sheen > 1e-3f)
     {
         const float sheenR = clamp(roughness, 0.08f, 1.0f);
-        const float sheenE = SheenDirectionalAlbedo(NdotV, sheenR);
-        const float3 sheenColor = lerp(float3(1.0f, 1.0f, 1.0f),
-            saturate(cleanAlbedo * 1.15f + float3(0.08f, 0.08f, 0.08f)), 0.35f);
+        const float grazing = 1.0f - saturate(NdotV);
+        const float sheenE = SheenDirectionalAlbedo(NdotV, sheenR) *
+            (fabric ? 0.24f + 0.76f * grazing * grazing : 1.0f);
+        const float3 sheenColor = bsdf.SheenColor;
         sheenIBL = diffuseIrradiance * sheenColor * (bsdf.Sheen * sheenE * 0.85f) * multiBounceAO;
         const float sheenMax = max(sheenColor.r, max(sheenColor.g, sheenColor.b)) * bsdf.Sheen;
         sheenBaseAttenIBL = saturate(1.0f - sheenMax * sheenE);
@@ -1591,7 +1701,7 @@ PS_OUTPUT PSMain(VS_OUTPUT input)
     float effectiveCoatRoughness = 0.08f;
     float effectiveCoat = ResolveEffectiveClearCoat(
         bsdf.ClearCoat, bsdf.ClearCoatRoughness, metallic, roughness, bsdf.Sheen, effectiveCoatRoughness);
-    if (bsdf.ShadingModel == 2u)
+    if (!opaqueWeave && bsdf.ShadingModel == 2u)
     {
         effectiveCoat = max(effectiveCoat, 0.92f);
         effectiveCoatRoughness = min(effectiveCoatRoughness, 0.028f);
@@ -1602,7 +1712,7 @@ PS_OUTPUT PSMain(VS_OUTPUT input)
     if (effectiveCoat > 1e-3f && u_SkyIrradianceSH[2].w <= 2.5f)
     {
         const float3 R_coat = reflect(-viewDirection, N);
-        float3 coatEnvIrr = EvaluateEngineGIIrradiance(worldPos, R_coat);
+        float3 coatEnvIrr = EvaluateEngineGIIrradiance<opaqueWeave>(worldPos, R_coat);
         const float coatHorizon = pow(saturate(1.0f - abs(R_coat.y)), lerp(6.0f, 1.5f, effectiveCoatRoughness));
         coatEnvIrr += u_SkyIrradianceSH[1].rgb * (coatHorizon * (1.0f - effectiveCoatRoughness) * 0.45f);
         if (u_LightCounts.x > 0u)
@@ -1692,7 +1802,10 @@ PS_OUTPUT PSMain(VS_OUTPUT input)
                 if (light.Extra0.z >= -0.5f && (u_ShadowParams.x > 0.5f || (u_LightCounts.z & 0x100u) != 0u))
                 {
                     int cIndex = -1;
-                    const float shadowVis = SampleDirectionalShadow(worldPos, N, toLight, screenPos, cIndex);
+                    // Bias thin receivers towards the light, even when viewing
+                    // the transmitted side. The fibre normal is shading only.
+                    const float3 receiverN = fabric ? (dot(geomNormal, toLight) < 0.0f ? -geomNormal : geomNormal) : N;
+                    const float shadowVis = SampleDirectionalShadow<opaqueWeave>(worldPos, receiverN, toLight, screenPos, cIndex);
                     if (u_ShadowParams.x > 0.5f)
                         visibility = shadowVis;
                     if (cIndex >= 0)
@@ -1720,7 +1833,7 @@ PS_OUTPUT PSMain(VS_OUTPUT input)
 
                 const int shadowSlot = (int)round(light.Extra0.z);
                 if (shadowSlot >= 0 && u_ShadowParams.x > 0.5f)
-                    visibility = SampleLocalSpotShadow(shadowSlot, worldPos, N, toLight, screenPos);
+                    visibility = SampleLocalSpotShadow(shadowSlot, worldPos, fabric ? geomNormal : N, toLight, screenPos);
             }
             else
             {
@@ -1734,11 +1847,11 @@ PS_OUTPUT PSMain(VS_OUTPUT input)
                 attenuation = falloff * falloff;
                 const int pointShadowSlot = (int)round(light.Extra0.z);
                 if (pointShadowSlot >= 0 && u_ShadowParams.x > 0.5f)
-                    visibility = SampleLocalPointShadow(pointShadowSlot, light.PositionType.xyz, worldPos, N, toLight, screenPos);
+                    visibility = SampleLocalPointShadow(pointShadowSlot, light.PositionType.xyz, worldPos, fabric ? geomNormal : N, toLight, screenPos);
             }
 
             const float3 radiance = light.ColorIntensity.rgb * light.ColorIntensity.a * attenuation * visibility;
-            litColor += EvaluateDirectBSDF(N, T, B, viewDirection, toLight, bsdf, radiance);
+            litColor += EvaluateDirectBSDF<opaqueWeave>(N, T, B, viewDirection, toLight, bsdf, radiance);
         }
     }
     else
@@ -1759,7 +1872,8 @@ PS_OUTPUT PSMain(VS_OUTPUT input)
                 if (u_ShadowParams.x > 0.5f || (u_LightCounts.z & 0x100u) != 0u)
                 {
                     int cIndex = -1;
-                    const float shadowVis = SampleDirectionalShadow(worldPos, N, toLight, screenPos, cIndex);
+                    const float3 receiverN = fabric ? (dot(geomNormal, toLight) < 0.0f ? -geomNormal : geomNormal) : N;
+                    const float shadowVis = SampleDirectionalShadow<opaqueWeave>(worldPos, receiverN, toLight, screenPos, cIndex);
                     if (u_ShadowParams.x > 0.5f)
                         visibility = shadowVis;
                     if (cIndex >= 0)
@@ -1788,7 +1902,7 @@ PS_OUTPUT PSMain(VS_OUTPUT input)
             }
 
             const float3 radiance = light.ColorIntensity.rgb * light.ColorIntensity.a * attenuation * visibility;
-            litColor += EvaluateDirectBSDF(N, T, B, viewDirection, toLight, bsdf, radiance);
+            litColor += EvaluateDirectBSDF<opaqueWeave>(N, T, B, viewDirection, toLight, bsdf, radiance);
         }
     }
 
@@ -1827,5 +1941,19 @@ PS_OUTPUT PSMain(VS_OUTPUT input)
         : 0.25f;
     output.Albedo = float4(sqrt(saturate(cleanAlbedo)), albedoAlpha);
     return output;
+}
+
+PS_OUTPUT PSMain(VS_OUTPUT input)
+{
+    return ShadeSurface<false>(input);
+}
+
+// SubmitObject selects this entry only for opaque, default-lit woven cloth
+// with no normal/height override, no dither transition and no grid volumes.
+// Keep the full lighting, analytic GI, texture and four-target output path.
+[earlydepthstencil]
+PS_OUTPUT PSCloth(VS_OUTPUT input)
+{
+    return ShadeSurface<true>(input);
 }
 

@@ -81,6 +81,8 @@
   "notice.asset.opened_clip_preview": "已打开 3D 动画片段预览：{path}",
   "notice.asset.opened_material_editor": "已在材质编辑器中打开：{path}",
   "notice.asset.opened_psd_preview": "已打开姿态空间修型器预览：{path}",
+  "notice.asset.place_cloth": "放置布料",
+  "notice.asset.cloth_edit_mode": "请在可编辑的场景中打开布料以放置实例。",
   "notice.newlua.created.component": "已创建 {path} —— 已自动同步至添加组件、属性面板与 WorldEngineAPI.luau。",
   "notice.newlua.created.level": "已创建 {path} —— 请在世界设置（关卡脚本）或脚本面板中绑定到目标关卡。",
   "notice.newlua.created.ai_action": "已创建 {path} —— 可直接在行为树 ScriptAction / ScriptCondition 节点中引用。"

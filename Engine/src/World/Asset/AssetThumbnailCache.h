@@ -24,7 +24,8 @@ namespace World
 		UI = 10,
 		VFX = 11,
 		Sequence = 12,
-		MotionMatching = 13
+		MotionMatching = 13,
+		Cloth = 14
 	};
 
 	struct ThumbnailInfo

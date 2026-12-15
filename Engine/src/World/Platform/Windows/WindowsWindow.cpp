@@ -1,5 +1,6 @@
 #include "wldpch.h"
 #include "World/Platform/Windows/WindowsWindow.h"
+#include "World/Core/EngineHostMode.h"
 
 #include "World/Events/KeyEvent.h"
 #include "World/Events/MouseEvent.h"
@@ -102,6 +103,13 @@ namespace World
 
 		if (!s_GLFWInitialized)
 		{
+			// In a deliberately hidden runtime no window will accept typed
+			// input. Opt this thread out before GLFW creates its helper HWND:
+			// a late disassociation can still leave an IME loaded at DLL detach.
+			const char* hidden = std::getenv("WLD_WINDOW_HIDDEN");
+			if (hidden && std::strcmp(hidden, "1") == 0 && !m_Auxiliary &&
+				(EngineEnvironment::IsPureGameRuntime() || EngineEnvironment::IsHeadless()))
+				ImmDisableIME(GetCurrentThreadId());
 			{
 				WLD_TRACE_SCOPE("glfwInit");
 				//TODO: glfwTerminate on shutdown
@@ -757,7 +765,7 @@ namespace World
 
 	bool WindowsWindow::IsForegroundApp() const
 	{
-		if (!m_Window)
+		if (!m_Window || m_ForceHidden)
 			return false;
 		const HWND foreground = ::GetForegroundWindow();
 		if (!foreground)

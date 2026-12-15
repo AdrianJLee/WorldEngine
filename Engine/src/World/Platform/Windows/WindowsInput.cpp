@@ -32,7 +32,11 @@ namespace World
 
 			if (Application::HasInstance())
 			{
-				auto window = static_cast<GLFWwindow*>(Application::Get().GetWindow().GetNativeWindow());
+				const auto& host = Application::Get().GetWindow();
+				// GLFW's cached focus bit can lag activation or remain set for a
+				// hidden main window. Only the foreground app owns physical input.
+				if (!host.IsForegroundApp()) return false;
+				auto window = static_cast<GLFWwindow*>(host.GetNativeWindow());
 				if (window && keycode >= GLFW_KEY_SPACE && keycode <= GLFW_KEY_LAST
 					&& glfwGetKey(window, keycode) == GLFW_PRESS)
 					return true;

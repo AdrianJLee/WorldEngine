@@ -110,7 +110,9 @@ namespace World::Rhi
 		TextureUsageInputAttachment = 1u << 6,
 	};
 
-	enum class MemoryHint : uint8_t { DeviceLocal = 0, HostVisible, HostCoherent };
+	// GpuOnly is for buffers completely populated by commands on the GPU.
+	// No InitialData, Map or SetData. DeviceLocal keeps its legacy CPU upload path.
+	enum class MemoryHint : uint8_t { DeviceLocal = 0, HostVisible, HostCoherent, GpuOnly };
 
 	enum class ShaderStage : uint8_t { Vertex = 0, Fragment, Geometry, Compute, Count };
 	using ShaderStageFlags = uint32_t;

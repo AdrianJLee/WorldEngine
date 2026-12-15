@@ -1,6 +1,7 @@
 #include "wldpch.h"
 #include "World/Core/StringPool.h"
 #include "WUI/Panels/HierarchyPanel.h"
+#include "WUI/Panels/ClothAuthoring.h"
 #include "WUI/Common/EditorAssetCatalog.h"
 
 #include "World/Core/KeyCodes.h"
@@ -1438,6 +1439,23 @@ namespace World
 				{ Wui::HashId("hierarchy.sub.volfog"), Wui::Tr("panel.hierarchy.create_volumetric_fog", "Volumetric Fog Volume"), [=] { createVolumetricFog(); } },
 			};
 		}
+		if (key == "cloth")
+		{
+			const auto names = ClothAuthoring::ShapeNames();
+			const char* ids[] = { "curtain", "flag", "cape", "skirt", "table", "net", "custom", "scarf" };
+			std::vector<HierarchySubItem> items;
+			for (uint8_t i = 0; i < names.size(); ++i)
+			{
+				const bool available = i != 6 || ClothAuthoring::CanConvert(host.GetSelectedEntity());
+				const auto label = i != 6 ? names[i] : available
+					? Wui::Tr("panel.hierarchy.cloth.convert", "Use selected model")
+					: Wui::Tr("panel.hierarchy.cloth.need_model", "Custom mesh (select a model)");
+				items.push_back({ Wui::HashId((std::string("hierarchy.sub.cloth.") + ids[i]).c_str()), label,
+					[&host, computeSpawnPos, i, name = names[i]] { ClothAuthoring::Create(host, computeSpawnPos(), i, name); },
+					available && !host.IsReadOnlyMode() });
+			}
+			return items;
+		}
 		if (key == "physics")
 		{
 			return {
@@ -1766,6 +1784,8 @@ namespace World
 				Wui::Tr("panel.hierarchy.cat_lighting", "Create Lighting"), "lighting" });
 			contextEntries.push_back({ HierarchyMenuEntry::Kind::Submenu, Wui::HashId("hierarchy.cat.phys"),
 				Wui::Tr("panel.hierarchy.cat_physics", "Create Physics"), "physics" });
+			contextEntries.push_back({ HierarchyMenuEntry::Kind::Submenu, Wui::HashId("hierarchy.cat.cloth"),
+				Wui::Tr("panel.hierarchy.cat_cloth", "Create Cloth"), "cloth" });
 			contextEntries.push_back({ HierarchyMenuEntry::Kind::Submenu, Wui::HashId("hierarchy.cat.game"),
 				Wui::Tr("panel.hierarchy.cat_gameplay", "Create Gameplay & AI"), "gameplay" });
 
@@ -1816,6 +1836,8 @@ namespace World
 				Wui::Tr("panel.hierarchy.cat_lighting", "Create Lighting"), "lighting" });
 			blankEntries.push_back({ HierarchyMenuEntry::Kind::Submenu, Wui::HashId("hierarchy.blank.cat.phys"),
 				Wui::Tr("panel.hierarchy.cat_physics", "Create Physics"), "physics" });
+			blankEntries.push_back({ HierarchyMenuEntry::Kind::Submenu, Wui::HashId("hierarchy.blank.cat.cloth"),
+				Wui::Tr("panel.hierarchy.cat_cloth", "Create Cloth"), "cloth" });
 			blankEntries.push_back({ HierarchyMenuEntry::Kind::Submenu, Wui::HashId("hierarchy.blank.cat.game"),
 				Wui::Tr("panel.hierarchy.cat_gameplay", "Create Gameplay & AI"), "gameplay" });
 

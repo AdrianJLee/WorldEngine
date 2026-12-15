@@ -19,6 +19,10 @@ void FillMaterialObjectUniforms(ObjectUniforms& uniforms, const MaterialDesc* de
 		meshFlags |= 2;
 	if (meshGpu.HasSkin8)
 		meshFlags |= 4;
+	// Cloth is never skinned here. The spare secondary joint lane holds previous
+	// rendered positions. Bit 17 is outside the shading model and LOD bit fields.
+	if (meshGpu.ClothHistory && meshGpu.VertexExtBuffer)
+		meshFlags |= (1 << 17);
 	meshFlags |= (static_cast<int32_t>(lodFadeByte) << 8);
 
 	if (desc)
@@ -64,6 +68,16 @@ void FillMaterialObjectUniforms(ObjectUniforms& uniforms, const MaterialDesc* de
 			desc->IrisRefractionDepth,
 			desc->IrisLimbusDarkening,
 			effectiveWrinkle };
+		// Skin/eye channels have no meaning on default-lit woven fabric. Leave
+		// authored normal/height maps and custom material shaders in full control.
+		if (meshGpu.ClothHistory && meshGpu.ClothWeave.x > 0.0f && meshGpu.ClothWeave.y > 0.0f &&
+			meshGpu.ClothWeave.z > 0.0f && desc->ShaderPath.empty() &&
+			desc->ShadingModel == MaterialShadingModel::DefaultLit &&
+			desc->NormalTexture.empty() && desc->HeightTexture.empty())
+		{
+			meshFlags |= (1 << 18);
+			uniforms.MaterialEx1 = meshGpu.ClothWeave;
+		}
 	}
 	else
 	{
@@ -305,6 +319,7 @@ uint32_t Renderer3D::ReloadShaders(std::string* error){
 
 		const Rhi::Handle<Rhi::Pipeline> oldSolid = state.Pipeline;
 		const Rhi::Handle<Rhi::Pipeline> oldSolidDs = state.PipelineDoubleSided;
+		const Rhi::Handle<Rhi::Pipeline> oldCloth = state.ClothOpaquePipeline;
 		const Rhi::Handle<Rhi::Pipeline> oldInstanced = state.InstancedPipeline;
 		const Rhi::Handle<Rhi::Pipeline> oldInstancedDs = state.InstancedPipelineDoubleSided;
 		const Rhi::Handle<Rhi::Pipeline> oldTransparent = state.TransparentPipeline;
@@ -324,9 +339,11 @@ uint32_t Renderer3D::ReloadShaders(std::string* error){
 		const Rhi::Handle<Rhi::Pipeline> oldSkinnedShadow = state.SkinnedShadowPipeline;
 		const Rhi::Handle<Rhi::Pipeline> oldSkinnedShadowDs = state.SkinnedShadowPipelineDoubleSided;
 		const Rhi::Handle<Rhi::Pipeline> oldVel = state.VelocityPipeline;
+		const Rhi::Handle<Rhi::Pipeline> oldVelCloth = state.VelocityClothPipeline;
 		const Rhi::Handle<Rhi::Pipeline> oldVelSkinned = state.VelocitySkinnedPipeline;
 		state.Pipeline = pipelines.Solid;
 		state.PipelineDoubleSided = pipelines.SolidDoubleSided;
+		state.ClothOpaquePipeline = pipelines.ClothOpaque;
 		state.InstancedPipeline = pipelines.Instanced;
 		state.InstancedPipelineDoubleSided = pipelines.InstancedDoubleSided;
 		state.TransparentPipeline = pipelines.Transparent;
@@ -346,12 +363,13 @@ uint32_t Renderer3D::ReloadShaders(std::string* error){
 		state.SkinnedShadowPipeline = pipelines.SkinnedShadow;
 		state.SkinnedShadowPipelineDoubleSided = pipelines.SkinnedShadowDoubleSided;
 		if (pipelines.Velocity) state.VelocityPipeline = pipelines.Velocity;
+		if (pipelines.VelocityCloth) state.VelocityClothPipeline = pipelines.VelocityCloth;
 		if (pipelines.VelocitySkinned) state.VelocitySkinnedPipeline = pipelines.VelocitySkinned;
-		Renderer::QueueRelease([oldSolid, oldSolidDs, oldInstanced, oldInstancedDs, oldTransparent, oldTransparentDs,
+		Renderer::QueueRelease([oldSolid, oldSolidDs, oldCloth, oldInstanced, oldInstancedDs, oldTransparent, oldTransparentDs,
 			oldAdditive, oldAdditiveDs, oldShadow, oldShadowDs, oldInstancedShadow, oldInstancedShadowDs,
 			oldSkinned, oldSkinnedDs, oldSkinnedTransparent, oldSkinnedTransparentDs,
-			oldSkinnedAdditive, oldSkinnedAdditiveDs, oldSkinnedShadow, oldSkinnedShadowDs, oldVel, oldVelSkinned]() {});
-		return 8;
+			oldSkinnedAdditive, oldSkinnedAdditiveDs, oldSkinnedShadow, oldSkinnedShadowDs, oldVel, oldVelCloth, oldVelSkinned]() {});
+		return 9;
 	}
 
 
@@ -405,6 +423,7 @@ void Renderer3D::Shutdown(){
 		TextureLibrary::Get().Clear();
 		state.Pipeline = nullptr;
 		state.PipelineDoubleSided = nullptr;
+		state.ClothOpaquePipeline = nullptr;
 		state.TransparentPipeline = nullptr;
 		state.TransparentPipelineDoubleSided = nullptr;
 		state.AdditivePipeline = nullptr;
@@ -425,6 +444,7 @@ void Renderer3D::Shutdown(){
 		state.SkinnedShadowPipeline = nullptr;
 		state.SkinnedShadowPipelineDoubleSided = nullptr;
 		state.VelocityPipeline = nullptr;
+		state.VelocityClothPipeline = nullptr;
 		state.VelocitySkinnedPipeline = nullptr;
 		state.VelocityPass = nullptr;
 		state.VelocityCameraLayout = nullptr;

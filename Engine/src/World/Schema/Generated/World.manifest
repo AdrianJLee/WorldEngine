@@ -97,6 +97,8 @@ struct World::FabrikIkComponent
 struct World::MotionMatchingComponent
 struct World::PoseSpaceDeformerComponent
 struct World::CharacterClothComponent
+struct World::ClothComponent
+struct World::ClothInteractionComponent
 struct World::AnimOptimizationComponent
 struct World::UUID
 struct World::CameraSettings
