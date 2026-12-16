@@ -33,11 +33,15 @@ namespace World::Rhi::OpenGL
 
 	void* OpenGLBuffer::Map(uint64_t offset, uint64_t size)
 	{
-		if (m_Mapped)
+		if (m_Mapped || offset >= m_Desc.Size || size > m_Desc.Size - offset)
 			return nullptr;
-		const uint64_t length = size != 0 ? size : (m_Desc.Size > offset ? m_Desc.Size - offset : 0);
-		if (length == 0)
-			return nullptr;
+		const uint64_t length = size != 0 ? size : m_Desc.Size - offset;
+		if (offset + length <= m_QueryValues.size() * sizeof(GLuint64))
+		{
+			m_QueryMapped = true;
+			m_Mapped = reinterpret_cast<uint8_t*>(m_QueryValues.data()) + offset;
+			return m_Mapped;
+		}
 		m_Mapped = glMapNamedBufferRange(m_ID, offset, length, GL_MAP_READ_BIT);
 		return m_Mapped;
 	}
@@ -46,12 +50,43 @@ namespace World::Rhi::OpenGL
 	{
 		if (!m_Mapped)
 			return;
-		glUnmapNamedBuffer(m_ID);
+		if (!m_QueryMapped)
+			glUnmapNamedBuffer(m_ID);
+		if (m_DiscardQueryOnUnmap)
+		{
+			m_QueryValues.clear();
+			m_DiscardQueryOnUnmap = false;
+		}
+		m_QueryMapped = false;
 		m_Mapped = nullptr;
+	}
+
+	GLuint OpenGLBuffer::GetWriteID()
+	{
+		// A previously returned CPU snapshot must stay readable until Unmap.
+		// Writes still reach the GL storage, which becomes authoritative then.
+		if (m_QueryMapped)
+			m_DiscardQueryOnUnmap = true;
+		else
+			m_QueryValues.clear();
+		return m_ID;
 	}
 
 	void OpenGLBuffer::SetData(const void* data, uint64_t size, uint64_t offset)
 	{
-		glNamedBufferSubData(m_ID, offset, size, data);
+		glNamedBufferSubData(GetWriteID(), offset, size, data);
+	}
+
+	void OpenGLBuffer::SetQueryResults(std::vector<GLuint64>&& results)
+	{
+		// glGetQueryObject has already delivered these bytes to the CPU.
+		// Preserve the full GL copy for transfers and reads outside this prefix,
+		// but avoid a second GPU round trip for dedicated timestamp readbacks.
+		const uint64_t bytes = results.size() * sizeof(GLuint64);
+		if (!bytes || bytes > m_Desc.Size)
+			return;
+		SetData(results.data(), bytes);
+		if (!m_QueryMapped && m_Desc.Usage == BufferUsageTransferDst && m_Desc.Memory == MemoryHint::HostVisible)
+			m_QueryValues = std::move(results);
 	}
 }

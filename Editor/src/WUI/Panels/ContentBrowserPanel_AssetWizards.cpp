@@ -998,6 +998,8 @@ void ContentBrowserPanel::DrawNewShaderModal(Wui::WuiContext& ctx){
 
 
 void ContentBrowserPanel::RegisterSliceNode(const BrowserSlice& slice, const Wui::WuiRect& rect){
+		if (!Wui::WuiAccessibility::Get().Enabled())
+			return;
 		const std::string& logical = slice.LogicalPath;
 		Wui::WuiAccessNode node;
 		node.Id = Wui::HashId(("browser.slice." + logical).c_str());

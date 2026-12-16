@@ -314,14 +314,33 @@ namespace World::Wui
 		}
 		m_SeenShaderGeneration = s_ShaderGeneration;
 
+		// Vertex data changes per frame. All slots can read the same immutable
+		// index sequence since every UI primitive emits quads in the same order.
 		Rhi::BufferDesc vertexDesc;
-		vertexDesc.Size = static_cast<uint64_t>(MaxQuads) * kFramesInFlight * 4 * sizeof(Vertex);
+		vertexDesc.Size = static_cast<uint64_t>(MaxQuads) * 4 * sizeof(Vertex);
 		vertexDesc.Usage = Rhi::BufferUsageVertex;
 		vertexDesc.Memory = Rhi::MemoryHint::HostVisible;
 		Rhi::BufferDesc indexDesc;
-		indexDesc.Size = static_cast<uint64_t>(MaxQuads) * kFramesInFlight * 6 * sizeof(uint32_t);
+		indexDesc.Size = static_cast<uint64_t>(MaxQuads) * 6 * sizeof(uint32_t);
 		indexDesc.Usage = Rhi::BufferUsageIndex;
 		indexDesc.Memory = Rhi::MemoryHint::HostVisible;
+		if (m_Indices.empty())
+		{
+			m_Indices.resize(MaxQuads * 6);
+			for (uint32_t q = 0; q < MaxQuads; ++q)
+			{
+				const uint32_t v = q * 4;
+				uint32_t* indices = m_Indices.data() + q * 6;
+				indices[0] = v;
+				indices[1] = v + 1;
+				indices[2] = v + 2;
+				indices[3] = v;
+				indices[4] = v + 2;
+				indices[5] = v + 3;
+			}
+		}
+		indexDesc.InitialData = m_Indices.data();
+		const auto quadIndices = device->CreateBuffer(indexDesc);
 		Rhi::BufferDesc uboDesc;
 		uboDesc.Size = sizeof(glm::mat4);
 		uboDesc.Usage = Rhi::BufferUsageUniform;
@@ -329,7 +348,7 @@ namespace World::Wui
 		for (uint32_t slot = 0; slot < kFramesInFlight; ++slot)
 		{
 			m_Vbs[slot] = device->CreateBuffer(vertexDesc);
-			m_Ibs[slot] = device->CreateBuffer(indexDesc);
+			m_Ibs[slot] = quadIndices;
 			m_Ubos[slot] = device->CreateBuffer(uboDesc);
 			Rhi::DescriptorWrite globalWrite;
 			globalWrite.Binding = 0;
@@ -410,8 +429,8 @@ namespace World::Wui
 			const float scale = UiScale() > 0.0f ? UiScale() : 1.0f;
 			return MeasureText(text, fontSize * scale, family, false) / scale;
 		});
-		m_Vertices.clear();
-		m_Indices.clear();
+		m_VertexCount = 0;
+		m_SubmittedIndices = 0;
 		m_ActiveTexture = m_WhiteTexture;
 		m_TextureChanged = true;
 	}
@@ -649,25 +668,40 @@ namespace World::Wui
 		return width;
 	}
 
+	WuiRhiBackend::Vertex* WuiRhiBackend::AllocateQuad()
+	{
+		if (m_VertexCount == MaxQuads * 4)
+		{
+			static bool s_BufferOverflowLogged = false;
+			if (!s_BufferOverflowLogged)
+			{
+				s_BufferOverflowLogged = true;
+				WLD_CORE_WARN("[wui] UI buffer capacity exceeded (MaxQuads={0}), truncating excess quads", MaxQuads);
+			}
+			return nullptr;
+		}
+		// Grow CPU staging only when we reach a new high water mark.
+		if (m_VertexCount == m_Vertices.size())
+		{
+			const size_t firstQuad = m_VertexCount / 4;
+			const size_t capacity = std::min<size_t>(MaxQuads, std::max<size_t>(256, firstQuad * 2));
+			m_Vertices.resize(capacity * 4);
+		}
+		Vertex* quad = m_Vertices.data() + m_VertexCount;
+		m_VertexCount += 4;
+		return quad;
+	}
+
 	void WuiRhiBackend::PushQuad(const WuiRect& rect, const WuiColor& color, const WuiRect& uv)
 	{
-		if (m_Vertices.size() + 4 > MaxQuads * 4)
-			Flush();
-		const uint32_t base = static_cast<uint32_t>(m_Vertices.size());
+		Vertex* quad = AllocateQuad();
+		if (!quad) return;
 		const float x1 = rect.X + rect.W;
 		const float y1 = rect.Y + rect.H;
-		m_Vertices.push_back({ rect.X, rect.Y, color.R, color.G, color.B, color.A, uv.X, uv.Y });
-		m_Vertices.push_back({ x1, rect.Y, color.R, color.G, color.B, color.A, uv.X + uv.W, uv.Y });
-		m_Vertices.push_back({ x1, y1, color.R, color.G, color.B, color.A, uv.X + uv.W, uv.Y + uv.H });
-		m_Vertices.push_back({ rect.X, y1, color.R, color.G, color.B, color.A, uv.X, uv.Y + uv.H });
-		const uint32_t quad = base / 4;
-		const uint32_t i0 = quad * 4;
-		m_Indices.push_back(i0);
-		m_Indices.push_back(i0 + 1);
-		m_Indices.push_back(i0 + 2);
-		m_Indices.push_back(i0);
-		m_Indices.push_back(i0 + 2);
-		m_Indices.push_back(i0 + 3);
+		quad[0] = { rect.X, rect.Y, color.R, color.G, color.B, color.A, uv.X, uv.Y };
+		quad[1] = { x1, rect.Y, color.R, color.G, color.B, color.A, uv.X + uv.W, uv.Y };
+		quad[2] = { x1, y1, color.R, color.G, color.B, color.A, uv.X + uv.W, uv.Y + uv.H };
+		quad[3] = { rect.X, y1, color.R, color.G, color.B, color.A, uv.X, uv.Y + uv.H };
 	}
 
 	void WuiRhiBackend::PushSolidQuad(const WuiRect& rect, const WuiColor& color)
@@ -677,45 +711,27 @@ namespace World::Wui
 
 	void WuiRhiBackend::PushQuadVertices(const std::array<glm::vec2, 4>& positions, const WuiColor& color)
 	{
-		if (m_Vertices.size() + 4 > MaxQuads * 4)
-			Flush();
-		const uint32_t base = static_cast<uint32_t>(m_Vertices.size());
-		for (const glm::vec2& position : positions)
-			m_Vertices.push_back({ position.x, position.y, color.R, color.G, color.B, color.A, -1.0f, 0.0f });
-		const uint32_t quad = base / 4;
-		const uint32_t i0 = quad * 4;
-		m_Indices.push_back(i0);
-		m_Indices.push_back(i0 + 1);
-		m_Indices.push_back(i0 + 2);
-		m_Indices.push_back(i0);
-		m_Indices.push_back(i0 + 2);
-		m_Indices.push_back(i0 + 3);
+		Vertex* quad = AllocateQuad();
+		if (!quad) return;
+		for (size_t i = 0; i < positions.size(); ++i)
+			quad[i] = { positions[i].x, positions[i].y, color.R, color.G, color.B, color.A, -1.0f, 0.0f };
 	}
 
 	void WuiRhiBackend::PushGradientQuad(const WuiRect& rect, const std::array<WuiColor, 4>& corners)
 	{
-		if (m_Vertices.size() + 4 > MaxQuads * 4)
-			Flush();
-		const uint32_t base = static_cast<uint32_t>(m_Vertices.size());
+		Vertex* quad = AllocateQuad();
+		if (!quad) return;
 		const glm::vec2 positions[4] = {
 			{ rect.X, rect.Y },
 			{ rect.X + rect.W, rect.Y },
 			{ rect.X + rect.W, rect.Y + rect.H },
 			{ rect.X, rect.Y + rect.H },
 		};
-		for (int i = 0; i < 4; ++i)
+		for (size_t i = 0; i < corners.size(); ++i)
 		{
-			const WuiColor& color = corners[static_cast<size_t>(i)];
-			m_Vertices.push_back({ positions[i].x, positions[i].y, color.R, color.G, color.B, color.A, -1.0f, 0.0f });
+			const WuiColor& color = corners[i];
+			quad[i] = { positions[i].x, positions[i].y, color.R, color.G, color.B, color.A, -1.0f, 0.0f };
 		}
-		const uint32_t quad = base / 4;
-		const uint32_t i0 = quad * 4;
-		m_Indices.push_back(i0);
-		m_Indices.push_back(i0 + 1);
-		m_Indices.push_back(i0 + 2);
-		m_Indices.push_back(i0);
-		m_Indices.push_back(i0 + 2);
-		m_Indices.push_back(i0 + 3);
 	}
 
 	void WuiRhiBackend::SetActiveTexture(const Rhi::Handle<Rhi::Texture>& texture)
@@ -770,54 +786,29 @@ namespace World::Wui
 		Renderer::QueueRelease([stale = std::move(stale)]() mutable { stale.clear(); });
 	}
 
-	uint64_t WuiRhiBackend::SlotVertexBase() const
-	{
-		return static_cast<uint64_t>(FrameSlot()) * MaxQuads * 4 * sizeof(Vertex);
-	}
-
-	uint64_t WuiRhiBackend::SlotIndexBase() const
-	{
-		return static_cast<uint64_t>(FrameSlot()) * MaxQuads * 6 * sizeof(uint32_t);
-	}
-
 	void WuiRhiBackend::Flush()
 	{
-		const uint32_t slot = FrameSlot();
-		if (m_Vertices.empty() || !m_Cmds[slot])
+		// A clip or texture change ends a draw range, not the upload. Preserve
+		// draw order and the current scissor; the frame buffers stay bound.
+		const size_t end = m_VertexCount / 4 * 6;
+		if (end == m_SubmittedIndices)
 			return;
+		const auto& cmd = m_Cmds[FrameSlot()];
 		if (m_TextureChanged)
-			m_TextureChanged = false;
-		const uint64_t vertexBytes = m_Vertices.size() * sizeof(Vertex);
-		const uint64_t indexBytes = m_Indices.size() * sizeof(uint32_t);
-		const uint64_t vertexBase = SlotVertexBase();
-		const uint64_t indexBase = SlotIndexBase();
-		if (m_FrameVertexBytes + vertexBytes > vertexBase + static_cast<uint64_t>(MaxQuads) * 4 * sizeof(Vertex) ||
-			m_FrameIndexBytes + indexBytes > indexBase + static_cast<uint64_t>(MaxQuads) * 6 * sizeof(uint32_t))
 		{
-			static bool s_BufferOverflowLogged = false;
-			if (!s_BufferOverflowLogged)
-			{
-				s_BufferOverflowLogged = true;
-				WLD_CORE_WARN("[wui] UI vertex/index buffer capacity exceeded (MaxQuads={0}), truncating excess draw calls to protect frame buffer", MaxQuads);
-			}
-			m_Vertices.clear();
-			m_Indices.clear();
-			return;
+			cmd->BindDescriptorSet(TextureSetFor(m_ActiveTexture), 1);
+			m_TextureChanged = false;
 		}
-		const uint64_t vertexOffset = m_FrameVertexBytes;
-		const uint64_t indexOffset = m_FrameIndexBytes;
-		m_FrameVertexBytes += vertexBytes;
-		m_FrameIndexBytes += indexBytes;
-		m_Vbs[slot]->SetData(m_Vertices.data(), vertexBytes, vertexOffset);
-		m_Ibs[slot]->SetData(m_Indices.data(), indexBytes, indexOffset);
-		m_Cmds[slot]->BindPipeline(m_Pipeline);
-		m_Cmds[slot]->BindDescriptorSet(m_GlobalSets[slot], 0);
-		m_Cmds[slot]->BindDescriptorSet(TextureSetFor(m_ActiveTexture), 1);
-		m_Cmds[slot]->BindVertexBuffer(0, m_Vbs[slot], vertexOffset);
-		m_Cmds[slot]->BindIndexBuffer(m_Ibs[slot], indexOffset);
-		m_Cmds[slot]->DrawIndexed(static_cast<uint32_t>(m_Indices.size()));
-		m_Vertices.clear();
-		m_Indices.clear();
+		cmd->DrawIndexed(static_cast<uint32_t>(end - m_SubmittedIndices), 1,
+			static_cast<uint32_t>(m_SubmittedIndices));
+		m_SubmittedIndices = end;
+	}
+
+	void WuiRhiBackend::UploadGeometry(uint32_t slot)
+	{
+		if (!m_SubmittedIndices)
+			return;
+		m_Vbs[slot]->SetData(m_Vertices.data(), m_VertexCount * sizeof(Vertex), 0);
 	}
 
 	void WuiRhiBackend::ApplyScissor(const WuiRect& rect)
@@ -885,6 +876,12 @@ namespace World::Wui
 					{
 						if (drawMissingBox)
 						{
+							if (s_FontMissLogs < 8)
+							{
+								++s_FontMissLogs;
+								WLD_CORE_WARN("[wui-font] face#{0} missing U+{1:X}: text=\"{2}\"",
+									face->Index, cp, command.Text);
+							}
 							const float boxW = std::max(2.0f, advance * scale * 0.82f);
 							const float boxH = std::max(2.0f, designSize * 0.62f);
 							const float boxY = passBaseline - boxH;
@@ -1004,19 +1001,12 @@ namespace World::Wui
 			const glm::vec2& p2, const WuiColor& c2,
 			const glm::vec2& p3, const WuiColor& c3)
 		{
-			if (m_Vertices.size() + 4 > MaxQuads * 4)
-				Flush();
-			const uint32_t base = static_cast<uint32_t>(m_Vertices.size());
-			m_Vertices.push_back({ p0.x, p0.y, c0.R, c0.G, c0.B, c0.A, -1.0f, 0.0f });
-			m_Vertices.push_back({ p1.x, p1.y, c1.R, c1.G, c1.B, c1.A, -1.0f, 0.0f });
-			m_Vertices.push_back({ p2.x, p2.y, c2.R, c2.G, c2.B, c2.A, -1.0f, 0.0f });
-			m_Vertices.push_back({ p3.x, p3.y, c3.R, c3.G, c3.B, c3.A, -1.0f, 0.0f });
-			m_Indices.push_back(base);
-			m_Indices.push_back(base + 1);
-			m_Indices.push_back(base + 2);
-			m_Indices.push_back(base);
-			m_Indices.push_back(base + 2);
-			m_Indices.push_back(base + 3);
+			Vertex* quad = AllocateQuad();
+			if (!quad) return;
+			quad[0] = { p0.x, p0.y, c0.R, c0.G, c0.B, c0.A, -1.0f, 0.0f };
+			quad[1] = { p1.x, p1.y, c1.R, c1.G, c1.B, c1.A, -1.0f, 0.0f };
+			quad[2] = { p2.x, p2.y, c2.R, c2.G, c2.B, c2.A, -1.0f, 0.0f };
+			quad[3] = { p3.x, p3.y, c3.R, c3.G, c3.B, c3.A, -1.0f, 0.0f };
 		};
 
 		const float maxRadius = 0.5f * std::min(r.W, r.H);
@@ -1357,39 +1347,42 @@ namespace World::Wui
 					WLD_CORE_WARN("[wui-font] face#{0} atlas rebuilt after filling up ({1}x{2}, reset #{3})",
 						face.Index, face.AtlasW, face.AtlasH, face.Resets);
 			}
-		const auto prebake = [&](const std::vector<WuiDrawCommand>& list)
-		{
-			for (const WuiDrawCommand& command : list)
-				if (command.Kind == WuiDrawKind::Text)
-				{
-					DecodeUtf8(command.Text, tlsCodepoints, tlsOffsets);
-					for (uint32_t cp : tlsCodepoints)
-					{
-						if (cp == '\t' || cp == '\r' || cp == '\n')
-							continue;
-						FontFace* face = FaceForCodepoint(command.Family, command.Bold, cp);
-						if (face && face->Info)
-						{
-							if (FindGlyphIndexFast(*face, cp) == 0 && s_FontMissLogs < 8)
-							{
-								++s_FontMissLogs;
-								WLD_CORE_WARN("[wui-font] face#{0} missing U+{1:X}: text=\"{2}\"",
-									face->Index, cp, command.Text);
-							}
-							const float bakeScale = UiScale() > 0.0f ? UiScale() : 1.0f;
-							Bake(*face, cp, (command.FontSize > 0.0f ? command.FontSize : 15.0f) * bakeScale);
-						}
-					}
-				}
-		};
-		prebake(commands);
-		prebake(overlayCommands);
 		for (const WuiDrawCommand& command : commands)
 			if (command.Kind == WuiDrawKind::Image)
 				WuiTextureRegistry::Get().Resolve(command.Image);
 		for (const WuiDrawCommand& command : overlayCommands)
 			if (command.Kind == WuiDrawKind::Image)
 				WuiTextureRegistry::Get().Resolve(command.Image);
+		m_Projection = m_IsVulkan
+			? glm::ortho(0.0f, m_Viewport.x, 0.0f, m_Viewport.y, -1.0f, 1.0f)
+			: glm::ortho(0.0f, m_Viewport.x, m_Viewport.y, 0.0f, -1.0f, 1.0f);
+
+		m_VertexCount = 0;
+		m_SubmittedIndices = 0;
+		m_ClipStack.clear();
+		m_CurrentClip = { 0, 0, m_Viewport.x, m_Viewport.y };
+		m_ActiveTexture = m_WhiteTexture;
+		m_TextureChanged = true;
+
+		m_Cmds[slot]->Begin();
+		m_Ubos[slot]->SetData(&m_Projection, sizeof(glm::mat4), 0);
+		Rhi::ClearValue clear;
+		clear.Color = { 0, 0, 0, 0 };
+		m_Cmds[slot]->BeginRenderPass(pass, framebuffer, { clear });
+		m_Cmds[slot]->SetViewport({ 0, 0, m_PhysicalViewport.x, m_PhysicalViewport.y, 0.0f, 1.0f });
+		m_Cmds[slot]->BindPipeline(m_Pipeline);
+		m_Cmds[slot]->BindDescriptorSet(m_GlobalSets[slot], 0);
+		m_Cmds[slot]->BindVertexBuffer(0, m_Vbs[slot], 0);
+		m_Cmds[slot]->BindIndexBuffer(m_Ibs[slot], 0);
+		ApplyScissor(m_CurrentClip);
+		DrawList(commands);
+		DrawList(overlayCommands);
+		Flush();
+		m_Cmds[slot]->EndRenderPass();
+		m_Cmds[slot]->End();
+		// DrawText bakes each newly encountered glyph while recording the UI.
+		// Atlas resets happen only at frame start. The existing views remain
+		// valid, and all uploads precede the first draw that samples them.
 		for (FontFace& face : m_Faces)
 			if (face.AtlasDirty && face.AtlasTexture)
 			{
@@ -1411,31 +1404,7 @@ namespace World::Wui
 						face.PeakRows, face.Bakes, face.FullHits, face.MissingGlyphLogs, face.Resets);
 				}
 
-		m_Projection = m_IsVulkan
-			? glm::ortho(0.0f, m_Viewport.x, 0.0f, m_Viewport.y, -1.0f, 1.0f)
-			: glm::ortho(0.0f, m_Viewport.x, m_Viewport.y, 0.0f, -1.0f, 1.0f);
-
-		m_Vertices.clear();
-		m_Indices.clear();
-		m_ClipStack.clear();
-		m_CurrentClip = { 0, 0, m_Viewport.x, m_Viewport.y };
-		m_FrameVertexBytes = SlotVertexBase();
-		m_FrameIndexBytes = SlotIndexBase();
-		m_ActiveTexture = m_WhiteTexture;
-		m_TextureChanged = true;
-
-		m_Cmds[slot]->Begin();
-		m_Ubos[slot]->SetData(&m_Projection, sizeof(glm::mat4), 0);
-		Rhi::ClearValue clear;
-		clear.Color = { 0, 0, 0, 0 };
-		m_Cmds[slot]->BeginRenderPass(pass, framebuffer, { clear });
-		m_Cmds[slot]->SetViewport({ 0, 0, m_PhysicalViewport.x, m_PhysicalViewport.y, 0.0f, 1.0f });
-		ApplyScissor(m_CurrentClip);
-		DrawList(commands);
-		DrawList(overlayCommands);
-		Flush();
-		m_Cmds[slot]->EndRenderPass();
-		m_Cmds[slot]->End();
+		UploadGeometry(slot);
 		Renderer::SubmitUi(m_Cmds[slot]);
 
 		if (!m_IsVulkan)

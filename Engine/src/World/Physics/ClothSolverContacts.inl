@@ -234,8 +234,10 @@ void State::BuildTree()
 	std::iota(order.begin(), order.end(), 0u);
 	auto groups = ClassifyCharts(*this);
 	std::vector<vec3> centers(groups.empty() ? count : 0);
-	std::vector<bool> seen(Nodes.size(), false);
-	std::vector<bool> edges(Edges.size(), false);
+	// These per-rebuild flags are visited for every triangle corner. Byte
+	// storage avoids read/modify/write proxies in the feature ownership pass.
+	std::vector<uint8_t> seen(Nodes.size(), 0);
+	std::vector<uint8_t> edges(Edges.size(), 0);
 	for (uint32_t i = 0; i < count; ++i)
 	{
 		const auto& v = Faces[i].V;
@@ -273,9 +275,9 @@ void State::BuildTree()
 			const uint32_t lo = groups[order[begin]], hi = groups[order[end - 1]];
 			if (lo != hi)
 			{
-				const auto split = std::lower_bound(order.begin() + begin, order.begin() + end, (lo + hi + 1) / 2,
+				const auto split = std::lower_bound(order.data() + begin, order.data() + end, (lo + hi + 1) / 2,
 					[&](uint32_t id, uint32_t group) { return groups[id] < group; });
-				const uint32_t pivot = static_cast<uint32_t>(split - order.begin());
+				const uint32_t pivot = static_cast<uint32_t>(split - order.data());
 				Tree[slot].Left = recurse(recurse, begin, pivot);
 				Tree[slot].Right = recurse(recurse, pivot, end);
 				return slot;

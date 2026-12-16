@@ -1,4 +1,5 @@
 #include "World/Core/Thread/JobSystem.h"
+#include "World/Core/Thread/JobQueue.h"
 #include "World/Renderer/Renderer2D.h"
 
 #include <array>
@@ -6,6 +7,7 @@
 #include <chrono>
 #include <cstring>
 #include <cstdio>
+#include <future>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -192,6 +194,68 @@ int main()
 
 		World::JobSystem::Shutdown();
 		CHECK(!World::JobSystem::IsRunning());
+
+		// Hold the only worker until a whole priority queue has overflowed.
+		// WaitAll must include jobs already claimed as well as the overflow.
+		World::JobSystem::Init(1);
+		// No cooperative Wait on the submitting thread: even the first job
+		// after an idle period must wake the sleeping worker on its own.
+		for (int i = 0; i < 8; ++i)
+		{
+			std::promise<std::thread::id> completed;
+			auto result = completed.get_future();
+			std::this_thread::sleep_for(std::chrono::milliseconds(2));
+			World::JobDecl job;
+			job.Emplace(&completed);
+			job.Entry = [](void* data) {
+				auto* done = *static_cast<std::promise<std::thread::id>**>(data);
+				done->set_value(std::this_thread::get_id());
+			};
+			World::JobSystem::Kick(std::move(job), World::JobPriority::Low);
+			const auto status = result.wait_for(std::chrono::seconds(5));
+			World::JobSystem::WaitAll();
+			CHECK(status == std::future_status::ready);
+			CHECK(result.get() != std::this_thread::get_id());
+		}
+		{
+			struct Block
+			{
+				std::atomic<bool> Entered { false };
+				std::atomic<bool> Release { false };
+			} block;
+			World::JobDecl blocker;
+			blocker.Emplace(&block);
+			blocker.Entry = [](void* data) {
+				auto* b = *static_cast<Block**>(data);
+				b->Entered.store(true, std::memory_order_release);
+				while (!b->Release.load(std::memory_order_acquire)) std::this_thread::yield();
+			};
+			World::JobSystem::Kick(std::move(blocker));
+			const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+			while (!block.Entered.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline)
+				std::this_thread::yield();
+			const bool entered = block.Entered.load(std::memory_order_acquire);
+			const auto before = World::JobSystem::GetStats();
+			constexpr int kJobs = World::JobQueue::CAPACITY + 73;
+			World::JobCounter counter;
+			std::atomic<int> executed { 0 };
+			std::atomic<long long> sum { 0 };
+			for (int i = 1; i <= kJobs; ++i)
+			{
+				World::JobDecl job;
+				job.Emplace(AccumulateJob { &executed, &sum, i });
+				job.Entry = [](void* data) { (*static_cast<AccumulateJob*>(data))(); };
+				job.Counter = &counter;
+				World::JobSystem::Kick(std::move(job));
+			}
+			block.Release.store(true, std::memory_order_release);
+			World::JobSystem::WaitAll();
+			CHECK(entered && counter.IsComplete());
+			CHECK(World::JobSystem::GetStats().OverflowPushes == before.OverflowPushes + kJobs - World::JobQueue::CAPACITY);
+			CHECK(executed.load() == kJobs);
+			CHECK(sum.load() == static_cast<long long>(kJobs) * (kJobs + 1) / 2);
+		}
+		World::JobSystem::Shutdown();
 
 		{
 			std::atomic<int> executed { 0 };

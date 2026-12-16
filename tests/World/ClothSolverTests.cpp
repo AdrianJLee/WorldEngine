@@ -1,4 +1,5 @@
 #include "World/Asset/ClothAsset.h"
+#include "World/Core/Thread/JobSystem.h"
 #include "World/Physics/ClothSolver.h"
 
 #include <algorithm>
@@ -786,6 +787,80 @@ namespace
 		Tick(cloth, step);
 		Require(cloth.TopologyRevision == separated && cloth.TornEdges == 1 && cloth.Particles.size() == 6,
 			"an isolated triangle continued to fracture");
+
+		// Keep the grab stationary and lower only the painted failure threshold.
+		// The shorter free edge is loaded to half its original yield strain.
+		Require(cloth.Initialize(p, triangles, data.Fabric), "cannot reset for live strength paint");
+		const float pitch = std::min(glm::distance(p[tip].Rest, p[(tip + 1) % 3].Rest),
+			glm::distance(p[tip].Rest, p[(tip + 2) % 3].Rest));
+		const float ratio = 1.0f + data.Fabric.TearStrain * 0.5f;
+		const float height = pitch * std::sqrt(ratio * ratio - 1.0f);
+		cloth.SetGrab(tip, p[tip].Rest + normal * height);
+		Tick(cloth, step);
+		Require(cloth.TornEdges == 0 && Islands(cloth) == 1, "sub-yield grab broke the unpainted corner");
+		const float longStrain = std::sqrt(1.0f + height * height / (reach * reach)) - 1.0f;
+		for (auto& vertex : cloth.Particles)
+			vertex.Weights.Strength = 0.5f * longStrain / data.Fabric.TearStrain;
+		Tick(cloth, step);
+		Require(cloth.TornEdges == 1 && Islands(cloth) == 2, "strength paint did not affect the next fixed step");
+		Require(std::abs(Totals(cloth).Mass - mass) < mass * 1e-6, "strength paint changed the fabric mass");
+	}
+
+	void CheckProjectionParity(const Asset::ClothAsset& curtain, const Asset::ClothAsset& skirt)
+	{
+		// Exercise both a torn, open panel and a periodic garment in the same
+		// substep. Space the panels by the measured rail span.
+		const auto panel = Particles(curtain);
+		auto garment = Particles(skirt);
+		const auto ends = std::minmax_element(panel.begin(), panel.end(),
+			[](const auto& a, const auto& b) { return a.Rest.x < b.Rest.x; });
+		const float span = ends.second->Rest.x - ends.first->Rest.x;
+		for (auto& p : garment)
+		{
+			p.Rest.x += span;
+			p.Position = p.PreviousTarget = p.Target = p.Rest;
+		}
+		const auto run = [&](ClothSolver& a, ClothSolver& b)
+		{
+			Require(a.Initialize(panel, curtain.Indices, curtain.Fabric)
+				&& b.Initialize(garment, skirt.Indices, skirt.Fabric, true), "parallel cloth setup failed");
+			const double mass = Totals(a).Mass;
+			ClothStep left, right;
+			left.Material = curtain.Fabric;
+			right.Material = skirt.Fabric;
+			left.Substeps = right.Substeps = 2;
+			left.Iterations = right.Iterations = 3;
+			left.Tearing = true;
+			ClothSolver* solvers[] = { &a, &b };
+			ClothStep* steps[] = { &left, &right };
+			const uint32_t middle = static_cast<uint32_t>(panel.size() / 2);
+			const float pitch = glm::distance(panel[middle].Rest, panel[middle + 1].Rest);
+			a.SetGrab(middle, panel[middle].Position + vec3(0, 0, pitch * (2.0f + curtain.Fabric.TearStrain)));
+			for (int frame = 0; frame < 16; ++frame)
+			{
+				ClothSolver::Advance(solvers, steps, 2, Dt);
+				if (frame == 0) a.ReleaseGrab();
+			}
+			Require(a.TornEdges > 0 && a.Particles.size() > panel.size(), "parallel trajectory did not tear");
+			Require(std::abs(Totals(a).Mass - mass) < mass * 1e-6, "parallel tear lost mass");
+		};
+		ClothSolver serial[2], parallel[2];
+		Require(!JobSystem::IsRunning(), "serial reference unexpectedly has workers");
+		run(serial[0], serial[1]);
+		JobSystem::Init(3);
+		try { run(parallel[0], parallel[1]); }
+		catch (...) { JobSystem::Shutdown(); throw; }
+		JobSystem::Shutdown();
+		for (int i = 0; i < 2; ++i)
+		{
+			const auto& a = serial[i];
+			const auto& b = parallel[i];
+			Require(a.TornEdges == b.TornEdges && a.Indices == b.Indices && a.Particles.size() == b.Particles.size(),
+				"parallel projection changed the fracture topology");
+			for (size_t j = 0; j < a.Particles.size(); ++j)
+				Require(a.Particles[j].Position == b.Particles[j].Position && a.Particles[j].Velocity == b.Particles[j].Velocity,
+					"parallel projection changed the physical trajectory");
+		}
 	}
 
 	void CheckRepeatedGrab(const Asset::ClothAsset& data)
@@ -1097,6 +1172,7 @@ int main()
 		if (!World::Asset::ClothAssetIO::ReadFile(std::filesystem::absolute(path).u8string(), skirt, &error))
 			throw std::runtime_error("skirt.wcloth: " + error);
 		CheckPeriodicStroke(skirt);
+		CheckProjectionParity(data, skirt);
 		CheckFreeCorner(data);
 		CheckRepeatedGrab(data);
 		std::cout << "ClothSolver passed\n";

@@ -141,6 +141,55 @@ set_target_properties(World PROPERTIES
 # PCH 对象的 __@@_PchSym_ 符号不再产生误导出与 LNK2001 冲突，成功激活加速。
 target_precompile_headers(World PRIVATE src/wldpch.h)
 
+# Keep the Debug ABI, iterator checks, assertions and PDBs. The fine-grained
+# constraint and glyph loops otherwise spend most of their time in /Od calls.
+# Disable this option for instruction-by-instruction debugging of these files.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC" AND CMAKE_GENERATOR MATCHES "Visual Studio"
+   AND CMAKE_VERSION VERSION_GREATER_EQUAL 3.22)
+    option(WORLD_OPTIMIZE_DEBUG_HOT_PATHS "Optimize real-time kernels in MSVC Debug builds" ON)
+    if(WORLD_OPTIMIZE_DEBUG_HOT_PATHS)
+        set(_world_debug_kernels
+            src/World/Physics/ClothSolver.cpp
+            src/World/Physics/ClothSystem.cpp
+            src/World/Renderer/ClothDeformer.cpp
+            src/World/Renderer/ClothRenderer.cpp
+            src/World/Renderer/Renderer3D.cpp
+            src/World/Renderer/Renderer3D_SurfaceMaterial.cpp
+            src/World/Renderer/SceneRenderer.cpp
+            src/World/Renderer/Texture/TextureLibrary.cpp
+            src/World/Script/Bindings/BindPhysics.cpp
+            src/World/Script/Vm/ScriptRef.cpp
+            src/World/Script/Vm/ScriptValue.cpp
+            src/World/Animation/AnimGraph.cpp
+            src/World/Animation/AnimGraphSystem.cpp
+            src/World/Audio/AudioFft.cpp
+            src/World/Core/StringPool.cpp
+            src/World/Core/Thread/JobSystem.cpp
+            src/World/Core/Thread/JobQueue.cpp
+            src/World/Profiling/MemoryTrack.cpp
+            src/World/RHI/OpenGL/OpenGLCommandBuffer.cpp
+            src/World/RHI/OpenGL/OpenGLPipeline.cpp
+            src/World/Scene/SelectionFilter.cpp
+            src/World/WUI/WuiRhiBackend.cpp
+            src/World/WUI/WuiContext.cpp
+            src/World/WUI/WuiCore.cpp
+            src/World/WUI/WuiAccessibility.cpp
+            src/World/WUI/WuiLocalization.cpp
+            src/World/WUI/WuiWidget.cpp
+            src/World/WUI/Widgets/WuiChrome.cpp
+            src/World/WUI/Widgets/WuiControls.cpp
+            src/World/WUI/WuiWidgets.cpp)
+        # MSBuild places AdditionalOptions before /RTC1. Override its item
+        # metadata instead of relying on the order of conflicting flags. The
+        # /Od PCH would silently restore its original code generation options.
+        set_property(SOURCE ${_world_debug_kernels} APPEND PROPERTY
+            VS_SETTINGS "$<$<CONFIG:Debug>:BasicRuntimeChecks=Default>"
+                        "$<$<CONFIG:Debug>:PrecompiledHeader=NotUsing>")
+        set_property(SOURCE ${_world_debug_kernels} APPEND PROPERTY
+            COMPILE_OPTIONS "$<$<CONFIG:Debug>:/O2;/Ob2;/Zo>")
+    endif()
+endif()
+
 # 用 /FI 强制包含替代 PCH：既保持各 TU 的传递头文件语义，又不产生
 # cmake_pch.*.obj 参与导出表生成。
 if(MSVC)

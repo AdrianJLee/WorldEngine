@@ -68,6 +68,17 @@ namespace World
 
 	PathId StringPool::InternPath(std::string_view logicalPath)
 	{
+		if (logicalPath.empty())
+			return {};
+		// Stored keys are already canonical. Repeated texture and material
+		// lookups usually supply this exact spelling, including case.
+		{
+			std::shared_lock<std::shared_mutex> lock(m_Mutex);
+			const auto found = m_Paths.Index.find(logicalPath);
+			if (found != m_Paths.Index.end())
+				return PathId { found->second };
+		}
+		// Intern rechecks under the write lock after normalizing aliases.
 		const std::string normalized = NormalizePath(logicalPath);
 		if (normalized.empty())
 			return PathId {};

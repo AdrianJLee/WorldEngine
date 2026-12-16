@@ -937,6 +937,49 @@ int main()
 			}
 
 			{
+				// Use the showcase fabric as an inherited source. Editors can replace
+				// a file atomically while preserving both length and modification time.
+				const auto fabric = std::filesystem::current_path() /
+					"templates/project-example/assets/materials/cloth/garnet_twill.wmat";
+				std::filesystem::copy_file(fabric, fullPath("fabric_a.wmat"));
+				const std::string original = readText("fabric_a.wmat");
+				MaterialDocument parsed;
+				CHECK(MaterialIO::ParseDocument(original, parsed, &error).Success);
+				writeText("fabric_b.wmat", original);
+				const std::string instance = relative("fabric_instance.wmat");
+				const auto inherit = [&](const std::string& parent) {
+					writeText("fabric_instance.wmat", WmatHeader() + "Parent: " + relative(parent) + "\n");
+				};
+				inherit("fabric_a.wmat");
+				const auto stamp = std::filesystem::last_write_time(fullPath("fabric_instance.wmat"));
+				const auto before = FingerprintAsset(instance);
+				CHECK(before.Exists && before.FromContent);
+				AssetFileWatch watch;
+				watch.Watch(instance);
+				CHECK(watch.Poll(1.0).empty());
+				inherit("fabric_b.wmat");
+				std::filesystem::last_write_time(fullPath("fabric_instance.wmat"), stamp);
+				const auto after = FingerprintAsset(instance);
+				CHECK(after.Value != before.Value);
+				CHECK(watch.Poll(1.0).empty());
+				CHECK(watch.Poll(1.0) == std::vector<std::string>{instance});
+				std::filesystem::remove(fullPath("fabric_a.wmat"));
+				CHECK(FingerprintAsset(instance).Value == after.Value);
+				const auto parentStamp = std::filesystem::last_write_time(fullPath("fabric_b.wmat"));
+				std::string edited = original;
+				const auto name = edited.find("Garnet");
+				CHECK(name != std::string::npos);
+				edited.replace(name, 6, "Cobalt");
+				writeText("fabric_b.wmat", edited);
+				std::filesystem::last_write_time(fullPath("fabric_b.wmat"), parentStamp);
+				CHECK(FingerprintAsset(instance).Value != after.Value);
+				CHECK(watch.Poll(1.0).empty());
+				CHECK(watch.Poll(1.0) == std::vector<std::string>{instance});
+				writeText("fabric_b.wmat", original);
+				CHECK(FingerprintAsset(instance).Value == after.Value);
+			}
+
+			{
 				writeText("m3_hot_parent.wmat", WmatHeader() + "Name: \"HotParent\"\nRoughness: 0.5\n");
 				writeText("m3_hot_child.wmat",
 					WmatHeader() + "Parent: material_m3_tmp/m3_hot_parent.wmat\nName: \"HotChild\"\n");

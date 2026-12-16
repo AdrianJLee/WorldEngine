@@ -1400,6 +1400,27 @@ namespace World
 			return std::isfinite(nearest) ? nearest : -1.0;
 		}
 
+		size_t ContactCount(const ClothFrame& frame)
+		{
+			// A stroke can query dozens of vertices of the same published frame.
+			// TopologyRevision is globally unique on creation and on every reset.
+			// Don't retain pointers to scenes or frames across script calls.
+			struct CountCache
+			{
+				uint64_t Topology = 0, Revision = 0;
+				size_t Count = 0;
+			};
+			static thread_local CountCache last;
+			if (!frame.TopologyRevision || last.Topology != frame.TopologyRevision || last.Revision != frame.Revision)
+			{
+				last.Topology = frame.TopologyRevision;
+				last.Revision = frame.Revision;
+				last.Count = static_cast<size_t>(std::count_if(frame.Contact.begin(), frame.Contact.end(),
+					[](float c) { return c > 0.f; }));
+			}
+			return last.Count;
+		}
+
 		ScriptValue ClothStats(const ClothCall& call)
 		{
 			const bool sample = call.Count > 1 && !call.Args[1].IsNil();
@@ -1415,8 +1436,7 @@ namespace World
 			stats.SetField("TopologyRevision", ScriptValue::Number(static_cast<double>(frame->TopologyRevision)));
 			stats.SetField("Vertices", ScriptValue::Number(static_cast<double>(frame->Positions.size())));
 			stats.SetField("Triangles", ScriptValue::Number(static_cast<double>(frame->Indices.size() / 3)));
-			stats.SetField("Contacts", ScriptValue::Number(static_cast<double>(std::count_if(
-				frame->Contact.begin(), frame->Contact.end(), [](float c) { return c > 0.f; }))));
+			stats.SetField("Contacts", ScriptValue::Number(static_cast<double>(ContactCount(*frame))));
 			stats.SetField("MaxPenetration", ScriptValue::Number(frame->MaxPenetration));
 			stats.SetField("MaxSpeed", ScriptValue::Number(frame->MaxSpeed));
 			stats.SetField("SolverMs", ScriptValue::Number(frame->SolverMs));

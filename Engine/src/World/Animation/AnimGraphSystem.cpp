@@ -2,6 +2,7 @@
 
 #include "World/Animation/AnimGraphSystem.h"
 #include "World/Animation/AnimGraph.h"
+#include "World/Animation/AnimGraphSampling.h"
 #include "World/Animation/IkSystem.h"
 #include "World/Core/Application.h"
 #include "World/Core/StringPool.h"
@@ -820,6 +821,7 @@ namespace World
 		const auto found = Instances().find(entity);
 		if (found == Instances().end())
 			return false;
+		AnimGraphSampling::Invalidate();
 		found->second.Loaded = false;
 		found->second.LogicalPath.clear();
 		found->second.ResolvedPath.clear();
@@ -829,6 +831,7 @@ namespace World
 
 	void AnimGraphSystem::ClearCache()
 	{
+		AnimGraphSampling::Invalidate();
 		Instances().clear();
 	}
 }

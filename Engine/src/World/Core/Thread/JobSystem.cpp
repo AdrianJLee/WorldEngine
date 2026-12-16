@@ -14,6 +14,18 @@ namespace World
 		constexpr uint32_t kPriorityCount = static_cast<uint32_t>(JobPriority::Count);
 		constexpr uint32_t kMaxWorkers = 64;
 
+		// Keep short dependency chains on the current time slice. An OS yield
+		// on every miss can deschedule a thread for much longer than the job.
+		inline void PauseForWork()
+		{
+#if defined(WLD_PLATFORM_WINDOWS)
+			for (unsigned i = 0; i < 4; ++i)
+				YieldProcessor();
+#else
+			std::this_thread::yield();
+#endif
+		}
+
 		std::vector<std::thread> s_Workers;
 		JobQueue* s_Queues = nullptr;         // [queueCount][kPriorityCount]
 		uint32_t s_WorkerCount = 0;
@@ -22,13 +34,20 @@ namespace World
 
 		ConcurrencyOwned<std::atomic<bool>> s_Running;
 		ConcurrencyOwned<std::atomic<int>> s_PendingJobs;
+		// Pending includes jobs already running. Only unclaimed jobs justify
+		// scanning the other queues and taking the overflow mutex.
+		ConcurrencyOwned<std::atomic<int>> s_QueuedJobs;
 
 		std::mutex s_OverflowMutex;
 		std::deque<JobDecl> s_Overflow;
+		std::atomic<bool> s_HasOverflow { false };
 
 		std::mutex s_WakeMutex;
 		std::condition_variable s_WakeCv;
 		ConcurrencyOwned<std::atomic<uint32_t>> s_WaiterCount;
+		std::mutex s_CompletionMutex;
+		std::condition_variable s_CompletionCv;
+		ConcurrencyOwned<std::atomic<uint32_t>> s_CompletionWaiters;
 
 		ConcurrencyOwned<std::atomic<uint64_t>> s_StatExecuted;
 		ConcurrencyOwned<std::atomic<uint64_t>> s_StatStolen;
@@ -95,8 +114,9 @@ namespace World
 
 		s_WorkerCount = threadCount;
 		s_Queues = new JobQueue[QueueCount() * kPriorityCount];
-		s_Running.Value.store(true, std::memory_order_release);
 		s_PendingJobs.Value.store(0, std::memory_order_relaxed);
+		s_QueuedJobs.Value.store(0, std::memory_order_relaxed);
+		s_Running.Value.store(true, std::memory_order_release);
 
 		LocalIndex() = s_WorkerCount;
 
@@ -128,6 +148,7 @@ namespace World
 			for (JobDecl& job : s_Overflow)
 				Complete(job);
 			s_Overflow.clear();
+			s_HasOverflow.store(false, std::memory_order_release);
 		}
 
 		delete[] s_Queues;
@@ -159,6 +180,11 @@ namespace World
 			job.Counter->Count.fetch_add(1, std::memory_order_release);
 		s_PendingJobs.Value.fetch_add(1, std::memory_order_acq_rel);
 
+		// Count before publishing: a thief may take the job as soon as Push
+		// releases it. A concurrent scan may miss it and will retry on wake.
+		// Pair the queue publication and waiter check with the inverse pair
+		// in WorkerLoop. They cannot both observe zero and miss the wake.
+		s_QueuedJobs.Value.fetch_add(1, std::memory_order_seq_cst);
 		const uint32_t queueIndex = LocalIndex() * kPriorityCount + static_cast<uint32_t>(priority);
 		if (!s_Queues[queueIndex].Push(job))
 			PushOverflow(job);
@@ -169,7 +195,20 @@ namespace World
 		{
 		}
 
-		NotifyAll();
+		// One newly published job can be claimed by only one idle worker.
+		// Counter waiters have a separate condition and cannot eat this wake.
+		if (s_WaiterCount.Value.load(std::memory_order_seq_cst))
+		{
+			std::lock_guard<std::mutex> lock(s_WakeMutex);
+			s_WakeCv.notify_one();
+		}
+		else if (s_CompletionWaiters.Value.load(std::memory_order_relaxed))
+		{
+			// All workers are busy. A thread waiting on a counter (including
+			// WaitAll) can claim a nested job immediately instead of timing out.
+			std::lock_guard<std::mutex> lock(s_CompletionMutex);
+			s_CompletionCv.notify_one();
+		}
 	}
 
 	void JobSystem::PushOverflow(JobDecl& job)
@@ -177,16 +216,21 @@ namespace World
 		std::lock_guard<std::mutex> lock(s_OverflowMutex);
 		JobDecl moved = std::move(job);
 		s_Overflow.push_back(std::move(moved));
+		s_HasOverflow.store(true, std::memory_order_release);
 		s_StatOverflowPushes.Value.fetch_add(1, std::memory_order_relaxed);
 	}
 
 	bool JobSystem::TryGetOverflow(JobDecl& outJob)
 	{
+		if (!s_HasOverflow.load(std::memory_order_acquire))
+			return false;
 		std::lock_guard<std::mutex> lock(s_OverflowMutex);
 		if (s_Overflow.empty())
 			return false;
 		outJob = std::move(s_Overflow.front());
 		s_Overflow.pop_front();
+		if (s_Overflow.empty())
+			s_HasOverflow.store(false, std::memory_order_release);
 		return true;
 	}
 
@@ -202,18 +246,24 @@ namespace World
 	bool JobSystem::TryGetJob(JobDecl& outJob, bool& stolen)
 	{
 		stolen = false;
-		if (PopLocal(outJob))
+		if (s_QueuedJobs.Value.load(std::memory_order_acquire) == 0)
+			return false;
+		if (PopLocal(outJob) || TryGetOverflow(outJob))
+		{
+			s_QueuedJobs.Value.fetch_sub(1, std::memory_order_relaxed);
 			return true;
-		if (TryGetOverflow(outJob))
-			return true;
+		}
 		for (uint32_t priority = kPriorityCount; priority-- > 0;)
 		{
 			for (uint32_t i = 0; i < QueueCount(); ++i)
 			{
 				if (i == LocalIndex())
 					continue;
-				if (s_Queues[i * kPriorityCount + priority].Steal(outJob))
+				auto& queue = s_Queues[i * kPriorityCount + priority];
+				// Size is just a hint. Steal still validates and claims the slot.
+				if (queue.Size() > 0 && queue.Steal(outJob))
 				{
+					s_QueuedJobs.Value.fetch_sub(1, std::memory_order_relaxed);
 					stolen = true;
 					return true;
 				}
@@ -237,19 +287,23 @@ namespace World
 	void JobSystem::Complete(JobDecl& job)
 	{
 		job.Release();
+		bool completed = false;
 		if (job.Counter)
 		{
-			job.Counter->Count.fetch_sub(1, std::memory_order_acq_rel);
+			completed = job.Counter->Count.fetch_sub(1, std::memory_order_acq_rel) == 1;
 			job.Counter = nullptr;
 		}
-		s_PendingJobs.Value.fetch_sub(1, std::memory_order_acq_rel);
-		NotifyAll();
+		const bool drained = s_PendingJobs.Value.fetch_sub(1, std::memory_order_acq_rel) == 1;
+		if ((completed || drained) && s_CompletionWaiters.Value.load(std::memory_order_relaxed))
+		{
+			std::lock_guard<std::mutex> lock(s_CompletionMutex);
+			s_CompletionCv.notify_all();
+		}
 	}
 
 	void JobSystem::NotifyAll()
 	{
-		if (s_WaiterCount.Value.load(std::memory_order_relaxed) == 0)
-			return;
+		// Serialize shutdown with the last predicate check before sleeping.
 		std::lock_guard<std::mutex> lock(s_WakeMutex);
 		s_WakeCv.notify_all();
 	}
@@ -271,22 +325,23 @@ namespace World
 					s_StatStolen.Value.fetch_add(1, std::memory_order_relaxed);
 				Execute(job, true);
 				Complete(job);
+				spin = 0;
 				continue;
 			}
 
 			if (spin++ < 64)
 			{
-				std::this_thread::yield();
+				PauseForWork();
 				continue;
 			}
 
-			std::unique_lock<std::mutex> lock(s_WakeMutex);
-			s_WaiterCount.Value.fetch_add(1, std::memory_order_relaxed);
-			s_WakeCv.wait_for(lock, std::chrono::milliseconds(1), [&counter]()
+			std::unique_lock<std::mutex> lock(s_CompletionMutex);
+			s_CompletionWaiters.Value.fetch_add(1, std::memory_order_relaxed);
+			s_CompletionCv.wait_for(lock, std::chrono::milliseconds(1), [counter]()
 			{
-				return counter->IsComplete();
+				return counter->IsComplete() || s_QueuedJobs.Value.load(std::memory_order_acquire) != 0;
 			});
-			s_WaiterCount.Value.fetch_sub(1, std::memory_order_relaxed);
+			s_CompletionWaiters.Value.fetch_sub(1, std::memory_order_relaxed);
 		}
 	}
 
@@ -303,17 +358,21 @@ namespace World
 					s_StatStolen.Value.fetch_add(1, std::memory_order_relaxed);
 				Execute(job, true);
 				Complete(job);
+				spin = 0;
 				continue;
 			}
 			if (spin++ < 64)
 			{
-				std::this_thread::yield();
+				PauseForWork();
 				continue;
 			}
-			std::unique_lock<std::mutex> lock(s_WakeMutex);
-			s_WaiterCount.Value.fetch_add(1, std::memory_order_relaxed);
-			s_WakeCv.wait_for(lock, std::chrono::milliseconds(1));
-			s_WaiterCount.Value.fetch_sub(1, std::memory_order_relaxed);
+			std::unique_lock<std::mutex> lock(s_CompletionMutex);
+			s_CompletionWaiters.Value.fetch_add(1, std::memory_order_relaxed);
+			s_CompletionCv.wait_for(lock, std::chrono::milliseconds(1), [] {
+				return s_PendingJobs.Value.load(std::memory_order_acquire) == 0
+					|| s_QueuedJobs.Value.load(std::memory_order_acquire) != 0;
+			});
+			s_CompletionWaiters.Value.fetch_sub(1, std::memory_order_relaxed);
 		}
 	}
 
@@ -336,14 +395,17 @@ namespace World
 
 			if (spin++ < 256)
 			{
-				std::this_thread::yield();
+				PauseForWork();
 				continue;
 			}
 
 			std::unique_lock<std::mutex> lock(s_WakeMutex);
-			s_WaiterCount.Value.fetch_add(1, std::memory_order_relaxed);
-			s_WakeCv.wait_for(lock, std::chrono::milliseconds(2));
-			s_WaiterCount.Value.fetch_sub(1, std::memory_order_relaxed);
+			s_WaiterCount.Value.fetch_add(1, std::memory_order_seq_cst);
+			s_WakeCv.wait(lock, [] {
+				return !s_Running.Value.load(std::memory_order_acquire)
+					|| s_QueuedJobs.Value.load(std::memory_order_seq_cst) != 0;
+			});
+			s_WaiterCount.Value.fetch_sub(1, std::memory_order_seq_cst);
 		}
 	}
 

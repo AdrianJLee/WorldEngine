@@ -219,7 +219,7 @@ namespace World::Rhi::OpenGL
 
 	void OpenGLCommandBuffer::BeginLabel(const std::string& label)
 	{
-		Push(GLCommandKind::BeginLabel).Label = label;
+		Push(GLCommandKind::BeginLabel).Payload.emplace<std::string>(label);
 	}
 
 	void OpenGLCommandBuffer::EndLabel()
@@ -233,7 +233,7 @@ namespace World::Rhi::OpenGL
 		GLCommand& command = Push(GLCommandKind::BeginRenderPass);
 		command.Pass = pass;
 		command.Framebuffer_ = framebuffer;
-		command.Clears = clears;
+		command.Payload.emplace<std::vector<ClearValue>>(clears);
 	}
 
 	void OpenGLCommandBuffer::NextSubpass()
@@ -341,7 +341,7 @@ namespace World::Rhi::OpenGL
 
 	void OpenGLCommandBuffer::PipelineBarrier(const std::vector<ResourceBarrier>& barriers)
 	{
-		Push(GLCommandKind::PipelineBarrier).Barriers = barriers;
+		Push(GLCommandKind::PipelineBarrier).Payload.emplace<std::vector<ResourceBarrier>>(barriers);
 	}
 
 	void OpenGLCommandBuffer::CopyBuffer(const Handle<Buffer>& src, const Handle<Buffer>& dst,
@@ -363,7 +363,8 @@ namespace World::Rhi::OpenGL
 		command.BufferA = dst;
 		command.OffsetA = offset;
 		command.Size = size;
-		command.Data.assign(static_cast<const uint8_t*>(data), static_cast<const uint8_t*>(data) + size);
+		const auto* bytes = static_cast<const uint8_t*>(data);
+		command.Payload.emplace<std::vector<uint8_t>>(bytes, bytes + size);
 	}
 
 	void OpenGLCommandBuffer::CopyBufferToTexture(const Handle<Buffer>& src, const Handle<Texture>& dst,
@@ -460,6 +461,9 @@ namespace World::Rhi::OpenGL
 	void OpenGLCommandBuffer::Replay()
 	{
 		Handle<Pipeline> currentPipeline;
+		// Only reuse state within this replay. Pass clears change the write
+		// masks and SetViewport can override the pipeline's depth range.
+		bool pipelineDirty = true;
 		IndexType indexType = IndexType::UInt32;
 		uint64_t indexBufferOffset = 0;
 		const char* currentPassName = nullptr;
@@ -471,14 +475,17 @@ namespace World::Rhi::OpenGL
 			switch (command.Kind)
 			{
 				case GLCommandKind::BeginLabel:
-					glPushDebugGroup(GL_DEBUG_SOURCE_APPLICATION, 0, static_cast<GLsizei>(command.Label.size()),
-						command.Label.c_str());
+				{
+					const auto& label = std::get<std::string>(command.Payload);
+					glPushDebugGroup(GL_DEBUG_SOURCE_APPLICATION, 0, static_cast<GLsizei>(label.size()), label.c_str());
 					break;
+				}
 				case GLCommandKind::EndLabel:
 					glPopDebugGroup();
 					break;
 				case GLCommandKind::BeginRenderPass:
 				{
+					pipelineDirty = true;
 					const auto glFramebuffer = std::dynamic_pointer_cast<OpenGLFramebuffer>(command.Framebuffer_);
 					const GLuint fbo = glFramebuffer ? glFramebuffer->GetID() : 0;
 					glBindFramebuffer(GL_FRAMEBUFFER, fbo);
@@ -499,7 +506,8 @@ namespace World::Rhi::OpenGL
 					glScissor(0, 0, extent.Width, extent.Height);
 					glEnable(GL_SCISSOR_TEST);
 
-					const size_t clearCount = command.Clears.size();
+					const auto& clears = std::get<std::vector<ClearValue>>(command.Payload);
+					const size_t clearCount = clears.size();
 					for (size_t i = 0; i < subpass.ColorAttachments.size(); i++)
 					{
 						const uint32_t attachmentIndex = subpass.ColorAttachments[i].Index;
@@ -509,7 +517,7 @@ namespace World::Rhi::OpenGL
 						glColorMaski(static_cast<GLuint>(i), GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 						ClearColor color {};
 						if (attachmentIndex < clearCount)
-							color = command.Clears[attachmentIndex].Color;
+							color = clears[attachmentIndex].Color;
 						if (IsIntegerFormat(attachment.Format))
 							glClearNamedFramebufferiv(fbo, GL_COLOR, static_cast<GLint>(i),
 								reinterpret_cast<const GLint*>(&color));
@@ -525,8 +533,8 @@ namespace World::Rhi::OpenGL
 							glStencilMask(0xFF);
 							ClearDepthStencil ds {};
 							if (subpass.DepthStencilAttachment.Index < clearCount &&
-								command.Clears[subpass.DepthStencilAttachment.Index].IsDepthStencil)
-								ds = command.Clears[subpass.DepthStencilAttachment.Index].DepthStencil;
+								clears[subpass.DepthStencilAttachment.Index].IsDepthStencil)
+								ds = clears[subpass.DepthStencilAttachment.Index].DepthStencil;
 							if (TraceDraws())
 								WLD_CORE_INFO("[gl-clear] fbo={0} depthIndex={1} clearCount={2} depth={3} stencil={4}",
 									fbo, subpass.DepthStencilAttachment.Index, clearCount, ds.Depth, ds.Stencil);
@@ -536,6 +544,7 @@ namespace World::Rhi::OpenGL
 					break;
 				}
 				case GLCommandKind::EndRenderPass:
+					pipelineDirty = true;
 					if (currentPass && currentFramebuffer)
 						ResolvePassAttachments(*currentPass, *currentFramebuffer);
 					currentPass = nullptr;
@@ -545,6 +554,7 @@ namespace World::Rhi::OpenGL
 					glBindFramebuffer(GL_FRAMEBUFFER, 0);
 					break;
 				case GLCommandKind::SetViewport:
+					pipelineDirty = true;
 					glViewport(static_cast<GLint>(command.Viewport_.X), static_cast<GLint>(command.Viewport_.Y),
 						static_cast<GLsizei>(command.Viewport_.Width), static_cast<GLsizei>(command.Viewport_.Height));
 					glDepthRange(command.Viewport_.MinDepth, command.Viewport_.MaxDepth);
@@ -554,9 +564,12 @@ namespace World::Rhi::OpenGL
 					glScissor(command.Scissor_.X, command.Scissor_.Y, command.Scissor_.Width, command.Scissor_.Height);
 					break;
 				case GLCommandKind::BindPipeline:
+					if (!pipelineDirty && currentPipeline == command.Pipeline_)
+						break;
 					currentPipeline = command.Pipeline_;
 					if (currentPipeline)
 						std::static_pointer_cast<OpenGLPipeline>(currentPipeline)->Bind();
+					pipelineDirty = false;
 					break;
 				case GLCommandKind::BindDescriptorSet:
 					if (command.DescriptorSet_)
@@ -698,7 +711,7 @@ namespace World::Rhi::OpenGL
 					if (!srcGl || !dstGl)
 						break;
 					glBindBuffer(GL_COPY_READ_BUFFER, srcGl->GetID());
-					glBindBuffer(GL_COPY_WRITE_BUFFER, dstGl->GetID());
+					glBindBuffer(GL_COPY_WRITE_BUFFER, dstGl->GetWriteID());
 					glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER,
 						command.OffsetA, command.OffsetB, command.Size);
 					break;
@@ -706,8 +719,9 @@ namespace World::Rhi::OpenGL
 				case GLCommandKind::UpdateBuffer:
 				{
 					const auto dstGl = std::dynamic_pointer_cast<OpenGLBuffer>(command.BufferA);
-					if (dstGl && !command.Data.empty())
-						glNamedBufferSubData(dstGl->GetID(), command.OffsetA, command.Data.size(), command.Data.data());
+					const auto& data = std::get<std::vector<uint8_t>>(command.Payload);
+					if (dstGl && !data.empty())
+						dstGl->SetData(data.data(), data.size(), command.OffsetA);
 					break;
 				}
 				case GLCommandKind::CopyBufferToTexture:
@@ -737,7 +751,7 @@ namespace World::Rhi::OpenGL
 					if (TraceDraws())
 						WLD_CORE_INFO("[gl-readback] texture={0} mip={1} bytes={2}", srcGl->GetID(), mip,
 							dstGl->GetDesc().Size - command.OffsetA);
-					glBindBuffer(GL_PIXEL_PACK_BUFFER, dstGl->GetID());
+					glBindBuffer(GL_PIXEL_PACK_BUFFER, dstGl->GetWriteID());
 					glGetTextureImage(srcGl->GetID(), mip, ToGLDataFormat(srcGl->GetDesc().Format),
 						ToGLDataType(srcGl->GetDesc().Format),
 						static_cast<GLsizei>(dstGl->GetDesc().Size - command.OffsetA),
@@ -825,10 +839,13 @@ namespace World::Rhi::OpenGL
 					const auto dstGl = std::dynamic_pointer_cast<OpenGLBuffer>(command.BufferA);
 					if (!glPool || !dstGl)
 						break;
-					const uint32_t end = command.Count1 == 0 ? glPool->GetCount()
-						: std::min(glPool->GetCount(), command.Count0 + command.Count1);
-					if (end <= command.Count0)
+					if (command.Count0 >= glPool->GetCount())
 						break;
+					const uint32_t remaining = glPool->GetCount() - command.Count0;
+					const uint32_t count = command.Count1 == 0 ? remaining : std::min(remaining, command.Count1);
+					if (count > dstGl->GetDesc().Size / sizeof(GLuint64))
+						break;
+					const uint32_t end = command.Count0 + count;
 					bool available = true;
 					for (uint32_t i = command.Count0; i < end; ++i)
 					{
@@ -845,7 +862,7 @@ namespace World::Rhi::OpenGL
 					std::vector<GLuint64> results(end - command.Count0);
 					for (uint32_t i = command.Count0; i < end; i++)
 						glGetQueryObjectui64v(glPool->GetQuery(i), GL_QUERY_RESULT, &results[i - command.Count0]);
-					dstGl->SetData(results.data(), results.size() * sizeof(GLuint64));
+					dstGl->SetQueryResults(std::move(results));
 					break;
 				}
 			}

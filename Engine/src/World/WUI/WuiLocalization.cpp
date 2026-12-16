@@ -110,8 +110,9 @@ namespace World::Wui
 
 		bool IsEnglishLike(const std::string& language)
 		{
-			const std::string lower = LowerAscii(language);
-			return lower == "en" || lower.rfind("en-", 0) == 0 || lower.rfind("en_", 0) == 0;
+			return language.size() >= 2 && (language[0] == 'e' || language[0] == 'E')
+				&& (language[1] == 'n' || language[1] == 'N')
+				&& (language.size() == 2 || language[2] == '-' || language[2] == '_');
 		}
 
 		bool IsInlineDefaultLanguage(const std::string& language)
@@ -708,9 +709,12 @@ namespace World::Wui
 		const size_t last = raw.find_last_not_of(" \t\r\n");
 		if (first == std::string::npos)
 			return raw;
-		const std::string trimmed = raw.substr(first, last - first + 1);
-		if (const auto hit = state.Literals.find(trimmed); hit != state.Literals.end())
-			return hit->second;
+		if (first != 0 || last + 1 != raw.size())
+		{
+			const auto hit = state.Literals.find(raw.substr(first, last - first + 1));
+			if (hit != state.Literals.end())
+				return hit->second;
+		}
 		const auto hasCjkUtf8 = [](std::string_view sv)
 		{
 			for (unsigned char c : sv)

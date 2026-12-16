@@ -39,26 +39,34 @@ def write_json(path, obj):
     path.write_text(json.dumps(obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
-def stage(build, folder, args):
+def stage(build, folder, args, *, host="Runtime", config="Release"):
     project = folder / "project"
     shutil.copytree(TEMPLATE, project, ignore=shutil.ignore_patterns("build", ".we", ".vscode", ".luau-lsp"))
-    game = build / "bin/Release/Game/Release/Game.dll"
-    target = project / "build/x64-Release/bin/Release/Game/Release"
+    game = build / f"bin/{config}/Game/{config}/Game.dll"
+    target = project / f"build/x64-{config}/bin/{config}/Game/{config}"
     target.mkdir(parents=True)
     shutil.copy2(game, target / game.name)
 
     manifest = project / "project.we.yaml"
     level = project / "assets/scenes/ClothShowcase.wlevel"
     script = project / "assets/scripts/levels/ClothStress.luau"
-    shutil.copyfile(HERE / "Drive.luau", script)
+    drive = (HERE / "Drive.luau").read_text(encoding="utf-8")
+    if args.every_frame:
+        marker = "local driveEveryFrame = false"
+        check(drive.count(marker) == 1, "Missing benchmark input cadence setting")
+        drive = drive.replace(marker, "local driveEveryFrame = true")
+    script.write_text(drive, encoding="utf-8")
     text = manifest.read_text(encoding="utf-8")
-    for old, new in [
+    overrides = [
         ("start_scene: scenes/3DTest.wlevel", "start_scene: scenes/ClothShowcase.wlevel"),
         ("renderer: opengl", f"renderer: {args.backend}"),
-        ("  vsync: true", "  vsync: false"),
-        ("  shadow_map_size: 2048", "  shadow_map_size: 1024"),
-        ("rendering:\n", f"rendering:\n  {args.backend}_present_wait_ms: {args.present_wait}\n"),
-    ]:
+    ]
+    if not args.project_defaults:
+        overrides.extend([("  vsync: true", "  vsync: false"),
+                          ("  shadow_map_size: 2048", "  shadow_map_size: 1024")])
+    if args.present_wait is not None:
+        overrides.append(("rendering:\n", f"rendering:\n  {args.backend}_present_wait_ms: {args.present_wait}\n"))
+    for old, new in overrides:
         check(text.count(old) == 1, f"Template changed, review benchmark override {old!r}")
         text = text.replace(old, new)
     manifest.write_text(text, encoding="utf-8")
@@ -66,8 +74,8 @@ def stage(build, folder, args):
     old_script = "level_script: scripts/levels/ClothShowcase.luau"
     check(text.count(old_script) == 1, "Showcase level script does not match")
     level.write_text(text.replace(old_script, "level_script: scripts/levels/ClothStress.luau"), encoding="utf-8")
-    files = [game, manifest, level, script, build / "Runtime/Release/Runtime.exe",
-             build / "Runtime/Release/WorldRuntime.dll"]
+    binaries = build / host / config
+    files = [game, manifest, level, script, binaries / f"{host}.exe", binaries / "WorldRuntime.dll"]
     for name in ("levels/ClothShowcase/entities", "cloth", "materials/cloth", "textures/cloth"):
         files.extend(sorted(p for p in (project / "assets" / name).glob("*") if p.is_file()))
     write_json(folder / "hashes.json", {str(p.relative_to(build)): digest(p) for p in files})
@@ -79,6 +87,8 @@ def launch(build, folder, args):
     project = stage(build, folder, args)
     config = dict(backend=args.backend, workers=args.workers, mask=args.mask,
                   present_wait=args.present_wait, frames=args.frames, seconds=args.seconds,
+                  project_defaults=args.project_defaults, every_frame=args.every_frame,
+                  frame_timing=args.frame_timing,
                   warmup=args.warmup, size="2560x1440", bench=True, stress=True)
     write_json(folder / "settings.json", config)
     exe = build / "Runtime/Release/Runtime.exe"
@@ -86,11 +96,15 @@ def launch(build, folder, args):
     # change the scene, select a different backend or disable a rendering pass.
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("WLD_")}
     env.update(WLD_WINDOW_HIDDEN="1", WLD_WINDOW_SIZE=config["size"],
-               WLD_JOB_THREADS=str(args.workers), WLD_CLOTH_CPU_TIMING="1",
+               WLD_CLOTH_CPU_TIMING="1",
                WLD_CLOTH_GPU_TIMING="1", WLD_FRAME_TIMING_CSV=str(folder / "frames.csv"),
                WLD_LOG_FILE=str(folder / "runtime.log"), WLD_CAPTURE_PRESENT_QUIT="0",
                WLD_CAPTURE_PRESENT=str(folder / "present.ppm"),
                WLD_CAPTURE_PRESENT_FRAME=str(args.frames))
+    if args.frame_timing:
+        env["WLD_FRAME_TIMING"] = "1"
+    if args.workers is not None:
+        env["WLD_JOB_THREADS"] = str(args.workers)
     startup = subprocess.STARTUPINFO()
     startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     startup.wShowWindow = 0
@@ -140,35 +154,68 @@ def metrics(rows):
     return result
 
 
-def collect(folder):
-    config = json.loads((folder / "settings.json").read_text(encoding="utf-8"))
+def pacing(rows):
+    # Count completions in each full rolling second, including windows that
+    # start at a frame boundary. Never concatenate the end and start of runs.
+    elapsed, first, lowest = 0.0, 0, len(rows)
+    streak = longest = 0
+    for i, row in enumerate(rows):
+        dt = row["interval_ms"]
+        elapsed += dt
+        streak = streak + 1 if dt > BUDGET else 0
+        longest = max(longest, streak)
+        while elapsed > 1000.0:
+            lowest = min(lowest, i - first)
+            elapsed -= rows[first]["interval_ms"]
+            first += 1
+    return dict(rolling_fps_min=lowest, longest_over_budget=longest)
+
+
+def read_trace(folder, config, *, host="Runtime", edit_frames=0):
+    # The engine's regular file sink rolls over every 5 MiB. Redirected
+    # stdout keeps the complete run, including startup and mode switches.
     raw = (folder / "stdout.log").read_text(encoding="utf-8", errors="replace")
-    for required in ("Creating window Runtime (2560, 1440)", "[game-module] loaded:",
+    loaded = "[game-module] loaded the project build:" if host == "Editor" else "[game-module] loaded:"
+    for required in (f"Creating window {host} (2560, 1440)", loaded,
                      "[cloth-stress] ready ", "RHI backend initialized: " + config["backend"],
                      "ClothDeform compute pipeline ready on " + config["backend"]):
         check(required in raw, "Missing " + required)
     for failure in ("VUID-", "Validation Error", "script error:", "script failed:", "update error:"):
-        check(failure not in raw, "Error in Runtime log: " + failure)
+        check(failure not in raw, f"Error in {host} log: " + failure)
 
     cpu, gpu, swipes = {}, {}, set()
-    phase = "startup"
+    phase = "edit" if edit_frames else "startup"
+    # Play makes a new simulation scene. Renderer and application frames keep
+    # counting, while the solver and the level script both start again at one.
+    offset = 0
     for line in raw.splitlines():
-        if "[cloth-stress] phase=" in line:
+        if edit_frames and "WLD_AUTOPLAY: entered Play" in line:
+            check(len(cpu) == edit_frames and not offset, "Unexpected Play boundary")
+            offset = edit_frames
+            phase = "startup"
+        elif "[cloth-stress] phase=" in line:
             phase = re.search(r"phase=(\w+)", line)[1]
         elif "[cloth-stress] swipe16=" in line:
             check(int(re.search(r"swipe16=(\d+)", line)[1]) > 0, "Empty 16-segment swipe")
-            swipes.add(int(re.search(r"frame=(\d+)", line)[1]))
+            swipes.add(offset + int(re.search(r"frame=(\d+)", line)[1]))
         elif "[cloth-cpu]" in line or ("[cloth-gpu]" in line and "total_ms=" in line):
             # An unavailable asynchronous timestamp is not a zero-cost draw.
             # Keep the complete CPU/host sample and audit GPU coverage below.
             sample = {k: float(v) for k, v in NUMBER.findall(line)}
             frame = int(sample.pop("frame"))
             if "[cloth-cpu]" in line:
+                frame += offset
+                check(frame == len(cpu) + 1, "Missing, duplicate or shifted cloth frame")
                 sample["sim"] = sample.pop("vertices")
                 sample["phase"] = phase
                 sample["publish_interval_ms"] = sample.pop("interval_ms")
                 cpu[frame] = sample
             else:
+                # Renderer::FrameNumber starts at zero. CSV frames start at one.
+                # The first rendered frame can be missing a timestamp, and the
+                # renderer does not reset its serial on an Edit -> Play switch.
+                frame += 1
+                check(frame not in gpu, "Duplicate cloth GPU frame")
                 sample["render_draws"] = sample.pop("draws")
                 sample["render"] = sample.pop("vertices")
                 sample["gpu"] = sample.pop("total_ms")
@@ -176,47 +223,81 @@ def collect(folder):
 
     with (folder / "frames.csv").open(encoding="utf-8-sig", newline="") as stream:
         frames = [{k: float(v) for k, v in rec.items()} for rec in csv.DictReader(stream)]
-    check(len(frames) == len(cpu) and frames, "Runtime and cloth frame counters differ")
-    seconds = 0.0
-    rows, groups = [], defaultdict(list)
-    # Capture starts on the requested frame. Keep asynchronous GPU readback
-    # and the capture outside the measured interval, including the final swap.
+    check(offset == edit_frames and len(frames) == len(cpu) and frames,
+          f"{host} and cloth frame counters differ")
+    check(gpu.keys() <= cpu.keys(), "GPU frame outside the recorded application trace")
     for i, row in enumerate(frames, 1):
         check(i == row["frame"] and i in cpu, "Missing or shifted CPU frame")
-        if i <= config["warmup"]:
-            continue
-        if seconds >= config["seconds"] or i > len(frames) - 6:
-            break
         total = sum(row[k] for k in ("begin_ms", "update_ms", "ui_ms", "present_ms", "window_ms"))
-        check(abs(total - row["interval_ms"]) < 1e-5, "Incomplete Runtime timing record")
+        check(abs(total - row["interval_ms"]) < 1e-5, f"Incomplete {host} timing record")
         row.update(cpu[i])
         row.update(gpu.get(i, {}))
         row["round"] = folder.name
         if row["phase"] == "fast_cut" and i not in swipes:
             row["phase"] = "fast_fall"
-        rows.append(row)
-        seconds += row["interval_ms"] / 1000
+    return frames
+
+
+def destruction_groups(frames, rows):
+    groups = defaultdict(list)
+    previous_step_tore = False
+    for row in rows:
+        index = int(row["frame"]) - 1
         groups[row["phase"]].append(row)
+        # At >120 FPS there can be several display frames between two 60 Hz
+        # tears. Also report adjacent physics steps, separately from adjacent
+        # display frames. A reset or a multi-step catch-up breaks the chain
+        # because the per-frame totals cannot prove which step tore.
+        previous_tears = frames[index - 1]["tears"]
+        if row["steps"] or row["tears"] != previous_tears:
+            tore = row["steps"] == 1 and row["tears"] > previous_tears
+            if tore and previous_step_tore:
+                groups["consecutive_tear_steps"].append(row)
+            previous_step_tore = tore
         for event in ("cuts", "tears"):
             current = row[event]
-            previous = cpu[i-1][event]
+            previous = frames[index-1][event]
             if current > previous:
+                check("gpu" not in row or row["rebuilt"] > 0,
+                      f"Topology change without a matching GPU rebuild at frame {index + 1}")
                 groups["changed_" + event].append(row)
                 if previous == 0:
                     groups["first_" + event].append(row)
-                if previous > cpu[i-2][event]:
+                if previous > frames[index-2][event]:
                     groups["consecutive_" + event].append(row)
 
-    check(seconds >= config["seconds"], "Not enough frames for this machine. Raise --frames.")
-    for name in ("settle", "grab", "fast_cut", "consecutive_cuts", "consecutive_tears"):
-        check(groups[name], "Stress phase did not execute: " + name)
+    for name in ("settle", "grab", "fast_cut", "consecutive_cuts", "consecutive_tears", "consecutive_tear_steps"):
+        check(groups[name], "Stress phase did not execute: " + name + ". Try more frames.")
+    check(all(r["cut_ms"] > 0 for r in groups["fast_cut"]), "Swipe did not reach the timed cut path")
+    return groups
+
+
+def window_metrics(rows):
     check(all(r["draws"] == 3 and r["sim"] > 0 for r in rows), "Missing simulated fabric")
     check(all(r["render_draws"] == 3 and r["render"] > 0 for r in rows if "gpu" in r),
           "Missing cape, skirt or curtain drawing")
     check(any(r["steps"] > 0 for r in rows), "No fixed-step simulation recorded")
-    check(all(r["cut_ms"] > 0 for r in groups["fast_cut"]), "Swipe did not reach the timed cut path")
     full = metrics(rows)
+    full.update(pacing(rows))
     check(full["gpu_samples"] >= len(rows) * .99, "Missing GPU timestamps")
+    return full
+
+
+def collect(folder):
+    config = json.loads((folder / "settings.json").read_text(encoding="utf-8"))
+    frames = read_trace(folder, config)
+    seconds = 0.0
+    rows = []
+    # Keep asynchronous GPU readback and the capture outside the measured
+    # interval, including the final swap. Never shorten the requested window.
+    for row in frames[config["warmup"]:-6]:
+        if seconds >= config["seconds"]:
+            break
+        rows.append(row)
+        seconds += row["interval_ms"] / 1000
+    check(seconds >= config["seconds"], "Not enough frames for this machine. Raise --frames.")
+    groups = destruction_groups(frames, rows)
+    full = window_metrics(rows)
     result = dict(settings=config, sha256=digest(folder / "frames.csv"), frame_offset=0,
                   full_window=True, all=full, phases={k: metrics(v) for k, v in groups.items()})
     write_json(folder / "metrics.json", result)
@@ -236,20 +317,28 @@ def main():
     parser.add_argument("--rounds", default=3, type=int)
     parser.add_argument("--seconds", default=120, type=int, help="Measured seconds per round")
     parser.add_argument("--warmup", default=800, type=int)
-    parser.add_argument("--frames", default=16000, type=int, help="Capture after this many frames")
+    parser.add_argument("--frames", default=22000, type=int, help="Capture after this many frames")
     parser.add_argument("--timeout", default=600, type=int, help="Per-process timeout in seconds")
-    parser.add_argument("--workers", default=8, type=int)
+    parser.add_argument("--project-defaults", action="store_true",
+                        help="Keep template quality, VSync, wait and worker defaults unless explicitly overridden")
+    parser.add_argument("--every-frame", action="store_true",
+                        help="Drive a stroke or grab every rendered frame, keeping the simulation at 60 Hz")
+    parser.add_argument("--frame-timing", action="store_true", help="Also log renderer frame timing breakdowns")
+    parser.add_argument("--workers", type=int)
     parser.add_argument("--mask", default=0, type=lambda s: int(s, 0),
                         help="Optional affinity mask for the child process only")
     parser.add_argument("--present-wait", type=int, choices=range(9),
                         help="Optional frame wait in milliseconds (default OpenGL 4, Vulkan 6)")
     parser.add_argument("--strict", action="store_true", help="Fail if any frame exceeds 1/60 second")
     args = parser.parse_args()
-    if args.present_wait is None:
+    if args.workers is None and not args.project_defaults:
+        args.workers = 8
+    if args.present_wait is None and not args.project_defaults:
         args.present_wait = 4 if args.backend == "opengl" else 6
     if sys.platform != "win32":
         parser.error("This benchmark launches the Windows Runtime")
-    if min(args.workers, args.rounds, args.timeout) <= 0 or args.seconds < 7 or args.mask < 0:
+    if ((args.workers is not None and args.workers <= 0) or min(args.rounds, args.timeout) <= 0
+            or args.seconds < 7 or args.mask < 0):
         parser.error("Positive worker, round and timeout counts and at least 7 measured seconds required")
     if args.warmup < 2 or not args.warmup + 6 < args.frames < 65536:
         parser.error("Need 2 or more warmup frames and a capture before the 65536-frame trace limit")
@@ -270,10 +359,15 @@ def main():
             all_groups[name].extend(batch)
         individual[folder.name] = result
     full = metrics(all_rows)
+    full["rolling_fps_min"] = min(run["all"]["rolling_fps_min"] for run in individual.values())
+    full["longest_over_budget"] = max(run["all"]["longest_over_budget"] for run in individual.values())
     phases = {k: metrics(v) for k, v in all_groups.items()}
     write_json(out / "summary.json", dict(individual=individual, all=full, phases=phases))
     display("all", full)
-    for name in ("changed_cuts", "consecutive_cuts", "fast_cut", "changed_tears", "consecutive_tears"):
+    print("Minimum completions in a rolling second:", full["rolling_fps_min"],
+          "Longest over-budget streak:", full["longest_over_budget"])
+    for name in ("changed_cuts", "consecutive_cuts", "fast_cut", "changed_tears", "consecutive_tears",
+                 "consecutive_tear_steps"):
         display(name, phases[name])
     print("Strict 60 Hz target:", "MISSED" if full["interval_ms_exceed"] else "PASS")
     if args.strict and full["interval_ms_exceed"]:

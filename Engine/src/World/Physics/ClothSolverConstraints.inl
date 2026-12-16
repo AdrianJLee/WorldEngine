@@ -210,7 +210,7 @@ void State::Rebuild(float density)
 			RefreshTethers();
 	};
 	if (count >= 1024 && JobSystem::IsRunning() && JobSystem::ParallelAllowed() && JobSystem::WorkerCount())
-		JobSystem::ParallelFor(3, 1, finish);
+		RunBlocks(3, finish);
 	else
 		for (uint32_t job = 0; job < 3; ++job) finish(job);
 	Blocks.clear();
@@ -233,17 +233,28 @@ void State::RefreshTethers()
 	// hanging chains without stiffening compression or tethering cut islands.
 	Tethers.assign(count, {std::numeric_limits<float>::max(), Invalid});
 	using Path = std::pair<float, uint32_t>;
-	std::vector<Path> storage;
-	storage.reserve(count);
-	std::priority_queue<Path, std::vector<Path>, std::greater<Path>> queue(std::greater<Path>{}, std::move(storage));
+	// Reuse popped storage for subsequent relaxations. Keep the original
+	// (distance, vertex) ordering, including deterministic ties at equal cost.
+	std::vector<Path> heap;
+	heap.reserve(count);
+	size_t queued = 0;
+	auto enqueue = [&](float distance, uint32_t vertex)
+	{
+		if (queued == heap.size())
+			heap.emplace_back(distance, vertex);
+		else
+			heap[queued] = {distance, vertex};
+		++queued;
+		std::push_heap(heap.data(), heap.data() + queued, std::greater<Path>{});
+	};
 	for (uint32_t i = 0; i < count; ++i)
 		if (particles[i].Weights.Pin >= 1.0f || particles[i].Weights.MaxDistance <= 0.0f)
 		{
 			Tethers[i] = {0.0f, i};
-			queue.emplace(0.0f, i);
+			enqueue(0.0f, i);
 		}
 	Bridges.clear();
-	if (!queue.empty() || count > OriginalCount)
+	if (queued || count > OriginalCount)
 	{
 		std::vector<uint32_t> offsets(count + 1, 0);
 		for (const auto& e : Edges)
@@ -276,17 +287,17 @@ void State::RefreshTethers()
 				}
 			}
 		}
-		while (!queue.empty())
+		while (queued)
 		{
-			const auto [length, vertex] = queue.top();
-			queue.pop();
+			std::pop_heap(heap.data(), heap.data() + queued, std::greater<Path>{});
+			const auto [length, vertex] = heap[--queued];
 			if (length > Tethers[vertex].Length) continue;
 			for (uint32_t j = offsets[vertex]; j < offsets[vertex + 1]; ++j)
 			{
 				const auto [step, next] = graph[j];
 				if (length + step >= Tethers[next].Length) continue;
 				Tethers[next] = {length + step, Tethers[vertex].Anchor};
-				queue.emplace(length + step, next);
+				enqueue(length + step, next);
 			}
 		}
 	}
@@ -330,9 +341,13 @@ void State::Begin(float density)
 	if (Grab != Invalid)
 		GrabStart = Mesh.Particles[Grab].Position;
 	bool changedSupport = false, changedStiffness = false;
+	// Snapshot live paint values alongside the mass update. The membrane and
+	// edge passes no longer walk the entire particle record for every corner.
+	if (Step->Tearing) Strength.resize(Nodes.size());
 	for (size_t i = 0; i < Nodes.size(); ++i)
 	{
 		auto& p = Mesh.Particles[i];
+		if (Step->Tearing) Strength[i] = p.Weights.Strength;
 		changedStiffness |= Stiffness[i] != p.Weights.Stiffness;
 		Stiffness[i] = p.Weights.Stiffness;
 		p.Previous = p.Position;
@@ -475,9 +490,7 @@ void State::ProjectBlock(float h, bool first, const Block& block)
 		float yield = std::numeric_limits<float>::max();
 		if (Step->Tearing)
 		{
-			const auto& particles = Mesh.Particles;
-			const float strength = particles[f.V.x].Weights.Strength + particles[f.V.y].Weights.Strength
-				+ particles[f.V.z].Weights.Strength;
+			const float strength = Strength[f.V.x] + Strength[f.V.y] + Strength[f.V.z];
 			yield = f.Scale * std::max(0.0f, mat.TearStrain * strength / 3.0f);
 		}
 		if (f.U.y == 0.0f && f.Vt.x == 0.0f && f.U.x > 0.0f && f.Vt.y > 0.0f)
@@ -597,7 +610,7 @@ void State::ProjectSupports(float h, float fraction, bool first)
 		auto& a = Nodes[edge.A];
 		auto& b = Nodes[edge.B];
 		const float w = a.InvMass + b.InvMass;
-		const float stiffness = particles[edge.A].Weights.Stiffness + particles[edge.B].Weights.Stiffness;
+		const float stiffness = Stiffness[edge.A] + Stiffness[edge.B];
 		if (first) edge.Lambda = 0.0f;
 		if (w == 0.0f || stiffness <= Epsilon) return;
 		const vec3 chord = b.X - a.X;
@@ -609,7 +622,7 @@ void State::ProjectSupports(float h, float fraction, bool first)
 		float extension = length - edge.Length;
 		if (Step->Tearing)
 		{
-			const float strength = (particles[edge.A].Weights.Strength + particles[edge.B].Weights.Strength) * 0.5f;
+			const float strength = (Strength[edge.A] + Strength[edge.B]) * 0.5f;
 			extension = std::min(extension, std::max(0.0f, mat.TearStrain * strength) * edge.Length);
 		}
 		float dl = -(extension + alpha * edge.Lambda) / (w + alpha);
@@ -655,7 +668,7 @@ void State::Integrate(float h, bool last)
 	if (Step->Tearing)
 		for (const auto& e : Edges)
 		{
-			const float yield = e.FailureStrain(Mesh.Particles, Step->Material.TearStrain);
+			const float yield = e.FailureStrain(Strength, Step->Material.TearStrain);
 			const float limit = e.RestLength * (1.0f + yield);
 			if (e.PeakLength2 <= limit * limit) continue;
 			const Node& x = Nodes[e.A];

@@ -11,7 +11,7 @@ using namespace WuiWidgetsDetail;
 namespace WuiWidgetsDetail
 {
 void RegisterAccessNode(WuiId id, const char* kind, const WuiRect& rect, const std::string& label, const std::string& value, bool enabled , bool interactive , bool focused , const std::string& tooltip , bool localized ){
-			if (id == 0)
+			if (id == 0 || !WuiAccessibility::Get().Enabled())
 				return;
 			WuiAccessNode node;
 			node.Id = id;

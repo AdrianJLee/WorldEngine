@@ -2,14 +2,19 @@
 
 #include "World/Animation/AnimGraph.h"
 #include "World/Animation/AnimGraphCondition.h"
+#include "World/Animation/AnimGraphSampling.h"
+#include "World/Core/Vfs/MountRevision.h"
 #include "World/Renderer/Skinning.h"
 #include "World/Asset/WAnimationClipIO.h"
 #include "World/Asset/WSkeletonIO.h"
+#include "World/Utils/Paths.h"
 
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -19,11 +24,22 @@
 #include <set>
 #include <sstream>
 #include <tuple>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 
 namespace World
 {
+	namespace AnimGraphSampling
+	{
+		static std::atomic<uint64_t> s_Revision { 1 };
+
+		void Invalidate()
+		{
+			s_Revision.fetch_add(1, std::memory_order_release);
+		}
+	}
+
 	namespace
 	{
 		constexpr float kPi = 3.14159265358979323846f;
@@ -117,14 +133,54 @@ namespace World
 			return std::clamp(time, 0.0f, duration);
 		}
 
+		struct SampleCache
+		{
+			struct Skeleton
+			{
+				Asset::WSkeletonData Data;
+				std::chrono::steady_clock::time_point NextCheck {};
+			};
+			std::unordered_map<std::string, Asset::WAnimationClipData> Clips;
+			std::unordered_map<std::string, Skeleton> Skeletons;
+			std::filesystem::path AssetRoot, EngineRoot;
+			uint64_t Revision = 0;
+			uint64_t MountRevision = 0;
+		};
+
+		SampleCache& LocalSamples()
+		{
+			static thread_local SampleCache cache;
+			return cache;
+		}
+
+		SampleCache& Samples()
+		{
+			auto& cache = LocalSamples();
+			const uint64_t revision = AnimGraphSampling::s_Revision.load(std::memory_order_acquire);
+			const uint64_t mounts = Vfs::Detail::MountRevision();
+			const auto& assets = Paths::AssetRoot();
+			const auto& engine = Paths::EngineContentRoot();
+			if (cache.Revision != revision || cache.MountRevision != mounts ||
+				cache.AssetRoot != assets || cache.EngineRoot != engine)
+			{
+				cache.Clips.clear();
+				cache.Skeletons.clear();
+				cache.AssetRoot = assets;
+				cache.EngineRoot = engine;
+				cache.Revision = revision;
+				cache.MountRevision = mounts;
+			}
+			return cache;
+		}
+
 		const Asset::WAnimationClipData* ResolveClipAsset(const std::string& pathOrName)
 		{
-			static std::unordered_map<std::string, Asset::WAnimationClipData> s_ClipCache;
 			if (pathOrName.empty())
 				return nullptr;
 
-			auto it = s_ClipCache.find(pathOrName);
-			if (it != s_ClipCache.end())
+			auto& clips = Samples().Clips;
+			auto it = clips.find(pathOrName);
+			if (it != clips.end())
 				return &it->second;
 
 			if (pathOrName.find(".wclip") != std::string::npos ||
@@ -135,8 +191,7 @@ namespace World
 				Asset::WAnimationClipData data;
 				if (Asset::WAnimationClipIO::ReadFile(pathOrName, data))
 				{
-					s_ClipCache[pathOrName] = std::move(data);
-					return &s_ClipCache[pathOrName];
+					return &clips.emplace(pathOrName, std::move(data)).first->second;
 				}
 			}
 			return nullptr;
@@ -178,23 +233,52 @@ namespace World
 			}
 		}
 
+		void SampleExternalClip(const Asset::WModelData& model, const Asset::WAnimationClipData& clip,
+			float time, bool loop, AnimPose& pose)
+		{
+			const Asset::WSkeletonData* skeleton = nullptr;
+			if (!clip.SkeletonPath.empty())
+			{
+				// Match the graph reload cadence. Always resolve through the asset
+				// reader so a mounted package keeps precedence over a loose fallback.
+				// ResolveClipAsset already checked the generation. Defer any
+				// concurrent invalidation until this clip reference is no longer in use.
+				auto& entry = LocalSamples().Skeletons[clip.SkeletonPath];
+				const auto now = std::chrono::steady_clock::now();
+				if (entry.Data.Bones.empty() || now >= entry.NextCheck)
+				{
+					Asset::WSkeletonData next;
+					if (Asset::WSkeletonIO::ReadFile(clip.SkeletonPath, next) && !next.Bones.empty())
+					{
+						entry.Data = std::move(next);
+						entry.NextCheck = now + std::chrono::milliseconds(250);
+					}
+					else
+						entry = {};
+				}
+				if (!entry.Data.Bones.empty())
+					skeleton = &entry.Data;
+			}
+			// An embedded fallback belongs to this model, never to the clip path.
+			Asset::WSkeletonData fallback;
+			if (!skeleton)
+			{
+				std::vector<Asset::WAnimationClipData> unused;
+				Asset::WSkeletonIO::ExtractSkeletonAndClips(model, fallback, unused);
+				skeleton = &fallback;
+			}
+			std::vector<JointTransform> localTransforms;
+			Asset::WAnimationClipIO::SampleAnimationClip(clip, time, loop, *skeleton, localTransforms);
+			ApplySkeletonPoseToModel(model, *skeleton, localTransforms, pose);
+		}
+
 		void SampleClipStep(const Asset::WModelData& model, const std::string& clipName,
 			float time, bool loop, AnimPose& pose)
 		{
 			FillBindPose(model, pose);
 			if (const Asset::WAnimationClipData* wclip = ResolveClipAsset(clipName))
 			{
-				Asset::WSkeletonData skeleton;
-				if (!wclip->SkeletonPath.empty())
-					Asset::WSkeletonIO::ReadFile(wclip->SkeletonPath, skeleton);
-				if (skeleton.Bones.empty())
-				{
-					std::vector<Asset::WAnimationClipData> dummy;
-					Asset::WSkeletonIO::ExtractSkeletonAndClips(model, skeleton, dummy);
-				}
-				std::vector<JointTransform> localTransforms;
-				Asset::WAnimationClipIO::SampleAnimationClip(*wclip, time, loop, skeleton, localTransforms);
-				ApplySkeletonPoseToModel(model, skeleton, localTransforms, pose);
+				SampleExternalClip(model, *wclip, time, loop, pose);
 				return;
 			}
 			const Asset::WModelAnimation* clip = FindClip(model, clipName);
@@ -1574,17 +1658,7 @@ namespace World
 			if (const Asset::WAnimationClipData* wclip = ResolveClipAsset(*clipName))
 			{
 				const float sampleTime = normalizedPhase * wclip->Duration;
-				Asset::WSkeletonData skeleton;
-				if (!wclip->SkeletonPath.empty())
-					Asset::WSkeletonIO::ReadFile(wclip->SkeletonPath, skeleton);
-				if (skeleton.Bones.empty())
-				{
-					std::vector<Asset::WAnimationClipData> dummy;
-					Asset::WSkeletonIO::ExtractSkeletonAndClips(model, skeleton, dummy);
-				}
-				std::vector<JointTransform> localTransforms;
-				Asset::WAnimationClipIO::SampleAnimationClip(*wclip, sampleTime, state.Loop, skeleton, localTransforms);
-				ApplySkeletonPoseToModel(model, skeleton, localTransforms, samplePose);
+				SampleExternalClip(model, *wclip, sampleTime, state.Loop, samplePose);
 			}
 			else if (const Asset::WModelAnimation* clip = FindClip(model, *clipName))
 			{

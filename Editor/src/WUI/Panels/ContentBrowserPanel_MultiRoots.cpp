@@ -123,10 +123,13 @@ void ContentBrowserPanel::CaptureRootState(BrowserRootScope scope){
 
 
 void ContentBrowserPanel::ApplyRootState(BrowserRootScope scope){
+		m_DirectoryRows.Dirty = true;
 		const int index = static_cast<int>(scope);
 		RootState& state = m_RootStates[index];
 		if (!m_RootStatesReady[index])
 		{
+			m_Model.DirTree.clear();
+			m_Model.DirTreeDirty = true;
 			m_Model.Current = m_Model.Root;
 			m_Model.TreeOpen.clear();
 			m_Model.TreeOpen.insert(m_Model.Root);

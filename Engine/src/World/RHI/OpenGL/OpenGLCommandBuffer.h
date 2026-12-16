@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <string>
+#include <variant>
 #include <vector>
 
 namespace World::Rhi::OpenGL
@@ -35,9 +36,10 @@ namespace World::Rhi::OpenGL
 		Handle<RenderPass> Pass;
 		Handle<Framebuffer> Framebuffer_;
 		Handle<QueryPool> QueryPool_;
-		std::vector<ClearValue> Clears;
-		std::vector<ResourceBarrier> Barriers;
-		std::vector<uint8_t> Data;
+		// Only four opcodes own variable-length data. In particular, recording
+		// a draw or binding must not allocate debug iterators for empty vectors.
+		std::variant<std::monostate, std::vector<ClearValue>, std::vector<ResourceBarrier>,
+			std::vector<uint8_t>, std::string> Payload;
 		Viewport Viewport_;
 		Scissor Scissor_;
 		uint64_t OffsetA = 0, OffsetB = 0, Size = 0;
@@ -48,7 +50,6 @@ namespace World::Rhi::OpenGL
 		IndexType IndexType_ = IndexType::UInt32;
 		QueryType QueryType_ = QueryType::Occlusion;
 		ShaderStageFlags Stages = 0;
-		std::string Label;
 	};
 
 	class OpenGLCommandBuffer : public CommandBuffer

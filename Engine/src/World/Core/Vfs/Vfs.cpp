@@ -1,16 +1,27 @@
 #include "wldpch.h"
 #include "World/Core/Vfs/Vfs.h"
+#include "World/Core/Vfs/MountRevision.h"
 
 #include <algorithm>
+#include <atomic>
 
 namespace World::Vfs
 {
 	namespace
 	{
+		// Mount mutations are rare. A process-wide revision covers host/context
+		// reuse without adding fields to the shared WorldContext layout.
+		std::atomic<uint64_t> s_MountRevision { 1 };
+
 		std::error_code InvalidArgument()
 		{
 			return std::make_error_code(std::errc::invalid_argument);
 		}
+	}
+
+	uint64_t Detail::MountRevision() noexcept
+	{
+		return s_MountRevision.load(std::memory_order_acquire);
 	}
 
 	bool Normalize(std::string_view raw, Path& out, std::error_code& ec)
@@ -96,7 +107,10 @@ namespace World::Vfs
 	void Vfs::Clear()
 	{
 		std::unique_lock<std::shared_mutex> lock(m_Mutex);
+		if (m_Mounts.empty())
+			return;
 		m_Mounts.clear();
+		s_MountRevision.fetch_add(1, std::memory_order_release);
 	}
 
 	MountId Vfs::Mount(std::string id, ProviderPtr provider, int priority)
@@ -126,6 +140,7 @@ namespace World::Vfs
 		entry.priority = priority;
 		entry.sequence = m_Sequence++;
 		m_Mounts.push_back(std::move(entry));
+		s_MountRevision.fetch_add(1, std::memory_order_release);
 		return assigned;
 	}
 
@@ -137,6 +152,7 @@ namespace World::Vfs
 		if (it == m_Mounts.end())
 			return false;
 		m_Mounts.erase(it);
+		s_MountRevision.fetch_add(1, std::memory_order_release);
 		return true;
 	}
 

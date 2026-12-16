@@ -261,6 +261,7 @@ namespace World::Editor
 			return false;
 		}
 		m_ListenSocket = static_cast<uintptr_t>(listener);
+		m_LastActivity = std::chrono::steady_clock::now();
 		m_Running.store(true);
 		m_ListenThread = std::thread(&AiControlServer::ListenLoop, this);
 		WLD_CORE_INFO("[ai] control channel listening on 127.0.0.1:{0}", port);
@@ -278,6 +279,7 @@ namespace World::Editor
 			std::lock_guard<std::mutex> guard(m_QueueMutex);
 			pending.swap(m_Queue);
 		}
+		m_QueueCv.notify_all();
 		for (const std::shared_ptr<Request>& request : pending)
 		{
 			{
@@ -307,6 +309,19 @@ namespace World::Editor
 	{
 		std::lock_guard<std::mutex> guard(m_QueueMutex);
 		return !m_Queue.empty();
+	}
+
+	void AiControlServer::WaitForActivity()
+	{
+		// Keep follow-up captures, UI events and command bursts at full speed.
+		// Check the queue under the same lock as SessionLoop so commands arriving
+		// between the last Pump and this wait cannot lose their notification.
+		if (std::chrono::steady_clock::now() - m_LastActivity < std::chrono::seconds(1))
+			return;
+		std::unique_lock<std::mutex> lock(m_QueueMutex);
+		m_QueueCv.wait_for(lock, std::chrono::milliseconds(250), [this] {
+			return !m_Queue.empty() || !m_Running.load();
+		});
 	}
 
 	void AiControlServer::ListenLoop()
@@ -461,6 +476,7 @@ namespace World::Editor
 				request->Response = out.str();
 				request->Done = true;
 			}
+			m_LastActivity = std::chrono::steady_clock::now();
 			request->Cv.notify_all();
 		}
 	}

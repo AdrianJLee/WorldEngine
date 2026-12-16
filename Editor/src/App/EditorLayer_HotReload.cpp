@@ -475,26 +475,30 @@ void EditorLayer::PollScriptHotReload(float deltaSeconds){
 std::string EditorLayer::CurrentDocumentLogicalPath() const{
 		if (!m_Document.HasPath())
 			return {};
-		const std::filesystem::path documentPath = m_Document.GetPath();
-		std::error_code ec;
-		std::filesystem::path relative;
-		if (documentPath.is_absolute())
+		const auto& document = m_Document.GetPath();
+		const auto& root = World::Paths::AssetRoot();
+		// The level panel and the file watcher ask for the same canonical path.
+		// Keep symlink resolution, but do it at most once per watch interval.
+		// A new document or project always takes effect immediately.
+		const auto now = std::chrono::steady_clock::now();
+		auto& cache = m_LogicalPathCache;
+		if (now >= cache.NextCheck || cache.Document != document || cache.AssetRoot != root)
 		{
-			relative = std::filesystem::relative(documentPath, World::Paths::AssetRoot(), ec);
-			if (ec || relative.empty() || relative.is_absolute())
-				return {};
+			std::error_code ec;
+			const auto relative = document.is_absolute() ? std::filesystem::relative(document, root, ec) : document;
+			cache.Document = document;
+			cache.AssetRoot = root;
+			cache.Logical.clear();
+			if (!ec && !relative.empty() && !relative.is_absolute() && *relative.begin() != "..")
+				cache.Logical = relative.generic_string();
+			cache.NextCheck = now + std::chrono::milliseconds(500);
 		}
-		else
-		{
-			relative = documentPath;
-		}
-		if (*relative.begin() == std::filesystem::path(".."))
-			return {};
-		return relative.generic_string();
+		return cache.Logical;
 	}
 
 
 void EditorLayer::RebaselineExternalSceneWatch(){
+		m_LogicalPathCache.NextCheck = {};
 		const std::string logical = CurrentDocumentLogicalPath();
 		m_SceneWatch.Clear();
 		m_WatchedSceneLogicalPath.clear();

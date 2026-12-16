@@ -8,10 +8,13 @@
 #include "World/Utils/Paths.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <system_error>
 #include <utility>
 
@@ -191,6 +194,52 @@ namespace World
 
 	namespace
 	{
+		struct MaterialLinks
+		{
+			std::string Parent, Shader;
+		};
+
+		MaterialLinks ReadMaterialLinks(const std::vector<uint8_t>& bytes, uint64_t hash)
+		{
+			// Parsing is independent of the current project, but reading the
+			// referenced files is not. Cache only the two normalized strings.
+			// Compare the original bytes as well: a collision can only evict a
+			// parsed document, never redirect the watch to a different asset.
+			struct CachedDocument
+			{
+				std::string Source;
+				MaterialLinks Links;
+			};
+			static std::array<CachedDocument, 128> documents;
+			static std::mutex mutex;
+			const bool cacheable = !bytes.empty() && bytes.size() <= 16 * 1024;
+			auto& entry = documents[hash % documents.size()];
+			if (cacheable)
+			{
+				std::lock_guard<std::mutex> guard(mutex);
+				if (entry.Source.size() == bytes.size() &&
+					std::memcmp(entry.Source.data(), bytes.data(), bytes.size()) == 0)
+					return entry.Links;
+			}
+
+			// Never hold the cache lock across parsing or recursive file reads.
+			std::string text(bytes.begin(), bytes.end());
+			MaterialDocument document;
+			const bool parsed = MaterialIO::ParseDocument(text, document, nullptr).Success;
+			MaterialLinks links;
+			if (parsed)
+				links.Parent = std::move(document.ParentPath);
+			if (document.HasShader)
+				links.Shader = std::move(document.Values.ShaderPath);
+			if (cacheable && parsed)
+			{
+				CachedDocument fresh { std::move(text), links };
+				std::lock_guard<std::mutex> guard(mutex);
+				entry = std::move(fresh);
+			}
+			return links;
+		}
+
 		AssetFingerprint FingerprintAssetInternal(const std::string& logicalPath, std::string* error, int depth)
 		{
 			AssetFingerprint result;
@@ -210,19 +259,18 @@ namespace World
 
 				if (IsMaterialPath(logicalPath) && depth < kMaxMaterialParentDepth)
 				{
-					const std::string text(bytes.begin(), bytes.end());
-					MaterialDocument document;
-					if (MaterialIO::ParseDocument(text, document, nullptr).Success && !document.ParentPath.empty())
+					const auto links = ReadMaterialLinks(bytes, result.Value);
+					if (!links.Parent.empty())
 					{
 						const AssetFingerprint parent =
-							FingerprintAssetInternal(document.ParentPath, nullptr, depth + 1);
+							FingerprintAssetInternal(links.Parent, nullptr, depth + 1);
 						MixFingerprint(result.Value, parent.Value);
 						MixFingerprint(result.Value, parent.Exists ? 0x9e3779b97f4a7c15ull : 0ull);
 					}
-					if (document.HasShader && !document.Values.ShaderPath.empty())
+					if (!links.Shader.empty())
 					{
 						const AssetFingerprint shader =
-							FingerprintAssetInternal(document.Values.ShaderPath, nullptr, depth + 1);
+							FingerprintAssetInternal(links.Shader, nullptr, depth + 1);
 						MixFingerprint(result.Value, shader.Value);
 						MixFingerprint(result.Value, shader.Exists ? 0x9e3779b97f4a7c15ull : 0ull);
 					}

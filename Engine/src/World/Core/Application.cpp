@@ -7,6 +7,7 @@
 #include "World/Core/Timestep.h"
 #include "World/Asset/ProjectMount.h"
 #include "World/Asset/ProjectManifest.h"
+#include "World/Animation/AnimGraphSampling.h"
 #include "World/Renderer/Renderer.h"
 #include "World/Core/Thread/JobSystem.h"
 #include "World/Events/KeyEvent.h"
@@ -95,6 +96,7 @@ namespace World
 		JobSystem::Init();
 
 		Asset::MountProjectContent(m_Context);
+		AnimGraphSampling::Invalidate();
 
 		if (ScriptingSettings::Generation() == 0)
 		{
@@ -153,6 +155,7 @@ namespace World
 		Profiling::Telemetry::Shutdown();
 		ScriptEngine::Shutdown();
 		JobSystem::Shutdown();
+		AnimGraphSampling::Invalidate();
 		Ai::CommandRegistry::Shutdown();
 		Renderer::Shutdown();
 		m_Window.reset();
@@ -269,6 +272,10 @@ namespace World
 
 	void Application::OnEvent(Event& e)
 	{
+		// A native event can be delivered synchronously during shutdown or
+		// while RecreateWindow is between the old and new native handles.
+		if (m_Shutdown || !m_Window)
+			return;
 		WLD_TRACE_FUNCTION();
 		EventDispatcher dispatcher(e);
 

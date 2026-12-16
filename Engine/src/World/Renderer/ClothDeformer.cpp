@@ -123,7 +123,6 @@ namespace World::ClothDeformer
 		auto& indices = topology.Indices;
 		topology.Detail = d;
 		samples.clear();
-		indices.clear();
 		samples.reserve(count + triangles * (d * d - 1u) / 2u);
 		for (uint32_t i = 0; i < count; ++i)
 			samples.emplace_back(i, i, i, 0u);
@@ -132,7 +131,10 @@ namespace World::ClothDeformer
 			indices = frame.Indices;
 			return true;
 		}
-		indices.reserve(triangles * 3u * d * d);
+		// Each source face always emits exactly d*d triangles. Cutting changes
+		// the shared samples, but never the output span of a single face.
+		indices.resize(triangles * 3u * d * d);
+		uint32_t* write = indices.data();
 		std::vector<uint32_t> heads(count, UINT32_MAX);
 		std::vector<Edge> edges;
 		edges.reserve(triangles * 3 / 2 + count);
@@ -194,14 +196,14 @@ namespace World::ClothDeformer
 			for (uint32_t j = 0; j < d; ++j)
 				for (uint32_t k = 0; j + k < d; ++k)
 				{
-					indices.push_back(grid[j][k]);
-					indices.push_back(grid[j + 1][k]);
-					indices.push_back(grid[j][k + 1]);
+					*write++ = grid[j][k];
+					*write++ = grid[j + 1][k];
+					*write++ = grid[j][k + 1];
 					if (j + k + 1 < d)
 					{
-						indices.push_back(grid[j + 1][k]);
-						indices.push_back(grid[j + 1][k + 1]);
-						indices.push_back(grid[j][k + 1]);
+						*write++ = grid[j + 1][k];
+						*write++ = grid[j + 1][k + 1];
+						*write++ = grid[j][k + 1];
 					}
 				}
 		}

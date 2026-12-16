@@ -24,7 +24,4 @@ namespace World::Editor
 
     // Enumerates supported AI clients with install and configuration state.
     std::vector<McpClientStatus> EnumerateMcpClients();
-
-    // Probes whether a local AI control channel accepts connections.
-    bool McpControlChannelOnline(int port);
 }

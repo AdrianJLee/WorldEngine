@@ -1091,6 +1091,10 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 
 		if (m_OpenMenu != 0 && !ctx.IsPopupOpen(m_OpenMenu))
 			m_OpenMenu = 0;
+		// Paint the headers first so the opening click is processed this frame.
+		// Collapsed menus have no items to draw or register for accessibility.
+		if (m_OpenMenu == 0)
+			return;
 
 		auto drawMenu = [&](const Wui::WuiId menuId, const std::string& menuIdName, const std::vector<MenuEntry>& entries)
 		{
@@ -1826,11 +1830,14 @@ void EditorShell::DrawMenuBar(Wui::WuiContext& ctx){
 			Wui::Tr("menu.audio.stop_all.tooltip", "Immediately stop all playing and previewing audio.") });
 		drawMenu(menuAudio, "menu.audio", audioEntries);
 
+		if (m_OpenMenu != menuTools)
+			return;
+
 		std::vector<MenuEntry> toolsEntries;
 		{
 			toolsEntries.push_back({ Wui::Tr("menu.tools.mcp.section", "AI Assistant (MCP)"), false, {}, true });
 			const int aiPort = Editor::AiControlPort();
-			const bool aiOnline = Editor::McpControlChannelOnline(aiPort);
+			const bool aiOnline = m_Editor.IsAiControlListening(aiPort);
 			const std::vector<Editor::McpClientStatus> clients = Editor::EnumerateMcpClients();
 
 			const std::string statusText = aiOnline

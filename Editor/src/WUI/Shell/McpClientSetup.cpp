@@ -1,8 +1,3 @@
-#if defined(_WIN32)
-#  include <winsock2.h>
-#  include <ws2tcpip.h>
-#endif
-
 #include "wldpch.h"
 #include "WUI/Shell/McpClientSetup.h"
 
@@ -10,7 +5,6 @@
 #include "World/WUI/WuiJson.h"
 
 #include <algorithm>
-#include <chrono>
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
@@ -185,65 +179,6 @@ namespace World::Editor
             return catalog;
         }
 
-#if defined(_WIN32)
-        bool ProbeLoopback(int port, int timeoutMs)
-        {
-            static bool winsockReady = false;
-            if (!winsockReady)
-            {
-                WSADATA data {};
-                if (WSAStartup(MAKEWORD(2, 2), &data) != 0)
-                    return false;
-                winsockReady = true;
-            }
-
-            SOCKET socketHandle = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-            if (socketHandle == INVALID_SOCKET)
-                return false;
-
-            u_long nonBlocking = 1;
-            ioctlsocket(socketHandle, FIONBIO, &nonBlocking);
-
-            sockaddr_in address {};
-            address.sin_family = AF_INET;
-            address.sin_port = htons(static_cast<unsigned short>(port));
-            inet_pton(AF_INET, "127.0.0.1", &address.sin_addr);
-
-            bool online = false;
-            if (connect(socketHandle, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0)
-            {
-                online = true;
-            }
-            else if (WSAGetLastError() == WSAEWOULDBLOCK)
-            {
-                fd_set writable;
-                fd_set errors;
-                FD_ZERO(&writable);
-                FD_ZERO(&errors);
-                FD_SET(socketHandle, &writable);
-                FD_SET(socketHandle, &errors);
-
-                timeval timeout {};
-                timeout.tv_sec = timeoutMs / 1000;
-                timeout.tv_usec = (timeoutMs % 1000) * 1000;
-
-                const int selected = select(0, nullptr, &writable, &errors, &timeout);
-                if (selected > 0 && FD_ISSET(socketHandle, &writable) && !FD_ISSET(socketHandle, &errors))
-                {
-                    int socketError = 0;
-                    int length = sizeof(socketError);
-                    if (getsockopt(socketHandle, SOL_SOCKET, SO_ERROR,
-                        reinterpret_cast<char*>(&socketError), &length) == 0 && socketError == 0)
-                    {
-                        online = true;
-                    }
-                }
-            }
-
-            closesocket(socketHandle);
-            return online;
-        }
-#endif
     }
 
     fs::path FindMcpSetupScript()
@@ -312,30 +247,5 @@ namespace World::Editor
             result.push_back(std::move(status));
         }
         return result;
-    }
-
-    bool McpControlChannelOnline(int port)
-    {
-        if (port <= 0 || port > 65535)
-            return false;
-
-#if defined(_WIN32)
-        using Clock = std::chrono::steady_clock;
-        static int cachedPort = -1;
-        static bool cachedOnline = false;
-        static Clock::time_point cachedAt {};
-
-        const Clock::time_point now = Clock::now();
-        if (cachedPort == port && now - cachedAt < std::chrono::seconds(2))
-            return cachedOnline;
-
-        cachedPort = port;
-        cachedOnline = ProbeLoopback(port, 80);
-        cachedAt = now;
-        return cachedOnline;
-#else
-        (void)port;
-        return false;
-#endif
     }
 }

@@ -8,7 +8,6 @@
 #include <cstddef>
 #include <limits>
 #include <numeric>
-#include <queue>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -64,9 +63,9 @@ namespace World::ClothDetail
 		uint32_t Other; // opposite vertex of the first incident face, Invalid once paired
 
 		float PeakStrain() const { return std::sqrt(PeakLength2) / RestLength - 1.0f; }
-		float FailureStrain(const std::vector<ClothParticle>& p, float threshold) const
+		float FailureStrain(const std::vector<float>& strength, float threshold) const
 		{
-			return std::max(0.0f, threshold * (p[A].Weights.Strength + p[B].Weights.Strength) * 0.5f);
+			return std::max(0.0f, threshold * (strength[A] + strength[B]) * 0.5f);
 		}
 	};
 	struct Tether
@@ -187,7 +186,7 @@ namespace World::ClothDetail
 		std::vector<LipConstraint> Bridges;
 		std::vector<uint8_t> AttachedAtRest, Released;
 		std::vector<vec3> Forces, PinLambda;
-		std::vector<float> Area, Stiffness;
+		std::vector<float> Area, Stiffness, Strength;
 		std::vector<Bounds> Swept;
 		std::vector<TreeNode> Tree;
 		std::vector<uint8_t> Features;
@@ -233,6 +232,33 @@ namespace World::ClothDetail
 		void Tear();
 		uint32_t CutStroke(const vec3* points, size_t count, float radius);
 	};
+
+	// Independent blocks are often shorter than a worker wakeup. Keep one
+	// block on the caller, then help drain the pool until the pass is complete.
+	template<class F>
+	void RunBlocks(uint32_t count, const F& fn)
+	{
+		if (!count) return;
+		struct BlockTask { const F* Callback; uint32_t Index; };
+		struct Join
+		{
+			JobCounter Counter;
+			~Join() { JobSystem::Wait(&Counter); }
+		} join;
+		for (uint32_t i = 0; i < count - 1; ++i)
+		{
+			JobDecl task;
+			task.Emplace(BlockTask{&fn, i});
+			task.Entry = [](void* p)
+			{
+				const auto& block = *static_cast<BlockTask*>(p);
+				(*block.Callback)(block.Index);
+			};
+			task.Counter = &join.Counter;
+			JobSystem::Kick(std::move(task));
+		}
+		fn(count - 1);
+	}
 
 #include "World/Physics/ClothSolverConstraints.inl"
 #include "World/Physics/ClothSolverContacts.inl"
@@ -449,7 +475,7 @@ namespace World
 			auto each = [&](auto&& fn)
 			{
 				if (across)
-					JobSystem::ParallelFor(static_cast<uint32_t>(active.size()), 1, [&](uint32_t i) { fn(*active[i]); });
+					RunBlocks(static_cast<uint32_t>(active.size()), [&](uint32_t i) { fn(*active[i]); });
 				else
 					for (State* s : active)
 						fn(*s);
@@ -478,7 +504,7 @@ namespace World
 			auto run = [&](uint32_t taskCount, auto&& job)
 			{
 				if (parallel && taskCount > 1 && particleCount >= 1024)
-					JobSystem::ParallelFor(taskCount, 1, job);
+					RunBlocks(taskCount, job);
 				else
 					for (uint32_t i = 0; i < taskCount; ++i) job(i);
 			};

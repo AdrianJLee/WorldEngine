@@ -8,6 +8,7 @@
 #include "World/RHI/Rhi.h"
 #include "World/Renderer/Texture/TextureLibrary.h"
 #include "World/WUI/WuiWidget.h"
+#include "World/WUI/Widgets/WuiChrome.h"
 #include "World/Utils/Paths.h"
 
 #include <chrono>
@@ -293,6 +294,16 @@ namespace World
 
 		PanelHost& m_Host;
 		ContentBrowserModel m_Model;
+		struct DirectoryRows
+		{
+			std::vector<Wui::TreeViewItem> Items;
+			std::vector<size_t> NodeIndices;
+			std::set<std::filesystem::path> Expanded;
+			std::filesystem::path Current;
+			bool Dirty = true;
+		};
+		DirectoryRows m_DirectoryRows;
+		void UpdateDirectoryRows();
 		struct TextureBadgeEntry
 		{
 			bool Valid = false;

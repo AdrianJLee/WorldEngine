@@ -883,6 +883,21 @@ namespace
 			if (!ScriptEngine::GetState().RunString(text,"ClothShowcaseInput",&error))
 				throw std::runtime_error(error);
 		};
+		const auto checkContactStats = [&](Entity owner) {
+			const auto& f = Frame(*scene, owner);
+			const auto count = std::count_if(f.Contact.begin(), f.Contact.end(), [](float c) { return c > 0.f; });
+			const auto peak = std::distance(f.Contact.begin(), std::max_element(f.Contact.begin(), f.Contact.end()));
+			// The level script samples multiple points in a stroke. Compare the
+			// aggregate and individual vertex against the published simulation.
+			run("local e = " + std::to_string(static_cast<uint32_t>(static_cast<entt::entity>(owner))) +
+				" local a = Physics.ClothStats(e) local b = Physics.ClothStats(e," + std::to_string(peak) +
+				") assert(a.Contacts == " + std::to_string(count) +
+				" and b.Contacts == a.Contacts and (b.Contact > 0) == (a.Contacts > 0))" +
+				" assert(b.Vertices == " + std::to_string(f.Positions.size()) +
+				" and b.Revision == " + std::to_string(f.Revision) +
+				" and b.TopologyRevision == " + std::to_string(f.TopologyRevision) + ")");
+			return count;
+		};
 		const auto key = [&](int code, bool accepts=true) {
 			Input::SetSimulatedKeyState(code,true);
 			update(extent*.5f,0,accepts);
@@ -925,8 +940,10 @@ namespace
 		const auto& cut = Frame(*scene,curtain);
 		std::cout << "Right-drag separated " << cut.CutSegments << " segments in the real curtain.\n";
 		CHECK(cut.CutSegments>cuts && cut.Positions.size()>vertices);
+		checkContactStats(curtain);
 		key('R');
 		CHECK(!Frame(*scene,curtain).CutSegments && Frame(*scene,curtain).Positions.size()==vertices);
+		checkContactStats(curtain);
 		// A single fast pointer event must span multiple pleats. A captured
 		// pointer must not start or bridge a stroke behind the editor UI.
 		const auto& fresh = Frame(*scene,curtain);
@@ -949,11 +966,25 @@ namespace
 		auto net = Actor(*scene,20), weight = Actor(*scene,21);
 		CHECK(scene->IsEntityInActiveDataLayers(net) && !scene->IsEntityInActiveDataLayers(curtain));
 		const auto initial = weight.GetComponent<TransformComponent>().Location;
-		for (unsigned i=0;i<24;++i) update(extent*.5f);
+		CHECK(checkContactStats(net) == 0);
+		bool touched = false;
+		for (unsigned i=0;i<24;++i)
+		{
+			update(extent*.5f);
+			touched |= checkContactStats(net) > 0;
+		}
 		const auto fallen = weight.GetComponent<TransformComponent>().Location;
 		CHECK(initial.y-fallen.y>weight.GetComponent<TransformComponent>().Scale.y);
+		// Continue through the first physical impact if not reached yet.
+		for (unsigned i=0; !touched && i<static_cast<unsigned>(1.f/Dt); ++i)
+		{
+			update(extent*.5f);
+			touched = checkContactStats(net) > 0;
+		}
+		CHECK(touched);
 		key('R');
 		CHECK(std::abs(weight.GetComponent<TransformComponent>().Location.y-initial.y)<0.01f);
+		CHECK(checkContactStats(net) == 0);
 		key('3');
 		CHECK(!scene->IsEntityInActiveDataLayers(net) && scene->IsEntityInActiveDataLayers(Actor(*scene,32)));
 		CHECK(!Frame(*scene,Actor(*scene,34)).Sleeping);

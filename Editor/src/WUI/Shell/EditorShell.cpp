@@ -1308,17 +1308,28 @@ void EditorShell::SetActiveDataLayers(uint32_t mask){
 
 Level::LevelPartitionSettings EditorShell::GetLevelPartitionSettings() const
 {
-	if (m_Editor.GetDocument().IsLevelPackage())
-	{
-		const auto& levelSettings = m_Editor.GetDocument().GetPartitionSettings();
-		if (!levelSettings.IsDefault())
-			return levelSettings;
-	}
+	const auto& document = m_Editor.GetDocument();
+	const auto& levelSettings = document.GetPartitionSettings();
+	if (document.IsLevelPackage() && !levelSettings.IsDefault())
+		return levelSettings;
+
+	// Both scene submission and the viewport use these defaults every frame.
+	// Keep on-disk edits visible without parsing the project twice per frame.
+	std::error_code ec;
 	std::filesystem::path manifestPath;
+	const auto cwd = std::filesystem::current_path(ec);
+	if (ec || !Asset::ProjectManifest::Locate(cwd, &manifestPath))
+	{
+		m_PartitionDefaults.Manifest.clear();
+		return levelSettings;
+	}
+	const auto modified = std::filesystem::last_write_time(manifestPath, ec);
+	if (!ec && m_PartitionDefaults.Modified == modified && m_PartitionDefaults.Manifest == manifestPath)
+		return m_PartitionDefaults.Settings;
+
 	Asset::ProjectManifest manifest;
 	std::string error;
-	if (Asset::ProjectManifest::Locate(std::filesystem::current_path(), &manifestPath) &&
-		Asset::ProjectManifest::Load(manifestPath, &manifest, &error))
+	if (Asset::ProjectManifest::Load(manifestPath, &manifest, &error))
 	{
 		Level::LevelPartitionSettings projectSettings;
 		projectSettings.GridCellSize = manifest.Streaming.CellSize;
@@ -1333,9 +1344,12 @@ Level::LevelPartitionSettings EditorShell::GetLevelPartitionSettings() const
 		else
 			projectSettings.GridPlane = Level::PartitionGridPlane::HorizontalXZ;
 		projectSettings.StreamingRadius = manifest.Streaming.ViewDistance;
+		if (!ec)
+			m_PartitionDefaults = { std::move(manifestPath), modified, projectSettings };
 		return projectSettings;
 	}
-	return m_Editor.GetDocument().GetPartitionSettings();
+	m_PartitionDefaults.Manifest.clear();
+	return levelSettings;
 }
 
 void EditorShell::SetLevelPartitionSettings(const Level::LevelPartitionSettings& settings)
@@ -1441,6 +1455,9 @@ std::string EditorShell::PanelTitle(const std::string& id) const{
 
 void EditorShell::SaveLayout(){
 		if (m_LauncherMode)
+			return;
+		const char* isolatedLayout = std::getenv("WLD_WUI_LAYOUT_PATH");
+		if (std::getenv("WLD_HEADLESS") && !(isolatedLayout && *isolatedLayout))
 			return;
 		std::string error;
 		if (!Wui::WuiLayoutStore::Save(m_LayoutPath, LayoutForSave(), &error))

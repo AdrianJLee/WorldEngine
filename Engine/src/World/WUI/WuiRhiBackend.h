@@ -6,6 +6,7 @@
 #include "World/Renderer/Renderer.h"
 
 #include <glm/glm.hpp>
+#include <cstddef>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -138,8 +139,6 @@ namespace World::Wui
 		static uint32_t s_LiveInstances;
 		uint32_t m_SeenShaderGeneration = 0;
 		uint32_t FrameSlot() const;
-		uint64_t SlotVertexBase() const;
-		uint64_t SlotIndexBase() const;
 
 		Rhi::Handle<Rhi::CommandBuffer> m_Cmds[kFramesInFlight];
 		Rhi::Handle<Rhi::Shader> m_Shader;
@@ -157,6 +156,13 @@ namespace World::Wui
 		glm::mat4 m_Projection { 1.0f };
 
 		struct Vertex { float X, Y; float R, G, B, A; float U, V; };
+		static_assert(sizeof(Vertex) == 32);
+		static_assert(offsetof(Vertex, X) == 0 && offsetof(Vertex, Y) == 4);
+		static_assert(offsetof(Vertex, R) == 8 && offsetof(Vertex, G) == 12);
+		static_assert(offsetof(Vertex, B) == 16 && offsetof(Vertex, A) == 20);
+		static_assert(offsetof(Vertex, U) == 24 && offsetof(Vertex, V) == 28);
+		Vertex* AllocateQuad();
+		void UploadGeometry(uint32_t slot);
 		std::vector<Vertex> m_Vertices;
 		std::vector<uint32_t> m_Indices;
 		Rhi::Handle<Rhi::Texture> m_ActiveTexture;
@@ -164,8 +170,8 @@ namespace World::Wui
 		std::vector<WuiRect> m_ClipStack;
 		WuiRect m_CurrentClip {};
 		bool m_IsVulkan = false;
-		uint64_t m_FrameVertexBytes = 0;
-		uint64_t m_FrameIndexBytes = 0;
+		size_t m_VertexCount = 0;
+		size_t m_SubmittedIndices = 0;
 		std::unordered_map<const void*, Rhi::Handle<Rhi::DescriptorSet>> m_TextureSets[kFramesInFlight];
 		uint32_t m_TextureContentRevision = 0;
 	};

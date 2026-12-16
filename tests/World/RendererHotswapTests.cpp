@@ -5,6 +5,7 @@
 #include "World/Renderer/Renderer.h"
 #include "World/Renderer/Renderer2D.h"
 #include "World/Renderer/SceneRenderer.h"
+#include "World/RHI/RhiDevice.h"
 #include "World/Scene/Components.h"
 #include "World/Scene/Entity.h"
 #include "World/Scene/Scene.h"
@@ -13,9 +14,14 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <cstdio>
+#include <cstring>
 #include <memory>
 #include <stdexcept>
 #include <string>
+
+#ifdef WLD_PLATFORM_WINDOWS
+#include <Windows.h>
+#endif
 
 namespace
 {
@@ -37,6 +43,87 @@ namespace
 		Renderer::Init(name);
 		WLD_CORE_INFO("[hotswap] ready {0}", Renderer::GetBackendName());
 	}
+
+	void CheckTimestampReadback()
+	{
+		using namespace World::Rhi;
+		auto device = Renderer::GetDevice();
+		auto queue = device->CreateQueue("Timestamp readback");
+		auto pool = device->CreateQueryPool(QueryType::Timestamp, 2);
+		const uint64_t initial[] = { 0, 0, 0x1122334455667788ull };
+		BufferDesc desc;
+		desc.Usage = BufferUsageTransferDst;
+		desc.Memory = MemoryHint::HostVisible;
+		desc.Size = sizeof(initial);
+		desc.InitialData = initial;
+		auto dst = device->CreateBuffer(desc);
+		CHECK(queue && pool && dst);
+		queue->ExecuteImmediate([&](CommandBuffer& cmd) {
+			cmd.WriteTimestamp(pool, 0);
+			cmd.WriteTimestamp(pool, 1);
+		});
+		// Only the test forces completion, before exercising non-blocking copies.
+		queue->WaitIdle();
+		const auto copy = [&] {
+			queue->ExecuteImmediate([&](CommandBuffer& cmd) { cmd.CopyQueryResults(pool, dst, 0, 2); });
+		};
+		const auto read = [&](uint64_t offset) {
+			uint64_t value = 0;
+			const auto* data = dst->Map(offset, sizeof(value));
+			CHECK(data && !dst->Map());
+			std::memcpy(&value, data, sizeof(value));
+			dst->Unmap();
+			return value;
+		};
+		copy();
+		const auto first = read(0);
+		const auto second = read(8);
+		CHECK(first != 0 && second >= first);
+		CHECK(!dst->Map(24) && !dst->Map(22, 4));
+		// A wider read must retain the unmodified tail and use the GL storage.
+		uint64_t combined[3] {};
+		const auto* all = dst->Map();
+		CHECK(all);
+		std::memcpy(combined, all, sizeof(combined));
+		dst->Unmap();
+		CHECK(combined[0] == first && combined[1] == second && combined[2] == initial[2]);
+		dst->SetData(&initial[2], 8, 8);
+		CHECK(read(8) == initial[2]);
+		copy();
+		CHECK(read(8) == second);
+		queue->ExecuteImmediate([&](CommandBuffer& cmd) { cmd.UpdateBuffer(dst, initial, 8); });
+		CHECK(read(0) == 0 && read(8) == second);
+		copy();
+		desc.Usage = BufferUsageTransferSrc;
+		auto src = device->CreateBuffer(desc);
+		queue->ExecuteImmediate([&](CommandBuffer& cmd) { cmd.CopyBuffer(src, dst, 16, 0, 8); });
+		CHECK(read(0) == initial[2] && read(8) == second);
+		copy();
+		// A second GPU copy may arrive while the consumer still reads the
+		// previous timestamp pair. Only the next Map may see the newer pair.
+		const void* snapshot = dst->Map(0, 16);
+		CHECK(snapshot);
+		queue->ExecuteImmediate([&](CommandBuffer& cmd) {
+			cmd.WriteTimestamp(pool, 0);
+			cmd.WriteTimestamp(pool, 1);
+		});
+		queue->WaitIdle();
+		copy();
+		std::memcpy(combined, snapshot, 16);
+		CHECK(combined[0] == first && combined[1] == second);
+		dst->Unmap();
+		const auto newer = read(0);
+		const auto newerSecond = read(8);
+		CHECK(newer > second && newerSecond >= newer);
+		copy();
+		TextureDesc texDesc;
+		texDesc.Extent = { 2, 1, 1 };
+		texDesc.Usage = TextureUsageTransferSrc | TextureUsageTransferDst;
+		auto tex = device->CreateTexture(texDesc);
+		tex->SetData(&initial[2], 8);
+		queue->ExecuteImmediate([&](CommandBuffer& cmd) { cmd.CopyTextureToBuffer(tex, dst, 0); });
+		CHECK(read(0) == initial[2] && read(8) == newerSecond);
+	}
 }
 
 int main()
@@ -44,6 +131,9 @@ int main()
 	World::Log::Init();
 	try
 	{
+#ifdef WLD_PLATFORM_WINDOWS
+		unsigned mouseMoves = 0;
+#endif
 		World::WindowProps props("RendererHotswapTest", 640, 360);
 		std::unique_ptr<World::Window> window(World::Window::Create(props));
 		window->SetVisible(false);
@@ -70,6 +160,7 @@ int main()
 		{
 			SwitchBackend("opengl");
 			CHECK(Renderer::GetBackendName() == "opengl");
+			CheckTimestampReadback();
 			WLD_CORE_INFO("[hotswap] it{0}: sceneRenderer.Init (opengl)", iteration + 1);
 			sceneRenderer.Init();
 			sceneRenderer.OnResize(320, 180);
@@ -166,6 +257,25 @@ int main()
 		}
 
 		Renderer::Shutdown();
+#ifdef WLD_PLATFORM_WINDOWS
+		// WM_MOUSEMOVE can still be queued when the user closes the main
+		// window. Its destructor drains Win32 messages after the owner resets
+		// the unique_ptr. The old callback must never reach a detached layer.
+		auxWindow.reset();
+		const auto hwnd = static_cast<HWND>(window->GetPlatformWindowHandle());
+		CHECK(hwnd && IsWindow(hwnd));
+		window->SetEventCallback([&mouseMoves](World::Event& event) {
+			if (event.GetEventType() == World::EventType::MouseMoved) ++mouseMoves;
+		});
+		SendMessageW(hwnd, WM_MOUSEMOVE, 0, MAKELPARAM(31, 21));
+		SendMessageW(hwnd, WM_MOUSEMOVE, 0, MAKELPARAM(37, 26));
+		CHECK(mouseMoves > 0);
+		const unsigned delivered = mouseMoves;
+		CHECK(PostMessageW(hwnd, WM_MOUSEMOVE, 0, MAKELPARAM(42, 34)));
+		window.reset();
+		CHECK(!IsWindow(hwnd));
+		CHECK(mouseMoves == delivered);
+#endif
 		std::printf("World.RendererHotswap: all checks passed\n");
 		return 0;
 	}

@@ -2,6 +2,7 @@
 local q = ecs:Query({Comp.Cloth,Comp.ClothInteraction})
 local fabric, cols, rows
 local frame, tick, rate = 0, 0, 0
+local driveEveryFrame = false
 local origin
 local function point(i,j)
     return Physics.ClothStats(fabric, j*cols+i).Position
@@ -35,9 +36,11 @@ ecs:AddSystem("ClothBenchmark_Stroke",function(dt)
     if not s.Ready then return end
     -- Drive at most once per presentation, at 60 Hz when the render rate allows.
     -- Slow frames stay in the Runtime trace, including recovery and catch-up steps.
-    rate += math.min(dt,1/30)
-    if rate < 1/60 then return end
-    rate -= 1/60
+    if not driveEveryFrame then
+        rate += math.min(dt,1/30)
+        if rate < 1/60 then return end
+        rate -= 1/60
+    end
     tick += 1
     local t=(tick-1)%360
     local mid=math.floor(cols*.5)

@@ -716,8 +716,15 @@ int main()
 			streaming.SetAsyncIO(true);
 			streaming.SetScene(&scene);
 
+			// Drive the real asynchronous read to completion. Two hundred
+			// synthetic frames in an optimized build can finish before the OS
+			// has even scheduled the read. Keep activation on the update path.
+			const auto jobsBefore = JobSystem::GetStats().Executed;
+			streaming.Update(Timestep(0.016f), glm::vec3(500.0f, 0.0f, 500.0f), glm::mat4(1.0f));
+			JobSystem::WaitAll();
+			CHECK(JobSystem::GetStats().Executed > jobsBefore);
 			for (int frame = 0;
-				frame < 200 && !(streaming.ActiveChunks() == 1 && streaming.PendingPrefetches() == 0);
+				frame < 199 && !(streaming.ActiveChunks() == 1 && streaming.PendingPrefetches() == 0);
 				++frame)
 			{
 				streaming.Update(Timestep(0.016f), glm::vec3(500.0f, 0.0f, 500.0f), glm::mat4(1.0f));

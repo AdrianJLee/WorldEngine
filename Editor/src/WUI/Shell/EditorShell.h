@@ -509,6 +509,13 @@ namespace World
 		std::string CppModuleHintText() const;
 
 		EditorLayer& m_Editor;
+		struct PartitionDefaults
+		{
+			std::filesystem::path Manifest;
+			std::filesystem::file_time_type Modified {};
+			Level::LevelPartitionSettings Settings;
+		};
+		mutable PartitionDefaults m_PartitionDefaults;
 		bool m_LauncherMode = false;
 		Wui::DockLayout m_Layout;
 		std::filesystem::path m_LayoutPath;

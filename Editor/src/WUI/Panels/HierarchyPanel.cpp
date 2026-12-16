@@ -120,6 +120,12 @@ namespace World
 		}
 
 		const entt::registry& registry = static_cast<const Scene*>(scene.get())->GetRegistry();
+		const auto& filter = host.GetSelectionFilter();
+		const auto locked = [&](Entity entity)
+		{
+			return filter.GetLockedMask() != 0 &&
+				filter.IsLayerLocked(SelectionFilter::ClassifyEntityLayer(entity, *scene));
+		};
 		uint64_t treeSig = 14695981039346656037ull;
 		auto mixSig = [&treeSig](uint64_t v) { treeSig ^= v; treeSig *= 1099511628211ull; };
 		mixSig(static_cast<uint64_t>(m_Collapsed.size()));
@@ -138,8 +144,9 @@ namespace World
 			}
 			if (registry.all_of<EditorOnlyComponent>(handle))
 				mixSig(0xE0E0u);
-			const uint32_t entLayer = SelectionFilter::ClassifyEntityLayer(Entity(scene.get(), handle), *scene);
-			mixSig(entLayer | (host.GetSelectionFilter().IsLayerLocked(entLayer) ? 0x10000000ull : 0ull));
+			// Only the lock marker depends on classification. In the common
+			// unlocked case avoid walking every component pool on every frame.
+			mixSig(locked(Entity(scene.get(), handle)));
 		}
 
 		const bool treeUnchanged = m_Root && m_LastTreeScene == scene.get()
@@ -213,7 +220,7 @@ namespace World
 		std::string orderKey;
 		for (size_t i = 0; i < entities.size(); ++i)
 		{
-			orderKey += std::to_string(depths[i]) + ":" + std::to_string(prefabRoles[i]) + ":"
+			orderKey += std::to_string(depths[i]) + ":" + std::to_string(prefabRoles[i]) + (locked(entities[i]) ? ":L:" : "::")
 				+ labelOf(entities[i]) + '\n';
 		}
 
@@ -254,8 +261,7 @@ namespace World
 				const bool hasChildren = !Hierarchy::ChildrenOf(registry, entity).empty();
 				const bool collapsed = m_Collapsed.find(static_cast<uint32_t>(static_cast<entt::entity>(entity)))
 					!= m_Collapsed.end();
-				const uint32_t entLayer = SelectionFilter::ClassifyEntityLayer(entity, *scene);
-				const bool isEntLocked = host.GetSelectionFilter().IsLayerLocked(entLayer);
+				const bool isEntLocked = locked(entity);
 				row->Text = std::string(hasChildren ? (collapsed ? "+ " : "- ") : "  ") + labelOf(entity) + (isEntLocked ? " [L]" : "");
 				row->SetId(Wui::HashId(("hierarchy.row." + std::to_string(
 					static_cast<uint32_t>(static_cast<entt::entity>(entity)))).c_str()));

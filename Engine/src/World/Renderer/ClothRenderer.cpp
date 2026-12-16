@@ -196,12 +196,12 @@ namespace World
 		}
 
 		ClothBuffer Allocate(const Rhi::Handle<Rhi::Device>& device, uint64_t size, uint32_t usage,
-			const char* name, bool local = false)
+			const char* name, Rhi::MemoryHint memory = Rhi::MemoryHint::HostVisible)
 		{
 			Rhi::BufferDesc desc;
 			desc.Size = size;
 			desc.Usage = usage;
-			desc.Memory = local ? Rhi::MemoryHint::GpuOnly : Rhi::MemoryHint::HostVisible;
+			desc.Memory = memory;
 			desc.DebugName = name;
 			try
 			{
@@ -231,19 +231,22 @@ namespace World
 			Retire(slot);
 			const size_t capacity = std::max(vertices, std::min(vertices + vertices / 8,
 				static_cast<size_t>(device->GetCapabilities().MaxStorageBufferSize) / sizeof(GpuVertexExt)));
+			const auto output = gpu ? Rhi::MemoryHint::GpuOnly : Rhi::MemoryHint::HostVisible;
 			slot.Vertices = Allocate(device, capacity * sizeof(Asset::WModelVertex),
-				Rhi::BufferUsageVertex | Rhi::BufferUsageStorage, "Cloth.Vertices", gpu);
+				Rhi::BufferUsageVertex | Rhi::BufferUsageStorage, "Cloth.Vertices", output);
 			slot.Extensions = Allocate(device, capacity * sizeof(GpuVertexExt),
-				Rhi::BufferUsageStorage, "Cloth.VertexExt", gpu);
+				Rhi::BufferUsageStorage, "Cloth.VertexExt", output);
+			// Topology is uploaded on a cut, then reused by every draw until
+			// the next edit. Prefer the mapped local heap with upload fallback.
 			slot.Indices = Allocate(device, (indices + indices / 8) * sizeof(uint32_t),
-				Rhi::BufferUsageIndex, "Cloth.Indices");
+				Rhi::BufferUsageIndex, "Cloth.Indices", Rhi::MemoryHint::DeviceLocal);
 			if (!slot.Vertices || !slot.Extensions || !slot.Indices)
 				return false;
 			if (!gpu) return true;
 			slot.Controls = Allocate(device, (garment.SourceCount + garment.SourceCount / 8) * sizeof(ClothDeformer::Control),
 				Rhi::BufferUsageStorage, "Cloth.Control");
 			slot.Samples = Allocate(device, capacity * sizeof(glm::uvec4),
-				Rhi::BufferUsageStorage, "Cloth.Samples");
+				Rhi::BufferUsageStorage, "Cloth.Samples", Rhi::MemoryHint::DeviceLocal);
 			slot.Params = Allocate(device, sizeof(ClothDeformer::Parameters), Rhi::BufferUsageUniform, "Cloth.Params");
 			slot.Set = device->CreateDescriptorSet(layout);
 			return slot.Controls && slot.Samples && slot.Params && slot.Set;

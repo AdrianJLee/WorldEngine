@@ -1,4 +1,5 @@
 #include "ContentBrowserPanel_Internal.h"
+#include <cstdlib>
 #include <unordered_set>
 
 namespace World
@@ -384,6 +385,10 @@ void ContentBrowserPanel::SaveState(){
 
 void ContentBrowserPanel::FlushSaveState(){
 		m_StateDirty = false;
+		// A background command host must not replace the artist's persisted
+		// folder, expansion and scroll positions when the service exits.
+		if (std::getenv("WLD_HEADLESS"))
+			return;
 		{
 			std::error_code rootError;
 			if (m_Model.Root.empty() || !std::filesystem::is_directory(m_Model.Root, rootError))

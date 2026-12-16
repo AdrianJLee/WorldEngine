@@ -105,6 +105,7 @@ void ContentBrowserPanel::PollAsyncTasks(){
 			if (res.Root == m_Model.Root)
 			{
 				m_Model.DirTree = std::move(res.Nodes);
+				m_DirectoryRows.Dirty = true;
 				if (!m_RootRowSeeded)
 				{
 					m_Model.TreeOpen.insert(m_Model.Root);
@@ -695,6 +696,42 @@ void ContentBrowserPanel::DeliverCrossWindowDrop(Wui::WuiContext& ctx){
 	}
 
 
+void ContentBrowserPanel::UpdateDirectoryRows()
+{
+		auto& rows = m_DirectoryRows;
+		if (!rows.Dirty && rows.Current == m_Model.Current && rows.Expanded == m_Model.TreeOpen)
+			return;
+
+		// Rebuild only the data, never the hit rectangles. TreeView still handles
+		// bounds, scrolling, keyboard focus and accessibility on every frame.
+		rows.Items.clear();
+		rows.NodeIndices.clear();
+		rows.Items.reserve(m_Model.DirTree.size());
+		rows.NodeIndices.reserve(m_Model.DirTree.size());
+		int collapsedDepth = 0;
+		for (size_t i = 0; i < m_Model.DirTree.size(); ++i)
+		{
+			const BrowserDirNode& node = m_Model.DirTree[i];
+			// The scan is sorted by path. Hide the entire subtree, including
+			// expanded grandchildren, until we reach a sibling or an ancestor.
+			if (node.Depth == 0 || (collapsedDepth && node.Depth > collapsedDepth))
+				continue;
+			const auto rel = node.Path.lexically_relative(m_Model.Root);
+			auto& item = rows.Items.emplace_back();
+			item.Id = Wui::HashId(("browser.tree." + rel.generic_string()).c_str());
+			item.Label = node.Path.filename().string();
+			item.Depth = node.Depth;
+			item.HasChildren = node.HasChildren;
+			item.Expanded = m_Model.TreeOpen.find(node.Path) != m_Model.TreeOpen.end();
+			item.Selected = m_Model.Current == node.Path;
+			collapsedDepth = item.Expanded ? 0 : node.Depth;
+			rows.NodeIndices.push_back(i);
+		}
+		rows.Current = m_Model.Current;
+		rows.Expanded = m_Model.TreeOpen;
+		rows.Dirty = false;
+}
+
 void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rect, PanelHost& host){
 		m_Ctx = &ctx;
 		PollAsyncTasks();
@@ -712,6 +749,7 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			m_NewShaderPendingDir.clear();
 		}
 		DeliverCrossWindowDrop(ctx);
+		if (Wui::WuiAccessibility::Get().Enabled())
 		{
 			std::string selectedText;
 			if (!m_Model.LastSelected.empty())
@@ -1221,37 +1259,24 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			Wui::PanelBackground(ctx, { treeRect.X + 8.0f, treeListTop - 1.0f, treeRect.W - 16.0f, 1.0f },
 				theme.Border, 0.0f);
 		}
-		std::vector<const BrowserDirNode*> visibleNodes;
-		std::vector<Wui::TreeViewItem> treeItems;
-		for (const BrowserDirNode& node : m_Model.DirTree)
-		{
-			if (node.Depth == 0)
-				continue;
-			if (node.Depth > 1 && m_Model.TreeOpen.find(node.Path.parent_path()) == m_Model.TreeOpen.end())
-				continue;
-			const std::filesystem::path rel = node.Path.lexically_relative(m_Model.Root);
-			Wui::TreeViewItem item;
-			item.Id = Wui::HashId(("browser.tree." + rel.generic_string()).c_str());
-			item.Label = node.Path.filename().string();
-			item.Depth = node.Depth;
-			item.HasChildren = node.HasChildren;
-			item.Expanded = m_Model.TreeOpen.find(node.Path) != m_Model.TreeOpen.end();
-			item.Selected = m_Model.Current == node.Path;
-			visibleNodes.push_back(&node);
-			treeItems.push_back(std::move(item));
-		}
+		UpdateDirectoryRows();
+		const auto& visibleNodes = m_DirectoryRows.NodeIndices;
+		const auto& treeItems = m_DirectoryRows.Items;
+		auto visibleNode = [&](size_t row) -> const BrowserDirNode& {
+			return m_Model.DirTree[visibleNodes[row]];
+		};
 		bool treeRenameDrawn = false;
 		{
 			Wui::TreeViewResult tree = Wui::TreeView(ctx, treeListRect, treeItems, 22.0f, m_Model.TreeScroll, theme,
 				Wui::HashId("browser.tree"));
 			if (tree.KeyMoveTo >= 0 && tree.KeyMoveTo < static_cast<int>(visibleNodes.size()))
 			{
-				Navigate(visibleNodes[tree.KeyMoveTo]->Path);
+				Navigate(visibleNode(tree.KeyMoveTo).Path);
 				m_Model.TreeScroll = std::max(0.0f, 22.0f * static_cast<float>(tree.KeyMoveTo) - treeListRect.H * 0.5f);
 			}
 			else if (tree.KeyToggleExpand >= 0 && tree.KeyToggleExpand < static_cast<int>(visibleNodes.size()))
 			{
-				const std::filesystem::path& path = visibleNodes[tree.KeyToggleExpand]->Path;
+				const std::filesystem::path& path = visibleNode(tree.KeyToggleExpand).Path;
 				if (path != m_Model.Root)
 				{
 					if (treeItems[tree.KeyToggleExpand].Expanded)
@@ -1263,18 +1288,18 @@ void ContentBrowserPanel::OnRender(Wui::WuiContext& ctx, const Wui::WuiRect& rec
 			}
 			else if (tree.KeyActivate >= 0 && tree.KeyActivate < static_cast<int>(visibleNodes.size()))
 			{
-				Navigate(visibleNodes[tree.KeyActivate]->Path);
+				Navigate(visibleNode(tree.KeyActivate).Path);
 			}
 			if (tree.ContextClicked >= 0 && tree.ContextClicked < static_cast<int>(visibleNodes.size()))
 			{
 				ctx.CloseAllPopups();
-				m_TreeMenuPath = visibleNodes[tree.ContextClicked]->Path;
+				m_TreeMenuPath = visibleNode(tree.ContextClicked).Path;
 				m_TreeMenuPos = ctx.Input().MousePos;
 				ctx.OpenPopup(Wui::HashId("browser.tree.context"));
 			}
 			for (size_t i = 0; i < visibleNodes.size(); ++i)
 			{
-				const BrowserDirNode& node = *visibleNodes[i];
+				const BrowserDirNode& node = visibleNode(i);
 				if (i >= tree.ItemRects.size())
 					break;
 				const Wui::WuiRect& row = tree.ItemRects[i];

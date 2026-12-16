@@ -5,6 +5,8 @@
 #include "World/Renderer/AnimationSystem.h"
 
 #include "World/Asset/WModelIO.h"
+#include "World/Asset/WAnimationClipIO.h"
+#include "World/Asset/WSkeletonIO.h"
 #include "World/Core/StringPool.h"
 #include "World/Core/WorldContext.h"
 #include "World/Scene/Components.h"
@@ -13,6 +15,7 @@
 
 #include <glm/gtc/quaternion.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -400,6 +403,68 @@ namespace
 			CHECK(Nearly(glm::vec3((*palette)[4][3]).y, restHeight, 1e-3f));
 	}
 
+	void RunClothRigReload(const fs::path& root)
+	{
+		// Use the same skinned actor, idle clip and rig as ClothShowcase. A joint
+		// without an animation channel must follow the current rig's bind pose.
+		WorldContext context;
+		Asset::WModelData model;
+		Asset::WSkeletonData rig;
+		Asset::WAnimationClipData clip;
+		std::string error;
+		CHECK(Asset::WModelIO::ReadFile("Engine/content/models/characters/mannequin.wmodel", model, &error));
+		CHECK(Asset::WSkeletonIO::ReadFile("Engine/content/models/characters/mannequin.wskeleton", rig, &error));
+		CHECK(Asset::WAnimationClipIO::ReadFile("Engine/content/animation/mannequin_idle.wclip", clip, &error));
+		CHECK(!model.Skins.empty() && !clip.Channels.empty());
+		const auto& joints = model.Skins.front().JointNodes;
+		size_t bone = 0;
+		while (bone < rig.Bones.size() && (rig.Bones[bone].ParentIndex < 0 ||
+			glm::length(rig.Bones[bone].BindPoseLocal.Translation) < 0.01f))
+			++bone;
+		CHECK(bone < rig.Bones.size() && bone < joints.size() && joints[bone] < model.Nodes.size());
+		auto& target = rig.Bones[bone];
+		clip.Channels.erase(std::remove_if(clip.Channels.begin(), clip.Channels.end(),
+			[&](const Asset::AnimationChannel& ch) { return ch.BoneNameStr == target.NameStr; }), clip.Channels.end());
+		const auto rigPath = (root / "cloth_rig.wskeleton").string();
+		const auto clipPath = (root / "cloth_idle.wclip").string();
+		clip.SkeletonPath = rigPath;
+		CHECK(Asset::WSkeletonIO::WriteFile(rigPath, rig, &error));
+		CHECK(Asset::WAnimationClipIO::WriteFile(clipPath, clip, &error));
+		AnimGraphSystem::ClearCache();
+		AnimState state;
+		state.Name = "Idle";
+		state.ClipName = clipPath;
+		AnimGraph graph;
+		graph.AddState(state);
+		graph.SetRootMotionMode(RootMotionMode::None);
+		auto sampleJoint = [&]() {
+			AnimPose pose;
+			graph.Update(1.f / 60.f);
+			CHECK(graph.EvaluatePose(model, pose));
+			CHECK(joints[bone] < pose.Joints.size());
+			return pose.Joints[joints[bone]].Translation;
+		};
+		const glm::vec3 before = target.BindPoseLocal.Translation;
+		CHECK(glm::distance(sampleJoint(), before) < 1e-5f);
+		CHECK(glm::distance(sampleJoint(), before) < 1e-5f);
+		target.BindPoseLocal.Translation *= 1.05f;
+		CHECK(Asset::WSkeletonIO::WriteFile(rigPath, rig, &error));
+		AnimGraphSystem::ClearCache();
+		const auto changed = sampleJoint();
+		CHECK(glm::distance(changed, target.BindPoseLocal.Translation) < 1e-5f);
+		CHECK(glm::distance(changed, before) > 1e-4f);
+		// An importer can briefly remove the external skeleton while replacing
+		// it. Sample the embedded rig, then pick up the replacement on the very
+		// next evaluation, without an explicit cache clear or a timed sleep.
+		CHECK(fs::remove(rigPath));
+		AnimGraphSystem::ClearCache();
+		const auto fallback = sampleJoint();
+		CHECK(glm::distance(fallback, changed) > 1e-4f);
+		CHECK(Asset::WSkeletonIO::WriteFile(rigPath, rig, &error));
+		CHECK(glm::distance(sampleJoint(), changed) < 1e-5f);
+		AnimGraphSystem::ClearCache();
+	}
+
 	void RunRootMotion(const fs::path& root)
 	{
 		const fs::path modelPath = root / "root_motion_leg.wmodel";
@@ -450,6 +515,7 @@ int main()
 		{ "Runtime state machine + CurrentStateHash + VerticalSpeed", RunStateMachineIntegration },
 		{ "Foot IK reaches terrain target (<= 1e-4)", RunFootIk },
 		{ "Root motion delta rotated by entity heading", RunRootMotion },
+		{ "ClothShowcase rig follows the reloaded skeleton", RunClothRigReload },
 	};
 
 	int failures = 0;

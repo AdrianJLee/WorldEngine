@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -33,6 +34,8 @@ namespace World::Editor
 		bool HasPending() const;
 
 		void Pump();
+		// Called only by an otherwise idle headless host, on the pump thread.
+		void WaitForActivity();
 
 	private:
 		struct Request
@@ -59,5 +62,6 @@ namespace World::Editor
 		mutable std::mutex m_QueueMutex;
 		std::condition_variable m_QueueCv;
 		std::deque<std::shared_ptr<Request>> m_Queue;
+		std::chrono::steady_clock::time_point m_LastActivity {};
 	};
 }

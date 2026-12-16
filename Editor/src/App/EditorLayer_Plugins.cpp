@@ -1363,6 +1363,7 @@ void EditorLayer::OnUiFrame(){
 			m_WuiContext.EndFrame();
 			const double shellEnd = timingEnabled ? LayerTimingNowMs() : 0.0;
 			wuiBackend.Render(m_WuiContext.Commands(), m_WuiContext.OverlayCommands());
+			CaptureScreenSequence();
 			Renderer::FlushPresentCaptures();
 			if (timingEnabled)
 			{
@@ -1372,9 +1373,23 @@ void EditorLayer::OnUiFrame(){
 				timing.WuiRender += LayerTimingNowMs() - shellEnd;
 			}
 		}
-		CaptureScreenSequence();
 		wuiBackend.EndFrame(m_WuiContext.Cursor());
 		LayerTimingFlush();
+
+		// WeMcp can keep an empty editor alive for an entire desktop session.
+		// Yield between requests only in that host, never in a hidden benchmark,
+		// an authored scene, or a running simulation. Waiting after the pump
+		// lets the next edit tick consume idle wall time before a play command.
+		static const bool idleHost = std::getenv("WLD_HEADLESS") != nullptr
+			&& !std::getenv("WLD_AUTOPLAY") && !std::getenv("WLD_SCREEN_CAPTURE_DIR")
+			&& !std::getenv("WLD_CAPTURE_PATH") && !std::getenv("WLD_CAPTURE_PREVIEW")
+			&& !std::getenv("WLD_PICK_AT") && !std::getenv("WLD_PICK_SELFTEST");
+		if (idleHost && m_AiServer && !m_ProjectExplicit && !m_LauncherMode &&
+			m_SceneState == SceneState::Edit && !m_Document.HasPath() && !m_Document.IsDirty() &&
+			!m_SceneLoad.Active && !m_PendingAction && m_PendingModelImports.empty() &&
+			!m_ProjectBuildRunner.IsRunning() && m_AiRecordPath.empty() &&
+			(!m_ActiveScene || static_cast<const Scene&>(*m_ActiveScene).GetRegistry().view<UUIDComponent>().empty()))
+			m_AiServer->WaitForActivity();
 	}
 
 
@@ -1500,7 +1515,8 @@ void EditorLayer::CaptureScreenSequence(){
 		if (frame < start || captured >= count || (frame - start) % every != 0)
 			return;
 		const std::string path = std::string(dir) + "/screen-" + std::to_string(captured) + ".ppm";
-		Renderer::CaptureFrame(path);
+		const auto& window = Application::Get().GetWindow();
+		Renderer::RequestPresentCapture(nullptr, path, window.GetWidth(), window.GetHeight());
 		++captured;
 	}
 

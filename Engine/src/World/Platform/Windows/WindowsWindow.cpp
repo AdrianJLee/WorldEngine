@@ -307,6 +307,9 @@ namespace World
 	{
 		WLD_TRACE_FUNCTION();
 
+		// Releasing capture, disconnecting the IME and draining the queue can
+		// all re-enter GLFW. The owner may already have reset its window.
+		m_Data.EventCallback = {};
 		if (m_CursorLocked)
 		{
 			::ClipCursor(nullptr);
@@ -391,7 +394,7 @@ namespace World
 		{
 			if (!IsMinimized())
 			{
-				glfwMakeContextCurrent(m_Window);
+				MakeCurrent();
 				{
 					WLD_TRACE_SCOPE("Window.SwapBuffers");
 					m_Context->SwapBuffers();
@@ -428,7 +431,7 @@ namespace World
 
 	void WindowsWindow::MakeCurrent()
 	{
-		if (m_HasGLContext)
+		if (m_HasGLContext && glfwGetCurrentContext() != m_Window)
 			glfwMakeContextCurrent(m_Window);
 	}
 
@@ -681,10 +684,34 @@ namespace World
 	{
 		if (!m_Window)
 			return;
+		const auto width = m_Data.Width;
+		const auto height = m_Data.Height;
 		glfwSetWindowAttrib(m_Window, GLFW_DECORATED, frameless ? GLFW_FALSE : GLFW_TRUE);
 		m_Frameless = frameless;
 		if (frameless)
 			EnsureFramelessResizableStyle();
+
+		// Win32 can clamp a decorated window to the desktop before GLFW has
+		// installed our size callback. Once the frame is gone, restore the
+		// requested client extent for explicit offscreen renders. Do not move
+		// or resize the artist's windows, including hidden floating panels.
+		const char* hidden = std::getenv("WLD_WINDOW_HIDDEN");
+		if (!frameless || !m_ForceHidden || m_Auxiliary || m_Fullscreen || !width || !height ||
+			!hidden || std::strcmp(hidden, "1") != 0)
+			return;
+		const HWND hwnd = glfwGetWin32Window(m_Window);
+		RECT client {};
+		if (!hwnd || IsWindowVisible(hwnd) || IsIconic(hwnd) || !GetClientRect(hwnd, &client))
+			return;
+		if (static_cast<uint32_t>(client.right) != width || static_cast<uint32_t>(client.bottom) != height)
+		{
+			glfwSetWindowSize(m_Window, static_cast<int>(width), static_cast<int>(height));
+			if (!GetClientRect(hwnd, &client))
+				return;
+		}
+		m_Data.Width = static_cast<uint32_t>(client.right);
+		m_Data.Height = static_cast<uint32_t>(client.bottom);
+		WLD_CORE_INFO("[window] hidden client {0}x{1} (requested {2}x{3})", m_Data.Width, m_Data.Height, width, height);
 	}
 
 	void WindowsWindow::EnsureFramelessResizableStyle()

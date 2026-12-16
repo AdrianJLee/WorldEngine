@@ -22,6 +22,7 @@
 #include "Build/ProjectBuildRunner.h"
 #include "HotReload/EditorHotReloadHost.h"
 #include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <functional>
 #include <future>
@@ -101,6 +102,10 @@ namespace World
 // ----------------------------------------------------------------------------
 		bool ShowProjectLauncher() const { return m_ShowProjectLauncher; }
 		bool IsLauncherMode() const { return m_LauncherMode; }
+		bool IsAiControlListening(int port) const
+		{
+			return m_AiServer && m_AiServer->Running() && m_AiServer->Port() == port;
+		}
 		void RequestLauncherExit();
 		void DismissProjectLauncher();
 		void LaunchProjectRuntime(const std::filesystem::path& projectRoot);
@@ -509,6 +514,13 @@ namespace World
 		Scene* m_ScriptWatchScene = nullptr;
 		AssetFileWatch m_SceneWatch;
 		std::string m_WatchedSceneLogicalPath;
+		struct LogicalPathCache
+		{
+			std::filesystem::path Document, AssetRoot;
+			std::string Logical;
+			std::chrono::steady_clock::time_point NextCheck {};
+		};
+		mutable LogicalPathCache m_LogicalPathCache;
 		AssetFileWatch m_PrefabWatch;
 		std::vector<std::string> m_PendingPrefabReloads;
 		std::string m_PrefabEditLogical;

@@ -246,17 +246,24 @@ struct Fracture
 		local.reserve(8);
 		output.clear();
 		output.reserve(source.size() + Samples.size() * 6);
+		// Most of a sheet survives a local cut unchanged. Copy those runs
+		// together, preserving face order for the next segment and for picking.
+		size_t unchanged = 0;
+		const auto copyThrough = [&](size_t end)
+		{
+			if (end == unchanged) return;
+			const size_t dest = output.size();
+			output.resize(dest + end - unchanged);
+			std::copy_n(source.data() + unchanged, end - unchanged, output.data() + dest);
+		};
 		for (size_t off = 0; off < source.size(); off += 3)
 		{
 			const auto* v = source.data() + off;
 			const auto& cut = cuts[off / 3];
 			if (cut.A.Id == Invalid && !(touched[v[0]] | touched[v[1]] | touched[v[2]]))
-			{
-				output.push_back(v[0]);
-				output.push_back(v[1]);
-				output.push_back(v[2]);
 				continue;
-			}
+			copyThrough(off);
+			unchanged = off + 3;
 			local.clear();
 			local.push_back({{{v[0], corners[0]}, {v[1], corners[1]}, {v[2], corners[2]}}});
 			if (cut.A.Id != Invalid)
@@ -284,6 +291,7 @@ struct Fracture
 				for (const auto& point : triangle.P) output.push_back(point.Id);
 			}
 		}
+		copyThrough(source.size());
 		return Valid;
 	}
 
@@ -409,33 +417,48 @@ struct Fracture
 		};
 		auto join = [&](uint32_t a, uint32_t b) { parent[root(a)] = root(b); };
 		auto next = [](uint32_t i) { return i % 3 == 2 ? i - 2 : i + 1; };
-		std::unordered_map<uint64_t, uint32_t> adjacent;
-		adjacent.reserve(Seams.size() * 12);
-		std::vector<bool> affected(Particles.size(), false);
+		std::vector<uint8_t> affected(Particles.size(), 0);
 		for (const uint64_t edge : Seams)
 			affected[edge >> 32] = affected[uint32_t(edge)] = true;
-		std::vector<bool> fractured(Particles.size(), false);
+		// For each affected corner there are at most two incident edges.
+		// Keep the first half-edge in a flat table, even on high-valence fans.
+		size_t corners = 0;
+		for (uint32_t v : Triangles) corners += affected[v];
+		size_t slots = 1;
+		while (slots < 2 * std::min(Triangles.size(), 2 * corners)) slots *= 2;
+		std::vector<uint32_t> adjacent(slots, Invalid);
+		std::vector<uint8_t> fractured(Particles.size(), 0);
 		bool separated = false;
 		for (uint32_t i = 0; i < Triangles.size(); ++i)
 		{
 			const uint32_t a = Triangles[i], b = Triangles[next(i)];
 			if (!affected[a] && !affected[b]) continue;
 			const auto key = Key(a, b);
-			const auto inserted = adjacent.emplace(key, i);
-			if (inserted.second) continue;
+			size_t slot = ((uint32_t(key >> 32) * 0x9e3779b1u) ^ (uint32_t(key) * 0x85ebca77u)) & (slots - 1);
+			while (adjacent[slot] != Invalid)
+			{
+				const uint32_t old = adjacent[slot];
+				if (Key(Triangles[old], Triangles[next(old)]) == key) break;
+				slot = (slot + 1) & (slots - 1);
+			}
+			if (adjacent[slot] == Invalid)
+			{
+				adjacent[slot] = i;
+				continue;
+			}
 			if (Seams.count(key))
 			{
 				fractured[a] = fractured[b] = true;
 				separated = true;
 				continue;
 			}
-			const uint32_t j = inserted.first->second;
+			const uint32_t j = adjacent[slot];
 			join(i, Triangles[j] == a ? j : next(j));
 			join(next(i), Triangles[j] == b ? j : next(j));
 		}
 		if (!separated) return false;
 		std::vector<uint32_t> vertex(Triangles.size(), Invalid);
-		std::vector<bool> assigned(Particles.size(), false);
+		std::vector<uint8_t> assigned(Particles.size(), 0);
 		// Keep the handle on the least stretched side of a split corner.
 		// Assigning it to the first triangle makes the result depend on
 		// index order and can pull the anchored sheet through a loose flap.
@@ -717,7 +740,7 @@ void State::Tear()
 	for (uint32_t i = 0; i < Edges.size(); ++i)
 	{
 		const auto& e = Edges[i];
-		const float excess = e.PeakStrain() - e.FailureStrain(Mesh.Particles, threshold);
+		const float excess = e.PeakStrain() - e.FailureStrain(Strength, threshold);
 		if (excess <= 1e-5f) continue;
 		if (e.Other != Invalid)
 		{
@@ -730,7 +753,7 @@ void State::Tear()
 			const uint32_t next = freeLeft ? left : right;
 			if (next <= i) continue;
 			const auto& second = Edges[next];
-			const float otherExcess = second.PeakStrain() - second.FailureStrain(Mesh.Particles, threshold);
+			const float otherExcess = second.PeakStrain() - second.FailureStrain(Strength, threshold);
 			if (otherExcess > 1e-5f)
 				overloaded.emplace_back(std::min(excess, otherExcess), freeLeft ? right : left);
 			continue;
