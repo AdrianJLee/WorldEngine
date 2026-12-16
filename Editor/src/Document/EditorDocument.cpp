@@ -106,20 +106,26 @@ namespace World
 
 			std::unordered_map<uint64_t, uint64_t> chunkIds;
 			Level::LevelPackage package;
+			package.SetId(entryPath.stem().string());
+			std::string displayName = package.GetId();
 			if (std::filesystem::exists(entryPath))
 			{
 				Level::LevelPackage existing;
 				std::string existingError;
 				if (existing.Load(entryPath, &existingError))
+				{
+					// An in-place save keeps the catalog title. Save As starts with the new stem.
+					std::error_code ec;
+					if (IsLevelPackage() && std::filesystem::equivalent(m_LevelPackagePath, entryPath, ec))
+						displayName = existing.GetName();
 					for (size_t i = 0; i < existing.GetEntityCount(); ++i)
 						chunkIds[existing.GetEntity(i).EntityUUID] = existing.GetEntity(i).ChunkID;
+				}
 			}
 
-			package.SetId(entryPath.stem().string());
-			package.SetName(m_DataLayers.empty() && !package.GetName().empty()
-				? package.GetName() : entryPath.stem().string());
 			package.SetEntryPath(entryPath);
-			package.CaptureFromScene(*m_Scene, entryPath.stem().string(), 64);
+			package.SetPartitionSettings(m_PartitionSettings);
+			package.CaptureFromScene(*m_Scene, displayName, m_PartitionSettings.GridCellSize);
 			if (!m_DataLayers.empty())
 				package.GetDataLayers() = m_DataLayers;
 			else
@@ -139,7 +145,6 @@ namespace World
 				return false;
 			}
 
-			package.SetPartitionSettings(m_PartitionSettings);
 			m_Path = entryPath;
 			m_LevelPackagePath = entryPath;
 			m_DataLayers = package.GetDataLayers();

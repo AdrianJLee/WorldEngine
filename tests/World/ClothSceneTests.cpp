@@ -1,3 +1,4 @@
+#include "Document/EditorDocument.h"
 #include "World/Asset/AssetCatalog.h"
 #include "World/Asset/ClothAsset.h"
 #include "World/Asset/BuiltinImporters.h"
@@ -787,6 +788,49 @@ namespace
 		return result;
 	}
 
+	void EditorShowcaseRoundTrip(WorldContext& context)
+	{
+		const auto entry = Paths::AssetRoot() / "scenes/ClothShowcase.wlevel";
+		Level::LevelPackage original;
+		CHECK(original.Load(entry));
+		CHECK(original.GetId() != original.GetName());
+
+		// The Levels panel adopts a package after asynchronous loading.
+		EditorDocument document(context);
+		CHECK(document.AdoptLoadedLevel(entry, original, original.Instantiate(context)));
+		auto partition = document.GetPartitionSettings();
+		partition.GridCellSize /= 2;
+		partition.StreamingRadius = 3.f * partition.GridCellSize;
+		partition.GridPlane = Level::PartitionGridPlane::Full3D;
+		document.MutablePartitionSettings() = partition;
+		Actor(*document.GetScene(), 7).GetComponent<ClothComponent>().WindScale = 1.375f;
+		CHECK(document.SaveTo(entry));
+
+		const auto copy = entry.parent_path() / "ClothCopy.wlevel";
+		CHECK(document.SaveTo(copy));
+		for (const auto& path : { entry, copy })
+		{
+			Level::LevelPackage saved;
+			CHECK(saved.Load(path));
+			CHECK(saved.GetId() == path.stem().string());
+			CHECK(saved.GetName() == (path == entry ? original.GetName() : copy.stem().string()));
+			CHECK(saved.GetEntityCount() == original.GetEntityCount());
+			CHECK(saved.GetDataLayers().size() == original.GetDataLayers().size());
+			EditorDocument reopened(context);
+			CHECK(reopened.LoadFromFile(path));
+			const auto& settings = reopened.GetPartitionSettings();
+			CHECK(settings.GridCellSize == partition.GridCellSize && settings.GridPlane == partition.GridPlane);
+			CHECK(settings.StreamingRadius == partition.StreamingRadius);
+			auto& scene = *reopened.GetScene();
+			CHECK(scene.GetWorldSettings().LevelScript == "scripts/levels/ClothShowcase.luau");
+			CHECK(Actor(scene, 7).GetComponent<ClothComponent>().WindScale == 1.375f);
+			CHECK(scene.IsEntityInActiveDataLayers(Actor(scene, 5)));
+			CHECK(scene.IsEntityInActiveDataLayers(Actor(scene, 7)));
+			CHECK(!scene.IsEntityInActiveDataLayers(Actor(scene, 20)));
+			CHECK(!scene.IsEntityInActiveDataLayers(Actor(scene, 32)));
+		}
+	}
+
 	// Drive the actual level script using the same snapshot format as the
 	// standalone host and a docked editor viewport. No scene-name dispatch or
 	// direct calls to the grab/cut/reset implementations are involved.
@@ -944,6 +988,7 @@ int main(int argc,char** argv)
 		if (argc>1 && std::string(argv[1])=="--showcase")
 		{
 			ShowcaseInput(context);
+			EditorShowcaseRoundTrip(context);
 			return 0;
 		}
 		CookedAssets(isolated);

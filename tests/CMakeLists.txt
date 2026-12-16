@@ -2883,7 +2883,11 @@ we_cloth_test(ClothSolver)
 we_cloth_test(ClothScene)
 # Exercise the same subdivision and UV-chart implementation without requiring
 # a graphics device or exporting renderer internals from WorldRuntime.
-target_sources(WorldClothSceneTests PRIVATE "${CMAKE_SOURCE_DIR}/Engine/src/World/Renderer/ClothDeformer.cpp")
+target_sources(WorldClothSceneTests PRIVATE
+    "${CMAKE_SOURCE_DIR}/Engine/src/World/Renderer/ClothDeformer.cpp"
+    "${CMAKE_SOURCE_DIR}/Editor/src/Document/EditorDocument.cpp"
+)
+target_include_directories(WorldClothSceneTests PRIVATE "${CMAKE_SOURCE_DIR}/Editor/src")
 add_test(NAME World.ClothShowcase COMMAND WorldClothSceneTests --showcase)
 set_tests_properties(World.ClothShowcase PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" TIMEOUT 180)
 
