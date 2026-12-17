@@ -85,6 +85,76 @@ void ClothAssetEditorPanel::Document::DrawPrompt(Context& ctx, Rect area, PanelH
 	if (Dialog == Prompt::None || Pending.Close) ctx.SetFocus(0);
 }
 
+ClothAssetEditorPanel::Document::Browse ClothAssetEditorPanel::Document::DrawBrowser(
+	Context& ctx, Rect row, const Wui::WuiTheme& t, bool editable)
+{
+	Browse action;
+	const float gap = t.PadSmall, pad = t.Pad, h = t.ControlHeight;
+	const bool stacked = row.W < 720.f;
+	const float left = stacked ? row.W : std::floor((row.W - pad) * .45f / gap) * gap;
+	const float right = stacked ? row.W : row.W - pad - left;
+	const float buttonW = std::min(104.f, std::floor(right * .24f / gap) * gap);
+	const float nextW = std::min(104.f, std::floor(left * .32f / gap) * gap);
+	const Rect clothBox { row.X, row.Y, std::max(gap, left - nextW - gap), h };
+	const Rect characterBox { stacked ? row.X : row.X + left + pad, stacked ? row.Y + h + gap : row.Y,
+		std::max(gap, right - 2 * (buttonW + gap)), h };
+	// PathsFor owns the asynchronous refresh and project invalidation. Keep
+	// absolute, engine-mounted and unsaved documents out of the project loop.
+	const auto& assets = Editor::AssetCatalog::PathsFor(EditorAssetKind::Cloth);
+	std::vector<std::string> cloths;
+	for (const auto& path : assets)
+		if (path.rfind("engine/", 0) != 0) cloths.push_back(path);
+	const auto current = std::find(cloths.begin(), cloths.end(), Logical);
+	const bool listed = current != cloths.end();
+	int index = listed ? int(current - cloths.begin()) : -1;
+	const bool hasOther = cloths.size() > size_t(listed);
+	const auto choose = ClothText("choose_cloth", "Open cloth");
+	const auto hint = hasOther ? ClothText("choose_cloth_tip", "Open another project cloth in its own tab. This draft stays open.")
+		: ClothText("only_cloth", "No other project cloth found. Use Create Cloth in the hierarchy, then Save As and Bind.");
+	const auto title = choose + " (" + std::to_string(cloths.size()) + ")   " + fs::u8path(Logical).stem().u8string();
+	if (Wui::SearchableCombo(ctx, Wui::HashId("cloth.openCloth"), clothBox, choose, cloths, index, t, title)
+		&& index >= 0 && size_t(index) < cloths.size() && cloths[index] != Logical)
+		action.Open = cloths[index];
+	Wui::Tooltip(ctx, clothBox, Logical + "\n" + hint);
+	Buttons next(ctx, t, { row.X + left - nextW, row.Y, nextW, h }, 1);
+	if (next.Add("cloth.nextCloth", ClothText("next_cloth", "Next cloth"), hint, hasOther))
+		action.Open = cloths[(size_t(index + 1)) % cloths.size()];
+
+	const std::string mannequin = "engine/models/characters/mannequin.wmodel";
+	const auto label = ClothText("choose_character", "Character");
+	const auto noModel = ClothText("no_model", "No character");
+	const auto modelTip = ClothText("character_tip", "Choose a skinned .wmodel for this preview only. Changing it resets the simulation and recording. The garment mesh stays unchanged.");
+	const std::string model = Preview ? Preview->Model() : std::string();
+	const auto display = model.empty() ? noModel : fs::u8path(model).stem().u8string();
+	const auto trigger = label + "   " + display;
+	if (editable && Preview)
+	{
+		std::vector<std::string> models { noModel, mannequin };
+		for (const auto& path : Editor::AssetCatalog::PathsFor(EditorAssetKind::Model))
+			if (path != mannequin && path.rfind("engine/models/characters/mannequin_LOD", 0) != 0)
+				models.push_back(path);
+		int choice = 0;
+		if (!model.empty())
+		{
+			const auto selected = std::find(models.begin() + 1, models.end(), model);
+			choice = int(selected - models.begin());
+			if (selected == models.end()) models.push_back(model);
+		}
+		if (Wui::SearchableCombo(ctx, Wui::HashId("cloth.previewCharacter"), characterBox, label, models, choice, t, trigger)
+			&& choice >= 0 && size_t(choice) < models.size())
+			action.Model = choice ? models[choice] : std::string();
+	}
+	else Caption(ctx, characterBox, trigger, t.TextMuted, t.FontSizeBody, "cloth.previewCharacter");
+	Wui::Tooltip(ctx, characterBox, (model.empty() ? noModel : model) + "\n" + modelTip);
+	Buttons rig(ctx, t, { characterBox.X + characterBox.W + gap, characterBox.Y, 2 * buttonW + gap, h }, 2);
+	if (rig.Add("cloth.mannequin", model == mannequin ? ClothText("remove_character", "Remove") :
+		ClothText("mannequin", "Mannequin"), modelTip, editable && Preview, model == mannequin))
+		action.Model = model == mannequin ? std::string() : mannequin;
+	action.Help = rig.Add("cloth.modelHelp", ClothText("model_help", "Model guide"),
+		ClothText("model_help_tip", "Show how to import a character and turn a model into a cloth asset."), !!Preview);
+	return action;
+}
+
 void ClothAssetEditorPanel::Document::Draw(Context& ctx, Rect area, PanelHost& host)
 {
 	const auto& t = host.Theme();
@@ -105,7 +175,8 @@ void ClothAssetEditorPanel::Document::Draw(Context& ctx, Rect area, PanelHost& h
 		: ClothText("return_live", "Return to Live to edit the cloth.");
 	Rect toolbar { area.X + pad, area.Y + gap, std::max(h, area.W - pad * 2), h };
 	const bool narrow = toolbar.W < 480.f;
-	const float headerH = (narrow ? 2 : 1) * (h + gap) + gap;
+	const float browserY = toolbar.Y + (narrow ? 2 : 1) * (h + gap);
+	const float headerH = browserY - area.Y + (toolbar.W < 720.f ? 2 : 1) * (h + gap);
 	Wui::BarSurface(ctx, { area.X, area.Y, area.W, headerH }, t.PanelHeader, t.Border);
 	const float actionsW = std::min(680.f, toolbar.W);
 	Buttons file(ctx, t, { toolbar.X, toolbar.Y, actionsW, h }, narrow ? 3 : 6);
@@ -131,8 +202,10 @@ void ClothAssetEditorPanel::Document::Draw(Context& ctx, Rect area, PanelHost& h
 		Caption(ctx, { toolbar.X + actionsW + pad, toolbar.Y, toolbar.W - actionsW - pad, h },
 			(Dirty() ? "*  " : "") + Logical, Dirty() ? t.Warning : t.TextMuted, t.FontSizeBody, "cloth.file");
 
+	auto browse = DrawBrowser(ctx, { toolbar.X, browserY, toolbar.W, h }, t, editable);
 	if (!ready)
 	{
+		if (!browse.Open.empty()) { host.OpenAsset(browse.Open); return; }
 		if (reloadClick) Read();
 		Caption(ctx, { toolbar.X, area.Y + headerH + pad, toolbar.W, h }, Error, t.Danger, t.FontSizeBody, "cloth.error");
 		return;
@@ -157,7 +230,7 @@ void ClothAssetEditorPanel::Document::Draw(Context& ctx, Rect area, PanelHost& h
 	auto& map = *Pattern;
 	// The old inspector must still receive this frame's outside press.
 	// Otherwise text typed just before a tab change would be left pending.
-	AssetTab requestedTab = Tab;
+	AssetTab requestedTab = browse.Help ? AssetTab::Binding : Tab;
 	const bool drawFields = !compact || CompactFields;
 	using Layout = ClothPattern::View;
 	const bool wide = left.W >= 544.f;
@@ -326,8 +399,26 @@ void ClothAssetEditorPanel::Document::Draw(Context& ctx, Rect area, PanelHost& h
 			ClothAuthoring::AssetFields fields { Tab, Preview->Owner(), Current, Preview->Model() };
 			fields.Editable = editable && Preview->IsLive() && (Tab != AssetTab::Weights || Preview->CanEditPattern());
 			if (Tab == AssetTab::Weights) fields.RampStart = &map.RampStart;
-			ContentHeight = ClothAuthoring::DrawAssetFields(host, ctx,
-				{ side.X, scroll.Y - Scroll, width - pad - gap, scroll.H }, scroll, fields);
+			Rect fieldsArea { side.X, scroll.Y - Scroll, width - pad - gap, scroll.H };
+			if (Tab == AssetTab::Binding)
+			{
+				const auto guide = [&](const char* key, const char* fallback)
+				{
+					Caption(ctx, { fieldsArea.X, fieldsArea.Y, fieldsArea.W, h }, Wui::Tr(key, fallback),
+						t.TextMuted, t.FontSizeSmall, key);
+					fieldsArea.Y += h;
+				};
+				guide("cloth.guideRig", "The included mannequin has several detail levels (LODs).");
+				guide("cloth.guideImport", "Import a skinned GLB, glTF or FBX in the Content Browser.");
+				guide("cloth.guideTarget", "Choose its .wmodel above to preview the character.");
+				guide("cloth.guideShape", "More shapes: Hierarchy > Create Cloth > choose a shape.");
+				guide("cloth.guideMesh", "For custom cloth, select the model in the level.");
+				guide("cloth.guideConvert", "Hierarchy > Create Cloth > Use selected model.");
+				guide("cloth.guideSave", "Set the submesh, then Save As and Bind in Properties.");
+				fieldsArea.Y += gap;
+			}
+			ContentHeight = fieldsArea.Y - scroll.Y + Scroll
+				+ ClothAuthoring::DrawAssetFields(host, ctx, fieldsArea, scroll, fields);
 			if (Tab == AssetTab::Weights)
 			{
 				ContentHeight += gap;
@@ -343,7 +434,7 @@ void ClothAssetEditorPanel::Document::Draw(Context& ctx, Rect area, PanelHost& h
 			if (ContentHeight > scroll.H)
 				Wui::ScrollBar(ctx, Wui::HashId("cloth.scrollbar"), { scroll.X + width - pad, y, pad, scroll.H },
 					ContentHeight, scroll.H, Scroll, t, false);
-			if (fields.PreviewModel != Preview->Model()) Preview->SetModel(fields.PreviewModel);
+			if (fields.PreviewModel != Preview->Model()) browse.Model = fields.PreviewModel;
 			const auto& input = ctx.Input();
 			if (input.MouseClicked[0]) DragField.clear();
 			if (fields.Edited && fields.Editable)
@@ -353,6 +444,31 @@ void ClothAssetEditorPanel::Document::Draw(Context& ctx, Rect area, PanelHost& h
 	}
 
 	if (requestedTab != Tab) SelectTab(requestedTab);
+	if (browse.Help)
+	{
+		Scroll = 0;
+		if (compact) CompactFields = true;
+	}
+	if (!browse.Open.empty())
+	{
+		FinishStroke();
+		ctx.CloseAllPopups();
+		ctx.SetFocus(0);
+		host.OpenAsset(browse.Open);
+		return;
+	}
+	if (browse.Model && *browse.Model != Preview->Model() && editable && Preview->IsLive())
+	{
+		FinishStroke();
+		Error.clear();
+		if (Preview->SetModel(*browse.Model))
+		{
+			if (layout() == Layout::Pattern) map.Layout = wide ? Layout::Split : Layout::Scene;
+			CompactFields = false;
+			Preview->Fit();
+		}
+		else host.Notify(Preview->Error());
+	}
 	if (map.Apply != ClothPattern::Operation::None)
 	{
 		if (editable && Preview->CanEditPattern())

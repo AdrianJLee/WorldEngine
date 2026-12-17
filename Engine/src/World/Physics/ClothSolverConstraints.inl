@@ -460,6 +460,55 @@ void State::RefreshTethers()
 			}
 		}
 	}
+	// A supported open lip may have no sharp crack tip at all. Measure its
+	// exposed length along the surviving material graph, including both banks
+	// of a slit. Compare it with the two banks of a panel-width slit so
+	// extra sampling along a cut cannot increase the damping by itself.
+	LipExposure.clear();
+	if (!Mesh.EdgeDamage.empty())
+	{
+		std::vector<float> exposed;
+		for (size_t i = 0; i < Mesh.EdgeDamage.size(); ++i)
+		{
+			if (!Mesh.EdgeDamage[i]) continue;
+			const auto a = Mesh.Indices[i], b = Mesh.Indices[i%3 == 2 ? i-2 : i+1];
+			if (Tethers[a].Anchor == Invalid) continue;
+			if (exposed.empty()) exposed.resize(count, 0.f);
+			exposed[a] += glm::distance(particles[a].Rest, particles[b].Rest);
+		}
+		if (!exposed.empty())
+		{
+			LipExposure.resize(count, 0.f);
+			std::vector<uint32_t> panel;
+			for (uint32_t seed = 0; seed < count; ++seed)
+			{
+				if (exposed[seed] <= 0.f) continue;
+				panel.clear();
+				float length = 0.f, area = 0.f;
+				auto visit = [&](uint32_t v)
+				{
+					if (exposed[v] < 0.f) return;
+					length += exposed[v];
+					area += Area[v];
+					exposed[v] = -1.f;
+					panel.push_back(v);
+				};
+				visit(seed);
+				for (size_t j = 0; j < panel.size(); ++j)
+				{
+					const auto v = panel[j];
+					for (auto k = NeighbourOffsets[v]; k < NeighbourOffsets[v+1]; ++k)
+						visit(Neighbours[k].second);
+				}
+				// A flat pattern has no rest folds to support a free strip.
+				// On a shaped shell retain the existing curvature response
+				// until cuts expose more than a full panel-width opening.
+				const float openings = length / (2.f * std::sqrt(std::max(area, 1.e-12f)));
+				const float exposure = std::clamp(openings - (FlatPattern ? 0.f : 1.f), 0.f, 1.f);
+				for (auto v : panel) LipExposure[v] = exposure;
+			}
+		}
+	}
 	// Two damaged half edges pointing in the same direction meet at a
 	// crack tip. A pair pointing in opposite directions is an open lip.
 	// Follow only uncut neighbours. No shortcut may span the void.
@@ -613,6 +662,12 @@ void State::Predict(float h, float fraction)
 	auto& particles = Mesh.Particles;
 	const auto& material = Step->Material;
 	const float damping = std::exp(-std::max(material.Damping, 0.0f) * h);
+	// Unloaded strips lose energy relative to their moving suspension.
+	// Bound the additional loss to a time constant of at least 1/12 s.
+	// Zero material damping, a held sheet and free flight remain undamped
+	// by this term. Apply it to momentum before adding gravity and air.
+	const float lipLoss = LipExposure.empty() || Grab != Invalid ? 0.f :
+		1.f - std::exp(-std::clamp(8.f * material.Damping, 0.f, 12.f) * h);
 	const bool aerodynamics = material.AirDrag > 0.0f;
 	if (aerodynamics)
 	{
@@ -638,10 +693,14 @@ void State::Predict(float h, float fraction)
 				areaNormal = -areaNormal;
 				flux = -flux;
 			}
-			// Two-sided thin sheet: resolved normal pressure has a lift component
-			// perpendicular to the relative wind. The tangential term models drag.
+			// Slits bleed the coherent lift of an intact sheet. On an open
+			// strip only the normal airspeed builds pressure. Retaining full
+			// lift at grazing incidence pumps energy into a flipping lip.
+			const float exposure = LipExposure.empty() ? 0.f : LipExposure[f.V.x];
+			const float pressure = exposure >= 1.f ? flux / area2 :
+				glm::mix(std::sqrt(speed2 / area2), flux / area2, exposure);
 			const vec3 force = (0.5f * 1.225f / 3.0f * material.AirDrag * flux)
-				* (0.12f * air + 0.88f * areaNormal * std::sqrt(speed2 / area2));
+				* (0.12f * air + 0.88f * areaNormal * pressure);
 			Forces[f.V.x] += force;
 			Forces[f.V.y] += force;
 			Forces[f.V.z] += force;
@@ -658,7 +717,14 @@ void State::Predict(float h, float fraction)
 			n.X = glm::mix(p.PreviousTarget, p.Target, fraction);
 			return;
 		}
-		vec3 velocity = (p.Velocity + Step->Gravity * h) * damping;
+		vec3 velocity = p.Velocity;
+		if (lipLoss > 0.f && LipExposure[i] > 0.f)
+		{
+			const auto& support = particles[Tethers[i].Anchor];
+			const vec3 reference = (support.Target - support.PreviousTarget) / (h * Substeps);
+			velocity = reference + (velocity - reference) * (1.f - lipLoss * LipExposure[i]);
+		}
+		velocity = (velocity + Step->Gravity * h) * damping;
 		if (aerodynamics)
 		{
 			const vec3 dv = Forces[i] * (n.InvMass * h);
@@ -944,9 +1010,9 @@ void State::ProjectCutLoad(float h, float fraction)
 	// over-relaxation only while pulling, and stop on the local residual.
 	// LoadedEdges and NotchEdges exclude detached islands at construction.
 	const bool dense = DistributedDamage();
-	const int panelSweeps = dense ? 2 : 12;
+	const int panelSweeps = dense ? 4 : 12;
 	const int localSweeps = dense ? 1 : 3;
-	const int finishSweeps = dense ? 2 : 48;
+	const int finishSweeps = dense ? 8 : 48;
 	const float fabricLimit = Grab != Invalid && !breakable ? 1.002f : LipLimit();
 	const float relaxation = Grab == Invalid ? 1.f : 1.72f;
 	auto refine = [&](int sweeps)
@@ -1010,7 +1076,7 @@ void State::BoundCutStrain()
 	}
 	// A long damaged strip and a pile of disconnected triangles can
 	// coexist. Only recheck bonds incident on a displaced endpoint.
-	const uint8_t iterations = DistributedDamage() ? 8 : 96;
+	const uint8_t iterations = DistributedDamage() ? 24 : 96;
 	for (uint8_t pass = 2; pass <= iterations && !current.empty(); ++pass)
 	{
 		next.clear();

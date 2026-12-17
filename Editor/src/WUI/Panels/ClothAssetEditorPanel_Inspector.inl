@@ -58,7 +58,23 @@ float ClothAuthoring::DrawAssetFields(PanelHost& host, Wui::WuiContext& ctx, Wui
 			ui.Read({ "MeshRange", "Mesh / submesh", "Original binding range. A submesh of -1 includes the whole mesh." },
 				std::to_string(asset.SourceMeshIndex) + " / " + std::to_string(asset.TargetSubmesh));
 		}
-		if (component) DrawClothBones(ui, owner, *component, &fields);
+		if (component)
+		{
+			// A free-standing cloth has no physical bone target until the artist
+			// chooses one. Offer joints from the separate reference character
+			// without changing the solver's target or the document.
+			auto rig = *component;
+			if (!rig.TargetEntityUuid && !fields.PreviewModel.empty() && !owner.HasComponent<SkinnedMeshRendererComponent>())
+			{
+				const auto& registry = static_cast<const Scene&>(*owner.GetScene()).GetRegistry();
+				for (auto e : registry.view<SkinnedMeshRendererComponent, UUIDComponent>())
+				{
+					rig.TargetEntityUuid = uint64_t(registry.get<UUIDComponent>(e).ID);
+					break;
+				}
+			}
+			DrawClothBones(ui, owner, rig, &fields);
+		}
 	}
 	else if (component)
 	{

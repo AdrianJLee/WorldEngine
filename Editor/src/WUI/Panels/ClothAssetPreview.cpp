@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cctype>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -178,6 +179,7 @@ namespace World
 	{
 		Ref<Scene> Stage;
 		Entity Cloth, Ground, Stand, Character;
+		std::vector<Entity> Parts;
 		Draft Source;
 		std::string Logical, RigPath, Message;
 		Bounds Rest;
@@ -282,6 +284,22 @@ namespace World
 		void Show(size_t index, bool reference = false);
 		void Live();
 		void Replay();
+		void ClearStageHistory()
+		{
+			Take = {};
+			CheckedTopology = UINT64_MAX;
+			PatternMatches = false;
+			Selection.clear();
+			PatternHover = Hover = Pick = UINT32_MAX;
+			AdvanceOne = false;
+			LastTime = {};
+			CursorRadius = 0.f;
+		}
+		static bool FreeStanding(const ClothAuthoring::Fabric& asset)
+		{
+			return (asset.Shape < 2 || asset.Shape == 4 || asset.Shape == 5) &&
+				asset.AnchorBone.empty() && asset.Colliders.empty();
+		}
 		void Arrange();
 		bool BindModel(const std::string& logical);
 		bool ApplySource(bool reset);
@@ -303,16 +321,18 @@ namespace World
 		const float height = horizontal ? span * .48f : std::max(.06f, span * .08f);
 		const glm::vec3 offset(-Rest.Center().x, height - Rest.Min.y, -Rest.Center().z);
 		auto& cloth = Cloth.GetComponent<ClothComponent>();
-		Cloth.GetComponent<TransformComponent>().SetLocation(RigPath.empty() ? offset :
+		const bool independent = RigPath.empty() || FreeStanding(*Source);
+		Cloth.GetComponent<TransformComponent>().SetLocation(independent ? offset :
 			cloth.TargetEntityUuid ? glm::vec3(0.f) : BodyOffset);
 		Character.GetComponent<TransformComponent>().SetLocation(BodyOffset);
+		for (auto part : Parts) part.GetComponent<TransformComponent>().SetLocation(BodyOffset);
 		const float groundSpan = std::max(2.f, span) * 10.f;
 		auto& floor = Ground.GetComponent<TransformComponent>();
 		floor.SetLocation({0, -.5f, 0});
 		floor.SetScale({groundSpan, 1, groundSpan});
 
 		const bool table = Source->Shape == 4;
-		if (RigPath.empty() && (table || Source->Shape < 2))
+		if (independent && (table || Source->Shape < 2))
 		{
 			auto& support = Stand.GetComponent<TransformComponent>();
 			const float bar = std::max(.008f, span * .015f);
@@ -348,15 +368,55 @@ namespace World
 	{
 		const bool ownModel = Source->Shape == 6 && !logical.empty() && Source->Model == logical;
 		Asset::WModelData model;
+		std::vector<int32_t> visible;
 		int32_t range = 0;
 		bool skinned = false;
 		if (!logical.empty())
 		{
 			if (!Asset::WModelIO::ReadFile(logical, model, &Message)) return false;
+			// Imported models may keep alternate detail levels in one file.
+			// Exclude ranges used only by a lower-LOD node (or its children).
+			std::vector<uint8_t> detail(model.Meshes.size());
+			for (const auto& node : model.Nodes)
+			{
+				if (node.MeshIndex < 0 || size_t(node.MeshIndex) >= detail.size()) continue;
+				bool lower = false;
+				const auto* parent = &node;
+				for (size_t depth = 0; depth < model.Nodes.size() && !lower; ++depth)
+				{
+					std::string name = parent->Name;
+					std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+					const auto tag = name.rfind("lod");
+					if (tag != std::string::npos)
+					{
+						size_t i = tag + 3;
+						while (i < name.size() && (name[i] == '_' || name[i] == ' ' || name[i] == '-')) ++i;
+						for (; i < name.size() && name[i] >= '0' && name[i] <= '9'; ++i)
+							if (name[i] != '0') lower = true;
+					}
+					if (parent->Parent < 0 || size_t(parent->Parent) >= model.Nodes.size()) break;
+					parent = &model.Nodes[parent->Parent];
+				}
+				detail[node.MeshIndex] |= lower ? 1 : 2;
+			}
 			const auto hasSkin = [&](const Asset::WModelMeshRange& mesh)
 			{
-				return mesh.SkinIndex >= 0 && size_t(mesh.SkinIndex) < model.Skins.size() &&
-					!model.Skins[mesh.SkinIndex].JointNodes.empty();
+				if (mesh.SkinIndex < 0 || size_t(mesh.SkinIndex) >= model.Skins.size() ||
+					model.Skins[mesh.SkinIndex].JointNodes.empty()) return false;
+				const auto weighted = [](const auto& vertices, size_t i)
+				{
+					return i < vertices.size() && glm::any(glm::greaterThan(vertices[i].Weights, glm::vec4(0.f)));
+				};
+				for (size_t j = mesh.FirstSubmesh; j < size_t(mesh.FirstSubmesh) + mesh.SubmeshCount &&
+					j < model.Submeshes.size(); ++j)
+				{
+					const auto& part = model.Submeshes[j];
+					const size_t end = std::min(model.Indices.size(), size_t(part.IndexOffset) + part.IndexCount);
+					for (size_t k = part.IndexOffset; k < end; ++k)
+						if (weighted(model.SkinVertices, model.Indices[k]) || weighted(model.SkinVertices1, model.Indices[k]))
+							return true;
+				}
+				return false;
 			};
 			if (ownModel)
 			{
@@ -366,7 +426,10 @@ namespace World
 			}
 			else
 			{
-				const auto found = std::find_if(model.Meshes.begin(), model.Meshes.end(), hasSkin);
+				const auto found = std::find_if(model.Meshes.begin(), model.Meshes.end(), [&](const auto& mesh)
+				{
+					return detail[&mesh - model.Meshes.data()] != 1 && hasSkin(mesh);
+				});
 				if (found == model.Meshes.end())
 				{
 					Message = Wui::Tr("cloth.preview.no_skin", "Select a model with a skeleton and skin weights.");
@@ -375,11 +438,23 @@ namespace World
 				range = static_cast<int32_t>(found - model.Meshes.begin());
 				skinned = true;
 			}
+			if (size_t(range) < model.Meshes.size()) visible.push_back(range);
+			if (skinned)
+			{
+				const auto& joints = model.Skins[model.Meshes[range].SkinIndex].JointNodes;
+				for (size_t i = 0; i < model.Meshes.size(); ++i)
+				{
+					const auto& part = model.Meshes[i];
+					if (i == size_t(range) || detail[i] == 1 || !hasSkin(part)) continue;
+					if (model.Skins[part.SkinIndex].JointNodes == joints) visible.push_back(int32_t(i));
+				}
+			}
 		}
 
 		Cloth.RemoveComponent<SkinnedMeshRendererComponent>();
 		Cloth.RemoveComponent<MeshRendererComponent>();
 		Character.RemoveComponent<SkinnedMeshRendererComponent>();
+		for (auto part : Parts) part.RemoveComponent<SkinnedMeshRendererComponent>();
 		auto& cloth = Cloth.GetComponent<ClothComponent>();
 		cloth.TargetEntityUuid = 0;
 		RigPath = logical;
@@ -400,18 +475,40 @@ namespace World
 				mesh.Mesh = AssetRef::FromPath(logical);
 				mesh.MeshIndex = range;
 			}
-			if (!ownModel) cloth.TargetEntityUuid = uint64_t(Character.GetComponent<UUIDComponent>().ID);
 			BodyOffset.y = -model.Bounds.Min.y;
+			if (FreeStanding(*Source))
+			{
+				// A curtain hangs from its rail, not from the character's feet.
+				// Place a scale reference alongside it without adding ghost
+				// skeleton contacts at the cloth's local transform.
+				Bounds bounds;
+				for (const auto& v : Source->Vertices) bounds.Add(v.Position);
+				BodyOffset.x = (bounds.Max.x - bounds.Min.x) * .5f + .15f * bounds.Span() - model.Bounds.Min.x;
+				BodyOffset.z = -.5f * (model.Bounds.Min.z + model.Bounds.Max.z);
+			}
+			else if (!ownModel) cloth.TargetEntityUuid = uint64_t(Character.GetComponent<UUIDComponent>().ID);
 
 			// Only the visible bind-pose submeshes may block tools. In particular,
 			// never hit the original triangles replaced by the simulated garment.
-			if (size_t(range) < model.Meshes.size())
+			for (size_t i = 0; i < visible.size(); ++i)
 			{
-				const auto& mesh = model.Meshes[range];
+				if (i)
+				{
+					if (Parts.size() < i)
+					{
+						auto part = Entity::CreateEntity(Stage.get(), "Bind pose part");
+						part.AddComponent<TransformComponent>();
+						Parts.push_back(part);
+					}
+					auto& part = Parts[i - 1].AddComponent<SkinnedMeshRendererComponent>();
+					part.Mesh = AssetRef::FromPath(logical);
+					part.MeshIndex = visible[i];
+				}
+				const auto& mesh = model.Meshes[visible[i]];
 				for (size_t j = mesh.FirstSubmesh; j < size_t(mesh.FirstSubmesh) + mesh.SubmeshCount &&
 					j < model.Submeshes.size(); ++j)
 				{
-					if (ownModel && (cloth.TargetSubmesh < 0 || j == size_t(cloth.TargetSubmesh))) continue;
+					if (ownModel && !i && (cloth.TargetSubmesh < 0 || j == size_t(cloth.TargetSubmesh))) continue;
 					const auto& sub = model.Submeshes[j];
 					const size_t end = std::min(model.Indices.size(), size_t(sub.IndexOffset) + sub.IndexCount);
 					for (size_t k = sub.IndexOffset; k + 2 < end; k += 3)
@@ -422,8 +519,8 @@ namespace World
 							model.Vertices[c].Position + BodyOffset});
 					}
 				}
-				FinalizeOccluderMeshData(Body);
 			}
+			if (!Body.Tris.empty()) FinalizeOccluderMeshData(Body);
 		}
 		Arrange();
 		Orbit.FitPending = true;
@@ -482,7 +579,9 @@ namespace World
 		const bool changed = first || fit || s.Logical != logical || s.Source->Shape != draft->Shape ||
 			s.Source->Model != draft->Model || s.Source->SourceMeshIndex != draft->SourceMeshIndex ||
 			s.Source->TargetSubmesh != draft->TargetSubmesh || s.Source->Id != draft->Id;
-		const bool rebind = changed || s.Source->AnchorBone != draft->AnchorBone;
+		const bool moveRig = !changed && !s.RigPath.empty() &&
+			State::FreeStanding(*s.Source) != State::FreeStanding(*draft);
+		const bool rebind = changed || moveRig || s.Source->AnchorBone != draft->AnchorBone;
 		s.Logical = logical;
 		s.Source = std::move(draft);
 		auto& cloth = s.Cloth.GetComponent<ClothComponent>();
@@ -495,12 +594,10 @@ namespace World
 			auto& physics = s.Cloth.GetComponent<ClothInteractionComponent>();
 			physics.Tearing = cloth.Shape == 0;
 		}
+		if (changed || moveRig) s.ClearStageHistory();
+		if (moveRig && !s.BindModel(s.RigPath)) return false;
 		if (changed)
 		{
-			s.Take = {};
-			s.CheckedTopology = 0;
-			s.Selection.clear();
-			s.PatternHover = s.Hover = s.Pick = UINT32_MAX;
 			// Explicit reloads can replace the source while preserving its UUID.
 			// Rebuild the binding against that source, not the old working copy.
 			if (!first) ClothSystem::ClearPreviewAsset(*s.Stage, s.Cloth);
@@ -528,13 +625,54 @@ namespace World
 	bool ClothAssetPreview::SetModel(const std::string& logical)
 	{
 		auto& s = *m_State;
-		if (!s.Source) return false;
+		if (!s.Source || !s.Take.Live() || s.Action != State::Drag::None) return false;
 		s.Message.clear();
-		s.Finish();
-		if (!s.BindModel(logical)) return false;
-		s.Live();
-		s.Take = {};
-		return s.ApplySource(true);
+		if (logical.empty() && (!s.Source->AnchorBone.empty() || !s.Source->Colliders.empty()))
+		{
+			s.Message = Wui::Tr("panel.cloth.rig_required", "Select another character or clear the anchor and bone capsules before removing this one.");
+			return false;
+		}
+		// Resolve the actual garment mapping, joint names and collision bones on
+		// an isolated, unrendered stage. A failed attempt must never reset the
+		// current solver, cuts, recording, selection or camera.
+		State trial;
+		trial.Source = s.Source;
+		trial.Logical = s.Logical;
+		trial.Running = s.Running;
+		trial.Cloth.GetComponent<ClothComponent>() = s.Cloth.GetComponent<ClothComponent>();
+		trial.Cloth.GetComponent<ClothInteractionComponent>() = s.Cloth.GetComponent<ClothInteractionComponent>();
+		trial.Cloth.GetComponent<ClothDamageComponent>() = s.Cloth.GetComponent<ClothDamageComponent>();
+		if (!trial.BindModel(logical) || !trial.ApplySource(true))
+		{
+			s.Message = trial.Message;
+			if (s.Message.empty() && trial.Frame()) s.Message = trial.Frame()->Error;
+			if (s.Message.empty()) s.Message = Wui::Tr("panel.cloth.incompatible", "This character does not match the garment's bones.");
+			return false;
+		}
+
+		// Publish the validated stage itself. No second disk read or fallible
+		// rebind after validation. Keep this frame's renderer, texture registry
+		// slot and tool workspace alive, including references held by the panel.
+		auto& work = ClothAuthoring::For(s.Cloth);
+		auto& initialized = ClothAuthoring::For(trial.Cloth);
+		std::swap(work.Owner, initialized.Owner);
+		work.Preview = s.Source;
+		work.PreviewTopology = initialized.PreviewTopology;
+		work.Base.reset();
+		work.Error.clear();
+		std::swap(s.Stage, trial.Stage);
+		std::swap(s.Cloth, trial.Cloth);
+		std::swap(s.Character, trial.Character);
+		std::swap(s.Stand, trial.Stand);
+		std::swap(s.Ground, trial.Ground);
+		s.Parts = std::move(trial.Parts);
+		s.RigPath = std::move(trial.RigPath);
+		s.Body = std::move(trial.Body);
+		s.BodyOffset = trial.BodyOffset;
+		s.Rest = trial.Rest;
+		s.ClearStageHistory();
+		s.Orbit.FitPending = true;
+		return true;
 	}
 
 	bool ClothAssetPreview::Playing() const { return m_State->Running; }

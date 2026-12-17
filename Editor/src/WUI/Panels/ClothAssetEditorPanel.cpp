@@ -1,5 +1,6 @@
 #include "WUI/Panels/ClothAssetEditorPanel.h"
 #include "WUI/Panels/ClothAssetPreview.h"
+#include "WUI/Common/EditorAssetCatalog.h"
 
 #include "World/Core/KeyCodes.h"
 #include "World/Renderer/Renderer.h"
@@ -99,6 +100,14 @@ namespace World
 		bool ChangedOnDisk = false;
 
 		bool Dirty() const { return Current != Saved; }
+
+		struct Browse
+		{
+			std::string Open;
+			std::optional<std::string> Model;
+			bool Help = false;
+		};
+		Browse DrawBrowser(Context& ctx, Rect row, const Wui::WuiTheme& theme, bool editable);
 
 		void SourceStatus(bool baseline)
 		{

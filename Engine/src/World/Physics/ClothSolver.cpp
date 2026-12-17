@@ -248,6 +248,9 @@ namespace World::ClothDetail
 		std::vector<LipConstraint> Bridges;
 		// Small static stencil of intact bonds around supported slit tips.
 		std::vector<uint32_t> NotchEdges;
+		// Per connected, supported panel. A detached scrap must not change
+		// the loss factor on a neighbouring garment or a different panel.
+		std::vector<float> LipExposure;
 		std::vector<uint8_t> AttachedAtRest, Released;
 		std::vector<uint32_t> LooseIsland, LooseEdges;
 		std::vector<Fragment> Pieces;
@@ -272,9 +275,8 @@ namespace World::ClothDetail
 		bool WokeOnContact = false;
 		void RestoreAwake();
 		std::vector<uint32_t> LoadedEdges;
-		// Many overlapping crack-tip stencils can cover almost the entire
-		// supported sheet. Do not let inactive cuts of a shredded panel
-		// raise the substep rate for all of its collision partners.
+		// Overlapping crack-tip stencils can cover most of a shredded sheet.
+		// Limit the extra stretch passes independently of the time grid.
 		bool DistributedDamage() const
 		{
 			return Grab == Invalid && Mesh.Performance.AutoPerformance &&
@@ -334,7 +336,7 @@ namespace World::ClothDetail
 		std::vector<State*> Batch;
 		using WorkItem = std::pair<State*, uint32_t>;
 		std::vector<WorkItem> Waves[2], ContactJobs;
-		uint32_t Substeps = 0, Order = 0, WorkCount = 0;
+		uint32_t Substeps = 0, Passes = 0, Order = 0, WorkCount = 0;
 		std::vector<std::pair<uint32_t, uint32_t>> Roots;
 		std::vector<PairWork> Work;
 		uint32_t Grab = Invalid;
@@ -601,7 +603,7 @@ namespace World
 		{
 			// A one-step fallback aliases the stiff modes of a supported slit.
 			// Detached debris can still use the single swept step.
-			s->Substeps = std::clamp(s->Step->Substeps, s->NotchEdges.empty() || s->DistributedDamage() ? 1u : 2u, 64u);
+			s->Substeps = std::clamp(s->Step->Substeps, s->LipExposure.empty() ? 1u : 2u, 64u);
 			largest = std::max(largest, s->Substeps);
 			smallest = std::min(smallest, s->Substeps);
 		}
@@ -644,7 +646,8 @@ namespace World
 				s->Begin(in.Material.Density);
 				particleCount += s->Nodes.size();
 				largestSheet = std::max(largestSheet, s->Nodes.size());
-				iterations = std::max(iterations, std::min(in.Iterations, 64u));
+				s->Passes = std::clamp(in.Iterations, s->LipExposure.empty() ? 1u : 3u, 64u);
+				iterations = std::max(iterations, s->Passes);
 				s->BodyIndices.clear();
 				for (const auto& shape : in.Colliders)
 				{
@@ -814,8 +817,7 @@ namespace World
 					s.PrepareSweeps(before, after);
 					s.Predict(h, after);
 					if (!perSheet) return;
-					const auto passes = std::clamp(s.Step->Iterations, 1u, 64u);
-					for (uint32_t k = 0; k < passes; ++k)
+					for (uint32_t k = 0; k < s.Passes; ++k)
 					{
 						// Match the order of the parallel waves, including the
 						// serial tail for constraints spanning multiple blocks.
@@ -839,7 +841,7 @@ namespace World
 						run(static_cast<uint32_t>(wave.size()), [&](uint32_t i)
 						{
 							const auto [s, block] = wave[i];
-							if (k >= std::max(1u, s->Step->Iterations)) return;
+							if (k >= s->Passes) return;
 							if (block != Invalid)
 								s->ProjectBlock(h, k == 0, s->Blocks[block]);
 							else
@@ -848,7 +850,7 @@ namespace World
 						});
 					each([&](State& s)
 					{
-						if (k < std::max(1u, s.Step->Iterations))
+						if (k < s.Passes)
 						{
 							if (!s.Blocks.empty()) s.ProjectBlock(h, k == 0, s.Blocks.back());
 							s.ProjectSupports(h, after, k == 0);

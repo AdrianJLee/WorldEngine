@@ -58,7 +58,7 @@ namespace
 		}
 	};
 
-	size_t Islands(const ClothSolver& solver)
+	size_t Islands(const ClothSolver& solver, std::vector<uint8_t>* supported = nullptr)
 	{
 		std::vector<size_t> parent(solver.Particles.size());
 		std::iota(parent.begin(), parent.end(), size_t(0));
@@ -82,6 +82,16 @@ namespace
 		size_t count = 0;
 		for (size_t i = 0; i < parent.size(); ++i)
 			count += root(i) == i;
+		if (supported)
+		{
+			supported->assign(parent.size(), 0);
+			for (size_t i = 0; i < parent.size(); ++i)
+			{
+				const auto& weights = solver.Particles[i].Weights;
+				if (weights.Pin >= 1.f || weights.MaxDistance <= 0.f) (*supported)[root(i)] = 1;
+			}
+			for (size_t i = 0; i < parent.size(); ++i) (*supported)[i] = (*supported)[root(i)];
+		}
 		return count;
 	}
 
@@ -1465,6 +1475,116 @@ namespace
 		}
 	}
 
+	// Open slits, acute tips and a long hanging tongue on the pleated
+	// ClothShowcase curtain. Sample the material surface, not a flat plane.
+	void CheckHangingLips(const Asset::ClothAsset& data)
+	{
+		const auto sheet = Particles(data);
+		constexpr int cols = 29;
+		Require(sheet.size() == cols*cols && sheet[cols].UV.y > sheet[0].UV.y, "showcase curtain grid changed");
+		auto point = [&](float x, float y)
+		{
+			const int i = std::min(cols-2, int(x)), j = std::min(cols-2, int(y));
+			const int v = i + j*cols;
+			return glm::mix(glm::mix(sheet[v].Rest, sheet[v+1].Rest, x-i),
+				glm::mix(sheet[v+cols].Rest, sheet[v+cols+1].Rest, x-i), y-j);
+		};
+		for (int test = 0; test < 4; ++test)
+		{
+			const bool pressure = test < 2, breeze = (test & 1) != 0;
+			ClothSolver cloth;
+			ClothStep input;
+			input.Material = data.Fabric;
+			input.Tearing = true;
+			input.Substeps = pressure ? 1 : 2;
+			input.Iterations = pressure ? 2 : 3;
+			cloth.Performance.Pressure = pressure ? 1.f : 0.f;
+			Require(cloth.Initialize(sheet, data.Indices, data.Fabric, false, true), "slit setup");
+			const double mass = Totals(cloth).Mass;
+			auto cut = [&](float x, float y, float endX, float endY)
+			{
+				std::vector<vec3> path;
+				const int n = int(std::max(std::abs(x-endX), std::abs(y-endY))*1.5f) + 1;
+				for (int i = 0; i <= n; ++i)
+				{
+					const float t = float(i)/n;
+					path.push_back(point(x+t*(endX-x), y+t*(endY-y)));
+				}
+				Require(cloth.CutStroke(path, .012f) > 0, "stroke missed pleated curtain");
+			};
+			cut(28, 8.1f, 24.15f, 8.68f);
+			cut(28, 14.3f, 20.45f, 16.74f);
+			cut(4.05f, 8.85f, 15.48f, 7.18f);
+			cut(11.8f, 12.4f, 18.24f, 10.2f);
+			cut(0, 11.05f, 8.75f, 12.17f);
+			cut(8.5f, 12.7f, 14.1f, 22.95f);
+			cut(14.1f, 22.95f, 22.04f, 15.87f);
+			cut(23.35f, 17.01f, 27.1f, 21.1f);
+			cut(27.1f, 21.1f, 26.5f, 28.f);
+			// Fixture coordinates relative to the rod (entity 007). The floor
+			// is at world zero and entity 011 supplies the studio cross breeze.
+			ClothCollider floor;
+			floor.Kind = ClothColliderKind::Box;
+			floor.A = floor.OldA = vec3(0, -1.88f, 0);
+			floor.HalfExtents = {3, .1f, 3};
+			floor.Friction = .5f;
+			input.Colliders = {floor};
+			float peak = 0, low = 1.e9f, high = -1.e9f;
+			double rms = 0;
+			std::vector<uint8_t> supported;
+			std::vector<vec3> older;
+			uint64_t revision = 0;
+			constexpr int samples = 120;
+			for (int tick = 0; tick < 600; ++tick)
+			{
+				if (breeze)
+					for (auto& p : cloth.Particles)
+					{
+						const float r = glm::length(p.Position + vec3(.31f, .58f, -.09f)) / 3.5f;
+						const float speed = 2.35f * std::pow(std::max(0.f, 1.f-r), 1.25f)
+							* (1.f + .14f * std::sin(tick*Dt*2.8f - 4.f*r));
+						p.Wind = glm::normalize(vec3(.64f, .07f, .77f)) * speed;
+					}
+				Tick(cloth, input);
+				if (tick < 600-samples-1) continue;
+				if (older.empty())
+				{
+					Islands(cloth, &supported);
+					older.reserve(supported.size());
+					for (const auto& p : cloth.Particles) older.push_back(p.Previous);
+					revision = cloth.TopologyRevision;
+					continue;
+				}
+				Require(revision == cloth.TopologyRevision && older.size() == cloth.Particles.size(),
+					"unforced crack still growing after eight seconds");
+				double square = 0, weight = 0;
+				for (size_t i = 0; i < older.size(); ++i)
+				{
+					if (!supported[i]) continue;
+					const auto& p = cloth.Particles[i];
+					const float d = glm::length(p.Position - 2.f*p.Previous + older[i]);
+					Require(std::isfinite(d), "invalid suspended lip");
+					older[i] = p.Previous;
+					peak = std::max(peak, d);
+					square += p.Mass*d*d;
+					weight += p.Mass;
+				}
+				Require(weight > mass*.25 && supported[8*cols+28], "lost suspended test region");
+				rms += std::sqrt(square/weight);
+				const float z = cloth.Particles[8*cols+28].Position.z;
+				low = std::min(low, z);
+				high = std::max(high, z);
+			}
+			const float thickness = data.Fabric.Thickness;
+			std::cout << "Nine cuts pressure=" << pressure << " breeze=" << breeze << " peak=" << peak
+				<< " m mean RMS=" << rms/samples << " m right lip travel=" << high-low << " m\n";
+			Require(std::abs(Totals(cloth).Mass - mass) < mass*1.e-6, "slits lost mass");
+			Require(peak < (breeze ? 2.5f : .5f)*thickness && rms/samples < thickness*(breeze ? .02f : .003f),
+				"sustained chatter on suspended cut edges");
+			if (breeze) Require(high-low > thickness, "wind no longer moves the supported lip");
+		}
+	}
+
 	void CheckCutStroke(const Asset::ClothAsset& data)
 	{
 		auto particles = Particles(data);
@@ -1936,6 +2056,7 @@ int main(int argc, char** argv)
 		if (argc == 2 && std::string(argv[1]) == "--cut-release")
 		{
 			CheckCutRelease(data);
+			CheckHangingLips(data);
 			return 0;
 		}
 		CheckMotion(data);
