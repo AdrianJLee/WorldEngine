@@ -150,8 +150,18 @@ void State::PrepareGrip(float dt)
 	// to the much lighter fragment on the next tick.
 	const vec3 travel = requested + GripOffset - GrabStart;
 	const float speed = std::clamp((CanTear() ? 115.f : 58.f) * scale / std::sqrt(resistance), 1.f, 8.f);
+	float reach = speed * dt;
+	if (tether.Anchor != Invalid && (Step->SelfCollision || Step->InterCollision) && !CanTear())
+	{
+		// Feed a supported fold through the hand in increments smaller than
+		// a cell. A narrow cut sliver still moves with the surrounding palm.
+		// A breakable bond must still receive the full traction, including
+		// a transverse pull whose chord to the anchor is initially slack.
+		const float pitch = std::max(GripPitch, .4f * radius);
+		reach = std::min(reach, .5f * pitch * Substeps);
+	}
 	const float len = glm::length(travel);
-	GripTravel = len > speed * dt ? travel * (speed * dt / len) : travel;
+	GripTravel = len > reach ? travel * (reach / len) : travel;
 	GripGoal = GrabStart + GripTravel;
 }
 

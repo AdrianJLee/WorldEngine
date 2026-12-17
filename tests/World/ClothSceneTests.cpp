@@ -1193,6 +1193,195 @@ namespace
 		scene->OnRuntimeStop();
 	}
 
+	// Check the published surface independently of the solver's pressure
+	// counters. A segment crossing an open triangle on either garment is a
+	// real penetration. Merely touching at a vertex or edge is allowed.
+	bool LayersCross(const ClothFrame& a, const ClothFrame& b)
+	{
+		struct Face
+		{
+			glm::vec3 P[3], Lo, Hi;
+			Face(const ClothFrame& f, size_t off)
+			{
+				for (int i=0; i<3; ++i) P[i] = f.Positions[f.Indices[off+i]];
+				Lo = glm::min(glm::min(P[0],P[1]),P[2]);
+				Hi = glm::max(glm::max(P[0],P[1]),P[2]);
+			}
+			bool Pierces(const Face& other) const
+			{
+				using glm::dvec3;
+				const dvec3 origin(other.P[0]), u = dvec3(other.P[1])-origin, v = dvec3(other.P[2])-origin;
+				const auto n = glm::cross(u,v);
+				const double n2 = glm::dot(n,n);
+				if (n2 < 1e-28) return false;
+				const double tolerance = 1e-6 * std::sqrt(n2);
+				for (int i=0; i<3; ++i)
+				{
+					const auto p = dvec3(P[i])-origin, q = dvec3(P[(i+1)%3])-origin;
+					const double s = glm::dot(p,n), t = glm::dot(q,n);
+					if (std::min(s,t) >= -tolerance || std::max(s,t) <= tolerance) continue;
+					const auto hit = p + (q-p)*(s/(s-t));
+					const double x = glm::dot(glm::cross(hit,v),n), y = glm::dot(glm::cross(u,hit),n);
+					if (x>0 && y>0 && x+y<n2) return true;
+				}
+				return false;
+			}
+		};
+		std::vector<Face> faces;
+		faces.reserve(b.Indices.size()/3);
+		for (size_t i=0; i<b.Indices.size(); i+=3) faces.emplace_back(b,i);
+		std::sort(faces.begin(),faces.end(),[](const Face& x, const Face& y) { return x.Lo.y < y.Lo.y; });
+		for (size_t i=0; i<a.Indices.size(); i+=3)
+		{
+			const Face x(a,i);
+			for (const auto& y : faces)
+			{
+				if (y.Lo.y > x.Hi.y) break;
+				if (y.Hi.y < x.Lo.y || y.Lo.x > x.Hi.x || y.Hi.x < x.Lo.x || y.Lo.z > x.Hi.z || y.Hi.z < x.Lo.z) continue;
+				if (x.Pierces(y) || y.Pierces(x)) return true;
+			}
+		}
+		return false;
+	}
+
+	// Two damaged layers are an entirely different contact problem from two
+	// intact hems. Keep the actual skirt seam, animation, wind and body shapes
+	// alive throughout. Release the same hand before reaching for the next layer.
+	void DamagedGarments(WorldContext& context, bool byHand)
+	{
+		auto scene = Load(context);
+		scene->SetActiveDataLayers(3);
+		auto cape = Actor(*scene,5), skirt = Actor(*scene,6);
+		for (auto e : {cape,skirt})
+		{
+			auto& settings = e.GetComponent<ClothInteractionComponent>();
+			CHECK(settings.SelfCollision && settings.InterCollision && settings.CollideSkeleton && settings.Cutting);
+			if (byHand)
+			{
+				settings.Tearing = 1;
+				e.GetComponent<ClothDamageComponent>().LimitedTearing = 1;
+			}
+		}
+		scene->OnRuntimeStart();
+		auto tick = [&] {
+			scene->OnFixedUpdate(Timestep(Dt));
+			scene->OnUpdateRuntime(Timestep(Dt));
+			ClothSystem::PrepareFrame(*scene,0.f);
+		};
+		for (int i=0; i<60; ++i) tick();
+		const auto area = [](const ClothFrame& f) {
+			double a = 0;
+			const auto& p = f.Positions;
+			for (size_t k=0; k<f.Indices.size(); k+=3)
+			{
+				const auto* v = f.Indices.data()+k;
+				a += .5*glm::length(glm::cross(p[v[1]]-p[v[0]],p[v[2]]-p[v[0]]));
+			}
+			return a;
+		};
+		const auto drop = [&](Entity e) {
+			const auto& c = e.GetComponent<ClothComponent>();
+			const auto& p = Frame(*scene,e).Positions;
+			float result = 0;
+			for (int i=0; i<c.Columns; ++i)
+				result += p[i].y - p[(c.Rows-1)*c.Columns+i].y;
+			return result / c.Columns;
+		};
+		const double reference[] = {area(Frame(*scene,cape)),area(Frame(*scene,skirt))};
+		const float drape[] = {drop(cape),drop(skirt)};
+		const auto damage = [&](Entity e, int first, int last, float y0, float y1) {
+			const auto& c = e.GetComponent<ClothComponent>();
+			const auto& f = Frame(*scene,e);
+			CHECK(first>=0 && last<c.Columns && y0+1<c.Rows && y1+1<c.Rows);
+			if (byHand)
+			{
+				// Pull a short, anchored load path past the material's yield point.
+				const int id = 4*c.Columns + (first+last)/2;
+				const auto start = f.Positions[id];
+				for (int i=1; i<=24 && !f.TornEdges; ++i)
+				{
+					CHECK(ClothSystem::Grab(*scene,e,id,start+glm::vec3(.24f,-.52f,.27f)*(c.Length*i/24.f)));
+					tick();
+				}
+				CHECK(ClothSystem::Release(*scene,e));
+				CHECK(f.TornEdges && f.TornLength>0 && f.TornLength<=e.GetComponent<ClothDamageComponent>().LocalTearLimit);
+				return;
+			}
+			std::vector<glm::vec3> path;
+			for (int x=first; x<=last; ++x)
+			{
+				const float y = glm::mix(y0,y1,float(x-first)/(last-first));
+				const int id = int(y)*c.Columns+x;
+				path.push_back(glm::mix(f.Positions[id],f.Positions[id+c.Columns],y-int(y)));
+			}
+			CHECK(ClothSystem::CutStroke(*scene,e,path,.012f)>0 && f.CutSegments>0);
+		};
+		damage(cape,0,16,21.33f,15.64f);
+		tick();
+		damage(skirt,12,36,9.29f,15.6f);
+		for (int i=0; i<12; ++i) tick();
+		const auto& a = Frame(*scene,cape);
+		const auto& b = Frame(*scene,skirt);
+		const auto cuts = a.CutSegments+b.CutSegments;
+		uint32_t peak=0, loaded=0;
+		float maxMotion=0;
+		constexpr int repetitions = 20;
+		for (int cycle=0; cycle<repetitions; ++cycle)
+		{
+			const bool outer = cycle%2 == 0;
+			auto owner = outer ? cape : skirt;
+			const int id = outer ? 22*cape.GetComponent<ClothComponent>().Columns+11 :
+				16*skirt.GetComponent<ClothComponent>().Columns+19;
+			const auto& f = outer ? a : b;
+			const auto start = f.Positions[id];
+			float travel=0;
+			for (int i=1; i<=48; ++i)
+			{
+				const float t = float(i)/48, sign = outer ? 1.f : -1.f;
+				const float lift = std::sin(t*3.14159265f);
+				const glm::vec3 delta(sign*.59f*std::sin(t*6.2831853f), .40f*lift, -sign*.13f*lift);
+				if (!ClothSystem::Grab(*scene,owner,id,start+delta)) CHECK(f.GripSlipped);
+				tick();
+				travel = std::max(travel,glm::length(f.Positions[id]-start));
+				CHECK(a.LayerContacts == b.LayerContacts);
+				loaded += a.LayerContacts>0;
+				peak = std::max(peak,a.LayerContacts);
+				maxMotion = std::max(maxMotion,std::max(a.MaxSpeed,b.MaxSpeed));
+			}
+			CHECK(travel > owner.GetComponent<ClothDamageComponent>().GrabRadius);
+			CHECK(ClothSystem::Release(*scene,owner));
+			for (int i=0; i<12; ++i) tick();
+		}
+		CHECK(loaded>0 && maxMotion>0);
+		// Inspect the last full second. A single fortuitously quiet frame
+		// cannot conceal contact growth or the loss of a hanging layer.
+		double lateContacts=0, lateSpeed=0;
+		for (int i=0; i<300; ++i)
+		{
+			tick();
+			CHECK(!a.GripSlipped && !b.GripSlipped && a.CutSegments+b.CutSegments==cuts);
+			if (i>=240)
+			{
+				if (i%12==11) CHECK(!LayersCross(a,b));
+				lateContacts += a.LayerContacts/60.;
+				lateSpeed += std::max(a.MaxSpeed,b.MaxSpeed)/60.;
+			}
+		}
+		std::cout << "Double damage " << (byHand?"tear":"cut") << " pulls=" << repetitions
+			<< " peak contacts=" << peak << " recovery contacts=" << lateContacts
+			<< " speed=" << lateSpeed << " area=" << area(a)/reference[0] << "," << area(b)/reference[1]
+			<< " drop=" << drop(cape)/drape[0] << "," << drop(skirt)/drape[1] << std::endl;
+		CHECK(lateContacts < .5*peak && lateSpeed < .35*maxMotion);
+		for (int i=0; i<2; ++i)
+		{
+			auto e = i==0 ? cape : skirt;
+			const auto& f = Frame(*scene,e);
+			CHECK((byHand ? f.TornEdges : f.CutSegments)>0);
+			CHECK(std::abs(area(f)/reference[i]-1.)<.08 && drop(e)>.8f*drape[i]);
+		}
+		scene->OnRuntimeStop();
+	}
+
 	void LoadBearing(WorldContext& context)
 	{
 		const auto free = Drop(context,false);
@@ -1231,6 +1420,8 @@ int main(int argc,char** argv)
 		LoadBearing(context);
 		MovingCurtain(context);
 		GarmentRecovery(context);
+		DamagedGarments(context,false);
+		DamagedGarments(context,true);
 		return 0;
 	}
 	catch (const std::exception& e)

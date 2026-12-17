@@ -667,6 +667,52 @@ namespace
 		clearance(first, 3);
 	}
 
+	// Put two pieces of the actual fabric inside the contact skin with no
+	// incident normal speed. Fixing an old overlap must not launch either
+	// piece or spend an imaginary friction impulse on their tangential slip.
+	void CheckLayerRecovery(const Asset::ClothAsset& data)
+	{
+		const Patch patch(data);
+		auto a = ContactInput(data), b = a;
+		a.Material.Friction = b.Material.Friction = 1.f;
+		const auto along = glm::normalize(patch.P[1].Rest - patch.P[0].Rest);
+		const float skin = data.Fabric.Thickness;
+		auto lower = patch.P, upper = patch.P;
+		const auto travel = .25f * skin * along;
+		for (auto& p : upper)
+		{
+			p.Position += skin * patch.Normal;
+			p.Rest = p.Target = p.PreviousTarget = p.Position;
+			p.Velocity = travel / Dt;
+		}
+		ClothSolver first, second;
+		Require(first.Initialize(lower, {0,1,2}, data.Fabric) && second.Initialize(upper, {0,1,2}, data.Fabric),
+			"overlapping cloth setup failed");
+		const auto momentum = Totals(second).Momentum;
+		ClothSolver* pair[] = {&first,&second};
+		ClothStep* inputs[] = {&a,&b};
+		ClothSolver::Advance(pair,inputs,2,Dt);
+		for (int i = 0; i < 3; ++i)
+		{
+			const auto& x = first.Particles[i];
+			const auto& y = second.Particles[i];
+			Require(glm::dot(y.Position - x.Position,patch.Normal) > skin,
+				"overlap correction did not move the sheets apart");
+			Require(glm::length(x.Velocity * Dt) < .001f * skin &&
+				glm::length(y.Velocity * Dt - travel) < .001f * skin,
+				"old compression launched the cloth or arrested free slip");
+			const auto centerShift = (x.Position - lower[i].Position) + (y.Position - upper[i].Position);
+			Require(glm::length(centerShift - travel) < .001f * skin, "overlap correction moved the centre of mass");
+		}
+		Require(glm::length(Totals(first).Momentum + Totals(second).Momentum - momentum) < .001 * glm::length(momentum),
+			"split contact lost momentum");
+		// Shared corner constraints divide the available correction. Measure
+		// convergence over multiple steps instead of demanding an instant pop.
+		for (int i = 1; i < 12; ++i) ClothSolver::Advance(pair,inputs,2,Dt);
+		Require(first.MaxPenetration < .1f * skin && second.MaxPenetration < .1f * skin,
+			"two freely sliding sheets retained their original compression");
+	}
+
 	void CheckEdgeCrossing(const Asset::ClothAsset& data)
 	{
 		// Rotate two copies of the same triangle around their first edges.
@@ -1437,6 +1483,7 @@ int main()
 			throw std::runtime_error("tablecloth.wcloth: " + error);
 		CheckTable(table);
 		CheckLayers(data);
+		CheckLayerRecovery(data);
 		CheckEdgeCrossing(data);
 		CheckFiberAxes(data);
 		CheckTopology(data);

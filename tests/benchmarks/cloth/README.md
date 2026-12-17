@@ -19,6 +19,21 @@ MSVC 的 Visual Studio 生成器默认对部分高频源码启用 Debug 优化�
 
 首次编译 OpenGL 的 SPIR-V 1.0 模块时，随引擎提供的 Slang 可能给出 `E50011`。仅当有对应的成功编译记录且诊断内容完全匹配时，测试会保留并报告该警告。其他标准错误输出仍会使编辑器测试失败。测试还要求布料计算管线成功创建、截图有效、模拟和 GPU 绘制都包含三件布料。
 
+## 双层破损后反复拖动
+
+在编辑器和独立运行时加上 `--garment-fold`，可复现披风和裙摆互相卷入后松手的情况。脚本在同一个 ClothShowcase 实例中分别斜切两件衣服，然后用一只手交替抓取两件衣服，往返拖动 48 个物理步、松手 12 步，重复 20 轮。最后再观察 300 个物理步。期间不复原布面，布帘、风、角色动画、自碰撞、层间碰撞和骨骼碰撞保持开启。
+
+```powershell
+python -B tests/benchmarks/cloth/run.py --build build/x64-Release --project-defaults --garment-fold --rounds 1 --seconds 26 --frames 5200 --warmup 190 --strict
+python -B tests/benchmarks/cloth/editor.py --build build/x64-Release --config Release --garment-fold --frames 5280 --warmup 180 --strict
+```
+
+动作在固定物理步开始前执行，不能同时使用 `--every-frame`。独立运行时需要至少 26 秒的计分窗口。编辑器按帧数计分，若没有覆盖最后的静置阶段，请提高 `--frames`。两条命令都支持 `--backend vulkan`。
+
+- `garment_cut`、`garment_pull`、`garment_release` 对应开口、拖动和每轮松手。`loaded_pulls` 只统计拖动中实际推进物理且衣物承受层间接触力的帧。
+- `garment_recovery` 覆盖最后一轮之后的 5 秒，之后的静置帧归入 `garment_settled`。对比 `cpu_active`、`layer_contacts`、`max_speed`、`depth_mm` 和完整帧时间可以区分求解开销与渲染等待。每个分位数组依次为 P50、P95、P99 和最大值。
+- 几何回归由 `World.ClothScene` 单独验证。它同时覆盖双层刀口和双层徒手撕裂，在末秒检查两件衣服的三角面穿越、悬垂、面积和运动衰减。`World.ClothSolver` 还验证初始重叠消解时的切向滑动与动量。
+
 ## 独立运行时
 
 先构建 Release 的 Runtime 和 Game。

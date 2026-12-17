@@ -50,7 +50,11 @@ def stage(build, folder, args, *, host="Runtime", config="Release"):
     manifest = project / "project.we.yaml"
     level = project / "assets/scenes/ClothShowcase.wlevel"
     script = project / "assets/scripts/levels/ClothStress.luau"
-    drive = (HERE / "Drive.luau").read_text(encoding="utf-8")
+    garments = getattr(args, "garment_fold", False)
+    drive = (HERE / ("Garments.luau" if garments else "Drive.luau")).read_text(encoding="utf-8")
+    if garments:
+        check(drive.count("local warmup = 240") == 1, "Missing garment warmup setting")
+        drive = drive.replace("local warmup = 240", f"local warmup = {args.warmup}")
     if args.every_frame:
         marker = "local driveEveryFrame = false"
         check(drive.count(marker) == 1, "Missing benchmark input cadence setting")
@@ -88,7 +92,7 @@ def launch(build, folder, args):
     config = dict(backend=args.backend, workers=args.workers, mask=args.mask,
                   present_wait=args.present_wait, frames=args.frames, seconds=args.seconds,
                   project_defaults=args.project_defaults, every_frame=args.every_frame,
-                  frame_timing=args.frame_timing,
+                  frame_timing=args.frame_timing, garment_fold=args.garment_fold,
                   warmup=args.warmup, size="2560x1440", bench=True, stress=True)
     write_json(folder / "settings.json", config)
     exe = build / "Runtime/Release/Runtime.exe"
@@ -189,6 +193,9 @@ def read_trace(folder, config, *, host="Runtime", edit_frames=0):
         check(required in raw, "Missing " + required)
     for failure in ("VUID-", "Validation Error", "script error:", "script failed:", "update error:"):
         check(failure not in raw, f"Error in {host} log: " + failure)
+    if config.get("garment_fold"):
+        check(raw.count("[garment-fold] cut=") == 2 and "[garment-fold] completed=20" in raw,
+              "Both garments must be cut and complete 20 alternating pulls")
 
     cpu, gpu, swaps, swipes = {}, {}, {}, set()
     growths = defaultdict(int)
@@ -324,6 +331,23 @@ def window_metrics(rows):
     return full
 
 
+GARMENT_PHASES = ("garment_cut", "garment_pull", "loaded_pulls", "garment_release",
+                  "garment_recovery", "garment_settled")
+
+
+def garment_groups(rows):
+    groups = defaultdict(list)
+    for row in rows:
+        groups[row["phase"]].append(row)
+        if row["steps"] and row["layer_contacts"] > 0 and row["phase"] == "garment_pull":
+            groups["loaded_pulls"].append(row)
+    for name in GARMENT_PHASES:
+        check(groups[name], "Missing damaged garment phase: " + name + ". Try more frames.")
+    check(sum(r["steps"] for r in groups["garment_recovery"]) >= 295, "Missing post-release ticks")
+    check(min(r["cuts"] for r in groups["garment_recovery"]) > 0, "Garments reset after release")
+    return groups
+
+
 def collect(folder):
     config = json.loads((folder / "settings.json").read_text(encoding="utf-8"))
     frames = read_trace(folder, config)
@@ -337,7 +361,7 @@ def collect(folder):
         rows.append(row)
         seconds += row["interval_ms"] / 1000
     check(seconds >= config["seconds"], "Not enough frames for this machine. Raise --frames.")
-    groups = destruction_groups(frames, rows)
+    groups = garment_groups(rows) if config.get("garment_fold") else destruction_groups(frames, rows)
     full = window_metrics(rows)
     result = dict(settings=config, sha256=digest(folder / "frames.csv"), frame_offset=0,
                   full_window=True, all=full, phases={k: metrics(v) for k, v in groups.items()})
@@ -369,6 +393,8 @@ def main():
                         help="Keep template quality, VSync, wait and worker defaults unless explicitly overridden")
     parser.add_argument("--every-frame", action="store_true",
                         help="Drive a stroke or grab every rendered frame, keeping the simulation at 60 Hz")
+    parser.add_argument("--garment-fold", action="store_true",
+                        help="Cut both garments, pull 20 times and track recovery for five seconds")
     parser.add_argument("--frame-timing", action="store_true", help="Also log renderer frame timing breakdowns")
     parser.add_argument("--workers", type=int)
     parser.add_argument("--mask", default=0, type=lambda s: int(s, 0),
@@ -377,6 +403,8 @@ def main():
                         help="Optional frame wait in milliseconds (default OpenGL 4, Vulkan 6)")
     parser.add_argument("--strict", action="store_true", help="Fail if any frame exceeds 1/60 second")
     args = parser.parse_args()
+    if args.garment_fold and (args.every_frame or args.seconds < 26):
+        parser.error("--garment-fold requires fixed-rate input and at least 26 measured seconds")
     if args.workers is None and not args.project_defaults:
         args.workers = 8
     if args.present_wait is None and not args.project_defaults:
@@ -412,8 +440,10 @@ def main():
     display("all", full)
     print("Minimum completions in a rolling second:", full["rolling_fps_min"],
           "Longest over-budget streak:", full["longest_over_budget"])
-    for name in ("changed_cuts", "consecutive_cuts", "consecutive_cut_inputs", "fast_cut", "changed_tears", "consecutive_tears",
-                 "consecutive_tear_steps", "entangle", "untangle", "three_way_contact"):
+    names = GARMENT_PHASES if args.garment_fold else (
+        "changed_cuts", "consecutive_cuts", "consecutive_cut_inputs", "fast_cut", "changed_tears", "consecutive_tears",
+        "consecutive_tear_steps", "entangle", "untangle", "three_way_contact")
+    for name in names:
         if name in phases:
             display(name, phases[name])
         else:

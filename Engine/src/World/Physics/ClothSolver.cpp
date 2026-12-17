@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <limits>
 #include <numeric>
+#include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -177,10 +178,13 @@ namespace World::ClothDetail
 		// The contact stencil and inverse masses are constant between the
 		// narrow phase and the end of a substep. Fill only for active rows.
 		float EffectiveInverseMass = -1.f;
+		float Overlap = 0.0f;
+		float Compression = std::numeric_limits<float>::max();
 		bool Recorded = false;
 	};
-	static_assert(sizeof(ContactLambda) == 24 && offsetof(ContactLambda, Tangent) == 0 && offsetof(ContactLambda, Normal) == 12
-		&& offsetof(ContactLambda, EffectiveInverseMass) == 16 && offsetof(ContactLambda, Recorded) == 20);
+	static_assert(sizeof(ContactLambda) == 32 && offsetof(ContactLambda, Tangent) == 0 && offsetof(ContactLambda, Normal) == 12
+		&& offsetof(ContactLambda, EffectiveInverseMass) == 16 && offsetof(ContactLambda, Overlap) == 20
+		&& offsetof(ContactLambda, Compression) == 24 && offsetof(ContactLambda, Recorded) == 28);
 	// A warm start has no mesh pointers. Each topology, including one rebuilt
 	// in place or allocated at a previous solver's address, has a new token.
 	struct ContactHistory
@@ -219,8 +223,13 @@ namespace World::ClothDetail
 		uint32_t TreeEdits = 0;
 		std::vector<Block> Blocks;
 		std::vector<Edge> Edges;
+		std::vector<glm::uvec2> IncidentTips;
 		std::vector<uint32_t> EdgeSlots;
 		std::vector<LipConstraint> Lips;
+		// Two corners created at the same material point may leave one
+		// another freely once. After opening they are ordinary free edges.
+		std::vector<glm::uvec2> Unopened;
+		std::vector<uint8_t> FreshCorner;
 		std::vector<Tether> Tethers;
 		std::vector<LipConstraint> Bridges;
 		std::vector<uint8_t> AttachedAtRest, Released;
@@ -238,6 +247,10 @@ namespace World::ClothDetail
 		std::vector<Contact> Contacts;
 		std::vector<RigidContact> RigidContacts;
 		std::vector<ContactLambda> ContactImpulses, RigidImpulses;
+		std::vector<uint32_t> RepairRows, RepairDegree;
+		std::vector<vec3> SweepEnd;
+		std::vector<uint8_t> Redirected, RedirectedTree;
+		std::vector<Contact> Secondary;
 		uint64_t ContactToken = 0;
 		std::vector<ContactHistory> History;
 		std::vector<uint32_t> HistorySlots, CurrentSlots;
@@ -270,12 +283,15 @@ namespace World::ClothDetail
 		void Measure(bool final);
 		void Integrate(float h, bool last);
 		void BuildTree(const std::vector<uint32_t>& parents, const std::vector<Membrane>& previous);
-		void Refit();
+		template<bool secondary = false> void Refit();
 		void PrepareCharts();
-		void QueueContacts(State& other);
-		void FindContacts(State& other, uint32_t a, uint32_t b, std::vector<Contact>& forward, std::vector<Contact>& back);
+		template<bool secondary = false> void QueueContacts(State& other);
+		template<bool secondary> void FindContacts(State& other, uint32_t a, uint32_t b, std::vector<Contact>& forward, std::vector<Contact>& back);
 		void FindRigid();
 		void PrepareContacts();
+		void RepairOverlaps();
+		bool MarkRedirected(bool first);
+		bool ProjectSecondary();
 		float ProjectImpactStrain(float h);
 		void SaveContacts();
 		float Resolve(std::vector<BodyMotion>& bodies, float h, bool measure);
@@ -384,6 +400,8 @@ namespace World
 		m_Impl->PeriodicU = periodicU;
 		m_Impl->FlatPattern = flatPattern;
 		m_Impl->AttachedAtRest.clear();
+		m_Impl->Unopened.clear();
+		m_Impl->FreshCorner.clear();
 		m_Impl->Thickness = material.Thickness;
 		m_Impl->Rebuild(material.Density);
 		Stress.assign(Particles.size(), 0.0f);
@@ -578,6 +596,78 @@ namespace World
 				else
 					for (uint32_t i = 0; i < taskCount; ++i) job(i);
 			};
+			// Both sweeps use the same parallel partition and stable merge order.
+			auto detectContacts = [&](auto pass)
+			{
+				using Pass = decltype(pass);
+				const size_t rigidJobs = Pass::value ? 0 : active.size();
+				contactJobs.clear();
+				for (size_t i = 0; i < active.size(); ++i)
+				{
+					State& a = *active[i];
+					if (a.Step->InterCollision)
+						for (size_t j = i + 1; j < active.size(); ++j)
+						{
+							State& b = *active[j];
+							if (b.Step->InterCollision && (a.Step->CollisionGroup & b.Step->CollisionGroup))
+								a.QueueContacts<Pass::value>(b);
+						}
+					for (uint32_t slot = 0; slot < a.WorkCount; ++slot)
+						contactJobs.emplace_back(&a, slot);
+				}
+				auto detect = [&](uint32_t i)
+				{
+					if (i < rigidJobs)
+					{
+						State& s = *active[i];
+						if (!s.Step->Colliders.empty()) s.FindRigid();
+						return;
+					}
+					const auto [s, slot] = contactJobs[i - rigidJobs];
+					auto& task = s->Work[slot];
+					auto& back = task.Other == s ? task.Forward : task.Back;
+					for (uint32_t k = task.Begin; k < task.End; ++k)
+					{
+						const auto [left, right] = s->Roots[k];
+						s->FindContacts<Pass::value>(*task.Other, left, right, task.Forward, back);
+					}
+				};
+				// Bound worker wakeups even when a pile of scraps produces thousands
+				// of overlapping subtree pairs. Dense jobs are taken as workers finish.
+				const auto jobs = static_cast<uint32_t>(rigidJobs + contactJobs.size());
+				if (parallel && jobs > 1 && particleCount >= 512)
+				{
+					alignas(64) std::atomic<uint32_t> cursor {0};
+					RunBlocks(std::min(jobs, JobSystem::WorkerCount() + 1u), [&](uint32_t)
+					{
+						for (;;)
+						{
+							const uint32_t i = cursor.fetch_add(1, std::memory_order_relaxed);
+							if (i >= jobs) break;
+							detect(i);
+						}
+					});
+				}
+				else
+					for (uint32_t i = 0; i < jobs; ++i) detect(i);
+
+				// The order of projection is independent of how workers drained the queue.
+				for (const auto& [s, slot] : contactJobs)
+				{
+					auto& task = s->Work[slot];
+					auto append = [](State& owner, auto& rows)
+					{
+						if (rows.empty()) return;
+						auto& destination = Pass::value ? owner.Secondary : owner.Contacts;
+						destination.insert(destination.end(), rows.begin(), rows.end());
+						rows.clear();
+					};
+					append(*s, task.Forward);
+					append(*task.Other, task.Back);
+					task.Other = nullptr;
+				}
+				contactJobs.clear();
+			};
 			const float h = dt / steps;
 			for (uint32_t n = 0; n < steps; ++n)
 			{
@@ -592,6 +682,7 @@ namespace World
 				}
 				auto prepareCollision = [&](State& s)
 				{
+					s.RepairDegree.assign(s.Nodes.size(), 0);
 					std::fill(s.Impact.begin(), s.Impact.end(), 0);
 					s.Contacts.clear();
 					s.RigidContacts.clear();
@@ -599,6 +690,8 @@ namespace World
 					s.WorkCount = 0;
 					if (s.Step->SelfCollision || (active.size() > 1 && s.Step->InterCollision) || !s.Step->Colliders.empty())
 						s.Refit();
+					else
+						s.SweepEnd.clear();
 					if (s.Step->SelfCollision)
 					{
 						s.PrepareCharts();
@@ -653,71 +746,8 @@ namespace World
 						if (k + 1 == iterations) prepareCollision(s);
 					});
 				}
-				// Generate contacts from the final unconstrained sweep. Projecting a
-				// late elastic constraint after the CCD query could create a new crossing.
-				contactJobs.clear();
-				for (size_t i = 0; i < active.size(); ++i)
-				{
-					State& a = *active[i];
-					if (a.Step->InterCollision)
-						for (size_t j = i + 1; j < active.size(); ++j)
-						{
-							State& b = *active[j];
-							if (b.Step->InterCollision && (a.Step->CollisionGroup & b.Step->CollisionGroup))
-								a.QueueContacts(b);
-						}
-					for (uint32_t slot = 0; slot < a.WorkCount; ++slot)
-						contactJobs.emplace_back(&a, slot);
-				}
-				auto detect = [&](uint32_t i)
-				{
-					if (i < active.size())
-					{
-						State& s = *active[i];
-						if (!s.Step->Colliders.empty()) s.FindRigid();
-						return;
-					}
-					const auto [s, slot] = contactJobs[i - active.size()];
-					auto& task = s->Work[slot];
-					auto& back = task.Other == s ? task.Forward : task.Back;
-					for (uint32_t k = task.Begin; k < task.End; ++k)
-					{
-						const auto [left, right] = s->Roots[k];
-						s->FindContacts(*task.Other, left, right, task.Forward, back);
-					}
-				};
-				// Bound worker wakeups even when a pile of scraps produces thousands
-				// of overlapping subtree pairs. Dense jobs are taken as workers finish.
-				const auto jobs = static_cast<uint32_t>(active.size() + contactJobs.size());
-				if (parallel && jobs > 1 && particleCount >= 512)
-				{
-					alignas(64) std::atomic<uint32_t> cursor {0};
-					RunBlocks(std::min(jobs, JobSystem::WorkerCount() + 1u), [&](uint32_t)
-					{
-						for (;;)
-						{
-							const uint32_t i = cursor.fetch_add(1, std::memory_order_relaxed);
-							if (i >= jobs) break;
-							detect(i);
-						}
-					});
-				}
-				else
-					for (uint32_t i = 0; i < jobs; ++i) detect(i);
-
-				// The order of projection is independent of how workers drained the queue.
-				for (const auto& [s, slot] : contactJobs)
-				{
-					auto& task = s->Work[slot];
-					if (!task.Forward.empty())
-						s->Contacts.insert(s->Contacts.end(), task.Forward.begin(), task.Forward.end());
-					if (!task.Back.empty())
-						task.Other->Contacts.insert(task.Other->Contacts.end(), task.Back.begin(), task.Back.end());
-					task.Forward.clear();
-					task.Back.clear();
-					task.Other = nullptr;
-				}
-				contactJobs.clear();
+				// Generate contacts from the final unconstrained sweep.
+				detectContacts(std::false_type{});
 				for (State* s : active) s->PrepareContacts();
 				const bool pile = std::any_of(active.begin(),active.end(),[](const State* s) {
 					return std::find(s->Impact.begin(),s->Impact.end(),uint8_t(1)) != s->Impact.end();
@@ -729,9 +759,41 @@ namespace World
 						residual = std::max(residual, s->Resolve(bodies, h, false));
 					if (residual < 1e-5f || (iteration + 1 >= iterations && residual < 0.00025f)) break;
 				}
+				for (State* s : active) s->RepairOverlaps();
 				for (State* s : active)
 					for (uint32_t index : s->Touched)
 						s->ConstrainPoint(index, false);
+				// A body or another piece of fabric can deflect the original
+				// sweep into a previously clear triangle. Recheck only those
+				// branches, including any newly displaced neighbours.
+				for (int pass = 0; pass < 3; ++pass)
+				{
+					bool redirected = false;
+					for (State* s : active)
+						if (s->Step->SelfCollision || (active.size() > 1 && s->Step->InterCollision))
+							redirected |= s->MarkRedirected(pass == 0);
+					if (!redirected) break;
+					each([&](State& s)
+					{
+						s.Roots.clear();
+						s.WorkCount = 0;
+						s.Secondary.clear();
+						if (!s.Step->SelfCollision && !(s.Step->InterCollision && active.size() > 1)) return;
+						s.Refit<true>();
+						if (s.Step->SelfCollision) s.QueueContacts<true>(s);
+					});
+					detectContacts(std::true_type{});
+					bool moved = false;
+					for (State* s : active) moved |= s->ProjectSecondary();
+					if (!moved) break;
+					for (State* s : active)
+					{
+						if (!s->Step->SelfCollision && !s->Step->InterCollision) continue;
+						for (uint32_t i : s->Touched)
+							if (Square(s->Nodes[i].X - s->SweepEnd[i]) > 1e-14f)
+								s->ConstrainPoint(i, false);
+					}
+				}
 				for (State* s : active)
 				{
 					if (n + 1 == steps) s->Resolve(bodies, h, true);

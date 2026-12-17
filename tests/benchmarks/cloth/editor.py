@@ -7,8 +7,8 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-from run import (check, destruction_groups, digest, display, metrics, read_trace,
-                 stage, window_metrics, write_json)
+from run import (GARMENT_PHASES, check, destruction_groups, digest, display, garment_groups,
+                 metrics, read_trace, stage, window_metrics, write_json)
 
 
 def check_diagnostics(folder, backend, raw):
@@ -76,7 +76,7 @@ def collect(folder, config):
     check(len(trace) >= 2 * count + 10, "Truncated editor trace")
     edit = trace[warmup:count]
     play = trace[count + warmup:2 * count]
-    groups = destruction_groups(trace, play)
+    groups = garment_groups(play) if config.get("garment_fold") else destruction_groups(trace, play)
     result = dict(settings=config, sha256=digest(folder / "frames.csv"),
                   edit=window_metrics(edit), play=window_metrics(play),
                   enter_play=trace[count], phases={name: metrics(rows) for name, rows in groups.items()})
@@ -94,8 +94,12 @@ def main():
     parser.add_argument("--timeout", type=int, default=600)
     parser.add_argument("--frame-timing", action="store_true", help="Also log renderer frame timing breakdowns")
     parser.add_argument("--strict", action="store_true", help="Fail on any over-budget scored frame")
+    parser.add_argument("--garment-fold", action="store_true",
+                        help="Cut and pull both garments in unison with the 60 Hz physics ticks")
     parser.set_defaults(every_frame=True, project_defaults=True, present_wait=None)
     args = parser.parse_args()
+    if args.garment_fold:
+        args.every_frame = False
     if sys.platform != "win32" or args.timeout <= 0:
         parser.error("Requires Windows and a positive timeout")
     if args.frames < 1200 or args.warmup < 2 or 2 * (args.frames + args.warmup) + 13 >= 65536:
@@ -113,8 +117,10 @@ def main():
     for mode in ("edit", "play"):
         display(mode, summary[mode])
     print("Enter Play (outside scored windows):", summary["enter_play"]["interval_ms"], "ms")
-    for name in ("consecutive_cuts", "consecutive_cut_inputs", "fast_cut", "consecutive_tears", "consecutive_tear_steps",
-                 "entangle", "untangle", "three_way_contact"):
+    names = GARMENT_PHASES if args.garment_fold else (
+        "consecutive_cuts", "consecutive_cut_inputs", "fast_cut", "consecutive_tears", "consecutive_tear_steps",
+        "entangle", "untangle", "three_way_contact")
+    for name in names:
         if name in summary["phases"]:
             display(name, summary["phases"][name])
         else:

@@ -93,6 +93,7 @@ void State::PrepareContacts()
 		for (const auto& contact : RigidContacts) touch(*this,contact.V.x);
 	RigidImpulses.assign(RigidContacts.size(), {});
 	ContactImpulses.clear();
+	RepairRows.clear();
 	ContactImpulses.reserve(Contacts.size());
 	size_t capacity = 0;
 	if (!Contacts.empty())
@@ -122,6 +123,29 @@ void State::PrepareContacts()
 		touch(*this,c.V.x);
 		touch(*c.Other,c.V.w);
 		auto& lambda = ContactImpulses.emplace_back();
+		// A cloth contact that starts compressed has two different jobs. The
+		// dynamic solve must prevent any further approach. Restoring the lost
+		// thickness is a split position correction, not an impact or a load.
+		// Use distance here: a later CCD hit can have a start point behind
+		// its tangent plane even though its features started well separated.
+		Node* p[4];
+		ContactNodes(*this, c, p);
+		const auto& w = c.Coefficients;
+		const vec3 start = (p[1]->Start - p[0]->Start) * w.y + (p[2]->Start - p[0]->Start) * w.z
+			+ (p[3]->Start - p[0]->Start) * w.w;
+		const float separation2 = Square(start);
+		if (separation2 < c.Gap * c.Gap)
+		{
+			lambda.Overlap = c.Gap - std::sqrt(separation2);
+			RepairRows.push_back(kept - 1);
+			for (uint32_t k = 0; k < 4; ++k)
+				if (w[k] && p[k]->InvMass > 0.f)
+					++(k < c.Split ? *this : *c.Other).RepairDegree[c.V[k]];
+		}
+		// Bound friction by the approach that loaded this contact. Two
+		// opposing rows must not manufacture more static friction on each
+		// iteration just by pushing their shared particle back and forth.
+		lambda.Compression = std::max(0.f, ContactDepth(c, p) - lambda.Overlap);
 		if (HistorySlots.empty()) continue;
 		const size_t mask = HistorySlots.size() - 1;
 		for (size_t i = key & mask; HistorySlots[i] != Invalid; i = (i + 1) & mask)
@@ -133,9 +157,7 @@ void State::PrepareContacts()
 			// Always require a fresh swept hit. Reuse pressure only while
 			// compressed and cap it by this substep's admissible correction.
 			// In particular there is no persistent tangential attachment.
-			Node* p[4];
-			ContactNodes(*this, c, p);
-			const float depth = ContactDepth(c, p);
+			const float depth = ContactDepth(c, p) - lambda.Overlap;
 			if (depth <= 0.0f) break;
 			lambda.EffectiveInverseMass = ContactInverseMass(c.Coefficients,p);
 			if (lambda.EffectiveInverseMass == 0.f) break;
@@ -146,6 +168,35 @@ void State::PrepareContacts()
 		}
 	}
 	Contacts.resize(kept);
+}
+
+// Run once after all coupled velocity constraints. Scaling the entire row
+// by the busiest participating particle keeps the correction bounded in a
+// sandwich and preserves the mass-weighted centre of both free sheets.
+void State::RepairOverlaps()
+{
+	for (uint32_t i : RepairRows)
+	{
+		const auto& c = Contacts[i];
+		const auto& lambda = ContactImpulses[i];
+		Node* p[4];
+		ContactNodes(*this, c, p);
+		const float depth = std::min(lambda.Overlap, ContactDepth(c, p));
+		if (depth <= 0.f) continue;
+		const float inverse = lambda.EffectiveInverseMass < 0.f ? ContactInverseMass(c.Coefficients, p) : lambda.EffectiveInverseMass;
+		if (inverse == 0.f) continue;
+		uint32_t degree = 1;
+		for (uint32_t k = 0; k < 4; ++k)
+			if (c.Coefficients[k] && p[k]->InvMass > 0.f)
+				degree = std::max(degree, (k < c.Split ? *this : *c.Other).RepairDegree[c.V[k]]);
+		const vec3 delta = c.Normal * (depth / (inverse * degree));
+		for (uint32_t k = 0; k < 4; ++k)
+		{
+			const vec3 shift = delta * (c.Coefficients[k] * p[k]->InvMass);
+			p[k]->X += shift;
+			p[k]->Start += shift;
+		}
+	}
 }
 
 void State::SaveContacts()

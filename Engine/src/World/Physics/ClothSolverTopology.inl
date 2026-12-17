@@ -666,6 +666,7 @@ struct Fracture
 				assigned[state.Grab] = true;
 			}
 		}
+		std::vector<glm::uvec2> splitCorners;
 		for (uint32_t i = 0; i < Triangles.size(); ++i)
 		{
 			const uint32_t original = Triangles[i];
@@ -677,6 +678,7 @@ struct Fracture
 				if (assigned[original])
 				{
 					output = static_cast<uint32_t>(Particles.size());
+					splitCorners.emplace_back(original, output);
 					Particles.push_back(Particles[original]);
 					if (!Displayed.empty()) Displayed.push_back(Displayed[original]);
 					Stress.push_back(Stress[original]);
@@ -727,6 +729,7 @@ struct Fracture
 		}
 		// Piecewise-linear velocity integrated with area/3 lumped masses is
 		// exact on each child, so both linear momentum and total mass survive.
+		state.Unopened.insert(state.Unopened.end(), splitCorners.begin(), splitCorners.end());
 		Mesh.Particles.swap(Particles);
 		Mesh.Indices.swap(Triangles);
 		Mesh.Stress.swap(Stress);
